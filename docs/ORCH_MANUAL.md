@@ -274,10 +274,10 @@ Vercel 자동 배포는 꺼져 있습니다(`vercel.json`). 무료 플랜의 하
 
 1. **계획에서**: PM은 계획 `context`에 '영향 파일' 목록(위 표 기준, 지금 상태와 목표 상태를 구분)을 적고, 문서 갱신을 마지막 스텝 또는 같은 스텝의 `done_when`에 넣습니다. 운영 설정(비밀값·외부 콘솔)은 문서로 바꾸지 않고 '사람 할 일'로 남기며, 확인 전에는 문서에 '미확인'으로 적습니다.
 2. **CI에서 (결정적 검사, AI 호출 없음)**: 모든 저장소 `ci.yml`의 `test` 잡이 `node scripts/orch/doc-sync.mjs`를 돌립니다.
-   - 영향 규칙(`docs/impact-map.json`의 `rules`: `when` 경로가 바뀌면 `must` 파일 중 하나도 바뀌어야 함). main으로 가는 PR과 main push에서는 **실패 = 최종 반영 안 됨**, 스텝 PR에서는 경고만(문서는 뒤 스텝에 넣어도 됨). 정말 영향이 없으면 커밋 메시지에 `Docs-Impact: none - 이유`를 남기고 검수가 그 이유를 봅니다.
+   - 영향 규칙(`docs/impact-map.json`의 `rules`: `when` 경로가 바뀌면 `must` 파일 중 하나도 바뀌어야 함). main으로 가는 PR과 main push에서는 **실패 = 최종 반영 안 됨**, 스텝 PR에서는 경고만(문서는 뒤 스텝에 넣어도 됨). 정말 영향이 없으면 그 커밋 메시지에 `Docs-Impact: none - 이유`를 남기고 검수가 그 이유를 봅니다(면제는 그 커밋이 바꾼 파일에만, 같은 파일을 다른 커밋도 바꿨으면 면제 안 됨).
    - 환경변수 명세: 워크플로의 `secrets.*`·`vars.*`와 앱 코드(`codeDirs`)가 읽는 이름이 `envDoc` 표에 모두 있어야 합니다(값은 읽지 않음). 항상 실패 처리.
    - 프로젝트별 예외는 그 저장소 `impact-map.json`에만 둡니다(`except`, `envIgnore`, `envExternal`).
-3. **공통 엔진을 바꾸면**: 허브에서 `scripts/orch/VERSION`을 올리고(영향 규칙이 강제), 패치노트에 적고, `node scripts/sync-engine.mjs 프로젝트경로`로 각 프로젝트에 같은 파일을 복사해 프로젝트마다 동기화 PR을 엽니다. 프로젝트 고유 파일(`ci.yml`, 엔진 밖 워크플로, `impact-map.json`)은 건드리지 않습니다. `check-projects.mjs`가 버전·내용 차이를 보여 줍니다.
+3. **공통 엔진을 바꾸면**: 허브에서 `scripts/orch/VERSION`을 올리고(영향 규칙이 강제), 패치노트에 적고, `node scripts/sync-engine.mjs 프로젝트경로`로 각 프로젝트에 같은 파일을 복사해(등록부 `ui: true`면 디자인 스킬도) 프로젝트마다 동기화 PR을 엽니다. 프로젝트 고유 파일(`ci.yml`, 엔진 밖 워크플로, `impact-map.json`)은 건드리지 않습니다. `check-projects.mjs`가 버전·내용 차이를 보여 줍니다.
 4. **상황판 반영**: 상황판은 각 저장소 main의 `roadmap.json`·`architecture.json`을 그대로 읽고, 읽기 실패는 '로드맵 읽기 실패'처럼 그대로 표시합니다. PM은 완료·변경 사실을 만들어 넣지 않고, 반영된 커밋 기준으로만 상태를 바꿉니다.
 5. **새 세션에서**: 0장 절차가 `impact-map.json`과 설정표를 읽게 하므로, 바뀐 구조를 다음 PM이 같은 경로로 찾습니다.
 

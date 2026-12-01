@@ -21,7 +21,7 @@
 
 - 구조·스택·인증·환경변수·AI 팀 연결·디자인·배포·운영 정책을 바꾸는 스텝은 지시에 적힌 영향 문서(아키텍처·로드맵·룰북·매뉴얼·디자인 문서·인수인계·테스트)도 함께 고칩니다. 규칙은 [ORCH_MANUAL 11장](docs/ORCH_MANUAL.md#11-구조정책-변경은-하나의-작업)과 `docs/impact-map.json`.
 - 새 환경변수·Secret·Variable을 읽는 코드를 넣으면 [ORCH_MANUAL 8장](docs/ORCH_MANUAL.md#8-처음-한-번-설정-저장소마다) 설정표에 이름·위치·쓰는 곳을 더합니다(값은 쓰지 않음). CI의 `scripts/orch/doc-sync.mjs`가 확인합니다.
-- 정말 문서 영향이 없으면 커밋 메시지에 `Docs-Impact: none - 이유`를 남기고 SUMMARY에도 적습니다.
+- 정말 문서 영향이 없으면 그 커밋 메시지에 `Docs-Impact: none - 이유`를 남기고 SUMMARY에도 적습니다(면제는 그 커밋이 바꾼 파일에만 적용).
 
 ## ECC 보조 도구 (ecc-universal 2.2.3)
 
