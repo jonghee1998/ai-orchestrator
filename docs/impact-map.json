@@ -1,0 +1,130 @@
+{
+  "version": 1,
+  "envDoc": "docs/ORCH_MANUAL.md",
+  "codeDirs": [
+    "src"
+  ],
+  "envExternal": [
+    "NTFY_TOPIC",
+    "ORCH_REPOS",
+    "ORCH_GITHUB_TOKEN",
+    "ORCH_APP_URLS",
+    "ORCH_SELF_REPO",
+    "ORCH_GITHUB_API",
+    "GITHUB_READ_TOKEN",
+    "GITHUB_TOKEN",
+    "GITHUB_REPO",
+    "ADMIN_USERNAME",
+    "ADMIN_PASSWORD_HASH",
+    "CONTROL_ADMIN_TOKEN",
+    "CONTROL_READ_TOKEN",
+    "CONTROL_SESSION_EPOCH",
+    "CRON_SECRET",
+    "LOGIN_TRUST_PROXY",
+    "NEXT_PUBLIC_PM_CHAT_URL"
+  ],
+  "rules": [
+    {
+      "id": "엔진 버전",
+      "when": [
+        "scripts/orch/**",
+        ".github/workflows/claude-*.yml",
+        ".github/workflows/cleanup-branches.yml",
+        ".github/workflows/codex-login.yml",
+        ".github/workflows/final-sync.yml",
+        ".github/workflows/orchestrator.yml",
+        ".github/workflows/plan-*.yml",
+        ".github/workflows/pm-unblock.yml",
+        ".github/workflows/wait.yml"
+      ],
+      "except": [
+        "scripts/orch/*.test.mjs"
+      ],
+      "must": [
+        "scripts/orch/VERSION"
+      ],
+      "why": "공통 엔진 변경 → 버전을 올려 프로젝트별 적용 여부를 추적"
+    },
+    {
+      "id": "엔진·워크플로 문서",
+      "when": [
+        "scripts/orch/**",
+        ".github/workflows/**",
+        "docs/projects.json"
+      ],
+      "except": [
+        "scripts/orch/*.test.mjs"
+      ],
+      "must": [
+        "docs/ORCH_MANUAL.md",
+        "docs/NEW_PROJECT.md",
+        "docs/PM_HANDOFF.md"
+      ],
+      "why": "운영 매뉴얼·온보딩 표준·인수인계"
+    },
+    {
+      "id": "인증·환경변수·배포 설정",
+      "when": [
+        ".env.example",
+        "src/lib/session/**",
+        "src/app/api/_auth.ts",
+        "src/lib/control/auth.ts",
+        "vercel.json",
+        "next.config.mjs"
+      ],
+      "except": [
+        "**/*.test.ts"
+      ],
+      "must": [
+        "docs/ORCH_MANUAL.md",
+        "docs/ADMIN_LOGIN.md",
+        "docs/SECURITY_CHECKLIST.md"
+      ],
+      "why": "설정표·로그인 설정법·보안 점검표"
+    },
+    {
+      "id": "디자인 토큰",
+      "when": [
+        "tailwind.config.ts",
+        "src/app/globals.css",
+        "src/components/ui.tsx"
+      ],
+      "must": [
+        "DESIGN.md"
+      ],
+      "why": "디자인 규격 문서(design-docs 테스트가 값까지 대조)"
+    },
+    {
+      "id": "상황판 반영",
+      "when": [
+        "src/app/**",
+        "src/components/**",
+        "src/lib/orch/**"
+      ],
+      "except": [
+        "**/*.test.ts",
+        "**/*.test.tsx"
+      ],
+      "must": [
+        "src/lib/patchnotes.ts"
+      ],
+      "why": "상황판 패치노트에 변경 기록"
+    },
+    {
+      "id": "로드맵·구조 형식",
+      "when": [
+        "src/lib/orch/lifecycle.ts",
+        "src/app/api/architecture/**",
+        "src/components/workspace/ArchitectureScreen.tsx"
+      ],
+      "except": [
+        "**/*.test.ts"
+      ],
+      "must": [
+        "docs/ORCH_MANUAL.md",
+        "docs/NEW_PROJECT.md"
+      ],
+      "why": "roadmap.json·architecture.json 형식 설명"
+    }
+  ]
+}

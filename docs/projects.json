@@ -1,0 +1,41 @@
+{
+  "version": 1,
+  "hub": "jonghee1998/ai-orchestrator",
+  "note": "상황판 서버 변수 ORCH_REPOS 와 같은 목록이어야 한다. 점검: node scripts/check-projects.mjs (docs/ORCH_MANUAL.md 0장).",
+  "engine": {
+    "dir": "scripts/orch",
+    "workflows": ["claude-review.yml", "claude-work.yml", "cleanup-branches.yml", "codex-login.yml", "final-sync.yml", "orchestrator.yml", "plan-next.yml", "plan-review.yml", "plan-revise.yml", "pm-unblock.yml", "wait.yml"],
+    "hubOnlyWorkflows": ["usage.yml", "idea-review.yml"],
+    "optionalWorkflows": ["deploy.yml"],
+    "designSkill": ".claude/skills/impeccable"
+  },
+  "projects": [
+    {
+      "repo": "jonghee1998/ai-orchestrator",
+      "role": "hub",
+      "public": true,
+      "ui": true,
+      "requiredChecks": ["test", "screens"],
+      "connection": { "run": "#317 등 완료 28건", "control": null }
+    },
+    {
+      "repo": "jonghee1998/Personal-dashboard",
+      "role": "project",
+      "public": true,
+      "ui": true,
+      "requiredChecks": ["test", "screens", "db", "pii"],
+      "connection": { "run": "완료 21건", "control": null }
+    },
+    {
+      "repo": "jonghee1998/Quant-Auto-Trade",
+      "role": "project",
+      "public": true,
+      "ui": true,
+      "requiredChecks": ["test", "pii", "screens", "db"],
+      "connection": { "run": null, "control": null }
+    }
+  ],
+  "excluded": [
+    { "repo": "jonghee1998/orch-sandbox", "why": "엔진 시험장 — 상황판에 표시하지 않음(2026-11 결정)" }
+  ]
+}

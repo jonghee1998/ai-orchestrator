@@ -1,0 +1,98 @@
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+import { checkProject, diffDirs } from "./check-projects.mjs";
+
+const HUB = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
+const reg = JSON.parse(fs.readFileSync(path.join(HUB, "docs/projects.json"), "utf8"));
+const byId = (r) => Object.fromEntries(r.map((x) => [x.id, x]));
+
+test("등록부: 엔진 워크플로 목록 = 허브 실제 워크플로(ci.yml 제외), 공통·허브 전용·선택이 겹치지 않음", () => {
+  const actual = fs.readdirSync(path.join(HUB, ".github/workflows")).filter((f) => f !== "ci.yml").sort();
+  const listed = [...reg.engine.workflows, ...reg.engine.hubOnlyWorkflows, ...reg.engine.optionalWorkflows].sort();
+  assert.deepEqual(listed, actual);
+  assert.equal(new Set(listed).size, listed.length);
+  assert.ok(fs.existsSync(path.join(HUB, reg.engine.dir, "VERSION")));
+  assert.equal(reg.projects.filter((p) => p.role === "hub").length, 1);
+});
+
+test("허브 자신은 점검을 통과(❌ 없음)", () => {
+  const hub = reg.projects.find((p) => p.role === "hub");
+  const fails = checkProject({ ...hub, connection: { run: "x", control: "y" } }, HUB, reg).filter((x) => x.level === "FAIL");
+  assert.deepEqual(fails, []);
+});
+
+function makeProject() {
+  const d = fs.mkdtempSync(path.join(os.tmpdir(), "proj-"));
+  fs.cpSync(path.join(HUB, reg.engine.dir), path.join(d, reg.engine.dir), { recursive: true });
+  fs.mkdirSync(path.join(d, ".github/workflows"), { recursive: true });
+  for (const f of reg.engine.workflows) fs.copyFileSync(path.join(HUB, ".github/workflows", f), path.join(d, ".github/workflows", f));
+  fs.writeFileSync(path.join(d, ".github/workflows/ci.yml"), "name: ci\non:\n  pull_request:\njobs:\n  test:\n    steps:\n      - run: node scripts/orch/doc-sync.mjs\n  pii:\n    steps:\n      - run: node scripts/orch/pii-scan.mjs\n");
+  fs.writeFileSync(path.join(d, "CLAUDE.md"), "`.github/`와 `scripts/orch/` 금지. `.orch/SUMMARY.md`.\n");
+  fs.writeFileSync(path.join(d, "AGENTS.md"), "x");
+  fs.mkdirSync(path.join(d, "docs"));
+  fs.writeFileSync(path.join(d, "docs/ORCH_MANUAL.md"), `https://github.com/${reg.hub}/blob/main/docs/ORCH_MANUAL.md\n## 이 저장소 설정\n`);
+  fs.writeFileSync(path.join(d, "docs/PM_HANDOFF.md"), "## 현재 상태\n## 결정한 것\n## 장애·원인\n## 다음 할 일\n");
+  fs.writeFileSync(path.join(d, "docs/roadmap.json"), JSON.stringify({ setup: [], phases: [] }));
+  fs.writeFileSync(path.join(d, "docs/architecture.json"), JSON.stringify({ version: 1, purpose: "p", sections: [{ no: "01" }] }));
+  fs.writeFileSync(path.join(d, "docs/impact-map.json"), JSON.stringify({ envDoc: "docs/ORCH_MANUAL.md", rules: [] }));
+  return d;
+}
+const PROJ = { repo: "o/p", role: "project", public: true, ui: false, requiredChecks: ["test", "pii"], connection: { run: "#1", control: "2026-12-01" } };
+
+test("표준대로 만든 프로젝트는 통과", () => {
+  const r = checkProject(PROJ, makeProject(), reg);
+  assert.deepEqual(r.filter((x) => x.level !== "OK"), []);
+});
+
+test("엔진 파일이 다르거나 허브 전용 워크플로가 있으면 FAIL", () => {
+  const d = makeProject();
+  fs.appendFileSync(path.join(d, reg.engine.dir, "core.mjs"), "\n// local edit\n");
+  fs.copyFileSync(path.join(HUB, ".github/workflows/usage.yml"), path.join(d, ".github/workflows/usage.yml"));
+  const r = byId(checkProject(PROJ, d, reg));
+  assert.equal(r["E1 엔진"].level, "FAIL");
+  assert.match(r["E1 엔진"].text, /다름 core\.mjs/);
+  assert.equal(r["E2 워크플로"].level, "FAIL");
+  assert.match(r["E2 워크플로"].text, /허브 전용 usage\.yml/);
+});
+
+test("엔진 밖 AI 워크플로가 관문(gate.mjs) 없이 Claude를 부르면 E4 FAIL, 관문이 있으면 통과", () => {
+  const d = makeProject();
+  const wf = path.join(d, ".github/workflows/brief.yml");
+  fs.writeFileSync(wf, "jobs:\n  w:\n    steps:\n      - uses: anthropics/claude-code-action@v1\n");
+  assert.equal(byId(checkProject(PROJ, d, reg))["E4 스위치"].level, "FAIL");
+  fs.writeFileSync(wf, "jobs:\n  w:\n    steps:\n      - run: node scripts/orch/gate.mjs opus\n      - uses: anthropics/claude-code-action@v1\n");
+  assert.equal(byId(checkProject(PROJ, d, reg))["E4 스위치"].level, "OK");
+});
+
+test("문서·형식·CI·연결 판정 누락을 잡음", () => {
+  const d = makeProject();
+  fs.rmSync(path.join(d, "docs/architecture.json"));
+  fs.writeFileSync(path.join(d, "docs/PM_HANDOFF.md"), "## 현재 상태\n");
+  fs.writeFileSync(path.join(d, ".github/workflows/ci.yml"), "name: build\non:\n  push:\njobs:\n  test:\n");
+  const r = byId(checkProject({ ...PROJ, connection: { run: null, control: null } }, d, reg));
+  assert.equal(r["D1 문서"].level, "FAIL");
+  assert.equal(r["D2 규칙"].level, "FAIL");
+  assert.match(r["D2 규칙"].text, /장애·원인/);
+  assert.equal(r["E3 CI"].level, "FAIL");
+  assert.match(r["E3 CI"].text, /pii/);
+  assert.match(r["E3 CI"].text, /doc-sync/);
+  assert.equal(r["C1 연결 판정"].level, "FAIL");
+  assert.equal(byId(checkProject({ ...PROJ, connection: { run: "#1", control: null } }, makeProject(), reg))["C1 연결 판정"].level, "WARN");
+});
+
+test("화면 프로젝트: 디자인 스킬이 허브와 다르면 FAIL, 같고 기준 문서가 없으면 WARN", () => {
+  const d = makeProject();
+  const ui = { ...PROJ, ui: true };
+  assert.equal(byId(checkProject(ui, d, reg))["U1 디자인"].level, "FAIL");
+  fs.cpSync(path.join(HUB, reg.engine.designSkill), path.join(d, reg.engine.designSkill), { recursive: true });
+  fs.appendFileSync(path.join(d, "CLAUDE.md"), "디자인 스킬 Impeccable\n");
+  assert.equal(byId(checkProject(ui, d, reg))["U1 디자인"].level, "WARN");
+  fs.writeFileSync(path.join(d, "PRODUCT.md"), "x");
+  fs.writeFileSync(path.join(d, "DESIGN.md"), "x");
+  assert.equal(byId(checkProject(ui, d, reg))["U1 디자인"].level, "OK");
+  assert.deepEqual(diffDirs(path.join(HUB, reg.engine.designSkill), path.join(d, reg.engine.designSkill)), { missing: [], extra: [], changed: [] });
+});

@@ -1,11 +1,12 @@
 # PM 인수인계 (ai-orchestrator)
 
-_마지막 갱신: 2026-11-27 (KST)_
+_마지막 갱신: 2026-12-01 (KST)_
 
 새 대화를 시작하면 PM(Claude)은 이 파일과 각 프로젝트 저장소의 `docs/PM_HANDOFF.md`를 먼저 읽는다.
 
 ## 현재 상태
-- 상황판 v2.8.8. 최근 반영 내용:
+- 상황판 v2.9.0 (엔진 2.9.0). 최근 반영 내용:
+  - 2.9.0 프로젝트 표준화(#398): 새 PM 세션 필수 조회(ORCH_MANUAL 0장), 등록부 `docs/projects.json` + 점검 `scripts/check-projects.mjs`, 엔진 동기화 `scripts/sync-engine.mjs`·버전 `scripts/orch/VERSION`, 스위치 관문 `scripts/orch/gate.mjs`, 구조 변경 정합성 CI `scripts/orch/doc-sync.mjs` + 저장소별 `docs/impact-map.json`(ORCH_MANUAL 11장), 설정 지도(8장 표), 연결 판정(NEW_PROJECT 1장)
   - 2.6.0 자동 모드(`ORCH_AUTO`): 감사 통과 시 바로 시작, 감사 지적은 PM이 자동 반영, 최종 반영도 자동. 사용량 한도면 풀릴 때까지 대기 후 재개
   - 2.7.0 다음 계획 자동 작성: run이 끝나면 Codex 사전 분석 → PM이 로드맵 기준으로 다음 계획을 써서 감사·시작까지. 사람 할 일은 '사람 할 일' Issue에 쌓음
   - 2.8.0 Codex 개발 대체·원인 분석·단계 통합 검수: Claude 한도 때 Codex가 구현·수정·계획을 이어서 함, 2번 떨어진 스텝은 Codex가 근본 원인 분석, 단계가 끝나 보이면 Codex 단계 통합 검수
@@ -23,13 +24,17 @@ _마지막 갱신: 2026-11-27 (KST)_
   - 구조 탭: 프로젝트별 접기 카드(머리 = 목적), 각 저장소 `docs/architecture.json`을 읽어 표시 (#317)
   - 새 프로젝트 표준 절차 `docs/NEW_PROJECT.md` (#317)
 - ai-orchestrator 로드맵: setup 0.1~0.20 모두 done/na. 확장 6.1~6.5 는 사용자가 요청할 때만 계획한다(na). 그래서 이 저장소는 사용자 요청이나 검수 지적이 없으면 자동 다음 계획에서 고를 로드맵 일이 없다. 남은 일은 아래 다음 할 일을 따른다.
-- 등록 프로젝트(`ORCH_REPOS`): `jonghee1998/ai-orchestrator`, `jonghee1998/Personal-dashboard`.
+- 등록 프로젝트(`ORCH_REPOS` = `docs/projects.json`): `jonghee1998/ai-orchestrator`, `jonghee1998/Personal-dashboard`, `jonghee1998/Quant-Auto-Trade`. 연결 판정 기록도 그 파일에 있다.
 - 2026-11-24: `plan-review.mjs`가 정규화된 계획의 `null` 필드(`model: null`)를 감사 프롬프트에 그대로 보여 줘서 Codex가 매번 'high' 오탐을 냈다. 프롬프트에서 `null` 필드를 빼도록 고쳤다(이 커밋).
 - 2026-11-24: 엔진에 `pull_request_target: closed`를 추가했다(#324, Personal-dashboard #21). orch/* PR을 사용자가 Merge하거나 닫으면 순찰을 기다리지 않고 바로 완료·취소 처리한다. 순찰은 7·27·47분으로 옮겼다. GitHub가 정기 실행을 자주 건너뛰기 때문이다(이 저장소는 하루 약 4회). Personal-dashboard #20 Merge 2초 뒤 완료되는 것을 확인했다.
 - Personal-dashboard #15(5단계 전반)가 끝났다(#20 반영).
 - Personal-dashboard 5단계(CI Postgres로 개발 DB 검증 대체)·6단계(수신 API 재설계)는 그 저장소에서 끝났다(로드맵 1~12단계 done): https://github.com/jonghee1998/Personal-dashboard/blob/main/docs/roadmap.json
 - 사용량: Claude 7일 구간 소모가 빠르다(하루 약 20%). Codex는 여유가 있다.
 - Supabase 무료 플랜은 계정 전체에서 활성 프로젝트 2개까지다. 지금 활성: ai-orchestrator(Personal-os 조직), Personal-dashboard 운영. 개발용 프로젝트는 일시정지 상태다.
+
+## 장애·원인
+- 2026-12-01: Quant-Auto-Trade #186 최종 PR #193이 main과 `docs/DATA_SOURCES.md`에서 충돌해 중단 → 원인: run 도중 다른 PR이 같은 문서 줄을 바꿈(문서 갱신이 같은 작업에 묶이지 않음). 조치: PM이 병합 해결 후 `orch:go`. 재발 방지: ORCH_MANUAL 11장(구조 변경 = 한 작업) + CI `doc-sync`.
+- 2026-12-01: Quant-Auto-Trade 엔진 밖 AI 워크플로(`brief`·`lab-fable`·`lab-idea`)가 전체 일시정지·Opus OFF·시간대를 무시 → 원인: 스위치 판정이 엔진 안에만 있었음. 조치: 공통 관문 `scripts/orch/gate.mjs`, `check-projects.mjs` E4가 감시.
 
 ## 결정한 것 (사용자)
 - 작업 순서는 계획 → 감사 → 시작 → 구현·검수 → 반영이고, 시작·반영 조건은 모드별로 다르다. 자동 모드 꺼짐: 사용자가 `orch:go`로 시작하고, 위험한 최종 PR은 사용자가 Merge한다. 자동 모드(`ORCH_AUTO`) 켜짐: 감사 OK, 고칠 것 없음 판단, 마지막 라운드 때 자동 시작한다(마지막 라운드는 고친 계획이 유효하지 않아도 원래 계획으로 시작, 그 전 라운드에서 고친 계획이 유효하지 않으면 멈춤). 최종 PR은 위험과 상관없이 CI 통과 후 자동 반영한다. 화면이나 구조는 먼저 보여 주고 확인받은 뒤 작업한다.
