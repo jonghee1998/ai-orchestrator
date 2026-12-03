@@ -163,7 +163,7 @@ export function checkProject(proj, dir, registry, hubRoot = HUB_ROOT) {
   const c1 = [];
   if (!proj.connection?.run) c1.push("실제 AI 팀 실행 판정 없음");
   if (!proj.connection?.control) c1.push("스위치 제어 테스트 기록 없음");
-  add("C1 연결 판정", c1.length ? (proj.connection?.run ? "WARN" : "FAIL") : "OK", c1.length ? c1.join(", ") : `실행 ${proj.connection.run} · 제어 ${proj.connection.control}`);
+  add("C1 연결 판정", c1.length ? (proj.connection?.run ? "WARN" : "FAIL") : "OK", c1.length ? `${c1.join(", ")} — NEW_PROJECT.md 1장 '연결 판정' 2·3번을 끝내고 docs/projects.json connection에 기록` : `실행 ${proj.connection.run} · 제어 ${proj.connection.control}`);
   return r;
 }
 

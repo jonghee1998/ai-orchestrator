@@ -84,6 +84,20 @@ test("문서·형식·CI·연결 판정 누락을 잡음", () => {
   assert.equal(byId(checkProject({ ...PROJ, connection: { run: "#1", control: null } }, makeProject(), reg))["C1 연결 판정"].level, "WARN");
 });
 
+test("C1 FAIL·WARN 문구는 다음 할 일(연결 판정 2·3 기록)을 안내하고, OK 문구는 그대로", () => {
+  const fail = byId(checkProject({ ...PROJ, connection: { run: null, control: null } }, makeProject(), reg))["C1 연결 판정"];
+  assert.equal(fail.level, "FAIL");
+  assert.match(fail.text, /연결 판정/);
+  assert.match(fail.text, /connection/);
+  const warn = byId(checkProject({ ...PROJ, connection: { run: "#1", control: null } }, makeProject(), reg))["C1 연결 판정"];
+  assert.equal(warn.level, "WARN");
+  assert.match(warn.text, /연결 판정/);
+  assert.match(warn.text, /connection/);
+  const ok = byId(checkProject(PROJ, makeProject(), reg))["C1 연결 판정"];
+  assert.equal(ok.level, "OK");
+  assert.match(ok.text, /실행 #1 · 제어 2026-12-01/);
+});
+
 test("구조 섹션은 00(예: 수집 일정) 또는 01부터, 두 자리 오름차순", () => {
   const d = makeProject();
   const put = (nos) => fs.writeFileSync(path.join(d, "docs/architecture.json"), JSON.stringify({ version: 1, purpose: "p", sections: nos.map((no) => ({ no })) }));
