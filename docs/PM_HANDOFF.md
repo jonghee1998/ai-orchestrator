@@ -24,7 +24,7 @@ _마지막 갱신: 2026-12-03 (KST)_
   - 구조 탭: 프로젝트별 접기 카드(머리 = 목적), 각 저장소 `docs/architecture.json`을 읽어 표시 (#317)
   - 새 프로젝트 표준 절차 `docs/NEW_PROJECT.md` (#317)
 - ai-orchestrator 로드맵: setup 0.1~0.20 모두 done/na. 확장 6.1~6.5 는 사용자가 요청할 때만 계획한다(na). 그래서 이 저장소는 사용자 요청이나 검수 지적이 없으면 자동 다음 계획에서 고를 로드맵 일이 없다. 남은 일은 아래 다음 할 일을 따른다.
-- 등록 프로젝트(`ORCH_REPOS` = `docs/projects.json`): `jonghee1998/ai-orchestrator`, `jonghee1998/Personal-dashboard`, `jonghee1998/Quant-Auto-Trade`. 연결 판정 기록도 그 파일에 있다.
+- 등록 프로젝트(`ORCH_REPOS` = `docs/projects.json`): `jonghee1998/ai-orchestrator`, `jonghee1998/Personal-dashboard`, `jonghee1998/Quant-Auto-Trade`, `jonghee1998/ai-teaching`(2026-12-04 추가, 연결 판정 전). 연결 판정 기록도 그 파일에 있다.
 - 2026-11-24: `plan-review.mjs`가 정규화된 계획의 `null` 필드(`model: null`)를 감사 프롬프트에 그대로 보여 줘서 Codex가 매번 'high' 오탐을 냈다. 프롬프트에서 `null` 필드를 빼도록 고쳤다(이 커밋).
 - 2026-11-24: 엔진에 `pull_request_target: closed`를 추가했다(#324, Personal-dashboard #21). orch/* PR을 사용자가 Merge하거나 닫으면 순찰을 기다리지 않고 바로 완료·취소 처리한다. 순찰은 7·27·47분으로 옮겼다. GitHub가 정기 실행을 자주 건너뛰기 때문이다(이 저장소는 하루 약 4회). Personal-dashboard #20 Merge 2초 뒤 완료되는 것을 확인했다.
 - Personal-dashboard #15(5단계 전반)가 끝났다(#20 반영).
