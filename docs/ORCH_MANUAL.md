@@ -9,7 +9,7 @@
 새 Claude 대화(PM 세션)는 이전 대화를 기억하지 못합니다. **아래를 끝내기 전에는 계획·수정·답변을 시작하지 않습니다.** 프로젝트 저장소의 `CLAUDE.md`가 이 절을 가리킵니다.
 
 1. **등록부**: 허브의 [`docs/projects.json`](projects.json) — 관리 프로젝트 목록(= 상황판 `ORCH_REPOS`), 역할, 필수 검사, 연결 판정 기록.
-2. **점검**: 허브와 각 프로젝트를 받아(`git clone --depth 1`) `node scripts/check-projects.mjs owner/repo=경로 …`. 엔진 버전 차이·문서 누락·스위치 미준수·연결 판정 누락이 ❌/⚠️로 나옵니다. ❌는 그 세션의 첫 일입니다.
+2. **점검**: 허브와 각 프로젝트를 받아(`git clone --depth 1`) `node scripts/check-projects.mjs owner/repo=경로 …`. 엔진 버전 차이·문서 누락·스위치 미준수·연결 판정 누락이 ❌/⚠️로 나옵니다. ❌는 그 세션의 첫 일입니다. C1(연결 판정 기록)의 ❌/⚠️는 [NEW_PROJECT 1장 연결 판정](NEW_PROJECT.md#연결-판정-등록만으로는-완료가-아님) 2·3번을 끝내 기록하는 일입니다.
 3. **인수인계**: 허브와 각 프로젝트의 `docs/PM_HANDOFF.md` — 현재 상태·결정한 것·**장애·원인**·다음 할 일.
 4. **구조·진행**: 각 프로젝트의 `docs/architecture.json`(목표 구조), `docs/roadmap.json`(인프라·진행 단계), `docs/impact-map.json`(구조 변경 ↔ 문서 규칙), `docs/ORCH_MANUAL.md`의 '이 저장소 설정' 표(환경변수 명세).
 5. **열린 일**: 저장소마다 Issue 라벨 `orch:human`(사람 할 일 — 이미 끝난 항목이 남아 있으면 확인 후 체크), `orch:blocked`(중단 — 마지막 로그 댓글이 원인), `orch:run`(진행 중), 제목 `[plan]` 열린 Issue(감사·승인 대기).

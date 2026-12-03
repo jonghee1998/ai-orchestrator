@@ -296,3 +296,30 @@ test("docs M: ORCH_MANUAL 엔진 PR 반영 주체는 PM_HANDOFF 결정과 일치
   assert.equal(c4.length, 1, `ORCH_MANUAL C4: 9장 승인 규칙 줄은 정확히 1개 (현재 ${c4.length})`);
   assert.ok(c4[0].includes("run 최종 PR") && c4[0].includes("PM이 직접 올린 PR"), "ORCH_MANUAL C4: 'run 최종 PR'·'PM이 직접 올린 PR' 필요");
 });
+
+test("docs N: 연결 판정 정적 점검은 C1 제외, C1은 기록 후 최종 판정", () => {
+  const ch = chapter(1, 2);
+  assert.ok(ch, "NEW_PROJECT.md 1장을 찾지 못함");
+  const found = lines(ch).filter((l) => l.startsWith("1. **정적 점검**"));
+  assert.equal(found.length, 1, `'1. **정적 점검**' 줄은 정확히 1개 (현재 ${found.length})`);
+  const l = found[0];
+  assert.ok(l.includes("C1을 뺀 항목에 ❌ 없음"), "① C1 제외 조건 없음");
+  assert.ok(l.includes("`## owner/repo` 블록"), "① 대상 블록 범위 없음");
+  assert.ok(l.includes("전체 요약"), "② 전체 요약 설명 없음");
+  assert.ok(l.includes("종료 코드 1"), "② 종료 코드 설명 없음");
+  assert.ok(l.includes("`connection`"), "③ connection 없음");
+  assert.ok(l.includes("`run`"), "③ run 없음");
+  assert.ok(l.includes("`control`"), "③ control 없음");
+  assert.ok(l.includes("기록한 뒤 다시 실행"), "④ 기록 후 재실행 없음");
+  assert.ok(l.includes("C1 ✅"), "⑤ C1 ✅ 없음");
+  assert.ok(l.includes("연결 완료"), "⑤ 연결 완료 없음");
+  assert.ok(l.includes("check-projects.mjs"), "⑥ 명령 없음");
+
+  const manual = section(read("docs/ORCH_MANUAL.md"), "## 0.", "## 1.");
+  assert.ok(manual, "ORCH_MANUAL.md 0장을 찾지 못함");
+  const m = lines(manual).filter((x) => x.startsWith("2. **점검**"));
+  assert.equal(m.length, 1, `0장 '2. **점검**' 줄은 정확히 1개 (현재 ${m.length})`);
+  assert.ok(m[0].includes("C1"), "0장 점검 줄에 C1 없음");
+  assert.ok(m[0].includes("NEW_PROJECT.md#연결-판정"), "0장 점검 줄에 연결 판정 링크 없음");
+  assert.ok(m[0].includes("❌는 그 세션의 첫 일입니다"), "0장 기존 문장 유지");
+});
