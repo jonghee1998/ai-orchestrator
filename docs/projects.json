@@ -33,6 +33,14 @@
       "ui": true,
       "requiredChecks": ["test", "pii", "screens", "db"],
       "connection": { "run": "#186 → #193 반영 (2026-12-01)", "control": null }
+    },
+    {
+      "repo": "jonghee1998/ai-teaching",
+      "role": "project",
+      "public": true,
+      "ui": true,
+      "requiredChecks": ["test", "pii"],
+      "connection": { "run": null, "control": null }
     }
   ],
   "excluded": [
