@@ -84,6 +84,17 @@ test("문서·형식·CI·연결 판정 누락을 잡음", () => {
   assert.equal(byId(checkProject({ ...PROJ, connection: { run: "#1", control: null } }, makeProject(), reg))["C1 연결 판정"].level, "WARN");
 });
 
+test("구조 섹션은 00(예: 수집 일정) 또는 01부터, 두 자리 오름차순", () => {
+  const d = makeProject();
+  const put = (nos) => fs.writeFileSync(path.join(d, "docs/architecture.json"), JSON.stringify({ version: 1, purpose: "p", sections: nos.map((no) => ({ no })) }));
+  put(["00", "01", "02"]);
+  assert.equal(byId(checkProject(PROJ, d, reg))["D3 로드맵·구조"].level, "OK");
+  put(["02", "01"]);
+  assert.equal(byId(checkProject(PROJ, d, reg))["D3 로드맵·구조"].level, "FAIL");
+  put(["1"]);
+  assert.equal(byId(checkProject(PROJ, d, reg))["D3 로드맵·구조"].level, "FAIL");
+});
+
 test("화면 프로젝트: 디자인 스킬이 허브와 다르면 FAIL, 같고 기준 문서가 없으면 WARN", () => {
   const d = makeProject();
   const ui = { ...PROJ, ui: true };

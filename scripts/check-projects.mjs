@@ -138,7 +138,7 @@ export function checkProject(proj, dir, registry, hubRoot = HUB_ROOT) {
   if (!isHub) {
     const ar = readJson(path.join(dir, "docs/architecture.json"));
     if (!ar.ok) d3.push(`architecture.json ${ar.err}`);
-    else if (ar.v.version !== 1 || typeof ar.v.purpose !== "string" || !Array.isArray(ar.v.sections) || ar.v.sections[0]?.no !== "01") d3.push("architecture.json 형식(version 1·purpose·섹션 01) 아님");
+    else if (ar.v.version !== 1 || typeof ar.v.purpose !== "string" || !Array.isArray(ar.v.sections) || !ar.v.sections.length || !ar.v.sections.every((s, i, a) => /^\d{2}$/.test(s?.no ?? "") && (i === 0 || s.no > a[i - 1].no)) || !["00", "01"].includes(ar.v.sections[0].no)) d3.push("architecture.json 형식(version 1·purpose·섹션 번호 00 또는 01부터 오름차순) 아님");
   }
   add("D3 로드맵·구조", d3.length ? "FAIL" : "OK", d3.length ? d3.join(", ") : "형식 맞음");
 
