@@ -1,6 +1,6 @@
 # PM 인수인계 (ai-orchestrator)
 
-_마지막 갱신: 2026-12-01 (KST)_
+_마지막 갱신: 2026-12-03 (KST)_
 
 새 대화를 시작하면 PM(Claude)은 이 파일과 각 프로젝트 저장소의 `docs/PM_HANDOFF.md`를 먼저 읽는다.
 
@@ -61,3 +61,6 @@ _마지막 갱신: 2026-12-01 (KST)_
 
 ## 다음 할 일
 1. 사소한 것(나중에): 상황판 화면 다듬기는 사용자가 정리해서 줄 예정이다.
+2. 보호 경로·PM PR: `scripts/orch/plan-next.mjs` — codexPrompt·claudePrompt 가 'done 이 아닌 첫 단계'를 전제로 하므로 roadmap.json 이 phases 없음/빈 배열, 모두 done, 보류(na) 단계만 남음인 경우에는 인수인계 '다음 할 일'·검수 지적에서 대상을 찾고, PM 전용 보호 경로 후보는 구현 계획에 넣지 않으며, 대상이 없으면 NEXT_NONE 을 쓰도록 지시 보완.
+   `scripts/orch/plan-next.test.mjs` 에 세 경우 분기 문구 단언 추가, 엔진 버전(`scripts/orch/VERSION`) 올림.
+3. 보호 경로·PM PR: `.github/workflows/deploy.yml` — 실행 요약이 태그 `prod-deployed` 가 없을 때도 n=$EVERY 를 '마지막 배포 이후 업데이트 N개'로 표시함 → 태그 있으면 기준점 이후 N개, 없으면 '기준점 없음·첫 배포'로 표시(go 판단·Hook 호출·태그 갱신 조건은 그대로).
