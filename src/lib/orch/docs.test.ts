@@ -266,3 +266,33 @@ test("docs L: ORCH_MANUAL 4장·7장 Fable 대체 순서 일치", () => {
   const w = cell.indexOf("대기");
   assert.ok(o >= 0 && s >= 0 && w >= 0 && o < s && s < w, `4장 순서 ${o} ${s} ${w}`);
 });
+
+test("docs M: ORCH_MANUAL 엔진 PR 반영 주체는 PM_HANDOFF 결정과 일치", () => {
+  const manual = read("docs/ORCH_MANUAL.md");
+  const handoff = read("docs/PM_HANDOFF.md");
+  assert.ok(!manual.includes("PM의 PR을 사람이 반영"), "ORCH_MANUAL C0: 옛 문구 'PM의 PR을 사람이 반영' 남음");
+
+  const common =
+    "사용자가 반영하는 경우는 세션 권한 설정이 반영을 막을 때, 실전 매매·주문 코드 변경, 운영 DB 적용·운영 배포 되돌리기처럼 저장소 밖 운영 작업뿐";
+  const check = (name: string, text: string, prefix: string, end: string): void => {
+    const found = lines(text).filter((l) => l.startsWith(prefix));
+    assert.equal(found.length, 1, `${name}: '${prefix}' 줄은 정확히 1개 (현재 ${found.length})`);
+    const l = found[0].replace(/\*\*/g, "");
+    assert.ok(l.includes("PM이 올린 PR(보호 경로·엔진 포함)은"), `${name} C1: 적용 범위 없음`);
+    assert.equal(l.split("PM이 직접 반영").length - 1, 1, `${name} C2: 'PM이 직접 반영'은 정확히 1번`);
+    assert.ok(/CI 통과 \+ Codex\(불가 시 Opus\) 검수 지적 없음이면 PM이 직접 반영/.test(l), `${name} C2: 조건 문장 불일치`);
+    for (const w of ["관계없이", "무관", "상관없이"]) assert.ok(!l.includes(w), `${name} C2: '${w}' 있음`);
+    assert.equal(l.split("사용자가 반영하는 경우는").length - 1, 1, `${name} C3: '사용자가 반영하는 경우는'은 정확히 1번`);
+    const i = l.indexOf("사용자가 반영하는 경우는");
+    const j = l.indexOf(".", i);
+    assert.ok(j >= 0, `${name} C3: 마침표 없음`);
+    const sentence = l.slice(i, j + 1).replace(/\(\d\)\s*/g, "").replace("(PM이 링크 제공)", "");
+    assert.equal(sentence, `${common}${end}`, `${name} C3: 예외 문장 불일치`);
+  };
+  check("ORCH_MANUAL", manual, "자동 모드에서도 바뀌지 않는 것", "입니다.");
+  check("PM_HANDOFF", handoff, "- 반영 권한(", "이다.");
+
+  const c4 = lines(manual).filter((l) => l.startsWith("- 자동 모드가 꺼져 있으면 사용자 승인 없이"));
+  assert.equal(c4.length, 1, `ORCH_MANUAL C4: 9장 승인 규칙 줄은 정확히 1개 (현재 ${c4.length})`);
+  assert.ok(c4[0].includes("run 최종 PR") && c4[0].includes("PM이 직접 올린 PR"), "ORCH_MANUAL C4: 'run 최종 PR'·'PM이 직접 올린 PR' 필요");
+});
