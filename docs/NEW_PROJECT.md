@@ -2,11 +2,13 @@
 
 > **원칙: 아래 1→2→3→4 순서를 지키지 않으면 작업(계획 Issue 승인 요청·구현)을 시작하지 않습니다.**
 
-공통 운영 방법은 [ORCH_MANUAL.md](ORCH_MANUAL.md)에 있고, 이 문서는 새 저장소를 오케스트레이터에 올리는 순서만 적습니다. 참고 예시: [jonghee1998/Personal-dashboard](https://github.com/jonghee1998/Personal-dashboard).
+공통 운영 방법은 [ORCH_MANUAL.md](ORCH_MANUAL.md)에 있고, 이 문서는 새 저장소를 오케스트레이터에 올리는 순서만 적습니다. 참고 예시: [jonghee1998/Personal-dashboard](https://github.com/jonghee1998/Personal-dashboard). 기존 프로젝트도 같은 기준으로 `node scripts/check-projects.mjs`가 점검합니다([ORCH_MANUAL 0장](ORCH_MANUAL.md#0-새-pm-세션-시작-필수-조회)).
+
+**모든 프로젝트 공통 표준(필수)**: 같은 저장소 구조(엔진·워크플로·문서 위치), 개발 룰북(`CLAUDE.md`·`AGENTS.md`), AI 팀 연결(엔진 + 스위치 관문 `scripts/orch/gate.mjs`), 디자인 방법론(Impeccable + `PRODUCT.md`·`DESIGN.md`), 로드맵(`docs/roadmap.json`)·아키텍처(`docs/architecture.json`) 양식, 환경변수 명세('이 저장소 설정' 표), 구조 변경 정합성 규칙(`docs/impact-map.json`, [ORCH_MANUAL 11장](ORCH_MANUAL.md#11-구조정책-변경은-하나의-작업)).
 
 | 단계 | 누가 | 끝난 기준 |
 | --- | --- | --- |
-| 1. 기본 환경 | 사용자(저장소·Secrets·설정) + PM(파일 설치) | 엔진·CI가 돌고 상황판에 프로젝트 카드가 보이며 AI 팀 탭에 '값이 다름'이 없음(8번 스위치를 기존 프로젝트와 같게 넣은 뒤 확인), main 보호 규칙에 CI 잡이 필수 검사로 지정됨 |
+| 1. 기본 환경 | 사용자(저장소·Secrets·설정) + PM(파일 설치) | 엔진·CI가 돌고 상황판에 프로젝트 카드가 보이며 AI 팀 탭에 '값이 다름'이 없음(8번 스위치를 기존 프로젝트와 같게 넣은 뒤 확인), main 보호 규칙에 CI 잡이 필수 검사로 지정됨, **연결 판정(아래) 통과** |
 | 2. 상황판 진행 단계 | PM | 프로젝트 탭에 인프라 체크리스트와 진행 단계가 보임 |
 | 3. 아키텍처 확인 | PM 작성 → 사용자 확인 | 구조 탭에서 사용자가 "확인"이라고 답함 |
 | 4. 작업 시작 | PM → 사용자 승인 → AI 팀 | 진행 단계 순서대로 계획이 반영됨, `docs/PM_HANDOFF.md`가 최신 |
@@ -14,23 +16,40 @@
 ## 1. 기본 환경
 
 - **누가**: 저장소 생성·Secrets·GitHub 설정·상황판 서버 설정은 사용자, 엔진·문서 파일 복사는 PM.
-- **끝난 기준**: 첫 PR에서 `ci`가 통과하고, main 보호 규칙에 CI 잡이 필수 검사(required status checks)로 지정되어 있고, 8번의 스위치 변수(`ORCH_AUTO` 포함)를 기존 프로젝트와 같게 넣은 뒤 상황판 프로젝트 탭에 새 카드가, AI 팀 탭에 '일부 프로젝트 값이 다름' 표시가 없음.
+- **끝난 기준**: 첫 PR에서 `ci`가 통과하고, 아래 '연결 판정' 세 가지가 끝나 `docs/projects.json`에 기록되고, main 보호 규칙에 CI 잡이 필수 검사(required status checks)로 지정되어 있고, 8번의 스위치 변수(`ORCH_AUTO` 포함)를 기존 프로젝트와 같게 넣은 뒤 상황판 프로젝트 탭에 새 카드가, AI 팀 탭에 '일부 프로젝트 값이 다름' 표시가 없음.
 
 1. **저장소 생성** — 공개/비공개를 정합니다.
    - 실데이터(개인정보·실제 주소·키)가 들어갈 수 있으면 비공개.
    - 공개 저장소는 GitHub Actions 시간이 무제한, 비공개는 월 한도가 있으므로 엔진이 자주 도는 프로젝트는 공개가 유리합니다. 공개로 할 때는 문서·테스트 픽스처에 실데이터를 쓰지 않습니다.
-2. **엔진 설치** — 기존 프로젝트에서 그대로 복사합니다.
-   - `scripts/orch/` 전체와 `.github/workflows/`의 엔진 워크플로 13개: `claude-review.yml`, `claude-work.yml`, `cleanup-branches.yml`, `codex-login.yml`, `final-sync.yml`, `idea-review.yml`, `orchestrator.yml`, `plan-next.yml`, `plan-review.yml`, `plan-revise.yml`, `pm-unblock.yml`, `usage.yml`, `wait.yml`.
+2. **엔진 설치** — 허브에서 `node scripts/sync-engine.mjs 새저장소경로`로 복사합니다(엔진 버전은 `scripts/orch/VERSION`, 목록은 `docs/projects.json`의 `engine`).
+   - `scripts/orch/` 전체(관문 `gate.mjs`, 정합성 검사 `doc-sync.mjs`, 개인정보 검사 `pii-scan.mjs` 포함)와 `.github/workflows/`의 공통 엔진 워크플로 11개: `claude-review.yml`, `claude-work.yml`, `cleanup-branches.yml`, `codex-login.yml`, `final-sync.yml`, `orchestrator.yml`, `plan-next.yml`, `plan-review.yml`, `plan-revise.yml`, `pm-unblock.yml`, `wait.yml`.
+     - 허브 전용(프로젝트에는 설치하지 않음): `usage.yml`(사용량은 계정 전체라 한 곳에서만), `idea-review.yml`(아이디어함은 허브에만).
+     - 엔진 밖에서 AI(claude-code-action·Codex)를 부르는 프로젝트 워크플로는 AI 단계 앞에 `node scripts/orch/gate.mjs <sonnet|opus|fable|codex>`를 두고 `run`이 `true`일 때만 실행하며 모델은 출력 `args`를 씁니다. 그래야 상황판 스위치(일시정지·모델 OFF·시간대)가 엔진과 똑같이 적용됩니다.
      - 선택: `deploy.yml` — Vercel Deploy Hook으로 운영 배포하는 프로젝트만 설치하고, 이때 저장소 Secret `VERCEL_DEPLOY_HOOK`을 함께 설정합니다. 시크릿 없이 설치하면 main 반영 때 배포 잡이 실패합니다.
-   - `ci.yml`: 워크플로 `name`을 **`ci`**로 둡니다. `orchestrator.yml`의 `workflow_run`이 이 이름의 워크플로가 끝날 때 엔진을 깨우기 때문입니다. 최종 판정은 이름이 아니라 PR head 커밋(head SHA)에 생긴 check run 결과(엔진 자체 검사 advance·work·publish 제외)로 하므로, `ci.yml`은 `pull_request`에서 돌아 PR head SHA에 check run을 남겨야 합니다(check run이 하나도 없으면 엔진이 계속 기다립니다). 테스트와 함께 개인정보 검사 단계(실데이터·키 값이 커밋되지 않았는지)를 넣습니다.
+   - `ci.yml`: 워크플로 `name`을 **`ci`**로 둡니다. `test` 잡에 `node scripts/orch/doc-sync.mjs "$BASE"`(구조 변경 정합성·환경변수 명세, [ORCH_MANUAL 11장](ORCH_MANUAL.md#11-구조정책-변경은-하나의-작업))와 공개 저장소면 `pii` 잡(`scripts/orch/pii-scan.mjs`)을 넣습니다. `orchestrator.yml`의 `workflow_run`이 이 이름의 워크플로가 끝날 때 엔진을 깨우기 때문입니다. 최종 판정은 이름이 아니라 PR head 커밋(head SHA)에 생긴 check run 결과(엔진 자체 검사 advance·work·publish 제외)로 하므로, `ci.yml`은 `pull_request`에서 돌아 PR head SHA에 check run을 남겨야 합니다(check run이 하나도 없으면 엔진이 계속 기다립니다). 테스트와 함께 개인정보 검사 단계(실데이터·키 값이 커밋되지 않았는지)를 넣습니다.
    - Python 패키지가 필요한 프로젝트: 저장소 루트에 `requirements.txt`를 두면 구현·검수 환경(claude-work·claude-review)이 Python 3.12를 준비하고 `pip install -r requirements.txt`를 실행합니다. 구현 AI는 `python3`를 실행할 수 있고, `npm test`가 pytest를 함께 돌리게 하면 CI·검수가 같은 기준을 씁니다. `requirements.txt`가 없으면 이 단계는 건너뜁니다.
-3. **CLAUDE.md·AGENTS.md** — 구현 Claude와 Codex 검수가 읽는 규칙. 이 저장소 파일을 기준으로 스택·수정 금지 경로만 바꿉니다.
+3. **문서 묶음** — 기존 프로젝트(Personal-dashboard)를 본으로 스택·금지 경로·고유 규칙만 바꿉니다.
+   - `CLAUDE.md`·`AGENTS.md`: 구현·검수 규칙. 공통 절 '구조 변경'(코드와 영향 문서를 같은 계획에서 갱신)과, 화면이 있으면 '디자인 스킬 Impeccable' 절.
+   - 디자인(화면이 있는 프로젝트): `.claude/skills/impeccable`을 허브와 같은 내용으로 두고(sync-engine이 복사, check-projects가 대조), `PRODUCT.md`·`DESIGN.md`는 첫 화면 계획의 첫 스텝에서 Impeccable 형식으로 씁니다.
+   - `docs/ORCH_MANUAL.md`: 허브 매뉴얼 링크 + 이 저장소만의 차이 + **'## 이 저장소 설정'** 표(형식은 허브 매뉴얼 8장 표, 고유 Secrets·Variables·외부 서비스 환경변수의 이름·위치·쓰는 곳 — 값은 쓰지 않음, 확인 안 된 설정은 '미확인').
+   - `docs/impact-map.json`: 구조 변경 ↔ 문서 규칙(`rules`), 설정표 위치(`envDoc`), 앱 코드 폴더(`codeDirs`), 프로젝트 예외.
+   - `docs/PM_HANDOFF.md`: 절 '## 현재 상태'·'## 결정한 것'·'## 장애·원인'·'## 다음 할 일'.
 4. **Secrets** — 설정 위치와 권한은 [ORCH_MANUAL 8장 '처음 한 번 설정'](ORCH_MANUAL.md#8-처음-한-번-설정-저장소마다) 표를 따릅니다: `CLAUDE_CODE_OAUTH_TOKEN`, `BOT_PAT`, `CODEX_AUTH_KEY`(Codex 사용량, [사용량](ORCH_MANUAL.md#사용량은-어떻게-재나요) 절), `NTFY_TOPIC`(선택).
 5. **외부 PR 승인 설정** — Settings → Actions → General에서 외부 기여자 PR의 워크플로는 승인 후에만 실행되게 둡니다(공개 저장소 필수).
 6. **라벨** — `orch:*` 라벨은 첫 실행 때 자동 생성되지만, 사용자가 처음 `orch:go`를 붙이려면 미리 있어야 합니다. **라벨이 없으면 PM이 만듭니다.**
 7. **상황판 등록** — 상황판 서버 설정 `ORCH_REPOS`에 저장소를 추가하고, `ORCH_GITHUB_TOKEN`에 새 저장소 권한을 더합니다. 필요한 권한은 [ORCH_MANUAL 10장 토큰 권한 표](ORCH_MANUAL.md#10-모바일-상황판-ai-orchestrator-앱)를 따릅니다.
 8. **스위치 초기화** — 새 저장소의 `ORCH_SONNET`·`ORCH_OPUS`·`ORCH_FABLE`·`ORCH_CODEX`·`ORCH_PAUSED`·`ORCH_WINDOW`·`ORCH_AUTO`·`ORCH_CODEX_DEV`는 **상황판 스위치(전체 쓰기)를 쓰지 않고**, 그 저장소의 Settings → Secrets and variables → Actions → Variables([ORCH_MANUAL 4장](ORCH_MANUAL.md#4-끄고-켜기-onoff))에서만 기존 프로젝트와 같은 값으로 넣습니다. 상황판 스위치는 등록된 모든 프로젝트에 적용되어 기존 프로젝트 설정까지 바꾸기 때문입니다. 넣은 뒤 상황판 AI 팀 탭에서 '값이 다름' 표시가 없는지 확인합니다. `ORCH_AUTO`는 기본이 off이므로 기존 프로젝트가 on이면 새 저장소에도 on으로 넣어야 값이 같아지고 4장의 자동 시작이 동작합니다. `ORCH_FABLE`는 기본이 on이므로 기존 프로젝트가 off면 새 저장소에도 off로 넣어야 값이 같아집니다.
 9. **main 보호·필수 검사** — 저장소 Settings → Rules(또는 Branches)에서 main 규칙을 만들어 삭제·강제 push를 막고, 필수 검사(required status checks)에 그 프로젝트 `ci.yml`의 잡 이름을 지정합니다(이 저장소 예: `test`·`screens`). 엔진은 최종 PR head SHA에 그 시점까지 등록된 check run만 보고 판정하므로(`scripts/orch/main.mjs` evaluateFinal → `core.mjs` ciVerdict), 프로젝트 CI가 아직 등록되지 않았을 때 다른 검사만 성공해 있으면 머지를 시도할 수 있고, 필수 검사가 이 머지를 막습니다. 사람이 확인하는 항목은 [보안 점검표](SECURITY_CHECKLIST.md)의 'main 브랜치 보호 (필수 검사 포함)'입니다.
+
+10. **등록부** — 허브 `docs/projects.json`에 저장소·역할·공개 여부·화면 여부·필수 검사를 추가합니다(7번 `ORCH_REPOS`와 같은 목록).
+
+### 연결 판정 (등록만으로는 완료가 아님)
+
+아래 세 가지를 모두 통과해야 "연결 완료"이고, 결과(실행 Issue 번호·날짜)를 `docs/projects.json`의 `connection`에 적습니다. 기존 프로젝트도 같은 기준입니다.
+
+1. **정적 점검**: 허브에서 `node scripts/check-projects.mjs owner/repo=경로`가 ❌ 없이 끝남(엔진 버전·워크플로·CI·스위치 관문·문서·디자인).
+2. **실제 AI 팀 실행**: 작은 연결 테스트 계획(문서 한 줄·테스트 하나 수준, 스텝 1~2개)이 계획 감사 → 시작 → Claude 구현 → Codex(또는 Opus) 검수 → CI → 최종 반영까지 가서 Issue에 `orch:done`이 붙음. 상황판 '지금 일하는 AI'에 그 프로젝트가 보였는지도 확인합니다.
+3. **스위치 제어**: 상황판 AI 팀 탭에서 **전체 일시정지**를 켠 상태로 새 계획에 `orch:go`를 붙이면 Issue에 '⏸️ 대기'가 남고(엔진 밖 AI 워크플로는 실행 요약에 '⏸️ AI 단계 건너뜀'), 끄면 다음 순찰 또는 상황판의 엔진 깨우기로 이어서 진행됨. AI 팀 탭에 '일부 프로젝트 값이 다름'이 없어야 합니다.
 
 ## 2. 상황판 진행 단계
 
@@ -73,6 +92,8 @@
 | 좌표 | 유한한 숫자, `x ≥ 0`·`y ≥ 0`, `w`·`h` 양수, `x+w ≤ 300`, `y+h ≤ height`, `height`는 40~1200 정수, 점도 그림 안 → 아니면 그 상자·화살표만 버림 |
 | 렌더 | 모든 문자열은 텍스트로만 표시 (HTML 해석 안 함) |
 
+섹션 번호는 두 자리 오름차순으로 `01`(목표 구조)부터 시작합니다. **외부에서 데이터를 받는 프로젝트**(수집기·예약 수집·동기화가 있는 경우)는 맨 위에 `00` '수집 일정' 섹션을 둡니다. 형식은 표 `데이터 | 수집 | 반영`(데이터 종류마다 한 줄)만 둡니다. 시각은 화면의 '지연' 판정 코드와 같은 값을 쓰고 테스트로 대조합니다(예: Personal-dashboard `SYNC_SCHEDULE`). `check-projects.mjs`는 첫 섹션이 `00` 또는 `01`인지 확인합니다.
+
 짧은 가짜 예시:
 
 ```json
@@ -106,4 +127,5 @@
 1. 진행 단계 순서대로 진행합니다: **계획 → 감사 → 사용자 승인(`orch:go`) → 구현·검수 → 반영** ([ORCH_MANUAL 2장](ORCH_MANUAL.md#2-새-작업-시작하기)).
    - **자동 모드**(`ORCH_AUTO` 켜짐, [ORCH_MANUAL 자동 모드 절](ORCH_MANUAL.md#자동-모드-orch_auto-상황판-ai-팀-탭-스위치)): 감사 OK면 바로 시작합니다. 감사가 '수정 필요'면 PM이 계획을 고칩니다. (가) 계획을 실제로 바꾸면 다시 감사하고, (나) PM이 바꿀 것이 없다고 판단해 같은 계획을 내면 마지막 라운드 전이라도 기존 계획 그대로 시작하며, (다) 고친 계획을 제대로 쓰지 못하면(형식 오류 등) 마지막 라운드 전에는 멈추고 Issue에 사람 판단을 남깁니다. 마지막(3) 라운드에서는 고쳤든 못 고쳤든(못 고치면 기존 계획) 재감사 없이 시작합니다. 즉 감사가 '수정 필요'여도 기존 계획이 자동으로 시작될 수 있습니다. 이때 `orch:go`는 사람이 아니라 엔진이 소유자 계정 토큰 `BOT_PAT`로 붙이므로 아래 소유자 확인 규칙을 그대로 통과합니다. 최종 PR은 위험 등급과 상관없이 CI 통과 뒤 자동 반영됩니다.
 2. 계획 Issue는 **저장소 소유자 계정으로 게시**해야 엔진이 시작합니다. 엔진은 Issue 작성자와 라벨을 붙인 사람이 모두 소유자인지 확인하므로, **승인 라벨 `orch:go`는 저장소 소유자만 붙입니다.**
-3. PM은 프로젝트 시작 때 `docs/PM_HANDOFF.md`를 처음 만들고(목표·진행 단계·결정 사항·다음 할 일), 대화가 끝날 때마다 갱신합니다.
+3. PM은 프로젝트 시작 때 `docs/PM_HANDOFF.md`를 처음 만들고(현재 상태·결정한 것·장애·원인·다음 할 일), 대화가 끝날 때마다 갱신합니다. 멈춤·실패가 있었으면 '장애·원인'에 날짜·증상·원인·조치를 한 줄씩 남깁니다(다음 세션이 같은 원인을 다시 찾지 않게).
+4. 구조·정책을 바꾸는 작업은 [ORCH_MANUAL 11장](ORCH_MANUAL.md#11-구조정책-변경은-하나의-작업)대로 코드·설정·문서·상황판을 한 작업으로 끝냅니다.

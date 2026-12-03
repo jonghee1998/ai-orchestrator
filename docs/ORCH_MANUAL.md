@@ -2,13 +2,24 @@
 
 코드를 직접 읽지 않아도 운영할 수 있도록 쓴 사용 설명서입니다. 저장소마다 같은 엔진(`scripts/orch/` + 엔진 워크플로, 설치 목록은 [NEW_PROJECT.md](NEW_PROJECT.md)의 1장 2번 '엔진 설치')이 설치되어 있고, 이 문서는 그 공통 사용법입니다.
 
-새 프로젝트(저장소)를 올릴 때는 먼저 [새 프로젝트 시작 절차](NEW_PROJECT.md)를 순서대로 따릅니다.
+새 프로젝트(저장소)를 올릴 때는 먼저 [새 프로젝트 시작 절차](NEW_PROJECT.md)를 순서대로 따릅니다. 구조·정책을 바꿀 때는 [11장](#11-구조정책-변경은-하나의-작업)을 따릅니다.
+
+## 0. 새 PM 세션 시작 (필수 조회)
+
+새 Claude 대화(PM 세션)는 이전 대화를 기억하지 못합니다. **아래를 끝내기 전에는 계획·수정·답변을 시작하지 않습니다.** 프로젝트 저장소의 `CLAUDE.md`가 이 절을 가리킵니다.
+
+1. **등록부**: 허브의 [`docs/projects.json`](projects.json) — 관리 프로젝트 목록(= 상황판 `ORCH_REPOS`), 역할, 필수 검사, 연결 판정 기록.
+2. **점검**: 허브와 각 프로젝트를 받아(`git clone --depth 1`) `node scripts/check-projects.mjs owner/repo=경로 …`. 엔진 버전 차이·문서 누락·스위치 미준수·연결 판정 누락이 ❌/⚠️로 나옵니다. ❌는 그 세션의 첫 일입니다.
+3. **인수인계**: 허브와 각 프로젝트의 `docs/PM_HANDOFF.md` — 현재 상태·결정한 것·**장애·원인**·다음 할 일.
+4. **구조·진행**: 각 프로젝트의 `docs/architecture.json`(목표 구조), `docs/roadmap.json`(인프라·진행 단계), `docs/impact-map.json`(구조 변경 ↔ 문서 규칙), `docs/ORCH_MANUAL.md`의 '이 저장소 설정' 표(환경변수 명세).
+5. **열린 일**: 저장소마다 Issue 라벨 `orch:human`(사람 할 일 — 이미 끝난 항목이 남아 있으면 확인 후 체크), `orch:blocked`(중단 — 마지막 로그 댓글이 원인), `orch:run`(진행 중), 제목 `[plan]` 열린 Issue(감사·승인 대기).
+6. 위에서 알게 된 것과 인수인계가 다르면 인수인계를 먼저 고칩니다(사실 = 코드·Issue, 문서는 그 요약).
 
 ## 1. 한눈에 보기
 
 | 역할 | 누가 | 하는 일 |
 | --- | --- | --- |
-| PM | Claude | 요구를 듣고 계획 Issue를 씀, 멈추면 Codex PM 이 바로 진단, 풀 수 있으면 재개(자동 모드·Codex 켜짐일 때), 판단이 필요할 때만 알림 |
+| PM | Claude | 새 세션은 0장 필수 조회부터, 요구를 듣고 계획 Issue를 씀, 멈추면 Codex PM 이 바로 진단, 풀 수 있으면 재개(자동 모드·Codex 켜짐일 때), 판단이 필요할 때만 알림 |
 | 구현 | Claude Sonnet / Opus | 스텝 하나씩 구현 (모델은 스텝마다 자동 선택, 7장) |
 | 검수 | Codex (기본) → 안 되면 Claude Opus | 스텝 PR을 작성자와 분리된 세션에서 검수 |
 | 자동 검사 | GitHub Actions CI | `npm test` 등 |
@@ -147,13 +158,33 @@ GitHub 저장소 **Settings → Secrets and variables → Actions → Variables*
 
 새 저장소 전체 순서(기본 환경 → 진행 단계 → 아키텍처 확인 → 작업 시작)는 [새 프로젝트 시작 절차](NEW_PROJECT.md)를 봅니다.
 
-| 설정 | 위치 | 내용 |
-| --- | --- | --- |
-| `CLAUDE_CODE_OAUTH_TOKEN` | Secrets | Claude 구독 실행 토큰 (`claude setup-token`) |
-| `BOT_PAT` | Secrets | Fine-grained PAT, 이 저장소: Contents / Issues / Pull requests Read and write |
-| `NTFY_TOPIC` (선택) | Secrets | 완료·중단 폰 알림 |
-| Codex Code review | Codex 설정 | 이 저장소 켜기 |
-| 라벨 | 자동 | `orch:*` 라벨은 첫 실행 때 자동 생성 |
+아래 표가 **허브(이 저장소)와 모든 프로젝트 공통 설정의 명세**입니다. 각 프로젝트의 고유 설정(DB·외부 API 키 등)은 그 저장소 `docs/ORCH_MANUAL.md`의 '이 저장소 설정' 표에 같은 형식으로 둡니다. CI의 정합성 검사(`scripts/orch/doc-sync.mjs`, 11장)가 워크플로·코드가 실제로 읽는 이름이 표에 모두 있는지 확인합니다. 값은 어디에도 적지 않습니다.
+
+| 이름 | 종류 · 설정 위치 | 쓰는 곳 | 없거나 틀리면 |
+| --- | --- | --- | --- |
+| `CLAUDE_CODE_OAUTH_TOKEN` | Secret · 저장소마다 | 엔진(구현·검수·PM), 엔진 밖 AI 워크플로 | Claude 단계 실패 |
+| `BOT_PAT` | Secret · 저장소마다 (Fine-grained PAT, 이 저장소 Contents·Issues·Pull requests 읽기·쓰기) | 엔진(PR·라벨·자동 시작), 계획 Issue 게시 | 엔진이 PR·라벨을 못 씀 |
+| `CODEX_AUTH_KEY` | Secret · 저장소마다 (20자 이상 아무 문자열) | `codex-login`·Codex 검수·감사, 허브 `usage` | Codex 대신 Opus가 검수 |
+| `NTFY_TOPIC` | Secret · 선택 (2026-11 쓰지 않기로 함) | 엔진 폰 알림 | 알림만 생략 |
+| `VERCEL_DEPLOY_HOOK` | Secret · 허브(그리고 `deploy.yml`을 둔 저장소) | `deploy` | 배포 잡 실패 |
+| `ORCH_SONNET`·`ORCH_OPUS`·`ORCH_FABLE`·`ORCH_CODEX`·`ORCH_PAUSED`·`ORCH_CODEX_DEV`·`ORCH_AUTO`·`ORCH_WINDOW` | Variable · 저장소마다, 상황판 스위치가 등록 저장소 전체에 씀 | 엔진, 엔진 밖 AI 워크플로(`scripts/orch/gate.mjs`), 상황판 AI 팀 탭 | 4장 기본값 |
+| `ORCH_DAILY_PLANS` | Variable · 선택 | `plan-next` 하루 자동 계획 상한(기본 8) | 기본값 |
+| `ORCH_DEPLOY_EVERY` | Variable · 선택 | `deploy` 배포 간격(기본 10) | 기본값 |
+| `ORCH_REPOS` | Vercel(상황판) · 서버 | 상황판이 읽고 스위치를 쓰는 저장소 목록 = `docs/projects.json` | 카드·스위치 대상 누락 |
+| `ORCH_GITHUB_TOKEN` | Vercel(상황판) · 서버 (권한은 10장 표) | 상황판 읽기·쓰기 | 읽기만(아래 토큰) |
+| `GITHUB_READ_TOKEN` | Vercel(상황판) · 선택 | 상황판 읽기 대체 | — |
+| `GITHUB_TOKEN` | Vercel(상황판) · 선택 | 상황판 읽기 마지막 대체 | — |
+| `GITHUB_REPO` | Vercel(상황판) · 선택 | `ORCH_REPOS`가 없을 때 저장소 하나 | — |
+| `ORCH_APP_URLS` | Vercel(상황판) · 선택 | 카드 '화면 열기' 주소(10장) | 링크 없음 |
+| `ORCH_SELF_REPO` | Vercel(상황판) · 선택 | 상황판 자기 저장소(기본 jonghee1998/ai-orchestrator) | 기본값 |
+| `ORCH_GITHUB_API` | Vercel(상황판) · 테스트 전용 | 화면 테스트의 가짜 GitHub 주소 | 실제 GitHub |
+| `ADMIN_USERNAME`·`ADMIN_PASSWORD_HASH` | Vercel(상황판) · 서버 비밀 | 관리자 로그인([ADMIN_LOGIN.md](ADMIN_LOGIN.md)) | 로그인 불가 |
+| `CONTROL_ADMIN_TOKEN`·`CONTROL_READ_TOKEN`·`CONTROL_SESSION_EPOCH` | Vercel(상황판) · 서버 비밀 | 세션 서명·`/api/orch` 인증 | 쓰기 불가 |
+| `CRON_SECRET` | Vercel(상황판) · 선택 | `/api/reconcile` 예약 호출 인증 | 관리자 토큰만 |
+| `LOGIN_TRUST_PROXY` | Vercel(상황판) · 선택 | 로그인 제한의 클라이언트 주소 판별 | Vercel 기본 |
+| `NEXT_PUBLIC_PM_CHAT_URL` | Vercel(상황판) · 공개값 | PM 대화 바로가기 | claude.ai |
+
+연결 관계: 상황판 스위치 → (`ORCH_GITHUB_TOKEN`, Variables 쓰기) → 저장소 Variables `ORCH_*` → 엔진·엔진 밖 AI 워크플로가 실행할 때마다 읽음. Codex Code review(Codex 설정에서 저장소 켜기)와 `orch:*` 라벨(첫 실행 때 자동 생성)은 GitHub 밖·자동 설정이라 표에 없습니다.
 
 ## 9. 안전장치 (하지 않는 것)
 
@@ -225,3 +256,28 @@ Vercel 자동 배포는 꺼져 있습니다(`vercel.json`). 무료 플랜의 하
 - 의견만 내고 코드는 바꾸지 않습니다. 하기로 정하면 PM이 계획 Issue로 옮깁니다.
 - 상황판 PM 브리핑 탭의 '아이디어함'에서 일자·항목·내 의견·종합 의견을 봅니다. 프로젝트가 여러 개면 위 칩으로 걸러 봅니다.
 - 관리자 로그인에서는 '아이디어 적기'(항목 80자 + 내 의견 4000자)로 바로 등록합니다. 등록 후 1~3분 뒤 의견이 붙습니다. 서버 쓰기 토큰(`ORCH_GITHUB_TOKEN`)이 필요합니다.
+
+## 11. 구조·정책 변경은 하나의 작업
+
+구조·기술 스택·인증·환경변수·AI 팀 연결·디자인·배포 방식·운영 정책을 바꾸는 일은 **코드만 바꾸고 끝내지 않습니다.** 아래를 한 계획(또는 명시적으로 이어진 계획 묶음)으로 관리하고, 하나라도 빠지면 완료가 아닙니다.
+
+흐름: 구조 변경 → **영향 범위 파악** → 코드·설정 수정 → 관련 문서 갱신 → 정합성 검증(CI) → 상황판 반영.
+
+| 함께 갱신할 것 | 파일 (저장소마다) |
+| --- | --- |
+| 실제 코드·환경변수 연결 | 코드, 워크플로, '이 저장소 설정' 표(허브는 8장 표) |
+| 상황판 아키텍처·로드맵 | `docs/architecture.json`, `docs/roadmap.json` (허브 구조 탭은 화면 코드) |
+| 개발 룰북·운영 매뉴얼 | `CLAUDE.md`, `AGENTS.md`, `docs/ORCH_MANUAL.md`, (허브) `docs/NEW_PROJECT.md` |
+| 디자인 규격·설명서 | `PRODUCT.md`, `DESIGN.md`, 프로젝트 디자인 문서 |
+| PM 인수인계 | `docs/PM_HANDOFF.md` (결정한 것·장애·원인) |
+| 테스트·CI 기준 | 테스트, `ci.yml`, `docs/impact-map.json`, (허브) `docs/projects.json` |
+
+1. **계획에서**: PM은 계획 `context`에 '영향 파일' 목록(위 표 기준, 지금 상태와 목표 상태를 구분)을 적고, 문서 갱신을 마지막 스텝 또는 같은 스텝의 `done_when`에 넣습니다. 운영 설정(비밀값·외부 콘솔)은 문서로 바꾸지 않고 '사람 할 일'로 남기며, 확인 전에는 문서에 '미확인'으로 적습니다.
+2. **CI에서 (결정적 검사, AI 호출 없음)**: 모든 저장소 `ci.yml`의 `test` 잡이 `node scripts/orch/doc-sync.mjs`를 돌립니다.
+   - 영향 규칙(`docs/impact-map.json`의 `rules`: `when` 경로가 바뀌면 `must` 파일 중 하나도 바뀌어야 함). main으로 가는 PR과 main push에서는 **실패 = 최종 반영 안 됨**, 스텝 PR에서는 경고만(문서는 뒤 스텝에 넣어도 됨). 정말 영향이 없으면 그 커밋 메시지에 `Docs-Impact: none - 이유`를 남기고 검수가 그 이유를 봅니다(면제는 그 커밋이 바꾼 파일에만, 같은 파일을 다른 커밋도 바꿨으면 면제 안 됨).
+   - 환경변수 명세: 워크플로의 `secrets.*`·`vars.*`와 앱 코드(`codeDirs`)가 읽는 이름이 `envDoc` 표에 모두 있어야 합니다(값은 읽지 않음). 항상 실패 처리.
+   - 프로젝트별 예외는 그 저장소 `impact-map.json`에만 둡니다(`except`, `envIgnore`, `envExternal`).
+3. **공통 엔진을 바꾸면**: 허브에서 `scripts/orch/VERSION`을 올리고(영향 규칙이 강제), 패치노트에 적고, `node scripts/sync-engine.mjs 프로젝트경로`로 각 프로젝트에 같은 파일을 복사해(등록부 `ui: true`면 디자인 스킬도) 프로젝트마다 동기화 PR을 엽니다. 프로젝트 고유 파일(`ci.yml`, 엔진 밖 워크플로, `impact-map.json`)은 건드리지 않습니다. `check-projects.mjs`가 버전·내용 차이를 보여 줍니다.
+4. **상황판 반영**: 상황판은 각 저장소 main의 `roadmap.json`·`architecture.json`을 그대로 읽고, 읽기 실패는 '로드맵 읽기 실패'처럼 그대로 표시합니다. PM은 완료·변경 사실을 만들어 넣지 않고, 반영된 커밋 기준으로만 상태를 바꿉니다.
+5. **새 세션에서**: 0장 절차가 `impact-map.json`과 설정표를 읽게 하므로, 바뀐 구조를 다음 PM이 같은 경로로 찾습니다.
+

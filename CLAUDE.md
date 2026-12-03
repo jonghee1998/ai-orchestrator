@@ -15,6 +15,13 @@
 - 인증(`src/lib/session`, `src/app/api/_auth.ts`, `src/lib/control/auth.ts`)과 DB(지금은 없음, 새로 추가하는 것 포함)는 지시에 명시된 경우에만 수정합니다.
 - 토큰·비밀번호·개인정보를 코드, 테스트 픽스처, 로그에 넣지 않습니다.
 - 운영 방식은 [docs/ORCH_MANUAL.md](docs/ORCH_MANUAL.md)를 따릅니다.
+- **PM 세션(사람과 대화하는 Claude)**은 무엇보다 먼저 [ORCH_MANUAL 0장 '새 PM 세션 시작'](docs/ORCH_MANUAL.md#0-새-pm-세션-시작-필수-조회) 필수 조회를 합니다.
+
+## 구조 변경 (모든 프로젝트 공통)
+
+- 구조·스택·인증·환경변수·AI 팀 연결·디자인·배포·운영 정책을 바꾸는 스텝은 지시에 적힌 영향 문서(아키텍처·로드맵·룰북·매뉴얼·디자인 문서·인수인계·테스트)도 함께 고칩니다. 규칙은 [ORCH_MANUAL 11장](docs/ORCH_MANUAL.md#11-구조정책-변경은-하나의-작업)과 `docs/impact-map.json`.
+- 새 환경변수·Secret·Variable을 읽는 코드를 넣으면 [ORCH_MANUAL 8장](docs/ORCH_MANUAL.md#8-처음-한-번-설정-저장소마다) 설정표에 이름·위치·쓰는 곳을 더합니다(값은 쓰지 않음). CI의 `scripts/orch/doc-sync.mjs`가 확인합니다.
+- 정말 문서 영향이 없으면 그 커밋 메시지에 `Docs-Impact: none - 이유`를 남기고 SUMMARY에도 적습니다(면제는 그 커밋이 바꾼 파일에만 적용).
 
 ## ECC 보조 도구 (ecc-universal 2.2.3)
 

@@ -11,7 +11,8 @@ AI Orchestrator는 GitHub Actions 오케스트레이터 엔진(`scripts/orch/`)�
 2. **버그** — 동작 오류, 경계값, 비동기·에러 처리 누락, 타입 우회.
 3. **보안** — 인증·CSRF 우회, 비밀 노출, 입력 검증 누락.
 4. **범위 밖 변경** — 스텝과 상관없는 리팩터링·파일 변경.
-5. **테스트 누락** — 새 동작에 테스트가 없거나, `npm run typecheck`·`npm test`·`npm run build`가 깨지는지.
+5. **문서 정합성** — 구조·설정을 바꿨는데 영향 문서(ORCH_MANUAL 11장 표)나 설정표가 안 바뀌었는지, `Docs-Impact: none` 이유가 타당한지.
+6. **테스트 누락** — 새 동작에 테스트가 없거나, `npm run typecheck`·`npm test`·`npm run build`가 깨지는지.
 
 ## 먼저 볼 파일
 

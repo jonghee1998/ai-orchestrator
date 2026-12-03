@@ -1,0 +1,193 @@
+#!/usr/bin/env node
+// 등록 프로젝트 점검 — 새 프로젝트 연결(NEW_PROJECT.md 1장)과 PM 세션 시작(ORCH_MANUAL 0장) 때 돌린다.
+//   node scripts/check-projects.mjs owner/repo=<checkout 경로> [owner/repo=<경로> …]
+//   (이 저장소 = 허브는 인자로 주지 않아도 기준으로 쓰고 함께 점검한다.)
+// 파일만 본다(네트워크 없음). GitHub 설정(변수·Secrets·보호 규칙)과 실제 실행은 사람이 상황판·NEW_PROJECT 체크리스트로 확인한다.
+// 결과: 항목마다 OK / WARN / FAIL. FAIL이 하나라도 있으면 종료 코드 1.
+import fs from "node:fs";
+import path from "node:path";
+import crypto from "node:crypto";
+import { fileURLToPath, pathToFileURL } from "node:url";
+
+const HUB_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
+const AI_RE = /anthropics\/claude-code-action|@openai\/codex|\bcodex exec\b/;
+
+const exists = (p) => fs.existsSync(p);
+const read = (p) => fs.readFileSync(p, "utf8");
+const sha = (p) => crypto.createHash("sha256").update(fs.readFileSync(p)).digest("hex");
+
+/** dir 아래 파일 목록(상대 경로, 정렬). */
+export function listFiles(dir) {
+  if (!exists(dir)) return [];
+  const out = [];
+  const walk = (d) => {
+    for (const e of fs.readdirSync(d, { withFileTypes: true })) {
+      const p = path.join(d, e.name);
+      if (e.isDirectory()) walk(p);
+      else out.push(path.relative(dir, p));
+    }
+  };
+  walk(dir);
+  return out.sort();
+}
+
+/** 두 폴더 비교 → { missing, extra, changed } (상대 경로). */
+export function diffDirs(refDir, dir) {
+  const a = listFiles(refDir), b = new Set(listFiles(dir));
+  const missing = [], changed = [];
+  for (const f of a) {
+    if (!b.has(f)) missing.push(f);
+    else if (sha(path.join(refDir, f)) !== sha(path.join(dir, f))) changed.push(f);
+    b.delete(f);
+  }
+  return { missing, extra: [...b].sort(), changed };
+}
+
+const readJson = (p) => { try { return { ok: true, v: JSON.parse(read(p)) }; } catch (e) { return { ok: false, err: exists(p) ? "JSON 형식 오류" : "없음" }; } };
+
+/**
+ * 한 프로젝트 점검.
+ * @param {{repo:string, role:string, public?:boolean, ui?:boolean, requiredChecks?:string[]}} proj
+ * @returns {{id:string, level:"OK"|"WARN"|"FAIL", text:string}[]}
+ */
+export function checkProject(proj, dir, registry, hubRoot = HUB_ROOT) {
+  const r = [];
+  const add = (id, level, text) => r.push({ id, level, text });
+  const isHub = proj.role === "hub";
+  const eng = registry.engine;
+
+  // E1 엔진 파일·버전
+  const ver = exists(path.join(dir, eng.dir, "VERSION")) ? read(path.join(dir, eng.dir, "VERSION")).trim() : "없음";
+  const hubVer = read(path.join(hubRoot, eng.dir, "VERSION")).trim();
+  if (!isHub) {
+    const d = diffDirs(path.join(hubRoot, eng.dir), path.join(dir, eng.dir));
+    const bad = [...d.missing.map((f) => `없음 ${f}`), ...d.changed.map((f) => `다름 ${f}`), ...d.extra.map((f) => `추가 ${f}`)];
+    if (bad.length) add("E1 엔진", "FAIL", `엔진 ${ver} (허브 ${hubVer}) — ${bad.slice(0, 6).join(", ")}${bad.length > 6 ? ` 외 ${bad.length - 6}개` : ""}`);
+    else add("E1 엔진", "OK", `엔진 ${ver} = 허브`);
+  } else add("E1 엔진", "OK", `기준 엔진 ${hubVer}`);
+
+  // E2 엔진 워크플로
+  const wfDir = path.join(dir, ".github/workflows");
+  const need = isHub ? [...eng.workflows, ...eng.hubOnlyWorkflows] : eng.workflows;
+  const wfBad = [];
+  for (const f of need) {
+    const p = path.join(wfDir, f);
+    if (!exists(p)) wfBad.push(`없음 ${f}`);
+    else if (!isHub && sha(p) !== sha(path.join(hubRoot, ".github/workflows", f))) wfBad.push(`다름 ${f}`);
+  }
+  if (!isHub) for (const f of eng.hubOnlyWorkflows) if (exists(path.join(wfDir, f))) wfBad.push(`허브 전용 ${f}`);
+  add("E2 워크플로", wfBad.length ? "FAIL" : "OK", wfBad.length ? wfBad.join(", ") : `엔진 워크플로 ${need.length}개 일치`);
+
+  // E3 CI
+  const ciP = path.join(wfDir, "ci.yml");
+  if (!exists(ciP)) add("E3 CI", "FAIL", "ci.yml 없음");
+  else {
+    const ci = read(ciP);
+    const jobs = [...ci.slice(Math.max(0, ci.search(/^jobs:/m))).matchAll(/^  ([A-Za-z0-9_-]+):\s*$/gm)].map((m) => m[1]);
+    const miss = [];
+    if (!/^name:\s*ci\s*$/m.test(ci)) miss.push("name: ci 아님");
+    if (!/^\s*pull_request:/m.test(ci)) miss.push("pull_request 트리거 없음");
+    for (const j of proj.requiredChecks ?? []) if (!jobs.includes(j)) miss.push(`필수 검사 잡 ${j} 없음`);
+    if (!/scripts\/orch\/doc-sync\.mjs/.test(ci)) miss.push("구조 변경 정합성 검사(doc-sync) 없음");
+    if (proj.public && !isHub && !/pii-scan\.mjs/.test(ci)) miss.push("공개 저장소인데 개인정보 검사(pii-scan) 없음");
+    add("E3 CI", miss.length ? "FAIL" : "OK", miss.length ? miss.join(", ") : `잡 ${jobs.join("·")} / 필수 ${(proj.requiredChecks ?? []).join("·")}`);
+  }
+
+  // E4 스위치 준수: 엔진 밖 워크플로가 AI를 부르면 scripts/orch/gate.mjs를 거쳐야 함
+  const engineSet = new Set([...eng.workflows, ...eng.hubOnlyWorkflows]);
+  const unguarded = [];
+  for (const f of listFiles(wfDir).filter((f) => /\.ya?ml$/.test(f) && !engineSet.has(f))) {
+    const y = read(path.join(wfDir, f));
+    if (!AI_RE.test(y)) continue;
+    const ai = (y.match(new RegExp(AI_RE.source, "g")) ?? []).filter((m) => /claude-code-action|codex exec/.test(m)).length;
+    const gates = (y.match(/scripts\/orch\/gate\.mjs/g) ?? []).length;
+    if (gates === 0 || gates < ai) unguarded.push(`${f}(AI 단계 ${ai}·관문 ${gates})`);
+  }
+  add("E4 스위치", unguarded.length ? "FAIL" : "OK", unguarded.length ? `상황판 스위치를 안 따르는 AI 워크플로: ${unguarded.join(", ")}` : "엔진 밖 AI 워크플로 모두 관문(gate.mjs) 사용");
+
+  // D1 필수 문서
+  const docs = ["CLAUDE.md", "AGENTS.md", "docs/ORCH_MANUAL.md", "docs/PM_HANDOFF.md", "docs/roadmap.json", "docs/impact-map.json"];
+  if (!isHub) docs.push("docs/architecture.json");
+  const dMiss = docs.filter((f) => !exists(path.join(dir, f)));
+  add("D1 문서", dMiss.length ? "FAIL" : "OK", dMiss.length ? `없음: ${dMiss.join(", ")}` : `${docs.length}개 있음`);
+
+  // D2 규칙·매뉴얼 연결
+  const d2 = [];
+  if (exists(path.join(dir, "CLAUDE.md"))) {
+    const c = read(path.join(dir, "CLAUDE.md"));
+    if (!c.includes("`.github/`") || !c.includes("`scripts/orch/`")) d2.push("CLAUDE.md에 보호 경로 규칙 없음");
+    if (!c.includes(".orch/SUMMARY.md")) d2.push("CLAUDE.md에 SUMMARY 규칙 없음");
+  }
+  if (!isHub && exists(path.join(dir, "docs/ORCH_MANUAL.md"))) {
+    const m = read(path.join(dir, "docs/ORCH_MANUAL.md"));
+    if (!m.includes(`github.com/${registry.hub}/blob/main/docs/ORCH_MANUAL.md`)) d2.push("ORCH_MANUAL이 허브 매뉴얼을 가리키지 않음");
+    if (!/## 이 저장소 설정/.test(m)) d2.push("ORCH_MANUAL에 '이 저장소 설정' 표 없음");
+  }
+  if (exists(path.join(dir, "docs/PM_HANDOFF.md"))) {
+    const h = read(path.join(dir, "docs/PM_HANDOFF.md"));
+    for (const s of ["## 현재 상태", "## 결정한 것", "## 장애·원인", "## 다음 할 일"]) if (!h.includes(s)) d2.push(`PM_HANDOFF에 '${s.slice(3)}' 절 없음`);
+  }
+  add("D2 규칙", d2.length ? "FAIL" : "OK", d2.length ? d2.join(", ") : "규칙·매뉴얼·인수인계 양식 일치");
+
+  // D3 로드맵·구조 형식
+  const d3 = [];
+  const rm = readJson(path.join(dir, "docs/roadmap.json"));
+  if (!rm.ok) d3.push(`roadmap.json ${rm.err}`);
+  else if (!Array.isArray(rm.v.setup)) d3.push("roadmap.json에 setup 없음");
+  else if (!isHub && !Array.isArray(rm.v.phases)) d3.push("roadmap.json에 phases 없음");
+  if (!isHub) {
+    const ar = readJson(path.join(dir, "docs/architecture.json"));
+    if (!ar.ok) d3.push(`architecture.json ${ar.err}`);
+    else if (ar.v.version !== 1 || typeof ar.v.purpose !== "string" || !Array.isArray(ar.v.sections) || !ar.v.sections.length || !ar.v.sections.every((s, i, a) => /^\d{2}$/.test(s?.no ?? "") && (i === 0 || s.no > a[i - 1].no)) || !["00", "01"].includes(ar.v.sections[0].no)) d3.push("architecture.json 형식(version 1·purpose·섹션 번호 00 또는 01부터 오름차순) 아님");
+  }
+  add("D3 로드맵·구조", d3.length ? "FAIL" : "OK", d3.length ? d3.join(", ") : "형식 맞음");
+
+  // U1 디자인 방법론 (화면이 있는 프로젝트)
+  if (proj.ui) {
+    const skill = registry.engine.designSkill;
+    const u = [];
+    if (!isHub) {
+      const d = diffDirs(path.join(hubRoot, skill), path.join(dir, skill));
+      if (d.missing.length || d.changed.length) u.push(`디자인 스킬 ${skill} 허브와 다름(없음 ${d.missing.length}·다름 ${d.changed.length})`);
+    }
+    const c = exists(path.join(dir, "CLAUDE.md")) ? read(path.join(dir, "CLAUDE.md")) : "";
+    if (!/Impeccable/.test(c)) u.push("CLAUDE.md에 디자인 스킬 규칙 없음");
+    if (u.length) add("U1 디자인", "FAIL", u.join(", "));
+    else {
+      const docsMissing = ["PRODUCT.md", "DESIGN.md"].filter((f) => !exists(path.join(dir, f)));
+      add("U1 디자인", docsMissing.length ? "WARN" : "OK", docsMissing.length ? `기준 문서 ${docsMissing.join("·")} 아직 없음 — 다음 화면 계획 첫 스텝에서 작성` : "Impeccable + PRODUCT·DESIGN");
+    }
+  }
+
+  // C1 연결 판정 기록 (NEW_PROJECT.md 1장 '연결 판정')
+  const c1 = [];
+  if (!proj.connection?.run) c1.push("실제 AI 팀 실행 판정 없음");
+  if (!proj.connection?.control) c1.push("스위치 제어 테스트 기록 없음");
+  add("C1 연결 판정", c1.length ? (proj.connection?.run ? "WARN" : "FAIL") : "OK", c1.length ? c1.join(", ") : `실행 ${proj.connection.run} · 제어 ${proj.connection.control}`);
+  return r;
+}
+
+function main(argv) {
+  const registry = JSON.parse(read(path.join(HUB_ROOT, "docs/projects.json")));
+  const dirs = { [registry.hub]: HUB_ROOT };
+  for (const a of argv) {
+    const i = a.indexOf("=");
+    if (i < 1) { console.error(`인자 형식: owner/repo=경로 (${a})`); process.exit(2); }
+    dirs[a.slice(0, i).toLowerCase()] = path.resolve(a.slice(i + 1));
+  }
+  const lower = Object.fromEntries(Object.entries(dirs).map(([k, v]) => [k.toLowerCase(), v]));
+  let fail = 0;
+  for (const proj of registry.projects) {
+    const dir = lower[proj.repo.toLowerCase()];
+    console.log(`\n## ${proj.repo}${dir ? "" : " — 경로를 주지 않아 건너뜀"}`);
+    if (!dir) { fail++; continue; }
+    for (const x of checkProject(proj, dir, registry)) {
+      if (x.level === "FAIL") fail++;
+      console.log(`${x.level === "OK" ? "✅" : x.level === "WARN" ? "⚠️" : "❌"} ${x.id}: ${x.text}`);
+    }
+  }
+  console.log(`\n${fail ? `❌ FAIL ${fail}개` : "✅ 모두 통과(WARN은 할 일)"}`);
+  process.exit(fail ? 1 : 0);
+}
+
+if (import.meta.url === pathToFileURL(process.argv[1] ?? "").href) main(process.argv.slice(2));

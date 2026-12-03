@@ -17,6 +17,7 @@ export function groupByMajor(notes: PatchNote[]): { major: number; notes: PatchN
 }
 
 export const PATCH_NOTES: PatchNote[] = [
+  { version: "2.9.0", date: "2026-12-01", title: "프로젝트 표준화·정합성 검사", items: ["엔진 밖 AI 워크플로도 상황판 스위치(일시정지·모델 OFF·시간대)를 따르는 공통 관문", "구조 변경 때 문서·설정표가 함께 바뀌었는지 CI가 검사(#398)", "엔진 버전·프로젝트 점검 스크립트, 새 PM 세션 필수 조회 절차, 연결 판정(실제 실행·스위치 제어)"] },
   { version: "2.8.8", date: "2026-11-27", title: "지금 일하는 AI 조회 보완", items: ["진행 중·대기 중 조회 중 하나가 실패해도 나머지 작업은 표시", "같은 실행은 한 번만 표시"] },
   { version: "2.8.7", date: "2026-11-27", title: "지금 일하는 AI에 Actions 작업", items: ["실험실 설계·판정·아이디어 검토(Fable)와 AI 브리프(Opus)처럼 계획 밖에서 도는 AI 작업도 'AI 팀 > 지금 일하는 AI'에 표시", "Fable이 꺼져 있으면 그 작업은 Opus 줄에"] },
   { version: "2.8.6", date: "2026-11-25", pr: 378, title: "Fable 스위치", items: ["AI 팀 탭에서 Fable(ORCH_FABLE)을 보고 모든 프로젝트에 한 번에 켜고 끔", "꺼지면 Fable 스텝을 Opus가 함 (Opus도 꺼지면 Sonnet, 셋 다 꺼지면 대기)"] },
