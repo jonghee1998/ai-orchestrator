@@ -150,7 +150,12 @@ async function dispatchWork(run, mode) {
   await releaseHold(run);
   await ro().post("/actions/workflows/claude-work.yml/dispatches", {
     ref: "main",
-    inputs: { issue: String(run.n), mode, step: String(run.state.step), ...(impl === "codex" ? { impl } : {}) },
+    inputs: {
+      issue: String(run.n), mode, step: String(run.state.step),
+      ...(impl === "codex" ? { impl } : {}),
+      // Same rule as prepare's `diagnose`: only these fixes use Codex and need the serialized orch-usage slot.
+      ...(impl !== "codex" && mode === "fix" && (run.state.retries ?? 0) >= 2 ? { diag: "true" } : {}),
+    },
   });
   return true;
 }
