@@ -32,6 +32,13 @@ test("current version and first/last entries", () => {
   assert.ok(PATCH_NOTES.length >= 11);
 });
 
+test("2.9.1 entry (#416) is kept right before 2.9.0", () => {
+  const i = PATCH_NOTES.findIndex((n) => n.version === "2.9.1");
+  assert.ok(i >= 0);
+  assert.equal(PATCH_NOTES[i].pr, 416);
+  assert.equal(PATCH_NOTES[i + 1]?.version, "2.9.0");
+});
+
 test("groupByMajor: newest major first, every note kept in order", () => {
   const g = groupByMajor(PATCH_NOTES);
   assert.equal(g[0].major, Number(CURRENT_VERSION.split(".")[0]));
