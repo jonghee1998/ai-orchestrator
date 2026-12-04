@@ -350,3 +350,24 @@ test("docs O: PM_HANDOFF 다음 할 일에 엔진 대기열 PR-A·B·C와 범위
   assert.ok(later[0].includes("ENGINE_QUEUE_PLAN.md#a-대기열-정책과-보장-범위"), "후속 항목 A절 링크 없음");
   assert.ok(plan.includes("\n## (A) 대기열 정책과 보장 범위\n"), "A절 제목이 설계 문서에 없음");
 });
+
+test("docs P: PM_HANDOFF·설계 문서 (F)절의 엔진 버전 = scripts/orch/VERSION", () => {
+  const VERSION = read("scripts/orch/VERSION").trim();
+  const cur0 = section(read("docs/PM_HANDOFF.md"), "## 현재 상태", "## ");
+  assert.ok(cur0, "PM_HANDOFF '## 현재 상태' 절 없음");
+  const hits = lines(cur0)
+    .map((l) => /^- 상황판 v(\d+\.\d+\.\d+) \(엔진 (\d+\.\d+\.\d+)\)/.exec(l))
+    .filter((m): m is RegExpExecArray => m !== null);
+  assert.equal(hits.length, 1, '현재 상태에 "- 상황판 vX (엔진 Y)" 줄이 정확히 하나여야 함');
+  assert.equal(hits[0][2], VERSION, "PM_HANDOFF 엔진 버전이 scripts/orch/VERSION 과 다름");
+
+  const f = section(read("docs/ENGINE_QUEUE_PLAN.md"), "## (F)", "## ");
+  assert.ok(f, "ENGINE_QUEUE_PLAN '## (F)' 절 없음");
+  const cur = section(f, "### 현재 상태", "### ");
+  assert.ok(cur, "(F)절 '### 현재 상태' 없음");
+  const vs = lines(cur)
+    .map((l) => /^- `scripts\/orch\/VERSION` = `(\d+\.\d+\.\d+)`/.exec(l))
+    .filter((m): m is RegExpExecArray => m !== null);
+  assert.equal(vs.length, 1, "(F)절 현재 상태에 VERSION 줄이 정확히 하나여야 함");
+  assert.equal(vs[0][1], VERSION, "ENGINE_QUEUE_PLAN (F)절 VERSION 이 scripts/orch/VERSION 과 다름");
+});

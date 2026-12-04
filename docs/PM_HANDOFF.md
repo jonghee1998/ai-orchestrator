@@ -1,11 +1,12 @@
 # PM 인수인계 (ai-orchestrator)
 
-_마지막 갱신: 2026-12-03 (KST)_
+_마지막 갱신: 2026-12-04 (KST)_
 
 새 대화를 시작하면 PM(Claude)은 이 파일과 각 프로젝트 저장소의 `docs/PM_HANDOFF.md`를 먼저 읽는다.
 
 ## 현재 상태
-- 상황판 v2.9.0 (엔진 2.9.0). 최근 반영 내용:
+- 상황판 v2.9.1 (엔진 2.9.1). 최근 반영 내용:
+  - 2.9.1 수정 작업 대기열 정리(#416): 일반 Claude 수정은 `orch-usage` 대기열 밖. 수정 작업 중에는 Codex 원인 분석이 붙은 수정만 계속 대기열을 쓰고, 계획 감사·Codex 구현 등 다른 작업의 대기열 동작은 그대로(남은 분리는 다음 할 일 PR-A~C)
   - 2.9.0 프로젝트 표준화(#398): 새 PM 세션 필수 조회(ORCH_MANUAL 0장), 등록부 `docs/projects.json` + 점검 `scripts/check-projects.mjs`, 엔진 동기화 `scripts/sync-engine.mjs`·버전 `scripts/orch/VERSION`, 스위치 관문 `scripts/orch/gate.mjs`, 구조 변경 정합성 CI `scripts/orch/doc-sync.mjs` + 저장소별 `docs/impact-map.json`(ORCH_MANUAL 11장), 설정 지도(8장 표), 연결 판정(NEW_PROJECT 1장)
   - 2.6.0 자동 모드(`ORCH_AUTO`): 감사 통과 시 바로 시작, 감사 지적은 PM이 자동 반영, 최종 반영도 자동. 사용량 한도면 풀릴 때까지 대기 후 재개
   - 2.7.0 다음 계획 자동 작성: run이 끝나면 Codex 사전 분석 → PM이 로드맵 기준으로 다음 계획을 써서 감사·시작까지. 사람 할 일은 '사람 할 일' Issue에 쌓음
