@@ -28,7 +28,7 @@
 | plan-revise | 워크플로 전체 `orch-usage` (`plan-revise.yml:15~17`) | 예: Claude 단계 `plan-revise.yml:44~` | (후속) Codex 대체 단계만 별도 잡 | 아니오 (PR-A의 recover가 '디스패치됐는지'만 확인) | 디스패치된 plan-revise가 대기 중 취소되면 계획 수정이 안 됨. **후속 과제: Codex 단계만 잡 분리 + 재시도 감지 추가** |
 | usage | 워크플로 전체 `orch-usage` (`usage.yml:17~19`) | 예: Claude 사용량 조회 `usage.yml:39~` | (후속) Codex 조회만 별도 잡 | 아니오 | 정기 실행이라 한 번 취소돼도 다음 주기에 갱신됨. **후속 과제: Codex 단계만 잡 분리 + 재시도 감지 추가** |
 | codex-login | 워크플로 전체 `orch-usage` (`codex-login.yml:13~15`) | 아니오 (로그인 자체가 캐시 쓰기) | 유지 | 아니오 | 사람이 수동 실행 → 취소되면 다시 실행. **후속 과제: 재시도 감지 추가 여부 검토** |
-| claude-work | 잡 `work` 단위: `impl==codex` 또는 `mode==fix`면 `orch-usage`, 아니면 `work-<run_id>` (`claude-work.yml:22~24`) | 예: fix면 진단이 없어도 Claude 수정 전체 `claude-work.yml:121~132`가 그룹 점유 | `impl==codex` → `orch-usage`; 진단 실행 → `diagnose` 잡만 `orch-usage`; 그 밖의 fix·implement → `work-<run_id>` | **PR-B** (+ 재시도 PR-C) | 진단 잡·Codex 구현 잡이 대기 중 취소될 수 있음 → PR-C 재시도로 결과 또는 '대기열 취소 2회' block에 도달 |
+| claude-work | 잡 `work` 단위: `impl==codex` 또는 `diag==true`(Codex 원인 분석이 붙는 fix, `main.mjs:157`)면 `orch-usage`, 아니면 `work-<run_id>` (`claude-work.yml:25~27`, 2.9.1 #416) | 예: 진단이 붙은 fix면 Claude 수정 단계(`claude-work.yml:124~`)까지 그룹 점유. 진단 없는 일반 fix는 2.9.1부터 `work-<run_id>` | `impl==codex` → `orch-usage`; 진단 실행 → `diagnose` 잡만 `orch-usage`; 그 밖의 fix·implement → `work-<run_id>` | **PR-B** (+ 재시도 PR-C) | 진단 잡·Codex 구현 잡이 대기 중 취소될 수 있음 → PR-C 재시도로 결과 또는 '대기열 취소 2회' block에 도달 |
 | orchestrator advance (참고: orch-usage 아님) | 잡 단위 `orch-${{ workflow_run.pull_requests[0].number \|\| pull_request.number \|\| issue.number \|\| inputs.pr \|\| event_name }}` (`orchestrator.yml:34~36`, 맥락 표기 33~35) | — | workflow_run 이벤트는 `orch-wr-<display_title>` | **PR-C** | 지금 PR이 없는 claude-work 완료 이벤트는 모두 `orch-workflow_run` 한 그룹이라 서로 다른 Issue의 완료 이벤트가 대기 1칸을 두고 서로 밀어낸다. 순찰은 `orch-schedule`·`orch-push`로 따로라 완료 처리와 직렬화되지 않는다 → (D)절 |
 
 ### 목표 상태와 보장 범위
@@ -122,7 +122,7 @@ prepare (concurrency 없음)
 ### 현재 상태
 
 - `claude-work.yml:5` run-name `claude-work #<issue> <mode> step <N>[ (codex)]`. 입력은 issue·mode·step·impl(`10~13`).
-- `work` 잡 그룹은 `impl=='codex' || mode=='fix'`면 `orch-usage`, 아니면 `work-<run_id>`(`22~24`). 그래서 **진단이 없는 fix도** Claude 수정 전체(`121~132`)가 `orch-usage`를 점유한다.
+- `work` 잡 그룹은 `impl=='codex' || diag=='true'`면 `orch-usage`, 아니면 `work-<run_id>`(`claude-work.yml:25~27`, 2.9.1 #416). `diag`는 `main.mjs:157`이 fix이고 retries ≥ 2(Codex 원인 분석 대상)일 때만 넘긴다. 그래서 진단 없는 일반 fix는 더 이상 `orch-usage`를 쓰지 않지만, **진단이 붙은 fix**는 Claude 수정 단계까지 `orch-usage`를 점유한다.
 - 실제 Codex 진단 조건: `steps.prep.outputs.skip != 'true' && steps.prep.outputs.diagnose == 'true' && steps.prep.outputs.impl != 'codex' && vars.ORCH_CODEX != 'off'` (`claude-work.yml:84`·`92`, 맥락 표기 82~93). 진단 단계(`90~110`)는 `continue-on-error`라 실패해도 프롬프트 합치기(`117~120`, `diag.mjs`가 `codex-diag.md`가 있을 때만 붙임)와 Claude(`121~132`)가 돈다(맥락 표기 90~128).
 - `main.mjs` `prepare`(`746~811`, 맥락 표기 746~808): 상태·스텝만 확인(`748~754`)하고, 대상 브랜치를 `origin/<branch>`로 체크아웃(implement `757~761`, fix `763~766`), `start_sha`(`787`), `impl`(`788~789`), `work-prompt.md`(`790`), `diagnose`(= fix이고 retries ≥ 2, `792~794`, `diag-prompt.md`), `model_args`·`model`(`795~810`)을 정한다.
 - `commitAndPush`(`821~858`): `START_SHA` 기준으로 커밋을 만들고 `git push <url> HEAD:refs/heads/<branch>`(`856`) — 원격 브랜치가 그사이 바뀌었는지는 확인하지 않는다(일반 push라 fast-forward가 아니면 거부되지만 그 경우 단계 실패 → WORK_RESULT=failure → block).
@@ -354,7 +354,7 @@ publish   needs: [prepare, diagnose, work], if: always()  (concurrency 없음 �
 ### 현재 상태
 
 - `docs/impact-map.json` 규칙: '엔진 버전'(`scripts/orch/**`·`.github/workflows/plan-*.yml`·`claude-*.yml`·`orchestrator.yml` 등 → `scripts/orch/VERSION`), '엔진·워크플로 문서'(`scripts/orch/**`·`.github/workflows/**` → `docs/ORCH_MANUAL.md`·`docs/NEW_PROJECT.md`·`docs/PM_HANDOFF.md`). 테스트 파일(`scripts/orch/*.test.mjs`)은 예외. CI `ci.yml` test 잡의 `node scripts/orch/doc-sync.mjs`가 확인한다.
-- `scripts/orch/VERSION` = `2.9.0`.
+- `scripts/orch/VERSION` = `2.9.1`(#416: 일반 Claude 수정은 orch-usage 밖).
 
 ### 목표 상태 — PR-A·PR-B·PR-C 각각에 함께 넣을 것
 
