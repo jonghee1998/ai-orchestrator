@@ -465,3 +465,47 @@ test("docs Q: ORCH_MANUAL 6장 대기열 줄의 워크플로 목록 = orch-usage
   assert.ok(line.includes("ENGINE_QUEUE_PLAN.md"), "대기열 줄에 ENGINE_QUEUE_PLAN.md 링크 없음");
   assert.ok(line.includes("`orch:go`"), "대기열 줄에 `orch:go` 안내 없음");
 });
+
+test("docs R: PM_HANDOFF 등록 프로젝트 줄의 저장소·연결 상태 = docs/projects.json", () => {
+  const reg = JSON.parse(read("docs/projects.json")) as {
+    projects: { repo: string; connection?: { run?: string | null; control?: string | null } }[];
+  };
+  assert.ok(Array.isArray(reg.projects) && reg.projects.length > 0, "projects.json projects 배열이 비었음");
+  const repos = new Set(reg.projects.map((p) => p.repo));
+
+  const sec = section(read("docs/PM_HANDOFF.md"), "## 현재 상태", "## ");
+  assert.ok(sec, "PM_HANDOFF '## 현재 상태' 절 없음");
+  const regLines = lines(sec).filter((l) => l.startsWith("- 등록 프로젝트("));
+  assert.equal(regLines.length, 1, "'- 등록 프로젝트(' 줄이 정확히 1개여야 함");
+  const line = regLines[0];
+
+  // 저장소 집합 양방향 비교: 처음 '):' 뒤부터 그다음 처음 '. ' 전까지
+  const s = line.indexOf("):");
+  assert.ok(s >= 0, "등록 프로젝트 줄에 '):' 없음");
+  const afterColon = line.slice(s + 2);
+  const e = afterColon.indexOf(". ");
+  const listPart = e >= 0 ? afterColon.slice(0, e) : afterColon;
+  const documented = new Set([...listPart.matchAll(/`([^`]+)`/g)].map((m) => m[1]));
+  const missing = [...repos].filter((r) => !documented.has(r)).sort();
+  const stale = [...documented].filter((r) => !repos.has(r)).sort();
+  assert.deepEqual(
+    { missing, stale },
+    { missing: [], stale: [] },
+    `문서에 빠진 저장소: [${missing.join(", ")}] / 문서에만 남은(등록 해제된) 저장소: [${stale.join(", ")}]`,
+  );
+
+  // 연결 상태: scripts/check-projects.mjs 163~166줄 C1 과 같은 기준
+  // (run 없음 → FAIL, run 있고 control 없음 → WARN, 둘 다 있음 → OK. 전체는 가장 나쁜 값)
+  const total = reg.projects.length;
+  const runN = reg.projects.filter((p) => p.connection?.run).length;
+  const ctlN = reg.projects.filter((p) => p.connection?.control).length;
+  const unconfirmed = total - ctlN;
+  const per = reg.projects.map((p) => (!p.connection?.run ? "FAIL" : !p.connection?.control ? "WARN" : "OK"));
+  const worst = per.includes("FAIL") ? "FAIL" : per.includes("WARN") ? "WARN" : "OK";
+  const mark = { OK: "✅", WARN: "⚠️", FAIL: "❌" }[worst];
+  const expected = `연결 판정(check-projects C1): 실행 기록 ${runN}/${total}곳, 제어 기록 ${ctlN}/${total}곳, 제어 미확인 ${unconfirmed}곳, C1 ${mark}`;
+  assert.ok(line.includes(expected), `등록 프로젝트 줄에 집계 문자열이 없음: "${expected}"`);
+
+  assert.equal(line.split("제어 미확인").length - 1, 1, "'제어 미확인' 은 집계 문자열 안에 정확히 1번만 나와야 함");
+  if (runN === total) assert.ok(!line.includes("연결 판정 전"), "실행 기록이 전부 있는데 '연결 판정 전' 이 남아 있음");
+});
