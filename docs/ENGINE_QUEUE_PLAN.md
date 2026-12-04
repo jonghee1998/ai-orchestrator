@@ -195,8 +195,9 @@ publish   needs: [prepare, diagnose, work], if: always()  (concurrency 없음 �
 - 지금 advance 그룹(`orchestrator.yml:34~36`)은 PR 없는 완료 이벤트가 모두 `orch-workflow_run` 한 그룹이고 순찰(`orch-schedule`·`orch-push`)과도 따로라 이벤트가 밀리거나 겹칠 수 있다.
 - **(a) 그룹 키 변경**: workflow_run 이벤트의 그룹 키를 `orch-wr-` + `github.event.workflow_run.display_title`로 바꾼다(제목에 issue·requestId가 들어가므로 다른 Issue·다른 요청의 완료 이벤트가 서로 밀리지 않음). 그 밖의 이벤트 키는 지금 식을 유지. ci·claude-review 완료 이벤트도 제목별 그룹이 된다(제목에 PR 번호·브랜치가 들어감; 같은 제목끼리만 대기 칸을 나눔).
 - **(b) 선점 댓글(claim)**: 그룹이 달라도 재요청이 두 번 나가지 않도록, 재요청·소진 처리 전에 Issue에 Actions 봇 마커 댓글을 단다.
-  - claude-work: `<!-- orch-retry-claim request=<id> kind=retry|exhausted -->`
-  - plan-review: `<!-- plan-review-cancel-retry hash=<H> kind=retry|exhausted|recover -->`
+  - claude-work: `<!-- orch-retry-claim request=<id> kind=retry|exhausted origin_run=<run_id> origin_attempt=<n> -->`
+  - plan-review: `<!-- plan-review-cancel-retry hash=<H> kind=retry|exhausted|recover origin_run=<run_id> origin_attempt=<n> -->`
+  - `origin_run`·`origin_attempt`는 **이 처리를 일으킨 실행 시도**(취소된 시도, recover면 후속이 빠진 판정을 낸 시도, 순찰 재디스패치면 멈춘 시도; 실행을 못 찾으면 `none`)다. 선점 승패 키는 지금처럼 (request·kind) 또는 (hash·kind)이고, origin은 '같은 취소를 다시 처리하는 것인지, 재시도 뒤 새로 취소된 것인지'를 가르는 데만 쓴다(④-1 참고).
   - 단 뒤 댓글 목록을 **다시 읽어**, 같은 키(request·kind 또는 hash·kind)의 신뢰 작성자(Actions 봇: id 41898282·type Bot) 마커 중 **가장 작은 댓글 ID가 방금 단 것일 때만** 디스패치·block·소진 댓글을 한다. 진 쪽은 자기 마커 댓글을 `중복 — 무시`로 고치고(PATCH) 아무것도 하지 않는다.
   - 상태 본문(`save` `74~82`)은 나중 쓴 쪽이 이기므로 **상태 필드만으로 중복을 막지 않는다.**
   - 신뢰 작성자를 Actions 봇으로 하려면 마커를 `GITHUB_TOKEN`으로 써야 한다. 그래서 advance 잡 `issues: read` → `issues: write`(`orchestrator.yml:60`), claude-work publish 잡에 `issues: write`를 더하고, 마커는 `ro()` 계열(GITHUB_TOKEN) 클라이언트로 쓴다. (BOT_PAT으로 쓰면 작성자가 소유자 계정이 되어 사람이 단 댓글과 구별되지 않는다.) GITHUB_TOKEN 댓글은 다른 워크플로를 트리거하지 않는다.
@@ -213,7 +214,22 @@ publish   needs: [prepare, diagnose, work], if: always()  (concurrency 없음 �
 #### ④ 재시도 예산과 초기화
 
 - claude-work: **requestId당 재요청 1회**(선점 마커 `kind=retry` 1개). 새 requestId(onFail·재검수 FAIL·다음 스텝·orch:go 재개 등 새 디스패치)는 새 예산. 재시도 디스패치는 같은 requestId를 유지하므로 예산을 공유한다. 사람이 Actions에서 '재실행'한 새 `run_attempt`도 같은 run-name(=같은 requestId)이라 같은 예산을 쓴다.
-- plan-review: **해시 H당 1회**. 해시가 바뀌면 새 예산. 다른 해시(이전 계획)의 마커·취소는 H의 예산에 세지 않는다(마커 키에 hash가 있음).
+- plan-review: **해시 H당 1회**. 해시가 바뀌면 새 예산. 다른 해시(이전 계획)의 마커·취소는 H의 예산에 세지 않는다(마커 키에 hash가 있음). recover 실행이 취소된 경우도 이 1회 예산을 쓴다(⑤ (e) 참고).
+
+#### ④-1 '두 번째 취소' 판정 — retry 마커만으로 소진하지 않는다
+
+완료 처리와 순찰이 **같은 취소**를 동시에 처리하면, 한쪽이 retry 선점을 단 직후 다른 쪽은 아직 재시도 실행이 생기기 전 상태를 본다. 이때 "retry 마커가 이미 있음 = 두 번째 취소"로 판단하면 취소가 한 번뿐인데 소진(block)된다. 그래서 소진은 **재시도 뒤에 따로 취소된 시도**가 있을 때만 한다.
+
+관측한 취소 시도를 `(R, A)`(run_id, run_attempt), 이긴 retry 선점 마커를 `C`(origin `(R0, A0)`, 댓글 시각 `t_C`)라 할 때:
+
+1. `C`가 없음 → retry 선점(origin=`(R, A)`) 시도. 이기면 재요청, 지면 아무것도 하지 않음.
+2. `C`가 있고 `(R, A) == (R0, A0)` → **같은 취소를 다시 처리하는 것**. 아무것도 하지 않음(재요청은 선점에서 이긴 쪽이 이미 함). 소진 아님.
+3. `C`가 있고 `(R, A) != (R0, A0)`이며 시도 `(R, A)`의 시작 시각(`run_started_at`, attempt별 조회)이 `t_C` **이후** → 재시도 뒤에 생긴 별개 시도의 취소 = **두 번째 취소** → ⑦ `kind=exhausted` 선점.
+4. `C`가 있고 `(R, A)`가 `t_C` 이전에 시작한 다른 시도 → 이미 처리한 취소보다 오래된 시도. 아무것도 하지 않음.
+5. `C`가 있는데 `t_C` 이후 시작한 같은 키(claude-work는 같은 requestId run-name, plan-review는 같은 Issue)의 실행이 아직 없거나 queued·in_progress → 보류(기록 없음). 재시도 실행이 끝나면 그 완료 이벤트나 순찰이 다시 부른다.
+   - 재시도 디스패치 뒤 실행이 생기지 않는 경우(디스패치는 성공했지만 실행 누락)는 순찰이 `t_C`로부터 10분(기존 순찰 재디스패치 기준 `617~632`와 같은 값) 지나도 `t_C` 이후 시작한 실행이 없으면 ⑦ 소진으로 처리한다(사유 `재시도 실행이 생기지 않음`).
+
+사람이 Actions에서 원래 실행을 '재실행'한 새 attempt도 `t_C` 이후 시작했으면 3번(두 번째 취소)으로 센다(같은 requestId 예산 공유, ④와 같음). 순찰 재디스패치(`617~632`)가 이긴 retry 선점도 같은 규칙을 따른다.
 
 #### ⑤ 완료 이벤트 수신
 
@@ -223,15 +239,21 @@ publish   needs: [prepare, diagnose, work], if: always()  (concurrency 없음 �
   3. 이번 attempt가 취소가 아니면 지금처럼(성공은 publish가 처리, 실패는 ⑥ 확인 후 block).
   4. 취소면 ⑥(이미 푸시한 작업) 확인 → 복구되면 끝.
   5. `orch:cancel` 라벨이 있으면 재시도하지 않고 로그.
-  6. 선점 `kind=retry` 시도 → 이기면 `dispatchWork(run, mode, { requestId })`, Issue 로그 `↻ 대기열 취소로 다시 시도 (Step k, <mode>)`. 이미 retry 마커가 있으면(=두 번째 취소) ⑦.
+  6. ④-1 규칙으로 분기: retry 마커가 없으면 선점 `kind=retry`(origin=이번 `(run_id, run_attempt)`) 시도 → 이기면 `dispatchWork(run, mode, { requestId })`, Issue 로그 `↻ 대기열 취소로 다시 시도 (Step k, <mode>)`. retry 마커가 있으면 **그 origin과 다른 시도이고 retry 선점 이후 시작한 시도의 취소일 때만** ⑦. origin과 같은 시도(같은 취소를 다시 처리)거나 선점 이전 시도면 아무것도 하지 않는다. retry 마커 존재만으로 소진하지 않는다.
 - **plan-review**: `orchestrator.yml` workflow_run 목록(`10~11`)에 `plan-review`를 추가하고, 잡 필터(`44~47`)에 `github.event.workflow.name == 'plan-review'`를 **결론과 상관없이** 더한다(감사 잡만 취소되고 always() publish가 success로 끝나는 경우 때문). plan-review는 모든 Issue 수정에서 실행이 생기므로(대부분 잡 skip) 이벤트 수가 늘어난다 — `reconcilePlanReview`의 (a)가 첫 단계에서 거른다. (모든 잡이 skip된 실행의 workflow_run 결론 값이 `skipped`인지는 **미확인**이라 필터에 결론 조건을 넣지 않는다.)
 - `reconcilePlanReview(issue)` 순서:
   - (a) 제목이 `[plan]`으로 시작하고 STOP 라벨(`plan-review.mjs:16`) 없음 확인. 아니면 끝.
   - (b) 현재 해시 H 계산(`planHash`, 형식 오류면 끝).
   - (c) H의 유효 판정과 next 마커가 모두 있으면 끝.
   - (d) 같은 Issue의 plan-review 실행이 queued·in_progress면 **아무 기록 없이 보류**. 그 실행의 완료 이벤트나 순찰(②c)이 다시 부르므로 버려지지 않는다.
-  - (e) 유효 판정은 있고 next 마커가 없으면 (B)⑥ recover 재요청(`workflow_dispatch` plan-review, 입력 issue). 재시도 예산과 별개로, 선점 `kind=recover`로 해시당 1회.
-  - (f) 판정이 없고, 이 Issue의 가장 최근 plan-review 실행(최신 attempt 포함)이 워크플로 cancelled이거나 codex-review·claude-review·publish 잡 중 cancelled가 있으면 '취소'로 본다. H의 예산이 남았으면 선점 `kind=retry` 후 `workflow_dispatch`로 재요청, 없으면 ⑦ 소진 댓글.
+  - (e) 유효 판정은 있고 next 마커가 없으면 (B)⑥ recover 경로. recover 선점은 **첫 복구 디스패치에만** 쓰고, 그 뒤의 recover 실행 결과는 반드시 재시도 또는 종료로 넘긴다(recover 선점에서 멈추지 않음):
+    - (e1) H의 `kind=recover` 선점이 없음 → 선점 `kind=recover`(origin=판정을 낸 시도, 모르면 `none`) 후 `workflow_dispatch` plan-review(입력 issue). 재시도 예산과 별개로 해시당 1회.
+    - (e2) recover 선점 `C_r`(시각 `t_r`)이 있음 → `t_r` 이후 시작한 이 Issue의 plan-review 실행 중 가장 최근 것(최신 attempt)을 본다.
+      - 없음 → 보류(기록 없음). 순찰이 `t_r`로부터 10분 지나도 없으면 '취소'와 같게 본다(실행 누락).
+      - 워크플로 cancelled이거나 publish 잡이 cancelled(issue별 그룹 대기에서 밀린 경우 포함) → **recover 실행의 취소**. (f)와 같은 H 재시도 예산·④-1 규칙으로 처리: retry 선점이 없으면 선점 `kind=retry`(origin=그 recover 시도) 후 재디스패치(다시 prepare가 `mode=recover`를 냄), retry 선점이 있고 그 뒤 시작한 별개 시도가 또 취소됐으면 ⑦ 소진 댓글.
+      - 취소 없이 끝났는데 next 마커가 여전히 없음(후속 실행 오류) → 재시도하지 않고 ⑦과 같은 방식으로 선점 `kind=exhausted` 후 `감사 후속 실행 실패 — 수동 확인 필요(orch:go 라벨 또는 plan-revise 실행)` 댓글로 끝.
+    - 그래서 recover 실행이 취소돼도 다음 reconcile은 (e2)에서 재시도 또는 소진 댓글로 끝나고, '후속도 소진 안내도 없는' 상태로 남지 않는다.
+  - (f) 판정이 없고, 이 Issue의 가장 최근 plan-review 실행(최신 attempt 포함)이 워크플로 cancelled이거나 codex-review·claude-review·publish 잡 중 cancelled가 있으면 '취소'로 본다. ④-1 규칙으로 분기: retry 선점이 없으면 선점 `kind=retry`(origin=그 시도) 후 `workflow_dispatch`로 재요청; retry 선점이 있고 그 시도가 origin과 다르며 선점 이후 시작했으면 ⑦ 소진 댓글; origin과 같거나 선점 이전 시도면 아무것도 하지 않음.
   - (g) 취소가 아닌 실패(error 판정 댓글)는 지금처럼 오류 댓글로 끝. 재시도 없음.
 
 #### ⑥ 이미 푸시한 작업
@@ -250,6 +272,8 @@ publish   needs: [prepare, diagnose, work], if: always()  (concurrency 없음 �
 
 - claude-work: 같은 requestId에서 두 번째 취소 → 선점 `kind=exhausted` 후 `block(run, "대기열 취소 2회", <run url>, "work")`.
 - plan-review: 같은 해시에서 두 번째 취소 → 선점 `kind=exhausted` 후 Issue에 `감사 실행 취소 2회 — 다시 감사하려면 계획을 수정하거나 재실행` 댓글(계획 Issue에는 run 중단 상태가 없으므로 댓글로).
+- 여기서 '두 번째 취소'는 ④-1의 3번(retry 선점의 origin과 다른 시도이고 선점 이후 시작한 시도의 취소) 또는 5번의 실행 누락만 뜻한다. retry 선점 마커가 있다는 사실만으로는 소진하지 않는다.
+- plan-review recover 실행이 취소 없이 끝났는데 next 마커가 없으면 ⑤ (e2)대로 `kind=exhausted` 선점 후 `감사 후속 실행 실패 — 수동 확인 필요` 댓글.
 - 둘 다 `kind=exhausted` 선점으로 **한 번만** 한다.
 - `orch:cancel`이 붙었거나 재요청 디스패치가 실패(HTTP 오류)하면 재시도하지 않고 이유를 Issue 로그에 남긴다(디스패치 실패 시 claude-work는 block, plan-review는 댓글).
 - Issue 로그 문구: `↻ 대기열 취소로 다시 시도`.
@@ -293,13 +317,17 @@ publish   needs: [prepare, diagnose, work], if: always()  (concurrency 없음 �
 | flow.test.mjs | cancelled → 재시도 → 성공 | `↻ 대기열 취소로 다시 시도` 1회, 같은 requestId로 재디스패치, 성공 publish 정상 |
 | flow.test.mjs | cancelled 2회 | `kind=exhausted` 선점 1개, block `대기열 취소 2회` |
 | flow.test.mjs | **prepare 전 취소** | prepare 잡 없이 워크플로 cancelled → run-name의 requestId로 연결해 재시도 |
-| flow.test.mjs | **run_attempt** | 같은 run의 attempt 2(사람 재실행)가 취소 → 같은 requestId 예산 공유(이미 retry가 있으면 exhausted) |
+| flow.test.mjs | **run_attempt** | 같은 run의 attempt 2(사람 재실행)가 취소 → 같은 requestId 예산 공유(retry 선점 이후 시작한 attempt 2가 취소되면 exhausted, retry 선점의 origin이 attempt 2 자체면 소진 아님) |
 | flow.test.mjs | 새 요청 시 예산 초기화 | 재시도 소진 뒤 onFail로 새 requestId → 다시 1회 재시도 가능 |
 | flow.test.mjs | 잡만 취소 vs 워크플로 취소 | 워크플로 success + 잡 목록에 cancelled → 처리; 워크플로 cancelled → 처리; 둘 다 재시도 1회 |
 | flow.test.mjs | 지연·중복 이벤트 | 이전 requestId의 prepare(skip)·publish(기록 없음)·완료 처리(무시) 모두 무시 |
 | flow.test.mjs | **같은 완료 이벤트 두 번** | 재시도 디스패치·소진 댓글 각각 1회 |
 | flow.test.mjs | 취소 관측 마커 + 완료 처리 | 관측 마커가 있어도 완료 처리가 건너뛰지 않고 재시도 1회 |
 | flow.test.mjs | 순찰·완료 처리 동시 도착 | 선점 댓글 둘 중 작은 ID만 디스패치, 진 쪽은 `중복 — 무시`로 수정; 순찰 1회 재디스패치(`617~632`)와 합쳐 1회 |
+| flow.test.mjs | **같은 취소 동시 처리 — 소진 아님** | 완료 처리가 retry 선점(origin=`(R,1)`)을 단 직후, 재시도 실행이 생기기 전에 순찰이 같은 `(R,1)` 취소를 처리 → origin 일치로 아무것도 안 함; `kind=exhausted` 마커·block 없음 |
+| flow.test.mjs | 재시도 뒤 별개 시도 취소 → 소진 | retry 선점(origin=`(R,1)`) 이후 시작한 재시도 실행 `(R2,1)` 취소 → `kind=exhausted` 1개, block `대기열 취소 2회` |
+| flow.test.mjs | 선점 이전 시도 | retry 선점 시각 이전에 시작한 다른 취소 시도가 늦게 처리됨 → 아무것도 안 함 |
+| flow.test.mjs | 재시도 실행 누락 | retry 선점 후 10분 지나도 선점 이후 시작한 실행 없음 → 순찰이 소진(`재시도 실행이 생기지 않음`) |
 | flow.test.mjs | **다른 Issue 완료 이벤트 동시 도착·누락** | 두 Issue 완료 이벤트가 서로 다른 그룹 키 → 둘 다 처리; 완료 이벤트가 누락돼도 순찰 재조회로 처리 |
 | flow.test.mjs | orch:cancel | 재시도 없음, 로그 |
 | flow.test.mjs | 디스패치 실패 | 재시도 없음, block + 이유 로그 |
@@ -312,6 +340,10 @@ publish   needs: [prepare, diagnose, work], if: always()  (concurrency 없음 �
 | plan-review.test.mjs | **진행 중 보류** | 다른 plan-review 실행이 in_progress → 기록 없이 보류; 그 실행이 판정 없이 끝난 뒤 처리 |
 | plan-review.test.mjs | **다른 해시 예산 분리** | 이전 해시의 cancel-retry·exhausted 마커가 있어도 현재 해시 예산 남음 |
 | plan-review.test.mjs | recover 선점 | 유효 판정 + next 마커 없음 → recover 디스패치 해시당 1회 |
+| plan-review.test.mjs | **recover 실행 취소 → 재시도** | recover 선점 후 시작한 실행의 publish 잡이 cancelled → (e2)에서 retry 선점(origin=그 recover 시도) 후 재디스패치 1회; recover 선점을 다시 얻으려다 멈추지 않음 |
+| plan-review.test.mjs | recover 재시도도 취소 → 소진 | retry 선점 이후 시작한 별개 시도도 cancelled → `kind=exhausted` 1개 + `감사 실행 취소 2회` 댓글 |
+| plan-review.test.mjs | recover 실행 오류 | recover 실행이 취소 없이 끝났는데 next 마커 없음 → `kind=exhausted` + `감사 후속 실행 실패 — 수동 확인 필요` 댓글, 재시도 없음 |
+| plan-review.test.mjs | 같은 취소 동시 처리 — 소진 아님 | 완료 처리·순찰이 같은 취소 시도를 동시에 처리 → retry 1회, 소진 댓글 없음 |
 | plan-review.test.mjs | 감사 취소 2회 | `감사 실행 취소 2회 — …` 댓글 1회 |
 | plan-review.test.mjs | error 판정 | 재시도 없음 |
 
