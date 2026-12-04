@@ -323,3 +323,30 @@ test("docs N: 연결 판정 정적 점검은 C1 제외, C1은 기록 후 최종 
   assert.ok(m[0].includes("NEW_PROJECT.md#연결-판정"), "0장 점검 줄에 연결 판정 링크 없음");
   assert.ok(m[0].includes("❌는 그 세션의 첫 일입니다"), "0장 기존 문장 유지");
 });
+
+test("docs O: PM_HANDOFF 다음 할 일에 엔진 대기열 PR-A·B·C와 범위 밖 후속이 설계 문서 링크와 함께 있음", () => {
+  const sec = section(read("docs/PM_HANDOFF.md"), "## 다음 할 일", "## ");
+  assert.ok(sec, "PM_HANDOFF '## 다음 할 일' 절을 찾지 못함");
+  const plan = read("docs/ENGINE_QUEUE_PLAN.md");
+  const ls = lines(sec);
+  const cases: Array<[string, string, string]> = [
+    ["PR-A", "#b-pr-a-plan-review-분리", "## (B) PR-A plan-review 분리"],
+    ["PR-B", "#c-pr-b-claude-work-fix-분리", "## (C) PR-B claude-work fix 분리"],
+    ["PR-C", "#d-pr-c-cancelled-자동-재시도", "## (D) PR-C cancelled 자동 재시도"],
+  ];
+  for (const [name, anchor, heading] of cases) {
+    const i = ls.findIndex((l) => l.includes(`보호 경로·PM PR: ${name} `));
+    assert.ok(i >= 0, `${name} 항목 없음`);
+    const item = `${ls[i]}\n${ls[i + 1] ?? ""}`;
+    assert.ok(item.includes(`ENGINE_QUEUE_PLAN.md${anchor}`), `${name} 설계 문서 링크 없음`);
+    assert.ok(plan.includes(`\n${heading}\n`), `${name} 링크 대상 제목이 설계 문서에 없음`);
+    assert.ok(item.includes("Codex(불가 시 Opus) 독립 검수 지적 없음") && item.includes("doc-sync"), `${name} 반영 조건 없음`);
+    for (const f of ["VERSION", "ORCH_MANUAL", "NEW_PROJECT", "PM_HANDOFF", "patchnotes"]) {
+      assert.ok(item.includes(f), `${name} 함께 바꿀 파일 ${f} 없음`);
+    }
+  }
+  const later = ls.filter((l) => l.includes("후속(이번 보장 범위 밖)"));
+  assert.equal(later.length, 1, "범위 밖 후속 항목은 정확히 1개");
+  assert.ok(later[0].includes("ENGINE_QUEUE_PLAN.md#a-대기열-정책과-보장-범위"), "후속 항목 A절 링크 없음");
+  assert.ok(plan.includes("\n## (A) 대기열 정책과 보장 범위\n"), "A절 제목이 설계 문서에 없음");
+});
