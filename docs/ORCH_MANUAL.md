@@ -124,6 +124,8 @@ GitHub 저장소 **Settings → Secrets and variables → Actions → Variables*
 
 ## 6. 멈췄을 때
 
+- **대기열(엔진 2.9.1)**: Codex 로그인 캐시를 쓰는 작업(계획 감사, Codex 구현, Codex 원인 분석이 붙은 수정)만 `orch-usage` 대기열 하나로 줄 세워요. 이 대기열은 대기 칸이 1개라 새 작업이 오면 기다리던 작업이 취소될 수 있어요. 일반 Claude 수정은 2.9.1부터 이 줄에 서지 않아요. 취소로 멈추면(`cancelled`) `orch:blocked`를 떼고 `orch:go`를 다시 붙여요. 전체 설계·남은 과제: [ENGINE_QUEUE_PLAN.md](ENGINE_QUEUE_PLAN.md).
+
 | 하고 싶은 것 | 방법 |
 | --- | --- |
 | 이어가기 | 원인을 해결한 뒤 계획 Issue에 `orch:go` 라벨 |
