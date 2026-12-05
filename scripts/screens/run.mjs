@@ -15,6 +15,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { chromium } from "playwright";
 import { githubFixtures, REPO, REPO2, REPO3, REPO4 } from "./fixtures.mjs";
+import { buildFailures, writeFailures } from "./failures.mjs";
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..");
 const OUT = path.resolve(process.env.SCREENS_DIR || path.join(ROOT, ".screens"));
@@ -658,9 +659,14 @@ try {
       const win = sc.sec.locator("input#win-all");
       if ((await win.inputValue()) !== "") problems.push(`[switch-${SWITCH}] 처음 작업 시간대 입력이 비어 있지 않음 (${await win.inputValue()})`);
       if (SWITCH === "ok") for (const r of [REPO, REPO2, REPO3, REPO4]) setVar(r, "ORCH_WINDOW", "09:00-21:00"); // 화면이 읽은 뒤 바뀐 기준값
+      // 저장 응답을 먼저 받고 문구를 읽는다: 응답 전 빈 문구를 읽어 흔들리던 문제(#379·주간 회고 #436). 거부는 만들 때 바로 처리한다.
+      const resp = page.waitForResponse((r) => r.url().endsWith("/api/orch") && r.request().method() === "POST", { timeout: 15000 })
+        .catch(() => { problems.push(`[switch-${SWITCH}] 저장 응답(POST /api/orch)이 오지 않음`); return null; });
       await sc.sec.getByRole("switch", { name: "Codex (독립 검수)" }).click();
+      await resp;
       const msg = sc.sec.getByTestId("orch-switch-msg");
-      try { await msg.waitFor({ timeout: 15000 }); } catch { problems.push(`[switch-${SWITCH}] 저장 결과 문구가 나오지 않음`); }
+      try { await page.waitForFunction(() => (document.querySelector('[data-testid="orch-switches"] [data-testid="orch-switch-msg"]')?.textContent ?? "").trim() !== "", null, { timeout: 10000 }); }
+      catch { problems.push(`[switch-${SWITCH}] 저장 결과 문구가 나오지 않음`); }
       const text = ((await msg.textContent().catch(() => "")) ?? "").trim();
       const cls = (await msg.getAttribute("class").catch(() => "")) ?? "";
       if (SWITCH === "ok") {
@@ -836,6 +842,9 @@ try {
   app.kill("SIGTERM");
   proxy.close(); ghServer.close();
 }
+
+// 실패 목록을 failures.json 으로도 남긴다 (통과면 이전 파일 삭제). 쓰기 실패는 종료 코드를 바꾸지 않도록 콘솔에만.
+try { writeFailures(OUT, buildFailures(problems, { scenario: SWITCH || "tabs", widths: WIDTHS })); } catch (e) { console.error(`failures.json 쓰기 실패: ${e?.message ?? e}`); }
 
 const report = [`## 결과 화면 테스트 (Playwright)`, "", problems.length ? `❌ 실패 ${problems.length}건` : SWITCH ? `✅ 통과 · 스위치 쓰기 시나리오 ${SWITCH}` : `✅ 통과 · 탭 5개 × 폭 ${WIDTHS.join("/")}px`, "",
   ...problems.map((p) => `- ${p}`), problems.length ? "" : "", `스크린샷 ${shots.length}장: ${path.relative(ROOT, OUT) || "."}/`].join("\n");
