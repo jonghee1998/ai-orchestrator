@@ -7,7 +7,7 @@ import { formatKstDate } from "@/lib/time/kst";
 import { BackIcon, ChevronIcon } from "@/components/icons";
 import { Account } from "./Account";
 import { OrchIdeasPanel } from "@/components/orch/IdeasPanel";
-import { OrchAgentsNowPanel, OrchDecisionsPanel, OrchPlansPanel, OrchRunsPanel, OrchSwitchesPanel, OrchUsagePanel, useOrch } from "@/components/orch/OrchPanels";
+import { OrchAgentsNowPanel, OrchDecisionsPanel, OrchPlansPanel, OrchRetroPanel, OrchRunsPanel, OrchSwitchesPanel, OrchUsagePanel, useOrch } from "@/components/orch/OrchPanels";
 import { SELF_REPO } from "@/lib/orch/model";
 import { useState } from "react";
 
@@ -21,7 +21,7 @@ export function LiveAgentsScreen({ agentId }: { agentId?: string }) {
   return <div className="space-y-4"><PageTitle title="AI 팀" subtitle="AI 사용량과 ON/OFF" /><OrchAgentsNowPanel /><OrchUsagePanel /><OrchSwitchesPanel /><Account /></div>;
 }
 export function LiveBriefingScreen() {
-  return <div className="space-y-4"><PageTitle title="PM 브리핑" subtitle="결정·승인·사건·다음 단계" /><OrchPlansPanel /><OrchIdeasPanel /><OrchDecisionsPanel /></div>;
+  return <div className="space-y-4"><PageTitle title="PM 브리핑" subtitle="결정·승인·사건·다음 단계" /><OrchPlansPanel /><OrchRetroPanel /><OrchIdeasPanel /><OrchDecisionsPanel /></div>;
 }
 function NoteItem({ n, first, repo }: { n: PatchNote; first: boolean; repo: string }) {
   return (

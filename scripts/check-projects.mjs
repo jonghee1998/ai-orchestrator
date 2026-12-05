@@ -167,7 +167,29 @@ export function checkProject(proj, dir, registry, hubRoot = HUB_ROOT) {
   return r;
 }
 
-function main(argv) {
+/**
+ * A1 '화면 열기' 링크: 화면이 있는 프로젝트(허브 제외)는 저장소 Website(About → homepage)에 운영 주소(https)가 있어야
+ * 상황판 카드에 링크가 자동으로 붙는다(NEW_PROJECT.md 1장 11번). homepage === undefined = 확인 못 함(네트워크·한도).
+ */
+export function appLinkCheck(proj, homepage) {
+  if (!proj.ui || proj.role === "hub") return null;
+  if (homepage === undefined) return { id: "A1 화면 링크", level: "WARN", text: "저장소 Website를 확인하지 못함(네트워크)" };
+  const ok = typeof homepage === "string" && /^https:\/\/\S+$/.test(homepage.trim());
+  return ok ? { id: "A1 화면 링크", level: "OK", text: homepage.trim() }
+    : { id: "A1 화면 링크", level: "WARN", text: "저장소 Website(About → Website)에 운영 주소가 없음 — 운영 배포 뒤 PM이 넣는다(NEW_PROJECT.md 1장 11번), 그래야 상황판 카드에 '화면 열기'가 붙음" };
+}
+
+async function homepageOf(repo) {
+  try {
+    const headers = { accept: "application/vnd.github+json", ...(process.env.GITHUB_TOKEN ? { authorization: `Bearer ${process.env.GITHUB_TOKEN}` } : {}) };
+    const r = await fetch(`https://api.github.com/repos/${repo}`, { headers });
+    if (!r.ok) return undefined;
+    const j = await r.json();
+    return j?.homepage ?? null;
+  } catch { return undefined; }
+}
+
+async function main(argv) {
   const registry = JSON.parse(read(path.join(HUB_ROOT, "docs/projects.json")));
   const dirs = { [registry.hub]: HUB_ROOT };
   for (const a of argv) {
@@ -181,7 +203,8 @@ function main(argv) {
     const dir = lower[proj.repo.toLowerCase()];
     console.log(`\n## ${proj.repo}${dir ? "" : " — 경로를 주지 않아 건너뜀"}`);
     if (!dir) { fail++; continue; }
-    for (const x of checkProject(proj, dir, registry)) {
+    const a1 = appLinkCheck(proj, proj.ui && proj.role !== "hub" ? await homepageOf(proj.repo) : null);
+    for (const x of [...checkProject(proj, dir, registry), ...(a1 ? [a1] : [])]) {
       if (x.level === "FAIL") fail++;
       console.log(`${x.level === "OK" ? "✅" : x.level === "WARN" ? "⚠️" : "❌"} ${x.id}: ${x.text}`);
     }

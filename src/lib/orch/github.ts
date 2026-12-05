@@ -9,7 +9,7 @@
 //   (화면은 저장소 소유자가 쓴 '[idea]' Issue만 보여 준다).
 // Reads fall back to GITHUB_READ_TOKEN / GITHUB_TOKEN; writes never do.
 import type { PatchNote } from "@/lib/patchnotes";
-import { ARCH_MAX_BYTES, USAGE_RETRY_MS, appFromEnv, type DeployMode, parseArchitecture, type Architecture, deployEveryFromVars, isSelfRepo, parseRoadmap, parseRun, parseUsage, sortRuns, switchesFromVars, usageStale, type Idea, type OrchRun, type PendingPlan, type RepoView, type Roadmap, type UsageRefresh, type UsageView, parsePatchNotes, parseAiJobs, type AiJob } from "./model";
+import { ARCH_MAX_BYTES, USAGE_RETRY_MS, appFromEnv, parseAppLink, type RoadmapApp, type DeployMode, parseArchitecture, type Architecture, deployEveryFromVars, isSelfRepo, parseRoadmap, parseRun, parseUsage, parseRetro, type RetroView, sortRuns, switchesFromVars, usageStale, type Idea, type OrchRun, type PendingPlan, type RepoView, type Roadmap, type UsageRefresh, type UsageView, parsePatchNotes, parseAiJobs, type AiJob } from "./model";
 import { isPlanCandidate, parsePendingPlan, type PlanComment, type PlanIssue } from "./plans";
 import { IDEA_PREFIX, MAX_MINE, isIdeaCandidate, parseIdea, type IdeaComment, type IdeaIssue } from "./ideas";
 
@@ -229,6 +229,19 @@ export async function readIdeas(f: Fetch, token: string, repo: string): Promise<
   return list.filter((x): x is Idea => x !== null);
 }
 
+/** The repo's Website (About → homepage) as the card's '화면 열기' link: set by the PM after the first production deploy. */
+async function readHomepage(f: Fetch, token: string, repo: string): Promise<RoadmapApp | null> {
+  const j = (await call(f, token, "GET", `/repos/${repo}`)) as { homepage?: unknown } | null;
+  return parseAppLink(j?.homepage, null);
+}
+
+/** Latest weekly retro ([retro] Issue, label orch:retro) of the hub. */
+async function readRetro(f: Fetch, token: string, repo: string): Promise<RetroView | null> {
+  const list = (await call(f, token, "GET", `/repos/${repo}/issues?labels=orch:retro&state=all&sort=created&direction=desc&per_page=1`)) as { body?: string; html_url?: string; pull_request?: unknown }[];
+  const i = (Array.isArray(list) ? list : []).find((x) => !x.pull_request);
+  return i ? parseRetro(i.body, String(i.html_url ?? "")) : null;
+}
+
 /** 진행 중·대기 중인 Actions 실행에서 AI 작업만(한 번씩, 최근 30개). */
 async function readAiJobs(f: Fetch, token: string, repo: string): Promise<AiJob[]> {
   const res = await Promise.allSettled(["in_progress", "queued"].map((s) => call(f, token, "GET", `/repos/${repo}/actions/runs?status=${s}&per_page=30`)));
@@ -251,9 +264,12 @@ async function readAiJobs(f: Fetch, token: string, repo: string): Promise<AiJob[
 
 export async function readRepo(repo: string, env: Env, f: Fetch = fetch): Promise<RepoView> {
   const token = readToken(env);
-  const [runs, sw, usage, plans, ideas, roadmap, pending, notes, jobs] = await Promise.allSettled([
+  const self = isSelfRepo(repo, env);
+  const [runs, sw, usage, plans, ideas, roadmap, pending, notes, jobs, retro, homepage] = await Promise.allSettled([
     readRuns(f, token, repo), readVars(f, token, repo), readUsageIssue(f, token, repo), readPendingPlans(f, token, repo), readIdeas(f, token, repo),
     readRoadmap(f, token, repo), readDeployPending(f, token, repo), readPatchNotes(f, token, repo), readAiJobs(f, token, repo),
+    self ? readRetro(f, token, repo) : Promise.resolve(null),
+    self ? Promise.resolve(null) : readHomepage(f, token, repo),
   ]);
   const notesMissing = notes.status === "rejected" && notes.reason instanceof GitHubError && notes.reason.status === 404;
   // 404 = this project has no roadmap file (not an error). describe() lumps 403 and 404 together, so compare directly.
@@ -263,6 +279,7 @@ export async function readRepo(repo: string, env: Env, f: Fetch = fetch): Promis
     repo,
     aiJobs: jobs.status === "fulfilled" ? jobs.value : [],
     usage: usage.status === "fulfilled" ? usage.value : null,
+    retro: retro.status === "fulfilled" ? retro.value : null,
     runs: runs.status === "fulfilled" ? runs.value : [],
     runsError: runs.status === "rejected" ? describe(runs.reason) : null,
     switches: sw.status === "fulfilled" ? sw.value.switches : null,
@@ -277,7 +294,8 @@ export async function readRepo(repo: string, env: Env, f: Fetch = fetch): Promis
     deployPending: pending.status === "fulfilled" ? pending.value.count : null,
     deployMode: pending.status === "fulfilled" ? pending.value.mode : "unknown",
     // App link: ORCH_APP_URLS > roadmap.json app; never on this dashboard's own card.
-    app: isSelf ? null : appFromEnv(repo, env) ?? (roadmap.status === "fulfilled" ? roadmap.value.app : null),
+    // '화면 열기': ORCH_APP_URLS → roadmap.json app → 저장소 Website(homepage) 순서. Website는 운영 배포 뒤 PM이 넣는다(NEW_PROJECT 1장 11번).
+    app: isSelf ? null : appFromEnv(repo, env) ?? (roadmap.status === "fulfilled" ? roadmap.value.app : null) ?? (homepage.status === "fulfilled" ? homepage.value : null),
     deployEvery: sw.status === "fulfilled" ? sw.value.deployEvery : 10,
     patchNotes: notes.status === "fulfilled" ? notes.value : null,
     patchNotesError: notes.status === "fulfilled" || notesMissing ? null

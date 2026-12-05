@@ -121,3 +121,15 @@ test("화면 프로젝트: 디자인 스킬이 허브와 다르면 FAIL, 같고 
   assert.equal(byId(checkProject(ui, d, reg))["U1 디자인"].level, "OK");
   assert.deepEqual(diffDirs(path.join(HUB, reg.engine.designSkill), path.join(d, reg.engine.designSkill)), { missing: [], extra: [], changed: [] });
 });
+
+test("A1: UI project needs an https Website (homepage) for the dashboard link; hub and no-UI are skipped", async () => {
+  const { appLinkCheck } = await import("./check-projects.mjs");
+  const p = { repo: "o/r", role: "project", ui: true };
+  assert.equal(appLinkCheck(p, "https://app.example.invalid").level, "OK");
+  assert.equal(appLinkCheck(p, "").level, "WARN");
+  assert.equal(appLinkCheck(p, null).level, "WARN");
+  assert.equal(appLinkCheck(p, "http://x.example.invalid").level, "WARN");
+  assert.match(appLinkCheck(p, undefined).text, /확인하지 못함/);
+  assert.equal(appLinkCheck({ ...p, role: "hub" }, null), null);
+  assert.equal(appLinkCheck({ ...p, ui: false }, null), null);
+});

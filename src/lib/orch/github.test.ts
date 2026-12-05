@@ -715,3 +715,18 @@ test("readRepo aiJobs: partial failure keeps the other status, both fail → [],
   assert.deepEqual(f.aiJobs?.map((j) => j.url), ["", ""]);
   assert.deepEqual(f.aiJobs?.map((j) => j.title), ["빈 진행", "빈 대기"]);
 });
+
+test("readRepo: card link falls back to the repo Website (homepage); ORCH_APP_URLS still wins; self repo gets none", async () => {
+  const fake = (homepage: unknown) => (async (url: string | URL) => {
+    const u = new URL(String(url));
+    if (u.pathname === "/repos/o/web") return new Response(JSON.stringify({ homepage }), { status: 200, headers: { "content-type": "application/json" } });
+    return new Response(JSON.stringify({ message: "Not Found" }), { status: 404, headers: { "content-type": "application/json" } });
+  }) as typeof fetch;
+  const env = { ORCH_GITHUB_TOKEN: "test-token" };
+  assert.deepEqual((await readRepo("o/web", env, fake("https://web.example.invalid"))).app, { label: null, url: "https://web.example.invalid" });
+  assert.equal((await readRepo("o/web", env, fake("http://web.example.invalid"))).app, null);
+  assert.equal((await readRepo("o/web", env, fake(""))).app, null);
+  const viaEnv = await readRepo("o/web", { ...env, ORCH_APP_URLS: "o/web=앱|https://env.example.invalid" }, fake("https://web.example.invalid"));
+  assert.equal(viaEnv.app?.url, "https://env.example.invalid");
+  assert.equal((await readRepo("o/web", { ...env, ORCH_SELF_REPO: "o/web" }, fake("https://web.example.invalid"))).app, null);
+});

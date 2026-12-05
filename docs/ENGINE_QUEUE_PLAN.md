@@ -354,7 +354,7 @@ publish   needs: [prepare, diagnose, work], if: always()  (concurrency 없음 �
 ### 현재 상태
 
 - `docs/impact-map.json` 규칙: '엔진 버전'(`scripts/orch/**`·`.github/workflows/plan-*.yml`·`claude-*.yml`·`orchestrator.yml` 등 → `scripts/orch/VERSION`), '엔진·워크플로 문서'(`scripts/orch/**`·`.github/workflows/**` → `docs/ORCH_MANUAL.md`·`docs/NEW_PROJECT.md`·`docs/PM_HANDOFF.md`). 테스트 파일(`scripts/orch/*.test.mjs`)은 예외. CI `ci.yml` test 잡의 `node scripts/orch/doc-sync.mjs`가 확인한다.
-- `scripts/orch/VERSION` = `2.9.1`(#416: 일반 Claude 수정은 orch-usage 밖).
+- `scripts/orch/VERSION` = `2.9.1`(#416: 일반 Claude 수정은 orch-usage 밖). 허브 전용 주간 회고 `retro`의 Codex 잡도 orch-usage를 쓴다(엔진 밖 `scripts/retro.mjs`).
 
 ### 목표 상태 — PR-A·PR-B·PR-C 각각에 함께 넣을 것
 

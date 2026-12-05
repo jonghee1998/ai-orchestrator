@@ -324,6 +324,39 @@ export function withCodexLive(u: UsageView | null, live: CodexLiveView | null | 
   };
 }
 
+// ---------------------------------------------------------------- weekly retro ([retro] Issue, written by retro.yml)
+
+export interface RetroView {
+  week: string;
+  url: string;
+  summary: string | null;
+  proposals: { title: string; role: string; priority: "now" | "later" }[];
+  ideas: number[];
+  pending: boolean;
+  dataEnough: boolean;
+}
+const RETRO_STATE_RE = /<!-- orch-retro:v1 (\{[^<>\n]*\}) -->/;
+const RETRO_SAVE_RE = /<!-- orch-retro-save:v1 (\{[^\n]*\}) -->/;
+/** Latest [retro] Issue body → what the PM 브리핑 card shows. Unknown shapes → null, never invented text. */
+export function parseRetro(body: string | null | undefined, url: string): RetroView | null {
+  const st = parseJson(RETRO_STATE_RE.exec(body ?? "")?.[1]);
+  const week = st ? str(st.week) : null;
+  if (!st || !week) return null;
+  const save = parseJson(RETRO_SAVE_RE.exec(body ?? "")?.[1]);
+  const c = save ? obj(save.claude) : null;
+  const props = Array.isArray(c?.proposals) ? (c!.proposals as unknown[]) : [];
+  return {
+    week,
+    url,
+    summary: c ? str(c.summary) : null,
+    proposals: props.map((p) => obj(p)).filter((p): p is Record<string, unknown> => !!p && typeof p.title === "string")
+      .slice(0, 5).map((p) => ({ title: String(p.title).slice(0, 80), role: str(p.role) ?? "", priority: p.priority === "now" ? "now" as const : "later" as const })),
+    ideas: Array.isArray(st.ideas) ? (st.ideas as unknown[]).filter((n): n is number => typeof n === "number" && Number.isSafeInteger(n)) : [],
+    pending: st.claude !== "done",
+    dataEnough: c ? c.dataEnough !== false : true,
+  };
+}
+
 /** Snapshot older than this → the dashboard asks GitHub to run usage.yml (scheduled runs are often skipped). */
 export const USAGE_MAX_AGE_MS = 65 * 60_000;
 /** Do not ask again while a usage run started this recently (queued, running or just finished). */
@@ -445,6 +478,7 @@ export function parseAiJobs(json: unknown): AiJob[] {
     if (file === "lab-fable.yml") out.push({ ...base, agent: "fable", activity: /design/.test(title) ? "실험 설계 중" : "실험 판정 중" });
     else if (file === "lab-idea.yml") out.push({ ...base, agent: "fable", activity: "실험 아이디어 검토 중" });
     else if (file === "brief.yml") out.push({ ...base, agent: "opus", activity: "AI 브리프 작성 중" });
+    else if (file === "retro.yml") out.push({ ...base, agent: "opus", activity: "주간 회고 작성 중" });
   }
   return out;
 }
@@ -459,6 +493,8 @@ export interface RepoView {
   ideasError: string | null;
   usage?: UsageView | null;
   usageRefresh?: UsageRefresh;
+  /** Hub only: latest weekly retro. */
+  retro?: RetroView | null;
   switches: Switches | null;
   switchesError: string | null;
   runs: OrchRun[];
