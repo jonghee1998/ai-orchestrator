@@ -770,8 +770,12 @@ export function OrchUsagePanel() {
   const session = useSession();
   const [busy, setBusy] = useState(false);
   const [msg, setMsg] = useState<string | null>(null);
+  // The forced read from 지금 확인: reload() may reuse an in-flight GET that captured older values.
+  const [forced, setForced] = useState<ClaudeLiveView | null>(null);
   if (state.kind !== "ok") return <section aria-label="AI 사용량" className="space-y-2"><h2 className={SECTION_TITLE}>AI 사용량</h2><Card><StateNote kind={state.kind} /></Card></section>;
-  const { usage: u, claudeLive: isLive } = withClaudeLive(latestUsage(state.data.repos), state.data.claudeLive);
+  const polled = state.data.claudeLive ?? null;
+  const live = forced?.ok && !(polled?.ok && polled.checkedAt >= forced.checkedAt) ? forced : polled;
+  const { usage: u, claudeLive: isLive } = withClaudeLive(latestUsage(state.data.repos), live);
   const canRefresh = session.role === "admin" && (state.data.canWrite || state.data.canRefreshUsage === true);
 
   async function refresh() {
@@ -780,6 +784,7 @@ export function OrchUsagePanel() {
       const r = await fetch("/api/orch", { method: "POST", credentials: "same-origin", headers: { "content-type": "application/json", ...csrfHeaders() }, body: JSON.stringify({ action: "refresh-usage" }) });
       const j = (await r.json().catch(() => null)) as { ok?: boolean; results?: { result: string }[]; error?: string; claudeLive?: ClaudeLiveView | null } | null;
       const running = j?.results?.some((x) => x.result === "running");
+      if (j?.claudeLive?.ok) setForced(j.claudeLive);
       const codexNote = running ? "Codex는 방금 확인 시작 · 1~2분 뒤 반영" : "Codex는 1~2분 뒤 반영";
       setMsg(!(r.ok && j?.ok) ? `요청 실패 · ${j?.error ?? r.status}`
         : j?.claudeLive?.ok ? `Claude 바로 반영 · ${codexNote}`
