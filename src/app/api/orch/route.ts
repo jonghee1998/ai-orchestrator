@@ -5,7 +5,8 @@
 //                          the rest) → 200 { ok: every repo saved, results: [{ repo, saved, woke, error? }] }
 //                          { action: "refresh-usage" } reads Claude usage live now (ORCH_CLAUDE_TOKEN) and runs usage.yml
 //                          in every configured repo (2-minute throttle) for Codex
-// GET also carries claudeLive: a live Claude read cached 60 s (null when ORCH_CLAUDE_TOKEN is not set).
+// GET also carries claudeLive: a live Claude read cached 60 s (null when ORCH_CLAUDE_TOKEN is not set), and
+// canRefreshUsage: the 지금 확인 button works with either a GitHub write token or ORCH_CLAUDE_TOKEN.
 //                          { action: "approve", repo, issue, hash } re-checks a pending '[plan]' Issue and adds 'orch:go'
 //                          { action: "idea", repo, title, body } creates one '[idea] title' Issue (title 1~80, body ≤4000)
 // The engine (GitHub Actions) reads the same variables before every new dispatch, so OFF is enforced
@@ -15,7 +16,7 @@ import { authorize } from "@/lib/session/guard";
 import { requireRead, NOSTORE } from "../_auth";
 import { configuredRepos, switchChange } from "@/lib/orch/model";
 import { applySwitchAll } from "@/lib/orch/switchAll";
-import { claudeLive } from "@/lib/orch/liveUsage";
+import { claudeLive, claudeToken } from "@/lib/orch/liveUsage";
 import { GitHubError, approvePlan, checkIdea, createIdea, describeGitHubError, readRepo, readToken, refreshUsageIfStale, requestUsageRun, writeSwitch, writeToken } from "@/lib/orch/github";
 
 export const dynamic = "force-dynamic";
@@ -34,7 +35,7 @@ export async function GET(req: Request): Promise<Response> {
     claudeLive(process.env),
   ]);
   return NextResponse.json(
-    { mode: "live", generatedAt: new Date().toISOString(), canWrite: Boolean(writeToken(process.env)), repos: views, claudeLive: live },
+    { mode: "live", generatedAt: new Date().toISOString(), canWrite: Boolean(writeToken(process.env)), canRefreshUsage: Boolean(writeToken(process.env) || claudeToken(process.env)), repos: views, claudeLive: live },
     { headers: NOSTORE },
   );
 }

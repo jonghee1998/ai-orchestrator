@@ -15,7 +15,7 @@ import { WRITE_UNCONFIGURED_TEXT, alignResultMessage, alignSwitches, differsText
 import { readCollapsed, toggleCollapsed, writeCollapsed } from "@/lib/orch/collapse";
 import { LIFECYCLE, boardNeedsUser, boardRemaining, columnRemaining, itemProgress, phaseBoard, stageBoard, type BoardColumn, type BoardItem, type DonePhase, type PhaseColumn, type PhaseGroup } from "@/lib/orch/lifecycle";
 
-type OrchData = { generatedAt: string; canWrite: boolean; repos: RepoView[]; claudeLive?: ClaudeLiveView | null };
+type OrchData = { generatedAt: string; canWrite: boolean; repos: RepoView[]; claudeLive?: ClaudeLiveView | null; canRefreshUsage?: boolean };
 
 export function useOrch() {
   return useAuthedJson<OrchData>("/api/orch", (status, body) => {
@@ -772,7 +772,7 @@ export function OrchUsagePanel() {
   const [msg, setMsg] = useState<string | null>(null);
   if (state.kind !== "ok") return <section aria-label="AI 사용량" className="space-y-2"><h2 className={SECTION_TITLE}>AI 사용량</h2><Card><StateNote kind={state.kind} /></Card></section>;
   const { usage: u, claudeLive: isLive } = withClaudeLive(latestUsage(state.data.repos), state.data.claudeLive);
-  const canRefresh = session.role === "admin" && state.data.canWrite;
+  const canRefresh = session.role === "admin" && (state.data.canWrite || state.data.canRefreshUsage === true);
 
   async function refresh() {
     setBusy(true); setMsg(null);
