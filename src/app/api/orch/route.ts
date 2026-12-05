@@ -7,6 +7,9 @@
 //                          in every configured repo (2-minute throttle) for Codex
 // GET also carries claudeLive: a live Claude read cached 60 s (null when ORCH_CLAUDE_TOKEN is not set), and
 // canRefreshUsage: the 지금 확인 button works with either a GitHub write token or ORCH_CLAUDE_TOKEN.
+// GET also carries codexLive: a live Codex read with the dashboard's own Codex login (60 s cache, null when it
+// cannot store one). { action: "codex-login-start" } / { action: "codex-login-poll", deviceAuthId, userCode }
+// run that login (device code, admin only) — see src/lib/orch/codexLive.ts.
 //                          { action: "approve", repo, issue, hash } re-checks a pending '[plan]' Issue and adds 'orch:go'
 //                          { action: "idea", repo, title, body } creates one '[idea] title' Issue (title 1~80, body ≤4000)
 // The engine (GitHub Actions) reads the same variables before every new dispatch, so OFF is enforced
@@ -17,6 +20,7 @@ import { requireRead, NOSTORE } from "../_auth";
 import { configuredRepos, switchChange } from "@/lib/orch/model";
 import { applySwitchAll } from "@/lib/orch/switchAll";
 import { claudeLive, claudeToken } from "@/lib/orch/liveUsage";
+import { codexLive, pollDeviceLogin, startDeviceLogin } from "@/lib/orch/codexLive";
 import { GitHubError, approvePlan, checkIdea, createIdea, describeGitHubError, readRepo, readToken, refreshUsageIfStale, requestUsageRun, writeSwitch, writeToken } from "@/lib/orch/github";
 
 export const dynamic = "force-dynamic";
@@ -27,15 +31,16 @@ export async function GET(req: Request): Promise<Response> {
   if (denied) return denied;
   const repos = configuredRepos(process.env);
   if (!repos.length || !readToken(process.env)) return NextResponse.json({ mode: "unconfigured" }, { headers: NOSTORE });
-  const [views, live] = await Promise.all([
+  const [views, live, codex] = await Promise.all([
     Promise.all(repos.map(async (r) => {
       const v = await readRepo(r, process.env);
       return v.usage ? { ...v, usageRefresh: await refreshUsageIfStale(r, v.usage, process.env) } : v;
     })),
     claudeLive(process.env),
+    codexLive(process.env),
   ]);
   return NextResponse.json(
-    { mode: "live", generatedAt: new Date().toISOString(), canWrite: Boolean(writeToken(process.env)), canRefreshUsage: Boolean(writeToken(process.env) || claudeToken(process.env)), repos: views, claudeLive: live },
+    { mode: "live", generatedAt: new Date().toISOString(), canWrite: Boolean(writeToken(process.env)), canRefreshUsage: Boolean(writeToken(process.env) || claudeToken(process.env)), repos: views, claudeLive: live, codexLive: codex },
     { headers: NOSTORE },
   );
 }
@@ -66,13 +71,25 @@ export async function POST(req: Request): Promise<Response> {
   }
   if (b?.action === "refresh-usage") {
     const repos = configuredRepos(process.env);
-    const live = await claudeLive(process.env, true);
+    const [live, codex] = await Promise.all([claudeLive(process.env, true), codexLive(process.env, true)]);
     if (!writeToken(process.env)) {
       if (live?.ok) return NextResponse.json({ ok: true, claudeLive: live, results: [] }, { headers: NOSTORE });
       return NextResponse.json({ error: "write_unconfigured", claudeLive: live }, { status: 503, headers: NOSTORE });
     }
     const results = await Promise.all(repos.map(async (r) => ({ repo: r, result: await requestUsageRun(r, process.env) })));
-    return NextResponse.json({ ok: results.some((x) => x.result !== "unavailable") || !!live?.ok, results, claudeLive: live }, { headers: NOSTORE });
+    return NextResponse.json({ ok: results.some((x) => x.result !== "unavailable") || !!live?.ok, results, claudeLive: live, codexLive: codex }, { headers: NOSTORE });
+  }
+  if (b?.action === "codex-login-start" || b?.action === "codex-login-poll") {
+    if (!writeToken(process.env)) return NextResponse.json({ error: "write_unconfigured" }, { status: 503, headers: NOSTORE });
+    if (b.action === "codex-login-start") {
+      const r = await startDeviceLogin();
+      return NextResponse.json(r, { status: r.ok ? 200 : 502, headers: NOSTORE });
+    }
+    const id = typeof b.deviceAuthId === "string" ? b.deviceAuthId : "";
+    const code = typeof b.userCode === "string" ? b.userCode : "";
+    if (!/^[\w.-]{1,200}$/.test(id) || !/^[\w-]{1,32}$/.test(code)) return NextResponse.json({ error: "bad_request" }, { status: 400, headers: NOSTORE });
+    const r = await pollDeviceLogin(id, code, process.env);
+    return NextResponse.json(r, { status: r.ok ? 200 : 502, headers: NOSTORE });
   }
   if (b?.action === "approve") {
     const repo = typeof b.repo === "string" ? b.repo : "";

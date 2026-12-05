@@ -9,13 +9,13 @@ import { formatKst, formatKstShort, formatKstTime } from "@/lib/time/kst";
 import { refreshSucceeded } from "@/lib/orch/refresh";
 import Link from "next/link";
 import { AlertIcon, ArrowRightIcon, CheckIcon, ChevronIcon, EditIcon, KeyIcon, PauseIcon, RefreshIcon, StateIcon, StopIcon, type StateKind } from "@/components/icons";
-import { FLAG_KEYS, approveMessage, deployLabel, latestUsage, mergedSwitches, type SwitchKey, phaseStatus, planReviewBadge, roadmapCount, type FlagKey, type OrchRun, type PendingPlan, type PlanBadgeTone, type RepoView, type RoadmapItem, type RoadmapStatus, type RunStep, type UsageWindow, type ClaudeLiveView, withClaudeLive } from "@/lib/orch/model";
+import { FLAG_KEYS, approveMessage, deployLabel, latestUsage, mergedSwitches, type SwitchKey, phaseStatus, planReviewBadge, roadmapCount, type FlagKey, type OrchRun, type PendingPlan, type PlanBadgeTone, type RepoView, type RoadmapItem, type RoadmapStatus, type RunStep, type UsageWindow, type ClaudeLiveView, withClaudeLive, type CodexLiveView, withCodexLive } from "@/lib/orch/model";
 import { activeAgents, type AgentId } from "@/lib/orch/agents";
 import { WRITE_UNCONFIGURED_TEXT, alignResultMessage, alignSwitches, differsText, switchResultMessage, type SwitchAllResponse, type SwitchMessage } from "@/lib/orch/switchUi";
 import { readCollapsed, toggleCollapsed, writeCollapsed } from "@/lib/orch/collapse";
 import { LIFECYCLE, boardNeedsUser, boardRemaining, columnRemaining, itemProgress, phaseBoard, stageBoard, type BoardColumn, type BoardItem, type DonePhase, type PhaseColumn, type PhaseGroup } from "@/lib/orch/lifecycle";
 
-type OrchData = { generatedAt: string; canWrite: boolean; repos: RepoView[]; claudeLive?: ClaudeLiveView | null; canRefreshUsage?: boolean };
+type OrchData = { generatedAt: string; canWrite: boolean; repos: RepoView[]; claudeLive?: ClaudeLiveView | null; codexLive?: CodexLiveView | null; canRefreshUsage?: boolean };
 
 export function useOrch() {
   return useAuthedJson<OrchData>("/api/orch", (status, body) => {
@@ -764,6 +764,49 @@ function Bar({ label, w }: { label: string; w: UsageWindow | null }) {
   );
 }
 
+/** 상황판 전용 Codex 로그인(기기 코드). 승인될 때까지 interval 마다 서버에 확인을 요청한다(최대 15분). */
+function CodexLiveLogin({ onDone }: { onDone: () => Promise<unknown> | void }) {
+  const [step, setStep] = useState<{ kind: "idle" } | { kind: "code"; userCode: string; url: string } | { kind: "msg"; text: string }>({ kind: "idle" });
+  const [busy, setBusy] = useState(false);
+  const stop = useRef(false);
+  useEffect(() => () => { stop.current = true; }, []);
+  const post = async (body: unknown) => {
+    const r = await fetch("/api/orch", { method: "POST", credentials: "same-origin", headers: { "content-type": "application/json", ...csrfHeaders() }, body: JSON.stringify(body) });
+    return (await r.json().catch(() => null)) as Record<string, unknown> | null;
+  };
+  async function start() {
+    setBusy(true); stop.current = false;
+    try {
+      const s = await post({ action: "codex-login-start" });
+      if (!s?.ok || typeof s.deviceAuthId !== "string" || typeof s.userCode !== "string" || typeof s.url !== "string") { setStep({ kind: "msg", text: `시작 실패 · ${String(s?.error ?? "알 수 없음")}` }); return; }
+      setStep({ kind: "code", userCode: s.userCode, url: s.url });
+      const wait = Math.max(3, Number(s.interval) || 5) * 1000;
+      const until = Date.now() + 15 * 60_000;
+      while (!stop.current && Date.now() < until) {
+        await new Promise((res) => setTimeout(res, wait));
+        if (stop.current) return;
+        const p = await post({ action: "codex-login-poll", deviceAuthId: s.deviceAuthId, userCode: s.userCode });
+        if (p?.ok && p.status === "done") { setStep({ kind: "msg", text: "연결됨 · Codex 사용량을 실시간으로 읽어요" }); await onDone(); return; }
+        if (!p?.ok) { setStep({ kind: "msg", text: `연결 실패 · ${String(p?.error ?? "알 수 없음")}` }); return; }
+      }
+      if (!stop.current) setStep({ kind: "msg", text: "15분이 지나 코드가 만료됐어요 · 다시 시도" });
+    } catch { setStep({ kind: "msg", text: "연결 실패 · 네트워크 오류" }); }
+    finally { setBusy(false); }
+  }
+  return (
+    <div className="space-y-2 rounded-xl bg-accent-dim px-3.5 py-2.5 text-[13px]" data-testid="codex-live-login">
+      {step.kind === "code" ? <>
+        <p>아래 주소를 열고 ChatGPT로 로그인한 뒤 코드를 넣어 승인하세요. 승인되면 자동으로 연결돼요.</p>
+        <p className="text-lg font-semibold tracking-wider tabular-nums" data-testid="codex-live-code">{step.userCode}</p>
+        <a href={step.url} target="_blank" rel="noreferrer" className={`inline-flex ${BUTTON}`}>승인 페이지 열기<ArrowRightIcon className="h-4 w-4" /></a>
+      </> : <>
+        <p className="text-text-muted">{step.kind === "msg" ? step.text : "Codex 사용량을 실시간으로 보려면 상황판 전용 Codex 로그인이 한 번 필요해요."}</p>
+        <button type="button" onClick={start} disabled={busy} className={BUTTON} data-testid="codex-live-start"><KeyIcon className="h-4 w-4" />{busy ? "요청 중…" : "실시간 연결"}</button>
+      </>}
+    </div>
+  );
+}
+
 /** AI 팀 탭: 구독 사용량 (계정 전체 기준, orch:usage 스냅샷). */
 export function OrchUsagePanel() {
   const { state, reload } = useOrch();
@@ -772,21 +815,28 @@ export function OrchUsagePanel() {
   const [msg, setMsg] = useState<string | null>(null);
   // The forced read from 지금 확인: reload() may reuse an in-flight GET that captured older values.
   const [forced, setForced] = useState<ClaudeLiveView | null>(null);
+  const [forcedCodex, setForcedCodex] = useState<CodexLiveView | null>(null);
   if (state.kind !== "ok") return <section aria-label="AI 사용량" className="space-y-2"><h2 className={SECTION_TITLE}>AI 사용량</h2><Card><StateNote kind={state.kind} /></Card></section>;
   const polled = state.data.claudeLive ?? null;
   // Only until a GET generated after the forced read arrives; from then on the poll (good or failed) wins.
   const live = forced?.ok && state.data.generatedAt < forced.checkedAt ? forced : polled;
-  const { usage: u, claudeLive: isLive } = withClaudeLive(latestUsage(state.data.repos), live);
+  const { usage: withClaude, claudeLive: isLive } = withClaudeLive(latestUsage(state.data.repos), live);
+  const polledCodex = state.data.codexLive ?? null;
+  const codexLiveView = forcedCodex?.ok && state.data.generatedAt < forcedCodex.checkedAt ? forcedCodex : polledCodex;
+  const { usage: u, codexLive: isCodexLive } = withCodexLive(withClaude, codexLiveView);
+  const codexNeedsLiveLogin = codexLiveView ? !codexLiveView.ok && codexLiveView.needsLogin : false;
+  const canCodexLogin = session.role === "admin" && state.data.canWrite && codexLiveView !== null;
   const canRefresh = session.role === "admin" && (state.data.canWrite || state.data.canRefreshUsage === true);
 
   async function refresh() {
     setBusy(true); setMsg(null);
     try {
       const r = await fetch("/api/orch", { method: "POST", credentials: "same-origin", headers: { "content-type": "application/json", ...csrfHeaders() }, body: JSON.stringify({ action: "refresh-usage" }) });
-      const j = (await r.json().catch(() => null)) as { ok?: boolean; results?: { result: string }[]; error?: string; claudeLive?: ClaudeLiveView | null } | null;
+      const j = (await r.json().catch(() => null)) as { ok?: boolean; results?: { result: string }[]; error?: string; claudeLive?: ClaudeLiveView | null; codexLive?: CodexLiveView | null } | null;
       const running = j?.results?.some((x) => x.result === "running");
       if (j?.claudeLive?.ok) setForced(j.claudeLive);
-      const codexNote = running ? "Codex는 방금 확인 시작 · 1~2분 뒤 반영" : "Codex는 1~2분 뒤 반영";
+      if (j?.codexLive?.ok) setForcedCodex(j.codexLive);
+      const codexNote = j?.codexLive?.ok ? "Codex 바로 반영" : running ? "Codex는 방금 확인 시작 · 1~2분 뒤 반영" : "Codex는 1~2분 뒤 반영";
       setMsg(!(r.ok && j?.ok) ? `요청 실패 · ${j?.error ?? r.status}`
         : j?.claudeLive?.ok ? `Claude 바로 반영 · ${codexNote}`
         : `${j?.claudeLive && !j.claudeLive.ok ? `Claude 실시간 실패(${j.claudeLive.error}) · ` : ""}확인 요청함 · 1~2분 뒤 자동 반영`);
@@ -803,7 +853,7 @@ export function OrchUsagePanel() {
       </div>
       {msg && <p role="status" className={STATUS_BOX}>{msg}</p>}
       {u && state.data.repos.some((r) => r.usageRefresh === "requested" || r.usageRefresh === "running") && <p className="px-1 text-[11px] text-text-muted" data-testid="usage-refreshing">값이 1시간 넘게 지나 새로 확인하는 중입니다. 1~2분 뒤 새로고침하면 반영됩니다.</p>}
-      {!u ? <Card><p className="text-sm text-text-muted">아직 사용량 기록이 없습니다. 엔진의 usage 작업이 처음 돌면 표시됩니다.</p></Card> : <>
+      {!u ? <Card className="space-y-3"><p className="text-sm text-text-muted">아직 사용량 기록이 없습니다. 엔진의 usage 작업이 처음 돌면 표시됩니다.</p>{canCodexLogin && codexNeedsLiveLogin && <CodexLiveLogin onDone={reload} />}</Card> : <>
         <Card className="space-y-3">
           <h3 className={CARD_TITLE}>Claude <span className="text-xs font-normal tracking-normal text-text-muted">구독 전체 · 직접 대화 포함</span></h3>
           {u.claude ? <><Bar label="5시간" w={u.claude.fiveHour} /><Bar label="7일" w={u.claude.sevenDay} /></> : <p className="text-sm text-text-muted">확인 불가{u.claudeError ? ` · ${u.claudeError}` : ""}</p>}
@@ -815,8 +865,9 @@ export function OrchUsagePanel() {
             {u.codex.limited && <span className="rounded-full bg-warn/10 px-2 py-0.5 text-xs font-medium text-warn">한도 소진 · Opus 대체 검수</span>}
           </div>
           {u.codex.fiveHour || u.codex.weekly ? <><Bar label="5시간" w={u.codex.fiveHour} /><Bar label="주간" w={u.codex.weekly} /></> : <p className="text-sm text-text-muted">사용률 확인 불가</p>}
+          {canCodexLogin && codexNeedsLiveLogin && <CodexLiveLogin onDone={reload} />}
           {u.codex.needsLogin && <p className="flex items-start gap-2 rounded-xl bg-warn/10 px-3.5 py-2.5 text-[13px] text-warn"><KeyIcon className="mt-0.5 h-4 w-4" /><span className="min-w-0">폰 로그인 필요 — GitHub Actions → codex-login → Run workflow 후 표시되는 코드로 승인</span></p>}
-          <p className="border-t border-border pt-2.5 text-[11px] tabular-nums text-text-muted">확인 {formatKst(u.codex.checkedAt, "없음")}{u.codex.error && !u.codex.needsLogin ? ` · 이번 조회: ${u.codex.error}` : ""}</p>
+          <p className="border-t border-border pt-2.5 text-[11px] tabular-nums text-text-muted" data-testid="usage-codex-checked">확인 {formatKst(u.codex.checkedAt, "없음")}{isCodexLive ? " · 실시간" : ""}{u.codex.error && !u.codex.needsLogin ? ` · 이번 조회: ${u.codex.error}` : ""}{codexLiveView && !codexLiveView.ok && !codexLiveView.needsLogin ? ` · 실시간: ${codexLiveView.error}` : ""}</p>
         </Card>
       </>}
     </section>

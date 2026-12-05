@@ -17,6 +17,7 @@ export function groupByMajor(notes: PatchNote[]): { major: number; notes: PatchN
 }
 
 export const PATCH_NOTES: PatchNote[] = [
+  { version: "2.9.3", date: "2026-12-05", title: "Codex 사용량 실시간", items: ["AI 팀 탭 Codex 카드의 '실시간 연결'로 상황판 전용 Codex 로그인을 한 번 하면(폰에서 코드 승인), Codex 사용량도 바로 읽어요", "실시간 조회가 안 되면 지금처럼 정시 스냅샷을 보여 줘요"] },
   { version: "2.9.2", date: "2026-12-05", title: "Claude 사용량 실시간", items: ["AI 팀 탭 Claude 사용량을 상황판 서버가 바로 읽어요('지금 확인'을 누르면 1~2초 안에 반영, 확인 시각 옆에 '실시간')", "실시간 조회가 안 되면 지금처럼 정시 스냅샷을 보여 줘요. Codex는 그대로 1~2분 뒤 반영"] },
   { version: "2.9.1", date: "2026-12-04", pr: 416, title: "수정 작업 대기열 정리", items: ["일반 Claude 수정은 이제 `orch-usage` 대기열을 쓰지 않아, 그 대기열에서 다른 작업에 밀려 취소되는 일이 없어졌어요", "수정 작업 중 Codex 원인 분석이 붙은 수정은 계속 `orch-usage` 대기열을 써요. 계획 감사·Codex 구현 등 다른 작업의 대기열 동작은 바뀌지 않았어요(취소로 멈추면 `orch:blocked` 를 떼고 `orch:go`)"] },
   { version: "2.9.0", date: "2026-12-01", title: "프로젝트 표준화·정합성 검사", items: ["엔진 밖 AI 워크플로도 상황판 스위치(일시정지·모델 OFF·시간대)를 따르는 공통 관문", "구조 변경 때 문서·설정표가 함께 바뀌었는지 CI가 검사(#398)", "엔진 버전·프로젝트 점검 스크립트, 새 PM 세션 필수 조회 절차, 연결 판정(실제 실행·스위치 제어)"] },
