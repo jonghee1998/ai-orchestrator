@@ -6,7 +6,7 @@ import { BUTTON, CARD_TITLE, Card, FIELD, ICON_BUTTON, PRIMARY_BUTTON, PageTitle
 import { useAuthedJson } from "@/components/live/useAuthedJson";
 import { csrfHeaders, useSession } from "@/components/live/session";
 import { formatKst, formatKstShort, formatKstTime } from "@/lib/time/kst";
-import { refreshSucceeded } from "@/lib/orch/refresh";
+import { refreshSucceeded, usageRefreshMessage, usageRefreshingNote } from "@/lib/orch/refresh";
 import Link from "next/link";
 import { AlertIcon, ArrowRightIcon, CheckIcon, ChevronIcon, EditIcon, KeyIcon, PauseIcon, RefreshIcon, StateIcon, StopIcon, type StateKind } from "@/components/icons";
 import { FLAG_KEYS, approveMessage, deployLabel, latestUsage, mergedSwitches, type SwitchKey, phaseStatus, planReviewBadge, roadmapCount, type FlagKey, type OrchRun, type PendingPlan, type PlanBadgeTone, type RepoView, type RoadmapItem, type RoadmapStatus, type RunStep, type UsageWindow, type ClaudeLiveView, withClaudeLive, type CodexLiveView, withCodexLive } from "@/lib/orch/model";
@@ -826,6 +826,7 @@ export function OrchUsagePanel() {
   const { usage: u, codexLive: isCodexLive } = withCodexLive(withClaude, codexLiveView);
   const codexNeedsLiveLogin = codexLiveView ? !codexLiveView.ok && codexLiveView.needsLogin : false;
   const canCodexLogin = session.role === "admin" && state.data.canWrite && codexLiveView !== null;
+  const refreshingNote = usageRefreshingNote(state.data.repos);
   const canRefresh = session.role === "admin" && (state.data.canWrite || state.data.canRefreshUsage === true);
 
   async function refresh() {
@@ -833,13 +834,9 @@ export function OrchUsagePanel() {
     try {
       const r = await fetch("/api/orch", { method: "POST", credentials: "same-origin", headers: { "content-type": "application/json", ...csrfHeaders() }, body: JSON.stringify({ action: "refresh-usage" }) });
       const j = (await r.json().catch(() => null)) as { ok?: boolean; results?: { result: string }[]; error?: string; claudeLive?: ClaudeLiveView | null; codexLive?: CodexLiveView | null } | null;
-      const running = j?.results?.some((x) => x.result === "running");
       if (j?.claudeLive?.ok) setForced(j.claudeLive);
       if (j?.codexLive?.ok) setForcedCodex(j.codexLive);
-      const codexNote = j?.codexLive?.ok ? "Codex 바로 반영" : running ? "Codex는 방금 확인 시작 · 1~2분 뒤 반영" : "Codex는 1~2분 뒤 반영";
-      setMsg(!(r.ok && j?.ok) ? `요청 실패 · ${j?.error ?? r.status}`
-        : j?.claudeLive?.ok ? `Claude 바로 반영 · ${codexNote}`
-        : `${j?.claudeLive && !j.claudeLive.ok ? `Claude 실시간 실패(${j.claudeLive.error}) · ` : ""}확인 요청함 · 1~2분 뒤 자동 반영`);
+      setMsg(usageRefreshMessage(r.ok, r.status, j));
       await reload();
     } catch { setMsg("요청 실패 · 네트워크 오류"); }
     finally { setBusy(false); }
@@ -852,7 +849,7 @@ export function OrchUsagePanel() {
         {canRefresh && <button type="button" onClick={refresh} disabled={busy} data-testid="usage-refresh" className={BUTTON}>{busy ? "요청 중…" : <><RefreshIcon className="h-4 w-4" />지금 확인</>}</button>}
       </div>
       {msg && <p role="status" className={STATUS_BOX}>{msg}</p>}
-      {u && state.data.repos.some((r) => r.usageRefresh === "requested" || r.usageRefresh === "running") && <p className="px-1 text-[11px] text-text-muted" data-testid="usage-refreshing">값이 1시간 넘게 지나 새로 확인하는 중입니다. 1~2분 뒤 새로고침하면 반영됩니다.</p>}
+      {u && refreshingNote && <p className="px-1 text-[11px] text-text-muted" data-testid="usage-refreshing">{refreshingNote}</p>}
       {!u ? <Card className="space-y-3"><p className="text-sm text-text-muted">아직 사용량 기록이 없습니다. 엔진의 usage 작업이 처음 돌면 표시됩니다.</p>{canCodexLogin && codexNeedsLiveLogin && <CodexLiveLogin onDone={reload} />}</Card> : <>
         <Card className="space-y-3">
           <h3 className={CARD_TITLE}>Claude <span className="text-xs font-normal tracking-normal text-text-muted">구독 전체 · 직접 대화 포함</span></h3>
