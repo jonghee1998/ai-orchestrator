@@ -853,7 +853,7 @@ export function OrchUsagePanel() {
       </div>
       {msg && <p role="status" className={STATUS_BOX}>{msg}</p>}
       {u && state.data.repos.some((r) => r.usageRefresh === "requested" || r.usageRefresh === "running") && <p className="px-1 text-[11px] text-text-muted" data-testid="usage-refreshing">값이 1시간 넘게 지나 새로 확인하는 중입니다. 1~2분 뒤 새로고침하면 반영됩니다.</p>}
-      {!u ? <Card><p className="text-sm text-text-muted">아직 사용량 기록이 없습니다. 엔진의 usage 작업이 처음 돌면 표시됩니다.</p></Card> : <>
+      {!u ? <Card className="space-y-3"><p className="text-sm text-text-muted">아직 사용량 기록이 없습니다. 엔진의 usage 작업이 처음 돌면 표시됩니다.</p>{canCodexLogin && codexNeedsLiveLogin && <CodexLiveLogin onDone={reload} />}</Card> : <>
         <Card className="space-y-3">
           <h3 className={CARD_TITLE}>Claude <span className="text-xs font-normal tracking-normal text-text-muted">구독 전체 · 직접 대화 포함</span></h3>
           {u.claude ? <><Bar label="5시간" w={u.claude.fiveHour} /><Bar label="7일" w={u.claude.sevenDay} /></> : <p className="text-sm text-text-muted">확인 불가{u.claudeError ? ` · ${u.claudeError}` : ""}</p>}

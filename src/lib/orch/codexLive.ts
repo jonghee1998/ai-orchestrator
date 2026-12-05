@@ -141,6 +141,9 @@ async function wham(a: CodexAuth, f: Fetch): Promise<Response> {
   return timed(f, USAGE_URL, { method: "GET", headers });
 }
 
+/** Rotated login that could not be saved yet (GitHub write failed): used and re-saved before the stale copy. */
+let unsaved: CodexAuth | null = null;
+
 /** One live read. Never throws. */
 export async function readCodexLive(env: Env, nowMs = Date.now(), f: Fetch = fetch): Promise<CodexLiveResult> {
   if (!key(env)) return { ok: false, error: "암호화 키 없음(CONTROL_ADMIN_TOKEN)", needsLogin: false };
@@ -148,14 +151,27 @@ export async function readCodexLive(env: Env, nowMs = Date.now(), f: Fetch = fet
   let stored: string | null;
   try { stored = await readVariable(repo, CODEX_VAR, env, f); } catch { return { ok: false, error: "로그인 정보 읽기 실패", needsLogin: false }; }
   let a = unseal(stored, env);
+  const save = async (x: CodexAuth): Promise<void> => {
+    try { await writeVariable(repo, CODEX_VAR, seal(x, env), env, f); unsaved = null; } catch { unsaved = x; }
+  };
+  if (unsaved) {
+    if (a && a.refreshToken === unsaved.refreshToken) unsaved = null;          // saved meanwhile
+    else if (!a || unsaved.lastRefresh > a.lastRefresh) { a = unsaved; await save(a); }
+  }
   if (!a) return { ok: false, error: stored ? "로그인 정보 해독 실패" : "실시간 로그인 전", needsLogin: true };
 
   const doRefresh = async (): Promise<CodexLiveResult | null> => {
     const n = await refresh(a!, nowMs, f);
-    if (n === "login") return { ok: false, error: "로그인 만료", needsLogin: true };
+    if (n === "login") {
+      // Another server instance may have rotated it just now: use the newer stored copy instead of giving up.
+      const again = await readVariable(repo, CODEX_VAR, env, f).catch(() => null);
+      const b = unseal(again, env);
+      if (b && b.refreshToken !== a!.refreshToken) { a = b; return null; }
+      return { ok: false, error: "로그인 만료", needsLogin: true };
+    }
     if (n === "error") return { ok: false, error: "토큰 갱신 실패", needsLogin: false };
-    try { await writeVariable(repo, CODEX_VAR, seal(n, env), env, f); } catch { /* still use it this time */ }
     a = n;
+    await save(n);
     return null;
   };
   if (needsRefresh(a, nowMs)) { const stop = await doRefresh(); if (stop) return stop; }
@@ -181,17 +197,26 @@ export async function readCodexLive(env: Env, nowMs = Date.now(), f: Fetch = fet
 }
 
 let cache: { at: number; value: CodexLiveResult } | null = null;
+/** One read at a time per server instance, so overlapping requests never refresh the same token twice. */
+let inflight: Promise<CodexLiveResult> | null = null;
 
 /** Cached for GET polling (60 s, failures too); force for 지금 확인. null = cannot store a login here. */
 export async function codexLive(env: Env, force = false, nowMs = Date.now(), f: Fetch = fetch): Promise<CodexLiveResult | null> {
   if (!env.ORCH_GITHUB_TOKEN?.trim() || !key(env)) return null;
+  if (inflight) return inflight;
   if (!force && cache && nowMs - cache.at >= 0 && nowMs - cache.at < CODEX_CACHE_MS) return cache.value;
-  const r = await readCodexLive(env, nowMs, f);
-  if (!cache || nowMs >= cache.at) cache = { at: nowMs, value: r };
-  return r;
+  const run = readCodexLive(env, nowMs, f);
+  inflight = run;
+  try {
+    const r = await run;
+    if (!cache || nowMs >= cache.at) cache = { at: nowMs, value: r };
+    return r;
+  } finally {
+    if (inflight === run) inflight = null;
+  }
 }
 
-export function resetCodexCacheForTest(): void { cache = null; }
+export function resetCodexCacheForTest(): void { cache = null; inflight = null; unsaved = null; }
 
 // ------------------------------------------------------------------ device login (admin only)
 

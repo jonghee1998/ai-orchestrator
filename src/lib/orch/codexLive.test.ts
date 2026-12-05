@@ -154,6 +154,48 @@ test("cache: 60 s for GET polling, force reads again", async () => {
   resetCodexCacheForTest();
 });
 
+test("overlapping reads share one refresh; a refresh lost to another instance uses the newer stored copy", async () => {
+  resetCodexCacheForTest();
+  let refreshes = 0;
+  const x = fake((c) => {
+    if (c.url.endsWith("/oauth/token")) { refreshes++; return { status: 200, json: { access_token: access(NOW / 1000 + 86400, "n"), refresh_token: "rt-n" } }; }
+    if (c.url.includes("wham")) return { status: 200, json: WHAM };
+  });
+  x.stored = seal(auth({ accessToken: access(NOW / 1000 + 1) }), ENV);
+  const [r1, r2] = await Promise.all([codexLive(ENV, false, NOW, x.f), codexLive(ENV, true, NOW, x.f)]);
+  assert.equal(r1?.ok && r2?.ok, true);
+  assert.equal(refreshes, 1);
+  resetCodexCacheForTest();
+
+  // Instance B rotated rt-old → rt-b and saved it; our refresh with rt-old is refused.
+  const y = fake((c) => {
+    if (c.url.endsWith("/oauth/token")) { y.stored = seal(auth({ refreshToken: "rt-b", lastRefresh: new Date(NOW).toISOString() }), ENV); return { status: 401, json: {} }; }
+    if (c.url.includes("wham")) return { status: 200, json: WHAM };
+  });
+  y.stored = seal(auth({ accessToken: access(NOW / 1000 + 1) }), ENV);
+  assert.equal((await readCodexLive(ENV, NOW, y.f)).ok, true);
+  resetCodexCacheForTest();
+});
+
+test("rotated login that failed to save is kept and saved on the next read", async () => {
+  resetCodexCacheForTest();
+  let failWrite = true;
+  const x = fake((c) => {
+    if (c.url.endsWith("/oauth/token")) return { status: 200, json: { access_token: access(NOW / 1000 + 86400, "n"), refresh_token: "rt-n" } };
+    if (c.url.includes("wham")) return { status: 200, json: WHAM };
+  });
+  const base = x.f;
+  const f = (async (url: string | URL, init?: RequestInit) => (failWrite && init?.method === "PATCH" ? new Response("{}", { status: 500 }) : base(url, init))) as typeof fetch;
+  x.stored = seal(auth({ accessToken: access(NOW / 1000 + 1) }), ENV);
+  assert.equal((await readCodexLive(ENV, NOW, f)).ok, true);
+  assert.equal(unseal(x.stored, ENV)?.refreshToken, "rt-old");               // GitHub write failed
+  failWrite = false;
+  assert.equal((await readCodexLive(ENV, NOW + 1000, f)).ok, true);
+  assert.equal(unseal(x.stored, ENV)?.refreshToken, "rt-n");                 // re-saved, old token not reused
+  assert.equal(x.calls.filter((c) => c.url.endsWith("/oauth/token")).length, 1);
+  resetCodexCacheForTest();
+});
+
 const snap: UsageView = {
   updatedAt: "2026-12-05T02:17:00Z", claude: null, claudeCheckedAt: null, claudeError: null,
   codex: { fiveHour: { pct: 5, resetsAt: null }, weekly: { pct: 9, resetsAt: null }, checkedAt: "2026-12-05T00:00:00Z", error: "조회 실패", needsLogin: true, limited: false, lastReviewAt: null },
