@@ -115,7 +115,8 @@ export async function claudeLive(env: Env, force = false, nowMs = Date.now(), f:
   if (!claudeToken(env)) return null; // not configured → the panel shows the snapshot as before
   if (!force && cache && nowMs - cache.at >= 0 && nowMs - cache.at < LIVE_CACHE_MS) return cache.value;
   const r = await readClaudeLive(env, nowMs, f);
-  cache = { at: nowMs, value: r };
+  // A slower read that started earlier must not replace a newer one (e.g. a poll racing 지금 확인).
+  if (!cache || nowMs >= cache.at) cache = { at: nowMs, value: r };
   return r;
 }
 

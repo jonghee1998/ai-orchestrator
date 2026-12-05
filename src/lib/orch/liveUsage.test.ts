@@ -97,6 +97,21 @@ test("cache: GET reuses a read for 60 s (failures too); force reads again", asyn
   resetLiveCacheForTest();
 });
 
+test("cache: an older read finishing after a newer forced read does not overwrite it", async () => {
+  resetLiveCacheForTest();
+  let release!: () => void;
+  const gate = new Promise<void>((res) => { release = res; });
+  const slow = (async () => { await gate; return new Response(JSON.stringify({ five_hour: { utilization: 1 } }), { status: 200 }); }) as typeof fetch;
+  const fast = fakeFetch({ status: 200, json: USAGE_OK }, { status: 500 });
+  const older = claudeLive(ENV, false, NOW, slow);           // poll starts first
+  await claudeLive(ENV, true, NOW + 10, fast.f);            // 지금 확인 finishes first
+  release();
+  await older;
+  const now = await claudeLive(ENV, false, NOW + 20, fakeFetch("throw", "throw").f);
+  assert.equal(now?.ok && now.fiveHour?.pct, 42.5);
+  resetLiveCacheForTest();
+});
+
 const snap = (claudeCheckedAt: string | null): UsageView => ({
   updatedAt: "2026-12-05T02:17:00Z",
   claude: { fiveHour: { pct: 10, resetsAt: null }, sevenDay: { pct: 20, resetsAt: null } },
