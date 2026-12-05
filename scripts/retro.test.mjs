@@ -131,6 +131,8 @@ test("fileIdeas: a failed post stays pending (retry later), successes are not re
   let n = 100;
   const post = async (b) => { if (b.title.includes("나")) throw Object.assign(new Error("x"), { status: 503 }); return { number: n++ }; };
   assert.deepEqual(await fileIdeas(props, "u", post), { filed: [100, 101], pending: ["나"] });
+  const again = await fileIdeas(props, "u", async () => { throw new Error("should not post"); }, [{ number: 7, title: "[idea] 가", body: "회고: u" }, { number: 8, title: "[idea] 나", body: "u" }, { number: 9, title: "[idea] 다", body: "u" }]);
+  assert.deepEqual(again, { filed: [7, 8, 9], pending: [] });   // 겹친 실행이 이미 올린 것은 다시 만들지 않음
   assert.equal(plan({ state: { claude: "done", codex: "done", final: true, ideasPending: ["나"] }, env: ENV, usage: null, nowMs: NOW, weekUntil: UNTIL }).done, false);
 });
 

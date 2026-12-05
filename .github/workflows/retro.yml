@@ -15,6 +15,12 @@ on:
 
 permissions: {}
 
+# 회고 Issue 상태를 바꾸는 실행은 한 번에 하나. 한도 해제를 기다리는(after) 실행도 이 줄을 잡고 있으므로 그동안 온 실행은
+# 대기하고(대기 칸 1개, 밀려 취소된 실행은 3시간 점검이 이어 받음), 기다림이 끝나면 차례로 돈다.
+concurrency:
+  group: orch-retro
+  cancel-in-progress: false
+
 jobs:
   prepare:
     runs-on: ubuntu-latest

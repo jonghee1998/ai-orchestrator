@@ -399,10 +399,13 @@ async function ensureLabel(gh) {
 }
 
 /** 개선안을 하나씩 [idea]로 올린다. 실패한 것은 pending(제목)으로 돌려 다음 실행에서 다시 올린다(성공분은 중복 등록 안 함). */
-export async function fileIdeas(proposals, issueUrl, post) {
+export async function fileIdeas(proposals, issueUrl, post, existing = []) {
   const filed = [];
   const pending = [];
   for (const p of proposals) {
+    // 겹친 실행이 이미 올린 같은 개선안(같은 제목 + 이 회고 링크)이면 다시 만들지 않는다.
+    const dup = existing.find((i) => i.title === `[idea] ${p.title}` && String(i.body ?? "").includes(issueUrl));
+    if (dup) { filed.push(dup.number); continue; }
     try {
       const r = await post({ title: `[idea] ${p.title}`, body: `주간 회고에서 올린 개선안입니다: ${issueUrl}\n\n- 역할: ${p.role}\n- 무엇을 어떻게: ${p.how}\n- 근거: ${p.why}` });
       filed.push(r.number);
@@ -422,7 +425,9 @@ async function fileInto(state, proposals, url) {
   const post = ideaPost();
   if (!proposals.length) { state.ideas = state.ideas ?? []; delete state.ideasPending; return; }
   if (!post) { state.ideas = state.ideas ?? []; state.ideasPending = proposals.map((p) => p.title); return; }
-  const r = await fileIdeas(proposals, url, post);
+  const gh = client(env.GITHUB_TOKEN, env.GITHUB_REPOSITORY);
+  const existing = await gh.get(`/issues?state=all&sort=created&direction=desc&per_page=50`).catch(() => []);
+  const r = await fileIdeas(proposals, url, post, (existing ?? []).filter((i) => !i.pull_request));
   state.ideas = [...(state.ideas ?? []), ...r.filed];
   if (r.pending.length) state.ideasPending = r.pending; else delete state.ideasPending;
 }
