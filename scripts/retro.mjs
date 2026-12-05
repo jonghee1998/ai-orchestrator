@@ -55,6 +55,7 @@ export function classify(body) {
   if (/사용자 반영 대기|반영\(Merge\)을 기다리고/.test(b)) out.push("user_merge_wait");
   if (/^🏁/m.test(b)) out.push("done");
   if (/결과 없이 끝나 한 번 더/.test(b)) out.push("empty_run");
+  if (/^🚀/m.test(b)) out.push("start");
   return out;
 }
 
@@ -68,7 +69,6 @@ export function summarizeRepo(repo, items, since, until) {
   const add = (k, url) => { m.events[k] = (m.events[k] ?? 0) + 1; if (url && (m.links[k] ??= []).length < 5) m.links[k].push(url); };
   for (const it of items) {
     const isPlan = !it.pull_request && /^\[plan\]/i.test(it.title ?? "");
-    if (isPlan && inRange(it.created_at)) m.runsStarted++;
     let audits = 0;
     for (const c of it.comments ?? []) {
       if (!inRange(c.created_at)) continue;
@@ -78,6 +78,7 @@ export function summarizeRepo(repo, items, since, until) {
       for (const k of classify(body)) {
         add(k, it.html_url);
         if (k === "done" && isPlan) m.runsDone++;
+        if (k === "start" && isPlan) m.runsStarted++;   // 실제 엔진 시작(🚀) — 승인 안 된 계획은 세지 않는다
         if (k === "fix_round") { const mo = modelOf(body) ?? "unknown"; m.fixModels[mo] = (m.fixModels[mo] ?? 0) + 1; }
         if ((k === "blocked" || k.startsWith("verify_fail")) && m.reasons.length < 12) { const r = reasonOf(body); if (r) m.reasons.push({ kind: k, reason: r, url: it.html_url }); }
       }
@@ -132,7 +133,7 @@ export function plan({ state, env, usage, nowMs, weekUntil }) {
   const needClaude = st.claude !== "done" || (!st.final && (st.codex === "done" || codex || graceOver));
   const claude = needClaude && og.run && !claudeLimit;
   const wake = [!claude && needClaude ? claudeLimit : null, st.codex !== "done" && !codexOk ? codexLimit : null].filter(Boolean).sort()[0] ?? null;
-  const done = st.claude === "done" && Boolean(st.final);
+  const done = st.claude === "done" && Boolean(st.final) && !(st.ideasPending?.length);
   // 이미 종합했고 유예 안이면, 이번 Claude 실행은 Codex 의견이 실제로 나왔을 때만(워크플로가 codex 결과로 거른다).
   const resynth = claude && st.claude === "done" && st.codex !== "done" && !graceOver;
   return { codex, claude, resynth, claudeArgs: og.args, wake, done, why: [!cg.run ? `Codex: ${cg.reason}` : "", codexLimit ? `Codex 한도(~${codexLimit})` : "", !og.run ? `Claude: ${og.reason}` : "", claudeLimit ? `Claude 한도(~${claudeLimit})` : ""].filter(Boolean).join(" · ") };
@@ -316,6 +317,18 @@ async function prepare() {
   const state = readState(issue?.body);
   const usageIssues = await gh.get(`/issues?labels=${encodeURIComponent("orch:usage")}&state=open&per_page=5`);
   const usage = readUsage((usageIssues ?? []).find((i) => !i.pull_request)?.body);
+  if (issue && state?.final && state.ideasPending?.length) {
+    // 확정된 주의 [idea] 등록이 일부 실패했으면 그것만 다시 올린다(회고는 다시 쓰지 않음).
+    const claude = parseClaudeFromBody(issue.body);
+    const want = (claude?.proposals ?? []).filter((p) => state.ideasPending.includes(p.title));
+    const s = { ...state };
+    await fileInto(s, want, issue.html_url);
+    let body = String(issue.body).replace(MARK_RE, stateMark(s));
+    if (s.ideas?.length) body = body.replace(/\n아이디어함 등록: [^\n]*/, "").replace("\n### 지표 (전체)", `\n아이디어함 등록: ${s.ideas.map((n) => `#${n}`).join(", ")}\n\n### 지표 (전체)`);
+    await gh.patch(`/issues/${issue.number}`, { body });
+    setOutput("skip", "true"); setOutput("wake", "");
+    return;
+  }
   const p = plan({ state, env, usage, nowMs: now, weekUntil: w.until });
   console.log(`[retro] week ${w.week} state=${JSON.stringify(state)} plan=${JSON.stringify(p)}`);
   if (p.done || (!p.codex && !p.claude)) {
@@ -367,15 +380,33 @@ async function ensureLabel(gh) {
   try { await gh.post("/labels", { name: RETRO_LABEL, color: "d4c5f9", description: "주간 회고 (자동)" }); } catch (e) { if (e.status !== 422) throw e; }
 }
 
-async function fileIdeas(proposals, issueUrl) {
-  if (!env.BOT_PAT || !proposals.length) return [];
-  const gh = client(env.BOT_PAT, env.GITHUB_REPOSITORY); // 소유자 토큰이라 아이디어 검토(idea-review)가 바로 붙는다
-  const out = [];
+/** 개선안을 하나씩 [idea]로 올린다. 실패한 것은 pending(제목)으로 돌려 다음 실행에서 다시 올린다(성공분은 중복 등록 안 함). */
+export async function fileIdeas(proposals, issueUrl, post) {
+  const filed = [];
+  const pending = [];
   for (const p of proposals) {
-    const r = await gh.post("/issues", { title: `[idea] ${p.title}`, body: `주간 회고에서 올린 개선안입니다: ${issueUrl}\n\n- 역할: ${p.role}\n- 무엇을 어떻게: ${p.how}\n- 근거: ${p.why}` });
-    out.push(r.number);
+    try {
+      const r = await post({ title: `[idea] ${p.title}`, body: `주간 회고에서 올린 개선안입니다: ${issueUrl}\n\n- 역할: ${p.role}\n- 무엇을 어떻게: ${p.how}\n- 근거: ${p.why}` });
+      filed.push(r.number);
+    } catch (e) {
+      console.log(`[retro] idea 등록 실패(${p.title}): ${e.status ?? e.message}`);
+      pending.push(p.title);
+    }
   }
-  return out;
+  return { filed, pending };
+}
+const ideaPost = () => {
+  if (!env.BOT_PAT) return null;
+  const gh = client(env.BOT_PAT, env.GITHUB_REPOSITORY); // 소유자 토큰이라 아이디어 검토(idea-review)가 바로 붙는다
+  return (body) => gh.post("/issues", body);
+};
+async function fileInto(state, proposals, url) {
+  const post = ideaPost();
+  if (!proposals.length) { state.ideas = state.ideas ?? []; delete state.ideasPending; return; }
+  if (!post) { state.ideas = state.ideas ?? []; state.ideasPending = proposals.map((p) => p.title); return; }
+  const r = await fileIdeas(proposals, url, post);
+  state.ideas = [...(state.ideas ?? []), ...r.filed];
+  if (r.pending.length) state.ideasPending = r.pending; else delete state.ideasPending;
 }
 
 async function publish() {
@@ -402,24 +433,12 @@ async function publish() {
   if (claudeNew && !codex && Date.now() - Date.parse(data.until) > CODEX_GRACE_MS) state.final = true;
   state.wake = until && !claudeNew ? until : null;
 
-  let ideas = prev.ideas ?? [];
-  const url = issue?.html_url ?? "";
-  if (state.final && !prev.ideas && claude) {
-    const want = ideasToFile(claude, data.metrics.total);
-    if (issue) { ideas = await fileIdeas(want, url).catch((e) => { console.log(`[retro] idea 등록 실패: ${e.status ?? e.message}`); return []; }); state.ideas = ideas; }
-  }
-  const body = reportBody({ data, state, claude, codex, runUrl: env.RUN_URL, ideas });
-  if (issue) await gh.patch(`/issues/${issue.number}`, { body });
-  else {
+  if (!issue) {
     await ensureLabel(gh);
-    issue = await gh.post("/issues", { title: `[retro] ${data.week} 주간 회고`, body, labels: [RETRO_LABEL] });
-    if (state.final && claude && !prev.ideas) {
-      const want = ideasToFile(claude, data.metrics.total);
-      const nums = await fileIdeas(want, issue.html_url).catch((e) => { console.log(`[retro] idea 등록 실패: ${e.status ?? e.message}`); return []; });
-      state.ideas = nums;
-      await gh.patch(`/issues/${issue.number}`, { body: reportBody({ data, state, claude, codex, runUrl: env.RUN_URL, ideas: nums }) });
-    }
+    issue = await gh.post("/issues", { title: `[retro] ${data.week} 주간 회고`, body: `주간 회고를 쓰는 중입니다.\n\n${stateMark(state)}`, labels: [RETRO_LABEL] });
   }
+  if (state.final && claude && !prev.ideas) await fileInto(state, ideasToFile(claude, data.metrics.total), issue.html_url);
+  await gh.patch(`/issues/${issue.number}`, { body: reportBody({ data, state, claude, codex, runUrl: env.RUN_URL, ideas: state.ideas ?? [] }) });
   setOutput("wake", state.wake ?? "");
   console.log(`[retro] #${issue.number} claude=${state.claude} codex=${state.codex} final=${Boolean(state.final)} ideas=${(state.ideas ?? []).join(",")} wake=${state.wake ?? "-"}`);
 }

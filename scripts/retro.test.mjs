@@ -30,6 +30,7 @@ test("summarizeRepo: only comments inside the week, plan audits, fix models, rea
     { number: 1, title: "[plan] A", html_url: "u1", created_at: "2026-12-01T00:00:00Z", comments: [
       { created_at: "2026-12-01T01:00:00Z", body: "<!-- orch-plan-review:v1 {} -->" },
       { created_at: "2026-12-01T02:00:00Z", body: "<!-- orch-plan-review:v1 {} -->" },
+      log("2026-12-01T03:00:00Z", "🚀 시작: 3개 스텝"),
       log("2026-12-02T00:00:00Z", "⛔ **중단** (Step 1): 테스트가 계속 실패"),
       log("2026-12-03T00:00:00Z", "🏁 완료"),
       log("2026-11-20T00:00:00Z", "🏁 완료"),                  // before the week
@@ -39,6 +40,7 @@ test("summarizeRepo: only comments inside the week, plan audits, fix models, rea
       log("2026-12-01T06:00:00Z", "**수정 2회차 반영** · 구현 모델: claude-opus-x"),
     ] },
     { number: 3, title: "[plan] old", html_url: "u3", created_at: "2026-11-01T00:00:00Z", comments: [] },
+    { number: 4, title: "[plan] 승인 안 됨", html_url: "u4", created_at: "2026-12-02T00:00:00Z", comments: [] },   // 만들기만 한 계획은 시작이 아님
   ];
   const m = summarizeRepo("o/r", items, W.since, W.until);
   assert.equal(m.runsStarted, 1);
@@ -52,6 +54,7 @@ test("summarizeRepo: only comments inside the week, plan audits, fix models, rea
   const t = totals([m, { ...m, repo: "o/s" }]);
   assert.equal(t.runsStarted, 2);
   assert.equal(t.events.fix_round, 4);
+  assert.equal(t.events.start, 2);
   assert.equal(t.dataEnough, 2 + 2 >= MIN_RUNS);
   assert.equal(totals([]).dataEnough, false);
 });
@@ -109,6 +112,15 @@ test("ideasToFile: only 'now' proposals with enough data, up to 5 (2 is fine)", 
   assert.deepEqual(ideasToFile({ dataEnough: false, proposals: props(3) }, enough), []);
   assert.deepEqual(ideasToFile({ dataEnough: true, proposals: props(3) }, { dataEnough: false }), []);   // 실제 집계가 부족하면 Claude 판단과 무관하게 등록 안 함
   assert.deepEqual(ideasToFile({ dataEnough: true, proposals: props(3) }, undefined), []);
+});
+
+test("fileIdeas: a failed post stays pending (retry later), successes are not repeated", async () => {
+  const { fileIdeas } = await import("./retro.mjs");
+  const props = ["가", "나", "다"].map((title) => ({ title, role: "운영", why: "w", how: "h", priority: "now" }));
+  let n = 100;
+  const post = async (b) => { if (b.title.includes("나")) throw Object.assign(new Error("x"), { status: 503 }); return { number: n++ }; };
+  assert.deepEqual(await fileIdeas(props, "u", post), { filed: [100, 101], pending: ["나"] });
+  assert.equal(plan({ state: { claude: "done", codex: "done", final: true, ideasPending: ["나"] }, env: ENV, usage: null, nowMs: NOW, weekUntil: UNTIL }).done, false);
 });
 
 test("report keeps state and saved results for the next run (and no raw '<' or '-->' breakouts)", () => {
