@@ -10,6 +10,16 @@ test("weekOf: Sunday 01:00 KST window (7 days before it)", () => {
   assert.equal(weekOf(Date.parse("2026-12-09T03:00:00Z")).week, "2026-12-06");   // Wednesday → this Sunday's retro
 });
 
+test("windowOf is the inverse of weekOf; unfinished older week (≤2 weeks) is resumed first", async () => {
+  const { windowOf, unfinishedWeek } = await import("./retro.mjs");
+  assert.deepEqual(windowOf("2026-12-06"), weekOf(Date.parse("2026-12-05T16:00:00Z")));
+  const st = (week, o = {}) => ({ week, claude: "done", codex: "done", final: true, ...o });
+  assert.equal(unfinishedWeek([st("2026-12-06"), st("2026-11-29", { ideasPending: ["가"] })], "2026-12-06"), "2026-11-29");
+  assert.equal(unfinishedWeek([st("2026-11-29", { claude: "pending" })], "2026-12-06"), "2026-11-29");
+  assert.equal(unfinishedWeek([st("2026-11-29")], "2026-12-06"), null);
+  assert.equal(unfinishedWeek([st("2026-11-08", { claude: "pending" })], "2026-12-06"), null);   // 너무 오래된 건 포기
+});
+
 test("classify engine log lines (same wording as main.mjs)", () => {
   assert.deepEqual(classify("⛔ **중단** (Step 2): 최종 PR이 main과 충돌해 자동 정리하지 못했습니다 (a.ts)."), ["blocked", "conflict_blocked"]);
   assert.deepEqual(classify("🔀 최종 PR #12이 main과 충돌합니다 (그사이 다른 작업이 반영됨)."), ["conflict"]);
@@ -18,6 +28,7 @@ test("classify engine log lines (same wording as main.mjs)", () => {
   assert.deepEqual(classify("🔁 Step 2 검증 실패: Codex 지적 2건. Claude에게 수정을 맡겼습니다 (1/3)."), ["verify_fail_review"]);
   assert.deepEqual(classify("**수정 2회차 반영** · 구현 모델: claude-sonnet-x"), ["fix_round"]);
   assert.deepEqual(classify("🔁 Codex 한도라 Claude(Opus) 대체 검수를 요청했습니다 (PR #3)."), ["fallback_review"]);
+  assert.deepEqual(classify("✅ Step 1 통과 (Claude(Opus) 대체 검수 PASS). Step 2 구현을 맡겼습니다."), []);
   assert.deepEqual(classify("▶️ 자동 반영을 멈추고 사용자 반영 대기로 바꿨습니다."), ["user_merge_wait"]);
   assert.deepEqual(classify("🏁 최종 PR #9을 main에 자동 반영했습니다 (위험 낮음). 완료!"), ["done"]);
   assert.deepEqual(classify("그냥 댓글"), []);

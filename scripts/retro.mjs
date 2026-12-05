@@ -37,6 +37,20 @@ export function weekOf(nowMs) {
   return { week: new Date(t).toISOString().slice(0, 10), since: new Date(until - 7 * DAY).toISOString(), until: new Date(until).toISOString() };
 }
 
+/** week(일요일 날짜, KST) → 그 회고의 기간. weekOf의 역함수. */
+export function windowOf(week) {
+  const until = Date.parse(`${week}T01:00:00+09:00`);
+  return { week, since: new Date(until - 7 * DAY).toISOString(), until: new Date(until).toISOString() };
+}
+
+/** 이번 주보다 앞선 회고 중 아직 끝나지 않은 것(최근 2주 안). 주가 바뀌어도 이어서 끝낸다. */
+export function unfinishedWeek(states, currentWeek) {
+  const cutoff = new Date(Date.parse(`${currentWeek}T00:00:00Z`) - 14 * DAY).toISOString().slice(0, 10);
+  return states.filter((st) => st?.week && st.week < currentWeek && st.week >= cutoff)
+    .filter((st) => st.claude !== "done" || !st.final || st.ideasPending?.length)
+    .map((st) => st.week).sort().reverse()[0] ?? null;
+}
+
 // ---------------------------------------------------------------- engine log → events
 
 /** 엔진 로그 댓글 한 개 → 사건 종류(여러 개일 수 있음). 문구는 scripts/orch/main.mjs의 로그와 같다. */
@@ -50,7 +64,7 @@ export function classify(body) {
   else if (/^⏸️/m.test(b)) out.push("hold");
   if (/검증 실패:/.test(b)) out.push(/CI/.test(b) ? "verify_fail_ci" : "verify_fail_review");
   if (/\*\*(재검수 )?수정 \d+회차 반영\*\*/.test(b)) out.push("fix_round");
-  if (/대체 검수/.test(b)) out.push("fallback_review");
+  if (/대체 검수를 요청/.test(b)) out.push("fallback_review");   // 요청 때 한 번만(뒤따르는 'PASS' 로그는 세지 않음)
   if (/Claude 재검수 FAIL/.test(b)) out.push("recheck_fail");
   if (/사용자 반영 대기|반영\(Merge\)을 기다리고/.test(b)) out.push("user_merge_wait");
   if (/^🏁/m.test(b)) out.push("done");
@@ -312,7 +326,11 @@ async function findIssue(gh, week) {
 async function prepare() {
   const gh = client(env.GITHUB_TOKEN, env.GITHUB_REPOSITORY);
   const now = Date.now();
-  const w = weekOf(now);
+  let w = weekOf(now);
+  // 지난 회고가 덜 끝났으면(한도 대기·아이디어 재등록 등) 그것부터 마무리한다. 이번 주 회고는 다음 실행에서 쓴다.
+  const recent = await gh.all(`/issues?labels=${encodeURIComponent(RETRO_LABEL)}&state=all&per_page=10`);
+  const older = unfinishedWeek(recent.filter((i) => !i.pull_request).map((i) => readState(i.body)), w.week);
+  if (older) w = windowOf(older);
   const issue = await findIssue(gh, w.week);
   const state = readState(issue?.body);
   const usageIssues = await gh.get(`/issues?labels=${encodeURIComponent("orch:usage")}&state=open&per_page=5`);
