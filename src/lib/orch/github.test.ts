@@ -584,6 +584,40 @@ test("readRepo app: ORCH_APP_URLS beats roadmap.json app; missing there → road
   assert.equal(self.app, null);
 });
 
+test("readRepo app: roadmap.json app beats repo Website; Website read failure leaves app null and other fields intact", async () => {
+  const roadmapApp = { label: "로드맵앱", url: "https://roadmap.example.invalid/" };
+  const home = "https://web.example.invalid";
+  const mk = (roadmap: { status: number; body?: unknown }, repoRes: { status: number; body?: unknown }) =>
+    (async (url: string, init?: RequestInit) => {
+      const u = new URL(url);
+      const json = (s: number, b: unknown) => new Response(JSON.stringify(b ?? {}), { status: s });
+      if ((init?.method ?? "GET") !== "GET") return json(500, {});
+      if (u.pathname.endsWith("/contents/docs/roadmap.json")) return json(roadmap.status, roadmap.body);
+      if (u.pathname === `/repos/${REPO}`) return json(repoRes.status, repoRes.body);
+      if (u.pathname.endsWith("/actions/variables")) return json(200, { variables: [] });
+      if (u.pathname.endsWith("/issues")) return json(200, []);
+      return json(404, {});
+    }) as typeof fetch;
+  const b64 = (r: unknown) => ({ status: 200, body: { encoding: "base64", content: Buffer.from(JSON.stringify(r)).toString("base64") } });
+  const env = { ...ENV, ORCH_SELF_REPO: "o/self" };
+
+  // (a) roadmap app beats Website
+  const a = await readRepo(REPO, env, mk(b64({ setup: [], app: roadmapApp }), { status: 200, body: { homepage: home } }));
+  assert.deepEqual(a.app, roadmapApp);
+  // (b) no roadmap.json → Website
+  const b = await readRepo(REPO, env, mk({ status: 404 }, { status: 200, body: { homepage: home } }));
+  assert.deepEqual(b.app, { label: null, url: home });
+  assert.equal(b.roadmapError, null);
+  // (c) Website read failure: app null, roadmap result untouched
+  const c = await readRepo(REPO, env, mk(b64({ setup: [] }), { status: 500 }));
+  assert.equal(c.app, null);
+  assert.notEqual(c.roadmap, null);
+  assert.equal(c.roadmapError, null);
+  // (d) ORCH_APP_URLS beats both
+  const d = await readRepo(REPO, { ...env, ORCH_APP_URLS: `${REPO}=https://app.example.invalid/r` }, mk(b64({ setup: [], app: roadmapApp }), { status: 200, body: { homepage: home } }));
+  assert.equal(d.app?.url, "https://app.example.invalid/r");
+});
+
 // ---------------------------------------------------------------- docs/architecture.json (readArchitecture + GET /api/architecture)
 
 const ARCH = { version: 1, purpose: "예시 목적", sections: [{ no: "01", kicker: "개요", title: "한눈에", blocks: [{ type: "text", lines: ["문장"] }] }] };
