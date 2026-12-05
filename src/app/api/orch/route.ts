@@ -3,7 +3,10 @@
 //   POST (admin + CSRF)  → { repo, key, value } writes one ORCH_* repository variable and wakes the engine
 //                          { key, value, scope: "all" } writes it to every configured repo (one failure does not stop
 //                          the rest) → 200 { ok: every repo saved, results: [{ repo, saved, woke, error? }] }
-//                          { action: "refresh-usage" } runs usage.yml now in every configured repo (2-minute throttle)
+//                          { action: "refresh-usage" } reads Claude usage live now (ORCH_CLAUDE_TOKEN) and runs usage.yml
+//                          in every configured repo (2-minute throttle) for Codex
+// GET also carries claudeLive: a live Claude read cached 60 s (null when ORCH_CLAUDE_TOKEN is not set), and
+// canRefreshUsage: the 지금 확인 button works with either a GitHub write token or ORCH_CLAUDE_TOKEN.
 //                          { action: "approve", repo, issue, hash } re-checks a pending '[plan]' Issue and adds 'orch:go'
 //                          { action: "idea", repo, title, body } creates one '[idea] title' Issue (title 1~80, body ≤4000)
 // The engine (GitHub Actions) reads the same variables before every new dispatch, so OFF is enforced
@@ -13,6 +16,7 @@ import { authorize } from "@/lib/session/guard";
 import { requireRead, NOSTORE } from "../_auth";
 import { configuredRepos, switchChange } from "@/lib/orch/model";
 import { applySwitchAll } from "@/lib/orch/switchAll";
+import { claudeLive, claudeToken } from "@/lib/orch/liveUsage";
 import { GitHubError, approvePlan, checkIdea, createIdea, describeGitHubError, readRepo, readToken, refreshUsageIfStale, requestUsageRun, writeSwitch, writeToken } from "@/lib/orch/github";
 
 export const dynamic = "force-dynamic";
@@ -23,12 +27,15 @@ export async function GET(req: Request): Promise<Response> {
   if (denied) return denied;
   const repos = configuredRepos(process.env);
   if (!repos.length || !readToken(process.env)) return NextResponse.json({ mode: "unconfigured" }, { headers: NOSTORE });
-  const views = await Promise.all(repos.map(async (r) => {
-    const v = await readRepo(r, process.env);
-    return v.usage ? { ...v, usageRefresh: await refreshUsageIfStale(r, v.usage, process.env) } : v;
-  }));
+  const [views, live] = await Promise.all([
+    Promise.all(repos.map(async (r) => {
+      const v = await readRepo(r, process.env);
+      return v.usage ? { ...v, usageRefresh: await refreshUsageIfStale(r, v.usage, process.env) } : v;
+    })),
+    claudeLive(process.env),
+  ]);
   return NextResponse.json(
-    { mode: "live", generatedAt: new Date().toISOString(), canWrite: Boolean(writeToken(process.env)), repos: views },
+    { mode: "live", generatedAt: new Date().toISOString(), canWrite: Boolean(writeToken(process.env)), canRefreshUsage: Boolean(writeToken(process.env) || claudeToken(process.env)), repos: views, claudeLive: live },
     { headers: NOSTORE },
   );
 }
@@ -59,9 +66,13 @@ export async function POST(req: Request): Promise<Response> {
   }
   if (b?.action === "refresh-usage") {
     const repos = configuredRepos(process.env);
-    if (!writeToken(process.env)) return NextResponse.json({ error: "write_unconfigured" }, { status: 503, headers: NOSTORE });
+    const live = await claudeLive(process.env, true);
+    if (!writeToken(process.env)) {
+      if (live?.ok) return NextResponse.json({ ok: true, claudeLive: live, results: [] }, { headers: NOSTORE });
+      return NextResponse.json({ error: "write_unconfigured", claudeLive: live }, { status: 503, headers: NOSTORE });
+    }
     const results = await Promise.all(repos.map(async (r) => ({ repo: r, result: await requestUsageRun(r, process.env) })));
-    return NextResponse.json({ ok: results.some((x) => x.result !== "unavailable"), results }, { headers: NOSTORE });
+    return NextResponse.json({ ok: results.some((x) => x.result !== "unavailable") || !!live?.ok, results, claudeLive: live }, { headers: NOSTORE });
   }
   if (b?.action === "approve") {
     const repo = typeof b.repo === "string" ? b.repo : "";

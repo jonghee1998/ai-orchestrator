@@ -284,6 +284,26 @@ export function latestUsage(views: { usage?: UsageView | null }[]): UsageView | 
     .sort((a, b) => (b.updatedAt ?? "").localeCompare(a.updatedAt ?? ""))[0] ?? null;
 }
 
+/** Live Claude read from the dashboard server (liveUsage.ts), as sent to the browser. */
+export type ClaudeLiveView =
+  | { ok: true; fiveHour: UsageWindow | null; sevenDay: UsageWindow | null; checkedAt: string; source: "usage" | "headers" }
+  | { ok: false; error: string };
+
+/**
+ * Claude card = live read when it worked and is newer than the snapshot; otherwise the snapshot,
+ * with the live failure shown as this check's note. live = null (not configured) → snapshot unchanged.
+ */
+export function withClaudeLive(u: UsageView | null, live: ClaudeLiveView | null | undefined): { usage: UsageView | null; claudeLive: boolean } {
+  if (!live) return { usage: u, claudeLive: false };
+  if (live.ok) {
+    if (u?.claudeCheckedAt && u.claudeCheckedAt > live.checkedAt) return { usage: u, claudeLive: false };
+    const claude = { fiveHour: live.fiveHour, sevenDay: live.sevenDay };
+    const base: UsageView = u ?? { updatedAt: null, claude: null, claudeCheckedAt: null, claudeError: null, codex: { fiveHour: null, weekly: null, checkedAt: null, error: null, needsLogin: false, limited: false, lastReviewAt: null } };
+    return { usage: { ...base, claude, claudeCheckedAt: live.checkedAt, claudeError: null }, claudeLive: true };
+  }
+  return { usage: u ? { ...u, claudeError: live.error } : u, claudeLive: false };
+}
+
 /** Snapshot older than this → the dashboard asks GitHub to run usage.yml (scheduled runs are often skipped). */
 export const USAGE_MAX_AGE_MS = 65 * 60_000;
 /** Do not ask again while a usage run started this recently (queued, running or just finished). */
