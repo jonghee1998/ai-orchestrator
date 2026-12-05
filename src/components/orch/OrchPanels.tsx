@@ -9,13 +9,13 @@ import { formatKst, formatKstShort, formatKstTime } from "@/lib/time/kst";
 import { refreshSucceeded } from "@/lib/orch/refresh";
 import Link from "next/link";
 import { AlertIcon, ArrowRightIcon, CheckIcon, ChevronIcon, EditIcon, KeyIcon, PauseIcon, RefreshIcon, StateIcon, StopIcon, type StateKind } from "@/components/icons";
-import { FLAG_KEYS, approveMessage, deployLabel, latestUsage, mergedSwitches, type SwitchKey, phaseStatus, planReviewBadge, roadmapCount, type FlagKey, type OrchRun, type PendingPlan, type PlanBadgeTone, type RepoView, type RoadmapItem, type RoadmapStatus, type RunStep, type UsageWindow } from "@/lib/orch/model";
+import { FLAG_KEYS, approveMessage, deployLabel, latestUsage, mergedSwitches, type SwitchKey, phaseStatus, planReviewBadge, roadmapCount, type FlagKey, type OrchRun, type PendingPlan, type PlanBadgeTone, type RepoView, type RoadmapItem, type RoadmapStatus, type RunStep, type UsageWindow, type ClaudeLiveView, withClaudeLive } from "@/lib/orch/model";
 import { activeAgents, type AgentId } from "@/lib/orch/agents";
 import { WRITE_UNCONFIGURED_TEXT, alignResultMessage, alignSwitches, differsText, switchResultMessage, type SwitchAllResponse, type SwitchMessage } from "@/lib/orch/switchUi";
 import { readCollapsed, toggleCollapsed, writeCollapsed } from "@/lib/orch/collapse";
 import { LIFECYCLE, boardNeedsUser, boardRemaining, columnRemaining, itemProgress, phaseBoard, stageBoard, type BoardColumn, type BoardItem, type DonePhase, type PhaseColumn, type PhaseGroup } from "@/lib/orch/lifecycle";
 
-type OrchData = { generatedAt: string; canWrite: boolean; repos: RepoView[] };
+type OrchData = { generatedAt: string; canWrite: boolean; repos: RepoView[]; claudeLive?: ClaudeLiveView | null };
 
 export function useOrch() {
   return useAuthedJson<OrchData>("/api/orch", (status, body) => {
@@ -771,16 +771,19 @@ export function OrchUsagePanel() {
   const [busy, setBusy] = useState(false);
   const [msg, setMsg] = useState<string | null>(null);
   if (state.kind !== "ok") return <section aria-label="AI 사용량" className="space-y-2"><h2 className={SECTION_TITLE}>AI 사용량</h2><Card><StateNote kind={state.kind} /></Card></section>;
-  const u = latestUsage(state.data.repos);
+  const { usage: u, claudeLive: isLive } = withClaudeLive(latestUsage(state.data.repos), state.data.claudeLive);
   const canRefresh = session.role === "admin" && state.data.canWrite;
 
   async function refresh() {
     setBusy(true); setMsg(null);
     try {
       const r = await fetch("/api/orch", { method: "POST", credentials: "same-origin", headers: { "content-type": "application/json", ...csrfHeaders() }, body: JSON.stringify({ action: "refresh-usage" }) });
-      const j = (await r.json().catch(() => null)) as { ok?: boolean; results?: { result: string }[]; error?: string } | null;
+      const j = (await r.json().catch(() => null)) as { ok?: boolean; results?: { result: string }[]; error?: string; claudeLive?: ClaudeLiveView | null } | null;
       const running = j?.results?.some((x) => x.result === "running");
-      setMsg(r.ok && j?.ok ? (running ? "방금 확인을 시작했습니다 · 1~2분 뒤 자동 반영" : "확인 요청함 · 1~2분 뒤 자동 반영") : `요청 실패 · ${j?.error ?? r.status}`);
+      const codexNote = running ? "Codex는 방금 확인 시작 · 1~2분 뒤 반영" : "Codex는 1~2분 뒤 반영";
+      setMsg(!(r.ok && j?.ok) ? `요청 실패 · ${j?.error ?? r.status}`
+        : j?.claudeLive?.ok ? `Claude 바로 반영 · ${codexNote}`
+        : `${j?.claudeLive && !j.claudeLive.ok ? `Claude 실시간 실패(${j.claudeLive.error}) · ` : ""}확인 요청함 · 1~2분 뒤 자동 반영`);
       await reload();
     } catch { setMsg("요청 실패 · 네트워크 오류"); }
     finally { setBusy(false); }
@@ -798,7 +801,7 @@ export function OrchUsagePanel() {
         <Card className="space-y-3">
           <h3 className={CARD_TITLE}>Claude <span className="text-xs font-normal tracking-normal text-text-muted">구독 전체 · 직접 대화 포함</span></h3>
           {u.claude ? <><Bar label="5시간" w={u.claude.fiveHour} /><Bar label="7일" w={u.claude.sevenDay} /></> : <p className="text-sm text-text-muted">확인 불가{u.claudeError ? ` · ${u.claudeError}` : ""}</p>}
-          <p className="border-t border-border pt-2.5 text-[11px] tabular-nums text-text-muted">확인 {formatKst(u.claudeCheckedAt, "없음")}{u.claude && u.claudeError ? ` · 이번 확인: ${u.claudeError}` : ""}</p>
+          <p className="border-t border-border pt-2.5 text-[11px] tabular-nums text-text-muted" data-testid="usage-claude-checked">확인 {formatKst(u.claudeCheckedAt, "없음")}{isLive ? " · 실시간" : ""}{u.claude && u.claudeError ? ` · 이번 확인: ${u.claudeError}` : ""}</p>
         </Card>
         <Card className="space-y-3">
           <div className="flex items-start justify-between gap-2">

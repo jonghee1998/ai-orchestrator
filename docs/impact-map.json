@@ -21,7 +21,8 @@
     "CONTROL_SESSION_EPOCH",
     "CRON_SECRET",
     "LOGIN_TRUST_PROXY",
-    "NEXT_PUBLIC_PM_CHAT_URL"
+    "NEXT_PUBLIC_PM_CHAT_URL",
+    "ORCH_CLAUDE_TOKEN"
   ],
   "rules": [
     {
