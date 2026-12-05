@@ -200,12 +200,12 @@ const snap: UsageView = {
   updatedAt: "2026-12-05T02:17:00Z", claude: null, claudeCheckedAt: null, claudeError: null,
   codex: { fiveHour: { pct: 5, resetsAt: null }, weekly: { pct: 9, resetsAt: null }, checkedAt: "2026-12-05T00:00:00Z", error: "조회 실패", needsLogin: true, limited: false, lastReviewAt: null },
 };
-test("withCodexLive: newer live replaces Codex numbers and clears the old login warning; failure keeps snapshot", () => {
+test("withCodexLive: newer live replaces Codex numbers, keeps the engine login warning; failure keeps snapshot", () => {
   const live = { ok: true as const, fiveHour: { pct: 100, resetsAt: null }, weekly: { pct: 40, resetsAt: null }, allowed: true, checkedAt: "2026-12-05T03:00:00.000Z" };
   const a = withCodexLive(snap, live);
   assert.equal(a.codexLive, true);
   assert.equal(a.usage?.codex.fiveHour?.pct, 100);
-  assert.equal(a.usage?.codex.needsLogin, false);
+  assert.equal(a.usage?.codex.needsLogin, true); // engine (Actions) login is separate
   assert.equal(a.usage?.codex.error, null);
   assert.equal(a.usage?.codex.limited, true);
   assert.deepEqual(withCodexLive(snap, { ok: false, error: "x", needsLogin: true }), { usage: snap, codexLive: false });

@@ -309,14 +309,17 @@ export type CodexLiveView =
   | { ok: true; fiveHour: UsageWindow | null; weekly: UsageWindow | null; allowed: boolean | null; checkedAt: string }
   | { ok: false; error: string; needsLogin: boolean };
 
-/** Codex card = live read when it worked and is newer than the snapshot; otherwise the snapshot unchanged. */
+/**
+ * Codex card = live read when it worked and is newer than the snapshot; otherwise the snapshot unchanged.
+ * needsLogin stays the snapshot's: it is the ENGINE (Actions cache) login, which the dashboard login does not fix.
+ */
 export function withCodexLive(u: UsageView | null, live: CodexLiveView | null | undefined): { usage: UsageView | null; codexLive: boolean } {
   if (!live?.ok) return { usage: u, codexLive: false };
   if (u?.codex.checkedAt && u.codex.checkedAt > live.checkedAt) return { usage: u, codexLive: false };
   const base: UsageView = u ?? { updatedAt: null, claude: null, claudeCheckedAt: null, claudeError: null, codex: { fiveHour: null, weekly: null, checkedAt: null, error: null, needsLogin: false, limited: false, lastReviewAt: null } };
   const exhausted = live.allowed === false || (live.fiveHour?.pct ?? 0) >= 100 || (live.weekly?.pct ?? 0) >= 100;
   return {
-    usage: { ...base, codex: { ...base.codex, fiveHour: live.fiveHour, weekly: live.weekly, checkedAt: live.checkedAt, error: null, needsLogin: false, limited: base.codex.limited || exhausted } },
+    usage: { ...base, codex: { ...base.codex, fiveHour: live.fiveHour, weekly: live.weekly, checkedAt: live.checkedAt, error: null, needsLogin: base.codex.needsLogin, limited: base.codex.limited || exhausted } },
     codexLive: true,
   };
 }
