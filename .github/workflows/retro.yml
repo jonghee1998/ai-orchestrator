@@ -76,6 +76,7 @@ jobs:
         run: node scripts/retro.mjs prepare
         env:
           GITHUB_TOKEN: ${{ github.token }}
+          BOT_PAT: ${{ secrets.BOT_PAT }}   # 등록 실패했던 [idea]를 다시 올릴 때만 씀
           CODEX_AUTH_KEY: ${{ secrets.CODEX_AUTH_KEY }}
           ORCH_SONNET: ${{ vars.ORCH_SONNET }}
           ORCH_OPUS: ${{ vars.ORCH_OPUS }}
