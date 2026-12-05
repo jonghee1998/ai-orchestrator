@@ -697,6 +697,52 @@ test("auto mode: a final conflict final-sync could not fix goes to Claude once (
   });
 });
 
+test("auto mode: a failed conflict resolution keeps the final PR and blocks as 'final' (orch:go does not redo the step)", async () => {
+  const ACT = { login: "github-actions[bot]", id: 41898282, type: "Bot" };
+  await withSwitches({ ORCH_AUTO: "on" }, async () => {
+    const issue = db.newIssue(plan(1));
+    const n = issue.number;
+    await fire("issues", { action: "labeled", label: { name: "orch:go" }, sender: { login: "o" }, issue });
+    db.refs[C.stepBranch(n, 1)] = sha("6");
+    await publish(n, "implement", 1);
+    ciPass(sha("6"));
+    await codexSays(state(n).pr, sha("6"), "completed", false);
+    const final = db.issues[state(n).finalPr];
+    final.mergeable = false;
+    ciPass(final.head.sha);
+    await ciDone(final.number);
+    db.addComment(final.number, C.finalSyncMarker({ head: final.head.sha, ok: false, files: ["docs/a.md"] }), ACT);
+    await ciDone(final.number);
+    assert.equal(state(n).mergeMain, true);
+    await publish(n, "fix", 1, { BLOCKED: "충돌 표시가 남음", CHANGED: "false" });
+    assert.equal(state(n).status, "blocked");
+    assert.equal(state(n).blockKind, "final");
+    assert.equal(state(n).mergeMain, null);
+    assert.equal(state(n).pr, final.number);
+    assert.equal(final.state, "open", "final PR kept");
+  });
+});
+
+test("auto mode: package.json conflicts are not handed to Claude (install would fail first)", async () => {
+  const ACT = { login: "github-actions[bot]", id: 41898282, type: "Bot" };
+  await withSwitches({ ORCH_AUTO: "on" }, async () => {
+    const issue = db.newIssue(plan(1));
+    const n = issue.number;
+    await fire("issues", { action: "labeled", label: { name: "orch:go" }, sender: { login: "o" }, issue });
+    db.refs[C.stepBranch(n, 1)] = sha("5");
+    await publish(n, "implement", 1);
+    ciPass(sha("5"));
+    await codexSays(state(n).pr, sha("5"), "completed", false);
+    const final = db.issues[state(n).finalPr];
+    final.mergeable = false;
+    ciPass(final.head.sha);
+    await ciDone(final.number);
+    db.addComment(final.number, C.finalSyncMarker({ head: final.head.sha, ok: false, files: ["package.json", "src/a.ts"] }), ACT);
+    await ciDone(final.number);
+    assert.equal(state(n).status, "blocked");
+  });
+});
+
 test("auto mode: protected-path conflicts are never handed to Claude", async () => {
   const ACT = { login: "github-actions[bot]", id: 41898282, type: "Bot" };
   await withSwitches({ ORCH_AUTO: "on" }, async () => {

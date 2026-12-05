@@ -120,7 +120,7 @@ GitHub 저장소 **Settings → Secrets and variables → Actions → Variables*
 
 자동 모드에서도 바뀌지 않는 것: 엔진(구현·검수 AI)은 배포하지 않습니다. 운영 배포는 별도 `deploy` 워크플로가 main 반영 10건(`ORCH_DEPLOY_EVERY`)마다 Vercel Deploy Hook을 부르거나 사용자가 수동 실행합니다(아래 운영 배포 절). 구현 Claude는 `.github/`·`scripts/orch/`를 바꿀 수 없어 엔진 변경은 PM이 브랜치 → PR로 올립니다. PM이 올린 PR(보호 경로·엔진 포함)은 CI 통과 + Codex(불가 시 Opus) 검수 지적 없음이면 PM이 직접 반영합니다. 사용자가 반영하는 경우는 세션 권한 설정이 반영을 막을 때, 실전 매매·주문 코드 변경, 운영 DB 적용·운영 배포 되돌리기처럼 저장소 밖 운영 작업뿐입니다. ON/OFF·시간대·수정 3회 제한·사용량 한도 대기는 그대로 적용됩니다.
 
-**최종 PR이 main과 충돌할 때:** 그사이 다른 작업이 main에 반영되면 최종 PR이 충돌해 CI가 돌지 않습니다. 엔진이 이를 감지해 `final-sync` 워크플로로 main을 합칩니다. 충돌이 패치노트(`src/lib/patchnotes.ts`)뿐이면 양쪽 항목을 모두 남기고 버전 순으로 자동 정리한 뒤 CI를 다시 봅니다. 그 밖의 충돌은 **자동 모드(`ORCH_AUTO`)면 Claude에게 한 번 맡겨요**(엔진 2.10.0): run 브랜치에 main을 합쳐 두고 Claude가 양쪽 변경을 살려 충돌을 푼 뒤 병합 커밋을 올리면 CI가 다시 판정해요. 같은 커밋에서 또 충돌하거나, 충돌 파일이 보호 경로(`.github/`·`scripts/orch/`)이거나, 자동 모드가 꺼져 있으면 "중단"으로 알리니 충돌을 풀고 `orch:go`를 다시 붙여 주세요. 자동 모드에서 `orch:go`로 재개하면 위험도와 상관없이 자동 반영 경로로 돌아가요.
+**최종 PR이 main과 충돌할 때:** 그사이 다른 작업이 main에 반영되면 최종 PR이 충돌해 CI가 돌지 않습니다. 엔진이 이를 감지해 `final-sync` 워크플로로 main을 합칩니다. 충돌이 패치노트(`src/lib/patchnotes.ts`)뿐이면 양쪽 항목을 모두 남기고 버전 순으로 자동 정리한 뒤 CI를 다시 봅니다. 그 밖의 충돌은 **자동 모드(`ORCH_AUTO`)면 Claude에게 한 번 맡겨요**(엔진 2.10.0): run 브랜치에 main을 합쳐 두고 Claude가 양쪽 변경을 살려 충돌을 푼 뒤 병합 커밋을 올리면 CI가 다시 판정해요. 같은 커밋에서 또 충돌하거나, 충돌 파일이 보호 경로(`.github/`·`scripts/orch/`)나 `package.json`·`package-lock.json`이거나, Claude가 풀지 못했거나(최종 PR은 그대로 두고 중단), 자동 모드가 꺼져 있으면 "중단"으로 알리니 충돌을 풀고 `orch:go`를 다시 붙여 주세요. 자동 모드에서 `orch:go`로 재개하면 위험도와 상관없이 자동 반영 경로로 돌아가요.
 
 ## 6. 멈췄을 때
 
