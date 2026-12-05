@@ -5,6 +5,7 @@
 //                          the rest) → 200 { ok: every repo saved, results: [{ repo, saved, woke, error? }] }
 //                          { action: "refresh-usage" } reads Claude usage live now (ORCH_CLAUDE_TOKEN) and runs usage.yml
 //                          in every configured repo (2-minute throttle) for Codex
+//                          → ok: any usage.yml request not unavailable, Claude live ok, or Codex live ok (codexLive)
 // GET also carries claudeLive: a live Claude read cached 60 s (null when ORCH_CLAUDE_TOKEN is not set), and
 // canRefreshUsage: the 지금 확인 button works with either a GitHub write token or ORCH_CLAUDE_TOKEN.
 // GET also carries codexLive: a live Codex read with the dashboard's own Codex login (60 s cache, null when it
@@ -77,7 +78,7 @@ export async function POST(req: Request): Promise<Response> {
       return NextResponse.json({ error: "write_unconfigured", claudeLive: live }, { status: 503, headers: NOSTORE });
     }
     const results = await Promise.all(repos.map(async (r) => ({ repo: r, result: await requestUsageRun(r, process.env) })));
-    return NextResponse.json({ ok: results.some((x) => x.result !== "unavailable") || !!live?.ok, results, claudeLive: live, codexLive: codex }, { headers: NOSTORE });
+    return NextResponse.json({ ok: results.some((x) => x.result !== "unavailable") || !!live?.ok || !!codex?.ok, results, claudeLive: live, codexLive: codex }, { headers: NOSTORE });
   }
   if (b?.action === "codex-login-start" || b?.action === "codex-login-poll") {
     if (!writeToken(process.env)) return NextResponse.json({ error: "write_unconfigured" }, { status: 503, headers: NOSTORE });

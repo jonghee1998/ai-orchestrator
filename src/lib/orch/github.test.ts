@@ -6,6 +6,7 @@ import { ArchitectureFormatError, approvePlan, createIdea, GitHubError, readArch
 import { parsePlan, planHash, type PlanComment, type PlanIssue } from "./plans";
 import { ARCH_MAX_BYTES, SELF_REPO, mergedSwitches } from "./model";
 import { cookieName, csrfToken, issueSession } from "../session/session";
+import { resetCodexCacheForTest, seal, type CodexAuth } from "./codexLive";
 
 const REPO = "o/r";
 const ENV = { ORCH_GITHUB_TOKEN: "test-write-token-value" };
@@ -18,7 +19,17 @@ const issue = (extra: Partial<PlanIssue> = {}): PlanIssue => ({
 
 type Call = { method: string; path: string; body: unknown };
 /** Fake GitHub: serves the Issue + comments, records every request. */
-type FakeOpts = { labelStatus?: number; issueStatus?: number; saveFail?: Record<string, number>; wakeFail?: string[]; architecture?: Record<string, { status: number; body?: unknown }> };
+type FakeOpts = {
+  labelStatus?: number; issueStatus?: number; saveFail?: Record<string, number>; wakeFail?: string[]; architecture?: Record<string, { status: number; body?: unknown }>;
+  /** usage.yml runs?per_page=1 answers 200 { workflow_runs: [] } for any repo (unset → 404). */
+  usageRuns?: boolean;
+  /** usage.yml dispatches POST status for any repo (unset → 404). */
+  usageDispatchStatus?: number;
+  /** Sealed CODEX_LIVE_AUTH value on SELF_REPO (unset → 404 = never logged in). */
+  codexAuth?: string;
+  /** chatgpt.com wham/usage answer (unset → 404). */
+  wham?: { status: number; body?: unknown };
+};
 function fakeGitHub(i: PlanIssue, comments: PlanComment[] = [], opts: FakeOpts = {}) {
   const calls: Call[] = [];
   const f = (async (url: string | URL, init?: RequestInit) => {
@@ -37,6 +48,13 @@ function fakeGitHub(i: PlanIssue, comments: PlanComment[] = [], opts: FakeOpts =
     // docs/architecture.json per repo (architecture[repo] = { status, body }); missing → 404.
     const arch = /^\/repos\/([^/]+\/[^/]+)\/contents\/docs\/architecture\.json$/.exec(u.pathname);
     if (arch && method === "GET" && opts.architecture?.[arch[1]]) return json(opts.architecture[arch[1]].status, opts.architecture[arch[1]].body ?? { message: "x" });
+    // 지금 확인 (refresh-usage): usage.yml runs/dispatches, the dashboard's Codex login variable and wham/usage.
+    if (u.hostname === "api.github.com" && method === "GET" && /^\/repos\/[^/]+\/[^/]+\/actions\/workflows\/usage\.yml\/runs$/.test(u.pathname) && opts.usageRuns) return json(200, { total_count: 0, workflow_runs: [] });
+    if (u.hostname === "api.github.com" && method === "POST" && /^\/repos\/[^/]+\/[^/]+\/actions\/workflows\/usage\.yml\/dispatches$/.test(u.pathname) && opts.usageDispatchStatus) {
+      return opts.usageDispatchStatus === 204 ? new Response(null, { status: 204 }) : json(opts.usageDispatchStatus, { message: "no" });
+    }
+    if (u.hostname === "api.github.com" && method === "GET" && u.pathname === `/repos/${SELF_REPO}/actions/variables/CODEX_LIVE_AUTH` && opts.codexAuth) return json(200, { name: "CODEX_LIVE_AUTH", value: opts.codexAuth });
+    if (u.hostname === "chatgpt.com" && method === "GET" && u.pathname === "/backend-api/wham/usage" && opts.wham) return json(opts.wham.status, opts.wham.body ?? {});
     return json(404, { message: "Not Found" });
   }) as typeof fetch;
   const labelPosts = () => calls.filter((c) => c.method === "POST" && c.path.endsWith("/labels"));
@@ -130,7 +148,7 @@ M._resolveFilename = function (request: string, ...rest: unknown[]) {
 
 const ADMIN = "test-admin-token-for-route";
 async function withRoute(env: Record<string, string | undefined>, i: PlanIssue, run: (post: (b: unknown, h?: Record<string, string>) => Promise<Response>, g: ReturnType<typeof fakeGitHub>) => Promise<void>, opts: FakeOpts = {}) {
-  const keys = ["ORCH_REPOS", "GITHUB_REPO", "ORCH_GITHUB_TOKEN", "GITHUB_READ_TOKEN", "GITHUB_TOKEN", "CONTROL_ADMIN_TOKEN", "CONTROL_READ_TOKEN", "ORCH_SELF_REPO"];
+  const keys = ["ORCH_REPOS", "GITHUB_REPO", "ORCH_GITHUB_TOKEN", "GITHUB_READ_TOKEN", "GITHUB_TOKEN", "CONTROL_ADMIN_TOKEN", "CONTROL_READ_TOKEN", "ORCH_SELF_REPO", "ORCH_CLAUDE_TOKEN"];
   const saved = Object.fromEntries(keys.map((k) => [k, process.env[k]]));
   const savedFetch = globalThis.fetch;
   const g = fakeGitHub(i, [], opts);
@@ -349,6 +367,90 @@ test("route POST single repo { repo, key, value }: same response contract as bef
     assert.deepEqual([r.status, (await r.json()).error], [503, "write_unconfigured"]);
     assert.equal(g.calls.length, 0);
   });
+});
+
+// ---------------------------------------------------------------- route.ts POST { action: "refresh-usage" } (지금 확인)
+
+const refreshUsage = { action: "refresh-usage" };
+// Same fixture shape as codexLive.test.ts, but relative to the real clock (route.ts reads Date.now()).
+const b64 = (o: unknown) => Buffer.from(JSON.stringify(o)).toString("base64url");
+const jwt = (payload: Record<string, unknown>) => `h.${b64(payload)}.s`;
+const ACCOUNT = { "https://api.openai.com/auth": { chatgpt_account_id: "acct-test" } };
+const codexLogin = (): string => {
+  const now = Date.now();
+  const a: CodexAuth = { v: 1, idToken: jwt(ACCOUNT), accessToken: jwt({ exp: Math.floor(now / 1000) + 86400, ...ACCOUNT }), refreshToken: "test-rt", accountId: "acct-test", lastRefresh: new Date(now - 3600_000).toISOString() };
+  return seal(a, { CONTROL_ADMIN_TOKEN: ADMIN });
+};
+const WHAM = { rate_limit: { allowed: true, primary_window: { used_percent: 23, reset_at: Math.floor(Date.now() / 1000) + 3600 }, secondary_window: { used_percent: 61, reset_at: Math.floor(Date.now() / 1000) + 86400 } } };
+/** Actions all 'unavailable' after a real dispatch attempt: runs list succeeds empty, dispatches POST fails. */
+const ACTIONS_FAIL: FakeOpts = { usageRuns: true, usageDispatchStatus: 500 };
+const dispatches = (g: ReturnType<typeof fakeGitHub>) => g.calls.filter((c) => c.method === "POST" && c.path.endsWith("/actions/workflows/usage.yml/dispatches"));
+const nonGitHubOrWrites = (g: ReturnType<typeof fakeGitHub>) => g.calls.filter((c) => c.method !== "GET" || c.path.includes("wham") || c.path.includes("oauth"));
+type RefreshBody = { ok?: boolean; error?: string; reason?: string; results?: { repo: string; result: string }[]; codexLive?: { ok: boolean } | null; claudeLive?: unknown };
+
+async function withRefresh(env: Record<string, string | undefined>, run: Parameters<typeof withRoute>[2], opts: FakeOpts = {}) {
+  resetCodexCacheForTest();
+  try { await withRoute(env, issue(), run, opts); } finally { resetCodexCacheForTest(); }
+}
+
+test("route POST refresh-usage: only Codex live succeeds (no Claude, every usage.yml dispatch fails) → 200 ok true", async () => {
+  await withRefresh(ALL3, async (post, g) => {
+    const r = await post(refreshUsage, { "x-admin-token": ADMIN });
+    assert.equal(r.status, 200);
+    const j = (await r.json()) as RefreshBody;
+    assert.equal(j.ok, true);
+    assert.equal(j.codexLive?.ok, true);
+    assert.equal(j.claudeLive, null, "ORCH_CLAUDE_TOKEN is not set");
+    assert.deepEqual(j.results, [REPO, R2, R3].map((repo) => ({ repo, result: "unavailable" })));
+    assert.ok(j.results!.every((x) => x.result === "unavailable"));
+    assert.equal(dispatches(g).length, 3, "a dispatch was really attempted in every configured repo");
+    assert.equal(g.calls.filter((c) => c.path.endsWith("/usage.yml/runs?per_page=1")).length, 3);
+    assert.equal(g.calls.filter((c) => c.path === "/backend-api/wham/usage").length, 1, "one live Codex read, reused for ok");
+  }, { ...ACTIONS_FAIL, codexAuth: codexLogin(), wham: { status: 200, body: WHAM } });
+});
+
+test("route POST refresh-usage: same Actions failure, no Claude, Codex live fails → 200 ok false", async () => {
+  // (a) never logged in: CODEX_LIVE_AUTH missing
+  await withRefresh(ALL3, async (post, g) => {
+    const r = await post(refreshUsage, { "x-admin-token": ADMIN });
+    assert.equal(r.status, 200);
+    const j = (await r.json()) as RefreshBody;
+    assert.equal(j.ok, false);
+    assert.equal(j.codexLive?.ok, false);
+    assert.ok(j.results!.length === 3 && j.results!.every((x) => x.result === "unavailable"));
+    assert.equal(dispatches(g).length, 3);
+  }, ACTIONS_FAIL);
+  // (b) logged in but wham/usage fails
+  await withRefresh(ALL3, async (post, g) => {
+    const r = await post(refreshUsage, { "x-admin-token": ADMIN });
+    assert.equal(r.status, 200);
+    const j = (await r.json()) as RefreshBody;
+    assert.equal(j.ok, false);
+    assert.equal(j.codexLive?.ok, false);
+    assert.ok(j.results!.length === 3 && j.results!.every((x) => x.result === "unavailable"));
+    assert.equal(dispatches(g).length, 3);
+  }, { ...ACTIONS_FAIL, codexAuth: codexLogin(), wham: { status: 500 } });
+});
+
+test("route POST refresh-usage: no credentials → 401, admin session without CSRF → 403 reason csrf, zero fetch calls", async () => {
+  await withRefresh(ALL3, async (post, g) => {
+    assert.equal((await post(refreshUsage)).status, 401);
+    const admin = issueSession("admin", process.env, Date.now())!;
+    const r = await post(refreshUsage, { host: "localhost", origin: "http://localhost", cookie: `${cookieName(process.env)}=${admin.value}` });
+    assert.equal(r.status, 403);
+    assert.equal(((await r.json()) as RefreshBody).reason, "csrf");
+    assert.equal(g.calls.length, 0);
+  }, { ...ACTIONS_FAIL, codexAuth: codexLogin(), wham: { status: 200, body: WHAM } });
+});
+
+test("route POST refresh-usage: no write token and no Claude → 503 write_unconfigured, no OpenAI/GitHub write calls", async () => {
+  await withRefresh({ ...ALL3, ORCH_GITHUB_TOKEN: undefined, GITHUB_TOKEN: "test-read-only-token" }, async (post, g) => {
+    const r = await post(refreshUsage, { "x-admin-token": ADMIN });
+    assert.equal(r.status, 503);
+    assert.equal(((await r.json()) as RefreshBody).error, "write_unconfigured");
+    assert.equal(nonGitHubOrWrites(g).length, 0);
+    assert.equal(dispatches(g).length, 0);
+  }, { ...ACTIONS_FAIL, codexAuth: codexLogin(), wham: { status: 200, body: WHAM } });
 });
 
 // ---------------------------------------------------------------- repository variables: every page
