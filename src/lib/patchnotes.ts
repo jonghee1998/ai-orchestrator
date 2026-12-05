@@ -17,6 +17,7 @@ export function groupByMajor(notes: PatchNote[]): { major: number; notes: PatchN
 }
 
 export const PATCH_NOTES: PatchNote[] = [
+  { version: "2.12.0", date: "2026-12-05", title: "멈춰도 다른 일 먼저 (엔진 2.12.0)", items: ["PM PR에 Codex 지적이 붙으면 Claude(Opus)가 지적마다 진짜인지 다시 판정해, 모두 오탐이면 자동 반영합니다. 하나라도 맞으면 멈춥니다.", "run이 사람 판단을 기다리며 멈춰도(자동 재개 시도 30분 뒤) 프로젝트 전체가 서지 않고, 그 run과 겹치지 않는 일로 다음 계획을 이어 씁니다."] },
   { version: "2.11.2", date: "2026-12-05", title: "PM PR 자동 반영 (엔진 2.11.0)", items: ["PM(대화 속 Claude)이 올린 PR도 라벨 orch:pm이 붙어 있으면 CI 통과 + Codex 지적 없음일 때 엔진이 직접 반영 — 사람이 반영 버튼을 누를 필요 없음", "Codex 한도·오류면 Claude(Opus)가 대신 검수해 통과해야 반영", "운영 DB 마이그레이션·주문 코드가 들어간 PR은 건너뛰고 직접 반영하라고 댓글"] },
   { version: "2.11.1", date: "2026-12-05", title: "화면 테스트 안정화 (주간 회고)", items: ["화면 테스트의 Codex 토글 검사가 저장 응답(POST /api/orch)을 받은 뒤 결과 문구를 읽어 흔들림을 줄임", "화면 테스트가 실패하면 Artifacts → screens 에 failures.json(시나리오·폭·실패 목록)도 남김 (주간 회고 #436)"] },
   { version: "2.11.0", date: "2026-12-05", title: "엔진 2.10.0 — 충돌 자동 해결·회고 반영 (주간 회고)", items: ["자동 모드에서 최종 PR이 main과 충돌하면 멈추지 않고 Claude가 양쪽 변경을 살려 합친 뒤 CI가 다시 판정", "충돌로 멈춘 작업을 재개하면 자동 모드에서는 사람 반영 대기로 바뀌지 않고 자동 반영", "계획 전체 모델 지정(opus)은 첫 수정 회차에 쓰지 않아 Claude 사용량 절약, 계획 본문을 참조하는 스텝은 감사에서 걸러냄", "쓰지 않는 폰 알림(ntfy) 코드 정리"] },
