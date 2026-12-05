@@ -15,6 +15,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { chromium } from "playwright";
 import { githubFixtures, REPO, REPO2, REPO3, REPO4 } from "./fixtures.mjs";
+import { buildFailures, writeFailures } from "./failures.mjs";
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..");
 const OUT = path.resolve(process.env.SCREENS_DIR || path.join(ROOT, ".screens"));
@@ -841,6 +842,9 @@ try {
   app.kill("SIGTERM");
   proxy.close(); ghServer.close();
 }
+
+// 실패 목록을 failures.json 으로도 남긴다 (통과면 이전 파일 삭제). 쓰기 실패는 종료 코드를 바꾸지 않도록 콘솔에만.
+try { writeFailures(OUT, buildFailures(problems, { scenario: SWITCH || "tabs", widths: WIDTHS })); } catch (e) { console.error(`failures.json 쓰기 실패: ${e?.message ?? e}`); }
 
 const report = [`## 결과 화면 테스트 (Playwright)`, "", problems.length ? `❌ 실패 ${problems.length}건` : SWITCH ? `✅ 통과 · 스위치 쓰기 시나리오 ${SWITCH}` : `✅ 통과 · 탭 5개 × 폭 ${WIDTHS.join("/")}px`, "",
   ...problems.map((p) => `- ${p}`), problems.length ? "" : "", `스크린샷 ${shots.length}장: ${path.relative(ROOT, OUT) || "."}/`].join("\n");
