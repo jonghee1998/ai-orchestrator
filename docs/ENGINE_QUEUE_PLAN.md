@@ -354,7 +354,7 @@ publish   needs: [prepare, diagnose, work], if: always()  (concurrency 없음 �
 ### 현재 상태
 
 - `docs/impact-map.json` 규칙: '엔진 버전'(`scripts/orch/**`·`.github/workflows/plan-*.yml`·`claude-*.yml`·`orchestrator.yml` 등 → `scripts/orch/VERSION`), '엔진·워크플로 문서'(`scripts/orch/**`·`.github/workflows/**` → `docs/ORCH_MANUAL.md`·`docs/NEW_PROJECT.md`·`docs/PM_HANDOFF.md`). 테스트 파일(`scripts/orch/*.test.mjs`)은 예외. CI `ci.yml` test 잡의 `node scripts/orch/doc-sync.mjs`가 확인한다.
-- `scripts/orch/VERSION` = `2.11.0`(2.11.0: PM PR 자동 반영 `pm-merge` 추가, 대기열 무관. #416: 일반 Claude 수정은 orch-usage 밖. 2.10.0: 최종 PR 충돌을 Claude가 푸는 fix도 `work-<run_id>` — 진단이 붙지 않음). 허브 전용 주간 회고 `retro`의 Codex 잡도 orch-usage를 쓴다(엔진 밖 `scripts/retro.mjs`).
+- `scripts/orch/VERSION` = `2.11.1`(2.11.1: pm-merge 대체 검수 디스패치를 워크플로 토큰으로. 2.11.0: PM PR 자동 반영 `pm-merge` 추가, 대기열 무관. #416: 일반 Claude 수정은 orch-usage 밖. 2.10.0: 최종 PR 충돌을 Claude가 푸는 fix도 `work-<run_id>` — 진단이 붙지 않음). 허브 전용 주간 회고 `retro`의 Codex 잡도 orch-usage를 쓴다(엔진 밖 `scripts/retro.mjs`).
 
 ### 목표 상태 — PR-A·PR-B·PR-C 각각에 함께 넣을 것
 
