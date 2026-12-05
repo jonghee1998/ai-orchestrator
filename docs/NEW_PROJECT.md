@@ -21,8 +21,8 @@
 1. **저장소 생성** — 공개/비공개를 정합니다.
    - 실데이터(개인정보·실제 주소·키)가 들어갈 수 있으면 비공개.
    - 공개 저장소는 GitHub Actions 시간이 무제한, 비공개는 월 한도가 있으므로 엔진이 자주 도는 프로젝트는 공개가 유리합니다. 공개로 할 때는 문서·테스트 픽스처에 실데이터를 쓰지 않습니다.
-2. **엔진 설치** — 허브에서 `node scripts/sync-engine.mjs 새저장소경로`로 복사합니다(엔진 버전은 `scripts/orch/VERSION`(2.10.1: 자동 모드 최종 PR 충돌을 Claude가 해결, 실패 시 최종 PR 유지), 목록은 `docs/projects.json`의 `engine`).
-   - `scripts/orch/` 전체(관문 `gate.mjs`, 정합성 검사 `doc-sync.mjs`, 개인정보 검사 `pii-scan.mjs` 포함)와 `.github/workflows/`의 공통 엔진 워크플로 11개: `claude-review.yml`, `claude-work.yml`, `cleanup-branches.yml`, `codex-login.yml`, `final-sync.yml`, `orchestrator.yml`, `plan-next.yml`, `plan-review.yml`, `plan-revise.yml`, `pm-unblock.yml`, `wait.yml`.
+2. **엔진 설치** — 허브에서 `node scripts/sync-engine.mjs 새저장소경로`로 복사합니다(엔진 버전은 `scripts/orch/VERSION`(2.11.0: PM PR 자동 반영 `pm-merge` 추가), 목록은 `docs/projects.json`의 `engine`).
+   - `scripts/orch/` 전체(관문 `gate.mjs`, 정합성 검사 `doc-sync.mjs`, 개인정보 검사 `pii-scan.mjs` 포함)와 `.github/workflows/`의 공통 엔진 워크플로 12개: `claude-review.yml`, `claude-work.yml`, `cleanup-branches.yml`, `codex-login.yml`, `final-sync.yml`, `orchestrator.yml`, `plan-next.yml`, `plan-review.yml`, `plan-revise.yml`, `pm-merge.yml`, `pm-unblock.yml`, `wait.yml`.
      - 허브 전용(프로젝트에는 설치하지 않음): `usage.yml`(사용량은 계정 전체라 한 곳에서만), `idea-review.yml`(아이디어함은 허브에만), `retro.yml`(주간 회고 — 등록부 `docs/projects.json`의 모든 프로젝트를 허브에서 한 번에 보므로, 10번 등록부에 올리면 다음 회고부터 자동 포함).
      - 엔진 밖에서 AI(claude-code-action·Codex)를 부르는 프로젝트 워크플로는 AI 단계 앞에 `node scripts/orch/gate.mjs <sonnet|opus|fable|codex>`를 두고 `run`이 `true`일 때만 실행하며 모델은 출력 `args`를 씁니다. 그래야 상황판 스위치(일시정지·모델 OFF·시간대)가 엔진과 똑같이 적용됩니다.
      - 선택: `deploy.yml` — Vercel Deploy Hook으로 운영 배포하는 프로젝트만 설치하고, 이때 저장소 Secret `VERCEL_DEPLOY_HOOK`을 함께 설정합니다. 시크릿 없이 설치하면 main 반영 때 배포 잡이 실패합니다.
