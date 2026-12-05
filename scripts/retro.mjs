@@ -335,6 +335,7 @@ async function prepare() {
   const state = readState(issue?.body);
   const usageIssues = await gh.get(`/issues?labels=${encodeURIComponent("orch:usage")}&state=open&per_page=5`);
   const usage = readUsage((usageIssues ?? []).find((i) => !i.pull_request)?.body);
+  await nudgeIdeaReviews(gh, recent, now);
   if (issue && state?.final && state.ideasPending?.length) {
     // 확정된 주의 [idea] 등록이 일부 실패했으면 그것만 다시 올린다(회고는 다시 쓰지 않음).
     const claude = parseClaudeFromBody(issue.body);
@@ -375,6 +376,27 @@ async function prepare() {
   fs.writeFileSync(path.join(tmp(), "retro-codex-prompt.md"), codexPrompt(data));
   fs.writeFileSync(path.join(tmp(), "retro-schema.json"), JSON.stringify(CODEX_SCHEMA));
   for (const [k, v] of Object.entries({ skip: "false", issue: issue?.number ?? "", codex: p.codex, claude: p.claude, resynth: p.resynth, claude_args: p.claudeArgs, wake: "" })) setOutput(k, v);
+}
+
+/**
+ * 회고가 올린 [idea] 중 아직 의견이 없는 것 하나에 idea-review를 다시 건다(실행마다 하나 — orch-usage 대기 칸이 1개라
+ * 한꺼번에 걸면 가운데가 취소된다). 올린 지 20분이 안 된 것은 자동 검토가 돌고 있을 수 있어 기다린다.
+ */
+export function ideaToNudge(ideas, nowMs) {
+  return ideas.find((i) => !i.reviewed && i.state === "open" && nowMs - Date.parse(i.created_at) > 20 * 60_000)?.number ?? null;
+}
+async function nudgeIdeaReviews(gh, retroIssues, nowMs) {
+  try {
+    const nums = retroIssues.flatMap((i) => readState(i.body)?.ideas ?? []).slice(0, 15);
+    const ideas = [];
+    for (const n of nums) {
+      const i = await gh.get(`/issues/${n}`);
+      const cs = i.comments ? await gh.all(`/issues/${n}/comments?per_page=100`) : [];
+      ideas.push({ number: n, state: i.state, created_at: i.created_at, reviewed: cs.some((c) => String(c.body ?? "").includes("<!-- orch-idea:v1")) });
+    }
+    const n = ideaToNudge(ideas, nowMs);
+    if (n) { await gh.post("/actions/workflows/idea-review.yml/dispatches", { ref: "main", inputs: { issue: String(n) } }); console.log(`[retro] idea-review 다시 요청: #${n}`); }
+  } catch (e) { console.log(`[retro] idea-review 점검 실패: ${e.status ?? e.message}`); }
 }
 
 async function prevSummary(gh, week) {

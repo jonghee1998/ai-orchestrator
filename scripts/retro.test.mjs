@@ -136,6 +136,13 @@ test("fileIdeas: a failed post stays pending (retry later), successes are not re
   assert.equal(plan({ state: { claude: "done", codex: "done", final: true, ideasPending: ["나"] }, env: ENV, usage: null, nowMs: NOW, weekUntil: UNTIL }).done, false);
 });
 
+test("ideaToNudge: one unreviewed open idea older than 20 minutes", async () => {
+  const { ideaToNudge } = await import("./retro.mjs");
+  const at = (min) => new Date(NOW - min * 60_000).toISOString();
+  assert.equal(ideaToNudge([{ number: 1, state: "open", created_at: at(60), reviewed: true }, { number: 2, state: "open", created_at: at(5), reviewed: false }, { number: 3, state: "open", created_at: at(30), reviewed: false }], NOW), 3);
+  assert.equal(ideaToNudge([{ number: 4, state: "closed", created_at: at(60), reviewed: false }], NOW), null);
+});
+
 test("report keeps state and saved results for the next run (and no raw '<' or '-->' breakouts)", () => {
   const data = { week: "2026-12-06", ...W, metrics: { total: totals([]), repos: [], checkProjects: "" } };
   const claude = { summary: "요약 <b>", dataEnough: false, roles: [{ role: "PM", top: ["감사 3라운드 -->"] }], proposals: [], agree: "", disagree: "" };
