@@ -480,7 +480,8 @@ async function publish() {
 
   if (!issue) {
     await ensureLabel(gh);
-    issue = await gh.post("/issues", { title: `[retro] ${data.week} 주간 회고`, body: `주간 회고를 쓰는 중입니다.\n\n${stateMark(state)}`, labels: [RETRO_LABEL] });
+    // 자리만 먼저 만든다: 상태는 '대기'로 두고, 완료 표시는 아래 본문 저장과 함께 한다(중간에 실패해도 다음 실행이 다시 씀).
+    issue = await gh.post("/issues", { title: `[retro] ${data.week} 주간 회고`, body: `주간 회고를 쓰는 중입니다.\n\n${stateMark({ week: data.week, claude: "pending", codex: "pending" })}`, labels: [RETRO_LABEL] });
   }
   if (state.final && claude && !prev.ideas) await fileInto(state, ideasToFile(claude, data.metrics.total), issue.html_url);
   await gh.patch(`/issues/${issue.number}`, { body: reportBody({ data, state, claude, codex, runUrl: env.RUN_URL, ideas: state.ideas ?? [] }) });
