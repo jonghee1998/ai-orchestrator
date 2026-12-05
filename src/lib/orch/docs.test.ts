@@ -273,7 +273,7 @@ test("docs M: ORCH_MANUAL 엔진 PR 반영 주체는 PM_HANDOFF 결정과 일치
   assert.ok(!manual.includes("PM의 PR을 사람이 반영"), "ORCH_MANUAL C0: 옛 문구 'PM의 PR을 사람이 반영' 남음");
 
   const common =
-    "사용자가 반영하는 경우는 세션 권한 설정이 반영을 막을 때, 실전 매매·주문 코드 변경, 운영 DB 적용·운영 배포 되돌리기처럼 저장소 밖 운영 작업뿐";
+    "사용자가 반영하는 경우는 실전 매매·주문 코드 변경, 운영 DB 적용·운영 배포 되돌리기처럼 저장소 밖 운영 작업뿐"; // 세션 권한으로 막힌 PM PR은 pm-merge가 반영(2.11.0)
   const check = (name: string, text: string, prefix: string, end: string): void => {
     const found = lines(text).filter((l) => l.startsWith(prefix));
     assert.equal(found.length, 1, `${name}: '${prefix}' 줄은 정확히 1개 (현재 ${found.length})`);

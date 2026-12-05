@@ -15,7 +15,8 @@
       "plan-review.yml",
       "plan-revise.yml",
       "pm-unblock.yml",
-      "wait.yml"
+      "wait.yml",
+      "pm-merge.yml"
     ],
     "hubOnlyWorkflows": [
       "usage.yml",
