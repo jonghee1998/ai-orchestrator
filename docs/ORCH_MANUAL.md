@@ -40,10 +40,10 @@ PC를 꺼도 GitHub에서 돌아갑니다. 별도 유료 API는 쓰지 않습니
 | 항목 | 필수 | 뜻 |
 | --- | --- | --- |
 | `goal` | ✅ | 한 줄 목표 (최종 PR 제목이 됨) |
-| `steps[]` | ✅ | 최대 10개. 각 스텝: `id`(1부터), `title`, `task`, `done_when`(기계가 확인할 수 있는 완료 기준) |
+| `steps[]` | ✅ | 최대 10개. 각 스텝: `id`(1부터), `title`, `task`, `done_when`(기계가 확인할 수 있는 완료 기준). `task`는 그 자체로 완결(구현 AI는 계획 본문을 받지 않음). 명령은 `VAR=1 npm …`처럼 환경변수를 앞에 붙이지 말고 `package.json` 스크립트(`npm run 이름`)로 쓴다 — 구현 AI 권한에서 거부되어 멈춘다(예: `npm run screens:baseline`). 둘 다 `lintPlan`이 감사에서 거른다 |
 | `steps[].stop_if` | | 이런 상황이면 멈추고 사람에게 물어봄 |
 | `steps[].model` | | 이 스텝만 모델 지정 (`sonnet` / `opus` / `fable`) |
-| `model` | | 계획 전체 기본 모델 |
+| `model` | | 계획 전체 기본 모델. 되도록 쓰지 않는다(첫 수정 회차에는 적용 안 됨, 어려운 스텝만 `steps[].model`) |
 | `max_retries` | | 검수 실패 시 수정 횟수 (0~3, 기본 3) |
 | `auto_merge` | | `false`면 위험이 낮아도 사람이 머지. 단 자동 모드(`ORCH_AUTO`)가 꺼져 있을 때만이고, 켜져 있으면 `false`여도 CI 통과 후 자동 반영 (아래 [자동 모드](#자동-모드-orch_auto-상황판-ai-팀-탭-스위치) 4번) |
 | `try` | | 완공 보고서의 "확인 방법"에 들어갈 사용법 |
