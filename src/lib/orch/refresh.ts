@@ -3,3 +3,37 @@
 export function refreshSucceeded(latest: { state: { kind: string }; error: unknown }): boolean {
   return !latest.error && latest.state.kind === "ok";
 }
+
+type UsageRefreshBody = {
+  ok?: boolean;
+  error?: string;
+  results?: { result: string }[];
+  claudeLive?: { ok: boolean; error?: string } | null;
+  codexLive?: { ok: boolean } | null;
+} | null;
+
+// '지금 확인' 결과 안내. 실제로 일어난 반영만 알린다: 'running' 은 최근 실행이 있다는 뜻일 뿐이라 반영 시점을 예고하지 않고,
+// 'requested' 의 1~2분도 보장이 아니라 예상이다.
+export function usageRefreshMessage(httpOk: boolean, status: number, body: UsageRefreshBody): string {
+  if (!httpOk || body?.ok !== true) return `요청 실패 · ${body?.error ?? status}`;
+  const requested = body.results?.some((x) => x.result === "requested") ?? false;
+  const running = body.results?.some((x) => x.result === "running") ?? false;
+  const codexOk = body.codexLive?.ok === true;
+  if (body.claudeLive?.ok) {
+    const codex = codexOk ? "Codex 바로 반영" : requested ? "Codex는 확인 요청함 · 1~2분 뒤 반영 예상" : running ? "Codex는 최근 확인 있음" : null;
+    return codex ? `Claude 바로 반영 · ${codex}` : "Claude 바로 반영";
+  }
+  const parts: string[] = [];
+  if (body.claudeLive && !body.claudeLive.ok) parts.push(`Claude 실시간 실패(${body.claudeLive.error ?? "알 수 없음"})`);
+  if (codexOk) parts.push("Codex 바로 반영");
+  else if (requested) parts.push("확인 요청함 · 1~2분 뒤 반영 예상");
+  else if (running) parts.push("최근 확인 있음");
+  return parts.length ? parts.join(" · ") : "반영된 값 없음 · 마지막 스냅샷 유지";
+}
+
+// 사용량 패널의 자동 재확인 줄. GET /api/orch 의 usageRefresh 가 'running' 이면 이미 끝났거나 실패한 실행일 수 있어 시점을 약속하지 않는다.
+export function usageRefreshingNote(repos: { usageRefresh?: string }[]): string | null {
+  if (repos.some((r) => r.usageRefresh === "requested")) return "값이 1시간 넘게 지나 새로 확인을 요청했어요. 1~2분 뒤 새로고침하면 반영될 것으로 예상돼요.";
+  if (repos.some((r) => r.usageRefresh === "running")) return "값이 1시간 넘게 지났어요. 최근 시작된 확인 실행이 있어요(반영 시점은 알 수 없어요).";
+  return null;
+}
