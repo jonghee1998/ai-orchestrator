@@ -500,7 +500,9 @@ async function handleFinalConflict(run, pr) {
   if (failed?.ok === false || minutesSince(st.syncAt) > 15) {
     const fileList = failed?.files ?? [];
     // 자동 모드: 한 head에 한 번, 보호 경로가 아닌 충돌이면 Claude가 main을 합쳐 직접 푼다(그 뒤 CI가 다시 판정).
-    if (SW().auto && fileList.length && !C.touchesProtected(fileList).length && st.mergeFor !== head) {
+    // package.json·lock 충돌은 claude-work의 의존성 설치가 Claude보다 먼저 깨지므로 넘기지 않는다.
+    const manifest = fileList.some((f) => /(^|\/)(package(-lock)?\.json|npm-shrinkwrap\.json)$/.test(f));
+    if (SW().auto && fileList.length && !manifest && !C.touchesProtected(fileList).length && st.mergeFor !== head) {
       await save(run, { status: "fixing", pr: fresh.number, mergeMain: true, mergeFor: head, mergeFrom: st.status, mergeFiles: fileList.slice(0, 30) },
         `🤝 최종 PR #${fresh.number}의 main 충돌(${fileList.join(", ")})을 Claude에게 맡겼습니다. 양쪽 변경을 살려 합친 뒤 CI가 통과하면 반영합니다.`);
       await dispatchWork(await loadRun(run.n), "fix");
@@ -950,6 +952,13 @@ async function publish() {
   const st = run?.state;
   if (!run?.plan || !st || st.status !== expectedStatus(mode) || st.step !== step) {
     return log(`state moved on (${st?.status}); not publishing`);
+  }
+  // 최종 PR 충돌 해결이 실패하면 최종 PR을 살린 채 'final' 중단으로 둔다(재개 시 스텝을 다시 하지 않고 충돌 처리로 돌아감).
+  if (st.mergeMain && (env.WORK_RESULT !== "success" || env.BLOCKED || env.CHANGED !== "true")) {
+    const until = env.WORK_RESULT !== "success" ? env.LIMIT_UNTIL : null;
+    const why = until && Date.parse(until) > Date.now() ? "Claude 사용량 한도" : env.BLOCKED ? `Claude 보고: ${C.oneLine(env.BLOCKED, 300)}` : env.WORK_RESULT !== "success" ? `작업 실행 ${env.WORK_RESULT}` : "새 커밋 없음";
+    await save(run, { status: st.mergeFrom ?? "finalizing", mergeMain: null, mergeFiles: null, pr: st.finalPr ?? st.pr });
+    return block(await loadRun(n), `최종 PR이 main과 충돌해 자동 정리하지 못했습니다 (Claude 충돌 해결 실패 — ${why}). 충돌을 풀고 orch:go를 다시 붙여 주세요.`, RUN_URL, "final");
   }
   if (env.WORK_RESULT !== "success") {
     const until = env.LIMIT_UNTIL;

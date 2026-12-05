@@ -5,7 +5,8 @@ _마지막 갱신: 2026-12-05 (KST)_
 새 대화를 시작하면 PM(Claude)은 이 파일과 각 프로젝트 저장소의 `docs/PM_HANDOFF.md`를 먼저 읽는다.
 
 ## 현재 상태
-- 상황판 v2.11.0 (엔진 2.10.0). 최근 반영 내용:
+- 상황판 v2.11.0 (엔진 2.10.1). 최근 반영 내용:
+  - 엔진 2.10.1: 충돌 해결(mergeMain) 실패는 최종 PR을 살린 final 중단, package.json·lock 충돌은 Claude에게 안 넘김
   - 엔진 2.10.0 (2026-12-05 PM 점검·회고 집계 결과): ① 자동 모드에서 final-sync가 못 푼 최종 PR 충돌은 Claude에게 한 번 맡김(main을 run 브랜치에 병합해 두고 양쪽 살려 해결 → 병합 커밋 → CI 재판정, 보호 경로 충돌은 제외) ② 충돌로 멈춘 run을 orch:go로 재개하면 자동 모드에서는 위험도와 무관하게 자동 반영 경로로(사용자 반영 대기로 바뀌던 버그) ③ 계획 단위 model은 첫 수정 회차에 안 씀 ④ lintPlan: 스텝이 계획 본문을 참조하면 REVISE ⑤ ntfy 알림 코드 제거
   - 2.10.0 주간 회고(#419): 허브 전용 `retro.yml`(일 01:00 KST + 3시간 점검) + `scripts/retro.mjs`(엔진 밖 허브 스크립트라 프로젝트 동기화 불필요). 등록부 전체 프로젝트 7일 지표 → Codex 의견 → Claude 종합 → `[retro]` Issue, 근거 충분한 개선안 최대 5개 `[idea]` 자동 등록, PM 브리핑 카드. Claude 한도면 해제 시각에 재실행(after), Codex는 48시간 유예
   - 2.9.3 Codex 사용량 실시간: 상황판 전용 Codex 로그인(기기 코드, `codex login --device-auth`와 같은 흐름)을 `CONTROL_ADMIN_TOKEN` 파생 키로 암호화해 허브 Variable `CODEX_LIVE_AUTH`에 보관, `wham/usage` 직접 조회(`src/lib/orch/codexLive.ts`). 엔진 Actions 로그인과 세션이 달라 갱신 충돌 없음. 비공식 경로라 운영 확인 필요
