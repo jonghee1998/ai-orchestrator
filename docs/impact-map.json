@@ -22,7 +22,8 @@
     "CRON_SECRET",
     "LOGIN_TRUST_PROXY",
     "NEXT_PUBLIC_PM_CHAT_URL",
-    "ORCH_CLAUDE_TOKEN"
+    "ORCH_CLAUDE_TOKEN",
+    "CODEX_LIVE_AUTH"
   ],
   "rules": [
     {

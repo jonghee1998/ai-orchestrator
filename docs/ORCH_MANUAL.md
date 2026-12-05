@@ -185,6 +185,7 @@ GitHub 저장소 **Settings → Secrets and variables → Actions → Variables*
 | `CRON_SECRET` | Vercel(상황판) · 선택 | `/api/reconcile` 예약 호출 인증 | 관리자 토큰만 |
 | `LOGIN_TRUST_PROXY` | Vercel(상황판) · 선택 | 로그인 제한의 클라이언트 주소 판별 | Vercel 기본 |
 | `ORCH_CLAUDE_TOKEN` | Vercel(상황판) · 서버 비밀 · 선택 (`claude setup-token` 값, `CLAUDE_CODE_OAUTH_TOKEN`과 같은 값을 써도 됨) | AI 팀 탭 Claude 사용량 실시간 조회(`src/lib/orch/liveUsage.ts`) | 정시 스냅샷만 표시 |
+| `CODEX_LIVE_AUTH` | Variable · 허브만 (상황판이 '실시간 연결' 때 자동으로 만듦, 암호화된 값 — 손으로 넣지 않음) | AI 팀 탭 Codex 사용량 실시간 조회(`src/lib/orch/codexLive.ts`) | '실시간 연결' 버튼 표시 |
 | `NEXT_PUBLIC_PM_CHAT_URL` | Vercel(상황판) · 공개값 | PM 대화 바로가기 | claude.ai |
 
 연결 관계: 상황판 스위치 → (`ORCH_GITHUB_TOKEN`, Variables 쓰기) → 저장소 Variables `ORCH_*` → 엔진·엔진 밖 AI 워크플로가 실행할 때마다 읽음. Codex Code review(Codex 설정에서 저장소 켜기)와 `orch:*` 라벨(첫 실행 때 자동 생성)은 GitHub 밖·자동 설정이라 표에 없습니다.
@@ -234,6 +235,7 @@ GitHub 저장소 **Settings → Secrets and variables → Actions → Variables*
 - 로그인이 풀리면 상황판과 `orch:usage` Issue에 "폰 로그인 필요"가 뜨고, ②~③만 다시 하면 돼요. 이 로그인 정보는 사용량 조회에만 쓰여요.
 - 문서화되지 않은 정보라 형식이 바뀌면 "확인 불가"로 표시돼요. 엔진 동작에는 영향이 없어요.
 - **Claude 실시간(상황판)**: Vercel에 `ORCH_CLAUDE_TOKEN`이 있으면 상황판 서버가 Claude 사용량을 바로 읽어요(Actions를 거치지 않아 1~2초). 먼저 Claude Code `/usage`와 같은 사용량 조회를 하고, 토큰 권한이 없어 거절되면 Haiku에 1토큰 요청을 보내 응답 헤더의 5시간·7일 사용률을 읽어요. 화면을 열어 둔 동안은 60초마다 한 번만 읽고, '지금 확인'은 바로 다시 읽어요. 실패하면 위 정시 스냅샷을 그대로 보여 주고 '이번 확인'에 실패 이유를 적어요. 실시간 값이면 확인 시각 옆에 '실시간'이 붙어요. Codex는 지금처럼 `usage` 워크플로로 1~2분 뒤 반영돼요.
+- **Codex 실시간(상황판)**: AI 팀 탭 Codex 카드의 '실시간 연결'을 누르면 코드와 승인 페이지 링크가 나와요. 폰에서 ChatGPT로 로그인해 코드를 넣으면 끝나요(15분 안). 이 로그인은 **상황판 전용**이라 엔진(`codex-login`) 로그인과 따로라서 토큰 갱신이 서로 부딪히지 않아요. 로그인 정보는 `CONTROL_ADMIN_TOKEN`에서 만든 키로 암호화(AES-256-GCM)해 허브 저장소 Variable `CODEX_LIVE_AUTH`에 보관하고, 상황판 서버가 Codex CLI와 같은 사용량 조회(`wham/usage`)를 바로 해요(60초 캐시, '지금 확인'은 바로). 토큰은 8일마다(또는 만료 직전) 갱신해서 다시 저장해요. 실패하면 정시 스냅샷을 그대로 보여 주고 확인 줄에 '실시간: 이유'를 적어요. 로그인이 풀리거나 `CONTROL_ADMIN_TOKEN`을 바꾸면 '실시간 연결'이 다시 나와요. 비공식 경로라 OpenAI가 바꾸면 멈출 수 있어요.
 
 
 ## 운영 배포 (10개 업데이트마다)

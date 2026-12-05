@@ -316,6 +316,31 @@ export async function requestUsageRun(repo: string, env: Env, nowMs = Date.now()
  * Write one switch variable, then wake the engine so held work resumes now (best effort).
  * Save failure throws (GitHubError; 503 = no write token); saved but wake failed → { woke: false }.
  */
+/** One repository variable's value (server only), or null when it does not exist. Needs the write token. */
+export async function readVariable(repo: string, name: string, env: Env, f: Fetch = fetch): Promise<string | null> {
+  const token = writeToken(env);
+  if (!token) throw new GitHubError(503, "ORCH_GITHUB_TOKEN not configured");
+  try {
+    const j = (await call(f, token, "GET", `/repos/${repo}/actions/variables/${name}`)) as { value?: unknown } | null;
+    return typeof j?.value === "string" ? j.value : null;
+  } catch (e) {
+    if (e instanceof GitHubError && e.status === 404) return null;
+    throw e;
+  }
+}
+
+/** Create or update one repository variable without waking the engine (unlike writeSwitch). */
+export async function writeVariable(repo: string, name: string, value: string, env: Env, f: Fetch = fetch): Promise<void> {
+  const token = writeToken(env);
+  if (!token) throw new GitHubError(503, "ORCH_GITHUB_TOKEN not configured");
+  try {
+    await call(f, token, "PATCH", `/repos/${repo}/actions/variables/${name}`, { name, value });
+  } catch (e) {
+    if (!(e instanceof GitHubError && e.status === 404)) throw e;
+    await call(f, token, "POST", `/repos/${repo}/actions/variables`, { name, value });
+  }
+}
+
 export async function writeSwitch(repo: string, name: string, value: string, env: Env, f: Fetch = fetch): Promise<{ woke: boolean }> {
   const token = writeToken(env);
   if (!token) throw new GitHubError(503, "ORCH_GITHUB_TOKEN not configured");
