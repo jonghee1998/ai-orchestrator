@@ -2,7 +2,7 @@
   "name": "ai-orchestrator",
   "version": "0.1.0",
   "private": true,
-  "description": "개인 AI 오케스트레이션 대시보드 — ChatGPT·Codex·Claude Code·Pickle을 GitHub 중심으로 관리",
+  "description": "개인 AI 오케스트레이션 대시보드 — Claude(PM·구현)·Codex(검수)를 GitHub 중심으로 관리",
   "scripts": {
     "dev": "next dev",
     "build": "next build",
