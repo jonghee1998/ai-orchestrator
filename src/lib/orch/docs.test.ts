@@ -509,3 +509,38 @@ test("docs R: PM_HANDOFF 등록 프로젝트 줄의 저장소·연결 상태 = d
   assert.equal(line.split("제어 미확인").length - 1, 1, "'제어 미확인' 은 집계 문자열 안에 정확히 1번만 나와야 함");
   if (runN === total) assert.ok(!line.includes("연결 판정 전"), "실행 기록이 전부 있는데 '연결 판정 전' 이 남아 있음");
 });
+
+test("docs S: ORCH_MANUAL 화면 열기 주소 순서 = ORCH_APP_URLS → roadmap app → 저장소 Website", () => {
+  const manual = read("docs/ORCH_MANUAL.md");
+  const ch10 = section(manual, "## 10.", "## ");
+  assert.ok(ch10, "ORCH_MANUAL 10장을 찾지 못함");
+  const ch10Lines = lines(ch10);
+
+  // (i) 10장 프로젝트 행
+  const projRows = ch10Lines.filter((l) => l.startsWith("| 프로젝트 |"));
+  assert.equal(projRows.length, 1, "'| 프로젝트 |' 행이 정확히 1개여야 함");
+  assert.ok(projRows[0].includes("ORCH_APP_URLS` → `roadmap.json`의 `app` → 저장소 Website"), "프로젝트 행에 새 순서 문구가 없음");
+
+  // (ii) 옛 문구 없음
+  assert.equal(manual.split("ORCH_APP_URLS` > `roadmap.json`의 `app`").length - 1, 0, "옛 '>' 순서 문구가 남아 있음");
+
+  // (iii) 선택 필드 app 줄
+  const appLines = ch10Lines.filter((l) => l.startsWith("  - 선택 필드 `\"app\""));
+  assert.equal(appLines.length, 1, "선택 필드 app 줄이 정확히 1개여야 함");
+  for (const part of [
+    "올바른 `https://` 항목이 있으면",
+    "형식이 틀린 항목은 건너뜀",
+    "올바른 항목이 없으면 이 `app`을",
+    "`app`도 없거나 형식이 틀리면 저장소 Website",
+  ]) {
+    assert.ok(appLines[0].includes(part), `app 줄에 '${part}' 없음`);
+  }
+  assert.equal(manual.split("`ORCH_APP_URLS`에 그 저장소가 있으면 그 값이 우선합니다.").length - 1, 0, "옛 문장이 남아 있음");
+
+  // (iv) 8장 설정표 행
+  const rows = lines(manual).filter((l) => l.startsWith("| `ORCH_APP_URLS` |"));
+  assert.equal(rows.length, 1, "'| `ORCH_APP_URLS` |' 행이 정확히 1개여야 함");
+  const cells = rows[0].slice(1, rows[0].lastIndexOf("|")).split("|");
+  assert.equal(cells.length, 4, "설정표 행은 4칸이어야 함");
+  assert.ok(cells[3].includes("저장소 Website"), "마지막 칸에 '저장소 Website' 없음");
+});
