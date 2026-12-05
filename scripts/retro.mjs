@@ -128,12 +128,13 @@ export function plan({ state, env, usage, nowMs, weekUntil }) {
   const graceOver = nowMs - Date.parse(weekUntil) > CODEX_GRACE_MS;
   const codex = st.codex !== "done" && codexOk;
   // Claude: 아직 종합 전이거나, 지난 종합 뒤에 Codex 의견이 생길 이번 실행. Codex를 기다리는 중이면(유예 안) Codex가 먼저.
-  const needClaude = st.claude !== "done" || (st.codex !== "done" && (codex || graceOver) && !st.final);
+  // final = Codex 의견까지 종합했거나(또는 유예가 끝나 Claude만으로) 확정됨. 확정 전이면 Codex가 생기거나 유예가 끝날 때 다시 종합한다.
+  const needClaude = st.claude !== "done" || (!st.final && (st.codex === "done" || codex || graceOver));
   const claude = needClaude && og.run && !claudeLimit;
   const wake = [!claude && needClaude ? claudeLimit : null, st.codex !== "done" && !codexOk ? codexLimit : null].filter(Boolean).sort()[0] ?? null;
-  const done = st.claude === "done" && (st.codex === "done" || st.final);
+  const done = st.claude === "done" && Boolean(st.final);
   // 이미 종합했고 유예 안이면, 이번 Claude 실행은 Codex 의견이 실제로 나왔을 때만(워크플로가 codex 결과로 거른다).
-  const resynth = claude && st.claude === "done" && !graceOver;
+  const resynth = claude && st.claude === "done" && st.codex !== "done" && !graceOver;
   return { codex, claude, resynth, claudeArgs: og.args, wake, done, why: [!cg.run ? `Codex: ${cg.reason}` : "", codexLimit ? `Codex 한도(~${codexLimit})` : "", !og.run ? `Claude: ${og.reason}` : "", claudeLimit ? `Claude 한도(~${claudeLimit})` : ""].filter(Boolean).join(" · ") };
 }
 
@@ -244,7 +245,7 @@ export function reportBody({ data, state, claude, codex, runUrl, ideas }) {
     "",
     "### 요약",
     claude?.summary ?? "_아직 종합 전입니다._",
-    claude && !claude.dataEnough ? "\n> 데이터 부족: 건수가 적어 개선안은 참고만 합니다([idea] 자동 등록 안 함)." : "",
+    claude && (!claude.dataEnough || !t.dataEnough) ? "\n> 데이터 부족: 건수가 적어 개선안은 참고만 합니다([idea] 자동 등록 안 함)." : "",
     "",
     ...(claude?.roles ?? []).flatMap((r) => [`#### ${r.role}`, ...(r.top.length ? r.top.map((x) => `- ${x}`) : ["- 특이 사항 없음"])]),
     "",
@@ -259,7 +260,7 @@ export function reportBody({ data, state, claude, codex, runUrl, ideas }) {
     metricsTable(t),
     "",
     "<details><summary>저장소별 지표</summary>\n",
-    ...data.metrics.repos.map((r) => `- **${r.repo}**: 시작 ${r.runsStarted} · 완료 ${r.runsDone} · 감사 ${r.planAuditRounds} · ${Object.entries(r.events).map(([k, v]) => `${k} ${v}`).join(" · ") || "사건 없음"}${Object.keys(r.fixModels).length ? ` · 수정 모델 ${Object.entries(r.fixModels).map(([k, v]) => `${k} ${v}`).join(", ")}` : ""}`),
+    ...data.metrics.repos.map((r) => `- **${r.repo}**${r.error ? ` (${r.error})` : ""}${r.partial ? " (일부만 집계: Issue·PR 1000개 초과)" : ""}: 시작 ${r.runsStarted} · 완료 ${r.runsDone} · 감사 ${r.planAuditRounds} · ${Object.entries(r.events).map(([k, v]) => `${k} ${v}`).join(" · ") || "사건 없음"}${Object.keys(r.fixModels).length ? ` · 수정 모델 ${Object.entries(r.fixModels).map(([k, v]) => `${k} ${v}`).join(", ")}` : ""}`),
     data.metrics.checkProjects ? `\n점검(check-projects): ${data.metrics.checkProjects}` : "",
     "</details>",
     codex ? `\n<details><summary>Codex 의견</summary>\n\n${codex.roles.map((r) => `**${r.role}**\n${r.bottlenecks.map((x) => `- 병목: ${x}`).join("\n")}\n${r.proposals.map((x) => `- 제안: ${x}`).join("\n")}`).join("\n\n")}${codex.notes ? `\n\n${codex.notes}` : ""}\n</details>` : "",
@@ -270,9 +271,9 @@ export function reportBody({ data, state, claude, codex, runUrl, ideas }) {
   return lines.filter((x, i, a) => !(x === "" && a[i - 1] === "")).join("\n");
 }
 
-/** [idea]로 올릴 개선안: 데이터 충분 + priority now, 최대 5개. 없으면 그 주는 등록하지 않는다. */
-export function ideasToFile(claude) {
-  if (!claude?.dataEnough) return [];
+/** [idea]로 올릴 개선안: 데이터 충분(실제 집계 total.dataEnough와 Claude 판단 둘 다) + priority now, 최대 5개. 없으면 그 주는 등록하지 않는다. */
+export function ideasToFile(claude, total) {
+  if (!claude?.dataEnough || !total?.dataEnough) return [];
   return claude.proposals.filter((p) => p.priority === "now").slice(0, MAX_IDEAS);
 }
 
@@ -281,13 +282,16 @@ export function ideasToFile(claude) {
 /** 한 저장소의 지난 기간 Issue·PR과 그 댓글(기간 안). 공개 저장소라 허브 토큰으로 읽는다. */
 async function loadRepo(token, repo, since, until) {
   const gh = client(token, repo);
-  const items = (await gh.all(`/issues?state=all&since=${encodeURIComponent(since)}&per_page=100`)).slice(0, 80);
+  // since 이후 바뀐 Issue·PR 전부(댓글은 아래에서 기간으로 거름). gh.all은 10쪽(1000개)까지라, 그만큼이면 '일부만 집계'로 표시한다.
+  const items = await gh.all(`/issues?state=all&since=${encodeURIComponent(since)}&per_page=100`);
   for (const it of items) {
     if ((it.comments ?? 0) === 0) { it.comments = []; continue; }
     const cs = await gh.all(`/issues/${it.number}/comments?since=${encodeURIComponent(since)}&per_page=100`);
     it.comments = cs.filter((c) => c.created_at < until).map((c) => ({ created_at: c.created_at, body: c.body }));
   }
-  return summarizeRepo(repo, items, since, until);
+  const m = summarizeRepo(repo, items, since, until);
+  if (items.length >= 1000) m.partial = true;
+  return m;
 }
 
 const env = process.env;
@@ -401,7 +405,7 @@ async function publish() {
   let ideas = prev.ideas ?? [];
   const url = issue?.html_url ?? "";
   if (state.final && !prev.ideas && claude) {
-    const want = ideasToFile(claude);
+    const want = ideasToFile(claude, data.metrics.total);
     if (issue) { ideas = await fileIdeas(want, url).catch((e) => { console.log(`[retro] idea 등록 실패: ${e.status ?? e.message}`); return []; }); state.ideas = ideas; }
   }
   const body = reportBody({ data, state, claude, codex, runUrl: env.RUN_URL, ideas });
@@ -410,7 +414,7 @@ async function publish() {
     await ensureLabel(gh);
     issue = await gh.post("/issues", { title: `[retro] ${data.week} 주간 회고`, body, labels: [RETRO_LABEL] });
     if (state.final && claude && !prev.ideas) {
-      const want = ideasToFile(claude);
+      const want = ideasToFile(claude, data.metrics.total);
       const nums = await fileIdeas(want, issue.html_url).catch((e) => { console.log(`[retro] idea 등록 실패: ${e.status ?? e.message}`); return []; });
       state.ideas = nums;
       await gh.patch(`/issues/${issue.number}`, { body: reportBody({ data, state, claude, codex, runUrl: env.RUN_URL, ideas: nums }) });

@@ -81,7 +81,11 @@ test("plan: first run does both; Claude limit → wait; Codex later → re-synth
   assert.equal(noCodex.codex || noCodex.claude, false);              // wait for Codex inside the grace period
   const late = plan({ state: half, env: { ...ENV, ORCH_CODEX: "off" }, usage: null, nowMs: Date.parse(UNTIL) + CODEX_GRACE_MS + 1, weekUntil: UNTIL });
   assert.equal(late.claude && !late.resynth, true);                  // grace over → finalize with Claude only
-  assert.equal(plan({ state: { claude: "done", codex: "done" }, env: ENV, usage: null, nowMs: NOW, weekUntil: UNTIL }).done, true);
+  assert.equal(plan({ state: { claude: "done", codex: "done", final: true }, env: ENV, usage: null, nowMs: NOW, weekUntil: UNTIL }).done, true);
+  // Codex 의견은 받았는데 그 뒤 Claude 재종합이 실패(한도)한 경우: 확정 전이라 다시 종합한다(Codex 결과를 기다리지 않음).
+  const notSynth = plan({ state: { claude: "done", codex: "done" }, env: ENV, usage: null, nowMs: NOW, weekUntil: UNTIL });
+  assert.equal(notSynth.done, false);
+  assert.equal(notSynth.claude && !notSynth.resynth && !notSynth.codex, true);
   assert.equal(plan({ state: null, env: { ...ENV, ORCH_PAUSED: "on" }, usage: null, nowMs: NOW, weekUntil: UNTIL }).claude, false);
 });
 
@@ -91,7 +95,7 @@ test("parse results: at most Top 5, empty proposals allowed, bad roles dropped",
   assert.equal(c.roles.length, 1);
   assert.equal(c.roles[0].top.length, TOP_N);
   assert.deepEqual(c.proposals, []);
-  assert.deepEqual(ideasToFile(c), []);
+  assert.deepEqual(ideasToFile(c, { dataEnough: true }), []);
   assert.equal(parseClaude("not json"), null);
   const x = parseCodex(JSON.stringify({ roles: [{ role: "PM", bottlenecks: ["a"], proposals: ["b"] }], notes: "n" }));
   assert.deepEqual(x, { roles: [{ role: "PM", bottlenecks: ["a"], proposals: ["b"] }], notes: "n" });
@@ -99,9 +103,12 @@ test("parse results: at most Top 5, empty proposals allowed, bad roles dropped",
 
 test("ideasToFile: only 'now' proposals with enough data, up to 5 (2 is fine)", () => {
   const props = (n, pr = "now") => Array.from({ length: n }, (_, i) => ({ title: `개선 ${i}`, role: "운영", why: "w", how: "h", priority: pr }));
-  assert.equal(ideasToFile({ dataEnough: true, proposals: [...props(2), ...props(3, "later")] }).length, 2);
-  assert.equal(ideasToFile({ dataEnough: true, proposals: props(7) }).length, 5);
-  assert.deepEqual(ideasToFile({ dataEnough: false, proposals: props(3) }), []);
+  const enough = { dataEnough: true };
+  assert.equal(ideasToFile({ dataEnough: true, proposals: [...props(2), ...props(3, "later")] }, enough).length, 2);
+  assert.equal(ideasToFile({ dataEnough: true, proposals: props(7) }, enough).length, 5);
+  assert.deepEqual(ideasToFile({ dataEnough: false, proposals: props(3) }, enough), []);
+  assert.deepEqual(ideasToFile({ dataEnough: true, proposals: props(3) }, { dataEnough: false }), []);   // 실제 집계가 부족하면 Claude 판단과 무관하게 등록 안 함
+  assert.deepEqual(ideasToFile({ dataEnough: true, proposals: props(3) }, undefined), []);
 });
 
 test("report keeps state and saved results for the next run (and no raw '<' or '-->' breakouts)", () => {
