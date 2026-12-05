@@ -644,6 +644,34 @@ export function OrchDecisionsPanel() {
   );
 }
 
+/** PM 브리핑 탭: 최근 주간 회고([retro], 매주 일요일 01:00). 요약·개선안·아이디어함 등록 번호와 원문 링크. */
+export function OrchRetroPanel() {
+  const { state } = useOrch();
+  if (state.kind !== "ok") return null;
+  const r = state.data.repos.map((v) => v.retro).find((x) => x) ?? null;
+  return (
+    <Card>
+      <section aria-label="주간 회고" data-testid="orch-retro">
+        <div className="flex items-start justify-between gap-2">
+          <h2 className={CARD_TITLE}>주간 회고{r ? <span className="font-medium tabular-nums text-text-muted"> · {r.week}</span> : null}</h2>
+          {r?.url && <a href={r.url} target="_blank" rel="noreferrer" className="shrink-0 text-xs font-medium text-accent">원문 보기</a>}
+        </div>
+        {!r ? <p className="mt-2 text-sm text-text-muted">아직 회고가 없습니다. 매주 일요일 01:00에 지난 7일을 돌아봅니다.</p> : <>
+          {r.pending && <p className="mt-2 text-sm text-text-muted">작성 대기 중 (한도·일시정지가 풀리면 자동으로 씁니다)</p>}
+          {r.summary && <p className="mt-2 whitespace-pre-line text-sm">{r.summary}</p>}
+          {!r.dataEnough && <p className="mt-1.5 text-xs text-text-muted">데이터 부족 — 개선안은 참고만 합니다</p>}
+          {r.proposals.length > 0 ? (
+            <ol className="mt-2.5 space-y-1.5 text-sm" data-testid="orch-retro-proposals">
+              {r.proposals.map((p, i) => <li key={i} className="flex gap-2"><span className="tabular-nums text-text-muted">{i + 1}.</span><span className="min-w-0">{p.title} <span className="text-xs text-text-muted">· {p.role}{p.priority === "now" ? " · 지금" : ""}</span></span></li>)}
+            </ol>
+          ) : !r.pending && <p className="mt-2 text-sm text-text-muted">이번 주는 개선할 병목이 없습니다.</p>}
+          {r.ideas.length > 0 && <p className="mt-2 text-xs text-text-muted">아이디어함 등록: {r.ideas.map((n) => `#${n}`).join(", ")}</p>}
+        </>}
+      </section>
+    </Card>
+  );
+}
+
 const FLAG_TEXT: Record<FlagKey, { name: string; off: string }> = {
   sonnet: { name: "Claude Sonnet (구현)", off: "Opus가 대신 구현" },
   opus: { name: "Claude Opus (고난도 구현·대체 검수)", off: "Sonnet이 대신 구현, 대체 검수 없음" },

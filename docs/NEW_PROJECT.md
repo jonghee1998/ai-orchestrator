@@ -21,9 +21,9 @@
 1. **저장소 생성** — 공개/비공개를 정합니다.
    - 실데이터(개인정보·실제 주소·키)가 들어갈 수 있으면 비공개.
    - 공개 저장소는 GitHub Actions 시간이 무제한, 비공개는 월 한도가 있으므로 엔진이 자주 도는 프로젝트는 공개가 유리합니다. 공개로 할 때는 문서·테스트 픽스처에 실데이터를 쓰지 않습니다.
-2. **엔진 설치** — 허브에서 `node scripts/sync-engine.mjs 새저장소경로`로 복사합니다(엔진 버전은 `scripts/orch/VERSION`(2.9.1: 일반 Claude 수정은 orch-usage 대기열 밖), 목록은 `docs/projects.json`의 `engine`).
+2. **엔진 설치** — 허브에서 `node scripts/sync-engine.mjs 새저장소경로`로 복사합니다(엔진 버전은 `scripts/orch/VERSION`(2.10.0: 자동 모드 최종 PR 충돌을 Claude가 해결), 목록은 `docs/projects.json`의 `engine`).
    - `scripts/orch/` 전체(관문 `gate.mjs`, 정합성 검사 `doc-sync.mjs`, 개인정보 검사 `pii-scan.mjs` 포함)와 `.github/workflows/`의 공통 엔진 워크플로 11개: `claude-review.yml`, `claude-work.yml`, `cleanup-branches.yml`, `codex-login.yml`, `final-sync.yml`, `orchestrator.yml`, `plan-next.yml`, `plan-review.yml`, `plan-revise.yml`, `pm-unblock.yml`, `wait.yml`.
-     - 허브 전용(프로젝트에는 설치하지 않음): `usage.yml`(사용량은 계정 전체라 한 곳에서만), `idea-review.yml`(아이디어함은 허브에만).
+     - 허브 전용(프로젝트에는 설치하지 않음): `usage.yml`(사용량은 계정 전체라 한 곳에서만), `idea-review.yml`(아이디어함은 허브에만), `retro.yml`(주간 회고 — 등록부 `docs/projects.json`의 모든 프로젝트를 허브에서 한 번에 보므로, 10번 등록부에 올리면 다음 회고부터 자동 포함).
      - 엔진 밖에서 AI(claude-code-action·Codex)를 부르는 프로젝트 워크플로는 AI 단계 앞에 `node scripts/orch/gate.mjs <sonnet|opus|fable|codex>`를 두고 `run`이 `true`일 때만 실행하며 모델은 출력 `args`를 씁니다. 그래야 상황판 스위치(일시정지·모델 OFF·시간대)가 엔진과 똑같이 적용됩니다.
      - 선택: `deploy.yml` — Vercel Deploy Hook으로 운영 배포하는 프로젝트만 설치하고, 이때 저장소 Secret `VERCEL_DEPLOY_HOOK`을 함께 설정합니다. 시크릿 없이 설치하면 main 반영 때 배포 잡이 실패합니다.
    - `ci.yml`: 워크플로 `name`을 **`ci`**로 둡니다. `test` 잡에 `node scripts/orch/doc-sync.mjs "$BASE"`(구조 변경 정합성·환경변수 명세, [ORCH_MANUAL 11장](ORCH_MANUAL.md#11-구조정책-변경은-하나의-작업))와 공개 저장소면 `pii` 잡(`scripts/orch/pii-scan.mjs`)을 넣습니다. `orchestrator.yml`의 `workflow_run`이 이 이름의 워크플로가 끝날 때 엔진을 깨우기 때문입니다. 최종 판정은 이름이 아니라 PR head 커밋(head SHA)에 생긴 check run 결과(엔진 자체 검사 advance·work·publish 제외)로 하므로, `ci.yml`은 `pull_request`에서 돌아 PR head SHA에 check run을 남겨야 합니다(check run이 하나도 없으면 엔진이 계속 기다립니다). 테스트와 함께 개인정보 검사 단계(실데이터·키 값이 커밋되지 않았는지)를 넣습니다.
@@ -34,7 +34,7 @@
    - `docs/ORCH_MANUAL.md`: 허브 매뉴얼 링크 + 이 저장소만의 차이 + **'## 이 저장소 설정'** 표(형식은 허브 매뉴얼 8장 표, 고유 Secrets·Variables·외부 서비스 환경변수의 이름·위치·쓰는 곳 — 값은 쓰지 않음, 확인 안 된 설정은 '미확인').
    - `docs/impact-map.json`: 구조 변경 ↔ 문서 규칙(`rules`), 설정표 위치(`envDoc`), 앱 코드 폴더(`codeDirs`), 프로젝트 예외.
    - `docs/PM_HANDOFF.md`: 절 '## 현재 상태'·'## 결정한 것'·'## 장애·원인'·'## 다음 할 일'.
-4. **Secrets** — 설정 위치와 권한은 [ORCH_MANUAL 8장 '처음 한 번 설정'](ORCH_MANUAL.md#8-처음-한-번-설정-저장소마다) 표를 따릅니다: `CLAUDE_CODE_OAUTH_TOKEN`, `BOT_PAT`, `CODEX_AUTH_KEY`(Codex 사용량, [사용량](ORCH_MANUAL.md#사용량은-어떻게-재나요) 절), `NTFY_TOPIC`(선택).
+4. **Secrets** — 설정 위치와 권한은 [ORCH_MANUAL 8장 '처음 한 번 설정'](ORCH_MANUAL.md#8-처음-한-번-설정-저장소마다) 표를 따릅니다: `CLAUDE_CODE_OAUTH_TOKEN`, `BOT_PAT`, `CODEX_AUTH_KEY`(Codex 사용량, [사용량](ORCH_MANUAL.md#사용량은-어떻게-재나요) 절).
 5. **외부 PR 승인 설정** — Settings → Actions → General에서 외부 기여자 PR의 워크플로는 승인 후에만 실행되게 둡니다(공개 저장소 필수).
 6. **라벨** — `orch:*` 라벨은 첫 실행 때 자동 생성되지만, 사용자가 처음 `orch:go`를 붙이려면 미리 있어야 합니다. **라벨이 없으면 PM이 만듭니다.**
 7. **상황판 등록** — 상황판 서버 설정 `ORCH_REPOS`에 저장소를 추가하고, `ORCH_GITHUB_TOKEN`에 새 저장소 권한을 더합니다. 필요한 권한은 [ORCH_MANUAL 10장 토큰 권한 표](ORCH_MANUAL.md#10-모바일-상황판-ai-orchestrator-앱)를 따릅니다.
@@ -42,6 +42,7 @@
 9. **main 보호·필수 검사** — 저장소 Settings → Rules(또는 Branches)에서 main 규칙을 만들어 삭제·강제 push를 막고, 필수 검사(required status checks)에 그 프로젝트 `ci.yml`의 잡 이름을 지정합니다(이 저장소 예: `test`·`screens`). 엔진은 최종 PR head SHA에 그 시점까지 등록된 check run만 보고 판정하므로(`scripts/orch/main.mjs` evaluateFinal → `core.mjs` ciVerdict), 프로젝트 CI가 아직 등록되지 않았을 때 다른 검사만 성공해 있으면 머지를 시도할 수 있고, 필수 검사가 이 머지를 막습니다. 사람이 확인하는 항목은 [보안 점검표](SECURITY_CHECKLIST.md)의 'main 브랜치 보호 (필수 검사 포함)'입니다.
 
 10. **등록부** — 허브 `docs/projects.json`에 저장소·역할·공개 여부·화면 여부·필수 검사를 추가합니다(7번 `ORCH_REPOS`와 같은 목록).
+11. **화면 링크 (화면이 있는 프로젝트, 첫 운영 배포 직후 PM)** — 저장소 Website(About → Website, API `PATCH /repos/{owner}/{repo}` `homepage`)에 운영 주소(`https://…`)를 넣습니다. 상황판 프로젝트 카드의 '화면 열기'가 이 값을 자동으로 읽어요(`ORCH_APP_URLS`가 있으면 그게 먼저). 비어 있으면 `check-projects` A1이 ⚠️로 알리고 주간 회고에도 올라갑니다. 세션 권한이 막으면 사용자에게 저장소 설정 링크를 줍니다.
 
 ### 연결 판정 (등록만으로는 완료가 아님)
 

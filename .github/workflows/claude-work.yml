@@ -225,7 +225,6 @@ jobs:
       - run: node scripts/orch/main.mjs publish
         env:
           BOT_PAT: ${{ secrets.BOT_PAT }}
-          NTFY_TOPIC: ${{ secrets.NTFY_TOPIC }}
           ISSUE: ${{ inputs.issue }}
           MODE: ${{ inputs.mode }}
           STEP: ${{ inputs.step }}

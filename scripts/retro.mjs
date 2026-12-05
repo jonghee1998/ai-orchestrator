@@ -1,0 +1,505 @@
+// 주간 회고 (아이디어 #419): 매주 일요일 01:00 KST, 등록 프로젝트 전체의 지난 7일 엔진 기록을 역할별(PM·구현·검수·운영)로
+// 집계하고, Codex 의견 → Claude(PM) 종합으로 병목 Top5와 개선안을 [retro] Issue 하나에 남긴다(허브 전용, 코드 변경 없음).
+// 자가개선은 '제안'까지만: 근거가 충분한 개선안 최대 5개(Top 5, 없으면 그 주는 생략)를 [idea] Issue로 올려 기존 아이디어함 검토 → 계획 절차를 탄다.
+// 한도·일시정지·모델 OFF로 못 돌면 Issue에 '대기'로 남기고, 해제 시각을 알면 그때 다시 실행(retro.yml after), 모르면 3시간마다 점검.
+//   node scripts/retro.mjs prepare      → outputs: skip, issue, codex, claude, wake (+ $RUNNER_TEMP/retro-*.json·md)
+//   node scripts/retro.mjs claude-prompt→ outputs: prompt
+//   node scripts/retro.mjs publish      → Issue 본문 갱신, 필요하면 [idea] 등록·다시 실행 예약
+import fs from "node:fs";
+import path from "node:path";
+import crypto from "node:crypto";
+import { fileURLToPath } from "node:url";
+import * as C from "./orch/core.mjs";
+import { client } from "./orch/github.mjs";
+import { decideGate } from "./orch/gate.mjs";
+import { readUsage } from "./orch/usage.mjs";
+
+export const RETRO_LABEL = "orch:retro";
+const MARK_RE = /<!-- orch-retro:v1 (\{[^<>\n]*\}) -->/;
+const DAY = 24 * 3600 * 1000;
+const KST = 9 * 3600 * 1000;
+/** 이보다 적은 run(시작+완료)만 있으면 '데이터 부족': 개선안은 쓰되 [idea]로 올리지 않는다. */
+export const MIN_RUNS = 3;
+/** Codex 의견을 이 시간까지 기다린 뒤에는 Claude 의견만으로 확정한다. */
+export const CODEX_GRACE_MS = 48 * 3600 * 1000;
+/** 역할별 병목·전체 개선안·[idea] 등록의 최대 개수 (Top 5). 해당하는 게 없으면 그 주는 개선 없이 기록만 남긴다. */
+export const TOP_N = 5;
+export const MAX_IDEAS = TOP_N;
+
+// ---------------------------------------------------------------- week
+
+/** 가장 최근의 '일요일 01:00 KST'(≤ now)와 그 앞 7일. week = 그 일요일 날짜(KST). */
+export function weekOf(nowMs) {
+  const k = new Date(nowMs + KST);
+  let t = Date.UTC(k.getUTCFullYear(), k.getUTCMonth(), k.getUTCDate(), 1) - ((k.getUTCDay() + 7) % 7) * DAY; // 이번 주 일요일 01:00 (KST 벽시계)
+  if (t > nowMs + KST) t -= 7 * DAY;
+  const until = t - KST;
+  return { week: new Date(t).toISOString().slice(0, 10), since: new Date(until - 7 * DAY).toISOString(), until: new Date(until).toISOString() };
+}
+
+/** week(일요일 날짜, KST) → 그 회고의 기간. weekOf의 역함수. */
+export function windowOf(week) {
+  const until = Date.parse(`${week}T01:00:00+09:00`);
+  return { week, since: new Date(until - 7 * DAY).toISOString(), until: new Date(until).toISOString() };
+}
+
+/** 이번 주보다 앞선 회고 중 아직 끝나지 않은 것(최근 2주 안). 주가 바뀌어도 이어서 끝낸다. */
+export function unfinishedWeek(states, currentWeek) {
+  const cutoff = new Date(Date.parse(`${currentWeek}T00:00:00Z`) - 14 * DAY).toISOString().slice(0, 10);
+  return states.filter((st) => st?.week && st.week < currentWeek && st.week >= cutoff)
+    .filter((st) => st.claude !== "done" || !st.final || st.ideasPending?.length)
+    .map((st) => st.week).sort().reverse()[0] ?? null;
+}
+
+// ---------------------------------------------------------------- engine log → events
+
+/** 엔진 로그 댓글 한 개 → 사건 종류(여러 개일 수 있음). 문구는 scripts/orch/main.mjs의 로그와 같다. */
+export function classify(body) {
+  const b = String(body ?? "");
+  const out = [];
+  if (/^⛔/m.test(b)) out.push("blocked");
+  if (/충돌해 자동 정리하지 못했습니다/.test(b)) out.push("conflict_blocked");
+  else if (/^🔀 최종 PR .*충돌/m.test(b)) out.push("conflict");
+  if (/^⏸️.*(한도|limit)/m.test(b)) out.push("limit_hold");
+  else if (/^⏸️/m.test(b)) out.push("hold");
+  if (/검증 실패:/.test(b)) out.push(/CI/.test(b) ? "verify_fail_ci" : "verify_fail_review");
+  if (/\*\*(재검수 )?수정 \d+회차 반영\*\*/.test(b)) out.push("fix_round");
+  if (/대체 검수를 요청/.test(b)) out.push("fallback_review");   // 요청 때 한 번만(뒤따르는 'PASS' 로그는 세지 않음)
+  if (/Claude 재검수 FAIL/.test(b)) out.push("recheck_fail");
+  if (/사용자 반영 대기|반영\(Merge\)을 기다리고/.test(b)) out.push("user_merge_wait");
+  if (/^🏁/m.test(b)) out.push("done");
+  if (/결과 없이 끝나 한 번 더/.test(b)) out.push("empty_run");
+  if (/^🚀/m.test(b)) out.push("start");
+  return out;
+}
+
+const modelOf = (b) => /구현 모델: ([\w.-]+)/.exec(String(b ?? ""))?.[1] ?? null;
+const reasonOf = (b) => /(?:중단\*\* \(Step \d+\):|검증 실패:)\s*([^\n]{0,140})/.exec(String(b ?? ""))?.[1]?.trim() ?? null;
+
+/** 한 저장소의 Issue·PR + 댓글 → 지표. 날짜 범위 밖 댓글은 버린다. 원문 로그·개인정보는 담지 않는다(이유는 140자 요약만). */
+export function summarizeRepo(repo, items, since, until) {
+  const inRange = (t) => t && t >= since && t < until;
+  const m = { repo, runsStarted: 0, runsDone: 0, planAuditRounds: 0, plansAudited: 0, events: {}, fixModels: {}, reasons: [], links: {} };
+  const add = (k, url) => { m.events[k] = (m.events[k] ?? 0) + 1; if (url && (m.links[k] ??= []).length < 5) m.links[k].push(url); };
+  for (const it of items) {
+    const isPlan = !it.pull_request && /^\[plan\]/i.test(it.title ?? "");
+    let audits = 0;
+    for (const c of it.comments ?? []) {
+      if (!inRange(c.created_at)) continue;
+      const body = c.body ?? "";
+      if (isPlan && body.includes("<!-- orch-plan-review:v1")) audits++;
+      if (!body.startsWith(C.LOG_MARK)) continue;
+      for (const k of classify(body)) {
+        add(k, it.html_url);
+        if (k === "done" && isPlan) m.runsDone++;
+        if (k === "start" && isPlan) m.runsStarted++;   // 실제 엔진 시작(🚀) — 승인 안 된 계획은 세지 않는다
+        if (k === "fix_round") { const mo = modelOf(body) ?? "unknown"; m.fixModels[mo] = (m.fixModels[mo] ?? 0) + 1; }
+        if ((k === "blocked" || k.startsWith("verify_fail")) && m.reasons.length < 12) { const r = reasonOf(body); if (r) m.reasons.push({ kind: k, reason: r, url: it.html_url }); }
+      }
+    }
+    if (audits) { m.plansAudited++; m.planAuditRounds += audits; }
+  }
+  return m;
+}
+
+export function totals(repos) {
+  const t = { runsStarted: 0, runsDone: 0, planAuditRounds: 0, plansAudited: 0, events: {} };
+  for (const r of repos) {
+    t.runsStarted += r.runsStarted; t.runsDone += r.runsDone; t.planAuditRounds += r.planAuditRounds; t.plansAudited += r.plansAudited;
+    for (const [k, v] of Object.entries(r.events)) t.events[k] = (t.events[k] ?? 0) + v;
+  }
+  t.dataEnough = t.runsStarted + t.runsDone >= MIN_RUNS;
+  return t;
+}
+
+// ---------------------------------------------------------------- state
+
+export function readState(body) {
+  const m = MARK_RE.exec(body ?? "");
+  if (!m) return null;
+  try { return JSON.parse(m[1]); } catch { return null; }
+}
+const stateMark = (s) => `<!-- orch-retro:v1 ${JSON.stringify(s).replace(/</g, "\\u003c").replace(/>/g, "\\u003e")} -->`;
+
+/** Snapshot(orch:usage)에서 한도 해제 시각: 5h/7d 중 100% 이상인 창의 가장 늦은 리셋. 없으면 null. */
+export function limitFromUsage(u, which, nowMs) {
+  const wins = which === "claude" ? [u?.claude?.fiveHour, u?.claude?.sevenDay] : [u?.codex?.quota?.fiveHour, u?.codex?.quota?.weekly];
+  const blocked = wins.filter((w) => w && typeof w.pct === "number" && w.pct >= 100 && w.resetsAt && Date.parse(w.resetsAt) > nowMs);
+  if (which === "codex" && u?.codex?.quota?.allowed === false && !blocked.length) return null; // 시각을 모르면 점검 주기에 맡김
+  return blocked.length ? new Date(Math.max(...blocked.map((w) => Date.parse(w.resetsAt)))).toISOString() : null;
+}
+
+/**
+ * 이번 실행에서 무엇을 돌릴지. state = 이번 주 Issue 상태(없으면 null).
+ * codex: Codex 의견이 아직 없고 Codex를 쓸 수 있을 때. claude: 종합이 아직 없거나 Codex 의견이 새로 생겨 다시 종합할 때.
+ */
+export function plan({ state, env, usage, nowMs, weekUntil }) {
+  const st = state ?? { claude: "pending", codex: "pending" };
+  const cg = decideGate("codex", env, nowMs);
+  const og = decideGate("opus", env, nowMs);
+  const codexLimit = limitFromUsage(usage, "codex", nowMs);
+  const claudeLimit = limitFromUsage(usage, "claude", nowMs);
+  const codexOk = cg.run && Boolean(env.CODEX_AUTH_KEY) && !codexLimit;
+  const graceOver = nowMs - Date.parse(weekUntil) > CODEX_GRACE_MS;
+  const codex = st.codex !== "done" && codexOk;
+  // Claude: 아직 종합 전이거나, 지난 종합 뒤에 Codex 의견이 생길 이번 실행. Codex를 기다리는 중이면(유예 안) Codex가 먼저.
+  // final = Codex 의견까지 종합했거나(또는 유예가 끝나 Claude만으로) 확정됨. 확정 전이면 Codex가 생기거나 유예가 끝날 때 다시 종합한다.
+  const needClaude = st.claude !== "done" || (!st.final && (st.codex === "done" || codex || graceOver));
+  const claude = needClaude && og.run && !claudeLimit;
+  const wake = [!claude && needClaude ? claudeLimit : null, st.codex !== "done" && !codexOk ? codexLimit : null].filter(Boolean).sort()[0] ?? null;
+  const done = st.claude === "done" && Boolean(st.final) && !(st.ideasPending?.length);
+  // 이미 종합했고 유예 안이면, 이번 Claude 실행은 Codex 의견이 실제로 나왔을 때만(워크플로가 codex 결과로 거른다).
+  const resynth = claude && st.claude === "done" && st.codex !== "done" && !graceOver;
+  return { codex, claude, resynth, claudeArgs: og.args, wake, done, why: [!cg.run ? `Codex: ${cg.reason}` : "", codexLimit ? `Codex 한도(~${codexLimit})` : "", !og.run ? `Claude: ${og.reason}` : "", claudeLimit ? `Claude 한도(~${claudeLimit})` : ""].filter(Boolean).join(" · ") };
+}
+
+// ---------------------------------------------------------------- prompts
+
+export const CODEX_SCHEMA = {
+  type: "object", additionalProperties: false,
+  required: ["roles", "notes"],
+  properties: {
+    roles: {
+      type: "array",
+      items: {
+        type: "object", additionalProperties: false, required: ["role", "bottlenecks", "proposals"],
+        properties: {
+          role: { type: "string", enum: ["PM", "구현", "검수", "운영"] },
+          bottlenecks: { type: "array", items: { type: "string" } },
+          proposals: { type: "array", items: { type: "string" } },
+        },
+      },
+    },
+    notes: { type: "string" },
+  },
+};
+
+const ROLE_GUIDE = [
+  "## 역할",
+  "- PM(Claude): 계획 작성·감사 라운드·계획 수정·다음 계획·인수인계 문서. 지표: planAuditRounds/plansAudited, 감사 3라운드 비율.",
+  "- 구현(Sonnet·Opus·Fable·Codex 대체): 지표: fix_round(모델별 fixModels), verify_fail_ci·verify_fail_review와 이유, empty_run.",
+  "- 검수(Codex 기본, Opus 대체): fallback_review(Codex 못 써서 Opus 대체), recheck_fail.",
+  "- 운영(엔진·사람): blocked, conflict·conflict_blocked(최종 PR 충돌), limit_hold(한도 대기), user_merge_wait(사람 반영 대기), checkProjects(문서·엔진 버전 점검 결과).",
+  "## 판단 기준",
+  "- 숫자와 링크가 있는 것만 병목으로 쓴다. 한두 건이면 '관찰'로만 적는다.",
+  "- 개선안은 구체적으로: 어떤 파일·규칙·워크플로를 어떻게 바꾸는지, 기대 효과. 프롬프트·모델 선택 규칙·워크플로는 제안만 한다(직접 고치지 않음).",
+  "- 지난 회고 개선안이 있으면 효과가 있었는지 한 줄로 본다.",
+  "- 저장소 문서(`docs/PM_HANDOFF.md`, `docs/ORCH_MANUAL.md`, `CLAUDE.md`)를 읽어 이미 계획된 일과 겹치지 않게 한다.",
+];
+
+export function codexPrompt(data) {
+  return ["너는 이 오케스트레이터의 리뷰어(Codex)다. 지난 7일 엔진 기록 지표를 보고 역할별 병목과 개선안을 낸다. 파일은 바꾸지 않는다.",
+    `## 기간\n${data.since} ~ ${data.until} (주: ${data.week})`,
+    `## 지표 (JSON)\n\`\`\`json\n${JSON.stringify(data.metrics).slice(0, 60000)}\n\`\`\``,
+    ...ROLE_GUIDE,
+    "## 결과\n최종 응답은 JSON 하나만: {\"roles\":[{\"role\":\"PM|구현|검수|운영\",\"bottlenecks\":[\"근거 숫자·링크 포함 한 줄\"],\"proposals\":[\"무엇을 어떻게 바꿀지 한 줄\"]}],\"notes\":\"...\"}"].join("\n\n");
+}
+
+export function claudePrompt(data, codex, prev) {
+  return [
+    "너는 이 오케스트레이터의 PM(Claude)이다. 지난 7일 엔진 기록 지표로 주간 회고를 쓴다. Codex 의견이 있으면 함께 종합한다. 저장소 파일은 `.orch/RETRO.json` 말고는 바꾸지 않는다.",
+    `## 기간\n${data.since} ~ ${data.until} (주: ${data.week})`,
+    `## 지표 (JSON)\n\`\`\`json\n${JSON.stringify(data.metrics).slice(0, 60000)}\n\`\`\``,
+    codex ? `## Codex 의견\n\`\`\`json\n${JSON.stringify(codex).slice(0, 12000)}\n\`\`\`` : "## Codex 의견\n(이번에는 없음 — 너의 판단만으로 쓴다)",
+    prev ? `## 지난 회고 요약\n${prev}` : "",
+    ...ROLE_GUIDE,
+    "## 결과 (반드시 작성)",
+    "`.orch/RETRO.json`에 아래 JSON만 쓴다. summary는 폰에서 읽을 3~5줄 한국어(해요체 아님, 짧고 직접적). top은 역할별 병목 최대 5개(근거 숫자와 링크, 없으면 빈 배열). proposals는 전체 개선안 최대 5개(우선순위 높은 순), priority now는 근거가 충분하고 지금 할 가치가 있는 것만. 고칠 게 없는 주는 proposals를 빈 배열로 둔다(억지로 만들지 않는다). agree/disagree는 Codex와 같은 점·다른 점 한 줄(없으면 빈 문자열).",
+    '{"summary":"...","dataEnough":true,"roles":[{"role":"PM|구현|검수|운영","top":["..."]}],"proposals":[{"title":"40자 이내","role":"PM|구현|검수|운영","why":"근거","how":"무엇을 어떻게","priority":"now|later"}],"agree":"...","disagree":"..."}',
+  ].filter(Boolean).join("\n\n");
+}
+
+const parseJsonText = (t) => { try { return JSON.parse(String(t ?? "").trim().replace(/^```(?:json)?\s*/i, "").replace(/```\s*$/, "")); } catch { return null; } };
+const ROLES = ["PM", "구현", "검수", "운영"];
+const s = (v, n) => String(v ?? "").replace(/\s+/g, " ").trim().slice(0, n);
+
+export function parseCodex(text) {
+  const j = parseJsonText(text);
+  if (!Array.isArray(j?.roles)) return null;
+  return {
+    roles: j.roles.filter((r) => ROLES.includes(r?.role)).map((r) => ({ role: r.role, bottlenecks: (r.bottlenecks ?? []).slice(0, 5).map((x) => s(x, 300)), proposals: (r.proposals ?? []).slice(0, 5).map((x) => s(x, 300)) })),
+    notes: s(j.notes, 800),
+  };
+}
+
+export function parseClaude(text) {
+  const j = parseJsonText(text);
+  if (!j?.summary || !Array.isArray(j.roles)) return null;
+  return {
+    summary: String(j.summary).slice(0, 1200),
+    dataEnough: j.dataEnough !== false,
+    roles: j.roles.filter((r) => ROLES.includes(r?.role)).map((r) => ({ role: r.role, top: (r.top ?? []).slice(0, TOP_N).map((x) => s(x, 300)) })),
+    proposals: (Array.isArray(j.proposals) ? j.proposals : []).slice(0, TOP_N).map((p) => ({
+      title: s(p?.title, 60), role: ROLES.includes(p?.role) ? p.role : "운영", why: s(p?.why, 500), how: s(p?.how, 600), priority: p?.priority === "now" ? "now" : "later",
+    })).filter((p) => p.title),
+    agree: s(j.agree, 400), disagree: s(j.disagree, 400),
+  };
+}
+
+// ---------------------------------------------------------------- report
+
+const ev = (t, k) => t.events[k] ?? 0;
+export function metricsTable(t) {
+  return [
+    "| 지표 | 값 |", "|---|---|",
+    `| run 시작 / 완료 | ${t.runsStarted} / ${t.runsDone} |`,
+    `| 계획 감사 (계획 수 / 라운드) | ${t.plansAudited} / ${t.planAuditRounds} |`,
+    `| 구현 수정 회차 / 검증 실패(CI·검수) | ${ev(t, "fix_round")} / ${ev(t, "verify_fail_ci")}·${ev(t, "verify_fail_review")} |`,
+    `| 대체 검수 / 재검수 FAIL | ${ev(t, "fallback_review")} / ${ev(t, "recheck_fail")} |`,
+    `| 중단 / 충돌(자동 정리 실패) | ${ev(t, "blocked")} / ${ev(t, "conflict") + ev(t, "conflict_blocked")}(${ev(t, "conflict_blocked")}) |`,
+    `| 한도 대기 / 사람 반영 대기 | ${ev(t, "limit_hold")} / ${ev(t, "user_merge_wait")} |`,
+  ].join("\n");
+}
+
+export function reportBody({ data, state, claude, codex, runUrl, ideas }) {
+  const t = data.metrics.total;
+  const lines = [
+    `엔진이 매주 일요일 01:00(KST)에 쓰는 주간 회고입니다. 기간: ${C.kst(data.since)} ~ ${C.kst(data.until)}. 직접 수정하지 마세요.`,
+    "",
+    `**상태**: Claude ${state.claude === "done" ? "✅" : `⏳ ${state.claudeNote ?? "대기"}`} · Codex ${state.codex === "done" ? "✅" : state.final ? "— (기다리다 생략)" : `⏳ ${state.codexNote ?? "대기"}`}${state.wake ? ` · 다시 실행 ${C.kst(state.wake)}` : ""}`,
+    "",
+    "### 요약",
+    claude?.summary ?? "_아직 종합 전입니다._",
+    claude && (!claude.dataEnough || !t.dataEnough) ? "\n> 데이터 부족: 건수가 적어 개선안은 참고만 합니다([idea] 자동 등록 안 함)." : "",
+    "",
+    ...(claude?.roles ?? []).flatMap((r) => [`#### ${r.role}`, ...(r.top.length ? r.top.map((x) => `- ${x}`) : ["- 특이 사항 없음"])]),
+    "",
+    claude?.proposals?.length ? "### 개선안" : "",
+    ...(claude?.proposals ?? []).map((p, i) => `${i + 1}. **${p.title}** (${p.role}, ${p.priority === "now" ? "지금" : "나중"}) — ${p.how}\n   - 근거: ${p.why}`),
+    claude && !claude.proposals?.length ? "_이번 주는 개선할 병목이 없어 개선안을 내지 않았습니다._" : "",
+    ideas?.length ? `\n아이디어함 등록: ${ideas.map((n) => `#${n}`).join(", ")}` : "",
+    claude?.agree ? `\n- Codex와 같은 점: ${claude.agree}` : "",
+    claude?.disagree ? `- Codex와 다른 점: ${claude.disagree}` : "",
+    "",
+    "### 지표 (전체)",
+    metricsTable(t),
+    "",
+    "<details><summary>저장소별 지표</summary>\n",
+    ...data.metrics.repos.map((r) => `- **${r.repo}**${r.error ? ` (${r.error})` : ""}${r.partial ? " (일부만 집계: Issue·PR 1000개 초과)" : ""}: 시작 ${r.runsStarted} · 완료 ${r.runsDone} · 감사 ${r.planAuditRounds} · ${Object.entries(r.events).map(([k, v]) => `${k} ${v}`).join(" · ") || "사건 없음"}${Object.keys(r.fixModels).length ? ` · 수정 모델 ${Object.entries(r.fixModels).map(([k, v]) => `${k} ${v}`).join(", ")}` : ""}`),
+    data.metrics.checkProjects ? `\n점검(check-projects): ${data.metrics.checkProjects}` : "",
+    "</details>",
+    codex ? `\n<details><summary>Codex 의견</summary>\n\n${codex.roles.map((r) => `**${r.role}**\n${r.bottlenecks.map((x) => `- 병목: ${x}`).join("\n")}\n${r.proposals.map((x) => `- 제안: ${x}`).join("\n")}`).join("\n\n")}${codex.notes ? `\n\n${codex.notes}` : ""}\n</details>` : "",
+    "", runUrl ? `[실행 로그](${runUrl})` : "",
+    "", stateMark(state),
+    saveMark(claude, codex),
+  ];
+  return lines.filter((x, i, a) => !(x === "" && a[i - 1] === "")).join("\n");
+}
+
+/** [idea]로 올릴 개선안: 데이터 충분(실제 집계 total.dataEnough와 Claude 판단 둘 다) + priority now, 최대 5개. 없으면 그 주는 등록하지 않는다. */
+export function ideasToFile(claude, total) {
+  if (!claude?.dataEnough || !total?.dataEnough) return [];
+  return claude.proposals.filter((p) => p.priority === "now").slice(0, MAX_IDEAS);
+}
+
+// ---------------------------------------------------------------- GitHub I/O
+
+/** 한 저장소의 지난 기간 Issue·PR과 그 댓글(기간 안). 공개 저장소라 허브 토큰으로 읽는다. */
+async function loadRepo(token, repo, since, until) {
+  const gh = client(token, repo);
+  // since 이후 바뀐 Issue·PR 전부(댓글은 아래에서 기간으로 거름). gh.all은 10쪽(1000개)까지라, 그만큼이면 '일부만 집계'로 표시한다.
+  const items = await gh.all(`/issues?state=all&since=${encodeURIComponent(since)}&per_page=100`);
+  for (const it of items) {
+    if ((it.comments ?? 0) === 0) { it.comments = []; continue; }
+    const cs = await gh.all(`/issues/${it.number}/comments?since=${encodeURIComponent(since)}&per_page=100`);
+    it.comments = cs.filter((c) => c.created_at < until).map((c) => ({ created_at: c.created_at, body: c.body }));
+  }
+  const m = summarizeRepo(repo, items, since, until);
+  if (items.length >= 1000) m.partial = true;
+  return m;
+}
+
+const env = process.env;
+const tmp = () => env.RUNNER_TEMP ?? ".";
+function setOutput(key, value) {
+  const v = String(value ?? "");
+  if (!env.GITHUB_OUTPUT) return console.log(`[retro] ${key}=${v.slice(0, 200)}`);
+  const delim = `RETRO_${crypto.randomBytes(6).toString("hex")}`;
+  fs.appendFileSync(env.GITHUB_OUTPUT, `${key}<<${delim}\n${v}\n${delim}\n`);
+}
+
+async function findIssue(gh, week) {
+  const list = await gh.all(`/issues?labels=${encodeURIComponent(RETRO_LABEL)}&state=all&per_page=30`);
+  return list.find((i) => !i.pull_request && readState(i.body)?.week === week) ?? null;
+}
+
+async function prepare() {
+  const gh = client(env.GITHUB_TOKEN, env.GITHUB_REPOSITORY);
+  const now = Date.now();
+  let w = weekOf(now);
+  // 지난 회고가 덜 끝났으면(한도 대기·아이디어 재등록 등) 그것부터 마무리한다. 이번 주 회고는 다음 실행에서 쓴다.
+  const recent = await gh.all(`/issues?labels=${encodeURIComponent(RETRO_LABEL)}&state=all&per_page=10`);
+  const older = unfinishedWeek(recent.filter((i) => !i.pull_request).map((i) => readState(i.body)), w.week);
+  if (older) w = windowOf(older);
+  const issue = await findIssue(gh, w.week);
+  const state = readState(issue?.body);
+  const usageIssues = await gh.get(`/issues?labels=${encodeURIComponent("orch:usage")}&state=open&per_page=5`);
+  const usage = readUsage((usageIssues ?? []).find((i) => !i.pull_request)?.body);
+  await nudgeIdeaReviews(gh, recent, now);
+  if (issue && state?.final && state.ideasPending?.length) {
+    // 확정된 주의 [idea] 등록이 일부 실패했으면 그것만 다시 올린다(회고는 다시 쓰지 않음).
+    const claude = parseClaudeFromBody(issue.body);
+    const want = (claude?.proposals ?? []).filter((p) => state.ideasPending.includes(p.title));
+    const s = { ...state };
+    await fileInto(s, want, issue.html_url);
+    let body = String(issue.body).replace(MARK_RE, stateMark(s));
+    if (s.ideas?.length) body = body.replace(/\n아이디어함 등록: [^\n]*/, "").replace("\n### 지표 (전체)", `\n아이디어함 등록: ${s.ideas.map((n) => `#${n}`).join(", ")}\n\n### 지표 (전체)`);
+    await gh.patch(`/issues/${issue.number}`, { body });
+    setOutput("skip", "true"); setOutput("wake", "");
+    return;
+  }
+  const p = plan({ state, env, usage, nowMs: now, weekUntil: w.until });
+  console.log(`[retro] week ${w.week} state=${JSON.stringify(state)} plan=${JSON.stringify(p)}`);
+  if (p.done || (!p.codex && !p.claude)) {
+    setOutput("skip", "true");
+    if (!p.done) {
+      // 이번 주 회고를 못 쓰는 이유와 다시 실행할 시각을 Issue에 남긴다(같은 시각 예약을 3시간마다 반복하지 않도록).
+      const s = { ...(state ?? { week: w.week, claude: "pending", codex: "pending" }), wake: p.wake ?? state?.wake ?? null, claudeNote: p.why || state?.claudeNote, codexNote: p.why || state?.codexNote };
+      if (issue) await gh.patch(`/issues/${issue.number}`, { body: String(issue.body).replace(MARK_RE, stateMark(s)) });
+      else {
+        await ensureLabel(gh);
+        await gh.post("/issues", { title: `[retro] ${w.week} 주간 회고`, body: `주간 회고 대기 중입니다: ${p.why || "실행 조건 대기"}${p.wake ? ` · 다시 실행 ${C.kst(p.wake)}` : " · 3시간마다 다시 확인"}\n\n${stateMark(s)}`, labels: [RETRO_LABEL] });
+      }
+    }
+    setOutput("wake", !p.done && p.wake && p.wake !== state?.wake ? p.wake : "");
+    return;
+  }
+  const projects = JSON.parse(fs.readFileSync("docs/projects.json", "utf8")).projects.map((x) => x.repo);
+  const repos = [];
+  for (const r of projects) {
+    try { repos.push(await loadRepo(env.GITHUB_TOKEN, r, w.since, w.until)); } catch (e) { console.log(`[retro] ${r}: ${e.status ?? e.message}`); repos.push({ repo: r, error: "읽기 실패", runsStarted: 0, runsDone: 0, planAuditRounds: 0, plansAudited: 0, events: {}, fixModels: {}, reasons: [], links: {} }); }
+  }
+  let checkProjects = "";
+  try { checkProjects = fs.readFileSync(path.join(tmp(), "check-projects.txt"), "utf8").split("\n").filter((l) => /❌|⚠️|FAIL/.test(l)).slice(0, 15).join(" / ").slice(0, 1500); } catch { /* not run */ }
+  const data = { ...w, metrics: { total: totals(repos), repos, checkProjects } };
+  fs.writeFileSync(path.join(tmp(), "retro-data.json"), JSON.stringify(data));
+  fs.writeFileSync(path.join(tmp(), "retro-codex-prompt.md"), codexPrompt(data));
+  fs.writeFileSync(path.join(tmp(), "retro-schema.json"), JSON.stringify(CODEX_SCHEMA));
+  for (const [k, v] of Object.entries({ skip: "false", issue: issue?.number ?? "", codex: p.codex, claude: p.claude, resynth: p.resynth, claude_args: p.claudeArgs, wake: "" })) setOutput(k, v);
+}
+
+/**
+ * 회고가 올린 [idea] 중 아직 의견이 없는 것 하나에 idea-review를 다시 건다(실행마다 하나 — orch-usage 대기 칸이 1개라
+ * 한꺼번에 걸면 가운데가 취소된다). 올린 지 20분이 안 된 것은 자동 검토가 돌고 있을 수 있어 기다린다.
+ */
+export function ideaToNudge(ideas, nowMs) {
+  return ideas.find((i) => !i.reviewed && i.state === "open" && nowMs - Date.parse(i.created_at) > 20 * 60_000)?.number ?? null;
+}
+async function nudgeIdeaReviews(gh, retroIssues, nowMs) {
+  try {
+    const nums = retroIssues.flatMap((i) => readState(i.body)?.ideas ?? []).slice(0, 15);
+    const ideas = [];
+    for (const n of nums) {
+      const i = await gh.get(`/issues/${n}`);
+      const cs = i.comments ? await gh.all(`/issues/${n}/comments?per_page=100`) : [];
+      ideas.push({ number: n, state: i.state, created_at: i.created_at, reviewed: cs.some((c) => String(c.body ?? "").includes("<!-- orch-idea:v1")) });
+    }
+    const n = ideaToNudge(ideas, nowMs);
+    if (n) { await gh.post("/actions/workflows/idea-review.yml/dispatches", { ref: "main", inputs: { issue: String(n) } }); console.log(`[retro] idea-review 다시 요청: #${n}`); }
+  } catch (e) { console.log(`[retro] idea-review 점검 실패: ${e.status ?? e.message}`); }
+}
+
+async function prevSummary(gh, week) {
+  const list = await gh.all(`/issues?labels=${encodeURIComponent(RETRO_LABEL)}&state=all&per_page=10`);
+  const prev = list.filter((i) => !i.pull_request && readState(i.body)?.week && readState(i.body).week < week).sort((a, b) => b.number - a.number)[0];
+  if (!prev) return "";
+  const m = /### 요약\n([\s\S]*?)\n### /.exec(prev.body ?? "");
+  return m ? m[1].slice(0, 1500) : "";
+}
+
+async function claudePromptCmd() {
+  const data = JSON.parse(fs.readFileSync(path.join(tmp(), "retro-data.json"), "utf8"));
+  let codex = null;
+  try { codex = parseCodex(fs.readFileSync(path.join(tmp(), "codex-retro.json"), "utf8")); } catch { /* none */ }
+  const gh = client(env.GITHUB_TOKEN, env.GITHUB_REPOSITORY);
+  if (!codex) codex = parseCodexFromBody((await findIssue(gh, data.week).catch(() => null))?.body); // 앞선 실행에서 받은 Codex 의견
+  setOutput("prompt", claudePrompt(data, codex, await prevSummary(gh, data.week).catch(() => "")));
+}
+
+async function ensureLabel(gh) {
+  try { await gh.post("/labels", { name: RETRO_LABEL, color: "d4c5f9", description: "주간 회고 (자동)" }); } catch (e) { if (e.status !== 422) throw e; }
+}
+
+/** 개선안을 하나씩 [idea]로 올린다. 실패한 것은 pending(제목)으로 돌려 다음 실행에서 다시 올린다(성공분은 중복 등록 안 함). */
+export async function fileIdeas(proposals, issueUrl, post, existing = []) {
+  const filed = [];
+  const pending = [];
+  for (const p of proposals) {
+    // 겹친 실행이 이미 올린 같은 개선안(같은 제목 + 이 회고 링크)이면 다시 만들지 않는다.
+    const dup = existing.find((i) => i.title === `[idea] ${p.title}` && String(i.body ?? "").includes(issueUrl));
+    if (dup) { filed.push(dup.number); continue; }
+    try {
+      const r = await post({ title: `[idea] ${p.title}`, body: `주간 회고에서 올린 개선안입니다: ${issueUrl}\n\n- 역할: ${p.role}\n- 무엇을 어떻게: ${p.how}\n- 근거: ${p.why}` });
+      filed.push(r.number);
+    } catch (e) {
+      console.log(`[retro] idea 등록 실패(${p.title}): ${e.status ?? e.message}`);
+      pending.push(p.title);
+    }
+  }
+  return { filed, pending };
+}
+const ideaPost = () => {
+  if (!env.BOT_PAT) return null;
+  const gh = client(env.BOT_PAT, env.GITHUB_REPOSITORY); // 소유자 토큰이라 아이디어 검토(idea-review)가 바로 붙는다
+  return (body) => gh.post("/issues", body);
+};
+async function fileInto(state, proposals, url) {
+  const post = ideaPost();
+  if (!proposals.length) { state.ideas = state.ideas ?? []; delete state.ideasPending; return; }
+  if (!post) { state.ideas = state.ideas ?? []; state.ideasPending = proposals.map((p) => p.title); return; }
+  const gh = client(env.GITHUB_TOKEN, env.GITHUB_REPOSITORY);
+  const existing = await gh.get(`/issues?state=all&sort=created&direction=desc&per_page=50`).catch(() => []);
+  const r = await fileIdeas(proposals, url, post, (existing ?? []).filter((i) => !i.pull_request));
+  state.ideas = [...(state.ideas ?? []), ...r.filed];
+  if (r.pending.length) state.ideasPending = r.pending; else delete state.ideasPending;
+}
+
+async function publish() {
+  const gh = client(env.GITHUB_TOKEN, env.GITHUB_REPOSITORY);
+  const read = (f) => { try { return fs.readFileSync(f, "utf8"); } catch { return ""; } };
+  const data = JSON.parse(read(path.join(tmp(), "retro-data.json")) || "null");
+  if (!data) throw new Error("retro-data.json 없음 (prepare 실패)");
+  let issue = await findIssue(gh, data.week);
+  const prev = readState(issue?.body) ?? { week: data.week, claude: "pending", codex: "pending" };
+  const prevClaude = issue ? parseClaudeFromBody(issue.body) : null;
+
+  const codexText = read(path.join(tmp(), "codex-retro.json"));
+  const codex = parseCodex(codexText) ?? (prev.codex === "done" ? parseCodexFromBody(issue?.body) : null);
+  const claudeNew = parseClaude(read(".orch/RETRO.json"));
+  const claude = claudeNew ?? prevClaude;
+  const until = env.CLAUDE_LIMIT_UNTIL || null;
+
+  const state = { ...prev, week: data.week };
+  if (codex) { state.codex = "done"; delete state.codexNote; }
+  else if (env.CODEX_RAN === "true") state.codexNote = env.CODEX_NOTE || "Codex 실행 실패(한도 또는 오류) — 3시간마다 다시 확인";
+  if (claudeNew) { state.claude = "done"; delete state.claudeNote; }
+  else if (env.CLAUDE_RAN === "true") state.claudeNote = until ? `Claude 한도 — ${C.kst(until)} 이후 자동 실행` : "Claude 실행 실패 — 3시간마다 다시 확인";
+  if (claudeNew && codex) state.final = true;
+  if (claudeNew && !codex && Date.now() - Date.parse(data.until) > CODEX_GRACE_MS) state.final = true;
+  state.wake = until && !claudeNew ? until : null;
+
+  if (!issue) {
+    await ensureLabel(gh);
+    // 자리만 먼저 만든다: 상태는 '대기'로 두고, 완료 표시는 아래 본문 저장과 함께 한다(중간에 실패해도 다음 실행이 다시 씀).
+    issue = await gh.post("/issues", { title: `[retro] ${data.week} 주간 회고`, body: `주간 회고를 쓰는 중입니다.\n\n${stateMark({ week: data.week, claude: "pending", codex: "pending" })}`, labels: [RETRO_LABEL] });
+  }
+  if (state.final && claude && !prev.ideas) await fileInto(state, ideasToFile(claude, data.metrics.total), issue.html_url);
+  await gh.patch(`/issues/${issue.number}`, { body: reportBody({ data, state, claude, codex, runUrl: env.RUN_URL, ideas: state.ideas ?? [] }) });
+  setOutput("wake", state.wake ?? "");
+  console.log(`[retro] #${issue.number} claude=${state.claude} codex=${state.codex} final=${Boolean(state.final)} ideas=${(state.ideas ?? []).join(",")} wake=${state.wake ?? "-"}`);
+}
+
+// 이전 실행에서 쓴 결과를 본문에서 다시 읽는다(Codex만 새로 채울 때 Claude 종합을 유지하기 위해 JSON 사본을 숨겨 둔다).
+const SAVE_RE = /<!-- orch-retro-save:v1 (\{[^\n]*\}) -->/;
+export function parseClaudeFromBody(body) { try { const j = JSON.parse(SAVE_RE.exec(body ?? "")?.[1] ?? "null"); return j?.claude ?? null; } catch { return null; } }
+export function parseCodexFromBody(body) { try { const j = JSON.parse(SAVE_RE.exec(body ?? "")?.[1] ?? "null"); return j?.codex ?? null; } catch { return null; } }
+function saveMark(claude, codex) {
+  const save = JSON.stringify({ claude: claude ?? null, codex: codex ?? null }).replace(/</g, "\\u003c").replace(/>/g, "\\u003e").replace(/--/g, "-\\u002d");
+  return `<!-- orch-retro-save:v1 ${save} -->`;
+}
+
+if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+  const cmd = { prepare, "claude-prompt": claudePromptCmd, publish }[process.argv[2]];
+  if (!cmd) { console.error("usage: retro.mjs prepare|claude-prompt|publish"); process.exit(2); }
+  cmd().catch((e) => { console.error(e); process.exit(1); });
+}

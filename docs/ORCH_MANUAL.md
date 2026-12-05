@@ -120,11 +120,11 @@ GitHub 저장소 **Settings → Secrets and variables → Actions → Variables*
 
 자동 모드에서도 바뀌지 않는 것: 엔진(구현·검수 AI)은 배포하지 않습니다. 운영 배포는 별도 `deploy` 워크플로가 main 반영 10건(`ORCH_DEPLOY_EVERY`)마다 Vercel Deploy Hook을 부르거나 사용자가 수동 실행합니다(아래 운영 배포 절). 구현 Claude는 `.github/`·`scripts/orch/`를 바꿀 수 없어 엔진 변경은 PM이 브랜치 → PR로 올립니다. PM이 올린 PR(보호 경로·엔진 포함)은 CI 통과 + Codex(불가 시 Opus) 검수 지적 없음이면 PM이 직접 반영합니다. 사용자가 반영하는 경우는 세션 권한 설정이 반영을 막을 때, 실전 매매·주문 코드 변경, 운영 DB 적용·운영 배포 되돌리기처럼 저장소 밖 운영 작업뿐입니다. ON/OFF·시간대·수정 3회 제한·사용량 한도 대기는 그대로 적용됩니다.
 
-**최종 PR이 main과 충돌할 때:** 그사이 다른 작업이 main에 반영되면 최종 PR이 충돌해 CI가 돌지 않습니다. 엔진이 이를 감지해 `final-sync` 워크플로로 main을 합칩니다. 충돌이 패치노트(`src/lib/patchnotes.ts`)뿐이면 양쪽 항목을 모두 남기고 버전 순으로 자동 정리한 뒤 CI를 다시 봅니다. 그 밖의 충돌은 "중단"으로 알리니, 충돌을 풀고 `orch:go`를 다시 붙여 주세요.
+**최종 PR이 main과 충돌할 때:** 그사이 다른 작업이 main에 반영되면 최종 PR이 충돌해 CI가 돌지 않습니다. 엔진이 이를 감지해 `final-sync` 워크플로로 main을 합칩니다. 충돌이 패치노트(`src/lib/patchnotes.ts`)뿐이면 양쪽 항목을 모두 남기고 버전 순으로 자동 정리한 뒤 CI를 다시 봅니다. 그 밖의 충돌은 **자동 모드(`ORCH_AUTO`)면 Claude에게 한 번 맡겨요**(엔진 2.10.0): run 브랜치에 main을 합쳐 두고 Claude가 양쪽 변경을 살려 충돌을 푼 뒤 병합 커밋을 올리면 CI가 다시 판정해요. 같은 커밋에서 또 충돌하거나, 충돌 파일이 보호 경로(`.github/`·`scripts/orch/`)이거나, 자동 모드가 꺼져 있으면 "중단"으로 알리니 충돌을 풀고 `orch:go`를 다시 붙여 주세요. 자동 모드에서 `orch:go`로 재개하면 위험도와 상관없이 자동 반영 경로로 돌아가요.
 
 ## 6. 멈췄을 때
 
-- **대기열(엔진 2.9.1)**: Codex 로그인 캐시를 쓰는 작업(계획 감사, Codex 구현·Codex 원인 분석이 붙은 수정, 아이디어 검토, 멈춤 진단, 다음 계획, 계획 수정, 사용량 조회, Codex 로그인 — 워크플로: `claude-work`·`codex-login`·`idea-review`·`plan-next`·`plan-review`·`plan-revise`·`pm-unblock`·`usage`)만 `orch-usage` 대기열 하나로 줄 세워요. 이 대기열은 대기 칸이 1개라 새 작업이 오면 기다리던 작업이 취소될 수 있어요. 일반 Claude 수정은 2.9.1부터 이 줄에 서지 않아요. 취소로 멈추면(`cancelled`) `orch:blocked`를 떼고 `orch:go`를 다시 붙여요. 전체 설계·남은 과제: [ENGINE_QUEUE_PLAN.md](ENGINE_QUEUE_PLAN.md).
+- **대기열(엔진 2.9.1)**: Codex 로그인 캐시를 쓰는 작업(계획 감사, Codex 구현·Codex 원인 분석이 붙은 수정, 아이디어 검토, 멈춤 진단, 다음 계획, 계획 수정, 사용량 조회, Codex 로그인, 주간 회고의 Codex 의견 — 워크플로: `claude-work`·`codex-login`·`idea-review`·`plan-next`·`plan-review`·`plan-revise`·`pm-unblock`·`retro`·`usage`)만 `orch-usage` 대기열 하나로 줄 세워요. 이 대기열은 대기 칸이 1개라 새 작업이 오면 기다리던 작업이 취소될 수 있어요. 일반 Claude 수정은 2.9.1부터 이 줄에 서지 않아요. 취소로 멈추면(`cancelled`) `orch:blocked`를 떼고 `orch:go`를 다시 붙여요. 전체 설계·남은 과제: [ENGINE_QUEUE_PLAN.md](ENGINE_QUEUE_PLAN.md).
 
 | 하고 싶은 것 | 방법 |
 | --- | --- |
@@ -167,7 +167,6 @@ GitHub 저장소 **Settings → Secrets and variables → Actions → Variables*
 | `CLAUDE_CODE_OAUTH_TOKEN` | Secret · 저장소마다 | 엔진(구현·검수·PM), 엔진 밖 AI 워크플로 | Claude 단계 실패 |
 | `BOT_PAT` | Secret · 저장소마다 (Fine-grained PAT, 이 저장소 Contents·Issues·Pull requests 읽기·쓰기) | 엔진(PR·라벨·자동 시작), 계획 Issue 게시 | 엔진이 PR·라벨을 못 씀 |
 | `CODEX_AUTH_KEY` | Secret · 저장소마다 (20자 이상 아무 문자열) | `codex-login`·Codex 검수·감사, 허브 `usage` | Codex 대신 Opus가 검수 |
-| `NTFY_TOPIC` | Secret · 선택 (2026-11 쓰지 않기로 함) | 엔진 폰 알림 | 알림만 생략 |
 | `VERCEL_DEPLOY_HOOK` | Secret · 허브(그리고 `deploy.yml`을 둔 저장소) | `deploy` | 배포 잡 실패 |
 | `ORCH_SONNET`·`ORCH_OPUS`·`ORCH_FABLE`·`ORCH_CODEX`·`ORCH_PAUSED`·`ORCH_CODEX_DEV`·`ORCH_AUTO`·`ORCH_WINDOW` | Variable · 저장소마다, 상황판 스위치가 등록 저장소 전체에 씀 | 엔진, 엔진 밖 AI 워크플로(`scripts/orch/gate.mjs`), 상황판 AI 팀 탭 | 4장 기본값 |
 | `ORCH_DAILY_PLANS` | Variable · 선택 | `plan-next` 하루 자동 계획 상한(기본 8) | 기본값 |
@@ -219,6 +218,7 @@ GitHub 저장소 **Settings → Secrets and variables → Actions → Variables*
 - 상황판 스위치는 4장의 저장소 변수를 등록된 모든 저장소에 저장하고 저장소마다 엔진을 바로 깨웁니다(한 저장소가 실패해도 나머지는 계속, 실패한 저장소는 따로 표시). 그래서 대기 작업이 다음 순찰(매시 7·27·47분)을 기다리지 않고 이어집니다.
 - 상황판이 꺼져 있거나 고장 나도 엔진은 GitHub 변수만 보고 움직입니다.
 - 서버 설정(Vercel): `ORCH_REPOS`(보여줄 저장소, 쉼표 구분), `ORCH_GITHUB_TOKEN`(해당 저장소 Issues 읽기, Variables 읽기·쓰기, Actions 읽기·쓰기, **등록 저장소 Contents 읽기(docs/architecture.json)** — roadmap.json·patchnotes.json도 같은 권한). 토큰이 없으면 읽기만 됩니다.
+  - 프로젝트 카드 '화면 열기' 주소는 `ORCH_APP_URLS` → 그 저장소 `roadmap.json`의 `app` → **저장소 Website(About → Website)** 순서로 찾아요. 보통은 첫 운영 배포 뒤 PM이 저장소 Website에 운영 주소를 넣는 것으로 끝나요(NEW_PROJECT 1장 11번, `check-projects` A1이 확인).
   - `ORCH_APP_URLS`(선택): 프로젝트 카드 '화면 열기' 주소, 쉼표 구분 `owner/repo=라벨|https://주소`(라벨 생략 가능, 예: `owner/repo=가계부|https://app.example.invalid`). 공개 저장소는 운영 주소를 `roadmap.json` 대신 여기에 둡니다. `https://`만 받고, 상황판 자기 저장소 항목은 무시합니다.
 
   | 토큰 권한 | 용도 |
@@ -237,6 +237,13 @@ GitHub 저장소 **Settings → Secrets and variables → Actions → Variables*
 - **Claude 실시간(상황판)**: Vercel에 `ORCH_CLAUDE_TOKEN`이 있으면 상황판 서버가 Claude 사용량을 바로 읽어요(Actions를 거치지 않아 1~2초). 먼저 Claude Code `/usage`와 같은 사용량 조회를 하고, 토큰 권한이 없어 거절되면 Haiku에 1토큰 요청을 보내 응답 헤더의 5시간·7일 사용률을 읽어요. 화면을 열어 둔 동안은 60초마다 한 번만 읽고, '지금 확인'은 바로 다시 읽어요. 실패하면 위 정시 스냅샷을 그대로 보여 주고 '이번 확인'에 실패 이유를 적어요. 실시간 값이면 확인 시각 옆에 '실시간'이 붙어요. Codex 실시간 연결이 되어 있으면 Codex도 바로 반영돼요. 아니면 지금 확인이 `usage` 워크플로 실행을 요청하고, 보통 1~2분 뒤 반영될 것으로 예상돼요. 2분 안에 시작된 실행이 이미 있으면 새로 요청하지 않고 "최근 확인 있음"만 알려요(그 실행이 이미 끝났거나 Codex 확인을 건너뛰었을 수 있어 반영 시점은 약속하지 않아요). 쓰기 토큰이 없거나 요청이 실패하면 마지막 스냅샷이 그대로 남아요.
 - **Codex 실시간(상황판)**: AI 팀 탭 Codex 카드의 '실시간 연결'을 누르면 코드와 승인 페이지 링크가 나와요. 폰에서 ChatGPT로 로그인해 코드를 넣으면 끝나요(15분 안). 이 로그인은 **상황판 전용**이라 엔진(`codex-login`) 로그인과 따로라서 토큰 갱신이 서로 부딪히지 않아요. 로그인 정보는 `CONTROL_ADMIN_TOKEN`에서 만든 키로 암호화(AES-256-GCM)해 허브 저장소 Variable `CODEX_LIVE_AUTH`에 보관하고, 상황판 서버가 Codex CLI와 같은 사용량 조회(`wham/usage`)를 바로 해요(60초 캐시, '지금 확인'은 바로). 토큰은 8일마다(또는 만료 직전) 갱신해서 다시 저장해요. 실패하면 정시 스냅샷을 그대로 보여 주고 확인 줄에 '실시간: 이유'를 적어요. 로그인이 풀리거나 `CONTROL_ADMIN_TOKEN`을 바꾸면 '실시간 연결'이 다시 나와요. 비공식 경로라 OpenAI가 바꾸면 멈출 수 있어요.
 
+
+### 주간 회고 (매주 일요일 01:00)
+- `retro` 워크플로(허브 전용)가 **등록부 `docs/projects.json`의 모든 프로젝트**(허브 포함, 새 프로젝트는 등록부에 올리면 다음 회고부터 자동 포함)의 지난 7일 엔진 기록을 역할별로 모아요. PM(계획 감사 라운드), 구현(수정 회차·모델별, 검증 실패 이유), 검수(대체 검수·재검수 FAIL), 운영(중단·최종 PR 충돌·한도 대기·사람 반영 대기, `check-projects` 점검 결과)이에요. 원문 로그는 담지 않고 숫자·140자 이유·링크만 써요.
+- Codex가 먼저 의견을 내고 Claude(PM)가 종합해서, 역할별 병목과 개선안을 **최대 5개(Top 5)** 씩 `[retro] 날짜 주간 회고` Issue(라벨 `orch:retro`)에 남겨요. 근거 있는 것만 쓰므로 2개일 수도 있고, 없으면 그 주는 개선안 없이 지표만 남겨요. 상황판 **PM 브리핑 → 주간 회고** 카드에도 보여요.
+- **자가개선은 제안까지**: 근거가 충분하고(run 시작+완료 3건 이상) '지금' 할 개선안만 `[idea]`로 아이디어함에 올려요(소유자 토큰 `BOT_PAT`이라 아이디어 검토가 바로 붙음. 검토가 대기열에서 밀려 의견이 안 붙은 것은 3시간 점검 때마다 하나씩 다시 검토를 걸어요). 실제 반영은 계획 → 감사 → 구현 절차를 타고, 반영되면 패치노트에 '(주간 회고)'로 남아요. 다음 주 회고가 지난 개선안의 효과를 숫자로 한 줄씩 봐요.
+- **못 돌 때**: Claude 한도면 해제 시각에 다시 실행해요(`retro` 수동 실행 입력 `after`). Codex 한도·오류, 일시정지, 모델 OFF, 시간대 밖이면 Issue에 '대기'와 이유를 적고, 3시간마다 도는 점검 실행이 이어 받아요. Codex 의견은 회고 기준 시각부터 48시간까지 기다리고, 그 뒤에는 Claude 종합만으로 확정해요(아이디어 등록은 확정 때 한 번).
+- 바로 돌려 보려면: Actions → `retro` → Run workflow(입력 비움). 이미 끝난 주면 바로 끝나요.
 
 ## 운영 배포 (10개 업데이트마다)
 

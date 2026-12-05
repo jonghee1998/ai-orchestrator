@@ -5,7 +5,6 @@
     "src"
   ],
   "envExternal": [
-    "NTFY_TOPIC",
     "ORCH_REPOS",
     "ORCH_GITHUB_TOKEN",
     "ORCH_APP_URLS",
