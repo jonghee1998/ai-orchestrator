@@ -774,7 +774,8 @@ export function OrchUsagePanel() {
   const [forced, setForced] = useState<ClaudeLiveView | null>(null);
   if (state.kind !== "ok") return <section aria-label="AI 사용량" className="space-y-2"><h2 className={SECTION_TITLE}>AI 사용량</h2><Card><StateNote kind={state.kind} /></Card></section>;
   const polled = state.data.claudeLive ?? null;
-  const live = forced?.ok && !(polled?.ok && polled.checkedAt >= forced.checkedAt) ? forced : polled;
+  // Only until a GET generated after the forced read arrives; from then on the poll (good or failed) wins.
+  const live = forced?.ok && state.data.generatedAt < forced.checkedAt ? forced : polled;
   const { usage: u, claudeLive: isLive } = withClaudeLive(latestUsage(state.data.repos), live);
   const canRefresh = session.role === "admin" && (state.data.canWrite || state.data.canRefreshUsage === true);
 
