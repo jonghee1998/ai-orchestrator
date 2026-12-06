@@ -187,6 +187,10 @@ async function start(run, sender) {
   const st = run.state;
   // 먼저 끝나야 하는 계획(plan.after)이 아직 열려 있으면 기다린다. 그 계획이 끝나면(finishRun·cancel) 자동으로 시작한다.
   if (!st && run.plan.after?.length) {
+    if (run.plan.after.includes(run.n)) {
+      await comment(run.n, `❌ after에 자기 자신(#${run.n})이 들어 있어 시작하지 않았습니다. 계획에서 빼고 orch:go를 다시 붙여 주세요.`);
+      return;
+    }
     const open = await pendingDeps(run.plan.after);
     if (open.length) {
       await setLabels(run.n, [C.LABELS.wait], []);
