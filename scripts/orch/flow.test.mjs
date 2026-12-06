@@ -1058,3 +1058,17 @@ test("after: 선행 계획 진행 중이면 기다리고, 취소·완료되면 �
   assert.equal(state(self.number), null);
   assert.match(db.comments[self.number].at(-1).body, /자기 자신/);
 });
+
+test("after 대기 중인 계획에 orch:cancel → 대기 라벨이 빠지고 시작하지 않음", async () => {
+  const a = db.newIssue(plan(1));
+  await fire("issues", { action: "labeled", label: { name: "orch:go" }, sender: { login: "o" }, issue: a });
+  const b = db.newIssue(plan(1, { after: [a.number] }));
+  await fire("issues", { action: "labeled", label: { name: "orch:go" }, sender: { login: "o" }, issue: b });
+  assert.deepEqual(labels(b.number), ["orch:wait"]);
+  db.issues[b.number].labels.push({ name: "orch:cancel" });
+  await fire("issues", { action: "labeled", label: { name: "orch:cancel" }, sender: { login: "o" }, issue: db.issues[b.number] });
+  assert.deepEqual(labels(b.number), []);
+  assert.match(db.comments[b.number].at(-1).body, /취소/);
+  await fire("issues", { action: "labeled", label: { name: "orch:cancel" }, sender: { login: "o" }, issue: db.issues[a.number] });
+  assert.equal(state(b.number), null, "취소된 대기 계획은 선행이 끝나도 시작하지 않음");
+});
