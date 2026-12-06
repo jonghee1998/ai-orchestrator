@@ -17,6 +17,7 @@ export function groupByMajor(notes: PatchNote[]): { major: number; notes: PatchN
 }
 
 export const PATCH_NOTES: PatchNote[] = [
+  { version: "2.13.0", date: "2026-12-06", title: "조용히 멈추지 않기 (엔진 2.13.0)", items: ["GitHub 일시 오류(500·429·연결 끊김)가 나면 상태 저장·합치기·라벨 같은 되풀이해도 안전한 요청은 최대 3번 다시 시도합니다(전에는 한 번 실패로 Quant #213이 스텝 PR만 합쳐진 채 5일 동안 멈춤).", "스텝 PR은 합쳐졌는데 상태가 '검수 중'으로 남아 있으면 순찰(20분마다)이 다음 스텝으로 넘깁니다. 합쳐지지 않고 닫혔거나 2시간 동안 판정할 수 없으면 '중단'으로 바꿔 PM AI·상황판에 보이게 합니다.", "자동 모드에서 run이 멈추면 Codex가 한도·OFF여도 Claude(Opus)가 PM 자리를 대신해 원인을 보고 [PM 지시]를 붙여 재개합니다(전에는 Codex 한도 동안 모든 중단이 사람을 기다림)."] },
   { version: "2.12.0", date: "2026-12-05", title: "멈춰도 다른 일 먼저 (엔진 2.12.1)", items: ["PM PR에 새 커밋이 올라오면 Codex 검수를 다시 부르고, 30분 답이 없으면 Claude(Opus)가 대신 검수합니다(전에는 하염없이 기다림).", "PM PR에 Codex 지적이 붙으면 Claude(Opus)가 지적마다 진짜인지 다시 판정해, 모두 오탐이면 자동 반영합니다. 하나라도 맞으면 멈춥니다.", "run이 사람 판단을 기다리며 멈춰도(자동 재개 시도 30분 뒤) 프로젝트 전체가 서지 않고, 그 run과 겹치지 않는 일로 다음 계획을 이어 씁니다."] },
   { version: "2.11.2", date: "2026-12-05", title: "PM PR 자동 반영 (엔진 2.11.0)", items: ["PM(대화 속 Claude)이 올린 PR도 라벨 orch:pm이 붙어 있으면 CI 통과 + Codex 지적 없음일 때 엔진이 직접 반영 — 사람이 반영 버튼을 누를 필요 없음", "Codex 한도·오류면 Claude(Opus)가 대신 검수해 통과해야 반영", "운영 DB 마이그레이션·주문 코드가 들어간 PR은 건너뛰고 직접 반영하라고 댓글"] },
   { version: "2.11.1", date: "2026-12-05", title: "화면 테스트 안정화 (주간 회고)", items: ["화면 테스트의 Codex 토글 검사가 저장 응답(POST /api/orch)을 받은 뒤 결과 문구를 읽어 흔들림을 줄임", "화면 테스트가 실패하면 Artifacts → screens 에 failures.json(시나리오·폭·실패 목록)도 남김 (주간 회고 #436)"] },
