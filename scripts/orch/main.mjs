@@ -74,7 +74,7 @@ async function save(run, patch, logLine) {
 const comment = (num, text) => gh().post(`/issues/${num}/comments`, { body: `${C.LOG_MARK}\n${text}` });
 
 async function ensureLabels() {
-  const colors = { "orch:go": "0e8a16", "orch:cancel": "b60205", "orch:run": "1d76db", "orch:blocked": "d93f0b", "orch:done": "5319e7" };
+  const colors = { "orch:go": "0e8a16", "orch:cancel": "b60205", "orch:run": "1d76db", "orch:blocked": "d93f0b", "orch:done": "5319e7", "orch:wait": "fbca04" };
   for (const [name, color] of Object.entries(colors)) {
     try {
       await gh().post("/labels", { name, color });
@@ -179,12 +179,21 @@ async function start(run, sender) {
     return;
   }
   await ensureLabels();
-  await setLabels(run.n, [], [C.LABELS.go]);
+  await setLabels(run.n, [], [C.LABELS.go, C.LABELS.wait]);
   if (!run.plan) {
     await comment(run.n, `❌ 계획을 읽을 수 없어 시작하지 않았습니다: ${run.planError}`);
     return;
   }
   const st = run.state;
+  // 먼저 끝나야 하는 계획(plan.after)이 아직 열려 있으면 기다린다. 그 계획이 끝나면(finishRun·cancel) 자동으로 시작한다.
+  if (!st && run.plan.after?.length) {
+    const open = await pendingDeps(run.plan.after);
+    if (open.length) {
+      await setLabels(run.n, [C.LABELS.wait], []);
+      await comment(run.n, `⏸ 먼저 끝나야 하는 계획 ${open.map((x) => `#${x}`).join(", ")}이 아직 진행 중이라 기다립니다. 끝나면 자동으로 시작합니다.`);
+      return;
+    }
+  }
   if (st && ["implementing", "reviewing", "fixing", "finalizing"].includes(st.status)) {
     await comment(run.n, `ℹ️ 이미 진행 중입니다 (${st.status}, Step ${st.step}).`);
     return;
@@ -251,6 +260,7 @@ async function cancel(run, sender, why) {
   }
   await save(run, { status: "cancelled", reason: why }, `🚫 취소: ${why}`);
   await setLabels(run.n, [], [C.LABELS.run, C.LABELS.go, C.LABELS.cancel]);
+  await startWaiting(run.n).catch((e) => log(`startWaiting failed: ${e.message}`));
 }
 
 // ---------------------------------------------------------------- review evaluation
@@ -546,7 +556,33 @@ async function finishRun(run, line) {
   await save(run, { status: "done" }, line);
   await setLabels(run.n, [C.LABELS.done], [C.LABELS.run]);
   if (run.issue.state === "open") await gh().patch(`/issues/${run.n}`, { state: "closed", state_reason: "completed" });
+  await startWaiting(run.n).catch((e) => log(`startWaiting failed: ${e.message}`));
   await dispatchNextPlan("run 완료");
+}
+
+/** plan.after 중 아직 끝나지 않은 Issue 번호. 닫혔거나 run이 완료·취소된 것은 끝난 것으로 본다(없는 번호도 막지 않음). */
+async function pendingDeps(after) {
+  const open = [];
+  for (const d of after ?? []) {
+    const r = await loadRun(d);
+    if (!r || r.issue.state !== "open") continue;
+    if (["done", "cancelled"].includes(r.state?.status)) continue;
+    open.push(d);
+  }
+  return open;
+}
+
+/** 방금 끝난 계획을 기다리던(orch:wait) 계획 중 선행 계획이 모두 끝난 것을 시작한다. */
+async function startWaiting(doneN) {
+  const waiting = await gh().get(`/issues?labels=${encodeURIComponent(C.LABELS.wait)}&state=open&per_page=50`).catch(() => []);
+  for (const is of waiting ?? []) {
+    if (is.pull_request) continue;
+    const w = await loadRun(is.number);
+    if (!w?.plan?.after?.length || w.state) continue;
+    if ((await pendingDeps(w.plan.after)).length) continue;
+    await comment(w.n, `▶️ 선행 계획 #${doneN}이 끝나 시작합니다.`);
+    await start(w, OWNER);
+  }
 }
 
 /** Auto mode: ask plan-next for the next plan (it re-checks everything itself, so extra calls are harmless). */
@@ -871,7 +907,11 @@ async function commitAndPush() {
   if (merging && fs.existsSync(".git/MERGE_HEAD")) git("commit", "-m", message);
   else if (staged) git("commit", "-m", message);
   else if (claudeCommitted && summary) git("commit", "--allow-empty", "-m", message);
+  // 수정 회차에서 검수 지적이 SUMMARY(완료 기준 확인 기록)뿐이면 파일 변경 없이 SUMMARY만 고친다.
+  // 그대로 두면 '새 커밋 없음'으로 멈추므로, 새 SUMMARY를 담은 빈 커밋으로 반영한다(2026-12-06, ai-teaching #189·#190).
+  else if (env.MODE === "fix" && summary) git("commit", "--allow-empty", "-m", message);
 
+  const newCommits = Number(git("rev-list", "--count", `${startSha}..HEAD`) || 0);
   const changedFiles = git("diff", "--name-only", `${startSha}..HEAD`).split("\n").filter(Boolean);
   // 병합이면 main에서 들어온 보호 경로 변경은 정상: main과 달라진 파일만 본다(구현 AI가 보호 경로를 바꿨는지).
   const prot = C.touchesProtected(merging ? git("diff", "--name-only", "origin/main", "HEAD").split("\n").filter(Boolean) : changedFiles);
@@ -880,7 +920,7 @@ async function commitAndPush() {
     setOutput("changed", "false");
     return;
   }
-  if (changedFiles.length === 0) {
+  if (changedFiles.length === 0 && !(env.MODE === "fix" && newCommits > 0)) {
     setOutput("changed", "false");
     return;
   }
