@@ -258,6 +258,12 @@ async function start(run, sender) {
 async function cancel(run, sender, why) {
   if (sender && sender !== OWNER) return;
   const st = run.state;
+  // 선행 계획을 기다리던(orch:wait, run 상태 없음) 계획도 취소되게 한다(2.14.1 — 전에는 아무 일도 안 일어남).
+  if (!st && (run.issue.labels ?? []).some((l) => (l.name ?? l) === C.LABELS.wait)) {
+    await setLabels(run.n, [], [C.LABELS.wait, C.LABELS.go, C.LABELS.cancel]);
+    await comment(run.n, `🚫 취소: ${why} (선행 계획을 기다리던 중이라 시작하지 않았어요)`);
+    return;
+  }
   if (!st || ["cancelled", "done"].includes(st.status)) return;
   if (st.pr) {
     const pr = await gh().get(`/pulls/${st.pr}`, { allow404: true });
