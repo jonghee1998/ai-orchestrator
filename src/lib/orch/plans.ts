@@ -13,7 +13,7 @@ const PLAN_RE = /```json[^\n]*\n([\s\S]*?)```/;
 const MARK_RE = /<!-- orch-plan-review:v1 ([\s\S]*?) -->/;
 
 export interface PlanStep { id: number; title: string; task: string; done_when: string[]; stop_if: string[]; model: string | null }
-export interface Plan { goal: string; context: string; model: string | null; max_retries: number; auto_merge: boolean; try: string; steps: PlanStep[] }
+export interface Plan { goal: string; context: string; model: string | null; max_retries: number; auto_merge: boolean; try: string; after?: number[]; steps: PlanStep[] }
 export type PlanResult = { ok: true; plan: Plan } | { ok: false; error: string };
 
 /* eslint-disable @typescript-eslint/no-explicit-any */
@@ -46,6 +46,7 @@ export function validatePlan(p: any): PlanResult {
   }
   if (p.auto_merge !== undefined && typeof p.auto_merge !== "boolean") return err("auto_merge는 true/false입니다.");
   if (p.try !== undefined && !(typeof p.try === "string" && p.try.length <= 2000)) return err("try는 2000자 이내 문자열입니다.");
+  if (p.after !== undefined && !(Array.isArray(p.after) && p.after.length <= 10 && p.after.every((x: unknown) => Number.isInteger(x) && (x as number) > 0))) return err("after는 먼저 끝나야 하는 Issue 번호 배열(최대 10개)입니다.");
   return {
     ok: true,
     plan: {
@@ -55,6 +56,8 @@ export function validatePlan(p: any): PlanResult {
       max_retries: maxRetries,
       auto_merge: p.auto_merge ?? true,
       try: isStr(p.try) ? p.try.trim() : "",
+      // 엔진(core.mjs)과 같게: 비어 있으면 키를 넣지 않아 기존 계획 해시를 유지
+      ...(Array.isArray(p.after) && p.after.length ? { after: [...new Set(p.after as number[])] } : {}),
       steps: (p.steps as any[]).map((s) => ({
         id: s.id,
         title: s.title.trim(),

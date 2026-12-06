@@ -17,6 +17,7 @@ export function groupByMajor(notes: PatchNote[]): { major: number; notes: PatchN
 }
 
 export const PATCH_NOTES: PatchNote[] = [
+  { version: "2.12.1", date: "2026-12-06", pr: 455, title: "오래 걸리던 원인 정리 (엔진 2.13.0)", items: ["검수 지적이 작업 보고서(SUMMARY)뿐이면 보고서만 고쳐 바로 다시 검수받아요(전에는 '새 커밋 없음'으로 멈춤).", "작업 보고서에 빈칸 표시를 남기지 않게 하고, 이 환경에서 못 돌린 검사는 'CI 결과로 확인'으로 적게 했어요. 검수 AI도 보고서가 파일이 아니라 커밋 메시지에 있다는 걸 알고 봐요.", "계획에 after(먼저 끝나야 하는 계획 번호)를 적으면, 앞 계획이 끝날 때까지 orch:wait로 기다렸다가 자동으로 시작해요."] },
   { version: "2.12.0", date: "2026-12-05", title: "멈춰도 다른 일 먼저 (엔진 2.12.1)", items: ["PM PR에 새 커밋이 올라오면 Codex 검수를 다시 부르고, 30분 답이 없으면 Claude(Opus)가 대신 검수합니다(전에는 하염없이 기다림).", "PM PR에 Codex 지적이 붙으면 Claude(Opus)가 지적마다 진짜인지 다시 판정해, 모두 오탐이면 자동 반영합니다. 하나라도 맞으면 멈춥니다.", "run이 사람 판단을 기다리며 멈춰도(자동 재개 시도 30분 뒤) 프로젝트 전체가 서지 않고, 그 run과 겹치지 않는 일로 다음 계획을 이어 씁니다."] },
   { version: "2.11.2", date: "2026-12-05", title: "PM PR 자동 반영 (엔진 2.11.0)", items: ["PM(대화 속 Claude)이 올린 PR도 라벨 orch:pm이 붙어 있으면 CI 통과 + Codex 지적 없음일 때 엔진이 직접 반영 — 사람이 반영 버튼을 누를 필요 없음", "Codex 한도·오류면 Claude(Opus)가 대신 검수해 통과해야 반영", "운영 DB 마이그레이션·주문 코드가 들어간 PR은 건너뛰고 직접 반영하라고 댓글"] },
   { version: "2.11.1", date: "2026-12-05", title: "화면 테스트 안정화 (주간 회고)", items: ["화면 테스트의 Codex 토글 검사가 저장 응답(POST /api/orch)을 받은 뒤 결과 문구를 읽어 흔들림을 줄임", "화면 테스트가 실패하면 Artifacts → screens 에 failures.json(시나리오·폭·실패 목록)도 남김 (주간 회고 #436)"] },
