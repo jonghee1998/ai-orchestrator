@@ -74,7 +74,7 @@ export function githubFixtures(now) {
       { id: "6.1", title: "확장시험 두번째 저장소", status: "todo", note: null },
       { id: "6.2", title: "확장시험 팀 공유", status: "na", note: "필요 없음" },
     ],
-    // 자기 저장소(ORCH_SELF_REPO)라 app 이 있어도 '화면 열기' 링크가 없어야 함
+    // 자기 저장소(ORCH_SELF_REPO)라 app 이 있어도 '대시보드 열기' 링크가 없어야 함
     app: { label: "자기화면", url: "https://example.com/self" },
   };
   const roadmapContent = { type: "file", encoding: "base64", content: Buffer.from(JSON.stringify(roadmap, null, 2)).toString("base64") };
@@ -129,7 +129,7 @@ function secondRepoFixtures(iso, usage) {
   ];
   const usageIssue = mk(5, "AI 사용량", `엔진이 갱신하는 AI 사용량입니다.\n\n<!-- orch-usage:v1 ${JSON.stringify(usage)} -->`);
   const variables = [{ name: "ORCH_FABLE", value: "off" }, { name: "ORCH_CODEX", value: "on" }, { name: "ORCH_PAUSED", value: "off" }];
-  // app: 다른 프로젝트 화면 링크 (label 없음 → '화면 열기')
+  // app: 다른 프로젝트 화면 링크 (문구는 항상 '대시보드 열기')
   // phases 6개: P1 완료 · P2 ref 30(끝난 run) → 자동 완료 · P3 ref 31(구현 중) → 자동 진행(굵게) · P4 는 #32 계획 JSON phase 로 연결
   // · P5(tasks)·P6 은 item 없는 '예정' · #33 은 단계 미지정 → '단계 2/6 완료'
   const roadmap = {
