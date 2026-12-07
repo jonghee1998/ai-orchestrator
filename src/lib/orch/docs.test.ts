@@ -510,7 +510,7 @@ test("docs R: PM_HANDOFF 등록 프로젝트 줄의 저장소·연결 상태 = d
   if (runN === total) assert.ok(!line.includes("연결 판정 전"), "실행 기록이 전부 있는데 '연결 판정 전' 이 남아 있음");
 });
 
-test("docs S: ORCH_MANUAL 화면 열기 주소 순서 = ORCH_APP_URLS → roadmap app → 저장소 Website", () => {
+test("docs S: ORCH_MANUAL 대시보드 열기 주소 순서 = ORCH_APP_URLS → roadmap app → 저장소 Website", () => {
   const manual = read("docs/ORCH_MANUAL.md");
   const ch10 = section(manual, "## 10.", "## ");
   assert.ok(ch10, "ORCH_MANUAL 10장을 찾지 못함");

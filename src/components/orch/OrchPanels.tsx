@@ -371,7 +371,7 @@ function StageCell({ c, phaseCount }: { c: BoardColumn; phaseCount?: number }) {
 /**
  * 프로젝트 카드. 머리(저장소 이름 · [단계 a/b 완료] · 남은 할 일 · 확인 필요)는 접기 버튼이고, 본문([진행 단계] · 남은 할 일 요약 · 칸 · 인프라/확장 · 단계 줄)이 접힌다.
  * [ ] 는 roadmap.json 'phases' 가 있을 때만.
- * 다른 프로젝트는 앱 주소(서버 변수 ORCH_APP_URLS > roadmap.json 'app', 서버가 v.app 으로 줌)가 있으면 머리 오른쪽에 '화면 열기' 링크 (버튼 밖, 새 탭).
+ * 다른 프로젝트는 앱 주소(서버 변수 ORCH_APP_URLS > roadmap.json 'app', 서버가 v.app 으로 줌)가 있으면 머리 오른쪽에 '대시보드 열기' 링크(라벨과 상관없이 문구 통일) (버튼 밖, 새 탭).
  * 자기 저장소(isSelf, 서버 판정)는 링크 없음. 머리 문구는 deployLabel: 반영분이 모두 배포됨(direct, 또는 batch 대기 0)은 '배포 완료', 대기는 '배포 대기 N', 읽기 실패는 '배포 대기 ?'.
  */
 function ProjectCard({ v, open, onToggle }: { v: RepoView; open: boolean; onToggle: () => void }) {
@@ -412,7 +412,7 @@ function ProjectCard({ v, open, onToggle }: { v: RepoView; open: boolean; onTogg
             {app && (
               <a href={app.url} target="_blank" rel="noreferrer" data-testid="orch-app-link"
                 className="inline-flex min-h-11 max-w-[9.5rem] items-center gap-0.5 font-semibold text-accent">
-                <span className="truncate">{app.label ? `${app.label} 열기` : "화면 열기"}</span><ArrowRightIcon className="h-3 w-3 shrink-0" />
+                <span className="truncate">대시보드 열기</span><ArrowRightIcon className="h-3 w-3 shrink-0" />
               </a>
             )}
             <span className={app ? "" : "pt-1.5"} data-testid="orch-deploy-pending">

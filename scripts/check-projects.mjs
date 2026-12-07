@@ -168,7 +168,7 @@ export function checkProject(proj, dir, registry, hubRoot = HUB_ROOT) {
 }
 
 /**
- * A1 '화면 열기' 링크: 화면이 있는 프로젝트(허브 제외)는 저장소 Website(About → homepage)에 운영 주소(https)가 있어야
+ * A1 '대시보드 열기' 링크: 화면이 있는 프로젝트(허브 제외)는 저장소 Website(About → homepage)에 운영 주소(https)가 있어야
  * 상황판 카드에 링크가 자동으로 붙는다(NEW_PROJECT.md 1장 11번). homepage === undefined = 확인 못 함(네트워크·한도).
  */
 export function appLinkCheck(proj, homepage) {
@@ -176,7 +176,7 @@ export function appLinkCheck(proj, homepage) {
   if (homepage === undefined) return { id: "A1 화면 링크", level: "WARN", text: "저장소 Website를 확인하지 못함(네트워크)" };
   const ok = typeof homepage === "string" && /^https:\/\/\S+$/.test(homepage.trim());
   return ok ? { id: "A1 화면 링크", level: "OK", text: homepage.trim() }
-    : { id: "A1 화면 링크", level: "WARN", text: "저장소 Website(About → Website)에 운영 주소가 없음 — 운영 배포 뒤 PM이 넣는다(NEW_PROJECT.md 1장 11번), 그래야 상황판 카드에 '화면 열기'가 붙음" };
+    : { id: "A1 화면 링크", level: "WARN", text: "저장소 Website(About → Website)에 운영 주소가 없음 — 운영 배포 뒤 PM이 넣는다(NEW_PROJECT.md 1장 11번), 그래야 상황판 카드에 '대시보드 열기'가 붙음" };
 }
 
 async function homepageOf(repo) {
