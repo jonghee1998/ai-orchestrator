@@ -42,7 +42,7 @@
 9. **main 보호·필수 검사** — 저장소 Settings → Rules(또는 Branches)에서 main 규칙을 만들어 삭제·강제 push를 막고, 필수 검사(required status checks)에 그 프로젝트 `ci.yml`의 잡 이름을 지정합니다(이 저장소 예: `test`·`screens`). 엔진은 최종 PR head SHA에 그 시점까지 등록된 check run만 보고 판정하므로(`scripts/orch/main.mjs` evaluateFinal → `core.mjs` ciVerdict), 프로젝트 CI가 아직 등록되지 않았을 때 다른 검사만 성공해 있으면 머지를 시도할 수 있고, 필수 검사가 이 머지를 막습니다. 사람이 확인하는 항목은 [보안 점검표](SECURITY_CHECKLIST.md)의 'main 브랜치 보호 (필수 검사 포함)'입니다.
 
 10. **등록부** — 허브 `docs/projects.json`에 저장소·역할·공개 여부·화면 여부·필수 검사를 추가합니다(7번 `ORCH_REPOS`와 같은 목록).
-11. **화면 링크 (화면이 있는 프로젝트, 첫 운영 배포 직후 PM)** — 저장소 Website(About → Website, API `PATCH /repos/{owner}/{repo}` `homepage`)에 운영 주소(`https://…`)를 넣습니다. 상황판 프로젝트 카드의 '화면 열기'가 이 값을 자동으로 읽어요(`ORCH_APP_URLS`가 있으면 그게 먼저). 비어 있으면 `check-projects` A1이 ⚠️로 알리고 주간 회고에도 올라갑니다. 세션 권한이 막으면 사용자에게 저장소 설정 링크를 줍니다.
+11. **화면 링크 (화면이 있는 프로젝트, 첫 운영 배포 직후 PM)** — 저장소 Website(About → Website, API `PATCH /repos/{owner}/{repo}` `homepage`)에 운영 주소(`https://…`)를 넣습니다. 상황판 프로젝트 카드의 '대시보드 열기'가 이 값을 자동으로 읽어요(`ORCH_APP_URLS`가 있으면 그게 먼저). 비어 있으면 `check-projects` A1이 ⚠️로 알리고 주간 회고에도 올라갑니다. 세션 권한이 막으면 사용자에게 저장소 설정 링크를 줍니다.
 
 ### 연결 판정 (등록만으로는 완료가 아님)
 

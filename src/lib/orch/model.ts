@@ -600,7 +600,7 @@ function roadmapTasks(v: unknown): RoadmapTask[] {
   }
   return out;
 }
-/** Link to the project's own app screen (roadmap.json top-level "app"). label null → shown as '화면 열기'. */
+/** Link to the project's own app screen (roadmap.json top-level "app"). The card always shows '대시보드 열기' (label kept for compatibility, not displayed). */
 export interface RoadmapApp { label: string | null; url: string }
 export interface Roadmap { version: number; setup: RoadmapItem[]; expansion: RoadmapItem[]; phases: RoadmapItem[]; app: RoadmapApp | null }
 

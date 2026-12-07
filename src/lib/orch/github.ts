@@ -229,7 +229,7 @@ export async function readIdeas(f: Fetch, token: string, repo: string): Promise<
   return list.filter((x): x is Idea => x !== null);
 }
 
-/** The repo's Website (About → homepage) as the card's '화면 열기' link: set by the PM after the first production deploy. */
+/** The repo's Website (About → homepage) as the card's '대시보드 열기' link: set by the PM after the first production deploy. */
 async function readHomepage(f: Fetch, token: string, repo: string): Promise<RoadmapApp | null> {
   const j = (await call(f, token, "GET", `/repos/${repo}`)) as { homepage?: unknown } | null;
   return parseAppLink(j?.homepage, null);
@@ -294,7 +294,7 @@ export async function readRepo(repo: string, env: Env, f: Fetch = fetch): Promis
     deployPending: pending.status === "fulfilled" ? pending.value.count : null,
     deployMode: pending.status === "fulfilled" ? pending.value.mode : "unknown",
     // App link: ORCH_APP_URLS > roadmap.json app; never on this dashboard's own card.
-    // '화면 열기': ORCH_APP_URLS → roadmap.json app → 저장소 Website(homepage) 순서. Website는 운영 배포 뒤 PM이 넣는다(NEW_PROJECT 1장 11번).
+    // '대시보드 열기': ORCH_APP_URLS → roadmap.json app → 저장소 Website(homepage) 순서. Website는 운영 배포 뒤 PM이 넣는다(NEW_PROJECT 1장 11번).
     app: isSelf ? null : appFromEnv(repo, env) ?? (roadmap.status === "fulfilled" ? roadmap.value.app : null) ?? (homepage.status === "fulfilled" ? homepage.value : null),
     deployEvery: sw.status === "fulfilled" ? sw.value.deployEvery : 10,
     patchNotes: notes.status === "fulfilled" ? notes.value : null,
