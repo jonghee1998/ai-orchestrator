@@ -18,6 +18,8 @@ const ENGINE_BODY = "engine-"; // 엔진 본문(재사용 워크플로) 파일 �
 const AI_RE = /anthropics\/claude-code-action|@openai\/codex|\bcodex exec\b/;
 
 const exists = (p) => fs.existsSync(p);
+/** S3: 모든 Next 프로젝트가 붙일 기본 보안 헤더(허브 next.config.mjs의 securityHeaders와 같음). */
+export const SEC_HEADERS = ["X-Content-Type-Options", "Referrer-Policy", "X-Frame-Options", "Permissions-Policy"];
 const read = (p) => fs.readFileSync(p, "utf8");
 const sha = (p) => crypto.createHash("sha256").update(fs.readFileSync(p)).digest("hex");
 
@@ -287,6 +289,14 @@ export function checkProject(proj, dir, registry, hubRoot = HUB_ROOT) {
     if (cfg.envDoc) { const ev = envViolations(dir, cfg); s2 = [...ev.unused.map((n) => `${n}(설정표)`), ...(ev.exampleOnly ?? []).map(([n, f]) => `${n}(${f})`)]; }
   } catch { /* impact-map 없음 — E/D 항목이 따로 알림 */ }
   if (s2) add("S2 안 쓰는 환경변수", s2.length ? "WARN" : "OK", s2.length ? `지울 후보(어디서도 안 읽음): ${s2.join(", ")} — 쓰지 않으면 표·예시에서 지우고 GitHub Secrets·Variables·배포 설정의 같은 이름도 사람이 확인해 지움. 외부 서비스용이면 impact-map.json envExternal에 추가` : "설정표·예시 env 이름 모두 쓰임");
+
+  // S3 보안 헤더 (2.41.0) — Next 앱이면 next.config에 기본 보안 헤더 네 가지(SEC_HEADERS)가 있어야 함. CSP는 사람이 정함.
+  const nc = ["next.config.ts", "next.config.mjs", "next.config.js"].map((f) => path.join(dir, f)).find(exists);
+  if (nc) {
+    const text = read(nc);
+    const miss = SEC_HEADERS.filter((h) => !text.includes(h));
+    add("S3 보안 헤더", miss.length ? "WARN" : "OK", miss.length ? `${path.basename(nc)}에 보안 헤더 없음: ${miss.join(", ")} — headers()로 모든 경로에 붙이기(허브 next.config.mjs 참고)` : `보안 헤더 ${SEC_HEADERS.length}가지 있음`);
+  }
   return r;
 }
 

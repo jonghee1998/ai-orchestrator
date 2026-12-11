@@ -4,7 +4,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { checkProject, diffDirs } from "./check-projects.mjs";
+import { checkProject, diffDirs, SEC_HEADERS } from "./check-projects.mjs";
 import { projectCaller } from "./engine-callers.mjs";
 
 const HUB = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
@@ -267,4 +267,23 @@ test("S2 안 쓰는 환경변수(엔진 2.35.0): 설정표·예시 env에만 있
   assert.match(w.text, /OLD_KEY\(설정표\)/);
   assert.match(w.text, /STALE_TOKEN\(\.env\.example\)/);
   assert.doesNotMatch(w.text, /BOT_PAT|ORCH_AUTO/);
+});
+
+test("S3 보안 헤더 (2.41.0): Next 앱이면 next.config에 네 가지가 있어야 OK, 하나라도 빠지면 WARN, Next가 아니면 항목 없음", async () => {
+  const d = makeProject();
+  assert.equal(byId(checkProject(PROJ, d, reg))["S3 보안 헤더"], undefined);
+  fs.writeFileSync(path.join(d, "next.config.ts"), "export default {};\n");
+  let r = byId(checkProject(PROJ, d, reg));
+  assert.equal(r["S3 보안 헤더"].level, "WARN");
+  assert.match(r["S3 보안 헤더"].text, /X-Frame-Options/);
+  fs.writeFileSync(path.join(d, "next.config.ts"), `export default { headers: async () => [{ source: "/:path*", headers: ${JSON.stringify(SEC_HEADERS.slice(0, 3).map((key) => ({ key, value: "x" })))} }] };\n`);
+  r = byId(checkProject(PROJ, d, reg));
+  assert.equal(r["S3 보안 헤더"].level, "WARN");
+  assert.match(r["S3 보안 헤더"].text, /Permissions-Policy/);
+  // 허브 자신의 next.config는 네 가지를 모두 모든 경로에 붙임(점검 목록과 실제 설정이 같음)
+  const hubCfg = await import(path.join(HUB, "next.config.mjs"));
+  assert.deepEqual(hubCfg.securityHeaders.map((h) => h.key), SEC_HEADERS);
+  const routes = await hubCfg.default.headers();
+  assert.deepEqual(routes, [{ source: "/:path*", headers: hubCfg.securityHeaders }]);
+  assert.equal(byId(checkProject({ ...reg.projects.find((p) => p.role === "hub"), connection: { run: "x", control: "y" } }, HUB, reg))["S3 보안 헤더"].level, "OK");
 });
