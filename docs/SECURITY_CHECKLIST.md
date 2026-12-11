@@ -14,7 +14,7 @@
 | 관리자 비밀번호 해시 scrypt(고정 비용·솔트), 평문·형식 오류·약한 설정 거부 | 코드·CI | 테스트: `src/lib/session/password.test.ts` › "password hash is fixed-cost salted scrypt; plaintext/malformed/weak costs fail closed" | 자동 검사 |
 | 보호 경로(.github/·scripts/orch/) 수정 시 푸시 중단 | 코드·CI | 판별 테스트(경로 판별 C.touchesProtected): `scripts/orch/core.test.mjs` › "PR marker and protected paths" / 푸시 중단 코드: `scripts/orch/main.mjs`(commitAndPush가 touchesProtected 결과가 있으면 '보호 경로를 수정해 푸시하지 않았습니다'로 멈춤) | 자동 검사 |
 | main 브랜치 보호 (필수 검사 포함) | 운영 설정 | GitHub 저장소 Settings → Branches(또는 Rules) | 사람 확인 |
-| BOT_PAT 권한 범위 | 운영 설정 | [매뉴얼 8장](ORCH_MANUAL.md#8-처음-한-번-설정-저장소마다) 표 · 저장소 Settings → Secrets and variables → Actions | 사람 확인 |
+| BOT_PAT 권한 범위 | 운영 설정 | [매뉴얼 8장](ORCH_MANUAL.md#8-처음-한-번-설정-저장소마다) 표 · 저장소 Settings → Secrets and variables → Actions · [권한표·교체 순서](BOT_PAT.md) | 사람 확인 |
 | ORCH_GITHUB_TOKEN 권한 범위 | 운영 설정 | [매뉴얼 10장](ORCH_MANUAL.md#10-모바일-상황판-ai-orchestrator-앱) 토큰 권한 표 · Vercel 프로젝트 Settings → Environment Variables | 사람 확인 |
 | Vercel 환경변수 (관리자 비밀값) | 운영 설정 | Vercel 프로젝트 Settings → Environment Variables · [관리자 로그인](ADMIN_LOGIN.md) | 사람 확인 |
 | CODEX_AUTH_KEY | 운영 설정 | 저장소 Settings → Secrets and variables → Actions · 매뉴얼 10장 사용량 절 | 사람 확인 |
