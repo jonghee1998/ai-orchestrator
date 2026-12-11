@@ -11,11 +11,14 @@
 //    - 이번 변경에서 새로 생긴 모듈이 빠졌으면 영향 규칙과 같이 main 대상은 실패, 스텝 PR은 경고.
 //    - 원래부터 빠진 모듈은 안내만(ℹ️). 정말 구조와 무관하면 그 폴더 파일을 만든 커밋에 `Arch-Impact: none - <이유>`.
 //    상황판 구조 탭은 main의 architecture.json을 바로 읽으므로, 반영되면 화면 구조도 바로 바뀐다.
+// 4) (2.46.0) 새 화면은 화면 테스트에: scripts/screens/run.mjs가 있는 저장소에서 새 화면 경로(app/**/page.*)는
+//    scripts/screens/ 코드에 그 경로가 있어야 한다(테스트가 연다). 판정은 screen-routes.mjs, 면제 `Screens-Impact: none - <이유>`.
 // 이 파일은 scripts/orch/ 에 있어 구현 AI가 바꿀 수 없고, 모든 프로젝트에 같은 내용으로 설치된다.
 import fs from "node:fs";
 import path from "node:path";
 import { execFileSync } from "node:child_process";
 import { pathToFileURL } from "node:url";
+import { screenRoutesCheck, screensTextOf, screensScriptProblem, SCREENS_WAIVER_RE } from "./screen-routes.mjs";
 
 /** 아주 작은 glob: ** = 아무 경로, * = / 제외 아무 글자. */
 export function globRe(g) {
@@ -236,17 +239,25 @@ function main() {
   }
   if (!v.length) console.log(`✅ 영향 규칙 ${cfg.rules?.length ?? 0}개: 바뀐 파일 ${changed.length}개, 누락 없음`);
 
-  // 3) 구조 지도 (2.33.0)
-  const roots = structureRootsOf(cfg);
-  if (roots.length) {
-    let headFiles = [], baseFiles = null;
+  // 3)·4)가 쓰는 지금/기준 파일 목록(한 번만 읽음)
+  let trees = null;
+  const readTrees = () => {
+    if (trees) return trees;
+    trees = { headFiles: [], baseFiles: null };
     try {
-      headFiles = git(["ls-files"]).split("\n").filter(Boolean);
+      trees.headFiles = git(["ls-files"]).split("\n").filter(Boolean);
       let base;
       try { base = git(["merge-base", baseRef, "HEAD"]); } catch { base = git(["rev-parse", "HEAD~1"]); }
       if (base === git(["rev-parse", "HEAD"])) base = git(["rev-parse", "HEAD~1"]);
-      baseFiles = git(["ls-tree", "-r", "--name-only", base]).split("\n").filter(Boolean);
-    } catch (e) { console.log(`⚠️ 구조 지도: 비교 기준을 못 읽음(${String(e.message).split("\n")[0]}) — 새 모듈 판정 건너뜀`); }
+      trees.baseFiles = git(["ls-tree", "-r", "--name-only", base]).split("\n").filter(Boolean);
+    } catch (e) { console.log(`⚠️ 비교 기준을 못 읽음(${String(e.message).split("\n")[0]}) — 새 모듈·새 화면 판정 건너뜀`); }
+    return trees;
+  };
+
+  // 3) 구조 지도 (2.33.0)
+  const roots = structureRootsOf(cfg);
+  if (roots.length) {
+    const { headFiles, baseFiles } = readTrees();
     const archPath = path.join(root, "docs/architecture.json");
     const archText = fs.existsSync(archPath) ? fs.readFileSync(archPath, "utf8") : "";
     const sc = structureCheck({ headFiles, baseFiles: baseFiles ?? headFiles, roots, archText, waived: waivedFiles(commits, ARCH_WAIVER_RE) });
@@ -256,6 +267,23 @@ function main() {
     }
     if (sc.missingOld.length) console.log(`ℹ️ 구조 지도: 원래부터 docs/architecture.json에 없는 모듈 ${sc.missingOld.length}개 — ${sc.missingOld.slice(0, 12).join(", ")}${sc.missingOld.length > 12 ? " …" : ""}`);
     if (!sc.missingNew.length) console.log(`✅ 구조 지도: 모듈 폴더 규칙 ${roots.length}개, 새 모듈 ${sc.added.length}개 모두 구조 문서에 있음`);
+  }
+
+  // 4) 새 화면은 화면 테스트에 (2.46.0)
+  {
+    const { headFiles, baseFiles } = readTrees();
+    const screensText = screensTextOf(headFiles, (f) => fs.readFileSync(path.join(root, f), "utf8"));
+    const sr = screenRoutesCheck({ headFiles, baseFiles: baseFiles ?? headFiles, screensText, skipRoutes: cfg.screensSkipRoutes, waived: waivedFiles(commits, SCREENS_WAIVER_RE) });
+    if (sr.active) {
+      const sp = screensScriptProblem(fs.existsSync(path.join(root, "package.json")) ? fs.readFileSync(path.join(root, "package.json"), "utf8") : "");
+      if (sp) { failed = true; console.log(`❌ 화면 테스트: ${sp}`); }
+      for (const r of sr.missingNew) {
+        const msg = `새 화면 \`${r}\`을 화면 테스트(scripts/screens/)가 열지 않음 — 그 경로를 열어 보이는지 확인하는 검사를 넣기(열 수 없는 화면이면 커밋에 Screens-Impact: none - 이유)`;
+        if (strict) { failed = true; console.log(`❌ ${msg}`); } else console.log(`⚠️ ${msg} — 스텝 PR이라 경고만, 최종 반영 전까지 갱신`);
+      }
+      if (sr.missingOld.length) console.log(`ℹ️ 화면 테스트가 원래부터 열지 않는 화면 ${sr.missingOld.length}개 — ${sr.missingOld.slice(0, 12).join(", ")}${sr.missingOld.length > 12 ? " …" : ""}`);
+      if (!sr.missingNew.length) console.log(`✅ 새 화면: 화면 ${sr.total}개 중 새 화면 ${sr.added.length}개 모두 화면 테스트가 엶`);
+    }
   }
 
   // 2) 환경변수 명세

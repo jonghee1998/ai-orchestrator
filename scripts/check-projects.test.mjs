@@ -89,6 +89,32 @@ test("D4 구조 지도 (2.33.0): 구조 문서에 없는 모듈·structureRoots 
   assert.match(r["D4 구조 지도"].text, /structureRoots/);
 });
 
+test("U3 화면 테스트 (2.46.0): 화면 프로젝트는 화면 테스트가 모든 화면을 여는지 본다", () => {
+  const d = makeProject();
+  const UI = { ...PROJ, ui: true };
+  fs.mkdirSync(path.join(d, "app/news/[id]"), { recursive: true });
+  fs.writeFileSync(path.join(d, "app/page.tsx"), "export default 1\n");
+  fs.writeFileSync(path.join(d, "app/news/[id]/page.tsx"), "export default 2\n");
+  let r = byId(checkProject(UI, d, reg));
+  assert.equal(r["U3 화면 테스트"].level, "WARN");
+  assert.match(r["U3 화면 테스트"].text, /화면 테스트\(scripts\/screens\/run\.mjs\) 없음/);
+  fs.mkdirSync(path.join(d, "scripts/screens"), { recursive: true });
+  fs.writeFileSync(path.join(d, "scripts/screens/run.mjs"), "await page.goto(base + '/');\n");
+  r = byId(checkProject(UI, d, reg));
+  assert.equal(r["U3 화면 테스트"].level, "FAIL", "화면 테스트는 있는데 CI가 부를 npm run screens가 없음(퀀트 #468)");
+  assert.match(r["U3 화면 테스트"].text, /`screens` 스크립트 없음/);
+  const pkgPath = path.join(d, "package.json");
+  const pkg = fs.existsSync(pkgPath) ? JSON.parse(fs.readFileSync(pkgPath, "utf8")) : {};
+  fs.writeFileSync(pkgPath, JSON.stringify({ ...pkg, scripts: { ...(pkg.scripts ?? {}), screens: "node scripts/screens/run.mjs" } }));
+  r = byId(checkProject(UI, d, reg));
+  assert.equal(r["U3 화면 테스트"].level, "WARN");
+  assert.match(r["U3 화면 테스트"].text, /열지 않는 화면 1개: \/news\/\[id\]/);
+  fs.writeFileSync(path.join(d, "docs/impact-map.json"), JSON.stringify({ envDoc: "docs/ORCH_MANUAL.md", rules: [], structureRoots: ["src/*/"], screensSkipRoutes: ["/news/**"] }));
+  r = byId(checkProject(UI, d, reg));
+  assert.equal(r["U3 화면 테스트"].level, "OK");
+  assert.equal(byId(checkProject(PROJ, d, reg))["U3 화면 테스트"], undefined, "화면 없는 프로젝트는 안 봄");
+});
+
 test("옛 방식 엔진 복사본·scripts/orch를 부르는 파일이 있으면 E1 FAIL (2.16.0)", () => {
   const d = makeProject();
   fs.cpSync(path.join(HUB, reg.engine.dir), path.join(d, reg.engine.dir), { recursive: true });

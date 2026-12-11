@@ -11,6 +11,7 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 import { projectCaller, calleesOf, usesPrTarget } from "./engine-callers.mjs";
 import { globRe, structureRootsOf, modulesOf, mentionsPath, envViolations } from "./orch/doc-sync.mjs";
 import { runInterpolations } from "./orch/workflow-lint.mjs";
+import { routesOf, routeCovered, skipped, screensTextOf, screensScriptProblem, SCREENS_RUNNER } from "./orch/screen-routes.mjs";
 import { execFileSync } from "node:child_process";
 
 const HUB_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
@@ -266,6 +267,25 @@ export function checkProject(proj, dir, registry, hubRoot = HUB_ROOT) {
     add("U2 화면 건너뛰기", skipFiles.bad.length ? "FAIL" : "OK", skipFiles.bad.length
       ? `화면 테스트가 읽는데 screensSkipPaths에 걸린 파일: ${skipFiles.bad.map((b) => `${b.file}(${b.by}, ${b.glob})`).join(", ")} — docs/impact-map.json에서 그 파일이 빠지게 고침`
       : `화면 테스트가 읽는 파일 ${skipFiles.reads}개 모두 건너뛰지 않음`);
+  }
+
+  // U3 새 화면은 화면 테스트에 (2.46.0): 화면이 있는 프로젝트는 화면 테스트(scripts/screens/run.mjs)가 있고,
+  // 모든 화면 경로(app/**/page.*)를 그 테스트가 연다. 새 화면은 doc-sync가 반영 때 막고, 여기서는 원래 빠진 것과 테스트가 없는 프로젝트를 알린다.
+  if (proj.ui) {
+    const files = trackedFiles(dir);
+    const routes = routesOf(files);
+    if (!files.includes(SCREENS_RUNNER)) add("U3 화면 테스트", "WARN", `화면 테스트(${SCREENS_RUNNER}) 없음 — 화면 ${routes.size}개가 실제로 보이는지 CI가 확인하지 못함(새 기능이 화면에 들어갔는지 자동 확인 불가)`);
+    else {
+      const im = readJson(path.join(dir, "docs/impact-map.json"));
+      const skip = im.ok ? im.v.screensSkipRoutes : [];
+      const text = screensTextOf(files, (f) => read(path.join(dir, f)));
+      const miss = [...routes.keys()].filter((r) => !skipped(r, skip) && !routeCovered(r, text)).sort();
+      const sp = screensScriptProblem(exists(path.join(dir, "package.json")) ? read(path.join(dir, "package.json")) : "");
+      if (sp) add("U3 화면 테스트", "FAIL", sp);
+      else add("U3 화면 테스트", miss.length ? "WARN" : "OK", miss.length
+        ? `화면 테스트가 열지 않는 화면 ${miss.length}개: ${miss.slice(0, 10).join(", ")}${miss.length > 10 ? " …" : ""} — scripts/screens/에 그 경로를 여는 검사 추가, 열 수 없는 화면은 impact-map screensSkipRoutes`
+        : `화면 ${routes.size}개 모두 화면 테스트가 엶`);
+    }
   }
 
   // C1 연결 판정 기록 (NEW_PROJECT.md 1장 '연결 판정')

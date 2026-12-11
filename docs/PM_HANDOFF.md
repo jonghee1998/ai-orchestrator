@@ -5,7 +5,9 @@ _마지막 갱신: 2026-12-11 (KST)_
 새 대화를 시작하면 PM(Claude)은 이 파일과 각 프로젝트 저장소의 `docs/PM_HANDOFF.md`를 먼저 읽는다.
 
 ## 현재 상태
-- 상황판 v2.42.0 (엔진 <!-- gen:engine-version -->2.42.0<!-- /gen:engine-version -->). 최근 반영 내용:
+- 상황판 v2.46.0 (엔진 <!-- gen:engine-version -->2.46.0<!-- /gen:engine-version -->). 최근 반영 내용:
+  - 2.46.0 / 엔진 2.46.0 "새 화면은 화면 테스트에": 새 page 파일의 화면 경로를 `scripts/screens/`가 열어야 반영(doc-sync, 스텝 PR은 경고). 원래 빠진 화면·화면 테스트 없는 화면 프로젝트는 `check-projects` U3 WARN. 예외 impact-map `screensSkipRoutes`, 면제 `Screens-Impact: none - 이유`. 화면 테스트가 있으면 package.json `screens` 스크립트(`scripts/screens/run.mjs`를 부름)도 확인 — 없으면 CI 잡이 "Missing script"로 실패하므로 doc-sync가 스텝 PR에서도 막고 U3 FAIL(퀀트 #468 첫 CI).
+  - 2.27.0 / 엔진 2.27.0 "구조 지도": impact-map `structureRoots`에 걸리는 새 모듈 폴더는 `architecture.json`에 경로가 있어야 반영(doc-sync, 스텝 PR은 경고). 원래 빠진 모듈은 `check-projects` D4 WARN. 면제 `Arch-Impact: none - 이유`.
   - 2.42.0 / 엔진 2.42.0 "재발 방지 없으면 반영 안 함": `pm-merge`가 `orch:pm` PR 본문에 `재발 방지`(띄어쓰기 상관없음)가 없으면 wait + 댓글 한 번(`orch-pm-recur:v1`). PM은 PR 본문에 꼭 `재발 방지:` 항목을 씀. 원인: 12-11 반영된 PM PR 5건(#511·#503·#500·#498·#495)이 장치는 넣고도 본문 표시가 빠져 주간 회고가 셀 수 없었음(지침 준수 첫 판정 R7 어김). 같이: main과 충돌한 PM PR은 커밋마다 한 번 충돌 댓글(`orch-pm-conflict:v1`) — 충돌하면 CI가 안 돌아 조용히 멈추던 병목.
   - 2.41.0 "기본 보안 헤더": 허브 `next.config.mjs` `securityHeaders` 네 가지(nosniff·Referrer-Policy·X-Frame-Options SAMEORIGIN·Permissions-Policy)를 모든 경로에. `check-projects` S3가 Next 프로젝트 next.config에 같은 네 이름이 있는지 WARN(`SEC_HEADERS`). CSP는 사람이 정함(아침 제안). 프로젝트 세 곳 PR로 넣음.
   - 2.36.0 / 엔진 2.36.0 "Codex 한도를 저장소 전체가 기억": 직접 Codex 검수가 한도면 해제 시각을 라벨 `orch:codex-limit` 설명에 남겨, 다른 계획 검수·Codex 구현 대체·계획 감사·PM PR 반영(`@codex` 30분 대기 없앰)도 그 시각까지 바로 Claude. 지나면 자동 복귀, 더 늦은 시각만 메모를 늘림.
@@ -83,7 +85,8 @@ _마지막 갱신: 2026-12-11 (KST)_
 - Supabase 무료 플랜은 계정 전체에서 활성 프로젝트 2개까지다. 지금 활성: ai-orchestrator(Personal-os 조직), Personal-dashboard 운영. 개발용 프로젝트는 일시정지 상태다.
 
 ## 장애·원인
-- 2026-12-11: Quant 구조 문서(`architecture.json`)가 11-25 이후 안 바뀌어 새 모듈 7개(kr·tax·dl·forecast·brief·app/news·app/lab)가 상황판 구조 탭에 없었음. PD도 `components/dashboard`·`lib/card-bill` 빠짐. 원인: 영향 규칙 `must`는 여러 문서 중 하나만 바뀌어도 통과하고, 새 폴더를 보는 규칙이 없었음. 조치: 엔진 2.33.0 구조 지도(새 모듈은 구조 문서에 경로 필수). 재발 방지: `doc-sync.test` 구조 지도 2개, `check-projects` D4.
+- 2026-12-11: Quant 구조 문서(`architecture.json`)가 11-25 이후 안 바뀌어 새 모듈 7개(kr·tax·dl·forecast·brief·app/news·app/lab)가 상황판 구조 탭에 없었음. PD도 `components/dashboard`·`lib/card-bill` 빠짐. 원인: 영향 규칙 `must`는 여러 문서 중 하나만 바뀌어도 통과하고, 새 폴더를 보는 규칙이 없었음. 조치: 엔진 2.27.0 구조 지도(새 모듈은 구조 문서에 경로 필수). 재발 방지: `doc-sync.test` 구조 지도 2개, `check-projects` D4.
+- 2026-12-11: 새 화면을 만들 때 화면 테스트가 그 화면을 열도록 하는 규칙이 없었음(ai-teaching 관리자 화면 3개 안 엶, Quant는 화면 테스트 자체 없음). 조치: 엔진 2.46.0 새 화면은 화면 테스트에. 재발 방지: `screen-routes.test` 4개, `check-projects` U3.
 - 2026-12-11: 7일 동안 최종 PR 합치기에서 ⛔ "405 Merge already in progress" 5건이 났고 곧 🏁 완료가 와서 거짓 경보였음. 원인: 같은 PR을 다른 실행이 합치는 중이면 GitHub이 405를 주는데 엔진이 바로 멈춤 처리. 조치: 엔진 2.26.1 잠깐 다시 확인 후 안 막음. 같은 판에서 pytest만 돌린 스텝이 도구 규칙 "검증 안 함"으로 잘못 걸릴 수 있던 것(2.20.0부터)도 고침. 재발 방지: `flow.test` "2.26.1", `tools.test` Python 명령, 변이 확인.
 - 2026-12-11: 주간 회고가 매주 돌았는데도 퀀트 순찰 부족·실행 실패·계획 10개 연속 멈춤을 못 잡았고, 낸 [idea]도 아무도 결정하지 않은 채 쌓였음. 원인: 회고가 엔진 댓글만 셌고(Actions 실패·건너뛴 cron은 안 보임), 일이 적은 주를 '데이터 부족'으로 넘겼고, [idea]가 소유자 토큰으로 올라가 본인 알림이 없었고, 다음 주에 제안이 어떻게 됐는지 세지 않았음. 2.27.0에서 Actions 집계·운영 경고·계획 초안·주인 댓글·반영률로 고침
 - 2026-12-11: Quant-Auto-Trade 순찰(`orchestrator.yml` 정기 실행)이 12-02~11 하루 72번 중 1~3번만 돌았음(GitHub cron 건너뜀). 원인: 순찰이 GitHub cron 하나에만 기대었음. 조치: 엔진 2.26.0 허브 순찰 지킴이(`keeper.yml`, 20분마다 `repository_dispatch`). 횟수 부족 알림은 매일 건강 점검에서.
