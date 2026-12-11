@@ -107,7 +107,7 @@ jobs:
           node-version: 22
       - name: Gate (switches)
         id: gate
-        run: node "$RUNNER_TEMP/orch/gate.mjs" opus
+        run: node "$RUNNER_TEMP/orch/gate.mjs" pm-merge
         env:
           ORCH_SONNET: ${{ vars.ORCH_SONNET }}
           ORCH_OPUS: ${{ vars.ORCH_OPUS }}
@@ -127,7 +127,7 @@ jobs:
       - name: Install dependencies
         if: steps.prep.outputs.skip == 'false'
         run: if [ -f package-lock.json ]; then npm ci; fi
-      - name: Claude review (Opus, read-only)
+      - name: Claude review (read-only)
         if: steps.prep.outputs.skip == 'false'
         continue-on-error: true
         uses: anthropics/claude-code-action@v1
@@ -140,6 +140,10 @@ jobs:
             --max-turns 40
             ${{ steps.gate.outputs.args }}
             --allowedTools "Read,Glob,Grep,Write,Task,Agent,Bash(git diff:*),Bash(git log:*),Bash(git show:*),Bash(npm test:*),Bash(node:*),Bash(ls:*),Bash(mkdir:*)"
+      - name: Token use (pm-merge, 실행 요약)
+        if: always() && steps.prep.outputs.skip == 'false'
+        continue-on-error: true
+        run: node "$RUNNER_TEMP/orch/tokens.mjs" pm-merge "$RUNNER_TEMP/claude-execution-output.json"
       - name: Post verdict
         if: always() && steps.prep.outputs.skip == 'false'
         run: node "$RUNNER_TEMP/orch/pm-merge.mjs" review-publish

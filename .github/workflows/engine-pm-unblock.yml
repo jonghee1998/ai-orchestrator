@@ -152,11 +152,11 @@ jobs:
         run: node "$RUNNER_TEMP/orch/codex-lock.mjs" release
         env:
           BOT_PAT: ${{ secrets.BOT_PAT }}
-      # ---- Claude (Opus) takes the PM seat when Codex wrote no decision (OFF, usage limit, error)
+      # ---- Claude (models.mjs pm-unblock) takes the PM seat when Codex wrote no decision (OFF, usage limit, error)
       - name: Gate (switches) for Claude
         id: gate
         if: steps.prep.outputs.skip == 'false'
-        run: node "$RUNNER_TEMP/orch/gate.mjs" opus
+        run: node "$RUNNER_TEMP/orch/gate.mjs" pm-unblock
         env:
           ORCH_SONNET: ${{ vars.ORCH_SONNET }}
           ORCH_OPUS: ${{ vars.ORCH_OPUS }}
@@ -173,7 +173,7 @@ jobs:
           if [ ! -s .orch/PM_DECISION.json ] && [ "$GATE_RUN" = true ]; then
             echo "run=true" >> "$GITHUB_OUTPUT"
           fi
-      - name: Claude PM decides (Opus)
+      - name: Claude PM decides
         if: steps.fb.outputs.run == 'true'
         continue-on-error: true
         uses: anthropics/claude-code-action@v1
@@ -186,6 +186,10 @@ jobs:
             --max-turns 40
             ${{ steps.gate.outputs.args }}
             --allowedTools "Read,Glob,Grep,Write,Bash(ls:*),Bash(git log:*),Bash(mkdir:*)"
+      - name: Token use (pm-unblock, 실행 요약)
+        if: always() && steps.fb.outputs.run == 'true'
+        continue-on-error: true
+        run: node "$RUNNER_TEMP/orch/tokens.mjs" pm-unblock "$RUNNER_TEMP/claude-execution-output.json"
       - name: Resume with PM notes, or ask a person
         if: steps.prep.outputs.skip == 'false'
         run: node "$RUNNER_TEMP/orch/pm-unblock.mjs" publish

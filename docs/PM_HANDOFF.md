@@ -5,7 +5,8 @@ _마지막 갱신: 2026-12-11 (KST)_
 새 대화를 시작하면 PM(Claude)은 이 파일과 각 프로젝트 저장소의 `docs/PM_HANDOFF.md`를 먼저 읽는다.
 
 ## 현재 상태
-- 상황판 v2.18.1 (엔진 2.18.1). 최근 반영 내용:
+- 상황판 v2.19.0 (엔진 2.19.0). 최근 반영 내용:
+  - 2.19.0 / 엔진 2.19.0 "모델 정책 한 곳 + 토큰 기록"(개선 6번): 계획 작성·감사·스텝 검수·PM 진단·PM PR 대체 검수·회고는 Opus, 계획 수정·아이디어 검토는 Sonnet — 표는 `scripts/orch/models.mjs` POLICY(매뉴얼 7장 표와 같아야 함). 워크플로는 `models.mjs <역할>`/`gate.mjs <역할>`로 모델을 받고 `--model` 직접 쓰기 금지(usage.yml haiku 핑만 예외). Claude 단계마다 `tokens.mjs`가 토큰 한 줄을 실행 요약과 로그 `[orch-tokens]`에 남김(주간 합산은 아직). 재발 방지 점검: 워크플로 모델 직접 쓰기·모델 종류로 gate 호출·정책에 없는 역할·안 쓰는 역할 금지, Claude 단계마다 같은 조건의 토큰 기록, 매뉴얼 표 = POLICY.
   - 2.18.1 / 엔진 2.18.1 "Codex 한도 기억"(사용자 요청 2026-12-11): 직접 Codex 검수가 실패하면 `codex-limits.mjs --until`로 한도가 찼는지·언제 풀리는지 읽어 판정 댓글 `limit_until` → 계획 상태 `codexLimitedUntil`. 그때까지 검수는 바로 Claude(`reviewRoute`), Codex가 구현을 넘겨받지 않음(`pickImpl`). 재발 방지 점검: 한도 기억·다음 커밋 바로 Claude·풀린 뒤 Codex 복귀(flow.test), Claude 판정은 한도를 못 씀·시각 검증(core.test), 한도 계산(limit.test), 워크플로 배선(engine-callers.test)
   - 2.18.0 / 엔진 2.18.0 "CI 시간 줄이기"(개선 S2·S4): ① 엔진 워크플로 10곳의 Codex·Claude CLI를 `scripts/orch/cli-versions.json` 고정 버전으로 `~/.orch-cli`에 설치하고 `actions/cache`로 재사용(실행마다 최신 재설치 없음) ② `ci.yml` screens 잡은 `scripts/orch/screens-needed.mjs`가 바뀐 파일이 모두 `impact-map.json` `screensSkipPaths`일 때 단계만 건너뜀(필수 검사 성공 유지), Playwright 캐시. 프로젝트 `ci.yml`은 엔진 전환 PR에서 같이 바꿈 ③ 2.17.0 검수에서 찾은 테스트 환경 의존(러너의 `ORCH_ENGINE_SHA`가 남아 13건 실패)을 `scripts/orch/test-env.mjs`(npm test가 먼저 불러 `ORCH_*` 삭제)로 막음. 재발 방지 점검: 버전 없는 `npm i -g` 금지·CLI 버전 일치·Codex 사용 전 설치 단계(engine-callers.test), screens 잡 단위 if 금지·판단 뒤 단계 조건(engine-callers.test), 건너뛰기 목록에 화면 경로 금지(screens-needed.test), npm test 의 test-env 선로드·시작 시 `ORCH_*` 없음(engine-callers.test)
   - **2026-12-11 개선 작업 진행 중**: 진단 14개 + 속도 7개를 PR1~PR7로 나눠 적용한다 — 계획·순서는 [docs/IMPROVE_2026-12.md](IMPROVE_2026-12.md). 반영된 것과 남은 것은 그 문서 표를 기준으로 본다.

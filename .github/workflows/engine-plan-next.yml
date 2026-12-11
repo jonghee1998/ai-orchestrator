@@ -103,7 +103,15 @@ jobs:
         id: pm
         if: steps.prep.outputs.skip == 'false'
         run: node "$RUNNER_TEMP/orch/plan-next.mjs" claude
-      - name: Claude writes the next plan (Opus)
+      - name: Model (plan-write, 모델 정책 models.mjs)
+        id: model
+        if: steps.prep.outputs.skip == 'false'
+        run: node "$RUNNER_TEMP/orch/models.mjs" plan-write
+        env:
+          ORCH_SONNET: ${{ vars.ORCH_SONNET }}
+          ORCH_OPUS: ${{ vars.ORCH_OPUS }}
+          ORCH_FABLE: ${{ vars.ORCH_FABLE }}
+      - name: Claude writes the next plan
         if: steps.prep.outputs.skip == 'false'
         continue-on-error: true
         uses: anthropics/claude-code-action@v1
@@ -114,9 +122,13 @@ jobs:
           prompt: ${{ steps.pm.outputs.prompt }}
           claude_args: >-
             --max-turns 80
-            --model opus
+            ${{ steps.model.outputs.args }}
             --allowedTools "Read,Glob,Grep,Write,Task,Agent,Bash(ls:*),Bash(git log:*),Bash(mkdir:*)"
       # ---- Claude wrote nothing (usage limit / error): Codex does the same job with the same prompt.
+      - name: Token use (plan-write, 실행 요약)
+        if: always() && steps.prep.outputs.skip == 'false'
+        continue-on-error: true
+        run: node "$RUNNER_TEMP/orch/tokens.mjs" plan-write "$RUNNER_TEMP/claude-execution-output.json"
       - name: Codex PM fallback
         if: steps.prep.outputs.skip == 'false' && vars.ORCH_CODEX != 'off' && vars.ORCH_CODEX_DEV != 'off'
         continue-on-error: true

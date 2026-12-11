@@ -52,7 +52,15 @@ jobs:
           BOT_PAT: ${{ secrets.BOT_PAT }}
           ISSUE: ${{ inputs.issue }}
           ORCH_AUTO: ${{ vars.ORCH_AUTO }}
-      - name: Claude revises the plan (Opus)
+      - name: Model (plan-revise, 모델 정책 models.mjs)
+        id: model
+        if: steps.prep.outputs.skip == 'false'
+        run: node "$RUNNER_TEMP/orch/models.mjs" plan-revise
+        env:
+          ORCH_SONNET: ${{ vars.ORCH_SONNET }}
+          ORCH_OPUS: ${{ vars.ORCH_OPUS }}
+          ORCH_FABLE: ${{ vars.ORCH_FABLE }}
+      - name: Claude revises the plan
         if: steps.prep.outputs.skip == 'false'
         continue-on-error: true
         uses: anthropics/claude-code-action@v1
@@ -63,8 +71,12 @@ jobs:
           prompt: ${{ steps.prep.outputs.prompt }}
           claude_args: >-
             --max-turns 60
-            --model opus
+            ${{ steps.model.outputs.args }}
             --allowedTools "Read,Glob,Grep,Write,Task,Agent,Bash(ls:*),Bash(git log:*),Bash(mkdir:*)"
+      - name: Token use (plan-revise, 실행 요약)
+        if: always() && steps.prep.outputs.skip == 'false'
+        continue-on-error: true
+        run: node "$RUNNER_TEMP/orch/tokens.mjs" plan-revise "$RUNNER_TEMP/claude-execution-output.json"
       - name: codex CLI 0.177.1 (cache)
         if: steps.prep.outputs.skip == 'false' && vars.ORCH_CODEX != 'off' && vars.ORCH_CODEX_DEV != 'off'
         uses: actions/cache@v4

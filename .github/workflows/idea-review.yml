@@ -135,6 +135,14 @@ jobs:
         id: cp
         if: steps.prep.outputs.skip == 'false'
         run: node scripts/orch/idea-review.mjs claude-prompt
+      - name: Model (idea-review, 모델 정책 models.mjs)
+        id: model
+        if: steps.prep.outputs.skip == 'false'
+        run: node scripts/orch/models.mjs idea-review
+        env:
+          ORCH_SONNET: ${{ vars.ORCH_SONNET }}
+          ORCH_OPUS: ${{ vars.ORCH_OPUS }}
+          ORCH_FABLE: ${{ vars.ORCH_FABLE }}
       - name: Claude opinion and synthesis
         id: claude
         if: steps.prep.outputs.skip == 'false'
@@ -147,8 +155,12 @@ jobs:
           prompt: ${{ steps.cp.outputs.prompt }}
           claude_args: >-
             --max-turns 30
-            --model ${{ (vars.ORCH_OPUS == 'off' && 'sonnet') || 'opus' }}
+            ${{ steps.model.outputs.args }}
             --allowedTools "Read,Glob,Grep,Write,Bash(ls:*),Bash(git log:*),Bash(mkdir:*)"
+      - name: Token use (idea-review, 실행 요약)
+        if: always() && steps.prep.outputs.skip == 'false'
+        continue-on-error: true
+        run: node scripts/orch/tokens.mjs idea-review "$RUNNER_TEMP/claude-execution-output.json"
 
       - name: Post opinion
         if: always() && steps.prep.outputs.skip == 'false'
