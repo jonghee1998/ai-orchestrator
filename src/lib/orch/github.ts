@@ -151,8 +151,9 @@ const COMPARE_MAX_COMMITS = 250;
  * (구별하려고 API 를 더 부르지 않는다).
  * Any other failure or a response without a commits array → mode 'unknown'. count is null unless mode is 'batch'.
  */
-async function readDeployPending(f: Fetch, token: string, repo: string): Promise<{ mode: DeployMode; count: number | null }> {
-  const unknown = { mode: "unknown" as const, count: null };
+async function readDeployPending(f: Fetch, token: string, repo: string): Promise<{ mode: DeployMode; count: number | null; complete: boolean }> {
+  // complete=false only when the request itself failed (not 404): a malformed answer is still a complete read.
+  const unknown = { mode: "unknown" as const, count: null, complete: true };
   try {
     const j = (await call(f, token, "GET", `/repos/${repo}/compare/prod-deployed...main`)) as
       | { commits?: CompareCommit[]; total_commits?: unknown }
@@ -165,7 +166,7 @@ async function readDeployPending(f: Fetch, token: string, repo: string): Promise
     } else if (commits.length >= COMPARE_MAX_COMMITS) {
       return unknown;
     }
-    if (commits.length === 0) return { mode: "batch", count: 0 };
+    if (commits.length === 0) return { mode: "batch", count: 0, complete: true };
     const isSha = (v: unknown): v is string => typeof v === "string" && v !== "";
     const bySha = new Map<string, string[]>();
     for (const c of commits) {
@@ -189,9 +190,10 @@ async function readDeployPending(f: Fetch, token: string, repo: string): Promise
       const parents: string[] = bySha.get(cur)!;
       cur = parents.length === 0 ? undefined : parents[0];
     }
-    return { mode: "batch", count: seen.size };
+    return { mode: "batch", count: seen.size, complete: true };
   } catch (e) {
-    return { mode: e instanceof GitHubError && e.status === 404 ? "direct" : "unknown", count: null };
+    const missing = e instanceof GitHubError && e.status === 404;
+    return { mode: missing ? "direct" : "unknown", count: null, complete: missing };
   }
 }
 
@@ -266,7 +268,8 @@ async function readRetro(f: Fetch, token: string, repo: string): Promise<RetroVi
 }
 
 /** 진행 중·대기 중인 Actions 실행에서 AI 작업만(한 번씩, 최근 30개). */
-async function readAiJobs(f: Fetch, token: string, repo: string): Promise<AiJob[]> {
+// complete=false when one of the two listings failed (the other one's jobs are still shown).
+async function readAiJobs(f: Fetch, token: string, repo: string): Promise<{ jobs: AiJob[]; complete: boolean }> {
   const res = await Promise.allSettled(["in_progress", "queued"].map((s) => call(f, token, "GET", `/repos/${repo}/actions/runs?status=${s}&per_page=30`)));
   const failed = res.find((r): r is PromiseRejectedResult => r.status === "rejected");
   if (failed && res.every((r) => r.status === "rejected")) throw failed.reason;
@@ -282,10 +285,19 @@ async function readAiJobs(f: Fetch, token: string, repo: string): Promise<AiJob[
       out.push(j);
     }
   }
-  return out;
+  return { jobs: out, complete: !failed };
 }
 
 export async function readRepo(repo: string, env: Env, f: Fetch = fetch): Promise<RepoView> {
+  return (await readRepoDetailed(repo, env, f)).view;
+}
+
+/**
+ * readRepo plus complete: true only when every read succeeded (failures the view hides as errors or fallbacks make it
+ * false). Normal 'missing' answers — patchnotes/roadmap 404, compare 404 ('direct') and the reads skipped for this
+ * repo kind — still count as complete. The 60-second cache (repoCache.ts) stores complete results only.
+ */
+export async function readRepoDetailed(repo: string, env: Env, f: Fetch = fetch): Promise<{ view: RepoView; complete: boolean }> {
   const token = readToken(env);
   const self = isSelfRepo(repo, env);
   const limit = createLimiter(4);
@@ -299,9 +311,15 @@ export async function readRepo(repo: string, env: Env, f: Fetch = fetch): Promis
   // 404 = this project has no roadmap file (not an error). describe() lumps 403 and 404 together, so compare directly.
   const roadmapMissing = roadmap.status === "rejected" && roadmap.reason instanceof GitHubError && roadmap.reason.status === 404;
   const isSelf = isSelfRepo(repo, env);
-  return {
+  const complete =
+    [runs, sw, usage, plans, ideas, pending, jobs, retro, homepage].every((r) => r.status === "fulfilled")
+    && (roadmap.status === "fulfilled" || roadmapMissing)
+    && (notes.status === "fulfilled" || notesMissing)
+    && (pending.status === "fulfilled" && pending.value.complete)
+    && (jobs.status === "fulfilled" && jobs.value.complete);
+  const view: RepoView = {
     repo,
-    aiJobs: jobs.status === "fulfilled" ? jobs.value : [],
+    aiJobs: jobs.status === "fulfilled" ? jobs.value.jobs : [],
     usage: usage.status === "fulfilled" ? usage.value : null,
     retro: retro.status === "fulfilled" ? retro.value : null,
     runs: runs.status === "fulfilled" ? runs.value : [],
@@ -326,6 +344,7 @@ export async function readRepo(repo: string, env: Env, f: Fetch = fetch): Promis
       : notes.reason instanceof PatchNotesFormatError ? notes.reason.message : describe(notes.reason),
     isSelf,
   };
+  return { view, complete };
 }
 
 /**

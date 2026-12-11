@@ -196,27 +196,49 @@ export async function readCodexLive(env: Env, nowMs = Date.now(), f: Fetch = fet
   }
 }
 
-let cache: { at: number; value: CodexLiveResult } | null = null;
+let cache: { at: number; no: number; value: CodexLiveResult } | null = null;
 /** One read at a time per server instance, so overlapping requests never refresh the same token twice. */
-let inflight: Promise<CodexLiveResult> | null = null;
+let inflight: { no: number; promise: Promise<CodexLiveResult> } | null = null;
+/** Read start number (each new read gets ++started). */
+let started = 0;
+/** started at the last login completed on this instance: reads numbered <= loginNo began before that login. */
+let loginNo = 0;
 
-/** Cached for GET polling (60 s, failures too); force for 지금 확인. null = cannot store a login here. */
+/**
+ * Cached for GET polling (60 s, failures too); force for 지금 확인 and ?fresh=1. null = cannot store a login here.
+ * Normal calls reuse the cache or join a running read only when it started after the last login on this instance.
+ * force never reuses the cache or a read started before the call; it waits for such a read and then starts (or joins)
+ * a newer one, so two reads never run at once on one instance and a token refresh never overlaps.
+ */
 export async function codexLive(env: Env, force = false, nowMs = Date.now(), f: Fetch = fetch): Promise<CodexLiveResult | null> {
   if (!env.ORCH_GITHUB_TOKEN?.trim() || !key(env)) return null;
-  if (inflight) return inflight;
-  if (!force && cache && nowMs - cache.at >= 0 && nowMs - cache.at < CODEX_CACHE_MS) return cache.value;
-  const run = readCodexLive(env, nowMs, f);
-  inflight = run;
+  const need = started;
+  for (;;) {
+    const running = inflight;
+    if (force) {
+      if (running && running.no > need) return running.promise;
+    } else {
+      if (cache && cache.no > loginNo && nowMs - cache.at >= 0 && nowMs - cache.at < CODEX_CACHE_MS) return cache.value;
+      if (running && running.no > loginNo) return running.promise;
+    }
+    if (!running) break;
+    await running.promise.catch(() => undefined);
+    // An awaiting caller resumes only after the finally below cleared inflight, so the loop sees the next state.
+  }
+  const no = ++started;
+  const promise = readCodexLive(env, nowMs, f);
+  const mine = { no, promise };
+  inflight = mine;
   try {
-    const r = await run;
-    if (!cache || nowMs >= cache.at) cache = { at: nowMs, value: r };
+    const r = await promise;
+    if (no > loginNo && (!cache || no > cache.no)) cache = { at: nowMs, no, value: r };
     return r;
   } finally {
-    if (inflight === run) inflight = null;
+    if (inflight === mine) inflight = null;
   }
 }
 
-export function resetCodexCacheForTest(): void { cache = null; inflight = null; unsaved = null; }
+export function resetCodexCacheForTest(): void { cache = null; inflight = null; unsaved = null; started = 0; loginNo = 0; }
 
 // ------------------------------------------------------------------ device login (admin only)
 
@@ -257,5 +279,6 @@ export async function pollDeviceLogin(deviceAuthId: string, userCode: string, en
   const auth: CodexAuth = { v: 1, idToken: t.id_token, accessToken: t.access_token, refreshToken: t.refresh_token, accountId: accountIdFrom(t.id_token, t.access_token), lastRefresh: new Date(nowMs).toISOString() };
   try { await writeVariable(selfRepo(env), CODEX_VAR, seal(auth, env), env, f); } catch { return { ok: false, error: "로그인 정보 저장 실패" }; }
   cache = null;
+  loginNo = started;
   return { ok: true, status: "done" };
 }

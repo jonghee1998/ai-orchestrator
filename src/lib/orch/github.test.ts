@@ -2,7 +2,8 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import path from "node:path";
 import Module from "node:module";
-import { ArchitectureFormatError, approvePlan, createIdea, GitHubError, createLimiter, readArchitecture, readRepo } from "./github";
+import { ArchitectureFormatError, approvePlan, createIdea, GitHubError, createLimiter, readArchitecture, readRepo, readRepoDetailed } from "./github";
+import { resetRepoCacheForTest } from "./repoCache";
 import { parsePlan, planHash, type PlanComment, type PlanIssue } from "./plans";
 import { ARCH_MAX_BYTES, SELF_REPO, mergedSwitches } from "./model";
 import { cookieName, csrfToken, issueSession } from "../session/session";
@@ -152,6 +153,8 @@ async function withRoute(env: Record<string, string | undefined>, i: PlanIssue, 
   const saved = Object.fromEntries(keys.map((k) => [k, process.env[k]]));
   const savedFetch = globalThis.fetch;
   const g = fakeGitHub(i, [], opts);
+  resetRepoCacheForTest();
+  resetCodexCacheForTest();
   try {
     for (const k of keys) delete process.env[k];
     for (const [k, v] of Object.entries(env)) if (v !== undefined) process.env[k] = v;
@@ -832,4 +835,223 @@ test("createLimiter: runs at most max at once, starts the rest in order", async 
   })));
   assert.equal(peak, 2);
   assert.deepEqual(order, [0, 1, 2, 3, 4]);
+});
+
+// ---------------------------------------------------------------- readRepoDetailed: complete (캐시 저장 여부)
+
+type LiveState = { commentsStatus: number; compareStatus: number; queuedStatus: number; usageStale: boolean; codexAuth: string | null };
+/** Every readRepo request answered normally (unless state says otherwise); records every request. */
+function liveGitHub(st: LiveState) {
+  const calls: Call[] = [];
+  const f = (async (url: string | URL, init?: RequestInit) => {
+    const u = new URL(String(url));
+    const method = init?.method ?? "GET";
+    calls.push({ method, path: u.host + u.pathname + u.search, body: init?.body ? String(init.body) : undefined });
+    const json = (status: number, j: unknown) => new Response(JSON.stringify(j), { status, headers: { "content-type": "application/json" } });
+    if (u.hostname === "auth.openai.com" && u.pathname.endsWith("/deviceauth/token")) return json(200, { authorization_code: "test-ac", code_verifier: "test-cv" });
+    if (u.hostname === "auth.openai.com" && u.pathname === "/oauth/token") return json(200, { id_token: jwt(ACCOUNT), access_token: jwt({ exp: Math.floor(Date.now() / 1000) + 86400, ...ACCOUNT }), refresh_token: "test-rt-login" });
+    if (u.hostname === "chatgpt.com") return json(200, WHAM);
+    const codexVar = `/repos/${SELF_REPO}/actions/variables/CODEX_LIVE_AUTH`;
+    if (u.pathname === codexVar && method === "GET") return st.codexAuth ? json(200, { name: "CODEX_LIVE_AUTH", value: st.codexAuth }) : json(404, { message: "Not Found" });
+    if (u.pathname === codexVar && method === "PATCH") {
+      if (!st.codexAuth) return json(404, {});
+      st.codexAuth = JSON.parse(String(init!.body)).value;
+      return new Response(null, { status: 204 });
+    }
+    if (u.pathname === `/repos/${SELF_REPO}/actions/variables` && method === "POST") { st.codexAuth = JSON.parse(String(init!.body)).value; return json(201, {}); }
+    const m = /^\/repos\/([^/]+\/[^/]+)(\/.*)?$/.exec(u.pathname);
+    if (!m) return json(404, { message: "Not Found" });
+    const repo = m[1];
+    const rest = m[2] ?? "";
+    if (method === "POST" && rest === "/issues/7/labels") return json(200, [{ name: "orch:go" }]);
+    if (method === "POST" && rest === "/actions/workflows/usage.yml/dispatches") return new Response(null, { status: 204 });
+    if (method !== "GET") return json(404, { message: "Not Found" });
+    if (rest === "") return json(200, { homepage: null });
+    if (rest === "/issues") {
+      const labels = u.searchParams.get("labels");
+      if (labels === "orch:usage") return json(200, st.usageStale ? [{ body: STALE_USAGE }] : []);
+      if (labels) return json(200, []);
+      if (u.searchParams.get("state") === "open" && repo === REPO) return json(200, [{ ...issue(), comments: 1 }]);
+      return json(200, []);
+    }
+    if (rest === "/issues/7") return json(200, issue());
+    if (rest === "/issues/7/comments") return json(st.commentsStatus, st.commentsStatus === 200 ? [] : { message: "x" });
+    if (rest === "/actions/variables") return json(200, { total_count: 0, variables: [] });
+    if (rest.startsWith("/compare/")) return json(st.compareStatus, { message: "x" });
+    if (rest === "/actions/runs") return json(u.searchParams.get("status") === "queued" ? st.queuedStatus : 200, { total_count: 0, workflow_runs: [] });
+    if (rest === "/actions/workflows/usage.yml/runs") return json(200, { total_count: 0, workflow_runs: [] });
+    return json(404, { message: "Not Found" }); // docs/*.json: no file
+  }) as typeof fetch;
+  return { f, calls };
+}
+const STALE_USAGE = "<!-- orch-usage:v1 " + JSON.stringify({ v: 1, updatedAt: "2020-01-01T00:00:00Z" }) + " -->";
+const healthy = (over: Partial<LiveState> = {}): LiveState => ({ commentsStatus: 200, compareStatus: 404, queuedStatus: 200, usageStale: false, codexAuth: null, ...over });
+/** Requests readRepo makes (not usage.yml runs/dispatch, the Codex variable or OpenAI). */
+const repoReads = (calls: Call[]) => calls.filter((c) => c.path.startsWith("api.github.com/repos/") && !c.path.includes("/usage.yml/") && !c.path.includes("CODEX_LIVE_AUTH") && c.method === "GET");
+
+test("readRepoDetailed: notes/roadmap 404 and compare 404 only → complete true; deployMode direct", async () => {
+  const g = liveGitHub(healthy());
+  const r = await readRepoDetailed(REPO, ENV, g.f);
+  assert.equal(r.complete, true);
+  assert.equal(r.view.deployMode, "direct");
+  assert.equal(r.view.plans.length, 1);
+  assert.ok(g.calls.some((c) => c.path.endsWith("/contents/docs/roadmap.json")) && g.calls.some((c) => c.path.endsWith("/contents/docs/patchnotes.json")));
+  assert.deepEqual(r.view, await readRepo(REPO, ENV, g.f));
+});
+
+test("readRepoDetailed: plan comments 500, compare 500 or only queued runs 500 → complete false, same RepoView as readRepo", async () => {
+  const cases: [string, Partial<LiveState>][] = [["comments", { commentsStatus: 500 }], ["compare", { compareStatus: 500 }], ["queued", { queuedStatus: 500 }]];
+  for (const [name, over] of cases) {
+    const g = liveGitHub(healthy(over));
+    const r = await readRepoDetailed(REPO, ENV, g.f);
+    assert.equal(r.complete, false, name);
+    assert.deepEqual(r.view, await readRepo(REPO, ENV, g.f), name);
+    if (name === "comments") assert.ok(r.view.plansError);
+    if (name === "compare") assert.equal(r.view.deployMode, "unknown");
+    if (name === "queued") assert.deepEqual(r.view.aiJobs, [], "in_progress result kept (empty)");
+  }
+});
+
+// ---------------------------------------------------------------- route GET: 저장소별 60초 캐시 · fresh=1 · POST 무효화 · readAt
+
+type GetRepo = { repo: string; readAt: unknown; plansError: string | null; plans: unknown[] };
+type GetBody = { readAt?: unknown; repos: GetRepo[]; codexLive: { ok: boolean } | null };
+type LiveHarness = { get: (q?: string) => Promise<GetBody>; post: (b: unknown) => Promise<Response>; calls: Call[] };
+async function withLive(env: Record<string, string | undefined>, st: LiveState, run: (h: LiveHarness) => Promise<void>) {
+  const keys = ["ORCH_REPOS", "GITHUB_REPO", "ORCH_GITHUB_TOKEN", "GITHUB_READ_TOKEN", "GITHUB_TOKEN", "CONTROL_ADMIN_TOKEN", "CONTROL_READ_TOKEN", "ORCH_SELF_REPO", "ORCH_CLAUDE_TOKEN"];
+  const saved = Object.fromEntries(keys.map((k) => [k, process.env[k]]));
+  const savedFetch = globalThis.fetch;
+  const g = liveGitHub(st);
+  resetRepoCacheForTest();
+  resetCodexCacheForTest();
+  try {
+    for (const k of keys) delete process.env[k];
+    for (const [k, v] of Object.entries(env)) if (v !== undefined) process.env[k] = v;
+    globalThis.fetch = g.f;
+    const { GET, POST } = await import("../../app/api/orch/route");
+    const h = { "x-admin-token": ADMIN };
+    const get = async (q = "") => {
+      const r = await GET(new Request(`http://localhost/api/orch${q}`, { headers: h }));
+      assert.equal(r.status, 200);
+      return (await r.json()) as GetBody;
+    };
+    const post = (b: unknown) => POST(new Request("http://localhost/api/orch", { method: "POST", headers: { "content-type": "application/json", ...h }, body: JSON.stringify(b) }));
+    await run({ get, post, calls: g.calls });
+  } finally {
+    globalThis.fetch = savedFetch;
+    for (const k of keys) if (saved[k] === undefined) delete process.env[k]; else process.env[k] = saved[k];
+    resetRepoCacheForTest();
+    resetCodexCacheForTest();
+  }
+}
+const tick = () => new Promise((r) => setTimeout(r, 5));
+
+test("route GET cache: second GET adds no GitHub request, same repos[i].readAt, no top-level readAt", async () => {
+  await withLive(LIVE, healthy(), async ({ get, calls }) => {
+    const a = await get();
+    const n = calls.length;
+    assert.ok(n > 0);
+    await tick();
+    const b = await get();
+    assert.equal(calls.length, n, "no GitHub request on the cached GET");
+    assert.equal(typeof a.repos[0].readAt, "number");
+    assert.equal(b.repos[0].readAt, a.repos[0].readAt);
+    assert.equal("readAt" in a, false);
+    assert.equal("readAt" in b, false);
+  });
+});
+
+test("route GET cache: two repos each carry their own readAt (one re-read, the other cached)", async () => {
+  const OTHER = "o/s";
+  const st = healthy({ commentsStatus: 500 }); // only REPO has a plan Issue → only REPO's read is incomplete
+  await withLive({ ...LIVE, ORCH_REPOS: `${REPO},${OTHER}` }, st, async ({ get }) => {
+    const a = await get();
+    assert.deepEqual(a.repos.map((r) => [r.repo, typeof r.readAt]), [[REPO, "number"], [OTHER, "number"]]);
+    st.commentsStatus = 200;
+    await tick();
+    const b = await get();
+    assert.ok((b.repos[0].readAt as number) > (a.repos[0].readAt as number), "REPO read again");
+    assert.equal(b.repos[1].readAt, a.repos[1].readAt, "OTHER from cache");
+  });
+});
+
+test("route GET ?fresh=1 bypasses the cache and repos[i].readAt grows", async () => {
+  await withLive(LIVE, healthy(), async ({ get, calls }) => {
+    const a = await get();
+    const n = repoReads(calls).length;
+    await tick();
+    const b = await get("?fresh=1");
+    assert.ok(repoReads(calls).length > n, "read again");
+    assert.ok((b.repos[0].readAt as number) > (a.repos[0].readAt as number));
+    const m = repoReads(calls).length;
+    const c = await get();
+    assert.equal(repoReads(calls).length, m, "fresh result stored for later GETs");
+    assert.equal(c.repos[0].readAt, b.repos[0].readAt);
+  });
+});
+
+test("route POST approve → next GET reads again", async () => {
+  await withLive(LIVE, healthy(), async ({ get, post, calls }) => {
+    await get();
+    const r = await post({ action: "approve", repo: REPO, issue: 7, hash: H });
+    assert.equal(r.status, 200);
+    const n = repoReads(calls).length;
+    await get();
+    assert.ok(repoReads(calls).length > n);
+  });
+});
+
+test("route GET: plan comments 500 → plansError not cached; next GET recovers with the plan", async () => {
+  const st = healthy({ commentsStatus: 500 });
+  await withLive(LIVE, st, async ({ get }) => {
+    const a = await get();
+    assert.ok(a.repos[0].plansError);
+    st.commentsStatus = 200;
+    const b = await get();
+    assert.equal(b.repos[0].plansError, null);
+    assert.equal(b.repos[0].plans.length, 1);
+  });
+});
+
+test("route GET: compare 500 or only queued runs 500 → next GET requests it again", async () => {
+  const cases: [Partial<LiveState>, string][] = [[{ compareStatus: 500 }, "/compare/"], [{ queuedStatus: 500 }, "/actions/runs?status=queued"]];
+  for (const [over, match] of cases) {
+    await withLive(LIVE, healthy(over), async ({ get, calls }) => {
+      await get();
+      assert.equal(calls.filter((c) => c.path.includes(match)).length, 1, match);
+      await get();
+      assert.equal(calls.filter((c) => c.path.includes(match)).length, 2, match);
+    });
+  }
+});
+
+test("route GET: stale usage snapshot → usage.yml runs requested again on a cached GET (no readRepo request)", async () => {
+  await withLive(LIVE, healthy({ usageStale: true }), async ({ get, calls }) => {
+    const runs = () => calls.filter((c) => c.path.includes("/actions/workflows/usage.yml/runs")).length;
+    await get();
+    assert.equal(runs(), 1);
+    const n = repoReads(calls).length;
+    await get();
+    assert.equal(runs(), 2);
+    assert.equal(repoReads(calls).length, n);
+  });
+});
+
+test("route GET Codex: another instance logged in → normal GET may keep the old value, ?fresh=1 gives ok", async () => {
+  const st = healthy();
+  await withLive(LIVE, st, async ({ get }) => {
+    assert.equal((await get()).codexLive?.ok, false, "needsLogin cached");
+    st.codexAuth = codexLogin();
+    assert.equal((await get()).codexLive?.ok, false, "cached on this instance");
+    assert.equal((await get("?fresh=1")).codexLive?.ok, true);
+  });
+});
+
+test("route GET Codex: codex-login-poll done → GET ?fresh=1 gives ok", async () => {
+  await withLive(LIVE, healthy(), async ({ get, post }) => {
+    assert.equal((await get()).codexLive?.ok, false);
+    const r = await post({ action: "codex-login-poll", deviceAuthId: "dev_test", userCode: "ABCD-1234" });
+    assert.deepEqual(await r.json(), { ok: true, status: "done" });
+    assert.equal((await get("?fresh=1")).codexLive?.ok, true);
+  });
 });
