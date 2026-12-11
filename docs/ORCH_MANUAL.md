@@ -196,7 +196,7 @@ GitHub 저장소 **Settings → Secrets and variables → Actions → Variables*
 | G4 | 저장소 | 순찰마다, `BOT_PAT`이 있으면(2.23.2) | `BOT_PAT` 쓰기 권한·만료(14일 전) 점검, 문제면 `orch:token` Issue 하나, 고치면 닫음 |
 | G5 | 저장소 | 순찰마다, `BOT_PAT`이 있으면(2.23.7) | 빠진 설정 점검(Secret·main 보호 규칙·엔진 라벨), 라벨은 만들고 나머지는 고칠 곳 링크와 함께 `orch:setup` Issue 하나, 고치면 닫음 |
 
-**설정 점검(G5, 2.23.7)**: 새 프로젝트 설정은 사람이 직접 넣고(2026-12-11 사용자 결정), 빠진 것은 순찰이 찾아 알립니다. 호출 파일 `orchestrator.yml`이 `check_secrets: true`와 두 Secret을 넘기면 엔진 워크플로가 값 대신 `ORCH_HAS_CLAUDE_TOKEN`·`ORCH_HAS_CODEX_KEY`(yes/no)만 엔진에 줍니다. 예전 호출 파일은 빈 값이라 Secret은 "모름"으로 두고 알리지 않습니다. main 보호 규칙은 허브 `docs/projects.json`에 있는 저장소만 `GET /rules/branches/main`으로 읽어 삭제 막기·강제 푸시 막기·`requiredChecks`를 비교합니다(시험장처럼 목록에 없으면 안 봄). 엔진 라벨(`orch:go` 등)은 없으면 바로 만듭니다. 목록·규칙을 못 읽은 순찰은 열린 Issue를 닫지 않습니다(`scripts/orch/setup-check.mjs`).
+**설정 점검(G5, 2.23.7)**: 새 프로젝트 설정은 사람이 직접 넣고(2026-12-11 사용자 결정), 빠진 것은 순찰이 찾아 알립니다. 호출 파일 `orchestrator.yml`이 `check_secrets: true`와 두 Secret을 넘기면 엔진 워크플로가 값 대신 `ORCH_HAS_CLAUDE_TOKEN`·`ORCH_HAS_CODEX_KEY`(yes/no)만 엔진에 줍니다. 예전 호출 파일은 빈 값이라 Secret은 "모름"으로 두고 알리지 않습니다. main 보호 규칙은 허브 `docs/projects.json`에 있는 저장소만 `GET /rules/branches/main`(ruleset)과 `GET /branches/main`(예전 방식 브랜치 보호 — 삭제·강제 푸시는 기본으로 막힘, 필수 검사 이름을 못 읽으면 "모름")으로 읽어 삭제 막기·강제 푸시 막기·`requiredChecks`를 비교합니다(시험장처럼 목록에 없으면 안 봄). 엔진 라벨(`orch:go` 등)은 없으면 바로 만듭니다. 목록·규칙을 못 읽은 순찰은 열린 Issue를 닫지 않습니다(`scripts/orch/setup-check.mjs`).
 
 규칙을 바꾸거나 더할 때는 `reconcile.mjs`의 표와 이 표를 같이 고치고, `reconcile.test.mjs`에 걸리는 예와 안 걸리는 예를 하나씩 넣습니다(테스트가 셋이 맞는지 확인). 새 타이머 상수나 잠들어 기다리는 잡, 새 cron은 테스트가 막습니다.
 

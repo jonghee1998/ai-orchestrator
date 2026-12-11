@@ -6,6 +6,7 @@
 //   1) Secret 있음: 호출 파일이 check_secrets: true 를 넘기면 엔진 워크플로가 값 대신 있음/없음만 env로 준다(값은 절대 안 넘김).
 //      예전 호출 파일(넘기지 않음)은 '모름'으로 두고 알리지 않는다.
 //   2) main 보호 규칙: 허브 docs/projects.json에 있는 저장소만. 삭제 막기·강제 푸시 막기·requiredChecks가 필수 검사에 다 있는지.
+//      ruleset(Settings → Rules)과 예전 방식 브랜치 보호(Settings → Branches)를 둘 다 본다.
 //   3) 엔진 라벨: 없으면 만든다(사람에게 묻지 않음).
 // 문제가 있으면 orch:setup Issue 하나를 열거나 고치고, 다 고쳐지면 닫는다. 확인을 못 한 항목은 알리지도, 닫지도 않는다.
 
@@ -39,6 +40,22 @@ export function readRules(rules) {
     forcePush: list.some((r) => r.type === "non_fast_forward"),
     checks: [...checks],
   };
+}
+
+/**
+ * 예전 방식 브랜치 보호(Settings → Branches, GET /branches/main)를 ruleset 읽기(readRules)에 더한다 — Claude 대체 검수 #496.
+ * /rules/branches/main은 ruleset만 돌려주므로, 예전 방식으로만 보호한 저장소가 "다 빠졌다"는 거짓 알림을 받지 않게.
+ * 예전 방식 보호는 따로 허용하지 않는 한 삭제·강제 푸시를 막는다(GitHub 기본). 필수 검사 이름을 못 읽으면 null(모름).
+ * protected는 ruleset만 있어도 true다(실제 네 저장소 모두 protected:true, protection.enabled:false) — 예전 방식인지는 protection.enabled로 본다.
+ */
+export function mergeClassic(rules, branch) {
+  if (!branch?.protected) return rules;
+  const p = branch.protection;
+  if (p && p.enabled === false) return rules;                       // ruleset만으로 보호됨
+  if (!p) return rules.deletion || rules.forcePush || rules.checks.length ? rules : null;   // 보호 내용을 못 봄 — ruleset도 없으면 모름
+  const contexts = p.required_status_checks?.contexts;
+  if (!Array.isArray(contexts)) return null;
+  return { deletion: true, forcePush: true, checks: [...new Set([...rules.checks, ...contexts])] };
 }
 
 /**
@@ -103,7 +120,7 @@ export async function checkSetup({ gh, repo, codex = true, env = process.env, lo
   try { entry = registryEntry(await loadRegistry(gh), repo); }
   catch (e) { unsure = true; log(`setup check: registry read failed: ${e.message}`); }
   if (entry) {
-    try { rules = readRules(await gh.get("/rules/branches/main")); }
+    try { rules = mergeClassic(readRules(await gh.get("/rules/branches/main")), await gh.get("/branches/main")); if (!rules) unsure = true; }
     catch (e) { unsure = true; log(`setup check: rules read failed: ${e.message}`); }
   }
   // Secret 모름(예전 호출 파일)은 unsure로 치지 않는다 — 그 호출 파일로는 Secret 문제를 연 적도 없으니 닫는 데 걸림이 아니다.

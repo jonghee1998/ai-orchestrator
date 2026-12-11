@@ -61,6 +61,7 @@ function fakeGitHub() {
       return json(200, { content: Buffer.from(JSON.stringify(db.registry ?? { projects: [] })).toString("base64") });
     }
     if (p === "/rules/branches/main") return json(200, db.mainRules ?? []);
+    if (p === "/branches/main") return json(200, db.mainBranch ?? { name: "main", protected: false });
     if (p === "/labels" && method === "GET") return paged([...db.labels].map((name) => ({ name })));
     if (p === "/labels" && method === "POST") {
       if (db.labels.has(body.name)) return json(422, { message: "exists" });
@@ -2018,13 +2019,18 @@ test("2.23.7 setup check: labels are made; missing secrets and main rules open o
     assert.equal(setupIssues().length, 1, "registry unreadable -> not taken as fixed");
     db.failRegistry = false;
 
-    db.mainRules = [{ type: "deletion" }, { type: "non_fast_forward" },
-      { type: "required_status_checks", parameters: { required_status_checks: [{ context: "pii" }, { context: "test" }] } }];
+    db.mainBranch = { name: "main", protected: true, protection: { enabled: true } };
     await fire("schedule", {});
-    assert.equal(setupIssues().length, 0, "fixed -> closed by the next patrol");
+    assert.equal(setupIssues().length, 1, "old-style protection with unreadable checks -> unknown, kept open");
+
+    // 예전 방식 보호(Settings → Branches)로 고쳐도 닫힌다(Claude 대체 검수 #496).
+    db.mainRules = [];
+    db.mainBranch = { name: "main", protected: true, protection: { enabled: true, required_status_checks: { contexts: ["pii", "test"] } } };
+    await fire("schedule", {});
+    assert.equal(setupIssues().length, 0, "fixed (old-style protection) -> closed by the next patrol");
   } finally {
     setEnv(saved.c, saved.k);
-    db.registry = null; db.mainRules = null; db.failRegistry = false;
+    db.registry = null; db.mainRules = null; db.mainBranch = null; db.failRegistry = false;
   }
 });
 

@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";
-import { readSecretFlags, readRules, setupProblems, registryEntry, ensureEngineLabels, ENGINE_LABELS } from "./setup-check.mjs";
+import { readSecretFlags, readRules, mergeClassic, setupProblems, registryEntry, ensureEngineLabels, ENGINE_LABELS } from "./setup-check.mjs";
 
 test("readSecretFlags: yes/no only; an old caller (empty) is unknown, never 'missing'", () => {
   assert.equal(readSecretFlags({}), null);
@@ -16,6 +16,24 @@ test("readRules reads deletion, force push and every required check from the bra
     { type: "required_status_checks", parameters: { required_status_checks: [{ context: "test" }] } },
     { type: "required_status_checks", parameters: { required_status_checks: [{ context: "pii" }] } }]);
   assert.deepEqual(r, { deletion: true, forcePush: true, checks: ["test", "pii"] });
+});
+
+test("mergeClassic: old-style branch protection counts (blocks delete/force push by default, its checks join the ruleset's); unreadable checks -> unknown", () => {
+  const none = readRules([]);
+  assert.equal(mergeClassic(none, { protected: false }), none, "not protected the old way -> rulesets only");
+  // 실제 응답(2026-12-11, 네 저장소 모두): ruleset만 있어도 protected:true, protection.enabled:false — 예전 방식으로 치면 빈 규칙이 가려진다.
+  const real = { protected: true, protection: { enabled: false, required_status_checks: { checks: [], contexts: [], enforcement_level: "off" } } };
+  assert.equal(mergeClassic(none, real), none, "rulesets-only protection is not old-style protection");
+  assert.deepEqual(setupProblems({ repo: "o/r", entry: { requiredChecks: ["test"] }, rules: mergeClassic(none, real) }).length, 1, "so an empty ruleset is still told");
+  assert.equal(mergeClassic(none, { protected: true }), null, "protected, details hidden, no ruleset -> unknown");
+  const some = { deletion: true, forcePush: true, checks: ["test"] };
+  assert.equal(mergeClassic(some, { protected: true }), some, "details hidden but rulesets found -> rulesets");
+  assert.deepEqual(mergeClassic(none, { protected: true, protection: { enabled: true, required_status_checks: { contexts: ["test", "pii"] } } }),
+    { deletion: true, forcePush: true, checks: ["test", "pii"] });
+  assert.deepEqual(mergeClassic({ deletion: true, forcePush: false, checks: ["db"] }, { protected: true, protection: { enabled: true, required_status_checks: { contexts: ["test"] } } }).checks, ["db", "test"]);
+  assert.equal(mergeClassic(none, { protected: true, protection: { enabled: true } }), null, "protected but checks unreadable -> unknown, not 'missing'");
+  const r = mergeClassic(none, { protected: true, protection: { enabled: true, required_status_checks: { contexts: ["test", "pii"] } } });
+  assert.deepEqual(setupProblems({ repo: "o/r", entry: { requiredChecks: ["test", "pii"] }, rules: r }), [], "properly protected the old way -> no false alarm");
 });
 
 test("setupProblems: each gap is one line with what breaks and a link; unknowns say nothing", () => {
