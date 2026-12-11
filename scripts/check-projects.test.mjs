@@ -152,3 +152,35 @@ test("A1: UI project needs an https Website (homepage) for the dashboard link; h
   assert.equal(appLinkCheck({ ...p, role: "hub" }, null), null);
   assert.equal(appLinkCheck({ ...p, ui: false }, null), null);
 });
+
+test("U2: 화면 테스트가 읽는 파일이 screensSkipPaths에 걸리면 FAIL, 빼면 통과 (대시보드 #165 재발 방지)", () => {
+  const d = makeProject();
+  fs.mkdirSync(path.join(d, "scripts/screens"), { recursive: true });
+  fs.writeFileSync(path.join(d, "docs/INGEST.md"), "x");
+  fs.writeFileSync(path.join(d, "docs/OTHER.md"), "x");
+  fs.writeFileSync(path.join(d, "scripts/screens/api.mjs"), "const doc = readFileSync(new URL('../../docs/INGEST.md', import.meta.url));\nconst u = 'https://example.com/a.md'; const n = 'docs/none.md';\n");
+  const map = (skip) => fs.writeFileSync(path.join(d, "docs/impact-map.json"), JSON.stringify({ envDoc: "docs/ORCH_MANUAL.md", rules: [], screensSkipPaths: skip }));
+  map(["docs/**"]);
+  let r = byId(checkProject(PROJ, d, reg));
+  assert.equal(r["U2 화면 건너뛰기"].level, "FAIL");
+  assert.match(r["U2 화면 건너뛰기"].text, /docs\/INGEST\.md\(scripts\/screens\/api\.mjs, docs\/\*\*\)/);
+  map(["docs/OTHER.md"]);
+  r = byId(checkProject(PROJ, d, reg));
+  assert.equal(r["U2 화면 건너뛰기"].level, "OK", "URL·없는 파일은 세지 않음");
+  assert.match(r["U2 화면 건너뛰기"].text, /1개/);
+});
+
+test("U2: 화면 스크립트가 import하는 코드(와 그 import)도 건너뛰기에 걸리면 FAIL", () => {
+  const d = makeProject();
+  fs.mkdirSync(path.join(d, "scripts/screens"), { recursive: true });
+  fs.mkdirSync(path.join(d, "lib"), { recursive: true });
+  fs.writeFileSync(path.join(d, "scripts/screens/f.mjs"), 'import { a } from "../../lib/a.mjs";\n');
+  fs.writeFileSync(path.join(d, "lib/a.mjs"), 'import { b } from "./b.mjs";\nconst skipMe = readFileSync("docs/OTHER.md");\n');
+  fs.writeFileSync(path.join(d, "lib/b.mjs"), "export const b = 1;\n");
+  fs.writeFileSync(path.join(d, "docs/OTHER.md"), "x");
+  fs.writeFileSync(path.join(d, "docs/impact-map.json"), JSON.stringify({ envDoc: "docs/ORCH_MANUAL.md", rules: [], screensSkipPaths: ["lib/b.mjs", "docs/**"] }));
+  const r = byId(checkProject(PROJ, d, reg));
+  assert.equal(r["U2 화면 건너뛰기"].level, "FAIL");
+  assert.match(r["U2 화면 건너뛰기"].text, /lib\/b\.mjs\(lib\/a\.mjs, lib\/b\.mjs\)/);
+  assert.doesNotMatch(r["U2 화면 건너뛰기"].text, /OTHER/, "import한 코드가 읽는 데이터 파일은 세지 않음");
+});

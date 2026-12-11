@@ -199,3 +199,9 @@ _작성: 2026-12-11 PM(Claude). 근거: 구조 진단 문서(2026-12-11), 회고
 - 새 프로젝트는 동시 실행 설정이 필요 없다(NEW_PROJECT 8번에서 뺌).
 - 카나리 시험 계획을 경로가 다른 두 스텝(`needs: []`)으로 바꿔 매 엔진이 동시 실행까지 거친 뒤에만 `engine-stable`이 된다. 시험장 run이 동시 실행(`parallel`≥2) 없이 끝나면 통과가 아니다.
 - 재발 방지: `core.test` 기본값 2·끄는 값, `flow.test` 변수 없이 레인·`1`이면 순차·끝까지 `parallel` 유지, `canary.test` 시험 계획이 기본값으로 동시 실행되는지·동시 실행 없이 끝나면 실패.
+
+## 화면 테스트 건너뛰기 점검 U2 (2026-12-11)
+
+- 대시보드 전환 PR(#165)의 `screensSkipPaths`가 `docs/**`였는데 화면 테스트 `scripts/screens/api-ingest.mjs`가 `docs/INGEST_V2.md`를 읽었다. 그 문서만 바뀐 PR은 화면 테스트 없이 통과할 수 있었다(대시보드 #168에서 고침).
+- 같은 점검을 허브에 돌리니 허브 `scripts/screens/fixtures.mjs`가 import하는 `scripts/orch/core.mjs`·`plan-review.mjs`·`idea-review.mjs`(와 그 import `reconcile.mjs`·`github.mjs`)가 `scripts/orch/**`에 걸려 있었다. 허브 목록을 엔진 파일 하나씩으로 바꾸고 이 다섯 개는 뺐다.
+- 재발 방지: `check-projects` U2 — `scripts/screens/`의 스크립트가 문자열로 가리키는 저장소 파일과, import를 따라간 코드 파일이 `screensSkipPaths`에 걸리면 ❌. 테스트 `check-projects.test`(걸리면 FAIL·빼면 통과·URL과 없는 파일은 세지 않음), 허브 자신 점검 테스트.
