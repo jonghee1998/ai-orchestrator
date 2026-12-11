@@ -143,3 +143,10 @@ test("2.72.0 이미 된 일은 다시 계획하지 않음: 분석·계획 지시
   assert.match(p, /보호 경로를 바꿔야 하는 일\(PM PR 몫\)은 고르지 않는다/);
   assert.match(p, /NEXT_NONE/);
 });
+
+test("2.75.0 계획 지시가 구현 AI가 쓸 수 없는 경로(.claude/)를 스텝에 넣지 말라고 함 (퀀트 #384)", () => {
+  const p = claudePrompt({ repo: "o/r", facts: "" });
+  assert.match(p, /구현 AI가 쓸 수 없는 경로\(2\.75\.0\)/);
+  assert.match(p, /`\.claude\/` 아래 파일/);
+  assert.match(p, /스텝·done_when에 넣지 말고 계획 본문에 사람 할 일로/);
+});
