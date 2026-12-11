@@ -531,9 +531,13 @@ async function start(run, sender) {
   if (st?.status === "blocked" && st.blockKind === "final") {
     // A low-risk run that only stopped on a main conflict goes back to the automatic path once the conflict is gone.
     // 자동 모드(ORCH_AUTO)면 위험도와 상관없이 자동 반영 경로로(소유자가 최종 승인을 맡김, 2026-11-24·12-03 결정).
-    const auto = /충돌/.test(st.reason ?? "") && (SW().auto || (st.risk === "low" && run.plan.auto_merge !== false));
+    // 2.81.1: 자동 모드면 이유(충돌·CI 실패 등)와 상관없이 바로 자동 경로로. 전에는 충돌이 아니면 '사용자 반영 대기'로 갔다가
+    // 순찰(R9 autoFinal)이 다시 자동으로 돌려 5~89분을 헛기다렸다(12-04~12-11 ai-teaching·Quant 7번, Quant #363 두 번).
+    const conflict = /충돌/.test(st.reason ?? "");
+    const auto = SW().auto || (conflict && st.risk === "low" && run.plan.auto_merge !== false);
     await save(run, { status: auto ? "finalizing" : "awaiting_merge", reason: null, ...pinNow() },
-      auto ? `▶️ 충돌이 풀려 자동 반영 경로로 돌아갑니다. 최종 PR #${st.finalPr}의 CI가 통과하면 반영합니다.`
+      auto ? (conflict ? `▶️ 충돌이 풀려 자동 반영 경로로 돌아갑니다. 최종 PR #${st.finalPr}의 CI가 통과하면 반영합니다.`
+        : `▶️ 자동 모드라 자동 반영 경로로 돌아갑니다. 최종 PR #${st.finalPr}의 CI가 통과하면 반영합니다.`)
         : `▶️ 자동 반영을 멈추고 사용자 반영 대기로 바꿨습니다. 최종 PR #${st.finalPr}을 확인해 주세요.`);
     await setLabels(run.n, [C.LABELS.run], [C.LABELS.blocked]);
     if (auto) await watchOne(run.n);
