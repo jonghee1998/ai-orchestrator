@@ -21,7 +21,7 @@
 1. **저장소 생성** — 공개/비공개를 정합니다.
    - 실데이터(개인정보·실제 주소·키)가 들어갈 수 있으면 비공개.
    - 공개 저장소는 GitHub Actions 시간이 무제한, 비공개는 월 한도가 있으므로 엔진이 자주 도는 프로젝트는 공개가 유리합니다. 공개로 할 때는 문서·테스트 픽스처에 실데이터를 쓰지 않습니다.
-2. **엔진 설치** — 허브에서 `node scripts/sync-engine.mjs 새저장소경로`로 엔진 호출 파일을 씁니다(현재 엔진 <!-- gen:engine-version -->2.23.1<!-- /gen:engine-version -->, 엔진 2.16.0부터, 목록은 `docs/projects.json`의 `engine`). 엔진 본문(`scripts/orch/`와 `.github/workflows/engine-*.yml`)은 **허브에만** 있고, 프로젝트는 허브의 `engine-stable` 브랜치가 가리키는 엔진을 그때그때 받아 씁니다. 그래서 엔진을 고쳐도 프로젝트마다 동기화 PR을 낼 필요가 없고, 새 엔진은 엔진 시험장에서 카나리를 통과한 뒤에만 `engine-stable`로 옮겨집니다([ORCH_MANUAL 11장](ORCH_MANUAL.md#11-구조정책-변경은-하나의-작업)).
+2. **엔진 설치** — 허브에서 `node scripts/sync-engine.mjs 새저장소경로`로 엔진 호출 파일을 씁니다(현재 엔진 <!-- gen:engine-version -->2.23.2<!-- /gen:engine-version -->, 엔진 2.16.0부터, 목록은 `docs/projects.json`의 `engine`). 엔진 본문(`scripts/orch/`와 `.github/workflows/engine-*.yml`)은 **허브에만** 있고, 프로젝트는 허브의 `engine-stable` 브랜치가 가리키는 엔진을 그때그때 받아 씁니다. 그래서 엔진을 고쳐도 프로젝트마다 동기화 PR을 낼 필요가 없고, 새 엔진은 엔진 시험장에서 카나리를 통과한 뒤에만 `engine-stable`로 옮겨집니다([ORCH_MANUAL 11장](ORCH_MANUAL.md#11-구조정책-변경은-하나의-작업)).
    - 프로젝트에 쓰는 것: `.github/workflows/`의 공통 엔진 호출 파일 13개: `claude-review.yml`, `claude-work.yml`, `cleanup-branches.yml`, `codex-keepalive.yml`, `codex-login.yml`, `final-sync.yml`, `orchestrator.yml`, `plan-next.yml`, `plan-review.yml`, `plan-revise.yml`, `pm-merge.yml`, `pm-unblock.yml`, `wait.yml`. 각 파일은 트리거·동시 실행 그룹만 갖고 `uses: jonghee1998/ai-orchestrator/.github/workflows/engine-<이름>.yml@engine-stable`로 허브 본문을 부릅니다. 직접 고치지 않습니다(점검 E2가 허브와 글자 단위로 비교). 엔진이 호출 파일의 입력을 늘리면(예: 2.17.0 `claude-review.yml`의 `reviewer` 입력과 Codex 잠금용 `BOT_PAT`) 호출 파일을 다시 써서 반영한 뒤 그 엔진이 `engine-stable`이 되어야 합니다 — 순서가 바뀌면 엔진이 없는 입력으로 검수를 불러 실패합니다.
      - `scripts/orch/`는 두지 않습니다(옛 방식 복사본이 있으면 `sync-engine`이 지움). 관문 `gate.mjs`, 정합성 검사 `doc-sync.mjs`, 개인정보 검사 `pii-scan.mjs`는 허브 엔진 액션으로 받습니다: 단계 `- uses: jonghee1998/ai-orchestrator/.github/actions/orch-engine@engine-stable` 다음에 `node "$RUNNER_TEMP/orch/doc-sync.mjs"`처럼 부릅니다.
      - 허브 전용(프로젝트에는 설치하지 않음): `usage.yml`(사용량은 계정 전체라 한 곳에서만), `idea-review.yml`(아이디어함은 허브에만), `retro.yml`(주간 회고 — 등록부 `docs/projects.json`의 모든 프로젝트를 허브에서 한 번에 보므로, 10번 등록부에 올리면 다음 회고부터 자동 포함), `canary.yml`(엔진 카나리 — 허브 main의 엔진을 시험장에서 돌려 보고 `engine-stable`을 옮김).
@@ -35,7 +35,7 @@
    - `docs/ORCH_MANUAL.md`: 허브 매뉴얼 링크 + 이 저장소만의 차이 + **'## 이 저장소 설정'** 표(형식은 허브 매뉴얼 8장 표, 고유 Secrets·Variables·외부 서비스 환경변수의 이름·위치·쓰는 곳 — 값은 쓰지 않음, 확인 안 된 설정은 '미확인').
    - `docs/impact-map.json`: 구조 변경 ↔ 문서 규칙(`rules`), 설정표 위치(`envDoc`), 앱 코드 폴더(`codeDirs`), 프로젝트 예외.
    - `docs/PM_HANDOFF.md`: 절 '## 현재 상태'·'## 결정한 것'·'## 장애·원인'·'## 다음 할 일'.
-4. **Secrets** — 설정 위치와 권한은 [ORCH_MANUAL 8장 '처음 한 번 설정'](ORCH_MANUAL.md#8-처음-한-번-설정-저장소마다) 표를 따릅니다: `CLAUDE_CODE_OAUTH_TOKEN`, `BOT_PAT`, `CODEX_AUTH_KEY`(Codex 사용량, [사용량](ORCH_MANUAL.md#사용량은-어떻게-재나요) 절).
+4. **Secrets** — `BOT_PAT`은 모든 저장소에 같은 토큰(All repositories·No expiration)을 넣는 것을 권장합니다(2026-12-11). 넣은 뒤 첫 순찰(G4)이 쓰기 권한을 확인하고, 빠졌으면 `orch:token` Issue를 엽니다. 설정 위치와 권한은 [ORCH_MANUAL 8장 '처음 한 번 설정'](ORCH_MANUAL.md#8-처음-한-번-설정-저장소마다) 표를 따릅니다: `CLAUDE_CODE_OAUTH_TOKEN`, `BOT_PAT`, `CODEX_AUTH_KEY`(Codex 사용량, [사용량](ORCH_MANUAL.md#사용량은-어떻게-재나요) 절).
 5. **외부 PR 승인 설정** — Settings → Actions → General에서 외부 기여자 PR의 워크플로는 승인 후에만 실행되게 둡니다(공개 저장소 필수).
 6. **라벨** — `orch:*` 라벨은 첫 실행 때 자동 생성되지만, 사용자가 처음 `orch:go`를 붙이려면 미리 있어야 합니다. **라벨이 없으면 PM이 만듭니다.**
 7. **상황판 등록** — 상황판 서버 설정 `ORCH_REPOS`에 저장소를 추가하고, `ORCH_GITHUB_TOKEN`에 새 저장소 권한을 더합니다. 필요한 권한은 [ORCH_MANUAL 10장 토큰 권한 표](ORCH_MANUAL.md#10-모바일-상황판-ai-orchestrator-앱)를 따릅니다.

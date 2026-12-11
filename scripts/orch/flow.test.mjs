@@ -18,7 +18,7 @@ function fakeGitHub() {
   const ts = () => new Date((clock = Math.max(clock + 1, Date.now()))).toISOString();
   db.later = async () => { while (Date.now() <= clock) await new Promise((r) => setTimeout(r, 5)); };
   const json = (status, body) => new Response(body === undefined ? null : JSON.stringify(body), {
-    status, headers: { "content-type": "application/json" },
+    status, headers: { "content-type": "application/json", ...(db.tokenExpiry ? { "github-authentication-token-expiration": db.tokenExpiry } : {}) },
   });
 
   db.newIssue = (body, user = OWNER, extra = {}) => {
@@ -42,6 +42,15 @@ function fakeGitHub() {
     const paged = (arr) => json(200, page > 1 ? [] : arr);
     let m;
 
+    // 2.23.2 토큰 점검: db.tokenDeny = 권한 이름 Set(이 토큰이 못 쓰는 것). 틀린 본문은 권한이 있으면 422.
+    const denied = (perm) => db.tokenDeny?.has(perm) && method !== "GET";
+    if (p === "/issues" && method === "POST") {
+      if (denied("Issues")) return json(403, { message: "Resource not accessible by personal access token" });
+      if (!body?.title) return json(422, { message: "title wasn't supplied" });
+      return json(201, db.newIssue(body.body, OWNER, { title: body.title, labels: (body.labels ?? []).map((name) => ({ name })) }));
+    }
+    if (p === "/pulls" && method === "POST" && (denied("Pull requests") || !body?.head)) return json(denied("Pull requests") ? 403 : 422, {});
+    if (p === "/git/refs" && method === "POST" && (denied("Contents") || body?.ref === "refs/heads/orch-token-probe")) return json(denied("Contents") ? 403 : 422, {});
     if (p === "/graphql") return json(200, { data: { repository: { pullRequest: { reviewThreads: { nodes: [] } } } } });
     if (p === "/labels" && method === "POST") {
       if (db.labels.has(body.name)) return json(422, { message: "exists" });
@@ -1791,4 +1800,32 @@ test("S7 2.23.1: a stale issue read inside the run lock is re-read; if it stays 
   } finally {
     for (const [k, v] of [["ORCH_READ_RETRIES", saved.r], ["ORCH_READ_WAIT_MS", saved.w]]) { if (v === undefined) delete process.env[k]; else process.env[k] = v; }
   }
+});
+
+test("2.23.2 token check: the patrol opens one orch:token issue for a missing permission or a near expiry, keeps it quiet, closes it when fixed", async () => {
+  const tokenIssues = () => Object.values(db.issues).filter((i) => i.state === "open" && i.labels.some((l) => l.name === "orch:token"));
+  await fire("schedule", {});
+  assert.equal(tokenIssues().length, 0, "a healthy token with no expiry header -> nothing");
+
+  db.tokenDeny = new Set(["Contents"]);
+  await fire("schedule", {});
+  await fire("schedule", {});
+  assert.equal(tokenIssues().length, 1, "one issue, not one per patrol");
+  assert.match(tokenIssues()[0].body, /Contents 쓰기 권한이 없습니다/);
+
+  db.tokenDeny = new Set();
+  db.tokenExpiry = new Date(Date.now() + 5 * 86_400_000).toISOString().replace("T", " ").replace(/\.\d+Z$/, " UTC");
+  await fire("schedule", {});
+  assert.equal(tokenIssues().length, 1);
+  assert.match(tokenIssues()[0].body, /만료됩니다\([45]일 남음\)/, "same issue now tells the expiry");
+  assert.doesNotMatch(tokenIssues()[0].body, /Contents/);
+
+  db.tokenExpiry = null;
+  await fire("schedule", {});
+  assert.equal(tokenIssues().length, 0, "fixed -> closed by the next patrol");
+
+  db.tokenDeny = new Set(["Issues"]);
+  await fire("schedule", {});
+  assert.equal(tokenIssues().length, 0, "cannot write issues -> only an ::error:: log (the engine itself fails visibly)");
+  db.tokenDeny = null;
 });
