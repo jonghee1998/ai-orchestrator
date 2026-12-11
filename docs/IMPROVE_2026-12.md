@@ -357,3 +357,9 @@ _작성: 2026-12-11 PM(Claude). 근거: 구조 진단 문서(2026-12-11), 회고
 - 재발 방지: `screen-routes.test`(경로 만들기·대조·예외·CLI로 main 실패·스텝 경고·넣으면 통과), `check-projects.test` U3.
 - 같이(12-12 밤): 화면 테스트 파일이 있어도 package.json에 `screens` 스크립트가 없으면 CI `screens` 잡(`npm run screens`)이 "Missing script"로 실패한다(퀀트 #468 첫 CI). doc-sync가 화면 테스트가 있는 저장소에서 이 스크립트(`scripts/screens/run.mjs`를 부름)를 확인해 스텝 PR에서도 막고(어차피 CI가 실패하므로), `check-projects` U3는 FAIL. 재발 방지: `screensScriptProblem` 테스트 8줄, CLI·U3 테스트, 변이 4개 잡음.
 - 이어서: 퀀트 화면 테스트(#468, 화면 9개)와 ai-teaching 관리자 화면 3개를 여는 검사(#286)를 올림 — 반영되면 U3 경고 0.
+
+## 건강검진에 안 쓰는 환경변수 (2026-12-12, 밤샘 점검)
+
+- 진단: 안 쓰는 환경변수(엔진 2.35.0 S2)는 주 1회 회고의 프로젝트 점검에서만 보여, 이름을 지우거나 새로 남긴 것을 일주일 뒤에야 알았다.
+- 상황판 2.49.0: `health.yml`이 등록 저장소를 토큰 없이 얕게 받고(공개 저장소라 열쇠가 필요 없음), `health.mjs` `unusedEnvAt`이 S2와 같은 `envViolations`로 판정해 🟡. 받기 실패·impact-map 없음은 건너뜀. 지금 네 저장소 모두 0개.
+- 재발 방지: `health.test`(같은 판정·받기 실패 건너뜀·🟡만·멘션 없음·main이 받은 폴더를 넘김·워크플로가 토큰 없이 받음), 변이 확인.
