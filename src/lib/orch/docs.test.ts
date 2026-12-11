@@ -625,7 +625,16 @@ test("docs W: BOT_PAT.md 사용처 표 = secrets.BOT_PAT 쓰는 워크플로, �
   assert.ok(actual.length > 0, "secrets.BOT_PAT 를 쓰는 워크플로가 하나도 없음(검사 대상이 비어 있음)");
   const s1 = section(botPat, "## 1.", "## ");
   assert.ok(s1, "BOT_PAT.md 에 '## 1.' 절 없음");
-  const listed = [...new Set([...s1.matchAll(/`([\w.-]+\.yml)`/g)].map((m) => m[1]))].sort();
+  // 표의 첫 번째 열(워크플로 칸)에서만 이름을 뽑는다 — 다른 칸(설명)에 나오는 이름은 세지 않는다
+  const tableRows = lines(s1).filter((l) => l.startsWith("|"));
+  assert.ok(tableRows.length >= 3, "BOT_PAT.md 1절에 사용처 표 없음");
+  const firstCells = tableRows.slice(2).map((l) => l.split("|")[1].trim());
+  const badCells = firstCells.filter((c) => !/^`[\w.-]+\.yml`$/.test(c));
+  assert.deepEqual(badCells, [], "1절 표 첫 열은 백틱으로 감싼 워크플로 파일 이름 하나여야 함");
+  const listedAll = firstCells.map((c) => c.slice(1, -1));
+  const dup = listedAll.filter((f, i) => listedAll.indexOf(f) !== i);
+  assert.deepEqual(dup, [], `1절 표에 같은 워크플로 행이 두 번 있음: ${dup.join(", ")}`);
+  const listed = [...new Set(listedAll)].sort();
   const missing = actual.filter((f) => !listed.includes(f));
   const stale = listed.filter((f) => !actual.includes(f));
   assert.deepEqual({ missing, stale }, { missing: [], stale: [] }, `BOT_PAT.md 1절 표가 실제와 다름 — 빠짐: ${missing.join(", ") || "없음"} / 남음: ${stale.join(", ") || "없음"}`);
@@ -639,7 +648,7 @@ test("docs W: BOT_PAT.md 사용처 표 = secrets.BOT_PAT 쓰는 워크플로, �
   // (c) 교체 순서
   const s3 = section(botPat, "## 3.", "## ");
   assert.ok(s3, "BOT_PAT.md 에 '## 3.' 절 없음");
-  for (const w of ["https://github.com/settings/personal-access-tokens", "검증 대기", "폐기"]) assert.ok(s3.includes(w), `3절에 '${w}' 없음`);
+  for (const w of ["https://github.com/settings/personal-access-tokens", "검증 대기", "폐기", "큐에 등록"]) assert.ok(s3.includes(w), `3절에 '${w}' 없음`);
 
   // (d) 토큰 접두사 없음 — 접두사는 조각을 이어 만들어 이 파일에도 한 덩어리로 나오지 않게 한다
   const banned = [["gh", "p_"].join(""), ["github", "_pat_"].join(""), ["s", "k-"].join("")];
