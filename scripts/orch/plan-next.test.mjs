@@ -130,3 +130,16 @@ test("2.23.1: the plan prompt asks for paths and needs on every step (so paralle
   assert.match(p, /모든 스텝에 paths/);
   assert.match(p, /needs\(먼저 끝나야 하는 스텝 id/);
 });
+
+// 2026-12-11 허브 #508: 인수인계 '다음 할 일'이 낡아, 이미 2.47.0으로 된 매일 건강 점검을 자동 계획이 다시 만들었다
+test("2.72.0 이미 된 일은 다시 계획하지 않음: 분석·계획 지시 모두 확인하고, 로드맵이 끝나면 인수인계에서 고름", () => {
+  const c = codexPrompt({ repo: "o/r" });
+  assert.match(c, /이미 된 일인지/);
+  assert.match(c, /patchnotes\.ts/);
+  const p = claudePrompt({ repo: "o/r", facts: "" });
+  assert.match(p, /이미 된 일은 다시 계획하지 않는다/);
+  assert.match(p, /이미 됨\(근거: 파일 또는 패치노트 버전\) — 지워 주세요/, "낡은 인수인계는 사람 할 일로 알림");
+  assert.match(p, /phases 가 없거나 빈 배열이거나, 모두 done 이거나 보류\(na\) 단계만/);
+  assert.match(p, /보호 경로를 바꿔야 하는 일\(PM PR 몫\)은 고르지 않는다/);
+  assert.match(p, /NEXT_NONE/);
+});
