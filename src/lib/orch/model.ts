@@ -41,6 +41,8 @@ export interface OrchRun {
   status: OrchStatus;
   statusLabel: string;
   step: number | null;
+  /** Steps in progress now: several when the engine runs steps side by side (2.23.0 lanes), else [step]. */
+  nowSteps: number[];
   total: number;
   passed: number;
   pr: number | null;
@@ -108,6 +110,10 @@ export function parseRun(repo: string, issue: IssueLike): OrchRun | null {
   const status: OrchStatus = raw && STATUSES.has(raw) ? (raw as OrchStatus) : "waiting";
   const passedMap = obj(st?.passed) ?? {};
   const curStep = num(st?.step);
+  // 2.23.0: 병렬 run은 st.lanes의 키가 지금 진행 중인 스텝들이다.
+  const lanes = obj(st?.lanes);
+  const laneIds = lanes ? Object.keys(lanes).map(Number).filter((k) => Number.isInteger(k) && k > 0) : null;
+  const isNow = (id: number) => (laneIds ? laneIds.includes(id) : id === curStep);
   const allPassed = status === "done" || status === "awaiting_merge" || status === "finalizing" || status === "rechecking";
   const runSteps: RunStep[] = [];
   for (const item of steps) {
@@ -115,7 +121,7 @@ export function parseRun(repo: string, issue: IssueLike): OrchRun | null {
     const id = s?.id;
     if (!s || typeof id !== "number" || !Number.isInteger(id)) continue;
     const state: StepState = allPassed || Object.prototype.hasOwnProperty.call(passedMap, String(id)) ? "passed"
-      : status !== "waiting" && status !== "cancelled" && id === curStep ? "current"
+      : status !== "waiting" && status !== "cancelled" && isNow(id) ? "current"
       : "pending";
     const checks = (Array.isArray(s.done_when) ? s.done_when : [])
       .map((c) => str(c))
@@ -145,6 +151,7 @@ export function parseRun(repo: string, issue: IssueLike): OrchRun | null {
     status,
     statusLabel: held && ["implementing", "fixing", "reviewing"].includes(status) ? `대기 · ${STATUS_LABEL[status]}` : STATUS_LABEL[status],
     step: num(st?.step),
+    nowSteps: runSteps.filter((s) => s.state === "current").map((s) => s.id),
     total: steps.length,
     passed: runSteps.filter((s) => s.state === "passed").length,
     steps: runSteps,
@@ -825,4 +832,10 @@ export function parseArchitecture(text: string | null | undefined): Architecture
 export function deployEveryFromVars(vars: { name: string; value: string }[]): number {
   const v = (vars.find((x) => x.name === "ORCH_DEPLOY_EVERY")?.value ?? "").trim();
   return /^\d+$/.test(v) && Number(v) > 0 ? Number(v) : 10;
+}
+
+/** "2번" or, while steps run side by side, "2·3번". null when no step is in progress. */
+export function nowStepsLabel(r: Pick<OrchRun, "status" | "nowSteps">): string | null {
+  if (["done", "awaiting_merge", "finalizing", "rechecking", "waiting", "cancelled"].includes(r.status) || !r.nowSteps.length) return null;
+  return `${r.nowSteps.join("·")}번`;
 }

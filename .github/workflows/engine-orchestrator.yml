@@ -80,3 +80,4 @@ jobs:
           ORCH_PAUSED: ${{ vars.ORCH_PAUSED }}
           ORCH_AUTO: ${{ vars.ORCH_AUTO }}
           ORCH_WINDOW: ${{ vars.ORCH_WINDOW }}
+          ORCH_PARALLEL: ${{ vars.ORCH_PARALLEL }}   # 2.23.0: 경로가 안 겹치는 스텝 동시 진행(기본 1=끔, 최대 4)
