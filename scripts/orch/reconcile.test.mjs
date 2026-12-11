@@ -4,7 +4,7 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { TIMERS, RULES, CATCH_ACTS, needs, reconcile, reconcileRepo, planOpen, recoverMergedDue, finalSyncOverdue, parkedSince, laneIdle, LANE_HALTED } from "./reconcile.mjs";
+import { TIMERS, RULES, CATCH_ACTS, needs, reconcile, reconcileRepo, planOpen, stalePlan, staleRetries, STALE_PLAN_MARK, PLAN_RETRY_MAX, recoverMergedDue, finalSyncOverdue, parkedSince, laneIdle, LANE_HALTED } from "./reconcile.mjs";
 import * as C from "./core.mjs";
 
 const HUB = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..");
@@ -15,6 +15,11 @@ const run = (st, facts, opts = {}) => rules(reconcile(st, facts, { nowMs: NOW, .
 
 // 규칙 id → [걸리는 예, 안 걸리는 예]. 아래 '모든 규칙에 예가 있음' 점검이 RULES와 이 표를 맞춘다.
 const H = { head: "h1", codexResult: "pass", fallback: false, held: false, url: "u" };
+const MARK = "<!-- orch:auto-plan -->";
+// G7 판정 도우미: 기본은 '마지막 감사 수정 필요, 2시간 멈춤'인 자동 계획
+const sp = ({ idle = 180, auto = true, body = `${MARK}\n계획`, labels = [], title = "[plan] a", reviews = [{ round: 1, hash: "h", verdict: "REVISE" }], retries = 0, hash = "h", next = { next: "revise", final: false }, roundsLeft = true, author = "me", owner = "me" } = {}) =>
+  stalePlan({ auto, issue: { number: 155, state: "open", title, body, labels, updated_at: ago(idle), user: { login: author } }, owner, autoMark: MARK, reviews, retries, hash, next, roundsLeft, nowMs: NOW });
+
 const CASES = {
   R1: [() => assert.deepEqual(needs({ status: "reviewing", pr: 5 }, NOW), ["review"]),
        () => assert.deepEqual(needs({ status: "reviewing" }, NOW), [])],
@@ -85,9 +90,9 @@ const CASES = {
         assert.equal(parkedSince({ updatedAt: ago(TIMERS.parkMin) }, NOW), true, "blockedAt 없는 예전 run");
       },
       () => assert.equal(parkedSince({ blockedAt: ago(TIMERS.parkMin - 1), updatedAt: ago(999) }, NOW), false)],
-  G1: [() => assert.deepEqual(rules(reconcileRepo({ auto: true, active: false })), ["G1:startWaiting", "G2:planNext"]),
+  G1: [() => assert.deepEqual(rules(reconcileRepo({ auto: true, active: false })), ["G1:startWaiting", "G2:planNext", "G7:stalePlans"]),
        () => {
-         assert.deepEqual(reconcileRepo({ auto: true, active: true }), []);
+         assert.deepEqual(rules(reconcileRepo({ auto: true, active: true })), ["G7:stalePlans"], "진행 중이면 G1·G2는 안 함");
          assert.deepEqual(reconcileRepo({ auto: false, active: false }), []);
        }],
   R15: [() => {
@@ -116,6 +121,42 @@ const CASES = {
        () => assert.ok(!rules(reconcileRepo({ hasToken: false })).includes("G5:setupCheck"), "Issue를 쓸 토큰이 없으면 건너뜀")],
   G6: [() => assert.deepEqual(rules(reconcileRepo({ hub: true })), ["G6:keeperCheck"], "허브는 할 일이 없어도 지킴이를 봄"),
        () => assert.ok(!rules(reconcileRepo({ hasToken: true, auto: true, pmPrs: 1 })).includes("G6:keeperCheck"), "프로젝트 저장소는 지킴이가 없음")],
+  G7: [() => {
+         // 2026-12-05 ai-teaching #155: 감사 '수정 필요' 뒤 수정 실행이 취소되어 6일 멈춤 → 낡았으니 닫고 새 계획
+         assert.equal(sp({ idle: 6 * 1440 }).act, "close");
+         assert.deepEqual(sp({ idle: TIMERS.planIdleMin }), { act: "revise", final: false, reason: "감사가 수정 필요인데 수정하지 않음" });
+         assert.equal(sp({ next: { next: "revise", final: true } }).final, true, "마지막 라운드면 고친 뒤 바로 시작");
+         assert.equal(sp({ next: { next: "go" } }).act, "go", "감사 OK인데 시작 안 됨");
+         assert.equal(sp({ reviews: [] }).act, "review", "감사가 한 번도 안 돎");
+         assert.equal(sp({ reviews: [{ round: 1, hash: "old" }] }).act, "review", "고친 계획을 감사하지 않음");
+         assert.equal(sp({ reviews: [{ round: 3, hash: "old" }], roundsLeft: false }).act, "close", "감사 라운드를 다 씀");
+         assert.equal(sp({ retries: PLAN_RETRY_MAX }).act, "close", "다시 부르기를 다 씀");
+         assert.equal(sp({ hash: null }).act, "close", "계획 형식 오류");
+         assert.equal(sp({ next: null }).act, "close", "판정 없는 감사");
+         // 2.63.0 검수: 마지막 감사가 실패(ERROR)면 수정을 헛되이 부르지 않고 바로 닫음(next가 revise로 잘못 와도)
+         assert.deepEqual(sp({ reviews: [{ round: 1, hash: "h", verdict: "ERROR" }] }), { act: "close", reason: "마지막 감사가 판정 없이 끝남" }, "실패한 감사 뒤에는 수정을 부르지 않음");
+         assert.equal(sp({ reviews: [{ round: 1, hash: "h" }], next: { next: "go" } }).act, "close", "판정 없는 감사로는 시작하지 않음");
+         assert.ok(rules(reconcileRepo({ auto: true, active: true })).includes("G7:stalePlans"), "run이 돌고 있어도 봄");
+       },
+       () => {
+         assert.equal(sp({ idle: TIMERS.planIdleMin - 1 }), null, "아직 진행 중일 수 있음");
+         assert.equal(sp({ auto: false }), null, "자동 모드가 아니면 사람 몫");
+         assert.equal(sp({ body: "사람이 쓴 계획" }), null, "사람이 쓴 계획은 건드리지 않음");
+         for (const l of ["orch:go", "orch:wait", "orch:run", "orch:blocked", "orch:done", "orch:cancel"]) assert.equal(sp({ labels: [{ name: l }] }), null, `${l}: 이미 시작됐거나 G1이 이어 줄 차례`);
+         // 공개 저장소: 소유자가 아닌 사람이 자동 계획 표시를 흉내 낸 Issue는 다시 잇지 않음(감사·수정·시작 모두)
+         assert.equal(sp({ author: "stranger" }), null, "소유자가 쓴 Issue만");
+         assert.equal(sp({ owner: "" }), null, "소유자를 모르면 손대지 않음");
+         // 다시 부르기 횟수는 순찰 자신(소유자)이 단 표시 댓글만 센다
+         const cm = (login, body = `${STALE_PLAN_MARK}\n🔁`) => ({ user: { login }, body });
+         assert.equal(staleRetries([cm("me"), cm("stranger"), cm("stranger"), cm("me", "그냥 댓글")], "me"), 1);
+         assert.equal(staleRetries([cm("stranger"), cm("stranger")], "me"), 0, "남의 표시로 다시 부르기를 다 쓴 것처럼 만들 수 없음");
+         assert.equal(staleRetries([], undefined), PLAN_RETRY_MAX, "누가 믿을 만한지 모르면 더 부르지 않음");
+         assert.equal(sp({ title: "버그 신고" }), null, "계획이 아님");
+         assert.equal(stalePlan({ auto: true, issue: { state: "open", title: "[plan] a", body: MARK, labels: [], user: { login: "me" } }, owner: "me", autoMark: MARK, hash: "h", next: { next: "go" }, nowMs: NOW }), null, "바뀐 시각을 모르면 멈췄다고 보지 않음");
+         assert.ok(!rules(reconcileRepo({ auto: false, hasToken: true })).includes("G7:stalePlans"));
+         // 일시정지·작업 시간대 밖이면 감사가 건너뛰므로 G7도 쉰다(안 그러면 사람 없이 계획 닫기·새 계획이 되풀이됨)
+         assert.ok(!rules(reconcileRepo({ auto: true, active: true, gated: true })).includes("G7:stalePlans"), "일시정지 중에는 멈춘 계획을 건드리지 않음");
+       }],
   G2: [() => assert.equal(planOpen([{ title: "[plan] a" }], () => true), false, "사람 판단 대기 계획만 있으면 plan-next를 부름"),
        () => {
          assert.equal(planOpen([{ title: "[plan] a" }], () => false), true);

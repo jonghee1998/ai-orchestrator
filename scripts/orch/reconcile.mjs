@@ -17,7 +17,12 @@ export const TIMERS = Object.freeze({
   pmCodexWaitMin: 30,     // pm-merge: PM PR 새 커밋에 @codex review를 부른 뒤 답이 없으면 Claude 대체 검수 (2.22.0에 표로)
   pmReviewRetryMin: 90,   // pm-merge: Claude 대체 검수를 요청했는데 판정이 없으면 다시 요청 (2.22.0에 표로)
   repeatWindowMin: 1440,  // 반복 중단 알림(2.25.0): 이 시간 안에 같은 이유로 두 번 멈추면 orch:alert, 자동 새 계획 멈춤
+  planIdleMin: 120,       // G7(2.63.0): 시작 전 자동 계획이 이만큼 아무 변화 없으면 감사·수정·시작을 다시 부름
+  planStaleMin: 1440,     // G7: 이만큼 멈춘 자동 계획은 내용이 낡았을 수 있어 닫고 새로 씀
 });
+/** G7: 멈춘 자동 계획을 다시 부르는 횟수. 넘으면 닫고 새 계획(plan-next)에 맡긴다. */
+export const PLAN_RETRY_MAX = 2;
+export const STALE_PLAN_MARK = "<!-- orch-stale-plan:v1 -->";
 
 export const minutesSince = (iso, nowMs = Date.now()) => (iso ? (nowMs - Date.parse(iso)) / 60000 : Infinity);
 
@@ -49,6 +54,7 @@ export const RULES = Object.freeze([
   { id: "G4", status: "-", when: "순찰마다, BOT_PAT이 있으면(2.23.2)", then: "BOT_PAT 쓰기 권한·만료(14일 전) 점검, 문제면 orch:token Issue 하나, 고치면 닫음" },
   { id: "G5", status: "-", when: "순찰마다, BOT_PAT이 있으면(2.23.7)", then: "빠진 설정 점검(Secret·main 보호 규칙·엔진 라벨), 라벨은 만들고 나머지는 고칠 곳 링크와 함께 orch:setup Issue 하나, 고치면 닫음" },
   { id: "G6", status: "-", when: "허브에서만, 일시정지가 아니면(2.26.0)", then: "순찰 지킴이(keeper.yml)가 돌거나 기다리는 중이 아니면 띄움" },
+  { id: "G7", status: "-", when: `자동 모드(일시정지·작업 시간대 밖이 아닐 때), 시작 전 자동 계획([plan])이 ${TIMERS.planIdleMin}분째 변화 없음(2.63.0)`, then: `마지막 감사대로 다시 부름(감사·수정·시작, ${PLAN_RETRY_MAX}번까지). 그래도 멈추거나 ${TIMERS.planStaleMin / 60}시간 넘으면 닫고 다음 계획 쓰기` },
 ]);
 
 const WORK = ["implementing", "fixing"];
@@ -170,14 +176,56 @@ export function laneIdle(st) {
  * 저장소 전체 규칙(G1·G2). active: 사람 판단 대기가 아닌 진행 중 run이 있음.
  * G2(planNext)는 G1 뒤에 열린 계획을 다시 읽어 planOpen()이 false일 때만 plan-next를 부른다.
  */
-export function reconcileRepo({ auto = false, active = false, pmPrs = 0, hasToken = false, hub = false } = {}) {
+export function reconcileRepo({ auto = false, active = false, pmPrs = 0, hasToken = false, hub = false, gated = false } = {}) {
   const acts = auto && !active ? [{ rule: "G1", act: "startWaiting" }, { rule: "G2", act: "planNext" }] : [];
   if (pmPrs > 0) acts.push({ rule: "G3", act: "pmMerge" });
   if (hasToken) acts.push({ rule: "G4", act: "tokenCheck" }, { rule: "G5", act: "setupCheck" });
   if (hub) acts.push({ rule: "G6", act: "keeperCheck" });
+  // run이 돌고 있어도 본다(멈춘 계획은 run과 무관하게 다음 계획을 막음). 일시정지·작업 시간대 밖(gated)이면 감사가 건너뛰어
+  // 진행이 생길 수 없으니 아무것도 안 함 — 안 그러면 사람 없이 닫기·새 계획 쓰기가 6시간마다 되풀이됨(2.63.0 검수 지적).
+  if (auto && !gated) acts.push({ rule: "G7", act: "stalePlans" });
   return acts;
 }
 
 /** G2: 사람 판단 대기가 아닌 열린 [plan] Issue가 있나. */
 export const planOpen = (issues, isParked) =>
   (issues ?? []).some((i) => !i.pull_request && String(i.title ?? "").startsWith("[plan]") && !isParked(i));
+
+/**
+ * G7(2.63.0): 시작 전 자동 계획이 멈췄나, 멈췄으면 무엇을 하나.
+ * 2026-12-05 ai-teaching #155: 감사가 '수정 필요'를 냈는데 수정(plan-revise) 실행이 취소되어 아무도 다시 부르지 않았고,
+ * 열린 [plan]이 6일 동안 plan-next를 막았다("열린 계획이 있음"). 이벤트 하나를 놓쳐도 순찰이 다시 이어 준다.
+ * @param issue    열린 Issue (REST)
+ * @param reviews  plan-review.previousReviews(comments) — 감사 라운드(오래된 것부터)
+ * @param retries  이 계획에 G7이 남긴 표시 댓글 수
+ * @param hash     planHash(현재 계획) 또는 계획 형식이 틀렸으면 null
+ * @param next     plan-review.autoNext({ review: 마지막 감사, round, auto: true, plan }) 결과(마지막 감사가 현재 본문일 때만 씀)
+ * @returns null(손대지 않음) | { act: "review"|"revise"|"go"|"close", final?, reason }
+ */
+// orch:wait — start()가 orch:go를 떼고 '선행 계획·진행 중 run·경보' 때문에 미뤄 둔 계획. G1이 이어 주므로 G7은 손대지 않는다.
+export const PLAN_STOP_LABELS = ["orch:go", "orch:wait", "orch:run", "orch:done", "orch:blocked", "orch:cancel"];
+/** G7 표시 댓글 수 — 순찰 자신(소유자 토큰)이 단 것만 센다. 남이 표시를 흉내 내 다시 부르기를 다 쓴 것처럼 만들지 못하게. */
+export function staleRetries(comments, trusted) {
+  if (!trusted) return PLAN_RETRY_MAX;   // 누가 믿을 만한지 모르면 더 부르지 않는다
+  return (comments ?? []).filter((c) => c?.user?.login === trusted && String(c.body ?? "").includes(STALE_PLAN_MARK)).length;
+}
+export function stalePlan({ auto, issue, owner, autoMark, reviews = [], retries = 0, hash = null, next = null, roundsLeft = true, nowMs = Date.now() }) {
+  if (!auto || !issue || issue.pull_request || issue.state !== "open") return null;
+  if (!owner || issue.user?.login !== owner) return null;   // 공개 저장소: 소유자가 아닌 사람이 표시를 흉내 낸 Issue는 다시 잇지 않는다
+  if (!String(issue.title ?? "").startsWith("[plan]") || !String(issue.body ?? "").includes(autoMark)) return null;   // 사람이 쓴 계획은 사람 몫
+  const labels = (issue.labels ?? []).map((l) => (typeof l === "string" ? l : l.name));
+  if (labels.some((l) => PLAN_STOP_LABELS.includes(l))) return null;   // 이미 시작됨 — run 규칙(R·P)이 맡음
+  if (!issue.updated_at) return null;   // 언제 바뀌었는지 모르면 멈췄다고 보지 않는다
+  const idle = minutesSince(issue.updated_at, nowMs);
+  if (idle < TIMERS.planIdleMin) return null;
+  if (idle >= TIMERS.planStaleMin) return { act: "close", reason: `${Math.floor(idle / 60)}시간 동안 진행이 없어 내용이 낡았을 수 있음` };
+  if (retries >= PLAN_RETRY_MAX) return { act: "close", reason: `다시 부르기 ${retries}번에도 진행이 없음` };
+  if (!hash) return { act: "close", reason: "계획 형식이 틀려 감사를 할 수 없음" };
+  const last = reviews.at(-1);
+  if (!last || last.hash !== hash) return roundsLeft ? { act: "review", reason: "바뀐 계획을 아무도 감사하지 않음" } : { act: "close", reason: "감사 라운드를 다 써서 바뀐 계획을 감사할 수 없음" };
+  if (!["OK", "REVISE"].includes(last.verdict)) return { act: "close", reason: "마지막 감사가 판정 없이 끝남" };   // 감사 실패(ERROR)는 같은 계획을 다시 감사해도 건너뛰고 수정도 안 돎 — 바로 닫고 새 계획(2.63.0 검수)
+  if (next?.next === "go") return { act: "go", reason: "감사 OK인데 시작하지 않음" };
+  if (next?.next === "revise") return { act: "revise", final: !!next.final, reason: "감사가 수정 필요인데 수정하지 않음" };
+  return { act: "close", reason: "마지막 감사가 판정 없이 끝남" };
+}
+
