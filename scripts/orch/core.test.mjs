@@ -684,3 +684,35 @@ test("lintPlan: 허용 목록 밖 명령(grep·git rev-parse·pytest 등)을 잡
   // 환경변수 앞붙임 지적과 겹치면 하나만
   assert.equal(C.lintPlan(plan("x", ["A=1 npm test 와 `grep -n x y`"])).length, 1);
 });
+
+test("resolveMarkdownAdds (2.81.0): both sides only added at the same spot → keep ours then theirs; anything else → AI", () => {
+  const doc = (mid) => ["# 제목", "", "기존 줄", ...mid, "", "## 끝"].join("\n");
+  const added = doc(["<<<<<<< HEAD", "## 우리 절", "우리 줄", "||||||| 0d122f3", "=======", "**그쪽 절**: 그쪽 줄", ">>>>>>> origin/main"]);
+  assert.equal(C.resolveMarkdownAdds(added), doc(["## 우리 절", "우리 줄", "**그쪽 절**: 그쪽 줄"]));
+  const blankBase = doc(["<<<<<<< HEAD", "a", "||||||| b", "", "=======", "c", ">>>>>>> m"]);
+  assert.equal(C.resolveMarkdownAdds(blankBase), doc(["a", "c"]), "a base of blank lines counts as empty");
+  const twoHunks = `${doc(["<<<<<<< HEAD", "a", "||||||| b", "=======", "c", ">>>>>>> m"])}\n<<<<<<< HEAD\nx\n||||||| b\n=======\ny\n>>>>>>> m`;
+  assert.equal(C.resolveMarkdownAdds(twoHunks), `${doc(["a", "c"])}\nx\ny`);
+  // one side changed a line (base not empty): Quant #455 '_마지막 갱신_' shape → AI
+  assert.equal(C.resolveMarkdownAdds(doc(["<<<<<<< HEAD", "_갱신: 12-11 A_", "||||||| b", "_갱신: 12-05_", "=======", "_갱신: 12-11 B_", ">>>>>>> m"])), null);
+  // no diff3 base section → cannot tell add from edit → AI
+  assert.equal(C.resolveMarkdownAdds(doc(["<<<<<<< HEAD", "a", "=======", "c", ">>>>>>> m"])), null);
+  assert.equal(C.resolveMarkdownAdds(doc(["<<<<<<< HEAD", "a", "||||||| b", "=======", "c"])), null, "unterminated");
+  assert.equal(C.resolveMarkdownAdds(doc(["=======", "c"])), null, "stray marker");
+  assert.equal(C.resolveMarkdownAdds(doc([])), null, "no conflict → nothing to resolve");
+});
+
+test("autoResolver (2.81.0): patch notes and Markdown only; code and tests stay with the AI", () => {
+  assert.equal(C.autoResolver("src/lib/patchnotes.ts"), C.resolvePatchNotes);
+  assert.equal(C.autoResolver("docs/DATA_SOURCES.md"), C.resolveMarkdownAdds);
+  assert.equal(C.autoResolver("README.MD"), C.resolveMarkdownAdds);
+  for (const f of ["tests/lesson-v2.test.mjs", "app/page.tsx", "docs/architecture.json", "docs/x.md.bak", "", undefined]) assert.equal(C.autoResolver(f), null, String(f));
+});
+
+test("resolvePatchNotes (2.81.0): diff3 markers give the same result as the default style", () => {
+  const e = (v, pr) => `  { version: "${v}", date: "2026-11-21",${pr ? ` pr: ${pr},` : ""} title: "t${v}", items: ["x"] },`;
+  const file = (mid) => ["export const PATCH_NOTES = [", ...mid, e("1.12.0"), "];"].join("\n");
+  assert.equal(C.resolvePatchNotes(file(["<<<<<<< HEAD", e("1.13.0"), "||||||| b", "=======", e("1.12.1"), ">>>>>>> m"])), file([e("1.13.0"), e("1.12.1")]));
+  const prFill = file(["<<<<<<< HEAD", e("1.13.1", 255), "||||||| b", e("1.13.1"), "=======", e("1.13.1"), ">>>>>>> m"]);
+  assert.equal(C.resolvePatchNotes(prFill), file([e("1.13.1", 255)]), "base entry ignored, not duplicated");
+});

@@ -5,7 +5,8 @@ _마지막 갱신: 2026-12-11 (KST)_
 새 대화를 시작하면 PM(Claude)은 이 파일, 사용자 지침 장부 `docs/pm/rules.md`, 각 프로젝트 저장소의 `docs/PM_HANDOFF.md`를 먼저 읽는다. 사용자가 새 지침(일정·하지 마·방식)을 주면 그 자리에서 장부에 원문으로 한 줄 넣고, 주간 점검은 `docs/pm/weekly-review.md`에 남긴다.
 
 ## 현재 상태
-- 상황판 v2.80.0 (엔진 <!-- gen:engine-version -->2.79.0<!-- /gen:engine-version -->). 최근 반영 내용:
+- 상황판 v2.81.0 (엔진 <!-- gen:engine-version -->2.81.0<!-- /gen:engine-version -->). 최근 반영 내용:
+  - 2.81.0 / 엔진 2.81.0 "문서 덧붙이기 충돌 자동 정리": `final-sync`가 diff3로 main을 합치고, `*.md`에서 양쪽이 같은 자리에 덧붙이기만 한 충돌(공통 조상 구간이 빈 경우)은 `resolveMarkdownAdds`가 우리 쪽→main 쪽 순서로 이어 붙임. 같은 줄 고치기는 그대로 AI(`mergeMain`). 근거: 12-11 퀀트 최종 충돌 4번 중 2번(#471·#473)이 이 모양, 한 번에 AI 회차 약 10분.
   - 2.80.0 "건강검진 아침 깨우기": 지킴이(`scripts/keeper.mjs`)가 조용한 시간이 끝난 뒤 첫 깨우기(KST 08:00~08:19, `isMorningTick`, `health.QUIET_UNTIL`)에도 `health.yml`을 부름(3시간 차례와 겹치면 한 번). 2026-12-12 지킴이가 19:50Z에 떠서 07:50 KST 점검이 조용한 시간에 걸려 아침 멘션이 10:50으로 밀릴 뻔함. 같은 PR: '모두 실패' 판정을 이 깨우기에서 부른 수 전체와 비교(전에는 순찰+카나리만 세어 3시간 차례엔 안 맞음). 재발 방지: `keeper.test` 아침 깨우기(경계·하루 정확히 한 번·tick 전달·main 소스).
   - 2.79.0 / 엔진 2.79.0 "셸 명령 하나씩": 구현 규칙 `IMPL_SHELL_ONE`(cd·&&·파이프로 허용 밖 명령을 잇지 않기)과 막힌 명령 모양 기록 `bashShape`(`cd&&node`·`node|tail`). 근거: 12-11 스텝 PR 10개에 거부 15건, 대부분 허용 명령에 허용 밖 명령을 이어 붙인 것. `cd`·`head`·`tail`·`cp` 허용 추가는 권한 확대라 아침 제안으로 남김. 같은 버전에 `FIX_CLASS`(수정 때 같은 종류 반례 함께)·`REVIEW_ALL`(검수 때 찾은 것 모두) — ai-teaching #287 Step 1이 반례 하나씩 6회 FAIL.
   - 2.78.0 "허브 구조 그림 숫자·이름 검사": `scripts/arch-claims.test.mjs`가 `archDiagrams.ts`·`ArchitectureScreen.tsx`의 감사 최대 횟수(`MAX_ROUNDS`), 자동 수정 최대 횟수(`DEFAULT_MAX_RETRIES`), 하루 자동 계획 수(`DEFAULT_DAILY_CAP`), 스텝 수(`MAX_STEPS`), 배포 주기(`deploy.yml` 기본값)와 배포 그림의 환경변수 이름(코드·워크플로가 실제로 읽는지)을 확인. 다른 프로젝트는 doc-sync 구조 지도(2.33.0)가 지키지만 허브 그림은 화면 코드라 지키는 게 없었음(구조 바뀌면 그림도 — 깊은 화면 반영).
