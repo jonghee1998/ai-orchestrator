@@ -61,7 +61,7 @@ jobs:
         run: |
           set -euo pipefail
           d="$RUNNER_TEMP/orch-engine"; rm -rf "$d" "$RUNNER_TEMP/orch"; git init -q "$d"
-          git -C "$d" fetch -q --depth 1 --filter=blob:none https://github.com/jonghee1998/ai-orchestrator.git "$ENGINE_REF"
+          for i in 1 2 3; do git -C "$d" fetch -q --depth 1 --filter=blob:none https://github.com/jonghee1998/ai-orchestrator.git "$ENGINE_REF" && break; [ "$i" = 3 ] && exit 1; echo "::warning::엔진 내려받기 실패 ($i/3), 잠시 뒤 다시 시도"; sleep 10; done   # 2.74.0: 잠깐 생기는 403 대비
           git -C "$d" checkout -q FETCH_HEAD -- scripts/orch
           mv "$d/scripts/orch" "$RUNNER_TEMP/orch"
           echo "ORCH_ENGINE_SHA=$(git -C "$d" rev-parse FETCH_HEAD)" >> "$GITHUB_ENV"
@@ -294,7 +294,7 @@ jobs:
         run: |
           set -euo pipefail
           d="$RUNNER_TEMP/orch-engine"; rm -rf "$d" "$RUNNER_TEMP/orch"; git init -q "$d"
-          git -C "$d" fetch -q --depth 1 --filter=blob:none https://github.com/jonghee1998/ai-orchestrator.git "$ENGINE_REF"
+          for i in 1 2 3; do git -C "$d" fetch -q --depth 1 --filter=blob:none https://github.com/jonghee1998/ai-orchestrator.git "$ENGINE_REF" && break; [ "$i" = 3 ] && exit 1; echo "::warning::엔진 내려받기 실패 ($i/3), 잠시 뒤 다시 시도"; sleep 10; done   # 2.74.0: 잠깐 생기는 403 대비
           git -C "$d" checkout -q FETCH_HEAD -- scripts/orch
           mv "$d/scripts/orch" "$RUNNER_TEMP/orch"
           echo "ORCH_ENGINE_SHA=$(git -C "$d" rev-parse FETCH_HEAD)" >> "$GITHUB_ENV"

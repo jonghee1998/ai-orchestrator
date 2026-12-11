@@ -43,3 +43,34 @@ test("workflow-lint: 허브 워크플로에는 run 셸 안에 바로 쓴 값이 
   }
   assert.deepEqual(bad, [], "값은 env:로 넘기고 셸에서 \"$이름\"으로 읽기");
 });
+
+test("엔진 내려받기는 실패하면 세 번까지 다시 시도한다(엔진 2.74.0 재발 방지)", () => {
+  // 계기: 2026-12-11 허브·개인 대시보드 순찰이 허브 엔진 내려받기에서 잠깐 생긴 403 한 번에 그대로 실패했다. 쉬는 시간은 고정값(변수만큼 잠자기는 2.21.0 규칙이 막음).
+  const dir = path.join(ROOT, ".github/workflows");
+  const bad = [];
+  let seen = 0;
+  for (const f of fs.readdirSync(dir).filter((x) => /\.ya?ml$/.test(x))) {
+    fs.readFileSync(path.join(dir, f), "utf8").split("\n").forEach((l, i) => {
+      if (!/git -C "\$d" fetch .*ai-orchestrator\.git/.test(l)) return;
+      seen++;
+      if (!/^\s*for i in 1 2 3; do git -C "\$d" fetch .*&& break; \[ "\$i" = 3 \] && exit 1;.*sleep .*; done/.test(l)) bad.push(`${f}:${i + 1}`);
+    });
+  }
+  assert.ok(seen >= 10, `엔진 내려받기 줄을 찾아야 함 (찾은 수 ${seen})`);
+  assert.deepEqual(bad, [], "엔진 내려받기는 for i in 1 2 3 … && break … sleep 으로 감싸기");
+});
+
+test("다시 시도 고리는 실제로 세 번째에 성공하면 이어가고, 세 번 다 실패하면 멈춘다", async () => {
+  const { execFileSync } = await import("node:child_process");
+  const os = await import("node:os");
+  const line = fs.readFileSync(path.join(ROOT, ".github/workflows/engine-orchestrator.yml"), "utf8").split("\n").find((l) => /for i in 1 2 3; do git -C "\$d" fetch/.test(l)).trim();
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "retry-"));
+  const run = (failTimes) => {
+    // 가짜 git: 앞의 failTimes번은 실패, 그 다음 성공. sleep은 바로 끝나게.
+    const script = `set -euo pipefail\nc=0\ngit(){ c=$((c+1)); [ "$c" -gt ${failTimes} ]; }\nsleep(){ :; }\nd=x; ENGINE_REF=main\n${line}\necho "ok $c"`;
+    try { return execFileSync("bash", ["-c", script], { cwd: tmp, stdio: "pipe" }).toString().trim().split("\n").pop(); } catch (e) { return `exit ${e.status}`; }
+  };
+  assert.equal(run(0), "ok 1");
+  assert.equal(run(2), "ok 3");
+  assert.equal(run(3), "exit 1");
+});
