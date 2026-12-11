@@ -479,3 +479,9 @@ _작성: 2026-12-11 PM(Claude). 근거: 구조 진단 문서(2026-12-11), 회고
 - 실측: Quant run #408(run 브랜치 12-09)의 스텝 PR CI가 테스트 870개를 병렬 없이 485초·733초(실행 48866423918·48870027540). 같은 때 main 기준(#461·#463 반영 뒤)은 1596개를 `-n auto`로 212초(48874503257). 스텝 PR CI는 스텝 브랜치를 run 브랜치에 합친 상태로 도는데, run 브랜치가 옛 main이라 CI 설정·테스트도 옛것이었다.
 - 엔진 2.82.0: `prepare`(implement)가 스텝 브랜치를 만들기 전에 `run-catchup.mjs`로 run 브랜치가 main을 품는지 보고, 아니면 diff3로 합친다. 충돌이 없거나 `autoResolver`(최종 PR 동기화와 같은 패치노트·Markdown 덧붙이기 정리)로 모두 풀리면 run 브랜치에 push, 아니면 합치기를 취소하고 옛 run 브랜치에서 시작(전과 같음). push가 다른 레인에 밀리면 강제하지 않고 지금의 run 브랜치에서 시작. `start_sha`는 그 뒤에 잡아 보호 경로·도구 검사는 Claude 변경만 본다. 최종 PR의 파일 목록은 `compare main...run`(세 점)이라 합친 main 내용은 섞이지 않는다. 끄기 `ORCH_RUN_CATCHUP=off`.
 - 재발 방지: `run-catchup.test`(실제 git, bare origin: main이 앞서면 합쳐 push하고 새 CI 설정이 보임 / 이미 최신이면 push 안 함 / 진짜 충돌이면 그대로·작업 트리 깨끗 / Markdown 덧붙이기 충돌은 정리해 push / 다른 레인이 먼저 push하면 강제 없이 그 커밋에서 시작 / `main.mjs`가 이 함수로 시작점을 정하는지). 변이: 최신 판정 빼기·push 빼기·강제 push·abort 빼기·해결기 끄기·연결 빼기 각각 1~3 fail.
+
+## 고치지 못한 계획의 헛 다시 부르기 (2026-12-12, 밤샘 점검 — 병목)
+- 실측: PM 자동 수정이 "고친 계획을 쓰지 못했습니다: 목표(goal)가 바뀜"으로 멈춘 계획 — Personal-dashboard #183(15:23→, 8시간 예상), 허브 #508(15:07→19:37, 4.5시간), 허브 #357(11-25). 그 뒤 순찰 G7은 "수정이 안 됨"으로 보고 `plan-revise`를 2시간마다 두 번 불렀지만 plan-revise는 같은 라운드 표시가 있어 "이미 반영함"으로 건너뜀. 그동안 열린 `[plan]`이 plan-next를 막음("열린 계획이 있음").
+- 엔진 2.82.1: `reconcile.reviseNoted`(소유자 댓글 첫 줄이 `<!-- orch:pm-auto --> round:N`)를 `stalePlans`가 넘기고, `stalePlan`은 마지막 감사가 REVISE·해시가 지금 계획과 같고 그 표시가 있으면 20분(`planReviseFailMin`) 뒤 닫는다(다음 계획은 지금 코드 기준으로 새로). 목표 바꾸기 금지 검사는 그대로 둠(풀지는 아침 제안).
+- 재발 방지: `reconcile.test` G7(20분 뒤 닫음·2시간에도 다시 부르지 않음 / 19분·고친 계획·감사 OK·형식 오류는 닫지 않음), `reviseNoted`(plan-revise `noteComment` 실제 모양, 다른 라운드·round:10·남의 댓글·첫 줄 아님 거절, main 연결). 변이 7종(닫기 빼기·시간·해시·판정·includes·작성자·연결) 각각 1 fail.
+

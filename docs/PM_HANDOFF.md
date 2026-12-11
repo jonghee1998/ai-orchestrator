@@ -5,7 +5,8 @@ _마지막 갱신: 2026-12-11 (KST)_
 새 대화를 시작하면 PM(Claude)은 이 파일, 사용자 지침 장부 `docs/pm/rules.md`, 각 프로젝트 저장소의 `docs/PM_HANDOFF.md`를 먼저 읽는다. 사용자가 새 지침(일정·하지 마·방식)을 주면 그 자리에서 장부에 원문으로 한 줄 넣고, 주간 점검은 `docs/pm/weekly-review.md`에 남긴다.
 
 ## 현재 상태
-- 상황판 v2.82.0 (엔진 <!-- gen:engine-version -->2.82.0<!-- /gen:engine-version -->). 최근 반영 내용:
+- 상황판 v2.82.1 (엔진 <!-- gen:engine-version -->2.82.1<!-- /gen:engine-version -->). 최근 반영 내용:
+  - 2.82.1 / 엔진 2.82.1 "고치지 못한 계획 바로 닫기": G7이 `reviseFailed`(마지막 REVISE 라운드에 소유자 `orch:pm-auto round:N` 표시가 있고 계획 해시 그대로)면 20분 뒤 닫고 plan-next. 전에는 plan-revise가 '이미 반영함'으로 건너뛰는데 2시간×2번 다시 불렀음(PD #183 8시간, 허브 #508 4.5시간).
   - 2.82.0 / 엔진 2.82.0 "스텝 시작 전 main 따라잡기": `prepare`(implement)가 `run-catchup.mjs`로 run 브랜치에 main을 먼저 합쳐 push(충돌 없거나 자동 정리될 때만, 경쟁에 지면 강제하지 않음). 끄기 `ORCH_RUN_CATCHUP=off`. 근거 Quant run #408 스텝 CI 485~733초 vs main 212초.
   - 2.81.1 / 엔진 2.81.1 "최종 묶음 재개 바로 자동": 자동 모드에서 `blockKind: final`(충돌 아님, 예: 최종 CI 실패) run을 `orch:go`로 재개하면 `finalizing`으로 바로. 전에는 `awaiting_merge`로 갔다가 R9 autoFinal이 되돌림(12-04~12-11 7번, 5~89분).
   - 2.81.0 / 엔진 2.81.0 "문서 덧붙이기 충돌 자동 정리": `final-sync`가 diff3로 main을 합치고, `*.md`에서 양쪽이 같은 자리에 덧붙이기만 한 충돌(공통 조상 구간이 빈 경우)은 `resolveMarkdownAdds`가 우리 쪽→main 쪽 순서로 이어 붙임. 같은 줄 고치기는 그대로 AI(`mergeMain`). 근거: 12-11 퀀트 최종 충돌 4번 중 2번(#471·#473)이 이 모양, 한 번에 AI 회차 약 10분.

@@ -17,8 +17,8 @@ const run = (st, facts, opts = {}) => rules(reconcile(st, facts, { nowMs: NOW, .
 const H = { head: "h1", codexResult: "pass", fallback: false, held: false, url: "u" };
 const MARK = "<!-- orch:auto-plan -->";
 // G7 판정 도우미: 기본은 '마지막 감사 수정 필요, 2시간 멈춤'인 자동 계획
-const sp = ({ idle = 180, auto = true, body = `${MARK}\n계획`, labels = [], title = "[plan] a", reviews = [{ round: 1, hash: "h", verdict: "REVISE" }], retries = 0, hash = "h", next = { next: "revise", final: false }, roundsLeft = true, author = "me", owner = "me" } = {}) =>
-  stalePlan({ auto, issue: { number: 155, state: "open", title, body, labels, updated_at: ago(idle), user: { login: author } }, owner, autoMark: MARK, reviews, retries, hash, next, roundsLeft, nowMs: NOW });
+const sp = ({ idle = 180, auto = true, body = `${MARK}\n계획`, labels = [], title = "[plan] a", reviews = [{ round: 1, hash: "h", verdict: "REVISE" }], retries = 0, hash = "h", next = { next: "revise", final: false }, roundsLeft = true, author = "me", owner = "me", reviseFailed = false } = {}) =>
+  stalePlan({ auto, issue: { number: 155, state: "open", title, body, labels, updated_at: ago(idle), user: { login: author } }, owner, autoMark: MARK, reviews, retries, hash, next, roundsLeft, reviseFailed, nowMs: NOW });
 
 const CASES = {
   R1: [() => assert.deepEqual(needs({ status: "reviewing", pr: 5 }, NOW), ["review"]),
@@ -137,9 +137,18 @@ const CASES = {
          assert.deepEqual(sp({ reviews: [{ round: 1, hash: "h", verdict: "ERROR" }] }), { act: "close", reason: "마지막 감사가 판정 없이 끝남" }, "실패한 감사 뒤에는 수정을 부르지 않음");
          assert.equal(sp({ reviews: [{ round: 1, hash: "h" }], next: { next: "go" } }).act, "close", "판정 없는 감사로는 시작하지 않음");
          assert.ok(rules(reconcileRepo({ auto: true, active: true })).includes("G7:stalePlans"), "run이 돌고 있어도 봄");
+         // 2.82.1 PD #183·허브 #508: PM 자동 수정이 고친 계획을 쓰지 못함(목표가 바뀜) → plan-revise는 '이미 반영함'으로 건너뜀.
+         // 2시간씩 두 번 다시 부르지 않고 순찰 한 번(20분) 뒤 닫는다.
+         assert.deepEqual(sp({ reviseFailed: true, idle: TIMERS.planReviseFailMin }), { act: "close", reason: "PM 자동 수정이 감사 지적으로 고친 계획을 쓰지 못함(다시 불러도 같은 결과)" });
+         assert.equal(sp({ reviseFailed: true, idle: TIMERS.planIdleMin }).act, "close", "2시간 뒤에도 다시 부르지 않고 닫음");
        },
        () => {
          assert.equal(sp({ idle: TIMERS.planIdleMin - 1 }), null, "아직 진행 중일 수 있음");
+         // 2.82.1: 바로 닫는 건 '수정 실패' 표시가 지금 계획(같은 해시)·REVISE 감사에 붙었을 때만
+         assert.equal(sp({ reviseFailed: true, idle: TIMERS.planReviseFailMin - 1 }), null, "방금 실패 — 순찰 한 번은 기다림");
+         assert.equal(sp({ reviseFailed: true, idle: 30, reviews: [{ round: 1, hash: "old", verdict: "REVISE" }] }), null, "계획이 고쳐졌으면 새 감사 차례");
+         assert.equal(sp({ reviseFailed: true, idle: 30, reviews: [{ round: 1, hash: "h", verdict: "OK" }], next: { next: "go" } }), null, "감사 OK면 시작 차례(2시간 규칙)");
+         assert.equal(sp({ reviseFailed: true, idle: 30, hash: null }), null, "형식 오류는 2시간 규칙대로");
          assert.equal(sp({ auto: false }), null, "자동 모드가 아니면 사람 몫");
          assert.equal(sp({ body: "사람이 쓴 계획" }), null, "사람이 쓴 계획은 건드리지 않음");
          for (const l of ["orch:go", "orch:wait", "orch:run", "orch:blocked", "orch:done", "orch:cancel"]) assert.equal(sp({ labels: [{ name: l }] }), null, `${l}: 이미 시작됐거나 G1이 이어 줄 차례`);
@@ -249,3 +258,38 @@ test("순찰 보충(CATCH_ACTS)은 규칙이 실제로 내는 행동이고, 주�
   const main = fs.readFileSync(new URL("./main.mjs", import.meta.url), "utf8");
   assert.match(main, /🩺 순찰 보충 \(\$\{rule\}\)/, "main.mjs 로그 문구가 회고 분류와 같음");
 });
+
+test("G7 싼 판정 (2.82.1 검수): stalePlanCandidate가 stalePlan이 움직일 계획을 하나도 걸러내지 않음", async () => {
+  const { stalePlanCandidate } = await import("./reconcile.mjs");
+  const cand = ({ idle, ...o }) => stalePlanCandidate({ auto: true, issue: { number: 155, state: "open", title: "[plan] a", body: `${MARK}\n계획`, labels: [], updated_at: ago(idle), user: { login: "me" }, ...o }, owner: "me", autoMark: MARK, nowMs: NOW });
+  // 순찰 주기(20분)마다 지나가는 모든 멈춘 시간에서: 전체 판정이 무언가 하면 싼 판정도 통과해야 한다
+  for (const idle of [0, 19, 20, 30, 60, 119, 120, 200, 1440, 2000]) {
+    for (const reviseFailed of [false, true]) {
+      const full = sp({ idle, reviseFailed });
+      if (full) assert.equal(cand({ idle }), true, `멈춘 ${idle}분, reviseFailed=${reviseFailed}: 전체 판정 ${full.act}인데 싼 판정이 걸러냄`);
+    }
+  }
+  assert.equal(cand({ idle: 30 }), true, "30분: 수정 실패 닫기 길이 열려 있어야 함");
+  assert.equal(cand({ idle: TIMERS.planReviseFailMin - 1 }), false, "20분 전은 댓글을 읽지 않음(싼 판정 의미 유지)");
+  assert.equal(cand({ idle: 300, user: { login: "stranger" } }), false, "남의 계획");
+  assert.equal(cand({ idle: 300, labels: [{ name: "orch:go" }] }), false, "이미 시작됨");
+  const src = (await import("node:fs")).readFileSync(new URL("./main.mjs", import.meta.url), "utf8");
+  assert.match(src, /if \(!R\.stalePlanCandidate\(/, "순찰이 싼 판정으로 stalePlanCandidate를 씀");
+  assert.doesNotMatch(src, /R\.stalePlan\(\{[^}]*hash: "x"/, "예전 싼 판정(reviews 없이 stalePlan 부르기)이 남지 않음");
+});
+
+test("G7 reviseNoted (2.82.1): plan-revise가 다는 표시 첫 줄을 소유자 댓글에서만 알아봄", async () => {
+  const { reviseNoted, PM_REVISE_MARK } = await import("./reconcile.mjs");
+  const { noteComment, NOTE_MARK } = await import("./plan-revise.mjs");
+  assert.equal(PM_REVISE_MARK, NOTE_MARK, "plan-revise 표시와 같은 글자");
+  const failed = { user: { login: "me" }, body: noteComment({ round: 1, final: false, notes: "x", changed: false, start: false }) };
+  assert.equal(reviseNoted([failed], "me", 1), true, "plan-revise가 실제로 쓰는 댓글 모양");
+  assert.equal(reviseNoted([failed], "me", 2), false, "다른 라운드");
+  assert.equal(reviseNoted([{ ...failed, body: failed.body.replace("round:1", "round:10") }], "me", 1), false, "round:10은 round:1이 아님");
+  assert.equal(reviseNoted([{ ...failed, user: { login: "stranger" } }], "me", 1), false, "남이 흉내 낸 표시");
+  assert.equal(reviseNoted([{ user: { login: "me" }, body: `인용\n${NOTE_MARK} round:1` }], "me", 1), false, "첫 줄이 아님");
+  assert.equal(reviseNoted([failed], "", 1), false, "소유자를 모르면 아님");
+  const src = (await import("node:fs")).readFileSync(new URL("./main.mjs", import.meta.url), "utf8");
+  assert.match(src, /reviseFailed: !!last && R\.reviseNoted\(comments, OWNER, last\.round\)/, "순찰(stalePlans)이 표시를 넘김");
+});
+
