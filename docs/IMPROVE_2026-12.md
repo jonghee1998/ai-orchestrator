@@ -164,7 +164,7 @@ _작성: 2026-12-11 PM(Claude). 근거: 구조 진단 문서(2026-12-11), 회고
 - 계기: 허브 BOT_PAT에 시험장 권한이 없어 카나리가 08:49에 403으로 멈췄는데 30분 뒤 사용자 질문으로 알았다. 사용자 원칙 "저런 걸 없도록".
 - 순찰 G4: 저장소마다 자기 BOT_PAT의 Issues·Pull requests·Contents 쓰기를 틀린 본문 POST로 확인(422 = 권한 있음)하고, 응답 헤더의 만료가 14일 안이면 경고. 문제면 `orch:token` Issue 하나, 고치면 닫음. 카나리는 시작 전에 시험장 쓰기 확인.
 - 사용자 결정: 토큰 하나(All repositories·No expiration)로 통일(13번 일부). GitHub App은 행동 주체가 봇이 되어 소유자 확인·Codex 요청을 고쳐야 해 미룸.
-- 재발 방지: `token-check.test.mjs`(422/403 판정·확인 요청이 아무것도 못 만드는 본문·만료 14일·만료 없음), `flow.test.mjs`(Issue 하나·조용히 유지·고치면 닫음·Issues 권한 없으면 로그만), `reconcile.test.mjs`(G4).
+- 재발 방지: `token-check.test.mjs`(422/403 판정·확인 요청이 아무것도 못 만드는 본문·만료 14일·만료 없음), `flow.test.mjs`(Issue 하나·조용히 유지·고치면 닫음·Issues 권한 없으면 로그만·확인 못 함이면 안 닫음·기존 Issue 조회 실패면 새로 안 엶), `reconcile.test.mjs`(G4).
 
 ## PR5 — 문서 자동 생성·조회 캐시 (12번은 상황판 v2.15.0)
 

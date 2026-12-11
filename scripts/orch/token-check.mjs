@@ -73,10 +73,18 @@ export async function checkOwnToken({ gh, repo, log = console.log, nowMs = Date.
   if (!gh.expiry) await gh.get("/labels?per_page=1").catch(() => null);   // 만료 헤더를 한 번 읽어 둔다
   const problems = tokenProblems({ repo, missing, unknown, expiry: gh.expiry, nowMs });
   if (unknown.length) log(`token check: 확인 못 함 ${unknown.join(", ")}`);
-  const open = (await gh.get(`/issues?labels=${encodeURIComponent(TOKEN_LABEL)}&state=open&per_page=10`).catch(() => [])) ?? [];
+  // 기존 경고 Issue를 못 읽으면 "없음"으로 치지 않는다 — 열려 있는 것을 모른 채 하나 더 열지 않게(Codex #484).
+  let open;
+  try { open = (await gh.get(`/issues?labels=${encodeURIComponent(TOKEN_LABEL)}&state=open&per_page=10`)) ?? []; }
+  catch (e) {
+    for (const p of problems) console.log(`::error::토큰 점검: ${p}`);
+    log(`token issue lookup failed, skip: ${e.message}`);
+    return { problems, missing, unknown };
+  }
   const mine = open.find((i) => !i.pull_request && String(i.body ?? "").includes(TOKEN_MARK));
   if (!problems.length) {
-    if (mine) await gh.patch(`/issues/${mine.number}`, { state: "closed" }).catch((e) => log(`token issue close failed: ${e.message}`));
+    // 확인 못 한 권한이 있으면 "고쳐짐"으로 치지 않는다 — 일시 오류로 경고를 닫았다 다시 열지 않게(Codex #484).
+    if (mine && !unknown.length) await gh.patch(`/issues/${mine.number}`, { state: "closed" }).catch((e) => log(`token issue close failed: ${e.message}`));
     return { problems, missing, unknown };
   }
   for (const p of problems) console.log(`::error::토큰 점검: ${p}`);   // 줄 맨 앞이어야 Actions 주석으로 보인다(log 앞붙임 없이)

@@ -44,6 +44,9 @@ function fakeGitHub() {
 
     // 2.23.2 토큰 점검: db.tokenDeny = 권한 이름 Set(이 토큰이 못 쓰는 것). 틀린 본문은 권한이 있으면 422.
     const denied = (perm) => db.tokenDeny?.has(perm) && method !== "GET";
+    const flaky = (perm) => db.tokenFlaky?.has(perm) && method !== "GET";
+    if (p === "/git/refs" && method === "POST" && flaky("Contents")) return json(502, { message: "Bad Gateway" });
+    if (p === "/issues" && method === "GET" && db.failTokenLookup && u.searchParams.get("labels") === "orch:token") return json(500, { message: "Server Error" });
     if (p === "/issues" && method === "POST") {
       if (denied("Issues")) return json(403, { message: "Resource not accessible by personal access token" });
       if (!body?.title) return json(422, { message: "title wasn't supplied" });
@@ -1828,4 +1831,21 @@ test("2.23.2 token check: the patrol opens one orch:token issue for a missing pe
   await fire("schedule", {});
   assert.equal(tokenIssues().length, 0, "cannot write issues -> only an ::error:: log (the engine itself fails visibly)");
   db.tokenDeny = null;
+
+  // Codex #484: 확인 못 함(5xx)은 "고쳐짐"이 아니다 — 열린 경고를 닫지 않는다.
+  db.tokenDeny = new Set(["Contents"]);
+  await fire("schedule", {});
+  assert.equal(tokenIssues().length, 1);
+  db.tokenDeny = null; db.tokenFlaky = new Set(["Contents"]);
+  await fire("schedule", {});
+  assert.equal(tokenIssues().length, 1, "an inconclusive probe keeps the warning open");
+  db.tokenFlaky = null;
+
+  // Codex #484: 기존 경고를 못 읽으면 하나 더 열지 않는다.
+  db.tokenDeny = new Set(["Contents"]); db.failTokenLookup = true;
+  await fire("schedule", {});
+  assert.equal(tokenIssues().length, 1, "lookup failure -> no duplicate issue");
+  db.failTokenLookup = false; db.tokenDeny = null;
+  await fire("schedule", {});
+  assert.equal(tokenIssues().length, 0, "conclusive and healthy -> closed");
 });
