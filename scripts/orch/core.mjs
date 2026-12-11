@@ -109,13 +109,19 @@ export function validatePlan(p) {
 
 // ---------------------------------------------------------------- parallel steps (2.23.0, S7)
 //
-// 서로 다른 경로를 바꾸는 스텝을 같은 run 안에서 동시에 구현·검수한다. 기본은 꺼짐(ORCH_PARALLEL 1). 켜져 있어도
+// 서로 다른 경로를 바꾸는 스텝을 같은 run 안에서 동시에 구현·검수한다. 기본 2(2.23.3 — 저장소마다 변수를 넣지 않아도 켜짐,
+// 끄려면 ORCH_PARALLEL=1). 켜져 있어도
 // 계획에 paths가 있는 스텝 쌍이 동시에 돌 수 있을 때만 run 시작 때 '레인' 모드가 된다(main.mjs).
 
-/** 동시 실행 상한(ORCH_PARALLEL, 기본 1 = 끔, 최대 4). */
+/** 2.23.3: 변수가 없거나 읽을 수 없는 값일 때의 동시 실행 상한. 새 프로젝트도 설정 없이 켜진다. */
+export const PARALLEL_DEFAULT = 2;
+
+/** 동시 실행 상한(ORCH_PARALLEL, 기본 PARALLEL_DEFAULT, 1·0·off = 끔, 최대 4). */
 export function parallelCap(e = {}) {
-  const n = Number(String(e.ORCH_PARALLEL ?? "").trim());
-  return Number.isInteger(n) && n >= 1 ? Math.min(n, 4) : 1;
+  const raw = String(e.ORCH_PARALLEL ?? "").trim().toLowerCase();
+  if (["off", "false", "no", "0"].includes(raw)) return 1;
+  const n = Number(raw);
+  return raw && Number.isInteger(n) && n >= 1 ? Math.min(n, 4) : PARALLEL_DEFAULT;
 }
 
 /** 스텝이 기다릴 앞 스텝. needs를 적지 않으면 바로 앞 스텝 하나(지금처럼 순서대로). */
