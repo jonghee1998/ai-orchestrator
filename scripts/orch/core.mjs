@@ -1182,6 +1182,48 @@ export function finalSyncResult(comments, head) {
 /** Files whose conflicts final-sync may resolve on its own. Anything else needs a person. */
 export const AUTO_RESOLVE_FILES = ["src/lib/patchnotes.ts"];
 
+/** 2.81.0: Markdown files go through resolveMarkdownAdds (both sides only added text at the same place). */
+export const isMarkdownFile = (f) => /\.md$/i.test(String(f ?? ""));
+
+/** Pick the resolver for one conflicted file, or null when final-sync must leave it to the AI. */
+export function autoResolver(f) {
+  if (AUTO_RESOLVE_FILES.includes(f)) return resolvePatchNotes;
+  if (isMarkdownFile(f)) return resolveMarkdownAdds;
+  return null;
+}
+
+/**
+ * 2.81.0: Markdown conflicts where both sides only ADDED text at the same spot (diff3 base section empty):
+ * keep ours, then theirs. Needs diff3 markers (git -c merge.conflictStyle=diff3). Any hunk with a non-empty base
+ * (a line one side changed or deleted), a missing base section, or an unterminated hunk → null (the AI decides).
+ * Quant 2026-12-11: 2 of 4 final conflicts (#471, #473) were this shape and waited ~10 min for an AI run.
+ */
+export function resolveMarkdownAdds(text) {
+  const lines = String(text ?? "").split("\n");
+  const out = [];
+  let hunks = 0;
+  for (let i = 0; i < lines.length; i++) {
+    if (!lines[i].startsWith("<<<<<<< ")) {
+      if (/^(?:=======|\|\|\|\|\|\|\| |>>>>>>> )/.test(lines[i])) return null;   // stray marker
+      out.push(lines[i]);
+      continue;
+    }
+    const ours = [], base = [], theirs = [];
+    let side = ours, sawBase = false, sawSplit = false;
+    for (i++; i < lines.length && !lines[i].startsWith(">>>>>>> "); i++) {
+      if (lines[i].startsWith("<<<<<<< ")) return null;
+      if (lines[i].startsWith("||||||| ") && side === ours) { side = base; sawBase = true; continue; }
+      if (lines[i] === "=======" && !sawSplit && sawBase) { side = theirs; sawSplit = true; continue; }
+      side.push(lines[i]);
+    }
+    if (i >= lines.length || !sawBase || !sawSplit) return null;
+    if (base.some((l) => l.trim())) return null;
+    hunks++;
+    out.push(...ours, ...theirs);
+  }
+  return hunks ? out.join("\n") : null;
+}
+
 /**
  * Resolve git conflict markers in the patch-notes file: keep both sides' entries, newest version first.
  * Returns null when it is not safe (same version on both sides, or markers outside entry lines).
@@ -1192,11 +1234,12 @@ export function resolvePatchNotes(text) {
   const isEntry = (l) => /^\s*\{ version: "\d+\.\d+\.\d+"/.test(l);
   for (let i = 0; i < lines.length; i++) {
     if (!lines[i].startsWith("<<<<<<< ")) { out.push(lines[i]); continue; }
-    const ours = [], theirs = [];
+    const ours = [], theirs = [], base = [];
     let side = ours;
     for (i++; i < lines.length && !lines[i].startsWith(">>>>>>> "); i++) {
       if (lines[i].startsWith("=======")) { side = theirs; continue; }
-      if (lines[i].startsWith("||||||| ")) return null;
+      // 2.81.0: final-sync merges with diff3 markers; the base section is ignored, as with the default style.
+      if (lines[i].startsWith("||||||| ")) { if (side !== ours) return null; side = base; continue; }
       side.push(lines[i]);
     }
     if (i >= lines.length) return null;
