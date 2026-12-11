@@ -4,7 +4,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { checkProject, diffDirs } from "./check-projects.mjs";
+import { checkProject, diffDirs, SEC_HEADERS } from "./check-projects.mjs";
 import { projectCaller } from "./engine-callers.mjs";
 
 const HUB = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
@@ -40,8 +40,10 @@ function makeProject() {
   fs.writeFileSync(path.join(d, "docs/ORCH_MANUAL.md"), `https://github.com/${reg.hub}/blob/main/docs/ORCH_MANUAL.md\n## 이 저장소 설정\n`);
   fs.writeFileSync(path.join(d, "docs/PM_HANDOFF.md"), "## 현재 상태\n## 결정한 것\n## 장애·원인\n## 다음 할 일\n");
   fs.writeFileSync(path.join(d, "docs/roadmap.json"), JSON.stringify({ setup: [], phases: [] }));
-  fs.writeFileSync(path.join(d, "docs/architecture.json"), JSON.stringify({ version: 1, purpose: "p", sections: [{ no: "01" }] }));
-  fs.writeFileSync(path.join(d, "docs/impact-map.json"), JSON.stringify({ envDoc: "docs/ORCH_MANUAL.md", rules: [] }));
+  fs.writeFileSync(path.join(d, "docs/architecture.json"), JSON.stringify({ version: 1, purpose: "p", sections: [{ no: "01", blocks: [{ type: "table", head: ["경로", "하는 일"], rows: [["src/core", "핵심"]] }] }] }));
+  fs.writeFileSync(path.join(d, "docs/impact-map.json"), JSON.stringify({ envDoc: "docs/ORCH_MANUAL.md", rules: [], structureRoots: ["src/*/"] }));
+  fs.mkdirSync(path.join(d, "src/core"), { recursive: true });
+  fs.writeFileSync(path.join(d, "src/core/a.mjs"), "export {};\n");
   for (const t of reg.engine.commonTools ?? []) {
     fs.mkdirSync(path.dirname(path.join(d, t)), { recursive: true });
     fs.cpSync(path.join(HUB, t), path.join(d, t), { recursive: true });
@@ -53,6 +55,64 @@ const PROJ = { repo: "o/p", role: "project", public: true, ui: false, requiredCh
 test("표준대로 만든 프로젝트는 통과", () => {
   const r = checkProject(PROJ, makeProject(), reg);
   assert.deepEqual(r.filter((x) => x.level !== "OK"), []);
+});
+
+test("S1 셸 삽입 (2.30.0): run 셸 안에 바로 쓴 입력 값은 WARN, env로 넘기면 OK", () => {
+  const d = makeProject();
+  const f = path.join(d, ".github/workflows/ingest.yml");
+  fs.writeFileSync(f, "on: workflow_dispatch\njobs:\n  a:\n    runs-on: ubuntu-latest\n    steps:\n      - run: python x.py --days ${{ inputs.days }}\n");
+  let r = byId(checkProject(PROJ, d, reg));
+  assert.equal(r["S1 셸 삽입"].level, "WARN");
+  assert.match(r["S1 셸 삽입"].text, /ingest\.yml:6/);
+  fs.writeFileSync(f, "on: workflow_dispatch\njobs:\n  a:\n    runs-on: ubuntu-latest\n    steps:\n      - run: python x.py --days \"$DAYS\"\n        env:\n          DAYS: ${{ inputs.days }}\n");
+  r = byId(checkProject(PROJ, d, reg));
+  assert.equal(r["S1 셸 삽입"].level, "OK");
+});
+
+test("D4 구조 지도 (2.33.0): 구조 문서에 없는 모듈·structureRoots 없음은 WARN", () => {
+  const d = makeProject();
+  fs.mkdirSync(path.join(d, "src/tax"), { recursive: true });
+  fs.writeFileSync(path.join(d, "src/tax/t.mjs"), "export {};\n");
+  let r = byId(checkProject(PROJ, d, reg));
+  assert.equal(r["D4 구조 지도"].level, "WARN");
+  assert.match(r["D4 구조 지도"].text, /없는 모듈 1개: src\/tax/);
+  // 비슷한 이름(src/taxes)만 있으면 여전히 빠진 것으로 본다(경로 경계)
+  const archPath = path.join(d, "docs/architecture.json");
+  const archOrig = fs.existsSync(archPath) ? fs.readFileSync(archPath, "utf8") : "";
+  fs.writeFileSync(archPath, archOrig + "\n" + JSON.stringify({ rows: [["src/taxes", "세금들"]] }));
+  r = byId(checkProject(PROJ, d, reg));
+  assert.match(r["D4 구조 지도"].text, /없는 모듈 1개: src\/tax/);
+  fs.writeFileSync(archPath, archOrig);
+  fs.writeFileSync(path.join(d, "docs/impact-map.json"), JSON.stringify({ envDoc: "docs/ORCH_MANUAL.md", rules: [] }));
+  r = byId(checkProject(PROJ, d, reg));
+  assert.equal(r["D4 구조 지도"].level, "WARN");
+  assert.match(r["D4 구조 지도"].text, /structureRoots/);
+});
+
+test("U3 화면 테스트 (2.46.0): 화면 프로젝트는 화면 테스트가 모든 화면을 여는지 본다", () => {
+  const d = makeProject();
+  const UI = { ...PROJ, ui: true };
+  fs.mkdirSync(path.join(d, "app/news/[id]"), { recursive: true });
+  fs.writeFileSync(path.join(d, "app/page.tsx"), "export default 1\n");
+  fs.writeFileSync(path.join(d, "app/news/[id]/page.tsx"), "export default 2\n");
+  let r = byId(checkProject(UI, d, reg));
+  assert.equal(r["U3 화면 테스트"].level, "WARN");
+  assert.match(r["U3 화면 테스트"].text, /화면 테스트\(scripts\/screens\/run\.mjs\) 없음/);
+  fs.mkdirSync(path.join(d, "scripts/screens"), { recursive: true });
+  fs.writeFileSync(path.join(d, "scripts/screens/run.mjs"), "await page.goto(base + '/');\n");
+  r = byId(checkProject(UI, d, reg));
+  assert.equal(r["U3 화면 테스트"].level, "FAIL", "화면 테스트는 있는데 CI가 부를 npm run screens가 없음(퀀트 #468)");
+  assert.match(r["U3 화면 테스트"].text, /`screens` 스크립트 없음/);
+  const pkgPath = path.join(d, "package.json");
+  const pkg = fs.existsSync(pkgPath) ? JSON.parse(fs.readFileSync(pkgPath, "utf8")) : {};
+  fs.writeFileSync(pkgPath, JSON.stringify({ ...pkg, scripts: { ...(pkg.scripts ?? {}), screens: "node scripts/screens/run.mjs" } }));
+  r = byId(checkProject(UI, d, reg));
+  assert.equal(r["U3 화면 테스트"].level, "WARN");
+  assert.match(r["U3 화면 테스트"].text, /열지 않는 화면 1개: \/news\/\[id\]/);
+  fs.writeFileSync(path.join(d, "docs/impact-map.json"), JSON.stringify({ envDoc: "docs/ORCH_MANUAL.md", rules: [], structureRoots: ["src/*/"], screensSkipRoutes: ["/news/**"] }));
+  r = byId(checkProject(UI, d, reg));
+  assert.equal(r["U3 화면 테스트"].level, "OK");
+  assert.equal(byId(checkProject(PROJ, d, reg))["U3 화면 테스트"], undefined, "화면 없는 프로젝트는 안 봄");
 });
 
 test("옛 방식 엔진 복사본·scripts/orch를 부르는 파일이 있으면 E1 FAIL (2.16.0)", () => {
@@ -218,4 +278,38 @@ test("T1 공통 도구(2.24.0): 프로젝트에 허브와 같은 공통 도구�
   fs.appendFileSync(path.join(d, ".claude/agents/build-error-resolver.md"), "x");
   assert.equal(t1().level, "FAIL");
   assert.match(t1().text, /build-error-resolver\.md 허브와 다름/);
+});
+
+test("S2 안 쓰는 환경변수(엔진 2.35.0): 설정표·예시 env에만 있는 이름은 WARN, 엔진이 읽는 이름·쓰는 이름은 OK", () => {
+  const d = makeProject();
+  const man = path.join(d, "docs/ORCH_MANUAL.md");
+  fs.appendFileSync(man, "| `ORCH_AUTO` | Variable |\n| `BOT_PAT` | Secret |\n");
+  fs.writeFileSync(path.join(d, ".env.example"), "BOT_PAT=\n");
+  assert.equal(byId(checkProject(PROJ, d, reg))["S2 안 쓰는 환경변수"].level, "OK");
+  fs.appendFileSync(man, "| `OLD_KEY` | Secret |\n");
+  fs.writeFileSync(path.join(d, ".env.example"), "BOT_PAT=\n# STALE_TOKEN=\n");
+  const w = byId(checkProject(PROJ, d, reg))["S2 안 쓰는 환경변수"];
+  assert.equal(w.level, "WARN");
+  assert.match(w.text, /OLD_KEY\(설정표\)/);
+  assert.match(w.text, /STALE_TOKEN\(\.env\.example\)/);
+  assert.doesNotMatch(w.text, /BOT_PAT|ORCH_AUTO/);
+});
+
+test("S3 보안 헤더 (2.41.0): Next 앱이면 next.config에 네 가지가 있어야 OK, 하나라도 빠지면 WARN, Next가 아니면 항목 없음", async () => {
+  const d = makeProject();
+  assert.equal(byId(checkProject(PROJ, d, reg))["S3 보안 헤더"], undefined);
+  fs.writeFileSync(path.join(d, "next.config.ts"), "export default {};\n");
+  let r = byId(checkProject(PROJ, d, reg));
+  assert.equal(r["S3 보안 헤더"].level, "WARN");
+  assert.match(r["S3 보안 헤더"].text, /X-Frame-Options/);
+  fs.writeFileSync(path.join(d, "next.config.ts"), `export default { headers: async () => [{ source: "/:path*", headers: ${JSON.stringify(SEC_HEADERS.slice(0, 3).map((key) => ({ key, value: "x" })))} }] };\n`);
+  r = byId(checkProject(PROJ, d, reg));
+  assert.equal(r["S3 보안 헤더"].level, "WARN");
+  assert.match(r["S3 보안 헤더"].text, /Permissions-Policy/);
+  // 허브 자신의 next.config는 네 가지를 모두 모든 경로에 붙임(점검 목록과 실제 설정이 같음)
+  const hubCfg = await import(path.join(HUB, "next.config.mjs"));
+  assert.deepEqual(hubCfg.securityHeaders.map((h) => h.key), SEC_HEADERS);
+  const routes = await hubCfg.default.headers();
+  assert.deepEqual(routes, [{ source: "/:path*", headers: hubCfg.securityHeaders }]);
+  assert.equal(byId(checkProject({ ...reg.projects.find((p) => p.role === "hub"), connection: { run: "x", control: "y" } }, HUB, reg))["S3 보안 헤더"].level, "OK");
 });

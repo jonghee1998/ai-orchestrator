@@ -58,7 +58,7 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ github.token }}
           ISSUE: ${{ inputs.issue || github.event.issue.number }}
-          CODEX_AUTH_KEY: ${{ secrets.CODEX_AUTH_KEY }}
+          ORCH_HAS_CODEX_KEY: ${{ secrets.CODEX_AUTH_KEY != '' && 'yes' || 'no' }}   # 2.48.0: 값 대신 있다/없다만
           ORCH_OPUS: ${{ vars.ORCH_OPUS }}
           ORCH_CODEX: ${{ vars.ORCH_CODEX }}
           ORCH_PAUSED: ${{ vars.ORCH_PAUSED }}
@@ -103,7 +103,7 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ github.token }}
           ISSUE: ${{ inputs.issue || github.event.issue.number }}
-          CODEX_AUTH_KEY: ${{ secrets.CODEX_AUTH_KEY }}
+          ORCH_HAS_CODEX_KEY: ${{ secrets.CODEX_AUTH_KEY != '' && 'yes' || 'no' }}   # 2.48.0: 값 대신 있다/없다만
           ORCH_SONNET: ${{ vars.ORCH_SONNET }}
           ORCH_OPUS: ${{ vars.ORCH_OPUS }}
           ORCH_FABLE: ${{ vars.ORCH_FABLE }}

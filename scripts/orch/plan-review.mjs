@@ -48,7 +48,7 @@ export function previousReviews(comments) {
  * Decide whether to run a review round now.
  * @returns {{skip:true, reason:string} | {skip:false, round:number, reviewer:"codex"|"claude", hash:string, plan:object, previous:object|null}}
  */
-export function decide({ issue, comments, env, hasCodexKey }) {
+export function decide({ issue, comments, env, hasCodexKey, codexLimitedUntil = null, nowMs = Date.now() }) {
   const labels = (issue.labels ?? []).map((l) => (typeof l === "string" ? l : l.name));
   const stop = labels.find((l) => STOP_LABELS.includes(l));
   if (stop) return { skip: true, reason: `이미 승인/진행된 계획 (${stop})` };
@@ -62,7 +62,9 @@ export function decide({ issue, comments, env, hasCodexKey }) {
   if (prev.length && prev.length >= roundCap(parsed.plan, prev.at(-1).findings, prev.at(-1).verdict)) return { skip: true, reason: "작은 계획(스텝 2개 이하, 큰 지적 없음)이라 감사는 1회만" };
   const sw = C.readSwitches(env);
   if (sw.paused) return { skip: true, reason: "전체 일시정지 중" };
-  const reviewer = sw.codex && hasCodexKey ? "codex" : sw.opus ? "claude" : null;
+  // 2.36.0: 저장소 Codex 한도 메모가 아직 유효하면 Codex를 시도하지 않고 바로 Claude가 감사한다.
+  const codexOk = sw.codex && hasCodexKey && !C.codexLimited({ codexLimitedUntil }, nowMs);
+  const reviewer = codexOk ? "codex" : sw.opus ? "claude" : null;
   if (!reviewer) return { skip: true, reason: "감사할 모델이 없음 (Codex·Opus 모두 사용 불가)" };
   return { skip: false, round: prev.length + 1, reviewer, hash, plan: parsed.plan, previous: prev.at(-1) ?? null };
 }
@@ -98,6 +100,7 @@ export function reviewPrompt({ plan, round, previous, reviewer }) {
     "- 스텝 분할: 한 스텝이 너무 크거나(파일 다수·성격이 다른 일 혼합) 순서가 틀리면(뒤 스텝이 앞 스텝 결과에 의존하지 않는데 묶임, 또는 그 반대) 지적한다.",
     "- `done_when`이 기계로 확인 가능한지(테스트·명령·grep·화면 문구). '잘 동작함' 같은 모호한 기준은 지적한다.",
     "- 빠진 스텝·테스트·문서, 회귀 위험, 보안(인증·비밀값·권한), 데이터 손실 위험.",
+    "- **이미 된 일을 다시 만드는지(2.72.0)**: 계획 목표와 같은 기능(파일·함수·워크플로·라벨)이 저장소에 이미 있거나 `src/lib/patchnotes.ts`(있으면)에 반영돼 있으면 high로 지적한다(근거 파일·버전을 적고, 계획을 닫고 인수인계를 고치라고 쓴다).",
     "- 구현 Claude가 할 수 없는 일(`.github/`·`scripts/orch/` 수정, push·PR 생성, 허용 안 된 명령)을 스텝에 넣었는지. 허용 명령은 `npm`·`npx`·`node`·`python3`·`ls`·`cat`·`mkdir`·`git` 일부로 시작하는 것뿐이고, 환경변수 앞붙임(`FOO=1 npm …`)·`env`·`bash -c`는 거부된다(→ package.json scripts로).",
     "- `paths`·`needs`(병렬 실행용): 스텝 2개 이상인데 빠진 스텝이 있으면 low로 적는다(동시 실행이 안 걸림). 있으면: 같은 파일(공용 타입·설정·package.json·문서 목차 등)을 함께 바꾸는 스텝이 `needs`로 이어져 있는지, `paths`가 실제로 바뀔 파일을 다 덮는지 본다. 동시에 진행된 두 스텝이 같은 파일을 바꾸면 뒤 스텝을 다시 하게 된다.",
     "- 모델(`model`)·`auto_merge`·`max_retries` 선택이 위험도에 맞는지.",
@@ -173,7 +176,8 @@ async function prepare() {
   const n = Number(env.ISSUE);
   const issue = await gh.get(`/issues/${n}`);
   const comments = await gh.all(`/issues/${n}/comments?per_page=100`);
-  const d = decide({ issue, comments, env, hasCodexKey: Boolean(env.CODEX_AUTH_KEY) });
+  const memo = C.codexLimitMemo(await gh.get(`/labels/${encodeURIComponent(C.CODEX_LIMIT_LABEL)}`, { allow404: true }).catch(() => null));
+  const d = decide({ issue, comments, env, hasCodexKey: C.hasCodexKey(env), codexLimitedUntil: memo });
   if (d.skip) { console.log(`[plan-review] skip #${n}: ${d.reason}`); setOutput("skip", "true"); setOutput("reason", d.reason); return; }
   const prompt = reviewPrompt({ plan: d.plan, round: d.round, previous: d.previous, reviewer: d.reviewer });
   const claudePrompt = reviewPrompt({ plan: d.plan, round: d.round, previous: d.previous, reviewer: "claude" });
@@ -188,7 +192,7 @@ async function gate() {
   const n = Number(env.ISSUE);
   const issue = await gh.get(`/issues/${n}`);
   const comments = await gh.all(`/issues/${n}/comments?per_page=100`);
-  const d = decide({ issue, comments, env, hasCodexKey: Boolean(env.CODEX_AUTH_KEY) });
+  const d = decide({ issue, comments, env, hasCodexKey: C.hasCodexKey(env) });
   console.log(`[plan-review] gate #${n}: ${d.skip ? `skip — ${d.reason}` : `round ${d.round}`}`);
   setOutput("run", d.skip ? "false" : "true");
 }

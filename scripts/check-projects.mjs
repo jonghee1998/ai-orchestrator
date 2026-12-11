@@ -9,13 +9,18 @@ import path from "node:path";
 import crypto from "node:crypto";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { projectCaller, calleesOf, usesPrTarget } from "./engine-callers.mjs";
-import { globRe } from "./orch/doc-sync.mjs";
+import { globRe, structureRootsOf, modulesOf, mentionsPath, envViolations } from "./orch/doc-sync.mjs";
+import { runInterpolations } from "./orch/workflow-lint.mjs";
+import { routesOf, routeCovered, skipped, screensTextOf, screensScriptProblem, SCREENS_RUNNER } from "./orch/screen-routes.mjs";
+import { execFileSync } from "node:child_process";
 
 const HUB_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const ENGINE_BODY = "engine-"; // 엔진 본문(재사용 워크플로) 파일 이름 앞부분 — 허브에만 있다(2.16.0)
 const AI_RE = /anthropics\/claude-code-action|@openai\/codex|\bcodex exec\b/;
 
 const exists = (p) => fs.existsSync(p);
+/** S3: 모든 Next 프로젝트가 붙일 기본 보안 헤더(허브 next.config.mjs의 securityHeaders와 같음). */
+export const SEC_HEADERS = ["X-Content-Type-Options", "Referrer-Policy", "X-Frame-Options", "Permissions-Policy"];
 const read = (p) => fs.readFileSync(p, "utf8");
 const sha = (p) => crypto.createHash("sha256").update(fs.readFileSync(p)).digest("hex");
 
@@ -46,6 +51,22 @@ export function diffDirs(refDir, dir) {
   return { missing, extra: [...b].sort(), changed };
 }
 
+/** 저장소의 추적 파일(git ls-files). git이 아니면 폴더를 걷는다(node_modules 등 제외). */
+function trackedFiles(dir) {
+  try { return execFileSync("git", ["-C", dir, "ls-files"], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"], maxBuffer: 64 << 20 }).split("\n").filter(Boolean); }
+  catch {
+    const out = [];
+    const walk = (rel) => {
+      for (const e of fs.readdirSync(path.join(dir, rel), { withFileTypes: true })) {
+        if ([".git", "node_modules", ".next", "__pycache__", ".venv"].includes(e.name)) continue;
+        const r = rel ? `${rel}/${e.name}` : e.name;
+        if (e.isDirectory()) walk(r); else out.push(r);
+      }
+    };
+    try { walk(""); } catch { /* 없음 */ }
+    return out;
+  }
+}
 const readJson = (p) => { try { return { ok: true, v: JSON.parse(read(p)) }; } catch (e) { return { ok: false, err: exists(p) ? "JSON 형식 오류" : "없음" }; } };
 
 /**
@@ -193,6 +214,20 @@ export function checkProject(proj, dir, registry, hubRoot = HUB_ROOT) {
   }
   add("D3 로드맵·구조", d3.length ? "FAIL" : "OK", d3.length ? d3.join(", ") : "형식 맞음");
 
+  // D4 구조 지도 (2.33.0): impact-map structureRoots의 모듈 폴더가 모두 architecture.json에 경로로 있는가.
+  // 새 모듈은 doc-sync가 반영 때 막고, 여기서는 원래부터 빠진 것과 규칙이 없는 프로젝트를 알린다.
+  if (!isHub) {
+    const im = readJson(path.join(dir, "docs/impact-map.json"));
+    const roots = im.ok ? structureRootsOf(im.v) : [];
+    if (!roots.length) add("D4 구조 지도", "WARN", "docs/impact-map.json에 structureRoots(모듈 폴더 glob, 예 \"app/*/\") 없음 — 새 모듈이 구조 문서에 들어갔는지 확인하지 못함(NEW_PROJECT.md 1장 3번)");
+    else {
+      const arch = exists(path.join(dir, "docs/architecture.json")) ? read(path.join(dir, "docs/architecture.json")) : "";
+      const mods = modulesOf(trackedFiles(dir), roots);
+      const miss = mods.filter((m) => !mentionsPath(arch, m));
+      add("D4 구조 지도", miss.length ? "WARN" : "OK", miss.length ? `docs/architecture.json에 없는 모듈 ${miss.length}개: ${miss.slice(0, 10).join(", ")}${miss.length > 10 ? " …" : ""} — '코드 지도' 표에 경로와 하는 일 추가` : `모듈 ${mods.length}개 모두 구조 문서에 있음`);
+    }
+  }
+
   // U1 디자인 방법론 (화면이 있는 프로젝트)
   if (proj.ui) {
     const skill = registry.engine.designSkill;
@@ -234,11 +269,54 @@ export function checkProject(proj, dir, registry, hubRoot = HUB_ROOT) {
       : `화면 테스트가 읽는 파일 ${skipFiles.reads}개 모두 건너뛰지 않음`);
   }
 
+  // U3 새 화면은 화면 테스트에 (2.46.0): 화면이 있는 프로젝트는 화면 테스트(scripts/screens/run.mjs)가 있고,
+  // 모든 화면 경로(app/**/page.*)를 그 테스트가 연다. 새 화면은 doc-sync가 반영 때 막고, 여기서는 원래 빠진 것과 테스트가 없는 프로젝트를 알린다.
+  if (proj.ui) {
+    const files = trackedFiles(dir);
+    const routes = routesOf(files);
+    if (!files.includes(SCREENS_RUNNER)) add("U3 화면 테스트", "WARN", `화면 테스트(${SCREENS_RUNNER}) 없음 — 화면 ${routes.size}개가 실제로 보이는지 CI가 확인하지 못함(새 기능이 화면에 들어갔는지 자동 확인 불가)`);
+    else {
+      const im = readJson(path.join(dir, "docs/impact-map.json"));
+      const skip = im.ok ? im.v.screensSkipRoutes : [];
+      const text = screensTextOf(files, (f) => read(path.join(dir, f)));
+      const miss = [...routes.keys()].filter((r) => !skipped(r, skip) && !routeCovered(r, text)).sort();
+      const sp = screensScriptProblem(exists(path.join(dir, "package.json")) ? read(path.join(dir, "package.json")) : "");
+      if (sp) add("U3 화면 테스트", "FAIL", sp);
+      else add("U3 화면 테스트", miss.length ? "WARN" : "OK", miss.length
+        ? `화면 테스트가 열지 않는 화면 ${miss.length}개: ${miss.slice(0, 10).join(", ")}${miss.length > 10 ? " …" : ""} — scripts/screens/에 그 경로를 여는 검사 추가, 열 수 없는 화면은 impact-map screensSkipRoutes`
+        : `화면 ${routes.size}개 모두 화면 테스트가 엶`);
+    }
+  }
+
   // C1 연결 판정 기록 (NEW_PROJECT.md 1장 '연결 판정')
   const c1 = [];
   if (!proj.connection?.run) c1.push("실제 AI 팀 실행 판정 없음");
   if (!proj.connection?.control) c1.push("스위치 제어 테스트 기록 없음");
   add("C1 연결 판정", c1.length ? (proj.connection?.run ? "WARN" : "FAIL") : "OK", c1.length ? `${c1.join(", ")} — NEW_PROJECT.md 1장 '연결 판정' 2·3번을 끝내고 docs/projects.json connection에 기록` : `실행 ${proj.connection.run} · 제어 ${proj.connection.control}`);
+
+  // S1 워크플로 셸 삽입 (엔진 2.30.0): run: 셸 안에 ${{ 입력·출력·이벤트 값 }}을 바로 쓰면 그 값이 셸 코드가 된다 → env로 넘기기
+  const s1Dir = path.join(dir, ".github/workflows");
+  const s1 = [];
+  for (const f of exists(s1Dir) ? fs.readdirSync(s1Dir).filter((x) => /\.ya?ml$/.test(x)).sort() : []) {
+    for (const h of runInterpolations(read(path.join(s1Dir, f)))) s1.push(`${f}:${h.line} \`\${{ ${h.expr} }}\``);
+  }
+  add("S1 셸 삽입", s1.length ? "WARN" : "OK", s1.length ? `run: 안에 바로 쓴 값 ${s1.length}곳: ${s1.slice(0, 6).join(", ")}${s1.length > 6 ? " …" : ""} — env:로 넘기고 셸에서 "$이름"으로 읽기` : "run: 안에 바로 쓴 입력·출력 값 없음");
+
+  // S2 안 쓰는 환경변수 (엔진 2.35.0) — 설정표·예시 env 파일에만 있고 워크플로·코드·엔진 어디서도 안 읽는 이름. 값은 보지 않고 이름만.
+  let s2 = null;
+  try {
+    const cfg = JSON.parse(read(path.join(dir, "docs/impact-map.json")));
+    if (cfg.envDoc) { const ev = envViolations(dir, cfg); s2 = [...ev.unused.map((n) => `${n}(설정표)`), ...(ev.exampleOnly ?? []).map(([n, f]) => `${n}(${f})`)]; }
+  } catch { /* impact-map 없음 — E/D 항목이 따로 알림 */ }
+  if (s2) add("S2 안 쓰는 환경변수", s2.length ? "WARN" : "OK", s2.length ? `지울 후보(어디서도 안 읽음): ${s2.join(", ")} — 쓰지 않으면 표·예시에서 지우고 GitHub Secrets·Variables·배포 설정의 같은 이름도 사람이 확인해 지움. 외부 서비스용이면 impact-map.json envExternal에 추가` : "설정표·예시 env 이름 모두 쓰임");
+
+  // S3 보안 헤더 (2.41.0) — Next 앱이면 next.config에 기본 보안 헤더 네 가지(SEC_HEADERS)가 있어야 함. CSP는 사람이 정함.
+  const nc = ["next.config.ts", "next.config.mjs", "next.config.js"].map((f) => path.join(dir, f)).find(exists);
+  if (nc) {
+    const text = read(nc);
+    const miss = SEC_HEADERS.filter((h) => !text.includes(h));
+    add("S3 보안 헤더", miss.length ? "WARN" : "OK", miss.length ? `${path.basename(nc)}에 보안 헤더 없음: ${miss.join(", ")} — headers()로 모든 경로에 붙이기(허브 next.config.mjs 참고)` : `보안 헤더 ${SEC_HEADERS.length}가지 있음`);
+  }
   return r;
 }
 

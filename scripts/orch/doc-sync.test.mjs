@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { globRe, impactViolations, envNames, documentedEnv, envViolations } from "./doc-sync.mjs";
+import { globRe, impactViolations, envNames, documentedEnv, envViolations, ENGINE_ENV, exampleEnv, EXAMPLE_ENV_RE } from "./doc-sync.mjs";
 
 test("globRe: ** 와 * 구분", () => {
   assert.ok(globRe("scripts/orch/**").test("scripts/orch/core.mjs"));
@@ -67,4 +67,91 @@ test("면제는 선언한 커밋의 파일에만: 다른 커밋의 구조 변경
   const changed = ["README.md", "scripts/orch/core.mjs", "scripts/orch/a.mjs"].filter((f) => !w.has(f));
   assert.equal(impactViolations(changed, RULES).length, 1);
   assert.equal(waivedFiles([{ msg: "Docs-Impact: none", files: ["x"] }]).size, 0, "이유 없는 선언은 무효");
+});
+
+test("2.33.0 구조 지도: structureRoots 모듈 판정과 architecture.json 대조", async () => {
+  const { modulesOf, structureCheck, structureRootsOf, ARCH_WAIVER_RE } = await import("./doc-sync.mjs");
+  assert.deepEqual(structureRootsOf({ structureRoots: ["quant/*", "app/*/", "", "src/**", 3] }), ["quant/*/", "app/*/"]);
+  assert.deepEqual(structureRootsOf({}), []);
+  assert.deepEqual(modulesOf(["quant/kr/a.py", "quant/x.py", "quant/__pycache__/z.pyc", "app/news/page.tsx", "app/page.tsx", "lib/a.ts"], ["quant/*/", "app/*/"]), ["app/news", "quant/kr"]);
+  const roots = ["quant/*/", "app/*/"];
+  const baseFiles = ["quant/kr/a.py", "app/page.tsx"];
+  const headFiles = [...baseFiles, "quant/tax/t.py", "app/news/page.tsx"];
+  // 새 모듈 2개 중 quant/tax만 문서에 있음 → app/news가 빠짐(새 모듈), quant/kr는 원래부터 빠짐(안내만)
+  const r = structureCheck({ headFiles, baseFiles, roots, archText: '{"rows":[["quant/tax","세금"]]}' });
+  assert.deepEqual(r.added, ["app/news", "quant/tax"]);
+  assert.deepEqual(r.missingNew, ["app/news"]);
+  assert.deepEqual(r.missingOld, ["quant/kr"]);
+  // 문서에 다 있으면 빠진 것 없음
+  assert.deepEqual(structureCheck({ headFiles, baseFiles, roots, archText: "app/news quant/tax quant/kr" }).missingNew, []);
+  // Arch-Impact 면제: 그 모듈 파일을 만든 커밋이 면제를 달았으면 새 모듈이어도 통과
+  assert.deepEqual(structureCheck({ headFiles, baseFiles, roots, archText: "quant/tax", waived: new Set(["app/news/page.tsx"]) }).missingNew, []);
+  // 경로 경계: 비슷한 이름의 다른 경로(접두사 형제·더 긴 경로의 일부)는 인정하지 않음
+  assert.deepEqual(structureCheck({ headFiles, baseFiles, roots, archText: '{"rows":[["app/newsletter","소식지"],["src/quant/tax","x"]]}' }).missingNew, ["app/news", "quant/tax"]);
+  assert.deepEqual(structureCheck({ headFiles, baseFiles, roots, archText: '`app/news`, "quant/tax".' }).missingNew, []);
+  // 면제 범위: 새 모듈의 새 파일 중 하나라도 면제 없는 커밋에서 생겼으면 그 모듈은 면제 아님
+  const headMixed = [...headFiles, "app/news/fixture.json"];
+  assert.deepEqual(structureCheck({ headFiles: headMixed, baseFiles, roots, archText: "quant/tax", waived: new Set(["app/news/fixture.json"]) }).missingNew, ["app/news"]);
+  assert.deepEqual(structureCheck({ headFiles: headMixed, baseFiles, roots, archText: "quant/tax", waived: new Set(["app/news/fixture.json", "app/news/page.tsx"]) }).missingNew, []);
+  assert.ok(ARCH_WAIVER_RE.test("x\nArch-Impact: none - 시험용 폴더\n"));
+  assert.ok(!ARCH_WAIVER_RE.test("Arch-Impact: none"), "이유 없는 면제는 안 됨");
+  // 기준이 없으면 아무 모듈도 새것이 아님(같은 목록 비교) → 실패 없음
+  assert.deepEqual(structureCheck({ headFiles, baseFiles: headFiles, roots, archText: "" }).missingNew, []);
+});
+
+test("2.33.0 구조 지도: CLI — 새 모듈이 구조 문서에 없으면 main 대상 실패, 스텝 PR 경고, 넣으면 통과", async () => {
+  const { execFileSync, spawnSync } = await import("node:child_process");
+  const { fileURLToPath } = await import("node:url");
+  const script = fileURLToPath(new URL("./doc-sync.mjs", import.meta.url));
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "docsync-arch-"));
+  const g = (...a) => execFileSync("git", a, { cwd: root, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] });
+  const w = (f, t) => { fs.mkdirSync(path.dirname(path.join(root, f)), { recursive: true }); fs.writeFileSync(path.join(root, f), t); };
+  g("init", "-q", "-b", "main"); g("config", "user.email", "t@example.com"); g("config", "user.name", "t");
+  w("docs/impact-map.json", JSON.stringify({ version: 1, envDoc: "docs/ENV.md", codeDirs: [], rules: [], structureRoots: ["quant/*/"] }));
+  w("docs/ENV.md", "| `이름` | 설명 |\n");
+  w("docs/architecture.json", '{"sections":[]}');
+  w("quant/kr/a.py", "x = 1\n");
+  g("add", "-A"); g("commit", "-q", "-m", "base");
+  g("checkout", "-q", "-b", "feat");
+  w("quant/tax/t.py", "y = 2\n");
+  g("add", "-A"); g("commit", "-q", "-m", "add tax");
+  const run = (target) => spawnSync(process.execPath, [script, "main"], { cwd: root, encoding: "utf8", env: { ...process.env, GITHUB_BASE_REF: target, GITHUB_REF: "", GITHUB_ACTIONS: "" } });
+  let r = run("main");
+  assert.equal(r.status, 1, r.stdout);
+  assert.match(r.stdout, /새 모듈 `quant\/tax\/`이 docs\/architecture\.json에 없음/);
+  assert.match(r.stdout, /원래부터 docs\/architecture\.json에 없는 모듈 1개 — quant\/kr/);
+  r = run("orch/run-1");
+  assert.equal(r.status, 0, r.stdout);
+  assert.match(r.stdout, /⚠️ 구조 지도: 새 모듈 `quant\/tax\/`/);
+  w("docs/architecture.json", '{"sections":[{"rows":[["quant/tax","세금 계산"]]}]}');
+  g("add", "-A"); g("commit", "-q", "-m", "arch");
+  r = run("main");
+  assert.equal(r.status, 0, r.stdout);
+  assert.match(r.stdout, /✅ 구조 지도: 모듈 폴더 규칙 1개, 새 모듈 1개 모두 구조 문서에 있음/);
+  fs.rmSync(root, { recursive: true, force: true });
+});
+
+test("ENGINE_ENV(엔진 2.35.0): 허브 엔진 워크플로가 호출 저장소에서 읽는 Variables·Secrets 이름과 똑같다", () => {
+  const hub = path.resolve(path.dirname(new URL(import.meta.url).pathname), "../..");
+  const dir = path.join(hub, ".github/workflows");
+  const names = new Set();
+  for (const f of fs.readdirSync(dir).filter((x) => /^engine-.*\.ya?ml$/.test(x))) for (const n of envNames(fs.readFileSync(path.join(dir, f), "utf8"), "workflow")) names.add(n);
+  assert.deepEqual([...names].sort(), [...ENGINE_ENV].sort());
+});
+
+test("envViolations(엔진 2.35.0): 엔진이 읽는 이름·기본값은 '안 씀'이 아니고, 예시 env에만 있는 이름은 지울 후보", () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "docsync-"));
+  fs.mkdirSync(path.join(root, "lib"), { recursive: true });
+  fs.mkdirSync(path.join(root, "docs"), { recursive: true });
+  fs.writeFileSync(path.join(root, "lib/a.ts"), "process.env.APP_KEY");
+  fs.writeFileSync(path.join(root, "docs/M.md"), "| `ORCH_AUTO` | Variable |\n| `GITHUB_BASE_REF` | x |\n| `SCREENS_FULL` | x |\n| `APP_KEY` | x |\n");
+  fs.writeFileSync(path.join(root, ".env.example"), "APP_KEY=\n# OLD_KEY=\nexport GONE=1\nBOT_PAT=\n");
+  fs.mkdirSync(path.join(root, "app"));
+  fs.writeFileSync(path.join(root, "app/.env.local.example"), "APP_KEY=\nNESTED_OLD=\n");
+  const r = envViolations(root, { envDoc: "docs/M.md", codeDirs: ["lib"] });
+  assert.deepEqual(r.unused, []);
+  assert.deepEqual(r.exampleOnly.map(([n]) => n).sort(), ["GONE", "NESTED_OLD", "OLD_KEY"]);
+  assert.deepEqual([...exampleEnv("A=1\n  # B_C = x\nlower=1\n# 설명 D\n")].sort(), ["A", "B_C"]);
+  assert.ok(EXAMPLE_ENV_RE.test(".env.example") && EXAMPLE_ENV_RE.test("web/.env.local.example") && EXAMPLE_ENV_RE.test(".dev.vars.example"));
+  assert.ok(!EXAMPLE_ENV_RE.test(".env") && !EXAMPLE_ENV_RE.test(".env.local") && !EXAMPLE_ENV_RE.test("docs/env.md"));
 });

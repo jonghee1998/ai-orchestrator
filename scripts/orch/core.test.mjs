@@ -522,3 +522,63 @@ test("2.23.1 parallelWhyNot: 켠 상태에서 한 스텝씩 도는 이유를 알
   assert.match(C.parallelWhyNot({ steps: [s(1, { paths: ["a/"] }), s(2), s(3)] }, 2), /스텝 2·3에 `paths`가 없어/);
   assert.match(C.parallelWhyNot({ steps: [s(1, { paths: ["a/"] }), s(2, { paths: ["a/x.ts"], needs: [] })] }, 2), /겹치거나/);
 });
+
+test("Codex 한도 메모(2.36.0): 라벨 설명에서 시각을 읽고, 지난 시각·이상한 값은 무시, 상태에 합칠 때 더 긴 쪽을 유지", () => {
+  const T = Date.parse("2026-12-12T00:00:00Z");
+  const until = "2026-12-12T03:00:00.000Z";
+  const desc = C.codexLimitDesc(until);
+  assert.ok(desc.length <= 100, "GitHub 라벨 설명은 100자 이하");
+  assert.equal(C.codexLimitMemo({ description: desc }, T), until);
+  assert.equal(C.codexLimitMemo({ description: desc }, Date.parse(until) + 1), null);
+  assert.equal(C.codexLimitMemo(null, T), null);
+  assert.equal(C.codexLimitMemo({ description: "아무 말" }, T), null);
+  assert.equal(C.codexLimitMemo({ description: C.codexLimitDesc("2099-01-01T00:00:00Z") }, T), null, "너무 먼 미래 시각은 믿지 않음");
+  assert.equal(C.withRepoLimit({ a: 1 }, until, T).codexLimitedUntil, until);
+  assert.equal(C.withRepoLimit({ a: 1 }, null, T).codexLimitedUntil, undefined);
+  const later = "2026-12-12T05:00:00.000Z";
+  assert.equal(C.withRepoLimit({ codexLimitedUntil: later }, until, T).codexLimitedUntil, later, "실행 상태가 이미 한도면 그대로");
+  assert.equal(C.codexLimited(C.withRepoLimit({}, until, T), T), true);
+  assert.equal(C.memoNeedsUpdate(null, until), true, "메모가 없으면 새로 남김");
+  assert.equal(C.memoNeedsUpdate(until, later), true, "더 늦은 해제 시각이면 늘림");
+  assert.equal(C.memoNeedsUpdate(later, until), false, "더 이른 해제 시각으로 줄이지 않음");
+  assert.equal(C.memoNeedsUpdate(until, until), false);
+  assert.equal(C.memoNeedsUpdate(until, null), false);
+});
+
+test("2.61.0 구현자 테스트 방법: 구현·수정 프롬프트 모두 관련 테스트 + 전체 한 번 앞에서, 나중에 깨우기 금지", () => {
+  const plan = { goal: "g", steps: [{ id: 1, title: "t", task: "x", done_when: ["npm test 통과"], stop_if: [] }] };
+  const prompts = [
+    C.implementPrompt(plan, 1),
+    C.fixPrompt(plan, 1, { round: 1, maxRetries: 2, findings: [], reviewBodies: [], ciFailed: [] }),
+  ];
+  for (const p of prompts) {
+    assert.ok(p.includes(C.IMPL_TESTS));
+    assert.match(p, /timeout을 600000/);
+    assert.match(p, /ScheduleWakeup/);
+    assert.ok(!p.includes("테스트가 있으면 실행해 통과시킨다 (`npm test`)"), "예전 문구(전체를 아무 제한 없이) 없음");
+  }
+});
+
+test("2.61.0 검수자는 전체 npm test를 다시 돌리지 않고 관련 테스트만 (CI가 전체를 확인)", () => {
+  const plan = { goal: "g", steps: [{ id: 1, title: "t", task: "x", done_when: ["npm test 통과"], stop_if: [], paths: [], needs: [] }] };
+  for (const p of [C.reviewPrompt(plan, 1, "origin/main"), C.reviewPrompt(plan, 1, "origin/main", { reviewer: "codex" }), C.recheckPrompt(plan, [1], "origin/main")]) {
+    assert.ok(p.includes(C.REVIEW_TESTS));
+    assert.doesNotMatch(p, /`npm test`를 실행해 결과를 확인한다/);
+  }
+  assert.match(C.REVIEW_TESTS, /전체를 다시 돌리지 말고/);
+});
+
+test("2.70.0 최종 PR CI 실패 자동 수정: 자동 모드·한 head에 한 번·최대 횟수, 지시는 검사를 약하게 하지 않음", () => {
+  const failed = [{ name: "test", url: "u" }];
+  assert.equal(C.finalCiFixable({ auto: true, state: {}, head: "h", failed }), true);
+  assert.equal(C.finalCiFixable({ auto: false, state: {}, head: "h", failed }), false, "자동 모드가 아니면 사람 몫");
+  assert.equal(C.finalCiFixable({ auto: true, state: { ciFixFor: "h", ciFixes: 1 }, head: "h", failed }), false, "같은 head는 한 번만");
+  assert.equal(C.finalCiFixable({ auto: true, state: { ciFixFor: "old", ciFixes: 1 }, head: "h", failed }), true, "고친 뒤 새 head가 또 실패하면 한 번 더");
+  assert.equal(C.finalCiFixable({ auto: true, state: { ciFixFor: "old", ciFixes: C.FINAL_CI_FIX_MAX }, head: "h", failed }), false, "최대 횟수");
+  assert.equal(C.finalCiFixable({ auto: true, state: {}, head: "h", failed: [] }), false, "실패한 체크를 모르면 손대지 않음");
+  const p = C.finalCiFixPrompt({ goal: "목표", steps: [{ id: 1, title: "a", task: "t", done_when: ["x"] }, { id: 2, title: "b", task: "t", done_when: ["y"] }] }, failed);
+  assert.match(p, /- test: u/);
+  assert.match(p, /검사를 끄거나 건너뛰게 하거나/);
+  assert.match(p, /`\.github\/`와 `scripts\/orch\/`는 수정하지 않는다/);
+  assert.doesNotMatch(p, /이 지시의 Step/, "스텝 하나만 하라는 줄은 빼야 함(최종 PR 전체 수정)");
+});

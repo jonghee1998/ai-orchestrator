@@ -168,6 +168,8 @@
     ".github/workflows/pm-*.yml",
     ".github/workflows/usage.yml",
     ".github/workflows/retro.yml",
+    ".github/workflows/keeper.yml",
+    ".github/workflows/health.yml",
     ".github/workflows/idea-review.yml",
     ".github/workflows/canary.yml",
     ".github/workflows/codex-*.yml",

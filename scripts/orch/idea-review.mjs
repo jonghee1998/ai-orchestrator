@@ -149,7 +149,7 @@ async function prepare() {
   const owner = env.GITHUB_REPOSITORY.split("/")[0];
   if (issue.user?.login !== owner) { setOutput("skip", "true"); setOutput("reason", "소유자가 쓴 아이디어만 받음"); return; }
   const comments = await gh.all(`/issues/${n}/comments?per_page=100`);
-  const d = decide({ issue, comments, env, hasCodexKey: Boolean(env.CODEX_AUTH_KEY), force: env.FORCE === "true" });
+  const d = decide({ issue, comments, env, hasCodexKey: C.hasCodexKey(env), force: env.FORCE === "true" });
   if (d.skip) { console.log(`[idea] skip #${n}: ${d.reason}`); setOutput("skip", "true"); setOutput("reason", d.reason); return; }
   const tmp = env.RUNNER_TEMP ?? ".";
   fs.writeFileSync(path.join(tmp, "idea-codex-prompt.md"), codexPrompt(d));

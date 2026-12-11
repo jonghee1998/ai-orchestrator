@@ -13,8 +13,12 @@
 | 스위치 라우트: 권한·CSRF·입력·쓰기 토큰이 없으면 GitHub 호출 0회 | 코드·CI | 테스트: `src/lib/orch/github.test.ts` › "route POST scope all: read session, missing/wrong CSRF, no auth, bad input, no write token → zero GitHub calls" | 자동 검사 |
 | 관리자 비밀번호 해시 scrypt(고정 비용·솔트), 평문·형식 오류·약한 설정 거부 | 코드·CI | 테스트: `src/lib/session/password.test.ts` › "password hash is fixed-cost salted scrypt; plaintext/malformed/weak costs fail closed" | 자동 검사 |
 | 보호 경로(.github/·scripts/orch/) 수정 시 푸시 중단 | 코드·CI | 판별 테스트(경로 판별 C.touchesProtected): `scripts/orch/core.test.mjs` › "PR marker and protected paths" / 푸시 중단 코드: `scripts/orch/main.mjs`(commitAndPush가 touchesProtected 결과가 있으면 '보호 경로를 수정해 푸시하지 않았습니다'로 멈춤) | 자동 검사 |
+| 공개 저장소의 남이 단 댓글은 자동 판단(PM 진단·계획 수정)에 쓰지 않음 — 소유자·Actions 봇·Codex 봇만 | 코드·CI | 테스트: `scripts/orch/pm-unblock.test.mjs` › "2.30.0 isTrustedAuthor/trustedOnly: 소유자·Actions 봇·Codex 봇만" / 코드: `scripts/orch/core.mjs`(trustedOnly), `scripts/orch/pm-unblock.mjs`, `scripts/orch/plan-revise.mjs` | 자동 검사 |
+| 워크플로 run 셸 안에 입력·출력·이벤트 값을 바로 쓰지 않음(env로 넘김). 프로젝트는 매일 점검 S1이 알림 | 코드·CI | 테스트: `scripts/orch/workflow-lint.test.mjs` › "workflow-lint: 허브 워크플로에는 run 셸 안에 바로 쓴 값이 없다(엔진 2.30.0 재발 방지)" / 코드: `scripts/orch/workflow-lint.mjs`, `scripts/check-projects.mjs`(S1) | 자동 검사 |
+| 모든 화면·API 응답에 기본 보안 헤더 네 가지(파일 형식 속이기 막기·주소 흘림 줄이기·남의 사이트 틀(iframe) 막기·카메라·마이크·위치 끔). 프로젝트는 매일 점검 S3가 알림. 콘텐츠 보안 정책(CSP)은 사람이 정함 | 코드·CI | 테스트: `scripts/check-projects.test.mjs` › "S3 보안 헤더 (2.41.0): Next 앱이면 next.config에 네 가지가 있어야 OK, 하나라도 빠지면 WARN, Next가 아니면 항목 없음" / 코드: `next.config.mjs`(securityHeaders) | 자동 검사 |
 | main 브랜치 보호 (필수 검사 포함) | 운영 설정 | GitHub 저장소 Settings → Branches(또는 Rules) | 사람 확인 |
 | BOT_PAT 권한 범위 | 운영 설정 | [매뉴얼 8장](ORCH_MANUAL.md#8-처음-한-번-설정-저장소마다) 표 · 저장소 Settings → Secrets and variables → Actions · [권한표·교체 순서](BOT_PAT.md) | 사람 확인 |
 | ORCH_GITHUB_TOKEN 권한 범위 | 운영 설정 | [매뉴얼 10장](ORCH_MANUAL.md#10-모바일-상황판-ai-orchestrator-앱) 토큰 권한 표 · Vercel 프로젝트 Settings → Environment Variables | 사람 확인 |
 | Vercel 환경변수 (관리자 비밀값) | 운영 설정 | Vercel 프로젝트 Settings → Environment Variables · [관리자 로그인](ADMIN_LOGIN.md) | 사람 확인 |
 | CODEX_AUTH_KEY | 운영 설정 | 저장소 Settings → Secrets and variables → Actions · 매뉴얼 10장 사용량 절 | 사람 확인 |
+| engine-stable·engine-canary 태그와 허브 main 보호(삭제·강제 push 막기) | 운영 설정 | 허브 저장소 Settings → Rules(태그·브랜치 규칙). 모든 프로젝트가 이 이름으로 엔진을 불러 쓰므로, 옮길 수 있으면 모든 프로젝트 코드가 바뀜 | 사람 확인 |

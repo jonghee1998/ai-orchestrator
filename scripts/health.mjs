@@ -1,0 +1,259 @@
+// 매일 건강검진 (허브 전용, 상황판 2.47.0). health.yml이 부른다(지킴이가 3시간마다, 매일 08:29 KST cron이 받침).
+// 2026-12-11 진단: 순찰이 하루 1~3번만 돌고 계획 10개가 같은 이유로 멈췄는데, 주 1회 회고 말고는 아무도 몰랐다.
+// 그래서 등록된 모든 저장소를 짧게 본다(읽기만, AI 안 씀):
+//   - 열린 알림 Issue(orch:alert 같은 이유 반복 멈춤 · orch:setup 빠진 설정 · orch:token 토큰 문제) → 빨강
+//   - 지난 24시간 순찰 횟수(orchestrator.yml의 정기 실행·지킴이 호출) — 기대 72회, 절반 미만이면 빨강
+//   - 24시간 넘게 멈춘 계획(orch:blocked) → 노랑(사람 판단 대기)
+//   - 지난 24시간 실행 실패(failure·startup_failure·timed_out) 3건 이상 → 노랑
+//   - 허브: 순찰 지킴이(keeper.yml)가 돌거나 기다리는 중이 아니면 빨강(일시정지 중이면 노랑)
+//   - 프로젝트 엔진 호출 파일이 허브 것(sync-engine이 쓸 글자)과 다르면 노랑 — 새 트리거·권한이 그 저장소에 안 닿음
+// 결과는 허브의 [health] Issue 하나(라벨 orch:health)에 쓰고, 빨강이 새로 생기거나 빨강인 채 하루가 지나면
+// 그 Issue에 주인 멘션 댓글을 단다(GITHUB_TOKEN이라 알림이 감). 초록이 되면 그렇게 적고 Issue를 닫는다.
+//   node scripts/health.mjs
+import fs from "node:fs";
+import path from "node:path";
+import { pathToFileURL } from "node:url";
+import { client } from "./orch/github.mjs";
+import { projectCaller } from "./engine-callers.mjs";
+import { envViolations } from "./orch/doc-sync.mjs";
+
+export const HEALTH_LABEL = "orch:health";
+export const ALERT_LABELS = ["orch:alert", "orch:setup", "orch:token"];
+export const PATROL_PER_DAY = 72;
+export const PATROL_LOW_RATIO = 0.5;
+export const RECENT_H = 6;   // 회복 판단 창
+const RECENT_PER = (PATROL_PER_DAY * RECENT_H) / 24;
+export const FAIL_WARN = 3;
+export const FIX_CHECK_MAX = 40;   // 2.54.0: 실패 묶음마다 '그 뒤 다시 성공했나'를 묻는 최대 횟수(넘는 묶음은 아직 실패로 셈)
+const DAY = 24 * 3600 * 1000;
+const KST = 9 * 3600 * 1000;
+const MARK_RE = /<!-- orch-health:v1 (\{[^<>\n]*\}) -->/;
+const FAILS = ["failure", "startup_failure", "timed_out"];
+const RANK = { green: 0, yellow: 1, red: 2 };
+const ICON = { green: "🟢", yellow: "🟡", red: "🔴" };
+export const kstDay = (ms) => new Date(ms + KST).toISOString().slice(0, 10);
+
+/** 한 저장소의 읽은 값 → { level, items[] }. 숫자만 보고 정한다. */
+export function judgeRepo({ repo, alerts = [], patrol = null, patrolRecent = null, paused = false, blocked = [], fails = [], fixed = 0, keeper = null, drift = [], unusedEnv = [], error = null }) {
+  const items = [];
+  const add = (level, text) => items.push({ level, text });
+  if (error) add("yellow", `읽기 실패(${error}) — 다음 점검 때 다시 봄`);
+  for (const a of alerts) add("red", `열린 알림: [${a.title}](${a.url})`);
+  if (patrol != null && patrol < PATROL_PER_DAY * PATROL_LOW_RATIO) {
+    // 일시정지 중엔 지킴이가 쉬어 순찰이 적은 게 정상 → 🟡(멘션 없음). 최근 6시간이 절반 이상 돌면 회복 중(일시정지 해제 직후·지나간 장애) → 🟡.
+    if (paused) add("yellow", `일시정지 중이라 순찰이 적음 (지난 24시간 ${patrol}/${PATROL_PER_DAY}회)`);
+    else if (patrolRecent != null && patrolRecent >= RECENT_PER * PATROL_LOW_RATIO) add("yellow", `지난 24시간 순찰 ${patrol}/${PATROL_PER_DAY}회로 적었지만 최근 ${RECENT_H}시간은 ${patrolRecent}/${RECENT_PER}회 — 회복 중`);
+    else add("red", `지난 24시간 순찰 ${patrol}/${PATROL_PER_DAY}회 — 절반도 못 돎`);
+  }
+  for (const b of blocked) add("yellow", `24시간 넘게 멈춘 계획: [#${b.number}](${b.url}) ${b.title}`);
+  const nf = fails.reduce((x, f) => x + f.count, 0);
+  // 2.54.0: 그 뒤 같은 워크플로가 다시 성공한 실패(이미 고친 것)는 빼고 센다. 뺀 수는 괄호로만 알림.
+  if (nf >= FAIL_WARN) add("yellow", `지난 24시간 실행 실패 중 아직 다시 성공 못 한 ${nf}건 (${fails.slice(0, 3).map((f) => `${f.name} ${f.count}`).join(", ")})${fixed ? ` — 다른 ${fixed}건은 그 뒤 다시 성공` : ""}`);
+  if (keeper === "off") add("red", "순찰 지킴이(keeper.yml)가 꺼져 있음 — 다음 매시 실행이나 허브 순찰이 다시 띄움");
+  if (keeper === "paused") add("yellow", "일시정지 중이라 순찰 지킴이가 쉼");
+  if (drift.length) add("yellow", `엔진 호출 파일 ${drift.length}개가 허브와 다름 (${drift.slice(0, 4).join(", ")}${drift.length > 4 ? " 등" : ""}) — PM이 sync-engine으로 다시 써야 새 트리거·권한이 닿음`);
+  // 2.49.0: 매일 점검 S2와 같은 판정 — 설정표·예시 env에만 있고 어디서도 안 읽는 이름(값은 안 봄). 지울지는 사람이 정하니 🟡.
+  if (unusedEnv.length) add("yellow", `안 쓰는 환경변수 ${unusedEnv.length}개 (${unusedEnv.slice(0, 4).join(", ")}${unusedEnv.length > 4 ? " 등" : ""}) — 안 쓰면 설정표·예시와 GitHub 설정에서 지우고, 외부 서비스용이면 impact-map envExternal에 추가`);
+  const level = items.reduce((l, i) => (RANK[i.level] > RANK[l] ? i.level : l), "green");
+  return { repo, level, items };
+}
+
+export function overall(results) {
+  return results.reduce((l, r) => (RANK[r.level] > RANK[l] ? r.level : l), "green");
+}
+
+/** 지난 24시간 실행 목록 → 순찰 횟수와 워크플로별 실패(중복 제거). fixedIds에 든 실패(그 뒤 다시 성공)는 fixed로 따로 센다. */
+export function countRuns(runs, sinceMs, fixedIds = new Set()) {
+  const seen = new Set();
+  let patrol = 0, fixed = 0;
+  const f = {};
+  for (const r of runs ?? []) {
+    if (seen.has(r.id) || !(Date.parse(r.created_at) >= sinceMs)) continue;
+    seen.add(r.id);
+    if (/(^|\/)orchestrator\.yml$/.test(r.path ?? "") && ["schedule", "repository_dispatch"].includes(r.event)) patrol++;
+    if (FAILS.includes(r.conclusion)) {
+      if (fixedIds.has(r.id)) { fixed++; continue; }
+      const n = r.name || "unknown"; f[n] = (f[n] ?? 0) + 1;
+    }
+  }
+  return { patrol, fixed, fails: Object.entries(f).map(([name, count]) => ({ name, count })).sort((a, b) => b.count - a.count) };
+}
+
+/**
+ * 2.54.0: 실패 실행 → '다시 성공했나'를 물을 묶음. 시작조차 못 한 실패(startup_failure)는 워크플로 파일 자체 문제라
+ * 같은 워크플로가 어디서든 다시 성공하면 고쳐진 것 → 워크플로 단위. 그 밖의 실패는 같은 워크플로·같은 브랜치 단위.
+ * 묶음마다 가장 늦은 실패 시각(at)부터 성공을 찾는다. 최근 실패 묶음이 앞.
+ */
+export function failGroups(runs, sinceMs) {
+  const g = new Map(), seen = new Set();
+  for (const r of runs ?? []) {
+    if (seen.has(r.id) || !FAILS.includes(r.conclusion) || !(Date.parse(r.created_at) >= sinceMs) || r.workflow_id == null) continue;
+    seen.add(r.id);
+    const branch = r.conclusion === "startup_failure" ? null : (r.head_branch ?? null);
+    const key = `${r.workflow_id}@${branch ?? "*"}`;
+    const cur = g.get(key) ?? { key, workflowId: r.workflow_id, branch, at: r.created_at, ids: [] };
+    if (Date.parse(r.created_at) > Date.parse(cur.at)) cur.at = r.created_at;
+    cur.ids.push(r.id);
+    g.set(key, cur);
+  }
+  return [...g.values()].sort((a, b) => Date.parse(b.at) - Date.parse(a.at));
+}
+
+/** 묶음별로 가장 늦은 실패 뒤 성공한 실행이 있으면 그 묶음의 실패 id를 모두 '고쳐짐'으로. 읽기 실패·상한 초과 묶음은 그대로 실패. */
+export async function fixedFailIds(gh, repo, groups, max = FIX_CHECK_MAX) {
+  const ids = new Set();
+  for (const grp of groups.slice(0, max)) {
+    const q = [`status=success`, `created=${encodeURIComponent(`>=${grp.at}`)}`, `per_page=1`];
+    if (grp.branch) q.unshift(`branch=${encodeURIComponent(grp.branch)}`);
+    try {
+      const res = await gh.get(`/repos/${repo}/actions/workflows/${grp.workflowId}/runs?${q.join("&")}`, { allow404: true });
+      if ((res?.total_count ?? res?.workflow_runs?.length ?? 0) > 0) for (const id of grp.ids) ids.add(id);
+    } catch { /* 모르면 아직 실패로 둔다 */ }
+  }
+  return ids;
+}
+
+export function readState(body) { try { return JSON.parse(MARK_RE.exec(body ?? "")?.[1] ?? "null"); } catch { return null; } }
+const mark = (s) => `<!-- orch-health:v1 ${JSON.stringify(s).replace(/</g, "\\u003c").replace(/>/g, "\\u003e")} -->`;
+
+// 2.71.0: 사용자의 조용한 시간(KST 23시~08시, 앱 설정과 같음). 이때는 멘션하지 않고, 아침 첫 점검이 아래 규칙으로 알린다.
+export const QUIET_FROM = 23;
+export const QUIET_UNTIL = 8;
+export const isQuiet = (nowMs) => { const h = new Date(nowMs + KST).getUTCHours(); return h >= QUIET_FROM || h < QUIET_UNTIL; };
+
+/**
+ * 알릴지: 조용한 시간이면 안 알림. 그 밖엔 빨강이 새로 생김 · 빨강인데 오늘(KST) 아직 안 알림이면 '빨강'.
+ * 초록으로 돌아오면 그 빨강을 알렸을 때만(told) '나아짐'을 한 번. (밤에 생겼다 밤에 나은 빨강은 아침에 조용히 닫힌 채로 남음)
+ */
+export function decideNotify(prev, level, nowMs) {
+  if (isQuiet(nowMs)) return null;
+  if (level === "red" && (prev?.level !== "red" || prev?.notifiedDay !== kstDay(nowMs))) return "red";
+  if (level === "green" && prev?.level === "red" && prev?.told !== false) return "recovered";
+  return null;
+}
+
+/** 다음 점검이 읽을 상태. told = 지금 이어지는 빨강을 주인에게 알렸는지(밤에 미뤄진 빨강은 false). */
+export function nextState(prev, level, kind, nowMs) {
+  const told = kind === "red" ? true : level === "red" && prev?.level === "red" ? prev.told ?? true : false;
+  return { level, notifiedDay: kind === "red" ? kstDay(nowMs) : prev?.notifiedDay ?? null, told };
+}
+
+export function reportBody(results, nowMs, state) {
+  const lv = overall(results);
+  const lines = [
+    `등록된 모든 프로젝트의 짧은 건강검진입니다(읽기만, 3시간마다). 마지막 점검: ${new Date(nowMs + KST).toISOString().slice(0, 16).replace("T", " ")} KST. 직접 고치지 마세요.`,
+    "", `**전체: ${ICON[lv]} ${lv === "green" ? "이상 없음" : lv === "yellow" ? "볼 것 있음" : "고칠 것 있음"}**`, "",
+    "| 프로젝트 | 상태 | 내용 |", "|---|---|---|",
+    ...results.map((r) => `| ${r.repo.split("/")[1]} | ${ICON[r.level]} | ${r.items.length ? r.items.map((i) => `${ICON[i.level]} ${i.text.replace(/\|/g, "／")}`).join("<br>") : "이상 없음"} |`),
+    "", "기준: 열린 알림 Issue·순찰이 24시간에 36회 미만·지킴이 꺼짐은 🔴, 24시간 넘게 멈춘 계획·그 뒤 다시 성공 못 한 실행 실패 3건 이상은 🟡. 밤(23~08시 KST)엔 멘션하지 않고 아침 첫 점검이 알려요.",
+    "", mark(state),
+  ];
+  return lines.join("\n");
+}
+
+export function notifyBody(owner, kind, results) {
+  if (kind === "recovered") return `@${owner} 건강검진이 다시 🟢 이상 없음이에요. 이 Issue는 닫을게요.`;
+  const reds = results.flatMap((r) => r.items.filter((i) => i.level === "red").map((i) => `- ${r.repo.split("/")[1]}: ${i.text}`));
+  return [`@${owner} 건강검진에서 고칠 것이 ${reds.length}개 나왔어요.`, ...reds].join("\n");
+}
+
+// ---------------------------------------------------------------- GitHub I/O
+
+/** 프로젝트 저장소의 호출 파일 글자 ↔ 허브가 기대하는 글자. 다르거나 없는 파일 이름 목록. */
+export function callerDrift(expected, actual) {
+  return Object.keys(expected).filter((f) => actual[f] !== expected[f]);
+}
+
+/** 내려받은 저장소 폴더에서 안 쓰는 환경변수 이름(check-projects S2와 같은 envViolations). 폴더·impact-map·envDoc이 없으면 빈 목록. */
+export function unusedEnvAt(dir) {
+  if (!dir) return [];
+  try {
+    const cfg = JSON.parse(fs.readFileSync(path.join(dir, "docs/impact-map.json"), "utf8"));
+    if (!cfg.envDoc) return [];
+    const ev = envViolations(dir, cfg);
+    return [...new Set([...(ev.unused ?? []), ...(ev.exampleOnly ?? []).map(([n]) => n)])].filter((n) => !n.startsWith("("));
+  } catch { return []; }
+}
+/** HEALTH_CLONES="o/a=/tmp/a o/b=/tmp/b" → {"o/a": "/tmp/a", ...} */
+export function parseClones(s) {
+  return Object.fromEntries(String(s ?? "").split(/\s+/).filter((x) => x.includes("=")).map((x) => [x.slice(0, x.indexOf("=")), x.slice(x.indexOf("=") + 1)]));
+}
+
+export async function checkRepo(gh, repo, nowMs, { hub = false, paused = false, callers = null, envDir = null } = {}) {
+  const since = new Date(nowMs - DAY).toISOString();
+  const out = { repo, paused };
+  try {
+    const open = (await gh.all(`/repos/${repo}/issues?state=open&per_page=100`)).filter((i) => !i.pull_request);
+    const names = (i) => (i.labels ?? []).map((l) => (typeof l === "string" ? l : l.name));
+    out.alerts = open.filter((i) => names(i).some((n) => ALERT_LABELS.includes(n))).map((i) => ({ title: String(i.title ?? "").slice(0, 80), url: i.html_url }));
+    out.blocked = open.filter((i) => names(i).includes("orch:blocked") && Date.parse(i.updated_at) < nowMs - DAY).map((i) => ({ number: i.number, url: i.html_url, title: String(i.title ?? "").slice(0, 60) }));
+    const created = encodeURIComponent(`>=${since}`);
+    const runs = [];
+    for (const ev of ["schedule", "repository_dispatch"]) {
+      try { runs.push(...await gh.all(`/repos/${repo}/actions/workflows/orchestrator.yml/runs?event=${ev}&created=${created}`)); }
+      catch (e) { if (e.status !== 404) throw e; }
+    }
+    let bad = 0;   // 상태 필터 하나가 거절돼도 나머지는 센다(전부 실패면 읽기 실패)
+    for (const st of FAILS) {
+      try { runs.push(...await gh.all(`/repos/${repo}/actions/runs?status=${st}&created=${created}`)); }
+      catch (e) { if (++bad === FAILS.length) throw e; }
+    }
+    const c = countRuns(runs, nowMs - DAY, await fixedFailIds(gh, repo, failGroups(runs, nowMs - DAY)));
+    out.patrol = c.patrol; out.fails = c.fails; out.fixed = c.fixed;
+    out.patrolRecent = countRuns(runs, nowMs - RECENT_H * 3600_000).patrol;
+    if (hub) {
+      let on = false;
+      for (const st of ["in_progress", "queued"]) if ((await gh.all(`/repos/${repo}/actions/workflows/keeper.yml/runs?status=${st}`)).length) on = true;
+      out.keeper = on ? "on" : paused ? "paused" : "off";
+    }
+    if (callers && !hub) {
+      const actual = {};
+      for (const f of Object.keys(callers)) {
+        const c = await gh.get(`/repos/${repo}/contents/.github/workflows/${f}`, { allow404: true });
+        if (c?.content) actual[f] = Buffer.from(c.content, "base64").toString("utf8");
+      }
+      out.drift = callerDrift(callers, actual);
+    }
+  } catch (e) { out.error = String(e.status ?? e.message).slice(0, 40); }
+  out.unusedEnv = unusedEnvAt(envDir);
+  return judgeRepo(out);
+}
+
+export async function publish(gh, hubRepo, results, nowMs, log = console.log) {
+  const list = (await gh.all(`/repos/${hubRepo}/issues?labels=${encodeURIComponent(HEALTH_LABEL)}&state=all&per_page=10`)).filter((i) => !i.pull_request);
+  let issue = list.find((i) => i.state === "open") ?? null;
+  const prev = readState(issue?.body);
+  const level = overall(results);
+  const kind = decideNotify(prev, level, nowMs);
+  const state = nextState(prev, level, kind, nowMs);
+  if (!issue && level === "green") { log("health: 🟢 이상 없음 (Issue 없음)"); return { level, kind: null }; }
+  const body = reportBody(results, nowMs, state);
+  if (!issue) {
+    try { await gh.post(`/repos/${hubRepo}/labels`, { name: HEALTH_LABEL, color: "0e8a16", description: "매일 건강검진 (자동)" }); } catch (e) { if (e.status !== 422) throw e; }
+    issue = await gh.post(`/repos/${hubRepo}/issues`, { title: "[health] 매일 건강검진", body, labels: [HEALTH_LABEL] });
+  } else await gh.patch(`/repos/${hubRepo}/issues/${issue.number}`, { body });
+  if (kind) await gh.post(`/repos/${hubRepo}/issues/${issue.number}/comments`, { body: notifyBody(hubRepo.split("/")[0], kind, results) });
+  // 전체 🟢이면 열린 Issue는 언제나 닫음(🟡로 열렸거나 🔴→🟡→🟢이어도). 멘션 알림은 🔴에서 나아졌을 때만(위 kind).
+  if (level === "green") await gh.patch(`/repos/${hubRepo}/issues/${issue.number}`, { state: "closed", state_reason: "completed" });
+  log(`health: ${ICON[level]} #${issue.number}${kind ? ` 알림=${kind}` : ""}`);
+  return { level, kind, number: issue.number };
+}
+
+async function main() {
+  const env = process.env;
+  const hubRepo = env.GITHUB_REPOSITORY;
+  const gh = client(env.GITHUB_TOKEN, hubRepo);
+  const reg = JSON.parse(fs.readFileSync("docs/projects.json", "utf8"));
+  const repos = [...new Set((reg.projects ?? []).map((p) => p.repo).filter((r) => r && r !== reg.engine?.canaryRepo))];
+  const now = Date.now();
+  const paused = ["on", "true"].includes(String(env.ORCH_PAUSED ?? "").toLowerCase());
+  const eng = reg.engine ?? {};
+  const callers = Object.fromEntries((eng.workflows ?? []).map((f) => [f, projectCaller(fs.readFileSync(`.github/workflows/${f}`, "utf8"), { hub: reg.hub, ref: eng.stableRef })]));
+  const clones = parseClones(env.HEALTH_CLONES);   // health.yml이 얕게 받아 둔 저장소(안 쓰는 환경변수 판정용)
+  const results = [];
+  for (const r of repos) results.push(await checkRepo(gh, r, now, { hub: r === hubRepo, paused, callers, envDir: clones[r] ?? null }));
+  for (const r of results) for (const i of r.items) console.log(`${i.level === "red" ? "::error::" : i.level === "yellow" ? "::warning::" : ""}${r.repo}: ${i.text}`);
+  await publish(gh, hubRepo, results, now);
+}
+
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) main().catch((e) => { console.error(e); process.exit(1); });

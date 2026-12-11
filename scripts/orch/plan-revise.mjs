@@ -15,7 +15,8 @@ const STOP_LABELS = ["orch:go", "orch:run", "orch:done", "orch:blocked", "orch:c
 const PLAN_BLOCK_RE = /```json[^\n]*\n[\s\S]*?```/;
 
 /** Should we revise now? Needs auto mode, an open [plan] issue not yet started, and a REVISE as the latest round. */
-export function decideRevise({ issue, comments, auto }) {
+export function decideRevise({ issue, comments, owner, auto }) {
+  comments = C.trustedOnly(comments, owner);   // 2.30.0: 남이 단 '이미 반영함' 표시로 수정을 막을 수 없게
   if (!auto) return { skip: true, reason: "자동 모드 꺼짐" };
   if (issue.state !== "open" || issue.pull_request) return { skip: true, reason: "열린 계획 Issue 아님" };
   if (!String(issue.title ?? "").startsWith("[plan]")) return { skip: true, reason: "[plan] Issue 아님" };
@@ -111,7 +112,7 @@ async function load() {
   const n = Number(env.ISSUE);
   const issue = await gh.get(`/issues/${n}`);
   const comments = await gh.all(`/issues/${n}/comments?per_page=100`);
-  return { gh, n, issue, comments, d: decideRevise({ issue, comments, auto: C.readSwitches(env).auto }) };
+  return { gh, n, issue, comments, d: decideRevise({ issue, comments, owner: String(env.GITHUB_REPOSITORY ?? "").split("/")[0], auto: C.readSwitches(env).auto }) };
 }
 
 async function prepare() {

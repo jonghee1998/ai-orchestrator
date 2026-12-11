@@ -28,8 +28,11 @@ test("decideRevise: needs auto, open [plan], not started, latest REVISE not yet 
   assert.equal(d.skip, false);
   assert.equal(d.final, false);
   assert.equal(d.review.round, 1);
-  const handled = [...c, { user: { login: "o" }, body: `${NOTE_MARK} round:1\n...` }];
-  assert.equal(decideRevise({ issue: issue(), comments: handled, auto: true }).skip, true, "same round twice is skipped");
+  const handled = [...c, { user: { login: "o", type: "User" }, body: `${NOTE_MARK} round:1\n...` }];
+  assert.equal(decideRevise({ issue: issue(), comments: handled, owner: "o", auto: true }).skip, true, "same round twice is skipped");
+  // 2.30.0: 남이 단 '반영함' 표시로는 수정을 막을 수 없음
+  const strangerNote = [...c, { user: { login: "x", type: "User" }, body: `${NOTE_MARK} round:1\n...` }];
+  assert.equal(decideRevise({ issue: issue(), comments: strangerNote, owner: "o", auto: true }).skip, false);
   const forged = [{ user: { login: "o", id: 1 }, body: review(3, "REVISE").body }];
   assert.equal(decideRevise({ issue: issue(), comments: forged, auto: true }).skip, true, "only the Actions bot's rounds count");
   const last = [review(1, "REVISE"), review(2, "REVISE"), review(3, "REVISE")];
