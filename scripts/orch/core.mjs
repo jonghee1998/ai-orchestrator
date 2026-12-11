@@ -674,6 +674,14 @@ export const IMPL_TESTS = "- 테스트: 작업 중에는 바꾼 코드와 관련
  */
 export const IMPL_SHELL_ONE = "- 셸 명령은 한 번에 하나만 실행한다. `cd`·`&&`·`;`·파이프(`|`)로 허용 밖 명령(`cd`·`head`·`tail`·`grep`·`cp`·`echo` 등)을 이어 붙이면 앞 명령이 허용돼도 통째로 거부된다. 저장소 맨 위에서 경로를 붙여 실행하고(`npm --prefix web test`, `node web/x.js`), 파일 보기는 Read, 찾기는 Grep·Glob, 복사는 Read 뒤 Write 도구를 쓴다. 출력이 길면 자르지 말고 그대로 읽는다.";
 
+/**
+ * 2.79.0: 한 회차에 반례 하나씩. ai-teaching #287 Step 1은 수정 3회 x 2번(#288·#290) 모두 검수가 같은 종류(문서 파싱의 코드 블록 예시)의
+ * 새 반례를 하나씩 들어 FAIL했고, 구현자는 그 반례 하나만 막았다. 퀀트 #409도 같은 모양으로 2회. 구현자는 같은 종류를 함께 막고,
+ * 검수자는 찾은 것을 한 번에 다 적는다. 재발 방지: core.test(수정·검수 프롬프트 문구).
+ */
+export const FIX_CLASS = "- 지적이 반례(이런 입력·경우에서 틀린다)를 들었으면 그 반례 하나만 막지 않는다. 같은 종류의 경우(비슷한 입력 모양·위치·조합)를 스스로 더 떠올려 함께 고치고 테스트에 넣는다. 다음 검수가 같은 종류의 다른 반례로 다시 FAIL하지 않게 하는 게 목표다.";
+export const REVIEW_ALL = "- 문제를 하나 찾았다고 멈추지 않는다. 확인할 수 있는 문제를 모두 findings에 적는다. 반례를 찾았으면 같은 종류의 다른 반례도 몇 개 더 시험해 함께 적는다(한 회차에 하나씩 나오면 수정 회차만 늘어난다).";
+
 const RULES = (step) => [
   "## 작업 규칙",
   `- 이 지시의 Step ${step.id}만 구현한다. 다음 스텝을 미리 하지 않는다.`,
@@ -738,6 +746,7 @@ export function fixPrompt(plan, stepId, { round, maxRetries, findings, reviewBod
     r.length ? `## Codex 리뷰 본문\n${r.join("\n\n")}` : "",
     ci.length ? `## 실패한 CI 체크\n${ci.join("\n")}\n로컬에서 같은 명령(npm test 등)을 실행해 원인을 찾아 고친다.` : "",
     !f.length && !r.length && !ci.length ? "## 지적 내용\n자동 수집된 지적이 없다. 완료 기준을 다시 점검하고 누락된 부분을 보완한다." : "",
+    f.length || r.length ? FIX_CLASS : "",
     ...RULES(step),
   ].filter(Boolean).join("\n\n");
 }
@@ -1102,6 +1111,7 @@ export function reviewPrompt(plan, stepId, baseRef, { reviewer = "claude" } = {}
     REVIEW_TESTS,
     "- 완료 기준을 하나씩 실제 코드와 테스트로 확인한다. 테스트가 기준을 실제로 검증하는지도 본다.",
     "- 버그, 엣지 케이스 누락, 보안 문제, 스텝 범위 밖 변경을 찾는다. 스타일·취향만으로는 FAIL하지 않는다.",
+    REVIEW_ALL,
     "- `.orch/SUMMARY.md`는 커밋되지 않는다. 오케스트레이터가 그 내용을 커밋 메시지와 PR 본문으로 옮기므로 `git log -1 --format=%B`로 확인한다. 파일이 없다는 이유로 FAIL하지 않는다. 브라우저 화면 검사처럼 이 환경에서 못 돌리는 검사는 'CI 결과로 확인'이라고 적혀 있으면 PR의 CI 체크 결과를 기준으로 본다.",
     TOOL_RULE_REVIEW,
     ...reviewResult(reviewer),
@@ -1120,6 +1130,7 @@ export function recheckPrompt(plan, stepIds, baseRef) {
     `- 변경 범위: \`git diff ${baseRef}...HEAD\` (run 전체). 위 스텝이 바꾼 부분을 중심으로 보되, 다른 스텝과의 충돌도 본다.`,
     REVIEW_TESTS,
     "- 완료 기준을 실제 코드와 테스트로 하나씩 확인한다. 버그, 엣지 케이스 누락, 보안 문제, 범위 밖 변경을 찾는다. 스타일만으로는 FAIL하지 않는다.",
+    REVIEW_ALL,
     "- `.orch/SUMMARY.md`는 커밋되지 않는다. 오케스트레이터가 그 내용을 커밋 메시지와 PR 본문으로 옮기므로 `git log -1 --format=%B`로 확인한다. 파일이 없다는 이유로 FAIL하지 않는다. 브라우저 화면 검사처럼 이 환경에서 못 돌리는 검사는 'CI 결과로 확인'이라고 적혀 있으면 PR의 CI 체크 결과를 기준으로 본다.",
     ...REVIEW_FILE_FIRST,
     "## 결과 (반드시 작성)",
