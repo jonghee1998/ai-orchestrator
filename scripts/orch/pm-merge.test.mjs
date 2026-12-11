@@ -1,11 +1,11 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { decidePmMerge, HUMAN_ONLY_RE } from "./pm-merge.mjs";
+import { decidePmMerge, HUMAN_ONLY_RE, RECUR_REASON, CONFLICT_REASON, conflictMark, needsNote } from "./pm-merge.mjs";
 import * as C from "./core.mjs";
 import { CODEX_BOT } from "./core.mjs";
 
 const SHA = "b".repeat(40);
-const pr = (o = {}) => ({ number: 5, state: "open", merged: false, draft: false, user: { login: "o" }, head: { sha: SHA, repo: { full_name: "o/r" } }, base: { ref: "main", repo: { full_name: "o/r" } }, mergeable: true, ...o });
+const pr = (o = {}) => ({ number: 5, state: "open", merged: false, draft: false, user: { login: "o" }, head: { sha: SHA, repo: { full_name: "o/r" } }, base: { ref: "main", repo: { full_name: "o/r" } }, mergeable: true, body: "## 재발 방지\n- 테스트", ...o });
 const ok = [{ name: "test", status: "completed", conclusion: "success" }, { name: "screens", status: "completed", conclusion: "success" }];
 const codex = (sha, unresolved, status = "completed") => [{ user: CODEX_BOT, created_at: "2026-12-05T00:00:00Z", body: `<!-- codex-review-state:v1 {"code_review":{"commit_sha":"${sha}","has_any_findings":${unresolved},"has_unresolved_findings":${unresolved},"status":"${status}"}} -->` }];
 const base = (o = {}) => ({ pr: pr(), owner: "o", labels: ["orch:pm"], files: ["docs/a.md"], checks: ok, comments: codex(SHA, false), ...o });
@@ -103,4 +103,27 @@ test("Codex 한도 메모(2.36.0): 메모가 유효하면 @codex를 부르지도
   assert.equal(decidePmMerge(base({ codexLimitedUntil: until, nowMs: T })).action, "merge");
   // 메모 없으면 기존대로
   assert.equal(decidePmMerge(base({ comments: [], nowMs: T })).action, "ask-codex");
+});
+
+test("2.42.0: 본문에 '재발 방지'가 없으면 반영하지 않고 기다린다 (지침 R7)", () => {
+  const ok = { pr: pr(), owner: "o", labels: ["orch:pm"], files: ["a.mjs"], checks: [{ name: "test", status: "completed", conclusion: "success" }], comments: codex(SHA, false) };
+  assert.equal(decidePmMerge(ok).action, "merge");
+  for (const body of ["", null, "테스트를 넣었어요"]) {
+    const d = decidePmMerge({ ...ok, pr: pr({ body }) });
+    assert.deepEqual(d, { action: "wait", reason: RECUR_REASON }, String(body));
+  }
+  assert.equal(decidePmMerge({ ...ok, pr: pr({ body: "재발방지: 변이 검사" }) }).action, "merge", "띄어쓰기 없이 써도 됨");
+  // 사람 반영 대상은 여전히 먼저 skip(본문과 상관없이)
+  assert.equal(decidePmMerge({ ...ok, pr: pr({ body: "" }), files: ["db/migrations/001.sql"] }).action, "skip");
+});
+
+test("2.42.0: main과 충돌하면 기다리고, 커밋마다 한 번만 알린다", () => {
+  const d = decidePmMerge({ pr: pr({ mergeable: false }), owner: "o", labels: ["orch:pm"], files: ["a.mjs"], checks: [], comments: [] });
+  assert.deepEqual(d, { action: "wait", reason: CONFLICT_REASON });
+  const sha2 = "d".repeat(40);
+  const noted = [{ body: `${conflictMark(SHA)}\n알림` }];
+  assert.equal(needsNote([], conflictMark(SHA)), true);
+  assert.equal(needsNote(noted, conflictMark(SHA)), false, "같은 커밋은 한 번만");
+  assert.equal(needsNote(noted, conflictMark(sha2)), true, "새 커밋이 또 충돌하면 다시 알림");
+  assert.equal(needsNote([{ body: null }], conflictMark(SHA)), true);
 });
