@@ -31,14 +31,15 @@ _작성: 2026-12-11 PM(Claude). 근거: 구조 진단 문서(2026-12-11), 회고
 
 ## PR1 — 엔진 2.15.0 "멈춤·헛실행 줄이기"
 
-1. **S1 재개 버그**: `claudeReviewVerdict(comments, sha, since)`가 `since`(이번 검수 요청 시각 `reviewRequestedAt`) 이전 댓글을 무시한다. `main.mjs` 스텝 검수(307~333줄)와 최종 재검수(499줄)는 `st.claudeReviewFor === head`일 때만 판정을 읽고, 아니면 'none'으로 보고 새로 디스패치한다. 재개(225줄)는 이미 `claudeReviewFor: null`로 되돌리므로 재개 뒤 새 검수가 실제로 돈다.
+1. **S1 재개 버그**: `claudeReviewVerdict(comments, sha, since)`가 `since`(이번 검수 요청 시각 `reviewRequestedAt`) 이전 댓글을 무시한다. `main.mjs` 스텝 검수(307~333줄)와 최종 재검수(499줄)는 `st.claudeReviewFor === head`일 때만 판정을 읽고, 아니면 'none'으로 보고 새로 디스패치한다. 재개(225줄)는 이미 `claudeReviewFor: null`로 되돌리므로 스텝 검수는 재개 뒤 새 검수가 실제로 돈다.
+   - **최종 재검수 재개**(감사 지적): 최종 PR 재검수가 `blockKind: review`로 멈춘 경우 지금 재개는 `reviewing`으로 돌려 `evaluateFinal`이 재검수로 넘기지 못한다. 재개 때 `st.finalPr === pr.number`면 `rechecking`으로 복원하고 새 Claude 재검수를 바로 요청한다.
    - 대체 검수 ERROR(판정 파일 없음)는 같은 커밋에 **자동 1회 재요청**, 두 번째 ERROR부터 중단.
    - `claude-review.yml` 허용 명령에 `npm run:*`·`npx tsc:*`·`python -m pytest:*`·`pytest:*`를 더하고, 검수 지시에 "명령이 막히거나 턴이 모자라면 확인한 범위로 판정하고 반드시 판정 파일을 먼저 쓴다"를 넣는다.
-   - 테스트: core.test(옛 댓글 무시·since 경계), flow.test(재개 → 재디스패치, ERROR 1회 자동 재요청 → 2회째 block).
+   - 테스트: core.test(옛 댓글 무시·since 경계), flow.test(재개 → 재디스패치, ERROR 1회 자동 재요청 → 2회째 block, '최종 재검수 ERROR → orch:go → 새 재검수 → 최종 반영').
 2. **2번 plan-review 헛실행**: `plan-review.yml`을 `gate` 잡(그룹 없음, 몇 초) + `review` 잡(`needs: gate`, `orch-usage`)으로 나눈다. gate는 `plan-review.mjs gate`로 ① `[plan]` 블록 해시가 마지막 감사 해시와 같거나 ② 이미 시작(`orch:go`·run 상태)이면 skip. 상태 줄만 바뀐 편집은 대기 칸을 차지하지 않는다.
    - 테스트: plan-review.test(같은 해시 skip, 다른 해시 run, 시작된 계획 skip).
-3. **5번 동시 진행**: 자동 시작(감사 OK·plan-next) 때 같은 저장소에 진행 중인 run이 있으면 시작하지 않고 `after`=그 run + `orch:wait`로 건다. 사람 판단 대기(중단 30분 경과, 2.12.0)인 run은 막지 않는다. 선행 run이 끝나면 2.13.0 경로로 자동 시작.
-   - 테스트: flow.test(진행 중 run 있으면 wait, 사람 대기 run만 있으면 시작).
+3. **5번 동시 진행**: 자동 시작(감사 OK·plan-next) 때 같은 저장소에 진행 중인 run이 있으면 시작하지 않고 `after`=그 run + `orch:wait`로 건다. `advance` 잡의 concurrency 그룹이 Issue별이라 조회만으로는 두 시작이 동시에 '없음'을 읽을 수 있으므로(감사 지적), **저장소 단위 시작 잠금** 안에서 '활성 run 재조회 → 새 run 상태 저장'을 한다. 잠금은 7번과 같은 `lock.mjs`(ref `refs/orch-lock/start`, 몇 초짜리, 5분 지나면 회수, 소유자 확인 후 해제)를 쓰고, 이 PR에서 먼저 들여온다. 사람 판단 대기(중단 30분 경과, 2.12.0)인 run은 막지 않는다. 선행 run이 끝나면 2.13.0 경로로 자동 시작.
+   - 테스트: flow.test(진행 중 run 있으면 wait, 사람 대기 run만 있으면 시작, 두 시작 요청이 동시에 들어오면 하나만 시작), lock.test(원자 생성·소유자만 해제).
 4. **S6 작은 계획 감사 1회**: 스텝 2개 이하이고 1라운드 지적에 high가 없으면, 자동 모드는 PM 자동 반영 뒤 재감사 없이 시작한다(감사 라운드 상한 1). 큰 계획은 지금처럼 최대 3라운드.
    - 테스트: plan-review.test(작은 계획 1라운드 뒤 시작, high 있으면 2라운드).
 5. **11번 usage**: 허브 `usage.yml` 매시 → 3시간마다(`17 */3 * * *`). 상황판 실시간 조회(2.9.2·2.9.3)가 사이를 메운다.
@@ -50,14 +51,17 @@ _작성: 2026-12-11 PM(Claude). 근거: 구조 진단 문서(2026-12-11), 회고
 1. **1번 단일 소스**: 엔진 워크플로를 허브의 재사용 워크플로(`on: workflow_call`)로 바꾸고, 엔진 스크립트는 허브를 체크아웃해 실행한다. 프로젝트 저장소에는 트리거만 있는 얇은 호출 파일(`uses: jonghee1998/ai-orchestrator/.github/workflows/<x>.yml@engine-stable`, `secrets: inherit`)만 남긴다. `scripts/orch/`는 프로젝트에서 지운다(CI의 doc-sync·gate는 허브 체크아웃에서 실행).
    - 허브 자신은 지금처럼 로컬 워크플로로 돈다.
    - `sync-engine.mjs`는 얇은 호출 파일만 쓰고, `check-projects` E1·E2는 '호출 파일이 표준과 같음 + 참조 ref = engine-stable'로 바뀐다.
-2. **9번 카나리**: 프로젝트는 `@engine-stable`(허브 브랜치)를 쓴다. 허브 main에 엔진이 반영되면 `canary.yml`이 orch-sandbox(`@main` 사용)에 시험 계획 1건(파일 한 줄 추가, 1스텝)을 올리고 완료를 기다린다. 통과하면 `engine-stable`을 그 SHA로 옮기고, 실패·2시간 초과면 옮기지 않고 허브에 `[canary]` 중단 Issue를 연다.
+2. **9번 카나리**: 프로젝트는 `@engine-stable`(허브 브랜치)를 쓴다. 허브 main에 엔진이 반영되면 `canary.yml`이 후보 SHA를 `engine-canary` ref에 **고정**하고(카나리가 끝날 때까지 움직이지 않음, 동시에 하나만), orch-sandbox(`@engine-canary` 사용)에 시험 계획 1건(파일 한 줄 추가, 1스텝)을 올리고 완료를 기다린다. 통과하면 `engine-stable`을 **바로 그 SHA**로 옮기고, 실패·2시간 초과면 옮기지 않고 허브에 `[canary]` 중단 Issue를 연다. 카나리 중 main에 들어온 다음 엔진 커밋은 다음 카나리에서 검증한다.
+   - **실행 중 엔진 고정**(감사 지적): 재사용 워크플로는 허브 스크립트를 브랜치 이름이 아니라 SHA로 체크아웃한다. run 시작 때 그 시점 `engine-stable`(카나리는 `engine-canary`) SHA를 run 상태 `engineSha`에 저장하고, 이후 구현·검수·orchestrator 이벤트마다 이 SHA로 스크립트를 받는다. 한 계획은 처음부터 끝까지 같은 엔진으로 돈다. 워크플로 YAML 자체는 호출 시점 ref로 해석되므로, YAML의 입력·출력은 이전 버전과 호환되게 유지한다(버전 테스트로 확인).
    - 엔진 버그가 반영돼도 프로젝트는 이전 안정 엔진으로 계속 돈다.
 3. **11번 sandbox**: orch-sandbox의 정기 실행(`orchestrator.yml` cron, `usage.yml`)을 끄고 카나리 전용으로 둔다(보관하지 않음 — 보관은 사용자에게 묻기).
 4. **3번 Codex 로그인 유지**: 허브 재사용 워크플로 `codex-keepalive`(프로젝트는 주 2회 호출)가 저장소의 암호화 로그인 캐시를 복원만 해서 7일 무사용 삭제를 막는다. 로그인이 없으면 상황판 사람 할 일에 '그 저장소 Codex 로그인 필요'를 남긴다.
 
 ## PR3 — 엔진 2.17.0 "Codex 대기열·직접 검수·모델 정책"
 
-1. **7번 잠금**: `orch-usage` concurrency 그룹을 없애고, Codex 로그인을 쓰는 단계 앞뒤에 `scripts/orch/lock.mjs acquire|release`(git ref `refs/orch-lock/codex` 생성 = 원자적 잠금, 20분 지난 잠금은 회수)를 넣는다. 잠금을 못 잡으면 30초 간격으로 기다린다(최대 25분). 대기 중 취소가 없어진다. `ENGINE_QUEUE_PLAN.md` PR-A~C와 PM_HANDOFF 다음 할 일 4~7은 이걸로 대체(문서 정리).
+1. **7번 잠금**: `orch-usage` concurrency 그룹을 없애고, Codex 로그인을 쓰는 단계 앞뒤에 `scripts/orch/lock.mjs acquire|release`(git ref `refs/orch-lock/codex` 생성 = 원자적 잠금)를 넣는다. 잠금을 못 잡으면 30초 간격으로 기다린다(최대 25분).
+   - **소유자·임대**(감사 지적): 잠금 ref는 소유 Actions run id를 메시지에 담은 고유 커밋을 가리킨다. 잡은 작업은 5분마다 임대 시각을 갱신(heartbeat)한다. 다른 작업은 ① 임대가 15분 넘게 갱신되지 않았고 ② 소유 run이 Actions API에서 끝난 상태일 때만 회수한다(시간만으로 회수하지 않음 — claude-work 60분·plan-review 30분 정상 작업 보호). `release`는 ref가 아직 자기 커밋을 가리킬 때만 지운다(늦은 release가 새 소유자 잠금을 지우지 않음).
+   - 테스트: lock.test(동시 획득 하나만, 살아 있는 소유자 잠금은 오래돼도 유지, 끝난 run 잠금만 회수, 남의 잠금 release 무시). 대기 중 취소가 없어진다. `ENGINE_QUEUE_PLAN.md` PR-A~C와 PM_HANDOFF 다음 할 일 4~7은 이걸로 대체(문서 정리).
 2. **8번 직접 검수**: 스텝 검수 경로를 Codex 앱(`@codex review` 재촉) 대신 `codex-review.yml`(`codex exec -s read-only`, 판정 파일 `.orch/REVIEW.json`, claude-review와 같은 댓글 형식·출처 codex)로 바꾼다. 앱 리뷰가 먼저 오면 그것도 받는다. 재촉 15분·무판정 120분 타이머는 디스패치 실패 대비로만 남긴다.
 3. **6번 모델 정책**: `scripts/orch/models.mjs` 정책 표(역할 → 모델) 한 곳. 계획 작성·감사 대체·스텝 검수 대체는 Opus, 계획 수정·아이디어 검토는 Sonnet. 워크플로는 prepare 출력으로 모델을 받는다(`--model opus` 하드코딩 5곳 제거). claude-code-action 실행 결과의 토큰 수를 실행 요약과 `orch:usage` 기록에 남기고 주간 회고가 워크플로별로 합산.
 
