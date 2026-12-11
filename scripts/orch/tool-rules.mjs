@@ -5,6 +5,8 @@
 //   2) 화면 파일(docs/impact-map.json `uiPaths`)을 바꿨는데 impeccable 스킬을 쓰지 않음(Skill 도구 또는 .claude/skills/impeccable 읽기)
 //   3) (2.24.0) impact-map `skillPaths`({스킬: [glob]})에 걸리는 파일을 바꿨는데 그 스킬을 쓰지 않음 — 그 스킬이 저장소에 설치돼 있을 때만.
 //      프롬프트의 '이 스텝에서 쓸 도구'(tool-guide.mjs)와 같은 규칙이다. 오류로 끝난 호출은 사용으로 세지 않는다(tools.mjs).
+//   4) (2.61.0) 결과를 기다리지 않고 나중에 깨우기(ScheduleWakeup·CronCreate)로 넘김 — CI는 세션이 끝나면 다시 깨어나지 않으므로 검증 결과를 버린 것.
+//      백그라운드로 돌리고 결과를 읽지 않은 검증 명령은 1)에서 검증으로 세지 않는다(tools.mjs unread).
 // 실행 기록이 없으면(Codex 구현·기록 손상) 판단하지 않는다 — 기록이 없다는 이유로 막지 않는다.
 import fs from "node:fs";
 import { globRe } from "./doc-sync.mjs";
@@ -19,7 +21,13 @@ export function toolRuleViolations({ summary, files, uiPaths, skillPaths = {}, i
   const changed = (files ?? []).filter(Boolean);
   if (!changed.length) return [];
   const out = [];
-  if (!(summary.verify ?? []).length) out.push("검증 명령(`npm test`·`pytest`·타입 검사·빌드 등)을 한 번도 실행하지 않았습니다. 끝내기 전에 검증해야 합니다(`verification-loop` 스킬 권장).");
+  if (!(summary.verify ?? []).length) {
+    const bg = summary.unread ?? [];
+    out.push(bg.length
+      ? `검증 명령(${bg.map((v) => `\`${v}\``).join(", ")})을 백그라운드로 돌려 놓고 결과를 읽지 않았습니다. 앞에서(백그라운드 아님) 끝까지 돌려 결과를 확인해야 합니다(Bash timeout 600000).`
+      : "검증 명령(`npm test`·`pytest`·타입 검사·빌드 등)을 한 번도 실행하지 않았습니다. 끝내기 전에 검증해야 합니다(`verification-loop` 스킬 권장).");
+  }
+  if (summary.deferred) out.push("결과를 기다리지 않고 나중에 깨우기(`ScheduleWakeup` 등)로 넘겼습니다. 이 환경은 세션이 끝나면 다시 깨어나지 않으니, 테스트는 끝날 때까지 기다려 결과를 확인해야 합니다.");
   const res = (Array.isArray(uiPaths) ? uiPaths : []).filter((x) => typeof x === "string" && x).map(globRe);
   const ui = res.length ? changed.filter((f) => res.some((r) => r.test(f))) : [];
   if (ui.length && !(summary.skills ?? []).includes("impeccable")) {

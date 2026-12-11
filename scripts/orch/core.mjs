@@ -578,10 +578,18 @@ export function lintPlan(plan) {
 
 // ---------------------------------------------------------------- prompts
 
+/**
+ * 2.61.0: 구현자 테스트 방법. 퀀트 구현 잡 한 번이 16~20분, 그중 대부분이 전체 테스트(3~5분)를 Bash 기본 제한(2분)에 걸려
+ * 백그라운드로 다시 돌리고 기다리거나 '나중에 깨우기'로 넘긴 시간이었다(2026-12-11 로그 6건). 고친 회차 하나는 전체 테스트 결과를 못 보고 35초에 끝났다.
+ * 작업 중엔 관련 테스트만, 끝내기 전 전체는 한 번 앞에서 끝까지(타임아웃 10분). 워크플로가 BASH_DEFAULT_TIMEOUT_MS도 10분으로 준다.
+ * 재발 방지: tool-rules 4번(나중에 깨우기·결과 안 읽은 백그라운드 검증은 위반), core.test.
+ */
+export const IMPL_TESTS = "- 테스트: 작업 중에는 바꾼 코드와 관련된 테스트 파일만 돌린다(예: `node --test tests/x.test.mjs`, `python3 -m pytest -q tests/test_x.py`). 끝내기 전에 전체(`npm test`)를 **한 번, 앞에서(백그라운드 아님) 끝까지** 돌려 통과시킨다. 전체는 몇 분 걸릴 수 있으니 Bash 도구 timeout을 600000(10분)으로 준다. 백그라운드로 돌려 두고 끝내거나 나중에 깨우기(ScheduleWakeup)로 넘기지 않는다 — 이 환경은 세션이 끝나면 다시 깨어나지 않아 결과를 못 본다. 새 기능에는 테스트를 추가한다.";
+
 const RULES = (step) => [
   "## 작업 규칙",
   `- 이 지시의 Step ${step.id}만 구현한다. 다음 스텝을 미리 하지 않는다.`,
-  "- 테스트가 있으면 실행해 통과시킨다 (`npm test`). 새 기능에는 테스트를 추가한다.",
+  IMPL_TESTS,
   "- `.github/`와 `scripts/orch/`는 수정하지 않는다.",
   "- git push, 브랜치 생성, PR 생성은 하지 않는다. 커밋·푸시·PR은 오케스트레이터가 한다.",
   "- 파일을 지워야 하면 `git rm <경로>`를 쓴다 (`rm`은 허용되지 않음).",
@@ -903,6 +911,12 @@ export function parseReviewFile(text) {
   return { verdict: j.verdict, summary: String(j.summary ?? "").slice(0, 3000), findings: clean };
 }
 
+/**
+ * 2.61.0: 검수자가 전체 `npm test`를 다시 돌리지 않는다. 전체 테스트는 CI(`test` 체크)가 같은 커밋에서 돌리고 관문이 CI 통과를
+ * 따로 확인한다(스텝 통과 = CI + 검수 PASS). 퀀트 검수 잡 10분 중 대부분이 CI와 같은 전체 테스트였다(2026-12-11 측정).
+ */
+export const REVIEW_TESTS = "- 전체 테스트(`npm test`)는 CI가 같은 커밋에서 돌리고 엔진이 CI 통과를 따로 확인한다. 그러니 전체를 다시 돌리지 말고, 바뀐 코드와 관련된 테스트 파일만 실행해 결과를 확인한다(예: `node --test tests/x.test.mjs`, `python3 -m pytest -q tests/test_x.py`). 완료 기준의 'npm test 통과'는 CI 결과가 확인한다.";
+
 /** 2.20.0 도구 규칙(개선 4번): 커밋 단계가 실행 기록으로 찾은 위반은 검수 FAIL 사유. */
 const TOOL_RULE_REVIEW = "- 최근 커밋 메시지(`git log -1 --format=%B`)에 `## 도구 규칙 위반 (자동 확인)` 절이 있으면 FAIL하고, 그 항목을 findings에 그대로 넣는다(구현자가 수정 회차에서 규칙대로 다시 한다). 이 절은 엔진이 실행 기록으로 만든 것이라 다시 확인할 필요 없다.";
 
@@ -964,7 +978,7 @@ export function reviewPrompt(plan, stepId, baseRef, { reviewer = "claude" } = {}
     ...stepBlock(plan, step),
     "## 검수 방법",
     `- 변경 범위: \`git diff ${baseRef}...HEAD\` (필요하면 git log/show 사용)`,
-    "- `npm test`를 실행해 결과를 확인한다.",
+    REVIEW_TESTS,
     "- 완료 기준을 하나씩 실제 코드와 테스트로 확인한다. 테스트가 기준을 실제로 검증하는지도 본다.",
     "- 버그, 엣지 케이스 누락, 보안 문제, 스텝 범위 밖 변경을 찾는다. 스타일·취향만으로는 FAIL하지 않는다.",
     "- `.orch/SUMMARY.md`는 커밋되지 않는다. 오케스트레이터가 그 내용을 커밋 메시지와 PR 본문으로 옮기므로 `git log -1 --format=%B`로 확인한다. 파일이 없다는 이유로 FAIL하지 않는다. 브라우저 화면 검사처럼 이 환경에서 못 돌리는 검사는 'CI 결과로 확인'이라고 적혀 있으면 PR의 CI 체크 결과를 기준으로 본다.",
@@ -983,7 +997,7 @@ export function recheckPrompt(plan, stepIds, baseRef) {
     ...steps.map((s) => `## 재검수 대상: Step ${s.id}. ${s.title}\n${s.task}\n\n완료 기준 (done_when):\n${s.done_when.map((x) => `- ${x}`).join("\n")}`),
     "## 검수 방법",
     `- 변경 범위: \`git diff ${baseRef}...HEAD\` (run 전체). 위 스텝이 바꾼 부분을 중심으로 보되, 다른 스텝과의 충돌도 본다.`,
-    "- `npm test`를 실행해 결과를 확인한다.",
+    REVIEW_TESTS,
     "- 완료 기준을 실제 코드와 테스트로 하나씩 확인한다. 버그, 엣지 케이스 누락, 보안 문제, 범위 밖 변경을 찾는다. 스타일만으로는 FAIL하지 않는다.",
     "- `.orch/SUMMARY.md`는 커밋되지 않는다. 오케스트레이터가 그 내용을 커밋 메시지와 PR 본문으로 옮기므로 `git log -1 --format=%B`로 확인한다. 파일이 없다는 이유로 FAIL하지 않는다. 브라우저 화면 검사처럼 이 환경에서 못 돌리는 검사는 'CI 결과로 확인'이라고 적혀 있으면 PR의 CI 체크 결과를 기준으로 본다.",
     ...REVIEW_FILE_FIRST,
