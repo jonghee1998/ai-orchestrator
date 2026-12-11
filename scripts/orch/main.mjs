@@ -221,18 +221,25 @@ async function retryClaudeReview(run, pr, kind) {
 async function block(run, reason, url, kind = "work") {
   await save(
     run,
-    { status: "blocked", reason, blockKind: kind, blockedAt: now() },
+    { status: "blocked", reason, blockKind: kind, blockedAt: now(), unblockAt: null },
     `⛔ **중단** (Step ${run.state?.step ?? "-"}): ${reason}${url ? `\n${url}` : ""}\n\n` +
       "원인을 해결한 뒤 `orch:go` 라벨을 다시 붙이면 재개합니다. 취소하려면 `orch:cancel` 라벨을 붙이세요.",
   );
   await setLabels(run.n, [C.LABELS.blocked], []);
   // Auto mode: a PM AI looks at it right away (pm-unblock.yml: Codex, or Claude Opus when Codex is OFF/limited — 2.14.0).
-  const sw = SW();
-  if (sw.auto && (sw.codex || sw.opus) && kind !== "final" && !C.gateReason(sw)) {
-    await ro().post("/actions/workflows/pm-unblock.yml/dispatches", { ref: "main", inputs: { issue: String(run.n) } })
-      .catch((e) => log(`pm-unblock dispatch failed: ${e.message}`));
+  // 관문이 닫혀 있거나 디스패치가 실패하면 unblockAt이 없어 순찰 R15가 관문이 열린 뒤 한 번 부른다(2.22.0).
+  if (kind !== "final" && unblockOpen(SW())) {
+    try {
+      await ro().post("/actions/workflows/pm-unblock.yml/dispatches", { ref: "main", inputs: { issue: String(run.n) } });
+      await save(run, { unblockAt: now() });
+    } catch (e) {
+      log(`pm-unblock dispatch failed: ${e.message}`);
+    }
   }
 }
+
+/** PM 진단(pm-unblock)을 지금 부를 수 있나: 자동 모드, Codex나 Opus가 켜짐, 일시정지·작업 시간대 밖이 아님. */
+const unblockOpen = (sw) => !!(sw.auto && (sw.codex || sw.opus) && !C.gateReason(sw));
 
 // ---------------------------------------------------------------- start / resume / cancel
 
@@ -831,11 +838,14 @@ async function watchdog() {
   // 저장소 규칙(G1·G2): 끝남 이벤트를 놓쳤거나 막힌 run이 사람 판단 대기(isParked)로 넘어가면 기다리던 계획을 시작하고,
   // 그래도 할 일이 없으면 plan-next가 다음 계획을 정한다(놓친 디스패치·쉬는 시간 끝).
   const active = issues.some((i) => !i.pull_request && !C.isParked(i));
-  for (const a of R.reconcileRepo({ auto: SW().auto, active })) {
+  const pmPrs = (await gh().all(`/issues?labels=${encodeURIComponent("orch:pm")}&state=open`)).filter((i) => i.pull_request).length;
+  for (const a of R.reconcileRepo({ auto: SW().auto, active, pmPrs })) {
     log(`patrol ${a.rule}: ${a.act}`);
     if (a.act === "startWaiting") await startWaiting(null).catch((e) => log(`startWaiting failed: ${e.message}`));
     // G2: G1이 계획을 시작했으면 그 계획이 열린 [plan]이므로 plan-next를 부르지 않는다.
     if (a.act === "planNext" && !R.planOpen(await gh().all("/issues?state=open"), C.isParked)) await dispatchNextPlan("순찰");
+    // G3: 예전 pm-merge 매시 cron 대신. pm-merge가 스스로 PR마다 판단한다(아무것도 할 게 없으면 그냥 끝남).
+    if (a.act === "pmMerge") await ro().post("/actions/workflows/pm-merge.yml/dispatches", { ref: "main" }).catch((e) => log(`pm-merge dispatch failed: ${e.message}`));
   }
 }
 
@@ -871,17 +881,28 @@ async function watchOne(n) {
     review = await evaluatePR(run.state.pr);
     const before = run.state.status;
     run = await loadRun(n);
-    if (run.state.status !== before) return;
+    if (run.state.status !== before) {
+      await patrolCaught(n, "R1");
+      return;
+    }
     facts.review = review ? { held: !!review.held, fallback: !!review.fallback, codexResult: review.codex?.result, head: review.pr?.head?.sha, url: review.pr?.html_url } : null;
   } else {
     facts = await patrolFacts(run, need);
   }
   const st = run.state;
-  for (const a of R.reconcile(st, facts, { auto: SW().auto })) {
+  const sw = SW();
+  for (const a of R.reconcile(st, facts, { auto: sw.auto, unblockOpen: unblockOpen(sw) })) {
     log(`patrol #${n} ${a.rule}: ${a.act}`);
-    if (await patrolAct(run, a, facts)) return;
+    if (await patrolAct(run, a, facts)) {
+      if (R.CATCH_ACTS.includes(a.act)) await patrolCaught(n, a.rule);
+      return;
+    }
   }
 }
+
+/** 순찰 보충 로그 — 주간 회고가 patrol_catch로 센다(이벤트가 놓쳐 순찰까지 기다린 횟수, 2.22.0). */
+const patrolCaught = (n, rule) =>
+  comment(n, `🩺 순찰 보충 (${rule}): 이벤트가 놓친 일을 순찰이 이어 갔습니다.`).catch((e) => log(`patrol log failed: ${e.message}`));
 
 /** 순찰 행동 실행 — 모두 예전부터 있던 처리 함수. true면 처리됨(뒤 행동은 하지 않음). */
 async function patrolAct(run, a, facts) {
@@ -915,6 +936,10 @@ async function patrolAct(run, a, facts) {
       return !!(await handleFinalConflict(run, facts.finalPr.pr));
     case "finish":
       await finishRun(run, `🏁 최종 PR #${st.finalPr}이 반영되어 완료 처리했습니다.`);
+      return true;
+    case "pmUnblock":
+      await ro().post("/actions/workflows/pm-unblock.yml/dispatches", { ref: "main", inputs: { issue: String(n) } });
+      await save(run, { unblockAt: now() }, `🩺 작업 시간대·일시정지가 풀려 중단 원인 진단(PM)을 부릅니다.`);
       return true;
     case "cancelFinal":
       await save(run, { status: "cancelled", reason: "최종 PR이 반영 없이 닫힘" }, "🚫 최종 PR이 반영 없이 닫혀 run을 종료했습니다.");
@@ -970,7 +995,13 @@ async function onEvent() {
       }
       return;
     }
-    for (const p of wr.pull_requests ?? []) await evaluatePR(p.number);
+    // ci 실행의 pull_requests가 비어 오는 일이 있다(소유자 토큰 푸시 등). 그러면 orch/ 브랜치의 열린 PR을 찾아 판정한다(2.22.0).
+    let prs = (wr.pull_requests ?? []).map((p) => p.number);
+    if (!prs.length && String(wr.head_branch ?? "").startsWith("orch/")) {
+      prs = (await ro().all(`/pulls?state=open&head=${encodeURIComponent(`${OWNER}:${wr.head_branch}`)}`)).map((p) => p.number);
+      if (prs.length) log(`workflow_run without pull_requests -> PR #${prs.join(", #")} by branch ${wr.head_branch}`);
+    }
+    for (const p of prs) await evaluatePR(p);
     return;
   }
 

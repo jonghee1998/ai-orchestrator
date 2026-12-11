@@ -9,8 +9,6 @@ on:
     types: [created, edited]       # Codex 검수 요약 댓글이 갱신될 때
   pull_request_target:
     types: [labeled]
-  schedule:
-    - cron: "37 * * * *"           # 이벤트를 놓쳤을 때 대비
   workflow_dispatch:
     inputs:
       review_pr: { required: false, type: string, description: "Claude 대체 검수할 PR 번호 (pm-merge가 스스로 부름)" }
