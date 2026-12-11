@@ -34,13 +34,15 @@ jobs:
         run: |
           if git rev-parse -q --verify refs/tags/prod-deployed >/dev/null; then
             n=$(git rev-list --count --first-parent prod-deployed..HEAD)
+            line="마지막 배포 이후 업데이트 ${n}개 / 기준 ${EVERY}개"
           else
             n=$EVERY   # first run: deploy once to set the baseline
+            line="첫 배포: 마지막 배포 표시(태그 prod-deployed)가 없어 한 번 배포해 기준을 잡아요"
           fi
           echo "n=$n" >> "$GITHUB_OUTPUT"
           if [ "$FORCE" = "true" ] || [ "$n" -ge "$EVERY" ]; then echo "go=true" >> "$GITHUB_OUTPUT"; fi
           echo "### 운영 배포" >> "$GITHUB_STEP_SUMMARY"
-          echo "마지막 배포 이후 업데이트 ${n}개 / 기준 ${EVERY}개 · 강제: ${FORCE:-false}" >> "$GITHUB_STEP_SUMMARY"
+          echo "${line} · 강제: ${FORCE:-false}" >> "$GITHUB_STEP_SUMMARY"
       - name: Trigger Vercel deploy hook
         if: steps.count.outputs.go == 'true'
         env:
