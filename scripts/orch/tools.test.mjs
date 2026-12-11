@@ -96,3 +96,11 @@ test("2.24.0: a call that ended in an error is not a use — it is listed as a f
   assert.deepEqual(s2.skills.sort(), ["impeccable", "verification-loop"]);
   assert.deepEqual(s2.failed, ["Task(build-error-resolver)"]);
 });
+
+test("summarizeTools: Python 검증 명령도 검증으로 센다 (2.24.1, pytest만 돌린 스텝 오탐 방지)", () => {
+  const cmds = ["python -m pytest -q tests/test_kr.py", "cd quant && pytest -x", "ruff check quant", "python3 -m mypy quant", "python -m unittest discover", "make test", "pnpm run lint"];
+  const s = summarizeTools([{ type: "assistant", message: { content: cmds.map((command) => use("Bash", { command })) } }]);
+  assert.deepEqual(s.verify, ["pytest", "ruff", "mypy", "unittest", "make test", "npm lint"]);
+  const none = summarizeTools([{ type: "assistant", message: { content: [use("Bash", { command: "cat pytest.ini" }), use("Bash", { command: "pip install pytest-cov" })] } }]);
+  assert.deepEqual(none.verify, [], "pytest라는 글자만 있는 명령은 검증이 아님");
+});

@@ -162,7 +162,7 @@ export async function checkSetup({ gh, repo, codex = true, env = process.env, lo
     return { problems, unsure };
   }
   for (const p of problems) console.log(`::warning::설정 점검: ${p}`);
-  const body = `${SETUP_MARK}\n엔진 순찰이 이 저장소 설정을 확인했습니다. 아래를 고치면 다음 순찰(20분 안)이 이 Issue를 닫습니다.\n\n${problems.map((p) => `- ${p}`).join("\n")}`;
+  const body = `${SETUP_MARK}\n엔진 순찰이 이 저장소 설정을 확인했습니다. 아래를 고치면 다음 순찰이 확인하고 이 Issue를 닫습니다.\n\n${problems.map((p) => `- ${p}`).join("\n")}`;
   try {
     if (mine) { if (mine.body !== body) await gh.patch(`/issues/${mine.number}`, { body }); }
     else {
