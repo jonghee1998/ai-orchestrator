@@ -171,7 +171,7 @@ test("2.24.0: the report lists tools unused for 30 days (removal candidates) per
   assert.doesNotMatch(old, /30일 동안/, "older saved data without tool usage still renders");
 });
 
-// ---------------------------------------------------------------- 2.26.1: 순찰 실행 집계
+// ---------------------------------------------------------------- 2.26.2: 순찰 실행 집계
 const runAt = (event, created_at, conclusion = "success", status = "completed", html_url = "https://example.test/run") => ({ event, status, conclusion, created_at, html_url });
 const dayStart = (i) => new Date(Date.parse(W.since) + i * 24 * 3600 * 1000);
 const inDay = (i, min = 0) => new Date(dayStart(i).getTime() + min * 60_000).toISOString();
