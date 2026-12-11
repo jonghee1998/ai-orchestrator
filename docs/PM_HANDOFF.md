@@ -5,7 +5,8 @@ _마지막 갱신: 2026-12-11 (KST)_
 새 대화를 시작하면 PM(Claude)은 이 파일과 각 프로젝트 저장소의 `docs/PM_HANDOFF.md`를 먼저 읽는다.
 
 ## 현재 상태
-- 상황판 v2.47.0 (엔진 <!-- gen:engine-version -->2.46.0<!-- /gen:engine-version -->). 최근 반영 내용:
+- 상황판 v2.48.0 (엔진 <!-- gen:engine-version -->2.46.0<!-- /gen:engine-version -->). 최근 반영 내용:
+  - 2.48.0 / 엔진 2.48.0 "필요한 권한만": `CODEX_AUTH_KEY` 값을 있음/없음만 보는 단계 4곳(plan-review gate·prepare, idea-review·retro prepare)에서 빼고 `ORCH_HAS_CODEX_KEY` yes/no로(`C.hasCodexKey`). `engine-final-sync`의 `issues: write`, `engine-codex-keepalive`의 `actions: read` 제거. 호출 파일은 상한이라 그대로(프로젝트 동기화 불필요). 재발 방지 `least-privilege.test`.
   - 2.47.0 "매일 건강검진": 허브 `health.yml`(`scripts/health.mjs`)이 등록부 저장소마다 열린 알림(`orch:alert`·`orch:setup`·`orch:token`)·24시간 순찰 횟수(36 미만 🔴)·24시간 넘게 멈춘 계획·실패 3건 이상·지킴이 꺼짐·프로젝트 호출 파일이 허브와 다름(🟡, sync-engine 필요)을 읽기만 해서 `[health]` Issue 하나(`orch:health`)에. 🔴 새로 생김·다음 날 아침에 주인 멘션 댓글, 🟢이면 닫음. 지킴이가 3시간마다, 08:29 KST cron이 받침.
   - 2.46.0 / 엔진 2.46.0 "새 화면은 화면 테스트에": 새 page 파일의 화면 경로를 `scripts/screens/`가 열어야 반영(doc-sync, 스텝 PR은 경고). 원래 빠진 화면·화면 테스트 없는 화면 프로젝트는 `check-projects` U3 WARN. 예외 impact-map `screensSkipRoutes`, 면제 `Screens-Impact: none - 이유`. 화면 테스트가 있으면 package.json `screens` 스크립트(`scripts/screens/run.mjs`를 부름)도 확인 — 없으면 CI 잡이 "Missing script"로 실패하므로 doc-sync가 스텝 PR에서도 막고 U3 FAIL(퀀트 #468 첫 CI).
   - 2.27.0 / 엔진 2.27.0 "구조 지도": impact-map `structureRoots`에 걸리는 새 모듈 폴더는 `architecture.json`에 경로가 있어야 반영(doc-sync, 스텝 PR은 경고). 원래 빠진 모듈은 `check-projects` D4 WARN. 면제 `Arch-Impact: none - 이유`.

@@ -22,8 +22,7 @@ jobs:
     timeout-minutes: 10
     permissions:
       contents: read
-      issues: write
-      pull-requests: write
+      pull-requests: write   # PR 댓글(issues API로 쓰지만 PR이라 이 권한) — 2.48.0: issues: write 뺌
       actions: write   # wake the orchestrator
     steps:
       - name: Engine scripts (hub, pinned ref)

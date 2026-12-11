@@ -254,7 +254,7 @@ export function plan({ state, env, usage, nowMs, weekUntil }) {
   const og = decideGate("retro", env, nowMs);   // 모델은 scripts/orch/models.mjs POLICY (2.19.0)
   const codexLimit = limitFromUsage(usage, "codex", nowMs);
   const claudeLimit = limitFromUsage(usage, "claude", nowMs);
-  const codexOk = cg.run && Boolean(env.CODEX_AUTH_KEY) && !codexLimit;
+  const codexOk = cg.run && C.hasCodexKey(env) && !codexLimit;
   const graceOver = nowMs - Date.parse(weekUntil) > CODEX_GRACE_MS;
   const codex = st.codex !== "done" && codexOk;
   // Claude: 아직 종합 전이거나, 지난 종합 뒤에 Codex 의견이 생길 이번 실행. Codex를 기다리는 중이면(유예 안) Codex가 먼저.

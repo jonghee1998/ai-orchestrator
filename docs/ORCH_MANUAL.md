@@ -260,7 +260,7 @@ GitHub 저장소 **Settings → Secrets and variables → Actions → Variables*
 | --- | --- | --- | --- |
 | `CLAUDE_CODE_OAUTH_TOKEN` | Secret · 저장소마다 | 엔진(구현·검수·PM), 엔진 밖 AI 워크플로. 호출 파일 `orchestrator.yml`도 넘기지만(2.23.7) 엔진은 값을 쓰지 않고 있음/없음만 봄 | Claude 단계 실패. 순찰 G5가 `orch:setup` Issue로 알림 |
 | `BOT_PAT` | Secret · 저장소마다 (Fine-grained PAT, 발급 권한 Contents·Issues·Pull requests 읽기·쓰기 + Actions 읽기(Codex 잠금 회수 때 실행 조회). 권장(2026-12-11 사용자 결정): 토큰 하나를 Repository access **All repositories**, Expiration **No expiration**으로 만들어 모든 저장소 Secret에 같은 값 — 새 저장소도 자동 포함. 허브 토큰은 엔진 시험장 `orch-sandbox`도 Repository access에 넣어야 함 — 계획 처리에 직접 쓰는 건 Issues 읽기·쓰기·Contents 읽기, 카나리 시작 전 점검(2.23.2)은 Issues·Pull requests·Contents 쓰기, 발급 권한은 선택한 저장소에 공통. 시험장 자체 BOT_PAT은 따로 둠. 발급 계정은 저장소 소유자) | 엔진(PR·라벨·자동 시작), 계획 Issue 게시, Codex 잠금 ref(2.17.0). 순찰 G4가 쓰기 권한·만료를 점검(2.23.2). 권한표·교체 순서: [BOT_PAT.md](BOT_PAT.md) | 엔진이 PR·라벨을 못 씀, Codex 스텝이 잠금을 못 잡아 Codex 없이 진행. 순찰이 `orch:token` Issue로 알림 |
-| `CODEX_AUTH_KEY` | Secret · 저장소마다 (20자 이상 아무 문자열) | `codex-login`·Codex 직접 검수(`claude-review`)·감사, 허브 `usage`. `orchestrator.yml`은 있음/없음 점검용으로만 넘김(2.23.7) | Codex 대신 Opus가 검수. Codex가 켜져 있으면 순찰 G5가 `orch:setup` Issue로 알림 |
+| `CODEX_AUTH_KEY` | Secret · 저장소마다 (20자 이상 아무 문자열) | `codex-login`·Codex 직접 검수(`claude-review`)·감사, 허브 `usage`. `orchestrator.yml`·`plan-review`(판정 단계)·`idea-review`·`retro`(준비 단계)에는 값 대신 있음/없음(`ORCH_HAS_CODEX_KEY`)만 넘김(2.23.7·2.48.0). 값은 로그인 파일을 여는 단계에만 | Codex 대신 Opus가 검수. Codex가 켜져 있으면 순찰 G5가 `orch:setup` Issue로 알림 |
 | `VERCEL_DEPLOY_HOOK` | Secret · 허브(그리고 `deploy.yml`을 둔 저장소) | `deploy` | 배포 잡 실패 |
 | `ORCH_SONNET`·`ORCH_OPUS`·`ORCH_FABLE`·`ORCH_CODEX`·`ORCH_PAUSED`·`ORCH_CODEX_DEV`·`ORCH_AUTO`·`ORCH_WINDOW` | Variable · 저장소마다, 상황판 스위치가 등록 저장소 전체에 씀 | 엔진, 엔진 밖 AI 워크플로(`scripts/orch/gate.mjs`), 상황판 AI 팀 탭 | 4장 기본값 |
 | `ORCH_PARALLEL` | Variable · 선택(넣지 않아도 됨, 상황판 스위치 없음) | 엔진만(시작할 때 한 번 읽어 run에 저장) | 기본 2(2.23.3). 끄려면 저장소에 `1` |
@@ -346,6 +346,12 @@ GitHub 저장소 **Settings → Secrets and variables → Actions → Variables*
 - **제안을 끝까지 따라감(2.27.0)**: '지금' 개선안 `[idea]`에는 바로 계획으로 옮길 수 있는 **계획 초안**(목표·스텝 2~6개·바꿀 파일)이 붙어요. 회고가 확정되면 회고 Issue에 주인 멘션 댓글로 결정을 물어요(`[idea]`는 소유자 토큰으로 올라가 본인에게 알림이 안 가서). 하기로 하면 PM이 초안대로 계획 Issue를 쓰고, 안 할 건 '계획 안 함(not planned)'으로 닫아요. 다음 주 회고는 지난 `[idea]`를 반영·계획/PR 진행·접음·손 안 댐으로 세어 첫머리와 지표 표에 보여 주고, 제안이 있었는데 하나도 안 움직인 주가 **2주 이어지면 경고**해요. 기록을 일부 못 읽은 제안은 분모에 남기고 '일부 못 읽음'으로 표시하며, 그런 주는 연속 횟수를 늘리지도 0으로 되돌리지도 않아요. Actions 기록이 질의당 1000개(10쪽)에 닿으면 '일부만 집계'로 표시해요.
 - **못 돌 때**: Claude 한도면 해제 시각에 다시 실행해요(`retro` 수동 실행 입력 `after`). Codex 한도·오류, 일시정지, 모델 OFF, 시간대 밖이면 Issue에 '대기'와 이유를 적고, 3시간마다 도는 점검 실행이 이어 받아요. Codex 의견은 회고 기준 시각부터 48시간까지 기다리고, 그 뒤에는 Claude 종합만으로 확정해요(아이디어 등록은 확정 때 한 번).
 - 바로 돌려 보려면: Actions → `retro` → Run workflow(입력 비움). 이미 끝난 주면 바로 끝나요.
+
+### 필요한 권한만 (2.48.0)
+- 워크플로의 비밀값과 권한은 실제로 쓰는 단계·잡에만 줘요. Codex 로그인 열쇠(`CODEX_AUTH_KEY`)는 셸이 직접 쓰는 단계(로그인 파일 열기·길이 확인)에만 값으로 들어가고, 나머지는 `ORCH_HAS_CODEX_KEY`(yes/no)만 봐요(스크립트는 `C.hasCodexKey(env)`).
+- 뺀 권한: `engine-final-sync` 잡의 `issues: write`(PR 댓글은 `pull-requests: write`로 충분), `engine-codex-keepalive`의 `actions: read`(캐시 꺼내기는 러너 자체 권한).
+- 호출 파일의 권한은 '상한'이라 그대로 둬도 엔진이 줄인 만큼만 쓰여요. 그래서 프로젝트 호출 파일은 다시 쓸 필요 없어요.
+- 재발 방지: `scripts/least-privilege.test.mjs`.
 
 ### 매일 건강검진 (3시간마다, 2.47.0)
 - `health` 워크플로(허브 전용, `scripts/health.mjs`)가 등록부의 모든 프로젝트를 **읽기만** 해서 봐요. AI는 쓰지 않아요. 순찰 지킴이가 3시간마다 부르고, 매일 08:29 KST 정기 실행이 받쳐요.
