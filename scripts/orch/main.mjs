@@ -469,6 +469,21 @@ async function start(run, sender) {
     return;
   }
 
+  // 2.23.5: 자동 모드에서는 멈춘 run 재개도 저장소에 하나씩 — 다른 run이 진행 중이면 orch:wait로 기다렸다가 그 run이 끝나면
+  // 재개한다(2026-12-11 Quant 멈춘 계획 9개를 한꺼번에 재개하면 모두 동시에 돌 뻔함). 사람 판단 대기(isParked) run은 막지 않는다.
+  // 시작 잠금 안에서 확인하고 진행 중 라벨로 바꿔, 같은 순간 온 다른 재개·시작이 이 run을 진행 중으로 본다.
+  if (SW().auto && st?.status === "blocked") {
+    const lock = createLock(gh(), "start", { owner: `${process.env.GITHUB_RUN_ID ?? "local"}:${run.n}`, staleMin: 5 });
+    if (!(await lock.acquire({ waitMs: 60_000 }))) return deferStart(run, null, "재개");
+    try {
+      const busy = await activeRuns(run.n);
+      if (busy.length) return await deferStart(run, busy, "재개");
+      await setLabels(run.n, [C.LABELS.run], [C.LABELS.blocked, C.LABELS.wait]);
+    } finally {
+      await lock.release();
+    }
+  }
+
   // Resume from blocked
   if (st?.status === "blocked" && st.blockKind === "final") {
     // A low-risk run that only stopped on a main conflict goes back to the automatic path once the conflict is gone.
@@ -539,17 +554,20 @@ async function activeRuns(exclude) {
   const out = [];
   for (const label of [C.LABELS.run, C.LABELS.blocked]) {
     const list = await gh().all(`/issues?labels=${encodeURIComponent(label)}&state=open`);
-    for (const i of list) if (!i.pull_request && i.number !== exclude && !C.isParked(i) && !out.includes(i.number)) out.push(i.number);
+    for (const i of list) if (!i.pull_request && i.number !== exclude && !C.isParked(i) && !isWaiting(i) && !out.includes(i.number)) out.push(i.number);
   }
   return out;
 }
 
-async function deferStart(run, busy) {
+async function deferStart(run, busy, verb = "시작") {
   await setLabels(run.n, [C.LABELS.wait], []);
   await comment(run.n, busy?.length
-    ? `⏸ 자동 모드: 진행 중인 계획 ${busy.map((x) => `#${x}`).join(", ")}이 끝나면 시작합니다 (한 저장소에서 계획은 하나씩 진행).`
-    : "⏸ 다른 계획이 막 시작되는 중이라 잠시 기다립니다. 순찰 때 다시 시작을 시도합니다.");
+    ? `⏸ 자동 모드: 진행 중인 계획 ${busy.map((x) => `#${x}`).join(", ")}이 끝나면 ${verb}합니다 (한 저장소에서 계획은 하나씩 진행).`
+    : `⏸ 다른 계획이 막 시작되는 중이라 잠시 기다립니다. 순찰 때 다시 ${verb}을 시도합니다.`);
 }
+
+/** 차례를 기다리는(orch:wait) run — 재개를 기다리는 멈춘 run도 진행 중이 아니다(2.23.5). */
+const isWaiting = (i) => (i.labels ?? []).some((l) => (l.name ?? l) === C.LABELS.wait);
 
 async function freshStart(run) {
   const main = await gh().get("/git/ref/heads/main");
@@ -594,7 +612,8 @@ async function cancel(run, sender, why) {
     if (pr?.state === "open") await gh().patch(`/pulls/${pr.number}`, { state: "closed" });
   }
   await save(run, { status: "cancelled", reason: why }, `🚫 취소: ${why}`);
-  await setLabels(run.n, [], [C.LABELS.run, C.LABELS.go, C.LABELS.cancel]);
+  // 2.23.5: 재개 차례를 기다리던(orch:wait) 멈춘 run도 대기열에서 뺀다.
+  await setLabels(run.n, [], [C.LABELS.run, C.LABELS.go, C.LABELS.cancel, C.LABELS.wait]);
   await startWaiting(run.n).catch((e) => log(`startWaiting failed: ${e.message}`));
 }
 
@@ -998,8 +1017,10 @@ async function startWaiting(doneN) {
   for (const is of [...(waiting ?? [])].sort((a, b) => a.number - b.number)) {
     if (is.pull_request) continue;
     const w = await loadRun(is.number);
-    if (!w?.plan || liveState(w.state)) continue; // 2.15.1: 취소된 뒤 다시 orch:go로 기다리던 계획도 시작한다
-    if (w.plan.after?.length) {
+    const ls = w ? liveState(w.state) : null;
+    // 2.15.1: 취소된 뒤 다시 orch:go로 기다리던 계획도 시작한다. 2.23.5: 재개를 기다리던 멈춘 run도 같은 차례로 재개한다.
+    if (!w?.plan || (ls && ls.status !== "blocked")) continue;
+    if (!ls && w.plan.after?.length) {
       if ((await pendingDeps(w.plan.after)).length) continue;
       await comment(w.n, `▶️ 선행 계획 #${doneN}이 끝나 시작합니다.`);
       await start(w, OWNER);
@@ -1008,7 +1029,8 @@ async function startWaiting(doneN) {
     // 2.15.0: 자동 모드에서 '하나씩' 규칙으로 기다리던 계획은 가장 오래된 것 하나만, 진행 중인 run이 없을 때 시작한다.
     if (!SW().auto || serialStarted || (await activeRuns(w.n)).length) continue;
     serialStarted = true;
-    await comment(w.n, doneN ? `▶️ 진행 중이던 계획 #${doneN}이 끝나 시작합니다.` : "▶️ 진행 중인 계획이 없어 시작합니다.");
+    const verb = ls ? "재개" : "시작";
+    await comment(w.n, doneN ? `▶️ 진행 중이던 계획 #${doneN}이 끝나 ${verb}합니다.` : `▶️ 진행 중인 계획이 없어 ${verb}합니다.`);
     await start(w, OWNER);
   }
 }
@@ -1048,7 +1070,7 @@ async function watchdog() {
   }
   // 저장소 규칙(G1·G2): 끝남 이벤트를 놓쳤거나 막힌 run이 사람 판단 대기(isParked)로 넘어가면 기다리던 계획을 시작하고,
   // 그래도 할 일이 없으면 plan-next가 다음 계획을 정한다(놓친 디스패치·쉬는 시간 끝).
-  const active = issues.some((i) => !i.pull_request && !C.isParked(i));
+  const active = issues.some((i) => !i.pull_request && !C.isParked(i) && !isWaiting(i));
   const pmPrs = (await gh().all(`/issues?labels=${encodeURIComponent("orch:pm")}&state=open`)).filter((i) => i.pull_request).length;
   for (const a of R.reconcileRepo({ auto: SW().auto, active, pmPrs, hasToken: !!env.BOT_PAT })) {
     log(`patrol ${a.rule}: ${a.act}`);
