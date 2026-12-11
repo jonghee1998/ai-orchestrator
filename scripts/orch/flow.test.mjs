@@ -493,6 +493,41 @@ test("direct Codex review (2.17.0): no verdict after 40 min -> asked once more, 
   assert.equal(state(n).status, "reviewing");
 });
 
+test("Codex usage limit (2.18.1): remembered until it lifts -> later heads go straight to Claude, no Codex try; after the reset Codex again", async () => {
+  const issue = db.newIssue(plan(1));
+  const n = issue.number;
+  await fire("issues", { action: "labeled", label: { name: "orch:go" }, sender: { login: "o" }, issue });
+  db.refs[C.stepBranch(n, 1)] = sha("a");
+  await publish(n, "implement", 1);
+  const pr = state(n).pr;
+  ciPass(sha("a"));
+  const mine = () => db.reviews.filter((r) => r.issue === String(n));
+  assert.equal(mine().at(-1).reviewer, "codex", "first head: Codex first");
+  const until = new Date(Date.now() + 2 * 3600 * 1000).toISOString();
+  db.addComment(pr, C.claudeReviewComment({ sha: sha("a"), verdict: "ERROR", summary: "s", findings: [], runUrl: "u", reviewer: "codex", limitUntil: until }), ACTIONS);
+  await fire("workflow_run", { workflow: { name: "claude-review" }, workflow_run: { name: `claude-review #${n} pr ${pr}`, display_title: `claude-review #${n} pr ${pr}`, conclusion: "success" } });
+  assert.equal(state(n).codexLimitedUntil, until, "limit remembered on the run");
+  assert.deepEqual(mine().at(-1), { issue: String(n), pr: String(pr), sha: sha("a") }, "this head: Claude at once");
+  assert.ok(db.comments[n].some((c) => /Codex 사용량 한도라 .*바로 Claude가 합니다/.test(c.body)));
+
+  await claudeReviewSays(pr, sha("a"), "FAIL", [{ path: "src/text.mjs", line: 1, body: "x" }]);
+  db.issues[pr].head.sha = sha("b");
+  const before = mine().length;
+  await publish(n, "fix", 1);
+  ciPass(sha("b"));
+  assert.equal(mine().length, before + 1);
+  assert.deepEqual(mine().at(-1), { issue: String(n), pr: String(pr), sha: sha("b") }, "next head: straight to Claude, Codex not tried");
+  assert.ok(!mine().slice(before).some((r) => r.reviewer === "codex"));
+
+  // The limit lifted: the next head tries Codex first again.
+  await claudeReviewSays(pr, sha("b"), "FAIL", [{ path: "src/text.mjs", line: 1, body: "y" }]);
+  db.issues[n].body = db.issues[n].body.replace(C.stateMarker(state(n)), C.stateMarker({ ...state(n), codexLimitedUntil: new Date(Date.now() - 1000).toISOString() }));
+  db.issues[pr].head.sha = sha("c");
+  await publish(n, "fix", 1);
+  ciPass(sha("c"));
+  assert.equal(mine().at(-1).reviewer, "codex", "after the reset: Codex first again");
+});
+
 test("fallback review ERROR -> one automatic retry -> blocked; resume runs a NEW review (old ERROR ignored)", async () => {
   const issue = db.newIssue(plan(1));
   const n = issue.number;

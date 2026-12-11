@@ -133,7 +133,11 @@ jobs:
           env -u CODEX_AUTH_KEY codex exec -s workspace-write --skip-git-repo-check \
             --output-schema "$RUNNER_TEMP/review-schema.json" \
             -o "$RUNNER_TEMP/codex-review.json" \
-            "$(cat "$RUNNER_TEMP/review-prompt.md")" > "$RUNNER_TEMP/codex.log" 2>&1 || echo "note=Codex 실행 실패(한도 또는 오류)" >> "$GITHUB_OUTPUT"
+            "$(cat "$RUNNER_TEMP/review-prompt.md")" > "$RUNNER_TEMP/codex.log" 2>&1 || {
+              echo "note=Codex 실행 실패(한도 또는 오류)" >> "$GITHUB_OUTPUT"
+              # 2.18.1: out of Codex usage? Record when it lifts (limit_until) so the engine sends reviews straight to Claude until then.
+              env -u CODEX_AUTH_KEY timeout 60 node "$RUNNER_TEMP/orch/codex-limits.mjs" --until || true
+            }
           if [ -s "$RUNNER_TEMP/codex-review.json" ]; then mkdir -p .orch && cp "$RUNNER_TEMP/codex-review.json" .orch/REVIEW.json && echo "ok=true" >> "$GITHUB_OUTPUT"; fi
           after=$(sha256sum ~/.codex/auth.json 2>/dev/null | cut -c1-64)
           if [ -n "$after" ] && [ "$before" != "$after" ]; then
@@ -194,6 +198,7 @@ jobs:
           REVIEWER: ${{ inputs.reviewer }}
           CODEX_OK: ${{ steps.codex.outputs.ok }}
           CODEX_NOTE: ${{ steps.codex.outputs.note }}
+          CODEX_LIMIT_UNTIL: ${{ steps.codex.outputs.limit_until }}
           TOOLS: ${{ steps.tools.outputs.tools }}
       - name: Wake the orchestrator for this PR
         if: always() && steps.prep.outputs.skip != 'true'
