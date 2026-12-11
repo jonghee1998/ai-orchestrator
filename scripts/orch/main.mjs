@@ -191,6 +191,14 @@ async function retryClaudeReview(run, pr, kind) {
   const head = pr.head.sha;
   const tried = st.claudeRetried ?? [];
   if (tried.includes(head)) return false;
+  // Paused or outside the work window: hold instead of dispatching, without using up the retry. Forgetting the request
+  // (claudeReviewFor null) makes the normal path ask for a fresh review once work is allowed again (its own gate check).
+  const gate = C.gateReason(SW());
+  if (gate) {
+    await save(run, { claudeReviewFor: null, held: { mode: kind === "recheck" ? "recheck" : "review", reason: gate, since: now() } },
+      `⏸️ 대기 (Step ${st.step ?? "-"}): Claude ${kind === "recheck" ? "재검수" : "대체 검수"}가 판정을 남기지 못했지만 ${gate}. 다시 허용되면 새로 검수를 요청합니다.`);
+    return true;
+  }
   const at = now();
   await ro().post("/actions/workflows/claude-review.yml/dispatches", {
     ref: "main", inputs: { issue: String(run.n), pr: String(pr.number), sha: head },

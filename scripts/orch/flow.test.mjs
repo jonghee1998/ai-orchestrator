@@ -51,8 +51,14 @@ function fakeGitHub() {
     }
     if ((m = /^\/git\/ref\/(orch-lock\/.+)$/.exec(p))) return db.refs[m[1]] ? json(200, { object: { sha: db.refs[m[1]] } }) : json(404, {});
     if ((m = /^\/git\/refs\/(orch-lock\/.+)$/.exec(p)) && method === "DELETE") { delete db.refs[m[1]]; return json(204); }
+    if ((m = /^\/git\/refs\/(orch-lock\/.+)$/.exec(p)) && method === "PATCH") {
+      // GitHub: without force, only a fast-forward (the current commit is a parent of the new one) is accepted.
+      const parents = (db.commits?.[body.sha]?.parents ?? []).map((q) => q.sha);
+      if (!db.refs[m[1]] || (!body.force && !parents.includes(db.refs[m[1]]))) return json(422, { message: "not a fast forward" });
+      db.refs[m[1]] = body.sha; return json(200, {});
+    }
     if (p === "/git/commits" && method === "POST") {
-      const c = { sha: `lock${(db.seq += 1).toString(16).padStart(36, "0")}`, message: body.message, tree: { sha: body.tree } };
+      const c = { sha: `lock${(db.seq += 1).toString(16).padStart(36, "0")}`, message: body.message, tree: { sha: body.tree }, parents: (body.parents ?? []).map((x) => ({ sha: x })) };
       (db.commits ??= {})[c.sha] = c; return json(201, c);
     }
     if ((m = /^\/git\/commits\/(\w+)$/.exec(p))) return json(200, db.commits?.[m[1]] ?? { sha: m[1], message: "", tree: { sha: "t0" } });
@@ -684,6 +690,33 @@ test("switches: Codex OFF routes review to Opus and ignores Codex verdicts; Code
   });
 });
 
+test("switches: a Claude review ERROR while paused holds the retry (no dispatch, retry kept) and asks again once resumed", async () => {
+  const issue = db.newIssue(plan(1));
+  const n = issue.number;
+  await fire("issues", { action: "labeled", label: { name: "orch:go" }, sender: { login: "o" }, issue });
+  db.refs[C.stepBranch(n, 1)] = sha("9");
+  await publish(n, "implement", 1);
+  const pr = state(n).pr;
+  ciPass(sha("9"));
+  await codexSays(pr, sha("9"), "failed", true);
+  assert.equal(state(n).claudeReviewFor, sha("9"));
+  const reviews = db.reviews.length;
+  await withSwitches({ ORCH_PAUSED: "on" }, async () => {
+    await claudeReviewSays(pr, sha("9"), "ERROR");
+    assert.equal(db.reviews.length, reviews, "no review dispatched while paused");
+    assert.equal(state(n).status, "reviewing");
+    assert.ok(state(n).held, "held, not blocked");
+    assert.deepEqual(state(n).claudeRetried ?? [], [], "the retry is not used up");
+    await fire("schedule", {});
+    assert.equal(db.reviews.length, reviews, "still nothing while paused");
+  });
+  await fire("schedule", {});
+  assert.equal(db.reviews.length, reviews + 1, "resumed: a fresh review is requested");
+  assert.equal(state(n).held, null);
+  await claudeReviewSays(pr, sha("9"), "PASS");
+  assert.equal(state(n).status, "finalizing");
+});
+
 test("watchdog: implement run that ended without pushing (stale state read) is dispatched once more, only once", async () => {
   const issue = db.newIssue(plan(1));
   const n = issue.number;
@@ -1201,7 +1234,7 @@ test("auto mode: two starts at the same moment -> only one runs, the other waits
     assert.equal(running.length, 1, "exactly one started");
     const other = running[0] === a ? b : a;
     assert.deepEqual(labels(other.number), ["orch:wait"]);
-    assert.equal(db.refs["orch-lock/start"], undefined, "lock released");
+    assert.match(db.commits[db.refs["orch-lock/start"]].message, /^orch-lock-free /, "lock released");
   });
 });
 

@@ -57,9 +57,11 @@ test("S6 (2.15.0): a plan of 1~2 steps with no high finding is audited once; hig
   const three = { goal: "g", steps: [1, 2, 3].map((id) => ({ id, title: "t", task: "x", done_when: ["npm test 통과"] })) };
   const med = [{ step: 1, severity: "medium", body: "m" }];
   const high = [{ step: 1, severity: "high", body: "h" }];
-  assert.equal(roundCap(two, med), 1);
-  assert.equal(roundCap(two, high), MAX_ROUNDS);
-  assert.equal(roundCap(three, med), MAX_ROUNDS);
+  assert.equal(roundCap(two, med, "REVISE"), 1);
+  assert.equal(roundCap(two, [], "OK"), 1);
+  assert.equal(roundCap(two, high, "REVISE"), MAX_ROUNDS);
+  assert.equal(roundCap(three, med, "REVISE"), MAX_ROUNDS);
+  assert.equal(roundCap(two, [], "ERROR"), MAX_ROUNDS, "a failed audit is not a clean one");
   // auto mode: small plan REVISE with only medium -> PM fixes it and starts without another round
   assert.deepEqual(autoNext({ review: { verdict: "REVISE", findings: med }, round: 1, auto: true, plan: two }), { next: "revise", final: true });
   assert.deepEqual(autoNext({ review: { verdict: "REVISE", findings: high }, round: 1, auto: true, plan: two }), { next: "revise", final: false });
@@ -69,6 +71,9 @@ test("S6 (2.15.0): a plan of 1~2 steps with no high finding is audited once; hig
   assert.match(medPosted.body, /작은 계획이라 감사 1회/);
   const highPosted = { user: BOT, body: reviewComment({ round: 1, hash: "old", reviewer: "codex", review: { verdict: "REVISE", summary: "s", findings: high }, runUrl: "u" }) };
   assert.equal(decide({ issue: issue({ body: body(two) }), comments: [highPosted], env: {}, hasCodexKey: true }).round, 2);
+  // a failed first audit (ERROR, no findings) of a small plan: the edited plan is audited again
+  const errPosted = { user: BOT, body: reviewComment({ round: 1, hash: "old", reviewer: "codex", review: null, runUrl: "u", note: "Codex 실행 실패" }) };
+  assert.equal(decide({ issue: issue({ body: body(two) }), comments: [errPosted], env: {}, hasCodexKey: true }).round, 2);
 });
 
 test("plan-review.yml (2.15.0): a gate job without the orch-usage group decides; the review job needs it", async () => {

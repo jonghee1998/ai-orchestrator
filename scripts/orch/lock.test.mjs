@@ -73,7 +73,9 @@ test("a fresh or a still-running owner's lock is kept; a stale lock of a finishe
   assert.equal(await a.release(), false);
   assert.ok(gh.refs["orch-lock/codex"], "b still holds it");
   assert.equal(await b.release(), true);
-  assert.equal(gh.refs["orch-lock/codex"], undefined);
+  assert.equal((await b.holder()).free, true, "released = points at a free marker");
+  const c = createLock(gh, "codex", { owner: "run-c", staleMin: 15, now });
+  assert.equal(await c.tryAcquire(), true, "a free lock is taken at once");
 });
 
 test("renew (heartbeat) moves the time only while the lock is ours", async () => {
@@ -125,5 +127,30 @@ test("two starters reclaiming the same stale lock at once: only one gets it, wha
     assert.equal((await winner.holder()).owner, got[0] ? "a" : "b", `lag ${k}`);
     assert.equal(await old.renew(), false, "the interrupted owner cannot take it back");
     assert.equal(await winner.renew(), true);
+  }
+});
+
+test("a late release racing a reclaim never frees the new owner's lock", async () => {
+  const lag = (gh, n) => {
+    const wait = async () => { for (let i = 0; i < n; i++) await new Promise((r) => setImmediate(r)); };
+    return { get: (...a) => gh.get(...a), post: (...a) => gh.post(...a),
+      patch: async (...a) => (await wait(), gh.patch(...a)), del: async (...a) => (await wait(), gh.del(...a)) };
+  };
+  for (let k = 0; k <= 12; k++) {
+    const gh = fakeGh();
+    let t = Date.parse("2026-12-11T00:00:00Z");
+    const now = () => t;
+    const a = createLock(lag(gh, k), "start", { owner: "a", staleMin: 5, now });
+    assert.equal(await a.tryAcquire(), true);
+    t += 30 * 60000; // a is slow; its lock looks stale and b reclaims while a releases
+    const b = createLock(gh, "start", { owner: "b", staleMin: 5, now });
+    const [, bGot] = await Promise.all([a.release(), b.tryAcquire()]);
+    const c = createLock(gh, "start", { owner: "c", staleMin: 5, now });
+    if (bGot) {
+      assert.equal((await b.holder()).owner, "b", `lag ${k}: b keeps its lock`);
+      assert.equal(await c.tryAcquire(), false, `lag ${k}: a third starter cannot get in`);
+    } else {
+      assert.equal(await c.tryAcquire(), true, `lag ${k}: a released first, the lock is simply free`);
+    }
   }
 });

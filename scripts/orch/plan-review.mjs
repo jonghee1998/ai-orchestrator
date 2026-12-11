@@ -16,9 +16,13 @@ const MARK_RE = /<!-- orch-plan-review:v1 ([\s\S]*?) -->/;
 const ACTIONS_BOT_ID = 41898282;
 const STOP_LABELS = ["orch:go", "orch:run", "orch:done", "orch:blocked", "orch:cancel"];
 
-/** S6 (2.15.0): a plan of 1~2 steps whose audit found nothing high gets one round; bigger or riskier plans keep MAX_ROUNDS. */
+/**
+ * S6 (2.15.0): a plan of 1~2 steps whose audit found nothing high gets one round; bigger or riskier plans keep MAX_ROUNDS.
+ * Only a usable audit (OK / REVISE) counts: a failed audit (ERROR) is not a "found nothing" and keeps MAX_ROUNDS.
+ */
 export const SMALL_PLAN_STEPS = 2;
-export function roundCap(plan, findings) {
+export function roundCap(plan, findings, verdict) {
+  if (!["OK", "REVISE"].includes(verdict)) return MAX_ROUNDS;
   const small = (plan?.steps?.length ?? Infinity) <= SMALL_PLAN_STEPS;
   return small && !(findings ?? []).some((f) => f?.severity === "high") ? 1 : MAX_ROUNDS;
 }
@@ -55,7 +59,7 @@ export function decide({ issue, comments, env, hasCodexKey }) {
   const prev = previousReviews(comments);
   if (prev.at(-1)?.hash === hash) return { skip: true, reason: "이 계획은 이미 감사함 (본문 변경 없음)" };
   if (prev.length >= MAX_ROUNDS) return { skip: true, reason: `감사 ${MAX_ROUNDS}라운드를 모두 사용함` };
-  if (prev.length && prev.length >= roundCap(parsed.plan, prev.at(-1).findings)) return { skip: true, reason: "작은 계획(스텝 2개 이하, 큰 지적 없음)이라 감사는 1회만" };
+  if (prev.length && prev.length >= roundCap(parsed.plan, prev.at(-1).findings, prev.at(-1).verdict)) return { skip: true, reason: "작은 계획(스텝 2개 이하, 큰 지적 없음)이라 감사는 1회만" };
   const sw = C.readSwitches(env);
   if (sw.paused) return { skip: true, reason: "전체 일시정지 중" };
   const reviewer = sw.codex && hasCodexKey ? "codex" : sw.opus ? "claude" : null;
@@ -150,7 +154,7 @@ export function reviewComment({ round, hash, reviewer, review, runUrl, note = ""
 export function autoNext({ review, round, auto, plan = null }) {
   if (!auto || !review) return { next: "none", final: false };
   if (review.verdict === "OK") return { next: "go", final: false };
-  return { next: "revise", final: round >= (plan ? roundCap(plan, review.findings) : MAX_ROUNDS) };
+  return { next: "revise", final: round >= (plan ? roundCap(plan, review.findings, review.verdict) : MAX_ROUNDS) };
 }
 
 // ---------------------------------------------------------------- CLI (GitHub Actions)
@@ -206,7 +210,7 @@ async function publish() {
     const lint = plan ? C.lintPlan(plan) : [];
     if (lint.length) { review.findings = [...review.findings, ...lint]; review.verdict = "REVISE"; }
   }
-  const cap = review && plan ? roundCap(plan, review.findings) : MAX_ROUNDS;
+  const cap = review && plan ? roundCap(plan, review.findings, review.verdict) : MAX_ROUNDS;
   const body = reviewComment({ round: Number(env.ROUND), hash: env.HASH, reviewer, review, runUrl: env.RUN_URL, note: env.NOTE ?? "", auto, cap });
   await gh.post(`/issues/${env.ISSUE}/comments`, { body });
   const nx = autoNext({ review, round: Number(env.ROUND), auto, plan });
