@@ -701,3 +701,15 @@ test("docs W: BOT_PAT.md 사용처 표 = secrets.BOT_PAT 쓰는 워크플로, �
   assert.ok(!read("docs/IMPROVE_2026-12.md").includes("무료 분(월 2,000분)"), "IMPROVE_2026-12.md 에 '무료 분(월 2,000분)' 단정이 남음");
   assert.ok(!botPat.includes("2,000"), "BOT_PAT.md 에 정액 한도 숫자(2,000)가 있음");
 });
+
+test("docs T2: IMPROVE_2026-12 회고 순찰 집계 버전 = 패치노트", () => {
+  const sec = section(read("docs/IMPROVE_2026-12.md"), "## 순찰 지킴이", "## ");
+  assert.ok(sec, "'## 순찰 지킴이' 절을 찾지 못함");
+  const rows = lines(sec).filter((l) => l.startsWith("- 회고 집계("));
+  assert.equal(rows.length, 1, "'- 회고 집계(' 줄이 정확히 1개여야 함");
+  const m = rows[0].match(/상황판 (\d+\.\d+\.\d+)/);
+  assert.ok(m, "'- 회고 집계(' 줄에서 '상황판 X.Y.Z' 버전을 찾지 못함");
+  const notes = PATCH_NOTES.filter((n) => n.title.includes("순찰 실행 수"));
+  assert.equal(notes.length, 1, "패치노트에 title '순찰 실행 수' 항목이 정확히 1개여야 함");
+  assert.equal(m[1], notes[0].version, `개선 문서 회고 집계 버전(${m[1]}) ≠ 패치노트 버전(${notes[0].version})`);
+});
