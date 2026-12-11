@@ -5,7 +5,8 @@ _마지막 갱신: 2026-12-11 (KST)_
 새 대화를 시작하면 PM(Claude)은 이 파일과 각 프로젝트 저장소의 `docs/PM_HANDOFF.md`를 먼저 읽는다.
 
 ## 현재 상태
-- 상황판 v2.21.0 (엔진 <!-- gen:engine-version -->2.21.0<!-- /gen:engine-version -->). 최근 반영 내용:
+- 상황판 v2.22.0 (엔진 <!-- gen:engine-version -->2.22.0<!-- /gen:engine-version -->). 최근 반영 내용:
+  - 2.22.0 / 엔진 2.22.0 "순찰 보강"(S5 나머지): 쉬는 시간·일시정지 중 중단된 run은 관문이 열린 뒤 첫 순찰이 PM 진단을 한 번 부름(R15, `unblockAt`). 열린 PM PR이 있으면 순찰이 `pm-merge`를 부름(G3) — 매시 37분 cron 삭제, pm-merge의 기다림 2개는 `TIMERS`로. CI `workflow_run`에 PR이 비면 `orch/` 브랜치로 열린 PR을 찾아 판정, 이벤트 실행은 순찰과 다른 동시 실행 그룹. 순찰이 놓친 일을 이어 가면 `🩺 순찰 보충` 로그 → 회고 `patrol_catch`. 재발 방지는 R15·G3 걸림·안 걸림 예와 흐름 테스트, 동시 실행 그룹 식 점검, pm-merge 기다림 = TIMERS, 보충 로그 문구 = 회고 분류 점검
   - 2.21.0 / 엔진 2.21.0 "순찰 하나로"(개선 14번): 순찰은 `scripts/orch/reconcile.mjs`의 규칙 표(R1~R14·P·G1·G2)와 타이머 표 한 곳으로 '지금 할 일'을 정하고 예전 처리 함수로 실행만 함. 잠자는 `wait.yml`은 순찰을 바로 깨우는 껍데기로(한도 풀린 뒤는 다음 순찰), 중단 시각 `blockedAt`으로 사람 판단 대기·PM 진단 중복 방지. 재발 방지는 규칙별 걸림·안 걸림 예, 설명서 표 대조, 흩어진 타이머·수면·새 cron 금지 테스트
   - 2.20.0 / 엔진 2.20.0 "도구 규칙"(개선 4번): 커밋 단계가 `tool-rules.mjs`로 구현 Claude 실행 기록을 확인 — 검증 명령 0회, `uiPaths` 화면 파일을 바꿨는데 impeccable 안 씀 → 커밋 메시지·스텝 PR·수정 댓글에 `## 도구 규칙 위반 (자동 확인)`, 검수 지시는 이 절이 있으면 FAIL. 화면 경로는 시작 커밋의 impact-map에서 읽음. 근거 자료: 11월 이후 스텝 PR 336개 — 검증 명령은 전부 실행, verification-loop 스킬 13회, 보조 에이전트 0회 → 검수·계획 에이전트 6종 제거(ecc.lock·지시·문서). 프로젝트의 같은 파일·`uiPaths`는 engine-stable 전환 PR에서. 재발 방지 점검: 규칙 판단(tool-rules.test), 배선·뺀 에이전트 재등장 금지(engine-callers.test), 검수 지시(tools.test).
   - 2.19.0 / 엔진 2.19.0 "모델 정책 한 곳 + 토큰 기록"(개선 6번): 계획 작성·감사·스텝 검수·PM 진단·PM PR 대체 검수·회고는 Opus, 계획 수정·아이디어 검토는 Sonnet — 표는 `scripts/orch/models.mjs` POLICY(매뉴얼 7장 표와 같아야 함). 워크플로는 `models.mjs <역할>`/`gate.mjs <역할>`로 모델을 받고 `--model` 직접 쓰기 금지(usage.yml haiku 핑만 예외). Claude 단계마다 `tokens.mjs`가 토큰 한 줄을 실행 요약과 로그 `[orch-tokens]`에 남김(주간 합산은 아직). 재발 방지 점검: 워크플로 모델 직접 쓰기·모델 종류로 gate 호출·정책에 없는 역할·안 쓰는 역할 금지, Claude 단계마다 같은 조건의 토큰 기록, 매뉴얼 표 = POLICY.

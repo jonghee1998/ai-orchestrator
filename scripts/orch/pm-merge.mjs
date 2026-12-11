@@ -11,6 +11,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import * as C from "./core.mjs";
 import { client } from "./github.mjs";
+import { TIMERS } from "./reconcile.mjs";
 
 export const PM_LABEL = "orch:pm";
 /** 엔진 자신이 만드는 체크(판정에서 뺌). main.mjs SELF_CHECKS와 같다. */
@@ -21,13 +22,13 @@ const MARK = "<!-- orch-pm-merge:v1 -->";
 const REQ_RE = /<!-- orch-pm-review-req:v1 ([a-f0-9]{40}) -->/;
 const CODEX_REQ_RE = /<!-- orch-pm-codex-req:v1 ([a-f0-9]{40}) -->/;
 /** Codex는 PR을 열 때만 스스로 검수한다 → 새 커밋은 '@codex review'로 부르고, 이만큼 답이 없으면 Claude 대체 검수. */
-export const CODEX_WAIT_MS = 30 * 60_000;
+export const CODEX_WAIT_MS = TIMERS.pmCodexWaitMin * 60_000;
 const reqTimes = (comments, re, sha) => (comments ?? []).filter((c) => re.exec(c.body ?? "")?.[1] === sha).map((c) => Date.parse(c.created_at ?? "")).filter(Number.isFinite);
 
 /**
  * @returns {{action: "merge"|"wait"|"skip", reason: string}}
  */
-export const REVIEW_RETRY_MS = 90 * 60_000;
+export const REVIEW_RETRY_MS = TIMERS.pmReviewRetryMin * 60_000;
 
 export function decidePmMerge({ pr, owner, labels, files, checks, comments, codexOn = true, opusOn = true, nowMs = Date.now() }) {
   if (!labels.includes(PM_LABEL)) return { action: "skip", reason: "orch:pm 라벨 없음" };

@@ -70,6 +70,7 @@ export function classify(body) {
   if (/^🏁/m.test(b)) out.push("done");
   if (/결과 없이 끝나 한 번 더/.test(b)) out.push("empty_run");
   if (/^🚀/m.test(b)) out.push("start");
+  if (/^🩺 순찰 보충/m.test(b)) out.push("patrol_catch");   // 이벤트를 놓쳐 순찰(최대 20분 뒤)이 이어 간 일 (2.22.0)
   return out;
 }
 
@@ -179,7 +180,7 @@ const ROLE_GUIDE = [
   "- PM(Claude): 계획 작성·감사 라운드·계획 수정·다음 계획·인수인계 문서. 지표: planAuditRounds/plansAudited, 감사 3라운드 비율.",
   "- 구현(Sonnet·Opus·Fable·Codex 대체): 지표: fix_round(모델별 fixModels), verify_fail_ci·verify_fail_review와 이유, empty_run.",
   "- 검수(Codex 기본, Opus 대체): fallback_review(Codex 못 써서 Opus 대체), recheck_fail.",
-  "- 운영(엔진·사람): blocked, conflict·conflict_blocked(최종 PR 충돌), limit_hold(한도 대기), user_merge_wait(사람 반영 대기), checkProjects(문서·엔진 버전 점검 결과).",
+  "- 운영(엔진·사람): blocked, conflict·conflict_blocked(최종 PR 충돌), limit_hold(한도 대기), user_merge_wait(사람 반영 대기), patrol_catch(이벤트를 놓쳐 순찰이 이어 간 일 — 한 건마다 최대 순찰 간격만큼 늦음), checkProjects(문서·엔진 버전 점검 결과).",
   "## 판단 기준",
   "- 숫자와 링크가 있는 것만 병목으로 쓴다. 한두 건이면 '관찰'로만 적는다.",
   "- 개선안은 구체적으로: 어떤 파일·규칙·워크플로를 어떻게 바꾸는지, 기대 효과. 프롬프트·모델 선택 규칙·워크플로는 제안만 한다(직접 고치지 않음).",

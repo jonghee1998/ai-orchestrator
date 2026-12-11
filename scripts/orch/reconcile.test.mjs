@@ -4,7 +4,7 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { TIMERS, RULES, needs, reconcile, reconcileRepo, planOpen, recoverMergedDue, finalSyncOverdue, parkedSince } from "./reconcile.mjs";
+import { TIMERS, RULES, CATCH_ACTS, needs, reconcile, reconcileRepo, planOpen, recoverMergedDue, finalSyncOverdue, parkedSince } from "./reconcile.mjs";
 import * as C from "./core.mjs";
 
 const HUB = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..");
@@ -90,6 +90,19 @@ const CASES = {
          assert.deepEqual(reconcileRepo({ auto: true, active: true }), []);
          assert.deepEqual(reconcileRepo({ auto: false, active: false }), []);
        }],
+  R15: [() => {
+          const st = { status: "blocked", blockKind: "work", blockedAt: ago(5) };
+          assert.deepEqual(run(st, {}, { unblockOpen: true }), ["R15:pmUnblock"]);
+        },
+        () => {
+          const st = { status: "blocked", blockKind: "work", blockedAt: ago(5) };
+          assert.deepEqual(run(st, {}, { unblockOpen: false }), [], "관문이 닫혀 있으면 기다림");
+          assert.deepEqual(run({ ...st, unblockAt: ago(4) }, {}, { unblockOpen: true }), [], "중단당 한 번");
+          assert.deepEqual(run({ ...st, blockKind: "final" }, {}, { unblockOpen: true }), [], "최종 PR 문제는 사람 몫");
+          assert.deepEqual(run({ status: "blocked", blockKind: "work", updatedAt: ago(999) }, {}, { unblockOpen: true }), [], "2.21.0 전에 중단된 run은 깨우지 않음");
+        }],
+  G3: [() => assert.deepEqual(rules(reconcileRepo({ auto: false, active: true, pmPrs: 1 })), ["G3:pmMerge"], "자동 모드와 무관"),
+       () => assert.deepEqual(reconcileRepo({ auto: false, active: true, pmPrs: 0 }), [])],
   G2: [() => assert.equal(planOpen([{ title: "[plan] a" }], () => true), false, "사람 판단 대기 계획만 있으면 plan-next를 부름"),
        () => {
          assert.equal(planOpen([{ title: "[plan] a" }], () => false), true);
@@ -121,8 +134,8 @@ test("사람 판단 대기 시간은 순찰 표의 값(core.PARK_AFTER_MIN === T
 // ---- 재발 방지: 타이머·잠자는 대기·cron이 다시 흩어지지 않게
 
 const engineFiles = () => fs.readdirSync(path.join(HUB, "scripts/orch")).filter((f) => f.endsWith(".mjs") && !f.endsWith(".test.mjs"));
-// 잠금의 낡음 판정(lock·codex-lock)은 순찰 타이머가 아니다. pm-merge의 기다림 2개는 2.22.0(S5)에 순찰로 옮긴다.
-const TIMER_FILES = new Set(["reconcile.mjs", "lock.mjs", "codex-lock.mjs", "pm-merge.mjs"]);
+// 잠금의 낡음 판정(lock·codex-lock)은 순찰 타이머가 아니다. pm-merge의 기다림 2개도 2.22.0부터 TIMERS에서 온다.
+const TIMER_FILES = new Set(["reconcile.mjs", "lock.mjs", "codex-lock.mjs"]);
 const BOUNDS = new Set(["MAX_LIMIT_MS", "MAX_WAIT_MS"]);   // 한도 시각이 말이 되는지 보는 상한 — 기다림이 아님
 
 test("순찰 타이머는 reconcile.mjs 한 곳에만(분·밀리초 상수, minutesSince)", () => {
@@ -150,8 +163,35 @@ test("잠자는 wait.yml을 다시 부르지 않음(2.21.0)", () => {
 
 test("cron은 정해진 워크플로에만(순찰이 타이머를 맡음)", () => {
   const wfDir = path.join(HUB, ".github/workflows");
-  const allowed = new Set(["orchestrator.yml", "usage.yml", "retro.yml", "canary.yml", "codex-keepalive.yml", "pm-merge.yml" /* 2.22.0에 순찰로 */]);
+  const allowed = new Set(["orchestrator.yml", "usage.yml", "retro.yml", "canary.yml", "codex-keepalive.yml"]);   // pm-merge는 2.22.0부터 순찰 G3
   for (const f of fs.readdirSync(wfDir).filter((x) => x.endsWith(".yml"))) {
     if (/\n  schedule:/.test(fs.readFileSync(path.join(wfDir, f), "utf8"))) assert.ok(allowed.has(f), `${f}: 새 cron — 순찰 규칙(reconcile.mjs)으로`);
   }
+});
+
+test("pm-merge 기다림은 순찰 타이머 표의 값(2.22.0)", async () => {
+  const pm = await import("./pm-merge.mjs");
+  assert.equal(pm.CODEX_WAIT_MS, TIMERS.pmCodexWaitMin * 60_000);
+  assert.equal(pm.REVIEW_RETRY_MS, TIMERS.pmReviewRetryMin * 60_000);
+});
+
+test("순찰은 한 줄로 선다: 정기·푸시·수동 순찰은 같은 동시 실행 그룹, PR 없는 workflow_run은 따로(2.22.0)", () => {
+  const y = fs.readFileSync(path.join(HUB, ".github/workflows/engine-orchestrator.yml"), "utf8");
+  const g = /\n      group: (.*)/.exec(y)?.[1] ?? "";
+  assert.match(g, /\|\| 'patrol' \}\}$/, "순찰은 'patrol' 그룹");
+  assert.doesNotMatch(g, /github\.event_name \}\}$/, "이벤트 이름별 그룹이면 schedule·push 순찰이 동시에 돈다");
+  assert.match(g, /github\.event_name == 'workflow_run' && 'workflow_run'/, "PR 없는 workflow_run 이 순찰에 밀려나지 않게");
+});
+
+test("순찰 보충(CATCH_ACTS)은 규칙이 실제로 내는 행동이고, 주간 회고가 그 로그를 센다 (2.22.0)", async () => {
+  const acts = new Set([
+    ...reconcile({ status: "implementing", requestedAt: ago(TIMERS.workPushedMin + 1) }, { workBusy: false, workEnded: true }, { nowMs: NOW }),
+    ...reconcile({ status: "awaiting_merge", finalPr: 9 }, { finalPr: { open: false, merged: true } }, { nowMs: NOW }),
+    ...reconcile({ status: "awaiting_merge", finalPr: 9 }, { finalPr: { open: false, merged: false } }, { nowMs: NOW }),
+  ].map((a) => a.act));
+  for (const a of CATCH_ACTS) assert.ok(acts.has(a), `CATCH_ACTS의 ${a}를 내는 규칙이 있음`);
+  const { classify } = await import("../retro.mjs");
+  assert.deepEqual(classify("🩺 순찰 보충 (R6): 이벤트가 놓친 일을 순찰이 이어 갔습니다."), ["patrol_catch"]);
+  const main = fs.readFileSync(new URL("./main.mjs", import.meta.url), "utf8");
+  assert.match(main, /🩺 순찰 보충 \(\$\{rule\}\)/, "main.mjs 로그 문구가 회고 분류와 같음");
 });
