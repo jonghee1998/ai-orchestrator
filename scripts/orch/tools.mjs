@@ -112,16 +112,35 @@ export function deniedCalls(denials) {
   for (const d of Array.isArray(denials) ? denials : []) {
     const tool = typeof d?.tool_name === "string" ? d.tool_name.replace(/[^\w.-]/g, "").slice(0, 30) : "";
     if (!tool) continue;
-    let label = tool;
-    if (tool === "Bash") {
-      const cmd = String(d?.tool_input?.command ?? "").trim();
-      const env = /^\w+=/.test(cmd);
-      const word = (cmd.replace(/^(?:\w+=\S*\s+)+/, "").match(/^[\w.-]{1,20}/) ?? ["?"])[0];
-      label = env ? "Bash(환경변수 앞붙임)" : `Bash(${word})`;
-    }
+    const label = tool === "Bash" ? `Bash(${bashShape(d?.tool_input?.command)})` : tool;
     n.set(label, (n.get(label) ?? 0) + 1);
   }
   return [...n.entries()].sort((a, b) => b[1] - a[1]).map(([k, v]) => (v > 1 ? `${k}×${v}` : k));
+}
+
+/**
+ * 2.79.0: 막힌 Bash 명령의 '모양'. 첫 낱말만 남기면 허용 명령(node·cat·mkdir·git)이 왜 막혔는지 알 수 없었다
+ * (2026-12-11 스텝 PR 10개에 `Bash(node)`·`Bash(cat)`·`Bash(git)` 등 15건 — 실제로는 `cd …&&`·`| tail`처럼 허용 밖 명령을 이어 붙인 것).
+ * 이제 이어 붙인 조각마다 첫 낱말과 이음 기호를 남긴다(예 `cd&&node`, `node|tail`, `git checkout`). 따옴표 안·heredoc 본문은 버리고,
+ * 값·경로·인자는 여전히 남기지 않는다(git은 하위 명령 이름만).
+ */
+export function bashShape(command) {
+  let cmd = String(command ?? "").trim();
+  cmd = cmd.replace(/<<-?\s*['"]?\w+['"]?[\s\S]*$/, "").replace(/'[^']*'|"(?:\\.|[^"\\])*"/g, "S");
+  if (/^\w+=/.test(cmd)) return "환경변수 앞붙임";
+  const tokens = cmd.split(/(\|\||&&|;|\||\n)/).map((x, i) => (i % 2 ? x : x.trim()));
+  const out = [];
+  for (let i = 0; i < tokens.length && out.length < 9; i++) {
+    const t = tokens[i];
+    if (i % 2 === 1) { if (out.length) out.push(t === "\n" ? ";" : t); continue; }
+    if (!t) { if (out.length) out.pop(); continue; }
+    const rest = t.replace(/^(?:\w+=\S*\s+)+/, "");
+    let word = (rest.match(/^[\w.-]{1,20}/) ?? ["?"])[0];
+    if (word === "git") { const sub = rest.match(/^git\s+(?:-[Cc]\s+\S+\s+|--?[\w-]+(?:=\S*)?\s+)*([a-z][\w-]{0,19})/); if (sub) word = `git ${sub[1]}`; }
+    out.push(word);
+  }
+  while (out.length && /^(?:\|\||&&|;|\|)$/.test(out[out.length - 1])) out.pop();
+  return out.join("") || "?";
 }
 
 /** One markdown line, safe for a step output. */

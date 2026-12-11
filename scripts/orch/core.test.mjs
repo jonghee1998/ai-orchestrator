@@ -559,6 +559,30 @@ test("2.61.0 구현자 테스트 방법: 구현·수정 프롬프트 모두 관�
   }
 });
 
+test("2.79.0 구현 AI 프롬프트는 셸 명령을 하나씩 실행하라고 알린다(이어 붙이면 통째로 거부)", () => {
+  const plan = { goal: "g", steps: [{ id: 1, title: "t", task: "x", done_when: ["npm test 통과"], stop_if: [] }] };
+  for (const p of [
+    C.implementPrompt(plan, 1),
+    C.fixPrompt(plan, 1, { round: 1, maxRetries: 2, findings: [], reviewBodies: [], ciFailed: [] }),
+  ]) {
+    assert.ok(p.includes(C.IMPL_SHELL_ONE));
+  }
+  for (const w of ["`cd`", "`&&`", "파이프", "`tail`", "Read", "Grep", "Write", "--prefix"]) assert.ok(C.IMPL_SHELL_ONE.includes(w), w);
+});
+
+test("2.79.0 반례 하나씩 회차 줄이기: 수정 프롬프트는 같은 종류를 함께, 검수 프롬프트는 찾은 것을 모두", () => {
+  const plan = { goal: "g", steps: [{ id: 1, title: "t", task: "x", done_when: ["npm test 통과"], stop_if: [], paths: [], needs: [] }] };
+  const withFinding = C.fixPrompt(plan, 1, { round: 1, maxRetries: 3, findings: [{ path: "a.ts", line: 3, body: "코드 블록 안 예시를 주장으로 센다" }], reviewBodies: [], ciFailed: [] });
+  assert.ok(withFinding.includes(C.FIX_CLASS));
+  const ciOnly = C.fixPrompt(plan, 1, { round: 1, maxRetries: 3, findings: [], reviewBodies: [], ciFailed: [{ name: "test", url: "u" }] });
+  assert.ok(!ciOnly.includes(C.FIX_CLASS), "CI 실패만이면 반례 문구 없음");
+  for (const p of [C.reviewPrompt(plan, 1, "origin/main"), C.reviewPrompt(plan, 1, "origin/main", { reviewer: "codex" }), C.recheckPrompt(plan, [1], "origin/main")]) {
+    assert.ok(p.includes(C.REVIEW_ALL));
+  }
+  assert.match(C.FIX_CLASS, /같은 종류/);
+  assert.match(C.REVIEW_ALL, /모두 findings/);
+});
+
 test("2.61.0 검수자는 전체 npm test를 다시 돌리지 않고 관련 테스트만 (CI가 전체를 확인)", () => {
   const plan = { goal: "g", steps: [{ id: 1, title: "t", task: "x", done_when: ["npm test 통과"], stop_if: [], paths: [], needs: [] }] };
   for (const p of [C.reviewPrompt(plan, 1, "origin/main"), C.reviewPrompt(plan, 1, "origin/main", { reviewer: "codex" }), C.recheckPrompt(plan, [1], "origin/main")]) {
