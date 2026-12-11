@@ -438,6 +438,73 @@ test("final PR CI failure -> blocked as final; resume switches to manual merge",
   assert.equal(state(n).status, "awaiting_merge");
 });
 
+// 2.70.0: Quant #363 — 최종 PR CI가 문서 한 줄 때문에 실패한 채 5일 멈춤(최종 PR 실패는 PM AI도 건너뛰어 사람 몫이었음)
+test("auto mode (2.70.0): final PR CI failure -> Claude fixes on the run branch -> Claude re-check -> merged", async () => {
+  const h = (c) => c.repeat(20);
+  await withSwitches({ ORCH_AUTO: "on" }, async () => {
+    closeOthers();
+    const issue = db.newIssue(plan(1));
+    const n = issue.number;
+    await fire("issues", { action: "labeled", label: { name: "orch:go" }, sender: { login: "o" }, issue });
+    db.refs[C.stepBranch(n, 1)] = h("a1");
+    await publish(n, "implement", 1);
+    ciPass(h("a1"));
+    await codexSays(state(n).pr, h("a1"), "completed", false);
+    const final = db.issues[state(n).finalPr];
+    db.checks[final.head.sha] = [{ name: "test", status: "completed", conclusion: "failure", html_url: "u" }];
+    const before = db.dispatches.length;
+    await ciDone(final.number);
+    const st = state(n);
+    assert.equal(st.status, "fixing", "handed to Claude instead of blocking");
+    assert.equal(st.ciFix, true);
+    assert.equal(st.ciFixes, 1);
+    assert.equal(st.pr, final.number);
+    assert.deepEqual(db.dispatches.at(-1), { issue: String(n), mode: "fix", step: "1" });
+    assert.equal(db.dispatches.length, before + 1);
+    assert.ok(db.comments[n].some((c) => /최종 PR #\d+의 CI가 실패했습니다\(test\)/.test(c.body)));
+    assert.equal(final.merged_at ?? null, null, "never merged on the failing head");
+    final.head.sha = h("b2");
+    await publish(n, "fix", 1, { BRANCH: C.runBranch(n) });
+    assert.equal(state(n).status, "rechecking", "the fix is re-reviewed by Claude before merging");
+    assert.equal(state(n).ciFix, null);
+    assert.equal(db.reviews.at(-1).sha, h("b2"));
+    ciPass(h("b2"));
+    await claudeReviewSays(final.number, h("b2"), "PASS");
+    assert.ok(final.merged_at, "merged after the fix passed re-check and CI");
+    assert.equal(state(n).status, "done");
+  });
+});
+
+test("auto mode (2.70.0): a final CI fix that cannot be made, or the same head failing again, blocks as 'final' with the PR kept", async () => {
+  const h = (c) => c.repeat(20);
+  await withSwitches({ ORCH_AUTO: "on" }, async () => {
+    closeOthers();
+    const issue = db.newIssue(plan(1));
+    const n = issue.number;
+    await fire("issues", { action: "labeled", label: { name: "orch:go" }, sender: { login: "o" }, issue });
+    db.refs[C.stepBranch(n, 1)] = h("c3");
+    await publish(n, "implement", 1);
+    ciPass(h("c3"));
+    await codexSays(state(n).pr, h("c3"), "completed", false);
+    const final = db.issues[state(n).finalPr];
+    db.checks[final.head.sha] = [{ name: "test", status: "completed", conclusion: "failure", html_url: "u" }];
+    await ciDone(final.number);
+    assert.equal(state(n).ciFix, true);
+    await publish(n, "fix", 1, { BLOCKED: "보호 경로를 고쳐야 함", CHANGED: "false" });
+    assert.equal(state(n).status, "blocked");
+    assert.equal(state(n).blockKind, "final");
+    assert.equal(state(n).ciFix, null);
+    assert.equal(final.state, "open", "final PR kept");
+    // 같은 head로 다시 판단해도 두 번째 자동 수정은 없다(사람 몫)
+    const before = db.dispatches.length;
+    await fire("issues", { action: "labeled", label: { name: "orch:go" }, sender: { login: "o" }, issue: db.issues[n] });
+    await fire("schedule", {});   // 자동 모드 순찰이 사용자 반영 대기를 자동 반영 경로로 다시 판단
+    assert.equal(state(n).status, "blocked");
+    assert.match(state(n).reason, /자동 수정 1번 뒤/);
+    assert.equal(db.dispatches.filter((d) => d.mode === "fix").length, db.dispatches.slice(0, before).filter((d) => d.mode === "fix").length, "no second fix for the same head");
+  });
+});
+
 test("retry limit -> blocked with notification; resume restarts the step on a new attempt", async () => {
   const issue = db.newIssue(plan(1, { max_retries: 1 }));
   const n = issue.number;

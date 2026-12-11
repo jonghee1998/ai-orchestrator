@@ -653,6 +653,38 @@ export function fixPrompt(plan, stepId, { round, maxRetries, findings, reviewBod
   ].filter(Boolean).join("\n\n");
 }
 
+/** 최종 PR CI 실패 자동 수정(2.70.0): 자동 모드에서 한 head에 한 번, run 하나에 최대 이만큼만 Claude가 고친다. */
+export const FINAL_CI_FIX_MAX = 2;
+
+/**
+ * 최종 PR CI가 실패했을 때 사람 대신 Claude에게 고치게 할지(2.70.0). Quant #363은 문서 한 줄(docs/BRIEF.md)이 빠져
+ * 최종 PR CI가 실패한 채 5일 멈췄다 — 최종 PR 실패는 PM AI도 건너뛰어(사람 몫) 아무도 손대지 않았다.
+ * 같은 head는 한 번만(고쳐도 같은 실패면 사람 몫), 합쳐서 FINAL_CI_FIX_MAX번까지. 고친 뒤에는 Claude 재검수를 거쳐야 반영된다.
+ */
+export function finalCiFixable({ auto, state, head, failed }) {
+  if (!auto || !head || !failed?.length) return false;
+  if (state?.ciFixFor === head) return false;
+  return (state?.ciFixes ?? 0) < FINAL_CI_FIX_MAX;
+}
+
+/** 최종 PR CI 실패를 run 브랜치에서 고치는 지시(2.70.0). main은 오케스트레이터가 미리 합쳐 둔다(충돌이 없을 때). */
+export function finalCiFixPrompt(plan, ciFailed) {
+  const step = plan.steps.at(-1);
+  const ci = (ciFailed ?? []).map((x) => `- ${x.name}: ${x.url}`);
+  return [
+    "너는 이 저장소의 개발자다. 이 run의 모든 스텝은 검수를 통과했지만, 최종 PR(run 브랜치 → main)의 CI가 실패했다. CI는 run 브랜치를 main과 합친 상태로 돈다.",
+    `## 전체 목표\n${plan.goal}`,
+    `## 실패한 CI 체크\n${ci.join("\n") || "- (목록 없음: 저장소 CI 워크플로에 적힌 검사를 모두 돌려 본다)"}`,
+    "## 할 일",
+    "- 오케스트레이터가 `origin/main`을 run 브랜치에 미리 합쳐 두었다(충돌이 없을 때). CI 워크플로(`.github/workflows/`)에 적힌 검사(`npm test`, 문서 검사 `node scripts/orch/doc-sync.mjs origin/main` 등)를 로컬에서 그대로 돌려 실패를 재현한다.",
+    "- 원인만 고친다. 문서 검사가 '함께 갱신해야 함'이라고 하면 그 문서를 실제 변경 내용에 맞게 고친다.",
+    "- 검사를 끄거나 건너뛰게 하거나, 테스트를 지우거나 기대값을 느슨하게 하지 않는다. 계획 목표 밖의 기능을 더하지 않는다.",
+    "- 고친 뒤 Claude가 최종 PR 전체를 다시 검수하고, 통과해야 반영된다.",
+    "- 병합 커밋은 오케스트레이터가 만든다. `git merge`·`git commit --amend`·`git reset`을 하지 않는다.",
+    ...RULES(step).slice(2).filter((l) => !l.startsWith(`- 이 지시의 Step`)),
+  ].join("\n\n");
+}
+
 /** Final PR conflicts with main: main is already merged into the run branch with conflict markers left in `files`. */
 export function mergePrompt(plan, stepId, files) {
   const step = plan.steps.find((s) => s.id === stepId) ?? plan.steps.at(-1);

@@ -1013,7 +1013,18 @@ async function evaluateFinal(pr, n, opts = {}) {
   log(`final PR #${pr.number}: ci=${ci.result} mergeable=${pr.mergeable}`);
   if (ci.result === "pending" || ci.result === "none") return;
   if (ci.result === "failure") {
-    return block(run, `최종 PR CI 실패: ${ci.failed.map((f) => f.name).join(", ")} (main과 합쳤을 때 문제)`, pr.html_url, "final");
+    const names = ci.failed.map((f) => f.name).join(", ");
+    // 2.70.0: 자동 모드면 사람 대신 Claude가 run 브랜치에서 고치고(main을 먼저 합침), Claude 재검수를 거쳐야 반영한다.
+    // 전에는 바로 'final' 중단이라 PM AI도 건너뛰어 사람이 올 때까지 멈췄다(Quant #363, 문서 한 줄 빠짐, 5일).
+    if (C.finalCiFixable({ auto: SW().auto, state: st, head: pr.head.sha, failed: ci.failed })) {
+      const k = (st.ciFixes ?? 0) + 1;
+      await save(run, { status: "fixing", pr: pr.number, finalPr: pr.number, ciFix: true, ciFixFor: pr.head.sha, ciFixes: k, recheck: [run.plan.steps.at(-1).id], fixFrom: pr.head.sha, requestedAt: now(), claudeReviewFor: null },
+        `🔧 최종 PR #${pr.number}의 CI가 실패했습니다(${names}). main을 합쳐 Claude에게 원인 수정을 맡겼습니다 (${k}/${C.FINAL_CI_FIX_MAX}). 고친 뒤 Claude가 다시 검수하고, 통과해야 반영합니다.`);
+      await dispatchWork(await loadRun(n), "fix");
+      return;
+    }
+    const tried = st.ciFixes ? `, 자동 수정 ${st.ciFixes}번 뒤` : "";
+    return block(run, `최종 PR CI 실패: ${names} (main과 합쳤을 때 문제${tried})`, pr.html_url, "final");
   }
   try {
     await gh().put(`/pulls/${pr.number}/merge`, {
@@ -1438,6 +1449,22 @@ async function prepare() {
     // 충돌 파일 목록: 커밋 전에 이 파일들에만 충돌 표시가 남았는지 본다(테스트 픽스처의 표시 문자열은 건드리지 않게).
     fs.writeFileSync(path.join(env.RUNNER_TEMP ?? ".", "merge-main"), conflicted.join("\n"));
     prompt = C.mergePrompt(run.plan, step, conflicted.length ? conflicted : st.mergeFiles);
+  } else if (st.ciFix) {
+    // 2.70.0 최종 PR CI 실패 수정: CI는 main과 합친 상태로 돌므로 충돌 없이 합쳐지면 합쳐 둔다(커밋은 commitAndPush).
+    // 충돌이면 합치지 않는다 — 충돌은 handleFinalConflict 몫.
+    const pr = await gh().get(`/pulls/${st.pr}`);
+    branch = pr.head.ref;
+    git("fetch", "origin", branch, "main");
+    git("checkout", "-B", branch, `origin/${branch}`);
+    setOutput("start_sha", git("rev-parse", "HEAD"));
+    try {
+      git("merge", "--no-ff", "--no-commit", "origin/main");
+      fs.writeFileSync(path.join(env.RUNNER_TEMP ?? ".", "merge-main"), "");
+    } catch {
+      gitOk("merge", "--abort");
+    }
+    const ci = C.ciVerdict(await ro().all(`/commits/${pr.head.sha}/check-runs`), SELF_CHECKS);
+    prompt = withToolGuide(C.finalCiFixPrompt(run.plan, ci.failed), run.plan, step, "fix", ci.failed);
   } else {
     const pr = await gh().get(`/pulls/${st.pr}`);
     branch = pr.head.ref;
@@ -1465,12 +1492,12 @@ async function prepare() {
 
   setOutput("skip", "false");
   setOutput("branch", branch);
-  if (!st.mergeMain) setOutput("start_sha", git("rev-parse", "HEAD"));
+  if (!st.mergeMain && !st.ciFix) setOutput("start_sha", git("rev-parse", "HEAD"));
   const impl = env.IMPL === "codex" ? "codex" : "claude";
   setOutput("impl", impl);
   fs.writeFileSync(path.join(env.RUNNER_TEMP ?? ".", "work-prompt.md"), prompt);
   // Same step failed review twice: Codex (read-only) diagnoses the root cause before the next fix.
-  const diagnose = mode === "fix" && !st.mergeMain && (st.retries ?? 0) >= 2;
+  const diagnose = mode === "fix" && !st.mergeMain && !st.ciFix && (st.retries ?? 0) >= 2;
   setOutput("diagnose", diagnose ? "true" : "false");
   if (diagnose) fs.writeFileSync(path.join(env.RUNNER_TEMP ?? ".", "diag-prompt.md"), C.diagnosePrompt(prompt));
   if (impl === "codex") {
@@ -1654,9 +1681,14 @@ async function publish() {
     return log(`state moved on (${st?.status}); not publishing`);
   }
   // 최종 PR 충돌 해결이 실패하면 최종 PR을 살린 채 'final' 중단으로 둔다(재개 시 스텝을 다시 하지 않고 충돌 처리로 돌아감).
-  if (st.mergeMain && (env.WORK_RESULT !== "success" || env.BLOCKED || env.CHANGED !== "true")) {
+  if ((st.mergeMain || st.ciFix) && (env.WORK_RESULT !== "success" || env.BLOCKED || env.CHANGED !== "true")) {
     const until = env.WORK_RESULT !== "success" ? env.LIMIT_UNTIL : null;
     const why = until && Date.parse(until) > Date.now() ? "Claude 사용량 한도" : env.BLOCKED ? `Claude 보고: ${C.oneLine(env.BLOCKED, 300)}` : env.WORK_RESULT !== "success" ? `작업 실행 ${env.WORK_RESULT}` : "새 커밋 없음";
+    if (st.ciFix) {
+      // 2.70.0: 최종 PR CI 자동 수정이 안 되면 최종 PR을 살린 채 'final' 중단(재개하면 다시 최종 PR 판단으로).
+      await save(run, { status: "finalizing", ciFix: null, recheck: null, pr: null });
+      return block(stepView(await loadRun(n), step), `최종 PR CI 실패를 자동으로 고치지 못했습니다 (${why}). 원인을 고치고 orch:go를 다시 붙여 주세요.`, RUN_URL, "final");
+    }
     await save(run, { status: st.mergeFrom ?? "finalizing", mergeMain: null, mergeFiles: null, pr: st.finalPr ?? st.pr });
     return block(stepView(await loadRun(n), step), `최종 PR이 main과 충돌해 자동 정리하지 못했습니다 (Claude 충돌 해결 실패 — ${why}). 충돌을 풀고 orch:go를 다시 붙여 주세요.`, RUN_URL, "final");
   }
@@ -1681,8 +1713,11 @@ async function publish() {
   }
 
   if (st.recheck?.length) {
-    if (env.SUMMARY || env.MODEL || env.TOOL_RULES) await gh().post(`/issues/${st.pr}/comments`, { body: `${C.LOG_MARK}\n**재검수 수정 ${st.retries}회차 반영**${env.MODEL ? ` · 구현 모델: ${env.MODEL}` : ""}\n\n${withRules(env.SUMMARY)}` });
-    await save(run, { status: "rechecking", reviewRequestedAt: now() }, `🔍 재검수 지적을 고쳐 푸시했습니다. Claude가 다시 검수합니다 (최종 PR #${st.pr}).`);
+    const what = st.ciFix ? `CI 실패 수정 ${st.ciFixes ?? 1}회차 반영` : `재검수 수정 ${st.retries}회차 반영`;
+    if (env.SUMMARY || env.MODEL || env.TOOL_RULES) await gh().post(`/issues/${st.pr}/comments`, { body: `${C.LOG_MARK}\n**${what}**${env.MODEL ? ` · 구현 모델: ${env.MODEL}` : ""}\n\n${withRules(env.SUMMARY)}` });
+    await save(run, { status: "rechecking", reviewRequestedAt: now(), ciFix: null },
+      st.ciFix ? `🔍 최종 PR CI 실패를 고쳐 푸시했습니다. Claude가 최종 PR 전체를 다시 검수하고, CI까지 통과하면 반영합니다 (최종 PR #${st.pr}).`
+        : `🔍 재검수 지적을 고쳐 푸시했습니다. Claude가 다시 검수합니다 (최종 PR #${st.pr}).`);
     const pr = await gh().get(`/pulls/${st.pr}`);
     return evaluateRecheck(await loadRun(n), pr);
   }
