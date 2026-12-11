@@ -5,7 +5,8 @@ _마지막 갱신: 2026-12-11 (KST)_
 새 대화를 시작하면 PM(Claude)은 이 파일과 각 프로젝트 저장소의 `docs/PM_HANDOFF.md`를 먼저 읽는다.
 
 ## 현재 상태
-- 상황판 v2.27.0 (엔진 <!-- gen:engine-version -->2.26.1<!-- /gen:engine-version -->). 최근 반영 내용:
+- 상황판 v2.30.0 (엔진 <!-- gen:engine-version -->2.30.0<!-- /gen:engine-version -->). 최근 반영 내용:
+  - 2.30.0 / 엔진 2.30.0 "보안 점검 반영": 공개 저장소라 PM 진단(`pm-unblock`)·계획 수정(`plan-revise`)은 소유자·Actions 봇·Codex 봇 댓글만 씀(`core.trustedOnly`). `engine-final-sync` 브랜치 이름을 env로. `workflow-lint.mjs` — run 셸 안 `${{ }}` 금지(허브 테스트), 프로젝트는 `check-projects` S1 WARN. 보안 점검표에 2행+운영 1행(engine-stable 보호).
   - 2.27.0 "주간 회고가 운영 문제도 세고 제안을 끝까지 따라감": `scripts/retro.mjs`가 저장소별 Actions 실패·취소·순찰 횟수(하루 72 기대)를 세고, 순찰 부족·실패 3건 이상이면 숫자로 '운영 경고'(그 주는 데이터 충분). '지금' 개선안 [idea]에 계획 초안(목표·스텝·파일), 확정 때 회고 Issue에 주인 멘션 댓글. 다음 회고가 지난 [idea] 반영률(반영·진행·접음·손 안 댐)을 첫머리에, 0 반영이 2주 이어지면 경고. 엔진 코드는 그대로.
   - 2.26.2 주간 회고 순찰 실행 수: 회고가 저장소별 정기(cron)·지킴이(`repository_dispatch`) 순찰 실행 수, 성공·실패·취소, 하루 72번 예정의 절반(36번) 미만인 날을 표로 남김(`scripts/retro.mjs` `summarizePatrol`·`collectPatrol`, 시험장 제외, 1000개 닿으면 '일부만 집계'·'판정 보류').
   - 2.26.1 / 엔진 2.26.1 "거짓 경보 줄이기": Python 검증 명령(pytest·ruff·mypy)을 검증으로 셈(도구 규칙 오탐 막음), 최종 PR 405 "Merge already in progress"는 다시 확인 후 안 막음, 구현·검수 npm 캐시.

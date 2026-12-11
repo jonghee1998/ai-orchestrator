@@ -10,6 +10,7 @@ import crypto from "node:crypto";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { projectCaller, calleesOf, usesPrTarget } from "./engine-callers.mjs";
 import { globRe } from "./orch/doc-sync.mjs";
+import { runInterpolations } from "./orch/workflow-lint.mjs";
 
 const HUB_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const ENGINE_BODY = "engine-"; // 엔진 본문(재사용 워크플로) 파일 이름 앞부분 — 허브에만 있다(2.16.0)
@@ -239,6 +240,14 @@ export function checkProject(proj, dir, registry, hubRoot = HUB_ROOT) {
   if (!proj.connection?.run) c1.push("실제 AI 팀 실행 판정 없음");
   if (!proj.connection?.control) c1.push("스위치 제어 테스트 기록 없음");
   add("C1 연결 판정", c1.length ? (proj.connection?.run ? "WARN" : "FAIL") : "OK", c1.length ? `${c1.join(", ")} — NEW_PROJECT.md 1장 '연결 판정' 2·3번을 끝내고 docs/projects.json connection에 기록` : `실행 ${proj.connection.run} · 제어 ${proj.connection.control}`);
+
+  // S1 워크플로 셸 삽입 (엔진 2.30.0): run: 셸 안에 ${{ 입력·출력·이벤트 값 }}을 바로 쓰면 그 값이 셸 코드가 된다 → env로 넘기기
+  const s1Dir = path.join(dir, ".github/workflows");
+  const s1 = [];
+  for (const f of exists(s1Dir) ? fs.readdirSync(s1Dir).filter((x) => /\.ya?ml$/.test(x)).sort() : []) {
+    for (const h of runInterpolations(read(path.join(s1Dir, f)))) s1.push(`${f}:${h.line} \`\${{ ${h.expr} }}\``);
+  }
+  add("S1 셸 삽입", s1.length ? "WARN" : "OK", s1.length ? `run: 안에 바로 쓴 값 ${s1.length}곳: ${s1.slice(0, 6).join(", ")}${s1.length > 6 ? " …" : ""} — env:로 넘기고 셸에서 "$이름"으로 읽기` : "run: 안에 바로 쓴 입력·출력 값 없음");
   return r;
 }
 

@@ -4,6 +4,8 @@ import * as C from "./core.mjs";
 import { decideUnblock, applyDecision, unblockPrompt, RESUME_MARK } from "./pm-unblock.mjs";
 
 const plan = { goal: "g", steps: [{ id: 1, title: "t1", task: "k1", done_when: ["d"] }, { id: 2, title: "t2", task: "k2", done_when: ["d"] }] };
+const OWN = { login: "o", id: 7, type: "User" };
+const own = (b) => ({ user: OWN, body: b });
 const body = (st) => "계획\n\n```json\n" + JSON.stringify(plan) + "\n```\n" + C.stateMarker({ v: 1, ...st });
 
 test("decideUnblock: only blocked runs in auto mode, not final, not twice for the same stop, max 3 auto resumes", () => {
@@ -18,14 +20,19 @@ test("decideUnblock: only blocked runs in auto mode, not final, not twice for th
   const closed = decideUnblock({ issue, comments: [], auto: true, codex: true, opus: true, gate: "전체 일시정지(ORCH_PAUSED) 상태" });
   assert.equal(closed.skip, true);
   assert.match(closed.reason, /관문 닫힘/);
-  const claudeThree = Array.from({ length: 3 }, () => ({ body: RESUME_MARK + "\n### 🤖 Claude(Opus) PM 자동 재개" }));
-  assert.equal(decideUnblock({ issue, comments: claudeThree, auto: true, codex: true }).skip, true);
+  const claudeThree = Array.from({ length: 3 }, () => own(RESUME_MARK + "\n### 🤖 Claude(Opus) PM 자동 재개"));
+  assert.equal(decideUnblock({ issue, comments: claudeThree, owner: "o", auto: true, codex: true }).skip, true);
   assert.equal(decideUnblock({ issue: { body: body({ status: "implementing", step: 1 }) }, comments: [], auto: true, codex: true }).skip, true);
   assert.equal(decideUnblock({ issue: { body: body({ status: "blocked", blockKind: "final", step: 1 }) }, comments: [], auto: true, codex: true }).skip, true);
-  assert.equal(decideUnblock({ issue, comments: [{ body: "x <!-- pm-unblock:T1 -->" }], auto: true, codex: true }).skip, true);
-  const three = Array.from({ length: 3 }, () => ({ body: RESUME_MARK + "\n### 🤖 Codex PM 자동 재개" }));
-  assert.equal(decideUnblock({ issue, comments: three, auto: true, codex: true }).skip, true);
-  assert.equal(decideUnblock({ issue, comments: [{ body: RESUME_MARK + "\n사람 재개" }], auto: true, codex: true }).skip, false);
+  assert.equal(decideUnblock({ issue, comments: [own("x <!-- pm-unblock:T1 -->")], owner: "o", auto: true, codex: true }).skip, true);
+  const three = Array.from({ length: 3 }, () => own(RESUME_MARK + "\n### 🤖 Codex PM 자동 재개"));
+  assert.equal(decideUnblock({ issue, comments: three, owner: "o", auto: true, codex: true }).skip, true);
+  assert.equal(decideUnblock({ issue, comments: [own(RESUME_MARK + "\n사람 재개")], owner: "o", auto: true, codex: true }).skip, false);
+  // 2.30.0 공개 저장소: 남(소유자·봇이 아닌 사람)이 단 '처리함'·'재개' 표시는 세지 않음 — 남이 PM 진단을 멈출 수 없음
+  const stranger = (b) => ({ user: { login: "x", id: 9, type: "User" }, body: b });
+  assert.equal(decideUnblock({ issue, comments: [stranger("x <!-- pm-unblock:T1 -->")], owner: "o", auto: true, codex: true }).skip, false);
+  assert.equal(decideUnblock({ issue, comments: Array.from({ length: 3 }, () => stranger(RESUME_MARK + "\nPM 자동 재개")), owner: "o", auto: true, codex: true }).skip, false);
+  assert.equal(decideUnblock({ issue, comments: [{ user: { login: "o", type: "Bot" }, body: "x <!-- pm-unblock:T1 -->" }], owner: "o", auto: true, codex: true }).skip, false, "소유자 이름을 쓴 봇은 소유자가 아님");
 });
 
 test("applyDecision: appends [PM 지시] to existing steps only; human passes through; bad input rejected", () => {
@@ -41,4 +48,10 @@ test("applyDecision: appends [PM 지시] to existing steps only; human passes th
   const withNull = { ...plan, model: null, steps: plan.steps.map((s) => ({ ...s, model: null })) };
   assert.equal(applyDecision(withNull, JSON.stringify({ action: "resume", cause: "c", notes: [{ step: 1, text: "x" }] })).ok, true);
   assert.match(unblockPrompt({ repo: "o/r", plan, state: { step: 1, reason: "r" }, logs: "", review: "" }), /PM_DECISION\.json/);
+});
+
+test("2.30.0 isTrustedAuthor/trustedOnly: 소유자·Actions 봇·Codex 봇만", () => {
+  const cs = [own("a"), { user: C.ACTIONS_BOT, body: "b" }, { user: { login: "x", id: 1, type: "User" }, body: "c" }, { user: { login: "github-actions[bot]", id: 5, type: "Bot" }, body: "d" }, { body: "e" }];
+  assert.deepEqual(C.trustedOnly(cs, "o").map((c) => c.body), ["a", "b"]);
+  assert.deepEqual(C.trustedOnly(cs, undefined).map((c) => c.body), ["b"], "소유자를 모르면 봇만");
 });

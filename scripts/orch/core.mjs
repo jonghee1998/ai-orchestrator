@@ -808,6 +808,18 @@ export function isTrustedActionsBot(user) {
   return !!user && user.login === ACTIONS_BOT.login && Number(user.id) === ACTIONS_BOT.id && user.type === ACTIONS_BOT.type;
 }
 
+/**
+ * 엔진이 믿는 댓글 작성자(엔진 2.30.0): 저장소 소유자(엔진의 소유자 토큰 포함), Actions 봇, Codex 봇.
+ * 저장소가 공개라 누구나 댓글을 달 수 있다. 그 글이 AI 프롬프트에 들어가거나 '이미 처리함'·횟수 표시로 쓰이면
+ * 남이 자동 진행을 조종하거나 멈출 수 있으므로, 판단에 쓰는 댓글은 이 함수로 거른다.
+ */
+export function isTrustedAuthor(user, owner) {
+  if (!user) return false;
+  if (owner && user.login === owner && user.type !== "Bot") return true;
+  return isTrustedActionsBot(user) || isTrustedCodex(user);
+}
+export const trustedOnly = (comments, owner) => (comments ?? []).filter((c) => isTrustedAuthor(c?.user, owner));
+
 const CLAUDE_REVIEW_RE = /<!-- orch-claude-review:v1 ([\s\S]*?) -->/;
 const VERDICTS = new Set(["PASS", "FAIL", "ERROR"]);
 

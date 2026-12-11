@@ -279,3 +279,12 @@ _작성: 2026-12-11 PM(Claude). 근거: 구조 진단 문서(2026-12-11), 회고
 - 엔진 2.26.1: ① `tools.mjs` `VERIFY_PATTERNS`가 `pytest`·`ruff check`·`mypy`·`unittest`·`make test`도 검증으로 셈(명령 자리에 있을 때만, `cat pytest.ini`는 아님). pytest만 돌린 Quant 스텝이 도구 규칙 '검증 안 함'으로 잘못 FAIL될 수 있던 것. ② 최종 PR 합치기 405 "Merge already in progress"는 다시 확인 후 안 막음(7일 거짓 ⛔ 5건). ③ 구현·검수·PM PR 검수의 npm 캐시.
 - 잃는 것: 없음. pip 캐시는 해시 확인이 없어 일부러 뺌.
 - 재발 방지: `tools.test`(Python 명령 인식·글자만 있는 명령 제외), `flow.test` "2.26.1"(곧 합쳐짐→완료, 아직→대기 후 다음 이벤트에 완료, ⛔ 없음). 변이 2개(pytest 줄 빼기, busy 대기 빼기) 모두 잡힘.
+
+## 보안 점검 (2026-12-12, 밤샘 점검 — 사용자 "보안 점검 해")
+
+- 근거: 허브·세 프로젝트 읽기 전용 점검. 네 저장소 모두 공개라 누구나 댓글을 달 수 있음. 워크플로 권한은 이미 최소, `pull_request_target` 없음, 시작·취소·반영은 소유자 확인이 있음, 비밀값이 코드·기록에 없음.
+- 엔진 2.30.0: (1) `pm-unblock`이 PR의 모든 인라인 댓글과 `<!-- orch:` 표시가 있는 모든 댓글을 PM 프롬프트에 넣었고, 그 결과가 `[PM 지시]`로 계획에 붙어 소유자 토큰으로 재개됨 → 소유자·Actions 봇·Codex 봇 댓글만(`core.trustedOnly`). '이미 처리함'·재개 횟수·`plan-revise` '반영함' 표시도 같은 필터. (2) `engine-final-sync`가 PR 브랜치 이름을 `run:` 셸에 바로 넣음 → env + 이름 글자 검사. (3) `workflow-lint.mjs` + `check-projects` S1.
+- 잃는 것: 소유자가 아닌 협업자의 댓글은 PM 진단에 들어가지 않음(지금 협업자 없음).
+- 재발 방지: `pm-unblock.test`(남의 표시·소유자 이름 봇), `plan-revise.test`(남의 '반영함'), `workflow-lint.test`(허브 워크플로 전체 0곳, 블록·한 줄·outputs 구분), `check-projects.test` S1, 보안 점검표 필수 쌍 10개.
+- 아침 제안(사용자 결정): 구현 잡 checkout `persist-credentials: false`(저장소를 비공개로 바꾸면 fetch에도 토큰이 필요해져 공개 범위 결정과 같이), `claude-code-action`을 커밋 SHA로 고정, `engine-stable` 태그 보호 규칙, 의존성 보안 업데이트.
+

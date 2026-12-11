@@ -292,6 +292,8 @@ GitHub 저장소 **Settings → Secrets and variables → Actions → Variables*
 - 검수는 구현과 다른 세션·계정에서 하며, 정해진 계정이 쓴 판정만 믿습니다.
 - 자동 모드가 꺼져 있으면 사용자 승인 없이 위험한 변경이 든 run 최종 PR을 `main`에 넣지 않습니다(켜면 사용자가 그 승인을 맡긴 것). PM이 직접 올린 PR의 반영은 5장 "자동 모드에서도 바뀌지 않는 것"을 따릅니다. 엔진은 배포하지 않으며, 운영 배포는 `deploy` 워크플로가 main 반영 10건마다 합니다.
 - 보안 점검 항목과 코드·테스트 근거, 사람이 확인할 운영 설정은 [보안 점검표](SECURITY_CHECKLIST.md)에 있습니다.
+- 공개 저장소라 누구나 Issue·PR에 댓글을 달 수 있습니다. 엔진이 AI 프롬프트에 넣거나 '이미 처리함'·횟수 표시로 세는 댓글은 소유자(엔진의 소유자 토큰 포함)·Actions 봇·Codex 봇이 단 것만 씁니다(`core.mjs` `isTrustedAuthor`·`trustedOnly`, 엔진 2.30.0). 새 스크립트가 댓글을 읽어 판단하면 같은 함수로 거릅니다.
+- 워크플로 `run:` 셸 안에는 `${{ 입력·출력·이벤트 값 }}`을 바로 쓰지 않습니다. 브랜치 이름·Issue 제목·입력값이 셸 코드로 해석될 수 있습니다. 값은 `env:`로 넘기고 셸에서 `"$이름"`으로 읽습니다. 허브는 `workflow-lint.test.mjs`가 막고, 프로젝트는 `check-projects` S1이 ⚠️로 알립니다(엔진 2.30.0). 사람이 바꿀 수 없는 실행 정보(`runner.*`, `github.run_id` 등, `workflow-lint.mjs` `SAFE_EXPR`)는 허용합니다.
 
 ## 10. 모바일 상황판 (ai-orchestrator 앱)
 
