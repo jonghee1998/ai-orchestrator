@@ -4,7 +4,8 @@
 // architecture null + error null = the repo has no docs/architecture.json. One repo failing never hides the others.
 import { NextResponse } from "next/server";
 import { requireRead, NOSTORE } from "../_auth";
-import { configuredRepos, isSelfRepo, type Architecture } from "@/lib/orch/model";
+import { isSelfRepo, type Architecture } from "@/lib/orch/model";
+import { dashboardRepos } from "@/lib/orch/registry";
 import { ArchitectureFormatError, describeGitHubError, readArchitecture, readToken } from "@/lib/orch/github";
 
 export const dynamic = "force-dynamic";
@@ -15,7 +16,7 @@ export interface ArchitectureResult { repo: string; architecture: Architecture |
 export async function GET(req: Request): Promise<Response> {
   const denied = requireRead(req);
   if (denied) return denied;
-  const repos = configuredRepos(process.env).filter((r) => !isSelfRepo(r, process.env));
+  const repos = dashboardRepos(process.env).filter((r) => !isSelfRepo(r, process.env));
   const hasToken = Boolean(readToken(process.env));
   const results: ArchitectureResult[] = await Promise.all(repos.map(async (repo) => {
     if (!hasToken) return { repo, architecture: null, error: "읽기 토큰 없음" };

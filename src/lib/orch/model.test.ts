@@ -1,7 +1,9 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { FLAG_KEYS, nowStepsLabel, STATUS_LABEL, approveMessage, deployLabel, configuredRepos, parseRun, planReviewBadge, sortRuns, switchChange, switchesFromVars } from "./model";
+import { FLAG_KEYS, nowStepsLabel, STATUS_LABEL, approveMessage, deployLabel, configuredRepos, registryRepos, parseRun, planReviewBadge, sortRuns, switchChange, switchesFromVars } from "./model";
 import { readRepo, writeSwitch } from "./github";
+import { readFileSync, readdirSync, statSync } from "node:fs";
+import { join } from "node:path";
 
 const planBlock = (steps = 2) => "```json\n" + JSON.stringify({
   goal: "역할 유틸 추가",
@@ -74,6 +76,30 @@ test("configuredRepos: ORCH_REPOS list, falls back to GITHUB_REPO, rejects junk"
   assert.deepEqual(configuredRepos({ ORCH_REPOS: "a/b, c/d ,a/b,bad,../x" }), ["a/b", "c/d"]);
   assert.deepEqual(configuredRepos({ GITHUB_REPO: "o/r" }), ["o/r"]);
   assert.deepEqual(configuredRepos({}), []);
+});
+
+test("2026-12-11 configuredRepos: 등록부 저장소를 더함 — 새 프로젝트는 ORCH_REPOS를 고치지 않아도 상황판에 보임", () => {
+  assert.deepEqual(configuredRepos({ ORCH_REPOS: "a/b" }, ["c/d", "a/b", "bad"]), ["a/b", "c/d"]);
+  assert.deepEqual(configuredRepos({}, ["c/d"]), ["c/d"]);
+  assert.deepEqual(configuredRepos({ ORCH_REPOS: "a/b", ORCH_REGISTRY: "off" }, ["c/d"]), ["a/b"]);
+  assert.deepEqual(configuredRepos({ ORCH_REPOS: "a/b", ORCH_REGISTRY: " OFF " }, ["c/d"]), ["a/b"]);
+  assert.deepEqual(registryRepos({ projects: [{ repo: "o/a" }, { repo: 3 }, null, { role: "x" }, { repo: "o/b" }] }), ["o/a", "o/b"]);
+  assert.deepEqual(registryRepos(null), []);
+  assert.deepEqual(registryRepos({ projects: "x" }), []);
+});
+
+test("2026-12-11 재발 방지: 실제 등록부의 모든 프로젝트가 상황판 목록에 들어가고, API는 등록부를 빼먹지 않음", () => {
+  const reg = JSON.parse(readFileSync("docs/projects.json", "utf8")) as { projects: { repo: string }[] };
+  const repos = configuredRepos({}, registryRepos(reg));
+  for (const p of reg.projects) assert.ok(repos.includes(p.repo), `${p.repo}가 상황판 목록에 없음`);
+  const files: string[] = [];
+  const walk = (d: string) => { for (const f of readdirSync(d)) { const q = join(d, f); if (statSync(q).isDirectory()) walk(q); else if (/\.tsx?$/.test(q)) files.push(q); } };
+  walk("src/app");
+  for (const f of files) {
+    const src = readFileSync(f, "utf8");
+    assert.ok(!/configuredRepos\(/.test(src), `${f}: configuredRepos를 직접 부름 — registry.ts의 dashboardRepos를 써야 등록부 저장소가 빠지지 않음`);
+  }
+  assert.match(readFileSync("src/lib/orch/registry.ts", "utf8"), /configuredRepos\(env, REGISTRY_REPOS\)/);
 });
 
 test("github I/O: reads runs+switches per repo, partial failure stays explicit; writes create-or-update then wake engine", async () => {

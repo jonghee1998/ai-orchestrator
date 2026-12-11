@@ -228,10 +228,22 @@ export function switchChange(key: unknown, value: unknown): { ok: true; name: st
   return { ok: true, name: SWITCH_VARS[k], value: value ? "on" : "off" };
 }
 
-/** Repos the dashboard may read and change: ORCH_REPOS (comma list) or GITHUB_REPO. */
-export function configuredRepos(env: Readonly<Record<string, string | undefined>>): string[] {
+/**
+ * Repos the dashboard may read and change: ORCH_REPOS (comma list) or GITHUB_REPO, then every repo in the hub
+ * registry (docs/projects.json, passed in as `registry`). A project registered by a reviewed PR shows up after the
+ * next deploy with no server setting change (2026-12-11). ORCH_REGISTRY=off uses the env list alone (screen fixtures).
+ */
+export function configuredRepos(env: Readonly<Record<string, string | undefined>>, registry: readonly string[] = []): string[] {
   const raw = env.ORCH_REPOS?.trim() || env.GITHUB_REPO?.trim() || "";
-  return [...new Set(raw.split(",").map((s) => s.trim()).filter((s) => /^[A-Za-z0-9][A-Za-z0-9-]*\/[A-Za-z0-9_][\w.-]*$/.test(s) && !s.includes("..")))];
+  const extra = env.ORCH_REGISTRY?.trim().toLowerCase() === "off" ? [] : registry;
+  return [...new Set([...raw.split(","), ...extra].map((s) => s.trim()).filter((s) => /^[A-Za-z0-9][A-Za-z0-9-]*\/[A-Za-z0-9_][\w.-]*$/.test(s) && !s.includes("..")))];
+}
+
+/** Repo names from the hub registry (docs/projects.json `projects[].repo`); anything malformed is skipped. */
+export function registryRepos(reg: unknown): string[] {
+  const list = (reg as { projects?: unknown } | null)?.projects;
+  if (!Array.isArray(list)) return [];
+  return list.map((p) => (p as { repo?: unknown } | null)?.repo).filter((r): r is string => typeof r === "string");
 }
 
 // ---------------------------------------------------------------- usage (orch:usage Issue, written by usage.yml)
