@@ -13,6 +13,10 @@
 // run that login (device code, admin only) — see src/lib/orch/codexLive.ts.
 //                          { action: "approve", repo, issue, hash } re-checks a pending '[plan]' Issue and adds 'orch:go'
 //                          { action: "idea", repo, title, body } creates one '[idea] title' Issue (title 1~80, body ≤4000)
+// GET reads each repo through a 60-second per-repo cache (repoCache.ts); every repos[i] carries readAt (ms, when the read
+// that produced it started). GET ?fresh=1 bypasses that cache and the Codex live cache. Every POST past auth and body
+// checks clears this instance's repo cache before answering. 보장 범위: 같은 인스턴스는 쓰기 뒤 모든 GET 이 새로 읽고,
+// 인스턴스가 여러 개면 다른 인스턴스 캐시는 최대 60초 남는다(쓰기를 한 화면은 ?fresh=1 과 저장소별 readAt 으로 보완).
 // The engine (GitHub Actions) reads the same variables before every new dispatch, so OFF is enforced
 // even when this app is down.
 import { NextResponse } from "next/server";
@@ -22,7 +26,8 @@ import { configuredRepos, switchChange } from "@/lib/orch/model";
 import { applySwitchAll } from "@/lib/orch/switchAll";
 import { claudeLive, claudeToken } from "@/lib/orch/liveUsage";
 import { codexLive, pollDeviceLogin, startDeviceLogin } from "@/lib/orch/codexLive";
-import { GitHubError, approvePlan, checkIdea, createIdea, describeGitHubError, readRepo, readToken, refreshUsageIfStale, requestUsageRun, writeSwitch, writeToken } from "@/lib/orch/github";
+import { GitHubError, approvePlan, checkIdea, createIdea, describeGitHubError, readToken, refreshUsageIfStale, requestUsageRun, writeSwitch, writeToken } from "@/lib/orch/github";
+import { clearRepoCache, readRepoCached } from "@/lib/orch/repoCache";
 
 export const dynamic = "force-dynamic";
 export const revalidate = 0;
@@ -32,13 +37,15 @@ export async function GET(req: Request): Promise<Response> {
   if (denied) return denied;
   const repos = configuredRepos(process.env);
   if (!repos.length || !readToken(process.env)) return NextResponse.json({ mode: "unconfigured" }, { headers: NOSTORE });
+  const fresh = new URL(req.url).searchParams.get("fresh") === "1";
   const [views, live, codex] = await Promise.all([
     Promise.all(repos.map(async (r) => {
-      const v = await readRepo(r, process.env);
-      return v.usage ? { ...v, usageRefresh: await refreshUsageIfStale(r, v.usage, process.env) } : v;
+      const { view: v, readAt } = await readRepoCached(r, process.env, { force: fresh });
+      // Outside the cache: a stale usage snapshot still asks for a usage.yml run on every GET.
+      return v.usage ? { ...v, readAt, usageRefresh: await refreshUsageIfStale(r, v.usage, process.env) } : { ...v, readAt };
     })),
     claudeLive(process.env),
-    codexLive(process.env),
+    fresh ? codexLive(process.env, true) : codexLive(process.env),
   ]);
   return NextResponse.json(
     { mode: "live", generatedAt: new Date().toISOString(), canWrite: Boolean(writeToken(process.env)), canRefreshUsage: Boolean(writeToken(process.env) || claudeToken(process.env)), repos: views, claudeLive: live, codexLive: codex },
@@ -55,6 +62,14 @@ export async function POST(req: Request): Promise<Response> {
   let b: Record<string, unknown>;
   try { b = JSON.parse(raw); } catch { return NextResponse.json({ error: "bad_request" }, { status: 400, headers: NOSTORE }); }
   if (b?.action !== "idea" && raw.length > 2048) return NextResponse.json({ error: "too_large" }, { status: 413, headers: NOSTORE });
+  try {
+    return await handleAction(b);
+  } finally {
+    clearRepoCache(); // every write path (success, failure or throw) drops this instance's repo cache before answering
+  }
+}
+
+async function handleAction(b: Record<string, unknown>): Promise<Response> {
   if (b?.action === "idea") {
     const repo = typeof b.repo === "string" ? b.repo : "";
     if (!configuredRepos(process.env).includes(repo)) return NextResponse.json({ error: "unknown_repo" }, { status: 400, headers: NOSTORE });

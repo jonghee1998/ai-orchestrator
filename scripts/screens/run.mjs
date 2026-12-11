@@ -134,6 +134,34 @@ try {
   await page.getByRole("navigation", { name: "주 메뉴" }).waitFor();
   await page.getByText("계정 · 로그인됨").first().waitFor({ timeout: 15000 });
 
+  // [cache] 저장소별 60초 캐시(모든 시나리오 공통, 한 번): 같은 세션으로 GET 두 번 → 두 번째는 readRepo 용 GitHub 요청 0개,
+  // GET ?fresh=1 은 다시 요청. usage.yml runs·dispatch·Codex 변수처럼 캐시 밖 요청과 구조 탭(architecture.json)은 세지 않는다.
+  {
+    const isRepoRead = (c) => {
+      const [method, rest] = c.split(" ");
+      if (method !== "GET") return false;
+      const p = rest.split("?")[0];
+      if (p.includes("/actions/workflows/") || p.endsWith("/contents/docs/architecture.json")) return false;
+      return /^\/repos\/[^/]+\/[^/]+$/.test(p) || p.endsWith("/issues") || p.endsWith("/comments") || p.endsWith("/actions/variables")
+        || p.includes("/contents/") || p.includes("/compare/") || rest.includes("/actions/runs?status=");
+    };
+    const getOrch = async (q = "") => {
+      const r = await page.request.get(`${base}/api/orch${q}`);
+      const j = r.ok() ? await r.json().catch(() => null) : null;
+      if (!j) problems.push(`[cache] GET /api/orch${q} 실패 (${r.status()})`);
+      else if (!Array.isArray(j.repos) || !j.repos.length || !j.repos.every((x) => typeof x?.readAt === "number")) problems.push(`[cache] GET /api/orch${q} 의 repos[i].readAt 이 숫자가 아님`);
+      return j;
+    };
+    await getOrch();
+    const n1 = ghCalls.length;
+    await getOrch();
+    const second = ghCalls.slice(n1).filter(isRepoRead);
+    if (second.length) problems.push("[cache] 두 번째 GET 이 캐시를 쓰지 않음: " + second.join(", "));
+    const n2 = ghCalls.length;
+    await getOrch("?fresh=1");
+    if (!ghCalls.slice(n2).some(isRepoRead)) problems.push("[cache] fresh=1 이 캐시를 우회하지 않음");
+  }
+
   /** Each tab: path, nav label, texts that must appear (from fixtures), texts that must not. */
   const TABS = [
     { name: "projects", path: "/projects", nav: "프로젝트", expect: ["남은 할 일", "배포 대기 4", "완료 기록", "인프라", "확장", "추가 검토", "계획", "개발", "통합"], forbid: ["설정되지 않았습니다", "로드맵 없음", "로드맵 읽기 실패", "흐름 보기", "5 완료", "다음 배포까지", "끝난 시험 작업", "배포된 시험 작업", "Vercel에 배포", "바로 배포"] },

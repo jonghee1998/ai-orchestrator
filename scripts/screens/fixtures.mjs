@@ -91,8 +91,10 @@ export function githubFixtures(now) {
   const archOnly = archOnlyFixtures(iso);
   /** @returns {{status:number, body:unknown} | null} */
   return (method, url) => {
-    if (url.pathname.startsWith(`/repos/${REPO2}/`)) return second(method, url);
-    if (url.pathname.startsWith(`/repos/${REPO3}/`) || url.pathname.startsWith(`/repos/${REPO4}/`)) return archOnly(method, url);
+    // 끝 슬래시 없는 GET /repos/{repo}(저장소 Website = homepage)도 그 저장소 분기로 보낸다.
+    const under = (r) => url.pathname === `/repos/${r}` || url.pathname.startsWith(`/repos/${r}/`);
+    if (under(REPO2)) return second(method, url);
+    if (under(REPO3) || under(REPO4)) return archOnly(method, url);
     if (method !== "GET") return null; // the screens test is read-only; writes are reported as problems
     const p = url.pathname, q = url.searchParams;
     if (p === `/repos/${REPO}/issues`) {
@@ -110,6 +112,7 @@ export function githubFixtures(now) {
     if (p === `/repos/${REPO}/contents/docs/roadmap.json`) return { status: 200, body: roadmapContent };
     if (p === `/repos/${REPO}/compare/prod-deployed...main`) return { status: 200, body: compare };
     if (p === `/repos/${REPO}/actions/workflows/usage.yml/runs`) return { status: 200, body: { workflow_runs: [{ created_at: iso(5) }] } };
+    if (p === `/repos/${REPO}/actions/runs` && q.has("status")) return NO_RUNS;
     return null;
   };
 }
@@ -185,6 +188,8 @@ function secondRepoFixtures(iso, usage) {
     if (p === `/repos/${REPO2}/contents/docs/roadmap.json`) return { status: 200, body: roadmapContent };
     if (p === `/repos/${REPO2}/compare/prod-deployed...main`) return { status: 200, body: { status: "identical", commits: [] } };
     if (p === `/repos/${REPO2}/actions/workflows/usage.yml/runs`) return { status: 200, body: { workflow_runs: [{ created_at: iso(5) }] } };
+    if (p === `/repos/${REPO2}/actions/runs` && q.has("status")) return NO_RUNS;
+    if (p === `/repos/${REPO2}`) return NO_HOMEPAGE;
     return null;
   };
 }
@@ -198,6 +203,7 @@ function archOnlyFixtures(iso) {
   return (method, url) => {
     if (method !== "GET") return null;
     const p = url.pathname;
+    if (p === `/repos/${REPO3}` || p === `/repos/${REPO4}`) return NO_HOMEPAGE;
     const repo = /^\/repos\/([^/]+\/[^/]+)\//.exec(p)?.[1];
     if (p === `/repos/${repo}/contents/docs/architecture.json`) return repo === REPO4 ? { status: 500, body: { message: "Server Error" } } : null;
     if (p === `/repos/${repo}/issues`) return { status: 200, body: [] };
@@ -207,6 +213,13 @@ function archOnlyFixtures(iso) {
     // third 는 태그 prod-deployed 없음(compare 404) → 프로젝트 카드 '배포 완료', fourth 는 200(대기 0 → '배포 완료')
     if (p === `/repos/${repo}/compare/prod-deployed...main`) return repo === REPO3 ? { status: 404, body: { message: "Not Found" } } : { status: 200, body: { status: "identical", commits: [] } };
     if (p === `/repos/${repo}/actions/workflows/usage.yml/runs`) return { status: 200, body: { workflow_runs: [{ created_at: iso(5) }] } };
+    if (p === `/repos/${repo}/actions/runs` && url.searchParams.has("status")) return NO_RUNS;
     return null;
   };
 }
+
+// readRepo 가 complete(=60초 캐시 저장) 가 되도록 넣은 정상 응답. 404 였을 때와 화면 결과가 같다(aiJobs [], 카드 링크 대체 없음).
+/** GET /repos/{repo}/actions/runs?status=in_progress|queued&per_page=30 — 진행·대기 중 AI 작업 없음. */
+const NO_RUNS = { status: 200, body: { total_count: 0, workflow_runs: [] } };
+/** GET /repos/{repo} (자기 저장소가 아닌 저장소의 Website) — 비어 있음. */
+const NO_HOMEPAGE = { status: 200, body: { homepage: null } };
