@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";
-import { readSecretFlags, readRules, mergeClassic, setupProblems, registryEntry, ensureEngineLabels, ENGINE_LABELS } from "./setup-check.mjs";
+import { missingCommonTools, readSecretFlags, readRules, mergeClassic, setupProblems, registryEntry, ensureEngineLabels, ENGINE_LABELS } from "./setup-check.mjs";
 
 test("readSecretFlags: yes/no only; an old caller (empty) is unknown, never 'missing'", () => {
   assert.equal(readSecretFlags({}), null);
@@ -89,4 +89,29 @@ test("engine-orchestrator passes only yes/no for secrets, never the values, and 
   const caller = fs.readFileSync(new URL("../../.github/workflows/orchestrator.yml", import.meta.url), "utf8");
   assert.match(caller, /check_secrets: true/);
   assert.match(caller, /CLAUDE_CODE_OAUTH_TOKEN: \$\{\{ secrets\.CLAUDE_CODE_OAUTH_TOKEN \}\}/);
+});
+
+test("2.24.0: missing common tools are one line (PM fixes, no user step); listed from two directory reads", async () => {
+  const reg = { engine: { commonTools: [".claude/skills/verification-loop", ".claude/skills/tdd-workflow", ".claude/agents/build-error-resolver.md"], designSkill: ".claude/skills/impeccable" } };
+  const dirs = { ".claude/skills": [{ name: "impeccable" }, { name: "verification-loop" }], ".claude/agents": null };
+  const calls = [];
+  const gh = { get: async (p, o) => { calls.push([p, o]); return dirs[p.replace("/contents/", "")]; } };
+  assert.deepEqual(await missingCommonTools({ gh, registry: reg, entry: { ui: true } }), [".claude/skills/tdd-workflow", ".claude/agents/build-error-resolver.md"]);
+  assert.ok(calls.every(([, o]) => o?.allow404), "a missing folder is 'none installed', not an error");
+  dirs[".claude/skills"] = [{ name: "verification-loop" }, { name: "tdd-workflow" }];
+  dirs[".claude/agents"] = [{ name: "build-error-resolver.md" }];
+  assert.deepEqual(await missingCommonTools({ gh, registry: reg, entry: { ui: true } }), [".claude/skills/impeccable"], "UI project also needs the design skill");
+  assert.deepEqual(await missingCommonTools({ gh, registry: reg, entry: { ui: false } }), []);
+  dirs[".claude/skills"] = { message: "not a list" };
+  assert.equal(await missingCommonTools({ gh, registry: reg, entry: {} }), null, "unreadable -> unknown");
+  const line = setupProblems({ repo: "o/r", missingTools: [".claude/skills/tdd-workflow"] });
+  assert.equal(line.length, 1);
+  assert.match(line[0], /공통 도구 `\.claude\/skills\/tdd-workflow`.*sync-engine.*사용자 할 일 없음/);
+});
+
+test("the real hub list names the common tools and the hub has every one of them", async () => {
+  const fs = await import("node:fs");
+  const reg = JSON.parse(fs.readFileSync(new URL("../../docs/projects.json", import.meta.url), "utf8"));
+  assert.ok(reg.engine.commonTools.length >= 4);
+  for (const t of reg.engine.commonTools) assert.ok(fs.existsSync(new URL(`../../${t}`, import.meta.url)), t);
 });

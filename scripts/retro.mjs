@@ -13,6 +13,7 @@ import * as C from "./orch/core.mjs";
 import { client } from "./orch/github.mjs";
 import { decideGate } from "./orch/gate.mjs";
 import { readUsage } from "./orch/usage.mjs";
+import { loadToolUsage, unusedSection } from "./orch/tool-usage.mjs";
 
 export const RETRO_LABEL = "orch:retro";
 const MARK_RE = /<!-- orch-retro:v1 (\{[^<>\n]*\}) -->/;
@@ -272,6 +273,8 @@ export function reportBody({ data, state, claude, codex, runUrl, ideas }) {
     claude?.agree ? `\n- Codex와 같은 점: ${claude.agree}` : "",
     claude?.disagree ? `- Codex와 다른 점: ${claude.disagree}` : "",
     "",
+    unusedSection(data.toolUsage),
+    "",
     "### 지표 (전체)",
     metricsTable(t),
     "",
@@ -372,7 +375,12 @@ async function prepare() {
   }
   let checkProjects = "";
   try { checkProjects = fs.readFileSync(path.join(tmp(), "check-projects.txt"), "utf8").split("\n").filter((l) => /❌|⚠️|FAIL/.test(l)).slice(0, 15).join(" / ").slice(0, 1500); } catch { /* not run */ }
-  const data = { ...w, metrics: { total: totals(repos), repos, checkProjects } };
+  // 2.24.0: 30일 동안 안 쓴 도구(뺄 후보) — 등록 프로젝트 전체, 같은 규칙.
+  const toolUsage = [];
+  for (const r of projects) {
+    try { toolUsage.push(await loadToolUsage(env.GITHUB_TOKEN, r, now)); } catch (e) { console.log(`[retro] tools ${r}: ${e.status ?? e.message}`); toolUsage.push({ repo: r, error: "도구 기록 읽기 실패" }); }
+  }
+  const data = { ...w, metrics: { total: totals(repos), repos, checkProjects }, toolUsage };
   fs.writeFileSync(path.join(tmp(), "retro-data.json"), JSON.stringify(data));
   fs.writeFileSync(path.join(tmp(), "retro-codex-prompt.md"), codexPrompt(data));
   fs.writeFileSync(path.join(tmp(), "retro-schema.json"), JSON.stringify(CODEX_SCHEMA));

@@ -210,6 +210,21 @@ export function checkProject(proj, dir, registry, hubRoot = HUB_ROOT) {
     }
   }
 
+  // T1 공통 도구 (2.24.0): 모든 프로젝트가 허브와 같은 검증·TDD 스킬과 빌드 오류 보조 에이전트를 갖는다.
+  // 엔진이 스텝마다 쓸 도구를 이 목록으로 정하고(tool-guide.mjs) 사용을 확인하므로, 빠지면 그 프로젝트만 따로 놀게 된다.
+  if (!isHub && (eng.commonTools ?? []).length) {
+    const t1 = [];
+    for (const t of eng.commonTools) {
+      const ref = path.join(hubRoot, t), mine = path.join(dir, t);
+      if (!exists(mine)) { t1.push(`${t} 없음`); continue; }
+      if (fs.statSync(ref).isDirectory()) {
+        const d = diffDirs(ref, mine);
+        if (d.missing.length || d.changed.length) t1.push(`${t} 허브와 다름(없음 ${d.missing.length}·다름 ${d.changed.length})`);
+      } else if (sha(ref) !== sha(mine)) t1.push(`${t} 허브와 다름`);
+    }
+    add("T1 공통 도구", t1.length ? "FAIL" : "OK", t1.length ? `${t1.join(", ")} — 허브에서 node scripts/sync-engine.mjs <경로>로 맞춘 뒤 PR` : `${eng.commonTools.length}개 허브와 같음`);
+  }
+
   // U2 화면 테스트 건너뛰기 (2026-12-11): 화면 테스트 스크립트(scripts/screens/)가 읽는 저장소 파일이 screensSkipPaths에 걸리면
   // 그 파일만 바뀐 PR이 화면 테스트 없이 통과한다(대시보드 #165: docs/**가 api-ingest.mjs가 읽는 docs/INGEST_V2.md를 덮음).
   const skipFiles = screensSkipReads(dir);

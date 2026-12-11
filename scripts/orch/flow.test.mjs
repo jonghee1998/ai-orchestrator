@@ -61,6 +61,8 @@ function fakeGitHub() {
       return json(200, { content: Buffer.from(JSON.stringify(db.registry ?? { projects: [] })).toString("base64") });
     }
     if (p === "/rules/branches/main") return json(200, db.mainRules ?? []);
+    // 2.24.0 공통 도구 점검: db.claudeDirs = { ".claude/skills": [이름…], ".claude/agents": [파일…] } (없으면 404 = 설치 안 됨)
+    if ((m = /^\/contents\/(\.claude\/(?:skills|agents))$/.exec(p))) return db.claudeDirs?.[m[1]] ? json(200, db.claudeDirs[m[1]].map((name) => ({ name }))) : json(404, {});
     if (p === "/branches/main") return json(200, db.mainBranch ?? { name: "main", protected: false });
     if (p === "/labels" && method === "GET") return paged([...db.labels].map((name) => ({ name })));
     if (p === "/labels" && method === "POST") {
@@ -2028,9 +2030,18 @@ test("2.23.7 setup check: labels are made; missing secrets and main rules open o
     db.mainBranch = { name: "main", protected: true, protection: { enabled: true, required_status_checks: { contexts: ["pii", "test"] } } };
     await fire("schedule", {});
     assert.equal(setupIssues().length, 0, "fixed (old-style protection) -> closed by the next patrol");
+
+    // 2.24.0: 공통 도구가 빠진 프로젝트도 같은 Issue로 알린다(모든 프로젝트 같은 도구).
+    db.registry = { engine: { commonTools: [".claude/skills/verification-loop", ".claude/agents/build-error-resolver.md"] }, projects: [{ repo: "O/R", requiredChecks: ["test", "pii"] }] };
+    await fire("schedule", {});
+    assert.equal(setupIssues().length, 1);
+    assert.match(setupIssues()[0].body, /공통 도구 `\.claude\/skills\/verification-loop`·`\.claude\/agents\/build-error-resolver\.md`/);
+    db.claudeDirs = { ".claude/skills": ["verification-loop"], ".claude/agents": ["build-error-resolver.md"] };
+    await fire("schedule", {});
+    assert.equal(setupIssues().length, 0, "tools in place -> closed");
   } finally {
     setEnv(saved.c, saved.k);
-    db.registry = null; db.mainRules = null; db.mainBranch = null; db.failRegistry = false;
+    db.registry = null; db.mainRules = null; db.mainBranch = null; db.failRegistry = false; db.claudeDirs = null;
   }
 });
 

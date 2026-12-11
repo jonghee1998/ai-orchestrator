@@ -71,3 +71,28 @@ test("prBody shows the implementing model when known", () => {
   assert.doesNotMatch(C.prBody(5, plan, 1, "s"), /구현 모델/);
   assert.equal(C.extractSummary(C.prBody(5, plan, 1, "## 변경 요약\n- 바꿈", "", "sonnet (자동(일반 작업))")).summary, "- 바꿈");
 });
+
+test("2.24.0: a call that ended in an error is not a use — it is listed as a failed call", () => {
+  const m = [
+    { type: "assistant", message: { content: [
+      { type: "tool_use", id: "t1", name: "Skill", input: { skill: "verification-loop" } },
+      { type: "tool_use", id: "t2", name: "Task", input: { subagent_type: "build-error-resolver" } },
+      { type: "tool_use", id: "t3", name: "Skill", input: { skill: "impeccable" } },
+    ] } },
+    { type: "user", message: { content: [
+      { type: "tool_result", tool_use_id: "t1", is_error: true, content: "Unknown skill" },
+      { type: "tool_result", tool_use_id: "t2", is_error: true, content: "no such agent" },
+      { type: "tool_result", tool_use_id: "t3", content: "ok" },
+    ] } },
+  ];
+  const s = summarizeTools(m);
+  assert.deepEqual(s.skills, ["impeccable"]);
+  assert.deepEqual(s.agents, []);
+  assert.deepEqual(s.failed, ["Skill(verification-loop)", "Task(build-error-resolver)"]);
+  assert.match(formatTools(s), /실패한 호출: `Skill\(verification-loop\)`, `Task\(build-error-resolver\)`/);
+  // 실패 뒤 파일로 읽어 따랐으면 사용으로 인정하고 실패 목록에서는 뺀다
+  m[0].message.content.push({ type: "tool_use", id: "t4", name: "Read", input: { file_path: ".claude/skills/verification-loop/SKILL.md" } });
+  const s2 = summarizeTools(m);
+  assert.deepEqual(s2.skills.sort(), ["impeccable", "verification-loop"]);
+  assert.deepEqual(s2.failed, ["Task(build-error-resolver)"]);
+});

@@ -3,15 +3,18 @@
 // 위반은 커밋 메시지·스텝 PR에 '## 도구 규칙 위반 (자동 확인)'으로 남고, 검수자는 이 절이 있으면 FAIL한다(core.mjs reviewPrompt).
 //   1) 검증 명령(npm test·typecheck·build·lint, tsc, node --test 등)을 한 번도 실행하지 않음
 //   2) 화면 파일(docs/impact-map.json `uiPaths`)을 바꿨는데 impeccable 스킬을 쓰지 않음(Skill 도구 또는 .claude/skills/impeccable 읽기)
+//   3) (2.24.0) impact-map `skillPaths`({스킬: [glob]})에 걸리는 파일을 바꿨는데 그 스킬을 쓰지 않음 — 그 스킬이 저장소에 설치돼 있을 때만.
+//      프롬프트의 '이 스텝에서 쓸 도구'(tool-guide.mjs)와 같은 규칙이다. 오류로 끝난 호출은 사용으로 세지 않는다(tools.mjs).
 // 실행 기록이 없으면(Codex 구현·기록 손상) 판단하지 않는다 — 기록이 없다는 이유로 막지 않는다.
 import fs from "node:fs";
 import { globRe } from "./doc-sync.mjs";
 import { summarizeTools } from "./tools.mjs";
+import { skillPathsOf, filesHitGlobs } from "./tool-guide.mjs";
 
 export const RULES_HEADING = "## 도구 규칙 위반 (자동 확인)";
 
 /** @returns {string[]} 위반 문장들(없으면 빈 배열) */
-export function toolRuleViolations({ summary, files, uiPaths }) {
+export function toolRuleViolations({ summary, files, uiPaths, skillPaths = {}, installed = null }) {
   if (!summary || !Object.keys(summary.counts ?? {}).length) return [];
   const changed = (files ?? []).filter(Boolean);
   if (!changed.length) return [];
@@ -21,6 +24,13 @@ export function toolRuleViolations({ summary, files, uiPaths }) {
   const ui = res.length ? changed.filter((f) => res.some((r) => r.test(f))) : [];
   if (ui.length && !(summary.skills ?? []).includes("impeccable")) {
     out.push(`화면 파일(${ui.slice(0, 3).map((f) => `\`${f}\``).join(", ")}${ui.length > 3 ? ` 외 ${ui.length - 3}개` : ""})을 바꿨는데 디자인 스킬 impeccable을 쓰지 않았습니다(\`.claude/skills/impeccable/SKILL.md\`를 읽고 따라야 합니다).`);
+  }
+  for (const [skill, globs] of Object.entries(skillPathsOf({ skillPaths }))) {
+    if (skill === "impeccable" || !(installed ?? []).includes(skill)) continue;
+    const hit = filesHitGlobs(changed, globs);
+    if (hit.length && !(summary.skills ?? []).includes(skill)) {
+      out.push(`\`${skill}\` 담당 파일(${hit.slice(0, 3).map((f) => `\`${f}\``).join(", ")}${hit.length > 3 ? ` 외 ${hit.length - 3}개` : ""})을 바꿨는데 그 스킬을 쓰지 않았습니다(\`.claude/skills/${skill}/SKILL.md\`를 읽고 따라야 합니다).`);
+    }
   }
   return out;
 }
@@ -39,9 +49,10 @@ export function toolRulesReport(startSha, { execFile, git }) {
     if (!execFile || !fs.existsSync(execFile)) return "";
     const summary = summarizeTools(JSON.parse(fs.readFileSync(execFile, "utf8")));
     const files = git("diff", "--cached", "--name-only", startSha).split("\n").filter(Boolean);
-    let uiPaths = [];
-    try { uiPaths = JSON.parse(git("show", `${startSha}:docs/impact-map.json`) || "{}").uiPaths ?? []; } catch { /* 없음 → 화면 규칙 없음 */ }
-    return formatViolations(toolRuleViolations({ summary, files, uiPaths }));
+    let impact = {};
+    try { impact = JSON.parse(git("show", `${startSha}:docs/impact-map.json`) || "{}"); } catch { /* 없음 → 화면·스킬 경로 규칙 없음 */ }
+    const installed = git("ls-tree", "--name-only", `${startSha}:.claude/skills`).split("\n").filter(Boolean);
+    return formatViolations(toolRuleViolations({ summary, files, uiPaths: impact.uiPaths ?? [], skillPaths: impact.skillPaths ?? {}, installed }));
   } catch (e) {
     console.error(`[tool-rules] 확인 못 함: ${e.message}`);
     return "";
