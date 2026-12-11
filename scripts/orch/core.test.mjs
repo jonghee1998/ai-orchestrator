@@ -567,3 +567,18 @@ test("2.61.0 검수자는 전체 npm test를 다시 돌리지 않고 관련 테�
   }
   assert.match(C.REVIEW_TESTS, /전체를 다시 돌리지 말고/);
 });
+
+test("2.70.0 최종 PR CI 실패 자동 수정: 자동 모드·한 head에 한 번·최대 횟수, 지시는 검사를 약하게 하지 않음", () => {
+  const failed = [{ name: "test", url: "u" }];
+  assert.equal(C.finalCiFixable({ auto: true, state: {}, head: "h", failed }), true);
+  assert.equal(C.finalCiFixable({ auto: false, state: {}, head: "h", failed }), false, "자동 모드가 아니면 사람 몫");
+  assert.equal(C.finalCiFixable({ auto: true, state: { ciFixFor: "h", ciFixes: 1 }, head: "h", failed }), false, "같은 head는 한 번만");
+  assert.equal(C.finalCiFixable({ auto: true, state: { ciFixFor: "old", ciFixes: 1 }, head: "h", failed }), true, "고친 뒤 새 head가 또 실패하면 한 번 더");
+  assert.equal(C.finalCiFixable({ auto: true, state: { ciFixFor: "old", ciFixes: C.FINAL_CI_FIX_MAX }, head: "h", failed }), false, "최대 횟수");
+  assert.equal(C.finalCiFixable({ auto: true, state: {}, head: "h", failed: [] }), false, "실패한 체크를 모르면 손대지 않음");
+  const p = C.finalCiFixPrompt({ goal: "목표", steps: [{ id: 1, title: "a", task: "t", done_when: ["x"] }, { id: 2, title: "b", task: "t", done_when: ["y"] }] }, failed);
+  assert.match(p, /- test: u/);
+  assert.match(p, /검사를 끄거나 건너뛰게 하거나/);
+  assert.match(p, /`\.github\/`와 `scripts\/orch\/`는 수정하지 않는다/);
+  assert.doesNotMatch(p, /이 지시의 Step/, "스텝 하나만 하라는 줄은 빼야 함(최종 PR 전체 수정)");
+});

@@ -5,7 +5,8 @@ _마지막 갱신: 2026-12-11 (KST)_
 새 대화를 시작하면 PM(Claude)은 이 파일, 사용자 지침 장부 `docs/pm/rules.md`, 각 프로젝트 저장소의 `docs/PM_HANDOFF.md`를 먼저 읽는다. 사용자가 새 지침(일정·하지 마·방식)을 주면 그 자리에서 장부에 원문으로 한 줄 넣고, 주간 점검은 `docs/pm/weekly-review.md`에 남긴다.
 
 ## 현재 상태
-- 상황판 v2.63.0 (엔진 <!-- gen:engine-version -->2.63.0<!-- /gen:engine-version -->). 최근 반영 내용:
+- 상황판 v2.70.0 (엔진 <!-- gen:engine-version -->2.70.0<!-- /gen:engine-version -->). 최근 반영 내용:
+  - 2.70.0 / 엔진 2.70.0 "최종 PR CI 실패 자동 수정": 자동 모드에서 최종 PR CI가 실패하면 main을 합친 run 브랜치에서 Claude가 고치고(`core.finalCiFixable`·`finalCiFixPrompt`, 한 head 한 번·run당 2번), Claude 재검수 + CI 통과 뒤 반영. 못 고치면 최종 PR을 둔 채 'final' 중단. 계기: Quant #363 문서 한 줄 누락으로 5일 멈춤.
   - 2.63.0 / 엔진 2.63.0 "멈춘 자동 계획": 순찰 G7 — 시작 전 자동 계획이 2시간째 그대로면 마지막 감사대로 다시 부르고(2번), 안 되거나 24시간 넘으면 닫고 새 계획. 소유자 Issue만, 횟수는 소유자 댓글만, `orch:wait`은 제외, 일시정지·작업 시간대 밖에는 쉼, 감사 실패 뒤에는 바로 닫음(검토 반영).
   - 2.62.0 "사용자 지침 장부·PM 주간 점검": `docs/pm/rules.md`(지침 원문·지키는 방법·확인), `docs/pm/weekly-review.md`(날짜별 점검, 플러그인은 네 칸 양식). `scripts/pm-ledger.mjs`를 주간 회고가 읽어 지난 PM 제안 반영률·지침 어김(자동 6종 + 수동 기록)을 지표 표·본문에. 엔진 코드는 그대로.
   - 2.61.0 / 엔진 2.61.0 "구현 테스트 시간": 구현·수정 프롬프트 `core.IMPL_TESTS`(관련 테스트만, 끝에 전체 한 번 앞에서·timeout 10분), Claude 단계 `BASH_DEFAULT_TIMEOUT_MS` 10분·`ScheduleWakeup`/`CronCreate` 금지, 도구 규칙 4번(나중에 깨우기·안 읽은 백그라운드 검증 = 위반). 퀀트 구현 1회 16~20분 중 대부분이 전체 테스트 대기였음(12-11 로그 6건). 검수·재검수·Codex 검수 프롬프트도 `core.REVIEW_TESTS`(관련 테스트만, 전체는 CI). 스텝 PR "도구 사용" 줄에 `권한에 막힌 호출`(`tools.deniedCalls`, 도구·명령 첫 낱말만).
