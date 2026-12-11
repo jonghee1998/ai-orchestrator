@@ -1579,19 +1579,24 @@ const workDispatches = (n) => db.dispatches.filter((d) => d.issue === String(n))
 const hx = (c) => c.repeat(40);
 const laneOf = (n, k) => state(n).lanes?.[k];
 
-test("S7: off by default and for plans without paths -> one step at a time as before", async () => {
+test("S7 2.23.3: on by default (2) with no variable, ORCH_PARALLEL=1 turns it off, plans without paths stay one step at a time", async () => {
+  const i0 = db.newIssue(lanePlan());
+  await go(i0);
+  assert.equal(state(i0.number).parallel, 2, "ORCH_PARALLEL unset -> default 2, no per-repo setup");
+  assert.ok(state(i0.number).lanes, "default -> lanes");
+  db.issues[i0.number].state = "closed";
   const i1 = db.newIssue(lanePlan());
-  await go(i1);
-  assert.equal(state(i1.number).lanes, null, "ORCH_PARALLEL unset -> no lanes");
+  await withSwitches({ ORCH_PARALLEL: "1" }, async () => { await go(i1); });
+  assert.equal(state(i1.number).lanes, null, "ORCH_PARALLEL=1 -> no lanes");
   assert.deepEqual(workDispatches(i1.number), ["implement:1"]);
-  await withSwitches({ ORCH_PARALLEL: "2" }, async () => {
+  {
     const i2 = db.newIssue(plan(3));
     await go(i2);
     assert.equal(state(i2.number).lanes, null, "no paths -> sequential");
     assert.ok(db.comments[i2.number].some((c) => /동시 실행 안 됨: 스텝 1·2·3에 `paths`가 없어/.test(c.body)), "2.23.1: the start comment says why");
     assert.deepEqual(workDispatches(i2.number), ["implement:1"]);
     db.issues[i2.number].state = "closed";
-  });
+  }
   db.issues[i1.number].state = "closed";
 });
 
@@ -1636,6 +1641,7 @@ test("S7: two steps with separate paths run at once -> both pass -> the step tha
     const fin = state(n);
     assert.equal(fin.status, "finalizing");
     assert.equal(fin.lanes, null, "lanes cleared before the final PR");
+    assert.equal(fin.parallel, 2, "2.23.3: parallel stays in the run state to the end (the canary reads it to pass)");
     assert.deepEqual(fin.passed, { 1: pr1, 2: pr2, 3: pr3 });
     assert.match(db.issues[fin.finalPr].body, /완공 보고서/);
     db.issues[n].state = "closed";

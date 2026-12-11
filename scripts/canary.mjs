@@ -38,7 +38,9 @@ export function decide({ st, mainSha, changed, sandbox, ready, nowMs }) {
   if (t) {
     const min = (nowMs - Date.parse(t.startedAt)) / 60_000;
     const status = sandbox?.state?.status;
-    if (status === "done") return { action: "pass", reason: `시험장 #${t.issue} 완료` };
+    // 2.23.3: 동시 실행(기본 2)으로 돌지 않았으면 통과가 아니다 — 동시 실행 경로를 안 거친 엔진이 모든 프로젝트로 가지 않게.
+    if (status === "done" && !(sandbox.state.parallel >= 2)) return { action: "fail", reason: `시험장 #${t.issue}이 스텝 동시 실행 없이 끝남(시험장 ORCH_PARALLEL이 1이거나 엔진이 동시 실행을 고르지 않음)` };
+    if (status === "done") return { action: "pass", reason: `시험장 #${t.issue} 완료(동시 실행 ${sandbox.state.parallel})` };
     if (status === "blocked" || status === "cancelled") return { action: "fail", reason: `시험장 #${t.issue} ${status === "blocked" ? "중단" : "취소"}${sandbox.state.reason ? `: ${String(sandbox.state.reason).slice(0, 200)}` : ""}` };
     if (sandbox && !sandbox.open) return { action: "fail", reason: `시험장 #${t.issue}이 끝나지 않고 닫힘` };
     if (min > TIMEOUT_MIN) return { action: "fail", reason: `${TIMEOUT_MIN / 60}시간 안에 안 끝남 (상태 ${status ?? "시작 전"})` };
@@ -61,17 +63,30 @@ export function permissionHint(e, canaryRepo) {
   return `허브 \`BOT_PAT\`이 엔진 시험장(${canaryRepo})에 Issue를 쓸 수 없습니다(HTTP ${e.status}). 토큰 설정(https://github.com/settings/personal-access-tokens)에서 허브용 토큰의 Repository access에 ${canaryRepo.split("/")[1]}를 넣고 Contents·Issues·Pull requests를 읽기·쓰기로 주세요. 고치면 다음 카나리 차례에 자동으로 다시 시도합니다.`;
 }
 
-/** 시험장에 여는 1스텝 계획 본문(위험 낮음·자동 반영). */
+/**
+ * 시험장에 여는 계획 본문(위험 낮음·자동 반영). 2.23.3: 경로가 다른 두 스텝(needs 없음)이라 기본 동시 실행(2)으로
+ * 두 스텝이 함께 돈다 — 새 엔진은 매번 동시 실행까지 거쳐야 engine-stable이 된다.
+ */
 export function trialBody(sha, hub) {
+  const s7 = sha.slice(0, 7);
   const plan = {
-    goal: `엔진 카나리: 허브 엔진 ${sha.slice(0, 7)}이 계획을 처음부터 끝까지 돌리는지 확인`,
+    goal: `엔진 카나리: 허브 엔진 ${s7}이 계획을 처음부터 끝까지(스텝 동시 실행 포함) 돌리는지 확인`,
     auto_merge: true,
     max_retries: 1,
     steps: [{
       id: 1,
       title: "카나리 기록 한 줄 추가",
-      task: `canary/LOG.md 파일 끝에 "- ${sha.slice(0, 7)}" 한 줄을 추가한다(파일이 없으면 "# 카나리 기록" 제목과 함께 만든다). 다른 파일은 건드리지 않는다.`,
-      done_when: [`canary/LOG.md 마지막 줄이 "- ${sha.slice(0, 7)}"`, "다른 파일 변경 없음"],
+      task: `canary/LOG.md 파일 끝에 "- ${s7}" 한 줄을 추가한다(파일이 없으면 "# 카나리 기록" 제목과 함께 만든다). 다른 파일은 건드리지 않는다.`,
+      done_when: [`canary/LOG.md 마지막 줄이 "- ${s7}"`, "다른 파일 변경 없음"],
+      paths: ["canary/LOG.md"],
+      needs: [],
+    }, {
+      id: 2,
+      title: "동시 실행 기록 한 줄 추가",
+      task: `canary/LANE.md 파일 끝에 "- ${s7}" 한 줄을 추가한다(파일이 없으면 "# 동시 실행 기록" 제목과 함께 만든다). 다른 파일은 건드리지 않는다.`,
+      done_when: [`canary/LANE.md 마지막 줄이 "- ${s7}"`, "다른 파일 변경 없음"],
+      paths: ["canary/LANE.md"],
+      needs: [],
     }],
   };
   return `허브 엔진 카나리 시험입니다. 허브 https://github.com/${hub}/commit/${sha} 의 엔진을 engine-canary로 받아 돌립니다. 끝까지 가면 engine-stable이 이 커밋으로 옮겨져 모든 프로젝트가 새 엔진을 씁니다.\n\n\`\`\`json\n${JSON.stringify(plan, null, 2)}\n\`\`\``;

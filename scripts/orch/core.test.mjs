@@ -478,11 +478,15 @@ test("pathsOverlap: 폴더 경계로 비교, 글롭·빈 경로는 겹친다고 
   assert.equal(C.pathsOverlap([""], ["docs"]), true, "빈 경로 = 어디든 바꿀 수 있음");
 });
 
-test("parallelCap: 기본 1, 최대 4", () => {
-  assert.equal(C.parallelCap({}), 1);
+test("2.23.3 parallelCap: 변수 없이 기본 2(새 프로젝트 설정 불필요), 1·off로 끔, 최대 4", () => {
+  assert.equal(C.PARALLEL_DEFAULT, 2, "기본값을 바꾸면 매뉴얼 8장·NEW_PROJECT도 같이");
+  assert.equal(C.parallelCap({}), 2);
+  assert.equal(C.parallelCap({ ORCH_PARALLEL: "" }), 2, "Actions는 없는 변수를 빈 문자열로 넘긴다");
+  assert.equal(C.parallelCap({ ORCH_PARALLEL: " " }), 2);
+  assert.equal(C.parallelCap({ ORCH_PARALLEL: "x" }), 2, "읽을 수 없는 값 = 기본");
+  for (const off of ["1", "0", "off", "OFF", "false", "no"]) assert.equal(C.parallelCap({ ORCH_PARALLEL: off }), 1, off);
   assert.equal(C.parallelCap({ ORCH_PARALLEL: "3" }), 3);
   assert.equal(C.parallelCap({ ORCH_PARALLEL: "9" }), 4);
-  assert.equal(C.parallelCap({ ORCH_PARALLEL: "x" }), 1);
 });
 
 test("parallelPlan·readySteps: 경로가 안 겹치고 서로 기다리지 않는 스텝만 같이 연다", () => {
