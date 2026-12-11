@@ -110,8 +110,10 @@ const CASES = {
        }],
   G3: [() => assert.deepEqual(rules(reconcileRepo({ auto: false, active: true, pmPrs: 1 })), ["G3:pmMerge"], "자동 모드와 무관"),
        () => assert.deepEqual(reconcileRepo({ auto: false, active: true, pmPrs: 0 }), [])],
-  G4: [() => assert.deepEqual(rules(reconcileRepo({ hasToken: true })), ["G4:tokenCheck"], "할 일이 없어도 토큰은 봄"),
+  G4: [() => assert.deepEqual(rules(reconcileRepo({ hasToken: true })), ["G4:tokenCheck", "G5:setupCheck"], "할 일이 없어도 토큰은 봄"),
        () => assert.deepEqual(reconcileRepo({ hasToken: false }), [], "토큰이 없으면 엔진 자체가 실패로 드러남")],
+  G5: [() => assert.ok(rules(reconcileRepo({ hasToken: true })).includes("G5:setupCheck"), "할 일이 없어도 설정은 봄"),
+       () => assert.ok(!rules(reconcileRepo({ hasToken: false })).includes("G5:setupCheck"), "Issue를 쓸 토큰이 없으면 건너뜀")],
   G2: [() => assert.equal(planOpen([{ title: "[plan] a" }], () => true), false, "사람 판단 대기 계획만 있으면 plan-next를 부름"),
        () => {
          assert.equal(planOpen([{ title: "[plan] a" }], () => false), true);

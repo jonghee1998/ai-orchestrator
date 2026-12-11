@@ -55,6 +55,14 @@ function fakeGitHub() {
     if (p === "/pulls" && method === "POST" && (denied("Pull requests") || !body?.head)) return json(denied("Pull requests") ? 403 : 422, {});
     if (p === "/git/refs" && method === "POST" && (denied("Contents") || body?.ref === "refs/heads/orch-token-probe")) return json(denied("Contents") ? 403 : 422, {});
     if (p === "/graphql") return json(200, { data: { repository: { pullRequest: { reviewThreads: { nodes: [] } } } } });
+    // 2.23.7 설정 점검(G5): 허브 목록·main 보호 규칙·라벨 목록. db.registry 기본 = 이 저장소 없음(규칙 점검 안 함).
+    if (p === "/repos/jonghee1998/ai-orchestrator/contents/docs/projects.json") {
+      if (db.failRegistry) return json(500, { message: "Server Error" });
+      return json(200, { content: Buffer.from(JSON.stringify(db.registry ?? { projects: [] })).toString("base64") });
+    }
+    if (p === "/rules/branches/main") return json(200, db.mainRules ?? []);
+    if (p === "/branches/main") return json(200, db.mainBranch ?? { name: "main", protected: false });
+    if (p === "/labels" && method === "GET") return paged([...db.labels].map((name) => ({ name })));
     if (p === "/labels" && method === "POST") {
       if (db.labels.has(body.name)) return json(422, { message: "exists" });
       db.labels.add(body.name); return json(201, {});
@@ -1977,6 +1985,52 @@ test("S7 2.23.1: a stale issue read inside the run lock is re-read; if it stays 
     });
   } finally {
     for (const [k, v] of [["ORCH_READ_RETRIES", saved.r], ["ORCH_READ_WAIT_MS", saved.w]]) { if (v === undefined) delete process.env[k]; else process.env[k] = v; }
+  }
+});
+
+test("2.23.7 setup check: labels are made; missing secrets and main rules open one orch:setup issue with links; old callers stay quiet; fixed -> closed", async () => {
+  const setupIssues = () => Object.values(db.issues).filter((i) => i.state === "open" && i.labels.some((l) => l.name === "orch:setup"));
+  const saved = { c: process.env.ORCH_HAS_CLAUDE_TOKEN, k: process.env.ORCH_HAS_CODEX_KEY };
+  const setEnv = (c, k) => { for (const [n, v] of [["ORCH_HAS_CLAUDE_TOKEN", c], ["ORCH_HAS_CODEX_KEY", k]]) { if (v == null) delete process.env[n]; else process.env[n] = v; } };
+  try {
+    db.labels.delete("orch:wait");
+    setEnv(null, null);
+    await fire("schedule", {});
+    assert.ok(db.labels.has("orch:wait"), "a missing engine label is made, not asked for");
+    assert.equal(setupIssues().length, 0, "old caller (secrets unknown) and an unregistered repo -> nothing to tell");
+
+    setEnv("no", "yes");
+    db.registry = { projects: [{ repo: "O/R", requiredChecks: ["test", "pii"] }] };
+    db.mainRules = [{ type: "deletion" }, { type: "required_status_checks", parameters: { required_status_checks: [{ context: "test" }] } }];
+    await fire("schedule", {});
+    await fire("schedule", {});
+    assert.equal(setupIssues().length, 1, "one issue, not one per patrol");
+    const body = setupIssues()[0].body;
+    assert.match(body, /CLAUDE_CODE_OAUTH_TOKEN/);
+    assert.match(body, /https:\/\/github\.com\/o\/r\/settings\/secrets\/actions\/new/);
+    assert.match(body, /강제 푸시 막기/);
+    assert.match(body, /필수 검사 `pii`/);
+    assert.match(body, /https:\/\/github\.com\/o\/r\/settings\/rules/);
+    assert.doesNotMatch(body, /CODEX_AUTH_KEY/, "a present secret is not listed");
+
+    setEnv("yes", "yes");
+    db.failRegistry = true;
+    await fire("schedule", {});
+    assert.equal(setupIssues().length, 1, "registry unreadable -> not taken as fixed");
+    db.failRegistry = false;
+
+    db.mainBranch = { name: "main", protected: true, protection: { enabled: true } };
+    await fire("schedule", {});
+    assert.equal(setupIssues().length, 1, "old-style protection with unreadable checks -> unknown, kept open");
+
+    // 예전 방식 보호(Settings → Branches)로 고쳐도 닫힌다(Claude 대체 검수 #496).
+    db.mainRules = [];
+    db.mainBranch = { name: "main", protected: true, protection: { enabled: true, required_status_checks: { contexts: ["pii", "test"] } } };
+    await fire("schedule", {});
+    assert.equal(setupIssues().length, 0, "fixed (old-style protection) -> closed by the next patrol");
+  } finally {
+    setEnv(saved.c, saved.k);
+    db.registry = null; db.mainRules = null; db.mainBranch = null; db.failRegistry = false;
   }
 });
 
