@@ -5,7 +5,17 @@ _마지막 갱신: 2026-12-11 (KST)_
 새 대화를 시작하면 PM(Claude)은 이 파일과 각 프로젝트 저장소의 `docs/PM_HANDOFF.md`를 먼저 읽는다.
 
 ## 현재 상태
-- 상황판 v2.23.1 (엔진 <!-- gen:engine-version -->2.23.1<!-- /gen:engine-version -->). 최근 반영 내용:
+- 상황판 v2.26.0 (엔진 <!-- gen:engine-version -->2.26.0<!-- /gen:engine-version -->). 최근 반영 내용:
+  - 2.26.0 / 엔진 2.26.0 "순찰 지킴이": GitHub cron이 프로젝트 순찰을 하루 72번 중 1~3번만 돌려서, 허브 `keeper.yml` 잡이 20분마다 등록부 저장소 모두에 `repository_dispatch`(`orch-patrol`)로 순찰을 깨움(+카나리 20분, 회고 따라잡기 3시간). 이어 달리기: 자기 호출·매시 cron·허브 순찰 G6. 프로젝트 호출 파일에 `repository_dispatch` 트리거가 들어가므로 sync-engine으로 세 프로젝트·시험장 호출 파일 갱신 필요.
+  - 2.25.0 / 엔진 2.25.0 "같은 이유로 또 멈추면 알림": run이 멈출 때 24시간 안에 같은 이유(주소·번호를 지운 문장)로 멈춘 적이 있으면 `orch:alert` Issue 하나(주인 멘션). 열려 있는 동안 자동 모드는 새 계획을 쓰지 않고 자동 계획도 시작하지 않음, 닫으면 다시. 퀀트 12-06~10 계획 10개가 같은 이유로 멈춘 것을 아무도 몰랐던 일의 재발 방지(`repeat-guard.mjs`).
+  - 2.24.0 / 엔진 2.24.0 "스텝별 도구 지정": 엔진이 저장소에 설치된 스킬·에이전트로 스텝마다 쓸 도구를 프롬프트에 정해 줌(화면 스텝은 impeccable 필수, `impact-map` `skillPaths`로 프로젝트 전용 스킬 필수, CI 실패 수정은 build-error-resolver 먼저). 오류로 끝난 호출은 사용에서 뺌. 주간 회고에 30일 안 쓴 도구(뺄 후보). 공통 도구 `engine.commonTools`를 모든 프로젝트에(`sync-engine` 복사, `check-projects` T1·순찰 G5 확인). 사용자 결정(2026-12-11): tdd-workflow·react-build-resolver는 빼지 않음, 모든 프로젝트 공통.
+  - 2.23.8 / 엔진 2.23.7 "빠진 설정 알림": 새 프로젝트 설정은 직접 넣기로 함(2026-12-11 사용자 결정). 순찰 G5가 Secret 있음/없음·main 보호 규칙(등록부 `requiredChecks` 비교)을 보고 고칠 곳 링크와 함께 `orch:setup` Issue 하나로 알림, 엔진 라벨은 바로 만듦. 프로젝트 호출 파일은 엔진이 `engine-stable`로 옮겨진 뒤 동기화 PR로 바꿈(먼저 바꾸면 예전 엔진이 모르는 입력이라 실패).
+  - 2.23.7 / 엔진 2.23.6 "동시 진행 스텝 기록 지키기": 잠금을 넘겨받은 뒤 정말 자기 것인지 다시 확인(GitHub이 동시 넘겨받기 둘 다 성공으로 답함). 레인 PR 기록이 덮이면 바로 다시 적음.
+  - 2.23.6 / 엔진 2.23.5 "멈춘 계획 재개도 하나씩": 자동 모드에서 멈춘 run 재개도 저장소에 하나씩. 다른 run이 진행 중이면 `orch:wait`로 기다렸다가 끝나면 차례로 재개. 멈춘 계획 여러 개에 한꺼번에 `orch:go`를 붙여도 됨.
+  - 2.23.5 / 엔진 2.23.4 "막힌 PR 이벤트 빼기": 공개 저장소에서 2026-12-02부터 막힌 `pull_request_target`을 호출 파일에서 뺌. 반영 없이 닫은 최종 PR은 다음 순찰이 취소. `check-projects` E2가 다시 들어오는 걸 막음.
+  - 2.23.4 "상황판 저장소 목록 = 등록부": 상황판이 `docs/projects.json`을 읽어 새 프로젝트는 `ORCH_REPOS` 수정 없이 보임.
+  - 2.23.3 / 엔진 2.23.3 "동시 실행 기본 켜기": `ORCH_PARALLEL` 기본 2(변수 불필요, `1`·`off`면 끔). 카나리 시험 계획이 두 스텝 동시 실행이고, 동시 실행 없이 끝나면 통과 아님.
+  - 2.23.2 / 엔진 2.23.2 "토큰 점검": 순찰 G4가 BOT_PAT 쓰기 권한(틀린 본문 POST — 422면 권한 있음, 아무것도 안 만들어짐)과 만료(응답 헤더, 14일 전)를 보고 문제면 `orch:token` Issue 하나(고치면 닫음, Issues 권한이 없으면 ::error:: 로그만). 카나리는 시작 전 시험장 쓰기 확인. 사용자 결정(2026-12-11): BOT_PAT을 토큰 하나(All repositories·No expiration)로 통일해 다섯 저장소 Secret에 넣기 — 사용자 설정 중.
   - 2.23.1 / 엔진 2.23.1 "동시 실행 보강": 레인 run 상태에 `rev`(저장마다 +1), run 잠금을 풀 때 잠금 기록에 rev를 남기고 다음 잠금은 그보다 낡은 Issue 본문이면 다시 읽고 끝내 낡으면 덮어쓰지 않고 멈춤(대체 검수 참고). plan-next·plan-revise가 모든 스텝에 `paths`·`needs`를 적고, 계획 감사는 빠지면 low, 켰는데 순차면 시작 댓글에 이유. 카나리가 시험장 권한 오류(401·403·404)면 기록 Issue에 고칠 곳을 한 번 남기고 다음 차례에 재시도(2026-12-11 08:49 403이 Actions 실패로만 남아 30분 놓친 일). `ORCH_PARALLEL`은 상황판 스위치가 아님(설명서 8장 바로잡음).
   - 2.23.0 / 엔진 2.23.0 "스텝 동시 실행"(S7): `ORCH_PARALLEL`(기본 1=끔, 최대 4)이 2 이상이고 계획 스텝에 `paths`·`needs`가 있으면 경로가 안 겹치고 서로 기다리지 않는 스텝을 레인으로 동시에 진행. run 상태는 가장 앞 레인을 비추고(`lanes`), 레인 저장은 run 잠금 안에서 다시 읽고 자기 칸만. 겹쳐 못 합치면 그 스텝만 한 번 다시, 두 번째는 중단. 한 레인 중단 = run 중단, 재개 때 레인 PR 닫고 새 시도. 순찰은 레인마다, 새 규칙 L1. 상황판은 "지금 1·2번". 켜기는 사용자 결정.
   - 2.22.0 / 엔진 2.22.0 "순찰 보강"(S5 나머지): 쉬는 시간·일시정지 중 중단된 run은 관문이 열린 뒤 첫 순찰이 PM 진단을 한 번 부름(R15, `unblockAt`). 열린 PM PR이 있으면 순찰이 `pm-merge`를 부름(G3) — 매시 37분 cron 삭제, pm-merge의 기다림 2개는 `TIMERS`로. CI `workflow_run`에 PR이 비면 `orch/` 브랜치로 열린 PR을 찾아 판정, 이벤트 실행은 순찰과 다른 동시 실행 그룹. 순찰이 놓친 일을 이어 가면 `🩺 순찰 보충` 로그 → 회고 `patrol_catch`. 재발 방지는 R15·G3 걸림·안 걸림 예와 흐름 테스트, 동시 실행 그룹 식 점검, pm-merge 기다림 = TIMERS, 보충 로그 문구 = 회고 분류 점검
@@ -15,6 +25,7 @@ _마지막 갱신: 2026-12-11 (KST)_
   - 2.18.1 / 엔진 2.18.1 "Codex 한도 기억"(사용자 요청 2026-12-11): 직접 Codex 검수가 실패하면 `codex-limits.mjs --until`로 한도가 찼는지·언제 풀리는지 읽어 판정 댓글 `limit_until` → 계획 상태 `codexLimitedUntil`. 그때까지 검수는 바로 Claude(`reviewRoute`), Codex가 구현을 넘겨받지 않음(`pickImpl`). 재발 방지 점검: 한도 기억·다음 커밋 바로 Claude·풀린 뒤 Codex 복귀(flow.test), Claude 판정은 한도를 못 씀·시각 검증(core.test), 한도 계산(limit.test), 워크플로 배선(engine-callers.test)
   - 2.18.0 / 엔진 2.18.0 "CI 시간 줄이기"(개선 S2·S4): ① 엔진 워크플로 10곳의 Codex·Claude CLI를 `scripts/orch/cli-versions.json` 고정 버전으로 `~/.orch-cli`에 설치하고 `actions/cache`로 재사용(실행마다 최신 재설치 없음) ② `ci.yml` screens 잡은 `scripts/orch/screens-needed.mjs`가 바뀐 파일이 모두 `impact-map.json` `screensSkipPaths`일 때 단계만 건너뜀(필수 검사 성공 유지), Playwright 캐시. 프로젝트 `ci.yml`은 엔진 전환 PR에서 같이 바꿈 ③ 2.17.0 검수에서 찾은 테스트 환경 의존(러너의 `ORCH_ENGINE_SHA`가 남아 13건 실패)을 `scripts/orch/test-env.mjs`(npm test가 먼저 불러 `ORCH_*` 삭제)로 막음. 재발 방지 점검: 버전 없는 `npm i -g` 금지·CLI 버전 일치·Codex 사용 전 설치 단계(engine-callers.test), screens 잡 단위 if 금지·판단 뒤 단계 조건(engine-callers.test), 건너뛰기 목록에 화면 경로 금지(screens-needed.test), npm test 의 test-env 선로드·시작 시 `ORCH_*` 없음(engine-callers.test)
   - **2026-12-11 개선 작업 진행 중**: 진단 14개 + 속도 7개를 PR1~PR7로 나눠 적용한다 — 계획·순서는 [docs/IMPROVE_2026-12.md](IMPROVE_2026-12.md). 반영된 것과 남은 것은 그 문서 표를 기준으로 본다.
+- 엔진 대기열 PR-A~C: 엔진 2.17.0(#475) Codex 잠금(`refs/orch-lock/codex`)으로 대체되어 진행하지 않는다. idea-review·pm-unblock·plan-next·plan-revise·usage·codex-login(예전 7번 후속)도 같은 버전에서 orch-usage를 벗어났다. 설계는 종료된 기록으로 [ENGINE_QUEUE_PLAN.md](ENGINE_QUEUE_PLAN.md)에 남긴다.
   - PR5 10번: 문서 값 자동 생성 `scripts/gen-docs.mjs`(엔진 버전·등록 프로젝트·연결 판정), 테스트는 구간 최신·필수 구간만
   - 2.17.0 / 엔진 2.17.0 "검수 대기 줄이기"(PR3, 개선 7·8·S5): ① `orch-usage` 공유 그룹을 없애고 Codex 로그인을 쓰는 스텝 앞뒤에만 잠금(`scripts/orch/codex-lock.mjs`, `refs/orch-lock/codex`, 소유자 = Actions run id, 2분 넘고 소유 run이 끝났을 때만 회수) — 기다리던 작업이 취소되지 않음 ② 스텝 검수는 `claude-review`(`reviewer=codex`)로 Codex를 Actions에서 직접 실행, `@codex review`·15분 재촉 없음, 앱 한도·오류는 무시, 직접 검수 ERROR·실패면 Claude 대체, 40분 무판정이면 1회 재요청 ③ PR이 열리거나 수정이 올라오면 바로 검수 요청(S5 일부). 재발 방지 점검: 잠금 앞뒤·`always()` 해제·orch-usage 금지(engine-callers.test, docs Q), 검수자별 판정 분리(core.test·flow.test)
   - 2.16.0 / 엔진 2.16.0 "엔진 한 곳 관리"(PR2): 엔진 본문은 허브에만(`scripts/orch/`·`engine-*.yml`·엔진 액션), 프로젝트는 얇은 호출 파일이 `@engine-stable`을 부름 → 엔진을 고쳐도 프로젝트 동기화 PR 없음. 허브 main 엔진은 `canary.yml`이 시험장(orch-sandbox, `@engine-canary`)에서 1스텝 계획을 끝까지 돌린 뒤에만 `engine-stable`로 옮김(실패면 `[canary] 중단` Issue). run은 시작 때 엔진 커밋을 `engineSha`로 고정. `codex-keepalive`가 Codex 로그인 캐시를 살려 두고 없으면 사람 할 일에 적음. 프로젝트 전환(호출 파일·ci.yml·package.json)은 시험장부터 저장소마다 PR — ORCH_MANUAL 11장 3번
@@ -34,7 +45,7 @@ _마지막 갱신: 2026-12-11 (KST)_
   - 2.10.0 주간 회고(#419): 허브 전용 `retro.yml`(일 01:00 KST + 3시간 점검) + `scripts/retro.mjs`(엔진 밖 허브 스크립트라 프로젝트 동기화 불필요). 등록부 전체 프로젝트 7일 지표 → Codex 의견 → Claude 종합 → `[retro]` Issue, 근거 충분한 개선안 최대 5개 `[idea]` 자동 등록, PM 브리핑 카드. Claude 한도면 해제 시각에 재실행(after), Codex는 48시간 유예
   - 2.9.3 Codex 사용량 실시간: 상황판 전용 Codex 로그인(기기 코드, `codex login --device-auth`와 같은 흐름)을 `CONTROL_ADMIN_TOKEN` 파생 키로 암호화해 허브 Variable `CODEX_LIVE_AUTH`에 보관, `wham/usage` 직접 조회(`src/lib/orch/codexLive.ts`). 엔진 Actions 로그인과 세션이 달라 갱신 충돌 없음. 비공식 경로라 운영 확인 필요
   - 2.9.2 Claude 사용량 실시간(2026-12-05 사용자 요청 "잘되면 반영, 안되면 말고", 운영 동작 확인됨): 상황판 서버가 `ORCH_CLAUDE_TOKEN`(Vercel)으로 `/api/oauth/usage` → 거절 시 Haiku 1토큰 응답 헤더로 바로 읽음(`src/lib/orch/liveUsage.ts`, GET 60초 캐시, '지금 확인'은 강제). 실패하면 정시 스냅샷 유지. 두 경로 모두 비공식
-  - 2.9.1 수정 작업 대기열 정리(#416): 일반 Claude 수정은 `orch-usage` 대기열 밖. 수정 작업 중에는 Codex 원인 분석이 붙은 수정만 계속 대기열을 쓰고, 계획 감사·Codex 구현 등 다른 작업의 대기열 동작은 그대로(남은 분리는 다음 할 일 PR-A~C)
+  - 2.9.1 수정 작업 대기열 정리(#416): 일반 Claude 수정은 `orch-usage` 대기열 밖. 수정 작업 중에는 Codex 원인 분석이 붙은 수정만 계속 대기열을 쓰고, 계획 감사·Codex 구현 등 다른 작업의 대기열 동작은 그대로(남은 분리는 2.17.0 Codex 잠금으로 대체)
   - 2.9.0 프로젝트 표준화(#398): 새 PM 세션 필수 조회(ORCH_MANUAL 0장), 등록부 `docs/projects.json` + 점검 `scripts/check-projects.mjs`, 엔진 동기화 `scripts/sync-engine.mjs`·버전 `scripts/orch/VERSION`, 스위치 관문 `scripts/orch/gate.mjs`, 구조 변경 정합성 CI `scripts/orch/doc-sync.mjs` + 저장소별 `docs/impact-map.json`(ORCH_MANUAL 11장), 설정 지도(8장 표), 연결 판정(NEW_PROJECT 1장)
   - 2.6.0 자동 모드(`ORCH_AUTO`): 감사 통과 시 바로 시작, 감사 지적은 PM이 자동 반영, 최종 반영도 자동. 사용량 한도면 풀릴 때까지 대기 후 재개
   - 2.7.0 다음 계획 자동 작성: run이 끝나면 Codex 사전 분석 → PM이 로드맵 기준으로 다음 계획을 써서 감사·시작까지. 사람 할 일은 '사람 할 일' Issue에 쌓음
@@ -53,15 +64,21 @@ _마지막 갱신: 2026-12-11 (KST)_
   - 구조 탭: 프로젝트별 접기 카드(머리 = 목적), 각 저장소 `docs/architecture.json`을 읽어 표시 (#317)
   - 새 프로젝트 표준 절차 `docs/NEW_PROJECT.md` (#317)
 - ai-orchestrator 로드맵: setup 0.1~0.20 모두 done/na. 확장 6.1~6.5 는 사용자가 요청할 때만 계획한다(na). 그래서 이 저장소는 사용자 요청이나 검수 지적이 없으면 자동 다음 계획에서 고를 로드맵 일이 없다. 남은 일은 아래 다음 할 일을 따른다.
-- 등록 프로젝트(`ORCH_REPOS` = `docs/projects.json`): <!-- gen:projects -->`jonghee1998/ai-orchestrator`, `jonghee1998/Personal-dashboard`, `jonghee1998/Quant-Auto-Trade`, `jonghee1998/ai-teaching`<!-- /gen:projects --> (`ai-teaching`은 2026-12-04 추가). 연결 판정 기록도 그 파일에 있다. <!-- gen:connection -->연결 판정(check-projects C1): 실행 기록 4/4곳, 제어 기록 0/4곳, 제어 미확인 4곳, C1 ⚠️<!-- /gen:connection --> (제어 = 스위치 전체 일시정지·재개 시험).
+- 등록 프로젝트(`docs/projects.json` — 상황판도 이 목록을 읽음, 2026-12-11): <!-- gen:projects -->`jonghee1998/ai-orchestrator`, `jonghee1998/Personal-dashboard`, `jonghee1998/Quant-Auto-Trade`, `jonghee1998/ai-teaching`<!-- /gen:projects --> (`ai-teaching`은 2026-12-04 추가). 연결 판정 기록도 그 파일에 있다. <!-- gen:connection -->연결 판정(check-projects C1): 실행 기록 4/4곳, 제어 기록 0/4곳, 제어 미확인 4곳, C1 ⚠️<!-- /gen:connection --> (제어 = 스위치 전체 일시정지·재개 시험).
 - 2026-11-24: `plan-review.mjs`가 정규화된 계획의 `null` 필드(`model: null`)를 감사 프롬프트에 그대로 보여 줘서 Codex가 매번 'high' 오탐을 냈다. 프롬프트에서 `null` 필드를 빼도록 고쳤다(이 커밋).
-- 2026-11-24: 엔진에 `pull_request_target: closed`를 추가했다(#324, Personal-dashboard #21). orch/* PR을 사용자가 Merge하거나 닫으면 순찰을 기다리지 않고 바로 완료·취소 처리한다. 순찰은 7·27·47분으로 옮겼다. GitHub가 정기 실행을 자주 건너뛰기 때문이다(이 저장소는 하루 약 4회). Personal-dashboard #20 Merge 2초 뒤 완료되는 것을 확인했다.
+- 2026-11-24: 엔진에 `pull_request_target: closed`를 추가했다(#324, Personal-dashboard #21). orch/* PR을 사용자가 Merge하거나 닫으면 순찰을 기다리지 않고 바로 완료·취소 처리한다. 순찰은 7·27·47분으로 옮겼다. GitHub가 정기 실행을 자주 건너뛰기 때문이다(이 저장소는 하루 약 4회). Personal-dashboard #20 Merge 2초 뒤 완료되는 것을 확인했다. → 2026-12-11 뺐다: 공개 저장소에서 2026-12-02부터 GitHub이 이 이벤트를 막아 12-03부터 모든 저장소에서 startup_failure만 났다. 반영은 push(main)가 바로, 반영 없는 닫힘은 순찰이 챙긴다.
 - Personal-dashboard #15(5단계 전반)가 끝났다(#20 반영).
 - Personal-dashboard 5단계(CI Postgres로 개발 DB 검증 대체)·6단계(수신 API 재설계)는 그 저장소에서 끝났다(로드맵 1~12단계 done): https://github.com/jonghee1998/Personal-dashboard/blob/main/docs/roadmap.json
 - 사용량: Claude 7일 구간 소모가 빠르다(하루 약 20%). Codex는 여유가 있다.
 - Supabase 무료 플랜은 계정 전체에서 활성 프로젝트 2개까지다. 지금 활성: ai-orchestrator(Personal-os 조직), Personal-dashboard 운영. 개발용 프로젝트는 일시정지 상태다.
 
 ## 장애·원인
+- 2026-12-11: Quant-Auto-Trade 순찰(`orchestrator.yml` 정기 실행)이 12-02~11 하루 72번 중 1~3번만 돌았음(GitHub cron 건너뜀). 원인: 순찰이 GitHub cron 하나에만 기대었음. 조치: 엔진 2.26.0 허브 순찰 지킴이(`keeper.yml`, 20분마다 `repository_dispatch`). 횟수 부족 알림은 매일 건강 점검에서.
+- 2026-12-11: Quant-Auto-Trade에서 12-06~10 계획 10개가 하나씩 같은 이유("Claude 대체 검수가 판정을 내지 못했습니다")로 멈췄는데 5일 동안 아무도 몰랐음. 원인: 중단은 run마다 ⛔ 댓글만 남기고, 자동 모드는 다음 계획을 계속 시작했으며, 주간 회고는 주 1회라 창이 닫힌 뒤 시작된 일을 못 봄. 조치: 엔진 2.25.0 반복 중단 알림(`orch:alert`, 열려 있으면 자동 새 계획 멈춤). 나머지(순찰 시계·회고 보강·매일 점검)는 이어서.
+- 2026-12-11: 설정 점검을 만들며 main 보호 규칙을 읽어 보니 Quant-Auto-Trade main의 필수 검사가 `test` 하나뿐이었음(등록부는 `test`·`pii`·`screens`·`db`). 원인: 새 프로젝트 설정이 사람 손 작업인데 빠진 것을 알려 주는 곳이 없었음. 조치: 엔진 2.23.7 순찰 G5(`setup-check.mjs`)가 Secret·main 보호 규칙·라벨을 보고 `orch:setup` Issue로 알림. 재발 방지: `setup-check.test`(규칙·Secret·라벨 판정, 엔진 워크플로가 Secret 값을 넘기지 않음), `flow.test`(Issue 하나 열고·유지·닫기, 예전 호출 파일은 조용, 목록 못 읽으면 안 닫음), 변이 확인.
+- 2026-12-11: 엔진 카나리(시험장 #52)에서 동시에 연 Step 1·2 PR 중 Step 1 PR #54의 기록이 사라져 21분 동안 검수 요청이 없었음(순찰 R6이 복구). 원인: 두 레인이 같은 순간 빈 run 잠금을 넘겨받았고 GitHub이 두 ref 갱신을 둘 다 성공으로 답해 둘 다 저장, 나중 저장이 앞 레인 기록을 덮음(잠금 기록에 Step 1의 두 번째 잠금이 없음). 조치: 엔진 2.23.6 잠금 넘겨받기 확인(`lock.mjs` confirm), 레인 PR 기록 저장 뒤 확인·다시 적기, 잠금 풀기 거절을 로그에 남김. 재발 방지: `lock.test`(동시 넘겨받기 둘 다 성공하는 가짜 저장소, 확인 못 한 잠금 돌려주기), `flow.test`(덮인 PR 기록을 바로 다시 적음), 변이 확인.
+- 2026-12-11: Quant-Auto-Trade 멈춘 계획 9개를 재개하려다, 자동 모드의 "계획은 저장소에 하나씩" 규칙이 새 시작에만 걸리고 재개(`orch:go`)는 그냥 지나가는 걸 발견(한꺼번에 붙이면 9개가 동시에 돌았을 것). 조치: 엔진 2.23.5에서 재개도 같은 시작 잠금·대기열을 거침. 재발 방지: `flow.test` 재개 대기·동시 재개·취소·서로 기다리기 테스트.
+- 2026-12-11: 허브·3개 프로젝트·시험장의 `orchestrator`·`pm-merge`가 `pull_request_target`으로 깰 때마다 startup_failure(2026-12-03부터, 11-27까지는 성공). 원인: GitHub이 2026-12-02부터 공개 저장소의 `pull_request_target`을 기본으로 막음(github.blog changelog 2026-11-02). 다른 경로(push·CI 완료·댓글·순찰)가 대신 돌아 반영은 됐지만 실패 기록만 쌓였고 아무도 못 봄. 조치: 호출 파일에서 이 이벤트를 뺌. 재발 방지: `engine-callers.test`(허브 워크플로에 이 트리거 없음), `check-projects` E2(어느 저장소든 이 트리거를 쓰면 ❌).
 - 2026-12-01: Quant-Auto-Trade #186 최종 PR #193이 main과 `docs/DATA_SOURCES.md`에서 충돌해 중단 → 원인: run 도중 다른 PR이 같은 문서 줄을 바꿈(문서 갱신이 같은 작업에 묶이지 않음). 조치: PM이 병합 해결 후 `orch:go`. 재발 방지: ORCH_MANUAL 11장(구조 변경 = 한 작업) + CI `doc-sync`.
 - 2026-12-01: Quant-Auto-Trade 엔진 밖 AI 워크플로(`brief`·`lab-fable`·`lab-idea`)가 전체 일시정지·Opus OFF·시간대를 무시 → 원인: 스위치 판정이 엔진 안에만 있었음. 조치: 공통 관문 `scripts/orch/gate.mjs`, `check-projects.mjs` E4가 감시.
 
@@ -77,6 +94,7 @@ _마지막 갱신: 2026-12-11 (KST)_
 - 운영 배포는 반영 10개마다 한다. 바로 보려면 deploy 워크플로를 수동으로 실행한다.
 - 주간 회고 개선안(2026-12-05): 회고가 올린 `[idea]`를 계획으로 반영할 때 패치노트 항목에 '(주간 회고)'를 붙이고 회고 Issue를 링크한다. 다음 회고가 효과를 확인한다.
 - 확장 6.1~6.5 는 사용자가 요청할 때만 계획한다(2026-11-25 사용자 결정). 로드맵에서는 `na`(나중에)로 두었고 #355 는 진행하지 않고 닫았다.
+- 새 프로젝트는 사용자 손을 최소로(2026-12-11): 동시 실행은 엔진 기본, 상황판 저장소 목록은 등록부 `docs/projects.json`에서 읽어 서버 설정 `ORCH_REPOS`를 고치지 않는다. 비밀값·스위치·main 보호를 허브 설정 워크플로로 채울지(설정 토큰 추가)는 사용자 답 대기.
 
 ## 계획 작성 체크리스트 (감사 1라운드 통과 목표, 2026-11-24 결정)
 계획 감사가 3라운드까지 가면 Claude 사용량이 많이 든다. 계획을 올리기 전에 PM이 아래를 직접 확인한다. 아래 항목은 오늘 감사에서 반복된 지적이다.
@@ -98,11 +116,3 @@ _마지막 갱신: 2026-12-11 (KST)_
 2. 보호 경로·PM PR: `scripts/orch/plan-next.mjs` — codexPrompt·claudePrompt 가 'done 이 아닌 첫 단계'를 전제로 하므로 roadmap.json 이 phases 없음/빈 배열, 모두 done, 보류(na) 단계만 남음인 경우에는 인수인계 '다음 할 일'·검수 지적에서 대상을 찾고, PM 전용 보호 경로 후보는 구현 계획에 넣지 않으며, 대상이 없으면 NEXT_NONE 을 쓰도록 지시 보완.
    `scripts/orch/plan-next.test.mjs` 에 세 경우 분기 문구 단언 추가, 엔진 버전(`scripts/orch/VERSION`) 올림.
 3. 보호 경로·PM PR: `.github/workflows/deploy.yml` — 실행 요약이 태그 `prod-deployed` 가 없을 때도 n=$EVERY 를 '마지막 배포 이후 업데이트 N개'로 표시함 → 태그 있으면 기준점 이후 N개, 없으면 '기준점 없음·첫 배포'로 표시(go 판단·Hook 호출·태그 갱신 조건은 그대로).
-4. ⚠️ 아래 4~7(PR-A~C 대기열 정리)은 [IMPROVE_2026-12.md](IMPROVE_2026-12.md) PR3(Codex 잠금 + 직접 검수)로 대체한다. PR3 반영 때 이 항목들과 `ENGINE_QUEUE_PLAN.md`를 정리한다.
-   보호 경로·PM PR: PR-A `.github/workflows/plan-review.yml`·`scripts/orch/plan-review.mjs` — plan-review 잡 분리(Codex 감사 잡만 `orch-usage`, Claude(Opus) 감사는 따로), issue별 단일 발행, 판정·후속 완료 마커와 recover 경로. 명세: [설계 문서 B절](ENGINE_QUEUE_PLAN.md#b-pr-a-plan-review-분리), 테스트 [E절](ENGINE_QUEUE_PLAN.md#e-테스트-표).
-   함께 바꿀 파일: `scripts/orch/VERSION`·`docs/ORCH_MANUAL.md`·`docs/NEW_PROJECT.md`·`docs/PM_HANDOFF.md`·패치노트 `src/lib/patchnotes.ts`([F절](ENGINE_QUEUE_PLAN.md#f-pr마다-함께-바꿀-파일과-반영-조건)). 반영 조건: CI(`ci.yml` test 잡의 doc-sync 포함) 통과 + Codex(불가 시 Opus) 독립 검수 지적 없음 → PM 직접 반영. 순서: A → B → C 중 첫 번째.
-5. 보호 경로·PM PR: PR-B `.github/workflows/claude-work.yml`·`scripts/orch/main.mjs` — claude-work fix 진단 분리(Codex 진단 잡만 `orch-usage`, Claude 수정 잡은 따로). 명세: [설계 문서 C절](ENGINE_QUEUE_PLAN.md#c-pr-b-claude-work-fix-분리), 테스트 [E절](ENGINE_QUEUE_PLAN.md#e-테스트-표).
-   함께 바꿀 파일: `scripts/orch/VERSION`·`docs/ORCH_MANUAL.md`·`docs/NEW_PROJECT.md`·`docs/PM_HANDOFF.md`·패치노트 `src/lib/patchnotes.ts`([F절](ENGINE_QUEUE_PLAN.md#f-pr마다-함께-바꿀-파일과-반영-조건)). 반영 조건: CI(`ci.yml` test 잡의 doc-sync 포함) 통과 + Codex(불가 시 Opus) 독립 검수 지적 없음 → PM 직접 반영. 순서: A 반영 뒤.
-6. 보호 경로·PM PR: PR-C `scripts/orch/main.mjs`·`scripts/orch/plan-review.mjs`·`.github/workflows/orchestrator.yml`·`claude-work.yml`·`plan-review.yml` — cancelled 1회 자동 재시도, requestId, 선점 댓글, advance 그룹 키, 순찰 재조회, fix 복구, orchestrator.yml의 plan-review 완료 이벤트 구독. 명세: [설계 문서 D절](ENGINE_QUEUE_PLAN.md#d-pr-c-cancelled-자동-재시도), 테스트 [E절](ENGINE_QUEUE_PLAN.md#e-테스트-표).
-   함께 바꿀 파일: `scripts/orch/VERSION`·`docs/ORCH_MANUAL.md`·`docs/NEW_PROJECT.md`·`docs/PM_HANDOFF.md`·패치노트 `src/lib/patchnotes.ts`([F절](ENGINE_QUEUE_PLAN.md#f-pr마다-함께-바꿀-파일과-반영-조건)). 반영 조건: CI(`ci.yml` test 잡의 doc-sync 포함) 통과 + Codex(불가 시 Opus) 독립 검수 지적 없음 → PM 직접 반영. 순서: A·B 반영 뒤(C는 A의 발행·next 마커와 B의 잡 구성을 씀).
-7. 후속(이번 보장 범위 밖): idea-review·pm-unblock·plan-next·plan-revise·usage·codex-login의 orch-usage 취소 위험 — [설계 문서 A절](ENGINE_QUEUE_PLAN.md#a-대기열-정책과-보장-범위). PR-A~C는 plan-review·claude-work만 보장하므로 이 워크플로들은 별도 계획으로 다룬다.

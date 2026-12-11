@@ -42,6 +42,10 @@ function makeProject() {
   fs.writeFileSync(path.join(d, "docs/roadmap.json"), JSON.stringify({ setup: [], phases: [] }));
   fs.writeFileSync(path.join(d, "docs/architecture.json"), JSON.stringify({ version: 1, purpose: "p", sections: [{ no: "01" }] }));
   fs.writeFileSync(path.join(d, "docs/impact-map.json"), JSON.stringify({ envDoc: "docs/ORCH_MANUAL.md", rules: [] }));
+  for (const t of reg.engine.commonTools ?? []) {
+    fs.mkdirSync(path.dirname(path.join(d, t)), { recursive: true });
+    fs.cpSync(path.join(HUB, t), path.join(d, t), { recursive: true });
+  }
   return d;
 }
 const PROJ = { repo: "o/p", role: "project", public: true, ui: false, requiredChecks: ["test", "pii"], connection: { run: "#1", control: "2026-12-01" } };
@@ -151,4 +155,67 @@ test("A1: UI project needs an https Website (homepage) for the dashboard link; h
   assert.match(appLinkCheck(p, undefined).text, /확인하지 못함/);
   assert.equal(appLinkCheck({ ...p, role: "hub" }, null), null);
   assert.equal(appLinkCheck({ ...p, ui: false }, null), null);
+});
+
+test("U2: 화면 테스트가 읽는 파일이 screensSkipPaths에 걸리면 FAIL, 빼면 통과 (대시보드 #165 재발 방지)", () => {
+  const d = makeProject();
+  fs.mkdirSync(path.join(d, "scripts/screens"), { recursive: true });
+  fs.writeFileSync(path.join(d, "docs/INGEST.md"), "x");
+  fs.writeFileSync(path.join(d, "docs/OTHER.md"), "x");
+  fs.writeFileSync(path.join(d, "scripts/screens/api.mjs"), "const doc = readFileSync(new URL('../../docs/INGEST.md', import.meta.url));\nconst u = 'https://example.com/a.md'; const n = 'docs/none.md';\n");
+  const map = (skip) => fs.writeFileSync(path.join(d, "docs/impact-map.json"), JSON.stringify({ envDoc: "docs/ORCH_MANUAL.md", rules: [], screensSkipPaths: skip }));
+  map(["docs/**"]);
+  let r = byId(checkProject(PROJ, d, reg));
+  assert.equal(r["U2 화면 건너뛰기"].level, "FAIL");
+  assert.match(r["U2 화면 건너뛰기"].text, /docs\/INGEST\.md\(scripts\/screens\/api\.mjs, docs\/\*\*\)/);
+  map(["docs/OTHER.md"]);
+  r = byId(checkProject(PROJ, d, reg));
+  assert.equal(r["U2 화면 건너뛰기"].level, "OK", "URL·없는 파일은 세지 않음");
+  assert.match(r["U2 화면 건너뛰기"].text, /1개/);
+});
+
+test("U2: 화면 스크립트가 import하는 코드(와 그 import)도 건너뛰기에 걸리면 FAIL", () => {
+  const d = makeProject();
+  fs.mkdirSync(path.join(d, "scripts/screens"), { recursive: true });
+  fs.mkdirSync(path.join(d, "lib"), { recursive: true });
+  fs.writeFileSync(path.join(d, "scripts/screens/f.mjs"), 'import { a } from "../../lib/a.mjs";\n');
+  fs.writeFileSync(path.join(d, "lib/a.mjs"), 'import { b } from "./b.mjs";\nconst skipMe = readFileSync("docs/OTHER.md");\n');
+  fs.writeFileSync(path.join(d, "lib/b.mjs"), "export const b = 1;\n");
+  fs.writeFileSync(path.join(d, "docs/OTHER.md"), "x");
+  fs.writeFileSync(path.join(d, "docs/impact-map.json"), JSON.stringify({ envDoc: "docs/ORCH_MANUAL.md", rules: [], screensSkipPaths: ["lib/b.mjs", "docs/**"] }));
+  const r = byId(checkProject(PROJ, d, reg));
+  assert.equal(r["U2 화면 건너뛰기"].level, "FAIL");
+  assert.match(r["U2 화면 건너뛰기"].text, /lib\/b\.mjs\(lib\/a\.mjs, lib\/b\.mjs\)/);
+  assert.doesNotMatch(r["U2 화면 건너뛰기"].text, /OTHER/, "import한 코드가 읽는 데이터 파일은 세지 않음");
+});
+
+test("pull_request_target으로 깨어나는 워크플로가 있으면 E2 FAIL (공개 저장소에서 2026-12-02부터 막힘)", () => {
+  const d = makeProject();
+  fs.writeFileSync(path.join(d, ".github/workflows/own.yml"), "name: own\non:\n  pull_request_target:\n    types: [closed]\njobs: {}\n");
+  let r = byId(checkProject(PROJ, d, reg));
+  assert.equal(r["E2 워크플로"].level, "FAIL");
+  assert.match(r["E2 워크플로"].text, /pull_request_target 씀 own\.yml/);
+  fs.writeFileSync(path.join(d, ".github/workflows/own.yml"), "name: own\non: [push, pull_request_target]\njobs: {}\n");
+  assert.match(byId(checkProject(PROJ, d, reg))["E2 워크플로"].text, /pull_request_target 씀 own\.yml/);
+  // 주석이나 if 조건 속 이름은 트리거가 아님
+  fs.writeFileSync(path.join(d, ".github/workflows/own.yml"), "name: own\non:\n  # pull_request_target: 막힘\n  push:\njobs:\n  a:\n    if: github.event_name == 'pull_request_target'\n");
+  r = byId(checkProject(PROJ, d, reg));
+  assert.equal(r["E2 워크플로"].level, "OK");
+});
+
+test("T1 공통 도구(2.24.0): 프로젝트에 허브와 같은 공통 도구가 없으면 FAIL, 맞추면 OK", () => {
+  const d = makeProject();
+  const t1 = () => byId(checkProject(PROJ, d, reg))["T1 공통 도구"];
+  assert.equal(t1().level, "OK");
+  fs.rmSync(path.join(d, ".claude"), { recursive: true });
+  assert.equal(t1().level, "FAIL");
+  assert.match(t1().text, /verification-loop 없음/);
+  for (const t of reg.engine.commonTools) {
+    fs.mkdirSync(path.dirname(path.join(d, t)), { recursive: true });
+    fs.cpSync(path.join(HUB, t), path.join(d, t), { recursive: true });
+  }
+  assert.equal(t1().level, "OK");
+  fs.appendFileSync(path.join(d, ".claude/agents/build-error-resolver.md"), "x");
+  assert.equal(t1().level, "FAIL");
+  assert.match(t1().text, /build-error-resolver\.md 허브와 다름/);
 });

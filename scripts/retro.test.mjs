@@ -159,3 +159,13 @@ test("report keeps state and saved results for the next run (and no raw '<' or '
   assert.equal(marks.length, 2);
   for (const l of marks) assert.equal(l.indexOf("-->"), l.length - 3);
 });
+
+test("2.24.0: the report lists tools unused for 30 days (removal candidates) per project, before the metrics", () => {
+  const toolUsage = [{ repo: "o/a", candidates: [{ kind: "skill", name: "tdd-workflow" }], watching: [], used: [] }];
+  const data = { week: "2026-12-06", ...W, metrics: { total: totals([]), repos: [], checkProjects: "" }, toolUsage };
+  const body = reportBody({ data, state: { week: "2026-12-06", claude: "pending", codex: "pending" }, claude: null, codex: null, runUrl: "r", ideas: [] });
+  assert.match(body, /### 30일 동안 안 쓴 도구 \(뺄 후보\)\n[^\n]*\n- \*\*o\/a\*\*: 뺄 후보 스킬 `tdd-workflow`/);
+  assert.ok(body.indexOf("30일 동안 안 쓴 도구") < body.indexOf("### 지표 (전체)"));
+  const old = reportBody({ data: { ...data, toolUsage: undefined }, state: { week: "2026-12-06", claude: "pending", codex: "pending" }, claude: null, codex: null, runUrl: "r", ideas: [] });
+  assert.doesNotMatch(old, /30일 동안/, "older saved data without tool usage still renders");
+});

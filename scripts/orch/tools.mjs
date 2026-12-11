@@ -16,28 +16,44 @@ function toolUses(messages) {
   return out;
 }
 
-/** @returns {{counts: Record<string, number>, skills: string[], agents: string[], verify: string[], turns: number|null}} */
+/** 오류로 끝난 도구 호출 id (user 메시지의 tool_result is_error). */
+function erroredIds(messages) {
+  const ids = new Set();
+  for (const m of Array.isArray(messages) ? messages : []) {
+    const content = m?.message?.content;
+    if (m?.type !== "user" || !Array.isArray(content)) continue;
+    for (const c of content) if (c?.type === "tool_result" && c.is_error === true && typeof c.tool_use_id === "string") ids.add(c.tool_use_id);
+  }
+  return ids;
+}
+
+/** @returns {{counts: Record<string, number>, skills: string[], agents: string[], verify: string[], failed: string[], turns: number|null}} */
 export function summarizeTools(messages) {
   const uses = toolUses(messages);
+  const errored = erroredIds(messages);
   const counts = {};
   const skills = new Set();
   const agents = new Set();
   const verify = new Set();
+  const failed = new Set();
   for (const u of uses) {
     counts[u.name] = (counts[u.name] ?? 0) + 1;
     const input = u.input ?? {};
+    // 2.24.0: 오류로 끝난 호출(없는 스킬·에이전트 등)은 '사용'으로 세지 않고 실패한 호출로 따로 적는다.
+    const bad = typeof u.id === "string" && errored.has(u.id);
+    const use = (set, label, v) => (bad ? failed.add(`${label}(${v})`) : set.add(v));
     if (u.name === "Skill") {
       const s = input.skill ?? input.command ?? input.name;
-      if (typeof s === "string" && s.trim()) skills.add(s.trim().replace(/^\//, "").slice(0, 60));
+      if (typeof s === "string" && s.trim()) use(skills, "Skill", s.trim().replace(/^\//, "").slice(0, 60));
     }
     // 2.20.0: 스킬을 Skill 도구 대신 파일로 읽어 따른 것도 사용으로 센다(impeccable 'Launcher unavailable' 절차).
     for (const k of ["file_path", "path", "pattern"]) {
       const m = typeof input[k] === "string" ? /(?:^|\/)\.claude\/skills\/([\w.-]{1,60})(?:\/|$)/.exec(input[k]) : null;
-      if (m && ["Read", "Glob", "Grep"].includes(u.name)) skills.add(m[1]);
+      if (m && ["Read", "Glob", "Grep"].includes(u.name)) use(skills, u.name, m[1]);
     }
     if (u.name === "Task" || u.name === "Agent") {
       const a = input.subagent_type ?? input.agent ?? input.agent_type;
-      agents.add(typeof a === "string" && a.trim() ? a.trim().slice(0, 60) : "general");
+      use(agents, u.name, typeof a === "string" && a.trim() ? a.trim().slice(0, 60) : "general");
     }
     if (u.name === "Bash" && typeof input.command === "string") {
       const m = VERIFY_RE.exec(input.command);
@@ -50,6 +66,7 @@ export function summarizeTools(messages) {
     skills: [...skills],
     agents: [...agents],
     verify: [...verify],
+    failed: [...failed].filter((f) => !skills.has(f.replace(/^\w+\((.*)\)$/, "$1")) && !agents.has(f.replace(/^\w+\((.*)\)$/, "$1"))),
     turns: typeof result?.num_turns === "number" ? result.num_turns : null,
   };
 }
@@ -64,6 +81,7 @@ export function formatTools(s) {
     `스킬: ${list(s.skills)}`,
     `보조 에이전트: ${list(s.agents)}`,
     `검증 명령: ${list(s.verify)}`,
+    ...((s.failed ?? []).length ? [`실패한 호출: ${list(s.failed)}`] : []),
   ].join(" | ").replace(/[\r\n]+/g, " ").slice(0, 900);
 }
 

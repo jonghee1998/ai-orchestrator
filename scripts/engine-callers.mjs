@@ -31,3 +31,6 @@ export function dropSchedule(text) {
 
 /** 호출 파일이 부르는 엔진 본문 파일 이름들(engine-*.yml). */
 export const calleesOf = (text) => [...text.matchAll(/uses: (?:\.|[\w.-]+\/[\w.-]+)\/\.github\/workflows\/(engine-[\w-]+\.ya?ml)/g)].map((m) => m[1]);
+
+/** 워크플로가 pull_request_target으로 깨어나는지(on: 아래 키 또는 on: 한 줄 목록). 공개 저장소에서는 2026-12-02부터 GitHub이 막는다. */
+export const usesPrTarget = (text) => /^\s+pull_request_target\s*:|^on:.*\bpull_request_target\b/m.test(text.replace(/#.*$/gm, ""));

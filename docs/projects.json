@@ -28,12 +28,20 @@
       "usage.yml",
       "idea-review.yml",
       "retro.yml",
-      "canary.yml"
+      "canary.yml",
+      "keeper.yml"
     ],
     "optionalWorkflows": [
       "deploy.yml"
     ],
-    "designSkill": ".claude/skills/impeccable"
+    "designSkill": ".claude/skills/impeccable",
+    "commonTools": [
+      ".claude/skills/verification-loop",
+      ".claude/skills/tdd-workflow",
+      ".claude/agents/build-error-resolver.md",
+      ".claude/agents/react-build-resolver.md"
+    ],
+    "commonToolsNote": "2.24.0: 모든 프로젝트 공통 도구(ecc/ecc.lock.json). sync-engine이 복사, check-projects T1·설정 점검 G5가 빠짐을 알림. 프로젝트 전용 스킬은 각 저장소 .claude/skills와 impact-map skillPaths로."
   },
   "projects": [
     {

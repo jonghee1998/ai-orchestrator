@@ -18,7 +18,7 @@ function fakeGitHub() {
   const ts = () => new Date((clock = Math.max(clock + 1, Date.now()))).toISOString();
   db.later = async () => { while (Date.now() <= clock) await new Promise((r) => setTimeout(r, 5)); };
   const json = (status, body) => new Response(body === undefined ? null : JSON.stringify(body), {
-    status, headers: { "content-type": "application/json" },
+    status, headers: { "content-type": "application/json", ...(db.tokenExpiry ? { "github-authentication-token-expiration": db.tokenExpiry } : {}) },
   });
 
   db.newIssue = (body, user = OWNER, extra = {}) => {
@@ -42,7 +42,29 @@ function fakeGitHub() {
     const paged = (arr) => json(200, page > 1 ? [] : arr);
     let m;
 
+    // 2.23.2 토큰 점검: db.tokenDeny = 권한 이름 Set(이 토큰이 못 쓰는 것). 틀린 본문은 권한이 있으면 422.
+    const denied = (perm) => db.tokenDeny?.has(perm) && method !== "GET";
+    const flaky = (perm) => db.tokenFlaky?.has(perm) && method !== "GET";
+    if (p === "/git/refs" && method === "POST" && flaky("Contents")) return json(502, { message: "Bad Gateway" });
+    if (p === "/issues" && method === "GET" && db.failTokenLookup && u.searchParams.get("labels") === "orch:token") return json(500, { message: "Server Error" });
+    if (p === "/issues" && method === "POST") {
+      if (denied("Issues")) return json(403, { message: "Resource not accessible by personal access token" });
+      if (!body?.title) return json(422, { message: "title wasn't supplied" });
+      return json(201, db.newIssue(body.body, OWNER, { title: body.title, labels: (body.labels ?? []).map((name) => ({ name })) }));
+    }
+    if (p === "/pulls" && method === "POST" && (denied("Pull requests") || !body?.head)) return json(denied("Pull requests") ? 403 : 422, {});
+    if (p === "/git/refs" && method === "POST" && (denied("Contents") || body?.ref === "refs/heads/orch-token-probe")) return json(denied("Contents") ? 403 : 422, {});
     if (p === "/graphql") return json(200, { data: { repository: { pullRequest: { reviewThreads: { nodes: [] } } } } });
+    // 2.23.7 설정 점검(G5): 허브 목록·main 보호 규칙·라벨 목록. db.registry 기본 = 이 저장소 없음(규칙 점검 안 함).
+    if (p === "/repos/jonghee1998/ai-orchestrator/contents/docs/projects.json") {
+      if (db.failRegistry) return json(500, { message: "Server Error" });
+      return json(200, { content: Buffer.from(JSON.stringify(db.registry ?? { projects: [] })).toString("base64") });
+    }
+    if (p === "/rules/branches/main") return json(200, db.mainRules ?? []);
+    // 2.24.0 공통 도구 점검: db.claudeDirs = { ".claude/skills": [이름…], ".claude/agents": [파일…] } (없으면 404 = 설치 안 됨)
+    if ((m = /^\/contents\/(\.claude\/(?:skills|agents))$/.exec(p))) return db.claudeDirs?.[m[1]] ? json(200, db.claudeDirs[m[1]].map((name) => ({ name }))) : json(404, {});
+    if (p === "/branches/main") return json(200, db.mainBranch ?? { name: "main", protected: false });
+    if (p === "/labels" && method === "GET") return paged([...db.labels].map((name) => ({ name })));
     if (p === "/labels" && method === "POST") {
       if (db.labels.has(body.name)) return json(422, { message: "exists" });
       db.labels.add(body.name); return json(201, {});
@@ -153,7 +175,7 @@ function fakeGitHub() {
 const { db, handler } = fakeGitHub();
 globalThis.fetch = handler;
 Object.assign(process.env, {
-  GITHUB_REPOSITORY: "o/r", ORCH_LOCK_POLL_MS: "5", BOT_PAT: "pat", READ_TOKEN: "ro", GITHUB_RUN_ID: "9", GITHUB_SERVER_URL: "https://gh",
+  GITHUB_REPOSITORY: "o/r", ORCH_LOCK_POLL_MS: "5", ORCH_LOCK_SETTLE_MS: "0", BOT_PAT: "pat", READ_TOKEN: "ro", GITHUB_RUN_ID: "9", GITHUB_SERVER_URL: "https://gh",
   ORCH_RETRY_WAITS_MS: "0,0,0",
 });
 delete process.env.GITHUB_OUTPUT;
@@ -1384,6 +1406,137 @@ test("auto mode: two watchdogs at the same moment start a queued plan once (fres
   });
 });
 
+// ---- 2.23.5: 자동 모드에서 멈춘 run 재개도 저장소에 하나씩 (Quant 멈춘 계획 9개를 한꺼번에 재개하면 모두 동시에 돌 뻔함)
+/** Start a plan in auto mode, fail it 3 times so it stops, and (optionally) age the stop past 30 min so it is parked. */
+async function blockedRun({ parked = true } = {}) {
+  const x = db.newIssue(plan(1));
+  await fire("issues", { action: "labeled", label: { name: "orch:go" }, sender: { login: "o" }, issue: x });
+  for (let i = 0; i < 3; i++) await publish(x.number, "implement", 1, { WORK_RESULT: "failure" });
+  assert.equal(state(x.number).status, "blocked");
+  if (parked) db.issues[x.number].body = db.issues[x.number].body.replace(/<!-- orch-state:v1 .* -->/, C.stateMarker({ ...state(x.number), blockedAt: new Date(Date.now() - 31 * 60000).toISOString() }));
+  return x;
+}
+const goAgain = (x) => fire("issues", { action: "labeled", label: { name: "orch:go" }, sender: { login: "o" }, issue: db.issues[x.number] });
+
+test("auto mode: resuming stopped runs waits while another run is active and resumes one at a time (2.23.5)", async () => {
+  await withSwitches({ ORCH_AUTO: "on" }, async () => {
+    closeOthers();
+    const a = await blockedRun();
+    const b = await blockedRun();
+    const c = db.newIssue(plan(1));
+    await goAgain(c);
+    assert.equal(state(c.number).status, "implementing", "parked runs a and b do not block a fresh start");
+    const before = db.dispatches.length;
+    await goAgain(a);
+    await goAgain(b);
+    for (const x of [a, b]) {
+      assert.equal(state(x.number).status, "blocked", "resume deferred, state untouched");
+      assert.ok(labels(x.number).includes("orch:wait") && labels(x.number).includes("orch:blocked"));
+      assert.match(db.comments[x.number].at(-1).body, new RegExp(`#${c.number}이 끝나면 재개`));
+    }
+    assert.equal(db.dispatches.length, before, "nothing dispatched for the deferred resumes");
+    // c ends -> only the oldest deferred resume (a) goes; b keeps waiting behind it
+    await fire("issues", { action: "labeled", label: { name: "orch:cancel" }, sender: { login: "o" }, issue: db.issues[c.number] });
+    assert.notEqual(state(a.number).status, "blocked", "a resumed");
+    assert.ok(labels(a.number).includes("orch:run") && !labels(a.number).includes("orch:wait") && !labels(a.number).includes("orch:blocked"));
+    assert.match(db.comments[a.number].map((m) => m.body).join("\n"), new RegExp(`#${c.number}이 끝나 재개`));
+    assert.equal(state(b.number).status, "blocked");
+    assert.ok(labels(b.number).includes("orch:wait"), "b still waits: a is now running");
+    // a ends -> b resumes
+    await fire("issues", { action: "labeled", label: { name: "orch:cancel" }, sender: { login: "o" }, issue: db.issues[a.number] });
+    assert.notEqual(state(b.number).status, "blocked", "b resumed after a ended");
+    assert.ok(!labels(b.number).includes("orch:wait"));
+  });
+});
+
+test("auto mode: a deferred resume does not count as running, and cancelling it clears the queue label (2.23.5)", async () => {
+  await withSwitches({ ORCH_AUTO: "on" }, async () => {
+    closeOthers();
+    const a = await blockedRun();
+    const c = db.newIssue(plan(1));
+    await goAgain(c);
+    await goAgain(a);
+    assert.ok(labels(a.number).includes("orch:wait"));
+    await fire("issues", { action: "labeled", label: { name: "orch:cancel" }, sender: { login: "o" }, issue: db.issues[a.number] });
+    assert.equal(state(a.number).status, "cancelled");
+    assert.ok(!labels(a.number).includes("orch:wait"), "cancelled resume leaves the queue");
+    assert.equal(state(c.number).status, "implementing", "c untouched");
+  });
+});
+
+test("auto mode: a recent stop (not yet parked) still holds the queue for resumes (2.23.5)", async () => {
+  await withSwitches({ ORCH_AUTO: "on" }, async () => {
+    closeOthers();
+    const a = await blockedRun();
+    const b = await blockedRun({ parked: false }); // a parked, so b could start; b just stopped
+    await goAgain(a);
+    assert.equal(state(a.number).status, "blocked");
+    assert.ok(labels(a.number).includes("orch:wait"), "b stopped minutes ago and still counts as active");
+    await goAgain(b);
+    assert.notEqual(state(b.number).status, "blocked", "resuming the active run itself is not blocked by its own stop");
+  });
+});
+
+test("auto mode: two resumes at the same moment -> only one resumes, the other waits (start lock, 2.23.5)", async () => {
+  await withSwitches({ ORCH_AUTO: "on" }, async () => {
+    closeOthers();
+    const a = await blockedRun();
+    const b = await blockedRun();
+    await Promise.all([goAgain(a), goAgain(b)]);
+    const resumed = [a, b].filter((x) => state(x.number).status !== "blocked");
+    assert.equal(resumed.length, 1, "exactly one resumed");
+    const other = resumed[0] === a ? b : a;
+    assert.ok(labels(other.number).includes("orch:wait"));
+    assert.match(db.commits[db.refs["orch-lock/start"]].message, /^orch-lock-free /, "lock released");
+  });
+});
+
+test("auto mode: two deferred resumes of recent stops do not wait on each other (2.23.5)", async () => {
+  closeOthers();
+  // manual mode first: a and b stop minutes ago (not parked) while c keeps running
+  const mk = async () => { const x = db.newIssue(plan(1)); await goAgain(x); return x; };
+  const a = await mk(); const b = await mk(); const c = await mk();
+  for (const x of [a, b]) for (let i = 0; i < 3; i++) await publish(x.number, "implement", 1, { WORK_RESULT: "failure" });
+  await withSwitches({ ORCH_AUTO: "on" }, async () => {
+    await goAgain(a);
+    await goAgain(b);
+    assert.ok(labels(a.number).includes("orch:wait") && labels(b.number).includes("orch:wait"));
+    await fire("issues", { action: "labeled", label: { name: "orch:cancel" }, sender: { login: "o" }, issue: db.issues[c.number] });
+    assert.notEqual(state(a.number).status, "blocked", "a resumes: waiting b is not a running run");
+    assert.ok(labels(b.number).includes("orch:wait"), "b waits behind a");
+  });
+});
+
+test("auto mode: the same waiting stopped run resumed by two runs at once is resumed once (fresh read inside the start lock, 2.23.5)", async () => {
+  await withSwitches({ ORCH_AUTO: "on" }, async () => {
+    closeOthers();
+    const a = await blockedRun();
+    const c = db.newIssue(plan(1));
+    await goAgain(c);
+    await goAgain(a);
+    assert.ok(labels(a.number).includes("orch:wait"));
+    const before = db.dispatches.length;
+    // c ends while a patrol and a fresh orch:go on a all try to resume a at the same moment
+    db.issues[c.number].state = "closed";
+    await Promise.all([fire("schedule", {}), fire("schedule", {}), goAgain(a)]);
+    assert.notEqual(state(a.number).status, "blocked");
+    const mine = db.dispatches.slice(before).filter((d) => Number(d.issue) === a.number && d.mode === "implement");
+    assert.equal(mine.length, 1, "Step re-implement dispatched exactly once");
+    assert.equal(db.comments[a.number].filter((m) => m.body.includes("▶️ 재개: Step")).length, 1, "one resume notice");
+  });
+});
+
+test("manual mode (auto off): resumes are not queued", async () => {
+  const a = db.newIssue(plan(1));
+  await fire("issues", { action: "labeled", label: { name: "orch:go" }, sender: { login: "o" }, issue: a });
+  for (let i = 0; i < 3; i++) await publish(a.number, "implement", 1, { WORK_RESULT: "failure" });
+  const b = db.newIssue(plan(1));
+  await goAgain(b);
+  await goAgain(a);
+  assert.notEqual(state(a.number).status, "blocked");
+  assert.ok(!labels(a.number).includes("orch:wait"));
+});
+
 test("manual mode (auto off): plans still run side by side as before", async () => {
   const a = db.newIssue(plan(1));
   const b = db.newIssue(plan(1));
@@ -1567,19 +1720,24 @@ const workDispatches = (n) => db.dispatches.filter((d) => d.issue === String(n))
 const hx = (c) => c.repeat(40);
 const laneOf = (n, k) => state(n).lanes?.[k];
 
-test("S7: off by default and for plans without paths -> one step at a time as before", async () => {
+test("S7 2.23.3: on by default (2) with no variable, ORCH_PARALLEL=1 turns it off, plans without paths stay one step at a time", async () => {
+  const i0 = db.newIssue(lanePlan());
+  await go(i0);
+  assert.equal(state(i0.number).parallel, 2, "ORCH_PARALLEL unset -> default 2, no per-repo setup");
+  assert.ok(state(i0.number).lanes, "default -> lanes");
+  db.issues[i0.number].state = "closed";
   const i1 = db.newIssue(lanePlan());
-  await go(i1);
-  assert.equal(state(i1.number).lanes, null, "ORCH_PARALLEL unset -> no lanes");
+  await withSwitches({ ORCH_PARALLEL: "1" }, async () => { await go(i1); });
+  assert.equal(state(i1.number).lanes, null, "ORCH_PARALLEL=1 -> no lanes");
   assert.deepEqual(workDispatches(i1.number), ["implement:1"]);
-  await withSwitches({ ORCH_PARALLEL: "2" }, async () => {
+  {
     const i2 = db.newIssue(plan(3));
     await go(i2);
     assert.equal(state(i2.number).lanes, null, "no paths -> sequential");
     assert.ok(db.comments[i2.number].some((c) => /동시 실행 안 됨: 스텝 1·2·3에 `paths`가 없어/.test(c.body)), "2.23.1: the start comment says why");
     assert.deepEqual(workDispatches(i2.number), ["implement:1"]);
     db.issues[i2.number].state = "closed";
-  });
+  }
   db.issues[i1.number].state = "closed";
 });
 
@@ -1624,6 +1782,7 @@ test("S7: two steps with separate paths run at once -> both pass -> the step tha
     const fin = state(n);
     assert.equal(fin.status, "finalizing");
     assert.equal(fin.lanes, null, "lanes cleared before the final PR");
+    assert.equal(fin.parallel, 2, "2.23.3: parallel stays in the run state to the end (the canary reads it to pass)");
     assert.deepEqual(fin.passed, { 1: pr1, 2: pr2, 3: pr3 });
     assert.match(db.issues[fin.finalPr].body, /완공 보고서/);
     db.issues[n].state = "closed";
@@ -1645,6 +1804,44 @@ test("S7: two lanes passing at the same moment both count, and the next step sta
     assert.deepEqual(Object.keys(state(n).lanes), ["3"]);
     assert.equal(workDispatches(n).filter((d) => d === "implement:3").length, 1, "step 3 dispatched once");
     assert.match(db.commits[db.refs[`orch-lock/run-${n}`]].message, /^orch-lock-free /, "run lock released");
+    db.issues[n].state = "closed";
+  });
+});
+
+test("2.23.6: a lane's PR record overwritten by a racing save is written again at once (no 15-minute stall until R6)", async () => {
+  // sandbox #52: both lanes saved at the same moment, lane 1's 'reviewing / PR' record was overwritten by lane 2's save
+  // (same rev), so PR #54 got no review until the patrol's R6 found it 21 minutes later.
+  await withSwitches({ ORCH_PARALLEL: "2" }, async () => {
+    const issue = db.newIssue(lanePlan());
+    const n = issue.number;
+    await go(issue);
+    db.refs[C.stepBranch(n, 1)] = hx("1f").slice(0, 40);
+    const real = globalThis.fetch;
+    let dropped = 0;
+    globalThis.fetch = async (url, opts = {}) => {
+      const before = db.issues[n]?.body;
+      const res = await real(url, opts);
+      if (!dropped && opts.method === "PATCH" && new URL(String(url)).pathname.endsWith(`/issues/${n}`) &&
+          /"1":\{"status":"reviewing"/.test(JSON.parse(opts.body).body ?? "")) {
+        dropped++;
+        const old = C.readState(before), rev = C.readState(db.issues[n].body).rev;
+        db.issues[n].body = before.replace(C.stateMarker(old), C.stateMarker({ ...old, rev }));   // the other lane's write, same rev
+      }
+      return res;
+    };
+    const saved = process.env.ORCH_READ_WAIT_MS;
+    process.env.ORCH_READ_WAIT_MS = "0";
+    try { await publish(n, "implement", 1); } finally {
+      globalThis.fetch = real;
+      if (saved === undefined) delete process.env.ORCH_READ_WAIT_MS; else process.env.ORCH_READ_WAIT_MS = saved;
+    }
+    assert.equal(dropped, 1, "the racing overwrite happened");
+    const pr = Object.values(db.issues).find((i) => i.pull_request && C.parsePrMarker(i.body)?.issue === n && C.parsePrMarker(i.body)?.step === 1);
+    assert.ok(pr, "step 1 PR opened");
+    assert.equal(laneOf(n, 1).status, "reviewing", "the lost record is written again");
+    assert.equal(laneOf(n, 1).pr, pr.number);
+    assert.equal(laneOf(n, 2).status, "implementing", "the other lane is untouched");
+    assert.equal(db.comments[n].filter((c) => c.body.includes(`PR #${pr.number}을 열었습니다`)).length, 1, "one notice, not two");
     db.issues[n].state = "closed";
   });
 });
@@ -1791,4 +1988,152 @@ test("S7 2.23.1: a stale issue read inside the run lock is re-read; if it stays 
   } finally {
     for (const [k, v] of [["ORCH_READ_RETRIES", saved.r], ["ORCH_READ_WAIT_MS", saved.w]]) { if (v === undefined) delete process.env[k]; else process.env[k] = v; }
   }
+});
+
+test("2.23.7 setup check: labels are made; missing secrets and main rules open one orch:setup issue with links; old callers stay quiet; fixed -> closed", async () => {
+  const setupIssues = () => Object.values(db.issues).filter((i) => i.state === "open" && i.labels.some((l) => l.name === "orch:setup"));
+  const saved = { c: process.env.ORCH_HAS_CLAUDE_TOKEN, k: process.env.ORCH_HAS_CODEX_KEY };
+  const setEnv = (c, k) => { for (const [n, v] of [["ORCH_HAS_CLAUDE_TOKEN", c], ["ORCH_HAS_CODEX_KEY", k]]) { if (v == null) delete process.env[n]; else process.env[n] = v; } };
+  try {
+    db.labels.delete("orch:wait");
+    setEnv(null, null);
+    await fire("schedule", {});
+    assert.ok(db.labels.has("orch:wait"), "a missing engine label is made, not asked for");
+    assert.equal(setupIssues().length, 0, "old caller (secrets unknown) and an unregistered repo -> nothing to tell");
+
+    setEnv("no", "yes");
+    db.registry = { projects: [{ repo: "O/R", requiredChecks: ["test", "pii"] }] };
+    db.mainRules = [{ type: "deletion" }, { type: "required_status_checks", parameters: { required_status_checks: [{ context: "test" }] } }];
+    await fire("schedule", {});
+    await fire("schedule", {});
+    assert.equal(setupIssues().length, 1, "one issue, not one per patrol");
+    const body = setupIssues()[0].body;
+    assert.match(body, /CLAUDE_CODE_OAUTH_TOKEN/);
+    assert.match(body, /https:\/\/github\.com\/o\/r\/settings\/secrets\/actions\/new/);
+    assert.match(body, /강제 푸시 막기/);
+    assert.match(body, /필수 검사 `pii`/);
+    assert.match(body, /https:\/\/github\.com\/o\/r\/settings\/rules/);
+    assert.doesNotMatch(body, /CODEX_AUTH_KEY/, "a present secret is not listed");
+
+    setEnv("yes", "yes");
+    db.failRegistry = true;
+    await fire("schedule", {});
+    assert.equal(setupIssues().length, 1, "registry unreadable -> not taken as fixed");
+    db.failRegistry = false;
+
+    db.mainBranch = { name: "main", protected: true, protection: { enabled: true } };
+    await fire("schedule", {});
+    assert.equal(setupIssues().length, 1, "old-style protection with unreadable checks -> unknown, kept open");
+
+    // 예전 방식 보호(Settings → Branches)로 고쳐도 닫힌다(Claude 대체 검수 #496).
+    db.mainRules = [];
+    db.mainBranch = { name: "main", protected: true, protection: { enabled: true, required_status_checks: { contexts: ["pii", "test"] } } };
+    await fire("schedule", {});
+    assert.equal(setupIssues().length, 0, "fixed (old-style protection) -> closed by the next patrol");
+
+    // 2.24.0: 공통 도구가 빠진 프로젝트도 같은 Issue로 알린다(모든 프로젝트 같은 도구).
+    db.registry = { engine: { commonTools: [".claude/skills/verification-loop", ".claude/agents/build-error-resolver.md"] }, projects: [{ repo: "O/R", requiredChecks: ["test", "pii"] }] };
+    await fire("schedule", {});
+    assert.equal(setupIssues().length, 1);
+    assert.match(setupIssues()[0].body, /공통 도구 `\.claude\/skills\/verification-loop`·`\.claude\/agents\/build-error-resolver\.md`/);
+    db.claudeDirs = { ".claude/skills": ["verification-loop"], ".claude/agents": ["build-error-resolver.md"] };
+    await fire("schedule", {});
+    assert.equal(setupIssues().length, 0, "tools in place -> closed");
+  } finally {
+    setEnv(saved.c, saved.k);
+    db.registry = null; db.mainRules = null; db.mainBranch = null; db.failRegistry = false; db.claudeDirs = null;
+  }
+});
+
+test("2.23.2 token check: the patrol opens one orch:token issue for a missing permission or a near expiry, keeps it quiet, closes it when fixed", async () => {
+  const tokenIssues = () => Object.values(db.issues).filter((i) => i.state === "open" && i.labels.some((l) => l.name === "orch:token"));
+  await fire("schedule", {});
+  assert.equal(tokenIssues().length, 0, "a healthy token with no expiry header -> nothing");
+
+  db.tokenDeny = new Set(["Contents"]);
+  await fire("schedule", {});
+  await fire("schedule", {});
+  assert.equal(tokenIssues().length, 1, "one issue, not one per patrol");
+  assert.match(tokenIssues()[0].body, /Contents 쓰기 권한이 없습니다/);
+
+  db.tokenDeny = new Set();
+  db.tokenExpiry = new Date(Date.now() + 5 * 86_400_000).toISOString().replace("T", " ").replace(/\.\d+Z$/, " UTC");
+  await fire("schedule", {});
+  assert.equal(tokenIssues().length, 1);
+  assert.match(tokenIssues()[0].body, /만료됩니다\([45]일 남음\)/, "same issue now tells the expiry");
+  assert.doesNotMatch(tokenIssues()[0].body, /Contents/);
+
+  db.tokenExpiry = null;
+  await fire("schedule", {});
+  assert.equal(tokenIssues().length, 0, "fixed -> closed by the next patrol");
+
+  db.tokenDeny = new Set(["Issues"]);
+  await fire("schedule", {});
+  assert.equal(tokenIssues().length, 0, "cannot write issues -> only an ::error:: log (the engine itself fails visibly)");
+  db.tokenDeny = null;
+
+  // Codex #484: 확인 못 함(5xx)은 "고쳐짐"이 아니다 — 열린 경고를 닫지 않는다.
+  db.tokenDeny = new Set(["Contents"]);
+  await fire("schedule", {});
+  assert.equal(tokenIssues().length, 1);
+  db.tokenDeny = null; db.tokenFlaky = new Set(["Contents"]);
+  await fire("schedule", {});
+  assert.equal(tokenIssues().length, 1, "an inconclusive probe keeps the warning open");
+  db.tokenFlaky = null;
+
+  // Codex #484: 기존 경고를 못 읽으면 하나 더 열지 않는다.
+  db.tokenDeny = new Set(["Contents"]); db.failTokenLookup = true;
+  await fire("schedule", {});
+  assert.equal(tokenIssues().length, 1, "lookup failure -> no duplicate issue");
+  db.failTokenLookup = false; db.tokenDeny = null;
+  await fire("schedule", {});
+  assert.equal(tokenIssues().length, 0, "conclusive and healthy -> closed");
+});
+
+test("2.25.0 repeat guard: a second stop for the same reason opens one orch:alert issue (owner mentioned); auto plans wait until it is closed", async () => {
+  await withSwitches({ ORCH_AUTO: "on" }, async () => {
+    closeOthers();
+    const alerts = () => Object.values(db.issues).filter((i) => i.state === "open" && i.labels.some((l) => l.name === "orch:alert"));
+    const a = await blockedRun();
+    assert.equal(alerts().length, 0, "one stop is not a repeat");
+    assert.equal(state(a.number).blocks.length, 1, "the stop is recorded on the run");
+    const b = await blockedRun();
+    assert.equal(alerts().length, 1, "second stop for the same reason -> alert");
+    const c = await blockedRun();
+    assert.equal(alerts().length, 1, "still one alert issue, not one per stop");
+    const body = alerts()[0].body;
+    assert.match(body, /@o /, "the owner is mentioned so GitHub notifies them");
+    for (const x of [a, b, c]) assert.match(body, new RegExp(`#${x.number}\\b`));
+
+    // an auto plan written before the alert and approved (orch:go) while it is open waits instead of starting (review finding)
+    const q = db.newIssue(`${plan(1)}\n<!-- orch:auto-plan -->`);
+    await goAgain(q);
+    assert.equal(state(q.number), null, "not started");
+    assert.ok(labels(q.number).includes("orch:wait"), "queued behind the alert");
+    assert.match(db.comments[q.number].at(-1).body, /알림 #\d+이 열려 있어/);
+    q.state = "closed";
+    // a plan a person wrote still starts
+    const h = db.newIssue(plan(1));
+    await goAgain(h);
+    assert.equal(state(h.number)?.status, "implementing", "human plan not held");
+    await fire("issues", { action: "labeled", label: { name: "orch:cancel" }, sender: { login: "o" }, issue: db.issues[h.number] });
+    // an auto-made plan waiting in the queue is not started while the alert is open
+    const p = db.newIssue(`${plan(1)}\n<!-- orch:auto-plan -->`);
+    p.labels.push({ name: "orch:wait" });
+    await fire("schedule", {});
+    assert.equal(state(p.number), null, "auto plan held by the open alert");
+    // a person closes the alert after fixing the cause -> the next patrol starts it
+    alerts()[0].state = "closed";
+    await fire("schedule", {});
+    assert.equal(state(p.number)?.status, "implementing", "alert closed -> auto plan starts");
+  });
+});
+
+test("2.26.0 keeper: a repository_dispatch (orch-patrol) from the hub keeper runs the same patrol as the schedule", async () => {
+  closeOthers();
+  const pr = db.newIssue("pm pr", OWNER, { pull_request: {}, labels: [{ name: "orch:pm" }] });
+  const before = db.pmMerges ?? 0;
+  await fire("repository_dispatch", { action: "orch-patrol", client_payload: { tick: 3 } });
+  assert.equal((db.pmMerges ?? 0) - before, 1, "patrol rule G3 ran on the keeper's wake-up");
+  pr.state = "closed";
 });
