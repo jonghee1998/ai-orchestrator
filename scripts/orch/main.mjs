@@ -19,6 +19,7 @@ import { checkOwnToken } from "./token-check.mjs";
 import { checkSetup, ENGINE_LABELS, HUB } from "./setup-check.mjs";
 import { noteBlock, nextBlocks, reasonKey, openAlert, ALERT_LABEL } from "./repeat-guard.mjs";
 import { PLAN_MARK as AUTO_PLAN_MARK } from "./plan-next.mjs";
+import { previousReviews, planHash, autoNext, roundCap, MAX_ROUNDS } from "./plan-review.mjs";
 
 const env = process.env;
 const REPO = env.GITHUB_REPOSITORY;
@@ -1101,6 +1102,40 @@ async function ensureKeeper() {
   log("patrol G6: keeper was not running — dispatched");
 }
 
+/** G7: 멈춘 자동 계획 다시 잇기(판단은 reconcile.stalePlan, 여기는 읽고 실행만). */
+async function stalePlans() {
+  const plans = (await gh().all("/issues?state=open")).filter((i) => !i.pull_request && String(i.title ?? "").startsWith("[plan]"));
+  for (const issue of plans) {
+    if (R.stalePlan({ auto: SW().auto, issue, owner: OWNER, autoMark: AUTO_PLAN_MARK, hash: "x", next: { next: "go" } }) === null) continue;   // 싼 판정 먼저(댓글 읽기 전)
+    const comments = await gh().all(`/issues/${issue.number}/comments?per_page=100`);
+    const reviews = previousReviews(comments);
+    const last = reviews.at(-1);
+    const parsed = C.parsePlan(issue.body);
+    const plan = parsed.ok ? parsed.plan : null;
+    const a = R.stalePlan({
+      auto: SW().auto, issue, owner: OWNER, autoMark: AUTO_PLAN_MARK, reviews,
+      retries: R.staleRetries(comments, OWNER),   // G7 댓글은 소유자 토큰(gh())으로 단다
+      hash: plan ? planHash(plan) : null,
+      next: last && ["OK", "REVISE"].includes(last.verdict) ? autoNext({ review: last, round: last.round, auto: true, plan }) : null,   // 실패한 감사(ERROR)는 판정이 아님 — plan-review 실행처럼 next 없음
+      roundsLeft: reviews.length < MAX_ROUNDS && !(last && plan && reviews.length >= roundCap(plan, last.findings, last.verdict)),
+    });
+    if (!a) continue;
+    const n = issue.number;
+    log(`patrol G7: #${n} ${a.act} — ${a.reason}`);
+    if (a.act === "close") {
+      await gh().post(`/issues/${n}/comments`, { body: `${R.STALE_PLAN_MARK}\n🧹 순찰(G7): 이 자동 계획을 닫습니다 — ${a.reason}. 다음 계획을 새로 씁니다(지금 코드 기준).` });
+      await gh().patch(`/issues/${n}`, { state: "closed", state_reason: "not_planned" });
+      await dispatchNextPlan("멈춘 계획 닫음");
+      continue;
+    }
+    const what = { review: "감사를 다시 부릅니다", revise: "수정(plan-revise)을 다시 부릅니다", go: "시작(`orch:go`)을 붙입니다" }[a.act];
+    await gh().post(`/issues/${n}/comments`, { body: `${R.STALE_PLAN_MARK}\n🔁 순찰(G7): ${a.reason} — ${what}.` });
+    if (a.act === "review") await ro().post("/actions/workflows/plan-review.yml/dispatches", { ref: "main", inputs: { issue: String(n) } });
+    if (a.act === "revise") await ro().post("/actions/workflows/plan-revise.yml/dispatches", { ref: "main", inputs: { issue: String(n), final: a.final ? "true" : "false" } });
+    if (a.act === "go") await gh().post(`/issues/${n}/labels`, { labels: [C.LABELS.go] });   // 소유자 토큰: 엔진은 소유자 라벨로만 시작
+  }
+}
+
 /** Auto mode: ask plan-next for the next plan (it re-checks everything itself, so extra calls are harmless). */
 async function dispatchNextPlan(why) {
   if (!SW().auto) return;
@@ -1138,7 +1173,7 @@ async function watchdog() {
   // 그래도 할 일이 없으면 plan-next가 다음 계획을 정한다(놓친 디스패치·쉬는 시간 끝).
   const active = issues.some((i) => !i.pull_request && !C.isParked(i) && !isWaiting(i));
   const pmPrs = (await gh().all(`/issues?labels=${encodeURIComponent("orch:pm")}&state=open`)).filter((i) => i.pull_request).length;
-  for (const a of R.reconcileRepo({ auto: SW().auto, active, pmPrs, hasToken: !!env.BOT_PAT, hub: REPO === HUB && !SW().paused })) {
+  for (const a of R.reconcileRepo({ auto: SW().auto, active, pmPrs, hasToken: !!env.BOT_PAT, hub: REPO === HUB && !SW().paused, gated: !!C.gateReason(SW()) })) {
     log(`patrol ${a.rule}: ${a.act}`);
     if (a.act === "startWaiting") await startWaiting(null).catch((e) => log(`startWaiting failed: ${e.message}`));
     // G2: G1이 계획을 시작했으면 그 계획이 열린 [plan]이므로 plan-next를 부르지 않는다.
@@ -1150,6 +1185,8 @@ async function watchdog() {
     // G5 (2.23.7): 빠진 설정(Secret 있음·main 보호 규칙·엔진 라벨). 라벨은 만들고, 나머지는 고칠 곳 링크와 함께 orch:setup Issue.
     // G6 (2.26.0): 허브에서만. 순찰 지킴이(keeper.yml)가 돌고 있지 않으면 다시 띄운다 — cron·자기 호출과 함께 세 겹.
     if (a.act === "keeperCheck") await ensureKeeper().catch((e) => log(`keeper check failed: ${e.message}`));
+    // G7 (2.63.0): 시작 전 자동 계획이 멈췄으면(감사·수정·시작 실행이 취소·실패) 마지막 감사대로 다시 부르고, 안 되면 닫고 새 계획.
+    if (a.act === "stalePlans") await stalePlans().catch((e) => log(`stale plan check failed: ${e.message}`));
     if (a.act === "setupCheck") await checkSetup({ gh: gh(), repo: REPO, codex: SW().codex, log }).catch((e) => log(`setup check failed: ${e.message}`));
   }
 }

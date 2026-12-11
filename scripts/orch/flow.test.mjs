@@ -5,6 +5,8 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import * as C from "./core.mjs";
+import { planHash } from "./plan-review.mjs";
+import { PLAN_MARK as AUTO_PLAN } from "./plan-next.mjs";
 
 const OWNER = { login: "owner", id: 1, type: "User" };
 const CODEX = { login: C.CODEX_BOT.login, id: C.CODEX_BOT.id, type: "Bot" };
@@ -166,6 +168,8 @@ function fakeGitHub() {
     if (p === "/actions/workflows/final-sync.yml/dispatches") { (db.syncs ??= []).push(body.inputs); return json(204); }
     if (p === "/actions/workflows/wait.yml/dispatches") { (db.waits ??= []).push(body.inputs); return json(204); }
     if (p === "/actions/workflows/plan-next.yml/dispatches") { db.nexts = (db.nexts ?? 0) + 1; return json(204); }
+    if (p === "/actions/workflows/plan-review.yml/dispatches") { (db.planReviews ??= []).push(body.inputs); return json(204); }
+    if (p === "/actions/workflows/plan-revise.yml/dispatches") { (db.planRevises ??= []).push(body.inputs); return json(204); }
     if (p === "/actions/workflows/pm-unblock.yml/dispatches") { (db.unblocks ??= []).push(body.inputs); return json(204); }
     if (p === "/actions/workflows/pm-merge.yml/dispatches") { db.pmMerges = (db.pmMerges ?? 0) + 1; return json(204); }
     if ((m = /^\/actions\/runs\/(\d+)$/.exec(p))) return db.runs?.[m[1]] ? json(200, db.runs[m[1]]) : json(404, {});
@@ -2221,3 +2225,46 @@ test("2.26.0 keeper: a repository_dispatch (orch-patrol) from the hub keeper run
   assert.equal((db.pmMerges ?? 0) - before, 1, "patrol rule G3 ran on the keeper's wake-up");
   pr.state = "closed";
 });
+
+test("G7 (2.63.0): 감사 '수정 필요' 뒤 수정 실행이 사라진 자동 계획 — 순찰이 다시 부르고, 두 번 뒤엔 닫고 새 계획", async () => {
+  await withSwitches({ ORCH_AUTO: "on" }, async () => {
+    closeOthers();
+    const BOT = { login: "github-actions[bot]", id: 41898282, type: "Bot" };
+    const hours = (h) => new Date(Date.now() - h * 3600000).toISOString();
+    const body = `${AUTO_PLAN}\n${plan(3)}`;   // 스텝 3개: 감사 3라운드짜리(작은 계획이면 바로 마지막 라운드)
+    const issue = db.newIssue(body, OWNER, { title: "[plan] 멈춘 계획", updated_at: hours(3) });
+    const n = issue.number;
+    const p = C.parsePlan(body).plan;
+    db.addComment(n, `<!-- orch-plan-review:v1 ${JSON.stringify({ round: 1, hash: planHash(p), verdict: "REVISE", reviewer: "claude", findings: [{ step: 1, severity: "medium", body: "x" }] })} -->`, BOT);
+    const nexts = db.nexts ?? 0;
+    await fire("schedule", {});
+    assert.deepEqual(db.planRevises?.at(-1), { issue: String(n), final: "false" }, "수정을 다시 부름");
+    assert.ok(db.comments[n].some((c) => /^🔁 순찰\(G7\)/m.test(c.body)));
+    assert.equal(db.issues[n].state, "open");
+    issue.updated_at = hours(1);                // 방금 다시 불렀으니 기다림
+    await fire("schedule", {});
+    assert.equal(db.planRevises.length, 1, "변화가 2시간 안이면 다시 부르지 않음");
+    issue.updated_at = hours(3);
+    await fire("schedule", {});
+    assert.equal(db.planRevises.length, 2, "두 번째");
+    issue.updated_at = hours(3);
+    await fire("schedule", {});
+    assert.equal(db.planRevises.length, 2, "다시 부르기는 두 번까지");
+    assert.equal(db.issues[n].state, "closed", "그래도 멈추면 닫음");
+    assert.ok(db.comments[n].some((c) => /^🧹 순찰\(G7\)/m.test(c.body)));
+    assert.equal(db.nexts, nexts + 1, "새 계획을 부름");
+
+    // 사람이 쓴 계획은 며칠 멈춰도 그대로
+    const human = db.newIssue(plan(1), OWNER, { title: "[plan] 사람 계획", updated_at: hours(200) });
+    await fire("schedule", {});
+    assert.equal(db.issues[human.number].state, "open");
+    human.state = "closed";
+
+    // 6일 멈춘 계획(2026-12-05 ai-teaching #155): 바로 닫고 새로
+    const old = db.newIssue(body, OWNER, { title: "[plan] 오래된 계획", updated_at: hours(144) });
+    await fire("schedule", {});
+    assert.equal(db.issues[old.number].state, "closed");
+    assert.equal(db.nexts, nexts + 2);
+  });
+});
+

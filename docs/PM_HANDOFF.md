@@ -5,7 +5,8 @@ _마지막 갱신: 2026-12-11 (KST)_
 새 대화를 시작하면 PM(Claude)은 이 파일, 사용자 지침 장부 `docs/pm/rules.md`, 각 프로젝트 저장소의 `docs/PM_HANDOFF.md`를 먼저 읽는다. 사용자가 새 지침(일정·하지 마·방식)을 주면 그 자리에서 장부에 원문으로 한 줄 넣고, 주간 점검은 `docs/pm/weekly-review.md`에 남긴다.
 
 ## 현재 상태
-- 상황판 v2.62.0 (엔진 <!-- gen:engine-version -->2.61.0<!-- /gen:engine-version -->). 최근 반영 내용:
+- 상황판 v2.63.0 (엔진 <!-- gen:engine-version -->2.63.0<!-- /gen:engine-version -->). 최근 반영 내용:
+  - 2.63.0 / 엔진 2.63.0 "멈춘 자동 계획": 순찰 G7 — 시작 전 자동 계획이 2시간째 그대로면 마지막 감사대로 다시 부르고(2번), 안 되거나 24시간 넘으면 닫고 새 계획. 소유자 Issue만, 횟수는 소유자 댓글만, `orch:wait`은 제외, 일시정지·작업 시간대 밖에는 쉼, 감사 실패 뒤에는 바로 닫음(검토 반영).
   - 2.62.0 "사용자 지침 장부·PM 주간 점검": `docs/pm/rules.md`(지침 원문·지키는 방법·확인), `docs/pm/weekly-review.md`(날짜별 점검, 플러그인은 네 칸 양식). `scripts/pm-ledger.mjs`를 주간 회고가 읽어 지난 PM 제안 반영률·지침 어김(자동 6종 + 수동 기록)을 지표 표·본문에. 엔진 코드는 그대로.
   - 2.61.0 / 엔진 2.61.0 "구현 테스트 시간": 구현·수정 프롬프트 `core.IMPL_TESTS`(관련 테스트만, 끝에 전체 한 번 앞에서·timeout 10분), Claude 단계 `BASH_DEFAULT_TIMEOUT_MS` 10분·`ScheduleWakeup`/`CronCreate` 금지, 도구 규칙 4번(나중에 깨우기·안 읽은 백그라운드 검증 = 위반). 퀀트 구현 1회 16~20분 중 대부분이 전체 테스트 대기였음(12-11 로그 6건). 검수·재검수·Codex 검수 프롬프트도 `core.REVIEW_TESTS`(관련 테스트만, 전체는 CI). 스텝 PR "도구 사용" 줄에 `권한에 막힌 호출`(`tools.deniedCalls`, 도구·명령 첫 낱말만).
   - 2.54.0 "건강검진이 이미 고친 실패는 안 셈": `health.mjs` `failGroups`·`fixedFailIds` — 실패를 워크플로(시작조차 못 한 startup_failure)나 워크플로·브랜치(그 밖) 묶음으로 모아, 가장 늦은 실패 뒤 같은 묶음에 성공한 실행이 있으면 "다시 성공"으로 빼고 남은 실패만 3건 이상일 때 🟡(뺀 수는 괄호). 묶음 확인은 최대 40번, 읽기 실패·초과는 실패로 둠. 밤샘 실측: 허브 48·퀀트 39·대시보드 19건이 모두 이미 고친 실패(지난 오전 pull_request_target 시작 실패 등)라 🟡이 사라짐.
@@ -92,6 +93,7 @@ _마지막 갱신: 2026-12-11 (KST)_
 - Supabase 무료 플랜은 계정 전체에서 활성 프로젝트 2개까지다. 지금 활성: ai-orchestrator(Personal-os 조직), Personal-dashboard 운영. 개발용 프로젝트는 일시정지 상태다.
 
 ## 장애·원인
+- 2026-12-05~11: ai-teaching 자동 계획 #155가 감사 '수정 필요' 뒤 수정 실행 취소로 6일 멈춰 다음 계획을 막음. 원인: 순찰이 시작 전 계획을 보지 않음. 조치: 엔진 2.63.0 G7. 재발 방지: `reconcile.test` G7, `flow.test` G7.
 - 2026-12-11: Quant 구조 문서(`architecture.json`)가 11-25 이후 안 바뀌어 새 모듈 7개(kr·tax·dl·forecast·brief·app/news·app/lab)가 상황판 구조 탭에 없었음. PD도 `components/dashboard`·`lib/card-bill` 빠짐. 원인: 영향 규칙 `must`는 여러 문서 중 하나만 바뀌어도 통과하고, 새 폴더를 보는 규칙이 없었음. 조치: 엔진 2.27.0 구조 지도(새 모듈은 구조 문서에 경로 필수). 재발 방지: `doc-sync.test` 구조 지도 2개, `check-projects` D4.
 - 2026-12-11: 새 화면을 만들 때 화면 테스트가 그 화면을 열도록 하는 규칙이 없었음(ai-teaching 관리자 화면 3개 안 엶, Quant는 화면 테스트 자체 없음). 조치: 엔진 2.46.0 새 화면은 화면 테스트에. 재발 방지: `screen-routes.test` 4개, `check-projects` U3.
 - 2026-12-11: 7일 동안 최종 PR 합치기에서 ⛔ "405 Merge already in progress" 5건이 났고 곧 🏁 완료가 와서 거짓 경보였음. 원인: 같은 PR을 다른 실행이 합치는 중이면 GitHub이 405를 주는데 엔진이 바로 멈춤 처리. 조치: 엔진 2.26.1 잠깐 다시 확인 후 안 막음. 같은 판에서 pytest만 돌린 스텝이 도구 규칙 "검증 안 함"으로 잘못 걸릴 수 있던 것(2.20.0부터)도 고침. 재발 방지: `flow.test` "2.26.1", `tools.test` Python 명령, 변이 확인.
