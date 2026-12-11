@@ -1222,6 +1222,29 @@ test("auto mode: orch:go on a blocked final conflict returns to the automatic pa
   });
 });
 
+// 2.81.1: Quant #363 — 자동 모드에서 최종 PR CI 실패로 멈춘 run을 재개하면 '사용자 반영 대기'로 갔다가 순찰이 6분 뒤 자동으로 되돌렸다.
+test("auto mode (2.81.1): orch:go on a final block that is not a conflict goes straight to the automatic path", async () => {
+  closeOthers();
+  const issue = db.newIssue(plan(1));
+  const n = issue.number;
+  await fire("issues", { action: "labeled", label: { name: "orch:go" }, sender: { login: "o" }, issue });
+  db.refs[C.stepBranch(n, 1)] = sha("8");
+  await publish(n, "implement", 1);
+  ciPass(sha("8"));
+  await codexSays(state(n).pr, sha("8"), "completed", false);
+  const final = db.issues[state(n).finalPr];
+  db.checks[final.head.sha] = [{ name: "test", status: "completed", conclusion: "failure", html_url: "u" }];
+  await ciDone(final.number);
+  assert.equal(state(n).blockKind, "final");
+  assert.doesNotMatch(state(n).reason ?? "", /충돌/);
+  await withSwitches({ ORCH_AUTO: "on" }, async () => {
+    await fire("issues", { action: "labeled", label: { name: "orch:go" }, sender: { login: "o" }, issue: db.issues[n] });
+    assert.notEqual(state(n).status, "awaiting_merge", "auto mode does not park the run for the owner");
+    assert.ok(!db.comments[n].some((c) => /사용자 반영 대기로 바꿨습니다/.test(c.body)), "no 'waiting for the owner' comment");
+    assert.ok(db.comments[n].some((c) => /자동 모드라 자동 반영 경로로/.test(c.body)));
+  });
+});
+
 test("usage limit: failed work with a reset time waits (no block) and resumes only after the reset", async () => {
   process.env.ORCH_CODEX_DEV = "off";   // Codex not allowed to develop → wait for Claude
   try { await usageWaitScenario(); } finally { delete process.env.ORCH_CODEX_DEV; }

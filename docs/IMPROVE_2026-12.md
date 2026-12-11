@@ -469,3 +469,8 @@ _작성: 2026-12-11 PM(Claude). 근거: 구조 진단 문서(2026-12-11), 회고
 - 엔진 2.81.0: `engine-final-sync.yml`이 `git -c merge.conflictStyle=diff3 merge`로 합치고, `final-sync.mjs resolve`가 파일마다 `autoResolver`로 해결기를 고른다 — 패치노트는 `resolvePatchNotes`(diff3 공통 조상 구간은 무시, 결과 같음), `*.md`는 `resolveMarkdownAdds`(모든 충돌 구간의 공통 조상이 비었을 때만 우리 쪽→main 쪽, 아니면 거절). 그 밖의 파일·고치기 충돌은 전처럼 AI. run에 고정된 엔진이 이전 판이면(`final-sync.mjs diff3`이 0이 아니면) 예전 방식으로 합친다 — 이전 판 패치노트 정리는 조상 구간을 거절하므로. 합친 뒤 CI가 다시 돌아 `gen-docs --check`·문서 테스트가 결과를 다시 본다.
 - 재발 방지: `final-sync.test`(실제 git으로 덧붙이기 → 합쳐지고 표시 없음, 같은 줄 고치기 → 거절, 워크플로가 diff3로 합치는지), `core.test`(조상 구간 있음·없음·미완 구간·떠도는 표시·코드 파일 거절, diff3 패치노트 결과 같음). 변이: diff3 빼기 1 fail, Markdown 해결기 끄기 2 fail, 조상 검사 빼기 2 fail, 패치노트 diff3 거절 1 fail.
 - 같은 PR: 새 테스트 파일을 `npm test` 목록에 안 넣으면 CI가 그 파일을 안 돌린 채 통과한다(이번에 `final-sync.test`로 겪음). `scripts/test-list.test.mjs`가 `scripts/**/*.test.mjs`가 모두 `npm test`나 `ci.yml` 단계에 있는지 본다. 변이: 목록에서 하나 빼면 1 fail.
+
+## 최종 묶음 재개 때 헛기다림 (2026-12-12, 밤샘 점검 — 병목)
+- 실측: 자동 모드에서 최종 PR 문제(충돌 아님, 예: 최종 CI 실패)로 멈춘 run을 `orch:go`로 재개하면 "사용자 반영 대기로 바꿨습니다"(awaiting_merge) → 순찰 R9 `autoFinal`이 "자동 반영합니다"(finalizing)로 되돌렸다. 12-04~12-11 7번(ai-teaching #45·#131 두 번·#225·#226, Quant #363 두 번), 간격 1·5·6·36·36·42·89분.
+- 엔진 2.81.1: 재개 시 자동 모드면 이유와 상관없이 `finalizing`. 자동 모드가 아니면 전처럼 충돌·낮은 위험만 자동.
+- 재발 방지: `flow.test` 2.81.1(자동 모드 + 최종 CI 실패 멈춤 → 재개하면 awaiting_merge가 아니고 '사용자 반영 대기' 댓글이 없음). 변이: 예전 조건으로 되돌리면 1 fail.
