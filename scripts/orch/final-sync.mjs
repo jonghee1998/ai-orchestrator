@@ -1,5 +1,6 @@
 // final-sync.yml helpers.
 //   node final-sync.mjs resolve <file...>   → resolve allowed conflicts in place (exit 1 if not safe)
+//   node final-sync.mjs diff3                → exit 0: this engine resolves diff3 markers (2.81.0)
 //   node final-sync.mjs report               → one PR comment with the result marker (GITHUB_TOKEN, PR, HEAD, OK, FILES, RUN_URL)
 import fs from "node:fs";
 import * as C from "./core.mjs";
@@ -10,11 +11,15 @@ const env = process.env;
 
 if (cmd === "resolve") {
   for (const f of args) {
-    if (!C.AUTO_RESOLVE_FILES.includes(f)) { console.error(`not auto-resolvable: ${f}`); process.exit(1); }
-    const fixed = C.resolvePatchNotes(fs.readFileSync(f, "utf8"));
+    const resolve = C.autoResolver(f);
+    if (!resolve) { console.error(`not auto-resolvable: ${f}`); process.exit(1); }
+    const fixed = resolve(fs.readFileSync(f, "utf8"));
     if (fixed === null) { console.error(`unsafe conflict in ${f}`); process.exit(1); }
     fs.writeFileSync(f, fixed);
   }
+} else if (cmd === "diff3") {
+  // 2.81.0: engine-final-sync.yml asks this before merging; older engines exit 2 here → the yml keeps the default style.
+  process.exit(0);
 } else if (cmd === "report") {
   const ok = env.OK === "true";
   const files = (env.FILES ?? "").split(/\s+/).filter(Boolean).slice(0, 20);
