@@ -1053,8 +1053,8 @@ async function usageWaitScenario() {
   assert.equal(state(n).held.until, until);
   assert.match(state(n).held.reason, /사용량 한도/);
   assert.ok(!labels(n).includes("orch:blocked"));
-  assert.deepEqual(db.waits.at(-1), { until, issue: String(n) });
-  assert.ok(db.comments[n].some((c) => /한도가 풀리면 자동으로 이어갑니다/.test(c.body)));
+  assert.equal(db.waits, undefined, "no sleeping wait.yml job — the patrol resumes it (R5, 2.21.0)");
+  assert.ok(db.comments[n].some((c) => /한도가 풀리면 다음 순찰이 이어갑니다/.test(c.body)));
   await fire("schedule", {});
   assert.equal(db.dispatches.length, before, "watchdog before the reset does not dispatch");
   // reset time passes
@@ -1209,7 +1209,7 @@ test("Codex built + Codex reviewed while Claude limited → provisional; Claude 
   assert.deepEqual(st.recheck, [1]);
   assert.equal(db.reviews.length, reviews0, "Claude still limited → no review yet");
   assert.equal(st.held.until, until);
-  assert.equal(db.waits.at(-1).until, until, "wakes up when the limit resets");
+  assert.equal(db.waits, undefined, "no sleeping wait.yml job — the patrol re-checks after the reset (2.21.0)");
   const final = db.issues[st.finalPr];
   assert.match(final.body, /Codex \(임시\) → Claude 재검수/);
   assert.equal(final.merged_at ?? null, null);
@@ -1339,7 +1339,7 @@ test("auto mode: a second plan waits while one runs, starts when it ends; a park
     await publish(b.number, "implement", 1, { WORK_RESULT: "failure" });
     await publish(b.number, "implement", 1, { WORK_RESULT: "failure" });
     assert.equal(state(b.number).status, "blocked");
-    db.issues[b.number].body = db.issues[b.number].body.replace(/<!-- orch-state:v1 .* -->/, C.stateMarker({ ...state(b.number), updatedAt: new Date(Date.now() - 31 * 60000).toISOString() }));
+    db.issues[b.number].body = db.issues[b.number].body.replace(/<!-- orch-state:v1 .* -->/, C.stateMarker({ ...state(b.number), blockedAt: new Date(Date.now() - 31 * 60000).toISOString() }));
     await fire("schedule", {});
     assert.equal(state(c.number).status, "implementing", "a parked run does not hold the queue");
   });

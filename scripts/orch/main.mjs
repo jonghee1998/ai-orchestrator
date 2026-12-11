@@ -12,6 +12,7 @@ import * as C from "./core.mjs";
 import { client } from "./github.mjs";
 import { createLock } from "./lock.mjs";
 import { toolRulesReport } from "./tool-rules.mjs";
+import * as R from "./reconcile.mjs";
 
 const env = process.env;
 const REPO = env.GITHUB_REPOSITORY;
@@ -22,10 +23,7 @@ const RUN_URL = `${env.GITHUB_SERVER_URL ?? "https://github.com"}/${REPO}/action
 const gh = () => client(env.BOT_PAT, REPO);
 const ro = () => client(env.READ_TOKEN || env.BOT_PAT, REPO);
 
-const DIRECT_RETRY_MIN = 40;         // 2.17.0: direct Codex review requested but no verdict after this -> request once more
-const WORK_IDLE_MIN = 75;            // implementing/fixing without result
-const REVIEW_IDLE_MIN = 120;         // reviewing without verdict even after nudge
-const RECOVER_AFTER_MIN = 10;        // merged step PR still 'reviewing' this long -> the save was lost, finish the pass
+// 순찰 타이머는 reconcile.mjs의 TIMERS 한 곳에(2.21.0).
 const SELF_CHECKS = ["advance", "work", "publish"];
 
 // 2.16.0: 엔진 고정 — 재사용 워크플로가 받은 허브 엔진 SHA(ORCH_ENGINE_SHA)를 run 시작·재개 때 저장하고, 구현·검수·충돌 정리
@@ -36,7 +34,6 @@ const pinInputs = (run) => (/^[0-9a-f]{40}$/.test(run.state?.engineSha ?? "") ? 
 
 const now = () => new Date().toISOString();
 const SW = () => C.readSwitches(env);
-const minutesSince = (iso) => (iso ? (Date.now() - Date.parse(iso)) / 60000 : Infinity);
 const log = (...a) => console.log("[orch]", ...a);
 
 function setOutput(key, value) {
@@ -122,8 +119,7 @@ async function holdUntilLimit(run, mode, until) {
     return;
   }
   await save(run, { claudeLimitedUntil: until, held: { mode, reason: "Claude 사용량 한도", since: now(), until } },
-    `⏸️ 대기 (Step ${run.state?.step ?? "-"}): Claude 사용량 한도. ${C.kst(until)}에 한도가 풀리면 자동으로 이어갑니다.`);
-  await ro().post("/actions/workflows/wait.yml/dispatches", { ref: "main", inputs: { until, issue: String(run.n) } });
+    `⏸️ 대기 (Step ${run.state?.step ?? "-"}): Claude 사용량 한도. ${C.kst(until)}에 한도가 풀리면 다음 순찰이 이어갑니다.`);
 }
 
 async function releaseHold(run) {
@@ -136,7 +132,7 @@ async function releaseHold(run) {
 async function dispatchWork(run, mode) {
   const sw = SW();
   const impl = C.pickImpl(run.state, sw);
-  // Waiting for a Claude usage limit to lift: keep the hold until its reset time (wait.yml wakes the watchdog then),
+  // Waiting for a Claude usage limit to lift: keep the hold until its reset time (the next patrol resumes it — R5),
   // unless Codex can take the work now.
   const until = run.state?.held?.until;
   if (impl === "claude" && until && Date.parse(until) > Date.now()) return false;
@@ -225,7 +221,7 @@ async function retryClaudeReview(run, pr, kind) {
 async function block(run, reason, url, kind = "work") {
   await save(
     run,
-    { status: "blocked", reason, blockKind: kind },
+    { status: "blocked", reason, blockKind: kind, blockedAt: now() },
     `⛔ **중단** (Step ${run.state?.step ?? "-"}): ${reason}${url ? `\n${url}` : ""}\n\n` +
       "원인을 해결한 뒤 `orch:go` 라벨을 다시 붙이면 재개합니다. 취소하려면 `orch:cancel` 라벨을 붙이세요.",
   );
@@ -509,7 +505,7 @@ async function evaluatePR(prNumber, { reviewRunFailed = false, reviewRunAt = nul
  * A step PR that is no longer open while the run still waits on it (2.14.0). Seen when the merge landed but saving the
  * next state failed (GitHub 500 on PATCH /issues — Quant-Auto-Trade #213 sat for 5 days). Merged → finish the pass
  * (onPass tolerates the already-merged PR); closed without merge → block so a person or the PM sees it.
- * Only after RECOVER_AFTER_MIN: a normal onPass merges and then saves within seconds, and the watchdog runs in its own
+ * Only after TIMERS.recoverMergedMin (R14): a normal onPass merges and then saves within seconds, and the watchdog runs in its own
  * concurrency group — acting on a fresh merge would pass the step twice and dispatch the next step twice (2.14.0).
  */
 async function recoverClosedStepPR(pr) {
@@ -519,7 +515,7 @@ async function recoverClosedStepPR(pr) {
   const st = run?.state;
   if (!run?.plan || !st || st.status !== "reviewing" || st.pr !== pr.number || st.step !== link.step) return;
   if (pr.merged_at) {
-    if (minutesSince(pr.merged_at) < RECOVER_AFTER_MIN) return log(`PR #${pr.number} merged just now; leaving it to the event run`);
+    if (!R.recoverMergedDue(pr.merged_at)) return log(`PR #${pr.number} merged just now; leaving it to the event run`);
     log(`PR #${pr.number} already merged but run #${run.n} still reviewing it -> finishing the pass`);
     return onPass(run, pr, st.claudeReviewFor === pr.head.sha ? "claude" : "codex");
   }
@@ -647,8 +643,7 @@ async function evaluateRecheck(run, pr, { reviewRunFailed = false, reviewRunAt =
   if (C.claudeLimited(st)) {
     if (!st.held?.until) {
       await save(run, { held: { mode: "recheck", reason: "Claude 사용량 한도", since: now(), until: st.claudeLimitedUntil } },
-        `⏸️ Claude 재검수 대기: ${C.kst(st.claudeLimitedUntil)}에 Claude 한도가 풀리면 재검수합니다.`);
-      await ro().post("/actions/workflows/wait.yml/dispatches", { ref: "main", inputs: { until: st.claudeLimitedUntil, issue: String(run.n) } });
+        `⏸️ Claude 재검수 대기: ${C.kst(st.claudeLimitedUntil)}에 Claude 한도가 풀리면 다음 순찰이 재검수합니다.`);
     }
     return;
   }
@@ -708,7 +703,7 @@ async function handleFinalConflict(run, pr) {
   }
   const comments = await ro().all(`/issues/${pr.number}/comments?per_page=100`);
   const failed = C.finalSyncResult(comments, head);
-  if (failed?.ok === false || minutesSince(st.syncAt) > 15) {
+  if (failed?.ok === false || R.finalSyncOverdue(st.syncAt)) {
     const fileList = failed?.files ?? [];
     // 자동 모드: 한 head에 한 번, 보호 경로가 아닌 충돌이면 Claude가 main을 합쳐 직접 푼다(그 뒤 CI가 다시 판정).
     // package.json·lock 충돌은 claude-work의 의존성 설치가 Claude보다 먼저 깨지므로 넘기지 않는다.
@@ -833,105 +828,101 @@ async function watchdog() {
       log(`watchdog #${it.number} error: ${e.message}`);
     }
   }
-  // 2.15.0: 끝남 이벤트를 놓쳤거나 막힌 run이 사람 판단 대기로 넘어가면, 하나씩 규칙으로 기다리던 계획을 시작한다.
-  if (SW().auto && !issues.some((i) => !i.pull_request && !C.isParked(i))) await startWaiting(null).catch((e) => log(`startWaiting failed: ${e.message}`));
-  // Auto mode fallback: nothing running and no plan waiting → let plan-next decide (missed dispatch, cool-down over).
-  // 사람 판단을 기다리는 run(isParked)은 '진행 중'으로 치지 않는다 — 겹치지 않는 다른 일을 먼저 한다.
-  if (SW().auto && !issues.some((i) => !i.pull_request && !C.isParked(i))) {
-    const open = await gh().all("/issues?state=open");
-    if (!open.some((i) => !i.pull_request && String(i.title ?? "").startsWith("[plan]") && !C.isParked(i))) await dispatchNextPlan("순찰");
+  // 저장소 규칙(G1·G2): 끝남 이벤트를 놓쳤거나 막힌 run이 사람 판단 대기(isParked)로 넘어가면 기다리던 계획을 시작하고,
+  // 그래도 할 일이 없으면 plan-next가 다음 계획을 정한다(놓친 디스패치·쉬는 시간 끝).
+  const active = issues.some((i) => !i.pull_request && !C.isParked(i));
+  for (const a of R.reconcileRepo({ auto: SW().auto, active })) {
+    log(`patrol ${a.rule}: ${a.act}`);
+    if (a.act === "startWaiting") await startWaiting(null).catch((e) => log(`startWaiting failed: ${e.message}`));
+    // G2: G1이 계획을 시작했으면 그 계획이 열린 [plan]이므로 plan-next를 부르지 않는다.
+    if (a.act === "planNext" && !R.planOpen(await gh().all("/issues?state=open"), C.isParked)) await dispatchNextPlan("순찰");
   }
+}
+
+/** 순찰이 읽는 사실(reconcile.needs가 고른 것만). */
+async function patrolFacts(run, need) {
+  const n = run.n, st = run.state, facts = {};
+  if (need.includes("workBusy")) {
+    facts.workBusy = [
+      ...(await ro().all("/actions/workflows/claude-work.yml/runs?status=in_progress")),
+      ...(await ro().all("/actions/workflows/claude-work.yml/runs?status=queued")),
+    ].some((w) => (w.display_title ?? "").includes(`#${n} `));
+  }
+  if (need.includes("workEnded") && !facts.workBusy) {
+    const done = await ro().get(`/actions/workflows/claude-work.yml/runs?status=completed&per_page=20`);
+    facts.workEnded = (done?.workflow_runs ?? []).some((w) => (w.display_title ?? "").includes(`#${n} implement step ${st.step}`)
+      && Date.parse(w.created_at) >= Date.parse(st.requestedAt) - 60000);
+  }
+  if (need.includes("finalPr")) {
+    const pr = await gh().get(`/pulls/${st.finalPr}`, { allow404: true });
+    facts.finalPr = pr ? { open: pr.state === "open", merged: !!pr.merged_at, pr } : null;
+  }
+  return facts;
 }
 
 async function watchOne(n) {
   let run = await loadRun(n);
-  const st = run?.state;
-  if (!st || !run.plan) return;
-
-  if (st.status === "reviewing" && st.pr) {
-    const r = await evaluatePR(st.pr);          // re-evaluate in case an event was missed
+  if (!run?.state || !run.plan) return;
+  const need = R.needs(run.state);
+  let facts = {};
+  let review = null;
+  if (need.includes("review")) {
+    // R1: re-evaluate in case an event was missed. Judging is itself the action; the rest decides on what it found.
+    review = await evaluatePR(run.state.pr);
+    const before = run.state.status;
     run = await loadRun(n);
-    if (run.state.status !== "reviewing") return;
-    // Nothing could judge the PR (gone, not the active review…) and the run has not moved: stop loudly instead of
-    // sitting in 'reviewing' forever (2.14.0 — a silent stall is worse than a stop the PM AI can pick up).
-    if (!r) {
-      if (minutesSince(run.state.updatedAt) > REVIEW_IDLE_MIN) {
-        await block(run, `${REVIEW_IDLE_MIN}분 동안 검수 중인 PR #${st.pr}을 판정할 수 없습니다.`, null, "review");
-      }
-      return;
-    }
-    if (r.held) return;
-    const head = r.pr.head.sha;
-    const nudged = run.state.nudged ?? [];
-    // 2.17.0: the direct Codex review was requested but posted nothing (run lost, lock wait…): request it once more.
-    if (!r.fallback && r.codex.result === "none" && run.state.codexReviewFor === head
-        && minutesSince(run.state.reviewRequestedAt) > DIRECT_RETRY_MIN && !nudged.includes(head)) {
-      await save(run, { nudged: [...nudged, head], codexReviewFor: null }, `🔔 ${DIRECT_RETRY_MIN}분 동안 Codex 검수 결과가 없어 다시 요청합니다 (PR #${st.pr}).`);
+    if (run.state.status !== before) return;
+    facts.review = review ? { held: !!review.held, fallback: !!review.fallback, codexResult: review.codex?.result, head: review.pr?.head?.sha, url: review.pr?.html_url } : null;
+  } else {
+    facts = await patrolFacts(run, need);
+  }
+  const st = run.state;
+  for (const a of R.reconcile(st, facts, { auto: SW().auto })) {
+    log(`patrol #${n} ${a.rule}: ${a.act}`);
+    if (await patrolAct(run, a, facts)) return;
+  }
+}
+
+/** 순찰 행동 실행 — 모두 예전부터 있던 처리 함수. true면 처리됨(뒤 행동은 하지 않음). */
+async function patrolAct(run, a, facts) {
+  const st = run.state, n = run.n;
+  switch (a.act) {
+    case "block":
+      await block(run, a.reason, a.url ?? null, a.kind);
+      return true;
+    case "nudgeCodex":
+      await save(run, { nudged: [...(st.nudged ?? []), a.head], codexReviewFor: null },
+        `🔔 ${R.TIMERS.codexSilentMin}분 동안 Codex 검수 결과가 없어 다시 요청합니다 (PR #${st.pr}).`);
       await evaluatePR(st.pr);
-      return;
-    }
-    if (minutesSince(run.state.updatedAt) > REVIEW_IDLE_MIN) {
-      await block(run, `${REVIEW_IDLE_MIN}분 동안 Codex/CI 판정이 없습니다.`, r.pr.html_url, "review");
-    }
-    return;
-  }
-
-  // Held by ON/OFF switches: retry the dispatch; nothing times out while held.
-  if (["implementing", "fixing"].includes(st.status) && st.held) {
-    await dispatchWork(run, st.held.mode === "fix" ? "fix" : st.status === "fixing" ? "fix" : "implement");
-    return;
-  }
-
-  if (st.status === "implementing" && minutesSince(st.requestedAt) > 10) {
-    const busy = [
-      ...(await ro().all("/actions/workflows/claude-work.yml/runs?status=in_progress")),
-      ...(await ro().all("/actions/workflows/claude-work.yml/runs?status=queued")),
-    ].some((w) => (w.display_title ?? "").includes(`#${n} `));
-    if (!busy && (await recoverPushedWork(run))) return;
-    // Work that finished without pushing anything for this request (e.g. it skipped on a stale read): dispatch once more.
-    if (!busy && !st.redispatchedAt) {
-      const done = await ro().get(`/actions/workflows/claude-work.yml/runs?status=completed&per_page=20`);
-      const mine = (done?.workflow_runs ?? []).find((w) => (w.display_title ?? "").includes(`#${n} implement step ${st.step}`) && Date.parse(w.created_at) >= Date.parse(st.requestedAt) - 60000);
-      if (mine) {
-        await save(run, { redispatchedAt: now() }, `♻️ Step ${st.step} 구현 실행이 결과 없이 끝나 한 번 더 맡깁니다.`);
-        await dispatchWork(run, "implement");
-        return;
-      }
-    }
-  }
-
-  if (["implementing", "fixing"].includes(st.status) && minutesSince(st.requestedAt) > WORK_IDLE_MIN) {
-    const active = await ro().all("/actions/workflows/claude-work.yml/runs?status=in_progress");
-    const queued = await ro().all("/actions/workflows/claude-work.yml/runs?status=queued");
-    if ([...active, ...queued].some((w) => (w.display_title ?? "").includes(`#${n} `))) return;
-    if (await recoverPushedWork(run)) return;
-    await block(run, `Claude 작업이 ${Math.round(minutesSince(st.requestedAt))}분째 결과가 없습니다.`, null, "work");
-    return;
-  }
-
-  // Auto mode switched on while a final PR waits for the owner: take the automatic path.
-  if (st.status === "awaiting_merge" && st.finalPr && SW().auto) {
-    const pr = await gh().get(`/pulls/${st.finalPr}`, { allow404: true });
-    if (pr?.state === "open" && !pr.merged_at) {
-      await save(run, { status: "finalizing" }, `🤖 자동 모드가 켜져 있어 최종 PR #${pr.number}을 CI 통과 후 자동 반영합니다.`);
-      return evaluateFinal(pr, n);
-    }
-  }
-
-  if (["finalizing", "rechecking"].includes(st.status) && st.finalPr) {
-    const pr = await gh().get(`/pulls/${st.finalPr}`, { allow404: true });
-    if (pr?.state === "open") return evaluateFinal(pr, n);
-  }
-
-  if (["awaiting_merge", "finalizing"].includes(st.status) && st.finalPr) {
-    const pr = await gh().get(`/pulls/${st.finalPr}`, { allow404: true });
-    if (st.status === "awaiting_merge" && pr?.state === "open" && !pr.merged_at && (await handleFinalConflict(run, pr))) return;
-    if (pr?.merged_at) {
-      await finishRun(run, `🏁 최종 PR #${pr.number}이 반영되어 완료 처리했습니다.`);
-    } else if (pr?.state === "closed") {
+      return true;
+    case "dispatch":
+      await dispatchWork(run, a.mode);
+      return true;
+    case "recoverPushed":
+      return !!(await recoverPushedWork(run));
+    case "redispatch":
+      await save(run, { redispatchedAt: now() }, `♻️ Step ${st.step} 구현 실행이 결과 없이 끝나 한 번 더 맡깁니다.`);
+      await dispatchWork(run, "implement");
+      return true;
+    case "autoFinal":
+      await save(run, { status: "finalizing" }, `🤖 자동 모드가 켜져 있어 최종 PR #${st.finalPr}을 CI 통과 후 자동 반영합니다.`);
+      await evaluateFinal(facts.finalPr.pr, n);
+      return true;
+    case "evaluateFinal":
+      await evaluateFinal(facts.finalPr.pr, n);
+      return true;
+    case "finalConflict":
+      return !!(await handleFinalConflict(run, facts.finalPr.pr));
+    case "finish":
+      await finishRun(run, `🏁 최종 PR #${st.finalPr}이 반영되어 완료 처리했습니다.`);
+      return true;
+    case "cancelFinal":
       await save(run, { status: "cancelled", reason: "최종 PR이 반영 없이 닫힘" }, "🚫 최종 PR이 반영 없이 닫혀 run을 종료했습니다.");
       await setLabels(n, [], [C.LABELS.run]);
-    }
+      return true;
+    default:
+      log(`unknown patrol action ${a.act}`);
+      return false;
   }
 }
 

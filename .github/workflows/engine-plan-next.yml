@@ -182,9 +182,3 @@ jobs:
           BOT_PAT: ${{ secrets.BOT_PAT }}
           ORCH_AUTO: ${{ vars.ORCH_AUTO }}
           ORCH_DAILY_PLANS: ${{ vars.ORCH_DAILY_PLANS }}
-      - name: Writing failed → wake the watchdog when the 1h cool-down ends (schedules are unreliable)
-        if: steps.publish.outputs.retry_until != ''
-        env:
-          GH_TOKEN: ${{ github.token }}
-          UNTIL: ${{ steps.publish.outputs.retry_until }}
-        run: gh api -X POST "repos/$GITHUB_REPOSITORY/actions/workflows/wait.yml/dispatches" -f ref=main -f "inputs[until]=$UNTIL"
