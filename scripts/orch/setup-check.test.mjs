@@ -1,0 +1,92 @@
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import { readSecretFlags, readRules, mergeClassic, setupProblems, registryEntry, ensureEngineLabels, ENGINE_LABELS } from "./setup-check.mjs";
+
+test("readSecretFlags: yes/no only; an old caller (empty) is unknown, never 'missing'", () => {
+  assert.equal(readSecretFlags({}), null);
+  assert.equal(readSecretFlags({ ORCH_HAS_CLAUDE_TOKEN: "", ORCH_HAS_CODEX_KEY: "" }), null);
+  assert.deepEqual(readSecretFlags({ ORCH_HAS_CLAUDE_TOKEN: "yes", ORCH_HAS_CODEX_KEY: "no" }), { claude: true, codexKey: false });
+});
+
+test("readRules reads deletion, force push and every required check from the branch rules API", () => {
+  assert.deepEqual(readRules([]), { deletion: false, forcePush: false, checks: [] });
+  assert.deepEqual(readRules(null), { deletion: false, forcePush: false, checks: [] });
+  const r = readRules([{ type: "deletion" }, { type: "non_fast_forward" },
+    { type: "required_status_checks", parameters: { required_status_checks: [{ context: "test" }] } },
+    { type: "required_status_checks", parameters: { required_status_checks: [{ context: "pii" }] } }]);
+  assert.deepEqual(r, { deletion: true, forcePush: true, checks: ["test", "pii"] });
+});
+
+test("mergeClassic: old-style branch protection counts (blocks delete/force push by default, its checks join the ruleset's); unreadable checks -> unknown", () => {
+  const none = readRules([]);
+  assert.equal(mergeClassic(none, { protected: false }), none, "not protected the old way -> rulesets only");
+  // 실제 응답(2026-12-11, 네 저장소 모두): ruleset만 있어도 protected:true, protection.enabled:false — 예전 방식으로 치면 빈 규칙이 가려진다.
+  const real = { protected: true, protection: { enabled: false, required_status_checks: { checks: [], contexts: [], enforcement_level: "off" } } };
+  assert.equal(mergeClassic(none, real), none, "rulesets-only protection is not old-style protection");
+  assert.deepEqual(setupProblems({ repo: "o/r", entry: { requiredChecks: ["test"] }, rules: mergeClassic(none, real) }).length, 1, "so an empty ruleset is still told");
+  assert.equal(mergeClassic(none, { protected: true }), null, "protected, details hidden, no ruleset -> unknown");
+  const some = { deletion: true, forcePush: true, checks: ["test"] };
+  assert.equal(mergeClassic(some, { protected: true }), some, "details hidden but rulesets found -> rulesets");
+  assert.deepEqual(mergeClassic(none, { protected: true, protection: { enabled: true, required_status_checks: { contexts: ["test", "pii"] } } }),
+    { deletion: true, forcePush: true, checks: ["test", "pii"] });
+  assert.deepEqual(mergeClassic({ deletion: true, forcePush: false, checks: ["db"] }, { protected: true, protection: { enabled: true, required_status_checks: { contexts: ["test"] } } }).checks, ["db", "test"]);
+  assert.equal(mergeClassic(none, { protected: true, protection: { enabled: true } }), null, "protected but checks unreadable -> unknown, not 'missing'");
+  const r = mergeClassic(none, { protected: true, protection: { enabled: true, required_status_checks: { contexts: ["test", "pii"] } } });
+  assert.deepEqual(setupProblems({ repo: "o/r", entry: { requiredChecks: ["test", "pii"] }, rules: r }), [], "properly protected the old way -> no false alarm");
+});
+
+test("setupProblems: each gap is one line with what breaks and a link; unknowns say nothing", () => {
+  const repo = "o/r";
+  const good = { deletion: true, forcePush: true, checks: ["test", "pii", "db"] };
+  assert.deepEqual(setupProblems({ repo, secrets: { claude: true, codexKey: true }, entry: { requiredChecks: ["test", "pii"] }, rules: good }), []);
+  assert.deepEqual(setupProblems({ repo }), [], "nothing known -> nothing told");
+  const claude = setupProblems({ repo, secrets: { claude: false, codexKey: true } });
+  assert.equal(claude.length, 1);
+  assert.match(claude[0], /CLAUDE_CODE_OAUTH_TOKEN.*AI 구현·검수가 실패.*https:\/\/github\.com\/o\/r\/settings\/secrets\/actions\/new/);
+  const codex = setupProblems({ repo, secrets: { claude: true, codexKey: false } });
+  assert.match(codex[0], /CODEX_AUTH_KEY.*Opus가 검수.*actions\/workflows\/codex-login\.yml/);
+  assert.deepEqual(setupProblems({ repo, codex: false, secrets: { claude: true, codexKey: false } }), [], "Codex OFF -> its key is not needed");
+  const rules = setupProblems({ repo, entry: { requiredChecks: ["test", "pii", "screens"] }, rules: { deletion: false, forcePush: true, checks: ["test"] } });
+  assert.equal(rules.length, 1, "all rule gaps in one line");
+  assert.match(rules[0], /main 삭제 막기/);
+  assert.doesNotMatch(rules[0], /강제 푸시/);
+  assert.match(rules[0], /`pii`·`screens`/);
+  assert.match(rules[0], /https:\/\/github\.com\/o\/r\/settings\/rules/);
+  assert.deepEqual(setupProblems({ repo, entry: null, rules: { deletion: false, forcePush: false, checks: [] } }), [], "not in the hub list (sandbox) -> rules not checked");
+  assert.deepEqual(setupProblems({ repo, entry: { requiredChecks: ["test"] }, rules: null }), [], "rules unread -> not told");
+});
+
+test("registryEntry: case-insensitive; excluded repos (sandbox) are not entries", () => {
+  const reg = { projects: [{ repo: "jonghee1998/Quant-Auto-Trade", requiredChecks: ["test"] }], excluded: [{ repo: "jonghee1998/orch-sandbox" }] };
+  assert.equal(registryEntry(reg, "JongHee1998/quant-auto-trade").requiredChecks[0], "test");
+  assert.equal(registryEntry(reg, "jonghee1998/orch-sandbox"), null);
+  assert.equal(registryEntry(null, "a/b"), null);
+});
+
+test("the real hub list: every project has requiredChecks to compare against", () => {
+  const reg = JSON.parse(fs.readFileSync(new URL("../../docs/projects.json", import.meta.url), "utf8"));
+  for (const p of reg.projects) assert.ok(Array.isArray(p.requiredChecks) && p.requiredChecks.length, `${p.repo}: requiredChecks`);
+});
+
+test("ensureEngineLabels makes only the missing ones and skips when the list can't be read", async () => {
+  const posted = [];
+  const gh = { get: async () => [{ name: "orch:go" }, { name: "orch:run" }], post: async (_p, b) => { posted.push(b.name); } };
+  const made = await ensureEngineLabels({ gh, log: () => {} });
+  assert.deepEqual(made.sort(), Object.keys(ENGINE_LABELS).filter((n) => !["orch:go", "orch:run"].includes(n)).sort());
+  assert.deepEqual(posted.sort(), made.sort());
+  const none = await ensureEngineLabels({ gh: { get: async () => { throw new Error("x"); }, post: async () => assert.fail("no writes") }, log: () => {} });
+  assert.deepEqual(none, []);
+});
+
+test("engine-orchestrator passes only yes/no for secrets, never the values, and only when the caller opts in", () => {
+  const y = fs.readFileSync(new URL("../../.github/workflows/engine-orchestrator.yml", import.meta.url), "utf8");
+  for (const s of ["CLAUDE_CODE_OAUTH_TOKEN", "CODEX_AUTH_KEY"]) {
+    for (const m of y.matchAll(new RegExp(`\\$\\{\\{[^}]*secrets\\.${s}[^}]*\\}\\}`, "g"))) {
+      assert.match(m[0], /inputs\.check_secrets && \(secrets\.\w+ != '' && 'yes' \|\| 'no'\) \|\| ''/, `${s}: only a yes/no flag — ${m[0]}`);
+    }
+  }
+  const caller = fs.readFileSync(new URL("../../.github/workflows/orchestrator.yml", import.meta.url), "utf8");
+  assert.match(caller, /check_secrets: true/);
+  assert.match(caller, /CLAUDE_CODE_OAUTH_TOKEN: \$\{\{ secrets\.CLAUDE_CODE_OAUTH_TOKEN \}\}/);
+});
