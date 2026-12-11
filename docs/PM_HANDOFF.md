@@ -6,7 +6,7 @@ _마지막 갱신: 2026-12-11 (KST)_
 
 ## 현재 상태
 - 상황판 v2.28.0 (엔진 <!-- gen:engine-version -->2.28.0<!-- /gen:engine-version -->). 최근 반영 내용:
-  - 2.28.0 / 엔진 2.28.0 "새 화면은 화면 테스트에": 새 page 파일의 화면 경로를 `scripts/screens/`가 열어야 반영(doc-sync, 스텝 PR은 경고). 원래 빠진 화면·화면 테스트 없는 화면 프로젝트는 `check-projects` U3 WARN. 예외 impact-map `screensSkipRoutes`, 면제 `Screens-Impact: none - 이유`. 같이: 스텝 PR "도구 사용"에 `권한에 막힌 호출`(도구·명령 첫 낱말, `tools.mjs` `deniedCalls`) — 12-11 구현 잡 18개 중 16개가 1~7번 막혔는데 무엇이 막혔는지 기록이 없었음.
+  - 2.28.0 / 엔진 2.28.0 "새 화면은 화면 테스트에": 새 page 파일의 화면 경로를 `scripts/screens/`가 열어야 반영(doc-sync, 스텝 PR은 경고). 원래 빠진 화면·화면 테스트 없는 화면 프로젝트는 `check-projects` U3 WARN. 예외 impact-map `screensSkipRoutes`, 면제 `Screens-Impact: none - 이유`. 같이: 스텝 PR "도구 사용"에 `권한에 막힌 호출`(도구·명령 첫 낱말, `tools.mjs` `deniedCalls`) — 12-11 구현 잡 18개 중 16개가 1~7번 막혔는데 무엇이 막혔는지 기록이 없었음. 또: 검수 프롬프트가 전체 `npm test` 대신 관련 테스트만(`REVIEW_TESTS`) — 퀀트 검수 잡 10분 중 대부분이 CI와 같은 전체 테스트였음.
   - 2.27.0 / 엔진 2.27.0 "구조 지도": impact-map `structureRoots`에 걸리는 새 모듈 폴더는 `architecture.json`에 경로가 있어야 반영(doc-sync, 스텝 PR은 경고). 원래 빠진 모듈은 `check-projects` D4 WARN. 면제 `Arch-Impact: none - 이유`.
   - 2.26.2 주간 회고 순찰 실행 수: 회고가 저장소별 정기(cron)·지킴이(`repository_dispatch`) 순찰 실행 수, 성공·실패·취소, 하루 72번 예정의 절반(36번) 미만인 날을 표로 남김(`scripts/retro.mjs` `summarizePatrol`·`collectPatrol`, 시험장 제외, 1000개 닿으면 '일부만 집계'·'판정 보류').
   - 2.26.1 / 엔진 2.26.1 "거짓 경보 줄이기": Python 검증 명령(pytest·ruff·mypy)을 검증으로 셈(도구 규칙 오탐 막음), 최종 PR 405 "Merge already in progress"는 다시 확인 후 안 막음, 구현·검수 npm 캐시.

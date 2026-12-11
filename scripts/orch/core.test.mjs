@@ -522,3 +522,12 @@ test("2.23.1 parallelWhyNot: 켠 상태에서 한 스텝씩 도는 이유를 알
   assert.match(C.parallelWhyNot({ steps: [s(1, { paths: ["a/"] }), s(2), s(3)] }, 2), /스텝 2·3에 `paths`가 없어/);
   assert.match(C.parallelWhyNot({ steps: [s(1, { paths: ["a/"] }), s(2, { paths: ["a/x.ts"], needs: [] })] }, 2), /겹치거나/);
 });
+
+test("2.28.0 검수자는 전체 npm test를 다시 돌리지 않고 관련 테스트만 (CI가 전체를 확인)", () => {
+  const plan = { goal: "g", steps: [{ id: 1, title: "t", task: "x", done_when: ["npm test 통과"], stop_if: [], paths: [], needs: [] }] };
+  for (const p of [C.reviewPrompt(plan, 1, "origin/main"), C.reviewPrompt(plan, 1, "origin/main", { reviewer: "codex" }), C.recheckPrompt(plan, [1], "origin/main")]) {
+    assert.ok(p.includes(C.REVIEW_TESTS));
+    assert.doesNotMatch(p, /`npm test`를 실행해 결과를 확인한다/);
+  }
+  assert.match(C.REVIEW_TESTS, /전체를 다시 돌리지 말고/);
+});
