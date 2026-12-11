@@ -3,9 +3,18 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { execFileSync } from "node:child_process";
 import { projectCaller, dropSchedule, calleesOf } from "./engine-callers.mjs";
 
 const HUB = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
+/** git에 기록된 파일인가(git이 없으면 파일이 있는지로). */
+function tracked(rel) {
+  try {
+    return execFileSync("git", ["ls-files", "--", rel], { cwd: HUB, encoding: "utf8" }).trim() !== "";
+  } catch {
+    return fs.existsSync(path.join(HUB, rel));
+  }
+}
 const reg = JSON.parse(fs.readFileSync(path.join(HUB, "docs/projects.json"), "utf8"));
 const wf = (f) => fs.readFileSync(path.join(HUB, ".github/workflows", f), "utf8");
 
@@ -195,7 +204,8 @@ test("도구 규칙(2.20.0, 개선 4번): 커밋 단계 위반 → 커밋 메시
   assert.match(commit, /\$\{rules \? `\\n\\n\$\{rules\}` : ""\}`/, "위반 절이 커밋 메시지에 들어가야 검수자가 git log 로 봄");
   assert.equal((main.match(/withRules\(env\.SUMMARY\)/g) ?? []).length, 3, "새 스텝 PR·수정 댓글·재검수 수정 댓글");
   for (const a of ["code-reviewer", "security-reviewer", "typescript-reviewer", "react-reviewer", "planner", "architect"]) {
-    assert.ok(!fs.existsSync(path.join(HUB, `.claude/agents/${a}.md`)), `${a}: 쓰이지 않아 뺀 에이전트(2.20.0)`);
+    // 저장소에 기록된 파일만 본다(2.21.0): 검수 작업 폴더에 남은 추적 안 되는 복사본이 거짓 실패를 내지 않게.
+    assert.equal(tracked(`.claude/agents/${a}.md`), false, `${a}: 쓰이지 않아 뺀 에이전트(2.20.0)`);
     for (const f of fs.readdirSync(path.join(HUB, "scripts/orch")).filter((x) => x.endsWith(".mjs") && !x.endsWith(".test.mjs"))) {
       assert.doesNotMatch(fs.readFileSync(path.join(HUB, "scripts/orch", f), "utf8"), new RegExp(`\`${a}\``), `${f}: 뺀 에이전트 ${a}를 지시에 다시 넣음`);
     }

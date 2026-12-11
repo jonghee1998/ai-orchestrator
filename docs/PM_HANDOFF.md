@@ -5,7 +5,8 @@ _마지막 갱신: 2026-12-11 (KST)_
 새 대화를 시작하면 PM(Claude)은 이 파일과 각 프로젝트 저장소의 `docs/PM_HANDOFF.md`를 먼저 읽는다.
 
 ## 현재 상태
-- 상황판 v2.20.0 (엔진 <!-- gen:engine-version -->2.20.0<!-- /gen:engine-version -->). 최근 반영 내용:
+- 상황판 v2.21.0 (엔진 <!-- gen:engine-version -->2.21.0<!-- /gen:engine-version -->). 최근 반영 내용:
+  - 2.21.0 / 엔진 2.21.0 "순찰 하나로"(개선 14번): 순찰은 `scripts/orch/reconcile.mjs`의 규칙 표(R1~R14·P·G1·G2)와 타이머 표 한 곳으로 '지금 할 일'을 정하고 예전 처리 함수로 실행만 함. 잠자는 `wait.yml`은 순찰을 바로 깨우는 껍데기로(한도 풀린 뒤는 다음 순찰), 중단 시각 `blockedAt`으로 사람 판단 대기·PM 진단 중복 방지. 재발 방지는 규칙별 걸림·안 걸림 예, 설명서 표 대조, 흩어진 타이머·수면·새 cron 금지 테스트
   - 2.20.0 / 엔진 2.20.0 "도구 규칙"(개선 4번): 커밋 단계가 `tool-rules.mjs`로 구현 Claude 실행 기록을 확인 — 검증 명령 0회, `uiPaths` 화면 파일을 바꿨는데 impeccable 안 씀 → 커밋 메시지·스텝 PR·수정 댓글에 `## 도구 규칙 위반 (자동 확인)`, 검수 지시는 이 절이 있으면 FAIL. 화면 경로는 시작 커밋의 impact-map에서 읽음. 근거 자료: 11월 이후 스텝 PR 336개 — 검증 명령은 전부 실행, verification-loop 스킬 13회, 보조 에이전트 0회 → 검수·계획 에이전트 6종 제거(ecc.lock·지시·문서). 프로젝트의 같은 파일·`uiPaths`는 engine-stable 전환 PR에서. 재발 방지 점검: 규칙 판단(tool-rules.test), 배선·뺀 에이전트 재등장 금지(engine-callers.test), 검수 지시(tools.test).
   - 2.19.0 / 엔진 2.19.0 "모델 정책 한 곳 + 토큰 기록"(개선 6번): 계획 작성·감사·스텝 검수·PM 진단·PM PR 대체 검수·회고는 Opus, 계획 수정·아이디어 검토는 Sonnet — 표는 `scripts/orch/models.mjs` POLICY(매뉴얼 7장 표와 같아야 함). 워크플로는 `models.mjs <역할>`/`gate.mjs <역할>`로 모델을 받고 `--model` 직접 쓰기 금지(usage.yml haiku 핑만 예외). Claude 단계마다 `tokens.mjs`가 토큰 한 줄을 실행 요약과 로그 `[orch-tokens]`에 남김(주간 합산은 아직). 재발 방지 점검: 워크플로 모델 직접 쓰기·모델 종류로 gate 호출·정책에 없는 역할·안 쓰는 역할 금지, Claude 단계마다 같은 조건의 토큰 기록, 매뉴얼 표 = POLICY.
   - 2.18.1 / 엔진 2.18.1 "Codex 한도 기억"(사용자 요청 2026-12-11): 직접 Codex 검수가 실패하면 `codex-limits.mjs --until`로 한도가 찼는지·언제 풀리는지 읽어 판정 댓글 `limit_until` → 계획 상태 `codexLimitedUntil`. 그때까지 검수는 바로 Claude(`reviewRoute`), Codex가 구현을 넘겨받지 않음(`pickImpl`). 재발 방지 점검: 한도 기억·다음 커밋 바로 Claude·풀린 뒤 Codex 복귀(flow.test), Claude 판정은 한도를 못 씀·시각 검증(core.test), 한도 계산(limit.test), 워크플로 배선(engine-callers.test)

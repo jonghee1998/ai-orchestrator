@@ -219,7 +219,7 @@ async function publish() {
     await gh.post("/issues", { title: "사람 할 일 (자동 모드)", body: humanBody("", { todos, state }), labels: [HUMAN_LABEL] });
   }
   // Schedules are unreliable (GitHub drops them for hours): wake the watchdog ourselves when the cool-down ends.
-  if (state.failAt) setOutput("retry_until", retryAt(now));
+  // 쓰기에 실패하면 1시간 쉰다(retryAt). 그 뒤 다시 부르는 것은 순찰 G2(reconcile.mjs) — 잠자는 wait.yml은 2.21.0에 뺐다.
   console.log(`[plan-next] ${note}`);
 }
 

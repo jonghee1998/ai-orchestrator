@@ -278,7 +278,7 @@ jobs:
     # and only while that run is implementing/fixing the same step (checked before writing).
     permissions:
       contents: read
-      actions: write        # dispatch wait.yml (GITHUB_TOKEN may trigger workflow_dispatch)
+      actions: write        # dispatch claude-work / pm-unblock (GITHUB_TOKEN may trigger workflow_dispatch)
     steps:
       - name: Engine scripts (hub, pinned ref)
         env:
@@ -311,7 +311,7 @@ jobs:
           MODEL: ${{ needs.work.outputs.model }}
           LIMIT_UNTIL: ${{ needs.work.outputs.limit_until }}
           IMPL: ${{ needs.work.outputs.impl }}
-          READ_TOKEN: ${{ github.token }}   # dispatch wait.yml when waiting for a usage limit
+          READ_TOKEN: ${{ github.token }}   # read runs and dispatch the next work / pm-unblock
           ORCH_SONNET: ${{ vars.ORCH_SONNET }}
           ORCH_OPUS: ${{ vars.ORCH_OPUS }}
           ORCH_FABLE: ${{ vars.ORCH_FABLE }}

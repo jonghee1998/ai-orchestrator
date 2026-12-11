@@ -6,6 +6,8 @@
 // - Each step = one PR from orch/run-<n>-step-<k> into orch/run-<n>.
 // - Verdict = trusted Codex review-state on the exact PR head SHA + CI check runs.
 
+import { TIMERS, parkedSince } from "./reconcile.mjs";
+
 export const CODEX_BOT = Object.freeze({ login: "chatgpt-codex-connector[bot]", id: 199175422, type: "Bot" });
 
 export const LABELS = Object.freeze({
@@ -253,8 +255,8 @@ export function reviewRoute(sw, codexUnavailable) {
 const STATE_RE = /<!-- orch-state:v1 (\{[^<>\n]*\}) -->/g;
 const BOARD_RE = /\n*<!-- orch-board:start -->[\s\S]*?<!-- orch-board:end -->\n*/;
 
-/** 사람 판단을 기다리는 run이 다른 일을 막지 않게 되기까지의 시간(그동안 Codex PM 자동 재개를 시도한다). */
-export const PARK_AFTER_MIN = 30;
+/** 사람 판단을 기다리는 run이 다른 일을 막지 않게 되기까지의 시간(그동안 Codex PM 자동 재개를 시도한다). 값은 reconcile.mjs TIMERS.parkMin(P). */
+export const PARK_AFTER_MIN = TIMERS.parkMin;
 
 /** 중단(blocked)된 뒤 PARK_AFTER_MIN이 지난 run: 사람 판단 대기 — 다음 계획·순찰은 이 run과 겹치지 않는 일을 이어 간다. */
 export function isParked(issue, nowMs = Date.now()) {
@@ -262,8 +264,7 @@ export function isParked(issue, nowMs = Date.now()) {
   if (!names.includes(LABELS.blocked)) return false;
   const st = readState(issue.body);
   if (!st || st.status !== "blocked") return false;
-  const at = Date.parse(st.updatedAt ?? "");
-  return Number.isFinite(at) && nowMs - at >= PARK_AFTER_MIN * 60_000;
+  return parkedSince(st, nowMs);   // 2.21.0: 중단 시각(blockedAt) 기준 — 중단 뒤 다른 저장이 시계를 되돌리지 않음
 }
 
 export function readState(body) {
