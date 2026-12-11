@@ -469,6 +469,16 @@ async function start(run, sender) {
       return;
     }
   }
+  // 2.24.0: 같은 이유 반복 알림(orch:alert)이 열려 있으면 자동 모드가 쓴 계획은 새로 시작하지 않고 기다린다(알림 전에 쓰여
+  // plan-review가 나중에 orch:go를 붙인 계획 포함). 알림이 닫히면 startWaiting(순찰 G1)이 시작한다.
+  if (!st && String(run.issue.body ?? "").includes(AUTO_PLAN_MARK)) {
+    const alert = openAlert(await gh().get(`/issues?labels=${encodeURIComponent(ALERT_LABEL)}&state=open&per_page=10`).catch(() => []));
+    if (alert) {
+      await setLabels(run.n, [C.LABELS.wait], []);
+      await comment(run.n, `⏸ 같은 이유로 반복해서 멈춘 알림 #${alert.number}이 열려 있어 자동 계획은 기다립니다. 원인을 고치고 알림을 닫으면 자동으로 시작합니다.`);
+      return;
+    }
+  }
   if (st && ["implementing", "reviewing", "fixing", "finalizing"].includes(st.status)) {
     await comment(run.n, `ℹ️ 이미 진행 중입니다 (${st.status}, Step ${st.step}).`);
     return;

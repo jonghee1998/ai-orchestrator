@@ -2105,6 +2105,18 @@ test("2.25.0 repeat guard: a second stop for the same reason opens one orch:aler
     assert.match(body, /@o /, "the owner is mentioned so GitHub notifies them");
     for (const x of [a, b, c]) assert.match(body, new RegExp(`#${x.number}\\b`));
 
+    // an auto plan written before the alert and approved (orch:go) while it is open waits instead of starting (review finding)
+    const q = db.newIssue(`${plan(1)}\n<!-- orch:auto-plan -->`);
+    await goAgain(q);
+    assert.equal(state(q.number), null, "not started");
+    assert.ok(labels(q.number).includes("orch:wait"), "queued behind the alert");
+    assert.match(db.comments[q.number].at(-1).body, /알림 #\d+이 열려 있어/);
+    q.state = "closed";
+    // a plan a person wrote still starts
+    const h = db.newIssue(plan(1));
+    await goAgain(h);
+    assert.equal(state(h.number)?.status, "implementing", "human plan not held");
+    await fire("issues", { action: "labeled", label: { name: "orch:cancel" }, sender: { login: "o" }, issue: db.issues[h.number] });
     // an auto-made plan waiting in the queue is not started while the alert is open
     const p = db.newIssue(`${plan(1)}\n<!-- orch:auto-plan -->`);
     p.labels.push({ name: "orch:wait" });
