@@ -4,7 +4,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { execFileSync } from "node:child_process";
-import { projectCaller, dropSchedule, calleesOf } from "./engine-callers.mjs";
+import { projectCaller, dropSchedule, calleesOf, usesPrTarget } from "./engine-callers.mjs";
 
 const HUB = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 /** git에 기록된 파일인가(git이 없으면 파일이 있는지로). */
@@ -212,4 +212,16 @@ test("도구 규칙(2.20.0, 개선 4번): 커밋 단계 위반 → 커밋 메시
   }
   const map = JSON.parse(fs.readFileSync(path.join(HUB, "docs/impact-map.json"), "utf8"));
   assert.ok(Array.isArray(map.uiPaths) && map.uiPaths.length, "허브 화면 경로(uiPaths)");
+});
+
+test("pull_request_target 없음(2.23.4): 공개 저장소에서 2026-12-02부터 막혀 startup_failure만 남으므로 허브 워크플로는 이 이벤트로 깨어나지 않음", () => {
+  const dir = path.join(HUB, ".github/workflows");
+  const users = fs.readdirSync(dir).filter((f) => /\.ya?ml$/.test(f) && usesPrTarget(fs.readFileSync(path.join(dir, f), "utf8")));
+  assert.deepEqual(users, []);
+  // 최종 PR 반영은 push(main)로, PM PR은 CI 완료(workflow_run)·Codex 댓글로 바로 깨어남 — 이 경로가 빠지면 순찰까지 늦어짐
+  const orch = fs.readFileSync(path.join(dir, "orchestrator.yml"), "utf8"), pm = fs.readFileSync(path.join(dir, "pm-merge.yml"), "utf8");
+  assert.match(orch, /^  push:\n    branches: \[main\]/m);
+  assert.match(pm, /^  workflow_run:\n    workflows: \[ci\]/m);
+  assert.ok(usesPrTarget("on:\n  pull_request_target:\n    types: [closed]\n") && usesPrTarget("on: [push, pull_request_target]\n"));
+  assert.ok(!usesPrTarget("on:\n  # pull_request_target:\n  push:\n") && !usesPrTarget("    if: github.event_name == 'pull_request_target'\n"));
 });

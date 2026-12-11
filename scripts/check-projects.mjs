@@ -8,7 +8,7 @@ import fs from "node:fs";
 import path from "node:path";
 import crypto from "node:crypto";
 import { fileURLToPath, pathToFileURL } from "node:url";
-import { projectCaller, calleesOf } from "./engine-callers.mjs";
+import { projectCaller, calleesOf, usesPrTarget } from "./engine-callers.mjs";
 import { globRe } from "./orch/doc-sync.mjs";
 
 const HUB_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
@@ -125,6 +125,8 @@ export function checkProject(proj, dir, registry, hubRoot = HUB_ROOT) {
     for (const f of eng.hubOnlyWorkflows) if (exists(path.join(wfDir, f))) wfBad.push(`허브 전용 ${f}`);
     for (const f of listFiles(wfDir)) if (f.startsWith(ENGINE_BODY)) wfBad.push(`엔진 본문은 허브에만 ${f}`);
   }
+  // 공개 저장소는 2026-12-02부터 pull_request_target이 막혀 startup_failure만 남는다(2026-12-11 허브·3개 프로젝트에서 12-03부터 모두 실패한 걸 늦게 앎).
+  for (const f of listFiles(wfDir).filter((f) => /\.ya?ml$/.test(f))) if (usesPrTarget(read(path.join(wfDir, f)))) wfBad.push(`pull_request_target 씀 ${f}(공개 저장소에서 막힘 — push·workflow_run·순찰로)`);
   add("E2 워크플로", wfBad.length ? "FAIL" : "OK", wfBad.length ? wfBad.join(", ") : `엔진 호출 파일 ${eng.workflows.length}개${isHub ? "·본문" : ` 허브와 일치(@${eng.stableRef})`}`);
 
   // E3 CI
