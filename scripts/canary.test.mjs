@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { decide, readCanary, canaryMarker, trialBody, ENGINE_PATH_RE, TIMEOUT_MIN } from "./canary.mjs";
+import { decide, permissionHint, readCanary, canaryMarker, trialBody, ENGINE_PATH_RE, TIMEOUT_MIN } from "./canary.mjs";
 import { parsePlan } from "./orch/core.mjs";
 
 const NOW = Date.parse("2026-12-11T12:00:00Z");
@@ -43,4 +43,14 @@ test("canary: 기록 표식·엔진 경로·시험 계획", () => {
   assert.equal(p.ok, true, p.error);
   assert.equal(p.plan.steps.length, 1);
   assert.equal(p.plan.auto_merge, true);
+});
+
+test("2.23.1 permissionHint: a token permission error becomes a fix-it line; other errors still fail the run", () => {
+  const h = permissionHint({ status: 403 }, "o/orch-sandbox");
+  assert.match(h, /BOT_PAT/);
+  assert.match(h, /orch-sandbox/);
+  assert.match(h, /https:\/\/github\.com\/settings\/personal-access-tokens/);
+  assert.equal(permissionHint({ status: 404 }, "o/orch-sandbox") !== null, true);
+  assert.equal(permissionHint({ status: 500 }, "o/orch-sandbox"), null);
+  assert.equal(permissionHint(new Error("x"), "o/orch-sandbox"), null);
 });

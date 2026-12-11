@@ -509,3 +509,12 @@ test("implementPrompt: 레인이면 끝난 스텝과 동시에 진행 중인 스
   assert.match(s, /건드리지 않는다/);
   assert.doesNotMatch(C.implementPrompt(p, 2), /동시에 진행 중인 스텝/, "순차 run은 그대로");
 });
+
+test("2.23.1 parallelWhyNot: 켠 상태에서 한 스텝씩 도는 이유를 알려 준다", () => {
+  const s = (id, o = {}) => ({ id, title: "t", task: "x", done_when: ["d"], ...o });
+  assert.equal(C.parallelWhyNot({ steps: [s(1), s(2)] }, 1), null, "꺼져 있으면 말하지 않음");
+  assert.equal(C.parallelWhyNot({ steps: [s(1)] }, 2), null, "스텝 하나");
+  assert.equal(C.parallelWhyNot({ steps: [s(1, { paths: ["a/"], needs: [] }), s(2, { paths: ["b/"], needs: [] })] }, 2), null, "동시 실행됨");
+  assert.match(C.parallelWhyNot({ steps: [s(1, { paths: ["a/"] }), s(2), s(3)] }, 2), /스텝 2·3에 `paths`가 없어/);
+  assert.match(C.parallelWhyNot({ steps: [s(1, { paths: ["a/"] }), s(2, { paths: ["a/x.ts"], needs: [] })] }, 2), /겹치거나/);
+});

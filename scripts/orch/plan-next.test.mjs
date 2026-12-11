@@ -123,3 +123,10 @@ function engineBody(fs, f) {
   const callee = new URL(`../../.github/workflows/engine-${f}`, import.meta.url);
   return fs.readFileSync(fs.existsSync(callee) ? callee : new URL(`../../.github/workflows/${f}`, import.meta.url), "utf8");
 }
+
+test("2.23.1: the plan prompt asks for paths and needs on every step (so parallel steps can start)", () => {
+  const p = claudePrompt({ repo: "o/r", facts: "" });
+  assert.match(p, /"paths":\["src\/a\/"\],"needs":\[\]/, "format example carries both keys");
+  assert.match(p, /모든 스텝에 paths/);
+  assert.match(p, /needs\(먼저 끝나야 하는 스텝 id/);
+});

@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { createLock, parseLockMessage, lockMessage, isStale } from "./lock.mjs";
+import { createLock, parseLockMessage, lockMessage, isStale, parseFreeNote } from "./lock.mjs";
 import { fakeGh } from "./fake-git.mjs";
 
 
@@ -117,4 +117,24 @@ test("a late release racing a reclaim never frees the new owner's lock", async (
       assert.equal(await c.tryAcquire(), true, `lag ${k}: a released first, the lock is simply free`);
     }
   }
+});
+
+test("2.23.1: a release note reaches the next acquirer (run lock rev), and only that acquirer", async () => {
+  assert.deepEqual(parseFreeNote('orch-lock-free {"by":"a","at":"x","note":{"rev":7}}'), { rev: 7 });
+  assert.equal(parseFreeNote('orch-lock-free {"by":"a","at":"x"}'), null);
+  assert.equal(parseFreeNote("orch-lock {\"owner\":\"a\"}"), null);
+  assert.equal(parseFreeNote("orch-lock-free {bad"), null);
+  const gh = fakeGh();
+  const a = createLock(gh, "run-9", { owner: "a" });
+  assert.equal(await a.tryAcquire(), true);
+  assert.equal(a.prevNote, null, "a brand-new lock has no note");
+  assert.equal(await a.release({ note: { rev: 3 } }), true);
+  assert.deepEqual((await a.holder()).note, { rev: 3 });
+  const b = createLock(gh, "run-9", { owner: "b" });
+  assert.equal(await b.tryAcquire(), true);
+  assert.deepEqual(b.prevNote, { rev: 3 }, "b learns the last saved rev");
+  await b.release();
+  const c = createLock(gh, "run-9", { owner: "c" });
+  await c.tryAcquire();
+  assert.equal(c.prevNote, null, "a release without a note leaves none");
 });
