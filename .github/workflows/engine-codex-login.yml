@@ -35,6 +35,17 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: 22
+      - name: codex CLI 0.177.1 (cache)
+        uses: actions/cache@v4
+        with:
+          path: ~/.orch-cli/codex
+          key: orch-cli-codex-0.177.1-${{ runner.os }}-${{ runner.arch }}
+      - name: codex CLI 0.177.1 (install if not cached)
+        env:
+          CLI_VERSION: '0.177.1'
+        run: |
+          [ -x ~/.orch-cli/codex/bin/codex ] || npm i -g --prefix ~/.orch-cli/codex "@openai/codex@$CLI_VERSION" >/dev/null 2>&1
+          echo "$HOME/.orch-cli/codex/bin" >> "$GITHUB_PATH"
       - name: Device-code login (approve on phone)
         id: login
         env:
@@ -42,7 +53,6 @@ jobs:
         run: |
           set +e
           umask 077
-          npm i -g @openai/codex >/dev/null 2>&1
           codex login --device-auth > /tmp/login.log 2>&1 &
           LP=$!
           for i in $(seq 1 30); do sleep 2; grep -q 'https://' /tmp/login.log && break; done

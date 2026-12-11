@@ -54,6 +54,19 @@ jobs:
           ORCH_DAILY_PLANS: ${{ vars.ORCH_DAILY_PLANS }}
 
       # ---- Codex fact sheet (read-only sandbox). Optional: without it Claude analyses on its own.
+      - name: codex CLI 0.177.1 (cache)
+        if: steps.prep.outputs.skip == 'false' && vars.ORCH_CODEX != 'off'
+        uses: actions/cache@v4
+        with:
+          path: ~/.orch-cli/codex
+          key: orch-cli-codex-0.177.1-${{ runner.os }}-${{ runner.arch }}
+      - name: codex CLI 0.177.1 (install if not cached)
+        if: steps.prep.outputs.skip == 'false' && vars.ORCH_CODEX != 'off'
+        env:
+          CLI_VERSION: '0.177.1'
+        run: |
+          [ -x ~/.orch-cli/codex/bin/codex ] || npm i -g --prefix ~/.orch-cli/codex "@openai/codex@$CLI_VERSION" >/dev/null 2>&1
+          echo "$HOME/.orch-cli/codex/bin" >> "$GITHUB_PATH"
       - name: Codex login lock
         id: codexlock
         if: steps.prep.outputs.skip == 'false' && vars.ORCH_CODEX != 'off'
@@ -81,7 +94,6 @@ jobs:
           openssl enc -d -aes-256-cbc -pbkdf2 -iter 200000 -pass env:CODEX_AUTH_KEY -in ~/.orch/codex-auth.enc -out ~/.codex/auth.json 2>/dev/null \
             || { rm -f ~/.codex/auth.json; echo "Codex 로그인 복호화 실패"; exit 0; }
           sha256sum ~/.codex/auth.json | cut -c1-64 > "$RUNNER_TEMP/codex-before"
-          npm i -g @openai/codex >/dev/null 2>&1
           codex exec -s read-only --skip-git-repo-check \
             -o "$RUNNER_TEMP/codex-facts.md" \
             "$(cat "$RUNNER_TEMP/plan-next-codex.md")" > "$RUNNER_TEMP/codex.log" 2>&1 || echo "Codex 실행 실패(한도 또는 오류)"

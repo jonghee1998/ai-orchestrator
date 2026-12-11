@@ -128,6 +128,8 @@ GitHub 저장소 **Settings → Secrets and variables → Actions → Variables*
 ## 6. 멈췄을 때
 
 - **Codex 잠금(엔진 2.17.0)**: Codex 로그인 캐시를 열어 Codex를 돌리는 작업(Codex 검수, Codex 구현·Codex 원인 분석이 붙은 수정, 아이디어 검토, 멈춤 진단, 다음 계획, 계획 감사, 계획 수정, 사용량 조회, 주간 회고의 Codex 의견 — 워크플로: `claude-review`·`claude-work`·`idea-review`·`plan-next`·`plan-review`·`plan-revise`·`pm-unblock`·`retro`·`usage`)은 Codex 스텝 앞뒤에서만 잠금(`refs/orch-lock/codex`)을 잡아요. 예전 `orch-usage` 대기열처럼 기다리던 작업이 취소되지 않고, 잠금을 기다리는 동안에도 Codex가 아닌 스텝은 그대로 돌아요. 잠금을 잡은 실행이 끝났는데 2분 넘게 안 풀렸으면 다음 작업이 넘겨받고, 작업마다 정해 둔 시간(3~20분) 안에 못 잡으면 그 작업은 Codex 없이 끝나거나 판정 없음으로 알려요. 그러면 `orch:blocked`를 떼고 `orch:go`를 다시 붙여요. Codex 로그인(`codex-login`)은 자기 줄에서 하나씩만 돌고 잠그지 않아요. 전체 설계·남은 과제: [ENGINE_QUEUE_PLAN.md](ENGINE_QUEUE_PLAN.md).
+- **CLI 고정 버전(엔진 2.18.0)**: 엔진 워크플로는 Codex CLI(`@openai/codex`)·Claude Code CLI(`@anthropic-ai/claude-code`)를 실행마다 최신으로 다시 받지 않고, `scripts/orch/cli-versions.json`에 적은 버전을 `~/.orch-cli/<이름>`에 설치해 Actions 캐시로 재사용해요. 버전을 올릴 때는 이 파일과 엔진 워크플로의 CLI 단계(이름·캐시 키·`CLI_VERSION`)를 같이 바꿔요. 다르면 `scripts/engine-callers.test.mjs`가 막아요. 버전 없는 `npm i -g`도 같은 테스트가 막아요.
+- **테스트 환경 격리(엔진 2.18.0)**: `npm test`는 `scripts/orch/test-env.mjs`를 먼저 불러 바깥 `ORCH_*` 변수를 지워요. 엔진 러너(검수·구현 잡)가 `ORCH_ENGINE_SHA` 같은 값을 넣은 채 테스트를 돌려도 결과가 같아요. 테스트에 필요한 값은 테스트가 스스로 넣어요.
 
 | 하고 싶은 것 | 방법 |
 | --- | --- |
@@ -164,6 +166,8 @@ GitHub 저장소 **Settings → Secrets and variables → Actions → Variables*
 화면(UI) 스텝에서는 구현 Claude가 디자인 스킬 **Impeccable**(`.claude/skills/impeccable`)을 따릅니다. 상황판은 Operate 모드(훑어보기·일관성·모바일 우선)이고, 기존 화면 수정은 기존 디자인을 유지하는 refinement가 기본입니다. 규칙은 CLAUDE.md "디자인 스킬" 절.
 
 **결과 화면 테스트 (Playwright):** 모든 PR의 CI에서 `screens` 검사가 실제 빌드를 띄우고 실제 로그인으로 5개 탭(프로젝트·AI 팀·PM 브리핑·패치노트·구조)을 폰 폭 360/390/430px로 엽니다. 기대 문구가 보이는지, 가로로 넘치는지, 페이지 오류·외부 요청·GitHub 쓰기가 없는지 확인합니다. GitHub API는 가짜 서버(`scripts/screens/fixtures.mjs`)를 씁니다. 스크린샷 18장은 해당 CI 실행의 **Artifacts → screens**에서 받을 수 있습니다. 로컬에서는 `npm run build && npm run screens`. 스위치 저장을 머지 전에 확인하려면 `npm run build && npm run screens:ok`(모두 저장 성공 → 'n개 프로젝트에 적용', `switch-ok.png`)와 `npm run build && npm run screens:partial`(한 저장소 저장 실패 → '일부 실패: …', `switch-partial.png`)를 따로 실행합니다. 이 쓰기는 테스트 안의 가짜 GitHub 서버에만 가고 실제 저장소 설정은 바꾸지 않습니다. 실패가 있으면 같은 **Artifacts → screens**에 `failures.json`도 올라갑니다(형식: `{ scenario: "tabs"|"ok"|"partial", widths, count, failures: [{ tag, message }] }`, `tag`는 실패 문구 맨 앞 `[...]` 안의 값이고 없으면 null). 통과하면 이 파일은 없습니다.
+
+**화면 테스트 건너뛰기(엔진 2.18.0):** PR에서 바뀐 파일이 **모두** `docs/impact-map.json`의 `screensSkipPaths`(화면에 영향이 없는 경로: 문서, 엔진 스크립트·워크플로 등)에 들어가면 `screens` 검사는 브라우저를 띄우지 않고 바로 성공으로 끝납니다(판단: `scripts/orch/screens-needed.mjs`, 이유는 실행 요약에 한 줄). 잡을 통째로 건너뛰지 않고 단계만 건너뛰어 필수 검사 `screens`는 성공으로 남습니다. 목록에 없는 경로가 하나라도 바뀌었거나, `ci.yml`·`impact-map.json`이 바뀌었거나, main push면 언제나 돌아요. 그래서 새 화면 경로를 목록에 안 적어도 느려질 뿐 놓치지 않아요. Playwright 브라우저는 `package-lock.json` 기준으로 캐시합니다.
 
 ## 8. 처음 한 번 설정 (저장소마다)
 

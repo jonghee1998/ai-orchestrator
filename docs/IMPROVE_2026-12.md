@@ -19,7 +19,7 @@ _작성: 2026-12-11 PM(Claude). 근거: 구조 진단 문서(2026-12-11), 회고
 | 8 | 스텝 검수를 Actions 안 `codex exec`로 | PR3 |
 | 6 | Claude 모델 정책 한 곳 + 사용량 기록 | PR3 다음(순서 변경, 아래) |
 | 4 | 도구 사용 규칙(필수 호출 + 기록 확인) | PR4 |
-| S2·S4 | CI 화면 테스트 시간, 실행마다 CLI 재설치 | PR4 |
+| S2·S4 | CI 화면 테스트 시간, 실행마다 CLI 재설치 | PR4(엔진 2.18.0, 4번보다 먼저 — 아래) |
 | S3 | Codex 검수 대기 (= 8번) | PR3 |
 | 10 | 문서 값 자동 생성, 테스트는 구조만 | PR5 |
 | 12 | 상황판 조회 캐시 | PR5 |
@@ -88,6 +88,15 @@ _작성: 2026-12-11 PM(Claude). 근거: 구조 진단 문서(2026-12-11), 회고
 1. **4번 도구 규칙**: 구현 지시를 규칙으로: 모든 스텝 끝 verification-loop 단계 실행(필수), 화면 파일(설정된 UI 경로)을 바꾼 스텝은 impeccable 필수. tools.mjs가 기록한 사용 내역으로 검사해 빠졌으면 검수 지시에 "도구 규칙 위반"을 넣어 FAIL 사유로 쓴다. 한 번도 쓰이지 않는 ECC 보조 에이전트(리뷰어 4종·planner·architect)는 엔진 지시에서 빼고 파일도 정리.
 2. **S2 화면 테스트**: 각 프로젝트 `ci.yml` screens 잡 — 바뀐 파일이 UI 경로(`impact-map.json`의 `uiPaths`)에 없으면 건너뜀(체크는 성공으로), Playwright 브라우저 캐시. 프로젝트 PR로 반영.
 3. **S4 CLI 캐시**: `npm i -g` 11곳을 고정 버전 + `actions/cache`(npm 전역 경로)로.
+
+**구현에서 계획과 달라진 점 (2026-12-11, 허브 PR — 엔진 2.18.0)**
+- 2.18.0은 S2·S4만 담는다. 4번 도구 규칙은 6번 모델 정책 다음 엔진 PR로 옮긴다(사용자 순서: 검수 대기 → CI 시간 → 6 → 4·10·14·S7).
+- S2는 `uiPaths`(화면 경로) 대신 `screensSkipPaths`(화면과 무관한 경로)를 적는다. 목록에 없는 새 경로는 항상 화면 테스트를 돌려, 빠뜨려도 느려질 뿐 놓치지 않는다. `ci.yml`·`impact-map.json` 변경과 main push는 항상 돈다.
+- 건너뛸 때 잡 대신 단계만 건너뛴다(잡 `if`는 필수 검사를 skipped로 남겨 엔진 판정이 멈춤).
+- S4는 npm 전역 경로 대신 CLI마다 `~/.orch-cli/<이름>`에 `--prefix`로 설치해 그 폴더만 캐시한다(러너의 다른 전역 패키지와 섞이지 않음). 버전은 `scripts/orch/cli-versions.json` 한 곳.
+- 허브 `ci.yml`은 이 PR에서, 프로젝트 `ci.yml`은 프로젝트를 `@engine-stable`로 바꾸는 PR에서 같이 바꾼다.
+- 2.17.0 대체 검수(Claude)가 러너에서 13건 실패를 봤다: 엔진 러너가 `ORCH_ENGINE_SHA`를 GITHUB_ENV에 넣은 채 `npm test`를 돌려 디스패치 입력에 `engine`이 붙었다. `scripts/orch/test-env.mjs`가 테스트 시작 전에 `ORCH_*`를 모두 지운다(이 PR에 포함).
+- 재발 방지: `scripts/engine-callers.test.mjs`(test-env 선로드·시작 시 `ORCH_*` 없음, 버전 없는 전역 설치 금지·버전 일치·Codex 사용 전 설치 단계·screens 잡 단위 if 금지·판단 뒤 단계 조건), `scripts/orch/screens-needed.test.mjs`(건너뛰기 목록에 화면 경로 금지).
 
 ## PR5 — 상황판 v2.14.0 "문서 자동 생성·조회 캐시"
 
