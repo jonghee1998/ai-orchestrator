@@ -161,6 +161,21 @@ GitHub 저장소 **Settings → Secrets and variables → Actions → Variables*
 3. Sonnet으로 검수에 **2번** 떨어진 스텝은 다음 수정부터 Opus로 올립니다.
 4. ON/OFF 스위치가 마지막에 적용됩니다 (4장).
 
+**구현 외 역할의 모델(엔진 2.19.0, `scripts/orch/models.mjs`):** 계획 작성·감사·검수 같은 다른 Claude 일의 모델은 정책 표 한 곳에서 정합니다. 워크플로는 모델 이름을 직접 쓰지 않고 역할 이름으로 받습니다(`models.mjs <역할>` 또는 `gate.mjs <역할>`). 바꿀 때는 이 표와 `POLICY`만 함께 고치면 되고, 4장 스위치는 여기에도 그대로 적용됩니다(Opus OFF면 Sonnet, Sonnet OFF면 Opus).
+
+| 역할 | 모델 | 이유 |
+| --- | --- | --- |
+| `plan-write` | opus | 다음 계획 작성 — 스텝 나누기·완료 기준이 전체 품질을 정함 |
+| `plan-audit` | opus | 계획 감사(Codex를 못 쓸 때) — 놓친 위험을 찾는 독립 검토 |
+| `step-review` | opus | 스텝 검수(Codex 대체·Codex가 구현한 스텝) — 반영 여부를 정함 |
+| `plan-revise` | sonnet | 계획 수정 — 감사 지적을 반영하는 편집, 다시 감사받음 |
+| `idea-review` | sonnet | 아이디어 검토 — 의견만 남김 |
+| `pm-unblock` | opus | 멈춤 진단 — 원인 판단 |
+| `pm-merge` | opus | PM PR 대체 검수 — 반영 여부를 정함 |
+| `retro` | opus | 주간 회고 — 한 주의 기록을 종합해 개선안을 냄 |
+
+**토큰 기록(엔진 2.19.0):** Claude가 돈 모든 단계 뒤에 `tokens.mjs`가 입력·출력·캐시 읽기·캐시 쓰기 토큰과 턴 수, 걸린 시간을 실행 요약에 한 줄(`🔢 토큰(역할, 모델): …`)로 남기고, 로그에는 형식이 고정된 `[orch-tokens] {…}` 한 줄을 씁니다. 숫자만 담고 프롬프트·응답 내용은 담지 않습니다. 기록이 없거나 깨져도 실행은 멈추지 않습니다. 역할별 주간 합산은 아직 없습니다(개선 계획 6번 '달라진 점').
+
 완공 보고서 "검사 결과" 표에 스텝별 구현 모델·**쓴 스킬과 보조 에이전트**·검수자·수정 횟수가 나옵니다. 스텝 PR 본문의 "도구 사용 (자동 기록)"에는 구현 Claude가 실제로 쓴 도구 횟수, 스킬(예: ECC `verification-loop`), 보조 에이전트(예: `build-error-resolver`), 돌린 검증 명령(typecheck/test/build)이 실행 기록에서 자동으로 뽑혀 남습니다. ECC 효과는 이 기록과 수정 횟수를 run별로 비교해서 봅니다.
 
 스텝 PR 본문과 "수정 N회차 반영" 댓글에는 그때 쓴 **구현 모델**(예: `opus (검수 2회 실패로 상향)`)이 표시됩니다. Codex 대신 Opus가 검수할 때는 ECC 검수 에이전트(`code-reviewer`, `security-reviewer`, `typescript-reviewer`, `react-reviewer`)를 보조로 부를 수 있고, 쓴 에이전트는 검수 댓글의 "도구 사용"에 남습니다. 검수 세션은 PR이 아니라 `main`의 `.claude/`를 쓰므로 구현자가 검수 지시를 바꿀 수 없습니다.

@@ -170,6 +170,10 @@ jobs:
             ${{ steps.prep.outputs.model_args }}
             --allowedTools "Edit,Write,Read,Glob,Grep,LS,Skill,Task,Agent,Bash(npm:*),Bash(npx:*),Bash(node:*),Bash(python3:*),Bash(python:*),Bash(ls:*),Bash(cat:*),Bash(mkdir:*),Bash(git status:*),Bash(git diff:*),Bash(git log:*),Bash(git add:*),Bash(git rm:*),Bash(git commit:*)"
       # ---- Codex develops (Claude usage-limited). Same prompt, same commit/push checks as Claude.
+      - name: Token use (step-impl, 실행 요약)
+        if: always() && steps.prep.outputs.skip != 'true' && steps.prep.outputs.impl != 'codex'
+        continue-on-error: true
+        run: node "$RUNNER_TEMP/orch/tokens.mjs" step-impl "$RUNNER_TEMP/claude-execution-output.json"
       - name: codex CLI 0.177.1 (cache)
         if: steps.prep.outputs.skip != 'true' && steps.prep.outputs.impl == 'codex'
         uses: actions/cache@v4

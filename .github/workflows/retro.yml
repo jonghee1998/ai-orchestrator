@@ -258,6 +258,10 @@ jobs:
             --max-turns 40
             ${{ needs.prepare.outputs.claude_args }}
             --allowedTools "Read,Glob,Grep,Write,Bash(ls:*),Bash(git log:*),Bash(mkdir:*)"
+      - name: Token use (retro, 실행 요약)
+        if: always() && needs.prepare.outputs.claude == 'true'
+        continue-on-error: true
+        run: node scripts/orch/tokens.mjs retro "$RUNNER_TEMP/claude-execution-output.json"
       - name: Detect Claude usage limit (reset time)
         id: limit
         if: always() && needs.prepare.outputs.claude == 'true'

@@ -98,6 +98,13 @@ _작성: 2026-12-11 PM(Claude). 근거: 구조 진단 문서(2026-12-11), 회고
 - 2.17.0 대체 검수(Claude)가 러너에서 13건 실패를 봤다: 엔진 러너가 `ORCH_ENGINE_SHA`를 GITHUB_ENV에 넣은 채 `npm test`를 돌려 디스패치 입력에 `engine`이 붙었다. `scripts/orch/test-env.mjs`가 테스트 시작 전에 `ORCH_*`를 모두 지운다(이 PR에 포함).
 - 재발 방지: `scripts/engine-callers.test.mjs`(test-env 선로드·시작 시 `ORCH_*` 없음, 버전 없는 전역 설치 금지·버전 일치·Codex 사용 전 설치 단계·screens 잡 단위 if 금지·판단 뒤 단계 조건), `scripts/orch/screens-needed.test.mjs`(건너뛰기 목록에 화면 경로 금지).
 
+**구현에서 계획과 달라진 점 (2026-12-11, 허브 PR — 엔진 2.19.0, 6번 모델 정책)**
+- 6번은 2.18.1(사용자 요청 'Codex 한도 기억') 다음 2.19.0으로 나간다. 그래서 아래 PR6(순찰 하나로)의 엔진 번호는 하나씩 밀린다.
+- 정책 표는 계획의 5개 역할에 PM 진단(`pm-unblock`)·PM PR 대체 검수(`pm-merge`)·주간 회고(`retro`)를 더해 8개. 세 곳도 `--model`/`gate.mjs opus` 대신 역할로 받는다. 스텝 구현·수정 모델은 계획·스텝 지정과 위험 작업 판단이 있어 지금처럼 `core.mjs pickModel`이 정한다(표와 별개).
+- 워크플로는 prepare 출력 대신 Claude 단계 바로 앞의 `models.mjs <역할>` 단계(같은 조건)에서 모델을 받는다. 엔진 밖 AI 워크플로(pm-merge·pm-unblock·회고)는 `gate.mjs <역할>`.
+- 토큰 기록은 실행 요약 한 줄과 로그의 고정 형식 `[orch-tokens] {…}` 한 줄까지. `orch:usage` 기록과 회고의 워크플로별 합산은 미룬다: 실행 요약은 REST로 읽을 수 없고, 로그를 run마다 받으면 회고 호출이 수백 번이 된다. 합산은 이 줄을 artifact로 모으는 방식으로 PR6에서 다시 정한다.
+- 재발 방지: `scripts/engine-callers.test.mjs`(모델 이름 직접 쓰기·`gate.mjs opus|sonnet|fable` 금지, 정책에 없는 역할·안 쓰는 역할 금지, Claude 단계 모델이 정책 출력에서 옴, Claude 단계마다 바로 다음에 같은 조건의 토큰 기록), `scripts/orch/models.test.mjs`(역할별 모델·스위치 적용·매뉴얼 7장 표 = POLICY), `scripts/orch/tokens.test.mjs`(숫자만, 깨진 기록은 null).
+
 ## PR5 — 상황판 v2.14.0 "문서 자동 생성·조회 캐시"
 
 1. **10번**: `scripts/gen-docs.mjs`가 엔진 버전·등록 프로젝트 목록 같은 값을 문서의 `<!-- gen:이름 -->` 구간에 써 넣고, `docs.test.ts`는 문장 단언 대신 '구간이 최신과 같음 + 필수 절 존재'만 본다.

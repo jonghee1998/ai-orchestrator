@@ -167,8 +167,16 @@ jobs:
         env:
           BOT_PAT: ${{ secrets.BOT_PAT }}
 
-      # ---- Claude (Opus) review
-      - name: Claude review (Opus)
+      # ---- Claude review (모델: models.mjs step-review)
+      - name: Model (step-review, 모델 정책 models.mjs)
+        id: model
+        if: steps.prep.outputs.skip != 'true' && inputs.reviewer != 'codex'
+        run: node "$RUNNER_TEMP/orch/models.mjs" step-review
+        env:
+          ORCH_SONNET: ${{ vars.ORCH_SONNET }}
+          ORCH_OPUS: ${{ vars.ORCH_OPUS }}
+          ORCH_FABLE: ${{ vars.ORCH_FABLE }}
+      - name: Claude review
         id: claude
         if: steps.prep.outputs.skip != 'true' && inputs.reviewer != 'codex'
         continue-on-error: true
@@ -180,8 +188,12 @@ jobs:
           prompt: ${{ steps.prep.outputs.prompt }}
           claude_args: >-
             --max-turns 40
-            --model opus
+            ${{ steps.model.outputs.args }}
             --allowedTools "Read,Glob,Grep,Write,Task,Agent,Bash(git diff:*),Bash(git log:*),Bash(git show:*),Bash(npm test:*),Bash(npm run:*),Bash(npx tsc:*),Bash(node:*),Bash(pytest:*),Bash(python -m pytest:*),Bash(python3:*),Bash(ls:*),Bash(mkdir:*)"
+      - name: Token use (step-review, 실행 요약)
+        if: always() && steps.prep.outputs.skip != 'true' && inputs.reviewer != 'codex'
+        continue-on-error: true
+        run: node "$RUNNER_TEMP/orch/tokens.mjs" step-review "$RUNNER_TEMP/claude-execution-output.json"
       - name: Summarize tool use (review sub-agents)
         id: tools
         if: always() && steps.prep.outputs.skip != 'true' && inputs.reviewer != 'codex'

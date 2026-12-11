@@ -140,3 +140,46 @@ test("Codex 한도 기억(2.18.1): 직접 검수가 실패하면 한도가 풀�
   const pub = y.slice(y.indexOf("- name: Post verdict"));
   assert.match(pub, /CODEX_LIMIT_UNTIL: \$\{\{ steps\.codex\.outputs\.limit_until \}\}/);
 });
+
+test("모델 정책 한 곳(2.19.0, 개선 6번): 워크플로는 모델 이름을 직접 쓰지 않고 models.mjs POLICY 역할로 받음", async () => {
+  const { POLICY } = await import(path.join(HUB, "scripts/orch/models.mjs"));
+  const used = new Set();
+  for (const f of fs.readdirSync(path.join(HUB, ".github/workflows")).filter((x) => x.endsWith(".yml"))) {
+    const y = wf(f);
+    for (const m of y.matchAll(/--model[ =]+([^\s"'$]+)/g)) {
+      // 허용: usage.yml 의 사용량 조회용 haiku 한 줄(일이 아니라 한도 확인용 '핑')
+      assert.ok(f === "usage.yml" && m[1] === "haiku", `${f}: 모델을 직접 씀(--model ${m[1]}) — scripts/orch/models.mjs 역할로`);
+    }
+    for (const m of y.matchAll(/(?:models|gate)\.mjs"? ([a-z-]+)/g)) {
+      if (["sonnet", "opus", "fable"].includes(m[1])) assert.fail(`${f}: gate.mjs ${m[1]} — 모델 종류 대신 역할 이름으로`);
+      if (m[1] !== "codex") { assert.ok(POLICY[m[1]], `${f}: 정책에 없는 역할 ${m[1]}`); used.add(m[1]); }
+    }
+    // claude-code-action 단계의 claude_args 에는 정책(steps.model·gate·prep)에서 온 모델 조각이 있어야 함
+    for (const blk of y.split(/\n      - /).filter((s) => s.includes("anthropics/claude-code-action"))) {
+      assert.match(blk, /claude_args:[\s\S]*\$\{\{ (?:steps\.(?:model|gate|og|prep)\.outputs\.(?:args|model_args)|needs\.\w+\.outputs\.claude_args) \}\}/, `${f}: Claude 단계 모델이 정책에서 오지 않음`);
+    }
+  }
+  for (const r of Object.keys(POLICY).filter((r) => r !== "retro")) assert.ok(used.has(r), `정책 역할 ${r}을 쓰는 워크플로가 없음(죽은 항목)`);
+  assert.match(fs.readFileSync(path.join(HUB, "scripts/retro.mjs"), "utf8"), /decideGate\("retro"/);
+});
+
+test("토큰 기록(2.19.0, 개선 6번): Claude 실행 단계마다 바로 다음에 tokens.mjs가 같은 조건으로 붙음", async () => {
+  const { POLICY } = await import(path.join(HUB, "scripts/orch/models.mjs"));
+  const roles = new Set([...Object.keys(POLICY), "step-impl"]);
+  let n = 0;
+  for (const f of fs.readdirSync(path.join(HUB, ".github/workflows")).filter((x) => x.endsWith(".yml"))) {
+    const steps = wf(f).split(/\n      - /);
+    steps.forEach((blk, i) => {
+      if (!blk.includes("anthropics/claude-code-action")) return;
+      n++;
+      const cond = /\n        if: (.*)/.exec(blk)?.[1];
+      const next = steps[i + 1] ?? "";
+      const m = /tokens\.mjs"? ([a-z-]+) "\$RUNNER_TEMP\/claude-execution-output\.json"/.exec(next);
+      assert.ok(m, `${f}: Claude 단계 바로 다음에 토큰 기록 단계가 없음`);
+      assert.ok(roles.has(m[1]), `${f}: 토큰 기록 역할 ${m[1]}이 정책에 없음`);
+      assert.match(next, /continue-on-error: true/, `${f}: 토큰 기록 실패가 실행을 멈출 수 있음`);
+      assert.equal(/\n        if: (.*)/.exec(next)?.[1], cond ? `always() && ${cond}` : "always()", `${f}: 토큰 기록 조건이 Claude 단계와 다름`);
+    });
+  }
+  assert.ok(n >= 9, `Claude 실행 단계 ${n}개만 찾음`);
+});

@@ -187,7 +187,7 @@ jobs:
         env:
           BOT_PAT: ${{ secrets.BOT_PAT }}
 
-      # ---- Claude Opus (fallback, or primary when Codex is OFF / not logged in)
+      # ---- Claude (models.mjs plan-audit; fallback, or primary when Codex is OFF / not logged in)
       - name: Decide Claude fallback
         id: fb
         if: steps.prep.outputs.skip == 'false'
@@ -201,7 +201,15 @@ jobs:
           if [ "$REVIEWER" = claude ] || { [ "$CODEX_OK" != true ] && ! echo "$opus_off" | grep -Eq '^(off|false|0|no|disabled?)$'; }; then
             echo "run=true" >> "$GITHUB_OUTPUT"
           fi
-      - name: Claude plan audit (Opus)
+      - name: Model (plan-audit, 모델 정책 models.mjs)
+        id: model
+        if: steps.fb.outputs.run == 'true'
+        run: node "$RUNNER_TEMP/orch/models.mjs" plan-audit
+        env:
+          ORCH_SONNET: ${{ vars.ORCH_SONNET }}
+          ORCH_OPUS: ${{ vars.ORCH_OPUS }}
+          ORCH_FABLE: ${{ vars.ORCH_FABLE }}
+      - name: Claude plan audit
         id: claude
         if: steps.fb.outputs.run == 'true'
         continue-on-error: true
@@ -213,8 +221,12 @@ jobs:
           prompt: ${{ steps.prep.outputs.prompt }}
           claude_args: >-
             --max-turns 40
-            --model opus
+            ${{ steps.model.outputs.args }}
             --allowedTools "Read,Glob,Grep,Write,Task,Agent,Bash(ls:*),Bash(git log:*),Bash(mkdir:*)"
+      - name: Token use (plan-audit, 실행 요약)
+        if: always() && steps.fb.outputs.run == 'true'
+        continue-on-error: true
+        run: node "$RUNNER_TEMP/orch/tokens.mjs" plan-audit "$RUNNER_TEMP/claude-execution-output.json"
 
       - name: Post audit
         id: post
