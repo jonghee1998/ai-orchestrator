@@ -1,5 +1,5 @@
 # claudex 루프 — PM 계획 감사. 소유자가 쓴 "[plan]" Issue가 열리거나 계획 본문이 바뀌면(orch:go 전까지) 한 라운드 감사.
-# Codex(기본, 읽기 전용 sandbox) → 안 되면 Claude Opus(+planner·architect). 최대 3라운드. 결과는 Issue 댓글 1개.
+# Codex(기본, 읽기 전용 sandbox) → 안 되면 Claude(models.mjs plan-audit). 최대 3라운드. 결과는 Issue 댓글 1개.
 # Codex 로그인은 usage.yml과 같은 암호화 캐시를 쓰므로 같은 concurrency 그룹으로 직렬화한다(토큰 갱신 충돌 방지).
 # 엔진 본문(재사용 워크플로, 2.16.0). 저장소마다 있는 얇은 호출 파일 plan-review.yml이 부른다 — 트리거·동시 실행 그룹은 호출 파일에.
 name: engine-plan-review

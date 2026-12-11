@@ -58,7 +58,7 @@ PM이 계획 Issue(제목 `[plan] ...`)를 쓰면 `orch:go` 전에 **Codex가 �
    - 엔진 2.15.0부터 `plan-review`는 먼저 몇 초짜리 `gate` 잡이 '감사할 차례인지'(시작된 계획·본문 그대로·라운드 소진이면 건너뜀)를 보고, 차례일 때만 감사 잡이 돕니다(2.17.0부터는 공유 대기 칸 대신 Codex 스텝만 Codex 잠금을 잡음 — 6장). 엔진이 진행 중 계획 Issue의 상태를 저장할 때마다 감사 잡이 돌던 헛실행이 없어집니다.
 2. 확인하는 것: 실제 코드와 맞는지, 스텝 분할·순서, `done_when`이 기계로 확인 가능한지, 빠진 테스트·문서, 보안·회귀 위험, 모델·자동 머지 선택.
 3. 결과는 Issue 댓글 "계획 감사 N/3"으로 남습니다. ✅ OK면 승인 가능, ✏️ 수정 필요면 PM이 고치고 다음 라운드가 자동으로 돕니다.
-4. Codex를 쓸 수 없으면(OFF·한도·로그인 없음) Claude Opus가 `planner`·`architect` 보조 에이전트로 대신 감사합니다.
+4. Codex를 쓸 수 없으면(OFF·한도·로그인 없음) Claude(7장 역할별 모델 `plan-audit`)가 대신 감사합니다.
 5. 사용자는 마지막 감사가 OK인 것을 보고 `orch:go`를 붙이면 됩니다. 급하면 감사를 기다리지 않고 바로 붙여도 됩니다(붙이는 순간 감사는 멈춤).
 
 ## 3. 진행 상황 보기
@@ -178,7 +178,9 @@ GitHub 저장소 **Settings → Secrets and variables → Actions → Variables*
 
 완공 보고서 "검사 결과" 표에 스텝별 구현 모델·**쓴 스킬과 보조 에이전트**·검수자·수정 횟수가 나옵니다. 스텝 PR 본문의 "도구 사용 (자동 기록)"에는 구현 Claude가 실제로 쓴 도구 횟수, 스킬(예: ECC `verification-loop`), 보조 에이전트(예: `build-error-resolver`), 돌린 검증 명령(typecheck/test/build)이 실행 기록에서 자동으로 뽑혀 남습니다. ECC 효과는 이 기록과 수정 횟수를 run별로 비교해서 봅니다.
 
-스텝 PR 본문과 "수정 N회차 반영" 댓글에는 그때 쓴 **구현 모델**(예: `opus (검수 2회 실패로 상향)`)이 표시됩니다. Codex 대신 Opus가 검수할 때는 ECC 검수 에이전트(`code-reviewer`, `security-reviewer`, `typescript-reviewer`, `react-reviewer`)를 보조로 부를 수 있고, 쓴 에이전트는 검수 댓글의 "도구 사용"에 남습니다. 검수 세션은 PR이 아니라 `main`의 `.claude/`를 쓰므로 구현자가 검수 지시를 바꿀 수 없습니다.
+스텝 PR 본문과 "수정 N회차 반영" 댓글에는 그때 쓴 **구현 모델**(예: `opus (검수 2회 실패로 상향)`)이 표시됩니다. Claude 검수 때 쓴 도구는 검수 댓글의 "도구 사용"에 남습니다(쓰이지 않던 ECC 검수·계획 에이전트 6종은 엔진 2.20.0에서 뺐습니다, docs/ECC.md). 검수 세션은 PR이 아니라 `main`의 `.claude/`를 쓰므로 구현자가 검수 지시를 바꿀 수 없습니다.
+
+**도구 규칙(엔진 2.20.0, `scripts/orch/tool-rules.mjs`):** 구현 Claude는 ① 끝내기 전에 검증 명령(`npm test`·타입 검사·빌드 등, `verification-loop` 스킬 권장)을 실행하고 ② 화면 파일(`docs/impact-map.json`의 `uiPaths`)을 바꾸면 impeccable 스킬을 따라야 합니다(Skill 도구 또는 `.claude/skills/impeccable/` 읽기). 엔진이 커밋할 때 실행 기록과 이번 실행에서 바뀐 파일로 확인하고, 빠졌으면 커밋 메시지와 스텝 PR(또는 수정 댓글)에 `## 도구 규칙 위반 (자동 확인)`을 붙입니다. 검수자(Codex·Claude)는 이 절이 있으면 FAIL하고, 다음 수정 회차에서 규칙대로 다시 합니다. 화면 경로는 시작 커밋의 `impact-map.json`에서 읽어 구현자가 같은 실행에서 바꿔 피할 수 없습니다. 실행 기록이 없으면(Codex 구현) 판단하지 않고, 바뀐 파일이 없는 수정(요약만 고침)과 main 충돌 해결도 제외합니다. `uiPaths`가 없는 저장소는 화면 규칙이 없습니다.
 
 화면(UI) 스텝에서는 구현 Claude가 디자인 스킬 **Impeccable**(`.claude/skills/impeccable`)을 따릅니다. 상황판은 Operate 모드(훑어보기·일관성·모바일 우선)이고, 기존 화면 수정은 기존 디자인을 유지하는 refinement가 기본입니다. 규칙은 CLAUDE.md "디자인 스킬" 절.
 

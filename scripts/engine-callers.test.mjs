@@ -183,3 +183,23 @@ test("토큰 기록(2.19.0, 개선 6번): Claude 실행 단계마다 바로 다�
   }
   assert.ok(n >= 9, `Claude 실행 단계 ${n}개만 찾음`);
 });
+
+test("도구 규칙(2.20.0, 개선 4번): 커밋 단계 위반 → 커밋 메시지·PR 본문·수정 댓글, 검수는 FAIL, 안 쓰던 에이전트는 다시 들어오지 않음", () => {
+  const y = wf("engine-claude-work.yml");
+  assert.match(y, /\n      tool_rules: \$\{\{ steps\.commit\.outputs\.tool_rules \}\}/, "work 잡이 위반 절을 내보내야 함");
+  assert.match(y, /\n          TOOL_RULES: \$\{\{ needs\.work\.outputs\.tool_rules \}\}/, "publish 단계가 위반 절을 받아야 함");
+  const main = fs.readFileSync(path.join(HUB, "scripts/orch/main.mjs"), "utf8");
+  const commit = main.slice(main.indexOf("async function commitAndPush()"), main.indexOf("async function resolveCodexThreads"));
+  assert.match(commit, /toolRulesReport\(startSha/);
+  assert.match(commit, /setOutput\("tool_rules", rules\)/);
+  assert.match(commit, /\$\{rules \? `\\n\\n\$\{rules\}` : ""\}`/, "위반 절이 커밋 메시지에 들어가야 검수자가 git log 로 봄");
+  assert.equal((main.match(/withRules\(env\.SUMMARY\)/g) ?? []).length, 3, "새 스텝 PR·수정 댓글·재검수 수정 댓글");
+  for (const a of ["code-reviewer", "security-reviewer", "typescript-reviewer", "react-reviewer", "planner", "architect"]) {
+    assert.ok(!fs.existsSync(path.join(HUB, `.claude/agents/${a}.md`)), `${a}: 쓰이지 않아 뺀 에이전트(2.20.0)`);
+    for (const f of fs.readdirSync(path.join(HUB, "scripts/orch")).filter((x) => x.endsWith(".mjs") && !x.endsWith(".test.mjs"))) {
+      assert.doesNotMatch(fs.readFileSync(path.join(HUB, "scripts/orch", f), "utf8"), new RegExp(`\`${a}\``), `${f}: 뺀 에이전트 ${a}를 지시에 다시 넣음`);
+    }
+  }
+  const map = JSON.parse(fs.readFileSync(path.join(HUB, "docs/impact-map.json"), "utf8"));
+  assert.ok(Array.isArray(map.uiPaths) && map.uiPaths.length, "허브 화면 경로(uiPaths)");
+});

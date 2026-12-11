@@ -11,6 +11,7 @@ import { pathToFileURL } from "node:url";
 import * as C from "./core.mjs";
 import { client } from "./github.mjs";
 import { createLock } from "./lock.mjs";
+import { toolRulesReport } from "./tool-rules.mjs";
 
 const env = process.env;
 const REPO = env.GITHUB_REPOSITORY;
@@ -1130,8 +1131,11 @@ async function commitAndPush() {
   git("add", "-A");
   const staged = git("diff", "--cached", "--name-only");
   const claudeCommitted = git("rev-parse", "HEAD") !== startSha;
+  // 2.20.0 도구 규칙(개선 4번): 이번 실행에서 바뀐 파일과 구현 Claude 실행 기록으로 확인. 병합 해결은 제외.
+  const rules = merging ? "" : toolRulesReport(startSha, { execFile: path.join(env.RUNNER_TEMP ?? ".", "claude-execution-output.json"), git: gitOk });
+  setOutput("tool_rules", rules);
   // The summary also goes into the commit message, so a recovery path can rebuild the PR body.
-  const message = `Run #${n} step ${step}: ${merging ? "merge main (resolve conflicts)" : env.MODE === "fix" ? "address review findings" : "implement"}${summary ? `\n\n${summary}` : ""}`;
+  const message = `Run #${n} step ${step}: ${merging ? "merge main (resolve conflicts)" : env.MODE === "fix" ? "address review findings" : "implement"}${summary ? `\n\n${summary}` : ""}${rules ? `\n\n${rules}` : ""}`;
   if (merging && fs.existsSync(".git/MERGE_HEAD")) git("commit", "-m", message);
   else if (staged) git("commit", "-m", message);
   else if (claudeCommitted && summary) git("commit", "--allow-empty", "-m", message);
@@ -1174,6 +1178,9 @@ async function resolveCodexThreads(prNumber) {
   }
   return threads.length;
 }
+
+/** 2.20.0: 커밋 단계가 찾은 도구 규칙 위반 절을 PR 본문·수정 댓글의 요약 뒤에 붙인다. */
+const withRules = (summary) => [summary ?? "", env.TOOL_RULES ?? ""].filter(Boolean).join("\n\n");
 
 async function openStepPR(run, branch, summary, note = "", tools = env.TOOLS ?? "") {
   const step = run.state.step;
@@ -1243,7 +1250,7 @@ async function publish() {
   }
 
   if (env.IMPL) await save(run, { impl: env.IMPL });   // who wrote this step (review goes to the other AI when possible)
-  if (mode === "implement") return openStepPR(run, env.BRANCH, env.SUMMARY);
+  if (mode === "implement") return openStepPR(run, env.BRANCH, withRules(env.SUMMARY));
 
   if (st.mergeMain) {
     if (env.SUMMARY || env.MODEL) await gh().post(`/issues/${st.pr}/comments`, { body: `${C.LOG_MARK}\n**main 충돌 해결 반영**${env.MODEL ? ` · 구현 모델: ${env.MODEL}` : ""}\n\n${env.SUMMARY ?? ""}` });
@@ -1253,13 +1260,13 @@ async function publish() {
   }
 
   if (st.recheck?.length) {
-    if (env.SUMMARY || env.MODEL) await gh().post(`/issues/${st.pr}/comments`, { body: `${C.LOG_MARK}\n**재검수 수정 ${st.retries}회차 반영**${env.MODEL ? ` · 구현 모델: ${env.MODEL}` : ""}\n\n${env.SUMMARY ?? ""}` });
+    if (env.SUMMARY || env.MODEL || env.TOOL_RULES) await gh().post(`/issues/${st.pr}/comments`, { body: `${C.LOG_MARK}\n**재검수 수정 ${st.retries}회차 반영**${env.MODEL ? ` · 구현 모델: ${env.MODEL}` : ""}\n\n${withRules(env.SUMMARY)}` });
     await save(run, { status: "rechecking", reviewRequestedAt: now() }, `🔍 재검수 지적을 고쳐 푸시했습니다. Claude가 다시 검수합니다 (최종 PR #${st.pr}).`);
     const pr = await gh().get(`/pulls/${st.pr}`);
     return evaluateRecheck(await loadRun(n), pr);
   }
   const resolved = await resolveCodexThreads(st.pr).catch((e) => (log("resolve threads failed", e.message), 0));
-  if (env.SUMMARY || env.TOOLS || env.MODEL) await gh().post(`/issues/${st.pr}/comments`, { body: `${C.LOG_MARK}\n**수정 ${st.retries}회차 반영**${env.MODEL ? ` · 구현 모델: ${env.MODEL}` : ""}\n\n${env.SUMMARY ?? ""}${env.TOOLS ? `\n\n### 도구 사용 (자동 기록)\n${env.TOOLS}` : ""}` });
+  if (env.SUMMARY || env.TOOLS || env.MODEL || env.TOOL_RULES) await gh().post(`/issues/${st.pr}/comments`, { body: `${C.LOG_MARK}\n**수정 ${st.retries}회차 반영**${env.MODEL ? ` · 구현 모델: ${env.MODEL}` : ""}\n\n${withRules(env.SUMMARY)}${env.TOOLS ? `\n\n### 도구 사용 (자동 기록)\n${env.TOOLS}` : ""}` });
   await save(run, { status: "reviewing", reviewRequestedAt: now(), nudged: [], codexReviewFor: null, codexFallbackFor: null, claudeReviewFor: null },
     `🔍 Step ${step} 수정 커밋을 푸시하고 재검증을 요청했습니다 (PR #${st.pr}, 기존 Codex 스레드 ${resolved}건 resolve).`);
   // 2.17.0 (S5): request the review on the new head right away.

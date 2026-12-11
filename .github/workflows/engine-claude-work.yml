@@ -39,6 +39,7 @@ jobs:
       blocked: ${{ steps.commit.outputs.blocked }}
       summary: ${{ steps.commit.outputs.summary }}
       tools: ${{ steps.tools.outputs.tools }}
+      tool_rules: ${{ steps.commit.outputs.tool_rules }}
       model: ${{ steps.prep.outputs.model }}
       impl: ${{ steps.prep.outputs.impl }}
       limit_until: ${{ steps.limit.outputs.until }}
@@ -306,6 +307,7 @@ jobs:
           BLOCKED: ${{ needs.work.outputs.blocked }}
           SUMMARY: ${{ needs.work.outputs.summary }}
           TOOLS: ${{ needs.work.outputs.tools }}
+          TOOL_RULES: ${{ needs.work.outputs.tool_rules }}
           MODEL: ${{ needs.work.outputs.model }}
           LIMIT_UNTIL: ${{ needs.work.outputs.limit_until }}
           IMPL: ${{ needs.work.outputs.impl }}

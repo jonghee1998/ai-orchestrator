@@ -1,0 +1,65 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { toolRuleViolations, formatViolations, toolRulesReport, RULES_HEADING } from "./tool-rules.mjs";
+import { summarizeTools } from "./tools.mjs";
+
+const use = (name, input = {}) => ({ type: "tool_use", name, input });
+const rec = (...uses) => [{ type: "assistant", message: { content: uses } }, { type: "result", num_turns: 3 }];
+const UI = ["src/app/**/*.tsx", "src/components/**"];
+
+test("도구 규칙(2.20.0): 검증 명령이 없으면 위반, 있으면 통과", () => {
+  const none = summarizeTools(rec(use("Edit", {}), use("Bash", { command: "ls" })));
+  assert.equal(toolRuleViolations({ summary: none, files: ["src/lib/a.ts"], uiPaths: UI }).length, 1);
+  assert.match(toolRuleViolations({ summary: none, files: ["src/lib/a.ts"], uiPaths: UI })[0], /검증 명령/);
+  const ok = summarizeTools(rec(use("Bash", { command: "npm test" })));
+  assert.deepEqual(toolRuleViolations({ summary: ok, files: ["src/lib/a.ts"], uiPaths: UI }), []);
+});
+
+test("도구 규칙: 화면 파일을 바꾸면 impeccable 필요 — Skill 도구나 스킬 파일 읽기 둘 다 인정", () => {
+  const files = ["src/app/page.tsx", "src/lib/a.ts"];
+  const noSkill = summarizeTools(rec(use("Bash", { command: "npm run typecheck" })));
+  const v = toolRuleViolations({ summary: noSkill, files, uiPaths: UI });
+  assert.equal(v.length, 1);
+  assert.match(v[0], /impeccable/);
+  assert.match(v[0], /src\/app\/page\.tsx/);
+  for (const u of [use("Skill", { skill: "impeccable" }), use("Read", { file_path: ".claude/skills/impeccable/SKILL.md" }), use("Read", { file_path: "/home/runner/work/x/x/.claude/skills/impeccable/reference/craft-floor.md" })]) {
+    const s = summarizeTools(rec(use("Bash", { command: "npm test" }), u));
+    assert.deepEqual(toolRuleViolations({ summary: s, files, uiPaths: UI }), [], JSON.stringify(u));
+  }
+  // uiPaths가 없는 저장소는 화면 규칙 없음
+  assert.deepEqual(toolRuleViolations({ summary: noSkill, files, uiPaths: undefined }), []);
+});
+
+test("도구 규칙: 기록 없음·바뀐 파일 없음은 판단하지 않음(막지 않음)", () => {
+  assert.deepEqual(toolRuleViolations({ summary: null, files: ["src/app/page.tsx"], uiPaths: UI }), []);
+  assert.deepEqual(toolRuleViolations({ summary: summarizeTools([]), files: ["a"], uiPaths: UI }), []);
+  const none = summarizeTools(rec(use("Edit", {})));
+  assert.deepEqual(toolRuleViolations({ summary: none, files: [], uiPaths: UI }), []);
+  assert.equal(formatViolations([]), "");
+  assert.ok(formatViolations(["x"]).startsWith(RULES_HEADING));
+});
+
+test("toolRulesReport: 실행 기록 파일 + 시작 커밋 impact-map 의 uiPaths 로 위반 절을 만듦", () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "rules-"));
+  const exec = path.join(dir, "exec.json");
+  fs.writeFileSync(exec, JSON.stringify(rec(use("Edit", {}))));
+  const calls = [];
+  const git = (...a) => {
+    calls.push(a.join(" "));
+    if (a[0] === "diff") return "src/components/x.tsx\nREADME.md";
+    if (a[0] === "show") return JSON.stringify({ uiPaths: UI });
+    return "";
+  };
+  const r = toolRulesReport("abc123", { execFile: exec, git });
+  assert.ok(r.startsWith(RULES_HEADING));
+  assert.match(r, /검증 명령/);
+  assert.match(r, /impeccable/);
+  assert.ok(calls.includes("show abc123:docs/impact-map.json"), "화면 경로는 시작 커밋에서 읽음(구현자가 못 바꿈)");
+  assert.ok(calls.includes("diff --cached --name-only abc123"));
+  assert.equal(toolRulesReport("abc", { execFile: path.join(dir, "none.json"), git }), "", "기록 파일 없음(Codex 구현) → 판단 안 함");
+  fs.writeFileSync(exec, "{not json");
+  assert.equal(toolRulesReport("abc", { execFile: exec, git }), "", "깨진 기록 → 판단 안 함");
+});
