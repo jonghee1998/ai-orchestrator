@@ -522,3 +522,25 @@ test("2.23.1 parallelWhyNot: 켠 상태에서 한 스텝씩 도는 이유를 알
   assert.match(C.parallelWhyNot({ steps: [s(1, { paths: ["a/"] }), s(2), s(3)] }, 2), /스텝 2·3에 `paths`가 없어/);
   assert.match(C.parallelWhyNot({ steps: [s(1, { paths: ["a/"] }), s(2, { paths: ["a/x.ts"], needs: [] })] }, 2), /겹치거나/);
 });
+
+test("Codex 한도 메모(2.36.0): 라벨 설명에서 시각을 읽고, 지난 시각·이상한 값은 무시, 상태에 합칠 때 더 긴 쪽을 유지", () => {
+  const T = Date.parse("2026-12-12T00:00:00Z");
+  const until = "2026-12-12T03:00:00.000Z";
+  const desc = C.codexLimitDesc(until);
+  assert.ok(desc.length <= 100, "GitHub 라벨 설명은 100자 이하");
+  assert.equal(C.codexLimitMemo({ description: desc }, T), until);
+  assert.equal(C.codexLimitMemo({ description: desc }, Date.parse(until) + 1), null);
+  assert.equal(C.codexLimitMemo(null, T), null);
+  assert.equal(C.codexLimitMemo({ description: "아무 말" }, T), null);
+  assert.equal(C.codexLimitMemo({ description: C.codexLimitDesc("2099-01-01T00:00:00Z") }, T), null, "너무 먼 미래 시각은 믿지 않음");
+  assert.equal(C.withRepoLimit({ a: 1 }, until, T).codexLimitedUntil, until);
+  assert.equal(C.withRepoLimit({ a: 1 }, null, T).codexLimitedUntil, undefined);
+  const later = "2026-12-12T05:00:00.000Z";
+  assert.equal(C.withRepoLimit({ codexLimitedUntil: later }, until, T).codexLimitedUntil, later, "실행 상태가 이미 한도면 그대로");
+  assert.equal(C.codexLimited(C.withRepoLimit({}, until, T), T), true);
+  assert.equal(C.memoNeedsUpdate(null, until), true, "메모가 없으면 새로 남김");
+  assert.equal(C.memoNeedsUpdate(until, later), true, "더 늦은 해제 시각이면 늘림");
+  assert.equal(C.memoNeedsUpdate(later, until), false, "더 이른 해제 시각으로 줄이지 않음");
+  assert.equal(C.memoNeedsUpdate(until, until), false);
+  assert.equal(C.memoNeedsUpdate(until, null), false);
+});

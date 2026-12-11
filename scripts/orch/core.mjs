@@ -309,6 +309,21 @@ export const claudeLimited = (st, nowMs = Date.now()) => !!st?.claudeLimitedUnti
  */
 export const codexLimited = (st, nowMs = Date.now()) => !!st?.codexLimitedUntil && Date.parse(st.codexLimitedUntil) > nowMs;
 
+/**
+ * 2.36.0 Codex 한도 메모: 한 계획이 Codex 한도를 만나면 저장소 라벨 `orch:codex-limit`의 설명에 풀리는 시각을 적는다.
+ * 같은 저장소의 다른 계획·다음 계획·PM PR도 이 메모를 보고 Codex를 시도하지 않고 바로 Claude(Opus)로 간다.
+ * 시각이 지나면 메모는 저절로 무시되어 Codex로 돌아온다(지울 필요 없음). Codex 한도는 계정 단위라 계획마다 다시 부딪힐 이유가 없다.
+ */
+export const CODEX_LIMIT_LABEL = "orch:codex-limit";
+/** 라벨 설명에서 풀리는 시각(아직 안 지난 것만). 없거나 지났거나 이상하면 null. */
+export const codexLimitMemo = (label, nowMs = Date.now()) => validLimitUntil(/\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?Z/.exec(String(label?.description ?? ""))?.[0], nowMs);
+/** 라벨 설명(GitHub 100자 제한 안). */
+export const codexLimitDesc = (until) => `Codex 사용량 한도 ${until}까지 (엔진 자동 관리, 지나면 무시)`;
+/** run 상태에 저장소 메모를 합친 것: run에 아직 안 지난 한도가 있으면 그대로, 없으면 메모 시각. */
+// Two plans can hit the limit around the same time: only a later lift time replaces the memo (never shortens it).
+export const memoNeedsUpdate = (known, until) => !!until && !(known && Date.parse(known) >= Date.parse(until));
+export const withRepoLimit = (st, memo, nowMs = Date.now()) => (memo && !codexLimited(st, nowMs) ? { ...(st ?? {}), codexLimitedUntil: memo } : st);
+
 const MAX_LIMIT_MS = 8 * 24 * 3600 * 1000;   // the longest Codex window is 7 days; anything later is nonsense
 /** A limit-lift time worth keeping: an ISO time in the future, at most 8 days ahead. Otherwise null. */
 export function validLimitUntil(v, nowMs = Date.now()) {
@@ -988,7 +1003,7 @@ export function claudeReviewComment({ sha, verdict, summary, findings, runUrl, t
     codex ? `커밋 \`${sha.slice(0, 7)}\` · 오케스트레이터가 Codex를 직접 불러 검수했습니다.` : `커밋 \`${sha.slice(0, 7)}\` · Codex 리뷰를 사용할 수 없어 대신 수행했습니다.`,
     "",
     summary || "",
-    codex && limitUntil ? `\nCodex 사용량 한도: ${kst(limitUntil)}에 풀립니다. 그때까지 이 계획의 검수는 Claude(Opus)가 합니다.` : "",
+    codex && limitUntil ? `\nCodex 사용량 한도: ${kst(limitUntil)}에 풀립니다. 그때까지 이 저장소의 검수는 Claude(Opus)가 합니다.` : "",
     list.length ? `\n**지적 사항**\n${list.join("\n")}` : "",
     "",
     ...(tools ? ["### 도구 사용 (자동 기록)", tools, ""] : []),

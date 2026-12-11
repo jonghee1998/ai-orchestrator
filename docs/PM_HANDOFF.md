@@ -5,7 +5,8 @@ _마지막 갱신: 2026-12-11 (KST)_
 새 대화를 시작하면 PM(Claude)은 이 파일과 각 프로젝트 저장소의 `docs/PM_HANDOFF.md`를 먼저 읽는다.
 
 ## 현재 상태
-- 상황판 v2.35.0 (엔진 <!-- gen:engine-version -->2.35.0<!-- /gen:engine-version -->). 최근 반영 내용:
+- 상황판 v2.36.0 (엔진 <!-- gen:engine-version -->2.36.0<!-- /gen:engine-version -->). 최근 반영 내용:
+  - 2.36.0 / 엔진 2.36.0 "Codex 한도를 저장소 전체가 기억": 직접 Codex 검수가 한도면 해제 시각을 라벨 `orch:codex-limit` 설명에 남겨, 다른 계획 검수·Codex 구현 대체·계획 감사·PM PR 반영(`@codex` 30분 대기 없앰)도 그 시각까지 바로 Claude. 지나면 자동 복귀, 더 늦은 시각만 메모를 늘림.
   - 2.35.0 / 엔진 2.35.0 "안 쓰는 환경변수": doc-sync `ENGINE_ENV`(허브 엔진이 프로젝트 Variables·Secrets에서 읽는 이름, `doc-sync.test`가 engine-*.yml과 대조)·`exampleEnv`(예시 env 파일), `check-projects` S2 ⚠️ 지울 후보. 실제 Secrets·Variables·배포 설정 목록은 못 읽으므로 지우기는 사람.
   - 2.34.0 / 엔진 2.34.0 "호출 파일 확인": 지킴이가 3시간마다 프로젝트 엔진 호출 파일을 허브 호출 파일의 engine-stable 판과 비교, 다르면 허브 `[설정]` Issue(`orch:setup`) 하나·맞으면 닫음. 원인: 2.26.0 순찰 깨우기를 세 프로젝트 호출 파일이 받지 않아 12-11 반나절 순찰이 거의 안 돎(맞춤 PR PD #184·AT #284·Quant #466).
   - 2.33.0 / 엔진 2.33.0 "구조 지도": impact-map `structureRoots`에 걸리는 새 모듈 폴더는 `architecture.json`에 경로가 있어야 반영(doc-sync, 스텝 PR은 경고). 원래 빠진 모듈은 `check-projects` D4 WARN. 면제 `Arch-Impact: none - 이유`(새 모듈의 새 파일 전부가 면제 커밋일 때만). 경로는 경계까지 일치(`mentionsPath`, D4도 같은 함수).
