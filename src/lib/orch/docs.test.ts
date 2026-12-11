@@ -729,3 +729,19 @@ test("docs T3: retro 순찰 집계 코드 주석 버전 = 패치노트", () => {
   assert.equal(tl.length, 1, `retro.test.mjs ': 순찰 실행 집계' 줄이 정확히 1개여야 함: ${JSON.stringify(tl)}`);
   assert.ok(tl[0].includes(`${v}: 순찰 실행 집계`), `retro.test.mjs 주석 버전 ≠ ${v}: ${tl[0]}`);
 });
+
+test("docs T4: PM_HANDOFF 체크리스트 12번 paths·needs 누락 설명 = 엔진 동작", () => {
+  const sec = section(read("docs/PM_HANDOFF.md"), "## 계획 작성 체크리스트", "## ");
+  assert.ok(sec !== null, "PM_HANDOFF '## 계획 작성 체크리스트' 구간을 찾지 못함");
+  const found = lines(sec).filter((l) => l.startsWith("12. **`paths`·`needs`는 모든 스텝에**"));
+  assert.equal(found.length, 1, `체크리스트 12번 줄이 정확히 1개여야 함: ${JSON.stringify(found)}`);
+  const l12 = found[0];
+  assert.ok(!l12.includes("`ORCH_PARALLEL`을 켜도 한 스텝씩"), "일부 누락만으로 계획 전체가 순차라고 단정함");
+  for (const s of ["바로 앞 스텝", "같이 열리지 않", "상한이 2 이상", "하나도 없으면", "2.23.3"]) {
+    assert.ok(l12.includes(s), `12번 줄에 '${s}' 가 없음: ${l12}`);
+  }
+  const core = read("scripts/orch/core.mjs");
+  for (const s of ["step.needs ?? (step.id > 1 ? [step.id - 1] : [])", "if (cap < 2) return false;"]) {
+    assert.ok(core.includes(s), `엔진 core.mjs 에 '${s}' 가 없음 — 엔진이 바뀌었으니 PM_HANDOFF 12번을 다시 볼 것`);
+  }
+});
