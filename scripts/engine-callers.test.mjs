@@ -131,3 +131,12 @@ test("테스트 환경 격리(2.18.0): npm test 는 test-env.mjs 를 먼저 불�
   assert.match(pkg.scripts.test, /node --test --import \.\/scripts\/orch\/test-env\.mjs /);
   assert.deepEqual(Object.keys(process.env).filter((k) => k.startsWith("ORCH_")), [], "테스트 시작 시 ORCH_* 가 남아 있음");
 });
+
+test("Codex 한도 기억(2.18.1): 직접 검수가 실패하면 한도가 풀리는 시각을 읽어(codex-limits --until) 판정 댓글로 넘김", () => {
+  const y = wf("engine-claude-review.yml");
+  const step = y.slice(y.indexOf("- name: Codex review\n"), y.indexOf("- name: Remove Codex credentials"));
+  assert.match(step, /codex exec[\s\S]*\|\| \{[\s\S]*codex-limits\.mjs" --until/, "Codex 실패 때만 한도 조회");
+  assert.match(step, /env -u CODEX_AUTH_KEY timeout \d+ node "\$RUNNER_TEMP\/orch\/codex-limits\.mjs" --until \|\| true/, "키를 넘기지 않고, 조회 실패가 단계를 깨지 않음");
+  const pub = y.slice(y.indexOf("- name: Post verdict"));
+  assert.match(pub, /CODEX_LIMIT_UNTIL: \$\{\{ steps\.codex\.outputs\.limit_until \}\}/);
+});

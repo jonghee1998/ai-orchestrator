@@ -201,11 +201,25 @@ export function resolveModel(pick, sw) {
  */
 export function pickImpl(st, sw, nowMs = Date.now()) {
   const until = st?.claudeLimitedUntil ? Date.parse(st.claudeLimitedUntil) : NaN;
-  return sw.codex && sw.codexDev && until > nowMs ? "codex" : "claude";
+  return sw.codex && sw.codexDev && until > nowMs && !codexLimited(st, nowMs) ? "codex" : "claude";
 }
 
 /** Claude is usage-limited right now (per the run state). */
 export const claudeLimited = (st, nowMs = Date.now()) => !!st?.claudeLimitedUntil && Date.parse(st.claudeLimitedUntil) > nowMs;
+
+/**
+ * Codex is usage-limited right now (2.18.1): a direct Codex review ran into the limit and recorded when it lifts
+ * (state.codexLimitedUntil). Until then the run's step reviews go straight to Claude (Opus) instead of trying Codex
+ * first on every step, and Codex does not take over implementation.
+ */
+export const codexLimited = (st, nowMs = Date.now()) => !!st?.codexLimitedUntil && Date.parse(st.codexLimitedUntil) > nowMs;
+
+const MAX_LIMIT_MS = 8 * 24 * 3600 * 1000;   // the longest Codex window is 7 days; anything later is nonsense
+/** A limit-lift time worth keeping: an ISO time in the future, at most 8 days ahead. Otherwise null. */
+export function validLimitUntil(v, nowMs = Date.now()) {
+  const t = typeof v === "string" ? Date.parse(v) : NaN;
+  return Number.isFinite(t) && t > nowMs && t - nowMs <= MAX_LIMIT_MS ? new Date(t).toISOString() : null;
+}
 
 /** Codex root-cause prompt for a step that failed review twice (read-only; the fixer gets its answer). */
 export function diagnosePrompt(fixPrompt) {
@@ -704,7 +718,8 @@ export function parseClaudeReview(body) {
   if (!j || typeof j.commit_sha !== "string" || !/^[a-f0-9]{40}$/.test(j.commit_sha)) return null;
   if (!VERDICTS.has(j.verdict)) return null;
   const reviewer = j.reviewer === "codex" ? "codex" : "claude";
-  return { sha: j.commit_sha, verdict: j.verdict, findings: Array.isArray(j.findings) ? j.findings : [], summary: String(j.summary ?? ""), reviewer };
+  const limitUntil = reviewer === "codex" && typeof j.limit_until === "string" ? j.limit_until : null;
+  return { sha: j.commit_sha, verdict: j.verdict, findings: Array.isArray(j.findings) ? j.findings : [], summary: String(j.summary ?? ""), reviewer, ...(limitUntil ? { limitUntil } : {}) };
 }
 
 /** @returns {{result: "none"|"pass"|"fail"|"error", findings?: object[], summary?: string, url?: string, source: "claude"}} */
@@ -733,6 +748,7 @@ export function claudeReviewVerdict(comments, headSha, { since = null, reviewer 
   return {
     result, findings: best.findings, summary: best.summary, url: best.url, status: `${best.reviewer}:${best.verdict}`,
     source: src(best.reviewer), reviewer: best.reviewer, ...(best.reviewer === "codex" ? { direct: true } : {}), at: best.at,
+    ...(best.limitUntil ? { limitUntil: best.limitUntil } : {}),
   };
 }
 
@@ -850,16 +866,17 @@ export function recheckPrompt(plan, stepIds, baseRef) {
   ].join("\n\n");
 }
 
-export function claudeReviewComment({ sha, verdict, summary, findings, runUrl, tools = "", reviewer = "claude" }) {
+export function claudeReviewComment({ sha, verdict, summary, findings, runUrl, tools = "", reviewer = "claude", limitUntil = null }) {
   const head = verdict === "PASS" ? "✅ PASS" : verdict === "FAIL" ? "❌ FAIL" : "⚠️ ERROR";
   const list = (findings ?? []).map((f, i) => `${i + 1}. \`${f.path}${f.line ? `:${f.line}` : ""}\` — ${f.body}`);
   const codex = reviewer === "codex";
   return [
-    claudeReviewMarker({ commit_sha: sha, verdict, summary, findings, ...(codex ? { reviewer: "codex" } : {}) }),
+    claudeReviewMarker({ commit_sha: sha, verdict, summary, findings, ...(codex ? { reviewer: "codex" } : {}), ...(codex && limitUntil ? { limit_until: limitUntil } : {}) }),
     codex ? `### Codex 검수 (Actions에서 직접 실행): ${head}` : `### Claude 대체 검수 (Opus, 독립 세션): ${head}`,
     codex ? `커밋 \`${sha.slice(0, 7)}\` · 오케스트레이터가 Codex를 직접 불러 검수했습니다.` : `커밋 \`${sha.slice(0, 7)}\` · Codex 리뷰를 사용할 수 없어 대신 수행했습니다.`,
     "",
     summary || "",
+    codex && limitUntil ? `\nCodex 사용량 한도: ${kst(limitUntil)}에 풀립니다. 그때까지 이 계획의 검수는 Claude(Opus)가 합니다.` : "",
     list.length ? `\n**지적 사항**\n${list.join("\n")}` : "",
     "",
     ...(tools ? ["### 도구 사용 (자동 기록)", tools, ""] : []),

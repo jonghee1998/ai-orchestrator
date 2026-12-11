@@ -114,7 +114,7 @@ async function holdWork(run, mode, reason) {
 /** Claude hit the subscription usage limit: wait until it resets, then resume automatically (no block). */
 async function holdUntilLimit(run, mode, until) {
   // Codex can develop while Claude is limited: hand the same step over instead of waiting.
-  if (C.pickImpl({ claudeLimitedUntil: until }, SW()) === "codex") {
+  if (C.pickImpl({ ...run.state, claudeLimitedUntil: until }, SW()) === "codex") {
     await save(run, { claudeLimitedUntil: until, held: null, requestedAt: now() },
       `🔀 Step ${run.state?.step ?? "-"}: Claude 사용량 한도(${C.kst(until)}까지) → Codex가 이어서 ${mode === "fix" ? "수정" : "구현"}합니다.`);
     await dispatchWork(run, mode);
@@ -418,7 +418,8 @@ async function evaluatePR(prNumber, { reviewRunFailed = false, reviewRunAt = nul
   // 2.17.0: the Codex app's own failure (e.g. its code-review usage limit) no longer forces Claude: the engine runs
   // Codex directly; only when that direct review fails too (codexFallbackFor) does Claude take over.
   const sw = SW();
-  let route = C.reviewRoute(sw, st.codexFallbackFor === pr.head.sha);
+  // 2.18.1: a recorded Codex usage limit sends every review straight to Claude until it lifts (no 1-3 min try per step).
+  let route = C.reviewRoute(sw, st.codexFallbackFor === pr.head.sha || C.codexLimited(st));
   // Codex wrote this step: Claude reviews it when Claude is available (independent reviewer); while Claude is
   // usage-limited the Codex review app (a separate session) reviews it so the night does not stop.
   if (st.impl === "codex" && sw.opus && !C.claudeLimited(st)) route = "claude";
@@ -436,7 +437,10 @@ async function evaluatePR(prNumber, { reviewRunFailed = false, reviewRunAt = nul
     const dv = codexDirectFor(st, comments, head);
     const failed = dv.result === "error" || (dv.result === "none" && reviewRunFailed && st.codexReviewFor === head && !staleFailure(st, reviewRunAt));
     if (failed) {
-      await save(run, { codexFallbackFor: head }, `⚠️ Codex 직접 검수가 판정을 내지 못했습니다(${dv.summary ? C.oneLine(dv.summary, 160) : "실행 실패"}). Claude(Opus) 검수로 넘깁니다.`);
+      const lim = C.validLimitUntil(dv.limitUntil);
+      await save(run, { codexFallbackFor: head, ...(lim ? { codexLimitedUntil: lim } : {}) },
+        `⚠️ Codex 직접 검수가 판정을 내지 못했습니다(${dv.summary ? C.oneLine(dv.summary, 160) : "실행 실패"}). Claude(Opus) 검수로 넘깁니다.`
+        + (lim ? ` Codex 사용량 한도라 ${C.kst(lim)}까지 이 계획의 검수는 Codex를 건너뛰고 바로 Claude가 합니다.` : ""));
       return evaluatePR(prNumber);
     }
     if (dv.result === "none") {
@@ -459,7 +463,7 @@ async function evaluatePR(prNumber, { reviewRunFailed = false, reviewRunAt = nul
     review = dv;
   }
   if (route === "claude") {
-    const why = st.impl === "codex" ? "Codex가 구현한 스텝이라 독립 검수를 위해" : st.codexFallbackFor === pr.head.sha ? "Codex 직접 검수가 판정을 내지 못해" : "Codex가 OFF라";
+    const why = st.impl === "codex" ? "Codex가 구현한 스텝이라 독립 검수를 위해" : st.codexFallbackFor === pr.head.sha ? "Codex 직접 검수가 판정을 내지 못해" : C.codexLimited(st) ? `Codex 사용량 한도(${C.kst(st.codexLimitedUntil)}까지)라` : "Codex가 OFF라";
     const cr = claudeVerdictFor(st, comments, pr.head.sha);
     log(`PR #${pr.number}: codex=${sw.codex ? codex.result : "off"} -> claude review ${cr.result}`);
     if (cr.result === "none") {
@@ -1302,7 +1306,8 @@ async function reviewPublish() {
   const why = reviewer === "codex" ? `Codex: ${C.oneLine(env.CODEX_NOTE || (env.CODEX_OK === "true" ? "결과 형식 오류" : "실행 실패"), 200)}` : `Claude 실행 결과: ${env.CLAUDE_OUTCOME}`;
   const summary = parsed?.summary ?? `검수 결과 파일이 없거나 형식이 잘못되었습니다 (${why}).`;
   await ro().post(`/issues/${env.PR}/comments`, {
-    body: C.claudeReviewComment({ sha, verdict, summary, findings: parsed?.findings ?? [], runUrl: RUN_URL, tools: env.TOOLS ?? "", reviewer }),
+    body: C.claudeReviewComment({ sha, verdict, summary, findings: parsed?.findings ?? [], runUrl: RUN_URL, tools: env.TOOLS ?? "", reviewer,
+      limitUntil: reviewer === "codex" && verdict === "ERROR" ? C.validLimitUntil(env.CODEX_LIMIT_UNTIL) : null }),
   });
   log(`${reviewer} review ${verdict} for ${sha.slice(0, 7)}`);
 }

@@ -249,6 +249,8 @@ test("switches: parsing, time window (KST, wraps midnight, fail-closed), model r
   assert.equal(C.pickImpl(lim, C.readSwitches({ ORCH_CODEX: "off" })), "claude");
   assert.equal(C.pickImpl({ claudeLimitedUntil: new Date(Date.now() - 1000).toISOString() }, C.readSwitches({})), "claude");
   assert.equal(C.pickImpl(null, C.readSwitches({})), "claude");
+  // 2.18.1: Codex out of usage too -> Claude (held), not a Codex run that would fail
+  assert.equal(C.pickImpl({ ...lim, codexLimitedUntil: new Date(Date.now() + 60000).toISOString() }, C.readSwitches({})), "claude");
   assert.equal(C.readSwitches({ ORCH_AUTO: "on" }).auto, true);
   assert.deepEqual(C.readSwitches({ ORCH_SONNET: "OFF", ORCH_OPUS: "false", ORCH_CODEX: "0", ORCH_PAUSED: "on" }),
     { sonnet: false, opus: false, fable: true, codex: false, paused: true, auto: false, codexDev: true, window: "" });
@@ -422,3 +424,24 @@ test("검수 지시 (2.15.0): 판정 파일을 먼저 쓰고, 거부된 명령�
 });
 
 test("LABELS: orch:wait", () => assert.equal(C.LABELS.wait, "orch:wait"));
+
+test("Codex usage limit (2.18.1): ERROR verdict carries limit_until only for codex, codexLimited/validLimitUntil", () => {
+  const sha = "a".repeat(40), now = Date.now();
+  const until = new Date(now + 3600e3).toISOString();
+  const body = C.claudeReviewComment({ sha, verdict: "ERROR", summary: "", findings: [], runUrl: "u", reviewer: "codex", limitUntil: until });
+  assert.equal(C.parseClaudeReview(body).limitUntil, until);
+  assert.match(body, /Codex 사용량 한도:/);
+  const bot = { login: "github-actions[bot]", id: 41898282, type: "Bot" };
+  assert.equal(C.claudeReviewVerdict([{ user: bot, body, created_at: new Date(now).toISOString() }], sha, { reviewer: "codex" }).limitUntil, until);
+  const claudeBody = C.claudeReviewComment({ sha, verdict: "ERROR", summary: "", findings: [], runUrl: "u", reviewer: "claude", limitUntil: until });
+  assert.equal(C.parseClaudeReview(claudeBody).limitUntil, undefined, "a Claude verdict never sets the Codex limit");
+  assert.equal(C.codexLimited({ codexLimitedUntil: until }), true);
+  assert.equal(C.codexLimited({ codexLimitedUntil: new Date(now - 1000).toISOString() }), false);
+  assert.equal(C.codexLimited({}), false);
+  assert.equal(C.validLimitUntil(until, now), until);
+  assert.equal(C.validLimitUntil(new Date(now - 1).toISOString(), now), null, "past");
+  assert.equal(C.validLimitUntil(new Date(now + 9 * 86400e3).toISOString(), now), null, "too far");
+  assert.equal(C.validLimitUntil("soon", now), null);
+  assert.equal(C.validLimitUntil(undefined, now), null);
+  assert.equal(C.reviewRoute({ codex: true, opus: true }, C.codexLimited({ codexLimitedUntil: until })), "claude");
+});
