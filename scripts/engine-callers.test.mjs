@@ -47,3 +47,13 @@ test("dropSchedule: schedule 블록만 빼고 다음 트리거는 남김", () =>
   const y = "on:\n  push:\n    branches: [main]\n  schedule:\n    - cron: \"1 * * * *\"   # a\n    - cron: \"2 * * * *\"\n  workflow_dispatch:\n    inputs: {}\n\npermissions: {}\n";
   assert.equal(dropSchedule(y), "on:\n  push:\n    branches: [main]\n  workflow_dispatch:\n    inputs: {}\n\npermissions: {}\n");
 });
+
+test("브랜치 정리: 엔진이 기대는 브랜치(main·engine-stable·engine-canary, 호출 파일의 @engine-*)는 지우지 않음", () => {
+  const y = wf("engine-cleanup-branches.yml");
+  const keepLine = y.split("\n").find((l) => /> "\$keep"$/.test(l.trim()) && !/>>/.test(l));
+  assert.ok(keepLine, "keep 목록을 처음 쓰는 줄 없음");
+  const names = new Set(["main", reg.engine.stableRef, reg.engine.canaryRef]);
+  // 허브 어디서든 @engine-<이름>으로 부르는 브랜치도 모두 포함(새 승격 브랜치를 추가하고 keep을 빠뜨리는 것을 막음)
+  for (const f of fs.readdirSync(path.join(HUB, ".github/workflows"))) for (const m of wf(f).matchAll(/@(engine-[a-z]+)\b/g)) names.add(m[1]);
+  for (const n of names) assert.match(keepLine, new RegExp(`(^|\\s)${n}(\\s|$)`), `keep 목록에 ${n} 없음`);
+});
