@@ -394,7 +394,9 @@ const OK_CONCLUSIONS = new Set(["success", "skipped", "neutral"]);
 
 /** @returns {{result: "none"|"pending"|"success"|"failure", failed: {name: string, url: string}[]}} */
 export function ciVerdict(checkRuns, excludeNames = []) {
-  const runs = (checkRuns ?? []).filter((r) => !excludeNames.includes(r.name));
+  // 2.16.0: 엔진 워크플로는 호출 파일(잡 engine)이 부르는 재사용 워크플로라 검사 이름이 "engine / advance" 꼴이다.
+  const base = (name) => String(name ?? "").replace(/^.* \/ /, "");
+  const runs = (checkRuns ?? []).filter((r) => !excludeNames.includes(base(r.name)));
   if (runs.length === 0) return { result: "none", failed: [] };
   // GitHub sometimes leaves a finished check at status "in_progress" with its conclusion and completed_at set.
   const done = (r) => r.status === "completed" || (!!r.conclusion && !!r.completed_at);

@@ -27,6 +27,12 @@ const REVIEW_IDLE_MIN = 120;         // reviewing without verdict even after nud
 const RECOVER_AFTER_MIN = 10;        // merged step PR still 'reviewing' this long -> the save was lost, finish the pass
 const SELF_CHECKS = ["advance", "work", "publish"];
 
+// 2.16.0: 엔진 고정 — 재사용 워크플로가 받은 허브 엔진 SHA(ORCH_ENGINE_SHA)를 run 시작·재개 때 저장하고, 구현·검수·충돌 정리
+// 요청에 같은 SHA를 넘겨 한 계획이 같은 엔진으로 끝까지 돈다. 상태 기계(orchestrator)는 여러 run을 함께 보므로 늘 안정 엔진으로 돈다.
+const engineSha = () => (/^[0-9a-f]{40}$/.test(env.ORCH_ENGINE_SHA ?? "") ? env.ORCH_ENGINE_SHA : null);
+const pinNow = () => (engineSha() ? { engineSha: engineSha() } : {});
+const pinInputs = (run) => (/^[0-9a-f]{40}$/.test(run.state?.engineSha ?? "") ? { engine: run.state.engineSha } : {});
+
 const now = () => new Date().toISOString();
 const SW = () => C.readSwitches(env);
 const minutesSince = (iso) => (iso ? (Date.now() - Date.parse(iso)) / 60000 : Infinity);
@@ -147,6 +153,7 @@ async function dispatchWork(run, mode) {
       ...(impl === "codex" ? { impl } : {}),
       // Same rule as prepare's `diagnose`: only these fixes use Codex and need the serialized orch-usage slot.
       ...(impl !== "codex" && mode === "fix" && (run.state.retries ?? 0) >= 2 ? { diag: "true" } : {}),
+      ...pinInputs(run),
     },
   });
   return true;
@@ -201,7 +208,7 @@ async function retryClaudeReview(run, pr, kind) {
   }
   const at = now();
   await ro().post("/actions/workflows/claude-review.yml/dispatches", {
-    ref: "main", inputs: { issue: String(run.n), pr: String(pr.number), sha: head },
+    ref: "main", inputs: { issue: String(run.n), pr: String(pr.number), sha: head, ...pinInputs(run) },
   });
   await save(run, { claudeReviewFor: head, reviewRequestedAt: at, claudeRetried: [...tried, head].slice(-10) },
     `🔁 Claude ${kind === "recheck" ? "재검수" : "대체 검수"}가 판정을 남기지 못해 같은 커밋으로 한 번 더 요청했습니다 (PR #${pr.number}).`);
@@ -266,7 +273,7 @@ async function start(run, sender) {
     // A low-risk run that only stopped on a main conflict goes back to the automatic path once the conflict is gone.
     // 자동 모드(ORCH_AUTO)면 위험도와 상관없이 자동 반영 경로로(소유자가 최종 승인을 맡김, 2026-11-24·12-03 결정).
     const auto = /충돌/.test(st.reason ?? "") && (SW().auto || (st.risk === "low" && run.plan.auto_merge !== false));
-    await save(run, { status: auto ? "finalizing" : "awaiting_merge", reason: null },
+    await save(run, { status: auto ? "finalizing" : "awaiting_merge", reason: null, ...pinNow() },
       auto ? `▶️ 충돌이 풀려 자동 반영 경로로 돌아갑니다. 최종 PR #${st.finalPr}의 CI가 통과하면 반영합니다.`
         : `▶️ 자동 반영을 멈추고 사용자 반영 대기로 바꿨습니다. 최종 PR #${st.finalPr}을 확인해 주세요.`);
     await setLabels(run.n, [C.LABELS.run], [C.LABELS.blocked]);
@@ -279,12 +286,12 @@ async function start(run, sender) {
       // 2.15.0: 최종 PR 재검수(Claude 전용)가 멈춘 경우는 rechecking으로 되돌리고(reviewing으로 돌리면 evaluateFinal이
       // 재검수로 넘기지 않아 다시 멈춘다), 요청은 비운 채 evaluateRecheck에 맡긴다. 그래야 일시정지·작업 시간대·Opus OFF·
       // Claude 한도 관문을 거쳐, 허용될 때만 새 재검수를 요청한다.
-      await save(run, { status: "rechecking", reason: null, claudeReviewFor: null, claudeRetried: [] },
+      await save(run, { status: "rechecking", reason: null, claudeReviewFor: null, claudeRetried: [], ...pinNow() },
         `▶️ 재개: 최종 PR #${pr.number}의 Claude 재검수를 다시 진행합니다.`);
       await setLabels(run.n, [C.LABELS.run], [C.LABELS.blocked]);
       return evaluateRecheck(await loadRun(run.n), pr);
     } else if (st.blockKind === "review" && pr?.state === "open") {
-      await save(run, { status: "reviewing", reason: null, reviewRequestedAt: now(), nudged: [pr.head.sha], claudeReviewFor: null, claudeRetried: [] },
+      await save(run, { status: "reviewing", reason: null, reviewRequestedAt: now(), nudged: [pr.head.sha], claudeReviewFor: null, claudeRetried: [], ...pinNow() },
         `▶️ 재개: PR #${pr.number} 재검증을 요청했습니다.`);
       await askCodex(pr.number);
     } else {
@@ -292,7 +299,7 @@ async function start(run, sender) {
         await gh().post(`/issues/${pr.number}/comments`, { body: `${C.LOG_MARK}\n재개로 이 스텝을 처음부터 다시 구현하므로 PR을 닫습니다.` });
         await gh().patch(`/pulls/${pr.number}`, { state: "closed" });
       }
-      await save(run, { status: "implementing", attempt: (st.attempt ?? 1) + 1, retries: 0, pr: null, reason: null, requestedAt: now(), redispatchedAt: null },
+      await save(run, { status: "implementing", attempt: (st.attempt ?? 1) + 1, retries: 0, pr: null, reason: null, requestedAt: now(), redispatchedAt: null, ...pinNow() },
         `▶️ 재개: Step ${st.step}을 새로 구현합니다 (시도 ${(st.attempt ?? 1) + 1}).`);
       await dispatchWork(run, "implement");
     }
@@ -349,7 +356,7 @@ async function freshStart(run) {
   }
   await save(
     run,
-    { v: 1, status: "implementing", step: 1, attempt: 1, retries: 0, pr: null, finalPr: null, passed: {}, startedAt: now(), requestedAt: now(), reason: null },
+    { v: 1, status: "implementing", step: 1, attempt: 1, retries: 0, pr: null, finalPr: null, passed: {}, startedAt: now(), requestedAt: now(), reason: null, engineSha: engineSha() },
     `🚀 시작: ${run.plan.steps.length}개 스텝, 통합 브랜치 \`${C.runBranch(run.n)}\`. Step 1 구현을 Claude에게 맡겼습니다.`,
   );
   await setLabels(run.n, [C.LABELS.run], [C.LABELS.blocked, C.LABELS.done]);
@@ -431,7 +438,7 @@ async function evaluatePR(prNumber, { reviewRunFailed = false, reviewRunAt = nul
         const at = now();
         await ro().post("/actions/workflows/claude-review.yml/dispatches", {
           ref: "main",
-          inputs: { issue: String(run.n), pr: String(pr.number), sha: pr.head.sha },
+          inputs: { issue: String(run.n), pr: String(pr.number), sha: pr.head.sha, ...pinInputs(run) },
         });
         await save(run, { claudeReviewFor: pr.head.sha, reviewRequestedAt: at },
           `🔁 ${why} Claude(Opus) 대체 검수를 요청했습니다 (PR #${pr.number}).`);
@@ -613,7 +620,7 @@ async function evaluateRecheck(run, pr, { reviewRunFailed = false, reviewRunAt =
     }
     if (st.claudeReviewFor !== head) {
       const at = now();
-      await ro().post("/actions/workflows/claude-review.yml/dispatches", { ref: "main", inputs: { issue: String(run.n), pr: String(pr.number), sha: head } });
+      await ro().post("/actions/workflows/claude-review.yml/dispatches", { ref: "main", inputs: { issue: String(run.n), pr: String(pr.number), sha: head, ...pinInputs(run) } });
       await save(run, { claudeReviewFor: head, reviewRequestedAt: at }, `🔁 Claude(Opus) 재검수를 요청했습니다 (최종 PR #${pr.number}).`);
     }
     return;
@@ -652,7 +659,7 @@ async function handleFinalConflict(run, pr) {
   if (st.syncFor !== head) {
     await save(run, { syncFor: head, syncAt: now() },
       `🔀 최종 PR #${pr.number}이 main과 충돌합니다 (그사이 다른 작업이 반영됨). main을 합쳐 자동 정리를 시도합니다.`);
-    await ro().post(`/actions/workflows/final-sync.yml/dispatches`, { ref: "main", inputs: { issue: String(run.n), pr: String(pr.number) } });
+    await ro().post(`/actions/workflows/final-sync.yml/dispatches`, { ref: "main", inputs: { issue: String(run.n), pr: String(pr.number), ...pinInputs(run) } });
     return true;
   }
   const comments = await ro().all(`/issues/${pr.number}/comments?per_page=100`);
