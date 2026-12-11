@@ -19,6 +19,7 @@ import { checkOwnToken } from "./token-check.mjs";
 import { checkSetup, ENGINE_LABELS, HUB } from "./setup-check.mjs";
 import { noteBlock, nextBlocks, reasonKey, openAlert, ALERT_LABEL } from "./repeat-guard.mjs";
 import { PLAN_MARK as AUTO_PLAN_MARK } from "./plan-next.mjs";
+import { catchUpRunBranch } from "./run-catchup.mjs";
 import { previousReviews, planHash, autoNext, roundCap, MAX_ROUNDS } from "./plan-review.mjs";
 
 const env = process.env;
@@ -52,6 +53,13 @@ function setOutput(key, value) {
 
 function git(...args) {
   return execFileSync("git", args, { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }).trim();
+}
+/**
+ * claude-code-action rewrites the checkout's git credentials, so push with an explicit token URL.
+ * (BOT_PAT is a registered secret, so Actions masks it in any log output.)
+ */
+function pushUrl() {
+  return env.BOT_PAT ? `https://x-access-token:${env.BOT_PAT}@github.com/${REPO}.git` : "origin";
 }
 /** Same as git() but a non-zero exit (e.g. `git grep` with no match) returns "" instead of throwing. */
 function gitOk(...args) {
@@ -1431,8 +1439,11 @@ async function prepare() {
   let branch, prompt;
   if (mode === "implement") {
     branch = C.stepBranch(n, step, st.attempt ?? 1);
-    git("fetch", "origin", C.runBranch(n));
-    git("checkout", "-B", branch, `origin/${C.runBranch(n)}`);
+    // 2.82.0: 오래된 통합 브랜치면 main을 먼저 합쳐 둔다(충돌 없거나 자동 정리될 때만) — 스텝 CI가 옛 설정·옛 테스트로 돌지 않게.
+    const from = env.ORCH_RUN_CATCHUP === "off"
+      ? (git("fetch", "origin", C.runBranch(n)), `origin/${C.runBranch(n)}`)
+      : catchUpRunBranch({ git, runBranch: C.runBranch(n), pushUrl: pushUrl(), log }).sha;
+    git("checkout", "-B", branch, from);
     prompt = C.implementPrompt(run.plan, step, run.lane != null
       ? { passed: Object.keys(st.passed ?? {}).map(Number), concurrent: Object.keys(st.lanes ?? {}).map(Number).filter((k) => k !== step) }
       : null);
@@ -1594,10 +1605,7 @@ async function commitAndPush() {
     setOutput("changed", "false");
     return;
   }
-  // claude-code-action rewrites the checkout's git credentials, so push with an explicit token URL.
-  // (BOT_PAT is a registered secret, so Actions masks it in any log output.)
-  const url = env.BOT_PAT ? `https://x-access-token:${env.BOT_PAT}@github.com/${REPO}.git` : "origin";
-  git("push", url, `HEAD:refs/heads/${branch}`);
+  git("push", pushUrl(), `HEAD:refs/heads/${branch}`);
   setOutput("changed", "true");
 }
 
