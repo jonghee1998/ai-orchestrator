@@ -241,3 +241,10 @@ _작성: 2026-12-11 PM(Claude). 근거: 구조 진단 문서(2026-12-11), 회고
 - 엔진 2.23.5: 자동 모드의 재개도 시작 잠금 안에서 진행 중 run을 확인하고, 있으면 `orch:wait`로 기다렸다가 그 run이 끝나면 대기열 순서대로 재개한다. 재개를 기다리는 run은 진행 중으로 치지 않고, 취소하면 대기열에서 빠진다.
 - 같은 대기 run을 다른 run의 끝남·순찰·`orch:go`가 동시에 재개하려 할 수 있어(서로 다른 concurrency 그룹), 새 시작처럼 시작 잠금 안에서 run을 다시 읽고 이미 재개됐으면(중단 라벨이 빠짐·상태 바뀜) 그만둔다(검수 지적 반영).
 - 재발 방지: `flow.test` 6개(재개 대기 후 차례 재개, 대기 중 취소, 막 멈춘 run이 차례를 잡음, 서로 다른 run 동시 재개 하나만, 같은 run 동시 재개 한 번만, 재개 대기끼리 서로 안 기다림)와 변이 확인(각 장치를 빼면 해당 테스트가 실패).
+
+## 스텝별 도구 지정·30일 안 쓴 도구 (2026-12-11)
+
+- 설치한 도구가 실제로 쓰이는지 보니, 도구 규칙(2.20.0) 뒤로 화면 파일을 바꾼 스텝이 없어 impeccable은 쓸 기회가 없었고, `tdd-workflow`·`react-build-resolver`는 어느 프롬프트에도 이름이 없었다. 기록에는 설치 안 된 스킬 호출(오류)이 '사용'으로 잡힌 것도 있었다(대시보드 #173 `verification-loop`).
+- 사용자 결정(2026-12-11): 두 도구는 그대로 두고, 스텝마다 쓸 도구를 정해 주고, 30일 동안 안 쓴 도구는 뺄 후보로 올린다. 등록된 모든 프로젝트와 새 프로젝트에 똑같이 적용("개별로 놀면 안 돼").
+- 엔진 2.24.0: (1) `tool-guide.mjs` — 그 저장소에 설치된 스킬·에이전트와 `impact-map`(`uiPaths`·새 `skillPaths`)으로 프롬프트에 `## 이 스텝에서 쓸 도구`(화면 스텝은 impeccable 필수, CI 실패 수정은 build-error-resolver 먼저). (2) 도구 규칙이 `skillPaths`도 확인, 오류로 끝난 호출은 사용에서 뺌. (3) `tool-usage.mjs` — 주간 회고에 30일 안 쓴 도구(뺄 후보). (4) 공통 도구 `engine.commonTools`를 `sync-engine`이 복사, `check-projects` T1·순찰 G5가 빠짐을 알림.
+- 재발 방지: `tool-guide.test`·`tool-usage.test`·`tools.test`(오류 호출)·`tool-rules.test`(skillPaths)·`setup-check.test`·`check-projects.test`(T1)·`flow.test`(G5 공통 도구), 변이 확인.

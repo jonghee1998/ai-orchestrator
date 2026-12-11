@@ -63,3 +63,32 @@ test("toolRulesReport: 실행 기록 파일 + 시작 커밋 impact-map 의 uiPat
   fs.writeFileSync(exec, "{not json");
   assert.equal(toolRulesReport("abc", { execFile: exec, git }), "", "깨진 기록 → 판단 안 함");
 });
+
+test("2.24.0: skillPaths — changing a skill's files without using it is a violation, only when that skill is installed", () => {
+  const sp = { "quant-research": ["quant/**"] };
+  const files = ["quant/lab/a.py"];
+  const noSkill = summarizeTools(rec(use("Bash", { command: "npm test" })));
+  const v = toolRuleViolations({ summary: noSkill, files, uiPaths: UI, skillPaths: sp, installed: ["quant-research"] });
+  assert.equal(v.length, 1);
+  assert.match(v[0], /`quant-research` 담당 파일\(`quant\/lab\/a\.py`\)/);
+  assert.deepEqual(toolRuleViolations({ summary: noSkill, files, uiPaths: UI, skillPaths: sp, installed: [] }), [], "not installed -> not required");
+  assert.deepEqual(toolRuleViolations({ summary: noSkill, files: ["lib/a.ts"], uiPaths: UI, skillPaths: sp, installed: ["quant-research"] }), []);
+  const used = summarizeTools(rec(use("Bash", { command: "npm test" }), use("Skill", { skill: "quant-research" })));
+  assert.deepEqual(toolRuleViolations({ summary: used, files, uiPaths: UI, skillPaths: sp, installed: ["quant-research"] }), []);
+});
+
+test("toolRulesReport reads skillPaths and installed skills from the start commit", () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "rules-"));
+  const exec = path.join(dir, "exec.json");
+  fs.writeFileSync(exec, JSON.stringify(rec(use("Bash", { command: "npm test" }))));
+  const calls = [];
+  const git = (...a) => {
+    calls.push(a.join(" "));
+    if (a[0] === "diff") return "quant/models/x.py";
+    if (a[0] === "show") return JSON.stringify({ uiPaths: UI, skillPaths: { "quant-research": ["quant/**"] } });
+    if (a[0] === "ls-tree") return "impeccable\nquant-research";
+    return "";
+  };
+  assert.match(toolRulesReport("s1", { execFile: exec, git }), /quant-research/);
+  assert.ok(calls.includes("ls-tree --name-only s1:.claude/skills"));
+});

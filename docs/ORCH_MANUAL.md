@@ -194,7 +194,7 @@ GitHub 저장소 **Settings → Secrets and variables → Actions → Variables*
 | G2 | 저장소 | 자동 모드, 진행 중인 run과 열린 계획 없음 | 다음 계획 쓰기(plan-next) |
 | G3 | 저장소 | 열린 PM PR(`orch:pm`)이 있음 | `pm-merge` 실행(놓친 CI·검수 이벤트 보충, 예전 매시 cron 대신) |
 | G4 | 저장소 | 순찰마다, `BOT_PAT`이 있으면(2.23.2) | `BOT_PAT` 쓰기 권한·만료(14일 전) 점검, 문제면 `orch:token` Issue 하나, 고치면 닫음 |
-| G5 | 저장소 | 순찰마다, `BOT_PAT`이 있으면(2.23.7) | 빠진 설정 점검(Secret·main 보호 규칙·엔진 라벨), 라벨은 만들고 나머지는 고칠 곳 링크와 함께 `orch:setup` Issue 하나, 고치면 닫음 |
+| G5 | 저장소 | 순찰마다, `BOT_PAT`이 있으면(2.23.7) | 빠진 설정 점검(Secret·main 보호 규칙·엔진 라벨·공통 도구 2.24.0), 라벨은 만들고 나머지는 고칠 곳 링크와 함께 `orch:setup` Issue 하나, 고치면 닫음 |
 
 **설정 점검(G5, 2.23.7)**: 새 프로젝트 설정은 사람이 직접 넣고(2026-12-11 사용자 결정), 빠진 것은 순찰이 찾아 알립니다. 호출 파일 `orchestrator.yml`이 `check_secrets: true`와 두 Secret을 넘기면 엔진 워크플로가 값 대신 `ORCH_HAS_CLAUDE_TOKEN`·`ORCH_HAS_CODEX_KEY`(yes/no)만 엔진에 줍니다. 예전 호출 파일은 빈 값이라 Secret은 "모름"으로 두고 알리지 않습니다. main 보호 규칙은 허브 `docs/projects.json`에 있는 저장소만 `GET /rules/branches/main`(ruleset)과 `GET /branches/main`(예전 방식 브랜치 보호 — 삭제·강제 푸시는 기본으로 막힘, 필수 검사 이름을 못 읽으면 "모름")으로 읽어 삭제 막기·강제 푸시 막기·`requiredChecks`를 비교합니다(시험장처럼 목록에 없으면 안 봄). 엔진 라벨(`orch:go` 등)은 없으면 바로 만듭니다. 목록·규칙을 못 읽은 순찰은 열린 Issue를 닫지 않습니다(`scripts/orch/setup-check.mjs`).
 
@@ -228,6 +228,12 @@ GitHub 저장소 **Settings → Secrets and variables → Actions → Variables*
 스텝 PR 본문과 "수정 N회차 반영" 댓글에는 그때 쓴 **구현 모델**(예: `opus (검수 2회 실패로 상향)`)이 표시됩니다. Claude 검수 때 쓴 도구는 검수 댓글의 "도구 사용"에 남습니다(쓰이지 않던 ECC 검수·계획 에이전트 6종은 엔진 2.20.0에서 뺐습니다, docs/ECC.md). 검수 세션은 PR이 아니라 `main`의 `.claude/`를 쓰므로 구현자가 검수 지시를 바꿀 수 없습니다.
 
 **도구 규칙(엔진 2.20.0, `scripts/orch/tool-rules.mjs`):** 구현 Claude는 ① 끝내기 전에 검증 명령(`npm test`·타입 검사·빌드 등, `verification-loop` 스킬 권장)을 실행하고 ② 화면 파일(`docs/impact-map.json`의 `uiPaths`)을 바꾸면 impeccable 스킬을 따라야 합니다(Skill 도구 또는 `.claude/skills/impeccable/` 읽기). 엔진이 커밋할 때 실행 기록과 이번 실행에서 바뀐 파일로 확인하고, 빠졌으면 커밋 메시지와 스텝 PR(또는 수정 댓글)에 `## 도구 규칙 위반 (자동 확인)`을 붙입니다. 검수자(Codex·Claude)는 이 절이 있으면 FAIL하고, 다음 수정 회차에서 규칙대로 다시 합니다. 화면 경로는 시작 커밋의 `impact-map.json`에서 읽어 구현자가 같은 실행에서 바꿔 피할 수 없습니다. 실행 기록이 없으면(Codex 구현) 판단하지 않고, 바뀐 파일이 없는 수정(요약만 고침)과 main 충돌 해결도 제외합니다. `uiPaths`가 없는 저장소는 화면 규칙이 없습니다.
+
+**스텝별 도구 지정(엔진 2.24.0, `scripts/orch/tool-guide.mjs`, 모든 프로젝트 공통):** 구현·수정 프롬프트를 만들 때 엔진이 그 저장소에 설치된 스킬(`.claude/skills/*/SKILL.md`)과 보조 에이전트(`.claude/agents/*.md`)를 읽어 프롬프트 끝에 `## 이 스텝에서 쓸 도구`를 붙입니다. 스텝 `paths`가 `uiPaths`와 겹치면 "화면 스텝 — 코드를 고치기 전에 impeccable"을 **필수**로, `impact-map.json`의 `skillPaths`(`{"스킬 이름": ["경로 glob"]}`, 프로젝트 전용 스킬용)와 겹치면 그 스킬을 **필수**로 적습니다. `paths`가 없는 스텝은 "그 파일을 바꾸게 되면 먼저"로 적습니다. 수정 회차에 CI가 실패했으면 `build-error-resolver`(React·Next 빌드면 `react-build-resolver`)에게 먼저 진단을 맡기게 하고, 끝내기 전 `verification-loop`, 새 기능·버그 수정은 `tdd-workflow`를 적습니다. 그 밖에 설치된 스킬·에이전트는 설명과 함께 목록으로 줍니다. 같은 규칙을 도구 규칙이 사후 확인합니다: `skillPaths`에 걸린 파일을 바꿨는데 그 스킬(설치돼 있을 때)을 안 썼으면 위반입니다. 오류로 끝난 호출(없는 스킬·에이전트 부르기)은 사용으로 세지 않고 PR의 "도구 사용"에 `실패한 호출`로 따로 적습니다.
+
+**공통 도구(2.24.0):** 등록부 `docs/projects.json` `engine.commonTools`(검증 `verification-loop`·TDD `tdd-workflow` 스킬, `build-error-resolver`·`react-build-resolver` 보조 에이전트)는 모든 프로젝트가 허브와 같은 것을 갖습니다. `sync-engine`이 복사하고, `check-projects` **T1**과 순찰 **G5**가 빠진 것을 알립니다(G5는 `orch:setup` Issue, 고치는 건 PM). 프로젝트 전용 스킬은 그 저장소 `.claude/skills`에 두고 `skillPaths`에 경로를 적습니다.
+
+**30일 안 쓴 도구 = 뺄 후보(2.24.0, `scripts/orch/tool-usage.mjs`):** 주간 회고가 등록 프로젝트마다 설치된 스킬·에이전트와 지난 30일 스텝 PR의 "도구 사용" 기록을 비교해, 30일 동안 한 번도 안 쓴 도구를 회고 Issue의 `30일 동안 안 쓴 도구 (뺄 후보)`에 올립니다. 기록은 2.20.0(2026-12-11)부터라 그 뒤·설치 뒤 30일이 안 된 도구는 '지켜보는 중'으로만 적습니다. 빼는 건 사용자가 정합니다.
 
 화면(UI) 스텝에서는 구현 Claude가 디자인 스킬 **Impeccable**(`.claude/skills/impeccable`)을 따릅니다. 상황판은 Operate 모드(훑어보기·일관성·모바일 우선)이고, 기존 화면 수정은 기존 디자인을 유지하는 refinement가 기본입니다. 규칙은 CLAUDE.md "디자인 스킬" 절.
 
