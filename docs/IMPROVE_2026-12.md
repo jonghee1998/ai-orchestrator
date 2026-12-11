@@ -319,3 +319,11 @@ _작성: 2026-12-11 PM(Claude). 근거: 구조 진단 문서(2026-12-11), 회고
 - 엔진 2.36.0: 직접 Codex 검수가 한도로 실패하면 해제 시각을 저장소 라벨 `orch:codex-limit` 설명에 남김(`core.codexLimitMemo`·`codexLimitDesc`·`memoNeedsUpdate`·`withRepoLimit`). 스텝 검수·Codex 구현 대체(`main.mjs`), 계획 감사(`plan-review.mjs` decide), PM PR 반영(`pm-merge.mjs` decidePmMerge)이 모두 이 메모를 읽어 그 시각까지 Codex를 건너뜀. 더 늦은 시각만 메모를 늘림. 시각이 지나거나 8일 넘게 먼 값이면 무시 → 자동으로 Codex 복귀.
 - 잃는 것: 없음. 한도 중 Codex가 이미 남긴 판정은 그대로 씀(메모는 빈자리만 채움). 라벨 하나가 저장소에 생김.
 - 재발 방지: `flow.test` "Codex 한도 메모(2.36.0)"(계획 A가 한도 → 계획 B 첫 검수부터 Codex 시도 없음 → 메모 지나면 Codex 먼저), `pm-merge.test`(메모 중 바로 Claude 요청·지나면 @codex·이미 받은 판정 유지), `plan-review.test`(메모 중 Claude 감사·지나면 Codex), `core.test`(시각 읽기·지난 값·먼 값·줄이지 않기·라벨 설명 100자). 변이 6개(pm-merge·plan-review·스텝 검수 메모 끄기, 메모 저장 빼기, 줄이기 방지 빼기, 지난 시각 무시 빼기) 모두 잡힘.
+
+## 기본 보안 헤더 (2026-12-12, 밤샘 점검 — 보안 점검 F8)
+
+- 근거: 보안 점검에서 허브·Personal-dashboard·ai-teaching·Quant 모두 `next.config`에 보안 헤더가 0개(F8).
+- 상황판 2.41.0: 허브 `next.config.mjs` `securityHeaders`(네 가지, 모든 경로). `check-projects` S3가 모든 Next 프로젝트를 같은 목록으로 확인(새 프로젝트 포함). 프로젝트 세 곳은 각 저장소 PM PR.
+- 잃는 것: 다른 사이트에서 화면을 틀(iframe)로 띄울 수 없음(같은 사이트는 됨). 지금 그렇게 쓰는 곳 없음.
+- 재발 방지: `check-projects.test` S3(Next 아님 → 항목 없음, 하나라도 빠지면 WARN, 허브 실제 설정 = 점검 목록), 보안 점검표 한 줄.
+- 아침 제안: 콘텐츠 보안 정책(CSP)은 프로젝트마다 쓰는 외부 주소를 확인한 뒤 사람이 정함. HSTS는 도메인 설정과 같이 정함.

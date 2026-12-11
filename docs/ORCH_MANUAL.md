@@ -294,6 +294,7 @@ GitHub 저장소 **Settings → Secrets and variables → Actions → Variables*
 - 보안 점검 항목과 코드·테스트 근거, 사람이 확인할 운영 설정은 [보안 점검표](SECURITY_CHECKLIST.md)에 있습니다.
 - 공개 저장소라 누구나 Issue·PR에 댓글을 달 수 있습니다. 엔진이 AI 프롬프트에 넣거나 '이미 처리함'·횟수 표시로 세는 댓글은 소유자(엔진의 소유자 토큰 포함)·Actions 봇·Codex 봇이 단 것만 씁니다(`core.mjs` `isTrustedAuthor`·`trustedOnly`, 엔진 2.30.0). 새 스크립트가 댓글을 읽어 판단하면 같은 함수로 거릅니다.
 - 워크플로 `run:` 셸 안에는 `${{ 입력·출력·이벤트 값 }}`을 바로 쓰지 않습니다. 브랜치 이름·Issue 제목·입력값이 셸 코드로 해석될 수 있습니다. 값은 `env:`로 넘기고 셸에서 `"$이름"`으로 읽습니다. 허브는 `workflow-lint.test.mjs`가 막고, 프로젝트는 `check-projects` S1이 ⚠️로 알립니다(엔진 2.30.0). 사람이 바꿀 수 없는 실행 정보(`runner.*`, `github.run_id` 등, `workflow-lint.mjs` `SAFE_EXPR`)는 허용합니다.
+- **보안 헤더(2.41.0, 점검 S3)**: Next 앱은 `next.config`의 `headers()`로 모든 경로(`/:path*`)에 `X-Content-Type-Options: nosniff`·`Referrer-Policy: strict-origin-when-cross-origin`·`X-Frame-Options: SAMEORIGIN`·`Permissions-Policy: camera=(), microphone=(), geolocation=()`를 붙입니다(허브 `next.config.mjs`의 `securityHeaders`를 그대로 복사). 빠지면 매일 점검 S3가 WARN으로 알립니다. 콘텐츠 보안 정책(CSP)은 외부 스크립트·이미지를 막아 화면이 깨질 수 있어 프로젝트마다 사람이 정한 뒤 넣습니다.
 
 ## 10. 모바일 상황판 (ai-orchestrator 앱)
 
