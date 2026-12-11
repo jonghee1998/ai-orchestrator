@@ -129,7 +129,7 @@ test("2.42.0: main과 충돌하면 기다리고, 커밋마다 한 번만 알린�
   assert.equal(needsNote([{ body: null }], conflictMark(SHA)), true);
 });
 
-test("2.50.0: 대체 검수는 CI 통과 뒤에만 열리니, 프롬프트가 전체 테스트·타입 검사를 다시 돌리라고 하지 않는다", () => {
+test("2.53.0: 대체 검수는 CI 통과 뒤에만 열리니, 프롬프트가 전체 테스트·타입 검사를 다시 돌리라고 하지 않는다", () => {
   // CI가 대기·실패면 검수 요청 자체가 없음(전제)
   assert.notEqual(decidePmMerge(base({ checks: [{ name: "test", status: "in_progress" }], comments: [], codexOn: false })).action, "review");
   assert.notEqual(decidePmMerge(base({ checks: [{ name: "test", status: "completed", conclusion: "failure" }], comments: [], codexOn: false })).action, "review");
@@ -140,6 +140,6 @@ test("2.50.0: 대체 검수는 CI 통과 뒤에만 열리니, 프롬프트가 �
   assert.match(p, /node --test 파일/);
   const y = fs.readFileSync(new URL("../../.github/workflows/engine-pm-merge.yml", import.meta.url), "utf8");
   const tools = y.match(/--allowedTools "([^"]+)"/)[1];
-  assert.doesNotMatch(tools, /Bash\(npm/, "PM 검수자는 npm을 돌리지 않음(CI가 이미 통과) — 2.50.0에서 뺀 권한");
+  assert.doesNotMatch(tools, /Bash\(npm/, "PM 검수자는 npm을 돌리지 않음(CI가 이미 통과) — 2.53.0에서 뺀 권한");
   assert.match(tools, /Bash\(node:\*\)/);
 });

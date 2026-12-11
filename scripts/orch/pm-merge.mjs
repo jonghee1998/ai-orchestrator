@@ -107,7 +107,7 @@ export function pmReviewPrompt(pr, codexFindings = []) {
     "## 할 일",
     "- `git diff origin/main...HEAD`와 `git log origin/main..HEAD`로 바뀐 내용을 모두 읽는다.",
     "- 버그·회귀·보안(비밀값·권한·외부 입력)·테스트 누락·문서와 코드 불일치를 찾는다. 이 저장소의 `CLAUDE.md` 규칙(보호 경로, 실데이터 금지 등)을 기준으로 본다.",
-    // 2.50.0: 검수는 CI가 이 커밋에서 통과한 뒤에만 열린다(decidePmMerge). 전체 테스트·타입 검사를 다시 돌리면 시간·토큰만 쓰고,
+    // 2.53.0: 검수는 CI가 이 커밋에서 통과한 뒤에만 열린다(decidePmMerge). 전체 테스트·타입 검사를 다시 돌리면 시간·토큰만 쓰고,
     // 허용 안 된 명령(npm run typecheck 등)이 거절돼 "못 돌렸다"는 군말이 판정에 섞였다(#520 검수: 거절 3번).
     `- ${CI_PASSED_LINE}`,
     "- 의심 가는 동작만 `node`로 작은 확인을 하거나 관련 테스트 파일 하나를 `node --test 파일`로 돌린다. 추측으로 FAIL하지 않는다.",

@@ -351,7 +351,7 @@ GitHub 저장소 **Settings → Secrets and variables → Actions → Variables*
 - 워크플로의 비밀값과 권한은 실제로 쓰는 단계·잡에만 줘요. Codex 로그인 열쇠(`CODEX_AUTH_KEY`)는 셸이 직접 쓰는 단계(로그인 파일 열기·길이 확인)에만 값으로 들어가고, 나머지는 `ORCH_HAS_CODEX_KEY`(yes/no)만 봐요(스크립트는 `C.hasCodexKey(env)`).
 - 뺀 권한: `engine-final-sync` 잡의 `issues: write`(PR 댓글은 `pull-requests: write`로 충분), `engine-codex-keepalive`의 `actions: read`(캐시 꺼내기는 러너 자체 권한).
 - 호출 파일의 권한은 '상한'이라 그대로 둬도 엔진이 줄인 만큼만 쓰여요. 그래서 프로젝트 호출 파일은 다시 쓸 필요 없어요.
-- PM PR 대체 검수(엔진 2.50.0): 검수는 CI가 그 커밋에서 통과한 뒤에만 열리므로, 검수자는 전체 테스트·타입 검사를 다시 돌리지 않고 의심 가는 곳만 `node`로 확인해요. 그래서 `engine-pm-merge.yml` 검수자 허용 명령에서 `npm test`를 뺐어요(재발 방지: `pm-merge.test`).
+- PM PR 대체 검수(엔진 2.53.0): 검수는 CI가 그 커밋에서 통과한 뒤에만 열리므로, 검수자는 전체 테스트·타입 검사를 다시 돌리지 않고 의심 가는 곳만 `node`로 확인해요. 그래서 `engine-pm-merge.yml` 검수자 허용 명령에서 `npm test`를 뺐어요(재발 방지: `pm-merge.test`).
 - 재발 방지: `scripts/least-privilege.test.mjs`.
 
 ### 매일 건강검진 (3시간마다, 2.47.0)
