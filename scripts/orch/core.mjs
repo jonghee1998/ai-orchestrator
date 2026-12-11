@@ -201,11 +201,25 @@ export function resolveModel(pick, sw) {
  */
 export function pickImpl(st, sw, nowMs = Date.now()) {
   const until = st?.claudeLimitedUntil ? Date.parse(st.claudeLimitedUntil) : NaN;
-  return sw.codex && sw.codexDev && until > nowMs ? "codex" : "claude";
+  return sw.codex && sw.codexDev && until > nowMs && !codexLimited(st, nowMs) ? "codex" : "claude";
 }
 
 /** Claude is usage-limited right now (per the run state). */
 export const claudeLimited = (st, nowMs = Date.now()) => !!st?.claudeLimitedUntil && Date.parse(st.claudeLimitedUntil) > nowMs;
+
+/**
+ * Codex is usage-limited right now (2.18.1): a direct Codex review ran into the limit and recorded when it lifts
+ * (state.codexLimitedUntil). Until then the run's step reviews go straight to Claude (Opus) instead of trying Codex
+ * first on every step, and Codex does not take over implementation.
+ */
+export const codexLimited = (st, nowMs = Date.now()) => !!st?.codexLimitedUntil && Date.parse(st.codexLimitedUntil) > nowMs;
+
+const MAX_LIMIT_MS = 8 * 24 * 3600 * 1000;   // the longest Codex window is 7 days; anything later is nonsense
+/** A limit-lift time worth keeping: an ISO time in the future, at most 8 days ahead. Otherwise null. */
+export function validLimitUntil(v, nowMs = Date.now()) {
+  const t = typeof v === "string" ? Date.parse(v) : NaN;
+  return Number.isFinite(t) && t > nowMs && t - nowMs <= MAX_LIMIT_MS ? new Date(t).toISOString() : null;
+}
 
 /** Codex root-cause prompt for a step that failed review twice (read-only; the fixer gets its answer). */
 export function diagnosePrompt(fixPrompt) {
@@ -394,7 +408,9 @@ const OK_CONCLUSIONS = new Set(["success", "skipped", "neutral"]);
 
 /** @returns {{result: "none"|"pending"|"success"|"failure", failed: {name: string, url: string}[]}} */
 export function ciVerdict(checkRuns, excludeNames = []) {
-  const runs = (checkRuns ?? []).filter((r) => !excludeNames.includes(r.name));
+  // 2.16.0: 엔진 워크플로는 호출 파일(잡 engine)이 부르는 재사용 워크플로라 검사 이름이 "engine / advance" 꼴이다.
+  const base = (name) => String(name ?? "").replace(/^.* \/ /, "");
+  const runs = (checkRuns ?? []).filter((r) => !excludeNames.includes(base(r.name)));
   if (runs.length === 0) return { result: "none", failed: [] };
   // GitHub sometimes leaves a finished check at status "in_progress" with its conclusion and completed_at set.
   const done = (r) => r.status === "completed" || (!!r.conclusion && !!r.completed_at);
@@ -417,7 +433,7 @@ export function decide(codex, ci, { requireCi = true } = {}) {
   // Codex can finish before CI has even registered its check runs: "none" means "not yet", not "no CI".
   if (ci.result === "none" && requireCi) return { action: "wait", reason: "CI 시작 대기" };
   const reasons = [];
-  if (codex.result === "fail") reasons.push(codex.source === "claude" ? "Claude 대체 검수 FAIL" : "Codex 미해결 지적 있음");
+  if (codex.result === "fail") reasons.push(codex.source === "claude" ? "Claude 대체 검수 FAIL" : codex.direct ? "Codex 검수 FAIL" : "Codex 미해결 지적 있음");
   if (ci.result === "failure") reasons.push(`CI 실패: ${ci.failed.map((f) => f.name).join(", ")}`);
   return reasons.length ? { action: "fail", reason: reasons.join(" / ") } : { action: "pass" };
 }
@@ -461,7 +477,8 @@ const RULES = (step) => [
   "- git push, 브랜치 생성, PR 생성은 하지 않는다. 커밋·푸시·PR은 오케스트레이터가 한다.",
   "- 파일을 지워야 하면 `git rm <경로>`를 쓴다 (`rm`은 허용되지 않음).",
   "- 셸 명령은 `npm`·`npx`·`node`·`python3`·`ls`·`cat`·`mkdir`·`git status/diff/log/add/rm/commit`으로 시작해야 허용된다. 환경변수를 앞에 붙인 명령(`FOO=1 npm …`)이나 `env`·`bash -c`는 거부되므로, 필요하면 `package.json` scripts에 넣고 `npm run <이름>`으로 실행한다.",
-  "- 저장소에 `.claude/skills/`·`.claude/agents/`가 있으면 활용한다: 끝내기 전 `verification-loop` 스킬이 있으면 Skill 도구로 실행하고, 빌드·타입 오류는 해당 보조 에이전트(예: `build-error-resolver`)에 Task 도구로 맡길 수 있다. 스킬 지시가 이 규칙과 충돌하면 이 규칙이 우선한다.",
+  "- **도구 규칙(필수, 엔진이 실행 기록으로 확인)**: ① 끝내기 전에 검증 명령(`npm test`·타입 검사·빌드 등 저장소에 있는 것)을 실행한다. `.claude/skills/verification-loop`가 있으면 Skill 도구로 그 절차를 따른다. ② 화면 파일(`docs/impact-map.json`의 `uiPaths`)을 바꾸면 먼저 `.claude/skills/impeccable/SKILL.md`를 읽고(또는 Skill 도구) 따른다. 빠지면 커밋에 '도구 규칙 위반'이 붙고 검수에서 FAIL된다.",
+  "- 빌드·타입 오류는 `.claude/agents/build-error-resolver`가 있으면 Task 도구로 맡길 수 있다. 스킬·에이전트 지시가 이 규칙과 충돌하면 이 규칙이 우선한다.",
   "- 작업을 시작하면 먼저 `.orch/SUMMARY.md`를 만들어 두고(제목·바꿀 파일), 끝나면 다음 형식으로 채운다:",
   "  - `## 변경 요약` 3~5줄",
   "  - `## 완료 기준 확인` done_when 항목별 ✅/❌와 근거(실행한 명령과 실제 출력 숫자)",
@@ -701,29 +718,39 @@ export function parseClaudeReview(body) {
   try { j = JSON.parse(m[1]); } catch { return null; }
   if (!j || typeof j.commit_sha !== "string" || !/^[a-f0-9]{40}$/.test(j.commit_sha)) return null;
   if (!VERDICTS.has(j.verdict)) return null;
-  return { sha: j.commit_sha, verdict: j.verdict, findings: Array.isArray(j.findings) ? j.findings : [], summary: String(j.summary ?? "") };
+  const reviewer = j.reviewer === "codex" ? "codex" : "claude";
+  const limitUntil = reviewer === "codex" && typeof j.limit_until === "string" ? j.limit_until : null;
+  return { sha: j.commit_sha, verdict: j.verdict, findings: Array.isArray(j.findings) ? j.findings : [], summary: String(j.summary ?? ""), reviewer, ...(limitUntil ? { limitUntil } : {}) };
 }
 
 /** @returns {{result: "none"|"pass"|"fail"|"error", findings?: object[], summary?: string, url?: string, source: "claude"}} */
 /**
- * Latest trusted Claude review verdict for headSha. `since` (ISO time of the current review request) drops verdicts
+ * Latest trusted Actions review verdict for headSha. `since` (ISO time of the current review request) drops verdicts
  * posted before that request, so a resumed run or an automatic retry never re-reads an old ERROR for the same commit.
+ * `reviewer` ("claude" | "codex", 2.17.0) keeps only that reviewer's verdicts: the same workflow posts both the Claude
+ * review and the direct Codex review, and one must never be read as the other. Without it, the latest of either.
  */
-export function claudeReviewVerdict(comments, headSha, { since = null } = {}) {
+export function claudeReviewVerdict(comments, headSha, { since = null, reviewer = null } = {}) {
   const sinceMs = since ? Date.parse(since) : NaN;
   let best = null;
   for (const c of comments ?? []) {
     if (!isTrustedActionsBot(c.user)) continue;
     const r = parseClaudeReview(c.body);
     if (!r || r.sha !== headSha) continue;
+    if (reviewer && r.reviewer !== reviewer) continue;
     // GitHub times have whole seconds, the engine's have milliseconds: compare as instants, not strings.
     if (Number.isFinite(sinceMs) && !(Date.parse(c.created_at ?? "") >= sinceMs)) continue;
     const at = c.updated_at ?? c.created_at ?? "";
     if (!best || at > best.at) best = { ...r, at, url: c.html_url };
   }
-  if (!best) return { result: "none", source: "claude" };
+  const src = (r) => (r === "codex" ? "codex" : "claude");
+  if (!best) return { result: "none", source: src(reviewer) };
   const result = best.verdict === "PASS" ? "pass" : best.verdict === "FAIL" ? "fail" : "error";
-  return { result, findings: best.findings, summary: best.summary, url: best.url, status: `claude:${best.verdict}`, source: "claude", at: best.at };
+  return {
+    result, findings: best.findings, summary: best.summary, url: best.url, status: `${best.reviewer}:${best.verdict}`,
+    source: src(best.reviewer), reviewer: best.reviewer, ...(best.reviewer === "codex" ? { direct: true } : {}), at: best.at,
+    ...(best.limitUntil ? { limitUntil: best.limitUntil } : {}),
+  };
 }
 
 /** Validate the reviewer's .orch/REVIEW.json. Returns null if malformed (treated as ERROR). */
@@ -742,14 +769,8 @@ export function parseReviewFile(text) {
   return { verdict: j.verdict, summary: String(j.summary ?? "").slice(0, 3000), findings: clean };
 }
 
-/** How the fallback reviewer may use the repo's review sub-agents (copied from main, not from the PR). */
-export const REVIEW_AGENTS = ["code-reviewer", "security-reviewer", "typescript-reviewer", "react-reviewer"];
-const REVIEW_AGENT_RULES = [
-  "## 보조 검토 에이전트 (있으면 사용)",
-  `- \`.claude/agents/\`에 ${REVIEW_AGENTS.map((a) => `\`${a}\``).join(", ")}가 있으면, 변경에 맞는 것을 Task 도구로 불러 보조 검토를 맡긴다: 모든 변경 → \`code-reviewer\`, 인증·입력 처리·API·비밀값·권한·워크플로 → \`security-reviewer\`, .ts/.js → \`typescript-reviewer\`, .tsx/.jsx → \`react-reviewer\`. 각 에이전트에는 비교 기준(\`git diff <base>...HEAD\`)과 스텝의 완료 기준을 함께 준다.`,
-  "- 보조 에이전트에게는 코드를 수정하지 말고 지적만 하라고 지시한다. 에이전트의 지적은 직접 코드로 확인한 것만 findings에 넣는다. 최종 판정은 너 자신이 내린다.",
-  "- 에이전트 지시가 이 검수 지시와 충돌하면 이 지시가 우선한다.",
-];
+/** 2.20.0 도구 규칙(개선 4번): 커밋 단계가 실행 기록으로 찾은 위반은 검수 FAIL 사유. */
+const TOOL_RULE_REVIEW = "- 최근 커밋 메시지(`git log -1 --format=%B`)에 `## 도구 규칙 위반 (자동 확인)` 절이 있으면 FAIL하고, 그 항목을 findings에 그대로 넣는다(구현자가 수정 회차에서 규칙대로 다시 한다). 이 절은 엔진이 실행 기록으로 만든 것이라 다시 확인할 필요 없다.";
 
 /** 2.15.0: reviews that ran out of turns or hit a refused command left no verdict file (ERROR) and stopped runs. */
 const REVIEW_FILE_FIRST = [
@@ -759,11 +780,53 @@ const REVIEW_FILE_FIRST = [
   "- 확인을 끝내지 못한 항목이 있어도 판정 파일은 반드시 최종 내용으로 남긴다. 무엇을 확인하지 못했는지 summary에 적는다.",
 ];
 
-export function reviewPrompt(plan, stepId, baseRef) {
+/**
+ * Codex (2.17.0, direct review in Actions) answers with the verdict JSON as its final message (codex exec
+ * --output-schema -o), so it gets no "write the file first" or sub-agent rules — the workflow saves that answer as
+ * .orch/REVIEW.json and the same parseReviewFile/publish path judges it.
+ */
+const CODEX_REVIEW_RESULT = [
+  "## 결과 (반드시)",
+  "- 코드와 파일은 수정하지 않는다(테스트가 만드는 임시 파일은 괜찮다). 판정 파일도 쓰지 않는다.",
+  "- 최종 답변으로 아래 형식의 JSON 하나만 낸다(설명 문장 없이):",
+  '{"verdict":"PASS"|"FAIL","summary":"판정 근거 2~4줄","findings":[{"path":"src/x.mjs","line":12,"body":"무엇이 왜 문제이고 기대 동작은 무엇인지"}]}',
+  "- FAIL이면 findings에 고쳐야 할 항목을 1개 이상 구체적으로 적는다. PASS면 findings는 빈 배열. 줄 번호를 모르면 line은 null.",
+  "- 확인을 끝내지 못한 항목이 있으면 summary에 적는다.",
+];
+
+/** JSON schema for the direct Codex review's final answer (codex exec --output-schema; strict: every key required). */
+export const REVIEW_SCHEMA = Object.freeze({
+  type: "object",
+  additionalProperties: false,
+  required: ["verdict", "summary", "findings"],
+  properties: {
+    verdict: { type: "string", enum: ["PASS", "FAIL"] },
+    summary: { type: "string" },
+    findings: {
+      type: "array",
+      items: {
+        type: "object",
+        additionalProperties: false,
+        required: ["path", "line", "body"],
+        properties: { path: { type: "string" }, line: { type: ["integer", "null"] }, body: { type: "string" } },
+      },
+    },
+  },
+});
+
+const reviewResult = (reviewer) => reviewer === "codex" ? CODEX_REVIEW_RESULT : [
+  ...REVIEW_FILE_FIRST,
+  "## 결과 (반드시 작성)",
+  "`.orch/REVIEW.json`에 아래 JSON만 쓴다:",
+  '{"verdict":"PASS"|"FAIL","summary":"판정 근거 2~4줄","findings":[{"path":"src/x.mjs","line":12,"body":"무엇이 왜 문제이고 기대 동작은 무엇인지"}]}',
+  "- FAIL이면 findings에 고쳐야 할 항목을 1개 이상 구체적으로 적는다. PASS면 findings는 빈 배열.",
+];
+
+export function reviewPrompt(plan, stepId, baseRef, { reviewer = "claude" } = {}) {
   const step = plan.steps.find((s) => s.id === stepId);
   return [
     "너는 이 저장소의 독립 검수자다. 구현자와 별개로, 현재 체크아웃된 커밋이 아래 스텝을 올바르게 구현했는지 검증한다.",
-    "코드는 수정하지 않는다. 판정 파일 하나만 작성한다.",
+    reviewer === "codex" ? "코드는 수정하지 않는다. 판정은 최종 답변(JSON)으로만 낸다." : "코드는 수정하지 않는다. 판정 파일 하나만 작성한다.",
     ...stepBlock(plan, step),
     "## 검수 방법",
     `- 변경 범위: \`git diff ${baseRef}...HEAD\` (필요하면 git log/show 사용)`,
@@ -771,12 +834,8 @@ export function reviewPrompt(plan, stepId, baseRef) {
     "- 완료 기준을 하나씩 실제 코드와 테스트로 확인한다. 테스트가 기준을 실제로 검증하는지도 본다.",
     "- 버그, 엣지 케이스 누락, 보안 문제, 스텝 범위 밖 변경을 찾는다. 스타일·취향만으로는 FAIL하지 않는다.",
     "- `.orch/SUMMARY.md`는 커밋되지 않는다. 오케스트레이터가 그 내용을 커밋 메시지와 PR 본문으로 옮기므로 `git log -1 --format=%B`로 확인한다. 파일이 없다는 이유로 FAIL하지 않는다. 브라우저 화면 검사처럼 이 환경에서 못 돌리는 검사는 'CI 결과로 확인'이라고 적혀 있으면 PR의 CI 체크 결과를 기준으로 본다.",
-    ...REVIEW_FILE_FIRST,
-    ...REVIEW_AGENT_RULES,
-    "## 결과 (반드시 작성)",
-    "`.orch/REVIEW.json`에 아래 JSON만 쓴다:",
-    '{"verdict":"PASS"|"FAIL","summary":"판정 근거 2~4줄","findings":[{"path":"src/x.mjs","line":12,"body":"무엇이 왜 문제이고 기대 동작은 무엇인지"}]}',
-    "- FAIL이면 findings에 고쳐야 할 항목을 1개 이상 구체적으로 적는다. PASS면 findings는 빈 배열.",
+    TOOL_RULE_REVIEW,
+    ...reviewResult(reviewer),
   ].join("\n\n");
 }
 
@@ -794,7 +853,6 @@ export function recheckPrompt(plan, stepIds, baseRef) {
     "- 완료 기준을 실제 코드와 테스트로 하나씩 확인한다. 버그, 엣지 케이스 누락, 보안 문제, 범위 밖 변경을 찾는다. 스타일만으로는 FAIL하지 않는다.",
     "- `.orch/SUMMARY.md`는 커밋되지 않는다. 오케스트레이터가 그 내용을 커밋 메시지와 PR 본문으로 옮기므로 `git log -1 --format=%B`로 확인한다. 파일이 없다는 이유로 FAIL하지 않는다. 브라우저 화면 검사처럼 이 환경에서 못 돌리는 검사는 'CI 결과로 확인'이라고 적혀 있으면 PR의 CI 체크 결과를 기준으로 본다.",
     ...REVIEW_FILE_FIRST,
-    ...REVIEW_AGENT_RULES,
     "## 결과 (반드시 작성)",
     "`.orch/REVIEW.json`에 아래 JSON만 쓴다:",
     '{"verdict":"PASS"|"FAIL","summary":"판정 근거 2~4줄","findings":[{"path":"src/x.mjs","line":12,"body":"무엇이 왜 문제이고 기대 동작은 무엇인지"}]}',
@@ -802,15 +860,17 @@ export function recheckPrompt(plan, stepIds, baseRef) {
   ].join("\n\n");
 }
 
-export function claudeReviewComment({ sha, verdict, summary, findings, runUrl, tools = "" }) {
+export function claudeReviewComment({ sha, verdict, summary, findings, runUrl, tools = "", reviewer = "claude", limitUntil = null }) {
   const head = verdict === "PASS" ? "✅ PASS" : verdict === "FAIL" ? "❌ FAIL" : "⚠️ ERROR";
   const list = (findings ?? []).map((f, i) => `${i + 1}. \`${f.path}${f.line ? `:${f.line}` : ""}\` — ${f.body}`);
+  const codex = reviewer === "codex";
   return [
-    claudeReviewMarker({ commit_sha: sha, verdict, summary, findings }),
-    `### Claude 대체 검수 (Opus, 독립 세션): ${head}`,
-    `커밋 \`${sha.slice(0, 7)}\` · Codex 리뷰를 사용할 수 없어 대신 수행했습니다.`,
+    claudeReviewMarker({ commit_sha: sha, verdict, summary, findings, ...(codex ? { reviewer: "codex" } : {}), ...(codex && limitUntil ? { limit_until: limitUntil } : {}) }),
+    codex ? `### Codex 검수 (Actions에서 직접 실행): ${head}` : `### Claude 대체 검수 (Opus, 독립 세션): ${head}`,
+    codex ? `커밋 \`${sha.slice(0, 7)}\` · 오케스트레이터가 Codex를 직접 불러 검수했습니다.` : `커밋 \`${sha.slice(0, 7)}\` · Codex 리뷰를 사용할 수 없어 대신 수행했습니다.`,
     "",
     summary || "",
+    codex && limitUntil ? `\nCodex 사용량 한도: ${kst(limitUntil)}에 풀립니다. 그때까지 이 계획의 검수는 Claude(Opus)가 합니다.` : "",
     list.length ? `\n**지적 사항**\n${list.join("\n")}` : "",
     "",
     ...(tools ? ["### 도구 사용 (자동 기록)", tools, ""] : []),

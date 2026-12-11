@@ -5,7 +5,7 @@
     {"id": "0.2", "title": "기술 스택·아키텍처", "status": "done", "note": "Next.js + Actions + Vercel"},
     {"id": "0.3", "title": "GitHub 저장소", "status": "done", "note": "본체+시험용, 공개(Actions 무제한)"},
     {"id": "0.4", "title": "브랜치·권한·반영 정책", "status": "done", "note": "Main ruleset: 삭제·강제 push 금지, 필수 검사 test·screens (11/25 확인)", "ref": 332},
-    {"id": "0.5", "title": "엔진·워크플로 설치", "status": "done", "note": "공통 엔진 워크플로 12종 + 허브 전용 3종 + 선택 deploy + ci", "ref": ".github/workflows"},
+    {"id": "0.5", "title": "엔진·워크플로 설치", "status": "done", "note": "공통 엔진 워크플로 13종 + 허브 전용 4종 + 선택 deploy + ci", "ref": ".github/workflows"},
     {"id": "0.6", "title": "매뉴얼·개발 규칙", "status": "done", "note": "ORCH_MANUAL·CLAUDE.md", "ref": "docs/ORCH_MANUAL.md"},
     {"id": "0.7", "title": "Claude 구독 토큰", "status": "done", "note": "CLAUDE_CODE_OAUTH_TOKEN"},
     {"id": "0.8", "title": "GitHub 작업 토큰", "status": "done", "note": "BOT_PAT"},

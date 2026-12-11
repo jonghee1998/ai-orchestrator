@@ -1,0 +1,64 @@
+# Codex 로그인 지킴이 (엔진 2.16.0, docs/IMPROVE_2026-12.md PR2 4번).
+# 암호화된 Codex 로그인 캐시(codex-login.yml이 저장)를 꺼내 보고 풀리는지만 확인한다. GitHub은 7일 동안 안 쓴 캐시를 지우는데,
+# 꺼내 보는 것만으로 '쓴 것'이 되어 로그인이 사라지지 않는다. 없거나 안 풀리면 사람 할 일(orch:human)에 다시 로그인 줄을 넣고,
+# 살아나면 지운다(scripts/orch/keepalive.mjs). Codex를 실행하지 않고 사용량도 쓰지 않는다.
+# 엔진 본문(재사용 워크플로). 저장소마다 있는 얇은 호출 파일 codex-keepalive.yml이 부른다 — 트리거는 호출 파일에.
+name: engine-codex-keepalive
+
+on:
+  workflow_call:
+    inputs:
+      engine_ref: { required: false, type: string, default: '' }   # 허브 브랜치·SHA (프로젝트: engine-stable, 카나리: engine-canary, 허브: main)
+    secrets:
+      CODEX_AUTH_KEY: { required: false }
+
+permissions: {}
+
+jobs:
+  keepalive:
+    if: vars.ORCH_CODEX != 'off'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      actions: read     # 캐시 꺼내기
+      issues: write     # 사람 할 일 줄
+    steps:
+      - name: Engine scripts (hub, pinned ref)
+        env:
+          ENGINE_REF: ${{ inputs.engine_ref || 'main' }}
+        run: |
+          set -euo pipefail
+          d="$RUNNER_TEMP/orch-engine"; rm -rf "$d" "$RUNNER_TEMP/orch"; git init -q "$d"
+          git -C "$d" fetch -q --depth 1 --filter=blob:none https://github.com/jonghee1998/ai-orchestrator.git "$ENGINE_REF"
+          git -C "$d" checkout -q FETCH_HEAD -- scripts/orch
+          mv "$d/scripts/orch" "$RUNNER_TEMP/orch"
+          rm -rf "$d"
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Restore encrypted Codex login
+        id: cache
+        uses: actions/cache/restore@v4
+        with:
+          path: ~/.orch/codex-auth.enc
+          key: codex-auth-latest
+          restore-keys: codex-auth-
+      - name: Check that it unlocks
+        id: check
+        env:
+          CODEX_AUTH_KEY: ${{ secrets.CODEX_AUTH_KEY }}
+          MATCHED: ${{ steps.cache.outputs.cache-matched-key }}
+        run: |
+          umask 077
+          if [ -z "$MATCHED" ] || [ ! -f ~/.orch/codex-auth.enc ]; then echo "status=missing" >> "$GITHUB_OUTPUT"; exit 0; fi
+          if [ -n "$CODEX_AUTH_KEY" ] && openssl enc -d -aes-256-cbc -pbkdf2 -iter 200000 -pass env:CODEX_AUTH_KEY -in ~/.orch/codex-auth.enc 2>/dev/null | node -e 'JSON.parse(require("fs").readFileSync(0,"utf8"))' 2>/dev/null; then
+            echo "status=ok" >> "$GITHUB_OUTPUT"
+          else
+            echo "status=bad" >> "$GITHUB_OUTPUT"
+          fi
+          echo "캐시 키: $MATCHED"
+      - name: Human to-do
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          STATUS: ${{ steps.check.outputs.status }}
+        run: node "$RUNNER_TEMP/orch/keepalive.mjs"

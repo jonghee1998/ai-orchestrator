@@ -136,7 +136,7 @@ export function limitFromUsage(u, which, nowMs) {
 export function plan({ state, env, usage, nowMs, weekUntil }) {
   const st = state ?? { claude: "pending", codex: "pending" };
   const cg = decideGate("codex", env, nowMs);
-  const og = decideGate("opus", env, nowMs);
+  const og = decideGate("retro", env, nowMs);   // 모델은 scripts/orch/models.mjs POLICY (2.19.0)
   const codexLimit = limitFromUsage(usage, "codex", nowMs);
   const claudeLimit = limitFromUsage(usage, "claude", nowMs);
   const codexOk = cg.run && Boolean(env.CODEX_AUTH_KEY) && !codexLimit;

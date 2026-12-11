@@ -1,6 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { limitUntil, events } from "./limit.mjs";
+import { exhaustedUntil } from "./codex-limits.mjs";
 
 const NOW = Date.parse("2026-11-24T07:34:00Z");
 const ev = (status, five, seven, extra = {}) => JSON.stringify({ type: "rate_limit_event", rate_limit_info: {
@@ -46,4 +47,16 @@ test("past reset, absurd future, other errors, empty or broken input -> null", (
   assert.equal(limitUntil(JSON.stringify({ type: "result", is_error: true, result: "API Error: 500" }), NOW), null);
   assert.equal(limitUntil("", NOW), null);
   assert.equal(limitUntil("not json\n{broken", NOW), null);
+});
+
+test("Codex (2.18.1): exhaustedUntil = latest reset of the windows at 100 %; not allowed without a full window -> earliest; else null", () => {
+  const h = (x) => new Date(NOW + x * 3600e3).toISOString();
+  assert.equal(exhaustedUntil({ allowed: true, fiveHour: { pct: 100, resetsAt: h(2) }, weekly: { pct: 40, resetsAt: h(100) } }, NOW), h(2));
+  assert.equal(exhaustedUntil({ allowed: false, fiveHour: { pct: 100, resetsAt: h(2) }, weekly: { pct: 100, resetsAt: h(30) } }, NOW), h(30));
+  assert.equal(exhaustedUntil({ allowed: false, fiveHour: { pct: 90, resetsAt: h(2) }, weekly: { pct: 40, resetsAt: h(100) } }, NOW), h(2));
+  assert.equal(exhaustedUntil({ allowed: true, fiveHour: { pct: 99, resetsAt: h(2) }, weekly: { pct: 40, resetsAt: h(100) } }, NOW), null);
+  assert.equal(exhaustedUntil({ allowed: true, fiveHour: { pct: 100, resetsAt: h(-1) } }, NOW), null, "already reset");
+  assert.equal(exhaustedUntil({ allowed: true, weekly: { pct: 100, resetsAt: h(24 * 9) } }, NOW), null, "more than 8 days");
+  assert.equal(exhaustedUntil({ allowed: true, fiveHour: null, weekly: null, byLimit: [{ id: "x", primary: { pct: 100, resetsAt: h(3) } }] }, NOW), h(3));
+  assert.equal(exhaustedUntil(null, NOW), null);
 });

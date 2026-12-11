@@ -43,8 +43,9 @@ test("parseReview: strict shape; REVISE needs a blocking finding; fenced JSON ac
   assert.equal(parseReview('```json\n{"verdict":"REVISE","summary":"s","findings":[{"step":null,"severity":"high","body":"x"}]}\n```').findings[0].step, null);
 });
 
-test("reviewPrompt / comment: Claude path writes a file and may use planner; marker survives '-->' in findings", () => {
-  assert.match(reviewPrompt({ plan, round: 1, previous: null, reviewer: "claude" }), /planner[\s\S]*\.orch\/PLAN_REVIEW\.json/);
+test("reviewPrompt / comment: Claude path writes a file (no unused planner·architect agents, 2.20.0); marker survives '-->' in findings", () => {
+  assert.match(reviewPrompt({ plan, round: 1, previous: null, reviewer: "claude" }), /\.orch\/PLAN_REVIEW\.json/);
+  assert.doesNotMatch(reviewPrompt({ plan, round: 1, previous: null, reviewer: "claude" }), /planner|architect/);
   assert.doesNotMatch(reviewPrompt({ plan, round: 1, previous: null, reviewer: "codex" }), /PLAN_REVIEW\.json/);
   const c = reviewComment({ round: 1, hash: "h", reviewer: "claude", review: { verdict: "REVISE", summary: "s", findings: [{ step: 1, severity: "high", body: "a --> b" }] }, runUrl: "u" });
   assert.equal(previousReviews([{ user: BOT, body: c }])[0].findings[0].body, "a --> b");
@@ -76,12 +77,13 @@ test("S6 (2.15.0): a plan of 1~2 steps with no high finding is audited once; hig
   assert.equal(decide({ issue: issue({ body: body(two) }), comments: [errPosted], env: {}, hasCodexKey: true }).round, 2);
 });
 
-test("plan-review.yml (2.15.0): a gate job without the orch-usage group decides; the review job needs it", async () => {
+test("plan-review.yml (2.15.0): a gate job decides without touching the Codex login (no orch-usage group, no lock); only the review job runs", async () => {
   const fs = await import("node:fs");
-  const y = fs.readFileSync(new URL("../../.github/workflows/plan-review.yml", import.meta.url), "utf8");
+  const callee = new URL("../../.github/workflows/engine-plan-review.yml", import.meta.url); // 2.16.0: 본문은 engine-*.yml
+  const y = fs.readFileSync(fs.existsSync(callee) ? callee : new URL("../../.github/workflows/plan-review.yml", import.meta.url), "utf8");
   const gate = y.slice(y.indexOf("\n  gate:"), y.indexOf("\n  review:"));
-  assert.doesNotMatch(gate, /orch-usage/, "gate never takes the shared slot");
-  assert.match(gate, /plan-review\.mjs gate/);
+  assert.doesNotMatch(gate, /orch-usage|codex-lock/, "gate never takes the shared slot or the Codex lock");
+  assert.match(gate, /plan-review\.mjs"? gate/);
   assert.match(gate, /!contains\(github\.event\.issue\.labels\.\*\.name, 'orch:run'\)/, "started plans (engine state edits) are filtered before any runner");
   assert.match(y, /\n  review:\n    needs: gate\n    if: needs\.gate\.outputs\.run == 'true'/);
 });

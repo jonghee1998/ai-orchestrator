@@ -127,5 +127,33 @@
       ],
       "why": "roadmap.json·architecture.json 형식 설명"
     }
+  ],
+  "screensSkipPaths": [
+    "docs/**",
+    "*.md",
+    ".claude/**",
+    "scripts/orch/**",
+    "scripts/*.mjs",
+    "scripts/*.json",
+    ".github/workflows/engine-*.yml",
+    ".github/workflows/claude-*.yml",
+    ".github/workflows/plan-*.yml",
+    ".github/workflows/orchestrator.yml",
+    ".github/workflows/pm-*.yml",
+    ".github/workflows/usage.yml",
+    ".github/workflows/retro.yml",
+    ".github/workflows/idea-review.yml",
+    ".github/workflows/canary.yml",
+    ".github/workflows/codex-*.yml",
+    ".github/workflows/final-sync.yml",
+    ".github/workflows/wait.yml",
+    ".github/workflows/cleanup-branches.yml",
+    ".github/actions/**"
+  ],
+  "uiPaths": [
+    "src/app/**/*.tsx",
+    "src/components/**",
+    "src/app/globals.css",
+    "tailwind.config.ts"
   ]
 }
