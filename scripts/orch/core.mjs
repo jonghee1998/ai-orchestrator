@@ -477,7 +477,8 @@ const RULES = (step) => [
   "- git push, 브랜치 생성, PR 생성은 하지 않는다. 커밋·푸시·PR은 오케스트레이터가 한다.",
   "- 파일을 지워야 하면 `git rm <경로>`를 쓴다 (`rm`은 허용되지 않음).",
   "- 셸 명령은 `npm`·`npx`·`node`·`python3`·`ls`·`cat`·`mkdir`·`git status/diff/log/add/rm/commit`으로 시작해야 허용된다. 환경변수를 앞에 붙인 명령(`FOO=1 npm …`)이나 `env`·`bash -c`는 거부되므로, 필요하면 `package.json` scripts에 넣고 `npm run <이름>`으로 실행한다.",
-  "- 저장소에 `.claude/skills/`·`.claude/agents/`가 있으면 활용한다: 끝내기 전 `verification-loop` 스킬이 있으면 Skill 도구로 실행하고, 빌드·타입 오류는 해당 보조 에이전트(예: `build-error-resolver`)에 Task 도구로 맡길 수 있다. 스킬 지시가 이 규칙과 충돌하면 이 규칙이 우선한다.",
+  "- **도구 규칙(필수, 엔진이 실행 기록으로 확인)**: ① 끝내기 전에 검증 명령(`npm test`·타입 검사·빌드 등 저장소에 있는 것)을 실행한다. `.claude/skills/verification-loop`가 있으면 Skill 도구로 그 절차를 따른다. ② 화면 파일(`docs/impact-map.json`의 `uiPaths`)을 바꾸면 먼저 `.claude/skills/impeccable/SKILL.md`를 읽고(또는 Skill 도구) 따른다. 빠지면 커밋에 '도구 규칙 위반'이 붙고 검수에서 FAIL된다.",
+  "- 빌드·타입 오류는 `.claude/agents/build-error-resolver`가 있으면 Task 도구로 맡길 수 있다. 스킬·에이전트 지시가 이 규칙과 충돌하면 이 규칙이 우선한다.",
   "- 작업을 시작하면 먼저 `.orch/SUMMARY.md`를 만들어 두고(제목·바꿀 파일), 끝나면 다음 형식으로 채운다:",
   "  - `## 변경 요약` 3~5줄",
   "  - `## 완료 기준 확인` done_when 항목별 ✅/❌와 근거(실행한 명령과 실제 출력 숫자)",
@@ -768,14 +769,8 @@ export function parseReviewFile(text) {
   return { verdict: j.verdict, summary: String(j.summary ?? "").slice(0, 3000), findings: clean };
 }
 
-/** How the fallback reviewer may use the repo's review sub-agents (copied from main, not from the PR). */
-export const REVIEW_AGENTS = ["code-reviewer", "security-reviewer", "typescript-reviewer", "react-reviewer"];
-const REVIEW_AGENT_RULES = [
-  "## 보조 검토 에이전트 (있으면 사용)",
-  `- \`.claude/agents/\`에 ${REVIEW_AGENTS.map((a) => `\`${a}\``).join(", ")}가 있으면, 변경에 맞는 것을 Task 도구로 불러 보조 검토를 맡긴다: 모든 변경 → \`code-reviewer\`, 인증·입력 처리·API·비밀값·권한·워크플로 → \`security-reviewer\`, .ts/.js → \`typescript-reviewer\`, .tsx/.jsx → \`react-reviewer\`. 각 에이전트에는 비교 기준(\`git diff <base>...HEAD\`)과 스텝의 완료 기준을 함께 준다.`,
-  "- 보조 에이전트에게는 코드를 수정하지 말고 지적만 하라고 지시한다. 에이전트의 지적은 직접 코드로 확인한 것만 findings에 넣는다. 최종 판정은 너 자신이 내린다.",
-  "- 에이전트 지시가 이 검수 지시와 충돌하면 이 지시가 우선한다.",
-];
+/** 2.20.0 도구 규칙(개선 4번): 커밋 단계가 실행 기록으로 찾은 위반은 검수 FAIL 사유. */
+const TOOL_RULE_REVIEW = "- 최근 커밋 메시지(`git log -1 --format=%B`)에 `## 도구 규칙 위반 (자동 확인)` 절이 있으면 FAIL하고, 그 항목을 findings에 그대로 넣는다(구현자가 수정 회차에서 규칙대로 다시 한다). 이 절은 엔진이 실행 기록으로 만든 것이라 다시 확인할 필요 없다.";
 
 /** 2.15.0: reviews that ran out of turns or hit a refused command left no verdict file (ERROR) and stopped runs. */
 const REVIEW_FILE_FIRST = [
@@ -821,7 +816,6 @@ export const REVIEW_SCHEMA = Object.freeze({
 
 const reviewResult = (reviewer) => reviewer === "codex" ? CODEX_REVIEW_RESULT : [
   ...REVIEW_FILE_FIRST,
-  ...REVIEW_AGENT_RULES,
   "## 결과 (반드시 작성)",
   "`.orch/REVIEW.json`에 아래 JSON만 쓴다:",
   '{"verdict":"PASS"|"FAIL","summary":"판정 근거 2~4줄","findings":[{"path":"src/x.mjs","line":12,"body":"무엇이 왜 문제이고 기대 동작은 무엇인지"}]}',
@@ -840,6 +834,7 @@ export function reviewPrompt(plan, stepId, baseRef, { reviewer = "claude" } = {}
     "- 완료 기준을 하나씩 실제 코드와 테스트로 확인한다. 테스트가 기준을 실제로 검증하는지도 본다.",
     "- 버그, 엣지 케이스 누락, 보안 문제, 스텝 범위 밖 변경을 찾는다. 스타일·취향만으로는 FAIL하지 않는다.",
     "- `.orch/SUMMARY.md`는 커밋되지 않는다. 오케스트레이터가 그 내용을 커밋 메시지와 PR 본문으로 옮기므로 `git log -1 --format=%B`로 확인한다. 파일이 없다는 이유로 FAIL하지 않는다. 브라우저 화면 검사처럼 이 환경에서 못 돌리는 검사는 'CI 결과로 확인'이라고 적혀 있으면 PR의 CI 체크 결과를 기준으로 본다.",
+    TOOL_RULE_REVIEW,
     ...reviewResult(reviewer),
   ].join("\n\n");
 }
@@ -858,7 +853,6 @@ export function recheckPrompt(plan, stepIds, baseRef) {
     "- 완료 기준을 실제 코드와 테스트로 하나씩 확인한다. 버그, 엣지 케이스 누락, 보안 문제, 범위 밖 변경을 찾는다. 스타일만으로는 FAIL하지 않는다.",
     "- `.orch/SUMMARY.md`는 커밋되지 않는다. 오케스트레이터가 그 내용을 커밋 메시지와 PR 본문으로 옮기므로 `git log -1 --format=%B`로 확인한다. 파일이 없다는 이유로 FAIL하지 않는다. 브라우저 화면 검사처럼 이 환경에서 못 돌리는 검사는 'CI 결과로 확인'이라고 적혀 있으면 PR의 CI 체크 결과를 기준으로 본다.",
     ...REVIEW_FILE_FIRST,
-    ...REVIEW_AGENT_RULES,
     "## 결과 (반드시 작성)",
     "`.orch/REVIEW.json`에 아래 JSON만 쓴다:",
     '{"verdict":"PASS"|"FAIL","summary":"판정 근거 2~4줄","findings":[{"path":"src/x.mjs","line":12,"body":"무엇이 왜 문제이고 기대 동작은 무엇인지"}]}',

@@ -1,5 +1,5 @@
 // claudex 루프 (PM 계획 감사): PM(Claude)이 쓴 계획 Issue를 Codex가 감사하고, PM이 고치면 다시 감사한다. 최대 3라운드.
-// Codex를 쓸 수 없으면(OFF·한도·로그인 없음) Claude Opus가 planner·architect 보조 에이전트로 대신 감사한다.
+// Codex를 쓸 수 없으면(OFF·한도·로그인 없음) Claude(models.mjs plan-audit)가 대신 감사한다(2.20.0: 쓰이지 않던 planner·architect 보조 에이전트 안내 제거).
 // 사람이 orch:go를 붙이기 전 단계에서만 동작하고, 계획 본문이 바뀌었을 때만 새 라운드를 연다.
 //   node plan-review.mjs gate      → output: run (true|false) — 별도 잡, orch-usage 자리를 차지하지 않음
 //   node plan-review.mjs prepare   → outputs: skip, reason, round, reviewer(codex|claude), hash, prompt (+ $RUNNER_TEMP/plan-review-prompt.md)
@@ -102,7 +102,7 @@ export function reviewPrompt({ plan, round, previous, reviewer }) {
     "- 모델(`model`)·`auto_merge`·`max_retries` 선택이 위험도에 맞는지.",
     "- 취향·문체만으로 REVISE 하지 않는다. high/medium 지적이 하나라도 있으면 REVISE, 아니면 OK.",
     reviewer === "claude"
-      ? "## 보조 에이전트\n`.claude/agents/`에 `planner`·`architect`가 있으면 Task 도구로 불러 스텝 분할·설계 위험을 점검하게 할 수 있다(읽기 전용으로 지시). 그 지적은 네가 직접 코드로 확인한 것만 쓴다.\n## 결과 (반드시 작성)\n`.orch/PLAN_REVIEW.json`에 아래 형식의 JSON만 쓴다."
+      ? "## 결과 (반드시 작성)\n`.orch/PLAN_REVIEW.json`에 아래 형식의 JSON만 쓴다."
       : "## 결과\n최종 응답은 아래 형식의 JSON 하나만 출력한다.",
     '{"verdict":"OK"|"REVISE","summary":"판정 근거 2~4줄","findings":[{"step":1,"severity":"high"|"medium"|"low","body":"무엇이 왜 문제이고 어떻게 고치면 되는지"}]}',
   ].filter(Boolean).join("\n\n");
