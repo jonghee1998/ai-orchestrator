@@ -382,13 +382,19 @@ export function adoptionWarning(a) {
 }
 
 /** [idea] 타임라인에서 실제 후속(계획·PR이 이 아이디어를 언급/연결)만 센다. 회고 Issue가 남긴 역참조(보고서·결정 요청 댓글)는 뺀다. */
-export function followRefs(timeline, retroNums = new Set()) {
-  const isRetro = (src) => retroNums.has(src?.number) || (src?.labels ?? []).some((l) => (typeof l === "string" ? l : l?.name) === RETRO_LABEL) || /^\[retro\]/.test(String(src?.title ?? ""));
+export function srcRepo(src) {
+  const full = src?.repository?.full_name ?? String(src?.repository_url ?? "").match(/\/repos\/([^/]+\/[^/]+)$/)?.[1];
+  return full ? full.toLowerCase() : "";
+}
+export function followRefs(timeline, retroNums = new Set(), hub = "") {
+  // 번호 비교는 같은 저장소(허브)일 때만 — 다른 프로젝트의 [plan]/PR 번호가 허브 회고 번호와 겹쳐도 후속으로 센다.
+  const sameRepo = (src) => !hub || !srcRepo(src) || srcRepo(src) === hub.toLowerCase();
+  const isRetro = (src) => (sameRepo(src) && retroNums.has(src?.number)) || (src?.labels ?? []).some((l) => (typeof l === "string" ? l : l?.name) === RETRO_LABEL) || /^\[retro\]/.test(String(src?.title ?? ""));
   return (timeline ?? []).filter((e) => e.event === "connected" || (e.event === "cross-referenced" && !isRetro(e.source?.issue))).length;
 }
 
 /** 이번 주보다 앞선 회고 중 [idea]를 올린 가장 최근 것과 그 아이디어들의 지금 상태. 없으면 null. */
-export async function loadAdoption(gh, week, retroIssues) {
+export async function loadAdoption(gh, week, retroIssues, hub = "") {
   const retroNums = new Set(retroIssues.map((i) => i.number));
   const prev = retroIssues.filter((i) => !i.pull_request).map((i) => ({ i, st: readState(i.body) }))
     .filter(({ st }) => st?.week && st.week < week && Array.isArray(st.ideas)).sort((x, y) => (x.st.week < y.st.week ? 1 : -1))[0];
@@ -398,7 +404,7 @@ export async function loadAdoption(gh, week, retroIssues) {
     try {
       const it = await gh.get(`/issues/${n}`);
       const tl = it.state === "open" ? await gh.all(`/issues/${n}/timeline`) : [];
-      ideas.push({ number: n, state: it.state, state_reason: it.state_reason, refs: followRefs(tl, retroNums) });
+      ideas.push({ number: n, state: it.state, state_reason: it.state_reason, refs: followRefs(tl, retroNums, hub) });
     } catch (e) { console.log(`[retro] idea #${n}: ${e.status ?? e.message}`); }
   }
   return adoptionOf(prev.st.week, ideas, prev.st.adoption);
@@ -612,7 +618,7 @@ async function prepare() {
   // 2.26.1: 순찰 실행 수(정기 cron·지킴이) — 시험장 제외, keeper.mjs patrolRepos와 같은 대상.
   const patrol = await collectPatrol(env.GITHUB_TOKEN, registry, w.since, w.until);
   let adoption = null;
-  try { adoption = await loadAdoption(gh, w.week, recent); } catch (e) { console.log(`[retro] adoption: ${e.status ?? e.message}`); }
+  try { adoption = await loadAdoption(gh, w.week, recent, env.GITHUB_REPOSITORY); } catch (e) { console.log(`[retro] adoption: ${e.status ?? e.message}`); }
   const data = buildRetroData(w, { repos, checkProjects, toolUsage, patrol });
   data.metrics.adoption = adoption;
   fs.writeFileSync(path.join(tmp(), "retro-data.json"), JSON.stringify(data));

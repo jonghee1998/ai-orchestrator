@@ -556,7 +556,7 @@ test("wiring: prepare reads Actions + adoption into the metrics; publish calls a
   const fs = await import("node:fs");
   const src = fs.readFileSync(new URL("./retro.mjs", import.meta.url), "utf8");
   const fn = (name) => src.slice(src.indexOf(`async function ${name}(`), src.indexOf("\n}\n", src.indexOf(`async function ${name}(`)));
-  assert.match(fn("prepare"), /adoption = await loadAdoption\(gh, w\.week, recent\)/);
+  assert.match(fn("prepare"), /adoption = await loadAdoption\(gh, w\.week, recent, env\.GITHUB_REPOSITORY\)/);
   assert.match(fn("prepare"), /const data = buildRetroData\(w, \{ repos, checkProjects, toolUsage, patrol \}\);\n  data\.metrics\.adoption = adoption;/);
   const pub = fn("publish");
   assert.ok(pub.indexOf("await fileInto(") < pub.indexOf("await afterIdeas(") && pub.indexOf("await afterIdeas(") < pub.indexOf("reportBody("), "afterIdeas runs after filing and before the body is saved (so state.notified/adoption are kept)");
@@ -578,6 +578,11 @@ test("review fix: adoption ignores backlinks from retro reports and decision not
   assert.equal(followRefs([{ ...retroSrc, source: { issue: { number: 40 } } }], new Set([40])), 0, "by number even without labels");
   assert.equal(followRefs([{ event: "cross-referenced", source: { issue: { number: 3, title: "[retro] x" } } }]), 0, "by title");
   assert.equal(followRefs([retroSrc, planSrc, { event: "connected" }, { event: "labeled" }], new Set([40])), 2);
+  // 다른 프로젝트 저장소의 같은 번호 [plan]은 후속(번호 비교는 허브 저장소일 때만)
+  const other = { event: "cross-referenced", source: { issue: { number: 40, title: "[plan] y", repository: { full_name: "o/quant" } } } };
+  const hubSame = { event: "cross-referenced", source: { issue: { number: 40, repository_url: "https://api.github.com/repos/O/Hub" } } };
+  assert.equal(followRefs([other], new Set([40]), "o/hub"), 1, "other repo same number counts");
+  assert.equal(followRefs([hubSame], new Set([40]), "o/hub"), 0, "hub retro by number (repository_url, case-insensitive)");
   const mark = (st) => `x\n<!-- orch-retro:v1 ${JSON.stringify(st)} -->`;
   const retros = [{ number: 40, labels: [{ name: "orch:retro" }], body: mark({ week: "2026-11-29", claude: "done", final: true, ideas: [11] }) }];
   const gh = { get: async () => ({ state: "open" }), all: async () => [retroSrc, { event: "cross-referenced", source: { issue: { number: 40 } } }] };
