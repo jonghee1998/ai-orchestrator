@@ -30,6 +30,11 @@ export function summarizeTools(messages) {
       const s = input.skill ?? input.command ?? input.name;
       if (typeof s === "string" && s.trim()) skills.add(s.trim().replace(/^\//, "").slice(0, 60));
     }
+    // 2.20.0: 스킬을 Skill 도구 대신 파일로 읽어 따른 것도 사용으로 센다(impeccable 'Launcher unavailable' 절차).
+    for (const k of ["file_path", "path", "pattern"]) {
+      const m = typeof input[k] === "string" ? /(?:^|\/)\.claude\/skills\/([\w.-]{1,60})(?:\/|$)/.exec(input[k]) : null;
+      if (m && ["Read", "Glob", "Grep"].includes(u.name)) skills.add(m[1]);
+    }
     if (u.name === "Task" || u.name === "Agent") {
       const a = input.subagent_type ?? input.agent ?? input.agent_type;
       agents.add(typeof a === "string" && a.trim() ? a.trim().slice(0, 60) : "general");

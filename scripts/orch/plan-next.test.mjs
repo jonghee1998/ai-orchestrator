@@ -89,19 +89,9 @@ test("prompts: Codex is read-only fact finding; Claude gets the facts, the human
 test("workflows: codex exec uses only flags the current CLI accepts (--full-auto was removed)", async () => {
   const fs = await import("node:fs");
   for (const f of ["claude-work.yml", "plan-next.yml", "plan-revise.yml", "plan-review.yml"]) {
-    const y = fs.readFileSync(new URL(`../../.github/workflows/${f}`, import.meta.url), "utf8");
+    const y = engineBody(fs, f);
     assert.doesNotMatch(y, /--full-auto/, f);
     for (const m of y.matchAll(/codex exec ([^\n]*)/g)) assert.match(m[1], /-s (read-only|workspace-write)/, `${f}: ${m[1]}`);
-  }
-});
-
-test("workflows: plan-review / idea-review take the shared orch-usage slot only from the job (skipped events must not cancel a real review)", async () => {
-  const fs = await import("node:fs");
-  // idea-review.yml is hub-only (docs/NEW_PROJECT.md) — the same test file runs in every project repo.
-  for (const f of ["plan-review.yml", "idea-review.yml"].filter((f) => f === "plan-review.yml" || fs.existsSync(new URL(`../../.github/workflows/${f}`, import.meta.url)))) {
-    const y = fs.readFileSync(new URL(`../../.github/workflows/${f}`, import.meta.url), "utf8");
-    assert.doesNotMatch(y, /^concurrency:/m, `${f}: no workflow-level concurrency`);
-    assert.match(y, /^    concurrency:\n      group: orch-usage/m, `${f}: job-level orch-usage`);
   }
 });
 
@@ -126,4 +116,17 @@ test("parseNextPlan: a quoted JSON sample before the plan block does not hide th
 test("claudePrompt spells out the plan JSON keys the engine reads", () => {
   const p = claudePrompt({ repo: "o/r", facts: "" });
   for (const k of ['"goal"', '"steps"', '"done_when"', '"task"', '"id"']) assert.ok(p.includes(k.replace(/"/g, '\\"')) || p.includes(k), k);
+});
+
+/** 엔진 워크플로 본문: 2.16.0부터 허브의 engine-<이름>.yml(호출되는 쪽)에 있고, <이름>.yml은 얇은 호출 파일이다. */
+function engineBody(fs, f) {
+  const callee = new URL(`../../.github/workflows/engine-${f}`, import.meta.url);
+  return fs.readFileSync(fs.existsSync(callee) ? callee : new URL(`../../.github/workflows/${f}`, import.meta.url), "utf8");
+}
+
+test("2.23.1: the plan prompt asks for paths and needs on every step (so parallel steps can start)", () => {
+  const p = claudePrompt({ repo: "o/r", facts: "" });
+  assert.match(p, /"paths":\["src\/a\/"\],"needs":\[\]/, "format example carries both keys");
+  assert.match(p, /모든 스텝에 paths/);
+  assert.match(p, /needs\(먼저 끝나야 하는 스텝 id/);
 });

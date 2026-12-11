@@ -109,10 +109,7 @@ jobs:
   codex:
     needs: prepare
     if: needs.prepare.outputs.skip == 'false' && needs.prepare.outputs.codex == 'true'
-    # Job-level: shares the encrypted Codex login cache with usage·plan-review·idea-review.
-    concurrency:
-      group: orch-usage
-      cancel-in-progress: false
+    # 2.17.0: the Codex steps take the codex-lock.mjs lock (shared encrypted login), no shared group.
     runs-on: ubuntu-latest
     timeout-minutes: 30
     permissions:
@@ -130,8 +127,26 @@ jobs:
         with:
           name: retro-data
           path: ${{ runner.temp }}
+      - name: codex CLI 0.177.1 (cache)
+        uses: actions/cache@v4
+        with:
+          path: ~/.orch-cli/codex
+          key: orch-cli-codex-0.177.1-${{ runner.os }}-${{ runner.arch }}
+      - name: codex CLI 0.177.1 (install if not cached)
+        env:
+          CLI_VERSION: '0.177.1'
+        run: |
+          [ -x ~/.orch-cli/codex/bin/codex ] || npm i -g --prefix ~/.orch-cli/codex "@openai/codex@$CLI_VERSION" >/dev/null 2>&1
+          echo "$HOME/.orch-cli/codex/bin" >> "$GITHUB_PATH"
+      - name: Codex login lock
+        id: codexlock
+        run: node scripts/orch/codex-lock.mjs acquire
+        env:
+          BOT_PAT: ${{ secrets.BOT_PAT }}
+          WAIT_MIN: '20'
       - name: Restore encrypted Codex login
         uses: actions/cache/restore@v4
+        if: steps.codexlock.outputs.held == 'true'
         with:
           path: ~/.orch/codex-auth.enc
           key: codex-auth-latest
@@ -143,12 +158,12 @@ jobs:
           CODEX_AUTH_KEY: ${{ secrets.CODEX_AUTH_KEY }}
         run: |
           umask 077
+          [ "${CODEX_LOCK:-}" != busy ] || { echo "note=Codex 사용 중(다른 작업이 로그인을 쓰는 중, 잠금 대기 시간 초과)" >> "$GITHUB_OUTPUT"; exit 0; }
           [ -f ~/.orch/codex-auth.enc ] || { echo "note=Codex 로그인 없음" >> "$GITHUB_OUTPUT"; exit 0; }
           mkdir -p ~/.codex
           openssl enc -d -aes-256-cbc -pbkdf2 -iter 200000 -pass env:CODEX_AUTH_KEY -in ~/.orch/codex-auth.enc -out ~/.codex/auth.json 2>/dev/null \
             || { rm -f ~/.codex/auth.json; echo "note=Codex 로그인 복호화 실패" >> "$GITHUB_OUTPUT"; exit 0; }
           before=$(sha256sum ~/.codex/auth.json | cut -c1-64)
-          npm i -g @openai/codex >/dev/null 2>&1
           if codex exec -s read-only --skip-git-repo-check \
             --output-schema "$RUNNER_TEMP/retro-schema.json" \
             -o "$RUNNER_TEMP/codex-retro.json" \
@@ -179,6 +194,11 @@ jobs:
         run: |
           gh api "repos/$GITHUB_REPOSITORY/actions/caches?key=codex-auth-&per_page=100" --jq '.actions_caches[] | select(.key != env.KEEP) | .id' \
             | while read -r id; do gh api -X DELETE "repos/$GITHUB_REPOSITORY/actions/caches/$id" --silent || true; done
+      - name: Release Codex login lock
+        if: always() && steps.codexlock.outputs.held == 'true'
+        run: node scripts/orch/codex-lock.mjs release
+        env:
+          BOT_PAT: ${{ secrets.BOT_PAT }}
       - uses: actions/upload-artifact@v4
         if: steps.codex.outputs.ok == 'true'
         with:
@@ -238,6 +258,10 @@ jobs:
             --max-turns 40
             ${{ needs.prepare.outputs.claude_args }}
             --allowedTools "Read,Glob,Grep,Write,Bash(ls:*),Bash(git log:*),Bash(mkdir:*)"
+      - name: Token use (retro, 실행 요약)
+        if: always() && needs.prepare.outputs.claude == 'true'
+        continue-on-error: true
+        run: node scripts/orch/tokens.mjs retro "$RUNNER_TEMP/claude-execution-output.json"
       - name: Detect Claude usage limit (reset time)
         id: limit
         if: always() && needs.prepare.outputs.claude == 'true'

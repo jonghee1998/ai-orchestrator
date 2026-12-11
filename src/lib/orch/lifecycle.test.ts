@@ -28,7 +28,7 @@ const steps = (...states: RunStep["state"][]): RunStep[] => states.map((state, i
 function run(over: Partial<OrchRun>): OrchRun {
   return {
     steps: steps("passed", "current", "pending"), repo: "o/r", number: 1, url: "u", goal: "g", status: "waiting", statusLabel: "",
-    step: 2, total: 3, passed: 1, pr: null, finalPr: null, retries: 0, maxRetries: 3, planModel: null, held: null, reason: null, updatedAt: null,
+    step: 2, nowSteps: [2], total: 3, passed: 1, pr: null, finalPr: null, retries: 0, maxRetries: 3, planModel: null, held: null, reason: null, updatedAt: null,
     needsUser: false, next: "", phase: null, ...over,
   };
 }

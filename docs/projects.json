@@ -4,6 +4,11 @@
   "note": "상황판 서버 변수 ORCH_REPOS 와 같은 목록이어야 한다. 점검: node scripts/check-projects.mjs (docs/ORCH_MANUAL.md 0장).",
   "engine": {
     "dir": "scripts/orch",
+    "stableRef": "engine-stable",
+    "canaryRef": "engine-canary",
+    "canaryRepo": "jonghee1998/orch-sandbox",
+    "action": ".github/actions/orch-engine",
+    "note": "2.16.0: 프로젝트에는 scripts/orch를 두지 않는다. workflows는 얇은 호출 파일이고 본문은 허브의 engine-<이름>.yml(허브에만 있음). 호출 파일은 scripts/engine-callers.mjs가 허브 것을 바꿔 쓴다.",
     "workflows": [
       "claude-review.yml",
       "claude-work.yml",
@@ -16,12 +21,14 @@
       "plan-revise.yml",
       "pm-unblock.yml",
       "wait.yml",
-      "pm-merge.yml"
+      "pm-merge.yml",
+      "codex-keepalive.yml"
     ],
     "hubOnlyWorkflows": [
       "usage.yml",
       "idea-review.yml",
-      "retro.yml"
+      "retro.yml",
+      "canary.yml"
     ],
     "optionalWorkflows": [
       "deploy.yml"

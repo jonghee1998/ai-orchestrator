@@ -30,7 +30,7 @@ export function decideUnblock({ issue, comments, auto, codex, opus = false, gate
   if (!parsed.ok) return { skip: true, reason: `계획 형식 오류: ${parsed.error}` };
   const autoResumes = comments.filter((c) => (c.body ?? "").startsWith(RESUME_MARK) && /PM 자동 재개/.test(c.body ?? "")).length;
   if (autoResumes >= MAX_AUTO_RESUMES) return { skip: true, reason: `PM AI 가 이 run 을 이미 ${autoResumes}번 재개함 — 사람 판단` };
-  const blockedAt = st.updatedAt ?? "";
+  const blockedAt = st.blockedAt ?? st.updatedAt ?? "";   // 2.21.0: block()이 남기는 중단 시각, 예전 run은 updatedAt
   if (comments.some((c) => (c.body ?? "").includes(`pm-unblock:${blockedAt}`))) return { skip: true, reason: "이번 중단은 이미 처리함" };
   return { skip: false, state: st, plan: parsed.plan, blockedAt };
 }

@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { FLAG_KEYS, STATUS_LABEL, approveMessage, deployLabel, configuredRepos, parseRun, planReviewBadge, sortRuns, switchChange, switchesFromVars } from "./model";
+import { FLAG_KEYS, nowStepsLabel, STATUS_LABEL, approveMessage, deployLabel, configuredRepos, parseRun, planReviewBadge, sortRuns, switchChange, switchesFromVars } from "./model";
 import { readRepo, writeSwitch } from "./github";
 
 const planBlock = (steps = 2) => "```json\n" + JSON.stringify({
@@ -288,4 +288,16 @@ test("switches: fable (ORCH_FABLE) defaults on, parses on/off, odd values → de
   assert.deepEqual(FLAG_KEYS, ["sonnet", "opus", "fable", "codex", "codexDev", "paused", "auto"]);
   assert.deepEqual(switchChange("fable", false), { ok: true, name: "ORCH_FABLE", value: "off" });
   assert.deepEqual(switchChange("fable", true), { ok: true, name: "ORCH_FABLE", value: "on" });
+});
+
+test("parseRun: 병렬 run(2.23.0)은 레인마다 진행 중으로 보이고 '지금 1·2번'으로 표시", () => {
+  const lanes = parseRun("o/r", issue(20, { status: "implementing", step: 1, parallel: 2, lanes: { 1: { status: "implementing" }, 2: { status: "reviewing" } }, passed: {} }))!;
+  assert.deepEqual(lanes.steps.map((s) => s.state), ["current", "current"]);
+  assert.deepEqual(lanes.nowSteps, [1, 2]);
+  assert.equal(nowStepsLabel(lanes), "1·2번");
+  const seq = parseRun("o/r", issue(21, { status: "reviewing", step: 2, passed: { 1: 10 } }))!;
+  assert.deepEqual(seq.nowSteps, [2]);
+  assert.equal(nowStepsLabel(seq), "2번");
+  const fin = parseRun("o/r", issue(22, { status: "finalizing", step: 2, lanes: null, passed: { 1: 10, 2: 11 } }))!;
+  assert.equal(nowStepsLabel(fin), null);
 });

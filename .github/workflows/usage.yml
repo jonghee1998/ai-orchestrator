@@ -15,7 +15,7 @@ on:
 permissions: {}
 
 concurrency:
-  group: orch-usage
+  group: usage   # 2.17.0: Codex 로그인은 공유 동시 실행 그룹(orch-usage) 대신 Codex 스텝 앞뒤의 잠금(codex-lock.mjs)으로 순서를 지킨다
   cancel-in-progress: false
 
 jobs:
@@ -36,6 +36,17 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: 22
+      - name: claude CLI 2.1.341 (cache)
+        uses: actions/cache@v4
+        with:
+          path: ~/.orch-cli/claude
+          key: orch-cli-claude-2.1.341-${{ runner.os }}-${{ runner.arch }}
+      - name: claude CLI 2.1.341 (install if not cached)
+        env:
+          CLI_VERSION: '2.1.341'
+        run: |
+          [ -x ~/.orch-cli/claude/bin/claude ] || npm i -g --prefix ~/.orch-cli/claude "@anthropic-ai/claude-code@$CLI_VERSION" >/dev/null 2>&1
+          echo "$HOME/.orch-cli/claude/bin" >> "$GITHUB_PATH"
       - name: Claude usage probe
         id: probe
         continue-on-error: true
@@ -46,7 +57,6 @@ jobs:
           case "$(echo "$ORCH_PAUSED" | tr '[:upper:]' '[:lower:]' | xargs)" in
             on|true|1|yes|enabled|enable) echo "note=전체 일시정지 중이라 이번 확인 생략" >> "$GITHUB_OUTPUT"; exit 0;;
           esac
-          npm i -g @anthropic-ai/claude-code >/dev/null 2>&1
           claude -p "Reply with OK only." --model haiku --max-turns 1 --output-format stream-json --verbose > "$RUNNER_TEMP/usage.jsonl"
       - name: Codex quota schedule (every 3h)
         id: codex
@@ -58,8 +68,28 @@ jobs:
           if [ "$EVENT" = schedule ] && [ $((10#$hour % 3)) -ne 0 ]; then echo "note=" >> "$GITHUB_OUTPUT"; echo "run=false" >> "$GITHUB_OUTPUT"; exit 0; fi
           if [ -z "$CODEX_AUTH_KEY" ]; then echo "note=CODEX_AUTH_KEY 시크릿 없음" >> "$GITHUB_OUTPUT"; echo "run=false" >> "$GITHUB_OUTPUT"; exit 0; fi
           echo "run=true" >> "$GITHUB_OUTPUT"
-      - name: Restore encrypted Codex login
+      - name: codex CLI 0.177.1 (cache)
         if: steps.codex.outputs.run == 'true'
+        uses: actions/cache@v4
+        with:
+          path: ~/.orch-cli/codex
+          key: orch-cli-codex-0.177.1-${{ runner.os }}-${{ runner.arch }}
+      - name: codex CLI 0.177.1 (install if not cached)
+        if: steps.codex.outputs.run == 'true'
+        env:
+          CLI_VERSION: '0.177.1'
+        run: |
+          [ -x ~/.orch-cli/codex/bin/codex ] || npm i -g --prefix ~/.orch-cli/codex "@openai/codex@$CLI_VERSION" >/dev/null 2>&1
+          echo "$HOME/.orch-cli/codex/bin" >> "$GITHUB_PATH"
+      - name: Codex login lock
+        id: codexlock
+        if: steps.codex.outputs.run == 'true'
+        run: node scripts/orch/codex-lock.mjs acquire
+        env:
+          BOT_PAT: ${{ secrets.BOT_PAT }}
+          WAIT_MIN: '3'
+      - name: Restore encrypted Codex login
+        if: steps.codex.outputs.run == 'true' && steps.codexlock.outputs.held == 'true'
         uses: actions/cache/restore@v4
         with:
           path: ~/.orch/codex-auth.enc
@@ -73,13 +103,13 @@ jobs:
           CODEX_AUTH_KEY: ${{ secrets.CODEX_AUTH_KEY }}
         run: |
           umask 077
+          [ "${CODEX_LOCK:-}" != busy ] || { echo "note=Codex 사용 중(다른 작업이 로그인을 쓰는 중, 잠금 대기 시간 초과)" >> "$GITHUB_OUTPUT"; exit 0; }
           if [ ! -f ~/.orch/codex-auth.enc ]; then echo "note=로그인 필요" >> "$GITHUB_OUTPUT"; exit 0; fi
           mkdir -p ~/.codex
           if ! openssl enc -d -aes-256-cbc -pbkdf2 -iter 200000 -pass env:CODEX_AUTH_KEY -in ~/.orch/codex-auth.enc -out ~/.codex/auth.json 2>/dev/null; then
             rm -f ~/.codex/auth.json; echo "note=로그인 필요" >> "$GITHUB_OUTPUT"; exit 0
           fi
           before=$(sha256sum ~/.codex/auth.json | cut -c1-64)
-          npm i -g @openai/codex >/dev/null 2>&1
           node scripts/orch/codex-limits.mjs "$RUNNER_TEMP/codex-limits.json"
           after=$(sha256sum ~/.codex/auth.json 2>/dev/null | cut -c1-64)
           if [ -n "$after" ] && [ "$before" != "$after" ]; then
@@ -103,6 +133,11 @@ jobs:
         run: |
           gh api "repos/$GITHUB_REPOSITORY/actions/caches?key=codex-auth-&per_page=100" --jq '.actions_caches[] | select(.key != env.KEEP) | .id' \
             | while read -r id; do gh api -X DELETE "repos/$GITHUB_REPOSITORY/actions/caches/$id" --silent || true; done
+      - name: Release Codex login lock
+        if: always() && steps.codexlock.outputs.held == 'true'
+        run: node scripts/orch/codex-lock.mjs release
+        env:
+          BOT_PAT: ${{ secrets.BOT_PAT }}
       - name: Publish snapshot
         run: node scripts/orch/usage.mjs publish "$RUNNER_TEMP/usage.jsonl"
         env:

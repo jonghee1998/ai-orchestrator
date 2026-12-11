@@ -76,3 +76,15 @@ test("checkRevised: unreadable model names fall back instead of stopping the pla
   assert.equal(out.plan.steps[1].model, "sonnet");
   assert.equal("model" in normalizeModels({ model: "!!" }), false);
 });
+
+test("2.23.1: revising keeps paths·needs and the prompt asks to fill missing ones", () => {
+  const p = revisePrompt({ plan: PLAN, review: { findings: [] }, final: false });
+  assert.match(p, /paths·needs\)가 빠진|paths\(스텝이 바꿀 파일·폴더\)·needs/);
+  const withLanes = { goal: "목표", steps: [
+    { id: 1, title: "A", task: "do", done_when: ["npm test 통과"], paths: ["src/a/"], needs: [] },
+    { id: 2, title: "B", task: "do", done_when: ["npm test 통과"], paths: ["src/b/"], needs: [] },
+  ] };
+  const r = checkRevised(JSON.stringify(withLanes), withLanes);
+  assert.equal(r.ok, true, r.error);
+  assert.deepEqual(r.plan.steps.map((s) => [s.paths, s.needs]), [[["src/a/"], []], [["src/b/"], []]]);
+});

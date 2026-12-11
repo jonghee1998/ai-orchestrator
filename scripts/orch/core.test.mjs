@@ -92,6 +92,8 @@ test("ciVerdict: none / pending / success / failure, excluding own jobs", () => 
   assert.equal(f.result, "failure");
   assert.deepEqual(f.failed, [{ name: "test", url: "u/test" }]);
   assert.equal(C.ciVerdict([run("advance", "in_progress", null)], ["advance"]).result, "none");
+  // 2.16.0: 호출 파일의 재사용 워크플로 잡은 "engine / <잡>" 이름으로 보인다
+  assert.equal(C.ciVerdict([run("engine / advance", "in_progress", null), run("test", "completed", "success")], ["advance"]).result, "success");
 });
 
 test("decide: transitions", () => {
@@ -161,6 +163,24 @@ test("Claude fallback review: trust, exact SHA, file validation", () => {
   assert.equal(C.claudeReviewVerdict([sameSecond], SHA, { since: "2026-12-11T00:00:00.500Z" }).result, "none", "earlier in the same second");
   assert.equal(C.claudeReviewVerdict([at(body(SHA, "PASS"), "2026-12-11T00:00:01Z")], SHA, { since: "2026-12-11T00:00:00.500Z" }).result, "pass");
 
+  // 2.17.0: the same workflow posts the direct Codex review. Each reviewer only reads its own verdicts, so a Claude
+  // PASS can never pass a step that waits on Codex (and the other way round).
+  const cdx = (v) => C.claudeReviewComment({ sha: SHA, verdict: v, summary: "s", findings: [], runUrl: "u", reviewer: "codex" });
+  assert.match(cdx("PASS"), /### Codex 검수/);
+  assert.equal(C.parseClaudeReview(cdx("PASS")).reviewer, "codex");
+  assert.equal(C.parseClaudeReview(body(SHA, "PASS")).reviewer, "claude", "old markers without reviewer = Claude");
+  assert.equal(C.claudeReviewVerdict([c(body(SHA, "PASS"))], SHA, { reviewer: "codex" }).result, "none", "Claude PASS is not a Codex verdict");
+  assert.equal(C.claudeReviewVerdict([c(cdx("PASS"))], SHA, { reviewer: "claude" }).result, "none", "Codex PASS is not a Claude verdict");
+  const v = C.claudeReviewVerdict([c(cdx("FAIL"))], SHA, { reviewer: "codex" });
+  assert.equal(v.result, "fail");
+  assert.equal(v.source, "codex");
+  assert.equal(v.direct, true);
+  assert.equal(C.claudeReviewVerdict([c(body(SHA, "PASS")), c(cdx("ERROR"), ACT, "2")], SHA, { reviewer: "claude" }).result, "pass", "a later Codex ERROR does not hide the Claude verdict");
+  // Codex answers in the schema; every key is required and nothing else is allowed (codex exec --output-schema).
+  assert.equal(C.REVIEW_SCHEMA.additionalProperties, false);
+  assert.deepEqual([...C.REVIEW_SCHEMA.required].sort(), ["findings", "summary", "verdict"]);
+  assert.match(C.reviewPrompt(C.parsePlan(issueBody).plan, 1, "origin/main", { reviewer: "codex" }), /JSON/);
+
   assert.deepEqual(C.parseReviewFile('{"verdict":"PASS","summary":"ok","findings":[]}'), { verdict: "PASS", summary: "ok", findings: [] });
   assert.equal(C.parseReviewFile('{"verdict":"FAIL","findings":[]}'), null, "FAIL needs findings");
   assert.equal(C.parseReviewFile('{"verdict":"MAYBE"}'), null);
@@ -229,6 +249,8 @@ test("switches: parsing, time window (KST, wraps midnight, fail-closed), model r
   assert.equal(C.pickImpl(lim, C.readSwitches({ ORCH_CODEX: "off" })), "claude");
   assert.equal(C.pickImpl({ claudeLimitedUntil: new Date(Date.now() - 1000).toISOString() }, C.readSwitches({})), "claude");
   assert.equal(C.pickImpl(null, C.readSwitches({})), "claude");
+  // 2.18.1: Codex out of usage too -> Claude (held), not a Codex run that would fail
+  assert.equal(C.pickImpl({ ...lim, codexLimitedUntil: new Date(Date.now() + 60000).toISOString() }, C.readSwitches({})), "claude");
   assert.equal(C.readSwitches({ ORCH_AUTO: "on" }).auto, true);
   assert.deepEqual(C.readSwitches({ ORCH_SONNET: "OFF", ORCH_OPUS: "false", ORCH_CODEX: "0", ORCH_PAUSED: "on" }),
     { sonnet: false, opus: false, fable: true, codex: false, paused: true, auto: false, codexDev: true, window: "" });
@@ -402,3 +424,97 @@ test("검수 지시 (2.15.0): 판정 파일을 먼저 쓰고, 거부된 명령�
 });
 
 test("LABELS: orch:wait", () => assert.equal(C.LABELS.wait, "orch:wait"));
+
+test("Codex usage limit (2.18.1): ERROR verdict carries limit_until only for codex, codexLimited/validLimitUntil", () => {
+  const sha = "a".repeat(40), now = Date.now();
+  const until = new Date(now + 3600e3).toISOString();
+  const body = C.claudeReviewComment({ sha, verdict: "ERROR", summary: "", findings: [], runUrl: "u", reviewer: "codex", limitUntil: until });
+  assert.equal(C.parseClaudeReview(body).limitUntil, until);
+  assert.match(body, /Codex 사용량 한도:/);
+  const bot = { login: "github-actions[bot]", id: 41898282, type: "Bot" };
+  assert.equal(C.claudeReviewVerdict([{ user: bot, body, created_at: new Date(now).toISOString() }], sha, { reviewer: "codex" }).limitUntil, until);
+  const claudeBody = C.claudeReviewComment({ sha, verdict: "ERROR", summary: "", findings: [], runUrl: "u", reviewer: "claude", limitUntil: until });
+  assert.equal(C.parseClaudeReview(claudeBody).limitUntil, undefined, "a Claude verdict never sets the Codex limit");
+  assert.equal(C.codexLimited({ codexLimitedUntil: until }), true);
+  assert.equal(C.codexLimited({ codexLimitedUntil: new Date(now - 1000).toISOString() }), false);
+  assert.equal(C.codexLimited({}), false);
+  assert.equal(C.validLimitUntil(until, now), until);
+  assert.equal(C.validLimitUntil(new Date(now - 1).toISOString(), now), null, "past");
+  assert.equal(C.validLimitUntil(new Date(now + 9 * 86400e3).toISOString(), now), null, "too far");
+  assert.equal(C.validLimitUntil("soon", now), null);
+  assert.equal(C.validLimitUntil(undefined, now), null);
+  assert.equal(C.reviewRoute({ codex: true, opus: true }, C.codexLimited({ codexLimitedUntil: until })), "claude");
+});
+
+// ---------------------------------------------------------------- 2.23.0 (S7): parallel steps
+const pStep = (id, extra = {}) => ({ id, title: `t${id}`, task: "x", done_when: ["d"], ...extra });
+const pPlan = (...steps) => C.validatePlan({ goal: "g", steps }).plan;
+
+test("validatePlan: paths·needs는 있을 때만 계획에 들어가고(계획 해시 유지), 잘못된 값은 거부", () => {
+  const plain = C.validatePlan({ goal: "g", steps: [pStep(1), pStep(2)] }).plan;
+  assert.equal("paths" in plain.steps[0], false);
+  assert.equal("needs" in plain.steps[1], false);
+  const withPaths = pPlan(pStep(1, { paths: ["src/a/"] }), pStep(2, { needs: [1, 1] }));
+  assert.deepEqual(withPaths.steps[0].paths, ["src/a/"]);
+  assert.deepEqual(withPaths.steps[1].needs, [1], "중복 제거");
+  assert.deepEqual(pPlan(pStep(1), pStep(2, { needs: [] })).steps[1].needs, [], "빈 needs = 앞 스텝을 기다리지 않음");
+  const bad = (s2) => C.validatePlan({ goal: "g", steps: [pStep(1), pStep(2, s2)] }).ok;
+  assert.equal(bad({ paths: [] }), false, "빈 paths");
+  assert.equal(bad({ paths: ["/etc"] }), false, "절대 경로");
+  assert.equal(bad({ paths: ["a/../b"] }), false, "..");
+  assert.equal(bad({ paths: "src" }), false, "배열 아님");
+  assert.equal(bad({ needs: [2] }), false, "자기 자신");
+  assert.equal(bad({ needs: [3] }), false, "뒤 스텝");
+  assert.equal(bad({ needs: [0] }), false);
+  assert.equal(bad({ needs: ["1"] }), false);
+});
+
+test("pathsOverlap: 폴더 경계로 비교, 글롭·빈 경로는 겹친다고 봄", () => {
+  assert.equal(C.pathsOverlap(["src/a/"], ["src/ab"]), false);
+  assert.equal(C.pathsOverlap(["src/a/**"], ["src/a/b.ts"]), true);
+  assert.equal(C.pathsOverlap(["./src/a"], ["src/a/x"]), true);
+  assert.equal(C.pathsOverlap(["src/*.ts"], ["docs/x"]), true, "글롭은 보수적으로");
+  assert.equal(C.pathsOverlap(["src/a"], ["docs"]), false);
+  assert.equal(C.pathsOverlap([""], ["docs"]), true, "빈 경로 = 어디든 바꿀 수 있음");
+});
+
+test("parallelCap: 기본 1, 최대 4", () => {
+  assert.equal(C.parallelCap({}), 1);
+  assert.equal(C.parallelCap({ ORCH_PARALLEL: "3" }), 3);
+  assert.equal(C.parallelCap({ ORCH_PARALLEL: "9" }), 4);
+  assert.equal(C.parallelCap({ ORCH_PARALLEL: "x" }), 1);
+});
+
+test("parallelPlan·readySteps: 경로가 안 겹치고 서로 기다리지 않는 스텝만 같이 연다", () => {
+  const p = pPlan(pStep(1, { paths: ["src/a/"], needs: [] }), pStep(2, { paths: ["src/b/"], needs: [] }), pStep(3, { needs: [1, 2] }));
+  assert.equal(C.parallelPlan(p, 2), true);
+  assert.equal(C.parallelPlan(p, 1), false, "끄면 순차");
+  assert.equal(C.parallelPlan(pPlan(pStep(1), pStep(2), pStep(3)), 2), false, "paths 없으면 순차");
+  assert.equal(C.parallelPlan(pPlan(pStep(1, { paths: ["a"] }), pStep(2, { paths: ["b"] })), 2), false, "needs 없으면 앞 스텝을 기다림");
+  assert.equal(C.parallelPlan(pPlan(pStep(1, { paths: ["a"], needs: [] }), pStep(2, { paths: ["a/x"], needs: [] })), 2), false, "경로가 겹침");
+  assert.deepEqual(C.readySteps(p, { passed: {}, running: [], cap: 2 }), [1, 2]);
+  assert.deepEqual(C.readySteps(p, { passed: {}, running: [], cap: 1 }), [1]);
+  assert.deepEqual(C.readySteps(p, { passed: {}, running: [1], cap: 2 }), [2]);
+  assert.deepEqual(C.readySteps(p, { passed: { 1: 11 }, running: [2], cap: 2 }), [], "3은 2도 기다림");
+  assert.deepEqual(C.readySteps(p, { passed: { 1: 11, 2: 12 }, running: [], cap: 2 }), [3]);
+  const q = pPlan(pStep(1, { paths: ["a"], needs: [] }), pStep(2, { needs: [] }));
+  assert.deepEqual(C.readySteps(q, { passed: {}, running: [1], cap: 2 }), [], "경로를 모르는 스텝은 다른 스텝과 같이 열지 않음");
+});
+
+test("implementPrompt: 레인이면 끝난 스텝과 동시에 진행 중인 스텝의 경로를 알려 준다", () => {
+  const p = pPlan(pStep(1, { paths: ["src/a/"], needs: [] }), pStep(2, { paths: ["src/b/"], needs: [] }), pStep(3, { needs: [1, 2] }));
+  const s = C.implementPrompt(p, 2, { passed: [], concurrent: [1] });
+  assert.match(s, /동시에 진행 중인 스텝/);
+  assert.match(s, /src\/a\//);
+  assert.match(s, /건드리지 않는다/);
+  assert.doesNotMatch(C.implementPrompt(p, 2), /동시에 진행 중인 스텝/, "순차 run은 그대로");
+});
+
+test("2.23.1 parallelWhyNot: 켠 상태에서 한 스텝씩 도는 이유를 알려 준다", () => {
+  const s = (id, o = {}) => ({ id, title: "t", task: "x", done_when: ["d"], ...o });
+  assert.equal(C.parallelWhyNot({ steps: [s(1), s(2)] }, 1), null, "꺼져 있으면 말하지 않음");
+  assert.equal(C.parallelWhyNot({ steps: [s(1)] }, 2), null, "스텝 하나");
+  assert.equal(C.parallelWhyNot({ steps: [s(1, { paths: ["a/"], needs: [] }), s(2, { paths: ["b/"], needs: [] })] }, 2), null, "동시 실행됨");
+  assert.match(C.parallelWhyNot({ steps: [s(1, { paths: ["a/"] }), s(2), s(3)] }, 2), /스텝 2·3에 `paths`가 없어/);
+  assert.match(C.parallelWhyNot({ steps: [s(1, { paths: ["a/"] }), s(2, { paths: ["a/x.ts"], needs: [] })] }, 2), /겹치거나/);
+});

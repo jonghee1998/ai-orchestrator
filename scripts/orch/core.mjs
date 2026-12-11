@@ -6,6 +6,8 @@
 // - Each step = one PR from orch/run-<n>-step-<k> into orch/run-<n>.
 // - Verdict = trusted Codex review-state on the exact PR head SHA + CI check runs.
 
+import { TIMERS, parkedSince } from "./reconcile.mjs";
+
 export const CODEX_BOT = Object.freeze({ login: "chatgpt-codex-connector[bot]", id: 199175422, type: "Bot" });
 
 export const LABELS = Object.freeze({
@@ -44,6 +46,7 @@ export function parsePlan(body) {
 
 const isStr = (v) => typeof v === "string" && v.trim().length > 0;
 const isStrArr = (v) => Array.isArray(v) && v.every(isStr);
+const isPathStr = (v) => isStr(v) && v.length <= 200 && !v.trim().startsWith("/") && !/(^|\/)\.\.(\/|$)/.test(v);
 const isModel = (v) => typeof v === "string" && /^[a-z0-9][a-z0-9.\-]{0,63}$/.test(v);
 
 export function validatePlan(p) {
@@ -61,6 +64,13 @@ export function validatePlan(p) {
     if (!isStrArr(s.done_when) || s.done_when.length === 0) return err(`${at}.done_when이 비어 있습니다.`);
     if (s.stop_if !== undefined && !Array.isArray(s.stop_if)) return err(`${at}.stop_if는 배열이어야 합니다.`);
     if (s.stop_if && !isStrArr(s.stop_if)) return err(`${at}.stop_if에 빈 항목이 있습니다.`);
+    // 2.23.0 (S7): 동시 실행용 선택 필드. paths = 이 스텝이 바꿀 경로(저장소 기준 접두), needs = 먼저 끝나야 하는 앞 스텝 id.
+    if (s.paths !== undefined && !(Array.isArray(s.paths) && s.paths.length > 0 && s.paths.length <= 20 && s.paths.every(isPathStr))) {
+      return err(`${at}.paths는 이 스텝이 바꿀 경로(저장소 기준, 예: "src/lib/foo/") 배열입니다. 절대 경로·'..'는 쓸 수 없습니다.`);
+    }
+    if (s.needs !== undefined && !(Array.isArray(s.needs) && s.needs.length <= MAX_STEPS && s.needs.every((x) => Number.isInteger(x) && x >= 1 && x < s.id))) {
+      return err(`${at}.needs는 이 스텝보다 앞선 스텝 id 배열입니다(없으면 바로 앞 스텝 하나).`);
+    }
   }
   const maxRetries = p.max_retries ?? DEFAULT_MAX_RETRIES;
   if (!Number.isInteger(maxRetries) || maxRetries < 0 || maxRetries > 3) return err("max_retries는 0~3 정수입니다.");
@@ -89,9 +99,88 @@ export function validatePlan(p) {
         done_when: s.done_when.map((x) => x.trim()),
         stop_if: (s.stop_if ?? []).map((x) => x.trim()),
         model: s.model ?? null,
+        // 있을 때만 넣는다(after와 같은 이유: 이 필드 없는 기존 계획의 해시를 바꾸지 않음). needs: []는 '기다릴 스텝 없음'이라 남긴다.
+        ...(s.paths?.length ? { paths: s.paths.map((x) => x.trim()) } : {}),
+        ...(s.needs !== undefined ? { needs: [...new Set(s.needs)].sort((a, b) => a - b) } : {}),
       })),
     },
   };
+}
+
+// ---------------------------------------------------------------- parallel steps (2.23.0, S7)
+//
+// 서로 다른 경로를 바꾸는 스텝을 같은 run 안에서 동시에 구현·검수한다. 기본은 꺼짐(ORCH_PARALLEL 1). 켜져 있어도
+// 계획에 paths가 있는 스텝 쌍이 동시에 돌 수 있을 때만 run 시작 때 '레인' 모드가 된다(main.mjs).
+
+/** 동시 실행 상한(ORCH_PARALLEL, 기본 1 = 끔, 최대 4). */
+export function parallelCap(e = {}) {
+  const n = Number(String(e.ORCH_PARALLEL ?? "").trim());
+  return Number.isInteger(n) && n >= 1 ? Math.min(n, 4) : 1;
+}
+
+/** 스텝이 기다릴 앞 스텝. needs를 적지 않으면 바로 앞 스텝 하나(지금처럼 순서대로). */
+export const stepNeeds = (step) => step.needs ?? (step.id > 1 ? [step.id - 1] : []);
+
+const normPath = (p) => String(p).trim().replace(/^\.\//, "").replace(/(\/\*\*?)+$/, "").replace(/\/+$/, "");
+
+/** 두 경로 목록이 겹치나. 접두(폴더 경계) 비교, glob 문자가 중간에 있거나 빈 경로면 판단하지 않고 겹친다고 본다. */
+export function pathsOverlap(a, b) {
+  for (const x0 of a ?? []) {
+    for (const y0 of b ?? []) {
+      const x = normPath(x0), y = normPath(y0);
+      if (/[*?[\]{}]/.test(x + y) || !x || !y) return true;
+      if (x === y || x.startsWith(`${y}/`) || y.startsWith(`${x}/`)) return true;
+    }
+  }
+  return false;
+}
+
+function needsClosure(plan, id, seen = new Set()) {
+  const step = plan.steps.find((s) => s.id === id);
+  for (const d of step ? stepNeeds(step) : []) if (!seen.has(d)) { seen.add(d); needsClosure(plan, d, seen); }
+  return seen;
+}
+
+/** run 시작 때: 레인 모드로 돌릴 계획인가 — 상한 2 이상이고, paths가 겹치지 않고 서로 기다리지 않는 스텝 쌍이 있다. */
+/**
+ * 2.23.1: ORCH_PARALLEL≥2인데 이 계획이 한 스텝씩 도는 이유(시작 댓글에 적어 PM이 다음 계획에 paths·needs를 채우게 한다).
+ * 끈 상태(cap<2), 스텝 1개, 동시에 돌 수 있는 계획이면 null.
+ */
+export function parallelWhyNot(plan, cap) {
+  if (cap < 2 || (plan?.steps?.length ?? 0) < 2 || parallelPlan(plan, cap)) return null;
+  const missing = plan.steps.filter((s) => !s.paths?.length).map((s) => s.id);
+  if (missing.length) return `스텝 ${missing.join("·")}에 \`paths\`가 없어 한 스텝씩 진행합니다(계획에 스텝마다 \`paths\`·\`needs\`를 적으면 동시에 진행)`;
+  return "모든 스텝이 경로가 겹치거나 앞 스텝을 기다려(\`needs\`) 한 스텝씩 진행합니다";
+}
+
+export function parallelPlan(plan, cap) {
+  if (cap < 2) return false;
+  const withPaths = plan.steps.filter((s) => s.paths?.length);
+  for (const a of withPaths) {
+    for (const b of withPaths) {
+      if (a.id >= b.id || pathsOverlap(a.paths, b.paths)) continue;
+      if (!needsClosure(plan, b.id).has(a.id)) return true;
+    }
+  }
+  return false;
+}
+
+/**
+ * 지금 새로 시작할 스텝 id. needs가 모두 통과했고, 다른 진행 중 스텝이 있으면 양쪽 모두 paths가 있고 겹치지 않을 때만,
+ * 진행 중 수 + 새로 시작하는 수가 상한(cap)을 넘지 않게. passed: {stepId: prNumber}, running: 진행 중 스텝 id.
+ */
+export function readySteps(plan, { passed = {}, running = [], cap = 1 } = {}) {
+  const active = plan.steps.filter((s) => running.includes(s.id));
+  const out = [];
+  for (const s of plan.steps) {
+    if (active.length + out.length >= cap) break;
+    if (passed[s.id] || running.includes(s.id)) continue;
+    if (!stepNeeds(s).every((d) => passed[d])) continue;
+    const others = [...active, ...out];
+    if (others.length && (!s.paths?.length || others.some((o) => !o.paths?.length || pathsOverlap(o.paths, s.paths)))) continue;
+    out.push(s);
+  }
+  return out.map((s) => s.id);
 }
 
 // ---------------------------------------------------------------- model selection
@@ -201,11 +290,25 @@ export function resolveModel(pick, sw) {
  */
 export function pickImpl(st, sw, nowMs = Date.now()) {
   const until = st?.claudeLimitedUntil ? Date.parse(st.claudeLimitedUntil) : NaN;
-  return sw.codex && sw.codexDev && until > nowMs ? "codex" : "claude";
+  return sw.codex && sw.codexDev && until > nowMs && !codexLimited(st, nowMs) ? "codex" : "claude";
 }
 
 /** Claude is usage-limited right now (per the run state). */
 export const claudeLimited = (st, nowMs = Date.now()) => !!st?.claudeLimitedUntil && Date.parse(st.claudeLimitedUntil) > nowMs;
+
+/**
+ * Codex is usage-limited right now (2.18.1): a direct Codex review ran into the limit and recorded when it lifts
+ * (state.codexLimitedUntil). Until then the run's step reviews go straight to Claude (Opus) instead of trying Codex
+ * first on every step, and Codex does not take over implementation.
+ */
+export const codexLimited = (st, nowMs = Date.now()) => !!st?.codexLimitedUntil && Date.parse(st.codexLimitedUntil) > nowMs;
+
+const MAX_LIMIT_MS = 8 * 24 * 3600 * 1000;   // the longest Codex window is 7 days; anything later is nonsense
+/** A limit-lift time worth keeping: an ISO time in the future, at most 8 days ahead. Otherwise null. */
+export function validLimitUntil(v, nowMs = Date.now()) {
+  const t = typeof v === "string" ? Date.parse(v) : NaN;
+  return Number.isFinite(t) && t > nowMs && t - nowMs <= MAX_LIMIT_MS ? new Date(t).toISOString() : null;
+}
 
 /** Codex root-cause prompt for a step that failed review twice (read-only; the fixer gets its answer). */
 export function diagnosePrompt(fixPrompt) {
@@ -239,8 +342,8 @@ export function reviewRoute(sw, codexUnavailable) {
 const STATE_RE = /<!-- orch-state:v1 (\{[^<>\n]*\}) -->/g;
 const BOARD_RE = /\n*<!-- orch-board:start -->[\s\S]*?<!-- orch-board:end -->\n*/;
 
-/** 사람 판단을 기다리는 run이 다른 일을 막지 않게 되기까지의 시간(그동안 Codex PM 자동 재개를 시도한다). */
-export const PARK_AFTER_MIN = 30;
+/** 사람 판단을 기다리는 run이 다른 일을 막지 않게 되기까지의 시간(그동안 Codex PM 자동 재개를 시도한다). 값은 reconcile.mjs TIMERS.parkMin(P). */
+export const PARK_AFTER_MIN = TIMERS.parkMin;
 
 /** 중단(blocked)된 뒤 PARK_AFTER_MIN이 지난 run: 사람 판단 대기 — 다음 계획·순찰은 이 run과 겹치지 않는 일을 이어 간다. */
 export function isParked(issue, nowMs = Date.now()) {
@@ -248,8 +351,7 @@ export function isParked(issue, nowMs = Date.now()) {
   if (!names.includes(LABELS.blocked)) return false;
   const st = readState(issue.body);
   if (!st || st.status !== "blocked") return false;
-  const at = Date.parse(st.updatedAt ?? "");
-  return Number.isFinite(at) && nowMs - at >= PARK_AFTER_MIN * 60_000;
+  return parkedSince(st, nowMs);   // 2.21.0: 중단 시각(blockedAt) 기준 — 중단 뒤 다른 저장이 시계를 되돌리지 않음
 }
 
 export function readState(body) {
@@ -394,7 +496,9 @@ const OK_CONCLUSIONS = new Set(["success", "skipped", "neutral"]);
 
 /** @returns {{result: "none"|"pending"|"success"|"failure", failed: {name: string, url: string}[]}} */
 export function ciVerdict(checkRuns, excludeNames = []) {
-  const runs = (checkRuns ?? []).filter((r) => !excludeNames.includes(r.name));
+  // 2.16.0: 엔진 워크플로는 호출 파일(잡 engine)이 부르는 재사용 워크플로라 검사 이름이 "engine / advance" 꼴이다.
+  const base = (name) => String(name ?? "").replace(/^.* \/ /, "");
+  const runs = (checkRuns ?? []).filter((r) => !excludeNames.includes(base(r.name)));
   if (runs.length === 0) return { result: "none", failed: [] };
   // GitHub sometimes leaves a finished check at status "in_progress" with its conclusion and completed_at set.
   const done = (r) => r.status === "completed" || (!!r.conclusion && !!r.completed_at);
@@ -417,7 +521,7 @@ export function decide(codex, ci, { requireCi = true } = {}) {
   // Codex can finish before CI has even registered its check runs: "none" means "not yet", not "no CI".
   if (ci.result === "none" && requireCi) return { action: "wait", reason: "CI 시작 대기" };
   const reasons = [];
-  if (codex.result === "fail") reasons.push(codex.source === "claude" ? "Claude 대체 검수 FAIL" : "Codex 미해결 지적 있음");
+  if (codex.result === "fail") reasons.push(codex.source === "claude" ? "Claude 대체 검수 FAIL" : codex.direct ? "Codex 검수 FAIL" : "Codex 미해결 지적 있음");
   if (ci.result === "failure") reasons.push(`CI 실패: ${ci.failed.map((f) => f.name).join(", ")}`);
   return reasons.length ? { action: "fail", reason: reasons.join(" / ") } : { action: "pass" };
 }
@@ -461,7 +565,8 @@ const RULES = (step) => [
   "- git push, 브랜치 생성, PR 생성은 하지 않는다. 커밋·푸시·PR은 오케스트레이터가 한다.",
   "- 파일을 지워야 하면 `git rm <경로>`를 쓴다 (`rm`은 허용되지 않음).",
   "- 셸 명령은 `npm`·`npx`·`node`·`python3`·`ls`·`cat`·`mkdir`·`git status/diff/log/add/rm/commit`으로 시작해야 허용된다. 환경변수를 앞에 붙인 명령(`FOO=1 npm …`)이나 `env`·`bash -c`는 거부되므로, 필요하면 `package.json` scripts에 넣고 `npm run <이름>`으로 실행한다.",
-  "- 저장소에 `.claude/skills/`·`.claude/agents/`가 있으면 활용한다: 끝내기 전 `verification-loop` 스킬이 있으면 Skill 도구로 실행하고, 빌드·타입 오류는 해당 보조 에이전트(예: `build-error-resolver`)에 Task 도구로 맡길 수 있다. 스킬 지시가 이 규칙과 충돌하면 이 규칙이 우선한다.",
+  "- **도구 규칙(필수, 엔진이 실행 기록으로 확인)**: ① 끝내기 전에 검증 명령(`npm test`·타입 검사·빌드 등 저장소에 있는 것)을 실행한다. `.claude/skills/verification-loop`가 있으면 Skill 도구로 그 절차를 따른다. ② 화면 파일(`docs/impact-map.json`의 `uiPaths`)을 바꾸면 먼저 `.claude/skills/impeccable/SKILL.md`를 읽고(또는 Skill 도구) 따른다. 빠지면 커밋에 '도구 규칙 위반'이 붙고 검수에서 FAIL된다.",
+  "- 빌드·타입 오류는 `.claude/agents/build-error-resolver`가 있으면 Task 도구로 맡길 수 있다. 스킬·에이전트 지시가 이 규칙과 충돌하면 이 규칙이 우선한다.",
   "- 작업을 시작하면 먼저 `.orch/SUMMARY.md`를 만들어 두고(제목·바꿀 파일), 끝나면 다음 형식으로 채운다:",
   "  - `## 변경 요약` 3~5줄",
   "  - `## 완료 기준 확인` done_when 항목별 ✅/❌와 근거(실행한 명령과 실제 출력 숫자)",
@@ -479,13 +584,24 @@ const stepBlock = (plan, step) => [
   step.stop_if.length ? `## 중단 조건 (stop_if)\n${step.stop_if.map((x) => `- ${x}`).join("\n")}` : "",
 ];
 
-export function implementPrompt(plan, stepId) {
+/**
+ * lanes (2.23.0, 동시 실행 run): { passed: 통과한 스텝 id, concurrent: 같은 run에서 동시에 진행 중인 다른 스텝 id }.
+ * 동시 실행이면 '이전 스텝'은 id 순서가 아니라 실제로 통과해 run 브랜치에 들어간 스텝이다.
+ */
+export function implementPrompt(plan, stepId, lanes = null) {
   const step = plan.steps.find((s) => s.id === stepId);
-  const done = plan.steps.filter((s) => s.id < stepId).map((s) => `- Step ${s.id}. ${s.title} (완료, 이미 코드에 반영됨)`);
+  const isDone = lanes ? (s) => (lanes.passed ?? []).includes(s.id) : (s) => s.id < stepId;
+  const done = plan.steps.filter(isDone).map((s) => `- Step ${s.id}. ${s.title} (완료, 이미 코드에 반영됨)`);
+  const others = lanes ? plan.steps.filter((s) => (lanes.concurrent ?? []).includes(s.id)) : [];
+  const parallel = others.length
+    ? `## 동시에 진행 중인 스텝\n${others.map((s) => `- Step ${s.id}. ${s.title} — 경로: ${(s.paths ?? []).join(", ")}`).join("\n")}\n` +
+      `위 경로는 다른 스텝이 지금 바꾸고 있다. 건드리지 않는다.${step.paths?.length ? ` 이 스텝은 ${step.paths.join(", ")} 안에서 작업한다(꼭 필요한 공용 파일은 최소한으로).` : ""}`
+    : "";
   return [
     "너는 이 저장소의 개발자다. 아래 스텝 하나를 구현한다.",
     ...stepBlock(plan, step),
     done.length ? `## 이전 스텝\n${done.join("\n")}` : "",
+    parallel,
     ...RULES(step),
   ].filter(Boolean).join("\n\n");
 }
@@ -701,29 +817,39 @@ export function parseClaudeReview(body) {
   try { j = JSON.parse(m[1]); } catch { return null; }
   if (!j || typeof j.commit_sha !== "string" || !/^[a-f0-9]{40}$/.test(j.commit_sha)) return null;
   if (!VERDICTS.has(j.verdict)) return null;
-  return { sha: j.commit_sha, verdict: j.verdict, findings: Array.isArray(j.findings) ? j.findings : [], summary: String(j.summary ?? "") };
+  const reviewer = j.reviewer === "codex" ? "codex" : "claude";
+  const limitUntil = reviewer === "codex" && typeof j.limit_until === "string" ? j.limit_until : null;
+  return { sha: j.commit_sha, verdict: j.verdict, findings: Array.isArray(j.findings) ? j.findings : [], summary: String(j.summary ?? ""), reviewer, ...(limitUntil ? { limitUntil } : {}) };
 }
 
 /** @returns {{result: "none"|"pass"|"fail"|"error", findings?: object[], summary?: string, url?: string, source: "claude"}} */
 /**
- * Latest trusted Claude review verdict for headSha. `since` (ISO time of the current review request) drops verdicts
+ * Latest trusted Actions review verdict for headSha. `since` (ISO time of the current review request) drops verdicts
  * posted before that request, so a resumed run or an automatic retry never re-reads an old ERROR for the same commit.
+ * `reviewer` ("claude" | "codex", 2.17.0) keeps only that reviewer's verdicts: the same workflow posts both the Claude
+ * review and the direct Codex review, and one must never be read as the other. Without it, the latest of either.
  */
-export function claudeReviewVerdict(comments, headSha, { since = null } = {}) {
+export function claudeReviewVerdict(comments, headSha, { since = null, reviewer = null } = {}) {
   const sinceMs = since ? Date.parse(since) : NaN;
   let best = null;
   for (const c of comments ?? []) {
     if (!isTrustedActionsBot(c.user)) continue;
     const r = parseClaudeReview(c.body);
     if (!r || r.sha !== headSha) continue;
+    if (reviewer && r.reviewer !== reviewer) continue;
     // GitHub times have whole seconds, the engine's have milliseconds: compare as instants, not strings.
     if (Number.isFinite(sinceMs) && !(Date.parse(c.created_at ?? "") >= sinceMs)) continue;
     const at = c.updated_at ?? c.created_at ?? "";
     if (!best || at > best.at) best = { ...r, at, url: c.html_url };
   }
-  if (!best) return { result: "none", source: "claude" };
+  const src = (r) => (r === "codex" ? "codex" : "claude");
+  if (!best) return { result: "none", source: src(reviewer) };
   const result = best.verdict === "PASS" ? "pass" : best.verdict === "FAIL" ? "fail" : "error";
-  return { result, findings: best.findings, summary: best.summary, url: best.url, status: `claude:${best.verdict}`, source: "claude", at: best.at };
+  return {
+    result, findings: best.findings, summary: best.summary, url: best.url, status: `${best.reviewer}:${best.verdict}`,
+    source: src(best.reviewer), reviewer: best.reviewer, ...(best.reviewer === "codex" ? { direct: true } : {}), at: best.at,
+    ...(best.limitUntil ? { limitUntil: best.limitUntil } : {}),
+  };
 }
 
 /** Validate the reviewer's .orch/REVIEW.json. Returns null if malformed (treated as ERROR). */
@@ -742,14 +868,8 @@ export function parseReviewFile(text) {
   return { verdict: j.verdict, summary: String(j.summary ?? "").slice(0, 3000), findings: clean };
 }
 
-/** How the fallback reviewer may use the repo's review sub-agents (copied from main, not from the PR). */
-export const REVIEW_AGENTS = ["code-reviewer", "security-reviewer", "typescript-reviewer", "react-reviewer"];
-const REVIEW_AGENT_RULES = [
-  "## 보조 검토 에이전트 (있으면 사용)",
-  `- \`.claude/agents/\`에 ${REVIEW_AGENTS.map((a) => `\`${a}\``).join(", ")}가 있으면, 변경에 맞는 것을 Task 도구로 불러 보조 검토를 맡긴다: 모든 변경 → \`code-reviewer\`, 인증·입력 처리·API·비밀값·권한·워크플로 → \`security-reviewer\`, .ts/.js → \`typescript-reviewer\`, .tsx/.jsx → \`react-reviewer\`. 각 에이전트에는 비교 기준(\`git diff <base>...HEAD\`)과 스텝의 완료 기준을 함께 준다.`,
-  "- 보조 에이전트에게는 코드를 수정하지 말고 지적만 하라고 지시한다. 에이전트의 지적은 직접 코드로 확인한 것만 findings에 넣는다. 최종 판정은 너 자신이 내린다.",
-  "- 에이전트 지시가 이 검수 지시와 충돌하면 이 지시가 우선한다.",
-];
+/** 2.20.0 도구 규칙(개선 4번): 커밋 단계가 실행 기록으로 찾은 위반은 검수 FAIL 사유. */
+const TOOL_RULE_REVIEW = "- 최근 커밋 메시지(`git log -1 --format=%B`)에 `## 도구 규칙 위반 (자동 확인)` 절이 있으면 FAIL하고, 그 항목을 findings에 그대로 넣는다(구현자가 수정 회차에서 규칙대로 다시 한다). 이 절은 엔진이 실행 기록으로 만든 것이라 다시 확인할 필요 없다.";
 
 /** 2.15.0: reviews that ran out of turns or hit a refused command left no verdict file (ERROR) and stopped runs. */
 const REVIEW_FILE_FIRST = [
@@ -759,11 +879,53 @@ const REVIEW_FILE_FIRST = [
   "- 확인을 끝내지 못한 항목이 있어도 판정 파일은 반드시 최종 내용으로 남긴다. 무엇을 확인하지 못했는지 summary에 적는다.",
 ];
 
-export function reviewPrompt(plan, stepId, baseRef) {
+/**
+ * Codex (2.17.0, direct review in Actions) answers with the verdict JSON as its final message (codex exec
+ * --output-schema -o), so it gets no "write the file first" or sub-agent rules — the workflow saves that answer as
+ * .orch/REVIEW.json and the same parseReviewFile/publish path judges it.
+ */
+const CODEX_REVIEW_RESULT = [
+  "## 결과 (반드시)",
+  "- 코드와 파일은 수정하지 않는다(테스트가 만드는 임시 파일은 괜찮다). 판정 파일도 쓰지 않는다.",
+  "- 최종 답변으로 아래 형식의 JSON 하나만 낸다(설명 문장 없이):",
+  '{"verdict":"PASS"|"FAIL","summary":"판정 근거 2~4줄","findings":[{"path":"src/x.mjs","line":12,"body":"무엇이 왜 문제이고 기대 동작은 무엇인지"}]}',
+  "- FAIL이면 findings에 고쳐야 할 항목을 1개 이상 구체적으로 적는다. PASS면 findings는 빈 배열. 줄 번호를 모르면 line은 null.",
+  "- 확인을 끝내지 못한 항목이 있으면 summary에 적는다.",
+];
+
+/** JSON schema for the direct Codex review's final answer (codex exec --output-schema; strict: every key required). */
+export const REVIEW_SCHEMA = Object.freeze({
+  type: "object",
+  additionalProperties: false,
+  required: ["verdict", "summary", "findings"],
+  properties: {
+    verdict: { type: "string", enum: ["PASS", "FAIL"] },
+    summary: { type: "string" },
+    findings: {
+      type: "array",
+      items: {
+        type: "object",
+        additionalProperties: false,
+        required: ["path", "line", "body"],
+        properties: { path: { type: "string" }, line: { type: ["integer", "null"] }, body: { type: "string" } },
+      },
+    },
+  },
+});
+
+const reviewResult = (reviewer) => reviewer === "codex" ? CODEX_REVIEW_RESULT : [
+  ...REVIEW_FILE_FIRST,
+  "## 결과 (반드시 작성)",
+  "`.orch/REVIEW.json`에 아래 JSON만 쓴다:",
+  '{"verdict":"PASS"|"FAIL","summary":"판정 근거 2~4줄","findings":[{"path":"src/x.mjs","line":12,"body":"무엇이 왜 문제이고 기대 동작은 무엇인지"}]}',
+  "- FAIL이면 findings에 고쳐야 할 항목을 1개 이상 구체적으로 적는다. PASS면 findings는 빈 배열.",
+];
+
+export function reviewPrompt(plan, stepId, baseRef, { reviewer = "claude" } = {}) {
   const step = plan.steps.find((s) => s.id === stepId);
   return [
     "너는 이 저장소의 독립 검수자다. 구현자와 별개로, 현재 체크아웃된 커밋이 아래 스텝을 올바르게 구현했는지 검증한다.",
-    "코드는 수정하지 않는다. 판정 파일 하나만 작성한다.",
+    reviewer === "codex" ? "코드는 수정하지 않는다. 판정은 최종 답변(JSON)으로만 낸다." : "코드는 수정하지 않는다. 판정 파일 하나만 작성한다.",
     ...stepBlock(plan, step),
     "## 검수 방법",
     `- 변경 범위: \`git diff ${baseRef}...HEAD\` (필요하면 git log/show 사용)`,
@@ -771,12 +933,8 @@ export function reviewPrompt(plan, stepId, baseRef) {
     "- 완료 기준을 하나씩 실제 코드와 테스트로 확인한다. 테스트가 기준을 실제로 검증하는지도 본다.",
     "- 버그, 엣지 케이스 누락, 보안 문제, 스텝 범위 밖 변경을 찾는다. 스타일·취향만으로는 FAIL하지 않는다.",
     "- `.orch/SUMMARY.md`는 커밋되지 않는다. 오케스트레이터가 그 내용을 커밋 메시지와 PR 본문으로 옮기므로 `git log -1 --format=%B`로 확인한다. 파일이 없다는 이유로 FAIL하지 않는다. 브라우저 화면 검사처럼 이 환경에서 못 돌리는 검사는 'CI 결과로 확인'이라고 적혀 있으면 PR의 CI 체크 결과를 기준으로 본다.",
-    ...REVIEW_FILE_FIRST,
-    ...REVIEW_AGENT_RULES,
-    "## 결과 (반드시 작성)",
-    "`.orch/REVIEW.json`에 아래 JSON만 쓴다:",
-    '{"verdict":"PASS"|"FAIL","summary":"판정 근거 2~4줄","findings":[{"path":"src/x.mjs","line":12,"body":"무엇이 왜 문제이고 기대 동작은 무엇인지"}]}',
-    "- FAIL이면 findings에 고쳐야 할 항목을 1개 이상 구체적으로 적는다. PASS면 findings는 빈 배열.",
+    TOOL_RULE_REVIEW,
+    ...reviewResult(reviewer),
   ].join("\n\n");
 }
 
@@ -794,7 +952,6 @@ export function recheckPrompt(plan, stepIds, baseRef) {
     "- 완료 기준을 실제 코드와 테스트로 하나씩 확인한다. 버그, 엣지 케이스 누락, 보안 문제, 범위 밖 변경을 찾는다. 스타일만으로는 FAIL하지 않는다.",
     "- `.orch/SUMMARY.md`는 커밋되지 않는다. 오케스트레이터가 그 내용을 커밋 메시지와 PR 본문으로 옮기므로 `git log -1 --format=%B`로 확인한다. 파일이 없다는 이유로 FAIL하지 않는다. 브라우저 화면 검사처럼 이 환경에서 못 돌리는 검사는 'CI 결과로 확인'이라고 적혀 있으면 PR의 CI 체크 결과를 기준으로 본다.",
     ...REVIEW_FILE_FIRST,
-    ...REVIEW_AGENT_RULES,
     "## 결과 (반드시 작성)",
     "`.orch/REVIEW.json`에 아래 JSON만 쓴다:",
     '{"verdict":"PASS"|"FAIL","summary":"판정 근거 2~4줄","findings":[{"path":"src/x.mjs","line":12,"body":"무엇이 왜 문제이고 기대 동작은 무엇인지"}]}',
@@ -802,15 +959,17 @@ export function recheckPrompt(plan, stepIds, baseRef) {
   ].join("\n\n");
 }
 
-export function claudeReviewComment({ sha, verdict, summary, findings, runUrl, tools = "" }) {
+export function claudeReviewComment({ sha, verdict, summary, findings, runUrl, tools = "", reviewer = "claude", limitUntil = null }) {
   const head = verdict === "PASS" ? "✅ PASS" : verdict === "FAIL" ? "❌ FAIL" : "⚠️ ERROR";
   const list = (findings ?? []).map((f, i) => `${i + 1}. \`${f.path}${f.line ? `:${f.line}` : ""}\` — ${f.body}`);
+  const codex = reviewer === "codex";
   return [
-    claudeReviewMarker({ commit_sha: sha, verdict, summary, findings }),
-    `### Claude 대체 검수 (Opus, 독립 세션): ${head}`,
-    `커밋 \`${sha.slice(0, 7)}\` · Codex 리뷰를 사용할 수 없어 대신 수행했습니다.`,
+    claudeReviewMarker({ commit_sha: sha, verdict, summary, findings, ...(codex ? { reviewer: "codex" } : {}), ...(codex && limitUntil ? { limit_until: limitUntil } : {}) }),
+    codex ? `### Codex 검수 (Actions에서 직접 실행): ${head}` : `### Claude 대체 검수 (Opus, 독립 세션): ${head}`,
+    codex ? `커밋 \`${sha.slice(0, 7)}\` · 오케스트레이터가 Codex를 직접 불러 검수했습니다.` : `커밋 \`${sha.slice(0, 7)}\` · Codex 리뷰를 사용할 수 없어 대신 수행했습니다.`,
     "",
     summary || "",
+    codex && limitUntil ? `\nCodex 사용량 한도: ${kst(limitUntil)}에 풀립니다. 그때까지 이 계획의 검수는 Claude(Opus)가 합니다.` : "",
     list.length ? `\n**지적 사항**\n${list.join("\n")}` : "",
     "",
     ...(tools ? ["### 도구 사용 (자동 기록)", tools, ""] : []),

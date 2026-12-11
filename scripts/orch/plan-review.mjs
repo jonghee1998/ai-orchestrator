@@ -1,5 +1,5 @@
 // claudex 루프 (PM 계획 감사): PM(Claude)이 쓴 계획 Issue를 Codex가 감사하고, PM이 고치면 다시 감사한다. 최대 3라운드.
-// Codex를 쓸 수 없으면(OFF·한도·로그인 없음) Claude Opus가 planner·architect 보조 에이전트로 대신 감사한다.
+// Codex를 쓸 수 없으면(OFF·한도·로그인 없음) Claude(models.mjs plan-audit)가 대신 감사한다(2.20.0: 쓰이지 않던 planner·architect 보조 에이전트 안내 제거).
 // 사람이 orch:go를 붙이기 전 단계에서만 동작하고, 계획 본문이 바뀌었을 때만 새 라운드를 연다.
 //   node plan-review.mjs gate      → output: run (true|false) — 별도 잡, orch-usage 자리를 차지하지 않음
 //   node plan-review.mjs prepare   → outputs: skip, reason, round, reviewer(codex|claude), hash, prompt (+ $RUNNER_TEMP/plan-review-prompt.md)
@@ -99,10 +99,11 @@ export function reviewPrompt({ plan, round, previous, reviewer }) {
     "- `done_when`이 기계로 확인 가능한지(테스트·명령·grep·화면 문구). '잘 동작함' 같은 모호한 기준은 지적한다.",
     "- 빠진 스텝·테스트·문서, 회귀 위험, 보안(인증·비밀값·권한), 데이터 손실 위험.",
     "- 구현 Claude가 할 수 없는 일(`.github/`·`scripts/orch/` 수정, push·PR 생성, 허용 안 된 명령)을 스텝에 넣었는지. 허용 명령은 `npm`·`npx`·`node`·`python3`·`ls`·`cat`·`mkdir`·`git` 일부로 시작하는 것뿐이고, 환경변수 앞붙임(`FOO=1 npm …`)·`env`·`bash -c`는 거부된다(→ package.json scripts로).",
+    "- `paths`·`needs`(병렬 실행용): 스텝 2개 이상인데 빠진 스텝이 있으면 low로 적는다(동시 실행이 안 걸림). 있으면: 같은 파일(공용 타입·설정·package.json·문서 목차 등)을 함께 바꾸는 스텝이 `needs`로 이어져 있는지, `paths`가 실제로 바뀔 파일을 다 덮는지 본다. 동시에 진행된 두 스텝이 같은 파일을 바꾸면 뒤 스텝을 다시 하게 된다.",
     "- 모델(`model`)·`auto_merge`·`max_retries` 선택이 위험도에 맞는지.",
     "- 취향·문체만으로 REVISE 하지 않는다. high/medium 지적이 하나라도 있으면 REVISE, 아니면 OK.",
     reviewer === "claude"
-      ? "## 보조 에이전트\n`.claude/agents/`에 `planner`·`architect`가 있으면 Task 도구로 불러 스텝 분할·설계 위험을 점검하게 할 수 있다(읽기 전용으로 지시). 그 지적은 네가 직접 코드로 확인한 것만 쓴다.\n## 결과 (반드시 작성)\n`.orch/PLAN_REVIEW.json`에 아래 형식의 JSON만 쓴다."
+      ? "## 결과 (반드시 작성)\n`.orch/PLAN_REVIEW.json`에 아래 형식의 JSON만 쓴다."
       : "## 결과\n최종 응답은 아래 형식의 JSON 하나만 출력한다.",
     '{"verdict":"OK"|"REVISE","summary":"판정 근거 2~4줄","findings":[{"step":1,"severity":"high"|"medium"|"low","body":"무엇이 왜 문제이고 어떻게 고치면 되는지"}]}',
   ].filter(Boolean).join("\n\n");

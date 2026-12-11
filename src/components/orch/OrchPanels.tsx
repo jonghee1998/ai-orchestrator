@@ -9,7 +9,7 @@ import { formatKst, formatKstShort, formatKstTime } from "@/lib/time/kst";
 import { refreshSucceeded, usageRefreshMessage, usageRefreshingNote } from "@/lib/orch/refresh";
 import Link from "next/link";
 import { AlertIcon, ArrowRightIcon, CheckIcon, ChevronIcon, EditIcon, KeyIcon, PauseIcon, RefreshIcon, StateIcon, StopIcon, type StateKind } from "@/components/icons";
-import { FLAG_KEYS, approveMessage, deployLabel, latestUsage, mergedSwitches, type SwitchKey, phaseStatus, planReviewBadge, roadmapCount, type FlagKey, type OrchRun, type PendingPlan, type PlanBadgeTone, type RepoView, type RoadmapItem, type RoadmapStatus, type RunStep, type UsageWindow, type ClaudeLiveView, withClaudeLive, type CodexLiveView, withCodexLive } from "@/lib/orch/model";
+import { FLAG_KEYS, nowStepsLabel, approveMessage, deployLabel, latestUsage, mergedSwitches, type SwitchKey, phaseStatus, planReviewBadge, roadmapCount, type FlagKey, type OrchRun, type PendingPlan, type PlanBadgeTone, type RepoView, type RoadmapItem, type RoadmapStatus, type RunStep, type UsageWindow, type ClaudeLiveView, withClaudeLive, type CodexLiveView, withCodexLive } from "@/lib/orch/model";
 import { activeAgents, type AgentId } from "@/lib/orch/agents";
 import { WRITE_UNCONFIGURED_TEXT, alignResultMessage, alignSwitches, differsText, switchResultMessage, type SwitchAllResponse, type SwitchMessage } from "@/lib/orch/switchUi";
 import { readCollapsed, toggleCollapsed, writeCollapsed } from "@/lib/orch/collapse";
@@ -47,7 +47,8 @@ function StateNote({ kind }: { kind: string }) {
 }
 
 function RunCard({ r }: { r: OrchRun }) {
-  const stepText = r.status === "waiting" ? `${r.total}개 스텝` : `스텝 ${r.passed}/${r.total} 통과${r.step && !["done", "awaiting_merge", "finalizing", "rechecking"].includes(r.status) ? ` · 지금 ${r.step}번` : ""}`;
+  const now = nowStepsLabel(r);
+  const stepText = r.status === "waiting" ? `${r.total}개 스텝` : `스텝 ${r.passed}/${r.total} 통과${now ? ` · 지금 ${now}` : ""}`;
   return (
     <a href={r.url} target="_blank" rel="noreferrer" className={`block ${ROW} text-sm`} data-testid={`orch-run-${short(r.repo)}-${r.number}`}>
       <div className="flex items-start justify-between gap-2">
@@ -90,8 +91,8 @@ function StepDetails({ s, blocked }: { s: RunStep; blocked: boolean }) {
 
 /** Run details (item card '스텝 보기'): status, step progress, next action, steps → checks. */
 function RunDetails({ r }: { r: OrchRun }) {
-  const showNow = !!r.step && !["done", "awaiting_merge", "finalizing", "rechecking"].includes(r.status) && r.steps.some((s) => s.state === "current");
-  const stepText = r.status === "waiting" ? `${r.total}개 스텝` : `스텝 ${r.passed}/${r.total} 통과${showNow ? ` · 지금 ${r.step}번` : ""}`;
+  const now = nowStepsLabel(r);
+  const stepText = r.status === "waiting" ? `${r.total}개 스텝` : `스텝 ${r.passed}/${r.total} 통과${now ? ` · 지금 ${now}` : ""}`;
   const pct = r.total ? Math.round((r.passed / r.total) * 100) : 0;
   return (
     <div className="space-y-1 pb-3">
@@ -184,7 +185,7 @@ const subK = (sub: string) => Number(sub.split(".")[1] ?? 0);
 function ItemCard({ item, repo }: { item: BoardItem; repo: string }) {
   const r = item.run;
   const number = itemNumber(item);
-  const step = r && typeof r.step === "number" && r.step > 0 ? `Step ${r.step}/${r.total}` : null;
+  const step = r && r.nowSteps.length > 1 ? `Step ${r.nowSteps.join("·")}/${r.total}` : r && typeof r.step === "number" && r.step > 0 ? `Step ${r.step}/${r.total}` : null;
   const now = [`지금 ${item.sub} ${subTitle(item.sub)}`, r ? step : item.label].filter(Boolean).join(" · ");
   const prog = r ? itemProgress(item.sub) : null;
   const testid = r ? `orch-run-${short(repo)}-${r.number}` : `orch-${item.kind}-${short(repo)}-${number}`;

@@ -5,6 +5,20 @@ _작성: 2026-12-11 PM(Claude). 근거: 구조 진단 문서(2026-12-11), 회고
 순서는 **계획(이 문서) → Codex 감사(이 PR) → PR 단위 반영**이다. 각 PR은 `orch:pm` 라벨, CI + Codex(불가 시 Opus) 검수 통과 뒤 pm-merge가 반영한다.
 모든 엔진 PR은 ORCH_MANUAL 11장대로 `scripts/orch/VERSION`·`docs/ORCH_MANUAL.md`·`docs/NEW_PROJECT.md`(해당 시)·`docs/PM_HANDOFF.md`·패치노트(`src/lib/patchnotes.ts`)·테스트를 같이 바꾼다.
 
+## 진행 상황
+
+| PR | 상태 | 반영 |
+| --- | --- | --- |
+| PR1 | 반영 | #461 (엔진 2.15.0·상황판 2.14.0) |
+| PR2 | 반영 | #469 (엔진 2.16.0), 동기화 #465 (2.15.1) |
+| PR3 | 반영 | 7·8·S5 검수 요청 #475 (엔진 2.17.0), 6번 #478 (엔진 2.19.0), 사용자 요청 Codex 한도 기억 #477 (2.18.1) |
+| PR4 | 반영 | S2·S4 #476 (엔진 2.18.0), 4번 #479 (엔진 2.20.0) |
+| PR5 | 반영 | 12번 #467 (상황판 2.15.0), 10번 #474 (`scripts/gen-docs.mjs`) |
+| PR6 | 반영 | 14번 순찰 하나로 #480 (엔진 2.21.0), S5 나머지 #481 (엔진 2.22.0) |
+| PR7 | 반영 | S7 스텝 동시 실행 (엔진 2.23.0) |
+
+13번(BOT_PAT·공개 여부)은 사용자 결정 대기.
+
 ## 번호 대응
 
 | 번호 | 내용 | PR |
@@ -17,14 +31,14 @@ _작성: 2026-12-11 PM(Claude). 근거: 구조 진단 문서(2026-12-11), 회고
 | 3 | Codex 로그인 7일 삭제 | PR2 |
 | 7 | Codex 대기 1칸 → 잠금 + 재시도 | PR3 |
 | 8 | 스텝 검수를 Actions 안 `codex exec`로 | PR3 |
-| 6 | Claude 모델 정책 한 곳 + 사용량 기록 | PR3 |
+| 6 | Claude 모델 정책 한 곳 + 사용량 기록 | PR3 다음(순서 변경, 아래) |
 | 4 | 도구 사용 규칙(필수 호출 + 기록 확인) | PR4 |
-| S2·S4 | CI 화면 테스트 시간, 실행마다 CLI 재설치 | PR4 |
+| S2·S4 | CI 화면 테스트 시간, 실행마다 CLI 재설치 | PR4(엔진 2.18.0, 4번보다 먼저 — 아래) |
 | S3 | Codex 검수 대기 (= 8번) | PR3 |
 | 10 | 문서 값 자동 생성, 테스트는 구조만 | PR5 |
 | 12 | 상황판 조회 캐시 | PR5 |
 | 14 | 복구 타이머 → 순찰 하나(재조정) | PR6 |
-| S5 | 다음 일 즉시 깨우기(순찰 20분·cron 누락 대기 제거) | PR6 |
+| S5 | 다음 일 즉시 깨우기(순찰 20분·cron 누락 대기 제거) | PR3(검수 요청 부분)·PR6(나머지) |
 | S6 | 작은 계획은 감사 1라운드 | PR1 |
 | S7 | 서로 다른 파일을 건드리는 스텝 동시 실행 | PR7(마지막) |
 | 13 | BOT_PAT 교체·저장소 공개 여부 | 준비만, 사용자 결정 |
@@ -57,6 +71,13 @@ _작성: 2026-12-11 PM(Claude). 근거: 구조 진단 문서(2026-12-11), 회고
 3. **11번 sandbox**: orch-sandbox의 정기 실행(`orchestrator.yml` cron, `usage.yml`)을 끄고 카나리 전용으로 둔다(보관하지 않음 — 보관은 사용자에게 묻기).
 4. **3번 Codex 로그인 유지**: 허브 재사용 워크플로 `codex-keepalive`(프로젝트는 주 2회 호출)가 저장소의 암호화 로그인 캐시를 복원만 해서 7일 무사용 삭제를 막는다. 로그인이 없으면 상황판 사람 할 일에 '그 저장소 Codex 로그인 필요'를 남긴다.
 
+**구현에서 계획과 달라진 점 (2026-12-11, 허브 PR)**
+- 엔진 본문 파일 이름은 `engine-<x>.yml`이고, 허브의 `<x>.yml`도 같은 본문을 `./`로 부르는 호출 파일이다(허브·프로젝트가 같은 본문을 씀). `secrets: inherit` 대신 쓰는 비밀값만 이름으로 넘긴다(개인 계정 저장소 간 동작이 문서로 확인되지 않아서).
+- 실행 엔진 고정(`engineSha`)은 run 단위 작업인 구현·검수·최종 동기화(`claude-work`·`claude-review`·`final-sync`, 입력 `engine`)에만 건다. `orchestrator`는 순찰이 여러 run을 한 번에 다루므로 늘 `engine-stable`을 쓴다 — 상태 전환 코드는 이전 run 상태를 읽을 수 있게(하위 호환) 유지한다. 중단된 run을 재개하면 그때 엔진으로 다시 고정한다.
+- CI의 doc-sync·pii-scan과 엔진 밖 AI 워크플로의 gate는 허브 엔진 액션 `.github/actions/orch-engine@engine-stable`(같은 ref의 `scripts/orch`를 `$RUNNER_TEMP/orch`에 둠)으로 부른다.
+- 카나리 상태는 허브 `orch:canary` Issue 표식에 두고, 시험 계획이 시작 신호를 놓치면 15분 간격으로 두 번까지 `orch:go`를 다시 붙인다. 시험장 호출 파일이 아직 `@engine-canary`가 아니면 시험을 열지 않는다.
+- 프로젝트 전환은 저장소마다 PR(`sync-engine` → `ci.yml`·`package.json`·엔진 밖 워크플로 손질): 시험장 → 카나리 통과로 `engine-stable` 생성 → Personal-dashboard·Quant-Auto-Trade·ai-teaching 순.
+
 ## PR3 — 엔진 2.17.0 "Codex 대기열·직접 검수·모델 정책"
 
 1. **7번 잠금**: `orch-usage` concurrency 그룹을 없애고, Codex 로그인을 쓰는 단계 앞뒤에 `scripts/orch/lock.mjs acquire|release`(git ref `refs/orch-lock/codex` 생성 = 원자적 잠금)를 넣는다. 잠금을 못 잡으면 30초 간격으로 기다린다(최대 25분).
@@ -65,16 +86,84 @@ _작성: 2026-12-11 PM(Claude). 근거: 구조 진단 문서(2026-12-11), 회고
 2. **8번 직접 검수**: 스텝 검수 경로를 Codex 앱(`@codex review` 재촉) 대신 `codex-review.yml`(`codex exec -s read-only`, 판정 파일 `.orch/REVIEW.json`, claude-review와 같은 댓글 형식·출처 codex)로 바꾼다. 앱 리뷰가 먼저 오면 그것도 받는다. 재촉 15분·무판정 120분 타이머는 디스패치 실패 대비로만 남긴다.
 3. **6번 모델 정책**: `scripts/orch/models.mjs` 정책 표(역할 → 모델) 한 곳. 계획 작성·감사 대체·스텝 검수 대체는 Opus, 계획 수정·아이디어 검토는 Sonnet. 워크플로는 prepare 출력으로 모델을 받는다(`--model opus` 하드코딩 5곳 제거). claude-code-action 실행 결과의 토큰 수를 실행 요약과 `orch:usage` 기록에 남기고 주간 회고가 워크플로별로 합산.
 
+**구현에서 계획과 달라진 점 (2026-12-11, 허브 PR — 엔진 2.17.0)**
+- 순서 변경(사용자 "우리 수정하기로 한 거 먼저", 2026-12-11): 2.17.0은 검수 대기 묶음(7·8·S5 검수 요청 부분)만 담는다. 6번 모델 정책은 CI 시간 묶음(S2·S4) 다음 엔진 PR로 옮긴다.
+- 잠금은 새 `scripts/orch/codex-lock.mjs`(2.15.0 시작 잠금 `lock.mjs`의 fast-forward ref 갱신을 그대로 씀). 임대 갱신(heartbeat) 대신 '소유 run이 끝났는지'를 Actions API로 확인한다: 잠금이 2분보다 오래됐고 소유 run이 끝났을 때만 회수(살아 있는 run은 시간만으로 회수하지 않음). 기다림은 30초 간격, 최대 시간은 워크플로마다 3~20분. 못 잡으면 Codex 스텝을 건너뛰고 Codex를 못 쓴 것으로 처리한다.
+- `codex-login`은 로그인을 새로 만드는 쪽이라 자기 동시 실행 그룹(`codex-login`)으로 하나씩만 돌고 잠그지 않는다. `codex-keepalive`는 캐시를 꺼내 보기만 해서 잠그지 않는다(둘 다 점검 테스트가 지킴).
+- 직접 검수는 새 `codex-review.yml`이 아니라 기존 `claude-review` 워크플로의 `reviewer=codex` 입력으로 돈다(호출 파일·판정 댓글·실패 깨우기 경로를 하나로). Codex는 `codex exec -s workspace-write`(검수 중 테스트 실행 허용, 저장소 자격 증명 없는 체크아웃), 답은 JSON 스키마(`--output-schema`)로 받는다. 판정 댓글 표식에 `reviewer`를 넣어 Claude 판정과 섞이지 않는다.
+- Codex 앱에 `@codex review`를 보내지 않는다. 앱이 PR을 열 때 스스로 남긴 판정은 먼저 오면 받는다. 앱의 실패·한도 메시지는 더 이상 Claude로 넘기는 근거가 아니다(2026-12-11 Personal-dashboard #162에서 앱 검수 한도 도달 확인). 직접 검수가 ERROR·실행 실패면 같은 커밋을 Claude(Opus)가 검수한다.
+- 타이머: 15분 재촉 대신 '직접 검수 요청 뒤 40분 무판정이면 같은 커밋 1회 재요청', 120분 무판정 중단은 그대로.
+- S5 중 검수 요청 부분: PR이 열릴 때·수정이 올라올 때·잃어버린 발행을 복구할 때·재개할 때 엔진이 그 자리에서 검수를 요청한다(CI 완료나 순찰을 기다리지 않음). 나머지 깨우기는 PR6.
+- 호출 파일 `claude-review.yml`에 `reviewer` 입력과 `BOT_PAT`이 늘었다. 프로젝트는 아직 `@engine-stable` 전환 전이라 영향이 없고, 전환 PR이 새 호출 파일을 쓴다.
+- 재발 방지: 잠금 앞뒤·`always()` 해제·`orch-usage` 금지(`scripts/engine-callers.test.mjs`, docs Q), 검수자별 판정 분리·40분 재요청 1회·일시정지 대기(`core.test`·`flow.test`).
+
 ## PR4 — 엔진 2.18.0 "도구 규칙·CI 속도"
 
 1. **4번 도구 규칙**: 구현 지시를 규칙으로: 모든 스텝 끝 verification-loop 단계 실행(필수), 화면 파일(설정된 UI 경로)을 바꾼 스텝은 impeccable 필수. tools.mjs가 기록한 사용 내역으로 검사해 빠졌으면 검수 지시에 "도구 규칙 위반"을 넣어 FAIL 사유로 쓴다. 한 번도 쓰이지 않는 ECC 보조 에이전트(리뷰어 4종·planner·architect)는 엔진 지시에서 빼고 파일도 정리.
 2. **S2 화면 테스트**: 각 프로젝트 `ci.yml` screens 잡 — 바뀐 파일이 UI 경로(`impact-map.json`의 `uiPaths`)에 없으면 건너뜀(체크는 성공으로), Playwright 브라우저 캐시. 프로젝트 PR로 반영.
 3. **S4 CLI 캐시**: `npm i -g` 11곳을 고정 버전 + `actions/cache`(npm 전역 경로)로.
 
-## PR5 — 상황판 v2.14.0 "문서 자동 생성·조회 캐시"
+**구현에서 계획과 달라진 점 (2026-12-11, 허브 PR — 엔진 2.18.0)**
+- 2.18.0은 S2·S4만 담는다. 4번 도구 규칙은 6번 모델 정책 다음 엔진 PR로 옮긴다(사용자 순서: 검수 대기 → CI 시간 → 6 → 4·10·14·S7).
+- S2는 `uiPaths`(화면 경로) 대신 `screensSkipPaths`(화면과 무관한 경로)를 적는다. 목록에 없는 새 경로는 항상 화면 테스트를 돌려, 빠뜨려도 느려질 뿐 놓치지 않는다. `ci.yml`·`impact-map.json` 변경과 main push는 항상 돈다.
+- 건너뛸 때 잡 대신 단계만 건너뛴다(잡 `if`는 필수 검사를 skipped로 남겨 엔진 판정이 멈춤).
+- S4는 npm 전역 경로 대신 CLI마다 `~/.orch-cli/<이름>`에 `--prefix`로 설치해 그 폴더만 캐시한다(러너의 다른 전역 패키지와 섞이지 않음). 버전은 `scripts/orch/cli-versions.json` 한 곳.
+- 허브 `ci.yml`은 이 PR에서, 프로젝트 `ci.yml`은 프로젝트를 `@engine-stable`로 바꾸는 PR에서 같이 바꾼다.
+- 2.17.0 대체 검수(Claude)가 러너에서 13건 실패를 봤다: 엔진 러너가 `ORCH_ENGINE_SHA`를 GITHUB_ENV에 넣은 채 `npm test`를 돌려 디스패치 입력에 `engine`이 붙었다. `scripts/orch/test-env.mjs`가 테스트 시작 전에 `ORCH_*`를 모두 지운다(이 PR에 포함).
+- 재발 방지: `scripts/engine-callers.test.mjs`(test-env 선로드·시작 시 `ORCH_*` 없음, 버전 없는 전역 설치 금지·버전 일치·Codex 사용 전 설치 단계·screens 잡 단위 if 금지·판단 뒤 단계 조건), `scripts/orch/screens-needed.test.mjs`(건너뛰기 목록에 화면 경로 금지).
+
+**구현에서 계획과 달라진 점 (2026-12-11, 허브 PR — 엔진 2.19.0, 6번 모델 정책)**
+- 6번은 2.18.1(사용자 요청 'Codex 한도 기억') 다음 2.19.0으로 나간다. 그래서 아래 PR6(순찰 하나로)의 엔진 번호는 하나씩 밀린다.
+- 정책 표는 계획의 5개 역할에 PM 진단(`pm-unblock`)·PM PR 대체 검수(`pm-merge`)·주간 회고(`retro`)를 더해 8개. 세 곳도 `--model`/`gate.mjs opus` 대신 역할로 받는다. 스텝 구현·수정 모델은 계획·스텝 지정과 위험 작업 판단이 있어 지금처럼 `core.mjs pickModel`이 정한다(표와 별개).
+- 워크플로는 prepare 출력 대신 Claude 단계 바로 앞의 `models.mjs <역할>` 단계(같은 조건)에서 모델을 받는다. 엔진 밖 AI 워크플로(pm-merge·pm-unblock·회고)는 `gate.mjs <역할>`.
+- 토큰 기록은 실행 요약 한 줄과 로그의 고정 형식 `[orch-tokens] {…}` 한 줄까지. `orch:usage` 기록과 회고의 워크플로별 합산은 미룬다: 실행 요약은 REST로 읽을 수 없고, 로그를 run마다 받으면 회고 호출이 수백 번이 된다. 합산은 이 줄을 artifact로 모으는 방식으로 PR6에서 다시 정한다.
+- 재발 방지: `scripts/engine-callers.test.mjs`(모델 이름 직접 쓰기·`gate.mjs opus|sonnet|fable` 금지, 정책에 없는 역할·안 쓰는 역할 금지, Claude 단계 모델이 정책 출력에서 옴, Claude 단계마다 바로 다음에 같은 조건의 토큰 기록), `scripts/orch/models.test.mjs`(역할별 모델·스위치 적용·매뉴얼 7장 표 = POLICY), `scripts/orch/tokens.test.mjs`(숫자만, 깨진 기록은 null).
+
+**구현에서 계획과 달라진 점 (2026-12-11, 허브 PR — 엔진 2.20.0, 4번 도구 규칙)**
+- 근거 자료(2026-11-01 이후 스텝 PR 336개의 '도구 사용' 기록): 검증 명령은 336개 모두 실행(typecheck 284·test 228·build 163), `verification-loop` 스킬 호출은 13개, 보조 에이전트 호출은 0개. 검수 댓글에도 에이전트 호출이 없었다.
+- 그래서 필수 규칙 ①은 'verification-loop 호출'이 아니라 '검증 명령 실행'으로 확인한다(스킬은 권장). ②는 계획대로 `uiPaths` 화면 파일을 바꾸면 impeccable. 스킬을 Skill 도구 대신 파일로 읽어 따른 것(`.claude/skills/<이름>/` Read·Glob·Grep)도 사용으로 센다(impeccable 'Launcher unavailable' 절차).
+- 확인은 검수 지시에서가 아니라 커밋 단계에서 한다(`tool-rules.mjs`, 결정적). 위반은 커밋 메시지에 들어가 검수자가 `git log -1`로 보고 FAIL한다. 화면 경로는 시작 커밋의 impact-map(구현자가 못 바꿈). Codex 구현(기록 없음)·요약만 고친 수정·main 충돌 해결은 판단하지 않는다.
+- 검수 4종·planner·architect를 허브에서 지웠다(`ecc.lock.json`·지시·ECC.md·CLAUDE.md). build-error-resolver·react-build-resolver는 남긴다(계획 범위 밖). 프로젝트 저장소의 같은 파일과 `uiPaths`는 `@engine-stable` 전환 PR에서 정리한다.
+- 재발 방지: `scripts/orch/tool-rules.test.mjs`(규칙 판단·시작 커밋 화면 경로·기록 없음은 막지 않음), `scripts/engine-callers.test.mjs`(커밋 출력 → PR 본문·수정 댓글 배선, 위반 절이 커밋 메시지에, 뺀 에이전트가 파일·지시에 다시 들어오지 않음), `scripts/orch/tools.test.mjs`(검수 지시에 위반 FAIL 줄, 구현 지시에 필수 규칙).
+
+**구현에서 계획과 달라진 점 (2026-12-11, 허브 PR — 엔진 2.21.0, 14번 순찰 하나로)**
+- 엔진 번호가 밀려 PR6은 2.21.0(14번)과 2.22.0(S5 나머지)로 나눈다. 2.21.0은 순찰의 판단만 옮기고 동작은 그대로다 — 예전 흐름 테스트(`flow.test.mjs`)가 바뀐 기대 3곳(잠자는 wait.yml 없음 2곳, 사람 판단 대기를 중단 시각으로 셈 1곳) 말고는 그대로 통과하는 것이 같은 동작이라는 증거.
+- `scripts/orch/reconcile.mjs`: 타이머 표 `TIMERS`, 규칙 표 `RULES`(R1~R14·P·G1·G2), 읽을 사실을 고르는 `needs()`, 할 일을 정하는 `reconcile()`·`reconcileRepo()`(GitHub 호출·시계 없음). `main.mjs` 순찰은 사실을 모아 예전 처리 함수로 실행만 한다.
+- `wait.yml` 수면을 뺐다: Claude 한도 대기·최종 재검수 대기·plan-next 쉬는 시간 뒤 깨우기는 다음 순찰(R5·R10·G2)이 맡는다. 예전 엔진에 고정된 run이 부를 수 있어 호출 파일 `wait.yml`은 남기고, 본문은 순찰을 바로 깨우고 끝난다. 한도가 풀린 뒤 이어지기까지 최대 순찰 한 번(20분, cron이 밀리면 더)이 늦어질 수 있다 — 2.22.0(S5)의 즉시 깨우기가 줄인다.
+- 중단에 `blockedAt`을 남기고, 사람 판단 대기(P)·pm-unblock 중복 방지가 이 시각을 쓴다(중단 뒤 다른 저장이 30분 시계를 되돌리지 않게). 예전 run은 `updatedAt`.
+- 판정 도우미(`claudeVerdictFor` 등)를 core.mjs로 옮기는 일과 pm-merge의 기다림 2개·cron은 2.22.0으로 미룬다(이번엔 순찰 판단만).
+- 재발 방지: `scripts/orch/reconcile.test.mjs` — 규칙마다 걸리는 예·안 걸리는 예(빠지면 실패), 설명서 순찰 표에 모든 id, 엔진 안 분·밀리초 타이머 상수와 자체 `minutesSince` 금지(잠금·pm-merge·상한 제외), `wait.yml` 디스패치·잡 안 수면 금지, 정해진 워크플로 밖 cron 금지. `engine-callers.test.mjs`의 뺀 에이전트 점검은 git에 기록된 파일만 본다(2.20.0 대체 검수가 작업 폴더의 추적 안 되는 복사본으로 거짓 실패를 냄).
+
+**구현에서 계획과 달라진 점 (2026-12-11, 허브 PR — 엔진 2.22.0, S5 나머지)**
+- 계획의 '다음 일이 생기는 모든 지점에서 바로 디스패치'를 다시 확인해 보니 스텝 통과·수정 푸시·검수 판정·run 종료(기다리던 계획·plan-next)는 이미 그 자리에서 부른다(2.17.0·2.12.0). 남은 구멍만 막는다.
+- R15: 중단 때 관문(일시정지·작업 시간대·자동 모드·Codex/Opus OFF)이 닫혀 PM 진단을 못 불렀으면, 관문이 열린 뒤 첫 순찰이 한 번 부른다(`unblockAt`으로 중단당 한 번). 디스패치가 실패해도 같은 길로 다시 부른다. `blockedAt`이 있는 run(2.21.0 이후 중단)만 — 업그레이드 뒤 예전 중단 run을 한꺼번에 깨우지 않는다.
+- G3: `pm-merge`의 매시 37분 cron을 지우고 순찰(매시 7·27·47분)이 열린 `orch:pm` PR이 있을 때만 부른다. pm-merge의 기다림 2개(Codex 무응답 30분, 대체 검수 재요청 90분)는 `TIMERS`(`pmCodexWaitMin`·`pmReviewRetryMin`)로 옮겼다.
+- CI `workflow_run`에 `pull_requests`가 비어 오면(소유자 토큰 푸시 등) `orch/` 브랜치의 열린 PR을 찾아 판정한다. 이벤트 실행은 PR 번호가 없어도 순찰(`patrol`)과 다른 동시 실행 그룹(`workflow_run`)을 써 순찰에 밀려 취소되지 않는다.
+- '다음 일까지 대기 시간' 회고 지표는 분 대신 횟수로: 순찰이 이벤트가 놓친 일을 이어 가면(R1 다시 판정으로 상태가 바뀜, 회수·다시 맡기기·완료·취소) `🩺 순찰 보충` 로그를 남기고 회고가 `patrol_catch`로 센다. 한 건마다 최대 순찰 간격(20분)만큼 늦었다는 뜻이다. 정확한 분은 이벤트 시각을 알 수 없어 재지 않는다.
+- Claude 한도가 풀린 뒤 이어지기는 여전히 다음 순찰까지 기다린다(잠자는 잡을 다시 두지 않음). 판정 도우미를 core.mjs로 옮기는 일은 동작과 무관해 하지 않는다.
+- 재발 방지: `reconcile.test.mjs`에 R15·G3 걸림·안 걸림 예(설명서 표 대조에 자동 포함), pm-merge 기다림 = `TIMERS`, 동시 실행 그룹 식, 보충 행동이 실제 규칙에서 나오고 로그 문구가 회고 분류와 같음. `flow.test.mjs`에 일시정지 중 중단 → 관문 열린 뒤 순찰이 한 번만 진단, PM PR 있으면 순찰이 pm-merge, PR 빈 CI 실행 → 브랜치로 찾아 반영, 보충 로그 한 번. pm-merge 파일은 타이머 예외 목록과 cron 허용 목록에서 뺐다(다시 넣으면 실패).
+
+**구현에서 계획과 달라진 점 (2026-12-11, 허브 PR — 엔진 2.23.0, S7 스텝 동시 실행)**
+- 엔진 번호가 밀려 PR7은 2.23.0. 스텝 의존은 `after` 대신 `needs`로 쓴다(`after`는 이미 계획 단위 선행 Issue 번호). `needs`가 없으면 바로 앞 스텝을 기다려 예전 계획은 그대로 순서대로 돈다. `paths`·`needs`는 있을 때만 계획에 들어가 계획 해시가 바뀌지 않는다.
+- `ORCH_PARALLEL` 기본은 계획의 2가 아니라 1(끔)이다. 켜는 것은 사용자 결정이고, 시작 때 값을 run에 저장(`parallel`)해 도중에 바뀌지 않는다. 최대 4.
+- 상태: 스텝별 상태는 `lanes[step]`에, run의 `status`·`step`·`pr`은 가장 앞 레인(중단이면 멈춘 레인)을 비춘다. 그래서 PM 진단·상황판·순찰의 예전 코드가 그대로 읽힌다.
+- 동시 저장: 레인 저장은 run 잠금(`refs/orch-lock/run-<n>`, 같은 실행 안에서는 다시 잡기 가능) 안에서 Issue를 다시 읽고 자기 레인 칸만 바꾼다. 두 레인이 같은 순간 통과해도 둘 다 기록되고 다음 스텝은 한 번만 열린다.
+- 충돌: 계획은 '통합 브랜치 기준으로 다시 구현'이었고 그대로 하되 한 번만이다(`conflictRedo`). 두 번째 충돌은 중단 → PM 진단. GitHub의 update-branch는 쓰지 않는다(최종 PR CI가 합친 결과를 확인).
+- 한 레인이 멈추면 run 전체를 중단한다(레인별 중단은 두지 않음 — 사람·PM이 볼 곳이 하나). 재개는 열린 레인 PR을 닫고 남은 레인을 새 시도로.
+- 순찰은 레인마다 같은 규칙(R1~R8·R14)을 돌리고, 실행 중 판단은 실행 제목의 스텝 번호까지 맞춘다(예전 'step 1'이 'step 10'에 걸리던 것도 고침). 새 규칙 L1: 레인이 없는데 끝나지 않은 run은 다음 스텝·최종 PR을 연다.
+- 재발 방지: `core.test.mjs`(paths·needs 검증·해시 유지, 경로 겹침, 같이 열 스텝 표, 레인 구현 지시), `reconcile.test.mjs`(L1 걸림·안 걸림, 설명서 표), `flow.test.mjs`(기본 꺼짐·paths 없는 계획은 순차, 두 레인 → 다음 스텝 → 최종 PR, 동시 통과 둘 다 기록·다음 스텝 한 번(잠금), 충돌 한 번 다시 → 두 번째 중단 → 재개, 한 레인 중단 시 다른 레인 결과 무시·취소 때 레인 PR 모두 닫힘, 실행 제목으로 레인 회수·레인별 순찰·L1), `model.test.ts`(상황판 '지금 1·2번').
+
+**반영 뒤 보강 (2026-12-11, 엔진 2.23.1)**
+- 대체 검수 참고 1: 레인 저장은 잠금 안에서 다시 읽지만 GitHub이 방금 쓴 본문 대신 예전 본문을 돌려주면 덮어쓸 수 있었다. 레인 run 상태에 `rev`를 두고, run 잠금을 풀 때 잠금 기록 메시지에 마지막 rev를 남긴다. 다음 잠금은 그보다 낡은 본문이면 다시 읽고(`ORCH_READ_RETRIES`), 끝내 낡으면 덮어쓰지 않고 멈춰 순찰에 맡긴다.
+- 대체 검수 참고 2: 설명서 8장 설정표에서 `ORCH_PARALLEL`을 상황판 스위치 행에서 빼고 엔진 전용 행으로.
+- 사용자 결정 "켜야지"(병렬 켜기)에 맞춰, 자동 PM(plan-next)·계획 수정(plan-revise)이 모든 스텝에 `paths`·`needs`를 적게 하고 계획 감사는 빠진 스텝을 low로 짚는다. 켰는데 순차면 시작 댓글에 이유.
+- 카나리: 허브 토큰이 시험장에 Issue를 못 써(403) Actions 실패로만 남아 30분 동안 몰랐다. 권한 오류면 기록 Issue에 고칠 곳을 한 번 남기고 다음 차례에 다시 시도.
+- 재발 방지: `lock.test.mjs`(해제 메모 → 다음 잠금), `flow.test.mjs`(낡은 읽기 한 번은 다시 읽고 진행, 끝내 낡으면 덮어쓰지 않음, 시작 댓글 이유), `core.test.mjs`(`parallelWhyNot`), `plan-next.test.mjs`·`plan-revise.test.mjs`(지시문·paths·needs 보존), `canary.test.mjs`(권한 안내).
+
+## PR5 — 문서 자동 생성·조회 캐시 (12번은 상황판 v2.15.0)
 
 1. **10번**: `scripts/gen-docs.mjs`가 엔진 버전·등록 프로젝트 목록 같은 값을 문서의 `<!-- gen:이름 -->` 구간에 써 넣고, `docs.test.ts`는 문장 단언 대신 '구간이 최신과 같음 + 필수 절 존재'만 본다.
-2. **12번**: `src/lib/orch/github.ts` 읽기에 60초 캐시(`revalidate: 60`, '지금 확인'은 우회), Issue·아이디어마다 댓글 조회를 마커 댓글이 필요한 Issue로만 줄이고 동시 호출 수 제한.
+2. **12번** (#467, 상황판 2.15.0): 프로세스 메모리에 저장소별 60초 캐시(`src/lib/orch/repoCache.ts`의 `REPO_CACHE_MS`)를 쓰고, Next.js `revalidate`는 쓰지 않는다. `GET /api/orch?fresh=1`('지금 확인')은 이 캐시와 Codex 실시간 캐시를 우회한다. 같은 인스턴스는 쓰기 직후 캐시를 무효화하고, 응답의 저장소마다 `readAt`(읽은 시각)을 준다. 댓글 0개인 계획·아이디어는 댓글 조회를 생략하고, 댓글 조회는 저장소 한 번 읽기당 동시 4개로 제한한다(`src/lib/orch/github.ts`의 `readPendingPlans`·`readIdeas`가 `createLimiter(4)` 사용 — 대시보드 전체 제한이 아님). 인스턴스가 여러 개면 다른 화면은 최대 60초 늦을 수 있다.
 
 ## PR6 — 엔진 2.19.0 "순찰 하나로" (14번)
 
@@ -84,7 +173,7 @@ _작성: 2026-12-11 PM(Claude). 근거: 구조 진단 문서(2026-12-11), 회고
 
 스텝 통과·수정 푸시·검수 판정·run 종료·선행 계획 완료처럼 다음 일이 생기는 모든 지점에서 순찰을 기다리지 않고 해당 워크플로를 바로 디스패치한다(지금은 검수 판정 이벤트를 놓치거나 cron이 건너뛰어지면 20분~수 시간 대기). 디스패치 실패만 순찰이 받는다. 실행 기록으로 '다음 일까지 대기 시간'을 회고 지표에 넣는다.
 
-## PR7 — 엔진 2.20.0 "스텝 동시 실행" (S7, 마지막)
+## PR7 — 엔진 2.23.0 "스텝 동시 실행" (S7, 마지막)
 
 계획 스텝에 `paths`(건드릴 경로)와 `after`(선행 스텝)를 적을 수 있게 하고, 경로가 겹치지 않고 선행이 끝난 스텝은 동시에 구현·검수한다. 같은 통합 브랜치에 차례로 합치고, 합칠 때 충돌하면 그 스텝만 main 대신 통합 브랜치 기준으로 다시 구현한다. `paths`가 없으면 지금처럼 순서대로. 동시 수는 저장소 변수 `ORCH_PARALLEL`(기본 2).
 

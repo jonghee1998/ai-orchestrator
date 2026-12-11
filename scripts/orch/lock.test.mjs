@@ -1,44 +1,8 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { createLock, parseLockMessage, lockMessage, isStale } from "./lock.mjs";
+import { createLock, parseLockMessage, lockMessage, isStale, parseFreeNote } from "./lock.mjs";
+import { fakeGh } from "./fake-git.mjs";
 
-/** In-memory git refs/commits with GitHub's atomic "create ref or 422" behaviour. */
-function fakeGh() {
-  const refs = { "heads/main": "m0" };
-  const commits = { m0: { sha: "m0", message: "main", tree: { sha: "t0" } } };
-  let seq = 0;
-  const err = (status) => Object.assign(new Error(String(status)), { status });
-  const tick = () => new Promise((r) => setImmediate(r)); // every call is a network round trip: let callers interleave
-  return {
-    refs, commits,
-    async get(p, { allow404 } = {}) {
-      await tick();
-      let m;
-      if ((m = /^\/git\/ref\/(.+)$/.exec(p))) { if (refs[m[1]]) return { object: { sha: refs[m[1]] } }; if (allow404) return null; throw err(404); }
-      if ((m = /^\/git\/commits\/(.+)$/.exec(p))) { if (commits[m[1]]) return commits[m[1]]; if (allow404) return null; throw err(404); }
-      throw err(500);
-    },
-    async post(p, body) {
-      await tick();
-      if (p === "/git/commits") { const sha = `c${++seq}`; commits[sha] = { sha, message: body.message, tree: { sha: body.tree }, parents: (body.parents ?? []).map((x) => ({ sha: x })) }; return { sha }; }
-      if (p === "/git/refs") { const name = body.ref.replace(/^refs\//, ""); if (refs[name]) throw err(422); refs[name] = body.sha; return {}; }
-      throw err(500);
-    },
-    // GitHub: without force, the update must be a fast-forward (the current commit is an ancestor of the new one).
-    async patch(p, body) {
-      await tick();
-      const name = p.replace(/^\/git\/refs\//, "");
-      if (!refs[name]) throw err(422);
-      if (!body.force) {
-        const seen = new Set(); const stack = [body.sha]; let ok = false;
-        while (stack.length) { const x = stack.pop(); if (x === refs[name]) { ok = true; break; } if (seen.has(x)) continue; seen.add(x); for (const q of commits[x]?.parents ?? []) stack.push(q.sha); }
-        if (!ok) throw err(422);
-      }
-      refs[name] = body.sha; return {};
-    },
-    async del(p) { await tick(); const name = p.replace(/^\/git\/refs\//, ""); if (!refs[name]) throw err(422); delete refs[name]; return null; },
-  };
-}
 
 test("lock message round-trips; garbage is null; missing time is stale", () => {
   assert.deepEqual(parseLockMessage(lockMessage("run:1", "2026-12-11T00:00:00Z")), { owner: "run:1", at: "2026-12-11T00:00:00Z" });
@@ -153,4 +117,24 @@ test("a late release racing a reclaim never frees the new owner's lock", async (
       assert.equal(await c.tryAcquire(), true, `lag ${k}: a released first, the lock is simply free`);
     }
   }
+});
+
+test("2.23.1: a release note reaches the next acquirer (run lock rev), and only that acquirer", async () => {
+  assert.deepEqual(parseFreeNote('orch-lock-free {"by":"a","at":"x","note":{"rev":7}}'), { rev: 7 });
+  assert.equal(parseFreeNote('orch-lock-free {"by":"a","at":"x"}'), null);
+  assert.equal(parseFreeNote("orch-lock {\"owner\":\"a\"}"), null);
+  assert.equal(parseFreeNote("orch-lock-free {bad"), null);
+  const gh = fakeGh();
+  const a = createLock(gh, "run-9", { owner: "a" });
+  assert.equal(await a.tryAcquire(), true);
+  assert.equal(a.prevNote, null, "a brand-new lock has no note");
+  assert.equal(await a.release({ note: { rev: 3 } }), true);
+  assert.deepEqual((await a.holder()).note, { rev: 3 });
+  const b = createLock(gh, "run-9", { owner: "b" });
+  assert.equal(await b.tryAcquire(), true);
+  assert.deepEqual(b.prevNote, { rev: 3 }, "b learns the last saved rev");
+  await b.release();
+  const c = createLock(gh, "run-9", { owner: "c" });
+  await c.tryAcquire();
+  assert.equal(c.prevNote, null, "a release without a note leaves none");
 });

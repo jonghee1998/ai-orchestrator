@@ -46,11 +46,16 @@ test("prBody includes the tool line; summary extraction and ECC cell read it bac
   assert.doesNotMatch(C.prBody(5, plan, 1, "s"), /도구 사용/);
 });
 
-test("ECC stage 2: review prompt names review agents; verdict comment keeps tools and still parses", () => {
+test("2.20.0: review prompt no longer names unused review agents but enforces tool-rule violations; verdict comment keeps tools", () => {
   const plan = C.validatePlan({ goal: "g", steps: [{ id: 1, title: "t", task: "x", done_when: ["d"] }] }).plan;
-  const p = C.reviewPrompt(plan, 1, "origin/orch/run-1");
-  for (const a of C.REVIEW_AGENTS) assert.match(p, new RegExp("`" + a + "`"));
-  assert.match(p, /최종 판정은 너 자신이 내린다/);
+  for (const p of [C.reviewPrompt(plan, 1, "origin/orch/run-1"), C.reviewPrompt(plan, 1, "origin/orch/run-1", { reviewer: "codex" })]) {
+    for (const a of ["code-reviewer", "security-reviewer", "typescript-reviewer", "react-reviewer"]) assert.doesNotMatch(p, new RegExp(a));
+    assert.match(p, /## 도구 규칙 위반 \(자동 확인\)` 절이 있으면 FAIL/);
+  }
+  const rp = C.recheckPrompt(plan, [1], "origin/main");
+  assert.doesNotMatch(rp, /code-reviewer/);
+  assert.match(C.implementPrompt(plan, 1), /도구 규칙\(필수, 엔진이 실행 기록으로 확인\)/);
+  assert.match(C.implementPrompt(plan, 1), /impeccable\/SKILL\.md/);
   const SHA = "a".repeat(40);
   const ACT = { login: "github-actions[bot]", id: 41898282, type: "Bot" };
   const tools = "🧰 도구: Task 2 | 스킬: 없음 | 보조 에이전트: `code-reviewer`, `security-reviewer` | 검증 명령: `npm test`";

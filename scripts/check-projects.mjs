@@ -8,8 +8,10 @@ import fs from "node:fs";
 import path from "node:path";
 import crypto from "node:crypto";
 import { fileURLToPath, pathToFileURL } from "node:url";
+import { projectCaller, calleesOf } from "./engine-callers.mjs";
 
 const HUB_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
+const ENGINE_BODY = "engine-"; // 엔진 본문(재사용 워크플로) 파일 이름 앞부분 — 허브에만 있다(2.16.0)
 const AI_RE = /anthropics\/claude-code-action|@openai\/codex|\bcodex exec\b/;
 
 const exists = (p) => fs.existsSync(p);
@@ -56,27 +58,37 @@ export function checkProject(proj, dir, registry, hubRoot = HUB_ROOT) {
   const isHub = proj.role === "hub";
   const eng = registry.engine;
 
-  // E1 엔진 파일·버전
-  const ver = exists(path.join(dir, eng.dir, "VERSION")) ? read(path.join(dir, eng.dir, "VERSION")).trim() : "없음";
+  // E1 엔진 — 2.16.0부터 엔진(scripts/orch)은 허브에만 있다. 프로젝트는 복사본을 두지 않고, 어디서도 scripts/orch를 부르지 않는다.
   const hubVer = read(path.join(hubRoot, eng.dir, "VERSION")).trim();
+  const wfDir = path.join(dir, ".github/workflows");
   if (!isHub) {
-    const d = diffDirs(path.join(hubRoot, eng.dir), path.join(dir, eng.dir));
-    const bad = [...d.missing.map((f) => `없음 ${f}`), ...d.changed.map((f) => `다름 ${f}`), ...d.extra.map((f) => `추가 ${f}`)];
-    if (bad.length) add("E1 엔진", "FAIL", `엔진 ${ver} (허브 ${hubVer}) — ${bad.slice(0, 6).join(", ")}${bad.length > 6 ? ` 외 ${bad.length - 6}개` : ""}`);
-    else add("E1 엔진", "OK", `엔진 ${ver} = 허브`);
+    const e1 = [];
+    if (exists(path.join(dir, eng.dir))) e1.push(`옛 방식 복사본 ${eng.dir}/ 남음 — node scripts/sync-engine.mjs로 호출 파일 방식으로 바꿈`);
+    const users = [...listFiles(wfDir).filter((f) => /\.ya?ml$/.test(f)).map((f) => `.github/workflows/${f}`), "package.json"]
+      .filter((f) => exists(path.join(dir, f)) && /(^|[\s"'/])scripts\/orch\//.test(read(path.join(dir, f))));
+    if (users.length) e1.push(`없어진 ${eng.dir}/를 부르는 파일: ${users.join(", ")} — 허브 엔진 액션(${registry.hub}/${eng.action}@${eng.stableRef})과 $RUNNER_TEMP/orch로 바꿈`);
+    add("E1 엔진", e1.length ? "FAIL" : "OK", e1.length ? e1.join(" / ") : `허브 엔진 ${eng.stableRef} 사용 (허브 main ${hubVer})`);
   } else add("E1 엔진", "OK", `기준 엔진 ${hubVer}`);
 
-  // E2 엔진 워크플로
-  const wfDir = path.join(dir, ".github/workflows");
+  // E2 엔진 워크플로 — 허브: 호출 파일 + 본문(engine-*.yml) + 허브 전용 + 엔진 액션. 프로젝트: 호출 파일이 허브 것을 바꾼 글자와 같고, 본문·허브 전용은 없음.
   const need = isHub ? [...eng.workflows, ...eng.hubOnlyWorkflows] : eng.workflows;
   const wfBad = [];
   for (const f of need) {
     const p = path.join(wfDir, f);
-    if (!exists(p)) wfBad.push(`없음 ${f}`);
-    else if (!isHub && sha(p) !== sha(path.join(hubRoot, ".github/workflows", f))) wfBad.push(`다름 ${f}`);
+    if (!exists(p)) { wfBad.push(`없음 ${f}`); continue; }
+    if (isHub) {
+      for (const c of calleesOf(read(p))) if (!exists(path.join(wfDir, c))) wfBad.push(`본문 없음 ${c}(${f})`);
+    } else {
+      const want = projectCaller(read(path.join(hubRoot, ".github/workflows", f)), { hub: registry.hub, ref: eng.stableRef });
+      if (read(p) !== want) wfBad.push(`다름 ${f}`);
+    }
   }
-  if (!isHub) for (const f of eng.hubOnlyWorkflows) if (exists(path.join(wfDir, f))) wfBad.push(`허브 전용 ${f}`);
-  add("E2 워크플로", wfBad.length ? "FAIL" : "OK", wfBad.length ? wfBad.join(", ") : `엔진 워크플로 ${need.length}개 일치`);
+  if (isHub && !exists(path.join(dir, eng.action, "action.yml"))) wfBad.push(`엔진 액션 없음 ${eng.action}`);
+  if (!isHub) {
+    for (const f of eng.hubOnlyWorkflows) if (exists(path.join(wfDir, f))) wfBad.push(`허브 전용 ${f}`);
+    for (const f of listFiles(wfDir)) if (f.startsWith(ENGINE_BODY)) wfBad.push(`엔진 본문은 허브에만 ${f}`);
+  }
+  add("E2 워크플로", wfBad.length ? "FAIL" : "OK", wfBad.length ? wfBad.join(", ") : `엔진 호출 파일 ${eng.workflows.length}개${isHub ? "·본문" : ` 허브와 일치(@${eng.stableRef})`}`);
 
   // E3 CI
   const ciP = path.join(wfDir, "ci.yml");
@@ -88,19 +100,19 @@ export function checkProject(proj, dir, registry, hubRoot = HUB_ROOT) {
     if (!/^name:\s*ci\s*$/m.test(ci)) miss.push("name: ci 아님");
     if (!/^\s*pull_request:/m.test(ci)) miss.push("pull_request 트리거 없음");
     for (const j of proj.requiredChecks ?? []) if (!jobs.includes(j)) miss.push(`필수 검사 잡 ${j} 없음`);
-    if (!/scripts\/orch\/doc-sync\.mjs/.test(ci)) miss.push("구조 변경 정합성 검사(doc-sync) 없음");
+    if (!/orch\/doc-sync\.mjs/.test(ci)) miss.push("구조 변경 정합성 검사(doc-sync) 없음");
     if (proj.public && !isHub && !/pii-scan\.mjs/.test(ci)) miss.push("공개 저장소인데 개인정보 검사(pii-scan) 없음");
     add("E3 CI", miss.length ? "FAIL" : "OK", miss.length ? miss.join(", ") : `잡 ${jobs.join("·")} / 필수 ${(proj.requiredChecks ?? []).join("·")}`);
   }
 
-  // E4 스위치 준수: 엔진 밖 워크플로가 AI를 부르면 scripts/orch/gate.mjs를 거쳐야 함
+  // E4 스위치 준수: 엔진 밖 워크플로가 AI를 부르면 관문(orch/gate.mjs)을 거쳐야 함
   const engineSet = new Set([...eng.workflows, ...eng.hubOnlyWorkflows]);
   const unguarded = [];
-  for (const f of listFiles(wfDir).filter((f) => /\.ya?ml$/.test(f) && !engineSet.has(f))) {
+  for (const f of listFiles(wfDir).filter((f) => /\.ya?ml$/.test(f) && !engineSet.has(f) && !f.startsWith(ENGINE_BODY))) {
     const y = read(path.join(wfDir, f));
     if (!AI_RE.test(y)) continue;
     const ai = (y.match(new RegExp(AI_RE.source, "g")) ?? []).filter((m) => /claude-code-action|codex exec/.test(m)).length;
-    const gates = (y.match(/scripts\/orch\/gate\.mjs/g) ?? []).length;
+    const gates = (y.match(/orch\/gate\.mjs/g) ?? []).length;
     if (gates === 0 || gates < ai) unguarded.push(`${f}(AI 단계 ${ai}·관문 ${gates})`);
   }
   add("E4 스위치", unguarded.length ? "FAIL" : "OK", unguarded.length ? `상황판 스위치를 안 따르는 AI 워크플로: ${unguarded.join(", ")}` : "엔진 밖 AI 워크플로 모두 관문(gate.mjs) 사용");
