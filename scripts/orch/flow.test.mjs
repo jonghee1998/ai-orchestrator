@@ -1333,3 +1333,34 @@ test("취소했던 B(after A)를 다시 orch:go로 대기열에 넣으면 C(afte
   assert.equal(state(b.number).status, "implementing", "A가 끝나면 B가 시작");
   assert.deepEqual(labels(c.number), ["orch:wait"], "C는 B가 끝날 때까지 계속 대기");
 });
+
+test("engine pin: a run keeps the engine SHA it started with for work and review dispatches; resume re-pins (2.16.0)", async () => {
+  const A = "a".repeat(40), B = "b".repeat(40);
+  const saved = process.env.ORCH_ENGINE_SHA;
+  try {
+    process.env.ORCH_ENGINE_SHA = A;
+    const issue = db.newIssue(plan(1));
+    const n = issue.number;
+    await fire("issues", { action: "labeled", label: { name: "orch:go" }, sender: { login: "o" }, issue });
+    assert.equal(state(n).engineSha, A);
+    assert.equal(db.dispatches.at(-1).engine, A, "implement dispatch carries the pinned SHA");
+    process.env.ORCH_ENGINE_SHA = B;                       // stable moved on while the run is in flight
+    db.refs[C.stepBranch(n, 1)] = sha("c");
+    await publish(n, "implement", 1);
+    const pr = state(n).pr;
+    ciPass(sha("c"));
+    await codexSays(pr, sha("c"), "failed", true);         // Codex unavailable -> Claude fallback review
+    assert.equal(db.reviews.at(-1).engine, A, "fallback review uses the run's engine, not the newer one");
+    assert.equal(state(n).engineSha, A);
+    // stop and resume -> the run picks up the current (fixed) engine
+    await publish(n, "implement", 1, { WORK_RESULT: "failure" });
+    await fire("issues", { action: "labeled", label: { name: "orch:cancel" }, sender: { login: "o" }, issue: db.issues[n] });
+    const m = db.newIssue(plan(1));
+    process.env.ORCH_ENGINE_SHA = "";
+    await fire("issues", { action: "labeled", label: { name: "orch:go" }, sender: { login: "o" }, issue: m });
+    assert.equal(state(m.number).engineSha, null, "no engine SHA (hub-local or older caller) -> no pin");
+    assert.equal(db.dispatches.at(-1).engine, undefined, "no engine input sent to callers that may not accept it");
+  } finally {
+    if (saved === undefined) delete process.env.ORCH_ENGINE_SHA; else process.env.ORCH_ENGINE_SHA = saved;
+  }
+});

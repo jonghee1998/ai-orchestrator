@@ -92,6 +92,8 @@ test("ciVerdict: none / pending / success / failure, excluding own jobs", () => 
   assert.equal(f.result, "failure");
   assert.deepEqual(f.failed, [{ name: "test", url: "u/test" }]);
   assert.equal(C.ciVerdict([run("advance", "in_progress", null)], ["advance"]).result, "none");
+  // 2.16.0: 호출 파일의 재사용 워크플로 잡은 "engine / <잡>" 이름으로 보인다
+  assert.equal(C.ciVerdict([run("engine / advance", "in_progress", null), run("test", "completed", "success")], ["advance"]).result, "success");
 });
 
 test("decide: transitions", () => {

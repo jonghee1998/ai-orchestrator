@@ -26,7 +26,7 @@ const chapter = (n: number, next: number): string | null => section(NEW_PROJECT(
 
 test("docs A: NEW_PROJECT 엔진 설치 구간의 워크플로 목록 = .github/workflows (ci.yml 제외)", () => {
   const actual = fs.readdirSync(path.join(ROOT, ".github/workflows"))
-    .filter((f) => /\.ya?ml$/.test(f) && f !== "ci.yml");
+    .filter((f) => /\.ya?ml$/.test(f) && f !== "ci.yml" && !f.startsWith("engine-")); // engine-*.yml = 허브에만 있는 엔진 본문(2.16.0), 설치하지 않음
   assert.ok(actual.length > 0, "실제 워크플로 목록이 비어 있음");
   const sec = engineSection();
   assert.ok(sec, "NEW_PROJECT.md에서 '2. **엔진 설치**' 구간을 찾지 못함");
@@ -436,7 +436,7 @@ test("docs Q: ORCH_MANUAL 6장 대기열 줄의 워크플로 목록 = orch-usage
       .readdirSync(path.join(ROOT, dir))
       .filter((f) => /\.ya?ml$/.test(f))
       .filter((f) => orchUsageFromYaml(read(`${dir}/${f}`)))
-      .map((f) => f.replace(/\.ya?ml$/, "")),
+      .map((f) => f.replace(/\.ya?ml$/, "").replace(/^engine-/, "")), // 2.16.0: 본문 engine-x.yml의 잡 그룹도 워크플로 x로 센다
   );
   assert.ok(actual.size > 0, "orch-usage 를 쓰는 워크플로가 하나도 없음");
 

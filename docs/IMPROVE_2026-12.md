@@ -57,6 +57,13 @@ _작성: 2026-12-11 PM(Claude). 근거: 구조 진단 문서(2026-12-11), 회고
 3. **11번 sandbox**: orch-sandbox의 정기 실행(`orchestrator.yml` cron, `usage.yml`)을 끄고 카나리 전용으로 둔다(보관하지 않음 — 보관은 사용자에게 묻기).
 4. **3번 Codex 로그인 유지**: 허브 재사용 워크플로 `codex-keepalive`(프로젝트는 주 2회 호출)가 저장소의 암호화 로그인 캐시를 복원만 해서 7일 무사용 삭제를 막는다. 로그인이 없으면 상황판 사람 할 일에 '그 저장소 Codex 로그인 필요'를 남긴다.
 
+**구현에서 계획과 달라진 점 (2026-12-11, 허브 PR)**
+- 엔진 본문 파일 이름은 `engine-<x>.yml`이고, 허브의 `<x>.yml`도 같은 본문을 `./`로 부르는 호출 파일이다(허브·프로젝트가 같은 본문을 씀). `secrets: inherit` 대신 쓰는 비밀값만 이름으로 넘긴다(개인 계정 저장소 간 동작이 문서로 확인되지 않아서).
+- 실행 엔진 고정(`engineSha`)은 run 단위 작업인 구현·검수·최종 동기화(`claude-work`·`claude-review`·`final-sync`, 입력 `engine`)에만 건다. `orchestrator`는 순찰이 여러 run을 한 번에 다루므로 늘 `engine-stable`을 쓴다 — 상태 전환 코드는 이전 run 상태를 읽을 수 있게(하위 호환) 유지한다. 중단된 run을 재개하면 그때 엔진으로 다시 고정한다.
+- CI의 doc-sync·pii-scan과 엔진 밖 AI 워크플로의 gate는 허브 엔진 액션 `.github/actions/orch-engine@engine-stable`(같은 ref의 `scripts/orch`를 `$RUNNER_TEMP/orch`에 둠)으로 부른다.
+- 카나리 상태는 허브 `orch:canary` Issue 표식에 두고, 시험 계획이 시작 신호를 놓치면 15분 간격으로 두 번까지 `orch:go`를 다시 붙인다. 시험장 호출 파일이 아직 `@engine-canary`가 아니면 시험을 열지 않는다.
+- 프로젝트 전환은 저장소마다 PR(`sync-engine` → `ci.yml`·`package.json`·엔진 밖 워크플로 손질): 시험장 → 카나리 통과로 `engine-stable` 생성 → Personal-dashboard·Quant-Auto-Trade·ai-teaching 순.
+
 ## PR3 — 엔진 2.17.0 "Codex 대기열·직접 검수·모델 정책"
 
 1. **7번 잠금**: `orch-usage` concurrency 그룹을 없애고, Codex 로그인을 쓰는 단계 앞뒤에 `scripts/orch/lock.mjs acquire|release`(git ref `refs/orch-lock/codex` 생성 = 원자적 잠금)를 넣는다. 잠금을 못 잡으면 30초 간격으로 기다린다(최대 25분).
