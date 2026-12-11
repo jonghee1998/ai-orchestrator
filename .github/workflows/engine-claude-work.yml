@@ -80,6 +80,7 @@ jobs:
           STEP: ${{ inputs.step }}
           IMPL: ${{ inputs.impl }}
           ORCH_SONNET: ${{ vars.ORCH_SONNET }}
+          ORCH_RUN_CATCHUP: ${{ vars.ORCH_RUN_CATCHUP }}   # 2.82.0: off면 스텝 시작 전 main 따라잡기를 끔
           ORCH_OPUS: ${{ vars.ORCH_OPUS }}
           ORCH_FABLE: ${{ vars.ORCH_FABLE }}
           ORCH_CODEX: ${{ vars.ORCH_CODEX }}
