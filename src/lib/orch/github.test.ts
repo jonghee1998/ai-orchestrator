@@ -149,7 +149,7 @@ M._resolveFilename = function (request: string, ...rest: unknown[]) {
 
 const ADMIN = "test-admin-token-for-route";
 async function withRoute(env: Record<string, string | undefined>, i: PlanIssue, run: (post: (b: unknown, h?: Record<string, string>) => Promise<Response>, g: ReturnType<typeof fakeGitHub>) => Promise<void>, opts: FakeOpts = {}) {
-  const keys = ["ORCH_REPOS", "GITHUB_REPO", "ORCH_GITHUB_TOKEN", "GITHUB_READ_TOKEN", "GITHUB_TOKEN", "CONTROL_ADMIN_TOKEN", "CONTROL_READ_TOKEN", "ORCH_SELF_REPO", "ORCH_CLAUDE_TOKEN"];
+  const keys = ["ORCH_REPOS", "ORCH_REGISTRY", "GITHUB_REPO", "ORCH_GITHUB_TOKEN", "GITHUB_READ_TOKEN", "GITHUB_TOKEN", "CONTROL_ADMIN_TOKEN", "CONTROL_READ_TOKEN", "ORCH_SELF_REPO", "ORCH_CLAUDE_TOKEN"];
   const saved = Object.fromEntries(keys.map((k) => [k, process.env[k]]));
   const savedFetch = globalThis.fetch;
   const g = fakeGitHub(i, [], opts);
@@ -168,7 +168,7 @@ async function withRoute(env: Record<string, string | undefined>, i: PlanIssue, 
     for (const k of keys) if (saved[k] === undefined) delete process.env[k]; else process.env[k] = saved[k];
   }
 }
-const LIVE = { ORCH_REPOS: REPO, ORCH_GITHUB_TOKEN: ENV.ORCH_GITHUB_TOKEN, CONTROL_ADMIN_TOKEN: ADMIN };
+const LIVE = { ORCH_REPOS: REPO, ORCH_REGISTRY: "off", ORCH_GITHUB_TOKEN: ENV.ORCH_GITHUB_TOKEN, CONTROL_ADMIN_TOKEN: ADMIN };
 const approve = { action: "approve", repo: REPO, issue: 7, hash: H };
 
 test("route POST approve: without a session or admin token → 401/403 and zero GitHub calls", async () => {
@@ -918,7 +918,7 @@ type GetRepo = { repo: string; readAt: unknown; plansError: string | null; plans
 type GetBody = { readAt?: unknown; repos: GetRepo[]; codexLive: { ok: boolean } | null };
 type LiveHarness = { get: (q?: string) => Promise<GetBody>; post: (b: unknown) => Promise<Response>; calls: Call[] };
 async function withLive(env: Record<string, string | undefined>, st: LiveState, run: (h: LiveHarness) => Promise<void>) {
-  const keys = ["ORCH_REPOS", "GITHUB_REPO", "ORCH_GITHUB_TOKEN", "GITHUB_READ_TOKEN", "GITHUB_TOKEN", "CONTROL_ADMIN_TOKEN", "CONTROL_READ_TOKEN", "ORCH_SELF_REPO", "ORCH_CLAUDE_TOKEN"];
+  const keys = ["ORCH_REPOS", "ORCH_REGISTRY", "GITHUB_REPO", "ORCH_GITHUB_TOKEN", "GITHUB_READ_TOKEN", "GITHUB_TOKEN", "CONTROL_ADMIN_TOKEN", "CONTROL_READ_TOKEN", "ORCH_SELF_REPO", "ORCH_CLAUDE_TOKEN"];
   const saved = Object.fromEntries(keys.map((k) => [k, process.env[k]]));
   const savedFetch = globalThis.fetch;
   const g = liveGitHub(st);

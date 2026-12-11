@@ -22,7 +22,8 @@
 import { NextResponse } from "next/server";
 import { authorize } from "@/lib/session/guard";
 import { requireRead, NOSTORE } from "../_auth";
-import { configuredRepos, switchChange } from "@/lib/orch/model";
+import { switchChange } from "@/lib/orch/model";
+import { dashboardRepos } from "@/lib/orch/registry";
 import { applySwitchAll } from "@/lib/orch/switchAll";
 import { claudeLive, claudeToken } from "@/lib/orch/liveUsage";
 import { codexLive, pollDeviceLogin, startDeviceLogin } from "@/lib/orch/codexLive";
@@ -35,7 +36,7 @@ export const revalidate = 0;
 export async function GET(req: Request): Promise<Response> {
   const denied = requireRead(req);
   if (denied) return denied;
-  const repos = configuredRepos(process.env);
+  const repos = dashboardRepos(process.env);
   if (!repos.length || !readToken(process.env)) return NextResponse.json({ mode: "unconfigured" }, { headers: NOSTORE });
   const fresh = new URL(req.url).searchParams.get("fresh") === "1";
   const [views, live, codex] = await Promise.all([
@@ -72,7 +73,7 @@ export async function POST(req: Request): Promise<Response> {
 async function handleAction(b: Record<string, unknown>): Promise<Response> {
   if (b?.action === "idea") {
     const repo = typeof b.repo === "string" ? b.repo : "";
-    if (!configuredRepos(process.env).includes(repo)) return NextResponse.json({ error: "unknown_repo" }, { status: 400, headers: NOSTORE });
+    if (!dashboardRepos(process.env).includes(repo)) return NextResponse.json({ error: "unknown_repo" }, { status: 400, headers: NOSTORE });
     const input = checkIdea(b.title, b.body);
     if (!input.ok) return NextResponse.json({ error: input.error }, { status: 400, headers: NOSTORE });
     if (!writeToken(process.env)) return NextResponse.json({ error: "write_unconfigured" }, { status: 503, headers: NOSTORE });
@@ -86,7 +87,7 @@ async function handleAction(b: Record<string, unknown>): Promise<Response> {
     }
   }
   if (b?.action === "refresh-usage") {
-    const repos = configuredRepos(process.env);
+    const repos = dashboardRepos(process.env);
     const [live, codex] = await Promise.all([claudeLive(process.env, true), codexLive(process.env, true)]);
     if (!writeToken(process.env)) {
       if (live?.ok) return NextResponse.json({ ok: true, claudeLive: live, results: [] }, { headers: NOSTORE });
@@ -109,7 +110,7 @@ async function handleAction(b: Record<string, unknown>): Promise<Response> {
   }
   if (b?.action === "approve") {
     const repo = typeof b.repo === "string" ? b.repo : "";
-    if (!configuredRepos(process.env).includes(repo)) return NextResponse.json({ error: "unknown_repo" }, { status: 400, headers: NOSTORE });
+    if (!dashboardRepos(process.env).includes(repo)) return NextResponse.json({ error: "unknown_repo" }, { status: 400, headers: NOSTORE });
     const issue = b.issue;
     if (typeof issue !== "number" || !Number.isSafeInteger(issue) || issue <= 0) return NextResponse.json({ error: "bad_issue" }, { status: 400, headers: NOSTORE });
     if (typeof b.hash !== "string" || !/^[0-9a-f]{16}$/.test(b.hash)) return NextResponse.json({ error: "bad_hash" }, { status: 400, headers: NOSTORE });
@@ -125,7 +126,7 @@ async function handleAction(b: Record<string, unknown>): Promise<Response> {
   }
   if (b?.scope !== undefined) {
     if (b.scope !== "all") return NextResponse.json({ error: "bad_scope" }, { status: 400, headers: NOSTORE });
-    const repos = configuredRepos(process.env);
+    const repos = dashboardRepos(process.env);
     const check = switchChange(b.key, b.value);
     if (!check.ok) return NextResponse.json({ error: check.error }, { status: 400, headers: NOSTORE });
     if (!writeToken(process.env)) return NextResponse.json({ error: "write_unconfigured" }, { status: 503, headers: NOSTORE });
@@ -134,7 +135,7 @@ async function handleAction(b: Record<string, unknown>): Promise<Response> {
     return NextResponse.json({ ok: out.result.ok, results: out.result.results }, { headers: NOSTORE });
   }
   const repo = typeof b?.repo === "string" ? b.repo : "";
-  if (!configuredRepos(process.env).includes(repo)) return NextResponse.json({ error: "unknown_repo" }, { status: 400, headers: NOSTORE });
+  if (!dashboardRepos(process.env).includes(repo)) return NextResponse.json({ error: "unknown_repo" }, { status: 400, headers: NOSTORE });
   const change = switchChange(b.key, b.value);
   if (!change.ok) return NextResponse.json({ error: change.error }, { status: 400, headers: NOSTORE });
   try {
