@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import * as C from "./core.mjs";
-import { retryAt, gate, parkedSection, parseNextPlan, humanBody, readNextState, codexPrompt, claudePrompt, PLAN_MARK, DEFAULT_DAILY_CAP } from "./plan-next.mjs";
+import { retryAt, gate, parkedSection, parseNextPlan, humanBody, readNextState, codexPrompt, claudePrompt, PLAN_MARK, DEFAULT_DAILY_CAP, TITLE_MAX, shortTitle } from "./plan-next.mjs";
 
 const NOW = Date.parse("2026-11-25T03:00:00Z");   // 12:00 KST
 const iss = (n, o = {}) => ({ number: n, state: "open", title: "x", labels: [], body: "", created_at: "2026-11-20T00:00:00Z", ...o });
@@ -53,7 +53,24 @@ test("parseNextPlan: '[plan] …' title line + body with a valid plan block", ()
   assert.equal(parseNextPlan("").ok, false);
   assert.equal(parseNextPlan(planMd("7단계")).ok, false, "title must start with [plan]");
   assert.equal(parseNextPlan("[plan] x\n\nno json").ok, false);
-  assert.equal(parseNextPlan(`[plan] ${"긴".repeat(130)}\n\n\`\`\`json\n${JSON.stringify(PLAN)}\n\`\`\``).ok, false);
+});
+
+test("parseNextPlan (2.82.2): 제목이 길면 버리지 않고 120자 안으로 줄이고 전체 제목은 본문에 남김", () => {
+  // 퀀트 12-11 23:09 실제 제목(약 130자) — 전에는 계획 전체를 버리고 1시간 쉬었다
+  const real = "[plan] 3단계 뉴스·공시: DB의 news·filings를 읽어 종목×거래일 특성 표(건수·급증·감성·최근 공시)를 만드는 읽기 전용 명령 quant.features_daily — 인터넷 없는 테스트·Postgres 테스트와 함께";
+  assert.ok(real.length > TITLE_MAX);
+  const p = parseNextPlan(`${real}\n\n설명\n\n\`\`\`json\n${JSON.stringify(PLAN)}\n\`\`\``);
+  assert.equal(p.ok, true, "긴 제목 때문에 계획을 버리지 않음");
+  assert.ok(p.title.length <= TITLE_MAX, `제목 ${p.title.length}자`);
+  assert.match(p.title, /^\[plan\] 3단계 뉴스·공시: .*…$/);
+  assert.ok(p.body.startsWith(`**전체 제목:** ${real.slice(7)}`), "전체 제목은 본문 첫 줄에");
+  assert.match(p.body, /설명/);
+  const long = parseNextPlan(`[plan] ${"긴".repeat(130)}\n\n\`\`\`json\n${JSON.stringify(PLAN)}\n\`\`\``);
+  assert.equal(long.ok, true, "띄어쓰기 없는 긴 제목도 자름");
+  assert.ok(long.title.length <= TITLE_MAX);
+  assert.equal(shortTitle("[plan] 짧음"), "[plan] 짧음", "짧은 제목은 그대로");
+  assert.equal(parseNextPlan(planMd()).body.includes("전체 제목"), false, "짧으면 본문도 그대로");
+  assert.equal(parseNextPlan(`${"긴".repeat(130)}\n\n\`\`\`json\n${JSON.stringify(PLAN)}\n\`\`\``).ok, false, "[plan]으로 시작 안 하면 여전히 거절");
 });
 
 test("humanBody: header once, dedupe, keep checked items, state marker replaced", () => {
