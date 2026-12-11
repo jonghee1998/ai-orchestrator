@@ -203,14 +203,36 @@ async function readUsageIssue(f: Fetch, token: string, repo: string): Promise<Us
 /** Plans read per repo; each costs one comments request. */
 export const MAX_PENDING_PLANS = 5;
 
-export async function readPendingPlans(f: Fetch, token: string, repo: string): Promise<PendingPlan[]> {
+/** Tiny concurrency limiter: runs at most `max` tasks at once, the rest wait in FIFO order. */
+export function createLimiter(max: number): <T>(fn: () => Promise<T>) => Promise<T> {
+  let active = 0;
+  const queue: (() => void)[] = [];
+  const next = () => {
+    while (active < max && queue.length) {
+      active++;
+      queue.shift()!();
+    }
+  };
+  return <T>(fn: () => Promise<T>) =>
+    new Promise<T>((resolve, reject) => {
+      queue.push(() => {
+        let p: Promise<T>;
+        try { p = Promise.resolve(fn()); } catch (e) { p = Promise.reject(e); }
+        p.then(resolve, reject).finally(() => { active--; next(); });
+      });
+      next();
+    });
+}
+
+export async function readPendingPlans(f: Fetch, token: string, repo: string, limit: ReturnType<typeof createLimiter> = createLimiter(4)): Promise<PendingPlan[]> {
   const issues = (await call(f, token, "GET", `/repos/${repo}/issues?state=open&per_page=30`)) as PlanIssue[];
   const candidates = (Array.isArray(issues) ? issues : [])
     .filter((i) => isPlanCandidate(repo, i) && parsePendingPlan(repo, i, []) !== null)
     .slice(0, MAX_PENDING_PLANS);
   const list = await Promise.all(candidates.map(async (i) => {
     // Limit: only the first page (100 comments) is read; a plan Issue with more comments may show an older review round.
-    const comments = (await call(f, token, "GET", `/repos/${repo}/issues/${i.number}/comments?per_page=100`)) as PlanComment[];
+    if (i.comments === 0) return parsePendingPlan(repo, i, []);
+    const comments = (await limit(() => call(f, token, "GET", `/repos/${repo}/issues/${i.number}/comments?per_page=100`))) as PlanComment[];
     return parsePendingPlan(repo, i, Array.isArray(comments) ? comments : []);
   }));
   return list.filter((p): p is PendingPlan => p !== null);
@@ -219,11 +241,12 @@ export async function readPendingPlans(f: Fetch, token: string, repo: string): P
 /** Ideas read per repo (newest first); each costs one comments request. */
 export const MAX_IDEAS = 15;
 
-export async function readIdeas(f: Fetch, token: string, repo: string): Promise<Idea[]> {
+export async function readIdeas(f: Fetch, token: string, repo: string, limit: ReturnType<typeof createLimiter> = createLimiter(4)): Promise<Idea[]> {
   const issues = (await call(f, token, "GET", `/repos/${repo}/issues?state=all&sort=created&direction=desc&per_page=50`)) as IdeaIssue[];
   const candidates = (Array.isArray(issues) ? issues : []).filter((i) => isIdeaCandidate(repo, i)).slice(0, MAX_IDEAS);
   const list = await Promise.all(candidates.map(async (i) => {
-    const comments = (await call(f, token, "GET", `/repos/${repo}/issues/${i.number}/comments?per_page=100`)) as IdeaComment[];
+    if (i.comments === 0) return parseIdea(repo, i, []);
+    const comments = (await limit(() => call(f, token, "GET", `/repos/${repo}/issues/${i.number}/comments?per_page=100`))) as IdeaComment[];
     return parseIdea(repo, i, Array.isArray(comments) ? comments : []);
   }));
   return list.filter((x): x is Idea => x !== null);
@@ -265,8 +288,9 @@ async function readAiJobs(f: Fetch, token: string, repo: string): Promise<AiJob[
 export async function readRepo(repo: string, env: Env, f: Fetch = fetch): Promise<RepoView> {
   const token = readToken(env);
   const self = isSelfRepo(repo, env);
+  const limit = createLimiter(4);
   const [runs, sw, usage, plans, ideas, roadmap, pending, notes, jobs, retro, homepage] = await Promise.allSettled([
-    readRuns(f, token, repo), readVars(f, token, repo), readUsageIssue(f, token, repo), readPendingPlans(f, token, repo), readIdeas(f, token, repo),
+    readRuns(f, token, repo), readVars(f, token, repo), readUsageIssue(f, token, repo), readPendingPlans(f, token, repo, limit), readIdeas(f, token, repo, limit),
     readRoadmap(f, token, repo), readDeployPending(f, token, repo), readPatchNotes(f, token, repo), readAiJobs(f, token, repo),
     self ? readRetro(f, token, repo) : Promise.resolve(null),
     self ? Promise.resolve(null) : readHomepage(f, token, repo),

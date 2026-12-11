@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import path from "node:path";
 import Module from "node:module";
-import { ArchitectureFormatError, approvePlan, createIdea, GitHubError, readArchitecture, readRepo } from "./github";
+import { ArchitectureFormatError, approvePlan, createIdea, GitHubError, createLimiter, readArchitecture, readRepo } from "./github";
 import { parsePlan, planHash, type PlanComment, type PlanIssue } from "./plans";
 import { ARCH_MAX_BYTES, SELF_REPO, mergedSwitches } from "./model";
 import { cookieName, csrfToken, issueSession } from "../session/session";
@@ -763,4 +763,73 @@ test("readRepo: card link falls back to the repo Website (homepage); ORCH_APP_UR
   const viaEnv = await readRepo("o/web", { ...env, ORCH_APP_URLS: "o/web=앱|https://env.example.invalid" }, fake("https://web.example.invalid"));
   assert.equal(viaEnv.app?.url, "https://env.example.invalid");
   assert.equal((await readRepo("o/web", { ...env, ORCH_SELF_REPO: "o/web" }, fake("https://web.example.invalid"))).app, null);
+});
+
+/** Fake repo for comment-reduction tests: plan/idea Issues with given comments counts; comments answered after a delay. */
+function commentsRepo(plans: Record<string, unknown>[], ideas: Record<string, unknown>[], opts: { failNumber?: number } = {}) {
+  const urls: string[] = [];
+  let inflight = 0, maxInflight = 0;
+  const f = (async (url: string | URL) => {
+    const u = new URL(String(url));
+    const json = (status: number, j: unknown) => new Response(JSON.stringify(j), { status, headers: { "content-type": "application/json" } });
+    const m = /^\/repos\/o\/r\/issues\/(\d+)\/comments$/.exec(u.pathname);
+    if (m) {
+      urls.push(u.pathname);
+      inflight++; maxInflight = Math.max(maxInflight, inflight);
+      await new Promise((r) => setTimeout(r, 15));
+      inflight--;
+      return Number(m[1]) === opts.failNumber ? json(500, { message: "x" }) : json(200, []);
+    }
+    if (u.pathname === "/repos/o/r/issues") {
+      return json(200, u.searchParams.get("state") === "all" ? ideas : plans);
+    }
+    return json(404, { message: "Not Found" });
+  }) as typeof fetch;
+  return { f, urls, max: () => maxInflight };
+}
+const planIss = (n: number, extra: Record<string, unknown> = {}) => ({ ...issue({ number: n }), ...extra });
+const ideaIss = (n: number, extra: Record<string, unknown> = {}) => ({ number: n, title: "[idea] 아이디어 " + n, body: "내용", state: "open", user: { login: "o" }, ...extra });
+
+test("readRepo: comments 0 → no comments request; 2 or missing → one request each (plans and ideas)", async () => {
+  const g = commentsRepo(
+    [planIss(1, { comments: 0 }), planIss(2, { comments: 2 }), planIss(3)],
+    [ideaIss(11, { comments: 0 }), ideaIss(12, { comments: 2 }), ideaIss(13)],
+  );
+  const r = await readRepo(REPO, ENV, g.f);
+  const hits = (n: number) => g.urls.filter((p) => p === `/repos/o/r/issues/${n}/comments`).length;
+  assert.deepEqual([1, 2, 3, 11, 12, 13].map(hits), [0, 1, 1, 0, 1, 1]);
+  assert.equal(r.plansError, null);
+  assert.equal(r.ideasError, null);
+});
+
+test("readRepo: comment requests run at most 4 at a time per read (plans 5 + ideas 15) and reach 4", async () => {
+  const plans = [1, 2, 3, 4, 5].map((n) => planIss(n, { comments: 1 }));
+  const ideas = Array.from({ length: 15 }, (_, k) => ideaIss(100 + k, { comments: 1 }));
+  const g = commentsRepo(plans, ideas);
+  const r = await readRepo(REPO, ENV, g.f);
+  assert.equal(g.urls.length, 20);
+  assert.equal(g.max(), 4);
+  assert.deepEqual(r.ideas.map((i) => i.number), ideas.map((i) => i.number), "candidate order kept");
+});
+
+test("readRepo: one failing comments request fills plansError / ideasError", async () => {
+  const p = commentsRepo([planIss(1, { comments: 1 })], [], { failNumber: 1 });
+  const rp = await readRepo(REPO, ENV, p.f);
+  assert.ok(rp.plansError);
+  const i = commentsRepo([], [ideaIss(11, { comments: 1 })], { failNumber: 11 });
+  const ri = await readRepo(REPO, ENV, i.f);
+  assert.ok(ri.ideasError);
+});
+
+test("createLimiter: runs at most max at once, starts the rest in order", async () => {
+  const limit = createLimiter(2);
+  const order: number[] = [];
+  let active = 0, peak = 0;
+  await Promise.all([0, 1, 2, 3, 4].map((n) => limit(async () => {
+    order.push(n); active++; peak = Math.max(peak, active);
+    await new Promise((r) => setTimeout(r, 5));
+    active--;
+  })));
+  assert.equal(peak, 2);
+  assert.deepEqual(order, [0, 1, 2, 3, 4]);
 });
