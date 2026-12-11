@@ -446,7 +446,7 @@ async function start(run, sender) {
     return;
   }
   // 2.15.1: 취소·완료된 상태는 새 시작과 같다(다시 orch:go를 붙인 계획). 선행 계획 확인·대기열도 처음처럼 거친다.
-  const st = liveState(run.state);
+  let st = liveState(run.state);
   // 먼저 끝나야 하는 계획(plan.after)이 아직 열려 있으면 기다린다. 그 계획이 끝나면(finishRun·cancel) 자동으로 시작한다.
   if (!st && run.plan.after?.length) {
     if (run.plan.after.includes(run.n)) {
@@ -476,6 +476,17 @@ async function start(run, sender) {
     const lock = createLock(gh(), "start", { owner: `${process.env.GITHUB_RUN_ID ?? "local"}:${run.n}`, staleMin: 5 });
     if (!(await lock.acquire({ waitMs: 60_000 }))) return deferStart(run, null, "재개");
     try {
+      // 잠금 전에 읽은 run은 낡았을 수 있다: 같은 대기 run을 다른 run의 끝남·순찰·orch:go가 동시에 재개하려 할 수 있다
+      // (서로 다른 concurrency 그룹). 잠금 안에서 다시 읽어, 그 사이 다른 실행이 이미 재개했으면(중단 라벨이 빠짐·상태가 바뀜) 그만둔다.
+      const fresh = await loadRun(run.n);
+      const names = (fresh?.issue.labels ?? []).map((l) => l.name ?? l);
+      if (!fresh || fresh.issue.state !== "open" || fresh.state?.status !== "blocked" || !names.includes(C.LABELS.blocked) ||
+          (fresh.state?.updatedAt ?? null) !== (run.state?.updatedAt ?? null)) {
+        log(`resume #${run.n}: skipped — already resumed or closed by another run`);
+        return;
+      }
+      run = fresh;
+      st = liveState(fresh.state);
       const busy = await activeRuns(run.n);
       if (busy.length) return await deferStart(run, busy, "재개");
       await setLabels(run.n, [C.LABELS.run], [C.LABELS.blocked, C.LABELS.wait]);

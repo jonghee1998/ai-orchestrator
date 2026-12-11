@@ -1497,6 +1497,25 @@ test("auto mode: two deferred resumes of recent stops do not wait on each other 
   });
 });
 
+test("auto mode: the same waiting stopped run resumed by two runs at once is resumed once (fresh read inside the start lock, 2.23.5)", async () => {
+  await withSwitches({ ORCH_AUTO: "on" }, async () => {
+    closeOthers();
+    const a = await blockedRun();
+    const c = db.newIssue(plan(1));
+    await goAgain(c);
+    await goAgain(a);
+    assert.ok(labels(a.number).includes("orch:wait"));
+    const before = db.dispatches.length;
+    // c ends while a patrol and a fresh orch:go on a all try to resume a at the same moment
+    db.issues[c.number].state = "closed";
+    await Promise.all([fire("schedule", {}), fire("schedule", {}), goAgain(a)]);
+    assert.notEqual(state(a.number).status, "blocked");
+    const mine = db.dispatches.slice(before).filter((d) => Number(d.issue) === a.number && d.mode === "implement");
+    assert.equal(mine.length, 1, "Step re-implement dispatched exactly once");
+    assert.equal(db.comments[a.number].filter((m) => m.body.includes("▶️ 재개: Step")).length, 1, "one resume notice");
+  });
+});
+
 test("manual mode (auto off): resumes are not queued", async () => {
   const a = db.newIssue(plan(1));
   await fire("issues", { action: "labeled", label: { name: "orch:go" }, sender: { login: "o" }, issue: a });
