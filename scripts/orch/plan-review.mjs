@@ -176,7 +176,7 @@ async function prepare() {
   const issue = await gh.get(`/issues/${n}`);
   const comments = await gh.all(`/issues/${n}/comments?per_page=100`);
   const memo = C.codexLimitMemo(await gh.get(`/labels/${encodeURIComponent(C.CODEX_LIMIT_LABEL)}`, { allow404: true }).catch(() => null));
-  const d = decide({ issue, comments, env, hasCodexKey: Boolean(env.CODEX_AUTH_KEY), codexLimitedUntil: memo });
+  const d = decide({ issue, comments, env, hasCodexKey: C.hasCodexKey(env), codexLimitedUntil: memo });
   if (d.skip) { console.log(`[plan-review] skip #${n}: ${d.reason}`); setOutput("skip", "true"); setOutput("reason", d.reason); return; }
   const prompt = reviewPrompt({ plan: d.plan, round: d.round, previous: d.previous, reviewer: d.reviewer });
   const claudePrompt = reviewPrompt({ plan: d.plan, round: d.round, previous: d.previous, reviewer: "claude" });
@@ -191,7 +191,7 @@ async function gate() {
   const n = Number(env.ISSUE);
   const issue = await gh.get(`/issues/${n}`);
   const comments = await gh.all(`/issues/${n}/comments?per_page=100`);
-  const d = decide({ issue, comments, env, hasCodexKey: Boolean(env.CODEX_AUTH_KEY) });
+  const d = decide({ issue, comments, env, hasCodexKey: C.hasCodexKey(env) });
   console.log(`[plan-review] gate #${n}: ${d.skip ? `skip — ${d.reason}` : `round ${d.round}`}`);
   setOutput("run", d.skip ? "false" : "true");
 }

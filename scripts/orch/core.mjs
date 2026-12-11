@@ -1080,3 +1080,10 @@ export function resolvePatchNotes(text) {
   idx.forEach((i, k) => { out[i] = entries[k]; });
   return out.join("\n");
 }
+
+// 2.48.0: Codex 로그인 열쇠는 값을 넘기지 않고 "있다/없다"(ORCH_HAS_CODEX_KEY=yes|no)만 넘긴다.
+// 실제 값은 로그인 파일을 여는 단계(openssl)에만 들어간다. 옛 방식(값 자체)도 읽는다.
+export function hasCodexKey(env) {
+  if (env.ORCH_HAS_CODEX_KEY === "yes" || env.ORCH_HAS_CODEX_KEY === "no") return env.ORCH_HAS_CODEX_KEY === "yes";
+  return Boolean(env.CODEX_AUTH_KEY);
+}
