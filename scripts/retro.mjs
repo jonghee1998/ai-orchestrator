@@ -14,6 +14,7 @@ import { client } from "./orch/github.mjs";
 import { decideGate } from "./orch/gate.mjs";
 import { readUsage } from "./orch/usage.mjs";
 import { loadToolUsage, unusedSection } from "./orch/tool-usage.mjs";
+import { patrolRepos } from "./keeper.mjs";
 
 export const RETRO_LABEL = "orch:retro";
 const MARK_RE = /<!-- orch-retro:v1 (\{[^<>\n]*\}) -->/;
@@ -114,6 +115,60 @@ export function totals(repos) {
   return t;
 }
 
+// ---------------------------------------------------------------- patrol runs (2.26.1)
+
+/** 순찰 예정 횟수: orchestrator.yml schedule cron '7,27,47 * * * *' = 하루 72번. 지킴이(repository_dispatch)는 그 보충. */
+export const PATROL_PER_DAY = 72;
+const PATROL_EVENTS = { schedule: "scheduled", repository_dispatch: "dispatched" };
+const FAILED = new Set(["failure", "startup_failure", "timed_out"]);
+const CANCELLED = new Set(["cancelled", "skipped"]);
+
+/**
+ * 한 저장소의 orchestrator.yml 실행 → 순찰 집계. since 이상·until 미만, schedule·repository_dispatch 만 센다.
+ * 하루 구간은 since(일요일 01:00 KST)부터 24시간씩. 진행 중 실행은 개수에만 들어가고 결과(성공·실패·취소)에는 안 들어간다.
+ */
+export function summarizePatrol(repo, runs, since, until) {
+  const s = Date.parse(since), u = Date.parse(until);
+  const n = Math.max(0, Math.ceil((u - s) / DAY));
+  const days = Array.from({ length: n }, (_, i) => ({ start: new Date(s + i * DAY).toISOString(), ok: 0 }));
+  const p = { repo, scheduled: 0, dispatched: 0, success: 0, failed: 0, cancelled: 0, days, shortDays: [], failLinks: [] };
+  for (const r of runs ?? []) {
+    const key = PATROL_EVENTS[r?.event];
+    const t = Date.parse(r?.created_at);
+    if (!key || !(t >= s && t < u)) continue;
+    p[key]++;
+    if (r.status !== "completed") continue;
+    if (r.conclusion === "success") { p.success++; days[Math.floor((t - s) / DAY)].ok++; }
+    else if (FAILED.has(r.conclusion)) { p.failed++; if (r.html_url && p.failLinks.length < 5) p.failLinks.push(r.html_url); }
+    else if (CANCELLED.has(r.conclusion)) p.cancelled++;
+  }
+  p.shortDays = days.filter((d) => d.ok < PATROL_PER_DAY / 2).map((d) => d.start);
+  return p;
+}
+
+const kstMD = (iso) => { const d = new Date(Date.parse(iso) + KST); return `${d.getUTCMonth() + 1}/${d.getUTCDate()}`; };
+const cell = (v) => String(v ?? "").replace(/[|<>\n]/g, " ");
+
+/** 회고 본문의 순찰 표. 예전 저장 데이터(patrol 없음)나 빈 배열이면 생략한다. */
+export function patrolSection(patrol) {
+  if (!Array.isArray(patrol) || !patrol.length) return "";
+  const rows = patrol.map((p) => {
+    if (p.error) return `| ${cell(p.repo)} | 읽기 실패 |  |  |  |`;
+    const short = p.partial ? "판정 보류" : p.shortDays?.length ? p.shortDays.map(kstMD).join(", ") : "없음";
+    return `| ${cell(p.repo)}${p.partial ? " (일부만 집계)" : ""} | ${p.scheduled} | ${p.dispatched} | ${p.success} / ${p.failed} / ${p.cancelled} | ${short} |`;
+  });
+  const fails = patrol.filter((p) => !p.error && p.failLinks?.length)
+    .map((p) => `- 실패 실행 (${cell(p.repo)}): ${p.failLinks.map((url, i) => `[${i + 1}](${String(url).replace(/[\s()<>]/g, "")})`).join(" ")}`);
+  return [
+    `### 순찰 실행 (하루 ${PATROL_PER_DAY}번 예정)`,
+    `하루 = 일요일 01:00 KST 부터 24시간씩(날짜는 구간이 시작하는 KST 날짜, 01:00 시작). 부족한 날 = 정기+지킴이 합쳐 완료·성공한 실행이 ${PATROL_PER_DAY / 2}번 미만인 날.`,
+    "",
+    "| 저장소 | 정기 | 지킴이 | 성공 / 실패 / 취소 | 부족한 날 |", "|---|---|---|---|---|",
+    ...rows,
+    ...(fails.length ? ["", ...fails] : []),
+  ].join("\n");
+}
+
 // ---------------------------------------------------------------- state
 
 export function readState(body) {
@@ -181,7 +236,7 @@ const ROLE_GUIDE = [
   "- PM(Claude): 계획 작성·감사 라운드·계획 수정·다음 계획·인수인계 문서. 지표: planAuditRounds/plansAudited, 감사 3라운드 비율.",
   "- 구현(Sonnet·Opus·Fable·Codex 대체): 지표: fix_round(모델별 fixModels), verify_fail_ci·verify_fail_review와 이유, empty_run.",
   "- 검수(Codex 기본, Opus 대체): fallback_review(Codex 못 써서 Opus 대체), recheck_fail.",
-  "- 운영(엔진·사람): blocked, conflict·conflict_blocked(최종 PR 충돌), limit_hold(한도 대기), user_merge_wait(사람 반영 대기), patrol_catch(이벤트를 놓쳐 순찰이 이어 간 일 — 한 건마다 최대 순찰 간격만큼 늦음), checkProjects(문서·엔진 버전 점검 결과).",
+  "- 운영(엔진·사람): blocked, conflict·conflict_blocked(최종 PR 충돌), limit_hold(한도 대기), user_merge_wait(사람 반영 대기), patrol_catch(이벤트를 놓쳐 순찰이 이어 간 일 — 한 건마다 최대 순찰 간격만큼 늦음), checkProjects(문서·엔진 버전 점검 결과), patrol(저장소별 정기 cron·지킴이 repository_dispatch 순찰 실행 수, 성공·실패·취소, 하루 72번 예정의 절반 미만인 날 shortDays).",
   "## 판단 기준",
   "- 숫자와 링크가 있는 것만 병목으로 쓴다. 한두 건이면 '관찰'로만 적는다.",
   "- 개선안은 구체적으로: 어떤 파일·규칙·워크플로를 어떻게 바꾸는지, 기대 효과. 프롬프트·모델 선택 규칙·워크플로는 제안만 한다(직접 고치지 않음).",
@@ -278,6 +333,8 @@ export function reportBody({ data, state, claude, codex, runUrl, ideas }) {
     "### 지표 (전체)",
     metricsTable(t),
     "",
+    patrolSection(data.metrics.patrol),
+    "",
     "<details><summary>저장소별 지표</summary>\n",
     ...data.metrics.repos.map((r) => `- **${r.repo}**${r.error ? ` (${r.error})` : ""}${r.partial ? " (일부만 집계: Issue·PR 1000개 초과)" : ""}: 시작 ${r.runsStarted} · 완료 ${r.runsDone} · 감사 ${r.planAuditRounds} · ${Object.entries(r.events).map(([k, v]) => `${k} ${v}`).join(" · ") || "사건 없음"}${Object.keys(r.fixModels).length ? ` · 수정 모델 ${Object.entries(r.fixModels).map(([k, v]) => `${k} ${v}`).join(", ")}` : ""}`),
     data.metrics.checkProjects ? `\n점검(check-projects): ${data.metrics.checkProjects}` : "",
@@ -311,6 +368,37 @@ async function loadRepo(token, repo, since, until) {
   const m = summarizeRepo(repo, items, since, until);
   if (items.length >= 1000) m.partial = true;
   return m;
+}
+
+/** 한 저장소의 순찰 실행(orchestrator.yml의 schedule·repository_dispatch, 기간 안). gh.all은 10쪽(1000개)까지라 닿으면 partial. */
+async function loadPatrol(token, repo, since, until) {
+  const gh = client(token, repo);
+  const created = encodeURIComponent(`${since}..${until}`);
+  const runs = [];
+  let partial = false;
+  for (const event of Object.keys(PATROL_EVENTS)) {
+    const got = await gh.all(`/actions/workflows/orchestrator.yml/runs?event=${event}&created=${created}`);
+    if (got.length >= 1000) partial = true;
+    runs.push(...got);
+  }
+  const p = summarizePatrol(repo, runs, since, until);
+  if (partial) p.partial = true;
+  return p;
+}
+
+/** 순찰 대상 저장소(시험장 제외) 순서대로 순찰 집계. 한 저장소가 실패해도 나머지는 계속한다(로그에는 상태 코드만). */
+export async function collectPatrol(token, registry, since, until, log = console.log) {
+  const out = [];
+  for (const repo of patrolRepos(registry)) {
+    try { out.push(await loadPatrol(token, repo, since, until)); }
+    catch (e) { log(`[retro] patrol ${repo}: ${e?.status ?? "오류"}`); out.push({ repo, error: "순찰 기록 읽기 실패" }); }
+  }
+  return out;
+}
+
+/** prepare가 저장하는 회고 데이터(retro-data.json). */
+export function buildRetroData(w, { repos, checkProjects, toolUsage, patrol }) {
+  return { ...w, metrics: { total: totals(repos), repos, checkProjects, patrol }, toolUsage };
 }
 
 const env = process.env;
@@ -368,7 +456,8 @@ async function prepare() {
     setOutput("wake", !p.done && p.wake && p.wake !== state?.wake ? p.wake : "");
     return;
   }
-  const projects = JSON.parse(fs.readFileSync("docs/projects.json", "utf8")).projects.map((x) => x.repo);
+  const registry = JSON.parse(fs.readFileSync("docs/projects.json", "utf8"));
+  const projects = registry.projects.map((x) => x.repo);
   const repos = [];
   for (const r of projects) {
     try { repos.push(await loadRepo(env.GITHUB_TOKEN, r, w.since, w.until)); } catch (e) { console.log(`[retro] ${r}: ${e.status ?? e.message}`); repos.push({ repo: r, error: "읽기 실패", runsStarted: 0, runsDone: 0, planAuditRounds: 0, plansAudited: 0, events: {}, fixModels: {}, reasons: [], links: {} }); }
@@ -380,7 +469,9 @@ async function prepare() {
   for (const r of projects) {
     try { toolUsage.push(await loadToolUsage(env.GITHUB_TOKEN, r, now)); } catch (e) { console.log(`[retro] tools ${r}: ${e.status ?? e.message}`); toolUsage.push({ repo: r, error: "도구 기록 읽기 실패" }); }
   }
-  const data = { ...w, metrics: { total: totals(repos), repos, checkProjects }, toolUsage };
+  // 2.26.1: 순찰 실행 수(정기 cron·지킴이) — 시험장 제외, keeper.mjs patrolRepos와 같은 대상.
+  const patrol = await collectPatrol(env.GITHUB_TOKEN, registry, w.since, w.until);
+  const data = buildRetroData(w, { repos, checkProjects, toolUsage, patrol });
   fs.writeFileSync(path.join(tmp(), "retro-data.json"), JSON.stringify(data));
   fs.writeFileSync(path.join(tmp(), "retro-codex-prompt.md"), codexPrompt(data));
   fs.writeFileSync(path.join(tmp(), "retro-schema.json"), JSON.stringify(CODEX_SCHEMA));
