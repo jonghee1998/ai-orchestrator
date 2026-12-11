@@ -384,6 +384,7 @@ Vercel 자동 배포는 꺼져 있습니다(`vercel.json`). 무료 플랜의 하
 - 빌드 확인: Vercel 빌드가 성공했는지는 Vercel 대시보드 → `ai-orchestrator` → Deployments에서 확인합니다.
 - 지금 바로 배포하려면 GitHub 앱 → Actions → `deploy` → **Run workflow**를 누릅니다(기본값이 강제 배포).
 - 기준 개수는 저장소 변수 `ORCH_DEPLOY_EVERY`로 바꿀 수 있습니다(기본 10).
+- 실행 요약: 태그 `prod-deployed`가 있으면 "마지막 배포 이후 업데이트 N개 / 기준 M개", 없으면 "첫 배포: … 기준을 잡아요"로 적습니다(상황판 2.73.0 전에는 태그가 없을 때도 업데이트 M개라고 잘못 적었음). 재발 방지: `scripts/deploy-workflow.test.mjs`가 이 단계를 실제로 돌려 확인합니다.
 - 한 번만 설정하면 됩니다: Vercel → `ai-orchestrator` → Settings → Git → **Deploy Hooks**에서 이름 `orch`, 브랜치 `main`으로 만들고, 나온 URL을 GitHub 저장소 Settings → Secrets and variables → Actions → **New repository secret** `VERCEL_DEPLOY_HOOK`에 넣습니다.
 - 배포 전 화면은 각 PR의 CI `screens` 스크린샷(Artifacts)으로 확인합니다.
 
