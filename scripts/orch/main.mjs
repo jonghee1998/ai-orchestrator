@@ -719,7 +719,9 @@ async function pendingDeps(after) {
   for (const d of after ?? []) {
     const r = await loadRun(d);
     if (!r || r.issue.state !== "open") continue;
-    if (["done", "cancelled"].includes(r.state?.status)) continue;
+    // 다시 orch:go를 받아 대기열(orch:wait)에 있는 계획은 저장된 상태가 취소·완료여도 아직 안 끝난 것으로 본다(2.15.1).
+    const queued = (r.issue.labels ?? []).some((l) => (l.name ?? l) === C.LABELS.wait);
+    if (!queued && ["done", "cancelled"].includes(r.state?.status)) continue;
     open.push(d);
   }
   return open;
