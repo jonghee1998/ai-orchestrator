@@ -1129,7 +1129,7 @@ async function ensureKeeper() {
 async function stalePlans() {
   const plans = (await gh().all("/issues?state=open")).filter((i) => !i.pull_request && String(i.title ?? "").startsWith("[plan]"));
   for (const issue of plans) {
-    if (R.stalePlan({ auto: SW().auto, issue, owner: OWNER, autoMark: AUTO_PLAN_MARK, hash: "x", next: { next: "go" } }) === null) continue;   // 싼 판정 먼저(댓글 읽기 전)
+    if (!R.stalePlanCandidate({ auto: SW().auto, issue, owner: OWNER, autoMark: AUTO_PLAN_MARK })) continue;   // 싼 판정 먼저(댓글 읽기 전) — 가장 짧은 시간 기준으로(2.82.1)
     const comments = await gh().all(`/issues/${issue.number}/comments?per_page=100`);
     const reviews = previousReviews(comments);
     const last = reviews.at(-1);
@@ -1141,6 +1141,7 @@ async function stalePlans() {
       hash: plan ? planHash(plan) : null,
       next: last && ["OK", "REVISE"].includes(last.verdict) ? autoNext({ review: last, round: last.round, auto: true, plan }) : null,   // 실패한 감사(ERROR)는 판정이 아님 — plan-review 실행처럼 next 없음
       roundsLeft: reviews.length < MAX_ROUNDS && !(last && plan && reviews.length >= roundCap(plan, last.findings, last.verdict)),
+      reviseFailed: !!last && R.reviseNoted(comments, OWNER, last.round),
     });
     if (!a) continue;
     const n = issue.number;
