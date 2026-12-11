@@ -1,0 +1,136 @@
+// 설정 점검 (엔진 2.23.7). 2026-12-11 사용자 결정: 새 프로젝트 설정(Secret·main 보호 규칙)은 지금처럼 사람이 직접 넣는다.
+// 대신 빠진 것을 순찰이 찾아 고칠 곳 링크와 함께 알린다 — 빠진 Secret은 AI 단계가 실패로만 드러나고,
+// 빠진 필수 검사는 검사가 안 끝난 PR도 반영될 수 있어 아무도 모른 채 남는다(퀀트 main은 test만 필수였음).
+//
+// 무엇을 보나(모두 읽기만, 라벨만 직접 만듦):
+//   1) Secret 있음: 호출 파일이 check_secrets: true 를 넘기면 엔진 워크플로가 값 대신 있음/없음만 env로 준다(값은 절대 안 넘김).
+//      예전 호출 파일(넘기지 않음)은 '모름'으로 두고 알리지 않는다.
+//   2) main 보호 규칙: 허브 docs/projects.json에 있는 저장소만. 삭제 막기·강제 푸시 막기·requiredChecks가 필수 검사에 다 있는지.
+//   3) 엔진 라벨: 없으면 만든다(사람에게 묻지 않음).
+// 문제가 있으면 orch:setup Issue 하나를 열거나 고치고, 다 고쳐지면 닫는다. 확인을 못 한 항목은 알리지도, 닫지도 않는다.
+
+export const SETUP_LABEL = "orch:setup";
+export const SETUP_MARK = "<!-- orch-setup-check -->";
+export const HUB = "jonghee1998/ai-orchestrator";
+
+/** 엔진이 쓰는 라벨과 색. ensureLabels(시작)와 이 점검(순찰)이 같은 목록을 쓴다. */
+export const ENGINE_LABELS = {
+  "orch:go": "0e8a16", "orch:cancel": "b60205", "orch:run": "1d76db",
+  "orch:blocked": "d93f0b", "orch:done": "5319e7", "orch:wait": "fbca04",
+};
+
+/** env의 "yes"/"no" → true/false, 그 밖(예전 호출 파일이라 비어 있음) → null(모름). */
+export function readSecretFlags(env = process.env) {
+  const f = (v) => (v === "yes" ? true : v === "no" ? false : null);
+  const claude = f(env.ORCH_HAS_CLAUDE_TOKEN), codexKey = f(env.ORCH_HAS_CODEX_KEY);
+  return claude == null && codexKey == null ? null : { claude, codexKey };
+}
+
+/** GET /rules/branches/main 결과에서 삭제 막기·강제 푸시 막기·필수 검사 이름. */
+export function readRules(rules) {
+  const list = Array.isArray(rules) ? rules : [];
+  const checks = new Set();
+  for (const r of list) {
+    if (r.type !== "required_status_checks") continue;
+    for (const c of r.parameters?.required_status_checks ?? []) checks.add(c.context);
+  }
+  return {
+    deletion: list.some((r) => r.type === "deletion"),
+    forcePush: list.some((r) => r.type === "non_fast_forward"),
+    checks: [...checks],
+  };
+}
+
+/**
+ * 알릴 문제 목록(없으면 []). 사람에게 보일 문장 — 무엇이 빠졌고, 없으면 무슨 일이 생기고, 어디서 고치는지(링크).
+ * secrets: readSecretFlags 결과(null = 모름), codex: Codex 스위치, entry: 허브 목록의 이 저장소(null = 목록에 없음),
+ * rules: readRules 결과(null = 못 읽음).
+ */
+export function setupProblems({ repo, secrets = null, codex = true, entry = null, rules = null }) {
+  const out = [];
+  const secretLink = `https://github.com/${repo}/settings/secrets/actions/new`;
+  if (secrets?.claude === false) {
+    out.push(`Secret \`CLAUDE_CODE_OAUTH_TOKEN\`이 없습니다. 없으면 AI 구현·검수가 실패합니다. 컴퓨터에서 \`claude setup-token\`으로 만든 값을 이름 \`CLAUDE_CODE_OAUTH_TOKEN\`으로 넣어 주세요: ${secretLink}`);
+  }
+  if (codex && secrets?.codexKey === false) {
+    out.push(`Secret \`CODEX_AUTH_KEY\`가 없습니다. 없으면 Codex 대신 Opus가 검수합니다. 20자 이상 아무 문자열을 이름 \`CODEX_AUTH_KEY\`로 넣고(${secretLink}), codex-login을 한 번 실행해 주세요: https://github.com/${repo}/actions/workflows/codex-login.yml`);
+  }
+  if (entry && rules) {
+    const miss = [];
+    if (!rules.deletion) miss.push("main 삭제 막기(Restrict deletions)");
+    if (!rules.forcePush) miss.push("강제 푸시 막기(Block force pushes)");
+    const checks = (entry.requiredChecks ?? []).filter((c) => !rules.checks.includes(c));
+    if (checks.length) miss.push(`필수 검사 ${checks.map((c) => `\`${c}\``).join("·")}(Require status checks to pass)`);
+    if (miss.length) out.push(`main 보호 규칙에 ${miss.join(", ")}이 빠졌습니다. 빠진 검사가 끝나기 전에도 PR이 반영될 수 있습니다. 고치는 곳: https://github.com/${repo}/settings/rules`);
+  }
+  return out;
+}
+
+/** 허브 목록에서 이 저장소 항목. 대소문자 무시. 제외 목록(excluded)·없는 저장소는 null. */
+export function registryEntry(registry, repo) {
+  const all = [...(registry?.projects ?? [])];
+  return all.find((p) => String(p.repo).toLowerCase() === String(repo).toLowerCase()) ?? null;
+}
+
+/** 엔진 라벨 중 없는 것을 만든다. 목록을 못 읽으면 건너뛴다. 만든 이름 목록. */
+export async function ensureEngineLabels({ gh, log = console.log }) {
+  let have;
+  try { have = new Set(((await gh.get("/labels?per_page=100")) ?? []).map((l) => l.name)); }
+  catch (e) { log(`setup check: label list failed: ${e.message}`); return []; }
+  const made = [];
+  for (const [name, color] of Object.entries(ENGINE_LABELS)) {
+    if (have.has(name)) continue;
+    try { await gh.post("/labels", { name, color }); made.push(name); }
+    catch (e) { if (e.status === 422) continue; log(`setup check: label ${name} failed: ${e.message}`); }
+  }
+  if (made.length) log(`setup check: labels created ${made.join(", ")}`);
+  return made;
+}
+
+/** 허브 목록(docs/projects.json)을 읽는다. 못 읽으면 null. */
+async function loadRegistry(gh) {
+  const f = await gh.get(`/repos/${HUB}/contents/docs/projects.json?ref=main`);
+  return JSON.parse(Buffer.from(f.content ?? "", "base64").toString("utf8"));
+}
+
+/**
+ * 순찰용(G5). 문제가 있으면 orch:setup Issue 하나를 열거나 고치고, 확인한 항목이 모두 괜찮으면 닫는다.
+ */
+export async function checkSetup({ gh, repo, codex = true, env = process.env, log = console.log }) {
+  await ensureEngineLabels({ gh, log });
+  const secrets = readSecretFlags(env);
+  let entry = null, rules = null, unsure = false;
+  try { entry = registryEntry(await loadRegistry(gh), repo); }
+  catch (e) { unsure = true; log(`setup check: registry read failed: ${e.message}`); }
+  if (entry) {
+    try { rules = readRules(await gh.get("/rules/branches/main")); }
+    catch (e) { unsure = true; log(`setup check: rules read failed: ${e.message}`); }
+  }
+  // Secret 모름(예전 호출 파일)은 unsure로 치지 않는다 — 그 호출 파일로는 Secret 문제를 연 적도 없으니 닫는 데 걸림이 아니다.
+  const problems = setupProblems({ repo, secrets, codex, entry, rules });
+  let open;
+  try { open = (await gh.get(`/issues?labels=${encodeURIComponent(SETUP_LABEL)}&state=open&per_page=10`)) ?? []; }
+  catch (e) {
+    for (const p of problems) console.log(`::warning::설정 점검: ${p}`);
+    log(`setup issue lookup failed, skip: ${e.message}`);
+    return { problems, unsure };
+  }
+  const mine = open.find((i) => !i.pull_request && String(i.body ?? "").includes(SETUP_MARK));
+  if (!problems.length) {
+    // 목록·규칙을 못 읽었으면 닫지 않는다 — 일시 오류로 경고를 닫았다 다시 열지 않게(G4와 같은 원칙).
+    if (mine && !unsure) await gh.patch(`/issues/${mine.number}`, { state: "closed" }).catch((e) => log(`setup issue close failed: ${e.message}`));
+    return { problems, unsure };
+  }
+  for (const p of problems) console.log(`::warning::설정 점검: ${p}`);
+  const body = `${SETUP_MARK}\n엔진 순찰이 이 저장소 설정을 확인했습니다. 아래를 고치면 다음 순찰(20분 안)이 이 Issue를 닫습니다.\n\n${problems.map((p) => `- ${p}`).join("\n")}`;
+  try {
+    if (mine) { if (mine.body !== body) await gh.patch(`/issues/${mine.number}`, { body }); }
+    else {
+      try { await gh.post("/labels", { name: SETUP_LABEL, color: "fbca04", description: "엔진 설정 점검" }); } catch (e) { if (e.status !== 422) throw e; }
+      await gh.post("/issues", { title: "[설정] 빠진 설정 점검", body, labels: [SETUP_LABEL] });
+    }
+  } catch (e) {
+    log(`setup issue failed: ${e.message}`);
+  }
+  return { problems, unsure };
+}

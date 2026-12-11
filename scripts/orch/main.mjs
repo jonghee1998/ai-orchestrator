@@ -15,6 +15,7 @@ import { createLock } from "./lock.mjs";
 import { toolRulesReport } from "./tool-rules.mjs";
 import * as R from "./reconcile.mjs";
 import { checkOwnToken } from "./token-check.mjs";
+import { checkSetup, ENGINE_LABELS } from "./setup-check.mjs";
 
 const env = process.env;
 const REPO = env.GITHUB_REPOSITORY;
@@ -273,8 +274,7 @@ async function resumeLanes(run0) {
 const comment = (num, text) => gh().post(`/issues/${num}/comments`, { body: `${C.LOG_MARK}\n${text}` });
 
 async function ensureLabels() {
-  const colors = { "orch:go": "0e8a16", "orch:cancel": "b60205", "orch:run": "1d76db", "orch:blocked": "d93f0b", "orch:done": "5319e7", "orch:wait": "fbca04" };
-  for (const [name, color] of Object.entries(colors)) {
+  for (const [name, color] of Object.entries(ENGINE_LABELS)) {
     try {
       await gh().post("/labels", { name, color });
     } catch (e) {
@@ -1094,6 +1094,8 @@ async function watchdog() {
     if (a.act === "pmMerge") await ro().post("/actions/workflows/pm-merge.yml/dispatches", { ref: "main" }).catch((e) => log(`pm-merge dispatch failed: ${e.message}`));
     // G4 (2.23.2): 이 저장소 BOT_PAT의 쓰기 권한(틀린 본문 POST → 422/403)과 만료(14일 전). 문제면 orch:token Issue.
     if (a.act === "tokenCheck") await checkOwnToken({ gh: gh(), repo: REPO, log }).catch((e) => log(`token check failed: ${e.message}`));
+    // G5 (2.23.7): 빠진 설정(Secret 있음·main 보호 규칙·엔진 라벨). 라벨은 만들고, 나머지는 고칠 곳 링크와 함께 orch:setup Issue.
+    if (a.act === "setupCheck") await checkSetup({ gh: gh(), repo: REPO, codex: SW().codex, log }).catch((e) => log(`setup check failed: ${e.message}`));
   }
 }
 
