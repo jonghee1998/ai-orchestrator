@@ -311,3 +311,11 @@ _작성: 2026-12-11 PM(Claude). 근거: 구조 진단 문서(2026-12-11), 회고
 - 조치(엔진 2.35.0): `ENGINE_ENV`로 엔진이 읽는 이름을 '쓰는 이름'으로 셈(허브 엔진 워크플로와 같은지 테스트), 판정하지 않는 기본값(`GITHUB_*`·`SCREENS_*`)은 '안 씀'에서도 뺌, 예시 env 파일에만 있는 이름도 찾음. `check-projects` S2가 지울 후보를 ⚠️로 알림(주간 회고가 그대로 올림).
 - 사람 할 일: GitHub Secrets·Variables와 Vercel·Cloudflare 설정의 실제 목록은 엔진이 못 읽음(이름 목록 API 권한 없음). 아침 보고의 저장소별 '쓰는 이름' 목록에 없는 이름이 설정에 있으면 지울 후보.
 
+
+
+## Codex 한도를 저장소 전체가 기억 (2026-12-12, 밤샘 점검)
+
+- 근거: 사용자 질문 "바로 클로드로 넘어가? 원래 대기있어서 느렸잖아". 기록을 보면 한 계획 안에서는 한도 오류 뒤 20~30초 만에 Claude로 넘어갔고(엔진 2.17 전 Quant #404·#410, 허브 #468), 2.18.1부터는 그 계획의 다음 스텝도 바로 Claude였다. 하지만 기억이 계획 하나에만 있어 **새 계획은 매번 Codex를 한 번 시도(1~3분)**했고, **PM PR은 `@codex review`를 부르고 답이 없으면 30분 기다렸다**.
+- 엔진 2.36.0: 직접 Codex 검수가 한도로 실패하면 해제 시각을 저장소 라벨 `orch:codex-limit` 설명에 남김(`core.codexLimitMemo`·`codexLimitDesc`·`memoNeedsUpdate`·`withRepoLimit`). 스텝 검수·Codex 구현 대체(`main.mjs`), 계획 감사(`plan-review.mjs` decide), PM PR 반영(`pm-merge.mjs` decidePmMerge)이 모두 이 메모를 읽어 그 시각까지 Codex를 건너뜀. 더 늦은 시각만 메모를 늘림. 시각이 지나거나 8일 넘게 먼 값이면 무시 → 자동으로 Codex 복귀.
+- 잃는 것: 없음. 한도 중 Codex가 이미 남긴 판정은 그대로 씀(메모는 빈자리만 채움). 라벨 하나가 저장소에 생김.
+- 재발 방지: `flow.test` "Codex 한도 메모(2.36.0)"(계획 A가 한도 → 계획 B 첫 검수부터 Codex 시도 없음 → 메모 지나면 Codex 먼저), `pm-merge.test`(메모 중 바로 Claude 요청·지나면 @codex·이미 받은 판정 유지), `plan-review.test`(메모 중 Claude 감사·지나면 Codex), `core.test`(시각 읽기·지난 값·먼 값·줄이지 않기·라벨 설명 100자). 변이 6개(pm-merge·plan-review·스텝 검수 메모 끄기, 메모 저장 빼기, 줄이기 방지 빼기, 지난 시각 무시 빼기) 모두 잡힘.

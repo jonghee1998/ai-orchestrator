@@ -11,7 +11,7 @@ const CODEX = { login: C.CODEX_BOT.login, id: C.CODEX_BOT.id, type: "Bot" };
 const sha = (c) => c.repeat(40);
 
 function fakeGitHub() {
-  const db = { seq: 0, issues: {}, comments: {}, labels: new Set(), refs: { main: sha("0") }, dispatches: [], checks: {}, merges: [], reviews: [], compareFiles: ["src/text.mjs", "test/text.test.mjs"], pkg: {} };
+  const db = { seq: 0, issues: {}, comments: {}, labels: new Set(), labelDesc: {}, refs: { main: sha("0") }, dispatches: [], checks: {}, merges: [], reviews: [], compareFiles: ["src/text.mjs", "test/text.test.mjs"], pkg: {} };
   let clock = Date.parse("2026-11-20T00:00:00Z");
   // Never behind the real clock and only 1 ms apart, so it never runs far ahead of it: the engine stamps requests with new Date(),
   // and verdicts must come after them (2.15.0). A test that needs "later" waits with later().
@@ -67,7 +67,13 @@ function fakeGitHub() {
     if (p === "/labels" && method === "GET") return paged([...db.labels].map((name) => ({ name })));
     if (p === "/labels" && method === "POST") {
       if (db.labels.has(body.name)) return json(422, { message: "exists" });
-      db.labels.add(body.name); return json(201, {});
+      db.labels.add(body.name); db.labelDesc[body.name] = body.description ?? ""; return json(201, {});
+    }
+    if ((m = /^\/labels\/([^/]+)$/.exec(p))) {
+      const name = decodeURIComponent(m[1]);
+      if (!db.labels.has(name)) return json(404, {});
+      if (method === "PATCH") db.labelDesc[name] = body.description ?? db.labelDesc[name];
+      return json(200, { name, description: db.labelDesc[name] ?? "" });
     }
     if ((m = /^\/git\/ref\/heads\/(.+)$/.exec(p))) {
       const name = decodeURIComponent(m[1]);
@@ -586,11 +592,51 @@ test("Codex usage limit (2.18.1): remembered until it lifts -> later heads go st
 
   // The limit lifted: the next head tries Codex first again.
   await claudeReviewSays(pr, sha("b"), "FAIL", [{ path: "src/text.mjs", line: 1, body: "y" }]);
-  db.issues[n].body = db.issues[n].body.replace(C.stateMarker(state(n)), C.stateMarker({ ...state(n), codexLimitedUntil: new Date(Date.now() - 1000).toISOString() }));
+  const past = new Date(Date.now() - 1000).toISOString();
+  db.issues[n].body = db.issues[n].body.replace(C.stateMarker(state(n)), C.stateMarker({ ...state(n), codexLimitedUntil: past }));
+  db.labelDesc[C.CODEX_LIMIT_LABEL] = C.codexLimitDesc(past);
   db.issues[pr].head.sha = sha("c");
   await publish(n, "fix", 1);
   ciPass(sha("c"));
   assert.equal(mine().at(-1).reviewer, "codex", "after the reset: Codex first again");
+});
+
+test("Codex 한도 메모(2.36.0): 한 계획이 만난 한도를 저장소 라벨에 남겨 다른 계획도 첫 검수부터 바로 Claude, 풀리면 Codex로 돌아옴", async () => {
+  const a = db.newIssue(plan(1)).number;
+  await fire("issues", { action: "labeled", label: { name: "orch:go" }, sender: { login: "o" }, issue: db.issues[a] });
+  db.refs[C.stepBranch(a, 1)] = sha("d");
+  await publish(a, "implement", 1);
+  const prA = state(a).pr;
+  ciPass(sha("d"));
+  const until = new Date(Date.now() + 3 * 3600 * 1000).toISOString();
+  db.addComment(prA, C.claudeReviewComment({ sha: sha("d"), verdict: "ERROR", summary: "s", findings: [], runUrl: "u", reviewer: "codex", limitUntil: until }), ACTIONS);
+  await fire("workflow_run", { workflow: { name: "claude-review" }, workflow_run: { name: `claude-review #${a} pr ${prA}`, display_title: `claude-review #${a} pr ${prA}`, conclusion: "success" } });
+  assert.ok(db.labels.has(C.CODEX_LIMIT_LABEL), "memo label made");
+  assert.equal(C.codexLimitMemo({ description: db.labelDesc[C.CODEX_LIMIT_LABEL] }), until, "memo holds the lift time");
+
+  // Another plan in the same repo: its very first head goes straight to Claude (no Codex try, no wait).
+  const b = db.newIssue(plan(1)).number;
+  await fire("issues", { action: "labeled", label: { name: "orch:go" }, sender: { login: "o" }, issue: db.issues[b] });
+  db.refs[C.stepBranch(b, 1)] = sha("e");
+  await publish(b, "implement", 1);
+  const prB = state(b).pr;
+  ciPass(sha("e"));
+  const ofB = () => db.reviews.filter((r) => r.issue === String(b));
+  assert.ok(ofB().length >= 1);
+  assert.ok(!ofB().some((r) => r.reviewer === "codex"), "plan B never tries Codex while the memo holds");
+  assert.deepEqual(ofB().at(-1), { issue: String(b), pr: String(prB), sha: sha("e") });
+  assert.ok(db.comments[b].some((c) => /Codex 사용량 한도\(.*\)라 Claude\(Opus\) 대체 검수/.test(c.body)));
+
+  // (A later hit with an earlier lift time never shortens the memo: core.memoNeedsUpdate, core.test.)
+
+  // The memo time passed: the next head of plan B tries Codex first again.
+  await claudeReviewSays(prB, sha("e"), "FAIL", [{ path: "src/text.mjs", line: 1, body: "z" }]);
+  db.labelDesc[C.CODEX_LIMIT_LABEL] = C.codexLimitDesc(new Date(Date.now() - 1000).toISOString());
+  db.issues[prB].head.sha = sha("f");
+  await publish(b, "fix", 1);
+  ciPass(sha("f"));
+  assert.equal(ofB().at(-1).reviewer, "codex", "memo expired: Codex first again");
+  for (const n of [a, b]) { db.issues[n].state = "closed"; db.issues[n].labels = []; }
 });
 
 test("fallback review ERROR -> one automatic retry -> blocked; resume runs a NEW review (old ERROR ignored)", async () => {

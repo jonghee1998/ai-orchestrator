@@ -297,6 +297,18 @@ async function setLabels(n, add = [], remove = []) {
   }
 }
 
+// 2.36.0 Codex 한도 메모(저장소 단위). 판단할 때마다 라벨 하나를 읽는다(GET 1번).
+async function repoCodexLimit() {
+  const label = await gh().get(`/labels/${encodeURIComponent(C.CODEX_LIMIT_LABEL)}`, { allow404: true }).catch(() => null);
+  return C.codexLimitMemo(label);
+}
+async function rememberCodexLimit(until) {
+  if (!until || !C.memoNeedsUpdate(await repoCodexLimit(), until)) return;
+  const body = { description: C.codexLimitDesc(until) };
+  try { await gh().patch(`/labels/${encodeURIComponent(C.CODEX_LIMIT_LABEL)}`, body); }
+  catch { await gh().post("/labels", { name: C.CODEX_LIMIT_LABEL, color: "ededed", ...body }).catch((e) => log(`codex limit memo: ${e.message}`)); }
+}
+
 /** Hold new work while switches forbid it. Logs once per distinct reason. */
 async function holdWork(run, mode, reason) {
   const prev = run.state?.held;
@@ -308,7 +320,7 @@ async function holdWork(run, mode, reason) {
 /** Claude hit the subscription usage limit: wait until it resets, then resume automatically (no block). */
 async function holdUntilLimit(run, mode, until) {
   // Codex can develop while Claude is limited: hand the same step over instead of waiting.
-  if (C.pickImpl({ ...run.state, claudeLimitedUntil: until }, SW()) === "codex") {
+  if (C.pickImpl(C.withRepoLimit({ ...run.state, claudeLimitedUntil: until }, await repoCodexLimit()), SW()) === "codex") {
     await save(run, { claudeLimitedUntil: until, held: null, requestedAt: now() },
       `🔀 Step ${run.state?.step ?? "-"}: Claude 사용량 한도(${C.kst(until)}까지) → Codex가 이어서 ${mode === "fix" ? "수정" : "구현"}합니다.`);
     await dispatchWork(run, mode);
@@ -327,7 +339,7 @@ async function releaseHold(run) {
 /** Dispatch implement/fix work unless the ON/OFF switches hold it. Returns true if dispatched. */
 async function dispatchWork(run, mode) {
   const sw = SW();
-  const impl = C.pickImpl(run.state, sw);
+  const impl = C.pickImpl(C.withRepoLimit(run.state, await repoCodexLimit()), sw);
   // Waiting for a Claude usage limit to lift: keep the hold until its reset time (the next patrol resumes it — R5),
   // unless Codex can take the work now.
   const until = run.state?.held?.until;
@@ -675,7 +687,9 @@ async function evaluatePR(prNumber, { reviewRunFailed = false, reviewRunAt = nul
   // Codex directly; only when that direct review fails too (codexFallbackFor) does Claude take over.
   const sw = SW();
   // 2.18.1: a recorded Codex usage limit sends every review straight to Claude until it lifts (no 1-3 min try per step).
-  let route = C.reviewRoute(sw, st.codexFallbackFor === pr.head.sha || C.codexLimited(st));
+  // 2.36.0: the repo memo (another plan hit the limit) counts too, so a new plan does not try Codex first.
+  const stL = C.withRepoLimit(st, await repoCodexLimit());
+  let route = C.reviewRoute(sw, st.codexFallbackFor === pr.head.sha || C.codexLimited(stL));
   // Codex wrote this step: Claude reviews it when Claude is available (independent reviewer); while Claude is
   // usage-limited the Codex review app (a separate session) reviews it so the night does not stop.
   if (st.impl === "codex" && sw.opus && !C.claudeLimited(st)) route = "claude";
@@ -694,9 +708,10 @@ async function evaluatePR(prNumber, { reviewRunFailed = false, reviewRunAt = nul
     const failed = dv.result === "error" || (dv.result === "none" && reviewRunFailed && st.codexReviewFor === head && !staleFailure(st, reviewRunAt));
     if (failed) {
       const lim = C.validLimitUntil(dv.limitUntil);
+      await rememberCodexLimit(lim);
       await save(run, { codexFallbackFor: head, ...(lim ? { codexLimitedUntil: lim } : {}) },
         `⚠️ Codex 직접 검수가 판정을 내지 못했습니다(${dv.summary ? C.oneLine(dv.summary, 160) : "실행 실패"}). Claude(Opus) 검수로 넘깁니다.`
-        + (lim ? ` Codex 사용량 한도라 ${C.kst(lim)}까지 이 계획의 검수는 Codex를 건너뛰고 바로 Claude가 합니다.` : ""));
+        + (lim ? ` Codex 사용량 한도라 ${C.kst(lim)}까지 이 저장소의 검수는 Codex를 건너뛰고 바로 Claude가 합니다.` : ""));
       return evaluatePR(prNumber);
     }
     if (dv.result === "none") {
@@ -719,7 +734,7 @@ async function evaluatePR(prNumber, { reviewRunFailed = false, reviewRunAt = nul
     review = dv;
   }
   if (route === "claude") {
-    const why = st.impl === "codex" ? "Codex가 구현한 스텝이라 독립 검수를 위해" : st.codexFallbackFor === pr.head.sha ? "Codex 직접 검수가 판정을 내지 못해" : C.codexLimited(st) ? `Codex 사용량 한도(${C.kst(st.codexLimitedUntil)}까지)라` : "Codex가 OFF라";
+    const why = st.impl === "codex" ? "Codex가 구현한 스텝이라 독립 검수를 위해" : st.codexFallbackFor === pr.head.sha ? "Codex 직접 검수가 판정을 내지 못해" : C.codexLimited(stL) ? `Codex 사용량 한도(${C.kst(stL.codexLimitedUntil)}까지)라` : "Codex가 OFF라";
     const cr = claudeVerdictFor(st, comments, pr.head.sha);
     log(`PR #${pr.number}: codex=${sw.codex ? codex.result : "off"} -> claude review ${cr.result}`);
     if (cr.result === "none") {

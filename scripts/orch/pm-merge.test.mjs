@@ -90,3 +90,17 @@ test("no Codex review on the head (new commit): ask '@codex review' once, then C
   assert.match(late.reason, /no_response/);
   assert.equal(decidePmMerge(base({ comments: [...old, ask, { ...codex(SHA, false)[0], created_at: "2026-12-05T03:20:00Z" }], nowMs: T + 31 * 60_000 })).action, "merge");
 });
+
+test("Codex 한도 메모(2.36.0): 메모가 유효하면 @codex를 부르지도 30분 기다리지도 않고 바로 Claude 대체 검수", () => {
+  const T = Date.parse("2026-12-12T00:00:00Z");
+  const until = "2026-12-12T03:00:00Z";
+  const d = decidePmMerge(base({ comments: [], codexLimitedUntil: until, nowMs: T }));
+  assert.equal(d.action, "review");
+  assert.match(d.reason, /usage_limit/);
+  // 메모가 지나면 다시 Codex부터
+  assert.equal(decidePmMerge(base({ comments: [], codexLimitedUntil: until, nowMs: Date.parse(until) + 1 })).action, "ask-codex");
+  // Codex가 이미 이 커밋에 답했으면 그 판정을 그대로 쓴다(메모는 빈자리만 채움)
+  assert.equal(decidePmMerge(base({ codexLimitedUntil: until, nowMs: T })).action, "merge");
+  // 메모 없으면 기존대로
+  assert.equal(decidePmMerge(base({ comments: [], nowMs: T })).action, "ask-codex");
+});

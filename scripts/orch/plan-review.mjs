@@ -48,7 +48,7 @@ export function previousReviews(comments) {
  * Decide whether to run a review round now.
  * @returns {{skip:true, reason:string} | {skip:false, round:number, reviewer:"codex"|"claude", hash:string, plan:object, previous:object|null}}
  */
-export function decide({ issue, comments, env, hasCodexKey }) {
+export function decide({ issue, comments, env, hasCodexKey, codexLimitedUntil = null, nowMs = Date.now() }) {
   const labels = (issue.labels ?? []).map((l) => (typeof l === "string" ? l : l.name));
   const stop = labels.find((l) => STOP_LABELS.includes(l));
   if (stop) return { skip: true, reason: `이미 승인/진행된 계획 (${stop})` };
@@ -62,7 +62,9 @@ export function decide({ issue, comments, env, hasCodexKey }) {
   if (prev.length && prev.length >= roundCap(parsed.plan, prev.at(-1).findings, prev.at(-1).verdict)) return { skip: true, reason: "작은 계획(스텝 2개 이하, 큰 지적 없음)이라 감사는 1회만" };
   const sw = C.readSwitches(env);
   if (sw.paused) return { skip: true, reason: "전체 일시정지 중" };
-  const reviewer = sw.codex && hasCodexKey ? "codex" : sw.opus ? "claude" : null;
+  // 2.36.0: 저장소 Codex 한도 메모가 아직 유효하면 Codex를 시도하지 않고 바로 Claude가 감사한다.
+  const codexOk = sw.codex && hasCodexKey && !C.codexLimited({ codexLimitedUntil }, nowMs);
+  const reviewer = codexOk ? "codex" : sw.opus ? "claude" : null;
   if (!reviewer) return { skip: true, reason: "감사할 모델이 없음 (Codex·Opus 모두 사용 불가)" };
   return { skip: false, round: prev.length + 1, reviewer, hash, plan: parsed.plan, previous: prev.at(-1) ?? null };
 }
@@ -173,7 +175,8 @@ async function prepare() {
   const n = Number(env.ISSUE);
   const issue = await gh.get(`/issues/${n}`);
   const comments = await gh.all(`/issues/${n}/comments?per_page=100`);
-  const d = decide({ issue, comments, env, hasCodexKey: Boolean(env.CODEX_AUTH_KEY) });
+  const memo = C.codexLimitMemo(await gh.get(`/labels/${encodeURIComponent(C.CODEX_LIMIT_LABEL)}`, { allow404: true }).catch(() => null));
+  const d = decide({ issue, comments, env, hasCodexKey: Boolean(env.CODEX_AUTH_KEY), codexLimitedUntil: memo });
   if (d.skip) { console.log(`[plan-review] skip #${n}: ${d.reason}`); setOutput("skip", "true"); setOutput("reason", d.reason); return; }
   const prompt = reviewPrompt({ plan: d.plan, round: d.round, previous: d.previous, reviewer: d.reviewer });
   const claudePrompt = reviewPrompt({ plan: d.plan, round: d.round, previous: d.previous, reviewer: "claude" });

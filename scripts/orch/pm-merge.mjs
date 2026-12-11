@@ -30,7 +30,7 @@ const reqTimes = (comments, re, sha) => (comments ?? []).filter((c) => re.exec(c
  */
 export const REVIEW_RETRY_MS = TIMERS.pmReviewRetryMin * 60_000;
 
-export function decidePmMerge({ pr, owner, labels, files, checks, comments, codexOn = true, opusOn = true, nowMs = Date.now() }) {
+export function decidePmMerge({ pr, owner, labels, files, checks, comments, codexOn = true, opusOn = true, codexLimitedUntil = null, nowMs = Date.now() }) {
   if (!labels.includes(PM_LABEL)) return { action: "skip", reason: "orch:pm 라벨 없음" };
   if (pr.state !== "open" || pr.merged) return { action: "skip", reason: "열린 PR 아님" };
   if (pr.draft) return { action: "skip", reason: "초안" };
@@ -45,6 +45,8 @@ export function decidePmMerge({ pr, owner, labels, files, checks, comments, code
   if (ci.result === "pending") return { action: "wait", reason: "CI 대기" };
   if (ci.result === "failure") return { action: "wait", reason: `CI 실패: ${ci.failed.map((f) => f.name).join(", ")}` };
   let cx = codexOn ? C.codexVerdict(comments, pr.head.sha) : { result: "error", status: "off" };
+  // 2.36.0: 저장소 Codex 한도 메모가 유효하면 @codex를 부르거나 30분 기다리지 않고 바로 Claude 대체 검수.
+  if (cx.result === "none" && C.codexLimited({ codexLimitedUntil }, nowMs)) cx = { result: "error", status: "usage_limit" };
   if (cx.result === "none") {
     const asked = reqTimes(comments, CODEX_REQ_RE, pr.head.sha);
     if (!asked.length) return { action: "ask-codex", reason: "이 커밋에 Codex 검수 없음 → @codex review 요청" };
@@ -140,12 +142,13 @@ async function run() {
   const sw = C.readSwitches(env);
   const paused = C.gateReason(sw);
   const prs = (await ro.all(`/pulls?state=open&base=main`)).filter((p) => (p.labels ?? []).some((l) => l.name === PM_LABEL));
+  const codexLimitedUntil = prs.length ? C.codexLimitMemo(await ro.get(`/labels/${encodeURIComponent(C.CODEX_LIMIT_LABEL)}`, { allow404: true }).catch(() => null)) : null;
   for (const lite of prs) {
     const pr = await ro.get(`/pulls/${lite.number}`);
     const files = (await ro.all(`/pulls/${pr.number}/files`)).map((f) => f.filename);
     const checks = await ro.all(`/commits/${pr.head.sha}/check-runs`);
     const comments = await ro.all(`/issues/${pr.number}/comments`);
-    const d = decidePmMerge({ pr, owner, labels: (pr.labels ?? []).map((l) => l.name), files, checks, comments, codexOn: sw.codex, opusOn: sw.opus });
+    const d = decidePmMerge({ pr, owner, labels: (pr.labels ?? []).map((l) => l.name), files, checks, comments, codexOn: sw.codex, opusOn: sw.opus, codexLimitedUntil });
     console.log(`[pm-merge] #${pr.number} ${d.action}: ${d.reason}`);
     if (d.action === "review" && rw && !paused) {
       // review 잡을 먼저 부르고(워크플로 토큰 — BOT_PAT에는 Actions 권한이 없음), 성공했을 때만 요청 표시를 남긴다.
