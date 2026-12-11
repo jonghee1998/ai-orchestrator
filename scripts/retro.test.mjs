@@ -437,7 +437,8 @@ test("loadActions asks per status (avoids the 1000-run cap) plus patrol events; 
   const asked = [];
   const gh = { all: async (p) => { asked.push(p); if (p.includes("event=repository_dispatch")) throw Object.assign(new Error("nf"), { status: 404 }); return p.includes("status=failure") ? [{ id: 1, name: "ci", path: "x/ci.yml", event: "push", conclusion: "failure", created_at: W.since, html_url: "u", extra: "dropped" }] : []; } };
   const runs = await loadActions(gh, W.since, W.until);
-  assert.deepEqual(runs, [{ id: 1, name: "ci", path: "x/ci.yml", event: "push", conclusion: "failure", created_at: W.since, html_url: "u" }]);
+  assert.deepEqual([...runs], [{ id: 1, name: "ci", path: "x/ci.yml", event: "push", conclusion: "failure", created_at: W.since, html_url: "u" }]);
+  assert.deepEqual(runs.missing, [], "nothing unread");
   assert.equal(asked.filter((p) => p.startsWith("/actions/runs?status=")).length, 4);
   assert.ok(asked.every((p) => p.includes(`created=${encodeURIComponent(`${W.since}..${W.until}`)}`)));
   assert.ok(asked.some((p) => p.startsWith("/actions/workflows/orchestrator.yml/runs?event=schedule")));
@@ -558,6 +559,7 @@ test("wiring: prepare reads Actions + adoption into the metrics; publish calls a
   const fn = (name) => src.slice(src.indexOf(`async function ${name}(`), src.indexOf("\n}\n", src.indexOf(`async function ${name}(`)));
   assert.match(fn("prepare"), /adoption = await loadAdoption\(gh, w\.week, recent, env\.GITHUB_REPOSITORY\)/);
   assert.match(fn("prepare"), /const data = buildRetroData\(w, \{ repos, checkProjects, toolUsage, patrol \}\);\n  data\.metrics\.adoption = adoption;/);
+  assert.match(fn("loadRepo"), /if \(runs\.missing\?\.length\) m\.actions\.missing = runs\.missing;/, "partial Actions reads reach the report");
   const pub = fn("publish");
   assert.ok(pub.indexOf("await fileInto(") < pub.indexOf("await afterIdeas(") && pub.indexOf("await afterIdeas(") < pub.indexOf("reportBody("), "afterIdeas runs after filing and before the body is saved (so state.notified/adoption are kept)");
 });
@@ -567,6 +569,11 @@ test("review fix: one rejected status filter keeps the other counts; all rejecte
   const gh = { all: async (p) => { if (p.includes("status=startup_failure")) throw Object.assign(new Error("422"), { status: 422 }); return p.includes("status=failure") ? [{ id: 1, name: "ci", path: "ci.yml", event: "push", conclusion: "failure", created_at: W.since }] : []; } };
   const runs = await loadActions(gh, W.since, W.until);
   assert.equal(runs.length, 1, "failure runs survive a rejected startup_failure filter");
+  assert.deepEqual(runs.missing, ["startup_failure"], "the unread status is kept so the report can say so");
+  const { opsWarnings } = await import("./retro.mjs");
+  const ok = { patrol: { runs: 504, expected: 504, lowDays: 0 }, failed: {}, cancelled: 0 };
+  assert.deepEqual(opsWarnings([{ repo: "o/a", actions: ok }]), [], "complete data, no warning");
+  assert.match(opsWarnings([{ repo: "o/a", actions: { ...ok, missing: ["failure"] } }]).join(" "), /o\/a: Actions 기록 일부를 못 읽음\(failure\)/, "partial read is a warning, not a silent zero");
   await assert.rejects(loadActions({ all: async (p) => { if (p.includes("status=")) throw Object.assign(new Error("x"), { status: 500 }); return []; } }, W.since, W.until));
 });
 

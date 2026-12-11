@@ -149,6 +149,7 @@ export function opsWarnings(repos) {
   for (const r of repos) {
     const a = r.actions;
     if (!a) { if (r.actionsError) out.push(`${r.repo}: Actions 실행 기록을 못 읽음`); continue; }
+    if (a.missing?.length) out.push(`${r.repo}: Actions 기록 일부를 못 읽음(${a.missing.join(", ")}) — 실패·취소 수가 실제보다 적을 수 있음`);
     if (a.patrol.lowDays) out.push(`${r.repo}: 순찰이 절반도 못 돈 날 ${a.patrol.lowDays}일 (${a.patrol.runs}/${a.patrol.expected}회)`);
     const f = sumFailed(a);
     if (f >= MIN_RUNS) out.push(`${r.repo}: 실행 실패 ${f}건 (${Object.entries(a.failed).sort((x, y) => y[1] - x[1]).slice(0, 3).map(([k, v]) => `${k} ${v}`).join(", ")})`);
@@ -458,7 +459,7 @@ export function reportBody({ data, state, claude, codex, runUrl, ideas }) {
     patrolSection(data.metrics.patrol),
     "",
     "<details><summary>저장소별 지표</summary>\n",
-    ...data.metrics.repos.map((r) => `- **${r.repo}**${r.error ? ` (${r.error})` : ""}${r.partial ? " (일부만 집계: Issue·PR 1000개 초과)" : ""}: 시작 ${r.runsStarted} · 완료 ${r.runsDone} · 감사 ${r.planAuditRounds} · ${Object.entries(r.events).map(([k, v]) => `${k} ${v}`).join(" · ") || "사건 없음"}${Object.keys(r.fixModels).length ? ` · 수정 모델 ${Object.entries(r.fixModels).map(([k, v]) => `${k} ${v}`).join(", ")}` : ""}${r.actions ? ` · 순찰 ${r.actions.patrol.runs}/${r.actions.patrol.expected} · 실행 실패 ${Object.entries(r.actions.failed).map(([k, v]) => `${k} ${v}`).join(", ") || "0"} · 취소 ${r.actions.cancelled}` : r.actionsError ? ` · Actions: ${r.actionsError}` : ""}`),
+    ...data.metrics.repos.map((r) => `- **${r.repo}**${r.error ? ` (${r.error})` : ""}${r.partial ? " (일부만 집계: Issue·PR 1000개 초과)" : ""}: 시작 ${r.runsStarted} · 완료 ${r.runsDone} · 감사 ${r.planAuditRounds} · ${Object.entries(r.events).map(([k, v]) => `${k} ${v}`).join(" · ") || "사건 없음"}${Object.keys(r.fixModels).length ? ` · 수정 모델 ${Object.entries(r.fixModels).map(([k, v]) => `${k} ${v}`).join(", ")}` : ""}${r.actions ? ` · 순찰 ${r.actions.patrol.runs}/${r.actions.patrol.expected} · 실행 실패 ${Object.entries(r.actions.failed).map(([k, v]) => `${k} ${v}`).join(", ") || "0"} · 취소 ${r.actions.cancelled}${r.actions.missing?.length ? ` (일부 못 읽음: ${r.actions.missing.join(", ")})` : ""}` : r.actionsError ? ` · Actions: ${r.actionsError}` : ""}`),
     data.metrics.checkProjects ? `\n점검(check-projects): ${data.metrics.checkProjects}` : "",
     "</details>",
     codex ? `\n<details><summary>Codex 의견</summary>\n\n${codex.roles.map((r) => `**${r.role}**\n${r.bottlenecks.map((x) => `- 병목: ${x}`).join("\n")}\n${r.proposals.map((x) => `- 제안: ${x}`).join("\n")}`).join("\n\n")}${codex.notes ? `\n\n${codex.notes}` : ""}\n</details>` : "",
@@ -489,7 +490,11 @@ export async function loadRepo(token, repo, since, until, mk = client) {
   }
   const m = summarizeRepo(repo, items, since, until);
   if (items.length >= 1000) m.partial = true;
-  try { m.actions = summarizeActions(await loadActions(gh, since, until), since, until); }
+  try {
+    const runs = await loadActions(gh, since, until);
+    m.actions = summarizeActions(runs, since, until);
+    if (runs.missing?.length) m.actions.missing = runs.missing;
+  }
   catch (e) { console.log(`[retro] ${repo} actions: ${e.status ?? e.message}`); m.actionsError = "읽기 실패"; }
   return m;
 }
@@ -531,17 +536,20 @@ export async function loadActions(gh, since, until) {
   const runs = [];
   // 상태마다 따로 읽어, 한 필터가 거절돼도 나머지 집계는 남긴다(모두 실패하면 그때 읽기 실패).
   const sts = [...FAIL_CONCLUSIONS, "cancelled"];
-  let bad = 0, lastErr = null;
+  const missing = [];
+  let lastErr = null;
   for (const st of sts) {
     try { runs.push(...await gh.all(`/actions/runs?status=${st}&created=${created}`)); }
-    catch (e) { bad++; lastErr = e; console.log(`[retro] actions status=${st}: ${e.status ?? e.message}`); }
+    catch (e) { missing.push(st); lastErr = e; console.log(`[retro] actions status=${st}: ${e.status ?? e.message}`); }
   }
-  if (bad === sts.length) throw lastErr;
+  if (missing.length === sts.length) throw lastErr;
   for (const ev of PATROL_EVENT_LIST) {
     try { runs.push(...await gh.all(`/actions/workflows/orchestrator.yml/runs?event=${ev}&created=${created}`)); }
     catch (e) { if (e.status !== 404) throw e; }   // 순찰 파일이 없는 저장소
   }
-  return runs.map((r) => ({ id: r.id, name: r.name, path: r.path, event: r.event, conclusion: r.conclusion, created_at: r.created_at, html_url: r.html_url }));
+  const out = runs.map((r) => ({ id: r.id, name: r.name, path: r.path, event: r.event, conclusion: r.conclusion, created_at: r.created_at, html_url: r.html_url }));
+  out.missing = missing;   // 못 읽은 상태 — 보고서가 '0건'을 확정값처럼 보이지 않게
+  return out;
 }
 
 const env = process.env;
