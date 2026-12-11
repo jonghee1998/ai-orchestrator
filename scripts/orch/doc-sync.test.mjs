@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { globRe, impactViolations, envNames, documentedEnv, envViolations } from "./doc-sync.mjs";
+import { globRe, impactViolations, envNames, documentedEnv, envViolations, ENGINE_ENV, exampleEnv, EXAMPLE_ENV_RE } from "./doc-sync.mjs";
 
 test("globRe: ** 와 * 구분", () => {
   assert.ok(globRe("scripts/orch/**").test("scripts/orch/core.mjs"));
@@ -129,4 +129,29 @@ test("2.33.0 구조 지도: CLI — 새 모듈이 구조 문서에 없으면 mai
   assert.equal(r.status, 0, r.stdout);
   assert.match(r.stdout, /✅ 구조 지도: 모듈 폴더 규칙 1개, 새 모듈 1개 모두 구조 문서에 있음/);
   fs.rmSync(root, { recursive: true, force: true });
+});
+
+test("ENGINE_ENV(엔진 2.35.0): 허브 엔진 워크플로가 호출 저장소에서 읽는 Variables·Secrets 이름과 똑같다", () => {
+  const hub = path.resolve(path.dirname(new URL(import.meta.url).pathname), "../..");
+  const dir = path.join(hub, ".github/workflows");
+  const names = new Set();
+  for (const f of fs.readdirSync(dir).filter((x) => /^engine-.*\.ya?ml$/.test(x))) for (const n of envNames(fs.readFileSync(path.join(dir, f), "utf8"), "workflow")) names.add(n);
+  assert.deepEqual([...names].sort(), [...ENGINE_ENV].sort());
+});
+
+test("envViolations(엔진 2.35.0): 엔진이 읽는 이름·기본값은 '안 씀'이 아니고, 예시 env에만 있는 이름은 지울 후보", () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "docsync-"));
+  fs.mkdirSync(path.join(root, "lib"), { recursive: true });
+  fs.mkdirSync(path.join(root, "docs"), { recursive: true });
+  fs.writeFileSync(path.join(root, "lib/a.ts"), "process.env.APP_KEY");
+  fs.writeFileSync(path.join(root, "docs/M.md"), "| `ORCH_AUTO` | Variable |\n| `GITHUB_BASE_REF` | x |\n| `SCREENS_FULL` | x |\n| `APP_KEY` | x |\n");
+  fs.writeFileSync(path.join(root, ".env.example"), "APP_KEY=\n# OLD_KEY=\nexport GONE=1\nBOT_PAT=\n");
+  fs.mkdirSync(path.join(root, "app"));
+  fs.writeFileSync(path.join(root, "app/.env.local.example"), "APP_KEY=\nNESTED_OLD=\n");
+  const r = envViolations(root, { envDoc: "docs/M.md", codeDirs: ["lib"] });
+  assert.deepEqual(r.unused, []);
+  assert.deepEqual(r.exampleOnly.map(([n]) => n).sort(), ["GONE", "NESTED_OLD", "OLD_KEY"]);
+  assert.deepEqual([...exampleEnv("A=1\n  # B_C = x\nlower=1\n# 설명 D\n")].sort(), ["A", "B_C"]);
+  assert.ok(EXAMPLE_ENV_RE.test(".env.example") && EXAMPLE_ENV_RE.test("web/.env.local.example") && EXAMPLE_ENV_RE.test(".dev.vars.example"));
+  assert.ok(!EXAMPLE_ENV_RE.test(".env") && !EXAMPLE_ENV_RE.test(".env.local") && !EXAMPLE_ENV_RE.test("docs/env.md"));
 });

@@ -9,7 +9,7 @@ import path from "node:path";
 import crypto from "node:crypto";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { projectCaller, calleesOf, usesPrTarget } from "./engine-callers.mjs";
-import { globRe, structureRootsOf, modulesOf, mentionsPath } from "./orch/doc-sync.mjs";
+import { globRe, structureRootsOf, modulesOf, mentionsPath, envViolations } from "./orch/doc-sync.mjs";
 import { runInterpolations } from "./orch/workflow-lint.mjs";
 import { execFileSync } from "node:child_process";
 
@@ -279,6 +279,14 @@ export function checkProject(proj, dir, registry, hubRoot = HUB_ROOT) {
     for (const h of runInterpolations(read(path.join(s1Dir, f)))) s1.push(`${f}:${h.line} \`\${{ ${h.expr} }}\``);
   }
   add("S1 셸 삽입", s1.length ? "WARN" : "OK", s1.length ? `run: 안에 바로 쓴 값 ${s1.length}곳: ${s1.slice(0, 6).join(", ")}${s1.length > 6 ? " …" : ""} — env:로 넘기고 셸에서 "$이름"으로 읽기` : "run: 안에 바로 쓴 입력·출력 값 없음");
+
+  // S2 안 쓰는 환경변수 (엔진 2.35.0) — 설정표·예시 env 파일에만 있고 워크플로·코드·엔진 어디서도 안 읽는 이름. 값은 보지 않고 이름만.
+  let s2 = null;
+  try {
+    const cfg = JSON.parse(read(path.join(dir, "docs/impact-map.json")));
+    if (cfg.envDoc) { const ev = envViolations(dir, cfg); s2 = [...ev.unused.map((n) => `${n}(설정표)`), ...(ev.exampleOnly ?? []).map(([n, f]) => `${n}(${f})`)]; }
+  } catch { /* impact-map 없음 — E/D 항목이 따로 알림 */ }
+  if (s2) add("S2 안 쓰는 환경변수", s2.length ? "WARN" : "OK", s2.length ? `지울 후보(어디서도 안 읽음): ${s2.join(", ")} — 쓰지 않으면 표·예시에서 지우고 GitHub Secrets·Variables·배포 설정의 같은 이름도 사람이 확인해 지움. 외부 서비스용이면 impact-map.json envExternal에 추가` : "설정표·예시 env 이름 모두 쓰임");
   return r;
 }
 

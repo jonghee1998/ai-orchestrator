@@ -253,3 +253,18 @@ test("T1 공통 도구(2.24.0): 프로젝트에 허브와 같은 공통 도구�
   assert.equal(t1().level, "FAIL");
   assert.match(t1().text, /build-error-resolver\.md 허브와 다름/);
 });
+
+test("S2 안 쓰는 환경변수(엔진 2.35.0): 설정표·예시 env에만 있는 이름은 WARN, 엔진이 읽는 이름·쓰는 이름은 OK", () => {
+  const d = makeProject();
+  const man = path.join(d, "docs/ORCH_MANUAL.md");
+  fs.appendFileSync(man, "| `ORCH_AUTO` | Variable |\n| `BOT_PAT` | Secret |\n");
+  fs.writeFileSync(path.join(d, ".env.example"), "BOT_PAT=\n");
+  assert.equal(byId(checkProject(PROJ, d, reg))["S2 안 쓰는 환경변수"].level, "OK");
+  fs.appendFileSync(man, "| `OLD_KEY` | Secret |\n");
+  fs.writeFileSync(path.join(d, ".env.example"), "BOT_PAT=\n# STALE_TOKEN=\n");
+  const w = byId(checkProject(PROJ, d, reg))["S2 안 쓰는 환경변수"];
+  assert.equal(w.level, "WARN");
+  assert.match(w.text, /OLD_KEY\(설정표\)/);
+  assert.match(w.text, /STALE_TOKEN\(\.env\.example\)/);
+  assert.doesNotMatch(w.text, /BOT_PAT|ORCH_AUTO/);
+});
