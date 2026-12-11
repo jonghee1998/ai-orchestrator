@@ -92,3 +92,26 @@ test("toolRulesReport reads skillPaths and installed skills from the start commi
   assert.match(toolRulesReport("s1", { execFile: exec, git }), /quant-research/);
   assert.ok(calls.includes("ls-tree --name-only s1:.claude/skills"));
 });
+
+test("도구 규칙 4번(2.61.0): 나중에 깨우기로 넘기거나 백그라운드 검증 결과를 안 읽으면 위반", () => {
+  const files = ["quant/a.py"];
+  const wake = summarizeTools(rec(use("Bash", { command: "npm test" }), use("ScheduleWakeup", { delaySeconds: 270 })));
+  const v1 = toolRuleViolations({ summary: wake, files, uiPaths: UI });
+  assert.equal(v1.length, 1);
+  assert.match(v1[0], /나중에 깨우기/);
+  const bg = summarizeTools(rec(use("Bash", { command: "npm test", run_in_background: true })));
+  const v2 = toolRuleViolations({ summary: bg, files, uiPaths: UI });
+  assert.equal(v2.length, 1);
+  assert.match(v2[0], /백그라운드로 돌려 놓고 결과를 읽지 않았습니다/);
+  assert.match(v2[0], /`npm test`/);
+  const ok = summarizeTools(rec(use("Bash", { command: "npm test", timeout: 600000 })));
+  assert.deepEqual(toolRuleViolations({ summary: ok, files, uiPaths: UI }), []);
+});
+
+test("2.61.0 구현 잡 설정: Claude 단계가 Bash 제한 10분·나중에 깨우기 금지로 돈다", () => {
+  const wf = fs.readFileSync(new URL("../../.github/workflows/engine-claude-work.yml", import.meta.url), "utf8");
+  const step = wf.slice(wf.indexOf("- name: Claude\n"), wf.indexOf("- name: Token use (step-impl"));
+  assert.match(step, /uses: anthropics\/claude-code-action@v1/);
+  assert.match(step, /--disallowedTools "ScheduleWakeup,CronCreate"/);
+  assert.match(step, /BASH_DEFAULT_TIMEOUT_MS: '600000'/);
+});

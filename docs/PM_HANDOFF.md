@@ -5,7 +5,8 @@ _마지막 갱신: 2026-12-11 (KST)_
 새 대화를 시작하면 PM(Claude)은 이 파일과 각 프로젝트 저장소의 `docs/PM_HANDOFF.md`를 먼저 읽는다.
 
 ## 현재 상태
-- 상황판 v2.54.0 (엔진 <!-- gen:engine-version -->2.53.0<!-- /gen:engine-version -->). 최근 반영 내용:
+- 상황판 v2.61.0 (엔진 <!-- gen:engine-version -->2.61.0<!-- /gen:engine-version -->). 최근 반영 내용:
+  - 2.61.0 / 엔진 2.61.0 "구현 테스트 시간": 구현·수정 프롬프트 `core.IMPL_TESTS`(관련 테스트만, 끝에 전체 한 번 앞에서·timeout 10분), Claude 단계 `BASH_DEFAULT_TIMEOUT_MS` 10분·`ScheduleWakeup`/`CronCreate` 금지, 도구 규칙 4번(나중에 깨우기·안 읽은 백그라운드 검증 = 위반). 퀀트 구현 1회 16~20분 중 대부분이 전체 테스트 대기였음(12-11 로그 6건). 검수·재검수·Codex 검수 프롬프트도 `core.REVIEW_TESTS`(관련 테스트만, 전체는 CI). 스텝 PR "도구 사용" 줄에 `권한에 막힌 호출`(`tools.deniedCalls`, 도구·명령 첫 낱말만).
   - 2.54.0 "건강검진이 이미 고친 실패는 안 셈": `health.mjs` `failGroups`·`fixedFailIds` — 실패를 워크플로(시작조차 못 한 startup_failure)나 워크플로·브랜치(그 밖) 묶음으로 모아, 가장 늦은 실패 뒤 같은 묶음에 성공한 실행이 있으면 "다시 성공"으로 빼고 남은 실패만 3건 이상일 때 🟡(뺀 수는 괄호). 묶음 확인은 최대 40번, 읽기 실패·초과는 실패로 둠. 밤샘 실측: 허브 48·퀀트 39·대시보드 19건이 모두 이미 고친 실패(지난 오전 pull_request_target 시작 실패 등)라 🟡이 사라짐.
   - 2.53.0 / 엔진 2.53.0 "PM 검수는 CI를 다시 안 돌림": `pmReviewPrompt`에 `CI_PASSED_LINE`(필수 체크가 이 커밋에서 통과)을 넣고 전체 테스트·타입 검사 재실행 지시를 뺌, `engine-pm-merge.yml` allowedTools에서 `Bash(npm test:*)` 제거. 원인: #520 검수가 `npm run typecheck`를 시도해 거절 3번, "타입 검사 못 돌림" 군말이 판정에 섞임.
   - 2.49.0 "건강검진에 안 쓰는 환경변수": `health.yml`이 등록 저장소를 토큰 없이 얕게 받아 `HEALTH_CLONES`로 넘기고, `health.mjs` `unusedEnvAt`이 check-projects S2와 같은 `envViolations`로 안 쓰는 이름을 🟡(알림 없음). 주 1회 회고까지 기다리지 않고 3시간마다 보임.

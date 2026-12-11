@@ -544,3 +544,26 @@ test("Codex 한도 메모(2.36.0): 라벨 설명에서 시각을 읽고, 지난 
   assert.equal(C.memoNeedsUpdate(until, until), false);
   assert.equal(C.memoNeedsUpdate(until, null), false);
 });
+
+test("2.61.0 구현자 테스트 방법: 구현·수정 프롬프트 모두 관련 테스트 + 전체 한 번 앞에서, 나중에 깨우기 금지", () => {
+  const plan = { goal: "g", steps: [{ id: 1, title: "t", task: "x", done_when: ["npm test 통과"], stop_if: [] }] };
+  const prompts = [
+    C.implementPrompt(plan, 1),
+    C.fixPrompt(plan, 1, { round: 1, maxRetries: 2, findings: [], reviewBodies: [], ciFailed: [] }),
+  ];
+  for (const p of prompts) {
+    assert.ok(p.includes(C.IMPL_TESTS));
+    assert.match(p, /timeout을 600000/);
+    assert.match(p, /ScheduleWakeup/);
+    assert.ok(!p.includes("테스트가 있으면 실행해 통과시킨다 (`npm test`)"), "예전 문구(전체를 아무 제한 없이) 없음");
+  }
+});
+
+test("2.61.0 검수자는 전체 npm test를 다시 돌리지 않고 관련 테스트만 (CI가 전체를 확인)", () => {
+  const plan = { goal: "g", steps: [{ id: 1, title: "t", task: "x", done_when: ["npm test 통과"], stop_if: [], paths: [], needs: [] }] };
+  for (const p of [C.reviewPrompt(plan, 1, "origin/main"), C.reviewPrompt(plan, 1, "origin/main", { reviewer: "codex" }), C.recheckPrompt(plan, [1], "origin/main")]) {
+    assert.ok(p.includes(C.REVIEW_TESTS));
+    assert.doesNotMatch(p, /`npm test`를 실행해 결과를 확인한다/);
+  }
+  assert.match(C.REVIEW_TESTS, /전체를 다시 돌리지 말고/);
+});
