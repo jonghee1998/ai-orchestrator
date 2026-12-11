@@ -3,7 +3,7 @@
 // 순찰이 거의 안 도니 놓친 이벤트·멈춘 run·대기 계획이 몇 시간씩 그대로 있었다.
 // 그래서 허브에서 잡 하나가 6시간 가까이 깨어 있으면서 20분마다 등록된 모든 저장소의 순찰을 직접 깨운다:
 //   - 등록부(docs/projects.json) 저장소마다 repository_dispatch(orch-patrol) — BOT_PAT(Contents 쓰기)로. 호출 파일 orchestrator.yml이 받는다.
-//   - 허브의 canary.yml(20분마다)·retro.yml(3시간마다)은 workflow_dispatch — GITHUB_TOKEN(actions: write)로.
+//   - 허브의 canary.yml(20분마다)·retro.yml·health.yml(3시간마다)은 workflow_dispatch — GITHUB_TOKEN(actions: write)로.
 //   끝나기 전에 keeper.yml을 스스로 다시 부르고, 매시 cron과 허브 순찰(G6)도 꺼진 지킴이를 다시 띄운다(어느 하나만 살아도 이어짐).
 //   둘이 겹쳐 뜨면 번호가 큰 쪽이 바로 물러난다(동시 실행 그룹은 기다리는 실행을 취소로 남겨 회고 숫자를 흐리므로 쓰지 않음).
 // 엔진 시험장은 깨우지 않는다(카나리가 깨울 때만 도는 곳).
@@ -34,7 +34,7 @@ export function patrolRepos(registry) {
 export function tickActions(n, repos) {
   const acts = repos.map((repo) => ({ kind: "patrol", repo }));
   acts.push({ kind: "workflow", file: "canary.yml" });
-  if (n % RETRO_EVERY === 0) acts.push({ kind: "workflow", file: "retro.yml" });
+  if (n % RETRO_EVERY === 0) acts.push({ kind: "workflow", file: "retro.yml" }, { kind: "workflow", file: "health.yml" });   // 2.47.0: 건강검진도 3시간마다
   return acts;
 }
 
