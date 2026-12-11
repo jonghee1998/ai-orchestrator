@@ -5,8 +5,9 @@ _마지막 갱신: 2026-12-11 (KST)_
 새 대화를 시작하면 PM(Claude)은 이 파일과 각 프로젝트 저장소의 `docs/PM_HANDOFF.md`를 먼저 읽는다.
 
 ## 현재 상태
-- 상황판 v2.15.0 (엔진 2.15.0). 최근 반영 내용:
+- 상황판 v2.15.0 (엔진 <!-- gen:engine-version -->2.15.0<!-- /gen:engine-version -->). 최근 반영 내용:
   - **2026-12-11 개선 작업 진행 중**: 진단 14개 + 속도 7개를 PR1~PR7로 나눠 적용한다 — 계획·순서는 [docs/IMPROVE_2026-12.md](IMPROVE_2026-12.md). 반영된 것과 남은 것은 그 문서 표를 기준으로 본다.
+  - PR5 10번: 문서 값 자동 생성 `scripts/gen-docs.mjs`(엔진 버전·등록 프로젝트·연결 판정), 테스트는 구간 최신·필수 구간만
   - 2.15.0: 상황판 조회 가볍게 — 댓글 0개인 계획·아이디어는 댓글 조회 생략, 댓글 조회는 저장소 한 번 읽기당 동시 4개까지, GitHub 조회는 저장소별 60초 캐시(같은 서버는 쓰기 직후 무효화, `?fresh=1` 은 캐시·Codex 이전 조회 우회, 응답 저장소마다 `readAt`, 일부 조회 실패 결과는 저장 안 함. 인스턴스가 여러 개면 다른 화면은 최대 60초 늦을 수 있음)
   - 2.14.0 / 엔진 2.15.0 "멈춤·헛실행 줄이기"(PR1): ① 대체 검수 판정은 이번 검수 요청 이후 것만 읽음(재개 뒤 예전 ERROR로 다시 멈추던 Quant 9건), ERROR·판정 없는 실패는 같은 커밋 자동 1회 재요청, 검수 지시 '판정 파일 먼저'·허용 명령에 npm run·npx tsc·pytest ② 최종 재검수가 멈춘 run을 재개하면 rechecking으로 복원 ③ plan-review는 gate 잡이 먼저 걸러 공유 대기 칸 헛차지 없음 ④ 스텝 2개 이하 + high 지적 없음 → 감사 1회 ⑤ 자동 모드에서 새 계획은 저장소에 하나씩(시작 잠금 `scripts/orch/lock.mjs`, `refs/orch-lock/start`) ⑥ 허브 usage 3시간마다
   - 2.13.1 (2026-12-07 사용자 요청): 프로젝트 카드 링크 문구를 라벨과 상관없이 '대시보드 열기'로 통일. Personal-dashboard 운영 주소는 https://private-dashboard-ivory.vercel.app. 새 프로젝트는 첫 운영 배포 뒤 저장소 Website에 주소를 넣으면 링크 자동(NEW_PROJECT 11번).
@@ -41,7 +42,7 @@ _마지막 갱신: 2026-12-11 (KST)_
   - 구조 탭: 프로젝트별 접기 카드(머리 = 목적), 각 저장소 `docs/architecture.json`을 읽어 표시 (#317)
   - 새 프로젝트 표준 절차 `docs/NEW_PROJECT.md` (#317)
 - ai-orchestrator 로드맵: setup 0.1~0.20 모두 done/na. 확장 6.1~6.5 는 사용자가 요청할 때만 계획한다(na). 그래서 이 저장소는 사용자 요청이나 검수 지적이 없으면 자동 다음 계획에서 고를 로드맵 일이 없다. 남은 일은 아래 다음 할 일을 따른다.
-- 등록 프로젝트(`ORCH_REPOS` = `docs/projects.json`): `jonghee1998/ai-orchestrator`, `jonghee1998/Personal-dashboard`, `jonghee1998/Quant-Auto-Trade`, `jonghee1998/ai-teaching`(2026-12-04 추가). 연결 판정 기록도 그 파일에 있다. 연결 판정(check-projects C1): 실행 기록 4/4곳, 제어 기록 0/4곳, 제어 미확인 4곳, C1 ⚠️ (제어 = 스위치 전체 일시정지·재개 시험).
+- 등록 프로젝트(`ORCH_REPOS` = `docs/projects.json`): <!-- gen:projects -->`jonghee1998/ai-orchestrator`, `jonghee1998/Personal-dashboard`, `jonghee1998/Quant-Auto-Trade`, `jonghee1998/ai-teaching`<!-- /gen:projects --> (`ai-teaching`은 2026-12-04 추가). 연결 판정 기록도 그 파일에 있다. <!-- gen:connection -->연결 판정(check-projects C1): 실행 기록 4/4곳, 제어 기록 0/4곳, 제어 미확인 4곳, C1 ⚠️<!-- /gen:connection --> (제어 = 스위치 전체 일시정지·재개 시험).
 - 2026-11-24: `plan-review.mjs`가 정규화된 계획의 `null` 필드(`model: null`)를 감사 프롬프트에 그대로 보여 줘서 Codex가 매번 'high' 오탐을 냈다. 프롬프트에서 `null` 필드를 빼도록 고쳤다(이 커밋).
 - 2026-11-24: 엔진에 `pull_request_target: closed`를 추가했다(#324, Personal-dashboard #21). orch/* PR을 사용자가 Merge하거나 닫으면 순찰을 기다리지 않고 바로 완료·취소 처리한다. 순찰은 7·27·47분으로 옮겼다. GitHub가 정기 실행을 자주 건너뛰기 때문이다(이 저장소는 하루 약 4회). Personal-dashboard #20 Merge 2초 뒤 완료되는 것을 확인했다.
 - Personal-dashboard #15(5단계 전반)가 끝났다(#20 반영).
