@@ -582,3 +582,36 @@ test("2.70.0 최종 PR CI 실패 자동 수정: 자동 모드·한 head에 한 �
   assert.match(p, /`\.github\/`와 `scripts\/orch\/`는 수정하지 않는다/);
   assert.doesNotMatch(p, /이 지시의 Step/, "스텝 하나만 하라는 줄은 빼야 함(최종 PR 전체 수정)");
 });
+
+test("lintPlan: 구현 AI가 쓸 수 없는 경로(.claude/·.github/·scripts/orch/)를 고치는 스텝을 잡는다 (퀀트 #384, 2.75.0)", () => {
+  const plan = (task, done_when, paths) => ({ steps: [{ id: 1, task, done_when, ...(paths ? { paths } : {}) }] });
+  // #384 Step 2 그대로: done_when이 .claude/skills/… 파일이 바뀌어야 끝나게 적힘
+  const f = C.lintPlan(plan("문구를 고친다", ["grep -rn '잃을 땐 조금' app .claude/skills/quant-research/SKILL.md 결과가 비어 있다"]));
+  assert.equal(f.length, 1);
+  assert.match(f[0].body, /\.claude\/skills\/quant-research\/SKILL\.md/);
+  assert.match(f[0].body, /사람/);
+  assert.equal(C.lintPlan(plan("x", ["ok"], [".claude/settings.json"])).length, 1, "paths에 .claude/");
+  assert.equal(C.lintPlan(plan("x", ["ok"], ["./.github/workflows/ci.yml"])).length, 1, "paths에 .github/");
+  assert.equal(C.lintPlan(plan("x", ["scripts/orch/core.mjs에 함수가 있다"])).length, 0, "done_when 글 속 scripts/orch/·.github/는 paths로만 잡음");
+  assert.equal(C.lintPlan(plan("x", ["`.claude/agents/x.md`에 새 절이 있다"])).length, 1, "done_when 글 속 .claude/ 수정 요구");
+  // 읽기만 하는 언급(task)과 '바뀌지 않았다' 조건은 그대로 둔다 (#384 Step 1)
+  assert.equal(C.lintPlan(plan(".claude/skills/impeccable/reference/init.md 'Step 4' 순서로 PRODUCT.md를 쓴다", ["PRODUCT.md가 있다"], ["PRODUCT.md"])).length, 0);
+  assert.equal(C.lintPlan(plan("x", ["`.github/`와 `.claude/`는 바뀌지 않았다(git diff로 확인)"])).length, 0);
+  assert.equal(C.lintPlan(plan("x", ["docs/claude-notes.md가 있다", "src/.claudeish/x 그대로"], ["docs/"])).length, 0, "비슷한 이름은 아님");
+  // 실행·읽기만 하는 끝 조건은 수정 요구가 아니다 (#531 검수)
+  assert.equal(C.lintPlan(plan("x", ["node scripts/orch/doc-sync.mjs 통과", "`node scripts/orch/doc-sync.mjs origin/main`이 ❌ 0", "`cat .claude/skills/x/SKILL.md` 내용대로 따랐다", "node --test scripts/orch/core.test.mjs 통과"])).length, 0);
+  assert.equal(C.lintPlan(plan("x", ["node scripts/check.mjs 통과, .claude/skills/x/SKILL.md에 새 줄이 있다"])).length, 1, "실행 뒤 다른 .claude/ 언급은 잡음");
+  // 면제는 그 경로 자체를 두라는 절일 때만 (#531 검수 2차)
+  assert.equal(C.lintPlan(plan("x", ["grep -rn '잃을 땐 조금' app .claude/skills/quant-research/SKILL.md 결과가 없다"])).filter((x) => /고칠 수 없는 경로/.test(x.body)).length, 1, "검색 결과가 없다 = 수정 요구");
+  assert.equal(C.lintPlan(plan("x", [".claude/agents/x.md에 절을 추가하고 README.md는 그대로다"])).length, 1, "다른 파일이 그대로여도 수정 요구");
+  assert.equal(C.lintPlan(plan("x", ["README.md는 그대로이고 .claude/agents/x.md에 절이 있다"])).length, 1, "앞 절의 그대로는 면제 아님");
+  // 12월 실제 계획의 '건드리지 말라'·'CI 언급' 끝 조건은 잡지 않는다
+  for (const d of ["git diff --name-only 에 .github/ 와 scripts/orch/ 아래 파일이 없다", "git diff 에 .github/·scripts/orch/·인증 파일 변경 없음", "PR CI의 'Python DB tests' 단계(.github/workflows/ci.yml)에서 통과", "quant/ingest/run.py·.github/·scripts/orch/ 가 바뀌지 않았다", "`.claude/`가 git diff에 없다"]) {
+    assert.equal(C.lintPlan(plan("x", [d])).length, 0, d);
+  }
+});
+
+test("구현 지시가 .claude/는 읽기만 된다고 알린다 (2.75.0)", () => {
+  const p = C.implementPrompt(C.parsePlan(issueBody).plan, 1);
+  assert.match(p, /`\.claude\/` 아래 파일\(스킬·설정\)은 읽기만 된다/);
+});
