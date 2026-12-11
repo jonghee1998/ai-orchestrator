@@ -49,7 +49,7 @@ export function windowOf(week) {
 export function unfinishedWeek(states, currentWeek) {
   const cutoff = new Date(Date.parse(`${currentWeek}T00:00:00Z`) - 14 * DAY).toISOString().slice(0, 10);
   return states.filter((st) => st?.week && st.week < currentWeek && st.week >= cutoff)
-    .filter((st) => st.claude !== "done" || !st.final || st.ideasPending?.length)
+    .filter((st) => st.claude !== "done" || !st.final || st.ideasPending?.length || st.notifyPending)
     .map((st) => st.week).sort().reverse()[0] ?? null;
 }
 
@@ -105,20 +105,76 @@ export function summarizeRepo(repo, items, since, until) {
   return m;
 }
 
+// ---------------------------------------------------------------- Actions runs → failures·patrol (2.27.0)
+
+/**
+ * 엔진 댓글만 세면 GitHub이 건너뛴 정기 순찰과 실패한 실행이 안 보였다(2026-12 퀀트: 순찰이 하루 72번 중 1~3번만 돌았는데
+ * 회고는 몰랐음). 그래서 저장소마다 Actions 실행 기록에서 실패·취소(워크플로별)와 순찰 횟수를 같이 센다.
+ */
+export const PATROL_PER_DAY = 72;
+/** 하루 순찰이 기대치의 이 비율보다 적으면 '모자란 날'. */
+export const PATROL_LOW_RATIO = 0.5;
+export const FAIL_CONCLUSIONS = ["failure", "startup_failure", "timed_out"];
+const PATROL_EVENT_LIST = ["schedule", "repository_dispatch"];
+export const isPatrol = (r) => /(^|\/)orchestrator\.yml$/.test(r?.path ?? "") && PATROL_EVENT_LIST.includes(r?.event);
+
+/** Actions 실행 목록 → { failed: {워크플로: 건수}, cancelled, failLinks, patrol: {runs, expected, lowDays, byDay} }. 기간 밖·중복은 버린다. */
+export function summarizeActions(runs, since, until) {
+  const a = { failed: {}, cancelled: 0, failLinks: [], patrol: { runs: 0, expected: 0, lowDays: 0, byDay: [] } };
+  const from = Date.parse(since), to = Date.parse(until);
+  const days = Math.max(1, Math.round((to - from) / DAY));
+  const byDay = Array(days).fill(0);
+  const seen = new Set();
+  for (const r of runs ?? []) {
+    const t = Date.parse(r?.created_at ?? "");
+    if (!(t >= from && t < to) || seen.has(r.id)) continue;
+    seen.add(r.id);
+    const wf = r.name || String(r.path ?? "").split("/").pop() || "unknown";
+    if (FAIL_CONCLUSIONS.includes(r.conclusion)) {
+      a.failed[wf] = (a.failed[wf] ?? 0) + 1;
+      if (a.failLinks.length < 5 && r.html_url) a.failLinks.push(r.html_url);
+    } else if (r.conclusion === "cancelled") a.cancelled++;
+    if (isPatrol(r)) { a.patrol.runs++; byDay[Math.min(days - 1, Math.floor((t - from) / DAY))]++; }
+  }
+  a.patrol.byDay = byDay;
+  a.patrol.expected = days * PATROL_PER_DAY;
+  a.patrol.lowDays = byDay.filter((n) => n < PATROL_PER_DAY * PATROL_LOW_RATIO).length;
+  return a;
+}
+const sumFailed = (a) => Object.values(a?.failed ?? {}).reduce((x, y) => x + y, 0);
+
+/** 사람이 바로 봐야 할 운영 경고(Claude 판단과 상관없이 숫자로 붙임). 없으면 []. */
+export function opsWarnings(repos) {
+  const out = [];
+  for (const r of repos) {
+    const a = r.actions;
+    if (!a) { if (r.actionsError) out.push(`${r.repo}: Actions 실행 기록을 못 읽음`); continue; }
+    if (a.patrol.lowDays) out.push(`${r.repo}: 순찰이 절반도 못 돈 날 ${a.patrol.lowDays}일 (${a.patrol.runs}/${a.patrol.expected}회)`);
+    const f = sumFailed(a);
+    if (f >= MIN_RUNS) out.push(`${r.repo}: 실행 실패 ${f}건 (${Object.entries(a.failed).sort((x, y) => y[1] - x[1]).slice(0, 3).map(([k, v]) => `${k} ${v}`).join(", ")})`);
+  }
+  return out;
+}
+
 export function totals(repos) {
-  const t = { runsStarted: 0, runsDone: 0, planAuditRounds: 0, plansAudited: 0, events: {} };
+  const t = { runsStarted: 0, runsDone: 0, planAuditRounds: 0, plansAudited: 0, events: {}, actionsFailed: 0, actionsCancelled: 0, patrolRuns: 0, patrolExpected: 0, patrolLowDays: 0 };
   for (const r of repos) {
     t.runsStarted += r.runsStarted; t.runsDone += r.runsDone; t.planAuditRounds += r.planAuditRounds; t.plansAudited += r.plansAudited;
     for (const [k, v] of Object.entries(r.events)) t.events[k] = (t.events[k] ?? 0) + v;
+    if (r.actions) {
+      t.actionsFailed += sumFailed(r.actions); t.actionsCancelled += r.actions.cancelled;
+      t.patrolRuns += r.actions.patrol.runs; t.patrolExpected += r.actions.patrol.expected; t.patrolLowDays += r.actions.patrol.lowDays;
+    }
   }
-  t.dataEnough = t.runsStarted + t.runsDone >= MIN_RUNS;
+  t.warnings = opsWarnings(repos);
+  // 일이 적은 주라도 운영이 망가졌으면(순찰 부족·실패 반복) 데이터가 충분한 것으로 본다 — 그런 주가 바로 고쳐야 할 주다.
+  t.dataEnough = t.runsStarted + t.runsDone >= MIN_RUNS || t.warnings.length > 0;
   return t;
 }
 
 // ---------------------------------------------------------------- patrol runs (2.26.1)
 
 /** 순찰 예정 횟수: orchestrator.yml schedule cron '7,27,47 * * * *' = 하루 72번. 지킴이(repository_dispatch)는 그 보충. */
-export const PATROL_PER_DAY = 72;
 const PATROL_EVENTS = { schedule: "scheduled", repository_dispatch: "dispatched" };
 const FAILED = new Set(["failure", "startup_failure", "timed_out"]);
 const CANCELLED = new Set(["cancelled", "skipped"]);
@@ -204,7 +260,7 @@ export function plan({ state, env, usage, nowMs, weekUntil }) {
   const needClaude = st.claude !== "done" || (!st.final && (st.codex === "done" || codex || graceOver));
   const claude = needClaude && og.run && !claudeLimit;
   const wake = [!claude && needClaude ? claudeLimit : null, st.codex !== "done" && !codexOk ? codexLimit : null].filter(Boolean).sort()[0] ?? null;
-  const done = st.claude === "done" && Boolean(st.final) && !(st.ideasPending?.length);
+  const done = st.claude === "done" && Boolean(st.final) && !(st.ideasPending?.length) && !st.notifyPending;
   // 이미 종합했고 유예 안이면, 이번 Claude 실행은 Codex 의견이 실제로 나왔을 때만(워크플로가 codex 결과로 거른다).
   const resynth = claude && st.claude === "done" && st.codex !== "done" && !graceOver;
   return { codex, claude, resynth, claudeArgs: og.args, wake, done, why: [!cg.run ? `Codex: ${cg.reason}` : "", codexLimit ? `Codex 한도(~${codexLimit})` : "", !og.run ? `Claude: ${og.reason}` : "", claudeLimit ? `Claude 한도(~${claudeLimit})` : ""].filter(Boolean).join(" · ") };
@@ -236,7 +292,9 @@ const ROLE_GUIDE = [
   "- PM(Claude): 계획 작성·감사 라운드·계획 수정·다음 계획·인수인계 문서. 지표: planAuditRounds/plansAudited, 감사 3라운드 비율.",
   "- 구현(Sonnet·Opus·Fable·Codex 대체): 지표: fix_round(모델별 fixModels), verify_fail_ci·verify_fail_review와 이유, empty_run.",
   "- 검수(Codex 기본, Opus 대체): fallback_review(Codex 못 써서 Opus 대체), recheck_fail.",
-  "- 운영(엔진·사람): blocked, conflict·conflict_blocked(최종 PR 충돌), limit_hold(한도 대기), user_merge_wait(사람 반영 대기), patrol_catch(이벤트를 놓쳐 순찰이 이어 간 일 — 한 건마다 최대 순찰 간격만큼 늦음), checkProjects(문서·엔진 버전 점검 결과), patrol(저장소별 정기 cron·지킴이 repository_dispatch 순찰 실행 수, 성공·실패·취소, 하루 72번 예정의 절반 미만인 날 shortDays).",
+  "- 운영(엔진·사람): blocked, conflict·conflict_blocked(최종 PR 충돌), limit_hold(한도 대기), user_merge_wait(사람 반영 대기), patrol_catch(이벤트를 놓쳐 순찰이 이어 간 일 — 한 건마다 최대 순찰 간격만큼 늦음), checkProjects(문서·엔진 버전 점검 결과), actions(저장소별 Actions 실행 기록: failed=워크플로별 실패·startup_failure·timed_out, cancelled=취소, patrol=순찰 실행 수/기대(하루 72회), lowDays=절반도 못 돈 날), warnings(숫자로 뽑은 운영 경고), patrol(저장소별 정기 cron·지킴이 repository_dispatch 순찰 실행 수, 성공·실패·취소, 하루 72번 예정의 절반 미만인 날 shortDays).",
+  "- 운영 경고(warnings)가 있으면 운영 병목 1순위로 보고, 원인과 막을 방법을 개선안(priority now)으로 낸다.",
+  "- adoption: 지난 회고 제안이 어떻게 됐는지(done 반영·moving 계획이나 PR로 이어짐·dropped 접음·untouched 손 안 댐). 손 안 댄 제안을 그대로 다시 내지 말고, 왜 안 됐는지(너무 큼·근거 약함·결정 대기) 보고 더 작게 쪼개 낸다.",
   "## 판단 기준",
   "- 숫자와 링크가 있는 것만 병목으로 쓴다. 한두 건이면 '관찰'로만 적는다.",
   "- 개선안은 구체적으로: 어떤 파일·규칙·워크플로를 어떻게 바꾸는지, 기대 효과. 프롬프트·모델 선택 규칙·워크플로는 제안만 한다(직접 고치지 않음).",
@@ -261,8 +319,8 @@ export function claudePrompt(data, codex, prev) {
     prev ? `## 지난 회고 요약\n${prev}` : "",
     ...ROLE_GUIDE,
     "## 결과 (반드시 작성)",
-    "`.orch/RETRO.json`에 아래 JSON만 쓴다. summary는 폰에서 읽을 3~5줄 한국어(해요체 아님, 짧고 직접적). top은 역할별 병목 최대 5개(근거 숫자와 링크, 없으면 빈 배열). proposals는 전체 개선안 최대 5개(우선순위 높은 순), priority now는 근거가 충분하고 지금 할 가치가 있는 것만. 고칠 게 없는 주는 proposals를 빈 배열로 둔다(억지로 만들지 않는다). agree/disagree는 Codex와 같은 점·다른 점 한 줄(없으면 빈 문자열).",
-    '{"summary":"...","dataEnough":true,"roles":[{"role":"PM|구현|검수|운영","top":["..."]}],"proposals":[{"title":"40자 이내","role":"PM|구현|검수|운영","why":"근거","how":"무엇을 어떻게","priority":"now|later"}],"agree":"...","disagree":"..."}',
+    "`.orch/RETRO.json`에 아래 JSON만 쓴다. summary는 폰에서 읽을 3~5줄 한국어(해요체 아님, 짧고 직접적). 운영 경고(warnings)나 지난 제안 반영률(adoption)이 있으면 summary 첫 줄에 쓴다. top은 역할별 병목 최대 5개(근거 숫자와 링크, 없으면 빈 배열). proposals는 전체 개선안 최대 5개(우선순위 높은 순), priority now는 근거가 충분하고 지금 할 가치가 있는 것만. 고칠 게 없는 주는 proposals를 빈 배열로 둔다(억지로 만들지 않는다). agree/disagree는 Codex와 같은 점·다른 점 한 줄(없으면 빈 문자열). priority now 개선안에는 바로 계획으로 옮길 수 있는 계획 초안을 붙인다: goal(끝나면 무엇이 달라지는지 한 줄), steps(스텝 2~6개, 각 한 줄 — 무엇을 바꾸고 어떻게 확인하는지), files(바꿀 파일·워크플로 경로).",
+    '{"summary":"...","dataEnough":true,"roles":[{"role":"PM|구현|검수|운영","top":["..."]}],"proposals":[{"title":"40자 이내","role":"PM|구현|검수|운영","why":"근거","how":"무엇을 어떻게","priority":"now|later","goal":"...","steps":["..."],"files":["..."]}],"agree":"...","disagree":"..."}',
   ].filter(Boolean).join("\n\n");
 }
 
@@ -288,15 +346,68 @@ export function parseClaude(text) {
     roles: j.roles.filter((r) => ROLES.includes(r?.role)).map((r) => ({ role: r.role, top: (r.top ?? []).slice(0, TOP_N).map((x) => s(x, 300)) })),
     proposals: (Array.isArray(j.proposals) ? j.proposals : []).slice(0, TOP_N).map((p) => ({
       title: s(p?.title, 60), role: ROLES.includes(p?.role) ? p.role : "운영", why: s(p?.why, 500), how: s(p?.how, 600), priority: p?.priority === "now" ? "now" : "later",
+      // 2.27.0: '지금' 개선안은 바로 계획으로 옮길 수 있게 계획 초안(목표·스텝·바꿀 파일)을 같이 받는다.
+      goal: s(p?.goal, 200), steps: (Array.isArray(p?.steps) ? p.steps : []).map((x) => s(x, 200)).filter(Boolean).slice(0, 6), files: (Array.isArray(p?.files) ? p.files : []).map((x) => s(x, 120)).filter(Boolean).slice(0, 8),
     })).filter((p) => p.title),
     agree: s(j.agree, 400), disagree: s(j.disagree, 400),
   };
 }
 
+// ---------------------------------------------------------------- 지난 제안 반영률 (2.27.0)
+
+/**
+ * 지난 회고가 올린 [idea]가 어떻게 됐는지. 회고가 제안만 쌓고 아무도 안 움직이면(2026-12) 다음 회고 첫머리에 숫자로 보이게 한다.
+ * ideas: [{ number, state, state_reason, refs }] — refs = 다른 Issue·PR이 이 아이디어를 언급한 수(계획·PR로 이어졌는지).
+ */
+export function adoptionOf(week, ideas, prevAdoption) {
+  const a = { week, total: 0, done: 0, moving: 0, dropped: 0, untouched: 0, numbers: { untouched: [] } };
+  for (const i of ideas ?? []) {
+    a.total++;
+    if (i.state === "closed") { if (i.state_reason === "not_planned") a.dropped++; else a.done++; }
+    else if (i.refs > 0) a.moving++;
+    else { a.untouched++; a.numbers.untouched.push(i.number); }
+  }
+  a.adopted = a.done + a.moving;
+  // 제안이 있었는데 하나도 안 움직인 주가 이어진 횟수. 2주 연속이면 경고.
+  a.zeroWeeks = a.total > 0 && a.adopted === 0 ? (prevAdoption?.zeroWeeks ?? 0) + 1 : 0;
+  return a;
+}
+export const ADOPTION_ZERO_WEEKS = 2;
+export function adoptionLine(a) {
+  if (!a?.total) return "";
+  return `지난 회고(${a.week}) 제안 반영 ${a.adopted}/${a.total}: 반영 ${a.done} · 계획·PR 진행 ${a.moving} · 접음 ${a.dropped} · 손 안 댐 ${a.untouched}${a.numbers?.untouched?.length ? ` (${a.numbers.untouched.map((n) => `#${n}`).join(", ")})` : ""}`;
+}
+export function adoptionWarning(a) {
+  return a?.zeroWeeks >= ADOPTION_ZERO_WEEKS ? `회고 제안이 ${a.zeroWeeks}주 연속 하나도 반영되지 않았어요 — 손 안 댄 제안을 하거나 접기로 정해 주세요` : "";
+}
+
+/** [idea] 타임라인에서 실제 후속(계획·PR이 이 아이디어를 언급/연결)만 센다. 회고 Issue가 남긴 역참조(보고서·결정 요청 댓글)는 뺀다. */
+export function followRefs(timeline, retroNums = new Set()) {
+  const isRetro = (src) => retroNums.has(src?.number) || (src?.labels ?? []).some((l) => (typeof l === "string" ? l : l?.name) === RETRO_LABEL) || /^\[retro\]/.test(String(src?.title ?? ""));
+  return (timeline ?? []).filter((e) => e.event === "connected" || (e.event === "cross-referenced" && !isRetro(e.source?.issue))).length;
+}
+
+/** 이번 주보다 앞선 회고 중 [idea]를 올린 가장 최근 것과 그 아이디어들의 지금 상태. 없으면 null. */
+export async function loadAdoption(gh, week, retroIssues) {
+  const retroNums = new Set(retroIssues.map((i) => i.number));
+  const prev = retroIssues.filter((i) => !i.pull_request).map((i) => ({ i, st: readState(i.body) }))
+    .filter(({ st }) => st?.week && st.week < week && Array.isArray(st.ideas)).sort((x, y) => (x.st.week < y.st.week ? 1 : -1))[0];
+  if (!prev) return null;
+  const ideas = [];
+  for (const n of prev.st.ideas.slice(0, MAX_IDEAS * 2)) {
+    try {
+      const it = await gh.get(`/issues/${n}`);
+      const tl = it.state === "open" ? await gh.all(`/issues/${n}/timeline`) : [];
+      ideas.push({ number: n, state: it.state, state_reason: it.state_reason, refs: followRefs(tl, retroNums) });
+    } catch (e) { console.log(`[retro] idea #${n}: ${e.status ?? e.message}`); }
+  }
+  return adoptionOf(prev.st.week, ideas, prev.st.adoption);
+}
+
 // ---------------------------------------------------------------- report
 
 const ev = (t, k) => t.events[k] ?? 0;
-export function metricsTable(t) {
+export function metricsTable(t, adoption) {
   return [
     "| 지표 | 값 |", "|---|---|",
     `| run 시작 / 완료 | ${t.runsStarted} / ${t.runsDone} |`,
@@ -305,6 +416,9 @@ export function metricsTable(t) {
     `| 대체 검수 / 재검수 FAIL | ${ev(t, "fallback_review")} / ${ev(t, "recheck_fail")} |`,
     `| 중단 / 충돌(자동 정리 실패) | ${ev(t, "blocked")} / ${ev(t, "conflict") + ev(t, "conflict_blocked")}(${ev(t, "conflict_blocked")}) |`,
     `| 한도 대기 / 사람 반영 대기 | ${ev(t, "limit_hold")} / ${ev(t, "user_merge_wait")} |`,
+    `| 실행 실패 / 취소 (Actions) | ${t.actionsFailed ?? 0} / ${t.actionsCancelled ?? 0} |`,
+    `| 순찰 실행 / 기대 (절반도 못 돈 날) | ${t.patrolRuns ?? 0} / ${t.patrolExpected ?? 0} (${t.patrolLowDays ?? 0}일) |`,
+    ...(adoption?.total ? [`| 지난 제안 반영 (반영·진행 / 전체) | ${adoption.adopted} / ${adoption.total} |`] : []),
   ].join("\n");
 }
 
@@ -317,6 +431,8 @@ export function reportBody({ data, state, claude, codex, runUrl, ideas }) {
     "",
     "### 요약",
     claude?.summary ?? "_아직 종합 전입니다._",
+    ...((w) => (w.length ? [`\n> ⚠️ 운영 경고 (숫자로 뽑음)\n${w.map((x) => `> - ${x}`).join("\n")}`] : []))([...(t.warnings ?? []), adoptionWarning(data.metrics.adoption)].filter(Boolean)),
+    adoptionLine(data.metrics.adoption) ? `\n${adoptionLine(data.metrics.adoption)}` : "",
     claude && (!claude.dataEnough || !t.dataEnough) ? "\n> 데이터 부족: 건수가 적어 개선안은 참고만 합니다([idea] 자동 등록 안 함)." : "",
     "",
     ...(claude?.roles ?? []).flatMap((r) => [`#### ${r.role}`, ...(r.top.length ? r.top.map((x) => `- ${x}`) : ["- 특이 사항 없음"])]),
@@ -331,12 +447,12 @@ export function reportBody({ data, state, claude, codex, runUrl, ideas }) {
     unusedSection(data.toolUsage),
     "",
     "### 지표 (전체)",
-    metricsTable(t),
+    metricsTable(t, data.metrics.adoption),
     "",
     patrolSection(data.metrics.patrol),
     "",
     "<details><summary>저장소별 지표</summary>\n",
-    ...data.metrics.repos.map((r) => `- **${r.repo}**${r.error ? ` (${r.error})` : ""}${r.partial ? " (일부만 집계: Issue·PR 1000개 초과)" : ""}: 시작 ${r.runsStarted} · 완료 ${r.runsDone} · 감사 ${r.planAuditRounds} · ${Object.entries(r.events).map(([k, v]) => `${k} ${v}`).join(" · ") || "사건 없음"}${Object.keys(r.fixModels).length ? ` · 수정 모델 ${Object.entries(r.fixModels).map(([k, v]) => `${k} ${v}`).join(", ")}` : ""}`),
+    ...data.metrics.repos.map((r) => `- **${r.repo}**${r.error ? ` (${r.error})` : ""}${r.partial ? " (일부만 집계: Issue·PR 1000개 초과)" : ""}: 시작 ${r.runsStarted} · 완료 ${r.runsDone} · 감사 ${r.planAuditRounds} · ${Object.entries(r.events).map(([k, v]) => `${k} ${v}`).join(" · ") || "사건 없음"}${Object.keys(r.fixModels).length ? ` · 수정 모델 ${Object.entries(r.fixModels).map(([k, v]) => `${k} ${v}`).join(", ")}` : ""}${r.actions ? ` · 순찰 ${r.actions.patrol.runs}/${r.actions.patrol.expected} · 실행 실패 ${Object.entries(r.actions.failed).map(([k, v]) => `${k} ${v}`).join(", ") || "0"} · 취소 ${r.actions.cancelled}` : r.actionsError ? ` · Actions: ${r.actionsError}` : ""}`),
     data.metrics.checkProjects ? `\n점검(check-projects): ${data.metrics.checkProjects}` : "",
     "</details>",
     codex ? `\n<details><summary>Codex 의견</summary>\n\n${codex.roles.map((r) => `**${r.role}**\n${r.bottlenecks.map((x) => `- 병목: ${x}`).join("\n")}\n${r.proposals.map((x) => `- 제안: ${x}`).join("\n")}`).join("\n\n")}${codex.notes ? `\n\n${codex.notes}` : ""}\n</details>` : "",
@@ -356,8 +472,8 @@ export function ideasToFile(claude, total) {
 // ---------------------------------------------------------------- GitHub I/O
 
 /** 한 저장소의 지난 기간 Issue·PR과 그 댓글(기간 안). 공개 저장소라 허브 토큰으로 읽는다. */
-async function loadRepo(token, repo, since, until) {
-  const gh = client(token, repo);
+export async function loadRepo(token, repo, since, until, mk = client) {
+  const gh = mk(token, repo);
   // since 이후 바뀐 Issue·PR 전부(댓글은 아래에서 기간으로 거름). gh.all은 10쪽(1000개)까지라, 그만큼이면 '일부만 집계'로 표시한다.
   const items = await gh.all(`/issues?state=all&since=${encodeURIComponent(since)}&per_page=100`);
   for (const it of items) {
@@ -367,6 +483,8 @@ async function loadRepo(token, repo, since, until) {
   }
   const m = summarizeRepo(repo, items, since, until);
   if (items.length >= 1000) m.partial = true;
+  try { m.actions = summarizeActions(await loadActions(gh, since, until), since, until); }
+  catch (e) { console.log(`[retro] ${repo} actions: ${e.status ?? e.message}`); m.actionsError = "읽기 실패"; }
   return m;
 }
 
@@ -401,6 +519,25 @@ export function buildRetroData(w, { repos, checkProjects, toolUsage, patrol }) {
   return { ...w, metrics: { total: totals(repos), repos, checkProjects, patrol }, toolUsage };
 }
 
+/** 기간 안 Actions 실행 중 실패·취소한 것 전부와 정기 순찰(orchestrator.yml의 schedule·repository_dispatch). 상태별로 나눠 1000개 상한을 피한다. */
+export async function loadActions(gh, since, until) {
+  const created = encodeURIComponent(`${since}..${until}`);
+  const runs = [];
+  // 상태마다 따로 읽어, 한 필터가 거절돼도 나머지 집계는 남긴다(모두 실패하면 그때 읽기 실패).
+  const sts = [...FAIL_CONCLUSIONS, "cancelled"];
+  let bad = 0, lastErr = null;
+  for (const st of sts) {
+    try { runs.push(...await gh.all(`/actions/runs?status=${st}&created=${created}`)); }
+    catch (e) { bad++; lastErr = e; console.log(`[retro] actions status=${st}: ${e.status ?? e.message}`); }
+  }
+  if (bad === sts.length) throw lastErr;
+  for (const ev of PATROL_EVENT_LIST) {
+    try { runs.push(...await gh.all(`/actions/workflows/orchestrator.yml/runs?event=${ev}&created=${created}`)); }
+    catch (e) { if (e.status !== 404) throw e; }   // 순찰 파일이 없는 저장소
+  }
+  return runs.map((r) => ({ id: r.id, name: r.name, path: r.path, event: r.event, conclusion: r.conclusion, created_at: r.created_at, html_url: r.html_url }));
+}
+
 const env = process.env;
 const tmp = () => env.RUNNER_TEMP ?? ".";
 function setOutput(key, value) {
@@ -428,12 +565,15 @@ async function prepare() {
   const usageIssues = await gh.get(`/issues?labels=${encodeURIComponent("orch:usage")}&state=open&per_page=5`);
   const usage = readUsage((usageIssues ?? []).find((i) => !i.pull_request)?.body);
   await nudgeIdeaReviews(gh, recent, now);
-  if (issue && state?.final && state.ideasPending?.length) {
-    // 확정된 주의 [idea] 등록이 일부 실패했으면 그것만 다시 올린다(회고는 다시 쓰지 않음).
+  if (issue && state?.final && (state.ideasPending?.length || state.notifyPending)) {
+    // 확정된 주의 [idea] 등록이 일부 실패했으면 그것만 다시 올린다(회고는 다시 쓰지 않음). 결정 요청 댓글이 아직이면 그것도.
     const claude = parseClaudeFromBody(issue.body);
-    const want = (claude?.proposals ?? []).filter((p) => state.ideasPending.includes(p.title));
+    const want = (claude?.proposals ?? []).filter((p) => (state.ideasPending ?? []).includes(p.title));
     const s = { ...state };
-    await fileInto(s, want, issue.html_url);
+    const before = (s.ideas ?? []).length;
+    if (want.length) await fileInto(s, want, issue.html_url);
+    if ((s.ideas ?? []).length > before) delete s.notified;   // 늦게 올라간 [idea]도 결정 요청에 들어가게 다시 한 번
+    await afterIdeas(gh, issue.number, s, env.GITHUB_REPOSITORY.split("/")[0], null);
     let body = String(issue.body).replace(MARK_RE, stateMark(s));
     if (s.ideas?.length) body = body.replace(/\n아이디어함 등록: [^\n]*/, "").replace("\n### 지표 (전체)", `\n아이디어함 등록: ${s.ideas.map((n) => `#${n}`).join(", ")}\n\n### 지표 (전체)`);
     await gh.patch(`/issues/${issue.number}`, { body });
@@ -460,7 +600,7 @@ async function prepare() {
   const projects = registry.projects.map((x) => x.repo);
   const repos = [];
   for (const r of projects) {
-    try { repos.push(await loadRepo(env.GITHUB_TOKEN, r, w.since, w.until)); } catch (e) { console.log(`[retro] ${r}: ${e.status ?? e.message}`); repos.push({ repo: r, error: "읽기 실패", runsStarted: 0, runsDone: 0, planAuditRounds: 0, plansAudited: 0, events: {}, fixModels: {}, reasons: [], links: {} }); }
+    try { repos.push(await loadRepo(env.GITHUB_TOKEN, r, w.since, w.until)); } catch (e) { console.log(`[retro] ${r}: ${e.status ?? e.message}`); repos.push({ repo: r, error: "읽기 실패", actionsError: "읽기 실패", runsStarted: 0, runsDone: 0, planAuditRounds: 0, plansAudited: 0, events: {}, fixModels: {}, reasons: [], links: {} }); }
   }
   let checkProjects = "";
   try { checkProjects = fs.readFileSync(path.join(tmp(), "check-projects.txt"), "utf8").split("\n").filter((l) => /❌|⚠️|FAIL/.test(l)).slice(0, 15).join(" / ").slice(0, 1500); } catch { /* not run */ }
@@ -471,7 +611,10 @@ async function prepare() {
   }
   // 2.26.1: 순찰 실행 수(정기 cron·지킴이) — 시험장 제외, keeper.mjs patrolRepos와 같은 대상.
   const patrol = await collectPatrol(env.GITHUB_TOKEN, registry, w.since, w.until);
+  let adoption = null;
+  try { adoption = await loadAdoption(gh, w.week, recent); } catch (e) { console.log(`[retro] adoption: ${e.status ?? e.message}`); }
   const data = buildRetroData(w, { repos, checkProjects, toolUsage, patrol });
+  data.metrics.adoption = adoption;
   fs.writeFileSync(path.join(tmp(), "retro-data.json"), JSON.stringify(data));
   fs.writeFileSync(path.join(tmp(), "retro-codex-prompt.md"), codexPrompt(data));
   fs.writeFileSync(path.join(tmp(), "retro-schema.json"), JSON.stringify(CODEX_SCHEMA));
@@ -520,6 +663,25 @@ async function ensureLabel(gh) {
   try { await gh.post("/labels", { name: RETRO_LABEL, color: "d4c5f9", description: "주간 회고 (자동)" }); } catch (e) { if (e.status !== 422) throw e; }
 }
 
+/** [idea] 본문: 개선안 + 바로 계획으로 옮길 수 있는 계획 초안(2.27.0). */
+export function ideaBody(p, issueUrl) {
+  const draft = p.steps?.length ? [
+    "", "### 계획 초안 (회고가 씀 — 하기로 하면 PM이 이대로 계획 Issue를 씀)",
+    p.goal ? `- 목표: ${p.goal}` : "",
+    ...p.steps.map((x, i) => `${i + 1}. ${x}`),
+    p.files?.length ? `- 바꿀 곳: ${p.files.map((f) => `\`${f.replace(/`/g, "")}\``).join(", ")}` : "",
+  ].filter(Boolean) : [];
+  return [`주간 회고에서 올린 개선안입니다: ${issueUrl}`, "", `- 역할: ${p.role}`, `- 무엇을 어떻게: ${p.how}`, `- 근거: ${p.why}`, ...draft,
+    "", "안 하기로 하면 '계획 안 함(not planned)'으로 닫아 주세요. 다음 주 회고가 반영·진행·접음·손 안 댐을 세어 보여 줘요."].join("\n");
+}
+
+/** 주인에게 결정을 묻는 댓글(회고 Issue에 GITHUB_TOKEN으로 달아 알림이 감). [idea]는 소유자 토큰으로 올라가 본인에게 알림이 안 간다. */
+export function decisionNote(owner, ideas, adoption) {
+  if (!ideas?.length) return "";
+  return [`@${owner} 이번 주 회고 제안 ${ideas.length}개가 결정을 기다려요: ${ideas.map((n) => `#${n}`).join(", ")}. 각 아이디어에 계획 초안이 있어요 — 하기로 하면 PM에게 말하고, 안 할 건 '계획 안 함'으로 닫아 주세요.`,
+    adoptionLine(adoption), adoptionWarning(adoption) ? `⚠️ ${adoptionWarning(adoption)}` : ""].filter(Boolean).join("\n\n");
+}
+
 /** 개선안을 하나씩 [idea]로 올린다. 실패한 것은 pending(제목)으로 돌려 다음 실행에서 다시 올린다(성공분은 중복 등록 안 함). */
 export async function fileIdeas(proposals, issueUrl, post, existing = []) {
   const filed = [];
@@ -529,7 +691,7 @@ export async function fileIdeas(proposals, issueUrl, post, existing = []) {
     const dup = existing.find((i) => i.title === `[idea] ${p.title}` && String(i.body ?? "").includes(issueUrl));
     if (dup) { filed.push(dup.number); continue; }
     try {
-      const r = await post({ title: `[idea] ${p.title}`, body: `주간 회고에서 올린 개선안입니다: ${issueUrl}\n\n- 역할: ${p.role}\n- 무엇을 어떻게: ${p.how}\n- 근거: ${p.why}` });
+      const r = await post({ title: `[idea] ${p.title}`, body: ideaBody(p, issueUrl) });
       filed.push(r.number);
     } catch (e) {
       console.log(`[retro] idea 등록 실패(${p.title}): ${e.status ?? e.message}`);
@@ -552,6 +714,18 @@ async function fileInto(state, proposals, url) {
   const r = await fileIdeas(proposals, url, post, (existing ?? []).filter((i) => !i.pull_request));
   state.ideas = [...(state.ideas ?? []), ...r.filed];
   if (r.pending.length) state.ideasPending = r.pending; else delete state.ideasPending;
+}
+
+/** 확정 뒤: 반영률을 다음 주가 읽게 상태에 남기고, 올린 [idea]가 있으면 주인에게 결정을 묻는 댓글을 한 번 단다(실패하면 다음 실행이 다시). */
+export async function afterIdeas(gh, issueNumber, state, owner, adoption) {
+  if (adoption) state.adoption = { zeroWeeks: adoption.zeroWeeks, adopted: adoption.adopted, total: adoption.total };
+  if (!state.final || !state.ideas?.length || state.notified) return;
+  state.notifyPending = true;   // 실패하면 남아서 다음 실행(prepare)이 이 주를 끝난 것으로 보지 않고 다시 단다
+  try {
+    await gh.post(`/issues/${issueNumber}/comments`, { body: decisionNote(owner, state.ideas, adoption) });
+    state.notified = true;
+    delete state.notifyPending;
+  } catch (e) { console.log(`[retro] 결정 요청 댓글 실패: ${e.status ?? e.message}`); }
 }
 
 async function publish() {
@@ -584,6 +758,7 @@ async function publish() {
     issue = await gh.post("/issues", { title: `[retro] ${data.week} 주간 회고`, body: `주간 회고를 쓰는 중입니다.\n\n${stateMark({ week: data.week, claude: "pending", codex: "pending" })}`, labels: [RETRO_LABEL] });
   }
   if (state.final && claude && !prev.ideas) await fileInto(state, ideasToFile(claude, data.metrics.total), issue.html_url);
+  await afterIdeas(gh, issue.number, state, env.GITHUB_REPOSITORY.split("/")[0], data.metrics.adoption);
   await gh.patch(`/issues/${issue.number}`, { body: reportBody({ data, state, claude, codex, runUrl: env.RUN_URL, ideas: state.ideas ?? [] }) });
   setOutput("wake", state.wake ?? "");
   console.log(`[retro] #${issue.number} claude=${state.claude} codex=${state.codex} final=${Boolean(state.final)} ideas=${(state.ideas ?? []).join(",")} wake=${state.wake ?? "-"}`);
