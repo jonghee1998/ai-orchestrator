@@ -5,7 +5,8 @@ _마지막 갱신: 2026-12-11 (KST)_
 새 대화를 시작하면 PM(Claude)은 이 파일, 사용자 지침 장부 `docs/pm/rules.md`, 각 프로젝트 저장소의 `docs/PM_HANDOFF.md`를 먼저 읽는다. 사용자가 새 지침(일정·하지 마·방식)을 주면 그 자리에서 장부에 원문으로 한 줄 넣고, 주간 점검은 `docs/pm/weekly-review.md`에 남긴다.
 
 ## 현재 상태
-- 상황판 v2.75.0 (엔진 <!-- gen:engine-version -->2.75.0<!-- /gen:engine-version -->). 최근 반영 내용:
+- 상황판 v2.76.0 (엔진 <!-- gen:engine-version -->2.76.0<!-- /gen:engine-version -->). 최근 반영 내용:
+  - 2.76.0 / 엔진 2.76.0 "허용 밖 명령 자동 검사": `lintPlan`이 코드 표시 안이나 done_when 맨 앞의 `grep`·`find`·`sed`·`pytest`(단독)·`git rev-parse/merge-base/fetch` 등 허용 목록 밖 명령을 지적(`offlistCommand`). 설명 속 이름("grep 대신")과 금지·바꾸기 문장("`git push`를 하지 않는다", "`pytest -q`를 `python3 -m pytest -q`로 바꾼다", "package.json scripts에 `pytest -q`를 추가한다")은 둠. 근거: 12-01 이후 계획 103개 중 22개가 감사를 통과해 그런 명령을 품고 실행, 감사 138번 중 약 20번이 이 지적에 회차를 씀.
   - 2.75.0 / 엔진 2.75.0 "구현 AI가 쓸 수 없는 경로": `lintPlan`이 스텝 `paths`의 `.claude/`·`.github/`·`scripts/orch/`와 `done_when` 글의 `.claude/`(읽기·실행, '바뀌지 않았다·없다' 조건 제외)를 자동 지적(REVISE). 12월 계획 103개 역검사: #384만 잡힘. 구현 규칙에 `.claude/`는 읽기만 되니 그 부분만 BLOCKED로, `plan-next` 계획 지시에 그런 일은 사람 할 일로. 계기: 퀀트 #384.
   - 2.74.0 / 엔진 2.74.0 "엔진 내려받기 다시 시도": `engine-*.yml` 13곳의 허브 엔진 `git fetch`를 `for i in 1 2 3 … && break … sleep` 고리로 감쌈(10초씩 쉼, 세 번 실패면 실패). 재발 방지: `workflow-lint.test` 2개(모든 줄이 고리인지, 가짜 git으로 고리 동작).
   - 2.73.0 "배포 실행 요약 첫 배포": `deploy.yml` 세기 단계가 태그 `prod-deployed`가 없으면 "첫 배포 … 기준을 잡아요"로 적음(전에는 업데이트 10개라고 거짓 표기). 재발 방지: `scripts/deploy-workflow.test.mjs`가 그 단계를 bash로 실제 실행(임시 git 저장소, 태그 있음·없음·기준 도달).

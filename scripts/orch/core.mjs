@@ -557,6 +557,50 @@ export function touchesProtected(files) {
 const BLOCKED_CMD_RE = /(?:^|[\s`'"(])((?:[A-Z][A-Z0-9_]*=\S*\s+)+(?:npm|npx|node|python3?|pytest)\b[^`'"\n]*|(?:env|bash\s+-c|sh\s+-c)\s+[^`'"\n]*)/;
 
 /**
+ * 2.76.0: 허용 목록(engine-claude-work.yml --allowedTools) 밖의 흔한 셸 명령. 지난 7일 계획 감사 138번 중 약 20번이
+ * `grep`·`git rev-parse`·`git merge-base` 같은 명령을 사람(감사 AI)이 찾아 한 회차를 썼다. 코드 표시(`…`) 안이나 done_when 맨 앞에
+ * 인자와 함께 나올 때만 잡는다(설명 속 "grep 대신" 같은 말은 둠).
+ */
+const OFFLIST_TOOLS = "grep|egrep|rg|sed|awk|find|wc|head|tail|jq|curl|wget|rm|mv|cp|touch|echo|test|diff|sort|uniq|xargs|chmod|pytest|tsc|vitest|jest|playwright";
+const OFFLIST_GIT = "rev-parse|merge-base|fetch|checkout|switch|reset|merge|rebase|show|branch|rev-list|ls-files|grep|stash|tag|cherry-pick|restore|push|pull|clone|blame";
+const OFFLIST_CMD_RE = new RegExp(`^\\s*((?:${OFFLIST_TOOLS})\\s+\\S[^\\n]*|git\\s+(?:${OFFLIST_GIT})\\b[^\\n]*)`);
+/** 그 명령을 실행하라는 게 아니라 쓰지 말라는 절('…하지 않는다', '금지', '대신', '말고'). */
+const CMD_NEG_AFTER_RE = /(?:하|쓰|실행하|돌리|부르|호출하|사용하)지\s*(?:않|말)|안\s*(?:쓰|한다|돌|부르)|금지|없이|대신|말고/;
+/** '`pytest -q`를 `python3 -m pytest -q`로 바꾼다'처럼 파일 속 글자를 고치라는 절(목적격 조사로 시작할 때만). */
+const CMD_EDIT_AFTER_RE = /^\s*(?:을|를)[\s\S]*(?:바꾸|바꾼|바꿔|고친|고쳐|고치|교체|대체|치환|지운|지우|삭제|뺀|빼)/;
+/** 'package.json scripts에 `pytest -q`를 추가한다'·'README에 `curl …` 예시를 적는다'처럼 파일에 써넣는 절(앞이 '…에'). */
+const CMD_WRITE_AFTER_RE = /추가|넣|적는|적어|적고|적은|쓴다|써\s*넣|둔다|등록|기록|바꾸|바꾼|바꿔/;
+/** '…스크립트를 `vitest run`으로 바꾼다'처럼 명령이 바꿀 새 값인 절(앞이 '…를', 뒤가 '(으)로 바꾼다/둔다'). */
+const CMD_NEWVALUE_AFTER_RE = /^\s*(?:으)?로[\s\S]*(?:바꾸|바꾼|바꿔|고친|고쳐|둔다|교체|정한)/;
+/** 앞에 '금지:'·'하지 말고'가 붙은 경우. */
+const CMD_NEG_BEFORE_RE = /(?:금지|말\s*것|하지\s*말고?)\s*[:：(]?\s*$/;
+const CLAUSE_END_RE = /[,，;.。]|고\s|며\s/;
+/** 2.76.0(검수 반영): 명령 뒤 같은 절이 금지·바꾸기면 실행 요청이 아니다. */
+function notRunRequest(before, after) {
+  const rest = after.replace(/`[^`\n]*`/g, "X");
+  const clause = rest.split(CLAUSE_END_RE)[0];
+  const pre = before.split(CLAUSE_END_RE).pop();
+  if (CMD_NEG_AFTER_RE.test(clause) || CMD_EDIT_AFTER_RE.test(clause) || CMD_NEG_BEFORE_RE.test(pre)) return true;
+  if (/에\s*$/.test(pre) && CMD_WRITE_AFTER_RE.test(clause)) return true;      // 파일에 써넣기(검수 2차)
+  return /(?:을|를)\s*$/.test(pre) && CMD_NEWVALUE_AFTER_RE.test(clause);       // 바꿀 새 값
+}
+/** 텍스트 속 실행할 수 없는 명령 하나(코드 표시 안, 또는 맨 앞). 금지·바꾸기 문맥은 뺀다. */
+export function offlistCommand(text) {
+  const t = String(text ?? "");
+  for (const m of t.matchAll(/`([^`\n]+)`/g)) {
+    const c = OFFLIST_CMD_RE.exec(m[1]);
+    if (!c) continue;
+    if (notRunRequest(t.slice(0, m.index), t.slice(m.index + m[0].length))) continue;
+    return c[1].trim();
+  }
+  // 맨 앞(코드 표시 없이)은 인자가 명령처럼 생겼을 때만: -옵션, 따옴표, 경로(. / 포함). "grep 대신 …" 같은 설명은 둠.
+  const lead = OFFLIST_CMD_RE.exec(t);
+  if (!lead || (!lead[1].startsWith("git") && !/^\S+(?:\s+[a-z-]+)?\s+(?:-|'|"|\S*[./])/.test(lead[1]))) return null;
+  if (notRunRequest("", t.replace(/^\s*\S+/, ""))) return null;
+  return lead[1].split("`")[0].trim();
+}
+
+/**
  * 계획에서 구현 AI 권한으로 실행할 수 없는 명령을 찾는다(#379 재발 방지).
  * @returns {{step:number, severity:"medium", body:string}[]}
  */
@@ -605,6 +649,10 @@ export function lintPlan(plan) {
     for (const [field, text] of [["task", s.task], ...(s.done_when ?? []).map((x) => ["done_when", x])]) {
       const m = BLOCKED_CMD_RE.exec(String(text ?? ""));
       if (m) out.push({ step: s.id, severity: "medium", body: `[자동 검사] ${field}의 \`${m[1].trim().slice(0, 80)}\`는 구현 AI 권한상 실행이 거부된다(허용: npm·npx·node·python3·ls·cat·mkdir·git 일부, 환경변수 앞붙임·env·bash -c 불가). package.json scripts에 넣고 \`npm run <이름>\`으로 바꿔라.` });
+      else {
+        const c = offlistCommand(text);
+        if (c) out.push({ step: s.id, severity: "medium", body: `[자동 검사] ${field}의 \`${c.slice(0, 80)}\`는 구현 AI 허용 명령이 아니라 실행이 거부된다(허용: npm·npx·node·python3·python·ls·cat·mkdir·git status/diff/log/add/rm/commit). 같은 확인은 테스트 단언이나 \`node -e\`·\`python3 -c\`로 적는다(엔진 2.76.0).` });
+      }
     }
   }
   return out;
