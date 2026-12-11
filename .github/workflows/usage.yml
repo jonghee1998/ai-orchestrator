@@ -1,4 +1,4 @@
-# Hourly AI usage snapshot for the dashboard (Issue labelled orch:usage).
+# AI usage snapshot every 3 hours (2.15.0, was hourly — the dashboard reads live values between runs) for the dashboard (Issue labelled orch:usage).
 #   Claude: one tiny Claude Code call (Haiku, "OK") whose rate_limit_event carries subscription-wide
 #           5h / 7d utilization. Skipped while ORCH_PAUSED is on (last value is kept).
 #   Codex : every 3 hours, `codex app-server` account/rateLimits/read with a Codex login kept encrypted
@@ -9,7 +9,7 @@ name: usage
 
 on:
   schedule:
-    - cron: "17 * * * *"
+    - cron: "17 */3 * * *"   # 2.15.0: 매시 → 3시간마다 (상황판 실시간 조회가 사이를 메움)
   workflow_dispatch:
 
 permissions: {}

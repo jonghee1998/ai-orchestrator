@@ -1,11 +1,13 @@
 # PM 인수인계 (ai-orchestrator)
 
-_마지막 갱신: 2026-12-07 (KST)_
+_마지막 갱신: 2026-12-11 (KST)_
 
 새 대화를 시작하면 PM(Claude)은 이 파일과 각 프로젝트 저장소의 `docs/PM_HANDOFF.md`를 먼저 읽는다.
 
 ## 현재 상태
-- 상황판 v2.13.1 (엔진 2.14.1). 최근 반영 내용:
+- 상황판 v2.14.0 (엔진 2.15.0). 최근 반영 내용:
+  - **2026-12-11 개선 작업 진행 중**: 진단 14개 + 속도 7개를 PR1~PR7로 나눠 적용한다 — 계획·순서는 [docs/IMPROVE_2026-12.md](IMPROVE_2026-12.md). 반영된 것과 남은 것은 그 문서 표를 기준으로 본다.
+  - 엔진 2.15.0 "멈춤·헛실행 줄이기"(PR1): ① 대체 검수 판정은 이번 검수 요청 이후 것만 읽음(재개 뒤 예전 ERROR로 다시 멈추던 Quant 9건), ERROR·판정 없는 실패는 같은 커밋 자동 1회 재요청, 검수 지시 '판정 파일 먼저'·허용 명령에 npm run·npx tsc·pytest ② 최종 재검수가 멈춘 run을 재개하면 rechecking으로 복원 ③ plan-review는 gate 잡이 먼저 걸러 공유 대기 칸 헛차지 없음 ④ 스텝 2개 이하 + high 지적 없음 → 감사 1회 ⑤ 자동 모드에서 새 계획은 저장소에 하나씩(시작 잠금 `scripts/orch/lock.mjs`, `refs/orch-lock/start`) ⑥ 허브 usage 3시간마다
   - 2.13.1 (2026-12-07 사용자 요청): 프로젝트 카드 링크 문구를 라벨과 상관없이 '대시보드 열기'로 통일. Personal-dashboard 운영 주소는 https://private-dashboard-ivory.vercel.app. 새 프로젝트는 첫 운영 배포 뒤 저장소 Website에 주소를 넣으면 링크 자동(NEW_PROJECT 11번).
   - 엔진 2.14.1: `after`로 기다리던(orch:wait) 계획에 orch:cancel을 붙이면 대기를 풀고 시작하지 않음(전에는 run 상태가 없어 아무 일도 안 일어남 — ai-teaching #217~#221)
   - 엔진 2.14.0: 조용한 멈춤 막기 — GitHub 500·429·연결 끊김에 되풀이해도 안전한 요청(GET·PATCH·PUT·DELETE)을 최대 3번 재시도, 스텝 PR이 합쳐진 지 10분이 지났는데 상태가 '검수 중'이면 순찰이 다음 스텝으로 넘김(Quant #213이 5일 멈춘 원인, 막 합쳐진 PR은 정상 처리와 겹치지 않게 그대로), 판정할 수 없는 검수는 2시간 뒤 중단, 자동 모드 중단 진단을 Codex 한도·OFF면 Claude(Opus)가 대신(pm-unblock, 일시정지·시간대 관문 적용)
@@ -82,7 +84,8 @@ _마지막 갱신: 2026-12-07 (KST)_
 2. 보호 경로·PM PR: `scripts/orch/plan-next.mjs` — codexPrompt·claudePrompt 가 'done 이 아닌 첫 단계'를 전제로 하므로 roadmap.json 이 phases 없음/빈 배열, 모두 done, 보류(na) 단계만 남음인 경우에는 인수인계 '다음 할 일'·검수 지적에서 대상을 찾고, PM 전용 보호 경로 후보는 구현 계획에 넣지 않으며, 대상이 없으면 NEXT_NONE 을 쓰도록 지시 보완.
    `scripts/orch/plan-next.test.mjs` 에 세 경우 분기 문구 단언 추가, 엔진 버전(`scripts/orch/VERSION`) 올림.
 3. 보호 경로·PM PR: `.github/workflows/deploy.yml` — 실행 요약이 태그 `prod-deployed` 가 없을 때도 n=$EVERY 를 '마지막 배포 이후 업데이트 N개'로 표시함 → 태그 있으면 기준점 이후 N개, 없으면 '기준점 없음·첫 배포'로 표시(go 판단·Hook 호출·태그 갱신 조건은 그대로).
-4. 보호 경로·PM PR: PR-A `.github/workflows/plan-review.yml`·`scripts/orch/plan-review.mjs` — plan-review 잡 분리(Codex 감사 잡만 `orch-usage`, Claude(Opus) 감사는 따로), issue별 단일 발행, 판정·후속 완료 마커와 recover 경로. 명세: [설계 문서 B절](ENGINE_QUEUE_PLAN.md#b-pr-a-plan-review-분리), 테스트 [E절](ENGINE_QUEUE_PLAN.md#e-테스트-표).
+4. ⚠️ 아래 4~7(PR-A~C 대기열 정리)은 [IMPROVE_2026-12.md](IMPROVE_2026-12.md) PR3(Codex 잠금 + 직접 검수)로 대체한다. PR3 반영 때 이 항목들과 `ENGINE_QUEUE_PLAN.md`를 정리한다.
+   보호 경로·PM PR: PR-A `.github/workflows/plan-review.yml`·`scripts/orch/plan-review.mjs` — plan-review 잡 분리(Codex 감사 잡만 `orch-usage`, Claude(Opus) 감사는 따로), issue별 단일 발행, 판정·후속 완료 마커와 recover 경로. 명세: [설계 문서 B절](ENGINE_QUEUE_PLAN.md#b-pr-a-plan-review-분리), 테스트 [E절](ENGINE_QUEUE_PLAN.md#e-테스트-표).
    함께 바꿀 파일: `scripts/orch/VERSION`·`docs/ORCH_MANUAL.md`·`docs/NEW_PROJECT.md`·`docs/PM_HANDOFF.md`·패치노트 `src/lib/patchnotes.ts`([F절](ENGINE_QUEUE_PLAN.md#f-pr마다-함께-바꿀-파일과-반영-조건)). 반영 조건: CI(`ci.yml` test 잡의 doc-sync 포함) 통과 + Codex(불가 시 Opus) 독립 검수 지적 없음 → PM 직접 반영. 순서: A → B → C 중 첫 번째.
 5. 보호 경로·PM PR: PR-B `.github/workflows/claude-work.yml`·`scripts/orch/main.mjs` — claude-work fix 진단 분리(Codex 진단 잡만 `orch-usage`, Claude 수정 잡은 따로). 명세: [설계 문서 C절](ENGINE_QUEUE_PLAN.md#c-pr-b-claude-work-fix-분리), 테스트 [E절](ENGINE_QUEUE_PLAN.md#e-테스트-표).
    함께 바꿀 파일: `scripts/orch/VERSION`·`docs/ORCH_MANUAL.md`·`docs/NEW_PROJECT.md`·`docs/PM_HANDOFF.md`·패치노트 `src/lib/patchnotes.ts`([F절](ENGINE_QUEUE_PLAN.md#f-pr마다-함께-바꿀-파일과-반영-조건)). 반영 조건: CI(`ci.yml` test 잡의 doc-sync 포함) 통과 + Codex(불가 시 Opus) 독립 검수 지적 없음 → PM 직접 반영. 순서: A 반영 뒤.

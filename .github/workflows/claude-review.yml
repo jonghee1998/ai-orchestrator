@@ -81,7 +81,7 @@ jobs:
           claude_args: >-
             --max-turns 40
             --model opus
-            --allowedTools "Read,Glob,Grep,Write,Task,Agent,Bash(git diff:*),Bash(git log:*),Bash(git show:*),Bash(npm test:*),Bash(node:*),Bash(python3:*),Bash(ls:*),Bash(mkdir:*)"
+            --allowedTools "Read,Glob,Grep,Write,Task,Agent,Bash(git diff:*),Bash(git log:*),Bash(git show:*),Bash(npm test:*),Bash(npm run:*),Bash(npx tsc:*),Bash(node:*),Bash(pytest:*),Bash(python -m pytest:*),Bash(python3:*),Bash(ls:*),Bash(mkdir:*)"
       - name: Summarize tool use (review sub-agents)
         id: tools
         if: always() && steps.prep.outputs.skip != 'true'
