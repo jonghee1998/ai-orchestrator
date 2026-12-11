@@ -214,7 +214,7 @@ test("도구 규칙(2.20.0, 개선 4번): 커밋 단계 위반 → 커밋 메시
   assert.ok(Array.isArray(map.uiPaths) && map.uiPaths.length, "허브 화면 경로(uiPaths)");
 });
 
-test("pull_request_target 없음(2.23.5): 공개 저장소에서 2026-12-02부터 막혀 startup_failure만 남으므로 허브 워크플로는 이 이벤트로 깨어나지 않음", () => {
+test("pull_request_target 없음(2.23.4): 공개 저장소에서 2026-12-02부터 막혀 startup_failure만 남으므로 허브 워크플로는 이 이벤트로 깨어나지 않음", () => {
   const dir = path.join(HUB, ".github/workflows");
   const users = fs.readdirSync(dir).filter((f) => /\.ya?ml$/.test(f) && usesPrTarget(fs.readFileSync(path.join(dir, f), "utf8")));
   assert.deepEqual(users, []);
