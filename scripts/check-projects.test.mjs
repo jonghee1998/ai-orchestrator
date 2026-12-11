@@ -40,8 +40,10 @@ function makeProject() {
   fs.writeFileSync(path.join(d, "docs/ORCH_MANUAL.md"), `https://github.com/${reg.hub}/blob/main/docs/ORCH_MANUAL.md\n## 이 저장소 설정\n`);
   fs.writeFileSync(path.join(d, "docs/PM_HANDOFF.md"), "## 현재 상태\n## 결정한 것\n## 장애·원인\n## 다음 할 일\n");
   fs.writeFileSync(path.join(d, "docs/roadmap.json"), JSON.stringify({ setup: [], phases: [] }));
-  fs.writeFileSync(path.join(d, "docs/architecture.json"), JSON.stringify({ version: 1, purpose: "p", sections: [{ no: "01" }] }));
-  fs.writeFileSync(path.join(d, "docs/impact-map.json"), JSON.stringify({ envDoc: "docs/ORCH_MANUAL.md", rules: [] }));
+  fs.writeFileSync(path.join(d, "docs/architecture.json"), JSON.stringify({ version: 1, purpose: "p", sections: [{ no: "01", blocks: [{ type: "table", head: ["경로", "하는 일"], rows: [["src/core", "핵심"]] }] }] }));
+  fs.writeFileSync(path.join(d, "docs/impact-map.json"), JSON.stringify({ envDoc: "docs/ORCH_MANUAL.md", rules: [], structureRoots: ["src/*/"] }));
+  fs.mkdirSync(path.join(d, "src/core"), { recursive: true });
+  fs.writeFileSync(path.join(d, "src/core/a.mjs"), "export {};\n");
   for (const t of reg.engine.commonTools ?? []) {
     fs.mkdirSync(path.dirname(path.join(d, t)), { recursive: true });
     fs.cpSync(path.join(HUB, t), path.join(d, t), { recursive: true });
@@ -53,6 +55,19 @@ const PROJ = { repo: "o/p", role: "project", public: true, ui: false, requiredCh
 test("표준대로 만든 프로젝트는 통과", () => {
   const r = checkProject(PROJ, makeProject(), reg);
   assert.deepEqual(r.filter((x) => x.level !== "OK"), []);
+});
+
+test("D4 구조 지도 (2.27.0): 구조 문서에 없는 모듈·structureRoots 없음은 WARN", () => {
+  const d = makeProject();
+  fs.mkdirSync(path.join(d, "src/tax"), { recursive: true });
+  fs.writeFileSync(path.join(d, "src/tax/t.mjs"), "export {};\n");
+  let r = byId(checkProject(PROJ, d, reg));
+  assert.equal(r["D4 구조 지도"].level, "WARN");
+  assert.match(r["D4 구조 지도"].text, /없는 모듈 1개: src\/tax/);
+  fs.writeFileSync(path.join(d, "docs/impact-map.json"), JSON.stringify({ envDoc: "docs/ORCH_MANUAL.md", rules: [] }));
+  r = byId(checkProject(PROJ, d, reg));
+  assert.equal(r["D4 구조 지도"].level, "WARN");
+  assert.match(r["D4 구조 지도"].text, /structureRoots/);
 });
 
 test("옛 방식 엔진 복사본·scripts/orch를 부르는 파일이 있으면 E1 FAIL (2.16.0)", () => {

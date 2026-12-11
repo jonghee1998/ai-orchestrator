@@ -68,3 +68,58 @@ test("면제는 선언한 커밋의 파일에만: 다른 커밋의 구조 변경
   assert.equal(impactViolations(changed, RULES).length, 1);
   assert.equal(waivedFiles([{ msg: "Docs-Impact: none", files: ["x"] }]).size, 0, "이유 없는 선언은 무효");
 });
+
+test("2.27.0 구조 지도: structureRoots 모듈 판정과 architecture.json 대조", async () => {
+  const { modulesOf, structureCheck, structureRootsOf, ARCH_WAIVER_RE } = await import("./doc-sync.mjs");
+  assert.deepEqual(structureRootsOf({ structureRoots: ["quant/*", "app/*/", "", "src/**", 3] }), ["quant/*/", "app/*/"]);
+  assert.deepEqual(structureRootsOf({}), []);
+  assert.deepEqual(modulesOf(["quant/kr/a.py", "quant/x.py", "quant/__pycache__/z.pyc", "app/news/page.tsx", "app/page.tsx", "lib/a.ts"], ["quant/*/", "app/*/"]), ["app/news", "quant/kr"]);
+  const roots = ["quant/*/", "app/*/"];
+  const baseFiles = ["quant/kr/a.py", "app/page.tsx"];
+  const headFiles = [...baseFiles, "quant/tax/t.py", "app/news/page.tsx"];
+  // 새 모듈 2개 중 quant/tax만 문서에 있음 → app/news가 빠짐(새 모듈), quant/kr는 원래부터 빠짐(안내만)
+  const r = structureCheck({ headFiles, baseFiles, roots, archText: '{"rows":[["quant/tax","세금"]]}' });
+  assert.deepEqual(r.added, ["app/news", "quant/tax"]);
+  assert.deepEqual(r.missingNew, ["app/news"]);
+  assert.deepEqual(r.missingOld, ["quant/kr"]);
+  // 문서에 다 있으면 빠진 것 없음
+  assert.deepEqual(structureCheck({ headFiles, baseFiles, roots, archText: "app/news quant/tax quant/kr" }).missingNew, []);
+  // Arch-Impact 면제: 그 모듈 파일을 만든 커밋이 면제를 달았으면 새 모듈이어도 통과
+  assert.deepEqual(structureCheck({ headFiles, baseFiles, roots, archText: "quant/tax", waived: new Set(["app/news/page.tsx"]) }).missingNew, []);
+  assert.ok(ARCH_WAIVER_RE.test("x\nArch-Impact: none - 시험용 폴더\n"));
+  assert.ok(!ARCH_WAIVER_RE.test("Arch-Impact: none"), "이유 없는 면제는 안 됨");
+  // 기준이 없으면 아무 모듈도 새것이 아님(같은 목록 비교) → 실패 없음
+  assert.deepEqual(structureCheck({ headFiles, baseFiles: headFiles, roots, archText: "" }).missingNew, []);
+});
+
+test("2.27.0 구조 지도: CLI — 새 모듈이 구조 문서에 없으면 main 대상 실패, 스텝 PR 경고, 넣으면 통과", async () => {
+  const { execFileSync, spawnSync } = await import("node:child_process");
+  const { fileURLToPath } = await import("node:url");
+  const script = fileURLToPath(new URL("./doc-sync.mjs", import.meta.url));
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "docsync-arch-"));
+  const g = (...a) => execFileSync("git", a, { cwd: root, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] });
+  const w = (f, t) => { fs.mkdirSync(path.dirname(path.join(root, f)), { recursive: true }); fs.writeFileSync(path.join(root, f), t); };
+  g("init", "-q", "-b", "main"); g("config", "user.email", "t@example.com"); g("config", "user.name", "t");
+  w("docs/impact-map.json", JSON.stringify({ version: 1, envDoc: "docs/ENV.md", codeDirs: [], rules: [], structureRoots: ["quant/*/"] }));
+  w("docs/ENV.md", "| `이름` | 설명 |\n");
+  w("docs/architecture.json", '{"sections":[]}');
+  w("quant/kr/a.py", "x = 1\n");
+  g("add", "-A"); g("commit", "-q", "-m", "base");
+  g("checkout", "-q", "-b", "feat");
+  w("quant/tax/t.py", "y = 2\n");
+  g("add", "-A"); g("commit", "-q", "-m", "add tax");
+  const run = (target) => spawnSync(process.execPath, [script, "main"], { cwd: root, encoding: "utf8", env: { ...process.env, GITHUB_BASE_REF: target, GITHUB_REF: "", GITHUB_ACTIONS: "" } });
+  let r = run("main");
+  assert.equal(r.status, 1, r.stdout);
+  assert.match(r.stdout, /새 모듈 `quant\/tax\/`이 docs\/architecture\.json에 없음/);
+  assert.match(r.stdout, /원래부터 docs\/architecture\.json에 없는 모듈 1개 — quant\/kr/);
+  r = run("orch/run-1");
+  assert.equal(r.status, 0, r.stdout);
+  assert.match(r.stdout, /⚠️ 구조 지도: 새 모듈 `quant\/tax\/`/);
+  w("docs/architecture.json", '{"sections":[{"rows":[["quant/tax","세금 계산"]]}]}');
+  g("add", "-A"); g("commit", "-q", "-m", "arch");
+  r = run("main");
+  assert.equal(r.status, 0, r.stdout);
+  assert.match(r.stdout, /✅ 구조 지도: 모듈 기준 1개, 새 모듈 1개 모두 구조 문서에 있음/);
+  fs.rmSync(root, { recursive: true, force: true });
+});

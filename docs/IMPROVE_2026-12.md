@@ -270,3 +270,12 @@ _작성: 2026-12-11 PM(Claude). 근거: 구조 진단 문서(2026-12-11), 회고
 - 엔진 2.26.1: ① `tools.mjs` `VERIFY_PATTERNS`가 `pytest`·`ruff check`·`mypy`·`unittest`·`make test`도 검증으로 셈(명령 자리에 있을 때만, `cat pytest.ini`는 아님). pytest만 돌린 Quant 스텝이 도구 규칙 '검증 안 함'으로 잘못 FAIL될 수 있던 것. ② 최종 PR 합치기 405 "Merge already in progress"는 다시 확인 후 안 막음(7일 거짓 ⛔ 5건). ③ 구현·검수·PM PR 검수의 npm 캐시.
 - 잃는 것: 없음. pip 캐시는 해시 확인이 없어 일부러 뺌.
 - 재발 방지: `tools.test`(Python 명령 인식·글자만 있는 명령 제외), `flow.test` "2.26.1"(곧 합쳐짐→완료, 아직→대기 후 다음 이벤트에 완료, ⛔ 없음). 변이 2개(pytest 줄 빼기, busy 대기 빼기) 모두 잡힘.
+
+## 구조가 바뀌면 구조 문서도 (2026-12-11, 밤샘 점검 2회차)
+
+- 사용자 요청(2026-12-11): "구조가 바뀔 경우 아키텍처도 자동 반영이 되는 건가".
+- 실측: 구조 탭은 main의 `architecture.json`을 바로 읽어 반영은 되지만, 문서 자체가 안 바뀌고 있었다. Quant는 11-25 이후 `quant/kr`·`quant/tax`·`quant/dl`·`quant/forecast`·`quant/brief`·`app/news`·`app/lab`이 생겼는데 구조 문서에 0건. 영향 규칙 `must`가 "그중 하나"라 다른 문서만 바꿔도 통과했고, 새 폴더를 보는 규칙이 없었다.
+- 엔진 2.27.0: impact-map `structureRoots`(모듈 폴더 glob). doc-sync가 새로 생긴 모듈의 경로가 `architecture.json`에 없으면 main 대상 실패(스텝 PR 경고). 원래 빠진 것은 안내, `check-projects` D4가 WARN. 면제 `Arch-Impact: none - 이유`. 구현 프롬프트에 '코드 지도' 규칙.
+- 잃는 것: 새 폴더를 만드는 스텝은 구조 문서 한 줄을 더 쓴다. 폴더 단위라(파일 단위 아님) 잦지 않다.
+- 재발 방지: `doc-sync.test`(모듈 판정·대조·면제, CLI로 main 실패·스텝 경고·넣으면 통과), `check-projects.test` D4. 변이(새 모듈 판정 끄기) 2개 테스트가 잡음.
+- 이어서: 세 프로젝트에 `structureRoots`와 '코드 지도' 섹션을 넣는 PM PR(원래 빠진 모듈 채우기).

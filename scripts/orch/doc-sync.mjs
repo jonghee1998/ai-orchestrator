@@ -6,6 +6,11 @@
 //    - 정말 문서 영향이 없으면 커밋 메시지에 `Docs-Impact: none - <이유>` 줄을 남긴다(검수가 이유를 본다).
 // 2) 환경변수 명세: 워크플로의 secrets.X·vars.X, 코드의 process.env.X·os.environ["X"]·os.getenv("X") 이름이
 //    envDoc 파일의 설정표(첫 칸 `이름`)에 모두 있어야 한다. 값은 읽지도 출력하지도 않는다. 항상 실패 처리.
+// 3) (2.27.0) 구조 지도: impact-map `structureRoots`(모듈 폴더 glob, 예 "quant/*/", "app/*/")에 걸리는 폴더(= 모듈)는
+//    docs/architecture.json 어딘가에 그 경로가 글자로 있어야 한다(보통 '코드 지도' 표: 경로 | 하는 일).
+//    - 이번 변경에서 새로 생긴 모듈이 빠졌으면 영향 규칙과 같이 main 대상은 실패, 스텝 PR은 경고.
+//    - 원래부터 빠진 모듈은 안내만(ℹ️). 정말 구조와 무관하면 그 폴더 파일을 만든 커밋에 `Arch-Impact: none - <이유>`.
+//    상황판 구조 탭은 main의 architecture.json을 바로 읽으므로, 반영되면 화면 구조도 바로 바뀐다.
 // 이 파일은 scripts/orch/ 에 있어 구현 AI가 바꿀 수 없고, 모든 프로젝트에 같은 내용으로 설치된다.
 import fs from "node:fs";
 import path from "node:path";
@@ -26,15 +31,16 @@ export function globRe(g) {
 const matchAny = (f, globs) => globs.some((g) => globRe(g).test(f));
 
 export const WAIVER_RE = /^Docs-Impact:\s*none\s*-\s*\S/im;
+export const ARCH_WAIVER_RE = /^Arch-Impact:\s*none\s*-\s*\S/im;
 /**
  * 면제 범위: `Docs-Impact: none - 이유`는 그 줄을 단 커밋이 바꾼 파일에만 적용한다.
  * 같은 파일을 면제 없는 커밋도 바꿨으면 면제되지 않는다.
  * @param {{msg: string, files: string[]}[]} commits
  * @returns {Set<string>} 면제된 파일
  */
-export function waivedFiles(commits) {
+export function waivedFiles(commits, re = WAIVER_RE) {
   const waived = new Set(), plain = new Set();
-  for (const c of commits) for (const f of c.files) (WAIVER_RE.test(c.msg) ? waived : plain).add(f);
+  for (const c of commits) for (const f of c.files) (re.test(c.msg) ? waived : plain).add(f);
   for (const f of plain) waived.delete(f);
   return waived;
 }
@@ -49,6 +55,48 @@ export function impactViolations(changed, rules) {
     out.push({ rule: r.id, hit, must: r.must, why: r.why });
   }
   return out;
+}
+
+/** structureRoots 글롭을 검증된 폴더 글롭 목록으로(끝 / 붙임, 빈 값·** 제외). */
+export function structureRootsOf(cfg) {
+  return (Array.isArray(cfg?.structureRoots) ? cfg.structureRoots : [])
+    .filter((g) => typeof g === "string" && g.trim() && !g.includes("**"))
+    .map((g) => g.trim().replace(/\/*$/, "/"));
+}
+
+/** 파일 목록 → structureRoots에 걸리는 모듈 폴더(정렬). 폴더 안에 파일이 있어야 모듈. */
+export function modulesOf(files, roots) {
+  const out = new Set();
+  for (const root of roots) {
+    const n = root.split("/").filter(Boolean).length;
+    const re = globRe(root.replace(/\/$/, ""));
+    for (const f of files) {
+      const parts = String(f).split("/");
+      if (parts.length <= n) continue;
+      const dir = parts.slice(0, n).join("/");
+      if (/(^|\/)(__pycache__|node_modules|\.[^/]*)$/.test(dir)) continue;
+      if (re.test(dir)) out.add(dir);
+    }
+  }
+  return [...out].sort();
+}
+
+/**
+ * 구조 지도 판정. head/base: 그 시점 추적 파일 목록, archText: docs/architecture.json 글자, waived: Arch-Impact 면제 파일.
+ * @returns {{added: string[], missingNew: string[], missingOld: string[]}}
+ */
+export function structureCheck({ headFiles, baseFiles, roots, archText, waived = new Set() }) {
+  const head = modulesOf(headFiles, roots);
+  const before = new Set(modulesOf(baseFiles ?? [], roots));
+  const text = String(archText ?? "");
+  const added = head.filter((m) => !before.has(m));
+  const missing = head.filter((m) => !text.includes(m));
+  const waivedMods = new Set(modulesOf([...waived], roots));
+  return {
+    added,
+    missingNew: missing.filter((m) => !before.has(m) && !waivedMods.has(m)),
+    missingOld: missing.filter((m) => before.has(m)),
+  };
 }
 
 export const ENV_IGNORE = new Set(["GITHUB_TOKEN", "GITHUB_OUTPUT", "GITHUB_STEP_SUMMARY", "GITHUB_REPOSITORY", "GITHUB_ENV", "GITHUB_SHA", "GITHUB_REF", "GITHUB_BASE_REF", "GITHUB_HEAD_REF", "GITHUB_EVENT_PATH", "GITHUB_WORKSPACE", "GITHUB_RUN_ID", "GITHUB_ACTIONS", "NODE_ENV", "CI", "PATH", "HOME", "TZ", "PORT", "NEXT_RUNTIME", "VERCEL", "VERCEL_ENV", "VERCEL_URL", "PWD", "TMPDIR", "RUNNER_TEMP"]);
@@ -146,6 +194,28 @@ function main() {
     if (strict) { failed = true; console.log(`❌ ${msg}`); } else console.log(`⚠️ ${msg} — 스텝 PR이라 경고만, 최종 반영 전까지 갱신`);
   }
   if (!v.length) console.log(`✅ 영향 규칙 ${cfg.rules?.length ?? 0}개: 바뀐 파일 ${changed.length}개, 누락 없음`);
+
+  // 3) 구조 지도 (2.27.0)
+  const roots = structureRootsOf(cfg);
+  if (roots.length) {
+    let headFiles = [], baseFiles = null;
+    try {
+      headFiles = git(["ls-files"]).split("\n").filter(Boolean);
+      let base;
+      try { base = git(["merge-base", baseRef, "HEAD"]); } catch { base = git(["rev-parse", "HEAD~1"]); }
+      if (base === git(["rev-parse", "HEAD"])) base = git(["rev-parse", "HEAD~1"]);
+      baseFiles = git(["ls-tree", "-r", "--name-only", base]).split("\n").filter(Boolean);
+    } catch (e) { console.log(`⚠️ 구조 지도: 비교 기준을 못 읽음(${String(e.message).split("\n")[0]}) — 새 모듈 판정 건너뜀`); }
+    const archPath = path.join(root, "docs/architecture.json");
+    const archText = fs.existsSync(archPath) ? fs.readFileSync(archPath, "utf8") : "";
+    const sc = structureCheck({ headFiles, baseFiles: baseFiles ?? headFiles, roots, archText, waived: waivedFiles(commits, ARCH_WAIVER_RE) });
+    for (const m of sc.missingNew) {
+      const msg = `구조 지도: 새 모듈 \`${m}/\`이 docs/architecture.json에 없음 — '코드 지도' 표에 경로와 하는 일을 한 줄 넣기(구조와 무관하면 커밋에 Arch-Impact: none - 이유)`;
+      if (strict) { failed = true; console.log(`❌ ${msg}`); } else console.log(`⚠️ ${msg} — 스텝 PR이라 경고만, 최종 반영 전까지 갱신`);
+    }
+    if (sc.missingOld.length) console.log(`ℹ️ 구조 지도: 원래부터 docs/architecture.json에 없는 모듈 ${sc.missingOld.length}개 — ${sc.missingOld.slice(0, 12).join(", ")}${sc.missingOld.length > 12 ? " …" : ""}`);
+    if (!sc.missingNew.length) console.log(`✅ 구조 지도: 모듈 기준 ${roots.length}개, 새 모듈 ${sc.added.length}개 모두 구조 문서에 있음`);
+  }
 
   // 2) 환경변수 명세
   const ev = envViolations(root, cfg);
