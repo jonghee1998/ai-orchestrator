@@ -544,3 +544,61 @@ test("docs S: ORCH_MANUAL 대시보드 열기 주소 순서 = ORCH_APP_URLS → 
   assert.equal(cells.length, 4, "설정표 행은 4칸이어야 함");
   assert.ok(cells[3].includes("저장소 Website"), "마지막 칸에 '저장소 Website' 없음");
 });
+
+test("docs T: IMPROVE_2026-12 진행 상황 표", () => {
+  const doc = read("docs/IMPROVE_2026-12.md");
+  assert.equal(lines(doc).filter((l) => l === "## 진행 상황").length, 1, "'## 진행 상황' 절이 정확히 1개여야 함");
+  const sec = section(doc, "## 진행 상황", "## ");
+  assert.ok(sec, "'## 진행 상황' 절이 없음");
+  const secLines = lines(sec);
+
+  const heads = secLines.filter((l) => l.startsWith("| PR |"));
+  assert.equal(heads.length, 1, "'| PR |' 머리 행이 정확히 1개여야 함");
+  assert.equal(heads[0].trim(), "| PR | 상태 | 반영 |", "머리 행이 '| PR | 상태 | 반영 |' 가 아님");
+
+  const STATES = ["반영", "일부 반영", "남음"];
+  for (let n = 1; n <= 7; n++) {
+    const rows = secLines.filter((l) => l.startsWith(`| PR${n} |`));
+    assert.equal(rows.length, 1, `'PR${n}' 행이 정확히 1개여야 함`);
+    const cells = rows[0].slice(1, rows[0].lastIndexOf("|")).split("|").map((c) => c.trim());
+    assert.equal(cells.length, 3, `PR${n} 행은 3칸이어야 함`);
+    assert.ok(STATES.includes(cells[1]), `PR${n} 상태 '${cells[1]}' 는 ${STATES.join("·")} 중 하나여야 함`);
+  }
+});
+
+test("docs U: roadmap 0.5 note 워크플로 수 = docs/projects.json engine 목록", () => {
+  const roadmap = JSON.parse(read("docs/roadmap.json")) as unknown;
+  const items: Array<{ id?: unknown; note?: unknown }> = [];
+  const walk = (v: unknown): void => {
+    if (Array.isArray(v)) v.forEach(walk);
+    else if (v && typeof v === "object") {
+      const o = v as Record<string, unknown>;
+      if (typeof o.id === "string") items.push(o);
+      Object.values(o).forEach(walk);
+    }
+  };
+  walk(roadmap);
+  const hits = items.filter((it) => it.id === "0.5");
+  assert.equal(hits.length, 1, "roadmap 에 id 0.5 항목이 정확히 1개여야 함");
+  const note = hits[0].note;
+  assert.equal(typeof note, "string", "id 0.5 note 가 문자열이 아님");
+  const noteStr = note as string;
+
+  const engine = (JSON.parse(read("docs/projects.json")) as {
+    engine: { workflows: string[]; hubOnlyWorkflows: string[]; optionalWorkflows?: string[] };
+  }).engine;
+
+  const common = /공통 엔진 워크플로 (\d+)종/.exec(noteStr);
+  assert.ok(common, "note 에서 '공통 엔진 워크플로 N종' 을 읽지 못함");
+  assert.equal(Number(common[1]), engine.workflows.length, "공통 엔진 워크플로 수가 engine.workflows 와 다름");
+
+  const hubOnly = /허브 전용 (\d+)종/.exec(noteStr);
+  assert.ok(hubOnly, "note 에서 '허브 전용 N종' 을 읽지 못함");
+  assert.equal(Number(hubOnly[1]), engine.hubOnlyWorkflows.length, "허브 전용 워크플로 수가 engine.hubOnlyWorkflows 와 다름");
+
+  const optional = engine.optionalWorkflows ?? [];
+  if (optional.length === 1 && optional[0] === "deploy.yml") {
+    assert.ok(noteStr.includes("선택 deploy"), "note 에 '선택 deploy' 없음");
+  }
+  assert.ok(noteStr.includes("+ ci"), "note 에 '+ ci' 없음");
+});

@@ -5,6 +5,20 @@ _작성: 2026-12-11 PM(Claude). 근거: 구조 진단 문서(2026-12-11), 회고
 순서는 **계획(이 문서) → Codex 감사(이 PR) → PR 단위 반영**이다. 각 PR은 `orch:pm` 라벨, CI + Codex(불가 시 Opus) 검수 통과 뒤 pm-merge가 반영한다.
 모든 엔진 PR은 ORCH_MANUAL 11장대로 `scripts/orch/VERSION`·`docs/ORCH_MANUAL.md`·`docs/NEW_PROJECT.md`(해당 시)·`docs/PM_HANDOFF.md`·패치노트(`src/lib/patchnotes.ts`)·테스트를 같이 바꾼다.
 
+## 진행 상황
+
+| PR | 상태 | 반영 |
+| --- | --- | --- |
+| PR1 | 반영 | #461 (엔진 2.15.0·상황판 2.14.0) |
+| PR2 | 남음 | - |
+| PR3 | 남음 | - |
+| PR4 | 남음 | - |
+| PR5 | 일부 반영 | 12번 #467 (상황판 2.15.0), 10번 이번 계획 |
+| PR6 | 남음 | - |
+| PR7 | 남음 | - |
+
+13번(BOT_PAT·공개 여부)은 사용자 결정 대기.
+
 ## 번호 대응
 
 | 번호 | 내용 | PR |
@@ -71,10 +85,10 @@ _작성: 2026-12-11 PM(Claude). 근거: 구조 진단 문서(2026-12-11), 회고
 2. **S2 화면 테스트**: 각 프로젝트 `ci.yml` screens 잡 — 바뀐 파일이 UI 경로(`impact-map.json`의 `uiPaths`)에 없으면 건너뜀(체크는 성공으로), Playwright 브라우저 캐시. 프로젝트 PR로 반영.
 3. **S4 CLI 캐시**: `npm i -g` 11곳을 고정 버전 + `actions/cache`(npm 전역 경로)로.
 
-## PR5 — 상황판 v2.14.0 "문서 자동 생성·조회 캐시"
+## PR5 — 문서 자동 생성·조회 캐시 (12번은 상황판 v2.15.0)
 
 1. **10번**: `scripts/gen-docs.mjs`가 엔진 버전·등록 프로젝트 목록 같은 값을 문서의 `<!-- gen:이름 -->` 구간에 써 넣고, `docs.test.ts`는 문장 단언 대신 '구간이 최신과 같음 + 필수 절 존재'만 본다.
-2. **12번**: `src/lib/orch/github.ts` 읽기에 60초 캐시(`revalidate: 60`, '지금 확인'은 우회), Issue·아이디어마다 댓글 조회를 마커 댓글이 필요한 Issue로만 줄이고 동시 호출 수 제한.
+2. **12번** (#467, 상황판 2.15.0): 프로세스 메모리에 저장소별 60초 캐시(`src/lib/orch/repoCache.ts`의 `REPO_CACHE_MS`)를 쓰고, Next.js `revalidate`는 쓰지 않는다. `GET /api/orch?fresh=1`('지금 확인')은 이 캐시와 Codex 실시간 캐시를 우회한다. 같은 인스턴스는 쓰기 직후 캐시를 무효화하고, 응답의 저장소마다 `readAt`(읽은 시각)을 준다. 댓글 0개인 계획·아이디어는 댓글 조회를 생략하고, 댓글 조회는 저장소 한 번 읽기당 동시 4개로 제한한다(`src/lib/orch/github.ts`의 `readPendingPlans`·`readIdeas`가 `createLimiter(4)` 사용 — 대시보드 전체 제한이 아님). 인스턴스가 여러 개면 다른 화면은 최대 60초 늦을 수 있다.
 
 ## PR6 — 엔진 2.19.0 "순찰 하나로" (14번)
 
