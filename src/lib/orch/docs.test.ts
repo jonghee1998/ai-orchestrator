@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import { PATCH_NOTES } from "../patchnotes";
@@ -351,25 +352,27 @@ test("docs O: PM_HANDOFF 다음 할 일에 엔진 대기열 PR-A·B·C와 범위
   assert.ok(plan.includes("\n## (A) 대기열 정책과 보장 범위\n"), "A절 제목이 설계 문서에 없음");
 });
 
-test("docs P: PM_HANDOFF·설계 문서 (F)절의 엔진 버전 = scripts/orch/VERSION", () => {
-  const VERSION = read("scripts/orch/VERSION").trim();
+const GEN_ENGINE = "<!-- gen:engine-version -->";
+
+// 값이 scripts/orch/VERSION 과 같은지는 docs V(gen-docs --check)가 본다. 여기서는 필수 구간이 있는지만 본다.
+test("docs P: 엔진 버전 생성 구간이 PM_HANDOFF·설계 문서 (F)절·NEW_PROJECT 엔진 설치 줄에 있음", () => {
   const cur0 = section(read("docs/PM_HANDOFF.md"), "## 현재 상태", "## ");
   assert.ok(cur0, "PM_HANDOFF '## 현재 상태' 절 없음");
-  const hits = lines(cur0)
-    .map((l) => /^- 상황판 v(\d+\.\d+\.\d+) \(엔진 (\d+\.\d+\.\d+)\)/.exec(l))
-    .filter((m): m is RegExpExecArray => m !== null);
-  assert.equal(hits.length, 1, '현재 상태에 "- 상황판 vX (엔진 Y)" 줄이 정확히 하나여야 함');
-  assert.equal(hits[0][2], VERSION, "PM_HANDOFF 엔진 버전이 scripts/orch/VERSION 과 다름");
+  const hits = lines(cur0).filter((l) => l.startsWith("- 상황판 v"));
+  assert.equal(hits.length, 1, "현재 상태에 '- 상황판 v' 줄이 정확히 하나여야 함");
+  assert.ok(hits[0].includes(GEN_ENGINE), "PM_HANDOFF '- 상황판 v' 줄에 엔진 버전 생성 구간 없음");
 
   const f = section(read("docs/ENGINE_QUEUE_PLAN.md"), "## (F)", "## ");
   assert.ok(f, "ENGINE_QUEUE_PLAN '## (F)' 절 없음");
   const cur = section(f, "### 현재 상태", "### ");
   assert.ok(cur, "(F)절 '### 현재 상태' 없음");
-  const vs = lines(cur)
-    .map((l) => /^- `scripts\/orch\/VERSION` = `(\d+\.\d+\.\d+)`/.exec(l))
-    .filter((m): m is RegExpExecArray => m !== null);
+  const vs = lines(cur).filter((l) => l.startsWith("- `scripts/orch/VERSION` = "));
   assert.equal(vs.length, 1, "(F)절 현재 상태에 VERSION 줄이 정확히 하나여야 함");
-  assert.equal(vs[0][1], VERSION, "ENGINE_QUEUE_PLAN (F)절 VERSION 이 scripts/orch/VERSION 과 다름");
+  assert.ok(vs[0].includes(GEN_ENGINE), "ENGINE_QUEUE_PLAN (F)절 VERSION 줄에 엔진 버전 생성 구간 없음");
+
+  const np = lines(NEW_PROJECT()).filter((l) => l.startsWith("2. **엔진 설치**"));
+  assert.equal(np.length, 1, "NEW_PROJECT '2. **엔진 설치**' 줄이 정확히 하나여야 함");
+  assert.ok(np[0].includes(GEN_ENGINE), "NEW_PROJECT 엔진 설치 줄에 엔진 버전 생성 구간 없음");
 });
 
 /**
@@ -469,48 +472,28 @@ test("docs Q: ORCH_MANUAL 6장 Codex 잠금 줄의 워크플로 목록 = codex-l
   assert.ok(line.includes("`orch:go`"), "Codex 잠금 줄에 `orch:go` 안내 없음");
 });
 
-test("docs R: PM_HANDOFF 등록 프로젝트 줄의 저장소·연결 상태 = docs/projects.json", () => {
-  const reg = JSON.parse(read("docs/projects.json")) as {
-    projects: { repo: string; connection?: { run?: string | null; control?: string | null } }[];
-  };
-  assert.ok(Array.isArray(reg.projects) && reg.projects.length > 0, "projects.json projects 배열이 비었음");
-  const repos = new Set(reg.projects.map((p) => p.repo));
-
+// 저장소 목록·집계 값(빈 projects 배열이면 실패 포함)은 scripts/gen-docs.mjs computeValues 와 gen-docs.test 가 보고,
+// 문서 값이 최신인지는 docs V 가 본다. 여기서는 필수 구간이 있는지만 본다.
+test("docs R: PM_HANDOFF 등록 프로젝트 줄에 저장소 목록·연결 판정 생성 구간이 있음", () => {
   const sec = section(read("docs/PM_HANDOFF.md"), "## 현재 상태", "## ");
   assert.ok(sec, "PM_HANDOFF '## 현재 상태' 절 없음");
   const regLines = lines(sec).filter((l) => l.startsWith("- 등록 프로젝트("));
   assert.equal(regLines.length, 1, "'- 등록 프로젝트(' 줄이 정확히 1개여야 함");
   const line = regLines[0];
+  const count = (k: string): number => line.split(k).length - 1;
+  assert.equal(count("<!-- gen:projects -->"), 1, "등록 프로젝트 줄에 '<!-- gen:projects -->' 가 정확히 1번이어야 함");
+  assert.equal(count("<!-- gen:connection -->"), 1, "등록 프로젝트 줄에 '<!-- gen:connection -->' 가 정확히 1번이어야 함");
+  assert.equal(count("제어 미확인"), 1, "'제어 미확인' 은 등록 프로젝트 줄에 정확히 1번만 나와야 함");
+});
 
-  // 저장소 집합 양방향 비교: 처음 '):' 뒤부터 그다음 처음 '. ' 전까지
-  const s = line.indexOf("):");
-  assert.ok(s >= 0, "등록 프로젝트 줄에 '):' 없음");
-  const afterColon = line.slice(s + 2);
-  const e = afterColon.indexOf(". ");
-  const listPart = e >= 0 ? afterColon.slice(0, e) : afterColon;
-  const documented = new Set([...listPart.matchAll(/`([^`]+)`/g)].map((m) => m[1]));
-  const missing = [...repos].filter((r) => !documented.has(r)).sort();
-  const stale = [...documented].filter((r) => !repos.has(r)).sort();
-  assert.deepEqual(
-    { missing, stale },
-    { missing: [], stale: [] },
-    `문서에 빠진 저장소: [${missing.join(", ")}] / 문서에만 남은(등록 해제된) 저장소: [${stale.join(", ")}]`,
-  );
-
-  // 연결 상태: scripts/check-projects.mjs 163~166줄 C1 과 같은 기준
-  // (run 없음 → FAIL, run 있고 control 없음 → WARN, 둘 다 있음 → OK. 전체는 가장 나쁜 값)
-  const total = reg.projects.length;
-  const runN = reg.projects.filter((p) => p.connection?.run).length;
-  const ctlN = reg.projects.filter((p) => p.connection?.control).length;
-  const unconfirmed = total - ctlN;
-  const per = reg.projects.map((p) => (!p.connection?.run ? "FAIL" : !p.connection?.control ? "WARN" : "OK"));
-  const worst = per.includes("FAIL") ? "FAIL" : per.includes("WARN") ? "WARN" : "OK";
-  const mark = { OK: "✅", WARN: "⚠️", FAIL: "❌" }[worst];
-  const expected = `연결 판정(check-projects C1): 실행 기록 ${runN}/${total}곳, 제어 기록 ${ctlN}/${total}곳, 제어 미확인 ${unconfirmed}곳, C1 ${mark}`;
-  assert.ok(line.includes(expected), `등록 프로젝트 줄에 집계 문자열이 없음: "${expected}"`);
-
-  assert.equal(line.split("제어 미확인").length - 1, 1, "'제어 미확인' 은 집계 문자열 안에 정확히 1번만 나와야 함");
-  if (runN === total) assert.ok(!line.includes("연결 판정 전"), "실행 기록이 전부 있는데 '연결 판정 전' 이 남아 있음");
+test("docs V: 생성 구간이 최신 (node scripts/gen-docs.mjs --check 가 exit 0)", () => {
+  try {
+    execFileSync(process.execPath, ["scripts/gen-docs.mjs", "--check"], { cwd: ROOT, stdio: "pipe" });
+  } catch (e) {
+    const err = e as { status?: number | null; stderr?: Buffer | string };
+    const stderr = err.stderr ? String(err.stderr) : "";
+    assert.fail(`gen-docs --check 실패 (exit ${err.status ?? "?"}):\n${stderr}`);
+  }
 });
 
 test("docs S: ORCH_MANUAL 대시보드 열기 주소 순서 = ORCH_APP_URLS → roadmap app → 저장소 Website", () => {
@@ -546,4 +529,62 @@ test("docs S: ORCH_MANUAL 대시보드 열기 주소 순서 = ORCH_APP_URLS → 
   const cells = rows[0].slice(1, rows[0].lastIndexOf("|")).split("|");
   assert.equal(cells.length, 4, "설정표 행은 4칸이어야 함");
   assert.ok(cells[3].includes("저장소 Website"), "마지막 칸에 '저장소 Website' 없음");
+});
+
+test("docs T: IMPROVE_2026-12 진행 상황 표", () => {
+  const doc = read("docs/IMPROVE_2026-12.md");
+  assert.equal(lines(doc).filter((l) => l === "## 진행 상황").length, 1, "'## 진행 상황' 절이 정확히 1개여야 함");
+  const sec = section(doc, "## 진행 상황", "## ");
+  assert.ok(sec, "'## 진행 상황' 절이 없음");
+  const secLines = lines(sec);
+
+  const heads = secLines.filter((l) => l.startsWith("| PR |"));
+  assert.equal(heads.length, 1, "'| PR |' 머리 행이 정확히 1개여야 함");
+  assert.equal(heads[0].trim(), "| PR | 상태 | 반영 |", "머리 행이 '| PR | 상태 | 반영 |' 가 아님");
+
+  const STATES = ["반영", "일부 반영", "남음"];
+  for (let n = 1; n <= 7; n++) {
+    const rows = secLines.filter((l) => l.startsWith(`| PR${n} |`));
+    assert.equal(rows.length, 1, `'PR${n}' 행이 정확히 1개여야 함`);
+    const cells = rows[0].slice(1, rows[0].lastIndexOf("|")).split("|").map((c) => c.trim());
+    assert.equal(cells.length, 3, `PR${n} 행은 3칸이어야 함`);
+    assert.ok(STATES.includes(cells[1]), `PR${n} 상태 '${cells[1]}' 는 ${STATES.join("·")} 중 하나여야 함`);
+  }
+});
+
+test("docs U: roadmap 0.5 note 워크플로 수 = docs/projects.json engine 목록", () => {
+  const roadmap = JSON.parse(read("docs/roadmap.json")) as unknown;
+  const items: Array<{ id?: unknown; note?: unknown }> = [];
+  const walk = (v: unknown): void => {
+    if (Array.isArray(v)) v.forEach(walk);
+    else if (v && typeof v === "object") {
+      const o = v as Record<string, unknown>;
+      if (typeof o.id === "string") items.push(o);
+      Object.values(o).forEach(walk);
+    }
+  };
+  walk(roadmap);
+  const hits = items.filter((it) => it.id === "0.5");
+  assert.equal(hits.length, 1, "roadmap 에 id 0.5 항목이 정확히 1개여야 함");
+  const note = hits[0].note;
+  assert.equal(typeof note, "string", "id 0.5 note 가 문자열이 아님");
+  const noteStr = note as string;
+
+  const engine = (JSON.parse(read("docs/projects.json")) as {
+    engine: { workflows: string[]; hubOnlyWorkflows: string[]; optionalWorkflows?: string[] };
+  }).engine;
+
+  const common = /공통 엔진 워크플로 (\d+)종/.exec(noteStr);
+  assert.ok(common, "note 에서 '공통 엔진 워크플로 N종' 을 읽지 못함");
+  assert.equal(Number(common[1]), engine.workflows.length, "공통 엔진 워크플로 수가 engine.workflows 와 다름");
+
+  const hubOnly = /허브 전용 (\d+)종/.exec(noteStr);
+  assert.ok(hubOnly, "note 에서 '허브 전용 N종' 을 읽지 못함");
+  assert.equal(Number(hubOnly[1]), engine.hubOnlyWorkflows.length, "허브 전용 워크플로 수가 engine.hubOnlyWorkflows 와 다름");
+
+  const optional = engine.optionalWorkflows ?? [];
+  if (optional.length === 1 && optional[0] === "deploy.yml") {
+    assert.ok(noteStr.includes("선택 deploy"), "note 에 '선택 deploy' 없음");
+  }
+  assert.ok(noteStr.includes("+ ci"), "note 에 '+ ci' 없음");
 });
