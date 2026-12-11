@@ -1,7 +1,11 @@
 // 테스트용 가짜 GitHub git API (lock.test·codex-lock.test가 같이 쓴다). 엔진 실행에는 쓰이지 않는다.
 
-/** In-memory git refs/commits with GitHub's atomic "create ref or 422" behaviour. */
-export function fakeGh() {
+/**
+ * In-memory git refs/commits with GitHub's atomic "create ref or 422" behaviour.
+ * racy: 실제 GitHub처럼 fast-forward 확인과 ref 쓰기 사이에 다른 요청이 끼어들 수 있게 한다(같은 커밋에서 갈라진 두 갱신이
+ * 둘 다 성공으로 답하고 나중 쓰기가 남는다 — sandbox #52, 엔진 2.23.6).
+ */
+export function fakeGh({ racy = false } = {}) {
   const refs = { "heads/main": "m0" };
   const commits = { m0: { sha: "m0", message: "main", tree: { sha: "t0" } } };
   let seq = 0;
@@ -31,6 +35,7 @@ export function fakeGh() {
         const seen = new Set(); const stack = [body.sha]; let ok = false;
         while (stack.length) { const x = stack.pop(); if (x === refs[name]) { ok = true; break; } if (seen.has(x)) continue; seen.add(x); for (const q of commits[x]?.parents ?? []) stack.push(q.sha); }
         if (!ok) throw err(422);
+        if (racy) await tick();   // checked, not yet written: a racing update can pass the same check meanwhile
       }
       refs[name] = body.sha; return {};
     },
