@@ -13,15 +13,17 @@ import { FLAG_KEYS, approveMessage, deployLabel, latestUsage, mergedSwitches, ty
 import { activeAgents, type AgentId } from "@/lib/orch/agents";
 import { WRITE_UNCONFIGURED_TEXT, alignResultMessage, alignSwitches, differsText, switchResultMessage, type SwitchAllResponse, type SwitchMessage } from "@/lib/orch/switchUi";
 import { readCollapsed, toggleCollapsed, writeCollapsed } from "@/lib/orch/collapse";
+import { mergeOrchRepos } from "@/lib/orch/mergeRepos";
 import { LIFECYCLE, boardNeedsUser, boardRemaining, columnRemaining, itemProgress, phaseBoard, stageBoard, type BoardColumn, type BoardItem, type DonePhase, type PhaseColumn, type PhaseGroup } from "@/lib/orch/lifecycle";
 
-type OrchData = { generatedAt: string; canWrite: boolean; repos: RepoView[]; claudeLive?: ClaudeLiveView | null; codexLive?: CodexLiveView | null; canRefreshUsage?: boolean };
+// readAt: 서버가 그 저장소를 읽기 시작한 시각(ms). 저장소별로 이미 보여 준 값보다 오래된 응답은 mergeOrchRepos 가 버린다.
+type OrchData = { mode?: string; generatedAt: string; canWrite: boolean; repos: (RepoView & { readAt?: number })[]; claudeLive?: ClaudeLiveView | null; codexLive?: CodexLiveView | null; canRefreshUsage?: boolean };
 
 export function useOrch() {
   return useAuthedJson<OrchData>("/api/orch", (status, body) => {
-    const j = body as (OrchData & { mode?: string }) | null;
+    const j = body as OrchData | null;
     return j?.mode === "unconfigured" ? "unconfigured" : status === 200 && j?.mode === "live" && Array.isArray(j.repos) ? j : null;
-  });
+  }, undefined, { merge: mergeOrchRepos });
 }
 
 /** 작업 상태 배지 색 (같은 상태 = 같은 상태색). 카드 안 한 줄이므로 테두리 대신 배지로 표시한다. */
@@ -521,9 +523,10 @@ export function OrchRunsPanel({ pmChatUrl }: { pmChatUrl?: string } = {}) {
   async function refresh() {
     setBusy(true);
     try {
-      await reload();
+      // 캐시를 건너뛰고 새로 읽는다. 자기 응답이 실제로 반영됐고(반환값) 반영 뒤 상태도 정상일 때만 '방금 갱신'.
+      const applied = await reload({ fresh: true });
       await new Promise((r) => setTimeout(r, 0)); // 상태 반영(렌더) 뒤 latest 를 읽기 위해 한 틱 양보
-      const ok = refreshSucceeded(latest.current);
+      const ok = applied && refreshSucceeded(latest.current);
       setFailed(!ok);
       if (ok) setUpdatedAt(Date.now());
     } catch { setFailed(true); }
@@ -599,7 +602,7 @@ export function OrchPlansPanel() {
       const r = await fetch("/api/orch", { method: "POST", credentials: "same-origin", headers: { "content-type": "application/json", ...csrfHeaders() }, body: JSON.stringify({ action: "approve", repo: p.repo, issue: p.number, hash: p.hash }) });
       const res = approveMessage(r.status, await r.json().catch(() => null));
       setMsg(res.text);
-      if (res.ok) await reload();
+      if (res.ok) await reload({ fresh: true });
     } catch { setMsg("승인 실패 · 네트워크 오류"); }
     finally { setBusy(null); setArmed(null); }
   }
@@ -705,14 +708,14 @@ export function OrchSwitchesPanel() {
   async function change(key: SwitchKey, v: boolean | string) {
     if (locked) return;
     setBusy(key); setMsg(null);
-    try { setMsg(switchResultMessage(await postAll(key, v))); await reload(); }
+    try { setMsg(switchResultMessage(await postAll(key, v))); await reload({ fresh: true }); }
     finally { setBusy(null); }
   }
 
   async function alignAll() {
     if (locked || !value || !merged?.differs.length || aligning.current) return;
     aligning.current = true; setBusy("align"); setMsg(null);
-    try { setMsg(alignResultMessage(await alignSwitches(value, merged.differs, postAll))); await reload(); }
+    try { setMsg(alignResultMessage(await alignSwitches(value, merged.differs, postAll))); await reload({ fresh: true }); }
     finally { aligning.current = false; setBusy(null); }
   }
 
@@ -841,7 +844,7 @@ export function OrchUsagePanel() {
   const session = useSession();
   const [busy, setBusy] = useState(false);
   const [msg, setMsg] = useState<string | null>(null);
-  // The forced read from 지금 확인: reload() may reuse an in-flight GET that captured older values.
+  // The forced read from 지금 확인: kept in case the follow-up GET (another server instance) still carries older values.
   const [forced, setForced] = useState<ClaudeLiveView | null>(null);
   const [forcedCodex, setForcedCodex] = useState<CodexLiveView | null>(null);
   if (state.kind !== "ok") return <section aria-label="AI 사용량" className="space-y-2"><h2 className={SECTION_TITLE}>AI 사용량</h2><Card><StateNote kind={state.kind} /></Card></section>;
@@ -865,7 +868,7 @@ export function OrchUsagePanel() {
       if (j?.claudeLive?.ok) setForced(j.claudeLive);
       if (j?.codexLive?.ok) setForcedCodex(j.codexLive);
       setMsg(usageRefreshMessage(r.ok, r.status, j));
-      await reload();
+      await reload({ fresh: true });
     } catch { setMsg("요청 실패 · 네트워크 오류"); }
     finally { setBusy(false); }
   }
@@ -878,7 +881,7 @@ export function OrchUsagePanel() {
       </div>
       {msg && <p role="status" className={STATUS_BOX}>{msg}</p>}
       {u && refreshingNote && <p className="px-1 text-[11px] text-text-muted" data-testid="usage-refreshing">{refreshingNote}</p>}
-      {!u ? <Card className="space-y-3"><p className="text-sm text-text-muted">아직 사용량 기록이 없습니다. 엔진의 usage 작업이 처음 돌면 표시됩니다.</p>{canCodexLogin && codexNeedsLiveLogin && <CodexLiveLogin onDone={reload} />}</Card> : <>
+      {!u ? <Card className="space-y-3"><p className="text-sm text-text-muted">아직 사용량 기록이 없습니다. 엔진의 usage 작업이 처음 돌면 표시됩니다.</p>{canCodexLogin && codexNeedsLiveLogin && <CodexLiveLogin onDone={() => reload({ fresh: true })} />}</Card> : <>
         <Card className="space-y-3">
           <h3 className={CARD_TITLE}>Claude <span className="text-xs font-normal tracking-normal text-text-muted">구독 전체 · 직접 대화 포함</span></h3>
           {u.claude ? <><Bar label="5시간" w={u.claude.fiveHour} /><Bar label="7일" w={u.claude.sevenDay} /></> : <p className="text-sm text-text-muted">확인 불가{u.claudeError ? ` · ${u.claudeError}` : ""}</p>}
@@ -890,7 +893,7 @@ export function OrchUsagePanel() {
             {u.codex.limited && <span className="rounded-full bg-warn/10 px-2 py-0.5 text-xs font-medium text-warn">한도 소진 · Opus 대체 검수</span>}
           </div>
           {u.codex.fiveHour || u.codex.weekly ? <><Bar label="5시간" w={u.codex.fiveHour} /><Bar label="주간" w={u.codex.weekly} /></> : <p className="text-sm text-text-muted">사용률 확인 불가</p>}
-          {canCodexLogin && codexNeedsLiveLogin && <CodexLiveLogin onDone={reload} />}
+          {canCodexLogin && codexNeedsLiveLogin && <CodexLiveLogin onDone={() => reload({ fresh: true })} />}
           {u.codex.needsLogin && <p className="flex items-start gap-2 rounded-xl bg-warn/10 px-3.5 py-2.5 text-[13px] text-warn"><KeyIcon className="mt-0.5 h-4 w-4" /><span className="min-w-0">폰 로그인 필요 — GitHub Actions → codex-login → Run workflow 후 표시되는 코드로 승인</span></p>}
           <p className="border-t border-border pt-2.5 text-[11px] tabular-nums text-text-muted" data-testid="usage-codex-checked">확인 {formatKst(u.codex.checkedAt, "없음")}{isCodexLive ? " · 실시간" : ""}{u.codex.error && !u.codex.needsLogin ? ` · 이번 조회: ${u.codex.error}` : ""}{codexLiveView && !codexLiveView.ok && !codexLiveView.needsLogin ? ` · 실시간: ${codexLiveView.error}` : ""}</p>
         </Card>
