@@ -648,3 +648,23 @@ test("review fix: a status or patrol query that hits the 1000-run cap is flagged
   const ok = { patrol: { runs: 504, expected: 504, lowDays: 0 }, failed: {}, cancelled: 0 };
   assert.match(opsWarnings([{ repo: "o/a", actions: { ...ok, capped: ["failure"] } }]).join(" "), /o\/a: Actions 기록이 1000개를 넘어 일부만 집계\(failure\)/);
 });
+
+test("2.62.0 PM 지침·제안: 어김은 운영 경고·지표 표·단락에, 없으면 단락만 / prepare가 장부를 읽는다", async () => {
+  const st = { week: "2026-12-06", claude: "pending", codex: "pending" };
+  const pmLedger = { rules: 13, adoption: { date: "2026-12-12", total: 3, done: 1, moving: 0, dropped: 1, waiting: 1, adopted: 1 }, checks: { counted: 6, unchecked: [], violations: [{ id: "R7", why: "재발 방지를 적지 않은 PM PR #5" }] } };
+  const body = reportBody({ data: { week: "2026-12-06", ...W, metrics: { total: totals([]), repos: [], checkProjects: "", pmLedger } }, state: st, claude: null, codex: null, runUrl: "r", ideas: [] });
+  assert.match(body, /> - PM 지침 어김 1건 \(R7\)/);
+  assert.match(body, /\| PM 지침 어김 \(자동 확인 지침 수\) \| 1 \(6\) \|/);
+  assert.match(body, /\| 지난 PM 제안 반영 \(반영·진행 \/ 전체\) \| 1 \/ 3 \|/);
+  assert.match(body, /### PM 지침·제안\n- 지침 13개/);
+  const ok = reportBody({ data: { week: "2026-12-06", ...W, metrics: { total: totals([]), repos: [], checkProjects: "", pmLedger: { ...pmLedger, checks: { counted: 6, unchecked: [], violations: [] } } } }, state: st, claude: null, codex: null, runUrl: "r", ideas: [] });
+  assert.doesNotMatch(ok, /PM 지침 어김 \d+건/);
+  assert.match(ok, /어김 0건/);
+  const src = fs.readFileSync(new URL("./retro.mjs", import.meta.url), "utf8");
+  assert.match(src, /data\.metrics\.pmLedger = await loadPmLedger\(/, "prepare가 PM 장부를 읽어 회고 데이터에 넣음");
+  // 실제 장부·기록 파일이 형식대로 읽힌다(빈 장부로 회고가 조용히 0을 내지 않게)
+  const { parseRules, parseReview } = await import("./pm-ledger.mjs");
+  const rules = parseRules(fs.readFileSync(new URL("../docs/pm/rules.md", import.meta.url), "utf8"));
+  assert.ok(rules.length >= 13 && rules.every((r) => /^(자동:[\w가-힣-]+|수동)$/.test(r.check)), "모든 지침에 확인 방법");
+  assert.ok(parseReview(fs.readFileSync(new URL("../docs/pm/weekly-review.md", import.meta.url), "utf8")).length >= 1);
+});

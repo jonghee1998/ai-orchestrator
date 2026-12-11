@@ -15,6 +15,7 @@ import { decideGate } from "./orch/gate.mjs";
 import { readUsage } from "./orch/usage.mjs";
 import { loadToolUsage, unusedSection } from "./orch/tool-usage.mjs";
 import { patrolRepos } from "./keeper.mjs";
+import { loadPmLedger, ledgerSection } from "./pm-ledger.mjs";
 
 export const RETRO_LABEL = "orch:retro";
 const MARK_RE = /<!-- orch-retro:v1 (\{[^<>\n]*\}) -->/;
@@ -296,6 +297,7 @@ const ROLE_GUIDE = [
   "- 검수(Codex 기본, Opus 대체): fallback_review(Codex 못 써서 Opus 대체), recheck_fail.",
   "- 운영(엔진·사람): blocked, conflict·conflict_blocked(최종 PR 충돌), limit_hold(한도 대기), user_merge_wait(사람 반영 대기), patrol_catch(이벤트를 놓쳐 순찰이 이어 간 일 — 한 건마다 최대 순찰 간격만큼 늦음), checkProjects(문서·엔진 버전 점검 결과), actions(저장소별 Actions 실행 기록: failed=워크플로별 실패·startup_failure·timed_out, cancelled=취소, patrol=순찰 실행 수/기대(하루 72회), lowDays=절반도 못 돈 날), warnings(숫자로 뽑은 운영 경고), patrol(저장소별 정기 cron·지킴이 repository_dispatch 순찰 실행 수, 성공·실패·취소, 하루 72번 예정의 절반 미만인 날 shortDays).",
   "- 운영 경고(warnings)가 있으면 운영 병목 1순위로 보고, 원인과 막을 방법을 개선안(priority now)으로 낸다.",
+  "- pmLedger: 사용자가 PM에게 준 지침(docs/pm/rules.md) 어김(checks.violations)과 지난 PM 점검 제안 반영률(adoption). 어김이 있으면 PM 역할 병목으로 다룬다.",
   "- adoption: 지난 회고 제안이 어떻게 됐는지(done 반영·moving 계획이나 PR로 이어짐·dropped 접음·untouched 손 안 댐). 손 안 댄 제안을 그대로 다시 내지 말고, 왜 안 됐는지(너무 큼·근거 약함·결정 대기) 보고 더 작게 쪼개 낸다.",
   "## 판단 기준",
   "- 숫자와 링크가 있는 것만 병목으로 쓴다. 한두 건이면 '관찰'로만 적는다.",
@@ -380,6 +382,11 @@ export function adoptionOf(week, ideas, prevAdoption) {
   return a;
 }
 export const ADOPTION_ZERO_WEEKS = 2;
+/** 2.62.0: PM 지침 어김이 있으면 운영 경고 첫머리에. */
+export function pmWarning(pm) {
+  const n = pm?.checks?.violations?.length ?? 0;
+  return n ? `PM 지침 어김 ${n}건 (${pm.checks.violations.slice(0, 3).map((v) => v.id).join(", ")}) — 아래 'PM 지침·제안' 참고` : "";
+}
 export function adoptionLine(a) {
   if (!a?.total) return "";
   return `지난 회고(${a.week}) 제안 반영 ${a.adopted}/${a.total}: 반영 ${a.done} · 계획·PR 진행 ${a.moving} · 접음 ${a.dropped} · 손 안 댐 ${a.untouched}${a.numbers?.untouched?.length ? ` (${a.numbers.untouched.map((n) => `#${n}`).join(", ")})` : ""}${a.unknown ? ` · 일부 못 읽음 ${a.unknown} (${a.numbers.unknown.map((n) => `#${n}`).join(", ")})` : ""}`;
@@ -420,7 +427,7 @@ export async function loadAdoption(gh, week, retroIssues, hub = "") {
 // ---------------------------------------------------------------- report
 
 const ev = (t, k) => t.events[k] ?? 0;
-export function metricsTable(t, adoption) {
+export function metricsTable(t, adoption, pm = null) {
   return [
     "| 지표 | 값 |", "|---|---|",
     `| run 시작 / 완료 | ${t.runsStarted} / ${t.runsDone} |`,
@@ -432,6 +439,8 @@ export function metricsTable(t, adoption) {
     `| 실행 실패 / 취소 (Actions) | ${t.actionsFailed ?? 0} / ${t.actionsCancelled ?? 0} |`,
     `| 순찰 실행 / 기대 (절반도 못 돈 날) | ${t.patrolRuns ?? 0} / ${t.patrolExpected ?? 0} (${t.patrolLowDays ?? 0}일) |`,
     ...(adoption?.total ? [`| 지난 제안 반영 (반영·진행 / 전체) | ${adoption.adopted} / ${adoption.total} |`] : []),
+    ...(pm?.checks ? [`| PM 지침 어김 (자동 확인 지침 수) | ${pm.checks.violations.length} (${pm.checks.counted}) |`] : []),
+    ...(pm?.adoption ? [`| 지난 PM 제안 반영 (반영·진행 / 전체) | ${pm.adoption.adopted} / ${pm.adoption.total} |`] : []),
   ].join("\n");
 }
 
@@ -444,7 +453,7 @@ export function reportBody({ data, state, claude, codex, runUrl, ideas }) {
     "",
     "### 요약",
     claude?.summary ?? "_아직 종합 전입니다._",
-    ...((w) => (w.length ? [`\n> ⚠️ 운영 경고 (숫자로 뽑음)\n${w.map((x) => `> - ${x}`).join("\n")}`] : []))([...(t.warnings ?? []), adoptionWarning(data.metrics.adoption)].filter(Boolean)),
+    ...((w) => (w.length ? [`\n> ⚠️ 운영 경고 (숫자로 뽑음)\n${w.map((x) => `> - ${x}`).join("\n")}`] : []))([...(t.warnings ?? []), adoptionWarning(data.metrics.adoption), pmWarning(data.metrics.pmLedger)].filter(Boolean)),
     adoptionLine(data.metrics.adoption) ? `\n${adoptionLine(data.metrics.adoption)}` : "",
     claude && (!claude.dataEnough || !t.dataEnough) ? "\n> 데이터 부족: 건수가 적어 개선안은 참고만 합니다([idea] 자동 등록 안 함)." : "",
     "",
@@ -460,7 +469,9 @@ export function reportBody({ data, state, claude, codex, runUrl, ideas }) {
     unusedSection(data.toolUsage),
     "",
     "### 지표 (전체)",
-    metricsTable(t, data.metrics.adoption),
+    metricsTable(t, data.metrics.adoption, data.metrics.pmLedger),
+    "",
+    ledgerSection(data.metrics.pmLedger),
     "",
     patrolSection(data.metrics.patrol),
     "",
@@ -638,6 +649,9 @@ async function prepare() {
   try { adoption = await loadAdoption(gh, w.week, recent, env.GITHUB_REPOSITORY); } catch (e) { console.log(`[retro] adoption: ${e.status ?? e.message}`); }
   const data = buildRetroData(w, { repos, checkProjects, toolUsage, patrol });
   data.metrics.adoption = adoption;
+  // 2.62.0: PM 지침 장부(docs/pm/rules.md)·주간 점검 기록(docs/pm/weekly-review.md) — 지난 PM 제안 반영률과 지침 어김.
+  try { data.metrics.pmLedger = await loadPmLedger({ gh, ghFor: (r) => client(env.GITHUB_TOKEN, r), registry, sinceMs: Date.parse(w.since), untilMs: Date.parse(w.until), checkProjects }); }
+  catch (e) { console.log(`[retro] pm-ledger: ${e.status ?? e.message}`); data.metrics.pmLedger = { error: "PM 기록 읽기 실패" }; }
   fs.writeFileSync(path.join(tmp(), "retro-data.json"), JSON.stringify(data));
   fs.writeFileSync(path.join(tmp(), "retro-codex-prompt.md"), codexPrompt(data));
   fs.writeFileSync(path.join(tmp(), "retro-schema.json"), JSON.stringify(CODEX_SCHEMA));
