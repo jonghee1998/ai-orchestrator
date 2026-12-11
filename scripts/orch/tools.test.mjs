@@ -111,3 +111,21 @@ test("summarizeTools: Python 검증 명령도 검증으로 센다 (2.24.1, pytes
   const none = summarizeTools([{ type: "assistant", message: { content: [use("Bash", { command: "cat pytest.ini" }), use("Bash", { command: "pip install pytest-cov" })] } }]);
   assert.deepEqual(none.verify, [], "pytest라는 글자만 있는 명령은 검증이 아님");
 });
+
+test("2.28.0 권한에 막힌 호출: 도구·명령 첫 낱말만 세고, 값·경로는 남기지 않는다", async () => {
+  const { deniedCalls } = await import("./tools.mjs");
+  const result = { type: "result", num_turns: 9, permission_denials: [
+    { tool_name: "Bash", tool_use_id: "a", tool_input: { command: "grep -rn secretValue src/" } },
+    { tool_name: "Bash", tool_use_id: "b", tool_input: { command: "grep foo lib/x.ts" } },
+    { tool_name: "Bash", tool_use_id: "c", tool_input: { command: "FOO=1 npm test" } },
+    { tool_name: "Monitor", tool_use_id: "d", tool_input: {} },
+    { tool_name: "Bash", tool_use_id: "e", tool_input: { command: "  sed -n 1,5p a.ts" } },
+    { bogus: true },
+  ] };
+  assert.deepEqual(deniedCalls(result.permission_denials), ["Bash(grep)×2", "Bash(환경변수 앞붙임)", "Monitor", "Bash(sed)"]);
+  const line = formatTools(summarizeTools([{ type: "assistant", message: { content: [use("Read")] } }, result]));
+  assert.match(line, /권한에 막힌 호출: `Bash\(grep\)×2`, `Bash\(환경변수 앞붙임\)`, `Monitor`, `Bash\(sed\)`/);
+  assert.doesNotMatch(line, /secretValue|src\/|lib\/x/);
+  assert.doesNotMatch(formatTools(summarizeTools([{ type: "assistant", message: { content: [use("Read")] } }])), /막힌/);
+  assert.deepEqual(deniedCalls(undefined), []);
+});

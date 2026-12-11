@@ -80,6 +80,7 @@ export function summarizeTools(messages) {
   }
   const result = (Array.isArray(messages) ? messages : []).find((m) => m?.type === "result");
   return {
+    denied: deniedCalls(result?.permission_denials),
     counts,
     skills: [...skills],
     agents: [...agents],
@@ -87,6 +88,28 @@ export function summarizeTools(messages) {
     failed: [...failed].filter((f) => !skills.has(f.replace(/^\w+\((.*)\)$/, "$1")) && !agents.has(f.replace(/^\w+\((.*)\)$/, "$1"))),
     turns: typeof result?.num_turns === "number" ? result.num_turns : null,
   };
+}
+
+/**
+ * 2.28.0: 권한에 막힌 호출(실행 기록 result.permission_denials). 막힐 때마다 AI가 한 턴을 버리고 다른 길을 찾으므로,
+ * 무엇이 자주 막히는지 PR 본문에 남겨 회고에서 허용 목록을 고칠지 판단한다. 명령은 첫 낱말만(값·경로는 남기지 않음).
+ * @returns {string[]} 예 ["Bash(grep)×3", "Monitor×2"], 많은 순
+ */
+export function deniedCalls(denials) {
+  const n = new Map();
+  for (const d of Array.isArray(denials) ? denials : []) {
+    const tool = typeof d?.tool_name === "string" ? d.tool_name.replace(/[^\w.-]/g, "").slice(0, 30) : "";
+    if (!tool) continue;
+    let label = tool;
+    if (tool === "Bash") {
+      const cmd = String(d?.tool_input?.command ?? "").trim();
+      const env = /^\w+=/.test(cmd);
+      const word = (cmd.replace(/^(?:\w+=\S*\s+)+/, "").match(/^[\w.-]{1,20}/) ?? ["?"])[0];
+      label = env ? "Bash(환경변수 앞붙임)" : `Bash(${word})`;
+    }
+    n.set(label, (n.get(label) ?? 0) + 1);
+  }
+  return [...n.entries()].sort((a, b) => b[1] - a[1]).map(([k, v]) => (v > 1 ? `${k}×${v}` : k));
 }
 
 /** One markdown line, safe for a step output. */
@@ -100,6 +123,7 @@ export function formatTools(s) {
     `보조 에이전트: ${list(s.agents)}`,
     `검증 명령: ${list(s.verify)}`,
     ...((s.failed ?? []).length ? [`실패한 호출: ${list(s.failed)}`] : []),
+    ...((s.denied ?? []).length ? [`권한에 막힌 호출: ${list(s.denied.slice(0, 8))}`] : []),
   ].join(" | ").replace(/[\r\n]+/g, " ").slice(0, 900);
 }
 
