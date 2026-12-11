@@ -14,6 +14,8 @@ export const TIMERS = Object.freeze({
   workIdleMin: 75,        // R8: 구현·수정 결과가 없음 → 회수 또는 중단
   finalSyncMin: 15,       // R11: 최종 PR main 합치기 결과가 없음 → Claude가 풀거나 중단
   parkMin: 30,            // P: 중단된 run이 이만큼 지나면 사람 판단 대기 — 다른 일을 막지 않음
+  pmCodexWaitMin: 30,     // pm-merge: PM PR 새 커밋에 @codex review를 부른 뒤 답이 없으면 Claude 대체 검수 (2.22.0에 표로)
+  pmReviewRetryMin: 90,   // pm-merge: Claude 대체 검수를 요청했는데 판정이 없으면 다시 요청 (2.22.0에 표로)
 });
 
 export const minutesSince = (iso, nowMs = Date.now()) => (iso ? (nowMs - Date.parse(iso)) / 60000 : Infinity);
@@ -37,9 +39,11 @@ export const RULES = Object.freeze([
   { id: "R12", status: "awaiting_merge·finalizing", when: "최종 PR이 반영됨", then: "완료" },
   { id: "R13", status: "awaiting_merge·finalizing", when: "최종 PR이 반영 없이 닫힘", then: "취소" },
   { id: "R14", status: "reviewing", when: `스텝 PR이 합쳐졌는데 ${TIMERS.recoverMergedMin}분째 '검수 중'`, then: "통과 마무리(다음 스텝으로)" },
+  { id: "R15", status: "blocked", when: "중단 때 관문(일시정지·작업 시간대·자동 모드)이 닫혀 PM 진단을 못 불렀고 지금은 열림(중단당 한 번)", then: "PM 진단(pm-unblock) 부르기" },
   { id: "P", status: "blocked", when: `중단된 지 ${TIMERS.parkMin}분`, then: "사람 판단 대기 — 다음 계획·순찰을 막지 않음" },
   { id: "G1", status: "-", when: "자동 모드, 진행 중인 run 없음", then: "기다리던 계획 시작" },
   { id: "G2", status: "-", when: "자동 모드, 진행 중인 run과 열린 계획 없음", then: "다음 계획 쓰기(plan-next)" },
+  { id: "G3", status: "-", when: "열린 PM PR(orch:pm)이 있음", then: "pm-merge 실행(놓친 CI·검수 이벤트 보충, 예전 매시 cron 대신)" },
 ]);
 
 const WORK = ["implementing", "fixing"];
@@ -70,9 +74,15 @@ export function needs(st, nowMs = Date.now()) {
  * facts.workBusy·workEnded: boolean. facts.finalPr: null | { open, merged }.
  * @returns {{rule: string, act: string, [k: string]: any}[]}
  */
-export function reconcile(st, facts = {}, { auto = false, nowMs = Date.now() } = {}) {
+export function reconcile(st, facts = {}, { auto = false, unblockOpen = false, nowMs = Date.now() } = {}) {
   if (!st) return [];
   const acts = [];
+
+  // R15: 2.21.0부터 중단 시각(blockedAt)이 있는 run만 — 예전에 중단된 run을 업그레이드 뒤 한꺼번에 깨우지 않는다.
+  if (st.status === "blocked") {
+    if (unblockOpen && st.blockedAt && !st.unblockAt && st.blockKind !== "final") acts.push({ rule: "R15", act: "pmUnblock" });
+    return acts;
+  }
 
   if (st.status === "reviewing" && st.pr) {
     const idle = minutesSince(st.updatedAt, nowMs) > TIMERS.reviewIdleMin;
@@ -127,6 +137,12 @@ export function reconcile(st, facts = {}, { auto = false, nowMs = Date.now() } =
   return acts;
 }
 
+/**
+ * 순찰 보충: 이벤트가 했어야 할 일을 순찰이 대신 이어 간 행동(R1 다시 판정으로 상태가 바뀐 것은 main.mjs가 함께 센다).
+ * 엔진은 이때 '🩺 순찰 보충' 로그를 남기고 주간 회고가 patrol_catch로 센다 — 즉시 깨우기(S5)가 새는 곳을 보이게(2.22.0).
+ */
+export const CATCH_ACTS = Object.freeze(["recoverPushed", "redispatch", "finish", "cancelFinal"]);
+
 /** R14: 합쳐진 스텝 PR을 순찰이 마무리해도 되나(막 합쳐진 PR은 이벤트 실행이 처리 중일 수 있음). */
 export const recoverMergedDue = (mergedAt, nowMs = Date.now()) => minutesSince(mergedAt, nowMs) >= TIMERS.recoverMergedMin;
 
@@ -140,9 +156,10 @@ export const parkedSince = (st, nowMs = Date.now()) => minutesSince(st?.blockedA
  * 저장소 전체 규칙(G1·G2). active: 사람 판단 대기가 아닌 진행 중 run이 있음.
  * G2(planNext)는 G1 뒤에 열린 계획을 다시 읽어 planOpen()이 false일 때만 plan-next를 부른다.
  */
-export function reconcileRepo({ auto = false, active = false } = {}) {
-  if (!auto || active) return [];
-  return [{ rule: "G1", act: "startWaiting" }, { rule: "G2", act: "planNext" }];
+export function reconcileRepo({ auto = false, active = false, pmPrs = 0 } = {}) {
+  const acts = auto && !active ? [{ rule: "G1", act: "startWaiting" }, { rule: "G2", act: "planNext" }] : [];
+  if (pmPrs > 0) acts.push({ rule: "G3", act: "pmMerge" });
+  return acts;
 }
 
 /** G2: 사람 판단 대기가 아닌 열린 [plan] Issue가 있나. */

@@ -133,6 +133,8 @@ function fakeGitHub() {
     if (p === "/actions/workflows/final-sync.yml/dispatches") { (db.syncs ??= []).push(body.inputs); return json(204); }
     if (p === "/actions/workflows/wait.yml/dispatches") { (db.waits ??= []).push(body.inputs); return json(204); }
     if (p === "/actions/workflows/plan-next.yml/dispatches") { db.nexts = (db.nexts ?? 0) + 1; return json(204); }
+    if (p === "/actions/workflows/pm-unblock.yml/dispatches") { (db.unblocks ??= []).push(body.inputs); return json(204); }
+    if (p === "/actions/workflows/pm-merge.yml/dispatches") { db.pmMerges = (db.pmMerges ?? 0) + 1; return json(204); }
     if ((m = /^\/actions\/runs\/(\d+)$/.exec(p))) return db.runs?.[m[1]] ? json(200, db.runs[m[1]]) : json(404, {});
     if (p === "/actions/workflows/claude-work.yml/runs") {
       const status = u.searchParams.get("status");
@@ -846,9 +848,12 @@ test("watchdog: implement run that ended without pushing (stale state read) is d
   await fire("schedule", {});
   assert.equal(mine(), before + 1, "dispatched again");
   assert.ok(state(n).redispatchedAt);
+  const caught = () => db.comments[n].filter((c) => /^🩺 순찰 보충 \(R7\)/m.test(c.body)).length;
+  assert.equal(caught(), 1, "patrol catch is logged for the weekly retro (2.22.0)");
   db.issues[n].body = db.issues[n].body.replace(C.stateMarker(state(n)), C.stateMarker({ ...state(n), requestedAt: old }));
   await fire("schedule", {});
   assert.equal(mine(), before + 1, "not again");
+  assert.equal(caught(), 1, "no catch log when nothing was caught");
   db.workRuns = [];
 });
 
@@ -1481,4 +1486,68 @@ test("engine pin: a run keeps the engine SHA it started with for work and review
   } finally {
     if (saved === undefined) delete process.env.ORCH_ENGINE_SHA; else process.env.ORCH_ENGINE_SHA = saved;
   }
+});
+
+// ---------------------------------------------------------------- 2.22.0 순찰 보강 (S5)
+
+test("R15: blocked while paused -> no PM diagnosis; patrol calls pm-unblock once after the pause lifts", async () => {
+  const issue = db.newIssue(plan(1));
+  const n = issue.number;
+  await fire("issues", { action: "labeled", label: { name: "orch:go" }, sender: { login: "o" }, issue });
+  const unblocks = () => (db.unblocks ?? []).filter((x) => x.issue === String(n)).length;
+  await withSwitches({ ORCH_AUTO: "on", ORCH_PAUSED: "on" }, async () => {
+    await publish(n, "implement", 1, { WORK_RESULT: "failure" });
+    assert.equal(state(n).status, "blocked");
+    assert.equal(unblocks(), 0, "paused -> no pm-unblock at block time");
+    assert.ok(state(n).blockedAt && !state(n).unblockAt);
+    await fire("schedule", {});
+    assert.equal(unblocks(), 0, "still paused -> the patrol waits too");
+  });
+  await withSwitches({ ORCH_AUTO: "on" }, async () => {
+    await fire("schedule", {});
+    assert.equal(unblocks(), 1, "pause lifted -> patrol calls the PM diagnosis");
+    assert.ok(state(n).unblockAt);
+    await fire("schedule", {});
+    assert.equal(unblocks(), 1, "once per block");
+  });
+  // a block with the gate open calls it right away and the patrol never repeats it
+  const i2 = db.newIssue(plan(1));
+  await fire("issues", { action: "labeled", label: { name: "orch:go" }, sender: { login: "o" }, issue: i2 });
+  await withSwitches({ ORCH_AUTO: "on" }, async () => {
+    await publish(i2.number, "implement", 1, { WORK_RESULT: "failure" });
+    const c = (db.unblocks ?? []).filter((x) => x.issue === String(i2.number)).length;
+    assert.equal(c, 1, "gate open -> called at block time");
+    await fire("schedule", {});
+    assert.equal((db.unblocks ?? []).filter((x) => x.issue === String(i2.number)).length, 1, "patrol does not repeat it");
+  });
+  for (const k of [n, i2.number]) db.issues[k].state = "closed";
+});
+
+test("G3: an open orch:pm PR makes the patrol run pm-merge (no hourly cron), even with auto off", async () => {
+  const count = () => db.pmMerges ?? 0;
+  let before = count();
+  await fire("schedule", {});
+  assert.equal(count(), before, "no PM PR -> no pm-merge");
+  const pm = db.newIssue("PM PR", OWNER, { pull_request: {}, title: "엔진 x.y.z", labels: [{ name: "orch:pm" }] });
+  before = count();
+  await fire("schedule", {});
+  assert.equal(count(), before + 1, "open PM PR -> pm-merge");
+  pm.state = "closed";
+});
+
+test("ci workflow_run without pull_requests: the open PR of its orch/ branch is judged (2.22.0)", async () => {
+  const issue = db.newIssue(plan(2));
+  const n = issue.number;
+  await fire("issues", { action: "labeled", label: { name: "orch:go" }, sender: { login: "o" }, issue });
+  db.refs[C.stepBranch(n, 1)] = sha("c");
+  await publish(n, "implement", 1);
+  const pr = state(n).pr;
+  db.checks[sha("c")] = [{ name: "test", status: "in_progress", conclusion: null, html_url: "u" }];
+  await codexSays(pr, sha("c"), "completed", false);
+  assert.equal(state(n).status, "reviewing", "CI not done yet -> wait");
+  ciPass(sha("c"));
+  await fire("workflow_run", { workflow: { name: "ci" }, workflow_run: { name: "ci", conclusion: "success", pull_requests: [], head_branch: C.stepBranch(n, 1) } });
+  assert.ok(db.issues[pr].merged_at !== undefined, "found by branch and merged");
+  assert.equal(state(n).step, 2);
+  db.issues[n].state = "closed";
 });
