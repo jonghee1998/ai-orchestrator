@@ -20,8 +20,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
-      actions: read     # 캐시 꺼내기
-      issues: write     # 사람 할 일 줄
+      issues: write     # 사람 할 일 줄 (캐시 꺼내기는 러너 자체 권한이라 actions 권한 필요 없음, 2.48.0)
     steps:
       - name: Engine scripts (hub, pinned ref)
         env:

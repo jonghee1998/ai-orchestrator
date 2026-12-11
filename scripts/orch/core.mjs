@@ -309,6 +309,21 @@ export const claudeLimited = (st, nowMs = Date.now()) => !!st?.claudeLimitedUnti
  */
 export const codexLimited = (st, nowMs = Date.now()) => !!st?.codexLimitedUntil && Date.parse(st.codexLimitedUntil) > nowMs;
 
+/**
+ * 2.36.0 Codex 한도 메모: 한 계획이 Codex 한도를 만나면 저장소 라벨 `orch:codex-limit`의 설명에 풀리는 시각을 적는다.
+ * 같은 저장소의 다른 계획·다음 계획·PM PR도 이 메모를 보고 Codex를 시도하지 않고 바로 Claude(Opus)로 간다.
+ * 시각이 지나면 메모는 저절로 무시되어 Codex로 돌아온다(지울 필요 없음). Codex 한도는 계정 단위라 계획마다 다시 부딪힐 이유가 없다.
+ */
+export const CODEX_LIMIT_LABEL = "orch:codex-limit";
+/** 라벨 설명에서 풀리는 시각(아직 안 지난 것만). 없거나 지났거나 이상하면 null. */
+export const codexLimitMemo = (label, nowMs = Date.now()) => validLimitUntil(/\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?Z/.exec(String(label?.description ?? ""))?.[0], nowMs);
+/** 라벨 설명(GitHub 100자 제한 안). */
+export const codexLimitDesc = (until) => `Codex 사용량 한도 ${until}까지 (엔진 자동 관리, 지나면 무시)`;
+/** run 상태에 저장소 메모를 합친 것: run에 아직 안 지난 한도가 있으면 그대로, 없으면 메모 시각. */
+// Two plans can hit the limit around the same time: only a later lift time replaces the memo (never shortens it).
+export const memoNeedsUpdate = (known, until) => !!until && !(known && Date.parse(known) >= Date.parse(until));
+export const withRepoLimit = (st, memo, nowMs = Date.now()) => (memo && !codexLimited(st, nowMs) ? { ...(st ?? {}), codexLimitedUntil: memo } : st);
+
 const MAX_LIMIT_MS = 8 * 24 * 3600 * 1000;   // the longest Codex window is 7 days; anything later is nonsense
 /** A limit-lift time worth keeping: an ISO time in the future, at most 8 days ahead. Otherwise null. */
 export function validLimitUntil(v, nowMs = Date.now()) {
@@ -563,16 +578,26 @@ export function lintPlan(plan) {
 
 // ---------------------------------------------------------------- prompts
 
+/**
+ * 2.61.0: 구현자 테스트 방법. 퀀트 구현 잡 한 번이 16~20분, 그중 대부분이 전체 테스트(3~5분)를 Bash 기본 제한(2분)에 걸려
+ * 백그라운드로 다시 돌리고 기다리거나 '나중에 깨우기'로 넘긴 시간이었다(2026-12-11 로그 6건). 고친 회차 하나는 전체 테스트 결과를 못 보고 35초에 끝났다.
+ * 작업 중엔 관련 테스트만, 끝내기 전 전체는 한 번 앞에서 끝까지(타임아웃 10분). 워크플로가 BASH_DEFAULT_TIMEOUT_MS도 10분으로 준다.
+ * 재발 방지: tool-rules 4번(나중에 깨우기·결과 안 읽은 백그라운드 검증은 위반), core.test.
+ */
+export const IMPL_TESTS = "- 테스트: 작업 중에는 바꾼 코드와 관련된 테스트 파일만 돌린다(예: `node --test tests/x.test.mjs`, `python3 -m pytest -q tests/test_x.py`). 끝내기 전에 전체(`npm test`)를 **한 번, 앞에서(백그라운드 아님) 끝까지** 돌려 통과시킨다. 전체는 몇 분 걸릴 수 있으니 Bash 도구 timeout을 600000(10분)으로 준다. 백그라운드로 돌려 두고 끝내거나 나중에 깨우기(ScheduleWakeup)로 넘기지 않는다 — 이 환경은 세션이 끝나면 다시 깨어나지 않아 결과를 못 본다. 새 기능에는 테스트를 추가한다.";
+
 const RULES = (step) => [
   "## 작업 규칙",
   `- 이 지시의 Step ${step.id}만 구현한다. 다음 스텝을 미리 하지 않는다.`,
-  "- 테스트가 있으면 실행해 통과시킨다 (`npm test`). 새 기능에는 테스트를 추가한다.",
+  IMPL_TESTS,
   "- `.github/`와 `scripts/orch/`는 수정하지 않는다.",
   "- git push, 브랜치 생성, PR 생성은 하지 않는다. 커밋·푸시·PR은 오케스트레이터가 한다.",
   "- 파일을 지워야 하면 `git rm <경로>`를 쓴다 (`rm`은 허용되지 않음).",
   "- 셸 명령은 `npm`·`npx`·`node`·`python3`·`ls`·`cat`·`mkdir`·`git status/diff/log/add/rm/commit`으로 시작해야 허용된다. 환경변수를 앞에 붙인 명령(`FOO=1 npm …`)이나 `env`·`bash -c`는 거부되므로, 필요하면 `package.json` scripts에 넣고 `npm run <이름>`으로 실행한다.",
   "- **도구 규칙(필수, 엔진이 실행 기록으로 확인)**: ① 끝내기 전에 검증 명령(`npm test`·타입 검사·빌드 등 저장소에 있는 것)을 실행한다. `.claude/skills/verification-loop`가 있으면 Skill 도구로 그 절차를 따른다. ② 화면 파일(`docs/impact-map.json`의 `uiPaths`)을 바꾸면 먼저 `.claude/skills/impeccable/SKILL.md`를 읽고(또는 Skill 도구) 따른다. 빠지면 커밋에 '도구 규칙 위반'이 붙고 검수에서 FAIL된다.",
   "- 빌드·타입 오류는 `.claude/agents/build-error-resolver`가 있으면 Task 도구로 맡길 수 있다. 스킬·에이전트 지시가 이 규칙과 충돌하면 이 규칙이 우선한다.",
+  "- **구조 지도(2.33.0)**: `docs/impact-map.json`의 `structureRoots`에 걸리는 새 폴더(모듈)를 만들면 `docs/architecture.json`의 '코드 지도' 표(경로 | 하는 일)에 그 경로를 한 줄 넣는다(상황판 구조 탭이 바로 보여 줌). 빠지면 CI 문서 검사(doc-sync)가 최종 반영을 막는다.",
+  "- **새 화면은 화면 테스트에(2.46.0)**: 새 화면(`app/**/page.tsx` 같은 페이지 파일)을 만들면 `scripts/screens/`의 화면 테스트가 그 경로(예 `'/news'`)를 열도록 한 줄 넣는다. 일부러 뺄 화면이면 커밋 메시지에 `Screens-Impact: none - 이유`를 쓴다. 빠지면 CI 문서 검사(doc-sync)가 최종 반영을 막는다.",
   "- 작업을 시작하면 먼저 `.orch/SUMMARY.md`를 만들어 두고(제목·바꿀 파일), 끝나면 다음 형식으로 채운다:",
   "  - `## 변경 요약` 3~5줄",
   "  - `## 완료 기준 확인` done_when 항목별 ✅/❌와 근거(실행한 명령과 실제 출력 숫자)",
@@ -626,6 +651,38 @@ export function fixPrompt(plan, stepId, { round, maxRetries, findings, reviewBod
     !f.length && !r.length && !ci.length ? "## 지적 내용\n자동 수집된 지적이 없다. 완료 기준을 다시 점검하고 누락된 부분을 보완한다." : "",
     ...RULES(step),
   ].filter(Boolean).join("\n\n");
+}
+
+/** 최종 PR CI 실패 자동 수정(2.70.0): 자동 모드에서 한 head에 한 번, run 하나에 최대 이만큼만 Claude가 고친다. */
+export const FINAL_CI_FIX_MAX = 2;
+
+/**
+ * 최종 PR CI가 실패했을 때 사람 대신 Claude에게 고치게 할지(2.70.0). Quant #363은 문서 한 줄(docs/BRIEF.md)이 빠져
+ * 최종 PR CI가 실패한 채 5일 멈췄다 — 최종 PR 실패는 PM AI도 건너뛰어(사람 몫) 아무도 손대지 않았다.
+ * 같은 head는 한 번만(고쳐도 같은 실패면 사람 몫), 합쳐서 FINAL_CI_FIX_MAX번까지. 고친 뒤에는 Claude 재검수를 거쳐야 반영된다.
+ */
+export function finalCiFixable({ auto, state, head, failed }) {
+  if (!auto || !head || !failed?.length) return false;
+  if (state?.ciFixFor === head) return false;
+  return (state?.ciFixes ?? 0) < FINAL_CI_FIX_MAX;
+}
+
+/** 최종 PR CI 실패를 run 브랜치에서 고치는 지시(2.70.0). main은 오케스트레이터가 미리 합쳐 둔다(충돌이 없을 때). */
+export function finalCiFixPrompt(plan, ciFailed) {
+  const step = plan.steps.at(-1);
+  const ci = (ciFailed ?? []).map((x) => `- ${x.name}: ${x.url}`);
+  return [
+    "너는 이 저장소의 개발자다. 이 run의 모든 스텝은 검수를 통과했지만, 최종 PR(run 브랜치 → main)의 CI가 실패했다. CI는 run 브랜치를 main과 합친 상태로 돈다.",
+    `## 전체 목표\n${plan.goal}`,
+    `## 실패한 CI 체크\n${ci.join("\n") || "- (목록 없음: 저장소 CI 워크플로에 적힌 검사를 모두 돌려 본다)"}`,
+    "## 할 일",
+    "- 오케스트레이터가 `origin/main`을 run 브랜치에 미리 합쳐 두었다(충돌이 없을 때). CI 워크플로(`.github/workflows/`)에 적힌 검사(`npm test`, 문서 검사 `node scripts/orch/doc-sync.mjs origin/main` 등)를 로컬에서 그대로 돌려 실패를 재현한다.",
+    "- 원인만 고친다. 문서 검사가 '함께 갱신해야 함'이라고 하면 그 문서를 실제 변경 내용에 맞게 고친다.",
+    "- 검사를 끄거나 건너뛰게 하거나, 테스트를 지우거나 기대값을 느슨하게 하지 않는다. 계획 목표 밖의 기능을 더하지 않는다.",
+    "- 고친 뒤 Claude가 최종 PR 전체를 다시 검수하고, 통과해야 반영된다.",
+    "- 병합 커밋은 오케스트레이터가 만든다. `git merge`·`git commit --amend`·`git reset`을 하지 않는다.",
+    ...RULES(step).slice(2).filter((l) => !l.startsWith(`- 이 지시의 Step`)),
+  ].join("\n\n");
 }
 
 /** Final PR conflicts with main: main is already merged into the run branch with conflict markers left in `files`. */
@@ -808,6 +865,18 @@ export function isTrustedActionsBot(user) {
   return !!user && user.login === ACTIONS_BOT.login && Number(user.id) === ACTIONS_BOT.id && user.type === ACTIONS_BOT.type;
 }
 
+/**
+ * 엔진이 믿는 댓글 작성자(엔진 2.30.0): 저장소 소유자(엔진의 소유자 토큰 포함), Actions 봇, Codex 봇.
+ * 저장소가 공개라 누구나 댓글을 달 수 있다. 그 글이 AI 프롬프트에 들어가거나 '이미 처리함'·횟수 표시로 쓰이면
+ * 남이 자동 진행을 조종하거나 멈출 수 있으므로, 판단에 쓰는 댓글은 이 함수로 거른다.
+ */
+export function isTrustedAuthor(user, owner) {
+  if (!user) return false;
+  if (owner && user.login === owner && user.type !== "Bot") return true;
+  return isTrustedActionsBot(user) || isTrustedCodex(user);
+}
+export const trustedOnly = (comments, owner) => (comments ?? []).filter((c) => isTrustedAuthor(c?.user, owner));
+
 const CLAUDE_REVIEW_RE = /<!-- orch-claude-review:v1 ([\s\S]*?) -->/;
 const VERDICTS = new Set(["PASS", "FAIL", "ERROR"]);
 
@@ -874,6 +943,12 @@ export function parseReviewFile(text) {
   return { verdict: j.verdict, summary: String(j.summary ?? "").slice(0, 3000), findings: clean };
 }
 
+/**
+ * 2.61.0: 검수자가 전체 `npm test`를 다시 돌리지 않는다. 전체 테스트는 CI(`test` 체크)가 같은 커밋에서 돌리고 관문이 CI 통과를
+ * 따로 확인한다(스텝 통과 = CI + 검수 PASS). 퀀트 검수 잡 10분 중 대부분이 CI와 같은 전체 테스트였다(2026-12-11 측정).
+ */
+export const REVIEW_TESTS = "- 전체 테스트(`npm test`)는 CI가 같은 커밋에서 돌리고 엔진이 CI 통과를 따로 확인한다. 그러니 전체를 다시 돌리지 말고, 바뀐 코드와 관련된 테스트 파일만 실행해 결과를 확인한다(예: `node --test tests/x.test.mjs`, `python3 -m pytest -q tests/test_x.py`). 완료 기준의 'npm test 통과'는 CI 결과가 확인한다.";
+
 /** 2.20.0 도구 규칙(개선 4번): 커밋 단계가 실행 기록으로 찾은 위반은 검수 FAIL 사유. */
 const TOOL_RULE_REVIEW = "- 최근 커밋 메시지(`git log -1 --format=%B`)에 `## 도구 규칙 위반 (자동 확인)` 절이 있으면 FAIL하고, 그 항목을 findings에 그대로 넣는다(구현자가 수정 회차에서 규칙대로 다시 한다). 이 절은 엔진이 실행 기록으로 만든 것이라 다시 확인할 필요 없다.";
 
@@ -935,7 +1010,7 @@ export function reviewPrompt(plan, stepId, baseRef, { reviewer = "claude" } = {}
     ...stepBlock(plan, step),
     "## 검수 방법",
     `- 변경 범위: \`git diff ${baseRef}...HEAD\` (필요하면 git log/show 사용)`,
-    "- `npm test`를 실행해 결과를 확인한다.",
+    REVIEW_TESTS,
     "- 완료 기준을 하나씩 실제 코드와 테스트로 확인한다. 테스트가 기준을 실제로 검증하는지도 본다.",
     "- 버그, 엣지 케이스 누락, 보안 문제, 스텝 범위 밖 변경을 찾는다. 스타일·취향만으로는 FAIL하지 않는다.",
     "- `.orch/SUMMARY.md`는 커밋되지 않는다. 오케스트레이터가 그 내용을 커밋 메시지와 PR 본문으로 옮기므로 `git log -1 --format=%B`로 확인한다. 파일이 없다는 이유로 FAIL하지 않는다. 브라우저 화면 검사처럼 이 환경에서 못 돌리는 검사는 'CI 결과로 확인'이라고 적혀 있으면 PR의 CI 체크 결과를 기준으로 본다.",
@@ -954,7 +1029,7 @@ export function recheckPrompt(plan, stepIds, baseRef) {
     ...steps.map((s) => `## 재검수 대상: Step ${s.id}. ${s.title}\n${s.task}\n\n완료 기준 (done_when):\n${s.done_when.map((x) => `- ${x}`).join("\n")}`),
     "## 검수 방법",
     `- 변경 범위: \`git diff ${baseRef}...HEAD\` (run 전체). 위 스텝이 바꾼 부분을 중심으로 보되, 다른 스텝과의 충돌도 본다.`,
-    "- `npm test`를 실행해 결과를 확인한다.",
+    REVIEW_TESTS,
     "- 완료 기준을 실제 코드와 테스트로 하나씩 확인한다. 버그, 엣지 케이스 누락, 보안 문제, 범위 밖 변경을 찾는다. 스타일만으로는 FAIL하지 않는다.",
     "- `.orch/SUMMARY.md`는 커밋되지 않는다. 오케스트레이터가 그 내용을 커밋 메시지와 PR 본문으로 옮기므로 `git log -1 --format=%B`로 확인한다. 파일이 없다는 이유로 FAIL하지 않는다. 브라우저 화면 검사처럼 이 환경에서 못 돌리는 검사는 'CI 결과로 확인'이라고 적혀 있으면 PR의 CI 체크 결과를 기준으로 본다.",
     ...REVIEW_FILE_FIRST,
@@ -975,7 +1050,7 @@ export function claudeReviewComment({ sha, verdict, summary, findings, runUrl, t
     codex ? `커밋 \`${sha.slice(0, 7)}\` · 오케스트레이터가 Codex를 직접 불러 검수했습니다.` : `커밋 \`${sha.slice(0, 7)}\` · Codex 리뷰를 사용할 수 없어 대신 수행했습니다.`,
     "",
     summary || "",
-    codex && limitUntil ? `\nCodex 사용량 한도: ${kst(limitUntil)}에 풀립니다. 그때까지 이 계획의 검수는 Claude(Opus)가 합니다.` : "",
+    codex && limitUntil ? `\nCodex 사용량 한도: ${kst(limitUntil)}에 풀립니다. 그때까지 이 저장소의 검수는 Claude(Opus)가 합니다.` : "",
     list.length ? `\n**지적 사항**\n${list.join("\n")}` : "",
     "",
     ...(tools ? ["### 도구 사용 (자동 기록)", tools, ""] : []),
@@ -1050,4 +1125,11 @@ export function resolvePatchNotes(text) {
   entries.sort((a, b) => { const x = ver(a), y = ver(b); return y[0] - x[0] || y[1] - x[1] || y[2] - x[2]; });
   idx.forEach((i, k) => { out[i] = entries[k]; });
   return out.join("\n");
+}
+
+// 2.48.0: Codex 로그인 열쇠는 값을 넘기지 않고 "있다/없다"(ORCH_HAS_CODEX_KEY=yes|no)만 넘긴다.
+// 실제 값은 로그인 파일을 여는 단계(openssl)에만 들어간다. 옛 방식(값 자체)도 읽는다.
+export function hasCodexKey(env) {
+  if (env.ORCH_HAS_CODEX_KEY === "yes" || env.ORCH_HAS_CODEX_KEY === "no") return env.ORCH_HAS_CODEX_KEY === "yes";
+  return Boolean(env.CODEX_AUTH_KEY);
 }

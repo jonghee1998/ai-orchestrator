@@ -1,0 +1,297 @@
+// 매일 건강검진(2.47.0). 2026-12 퀀트: 순찰 1~3번/일·같은 이유로 계획 10개 멈춤을 주 1회 회고 말고는 아무도 몰랐던 일의 재발 방지.
+import assert from "node:assert/strict";
+import test from "node:test";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { judgeRepo, overall, countRuns, failGroups, fixedFailIds, decideNotify, reportBody, notifyBody, checkRepo, publish, readState, nextState, isQuiet, kstDay, callerDrift, unusedEnvAt, parseClones, HEALTH_LABEL } from "./health.mjs";
+
+const NOW = Date.parse("2026-12-12T00:30:00Z");   // 09:30 KST
+
+test("judgeRepo: open alerts, low patrol (not paused, not recovering) and keeper off are red; old blocked plans and 3+ failures are yellow; quiet repo is green", () => {
+  assert.equal(judgeRepo({ repo: "o/a", alerts: [], patrol: 70, blocked: [], fails: [] }).level, "green");
+  const q = judgeRepo({ repo: "o/q", alerts: [{ title: "[알림] 같은 이유로 또 멈춤", url: "u" }], patrol: 2, blocked: [{ number: 361, url: "b", title: "t" }], fails: [{ name: "claude-review", count: 4 }] });
+  assert.equal(q.level, "red");
+  assert.deepEqual(q.items.map((i) => i.level), ["red", "red", "yellow", "yellow"]);
+  assert.match(q.items[1].text, /순찰 2\/72회/);
+  assert.equal(judgeRepo({ repo: "o/a", patrol: 36 }).level, "green", "half is enough");
+  assert.equal(judgeRepo({ repo: "o/a", patrol: 35 }).level, "red");
+  assert.equal(judgeRepo({ repo: "o/a", fails: [{ name: "ci", count: 2 }] }).level, "green");
+  assert.equal(judgeRepo({ repo: "o/a", fails: [{ name: "ci", count: 2 }, { name: "x", count: 1 }] }).level, "yellow");
+  assert.equal(judgeRepo({ repo: "o/h", patrol: 72, keeper: "off" }).level, "red");
+  assert.equal(judgeRepo({ repo: "o/h", patrol: 72, keeper: "paused" }).level, "yellow");
+  assert.equal(judgeRepo({ repo: "o/a", error: "403" }).level, "yellow", "a read error is shown, not hidden as green");
+  // #510 검수: 일시정지 중 순찰 부족은 🟡(멘션 없음), 최근 6시간이 절반 이상이면 회복 중 🟡, 최근도 적으면 🔴
+  const pz = judgeRepo({ repo: "o/a", patrol: 2, patrolRecent: 0, paused: true });
+  assert.equal(pz.level, "yellow"); assert.match(pz.items[0].text, /일시정지 중이라 순찰이 적음/);
+  assert.equal(decideNotify(null, overall([pz]), NOW), null, "paused never pings the owner");
+  const rec = judgeRepo({ repo: "o/a", patrol: 20, patrolRecent: 9 });
+  assert.equal(rec.level, "yellow"); assert.match(rec.items[0].text, /최근 6시간은 9\/18회 — 회복 중/);
+  assert.equal(judgeRepo({ repo: "o/a", patrol: 20, patrolRecent: 8 }).level, "red");
+  assert.equal(overall([{ level: "green" }, { level: "yellow" }]), "yellow");
+  assert.equal(overall([{ level: "yellow" }, { level: "red" }, { level: "green" }]), "red");
+});
+
+test("countRuns: patrol = orchestrator schedule + repository_dispatch in 24h; failures by workflow; duplicates and old runs dropped", () => {
+  const t = new Date(NOW - 3600_000).toISOString();
+  const runs = [
+    { id: 1, name: "orchestrator", path: ".github/workflows/orchestrator.yml", event: "schedule", conclusion: "success", created_at: t },
+    { id: 2, name: "orchestrator", path: ".github/workflows/orchestrator.yml", event: "repository_dispatch", conclusion: "success", created_at: t },
+    { id: 2, name: "orchestrator", path: ".github/workflows/orchestrator.yml", event: "repository_dispatch", conclusion: "success", created_at: t },
+    { id: 3, name: "orchestrator", path: ".github/workflows/orchestrator.yml", event: "issues", conclusion: "failure", created_at: t },
+    { id: 4, name: "ci", path: ".github/workflows/ci.yml", event: "push", conclusion: "startup_failure", created_at: t },
+    { id: 5, name: "ci", path: ".github/workflows/ci.yml", event: "push", conclusion: "timed_out", created_at: t },
+    { id: 6, name: "ci", path: ".github/workflows/ci.yml", event: "push", conclusion: "failure", created_at: new Date(NOW - 2 * 86400_000).toISOString() },
+  ];
+  assert.deepEqual(countRuns(runs, NOW - 86400_000), { patrol: 2, fixed: 0, fails: [{ name: "ci", count: 2 }, { name: "orchestrator", count: 1 }] });
+  assert.deepEqual(countRuns(runs, NOW - 86400_000, new Set([4, 5])), { patrol: 2, fixed: 2, fails: [{ name: "orchestrator", count: 1 }] }, "already-fixed failures are counted apart");
+});
+
+test("decideNotify: new red → tell; still red → once per KST day after 08:00; back to green → recovered once; yellow never pings", () => {
+  assert.equal(decideNotify(null, "red", NOW), "red");
+  assert.equal(decideNotify({ level: "green" }, "red", NOW), "red");
+  assert.equal(decideNotify({ level: "green", notifiedDay: "2026-12-10" }, "red", Date.parse("2026-12-11T20:00:00Z")), null, "2.71.0: a new red at 05:00 KST waits for the morning (quiet hours 23–08)");
+  assert.equal(decideNotify({ level: "red", notifiedDay: kstDay(NOW) }, "red", NOW), null);
+  assert.equal(decideNotify({ level: "red", notifiedDay: "2026-12-11" }, "red", NOW), "red", "next day, after 08:00 KST");
+  assert.equal(decideNotify({ level: "red", notifiedDay: "2026-12-11" }, "red", Date.parse("2026-12-11T20:00:00Z")), null, "05:00 KST: wait until morning");
+  assert.equal(decideNotify({ level: "red" }, "green", NOW), "recovered");
+  assert.equal(decideNotify({ level: "yellow" }, "green", NOW), null);
+  assert.equal(decideNotify({ level: "green" }, "yellow", NOW), null);
+});
+
+test("report and notice: per-project rows, owner mention lists only red items, state round-trips", () => {
+  const res = [judgeRepo({ repo: "o/quant", alerts: [{ title: "a|b", url: "u" }], patrol: 2, blocked: [{ number: 1, url: "b", title: "t" }] }), judgeRepo({ repo: "o/pd", patrol: 72 })];
+  const body = reportBody(res, NOW, { level: "red", notifiedDay: "2026-12-12" });
+  assert.match(body, /\*\*전체: 🔴 고칠 것 있음\*\*/);
+  assert.match(body, /\| quant \| 🔴 \| 🔴 열린 알림: \[a／b\]\(u\)<br>🔴 지난 24시간 순찰 2\/72회/);
+  assert.match(body, /\| pd \| 🟢 \| 이상 없음 \|/);
+  assert.deepEqual(readState(body), { level: "red", notifiedDay: "2026-12-12" });
+  const n = notifyBody("jh", "red", res);
+  assert.match(n, /^@jh 건강검진에서 고칠 것이 2개/);
+  assert.doesNotMatch(n, /멈춘 계획/, "yellow items are not in the ping");
+  assert.match(notifyBody("jh", "recovered", res), /^@jh .*🟢/);
+});
+
+function fakeGh(db) {
+  const calls = [];
+  const gh = {
+    calls,
+    all: async (p) => { calls.push(["GET", p]); const h = Object.entries(db).find(([k]) => p.startsWith(k)); if (!h) return []; if (h[1] instanceof Error) throw h[1]; return h[1]; },
+    post: async (p, b) => { calls.push(["POST", p, b]); return { number: 77 }; },
+    patch: async (p, b) => { calls.push(["PATCH", p, b]); return {}; },
+    get: async (p) => { calls.push(["GET1", p]); const v = db[p]; if (v instanceof Error) throw v; return v ?? null; },
+  };
+  return gh;
+}
+
+test("checkRepo reads alerts, old blocked plans, patrol and failures (24h), and the keeper only on the hub", async () => {
+  const old = new Date(NOW - 2 * 86400_000).toISOString(), fresh = new Date(NOW - 3600_000).toISOString();
+  const gh = fakeGh({
+    "/repos/o/q/issues": [
+      { number: 5, title: "[알림] x", html_url: "a", labels: [{ name: "orch:alert" }], updated_at: fresh },
+      { number: 361, title: "[plan] y", html_url: "p", labels: [{ name: "orch:blocked" }], updated_at: old },
+      { number: 362, title: "[plan] z", html_url: "p2", labels: [{ name: "orch:blocked" }], updated_at: fresh },
+      { number: 9, pull_request: {}, labels: [{ name: "orch:alert" }] },
+    ],
+    "/repos/o/q/actions/workflows/orchestrator.yml/runs?event=schedule": [{ id: 1, path: ".github/workflows/orchestrator.yml", event: "schedule", created_at: fresh }],
+    "/repos/o/q/actions/workflows/orchestrator.yml/runs?event=repository_dispatch": Object.assign(new Error("nf"), { status: 404 }),
+  });
+  const r = await checkRepo(gh, "o/q", NOW);
+  assert.equal(r.level, "red");
+  assert.deepEqual(r.items.map((i) => i.text.slice(0, 12)), ["열린 알림: [[알림]", "지난 24시간 순찰 1", "24시간 넘게 멈춘 계"]);
+  assert.ok(!gh.calls.some(([, p]) => p.includes("keeper.yml")), "projects don't check the keeper");
+  assert.ok(gh.calls.filter(([, p]) => p.includes("/actions/runs?status=")).length === 3);
+  assert.equal(r.items[1].level, "red", "1 patrol in 24h, 1 in 6h");
+  // 일시정지는 프로젝트 저장소의 순찰 판정에도 닿음
+  const rp = await checkRepo(gh, "o/q", NOW, { paused: true });
+  assert.ok(rp.items.some((i) => i.level === "yellow" && /일시정지 중이라 순찰이 적음/.test(i.text)), JSON.stringify(rp.items));
+  // 최근 6시간 수는 24시간 목록에서 다시 셈(오래된 순찰은 빠짐)
+  const mid = new Date(NOW - 10 * 3600_000).toISOString();
+  const recov = fakeGh({ "/repos/o/r/actions/workflows/orchestrator.yml/runs?event=schedule": [
+    ...Array.from({ length: 10 }, (_, i) => ({ id: i, path: "orchestrator.yml", event: "schedule", created_at: fresh })),
+    ...Array.from({ length: 5 }, (_, i) => ({ id: 100 + i, path: "orchestrator.yml", event: "schedule", created_at: mid })) ] });
+  const rr = await checkRepo(recov, "o/r", NOW);
+  assert.equal(rr.level, "yellow"); assert.match(rr.items[0].text, /15\/72회.*최근 6시간은 10\/18회/);
+  const hub = fakeGh({ "/repos/o/h/actions/workflows/orchestrator.yml/runs?event=schedule": Array.from({ length: 72 }, (_, i) => ({ id: i, path: "orchestrator.yml", event: "schedule", created_at: fresh })) });
+  assert.equal((await checkRepo(hub, "o/h", NOW, { hub: true })).items[0].text.startsWith("순찰 지킴이"), true);
+  const err = await checkRepo(fakeGh({ "/repos/o/x/issues": Object.assign(new Error("x"), { status: 500 }) }), "o/x", NOW);
+  assert.equal(err.level, "yellow");
+});
+
+test("publish: opens one [health] issue when not green, comments to the owner on new red, closes on recovery and whenever all green (also after yellow), no issue while green", async () => {
+  const red = [judgeRepo({ repo: "o/q", patrol: 1 })];
+  const g1 = fakeGh({});
+  assert.deepEqual(await publish(g1, "o/h", red, NOW, () => {}), { level: "red", kind: "red", number: 77 });
+  assert.ok(g1.calls.some(([m, p, b]) => m === "POST" && p === "/repos/o/h/issues" && b.labels[0] === HEALTH_LABEL));
+  assert.ok(g1.calls.some(([m, p, b]) => m === "POST" && p === "/repos/o/h/issues/77/comments" && b.body.startsWith("@o ")));
+  const body = g1.calls.find(([m, p]) => m === "POST" && p === "/repos/o/h/issues")[2].body;
+  // 같은 날 다시: 본문만 고치고 알림 없음
+  const g2 = fakeGh({ "/repos/o/h/issues": [{ number: 77, state: "open", body }] });
+  assert.equal((await publish(g2, "o/h", red, NOW + 3 * 3600_000, () => {})).kind, null);
+  assert.ok(!g2.calls.some(([, p]) => p.endsWith("/comments")));
+  // 나아짐: 한 번 알리고 닫음
+  const g3 = fakeGh({ "/repos/o/h/issues": [{ number: 77, state: "open", body }] });
+  assert.equal((await publish(g3, "o/h", [judgeRepo({ repo: "o/q", patrol: 72 })], NOW, () => {})).kind, "recovered");
+  assert.ok(g3.calls.some(([m, p, b]) => m === "PATCH" && p === "/repos/o/h/issues/77" && b.state === "closed"));
+  // 🟡로 열렸던 Issue가 🟢: 알림 없이 닫음 (#510 검수)
+  const yBody = reportBody([judgeRepo({ repo: "o/q", patrol: 72, blocked: [{ number: 5, url: "u", title: "t" }] })], NOW, { level: "yellow", notifiedDay: null });
+  assert.equal(readState(yBody).level, "yellow");
+  const g5 = fakeGh({ "/repos/o/h/issues": [{ number: 78, state: "open", body: yBody }] });
+  assert.equal((await publish(g5, "o/h", [judgeRepo({ repo: "o/q", patrol: 72 })], NOW, () => {})).kind, null);
+  assert.ok(g5.calls.some(([m, p, b]) => m === "PATCH" && p === "/repos/o/h/issues/78" && b.state === "closed"), "🟡→🟢 닫힘");
+  assert.ok(!g5.calls.some(([, p]) => p.endsWith("/comments")), "🟡→🟢 멘션 없음");
+  // 아직 🟡면 열어 둠
+  const g6 = fakeGh({ "/repos/o/h/issues": [{ number: 78, state: "open", body: yBody }] });
+  await publish(g6, "o/h", [judgeRepo({ repo: "o/q", patrol: 72, fails: [{ name: "ci.yml", count: 3 }] })], NOW, () => {});
+  assert.ok(!g6.calls.some(([m, , b]) => m === "PATCH" && b?.state === "closed"), "🟡 그대로면 안 닫음");
+  // 초록이고 열린 Issue 없음: 아무것도 안 만듦
+  const g4 = fakeGh({});
+  await publish(g4, "o/h", [judgeRepo({ repo: "o/q", patrol: 72 })], NOW, () => {});
+  assert.ok(!g4.calls.some(([m]) => m !== "GET"));
+});
+
+test("workflow: hub-only, read-mostly permissions, daily morning cron backup, runs health.mjs; the keeper wakes it every 3 hours", async () => {
+  const y = fs.readFileSync(new URL("../.github/workflows/health.yml", import.meta.url), "utf8");
+  assert.match(y, /cron: "29 23 \* \* \*"/);
+  assert.match(y, /workflow_dispatch:/);
+  assert.match(y, /issues: write/);
+  assert.match(y, /actions: read/);
+  assert.doesNotMatch(y, /secrets\.BOT_PAT|contents: write|actions: write/);
+  assert.match(y, /node scripts\/health\.mjs/);
+  // 2.49.0: 안 쓰는 환경변수용 얕은 받기 — 토큰 없이 공개 주소로, 결과는 HEALTH_CLONES로 넘김
+  assert.match(y, /git clone -q --depth 1 "https:\/\/github\.com\/\$r"/);
+  assert.match(y, /HEALTH_CLONES=/);
+  assert.doesNotMatch(y, /x-access-token|github\.token[^\n]*clone/);
+  const { tickActions, RETRO_EVERY } = await import("./keeper.mjs");
+  assert.ok(tickActions(0, []).some((a) => a.file === "health.yml"));
+  assert.ok(!tickActions(1, []).some((a) => a.file === "health.yml"));
+  assert.ok(tickActions(RETRO_EVERY, []).some((a) => a.file === "health.yml"));
+});
+
+test("caller drift: a project whose engine caller differs from the hub's (or is missing) is yellow and named; the hub is not checked", async () => {
+  assert.deepEqual(callerDrift({ "a.yml": "x", "b.yml": "y", "c.yml": "z" }, { "a.yml": "x", "b.yml": "OLD" }), ["b.yml", "c.yml"]);
+  assert.equal(judgeRepo({ repo: "o/a", patrol: 72, drift: [] }).level, "green");
+  const d = judgeRepo({ repo: "o/a", patrol: 72, drift: ["orchestrator.yml"] });
+  assert.equal(d.level, "yellow");
+  assert.match(d.items[0].text, /호출 파일 1개.*orchestrator\.yml.*sync-engine/);
+  const b64 = (t) => ({ content: Buffer.from(t).toString("base64") });
+  const callers = { "orchestrator.yml": "on:\n  repository_dispatch:\n", "wait.yml": "w" };
+  const fresh = new Date(NOW - 600_000).toISOString();
+  const patrol = Array.from({ length: 72 }, (_, i) => ({ id: i, path: "orchestrator.yml", event: "schedule", created_at: fresh }));
+  const g = fakeGh({ "/repos/o/q/actions/workflows/orchestrator.yml/runs?event=schedule": patrol, "/repos/o/q/contents/.github/workflows/orchestrator.yml": b64("on:\n  schedule:\n"), "/repos/o/q/contents/.github/workflows/wait.yml": b64("w") });
+  const r = await checkRepo(g, "o/q", NOW, { callers });
+  assert.equal(r.level, "yellow");
+  assert.match(r.items.map((i) => i.text).join(), /orchestrator\.yml/);
+  assert.doesNotMatch(r.items.map((i) => i.text).join(), /wait\.yml/);
+  const h = fakeGh({ "/repos/o/h/actions/workflows/orchestrator.yml/runs?event=schedule": patrol });
+  await checkRepo(h, "o/h", NOW, { hub: true, callers });
+  assert.ok(!h.calls.some(([, p]) => p.includes("/contents/")), "hub callers are the source, not checked");
+  const src = fs.readFileSync(new URL("./health.mjs", import.meta.url), "utf8");
+  assert.match(src, /projectCaller\(fs\.readFileSync\(`\.github\/workflows\/\$\{f\}`[^)]*\), \{ hub: reg\.hub, ref: eng\.stableRef \}\)/, "main() builds the expected callers like sync-engine does");
+  assert.match(src, /checkRepo\(gh, r, now, \{[^}]*callers[,}]/, "main() passes the expected callers");
+  assert.match(src, /checkRepo\(gh, r, now, \{[^}]*envDir: clones\[r\]/, "main() passes the shallow clone");
+});
+
+test("one rejected status filter keeps the other failure counts", async () => {
+  const fresh = new Date(NOW - 600_000).toISOString();
+  const g = fakeGh({ "/repos/o/q/actions/runs?status=startup_failure": Object.assign(new Error("422"), { status: 422 }), "/repos/o/q/actions/runs?status=failure": [1, 2, 3].map((id) => ({ id, name: "ci", path: "ci.yml", event: "push", conclusion: "failure", created_at: fresh })) });
+  const r = await checkRepo(g, "o/q", NOW);
+  assert.ok(r.items.some((i) => /아직 다시 성공 못 한 3건/.test(i.text)), JSON.stringify(r.items));
+  assert.ok(!r.items.some((i) => /읽기 실패/.test(i.text)));
+});
+
+test("unused env (2.49.0): same rule as check-projects S2, from a shallow clone; 🟡 only, never a mention", async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "health-env-"));
+  fs.mkdirSync(path.join(root, "docs"), { recursive: true });
+  fs.mkdirSync(path.join(root, "lib"), { recursive: true });
+  fs.writeFileSync(path.join(root, "lib/a.ts"), "process.env.APP_KEY");
+  fs.writeFileSync(path.join(root, "docs/M.md"), "| `APP_KEY` | x |\n| `OLD_KEY` | x |\n| `ORCH_PAUSED` | Variable |\n");
+  fs.writeFileSync(path.join(root, ".env.example"), "APP_KEY=\nSTALE_ONE=\n");
+  fs.writeFileSync(path.join(root, "docs/impact-map.json"), JSON.stringify({ envDoc: "docs/M.md", codeDirs: ["lib"] }));
+  assert.deepEqual(unusedEnvAt(root).sort(), ["OLD_KEY", "STALE_ONE"]);
+  assert.deepEqual(unusedEnvAt(null), []);
+  assert.deepEqual(unusedEnvAt(path.join(root, "nope")), [], "missing clone is skipped, not an error");
+  fs.writeFileSync(path.join(root, "docs/impact-map.json"), JSON.stringify({ codeDirs: ["lib"] }));
+  assert.deepEqual(unusedEnvAt(root), [], "no envDoc → nothing to judge");
+  const r = judgeRepo({ repo: "o/a", unusedEnv: ["A", "B", "C", "D", "E"] });
+  assert.equal(r.level, "yellow");
+  assert.match(r.items[0].text, /안 쓰는 환경변수 5개 \(A, B, C, D 등\)/);
+  assert.equal(decideNotify(null, overall([r]), NOW), null);
+  assert.equal(judgeRepo({ repo: "o/a", unusedEnv: [] }).level, "green");
+  assert.deepEqual(parseClones(" o/a=/t/a o/b=/t/b=x "), { "o/a": "/t/a", "o/b": "/t/b=x" });
+  assert.deepEqual(parseClones(undefined), {});
+  // checkRepo가 받아 둔 폴더를 읽어 판정에 넣음(읽기 실패와 따로)
+  const gh = { all: async () => [], get: async () => null };
+  fs.writeFileSync(path.join(root, "docs/impact-map.json"), JSON.stringify({ envDoc: "docs/M.md", codeDirs: ["lib"] }));
+  const c = await checkRepo(gh, "o/a", NOW, { envDir: root });
+  assert.ok(c.items.some((i) => i.level === "yellow" && /안 쓰는 환경변수 2개/.test(i.text)), JSON.stringify(c.items));
+});
+
+test("already-fixed failures (2.54.0): a later success of the same workflow (startup_failure: anywhere; others: same branch) takes them out of the 🟡 count", async () => {
+  const at = (h) => new Date(NOW - h * 3600_000).toISOString();
+  const run = (id, wf, branch, conclusion, h) => ({ id, name: wf === 11 ? "orchestrator" : "ci", workflow_id: wf, head_branch: branch, path: "x.yml", event: "pull_request", conclusion, created_at: at(h) });
+  const runs = [
+    run(1, 11, "pm/a", "startup_failure", 20), run(2, 11, "pm/b", "startup_failure", 18),   // 워크플로 파일 문제 → 브랜치 무관 한 묶음
+    run(3, 12, "pm/c", "failure", 10), run(4, 12, "pm/c", "failure", 9),                     // 같은 브랜치 두 번 → 한 묶음, 늦은 시각 기준
+    run(5, 12, "pm/d", "timed_out", 2),
+    run(6, 12, "pm/e", "failure", 30),                                                       // 24시간 밖
+    run(7, 12, "pm/f", "success", 1),
+  ];
+  const groups = failGroups(runs, NOW - 86400_000);
+  assert.deepEqual(groups.map((g) => [g.key, g.ids, g.at]), [["12@pm/d", [5], at(2)], ["12@pm/c", [3, 4], at(9)], ["11@*", [1, 2], at(18)]]);
+  const succ = (n) => ({ total_count: n });
+  const g = fakeGh({
+    [`/repos/o/q/actions/workflows/11/runs?status=success&created=${encodeURIComponent(`>=${at(18)}`)}&per_page=1`]: succ(40),
+    [`/repos/o/q/actions/workflows/12/runs?branch=pm%2Fc&status=success&created=${encodeURIComponent(`>=${at(9)}`)}&per_page=1`]: succ(1),
+    [`/repos/o/q/actions/workflows/12/runs?branch=pm%2Fd&status=success&created=${encodeURIComponent(`>=${at(2)}`)}&per_page=1`]: succ(0),
+  });
+  assert.deepEqual([...await fixedFailIds(g, "o/q", groups)].sort(), [1, 2, 3, 4]);
+  assert.deepEqual([...await fixedFailIds(g, "o/q", groups, 1)], [], "over the cap stays failed (pm/d checked first, not fixed)");
+  const boom = { get: async () => { throw Object.assign(new Error("x"), { status: 500 }); } };
+  assert.equal((await fixedFailIds(boom, "o/q", groups)).size, 0, "a read error keeps them failed");
+  // checkRepo 전체: 고쳐진 4건은 빠지고 남은 1건뿐이라 🟢, 고쳐지지 않았으면 🟡
+  const db = { "/repos/o/q/actions/runs?status=failure": runs.filter((r) => r.conclusion === "failure"), "/repos/o/q/actions/runs?status=startup_failure": runs.filter((r) => r.conclusion === "startup_failure"), "/repos/o/q/actions/runs?status=timed_out": runs.filter((r) => r.conclusion === "timed_out"),
+    "/repos/o/q/actions/workflows/orchestrator.yml/runs?event=schedule": Array.from({ length: 72 }, (_, i) => ({ id: 1000 + i, path: "orchestrator.yml", event: "schedule", created_at: at(1) })) };
+  const ok = fakeGh({ ...db,
+    [`/repos/o/q/actions/workflows/11/runs?status=success&created=${encodeURIComponent(`>=${at(18)}`)}&per_page=1`]: succ(40),
+    [`/repos/o/q/actions/workflows/12/runs?branch=pm%2Fc&status=success&created=${encodeURIComponent(`>=${at(9)}`)}&per_page=1`]: succ(1) });
+  const r = await checkRepo(ok, "o/q", NOW);
+  assert.equal(r.level, "green", JSON.stringify(r.items));
+  const bad = await checkRepo(fakeGh(db), "o/q", NOW);
+  assert.equal(bad.level, "yellow");
+  assert.match(bad.items[0].text, /아직 다시 성공 못 한 5건/);
+  assert.match(judgeRepo({ repo: "o/q", fails: [{ name: "ci", count: 3 }], fixed: 40 }).items[0].text, /다른 40건은 그 뒤 다시 성공/);
+});
+
+test("quiet hours (2.71.0): no mention 23:00–07:59 KST; a red held overnight is told at the first morning check; recovery is told only for a red that was told", async () => {
+  const kst = (d, h, m = 0) => Date.parse(`2026-12-${d}T${String(h).padStart(2, "0")}:${String(m).padStart(2, "0")}:00+09:00`);
+  assert.equal(isQuiet(kst(12, 22, 59)), false); assert.equal(isQuiet(kst(12, 23)), true);
+  assert.equal(isQuiet(kst(13, 7, 59)), true); assert.equal(isQuiet(kst(13, 8)), false);
+  // 05:25 새 빨강: 멘션 없음, 상태는 '빨강·안 알림'
+  const s1 = nextState(null, "red", decideNotify(null, "red", kst(13, 5, 25)), kst(13, 5, 25));
+  assert.deepEqual(s1, { level: "red", notifiedDay: null, told: false });
+  assert.equal(nextState(s1, "red", null, kst(13, 7, 25)).told, false, "still red at 07:25, still not told");
+  // 08:29 아침 점검: 그 빨강을 알림
+  const k2 = decideNotify(s1, "red", kst(13, 8, 29));
+  assert.equal(k2, "red");
+  const s2 = nextState(s1, "red", k2, kst(13, 8, 29));
+  assert.deepEqual(s2, { level: "red", notifiedDay: "2026-12-13", told: true });
+  // 같은 날 낮: 다시 안 알림, 알린 상태 유지
+  assert.equal(decideNotify(s2, "red", kst(13, 11, 29)), null);
+  assert.equal(nextState(s2, "red", null, kst(13, 11, 29)).told, true);
+  // 알린 빨강이 낮에 나음: 한 번 알림 / 밤에 나음: 멘션 없이(닫기만)
+  assert.equal(decideNotify(s2, "green", kst(13, 14)), "recovered");
+  assert.equal(decideNotify(s2, "green", kst(13, 23, 30)), null);
+  // 밤에 생겨 안 알린 빨강이 아침 전에 나으면(07시 초록 → 10시 초록) 나아짐 멘션도 없음
+  assert.equal(decideNotify(s1, "green", kst(13, 10)), null, "never told → no recovered ping");
+  assert.equal(nextState(s1, "green", null, kst(13, 7)).told, false);
+  // 예전 상태(told 없음)의 빨강은 알린 것으로 봄
+  assert.equal(decideNotify({ level: "red", notifiedDay: "2026-12-12" }, "green", kst(13, 10)), "recovered");
+  // publish 전체: 밤 05:25엔 Issue는 열되 멘션 댓글 없음
+  const g = fakeGh({});
+  const out = await publish(g, "o/h", [judgeRepo({ repo: "o/q", patrol: 1 })], kst(13, 5, 25), () => {});
+  assert.equal(out.kind, null);
+  assert.ok(g.calls.some(([m, p]) => m === "POST" && p === "/repos/o/h/issues"));
+  assert.ok(!g.calls.some(([, p]) => p.endsWith("/comments")), "no mention at night");
+  assert.deepEqual(readState(g.calls.find(([m, p]) => m === "POST" && p === "/repos/o/h/issues")[2].body), { level: "red", notifiedDay: null, told: false });
+});

@@ -18,7 +18,8 @@ export const HUMAN_MARK = "<!-- orch:pm -->";
 export const MAX_AUTO_RESUMES = 3;
 
 /** Should Codex try to unblock this run now? */
-export function decideUnblock({ issue, comments, auto, codex, opus = false, gate = null }) {
+export function decideUnblock({ issue, comments, owner, auto, codex, opus = false, gate = null }) {
+  comments = C.trustedOnly(comments, owner);   // 2.30.0: 남이 단 '처리함'·'재개' 표시로 멈추게 할 수 없게
   if (!auto) return { skip: true, reason: "자동 모드 꺼짐" };
   // 상황판 관문(전체 일시정지·작업 시간대)은 엔진의 다른 AI 호출과 똑같이 PM 진단에도 적용 — 닫혀 있으면 사람 몫.
   if (gate) return { skip: true, reason: `관문 닫힘: ${gate}` };
@@ -98,20 +99,22 @@ async function load() {
   const gh = client(env.BOT_PAT, env.GITHUB_REPOSITORY);
   const n = Number(env.ISSUE);
   const issue = await gh.get(`/issues/${n}`);
-  const comments = await gh.all(`/issues/${n}/comments?per_page=100`);
+  const owner = String(env.GITHUB_REPOSITORY ?? "").split("/")[0];
+  // 2.30.0: 공개 저장소 — 소유자·Actions 봇·Codex 봇 댓글만 PM 프롬프트와 판단에 쓴다(남의 댓글로 [PM 지시]를 심지 못하게)
+  const comments = C.trustedOnly(await gh.all(`/issues/${n}/comments?per_page=100`), owner);
   const sw = C.readSwitches(env);
-  return { gh, n, issue, comments, d: decideUnblock({ issue, comments, auto: sw.auto, codex: sw.codex, opus: sw.opus, gate: C.gateReason(sw) }) };
+  return { gh, n, issue, owner, comments, d: decideUnblock({ issue, comments, owner, auto: sw.auto, codex: sw.codex, opus: sw.opus, gate: C.gateReason(sw) }) };
 }
 
 async function prepare() {
-  const { gh, n, comments, d } = await load();
+  const { gh, n, owner, comments, d } = await load();
   if (d.skip) { console.log(`[pm-unblock] skip #${n}: ${d.reason}`); setOutput("skip", "true"); return; }
   const logs = comments.filter((c) => /<!-- orch:/.test(c.body ?? "")).slice(-8).map((c) => `- ${C.oneLine(c.body.replace(/<!--[^>]*-->/g, ""), 600)}`).join("\n");
   let review = "";
   const prNum = d.state.pr;
   if (prNum) {
-    const inline = await gh.all(`/pulls/${prNum}/comments?per_page=100`).catch(() => []);
-    const issueComments = await gh.all(`/issues/${prNum}/comments?per_page=100`).catch(() => []);
+    const inline = C.trustedOnly(await gh.all(`/pulls/${prNum}/comments?per_page=100`).catch(() => []), owner);
+    const issueComments = C.trustedOnly(await gh.all(`/issues/${prNum}/comments?per_page=100`).catch(() => []), owner);
     review = [...inline.map((c) => `- ${c.path}:${c.line ?? c.original_line ?? ""} ${C.oneLine(c.body, 700)}`),
       ...issueComments.filter((c) => /claude-review|REVIEW|FAIL/.test(c.body ?? "")).map((c) => `- ${C.oneLine(c.body, 700)}`)].slice(-10).join("\n");
   }

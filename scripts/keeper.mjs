@@ -3,20 +3,24 @@
 // 순찰이 거의 안 도니 놓친 이벤트·멈춘 run·대기 계획이 몇 시간씩 그대로 있었다.
 // 그래서 허브에서 잡 하나가 6시간 가까이 깨어 있으면서 20분마다 등록된 모든 저장소의 순찰을 직접 깨운다:
 //   - 등록부(docs/projects.json) 저장소마다 repository_dispatch(orch-patrol) — BOT_PAT(Contents 쓰기)로. 호출 파일 orchestrator.yml이 받는다.
-//   - 허브의 canary.yml(20분마다)·retro.yml(3시간마다)은 workflow_dispatch — GITHUB_TOKEN(actions: write)로.
+//   - 허브의 canary.yml(20분마다)·retro.yml·health.yml(3시간마다)은 workflow_dispatch — GITHUB_TOKEN(actions: write)로.
 //   끝나기 전에 keeper.yml을 스스로 다시 부르고, 매시 cron과 허브 순찰(G6)도 꺼진 지킴이를 다시 띄운다(어느 하나만 살아도 이어짐).
 //   둘이 겹쳐 뜨면 번호가 큰 쪽이 바로 물러난다(동시 실행 그룹은 기다리는 실행을 취소로 남겨 회고 숫자를 흐리므로 쓰지 않음).
 // 엔진 시험장은 깨우지 않는다(카나리가 깨울 때만 도는 곳).
+// 3시간마다 프로젝트 호출 파일이 엔진(engine-stable)과 같은지 보고, 다르면 허브에 [설정] Issue 하나(2.34.0).
 //   node scripts/keeper.mjs          → 루프
 //   KEEPER_ONCE=1 node scripts/keeper.mjs → 한 번만(수동 점검)
 import fs from "node:fs";
 import { pathToFileURL } from "node:url";
 import { client } from "./orch/github.mjs";
+import { projectCaller } from "./engine-callers.mjs";
 
 export const TICK_MIN = 20;          // 순찰 깨우기 간격
 export const RUN_FOR_MIN = 340;      // 잡 시간 한도(6시간) 안에서 다음 지킴이에게 넘기는 시각
 export const RETRO_EVERY = 9;        // 9번째 깨우기마다(3시간) 회고 따라잡기
 export const PATROL_EVENT = "orch-patrol";
+export const DRIFT_LABEL = "orch:setup";
+export const DRIFT_MARK = "<!-- orch-caller-drift:v1 -->";
 
 /** 등록부 → 순찰을 깨울 저장소 목록(시험장 제외, 중복 제거). */
 export function patrolRepos(registry) {
@@ -30,7 +34,7 @@ export function patrolRepos(registry) {
 export function tickActions(n, repos) {
   const acts = repos.map((repo) => ({ kind: "patrol", repo }));
   acts.push({ kind: "workflow", file: "canary.yml" });
-  if (n % RETRO_EVERY === 0) acts.push({ kind: "workflow", file: "retro.yml" });
+  if (n % RETRO_EVERY === 0) acts.push({ kind: "workflow", file: "retro.yml" }, { kind: "workflow", file: "health.yml" });   // 2.47.0: 건강검진도 3시간마다
   return acts;
 }
 
@@ -48,6 +52,68 @@ export async function tick({ n, registry, bot, hub, log = console.log }) {
     }
   }
   return fails;
+}
+
+/**
+ * 호출 파일 어긋남 (엔진 2.34.0). 2026-12-12: 지킴이(2.26.0)가 깨워도 세 프로젝트 호출 파일에 repository_dispatch가 없어
+ * 반나절 동안 순찰이 거의 안 돌았다(check-projects E2가 '다름'을 보였지만 주간 회고에서만 보임).
+ * 프로젝트 호출 파일은 허브 호출 파일의 engine-stable 판을 바꾼 글자(projectCaller)와 같아야 한다.
+ * main 판과 비교하지 않는 이유: 엔진이 engine-stable로 옮겨지기 전에 호출 파일을 먼저 바꾸면 예전 엔진이 모르는 입력이라 실패한다.
+ * @param hubAt (file) → 허브 호출 파일의 engine-stable 글자(못 읽으면 null)
+ * @param projectAt (repo, file) → 프로젝트 main의 글자(없으면 "", 못 읽으면 null)
+ * @returns {{drift: {repo: string, file: string, why: string}[], unsure: boolean}}
+ */
+export async function callerDrift({ registry, hubAt, projectAt }) {
+  const eng = registry?.engine ?? {};
+  const drift = [];
+  let unsure = false;
+  const want = {};
+  for (const f of eng.workflows ?? []) {
+    const t = await hubAt(f).catch(() => null);
+    if (t == null) { unsure = true; continue; }
+    want[f] = projectCaller(t, { hub: registry.hub, ref: eng.stableRef });
+  }
+  for (const repo of patrolRepos(registry).filter((r) => r !== registry.hub)) {
+    for (const [f, w] of Object.entries(want)) {
+      const got = await projectAt(repo, f).catch(() => null);
+      if (got == null) { unsure = true; continue; }
+      if (got === "") drift.push({ repo, file: f, why: "없음" });
+      else if (got !== w) drift.push({ repo, file: f, why: "다름" });
+    }
+  }
+  return { drift, unsure };
+}
+
+const b64 = (f) => (f?.content == null ? null : Buffer.from(f.content, "base64").toString("utf8"));
+
+/** 허브에 [설정] Issue 하나로 알리고, 모두 맞으면 닫는다. 못 읽은 곳이 있으면 닫지 않는다(일시 오류로 열고 닫기 반복 방지). */
+export async function reportDrift({ registry, hub, read, log = console.log }) {
+  const ref = registry.engine.stableRef;
+  const { drift, unsure } = await callerDrift({
+    registry,
+    hubAt: async (f) => b64(await read.get(`/repos/${registry.hub}/contents/.github/workflows/${f}?ref=${encodeURIComponent(ref)}`)),
+    projectAt: async (repo, f) => { const r = await read.get(`/repos/${repo}/contents/.github/workflows/${f}?ref=main`, { allow404: true }); return r === null ? "" : b64(r); },
+  });
+  const open = (await hub.get(`/issues?labels=${encodeURIComponent(DRIFT_LABEL)}&state=open&per_page=20`).catch(() => null)) ?? null;
+  if (open == null) { for (const d of drift) console.log(`::warning::호출 파일 ${d.why}: ${d.repo} ${d.file}`); return { drift, unsure }; }
+  const mine = open.find((i) => !i.pull_request && String(i.body ?? "").includes(DRIFT_MARK));
+  if (!drift.length) {
+    if (mine && !unsure) await hub.patch(`/issues/${mine.number}`, { state: "closed" }).catch((e) => log(`drift close failed: ${e.message}`));
+    return { drift, unsure };
+  }
+  for (const d of drift) console.log(`::warning::호출 파일 ${d.why}: ${d.repo} ${d.file}`);
+  const repos = [...new Set(drift.map((d) => d.repo))];
+  const body = `${DRIFT_MARK}\n지킴이가 프로젝트 호출 파일을 엔진(@${ref})과 비교했습니다. 다르면 새 엔진 기능(예: 순찰 깨우기)이 그 저장소에서 안 돕니다.\n\n`
+    + drift.map((d) => `- ${d.repo} \`${d.file}\`: ${d.why}`).join("\n")
+    + `\n\n고치기: 허브에서 \`node scripts/sync-engine.mjs <프로젝트 경로>\` → 그 저장소에 PR(라벨 orch:pm). 맞춰지면 다음 확인(3시간마다)에서 이 Issue가 닫힙니다.\n저장소: ${repos.join(", ")}`;
+  try {
+    if (mine) { if (mine.body !== body) await hub.patch(`/issues/${mine.number}`, { body }); }
+    else {
+      try { await hub.post("/labels", { name: DRIFT_LABEL, color: "fbca04", description: "엔진 설정 점검" }); } catch (e) { if (e.status !== 422) throw e; }
+      await hub.post("/issues", { title: "[설정] 프로젝트 호출 파일이 엔진과 다름", body, labels: [DRIFT_LABEL] });
+    }
+  } catch (e) { log(`drift issue failed: ${e.message}`); }
+  return { drift, unsure };
 }
 
 /** 먼저 돌던 지킴이가 있으면 이 실행은 물러난다(번호가 작은 쪽이 남음). after = 나를 부르고 끝나는 앞 지킴이(무시). */
@@ -77,6 +143,8 @@ async function main() {
   for (let n = 0; ; n++) {
     const registry = JSON.parse(fs.readFileSync("docs/projects.json", "utf8"));
     const fails = await tick({ n, registry, bot, hub });
+    // 2.34.0: 3시간마다(회고 따라잡기와 같은 차례) 프로젝트 호출 파일이 엔진과 같은지 확인.
+    if (n % RETRO_EVERY === 0) await reportDrift({ registry, hub, read: bot }).catch((e) => console.log(`::warning::호출 파일 확인 실패 — ${e.message}`));
     if (fails.length === patrolRepos(registry).length + 1 && fails.length) throw new Error(`모든 깨우기 실패: ${fails.join(" / ")}`);
     if (once) return;
     if ((Date.now() - started) / 60000 + TICK_MIN > RUN_FOR_MIN) break;

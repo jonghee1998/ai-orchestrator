@@ -52,6 +52,9 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: 22
+          # 2.26.1: npm 다운로드 캐시(~/.npm, 키=package-lock 해시). npm ci가 받은 파일을 lock의 무결성 해시로 다시 확인하므로
+          # 캐시가 바뀌어도 설치 내용은 못 바꾼다. pip 캐시는 해시 확인이 없어 켜지 않는다. lock 없는 저장소는 끔.
+          cache: ${{ hashFiles('package-lock.json') != '' && 'npm' || '' }}
       - name: Engine scripts (hub, pinned ref)
         env:
           ENGINE_REF: ${{ inputs.engine || inputs.engine_ref || 'main' }}
@@ -170,6 +173,11 @@ jobs:
             --max-turns 150
             ${{ steps.prep.outputs.model_args }}
             --allowedTools "Edit,Write,Read,Glob,Grep,LS,Skill,Task,Agent,Bash(npm:*),Bash(npx:*),Bash(node:*),Bash(python3:*),Bash(python:*),Bash(ls:*),Bash(cat:*),Bash(mkdir:*),Bash(git status:*),Bash(git diff:*),Bash(git log:*),Bash(git add:*),Bash(git rm:*),Bash(git commit:*)"
+            --disallowedTools "ScheduleWakeup,CronCreate"
+        env:
+          # 2.61.0: 전체 테스트(3~5분)가 Bash 기본 제한 2분에 잘려 백그라운드·대기로 새던 시간을 막음(core.IMPL_TESTS)
+          BASH_DEFAULT_TIMEOUT_MS: '600000'
+          BASH_MAX_TIMEOUT_MS: '900000'
       # ---- Codex develops (Claude usage-limited). Same prompt, same commit/push checks as Claude.
       - name: Token use (step-impl, 실행 요약)
         if: always() && steps.prep.outputs.skip != 'true' && steps.prep.outputs.impl != 'codex'

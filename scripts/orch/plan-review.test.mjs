@@ -87,3 +87,18 @@ test("plan-review.yml (2.15.0): a gate job decides without touching the Codex lo
   assert.match(gate, /!contains\(github\.event\.issue\.labels\.\*\.name, 'orch:run'\)/, "started plans (engine state edits) are filtered before any runner");
   assert.match(y, /\n  review:\n    needs: gate\n    if: needs\.gate\.outputs\.run == 'true'/);
 });
+
+test("decide: Codex 한도 메모(2.36.0)가 유효하면 Codex를 건너뛰고 바로 Claude가 감사, 지나면 Codex로 복귀", () => {
+  const T = Date.parse("2026-12-12T00:00:00Z");
+  const until = "2026-12-12T03:00:00Z";
+  assert.equal(decide({ issue: issue(), comments: [], env: {}, hasCodexKey: true, codexLimitedUntil: until, nowMs: T }).reviewer, "claude");
+  assert.equal(decide({ issue: issue(), comments: [], env: {}, hasCodexKey: true, codexLimitedUntil: until, nowMs: Date.parse(until) + 1 }).reviewer, "codex");
+  assert.equal(decide({ issue: issue(), comments: [], env: {}, hasCodexKey: true, codexLimitedUntil: null, nowMs: T }).reviewer, "codex");
+});
+
+test("2.72.0 감사는 이미 된 일을 다시 만드는 계획을 high로 지적", () => {
+  const p = reviewPrompt({ plan, round: 1, previous: null, reviewer: "claude" });
+  assert.match(p, /이미 된 일을 다시 만드는지/);
+  assert.match(p, /patchnotes\.ts/);
+  assert.match(p, /high로 지적/);
+});

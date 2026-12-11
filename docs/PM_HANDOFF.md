@@ -2,10 +2,33 @@
 
 _마지막 갱신: 2026-12-11 (KST)_
 
-새 대화를 시작하면 PM(Claude)은 이 파일과 각 프로젝트 저장소의 `docs/PM_HANDOFF.md`를 먼저 읽는다.
+새 대화를 시작하면 PM(Claude)은 이 파일, 사용자 지침 장부 `docs/pm/rules.md`, 각 프로젝트 저장소의 `docs/PM_HANDOFF.md`를 먼저 읽는다. 사용자가 새 지침(일정·하지 마·방식)을 주면 그 자리에서 장부에 원문으로 한 줄 넣고, 주간 점검은 `docs/pm/weekly-review.md`에 남긴다.
 
 ## 현재 상태
-- 상황판 v2.26.0 (엔진 <!-- gen:engine-version -->2.26.0<!-- /gen:engine-version -->). 최근 반영 내용:
+- 상황판 v2.72.0 (엔진 <!-- gen:engine-version -->2.72.0<!-- /gen:engine-version -->). 최근 반영 내용:
+  - 2.72.0 / 엔진 2.72.0 "이미 된 일은 다시 계획 안 함": `plan-next` 분석·계획 지시가 후보마다 코드·`src/lib/patchnotes.ts`·최근 PR로 이미 됐는지 확인(됐으면 HUMAN_TODO에 '인수인계 N번 이미 됨 — 지워 주세요'), 로드맵이 비었거나 다 끝나면 인수인계·검수 지적에서 고르되 보호 경로 일은 빼고 없으면 NEXT_NONE. `plan-review`는 이미 있는 기능을 다시 만드는 계획을 high로. 계기: 허브 #508.
+  - 2.71.0 "건강검진 멘션은 조용한 시간 뒤에": `decideNotify`가 KST 23~08시(사용자 앱 조용한 시간과 같음, `QUIET_FROM`·`QUIET_UNTIL`)엔 멘션하지 않음. 밤에 생긴 🔴은 아침 첫 점검(08:29 cron·지킴이)이 알림. 상태에 `told`(지금 🔴을 알렸는지)를 남겨, 안 알린 🔴이 나으면 "나아짐" 멘션도 없음. 계기: 지킴이가 20:25Z쯤 새로 뜨며 첫 건강검진을 부르면 퀀트 [설정] 🔴으로 05:25 KST에 멘션할 뻔함.
+  - 2.70.0 / 엔진 2.70.0 "최종 PR CI 실패 자동 수정": 자동 모드에서 최종 PR CI가 실패하면 main을 합친 run 브랜치에서 Claude가 고치고(`core.finalCiFixable`·`finalCiFixPrompt`, 한 head 한 번·run당 2번), Claude 재검수 + CI 통과 뒤 반영. 못 고치면 최종 PR을 둔 채 'final' 중단. 계기: Quant #363 문서 한 줄 누락으로 5일 멈춤.
+  - 2.63.0 / 엔진 2.63.0 "멈춘 자동 계획": 순찰 G7 — 시작 전 자동 계획이 2시간째 그대로면 마지막 감사대로 다시 부르고(2번), 안 되거나 24시간 넘으면 닫고 새 계획. 소유자 Issue만, 횟수는 소유자 댓글만, `orch:wait`은 제외, 일시정지·작업 시간대 밖에는 쉼, 감사 실패 뒤에는 바로 닫음(검토 반영).
+  - 2.62.0 "사용자 지침 장부·PM 주간 점검": `docs/pm/rules.md`(지침 원문·지키는 방법·확인), `docs/pm/weekly-review.md`(날짜별 점검, 플러그인은 네 칸 양식). `scripts/pm-ledger.mjs`를 주간 회고가 읽어 지난 PM 제안 반영률·지침 어김(자동 6종 + 수동 기록)을 지표 표·본문에. 엔진 코드는 그대로.
+  - 2.61.0 / 엔진 2.61.0 "구현 테스트 시간": 구현·수정 프롬프트 `core.IMPL_TESTS`(관련 테스트만, 끝에 전체 한 번 앞에서·timeout 10분), Claude 단계 `BASH_DEFAULT_TIMEOUT_MS` 10분·`ScheduleWakeup`/`CronCreate` 금지, 도구 규칙 4번(나중에 깨우기·안 읽은 백그라운드 검증 = 위반). 퀀트 구현 1회 16~20분 중 대부분이 전체 테스트 대기였음(12-11 로그 6건). 검수·재검수·Codex 검수 프롬프트도 `core.REVIEW_TESTS`(관련 테스트만, 전체는 CI). 스텝 PR "도구 사용" 줄에 `권한에 막힌 호출`(`tools.deniedCalls`, 도구·명령 첫 낱말만).
+  - 2.54.0 "건강검진이 이미 고친 실패는 안 셈": `health.mjs` `failGroups`·`fixedFailIds` — 실패를 워크플로(시작조차 못 한 startup_failure)나 워크플로·브랜치(그 밖) 묶음으로 모아, 가장 늦은 실패 뒤 같은 묶음에 성공한 실행이 있으면 "다시 성공"으로 빼고 남은 실패만 3건 이상일 때 🟡(뺀 수는 괄호). 묶음 확인은 최대 40번, 읽기 실패·초과는 실패로 둠. 밤샘 실측: 허브 48·퀀트 39·대시보드 19건이 모두 이미 고친 실패(지난 오전 pull_request_target 시작 실패 등)라 🟡이 사라짐.
+  - 2.53.0 / 엔진 2.53.0 "PM 검수는 CI를 다시 안 돌림": `pmReviewPrompt`에 `CI_PASSED_LINE`(필수 체크가 이 커밋에서 통과)을 넣고 전체 테스트·타입 검사 재실행 지시를 뺌, `engine-pm-merge.yml` allowedTools에서 `Bash(npm test:*)` 제거. 원인: #520 검수가 `npm run typecheck`를 시도해 거절 3번, "타입 검사 못 돌림" 군말이 판정에 섞임.
+  - 2.49.0 "건강검진에 안 쓰는 환경변수": `health.yml`이 등록 저장소를 토큰 없이 얕게 받아 `HEALTH_CLONES`로 넘기고, `health.mjs` `unusedEnvAt`이 check-projects S2와 같은 `envViolations`로 안 쓰는 이름을 🟡(알림 없음). 주 1회 회고까지 기다리지 않고 3시간마다 보임.
+  - 2.48.0 / 엔진 2.48.0 "필요한 권한만": `CODEX_AUTH_KEY` 값을 있음/없음만 보는 단계 4곳(plan-review gate·prepare, idea-review·retro prepare)에서 빼고 `ORCH_HAS_CODEX_KEY` yes/no로(`C.hasCodexKey`). `engine-final-sync`의 `issues: write`, `engine-codex-keepalive`의 `actions: read` 제거. 호출 파일은 상한이라 그대로(프로젝트 동기화 불필요). 재발 방지 `least-privilege.test`.
+  - 2.47.0 "매일 건강검진": 허브 `health.yml`(`scripts/health.mjs`)이 등록부 저장소마다 열린 알림(`orch:alert`·`orch:setup`·`orch:token`)·24시간 순찰 횟수(36 미만 🔴)·24시간 넘게 멈춘 계획·실패 3건 이상·지킴이 꺼짐·프로젝트 호출 파일이 허브와 다름(🟡, sync-engine 필요)을 읽기만 해서 `[health]` Issue 하나(`orch:health`)에. 🔴 새로 생김·다음 날 아침에 주인 멘션 댓글, 🟢이면 닫음. 지킴이가 3시간마다, 08:29 KST cron이 받침.
+  - 2.46.0 / 엔진 2.46.0 "새 화면은 화면 테스트에": 새 page 파일의 화면 경로를 `scripts/screens/`가 열어야 반영(doc-sync, 스텝 PR은 경고). 원래 빠진 화면·화면 테스트 없는 화면 프로젝트는 `check-projects` U3 WARN. 예외 impact-map `screensSkipRoutes`, 면제 `Screens-Impact: none - 이유`. 화면 테스트가 있으면 package.json `screens` 스크립트(`scripts/screens/run.mjs`를 부름)도 확인 — 없으면 CI 잡이 "Missing script"로 실패하므로 doc-sync가 스텝 PR에서도 막고 U3 FAIL(퀀트 #468 첫 CI).
+  - 2.27.0 / 엔진 2.27.0 "구조 지도": impact-map `structureRoots`에 걸리는 새 모듈 폴더는 `architecture.json`에 경로가 있어야 반영(doc-sync, 스텝 PR은 경고). 원래 빠진 모듈은 `check-projects` D4 WARN. 면제 `Arch-Impact: none - 이유`.
+  - 2.42.0 / 엔진 2.42.0 "재발 방지 없으면 반영 안 함": `pm-merge`가 `orch:pm` PR 본문에 `재발 방지`(띄어쓰기 상관없음)가 없으면 wait + 댓글 한 번(`orch-pm-recur:v1`). PM은 PR 본문에 꼭 `재발 방지:` 항목을 씀. 원인: 12-11 반영된 PM PR 5건(#511·#503·#500·#498·#495)이 장치는 넣고도 본문 표시가 빠져 주간 회고가 셀 수 없었음(지침 준수 첫 판정 R7 어김). 같이: main과 충돌한 PM PR은 커밋마다 한 번 충돌 댓글(`orch-pm-conflict:v1`) — 충돌하면 CI가 안 돌아 조용히 멈추던 병목.
+  - 2.41.0 "기본 보안 헤더": 허브 `next.config.mjs` `securityHeaders` 네 가지(nosniff·Referrer-Policy·X-Frame-Options SAMEORIGIN·Permissions-Policy)를 모든 경로에. `check-projects` S3가 Next 프로젝트 next.config에 같은 네 이름이 있는지 WARN(`SEC_HEADERS`). CSP는 사람이 정함(아침 제안). 프로젝트 세 곳 PR로 넣음.
+  - 2.36.0 / 엔진 2.36.0 "Codex 한도를 저장소 전체가 기억": 직접 Codex 검수가 한도면 해제 시각을 라벨 `orch:codex-limit` 설명에 남겨, 다른 계획 검수·Codex 구현 대체·계획 감사·PM PR 반영(`@codex` 30분 대기 없앰)도 그 시각까지 바로 Claude. 지나면 자동 복귀, 더 늦은 시각만 메모를 늘림.
+  - 2.35.0 / 엔진 2.35.0 "안 쓰는 환경변수": doc-sync `ENGINE_ENV`(허브 엔진이 프로젝트 Variables·Secrets에서 읽는 이름, `doc-sync.test`가 engine-*.yml과 대조)·`exampleEnv`(예시 env 파일), `check-projects` S2 ⚠️ 지울 후보. 실제 Secrets·Variables·배포 설정 목록은 못 읽으므로 지우기는 사람.
+  - 2.34.0 / 엔진 2.34.0 "호출 파일 확인": 지킴이가 3시간마다 프로젝트 엔진 호출 파일을 허브 호출 파일의 engine-stable 판과 비교, 다르면 허브 `[설정]` Issue(`orch:setup`) 하나·맞으면 닫음. 원인: 2.26.0 순찰 깨우기를 세 프로젝트 호출 파일이 받지 않아 12-11 반나절 순찰이 거의 안 돎(맞춤 PR PD #184·AT #284·Quant #466).
+  - 2.33.0 / 엔진 2.33.0 "구조 지도": impact-map `structureRoots`에 걸리는 새 모듈 폴더는 `architecture.json`에 경로가 있어야 반영(doc-sync, 스텝 PR은 경고). 원래 빠진 모듈은 `check-projects` D4 WARN. 면제 `Arch-Impact: none - 이유`(새 모듈의 새 파일 전부가 면제 커밋일 때만). 경로는 경계까지 일치(`mentionsPath`, D4도 같은 함수).
+  - 2.30.0 / 엔진 2.30.0 "보안 점검 반영": 공개 저장소라 PM 진단(`pm-unblock`)·계획 수정(`plan-revise`)은 소유자·Actions 봇·Codex 봇 댓글만 씀(`core.trustedOnly`). `engine-final-sync` 브랜치 이름을 env로. `workflow-lint.mjs` — run 셸 안 `${{ }}` 금지(허브 테스트), 프로젝트는 `check-projects` S1 WARN. 보안 점검표에 2행+운영 1행(engine-stable 보호).
+  - 2.27.0 "주간 회고가 운영 문제도 세고 제안을 끝까지 따라감": `scripts/retro.mjs`가 저장소별 Actions 실패·취소·순찰 횟수(하루 72 기대)를 세고, 순찰 부족·실패 3건 이상이면 숫자로 '운영 경고'(그 주는 데이터 충분). '지금' 개선안 [idea]에 계획 초안(목표·스텝·파일), 확정 때 회고 Issue에 주인 멘션 댓글. 다음 회고가 지난 [idea] 반영률(반영·진행·접음·손 안 댐)을 첫머리에, 0 반영이 2주 이어지면 경고. 엔진 코드는 그대로.
+  - 2.26.2 주간 회고 순찰 실행 수: 회고가 저장소별 정기(cron)·지킴이(`repository_dispatch`) 순찰 실행 수, 성공·실패·취소, 하루 72번 예정의 절반(36번) 미만인 날을 표로 남김(`scripts/retro.mjs` `summarizePatrol`·`collectPatrol`, 시험장 제외, 1000개 닿으면 '일부만 집계'·'판정 보류').
+  - 2.26.1 / 엔진 2.26.1 "거짓 경보 줄이기": Python 검증 명령(pytest·ruff·mypy)을 검증으로 셈(도구 규칙 오탐 막음), 최종 PR 405 "Merge already in progress"는 다시 확인 후 안 막음, 구현·검수 npm 캐시.
   - 2.26.0 / 엔진 2.26.0 "순찰 지킴이": GitHub cron이 프로젝트 순찰을 하루 72번 중 1~3번만 돌려서, 허브 `keeper.yml` 잡이 20분마다 등록부 저장소 모두에 `repository_dispatch`(`orch-patrol`)로 순찰을 깨움(+카나리 20분, 회고 따라잡기 3시간). 이어 달리기: 자기 호출·매시 cron·허브 순찰 G6. 프로젝트 호출 파일에 `repository_dispatch` 트리거가 들어가므로 sync-engine으로 세 프로젝트·시험장 호출 파일 갱신 필요.
   - 2.25.0 / 엔진 2.25.0 "같은 이유로 또 멈추면 알림": run이 멈출 때 24시간 안에 같은 이유(주소·번호를 지운 문장)로 멈춘 적이 있으면 `orch:alert` Issue 하나(주인 멘션). 열려 있는 동안 자동 모드는 새 계획을 쓰지 않고 자동 계획도 시작하지 않음, 닫으면 다시. 퀀트 12-06~10 계획 10개가 같은 이유로 멈춘 것을 아무도 몰랐던 일의 재발 방지(`repeat-guard.mjs`).
   - 2.24.0 / 엔진 2.24.0 "스텝별 도구 지정": 엔진이 저장소에 설치된 스킬·에이전트로 스텝마다 쓸 도구를 프롬프트에 정해 줌(화면 스텝은 impeccable 필수, `impact-map` `skillPaths`로 프로젝트 전용 스킬 필수, CI 실패 수정은 build-error-resolver 먼저). 오류로 끝난 호출은 사용에서 뺌. 주간 회고에 30일 안 쓴 도구(뺄 후보). 공통 도구 `engine.commonTools`를 모든 프로젝트에(`sync-engine` 복사, `check-projects` T1·순찰 G5 확인). 사용자 결정(2026-12-11): tdd-workflow·react-build-resolver는 빼지 않음, 모든 프로젝트 공통.
@@ -73,6 +96,12 @@ _마지막 갱신: 2026-12-11 (KST)_
 - Supabase 무료 플랜은 계정 전체에서 활성 프로젝트 2개까지다. 지금 활성: ai-orchestrator(Personal-os 조직), Personal-dashboard 운영. 개발용 프로젝트는 일시정지 상태다.
 
 ## 장애·원인
+- 2026-12-11: 허브 자동 계획 #508이 이미 2.47.0으로 된 매일 건강 점검을 다시 계획함(감사·G7 다시 부르기까지 Claude 사용). 원인: 인수인계 '다음 할 일'이 낡았고, 계획 작성·감사가 이미 된 일인지 확인하지 않음. 조치: 엔진 2.72.0(plan-next·plan-review가 코드·패치노트로 확인, 낡은 항목은 사람 할 일로 알림), 낡은 항목 정리, #508 닫음. 재발 방지: `plan-next.test`·`plan-review.test` 2.72.0.
+- 2026-12-05~11: ai-teaching 자동 계획 #155가 감사 '수정 필요' 뒤 수정 실행 취소로 6일 멈춰 다음 계획을 막음. 원인: 순찰이 시작 전 계획을 보지 않음. 조치: 엔진 2.63.0 G7. 재발 방지: `reconcile.test` G7, `flow.test` G7.
+- 2026-12-11: Quant 구조 문서(`architecture.json`)가 11-25 이후 안 바뀌어 새 모듈 7개(kr·tax·dl·forecast·brief·app/news·app/lab)가 상황판 구조 탭에 없었음. PD도 `components/dashboard`·`lib/card-bill` 빠짐. 원인: 영향 규칙 `must`는 여러 문서 중 하나만 바뀌어도 통과하고, 새 폴더를 보는 규칙이 없었음. 조치: 엔진 2.27.0 구조 지도(새 모듈은 구조 문서에 경로 필수). 재발 방지: `doc-sync.test` 구조 지도 2개, `check-projects` D4.
+- 2026-12-11: 새 화면을 만들 때 화면 테스트가 그 화면을 열도록 하는 규칙이 없었음(ai-teaching 관리자 화면 3개 안 엶, Quant는 화면 테스트 자체 없음). 조치: 엔진 2.46.0 새 화면은 화면 테스트에. 재발 방지: `screen-routes.test` 4개, `check-projects` U3.
+- 2026-12-11: 7일 동안 최종 PR 합치기에서 ⛔ "405 Merge already in progress" 5건이 났고 곧 🏁 완료가 와서 거짓 경보였음. 원인: 같은 PR을 다른 실행이 합치는 중이면 GitHub이 405를 주는데 엔진이 바로 멈춤 처리. 조치: 엔진 2.26.1 잠깐 다시 확인 후 안 막음. 같은 판에서 pytest만 돌린 스텝이 도구 규칙 "검증 안 함"으로 잘못 걸릴 수 있던 것(2.20.0부터)도 고침. 재발 방지: `flow.test` "2.26.1", `tools.test` Python 명령, 변이 확인.
+- 2026-12-11: 주간 회고가 매주 돌았는데도 퀀트 순찰 부족·실행 실패·계획 10개 연속 멈춤을 못 잡았고, 낸 [idea]도 아무도 결정하지 않은 채 쌓였음. 원인: 회고가 엔진 댓글만 셌고(Actions 실패·건너뛴 cron은 안 보임), 일이 적은 주를 '데이터 부족'으로 넘겼고, [idea]가 소유자 토큰으로 올라가 본인 알림이 없었고, 다음 주에 제안이 어떻게 됐는지 세지 않았음. 2.27.0에서 Actions 집계·운영 경고·계획 초안·주인 댓글·반영률로 고침
 - 2026-12-11: Quant-Auto-Trade 순찰(`orchestrator.yml` 정기 실행)이 12-02~11 하루 72번 중 1~3번만 돌았음(GitHub cron 건너뜀). 원인: 순찰이 GitHub cron 하나에만 기대었음. 조치: 엔진 2.26.0 허브 순찰 지킴이(`keeper.yml`, 20분마다 `repository_dispatch`). 횟수 부족 알림은 매일 건강 점검에서.
 - 2026-12-11: Quant-Auto-Trade에서 12-06~10 계획 10개가 하나씩 같은 이유("Claude 대체 검수가 판정을 내지 못했습니다")로 멈췄는데 5일 동안 아무도 몰랐음. 원인: 중단은 run마다 ⛔ 댓글만 남기고, 자동 모드는 다음 계획을 계속 시작했으며, 주간 회고는 주 1회라 창이 닫힌 뒤 시작된 일을 못 봄. 조치: 엔진 2.25.0 반복 중단 알림(`orch:alert`, 열려 있으면 자동 새 계획 멈춤). 나머지(순찰 시계·회고 보강·매일 점검)는 이어서.
 - 2026-12-11: 설정 점검을 만들며 main 보호 규칙을 읽어 보니 Quant-Auto-Trade main의 필수 검사가 `test` 하나뿐이었음(등록부는 `test`·`pii`·`screens`·`db`). 원인: 새 프로젝트 설정이 사람 손 작업인데 빠진 것을 알려 주는 곳이 없었음. 조치: 엔진 2.23.7 순찰 G5(`setup-check.mjs`)가 Secret·main 보호 규칙·라벨을 보고 `orch:setup` Issue로 알림. 재발 방지: `setup-check.test`(규칙·Secret·라벨 판정, 엔진 워크플로가 Secret 값을 넘기지 않음), `flow.test`(Issue 하나 열고·유지·닫기, 예전 호출 파일은 조용, 목록 못 읽으면 안 닫음), 변이 확인.
@@ -94,7 +123,7 @@ _마지막 갱신: 2026-12-11 (KST)_
 - 운영 배포는 반영 10개마다 한다. 바로 보려면 deploy 워크플로를 수동으로 실행한다.
 - 주간 회고 개선안(2026-12-05): 회고가 올린 `[idea]`를 계획으로 반영할 때 패치노트 항목에 '(주간 회고)'를 붙이고 회고 Issue를 링크한다. 다음 회고가 효과를 확인한다.
 - 확장 6.1~6.5 는 사용자가 요청할 때만 계획한다(2026-11-25 사용자 결정). 로드맵에서는 `na`(나중에)로 두었고 #355 는 진행하지 않고 닫았다.
-- 새 프로젝트는 사용자 손을 최소로(2026-12-11): 동시 실행은 엔진 기본, 상황판 저장소 목록은 등록부 `docs/projects.json`에서 읽어 서버 설정 `ORCH_REPOS`를 고치지 않는다. 비밀값·스위치·main 보호를 허브 설정 워크플로로 채울지(설정 토큰 추가)는 사용자 답 대기.
+- 새 프로젝트는 사용자 손을 최소로(2026-12-11): 동시 실행은 엔진 기본, 상황판 저장소 목록은 등록부 `docs/projects.json`에서 읽어 서버 설정 `ORCH_REPOS`를 고치지 않는다. 비밀값·main 보호는 설정 토큰으로 자동으로 넣지 않고 사람이 직접 넣으며, 빠진 것은 순찰 G5(`orch:setup` Issue)가 알린다(2026-12-11 사용자 결정, 엔진 2.23.7).
 
 ## 계획 작성 체크리스트 (감사 1라운드 통과 목표, 2026-11-24 결정)
 계획 감사가 3라운드까지 가면 Claude 사용량이 많이 든다. 계획을 올리기 전에 PM이 아래를 직접 확인한다. 아래 항목은 오늘 감사에서 반복된 지적이다.
@@ -113,6 +142,6 @@ _마지막 갱신: 2026-12-11 (KST)_
 
 ## 다음 할 일
 1. 사소한 것(나중에): 상황판 화면 다듬기는 사용자가 정리해서 줄 예정이다.
-2. 보호 경로·PM PR: `scripts/orch/plan-next.mjs` — codexPrompt·claudePrompt 가 'done 이 아닌 첫 단계'를 전제로 하므로 roadmap.json 이 phases 없음/빈 배열, 모두 done, 보류(na) 단계만 남음인 경우에는 인수인계 '다음 할 일'·검수 지적에서 대상을 찾고, PM 전용 보호 경로 후보는 구현 계획에 넣지 않으며, 대상이 없으면 NEXT_NONE 을 쓰도록 지시 보완.
-   `scripts/orch/plan-next.test.mjs` 에 세 경우 분기 문구 단언 추가, 엔진 버전(`scripts/orch/VERSION`) 올림.
-3. 보호 경로·PM PR: `.github/workflows/deploy.yml` — 실행 요약이 태그 `prod-deployed` 가 없을 때도 n=$EVERY 를 '마지막 배포 이후 업데이트 N개'로 표시함 → 태그 있으면 기준점 이후 N개, 없으면 '기준점 없음·첫 배포'로 표시(go 판단·Hook 호출·태그 갱신 조건은 그대로).
+2. 보호 경로·PM PR: `.github/workflows/deploy.yml` — 실행 요약이 태그 `prod-deployed` 가 없을 때도 n=$EVERY 를 '마지막 배포 이후 업데이트 N개'로 표시함 → 태그 있으면 기준점 이후 N개, 없으면 '기준점 없음·첫 배포'로 표시(go 판단·Hook 호출·태그 갱신 조건은 그대로).
+3. 보호 경로·PM PR(사용자 승인 2026-12-11 '싹고쳐' 남은 것): 회고 개선안 → 계획 초안.
+- 지운 것(2026-12-12, 이미 됨): plan-next 로드맵 끝난 경우 분기(엔진 2.72.0), 프로젝트 호출 파일 `orch-patrol` 동기화(세 프로젝트 호출 파일에 있음, 순찰 지킴이 깨우기 프로젝트마다 5/5), 매일 건강 점검 워크플로(2.47.0 `scripts/health.mjs`, 3시간마다 `[health]`). 낡은 항목 때문에 허브 자동 계획 #508이 2.47.0을 다시 만들려 했다.

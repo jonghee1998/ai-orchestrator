@@ -22,8 +22,7 @@ jobs:
     timeout-minutes: 10
     permissions:
       contents: read
-      issues: write
-      pull-requests: write
+      pull-requests: write   # PR 댓글(issues API로 쓰지만 PR이라 이 권한) — 2.48.0: issues: write 뺌
       actions: write   # wake the orchestrator
     steps:
       - name: Engine scripts (hub, pinned ref)
@@ -44,7 +43,8 @@ jobs:
           PR: ${{ inputs.pr }}
         run: |
           ref=$(gh api "repos/$GITHUB_REPOSITORY/pulls/$PR" --jq '.head.ref')
-          case "$ref" in orch/run-*) ;; *) echo "::error::not an orchestrator run branch: $ref"; exit 1;; esac
+          # 2.30.0: run 브랜치 이름 글자만 허용(셸·git 인자로 쓰이는 값)
+          [[ "$ref" =~ ^orch/run-[0-9A-Za-z._-]+$ ]] || { echo "::error::not an orchestrator run branch"; exit 1; }
           echo "ref=$ref" >> "$GITHUB_OUTPUT"
       - uses: actions/checkout@v4
         with:
@@ -56,6 +56,8 @@ jobs:
           node-version: 22
       - name: Merge main
         id: merge
+        env:
+          REF: ${{ steps.pr.outputs.ref }}   # 2.30.0: 값은 env로(셸 안 ${{ }} 금지 — workflow-lint)
         run: |
           git config user.name "orch-bot"
           git config user.email "orch-bot@users.noreply.github.com"
@@ -66,7 +68,7 @@ jobs:
           echo "files=$files" >> "$GITHUB_OUTPUT"
           if node "$RUNNER_TEMP/orch/final-sync.mjs" resolve $files; then
             git add -- $files
-            git commit --no-edit -m "Merge main into ${{ steps.pr.outputs.ref }} (패치노트 충돌 자동 정리)"
+            git commit --no-edit -m "Merge main into $REF (패치노트 충돌 자동 정리)"
             echo "ok=true" >> "$GITHUB_OUTPUT"
           else
             git merge --abort
@@ -74,7 +76,9 @@ jobs:
           fi
       - name: Push
         if: steps.merge.outputs.ok == 'true'
-        run: git push origin HEAD:${{ steps.pr.outputs.ref }}
+        env:
+          REF: ${{ steps.pr.outputs.ref }}
+        run: git push origin "HEAD:refs/heads/$REF"
       - name: Report
         if: always()
         run: node "$RUNNER_TEMP/orch/final-sync.mjs" report

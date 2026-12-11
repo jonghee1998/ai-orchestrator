@@ -1,7 +1,7 @@
 // docs/SECURITY_CHECKLIST.md (0.18 정식 보안 점검표)가 실제 코드·테스트와 맞는지 검사합니다.
 // - 표는 정확히 4열 '항목 | 구분 | 근거 | 상태', 구분은 '코드·CI' 또는 '운영 설정'.
 // - 근거의 `경로` › "테스트 이름" 쌍은 그 파일에 test("이름" 으로 글자 그대로 있어야 합니다.
-// - 필수 8쌍(REQUIRED_PAIRS)과 운영 설정 5개(REQUIRED_OPS)가 빠지면 실패합니다.
+// - 필수 10쌍(REQUIRED_PAIRS)과 운영 설정 6개(REQUIRED_OPS)가 빠지면 실패합니다.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -34,9 +34,11 @@ export const REQUIRED_PAIRS = [
   ['src/lib/orch/github.test.ts', 'route POST scope all: read session, missing/wrong CSRF, no auth, bad input, no write token → zero GitHub calls'],
   ['src/lib/session/password.test.ts', 'password hash is fixed-cost salted scrypt; plaintext/malformed/weak costs fail closed'],
   ['scripts/orch/core.test.mjs', 'PR marker and protected paths'],
+  ['scripts/orch/pm-unblock.test.mjs', '2.30.0 isTrustedAuthor/trustedOnly: 소유자·Actions 봇·Codex 봇만'],
+  ['scripts/orch/workflow-lint.test.mjs', 'workflow-lint: 허브 워크플로에는 run 셸 안에 바로 쓴 값이 없다(엔진 2.30.0 재발 방지)'],
 ];
 
-export const REQUIRED_OPS = ['main 브랜치 보호', 'BOT_PAT', 'ORCH_GITHUB_TOKEN', 'Vercel 환경변수', 'CODEX_AUTH_KEY'];
+export const REQUIRED_OPS = ['main 브랜치 보호', 'BOT_PAT', 'ORCH_GITHUB_TOKEN', 'Vercel 환경변수', 'CODEX_AUTH_KEY', 'engine-stable'];
 
 const FORWARDED_PAIR = REQUIRED_PAIRS[1];
 const PROTECTED_PAIR = REQUIRED_PAIRS[7];
@@ -127,11 +129,11 @@ test('security checklist: real document has zero errors', () => {
 });
 
 test('security checklist: required pairs/ops constants are complete', () => {
-  assert.equal(REQUIRED_PAIRS.length, 8);
-  assert.equal(REQUIRED_OPS.length, 5);
+  assert.equal(REQUIRED_PAIRS.length, 10);
+  assert.equal(REQUIRED_OPS.length, 6);
   const md = doc();
   const opsRows = md.split('\n').filter((l) => l.includes('| 운영 설정 |'));
-  assert.equal(opsRows.length, 5);
+  assert.equal(opsRows.length, 6);
   for (const l of opsRows) assert.ok(l.trim().endsWith('| 사람 확인 |'));
 });
 

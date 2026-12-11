@@ -96,3 +96,50 @@ test("2.24.0: a call that ended in an error is not a use — it is listed as a f
   assert.deepEqual(s2.skills.sort(), ["impeccable", "verification-loop"]);
   assert.deepEqual(s2.failed, ["Task(build-error-resolver)"]);
 });
+
+test("summarizeTools: Python 검증 명령도 검증으로 센다 (2.24.1, pytest만 돌린 스텝 오탐 방지)", () => {
+  const cmds = ["python -m pytest -q tests/test_kr.py", "cd quant && pytest -x", "ruff check quant", "python3 -m mypy quant", "python -m unittest discover", "make test", "pnpm run lint"];
+  const s = summarizeTools([{ type: "assistant", message: { content: cmds.map((command) => use("Bash", { command })) } }]);
+  assert.deepEqual(s.verify, ["pytest", "ruff", "mypy", "unittest", "make test", "npm lint"]);
+  // 여러 줄 스크립트: 줄바꿈 뒤도 명령 자리(리뷰 지적, 2.26.1)
+  for (const c of ["cd quant\npytest -q", "set -e\npython -m pytest -q", "cd quant\nruff check .", "echo hi\n  python3 -m mypy quant"]) {
+    assert.ok(summarizeTools([{ type: "assistant", message: { content: [use("Bash", { command: c })] } }]).verify.length === 1, c);
+  }
+  for (const c of ["cat pytest.ini\necho done", "set -e\npip install pytest-cov"]) {
+    assert.deepEqual(summarizeTools([{ type: "assistant", message: { content: [use("Bash", { command: c })] } }]).verify, [], c);
+  }
+  const none = summarizeTools([{ type: "assistant", message: { content: [use("Bash", { command: "cat pytest.ini" }), use("Bash", { command: "pip install pytest-cov" })] } }]);
+  assert.deepEqual(none.verify, [], "pytest라는 글자만 있는 명령은 검증이 아님");
+});
+
+test("summarizeTools 2.61.0: 백그라운드 검증은 결과를 읽어야 검증, 나중에 깨우기는 따로 센다", () => {
+  const bg = summarizeTools([{ type: "assistant", message: { content: [use("Bash", { command: "npm test", run_in_background: true }), use("ScheduleWakeup", { delaySeconds: 300 })] } }]);
+  assert.deepEqual(bg.verify, []);
+  assert.deepEqual(bg.unread, ["npm test"]);
+  assert.equal(bg.deferred, 1);
+  const read = summarizeTools([{ type: "assistant", message: { content: [use("Bash", { command: "npm test", run_in_background: true }), use("BashOutput", { bash_id: "1" })] } }]);
+  assert.deepEqual(read.verify, ["npm test"]);
+  assert.deepEqual(read.unread, []);
+  assert.equal(read.deferred, 0);
+  const fg = summarizeTools([{ type: "assistant", message: { content: [use("Bash", { command: "npm test", timeout: 600000 })] } }]);
+  assert.deepEqual(fg.verify, ["npm test"]);
+  assert.deepEqual(fg.unread, []);
+});
+
+test("2.61.0 권한에 막힌 호출: 도구·명령 첫 낱말만 세고, 값·경로는 남기지 않는다", async () => {
+  const { deniedCalls } = await import("./tools.mjs");
+  const result = { type: "result", num_turns: 9, permission_denials: [
+    { tool_name: "Bash", tool_use_id: "a", tool_input: { command: "grep -rn secretValue src/" } },
+    { tool_name: "Bash", tool_use_id: "b", tool_input: { command: "grep foo lib/x.ts" } },
+    { tool_name: "Bash", tool_use_id: "c", tool_input: { command: "FOO=1 npm test" } },
+    { tool_name: "Monitor", tool_use_id: "d", tool_input: {} },
+    { tool_name: "Bash", tool_use_id: "e", tool_input: { command: "  sed -n 1,5p a.ts" } },
+    { bogus: true },
+  ] };
+  assert.deepEqual(deniedCalls(result.permission_denials), ["Bash(grep)×2", "Bash(환경변수 앞붙임)", "Monitor", "Bash(sed)"]);
+  const line = formatTools(summarizeTools([{ type: "assistant", message: { content: [use("Read")] } }, result]));
+  assert.match(line, /권한에 막힌 호출: `Bash\(grep\)×2`, `Bash\(환경변수 앞붙임\)`, `Monitor`, `Bash\(sed\)`/);
+  assert.doesNotMatch(line, /secretValue|src\/|lib\/x/);
+  assert.doesNotMatch(formatTools(summarizeTools([{ type: "assistant", message: { content: [use("Read")] } }])), /막힌/);
+  assert.deepEqual(deniedCalls(undefined), []);
+});

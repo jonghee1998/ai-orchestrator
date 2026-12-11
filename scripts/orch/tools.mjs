@@ -4,7 +4,30 @@
 import fs from "node:fs";
 import { pathToFileURL } from "node:url";
 
-const VERIFY_RE = /\bnpm\s+(?:run\s+)?(typecheck|test|build|lint)\b|\bnpx\s+(?:--no-install\s+)?(tsc|eslint|vitest|jest)\b|\bnode\s+--test\b/;
+// 검증 명령 인식(2.24.1: Python 도구 추가 — pytest만 돌린 Quant 스텝이 '검증 안 함' 위반으로 잘못 걸리던 것 막음).
+// [이름, 정규식] 순서대로 보고 맞은 것 모두 기록한다. 이름은 PR 본문 '검증' 줄에 그대로 보인다.
+// Python 도구는 명령 자리(각 줄 처음 — 여러 줄 스크립트 포함 — ·; & | ( 뒤, 앞에 환경변수·uv/poetry run·python -m 허용)에 있을 때만 센다 — `cat pytest.ini`·`pip install pytest-cov`는 아님.
+const py = (tool) => new RegExp(String.raw`(?:^|[;&|(])\s*(?:\w+=\S*\s+)*(?:(?:uv|poetry|pipenv)\s+run\s+)?(?:python3?\s+-m\s+)?${tool}(?=\s|$|[;&|)])`, "m");
+export const VERIFY_PATTERNS = [
+  ["npm typecheck", /\b(?:npm|pnpm|yarn)\s+(?:run\s+)?typecheck\b/],
+  ["npm test", /\b(?:npm|pnpm|yarn)\s+(?:run\s+)?test\b/],
+  ["npm build", /\b(?:npm|pnpm|yarn)\s+(?:run\s+)?build\b/],
+  ["npm lint", /\b(?:npm|pnpm|yarn)\s+(?:run\s+)?lint\b/],
+  ["tsc", /\bnpx\s+(?:--no-install\s+)?tsc\b/],
+  ["eslint", /\bnpx\s+(?:--no-install\s+)?eslint\b/],
+  ["vitest", /\bnpx\s+(?:--no-install\s+)?vitest\b/],
+  ["jest", /\bnpx\s+(?:--no-install\s+)?jest\b/],
+  ["node --test", /\bnode\s+--test\b/],
+  ["pytest", py("pytest")],
+  ["ruff", py("ruff\\s+(?:check|format\\s+--check)")],
+  ["mypy", py("mypy")],
+  ["unittest", /\bpython3?\s+-m\s+unittest\b/],
+  ["make test", /\bmake\s+(?:test|check)\b/],
+];
+
+/** 2.61.0: 세션이 끝나면 깨어날 수 없는 CI에서 '나중에 깨우기'는 결과를 버리는 것과 같다. */
+export const DEFER_TOOLS = ["ScheduleWakeup", "CronCreate"];
+export const OUTPUT_TOOLS = ["BashOutput", "TaskOutput"];
 
 function toolUses(messages) {
   const out = [];
@@ -27,7 +50,7 @@ function erroredIds(messages) {
   return ids;
 }
 
-/** @returns {{counts: Record<string, number>, skills: string[], agents: string[], verify: string[], failed: string[], turns: number|null}} */
+/** @returns {{counts: Record<string, number>, skills: string[], agents: string[], verify: string[], unread: string[], deferred: number, failed: string[], turns: number|null}} */
 export function summarizeTools(messages) {
   const uses = toolUses(messages);
   const errored = erroredIds(messages);
@@ -36,6 +59,8 @@ export function summarizeTools(messages) {
   const agents = new Set();
   const verify = new Set();
   const failed = new Set();
+  const background = new Set(); // 2.61.0: 백그라운드로 돌린 검증 명령(결과를 안 읽으면 검증으로 세지 않음)
+  let deferred = 0; // 2.61.0: 결과를 기다리지 않고 나중에 깨우기로 넘긴 호출(ScheduleWakeup·CronCreate)
   for (const u of uses) {
     counts[u.name] = (counts[u.name] ?? 0) + 1;
     const input = u.input ?? {};
@@ -55,20 +80,48 @@ export function summarizeTools(messages) {
       const a = input.subagent_type ?? input.agent ?? input.agent_type;
       use(agents, u.name, typeof a === "string" && a.trim() ? a.trim().slice(0, 60) : "general");
     }
+    if (DEFER_TOOLS.includes(u.name)) deferred++;
     if (u.name === "Bash" && typeof input.command === "string") {
-      const m = VERIFY_RE.exec(input.command);
-      if (m) verify.add((m[1] ? `npm ${m[1]}` : m[2] ? `${m[2]}` : "node --test"));
+      for (const [name, re] of VERIFY_PATTERNS) if (re.test(input.command)) (input.run_in_background === true ? background : verify).add(name);
     }
   }
+  // 백그라운드 검증은 그 결과를 읽은 기록(BashOutput·TaskOutput)이 있을 때만 검증으로 센다.
+  const readBack = OUTPUT_TOOLS.some((n) => counts[n]);
+  for (const v of background) if (readBack) verify.add(v);
   const result = (Array.isArray(messages) ? messages : []).find((m) => m?.type === "result");
   return {
+    denied: deniedCalls(result?.permission_denials),
     counts,
     skills: [...skills],
     agents: [...agents],
     verify: [...verify],
+    unread: readBack ? [] : [...background].filter((v) => !verify.has(v)),
+    deferred,
     failed: [...failed].filter((f) => !skills.has(f.replace(/^\w+\((.*)\)$/, "$1")) && !agents.has(f.replace(/^\w+\((.*)\)$/, "$1"))),
     turns: typeof result?.num_turns === "number" ? result.num_turns : null,
   };
+}
+
+/**
+ * 2.61.0: 권한에 막힌 호출(실행 기록 result.permission_denials). 막힐 때마다 AI가 한 턴을 버리고 다른 길을 찾으므로,
+ * 무엇이 자주 막히는지 PR 본문에 남겨 회고에서 허용 목록을 고칠지 판단한다. 명령은 첫 낱말만(값·경로는 남기지 않음).
+ * @returns {string[]} 예 ["Bash(grep)×3", "Monitor×2"], 많은 순
+ */
+export function deniedCalls(denials) {
+  const n = new Map();
+  for (const d of Array.isArray(denials) ? denials : []) {
+    const tool = typeof d?.tool_name === "string" ? d.tool_name.replace(/[^\w.-]/g, "").slice(0, 30) : "";
+    if (!tool) continue;
+    let label = tool;
+    if (tool === "Bash") {
+      const cmd = String(d?.tool_input?.command ?? "").trim();
+      const env = /^\w+=/.test(cmd);
+      const word = (cmd.replace(/^(?:\w+=\S*\s+)+/, "").match(/^[\w.-]{1,20}/) ?? ["?"])[0];
+      label = env ? "Bash(환경변수 앞붙임)" : `Bash(${word})`;
+    }
+    n.set(label, (n.get(label) ?? 0) + 1);
+  }
+  return [...n.entries()].sort((a, b) => b[1] - a[1]).map(([k, v]) => (v > 1 ? `${k}×${v}` : k));
 }
 
 /** One markdown line, safe for a step output. */
@@ -82,6 +135,7 @@ export function formatTools(s) {
     `보조 에이전트: ${list(s.agents)}`,
     `검증 명령: ${list(s.verify)}`,
     ...((s.failed ?? []).length ? [`실패한 호출: ${list(s.failed)}`] : []),
+    ...((s.denied ?? []).length ? [`권한에 막힌 호출: ${list(s.denied.slice(0, 8))}`] : []),
   ].join(" | ").replace(/[\r\n]+/g, " ").slice(0, 900);
 }
 

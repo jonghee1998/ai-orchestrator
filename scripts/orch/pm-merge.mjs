@@ -19,6 +19,15 @@ const SELF_CHECKS = ["advance", "work", "publish", "pm-merge"];
 /** 사람이 반영해야 하는 변경: 운영 DB 마이그레이션, 증권사 주문·매매 실행 코드. */
 export const HUMAN_ONLY_RE = /(^|\/)(db\/migrations|supabase\/migrations)\/|(^|\/)(kis|orders?|trading|broker)[^/]*\.(py|ts|tsx|mjs|js)$|(^|\/)quant\/(trade|order|kis)\//i;
 const MARK = "<!-- orch-pm-merge:v1 -->";
+/** 2.42.0: PM PR 본문에 넣은 재발 방지 장치가 없으면 반영하지 않는다(사용자 "한번 고치고 끝나는게 아니라 반복하지 않게", 지침 장부 R7). */
+export const RECUR_RE = /재발\s*방지/;
+export const RECUR_REASON = "본문에 '재발 방지'(이번에 넣은 장치) 없음 — PM이 PR 본문에 적으면 이어서 진행";
+const RECUR_MARK = "<!-- orch-pm-recur:v1 -->";
+/** 2.42.0: main과 충돌한 PM PR은 CI가 아예 돌지 않아 조용히 멈춘다 → 커밋마다 한 번 댓글로 알린다(PM이 PR 소식으로 바로 봄). */
+export const CONFLICT_REASON = "main과 충돌 — PM이 풀어야 함";
+export const conflictMark = (sha) => `<!-- orch-pm-conflict:v1 ${sha} -->`;
+/** 이 표시가 달린 댓글이 아직 없으면 true. */
+export const needsNote = (comments, mark) => !(comments ?? []).some((c) => String(c.body ?? "").includes(mark));
 const REQ_RE = /<!-- orch-pm-review-req:v1 ([a-f0-9]{40}) -->/;
 const CODEX_REQ_RE = /<!-- orch-pm-codex-req:v1 ([a-f0-9]{40}) -->/;
 /** Codex는 PR을 열 때만 스스로 검수한다 → 새 커밋은 '@codex review'로 부르고, 이만큼 답이 없으면 Claude 대체 검수. */
@@ -30,7 +39,7 @@ const reqTimes = (comments, re, sha) => (comments ?? []).filter((c) => re.exec(c
  */
 export const REVIEW_RETRY_MS = TIMERS.pmReviewRetryMin * 60_000;
 
-export function decidePmMerge({ pr, owner, labels, files, checks, comments, codexOn = true, opusOn = true, nowMs = Date.now() }) {
+export function decidePmMerge({ pr, owner, labels, files, checks, comments, codexOn = true, opusOn = true, codexLimitedUntil = null, nowMs = Date.now() }) {
   if (!labels.includes(PM_LABEL)) return { action: "skip", reason: "orch:pm 라벨 없음" };
   if (pr.state !== "open" || pr.merged) return { action: "skip", reason: "열린 PR 아님" };
   if (pr.draft) return { action: "skip", reason: "초안" };
@@ -39,12 +48,15 @@ export function decidePmMerge({ pr, owner, labels, files, checks, comments, code
   if (pr.base?.ref !== "main") return { action: "skip", reason: "main 대상이 아님" };
   const human = (files ?? []).filter((f) => HUMAN_ONLY_RE.test(f));
   if (human.length) return { action: "skip", reason: `사람 반영 대상(운영 DB·주문 코드): ${human.slice(0, 5).join(", ")}` };
-  if (pr.mergeable === false) return { action: "wait", reason: "main과 충돌 — PM이 풀어야 함" };
+  if (!RECUR_RE.test(String(pr.body ?? ""))) return { action: "wait", reason: RECUR_REASON };
+  if (pr.mergeable === false) return { action: "wait", reason: CONFLICT_REASON };
   const ci = C.ciVerdict(checks, SELF_CHECKS);
   if (ci.result === "none") return { action: "wait", reason: "CI 기록 없음" };
   if (ci.result === "pending") return { action: "wait", reason: "CI 대기" };
   if (ci.result === "failure") return { action: "wait", reason: `CI 실패: ${ci.failed.map((f) => f.name).join(", ")}` };
   let cx = codexOn ? C.codexVerdict(comments, pr.head.sha) : { result: "error", status: "off" };
+  // 2.36.0: 저장소 Codex 한도 메모가 유효하면 @codex를 부르거나 30분 기다리지 않고 바로 Claude 대체 검수.
+  if (cx.result === "none" && C.codexLimited({ codexLimitedUntil }, nowMs)) cx = { result: "error", status: "usage_limit" };
   if (cx.result === "none") {
     const asked = reqTimes(comments, CODEX_REQ_RE, pr.head.sha);
     if (!asked.length) return { action: "ask-codex", reason: "이 커밋에 Codex 검수 없음 → @codex review 요청" };
@@ -79,6 +91,8 @@ function requestReview(comments, pr, nowMs, sinceMs, reason) {
   return { action: "review", reason: `${reason}${asked.length ? " (다시)" : ""}` };
 }
 
+export const CI_PASSED_LINE = "CI(테스트·타입 검사·문서 검사 등 이 저장소의 필수 체크)는 이 커밋에서 이미 통과했다. 전체 테스트나 타입 검사를 다시 돌리지 않는다.";
+
 /** Read-only review of a PM PR (no plan): the diff against main. Same verdict file as the engine's claude-review. */
 export function pmReviewPrompt(pr, codexFindings = []) {
   return [
@@ -93,7 +107,10 @@ export function pmReviewPrompt(pr, codexFindings = []) {
     "## 할 일",
     "- `git diff origin/main...HEAD`와 `git log origin/main..HEAD`로 바뀐 내용을 모두 읽는다.",
     "- 버그·회귀·보안(비밀값·권한·외부 입력)·테스트 누락·문서와 코드 불일치를 찾는다. 이 저장소의 `CLAUDE.md` 규칙(보호 경로, 실데이터 금지 등)을 기준으로 본다.",
-    "- 필요하면 `npm test`·`node`로 확인한다. 추측으로 FAIL하지 않는다.",
+    // 2.53.0: 검수는 CI가 이 커밋에서 통과한 뒤에만 열린다(decidePmMerge). 전체 테스트·타입 검사를 다시 돌리면 시간·토큰만 쓰고,
+    // 허용 안 된 명령(npm run typecheck 등)이 거절돼 "못 돌렸다"는 군말이 판정에 섞였다(#520 검수: 거절 3번).
+    `- ${CI_PASSED_LINE}`,
+    "- 의심 가는 동작만 `node`로 작은 확인을 하거나 관련 테스트 파일 하나를 `node --test 파일`로 돌린다. 추측으로 FAIL하지 않는다.",
     "## 결과 (반드시 작성)",
     "`.orch/REVIEW.json`에 아래 JSON만 쓴다:",
     '{"verdict":"PASS"|"FAIL","summary":"판정 근거 2~4줄","findings":[{"path":"src/x.mjs","line":12,"body":"무엇이 왜 문제이고 기대 동작은 무엇인지"}]}',
@@ -140,12 +157,13 @@ async function run() {
   const sw = C.readSwitches(env);
   const paused = C.gateReason(sw);
   const prs = (await ro.all(`/pulls?state=open&base=main`)).filter((p) => (p.labels ?? []).some((l) => l.name === PM_LABEL));
+  const codexLimitedUntil = prs.length ? C.codexLimitMemo(await ro.get(`/labels/${encodeURIComponent(C.CODEX_LIMIT_LABEL)}`, { allow404: true }).catch(() => null)) : null;
   for (const lite of prs) {
     const pr = await ro.get(`/pulls/${lite.number}`);
     const files = (await ro.all(`/pulls/${pr.number}/files`)).map((f) => f.filename);
     const checks = await ro.all(`/commits/${pr.head.sha}/check-runs`);
     const comments = await ro.all(`/issues/${pr.number}/comments`);
-    const d = decidePmMerge({ pr, owner, labels: (pr.labels ?? []).map((l) => l.name), files, checks, comments, codexOn: sw.codex, opusOn: sw.opus });
+    const d = decidePmMerge({ pr, owner, labels: (pr.labels ?? []).map((l) => l.name), files, checks, comments, codexOn: sw.codex, opusOn: sw.opus, codexLimitedUntil });
     console.log(`[pm-merge] #${pr.number} ${d.action}: ${d.reason}`);
     if (d.action === "review" && rw && !paused) {
       // review 잡을 먼저 부르고(워크플로 토큰 — BOT_PAT에는 Actions 권한이 없음), 성공했을 때만 요청 표시를 남긴다.
@@ -165,6 +183,12 @@ async function run() {
     }
     if (d.action === "skip" && d.reason.startsWith("사람 반영") && rw && !comments.some((c) => (c.body ?? "").includes(MARK))) {
       await rw.post(`/issues/${pr.number}/comments`, { body: `${MARK}\n${C.LOG_MARK}\n⏸️ PM PR 자동 반영 제외 — ${d.reason}. 확인 후 직접 반영해 주세요.` });
+    }
+    if (d.reason === CONFLICT_REASON && rw && needsNote(comments, conflictMark(pr.head.sha))) {
+      await rw.post(`/issues/${pr.number}/comments`, { body: `${conflictMark(pr.head.sha)}\n${C.LOG_MARK}\n⏸️ PM PR이 main과 충돌해요 — 충돌한 PR에는 CI가 돌지 않아 반영도 멈춰요. main 위로 다시 맞춰(rebase) 올려 주세요.` });
+    }
+    if (d.reason === RECUR_REASON && rw && needsNote(comments, RECUR_MARK)) {
+      await rw.post(`/issues/${pr.number}/comments`, { body: `${RECUR_MARK}\n${C.LOG_MARK}\n⏸️ PM PR 자동 반영 대기 — PR 본문에 \`재발 방지\` 항목(이번에 넣은 테스트·점검 규칙)이 없어요. 본문에 적으면 다음 확인 때 이어서 진행해요.` });
     }
     if (d.action !== "merge" || !rw) continue;
     try {
