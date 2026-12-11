@@ -1,0 +1,41 @@
+# 순찰 지킴이 (허브 전용, 엔진 2.26.0). GitHub 정기 실행(cron)이 순찰을 하루 72번 중 1~3번만 돌려서(2026-12 퀀트),
+# 허브 잡 하나가 6시간 가까이 깨어 있으며 20분마다 등록된 저장소의 순찰을 직접 깨운다. 본문: scripts/keeper.mjs.
+# 이어 달리기: 끝나기 전에 스스로 다시 부르고, 매시 cron과 허브 순찰(orchestrator 실행 때마다)도 꺼져 있으면 다시 띄운다.
+# 둘이 겹쳐 뜨면 나중 것이 바로 물러난다(scripts/keeper.mjs shouldYield).
+name: keeper
+
+on:
+  schedule:
+    - cron: "3 * * * *"               # 지킴이가 꺼졌으면 다시 띄움(GitHub이 이것도 건너뛸 수 있어 자기 호출·허브 순찰이 함께 받침)
+  workflow_dispatch:
+    inputs:
+      after:
+        description: "나를 부르고 끝나는 앞 지킴이 실행 번호(비워 두면 됨)"
+        required: false
+        type: string
+
+permissions: {}
+
+jobs:
+  keep:
+    if: vars.ORCH_PAUSED != 'on' && vars.ORCH_PAUSED != 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 355
+    permissions:
+      contents: read
+      actions: write   # canary·retro·keeper 자기 자신 workflow_dispatch, 도는 지킴이 확인
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          sparse-checkout: |
+            scripts
+            docs/projects.json
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Keep patrols awake
+        env:
+          BOT_PAT: ${{ secrets.BOT_PAT }}           # 프로젝트 저장소에 repository_dispatch(Contents 쓰기)
+          GITHUB_TOKEN: ${{ github.token }}
+          KEEPER_AFTER: ${{ inputs.after }}
+        run: node scripts/keeper.mjs

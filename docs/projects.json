@@ -28,7 +28,8 @@
       "usage.yml",
       "idea-review.yml",
       "retro.yml",
-      "canary.yml"
+      "canary.yml",
+      "keeper.yml"
     ],
     "optionalWorkflows": [
       "deploy.yml"
