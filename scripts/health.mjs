@@ -24,6 +24,7 @@ export const PATROL_LOW_RATIO = 0.5;
 export const RECENT_H = 6;   // 회복 판단 창
 const RECENT_PER = (PATROL_PER_DAY * RECENT_H) / 24;
 export const FAIL_WARN = 3;
+export const FIX_CHECK_MAX = 40;   // 2.54.0: 실패 묶음마다 '그 뒤 다시 성공했나'를 묻는 최대 횟수(넘는 묶음은 아직 실패로 셈)
 const DAY = 24 * 3600 * 1000;
 const KST = 9 * 3600 * 1000;
 const MARK_RE = /<!-- orch-health:v1 (\{[^<>\n]*\}) -->/;
@@ -33,7 +34,7 @@ const ICON = { green: "🟢", yellow: "🟡", red: "🔴" };
 export const kstDay = (ms) => new Date(ms + KST).toISOString().slice(0, 10);
 
 /** 한 저장소의 읽은 값 → { level, items[] }. 숫자만 보고 정한다. */
-export function judgeRepo({ repo, alerts = [], patrol = null, patrolRecent = null, paused = false, blocked = [], fails = [], keeper = null, drift = [], unusedEnv = [], error = null }) {
+export function judgeRepo({ repo, alerts = [], patrol = null, patrolRecent = null, paused = false, blocked = [], fails = [], fixed = 0, keeper = null, drift = [], unusedEnv = [], error = null }) {
   const items = [];
   const add = (level, text) => items.push({ level, text });
   if (error) add("yellow", `읽기 실패(${error}) — 다음 점검 때 다시 봄`);
@@ -46,7 +47,8 @@ export function judgeRepo({ repo, alerts = [], patrol = null, patrolRecent = nul
   }
   for (const b of blocked) add("yellow", `24시간 넘게 멈춘 계획: [#${b.number}](${b.url}) ${b.title}`);
   const nf = fails.reduce((x, f) => x + f.count, 0);
-  if (nf >= FAIL_WARN) add("yellow", `지난 24시간 실행 실패 ${nf}건 (${fails.slice(0, 3).map((f) => `${f.name} ${f.count}`).join(", ")})`);
+  // 2.54.0: 그 뒤 같은 워크플로가 다시 성공한 실패(이미 고친 것)는 빼고 센다. 뺀 수는 괄호로만 알림.
+  if (nf >= FAIL_WARN) add("yellow", `지난 24시간 실행 실패 중 아직 다시 성공 못 한 ${nf}건 (${fails.slice(0, 3).map((f) => `${f.name} ${f.count}`).join(", ")})${fixed ? ` — 다른 ${fixed}건은 그 뒤 다시 성공` : ""}`);
   if (keeper === "off") add("red", "순찰 지킴이(keeper.yml)가 꺼져 있음 — 다음 매시 실행이나 허브 순찰이 다시 띄움");
   if (keeper === "paused") add("yellow", "일시정지 중이라 순찰 지킴이가 쉼");
   if (drift.length) add("yellow", `엔진 호출 파일 ${drift.length}개가 허브와 다름 (${drift.slice(0, 4).join(", ")}${drift.length > 4 ? " 등" : ""}) — PM이 sync-engine으로 다시 써야 새 트리거·권한이 닿음`);
@@ -60,18 +62,55 @@ export function overall(results) {
   return results.reduce((l, r) => (RANK[r.level] > RANK[l] ? r.level : l), "green");
 }
 
-/** 지난 24시간 실행 목록 → 순찰 횟수와 워크플로별 실패(중복 제거). */
-export function countRuns(runs, sinceMs) {
+/** 지난 24시간 실행 목록 → 순찰 횟수와 워크플로별 실패(중복 제거). fixedIds에 든 실패(그 뒤 다시 성공)는 fixed로 따로 센다. */
+export function countRuns(runs, sinceMs, fixedIds = new Set()) {
   const seen = new Set();
-  let patrol = 0;
+  let patrol = 0, fixed = 0;
   const f = {};
   for (const r of runs ?? []) {
     if (seen.has(r.id) || !(Date.parse(r.created_at) >= sinceMs)) continue;
     seen.add(r.id);
     if (/(^|\/)orchestrator\.yml$/.test(r.path ?? "") && ["schedule", "repository_dispatch"].includes(r.event)) patrol++;
-    if (FAILS.includes(r.conclusion)) { const n = r.name || "unknown"; f[n] = (f[n] ?? 0) + 1; }
+    if (FAILS.includes(r.conclusion)) {
+      if (fixedIds.has(r.id)) { fixed++; continue; }
+      const n = r.name || "unknown"; f[n] = (f[n] ?? 0) + 1;
+    }
   }
-  return { patrol, fails: Object.entries(f).map(([name, count]) => ({ name, count })).sort((a, b) => b.count - a.count) };
+  return { patrol, fixed, fails: Object.entries(f).map(([name, count]) => ({ name, count })).sort((a, b) => b.count - a.count) };
+}
+
+/**
+ * 2.54.0: 실패 실행 → '다시 성공했나'를 물을 묶음. 시작조차 못 한 실패(startup_failure)는 워크플로 파일 자체 문제라
+ * 같은 워크플로가 어디서든 다시 성공하면 고쳐진 것 → 워크플로 단위. 그 밖의 실패는 같은 워크플로·같은 브랜치 단위.
+ * 묶음마다 가장 늦은 실패 시각(at)부터 성공을 찾는다. 최근 실패 묶음이 앞.
+ */
+export function failGroups(runs, sinceMs) {
+  const g = new Map(), seen = new Set();
+  for (const r of runs ?? []) {
+    if (seen.has(r.id) || !FAILS.includes(r.conclusion) || !(Date.parse(r.created_at) >= sinceMs) || r.workflow_id == null) continue;
+    seen.add(r.id);
+    const branch = r.conclusion === "startup_failure" ? null : (r.head_branch ?? null);
+    const key = `${r.workflow_id}@${branch ?? "*"}`;
+    const cur = g.get(key) ?? { key, workflowId: r.workflow_id, branch, at: r.created_at, ids: [] };
+    if (Date.parse(r.created_at) > Date.parse(cur.at)) cur.at = r.created_at;
+    cur.ids.push(r.id);
+    g.set(key, cur);
+  }
+  return [...g.values()].sort((a, b) => Date.parse(b.at) - Date.parse(a.at));
+}
+
+/** 묶음별로 가장 늦은 실패 뒤 성공한 실행이 있으면 그 묶음의 실패 id를 모두 '고쳐짐'으로. 읽기 실패·상한 초과 묶음은 그대로 실패. */
+export async function fixedFailIds(gh, repo, groups, max = FIX_CHECK_MAX) {
+  const ids = new Set();
+  for (const grp of groups.slice(0, max)) {
+    const q = [`status=success`, `created=${encodeURIComponent(`>=${grp.at}`)}`, `per_page=1`];
+    if (grp.branch) q.unshift(`branch=${encodeURIComponent(grp.branch)}`);
+    try {
+      const res = await gh.get(`/repos/${repo}/actions/workflows/${grp.workflowId}/runs?${q.join("&")}`, { allow404: true });
+      if ((res?.total_count ?? res?.workflow_runs?.length ?? 0) > 0) for (const id of grp.ids) ids.add(id);
+    } catch { /* 모르면 아직 실패로 둔다 */ }
+  }
+  return ids;
 }
 
 export function readState(body) { try { return JSON.parse(MARK_RE.exec(body ?? "")?.[1] ?? "null"); } catch { return null; } }
@@ -94,7 +133,7 @@ export function reportBody(results, nowMs, state) {
     "", `**전체: ${ICON[lv]} ${lv === "green" ? "이상 없음" : lv === "yellow" ? "볼 것 있음" : "고칠 것 있음"}**`, "",
     "| 프로젝트 | 상태 | 내용 |", "|---|---|---|",
     ...results.map((r) => `| ${r.repo.split("/")[1]} | ${ICON[r.level]} | ${r.items.length ? r.items.map((i) => `${ICON[i.level]} ${i.text.replace(/\|/g, "／")}`).join("<br>") : "이상 없음"} |`),
-    "", "기준: 열린 알림 Issue·순찰이 24시간에 36회 미만·지킴이 꺼짐은 🔴, 24시간 넘게 멈춘 계획·실행 실패 3건 이상은 🟡.",
+    "", "기준: 열린 알림 Issue·순찰이 24시간에 36회 미만·지킴이 꺼짐은 🔴, 24시간 넘게 멈춘 계획·그 뒤 다시 성공 못 한 실행 실패 3건 이상은 🟡.",
     "", mark(state),
   ];
   return lines.join("\n");
@@ -147,8 +186,8 @@ export async function checkRepo(gh, repo, nowMs, { hub = false, paused = false, 
       try { runs.push(...await gh.all(`/repos/${repo}/actions/runs?status=${st}&created=${created}`)); }
       catch (e) { if (++bad === FAILS.length) throw e; }
     }
-    const c = countRuns(runs, nowMs - DAY);
-    out.patrol = c.patrol; out.fails = c.fails;
+    const c = countRuns(runs, nowMs - DAY, await fixedFailIds(gh, repo, failGroups(runs, nowMs - DAY)));
+    out.patrol = c.patrol; out.fails = c.fails; out.fixed = c.fixed;
     out.patrolRecent = countRuns(runs, nowMs - RECENT_H * 3600_000).patrol;
     if (hub) {
       let on = false;
