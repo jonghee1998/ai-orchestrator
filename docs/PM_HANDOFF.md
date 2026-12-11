@@ -5,7 +5,8 @@ _마지막 갱신: 2026-12-11 (KST)_
 새 대화를 시작하면 PM(Claude)은 이 파일과 각 프로젝트 저장소의 `docs/PM_HANDOFF.md`를 먼저 읽는다.
 
 ## 현재 상태
-- 상황판 v2.26.0 (엔진 <!-- gen:engine-version -->2.26.0<!-- /gen:engine-version -->). 최근 반영 내용:
+- 상황판 v2.26.1 (엔진 <!-- gen:engine-version -->2.26.0<!-- /gen:engine-version -->). 최근 반영 내용:
+  - 2.26.1 주간 회고 순찰 실행 수: 회고가 저장소별 정기(cron)·지킴이(`repository_dispatch`) 순찰 실행 수, 성공·실패·취소, 하루 72번 예정의 절반(36번) 미만인 날을 표로 남김(`scripts/retro.mjs` `summarizePatrol`·`collectPatrol`, 시험장 제외, 1000개 닿으면 '일부만 집계'·'판정 보류').
   - 2.26.0 / 엔진 2.26.0 "순찰 지킴이": GitHub cron이 프로젝트 순찰을 하루 72번 중 1~3번만 돌려서, 허브 `keeper.yml` 잡이 20분마다 등록부 저장소 모두에 `repository_dispatch`(`orch-patrol`)로 순찰을 깨움(+카나리 20분, 회고 따라잡기 3시간). 이어 달리기: 자기 호출·매시 cron·허브 순찰 G6. 프로젝트 호출 파일에 `repository_dispatch` 트리거가 들어가므로 sync-engine으로 세 프로젝트·시험장 호출 파일 갱신 필요.
   - 2.25.0 / 엔진 2.25.0 "같은 이유로 또 멈추면 알림": run이 멈출 때 24시간 안에 같은 이유(주소·번호를 지운 문장)로 멈춘 적이 있으면 `orch:alert` Issue 하나(주인 멘션). 열려 있는 동안 자동 모드는 새 계획을 쓰지 않고 자동 계획도 시작하지 않음, 닫으면 다시. 퀀트 12-06~10 계획 10개가 같은 이유로 멈춘 것을 아무도 몰랐던 일의 재발 방지(`repeat-guard.mjs`).
   - 2.24.0 / 엔진 2.24.0 "스텝별 도구 지정": 엔진이 저장소에 설치된 스킬·에이전트로 스텝마다 쓸 도구를 프롬프트에 정해 줌(화면 스텝은 impeccable 필수, `impact-map` `skillPaths`로 프로젝트 전용 스킬 필수, CI 실패 수정은 build-error-resolver 먼저). 오류로 끝난 호출은 사용에서 뺌. 주간 회고에 30일 안 쓴 도구(뺄 후보). 공통 도구 `engine.commonTools`를 모든 프로젝트에(`sync-engine` 복사, `check-projects` T1·순찰 G5 확인). 사용자 결정(2026-12-11): tdd-workflow·react-build-resolver는 빼지 않음, 모든 프로젝트 공통.
