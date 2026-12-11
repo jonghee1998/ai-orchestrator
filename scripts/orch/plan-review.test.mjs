@@ -95,3 +95,10 @@ test("decide: Codex 한도 메모(2.36.0)가 유효하면 Codex를 건너뛰고 
   assert.equal(decide({ issue: issue(), comments: [], env: {}, hasCodexKey: true, codexLimitedUntil: until, nowMs: Date.parse(until) + 1 }).reviewer, "codex");
   assert.equal(decide({ issue: issue(), comments: [], env: {}, hasCodexKey: true, codexLimitedUntil: null, nowMs: T }).reviewer, "codex");
 });
+
+test("2.72.0 감사는 이미 된 일을 다시 만드는 계획을 high로 지적", () => {
+  const p = reviewPrompt({ plan, round: 1, previous: null, reviewer: "claude" });
+  assert.match(p, /이미 된 일을 다시 만드는지/);
+  assert.match(p, /patchnotes\.ts/);
+  assert.match(p, /high로 지적/);
+});
