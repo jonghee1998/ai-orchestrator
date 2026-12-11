@@ -128,7 +128,7 @@ export function bashShape(command) {
   let cmd = String(command ?? "").trim();
   cmd = cmd.replace(/<<-?\s*['"]?\w+['"]?[\s\S]*$/, "").replace(/'[^']*'|"(?:\\.|[^"\\])*"/g, "S");
   if (/^\w+=/.test(cmd)) return "환경변수 앞붙임";
-  const tokens = cmd.split(/(\|\||&&|;|\||\n)/).map((x) => x.trim());
+  const tokens = cmd.split(/(\|\||&&|;|\||\n)/).map((x, i) => (i % 2 ? x : x.trim()));
   const out = [];
   for (let i = 0; i < tokens.length && out.length < 9; i++) {
     const t = tokens[i];

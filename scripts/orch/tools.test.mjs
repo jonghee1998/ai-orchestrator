@@ -130,6 +130,9 @@ test("2.79.0 막힌 Bash 명령은 이어 붙인 모양까지 남긴다(값·경
   const { bashShape, deniedCalls } = await import("./tools.mjs");
   const cases = [
     ["cd web && node x.js", "cd&&node"],
+    ["cd web\nnpm test", "cd;npm"],
+    ["cat a\nfoo b", "cat;foo"],
+    ["cd web\n\nnpm test", "cd;npm"],
     ["node a.js 2>&1 | tail -20", "node|tail"],
     ["mkdir -p a && cp x a/", "mkdir&&cp"],
     ["python3 x.py; echo done", "python3;echo"],
