@@ -1140,9 +1140,15 @@ test("final re-check ERROR twice -> blocked; orch:go goes back to rechecking wit
   await claudeReviewSays(final.number, final.head.sha, "ERROR");
   assert.equal(state(n).status, "blocked");
   assert.equal(state(n).blockKind, "review");
-  await fire("issues", { action: "labeled", label: { name: "orch:go" }, sender: { login: "o" }, issue: db.issues[n] });
-  assert.equal(state(n).status, "rechecking", "resume returns to the re-check, not to reviewing");
-  assert.equal(db.reviews.length, r0 + 2, "a new re-check is dispatched");
+  // resumed while paused: back to rechecking but nothing is dispatched until work is allowed
+  await withSwitches({ ORCH_PAUSED: "on" }, async () => {
+    await fire("issues", { action: "labeled", label: { name: "orch:go" }, sender: { login: "o" }, issue: db.issues[n] });
+    assert.equal(state(n).status, "rechecking", "resume returns to the re-check, not to reviewing");
+    assert.equal(db.reviews.length, r0 + 1, "paused: no re-check dispatched");
+    assert.ok(state(n).held, "held while paused");
+  });
+  await fire("schedule", {});
+  assert.equal(db.reviews.length, r0 + 2, "a new re-check is dispatched once allowed");
   assert.deepEqual(db.reviews.at(-1), { issue: String(n), pr: String(final.number), sha: final.head.sha });
   await claudeReviewSays(final.number, final.head.sha, "PASS");
   assert.ok(final.merged_at, "merged after the resumed re-check");

@@ -275,12 +275,13 @@ async function start(run, sender) {
   if (st?.status === "blocked") {
     const pr = st.pr ? await gh().get(`/pulls/${st.pr}`, { allow404: true }) : null;
     if (st.blockKind === "review" && pr?.state === "open" && st.finalPr === pr.number) {
-      // 2.15.0: 최종 PR 재검수(Claude 전용)가 멈춘 경우는 rechecking으로 되돌리고 새 재검수를 바로 요청한다.
-      // (reviewing으로 돌리면 evaluateFinal이 재검수로 넘기지 않아 다시 멈춘다.)
-      const at = now();
-      await ro().post("/actions/workflows/claude-review.yml/dispatches", { ref: "main", inputs: { issue: String(run.n), pr: String(pr.number), sha: pr.head.sha } });
-      await save(run, { status: "rechecking", reason: null, reviewRequestedAt: at, claudeReviewFor: pr.head.sha, claudeRetried: [] },
-        `▶️ 재개: 최종 PR #${pr.number}의 Claude 재검수를 다시 요청했습니다.`);
+      // 2.15.0: 최종 PR 재검수(Claude 전용)가 멈춘 경우는 rechecking으로 되돌리고(reviewing으로 돌리면 evaluateFinal이
+      // 재검수로 넘기지 않아 다시 멈춘다), 요청은 비운 채 evaluateRecheck에 맡긴다. 그래야 일시정지·작업 시간대·Opus OFF·
+      // Claude 한도 관문을 거쳐, 허용될 때만 새 재검수를 요청한다.
+      await save(run, { status: "rechecking", reason: null, claudeReviewFor: null, claudeRetried: [] },
+        `▶️ 재개: 최종 PR #${pr.number}의 Claude 재검수를 다시 진행합니다.`);
+      await setLabels(run.n, [C.LABELS.run], [C.LABELS.blocked]);
+      return evaluateRecheck(await loadRun(run.n), pr);
     } else if (st.blockKind === "review" && pr?.state === "open") {
       await save(run, { status: "reviewing", reason: null, reviewRequestedAt: now(), nudged: [pr.head.sha], claudeReviewFor: null, claudeRetried: [] },
         `▶️ 재개: PR #${pr.number} 재검증을 요청했습니다.`);
