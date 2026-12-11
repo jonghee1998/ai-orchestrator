@@ -169,3 +169,203 @@ test("2.24.0: the report lists tools unused for 30 days (removal candidates) per
   const old = reportBody({ data: { ...data, toolUsage: undefined }, state: { week: "2026-12-06", claude: "pending", codex: "pending" }, claude: null, codex: null, runUrl: "r", ideas: [] });
   assert.doesNotMatch(old, /30일 동안/, "older saved data without tool usage still renders");
 });
+
+// ---------------------------------------------------------------- 2.26.1: 순찰 실행 집계
+const runAt = (event, created_at, conclusion = "success", status = "completed", html_url = "https://example.test/run") => ({ event, status, conclusion, created_at, html_url });
+const dayStart = (i) => new Date(Date.parse(W.since) + i * 24 * 3600 * 1000);
+const inDay = (i, min = 0) => new Date(dayStart(i).getTime() + min * 60_000).toISOString();
+
+test("patrol: summarizePatrol keeps only schedule/repository_dispatch runs inside the window", async () => {
+  const { summarizePatrol, PATROL_PER_DAY } = await import("./retro.mjs");
+  assert.equal(PATROL_PER_DAY, 72);
+  const runs = [
+    runAt("schedule", inDay(0, 5)),
+    runAt("repository_dispatch", inDay(1, 5)),
+    runAt("push", inDay(1, 6)),                              // 다른 event
+    runAt("workflow_dispatch", inDay(1, 7)),
+    runAt("schedule", "2026-11-28T15:59:59.000Z"),           // since 전
+    runAt("schedule", W.until),                              // until 은 제외
+    runAt("schedule", W.since),                              // since 는 포함
+  ];
+  const p = summarizePatrol("o/a", runs, W.since, W.until);
+  assert.equal(p.repo, "o/a");
+  assert.equal(p.scheduled, 2);
+  assert.equal(p.dispatched, 1);
+  assert.equal(p.success, 3);
+});
+
+test("patrol: failed counts failure·startup_failure·timed_out, cancelled is separate, in-progress runs are not results", async () => {
+  const { summarizePatrol } = await import("./retro.mjs");
+  const runs = [
+    runAt("schedule", inDay(0, 1), "failure", "completed", "https://example.test/f1"),
+    runAt("schedule", inDay(0, 2), "startup_failure", "completed", "https://example.test/f2"),
+    runAt("repository_dispatch", inDay(0, 3), "timed_out", "completed", "https://example.test/f3"),
+    runAt("schedule", inDay(0, 4), "cancelled"),
+    runAt("repository_dispatch", inDay(0, 5), "skipped"),
+    runAt("schedule", inDay(0, 6), null, "in_progress"),
+    runAt("repository_dispatch", inDay(0, 7), "success", "queued"),   // 진행 중이면 conclusion 이 있어도 안 셈
+    runAt("schedule", inDay(0, 8), "success"),
+  ];
+  const p = summarizePatrol("o/a", runs, W.since, W.until);
+  assert.equal(p.scheduled, 5);
+  assert.equal(p.dispatched, 3);
+  assert.equal(p.success, 1);
+  assert.equal(p.failed, 3);
+  assert.equal(p.cancelled, 2);
+  assert.deepEqual(p.failLinks, ["https://example.test/f1", "https://example.test/f2", "https://example.test/f3"]);
+  assert.equal(p.days[0].ok, 1);
+  const many = Array.from({ length: 8 }, (_, i) => runAt("schedule", inDay(2, i), "failure", "completed", `https://example.test/x${i}`));
+  assert.equal(summarizePatrol("o/a", many, W.since, W.until).failLinks.length, 5);
+});
+
+test("patrol: 7 daily windows from since; 36 successes (schedule+dispatch) is enough, 35 is short", async () => {
+  const { summarizePatrol } = await import("./retro.mjs");
+  const runs = [];
+  for (let i = 0; i < 20; i++) runs.push(runAt("schedule", inDay(0, i)));
+  for (let i = 0; i < 16; i++) runs.push(runAt("repository_dispatch", inDay(0, 100 + i)));   // day 0: 36
+  for (let i = 0; i < 35; i++) runs.push(runAt(i % 2 ? "schedule" : "repository_dispatch", inDay(1, i)));   // day 1: 35
+  for (let i = 0; i < 72; i++) runs.push(runAt("schedule", inDay(2, i * 20)));   // day 2: 72
+  for (let i = 0; i < 40; i++) runs.push(runAt("schedule", inDay(3, i), "failure"));   // day 3: failures only
+  const p = summarizePatrol("o/a", runs, W.since, W.until);
+  assert.equal(p.days.length, 7);
+  assert.deepEqual(p.days.map((d) => d.start), Array.from({ length: 7 }, (_, i) => dayStart(i).toISOString()));
+  assert.deepEqual(p.days.map((d) => d.ok), [36, 35, 72, 0, 0, 0, 0]);
+  assert.ok(!p.shortDays.includes(dayStart(0).toISOString()), "36 is not short");
+  assert.ok(p.shortDays.includes(dayStart(1).toISOString()), "35 is short");
+  assert.deepEqual(p.shortDays, [1, 3, 4, 5, 6].map((i) => dayStart(i).toISOString()));
+});
+
+test("patrol: empty runs → all zero, every day is short", async () => {
+  const { summarizePatrol } = await import("./retro.mjs");
+  const p = summarizePatrol("o/a", [], W.since, W.until);
+  assert.deepEqual({ ...p, days: undefined, shortDays: undefined }, { repo: "o/a", scheduled: 0, dispatched: 0, success: 0, failed: 0, cancelled: 0, days: undefined, shortDays: undefined, failLinks: [] });
+  assert.equal(p.days.length, 7);
+  assert.equal(p.shortDays.length, 7);
+});
+
+test("patrol: patrolSection omitted for old data, shows error/partial/short days/fail links", async () => {
+  const { patrolSection } = await import("./retro.mjs");
+  assert.equal(patrolSection(undefined), "");
+  assert.equal(patrolSection([]), "");
+  const days = Array.from({ length: 7 }, (_, i) => ({ start: dayStart(i).toISOString(), ok: 40 }));
+  const sec = patrolSection([
+    { repo: "o/a", scheduled: 70, dispatched: 60, success: 120, failed: 2, cancelled: 1, days, shortDays: [dayStart(1).toISOString(), dayStart(3).toISOString()], failLinks: ["https://example.test/f1", "https://example.test/f2"] },
+    { repo: "o/b", scheduled: 72, dispatched: 72, success: 144, failed: 0, cancelled: 0, days, shortDays: [], failLinks: [] },
+    { repo: "o/c", error: "순찰 기록 읽기 실패" },
+    { repo: "o/d", partial: true, scheduled: 1000, dispatched: 10, success: 900, failed: 0, cancelled: 0, days, shortDays: [dayStart(5).toISOString()], failLinks: [] },
+  ]);
+  assert.match(sec, /^### 순찰 실행 \(하루 72번 예정\)\n/);
+  assert.match(sec, /하루 = 일요일 01:00 KST 부터 24시간씩\(날짜는 구간이 시작하는 KST 날짜, 01:00 시작\)\. 부족한 날 = 정기\+지킴이 합쳐 완료·성공한 실행이 36번 미만인 날\./);
+  assert.match(sec, /\| 저장소 \| 정기 \| 지킴이 \| 성공 \/ 실패 \/ 취소 \| 부족한 날 \|/);
+  assert.match(sec, /\| o\/a \| 70 \| 60 \| 120 \/ 2 \/ 1 \| 11\/30, 12\/2 \|/);   // KST M/D
+  assert.match(sec, /\| o\/b \| 72 \| 72 \| 144 \/ 0 \/ 0 \| 없음 \|/);
+  assert.match(sec, /\| o\/c \| 읽기 실패 \|/);
+  const dRow = sec.split("\n").find((l) => l.startsWith("| o/d"));
+  assert.match(dRow, /o\/d \(일부만 집계\)/);
+  assert.match(dRow, /판정 보류/);
+  assert.doesNotMatch(dRow, /12\/4/, "partial rows do not claim short days");
+  assert.match(sec, /- 실패 실행 \(o\/a\): \[1\]\(https:\/\/example\.test\/f1\) \[2\]\(https:\/\/example\.test\/f2\)/);
+  assert.ok(!sec.includes("<") && !sec.includes("-->"));
+});
+
+test("patrol: reportBody puts the patrol table after the overall metrics and before per-repo metrics", async () => {
+  const { patrolSection } = await import("./retro.mjs");
+  const patrol = [{ repo: "o/a", scheduled: 1, dispatched: 1, success: 2, failed: 0, cancelled: 0, days: [], shortDays: [], failLinks: [] }];
+  const st = { week: "2026-12-06", claude: "pending", codex: "pending" };
+  const body = reportBody({ data: { week: "2026-12-06", ...W, metrics: { total: totals([]), repos: [], checkProjects: "", patrol } }, state: st, claude: null, codex: null, runUrl: "r", ideas: [] });
+  assert.ok(patrolSection(patrol));
+  const i = body.indexOf("### 순찰 실행");
+  assert.ok(i > body.indexOf("### 지표 (전체)") && i < body.indexOf("저장소별 지표"));
+  const old = reportBody({ data: { week: "2026-12-06", ...W, metrics: { total: totals([]), repos: [], checkProjects: "" } }, state: st, claude: null, codex: null, runUrl: "r", ideas: [] });
+  assert.doesNotMatch(old, /### 순찰 실행/);
+});
+
+// 가짜 fetch: 저장소별 이벤트별 실행 수를 정해 두고 요청 URL 을 기록한다.
+function fakeFetch({ counts = {}, fail = {} } = {}) {
+  const urls = [];
+  const fn = async (url) => {
+    urls.push(String(url));
+    const u = new URL(String(url));
+    const repo = /\/repos\/([^/]+\/[^/]+)\//.exec(u.pathname)?.[1];
+    if (fail[repo]) return { ok: false, status: fail[repo], headers: { get: () => null }, text: async () => "FAKE_BODY_SECRET_TEXT", json: async () => ({}) };
+    const event = u.searchParams.get("event");
+    const page = Number(u.searchParams.get("page"));
+    const total = counts[`${repo}:${event}`] ?? 0;
+    const n = Math.max(0, Math.min(100, total - (page - 1) * 100));
+    const created = (u.searchParams.get("created") ?? "").split("..")[0];
+    const workflow_runs = Array.from({ length: n }, () => ({ event, status: "completed", conclusion: "success", created_at: created, html_url: "https://example.test/r" }));
+    return { ok: true, status: 200, headers: { get: (k) => (k.toLowerCase() === "content-type" ? "application/json" : null) }, json: async () => ({ workflow_runs }), text: async () => "" };
+  };
+  return { fn, urls };
+}
+const REG = { engine: { canaryRepo: "o/sandbox" }, projects: [{ repo: "o/a" }, { repo: "o/sandbox" }, { repo: "o/b" }] };
+const FAKE_TOKEN = "fake-token-value-xyz";
+async function withFetch(f, body) {
+  const orig = globalThis.fetch;
+  globalThis.fetch = f;
+  try { return await body(); } finally { globalThis.fetch = orig; }
+}
+
+test("patrol: collectPatrol skips the canary and queries both events with the encoded created range", async () => {
+  const { collectPatrol } = await import("./retro.mjs");
+  const { fn, urls } = fakeFetch({ counts: { "o/a:schedule": 3, "o/a:repository_dispatch": 2, "o/b:schedule": 1 } });
+  const res = await withFetch(fn, () => collectPatrol(FAKE_TOKEN, REG, W.since, W.until, () => {}));
+  assert.deepEqual(res.map((r) => r.repo), ["o/a", "o/b"]);
+  assert.ok(!urls.some((u) => u.includes("o/sandbox")), "canary is never requested");
+  const created = `created=${encodeURIComponent(`${W.since}..${W.until}`)}`;
+  for (const repo of ["o/a", "o/b"]) {
+    const mine = urls.filter((u) => u.includes(`/repos/${repo}/`));
+    assert.ok(mine.length >= 2, repo);
+    assert.ok(mine.every((u) => u.includes("/actions/workflows/orchestrator.yml/runs") && u.includes(created)), repo);
+    assert.ok(mine.some((u) => u.includes("event=schedule")), repo);
+    assert.ok(mine.some((u) => u.includes("event=repository_dispatch")), repo);
+  }
+  assert.equal(res[0].scheduled, 3);
+  assert.equal(res[0].dispatched, 2);
+  assert.equal(res[1].scheduled, 1);
+  assert.ok(!res[0].partial && !res[1].partial);
+});
+
+test("patrol: a query that fills 10 pages (1000 runs) marks the repo partial and page 11 is never requested", async () => {
+  const { collectPatrol } = await import("./retro.mjs");
+  const { fn, urls } = fakeFetch({ counts: { "o/a:schedule": 1500, "o/b:schedule": 999 } });
+  const res = await withFetch(fn, () => collectPatrol(FAKE_TOKEN, REG, W.since, W.until, () => {}));
+  assert.equal(res[0].partial, true);
+  assert.equal(res[0].scheduled, 1000);
+  assert.ok(urls.some((u) => u.includes("page=10")));
+  assert.ok(!urls.some((u) => u.includes("page=11")));
+  assert.ok(!res[1].partial, "999 runs is complete");
+});
+
+test("patrol: one repo failing (404) keeps the others; the log has the status but no body or token", async () => {
+  const { collectPatrol } = await import("./retro.mjs");
+  const { fn } = fakeFetch({ counts: { "o/b:schedule": 2 }, fail: { "o/a": 404 } });
+  const logs = [];
+  const res = await withFetch(fn, () => collectPatrol(FAKE_TOKEN, REG, W.since, W.until, (...a) => logs.push(a.join(" "))));
+  assert.deepEqual(res[0], { repo: "o/a", error: "순찰 기록 읽기 실패" });
+  assert.equal(res[1].repo, "o/b");
+  assert.equal(res[1].scheduled, 2);
+  const all = logs.join("\n");
+  assert.match(all, /\[retro\] patrol o\/a: 404/);
+  assert.ok(!all.includes("FAKE_BODY_SECRET_TEXT") && !all.includes(FAKE_TOKEN));
+});
+
+test("patrol: buildRetroData stores collectPatrol's result in metrics.patrol (JSON round trip) and the report shows it", async () => {
+  const { collectPatrol, buildRetroData } = await import("./retro.mjs");
+  const { fn } = fakeFetch({ counts: { "o/a:schedule": 3, "o/b:repository_dispatch": 1 } });
+  const patrol = await withFetch(fn, () => collectPatrol(FAKE_TOKEN, REG, W.since, W.until, () => {}));
+  const repos = [summarizeRepo("o/a", [], W.since, W.until)];
+  const w = { week: "2026-12-06", ...W };
+  const data = buildRetroData(w, { repos, checkProjects: "점검", toolUsage: [], patrol });
+  assert.equal(data.metrics.patrol, patrol);
+  assert.deepEqual(data.metrics.total, totals(repos));
+  assert.equal(data.metrics.repos, repos);
+  assert.equal(data.metrics.checkProjects, "점검");
+  assert.equal(data.week, "2026-12-06");
+  assert.deepEqual(data.toolUsage, []);
+  const back = JSON.parse(JSON.stringify(data));
+  assert.deepEqual(back.metrics.patrol, patrol);
+  const body = reportBody({ data: back, state: { week: "2026-12-06", claude: "pending", codex: "pending" }, claude: null, codex: null, runUrl: "r", ideas: [] });
+  assert.match(body, /### 순찰 실행 \(하루 72번 예정\)/);
+  assert.match(body, /\| o\/a \| 3 \| 0 \|/);
+});
