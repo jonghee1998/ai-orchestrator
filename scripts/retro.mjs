@@ -175,7 +175,7 @@ export function totals(repos) {
   return t;
 }
 
-// ---------------------------------------------------------------- patrol runs (2.26.1)
+// ---------------------------------------------------------------- patrol runs (2.26.2)
 
 /** 순찰 예정 횟수: orchestrator.yml schedule cron '7,27,47 * * * *' = 하루 72번. 지킴이(repository_dispatch)는 그 보충. */
 const PATROL_EVENTS = { schedule: "scheduled", repository_dispatch: "dispatched" };
@@ -643,7 +643,7 @@ async function prepare() {
   for (const r of projects) {
     try { toolUsage.push(await loadToolUsage(env.GITHUB_TOKEN, r, now)); } catch (e) { console.log(`[retro] tools ${r}: ${e.status ?? e.message}`); toolUsage.push({ repo: r, error: "도구 기록 읽기 실패" }); }
   }
-  // 2.26.1: 순찰 실행 수(정기 cron·지킴이) — 시험장 제외, keeper.mjs patrolRepos와 같은 대상.
+  // 2.26.2: 순찰 실행 수(정기 cron·지킴이) — 시험장 제외, keeper.mjs patrolRepos와 같은 대상.
   const patrol = await collectPatrol(env.GITHUB_TOKEN, registry, w.since, w.until);
   let adoption = null;
   try { adoption = await loadAdoption(gh, w.week, recent, env.GITHUB_REPOSITORY); } catch (e) { console.log(`[retro] adoption: ${e.status ?? e.message}`); }
