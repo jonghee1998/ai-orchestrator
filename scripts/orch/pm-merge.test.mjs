@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { decidePmMerge, HUMAN_ONLY_RE, RECUR_REASON, CONFLICT_REASON, conflictMark, needsNote } from "./pm-merge.mjs";
+import fs from "node:fs";
+import { decidePmMerge, HUMAN_ONLY_RE, RECUR_REASON, CONFLICT_REASON, conflictMark, needsNote, pmReviewPrompt, CI_PASSED_LINE } from "./pm-merge.mjs";
 import * as C from "./core.mjs";
 import { CODEX_BOT } from "./core.mjs";
 
@@ -126,4 +127,19 @@ test("2.42.0: main과 충돌하면 기다리고, 커밋마다 한 번만 알린�
   assert.equal(needsNote(noted, conflictMark(SHA)), false, "같은 커밋은 한 번만");
   assert.equal(needsNote(noted, conflictMark(sha2)), true, "새 커밋이 또 충돌하면 다시 알림");
   assert.equal(needsNote([{ body: null }], conflictMark(SHA)), true);
+});
+
+test("2.50.0: 대체 검수는 CI 통과 뒤에만 열리니, 프롬프트가 전체 테스트·타입 검사를 다시 돌리라고 하지 않는다", () => {
+  // CI가 대기·실패면 검수 요청 자체가 없음(전제)
+  assert.notEqual(decidePmMerge(base({ checks: [{ name: "test", status: "in_progress" }], comments: [], codexOn: false })).action, "review");
+  assert.notEqual(decidePmMerge(base({ checks: [{ name: "test", status: "completed", conclusion: "failure" }], comments: [], codexOn: false })).action, "review");
+  assert.equal(decidePmMerge(base({ comments: [], codexOn: false })).action, "review");
+  const p = pmReviewPrompt({ number: 5, title: "t", body: "b" });
+  assert.ok(p.includes(CI_PASSED_LINE));
+  assert.doesNotMatch(p, /`npm test`|npm run typecheck/, "no full re-run (reviewer's allowedTools has no npm run, so it was denied)");
+  assert.match(p, /node --test 파일/);
+  const y = fs.readFileSync(new URL("../../.github/workflows/engine-pm-merge.yml", import.meta.url), "utf8");
+  const tools = y.match(/--allowedTools "([^"]+)"/)[1];
+  assert.doesNotMatch(tools, /Bash\(npm/, "PM 검수자는 npm을 돌리지 않음(CI가 이미 통과) — 2.50.0에서 뺀 권한");
+  assert.match(tools, /Bash\(node:\*\)/);
 });
