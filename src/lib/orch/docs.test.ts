@@ -639,6 +639,30 @@ test("docs W: BOT_PAT.md 사용처 표 = secrets.BOT_PAT 쓰는 워크플로, �
   const stale = listed.filter((f) => !actual.includes(f));
   assert.deepEqual({ missing, stale }, { missing: [], stale: [] }, `BOT_PAT.md 1절 표가 실제와 다름 — 빠짐: ${missing.join(", ") || "없음"} / 남음: ${stale.join(", ") || "없음"}`);
 
+  // (a-2) 행별 내용: 같은 행의 '하는 일'·'필요한 권한' 칸을 실제 호출과 대조한다(파일명만 맞고 권한이 빠진 행을 잡는다)
+  const rowOf = (wf: string) => {
+    const r = tableRows.slice(2).find((l) => l.split("|")[1].trim() === `\`${wf}\``);
+    assert.ok(r, `1절 표에 ${wf} 행 없음`);
+    const cells = r.split("|").map((c) => c.trim());
+    return { does: cells[2] ?? "", perms: cells[3] ?? "" };
+  };
+  // pm-unblock.mjs prepare: BOT_PAT 으로 /pulls/{pr}/comments(인라인 리뷰 댓글)를 읽고, 오류는 빈 목록으로 삼킨다
+  const unblockSrc = read("scripts/orch/pm-unblock.mjs");
+  assert.ok(/client\(env\.BOT_PAT/.test(unblockSrc) && unblockSrc.includes("/pulls/${prNum}/comments"), "pm-unblock.mjs 가 BOT_PAT 으로 PR 인라인 댓글을 읽지 않음 — 이 단언의 전제가 바뀜");
+  const unblock = rowOf("engine-pm-unblock.yml");
+  assert.ok(unblock.does.includes("PR 인라인 리뷰 댓글 조회"), "engine-pm-unblock.yml 행 '하는 일'에 'PR 인라인 리뷰 댓글 조회' 없음");
+  assert.ok(unblock.perms.includes("Pull requests 읽기"), "engine-pm-unblock.yml 행 권한에 'Pull requests 읽기' 없음");
+  assert.ok(!unblock.perms.includes("Pull requests 읽기·쓰기"), "engine-pm-unblock.yml 행은 PR을 읽기만 함 — 'Pull requests 읽기·쓰기'로 넓히지 않음");
+  // codex-lock.mjs: BOT_PAT 으로 /actions/runs/{id} 를 읽어 묵은 잠금 회수 여부를 정한다 → Codex 잠금을 쓰는 워크플로 행은 Actions 읽기
+  const lockSrc = read("scripts/orch/codex-lock.mjs");
+  assert.ok(lockSrc.includes("/actions/runs/${owner}") && lockSrc.includes("process.env.BOT_PAT"), "codex-lock.mjs 가 BOT_PAT 으로 Actions run 을 읽지 않음 — 이 단언의 전제가 바뀜");
+  const lockUsers = actual.filter((f) => fs.readFileSync(path.join(wfDir, f), "utf8").includes("codex-lock.mjs"));
+  assert.ok(lockUsers.length > 0, "codex-lock.mjs 를 부르는 워크플로가 없음(검사 대상이 비어 있음)");
+  // 호출 파일 행('엔진 본문과 같음')은 같은 이름의 engine-*.yml 행 권한으로 본다
+  const permsOf = (f: string) => { const p = rowOf(f).perms; return p === "엔진 본문과 같음" ? rowOf(`engine-${f}`).perms : p; };
+  const noActions = lockUsers.filter((f) => !permsOf(f).includes("Actions 읽기"));
+  assert.deepEqual(noActions, [], `Codex 잠금을 쓰는 워크플로 행 권한에 'Actions 읽기' 없음: ${noActions.join(", ")}`);
+
   // (b) 권한표: 시험장 행 + 권한 출처 구분(직접 사용 / 발급 공통 / 시험장 자체)
   const s2 = section(botPat, "## 2.", "## ");
   assert.ok(s2, "BOT_PAT.md 에 '## 2.' 절 없음");
