@@ -1,0 +1,263 @@
+# 주간 회고 (허브 전용, 아이디어 #419): 매주 일요일 01:00 KST, 등록 프로젝트(docs/projects.json) 전체의 지난 7일 엔진 기록을
+# 역할별로 집계 → Codex 의견 → Claude(PM) 종합으로 병목·개선안 Top 5를 [retro] Issue에 남기고, 근거가 충분한 개선안은 [idea]로 올린다.
+# 읽기 전용(코드 변경 없음). 한도·일시정지로 못 돌면 Issue에 '대기'로 남기고, 해제 시각을 알면 그 시각에(after) 다시 실행,
+# 모르면 3시간마다 점검 실행이 이어 받는다(정기 실행을 GitHub가 건너뛴 경우도 같음). 이미 끝난 주는 바로 끝난다.
+name: retro
+run-name: "retro${{ inputs.after && format(' (after {0})', inputs.after) || '' }}"
+
+on:
+  schedule:
+    - cron: "0 16 * * 6"     # 일요일 01:00 KST
+    - cron: "41 */3 * * *"   # 놓친 회고·대기 중인 회고 이어 받기 (끝난 주면 바로 종료)
+  workflow_dispatch:
+    inputs:
+      after: { required: false, type: string, description: "이 시각(ISO) 이후에 실행 — 한도 해제 대기용" }
+
+permissions: {}
+
+# 회고 Issue 상태를 바꾸는 실행은 한 번에 하나. 한도 해제를 기다리는(after) 실행도 이 줄을 잡고 있으므로 그동안 온 실행은
+# 대기하고(대기 칸 1개, 밀려 취소된 실행은 3시간 점검이 이어 받음), 기다림이 끝나면 차례로 돈다.
+concurrency:
+  group: orch-retro
+  cancel-in-progress: false
+
+jobs:
+  prepare:
+    runs-on: ubuntu-latest
+    timeout-minutes: 360
+    permissions:
+      contents: read
+      issues: write
+      actions: write   # re-dispatch itself after a long wait
+    outputs:
+      skip: ${{ steps.prep.outputs.skip }}
+      codex: ${{ steps.prep.outputs.codex }}
+      claude: ${{ steps.prep.outputs.claude }}
+      resynth: ${{ steps.prep.outputs.resynth }}
+      claude_args: ${{ steps.prep.outputs.claude_args }}
+      wake: ${{ steps.prep.outputs.wake }}
+    steps:
+      - name: Wait until the limit lifts (after)
+        if: inputs.after != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+          AFTER: ${{ inputs.after }}
+        run: |
+          target=$(date -u -d "$AFTER" +%s) || { echo "bad after: $AFTER"; exit 1; }
+          left=$(( target - $(date -u +%s) + 60 ))
+          chunk=20700   # 5h45m, under the 6h job limit
+          if [ "$left" -gt "$chunk" ]; then
+            sleep "$chunk"
+            gh api -X POST "repos/$GITHUB_REPOSITORY/actions/workflows/retro.yml/dispatches" -f ref=main -f "inputs[after]=$AFTER"
+            echo "STOP=1" >> "$GITHUB_ENV"
+            exit 0
+          fi
+          if [ "$left" -gt 0 ]; then echo "waiting ${left}s"; sleep "$left"; fi
+      - uses: actions/checkout@v4
+        if: env.STOP != '1'
+        with:
+          ref: main
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        if: env.STOP != '1'
+        with:
+          node-version: 22
+      - name: Check registered projects (docs, engine version, card link)
+        if: env.STOP != '1'
+        continue-on-error: true
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          mkdir -p "$RUNNER_TEMP/projects"
+          args=""
+          for r in $(node -e 'for (const p of require("./docs/projects.json").projects) if (p.role !== "hub") console.log(p.repo)'); do
+            d="$RUNNER_TEMP/projects/${r#*/}"
+            git clone -q --depth 1 "https://github.com/$r" "$d" && args="$args $r=$d"
+          done
+          node scripts/check-projects.mjs "$GITHUB_REPOSITORY=." $args > "$RUNNER_TEMP/check-projects.txt" 2>&1 || true
+          tail -5 "$RUNNER_TEMP/check-projects.txt"
+      - name: Decide and collect
+        id: prep
+        if: env.STOP != '1'
+        run: node scripts/retro.mjs prepare
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          BOT_PAT: ${{ secrets.BOT_PAT }}   # 등록 실패했던 [idea]를 다시 올릴 때만 씀
+          CODEX_AUTH_KEY: ${{ secrets.CODEX_AUTH_KEY }}
+          ORCH_SONNET: ${{ vars.ORCH_SONNET }}
+          ORCH_OPUS: ${{ vars.ORCH_OPUS }}
+          ORCH_FABLE: ${{ vars.ORCH_FABLE }}
+          ORCH_CODEX: ${{ vars.ORCH_CODEX }}
+          ORCH_PAUSED: ${{ vars.ORCH_PAUSED }}
+          ORCH_WINDOW: ${{ vars.ORCH_WINDOW }}
+      - name: Schedule a run when the limit lifts
+        if: env.STOP != '1' && steps.prep.outputs.wake != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+          WAKE: ${{ steps.prep.outputs.wake }}
+        run: gh api -X POST "repos/$GITHUB_REPOSITORY/actions/workflows/retro.yml/dispatches" -f ref=main -f "inputs[after]=$WAKE"
+      - uses: actions/upload-artifact@v4
+        if: env.STOP != '1' && steps.prep.outputs.skip == 'false'
+        with:
+          name: retro-data
+          path: |
+            ${{ runner.temp }}/retro-data.json
+            ${{ runner.temp }}/retro-codex-prompt.md
+            ${{ runner.temp }}/retro-schema.json
+          retention-days: 7
+
+  codex:
+    needs: prepare
+    if: needs.prepare.outputs.skip == 'false' && needs.prepare.outputs.codex == 'true'
+    # Job-level: shares the encrypted Codex login cache with usage·plan-review·idea-review.
+    concurrency:
+      group: orch-usage
+      cancel-in-progress: false
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      actions: write   # prune old encrypted-login cache entries
+    outputs:
+      ok: ${{ steps.codex.outputs.ok }}
+      note: ${{ steps.codex.outputs.note }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: retro-data
+          path: ${{ runner.temp }}
+      - name: Restore encrypted Codex login
+        uses: actions/cache/restore@v4
+        with:
+          path: ~/.orch/codex-auth.enc
+          key: codex-auth-latest
+          restore-keys: codex-auth-
+      - name: Codex opinion (read-only)
+        id: codex
+        continue-on-error: true
+        env:
+          CODEX_AUTH_KEY: ${{ secrets.CODEX_AUTH_KEY }}
+        run: |
+          umask 077
+          [ -f ~/.orch/codex-auth.enc ] || { echo "note=Codex 로그인 없음" >> "$GITHUB_OUTPUT"; exit 0; }
+          mkdir -p ~/.codex
+          openssl enc -d -aes-256-cbc -pbkdf2 -iter 200000 -pass env:CODEX_AUTH_KEY -in ~/.orch/codex-auth.enc -out ~/.codex/auth.json 2>/dev/null \
+            || { rm -f ~/.codex/auth.json; echo "note=Codex 로그인 복호화 실패" >> "$GITHUB_OUTPUT"; exit 0; }
+          before=$(sha256sum ~/.codex/auth.json | cut -c1-64)
+          npm i -g @openai/codex >/dev/null 2>&1
+          if codex exec -s read-only --skip-git-repo-check \
+            --output-schema "$RUNNER_TEMP/retro-schema.json" \
+            -o "$RUNNER_TEMP/codex-retro.json" \
+            "$(cat "$RUNNER_TEMP/retro-codex-prompt.md")" > "$RUNNER_TEMP/codex.log" 2>&1 && [ -s "$RUNNER_TEMP/codex-retro.json" ]; then
+            echo "ok=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "note=Codex 실행 실패(한도 또는 오류) — 3시간마다 다시 확인" >> "$GITHUB_OUTPUT"
+          fi
+          after=$(sha256sum ~/.codex/auth.json 2>/dev/null | cut -c1-64)
+          if [ -n "$after" ] && [ "$before" != "$after" ]; then
+            openssl enc -aes-256-cbc -pbkdf2 -iter 200000 -salt -pass env:CODEX_AUTH_KEY -in ~/.codex/auth.json -out ~/.orch/codex-auth.enc
+            echo "changed=true" >> "$GITHUB_OUTPUT"
+          fi
+      - name: Remove Codex credentials from the runner
+        if: always()
+        run: rm -rf ~/.codex
+      - name: Save refreshed encrypted login
+        if: steps.codex.outputs.changed == 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: ~/.orch/codex-auth.enc
+          key: codex-auth-${{ github.run_id }}
+      - name: Prune old login cache entries
+        if: steps.codex.outputs.changed == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          KEEP: codex-auth-${{ github.run_id }}
+        run: |
+          gh api "repos/$GITHUB_REPOSITORY/actions/caches?key=codex-auth-&per_page=100" --jq '.actions_caches[] | select(.key != env.KEEP) | .id' \
+            | while read -r id; do gh api -X DELETE "repos/$GITHUB_REPOSITORY/actions/caches/$id" --silent || true; done
+      - uses: actions/upload-artifact@v4
+        if: steps.codex.outputs.ok == 'true'
+        with:
+          name: retro-codex
+          path: ${{ runner.temp }}/codex-retro.json
+          retention-days: 7
+
+  claude:
+    needs: [prepare, codex]
+    # Codex만 새로 채우는 실행(resynth)은 Codex 의견이 실제로 나왔을 때만 다시 종합한다.
+    if: >-
+      always() && needs.prepare.outputs.skip == 'false' &&
+      (needs.prepare.outputs.claude == 'true' || needs.codex.result != 'skipped') &&
+      (needs.prepare.outputs.resynth != 'true' || needs.codex.outputs.ok == 'true')
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    permissions:
+      contents: read
+      issues: write
+      actions: write   # dispatch retro.yml again after a Claude limit
+      id-token: write  # claude-code-action
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - uses: actions/download-artifact@v4
+        with:
+          name: retro-data
+          path: ${{ runner.temp }}
+      - uses: actions/download-artifact@v4
+        if: needs.codex.outputs.ok == 'true'
+        continue-on-error: true
+        with:
+          name: retro-codex
+          path: ${{ runner.temp }}
+      - name: Build Claude prompt (with Codex opinion if any)
+        id: cp
+        if: needs.prepare.outputs.claude == 'true'
+        run: node scripts/retro.mjs claude-prompt
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+      - name: Claude (PM) retro
+        id: claude
+        if: needs.prepare.outputs.claude == 'true'
+        continue-on-error: true
+        uses: anthropics/claude-code-action@v1
+        with:
+          claude_code_oauth_token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
+          github_token: ${{ github.token }}
+          allowed_bots: "*"
+          prompt: ${{ steps.cp.outputs.prompt }}
+          claude_args: >-
+            --max-turns 40
+            ${{ needs.prepare.outputs.claude_args }}
+            --allowedTools "Read,Glob,Grep,Write,Bash(ls:*),Bash(git log:*),Bash(mkdir:*)"
+      - name: Detect Claude usage limit (reset time)
+        id: limit
+        if: always() && needs.prepare.outputs.claude == 'true'
+        continue-on-error: true
+        run: node scripts/orch/limit.mjs "$RUNNER_TEMP/claude-execution-output.json"
+      - name: Publish retro
+        id: pub
+        if: always()
+        run: node scripts/retro.mjs publish
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          BOT_PAT: ${{ secrets.BOT_PAT }}
+          CLAUDE_RAN: ${{ needs.prepare.outputs.claude }}
+          CODEX_RAN: ${{ needs.codex.result != 'skipped' }}
+          CODEX_NOTE: ${{ needs.codex.outputs.note }}
+          CLAUDE_LIMIT_UNTIL: ${{ steps.limit.outputs.until }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+      - name: Run again when the Claude limit lifts
+        if: always() && steps.pub.outputs.wake != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+          WAKE: ${{ steps.pub.outputs.wake }}
+        run: gh api -X POST "repos/$GITHUB_REPOSITORY/actions/workflows/retro.yml/dispatches" -f ref=main -f "inputs[after]=$WAKE"

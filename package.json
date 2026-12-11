@@ -1,0 +1,33 @@
+{
+  "name": "ai-orchestrator",
+  "version": "0.1.0",
+  "private": true,
+  "description": "개인 AI 오케스트레이션 대시보드 — Claude(PM·구현)·Codex(검수)를 GitHub 중심으로 관리",
+  "scripts": {
+    "dev": "next dev",
+    "build": "next build",
+    "start": "next start",
+    "lint": "next lint",
+    "typecheck": "tsc --noEmit",
+    "test": "rm -rf .test-build && tsc -p tsconfig.test.json && node --test $(find .test-build -name \"*.test.js\") scripts/orch/core.test.mjs scripts/orch/github.test.mjs scripts/orch/flow.test.mjs scripts/orch/usage.test.mjs scripts/retro.test.mjs scripts/orch/limit.test.mjs scripts/orch/plan-revise.test.mjs scripts/orch/plan-next.test.mjs scripts/orch/pm-unblock.test.mjs scripts/orch/pm-merge.test.mjs scripts/orch/tools.test.mjs scripts/orch/plan-review.test.mjs scripts/orch/idea-review.test.mjs scripts/orch/gate.test.mjs scripts/orch/doc-sync.test.mjs scripts/orch/pii-scan.test.mjs scripts/orch/lock.test.mjs scripts/check-projects.test.mjs scripts/ecc-lock.test.mjs scripts/third-party-lock.test.mjs scripts/design-docs.test.mjs scripts/security-checklist.test.mjs scripts/screens/failures.test.mjs; result=$?; rm -rf .test-build; exit $result",
+    "screens": "node scripts/screens/run.mjs",
+    "screens:ok": "SCREENS_SWITCH=ok node scripts/screens/run.mjs",
+    "screens:partial": "SCREENS_SWITCH=partial node scripts/screens/run.mjs"
+  },
+  "dependencies": {
+    "next": "15.5.29",
+    "pretendard": "^1.3.9",
+    "react": "19.0.0",
+    "react-dom": "19.0.0"
+  },
+  "devDependencies": {
+    "@types/node": "22.10.7",
+    "@types/react": "19.0.7",
+    "@types/react-dom": "19.0.3",
+    "autoprefixer": "10.4.20",
+    "playwright": "^1.65.1",
+    "postcss": "8.5.33",
+    "tailwindcss": "3.4.17",
+    "typescript": "5.7.3"
+  }
+}
