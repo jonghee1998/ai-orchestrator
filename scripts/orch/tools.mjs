@@ -4,7 +4,26 @@
 import fs from "node:fs";
 import { pathToFileURL } from "node:url";
 
-const VERIFY_RE = /\bnpm\s+(?:run\s+)?(typecheck|test|build|lint)\b|\bnpx\s+(?:--no-install\s+)?(tsc|eslint|vitest|jest)\b|\bnode\s+--test\b/;
+// 검증 명령 인식(2.24.1: Python 도구 추가 — pytest만 돌린 Quant 스텝이 '검증 안 함' 위반으로 잘못 걸리던 것 막음).
+// [이름, 정규식] 순서대로 보고 맞은 것 모두 기록한다. 이름은 PR 본문 '검증' 줄에 그대로 보인다.
+// Python 도구는 명령 자리(각 줄 처음 — 여러 줄 스크립트 포함 — ·; & | ( 뒤, 앞에 환경변수·uv/poetry run·python -m 허용)에 있을 때만 센다 — `cat pytest.ini`·`pip install pytest-cov`는 아님.
+const py = (tool) => new RegExp(String.raw`(?:^|[;&|(])\s*(?:\w+=\S*\s+)*(?:(?:uv|poetry|pipenv)\s+run\s+)?(?:python3?\s+-m\s+)?${tool}(?=\s|$|[;&|)])`, "m");
+export const VERIFY_PATTERNS = [
+  ["npm typecheck", /\b(?:npm|pnpm|yarn)\s+(?:run\s+)?typecheck\b/],
+  ["npm test", /\b(?:npm|pnpm|yarn)\s+(?:run\s+)?test\b/],
+  ["npm build", /\b(?:npm|pnpm|yarn)\s+(?:run\s+)?build\b/],
+  ["npm lint", /\b(?:npm|pnpm|yarn)\s+(?:run\s+)?lint\b/],
+  ["tsc", /\bnpx\s+(?:--no-install\s+)?tsc\b/],
+  ["eslint", /\bnpx\s+(?:--no-install\s+)?eslint\b/],
+  ["vitest", /\bnpx\s+(?:--no-install\s+)?vitest\b/],
+  ["jest", /\bnpx\s+(?:--no-install\s+)?jest\b/],
+  ["node --test", /\bnode\s+--test\b/],
+  ["pytest", py("pytest")],
+  ["ruff", py("ruff\\s+(?:check|format\\s+--check)")],
+  ["mypy", py("mypy")],
+  ["unittest", /\bpython3?\s+-m\s+unittest\b/],
+  ["make test", /\bmake\s+(?:test|check)\b/],
+];
 
 function toolUses(messages) {
   const out = [];
@@ -56,8 +75,7 @@ export function summarizeTools(messages) {
       use(agents, u.name, typeof a === "string" && a.trim() ? a.trim().slice(0, 60) : "general");
     }
     if (u.name === "Bash" && typeof input.command === "string") {
-      const m = VERIFY_RE.exec(input.command);
-      if (m) verify.add((m[1] ? `npm ${m[1]}` : m[2] ? `${m[2]}` : "node --test"));
+      for (const [name, re] of VERIFY_PATTERNS) if (re.test(input.command)) verify.add(name);
     }
   }
   const result = (Array.isArray(messages) ? messages : []).find((m) => m?.type === "result");

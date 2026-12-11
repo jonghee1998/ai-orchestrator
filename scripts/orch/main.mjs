@@ -1006,8 +1006,16 @@ async function evaluateFinal(pr, n, opts = {}) {
       commit_title: `[orch] ${run.plan.goal} (#${pr.number})`,
     });
   } catch (e) {
-    const again = await gh().get(`/pulls/${pr.number}`);
+    // 2.26.1: 같은 PR을 다른 실행이 합치는 중이면 GitHub이 405 "Merge already in progress"를 준다. 바로 막으면 ⛔ 뒤에 🏁가 오는
+    // 거짓 경보가 된다(7일 5건). 잠깐 다시 확인하고, 아직이면 막지 않고 다음 이벤트(CI 완료·순찰)가 다시 본다.
+    const busy = e.status === 405 && /already in progress/i.test(String(e.message ?? ""));
+    let again = await gh().get(`/pulls/${pr.number}`);
+    for (let i = 0; busy && !again.merged_at && i < 3; i++) {
+      await new Promise((r) => setTimeout(r, Number(env.ORCH_READ_WAIT_MS ?? 5000)));
+      again = await gh().get(`/pulls/${pr.number}`);
+    }
     if (!again.merged_at) {
+      if (busy) { log(`final PR #${pr.number}: merge already in progress elsewhere — not blocking, next event re-checks`); return; }
       return block(run, `최종 PR 자동 반영 실패 (${e.status}): ${C.oneLine(e.message, 200)}`, pr.html_url, "final");
     }
   }
