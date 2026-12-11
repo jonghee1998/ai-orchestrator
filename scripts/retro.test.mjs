@@ -560,6 +560,7 @@ test("wiring: prepare reads Actions + adoption into the metrics; publish calls a
   assert.match(fn("prepare"), /adoption = await loadAdoption\(gh, w\.week, recent, env\.GITHUB_REPOSITORY\)/);
   assert.match(fn("prepare"), /const data = buildRetroData\(w, \{ repos, checkProjects, toolUsage, patrol \}\);\n  data\.metrics\.adoption = adoption;/);
   assert.match(fn("loadRepo"), /if \(runs\.missing\?\.length\) m\.actions\.missing = runs\.missing;/, "partial Actions reads reach the report");
+  assert.match(fn("loadRepo"), /if \(runs\.capped\?\.length\) m\.actions\.capped = runs\.capped;/, "capped Actions reads reach the report");
   const pub = fn("publish");
   assert.ok(pub.indexOf("await fileInto(") < pub.indexOf("await afterIdeas(") && pub.indexOf("await afterIdeas(") < pub.indexOf("reportBody("), "afterIdeas runs after filing and before the body is saved (so state.notified/adoption are kept)");
 });
@@ -615,4 +616,35 @@ test("review fix: a failed decision note keeps the week unfinished so prepare re
   assert.match(prep, /state\.ideasPending\?\.length \|\| state\.notifyPending/, "prepare handles a pending note before its early returns");
   assert.match(prep, /afterIdeas\(gh, issue\.number, s,/);
   assert.match(prep, /delete s\.notified/, "late ideas re-open the note");
+});
+
+test("review fix: an unreadable idea stays in the total as '못 읽음' and the zero-week streak is held, not reset", async () => {
+  const { adoptionOf, adoptionLine, loadAdoption, afterIdeas } = await import("./retro.mjs");
+  const mark = (st) => `x\n<!-- orch-retro:v1 ${JSON.stringify(st)} -->`;
+  const retros = [{ number: 40, body: mark({ week: "2026-11-29", claude: "done", final: true, ideas: [11, 12], adoption: { zeroWeeks: 1 } }) }];
+  const gh = { get: async (p) => { if (p === "/issues/12") throw Object.assign(new Error("x"), { status: 502 }); return { state: "open" }; }, all: async () => [] };
+  const a = await loadAdoption(gh, "2026-12-06", retros);
+  assert.deepEqual([a.total, a.untouched, a.unknown, a.adopted], [2, 1, 1, 0], "failed read is kept in the denominator");
+  assert.equal(a.zeroWeeks, 1, "incomplete data: streak held at the previous value (not +1, not 0)");
+  assert.match(adoptionLine(a), /반영 0\/2: .* · 일부 못 읽음 1 \(#12\)$/);
+  // 전부 못 읽으면: 반영률 줄은 남고(분모 2), zeroWeeks는 앞 값 유지 → afterIdeas가 0으로 덮지 않는다
+  const all = await loadAdoption({ get: async () => { throw Object.assign(new Error("x"), { status: 502 }); }, all: async () => [] }, "2026-12-06", retros);
+  assert.deepEqual([all.total, all.unknown, all.zeroWeeks], [2, 2, 1]);
+  assert.notEqual(adoptionLine(all), "");
+  const st = { final: false };
+  await afterIdeas({ post: async () => ({}) }, 9, st, "jh", all);
+  assert.equal(st.adoption.zeroWeeks, 1, "saved state keeps the streak");
+  // 읽은 것 중 반영이 있으면 못 읽은 게 있어도 연속은 끊긴다
+  assert.equal(adoptionOf("w", [{ number: 1, state: "closed", state_reason: "completed" }, { number: 2, unknown: true }], { zeroWeeks: 3 }).zeroWeeks, 0);
+});
+
+test("review fix: a status or patrol query that hits the 1000-run cap is flagged '일부만 집계'", async () => {
+  const { loadActions, opsWarnings } = await import("./retro.mjs");
+  const many = (n, conclusion) => Array.from({ length: n }, (_, i) => ({ id: i, name: "ci", path: "ci.yml", event: "push", conclusion, created_at: W.since }));
+  const gh = { all: async (p) => (p.includes("status=failure") ? many(1000, "failure") : p.includes("event=schedule") ? many(1000, "success") : p.includes("status=cancelled") ? many(999, "cancelled") : []) };
+  const runs = await loadActions(gh, W.since, W.until);
+  assert.deepEqual(runs.capped, ["failure", "schedule"], "exactly-1000 queries are capped; 999 is not");
+  assert.deepEqual((await loadActions({ all: async () => [] }, W.since, W.until)).capped, []);
+  const ok = { patrol: { runs: 504, expected: 504, lowDays: 0 }, failed: {}, cancelled: 0 };
+  assert.match(opsWarnings([{ repo: "o/a", actions: { ...ok, capped: ["failure"] } }]).join(" "), /o\/a: Actions 기록이 1000개를 넘어 일부만 집계\(failure\)/);
 });

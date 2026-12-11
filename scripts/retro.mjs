@@ -150,6 +150,7 @@ export function opsWarnings(repos) {
     const a = r.actions;
     if (!a) { if (r.actionsError) out.push(`${r.repo}: Actions 실행 기록을 못 읽음`); continue; }
     if (a.missing?.length) out.push(`${r.repo}: Actions 기록 일부를 못 읽음(${a.missing.join(", ")}) — 실패·취소 수가 실제보다 적을 수 있음`);
+    if (a.capped?.length) out.push(`${r.repo}: Actions 기록이 1000개를 넘어 일부만 집계(${a.capped.join(", ")}) — 실제 수는 더 많음`);
     if (a.patrol.lowDays) out.push(`${r.repo}: 순찰이 절반도 못 돈 날 ${a.patrol.lowDays}일 (${a.patrol.runs}/${a.patrol.expected}회)`);
     const f = sumFailed(a);
     if (f >= MIN_RUNS) out.push(`${r.repo}: 실행 실패 ${f}건 (${Object.entries(a.failed).sort((x, y) => y[1] - x[1]).slice(0, 3).map(([k, v]) => `${k} ${v}`).join(", ")})`);
@@ -361,22 +362,27 @@ export function parseClaude(text) {
  * ideas: [{ number, state, state_reason, refs }] — refs = 다른 Issue·PR이 이 아이디어를 언급한 수(계획·PR로 이어졌는지).
  */
 export function adoptionOf(week, ideas, prevAdoption) {
-  const a = { week, total: 0, done: 0, moving: 0, dropped: 0, untouched: 0, numbers: { untouched: [] } };
+  const a = { week, total: 0, done: 0, moving: 0, dropped: 0, untouched: 0, unknown: 0, numbers: { untouched: [], unknown: [] } };
   for (const i of ideas ?? []) {
     a.total++;
-    if (i.state === "closed") { if (i.state_reason === "not_planned") a.dropped++; else a.done++; }
+    if (i.unknown) { a.unknown++; a.numbers.unknown.push(i.number); }   // 못 읽음 — 분모에는 남기고 판정은 안 함
+    else if (i.state === "closed") { if (i.state_reason === "not_planned") a.dropped++; else a.done++; }
     else if (i.refs > 0) a.moving++;
     else { a.untouched++; a.numbers.untouched.push(i.number); }
   }
   a.adopted = a.done + a.moving;
   // 제안이 있었는데 하나도 안 움직인 주가 이어진 횟수. 2주 연속이면 경고.
-  a.zeroWeeks = a.total > 0 && a.adopted === 0 ? (prevAdoption?.zeroWeeks ?? 0) + 1 : 0;
+  // 일부라도 못 읽은 주는 '하나도 안 움직임'을 확정할 수 없다 → 앞 값을 그대로 둔다(늘리지도 0으로 되돌리지도 않음). 단 읽은 것 중 반영이 있으면 0.
+  const prevZero = prevAdoption?.zeroWeeks ?? 0;
+  if (a.adopted > 0) a.zeroWeeks = 0;
+  else if (a.unknown > 0) a.zeroWeeks = prevZero;
+  else a.zeroWeeks = a.total > 0 ? prevZero + 1 : 0;
   return a;
 }
 export const ADOPTION_ZERO_WEEKS = 2;
 export function adoptionLine(a) {
   if (!a?.total) return "";
-  return `지난 회고(${a.week}) 제안 반영 ${a.adopted}/${a.total}: 반영 ${a.done} · 계획·PR 진행 ${a.moving} · 접음 ${a.dropped} · 손 안 댐 ${a.untouched}${a.numbers?.untouched?.length ? ` (${a.numbers.untouched.map((n) => `#${n}`).join(", ")})` : ""}`;
+  return `지난 회고(${a.week}) 제안 반영 ${a.adopted}/${a.total}: 반영 ${a.done} · 계획·PR 진행 ${a.moving} · 접음 ${a.dropped} · 손 안 댐 ${a.untouched}${a.numbers?.untouched?.length ? ` (${a.numbers.untouched.map((n) => `#${n}`).join(", ")})` : ""}${a.unknown ? ` · 일부 못 읽음 ${a.unknown} (${a.numbers.unknown.map((n) => `#${n}`).join(", ")})` : ""}`;
 }
 export function adoptionWarning(a) {
   return a?.zeroWeeks >= ADOPTION_ZERO_WEEKS ? `회고 제안이 ${a.zeroWeeks}주 연속 하나도 반영되지 않았어요 — 손 안 댄 제안을 하거나 접기로 정해 주세요` : "";
@@ -406,7 +412,7 @@ export async function loadAdoption(gh, week, retroIssues, hub = "") {
       const it = await gh.get(`/issues/${n}`);
       const tl = it.state === "open" ? await gh.all(`/issues/${n}/timeline`) : [];
       ideas.push({ number: n, state: it.state, state_reason: it.state_reason, refs: followRefs(tl, retroNums, hub) });
-    } catch (e) { console.log(`[retro] idea #${n}: ${e.status ?? e.message}`); }
+    } catch (e) { ideas.push({ number: n, unknown: true }); console.log(`[retro] idea #${n}: ${e.status ?? e.message}`); }
   }
   return adoptionOf(prev.st.week, ideas, prev.st.adoption);
 }
@@ -459,7 +465,7 @@ export function reportBody({ data, state, claude, codex, runUrl, ideas }) {
     patrolSection(data.metrics.patrol),
     "",
     "<details><summary>저장소별 지표</summary>\n",
-    ...data.metrics.repos.map((r) => `- **${r.repo}**${r.error ? ` (${r.error})` : ""}${r.partial ? " (일부만 집계: Issue·PR 1000개 초과)" : ""}: 시작 ${r.runsStarted} · 완료 ${r.runsDone} · 감사 ${r.planAuditRounds} · ${Object.entries(r.events).map(([k, v]) => `${k} ${v}`).join(" · ") || "사건 없음"}${Object.keys(r.fixModels).length ? ` · 수정 모델 ${Object.entries(r.fixModels).map(([k, v]) => `${k} ${v}`).join(", ")}` : ""}${r.actions ? ` · 순찰 ${r.actions.patrol.runs}/${r.actions.patrol.expected} · 실행 실패 ${Object.entries(r.actions.failed).map(([k, v]) => `${k} ${v}`).join(", ") || "0"} · 취소 ${r.actions.cancelled}${r.actions.missing?.length ? ` (일부 못 읽음: ${r.actions.missing.join(", ")})` : ""}` : r.actionsError ? ` · Actions: ${r.actionsError}` : ""}`),
+    ...data.metrics.repos.map((r) => `- **${r.repo}**${r.error ? ` (${r.error})` : ""}${r.partial ? " (일부만 집계: Issue·PR 1000개 초과)" : ""}: 시작 ${r.runsStarted} · 완료 ${r.runsDone} · 감사 ${r.planAuditRounds} · ${Object.entries(r.events).map(([k, v]) => `${k} ${v}`).join(" · ") || "사건 없음"}${Object.keys(r.fixModels).length ? ` · 수정 모델 ${Object.entries(r.fixModels).map(([k, v]) => `${k} ${v}`).join(", ")}` : ""}${r.actions ? ` · 순찰 ${r.actions.patrol.runs}/${r.actions.patrol.expected} · 실행 실패 ${Object.entries(r.actions.failed).map(([k, v]) => `${k} ${v}`).join(", ") || "0"} · 취소 ${r.actions.cancelled}${r.actions.missing?.length ? ` (일부 못 읽음: ${r.actions.missing.join(", ")})` : ""}${r.actions.capped?.length ? ` (일부만 집계: ${r.actions.capped.join(", ")} 1000개 초과)` : ""}` : r.actionsError ? ` · Actions: ${r.actionsError}` : ""}`),
     data.metrics.checkProjects ? `\n점검(check-projects): ${data.metrics.checkProjects}` : "",
     "</details>",
     codex ? `\n<details><summary>Codex 의견</summary>\n\n${codex.roles.map((r) => `**${r.role}**\n${r.bottlenecks.map((x) => `- 병목: ${x}`).join("\n")}\n${r.proposals.map((x) => `- 제안: ${x}`).join("\n")}`).join("\n\n")}${codex.notes ? `\n\n${codex.notes}` : ""}\n</details>` : "",
@@ -494,6 +500,7 @@ export async function loadRepo(token, repo, since, until, mk = client) {
     const runs = await loadActions(gh, since, until);
     m.actions = summarizeActions(runs, since, until);
     if (runs.missing?.length) m.actions.missing = runs.missing;
+    if (runs.capped?.length) m.actions.capped = runs.capped;
   }
   catch (e) { console.log(`[retro] ${repo} actions: ${e.status ?? e.message}`); m.actionsError = "읽기 실패"; }
   return m;
@@ -537,18 +544,20 @@ export async function loadActions(gh, since, until) {
   // 상태마다 따로 읽어, 한 필터가 거절돼도 나머지 집계는 남긴다(모두 실패하면 그때 읽기 실패).
   const sts = [...FAIL_CONCLUSIONS, "cancelled"];
   const missing = [];
+  const capped = [];   // gh.all은 10쪽(1000개)까지 — 닿은 질의는 일부만 읽은 것
   let lastErr = null;
   for (const st of sts) {
-    try { runs.push(...await gh.all(`/actions/runs?status=${st}&created=${created}`)); }
+    try { const got = await gh.all(`/actions/runs?status=${st}&created=${created}`); if (got.length >= 1000) capped.push(st); runs.push(...got); }
     catch (e) { missing.push(st); lastErr = e; console.log(`[retro] actions status=${st}: ${e.status ?? e.message}`); }
   }
   if (missing.length === sts.length) throw lastErr;
   for (const ev of PATROL_EVENT_LIST) {
-    try { runs.push(...await gh.all(`/actions/workflows/orchestrator.yml/runs?event=${ev}&created=${created}`)); }
+    try { const got = await gh.all(`/actions/workflows/orchestrator.yml/runs?event=${ev}&created=${created}`); if (got.length >= 1000) capped.push(ev); runs.push(...got); }
     catch (e) { if (e.status !== 404) throw e; }   // 순찰 파일이 없는 저장소
   }
   const out = runs.map((r) => ({ id: r.id, name: r.name, path: r.path, event: r.event, conclusion: r.conclusion, created_at: r.created_at, html_url: r.html_url }));
   out.missing = missing;   // 못 읽은 상태 — 보고서가 '0건'을 확정값처럼 보이지 않게
+  out.capped = capped;     // 1000개 상한에 닿은 질의 — 보고서에 '일부만 집계'
   return out;
 }
 
