@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import fs from "node:fs";
 import { CODEX_GRACE_MS, MIN_RUNS, TOP_N, classify, ideasToFile, limitFromUsage, parseClaude, parseClaudeFromBody, parseCodex, parseCodexFromBody, plan, readState, reportBody, summarizeRepo, totals, weekOf } from "./retro.mjs";
 import { LOG_MARK } from "./orch/core.mjs";
 
@@ -368,4 +369,282 @@ test("patrol: buildRetroData stores collectPatrol's result in metrics.patrol (JS
   const body = reportBody({ data: back, state: { week: "2026-12-06", claude: "pending", codex: "pending" }, claude: null, codex: null, runUrl: "r", ideas: [] });
   assert.match(body, /### 순찰 실행 \(하루 72번 예정\)/);
   assert.match(body, /\| o\/a \| 3 \| 0 \|/);
+});
+
+// 2.27.0: 엔진 댓글만 세던 회고가 퀀트의 순찰 부족(하루 72번 중 1~3번)과 실행 실패를 못 봤다 — 재발 방지.
+test("summarizeActions: failures by workflow, cancelled, patrol per day vs 72 (out-of-window and duplicates dropped)", async () => {
+  const { summarizeActions, PATROL_PER_DAY } = await import("./retro.mjs");
+  const at = (d, h = 3) => new Date(Date.parse(W.since) + d * 86400000 + h * 3600000).toISOString();
+  const patrol = (d, i, ev = "schedule") => ({ id: `p${d}-${i}-${ev}`, name: "orchestrator", path: ".github/workflows/orchestrator.yml", event: ev, conclusion: "success", created_at: at(d) });
+  const runs = [
+    ...Array.from({ length: 70 }, (_, i) => patrol(0, i)),                       // 0일째: 70회 (충분)
+    ...Array.from({ length: 2 }, (_, i) => patrol(1, i)),                        // 1일째: 2회 (모자람)
+    ...Array.from({ length: 40 }, (_, i) => patrol(2, i, "repository_dispatch")), // 지킴이가 깨운 것도 순찰
+    { id: "w1", name: "orchestrator", path: ".github/workflows/orchestrator.yml", event: "workflow_run", conclusion: "success", created_at: at(3) }, // 순찰 아님
+    { id: "f1", name: "ci", path: ".github/workflows/ci.yml", event: "push", conclusion: "failure", created_at: at(3), html_url: "u1" },
+    { id: "f1", name: "ci", path: ".github/workflows/ci.yml", event: "push", conclusion: "failure", created_at: at(3), html_url: "u1" },   // 중복
+    { id: "f2", name: "orchestrator", path: ".github/workflows/orchestrator.yml", event: "pull_request_target", conclusion: "startup_failure", created_at: at(4) },
+    { id: "f3", name: "claude-review", path: ".github/workflows/claude-review.yml", event: "workflow_dispatch", conclusion: "timed_out", created_at: at(5) },
+    { id: "c1", name: "ci", path: ".github/workflows/ci.yml", event: "push", conclusion: "cancelled", created_at: at(5) },
+    { id: "old", name: "ci", path: ".github/workflows/ci.yml", event: "push", conclusion: "failure", created_at: "2026-11-01T00:00:00Z" },   // 기간 밖
+  ];
+  const a = summarizeActions(runs, W.since, W.until);
+  assert.deepEqual(a.failed, { ci: 1, orchestrator: 1, "claude-review": 1 });
+  assert.equal(a.cancelled, 1);
+  assert.deepEqual(a.failLinks, ["u1"]);
+  assert.equal(a.patrol.runs, 112);
+  assert.equal(a.patrol.expected, 7 * PATROL_PER_DAY);
+  assert.deepEqual(a.patrol.byDay, [70, 2, 40, 0, 0, 0, 0]);
+  assert.equal(a.patrol.lowDays, 5);   // 2회·0회 날들(40회는 절반 넘음)
+});
+
+test("a Quant-like week (patrol 1~3/day, plans stopping) shows warnings, metrics rows, and counts as enough data", async () => {
+  const { summarizeActions } = await import("./retro.mjs");
+  const at = (d) => new Date(Date.parse(W.since) + d * 86400000 + 3600000).toISOString();
+  const runs = [];
+  for (let d = 0; d < 7; d++) for (let i = 0; i < 2; i++) runs.push({ id: `${d}-${i}`, name: "orchestrator", path: ".github/workflows/orchestrator.yml", event: "schedule", conclusion: "success", created_at: at(d) });
+  for (let i = 0; i < 4; i++) runs.push({ id: `cf${i}`, name: "claude-review", path: ".github/workflows/claude-review.yml", event: "workflow_dispatch", conclusion: "failure", created_at: at(i) });
+  const quant = { ...summarizeRepo("o/quant", [], W.since, W.until), actions: summarizeActions(runs, W.since, W.until) };
+  const quiet = { ...summarizeRepo("o/pd", [], W.since, W.until), actions: summarizeActions([...Array(7 * 72)].map((_, i) => ({ id: i, name: "orchestrator", path: ".github/workflows/orchestrator.yml", event: "schedule", conclusion: "success", created_at: new Date(Date.parse(W.since) + i * 20 * 60000).toISOString() })), W.since, W.until) };
+  const t = totals([quant, quiet]);
+  assert.equal(t.runsStarted + t.runsDone, 0);
+  assert.equal(t.dataEnough, true, "a broken week must not be dismissed as '데이터 부족'");
+  assert.equal(t.patrolLowDays, 7);
+  assert.equal(t.actionsFailed, 4);
+  assert.equal(t.warnings.length, 2);
+  assert.match(t.warnings[0], /o\/quant: 순찰이 절반도 못 돈 날 7일 \(14\/504회\)/);
+  assert.match(t.warnings[1], /o\/quant: 실행 실패 4건 \(claude-review 4\)/);
+  assert.equal(totals([quiet]).warnings.length, 0, "a healthy repo raises nothing");
+  assert.equal(totals([quiet]).dataEnough, false);
+  const data = { week: "2026-12-06", ...W, metrics: { total: t, repos: [quant, quiet], checkProjects: "" } };
+  const body = reportBody({ data, state: { week: "2026-12-06", claude: "pending", codex: "pending" }, claude: null, codex: null, runUrl: "", ideas: [] });
+  assert.match(body, /⚠️ 운영 경고/);
+  assert.match(body, /\| 순찰 실행 \/ 기대 \(절반도 못 돈 날\) \| 518 \/ 1008 \(7일\) \|/);
+  assert.match(body, /\| 실행 실패 \/ 취소 \(Actions\) \| 4 \/ 0 \|/);
+  assert.match(body, /o\/quant\*\*.*순찰 14\/504 · 실행 실패 claude-review 4/);
+  // 실패한 저장소 읽기도 경고로 남긴다(조용히 0으로 보이지 않게).
+  assert.match(totals([{ ...summarizeRepo("o/x", [], W.since, W.until), actionsError: "읽기 실패" }]).warnings[0], /o\/x: Actions 실행 기록을 못 읽음/);
+});
+
+test("prompts tell both reviewers about Actions failures and patrol coverage", async () => {
+  const { codexPrompt, claudePrompt } = await import("./retro.mjs");
+  const data = { week: "w", ...W, metrics: { total: totals([]), repos: [] } };
+  for (const p of [codexPrompt(data), claudePrompt(data, null, "")]) { assert.match(p, /patrol=순찰 실행 수/); assert.match(p, /운영 경고\(warnings\)가 있으면 운영 병목 1순위/); }
+});
+
+test("loadActions asks per status (avoids the 1000-run cap) plus patrol events; a repo without the patrol file is fine", async () => {
+  const { loadActions } = await import("./retro.mjs");
+  const asked = [];
+  const gh = { all: async (p) => { asked.push(p); if (p.includes("event=repository_dispatch")) throw Object.assign(new Error("nf"), { status: 404 }); return p.includes("status=failure") ? [{ id: 1, name: "ci", path: "x/ci.yml", event: "push", conclusion: "failure", created_at: W.since, html_url: "u", extra: "dropped" }] : []; } };
+  const runs = await loadActions(gh, W.since, W.until);
+  assert.deepEqual([...runs], [{ id: 1, name: "ci", path: "x/ci.yml", event: "push", conclusion: "failure", created_at: W.since, html_url: "u" }]);
+  assert.deepEqual(runs.missing, [], "nothing unread");
+  assert.equal(asked.filter((p) => p.startsWith("/actions/runs?status=")).length, 4);
+  assert.ok(asked.every((p) => p.includes(`created=${encodeURIComponent(`${W.since}..${W.until}`)}`)));
+  assert.ok(asked.some((p) => p.startsWith("/actions/workflows/orchestrator.yml/runs?event=schedule")));
+  await assert.rejects(loadActions({ all: async () => { throw Object.assign(new Error("x"), { status: 500 }); } }, W.since, W.until));
+});
+
+test("loadRepo attaches Actions numbers to each repo; an Actions read error is kept, not hidden", async () => {
+  const { loadRepo } = await import("./retro.mjs");
+  const fail = { id: 9, name: "ci", path: "x/ci.yml", event: "push", conclusion: "failure", created_at: W.since };
+  const ok = await loadRepo("t", "o/r", W.since, W.until, () => ({ all: async (p) => (p.includes("status=failure") ? [fail] : []) }));
+  assert.deepEqual(ok.actions.failed, { ci: 1 });
+  const bad = await loadRepo("t", "o/r", W.since, W.until, () => ({ all: async (p) => { if (p.startsWith("/actions")) throw Object.assign(new Error("x"), { status: 403 }); return []; } }));
+  assert.equal(bad.actions, undefined);
+  assert.equal(bad.actionsError, "읽기 실패");
+});
+
+// 2.27.0: 회고가 제안만 쌓고 아무도 움직이지 않던 문제 — 계획 초안·주인 알림·다음 주 반영률로 막는다.
+test("'now' proposals carry a draft plan into the [idea] body (goal, steps, files)", async () => {
+  const { ideaBody, fileIdeas } = await import("./retro.mjs");
+  const c = parseClaude(JSON.stringify({ summary: "s", roles: [], proposals: [{ title: "순찰 보강", role: "운영", why: "w", how: "h", priority: "now", goal: "순찰이 하루 72번 돈다", steps: ["지킴이 추가", "테스트", "", "문서", "a", "b", "c", "d"], files: ["scripts/keeper.mjs", "`x`"] }] }));
+  const p = c.proposals[0];
+  assert.equal(p.steps.length, 6, "empty steps dropped, at most 6");
+  const body = ideaBody(p, "https://r/1");
+  assert.match(body, /### 계획 초안/);
+  assert.match(body, /- 목표: 순찰이 하루 72번 돈다/);
+  assert.match(body, /\n1\. 지킴이 추가\n2\. 테스트\n3\. 문서/);
+  assert.match(body, /- 바꿀 곳: `scripts\/keeper\.mjs`, `x`/);
+  assert.match(body, /계획 안 함\(not planned\)/);
+  // 예전 형식(초안 없음)도 그대로 올라간다.
+  assert.doesNotMatch(ideaBody({ title: "t", role: "PM", why: "w", how: "h" }, "u"), /계획 초안/);
+  const posted = [];
+  await fileIdeas([p], "https://r/1", async (b) => { posted.push(b); return { number: 1 }; });
+  assert.match(posted[0].body, /### 계획 초안/, "fileIdeas uses the draft-plan body");
+  const { claudePrompt } = await import("./retro.mjs");
+  assert.match(claudePrompt({ week: "w", ...W, metrics: { total: totals([]), repos: [] } }, null, ""), /계획 초안을 붙인다: goal/);
+});
+
+test("adoption: last retro's ideas → done·moving·dropped·untouched, and 2 zero weeks in a row warn", async () => {
+  const { adoptionOf, adoptionLine, adoptionWarning } = await import("./retro.mjs");
+  const ideas = [
+    { number: 1, state: "closed", state_reason: "completed", refs: 0 },
+    { number: 2, state: "open", refs: 2 },
+    { number: 3, state: "closed", state_reason: "not_planned", refs: 0 },
+    { number: 4, state: "open", refs: 0 },
+  ];
+  const a = adoptionOf("2026-11-29", ideas, null);
+  assert.deepEqual([a.total, a.done, a.moving, a.dropped, a.untouched, a.adopted, a.zeroWeeks], [4, 1, 1, 1, 1, 2, 0]);
+  assert.equal(adoptionLine(a), "지난 회고(2026-11-29) 제안 반영 2/4: 반영 1 · 계획·PR 진행 1 · 접음 1 · 손 안 댐 1 (#4)");
+  assert.equal(adoptionWarning(a), "");
+  const z1 = adoptionOf("w1", [{ number: 5, state: "open", refs: 0 }], { zeroWeeks: 0 });
+  assert.equal(z1.zeroWeeks, 1);
+  assert.equal(adoptionWarning(z1), "", "one quiet week is not yet a warning");
+  const z2 = adoptionOf("w2", [{ number: 6, state: "open", refs: 0 }], { zeroWeeks: z1.zeroWeeks });
+  assert.match(adoptionWarning(z2), /2주 연속 하나도 반영되지 않았어요/);
+  assert.equal(adoptionOf("w3", [], { zeroWeeks: 5 }).zeroWeeks, 0, "a week with no ideas resets the streak");
+  assert.equal(adoptionLine(adoptionOf("w", [], null)), "");
+});
+
+test("loadAdoption reads the latest earlier retro's ideas and their state (timeline refs only for open ones)", async () => {
+  const { loadAdoption } = await import("./retro.mjs");
+  const mark = (st) => `x\n<!-- orch-retro:v1 ${JSON.stringify(st)} -->`;
+  const retros = [
+    { number: 50, body: mark({ week: "2026-12-06", claude: "done", final: true, ideas: [99] }) },   // 이번 주 자신 — 제외
+    { number: 40, body: mark({ week: "2026-11-29", claude: "done", final: true, ideas: [11, 12], adoption: { zeroWeeks: 1 } }) },
+    { number: 30, body: mark({ week: "2026-11-22", claude: "done", final: true, ideas: [1] }) },
+    { number: 31, pull_request: {}, body: mark({ week: "2026-12-01", ideas: [7] }) },
+  ];
+  const asked = [];
+  const gh = {
+    get: async (p) => { asked.push(p); return p === "/issues/11" ? { state: "open" } : { state: "open" }; },
+    all: async (p) => { asked.push(p); return p === "/issues/11/timeline" ? [{ event: "cross-referenced" }, { event: "labeled" }] : []; },
+  };
+  const a = await loadAdoption(gh, "2026-12-06", retros);
+  assert.equal(a.week, "2026-11-29");
+  assert.deepEqual([a.total, a.moving, a.untouched, a.zeroWeeks], [2, 1, 1, 0]);
+  assert.ok(!asked.some((p) => p.includes("/99") || p.includes("/1/") || p.endsWith("/1") || p.includes("/7")));
+  assert.equal(await loadAdoption(gh, "2026-12-06", [retros[0]]), null);
+});
+
+test("report shows adoption line, its table row, and the 2-week warning; decision note mentions the owner", async () => {
+  const { adoptionOf, decisionNote } = await import("./retro.mjs");
+  const adoption = adoptionOf("2026-11-29", [{ number: 4, state: "open", refs: 0 }], { zeroWeeks: 1 });
+  const data = { week: "2026-12-06", ...W, metrics: { total: totals([]), repos: [], checkProjects: "", adoption } };
+  const body = reportBody({ data, state: { week: "2026-12-06", claude: "pending", codex: "pending" }, claude: null, codex: null, runUrl: "", ideas: [] });
+  assert.match(body, /⚠️ 운영 경고[\s\S]*2주 연속/);
+  assert.match(body, /지난 회고\(2026-11-29\) 제안 반영 0\/1/);
+  assert.match(body, /\| 지난 제안 반영 \(반영·진행 \/ 전체\) \| 0 \/ 1 \|/);
+  const note = decisionNote("jh", [7, 8], adoption);
+  assert.match(note, /^@jh 이번 주 회고 제안 2개가 결정을 기다려요: #7, #8/);
+  assert.match(note, /⚠️ 회고 제안이 2주 연속/);
+  assert.equal(decisionNote("jh", [], adoption), "");
+});
+
+test("afterIdeas: saves adoption for next week, comments once to the owner when final with ideas, retries after a failure", async () => {
+  const { afterIdeas, adoptionOf } = await import("./retro.mjs");
+  const posts = [];
+  const gh = { post: async (p, b) => { posts.push([p, b.body]); return {}; } };
+  const adoption = adoptionOf("w", [{ number: 1, state: "open", refs: 0 }], null);
+  const st = { final: true, ideas: [5] };
+  await afterIdeas(gh, 9, st, "jh", adoption);
+  assert.deepEqual(st.adoption, { zeroWeeks: 1, adopted: 0, total: 1 });
+  assert.equal(posts.length, 1);
+  assert.equal(posts[0][0], "/issues/9/comments");
+  assert.match(posts[0][1], /^@jh /);
+  await afterIdeas(gh, 9, st, "jh", adoption);
+  assert.equal(posts.length, 1, "only once");
+  const notFinal = { final: false, ideas: [5] };
+  await afterIdeas(gh, 9, notFinal, "jh", null);
+  assert.equal(posts.length, 1);
+  const bad = { final: true, ideas: [5] };
+  await afterIdeas({ post: async () => { throw Object.assign(new Error("x"), { status: 502 }); } }, 9, bad, "jh", null);
+  assert.equal(bad.notified, undefined, "failed comment is retried next run");
+});
+
+test("wiring: prepare reads Actions + adoption into the metrics; publish calls afterIdeas after filing", async () => {
+  const fs = await import("node:fs");
+  const src = fs.readFileSync(new URL("./retro.mjs", import.meta.url), "utf8");
+  const fn = (name) => src.slice(src.indexOf(`async function ${name}(`), src.indexOf("\n}\n", src.indexOf(`async function ${name}(`)));
+  assert.match(fn("prepare"), /adoption = await loadAdoption\(gh, w\.week, recent, env\.GITHUB_REPOSITORY\)/);
+  assert.match(fn("prepare"), /const data = buildRetroData\(w, \{ repos, checkProjects, toolUsage, patrol \}\);\n  data\.metrics\.adoption = adoption;/);
+  assert.match(fn("loadRepo"), /if \(runs\.missing\?\.length\) m\.actions\.missing = runs\.missing;/, "partial Actions reads reach the report");
+  assert.match(fn("loadRepo"), /if \(runs\.capped\?\.length\) m\.actions\.capped = runs\.capped;/, "capped Actions reads reach the report");
+  const pub = fn("publish");
+  assert.ok(pub.indexOf("await fileInto(") < pub.indexOf("await afterIdeas(") && pub.indexOf("await afterIdeas(") < pub.indexOf("reportBody("), "afterIdeas runs after filing and before the body is saved (so state.notified/adoption are kept)");
+});
+
+test("review fix: one rejected status filter keeps the other counts; all rejected is a read error", async () => {
+  const { loadActions } = await import("./retro.mjs");
+  const gh = { all: async (p) => { if (p.includes("status=startup_failure")) throw Object.assign(new Error("422"), { status: 422 }); return p.includes("status=failure") ? [{ id: 1, name: "ci", path: "ci.yml", event: "push", conclusion: "failure", created_at: W.since }] : []; } };
+  const runs = await loadActions(gh, W.since, W.until);
+  assert.equal(runs.length, 1, "failure runs survive a rejected startup_failure filter");
+  assert.deepEqual(runs.missing, ["startup_failure"], "the unread status is kept so the report can say so");
+  const { opsWarnings } = await import("./retro.mjs");
+  const ok = { patrol: { runs: 504, expected: 504, lowDays: 0 }, failed: {}, cancelled: 0 };
+  assert.deepEqual(opsWarnings([{ repo: "o/a", actions: ok }]), [], "complete data, no warning");
+  assert.match(opsWarnings([{ repo: "o/a", actions: { ...ok, missing: ["failure"] } }]).join(" "), /o\/a: Actions 기록 일부를 못 읽음\(failure\)/, "partial read is a warning, not a silent zero");
+  await assert.rejects(loadActions({ all: async (p) => { if (p.includes("status=")) throw Object.assign(new Error("x"), { status: 500 }); return []; } }, W.since, W.until));
+});
+
+test("review fix: adoption ignores backlinks from retro reports and decision notes; counts plans/PRs", async () => {
+  const { followRefs, loadAdoption } = await import("./retro.mjs");
+  const retroSrc = { event: "cross-referenced", source: { issue: { number: 40, title: "[retro] 2026-11-29 주간 회고", labels: [{ name: "orch:retro" }] } } };
+  const planSrc = { event: "cross-referenced", source: { issue: { number: 77, title: "[plan] 하기", labels: [{ name: "orch:plan" }] } } };
+  assert.equal(followRefs([retroSrc], new Set([40])), 0);
+  assert.equal(followRefs([{ ...retroSrc, source: { issue: { number: 40 } } }], new Set([40])), 0, "by number even without labels");
+  assert.equal(followRefs([{ event: "cross-referenced", source: { issue: { number: 3, title: "[retro] x" } } }]), 0, "by title");
+  assert.equal(followRefs([retroSrc, planSrc, { event: "connected" }, { event: "labeled" }], new Set([40])), 2);
+  // 다른 프로젝트 저장소의 같은 번호 [plan]은 후속(번호 비교는 허브 저장소일 때만)
+  const other = { event: "cross-referenced", source: { issue: { number: 40, title: "[plan] y", repository: { full_name: "o/quant" } } } };
+  const hubSame = { event: "cross-referenced", source: { issue: { number: 40, repository_url: "https://api.github.com/repos/O/Hub" } } };
+  assert.equal(followRefs([other], new Set([40]), "o/hub"), 1, "other repo same number counts");
+  assert.equal(followRefs([hubSame], new Set([40]), "o/hub"), 0, "hub retro by number (repository_url, case-insensitive)");
+  const mark = (st) => `x\n<!-- orch-retro:v1 ${JSON.stringify(st)} -->`;
+  const retros = [{ number: 40, labels: [{ name: "orch:retro" }], body: mark({ week: "2026-11-29", claude: "done", final: true, ideas: [11] }) }];
+  const gh = { get: async () => ({ state: "open" }), all: async () => [retroSrc, { event: "cross-referenced", source: { issue: { number: 40 } } }] };
+  const a = await loadAdoption(gh, "2026-12-06", retros);
+  assert.deepEqual([a.moving, a.untouched], [0, 1], "only the retro's own mentions → still untouched");
+});
+
+test("review fix: a failed decision note keeps the week unfinished so prepare retries it; late-filed ideas get one too", async () => {
+  const { afterIdeas, unfinishedWeek } = await import("./retro.mjs");
+  const bad = { week: "2026-11-29", claude: "done", final: true, ideas: [5] };
+  await afterIdeas({ post: async () => { throw Object.assign(new Error("x"), { status: 502 }); } }, 9, bad, "jh", null);
+  assert.equal(bad.notifyPending, true);
+  assert.equal(unfinishedWeek([bad], "2026-12-06"), "2026-11-29");
+  assert.equal(plan({ state: bad, env: {}, usage: null, nowMs: Date.parse("2026-12-06T12:00:00Z"), weekUntil: "2026-12-05T15:00:00Z" }).done, false);
+  const posts = [];
+  await afterIdeas({ post: async (p, b) => { posts.push(p); return {}; } }, 9, bad, "jh", null);
+  assert.deepEqual([posts.length, bad.notified, bad.notifyPending], [1, true, undefined]);
+  assert.equal(unfinishedWeek([bad], "2026-12-06"), null);
+  const old = { week: "2026-11-29", claude: "done", final: true, ideas: [5] };   // 2.27.0 전 상태(표시 없음)는 다시 묻지 않음
+  assert.equal(unfinishedWeek([old], "2026-12-06"), null);
+  const src = fs.readFileSync(new URL("./retro.mjs", import.meta.url), "utf8");
+  const prep = src.slice(src.indexOf("async function prepare()"), src.indexOf("const p = plan({ state, env, usage"));
+  assert.match(prep, /state\.ideasPending\?\.length \|\| state\.notifyPending/, "prepare handles a pending note before its early returns");
+  assert.match(prep, /afterIdeas\(gh, issue\.number, s,/);
+  assert.match(prep, /delete s\.notified/, "late ideas re-open the note");
+});
+
+test("review fix: an unreadable idea stays in the total as '못 읽음' and the zero-week streak is held, not reset", async () => {
+  const { adoptionOf, adoptionLine, loadAdoption, afterIdeas } = await import("./retro.mjs");
+  const mark = (st) => `x\n<!-- orch-retro:v1 ${JSON.stringify(st)} -->`;
+  const retros = [{ number: 40, body: mark({ week: "2026-11-29", claude: "done", final: true, ideas: [11, 12], adoption: { zeroWeeks: 1 } }) }];
+  const gh = { get: async (p) => { if (p === "/issues/12") throw Object.assign(new Error("x"), { status: 502 }); return { state: "open" }; }, all: async () => [] };
+  const a = await loadAdoption(gh, "2026-12-06", retros);
+  assert.deepEqual([a.total, a.untouched, a.unknown, a.adopted], [2, 1, 1, 0], "failed read is kept in the denominator");
+  assert.equal(a.zeroWeeks, 1, "incomplete data: streak held at the previous value (not +1, not 0)");
+  assert.match(adoptionLine(a), /반영 0\/2: .* · 일부 못 읽음 1 \(#12\)$/);
+  // 전부 못 읽으면: 반영률 줄은 남고(분모 2), zeroWeeks는 앞 값 유지 → afterIdeas가 0으로 덮지 않는다
+  const all = await loadAdoption({ get: async () => { throw Object.assign(new Error("x"), { status: 502 }); }, all: async () => [] }, "2026-12-06", retros);
+  assert.deepEqual([all.total, all.unknown, all.zeroWeeks], [2, 2, 1]);
+  assert.notEqual(adoptionLine(all), "");
+  const st = { final: false };
+  await afterIdeas({ post: async () => ({}) }, 9, st, "jh", all);
+  assert.equal(st.adoption.zeroWeeks, 1, "saved state keeps the streak");
+  // 읽은 것 중 반영이 있으면 못 읽은 게 있어도 연속은 끊긴다
+  assert.equal(adoptionOf("w", [{ number: 1, state: "closed", state_reason: "completed" }, { number: 2, unknown: true }], { zeroWeeks: 3 }).zeroWeeks, 0);
+});
+
+test("review fix: a status or patrol query that hits the 1000-run cap is flagged '일부만 집계'", async () => {
+  const { loadActions, opsWarnings } = await import("./retro.mjs");
+  const many = (n, conclusion) => Array.from({ length: n }, (_, i) => ({ id: i, name: "ci", path: "ci.yml", event: "push", conclusion, created_at: W.since }));
+  const gh = { all: async (p) => (p.includes("status=failure") ? many(1000, "failure") : p.includes("event=schedule") ? many(1000, "success") : p.includes("status=cancelled") ? many(999, "cancelled") : []) };
+  const runs = await loadActions(gh, W.since, W.until);
+  assert.deepEqual(runs.capped, ["failure", "schedule"], "exactly-1000 queries are capped; 999 is not");
+  assert.deepEqual((await loadActions({ all: async () => [] }, W.since, W.until)).capped, []);
+  const ok = { patrol: { runs: 504, expected: 504, lowDays: 0 }, failed: {}, cancelled: 0 };
+  assert.match(opsWarnings([{ repo: "o/a", actions: { ...ok, capped: ["failure"] } }]).join(" "), /o\/a: Actions 기록이 1000개를 넘어 일부만 집계\(failure\)/);
 });
