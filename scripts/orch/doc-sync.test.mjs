@@ -120,6 +120,6 @@ test("2.27.0 구조 지도: CLI — 새 모듈이 구조 문서에 없으면 mai
   g("add", "-A"); g("commit", "-q", "-m", "arch");
   r = run("main");
   assert.equal(r.status, 0, r.stdout);
-  assert.match(r.stdout, /✅ 구조 지도: 모듈 기준 1개, 새 모듈 1개 모두 구조 문서에 있음/);
+  assert.match(r.stdout, /✅ 구조 지도: 모듈 폴더 규칙 1개, 새 모듈 1개 모두 구조 문서에 있음/);
   fs.rmSync(root, { recursive: true, force: true });
 });

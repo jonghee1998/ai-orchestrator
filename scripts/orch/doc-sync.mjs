@@ -214,7 +214,7 @@ function main() {
       if (strict) { failed = true; console.log(`❌ ${msg}`); } else console.log(`⚠️ ${msg} — 스텝 PR이라 경고만, 최종 반영 전까지 갱신`);
     }
     if (sc.missingOld.length) console.log(`ℹ️ 구조 지도: 원래부터 docs/architecture.json에 없는 모듈 ${sc.missingOld.length}개 — ${sc.missingOld.slice(0, 12).join(", ")}${sc.missingOld.length > 12 ? " …" : ""}`);
-    if (!sc.missingNew.length) console.log(`✅ 구조 지도: 모듈 기준 ${roots.length}개, 새 모듈 ${sc.added.length}개 모두 구조 문서에 있음`);
+    if (!sc.missingNew.length) console.log(`✅ 구조 지도: 모듈 폴더 규칙 ${roots.length}개, 새 모듈 ${sc.added.length}개 모두 구조 문서에 있음`);
   }
 
   // 2) 환경변수 명세
