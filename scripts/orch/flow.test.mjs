@@ -2089,3 +2089,42 @@ test("2.23.2 token check: the patrol opens one orch:token issue for a missing pe
   await fire("schedule", {});
   assert.equal(tokenIssues().length, 0, "conclusive and healthy -> closed");
 });
+
+test("2.25.0 repeat guard: a second stop for the same reason opens one orch:alert issue (owner mentioned); auto plans wait until it is closed", async () => {
+  await withSwitches({ ORCH_AUTO: "on" }, async () => {
+    closeOthers();
+    const alerts = () => Object.values(db.issues).filter((i) => i.state === "open" && i.labels.some((l) => l.name === "orch:alert"));
+    const a = await blockedRun();
+    assert.equal(alerts().length, 0, "one stop is not a repeat");
+    assert.equal(state(a.number).blocks.length, 1, "the stop is recorded on the run");
+    const b = await blockedRun();
+    assert.equal(alerts().length, 1, "second stop for the same reason -> alert");
+    const c = await blockedRun();
+    assert.equal(alerts().length, 1, "still one alert issue, not one per stop");
+    const body = alerts()[0].body;
+    assert.match(body, /@o /, "the owner is mentioned so GitHub notifies them");
+    for (const x of [a, b, c]) assert.match(body, new RegExp(`#${x.number}\\b`));
+
+    // an auto plan written before the alert and approved (orch:go) while it is open waits instead of starting (review finding)
+    const q = db.newIssue(`${plan(1)}\n<!-- orch:auto-plan -->`);
+    await goAgain(q);
+    assert.equal(state(q.number), null, "not started");
+    assert.ok(labels(q.number).includes("orch:wait"), "queued behind the alert");
+    assert.match(db.comments[q.number].at(-1).body, /알림 #\d+이 열려 있어/);
+    q.state = "closed";
+    // a plan a person wrote still starts
+    const h = db.newIssue(plan(1));
+    await goAgain(h);
+    assert.equal(state(h.number)?.status, "implementing", "human plan not held");
+    await fire("issues", { action: "labeled", label: { name: "orch:cancel" }, sender: { login: "o" }, issue: db.issues[h.number] });
+    // an auto-made plan waiting in the queue is not started while the alert is open
+    const p = db.newIssue(`${plan(1)}\n<!-- orch:auto-plan -->`);
+    p.labels.push({ name: "orch:wait" });
+    await fire("schedule", {});
+    assert.equal(state(p.number), null, "auto plan held by the open alert");
+    // a person closes the alert after fixing the cause -> the next patrol starts it
+    alerts()[0].state = "closed";
+    await fire("schedule", {});
+    assert.equal(state(p.number)?.status, "implementing", "alert closed -> auto plan starts");
+  });
+});
