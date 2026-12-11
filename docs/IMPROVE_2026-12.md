@@ -105,6 +105,13 @@ _작성: 2026-12-11 PM(Claude). 근거: 구조 진단 문서(2026-12-11), 회고
 - 토큰 기록은 실행 요약 한 줄과 로그의 고정 형식 `[orch-tokens] {…}` 한 줄까지. `orch:usage` 기록과 회고의 워크플로별 합산은 미룬다: 실행 요약은 REST로 읽을 수 없고, 로그를 run마다 받으면 회고 호출이 수백 번이 된다. 합산은 이 줄을 artifact로 모으는 방식으로 PR6에서 다시 정한다.
 - 재발 방지: `scripts/engine-callers.test.mjs`(모델 이름 직접 쓰기·`gate.mjs opus|sonnet|fable` 금지, 정책에 없는 역할·안 쓰는 역할 금지, Claude 단계 모델이 정책 출력에서 옴, Claude 단계마다 바로 다음에 같은 조건의 토큰 기록), `scripts/orch/models.test.mjs`(역할별 모델·스위치 적용·매뉴얼 7장 표 = POLICY), `scripts/orch/tokens.test.mjs`(숫자만, 깨진 기록은 null).
 
+**구현에서 계획과 달라진 점 (2026-12-11, 허브 PR — 엔진 2.20.0, 4번 도구 규칙)**
+- 근거 자료(2026-11-01 이후 스텝 PR 336개의 '도구 사용' 기록): 검증 명령은 336개 모두 실행(typecheck 284·test 228·build 163), `verification-loop` 스킬 호출은 13개, 보조 에이전트 호출은 0개. 검수 댓글에도 에이전트 호출이 없었다.
+- 그래서 필수 규칙 ①은 'verification-loop 호출'이 아니라 '검증 명령 실행'으로 확인한다(스킬은 권장). ②는 계획대로 `uiPaths` 화면 파일을 바꾸면 impeccable. 스킬을 Skill 도구 대신 파일로 읽어 따른 것(`.claude/skills/<이름>/` Read·Glob·Grep)도 사용으로 센다(impeccable 'Launcher unavailable' 절차).
+- 확인은 검수 지시에서가 아니라 커밋 단계에서 한다(`tool-rules.mjs`, 결정적). 위반은 커밋 메시지에 들어가 검수자가 `git log -1`로 보고 FAIL한다. 화면 경로는 시작 커밋의 impact-map(구현자가 못 바꿈). Codex 구현(기록 없음)·요약만 고친 수정·main 충돌 해결은 판단하지 않는다.
+- 검수 4종·planner·architect를 허브에서 지웠다(`ecc.lock.json`·지시·ECC.md·CLAUDE.md). build-error-resolver·react-build-resolver는 남긴다(계획 범위 밖). 프로젝트 저장소의 같은 파일과 `uiPaths`는 `@engine-stable` 전환 PR에서 정리한다.
+- 재발 방지: `scripts/orch/tool-rules.test.mjs`(규칙 판단·시작 커밋 화면 경로·기록 없음은 막지 않음), `scripts/engine-callers.test.mjs`(커밋 출력 → PR 본문·수정 댓글 배선, 위반 절이 커밋 메시지에, 뺀 에이전트가 파일·지시에 다시 들어오지 않음), `scripts/orch/tools.test.mjs`(검수 지시에 위반 FAIL 줄, 구현 지시에 필수 규칙).
+
 ## PR5 — 상황판 v2.14.0 "문서 자동 생성·조회 캐시"
 
 1. **10번**: `scripts/gen-docs.mjs`가 엔진 버전·등록 프로젝트 목록 같은 값을 문서의 `<!-- gen:이름 -->` 구간에 써 넣고, `docs.test.ts`는 문장 단언 대신 '구간이 최신과 같음 + 필수 절 존재'만 본다.

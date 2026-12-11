@@ -43,8 +43,9 @@ test("parseReview: strict shape; REVISE needs a blocking finding; fenced JSON ac
   assert.equal(parseReview('```json\n{"verdict":"REVISE","summary":"s","findings":[{"step":null,"severity":"high","body":"x"}]}\n```').findings[0].step, null);
 });
 
-test("reviewPrompt / comment: Claude path writes a file and may use planner; marker survives '-->' in findings", () => {
-  assert.match(reviewPrompt({ plan, round: 1, previous: null, reviewer: "claude" }), /planner[\s\S]*\.orch\/PLAN_REVIEW\.json/);
+test("reviewPrompt / comment: Claude path writes a file (no unused planner·architect agents, 2.20.0); marker survives '-->' in findings", () => {
+  assert.match(reviewPrompt({ plan, round: 1, previous: null, reviewer: "claude" }), /\.orch\/PLAN_REVIEW\.json/);
+  assert.doesNotMatch(reviewPrompt({ plan, round: 1, previous: null, reviewer: "claude" }), /planner|architect/);
   assert.doesNotMatch(reviewPrompt({ plan, round: 1, previous: null, reviewer: "codex" }), /PLAN_REVIEW\.json/);
   const c = reviewComment({ round: 1, hash: "h", reviewer: "claude", review: { verdict: "REVISE", summary: "s", findings: [{ step: 1, severity: "high", body: "a --> b" }] }, runUrl: "u" });
   assert.equal(previousReviews([{ user: BOT, body: c }])[0].findings[0].body, "a --> b");
