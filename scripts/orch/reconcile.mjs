@@ -19,6 +19,7 @@ export const TIMERS = Object.freeze({
   repeatWindowMin: 1440,  // 반복 중단 알림(2.25.0): 이 시간 안에 같은 이유로 두 번 멈추면 orch:alert, 자동 새 계획 멈춤
   planIdleMin: 120,       // G7(2.63.0): 시작 전 자동 계획이 이만큼 아무 변화 없으면 감사·수정·시작을 다시 부름
   planStaleMin: 1440,     // G7: 이만큼 멈춘 자동 계획은 내용이 낡았을 수 있어 닫고 새로 씀
+  planReviseFailMin: 20,  // G7(2.82.1): PM 자동 수정이 고친 계획을 쓰지 못한 계획은 다시 불러도 같은 결과 — 순찰 한 번 뒤 닫고 새로 씀
 });
 /** G7: 멈춘 자동 계획을 다시 부르는 횟수. 넘으면 닫고 새 계획(plan-next)에 맡긴다. */
 export const PLAN_RETRY_MAX = 2;
@@ -54,7 +55,7 @@ export const RULES = Object.freeze([
   { id: "G4", status: "-", when: "순찰마다, BOT_PAT이 있으면(2.23.2)", then: "BOT_PAT 쓰기 권한·만료(14일 전) 점검, 문제면 orch:token Issue 하나, 고치면 닫음" },
   { id: "G5", status: "-", when: "순찰마다, BOT_PAT이 있으면(2.23.7)", then: "빠진 설정 점검(Secret·main 보호 규칙·엔진 라벨), 라벨은 만들고 나머지는 고칠 곳 링크와 함께 orch:setup Issue 하나, 고치면 닫음" },
   { id: "G6", status: "-", when: "허브에서만, 일시정지가 아니면(2.26.0)", then: "순찰 지킴이(keeper.yml)가 돌거나 기다리는 중이 아니면 띄움" },
-  { id: "G7", status: "-", when: `자동 모드(일시정지·작업 시간대 밖이 아닐 때), 시작 전 자동 계획([plan])이 ${TIMERS.planIdleMin}분째 변화 없음(2.63.0)`, then: `마지막 감사대로 다시 부름(감사·수정·시작, ${PLAN_RETRY_MAX}번까지). 그래도 멈추거나 ${TIMERS.planStaleMin / 60}시간 넘으면 닫고 다음 계획 쓰기` },
+  { id: "G7", status: "-", when: `자동 모드(일시정지·작업 시간대 밖이 아닐 때), 시작 전 자동 계획([plan])이 ${TIMERS.planIdleMin}분째 변화 없음(2.63.0)`, then: `마지막 감사대로 다시 부름(감사·수정·시작, ${PLAN_RETRY_MAX}번까지). 그래도 멈추거나 ${TIMERS.planStaleMin / 60}시간 넘으면 닫고 다음 계획 쓰기. PM 자동 수정이 고친 계획을 쓰지 못했으면 ${TIMERS.planReviseFailMin}분 뒤 바로 닫음(2.82.1)` },
 ]);
 
 const WORK = ["implementing", "fixing"];
@@ -199,6 +200,7 @@ export const planOpen = (issues, isParked) =>
  * @param reviews  plan-review.previousReviews(comments) — 감사 라운드(오래된 것부터)
  * @param retries  이 계획에 G7이 남긴 표시 댓글 수
  * @param hash     planHash(현재 계획) 또는 계획 형식이 틀렸으면 null
+ * @param reviseFailed  마지막 감사 라운드에 PM 자동 수정 표시(소유자가 단 것)가 이미 있는데 계획이 그대로 — 고친 계획을 쓰지 못한 것(2.82.1)
  * @param next     plan-review.autoNext({ review: 마지막 감사, round, auto: true, plan }) 결과(마지막 감사가 현재 본문일 때만 씀)
  * @returns null(손대지 않음) | { act: "review"|"revise"|"go"|"close", final?, reason }
  */
@@ -209,7 +211,7 @@ export function staleRetries(comments, trusted) {
   if (!trusted) return PLAN_RETRY_MAX;   // 누가 믿을 만한지 모르면 더 부르지 않는다
   return (comments ?? []).filter((c) => c?.user?.login === trusted && String(c.body ?? "").includes(STALE_PLAN_MARK)).length;
 }
-export function stalePlan({ auto, issue, owner, autoMark, reviews = [], retries = 0, hash = null, next = null, roundsLeft = true, nowMs = Date.now() }) {
+export function stalePlan({ auto, issue, owner, autoMark, reviews = [], retries = 0, hash = null, next = null, roundsLeft = true, reviseFailed = false, nowMs = Date.now() }) {
   if (!auto || !issue || issue.pull_request || issue.state !== "open") return null;
   if (!owner || issue.user?.login !== owner) return null;   // 공개 저장소: 소유자가 아닌 사람이 표시를 흉내 낸 Issue는 다시 잇지 않는다
   if (!String(issue.title ?? "").startsWith("[plan]") || !String(issue.body ?? "").includes(autoMark)) return null;   // 사람이 쓴 계획은 사람 몫
@@ -217,6 +219,12 @@ export function stalePlan({ auto, issue, owner, autoMark, reviews = [], retries 
   if (labels.some((l) => PLAN_STOP_LABELS.includes(l))) return null;   // 이미 시작됨 — run 규칙(R·P)이 맡음
   if (!issue.updated_at) return null;   // 언제 바뀌었는지 모르면 멈췄다고 보지 않는다
   const idle = minutesSince(issue.updated_at, nowMs);
+  // 2.82.1: PM 자동 수정이 이 라운드 지적으로 고친 계획을 쓰지 못했으면(예: 목표가 바뀌어 거절) plan-revise는 '이미 반영함'으로
+  // 건너뛰므로, 2시간씩 두 번 다시 불러도 아무 일도 없다(PD #183: 15:23부터 8시간, 허브 #508: 4.5시간 plan-next를 막음). 바로 닫는다.
+  const lastR = reviews.at(-1);
+  if (reviseFailed && hash && lastR?.hash === hash && lastR.verdict === "REVISE" && idle >= TIMERS.planReviseFailMin) {
+    return { act: "close", reason: "PM 자동 수정이 감사 지적으로 고친 계획을 쓰지 못함(다시 불러도 같은 결과)" };
+  }
   if (idle < TIMERS.planIdleMin) return null;
   if (idle >= TIMERS.planStaleMin) return { act: "close", reason: `${Math.floor(idle / 60)}시간 동안 진행이 없어 내용이 낡았을 수 있음` };
   if (retries >= PLAN_RETRY_MAX) return { act: "close", reason: `다시 부르기 ${retries}번에도 진행이 없음` };
@@ -229,3 +237,13 @@ export function stalePlan({ auto, issue, owner, autoMark, reviews = [], retries 
   return { act: "close", reason: "마지막 감사가 판정 없이 끝남" };
 }
 
+
+/**
+ * G7(2.82.1): 이 감사 라운드에 PM 자동 수정(plan-revise) 표시가 이미 있나 — 소유자가 단 것만(plan-revise.decideRevise와 같은 기준).
+ * 표시 첫 줄은 `<!-- orch:pm-auto --> round:N`.
+ */
+export const PM_REVISE_MARK = "<!-- orch:pm-auto -->";
+export function reviseNoted(comments, owner, round) {
+  if (!owner || !Number.isInteger(round)) return false;
+  return (comments ?? []).some((c) => c?.user?.login === owner && String(c.body ?? "").split("\n")[0].trim() === `${PM_REVISE_MARK} round:${round}`);
+}
