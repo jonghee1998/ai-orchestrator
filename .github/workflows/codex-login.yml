@@ -7,7 +7,7 @@ on:
 permissions: {}
 
 concurrency:
-  group: orch-usage
+  group: codex-login   # 2.17.0: Codex 로그인은 공유 동시 실행 그룹(orch-usage) 대신 Codex 스텝 앞뒤의 잠금(codex-lock.mjs)으로 순서를 지킨다
   cancel-in-progress: false
 
 jobs:

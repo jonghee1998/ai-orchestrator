@@ -419,7 +419,7 @@ export function decide(codex, ci, { requireCi = true } = {}) {
   // Codex can finish before CI has even registered its check runs: "none" means "not yet", not "no CI".
   if (ci.result === "none" && requireCi) return { action: "wait", reason: "CI 시작 대기" };
   const reasons = [];
-  if (codex.result === "fail") reasons.push(codex.source === "claude" ? "Claude 대체 검수 FAIL" : "Codex 미해결 지적 있음");
+  if (codex.result === "fail") reasons.push(codex.source === "claude" ? "Claude 대체 검수 FAIL" : codex.direct ? "Codex 검수 FAIL" : "Codex 미해결 지적 있음");
   if (ci.result === "failure") reasons.push(`CI 실패: ${ci.failed.map((f) => f.name).join(", ")}`);
   return reasons.length ? { action: "fail", reason: reasons.join(" / ") } : { action: "pass" };
 }
@@ -703,29 +703,37 @@ export function parseClaudeReview(body) {
   try { j = JSON.parse(m[1]); } catch { return null; }
   if (!j || typeof j.commit_sha !== "string" || !/^[a-f0-9]{40}$/.test(j.commit_sha)) return null;
   if (!VERDICTS.has(j.verdict)) return null;
-  return { sha: j.commit_sha, verdict: j.verdict, findings: Array.isArray(j.findings) ? j.findings : [], summary: String(j.summary ?? "") };
+  const reviewer = j.reviewer === "codex" ? "codex" : "claude";
+  return { sha: j.commit_sha, verdict: j.verdict, findings: Array.isArray(j.findings) ? j.findings : [], summary: String(j.summary ?? ""), reviewer };
 }
 
 /** @returns {{result: "none"|"pass"|"fail"|"error", findings?: object[], summary?: string, url?: string, source: "claude"}} */
 /**
- * Latest trusted Claude review verdict for headSha. `since` (ISO time of the current review request) drops verdicts
+ * Latest trusted Actions review verdict for headSha. `since` (ISO time of the current review request) drops verdicts
  * posted before that request, so a resumed run or an automatic retry never re-reads an old ERROR for the same commit.
+ * `reviewer` ("claude" | "codex", 2.17.0) keeps only that reviewer's verdicts: the same workflow posts both the Claude
+ * review and the direct Codex review, and one must never be read as the other. Without it, the latest of either.
  */
-export function claudeReviewVerdict(comments, headSha, { since = null } = {}) {
+export function claudeReviewVerdict(comments, headSha, { since = null, reviewer = null } = {}) {
   const sinceMs = since ? Date.parse(since) : NaN;
   let best = null;
   for (const c of comments ?? []) {
     if (!isTrustedActionsBot(c.user)) continue;
     const r = parseClaudeReview(c.body);
     if (!r || r.sha !== headSha) continue;
+    if (reviewer && r.reviewer !== reviewer) continue;
     // GitHub times have whole seconds, the engine's have milliseconds: compare as instants, not strings.
     if (Number.isFinite(sinceMs) && !(Date.parse(c.created_at ?? "") >= sinceMs)) continue;
     const at = c.updated_at ?? c.created_at ?? "";
     if (!best || at > best.at) best = { ...r, at, url: c.html_url };
   }
-  if (!best) return { result: "none", source: "claude" };
+  const src = (r) => (r === "codex" ? "codex" : "claude");
+  if (!best) return { result: "none", source: src(reviewer) };
   const result = best.verdict === "PASS" ? "pass" : best.verdict === "FAIL" ? "fail" : "error";
-  return { result, findings: best.findings, summary: best.summary, url: best.url, status: `claude:${best.verdict}`, source: "claude", at: best.at };
+  return {
+    result, findings: best.findings, summary: best.summary, url: best.url, status: `${best.reviewer}:${best.verdict}`,
+    source: src(best.reviewer), reviewer: best.reviewer, ...(best.reviewer === "codex" ? { direct: true } : {}), at: best.at,
+  };
 }
 
 /** Validate the reviewer's .orch/REVIEW.json. Returns null if malformed (treated as ERROR). */
@@ -761,11 +769,54 @@ const REVIEW_FILE_FIRST = [
   "- 확인을 끝내지 못한 항목이 있어도 판정 파일은 반드시 최종 내용으로 남긴다. 무엇을 확인하지 못했는지 summary에 적는다.",
 ];
 
-export function reviewPrompt(plan, stepId, baseRef) {
+/**
+ * Codex (2.17.0, direct review in Actions) answers with the verdict JSON as its final message (codex exec
+ * --output-schema -o), so it gets no "write the file first" or sub-agent rules — the workflow saves that answer as
+ * .orch/REVIEW.json and the same parseReviewFile/publish path judges it.
+ */
+const CODEX_REVIEW_RESULT = [
+  "## 결과 (반드시)",
+  "- 코드와 파일은 수정하지 않는다(테스트가 만드는 임시 파일은 괜찮다). 판정 파일도 쓰지 않는다.",
+  "- 최종 답변으로 아래 형식의 JSON 하나만 낸다(설명 문장 없이):",
+  '{"verdict":"PASS"|"FAIL","summary":"판정 근거 2~4줄","findings":[{"path":"src/x.mjs","line":12,"body":"무엇이 왜 문제이고 기대 동작은 무엇인지"}]}',
+  "- FAIL이면 findings에 고쳐야 할 항목을 1개 이상 구체적으로 적는다. PASS면 findings는 빈 배열. 줄 번호를 모르면 line은 null.",
+  "- 확인을 끝내지 못한 항목이 있으면 summary에 적는다.",
+];
+
+/** JSON schema for the direct Codex review's final answer (codex exec --output-schema; strict: every key required). */
+export const REVIEW_SCHEMA = Object.freeze({
+  type: "object",
+  additionalProperties: false,
+  required: ["verdict", "summary", "findings"],
+  properties: {
+    verdict: { type: "string", enum: ["PASS", "FAIL"] },
+    summary: { type: "string" },
+    findings: {
+      type: "array",
+      items: {
+        type: "object",
+        additionalProperties: false,
+        required: ["path", "line", "body"],
+        properties: { path: { type: "string" }, line: { type: ["integer", "null"] }, body: { type: "string" } },
+      },
+    },
+  },
+});
+
+const reviewResult = (reviewer) => reviewer === "codex" ? CODEX_REVIEW_RESULT : [
+  ...REVIEW_FILE_FIRST,
+  ...REVIEW_AGENT_RULES,
+  "## 결과 (반드시 작성)",
+  "`.orch/REVIEW.json`에 아래 JSON만 쓴다:",
+  '{"verdict":"PASS"|"FAIL","summary":"판정 근거 2~4줄","findings":[{"path":"src/x.mjs","line":12,"body":"무엇이 왜 문제이고 기대 동작은 무엇인지"}]}',
+  "- FAIL이면 findings에 고쳐야 할 항목을 1개 이상 구체적으로 적는다. PASS면 findings는 빈 배열.",
+];
+
+export function reviewPrompt(plan, stepId, baseRef, { reviewer = "claude" } = {}) {
   const step = plan.steps.find((s) => s.id === stepId);
   return [
     "너는 이 저장소의 독립 검수자다. 구현자와 별개로, 현재 체크아웃된 커밋이 아래 스텝을 올바르게 구현했는지 검증한다.",
-    "코드는 수정하지 않는다. 판정 파일 하나만 작성한다.",
+    reviewer === "codex" ? "코드는 수정하지 않는다. 판정은 최종 답변(JSON)으로만 낸다." : "코드는 수정하지 않는다. 판정 파일 하나만 작성한다.",
     ...stepBlock(plan, step),
     "## 검수 방법",
     `- 변경 범위: \`git diff ${baseRef}...HEAD\` (필요하면 git log/show 사용)`,
@@ -773,12 +824,7 @@ export function reviewPrompt(plan, stepId, baseRef) {
     "- 완료 기준을 하나씩 실제 코드와 테스트로 확인한다. 테스트가 기준을 실제로 검증하는지도 본다.",
     "- 버그, 엣지 케이스 누락, 보안 문제, 스텝 범위 밖 변경을 찾는다. 스타일·취향만으로는 FAIL하지 않는다.",
     "- `.orch/SUMMARY.md`는 커밋되지 않는다. 오케스트레이터가 그 내용을 커밋 메시지와 PR 본문으로 옮기므로 `git log -1 --format=%B`로 확인한다. 파일이 없다는 이유로 FAIL하지 않는다. 브라우저 화면 검사처럼 이 환경에서 못 돌리는 검사는 'CI 결과로 확인'이라고 적혀 있으면 PR의 CI 체크 결과를 기준으로 본다.",
-    ...REVIEW_FILE_FIRST,
-    ...REVIEW_AGENT_RULES,
-    "## 결과 (반드시 작성)",
-    "`.orch/REVIEW.json`에 아래 JSON만 쓴다:",
-    '{"verdict":"PASS"|"FAIL","summary":"판정 근거 2~4줄","findings":[{"path":"src/x.mjs","line":12,"body":"무엇이 왜 문제이고 기대 동작은 무엇인지"}]}',
-    "- FAIL이면 findings에 고쳐야 할 항목을 1개 이상 구체적으로 적는다. PASS면 findings는 빈 배열.",
+    ...reviewResult(reviewer),
   ].join("\n\n");
 }
 
@@ -804,13 +850,14 @@ export function recheckPrompt(plan, stepIds, baseRef) {
   ].join("\n\n");
 }
 
-export function claudeReviewComment({ sha, verdict, summary, findings, runUrl, tools = "" }) {
+export function claudeReviewComment({ sha, verdict, summary, findings, runUrl, tools = "", reviewer = "claude" }) {
   const head = verdict === "PASS" ? "✅ PASS" : verdict === "FAIL" ? "❌ FAIL" : "⚠️ ERROR";
   const list = (findings ?? []).map((f, i) => `${i + 1}. \`${f.path}${f.line ? `:${f.line}` : ""}\` — ${f.body}`);
+  const codex = reviewer === "codex";
   return [
-    claudeReviewMarker({ commit_sha: sha, verdict, summary, findings }),
-    `### Claude 대체 검수 (Opus, 독립 세션): ${head}`,
-    `커밋 \`${sha.slice(0, 7)}\` · Codex 리뷰를 사용할 수 없어 대신 수행했습니다.`,
+    claudeReviewMarker({ commit_sha: sha, verdict, summary, findings, ...(codex ? { reviewer: "codex" } : {}) }),
+    codex ? `### Codex 검수 (Actions에서 직접 실행): ${head}` : `### Claude 대체 검수 (Opus, 독립 세션): ${head}`,
+    codex ? `커밋 \`${sha.slice(0, 7)}\` · 오케스트레이터가 Codex를 직접 불러 검수했습니다.` : `커밋 \`${sha.slice(0, 7)}\` · Codex 리뷰를 사용할 수 없어 대신 수행했습니다.`,
     "",
     summary || "",
     list.length ? `\n**지적 사항**\n${list.join("\n")}` : "",

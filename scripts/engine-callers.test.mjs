@@ -57,3 +57,37 @@ test("브랜치 정리: 엔진이 기대는 브랜치(main·engine-stable·engin
   for (const f of fs.readdirSync(path.join(HUB, ".github/workflows"))) for (const m of wf(f).matchAll(/@(engine-[a-z]+)\b/g)) names.add(m[1]);
   for (const n of names) assert.match(keepLine, new RegExp(`(^|\\s)${n}(\\s|$)`), `keep 목록에 ${n} 없음`);
 });
+
+test("Codex 로그인 잠금(2.17.0): 암호화 로그인 캐시를 여는 워크플로는 모두 그 앞에서 잠그고, 끝에 항상 풀며, orch-usage 공유 그룹은 아무도 안 씀", () => {
+  const files = fs.readdirSync(path.join(HUB, ".github/workflows")).filter((f) => f.endsWith(".yml"));
+  const users = [];
+  for (const f of files) {
+    const y = wf(f);
+    assert.doesNotMatch(y, /group: orch-usage/, `${f}: orch-usage 공유 그룹은 2.17.0에서 없앰(잠금으로 대체)`);
+    if (!/key: codex-auth-latest/.test(y)) continue;
+    // codex-login 은 로그인을 새로 만드는 쪽(자기 그룹 codex-login 으로 한 번에 하나) — 잠그지 않음(IMPROVE_2026-12.md 차이점)
+    if (f === "codex-login.yml") { assert.match(y, /^  group: codex-login\b/m, f); continue; }
+    // 꺼내서 풀리는지만 보는 지킴이(codex-keepalive)는 Codex를 돌리지도, 새 로그인을 저장하지도 않으므로 잠그지 않음 — 그 성질을 지킴
+    if (f === "engine-codex-keepalive.yml") {
+      assert.doesNotMatch(y, /codex exec|actions\/cache\/save|key: codex-auth-\$\{\{/, `${f}: 읽기만`);
+      continue;
+    }
+    users.push(f);
+    const lines = y.split("\n");
+    const at = (re) => lines.findIndex((l) => re.test(l));
+    const acquire = at(/codex-lock\.mjs"? acquire/);
+    const restore = at(/key: codex-auth-latest/);
+    const save = lines.reduce((k, l, i) => (/key: codex-auth-\$\{\{ github\.run_id \}\}/.test(l) ? i : k), -1);
+    const release = lines.reduce((k, l, i) => (/codex-lock\.mjs"? release/.test(l) ? i : k), -1);
+    assert.ok(acquire >= 0 && acquire < restore, `${f}: 로그인 캐시를 열기 전에 잠금`);
+    assert.ok(release > save, `${f}: 새 로그인을 저장한 뒤에 잠금 해제`);
+    const releaseIf = lines.slice(0, release).reverse().find((l) => /^\s+if:/.test(l));
+    assert.match(releaseIf ?? "", /always\(\)/, `${f}: 실패해도 잠금은 풀림(if: always())`);
+    for (const k of [acquire, release]) {
+      const block = lines.slice(k, k + 6).join("\n");
+      assert.match(block, /BOT_PAT: \$\{\{ secrets\.BOT_PAT \}\}/, `${f}: 잠금은 BOT_PAT 로 ref 를 씀`);
+    }
+  }
+  // 예전 orch-usage 줄에 서던 Codex 작업이 빠짐없이 잠금으로 옮겨졌는지
+  for (const f of ["engine-claude-review.yml", "engine-claude-work.yml", "engine-plan-next.yml", "engine-plan-review.yml", "engine-plan-revise.yml", "engine-pm-unblock.yml", "idea-review.yml", "retro.yml", "usage.yml"]) assert.ok(users.includes(f), `${f}: Codex 로그인 잠금 대상`);
+});

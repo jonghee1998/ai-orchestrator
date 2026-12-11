@@ -2,7 +2,7 @@
 # Dispatched by the orchestrator when a run finishes (and by the watchdog as a fallback). Codex (read-only)
 # writes a fact sheet first; Claude (Opus) then picks the next work and writes the plan Issue as the owner,
 # which starts plan-review → (auto) orch:go. Human-only work goes to the "orch:human" Issue instead.
-# Shares the orch-usage concurrency group with plan-review/usage (one encrypted Codex login cache).
+# 2.17.0: the Codex steps take the codex-lock.mjs lock (one encrypted Codex login cache per repo); the caller serializes plan-next itself.
 # 엔진 본문(재사용 워크플로, 2.16.0). 저장소마다 있는 얇은 호출 파일 plan-next.yml이 부른다 — 트리거·동시 실행 그룹은 호출 파일에.
 name: engine-plan-next
 
@@ -54,8 +54,15 @@ jobs:
           ORCH_DAILY_PLANS: ${{ vars.ORCH_DAILY_PLANS }}
 
       # ---- Codex fact sheet (read-only sandbox). Optional: without it Claude analyses on its own.
-      - name: Restore encrypted Codex login
+      - name: Codex login lock
+        id: codexlock
         if: steps.prep.outputs.skip == 'false' && vars.ORCH_CODEX != 'off'
+        run: node "$RUNNER_TEMP/orch/codex-lock.mjs" acquire
+        env:
+          BOT_PAT: ${{ secrets.BOT_PAT }}
+          WAIT_MIN: '15'
+      - name: Restore encrypted Codex login
+        if: steps.prep.outputs.skip == 'false' && vars.ORCH_CODEX != 'off' && steps.codexlock.outputs.held == 'true'
         uses: actions/cache/restore@v4
         with:
           path: ~/.orch/codex-auth.enc
@@ -68,6 +75,7 @@ jobs:
           CODEX_AUTH_KEY: ${{ secrets.CODEX_AUTH_KEY }}
         run: |
           umask 077
+          [ "${CODEX_LOCK:-}" != busy ] || { echo "Codex 사용 중(다른 작업이 로그인을 쓰는 중, 잠금 대기 시간 초과)"; exit 0; }
           [ -f ~/.orch/codex-auth.enc ] || { echo "Codex 로그인 없음"; exit 0; }
           mkdir -p ~/.codex
           openssl enc -d -aes-256-cbc -pbkdf2 -iter 200000 -pass env:CODEX_AUTH_KEY -in ~/.orch/codex-auth.enc -out ~/.codex/auth.json 2>/dev/null \
@@ -137,6 +145,11 @@ jobs:
         run: |
           gh api "repos/$GITHUB_REPOSITORY/actions/caches?key=codex-auth-&per_page=100" --jq '.actions_caches[] | select(.key != env.KEEP) | .id' \
             | while read -r id; do gh api -X DELETE "repos/$GITHUB_REPOSITORY/actions/caches/$id" --silent || true; done
+      - name: Release Codex login lock
+        if: always() && steps.codexlock.outputs.held == 'true'
+        run: node "$RUNNER_TEMP/orch/codex-lock.mjs" release
+        env:
+          BOT_PAT: ${{ secrets.BOT_PAT }}
       - name: Open the plan Issue (owner PAT) or record "nothing to do"
         id: publish
         if: steps.prep.outputs.skip == 'false'

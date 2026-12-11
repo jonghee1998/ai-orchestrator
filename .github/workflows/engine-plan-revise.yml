@@ -65,8 +65,15 @@ jobs:
             --max-turns 60
             --model opus
             --allowedTools "Read,Glob,Grep,Write,Task,Agent,Bash(ls:*),Bash(git log:*),Bash(mkdir:*)"
-      - name: Restore encrypted Codex login
+      - name: Codex login lock
+        id: codexlock
         if: steps.prep.outputs.skip == 'false' && vars.ORCH_CODEX != 'off' && vars.ORCH_CODEX_DEV != 'off'
+        run: node "$RUNNER_TEMP/orch/codex-lock.mjs" acquire
+        env:
+          BOT_PAT: ${{ secrets.BOT_PAT }}
+          WAIT_MIN: '10'
+      - name: Restore encrypted Codex login
+        if: steps.prep.outputs.skip == 'false' && vars.ORCH_CODEX != 'off' && vars.ORCH_CODEX_DEV != 'off' && steps.codexlock.outputs.held == 'true'
         uses: actions/cache/restore@v4
         with:
           path: ~/.orch/codex-auth.enc
@@ -79,6 +86,7 @@ jobs:
           CODEX_AUTH_KEY: ${{ secrets.CODEX_AUTH_KEY }}
         run: |
           umask 077
+          [ "${CODEX_LOCK:-}" != busy ] || { exit 0; }
           [ -f ~/.orch/codex-auth.enc ] || exit 0
           mkdir -p ~/.codex
           openssl enc -d -aes-256-cbc -pbkdf2 -iter 200000 -pass env:CODEX_AUTH_KEY -in ~/.orch/codex-auth.enc -out ~/.codex/auth.json 2>/dev/null || { rm -f ~/.codex/auth.json; exit 0; }
@@ -125,6 +133,11 @@ jobs:
         run: |
           gh api "repos/$GITHUB_REPOSITORY/actions/caches?key=codex-auth-&per_page=100" --jq '.actions_caches[] | select(.key != env.KEEP) | .id' \
             | while read -r id; do gh api -X DELETE "repos/$GITHUB_REPOSITORY/actions/caches/$id" --silent || true; done
+      - name: Release Codex login lock
+        if: always() && steps.codexlock.outputs.held == 'true'
+        run: node "$RUNNER_TEMP/orch/codex-lock.mjs" release
+        env:
+          BOT_PAT: ${{ secrets.BOT_PAT }}
       - name: Write back the plan (owner PAT) and start on the last round
         if: always() && steps.prep.outputs.skip == 'false'
         run: node "$RUNNER_TEMP/orch/plan-revise.mjs" publish

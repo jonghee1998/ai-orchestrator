@@ -3,7 +3,7 @@
 # a "사람 판단 필요" comment. Dispatched by the orchestrator's block(). Never edits code.
 # 2.14.0: Codex OFF / usage-limited / no decision file → Claude (Opus) takes the same PM seat (read-only tools + one
 # decision file), so a Codex limit no longer leaves every stop waiting for a person.
-# Shares the orch-usage concurrency group (one encrypted Codex login cache).
+# 2.17.0: one encrypted Codex login cache per repo — the Codex steps take the codex-lock.mjs lock (no shared group).
 # 엔진 본문(재사용 워크플로, 2.16.0). 저장소마다 있는 얇은 호출 파일 pm-unblock.yml이 부른다 — 트리거·동시 실행 그룹은 호출 파일에.
 name: engine-pm-unblock
 
@@ -23,7 +23,7 @@ permissions: {}
 jobs:
   unblock:
     concurrency:
-      group: orch-usage
+      group: pm-unblock-${{ inputs.issue }}
       cancel-in-progress: false
     runs-on: ubuntu-latest
     timeout-minutes: 40
@@ -73,8 +73,15 @@ jobs:
           off() { echo "$1" | tr '[:upper:]' '[:lower:]' | xargs | grep -Eq '^(off|false|0|no|disabled?)$'; }
           off "$ORCH_CODEX" && echo "codex=false" >> "$GITHUB_OUTPUT" || echo "codex=true" >> "$GITHUB_OUTPUT"
           off "$ORCH_OPUS" && echo "opus=false" >> "$GITHUB_OUTPUT" || echo "opus=true" >> "$GITHUB_OUTPUT"
-      - name: Restore encrypted Codex login
+      - name: Codex login lock
+        id: codexlock
         if: steps.prep.outputs.skip == 'false' && steps.who.outputs.codex == 'true'
+        run: node "$RUNNER_TEMP/orch/codex-lock.mjs" acquire
+        env:
+          BOT_PAT: ${{ secrets.BOT_PAT }}
+          WAIT_MIN: '10'
+      - name: Restore encrypted Codex login
+        if: steps.prep.outputs.skip == 'false' && steps.who.outputs.codex == 'true' && steps.codexlock.outputs.held == 'true'
         uses: actions/cache/restore@v4
         with:
           path: ~/.orch/codex-auth.enc
@@ -87,6 +94,7 @@ jobs:
           CODEX_AUTH_KEY: ${{ secrets.CODEX_AUTH_KEY }}
         run: |
           umask 077
+          [ "${CODEX_LOCK:-}" != busy ] || { echo "Codex 사용 중(다른 작업이 로그인을 쓰는 중, 잠금 대기 시간 초과)"; exit 0; }
           [ -f ~/.orch/codex-auth.enc ] || { echo "Codex 로그인 없음"; exit 0; }
           mkdir -p ~/.codex .orch
           openssl enc -d -aes-256-cbc -pbkdf2 -iter 200000 -pass env:CODEX_AUTH_KEY -in ~/.orch/codex-auth.enc -out ~/.codex/auth.json 2>/dev/null \
@@ -127,6 +135,11 @@ jobs:
         run: |
           gh api "repos/$GITHUB_REPOSITORY/actions/caches?key=codex-auth-&per_page=100" --jq '.actions_caches[] | select(.key != env.KEEP) | .id' \
             | while read -r id; do gh api -X DELETE "repos/$GITHUB_REPOSITORY/actions/caches/$id" --silent || true; done
+      - name: Release Codex login lock
+        if: always() && steps.codexlock.outputs.held == 'true'
+        run: node "$RUNNER_TEMP/orch/codex-lock.mjs" release
+        env:
+          BOT_PAT: ${{ secrets.BOT_PAT }}
       # ---- Claude (Opus) takes the PM seat when Codex wrote no decision (OFF, usage limit, error)
       - name: Gate (switches) for Claude
         id: gate

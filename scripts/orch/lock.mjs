@@ -5,7 +5,7 @@
 //    422로 거절하므로, 둘이 같은 낡은 잠금을 동시에 회수해도 한 쪽만 성공한다(비교 후 교체가 원자적).
 //  - 해제도 같은 fast-forward로 '빈 잠금(orch-lock-free)' 커밋으로 옮긴다(조건 없는 DELETE 대신). 그사이 다른 쪽이
 //    회수했으면 422로 거절되어 새 소유자의 잠금을 지우지 않는다. 빈 잠금을 가리키는 ref는 누구나 바로 잡을 수 있다.
-// 2.15.0은 자동 시작 직렬화(name "start")에 쓰고, Codex 로그인 잠금(name "codex", PR3)도 같은 모듈을 쓴다.
+// 2.15.0은 자동 시작 직렬화(name "start")에 쓰고, 2.17.0부터 Codex 로그인 잠금(name "codex", codex-lock.mjs)도 같은 모듈을 쓴다.
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const MSG = "orch-lock ";
@@ -31,9 +31,10 @@ export function isStale(holder, staleMin, nowMs) {
   return !Number.isFinite(at) || nowMs - at >= staleMin * 60_000;
 }
 
-export function createLock(gh, name, { owner, staleMin = 5, ownerDone = null, now = () => Date.now() } = {}) {
+export function createLock(gh, name, { owner, staleMin = 5, ownerDone = null, now = () => Date.now(), held = null } = {}) {
   const ref = `orch-lock/${name}`;
-  let mine = null;
+  // held: 앞 스텝에서 잡은 잠금 커밋 SHA(2.17.0 codex-lock.mjs가 잡기·풀기를 다른 스텝에서 한다).
+  let mine = held;
 
   async function newCommit(parents = [], { free = false } = {}) {
     const main = await gh.get("/git/ref/heads/main");
@@ -121,5 +122,5 @@ export function createLock(gh, name, { owner, staleMin = 5, ownerDone = null, no
     return Boolean(await swap(from, { free: true }).catch(() => null));
   }
 
-  return { acquire, tryAcquire, renew, release, holder, get held() { return Boolean(mine); } };
+  return { acquire, tryAcquire, renew, release, holder, get held() { return Boolean(mine); }, get sha() { return mine; } };
 }
