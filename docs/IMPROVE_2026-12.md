@@ -288,3 +288,11 @@ _작성: 2026-12-11 PM(Claude). 근거: 구조 진단 문서(2026-12-11), 회고
 - 재발 방지: `pm-unblock.test`(남의 표시·소유자 이름 봇), `plan-revise.test`(남의 '반영함'), `workflow-lint.test`(허브 워크플로 전체 0곳, 블록·한 줄·outputs 구분), `check-projects.test` S1, 보안 점검표 필수 쌍 10개.
 - 아침 제안(사용자 결정): 구현 잡 checkout `persist-credentials: false`(저장소를 비공개로 바꾸면 fetch에도 토큰이 필요해져 공개 범위 결정과 같이), `claude-code-action`을 커밋 SHA로 고정, `engine-stable` 태그 보호 규칙, 의존성 보안 업데이트.
 
+## 구조가 바뀌면 구조 문서도 (2026-12-11, 밤샘 점검 2회차)
+
+- 사용자 요청(2026-12-11): "구조가 바뀔 경우 아키텍처도 자동 반영이 되는 건가".
+- 실측: 구조 탭은 main의 `architecture.json`을 바로 읽어 반영은 되지만, 문서 자체가 안 바뀌고 있었다. Quant는 11-25 이후 `quant/kr`·`quant/tax`·`quant/dl`·`quant/forecast`·`quant/brief`·`app/news`·`app/lab`이 생겼는데 구조 문서에 0건. 영향 규칙 `must`가 "그중 하나"라 다른 문서만 바꿔도 통과했고, 새 폴더를 보는 규칙이 없었다.
+- 엔진 2.33.0: impact-map `structureRoots`(모듈 폴더 glob). doc-sync가 새로 생긴 모듈의 경로가 `architecture.json`에 없으면 main 대상 실패(스텝 PR 경고). 원래 빠진 것은 안내, `check-projects` D4가 WARN. 면제 `Arch-Impact: none - 이유`(새 모듈의 새 파일 전부가 면제일 때만). 경로 일치는 경계까지(`app/newsletter`가 `app/news`를 대신하지 않음). 구현 프롬프트에 '코드 지도' 규칙.
+- 잃는 것: 새 폴더를 만드는 스텝은 구조 문서 한 줄을 더 쓴다. 폴더 단위라(파일 단위 아님) 잦지 않다.
+- 재발 방지: `doc-sync.test`(모듈 판정·대조·면제, CLI로 main 실패·스텝 경고·넣으면 통과), `check-projects.test` D4. 변이(새 모듈 판정 끄기) 2개 테스트가 잡음.
+- 이어서: 세 프로젝트에 `structureRoots`와 '코드 지도' 섹션을 넣는 PM PR(원래 빠진 모듈 채우기).

@@ -9,8 +9,9 @@ import path from "node:path";
 import crypto from "node:crypto";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { projectCaller, calleesOf, usesPrTarget } from "./engine-callers.mjs";
-import { globRe } from "./orch/doc-sync.mjs";
+import { globRe, structureRootsOf, modulesOf, mentionsPath } from "./orch/doc-sync.mjs";
 import { runInterpolations } from "./orch/workflow-lint.mjs";
+import { execFileSync } from "node:child_process";
 
 const HUB_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const ENGINE_BODY = "engine-"; // 엔진 본문(재사용 워크플로) 파일 이름 앞부분 — 허브에만 있다(2.16.0)
@@ -47,6 +48,22 @@ export function diffDirs(refDir, dir) {
   return { missing, extra: [...b].sort(), changed };
 }
 
+/** 저장소의 추적 파일(git ls-files). git이 아니면 폴더를 걷는다(node_modules 등 제외). */
+function trackedFiles(dir) {
+  try { return execFileSync("git", ["-C", dir, "ls-files"], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"], maxBuffer: 64 << 20 }).split("\n").filter(Boolean); }
+  catch {
+    const out = [];
+    const walk = (rel) => {
+      for (const e of fs.readdirSync(path.join(dir, rel), { withFileTypes: true })) {
+        if ([".git", "node_modules", ".next", "__pycache__", ".venv"].includes(e.name)) continue;
+        const r = rel ? `${rel}/${e.name}` : e.name;
+        if (e.isDirectory()) walk(r); else out.push(r);
+      }
+    };
+    try { walk(""); } catch { /* 없음 */ }
+    return out;
+  }
+}
 const readJson = (p) => { try { return { ok: true, v: JSON.parse(read(p)) }; } catch (e) { return { ok: false, err: exists(p) ? "JSON 형식 오류" : "없음" }; } };
 
 /**
@@ -193,6 +210,20 @@ export function checkProject(proj, dir, registry, hubRoot = HUB_ROOT) {
     else if (ar.v.version !== 1 || typeof ar.v.purpose !== "string" || !Array.isArray(ar.v.sections) || !ar.v.sections.length || !ar.v.sections.every((s, i, a) => /^\d{2}$/.test(s?.no ?? "") && (i === 0 || s.no > a[i - 1].no)) || !["00", "01"].includes(ar.v.sections[0].no)) d3.push("architecture.json 형식(version 1·purpose·섹션 번호 00 또는 01부터 오름차순) 아님");
   }
   add("D3 로드맵·구조", d3.length ? "FAIL" : "OK", d3.length ? d3.join(", ") : "형식 맞음");
+
+  // D4 구조 지도 (2.33.0): impact-map structureRoots의 모듈 폴더가 모두 architecture.json에 경로로 있는가.
+  // 새 모듈은 doc-sync가 반영 때 막고, 여기서는 원래부터 빠진 것과 규칙이 없는 프로젝트를 알린다.
+  if (!isHub) {
+    const im = readJson(path.join(dir, "docs/impact-map.json"));
+    const roots = im.ok ? structureRootsOf(im.v) : [];
+    if (!roots.length) add("D4 구조 지도", "WARN", "docs/impact-map.json에 structureRoots(모듈 폴더 glob, 예 \"app/*/\") 없음 — 새 모듈이 구조 문서에 들어갔는지 확인하지 못함(NEW_PROJECT.md 1장 3번)");
+    else {
+      const arch = exists(path.join(dir, "docs/architecture.json")) ? read(path.join(dir, "docs/architecture.json")) : "";
+      const mods = modulesOf(trackedFiles(dir), roots);
+      const miss = mods.filter((m) => !mentionsPath(arch, m));
+      add("D4 구조 지도", miss.length ? "WARN" : "OK", miss.length ? `docs/architecture.json에 없는 모듈 ${miss.length}개: ${miss.slice(0, 10).join(", ")}${miss.length > 10 ? " …" : ""} — '코드 지도' 표에 경로와 하는 일 추가` : `모듈 ${mods.length}개 모두 구조 문서에 있음`);
+    }
+  }
 
   // U1 디자인 방법론 (화면이 있는 프로젝트)
   if (proj.ui) {
