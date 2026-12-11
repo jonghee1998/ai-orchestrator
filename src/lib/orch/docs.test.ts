@@ -713,3 +713,19 @@ test("docs T2: IMPROVE_2026-12 회고 순찰 집계 버전 = 패치노트", () =
   assert.equal(notes.length, 1, "패치노트에 title '순찰 실행 수' 항목이 정확히 1개여야 함");
   assert.equal(m[1], notes[0].version, `개선 문서 회고 집계 버전(${m[1]}) ≠ 패치노트 버전(${notes[0].version})`);
 });
+
+test("docs T3: retro 순찰 집계 코드 주석 버전 = 패치노트", () => {
+  const notes = PATCH_NOTES.filter((n) => n.title.includes("순찰 실행 수"));
+  assert.equal(notes.length, 1, "패치노트에 title '순찰 실행 수' 항목이 정확히 1개여야 함");
+  const v = notes[0].version;
+  const src = lines(read("scripts/retro.mjs"));
+  const hdr = src.filter((l) => l.includes("patrol runs ("));
+  assert.equal(hdr.length, 1, `retro.mjs 'patrol runs (' 줄이 정확히 1개여야 함: ${JSON.stringify(hdr)}`);
+  assert.ok(hdr[0].includes(`patrol runs (${v})`), `retro.mjs 헤더 주석 버전 ≠ ${v}: ${hdr[0]}`);
+  const idx = src.findIndex((l) => l.includes("const patrol = await collectPatrol("));
+  assert.ok(idx > 0, "retro.mjs 에서 'const patrol = await collectPatrol(' 줄을 찾지 못함");
+  assert.ok(src[idx - 1].trim().startsWith(`// ${v}: 순찰 실행 수`), `retro.mjs 호출부 앞 주석 버전 ≠ ${v}: ${src[idx - 1]}`);
+  const tl = lines(read("scripts/retro.test.mjs")).filter((l) => l.includes(": 순찰 실행 집계"));
+  assert.equal(tl.length, 1, `retro.test.mjs ': 순찰 실행 집계' 줄이 정확히 1개여야 함: ${JSON.stringify(tl)}`);
+  assert.ok(tl[0].includes(`${v}: 순찰 실행 집계`), `retro.test.mjs 주석 버전 ≠ ${v}: ${tl[0]}`);
+});

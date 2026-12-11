@@ -563,9 +563,43 @@ const BLOCKED_CMD_RE = /(?:^|[\s`'"(])((?:[A-Z][A-Z0-9_]*=\S*\s+)+(?:npm|npx|nod
 /** Step text that points at the plan Issue body, which the implementer never receives (only goal + its own step). */
 const PLAN_BODY_REF_RE = /(이|위|아래|본|해당)\s*계획(의)?\s*(본문|설명)|계획\s*본문|확정\s*(구성|본보기)|Issue\s*본문/;
 
+/**
+ * 2.75.0: 구현 AI가 쓸 수 없는 경로. `.claude/`는 Claude Code가 자기 설정·스킬 폴더라 비대화 실행에서 쓰기를 막는다
+ * (퀀트 #384 Step 2가 `.claude/skills/…/SKILL.md` 8줄을 못 고쳐 멈춤). `.github/`·`scripts/orch/`는 PM PR 몫.
+ * 읽기는 된다 — 그래서 task 속 언급은 두고, 스텝이 바꿀 경로(paths)와 끝 조건(done_when)에 있을 때만 잡는다.
+ */
+export const IMPL_UNWRITABLE = [/^\.claude\//, ...PROTECTED_PATHS];
+/** '바뀌지 않았다'처럼 그 경로를 건드리지 말라는 끝 조건은 잡지 않는다. */
+const NO_CHANGE_RE = /바뀌지\s*않|안\s*바뀌|그대로|수정하지\s*않|건드리지\s*않|변경(이)?\s*없|unchanged|(?:가|이|은|는|에)?\s*없(?:다|음|고|어|는지)/i;
+// done_when 글에서는 `.claude/`만 본다: `.github/`·`scripts/orch/`는 "git diff에 .github/가 없다"·"CI(.github/workflows/ci.yml)"처럼
+// 수정 요구가 아닌 언급이 대부분이라(12월 계획 103개로 확인) paths에서만 잡는다.
+const UNWRITABLE_IN_TEXT_RE = /(?:^|[\s`'"(])((?:\.\/)?\.claude\/[^\s`'",)]*)/g;
+/** 경로 바로 앞이 실행·읽기 명령이면(`node scripts/orch/doc-sync.mjs`, `cat .claude/…`) 수정 요구가 아니다(#531 검수). */
+const RUN_OR_READ_BEFORE_RE = /(?:^|[\s`'"(])(?:node|npx|python3?|cat|ls)(?:\s+-{1,2}[\w-]+)*\s*$/;
+function unwritableInText(text) {
+  const t = String(text ?? "");
+  for (const m of t.matchAll(UNWRITABLE_IN_TEXT_RE)) {
+    const before = t.slice(Math.max(0, m.index - 40), m.index + m[0].length - m[1].length);
+    if (RUN_OR_READ_BEFORE_RE.test(before)) continue;
+    // 면제는 그 경로 자체를 바꾸지 말라는 절일 때만(경로 뒤 같은 절). "…SKILL.md 결과가 없다"처럼 검색 결과를 말하면 수정 요구다(#531 검수 2차).
+    const clause = t.slice(m.index + m[0].length).split(/[,，;.]|고\s/)[0];
+    if (NO_CHANGE_RE.test(clause) && !/결과/.test(clause)) continue;
+    return m[1];
+  }
+  return null;
+}
+
 export function lintPlan(plan) {
   const out = [];
   for (const s of plan?.steps ?? []) {
+    const hits = [
+      ...(s.paths ?? []).filter((x) => IMPL_UNWRITABLE.some((re) => re.test(String(x).replace(/^\.\//, "")))).map((x) => ["paths", x]),
+      ...(s.done_when ?? []).map(unwritableInText).filter(Boolean).map((x) => ["done_when", x]),
+    ];
+    if (hits.length) {
+      const [field, where] = hits[0];
+      out.push({ step: s.id, severity: "medium", body: `[자동 검사] ${field}의 \`${String(where).slice(0, 80)}\`는 구현 AI가 고칠 수 없는 경로다(\`.claude/\`는 Claude Code가 쓰기를 막고, \`.github/\`·\`scripts/orch/\`는 PM PR 몫). 그 파일을 바꾸는 일은 스텝과 done_when에서 빼고, 계획 본문에 사람(또는 PM) 할 일로 따로 적는다(퀀트 #384 재발 방지, 엔진 2.75.0).` });
+    }
     const ref = PLAN_BODY_REF_RE.exec(String(s.task ?? ""));
     if (ref) out.push({ step: s.id, severity: "medium", body: `[자동 검사] task가 '${ref[0]}'을(를) 참조한다. 구현 AI는 전체 목표와 자기 스텝 지시만 받고 계획 Issue 본문은 받지 않는다. 필요한 내용(확정안·본보기·수치)을 이 스텝 task에 직접 적어라.` });
     for (const [field, text] of [["task", s.task], ...(s.done_when ?? []).map((x) => ["done_when", x])]) {
@@ -590,7 +624,7 @@ const RULES = (step) => [
   "## 작업 규칙",
   `- 이 지시의 Step ${step.id}만 구현한다. 다음 스텝을 미리 하지 않는다.`,
   IMPL_TESTS,
-  "- `.github/`와 `scripts/orch/`는 수정하지 않는다.",
+  "- `.github/`와 `scripts/orch/`는 수정하지 않는다. `.claude/` 아래 파일(스킬·설정)은 읽기만 된다 — 쓰기는 실행 환경이 막으니, 지시가 그 파일을 고치라고 하면 다른 일을 먼저 끝내고 그 부분만 `.orch/BLOCKED.md`에 적는다(2.75.0).",
   "- git push, 브랜치 생성, PR 생성은 하지 않는다. 커밋·푸시·PR은 오케스트레이터가 한다.",
   "- 파일을 지워야 하면 `git rm <경로>`를 쓴다 (`rm`은 허용되지 않음).",
   "- 셸 명령은 `npm`·`npx`·`node`·`python3`·`ls`·`cat`·`mkdir`·`git status/diff/log/add/rm/commit`으로 시작해야 허용된다. 환경변수를 앞에 붙인 명령(`FOO=1 npm …`)이나 `env`·`bash -c`는 거부되므로, 필요하면 `package.json` scripts에 넣고 `npm run <이름>`으로 실행한다.",
