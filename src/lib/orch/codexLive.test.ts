@@ -211,3 +211,93 @@ test("withCodexLive: newer live replaces Codex numbers, keeps the engine login w
   assert.deepEqual(withCodexLive(snap, { ok: false, error: "x", needsLogin: true }), { usage: snap, codexLive: false });
   assert.equal(withCodexLive({ ...snap, codex: { ...snap.codex, checkedAt: "2026-12-05T04:00:00Z" } }, live).codexLive, false);
 });
+
+// ---------------------------------------------------------------- login 뒤 이전 결과 재사용 금지 · force 는 새로 읽음
+
+const VAR_URL = `https://api.github.com/repos/${REPO}/actions/variables/${CODEX_VAR}`;
+const loginOk = (c: Call) => {
+  if (c.url.endsWith("/deviceauth/token")) return { status: 200, json: { authorization_code: "ac", code_verifier: "cv" } };
+  if (c.url.endsWith("/oauth/token")) return { status: 200, json: { id_token: jwt(ACCOUNT), access_token: access(NOW / 1000 + 86400), refresh_token: "rt-login" } };
+  if (c.url.includes("wham")) return { status: 200, json: WHAM };
+};
+function gate() {
+  let open!: () => void;
+  const p = new Promise<void>((r) => { open = r; });
+  return { p, open };
+}
+
+test("ⓐ needsLogin cached → device login done → both normal and force calls read the new login (ok)", async () => {
+  resetCodexCacheForTest();
+  const x = fake(loginOk);
+  assert.equal((await codexLive(ENV, false, NOW, x.f))?.ok, false, "never logged in → needsLogin cached");
+  assert.deepEqual(await pollDeviceLogin("dev_1", "ABCD-1234", ENV, NOW, x.f), { ok: true, status: "done" });
+  const normal = await codexLive(ENV, false, NOW + 1000, x.f);
+  assert.equal(normal?.ok, true);
+  const forced = await codexLive(ENV, true, NOW + 2000, x.f);
+  assert.equal(forced?.ok, true);
+  assert.equal(x.calls.filter((c) => c.url.includes("wham")).length, 2, "force read again");
+  resetCodexCacheForTest();
+});
+
+test("ⓑ a read started before the login is not reused by force and does not overwrite the cache", async () => {
+  resetCodexCacheForTest();
+  const x = fake(loginOk);
+  const g = gate();
+  let hold = true;
+  const f = (async (url: string | URL, init?: RequestInit) => {
+    if (hold && String(url) === VAR_URL && (init?.method ?? "GET") === "GET") {
+      hold = false;
+      await g.p;
+      return new Response(JSON.stringify({ message: "Not Found" }), { status: 404 }); // value before the login: none
+    }
+    return x.f(url, init);
+  }) as typeof fetch;
+  const before = codexLive(ENV, false, NOW, f);
+  await new Promise((r) => setImmediate(r));
+  assert.deepEqual(await pollDeviceLogin("dev_1", "ABCD-1234", ENV, NOW, f), { ok: true, status: "done" });
+  const forced = codexLive(ENV, true, NOW + 1000, f);
+  g.open();
+  const old = await before;
+  assert.equal(old?.ok, false);
+  assert.equal(old && !old.ok && old.needsLogin, true);
+  const fresh = await forced;
+  assert.equal(fresh?.ok, true, "force did not return the pre-login read");
+  const wham = x.calls.filter((c) => c.url.includes("wham")).length;
+  const later = await codexLive(ENV, false, NOW + 2000, f);
+  assert.equal(later?.ok, true, "old read did not overwrite the cache");
+  assert.equal(x.calls.filter((c) => c.url.includes("wham")).length, wham, "served from the force read's cache");
+  resetCodexCacheForTest();
+});
+
+test("ⓒ another instance logged in (variable changed only): normal call keeps the cache, force reads ok", async () => {
+  resetCodexCacheForTest();
+  const x = fake((c) => (c.url.includes("wham") ? { status: 200, json: WHAM } : undefined));
+  assert.equal((await codexLive(ENV, false, NOW, x.f))?.ok, false);
+  x.stored = seal(auth({ refreshToken: "rt-other-instance" }), ENV);
+  assert.equal((await codexLive(ENV, false, NOW + 1000, x.f))?.ok, false, "cached value within 60 s");
+  assert.equal((await codexLive(ENV, true, NOW + 2000, x.f))?.ok, true);
+  resetCodexCacheForTest();
+});
+
+test("ⓓ concurrent force ×2 + normal ×1 with a refresh due → one token refresh, at most one read at a time", async () => {
+  resetCodexCacheForTest();
+  let refreshes = 0, active = 0, peak = 0;
+  const x = fake((c) => {
+    if (c.url.endsWith("/oauth/token")) { refreshes++; return { status: 200, json: { access_token: access(NOW / 1000 + 86400, "n"), refresh_token: "rt-n" } }; }
+    if (c.url.includes("wham")) return { status: 200, json: WHAM };
+  });
+  const f = (async (url: string | URL, init?: RequestInit) => {
+    const s = String(url);
+    if (s === VAR_URL && (init?.method ?? "GET") === "GET") { active++; peak = Math.max(peak, active); }
+    await new Promise((r) => setTimeout(r, 2));
+    const r = await x.f(url, init);
+    if (s.includes("wham")) active--;
+    return r;
+  }) as typeof fetch;
+  x.stored = seal(auth({ accessToken: access(NOW / 1000 + 1) }), ENV);
+  const rs = await Promise.all([codexLive(ENV, true, NOW, f), codexLive(ENV, true, NOW, f), codexLive(ENV, false, NOW, f)]);
+  assert.ok(rs.every((r) => r?.ok === true));
+  assert.equal(refreshes, 1);
+  assert.equal(peak, 1);
+  resetCodexCacheForTest();
+});

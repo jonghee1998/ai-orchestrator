@@ -224,6 +224,7 @@ GitHub 저장소 **Settings → Secrets and variables → Actions → Variables*
 
 - 상황판 스위치는 4장의 저장소 변수를 등록된 모든 저장소에 저장하고 저장소마다 엔진을 바로 깨웁니다(한 저장소가 실패해도 나머지는 계속, 실패한 저장소는 따로 표시). 그래서 대기 작업이 다음 순찰(매시 7·27·47분)을 기다리지 않고 이어집니다.
 - 상황판이 꺼져 있거나 고장 나도 엔진은 GitHub 변수만 보고 움직입니다.
+- 상황판 GitHub 조회는 저장소별 60초 캐시. 쓰기 직후 그 화면과 프로젝트 탭 새로고침은 바로 읽음(Codex 로그인 직후 연결 상태 포함). 서버 인스턴스가 여러 개면 다른 화면의 자동 갱신은 최대 60초 늦을 수 있음. 일부 조회가 실패한 결과는 캐시하지 않음
 - 서버 설정(Vercel): `ORCH_REPOS`(보여줄 저장소, 쉼표 구분), `ORCH_GITHUB_TOKEN`(해당 저장소 Issues 읽기, Variables 읽기·쓰기, Actions 읽기·쓰기, **등록 저장소 Contents 읽기(docs/architecture.json)** — roadmap.json·patchnotes.json도 같은 권한). 토큰이 없으면 읽기만 됩니다.
   - 프로젝트 카드 '대시보드 열기' 주소는 `ORCH_APP_URLS` → 그 저장소 `roadmap.json`의 `app` → **저장소 Website(About → Website)** 순서로 찾아요. 보통은 첫 운영 배포 뒤 PM이 저장소 Website에 운영 주소를 넣는 것으로 끝나요(NEW_PROJECT 1장 11번, `check-projects` A1이 확인).
   - `ORCH_APP_URLS`(선택): 프로젝트 카드 '대시보드 열기' 주소, 쉼표 구분 `owner/repo=라벨|https://주소`(라벨 생략 가능, 예: `owner/repo=가계부|https://app.example.invalid`). 공개 저장소는 운영 주소를 `roadmap.json` 대신 여기에 둡니다. `https://`만 받고, 상황판 자기 저장소 항목은 무시합니다.

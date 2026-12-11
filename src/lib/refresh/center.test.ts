@@ -58,6 +58,36 @@ test("sharedGet dedupes concurrent identical GETs, separates tokens/paths, and d
   assert.ok(seen.every((s) => s.includes("|")));
 });
 
+test("sharedGet join:false never joins an in-flight GET and is never joined by default calls", async () => {
+  let n = 0; const releases: Array<() => void> = [];
+  const f = async () => { const k = ++n; await new Promise<void>((r) => releases.push(r)); return { status: 200, json: async () => ({ k }) }; };
+  const g = createSharedGet(f as never);
+  const a = g("/api/orch", "t");
+  const b = g("/api/orch", "t", { join: false });
+  await tick();
+  assert.equal(n, 2, "join:false fetched again while a GET was in flight");
+  assert.notEqual(a, b);
+  const c = g("/api/orch", "t");
+  assert.equal(c, a, "default call joins the original in-flight GET, not the join:false one");
+  await tick(); assert.equal(n, 2);
+  const d = g("/api/orch", "t", { join: false }); await tick();
+  assert.equal(n, 3); assert.notEqual(d, a); assert.notEqual(d, b);
+  releases.forEach((r) => r());
+  const [ra, rb, rc, rd] = await Promise.all([a, b, c, d]);
+  assert.deepEqual([ra.body, rb.body, rc.body, rd.body], [{ k: 1 }, { k: 2 }, { k: 1 }, { k: 3 }]);
+});
+
+test("sharedGet: with only a join:false GET in flight, a default call fetches on its own", async () => {
+  let n = 0; const releases: Array<() => void> = [];
+  const f = async () => { n++; await new Promise<void>((r) => releases.push(r)); return { status: 200, json: async () => ({ n }) }; };
+  const g = createSharedGet(f as never);
+  const fresh = g("/x", "t", { join: false }); await tick();
+  const plain = g("/x", "t"); await tick();
+  assert.equal(n, 2); assert.notEqual(plain, fresh);
+  assert.equal(g("/x", "t"), plain, "later default calls join the default one");
+  releases.forEach((r) => r()); await Promise.all([fresh, plain]);
+});
+
 test("sharedGet: rejected fetch clears pending so next call retries", async () => {
   let n = 0; const g = createSharedGet((async () => { n++; if (n === 1) throw new Error("net"); return { status: 200, json: async () => ({}) }; }) as never);
   await assert.rejects(g("/x", "t")); await g("/x", "t"); assert.equal(n, 2);

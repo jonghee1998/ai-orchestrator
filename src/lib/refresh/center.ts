@@ -45,18 +45,25 @@ export function createRefreshCenter(now: () => number = Date.now) {
 export type SharedResponse = { status: number; body: unknown };
 type FetchLike = (input: string, init: { cache: "no-store"; credentials: "same-origin"; headers: Record<string, string> }) => Promise<{ status: number; json: () => Promise<unknown> }>;
 
-/** 같은 경로·토큰의 동시 GET 을 하나로 합친다. 완료 후에는 캐시하지 않으므로 매 호출이 신선한 재검증이다. */
+/** 같은 경로·토큰의 동시 GET 을 하나로 합친다. 완료 후에는 캐시하지 않으므로 매 호출이 신선한 재검증이다.
+ *  opts.join === false 면 진행 중 GET 에 합류하지도, 자기를 합류 대상으로 등록하지도 않고 항상 새로 요청한다
+ *  (새로고침·쓰기 직후 재조회가 다른 로더의 오래된 GET 을 받지 않게). */
 export function createSharedGet(fetchFn: FetchLike) {
   const pending = new Map<string, Promise<SharedResponse>>();
-  return function sharedGet(path: string, token: string): Promise<SharedResponse> {
+  return function sharedGet(path: string, token: string, opts?: { join?: boolean }): Promise<SharedResponse> {
+    const join = opts?.join !== false;
     const k = `${path}\u0000${token}`;
-    const hit = pending.get(k);
-    if (hit) return hit;
-    const p = (async () => {
+    if (join) {
+      const hit = pending.get(k);
+      if (hit) return hit;
+    }
+    const run = (async () => {
       const r = await fetchFn(path, { cache: "no-store", credentials: "same-origin", headers: tokenHeaders(token) });
       const body = await r.json().catch(() => null);
       return { status: r.status, body };
-    })().finally(() => { pending.delete(k); });
+    })();
+    if (!join) return run;
+    const p = run.finally(() => { if (pending.get(k) === p) pending.delete(k); });
     pending.set(k, p);
     return p;
   };
