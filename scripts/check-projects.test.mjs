@@ -184,3 +184,17 @@ test("U2: 화면 스크립트가 import하는 코드(와 그 import)도 건너�
   assert.match(r["U2 화면 건너뛰기"].text, /lib\/b\.mjs\(lib\/a\.mjs, lib\/b\.mjs\)/);
   assert.doesNotMatch(r["U2 화면 건너뛰기"].text, /OTHER/, "import한 코드가 읽는 데이터 파일은 세지 않음");
 });
+
+test("pull_request_target으로 깨어나는 워크플로가 있으면 E2 FAIL (공개 저장소에서 2026-12-02부터 막힘)", () => {
+  const d = makeProject();
+  fs.writeFileSync(path.join(d, ".github/workflows/own.yml"), "name: own\non:\n  pull_request_target:\n    types: [closed]\njobs: {}\n");
+  let r = byId(checkProject(PROJ, d, reg));
+  assert.equal(r["E2 워크플로"].level, "FAIL");
+  assert.match(r["E2 워크플로"].text, /pull_request_target 씀 own\.yml/);
+  fs.writeFileSync(path.join(d, ".github/workflows/own.yml"), "name: own\non: [push, pull_request_target]\njobs: {}\n");
+  assert.match(byId(checkProject(PROJ, d, reg))["E2 워크플로"].text, /pull_request_target 씀 own\.yml/);
+  // 주석이나 if 조건 속 이름은 트리거가 아님
+  fs.writeFileSync(path.join(d, ".github/workflows/own.yml"), "name: own\non:\n  # pull_request_target: 막힘\n  push:\njobs:\n  a:\n    if: github.event_name == 'pull_request_target'\n");
+  r = byId(checkProject(PROJ, d, reg));
+  assert.equal(r["E2 워크플로"].level, "OK");
+});

@@ -211,3 +211,10 @@ _작성: 2026-12-11 PM(Claude). 근거: 구조 진단 문서(2026-12-11), 회고
 - 새 프로젝트마다 Vercel 서버 설정 `ORCH_REPOS`를 고쳐야 상황판에 보였다. 등록부 `docs/projects.json`과 같은 목록을 두 곳에 적는 구조라 하나를 빼먹기 쉬웠다.
 - 상황판이 빌드에 묶인 등록부를 읽어 `ORCH_REPOS`에 더한다(`src/lib/orch/registry.ts` `dashboardRepos`). 등록부는 PR로만 바뀌므로 허용 목록의 출처가 검토된 커밋이다. `ORCH_REPOS`는 선택, `ORCH_REGISTRY=off`는 화면 테스트 가짜 저장소용.
 - 재발 방지: `model.test` — 실제 등록부의 모든 프로젝트가 목록에 들어가는지, `src/app` API가 `configuredRepos`를 직접 불러 등록부를 빼먹지 않는지.
+
+## pull_request_target 빼기 (2026-12-11)
+
+- GitHub이 2026-12-02부터 공개 저장소의 `pull_request_target`을 기본으로 막았다. 모든 저장소가 공개라 `orchestrator`(최종 PR 닫힘)·`pm-merge`(`orch:pm` 라벨)가 이 이벤트로 깰 때마다 startup_failure만 남았다(12-03부터 허브 44건 등).
+- 저장소마다 정책으로 다시 허용하는 대신 엔진이 이 이벤트를 쓰지 않게 했다. 새 프로젝트마다 설정할 일이 하나 줄고, 같은 저장소 PR이라도 PR 쪽 이벤트에 비밀값을 주지 않는다.
+- 잃는 것: 최종 PR을 반영 없이 닫으면 바로가 아니라 다음 순찰(20분 안)에 취소된다. 반영은 push(main)로 바로, PM PR은 CI 완료·Codex 댓글·순찰(G3)로 그대로.
+- 재발 방지: `engine-callers.test`(허브 워크플로 전부), `check-projects` E2(프로젝트 워크플로 전부, 엔진 밖 파일 포함).

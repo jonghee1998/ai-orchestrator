@@ -58,13 +58,14 @@ _마지막 갱신: 2026-12-11 (KST)_
 - ai-orchestrator 로드맵: setup 0.1~0.20 모두 done/na. 확장 6.1~6.5 는 사용자가 요청할 때만 계획한다(na). 그래서 이 저장소는 사용자 요청이나 검수 지적이 없으면 자동 다음 계획에서 고를 로드맵 일이 없다. 남은 일은 아래 다음 할 일을 따른다.
 - 등록 프로젝트(`docs/projects.json` — 상황판도 이 목록을 읽음, 2026-12-11): <!-- gen:projects -->`jonghee1998/ai-orchestrator`, `jonghee1998/Personal-dashboard`, `jonghee1998/Quant-Auto-Trade`, `jonghee1998/ai-teaching`<!-- /gen:projects --> (`ai-teaching`은 2026-12-04 추가). 연결 판정 기록도 그 파일에 있다. <!-- gen:connection -->연결 판정(check-projects C1): 실행 기록 4/4곳, 제어 기록 0/4곳, 제어 미확인 4곳, C1 ⚠️<!-- /gen:connection --> (제어 = 스위치 전체 일시정지·재개 시험).
 - 2026-11-24: `plan-review.mjs`가 정규화된 계획의 `null` 필드(`model: null`)를 감사 프롬프트에 그대로 보여 줘서 Codex가 매번 'high' 오탐을 냈다. 프롬프트에서 `null` 필드를 빼도록 고쳤다(이 커밋).
-- 2026-11-24: 엔진에 `pull_request_target: closed`를 추가했다(#324, Personal-dashboard #21). orch/* PR을 사용자가 Merge하거나 닫으면 순찰을 기다리지 않고 바로 완료·취소 처리한다. 순찰은 7·27·47분으로 옮겼다. GitHub가 정기 실행을 자주 건너뛰기 때문이다(이 저장소는 하루 약 4회). Personal-dashboard #20 Merge 2초 뒤 완료되는 것을 확인했다.
+- 2026-11-24: 엔진에 `pull_request_target: closed`를 추가했다(#324, Personal-dashboard #21). orch/* PR을 사용자가 Merge하거나 닫으면 순찰을 기다리지 않고 바로 완료·취소 처리한다. 순찰은 7·27·47분으로 옮겼다. GitHub가 정기 실행을 자주 건너뛰기 때문이다(이 저장소는 하루 약 4회). Personal-dashboard #20 Merge 2초 뒤 완료되는 것을 확인했다. → 2026-12-11 뺐다: 공개 저장소에서 2026-12-02부터 GitHub이 이 이벤트를 막아 12-03부터 모든 저장소에서 startup_failure만 났다. 반영은 push(main)가 바로, 반영 없는 닫힘은 순찰이 챙긴다.
 - Personal-dashboard #15(5단계 전반)가 끝났다(#20 반영).
 - Personal-dashboard 5단계(CI Postgres로 개발 DB 검증 대체)·6단계(수신 API 재설계)는 그 저장소에서 끝났다(로드맵 1~12단계 done): https://github.com/jonghee1998/Personal-dashboard/blob/main/docs/roadmap.json
 - 사용량: Claude 7일 구간 소모가 빠르다(하루 약 20%). Codex는 여유가 있다.
 - Supabase 무료 플랜은 계정 전체에서 활성 프로젝트 2개까지다. 지금 활성: ai-orchestrator(Personal-os 조직), Personal-dashboard 운영. 개발용 프로젝트는 일시정지 상태다.
 
 ## 장애·원인
+- 2026-12-11: 허브·3개 프로젝트·시험장의 `orchestrator`·`pm-merge`가 `pull_request_target`으로 깰 때마다 startup_failure(2026-12-03부터, 11-27까지는 성공). 원인: GitHub이 2026-12-02부터 공개 저장소의 `pull_request_target`을 기본으로 막음(github.blog changelog 2026-11-02). 다른 경로(push·CI 완료·댓글·순찰)가 대신 돌아 반영은 됐지만 실패 기록만 쌓였고 아무도 못 봄. 조치: 호출 파일에서 이 이벤트를 뺌. 재발 방지: `engine-callers.test`(허브 워크플로에 이 트리거 없음), `check-projects` E2(어느 저장소든 이 트리거를 쓰면 ❌).
 - 2026-12-01: Quant-Auto-Trade #186 최종 PR #193이 main과 `docs/DATA_SOURCES.md`에서 충돌해 중단 → 원인: run 도중 다른 PR이 같은 문서 줄을 바꿈(문서 갱신이 같은 작업에 묶이지 않음). 조치: PM이 병합 해결 후 `orch:go`. 재발 방지: ORCH_MANUAL 11장(구조 변경 = 한 작업) + CI `doc-sync`.
 - 2026-12-01: Quant-Auto-Trade 엔진 밖 AI 워크플로(`brief`·`lab-fable`·`lab-idea`)가 전체 일시정지·Opus OFF·시간대를 무시 → 원인: 스위치 판정이 엔진 안에만 있었음. 조치: 공통 관문 `scripts/orch/gate.mjs`, `check-projects.mjs` E4가 감시.
 
