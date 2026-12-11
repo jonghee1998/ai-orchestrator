@@ -110,7 +110,7 @@ export function claudePrompt({ repo, facts, parked = [] }) {
     "- 계획 JSON 형식(엔진이 이 키만 읽는다): {\"phase\":\"9\",\"goal\":\"한 문장 목표\",\"context\":\"공통 맥락\",\"max_retries\":2,\"steps\":[{\"id\":1,\"title\":\"…\",\"task\":\"…\",\"done_when\":[\"기계로 확인할 기준\"],\"stop_if\":[\"…\"],\"paths\":[\"src/a/\"],\"needs\":[]}]}. id 는 1부터 차례로, done_when 은 1개 이상. 모든 스텝에 paths(그 스텝이 바꿀 파일·폴더, 테스트·문서 포함)와 needs(먼저 끝나야 하는 스텝 id 목록, 기다릴 것이 없으면 [])를 반드시 적는다. 엔진은 paths 가 안 겹치고 서로 기다리지 않는 스텝을 동시에 진행한다(ORCH_PARALLEL≥2). 같은 파일(공용 타입·설정·package.json·문서 목차)을 바꾸는 스텝, 앞 스텝 결과를 쓰는 스텝은 needs 로 잇는다. 다른 이름(목표·plan 감싸기 등)을 쓰지 않는다. 기존 [plan] Issue 의 JSON 을 열어 보고 같은 모양으로 쓴다.",
     "- 로드맵 단계가 모두 끝났고 인수인계·검수 지적에도 AI 가 할 일이 없거나, 남은 일이 사람만 할 수 있는 일·PM PR 몫뿐이면 계획을 쓰지 않는다.",
     "## 결과 (해당하는 것만 쓴다)",
-    "1. 계획을 쓸 때: `.orch/NEXT_PLAN.md` — 첫 줄은 Issue 제목(`[plan] ` 로 시작), 빈 줄 뒤 본문(한두 문단 설명 + ```json 계획 블록 하나. 다른 JSON 예시는 ```text 로 쓴다).",
+    "1. 계획을 쓸 때: `.orch/NEXT_PLAN.md` — 첫 줄은 Issue 제목(`[plan] ` 로 시작, 120자 이하 — 넘으면 엔진이 줄임), 빈 줄 뒤 본문(한두 문단 설명 + ```json 계획 블록 하나. 다른 JSON 예시는 ```text 로 쓴다).",
     "2. 계획을 쓰지 않을 때: `.orch/NEXT_NONE.md` — 이유 한두 줄.",
     "3. 사람 할 일이 있으면: `.orch/HUMAN_TODO.md` — 한 줄에 하나, '- ' 로 시작, 무엇을 어디서(링크) 하는지 쉬운 말로.",
   ].join("\n\n");
@@ -122,8 +122,11 @@ export function parseNextPlan(text) {
   if (!s) return { ok: false, error: "비어 있음" };
   const nl = s.indexOf("\n");
   const title = (nl < 0 ? s : s.slice(0, nl)).trim();
-  if (!/^\[plan\] \S/.test(title) || title.length > 120) return { ok: false, error: "제목이 '[plan] …' 형식이 아님" };
+  if (!/^\[plan\] \S/.test(title)) return { ok: false, error: "제목이 '[plan] …' 형식이 아님" };
   let body = nl < 0 ? "" : s.slice(nl + 1).trim();
+  // 2.82.2: 제목이 길기만 하면 버리지 않고 줄인다(전체 제목은 본문 첫 줄에). 전에는 3분 걸려 쓴 계획을 버리고 1시간 쉬었다(퀀트 12-11 23:09).
+  const short = shortTitle(title);
+  if (short !== title) body = `**전체 제목:** ${title.slice("[plan] ".length)}\n\n${body}`;
   let p = C.parsePlan(body);
   if (!p.ok) {
     // The body may quote other JSON (an API payload, a sample) before the plan. Use the block that is a valid plan and
@@ -136,7 +139,17 @@ export function parseNextPlan(text) {
     }
   }
   if (!p.ok) return { ok: false, error: p.error };
-  return { ok: true, title, body, plan: p.plan };
+  return { ok: true, title: short, body, plan: p.plan };
+}
+
+/** 2.82.2: Issue 제목 길이 상한. 넘으면 마지막 띄어쓰기에서 자르고 '…'를 붙인다. */
+export const TITLE_MAX = 120;
+export function shortTitle(title) {
+  const t = String(title ?? "");
+  if (t.length <= TITLE_MAX) return t;
+  const cut = t.slice(0, TITLE_MAX - 1);
+  const at = cut.lastIndexOf(" ");
+  return `${(at > 20 ? cut.slice(0, at) : cut).trimEnd()}…`;
 }
 
 /** Merge new human to-do lines into the orch:human Issue body (dedupe, keep done ones), and set the state marker. */
