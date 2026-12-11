@@ -336,7 +336,7 @@ test("docs O: 엔진 대기열 PR-A~C는 2.17.0 Codex 잠금으로 대체 완료
   // (b) 현재 상태에 대체 완료 줄이 정확히 1개
   const cur = section(handoff, "## 현재 상태", "## ");
   assert.ok(cur, "PM_HANDOFF '## 현재 상태' 절을 찾지 못함");
-  const done = lines(cur).filter((l) => l.trimStart().startsWith("- 엔진 대기열 PR-A~C: "));
+  const done = lines(cur).filter((l) => l.startsWith("- 엔진 대기열 PR-A~C: "));
   assert.equal(done.length, 1, `'- 엔진 대기열 PR-A~C: ' 줄은 정확히 1개 (현재 ${done.length})`);
   for (const w of ["2.17.0", "#475", "refs/orch-lock/codex", "ENGINE_QUEUE_PLAN.md"]) {
     assert.ok(done[0].includes(w), `대체 완료 줄에 '${w}' 없음`);
