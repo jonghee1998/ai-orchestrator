@@ -40,6 +40,7 @@ export const RULES = Object.freeze([
   { id: "R13", status: "awaiting_merge·finalizing", when: "최종 PR이 반영 없이 닫힘", then: "취소" },
   { id: "R14", status: "reviewing", when: `스텝 PR이 합쳐졌는데 ${TIMERS.recoverMergedMin}분째 '검수 중'`, then: "통과 마무리(다음 스텝으로)" },
   { id: "R15", status: "blocked", when: "중단 때 관문(일시정지·작업 시간대·자동 모드)이 닫혀 PM 진단을 못 불렀고 지금은 열림(중단당 한 번)", then: "PM 진단(pm-unblock) 부르기" },
+  { id: "L1", status: "레인", when: "병렬 run(2.23.0)인데 진행 중인 레인이 없고 끝나지도 않음", then: "다음 스텝 시작 또는 최종 PR" },
   { id: "P", status: "blocked", when: `중단된 지 ${TIMERS.parkMin}분`, then: "사람 판단 대기 — 다음 계획·순찰을 막지 않음" },
   { id: "G1", status: "-", when: "자동 모드, 진행 중인 run 없음", then: "기다리던 계획 시작" },
   { id: "G2", status: "-", when: "자동 모드, 진행 중인 run과 열린 계획 없음", then: "다음 계획 쓰기(plan-next)" },
@@ -151,6 +152,15 @@ export const finalSyncOverdue = (syncAt, nowMs = Date.now()) => minutesSince(syn
 
 /** P: 중단된 run이 사람 판단 대기로 넘어갔나(blockedAt이 없던 예전 run은 updatedAt). */
 export const parkedSince = (st, nowMs = Date.now()) => minutesSince(st?.blockedAt ?? st?.updatedAt, nowMs) >= TIMERS.parkMin;
+
+/**
+ * L1(2.23.0): 병렬 run(`st.lanes`가 있음)인데 진행 중인 레인이 하나도 없고 run이 끝나거나 멈추지도 않았으면
+ * 다음 스텝을 열거나 최종 PR로 넘어가야 한다(레인 통과와 다음 스텝 시작 사이에서 실행이 끊긴 경우).
+ */
+export const LANE_HALTED = ["blocked", "cancelled", "done", "finalizing", "awaiting_merge", "rechecking"];
+export function laneIdle(st) {
+  return !!st?.lanes && typeof st.lanes === "object" && !Object.keys(st.lanes).length && !LANE_HALTED.includes(st.status);
+}
 
 /**
  * 저장소 전체 규칙(G1·G2). active: 사람 판단 대기가 아닌 진행 중 run이 있음.

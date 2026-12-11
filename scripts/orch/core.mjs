@@ -46,6 +46,7 @@ export function parsePlan(body) {
 
 const isStr = (v) => typeof v === "string" && v.trim().length > 0;
 const isStrArr = (v) => Array.isArray(v) && v.every(isStr);
+const isPathStr = (v) => isStr(v) && v.length <= 200 && !v.trim().startsWith("/") && !/(^|\/)\.\.(\/|$)/.test(v);
 const isModel = (v) => typeof v === "string" && /^[a-z0-9][a-z0-9.\-]{0,63}$/.test(v);
 
 export function validatePlan(p) {
@@ -63,6 +64,13 @@ export function validatePlan(p) {
     if (!isStrArr(s.done_when) || s.done_when.length === 0) return err(`${at}.done_when이 비어 있습니다.`);
     if (s.stop_if !== undefined && !Array.isArray(s.stop_if)) return err(`${at}.stop_if는 배열이어야 합니다.`);
     if (s.stop_if && !isStrArr(s.stop_if)) return err(`${at}.stop_if에 빈 항목이 있습니다.`);
+    // 2.23.0 (S7): 동시 실행용 선택 필드. paths = 이 스텝이 바꿀 경로(저장소 기준 접두), needs = 먼저 끝나야 하는 앞 스텝 id.
+    if (s.paths !== undefined && !(Array.isArray(s.paths) && s.paths.length > 0 && s.paths.length <= 20 && s.paths.every(isPathStr))) {
+      return err(`${at}.paths는 이 스텝이 바꿀 경로(저장소 기준, 예: "src/lib/foo/") 배열입니다. 절대 경로·'..'는 쓸 수 없습니다.`);
+    }
+    if (s.needs !== undefined && !(Array.isArray(s.needs) && s.needs.length <= MAX_STEPS && s.needs.every((x) => Number.isInteger(x) && x >= 1 && x < s.id))) {
+      return err(`${at}.needs는 이 스텝보다 앞선 스텝 id 배열입니다(없으면 바로 앞 스텝 하나).`);
+    }
   }
   const maxRetries = p.max_retries ?? DEFAULT_MAX_RETRIES;
   if (!Number.isInteger(maxRetries) || maxRetries < 0 || maxRetries > 3) return err("max_retries는 0~3 정수입니다.");
@@ -91,9 +99,77 @@ export function validatePlan(p) {
         done_when: s.done_when.map((x) => x.trim()),
         stop_if: (s.stop_if ?? []).map((x) => x.trim()),
         model: s.model ?? null,
+        // 있을 때만 넣는다(after와 같은 이유: 이 필드 없는 기존 계획의 해시를 바꾸지 않음). needs: []는 '기다릴 스텝 없음'이라 남긴다.
+        ...(s.paths?.length ? { paths: s.paths.map((x) => x.trim()) } : {}),
+        ...(s.needs !== undefined ? { needs: [...new Set(s.needs)].sort((a, b) => a - b) } : {}),
       })),
     },
   };
+}
+
+// ---------------------------------------------------------------- parallel steps (2.23.0, S7)
+//
+// 서로 다른 경로를 바꾸는 스텝을 같은 run 안에서 동시에 구현·검수한다. 기본은 꺼짐(ORCH_PARALLEL 1). 켜져 있어도
+// 계획에 paths가 있는 스텝 쌍이 동시에 돌 수 있을 때만 run 시작 때 '레인' 모드가 된다(main.mjs).
+
+/** 동시 실행 상한(ORCH_PARALLEL, 기본 1 = 끔, 최대 4). */
+export function parallelCap(e = {}) {
+  const n = Number(String(e.ORCH_PARALLEL ?? "").trim());
+  return Number.isInteger(n) && n >= 1 ? Math.min(n, 4) : 1;
+}
+
+/** 스텝이 기다릴 앞 스텝. needs를 적지 않으면 바로 앞 스텝 하나(지금처럼 순서대로). */
+export const stepNeeds = (step) => step.needs ?? (step.id > 1 ? [step.id - 1] : []);
+
+const normPath = (p) => String(p).trim().replace(/^\.\//, "").replace(/(\/\*\*?)+$/, "").replace(/\/+$/, "");
+
+/** 두 경로 목록이 겹치나. 접두(폴더 경계) 비교, glob 문자가 중간에 있거나 빈 경로면 판단하지 않고 겹친다고 본다. */
+export function pathsOverlap(a, b) {
+  for (const x0 of a ?? []) {
+    for (const y0 of b ?? []) {
+      const x = normPath(x0), y = normPath(y0);
+      if (/[*?[\]{}]/.test(x + y) || !x || !y) return true;
+      if (x === y || x.startsWith(`${y}/`) || y.startsWith(`${x}/`)) return true;
+    }
+  }
+  return false;
+}
+
+function needsClosure(plan, id, seen = new Set()) {
+  const step = plan.steps.find((s) => s.id === id);
+  for (const d of step ? stepNeeds(step) : []) if (!seen.has(d)) { seen.add(d); needsClosure(plan, d, seen); }
+  return seen;
+}
+
+/** run 시작 때: 레인 모드로 돌릴 계획인가 — 상한 2 이상이고, paths가 겹치지 않고 서로 기다리지 않는 스텝 쌍이 있다. */
+export function parallelPlan(plan, cap) {
+  if (cap < 2) return false;
+  const withPaths = plan.steps.filter((s) => s.paths?.length);
+  for (const a of withPaths) {
+    for (const b of withPaths) {
+      if (a.id >= b.id || pathsOverlap(a.paths, b.paths)) continue;
+      if (!needsClosure(plan, b.id).has(a.id)) return true;
+    }
+  }
+  return false;
+}
+
+/**
+ * 지금 새로 시작할 스텝 id. needs가 모두 통과했고, 다른 진행 중 스텝이 있으면 양쪽 모두 paths가 있고 겹치지 않을 때만,
+ * 진행 중 수 + 새로 시작하는 수가 상한(cap)을 넘지 않게. passed: {stepId: prNumber}, running: 진행 중 스텝 id.
+ */
+export function readySteps(plan, { passed = {}, running = [], cap = 1 } = {}) {
+  const active = plan.steps.filter((s) => running.includes(s.id));
+  const out = [];
+  for (const s of plan.steps) {
+    if (active.length + out.length >= cap) break;
+    if (passed[s.id] || running.includes(s.id)) continue;
+    if (!stepNeeds(s).every((d) => passed[d])) continue;
+    const others = [...active, ...out];
+    if (others.length && (!s.paths?.length || others.some((o) => !o.paths?.length || pathsOverlap(o.paths, s.paths)))) continue;
+    out.push(s);
+  }
+  return out.map((s) => s.id);
 }
 
 // ---------------------------------------------------------------- model selection
@@ -497,13 +573,24 @@ const stepBlock = (plan, step) => [
   step.stop_if.length ? `## 중단 조건 (stop_if)\n${step.stop_if.map((x) => `- ${x}`).join("\n")}` : "",
 ];
 
-export function implementPrompt(plan, stepId) {
+/**
+ * lanes (2.23.0, 동시 실행 run): { passed: 통과한 스텝 id, concurrent: 같은 run에서 동시에 진행 중인 다른 스텝 id }.
+ * 동시 실행이면 '이전 스텝'은 id 순서가 아니라 실제로 통과해 run 브랜치에 들어간 스텝이다.
+ */
+export function implementPrompt(plan, stepId, lanes = null) {
   const step = plan.steps.find((s) => s.id === stepId);
-  const done = plan.steps.filter((s) => s.id < stepId).map((s) => `- Step ${s.id}. ${s.title} (완료, 이미 코드에 반영됨)`);
+  const isDone = lanes ? (s) => (lanes.passed ?? []).includes(s.id) : (s) => s.id < stepId;
+  const done = plan.steps.filter(isDone).map((s) => `- Step ${s.id}. ${s.title} (완료, 이미 코드에 반영됨)`);
+  const others = lanes ? plan.steps.filter((s) => (lanes.concurrent ?? []).includes(s.id)) : [];
+  const parallel = others.length
+    ? `## 동시에 진행 중인 스텝\n${others.map((s) => `- Step ${s.id}. ${s.title} — 경로: ${(s.paths ?? []).join(", ")}`).join("\n")}\n` +
+      `위 경로는 다른 스텝이 지금 바꾸고 있다. 건드리지 않는다.${step.paths?.length ? ` 이 스텝은 ${step.paths.join(", ")} 안에서 작업한다(꼭 필요한 공용 파일은 최소한으로).` : ""}`
+    : "";
   return [
     "너는 이 저장소의 개발자다. 아래 스텝 하나를 구현한다.",
     ...stepBlock(plan, step),
     done.length ? `## 이전 스텝\n${done.join("\n")}` : "",
+    parallel,
     ...RULES(step),
   ].filter(Boolean).join("\n\n");
 }

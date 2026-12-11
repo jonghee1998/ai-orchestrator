@@ -4,7 +4,7 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { TIMERS, RULES, CATCH_ACTS, needs, reconcile, reconcileRepo, planOpen, recoverMergedDue, finalSyncOverdue, parkedSince } from "./reconcile.mjs";
+import { TIMERS, RULES, CATCH_ACTS, needs, reconcile, reconcileRepo, planOpen, recoverMergedDue, finalSyncOverdue, parkedSince, laneIdle, LANE_HALTED } from "./reconcile.mjs";
 import * as C from "./core.mjs";
 
 const HUB = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..");
@@ -101,6 +101,13 @@ const CASES = {
           assert.deepEqual(run({ ...st, blockKind: "final" }, {}, { unblockOpen: true }), [], "최종 PR 문제는 사람 몫");
           assert.deepEqual(run({ status: "blocked", blockKind: "work", updatedAt: ago(999) }, {}, { unblockOpen: true }), [], "2.21.0 전에 중단된 run은 깨우지 않음");
         }],
+  L1: [() => assert.equal(laneIdle({ status: "reviewing", lanes: {} }), true, "레인이 다 끝났는데 다음 스텝·최종 PR이 안 열림"),
+       () => {
+         assert.equal(laneIdle({ status: "implementing", lanes: { 2: { status: "implementing" } } }), false, "진행 중인 레인 있음");
+         assert.equal(laneIdle({ status: "implementing", lanes: null }), false, "순차 run");
+         assert.equal(laneIdle({ status: "implementing" }), false, "순차 run(예전 상태)");
+         for (const status of LANE_HALTED) assert.equal(laneIdle({ status, lanes: {} }), false, `${status}는 건드리지 않음`);
+       }],
   G3: [() => assert.deepEqual(rules(reconcileRepo({ auto: false, active: true, pmPrs: 1 })), ["G3:pmMerge"], "자동 모드와 무관"),
        () => assert.deepEqual(reconcileRepo({ auto: false, active: true, pmPrs: 0 }), [])],
   G2: [() => assert.equal(planOpen([{ title: "[plan] a" }], () => true), false, "사람 판단 대기 계획만 있으면 plan-next를 부름"),

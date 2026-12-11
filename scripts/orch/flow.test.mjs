@@ -109,6 +109,7 @@ function fakeGitHub() {
     }
     if ((m = /^\/pulls\/(\d+)\/merge$/.exec(p))) {
       const pr = db.issues[m[1]];
+      if (db.unmergeable?.has(pr.number)) return json(405, { message: "Pull Request is not mergeable" });
       if (body.sha !== pr.head.sha) return json(409, { message: "Head branch was modified" });
       pr.state = "closed"; pr.merged_at = ts(); db.merges.push({ pr: pr.number, ...body });
       return json(200, { merged: true });
@@ -749,7 +750,7 @@ test("stale publish after cancel is a no-op; forged Codex marker is ignored", as
 // ---------------------------------------------------------------- ON/OFF switches
 
 const withSwitches = async (vars, fn) => {
-  const keys = ["ORCH_SONNET", "ORCH_OPUS", "ORCH_CODEX", "ORCH_PAUSED", "ORCH_WINDOW", "ORCH_AUTO", "ORCH_CODEX_DEV"];
+  const keys = ["ORCH_SONNET", "ORCH_OPUS", "ORCH_CODEX", "ORCH_PAUSED", "ORCH_WINDOW", "ORCH_AUTO", "ORCH_CODEX_DEV", "ORCH_PARALLEL"];
   const saved = Object.fromEntries(keys.map((k) => [k, process.env[k]]));
   Object.assign(process.env, vars);
   try { await fn(); } finally { for (const k of keys) { if (saved[k] === undefined) delete process.env[k]; else process.env[k] = saved[k]; } }
@@ -1550,4 +1551,206 @@ test("ci workflow_run without pull_requests: the open PR of its orch/ branch is 
   assert.ok(db.issues[pr].merged_at !== undefined, "found by branch and merged");
   assert.equal(state(n).step, 2);
   db.issues[n].state = "closed";
+});
+
+// ---------------------------------------------------------------- 2.23.0 (S7): parallel steps (lanes)
+
+const lanePlan = () => `계획\n\n\`\`\`json\n${JSON.stringify({ goal: "동시 실행", steps: [
+  { id: 1, title: "A", task: "do", done_when: ["npm test 통과"], paths: ["src/a/"], needs: [] },
+  { id: 2, title: "B", task: "do", done_when: ["npm test 통과"], paths: ["src/b/"], needs: [] },
+  { id: 3, title: "C", task: "do", done_when: ["npm test 통과"], needs: [1, 2] },
+] })}\n\`\`\``;
+const go = (issue) => fire("issues", { action: "labeled", label: { name: "orch:go" }, sender: { login: "o" }, issue });
+const workDispatches = (n) => db.dispatches.filter((d) => d.issue === String(n)).map((d) => `${d.mode}:${d.step}`);
+const hx = (c) => c.repeat(40);
+const laneOf = (n, k) => state(n).lanes?.[k];
+
+test("S7: off by default and for plans without paths -> one step at a time as before", async () => {
+  const i1 = db.newIssue(lanePlan());
+  await go(i1);
+  assert.equal(state(i1.number).lanes, null, "ORCH_PARALLEL unset -> no lanes");
+  assert.deepEqual(workDispatches(i1.number), ["implement:1"]);
+  await withSwitches({ ORCH_PARALLEL: "2" }, async () => {
+    const i2 = db.newIssue(plan(3));
+    await go(i2);
+    assert.equal(state(i2.number).lanes, null, "no paths -> sequential");
+    assert.deepEqual(workDispatches(i2.number), ["implement:1"]);
+    db.issues[i2.number].state = "closed";
+  });
+  db.issues[i1.number].state = "closed";
+});
+
+test("S7: two steps with separate paths run at once -> both pass -> the step that needs both -> final", async () => {
+  await withSwitches({ ORCH_PARALLEL: "2" }, async () => {
+    const issue = db.newIssue(lanePlan());
+    const n = issue.number;
+    await go(issue);
+    assert.equal(state(n).parallel, 2);
+    assert.deepEqual(Object.keys(state(n).lanes).sort(), ["1", "2"]);
+    assert.deepEqual(workDispatches(n), ["implement:1", "implement:2"], "both lanes dispatched");
+    assert.equal(state(n).status, "implementing");
+    assert.equal(state(n).step, 1, "run mirrors the lowest lane");
+
+    db.refs[C.stepBranch(n, 2)] = hx("0a").slice(0, 40);
+    await publish(n, "implement", 2);
+    const pr2 = laneOf(n, 2).pr;
+    assert.equal(laneOf(n, 2).status, "reviewing");
+    assert.equal(state(n).status, "implementing", "step 1 still implementing -> mirrored");
+    assert.deepEqual(C.parsePrMarker(db.issues[pr2].body), { issue: n, step: 2 });
+    db.refs[C.stepBranch(n, 1)] = hx("0b").slice(0, 40);
+    await publish(n, "implement", 1);
+    const pr1 = laneOf(n, 1).pr;
+    assert.equal(state(n).pr, pr1);
+    assert.equal(state(n).status, "reviewing");
+
+    ciPass(hx("0b").slice(0, 40)); ciPass(hx("0a").slice(0, 40));
+    await codexSays(pr2, hx("0a").slice(0, 40), "completed", false);
+    assert.ok(db.issues[pr2].merged_at, "lane 2 merged into the run branch");
+    assert.deepEqual(state(n).passed, { 2: pr2 });
+    assert.ok(!laneOf(n, 2), "lane closed");
+    assert.deepEqual(workDispatches(n), ["implement:1", "implement:2"], "step 3 waits for step 1 (needs)");
+
+    await codexSays(pr1, hx("0b").slice(0, 40), "completed", false);
+    assert.deepEqual(Object.keys(state(n).lanes), ["3"]);
+    assert.deepEqual(workDispatches(n).at(-1), "implement:3");
+    db.refs[C.stepBranch(n, 3)] = hx("0c").slice(0, 40);
+    await publish(n, "implement", 3);
+    const pr3 = state(n).pr;
+    ciPass(hx("0c").slice(0, 40));
+    await codexSays(pr3, hx("0c").slice(0, 40), "completed", false);
+    const fin = state(n);
+    assert.equal(fin.status, "finalizing");
+    assert.equal(fin.lanes, null, "lanes cleared before the final PR");
+    assert.deepEqual(fin.passed, { 1: pr1, 2: pr2, 3: pr3 });
+    assert.match(db.issues[fin.finalPr].body, /완공 보고서/);
+    db.issues[n].state = "closed";
+  });
+});
+
+test("S7: two lanes passing at the same moment both count, and the next step starts once (run lock)", async () => {
+  await withSwitches({ ORCH_PARALLEL: "2" }, async () => {
+    const issue = db.newIssue(lanePlan());
+    const n = issue.number;
+    await go(issue);
+    db.refs[C.stepBranch(n, 1)] = hx("0d").slice(0, 40); db.refs[C.stepBranch(n, 2)] = hx("0e").slice(0, 40);
+    await publish(n, "implement", 1);
+    await publish(n, "implement", 2);
+    const pr1 = laneOf(n, 1).pr, pr2 = laneOf(n, 2).pr;
+    ciPass(hx("0d").slice(0, 40)); ciPass(hx("0e").slice(0, 40));
+    await Promise.all([codexSays(pr1, hx("0d").slice(0, 40), "completed", false), codexSays(pr2, hx("0e").slice(0, 40), "completed", false)]);
+    assert.deepEqual(state(n).passed, { 1: pr1, 2: pr2 }, "neither pass overwrote the other");
+    assert.deepEqual(Object.keys(state(n).lanes), ["3"]);
+    assert.equal(workDispatches(n).filter((d) => d === "implement:3").length, 1, "step 3 dispatched once");
+    assert.match(db.commits[db.refs[`orch-lock/run-${n}`]].message, /^orch-lock-free /, "run lock released");
+    db.issues[n].state = "closed";
+  });
+});
+
+test("S7: a lane PR that overlaps a step merged first is redone once from the latest run branch, then blocks; resume redoes it", async () => {
+  await withSwitches({ ORCH_PARALLEL: "2" }, async () => {
+    const issue = db.newIssue(lanePlan());
+    const n = issue.number;
+    await go(issue);
+    db.refs[C.stepBranch(n, 1)] = hx("1a").slice(0, 40); db.refs[C.stepBranch(n, 2)] = hx("1b").slice(0, 40);
+    await publish(n, "implement", 1);
+    await publish(n, "implement", 2);
+    const pr1 = laneOf(n, 1).pr, pr2 = laneOf(n, 2).pr;
+    ciPass(hx("1a").slice(0, 40)); ciPass(hx("1b").slice(0, 40));
+    await codexSays(pr1, hx("1a").slice(0, 40), "completed", false);
+    // step 1 landed first; step 2 now conflicts (GitHub reports mergeable=false and runs no CI on it)
+    db.issues[pr2].mergeable = false;
+    await codexSays(pr2, hx("1b").slice(0, 40), "completed", false);
+    assert.equal(db.issues[pr2].state, "closed", "conflicting PR closed");
+    assert.ok(!db.issues[pr2].merged_at);
+    assert.equal(laneOf(n, 2).status, "implementing");
+    assert.equal(laneOf(n, 2).attempt, 2);
+    assert.deepEqual(workDispatches(n).at(-1), "implement:2");
+    assert.notEqual(state(n).status, "blocked", "closing the PR did not block the run");
+
+    db.refs[C.stepBranch(n, 2, 2)] = hx("1c").slice(0, 40);
+    await publish(n, "implement", 2, { BRANCH: C.stepBranch(n, 2, 2) });
+    const pr2b = laneOf(n, 2).pr;
+    ciPass(hx("1c").slice(0, 40));
+    db.unmergeable = new Set([pr2b]);   // the merge itself is refused (405)
+    await codexSays(pr2b, hx("1c").slice(0, 40), "completed", false);
+    assert.equal(state(n).status, "blocked", "second conflict -> blocked");
+    assert.match(state(n).reason, /겹쳐 합칠 수 없습니다/);
+    assert.equal(state(n).pr, pr2b, "run points at the lane that blocked (PM diagnosis reads it)");
+    db.unmergeable = null;
+
+    await go(db.issues[n]);
+    assert.equal(db.issues[pr2b].state, "closed", "resume closes the open lane PR");
+    assert.equal(laneOf(n, 2).attempt, 3);
+    assert.equal(laneOf(n, 2).conflictRedo, 0, "a resumed lane may be redone once again");
+    assert.equal(state(n).status, "implementing");
+    assert.deepEqual(workDispatches(n).at(-1), "implement:2");
+    db.issues[n].state = "closed";
+  });
+});
+
+test("S7: one lane blocks the whole run; the other lane's late result is ignored; cancel closes every lane PR", async () => {
+  await withSwitches({ ORCH_PARALLEL: "2" }, async () => {
+    const issue = db.newIssue(lanePlan());
+    const n = issue.number;
+    await go(issue);
+    db.refs[C.stepBranch(n, 2)] = hx("1d").slice(0, 40);
+    await publish(n, "implement", 2);
+    const pr2 = laneOf(n, 2).pr;
+    await publish(n, "implement", 1, { WORK_RESULT: "failure" });
+    assert.equal(state(n).status, "blocked");
+    assert.equal(state(n).step, 1, "run points at the lane that blocked");
+    const prs = Object.values(db.issues).filter((x) => x.pull_request).length;
+    ciPass(hx("1d").slice(0, 40));
+    await codexSays(pr2, hx("1d").slice(0, 40), "completed", false);
+    assert.ok(!db.issues[pr2].merged_at, "a lane does not pass while the run is blocked");
+    await fire("schedule", {});
+    assert.equal(state(n).status, "blocked", "patrol leaves a blocked lane run alone");
+    assert.equal(Object.values(db.issues).filter((x) => x.pull_request).length, prs);
+    await fire("issues", { action: "labeled", label: { name: "orch:cancel" }, sender: { login: "o" }, issue: db.issues[n] });
+    assert.equal(state(n).status, "cancelled");
+    assert.equal(db.issues[pr2].state, "closed", "lane PR closed on cancel");
+    db.issues[n].state = "closed";
+  });
+});
+
+test("S7: a lost lane publish is recovered by its step (claude-work title), the patrol checks each lane, L1 restarts an empty lane run", async () => {
+  await withSwitches({ ORCH_PARALLEL: "2" }, async () => {
+    const issue = db.newIssue(lanePlan());
+    const n = issue.number;
+    await go(issue);
+    db.refs[C.stepBranch(n, 2)] = hx("1e").slice(0, 40);
+    await fire("workflow_run", { workflow: { name: "claude-work" }, workflow_run: {
+      name: `claude-work #${n} implement step 2`, display_title: `claude-work #${n} implement step 2`,
+      conclusion: "cancelled", created_at: new Date().toISOString(), html_url: "u" } });
+    assert.equal(laneOf(n, 2).status, "reviewing", "lane 2 recovered into a PR");
+    assert.equal(laneOf(n, 1).status, "implementing", "lane 1 untouched");
+
+    // review-prepare finds the lane by its PR
+    const out = path.join(tmp, `out-${n}`);
+    Object.assign(process.env, { GITHUB_OUTPUT: out, ISSUE: String(n), PR: String(laneOf(n, 2).pr), SHA: hx("1e").slice(0, 40), REVIEWER: "" });
+    await commands["review-prepare"]();
+    delete process.env.GITHUB_OUTPUT;
+    const o = fs.readFileSync(out, "utf8");
+    assert.match(o, /skip<<\w+\nfalse/);
+    assert.match(o, /Step 2/);
+
+    // patrol: lane 1 asked 15 min ago, its branch is pushed, only a step-2 work run is busy -> lane 1 is recovered
+    const ago = (m) => new Date(Date.now() - m * 60000).toISOString();
+    const st = state(n);
+    db.issues[n].body = db.issues[n].body.replace(C.stateMarker(st), C.stateMarker({ ...st, lanes: { ...st.lanes, 1: { ...st.lanes[1], requestedAt: ago(15) } } }));
+    db.refs[C.stepBranch(n, 1)] = hx("1f").slice(0, 40);
+    db.workRuns = [{ status: "in_progress", display_title: `claude-work #${n} fix step 2` }];
+    await fire("schedule", {});
+    db.workRuns = [];
+    assert.equal(laneOf(n, 1).status, "reviewing", "lane 1 recovered by the patrol (R6)");
+    assert.ok(db.comments[n].some((c) => /🩺 순찰 보충 \(R6\)/.test(c.body)));
+
+    // L1: no lane left but the run is not finished (state saved without the next lanes) -> patrol schedules
+    const s2 = state(n);
+    db.issues[n].body = db.issues[n].body.replace(C.stateMarker(s2), C.stateMarker({ ...s2, lanes: {}, passed: { 1: 901, 2: 902 } }));
+    await fire("schedule", {});
+    assert.deepEqual(Object.keys(state(n).lanes), ["3"]);
+    assert.ok(db.comments[n].some((c) => /🩺 순찰 보충 \(L1\)/.test(c.body)));
+    db.issues[n].state = "closed";
+  });
 });

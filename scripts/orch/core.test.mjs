@@ -445,3 +445,67 @@ test("Codex usage limit (2.18.1): ERROR verdict carries limit_until only for cod
   assert.equal(C.validLimitUntil(undefined, now), null);
   assert.equal(C.reviewRoute({ codex: true, opus: true }, C.codexLimited({ codexLimitedUntil: until })), "claude");
 });
+
+// ---------------------------------------------------------------- 2.23.0 (S7): parallel steps
+const pStep = (id, extra = {}) => ({ id, title: `t${id}`, task: "x", done_when: ["d"], ...extra });
+const pPlan = (...steps) => C.validatePlan({ goal: "g", steps }).plan;
+
+test("validatePlan: paths·needs는 있을 때만 계획에 들어가고(계획 해시 유지), 잘못된 값은 거부", () => {
+  const plain = C.validatePlan({ goal: "g", steps: [pStep(1), pStep(2)] }).plan;
+  assert.equal("paths" in plain.steps[0], false);
+  assert.equal("needs" in plain.steps[1], false);
+  const withPaths = pPlan(pStep(1, { paths: ["src/a/"] }), pStep(2, { needs: [1, 1] }));
+  assert.deepEqual(withPaths.steps[0].paths, ["src/a/"]);
+  assert.deepEqual(withPaths.steps[1].needs, [1], "중복 제거");
+  assert.deepEqual(pPlan(pStep(1), pStep(2, { needs: [] })).steps[1].needs, [], "빈 needs = 앞 스텝을 기다리지 않음");
+  const bad = (s2) => C.validatePlan({ goal: "g", steps: [pStep(1), pStep(2, s2)] }).ok;
+  assert.equal(bad({ paths: [] }), false, "빈 paths");
+  assert.equal(bad({ paths: ["/etc"] }), false, "절대 경로");
+  assert.equal(bad({ paths: ["a/../b"] }), false, "..");
+  assert.equal(bad({ paths: "src" }), false, "배열 아님");
+  assert.equal(bad({ needs: [2] }), false, "자기 자신");
+  assert.equal(bad({ needs: [3] }), false, "뒤 스텝");
+  assert.equal(bad({ needs: [0] }), false);
+  assert.equal(bad({ needs: ["1"] }), false);
+});
+
+test("pathsOverlap: 폴더 경계로 비교, 글롭·빈 경로는 겹친다고 봄", () => {
+  assert.equal(C.pathsOverlap(["src/a/"], ["src/ab"]), false);
+  assert.equal(C.pathsOverlap(["src/a/**"], ["src/a/b.ts"]), true);
+  assert.equal(C.pathsOverlap(["./src/a"], ["src/a/x"]), true);
+  assert.equal(C.pathsOverlap(["src/*.ts"], ["docs/x"]), true, "글롭은 보수적으로");
+  assert.equal(C.pathsOverlap(["src/a"], ["docs"]), false);
+  assert.equal(C.pathsOverlap([""], ["docs"]), true, "빈 경로 = 어디든 바꿀 수 있음");
+});
+
+test("parallelCap: 기본 1, 최대 4", () => {
+  assert.equal(C.parallelCap({}), 1);
+  assert.equal(C.parallelCap({ ORCH_PARALLEL: "3" }), 3);
+  assert.equal(C.parallelCap({ ORCH_PARALLEL: "9" }), 4);
+  assert.equal(C.parallelCap({ ORCH_PARALLEL: "x" }), 1);
+});
+
+test("parallelPlan·readySteps: 경로가 안 겹치고 서로 기다리지 않는 스텝만 같이 연다", () => {
+  const p = pPlan(pStep(1, { paths: ["src/a/"], needs: [] }), pStep(2, { paths: ["src/b/"], needs: [] }), pStep(3, { needs: [1, 2] }));
+  assert.equal(C.parallelPlan(p, 2), true);
+  assert.equal(C.parallelPlan(p, 1), false, "끄면 순차");
+  assert.equal(C.parallelPlan(pPlan(pStep(1), pStep(2), pStep(3)), 2), false, "paths 없으면 순차");
+  assert.equal(C.parallelPlan(pPlan(pStep(1, { paths: ["a"] }), pStep(2, { paths: ["b"] })), 2), false, "needs 없으면 앞 스텝을 기다림");
+  assert.equal(C.parallelPlan(pPlan(pStep(1, { paths: ["a"], needs: [] }), pStep(2, { paths: ["a/x"], needs: [] })), 2), false, "경로가 겹침");
+  assert.deepEqual(C.readySteps(p, { passed: {}, running: [], cap: 2 }), [1, 2]);
+  assert.deepEqual(C.readySteps(p, { passed: {}, running: [], cap: 1 }), [1]);
+  assert.deepEqual(C.readySteps(p, { passed: {}, running: [1], cap: 2 }), [2]);
+  assert.deepEqual(C.readySteps(p, { passed: { 1: 11 }, running: [2], cap: 2 }), [], "3은 2도 기다림");
+  assert.deepEqual(C.readySteps(p, { passed: { 1: 11, 2: 12 }, running: [], cap: 2 }), [3]);
+  const q = pPlan(pStep(1, { paths: ["a"], needs: [] }), pStep(2, { needs: [] }));
+  assert.deepEqual(C.readySteps(q, { passed: {}, running: [1], cap: 2 }), [], "경로를 모르는 스텝은 다른 스텝과 같이 열지 않음");
+});
+
+test("implementPrompt: 레인이면 끝난 스텝과 동시에 진행 중인 스텝의 경로를 알려 준다", () => {
+  const p = pPlan(pStep(1, { paths: ["src/a/"], needs: [] }), pStep(2, { paths: ["src/b/"], needs: [] }), pStep(3, { needs: [1, 2] }));
+  const s = C.implementPrompt(p, 2, { passed: [], concurrent: [1] });
+  assert.match(s, /동시에 진행 중인 스텝/);
+  assert.match(s, /src\/a\//);
+  assert.match(s, /건드리지 않는다/);
+  assert.doesNotMatch(C.implementPrompt(p, 2), /동시에 진행 중인 스텝/, "순차 run은 그대로");
+});
