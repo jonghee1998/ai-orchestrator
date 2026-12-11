@@ -1,0 +1,549 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import fs from "node:fs";
+import path from "node:path";
+import { PATCH_NOTES } from "../patchnotes";
+import { AGENT_ORDER, type AgentId } from "./agents";
+import { FLAG_KEYS, type FlagKey } from "./model";
+
+const ROOT = process.cwd();
+const read = (p: string): string => fs.readFileSync(path.join(ROOT, p), "utf8");
+const lines = (s: string): string[] => s.split("\n");
+
+/** `start` 로 시작하는 줄부터 `endPrefix` 로 시작하는 다음 줄 전까지. 못 찾으면 null. */
+function section(text: string, start: string, endPrefix: string): string | null {
+  const ls = lines(text);
+  const i = ls.findIndex((l) => l.startsWith(start));
+  if (i < 0) return null;
+  let j = ls.findIndex((l, k) => k > i && l.startsWith(endPrefix));
+  if (j < 0) j = ls.length;
+  return ls.slice(i, j).join("\n");
+}
+
+const NEW_PROJECT = (): string => read("docs/NEW_PROJECT.md");
+const engineSection = (): string | null => section(NEW_PROJECT(), "2. **엔진 설치**", "3. **");
+const chapter = (n: number, next: number): string | null => section(NEW_PROJECT(), `## ${n}.`, `## ${next}.`);
+
+test("docs A: NEW_PROJECT 엔진 설치 구간의 워크플로 목록 = .github/workflows (ci.yml 제외)", () => {
+  const actual = fs.readdirSync(path.join(ROOT, ".github/workflows"))
+    .filter((f) => /\.ya?ml$/.test(f) && f !== "ci.yml" && !f.startsWith("engine-")); // engine-*.yml = 허브에만 있는 엔진 본문(2.16.0), 설치하지 않음
+  assert.ok(actual.length > 0, "실제 워크플로 목록이 비어 있음");
+  const sec = engineSection();
+  assert.ok(sec, "NEW_PROJECT.md에서 '2. **엔진 설치**' 구간을 찾지 못함");
+  const documented = [...new Set([...sec.matchAll(/`([^`\s/]+\.ya?ml)`/g)].map((m) => m[1]))].filter((f) => f !== "ci.yml");
+  const missing = actual.filter((f) => !documented.includes(f));
+  const extra = documented.filter((f) => !actual.includes(f));
+  assert.deepEqual({ missing, extra }, { missing: [], extra: [] }, `문서에 없음: ${missing.join(", ")} / 실제로 없음: ${extra.join(", ")}`);
+});
+
+test("docs B: ORCH_MANUAL auto_merge 행·워크플로 개수·자동 모드 2번", () => {
+  const doc = read("docs/ORCH_MANUAL.md");
+  const rows = lines(doc).filter((l) => l.startsWith("| `auto_merge` |"));
+  assert.equal(rows.length, 1);
+  assert.ok(rows[0].includes("ORCH_AUTO"));
+  assert.ok(!doc.includes("워크플로 4개"));
+  const sec = section(doc, "### 자동 모드", "### ") ?? section(doc, "### 자동 모드", "## ");
+  assert.ok(sec, "자동 모드 절을 찾지 못함");
+  const two = lines(sec).filter((l) => l.startsWith("2. **수정 필요**"));
+  assert.equal(two.length, 1);
+  assert.ok(two[0].includes("기존 계획"));
+  assert.ok(two[0].includes("마지막 라운드 전"));
+});
+
+test("docs C: PM_HANDOFF auto_merge: false 줄은 자동 모드를 언급", () => {
+  const hit = lines(read("docs/PM_HANDOFF.md")).filter((l) => l.includes("auto_merge: false"));
+  assert.ok(hit.length > 0);
+  for (const l of hit) assert.ok(l.includes("ORCH_AUTO") || l.includes("자동 모드"), l);
+});
+
+test("docs D: NEW_PROJECT 엔진 설치 구간(head SHA·VERCEL_DEPLOY_HOOK)과 4장(ORCH_AUTO·BOT_PAT)", () => {
+  const sec = engineSection();
+  assert.ok(sec);
+  assert.ok(sec.includes("head SHA"));
+  assert.ok(sec.includes("VERCEL_DEPLOY_HOOK"));
+  const ch4 = chapter(4, 5) ?? section(NEW_PROJECT(), "## 4.", "## 5.");
+  assert.ok(ch4, "4장을 찾지 못함");
+  assert.ok(ch4.includes("ORCH_AUTO"));
+  assert.ok(ch4.includes("BOT_PAT"));
+});
+
+test("docs E: NEW_PROJECT 8번 스위치 초기화에 ORCH_AUTO·ORCH_CODEX_DEV·ORCH_FABLE", () => {
+  const l = lines(NEW_PROJECT()).filter((x) => x.startsWith("8. **스위치 초기화**"));
+  assert.equal(l.length, 1);
+  assert.ok(l[0].includes("ORCH_AUTO"));
+  assert.ok(l[0].includes("ORCH_CODEX_DEV"));
+  assert.ok(l[0].includes("ORCH_FABLE"));
+  assert.ok(l[0].includes("ORCH_FABLE`는 기본이 on"));
+});
+
+test("docs F: NEW_PROJECT 1장 9번 main 보호·끝난 기준", () => {
+  const ch1 = section(NEW_PROJECT(), "## 1.", "## 2.");
+  assert.ok(ch1, "1장을 찾지 못함");
+  const nine = lines(ch1).filter((l) => l.startsWith("9. **main 보호"));
+  assert.equal(nine.length, 1);
+  assert.ok(nine[0].includes("필수 검사"));
+  assert.ok(nine[0].includes("SECURITY_CHECKLIST.md"));
+  const done = lines(ch1).filter((l) => l.startsWith("- **끝난 기준**"));
+  assert.equal(done.length, 1);
+  assert.ok(done[0].includes("필수 검사"));
+});
+
+test("docs G: ORCH_MANUAL 운영 배포 절은 first-parent 기준·단계별 확인 안내", () => {
+  const sec = section(read("docs/ORCH_MANUAL.md"), "## 운영 배포", "## ");
+  assert.ok(sec, "'## 운영 배포' 절을 찾지 못함");
+  assert.ok(sec.includes("--first-parent"));
+  for (const bad of ["머지된 수입니다", "머지 대기", "업데이트(머지)", "마지막으로 배포한 커밋"]) {
+    assert.ok(!sec.includes(bad), `운영 배포 절에 '${bad}' 가 남아 있음`);
+  }
+  const one = (prefix: string): string => {
+    const hit = lines(sec).filter((l) => l.startsWith(prefix));
+    assert.equal(hit.length, 1, `'${prefix}' 로 시작하는 줄이 정확히 1개가 아님`);
+    return hit[0];
+  };
+  const base = one("- 기준점:");
+  for (const k of ["prod-deployed", "--first-parent"]) assert.ok(base.includes(k), `기준점 줄에 ${k} 없음`);
+  const card = one("- 프로젝트 카드 머리의 배포 문구");
+  for (const k of [
+    "404", "대기가 0", "배포 완료", "배포 대기 ?",
+    "`prod-deployed...main`", "404 또는 기준점 뒤 대기가 0이면 '배포 완료'", "404 이외", "기본 브랜치", "main 브랜치가 없",
+    "404로 답할 때", "`total_commits`", "250개 이상", "배포 대기 250", "Deployments", "Actions",
+  ]) assert.ok(card.includes(k), `카드 문구 줄에 ${k} 없음`);
+  for (const phrase of [
+    "404 이외의 오류(403·500 등)나 읽기 실패는 '배포 대기 ?'",
+    "`total_commits`가 받은 커밋 수와 다르면(250개에서 잘린 경우 포함) '배포 대기 ?'",
+    "`total_commits` 없이 커밋이 250개 이상 오면 '배포 대기 ?'",
+    "한 줄로 이어진(단일 체인) 커밋 250개가 `total_commits` 250과 함께 모두 오면 '배포 대기 250'",
+  ]) assert.ok(card.includes(phrase), `카드 문구 줄에 '${phrase}' 없음`);
+  assert.ok(!card.includes("250개 초과"), "카드 문구 줄에 옛 문구 '250개 초과' 가 남아 있음");
+  const req = one("- 배포 요청 확인:");
+  for (const k of ["Actions", "`deploy`", "Trigger Vercel deploy hook"]) assert.ok(req.includes(k), `배포 요청 확인 줄에 ${k} 없음`);
+  assert.ok(!req.includes("prod-deployed"), "배포 요청 확인 줄에 태그 이야기가 있음");
+  const tag = one("- 기준 갱신 확인:");
+  for (const k of ["Remember deployed commit", "prod-deployed"]) assert.ok(tag.includes(k), `기준 갱신 확인 줄에 ${k} 없음`);
+  const build = one("- 빌드 확인:");
+  for (const k of ["Vercel", "Deployments"]) assert.ok(build.includes(k), `빌드 확인 줄에 ${k} 없음`);
+});
+
+test("docs H: PM_HANDOFF 현재 상태의 상황판 버전은 PATCH_NOTES 에 있고 2.8.4 이상", () => {
+  const sec = section(read("docs/PM_HANDOFF.md"), "## 현재 상태", "## ");
+  assert.ok(sec, "'## 현재 상태' 절을 찾지 못함");
+  const m = sec.match(/상황판 v(\d+\.\d+\.\d+)/);
+  assert.ok(m, "현재 상태에 '상황판 vX.Y.Z' 가 없음");
+  const v = m[1];
+  assert.ok(PATCH_NOTES.some((n) => n.version === v), `PATCH_NOTES 에 ${v} 가 없음`);
+  const num = (s: string): number[] => s.split(".").map(Number);
+  const [a, b] = [num(v), num("2.8.4")];
+  const cmp = a[0] - b[0] || a[1] - b[1] || a[2] - b[2];
+  assert.ok(cmp >= 0, `${v} 는 2.8.4 보다 낮음`);
+});
+
+test("docs I: ORCH_MANUAL 10장 프로젝트 행은 지금 카드 화면 기준", () => {
+  const sec = section(read("docs/ORCH_MANUAL.md"), "## 10.", "## ");
+  assert.ok(sec, "10장을 찾지 못함");
+  const cond = "단계 묶음('단계 미지정' 제외)이 하나 이상 있을 때만";
+  const rows = lines(sec).filter((l) => l.startsWith("| 프로젝트 |"));
+  assert.equal(rows.length, 1, "'| 프로젝트 |' 줄이 정확히 1개가 아님");
+  const row = rows[0];
+  for (const k of [
+    "완료 기록", "패치노트", "배포 완료", "배포 대기", "인프라", "확장", "계획", "개발", "통합",
+    "추가 검토", "확인 필요", "남은 할 일 없음", "열기", "로드맵을 읽었을 때", cond, "'진행'·'할 일' 항목만",
+  ]) assert.ok(row.includes(k), `프로젝트 행에 ${k} 없음`);
+  for (const k of ["5 완료", "다음 배포까지", "0 인프라", "6 확장", "1 검토·2 계획"]) {
+    assert.ok(!row.includes(k), `프로젝트 행에 옛 문구 ${k} 가 남음`);
+  }
+  const ph = lines(sec).filter((l) => l.startsWith("  - `phases`가 있으면 프로젝트 카드의"));
+  assert.equal(ph.length, 1, "phases 하위 항목 줄이 정확히 1개가 아님");
+  assert.ok(ph[0].includes(cond), "phases 줄에 단계 묶음 조건 문구 없음");
+  assert.ok(!sec.includes("0·6단계"), "10장에 '0·6단계' 가 남음");
+  assert.ok(sec.includes("인프라·확장 체크리스트"), "10장에 '인프라·확장 체크리스트' 없음");
+});
+
+test("docs H: ORCH_MANUAL 4장 ORCH_FABLE 행 1개·대체 순서, Architecture Variables 순서", () => {
+  const rows = lines(read("docs/ORCH_MANUAL.md")).filter((l) => l.startsWith("| `ORCH_FABLE`"));
+  assert.equal(rows.length, 1);
+  const cells = rows[0].split("|").map((c) => c.trim());
+  assert.equal(cells[3], "on");
+  for (const w of ["Opus", "Sonnet", "대기"]) assert.ok(cells[4].includes(w), w);
+  const arch = read("src/components/workspace/ArchitectureScreen.tsx");
+  assert.ok(arch.includes("ORCH_OPUS · ORCH_FABLE"));
+});
+
+test("docs J: ORCH_MANUAL 7장 결과 화면 테스트 명령은 npm 스크립트", () => {
+  const doc = read("docs/ORCH_MANUAL.md");
+  const ls = lines(doc).filter((l) => l.startsWith("**결과 화면 테스트"));
+  assert.equal(ls.length, 1);
+  const l = ls[0];
+  for (const w of [
+    "`npm run build && npm run screens`",
+    "`npm run build && npm run screens:ok`",
+    "`npm run build && npm run screens:partial`",
+    "switch-ok.png",
+    "switch-partial.png",
+    "가짜 GitHub 서버에만",
+    "실제 저장소 설정은 바꾸지 않",
+  ]) assert.ok(l.includes(w), w);
+  assert.ok(!/SCREENS_SWITCH=\S*\s+npm/.test(doc), "옛 환경변수 앞붙임 명령이 남음");
+  const scripts = JSON.parse(read("package.json")).scripts as Record<string, string>;
+  for (const k of ["screens", "screens:ok", "screens:partial"]) assert.ok(k in scripts, k);
+});
+
+test("docs K: ORCH_MANUAL 10장 AI 팀 행은 AGENT_ORDER·FLAG_KEYS 순서", () => {
+  // 화면 코드의 AGENT_NAME·FLAG_TEXT 표시명과 같게 유지 (키가 늘면 typecheck 실패).
+  const AGENT_LABEL: Record<AgentId, string> = { sonnet: "Sonnet", opus: "Opus", fable: "Fable", codex: "Codex", user: "사용자" };
+  const FLAG_LABEL: Record<FlagKey, string> = {
+    sonnet: "Sonnet", opus: "Opus", fable: "Fable", codex: "Codex",
+    codexDev: "Codex 개발 대체", paused: "전체 일시정지", auto: "자동 모드",
+  };
+  const agents = AGENT_ORDER.map((k) => AGENT_LABEL[k]).join("·");
+  const flags = FLAG_KEYS.map((k) => FLAG_LABEL[k]).join(" / ");
+
+  const ch = section(read("docs/ORCH_MANUAL.md"), "## 10.", "## ");
+  assert.ok(ch, "10장 없음");
+  const rows = lines(ch).filter((l) => l.startsWith("| AI 팀 |"));
+  assert.equal(rows.length, 1);
+  const row = rows[0];
+
+  // 정확 일치: 문서의 목록을 구분자로 잘라 소스 배열과 비교.
+  const AI_HEAD = "**지금 일하는 AI**(";
+  assert.ok(row.includes(AI_HEAD), AI_HEAD);
+  const aStart = row.indexOf(AI_HEAD) + AI_HEAD.length;
+  const aEnd = row.indexOf(":", aStart);
+  assert.ok(aEnd > aStart, "AI 목록 뒤 ':' 없음");
+  const docAgents = row.slice(aStart, aEnd);
+  assert.equal(docAgents, agents);
+  assert.deepEqual(docAgents.split("·"), AGENT_ORDER.map((k) => AGENT_LABEL[k]));
+
+  const SW_HEAD = "**스위치**(";
+  assert.equal(row.split(SW_HEAD).length - 1, 1, "'**스위치**(' 는 정확히 1번");
+  const fStart = row.indexOf(SW_HEAD) + SW_HEAD.length;
+  const fEnd = row.indexOf(")", fStart);
+  assert.ok(fEnd > fStart, "스위치 목록 뒤 ')' 없음");
+  const docFlags = row.slice(fStart, fEnd);
+  assert.equal(docFlags, flags);
+  assert.deepEqual(docFlags.split(" / "), FLAG_KEYS.map((k) => FLAG_LABEL[k]));
+
+  // 위치 순서.
+  const a = row.indexOf("**지금 일하는 AI**");
+  const b = row.indexOf(agents);
+  const c = row.indexOf("**사용량**");
+  const d = row.indexOf(SW_HEAD);
+  const e = row.indexOf("작업 시간대");
+  for (const [n, v] of Object.entries({ a, b, c, d, e })) assert.ok(v >= 0, n);
+  assert.ok(a < b && b < c && c < d && d < e, `순서 ${a} ${b} ${c} ${d} ${e}`);
+
+  // 상태 문구 (AI 목록 구절 안).
+  const agentPart = row.slice(a, c);
+  for (const w of [
+    "실험실 설계·판정 · 깊은 분석(계획이 지정할 때)",
+    "스위치를 한 곳 이상 읽었고 읽은 모든 프로젝트에서 그 AI가 꺼져 있으면 'OFF'",
+    "스위치를 하나도 읽지 못하면 OFF 로 표시하지 않음",
+    "사용자 행에는 OFF 가 없음",
+    "OFF 가 아니면서 맡은 일이 없으면 '쉬는 중'",
+    "OFF 인 행에는 '쉬는 중'과 맡은 일이 표시되지 않음",
+  ]) assert.ok(agentPart.includes(w), w);
+  for (const w of ["모두 맞추기", "n개 프로젝트에 적용", "일부 실패", "읽지 못함", "관리자 로그인"]) assert.ok(row.includes(w), w);
+  for (const w of ["Sonnet / Opus / Codex / 전체 일시정지", "Sonnet·Opus·Codex·사용자"]) assert.ok(!row.includes(w), `옛 목록: ${w}`);
+});
+
+test("docs L: ORCH_MANUAL 4장·7장 Fable 대체 순서 일치", () => {
+  const manual = read("docs/ORCH_MANUAL.md");
+  const ch7 = section(manual, "## 7.", "## 8.");
+  assert.ok(ch7, "7장을 찾지 못함");
+  const fableLines = lines(ch7).filter((l) => l.startsWith('2. `"fable"`'));
+  assert.equal(fableLines.length, 1, "7장 fable 2번 줄은 정확히 1개");
+  const l7 = fableLines[0];
+  for (const w of ["claude-fable-5-2", "ORCH_FABLE", "처음부터 Opus"]) assert.ok(l7.includes(w), w);
+  const a = l7.indexOf("처음부터 Opus");
+  const b = l7.indexOf("Opus도 꺼져 있으면 Sonnet");
+  const c = l7.indexOf("셋 다 꺼져 있으면 대기");
+  assert.ok(a >= 0 && b >= 0 && c >= 0 && a < b && b < c, `7장 순서 ${a} ${b} ${c}`);
+
+  const rows = lines(manual).filter((l) => l.startsWith("| `ORCH_FABLE`"));
+  assert.equal(rows.length, 1, "4장 ORCH_FABLE 행은 1개");
+  const cell = rows[0].split("|").map((s) => s.trim())[4] ?? "";
+  const o = cell.indexOf("Opus");
+  const s = cell.indexOf("Sonnet");
+  const w = cell.indexOf("대기");
+  assert.ok(o >= 0 && s >= 0 && w >= 0 && o < s && s < w, `4장 순서 ${o} ${s} ${w}`);
+});
+
+test("docs M: ORCH_MANUAL 엔진 PR 반영 주체는 PM_HANDOFF 결정과 일치", () => {
+  const manual = read("docs/ORCH_MANUAL.md");
+  const handoff = read("docs/PM_HANDOFF.md");
+  assert.ok(!manual.includes("PM의 PR을 사람이 반영"), "ORCH_MANUAL C0: 옛 문구 'PM의 PR을 사람이 반영' 남음");
+
+  const common =
+    "사용자가 반영하는 경우는 실전 매매·주문 코드 변경, 운영 DB 적용·운영 배포 되돌리기처럼 저장소 밖 운영 작업뿐"; // 세션 권한으로 막힌 PM PR은 pm-merge가 반영(2.11.0)
+  const check = (name: string, text: string, prefix: string, end: string): void => {
+    const found = lines(text).filter((l) => l.startsWith(prefix));
+    assert.equal(found.length, 1, `${name}: '${prefix}' 줄은 정확히 1개 (현재 ${found.length})`);
+    const l = found[0].replace(/\*\*/g, "");
+    assert.ok(l.includes("PM이 올린 PR(보호 경로·엔진 포함)은"), `${name} C1: 적용 범위 없음`);
+    assert.equal(l.split("PM이 직접 반영").length - 1, 1, `${name} C2: 'PM이 직접 반영'은 정확히 1번`);
+    assert.ok(/CI 통과 \+ Codex\(불가 시 Opus\) 검수 지적 없음이면 PM이 직접 반영/.test(l), `${name} C2: 조건 문장 불일치`);
+    for (const w of ["관계없이", "무관", "상관없이"]) assert.ok(!l.includes(w), `${name} C2: '${w}' 있음`);
+    assert.equal(l.split("사용자가 반영하는 경우는").length - 1, 1, `${name} C3: '사용자가 반영하는 경우는'은 정확히 1번`);
+    const i = l.indexOf("사용자가 반영하는 경우는");
+    const j = l.indexOf(".", i);
+    assert.ok(j >= 0, `${name} C3: 마침표 없음`);
+    const sentence = l.slice(i, j + 1).replace(/\(\d\)\s*/g, "").replace("(PM이 링크 제공)", "");
+    assert.equal(sentence, `${common}${end}`, `${name} C3: 예외 문장 불일치`);
+  };
+  check("ORCH_MANUAL", manual, "자동 모드에서도 바뀌지 않는 것", "입니다.");
+  check("PM_HANDOFF", handoff, "- 반영 권한(", "이다.");
+
+  const c4 = lines(manual).filter((l) => l.startsWith("- 자동 모드가 꺼져 있으면 사용자 승인 없이"));
+  assert.equal(c4.length, 1, `ORCH_MANUAL C4: 9장 승인 규칙 줄은 정확히 1개 (현재 ${c4.length})`);
+  assert.ok(c4[0].includes("run 최종 PR") && c4[0].includes("PM이 직접 올린 PR"), "ORCH_MANUAL C4: 'run 최종 PR'·'PM이 직접 올린 PR' 필요");
+});
+
+test("docs N: 연결 판정 정적 점검은 C1 제외, C1은 기록 후 최종 판정", () => {
+  const ch = chapter(1, 2);
+  assert.ok(ch, "NEW_PROJECT.md 1장을 찾지 못함");
+  const found = lines(ch).filter((l) => l.startsWith("1. **정적 점검**"));
+  assert.equal(found.length, 1, `'1. **정적 점검**' 줄은 정확히 1개 (현재 ${found.length})`);
+  const l = found[0];
+  assert.ok(l.includes("C1을 뺀 항목에 ❌ 없음"), "① C1 제외 조건 없음");
+  assert.ok(l.includes("`## owner/repo` 블록"), "① 대상 블록 범위 없음");
+  assert.ok(l.includes("전체 요약"), "② 전체 요약 설명 없음");
+  assert.ok(l.includes("종료 코드 1"), "② 종료 코드 설명 없음");
+  assert.ok(l.includes("`connection`"), "③ connection 없음");
+  assert.ok(l.includes("`run`"), "③ run 없음");
+  assert.ok(l.includes("`control`"), "③ control 없음");
+  assert.ok(l.includes("기록한 뒤 다시 실행"), "④ 기록 후 재실행 없음");
+  assert.ok(l.includes("C1 ✅"), "⑤ C1 ✅ 없음");
+  assert.ok(l.includes("연결 완료"), "⑤ 연결 완료 없음");
+  assert.ok(l.includes("check-projects.mjs"), "⑥ 명령 없음");
+
+  const manual = section(read("docs/ORCH_MANUAL.md"), "## 0.", "## 1.");
+  assert.ok(manual, "ORCH_MANUAL.md 0장을 찾지 못함");
+  const m = lines(manual).filter((x) => x.startsWith("2. **점검**"));
+  assert.equal(m.length, 1, `0장 '2. **점검**' 줄은 정확히 1개 (현재 ${m.length})`);
+  assert.ok(m[0].includes("C1"), "0장 점검 줄에 C1 없음");
+  assert.ok(m[0].includes("NEW_PROJECT.md#연결-판정"), "0장 점검 줄에 연결 판정 링크 없음");
+  assert.ok(m[0].includes("❌는 그 세션의 첫 일입니다"), "0장 기존 문장 유지");
+});
+
+test("docs O: PM_HANDOFF 다음 할 일에 엔진 대기열 PR-A·B·C와 범위 밖 후속이 설계 문서 링크와 함께 있음", () => {
+  const sec = section(read("docs/PM_HANDOFF.md"), "## 다음 할 일", "## ");
+  assert.ok(sec, "PM_HANDOFF '## 다음 할 일' 절을 찾지 못함");
+  const plan = read("docs/ENGINE_QUEUE_PLAN.md");
+  const ls = lines(sec);
+  const cases: Array<[string, string, string]> = [
+    ["PR-A", "#b-pr-a-plan-review-분리", "## (B) PR-A plan-review 분리"],
+    ["PR-B", "#c-pr-b-claude-work-fix-분리", "## (C) PR-B claude-work fix 분리"],
+    ["PR-C", "#d-pr-c-cancelled-자동-재시도", "## (D) PR-C cancelled 자동 재시도"],
+  ];
+  for (const [name, anchor, heading] of cases) {
+    const i = ls.findIndex((l) => l.includes(`보호 경로·PM PR: ${name} `));
+    assert.ok(i >= 0, `${name} 항목 없음`);
+    const item = `${ls[i]}\n${ls[i + 1] ?? ""}`;
+    assert.ok(item.includes(`ENGINE_QUEUE_PLAN.md${anchor}`), `${name} 설계 문서 링크 없음`);
+    assert.ok(plan.includes(`\n${heading}\n`), `${name} 링크 대상 제목이 설계 문서에 없음`);
+    assert.ok(item.includes("Codex(불가 시 Opus) 독립 검수 지적 없음") && item.includes("doc-sync"), `${name} 반영 조건 없음`);
+    for (const f of ["VERSION", "ORCH_MANUAL", "NEW_PROJECT", "PM_HANDOFF", "patchnotes"]) {
+      assert.ok(item.includes(f), `${name} 함께 바꿀 파일 ${f} 없음`);
+    }
+  }
+  const later = ls.filter((l) => l.includes("후속(이번 보장 범위 밖)"));
+  assert.equal(later.length, 1, "범위 밖 후속 항목은 정확히 1개");
+  assert.ok(later[0].includes("ENGINE_QUEUE_PLAN.md#a-대기열-정책과-보장-범위"), "후속 항목 A절 링크 없음");
+  assert.ok(plan.includes("\n## (A) 대기열 정책과 보장 범위\n"), "A절 제목이 설계 문서에 없음");
+});
+
+test("docs P: PM_HANDOFF·설계 문서 (F)절의 엔진 버전 = scripts/orch/VERSION", () => {
+  const VERSION = read("scripts/orch/VERSION").trim();
+  const cur0 = section(read("docs/PM_HANDOFF.md"), "## 현재 상태", "## ");
+  assert.ok(cur0, "PM_HANDOFF '## 현재 상태' 절 없음");
+  const hits = lines(cur0)
+    .map((l) => /^- 상황판 v(\d+\.\d+\.\d+) \(엔진 (\d+\.\d+\.\d+)\)/.exec(l))
+    .filter((m): m is RegExpExecArray => m !== null);
+  assert.equal(hits.length, 1, '현재 상태에 "- 상황판 vX (엔진 Y)" 줄이 정확히 하나여야 함');
+  assert.equal(hits[0][2], VERSION, "PM_HANDOFF 엔진 버전이 scripts/orch/VERSION 과 다름");
+
+  const f = section(read("docs/ENGINE_QUEUE_PLAN.md"), "## (F)", "## ");
+  assert.ok(f, "ENGINE_QUEUE_PLAN '## (F)' 절 없음");
+  const cur = section(f, "### 현재 상태", "### ");
+  assert.ok(cur, "(F)절 '### 현재 상태' 없음");
+  const vs = lines(cur)
+    .map((l) => /^- `scripts\/orch\/VERSION` = `(\d+\.\d+\.\d+)`/.exec(l))
+    .filter((m): m is RegExpExecArray => m !== null);
+  assert.equal(vs.length, 1, "(F)절 현재 상태에 VERSION 줄이 정확히 하나여야 함");
+  assert.equal(vs[0][1], VERSION, "ENGINE_QUEUE_PLAN (F)절 VERSION 이 scripts/orch/VERSION 과 다름");
+});
+
+/**
+ * 워크플로 YAML 이 실제 concurrency 그룹으로 orch-usage 를 쓰면 true.
+ * 부모가 `concurrency:` 인 group: 값(워크플로·잡 단위)과 `concurrency: 값` 축약형만 본다.
+ * 주석 줄·인라인 주석·다른 부모(예: `with:`) 밑의 group: 은 무시한다.
+ */
+function orchUsageFromYaml(yaml: string): boolean {
+  const indentOf = (l: string): number => l.length - l.trimStart().length;
+  const isSkip = (l: string): boolean => l.trim() === "" || l.trim().startsWith("#");
+  const values: string[] = [];
+  const ls = lines(yaml);
+  for (let i = 0; i < ls.length; i++) {
+    const l = ls[i];
+    if (isSkip(l)) continue;
+    const short = /^\s*concurrency:\s*([^#\s].*)$/.exec(l);
+    if (short) {
+      values.push(short[1]);
+      continue;
+    }
+    const block = /^(\s*)concurrency:\s*(#.*)?$/.exec(l);
+    if (!block) continue;
+    const ind = block[1].length;
+    let childIndent = -1;
+    for (let k = i + 1; k < ls.length; k++) {
+      const c = ls[k];
+      if (isSkip(c)) continue;
+      const ci = indentOf(c);
+      if (ci <= ind) break;
+      if (childIndent < 0) childIndent = ci;
+      if (ci !== childIndent) continue; // concurrency: 의 직계 자식만
+      const g = /^\s*group:\s*(.*)$/.exec(c);
+      if (g) values.push(g[1]);
+    }
+  }
+  return values.some((raw) => {
+    const v = raw.replace(/\s+#.*$/, "").trim();
+    if (v === "orch-usage" || v === "'orch-usage'" || v === '"orch-usage"') return true;
+    return v.startsWith("${{") && /(['"])orch-usage\1/.test(v);
+  });
+}
+
+test("docs Q0: orch-usage concurrency 그룹 추출 규칙", () => {
+  const yes = [
+    "concurrency:\n  group: orch-usage   # 주석",
+    "jobs:\n  a:\n    concurrency:\n      group: orch-usage",
+    "concurrency:\n  group: 'orch-usage'",
+    "jobs:\n  a:\n    concurrency:\n      group: ${{ (inputs.impl == 'codex' || inputs.diag == 'true') && 'orch-usage' || format('work-{0}', github.run_id) }}",
+    "concurrency: orch-usage",
+  ];
+  const no = [
+    "concurrency:\n  group: orch-wait-x\njobs:\n  a:\n    steps:\n      - uses: some/action\n        with:\n          group: orch-usage",
+    "# orch-usage\nconcurrency:\n  group: prod-deploy  # orch-usage 아님",
+    "concurrency:\n  group: ${{ format('work-{0}', github.run_id) }}",
+  ];
+  for (const y of yes) assert.equal(orchUsageFromYaml(y), true, `true 여야 함:\n${y}`);
+  for (const y of no) assert.equal(orchUsageFromYaml(y), false, `false 여야 함:\n${y}`);
+});
+
+test("docs Q: ORCH_MANUAL 6장 Codex 잠금 줄의 워크플로 목록 = codex-lock 을 잡는 워크플로, orch-usage 는 아무도 안 씀(2.17.0)", () => {
+  const dir = ".github/workflows";
+  const files = fs.readdirSync(path.join(ROOT, dir)).filter((f) => /\.ya?ml$/.test(f));
+  const still = files.filter((f) => orchUsageFromYaml(read(`${dir}/${f}`)));
+  assert.deepEqual(still, [], "orch-usage 공유 그룹은 2.17.0에서 없앰(Codex 로그인 잠금으로 대체)");
+  const takesLock = (y: string): boolean => lines(y).some((l) => !l.trim().startsWith("#") && /codex-lock\.mjs"? acquire/.test(l));
+  const actual = new Set(
+    files
+      .filter((f) => takesLock(read(`${dir}/${f}`)))
+      .map((f) => f.replace(/\.ya?ml$/, "").replace(/^engine-/, "")), // 2.16.0: 본문 engine-x.yml의 스텝도 워크플로 x로 센다
+  );
+  assert.ok(actual.size > 0, "Codex 로그인 잠금을 잡는 워크플로가 하나도 없음");
+
+  const ch6 = section(read("docs/ORCH_MANUAL.md"), "## 6.", "## ");
+  assert.ok(ch6, "ORCH_MANUAL '## 6.' 장 없음");
+  const qs = lines(ch6).filter((l) => l.startsWith("- **Codex 잠금(엔진 "));
+  assert.equal(qs.length, 1, "6장에 '- **Codex 잠금(엔진 ' 줄이 정확히 하나여야 함");
+  assert.equal(lines(ch6).filter((l) => l.startsWith("- **대기열(엔진 ")).length, 0, "옛 orch-usage 대기열 줄이 남아 있음");
+  const line = qs[0];
+
+  const MARK = "워크플로: ";
+  assert.equal(line.split(MARK).length - 1, 1, "Codex 잠금 줄에 '워크플로: ' 표식이 정확히 한 번 있어야 함");
+  const rest = line.slice(line.indexOf(MARK) + MARK.length);
+  const end = rest.indexOf(")");
+  assert.ok(end > 0, "'워크플로: …)' 표식 구간이 비었거나 닫는 ')' 없음");
+  const documented = new Set([...rest.slice(0, end).matchAll(/`([^`]+)`/g)].map((m) => m[1]));
+  assert.ok(documented.size > 0, "표식 구간에 백틱 워크플로 이름이 없음");
+
+  const missing = [...actual].filter((n) => !documented.has(n)).sort();
+  const stale = [...documented].filter((n) => !actual.has(n)).sort();
+  assert.deepEqual(
+    { missing, stale },
+    { missing: [], stale: [] },
+    `문서에 빠진 이름(실제에만 있음): [${missing.join(", ")}] / 문서에만 남은 이름: [${stale.join(", ")}]`,
+  );
+
+  assert.ok(line.includes("ENGINE_QUEUE_PLAN.md"), "Codex 잠금 줄에 ENGINE_QUEUE_PLAN.md 링크 없음");
+  assert.ok(line.includes("`orch:go`"), "Codex 잠금 줄에 `orch:go` 안내 없음");
+});
+
+test("docs R: PM_HANDOFF 등록 프로젝트 줄의 저장소·연결 상태 = docs/projects.json", () => {
+  const reg = JSON.parse(read("docs/projects.json")) as {
+    projects: { repo: string; connection?: { run?: string | null; control?: string | null } }[];
+  };
+  assert.ok(Array.isArray(reg.projects) && reg.projects.length > 0, "projects.json projects 배열이 비었음");
+  const repos = new Set(reg.projects.map((p) => p.repo));
+
+  const sec = section(read("docs/PM_HANDOFF.md"), "## 현재 상태", "## ");
+  assert.ok(sec, "PM_HANDOFF '## 현재 상태' 절 없음");
+  const regLines = lines(sec).filter((l) => l.startsWith("- 등록 프로젝트("));
+  assert.equal(regLines.length, 1, "'- 등록 프로젝트(' 줄이 정확히 1개여야 함");
+  const line = regLines[0];
+
+  // 저장소 집합 양방향 비교: 처음 '):' 뒤부터 그다음 처음 '. ' 전까지
+  const s = line.indexOf("):");
+  assert.ok(s >= 0, "등록 프로젝트 줄에 '):' 없음");
+  const afterColon = line.slice(s + 2);
+  const e = afterColon.indexOf(". ");
+  const listPart = e >= 0 ? afterColon.slice(0, e) : afterColon;
+  const documented = new Set([...listPart.matchAll(/`([^`]+)`/g)].map((m) => m[1]));
+  const missing = [...repos].filter((r) => !documented.has(r)).sort();
+  const stale = [...documented].filter((r) => !repos.has(r)).sort();
+  assert.deepEqual(
+    { missing, stale },
+    { missing: [], stale: [] },
+    `문서에 빠진 저장소: [${missing.join(", ")}] / 문서에만 남은(등록 해제된) 저장소: [${stale.join(", ")}]`,
+  );
+
+  // 연결 상태: scripts/check-projects.mjs 163~166줄 C1 과 같은 기준
+  // (run 없음 → FAIL, run 있고 control 없음 → WARN, 둘 다 있음 → OK. 전체는 가장 나쁜 값)
+  const total = reg.projects.length;
+  const runN = reg.projects.filter((p) => p.connection?.run).length;
+  const ctlN = reg.projects.filter((p) => p.connection?.control).length;
+  const unconfirmed = total - ctlN;
+  const per = reg.projects.map((p) => (!p.connection?.run ? "FAIL" : !p.connection?.control ? "WARN" : "OK"));
+  const worst = per.includes("FAIL") ? "FAIL" : per.includes("WARN") ? "WARN" : "OK";
+  const mark = { OK: "✅", WARN: "⚠️", FAIL: "❌" }[worst];
+  const expected = `연결 판정(check-projects C1): 실행 기록 ${runN}/${total}곳, 제어 기록 ${ctlN}/${total}곳, 제어 미확인 ${unconfirmed}곳, C1 ${mark}`;
+  assert.ok(line.includes(expected), `등록 프로젝트 줄에 집계 문자열이 없음: "${expected}"`);
+
+  assert.equal(line.split("제어 미확인").length - 1, 1, "'제어 미확인' 은 집계 문자열 안에 정확히 1번만 나와야 함");
+  if (runN === total) assert.ok(!line.includes("연결 판정 전"), "실행 기록이 전부 있는데 '연결 판정 전' 이 남아 있음");
+});
+
+test("docs S: ORCH_MANUAL 대시보드 열기 주소 순서 = ORCH_APP_URLS → roadmap app → 저장소 Website", () => {
+  const manual = read("docs/ORCH_MANUAL.md");
+  const ch10 = section(manual, "## 10.", "## ");
+  assert.ok(ch10, "ORCH_MANUAL 10장을 찾지 못함");
+  const ch10Lines = lines(ch10);
+
+  // (i) 10장 프로젝트 행
+  const projRows = ch10Lines.filter((l) => l.startsWith("| 프로젝트 |"));
+  assert.equal(projRows.length, 1, "'| 프로젝트 |' 행이 정확히 1개여야 함");
+  assert.ok(projRows[0].includes("ORCH_APP_URLS` → `roadmap.json`의 `app` → 저장소 Website"), "프로젝트 행에 새 순서 문구가 없음");
+
+  // (ii) 옛 문구 없음
+  assert.equal(manual.split("ORCH_APP_URLS` > `roadmap.json`의 `app`").length - 1, 0, "옛 '>' 순서 문구가 남아 있음");
+
+  // (iii) 선택 필드 app 줄
+  const appLines = ch10Lines.filter((l) => l.startsWith("  - 선택 필드 `\"app\""));
+  assert.equal(appLines.length, 1, "선택 필드 app 줄이 정확히 1개여야 함");
+  for (const part of [
+    "올바른 `https://` 항목이 있으면",
+    "형식이 틀린 항목은 건너뜀",
+    "올바른 항목이 없으면 이 `app`을",
+    "`app`도 없거나 형식이 틀리면 저장소 Website",
+  ]) {
+    assert.ok(appLines[0].includes(part), `app 줄에 '${part}' 없음`);
+  }
+  assert.equal(manual.split("`ORCH_APP_URLS`에 그 저장소가 있으면 그 값이 우선합니다.").length - 1, 0, "옛 문장이 남아 있음");
+
+  // (iv) 8장 설정표 행
+  const rows = lines(manual).filter((l) => l.startsWith("| `ORCH_APP_URLS` |"));
+  assert.equal(rows.length, 1, "'| `ORCH_APP_URLS` |' 행이 정확히 1개여야 함");
+  const cells = rows[0].slice(1, rows[0].lastIndexOf("|")).split("|");
+  assert.equal(cells.length, 4, "설정표 행은 4칸이어야 함");
+  assert.ok(cells[3].includes("저장소 Website"), "마지막 칸에 '저장소 Website' 없음");
+});
