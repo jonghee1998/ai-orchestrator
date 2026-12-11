@@ -91,3 +91,43 @@ test("Codex 로그인 잠금(2.17.0): 암호화 로그인 캐시를 여는 워�
   // 예전 orch-usage 줄에 서던 Codex 작업이 빠짐없이 잠금으로 옮겨졌는지
   for (const f of ["engine-claude-review.yml", "engine-claude-work.yml", "engine-plan-next.yml", "engine-plan-review.yml", "engine-plan-revise.yml", "engine-pm-unblock.yml", "idea-review.yml", "retro.yml", "usage.yml"]) assert.ok(users.includes(f), `${f}: Codex 로그인 잠금 대상`);
 });
+
+test("CLI 설치(2.18.0, S4): 엔진 워크플로는 고정 버전(scripts/orch/cli-versions.json)만 캐시로 설치하고, 버전 없는 npm i -g 는 없음", () => {
+  const V = JSON.parse(fs.readFileSync(path.join(HUB, "scripts/orch/cli-versions.json"), "utf8"));
+  const PKG = { codex: "@openai/codex", claude: "@anthropic-ai/claude-code" };
+  for (const f of fs.readdirSync(path.join(HUB, ".github/workflows")).filter((x) => x.endsWith(".yml"))) {
+    const y = wf(f);
+    for (const m of y.matchAll(/npm (?:i|install) -g [^\n]*/g)) {
+      assert.match(m[0], /--prefix ~\/\.orch-cli\/(codex|claude) "@[^"]+@\$CLI_VERSION"/, `${f}: 버전 없는 전역 설치 — ${m[0]}`);
+    }
+    for (const m of y.matchAll(/key: orch-cli-(codex|claude)-([^-\s]+)-/g)) assert.equal(m[2], V[m[1]], `${f}: ${m[1]} 캐시 키 버전 ≠ cli-versions.json`);
+    for (const m of y.matchAll(/name: (codex|claude) CLI ([\d.]+) \(install if not cached\)[\s\S]*?CLI_VERSION: '([\d.]+)'/g)) {
+      assert.equal(m[3], V[m[1]], `${f}: ${m[1]} 설치 버전 ≠ cli-versions.json`);
+      assert.equal(m[2], V[m[1]], `${f}: 단계 이름 버전`);
+    }
+    // codex 명령을 쓰는 워크플로는 그 전에 고정 버전 CLI 단계가 있어야 함(설치 단계를 빼먹고 runner에 있을지 모르는 codex에 기대지 않게)
+    const firstUse = y.search(/^\s+(?:env -u \S+ )?codex (?:exec|login)\b|codex-limits\.mjs/m);
+    if (firstUse >= 0) {
+      const inst = y.indexOf("name: codex CLI ");
+      assert.ok(inst >= 0 && inst < firstUse, `${f}: codex 를 쓰기 전에 고정 버전 설치 단계`);
+    }
+    for (const t of Object.keys(PKG)) if (y.includes(`name: ${t} CLI `)) assert.ok(y.includes(PKG[t]), f);
+  }
+});
+
+test("화면 테스트 건너뛰기(2.18.0, S2): screens 잡은 잡 단위로 건너뛰지 않고(필수 검사가 성공으로 남게) 판단 단계 뒤 단계만 건너뜀", () => {
+  const y = fs.readFileSync(path.join(HUB, ".github/workflows/ci.yml"), "utf8");
+  const job = y.slice(y.indexOf("\n  screens:\n"));
+  assert.doesNotMatch(job.split("\n    steps:")[0], /\n    if:/, "잡 단위 if 금지 — 건너뛴 잡은 skipped 로 남아 엔진이 판정을 못 함");
+  assert.match(job, /screens-needed\.mjs/);
+  const steps = job.split(/\n      - /).slice(1);
+  const needAt = steps.findIndex((s) => /id: need/.test(s));
+  assert.ok(needAt >= 0);
+  for (const s of steps.slice(needAt + 1)) assert.match(s, /steps\.need\.outputs\.run != 'false'/, `판단 뒤 단계는 모두 run != 'false' 조건(빈 값이면 실행): ${s.split("\n")[0]}`);
+});
+
+test("테스트 환경 격리(2.18.0): npm test 는 test-env.mjs 를 먼저 불러 바깥 ORCH_* 변수(엔진 러너의 ORCH_ENGINE_SHA 등)를 지움", () => {
+  const pkg = JSON.parse(fs.readFileSync(path.join(HUB, "package.json"), "utf8"));
+  assert.match(pkg.scripts.test, /node --test --import \.\/scripts\/orch\/test-env\.mjs /);
+  assert.deepEqual(Object.keys(process.env).filter((k) => k.startsWith("ORCH_")), [], "테스트 시작 시 ORCH_* 가 남아 있음");
+});

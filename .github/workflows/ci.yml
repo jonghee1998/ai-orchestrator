@@ -37,18 +37,36 @@ jobs:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
+          fetch-depth: 0   # 엔진 2.18.0(S2): 바뀐 파일로 화면 테스트가 필요한지 판단
+      # 화면과 무관한 파일만 바뀐 PR은 단계만 건너뛴다(잡은 성공으로 남아 필수 검사 'screens'가 통과). 기준: docs/impact-map.json screensSkipPaths
+      - name: 화면 테스트가 필요한지
+        id: need
+        env:
+          BASE: origin/${{ github.base_ref || 'main' }}
+        run: node scripts/orch/screens-needed.mjs "$BASE"
       - uses: actions/setup-node@v4
+        if: steps.need.outputs.run != 'false'
         with:
           node-version: 22
           cache: npm
-      - run: npm ci
-      - run: npx playwright install --with-deps chromium
-      - run: npm run build
-      - run: npm run screens
+      - if: steps.need.outputs.run != 'false'
+        run: npm ci
+      - name: Playwright 브라우저 캐시
+        if: steps.need.outputs.run != 'false'
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/ms-playwright
+          key: playwright-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('package-lock.json') }}
+      - if: steps.need.outputs.run != 'false'
+        run: npx playwright install --with-deps chromium
+      - if: steps.need.outputs.run != 'false'
+        run: npm run build
+      - if: steps.need.outputs.run != 'false'
+        run: npm run screens
         env:
           SCREENS_DIR: .screens
       - name: Keep screenshots
-        if: always()
+        if: always() && steps.need.outputs.run != 'false'
         uses: actions/upload-artifact@v4
         with:
           name: screens
