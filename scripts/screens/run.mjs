@@ -41,6 +41,8 @@ const ghWrites = [];
 /** switch 시나리오에서 저장된 변수: repo → { NAME: value }. GET variables 응답에 덮어쓴다. */
 const varOverrides = new Map();
 const setVar = (repo, name, value) => { const m = varOverrides.get(repo) ?? {}; m[name] = value; varOverrides.set(repo, m); };
+/** 시나리오 전용 GET 응답 덮어쓰기: pathname → { status, body }. projects 의 캐시·새로고침 검사가 잠깐 쓰고 지운다. */
+const ghOverrides = new Map();
 function fakeWrite(method, p, body) {
   const v = /^\/repos\/([^/]+\/[^/]+)\/actions\/variables\/([A-Z_]+)$/.exec(p);
   if (method === "PATCH" && v) {
@@ -67,6 +69,7 @@ const ghServer = http.createServer((req, res) => {
       const list = (hit.body.variables ?? []).filter((x) => !(x.name in over)).concat(Object.entries(over).map(([name, value]) => ({ name, value })));
       hit = { status: 200, body: { total_count: list.length, variables: list } };
     }
+    if (req.method === "GET" && ghOverrides.has(url.pathname)) hit = ghOverrides.get(url.pathname);
     if (hit?.status === 204) { res.writeHead(204); res.end(); return; }
     res.writeHead(hit ? hit.status : 404, { "content-type": "application/json" });
     res.end(hit?.body === undefined ? JSON.stringify({ message: "Not Found" }) : JSON.stringify(hit.body));
@@ -343,6 +346,51 @@ try {
         await refreshBtn.click();
         try { await page.getByText("방금 갱신", { exact: false }).first().waitFor({ state: "visible", timeout: 10000 }); }
         catch { problems.push("[projects] 새로고침을 눌러도 '방금 갱신' 이 안 보임"); }
+
+        // 캐시 적중 + 새로고침 우회: 카드 orch-screens 머리의 '배포 대기 N'(compare prod-deployed...main 응답에서 옴)을 쓴다.
+        // (1) 지금 표시 기록 (2) 가짜 GitHub compare 응답을 커밋 2개로 바꿈 (3) 일반 GET(페이지 다시 열기) → compare 조회 0회·값 그대로
+        // (4) '새로고침' → URL 에 fresh=1 인 GET (5) '배포 대기 2' 표시. 끝에서 덮어쓰기를 지우고 다시 새로고침해 '배포 대기 4' 로 되돌린다.
+        const comparePath = `/repos/${REPO}/compare/prod-deployed...main`;
+        const pendingSel = '[data-testid="orch-project-orch-screens"] [data-testid="orch-deploy-pending"]';
+        const pendingText = async () => ((await page.locator(pendingSel).first().textContent().catch(() => "")) ?? "").replace(/\s+/g, " ").trim();
+        const waitPending = (want) => page.waitForFunction(([sel, w]) => (document.querySelector(sel)?.textContent ?? "").includes(w), [pendingSel, want], { timeout: 15000 });
+        const shown = await pendingText(); // (1)
+        if (!shown.startsWith("배포 대기 4")) problems.push(`[projects] 캐시 검사 전 '배포 대기 4' 가 아님 (${shown})`);
+        const sha = (n) => `${n}`.padStart(40, "0");
+        ghOverrides.set(comparePath, { status: 200, body: { status: "ahead", commits: [ // (2) first-parent 2개 → '배포 대기 2'
+          { sha: sha(1), parents: [{ sha: sha(90) }], commit: { message: "docs: 메모 정리" } },
+          { sha: sha(2), parents: [{ sha: sha(1) }, { sha: sha(91) }], commit: { message: "Merge pull request #98 from example/orch/run-10" } },
+        ] } });
+        try {
+          // (3) 일반 GET: 페이지를 다시 열어 fresh=1 없는 GET /api/orch 응답 하나를 기다린다
+          const n0 = ghCalls.length;
+          const plain = page.waitForResponse((r) => r.request().method() === "GET" && new URL(r.url()).pathname === "/api/orch" && !new URL(r.url()).searchParams.has("fresh"), { timeout: 20000 });
+          await page.reload();
+          const resp = await plain.catch(() => null);
+          let cacheOk = Boolean(resp);
+          if (resp) {
+            const j = await resp.json().catch(() => null);
+            const mine = j?.repos?.find?.((x) => x?.repo === REPO);
+            if (mine?.deployPending !== 4) cacheOk = false;
+          }
+          try { await waitPending("배포 대기"); } catch {}
+          await page.waitForTimeout(300);
+          const added = ghCalls.slice(n0).filter((c) => c.startsWith(`GET ${comparePath}`));
+          if (!cacheOk || added.length || (await pendingText()) !== shown) problems.push(`[projects] 일반 GET 이 캐시를 쓰지 않음 (응답 ${resp ? "있음" : "없음"}, compare 조회 ${added.length}회, 표시 '${await pendingText()}')`);
+          // (4) 새로고침 → fresh=1
+          const freshReq = page.waitForRequest((r) => r.method() === "GET" && new URL(r.url()).pathname === "/api/orch" && new URL(r.url()).searchParams.get("fresh") === "1", { timeout: 10000 });
+          await page.getByRole("button", { name: "새로고침", exact: true }).click();
+          if (!(await freshReq.then(() => true, () => false))) problems.push("[projects] 새로고침이 fresh=1 을 보내지 않음");
+          // (5) 바뀐 값
+          try { await waitPending("배포 대기 2"); }
+          catch { problems.push(`[projects] 새로고침 뒤 바뀐 값이 안 보임 (${await pendingText()})`); }
+        } finally {
+          ghOverrides.delete(comparePath);
+        }
+        await page.getByRole("button", { name: "새로고침", exact: true }).click();
+        try { await waitPending("배포 대기 4"); }
+        catch { problems.push(`[projects] compare 덮어쓰기를 되돌린 뒤 '배포 대기 4' 가 안 보임 (${await pendingText()})`); }
+        try { await page.getByText("방금 갱신", { exact: false }).first().waitFor({ state: "visible", timeout: 10000 }); } catch {}
       }
     }
     for (const text of t.forbid) if (await page.getByText(text, { exact: false }).count()) problems.push(`[${t.name}] '${text}' 가 보임`);

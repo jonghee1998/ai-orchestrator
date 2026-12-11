@@ -144,7 +144,7 @@ export function OrchIdeasPanel() {
       if (r.ok && j?.ok) {
         setTitle(""); setMine("");
         setMsg({ ok: true, text: "등록됨 · 1~3분 뒤 의견이 붙습니다" });
-        await reload();
+        await reload({ fresh: true });
       } else setMsg({ ok: false, text: createErrorText(r.status, j) });
     } catch { setMsg({ ok: false, text: "등록 실패 · 네트워크 오류" }); }
     finally { setBusy(false); }
