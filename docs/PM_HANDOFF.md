@@ -5,7 +5,8 @@ _마지막 갱신: 2026-12-11 (KST)_
 새 대화를 시작하면 PM(Claude)은 이 파일과 각 프로젝트 저장소의 `docs/PM_HANDOFF.md`를 먼저 읽는다.
 
 ## 현재 상태
-- 상황판 v2.49.0 (엔진 <!-- gen:engine-version -->2.48.0<!-- /gen:engine-version -->). 최근 반영 내용:
+- 상황판 v2.53.0 (엔진 <!-- gen:engine-version -->2.53.0<!-- /gen:engine-version -->). 최근 반영 내용:
+  - 2.53.0 / 엔진 2.53.0 "PM 검수는 CI를 다시 안 돌림": `pmReviewPrompt`에 `CI_PASSED_LINE`(필수 체크가 이 커밋에서 통과)을 넣고 전체 테스트·타입 검사 재실행 지시를 뺌, `engine-pm-merge.yml` allowedTools에서 `Bash(npm test:*)` 제거. 원인: #520 검수가 `npm run typecheck`를 시도해 거절 3번, "타입 검사 못 돌림" 군말이 판정에 섞임.
   - 2.49.0 "건강검진에 안 쓰는 환경변수": `health.yml`이 등록 저장소를 토큰 없이 얕게 받아 `HEALTH_CLONES`로 넘기고, `health.mjs` `unusedEnvAt`이 check-projects S2와 같은 `envViolations`로 안 쓰는 이름을 🟡(알림 없음). 주 1회 회고까지 기다리지 않고 3시간마다 보임.
   - 2.48.0 / 엔진 2.48.0 "필요한 권한만": `CODEX_AUTH_KEY` 값을 있음/없음만 보는 단계 4곳(plan-review gate·prepare, idea-review·retro prepare)에서 빼고 `ORCH_HAS_CODEX_KEY` yes/no로(`C.hasCodexKey`). `engine-final-sync`의 `issues: write`, `engine-codex-keepalive`의 `actions: read` 제거. 호출 파일은 상한이라 그대로(프로젝트 동기화 불필요). 재발 방지 `least-privilege.test`.
   - 2.47.0 "매일 건강검진": 허브 `health.yml`(`scripts/health.mjs`)이 등록부 저장소마다 열린 알림(`orch:alert`·`orch:setup`·`orch:token`)·24시간 순찰 횟수(36 미만 🔴)·24시간 넘게 멈춘 계획·실패 3건 이상·지킴이 꺼짐·프로젝트 호출 파일이 허브와 다름(🟡, sync-engine 필요)을 읽기만 해서 `[health]` Issue 하나(`orch:health`)에. 🔴 새로 생김·다음 날 아침에 주인 멘션 댓글, 🟢이면 닫음. 지킴이가 3시간마다, 08:29 KST cron이 받침.

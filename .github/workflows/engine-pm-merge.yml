@@ -142,7 +142,7 @@ jobs:
           claude_args: >-
             --max-turns 40
             ${{ steps.gate.outputs.args }}
-            --allowedTools "Read,Glob,Grep,Write,Task,Agent,Bash(git diff:*),Bash(git log:*),Bash(git show:*),Bash(npm test:*),Bash(node:*),Bash(ls:*),Bash(mkdir:*)"
+            --allowedTools "Read,Glob,Grep,Write,Task,Agent,Bash(git diff:*),Bash(git log:*),Bash(git show:*),Bash(node:*),Bash(ls:*),Bash(mkdir:*)"
       - name: Token use (pm-merge, 실행 요약)
         if: always() && steps.prep.outputs.skip == 'false'
         continue-on-error: true
