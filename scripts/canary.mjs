@@ -10,6 +10,7 @@ import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { client } from "./orch/github.mjs";
 import { readState } from "./orch/core.mjs";
+import { probeWrite } from "./orch/token-check.mjs";
 
 export const ENGINE_PATH_RE = /^(scripts\/orch\/|\.github\/workflows\/engine-|\.github\/actions\/)/;
 export const TIMEOUT_MIN = 120;
@@ -144,6 +145,18 @@ async function main() {
     await box.post(`/issues/${t.issue}/labels`, { labels: ["orch:go"] });
     await save({ ...st, trial: { ...t, kicks: (t.kicks ?? 0) + 1 } });
   } else if (d.action === "start" || d.action === "not-ready") {
+    // 2.23.2: 시작 전에 허브 토큰이 시험장에 쓸 수 있는지 먼저 본다(틀린 본문 POST → 422면 권한 있음, 아무것도 안 만들어짐).
+    if (d.action === "start") {
+      const { missing } = await probeWrite(box);
+      if (missing.length) {
+        const hint = permissionHint({ status: 403 }, canaryRepo).replace("Issue를 쓸 수 없습니다(HTTP 403)", `${missing.join("·")}를 쓸 수 없습니다`);
+        log(`시작 전 권한 점검 실패: ${hint}`);
+        if (st.blocked?.sha !== mainSha || st.blocked?.status !== 403) {
+          await save({ ...st, blocked: { sha: mainSha, status: 403, at: new Date(nowMs).toISOString() } }, `⚠️ 카나리를 시작하지 못했습니다. ${hint}`);
+        }
+        return;
+      }
+    }
     // engine-canary는 시험장이 아직 준비 전이어도 후보 커밋에 둔다(시험장 전환 PR의 CI가 이 ref의 액션을 쓴다).
     const cur = await hub.get(`/git/ref/heads/${canaryRef}`, { allow404: true });
     if (!cur) await hub.post("/git/refs", { ref: `refs/heads/${canaryRef}`, sha: mainSha });

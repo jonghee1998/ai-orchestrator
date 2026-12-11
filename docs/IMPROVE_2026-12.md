@@ -160,6 +160,12 @@ _작성: 2026-12-11 PM(Claude). 근거: 구조 진단 문서(2026-12-11), 회고
 - 카나리: 허브 토큰이 시험장에 Issue를 못 써(403) Actions 실패로만 남아 30분 동안 몰랐다. 권한 오류면 기록 Issue에 고칠 곳을 한 번 남기고 다음 차례에 다시 시도.
 - 재발 방지: `lock.test.mjs`(해제 메모 → 다음 잠금), `flow.test.mjs`(낡은 읽기 한 번은 다시 읽고 진행, 끝내 낡으면 덮어쓰지 않음, 시작 댓글 이유), `core.test.mjs`(`parallelWhyNot`), `plan-next.test.mjs`·`plan-revise.test.mjs`(지시문·paths·needs 보존), `canary.test.mjs`(권한 안내).
 
+**토큰 점검 (2026-12-11, 엔진 2.23.2)**
+- 계기: 허브 BOT_PAT에 시험장 권한이 없어 카나리가 08:49에 403으로 멈췄는데 30분 뒤 사용자 질문으로 알았다. 사용자 원칙 "저런 걸 없도록".
+- 순찰 G4: 저장소마다 자기 BOT_PAT의 Issues·Pull requests·Contents 쓰기를 틀린 본문 POST로 확인(422 = 권한 있음)하고, 응답 헤더의 만료가 14일 안이면 경고. 문제면 `orch:token` Issue 하나, 고치면 닫음. 카나리는 시작 전에 시험장 쓰기 확인.
+- 사용자 결정: 토큰 하나(All repositories·No expiration)로 통일(13번 일부). GitHub App은 행동 주체가 봇이 되어 소유자 확인·Codex 요청을 고쳐야 해 미룸.
+- 재발 방지: `token-check.test.mjs`(422/403 판정·확인 요청이 아무것도 못 만드는 본문·만료 14일·만료 없음), `flow.test.mjs`(Issue 하나·조용히 유지·고치면 닫음·Issues 권한 없으면 로그만·확인 못 함이면 안 닫음·기존 Issue 조회 실패면 새로 안 엶), `reconcile.test.mjs`(G4).
+
 ## PR5 — 문서 자동 생성·조회 캐시 (12번은 상황판 v2.15.0)
 
 1. **10번**: `scripts/gen-docs.mjs`가 엔진 버전·등록 프로젝트 목록 같은 값을 문서의 `<!-- gen:이름 -->` 구간에 써 넣고, `docs.test.ts`는 문장 단언 대신 '구간이 최신과 같음 + 필수 절 존재'만 본다.
