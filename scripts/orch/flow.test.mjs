@@ -78,6 +78,8 @@ function fakeGitHub() {
       if (!it) return json(404, {});
       if (method === "PATCH" && db.failIssuePatch > 0) { db.failIssuePatch--; return json(500, { message: "Server Error" }); }
       if (method === "PATCH") Object.assign(it, body);
+      const stale = db.staleReads?.[m[1]];   // 2.23.1: GitHub이 방금 쓴 본문 대신 예전 본문을 돌려주는 경우
+      if (method === "GET" && stale?.left > 0) { stale.left--; return json(200, { ...it, body: stale.body }); }
       return json(200, it);
     }
     if ((m = /^\/issues\/(\d+)\/comments$/.exec(p))) {
@@ -1574,6 +1576,7 @@ test("S7: off by default and for plans without paths -> one step at a time as be
     const i2 = db.newIssue(plan(3));
     await go(i2);
     assert.equal(state(i2.number).lanes, null, "no paths -> sequential");
+    assert.ok(db.comments[i2.number].some((c) => /동시 실행 안 됨: 스텝 1·2·3에 `paths`가 없어/.test(c.body)), "2.23.1: the start comment says why");
     assert.deepEqual(workDispatches(i2.number), ["implement:1"]);
     db.issues[i2.number].state = "closed";
   });
@@ -1753,4 +1756,39 @@ test("S7: a lost lane publish is recovered by its step (claude-work title), the 
     assert.ok(db.comments[n].some((c) => /🩺 순찰 보충 \(L1\)/.test(c.body)));
     db.issues[n].state = "closed";
   });
+});
+
+test("S7 2.23.1: a stale issue read inside the run lock is re-read; if it stays stale the save stops instead of overwriting", async () => {
+  const saved = { r: process.env.ORCH_READ_RETRIES, w: process.env.ORCH_READ_WAIT_MS };
+  Object.assign(process.env, { ORCH_READ_RETRIES: "3", ORCH_READ_WAIT_MS: "0" });
+  try {
+    await withSwitches({ ORCH_PARALLEL: "2" }, async () => {
+      const issue = db.newIssue(lanePlan());
+      const n = issue.number;
+      await go(issue);
+      const old = db.issues[n].body;                       // the body before the lane dispatch saves
+      const rev0 = state(n).rev;
+      assert.ok(rev0 >= 1, "lane saves number the state");
+      assert.match(db.commits[db.refs[`orch-lock/run-${n}`]].message, new RegExp(`"note":\\{"rev":${rev0}\\}`), "release leaves the last rev");
+
+      // one stale read (fewer than the retries): re-read, then the save goes on the fresh body
+      db.staleReads = { [n]: { body: C.composeBody(old, null, { ...state(n), rev: rev0 - 1, lanes: { 1: { status: "implementing" } } }), left: 1 } };
+      db.refs[C.stepBranch(n, 1)] = hx("1a").slice(0, 40);
+      await publish(n, "implement", 1);
+      assert.equal(laneOf(n, 1).status, "reviewing");
+      assert.equal(laneOf(n, 2).status, "implementing", "lane 2 kept");
+      assert.ok(state(n).rev > rev0, "rev only grows");
+
+      // stale on every read: the save throws and the issue body is not rolled back
+      const before = db.issues[n].body;
+      db.staleReads = { [n]: { body: old, left: 99 } };
+      db.refs[C.stepBranch(n, 2)] = hx("1b").slice(0, 40);
+      await assert.rejects(() => publish(n, "implement", 2), /최신이 아닙니다/);
+      assert.equal(db.issues[n].body, before, "nothing overwritten");
+      db.staleReads = {};
+      db.issues[n].state = "closed";
+    });
+  } finally {
+    for (const [k, v] of [["ORCH_READ_RETRIES", saved.r], ["ORCH_READ_WAIT_MS", saved.w]]) { if (v === undefined) delete process.env[k]; else process.env[k] = v; }
+  }
 });

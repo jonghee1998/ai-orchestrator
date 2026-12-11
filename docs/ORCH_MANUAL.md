@@ -58,12 +58,12 @@ PC를 꺼도 GitHub에서 돌아갑니다. 별도 유료 API는 쓰지 않습니
 
 - **언제 켜지나:** 시작(`orch:go`) 때 값이 2 이상이고 계획에 같이 열 수 있는 스텝 쌍이 있을 때만. 그 값은 run에 저장(`parallel`)되어 끝날 때까지 바뀌지 않습니다. 아니면 순차 run과 똑같습니다.
 - **레인:** 동시에 도는 스텝 하나하나를 레인이라고 부릅니다. 상태 마커의 `lanes`에 스텝별 상태·PR·재시도가 들어가고, run의 `status`·`step`·`pr`은 가장 앞 레인을 보여 줍니다(중단되면 멈춘 레인). 상황판은 "지금 1·2번"처럼 보여 줍니다.
-- **함께 저장:** 레인 둘이 같은 Issue 상태를 동시에 고치지 않도록 run마다 잠금(`refs/orch-lock/run-<n>`)을 잡고 다시 읽은 뒤 자기 레인 칸만 바꿉니다. 그래서 두 레인이 같은 순간 통과해도 둘 다 기록되고 다음 스텝은 한 번만 열립니다.
+- **함께 저장:** 레인 둘이 같은 Issue 상태를 동시에 고치지 않도록 run마다 잠금(`refs/orch-lock/run-<n>`)을 잡고 다시 읽은 뒤 자기 레인 칸만 바꿉니다. 그래서 두 레인이 같은 순간 통과해도 둘 다 기록되고 다음 스텝은 한 번만 열립니다. 엔진 2.23.1부터 저장할 때마다 상태 번호(`rev`)를 1씩 올리고, 잠금을 풀 때 그 번호를 잠금 기록에 남깁니다. 다음에 잠금을 잡은 쪽은 Issue를 다시 읽어 그 번호보다 낡은 본문이면 몇 번 더 읽고, 끝내 낡으면 덮어쓰지 않고 멈춰 순찰에 맡깁니다(GitHub이 방금 쓴 본문 대신 예전 본문을 돌려주는 경우).
 - **구현 지시:** 레인으로 도는 스텝의 구현 프롬프트에는 동시에 진행 중인 다른 스텝의 `paths`와 "건드리지 않는다"가 들어갑니다.
 - **겹침(충돌):** 먼저 합쳐진 스텝과 겹쳐 스텝 PR을 합칠 수 없으면(`mergeable=false` 또는 합치기 405) 그 PR을 닫고 최신 run 브랜치에서 그 스텝을 한 번 다시 합니다(새 브랜치, 시도 번호 +1). 두 번째도 겹치면 run을 중단합니다. 마지막 확인은 최종 PR의 CI가 합니다.
 - **중단·재개:** 한 레인이 멈추면 run 전체가 중단됩니다(다른 레인의 늦은 결과는 무시). `orch:go`로 재개하면 열린 레인 PR을 닫고, 이미 합쳐진 레인은 통과로 기록한 뒤, 남은 레인을 새 시도로 다시 맡깁니다. `orch:cancel`은 모든 레인 PR을 닫습니다.
 - **순찰:** 레인마다 R1~R8·R14를 따로 봅니다(실행 중 판단도 `#n implement step k`처럼 스텝 번호까지 맞춰 봄). 레인이 하나도 없는데 끝나지 않았으면 L1이 다음 스텝이나 최종 PR을 엽니다.
-- **계획 쓰는 법:** 같은 파일(공용 타입, `package.json`, 설정, 문서 목차 등)을 같이 바꾸는 스텝은 `needs`로 잇습니다. `paths`가 없는 스텝은 다른 스텝과 같이 열리지 않습니다. 계획 감사도 이 점을 봅니다.
+- **계획 쓰는 법:** 같은 파일(공용 타입, `package.json`, 설정, 문서 목차 등)을 같이 바꾸는 스텝은 `needs`로 잇습니다. `paths`가 없는 스텝은 다른 스텝과 같이 열리지 않습니다. 엔진 2.23.1부터 자동 PM(plan-next)과 계획 수정(plan-revise)은 모든 스텝에 `paths`·`needs`를 적고, 계획 감사는 빠진 스텝을 low로 짚습니다. 켜져 있는데도 한 스텝씩 돌면 시작 댓글에 '↪ 동시 실행 안 됨: 스텝 2·3에 `paths`가 없어…'처럼 이유가 나옵니다.
 
 ### 계획 감사 (claudex 루프)
 
@@ -105,7 +105,7 @@ GitHub 저장소 **Settings → Secrets and variables → Actions → Variables*
 | `ORCH_CODEX_DEV` | `on` / `off` | on | Claude 사용량 한도일 때 Codex가 구현·수정·PM을 대신하지 않고 한도가 풀릴 때까지 대기 (6장) |
 | `ORCH_AUTO` | `on` / `off` | off | **자동 모드**(5장 아래). 꺼져 있으면 시작(`orch:go`)과 위험 변경 반영을 사람이 함 |
 | `ORCH_WINDOW` | `HH:MM-HH:MM` | 항상 | 한국시간 이 시간대에만 새 작업 시작. 예: `08:00-24:00`, `22:00-06:00`(자정 넘김). 형식이 틀리면 안전하게 "닫힘"으로 처리 |
-| `ORCH_PARALLEL` | `1`~`4` | 1(끔) | 2 이상이면 계획 스텝 중 `paths`가 서로 겹치지 않고 서로 기다리지 않는(`needs`) 스텝을 그 수만큼 동시에 진행(엔진 2.23.0, 아래 [병렬 스텝](#병렬-스텝-orch_parallel-엔진-2230)). 시작할 때 값을 run에 저장하므로 바꾸면 다음 시작부터 적용 |
+| `ORCH_PARALLEL` | `1`~`4` | 1(끔) | 2 이상이면 계획 스텝 중 `paths`가 서로 겹치지 않고 서로 기다리지 않는(`needs`) 스텝을 그 수만큼 동시에 진행(엔진 2.23.0, 아래 [병렬 스텝](#병렬-스텝-orch_parallel-엔진-2230)). 시작할 때 값을 run에 저장하므로 바꾸면 다음 시작부터 적용. 상황판 스위치는 없고 저장소 Variables에서 직접 바꿈 |
 
 - **이미 돌고 있는 작업은 끝까지 마칩니다.** 스위치는 새로 시작하는 일만 막습니다.
 - 꺼서 멈춘 작업은 Issue에 "⏸️ 대기"로 한 번 기록되고, 시간 초과로 중단되지 않습니다.
@@ -243,7 +243,8 @@ GitHub 저장소 **Settings → Secrets and variables → Actions → Variables*
 | `BOT_PAT` | Secret · 저장소마다 (Fine-grained PAT, 이 저장소 Contents·Issues·Pull requests 읽기·쓰기) | 엔진(PR·라벨·자동 시작), 계획 Issue 게시, Codex 잠금 ref(2.17.0) | 엔진이 PR·라벨을 못 씀, Codex 스텝이 잠금을 못 잡아 Codex 없이 진행 |
 | `CODEX_AUTH_KEY` | Secret · 저장소마다 (20자 이상 아무 문자열) | `codex-login`·Codex 직접 검수(`claude-review`)·감사, 허브 `usage` | Codex 대신 Opus가 검수 |
 | `VERCEL_DEPLOY_HOOK` | Secret · 허브(그리고 `deploy.yml`을 둔 저장소) | `deploy` | 배포 잡 실패 |
-| `ORCH_SONNET`·`ORCH_OPUS`·`ORCH_FABLE`·`ORCH_CODEX`·`ORCH_PAUSED`·`ORCH_CODEX_DEV`·`ORCH_AUTO`·`ORCH_WINDOW`·`ORCH_PARALLEL` | Variable · 저장소마다, 상황판 스위치가 등록 저장소 전체에 씀 | 엔진, 엔진 밖 AI 워크플로(`scripts/orch/gate.mjs`), 상황판 AI 팀 탭 | 4장 기본값 |
+| `ORCH_SONNET`·`ORCH_OPUS`·`ORCH_FABLE`·`ORCH_CODEX`·`ORCH_PAUSED`·`ORCH_CODEX_DEV`·`ORCH_AUTO`·`ORCH_WINDOW` | Variable · 저장소마다, 상황판 스위치가 등록 저장소 전체에 씀 | 엔진, 엔진 밖 AI 워크플로(`scripts/orch/gate.mjs`), 상황판 AI 팀 탭 | 4장 기본값 |
+| `ORCH_PARALLEL` | Variable · 저장소마다 직접(상황판 스위치 없음, 2.23.1) | 엔진만(시작할 때 한 번 읽어 run에 저장) | 1 = 스텝 하나씩 |
 | `ORCH_DAILY_PLANS` | Variable · 선택 | `plan-next` 하루 자동 계획 상한(기본 8) | 기본값 |
 | `ORCH_DEPLOY_EVERY` | Variable · 선택 | `deploy` 배포 간격(기본 10) | 기본값 |
 | `ORCH_REPOS` | Vercel(상황판) · 서버 | 상황판이 읽고 스위치를 쓰는 저장소 목록 = `docs/projects.json` | 카드·스위치 대상 누락 |
@@ -368,7 +369,7 @@ Vercel 자동 배포는 꺼져 있습니다(`vercel.json`). 무료 플랜의 하
    - 프로젝트별 예외는 그 저장소 `impact-map.json`에만 둡니다(`except`, `envIgnore`, `envExternal`).
 3. **공통 엔진을 바꾸면** (엔진 2.16.0부터 한 곳 관리): 허브에서 `scripts/orch/VERSION`을 올리고(영향 규칙이 강제), 패치노트에 적고, 허브 PR만 반영합니다. 프로젝트마다 동기화 PR은 내지 않습니다. 엔진 버전·등록 프로젝트·연결 판정 문구는 손으로 고치지 않고 `node scripts/gen-docs.mjs`로 문서의 `<!-- gen:… -->` 구간을 갱신합니다(테스트가 `--check`로 확인).
    - 구조: 엔진 본문(`scripts/orch/`, `.github/workflows/engine-<이름>.yml` 재사용 워크플로, 엔진 액션 `.github/actions/orch-engine`)은 허브에만 있습니다. 허브와 각 프로젝트의 `<이름>.yml`은 트리거·동시 실행 그룹만 가진 얇은 호출 파일이고, 프로젝트 것은 `uses: jonghee1998/ai-orchestrator/.github/workflows/engine-<이름>.yml@engine-stable`로 허브 본문을 부릅니다. 본문은 실행할 때 같은 ref의 `scripts/orch`를 허브에서 받아 `$RUNNER_TEMP/orch`에서 돌립니다.
-   - 카나리: 허브 main의 엔진 파일이 바뀌면 `canary.yml`(허브 전용, `scripts/canary.mjs`)이 `engine-canary`를 그 커밋에 두고 엔진 시험장(`jonghee1998/orch-sandbox`, 호출 파일이 `@engine-canary`, 정기 실행 없음)에 1스텝 계획을 엽니다. 끝까지 가면 `engine-stable`을 그 커밋으로 옮기고(그때부터 모든 프로젝트가 새 엔진), 중단·취소되거나 2시간 안에 안 끝나면 허브에 `[canary] 중단` Issue를 열고 `engine-stable`은 그대로 둡니다. 기록은 허브의 `orch:canary` Issue. 실패한 커밋은 다시 시험하지 않으니 고친 커밋을 main에 반영하면 됩니다. `engine-stable`·`engine-canary` 브랜치는 브랜치 정리(`cleanup-branches`)가 지우지 않습니다(점검 테스트가 지킴).
+   - 카나리: 허브 main의 엔진 파일이 바뀌면 `canary.yml`(허브 전용, `scripts/canary.mjs`)이 `engine-canary`를 그 커밋에 두고 엔진 시험장(`jonghee1998/orch-sandbox`, 호출 파일이 `@engine-canary`, 정기 실행 없음)에 1스텝 계획을 엽니다. 끝까지 가면 `engine-stable`을 그 커밋으로 옮기고(그때부터 모든 프로젝트가 새 엔진), 중단·취소되거나 2시간 안에 안 끝나면 허브에 `[canary] 중단` Issue를 열고 `engine-stable`은 그대로 둡니다. 기록은 허브의 `orch:canary` Issue. 실패한 커밋은 다시 시험하지 않으니 고친 커밋을 main에 반영하면 됩니다. 허브 `BOT_PAT`이 시험장에 Issue를 못 쓰면(401·403·404, 2.23.1) 카나리는 실패로 끝나지 않고 기록 Issue에 원인과 고칠 곳(토큰의 Repository access에 시험장 추가)을 한 번 댓글로 남긴 뒤, 다음 차례마다 다시 시도합니다. 시험장 계획은 허브 토큰으로 열리므로 허브 토큰에 시험장 Contents·Issues·Pull requests 읽기·쓰기가 필요합니다. `engine-stable`·`engine-canary` 브랜치는 브랜치 정리(`cleanup-branches`)가 지우지 않습니다(점검 테스트가 지킴).
    - 실행 엔진 고정: run이 시작될 때 받은 엔진 커밋을 run 상태 `engineSha`에 적고, 그 run의 구현·검수·최종 동기화(`claude-work`·`claude-review`·`final-sync`)는 입력 `engine`으로 같은 커밋을 씁니다. 그래서 run 도중 `engine-stable`이 옮겨져도 한 run 안에서 엔진이 섞이지 않습니다. 순찰·상태 전환(`orchestrator`)은 여러 run을 한 번에 다루므로 늘 `engine-stable`을 씁니다. 중단된 run을 재개하면 그때 엔진으로 다시 고정합니다.
    - 호출 파일·트리거를 바꾸면(드묾): 허브 호출 파일을 고치고 `node scripts/sync-engine.mjs 프로젝트경로`(시험장은 `--canary`)로 각 프로젝트 호출 파일을 다시 쓴 뒤 PR을 엽니다. `sync-engine`은 옛 방식 복사본 `scripts/orch/`를 지우고, 아직 `scripts/orch/`를 부르는 `ci.yml`·엔진 밖 워크플로·`package.json` 줄을 알려 줍니다. 프로젝트 고유 파일(`ci.yml`, 엔진 밖 워크플로, `impact-map.json`)은 건드리지 않습니다. `check-projects.mjs`(E1·E2)가 복사본·호출 파일 차이를 보여 줍니다.
    - Codex 로그인 지킴이: 모든 저장소의 `codex-keepalive.yml`이 월·목에 암호화된 Codex 로그인 캐시를 꺼내 봅니다(7일 동안 안 쓰면 GitHub이 지우는 것을 막음). 없거나 풀리지 않으면 사람 할 일(`orch:human` Issue)에 `codex-login`을 다시 돌리라는 줄을 넣고, 살아나면 지웁니다.
