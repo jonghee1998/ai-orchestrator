@@ -14,6 +14,7 @@ import fs from "node:fs";
 import { pathToFileURL } from "node:url";
 import { client } from "./orch/github.mjs";
 import { projectCaller } from "./engine-callers.mjs";
+import { QUIET_UNTIL } from "./health.mjs";
 
 export const TICK_MIN = 20;          // 순찰 깨우기 간격
 export const RUN_FOR_MIN = 340;      // 잡 시간 한도(6시간) 안에서 다음 지킴이에게 넘기는 시각
@@ -30,18 +31,26 @@ export function patrolRepos(registry) {
   return out;
 }
 
+/**
+ * 2.80.0: 조용한 시간이 끝난 뒤 첫 깨우기(KST 08:00~08:19)인가. 건강검진은 3시간마다라 지킴이 시작 시각에 따라
+ * 아침 첫 점검이 10시대로 밀렸다(2026-12-12: 19:50Z 시작 → 07:50 KST는 아직 조용한 시간, 다음은 10:50).
+ * 08:29 cron은 GitHub이 자주 건너뛴다. 그래서 이 깨우기에 건강검진을 한 번 더 부른다(같은 날 두 번 알리지 않음은 decideNotify가 지킴).
+ */
+export const isMorningTick = (nowMs) => { const d = new Date(nowMs + 9 * 3600 * 1000); return d.getUTCHours() === QUIET_UNTIL && d.getUTCMinutes() < TICK_MIN; };
+
 /** n번째(0부터) 깨우기에서 할 일. */
-export function tickActions(n, repos) {
+export function tickActions(n, repos, nowMs = null) {
   const acts = repos.map((repo) => ({ kind: "patrol", repo }));
   acts.push({ kind: "workflow", file: "canary.yml" });
   if (n % RETRO_EVERY === 0) acts.push({ kind: "workflow", file: "retro.yml" }, { kind: "workflow", file: "health.yml" });   // 2.47.0: 건강검진도 3시간마다
+  else if (nowMs != null && isMorningTick(nowMs)) acts.push({ kind: "workflow", file: "health.yml" });   // 2.80.0: 아침 첫 깨우기
   return acts;
 }
 
 /** 한 번 깨우기. 실패는 모아서 돌려준다(한 저장소 실패가 나머지를 막지 않음). */
-export async function tick({ n, registry, bot, hub, log = console.log }) {
+export async function tick({ n, registry, bot, hub, log = console.log, nowMs = null }) {
   const fails = [];
-  for (const a of tickActions(n, patrolRepos(registry))) {
+  for (const a of tickActions(n, patrolRepos(registry), nowMs)) {
     try {
       if (a.kind === "patrol") await bot.post(`/repos/${a.repo}/dispatches`, { event_type: PATROL_EVENT, client_payload: { tick: n } });
       else await hub.post(`/actions/workflows/${a.file}/dispatches`, { ref: "main" });
@@ -142,10 +151,12 @@ async function main() {
   if (!once && shouldYield(await othersRunning(hub), selfId, env.KEEPER_AFTER)) { console.log("keeper: 이미 도는 지킴이가 있어 물러남"); return; }
   for (let n = 0; ; n++) {
     const registry = JSON.parse(fs.readFileSync("docs/projects.json", "utf8"));
-    const fails = await tick({ n, registry, bot, hub });
+    const nowMs = Date.now();
+    const fails = await tick({ n, registry, bot, hub, nowMs });
     // 2.34.0: 3시간마다(회고 따라잡기와 같은 차례) 프로젝트 호출 파일이 엔진과 같은지 확인.
     if (n % RETRO_EVERY === 0) await reportDrift({ registry, hub, read: bot }).catch((e) => console.log(`::warning::호출 파일 확인 실패 — ${e.message}`));
-    if (fails.length === patrolRepos(registry).length + 1 && fails.length) throw new Error(`모든 깨우기 실패: ${fails.join(" / ")}`);
+    // 2.80.0: '모두 실패'는 이 깨우기에서 부른 수 전체와 비교(전에는 순찰+카나리만 세어 회고·건강검진 차례엔 안 맞았음).
+    if (fails.length && fails.length === tickActions(n, patrolRepos(registry), nowMs).length) throw new Error(`모든 깨우기 실패: ${fails.join(" / ")}`);
     if (once) return;
     if ((Date.now() - started) / 60000 + TICK_MIN > RUN_FOR_MIN) break;
     await new Promise((r) => setTimeout(r, TICK_MIN * 60000));

@@ -2,7 +2,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";
-import { patrolRepos, tickActions, tick, shouldYield, callerDrift, reportDrift, DRIFT_MARK, TICK_MIN, RUN_FOR_MIN, RETRO_EVERY, PATROL_EVENT } from "./keeper.mjs";
+import { patrolRepos, tickActions, tick, isMorningTick, shouldYield, callerDrift, reportDrift, DRIFT_MARK, TICK_MIN, RUN_FOR_MIN, RETRO_EVERY, PATROL_EVENT } from "./keeper.mjs";
 import { projectCaller } from "./engine-callers.mjs";
 
 const REG = JSON.parse(fs.readFileSync(new URL("../docs/projects.json", import.meta.url), "utf8"));
@@ -114,4 +114,35 @@ test("지킴이가 3시간마다 호출 파일을 확인하고, Issue 권한이 
   assert.ok(src.indexOf("await reportDrift(") < src.indexOf("if (once) return;"), "한 번만 돌릴 때도 확인");
   const y = fs.readFileSync(new URL("../.github/workflows/keeper.yml", import.meta.url), "utf8");
   assert.match(y, /issues: write/);
+});
+
+test("아침 첫 깨우기(2.80.0): 조용한 시간이 끝난 08:00~08:19 KST 깨우기에 건강검진을 한 번 더 부름", async () => {
+  const at = (iso) => Date.parse(iso);
+  // 경계: 08:00 KST = 23:00Z
+  assert.equal(isMorningTick(at("2026-12-11T22:59:59Z")), false, "07:59 KST는 아직 조용한 시간");
+  assert.equal(isMorningTick(at("2026-12-11T23:00:00Z")), true);
+  assert.equal(isMorningTick(at("2026-12-11T23:19:59Z")), true);
+  assert.equal(isMorningTick(at("2026-12-11T23:20:00Z")), false);
+  assert.equal(isMorningTick(at("2026-12-12T11:05:00Z")), false, "20:05 KST는 아님");
+  const files = (n, iso) => tickActions(n, ["a/b"], at(iso)).map((a) => a.repo ?? a.file);
+  assert.deepEqual(files(1, "2026-12-11T23:10:00Z"), ["a/b", "canary.yml", "health.yml"]);
+  assert.deepEqual(files(1, "2026-12-11T23:30:00Z"), ["a/b", "canary.yml"]);
+  assert.deepEqual(files(0, "2026-12-11T23:10:00Z"), ["a/b", "canary.yml", "retro.yml", "health.yml"], "3시간 차례와 겹치면 한 번만");
+  assert.deepEqual(tickActions(1, ["a/b"]).map((a) => a.repo ?? a.file), ["a/b", "canary.yml"], "시각 없이 부르면 예전과 같음");
+  // 20분 간격이면 지킴이 시작 시각과 상관없이 하루에 아침 깨우기는 정확히 한 번
+  for (let off = 0; off < TICK_MIN; off++) {
+    const start = at("2026-12-11T14:00:00Z") + off * 60000;
+    let hits = 0;
+    for (let k = 0; k < 72; k++) if (isMorningTick(start + k * TICK_MIN * 60000)) hits++;
+    assert.equal(hits, 1, `시작 +${off}분`);
+  }
+  // tick이 시각을 넘겨받아 건강검진을 실제로 부름
+  const sent = [];
+  const hub = { post: async (p) => { sent.push(p); } };
+  await tick({ n: 1, registry: { projects: [] }, bot: { post: async () => {} }, hub, log: () => {}, nowMs: at("2026-12-11T23:05:00Z") });
+  assert.deepEqual(sent, ["/actions/workflows/canary.yml/dispatches", "/actions/workflows/health.yml/dispatches"]);
+  // main은 깨우기마다 지금 시각을 넘기고, '모두 실패'는 이 깨우기에서 부른 수 전체와 비교
+  const src = fs.readFileSync(new URL("./keeper.mjs", import.meta.url), "utf8");
+  assert.match(src, /await tick\(\{ n, registry, bot, hub, nowMs \}\)/);
+  assert.match(src, /fails\.length === tickActions\(n, patrolRepos\(registry\), nowMs\)\.length/);
 });
