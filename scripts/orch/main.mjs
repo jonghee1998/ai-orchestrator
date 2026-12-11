@@ -13,6 +13,7 @@ import * as C from "./core.mjs";
 import { client } from "./github.mjs";
 import { createLock } from "./lock.mjs";
 import { toolRulesReport } from "./tool-rules.mjs";
+import { readInstalledTools, readImpactMap, toolGuide } from "./tool-guide.mjs";
 import * as R from "./reconcile.mjs";
 import { checkOwnToken } from "./token-check.mjs";
 import { checkSetup, ENGINE_LABELS } from "./setup-check.mjs";
@@ -1367,7 +1368,9 @@ async function prepare() {
     prompt = C.fixPrompt(run.plan, step, {
       round: st.retries, maxRetries: run.plan.max_retries, findings: inline, reviewBodies: reviews, ciFailed: ci.failed,
     });
+    prompt = withToolGuide(prompt, run.plan, step, "fix", ci.failed);
   }
+  if (mode === "implement") prompt = withToolGuide(prompt, run.plan, step, "implement", []);
 
   setOutput("skip", "false");
   setOutput("branch", branch);
@@ -1395,6 +1398,18 @@ async function prepare() {
   setOutput("model_args", pick.model === C.MODEL_FABLE ? `--model ${pick.model} --fallback-model ${C.MODEL_HEAVY}` : `--model ${pick.model}`);
   setOutput("model", `${pick.model} (${pick.why})`);
   setOutput("prompt", prompt);
+}
+
+/** 2.24.0: 작업 checkout(cwd)에 설치된 스킬·에이전트와 impact-map으로 '이 스텝에서 쓸 도구'를 프롬프트 끝에 붙인다(모든 프로젝트 공통). */
+function withToolGuide(prompt, plan, stepId, mode, ciFailed) {
+  try {
+    const g = toolGuide({ tools: readInstalledTools("."), impact: readImpactMap("."), step: plan.steps.find((s) => s.id === stepId), mode, ciFailed });
+    if (g) log(`tool guide: ${g.split("\n").filter((l) => l.startsWith("- **")).length} required line(s)`);
+    return g ? `${prompt}\n\n${g}` : prompt;
+  } catch (e) {
+    log(`tool guide skipped: ${e.message}`);
+    return prompt;
+  }
 }
 
 function readNote(file) {

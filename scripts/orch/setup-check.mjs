@@ -63,7 +63,7 @@ export function mergeClassic(rules, branch) {
  * secrets: readSecretFlags 결과(null = 모름), codex: Codex 스위치, entry: 허브 목록의 이 저장소(null = 목록에 없음),
  * rules: readRules 결과(null = 못 읽음).
  */
-export function setupProblems({ repo, secrets = null, codex = true, entry = null, rules = null }) {
+export function setupProblems({ repo, secrets = null, codex = true, entry = null, rules = null, missingTools = [] }) {
   const out = [];
   const secretLink = `https://github.com/${repo}/settings/secrets/actions/new`;
   if (secrets?.claude === false) {
@@ -80,7 +80,27 @@ export function setupProblems({ repo, secrets = null, codex = true, entry = null
     if (checks.length) miss.push(`필수 검사 ${checks.map((c) => `\`${c}\``).join("·")}(Require status checks to pass)`);
     if (miss.length) out.push(`main 보호 규칙에 ${miss.join(", ")}이 빠졌습니다. 빠진 검사가 끝나기 전에도 PR이 반영될 수 있습니다. 고치는 곳: https://github.com/${repo}/settings/rules`);
   }
+  if (missingTools.length) {
+    out.push(`공통 도구 ${missingTools.map((t) => `\`${t}\``).join("·")}가 없습니다. 엔진이 스텝마다 쓸 도구를 이 목록으로 정해서, 없으면 이 프로젝트만 검증·디자인 절차가 빠집니다. PM이 허브에서 \`node scripts/sync-engine.mjs <이 저장소 경로>\`로 넣고 PR을 올립니다(사용자 할 일 없음). 안내: https://github.com/${HUB}/blob/main/docs/NEW_PROJECT.md`);
+  }
   return out;
+}
+
+/** 등록부가 요구하는 공통 도구(+화면 프로젝트면 디자인 스킬) 중 저장소에 없는 경로. 목록을 못 읽으면 null(모름). */
+export async function missingCommonTools({ gh, registry, entry }) {
+  const eng = registry?.engine ?? {};
+  const want = [...(eng.commonTools ?? []), ...(entry?.ui && eng.designSkill ? [eng.designSkill] : [])];
+  if (!want.length) return [];
+  const names = {};
+  for (const dir of [".claude/skills", ".claude/agents"]) {
+    const list = await gh.get(`/contents/${dir}`, { allow404: true });
+    if (list != null && !Array.isArray(list)) return null;
+    names[dir] = new Set((list ?? []).map((e) => e.name));
+  }
+  return want.filter((t) => {
+    const m = /^(\.claude\/(?:skills|agents))\/([^/]+)$/.exec(t);
+    return m ? !names[m[1]].has(m[2]) : false;
+  });
 }
 
 /** 허브 목록에서 이 저장소 항목. 대소문자 무시. 제외 목록(excluded)·없는 저장소는 null. */
@@ -116,15 +136,18 @@ async function loadRegistry(gh) {
 export async function checkSetup({ gh, repo, codex = true, env = process.env, log = console.log }) {
   await ensureEngineLabels({ gh, log });
   const secrets = readSecretFlags(env);
-  let entry = null, rules = null, unsure = false;
-  try { entry = registryEntry(await loadRegistry(gh), repo); }
+  let entry = null, rules = null, unsure = false, registry = null, missingTools = [];
+  try { registry = await loadRegistry(gh); entry = registryEntry(registry, repo); }
   catch (e) { unsure = true; log(`setup check: registry read failed: ${e.message}`); }
   if (entry) {
     try { rules = mergeClassic(readRules(await gh.get("/rules/branches/main")), await gh.get("/branches/main")); if (!rules) unsure = true; }
     catch (e) { unsure = true; log(`setup check: rules read failed: ${e.message}`); }
+    // 2.24.0: 공통 도구 빠짐(모든 프로젝트 같은 도구 — tool-guide.mjs가 이 목록으로 스텝마다 도구를 정함).
+    try { const m = await missingCommonTools({ gh, registry, entry }); if (m == null) unsure = true; else missingTools = m; }
+    catch (e) { unsure = true; log(`setup check: tools read failed: ${e.message}`); }
   }
   // Secret 모름(예전 호출 파일)은 unsure로 치지 않는다 — 그 호출 파일로는 Secret 문제를 연 적도 없으니 닫는 데 걸림이 아니다.
-  const problems = setupProblems({ repo, secrets, codex, entry, rules });
+  const problems = setupProblems({ repo, secrets, codex, entry, rules, missingTools });
   let open;
   try { open = (await gh.get(`/issues?labels=${encodeURIComponent(SETUP_LABEL)}&state=open&per_page=10`)) ?? []; }
   catch (e) {

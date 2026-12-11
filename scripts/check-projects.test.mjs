@@ -42,6 +42,10 @@ function makeProject() {
   fs.writeFileSync(path.join(d, "docs/roadmap.json"), JSON.stringify({ setup: [], phases: [] }));
   fs.writeFileSync(path.join(d, "docs/architecture.json"), JSON.stringify({ version: 1, purpose: "p", sections: [{ no: "01" }] }));
   fs.writeFileSync(path.join(d, "docs/impact-map.json"), JSON.stringify({ envDoc: "docs/ORCH_MANUAL.md", rules: [] }));
+  for (const t of reg.engine.commonTools ?? []) {
+    fs.mkdirSync(path.dirname(path.join(d, t)), { recursive: true });
+    fs.cpSync(path.join(HUB, t), path.join(d, t), { recursive: true });
+  }
   return d;
 }
 const PROJ = { repo: "o/p", role: "project", public: true, ui: false, requiredChecks: ["test", "pii"], connection: { run: "#1", control: "2026-12-01" } };
@@ -197,4 +201,21 @@ test("pull_request_target으로 깨어나는 워크플로가 있으면 E2 FAIL (
   fs.writeFileSync(path.join(d, ".github/workflows/own.yml"), "name: own\non:\n  # pull_request_target: 막힘\n  push:\njobs:\n  a:\n    if: github.event_name == 'pull_request_target'\n");
   r = byId(checkProject(PROJ, d, reg));
   assert.equal(r["E2 워크플로"].level, "OK");
+});
+
+test("T1 공통 도구(2.24.0): 프로젝트에 허브와 같은 공통 도구가 없으면 FAIL, 맞추면 OK", () => {
+  const d = makeProject();
+  const t1 = () => byId(checkProject(PROJ, d, reg))["T1 공통 도구"];
+  assert.equal(t1().level, "OK");
+  fs.rmSync(path.join(d, ".claude"), { recursive: true });
+  assert.equal(t1().level, "FAIL");
+  assert.match(t1().text, /verification-loop 없음/);
+  for (const t of reg.engine.commonTools) {
+    fs.mkdirSync(path.dirname(path.join(d, t)), { recursive: true });
+    fs.cpSync(path.join(HUB, t), path.join(d, t), { recursive: true });
+  }
+  assert.equal(t1().level, "OK");
+  fs.appendFileSync(path.join(d, ".claude/agents/build-error-resolver.md"), "x");
+  assert.equal(t1().level, "FAIL");
+  assert.match(t1().text, /build-error-resolver\.md 허브와 다름/);
 });
