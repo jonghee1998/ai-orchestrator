@@ -296,3 +296,12 @@ _작성: 2026-12-11 PM(Claude). 근거: 구조 진단 문서(2026-12-11), 회고
 - 잃는 것: 새 폴더를 만드는 스텝은 구조 문서 한 줄을 더 쓴다. 폴더 단위라(파일 단위 아님) 잦지 않다.
 - 재발 방지: `doc-sync.test`(모듈 판정·대조·면제, CLI로 main 실패·스텝 경고·넣으면 통과), `check-projects.test` D4. 변이(새 모듈 판정 끄기) 2개 테스트가 잡음.
 - 이어서: 세 프로젝트에 `structureRoots`와 '코드 지도' 섹션을 넣는 PM PR(원래 빠진 모듈 채우기).
+
+## 순찰 깨우기가 프로젝트에 안 닿던 일 (2026-12-12, 밤샘 점검)
+
+- 근거: 12-11 10시(UTC) 뒤 프로젝트 `orchestrator` 실행을 이벤트별로 세니 `repository_dispatch`가 세 프로젝트 모두 0, 정기 실행은 0~1번. 지킴이(2.26.0)는 20분마다 깨웠지만 프로젝트 호출 파일에 `repository_dispatch: types: [orch-patrol]`이 없었다(2.26.0 인수인계의 'sync-engine으로 호출 파일 갱신 필요'를 아무도 안 함). `check-projects` E2가 '다름 orchestrator.yml'로 보였지만 주간 회고에서만 보였다.
+- 바로 고침: 세 프로젝트 호출 파일 맞춤 PR(Personal-dashboard #184, ai-teaching #284, Quant-Auto-Trade #466).
+- 엔진 2.34.0(재발 방지): 지킴이가 3시간마다 프로젝트 호출 파일을 허브 호출 파일의 `engine-stable` 판과 비교(`keeper.mjs` `callerDrift`·`reportDrift`), 다르면 허브 `[설정]` Issue 하나, 맞으면 닫음. 프로젝트 순찰이 죽어 있어도 허브에서 잡힌다.
+- 잃는 것: 3시간마다 GitHub API 읽기 약 40번. `keeper.yml`에 `issues: write`.
+- 재발 방지: `keeper.test`(engine-stable 판 비교·허브/시험장 제외·못 읽으면 판단 보류·Issue 열기/그대로/닫기·못 읽으면 안 닫음·3시간마다 부름·권한). 변이 6개 모두 잡힘. 실제 저장소에 돌려 세 프로젝트 `orchestrator.yml` 다름을 정확히 잡음.
+

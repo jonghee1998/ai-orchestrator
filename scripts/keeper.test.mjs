@@ -2,7 +2,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";
-import { patrolRepos, tickActions, tick, shouldYield, TICK_MIN, RUN_FOR_MIN, RETRO_EVERY, PATROL_EVENT } from "./keeper.mjs";
+import { patrolRepos, tickActions, tick, shouldYield, callerDrift, reportDrift, DRIFT_MARK, TICK_MIN, RUN_FOR_MIN, RETRO_EVERY, PATROL_EVENT } from "./keeper.mjs";
 import { projectCaller } from "./engine-callers.mjs";
 
 const REG = JSON.parse(fs.readFileSync(new URL("../docs/projects.json", import.meta.url), "utf8"));
@@ -59,4 +59,59 @@ test("지킴이 워크플로: 매시 다시 띄우기, 6시간 안 잡 한도, �
   assert.match(y, /actions: write/);
   assert.doesNotMatch(y, /concurrency:/, "기다리는 실행을 취소로 남기지 않음");
   assert.ok(REG.engine.hubOnlyWorkflows.includes("keeper.yml"));
+});
+
+// 2.34.0: 2026-12-12 — 지킴이가 깨워도 세 프로젝트 호출 파일에 repository_dispatch가 없어 순찰이 반나절 거의 안 돈 일의 재발 방지.
+const DREG = { hub: "o/hub", engine: { stableRef: "engine-stable", canaryRepo: "o/sb", workflows: ["orchestrator.yml", "pm-merge.yml"] }, projects: [{ repo: "o/hub" }, { repo: "o/a" }, { repo: "o/b" }, { repo: "o/sb" }] };
+const HUBW = { "orchestrator.yml": "on:\n  repository_dispatch:\n    types: [orch-patrol]\njobs:\n  r:\n    uses: ./.github/workflows/engine-orchestrator.yml\n", "pm-merge.yml": "jobs:\n  r:\n    uses: ./.github/workflows/engine-pm-merge.yml\n" };
+const want = (f) => projectCaller(HUBW[f], { hub: "o/hub", ref: "engine-stable" });
+
+test("호출 파일 어긋남(2.34.0): engine-stable 판과 다르거나 없으면 잡고, 허브·시험장은 안 봄, 못 읽으면 unsure", async () => {
+  const proj = { "o/a": { "orchestrator.yml": want("orchestrator.yml"), "pm-merge.yml": want("pm-merge.yml") },
+                 "o/b": { "orchestrator.yml": want("orchestrator.yml").replace(/  repository_dispatch:\n    types: \[orch-patrol\]\n/, ""), "pm-merge.yml": "" } };
+  const asked = [];
+  const r = await callerDrift({ registry: DREG, hubAt: async (f) => HUBW[f], projectAt: async (repo, f) => { asked.push(repo); return proj[repo][f]; } });
+  assert.deepEqual(r.drift, [{ repo: "o/b", file: "orchestrator.yml", why: "다름" }, { repo: "o/b", file: "pm-merge.yml", why: "없음" }]);
+  assert.equal(r.unsure, false);
+  assert.ok(!asked.includes("o/hub") && !asked.includes("o/sb"));
+  const r2 = await callerDrift({ registry: DREG, hubAt: async (f) => HUBW[f], projectAt: async () => { throw new Error("502"); } });
+  assert.deepEqual(r2, { drift: [], unsure: true }, "못 읽은 건 다르다고 하지 않음");
+});
+
+test("호출 파일 어긋남 알림(2.34.0): Issue 하나 열고, 같으면 고치지 않고, 다 맞으면 닫고, 못 읽었으면 닫지 않음", async () => {
+  const enc = (s) => ({ content: Buffer.from(s).toString("base64") });
+  let projB = "";
+  const read = { get: async (p) => {
+    const m = /\/repos\/([^/]+\/[^/]+)\/contents\/\.github\/workflows\/([\w.-]+)\?ref=([\w-]+)/.exec(p);
+    if (m[1] === "o/hub") { assert.equal(m[3], "engine-stable", "허브는 engine-stable 판"); return enc(HUBW[m[2]]); }
+    if (m[1] === "o/b" && m[2] === "orchestrator.yml") return projB === null ? (() => { throw new Error("502"); })() : projB === "" ? null : enc(projB);
+    return enc(want(m[2]));
+  } };
+  const issues = [];
+  const hub = {
+    get: async () => issues.filter((i) => i.state === "open"),
+    post: async (p, b) => { if (p === "/issues") issues.push({ number: issues.length + 1, state: "open", ...b }); },
+    patch: async (p, b) => Object.assign(issues.find((i) => p.endsWith(`/${i.number}`)), b),
+  };
+  await reportDrift({ registry: DREG, hub, read, log: () => {} });
+  assert.equal(issues.length, 1);
+  assert.match(issues[0].body, new RegExp(DRIFT_MARK));
+  assert.match(issues[0].body, /o\/b `orchestrator\.yml`: 없음/);
+  assert.deepEqual(issues[0].labels, ["orch:setup"]);
+  await reportDrift({ registry: DREG, hub, read, log: () => {} });
+  assert.equal(issues.length, 1, "두 번째 확인은 새로 열지 않음");
+  projB = null;   // 못 읽음
+  await reportDrift({ registry: DREG, hub, read, log: () => {} });
+  assert.equal(issues[0].state, "open", "못 읽었으면 닫지 않음");
+  projB = want("orchestrator.yml");
+  await reportDrift({ registry: DREG, hub, read, log: () => {} });
+  assert.equal(issues[0].state, "closed", "맞춰지면 닫음");
+});
+
+test("지킴이가 3시간마다 호출 파일을 확인하고, Issue 권한이 있음(2.34.0)", () => {
+  const src = fs.readFileSync(new URL("./keeper.mjs", import.meta.url), "utf8");
+  assert.match(src, /if \(n % RETRO_EVERY === 0\) await reportDrift\(/);
+  assert.ok(src.indexOf("await reportDrift(") < src.indexOf("if (once) return;"), "한 번만 돌릴 때도 확인");
+  const y = fs.readFileSync(new URL("../.github/workflows/keeper.yml", import.meta.url), "utf8");
+  assert.match(y, /issues: write/);
 });

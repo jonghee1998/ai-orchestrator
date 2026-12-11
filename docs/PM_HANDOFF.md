@@ -5,7 +5,8 @@ _마지막 갱신: 2026-12-11 (KST)_
 새 대화를 시작하면 PM(Claude)은 이 파일과 각 프로젝트 저장소의 `docs/PM_HANDOFF.md`를 먼저 읽는다.
 
 ## 현재 상태
-- 상황판 v2.33.0 (엔진 <!-- gen:engine-version -->2.33.0<!-- /gen:engine-version -->). 최근 반영 내용:
+- 상황판 v2.34.0 (엔진 <!-- gen:engine-version -->2.34.0<!-- /gen:engine-version -->). 최근 반영 내용:
+  - 2.34.0 / 엔진 2.34.0 "호출 파일 확인": 지킴이가 3시간마다 프로젝트 엔진 호출 파일을 허브 호출 파일의 engine-stable 판과 비교, 다르면 허브 `[설정]` Issue(`orch:setup`) 하나·맞으면 닫음. 원인: 2.26.0 순찰 깨우기를 세 프로젝트 호출 파일이 받지 않아 12-11 반나절 순찰이 거의 안 돎(맞춤 PR PD #184·AT #284·Quant #466).
   - 2.33.0 / 엔진 2.33.0 "구조 지도": impact-map `structureRoots`에 걸리는 새 모듈 폴더는 `architecture.json`에 경로가 있어야 반영(doc-sync, 스텝 PR은 경고). 원래 빠진 모듈은 `check-projects` D4 WARN. 면제 `Arch-Impact: none - 이유`(새 모듈의 새 파일 전부가 면제 커밋일 때만). 경로는 경계까지 일치(`mentionsPath`, D4도 같은 함수).
   - 2.30.0 / 엔진 2.30.0 "보안 점검 반영": 공개 저장소라 PM 진단(`pm-unblock`)·계획 수정(`plan-revise`)은 소유자·Actions 봇·Codex 봇 댓글만 씀(`core.trustedOnly`). `engine-final-sync` 브랜치 이름을 env로. `workflow-lint.mjs` — run 셸 안 `${{ }}` 금지(허브 테스트), 프로젝트는 `check-projects` S1 WARN. 보안 점검표에 2행+운영 1행(engine-stable 보호).
   - 2.27.0 "주간 회고가 운영 문제도 세고 제안을 끝까지 따라감": `scripts/retro.mjs`가 저장소별 Actions 실패·취소·순찰 횟수(하루 72 기대)를 세고, 순찰 부족·실패 3건 이상이면 숫자로 '운영 경고'(그 주는 데이터 충분). '지금' 개선안 [idea]에 계획 초안(목표·스텝·파일), 확정 때 회고 Issue에 주인 멘션 댓글. 다음 회고가 지난 [idea] 반영률(반영·진행·접음·손 안 댐)을 첫머리에, 0 반영이 2주 이어지면 경고. 엔진 코드는 그대로.
