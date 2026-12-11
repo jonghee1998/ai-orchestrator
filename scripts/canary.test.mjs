@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { decide, permissionHint, readCanary, canaryMarker, trialBody, ENGINE_PATH_RE, TIMEOUT_MIN } from "./canary.mjs";
-import { parsePlan } from "./orch/core.mjs";
+import { parsePlan, parallelPlan, parallelCap } from "./orch/core.mjs";
 
 const NOW = Date.parse("2026-12-11T12:00:00Z");
 const ago = (min) => new Date(NOW - min * 60_000).toISOString();
@@ -19,7 +19,11 @@ test("canary: 엔진 파일이 바뀌면 시작, 안 바뀌었거나 실패한 �
 test("canary: 시험 결과 — 완료면 통과, 중단·취소·닫힘·2시간 넘김이면 실패, 시작 신호를 놓쳤으면 두 번까지 다시", () => {
   const trial = (min, kicks = 0) => ({ failed: [], trial: { sha: A, issue: 5, startedAt: ago(min), kicks } });
   const box = (status, extra = {}) => ({ state: status ? { status, ...extra } : null, labels: [], open: true });
-  assert.equal(decide({ st: trial(30), mainSha: B, changed: ["x"], sandbox: box("done"), nowMs: NOW }).action, "pass");
+  assert.equal(decide({ st: trial(30), mainSha: B, changed: ["x"], sandbox: box("done", { parallel: 2 }), nowMs: NOW }).action, "pass");
+  // 2.23.3: 동시 실행 없이 끝난 시험은 통과가 아니다(동시 실행 경로를 거치지 않은 엔진이 프로젝트로 가지 않게).
+  const np = decide({ st: trial(30), mainSha: B, changed: ["x"], sandbox: box("done", { parallel: null }), nowMs: NOW });
+  assert.equal(np.action, "fail");
+  assert.match(np.reason, /동시 실행 없이/);
   const f = decide({ st: trial(30), mainSha: A, changed: [], sandbox: box("blocked", { reason: "CI 실패" }), nowMs: NOW });
   assert.equal(f.action, "fail");
   assert.match(f.reason, /CI 실패/);
@@ -41,8 +45,10 @@ test("canary: 기록 표식·엔진 경로·시험 계획", () => {
   for (const f of [".github/workflows/claude-work.yml", "scripts/canary.mjs", "docs/ORCH_MANUAL.md"]) assert.ok(!ENGINE_PATH_RE.test(f), f);
   const p = parsePlan(trialBody(A, "o/hub"));
   assert.equal(p.ok, true, p.error);
-  assert.equal(p.plan.steps.length, 1);
+  assert.equal(p.plan.steps.length, 2);
   assert.equal(p.plan.auto_merge, true);
+  // 2.23.3: 카나리 계획은 기본 동시 실행(변수 없음)에서 실제로 두 스텝이 함께 도는 계획이어야 한다.
+  assert.equal(parallelPlan(p.plan, parallelCap({})), true, "canary plan must exercise parallel steps with the default");
 });
 
 test("2.23.1 permissionHint: a token permission error becomes a fix-it line; other errors still fail the run", () => {

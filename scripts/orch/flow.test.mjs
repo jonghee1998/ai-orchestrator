@@ -18,7 +18,7 @@ function fakeGitHub() {
   const ts = () => new Date((clock = Math.max(clock + 1, Date.now()))).toISOString();
   db.later = async () => { while (Date.now() <= clock) await new Promise((r) => setTimeout(r, 5)); };
   const json = (status, body) => new Response(body === undefined ? null : JSON.stringify(body), {
-    status, headers: { "content-type": "application/json" },
+    status, headers: { "content-type": "application/json", ...(db.tokenExpiry ? { "github-authentication-token-expiration": db.tokenExpiry } : {}) },
   });
 
   db.newIssue = (body, user = OWNER, extra = {}) => {
@@ -42,6 +42,18 @@ function fakeGitHub() {
     const paged = (arr) => json(200, page > 1 ? [] : arr);
     let m;
 
+    // 2.23.2 토큰 점검: db.tokenDeny = 권한 이름 Set(이 토큰이 못 쓰는 것). 틀린 본문은 권한이 있으면 422.
+    const denied = (perm) => db.tokenDeny?.has(perm) && method !== "GET";
+    const flaky = (perm) => db.tokenFlaky?.has(perm) && method !== "GET";
+    if (p === "/git/refs" && method === "POST" && flaky("Contents")) return json(502, { message: "Bad Gateway" });
+    if (p === "/issues" && method === "GET" && db.failTokenLookup && u.searchParams.get("labels") === "orch:token") return json(500, { message: "Server Error" });
+    if (p === "/issues" && method === "POST") {
+      if (denied("Issues")) return json(403, { message: "Resource not accessible by personal access token" });
+      if (!body?.title) return json(422, { message: "title wasn't supplied" });
+      return json(201, db.newIssue(body.body, OWNER, { title: body.title, labels: (body.labels ?? []).map((name) => ({ name })) }));
+    }
+    if (p === "/pulls" && method === "POST" && (denied("Pull requests") || !body?.head)) return json(denied("Pull requests") ? 403 : 422, {});
+    if (p === "/git/refs" && method === "POST" && (denied("Contents") || body?.ref === "refs/heads/orch-token-probe")) return json(denied("Contents") ? 403 : 422, {});
     if (p === "/graphql") return json(200, { data: { repository: { pullRequest: { reviewThreads: { nodes: [] } } } } });
     if (p === "/labels" && method === "POST") {
       if (db.labels.has(body.name)) return json(422, { message: "exists" });
@@ -1567,19 +1579,24 @@ const workDispatches = (n) => db.dispatches.filter((d) => d.issue === String(n))
 const hx = (c) => c.repeat(40);
 const laneOf = (n, k) => state(n).lanes?.[k];
 
-test("S7: off by default and for plans without paths -> one step at a time as before", async () => {
+test("S7 2.23.3: on by default (2) with no variable, ORCH_PARALLEL=1 turns it off, plans without paths stay one step at a time", async () => {
+  const i0 = db.newIssue(lanePlan());
+  await go(i0);
+  assert.equal(state(i0.number).parallel, 2, "ORCH_PARALLEL unset -> default 2, no per-repo setup");
+  assert.ok(state(i0.number).lanes, "default -> lanes");
+  db.issues[i0.number].state = "closed";
   const i1 = db.newIssue(lanePlan());
-  await go(i1);
-  assert.equal(state(i1.number).lanes, null, "ORCH_PARALLEL unset -> no lanes");
+  await withSwitches({ ORCH_PARALLEL: "1" }, async () => { await go(i1); });
+  assert.equal(state(i1.number).lanes, null, "ORCH_PARALLEL=1 -> no lanes");
   assert.deepEqual(workDispatches(i1.number), ["implement:1"]);
-  await withSwitches({ ORCH_PARALLEL: "2" }, async () => {
+  {
     const i2 = db.newIssue(plan(3));
     await go(i2);
     assert.equal(state(i2.number).lanes, null, "no paths -> sequential");
     assert.ok(db.comments[i2.number].some((c) => /동시 실행 안 됨: 스텝 1·2·3에 `paths`가 없어/.test(c.body)), "2.23.1: the start comment says why");
     assert.deepEqual(workDispatches(i2.number), ["implement:1"]);
     db.issues[i2.number].state = "closed";
-  });
+  }
   db.issues[i1.number].state = "closed";
 });
 
@@ -1624,6 +1641,7 @@ test("S7: two steps with separate paths run at once -> both pass -> the step tha
     const fin = state(n);
     assert.equal(fin.status, "finalizing");
     assert.equal(fin.lanes, null, "lanes cleared before the final PR");
+    assert.equal(fin.parallel, 2, "2.23.3: parallel stays in the run state to the end (the canary reads it to pass)");
     assert.deepEqual(fin.passed, { 1: pr1, 2: pr2, 3: pr3 });
     assert.match(db.issues[fin.finalPr].body, /완공 보고서/);
     db.issues[n].state = "closed";
@@ -1791,4 +1809,49 @@ test("S7 2.23.1: a stale issue read inside the run lock is re-read; if it stays 
   } finally {
     for (const [k, v] of [["ORCH_READ_RETRIES", saved.r], ["ORCH_READ_WAIT_MS", saved.w]]) { if (v === undefined) delete process.env[k]; else process.env[k] = v; }
   }
+});
+
+test("2.23.2 token check: the patrol opens one orch:token issue for a missing permission or a near expiry, keeps it quiet, closes it when fixed", async () => {
+  const tokenIssues = () => Object.values(db.issues).filter((i) => i.state === "open" && i.labels.some((l) => l.name === "orch:token"));
+  await fire("schedule", {});
+  assert.equal(tokenIssues().length, 0, "a healthy token with no expiry header -> nothing");
+
+  db.tokenDeny = new Set(["Contents"]);
+  await fire("schedule", {});
+  await fire("schedule", {});
+  assert.equal(tokenIssues().length, 1, "one issue, not one per patrol");
+  assert.match(tokenIssues()[0].body, /Contents 쓰기 권한이 없습니다/);
+
+  db.tokenDeny = new Set();
+  db.tokenExpiry = new Date(Date.now() + 5 * 86_400_000).toISOString().replace("T", " ").replace(/\.\d+Z$/, " UTC");
+  await fire("schedule", {});
+  assert.equal(tokenIssues().length, 1);
+  assert.match(tokenIssues()[0].body, /만료됩니다\([45]일 남음\)/, "same issue now tells the expiry");
+  assert.doesNotMatch(tokenIssues()[0].body, /Contents/);
+
+  db.tokenExpiry = null;
+  await fire("schedule", {});
+  assert.equal(tokenIssues().length, 0, "fixed -> closed by the next patrol");
+
+  db.tokenDeny = new Set(["Issues"]);
+  await fire("schedule", {});
+  assert.equal(tokenIssues().length, 0, "cannot write issues -> only an ::error:: log (the engine itself fails visibly)");
+  db.tokenDeny = null;
+
+  // Codex #484: 확인 못 함(5xx)은 "고쳐짐"이 아니다 — 열린 경고를 닫지 않는다.
+  db.tokenDeny = new Set(["Contents"]);
+  await fire("schedule", {});
+  assert.equal(tokenIssues().length, 1);
+  db.tokenDeny = null; db.tokenFlaky = new Set(["Contents"]);
+  await fire("schedule", {});
+  assert.equal(tokenIssues().length, 1, "an inconclusive probe keeps the warning open");
+  db.tokenFlaky = null;
+
+  // Codex #484: 기존 경고를 못 읽으면 하나 더 열지 않는다.
+  db.tokenDeny = new Set(["Contents"]); db.failTokenLookup = true;
+  await fire("schedule", {});
+  assert.equal(tokenIssues().length, 1, "lookup failure -> no duplicate issue");
+  db.failTokenLookup = false; db.tokenDeny = null;
+  await fire("schedule", {});
+  assert.equal(tokenIssues().length, 0, "conclusive and healthy -> closed");
 });
