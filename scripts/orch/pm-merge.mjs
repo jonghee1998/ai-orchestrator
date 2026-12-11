@@ -19,6 +19,15 @@ const SELF_CHECKS = ["advance", "work", "publish", "pm-merge"];
 /** 사람이 반영해야 하는 변경: 운영 DB 마이그레이션, 증권사 주문·매매 실행 코드. */
 export const HUMAN_ONLY_RE = /(^|\/)(db\/migrations|supabase\/migrations)\/|(^|\/)(kis|orders?|trading|broker)[^/]*\.(py|ts|tsx|mjs|js)$|(^|\/)quant\/(trade|order|kis)\//i;
 const MARK = "<!-- orch-pm-merge:v1 -->";
+/** 2.42.0: PM PR 본문에 넣은 재발 방지 장치가 없으면 반영하지 않는다(사용자 "한번 고치고 끝나는게 아니라 반복하지 않게", 지침 장부 R7). */
+export const RECUR_RE = /재발\s*방지/;
+export const RECUR_REASON = "본문에 '재발 방지'(이번에 넣은 장치) 없음 — PM이 PR 본문에 적으면 이어서 진행";
+const RECUR_MARK = "<!-- orch-pm-recur:v1 -->";
+/** 2.42.0: main과 충돌한 PM PR은 CI가 아예 돌지 않아 조용히 멈춘다 → 커밋마다 한 번 댓글로 알린다(PM이 PR 소식으로 바로 봄). */
+export const CONFLICT_REASON = "main과 충돌 — PM이 풀어야 함";
+export const conflictMark = (sha) => `<!-- orch-pm-conflict:v1 ${sha} -->`;
+/** 이 표시가 달린 댓글이 아직 없으면 true. */
+export const needsNote = (comments, mark) => !(comments ?? []).some((c) => String(c.body ?? "").includes(mark));
 const REQ_RE = /<!-- orch-pm-review-req:v1 ([a-f0-9]{40}) -->/;
 const CODEX_REQ_RE = /<!-- orch-pm-codex-req:v1 ([a-f0-9]{40}) -->/;
 /** Codex는 PR을 열 때만 스스로 검수한다 → 새 커밋은 '@codex review'로 부르고, 이만큼 답이 없으면 Claude 대체 검수. */
@@ -39,7 +48,8 @@ export function decidePmMerge({ pr, owner, labels, files, checks, comments, code
   if (pr.base?.ref !== "main") return { action: "skip", reason: "main 대상이 아님" };
   const human = (files ?? []).filter((f) => HUMAN_ONLY_RE.test(f));
   if (human.length) return { action: "skip", reason: `사람 반영 대상(운영 DB·주문 코드): ${human.slice(0, 5).join(", ")}` };
-  if (pr.mergeable === false) return { action: "wait", reason: "main과 충돌 — PM이 풀어야 함" };
+  if (!RECUR_RE.test(String(pr.body ?? ""))) return { action: "wait", reason: RECUR_REASON };
+  if (pr.mergeable === false) return { action: "wait", reason: CONFLICT_REASON };
   const ci = C.ciVerdict(checks, SELF_CHECKS);
   if (ci.result === "none") return { action: "wait", reason: "CI 기록 없음" };
   if (ci.result === "pending") return { action: "wait", reason: "CI 대기" };
@@ -168,6 +178,12 @@ async function run() {
     }
     if (d.action === "skip" && d.reason.startsWith("사람 반영") && rw && !comments.some((c) => (c.body ?? "").includes(MARK))) {
       await rw.post(`/issues/${pr.number}/comments`, { body: `${MARK}\n${C.LOG_MARK}\n⏸️ PM PR 자동 반영 제외 — ${d.reason}. 확인 후 직접 반영해 주세요.` });
+    }
+    if (d.reason === CONFLICT_REASON && rw && needsNote(comments, conflictMark(pr.head.sha))) {
+      await rw.post(`/issues/${pr.number}/comments`, { body: `${conflictMark(pr.head.sha)}\n${C.LOG_MARK}\n⏸️ PM PR이 main과 충돌해요 — 충돌한 PR에는 CI가 돌지 않아 반영도 멈춰요. main 위로 다시 맞춰(rebase) 올려 주세요.` });
+    }
+    if (d.reason === RECUR_REASON && rw && needsNote(comments, RECUR_MARK)) {
+      await rw.post(`/issues/${pr.number}/comments`, { body: `${RECUR_MARK}\n${C.LOG_MARK}\n⏸️ PM PR 자동 반영 대기 — PR 본문에 \`재발 방지\` 항목(이번에 넣은 테스트·점검 규칙)이 없어요. 본문에 적으면 다음 확인 때 이어서 진행해요.` });
     }
     if (d.action !== "merge" || !rw) continue;
     try {

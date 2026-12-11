@@ -5,7 +5,8 @@ _마지막 갱신: 2026-12-11 (KST)_
 새 대화를 시작하면 PM(Claude)은 이 파일과 각 프로젝트 저장소의 `docs/PM_HANDOFF.md`를 먼저 읽는다.
 
 ## 현재 상태
-- 상황판 v2.41.0 (엔진 <!-- gen:engine-version -->2.36.0<!-- /gen:engine-version -->). 최근 반영 내용:
+- 상황판 v2.42.0 (엔진 <!-- gen:engine-version -->2.42.0<!-- /gen:engine-version -->). 최근 반영 내용:
+  - 2.42.0 / 엔진 2.42.0 "재발 방지 없으면 반영 안 함": `pm-merge`가 `orch:pm` PR 본문에 `재발 방지`(띄어쓰기 상관없음)가 없으면 wait + 댓글 한 번(`orch-pm-recur:v1`). PM은 PR 본문에 꼭 `재발 방지:` 항목을 씀. 원인: 12-11 반영된 PM PR 5건(#511·#503·#500·#498·#495)이 장치는 넣고도 본문 표시가 빠져 주간 회고가 셀 수 없었음(지침 준수 첫 판정 R7 어김). 같이: main과 충돌한 PM PR은 커밋마다 한 번 충돌 댓글(`orch-pm-conflict:v1`) — 충돌하면 CI가 안 돌아 조용히 멈추던 병목.
   - 2.41.0 "기본 보안 헤더": 허브 `next.config.mjs` `securityHeaders` 네 가지(nosniff·Referrer-Policy·X-Frame-Options SAMEORIGIN·Permissions-Policy)를 모든 경로에. `check-projects` S3가 Next 프로젝트 next.config에 같은 네 이름이 있는지 WARN(`SEC_HEADERS`). CSP는 사람이 정함(아침 제안). 프로젝트 세 곳 PR로 넣음.
   - 2.36.0 / 엔진 2.36.0 "Codex 한도를 저장소 전체가 기억": 직접 Codex 검수가 한도면 해제 시각을 라벨 `orch:codex-limit` 설명에 남겨, 다른 계획 검수·Codex 구현 대체·계획 감사·PM PR 반영(`@codex` 30분 대기 없앰)도 그 시각까지 바로 Claude. 지나면 자동 복귀, 더 늦은 시각만 메모를 늘림.
   - 2.35.0 / 엔진 2.35.0 "안 쓰는 환경변수": doc-sync `ENGINE_ENV`(허브 엔진이 프로젝트 Variables·Secrets에서 읽는 이름, `doc-sync.test`가 engine-*.yml과 대조)·`exampleEnv`(예시 env 파일), `check-projects` S2 ⚠️ 지울 후보. 실제 Secrets·Variables·배포 설정 목록은 못 읽으므로 지우기는 사람.
