@@ -612,3 +612,60 @@ test("docs U: roadmap 0.5 note 워크플로 수 = docs/projects.json engine 목�
   }
   assert.ok(noteStr.includes("+ ci"), "note 에 '+ ci' 없음");
 });
+
+test("docs W: BOT_PAT.md 사용처 표 = secrets.BOT_PAT 쓰는 워크플로, 시험장 권한 행, 매뉴얼·점검표 링크, 비밀값 없음", () => {
+  const botPat = fs.existsSync(path.join(ROOT, "docs/BOT_PAT.md")) ? read("docs/BOT_PAT.md") : "";
+  assert.ok(botPat, "docs/BOT_PAT.md 없음");
+
+  // (a) 사용처 표 = 실제로 secrets.BOT_PAT 를 쓰는 워크플로
+  const wfDir = path.join(ROOT, ".github/workflows");
+  const actual = fs.readdirSync(wfDir)
+    .filter((f) => f.endsWith(".yml") && fs.readFileSync(path.join(wfDir, f), "utf8").includes("secrets.BOT_PAT"))
+    .sort();
+  assert.ok(actual.length > 0, "secrets.BOT_PAT 를 쓰는 워크플로가 하나도 없음(검사 대상이 비어 있음)");
+  const s1 = section(botPat, "## 1.", "## ");
+  assert.ok(s1, "BOT_PAT.md 에 '## 1.' 절 없음");
+  const listed = [...new Set([...s1.matchAll(/`([\w.-]+\.yml)`/g)].map((m) => m[1]))].sort();
+  const missing = actual.filter((f) => !listed.includes(f));
+  const stale = listed.filter((f) => !actual.includes(f));
+  assert.deepEqual({ missing, stale }, { missing: [], stale: [] }, `BOT_PAT.md 1절 표가 실제와 다름 — 빠짐: ${missing.join(", ") || "없음"} / 남음: ${stale.join(", ") || "없음"}`);
+
+  // (b) 권한표: 시험장 행 + 권한 출처 구분(직접 사용 / 발급 공통 / 시험장 자체)
+  const s2 = section(botPat, "## 2.", "## ");
+  assert.ok(s2, "BOT_PAT.md 에 '## 2.' 절 없음");
+  assert.ok(lines(s2).filter((l) => l.startsWith("|") && l.includes("orch-sandbox")).length >= 1, "2절 표에 orch-sandbox 행 없음");
+  for (const w of ["직접", "공통", "자체"]) assert.ok(s2.includes(w), `2절에 '${w}' 구분 문구 없음`);
+
+  // (c) 교체 순서
+  const s3 = section(botPat, "## 3.", "## ");
+  assert.ok(s3, "BOT_PAT.md 에 '## 3.' 절 없음");
+  for (const w of ["https://github.com/settings/personal-access-tokens", "검증 대기", "폐기"]) assert.ok(s3.includes(w), `3절에 '${w}' 없음`);
+
+  // (d) 토큰 접두사 없음 — 접두사는 조각을 이어 만들어 이 파일에도 한 덩어리로 나오지 않게 한다
+  const banned = [["gh", "p_"].join(""), ["github", "_pat_"].join(""), ["s", "k-"].join("")];
+  for (const b of banned) assert.ok(!botPat.includes(b), `BOT_PAT.md 에 토큰 접두사가 있음 (${b.length}자)`);
+
+  // (e) 매뉴얼 8장 BOT_PAT 행 · 11장 카나리 줄
+  const manual = read("docs/ORCH_MANUAL.md");
+  const m8 = section(manual, "## 8.", "## ");
+  assert.ok(m8, "ORCH_MANUAL 8장 없음");
+  const rows = lines(m8).filter((l) => l.startsWith("| `BOT_PAT` |"));
+  assert.equal(rows.length, 1, "8장 BOT_PAT 행이 정확히 1개여야 함");
+  assert.ok(rows[0].includes("BOT_PAT.md"), "8장 BOT_PAT 행에 BOT_PAT.md 링크 없음");
+  assert.ok(rows[0].includes("orch-sandbox"), "8장 BOT_PAT 행에 orch-sandbox 없음");
+  const m11 = section(manual, "## 11.", "## ");
+  assert.ok(m11, "ORCH_MANUAL 11장 없음");
+  const canary = lines(m11).filter((l) => l.includes("카나리: 허브 main"));
+  assert.equal(canary.length, 1, "11장 카나리 줄이 정확히 1개여야 함");
+  assert.ok(canary[0].includes("BOT_PAT.md"), "11장 카나리 줄에 BOT_PAT.md 링크 없음");
+  assert.ok(!canary[0].includes("시험장 Contents·Issues·Pull requests 읽기·쓰기가 필요합니다"), "11장 카나리 줄에 직접 사용·발급 권한을 섞은 옛 문장이 남음");
+
+  // (f) 보안 점검표
+  const sec = lines(read("docs/SECURITY_CHECKLIST.md")).filter((l) => l.includes("BOT_PAT 권한 범위"));
+  assert.equal(sec.length, 1, "SECURITY_CHECKLIST 'BOT_PAT 권한 범위' 행이 정확히 1개여야 함");
+  assert.ok(sec[0].includes("BOT_PAT.md"), "SECURITY_CHECKLIST 'BOT_PAT 권한 범위' 행에 BOT_PAT.md 링크 없음");
+
+  // (g) 정액 무료 분 단정 없음
+  assert.ok(!read("docs/IMPROVE_2026-12.md").includes("무료 분(월 2,000분)"), "IMPROVE_2026-12.md 에 '무료 분(월 2,000분)' 단정이 남음");
+  assert.ok(!botPat.includes("2,000"), "BOT_PAT.md 에 정액 한도 숫자(2,000)가 있음");
+});
