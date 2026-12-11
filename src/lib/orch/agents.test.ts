@@ -7,7 +7,7 @@ const sw = (o: Partial<Switches> = {}): Switches => ({ sonnet: true, opus: true,
 const step = (id: number, o: Partial<RunStep> = {}): RunStep => ({ id, title: `스텝 ${id}`, state: "current", checks: [], model: null, task: null, ...o });
 function run(o: Partial<OrchRun> = {}): OrchRun {
   return {
-    repo: "o/a", number: 1, url: "u1", goal: "g", status: "implementing", statusLabel: "", step: 1, total: 1, passed: 0, steps: [step(1)],
+    repo: "o/a", number: 1, url: "u1", goal: "g", status: "implementing", statusLabel: "", step: 1, nowSteps: [1], total: 1, passed: 0, steps: [step(1)],
     pr: null, finalPr: null, retries: 0, maxRetries: 3, planModel: null, held: null, reason: null, updatedAt: null, needsUser: false, next: "", phase: null, ...o,
   };
 }
