@@ -5,8 +5,9 @@ _마지막 갱신: 2026-12-11 (KST)_
 새 대화를 시작하면 PM(Claude)은 이 파일과 각 프로젝트 저장소의 `docs/PM_HANDOFF.md`를 먼저 읽는다.
 
 ## 현재 상태
-- 상황판 v2.16.0 (엔진 2.16.0). 최근 반영 내용:
+- 상황판 v2.17.0 (엔진 2.17.0). 최근 반영 내용:
   - **2026-12-11 개선 작업 진행 중**: 진단 14개 + 속도 7개를 PR1~PR7로 나눠 적용한다 — 계획·순서는 [docs/IMPROVE_2026-12.md](IMPROVE_2026-12.md). 반영된 것과 남은 것은 그 문서 표를 기준으로 본다.
+  - 2.17.0 / 엔진 2.17.0 "검수 대기 줄이기"(PR3, 개선 7·8·S5): ① `orch-usage` 공유 그룹을 없애고 Codex 로그인을 쓰는 스텝 앞뒤에만 잠금(`scripts/orch/codex-lock.mjs`, `refs/orch-lock/codex`, 소유자 = Actions run id, 2분 넘고 소유 run이 끝났을 때만 회수) — 기다리던 작업이 취소되지 않음 ② 스텝 검수는 `claude-review`(`reviewer=codex`)로 Codex를 Actions에서 직접 실행, `@codex review`·15분 재촉 없음, 앱 한도·오류는 무시, 직접 검수 ERROR·실패면 Claude 대체, 40분 무판정이면 1회 재요청 ③ PR이 열리거나 수정이 올라오면 바로 검수 요청(S5 일부). 재발 방지 점검: 잠금 앞뒤·`always()` 해제·orch-usage 금지(engine-callers.test, docs Q), 검수자별 판정 분리(core.test·flow.test)
   - 2.16.0 / 엔진 2.16.0 "엔진 한 곳 관리"(PR2): 엔진 본문은 허브에만(`scripts/orch/`·`engine-*.yml`·엔진 액션), 프로젝트는 얇은 호출 파일이 `@engine-stable`을 부름 → 엔진을 고쳐도 프로젝트 동기화 PR 없음. 허브 main 엔진은 `canary.yml`이 시험장(orch-sandbox, `@engine-canary`)에서 1스텝 계획을 끝까지 돌린 뒤에만 `engine-stable`로 옮김(실패면 `[canary] 중단` Issue). run은 시작 때 엔진 커밋을 `engineSha`로 고정. `codex-keepalive`가 Codex 로그인 캐시를 살려 두고 없으면 사람 할 일에 적음. 프로젝트 전환(호출 파일·ci.yml·package.json)은 시험장부터 저장소마다 PR — ORCH_MANUAL 11장 3번
   - 2.15.1 / 엔진 2.15.1: 선행 계획을 기다리던 계획을 취소하면 취소 상태를 남기고 기다리던 다른 계획을 깨움(뒤 계획이 영영 기다리던 문제), 취소했던 계획에 orch:go를 다시 붙이면 새 시작처럼 선행 확인·대기열을 거침(Codex가 프로젝트 동기화 PR에서 찾음)
   - 2.15.0: 상황판 조회 가볍게 — 댓글 0개인 계획·아이디어는 댓글 조회 생략, 댓글 조회는 저장소 한 번 읽기당 동시 4개까지, GitHub 조회는 저장소별 60초 캐시(같은 서버는 쓰기 직후 무효화, `?fresh=1` 은 캐시·Codex 이전 조회 우회, 응답 저장소마다 `readAt`, 일부 조회 실패 결과는 저장 안 함. 인스턴스가 여러 개면 다른 화면은 최대 60초 늦을 수 있음)

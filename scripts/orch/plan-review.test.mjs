@@ -76,12 +76,12 @@ test("S6 (2.15.0): a plan of 1~2 steps with no high finding is audited once; hig
   assert.equal(decide({ issue: issue({ body: body(two) }), comments: [errPosted], env: {}, hasCodexKey: true }).round, 2);
 });
 
-test("plan-review.yml (2.15.0): a gate job without the orch-usage group decides; the review job needs it", async () => {
+test("plan-review.yml (2.15.0): a gate job decides without touching the Codex login (no orch-usage group, no lock); only the review job runs", async () => {
   const fs = await import("node:fs");
   const callee = new URL("../../.github/workflows/engine-plan-review.yml", import.meta.url); // 2.16.0: 본문은 engine-*.yml
   const y = fs.readFileSync(fs.existsSync(callee) ? callee : new URL("../../.github/workflows/plan-review.yml", import.meta.url), "utf8");
   const gate = y.slice(y.indexOf("\n  gate:"), y.indexOf("\n  review:"));
-  assert.doesNotMatch(gate, /orch-usage/, "gate never takes the shared slot");
+  assert.doesNotMatch(gate, /orch-usage|codex-lock/, "gate never takes the shared slot or the Codex lock");
   assert.match(gate, /plan-review\.mjs"? gate/);
   assert.match(gate, /!contains\(github\.event\.issue\.labels\.\*\.name, 'orch:run'\)/, "started plans (engine state edits) are filtered before any runner");
   assert.match(y, /\n  review:\n    needs: gate\n    if: needs\.gate\.outputs\.run == 'true'/);

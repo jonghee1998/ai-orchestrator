@@ -21,7 +21,7 @@ const RUN_URL = `${env.GITHUB_SERVER_URL ?? "https://github.com"}/${REPO}/action
 const gh = () => client(env.BOT_PAT, REPO);
 const ro = () => client(env.READ_TOKEN || env.BOT_PAT, REPO);
 
-const NUDGE_AFTER_MIN = 15;          // no Codex verdict for the head after this -> "@codex review" once
+const DIRECT_RETRY_MIN = 40;         // 2.17.0: direct Codex review requested but no verdict after this -> request once more
 const WORK_IDLE_MIN = 75;            // implementing/fixing without result
 const REVIEW_IDLE_MIN = 120;         // reviewing without verdict even after nudge
 const RECOVER_AFTER_MIN = 10;        // merged step PR still 'reviewing' this long -> the save was lost, finish the pass
@@ -159,10 +159,6 @@ async function dispatchWork(run, mode) {
   return true;
 }
 
-/** "@codex review" only while Codex is ON (when OFF its verdicts are ignored anyway). */
-async function askCodex(prNumber) {
-  if (SW().codex) await gh().post(`/issues/${prNumber}/comments`, { body: "@codex review" });
-}
 
 /**
  * The Claude verdict for `head` counts only when this run asked for it, and only if it was posted after that request
@@ -171,7 +167,17 @@ async function askCodex(prNumber) {
  */
 function claudeVerdictFor(st, comments, head) {
   if (st.claudeReviewFor !== head) return { result: "none", source: "claude" };
-  return C.claudeReviewVerdict(comments, head, { since: st.reviewRequestedAt ?? null });
+  return C.claudeReviewVerdict(comments, head, { since: st.reviewRequestedAt ?? null, reviewer: "claude" });
+}
+
+/**
+ * 2.17.0: the engine runs the Codex review itself (claude-review.yml with reviewer=codex) instead of asking the Codex
+ * GitHub app with "@codex review" and waiting for it (15-minute nudge, app review failures and its separate usage
+ * limit stopped runs). Counts only the direct verdict this run asked for, posted after that request.
+ */
+function codexDirectFor(st, comments, head) {
+  if (st.codexReviewFor !== head) return { result: "none", source: "codex", direct: true };
+  return C.claudeReviewVerdict(comments, head, { since: st.reviewRequestedAt ?? null, reviewer: "codex" });
 }
 
 /**
@@ -291,9 +297,11 @@ async function start(run, sender) {
       await setLabels(run.n, [C.LABELS.run], [C.LABELS.blocked]);
       return evaluateRecheck(await loadRun(run.n), pr);
     } else if (st.blockKind === "review" && pr?.state === "open") {
-      await save(run, { status: "reviewing", reason: null, reviewRequestedAt: now(), nudged: [pr.head.sha], claudeReviewFor: null, claudeRetried: [], ...pinNow() },
+      await save(run, { status: "reviewing", reason: null, reviewRequestedAt: now(), nudged: [], claudeReviewFor: null, codexReviewFor: null, codexFallbackFor: null, claudeRetried: [], ...pinNow() },
         `▶️ 재개: PR #${pr.number} 재검증을 요청했습니다.`);
-      await askCodex(pr.number);
+      await setLabels(run.n, [C.LABELS.run], [C.LABELS.blocked]);
+      await evaluatePR(pr.number);
+      return;
     } else {
       if (pr?.state === "open") {
         await gh().post(`/issues/${pr.number}/comments`, { body: `${C.LOG_MARK}\n재개로 이 스텝을 처음부터 다시 구현하므로 PR을 닫습니다.` });
@@ -406,9 +414,11 @@ async function evaluatePR(prNumber, { reviewRunFailed = false, reviewRunAt = nul
   const codex = C.codexVerdict(comments, pr.head.sha);
   const ci = C.ciVerdict(await ro().all(`/commits/${pr.head.sha}/check-runs`), SELF_CHECKS);
 
-  // Codex OFF or unavailable (e.g. usage limit) -> independent Claude (Opus) review in a separate workflow.
+  // Codex OFF, or the direct Codex review gave no verdict for this head -> independent Claude (Opus) review.
+  // 2.17.0: the Codex app's own failure (e.g. its code-review usage limit) no longer forces Claude: the engine runs
+  // Codex directly; only when that direct review fails too (codexFallbackFor) does Claude take over.
   const sw = SW();
-  let route = C.reviewRoute(sw, codex.result === "error");
+  let route = C.reviewRoute(sw, st.codexFallbackFor === pr.head.sha);
   // Codex wrote this step: Claude reviews it when Claude is available (independent reviewer); while Claude is
   // usage-limited the Codex review app (a separate session) reviews it so the night does not stop.
   if (st.impl === "codex" && sw.opus && !C.claudeLimited(st)) route = "claude";
@@ -417,10 +427,39 @@ async function evaluatePR(prNumber, { reviewRunFailed = false, reviewRunAt = nul
     return { run, pr, codex, fallback: true, held: true };
   }
   // Release a review hold once a reviewer is available and nothing new needs dispatching.
-  if (st.held?.mode === "review" && (route === "codex" || st.claudeReviewFor === pr.head.sha)) await releaseHold(run);
+  if (st.held?.mode === "review" && (route === "codex" ? st.codexReviewFor === pr.head.sha : st.claudeReviewFor === pr.head.sha)) await releaseHold(run);
   let review = codex;
+  if (route === "codex" && codex.result !== "pass" && codex.result !== "fail") {
+    // The Codex app may still review on its own (e.g. when the PR opens): its verdict for this head counts if it
+    // comes first. Otherwise the direct Codex review decides.
+    const head = pr.head.sha;
+    const dv = codexDirectFor(st, comments, head);
+    const failed = dv.result === "error" || (dv.result === "none" && reviewRunFailed && st.codexReviewFor === head && !staleFailure(st, reviewRunAt));
+    if (failed) {
+      await save(run, { codexFallbackFor: head }, `⚠️ Codex 직접 검수가 판정을 내지 못했습니다(${dv.summary ? C.oneLine(dv.summary, 160) : "실행 실패"}). Claude(Opus) 검수로 넘깁니다.`);
+      return evaluatePR(prNumber);
+    }
+    if (dv.result === "none") {
+      if (st.codexReviewFor !== head) {
+        const gate = C.gateReason(sw);
+        if (gate) {
+          await holdWork(run, "review", gate);
+          return { run, pr, codex: dv, fallback: false, held: true };
+        }
+        await releaseHold(run);
+        const at = now();
+        await ro().post("/actions/workflows/claude-review.yml/dispatches", {
+          ref: "main",
+          inputs: { issue: String(run.n), pr: String(pr.number), sha: head, reviewer: "codex", ...pinInputs(run) },
+        });
+        await save(run, { codexReviewFor: head, reviewRequestedAt: at }, `🔍 Codex 검수를 요청했습니다 (PR #${pr.number}).`);
+      }
+      return { run, pr, codex: dv, fallback: false };
+    }
+    review = dv;
+  }
   if (route === "claude") {
-    const why = st.impl === "codex" ? "Codex가 구현한 스텝이라 독립 검수를 위해" : sw.codex ? `Codex 리뷰를 쓸 수 없어(status=${codex.status})` : "Codex가 OFF라";
+    const why = st.impl === "codex" ? "Codex가 구현한 스텝이라 독립 검수를 위해" : st.codexFallbackFor === pr.head.sha ? "Codex 직접 검수가 판정을 내지 못해" : "Codex가 OFF라";
     const cr = claudeVerdictFor(st, comments, pr.head.sha);
     log(`PR #${pr.number}: codex=${sw.codex ? codex.result : "off"} -> claude review ${cr.result}`);
     if (cr.result === "none") {
@@ -455,7 +494,7 @@ async function evaluatePR(prNumber, { reviewRunFailed = false, reviewRunAt = nul
   const d = C.decide(review, ci, { requireCi: env.REQUIRE_CI !== "false" });
   log(`PR #${pr.number} head ${pr.head.sha.slice(0, 7)}: review=${review.source ?? "codex"}:${review.result} ci=${ci.result} -> ${d.action}`);
 
-  if (d.action === "wait") return { run, pr, codex, fallback: review !== codex };
+  if (d.action === "wait") return { run, pr, codex: review.source === "codex" ? review : codex, fallback: review.source === "claude" };
   if (d.action === "block") return block(run, d.reason, codex.url ?? pr.html_url, "review");
   if (d.action === "pass") return onPass(run, pr, review.source === "claude" ? "claude" : "codex");
   return onFail(run, pr, d.reason);
@@ -819,9 +858,11 @@ async function watchOne(n) {
     if (r.held) return;
     const head = r.pr.head.sha;
     const nudged = run.state.nudged ?? [];
-    if (!r.fallback && r.codex.result === "none" && minutesSince(run.state.reviewRequestedAt) > NUDGE_AFTER_MIN && !nudged.includes(head)) {
-      await askCodex(st.pr);
-      await save(run, { nudged: [...nudged, head] }, `🔔 ${NUDGE_AFTER_MIN}분 동안 Codex 판정이 없어 리뷰를 다시 요청했습니다 (PR #${st.pr}).`);
+    // 2.17.0: the direct Codex review was requested but posted nothing (run lost, lock wait…): request it once more.
+    if (!r.fallback && r.codex.result === "none" && run.state.codexReviewFor === head
+        && minutesSince(run.state.reviewRequestedAt) > DIRECT_RETRY_MIN && !nudged.includes(head)) {
+      await save(run, { nudged: [...nudged, head], codexReviewFor: null }, `🔔 ${DIRECT_RETRY_MIN}분 동안 Codex 검수 결과가 없어 다시 요청합니다 (PR #${st.pr}).`);
+      await evaluatePR(st.pr);
       return;
     }
     if (minutesSince(run.state.updatedAt) > REVIEW_IDLE_MIN) {
@@ -1014,7 +1055,7 @@ async function prepare() {
     const cr = C.claudeReviewVerdict(await gh().all(`/issues/${pr.number}/comments`), head);
     if (cr.result === "fail") {
       inline.push(...cr.findings.map((f) => ({ path: f.path, line: f.line, body: f.body })));
-      if (cr.summary) reviews.push(`(Claude 대체 검수) ${cr.summary}`);
+      if (cr.summary) reviews.push(`(${cr.reviewer === "codex" ? "Codex 검수" : "Claude 대체 검수"}) ${cr.summary}`);
     }
     const ci = C.ciVerdict(await ro().all(`/commits/${head}/check-runs`), SELF_CHECKS);
     prompt = C.fixPrompt(run.plan, step, {
@@ -1139,8 +1180,10 @@ async function openStepPR(run, branch, summary, note = "", tools = env.TOOLS ?? 
     base: C.runBranch(run.n),
     body: C.prBody(run.n, run.plan, step, summary, tools, env.MODEL ?? ""),
   });
-  await save(run, { status: "reviewing", pr: pr.number, reviewRequestedAt: now(), nudged: [] },
-    `📝 Step ${step} PR #${pr.number}을 열었습니다${note}. Codex 리뷰와 CI를 기다립니다.`);
+  await save(run, { status: "reviewing", pr: pr.number, reviewRequestedAt: now(), nudged: [], codexReviewFor: null, codexFallbackFor: null, claudeReviewFor: null },
+    `📝 Step ${step} PR #${pr.number}을 열었습니다${note}. 검수와 CI를 기다립니다.`);
+  // 2.17.0 (S5): ask for the review now, not when CI or the next patrol wakes the engine.
+  await evaluatePR(pr.number).catch((e) => log(`review request after PR open failed (patrol retries): ${e.message}`));
   return pr;
 }
 
@@ -1159,8 +1202,9 @@ async function recoverPushedWork(run) {
   const [owner] = REPO.split("/");
   const open = await gh().get(`/pulls?state=open&head=${encodeURIComponent(`${owner}:${branch}`)}`);
   if (open.length) {
-    await save(run, { status: "reviewing", pr: open[0].number, reviewRequestedAt: now(), nudged: [] },
+    await save(run, { status: "reviewing", pr: open[0].number, reviewRequestedAt: now(), nudged: [], codexReviewFor: null, codexFallbackFor: null, claudeReviewFor: null },
       `♻️ Step ${st.step} PR #${open[0].number}을 찾아 검증 단계로 이어갑니다.`);
+    await evaluatePR(open[0].number).catch((e) => log(`review request failed (patrol retries): ${e.message}`));
     return true;
   }
   const last = cmp.commits?.at(-1)?.commit?.message ?? "";
@@ -1212,9 +1256,10 @@ async function publish() {
   }
   const resolved = await resolveCodexThreads(st.pr).catch((e) => (log("resolve threads failed", e.message), 0));
   if (env.SUMMARY || env.TOOLS || env.MODEL) await gh().post(`/issues/${st.pr}/comments`, { body: `${C.LOG_MARK}\n**수정 ${st.retries}회차 반영**${env.MODEL ? ` · 구현 모델: ${env.MODEL}` : ""}\n\n${env.SUMMARY ?? ""}${env.TOOLS ? `\n\n### 도구 사용 (자동 기록)\n${env.TOOLS}` : ""}` });
-  await askCodex(st.pr);
-  await save(run, { status: "reviewing", reviewRequestedAt: now(), nudged: [] },
+  await save(run, { status: "reviewing", reviewRequestedAt: now(), nudged: [], codexReviewFor: null, codexFallbackFor: null, claudeReviewFor: null },
     `🔍 Step ${step} 수정 커밋을 푸시하고 재검증을 요청했습니다 (PR #${st.pr}, 기존 Codex 스레드 ${resolved}건 resolve).`);
+  // 2.17.0 (S5): request the review on the new head right away.
+  await evaluatePR(st.pr).catch((e) => log(`review request after fix failed (patrol retries): ${e.message}`));
 }
 
 // ---------------------------------------------------------------- main
@@ -1234,22 +1279,32 @@ async function reviewPrepare() {
     return;
   }
   setOutput("skip", "false");
+  if (env.REVIEWER === "codex") {
+    // Direct Codex review (2.17.0): only step reviews; the final-PR re-check stays Claude's (the other AI).
+    const tmp = env.RUNNER_TEMP ?? ".";
+    fs.writeFileSync(path.join(tmp, "review-prompt.md"), C.reviewPrompt(run.plan, st.step, `origin/${pr.base.ref}`, { reviewer: "codex" }));
+    fs.writeFileSync(path.join(tmp, "review-schema.json"), JSON.stringify(C.REVIEW_SCHEMA));
+    return;
+  }
   setOutput("prompt", recheck ? C.recheckPrompt(run.plan, st.recheck ?? [], `origin/${pr.base.ref}`) : C.reviewPrompt(run.plan, st.step, `origin/${pr.base.ref}`));
 }
 
 async function reviewPublish() {
   if (env.SKIP === "true") return;
   const sha = env.SHA;
+  const reviewer = env.REVIEWER === "codex" ? "codex" : "claude";
+  const ran = reviewer === "codex" ? env.CODEX_OK === "true" : env.CLAUDE_OUTCOME === "success";
   let parsed = null;
   try {
-    parsed = env.CLAUDE_OUTCOME === "success" ? C.parseReviewFile(fs.readFileSync(".orch/REVIEW.json", "utf8")) : null;
+    parsed = ran ? C.parseReviewFile(fs.readFileSync(".orch/REVIEW.json", "utf8")) : null;
   } catch { parsed = null; }
   const verdict = parsed?.verdict ?? "ERROR";
-  const summary = parsed?.summary ?? `검수 결과 파일이 없거나 형식이 잘못되었습니다 (Claude 실행 결과: ${env.CLAUDE_OUTCOME}).`;
+  const why = reviewer === "codex" ? `Codex: ${C.oneLine(env.CODEX_NOTE || (env.CODEX_OK === "true" ? "결과 형식 오류" : "실행 실패"), 200)}` : `Claude 실행 결과: ${env.CLAUDE_OUTCOME}`;
+  const summary = parsed?.summary ?? `검수 결과 파일이 없거나 형식이 잘못되었습니다 (${why}).`;
   await ro().post(`/issues/${env.PR}/comments`, {
-    body: C.claudeReviewComment({ sha, verdict, summary, findings: parsed?.findings ?? [], runUrl: RUN_URL, tools: env.TOOLS ?? "" }),
+    body: C.claudeReviewComment({ sha, verdict, summary, findings: parsed?.findings ?? [], runUrl: RUN_URL, tools: env.TOOLS ?? "", reviewer }),
   });
-  log(`claude review ${verdict} for ${sha.slice(0, 7)}`);
+  log(`${reviewer} review ${verdict} for ${sha.slice(0, 7)}`);
 }
 
 export const commands = { event: onEvent, prepare, commit: commitAndPush, publish, watchdog, "review-prepare": reviewPrepare, "review-publish": reviewPublish };

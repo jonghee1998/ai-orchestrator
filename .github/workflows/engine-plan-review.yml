@@ -18,7 +18,7 @@ on:
 permissions: {}
 
 jobs:
-  # 2.15.0: 엔진 상태 저장(시작된 계획 Issue 수정)·본문 그대로인 수정은 여기서 걸러, 공유 orch-usage 자리를 차지하지 않는다.
+  # 2.15.0: 엔진 상태 저장(시작된 계획 Issue 수정)·본문 그대로인 수정은 여기서 걸러, 리뷰 대기 자리를 차지하지 않는다.
   gate:
     if: >-
       github.event_name == 'workflow_dispatch' ||
@@ -66,10 +66,10 @@ jobs:
   review:
     needs: gate
     if: needs.gate.outputs.run == 'true'
-    # Job-level so events this job skips never take the single
-    # pending slot of the shared orch-usage group and cancel a real review waiting there.
+    # Job-level so events this job skips never take the pending slot. 2.17.0: per plan — the Codex steps take the
+    # codex-lock.mjs lock instead of the shared orch-usage group.
     concurrency:
-      group: orch-usage
+      group: plan-review-${{ inputs.issue || github.event.issue.number }}
       cancel-in-progress: false
     runs-on: ubuntu-latest
     timeout-minutes: 30
@@ -112,8 +112,15 @@ jobs:
           ORCH_AUTO: ${{ vars.ORCH_AUTO }}
 
       # ---- Codex (read-only sandbox)
-      - name: Restore encrypted Codex login
+      - name: Codex login lock
+        id: codexlock
         if: steps.prep.outputs.skip == 'false' && steps.prep.outputs.reviewer == 'codex'
+        run: node "$RUNNER_TEMP/orch/codex-lock.mjs" acquire
+        env:
+          BOT_PAT: ${{ secrets.BOT_PAT }}
+          WAIT_MIN: '10'
+      - name: Restore encrypted Codex login
+        if: steps.prep.outputs.skip == 'false' && steps.prep.outputs.reviewer == 'codex' && steps.codexlock.outputs.held == 'true'
         uses: actions/cache/restore@v4
         with:
           path: ~/.orch/codex-auth.enc
@@ -127,6 +134,7 @@ jobs:
           CODEX_AUTH_KEY: ${{ secrets.CODEX_AUTH_KEY }}
         run: |
           umask 077
+          [ "${CODEX_LOCK:-}" != busy ] || { echo "note=Codex 사용 중(다른 작업이 로그인을 쓰는 중, 잠금 대기 시간 초과)" >> "$GITHUB_OUTPUT"; exit 0; }
           [ -f ~/.orch/codex-auth.enc ] || { echo "note=Codex 로그인 없음" >> "$GITHUB_OUTPUT"; exit 0; }
           mkdir -p ~/.codex
           openssl enc -d -aes-256-cbc -pbkdf2 -iter 200000 -pass env:CODEX_AUTH_KEY -in ~/.orch/codex-auth.enc -out ~/.codex/auth.json 2>/dev/null \
@@ -161,6 +169,11 @@ jobs:
         run: |
           gh api "repos/$GITHUB_REPOSITORY/actions/caches?key=codex-auth-&per_page=100" --jq '.actions_caches[] | select(.key != env.KEEP) | .id' \
             | while read -r id; do gh api -X DELETE "repos/$GITHUB_REPOSITORY/actions/caches/$id" --silent || true; done
+      - name: Release Codex login lock
+        if: always() && steps.codexlock.outputs.held == 'true'
+        run: node "$RUNNER_TEMP/orch/codex-lock.mjs" release
+        env:
+          BOT_PAT: ${{ secrets.BOT_PAT }}
 
       # ---- Claude Opus (fallback, or primary when Codex is OFF / not logged in)
       - name: Decide Claude fallback

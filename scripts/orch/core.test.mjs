@@ -163,6 +163,24 @@ test("Claude fallback review: trust, exact SHA, file validation", () => {
   assert.equal(C.claudeReviewVerdict([sameSecond], SHA, { since: "2026-12-11T00:00:00.500Z" }).result, "none", "earlier in the same second");
   assert.equal(C.claudeReviewVerdict([at(body(SHA, "PASS"), "2026-12-11T00:00:01Z")], SHA, { since: "2026-12-11T00:00:00.500Z" }).result, "pass");
 
+  // 2.17.0: the same workflow posts the direct Codex review. Each reviewer only reads its own verdicts, so a Claude
+  // PASS can never pass a step that waits on Codex (and the other way round).
+  const cdx = (v) => C.claudeReviewComment({ sha: SHA, verdict: v, summary: "s", findings: [], runUrl: "u", reviewer: "codex" });
+  assert.match(cdx("PASS"), /### Codex 검수/);
+  assert.equal(C.parseClaudeReview(cdx("PASS")).reviewer, "codex");
+  assert.equal(C.parseClaudeReview(body(SHA, "PASS")).reviewer, "claude", "old markers without reviewer = Claude");
+  assert.equal(C.claudeReviewVerdict([c(body(SHA, "PASS"))], SHA, { reviewer: "codex" }).result, "none", "Claude PASS is not a Codex verdict");
+  assert.equal(C.claudeReviewVerdict([c(cdx("PASS"))], SHA, { reviewer: "claude" }).result, "none", "Codex PASS is not a Claude verdict");
+  const v = C.claudeReviewVerdict([c(cdx("FAIL"))], SHA, { reviewer: "codex" });
+  assert.equal(v.result, "fail");
+  assert.equal(v.source, "codex");
+  assert.equal(v.direct, true);
+  assert.equal(C.claudeReviewVerdict([c(body(SHA, "PASS")), c(cdx("ERROR"), ACT, "2")], SHA, { reviewer: "claude" }).result, "pass", "a later Codex ERROR does not hide the Claude verdict");
+  // Codex answers in the schema; every key is required and nothing else is allowed (codex exec --output-schema).
+  assert.equal(C.REVIEW_SCHEMA.additionalProperties, false);
+  assert.deepEqual([...C.REVIEW_SCHEMA.required].sort(), ["findings", "summary", "verdict"]);
+  assert.match(C.reviewPrompt(C.parsePlan(issueBody).plan, 1, "origin/main", { reviewer: "codex" }), /JSON/);
+
   assert.deepEqual(C.parseReviewFile('{"verdict":"PASS","summary":"ok","findings":[]}'), { verdict: "PASS", summary: "ok", findings: [] });
   assert.equal(C.parseReviewFile('{"verdict":"FAIL","findings":[]}'), null, "FAIL needs findings");
   assert.equal(C.parseReviewFile('{"verdict":"MAYBE"}'), null);

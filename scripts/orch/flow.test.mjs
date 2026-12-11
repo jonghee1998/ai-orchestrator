@@ -13,8 +13,10 @@ const sha = (c) => c.repeat(40);
 function fakeGitHub() {
   const db = { seq: 0, issues: {}, comments: {}, labels: new Set(), refs: { main: sha("0") }, dispatches: [], checks: {}, merges: [], reviews: [], compareFiles: ["src/text.mjs", "test/text.test.mjs"], pkg: {} };
   let clock = Date.parse("2026-11-20T00:00:00Z");
-  // Never behind the real clock: the engine stamps requests with new Date(), and verdicts must come after them (2.15.0).
-  const ts = () => new Date((clock = Math.max(clock + 1000, Date.now()))).toISOString();
+  // Never behind the real clock and only 1 ms apart, so it never runs far ahead of it: the engine stamps requests with new Date(),
+  // and verdicts must come after them (2.15.0). A test that needs "later" waits with later().
+  const ts = () => new Date((clock = Math.max(clock + 1, Date.now()))).toISOString();
+  db.later = async () => { while (Date.now() <= clock) await new Promise((r) => setTimeout(r, 5)); };
   const json = (status, body) => new Response(body === undefined ? null : JSON.stringify(body), {
     status, headers: { "content-type": "application/json" },
   });
@@ -205,6 +207,9 @@ test("happy path with one fix round: start -> PR -> FAIL -> fix -> PASS -> next 
   const pr1 = state(n).pr;
   assert.equal(state(n).status, "reviewing");
   assert.equal(db.issues[pr1].base.ref, C.runBranch(n));
+  // 2.17.0 (S5): the review is requested as soon as the PR opens, from Codex run directly in Actions
+  assert.deepEqual(db.reviews.at(-1), { issue: String(n), pr: String(pr1), sha: sha("a"), reviewer: "codex" });
+  assert.equal(state(n).codexReviewFor, sha("a"));
   assert.deepEqual(C.parsePrMarker(db.issues[pr1].body), { issue: n, step: 1 });
 
   // CI passes but Codex finds problems -> fix
@@ -220,7 +225,8 @@ test("happy path with one fix round: start -> PR -> FAIL -> fix -> PASS -> next 
   db.issues[pr1].head.sha = sha("b");
   await publish(n, "fix", 1);
   assert.equal(state(n).status, "reviewing");
-  assert.ok(db.comments[pr1].some((c) => c.body === "@codex review"));
+  assert.deepEqual(db.reviews.at(-1), { issue: String(n), pr: String(pr1), sha: sha("b"), reviewer: "codex" }, "fix push -> direct Codex review of the new head right away");
+  assert.ok(!db.comments[pr1].some((c) => c.body === "@codex review"), "no '@codex review' to the app any more");
 
   // A stale PASS for the old head must not pass the new head
   await codexSays(pr1, sha("a"), "completed", false);
@@ -383,12 +389,16 @@ test("retry limit -> blocked with notification; resume restarts the step on a ne
 });
 
 const ACTIONS = { login: "github-actions[bot]", id: 41898282, type: "Bot" };
-const claudeReviewSays = (pr, headSha, verdict, findings = []) => {
-  db.addComment(pr, C.claudeReviewComment({ sha: headSha, verdict, summary: "s", findings, runUrl: "u" }), ACTIONS);
+const claudeReviewSays = (pr, headSha, verdict, findings = [], reviewer = "claude") => {
+  db.addComment(pr, C.claudeReviewComment({ sha: headSha, verdict, summary: "s", findings, runUrl: "u", reviewer }), ACTIONS);
   return fire("workflow_run", { workflow: { name: "claude-review" }, workflow_run: { name: `claude-review #0 pr ${pr}`, display_title: `claude-review #0 pr ${pr}`, conclusion: "success" } });
 };
+/** 2.17.0: the verdict of the direct Codex review (same workflow, reviewer=codex). */
+// Waits until the real clock has passed every comment stamp, so the next engine request comes after them.
+const later = () => db.later();
+const codexDirectSays = (pr, headSha, verdict, findings = []) => claudeReviewSays(pr, headSha, verdict, findings, "codex");
 
-test("Codex failed (usage limit) -> Claude fallback review once -> FAIL -> fix -> fallback PASS -> done", async () => {
+test("direct Codex review ERROR (usage limit) -> Claude fallback review once -> FAIL -> fix -> fallback PASS -> done", async () => {
   const issue = db.newIssue(plan(1));
   const n = issue.number;
   await fire("issues", { action: "labeled", label: { name: "orch:go" }, sender: { login: "o" }, issue });
@@ -396,11 +406,15 @@ test("Codex failed (usage limit) -> Claude fallback review once -> FAIL -> fix -
   await publish(n, "implement", 1);
   const pr = state(n).pr;
   ciPass(sha("f"));
+  // 2.17.0: the Codex app's own failure (its review quota) no longer sends the step to Claude — the direct review decides.
   await codexSays(pr, sha("f"), "failed", true);
+  assert.equal(db.reviews.at(-1).reviewer, "codex", "still the direct Codex review");
+  await codexDirectSays(pr, sha("f"), "ERROR");
   assert.equal(state(n).status, "reviewing", "not blocked: fallback instead");
+  assert.equal(state(n).codexFallbackFor, sha("f"));
   assert.deepEqual(db.reviews.at(-1), { issue: String(n), pr: String(pr), sha: sha("f") });
   const reviews = db.reviews.length;
-  await codexSays(pr, sha("f"), "failed", true);          // repeated event -> no duplicate dispatch
+  await codexDirectSays(pr, sha("f"), "ERROR");          // repeated event -> no duplicate dispatch
   assert.equal(db.reviews.length, reviews);
 
   // A PASS-looking marker from the owner account (e.g. written by the implementing job) is not trusted
@@ -415,11 +429,68 @@ test("Codex failed (usage limit) -> Claude fallback review once -> FAIL -> fix -
   db.issues[pr].head.sha = sha("7");
   await publish(n, "fix", 1);
   ciPass(sha("7"));
-  await codexSays(pr, sha("7"), "failed", true);
-  assert.equal(db.reviews.at(-1).sha, sha("7"), "new head gets its own fallback review");
+  assert.deepEqual(db.reviews.at(-1), { issue: String(n), pr: String(pr), sha: sha("7"), reviewer: "codex" }, "new head: Codex first again");
+  await codexDirectSays(pr, sha("7"), "ERROR");
+  assert.deepEqual(db.reviews.at(-1), { issue: String(n), pr: String(pr), sha: sha("7") }, "new head gets its own fallback review");
   await claudeReviewSays(pr, sha("7"), "PASS");
   assert.equal(state(n).status, "finalizing");
   assert.match(db.issues[state(n).finalPr].body, /Claude Opus \(대체\) \| 1회/);
+});
+
+test("direct Codex review (2.17.0): FAIL -> fix with its findings -> new head reviewed directly -> PASS -> merged; a Claude PASS never stands in", async () => {
+  const issue = db.newIssue(plan(1));
+  const n = issue.number;
+  await fire("issues", { action: "labeled", label: { name: "orch:go" }, sender: { login: "o" }, issue });
+  db.refs[C.stepBranch(n, 1)] = sha("c");
+  await publish(n, "implement", 1);
+  const pr = state(n).pr;
+  ciPass(sha("c"));
+  // A Claude verdict on the same commit is not the review this step waits for.
+  await claudeReviewSays(pr, sha("c"), "PASS");
+  assert.equal(state(n).status, "reviewing", "Claude PASS does not count while Codex reviews");
+  await codexDirectSays(pr, sha("c"), "FAIL", [{ path: "src/text.mjs", line: 2, body: "빈 문자열 처리 누락" }]);
+  assert.equal(state(n).status, "fixing");
+  assert.deepEqual(db.dispatches.at(-1), { issue: String(n), mode: "fix", step: "1" });
+  assert.match(db.comments[n].at(-1).body, /Codex 검수 FAIL/);
+  db.issues[pr].head.sha = sha("d");
+  await publish(n, "fix", 1);
+  assert.deepEqual(db.reviews.at(-1), { issue: String(n), pr: String(pr), sha: sha("d"), reviewer: "codex" });
+  ciPass(sha("d"));
+  await codexDirectSays(pr, sha("c"), "PASS");             // late PASS for the old head
+  assert.equal(state(n).status, "reviewing");
+  await codexDirectSays(pr, sha("d"), "PASS");
+  assert.equal(db.merges.at(-1).sha, sha("d"));
+  assert.equal(state(n).status, "finalizing");
+});
+
+test("direct Codex review (2.17.0): no verdict after 40 min -> asked once more, then the 2-hour watchdog; paused -> held, asked when resumed", async () => {
+  const issue = db.newIssue(plan(1));
+  const n = issue.number;
+  await fire("issues", { action: "labeled", label: { name: "orch:go" }, sender: { login: "o" }, issue });
+  db.refs[C.stepBranch(n, 1)] = sha("e");
+  await withSwitches({ ORCH_PAUSED: "on" }, async () => {
+    await publish(n, "implement", 1);
+    assert.equal(db.reviews.filter((r) => r.issue === String(n)).length, 0, "no review dispatched while paused");
+    assert.ok(state(n).held, "held, not blocked");
+  });
+  await fire("schedule", {});
+  const pr = state(n).pr;
+  assert.deepEqual(db.reviews.filter((r) => r.issue === String(n)), [{ issue: String(n), pr: String(pr), sha: sha("e"), reviewer: "codex" }], "resumed: Codex asked");
+  ciPass(sha("e"));
+  const ago = (min) => new Date(Date.now() - min * 60000).toISOString();
+  const setState = (patch) => { db.issues[n].body = db.issues[n].body.replace(C.stateMarker(state(n)), C.stateMarker({ ...state(n), ...patch })); };
+  setState({ reviewRequestedAt: ago(20) });
+  await fire("schedule", {});
+  assert.equal(db.reviews.filter((r) => r.issue === String(n)).length, 1, "20 min: still waiting");
+  setState({ reviewRequestedAt: ago(41) });
+  await fire("schedule", {});
+  assert.equal(db.reviews.filter((r) => r.issue === String(n)).length, 2, "41 min: asked once more");
+  assert.match(db.comments[n].at(-1).body, /Codex 검수를 요청/);
+  assert.ok(db.comments[n].some((c) => /40분 동안 Codex 검수 결과가 없어/.test(c.body)));
+  setState({ reviewRequestedAt: ago(41) });
+  await fire("schedule", {});
+  assert.equal(db.reviews.filter((r) => r.issue === String(n)).length, 2, "only once per commit");
+  assert.equal(state(n).status, "reviewing");
 });
 
 test("fallback review ERROR -> one automatic retry -> blocked; resume runs a NEW review (old ERROR ignored)", async () => {
@@ -430,7 +501,7 @@ test("fallback review ERROR -> one automatic retry -> blocked; resume runs a NEW
   await publish(n, "implement", 1);
   const pr = state(n).pr;
   ciPass(sha("6"));
-  await codexSays(pr, sha("6"), "failed", true);
+  await codexDirectSays(pr, sha("6"), "ERROR");
   const first = db.reviews.length;
   await claudeReviewSays(pr, sha("6"), "ERROR");
   assert.equal(state(n).status, "reviewing", "first ERROR: retried, not blocked");
@@ -439,15 +510,22 @@ test("fallback review ERROR -> one automatic retry -> blocked; resume runs a NEW
   await claudeReviewSays(pr, sha("6"), "ERROR");
   assert.equal(state(n).status, "blocked");
   assert.equal(state(n).blockKind, "review");
-  const before = db.comments[pr].filter((c) => c.body === "@codex review").length;
+  const before = db.reviews.length;
+  await later();                                         // the owner resumes later: the old verdicts predate the new request
   await fire("issues", { action: "labeled", label: { name: "orch:go" }, sender: { login: "o" }, issue: db.issues[n] });
   assert.equal(state(n).status, "reviewing");
   assert.equal(state(n).claudeReviewFor, null);
-  assert.equal(db.comments[pr].filter((c) => c.body === "@codex review").length, before + 1);
-  // Quant #361 regression: Codex still limited -> the old ERROR on the same commit must not stop the run again.
+  assert.equal(state(n).codexFallbackFor, null, "resume tries Codex again");
+  assert.equal(db.reviews.length, before + 1, "resume requests a new direct Codex review right away");
+  assert.equal(db.reviews.at(-1).reviewer, "codex");
+  // Quant #361 regression (direct path too): the old Codex ERROR on the same commit is not read again.
+  await ciDone(pr);
+  assert.equal(state(n).status, "reviewing", "old ERRORs of both reviewers ignored");
+  assert.equal(state(n).codexFallbackFor, null);
+  // Codex still limited -> its new ERROR hands over to a NEW Claude review
   const beforeResume = db.reviews.length;
-  await codexSays(pr, sha("6"), "failed", true);
-  assert.equal(state(n).status, "reviewing", "not re-blocked by the old ERROR");
+  await codexDirectSays(pr, sha("6"), "ERROR");
+  assert.equal(state(n).status, "reviewing", "not re-blocked by the old Claude ERROR");
   assert.equal(db.reviews.length, beforeResume + 1, "a new Claude review is dispatched");
   await claudeReviewSays(pr, sha("6"), "PASS");
   assert.equal(state(n).status, "finalizing");
@@ -461,7 +539,7 @@ test("fallback review workflow fails without a verdict -> retry once -> blocked 
   await publish(n, "implement", 1);
   const pr = state(n).pr;
   ciPass(sha("5"));
-  await codexSays(pr, sha("5"), "failed", true);
+  await codexDirectSays(pr, sha("5"), "ERROR");
   assert.equal(state(n).claudeReviewFor, sha("5"));
   const failed = () => fire("workflow_run", { workflow: { name: "claude-review" }, workflow_run: { name: `claude-review #${n} pr ${pr}`, display_title: `claude-review #${n} pr ${pr}`, conclusion: "failure" } });
   await failed();
@@ -479,7 +557,7 @@ test("one failed review run arrives twice (wake dispatch + workflow_run): the se
   await publish(n, "implement", 1);
   const pr = state(n).pr;
   ciPass(sha("8"));
-  await codexSays(pr, sha("8"), "failed", true);
+  await codexDirectSays(pr, sha("8"), "ERROR");
   // The first review run was requested 10 minutes ago and failed during setup.
   const asked = new Date(Date.now() - 10 * 60000).toISOString();
   const runAt = new Date(Date.now() - 10 * 60000 + 3000).toISOString();
@@ -513,7 +591,9 @@ test("lost publish: pushed branch is recovered into a PR; nothing pushed -> bloc
   assert.equal(state(i1.number).status, "reviewing");
   const pr = db.issues[state(i1.number).pr];
   assert.equal(pr.head.ref, C.stepBranch(i1.number, 1));
-  assert.match(db.comments[i1.number].at(-1).body, /복구/);
+  assert.ok(db.comments[i1.number].some((c) => /복구/.test(c.body)));
+  // S5 (2.17.0): the recovered PR is reviewed right away, not on the next event
+  assert.deepEqual(db.reviews.at(-1), { issue: String(i1.number), pr: String(pr.number), sha: sha("8"), reviewer: "codex" });
   assert.match(pr.body, /복구된 요약/, "summary rebuilt from the commit message");
   await lost(i1.number);                       // repeated event: state is no longer implementing -> no duplicate PR
   assert.equal(Object.values(db.issues).filter((x) => x.pull_request && x.head?.ref === pr.head.ref).length, 1);
@@ -698,7 +778,7 @@ test("switches: a Claude review ERROR while paused holds the retry (no dispatch,
   await publish(n, "implement", 1);
   const pr = state(n).pr;
   ciPass(sha("9"));
-  await codexSays(pr, sha("9"), "failed", true);
+  await codexDirectSays(pr, sha("9"), "ERROR");
   assert.equal(state(n).claudeReviewFor, sha("9"));
   const reviews = db.reviews.length;
   await withSwitches({ ORCH_PAUSED: "on" }, async () => {
@@ -711,7 +791,8 @@ test("switches: a Claude review ERROR while paused holds the retry (no dispatch,
     assert.equal(db.reviews.length, reviews, "still nothing while paused");
   });
   await fire("schedule", {});
-  assert.equal(db.reviews.length, reviews + 1, "resumed: a fresh review is requested");
+  const mine = db.reviews.slice(reviews).filter((r) => r.issue === String(n));
+  assert.deepEqual(mine, [{ issue: String(n), pr: String(pr), sha: sha("9") }], "resumed: a fresh Claude review is requested");
   assert.equal(state(n).held, null);
   await claudeReviewSays(pr, sha("9"), "PASS");
   assert.equal(state(n).status, "finalizing");
@@ -1062,12 +1143,14 @@ test("Codex-implemented step is reviewed by Claude when Claude is available", as
   const n = issue.number;
   await fire("issues", { action: "labeled", label: { name: "orch:go" }, sender: { login: "o" }, issue });
   db.refs[C.stepBranch(n, 1)] = sha("f");
+  const before = db.reviews.length;
   await publish(n, "implement", 1, { IMPL: "codex", LIMIT_UNTIL: "" });
   const pr = state(n).pr;
+  assert.equal(db.reviews.length, before + 1, "Claude review requested as soon as the PR opens");
+  assert.deepEqual(db.reviews.at(-1), { issue: String(n), pr: String(pr), sha: sha("f") }, "Claude, not Codex");
   ciPass(sha("f"));
-  const before = db.reviews.length;
   await codexSays(pr, sha("f"), "completed", false);
-  assert.equal(db.reviews.length, before + 1, "Claude review requested");
+  assert.equal(db.reviews.length, before + 1, "no second request");
   assert.equal(state(n).status, "reviewing");
   assert.ok(db.comments[n].some((c) => /Codex가 구현한 스텝이라 독립 검수/.test(c.body)));
   delete process.env.IMPL;

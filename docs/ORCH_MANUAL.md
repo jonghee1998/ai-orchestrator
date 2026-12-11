@@ -21,7 +21,7 @@
 | --- | --- | --- |
 | PM | Claude | 새 세션은 0장 필수 조회부터, 요구를 듣고 계획 Issue를 씀, 멈추면 Codex PM 이 바로 진단, 풀 수 있으면 재개(자동 모드·Codex 켜짐일 때), 판단이 필요할 때만 알림 |
 | 구현 | Claude Sonnet / Opus | 스텝 하나씩 구현 (모델은 스텝마다 자동 선택, 7장) |
-| 검수 | Codex (기본) → 안 되면 Claude Opus | 스텝 PR을 작성자와 분리된 세션에서 검수 |
+| 검수 | Codex (기본, Actions에서 엔진이 직접 실행) → 안 되면 Claude Opus | 스텝 PR을 작성자와 분리된 세션에서 검수 |
 | 자동 검사 | GitHub Actions CI | `npm test` 등 |
 | 승인 | **사용자** | 시작(`orch:go`), 위험한 변경의 최종 머지 — 자동 모드(`ORCH_AUTO`)를 켜면 둘 다 AI에게 맡김 |
 
@@ -55,7 +55,7 @@ PC를 꺼도 GitHub에서 돌아갑니다. 별도 유료 API는 쓰지 않습니
 PM이 계획 Issue(제목 `[plan] ...`)를 쓰면 `orch:go` 전에 **Codex가 계획을 감사**합니다(`plan-review` 워크플로).
 
 1. Issue가 열리거나 계획 JSON이 바뀔 때마다 한 라운드 감사합니다. 최대 3라운드이고, 본문이 그대로면 다시 감사하지 않습니다. **스텝 2개 이하 작은 계획은 1라운드 지적에 high가 없으면 감사 1회로 끝납니다**(엔진 2.15.0 — 자동 모드면 PM이 지적을 반영한 뒤 재감사 없이 시작). 감사가 실패(⚠️, 판정 없음)한 라운드는 '지적 없음'으로 치지 않아 고친 계획을 다시 감사합니다.
-   - 엔진 2.15.0부터 `plan-review`는 먼저 몇 초짜리 `gate` 잡이 '감사할 차례인지'(시작된 계획·본문 그대로·라운드 소진이면 건너뜀)를 보고, 차례일 때만 감사 잡이 공유 대기 칸(`orch-usage`)에 들어갑니다. 엔진이 진행 중 계획 Issue의 상태를 저장할 때마다 감사 잡이 대기 칸을 차지하던 헛실행이 없어집니다.
+   - 엔진 2.15.0부터 `plan-review`는 먼저 몇 초짜리 `gate` 잡이 '감사할 차례인지'(시작된 계획·본문 그대로·라운드 소진이면 건너뜀)를 보고, 차례일 때만 감사 잡이 돕니다(2.17.0부터는 공유 대기 칸 대신 Codex 스텝만 Codex 잠금을 잡음 — 6장). 엔진이 진행 중 계획 Issue의 상태를 저장할 때마다 감사 잡이 돌던 헛실행이 없어집니다.
 2. 확인하는 것: 실제 코드와 맞는지, 스텝 분할·순서, `done_when`이 기계로 확인 가능한지, 빠진 테스트·문서, 보안·회귀 위험, 모델·자동 머지 선택.
 3. 결과는 Issue 댓글 "계획 감사 N/3"으로 남습니다. ✅ OK면 승인 가능, ✏️ 수정 필요면 PM이 고치고 다음 라운드가 자동으로 돕니다.
 4. Codex를 쓸 수 없으면(OFF·한도·로그인 없음) Claude Opus가 `planner`·`architect` 보조 에이전트로 대신 감사합니다.
@@ -127,7 +127,7 @@ GitHub 저장소 **Settings → Secrets and variables → Actions → Variables*
 
 ## 6. 멈췄을 때
 
-- **대기열(엔진 2.9.1)**: Codex 로그인 캐시를 쓰는 작업(계획 감사, Codex 구현·Codex 원인 분석이 붙은 수정, 아이디어 검토, 멈춤 진단, 다음 계획, 계획 수정, 사용량 조회, Codex 로그인, 주간 회고의 Codex 의견 — 워크플로: `claude-work`·`codex-login`·`idea-review`·`plan-next`·`plan-review`·`plan-revise`·`pm-unblock`·`retro`·`usage`)만 `orch-usage` 대기열 하나로 줄 세워요. 이 대기열은 대기 칸이 1개라 새 작업이 오면 기다리던 작업이 취소될 수 있어요. 일반 Claude 수정은 2.9.1부터 이 줄에 서지 않아요. 취소로 멈추면(`cancelled`) `orch:blocked`를 떼고 `orch:go`를 다시 붙여요. 전체 설계·남은 과제: [ENGINE_QUEUE_PLAN.md](ENGINE_QUEUE_PLAN.md).
+- **Codex 잠금(엔진 2.17.0)**: Codex 로그인 캐시를 열어 Codex를 돌리는 작업(Codex 검수, Codex 구현·Codex 원인 분석이 붙은 수정, 아이디어 검토, 멈춤 진단, 다음 계획, 계획 감사, 계획 수정, 사용량 조회, 주간 회고의 Codex 의견 — 워크플로: `claude-review`·`claude-work`·`idea-review`·`plan-next`·`plan-review`·`plan-revise`·`pm-unblock`·`retro`·`usage`)은 Codex 스텝 앞뒤에서만 잠금(`refs/orch-lock/codex`)을 잡아요. 예전 `orch-usage` 대기열처럼 기다리던 작업이 취소되지 않고, 잠금을 기다리는 동안에도 Codex가 아닌 스텝은 그대로 돌아요. 잠금을 잡은 실행이 끝났는데 2분 넘게 안 풀렸으면 다음 작업이 넘겨받고, 작업마다 정해 둔 시간(3~20분) 안에 못 잡으면 그 작업은 Codex 없이 끝나거나 판정 없음으로 알려요. 그러면 `orch:blocked`를 떼고 `orch:go`를 다시 붙여요. Codex 로그인(`codex-login`)은 자기 줄에서 하나씩만 돌고 잠그지 않아요. 전체 설계·남은 과제: [ENGINE_QUEUE_PLAN.md](ENGINE_QUEUE_PLAN.md).
 
 | 하고 싶은 것 | 방법 |
 | --- | --- |
@@ -142,6 +142,8 @@ GitHub 저장소 **Settings → Secrets and variables → Actions → Variables*
 **반복 실패 원인 분석:** 같은 스텝이 검수에 2번 떨어지면, 3번째 수정 전에 Codex가 읽기 전용으로 근본 원인·꼭 바꿀 것·하지 말 것을 정리해 구현 지시 끝에 붙입니다(참고용).
 
 자동 모드면 중단 즉시 `pm-unblock` 워크플로에서 Codex가 PM으로 원인을 진단합니다. **Codex가 꺼졌거나 한도·오류로 결정을 쓰지 못하면 같은 실행에서 Claude(Opus)가 PM 자리를 대신합니다(엔진 2.14.0)** — 읽기 전용 도구로 원인을 보고 결정 파일 하나만 씁니다. 전체 일시정지(`ORCH_PAUSED`)나 작업 시간대(`ORCH_WINDOW`) 밖이면 Codex·Claude 모두 진단하지 않고 사람 몫으로 둡니다(엔진 2.14.0). 자동으로 풀 수 있다고 판단하면 계획에 [PM 지시]를 붙여 재개하고(run당 3회, Codex·Claude 합산), 풀 수 없다고 판단하거나 둘 다 결정을 쓰지 못하면 Issue에 사람 판단 요청을 남깁니다. 최종 PR 문제, 3회 소진, 자동 모드가 꺼졌거나 Codex·Opus가 모두 꺼진 경우는 사람 판단이며 Issue에 남기고 폰으로 알립니다.
+
+**스텝 검수 요청(엔진 2.17.0):** 스텝 PR이 열리거나 수정 커밋이 올라오면 엔진이 **그 자리에서** `claude-review` 워크플로를 `reviewer=codex`로 불러 Codex가 Actions 안에서 직접 검수합니다(CI·순찰을 기다리지 않음). 예전처럼 Codex 앱에 `@codex review`를 남기고 기다리지 않아, 앱 검수 한도·앱 오류로 멈추지 않습니다. Codex는 저장소 쓰기 권한이 없는 체크아웃에서 돌고(워크플로 토큰을 넘기지 않음), 판정은 정해진 JSON 형식으로만 받아 Claude 대체 검수와 같은 형식의 댓글("### Codex 검수 (Actions에서 직접 실행)")로 남깁니다. 엔진은 **이번 요청 이후에 남은 그 검수자의 판정만** 읽으므로, 같은 커밋의 Claude 판정이 Codex 판정으로 읽히거나 그 반대가 되는 일이 없습니다. Codex 앱이 스스로 남긴 판정이 먼저 오면 그것도 그대로 씁니다. 직접 검수가 판정을 못 내면(ERROR, 또는 실행 실패) 같은 커밋을 Claude(Opus) 대체 검수로 넘기고, 40분 동안 아무 판정이 없으면 같은 커밋으로 한 번 더 요청합니다. 그래도 2시간 동안 판정이 없으면 중단합니다. 일시정지·작업 시간대 밖이면 요청하지 않고 대기했다가 다시 허용되면 요청합니다. 최종 PR 재검수는 그대로 Claude(Opus)가 합니다.
 
 **대체 검수가 판정 없이 끝났을 때(엔진 2.15.0):** Claude 대체 검수·재검수가 판정 파일을 남기지 못하면(ERROR, 또는 워크플로가 판정 없이 실패) 같은 커밋으로 **한 번 자동 재요청**하고, 두 번째도 판정이 없을 때 중단합니다. 검수 지시는 "판정 파일을 먼저 임시로 쓰고, 끝나면 덮어쓴다·거부된 명령은 다시 시도하지 않는다"로 바뀌었고, 허용 명령에 `npm run`·`npx tsc`·`pytest`·`python -m pytest`가 더해졌습니다. 재개(`orch:go`) 뒤에는 **이번 검수 요청 이후의 판정만** 읽으므로, 같은 커밋의 예전 ERROR를 다시 읽고 곧바로 다시 멈추던 문제(Quant-Auto-Trade 9건)가 없어졌습니다. 최종 PR 재검수가 멈춘 경우 재개하면 재검수(`rechecking`)로 돌아가, 일시정지·작업 시간대·Opus·Claude 한도 관문을 거쳐 허용될 때 새 재검수를 요청합니다. 실패한 검수 실행 하나는 엔진에 두 번(검수 워크플로의 깨우기 + 실행 완료 알림) 알려지므로, **재요청보다 먼저 시작된 실행의 실패는 무시**합니다(깨우기는 `review_run`으로 실행 번호를 넘김). 판정 시각 비교는 초 단위(GitHub)와 밀리초(엔진)를 시각 값으로 맞춰 비교합니다. 일시정지·작업 시간대 밖이면 재요청을 보내지 않고 대기하며(재요청 1회는 그대로 남김), 다시 허용되면 새 검수를 요청합니다. 저장소 잠금(`refs/orch-lock/*`)의 회수·갱신·해제는 모두 지금 커밋을 부모로 둔 fast-forward 갱신(해제는 '빈 잠금' 커밋으로)이라, 동시에 회수하거나 늦은 해제가 끼어들어도 한 쪽만 잡습니다.
 
@@ -172,8 +174,8 @@ GitHub 저장소 **Settings → Secrets and variables → Actions → Variables*
 | 이름 | 종류 · 설정 위치 | 쓰는 곳 | 없거나 틀리면 |
 | --- | --- | --- | --- |
 | `CLAUDE_CODE_OAUTH_TOKEN` | Secret · 저장소마다 | 엔진(구현·검수·PM), 엔진 밖 AI 워크플로 | Claude 단계 실패 |
-| `BOT_PAT` | Secret · 저장소마다 (Fine-grained PAT, 이 저장소 Contents·Issues·Pull requests 읽기·쓰기) | 엔진(PR·라벨·자동 시작), 계획 Issue 게시 | 엔진이 PR·라벨을 못 씀 |
-| `CODEX_AUTH_KEY` | Secret · 저장소마다 (20자 이상 아무 문자열) | `codex-login`·Codex 검수·감사, 허브 `usage` | Codex 대신 Opus가 검수 |
+| `BOT_PAT` | Secret · 저장소마다 (Fine-grained PAT, 이 저장소 Contents·Issues·Pull requests 읽기·쓰기) | 엔진(PR·라벨·자동 시작), 계획 Issue 게시, Codex 잠금 ref(2.17.0) | 엔진이 PR·라벨을 못 씀, Codex 스텝이 잠금을 못 잡아 Codex 없이 진행 |
+| `CODEX_AUTH_KEY` | Secret · 저장소마다 (20자 이상 아무 문자열) | `codex-login`·Codex 직접 검수(`claude-review`)·감사, 허브 `usage` | Codex 대신 Opus가 검수 |
 | `VERCEL_DEPLOY_HOOK` | Secret · 허브(그리고 `deploy.yml`을 둔 저장소) | `deploy` | 배포 잡 실패 |
 | `ORCH_SONNET`·`ORCH_OPUS`·`ORCH_FABLE`·`ORCH_CODEX`·`ORCH_PAUSED`·`ORCH_CODEX_DEV`·`ORCH_AUTO`·`ORCH_WINDOW` | Variable · 저장소마다, 상황판 스위치가 등록 저장소 전체에 씀 | 엔진, 엔진 밖 AI 워크플로(`scripts/orch/gate.mjs`), 상황판 AI 팀 탭 | 4장 기본값 |
 | `ORCH_DAILY_PLANS` | Variable · 선택 | `plan-next` 하루 자동 계획 상한(기본 8) | 기본값 |

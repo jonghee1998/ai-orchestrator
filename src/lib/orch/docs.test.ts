@@ -429,25 +429,28 @@ test("docs Q0: orch-usage concurrency 그룹 추출 규칙", () => {
   for (const y of no) assert.equal(orchUsageFromYaml(y), false, `false 여야 함:\n${y}`);
 });
 
-test("docs Q: ORCH_MANUAL 6장 대기열 줄의 워크플로 목록 = orch-usage 를 쓰는 워크플로", () => {
+test("docs Q: ORCH_MANUAL 6장 Codex 잠금 줄의 워크플로 목록 = codex-lock 을 잡는 워크플로, orch-usage 는 아무도 안 씀(2.17.0)", () => {
   const dir = ".github/workflows";
+  const files = fs.readdirSync(path.join(ROOT, dir)).filter((f) => /\.ya?ml$/.test(f));
+  const still = files.filter((f) => orchUsageFromYaml(read(`${dir}/${f}`)));
+  assert.deepEqual(still, [], "orch-usage 공유 그룹은 2.17.0에서 없앰(Codex 로그인 잠금으로 대체)");
+  const takesLock = (y: string): boolean => lines(y).some((l) => !l.trim().startsWith("#") && /codex-lock\.mjs"? acquire/.test(l));
   const actual = new Set(
-    fs
-      .readdirSync(path.join(ROOT, dir))
-      .filter((f) => /\.ya?ml$/.test(f))
-      .filter((f) => orchUsageFromYaml(read(`${dir}/${f}`)))
-      .map((f) => f.replace(/\.ya?ml$/, "").replace(/^engine-/, "")), // 2.16.0: 본문 engine-x.yml의 잡 그룹도 워크플로 x로 센다
+    files
+      .filter((f) => takesLock(read(`${dir}/${f}`)))
+      .map((f) => f.replace(/\.ya?ml$/, "").replace(/^engine-/, "")), // 2.16.0: 본문 engine-x.yml의 스텝도 워크플로 x로 센다
   );
-  assert.ok(actual.size > 0, "orch-usage 를 쓰는 워크플로가 하나도 없음");
+  assert.ok(actual.size > 0, "Codex 로그인 잠금을 잡는 워크플로가 하나도 없음");
 
   const ch6 = section(read("docs/ORCH_MANUAL.md"), "## 6.", "## ");
   assert.ok(ch6, "ORCH_MANUAL '## 6.' 장 없음");
-  const qs = lines(ch6).filter((l) => l.startsWith("- **대기열(엔진 "));
-  assert.equal(qs.length, 1, "6장에 '- **대기열(엔진 ' 줄이 정확히 하나여야 함");
+  const qs = lines(ch6).filter((l) => l.startsWith("- **Codex 잠금(엔진 "));
+  assert.equal(qs.length, 1, "6장에 '- **Codex 잠금(엔진 ' 줄이 정확히 하나여야 함");
+  assert.equal(lines(ch6).filter((l) => l.startsWith("- **대기열(엔진 ")).length, 0, "옛 orch-usage 대기열 줄이 남아 있음");
   const line = qs[0];
 
   const MARK = "워크플로: ";
-  assert.equal(line.split(MARK).length - 1, 1, "대기열 줄에 '워크플로: ' 표식이 정확히 한 번 있어야 함");
+  assert.equal(line.split(MARK).length - 1, 1, "Codex 잠금 줄에 '워크플로: ' 표식이 정확히 한 번 있어야 함");
   const rest = line.slice(line.indexOf(MARK) + MARK.length);
   const end = rest.indexOf(")");
   assert.ok(end > 0, "'워크플로: …)' 표식 구간이 비었거나 닫는 ')' 없음");
@@ -462,8 +465,8 @@ test("docs Q: ORCH_MANUAL 6장 대기열 줄의 워크플로 목록 = orch-usage
     `문서에 빠진 이름(실제에만 있음): [${missing.join(", ")}] / 문서에만 남은 이름: [${stale.join(", ")}]`,
   );
 
-  assert.ok(line.includes("ENGINE_QUEUE_PLAN.md"), "대기열 줄에 ENGINE_QUEUE_PLAN.md 링크 없음");
-  assert.ok(line.includes("`orch:go`"), "대기열 줄에 `orch:go` 안내 없음");
+  assert.ok(line.includes("ENGINE_QUEUE_PLAN.md"), "Codex 잠금 줄에 ENGINE_QUEUE_PLAN.md 링크 없음");
+  assert.ok(line.includes("`orch:go`"), "Codex 잠금 줄에 `orch:go` 안내 없음");
 });
 
 test("docs R: PM_HANDOFF 등록 프로젝트 줄의 저장소·연결 상태 = docs/projects.json", () => {

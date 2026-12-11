@@ -25,12 +25,8 @@ jobs:
   work:
     runs-on: ubuntu-latest
     timeout-minutes: 60
-    # Codex shares one encrypted login cache with plan-review/usage/plan-next: serialize with them — but only runs that
-    # actually touch Codex (Codex implementer, or a fix with Codex diagnosis). Plain Claude fixes no longer wait in (and get
-    # cancelled from) the single orch-usage pending slot (hub #411/#412).
-    concurrency:
-      group: ${{ (inputs.impl == 'codex' || inputs.diag == 'true') && 'orch-usage' || format('work-{0}', github.run_id) }}
-      cancel-in-progress: false
+    # 2.17.0: no shared concurrency group. The Codex steps (implementer or diagnosis) take the codex-lock.mjs lock around
+    # the shared encrypted login, so plain Claude work never waits behind Codex and nothing is cancelled from a pending slot.
     permissions:
       contents: read
       checks: read
@@ -98,8 +94,15 @@ jobs:
         if: steps.prep.outputs.skip != 'true' && hashFiles('requirements.txt') != ''
         run: python -m pip install -r requirements.txt
       # ---- Same step failed review twice: Codex (read-only) diagnoses the root cause first.
-      - name: Restore encrypted Codex login (diagnosis)
+      - name: Codex login lock (diagnosis)
+        id: codexlock_diagnosis
         if: steps.prep.outputs.skip != 'true' && steps.prep.outputs.diagnose == 'true' && inputs.diag == 'true' && steps.prep.outputs.impl != 'codex' && vars.ORCH_CODEX != 'off'
+        run: node "$RUNNER_TEMP/orch/codex-lock.mjs" acquire
+        env:
+          BOT_PAT: ${{ secrets.BOT_PAT }}
+          WAIT_MIN: '10'
+      - name: Restore encrypted Codex login (diagnosis)
+        if: steps.prep.outputs.skip != 'true' && steps.prep.outputs.diagnose == 'true' && inputs.diag == 'true' && steps.prep.outputs.impl != 'codex' && vars.ORCH_CODEX != 'off' && steps.codexlock_diagnosis.outputs.held == 'true'
         uses: actions/cache/restore@v4
         with:
           path: ~/.orch/codex-auth.enc
@@ -113,6 +116,7 @@ jobs:
           CODEX_AUTH_KEY: ${{ secrets.CODEX_AUTH_KEY }}
         run: |
           umask 077
+          [ "${CODEX_LOCK:-}" != busy ] || { exit 0; }
           [ -f ~/.orch/codex-auth.enc ] || exit 0
           mkdir -p ~/.codex
           openssl enc -d -aes-256-cbc -pbkdf2 -iter 200000 -pass env:CODEX_AUTH_KEY -in ~/.orch/codex-auth.enc -out ~/.codex/auth.json 2>/dev/null || { rm -f ~/.codex/auth.json; exit 0; }
@@ -132,6 +136,11 @@ jobs:
         with:
           path: ~/.orch/codex-auth.enc
           key: codex-auth-diag-${{ github.run_id }}
+      - name: Release Codex login lock (diagnosis)
+        if: always() && steps.codexlock_diagnosis.outputs.held == 'true'
+        run: node "$RUNNER_TEMP/orch/codex-lock.mjs" release
+        env:
+          BOT_PAT: ${{ secrets.BOT_PAT }}
       - name: Developer prompt (+ diagnosis)
         id: final
         if: steps.prep.outputs.skip != 'true'
@@ -149,8 +158,15 @@ jobs:
             ${{ steps.prep.outputs.model_args }}
             --allowedTools "Edit,Write,Read,Glob,Grep,LS,Skill,Task,Agent,Bash(npm:*),Bash(npx:*),Bash(node:*),Bash(python3:*),Bash(python:*),Bash(ls:*),Bash(cat:*),Bash(mkdir:*),Bash(git status:*),Bash(git diff:*),Bash(git log:*),Bash(git add:*),Bash(git rm:*),Bash(git commit:*)"
       # ---- Codex develops (Claude usage-limited). Same prompt, same commit/push checks as Claude.
-      - name: Restore encrypted Codex login
+      - name: Codex login lock
+        id: codexlock
         if: steps.prep.outputs.skip != 'true' && steps.prep.outputs.impl == 'codex'
+        run: node "$RUNNER_TEMP/orch/codex-lock.mjs" acquire
+        env:
+          BOT_PAT: ${{ secrets.BOT_PAT }}
+          WAIT_MIN: '20'
+      - name: Restore encrypted Codex login
+        if: steps.prep.outputs.skip != 'true' && steps.prep.outputs.impl == 'codex' && steps.codexlock.outputs.held == 'true'
         uses: actions/cache/restore@v4
         with:
           path: ~/.orch/codex-auth.enc
@@ -163,6 +179,7 @@ jobs:
           CODEX_AUTH_KEY: ${{ secrets.CODEX_AUTH_KEY }}
         run: |
           umask 077
+          [ "${CODEX_LOCK:-}" != busy ] || { echo "Codex 사용 중(다른 작업이 로그인을 쓰는 중, 잠금 대기 시간 초과)"; exit 1; }
           [ -f ~/.orch/codex-auth.enc ] || { echo "Codex 로그인 없음"; exit 1; }
           mkdir -p ~/.codex
           openssl enc -d -aes-256-cbc -pbkdf2 -iter 200000 -pass env:CODEX_AUTH_KEY -in ~/.orch/codex-auth.enc -out ~/.codex/auth.json 2>/dev/null \
@@ -188,6 +205,11 @@ jobs:
         with:
           path: ~/.orch/codex-auth.enc
           key: codex-auth-${{ github.run_id }}
+      - name: Release Codex login lock
+        if: always() && steps.codexlock.outputs.held == 'true'
+        run: node "$RUNNER_TEMP/orch/codex-lock.mjs" release
+        env:
+          BOT_PAT: ${{ secrets.BOT_PAT }}
       - name: Detect Claude usage limit (reset time)
         id: limit
         if: always() && steps.prep.outputs.skip != 'true' && steps.prep.outputs.impl != 'codex'

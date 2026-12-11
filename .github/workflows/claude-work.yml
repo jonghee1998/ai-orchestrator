@@ -9,7 +9,7 @@ on:
       mode: { required: true, type: choice, options: [implement, fix] }
       step: { required: true, type: string }
       impl: { required: false, type: string, default: claude }   # codex: Codex develops while Claude is usage-limited
-      diag: { required: false, type: string, default: 'false' }  # 'true': fix with Codex root-cause diagnosis (needs the orch-usage slot)
+      diag: { required: false, type: string, default: 'false' }  # 'true': fix with Codex root-cause diagnosis (Codex steps take the codex-lock.mjs lock)
       engine: { required: false, type: string, default: '' }   # run에 고정된 엔진 SHA (엔진이 넘김)
 
 permissions: {}
