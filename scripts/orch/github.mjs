@@ -10,6 +10,8 @@ export const RETRY_WAITS = (process.env.ORCH_RETRY_WAITS_MS ?? "2000,5000,10000"
 export function client(token, repo) {
   if (!token) throw new Error("GitHub token is missing");
 
+  // 2.23.2: GitHub이 PAT 응답마다 붙이는 만료 시각(github-authentication-token-expiration). 없으면(만료 없음·앱 토큰) null.
+  let expiry = null;
   async function req(method, path, body, { allow404 = false } = {}) {
     const url = path.startsWith("http") ? path : path.startsWith("/repos/") || path === "/graphql" ? `${API}${path}` : `${API}/repos/${repo}${path}`;
     for (let attempt = 0; ; attempt++) {
@@ -30,6 +32,8 @@ export function client(token, repo) {
         if (RETRYABLE.has(method) && attempt < RETRY_WAITS.length) { await sleep(RETRY_WAITS[attempt]); continue; }
         throw e;
       }
+      const exp = res.headers?.get?.("github-authentication-token-expiration");
+      if (exp) expiry = exp;
       if (res.status === 404 && allow404) return null;
       if (res.ok) {
         if (res.status === 204) return null;
@@ -78,5 +82,6 @@ export function client(token, repo) {
     patch: (p, b) => req("PATCH", p, b),
     put: (p, b) => req("PUT", p, b),
     del: (p) => req("DELETE", p),
+    get expiry() { return expiry; },
   };
 }
