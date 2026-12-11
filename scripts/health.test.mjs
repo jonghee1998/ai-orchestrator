@@ -4,7 +4,7 @@ import test from "node:test";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { judgeRepo, overall, countRuns, failGroups, fixedFailIds, decideNotify, reportBody, notifyBody, checkRepo, publish, readState, kstDay, callerDrift, unusedEnvAt, parseClones, HEALTH_LABEL } from "./health.mjs";
+import { judgeRepo, overall, countRuns, failGroups, fixedFailIds, decideNotify, reportBody, notifyBody, checkRepo, publish, readState, nextState, isQuiet, kstDay, callerDrift, unusedEnvAt, parseClones, HEALTH_LABEL } from "./health.mjs";
 
 const NOW = Date.parse("2026-12-12T00:30:00Z");   // 09:30 KST
 
@@ -50,7 +50,7 @@ test("countRuns: patrol = orchestrator schedule + repository_dispatch in 24h; fa
 test("decideNotify: new red → tell; still red → once per KST day after 08:00; back to green → recovered once; yellow never pings", () => {
   assert.equal(decideNotify(null, "red", NOW), "red");
   assert.equal(decideNotify({ level: "green" }, "red", NOW), "red");
-  assert.equal(decideNotify({ level: "green", notifiedDay: "2026-12-10" }, "red", Date.parse("2026-12-11T20:00:00Z")), "red", "a new red at 05:00 KST is told right away");
+  assert.equal(decideNotify({ level: "green", notifiedDay: "2026-12-10" }, "red", Date.parse("2026-12-11T20:00:00Z")), null, "2.71.0: a new red at 05:00 KST waits for the morning (quiet hours 23–08)");
   assert.equal(decideNotify({ level: "red", notifiedDay: kstDay(NOW) }, "red", NOW), null);
   assert.equal(decideNotify({ level: "red", notifiedDay: "2026-12-11" }, "red", NOW), "red", "next day, after 08:00 KST");
   assert.equal(decideNotify({ level: "red", notifiedDay: "2026-12-11" }, "red", Date.parse("2026-12-11T20:00:00Z")), null, "05:00 KST: wait until morning");
@@ -261,4 +261,37 @@ test("already-fixed failures (2.54.0): a later success of the same workflow (sta
   assert.equal(bad.level, "yellow");
   assert.match(bad.items[0].text, /아직 다시 성공 못 한 5건/);
   assert.match(judgeRepo({ repo: "o/q", fails: [{ name: "ci", count: 3 }], fixed: 40 }).items[0].text, /다른 40건은 그 뒤 다시 성공/);
+});
+
+test("quiet hours (2.71.0): no mention 23:00–07:59 KST; a red held overnight is told at the first morning check; recovery is told only for a red that was told", async () => {
+  const kst = (d, h, m = 0) => Date.parse(`2026-12-${d}T${String(h).padStart(2, "0")}:${String(m).padStart(2, "0")}:00+09:00`);
+  assert.equal(isQuiet(kst(12, 22, 59)), false); assert.equal(isQuiet(kst(12, 23)), true);
+  assert.equal(isQuiet(kst(13, 7, 59)), true); assert.equal(isQuiet(kst(13, 8)), false);
+  // 05:25 새 빨강: 멘션 없음, 상태는 '빨강·안 알림'
+  const s1 = nextState(null, "red", decideNotify(null, "red", kst(13, 5, 25)), kst(13, 5, 25));
+  assert.deepEqual(s1, { level: "red", notifiedDay: null, told: false });
+  assert.equal(nextState(s1, "red", null, kst(13, 7, 25)).told, false, "still red at 07:25, still not told");
+  // 08:29 아침 점검: 그 빨강을 알림
+  const k2 = decideNotify(s1, "red", kst(13, 8, 29));
+  assert.equal(k2, "red");
+  const s2 = nextState(s1, "red", k2, kst(13, 8, 29));
+  assert.deepEqual(s2, { level: "red", notifiedDay: "2026-12-13", told: true });
+  // 같은 날 낮: 다시 안 알림, 알린 상태 유지
+  assert.equal(decideNotify(s2, "red", kst(13, 11, 29)), null);
+  assert.equal(nextState(s2, "red", null, kst(13, 11, 29)).told, true);
+  // 알린 빨강이 낮에 나음: 한 번 알림 / 밤에 나음: 멘션 없이(닫기만)
+  assert.equal(decideNotify(s2, "green", kst(13, 14)), "recovered");
+  assert.equal(decideNotify(s2, "green", kst(13, 23, 30)), null);
+  // 밤에 생겨 안 알린 빨강이 아침 전에 나으면(07시 초록 → 10시 초록) 나아짐 멘션도 없음
+  assert.equal(decideNotify(s1, "green", kst(13, 10)), null, "never told → no recovered ping");
+  assert.equal(nextState(s1, "green", null, kst(13, 7)).told, false);
+  // 예전 상태(told 없음)의 빨강은 알린 것으로 봄
+  assert.equal(decideNotify({ level: "red", notifiedDay: "2026-12-12" }, "green", kst(13, 10)), "recovered");
+  // publish 전체: 밤 05:25엔 Issue는 열되 멘션 댓글 없음
+  const g = fakeGh({});
+  const out = await publish(g, "o/h", [judgeRepo({ repo: "o/q", patrol: 1 })], kst(13, 5, 25), () => {});
+  assert.equal(out.kind, null);
+  assert.ok(g.calls.some(([m, p]) => m === "POST" && p === "/repos/o/h/issues"));
+  assert.ok(!g.calls.some(([, p]) => p.endsWith("/comments")), "no mention at night");
+  assert.deepEqual(readState(g.calls.find(([m, p]) => m === "POST" && p === "/repos/o/h/issues")[2].body), { level: "red", notifiedDay: null, told: false });
 });
