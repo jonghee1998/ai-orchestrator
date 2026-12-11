@@ -259,6 +259,25 @@ test("순찰 보충(CATCH_ACTS)은 규칙이 실제로 내는 행동이고, 주�
   assert.match(main, /🩺 순찰 보충 \(\$\{rule\}\)/, "main.mjs 로그 문구가 회고 분류와 같음");
 });
 
+test("G7 싼 판정 (2.82.1 검수): stalePlanCandidate가 stalePlan이 움직일 계획을 하나도 걸러내지 않음", async () => {
+  const { stalePlanCandidate } = await import("./reconcile.mjs");
+  const cand = ({ idle, ...o }) => stalePlanCandidate({ auto: true, issue: { number: 155, state: "open", title: "[plan] a", body: `${MARK}\n계획`, labels: [], updated_at: ago(idle), user: { login: "me" }, ...o }, owner: "me", autoMark: MARK, nowMs: NOW });
+  // 순찰 주기(20분)마다 지나가는 모든 멈춘 시간에서: 전체 판정이 무언가 하면 싼 판정도 통과해야 한다
+  for (const idle of [0, 19, 20, 30, 60, 119, 120, 200, 1440, 2000]) {
+    for (const reviseFailed of [false, true]) {
+      const full = sp({ idle, reviseFailed });
+      if (full) assert.equal(cand({ idle }), true, `멈춘 ${idle}분, reviseFailed=${reviseFailed}: 전체 판정 ${full.act}인데 싼 판정이 걸러냄`);
+    }
+  }
+  assert.equal(cand({ idle: 30 }), true, "30분: 수정 실패 닫기 길이 열려 있어야 함");
+  assert.equal(cand({ idle: TIMERS.planReviseFailMin - 1 }), false, "20분 전은 댓글을 읽지 않음(싼 판정 의미 유지)");
+  assert.equal(cand({ idle: 300, user: { login: "stranger" } }), false, "남의 계획");
+  assert.equal(cand({ idle: 300, labels: [{ name: "orch:go" }] }), false, "이미 시작됨");
+  const src = (await import("node:fs")).readFileSync(new URL("./main.mjs", import.meta.url), "utf8");
+  assert.match(src, /if \(!R\.stalePlanCandidate\(/, "순찰이 싼 판정으로 stalePlanCandidate를 씀");
+  assert.doesNotMatch(src, /R\.stalePlan\(\{[^}]*hash: "x"/, "예전 싼 판정(reviews 없이 stalePlan 부르기)이 남지 않음");
+});
+
 test("G7 reviseNoted (2.82.1): plan-revise가 다는 표시 첫 줄을 소유자 댓글에서만 알아봄", async () => {
   const { reviseNoted, PM_REVISE_MARK } = await import("./reconcile.mjs");
   const { noteComment, NOTE_MARK } = await import("./plan-revise.mjs");

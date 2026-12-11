@@ -211,14 +211,29 @@ export function staleRetries(comments, trusted) {
   if (!trusted) return PLAN_RETRY_MAX;   // 누가 믿을 만한지 모르면 더 부르지 않는다
   return (comments ?? []).filter((c) => c?.user?.login === trusted && String(c.body ?? "").includes(STALE_PLAN_MARK)).length;
 }
-export function stalePlan({ auto, issue, owner, autoMark, reviews = [], retries = 0, hash = null, next = null, roundsLeft = true, reviseFailed = false, nowMs = Date.now() }) {
+/** G7 공통 거름: 자동·소유자·자동 계획 표시·시작 전·바뀐 시각이 있으면 멈춘 시간(분), 아니면 null. */
+function planIdle({ auto, issue, owner, autoMark, nowMs }) {
   if (!auto || !issue || issue.pull_request || issue.state !== "open") return null;
   if (!owner || issue.user?.login !== owner) return null;   // 공개 저장소: 소유자가 아닌 사람이 표시를 흉내 낸 Issue는 다시 잇지 않는다
   if (!String(issue.title ?? "").startsWith("[plan]") || !String(issue.body ?? "").includes(autoMark)) return null;   // 사람이 쓴 계획은 사람 몫
   const labels = (issue.labels ?? []).map((l) => (typeof l === "string" ? l : l.name));
   if (labels.some((l) => PLAN_STOP_LABELS.includes(l))) return null;   // 이미 시작됨 — run 규칙(R·P)이 맡음
   if (!issue.updated_at) return null;   // 언제 바뀌었는지 모르면 멈췄다고 보지 않는다
-  const idle = minutesSince(issue.updated_at, nowMs);
+  return minutesSince(issue.updated_at, nowMs);
+}
+
+/**
+ * G7 싼 판정(댓글 읽기 전): stalePlan이 무엇이든 돌려줄 수 있는 계획이면 true.
+ * 가장 짧은 시간 기준(2.82.1 수정 실패 닫기 planReviseFailMin)을 써야 그 길이 막히지 않는다(2.82.1 검수 지적).
+ */
+export function stalePlanCandidate({ auto, issue, owner, autoMark, nowMs = Date.now() }) {
+  const idle = planIdle({ auto, issue, owner, autoMark, nowMs });
+  return idle !== null && idle >= Math.min(TIMERS.planIdleMin, TIMERS.planReviseFailMin);
+}
+
+export function stalePlan({ auto, issue, owner, autoMark, reviews = [], retries = 0, hash = null, next = null, roundsLeft = true, reviseFailed = false, nowMs = Date.now() }) {
+  const idle = planIdle({ auto, issue, owner, autoMark, nowMs });
+  if (idle === null) return null;
   // 2.82.1: PM 자동 수정이 이 라운드 지적으로 고친 계획을 쓰지 못했으면(예: 목표가 바뀌어 거절) plan-revise는 '이미 반영함'으로
   // 건너뛰므로, 2시간씩 두 번 다시 불러도 아무 일도 없다(PD #183: 15:23부터 8시간, 허브 #508: 4.5시간 plan-next를 막음). 바로 닫는다.
   const lastR = reviews.at(-1);
