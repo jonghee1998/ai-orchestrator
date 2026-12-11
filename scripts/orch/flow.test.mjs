@@ -1396,6 +1396,137 @@ test("auto mode: two watchdogs at the same moment start a queued plan once (fres
   });
 });
 
+// ---- 2.23.5: 자동 모드에서 멈춘 run 재개도 저장소에 하나씩 (Quant 멈춘 계획 9개를 한꺼번에 재개하면 모두 동시에 돌 뻔함)
+/** Start a plan in auto mode, fail it 3 times so it stops, and (optionally) age the stop past 30 min so it is parked. */
+async function blockedRun({ parked = true } = {}) {
+  const x = db.newIssue(plan(1));
+  await fire("issues", { action: "labeled", label: { name: "orch:go" }, sender: { login: "o" }, issue: x });
+  for (let i = 0; i < 3; i++) await publish(x.number, "implement", 1, { WORK_RESULT: "failure" });
+  assert.equal(state(x.number).status, "blocked");
+  if (parked) db.issues[x.number].body = db.issues[x.number].body.replace(/<!-- orch-state:v1 .* -->/, C.stateMarker({ ...state(x.number), blockedAt: new Date(Date.now() - 31 * 60000).toISOString() }));
+  return x;
+}
+const goAgain = (x) => fire("issues", { action: "labeled", label: { name: "orch:go" }, sender: { login: "o" }, issue: db.issues[x.number] });
+
+test("auto mode: resuming stopped runs waits while another run is active and resumes one at a time (2.23.5)", async () => {
+  await withSwitches({ ORCH_AUTO: "on" }, async () => {
+    closeOthers();
+    const a = await blockedRun();
+    const b = await blockedRun();
+    const c = db.newIssue(plan(1));
+    await goAgain(c);
+    assert.equal(state(c.number).status, "implementing", "parked runs a and b do not block a fresh start");
+    const before = db.dispatches.length;
+    await goAgain(a);
+    await goAgain(b);
+    for (const x of [a, b]) {
+      assert.equal(state(x.number).status, "blocked", "resume deferred, state untouched");
+      assert.ok(labels(x.number).includes("orch:wait") && labels(x.number).includes("orch:blocked"));
+      assert.match(db.comments[x.number].at(-1).body, new RegExp(`#${c.number}이 끝나면 재개`));
+    }
+    assert.equal(db.dispatches.length, before, "nothing dispatched for the deferred resumes");
+    // c ends -> only the oldest deferred resume (a) goes; b keeps waiting behind it
+    await fire("issues", { action: "labeled", label: { name: "orch:cancel" }, sender: { login: "o" }, issue: db.issues[c.number] });
+    assert.notEqual(state(a.number).status, "blocked", "a resumed");
+    assert.ok(labels(a.number).includes("orch:run") && !labels(a.number).includes("orch:wait") && !labels(a.number).includes("orch:blocked"));
+    assert.match(db.comments[a.number].map((m) => m.body).join("\n"), new RegExp(`#${c.number}이 끝나 재개`));
+    assert.equal(state(b.number).status, "blocked");
+    assert.ok(labels(b.number).includes("orch:wait"), "b still waits: a is now running");
+    // a ends -> b resumes
+    await fire("issues", { action: "labeled", label: { name: "orch:cancel" }, sender: { login: "o" }, issue: db.issues[a.number] });
+    assert.notEqual(state(b.number).status, "blocked", "b resumed after a ended");
+    assert.ok(!labels(b.number).includes("orch:wait"));
+  });
+});
+
+test("auto mode: a deferred resume does not count as running, and cancelling it clears the queue label (2.23.5)", async () => {
+  await withSwitches({ ORCH_AUTO: "on" }, async () => {
+    closeOthers();
+    const a = await blockedRun();
+    const c = db.newIssue(plan(1));
+    await goAgain(c);
+    await goAgain(a);
+    assert.ok(labels(a.number).includes("orch:wait"));
+    await fire("issues", { action: "labeled", label: { name: "orch:cancel" }, sender: { login: "o" }, issue: db.issues[a.number] });
+    assert.equal(state(a.number).status, "cancelled");
+    assert.ok(!labels(a.number).includes("orch:wait"), "cancelled resume leaves the queue");
+    assert.equal(state(c.number).status, "implementing", "c untouched");
+  });
+});
+
+test("auto mode: a recent stop (not yet parked) still holds the queue for resumes (2.23.5)", async () => {
+  await withSwitches({ ORCH_AUTO: "on" }, async () => {
+    closeOthers();
+    const a = await blockedRun();
+    const b = await blockedRun({ parked: false }); // a parked, so b could start; b just stopped
+    await goAgain(a);
+    assert.equal(state(a.number).status, "blocked");
+    assert.ok(labels(a.number).includes("orch:wait"), "b stopped minutes ago and still counts as active");
+    await goAgain(b);
+    assert.notEqual(state(b.number).status, "blocked", "resuming the active run itself is not blocked by its own stop");
+  });
+});
+
+test("auto mode: two resumes at the same moment -> only one resumes, the other waits (start lock, 2.23.5)", async () => {
+  await withSwitches({ ORCH_AUTO: "on" }, async () => {
+    closeOthers();
+    const a = await blockedRun();
+    const b = await blockedRun();
+    await Promise.all([goAgain(a), goAgain(b)]);
+    const resumed = [a, b].filter((x) => state(x.number).status !== "blocked");
+    assert.equal(resumed.length, 1, "exactly one resumed");
+    const other = resumed[0] === a ? b : a;
+    assert.ok(labels(other.number).includes("orch:wait"));
+    assert.match(db.commits[db.refs["orch-lock/start"]].message, /^orch-lock-free /, "lock released");
+  });
+});
+
+test("auto mode: two deferred resumes of recent stops do not wait on each other (2.23.5)", async () => {
+  closeOthers();
+  // manual mode first: a and b stop minutes ago (not parked) while c keeps running
+  const mk = async () => { const x = db.newIssue(plan(1)); await goAgain(x); return x; };
+  const a = await mk(); const b = await mk(); const c = await mk();
+  for (const x of [a, b]) for (let i = 0; i < 3; i++) await publish(x.number, "implement", 1, { WORK_RESULT: "failure" });
+  await withSwitches({ ORCH_AUTO: "on" }, async () => {
+    await goAgain(a);
+    await goAgain(b);
+    assert.ok(labels(a.number).includes("orch:wait") && labels(b.number).includes("orch:wait"));
+    await fire("issues", { action: "labeled", label: { name: "orch:cancel" }, sender: { login: "o" }, issue: db.issues[c.number] });
+    assert.notEqual(state(a.number).status, "blocked", "a resumes: waiting b is not a running run");
+    assert.ok(labels(b.number).includes("orch:wait"), "b waits behind a");
+  });
+});
+
+test("auto mode: the same waiting stopped run resumed by two runs at once is resumed once (fresh read inside the start lock, 2.23.5)", async () => {
+  await withSwitches({ ORCH_AUTO: "on" }, async () => {
+    closeOthers();
+    const a = await blockedRun();
+    const c = db.newIssue(plan(1));
+    await goAgain(c);
+    await goAgain(a);
+    assert.ok(labels(a.number).includes("orch:wait"));
+    const before = db.dispatches.length;
+    // c ends while a patrol and a fresh orch:go on a all try to resume a at the same moment
+    db.issues[c.number].state = "closed";
+    await Promise.all([fire("schedule", {}), fire("schedule", {}), goAgain(a)]);
+    assert.notEqual(state(a.number).status, "blocked");
+    const mine = db.dispatches.slice(before).filter((d) => Number(d.issue) === a.number && d.mode === "implement");
+    assert.equal(mine.length, 1, "Step re-implement dispatched exactly once");
+    assert.equal(db.comments[a.number].filter((m) => m.body.includes("▶️ 재개: Step")).length, 1, "one resume notice");
+  });
+});
+
+test("manual mode (auto off): resumes are not queued", async () => {
+  const a = db.newIssue(plan(1));
+  await fire("issues", { action: "labeled", label: { name: "orch:go" }, sender: { login: "o" }, issue: a });
+  for (let i = 0; i < 3; i++) await publish(a.number, "implement", 1, { WORK_RESULT: "failure" });
+  const b = db.newIssue(plan(1));
+  await goAgain(b);
+  await goAgain(a);
+  assert.notEqual(state(a.number).status, "blocked");
+  assert.ok(!labels(a.number).includes("orch:wait"));
+});
+
 test("manual mode (auto off): plans still run side by side as before", async () => {
   const a = db.newIssue(plan(1));
   const b = db.newIssue(plan(1));
