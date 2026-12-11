@@ -12,6 +12,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import * as C from "./core.mjs";
 import { client } from "./github.mjs";
+import { openAlert } from "./repeat-guard.mjs";
 
 export const HUMAN_LABEL = "orch:human";
 export const NEXT_MARK_RE = /<!-- orch-next:v1 (\{[^\n]*?\}) -->/;
@@ -31,6 +32,8 @@ export function gate({ auto, issues, human, mainSha, nowMs = Date.now(), dailyCa
   const real = issues.filter((i) => !i.pull_request);
   const labels = (i) => (i.labels ?? []).map((l) => (typeof l === "string" ? l : l.name));
   const open = real.filter((i) => i.state === "open");
+  const alert = openAlert(open);   // 2.25.0: 같은 이유 반복 중단 알림 — 닫힐 때까지 새 계획을 쓰지 않는다
+  if (alert) return { skip: true, reason: `같은 이유로 반복해서 멈춘 알림이 열려 있음 (#${alert.number}) — 원인을 고치고 닫으면 다시` };
   const parked = open.filter((i) => C.isParked(i, nowMs));   // 사람 판단 대기 run([plan] Issue 자체)은 막지 않는다
   const openPlan = open.find((i) => String(i.title ?? "").startsWith("[plan]") && !parked.includes(i));
   if (openPlan && !labels(openPlan).some((l) => l === C.LABELS.run || l === C.LABELS.blocked)) return { skip: true, reason: `열린 계획이 있음 (#${openPlan.number})` };

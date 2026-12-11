@@ -17,6 +17,8 @@ import { readInstalledTools, readImpactMap, toolGuide } from "./tool-guide.mjs";
 import * as R from "./reconcile.mjs";
 import { checkOwnToken } from "./token-check.mjs";
 import { checkSetup, ENGINE_LABELS } from "./setup-check.mjs";
+import { noteBlock, nextBlocks, reasonKey, openAlert, ALERT_LABEL } from "./repeat-guard.mjs";
+import { PLAN_MARK as AUTO_PLAN_MARK } from "./plan-next.mjs";
 
 const env = process.env;
 const REPO = env.GITHUB_REPOSITORY;
@@ -413,13 +415,17 @@ async function retryClaudeReview(run, pr, kind) {
 }
 
 async function block(run, reason, url, kind = "work") {
+  const at = now();
+  const blocks = nextBlocks(run.state, reasonKey(reason), at);
   await save(
     run,
-    { status: "blocked", reason, blockKind: kind, blockedAt: now(), unblockAt: null },
+    { status: "blocked", reason, blockKind: kind, blockedAt: at, unblockAt: null, blocks },
     `⛔ **중단** (Step ${run.state?.step ?? "-"}): ${reason}${url ? `\n${url}` : ""}\n\n` +
       "원인을 해결한 뒤 `orch:go` 라벨을 다시 붙이면 재개합니다. 취소하려면 `orch:cancel` 라벨을 붙이세요.",
   );
   await setLabels(run.n, [C.LABELS.blocked], []);
+  // 2.25.0: 같은 이유로 24시간 안에 두 번째 중단이면 orch:alert Issue(주인 알림) — 열려 있는 동안 자동 새 계획·대기 계획 시작을 멈춘다.
+  await noteBlock({ gh: gh(), repo: REPO, owner: OWNER, n: run.n, reason, blocks, nowMs: Date.parse(at), log }).catch((e) => log(`repeat guard failed: ${e.message}`));
   // Auto mode: a PM AI looks at it right away (pm-unblock.yml: Codex, or Claude Opus when Codex is OFF/limited — 2.14.0).
   // 관문이 닫혀 있거나 디스패치가 실패하면 unblockAt이 없어 순찰 R15가 관문이 열린 뒤 한 번 부른다(2.22.0).
   if (kind !== "final" && unblockOpen(SW())) {
@@ -1026,6 +1032,9 @@ async function pendingDeps(after) {
 
 /** 방금 끝난 계획을 기다리던(orch:wait) 계획 중 선행 계획이 모두 끝난 것을 시작한다. */
 async function startWaiting(doneN) {
+  // 2.25.0: 같은 이유 반복 알림(orch:alert)이 열려 있으면 자동 모드가 쓴 계획은 시작하지 않는다 — 닫히면 다음 순찰(G1)이 시작한다.
+  // 사람이 쓴 계획·사람이 orch:go로 재개한 멈춘 run은 사람의 판단이라 그대로 둔다.
+  const alert = openAlert(await gh().get(`/issues?labels=${encodeURIComponent(ALERT_LABEL)}&state=open&per_page=10`).catch(() => []));
   const waiting = await gh().get(`/issues?labels=${encodeURIComponent(C.LABELS.wait)}&state=open&per_page=50`).catch(() => []);
   let serialStarted = false;
   for (const is of [...(waiting ?? [])].sort((a, b) => a.number - b.number)) {
@@ -1034,6 +1043,7 @@ async function startWaiting(doneN) {
     const ls = w ? liveState(w.state) : null;
     // 2.15.1: 취소된 뒤 다시 orch:go로 기다리던 계획도 시작한다. 2.23.5: 재개를 기다리던 멈춘 run도 같은 차례로 재개한다.
     if (!w?.plan || (ls && ls.status !== "blocked")) continue;
+    if (alert && !ls && String(w.issue.body ?? "").includes(AUTO_PLAN_MARK)) { log(`startWaiting #${w.n} held: repeat alert #${alert.number} is open`); continue; }
     if (!ls && w.plan.after?.length) {
       if ((await pendingDeps(w.plan.after)).length) continue;
       await comment(w.n, `▶️ 선행 계획 #${doneN}이 끝나 시작합니다.`);

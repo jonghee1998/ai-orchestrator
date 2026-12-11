@@ -16,6 +16,7 @@ export const TIMERS = Object.freeze({
   parkMin: 30,            // P: 중단된 run이 이만큼 지나면 사람 판단 대기 — 다른 일을 막지 않음
   pmCodexWaitMin: 30,     // pm-merge: PM PR 새 커밋에 @codex review를 부른 뒤 답이 없으면 Claude 대체 검수 (2.22.0에 표로)
   pmReviewRetryMin: 90,   // pm-merge: Claude 대체 검수를 요청했는데 판정이 없으면 다시 요청 (2.22.0에 표로)
+  repeatWindowMin: 1440,  // 반복 중단 알림(2.25.0): 이 시간 안에 같은 이유로 두 번 멈추면 orch:alert, 자동 새 계획 멈춤
 });
 
 export const minutesSince = (iso, nowMs = Date.now()) => (iso ? (nowMs - Date.parse(iso)) / 60000 : Infinity);
