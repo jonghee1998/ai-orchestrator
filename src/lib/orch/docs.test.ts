@@ -325,31 +325,55 @@ test("docs N: 연결 판정 정적 점검은 C1 제외, C1은 기록 후 최종 
   assert.ok(m[0].includes("❌는 그 세션의 첫 일입니다"), "0장 기존 문장 유지");
 });
 
-test("docs O: PM_HANDOFF 다음 할 일에 엔진 대기열 PR-A·B·C와 범위 밖 후속이 설계 문서 링크와 함께 있음", () => {
-  const sec = section(read("docs/PM_HANDOFF.md"), "## 다음 할 일", "## ");
-  assert.ok(sec, "PM_HANDOFF '## 다음 할 일' 절을 찾지 못함");
-  const plan = read("docs/ENGINE_QUEUE_PLAN.md");
-  const ls = lines(sec);
-  const cases: Array<[string, string, string]> = [
-    ["PR-A", "#b-pr-a-plan-review-분리", "## (B) PR-A plan-review 분리"],
-    ["PR-B", "#c-pr-b-claude-work-fix-분리", "## (C) PR-B claude-work fix 분리"],
-    ["PR-C", "#d-pr-c-cancelled-자동-재시도", "## (D) PR-C cancelled 자동 재시도"],
-  ];
-  for (const [name, anchor, heading] of cases) {
-    const i = ls.findIndex((l) => l.includes(`보호 경로·PM PR: ${name} `));
-    assert.ok(i >= 0, `${name} 항목 없음`);
-    const item = `${ls[i]}\n${ls[i + 1] ?? ""}`;
-    assert.ok(item.includes(`ENGINE_QUEUE_PLAN.md${anchor}`), `${name} 설계 문서 링크 없음`);
-    assert.ok(plan.includes(`\n${heading}\n`), `${name} 링크 대상 제목이 설계 문서에 없음`);
-    assert.ok(item.includes("Codex(불가 시 Opus) 독립 검수 지적 없음") && item.includes("doc-sync"), `${name} 반영 조건 없음`);
-    for (const f of ["VERSION", "ORCH_MANUAL", "NEW_PROJECT", "PM_HANDOFF", "patchnotes"]) {
-      assert.ok(item.includes(f), `${name} 함께 바꿀 파일 ${f} 없음`);
-    }
+test("docs O: 엔진 대기열 PR-A~C는 2.17.0 Codex 잠금으로 대체 완료 — 인수인계 다음 할 일에 남지 않고 설계 문서에 종료 표시", () => {
+  const handoff = read("docs/PM_HANDOFF.md");
+  // (a) 다음 할 일에 PR-A~C·orch-usage·범위 밖 후속이 남지 않음
+  const next = section(handoff, "## 다음 할 일", "## ");
+  assert.ok(next, "PM_HANDOFF '## 다음 할 일' 절을 찾지 못함");
+  for (const w of ["PR-A", "PR-B", "PR-C", "orch-usage", "후속(이번 보장 범위 밖)"]) {
+    assert.ok(!next.includes(w), `다음 할 일에 '${w}'가 남아 있음`);
   }
-  const later = ls.filter((l) => l.includes("후속(이번 보장 범위 밖)"));
-  assert.equal(later.length, 1, "범위 밖 후속 항목은 정확히 1개");
-  assert.ok(later[0].includes("ENGINE_QUEUE_PLAN.md#a-대기열-정책과-보장-범위"), "후속 항목 A절 링크 없음");
-  assert.ok(plan.includes("\n## (A) 대기열 정책과 보장 범위\n"), "A절 제목이 설계 문서에 없음");
+  // (b) 현재 상태에 대체 완료 줄이 정확히 1개
+  const cur = section(handoff, "## 현재 상태", "## ");
+  assert.ok(cur, "PM_HANDOFF '## 현재 상태' 절을 찾지 못함");
+  const done = lines(cur).filter((l) => l.trimStart().startsWith("- 엔진 대기열 PR-A~C: "));
+  assert.equal(done.length, 1, `'- 엔진 대기열 PR-A~C: ' 줄은 정확히 1개 (현재 ${done.length})`);
+  for (const w of ["2.17.0", "#475", "refs/orch-lock/codex", "ENGINE_QUEUE_PLAN.md"]) {
+    assert.ok(done[0].includes(w), `대체 완료 줄에 '${w}' 없음`);
+  }
+  // (c) 설계 문서 첫 (A)절 앞에 종료 표시 1개
+  const plan = read("docs/ENGINE_QUEUE_PLAN.md");
+  const pl = lines(plan);
+  const a = pl.findIndex((l) => l.startsWith("## (A)"));
+  assert.ok(a >= 0, "설계 문서에 '## (A)' 절 없음");
+  const status = pl.slice(0, a).filter((l) => l.startsWith("> 상태: 종료"));
+  assert.equal(status.length, 1, `(A)절 앞 '> 상태: 종료' 줄은 정확히 1개 (현재 ${status.length})`);
+  for (const w of ["2.17.0", "#475", "refs/orch-lock/codex"]) {
+    assert.ok(status[0].includes(w), `종료 표시 줄에 '${w}' 없음`);
+  }
+  // (d) (A)~(D) 제목은 기록으로 그대로
+  for (const h of ["## (A) 대기열 정책과 보장 범위", "## (B) PR-A plan-review 분리", "## (C) PR-B claude-work fix 분리", "## (D) PR-C cancelled 자동 재시도"]) {
+    assert.ok(plan.includes(`\n${h}\n`), `설계 문서 제목 없음: ${h}`);
+  }
+  // (e) (F)절: retro 사실 정정 + 종료 기록 표시
+  const f = section(plan, "## (F)", "## ");
+  assert.ok(f, "설계 문서 (F)절을 찾지 못함");
+  assert.ok(!f.includes("retro`의 Codex 잡도 orch-usage"), "(F)절에 retro가 orch-usage를 쓴다는 옛 문구가 남아 있음");
+  assert.ok(lines(f).some((l) => l.startsWith("> 종료된 계획의 기록")), "(F)절에 '> 종료된 계획의 기록' 줄 없음");
+  // (f) IMPROVE PR7 본문이 실제 구현(needs, ORCH_PARALLEL 기본 1)과 같음
+  const pr7 = section(read("docs/IMPROVE_2026-12.md"), "## PR7", "## ");
+  assert.ok(pr7, "IMPROVE_2026-12.md '## PR7' 절을 찾지 못함");
+  assert.ok(!pr7.includes("`after`") && !pr7.includes("기본 2"), "PR7 절에 `after` 또는 '기본 2'가 남아 있음");
+  assert.ok(pr7.includes("`needs`") && pr7.includes("기본 1"), "PR7 절에 `needs`·'기본 1' 없음");
+  // (g) ORCH_MANUAL 6장 Codex 잠금 줄은 종료된 설계 기록으로 링크
+  const ch6 = section(read("docs/ORCH_MANUAL.md"), "## 6.", "## ");
+  assert.ok(ch6, "ORCH_MANUAL 6장을 찾지 못함");
+  const lock = lines(ch6).filter((l) => l.includes("Codex 잠금(엔진 2.17.0)"));
+  assert.ok(lock.length >= 1, "6장에 'Codex 잠금(엔진 2.17.0)' 줄 없음");
+  for (const l of lock) {
+    assert.ok(!l.includes("남은 과제"), "Codex 잠금 줄에 '남은 과제'가 남아 있음");
+    assert.ok(l.includes("종료된 설계 기록") && l.includes("ENGINE_QUEUE_PLAN.md"), "Codex 잠금 줄에 종료된 설계 기록 링크 없음");
+  }
 });
 
 const GEN_ENGINE = "<!-- gen:engine-version -->";
