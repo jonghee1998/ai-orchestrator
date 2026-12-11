@@ -305,9 +305,16 @@ async function start(run, sender) {
     const lock = createLock(gh(), "start", { owner: `${process.env.GITHUB_RUN_ID ?? "local"}:${run.n}`, staleMin: 5 });
     if (!(await lock.acquire({ waitMs: 60_000 }))) return deferStart(run, null);
     try {
+      // 잠금을 얻기 전에 읽은 run은 낡았을 수 있다(동시에 돈 watchdog 둘이 같은 대기 계획을 읽는 경우).
+      // 잠금 안에서 다시 읽어, 그 사이 다른 실행이 이미 시작했거나(상태가 바뀜) 계획이 닫혔으면 시작하지 않는다.
+      const fresh = await loadRun(run.n);
+      if (!fresh || fresh.issue.state !== "open" || (fresh.state?.updatedAt ?? null) !== (run.state?.updatedAt ?? null)) {
+        log(`start #${run.n}: skipped — already started or closed by another run`);
+        return;
+      }
       const busy = await activeRuns(run.n);
-      if (busy.length) return await deferStart(run, busy);
-      return await freshStart(run);
+      if (busy.length) return await deferStart(fresh, busy);
+      return await freshStart(fresh);
     } finally {
       await lock.release();
     }

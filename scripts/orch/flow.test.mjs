@@ -1244,6 +1244,20 @@ test("auto mode: two starts at the same moment -> only one runs, the other waits
   });
 });
 
+test("auto mode: two watchdogs at the same moment start a queued plan once (fresh read inside the start lock, 2.15.0)", async () => {
+  await withSwitches({ ORCH_AUTO: "on" }, async () => {
+    closeOthers();
+    const q = db.newIssue(plan(1));
+    db.issues[q.number].labels = [{ name: "orch:wait" }];
+    const before = db.dispatches.length;
+    await Promise.all([fire("schedule", {}), fire("schedule", {})]);
+    assert.equal(state(q.number)?.status, "implementing");
+    const mine = db.dispatches.slice(before).filter((d) => Number(d.issue) === q.number && d.mode === "implement");
+    assert.equal(mine.length, 1, "Step 1 dispatched exactly once");
+    assert.equal(db.comments[q.number].filter((c) => c.body.includes("🚀 시작")).length, 1, "one start notice");
+  });
+});
+
 test("manual mode (auto off): plans still run side by side as before", async () => {
   const a = db.newIssue(plan(1));
   const b = db.newIssue(plan(1));
