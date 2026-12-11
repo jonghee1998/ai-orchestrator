@@ -55,6 +55,18 @@ test("표준대로 만든 프로젝트는 통과", () => {
   assert.deepEqual(r.filter((x) => x.level !== "OK"), []);
 });
 
+test("S1 셸 삽입 (2.30.0): run 셸 안에 바로 쓴 입력 값은 WARN, env로 넘기면 OK", () => {
+  const d = makeProject();
+  const f = path.join(d, ".github/workflows/ingest.yml");
+  fs.writeFileSync(f, "on: workflow_dispatch\njobs:\n  a:\n    runs-on: ubuntu-latest\n    steps:\n      - run: python x.py --days ${{ inputs.days }}\n");
+  let r = byId(checkProject(PROJ, d, reg));
+  assert.equal(r["S1 셸 삽입"].level, "WARN");
+  assert.match(r["S1 셸 삽입"].text, /ingest\.yml:6/);
+  fs.writeFileSync(f, "on: workflow_dispatch\njobs:\n  a:\n    runs-on: ubuntu-latest\n    steps:\n      - run: python x.py --days \"$DAYS\"\n        env:\n          DAYS: ${{ inputs.days }}\n");
+  r = byId(checkProject(PROJ, d, reg));
+  assert.equal(r["S1 셸 삽입"].level, "OK");
+});
+
 test("옛 방식 엔진 복사본·scripts/orch를 부르는 파일이 있으면 E1 FAIL (2.16.0)", () => {
   const d = makeProject();
   fs.cpSync(path.join(HUB, reg.engine.dir), path.join(d, reg.engine.dir), { recursive: true });
