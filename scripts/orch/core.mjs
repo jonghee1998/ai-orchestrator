@@ -668,6 +668,12 @@ export function lintPlan(plan) {
  */
 export const IMPL_TESTS = "- 테스트: 작업 중에는 바꾼 코드와 관련된 테스트 파일만 돌린다(예: `node --test tests/x.test.mjs`, `python3 -m pytest -q tests/test_x.py`). 끝내기 전에 전체(`npm test`)를 **한 번, 앞에서(백그라운드 아님) 끝까지** 돌려 통과시킨다. 전체는 몇 분 걸릴 수 있으니 Bash 도구 timeout을 600000(10분)으로 준다. 백그라운드로 돌려 두고 끝내거나 나중에 깨우기(ScheduleWakeup)로 넘기지 않는다 — 이 환경은 세션이 끝나면 다시 깨어나지 않아 결과를 못 본다. 새 기능에는 테스트를 추가한다.";
 
+/**
+ * 2.79.0: 허용 명령도 허용 밖 명령과 이어 붙이면 통째로 거부된다(`cd web && npm test`, `node x | tail`, `mkdir -p a && cp …`).
+ * 2026-12-11 스텝 PR 10개에서 15건, 거부마다 AI가 한 턴을 버리고 다시 시도했다. 재발 방지: core.test(규칙 문구), tools.test(막힌 모양 기록).
+ */
+export const IMPL_SHELL_ONE = "- 셸 명령은 한 번에 하나만 실행한다. `cd`·`&&`·`;`·파이프(`|`)로 허용 밖 명령(`cd`·`head`·`tail`·`grep`·`cp`·`echo` 등)을 이어 붙이면 앞 명령이 허용돼도 통째로 거부된다. 저장소 맨 위에서 경로를 붙여 실행하고(`npm --prefix web test`, `node web/x.js`), 파일 보기는 Read, 찾기는 Grep·Glob, 복사는 Read 뒤 Write 도구를 쓴다. 출력이 길면 자르지 말고 그대로 읽는다.";
+
 const RULES = (step) => [
   "## 작업 규칙",
   `- 이 지시의 Step ${step.id}만 구현한다. 다음 스텝을 미리 하지 않는다.`,
@@ -676,6 +682,7 @@ const RULES = (step) => [
   "- git push, 브랜치 생성, PR 생성은 하지 않는다. 커밋·푸시·PR은 오케스트레이터가 한다.",
   "- 파일을 지워야 하면 `git rm <경로>`를 쓴다 (`rm`은 허용되지 않음).",
   "- 셸 명령은 `npm`·`npx`·`node`·`python3`·`ls`·`cat`·`mkdir`·`git status/diff/log/add/rm/commit`으로 시작해야 허용된다. 환경변수를 앞에 붙인 명령(`FOO=1 npm …`)이나 `env`·`bash -c`는 거부되므로, 필요하면 `package.json` scripts에 넣고 `npm run <이름>`으로 실행한다.",
+  IMPL_SHELL_ONE,
   "- **도구 규칙(필수, 엔진이 실행 기록으로 확인)**: ① 끝내기 전에 검증 명령(`npm test`·타입 검사·빌드 등 저장소에 있는 것)을 실행한다. `.claude/skills/verification-loop`가 있으면 Skill 도구로 그 절차를 따른다. ② 화면 파일(`docs/impact-map.json`의 `uiPaths`)을 바꾸면 먼저 `.claude/skills/impeccable/SKILL.md`를 읽고(또는 Skill 도구) 따른다. 빠지면 커밋에 '도구 규칙 위반'이 붙고 검수에서 FAIL된다.",
   "- 빌드·타입 오류는 `.claude/agents/build-error-resolver`가 있으면 Task 도구로 맡길 수 있다. 스킬·에이전트 지시가 이 규칙과 충돌하면 이 규칙이 우선한다.",
   "- **구조 지도(2.33.0)**: `docs/impact-map.json`의 `structureRoots`에 걸리는 새 폴더(모듈)를 만들면 `docs/architecture.json`의 '코드 지도' 표(경로 | 하는 일)에 그 경로를 한 줄 넣는다(상황판 구조 탭이 바로 보여 줌). 빠지면 CI 문서 검사(doc-sync)가 최종 반영을 막는다.",

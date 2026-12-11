@@ -5,7 +5,8 @@ _마지막 갱신: 2026-12-11 (KST)_
 새 대화를 시작하면 PM(Claude)은 이 파일, 사용자 지침 장부 `docs/pm/rules.md`, 각 프로젝트 저장소의 `docs/PM_HANDOFF.md`를 먼저 읽는다. 사용자가 새 지침(일정·하지 마·방식)을 주면 그 자리에서 장부에 원문으로 한 줄 넣고, 주간 점검은 `docs/pm/weekly-review.md`에 남긴다.
 
 ## 현재 상태
-- 상황판 v2.78.0 (엔진 <!-- gen:engine-version -->2.76.0<!-- /gen:engine-version -->). 최근 반영 내용:
+- 상황판 v2.79.0 (엔진 <!-- gen:engine-version -->2.79.0<!-- /gen:engine-version -->). 최근 반영 내용:
+  - 2.79.0 / 엔진 2.79.0 "셸 명령 하나씩": 구현 규칙 `IMPL_SHELL_ONE`(cd·&&·파이프로 허용 밖 명령을 잇지 않기)과 막힌 명령 모양 기록 `bashShape`(`cd&&node`·`node|tail`). 근거: 12-11 스텝 PR 10개에 거부 15건, 대부분 허용 명령에 허용 밖 명령을 이어 붙인 것. `cd`·`head`·`tail`·`cp` 허용 추가는 권한 확대라 아침 제안으로 남김.
   - 2.78.0 "허브 구조 그림 숫자·이름 검사": `scripts/arch-claims.test.mjs`가 `archDiagrams.ts`·`ArchitectureScreen.tsx`의 감사 최대 횟수(`MAX_ROUNDS`), 자동 수정 최대 횟수(`DEFAULT_MAX_RETRIES`), 하루 자동 계획 수(`DEFAULT_DAILY_CAP`), 스텝 수(`MAX_STEPS`), 배포 주기(`deploy.yml` 기본값)와 배포 그림의 환경변수 이름(코드·워크플로가 실제로 읽는지)을 확인. 다른 프로젝트는 doc-sync 구조 지도(2.33.0)가 지키지만 허브 그림은 화면 코드라 지키는 게 없었음(구조 바뀌면 그림도 — 깊은 화면 반영).
   - 2.76.0 / 엔진 2.76.0 "허용 밖 명령 자동 검사": `lintPlan`이 코드 표시 안이나 done_when 맨 앞의 `grep`·`find`·`sed`·`pytest`(단독)·`git rev-parse/merge-base/fetch` 등 허용 목록 밖 명령을 지적(`offlistCommand`). 설명 속 이름("grep 대신")과 금지·바꾸기 문장("`git push`를 하지 않는다", "`pytest -q`를 `python3 -m pytest -q`로 바꾼다", "package.json scripts에 `pytest -q`를 추가한다")은 둠. 근거: 12-01 이후 계획 103개 중 22개가 감사를 통과해 그런 명령을 품고 실행, 감사 138번 중 약 20번이 이 지적에 회차를 씀.
   - 2.75.0 / 엔진 2.75.0 "구현 AI가 쓸 수 없는 경로": `lintPlan`이 스텝 `paths`의 `.claude/`·`.github/`·`scripts/orch/`와 `done_when` 글의 `.claude/`(읽기·실행, '바뀌지 않았다·없다' 조건 제외)를 자동 지적(REVISE). 12월 계획 103개 역검사: #384만 잡힘. 구현 규칙에 `.claude/`는 읽기만 되니 그 부분만 BLOCKED로, `plan-next` 계획 지시에 그런 일은 사람 할 일로. 계기: 퀀트 #384.

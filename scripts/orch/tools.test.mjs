@@ -126,6 +126,31 @@ test("summarizeTools 2.61.0: 백그라운드 검증은 결과를 읽어야 검�
   assert.deepEqual(fg.unread, []);
 });
 
+test("2.79.0 막힌 Bash 명령은 이어 붙인 모양까지 남긴다(값·경로·따옴표·heredoc 본문은 빼고)", async () => {
+  const { bashShape, deniedCalls } = await import("./tools.mjs");
+  const cases = [
+    ["cd web && node x.js", "cd&&node"],
+    ["node a.js 2>&1 | tail -20", "node|tail"],
+    ["mkdir -p a && cp x a/", "mkdir&&cp"],
+    ["python3 x.py; echo done", "python3;echo"],
+    ["git checkout -- src", "git checkout"],
+    ["git -C some/secretPath show HEAD", "git show"],
+    ["git --no-pager log -1", "git log"],
+    ["node -e \"a|b; c&&d\"", "node"],
+    ["cat > notes.md <<'EOF'\nx | y && z\nEOF", "cat"],
+    ["grep -rn secretValue src/", "grep"],
+    ["FOO=1 npm test", "환경변수 앞붙임"],
+    ["npm test &&", "npm"],
+    ["", "?"],
+  ];
+  for (const [cmd, want] of cases) assert.equal(bashShape(cmd), want, cmd);
+  assert.deepEqual(deniedCalls([
+    { tool_name: "Bash", tool_input: { command: "cd web && npm test" } },
+    { tool_name: "Bash", tool_input: { command: "cd app && npm test -- --watch=false" } },
+  ]), ["Bash(cd&&npm)×2"]);
+  assert.doesNotMatch(cases.map(([c]) => bashShape(c)).join(" "), /secret|src|notes|web|EOF/);
+});
+
 test("2.61.0 권한에 막힌 호출: 도구·명령 첫 낱말만 세고, 값·경로는 남기지 않는다", async () => {
   const { deniedCalls } = await import("./tools.mjs");
   const result = { type: "result", num_turns: 9, permission_denials: [
