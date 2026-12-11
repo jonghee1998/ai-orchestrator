@@ -103,6 +103,8 @@ export interface PlanIssue {
   state?: string;
   pull_request?: unknown;
   labels?: Label[];
+  /** GitHub's comment count; 0 lets us skip the comments request. */
+  comments?: unknown;
   user?: { login?: string } | null;
 }
 export interface PlanComment {

@@ -21,6 +21,8 @@ export interface IdeaIssue {
   state?: string;
   created_at?: string;
   pull_request?: unknown;
+  /** GitHub's comment count; 0 lets us skip the comments request. */
+  comments?: unknown;
   user?: { login?: string } | null;
 }
 export interface IdeaComment {
