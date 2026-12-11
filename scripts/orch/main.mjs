@@ -129,23 +129,39 @@ function mirrorLanes(st, prefer = null) {
 }
 
 const lockScope = new AsyncLocalStorage();
-/** run 잠금. 같은 실행 흐름 안에서는 다시 잡지 않는다(재진입). */
+/**
+ * run 잠금. 같은 실행 흐름 안에서는 다시 잡지 않는다(재진입).
+ * 2.23.1: 동시 실행 run 상태에는 저장할 때마다 1씩 늘어나는 번호(rev)가 있다. 잠금을 풀 때 마지막 rev를 잠금 커밋에 남기고,
+ * 다음에 잡는 쪽은 그 rev 이상인 Issue 본문을 읽을 때까지 다시 읽는다(GitHub의 쓰기 직후 읽기 지연으로 낡은 상태를 덮어쓰지 않게).
+ */
 async function withRunLock(n, fn) {
   const held = lockScope.getStore();
   if (held?.has(n)) return fn();
   const lock = createLock(gh(), `run-${n}`, { owner: `${env.GITHUB_RUN_ID ?? "local"}:${n}`, staleMin: 5 });
   if (!(await lock.acquire({ waitMs: 90_000 }))) throw new Error(`run #${n} 잠금을 얻지 못했습니다(다른 실행이 쓰는 중) — 순찰이 이어 갑니다`);
+  const ctx = { rev: Number(lock.prevNote?.rev) || 0 };
   try {
-    return await lockScope.run(new Set([...(held ?? []), n]), fn);
+    return await lockScope.run(new Map([...(held ?? []), [n, ctx]]), fn);
   } finally {
-    await lock.release().catch((e) => log(`run lock release failed: ${e.message}`));
+    await lock.release({ note: { rev: ctx.rev } }).catch((e) => log(`run lock release failed: ${e.message}`));
   }
+}
+
+/** 잠금 안에서 동시 실행 run 읽기: 이 잠금이 아는 마지막 저장(rev)보다 낡은 본문이면 다시 읽고, 끝내 낡으면 덮어쓰지 않고 멈춘다. */
+async function loadShared(n) {
+  const ctx = lockScope.getStore()?.get(n);
+  const want = ctx?.rev ?? 0;
+  const run = await loadRunExpecting(n, (r) => !r?.state || (r.state.rev ?? 0) >= want);
+  const got = run?.state?.rev ?? 0;
+  if (run?.state && got < want) throw new Error(`run #${n} 상태가 아직 최신이 아닙니다(rev ${got} < ${want}) — 덮어쓰지 않고 순찰이 이어 갑니다`);
+  if (ctx && got > ctx.rev) ctx.rev = got;
+  return run;
 }
 
 /** 동시 실행 run 저장: 잠금 안에서 다시 읽고, 레인 보기면 레인 값은 그 레인에만, 나머지는 run에. */
 async function saveShared(run, patch) {
   return withRunLock(run.n, async () => {
-    const fresh = await loadRun(run.n);
+    const fresh = await loadShared(run.n);
     const base = fresh?.state ?? run.state ?? { v: 1 };
     const lanePatch = {}, top = {};
     for (const [k, v] of Object.entries(patch)) {
@@ -157,10 +173,13 @@ async function saveShared(run, patch) {
     if (run.lane != null && Object.keys(lanePatch).length && next.lanes?.[run.lane]) {
       next.lanes = { ...next.lanes, [run.lane]: { ...next.lanes[run.lane], ...lanePatch, updatedAt: now() } };
     }
-    next = mirrorLanes({ ...next, v: 1, updatedAt: now() }, RUN_STATUSES.includes(top.status) ? run.lane : null);
+    const rev = (base.rev ?? 0) + 1;
+    next = mirrorLanes({ ...next, v: 1, rev, updatedAt: now() }, RUN_STATUSES.includes(top.status) ? run.lane : null);
     const issue = fresh?.issue ?? run.issue;
     const body = C.composeBody(issue.body, fresh?.plan ?? run.plan, next);
     await gh().patch(`/issues/${run.n}`, { body });
+    const ctx = lockScope.getStore()?.get(run.n);
+    if (ctx) ctx.rev = rev;
     run.issue.body = body;
     run.state = run.lane != null ? laneState(next, run.lane) : next;
     return run.state;
@@ -173,7 +192,7 @@ async function saveShared(run, patch) {
  */
 async function schedule(run0) {
   // 잠금 안에서 다시 읽는다: 부른 쪽이 가진 상태는 그사이 레인 디스패치(보류 저장 등)로 낡았을 수 있다.
-  const run = (await loadRun(run0.n)) ?? run0;
+  const run = (await loadShared(run0.n)) ?? run0;
   const st = run.state;
   if (!isLaneRun(st) || RUN_STATUSES.includes(st.status)) return;
   const running = Object.keys(st.lanes).map(Number);
@@ -213,7 +232,7 @@ async function redoConflict(run, pr, why) {
 /** 레인 통과: 잠금 안에서 다시 읽고 통과를 적은 뒤 다음 스텝을 연다(두 레인이 동시에 통과해도 한 번씩). */
 async function passLane(view, pr, stepId, info, line) {
   return withRunLock(view.n, async () => {
-    const run = await loadRun(view.n);
+    const run = await loadShared(view.n);
     const st = run?.state;
     if (!st?.lanes?.[stepId] || st.passed?.[stepId]) return log(`Step ${stepId} pass already recorded`);
     const lanes = { ...st.lanes };
@@ -226,7 +245,7 @@ async function passLane(view, pr, stepId, info, line) {
 /** 중단된 동시 실행 run 재개: 끝나지 않은 레인마다 열린 PR을 닫고 새 시도로 다시 구현, 남는 자리는 다음 스텝으로. */
 async function resumeLanes(run0) {
   return withRunLock(run0.n, async () => {
-    const run = await loadRun(run0.n);
+    const run = await loadShared(run0.n);
     const st = run.state;
     const lanes = {}, passed = { ...(st.passed ?? {}) }, close = [], merged = [];
     for (const [k, l] of Object.entries(st.lanes ?? {})) {
@@ -547,7 +566,7 @@ async function freshStart(run) {
       parallel: parallel ? cap : null, lanes: parallel ? {} : null },
     parallel
       ? `🚀 시작: ${run.plan.steps.length}개 스텝, 통합 브랜치 \`${C.runBranch(run.n)}\`. 경로가 겹치지 않는 스텝은 최대 ${cap}개까지 동시에 진행합니다.`
-      : `🚀 시작: ${run.plan.steps.length}개 스텝, 통합 브랜치 \`${C.runBranch(run.n)}\`. Step 1 구현을 Claude에게 맡겼습니다.`,
+      : `🚀 시작: ${run.plan.steps.length}개 스텝, 통합 브랜치 \`${C.runBranch(run.n)}\`. Step 1 구현을 Claude에게 맡겼습니다.${C.parallelWhyNot(run.plan, cap) ? `\n\n↪ 동시 실행 안 됨: ${C.parallelWhyNot(run.plan, cap)}.` : ""}`,
   );
   await setLabels(run.n, [C.LABELS.run], [C.LABELS.blocked, C.LABELS.done]);
   if (parallel) return withRunLock(run.n, () => schedule(run));

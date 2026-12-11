@@ -142,6 +142,17 @@ function needsClosure(plan, id, seen = new Set()) {
 }
 
 /** run 시작 때: 레인 모드로 돌릴 계획인가 — 상한 2 이상이고, paths가 겹치지 않고 서로 기다리지 않는 스텝 쌍이 있다. */
+/**
+ * 2.23.1: ORCH_PARALLEL≥2인데 이 계획이 한 스텝씩 도는 이유(시작 댓글에 적어 PM이 다음 계획에 paths·needs를 채우게 한다).
+ * 끈 상태(cap<2), 스텝 1개, 동시에 돌 수 있는 계획이면 null.
+ */
+export function parallelWhyNot(plan, cap) {
+  if (cap < 2 || (plan?.steps?.length ?? 0) < 2 || parallelPlan(plan, cap)) return null;
+  const missing = plan.steps.filter((s) => !s.paths?.length).map((s) => s.id);
+  if (missing.length) return `스텝 ${missing.join("·")}에 \`paths\`가 없어 한 스텝씩 진행합니다(계획에 스텝마다 \`paths\`·\`needs\`를 적으면 동시에 진행)`;
+  return "모든 스텝이 경로가 겹치거나 앞 스텝을 기다려(\`needs\`) 한 스텝씩 진행합니다";
+}
+
 export function parallelPlan(plan, cap) {
   if (cap < 2) return false;
   const withPaths = plan.steps.filter((s) => s.paths?.length);

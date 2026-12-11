@@ -51,6 +51,15 @@ export function decide({ st, mainSha, changed, sandbox, ready, nowMs }) {
   return { action: "start", reason: `엔진 파일 ${changed.length}개 바뀜` };
 }
 
+/**
+ * 2.23.1: 시험장에 계획을 못 연 이유가 권한(토큰) 문제면 사람이 고칠 안내 문장, 아니면 null(그대로 실패).
+ * 08:49 카나리가 403으로 죽었는데 Actions 실패로만 남아 30분 동안 아무도 몰랐던 일의 재발 방지.
+ */
+export function permissionHint(e, canaryRepo) {
+  if (![401, 403, 404].includes(e?.status)) return null;
+  return `허브 \`BOT_PAT\`이 엔진 시험장(${canaryRepo})에 Issue를 쓸 수 없습니다(HTTP ${e.status}). 토큰 설정(https://github.com/settings/personal-access-tokens)에서 허브용 토큰의 Repository access에 ${canaryRepo.split("/")[1]}를 넣고 Contents·Issues·Pull requests를 읽기·쓰기로 주세요. 고치면 다음 카나리 차례에 자동으로 다시 시도합니다.`;
+}
+
 /** 시험장에 여는 1스텝 계획 본문(위험 낮음·자동 반영). */
 export function trialBody(sha, hub) {
   const plan = {
@@ -140,8 +149,21 @@ async function main() {
     if (!cur) await hub.post("/git/refs", { ref: `refs/heads/${canaryRef}`, sha: mainSha });
     else if (cur.object.sha !== mainSha) await hub.patch(`/git/refs/heads/${canaryRef}`, { sha: mainSha, force: true });
     if (d.action === "start") {
-      const is = await box.post("/issues", { title: `[plan] 엔진 카나리 ${short(mainSha)}`, body: trialBody(mainSha, reg.hub), labels: ["orch:go"] });
-      await save({ ...st, trial: { sha: mainSha, issue: is.number, startedAt: new Date(nowMs).toISOString(), kicks: 0 } },
+      let is;
+      try {
+        is = await box.post("/issues", { title: `[plan] 엔진 카나리 ${short(mainSha)}`, body: trialBody(mainSha, reg.hub), labels: ["orch:go"] });
+      } catch (e) {
+        const hint = permissionHint(e, canaryRepo);
+        if (!hint) throw e;
+        log(`시험장에 계획을 못 엶: ${hint}`);
+        // 같은 커밋·같은 이유는 한 번만 알린다(20분마다 같은 댓글이 쌓이지 않게). 기록 Issue 댓글은 소유자에게 알림이 간다.
+        if (st.blocked?.sha !== mainSha || st.blocked?.status !== e.status) {
+          await save({ ...st, blocked: { sha: mainSha, status: e.status, at: new Date(nowMs).toISOString() } }, `⚠️ 카나리를 시작하지 못했습니다. ${hint}`);
+        }
+        return;
+      }
+      const { blocked, ...rest } = st;
+      await save({ ...rest, trial: { sha: mainSha, issue: is.number, startedAt: new Date(nowMs).toISOString(), kicks: 0 } },
         `🐤 카나리 시작: 엔진 \`${short(mainSha)}\` → ${canaryRepo}#${is.number}`);
     }
   }
