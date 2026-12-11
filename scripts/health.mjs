@@ -116,14 +116,26 @@ export async function fixedFailIds(gh, repo, groups, max = FIX_CHECK_MAX) {
 export function readState(body) { try { return JSON.parse(MARK_RE.exec(body ?? "")?.[1] ?? "null"); } catch { return null; } }
 const mark = (s) => `<!-- orch-health:v1 ${JSON.stringify(s).replace(/</g, "\\u003c").replace(/>/g, "\\u003e")} -->`;
 
-/** 알릴지: 빨강이 새로 생김(전엔 빨강 아님) · 빨강인데 오늘(KST) 아직 안 알림이고 08시 넘음. 초록으로 돌아오면 '나아짐'을 한 번. */
+// 2.71.0: 사용자의 조용한 시간(KST 23시~08시, 앱 설정과 같음). 이때는 멘션하지 않고, 아침 첫 점검이 아래 규칙으로 알린다.
+export const QUIET_FROM = 23;
+export const QUIET_UNTIL = 8;
+export const isQuiet = (nowMs) => { const h = new Date(nowMs + KST).getUTCHours(); return h >= QUIET_FROM || h < QUIET_UNTIL; };
+
+/**
+ * 알릴지: 조용한 시간이면 안 알림. 그 밖엔 빨강이 새로 생김 · 빨강인데 오늘(KST) 아직 안 알림이면 '빨강'.
+ * 초록으로 돌아오면 그 빨강을 알렸을 때만(told) '나아짐'을 한 번. (밤에 생겼다 밤에 나은 빨강은 아침에 조용히 닫힌 채로 남음)
+ */
 export function decideNotify(prev, level, nowMs) {
-  const today = kstDay(nowMs);
-  const hour = new Date(nowMs + KST).getUTCHours();
-  if (level === "red" && prev?.level !== "red") return "red";
-  if (level === "red" && prev?.notifiedDay !== today && hour >= 8) return "red";
-  if (level === "green" && prev?.level === "red") return "recovered";
+  if (isQuiet(nowMs)) return null;
+  if (level === "red" && (prev?.level !== "red" || prev?.notifiedDay !== kstDay(nowMs))) return "red";
+  if (level === "green" && prev?.level === "red" && prev?.told !== false) return "recovered";
   return null;
+}
+
+/** 다음 점검이 읽을 상태. told = 지금 이어지는 빨강을 주인에게 알렸는지(밤에 미뤄진 빨강은 false). */
+export function nextState(prev, level, kind, nowMs) {
+  const told = kind === "red" ? true : level === "red" && prev?.level === "red" ? prev.told ?? true : false;
+  return { level, notifiedDay: kind === "red" ? kstDay(nowMs) : prev?.notifiedDay ?? null, told };
 }
 
 export function reportBody(results, nowMs, state) {
@@ -133,7 +145,7 @@ export function reportBody(results, nowMs, state) {
     "", `**전체: ${ICON[lv]} ${lv === "green" ? "이상 없음" : lv === "yellow" ? "볼 것 있음" : "고칠 것 있음"}**`, "",
     "| 프로젝트 | 상태 | 내용 |", "|---|---|---|",
     ...results.map((r) => `| ${r.repo.split("/")[1]} | ${ICON[r.level]} | ${r.items.length ? r.items.map((i) => `${ICON[i.level]} ${i.text.replace(/\|/g, "／")}`).join("<br>") : "이상 없음"} |`),
-    "", "기준: 열린 알림 Issue·순찰이 24시간에 36회 미만·지킴이 꺼짐은 🔴, 24시간 넘게 멈춘 계획·그 뒤 다시 성공 못 한 실행 실패 3건 이상은 🟡.",
+    "", "기준: 열린 알림 Issue·순찰이 24시간에 36회 미만·지킴이 꺼짐은 🔴, 24시간 넘게 멈춘 계획·그 뒤 다시 성공 못 한 실행 실패 3건 이상은 🟡. 밤(23~08시 KST)엔 멘션하지 않고 아침 첫 점검이 알려요.",
     "", mark(state),
   ];
   return lines.join("\n");
@@ -213,7 +225,7 @@ export async function publish(gh, hubRepo, results, nowMs, log = console.log) {
   const prev = readState(issue?.body);
   const level = overall(results);
   const kind = decideNotify(prev, level, nowMs);
-  const state = { level, notifiedDay: kind === "red" ? kstDay(nowMs) : prev?.notifiedDay ?? null };
+  const state = nextState(prev, level, kind, nowMs);
   if (!issue && level === "green") { log("health: 🟢 이상 없음 (Issue 없음)"); return { level, kind: null }; }
   const body = reportBody(results, nowMs, state);
   if (!issue) {
