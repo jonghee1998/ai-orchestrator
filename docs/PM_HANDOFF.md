@@ -5,7 +5,8 @@ _마지막 갱신: 2026-12-11 (KST)_
 새 대화를 시작하면 PM(Claude)은 이 파일과 각 프로젝트 저장소의 `docs/PM_HANDOFF.md`를 먼저 읽는다.
 
 ## 현재 상태
-- 상황판 v2.30.0 (엔진 <!-- gen:engine-version -->2.30.0<!-- /gen:engine-version -->). 최근 반영 내용:
+- 상황판 v2.33.0 (엔진 <!-- gen:engine-version -->2.33.0<!-- /gen:engine-version -->). 최근 반영 내용:
+  - 2.33.0 / 엔진 2.33.0 "구조 지도": impact-map `structureRoots`에 걸리는 새 모듈 폴더는 `architecture.json`에 경로가 있어야 반영(doc-sync, 스텝 PR은 경고). 원래 빠진 모듈은 `check-projects` D4 WARN. 면제 `Arch-Impact: none - 이유`(새 모듈의 새 파일 전부가 면제 커밋일 때만). 경로는 경계까지 일치(`mentionsPath`, D4도 같은 함수).
   - 2.30.0 / 엔진 2.30.0 "보안 점검 반영": 공개 저장소라 PM 진단(`pm-unblock`)·계획 수정(`plan-revise`)은 소유자·Actions 봇·Codex 봇 댓글만 씀(`core.trustedOnly`). `engine-final-sync` 브랜치 이름을 env로. `workflow-lint.mjs` — run 셸 안 `${{ }}` 금지(허브 테스트), 프로젝트는 `check-projects` S1 WARN. 보안 점검표에 2행+운영 1행(engine-stable 보호).
   - 2.27.0 "주간 회고가 운영 문제도 세고 제안을 끝까지 따라감": `scripts/retro.mjs`가 저장소별 Actions 실패·취소·순찰 횟수(하루 72 기대)를 세고, 순찰 부족·실패 3건 이상이면 숫자로 '운영 경고'(그 주는 데이터 충분). '지금' 개선안 [idea]에 계획 초안(목표·스텝·파일), 확정 때 회고 Issue에 주인 멘션 댓글. 다음 회고가 지난 [idea] 반영률(반영·진행·접음·손 안 댐)을 첫머리에, 0 반영이 2주 이어지면 경고. 엔진 코드는 그대로.
   - 2.26.2 주간 회고 순찰 실행 수: 회고가 저장소별 정기(cron)·지킴이(`repository_dispatch`) 순찰 실행 수, 성공·실패·취소, 하루 72번 예정의 절반(36번) 미만인 날을 표로 남김(`scripts/retro.mjs` `summarizePatrol`·`collectPatrol`, 시험장 제외, 1000개 닿으면 '일부만 집계'·'판정 보류').
@@ -77,6 +78,7 @@ _마지막 갱신: 2026-12-11 (KST)_
 - Supabase 무료 플랜은 계정 전체에서 활성 프로젝트 2개까지다. 지금 활성: ai-orchestrator(Personal-os 조직), Personal-dashboard 운영. 개발용 프로젝트는 일시정지 상태다.
 
 ## 장애·원인
+- 2026-12-11: Quant 구조 문서(`architecture.json`)가 11-25 이후 안 바뀌어 새 모듈 7개(kr·tax·dl·forecast·brief·app/news·app/lab)가 상황판 구조 탭에 없었음. PD도 `components/dashboard`·`lib/card-bill` 빠짐. 원인: 영향 규칙 `must`는 여러 문서 중 하나만 바뀌어도 통과하고, 새 폴더를 보는 규칙이 없었음. 조치: 엔진 2.33.0 구조 지도(새 모듈은 구조 문서에 경로 필수). 재발 방지: `doc-sync.test` 구조 지도 2개, `check-projects` D4.
 - 2026-12-11: 7일 동안 최종 PR 합치기에서 ⛔ "405 Merge already in progress" 5건이 났고 곧 🏁 완료가 와서 거짓 경보였음. 원인: 같은 PR을 다른 실행이 합치는 중이면 GitHub이 405를 주는데 엔진이 바로 멈춤 처리. 조치: 엔진 2.26.1 잠깐 다시 확인 후 안 막음. 같은 판에서 pytest만 돌린 스텝이 도구 규칙 "검증 안 함"으로 잘못 걸릴 수 있던 것(2.20.0부터)도 고침. 재발 방지: `flow.test` "2.26.1", `tools.test` Python 명령, 변이 확인.
 - 2026-12-11: 주간 회고가 매주 돌았는데도 퀀트 순찰 부족·실행 실패·계획 10개 연속 멈춤을 못 잡았고, 낸 [idea]도 아무도 결정하지 않은 채 쌓였음. 원인: 회고가 엔진 댓글만 셌고(Actions 실패·건너뛴 cron은 안 보임), 일이 적은 주를 '데이터 부족'으로 넘겼고, [idea]가 소유자 토큰으로 올라가 본인 알림이 없었고, 다음 주에 제안이 어떻게 됐는지 세지 않았음. 2.27.0에서 Actions 집계·운영 경고·계획 초안·주인 댓글·반영률로 고침
 - 2026-12-11: Quant-Auto-Trade 순찰(`orchestrator.yml` 정기 실행)이 12-02~11 하루 72번 중 1~3번만 돌았음(GitHub cron 건너뜀). 원인: 순찰이 GitHub cron 하나에만 기대었음. 조치: 엔진 2.26.0 허브 순찰 지킴이(`keeper.yml`, 20분마다 `repository_dispatch`). 횟수 부족 알림은 매일 건강 점검에서.
