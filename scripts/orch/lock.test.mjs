@@ -3,6 +3,8 @@ import assert from "node:assert/strict";
 import { createLock, parseLockMessage, lockMessage, isStale, parseFreeNote } from "./lock.mjs";
 import { fakeGh } from "./fake-git.mjs";
 
+process.env.ORCH_LOCK_SETTLE_MS = "1";   // confirm() waits this long before re-reading the ref
+
 
 test("lock message round-trips; garbage is null; missing time is stale", () => {
   assert.deepEqual(parseLockMessage(lockMessage("run:1", "2026-12-11T00:00:00Z")), { owner: "run:1", at: "2026-12-11T00:00:00Z" });
@@ -137,4 +139,55 @@ test("2.23.1: a release note reaches the next acquirer (run lock rev), and only 
   const c = createLock(gh, "run-9", { owner: "c" });
   await c.tryAcquire();
   assert.equal(c.prevNote, null, "a release without a note leaves none");
+});
+
+test("2.23.6: GitHub answers two racing takeovers of a free lock both with success -> only the one whose write stuck holds it", async () => {
+  // sandbox #52: two lanes took the free run lock at the same moment; both PATCHes returned 200, both saved, one lane's record was lost.
+  const lag = (gh, n) => {
+    const wait = async () => { for (let i = 0; i < n; i++) await new Promise((r) => setImmediate(r)); };
+    return { get: (...a) => gh.get(...a), post: (...a) => gh.post(...a), patch: async (...a) => (await wait(), gh.patch(...a)), del: (...a) => gh.del(...a) };
+  };
+  let raced = 0;
+  for (let k = 0; k <= 8; k++) {
+    const gh = fakeGh({ racy: true });
+    const a0 = createLock(gh, "run-52", { owner: "first" });
+    assert.equal(await a0.tryAcquire(), true);
+    await a0.release({ note: { rev: 3 } });
+    const a = createLock(gh, "run-52", { owner: "lane1" });
+    const b = createLock(lag(gh, k), "run-52", { owner: "lane2" });
+    // without confirm both would hold it: count the cases where both swaps answered success
+    const before = gh.refs["orch-lock/run-52"];
+    const got = await Promise.all([a.tryAcquire(), b.tryAcquire()]);
+    const cur = gh.refs["orch-lock/run-52"];
+    assert.ok(got.filter(Boolean).length <= 1, `lag ${k}: never two holders (got ${got})`);
+    if (got.some(Boolean)) {
+      const w = got[0] ? a : b;
+      assert.equal(cur, w.sha, `lag ${k}: the holder is the commit the ref points at`);
+      assert.deepEqual(w.prevNote, { rev: 3 }, `lag ${k}: the holder still learns the last rev`);
+      assert.equal(await w.release({ note: { rev: 4 } }), true, `lag ${k}: the holder's release works`);
+    } else {
+      assert.equal((await a.holder()).free, true, `lag ${k}: nobody got it -> it is free, not stuck`);
+      assert.deepEqual((await a.holder()).note, { rev: 3 }, `lag ${k}: the given-back lock keeps the rev note`);
+    }
+    if (cur !== before && Object.values(gh.commits).filter((c) => c.parents?.[0]?.sha === before && c.message.startsWith("orch-lock {")).length === 2) raced++;
+    const c = createLock(gh, "run-52", { owner: "next" });
+    assert.equal(await c.tryAcquire(), true, `lag ${k}: the lock is usable afterwards`);
+  }
+  assert.ok(raced > 0, "the fake really produced the double-success race");
+});
+
+test("2.23.6: a takeover whose write is never seen is given back (no lock held by nobody for 5 minutes)", async () => {
+  const gh = fakeGh();
+  const a0 = createLock(gh, "run-1", { owner: "first" });
+  await a0.tryAcquire();
+  await a0.release({ note: { rev: 9 } });
+  const free = gh.refs["orch-lock/run-1"];
+  // reads keep showing the old free commit (replica lag)
+  const laggy = { ...gh, get: async (p, o) => (p === "/git/ref/orch-lock/run-1" ? { object: { sha: free } } : gh.get(p, o)),
+    post: (...a) => gh.post(...a), patch: (...a) => gh.patch(...a), del: (...a) => gh.del(...a) };
+  const a = createLock(laggy, "run-1", { owner: "a" });
+  assert.equal(await a.tryAcquire(), false, "not confirmed -> not held");
+  const h = await createLock(gh, "run-1", { owner: "x" }).holder();
+  assert.equal(h.free, true, "given back");
+  assert.deepEqual(h.note, { rev: 9 }, "with the rev note it took over");
 });

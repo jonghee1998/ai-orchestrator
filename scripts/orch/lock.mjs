@@ -5,6 +5,9 @@
 //    422로 거절하므로, 둘이 같은 낡은 잠금을 동시에 회수해도 한 쪽만 성공한다(비교 후 교체가 원자적).
 //  - 해제도 같은 fast-forward로 '빈 잠금(orch-lock-free)' 커밋으로 옮긴다(조건 없는 DELETE 대신). 그사이 다른 쪽이
 //    회수했으면 422로 거절되어 새 소유자의 잠금을 지우지 않는다. 빈 잠금을 가리키는 ref는 누구나 바로 잡을 수 있다.
+// 2.23.6: 실제 GitHub은 같은 ref에 대한 fast-forward 갱신 두 개가 거의 동시에 오면 둘 다 성공으로 답할 수 있다(sandbox #52:
+//    빈 잠금을 두 레인이 같이 넘겨받아 둘 다 저장 → 한 레인 기록이 사라짐). 그래서 넘겨받은 뒤 잠시 기다려 ref가 정말 우리
+//    커밋인지 다시 읽어 확인하고(confirm), 다른 커밋이 이겼으면 잡지 못한 것으로 본다.
 // 2.15.0은 자동 시작 직렬화(name "start")에 쓰고, 2.17.0부터 Codex 로그인 잠금(name "codex", codex-lock.mjs)도 같은 모듈을 쓴다.
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -37,7 +40,8 @@ export function isStale(holder, staleMin, nowMs) {
   return !Number.isFinite(at) || nowMs - at >= staleMin * 60_000;
 }
 
-export function createLock(gh, name, { owner, staleMin = 5, ownerDone = null, now = () => Date.now(), held = null } = {}) {
+export function createLock(gh, name, { owner, staleMin = 5, ownerDone = null, now = () => Date.now(), held = null,
+  settleMs = Number(process.env.ORCH_LOCK_SETTLE_MS ?? 1000) } = {}) {
   const ref = `orch-lock/${name}`;
   // held: 앞 스텝에서 잡은 잠금 커밋 SHA(2.17.0 codex-lock.mjs가 잡기·풀기를 다른 스텝에서 한다).
   let mine = held;
@@ -85,6 +89,22 @@ export function createLock(gh, name, { owner, staleMin = 5, ownerDone = null, no
     }
   }
 
+  /**
+   * 넘겨받기(swap)가 정말 이겼는지 확인한다. 기다렸다 다시 읽어 ref가 우리 커밋이면 잡은 것, 다른 커밋이면 진 것.
+   * 끝내 예전 커밋만 보이면(읽기 지연) 잡았는지 알 수 없으니, 우리 것이었을 경우를 위해 받은 메모 그대로 비워 두고 진 것으로 본다
+   * (다음 시도에서 다시 잡는다 — 남이 못 쓰게 잡아 두거나, 남과 같이 잡는 일 둘 다 없게).
+   */
+  async function confirm(took, from, note) {
+    for (let i = 0; i < 3; i++) {
+      await sleep(settleMs);
+      const cur = await current();
+      if (cur === took) return true;
+      if (cur !== from) return false;
+    }
+    await swap(took, { free: true, note }).catch(() => null);
+    return false;
+  }
+
   /** One attempt. Reclaims a stale lock whose owner is known to be finished. */
   async function tryAcquire() {
     const sha = await newCommit();
@@ -94,13 +114,14 @@ export function createLock(gh, name, { owner, staleMin = 5, ownerDone = null, no
     if (!h) return create(sha); // deleted in between
     if (h.free) { // released: take it over atomically
       const took = await swap(h.sha);
-      if (took) { mine = took; prevNote = h.note ?? null; }
-      return Boolean(took);
+      if (!took || !(await confirm(took, h.sha, h.note ?? null))) return false;
+      mine = took; prevNote = h.note ?? null;
+      return true;
     }
     if (!isStale(h, staleMin, now())) return false;
     if (ownerDone && h.owner && !(await ownerDone(h.owner))) return false;
-    const took = await swap(h.sha); // atomic: only one of two reclaimers of the same stale lock wins
-    if (!took) return false;
+    const took = await swap(h.sha); // fast-forward only; confirm() catches GitHub answering two racing swaps both with success
+    if (!took || !(await confirm(took, h.sha, null))) return false;
     mine = took;
     return true;
   }

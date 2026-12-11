@@ -165,7 +165,7 @@ function fakeGitHub() {
 const { db, handler } = fakeGitHub();
 globalThis.fetch = handler;
 Object.assign(process.env, {
-  GITHUB_REPOSITORY: "o/r", ORCH_LOCK_POLL_MS: "5", BOT_PAT: "pat", READ_TOKEN: "ro", GITHUB_RUN_ID: "9", GITHUB_SERVER_URL: "https://gh",
+  GITHUB_REPOSITORY: "o/r", ORCH_LOCK_POLL_MS: "5", ORCH_LOCK_SETTLE_MS: "0", BOT_PAT: "pat", READ_TOKEN: "ro", GITHUB_RUN_ID: "9", GITHUB_SERVER_URL: "https://gh",
   ORCH_RETRY_WAITS_MS: "0,0,0",
 });
 delete process.env.GITHUB_OUTPUT;
@@ -1794,6 +1794,44 @@ test("S7: two lanes passing at the same moment both count, and the next step sta
     assert.deepEqual(Object.keys(state(n).lanes), ["3"]);
     assert.equal(workDispatches(n).filter((d) => d === "implement:3").length, 1, "step 3 dispatched once");
     assert.match(db.commits[db.refs[`orch-lock/run-${n}`]].message, /^orch-lock-free /, "run lock released");
+    db.issues[n].state = "closed";
+  });
+});
+
+test("2.23.6: a lane's PR record overwritten by a racing save is written again at once (no 15-minute stall until R6)", async () => {
+  // sandbox #52: both lanes saved at the same moment, lane 1's 'reviewing / PR' record was overwritten by lane 2's save
+  // (same rev), so PR #54 got no review until the patrol's R6 found it 21 minutes later.
+  await withSwitches({ ORCH_PARALLEL: "2" }, async () => {
+    const issue = db.newIssue(lanePlan());
+    const n = issue.number;
+    await go(issue);
+    db.refs[C.stepBranch(n, 1)] = hx("1f").slice(0, 40);
+    const real = globalThis.fetch;
+    let dropped = 0;
+    globalThis.fetch = async (url, opts = {}) => {
+      const before = db.issues[n]?.body;
+      const res = await real(url, opts);
+      if (!dropped && opts.method === "PATCH" && new URL(String(url)).pathname.endsWith(`/issues/${n}`) &&
+          /"1":\{"status":"reviewing"/.test(JSON.parse(opts.body).body ?? "")) {
+        dropped++;
+        const old = C.readState(before), rev = C.readState(db.issues[n].body).rev;
+        db.issues[n].body = before.replace(C.stateMarker(old), C.stateMarker({ ...old, rev }));   // the other lane's write, same rev
+      }
+      return res;
+    };
+    const saved = process.env.ORCH_READ_WAIT_MS;
+    process.env.ORCH_READ_WAIT_MS = "0";
+    try { await publish(n, "implement", 1); } finally {
+      globalThis.fetch = real;
+      if (saved === undefined) delete process.env.ORCH_READ_WAIT_MS; else process.env.ORCH_READ_WAIT_MS = saved;
+    }
+    assert.equal(dropped, 1, "the racing overwrite happened");
+    const pr = Object.values(db.issues).find((i) => i.pull_request && C.parsePrMarker(i.body)?.issue === n && C.parsePrMarker(i.body)?.step === 1);
+    assert.ok(pr, "step 1 PR opened");
+    assert.equal(laneOf(n, 1).status, "reviewing", "the lost record is written again");
+    assert.equal(laneOf(n, 1).pr, pr.number);
+    assert.equal(laneOf(n, 2).status, "implementing", "the other lane is untouched");
+    assert.equal(db.comments[n].filter((c) => c.body.includes(`PR #${pr.number}을 열었습니다`)).length, 1, "one notice, not two");
     db.issues[n].state = "closed";
   });
 });
