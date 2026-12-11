@@ -9,6 +9,7 @@ import path from "node:path";
 import crypto from "node:crypto";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { projectCaller, calleesOf } from "./engine-callers.mjs";
+import { globRe } from "./orch/doc-sync.mjs";
 
 const HUB_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const ENGINE_BODY = "engine-"; // 엔진 본문(재사용 워크플로) 파일 이름 앞부분 — 허브에만 있다(2.16.0)
@@ -46,6 +47,42 @@ export function diffDirs(refDir, dir) {
 }
 
 const readJson = (p) => { try { return { ok: true, v: JSON.parse(read(p)) }; } catch (e) { return { ok: false, err: exists(p) ? "JSON 형식 오류" : "없음" }; } };
+
+/**
+ * 화면 테스트 스크립트가 문자열로 가리키는 저장소 파일(실제로 있는 것만) 중 screensSkipPaths에 걸리는 것.
+ * './x'·'../../docs/a.md'는 스크립트 위치 기준, 'docs/a.md'는 저장소 기준으로 푼다.
+ * @returns {{ skip: string[], reads: number, bad: {file:string, by:string, glob:string}[] }}
+ */
+export function screensSkipReads(dir, screensDir = "scripts/screens") {
+  let skip = [];
+  try { skip = JSON.parse(read(path.join(dir, "docs/impact-map.json"))).screensSkipPaths ?? []; } catch { /* 없음 */ }
+  if (!Array.isArray(skip) || !skip.length) return { skip: [], reads: 0, bad: [] };
+  const reads = new Map();
+  const CODE = /\.(m?[jt]s|cjs)$/;
+  // 화면 스크립트가 가리키는 파일은 모두, 그 스크립트가 import하는 코드는 import를 따라가며(그 코드가 읽는 데이터 파일은 빼고) 본다.
+  const own = listFiles(path.join(dir, screensDir)).filter((f) => CODE.test(f)).map((f) => path.posix.join(screensDir, f.split(path.sep).join("/")));
+  const queue = [...own];
+  const seen = new Set(queue);
+  const LIT = /['"`]([^'"`\s$]*\/[^'"`\s$]*\.[A-Za-z0-9]+)['"`]/g;
+  const IMP = /(?:\bfrom\s*|\bimport\s*\(\s*|\bimport\s+)['"`]([^'"`\s$]+\.[A-Za-z0-9]+)['"`]/g;
+  while (queue.length) {
+    const rel = queue.shift();
+    for (const m of read(path.join(dir, rel)).matchAll(own.includes(rel) ? LIT : IMP)) {
+      const lit = m[1];
+      if (/^[a-z]+:\/\//i.test(lit)) continue;
+      const file = lit.startsWith(".") ? path.posix.normalize(path.posix.join(path.posix.dirname(rel), lit)) : path.posix.normalize(lit);
+      if (file.startsWith("..") || !exists(path.join(dir, file)) || fs.statSync(path.join(dir, file)).isDirectory()) continue;
+      if (!reads.has(file)) reads.set(file, rel);
+      if (CODE.test(file) && !seen.has(file)) { seen.add(file); queue.push(file); }
+    }
+  }
+  const bad = [];
+  for (const [file, by] of reads) {
+    const glob = skip.find((g) => globRe(g).test(file));
+    if (glob) bad.push({ file, by, glob });
+  }
+  return { skip, reads: reads.size, bad };
+}
 
 /**
  * 한 프로젝트 점검.
@@ -169,6 +206,15 @@ export function checkProject(proj, dir, registry, hubRoot = HUB_ROOT) {
       const docsMissing = ["PRODUCT.md", "DESIGN.md"].filter((f) => !exists(path.join(dir, f)));
       add("U1 디자인", docsMissing.length ? "WARN" : "OK", docsMissing.length ? `기준 문서 ${docsMissing.join("·")} 아직 없음 — 다음 화면 계획 첫 스텝에서 작성` : "Impeccable + PRODUCT·DESIGN");
     }
+  }
+
+  // U2 화면 테스트 건너뛰기 (2026-12-11): 화면 테스트 스크립트(scripts/screens/)가 읽는 저장소 파일이 screensSkipPaths에 걸리면
+  // 그 파일만 바뀐 PR이 화면 테스트 없이 통과한다(대시보드 #165: docs/**가 api-ingest.mjs가 읽는 docs/INGEST_V2.md를 덮음).
+  const skipFiles = screensSkipReads(dir);
+  if (skipFiles.skip.length) {
+    add("U2 화면 건너뛰기", skipFiles.bad.length ? "FAIL" : "OK", skipFiles.bad.length
+      ? `화면 테스트가 읽는데 screensSkipPaths에 걸린 파일: ${skipFiles.bad.map((b) => `${b.file}(${b.by}, ${b.glob})`).join(", ")} — docs/impact-map.json에서 그 파일이 빠지게 고침`
+      : `화면 테스트가 읽는 파일 ${skipFiles.reads}개 모두 건너뛰지 않음`);
   }
 
   // C1 연결 판정 기록 (NEW_PROJECT.md 1장 '연결 판정')

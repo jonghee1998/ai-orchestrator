@@ -181,17 +181,17 @@ _작성: 2026-12-11 PM(Claude). 근거: 구조 진단 문서(2026-12-11), 회고
 
 ## PR7 — 엔진 2.23.0 "스텝 동시 실행" (S7, 마지막)
 
-계획 스텝에 `paths`(건드릴 경로)와 `after`(선행 스텝)를 적을 수 있게 하고, 경로가 겹치지 않고 선행이 끝난 스텝은 동시에 구현·검수한다. 같은 통합 브랜치에 차례로 합치고, 합칠 때 충돌하면 그 스텝만 main 대신 통합 브랜치 기준으로 다시 구현한다. `paths`가 없으면 지금처럼 순서대로. 동시 수는 저장소 변수 `ORCH_PARALLEL`(기본 2).
+계획 스텝에 `paths`(건드릴 경로)와 `needs`(선행 스텝 id)를 적을 수 있게 하고, 경로가 겹치지 않고 선행이 끝난 스텝은 동시에 구현·검수한다. 같은 통합 브랜치에 차례로 합치고, 합칠 때 충돌하면 그 스텝만 main 대신 통합 브랜치 기준으로 다시 구현한다. `paths`가 없으면 지금처럼 순서대로. 동시 수는 저장소 변수 `ORCH_PARALLEL`(기본 1=끔, 최대 4 — 2.23.3에서 기본으로 켜짐, 아래 '2.23.3 동시 실행 기본 켜기' 참고).
 
 ## 사용자 결정이 필요한 것 (멈춤)
 
-- **13번**: 공개 저장소의 소유자 토큰(BOT_PAT) 교체와 저장소 공개/비공개 전환. 저장소별 fine-grained PAT(또는 GitHub App) 권한표·교체 순서 문서는 준비하고, 토큰 발급·Secret 교체·공개 설정 변경은 사용자가 정한다. 퀀트를 비공개로 돌리면 Actions 무료 분(월 2,000분)이 걸린다.
+- **13번**: 공개 저장소의 소유자 토큰(BOT_PAT) 교체와 저장소 공개/비공개 전환. 저장소별 fine-grained PAT(또는 GitHub App) 권한표·교체 순서 문서는 준비하고, 토큰 발급·Secret 교체·공개 설정 변경은 사용자가 정한다. 퀀트를 비공개로 돌리면 Actions 사용량 과금이 달라질 수 있다(플랜별 포함 사용량·적용 조건은 GitHub Actions 과금 안내에서 확인). 권한표·교체 순서 문서: [BOT_PAT.md](BOT_PAT.md) (준비 완료).
 - orch-sandbox 보관(archive)은 하지 않는다. 카나리로 쓴다.
 
 ## 완료 기준
 
 - 각 PR: CI(test·doc-sync) 통과, Codex(불가 시 Opus) 검수 지적 없음, 패치노트·매뉴얼·인수인계 갱신.
-- 전체: `check-projects` E1·E2 FAIL 0, 퀀트 중단 run 재개, PM_HANDOFF 다음 할 일 4~7(PR-A~C) 정리.
+- 전체: `check-projects` E1·E2 FAIL 0, 퀀트 중단 run 재개, PM_HANDOFF 다음 할 일 4~7(PR-A~C) 정리(완료: 2.17.0 Codex 잠금으로 대체, 인수인계·설계 문서 정리).
 
 ## 2.23.3 동시 실행 기본 켜기 (2026-12-11)
 
@@ -199,3 +199,9 @@ _작성: 2026-12-11 PM(Claude). 근거: 구조 진단 문서(2026-12-11), 회고
 - 새 프로젝트는 동시 실행 설정이 필요 없다(NEW_PROJECT 8번에서 뺌).
 - 카나리 시험 계획을 경로가 다른 두 스텝(`needs: []`)으로 바꿔 매 엔진이 동시 실행까지 거친 뒤에만 `engine-stable`이 된다. 시험장 run이 동시 실행(`parallel`≥2) 없이 끝나면 통과가 아니다.
 - 재발 방지: `core.test` 기본값 2·끄는 값, `flow.test` 변수 없이 레인·`1`이면 순차·끝까지 `parallel` 유지, `canary.test` 시험 계획이 기본값으로 동시 실행되는지·동시 실행 없이 끝나면 실패.
+
+## 화면 테스트 건너뛰기 점검 U2 (2026-12-11)
+
+- 대시보드 전환 PR(#165)의 `screensSkipPaths`가 `docs/**`였는데 화면 테스트 `scripts/screens/api-ingest.mjs`가 `docs/INGEST_V2.md`를 읽었다. 그 문서만 바뀐 PR은 화면 테스트 없이 통과할 수 있었다(대시보드 #168에서 고침).
+- 같은 점검을 허브에 돌리니 허브 `scripts/screens/fixtures.mjs`가 import하는 `scripts/orch/core.mjs`·`plan-review.mjs`·`idea-review.mjs`(와 그 import `reconcile.mjs`·`github.mjs`)가 `scripts/orch/**`에 걸려 있었다. 허브 목록을 엔진 파일 하나씩으로 바꾸고 이 다섯 개는 뺐다.
+- 재발 방지: `check-projects` U2 — `scripts/screens/`의 스크립트가 문자열로 가리키는 저장소 파일과, import를 따라간 코드 파일이 `screensSkipPaths`에 걸리면 ❌. 테스트 `check-projects.test`(걸리면 FAIL·빼면 통과·URL과 없는 파일은 세지 않음), 허브 자신 점검 테스트.

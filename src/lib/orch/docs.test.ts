@@ -325,31 +325,55 @@ test("docs N: 연결 판정 정적 점검은 C1 제외, C1은 기록 후 최종 
   assert.ok(m[0].includes("❌는 그 세션의 첫 일입니다"), "0장 기존 문장 유지");
 });
 
-test("docs O: PM_HANDOFF 다음 할 일에 엔진 대기열 PR-A·B·C와 범위 밖 후속이 설계 문서 링크와 함께 있음", () => {
-  const sec = section(read("docs/PM_HANDOFF.md"), "## 다음 할 일", "## ");
-  assert.ok(sec, "PM_HANDOFF '## 다음 할 일' 절을 찾지 못함");
-  const plan = read("docs/ENGINE_QUEUE_PLAN.md");
-  const ls = lines(sec);
-  const cases: Array<[string, string, string]> = [
-    ["PR-A", "#b-pr-a-plan-review-분리", "## (B) PR-A plan-review 분리"],
-    ["PR-B", "#c-pr-b-claude-work-fix-분리", "## (C) PR-B claude-work fix 분리"],
-    ["PR-C", "#d-pr-c-cancelled-자동-재시도", "## (D) PR-C cancelled 자동 재시도"],
-  ];
-  for (const [name, anchor, heading] of cases) {
-    const i = ls.findIndex((l) => l.includes(`보호 경로·PM PR: ${name} `));
-    assert.ok(i >= 0, `${name} 항목 없음`);
-    const item = `${ls[i]}\n${ls[i + 1] ?? ""}`;
-    assert.ok(item.includes(`ENGINE_QUEUE_PLAN.md${anchor}`), `${name} 설계 문서 링크 없음`);
-    assert.ok(plan.includes(`\n${heading}\n`), `${name} 링크 대상 제목이 설계 문서에 없음`);
-    assert.ok(item.includes("Codex(불가 시 Opus) 독립 검수 지적 없음") && item.includes("doc-sync"), `${name} 반영 조건 없음`);
-    for (const f of ["VERSION", "ORCH_MANUAL", "NEW_PROJECT", "PM_HANDOFF", "patchnotes"]) {
-      assert.ok(item.includes(f), `${name} 함께 바꿀 파일 ${f} 없음`);
-    }
+test("docs O: 엔진 대기열 PR-A~C는 2.17.0 Codex 잠금으로 대체 완료 — 인수인계 다음 할 일에 남지 않고 설계 문서에 종료 표시", () => {
+  const handoff = read("docs/PM_HANDOFF.md");
+  // (a) 다음 할 일에 PR-A~C·orch-usage·범위 밖 후속이 남지 않음
+  const next = section(handoff, "## 다음 할 일", "## ");
+  assert.ok(next, "PM_HANDOFF '## 다음 할 일' 절을 찾지 못함");
+  for (const w of ["PR-A", "PR-B", "PR-C", "orch-usage", "후속(이번 보장 범위 밖)"]) {
+    assert.ok(!next.includes(w), `다음 할 일에 '${w}'가 남아 있음`);
   }
-  const later = ls.filter((l) => l.includes("후속(이번 보장 범위 밖)"));
-  assert.equal(later.length, 1, "범위 밖 후속 항목은 정확히 1개");
-  assert.ok(later[0].includes("ENGINE_QUEUE_PLAN.md#a-대기열-정책과-보장-범위"), "후속 항목 A절 링크 없음");
-  assert.ok(plan.includes("\n## (A) 대기열 정책과 보장 범위\n"), "A절 제목이 설계 문서에 없음");
+  // (b) 현재 상태에 대체 완료 줄이 정확히 1개
+  const cur = section(handoff, "## 현재 상태", "## ");
+  assert.ok(cur, "PM_HANDOFF '## 현재 상태' 절을 찾지 못함");
+  const done = lines(cur).filter((l) => l.startsWith("- 엔진 대기열 PR-A~C: "));
+  assert.equal(done.length, 1, `'- 엔진 대기열 PR-A~C: ' 줄은 정확히 1개 (현재 ${done.length})`);
+  for (const w of ["2.17.0", "#475", "refs/orch-lock/codex", "ENGINE_QUEUE_PLAN.md"]) {
+    assert.ok(done[0].includes(w), `대체 완료 줄에 '${w}' 없음`);
+  }
+  // (c) 설계 문서 첫 (A)절 앞에 종료 표시 1개
+  const plan = read("docs/ENGINE_QUEUE_PLAN.md");
+  const pl = lines(plan);
+  const a = pl.findIndex((l) => l.startsWith("## (A)"));
+  assert.ok(a >= 0, "설계 문서에 '## (A)' 절 없음");
+  const status = pl.slice(0, a).filter((l) => l.startsWith("> 상태: 종료"));
+  assert.equal(status.length, 1, `(A)절 앞 '> 상태: 종료' 줄은 정확히 1개 (현재 ${status.length})`);
+  for (const w of ["2.17.0", "#475", "refs/orch-lock/codex"]) {
+    assert.ok(status[0].includes(w), `종료 표시 줄에 '${w}' 없음`);
+  }
+  // (d) (A)~(D) 제목은 기록으로 그대로
+  for (const h of ["## (A) 대기열 정책과 보장 범위", "## (B) PR-A plan-review 분리", "## (C) PR-B claude-work fix 분리", "## (D) PR-C cancelled 자동 재시도"]) {
+    assert.ok(plan.includes(`\n${h}\n`), `설계 문서 제목 없음: ${h}`);
+  }
+  // (e) (F)절: retro 사실 정정 + 종료 기록 표시
+  const f = section(plan, "## (F)", "## ");
+  assert.ok(f, "설계 문서 (F)절을 찾지 못함");
+  assert.ok(!f.includes("retro`의 Codex 잡도 orch-usage"), "(F)절에 retro가 orch-usage를 쓴다는 옛 문구가 남아 있음");
+  assert.ok(lines(f).some((l) => l.startsWith("> 종료된 계획의 기록")), "(F)절에 '> 종료된 계획의 기록' 줄 없음");
+  // (f) IMPROVE PR7 본문이 실제 구현(needs, ORCH_PARALLEL 기본 1)과 같음
+  const pr7 = section(read("docs/IMPROVE_2026-12.md"), "## PR7", "## ");
+  assert.ok(pr7, "IMPROVE_2026-12.md '## PR7' 절을 찾지 못함");
+  assert.ok(!pr7.includes("`after`") && !pr7.includes("기본 2"), "PR7 절에 `after` 또는 '기본 2'가 남아 있음");
+  assert.ok(pr7.includes("`needs`") && pr7.includes("기본 1"), "PR7 절에 `needs`·'기본 1' 없음");
+  // (g) ORCH_MANUAL 6장 Codex 잠금 줄은 종료된 설계 기록으로 링크
+  const ch6 = section(read("docs/ORCH_MANUAL.md"), "## 6.", "## ");
+  assert.ok(ch6, "ORCH_MANUAL 6장을 찾지 못함");
+  const lock = lines(ch6).filter((l) => l.includes("Codex 잠금(엔진 2.17.0)"));
+  assert.ok(lock.length >= 1, "6장에 'Codex 잠금(엔진 2.17.0)' 줄 없음");
+  for (const l of lock) {
+    assert.ok(!l.includes("남은 과제"), "Codex 잠금 줄에 '남은 과제'가 남아 있음");
+    assert.ok(l.includes("종료된 설계 기록") && l.includes("ENGINE_QUEUE_PLAN.md"), "Codex 잠금 줄에 종료된 설계 기록 링크 없음");
+  }
 });
 
 const GEN_ENGINE = "<!-- gen:engine-version -->";
@@ -587,4 +611,93 @@ test("docs U: roadmap 0.5 note 워크플로 수 = docs/projects.json engine 목�
     assert.ok(noteStr.includes("선택 deploy"), "note 에 '선택 deploy' 없음");
   }
   assert.ok(noteStr.includes("+ ci"), "note 에 '+ ci' 없음");
+});
+
+test("docs W: BOT_PAT.md 사용처 표 = secrets.BOT_PAT 쓰는 워크플로, 시험장 권한 행, 매뉴얼·점검표 링크, 비밀값 없음", () => {
+  const botPat = fs.existsSync(path.join(ROOT, "docs/BOT_PAT.md")) ? read("docs/BOT_PAT.md") : "";
+  assert.ok(botPat, "docs/BOT_PAT.md 없음");
+
+  // (a) 사용처 표 = 실제로 secrets.BOT_PAT 를 쓰는 워크플로
+  const wfDir = path.join(ROOT, ".github/workflows");
+  const actual = fs.readdirSync(wfDir)
+    .filter((f) => f.endsWith(".yml") && fs.readFileSync(path.join(wfDir, f), "utf8").includes("secrets.BOT_PAT"))
+    .sort();
+  assert.ok(actual.length > 0, "secrets.BOT_PAT 를 쓰는 워크플로가 하나도 없음(검사 대상이 비어 있음)");
+  const s1 = section(botPat, "## 1.", "## ");
+  assert.ok(s1, "BOT_PAT.md 에 '## 1.' 절 없음");
+  // 표의 첫 번째 열(워크플로 칸)에서만 이름을 뽑는다 — 다른 칸(설명)에 나오는 이름은 세지 않는다
+  const tableRows = lines(s1).filter((l) => l.startsWith("|"));
+  assert.ok(tableRows.length >= 3, "BOT_PAT.md 1절에 사용처 표 없음");
+  const firstCells = tableRows.slice(2).map((l) => l.split("|")[1].trim());
+  const badCells = firstCells.filter((c) => !/^`[\w.-]+\.yml`$/.test(c));
+  assert.deepEqual(badCells, [], "1절 표 첫 열은 백틱으로 감싼 워크플로 파일 이름 하나여야 함");
+  const listedAll = firstCells.map((c) => c.slice(1, -1));
+  const dup = listedAll.filter((f, i) => listedAll.indexOf(f) !== i);
+  assert.deepEqual(dup, [], `1절 표에 같은 워크플로 행이 두 번 있음: ${dup.join(", ")}`);
+  const listed = [...new Set(listedAll)].sort();
+  const missing = actual.filter((f) => !listed.includes(f));
+  const stale = listed.filter((f) => !actual.includes(f));
+  assert.deepEqual({ missing, stale }, { missing: [], stale: [] }, `BOT_PAT.md 1절 표가 실제와 다름 — 빠짐: ${missing.join(", ") || "없음"} / 남음: ${stale.join(", ") || "없음"}`);
+
+  // (a-2) 행별 내용: 같은 행의 '하는 일'·'필요한 권한' 칸을 실제 호출과 대조한다(파일명만 맞고 권한이 빠진 행을 잡는다)
+  const rowOf = (wf: string) => {
+    const r = tableRows.slice(2).find((l) => l.split("|")[1].trim() === `\`${wf}\``);
+    assert.ok(r, `1절 표에 ${wf} 행 없음`);
+    const cells = r.split("|").map((c) => c.trim());
+    return { does: cells[2] ?? "", perms: cells[3] ?? "" };
+  };
+  // pm-unblock.mjs prepare: BOT_PAT 으로 /pulls/{pr}/comments(인라인 리뷰 댓글)를 읽고, 오류는 빈 목록으로 삼킨다
+  const unblockSrc = read("scripts/orch/pm-unblock.mjs");
+  assert.ok(/client\(env\.BOT_PAT/.test(unblockSrc) && unblockSrc.includes("/pulls/${prNum}/comments"), "pm-unblock.mjs 가 BOT_PAT 으로 PR 인라인 댓글을 읽지 않음 — 이 단언의 전제가 바뀜");
+  const unblock = rowOf("engine-pm-unblock.yml");
+  assert.ok(unblock.does.includes("PR 인라인 리뷰 댓글 조회"), "engine-pm-unblock.yml 행 '하는 일'에 'PR 인라인 리뷰 댓글 조회' 없음");
+  assert.ok(unblock.perms.includes("Pull requests 읽기"), "engine-pm-unblock.yml 행 권한에 'Pull requests 읽기' 없음");
+  assert.ok(!unblock.perms.includes("Pull requests 읽기·쓰기"), "engine-pm-unblock.yml 행은 PR을 읽기만 함 — 'Pull requests 읽기·쓰기'로 넓히지 않음");
+  // codex-lock.mjs: BOT_PAT 으로 /actions/runs/{id} 를 읽어 묵은 잠금 회수 여부를 정한다 → Codex 잠금을 쓰는 워크플로 행은 Actions 읽기
+  const lockSrc = read("scripts/orch/codex-lock.mjs");
+  assert.ok(lockSrc.includes("/actions/runs/${owner}") && lockSrc.includes("process.env.BOT_PAT"), "codex-lock.mjs 가 BOT_PAT 으로 Actions run 을 읽지 않음 — 이 단언의 전제가 바뀜");
+  const lockUsers = actual.filter((f) => fs.readFileSync(path.join(wfDir, f), "utf8").includes("codex-lock.mjs"));
+  assert.ok(lockUsers.length > 0, "codex-lock.mjs 를 부르는 워크플로가 없음(검사 대상이 비어 있음)");
+  // 호출 파일 행('엔진 본문과 같음')은 같은 이름의 engine-*.yml 행 권한으로 본다
+  const permsOf = (f: string) => { const p = rowOf(f).perms; return p === "엔진 본문과 같음" ? rowOf(`engine-${f}`).perms : p; };
+  const noActions = lockUsers.filter((f) => !permsOf(f).includes("Actions 읽기"));
+  assert.deepEqual(noActions, [], `Codex 잠금을 쓰는 워크플로 행 권한에 'Actions 읽기' 없음: ${noActions.join(", ")}`);
+
+  // (b) 권한표: 시험장 행 + 권한 출처 구분(직접 사용 / 발급 공통 / 시험장 자체)
+  const s2 = section(botPat, "## 2.", "## ");
+  assert.ok(s2, "BOT_PAT.md 에 '## 2.' 절 없음");
+  assert.ok(lines(s2).filter((l) => l.startsWith("|") && l.includes("orch-sandbox")).length >= 1, "2절 표에 orch-sandbox 행 없음");
+  for (const w of ["직접", "공통", "자체"]) assert.ok(s2.includes(w), `2절에 '${w}' 구분 문구 없음`);
+
+  // (c) 교체 순서: 되돌리기·검증 대기·폐기 보류, 큐 등록 시각, 저장소별 Actions run 조회 200(공개 실행만으로는 증명 안 됨)
+  const s3 = section(botPat, "## 3.", "## ");
+  assert.ok(s3, "BOT_PAT.md 에 '## 3.' 절 없음");
+  for (const w of ["https://github.com/settings/personal-access-tokens", "검증 대기", "폐기", "큐에 등록", "/actions/runs/{id}", "200", "비공개"]) assert.ok(s3.includes(w), `3절에 '${w}' 없음`);
+
+  // (d) 토큰 접두사 없음 — 접두사는 조각을 이어 만들어 이 파일에도 한 덩어리로 나오지 않게 한다
+  const banned = [["gh", "p_"].join(""), ["github", "_pat_"].join(""), ["s", "k-"].join("")];
+  for (const b of banned) assert.ok(!botPat.includes(b), `BOT_PAT.md 에 토큰 접두사가 있음 (${b.length}자)`);
+
+  // (e) 매뉴얼 8장 BOT_PAT 행 · 11장 카나리 줄 (발급 권한에 Actions 읽기 포함)
+  const manual = read("docs/ORCH_MANUAL.md");
+  const m8 = section(manual, "## 8.", "## ");
+  assert.ok(m8, "ORCH_MANUAL 8장 없음");
+  const rows = lines(m8).filter((l) => l.startsWith("| `BOT_PAT` |"));
+  assert.equal(rows.length, 1, "8장 BOT_PAT 행이 정확히 1개여야 함");
+  for (const w of ["BOT_PAT.md", "orch-sandbox", "Actions 읽기"]) assert.ok(rows[0].includes(w), `8장 BOT_PAT 행에 '${w}' 없음`);
+  const m11 = section(manual, "## 11.", "## ");
+  assert.ok(m11, "ORCH_MANUAL 11장 없음");
+  const canary = lines(m11).filter((l) => l.includes("카나리: 허브 main"));
+  assert.equal(canary.length, 1, "11장 카나리 줄이 정확히 1개여야 함");
+  for (const w of ["BOT_PAT.md", "Actions 읽기"]) assert.ok(canary[0].includes(w), `11장 카나리 줄에 '${w}' 없음`);
+  assert.ok(!canary[0].includes("시험장 Contents·Issues·Pull requests 읽기·쓰기가 필요합니다"), "11장 카나리 줄에 직접 사용·발급 권한을 섞은 옛 문장이 남음");
+
+  // (f) 보안 점검표
+  const sec = lines(read("docs/SECURITY_CHECKLIST.md")).filter((l) => l.includes("BOT_PAT 권한 범위"));
+  assert.equal(sec.length, 1, "SECURITY_CHECKLIST 'BOT_PAT 권한 범위' 행이 정확히 1개여야 함");
+  assert.ok(sec[0].includes("BOT_PAT.md"), "SECURITY_CHECKLIST 'BOT_PAT 권한 범위' 행에 BOT_PAT.md 링크 없음");
+
+  // (g) 정액 무료 분 단정 없음
+  assert.ok(!read("docs/IMPROVE_2026-12.md").includes("무료 분(월 2,000분)"), "IMPROVE_2026-12.md 에 '무료 분(월 2,000분)' 단정이 남음");
+  assert.ok(!botPat.includes("2,000"), "BOT_PAT.md 에 정액 한도 숫자(2,000)가 있음");
 });
