@@ -176,7 +176,7 @@ test("잠자는 wait.yml을 다시 부르지 않음(2.21.0)", () => {
 
 test("cron은 정해진 워크플로에만(순찰이 타이머를 맡음)", () => {
   const wfDir = path.join(HUB, ".github/workflows");
-  const allowed = new Set(["orchestrator.yml", "usage.yml", "retro.yml", "canary.yml", "codex-keepalive.yml", "keeper.yml"]);   // keeper: 매시 다시 띄우기만(2.26.0)   // pm-merge는 2.22.0부터 순찰 G3
+  const allowed = new Set(["orchestrator.yml", "usage.yml", "retro.yml", "canary.yml", "codex-keepalive.yml", "keeper.yml", "health.yml"]);   // keeper: 매시 다시 띄우기만(2.26.0), health: 매일 아침 받침(2.47.0)   // pm-merge는 2.22.0부터 순찰 G3
   for (const f of fs.readdirSync(wfDir).filter((x) => x.endsWith(".yml"))) {
     if (/\n  schedule:/.test(fs.readFileSync(path.join(wfDir, f), "utf8"))) assert.ok(allowed.has(f), `${f}: 새 cron — 순찰 규칙(reconcile.mjs)으로`);
   }

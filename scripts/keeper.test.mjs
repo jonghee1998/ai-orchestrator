@@ -20,7 +20,7 @@ test("20분마다 순찰·카나리, 3시간마다 회고 따라잡기, 6시간 
   assert.equal(TICK_MIN * RETRO_EVERY, 180);
   assert.ok(RUN_FOR_MIN + 10 <= 355, "잡 시간 한도(355분) 전에 다음 지킴이를 부를 시간이 남음");
   const t0 = tickActions(0, ["a/b"]), t1 = tickActions(1, ["a/b"]);
-  assert.deepEqual(t0.map((a) => a.repo ?? a.file), ["a/b", "canary.yml", "retro.yml"]);
+  assert.deepEqual(t0.map((a) => a.repo ?? a.file), ["a/b", "canary.yml", "retro.yml", "health.yml"]);
   assert.deepEqual(t1.map((a) => a.repo ?? a.file), ["a/b", "canary.yml"]);
 });
 

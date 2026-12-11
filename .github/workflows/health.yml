@@ -1,0 +1,41 @@
+# 매일 건강검진 (허브 전용, 상황판 2.47.0). 등록된 모든 프로젝트의 열린 알림·지난 24시간 순찰 횟수·오래 멈춘 계획·실행 실패·
+# 순찰 지킴이를 읽기만 해서 [health] Issue 하나에 적고, 고칠 것이 생기면 주인에게 알린다. 본문: scripts/health.mjs.
+# 지킴이(keeper.yml)가 3시간마다 부르고, 매일 08:29 KST cron이 받친다(GitHub이 cron을 건너뛸 수 있어서).
+name: health
+
+on:
+  schedule:
+    - cron: "29 23 * * *"             # 매일 08:29 KST
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: orch-health
+  cancel-in-progress: false
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      issues: write    # [health] Issue 하나와 주인 알림 댓글
+      actions: read    # 순찰·실패·지킴이 실행 기록
+    steps:
+      - uses: actions/checkout@v4
+        # .github/workflows: 호출 파일 비교 기준(health.mjs main이 디스크에서 읽음).
+        # sparse-checkout은 '|' 블록이라 '#'도 경로 글자가 됨 — 목록 줄에는 경로만(sparse-paths.test가 막음)
+        with:
+          sparse-checkout: |
+            scripts
+            docs/projects.json
+            .github/workflows
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Health check
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          ORCH_PAUSED: ${{ vars.ORCH_PAUSED }}
+        run: node scripts/health.mjs

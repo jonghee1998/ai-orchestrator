@@ -1,0 +1,193 @@
+// 매일 건강검진(2.47.0). 2026-12 퀀트: 순찰 1~3번/일·같은 이유로 계획 10개 멈춤을 주 1회 회고 말고는 아무도 몰랐던 일의 재발 방지.
+import assert from "node:assert/strict";
+import test from "node:test";
+import fs from "node:fs";
+import { judgeRepo, overall, countRuns, decideNotify, reportBody, notifyBody, checkRepo, publish, readState, kstDay, callerDrift, HEALTH_LABEL } from "./health.mjs";
+
+const NOW = Date.parse("2026-12-12T00:30:00Z");   // 09:30 KST
+
+test("judgeRepo: open alerts, low patrol (not paused, not recovering) and keeper off are red; old blocked plans and 3+ failures are yellow; quiet repo is green", () => {
+  assert.equal(judgeRepo({ repo: "o/a", alerts: [], patrol: 70, blocked: [], fails: [] }).level, "green");
+  const q = judgeRepo({ repo: "o/q", alerts: [{ title: "[알림] 같은 이유로 또 멈춤", url: "u" }], patrol: 2, blocked: [{ number: 361, url: "b", title: "t" }], fails: [{ name: "claude-review", count: 4 }] });
+  assert.equal(q.level, "red");
+  assert.deepEqual(q.items.map((i) => i.level), ["red", "red", "yellow", "yellow"]);
+  assert.match(q.items[1].text, /순찰 2\/72회/);
+  assert.equal(judgeRepo({ repo: "o/a", patrol: 36 }).level, "green", "half is enough");
+  assert.equal(judgeRepo({ repo: "o/a", patrol: 35 }).level, "red");
+  assert.equal(judgeRepo({ repo: "o/a", fails: [{ name: "ci", count: 2 }] }).level, "green");
+  assert.equal(judgeRepo({ repo: "o/a", fails: [{ name: "ci", count: 2 }, { name: "x", count: 1 }] }).level, "yellow");
+  assert.equal(judgeRepo({ repo: "o/h", patrol: 72, keeper: "off" }).level, "red");
+  assert.equal(judgeRepo({ repo: "o/h", patrol: 72, keeper: "paused" }).level, "yellow");
+  assert.equal(judgeRepo({ repo: "o/a", error: "403" }).level, "yellow", "a read error is shown, not hidden as green");
+  // #510 검수: 일시정지 중 순찰 부족은 🟡(멘션 없음), 최근 6시간이 절반 이상이면 회복 중 🟡, 최근도 적으면 🔴
+  const pz = judgeRepo({ repo: "o/a", patrol: 2, patrolRecent: 0, paused: true });
+  assert.equal(pz.level, "yellow"); assert.match(pz.items[0].text, /일시정지 중이라 순찰이 적음/);
+  assert.equal(decideNotify(null, overall([pz]), NOW), null, "paused never pings the owner");
+  const rec = judgeRepo({ repo: "o/a", patrol: 20, patrolRecent: 9 });
+  assert.equal(rec.level, "yellow"); assert.match(rec.items[0].text, /최근 6시간은 9\/18회 — 회복 중/);
+  assert.equal(judgeRepo({ repo: "o/a", patrol: 20, patrolRecent: 8 }).level, "red");
+  assert.equal(overall([{ level: "green" }, { level: "yellow" }]), "yellow");
+  assert.equal(overall([{ level: "yellow" }, { level: "red" }, { level: "green" }]), "red");
+});
+
+test("countRuns: patrol = orchestrator schedule + repository_dispatch in 24h; failures by workflow; duplicates and old runs dropped", () => {
+  const t = new Date(NOW - 3600_000).toISOString();
+  const runs = [
+    { id: 1, name: "orchestrator", path: ".github/workflows/orchestrator.yml", event: "schedule", conclusion: "success", created_at: t },
+    { id: 2, name: "orchestrator", path: ".github/workflows/orchestrator.yml", event: "repository_dispatch", conclusion: "success", created_at: t },
+    { id: 2, name: "orchestrator", path: ".github/workflows/orchestrator.yml", event: "repository_dispatch", conclusion: "success", created_at: t },
+    { id: 3, name: "orchestrator", path: ".github/workflows/orchestrator.yml", event: "issues", conclusion: "failure", created_at: t },
+    { id: 4, name: "ci", path: ".github/workflows/ci.yml", event: "push", conclusion: "startup_failure", created_at: t },
+    { id: 5, name: "ci", path: ".github/workflows/ci.yml", event: "push", conclusion: "timed_out", created_at: t },
+    { id: 6, name: "ci", path: ".github/workflows/ci.yml", event: "push", conclusion: "failure", created_at: new Date(NOW - 2 * 86400_000).toISOString() },
+  ];
+  assert.deepEqual(countRuns(runs, NOW - 86400_000), { patrol: 2, fails: [{ name: "ci", count: 2 }, { name: "orchestrator", count: 1 }] });
+});
+
+test("decideNotify: new red → tell; still red → once per KST day after 08:00; back to green → recovered once; yellow never pings", () => {
+  assert.equal(decideNotify(null, "red", NOW), "red");
+  assert.equal(decideNotify({ level: "green" }, "red", NOW), "red");
+  assert.equal(decideNotify({ level: "green", notifiedDay: "2026-12-10" }, "red", Date.parse("2026-12-11T20:00:00Z")), "red", "a new red at 05:00 KST is told right away");
+  assert.equal(decideNotify({ level: "red", notifiedDay: kstDay(NOW) }, "red", NOW), null);
+  assert.equal(decideNotify({ level: "red", notifiedDay: "2026-12-11" }, "red", NOW), "red", "next day, after 08:00 KST");
+  assert.equal(decideNotify({ level: "red", notifiedDay: "2026-12-11" }, "red", Date.parse("2026-12-11T20:00:00Z")), null, "05:00 KST: wait until morning");
+  assert.equal(decideNotify({ level: "red" }, "green", NOW), "recovered");
+  assert.equal(decideNotify({ level: "yellow" }, "green", NOW), null);
+  assert.equal(decideNotify({ level: "green" }, "yellow", NOW), null);
+});
+
+test("report and notice: per-project rows, owner mention lists only red items, state round-trips", () => {
+  const res = [judgeRepo({ repo: "o/quant", alerts: [{ title: "a|b", url: "u" }], patrol: 2, blocked: [{ number: 1, url: "b", title: "t" }] }), judgeRepo({ repo: "o/pd", patrol: 72 })];
+  const body = reportBody(res, NOW, { level: "red", notifiedDay: "2026-12-12" });
+  assert.match(body, /\*\*전체: 🔴 고칠 것 있음\*\*/);
+  assert.match(body, /\| quant \| 🔴 \| 🔴 열린 알림: \[a／b\]\(u\)<br>🔴 지난 24시간 순찰 2\/72회/);
+  assert.match(body, /\| pd \| 🟢 \| 이상 없음 \|/);
+  assert.deepEqual(readState(body), { level: "red", notifiedDay: "2026-12-12" });
+  const n = notifyBody("jh", "red", res);
+  assert.match(n, /^@jh 건강검진에서 고칠 것이 2개/);
+  assert.doesNotMatch(n, /멈춘 계획/, "yellow items are not in the ping");
+  assert.match(notifyBody("jh", "recovered", res), /^@jh .*🟢/);
+});
+
+function fakeGh(db) {
+  const calls = [];
+  const gh = {
+    calls,
+    all: async (p) => { calls.push(["GET", p]); const h = Object.entries(db).find(([k]) => p.startsWith(k)); if (!h) return []; if (h[1] instanceof Error) throw h[1]; return h[1]; },
+    post: async (p, b) => { calls.push(["POST", p, b]); return { number: 77 }; },
+    patch: async (p, b) => { calls.push(["PATCH", p, b]); return {}; },
+    get: async (p) => { calls.push(["GET1", p]); const v = db[p]; if (v instanceof Error) throw v; return v ?? null; },
+  };
+  return gh;
+}
+
+test("checkRepo reads alerts, old blocked plans, patrol and failures (24h), and the keeper only on the hub", async () => {
+  const old = new Date(NOW - 2 * 86400_000).toISOString(), fresh = new Date(NOW - 3600_000).toISOString();
+  const gh = fakeGh({
+    "/repos/o/q/issues": [
+      { number: 5, title: "[알림] x", html_url: "a", labels: [{ name: "orch:alert" }], updated_at: fresh },
+      { number: 361, title: "[plan] y", html_url: "p", labels: [{ name: "orch:blocked" }], updated_at: old },
+      { number: 362, title: "[plan] z", html_url: "p2", labels: [{ name: "orch:blocked" }], updated_at: fresh },
+      { number: 9, pull_request: {}, labels: [{ name: "orch:alert" }] },
+    ],
+    "/repos/o/q/actions/workflows/orchestrator.yml/runs?event=schedule": [{ id: 1, path: ".github/workflows/orchestrator.yml", event: "schedule", created_at: fresh }],
+    "/repos/o/q/actions/workflows/orchestrator.yml/runs?event=repository_dispatch": Object.assign(new Error("nf"), { status: 404 }),
+  });
+  const r = await checkRepo(gh, "o/q", NOW);
+  assert.equal(r.level, "red");
+  assert.deepEqual(r.items.map((i) => i.text.slice(0, 12)), ["열린 알림: [[알림]", "지난 24시간 순찰 1", "24시간 넘게 멈춘 계"]);
+  assert.ok(!gh.calls.some(([, p]) => p.includes("keeper.yml")), "projects don't check the keeper");
+  assert.ok(gh.calls.filter(([, p]) => p.includes("/actions/runs?status=")).length === 3);
+  assert.equal(r.items[1].level, "red", "1 patrol in 24h, 1 in 6h");
+  // 일시정지는 프로젝트 저장소의 순찰 판정에도 닿음
+  const rp = await checkRepo(gh, "o/q", NOW, { paused: true });
+  assert.ok(rp.items.some((i) => i.level === "yellow" && /일시정지 중이라 순찰이 적음/.test(i.text)), JSON.stringify(rp.items));
+  // 최근 6시간 수는 24시간 목록에서 다시 셈(오래된 순찰은 빠짐)
+  const mid = new Date(NOW - 10 * 3600_000).toISOString();
+  const recov = fakeGh({ "/repos/o/r/actions/workflows/orchestrator.yml/runs?event=schedule": [
+    ...Array.from({ length: 10 }, (_, i) => ({ id: i, path: "orchestrator.yml", event: "schedule", created_at: fresh })),
+    ...Array.from({ length: 5 }, (_, i) => ({ id: 100 + i, path: "orchestrator.yml", event: "schedule", created_at: mid })) ] });
+  const rr = await checkRepo(recov, "o/r", NOW);
+  assert.equal(rr.level, "yellow"); assert.match(rr.items[0].text, /15\/72회.*최근 6시간은 10\/18회/);
+  const hub = fakeGh({ "/repos/o/h/actions/workflows/orchestrator.yml/runs?event=schedule": Array.from({ length: 72 }, (_, i) => ({ id: i, path: "orchestrator.yml", event: "schedule", created_at: fresh })) });
+  assert.equal((await checkRepo(hub, "o/h", NOW, { hub: true })).items[0].text.startsWith("순찰 지킴이"), true);
+  const err = await checkRepo(fakeGh({ "/repos/o/x/issues": Object.assign(new Error("x"), { status: 500 }) }), "o/x", NOW);
+  assert.equal(err.level, "yellow");
+});
+
+test("publish: opens one [health] issue when not green, comments to the owner on new red, closes on recovery and whenever all green (also after yellow), no issue while green", async () => {
+  const red = [judgeRepo({ repo: "o/q", patrol: 1 })];
+  const g1 = fakeGh({});
+  assert.deepEqual(await publish(g1, "o/h", red, NOW, () => {}), { level: "red", kind: "red", number: 77 });
+  assert.ok(g1.calls.some(([m, p, b]) => m === "POST" && p === "/repos/o/h/issues" && b.labels[0] === HEALTH_LABEL));
+  assert.ok(g1.calls.some(([m, p, b]) => m === "POST" && p === "/repos/o/h/issues/77/comments" && b.body.startsWith("@o ")));
+  const body = g1.calls.find(([m, p]) => m === "POST" && p === "/repos/o/h/issues")[2].body;
+  // 같은 날 다시: 본문만 고치고 알림 없음
+  const g2 = fakeGh({ "/repos/o/h/issues": [{ number: 77, state: "open", body }] });
+  assert.equal((await publish(g2, "o/h", red, NOW + 3 * 3600_000, () => {})).kind, null);
+  assert.ok(!g2.calls.some(([, p]) => p.endsWith("/comments")));
+  // 나아짐: 한 번 알리고 닫음
+  const g3 = fakeGh({ "/repos/o/h/issues": [{ number: 77, state: "open", body }] });
+  assert.equal((await publish(g3, "o/h", [judgeRepo({ repo: "o/q", patrol: 72 })], NOW, () => {})).kind, "recovered");
+  assert.ok(g3.calls.some(([m, p, b]) => m === "PATCH" && p === "/repos/o/h/issues/77" && b.state === "closed"));
+  // 🟡로 열렸던 Issue가 🟢: 알림 없이 닫음 (#510 검수)
+  const yBody = reportBody([judgeRepo({ repo: "o/q", patrol: 72, blocked: [{ number: 5, url: "u", title: "t" }] })], NOW, { level: "yellow", notifiedDay: null });
+  assert.equal(readState(yBody).level, "yellow");
+  const g5 = fakeGh({ "/repos/o/h/issues": [{ number: 78, state: "open", body: yBody }] });
+  assert.equal((await publish(g5, "o/h", [judgeRepo({ repo: "o/q", patrol: 72 })], NOW, () => {})).kind, null);
+  assert.ok(g5.calls.some(([m, p, b]) => m === "PATCH" && p === "/repos/o/h/issues/78" && b.state === "closed"), "🟡→🟢 닫힘");
+  assert.ok(!g5.calls.some(([, p]) => p.endsWith("/comments")), "🟡→🟢 멘션 없음");
+  // 아직 🟡면 열어 둠
+  const g6 = fakeGh({ "/repos/o/h/issues": [{ number: 78, state: "open", body: yBody }] });
+  await publish(g6, "o/h", [judgeRepo({ repo: "o/q", patrol: 72, fails: [{ name: "ci.yml", count: 3 }] })], NOW, () => {});
+  assert.ok(!g6.calls.some(([m, , b]) => m === "PATCH" && b?.state === "closed"), "🟡 그대로면 안 닫음");
+  // 초록이고 열린 Issue 없음: 아무것도 안 만듦
+  const g4 = fakeGh({});
+  await publish(g4, "o/h", [judgeRepo({ repo: "o/q", patrol: 72 })], NOW, () => {});
+  assert.ok(!g4.calls.some(([m]) => m !== "GET"));
+});
+
+test("workflow: hub-only, read-mostly permissions, daily morning cron backup, runs health.mjs; the keeper wakes it every 3 hours", async () => {
+  const y = fs.readFileSync(new URL("../.github/workflows/health.yml", import.meta.url), "utf8");
+  assert.match(y, /cron: "29 23 \* \* \*"/);
+  assert.match(y, /workflow_dispatch:/);
+  assert.match(y, /issues: write/);
+  assert.match(y, /actions: read/);
+  assert.doesNotMatch(y, /secrets\.BOT_PAT|contents: write|actions: write/);
+  assert.match(y, /node scripts\/health\.mjs/);
+  const { tickActions, RETRO_EVERY } = await import("./keeper.mjs");
+  assert.ok(tickActions(0, []).some((a) => a.file === "health.yml"));
+  assert.ok(!tickActions(1, []).some((a) => a.file === "health.yml"));
+  assert.ok(tickActions(RETRO_EVERY, []).some((a) => a.file === "health.yml"));
+});
+
+test("caller drift: a project whose engine caller differs from the hub's (or is missing) is yellow and named; the hub is not checked", async () => {
+  assert.deepEqual(callerDrift({ "a.yml": "x", "b.yml": "y", "c.yml": "z" }, { "a.yml": "x", "b.yml": "OLD" }), ["b.yml", "c.yml"]);
+  assert.equal(judgeRepo({ repo: "o/a", patrol: 72, drift: [] }).level, "green");
+  const d = judgeRepo({ repo: "o/a", patrol: 72, drift: ["orchestrator.yml"] });
+  assert.equal(d.level, "yellow");
+  assert.match(d.items[0].text, /호출 파일 1개.*orchestrator\.yml.*sync-engine/);
+  const b64 = (t) => ({ content: Buffer.from(t).toString("base64") });
+  const callers = { "orchestrator.yml": "on:\n  repository_dispatch:\n", "wait.yml": "w" };
+  const fresh = new Date(NOW - 600_000).toISOString();
+  const patrol = Array.from({ length: 72 }, (_, i) => ({ id: i, path: "orchestrator.yml", event: "schedule", created_at: fresh }));
+  const g = fakeGh({ "/repos/o/q/actions/workflows/orchestrator.yml/runs?event=schedule": patrol, "/repos/o/q/contents/.github/workflows/orchestrator.yml": b64("on:\n  schedule:\n"), "/repos/o/q/contents/.github/workflows/wait.yml": b64("w") });
+  const r = await checkRepo(g, "o/q", NOW, { callers });
+  assert.equal(r.level, "yellow");
+  assert.match(r.items.map((i) => i.text).join(), /orchestrator\.yml/);
+  assert.doesNotMatch(r.items.map((i) => i.text).join(), /wait\.yml/);
+  const h = fakeGh({ "/repos/o/h/actions/workflows/orchestrator.yml/runs?event=schedule": patrol });
+  await checkRepo(h, "o/h", NOW, { hub: true, callers });
+  assert.ok(!h.calls.some(([, p]) => p.includes("/contents/")), "hub callers are the source, not checked");
+  const src = fs.readFileSync(new URL("./health.mjs", import.meta.url), "utf8");
+  assert.match(src, /projectCaller\(fs\.readFileSync\(`\.github\/workflows\/\$\{f\}`[^)]*\), \{ hub: reg\.hub, ref: eng\.stableRef \}\)/, "main() builds the expected callers like sync-engine does");
+  assert.match(src, /checkRepo\(gh, r, now, \{[^}]*callers \}\)/, "main() passes the expected callers");
+});
+
+test("one rejected status filter keeps the other failure counts", async () => {
+  const fresh = new Date(NOW - 600_000).toISOString();
+  const g = fakeGh({ "/repos/o/q/actions/runs?status=startup_failure": Object.assign(new Error("422"), { status: 422 }), "/repos/o/q/actions/runs?status=failure": [1, 2, 3].map((id) => ({ id, name: "ci", path: "ci.yml", event: "push", conclusion: "failure", created_at: fresh })) });
+  const r = await checkRepo(g, "o/q", NOW);
+  assert.ok(r.items.some((i) => /실행 실패 3건/.test(i.text)), JSON.stringify(r.items));
+  assert.ok(!r.items.some((i) => /읽기 실패/.test(i.text)));
+});
