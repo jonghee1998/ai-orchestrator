@@ -144,7 +144,9 @@ async function withRunLock(n, fn) {
   try {
     return await lockScope.run(new Map([...(held ?? []), [n, ctx]]), fn);
   } finally {
-    await lock.release({ note: { rev: ctx.rev } }).catch((e) => log(`run lock release failed: ${e.message}`));
+    const freed = await lock.release({ note: { rev: ctx.rev } }).catch((e) => log(`run lock release failed: ${e.message}`));
+    // 2.23.6: 풀기가 거절되면 잠금이 그사이 남의 것이 됐다는 뜻(같이 잡혔던 것) — 조용히 넘기지 않고 남긴다.
+    if (freed === false) log(`run #${n} lock was no longer ours at release (rev ${ctx.rev}) — a racing save may have been overwritten; the patrol re-checks`);
   }
 }
 
@@ -1488,11 +1490,25 @@ async function openStepPR(run, branch, summary, note = "", tools = env.TOOLS ?? 
     base: C.runBranch(run.n),
     body: C.prBody(run.n, run.plan, step, summary, tools, env.MODEL ?? ""),
   });
-  await save(run, { status: "reviewing", pr: pr.number, reviewRequestedAt: now(), nudged: [], codexReviewFor: null, codexFallbackFor: null, claudeReviewFor: null },
-    `📝 Step ${step} PR #${pr.number}을 열었습니다${note}. 검수와 CI를 기다립니다.`);
+  const patch = { status: "reviewing", pr: pr.number, reviewRequestedAt: now(), nudged: [], codexReviewFor: null, codexFallbackFor: null, claudeReviewFor: null };
+  await save(run, patch, `📝 Step ${step} PR #${pr.number}을 열었습니다${note}. 검수와 CI를 기다립니다.`);
+  if (run.lane != null) await confirmLaneRecord(run, step, pr.number, patch);
   // 2.17.0 (S5): ask for the review now, not when CI or the next patrol wakes the engine.
   await evaluatePR(pr.number).catch((e) => log(`review request after PR open failed (patrol retries): ${e.message}`));
   return pr;
+}
+
+/**
+ * 2.23.6: 동시 실행 레인이 PR을 연 기록이 다른 레인의 저장에 덮여 사라지면(sandbox #52) 그 PR은 검수를 받지 못하고 순찰(R6,
+ * 15분 뒤)까지 멈춘다. 저장 직후 다시 읽어 이 레인에 PR이 남았는지 확인하고, 레인이 아직 이 PR을 모르는 구현 상태면 한 번 더 저장한다.
+ */
+async function confirmLaneRecord(run, step, prNumber, patch) {
+  const view = (r) => stepView(r, step)?.state;
+  const back = await loadRunExpecting(run.n, (r) => view(r)?.pr === prNumber, undefined, 3, Number(env.ORCH_READ_WAIT_MS ?? 2000));
+  const v = view(back);
+  if (!v || v.pr === prNumber || v.status !== "implementing" || v.pr != null) return;
+  log(`run #${run.n} step ${step}: PR #${prNumber} record was lost (lane still implementing) — saving it again`);
+  await save(laneView(back, step), patch);
 }
 
 /**
