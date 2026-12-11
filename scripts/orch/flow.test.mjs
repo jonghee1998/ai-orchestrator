@@ -125,6 +125,7 @@ function fakeGitHub() {
     if (p === "/actions/workflows/final-sync.yml/dispatches") { (db.syncs ??= []).push(body.inputs); return json(204); }
     if (p === "/actions/workflows/wait.yml/dispatches") { (db.waits ??= []).push(body.inputs); return json(204); }
     if (p === "/actions/workflows/plan-next.yml/dispatches") { db.nexts = (db.nexts ?? 0) + 1; return json(204); }
+    if ((m = /^\/actions\/runs\/(\d+)$/.exec(p))) return db.runs?.[m[1]] ? json(200, db.runs[m[1]]) : json(404, {});
     if (p === "/actions/workflows/claude-work.yml/runs") {
       const status = u.searchParams.get("status");
       return json(200, { workflow_runs: page > 1 ? [] : (db.workRuns ?? []).filter((w) => !status || w.status === status) });
@@ -460,6 +461,37 @@ test("fallback review workflow fails without a verdict -> retry once -> blocked 
   await failed();
   assert.equal(state(n).status, "reviewing", "first failure: one automatic retry (2.15.0)");
   await failed();
+  assert.equal(state(n).status, "blocked");
+  assert.match(state(n).reason, /판정 없이 실패/);
+});
+
+test("one failed review run arrives twice (wake dispatch + workflow_run): the second does not block the retry", async () => {
+  const issue = db.newIssue(plan(1));
+  const n = issue.number;
+  await fire("issues", { action: "labeled", label: { name: "orch:go" }, sender: { login: "o" }, issue });
+  db.refs[C.stepBranch(n, 1)] = sha("8");
+  await publish(n, "implement", 1);
+  const pr = state(n).pr;
+  ciPass(sha("8"));
+  await codexSays(pr, sha("8"), "failed", true);
+  // The first review run was requested 10 minutes ago and failed during setup.
+  const asked = new Date(Date.now() - 10 * 60000).toISOString();
+  const runAt = new Date(Date.now() - 10 * 60000 + 3000).toISOString();
+  db.issues[n].body = db.issues[n].body.replace(C.stateMarker(state(n)), C.stateMarker({ ...state(n), reviewRequestedAt: asked }));
+  (db.runs ??= {})["901"] = { id: 901, created_at: runAt };
+  const reviews = db.reviews.length;
+  // 1) its always-run wake step
+  process.env.INPUT_PR = String(pr); process.env.INPUT_REVIEW_RUN = "901";
+  try { await fire("workflow_dispatch", {}); } finally { delete process.env.INPUT_PR; delete process.env.INPUT_REVIEW_RUN; }
+  assert.equal(state(n).status, "reviewing", "first notice: one automatic retry");
+  assert.equal(db.reviews.length, reviews + 1);
+  // 2) the same run's workflow_run completion: older than the retry request -> ignored
+  const done = (at) => fire("workflow_run", { workflow: { name: "claude-review" }, workflow_run: { name: `claude-review #${n} pr ${pr}`, display_title: `claude-review #${n} pr ${pr}`, conclusion: "failure", created_at: at } });
+  await done(runAt);
+  assert.equal(state(n).status, "reviewing", "stale failure of the first run does not block the retry");
+  assert.equal(db.reviews.length, reviews + 1, "and does not dispatch again");
+  // 3) the retry itself fails -> blocked
+  await done(new Date(Date.now() + 1000).toISOString());
   assert.equal(state(n).status, "blocked");
   assert.match(state(n).reason, /판정 없이 실패/);
 });

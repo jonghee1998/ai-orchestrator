@@ -98,7 +98,7 @@ jobs:
           TOOLS: ${{ steps.tools.outputs.tools }}
       - name: Wake the orchestrator for this PR
         if: always() && steps.prep.outputs.skip != 'true'
-        run: gh workflow run orchestrator.yml --ref main -f pr="$PR" -R "$GITHUB_REPOSITORY"
+        run: gh workflow run orchestrator.yml --ref main -f pr="$PR" -f review_run="$GITHUB_RUN_ID" -R "$GITHUB_REPOSITORY"
         env:
           GH_TOKEN: ${{ github.token }}
           PR: ${{ inputs.pr }}

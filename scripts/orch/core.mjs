@@ -710,12 +710,14 @@ export function parseClaudeReview(body) {
  * posted before that request, so a resumed run or an automatic retry never re-reads an old ERROR for the same commit.
  */
 export function claudeReviewVerdict(comments, headSha, { since = null } = {}) {
+  const sinceMs = since ? Date.parse(since) : NaN;
   let best = null;
   for (const c of comments ?? []) {
     if (!isTrustedActionsBot(c.user)) continue;
     const r = parseClaudeReview(c.body);
     if (!r || r.sha !== headSha) continue;
-    if (since && (c.created_at ?? "") < since) continue;
+    // GitHub times have whole seconds, the engine's have milliseconds: compare as instants, not strings.
+    if (Number.isFinite(sinceMs) && !(Date.parse(c.created_at ?? "") >= sinceMs)) continue;
     const at = c.updated_at ?? c.created_at ?? "";
     if (!best || at > best.at) best = { ...r, at, url: c.html_url };
   }

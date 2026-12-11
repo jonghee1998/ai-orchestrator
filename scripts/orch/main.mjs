@@ -167,16 +167,35 @@ function claudeVerdictFor(st, comments, head) {
   return C.claudeReviewVerdict(comments, head, { since: st.reviewRequestedAt ?? null });
 }
 
+/**
+ * A failed claude-review run reaches the engine twice (its own "wake" dispatch and the workflow_run completion).
+ * Once a newer review was requested, a failure from a run created before that request is stale and is ignored,
+ * so it cannot block the retry that is already on its way (2.15.0). reviewRequestedAt is saved before dispatching,
+ * so the new run is always created after it; 5 s covers clock skew between runners and GitHub.
+ */
+function staleFailure(st, runCreatedAt) {
+  const run = Date.parse(runCreatedAt ?? "");
+  const req = Date.parse(st?.reviewRequestedAt ?? "");
+  return Number.isFinite(run) && Number.isFinite(req) && run < req - 5000;
+}
+
+async function reviewRunCreatedAt(id) {
+  if (!/^\d+$/.test(String(id ?? ""))) return null;
+  const r = await ro().get(`/actions/runs/${id}`, { allow404: true });
+  return r?.created_at ?? null;
+}
+
 /** A Claude review that left no verdict (ERROR or a failed run) is requested once more for the same commit (2.15.0). */
 async function retryClaudeReview(run, pr, kind) {
   const st = run.state;
   const head = pr.head.sha;
   const tried = st.claudeRetried ?? [];
   if (tried.includes(head)) return false;
+  const at = now();
   await ro().post("/actions/workflows/claude-review.yml/dispatches", {
     ref: "main", inputs: { issue: String(run.n), pr: String(pr.number), sha: head },
   });
-  await save(run, { claudeReviewFor: head, reviewRequestedAt: now(), claudeRetried: [...tried, head].slice(-10) },
+  await save(run, { claudeReviewFor: head, reviewRequestedAt: at, claudeRetried: [...tried, head].slice(-10) },
     `🔁 Claude ${kind === "recheck" ? "재검수" : "대체 검수"}가 판정을 남기지 못해 같은 커밋으로 한 번 더 요청했습니다 (PR #${pr.number}).`);
   return true;
 }
@@ -250,8 +269,9 @@ async function start(run, sender) {
     if (st.blockKind === "review" && pr?.state === "open" && st.finalPr === pr.number) {
       // 2.15.0: 최종 PR 재검수(Claude 전용)가 멈춘 경우는 rechecking으로 되돌리고 새 재검수를 바로 요청한다.
       // (reviewing으로 돌리면 evaluateFinal이 재검수로 넘기지 않아 다시 멈춘다.)
+      const at = now();
       await ro().post("/actions/workflows/claude-review.yml/dispatches", { ref: "main", inputs: { issue: String(run.n), pr: String(pr.number), sha: pr.head.sha } });
-      await save(run, { status: "rechecking", reason: null, reviewRequestedAt: now(), claudeReviewFor: pr.head.sha, claudeRetried: [] },
+      await save(run, { status: "rechecking", reason: null, reviewRequestedAt: at, claudeReviewFor: pr.head.sha, claudeRetried: [] },
         `▶️ 재개: 최종 PR #${pr.number}의 Claude 재검수를 다시 요청했습니다.`);
     } else if (st.blockKind === "review" && pr?.state === "open") {
       await save(run, { status: "reviewing", reason: null, reviewRequestedAt: now(), nudged: [pr.head.sha], claudeReviewFor: null, claudeRetried: [] },
@@ -340,14 +360,14 @@ async function cancel(run, sender, why) {
 
 // ---------------------------------------------------------------- review evaluation
 
-async function evaluatePR(prNumber, { reviewRunFailed = false } = {}) {
+async function evaluatePR(prNumber, { reviewRunFailed = false, reviewRunAt = null } = {}) {
   const pr = await gh().get(`/pulls/${prNumber}`, { allow404: true });
   if (!pr || pr.user.login !== OWNER) return;
   if (pr.state !== "open") return recoverClosedStepPR(pr);
   const link = C.parsePrMarker(pr.body);
   if (!link) {
     const finalOf = C.parseFinalMarker(pr.body);
-    return finalOf ? evaluateFinal(pr, finalOf, { reviewRunFailed }) : undefined;
+    return finalOf ? evaluateFinal(pr, finalOf, { reviewRunFailed, reviewRunAt }) : undefined;
   }
   const run = await loadRun(link.issue);
   const st = run?.state;
@@ -377,7 +397,7 @@ async function evaluatePR(prNumber, { reviewRunFailed = false } = {}) {
     const cr = claudeVerdictFor(st, comments, pr.head.sha);
     log(`PR #${pr.number}: codex=${sw.codex ? codex.result : "off"} -> claude review ${cr.result}`);
     if (cr.result === "none") {
-      if (reviewRunFailed && st.claudeReviewFor === pr.head.sha) {
+      if (reviewRunFailed && st.claudeReviewFor === pr.head.sha && !staleFailure(st, reviewRunAt)) {
         if (await retryClaudeReview(run, pr, "step")) return { run, pr, codex, fallback: true };
         return block(run, "Claude 대체 검수 워크플로가 판정 없이 실패했습니다.", pr.html_url, "review");
       }
@@ -388,11 +408,12 @@ async function evaluatePR(prNumber, { reviewRunFailed = false } = {}) {
           return { run, pr, codex, fallback: true, held: true };
         }
         await releaseHold(run);
+        const at = now();
         await ro().post("/actions/workflows/claude-review.yml/dispatches", {
           ref: "main",
           inputs: { issue: String(run.n), pr: String(pr.number), sha: pr.head.sha },
         });
-        await save(run, { claudeReviewFor: pr.head.sha, reviewRequestedAt: now() },
+        await save(run, { claudeReviewFor: pr.head.sha, reviewRequestedAt: at },
           `🔁 ${why} Claude(Opus) 대체 검수를 요청했습니다 (PR #${pr.number}).`);
       }
       return { run, pr, codex, fallback: true };
@@ -549,7 +570,7 @@ async function afterFinal(run, final, { autoMerge, risk, auto = SW().auto }) {
  * Claude re-check of provisional (Codex-built + Codex-reviewed) steps on the final PR. Waits while Claude is still
  * usage-limited; FAIL goes through the normal fix loop on the run branch (max_retries), PASS continues to merge.
  */
-async function evaluateRecheck(run, pr, { reviewRunFailed = false } = {}) {
+async function evaluateRecheck(run, pr, { reviewRunFailed = false, reviewRunAt = null } = {}) {
   const st = run.state;
   const sw = SW();
   if (C.claudeLimited(st)) {
@@ -566,13 +587,14 @@ async function evaluateRecheck(run, pr, { reviewRunFailed = false } = {}) {
   const head = pr.head.sha;
   const cr = claudeVerdictFor(st, await gh().all(`/issues/${pr.number}/comments`), head);
   if (cr.result === "none") {
-    if (reviewRunFailed && st.claudeReviewFor === head) {
+    if (reviewRunFailed && st.claudeReviewFor === head && !staleFailure(st, reviewRunAt)) {
       if (await retryClaudeReview(run, pr, "recheck")) return;
       return block(run, "Claude 재검수 워크플로가 판정 없이 실패했습니다.", pr.html_url, "review");
     }
     if (st.claudeReviewFor !== head) {
+      const at = now();
       await ro().post("/actions/workflows/claude-review.yml/dispatches", { ref: "main", inputs: { issue: String(run.n), pr: String(pr.number), sha: head } });
-      await save(run, { claudeReviewFor: head, reviewRequestedAt: now() }, `🔁 Claude(Opus) 재검수를 요청했습니다 (최종 PR #${pr.number}).`);
+      await save(run, { claudeReviewFor: head, reviewRequestedAt: at }, `🔁 Claude(Opus) 재검수를 요청했습니다 (최종 PR #${pr.number}).`);
     }
     return;
   }
@@ -865,7 +887,7 @@ async function onEvent() {
     const wf = ev.workflow?.name ?? wr.name;
     if (wf === "claude-review") {
       const m = /#(\d+) pr (\d+)/.exec(wr.display_title ?? "");
-      return m ? evaluatePR(Number(m[2]), { reviewRunFailed: wr.conclusion !== "success" }) : undefined;
+      return m ? evaluatePR(Number(m[2]), { reviewRunFailed: wr.conclusion !== "success", reviewRunAt: wr.created_at }) : undefined;
     }
     if (wf === "claude-work") {
       // The publish job handles normal results. This only catches a run cancelled before publish could act.
@@ -884,7 +906,8 @@ async function onEvent() {
   }
 
   if (name === "workflow_dispatch" && /^\d+$/.test(env.INPUT_PR ?? "")) {
-    return evaluatePR(Number(env.INPUT_PR), { reviewRunFailed: true });
+    // Sent by claude-review's always-run wake step; review_run names that run so a stale failure is recognised.
+    return evaluatePR(Number(env.INPUT_PR), { reviewRunFailed: true, reviewRunAt: await reviewRunCreatedAt(env.INPUT_REVIEW_RUN) });
   }
   // A closed orch/* PR (owner merge or close): run the watchdog now instead of waiting for the schedule,
   // which GitHub delays or drops for hours. watchOne() re-reads live state, so a duplicate is a no-op.

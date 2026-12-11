@@ -155,6 +155,11 @@ test("Claude fallback review: trust, exact SHA, file validation", () => {
   assert.equal(C.claudeReviewVerdict([oldErr, at(body(SHA, "PASS"), "2026-12-11T00:05:00Z")], SHA, { since: "2026-12-11T00:00:00Z" }).result, "pass");
   assert.equal(C.claudeReviewVerdict([oldErr], SHA, { since: "2026-12-06T10:00:00Z" }).result, "error", "same instant counts");
   assert.equal(C.claudeReviewVerdict([oldErr], SHA).result, "error", "no since = old behaviour");
+  // GitHub times have whole seconds, the engine's have milliseconds: an ERROR from the same second but before the
+  // request must not count (string compare would say "...00Z" > "...00.500Z").
+  const sameSecond = at(body(SHA, "ERROR"), "2026-12-11T00:00:00Z");
+  assert.equal(C.claudeReviewVerdict([sameSecond], SHA, { since: "2026-12-11T00:00:00.500Z" }).result, "none", "earlier in the same second");
+  assert.equal(C.claudeReviewVerdict([at(body(SHA, "PASS"), "2026-12-11T00:00:01Z")], SHA, { since: "2026-12-11T00:00:00.500Z" }).result, "pass");
 
   assert.deepEqual(C.parseReviewFile('{"verdict":"PASS","summary":"ok","findings":[]}'), { verdict: "PASS", summary: "ok", findings: [] });
   assert.equal(C.parseReviewFile('{"verdict":"FAIL","findings":[]}'), null, "FAIL needs findings");

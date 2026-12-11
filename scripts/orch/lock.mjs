@@ -1,7 +1,9 @@
 // 저장소 단위 잠금 (2.15.0). git ref 생성은 원자적이라(이미 있으면 422) 두 작업이 동시에 잡을 수 없다.
 // 잠금 ref(refs/orch-lock/<name>)는 소유자(owner)와 시각(at)을 메시지에 담은 고유 커밋을 가리킨다.
 //  - 회수: 시각이 staleMin보다 오래됐고, ownerDone이 주어지면 그 소유자가 끝났다고 확인될 때만.
-//  - 해제·갱신: ref가 아직 내 커밋을 가리킬 때만 (늦은 release가 새 소유자 잠금을 지우지 않게).
+//  - 회수·갱신은 지금 커밋을 부모로 둔 새 커밋으로 fast-forward(force 없음) 갱신: ref가 그사이 바뀌었으면 GitHub가
+//    422로 거절하므로, 둘이 같은 낡은 잠금을 동시에 회수해도 한 쪽만 성공한다(비교 후 교체가 원자적).
+//  - 해제: ref가 아직 내 커밋을 가리킬 때만 (늦은 release가 새 소유자 잠금을 지우지 않게).
 // 2.15.0은 자동 시작 직렬화(name "start")에 쓰고, Codex 로그인 잠금(name "codex", PR3)도 같은 모듈을 쓴다.
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -31,11 +33,22 @@ export function createLock(gh, name, { owner, staleMin = 5, ownerDone = null, no
   const ref = `orch-lock/${name}`;
   let mine = null;
 
-  async function newCommit() {
+  async function newCommit(parents = []) {
     const main = await gh.get("/git/ref/heads/main");
     const base = await gh.get(`/git/commits/${main.object.sha}`);
-    const made = await gh.post("/git/commits", { message: lockMessage(owner, new Date(now()).toISOString()), tree: base.tree.sha, parents: [] });
+    const made = await gh.post("/git/commits", { message: lockMessage(owner, new Date(now()).toISOString()), tree: base.tree.sha, parents });
     return made.sha;
+  }
+  /** Move the ref from `from` to a new commit on top of it. Fails (422) if the ref no longer points at `from`. */
+  async function swap(from) {
+    const sha = await newCommit([from]);
+    try {
+      await gh.patch(`/git/refs/${ref}`, { sha, force: false });
+    } catch (e) {
+      if (e.status === 422 || e.status === 404) return null;
+      throw e;
+    }
+    return sha;
   }
   async function current() {
     const r = await gh.get(`/git/ref/${ref}`, { allow404: true });
@@ -66,8 +79,10 @@ export function createLock(gh, name, { owner, staleMin = 5, ownerDone = null, no
     if (!h) return create(sha); // released in between
     if (!isStale(h, staleMin, now())) return false;
     if (ownerDone && h.owner && !(await ownerDone(h.owner))) return false;
-    if ((await current()) === h.sha) await gh.del(`/git/refs/${ref}`).catch(() => {});
-    return create(sha);
+    const took = await swap(h.sha); // atomic: only one of two reclaimers of the same stale lock wins
+    if (!took) return false;
+    mine = took;
+    return true;
   }
 
   async function acquire({ waitMs = 60_000, pollMs = Number(process.env.ORCH_LOCK_POLL_MS ?? 3000) } = {}) {
@@ -81,9 +96,9 @@ export function createLock(gh, name, { owner, staleMin = 5, ownerDone = null, no
 
   /** Heartbeat: move the ref to a fresh commit, only while it is still ours. */
   async function renew() {
-    if (!mine || (await current()) !== mine) return false;
-    const sha = await newCommit();
-    await gh.patch(`/git/refs/${ref}`, { sha, force: true });
+    if (!mine) return false;
+    const sha = await swap(mine);
+    if (!sha) { mine = null; return false; }
     mine = sha;
     return true;
   }
