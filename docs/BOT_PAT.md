@@ -15,6 +15,7 @@
 | 워크플로 | 하는 일 | 필요한 권한 |
 |---|---|---|
 | `canary.yml` | 허브 전용. `scripts/canary.mjs`: 허브 기록 Issue(`orch:canary`)·라벨·댓글·`[canary] 중단` Issue 쓰기, `engine-canary`·`engine-stable` ref 만들기·옮기기, compare 읽기. 시험장 계획 처리: 계획 Issue 열기, `orch:go`·`orch:cancel` 라벨 붙이기·떼기, Issue 읽기, 호출 파일(`.github/workflows/orchestrator.yml`) 읽기. 시험장 권한 점검(2.23.2): 시작 전 Issues·Pull requests·Contents 쓰기 확인(틀린 본문 POST) | 허브: Contents 읽기·쓰기, Issues 읽기·쓰기 / 시험장: 계획 처리는 Issues 읽기·쓰기·Contents 읽기, 권한 점검까지 통과하려면 Issues·Pull requests·Contents 쓰기 |
+| `keeper.yml` | 허브 전용(2.26.0). `scripts/keeper.mjs`: 20분마다 등록부(`docs/projects.json`)의 저장소마다 `POST /repos/{저장소}/dispatches`(`orch-patrol`)로 순찰 깨우기. 허브 자기 워크플로(`canary`·`retro`·`keeper`) 실행·확인은 `GITHUB_TOKEN`으로 | 등록부의 모든 저장소: Contents 읽기·쓰기(`repository_dispatch`) |
 | `claude-review.yml` | 호출 파일 → `engine-claude-review.yml`에 넘김 | 엔진 본문과 같음 |
 | `claude-work.yml` | 호출 파일 → `engine-claude-work.yml`에 넘김 | 엔진 본문과 같음 |
 | `engine-claude-review.yml` | Codex 검수 앞뒤 Codex 잠금 ref(`refs/orch-lock/codex`, `codex-lock.mjs`) 잡기·풀기, 묵은 잠금 회수 전 주인 실행 조회(`/actions/runs/{id}`). 순찰 디스패치는 워크플로 토큰 | Contents 읽기·쓰기, Actions 읽기 |

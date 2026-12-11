@@ -114,6 +114,8 @@ const CASES = {
        () => assert.deepEqual(reconcileRepo({ hasToken: false }), [], "토큰이 없으면 엔진 자체가 실패로 드러남")],
   G5: [() => assert.ok(rules(reconcileRepo({ hasToken: true })).includes("G5:setupCheck"), "할 일이 없어도 설정은 봄"),
        () => assert.ok(!rules(reconcileRepo({ hasToken: false })).includes("G5:setupCheck"), "Issue를 쓸 토큰이 없으면 건너뜀")],
+  G6: [() => assert.deepEqual(rules(reconcileRepo({ hub: true })), ["G6:keeperCheck"], "허브는 할 일이 없어도 지킴이를 봄"),
+       () => assert.ok(!rules(reconcileRepo({ hasToken: true, auto: true, pmPrs: 1 })).includes("G6:keeperCheck"), "프로젝트 저장소는 지킴이가 없음")],
   G2: [() => assert.equal(planOpen([{ title: "[plan] a" }], () => true), false, "사람 판단 대기 계획만 있으면 plan-next를 부름"),
        () => {
          assert.equal(planOpen([{ title: "[plan] a" }], () => false), true);
@@ -174,7 +176,7 @@ test("잠자는 wait.yml을 다시 부르지 않음(2.21.0)", () => {
 
 test("cron은 정해진 워크플로에만(순찰이 타이머를 맡음)", () => {
   const wfDir = path.join(HUB, ".github/workflows");
-  const allowed = new Set(["orchestrator.yml", "usage.yml", "retro.yml", "canary.yml", "codex-keepalive.yml"]);   // pm-merge는 2.22.0부터 순찰 G3
+  const allowed = new Set(["orchestrator.yml", "usage.yml", "retro.yml", "canary.yml", "codex-keepalive.yml", "keeper.yml"]);   // keeper: 매시 다시 띄우기만(2.26.0)   // pm-merge는 2.22.0부터 순찰 G3
   for (const f of fs.readdirSync(wfDir).filter((x) => x.endsWith(".yml"))) {
     if (/\n  schedule:/.test(fs.readFileSync(path.join(wfDir, f), "utf8"))) assert.ok(allowed.has(f), `${f}: 새 cron — 순찰 규칙(reconcile.mjs)으로`);
   }
