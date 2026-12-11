@@ -2128,3 +2128,12 @@ test("2.25.0 repeat guard: a second stop for the same reason opens one orch:aler
     assert.equal(state(p.number)?.status, "implementing", "alert closed -> auto plan starts");
   });
 });
+
+test("2.26.0 keeper: a repository_dispatch (orch-patrol) from the hub keeper runs the same patrol as the schedule", async () => {
+  closeOthers();
+  const pr = db.newIssue("pm pr", OWNER, { pull_request: {}, labels: [{ name: "orch:pm" }] });
+  const before = db.pmMerges ?? 0;
+  await fire("repository_dispatch", { action: "orch-patrol", client_payload: { tick: 3 } });
+  assert.equal((db.pmMerges ?? 0) - before, 1, "patrol rule G3 ran on the keeper's wake-up");
+  pr.state = "closed";
+});
