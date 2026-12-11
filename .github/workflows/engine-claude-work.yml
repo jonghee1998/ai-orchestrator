@@ -52,6 +52,9 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: 22
+          # 2.26.1: npm 다운로드 캐시(~/.npm, 키=package-lock 해시). npm ci가 받은 파일을 lock의 무결성 해시로 다시 확인하므로
+          # 캐시가 바뀌어도 설치 내용은 못 바꾼다. pip 캐시는 해시 확인이 없어 켜지 않는다. lock 없는 저장소는 끔.
+          cache: ${{ hashFiles('package-lock.json') != '' && 'npm' || '' }}
       - name: Engine scripts (hub, pinned ref)
         env:
           ENGINE_REF: ${{ inputs.engine || inputs.engine_ref || 'main' }}

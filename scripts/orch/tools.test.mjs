@@ -96,3 +96,18 @@ test("2.24.0: a call that ended in an error is not a use — it is listed as a f
   assert.deepEqual(s2.skills.sort(), ["impeccable", "verification-loop"]);
   assert.deepEqual(s2.failed, ["Task(build-error-resolver)"]);
 });
+
+test("summarizeTools: Python 검증 명령도 검증으로 센다 (2.24.1, pytest만 돌린 스텝 오탐 방지)", () => {
+  const cmds = ["python -m pytest -q tests/test_kr.py", "cd quant && pytest -x", "ruff check quant", "python3 -m mypy quant", "python -m unittest discover", "make test", "pnpm run lint"];
+  const s = summarizeTools([{ type: "assistant", message: { content: cmds.map((command) => use("Bash", { command })) } }]);
+  assert.deepEqual(s.verify, ["pytest", "ruff", "mypy", "unittest", "make test", "npm lint"]);
+  // 여러 줄 스크립트: 줄바꿈 뒤도 명령 자리(리뷰 지적, 2.26.1)
+  for (const c of ["cd quant\npytest -q", "set -e\npython -m pytest -q", "cd quant\nruff check .", "echo hi\n  python3 -m mypy quant"]) {
+    assert.ok(summarizeTools([{ type: "assistant", message: { content: [use("Bash", { command: c })] } }]).verify.length === 1, c);
+  }
+  for (const c of ["cat pytest.ini\necho done", "set -e\npip install pytest-cov"]) {
+    assert.deepEqual(summarizeTools([{ type: "assistant", message: { content: [use("Bash", { command: c })] } }]).verify, [], c);
+  }
+  const none = summarizeTools([{ type: "assistant", message: { content: [use("Bash", { command: "cat pytest.ini" }), use("Bash", { command: "pip install pytest-cov" })] } }]);
+  assert.deepEqual(none.verify, [], "pytest라는 글자만 있는 명령은 검증이 아님");
+});
