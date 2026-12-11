@@ -5,8 +5,9 @@ _마지막 갱신: 2026-12-11 (KST)_
 새 대화를 시작하면 PM(Claude)은 이 파일과 각 프로젝트 저장소의 `docs/PM_HANDOFF.md`를 먼저 읽는다.
 
 ## 현재 상태
-- 상황판 v2.26.1 (엔진 <!-- gen:engine-version -->2.26.0<!-- /gen:engine-version -->). 최근 반영 내용:
-  - 2.26.1 주간 회고 순찰 실행 수: 회고가 저장소별 정기(cron)·지킴이(`repository_dispatch`) 순찰 실행 수, 성공·실패·취소, 하루 72번 예정의 절반(36번) 미만인 날을 표로 남김(`scripts/retro.mjs` `summarizePatrol`·`collectPatrol`, 시험장 제외, 1000개 닿으면 '일부만 집계'·'판정 보류').
+- 상황판 v2.26.2 (엔진 <!-- gen:engine-version -->2.26.1<!-- /gen:engine-version -->). 최근 반영 내용:
+  - 2.26.2 주간 회고 순찰 실행 수: 회고가 저장소별 정기(cron)·지킴이(`repository_dispatch`) 순찰 실행 수, 성공·실패·취소, 하루 72번 예정의 절반(36번) 미만인 날을 표로 남김(`scripts/retro.mjs` `summarizePatrol`·`collectPatrol`, 시험장 제외, 1000개 닿으면 '일부만 집계'·'판정 보류').
+  - 2.26.1 / 엔진 2.26.1 "거짓 경보 줄이기": Python 검증 명령(pytest·ruff·mypy)을 검증으로 셈(도구 규칙 오탐 막음), 최종 PR 405 "Merge already in progress"는 다시 확인 후 안 막음, 구현·검수 npm 캐시.
   - 2.26.0 / 엔진 2.26.0 "순찰 지킴이": GitHub cron이 프로젝트 순찰을 하루 72번 중 1~3번만 돌려서, 허브 `keeper.yml` 잡이 20분마다 등록부 저장소 모두에 `repository_dispatch`(`orch-patrol`)로 순찰을 깨움(+카나리 20분, 회고 따라잡기 3시간). 이어 달리기: 자기 호출·매시 cron·허브 순찰 G6. 프로젝트 호출 파일에 `repository_dispatch` 트리거가 들어가므로 sync-engine으로 세 프로젝트·시험장 호출 파일 갱신 필요.
   - 2.25.0 / 엔진 2.25.0 "같은 이유로 또 멈추면 알림": run이 멈출 때 24시간 안에 같은 이유(주소·번호를 지운 문장)로 멈춘 적이 있으면 `orch:alert` Issue 하나(주인 멘션). 열려 있는 동안 자동 모드는 새 계획을 쓰지 않고 자동 계획도 시작하지 않음, 닫으면 다시. 퀀트 12-06~10 계획 10개가 같은 이유로 멈춘 것을 아무도 몰랐던 일의 재발 방지(`repeat-guard.mjs`).
   - 2.24.0 / 엔진 2.24.0 "스텝별 도구 지정": 엔진이 저장소에 설치된 스킬·에이전트로 스텝마다 쓸 도구를 프롬프트에 정해 줌(화면 스텝은 impeccable 필수, `impact-map` `skillPaths`로 프로젝트 전용 스킬 필수, CI 실패 수정은 build-error-resolver 먼저). 오류로 끝난 호출은 사용에서 뺌. 주간 회고에 30일 안 쓴 도구(뺄 후보). 공통 도구 `engine.commonTools`를 모든 프로젝트에(`sync-engine` 복사, `check-projects` T1·순찰 G5 확인). 사용자 결정(2026-12-11): tdd-workflow·react-build-resolver는 빼지 않음, 모든 프로젝트 공통.
@@ -74,6 +75,7 @@ _마지막 갱신: 2026-12-11 (KST)_
 - Supabase 무료 플랜은 계정 전체에서 활성 프로젝트 2개까지다. 지금 활성: ai-orchestrator(Personal-os 조직), Personal-dashboard 운영. 개발용 프로젝트는 일시정지 상태다.
 
 ## 장애·원인
+- 2026-12-11: 7일 동안 최종 PR 합치기에서 ⛔ "405 Merge already in progress" 5건이 났고 곧 🏁 완료가 와서 거짓 경보였음. 원인: 같은 PR을 다른 실행이 합치는 중이면 GitHub이 405를 주는데 엔진이 바로 멈춤 처리. 조치: 엔진 2.26.1 잠깐 다시 확인 후 안 막음. 같은 판에서 pytest만 돌린 스텝이 도구 규칙 "검증 안 함"으로 잘못 걸릴 수 있던 것(2.20.0부터)도 고침. 재발 방지: `flow.test` "2.26.1", `tools.test` Python 명령, 변이 확인.
 - 2026-12-11: Quant-Auto-Trade 순찰(`orchestrator.yml` 정기 실행)이 12-02~11 하루 72번 중 1~3번만 돌았음(GitHub cron 건너뜀). 원인: 순찰이 GitHub cron 하나에만 기대었음. 조치: 엔진 2.26.0 허브 순찰 지킴이(`keeper.yml`, 20분마다 `repository_dispatch`). 횟수 부족 알림은 매일 건강 점검에서.
 - 2026-12-11: Quant-Auto-Trade에서 12-06~10 계획 10개가 하나씩 같은 이유("Claude 대체 검수가 판정을 내지 못했습니다")로 멈췄는데 5일 동안 아무도 몰랐음. 원인: 중단은 run마다 ⛔ 댓글만 남기고, 자동 모드는 다음 계획을 계속 시작했으며, 주간 회고는 주 1회라 창이 닫힌 뒤 시작된 일을 못 봄. 조치: 엔진 2.25.0 반복 중단 알림(`orch:alert`, 열려 있으면 자동 새 계획 멈춤). 나머지(순찰 시계·회고 보강·매일 점검)는 이어서.
 - 2026-12-11: 설정 점검을 만들며 main 보호 규칙을 읽어 보니 Quant-Auto-Trade main의 필수 검사가 `test` 하나뿐이었음(등록부는 `test`·`pii`·`screens`·`db`). 원인: 새 프로젝트 설정이 사람 손 작업인데 빠진 것을 알려 주는 곳이 없었음. 조치: 엔진 2.23.7 순찰 G5(`setup-check.mjs`)가 Secret·main 보호 규칙·라벨을 보고 `orch:setup` Issue로 알림. 재발 방지: `setup-check.test`(규칙·Secret·라벨 판정, 엔진 워크플로가 Secret 값을 넘기지 않음), `flow.test`(Issue 하나 열고·유지·닫기, 예전 호출 파일은 조용, 목록 못 읽으면 안 닫음), 변이 확인.

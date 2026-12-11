@@ -263,3 +263,10 @@ _작성: 2026-12-11 PM(Claude). 근거: 구조 진단 문서(2026-12-11), 회고
 - 사용자 결정(2026-12-11): 두 도구는 그대로 두고, 스텝마다 쓸 도구를 정해 주고, 30일 동안 안 쓴 도구는 뺄 후보로 올린다. 등록된 모든 프로젝트와 새 프로젝트에 똑같이 적용("개별로 놀면 안 돼").
 - 엔진 2.24.0: (1) `tool-guide.mjs` — 그 저장소에 설치된 스킬·에이전트와 `impact-map`(`uiPaths`·새 `skillPaths`)으로 프롬프트에 `## 이 스텝에서 쓸 도구`(화면 스텝은 impeccable 필수, CI 실패 수정은 build-error-resolver 먼저). (2) 도구 규칙이 `skillPaths`도 확인, 오류로 끝난 호출은 사용에서 뺌. (3) `tool-usage.mjs` — 주간 회고에 30일 안 쓴 도구(뺄 후보). (4) 공통 도구 `engine.commonTools`를 `sync-engine`이 복사, `check-projects` T1·순찰 G5가 빠짐을 알림.
 - 재발 방지: `tool-guide.test`·`tool-usage.test`·`tools.test`(오류 호출)·`tool-rules.test`(skillPaths)·`setup-check.test`·`check-projects.test`(T1)·`flow.test`(G5 공통 도구), 변이 확인.
+
+## 거짓 경보·검증 인식·캐시 (2026-12-11, 밤샘 점검 1회차)
+
+- 근거: 7일 동안 계획 99개·PR 135개 시간 분석(사용자 요청 "병목·불필요한 권한·새 개선점, 9시까지 반복").
+- 엔진 2.26.1: ① `tools.mjs` `VERIFY_PATTERNS`가 `pytest`·`ruff check`·`mypy`·`unittest`·`make test`도 검증으로 셈(명령 자리에 있을 때만, `cat pytest.ini`는 아님). pytest만 돌린 Quant 스텝이 도구 규칙 '검증 안 함'으로 잘못 FAIL될 수 있던 것. ② 최종 PR 합치기 405 "Merge already in progress"는 다시 확인 후 안 막음(7일 거짓 ⛔ 5건). ③ 구현·검수·PM PR 검수의 npm 캐시.
+- 잃는 것: 없음. pip 캐시는 해시 확인이 없어 일부러 뺌.
+- 재발 방지: `tools.test`(Python 명령 인식·글자만 있는 명령 제외), `flow.test` "2.26.1"(곧 합쳐짐→완료, 아직→대기 후 다음 이벤트에 완료, ⛔ 없음). 변이 2개(pytest 줄 빼기, busy 대기 빼기) 모두 잡힘.

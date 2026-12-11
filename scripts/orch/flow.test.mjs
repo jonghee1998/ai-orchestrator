@@ -129,11 +129,13 @@ function fakeGitHub() {
       const pr = db.issues[m[1]];
       if (!pr?.pull_request) return json(404, {});
       if (method === "PATCH") Object.assign(pr, body);
+      if (method === "GET" && pr.mergeLandsAfterGets != null && --pr.mergeLandsAfterGets <= 0) { pr.mergeLandsAfterGets = null; pr.state = "closed"; pr.merged_at = ts(); }
       return json(200, pr);
     }
     if ((m = /^\/pulls\/(\d+)\/merge$/.exec(p))) {
       const pr = db.issues[m[1]];
       if (db.unmergeable?.has(pr.number)) return json(405, { message: "Pull Request is not mergeable" });
+      if (db.mergeBusy?.has(pr.number)) return json(405, { message: "Merge already in progress" });
       if (body.sha !== pr.head.sha) return json(409, { message: "Head branch was modified" });
       pr.state = "closed"; pr.merged_at = ts(); db.merges.push({ pr: pr.number, ...body });
       return json(200, { merged: true });
@@ -320,6 +322,42 @@ test("high risk (new dependency + auth file) -> awaiting owner with report; owne
   assert.equal(state(n).status, "done");
   db.compareFiles = ["src/text.mjs", "test/text.test.mjs"];
   db.pkg = {};
+});
+
+test("2.26.1: 최종 PR 합치기 405 'Merge already in progress'는 막지 않음 — 곧 합쳐지면 완료, 안 합쳐지면 다음 이벤트로", async () => {
+  const saved = process.env.ORCH_READ_WAIT_MS;
+  process.env.ORCH_READ_WAIT_MS = "0";
+  try {
+    for (const lands of [true, false]) {
+      const issue = db.newIssue(plan(1));
+      const n = issue.number;
+      await fire("issues", { action: "labeled", label: { name: "orch:go" }, sender: { login: "o" }, issue });
+      db.refs[C.stepBranch(n, 1)] = sha(lands ? "5" : "6");
+      await publish(n, "implement", 1);
+      const pr = state(n).pr;
+      ciPass(sha(lands ? "5" : "6"));
+      await codexSays(pr, sha(lands ? "5" : "6"), "completed", false);
+      const final = db.issues[state(n).finalPr];
+      assert.equal(state(n).status, "finalizing");
+      db.mergeBusy = new Set([final.number]);        // 다른 실행이 같은 PR을 합치는 중
+      if (lands) final.mergeLandsAfterGets = 2;      // 두 번째 확인 때 합쳐져 있음
+      ciPass(final.head.sha);
+      await ciDone(final.number);
+      db.mergeBusy = null;
+      const blocks = db.comments[n].filter((c) => /⛔/.test(c.body) && /자동 반영 실패/.test(c.body));
+      assert.equal(blocks.length, 0, "405 in-progress must not post a ⛔ block");
+      assert.notEqual(state(n).status, "blocked");
+      if (lands) assert.equal(state(n).status, "done", "merge landed while we re-checked -> done");
+      else {
+        assert.equal(state(n).status, "finalizing", "not merged yet -> wait for the next event");
+        ciPass(final.head.sha);
+        await ciDone(final.number);                     // 다음 이벤트에서 정상 합치기
+        assert.equal(state(n).status, "done");
+      }
+    }
+  } finally {
+    if (saved === undefined) delete process.env.ORCH_READ_WAIT_MS; else process.env.ORCH_READ_WAIT_MS = saved;
+  }
 });
 
 test("auto_merge: false keeps a low-risk run for the owner", async () => {
