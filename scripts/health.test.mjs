@@ -2,7 +2,9 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import fs from "node:fs";
-import { judgeRepo, overall, countRuns, decideNotify, reportBody, notifyBody, checkRepo, publish, readState, kstDay, callerDrift, HEALTH_LABEL } from "./health.mjs";
+import os from "node:os";
+import path from "node:path";
+import { judgeRepo, overall, countRuns, decideNotify, reportBody, notifyBody, checkRepo, publish, readState, kstDay, callerDrift, unusedEnvAt, parseClones, HEALTH_LABEL } from "./health.mjs";
 
 const NOW = Date.parse("2026-12-12T00:30:00Z");   // 09:30 KST
 
@@ -155,6 +157,10 @@ test("workflow: hub-only, read-mostly permissions, daily morning cron backup, ru
   assert.match(y, /actions: read/);
   assert.doesNotMatch(y, /secrets\.BOT_PAT|contents: write|actions: write/);
   assert.match(y, /node scripts\/health\.mjs/);
+  // 2.49.0: 안 쓰는 환경변수용 얕은 받기 — 토큰 없이 공개 주소로, 결과는 HEALTH_CLONES로 넘김
+  assert.match(y, /git clone -q --depth 1 "https:\/\/github\.com\/\$r"/);
+  assert.match(y, /HEALTH_CLONES=/);
+  assert.doesNotMatch(y, /x-access-token|github\.token[^\n]*clone/);
   const { tickActions, RETRO_EVERY } = await import("./keeper.mjs");
   assert.ok(tickActions(0, []).some((a) => a.file === "health.yml"));
   assert.ok(!tickActions(1, []).some((a) => a.file === "health.yml"));
@@ -181,7 +187,8 @@ test("caller drift: a project whose engine caller differs from the hub's (or is 
   assert.ok(!h.calls.some(([, p]) => p.includes("/contents/")), "hub callers are the source, not checked");
   const src = fs.readFileSync(new URL("./health.mjs", import.meta.url), "utf8");
   assert.match(src, /projectCaller\(fs\.readFileSync\(`\.github\/workflows\/\$\{f\}`[^)]*\), \{ hub: reg\.hub, ref: eng\.stableRef \}\)/, "main() builds the expected callers like sync-engine does");
-  assert.match(src, /checkRepo\(gh, r, now, \{[^}]*callers \}\)/, "main() passes the expected callers");
+  assert.match(src, /checkRepo\(gh, r, now, \{[^}]*callers[,}]/, "main() passes the expected callers");
+  assert.match(src, /checkRepo\(gh, r, now, \{[^}]*envDir: clones\[r\]/, "main() passes the shallow clone");
 });
 
 test("one rejected status filter keeps the other failure counts", async () => {
@@ -190,4 +197,31 @@ test("one rejected status filter keeps the other failure counts", async () => {
   const r = await checkRepo(g, "o/q", NOW);
   assert.ok(r.items.some((i) => /실행 실패 3건/.test(i.text)), JSON.stringify(r.items));
   assert.ok(!r.items.some((i) => /읽기 실패/.test(i.text)));
+});
+
+test("unused env (2.49.0): same rule as check-projects S2, from a shallow clone; 🟡 only, never a mention", async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "health-env-"));
+  fs.mkdirSync(path.join(root, "docs"), { recursive: true });
+  fs.mkdirSync(path.join(root, "lib"), { recursive: true });
+  fs.writeFileSync(path.join(root, "lib/a.ts"), "process.env.APP_KEY");
+  fs.writeFileSync(path.join(root, "docs/M.md"), "| `APP_KEY` | x |\n| `OLD_KEY` | x |\n| `ORCH_PAUSED` | Variable |\n");
+  fs.writeFileSync(path.join(root, ".env.example"), "APP_KEY=\nSTALE_ONE=\n");
+  fs.writeFileSync(path.join(root, "docs/impact-map.json"), JSON.stringify({ envDoc: "docs/M.md", codeDirs: ["lib"] }));
+  assert.deepEqual(unusedEnvAt(root).sort(), ["OLD_KEY", "STALE_ONE"]);
+  assert.deepEqual(unusedEnvAt(null), []);
+  assert.deepEqual(unusedEnvAt(path.join(root, "nope")), [], "missing clone is skipped, not an error");
+  fs.writeFileSync(path.join(root, "docs/impact-map.json"), JSON.stringify({ codeDirs: ["lib"] }));
+  assert.deepEqual(unusedEnvAt(root), [], "no envDoc → nothing to judge");
+  const r = judgeRepo({ repo: "o/a", unusedEnv: ["A", "B", "C", "D", "E"] });
+  assert.equal(r.level, "yellow");
+  assert.match(r.items[0].text, /안 쓰는 환경변수 5개 \(A, B, C, D 등\)/);
+  assert.equal(decideNotify(null, overall([r]), NOW), null);
+  assert.equal(judgeRepo({ repo: "o/a", unusedEnv: [] }).level, "green");
+  assert.deepEqual(parseClones(" o/a=/t/a o/b=/t/b=x "), { "o/a": "/t/a", "o/b": "/t/b=x" });
+  assert.deepEqual(parseClones(undefined), {});
+  // checkRepo가 받아 둔 폴더를 읽어 판정에 넣음(읽기 실패와 따로)
+  const gh = { all: async () => [], get: async () => null };
+  fs.writeFileSync(path.join(root, "docs/impact-map.json"), JSON.stringify({ envDoc: "docs/M.md", codeDirs: ["lib"] }));
+  const c = await checkRepo(gh, "o/a", NOW, { envDir: root });
+  assert.ok(c.items.some((i) => i.level === "yellow" && /안 쓰는 환경변수 2개/.test(i.text)), JSON.stringify(c.items));
 });

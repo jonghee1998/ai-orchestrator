@@ -11,9 +11,11 @@
 // 그 Issue에 주인 멘션 댓글을 단다(GITHUB_TOKEN이라 알림이 감). 초록이 되면 그렇게 적고 Issue를 닫는다.
 //   node scripts/health.mjs
 import fs from "node:fs";
+import path from "node:path";
 import { pathToFileURL } from "node:url";
 import { client } from "./orch/github.mjs";
 import { projectCaller } from "./engine-callers.mjs";
+import { envViolations } from "./orch/doc-sync.mjs";
 
 export const HEALTH_LABEL = "orch:health";
 export const ALERT_LABELS = ["orch:alert", "orch:setup", "orch:token"];
@@ -31,7 +33,7 @@ const ICON = { green: "🟢", yellow: "🟡", red: "🔴" };
 export const kstDay = (ms) => new Date(ms + KST).toISOString().slice(0, 10);
 
 /** 한 저장소의 읽은 값 → { level, items[] }. 숫자만 보고 정한다. */
-export function judgeRepo({ repo, alerts = [], patrol = null, patrolRecent = null, paused = false, blocked = [], fails = [], keeper = null, drift = [], error = null }) {
+export function judgeRepo({ repo, alerts = [], patrol = null, patrolRecent = null, paused = false, blocked = [], fails = [], keeper = null, drift = [], unusedEnv = [], error = null }) {
   const items = [];
   const add = (level, text) => items.push({ level, text });
   if (error) add("yellow", `읽기 실패(${error}) — 다음 점검 때 다시 봄`);
@@ -48,6 +50,8 @@ export function judgeRepo({ repo, alerts = [], patrol = null, patrolRecent = nul
   if (keeper === "off") add("red", "순찰 지킴이(keeper.yml)가 꺼져 있음 — 다음 매시 실행이나 허브 순찰이 다시 띄움");
   if (keeper === "paused") add("yellow", "일시정지 중이라 순찰 지킴이가 쉼");
   if (drift.length) add("yellow", `엔진 호출 파일 ${drift.length}개가 허브와 다름 (${drift.slice(0, 4).join(", ")}${drift.length > 4 ? " 등" : ""}) — PM이 sync-engine으로 다시 써야 새 트리거·권한이 닿음`);
+  // 2.49.0: 매일 점검 S2와 같은 판정 — 설정표·예시 env에만 있고 어디서도 안 읽는 이름(값은 안 봄). 지울지는 사람이 정하니 🟡.
+  if (unusedEnv.length) add("yellow", `안 쓰는 환경변수 ${unusedEnv.length}개 (${unusedEnv.slice(0, 4).join(", ")}${unusedEnv.length > 4 ? " 등" : ""}) — 안 쓰면 설정표·예시와 GitHub 설정에서 지우고, 외부 서비스용이면 impact-map envExternal에 추가`);
   const level = items.reduce((l, i) => (RANK[i.level] > RANK[l] ? i.level : l), "green");
   return { repo, level, items };
 }
@@ -109,7 +113,22 @@ export function callerDrift(expected, actual) {
   return Object.keys(expected).filter((f) => actual[f] !== expected[f]);
 }
 
-export async function checkRepo(gh, repo, nowMs, { hub = false, paused = false, callers = null } = {}) {
+/** 내려받은 저장소 폴더에서 안 쓰는 환경변수 이름(check-projects S2와 같은 envViolations). 폴더·impact-map·envDoc이 없으면 빈 목록. */
+export function unusedEnvAt(dir) {
+  if (!dir) return [];
+  try {
+    const cfg = JSON.parse(fs.readFileSync(path.join(dir, "docs/impact-map.json"), "utf8"));
+    if (!cfg.envDoc) return [];
+    const ev = envViolations(dir, cfg);
+    return [...new Set([...(ev.unused ?? []), ...(ev.exampleOnly ?? []).map(([n]) => n)])].filter((n) => !n.startsWith("("));
+  } catch { return []; }
+}
+/** HEALTH_CLONES="o/a=/tmp/a o/b=/tmp/b" → {"o/a": "/tmp/a", ...} */
+export function parseClones(s) {
+  return Object.fromEntries(String(s ?? "").split(/\s+/).filter((x) => x.includes("=")).map((x) => [x.slice(0, x.indexOf("=")), x.slice(x.indexOf("=") + 1)]));
+}
+
+export async function checkRepo(gh, repo, nowMs, { hub = false, paused = false, callers = null, envDir = null } = {}) {
   const since = new Date(nowMs - DAY).toISOString();
   const out = { repo, paused };
   try {
@@ -145,6 +164,7 @@ export async function checkRepo(gh, repo, nowMs, { hub = false, paused = false, 
       out.drift = callerDrift(callers, actual);
     }
   } catch (e) { out.error = String(e.status ?? e.message).slice(0, 40); }
+  out.unusedEnv = unusedEnvAt(envDir);
   return judgeRepo(out);
 }
 
@@ -178,8 +198,9 @@ async function main() {
   const paused = ["on", "true"].includes(String(env.ORCH_PAUSED ?? "").toLowerCase());
   const eng = reg.engine ?? {};
   const callers = Object.fromEntries((eng.workflows ?? []).map((f) => [f, projectCaller(fs.readFileSync(`.github/workflows/${f}`, "utf8"), { hub: reg.hub, ref: eng.stableRef })]));
+  const clones = parseClones(env.HEALTH_CLONES);   // health.yml이 얕게 받아 둔 저장소(안 쓰는 환경변수 판정용)
   const results = [];
-  for (const r of repos) results.push(await checkRepo(gh, r, now, { hub: r === hubRepo, paused, callers }));
+  for (const r of repos) results.push(await checkRepo(gh, r, now, { hub: r === hubRepo, paused, callers, envDir: clones[r] ?? null }));
   for (const r of results) for (const i of r.items) console.log(`${i.level === "red" ? "::error::" : i.level === "yellow" ? "::warning::" : ""}${r.repo}: ${i.text}`);
   await publish(gh, hubRepo, results, now);
 }
