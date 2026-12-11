@@ -38,11 +38,11 @@
 4. **Secrets** — `BOT_PAT`은 모든 저장소에 같은 토큰(All repositories·No expiration)을 넣는 것을 권장합니다(2026-12-11). 넣은 뒤 첫 순찰(G4)이 쓰기 권한을 확인하고, 빠졌으면 `orch:token` Issue를 엽니다. 설정 위치와 권한은 [ORCH_MANUAL 8장 '처음 한 번 설정'](ORCH_MANUAL.md#8-처음-한-번-설정-저장소마다) 표를 따릅니다: `CLAUDE_CODE_OAUTH_TOKEN`, `BOT_PAT`, `CODEX_AUTH_KEY`(Codex 사용량, [사용량](ORCH_MANUAL.md#사용량은-어떻게-재나요) 절).
 5. **외부 PR 승인 설정** — Settings → Actions → General에서 외부 기여자 PR의 워크플로는 승인 후에만 실행되게 둡니다(공개 저장소 필수).
 6. **라벨** — `orch:*` 라벨은 첫 실행 때 자동 생성되지만, 사용자가 처음 `orch:go`를 붙이려면 미리 있어야 합니다. **라벨이 없으면 PM이 만듭니다.**
-7. **상황판 등록** — 상황판 서버 설정 `ORCH_REPOS`에 저장소를 추가하고, `ORCH_GITHUB_TOKEN`에 새 저장소 권한을 더합니다. 필요한 권한은 [ORCH_MANUAL 10장 토큰 권한 표](ORCH_MANUAL.md#10-모바일-상황판-ai-orchestrator-앱)를 따릅니다.
+7. **상황판 등록** — 10번 등록부(`docs/projects.json`)에 올리면 허브 배포 뒤 상황판에 카드가 생깁니다. 서버 설정 `ORCH_REPOS`는 고치지 않습니다(2026-12-11). `ORCH_GITHUB_TOKEN`이 All repositories가 아니면 새 저장소 권한을 더합니다. 필요한 권한은 [ORCH_MANUAL 10장 토큰 권한 표](ORCH_MANUAL.md#10-모바일-상황판-ai-orchestrator-앱)를 따릅니다.
 8. **스위치 초기화** — 새 저장소의 `ORCH_SONNET`·`ORCH_OPUS`·`ORCH_FABLE`·`ORCH_CODEX`·`ORCH_PAUSED`·`ORCH_WINDOW`·`ORCH_AUTO`·`ORCH_CODEX_DEV`는 **상황판 스위치(전체 쓰기)를 쓰지 않고**, 그 저장소의 Settings → Secrets and variables → Actions → Variables([ORCH_MANUAL 4장](ORCH_MANUAL.md#4-끄고-켜기-onoff))에서만 기존 프로젝트와 같은 값으로 넣습니다. 상황판 스위치는 등록된 모든 프로젝트에 적용되어 기존 프로젝트 설정까지 바꾸기 때문입니다. 넣은 뒤 상황판 AI 팀 탭에서 '값이 다름' 표시가 없는지 확인합니다. `ORCH_AUTO`는 기본이 off이므로 기존 프로젝트가 on이면 새 저장소에도 on으로 넣어야 값이 같아지고 4장의 자동 시작이 동작합니다. `ORCH_FABLE`는 기본이 on이므로 기존 프로젝트가 off면 새 저장소에도 off로 넣어야 값이 같아집니다. 동시 실행 `ORCH_PARALLEL`은 넣지 않습니다(엔진 기본 2, 2.23.3).
 9. **main 보호·필수 검사** — 저장소 Settings → Rules(또는 Branches)에서 main 규칙을 만들어 삭제·강제 push를 막고, 필수 검사(required status checks)에 그 프로젝트 `ci.yml`의 잡 이름을 지정합니다(이 저장소 예: `test`·`screens`). 엔진은 최종 PR head SHA에 그 시점까지 등록된 check run만 보고 판정하므로(`scripts/orch/main.mjs` evaluateFinal → `core.mjs` ciVerdict), 프로젝트 CI가 아직 등록되지 않았을 때 다른 검사만 성공해 있으면 머지를 시도할 수 있고, 필수 검사가 이 머지를 막습니다. 사람이 확인하는 항목은 [보안 점검표](SECURITY_CHECKLIST.md)의 'main 브랜치 보호 (필수 검사 포함)'입니다.
 
-10. **등록부** — 허브 `docs/projects.json`에 저장소·역할·공개 여부·화면 여부·필수 검사를 추가합니다(7번 `ORCH_REPOS`와 같은 목록).
+10. **등록부** — 허브 `docs/projects.json`에 저장소·역할·공개 여부·화면 여부·필수 검사를 추가합니다(상황판도 이 목록을 읽음, 7번).
 11. **화면 링크 (화면이 있는 프로젝트, 첫 운영 배포 직후 PM)** — 저장소 Website(About → Website, API `PATCH /repos/{owner}/{repo}` `homepage`)에 운영 주소(`https://…`)를 넣습니다. 상황판 프로젝트 카드의 '대시보드 열기'가 이 값을 자동으로 읽어요(`ORCH_APP_URLS`가 있으면 그게 먼저). 비어 있으면 `check-projects` A1이 ⚠️로 알리고 주간 회고에도 올라갑니다. 세션 권한이 막으면 사용자에게 저장소 설정 링크를 줍니다.
 
 ### 연결 판정 (등록만으로는 완료가 아님)

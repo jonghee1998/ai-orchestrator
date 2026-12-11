@@ -56,7 +56,7 @@ _마지막 갱신: 2026-12-11 (KST)_
   - 구조 탭: 프로젝트별 접기 카드(머리 = 목적), 각 저장소 `docs/architecture.json`을 읽어 표시 (#317)
   - 새 프로젝트 표준 절차 `docs/NEW_PROJECT.md` (#317)
 - ai-orchestrator 로드맵: setup 0.1~0.20 모두 done/na. 확장 6.1~6.5 는 사용자가 요청할 때만 계획한다(na). 그래서 이 저장소는 사용자 요청이나 검수 지적이 없으면 자동 다음 계획에서 고를 로드맵 일이 없다. 남은 일은 아래 다음 할 일을 따른다.
-- 등록 프로젝트(`ORCH_REPOS` = `docs/projects.json`): <!-- gen:projects -->`jonghee1998/ai-orchestrator`, `jonghee1998/Personal-dashboard`, `jonghee1998/Quant-Auto-Trade`, `jonghee1998/ai-teaching`<!-- /gen:projects --> (`ai-teaching`은 2026-12-04 추가). 연결 판정 기록도 그 파일에 있다. <!-- gen:connection -->연결 판정(check-projects C1): 실행 기록 4/4곳, 제어 기록 0/4곳, 제어 미확인 4곳, C1 ⚠️<!-- /gen:connection --> (제어 = 스위치 전체 일시정지·재개 시험).
+- 등록 프로젝트(`docs/projects.json` — 상황판도 이 목록을 읽음, 2026-12-11): <!-- gen:projects -->`jonghee1998/ai-orchestrator`, `jonghee1998/Personal-dashboard`, `jonghee1998/Quant-Auto-Trade`, `jonghee1998/ai-teaching`<!-- /gen:projects --> (`ai-teaching`은 2026-12-04 추가). 연결 판정 기록도 그 파일에 있다. <!-- gen:connection -->연결 판정(check-projects C1): 실행 기록 4/4곳, 제어 기록 0/4곳, 제어 미확인 4곳, C1 ⚠️<!-- /gen:connection --> (제어 = 스위치 전체 일시정지·재개 시험).
 - 2026-11-24: `plan-review.mjs`가 정규화된 계획의 `null` 필드(`model: null`)를 감사 프롬프트에 그대로 보여 줘서 Codex가 매번 'high' 오탐을 냈다. 프롬프트에서 `null` 필드를 빼도록 고쳤다(이 커밋).
 - 2026-11-24: 엔진에 `pull_request_target: closed`를 추가했다(#324, Personal-dashboard #21). orch/* PR을 사용자가 Merge하거나 닫으면 순찰을 기다리지 않고 바로 완료·취소 처리한다. 순찰은 7·27·47분으로 옮겼다. GitHub가 정기 실행을 자주 건너뛰기 때문이다(이 저장소는 하루 약 4회). Personal-dashboard #20 Merge 2초 뒤 완료되는 것을 확인했다.
 - Personal-dashboard #15(5단계 전반)가 끝났다(#20 반영).
@@ -80,6 +80,7 @@ _마지막 갱신: 2026-12-11 (KST)_
 - 운영 배포는 반영 10개마다 한다. 바로 보려면 deploy 워크플로를 수동으로 실행한다.
 - 주간 회고 개선안(2026-12-05): 회고가 올린 `[idea]`를 계획으로 반영할 때 패치노트 항목에 '(주간 회고)'를 붙이고 회고 Issue를 링크한다. 다음 회고가 효과를 확인한다.
 - 확장 6.1~6.5 는 사용자가 요청할 때만 계획한다(2026-11-25 사용자 결정). 로드맵에서는 `na`(나중에)로 두었고 #355 는 진행하지 않고 닫았다.
+- 새 프로젝트는 사용자 손을 최소로(2026-12-11): 동시 실행은 엔진 기본, 상황판 저장소 목록은 등록부 `docs/projects.json`에서 읽어 서버 설정 `ORCH_REPOS`를 고치지 않는다. 비밀값·스위치·main 보호를 허브 설정 워크플로로 채울지(설정 토큰 추가)는 사용자 답 대기.
 
 ## 계획 작성 체크리스트 (감사 1라운드 통과 목표, 2026-11-24 결정)
 계획 감사가 3라운드까지 가면 Claude 사용량이 많이 든다. 계획을 올리기 전에 PM이 아래를 직접 확인한다. 아래 항목은 오늘 감사에서 반복된 지적이다.

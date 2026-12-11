@@ -205,3 +205,9 @@ _작성: 2026-12-11 PM(Claude). 근거: 구조 진단 문서(2026-12-11), 회고
 - 대시보드 전환 PR(#165)의 `screensSkipPaths`가 `docs/**`였는데 화면 테스트 `scripts/screens/api-ingest.mjs`가 `docs/INGEST_V2.md`를 읽었다. 그 문서만 바뀐 PR은 화면 테스트 없이 통과할 수 있었다(대시보드 #168에서 고침).
 - 같은 점검을 허브에 돌리니 허브 `scripts/screens/fixtures.mjs`가 import하는 `scripts/orch/core.mjs`·`plan-review.mjs`·`idea-review.mjs`(와 그 import `reconcile.mjs`·`github.mjs`)가 `scripts/orch/**`에 걸려 있었다. 허브 목록을 엔진 파일 하나씩으로 바꾸고 이 다섯 개는 뺐다.
 - 재발 방지: `check-projects` U2 — `scripts/screens/`의 스크립트가 문자열로 가리키는 저장소 파일과, import를 따라간 코드 파일이 `screensSkipPaths`에 걸리면 ❌. 테스트 `check-projects.test`(걸리면 FAIL·빼면 통과·URL과 없는 파일은 세지 않음), 허브 자신 점검 테스트.
+
+## 상황판 저장소 목록 = 등록부 (2026-12-11)
+
+- 새 프로젝트마다 Vercel 서버 설정 `ORCH_REPOS`를 고쳐야 상황판에 보였다. 등록부 `docs/projects.json`과 같은 목록을 두 곳에 적는 구조라 하나를 빼먹기 쉬웠다.
+- 상황판이 빌드에 묶인 등록부를 읽어 `ORCH_REPOS`에 더한다(`src/lib/orch/registry.ts` `dashboardRepos`). 등록부는 PR로만 바뀌므로 허용 목록의 출처가 검토된 커밋이다. `ORCH_REPOS`는 선택, `ORCH_REGISTRY=off`는 화면 테스트 가짜 저장소용.
+- 재발 방지: `model.test` — 실제 등록부의 모든 프로젝트가 목록에 들어가는지, `src/app` API가 `configuredRepos`를 직접 불러 등록부를 빼먹지 않는지.

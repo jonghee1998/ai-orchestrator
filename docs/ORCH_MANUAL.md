@@ -8,7 +8,7 @@
 
 새 Claude 대화(PM 세션)는 이전 대화를 기억하지 못합니다. **아래를 끝내기 전에는 계획·수정·답변을 시작하지 않습니다.** 프로젝트 저장소의 `CLAUDE.md`가 이 절을 가리킵니다.
 
-1. **등록부**: 허브의 [`docs/projects.json`](projects.json) — 관리 프로젝트 목록(= 상황판 `ORCH_REPOS`), 역할, 필수 검사, 연결 판정 기록.
+1. **등록부**: 허브의 [`docs/projects.json`](projects.json) — 관리 프로젝트 목록(상황판도 이 목록을 읽음 — `ORCH_REPOS`에 없어도 다음 배포부터 보임), 역할, 필수 검사, 연결 판정 기록.
 2. **점검**: 허브와 각 프로젝트를 받아(`git clone --depth 1`) `node scripts/check-projects.mjs owner/repo=경로 …`. 엔진 버전 차이·문서 누락·스위치 미준수·연결 판정 누락이 ❌/⚠️로 나옵니다. ❌는 그 세션의 첫 일입니다. C1(연결 판정 기록)의 ❌/⚠️는 [NEW_PROJECT 1장 연결 판정](NEW_PROJECT.md#연결-판정-등록만으로는-완료가-아님) 2·3번을 끝내 기록하는 일입니다.
 3. **인수인계**: 허브와 각 프로젝트의 `docs/PM_HANDOFF.md` — 현재 상태·결정한 것·**장애·원인**·다음 할 일.
 4. **구조·진행**: 각 프로젝트의 `docs/architecture.json`(목표 구조), `docs/roadmap.json`(인프라·진행 단계), `docs/impact-map.json`(구조 변경 ↔ 문서 규칙), `docs/ORCH_MANUAL.md`의 '이 저장소 설정' 표(환경변수 명세).
@@ -248,7 +248,8 @@ GitHub 저장소 **Settings → Secrets and variables → Actions → Variables*
 | `ORCH_PARALLEL` | Variable · 선택(넣지 않아도 됨, 상황판 스위치 없음) | 엔진만(시작할 때 한 번 읽어 run에 저장) | 기본 2(2.23.3). 끄려면 저장소에 `1` |
 | `ORCH_DAILY_PLANS` | Variable · 선택 | `plan-next` 하루 자동 계획 상한(기본 8) | 기본값 |
 | `ORCH_DEPLOY_EVERY` | Variable · 선택 | `deploy` 배포 간격(기본 10) | 기본값 |
-| `ORCH_REPOS` | Vercel(상황판) · 서버 | 상황판이 읽고 스위치를 쓰는 저장소 목록 = `docs/projects.json` | 카드·스위치 대상 누락 |
+| `ORCH_REPOS` | Vercel(상황판) · 선택 | 상황판이 읽고 스위치를 쓰는 저장소 목록에 더할 저장소. 등록부 `docs/projects.json`의 저장소는 이 값 없이도 들어감(2026-12-11) | 등록부 저장소만 |
+| `ORCH_REGISTRY` | Vercel(상황판) · 선택 | `off`면 등록부를 읽지 않고 `ORCH_REPOS`만 씀(화면 테스트 가짜 저장소용) | 등록부 저장소를 더함 |
 | `ORCH_GITHUB_TOKEN` | Vercel(상황판) · 서버 (권한은 10장 표) | 상황판 읽기·쓰기 | 읽기만(아래 토큰) |
 | `GITHUB_READ_TOKEN` | Vercel(상황판) · 선택 | 상황판 읽기 대체 | — |
 | `GITHUB_TOKEN` | Vercel(상황판) · 선택 | 상황판 읽기 마지막 대체 | — |
@@ -295,7 +296,7 @@ GitHub 저장소 **Settings → Secrets and variables → Actions → Variables*
 - 상황판 스위치는 4장의 저장소 변수를 등록된 모든 저장소에 저장하고 저장소마다 엔진을 바로 깨웁니다(한 저장소가 실패해도 나머지는 계속, 실패한 저장소는 따로 표시). 그래서 대기 작업이 다음 순찰(매시 7·27·47분)을 기다리지 않고 이어집니다.
 - 상황판이 꺼져 있거나 고장 나도 엔진은 GitHub 변수만 보고 움직입니다.
 - 상황판 GitHub 조회는 저장소별 60초 캐시. 쓰기 직후 그 화면과 프로젝트 탭 새로고침은 바로 읽음(Codex 로그인 직후 연결 상태 포함). 서버 인스턴스가 여러 개면 다른 화면의 자동 갱신은 최대 60초 늦을 수 있음. 일부 조회가 실패한 결과는 캐시하지 않음
-- 서버 설정(Vercel): `ORCH_REPOS`(보여줄 저장소, 쉼표 구분), `ORCH_GITHUB_TOKEN`(해당 저장소 Issues 읽기, Variables 읽기·쓰기, Actions 읽기·쓰기, **등록 저장소 Contents 읽기(docs/architecture.json)** — roadmap.json·patchnotes.json도 같은 권한). 토큰이 없으면 읽기만 됩니다.
+- 서버 설정(Vercel): 보여줄 저장소는 등록부 `docs/projects.json`(허브 main에 반영되면 다음 배포부터 보임, 2026-12-11), `ORCH_REPOS`(선택, 더 볼 저장소, 쉼표 구분), `ORCH_GITHUB_TOKEN`(해당 저장소 Issues 읽기, Variables 읽기·쓰기, Actions 읽기·쓰기, **등록 저장소 Contents 읽기(docs/architecture.json)** — roadmap.json·patchnotes.json도 같은 권한). 토큰이 없으면 읽기만 됩니다.
   - 프로젝트 카드 '대시보드 열기' 주소는 `ORCH_APP_URLS` → 그 저장소 `roadmap.json`의 `app` → **저장소 Website(About → Website)** 순서로 찾아요. 보통은 첫 운영 배포 뒤 PM이 저장소 Website에 운영 주소를 넣는 것으로 끝나요(NEW_PROJECT 1장 11번, `check-projects` A1이 확인).
   - `ORCH_APP_URLS`(선택): 프로젝트 카드 '대시보드 열기' 주소, 쉼표 구분 `owner/repo=라벨|https://주소`(라벨 생략 가능, 예: `owner/repo=가계부|https://app.example.invalid`). 공개 저장소는 운영 주소를 `roadmap.json` 대신 여기에 둡니다. `https://`만 받고, 상황판 자기 저장소 항목은 무시합니다.
 

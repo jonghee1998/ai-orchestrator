@@ -93,7 +93,7 @@ const app = spawn(process.execPath, ["node_modules/next/dist/bin/next", "start",
     ADMIN_USERNAME: user, ADMIN_PASSWORD_HASH: `scrypt$131072$8$1$${salt.toString("hex")}$${key.toString("hex")}`,
     CONTROL_ADMIN_TOKEN: crypto.randomBytes(24).toString("hex"),
     CONTROL_READ_TOKEN: readToken, // 읽기 세션 확인용 (일회용)
-    ORCH_REPOS: [REPO, REPO2, REPO3, REPO4].join(","), ORCH_GITHUB_TOKEN: "fixture-token", ORCH_GITHUB_API: `http://127.0.0.1:${ghPort}`,
+    ORCH_REPOS: [REPO, REPO2, REPO3, REPO4].join(","), ORCH_REGISTRY: "off", ORCH_GITHUB_TOKEN: "fixture-token", ORCH_GITHUB_API: `http://127.0.0.1:${ghPort}`,
     ORCH_SELF_REPO: REPO, // 자기 저장소 판정(서버): orch-screens 카드에는 '대시보드 열기' 링크가 없어야 함
     // 앱 링크 환경변수: 자기 저장소 항목은 무시돼야 하고, orch-third(로드맵 app 없음)에는 라벨 링크가 생겨야 함. orch-second 는 넣지 않음(roadmap app 그대로)
     ORCH_APP_URLS: `${REPO}=https://app.example.invalid/self, ${REPO3}=셋째화면|https://app.example.invalid/third`,
