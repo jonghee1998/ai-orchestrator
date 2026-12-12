@@ -753,3 +753,24 @@ test("reportBody 기준 줄은 막힌 호출 집계 한계를 항상 알린다",
   assert.deepEqual(readState(body), state);
 });
 
+test("reportBody 기준 줄은 순찰 부족의 🟡 예외를 판정과 같게 알린다", () => {
+  const PAT = "순찰이 24시간에 36회 미만(단 일시정지 중이거나 최근 6시간 순찰이 9회 이상이면 🟡)·지킴이 꺼짐은 🔴";
+  const SENT = "권한에 막힌 호출 수는 스텝 PR에 적힌 줄만 세는데, 그 줄은 실행마다 많은 순 8종·900자까지만 적혀 실제보다 적을 수 있어요.";
+  const state = { level: "green", notifiedDay: null };
+  const body = reportBody([judgeRepo({ repo: "o/a", patrol: 72 })], NOW, state);
+  const line = body.split("\n").find((l) => l.startsWith("기준:"));
+  assert.ok(line.includes(PAT));
+  assert.equal(body.split(PAT).length, 2, "정확히 1번");
+  assert.ok(line.indexOf(PAT) < line.indexOf("ℹ️는 참고만."));
+  assert.ok(line.indexOf("ℹ️는 참고만.") < line.indexOf(SENT));
+  assert.ok(line.indexOf(SENT) < line.indexOf("밤(23~08시 KST)"));
+  assert.equal(reportBody([], NOW, state).split(PAT).length, 2, "빈 입력");
+  assert.equal(reportBody([], NOW, state), reportBody([], NOW, state), "멱등");
+  assert.equal(judgeRepo({ repo: "o/a", patrol: 20, patrolRecent: 0, paused: true }).level, "yellow");
+  assert.equal(judgeRepo({ repo: "o/a", patrol: 20, patrolRecent: 9 }).level, "yellow");
+  assert.equal(judgeRepo({ repo: "o/a", patrol: 20, patrolRecent: 8 }).level, "red");
+  assert.equal(judgeRepo({ repo: "o/a", patrol: 35 }).level, "red");
+  assert.equal(judgeRepo({ repo: "o/a", patrol: 36 }).level, "green");
+  assert.ok(!PAT.includes("|"));
+});
+
