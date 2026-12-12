@@ -334,3 +334,91 @@ test("denied calls: health counts 'permission-denied calls' from the last day's 
   assert.match(src, /out\.denied = deniedCount\(/);
 });
 
+// 2.88.1: 막힌 호출은 엔진 스텝 PR(본문 <!-- orch-run:N:S -->)의 본문과 그 PR 댓글만 센다.
+test("deniedTexts (2.88.1): only step PR bodies (opened in the window) and comments on step PRs (posted in the window)", async () => {
+  const { deniedTexts, deniedCount, STEP_PR_RE } = await import("./health.mjs");
+  const since = NOW - 86400_000;
+  const fresh = new Date(NOW - 3600_000).toISOString(), old = new Date(NOW - 2 * 86400_000).toISOString();
+  const url = (n) => `https://api.example/repos/o/q/issues/${n}`;
+  assert.match("x <!-- orch-run:12:3 --> y", STEP_PR_RE);
+  assert.doesNotMatch("<!-- orch-run:x:3 -->", STEP_PR_RE);
+  const prs = [
+    { number: 5, created_at: fresh, body: "<!-- orch-run:1:1 -->\n권한에 막힌 호출: `Bash(cd&&node)×3`" },
+    { number: 6, created_at: fresh, body: "일반 PR\n권한에 막힌 호출: `X×7`" },
+    { number: 3, created_at: old, body: "<!-- orch-run:1:2 -->\n권한에 막힌 호출: `Old×40`" },
+  ];
+  const comments = [
+    { issue_url: url(5), created_at: fresh, body: "권한에 막힌 호출: `Monitor`" },
+    { issue_url: url(5), created_at: fresh, body: "권한에 막힌 호출: `Bash(node|tail)`" },
+    { issue_url: url(9), created_at: fresh, body: "권한에 막힌 호출: `Issue×4`" },
+    { issue_url: url(6), created_at: fresh, body: "권한에 막힌 호출: `Plain×5`" },
+    { issue_url: url(3), created_at: fresh, body: "권한에 막힌 호출: `Late×2`" },
+    { issue_url: url(3), created_at: old, body: "권한에 막힌 호출: `Stale×6`" },
+  ];
+  // 최근 스텝 PR #5: 본문 3 + 댓글 2 = 5
+  assert.equal(deniedCount(deniedTexts(prs.slice(0, 2), comments.slice(0, 4), since)).total, 5);
+  // 일반 Issue #9 댓글, 표시 없는 PR #6 본문·댓글 → 0
+  assert.equal(deniedCount(deniedTexts([prs[1]], [comments[2], comments[3]], since)).total, 0);
+  // 오래된 스텝 PR #3: 본문 빠짐, 하루 안 댓글(2)만 들어감, 하루 밖 댓글 빠짐
+  const all = deniedCount(deniedTexts(prs, comments, since));
+  assert.equal(all.total, 7);
+  assert.deepEqual(all.top.map(([k]) => k).sort(), ["Bash(cd&&node)", "Bash(node|tail)", "Late", "Monitor"]);
+  // 입력 독립 처리
+  assert.equal(deniedCount(deniedTexts([prs[0]], [], since)).total, 3);
+  assert.equal(deniedCount(deniedTexts([prs[0]], null, since)).total, 3);
+  assert.deepEqual(deniedTexts(null, comments, since), [], "스텝 PR 번호 집합이 비면 댓글도 안 셈");
+  assert.deepEqual(deniedTexts(null, null, since), []);
+  assert.deepEqual(deniedTexts([], [], since), []);
+  assert.deepEqual(deniedTexts(undefined, undefined, since), []);
+});
+
+test("checkRepo denied (2.88.1): step PR bodies + their comments only; PRs by updated; read failure shows no denied line", async () => {
+  const fresh = new Date(NOW - 3600_000).toISOString(), old = new Date(NOW - 2 * 86400_000).toISOString();
+  const url = (n) => `https://api.example/repos/o/q/issues/${n}`;
+  const db = {
+    "/repos/o/q/issues/comments": [
+      { issue_url: url(1), created_at: fresh, body: "권한에 막힌 호출: `Monitor`" },
+      { issue_url: url(3), created_at: fresh, body: "권한에 막힌 호출: `Late`" },
+      { issue_url: url(9), created_at: fresh, body: "권한에 막힌 호출: `Issue×5`" },
+    ],
+    "/repos/o/q/issues": [],
+    "/repos/o/q/pulls": [
+      { number: 1, created_at: fresh, updated_at: fresh, body: "<!-- orch-run:1:1 -->\n권한에 막힌 호출: `Bash(cd&&node)×3`" },
+      { number: 3, created_at: old, updated_at: fresh, body: "<!-- orch-run:1:2 -->\n권한에 막힌 호출: `Old×40`" },
+      { number: 6, created_at: fresh, updated_at: fresh, body: "일반 PR\n권한에 막힌 호출: `Plain×7`" },
+    ],
+  };
+  const gh = fakeGh(db);
+  const r = await checkRepo(gh, "o/q", NOW);
+  const line = r.items.find((i) => /권한에 막힌 호출/.test(i.text));
+  assert.ok(line, JSON.stringify(r.items));
+  assert.match(line.text, /권한에 막힌 호출 5번 /, "본문 3 + #1 댓글 1 + #3 댓글 1");
+  assert.doesNotMatch(line.text, /Old|Plain|Issue/);
+  const pullsCall = gh.calls.find(([, p]) => p.startsWith("/repos/o/q/pulls"));
+  assert.ok(pullsCall);
+  assert.match(pullsCall[1], /sort=updated/);
+  assert.doesNotMatch(pullsCall[1], /per_page/);
+  const commentsCall = gh.calls.find(([, p]) => p.startsWith("/repos/o/q/issues/comments"));
+  assert.doesNotMatch(commentsCall[1], /per_page/);
+  // updated_at이 하루 밖인 스텝 PR은 들어오지 않음
+  const stale = fakeGh({ ...db, "/repos/o/q/pulls": [{ number: 1, created_at: old, updated_at: old, body: "<!-- orch-run:1:1 -->" }] });
+  const rs = await checkRepo(stale, "o/q", NOW);
+  assert.ok(!rs.items.some((i) => /권한에 막힌 호출/.test(i.text)), JSON.stringify(rs.items));
+  // PR 조회 실패: 읽기 실패 줄, 막힌 호출 줄 없음(0번으로 보이지 않음)
+  const fail = await checkRepo(fakeGh({ ...db, "/repos/o/q/pulls": Object.assign(new Error("boom"), { status: 502 }) }), "o/q", NOW);
+  assert.ok(fail.items.some((i) => /읽기 실패/.test(i.text)), JSON.stringify(fail.items));
+  assert.ok(!fail.items.some((i) => /권한에 막힌 호출/.test(i.text)));
+});
+
+test("denied boundary (2.88.1): 9 → info/green, 10 and 11 → yellow '하루 10번 이상'; never '번 넘음'", async () => {
+  const { DENIED_WARN } = await import("./health.mjs");
+  assert.equal(DENIED_WARN, 10);
+  const j = (total) => judgeRepo({ repo: "o/a", patrol: 72, denied: { total, top: [["Monitor", total]] } });
+  const r9 = j(9), r10 = j(10), r11 = j(11);
+  assert.equal(r9.items[0].level, "info"); assert.equal(r9.level, "green");
+  assert.equal(r10.items[0].level, "yellow"); assert.equal(r10.level, "yellow");
+  assert.match(r10.items[0].text, /하루 10번 이상/);
+  assert.equal(r11.items[0].level, "yellow"); assert.equal(r11.level, "yellow");
+  for (const r of [r9, r10, r11]) assert.doesNotMatch(r.items[0].text, /번 넘음/);
+});
+
