@@ -415,6 +415,9 @@ test("2.92.1 lintPlan: a long quote of existing file text is not a plan-body ref
   assert.equal(C.lintPlan({ steps: [{ id: 1, task: "'계획 본문' 참조" }] }).length, 1);
   assert.equal(C.lintPlan({ steps: [{ id: 1, task: "계획 본문의 '확정 구성'대로 만든다, 'README 문단을 그대로 옮긴 아주 긴 글'" }] }).length, 1);
   assert.equal(C.stripLongQuotes("a '짧은 글' b"), "a '짧은 글' b");
+  // PR #580 Codex: 짧은 따옴표 두 개 사이의 따옴표 밖 참조를 지워 버리면 안 된다
+  assert.equal(C.lintPlan({ steps: [{ id: 1, task: "'src/a.ts'를 수정하여 계획 본문에 적힌 요구사항을 구현하고 'src/b.ts'도 갱신한다" }] }).length, 1);
+  assert.equal(C.lintPlan({ steps: [{ id: 1, task: "`a.ts` 와 계획 본문의 표와 `b.ts`" }] }).length, 1);
 });
 
 test("mergePrompt: lists conflicted files, keeps both sides, forbids merge/commit commands", () => {
