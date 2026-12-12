@@ -124,7 +124,8 @@ test("publish: opens one [health] issue when not green, comments to the owner on
   assert.deepEqual(await publish(g1, "o/h", red, NOW, () => {}), { level: "red", kind: "red", number: 77 });
   assert.ok(g1.calls.some(([m, p, b]) => m === "POST" && p === "/repos/o/h/issues" && b.labels[0] === HEALTH_LABEL));
   assert.ok(g1.calls.some(([m, p, b]) => m === "POST" && p === "/repos/o/h/issues/77/comments" && b.body.startsWith("@o ")));
-  const body = g1.calls.find(([m, p]) => m === "POST" && p === "/repos/o/h/issues")[2].body;
+  // 2.88.3: POST 본문은 '아직 못 알림' 상태라, 알림 완료 상태는 댓글 뒤 마지막 PATCH 본문에서 읽는다.
+  const body = g1.calls.filter(([m, p]) => m === "PATCH" && p === "/repos/o/h/issues/77").at(-1)[2].body;
   // 같은 날 다시: 본문만 고치고 알림 없음
   const g2 = fakeGh({ "/repos/o/h/issues": [{ number: 77, state: "open", body }] });
   assert.equal((await publish(g2, "o/h", red, NOW + 3 * 3600_000, () => {})).kind, null);
@@ -308,6 +309,88 @@ test("quiet hours (2.71.0): no mention 23:00–07:59 KST; a red held overnight i
   assert.ok(g.calls.some(([m, p]) => m === "POST" && p === "/repos/o/h/issues"));
   assert.ok(!g.calls.some(([, p]) => p.endsWith("/comments")), "no mention at night");
   assert.deepEqual(readState(g.calls.find(([m, p]) => m === "POST" && p === "/repos/o/h/issues")[2].body), { level: "red", notifiedDay: null, told: false });
+});
+
+// 2.88.3: 댓글이 성공한 뒤에만 알림 완료 상태를 저장한다.
+test("publish (2.88.3): comment failure keeps 'not told' state so the next check re-notifies; recovery retry survives quiet hours", async () => {
+  const kst = (d, h, m = 0) => Date.parse(`2026-12-${d}T${String(h).padStart(2, "0")}:${String(m).padStart(2, "0")}:00+09:00`);
+  const red = [judgeRepo({ repo: "o/q", patrol: 1 })], green = [judgeRepo({ repo: "o/q", patrol: 72 })];
+  const yellow = [judgeRepo({ repo: "o/q", patrol: 72, fails: [{ name: "ci.yml", count: 3 }] })];
+  // post를 감싸 '/comments' 경로만 fails번 502로 실패시킨다.
+  const mk = (body, fails = 0) => {
+    const g = fakeGh(body === undefined ? {} : { "/repos/o/h/issues": [{ number: 77, state: "open", body }] });
+    const orig = g.post; let left = fails;
+    g.post = async (p, b) => { if (p.endsWith("/comments") && left-- > 0) { g.calls.push(["POST", p, b]); throw Object.assign(new Error("bad gateway"), { status: 502 }); } return orig(p, b); };
+    return g;
+  };
+  const comments = (g) => g.calls.filter(([m, p]) => m === "POST" && p.endsWith("/comments")).length;
+  const closes = (g) => g.calls.filter(([m, , b]) => m === "PATCH" && b?.state === "closed").length;
+  const lastBody = (g) => g.calls.filter(([m, , b]) => m === "PATCH" && b?.body).at(-1)[2].body;
+  const mkBody = (results, t, s) => reportBody(results, t, s);
+
+  // (a) 새 빨강 댓글 실패
+  const a = mk(undefined, 1);
+  await assert.rejects(publish(a, "o/h", red, kst(13, 10), () => {}), { status: 502 });
+  const aBody = a.calls.find(([m, p]) => m === "POST" && p === "/repos/o/h/issues")[2].body;
+  assert.deepEqual(readState(aBody), { level: "red", notifiedDay: null, told: false });
+  assert.equal(closes(a), 0);
+  // (b) 같은 날 재점검: 다시 알림
+  const b = mk(aBody);
+  assert.equal((await publish(b, "o/h", red, kst(13, 13), () => {})).kind, "red");
+  assert.equal(comments(b), 1);
+  assert.deepEqual(readState(lastBody(b)), { level: "red", notifiedDay: "2026-12-13", told: true });
+  // (c) 성공 뒤에는 같은 날 재알림 없음
+  const c = mk(lastBody(b));
+  assert.equal((await publish(c, "o/h", red, kst(13, 16), () => {})).kind, null);
+  assert.equal(comments(c), 0);
+  // (d) 못 알린 빨강이 green: 회복 멘션 없이 닫힘
+  const d = mk(aBody);
+  assert.equal((await publish(d, "o/h", green, kst(13, 13), () => {})).kind, null);
+  assert.equal(comments(d), 0); assert.equal(closes(d), 1);
+  // (e) 알린 빨강 → green에서 회복 댓글 실패: 닫지 않고 retry 표시
+  const told = mkBody(red, kst(13, 10), { level: "red", notifiedDay: "2026-12-13", told: true });
+  const e1 = mk(told, 1);
+  await assert.rejects(publish(e1, "o/h", green, kst(13, 14), () => {}), { status: 502 });
+  assert.equal(closes(e1), 0);
+  const eBody = lastBody(e1);
+  assert.deepEqual(readState(eBody), { level: "red", notifiedDay: "2026-12-13", told: true, retry: true });
+  const e2 = mk(eBody);
+  assert.equal((await publish(e2, "o/h", green, kst(13, 15), () => {})).kind, "recovered");
+  assert.equal(comments(e2), 1); assert.equal(closes(e2), 1);
+  assert.equal(readState(lastBody(e2)).retry, undefined, "retry 표시가 사라짐");
+  // (f) 정상 경로 회귀: kind null이면 본문 PATCH 1회, 댓글 0회
+  const f = mk(told);
+  assert.equal((await publish(f, "o/h", red, kst(13, 16), () => {})).kind, null);
+  assert.deepEqual(f.calls.filter(([m]) => m !== "GET").map(([m, p]) => `${m} ${p}`), ["PATCH /repos/o/h/issues/77"]);
+  const f2 = mk(mkBody(yellow, kst(13, 10), { level: "yellow", notifiedDay: null, told: false }));
+  await publish(f2, "o/h", yellow, kst(13, 13), () => {});
+  assert.deepEqual(f2.calls.filter(([m]) => m !== "GET").map(([m, p]) => `${m} ${p}`), ["PATCH /repos/o/h/issues/77"]);
+  // (g) 🔴 알림 → 🟡 → 🔴 댓글 실패: notifiedDay 초기화로 같은 날 다시 알림
+  const g1 = mk(told);
+  await publish(g1, "o/h", yellow, kst(13, 11), () => {});
+  const g2 = mk(lastBody(g1), 1);
+  await assert.rejects(publish(g2, "o/h", red, kst(13, 12), () => {}), { status: 502 });
+  const gBody = lastBody(g2);
+  assert.deepEqual(readState(gBody), { level: "red", notifiedDay: null, told: false });
+  const g3 = mk(gBody);
+  assert.equal((await publish(g3, "o/h", red, kst(13, 15), () => {})).kind, "red");
+  assert.equal(comments(g3), 1);
+  // (h) 회복 실패 뒤 밤 🟢·🟡: 상태·열린 Issue 보존, 아침 🟢이 다시 시도
+  const h1 = mk(eBody);
+  assert.equal((await publish(h1, "o/h", green, kst(13, 23, 30), () => {})).kind, null);
+  assert.equal(comments(h1), 0); assert.equal(closes(h1), 0);
+  assert.equal(readState(lastBody(h1)).retry, true);
+  const h2 = mk(lastBody(h1));
+  assert.equal((await publish(h2, "o/h", green, kst(14, 8, 30), () => {})).kind, "recovered");
+  assert.equal(comments(h2), 1); assert.equal(closes(h2), 1);
+  const h3 = mk(eBody);
+  await publish(h3, "o/h", yellow, kst(13, 23, 30), () => {});
+  assert.equal(closes(h3), 0); assert.equal(comments(h3), 0);
+  assert.deepEqual(readState(lastBody(h3)), { level: "red", notifiedDay: "2026-12-13", told: true, retry: true });
+  // 로그에는 상태 코드만
+  const logs = []; const l = mk(undefined, 1);
+  await assert.rejects(publish(l, "o/h", red, kst(13, 10), (x) => logs.push(x)));
+  assert.ok(logs.includes("health: 알림 댓글 실패 502"));
 });
 
 // 2.88.0 사용자 결정 6: 허용 목록은 그대로 두고 막힌 호출 수를 매일 점검에서 지켜본다.

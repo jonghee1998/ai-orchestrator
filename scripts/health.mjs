@@ -296,22 +296,37 @@ export async function checkRepo(gh, repo, nowMs, { hub = false, paused = false, 
   return judgeRepo(out);
 }
 
+/**
+ * 2.88.3: 댓글이 성공한 뒤에만 알림 완료 상태를 저장(실패하면 다음 점검이 다시 알림). 댓글 성공 뒤 본문 저장만 실패하면 한 번 더 알릴 수 있음.
+ * 알리기 전에는 '아직 못 알림' 상태(pending)를 먼저 저장한다. 회복 댓글이 실패하면 retry:true를 달아 Issue를 연 채 두고,
+ * 조용한 시간의 🟢·🟡 점검은 그 상태를 그대로 보존해 아침 첫 🟢 점검이 다시 시도한다.
+ */
 export async function publish(gh, hubRepo, results, nowMs, log = console.log) {
   const list = (await gh.all(`/repos/${hubRepo}/issues?labels=${encodeURIComponent(HEALTH_LABEL)}&state=all&per_page=10`)).filter((i) => !i.pull_request);
   let issue = list.find((i) => i.state === "open") ?? null;
   const prev = readState(issue?.body);
   const level = overall(results);
   const kind = decideNotify(prev, level, nowMs);
-  const state = nextState(prev, level, kind, nowMs);
+  const hold = prev?.retry === true && !kind && level !== "red";
+  const done = hold ? prev : nextState(prev, level, kind, nowMs);
   if (!issue && level === "green") { log("health: 🟢 이상 없음 (Issue 없음)"); return { level, kind: null }; }
-  const body = reportBody(results, nowMs, state);
+  let pending = done;
+  if (kind === "red") {
+    const wasRed = prev?.level === "red";
+    pending = { level: "red", notifiedDay: wasRed ? prev.notifiedDay ?? null : null, told: wasRed ? prev.told ?? true : false };
+  } else if (kind === "recovered") pending = { ...prev, retry: true };
+  const body = reportBody(results, nowMs, pending);
   if (!issue) {
     try { await gh.post(`/repos/${hubRepo}/labels`, { name: HEALTH_LABEL, color: "0e8a16", description: "매일 건강검진 (자동)" }); } catch (e) { if (e.status !== 422) throw e; }
     issue = await gh.post(`/repos/${hubRepo}/issues`, { title: "[health] 매일 건강검진", body, labels: [HEALTH_LABEL] });
   } else await gh.patch(`/repos/${hubRepo}/issues/${issue.number}`, { body });
-  if (kind) await gh.post(`/repos/${hubRepo}/issues/${issue.number}/comments`, { body: notifyBody(hubRepo.split("/")[0], kind, results) });
-  // 전체 🟢이면 열린 Issue는 언제나 닫음(🟡로 열렸거나 🔴→🟡→🟢이어도). 멘션 알림은 🔴에서 나아졌을 때만(위 kind).
-  if (level === "green") await gh.patch(`/repos/${hubRepo}/issues/${issue.number}`, { state: "closed", state_reason: "completed" });
+  if (kind) {
+    try { await gh.post(`/repos/${hubRepo}/issues/${issue.number}/comments`, { body: notifyBody(hubRepo.split("/")[0], kind, results) }); }
+    catch (e) { log(`health: 알림 댓글 실패 ${String(e?.status ?? e?.message).slice(0, 40)}`); throw e; }
+    await gh.patch(`/repos/${hubRepo}/issues/${issue.number}`, { body: reportBody(results, nowMs, done) });
+  }
+  // 전체 🟢이면 열린 Issue는 언제나 닫음(🟡로 열렸거나 🔴→🟡→🟢이어도). 멘션 알림은 🔴에서 나아졌을 때만(위 kind). 회복 댓글을 다시 시도할 때(hold)는 열어 둠.
+  if (level === "green" && !hold) await gh.patch(`/repos/${hubRepo}/issues/${issue.number}`, { state: "closed", state_reason: "completed" });
   log(`health: ${ICON[level]} #${issue.number}${kind ? ` 알림=${kind}` : ""}`);
   return { level, kind, number: issue.number };
 }
