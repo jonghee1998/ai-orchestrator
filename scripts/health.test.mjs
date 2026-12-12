@@ -734,3 +734,22 @@ test("publish (2.89.1): comment failure logs once (no duplicate at top level), r
   }
 });
 
+test("reportBody 기준 줄은 막힌 호출 집계 한계를 항상 알린다", () => {
+  const SENT = "권한에 막힌 호출 수는 스텝 PR에 적힌 줄만 세는데, 그 줄은 실행마다 많은 순 8종·900자까지만 적혀 실제보다 적을 수 있어요.";
+  const state = { level: "green", notifiedDay: null };
+  const body = reportBody([judgeRepo({ repo: "o/a", patrol: 72 })], NOW, state);
+  assert.equal(body.split(SENT).length, 2, "정확히 1번");
+  const line = body.split("\n").find((l) => l.startsWith("기준:"));
+  assert.ok(line.includes(SENT));
+  assert.ok(line.indexOf("ℹ️는 참고만.") !== -1 && line.indexOf("ℹ️는 참고만.") < line.indexOf(SENT));
+  assert.ok(line.indexOf(SENT) < line.indexOf("밤(23~08시 KST)"));
+  assert.ok(!SENT.includes("|"));
+  const r9 = judgeRepo({ repo: "o/a", patrol: 72, denied: { total: 9, top: [["Monitor", 9]] } });
+  assert.equal(r9.level, "green");
+  assert.equal(r9.items[0].level, "info");
+  assert.equal(reportBody([r9], NOW, state).split(SENT).length, 2);
+  assert.equal(reportBody([], NOW, state).split(SENT).length, 2, "빈 입력");
+  assert.equal(reportBody([r9], NOW, state), reportBody([r9], NOW, state), "멱등");
+  assert.deepEqual(readState(body), state);
+});
+

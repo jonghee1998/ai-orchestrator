@@ -821,3 +821,17 @@ test("docs T6: health safeReason 버전 표기 = 패치노트", () => {
     }
   }
 });
+
+test("docs T7: health 보고서 막힌 호출 한계 문장 = 매뉴얼·패치노트", () => {
+  const notes = PATCH_NOTES.filter((n) => n.version === "2.94.1");
+  assert.equal(notes.length, 1);
+  assert.ok(notes[0].title.includes("건강검진"), notes[0].title);
+  const count = (s: string, sub: string) => s.split(sub).length - 1;
+  const hm = "권한에 막힌 호출 수는 스텝 PR에 적힌 줄만 세는데, 그 줄은 실행마다 많은 순 8종·900자까지만 적혀 실제보다 적을 수 있어요.";
+  assert.equal(count(read("scripts/health.mjs"), hm), 1);
+  const man = "이 한계는 `[health]` Issue 본문의 기준 설명에도 적어요(상황판 2.94.1).";
+  const manual = read("docs/ORCH_MANUAL.md");
+  assert.equal(count(manual, man), 1);
+  const line = lines(manual).find((l) => l.includes(man)) ?? "";
+  assert.ok(line.includes("8종") && line.includes("900자"), "같은 줄에 8종·900자");
+});
