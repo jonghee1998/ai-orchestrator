@@ -124,7 +124,7 @@ test("publish: opens one [health] issue when not green, comments to the owner on
   assert.deepEqual(await publish(g1, "o/h", red, NOW, () => {}), { level: "red", kind: "red", number: 77 });
   assert.ok(g1.calls.some(([m, p, b]) => m === "POST" && p === "/repos/o/h/issues" && b.labels[0] === HEALTH_LABEL));
   assert.ok(g1.calls.some(([m, p, b]) => m === "POST" && p === "/repos/o/h/issues/77/comments" && b.body.startsWith("@o ")));
-  // 2.88.3: POST 본문은 '아직 못 알림' 상태라, 알림 완료 상태는 댓글 뒤 마지막 PATCH 본문에서 읽는다.
+  // 2.89.1: POST 본문은 '아직 못 알림' 상태라, 알림 완료 상태는 댓글 뒤 마지막 PATCH 본문에서 읽는다.
   const body = g1.calls.filter(([m, p]) => m === "PATCH" && p === "/repos/o/h/issues/77").at(-1)[2].body;
   // 같은 날 다시: 본문만 고치고 알림 없음
   const g2 = fakeGh({ "/repos/o/h/issues": [{ number: 77, state: "open", body }] });
@@ -311,8 +311,8 @@ test("quiet hours (2.71.0): no mention 23:00–07:59 KST; a red held overnight i
   assert.deepEqual(readState(g.calls.find(([m, p]) => m === "POST" && p === "/repos/o/h/issues")[2].body), { level: "red", notifiedDay: null, told: false });
 });
 
-// 2.88.3: 댓글이 성공한 뒤에만 알림 완료 상태를 저장한다.
-test("publish (2.88.3): comment failure keeps 'not told' state so the next check re-notifies; recovery retry survives quiet hours", async () => {
+// 2.89.1: 댓글이 성공한 뒤에만 알림 완료 상태를 저장한다.
+test("publish (2.89.1): comment failure keeps 'not told' state so the next check re-notifies; recovery retry survives quiet hours", async () => {
   const kst = (d, h, m = 0) => Date.parse(`2026-12-${d}T${String(h).padStart(2, "0")}:${String(m).padStart(2, "0")}:00+09:00`);
   const red = [judgeRepo({ repo: "o/q", patrol: 1 })], green = [judgeRepo({ repo: "o/q", patrol: 72 })];
   const yellow = [judgeRepo({ repo: "o/q", patrol: 72, fails: [{ name: "ci.yml", count: 3 }] })];
@@ -654,7 +654,7 @@ test("safeReason (2.88.3): allowlist only — status, known network code or '오
   assert.match(src, /main\(\)\.catch\(\(e\) => process\.exit\(reportFatal\(e\)\)\)/);
 });
 
-test("publish (2.88.3): comment failure logs once (no duplicate at top level), rethrows the original error, and no output carries address/auth", async () => {
+test("publish (2.89.1): comment failure logs once (no duplicate at top level), rethrows the original error, and no output carries address/auth", async () => {
   const { reportFatal } = await import("./health.mjs");
   const red = [{ repo: "o/q", level: "red", items: [{ level: "red", text: "x" }] }];
   const now = Date.parse("2026-12-13T10:00:00+09:00");
