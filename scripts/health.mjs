@@ -158,7 +158,7 @@ export function reportBody(results, nowMs, state) {
     "", `**전체: ${ICON[lv]} ${lv === "green" ? "이상 없음" : lv === "yellow" ? "볼 것 있음" : "고칠 것 있음"}**`, "",
     "| 프로젝트 | 상태 | 내용 |", "|---|---|---|",
     ...results.map((r) => `| ${r.repo.split("/")[1]} | ${ICON[r.level]} | ${r.items.length ? r.items.map((i) => `${ICON[i.level]} ${i.text.replace(/\|/g, "／")}`).join("<br>") : "이상 없음"} |`),
-    "", `기준: 열린 알림 Issue·순찰이 24시간에 ${PATROL_PER_DAY * PATROL_LOW_RATIO}회 미만(단 일시정지 중이거나 최근 ${RECENT_H}시간 순찰이 ${RECENT_PER * PATROL_LOW_RATIO}회 이상이면 🟡)·지킴이 꺼짐은 🔴, 24시간 넘게 멈춘 계획·그 뒤 다시 성공 못 한 실행 실패 3건 이상·권한에 막힌 호출 하루 ${DENIED_WARN}번 이상은 🟡, ℹ️는 참고만. 실행 실패는 그 뒤 같은 워크플로가 다시 성공하면(시작 실패는 어느 브랜치든, 그 밖은 같은 브랜치) 빼는데, 이 확인은 최근 실패 묶음부터 최대 ${FIX_CHECK_MAX}묶음까지만 하고 조회가 실패하거나 브랜치를 모르는 실패는 그대로 세어서, 이미 고친 실패가 남아 보일 수 있어요. 권한에 막힌 호출 수는 스텝 PR에 적힌 줄만 세는데, 그 줄은 실행마다 많은 순 8종·900자까지만 적혀 실제보다 적을 수 있어요. 막힌 호출 조회는 하루 안에 갱신된 PR·댓글을 각각 최대 1000건까지만 읽어서, 그보다 많으면 일부가 빠질 수 있어요. 밤(23~08시 KST)엔 멘션하지 않고 아침 첫 점검이 알려요.`,
+    "", `기준: 열린 알림 Issue·순찰이 24시간에 ${PATROL_PER_DAY * PATROL_LOW_RATIO}회 미만(단 일시정지 중이거나 최근 ${RECENT_H}시간 순찰이 ${RECENT_PER * PATROL_LOW_RATIO}회 이상이면 🟡)·지킴이 꺼짐은 🔴, 24시간 넘게 멈춘 계획·그 뒤 다시 성공 못 한 실행 실패 3건 이상·권한에 막힌 호출 하루 ${DENIED_WARN}번 이상은 🟡, ℹ️는 참고만. 실행 실패는 그 뒤 같은 워크플로가 다시 성공하면(시작 실패는 어느 브랜치든, 그 밖은 같은 브랜치) 빼는데, 이 확인은 최근 실패 묶음부터 최대 ${FIX_CHECK_MAX}묶음까지만 하고 조회가 실패하거나 브랜치를 모르는 실패는 그대로 세어서, 이미 고친 실패가 남아 보일 수 있어요. 권한에 막힌 호출 수는 스텝 PR에 적힌 줄만 세요(엔진 2.95.1부터 줄에 총수가 적혀 다 세고, 이름을 못 적은 9종째부터는 '그 밖'으로 묶어요. 그 전 줄은 많은 순 8종까지만 적혀 실제보다 적을 수 있어요). 막힌 호출 조회는 하루 안에 갱신된 PR·댓글을 각각 최대 1000건까지만 읽어서, 그보다 많으면 일부가 빠질 수 있어요. 밤(23~08시 KST)엔 멘션하지 않고 아침 첫 점검이 알려요.`,
     "", mark(state),
   ];
   return lines.join("\n");
@@ -193,11 +193,16 @@ export async function keeperReportsDrift(gh, hubRepo) {
 export function deniedCount(texts) {
   const n = new Map();
   for (const t of texts) {
-    for (const m of String(t ?? "").matchAll(/권한에 막힌 호출: ((?:`[^`\n]*`(?:, )?)+)/g)) {
-      for (const x of m[1].matchAll(/`([^`]+)`/g)) {
+    // 2.95.1: 새 줄은 '권한에 막힌 호출 N번: …' — 총수 N을 믿고, 목록에 못 적힌 나머지는 '그 밖' 한 칸으로 센다. 옛 줄(총수 없음)도 그대로 읽는다.
+    for (const m of String(t ?? "").matchAll(/권한에 막힌 호출(?: (\d+)번)?: ((?:`[^`\n]*`(?:, )?)+)/g)) {
+      let listed = 0;
+      for (const x of m[2].matchAll(/`([^`]+)`/g)) {
         const [, k, c] = x[1].match(/^(.*?)(?:×(\d+))?$/);
         n.set(k, (n.get(k) ?? 0) + (c ? Number(c) : 1));
+        listed += c ? Number(c) : 1;
       }
+      const rest = m[1] ? Number(m[1]) - listed : 0;
+      if (rest > 0) n.set(DENIED_REST, (n.get(DENIED_REST) ?? 0) + rest);
     }
   }
   const top = [...n.entries()].sort((a, b) => b[1] - a[1]);
@@ -205,6 +210,9 @@ export function deniedCount(texts) {
 }
 
 // 2.88.1: 엔진 스텝 PR 본문 표시(core.mjs prMarker, tool-usage.mjs와 같은 식). 엔진 모듈을 import하지 않고 여기서 정의.
+// 2.95.1: 총수는 있는데 줄에 이름이 못 적힌 막힌 호출(한 실행에 9종 이상)을 모아 세는 칸 이름.
+export const DENIED_REST = "그 밖(이름 못 적음)";
+
 export const STEP_PR_RE = /<!-- orch-run:\d+:\d+ -->/;
 
 /**
@@ -250,11 +258,15 @@ export async function checkRepo(gh, repo, nowMs, { hub = false, paused = false, 
   const since = new Date(nowMs - DAY).toISOString();
   const out = { repo, paused };
   const fail = (e) => { out.error ??= safeReason(e); };   // 2.88.2: 처음 난 오류만 남김. Issue 본문에도 허용 목록 설명만
+  // 2.95.1: 조회를 네 묶음(열린 Issue / 순찰·실행 실패 / 지킴이 / 막힌 호출)으로 나눠, 한 묶음이 실패해도 나머지는 센다.
+  // 전에는 열린 Issue 조회 하나가 실패하면 순찰·지킴이 점검까지 함께 건너뛰어, 순찰이 멈춘 날에도 '읽기 실패' 🟡만 보였다.
   try {
     const open = (await gh.all(`/repos/${repo}/issues?state=open&per_page=100`)).filter((i) => !i.pull_request);
     const names = (i) => (i.labels ?? []).map((l) => (typeof l === "string" ? l : l.name));
     out.alerts = open.filter((i) => names(i).some((n) => ALERT_LABELS.includes(n))).map((i) => ({ title: String(i.title ?? "").slice(0, 80), url: i.html_url }));
     out.blocked = open.filter((i) => names(i).includes("orch:blocked") && Date.parse(i.updated_at) < nowMs - DAY).map((i) => ({ number: i.number, url: i.html_url, title: String(i.title ?? "").slice(0, 60) }));
+  } catch (e) { fail(e); }
+  try {
     const created = encodeURIComponent(`>=${since}`);
     const runs = [];
     for (const ev of ["schedule", "repository_dispatch"]) {
@@ -269,20 +281,22 @@ export async function checkRepo(gh, repo, nowMs, { hub = false, paused = false, 
     const c = countRuns(runs, nowMs - DAY, await fixedFailIds(gh, repo, failGroups(runs, nowMs - DAY)));
     out.patrol = c.patrol; out.fails = c.fails; out.fixed = c.fixed;
     out.patrolRecent = countRuns(runs, nowMs - RECENT_H * 3600_000).patrol;
-    if (hub) {
+  } catch (e) { fail(e); }
+  if (hub) {
+    try {
       let on = false;
       for (const st of ["in_progress", "queued"]) if ((await gh.all(`/repos/${repo}/actions/workflows/keeper.yml/runs?status=${st}`)).length) on = true;
       out.keeper = on ? "on" : paused ? "paused" : "off";
-    }
-    // 2.88.0: 막힌 호출. 스텝 PR(orch-run 표시) 본문과 그 PR 댓글만, 2.88.1 — 오래전에 열린 스텝 PR의 최근 댓글도 잡도록 갱신순으로 읽고
-    // 하루 안에 갱신된 PR만 남긴다(본문은 deniedTexts가 하루 안에 열린 것만 넣음). per_page·page는 gh.all이 붙인다.
-    // 조회 한계: gh.all은 최대 10페이지(1000건)까지만 읽어서, 하루 안에 갱신된 PR이나 댓글이 1000건을 넘으면 일부 기록이 빠질 수 있다.
-    // 2.88.2: 막힌 호출 조회 실패는 여기서 받아 읽기 실패로만 남긴다(denied 없음 = 0번으로 보이지 않음).
-    try {
-      const prs = (await gh.all(`/repos/${repo}/pulls?state=all&sort=updated&direction=desc`)).filter((p) => Date.parse(p.updated_at) >= nowMs - DAY);
-      const comments = await gh.all(`/repos/${repo}/issues/comments?since=${encodeURIComponent(since)}`);
-      out.denied = deniedCount(deniedTexts(prs, comments, nowMs - DAY));
     } catch (e) { fail(e); }
+  }
+  // 2.88.0: 막힌 호출. 스텝 PR(orch-run 표시) 본문과 그 PR 댓글만, 2.88.1 — 오래전에 열린 스텝 PR의 최근 댓글도 잡도록 갱신순으로 읽고
+  // 하루 안에 갱신된 PR만 남긴다(본문은 deniedTexts가 하루 안에 열린 것만 넣음). per_page·page는 gh.all이 붙인다.
+  // 조회 한계: gh.all은 최대 10페이지(1000건)까지만 읽어서, 하루 안에 갱신된 PR이나 댓글이 1000건을 넘으면 일부 기록이 빠질 수 있다.
+  // 2.88.2: 막힌 호출 조회 실패는 여기서 받아 읽기 실패로만 남긴다(denied 없음 = 0번으로 보이지 않음).
+  try {
+    const prs = (await gh.all(`/repos/${repo}/pulls?state=all&sort=updated&direction=desc`)).filter((p) => Date.parse(p.updated_at) >= nowMs - DAY);
+    const comments = await gh.all(`/repos/${repo}/issues/comments?since=${encodeURIComponent(since)}`);
+    out.denied = deniedCount(deniedTexts(prs, comments, nowMs - DAY));
   } catch (e) { fail(e); }
   // 2.88.2: 앞선 조회가 실패해도 엔진 호출 파일 차이는 따로 비교해 보여 준다.
   if (callers && !hub) {

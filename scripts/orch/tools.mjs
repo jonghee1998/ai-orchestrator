@@ -227,14 +227,18 @@ export function formatTools(s) {
   if (!s || !Object.keys(s.counts).length) return "";
   const top = Object.entries(s.counts).sort((a, b) => b[1] - a[1]).slice(0, 8).map(([k, v]) => `${k} ${v}`).join(" · ");
   const list = (xs) => (xs.length ? xs.map((x) => `\`${x}\``).join(", ") : "없음");
+  // 2.95.1: 막힌 호출은 총수를 같이 적고 둘째 칸에 둔다. 전에는 맨 끝 칸에 8종까지만 적혀 900자에서 잘리거나 9종째부터 빠져,
+  // 건강검진·속도 측정(health.deniedCount)이 실제보다 적게 셌다. 줄에 못 적은 종류는 '외 N종'으로만 남긴다.
+  const denied = s.denied ?? [];
+  const deniedTotal = denied.reduce((x, d) => x + (Number(/×(\d+)$/.exec(d)?.[1]) || 1), 0);
   return [
     `🧰 도구: ${top}${s.turns ? ` (턴 ${s.turns})` : ""}`,
+    ...(denied.length ? [`권한에 막힌 호출 ${deniedTotal}번: ${list(denied.slice(0, 8))}${denied.length > 8 ? ` 외 ${denied.length - 8}종` : ""}`] : []),
     `스킬: ${list(s.skills)}`,
     `보조 에이전트: ${list(s.agents)}`,
     `검증 명령: ${list(s.verify)}`,
     ...(s.screen || s.shots ? [`화면 열기: ${s.screen ?? 0}번(스크린샷 본 것 ${s.shots ?? 0}장)`] : []),
     ...((s.failed ?? []).length ? [`실패한 호출: ${list(s.failed)}`] : []),
-    ...((s.denied ?? []).length ? [`권한에 막힌 호출: ${list(s.denied.slice(0, 8))}`] : []),
   ].join(" | ").replace(/[\r\n]+/g, " ").slice(0, 900);
 }
 

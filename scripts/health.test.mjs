@@ -114,8 +114,11 @@ test("checkRepo reads alerts, old blocked plans, patrol and failures (24h), and 
   assert.equal(rr.level, "yellow"); assert.match(rr.items[0].text, /15\/72회.*최근 6시간은 10\/18회/);
   const hub = fakeGh({ "/repos/o/h/actions/workflows/orchestrator.yml/runs?event=schedule": Array.from({ length: 72 }, (_, i) => ({ id: i, path: "orchestrator.yml", event: "schedule", created_at: fresh })) });
   assert.equal((await checkRepo(hub, "o/h", NOW, { hub: true })).items[0].text.startsWith("순찰 지킴이"), true);
+  // 2.95.1: 열린 Issue 조회가 실패해도 순찰은 따로 센다(여기선 순찰 기록이 없어 🔴, 읽기 실패 줄도 함께)
   const err = await checkRepo(fakeGh({ "/repos/o/x/issues": Object.assign(new Error("x"), { status: 500 }) }), "o/x", NOW);
-  assert.equal(err.level, "yellow");
+  assert.equal(err.level, "red");
+  assert.match(err.items[0].text, /^읽기 실패\(500\)/);
+  assert.ok(err.items.some((i) => /순찰 0\/72회/.test(i.text)));
 });
 
 test("publish: opens one [health] issue when not green, comments to the owner on new red, closes on recovery and whenever all green (also after yellow), no issue while green", async () => {
@@ -238,9 +241,9 @@ test("partial status-filter failure (non-422) is a 🟡 read failure; all-ok is 
   assert.equal(texts(r4).filter((t) => /읽기 실패\(502\)/.test(t)).length, 1, JSON.stringify(r4.items));
 });
 
-test("reportBody 기준 줄: 막힌 호출 조회 1000건 한계 문장이 한 번, 8종·900자 문장 뒤·밤 문장 앞", () => {
+test("reportBody 기준 줄: 막힌 호출 조회 1000건 한계 문장이 한 번, 막힌 호출 세기 문장 뒤·밤 문장 앞", () => {
   const S = "막힌 호출 조회는 하루 안에 갱신된 PR·댓글을 각각 최대 1000건까지만 읽어서, 그보다 많으면 일부가 빠질 수 있어요.";
-  const PREV = "권한에 막힌 호출 수는 스텝 PR에 적힌 줄만 세는데, 그 줄은 실행마다 많은 순 8종·900자까지만 적혀 실제보다 적을 수 있어요.";
+  const PREV = "권한에 막힌 호출 수는 스텝 PR에 적힌 줄만 세요(엔진 2.95.1부터 줄에 총수가 적혀 다 세고, 이름을 못 적은 9종째부터는 '그 밖'으로 묶어요. 그 전 줄은 많은 순 8종까지만 적혀 실제보다 적을 수 있어요).";
   for (const res of [[], [judgeRepo({ repo: "o/a", patrol: 72 })]]) {
     const b = reportBody(res, NOW, { level: "green", notifiedDay: null });
     assert.equal(b, reportBody(res, NOW, { level: "green", notifiedDay: null }));
@@ -555,7 +558,7 @@ test("denied calls: health counts 'permission-denied calls' from the last day's 
   const { deniedCount, DENIED_WARN } = await import("./health.mjs");
   const { formatTools } = await import("./orch/tools.mjs");
   const line = formatTools({ counts: { Bash: 9 }, skills: [], agents: [], verify: [], denied: ["Bash(cd&&node)×3", "Monitor"] });   // 스텝 PR에 실제로 적히는 줄
-  assert.match(line, /권한에 막힌 호출: `Bash\(cd&&node\)×3`, `Monitor`/);
+  assert.match(line, /권한에 막힌 호출 4번: `Bash\(cd&&node\)×3`, `Monitor`/);
   assert.deepEqual(deniedCount([line, "권한에 막힌 호출: `Bash(cd&&node)×2` | 끝", null, "다른 글"]), { total: 6, top: [["Bash(cd&&node)", 5], ["Monitor", 1]] });
   assert.equal(deniedCount([]).total, 0);
   // 2.88.0 Codex 리뷰: 파이프가 든 명령 이름(`Bash(node|tail)`)에서 세기가 끊기던 문제
@@ -678,16 +681,17 @@ test("denied boundary (2.88.1): 9 → info/green, 10 and 11 → yellow '하루 1
   for (const r of [r9, r10, r11]) assert.doesNotMatch(r.items[0].text, /번 넘음/);
 });
 
-test("denied limit: step PR line keeps only top 8 kinds and 900 chars, so deniedCount can undercount; composite Bash label counts as one kind", async () => {
-  const { deniedCount } = await import("./health.mjs");
+test("denied limit (2.95.1): step PR line carries the total, so deniedCount no longer undercounts past 8 kinds or a 900-char cut; composite Bash label counts as one kind", async () => {
+  const { deniedCount, DENIED_REST } = await import("./health.mjs");
   const { deniedCalls, formatTools } = await import("./orch/tools.mjs");
   const make = (denied, skills = []) => formatTools({ counts: { Bash: 1 }, skills, agents: [], verify: [], denied });
-  // A: 서로 다른 10종 → 줄에는 상위 8종만
+  // A: 서로 다른 10종 → 줄에는 이름 8종 + '외 2종', 총수 10은 그대로
   const tenKinds = deniedCalls(Array.from({ length: 10 }, (_, i) => ({ tool_name: `Tool${i}` })));
   assert.equal(tenKinds.length, 10);
   const a = deniedCount([make(tenKinds)]);
-  assert.equal(a.total, 8, "실제 10 → 기록 8");
-  assert.equal(a.top.length, 8);
+  assert.equal(a.total, 10, "실제 10 → 기록 10 (2.94.x까지는 8)");
+  assert.equal(a.top.length, 9);
+  assert.deepEqual(a.top.find(([k]) => k === DENIED_REST), [DENIED_REST, 2]);
   // B: 같은 종류 반복은 빠지지 않음
   const mon = deniedCalls(Array.from({ length: 10 }, () => ({ tool_name: "Monitor" })));
   assert.deepEqual(mon, ["Monitor×10"]);
@@ -699,20 +703,12 @@ test("denied limit: step PR line keeps only top 8 kinds and 900 chars, so denied
   const d = make([]);
   assert.ok(!d.includes("권한에 막힌 호출"));
   assert.equal(deniedCount([d]).total, 0);
-  // E: 3종(8종 한계와 무관)이어도 앞 칸이 길면 900자에서 잘려 뒤쪽 항목이 빠짐
-  const base = make([], ["x".repeat(0)]).length;
-  const head = " | 권한에 막힌 호출: ".length;
-  const n = 900 - base - head - ("`Tool0`".length + ", ".length + 3);
-  const e = make(["Tool0", "Tool1", "Tool2"], ["x".repeat(n)]);
+  // E: 뒤 칸(스킬)이 길어 900자에서 잘려도 막힌 호출은 둘째 칸이라 그대로 남음
+  const e = make(["Tool0", "Tool1", "Tool2"], ["x".repeat(1000)]);
   assert.equal(e.length, 900);
-  assert.ok(e.includes("`Tool0`"));
-  assert.ok(!e.includes("`Tool1`"));
-  assert.equal(deniedCount([e]).total, 1, "실제 3 → 기록 1");
-  // E2: 앞 칸이 너무 길면 막힌 호출 칸이 통째로 사라짐
-  const e2 = make(["Tool0"], ["x".repeat(1000)]);
-  assert.equal(e2.length, 900);
-  assert.ok(!e2.includes("권한에 막힌 호출"));
-  assert.equal(deniedCount([e2]).total, 0);
+  assert.equal(deniedCount([e]).total, 3, "실제 3 → 기록 3 (2.94.x까지는 잘려서 1 또는 0)");
+  // F: 옛 줄(총수 없음)은 적힌 것만 센다
+  assert.deepEqual(deniedCount(["권한에 막힌 호출: `Tool0`, `Monitor×2`"]), { total: 3, top: [["Monitor", 2], ["Tool0", 1]] });
 });
 
 test("checkRepo (2.88.2): a failed denied/earlier read still compares engine callers; the failure is only a read-failure line, never '0 denied'", async () => {
@@ -856,7 +852,7 @@ test("publish (2.89.1): comment failure logs once (no duplicate at top level), r
 });
 
 test("reportBody 기준 줄은 막힌 호출 집계 한계를 항상 알린다", () => {
-  const SENT = "권한에 막힌 호출 수는 스텝 PR에 적힌 줄만 세는데, 그 줄은 실행마다 많은 순 8종·900자까지만 적혀 실제보다 적을 수 있어요.";
+  const SENT = "권한에 막힌 호출 수는 스텝 PR에 적힌 줄만 세요(엔진 2.95.1부터 줄에 총수가 적혀 다 세고, 이름을 못 적은 9종째부터는 '그 밖'으로 묶어요. 그 전 줄은 많은 순 8종까지만 적혀 실제보다 적을 수 있어요).";
   const state = { level: "green", notifiedDay: null };
   const body = reportBody([judgeRepo({ repo: "o/a", patrol: 72 })], NOW, state);
   assert.equal(body.split(SENT).length, 2, "정확히 1번");
@@ -876,7 +872,7 @@ test("reportBody 기준 줄은 막힌 호출 집계 한계를 항상 알린다",
 
 test("reportBody 기준 줄은 순찰 부족의 🟡 예외를 판정과 같게 알린다", () => {
   const PAT = "순찰이 24시간에 36회 미만(단 일시정지 중이거나 최근 6시간 순찰이 9회 이상이면 🟡)·지킴이 꺼짐은 🔴";
-  const SENT = "권한에 막힌 호출 수는 스텝 PR에 적힌 줄만 세는데, 그 줄은 실행마다 많은 순 8종·900자까지만 적혀 실제보다 적을 수 있어요.";
+  const SENT = "권한에 막힌 호출 수는 스텝 PR에 적힌 줄만 세요(엔진 2.95.1부터 줄에 총수가 적혀 다 세고, 이름을 못 적은 9종째부터는 '그 밖'으로 묶어요. 그 전 줄은 많은 순 8종까지만 적혀 실제보다 적을 수 있어요).";
   const state = { level: "green", notifiedDay: null };
   const body = reportBody([judgeRepo({ repo: "o/a", patrol: 72 })], NOW, state);
   const line = body.split("\n").find((l) => l.startsWith("기준:"));
@@ -895,3 +891,27 @@ test("reportBody 기준 줄은 순찰 부족의 🟡 예외를 판정과 같게 
   assert.ok(!PAT.includes("|"));
 });
 
+
+test("2.95.1 checkRepo: 열린 Issue 조회가 실패해도 순찰·지킴이·막힌 호출은 따로 센다", async () => {
+  const fresh = new Date(NOW - 3600_000).toISOString();
+  const gh = fakeGh({
+    "/repos/o/h/issues": Object.assign(new Error("x"), { status: 502 }),
+    "/repos/o/h/actions/workflows/orchestrator.yml/runs?event=schedule": [{ id: 1, path: ".github/workflows/orchestrator.yml", event: "schedule", created_at: fresh }],
+    "/repos/o/h/actions/workflows/orchestrator.yml/runs?event=repository_dispatch": Object.assign(new Error("nf"), { status: 404 }),
+  });
+  const r = await checkRepo(gh, "o/h", NOW, { hub: true });
+  const texts = r.items.map((i) => i.text);
+  assert.ok(texts.some((t) => /^읽기 실패\(502\)/.test(t)), JSON.stringify(texts));
+  assert.ok(texts.some((t) => /지난 24시간 순찰 1\/72회/.test(t)), "순찰이 적은 것도 보인다");
+  assert.ok(texts.some((t) => /순찰 지킴이\(keeper\.yml\)가 꺼져 있음/.test(t)), "지킴이 점검도 돈다");
+  assert.equal(r.level, "red");
+  assert.ok(gh.calls.some(([, p]) => p.includes("/pulls?state=all")), "막힌 호출 조회도 한다");
+  // 실행 조회가 실패해도 열린 알림은 보인다
+  const g2 = fakeGh({
+    "/repos/o/q/issues": [{ number: 5, title: "[알림] x", html_url: "a", labels: [{ name: "orch:alert" }], updated_at: fresh }],
+    "/repos/o/q/actions/workflows/orchestrator.yml/runs?event=schedule": Object.assign(new Error("x"), { status: 500 }),
+  });
+  const r2 = await checkRepo(g2, "o/q", NOW);
+  assert.ok(r2.items.some((i) => /^열린 알림/.test(i.text)));
+  assert.ok(!r2.items.some((i) => /순찰 0\//.test(i.text)), "못 읽은 순찰을 0회로 보이지 않는다");
+});
