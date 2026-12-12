@@ -5,7 +5,8 @@ _마지막 갱신: 2026-12-11 (KST)_
 새 대화를 시작하면 PM(Claude)은 이 파일, 사용자 지침 장부 `docs/pm/rules.md`, 각 프로젝트 저장소의 `docs/PM_HANDOFF.md`를 먼저 읽는다. 사용자가 새 지침(일정·하지 마·방식)을 주면 그 자리에서 장부에 원문으로 한 줄 넣고, 주간 점검은 `docs/pm/weekly-review.md`에 남긴다.
 
 ## 현재 상태
-- 상황판 v2.82.2 (엔진 <!-- gen:engine-version -->2.82.2<!-- /gen:engine-version -->). 최근 반영 내용:
+- 상황판 v2.83.0 (엔진 <!-- gen:engine-version -->2.83.0<!-- /gen:engine-version -->). 최근 반영 내용:
+  - 2.83.0 / 엔진 2.83.0 "화면 직접 확인 지시"(사용자 결정 12-12 "지시만 넣기", 플러그인 없이): 화면 스텝(`uiPaths`와 겹침, 경로 모르면 조건부)이고 저장소에 Playwright가 있으면 `tool-guide.screenLookLine`이 '빌드해 띄우고 390px·1280px에서 직접 열어 스크린샷 보고 고쳐라'를 필수로 붙인다(스킬이 없어도). prepare가 `screen=true`를 내면 `engine-claude-work`가 ms-playwright 캐시로 chromium을 깐다. `tools.mjs`가 화면 열기(`screen`)·스크린샷 읽기(`shots`)를 세고, 화면 파일을 바꿨는데 0번이면 `tool-rules`가 `## 화면 확인 경고 (자동 확인)`을 붙인다(검수 FAIL 아님). 근거: orch-sandbox 시험(12-12) 지시 넣은 쪽 52·50점 vs 플러그인 52·46점, 플러그인은 시간·비용 약 30% 더.
   - 2.82.2 / 엔진 2.82.2 "긴 계획 제목 줄이기": `plan-next.parseNextPlan`이 120자 넘는 `[plan]` 제목을 거절(→1시간 쉼)하지 않고 `shortTitle`로 줄이며 전체 제목은 본문 첫 줄 `**전체 제목:**`에 둔다. `[plan]`으로 시작하지 않으면 그대로 거절.
   - 2.82.1 / 엔진 2.82.1 "고치지 못한 계획 바로 닫기": G7이 `reviseFailed`(마지막 REVISE 라운드에 소유자 `orch:pm-auto round:N` 표시가 있고 계획 해시 그대로)면 20분 뒤 닫고 plan-next. 전에는 plan-revise가 '이미 반영함'으로 건너뛰는데 2시간×2번 다시 불렀음(PD #183 8시간, 허브 #508 4.5시간).
   - 2.82.0 / 엔진 2.82.0 "스텝 시작 전 main 따라잡기": `prepare`(implement)가 `run-catchup.mjs`로 run 브랜치에 main을 먼저 합쳐 push(충돌 없거나 자동 정리될 때만, 경쟁에 지면 강제하지 않음). 끄기 `ORCH_RUN_CATCHUP=off`. 근거 Quant run #408 스텝 CI 485~733초 vs main 212초.

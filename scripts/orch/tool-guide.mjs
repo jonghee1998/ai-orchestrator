@@ -6,6 +6,8 @@
 //   - step.paths가 없으면 '그 파일을 바꾸게 되면 먼저'로 조건부 지정
 //   - 수정 회차에 CI가 실패했으면 build-error-resolver(React 빌드면 react-build-resolver)로 먼저 진단
 //   - 끝내기 전 verification-loop, 새 기능·버그 수정은 tdd-workflow
+//   - (2.83.0) 화면 스텝이고 저장소에 Playwright가 있으면 '화면을 직접 열어 보고 보이는 문제는 고친다'(필수, 플러그인 없이).
+//     사용자 결정 2026-12-12: 실험에서 결과가 좋아진 건 플러그인이 아니라 이 지시 덕이었음. tool-rules.mjs가 화면을 한 번도 안 열면 경고한다.
 // 같은 규칙을 tool-rules.mjs가 실행 기록으로 사후 확인한다(필수인데 안 쓰면 '도구 규칙 위반').
 import fs from "node:fs";
 import path from "node:path";
@@ -46,6 +48,38 @@ export function readInstalledTools(dir = ".") {
   skills.sort((a, b) => a.name.localeCompare(b.name));
   agents.sort((a, b) => a.name.localeCompare(b.name));
   return { skills, agents };
+}
+
+/** 2.83.0: 저장소 package.json에 playwright(또는 @playwright/test)가 있나. 없으면 화면 열기 지시를 넣지 않는다. */
+export function hasPlaywright(dir = ".") {
+  try { return pkgHasPlaywright(fs.readFileSync(path.join(dir, "package.json"), "utf8")); } catch { return false; }
+}
+
+/** package.json 텍스트에 playwright(또는 @playwright/test) 의존성이 있나. tool-rules.mjs가 시작 커밋 기준으로도 쓴다. */
+export function pkgHasPlaywright(text) {
+  try {
+    const pkg = JSON.parse(text || "{}");
+    const deps = { ...(pkg.dependencies ?? {}), ...(pkg.devDependencies ?? {}) };
+    return Boolean(deps.playwright || deps["@playwright/test"]);
+  } catch { return false; }
+}
+
+/** 2.83.0: 이 스텝이 화면 스텝인가. sure=true(step.paths가 uiPaths와 겹침), false(경로 모름 → 조건부), null(화면 아님·uiPaths 없음). */
+export function screenStep({ impact, step }) {
+  const ui = (Array.isArray(impact?.uiPaths) ? impact.uiPaths : []).filter((x) => typeof x === "string" && x);
+  if (!ui.length) return null;
+  const paths = step?.paths ?? [];
+  if (!paths.length) return false;
+  return pathsHitGlobs(paths, ui) ? true : null;
+}
+
+/** 2.83.0: 화면을 직접 열어 확인하라는 한 줄. 화면 스텝이 아니거나 Playwright가 없으면 "". */
+export function screenLookLine({ impact, step, playwright }) {
+  if (!playwright) return "";
+  const s = screenStep({ impact, step });
+  if (s === null) return "";
+  const when = s ? "**필수 — 화면 직접 확인**: 이 스텝은 화면을 바꾼다." : "**조건부 필수 — 화면 직접 확인**: 화면 파일(impact-map `uiPaths`)을 바꾸게 되면";
+  return `- ${when} 구현이 끝나면 앱을 빌드해 띄우고(DB 없이 떠도 된다), 바뀐 화면을 저장소의 Playwright로 휴대폰 폭(390px)과 넓은 폭(1280px)에서 직접 열어 스크린샷을 찍고 Read로 눈으로 본다. 깨짐·넘침·겹침·읽기 어려운 글자가 보이면 고치고 다시 찍어 확인한다. 데이터가 없어 빈 화면이면 임시 가짜 데이터로 그려 보고 되돌린다. 로그인이 필요한 화면은 그 부분(컴포넌트)만 임시로 그려 본다. 스크린샷·임시 스크립트는 \`.orch/screens/\`에 둔다(엔진이 커밋 전에 \`.orch/\`를 지우므로 커밋되지 않는다). 저장소에 \`npm run screens\`가 있으면 끝에 한 번 돌린다. SUMMARY에 무엇을 열었고 무엇이 보였는지, 고친 것을 적는다.`;
 }
 
 export function readImpactMap(dir = ".") {
@@ -112,9 +146,10 @@ export function requiredSkills({ tools, impact, step }) {
 }
 
 /** 프롬프트 끝에 붙일 '## 이 스텝에서 쓸 도구'. 설치된 도구가 없으면 "". */
-export function toolGuide({ tools, impact, step, mode = "implement", ciFailed = [] }) {
+export function toolGuide({ tools, impact, step, mode = "implement", ciFailed = [], playwright = false }) {
   const skills = tools?.skills ?? [], agents = tools?.agents ?? [];
-  if (!skills.length && !agents.length) return "";
+  const look = screenLookLine({ impact, step, playwright });
+  if (!skills.length && !agents.length) return look ? `## 이 스텝에서 쓸 도구 (엔진이 정함 — 실행 기록으로 확인)\n${look}` : "";
   const lines = ["## 이 스텝에서 쓸 도구 (엔진이 저장소에 설치된 도구로 정함 — 실행 기록으로 확인)"];
   const req = requiredSkills({ tools, impact, step });
   const call = (s) => `Skill 도구로 \`${s}\` 실행(안 되면 \`.claude/skills/${s}/SKILL.md\`를 Read로 읽고 따름)`;
@@ -124,6 +159,7 @@ export function toolGuide({ tools, impact, step, mode = "implement", ciFailed = 
   for (const r of req.filter((x) => !x.sure)) {
     lines.push(`- **조건부 필수 — ${r.why}**: ${r.globs.slice(0, 4).map((g) => `\`${g}\``).join(", ")} 파일을 바꾸게 되면 바꾸기 전에 ${call(r.skill)}.`);
   }
+  if (look) lines.push(look);
   const failed = (ciFailed ?? []).map((x) => x?.name).filter(Boolean);
   if (mode === "fix" && failed.length && (has(agents, "build-error-resolver") || has(agents, "react-build-resolver"))) {
     const both = has(agents, "react-build-resolver") && has(agents, "build-error-resolver");

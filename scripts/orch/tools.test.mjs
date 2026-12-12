@@ -171,3 +171,22 @@ test("2.61.0 권한에 막힌 호출: 도구·명령 첫 낱말만 세고, 값·
   assert.doesNotMatch(formatTools(summarizeTools([{ type: "assistant", message: { content: [use("Read")] } }])), /막힌/);
   assert.deepEqual(deniedCalls(undefined), []);
 });
+
+test("2.83.0 화면 열기 집계: Playwright 실행·화면 스크립트·스크린샷 읽기를 세고, 오류로 끝난 호출은 빼며, 줄에 적는다", () => {
+  const u = (id, name, input) => ({ type: "tool_use", id, name, input });
+  const r = (id, err = false) => ({ type: "user", message: { content: [{ type: "tool_result", tool_use_id: id, content: err ? "boom" : "ok", is_error: err }] } });
+  const s = summarizeTools([
+    { type: "assistant", message: { content: [u("a", "Write", { file_path: ".orch/screens/look.mjs", content: "import { chromium } from 'playwright';" })] } }, r("a"),
+    { type: "assistant", message: { content: [u("b", "Bash", { command: "node .orch/screens/look.mjs" })] } }, r("b"),
+    { type: "assistant", message: { content: [u("c", "Bash", { command: "npx playwright screenshot http://localhost:3000 x.png" })] } }, r("c", true),
+    { type: "assistant", message: { content: [u("d", "Bash", { command: "npm run screens" })] } }, r("d"),
+    { type: "assistant", message: { content: [u("e", "Read", { file_path: ".orch/screens/data-390.png" })] } }, r("e"),
+    { type: "assistant", message: { content: [u("f", "Bash", { command: "npm test" })] } }, r("f"),
+  ]);
+  assert.equal(s.screen, 2); // 직접 만든 스크립트 실행 + npm run screens (오류 난 c는 빼고, npm test는 화면 아님)
+  assert.equal(s.shots, 1);
+  assert.match(formatTools(s), /화면 열기: 2번\(스크린샷 본 것 1장\)/);
+  const none = summarizeTools([{ type: "assistant", message: { content: [u("x", "Bash", { command: "npm test" })] } }, r("x")]);
+  assert.equal(none.screen, 0);
+  assert.doesNotMatch(formatTools(none), /화면 열기/);
+});

@@ -29,6 +29,15 @@ export const VERIFY_PATTERNS = [
 export const DEFER_TOOLS = ["ScheduleWakeup", "CronCreate"];
 export const OUTPUT_TOOLS = ["BashOutput", "TaskOutput"];
 
+/**
+ * 2.83.0: 화면을 직접 열어 본 호출(사용자 결정 2026-12-12 "지시만 넣기" — 플러그인 없이 저장소의 Playwright로).
+ * Bash 명령에 playwright·chromium·`npm run screens`·scripts/screens가 있거나, playwright·chromium을 쓰는 스크립트를
+ * Write/Edit로 만든 뒤 node로 돌렸거나, 브라우저 도구(mcp…playwright)를 썼으면 '화면 열기'로 센다. 스크린샷(.png·.jpg)을 Read한 것은 따로 센다.
+ */
+export const SCREEN_CMD = /\bplaywright\b|\bchromium\b|\b(?:npm|pnpm|yarn)\s+(?:run\s+)?screens\b|scripts\/screens\//i;
+const SCREEN_SRC = /\bplaywright\b|\bchromium\b/i;
+const IMAGE_FILE = /\.(?:png|jpe?g|webp)$/i;
+
 function toolUses(messages) {
   const out = [];
   for (const m of Array.isArray(messages) ? messages : []) {
@@ -50,7 +59,7 @@ function erroredIds(messages) {
   return ids;
 }
 
-/** @returns {{counts: Record<string, number>, skills: string[], agents: string[], verify: string[], unread: string[], deferred: number, failed: string[], turns: number|null}} */
+/** @returns {{counts: Record<string, number>, skills: string[], agents: string[], verify: string[], unread: string[], deferred: number, screen: number, shots: number, failed: string[], turns: number|null}} */
 export function summarizeTools(messages) {
   const uses = toolUses(messages);
   const errored = erroredIds(messages);
@@ -61,6 +70,8 @@ export function summarizeTools(messages) {
   const failed = new Set();
   const background = new Set(); // 2.61.0: 백그라운드로 돌린 검증 명령(결과를 안 읽으면 검증으로 세지 않음)
   let deferred = 0; // 2.61.0: 결과를 기다리지 않고 나중에 깨우기로 넘긴 호출(ScheduleWakeup·CronCreate)
+  let screen = 0, shots = 0; // 2.83.0: 화면 열기·스크린샷 보기
+  const screenScripts = new Set(); // playwright·chromium을 쓰는 스크립트 파일(이름만)
   for (const u of uses) {
     counts[u.name] = (counts[u.name] ?? 0) + 1;
     const input = u.input ?? {};
@@ -81,6 +92,17 @@ export function summarizeTools(messages) {
       use(agents, u.name, typeof a === "string" && a.trim() ? a.trim().slice(0, 60) : "general");
     }
     if (DEFER_TOOLS.includes(u.name)) deferred++;
+    if (!bad) {
+      if (/^mcp__.*playwright/i.test(u.name)) screen++;
+      if ((u.name === "Write" || u.name === "Edit") && typeof input.file_path === "string" && SCREEN_SRC.test(String(input.content ?? input.new_string ?? ""))) {
+        screenScripts.add(input.file_path.split("/").pop());
+      }
+      if (u.name === "Bash" && typeof input.command === "string") {
+        const c = input.command;
+        if (SCREEN_CMD.test(c) || [...screenScripts].some((f) => f && new RegExp(String.raw`\bnode\b[^\n;&|]*${f.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}`).test(c))) screen++;
+      }
+      if (u.name === "Read" && typeof input.file_path === "string" && IMAGE_FILE.test(input.file_path)) shots++;
+    }
     if (u.name === "Bash" && typeof input.command === "string") {
       for (const [name, re] of VERIFY_PATTERNS) if (re.test(input.command)) (input.run_in_background === true ? background : verify).add(name);
     }
@@ -97,6 +119,8 @@ export function summarizeTools(messages) {
     verify: [...verify],
     unread: readBack ? [] : [...background].filter((v) => !verify.has(v)),
     deferred,
+    screen,
+    shots,
     failed: [...failed].filter((f) => !skills.has(f.replace(/^\w+\((.*)\)$/, "$1")) && !agents.has(f.replace(/^\w+\((.*)\)$/, "$1"))),
     turns: typeof result?.num_turns === "number" ? result.num_turns : null,
   };
@@ -153,6 +177,7 @@ export function formatTools(s) {
     `스킬: ${list(s.skills)}`,
     `보조 에이전트: ${list(s.agents)}`,
     `검증 명령: ${list(s.verify)}`,
+    ...(s.screen || s.shots ? [`화면 열기: ${s.screen ?? 0}번(스크린샷 본 것 ${s.shots ?? 0}장)`] : []),
     ...((s.failed ?? []).length ? [`실패한 호출: ${list(s.failed)}`] : []),
     ...((s.denied ?? []).length ? [`권한에 막힌 호출: ${list(s.denied.slice(0, 8))}`] : []),
   ].join(" | ").replace(/[\r\n]+/g, " ").slice(0, 900);

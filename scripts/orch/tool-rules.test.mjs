@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { toolRuleViolations, formatViolations, toolRulesReport, RULES_HEADING } from "./tool-rules.mjs";
+import { toolRuleViolations, formatViolations, toolRulesReport, RULES_HEADING, SCREEN_HEADING, screenWarnings, formatScreenWarnings } from "./tool-rules.mjs";
 import { summarizeTools } from "./tools.mjs";
 
 const use = (name, input = {}) => ({ type: "tool_use", name, input });
@@ -114,4 +114,37 @@ test("2.61.0 구현 잡 설정: Claude 단계가 Bash 제한 10분·나중에 �
   assert.match(step, /uses: anthropics\/claude-code-action@v1/);
   assert.match(step, /--disallowedTools "ScheduleWakeup,CronCreate"/);
   assert.match(step, /BASH_DEFAULT_TIMEOUT_MS: '600000'/);
+});
+
+test("2.83.0 화면 확인 경고: 화면 파일을 바꾸고 화면을 한 번도 안 열면 경고 — 규칙 위반 제목이 아니라 FAIL로 안 이어진다", () => {
+  const files = ["src/app/page.tsx"];
+  const blind = summarizeTools(rec(use("Bash", { command: "npm test" })));
+  const looked = summarizeTools(rec(use("Bash", { command: "npm test" }), use("Bash", { command: "npm run screens" })));
+  const w = screenWarnings({ summary: blind, files, uiPaths: UI, playwright: true });
+  assert.equal(w.length, 1);
+  assert.match(w[0], /한 번도 직접 열어 보지 않았습니다/);
+  assert.deepEqual(screenWarnings({ summary: looked, files, uiPaths: UI, playwright: true }), []);
+  assert.deepEqual(screenWarnings({ summary: blind, files, uiPaths: UI, playwright: false }), []);
+  assert.deepEqual(screenWarnings({ summary: blind, files: ["src/lib/a.ts"], uiPaths: UI, playwright: true }), []);
+  assert.deepEqual(screenWarnings({ summary: summarizeTools([]), files, uiPaths: UI, playwright: true }), []);
+  const out = formatScreenWarnings(w);
+  assert.ok(out.startsWith(SCREEN_HEADING));
+  assert.ok(!out.includes(RULES_HEADING));
+  assert.notEqual(SCREEN_HEADING, RULES_HEADING);
+});
+
+test("2.83.0 toolRulesReport: 화면 경고는 시작 커밋 package.json에 Playwright가 있을 때만, 위반 절 뒤에 따로 붙는다", () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "rules-"));
+  const exec = path.join(dir, "exec.json");
+  fs.writeFileSync(exec, JSON.stringify(rec(use("Bash", { command: "npm test" }), use("Skill", { skill: "impeccable" }))));
+  const mk = (pkg) => (...a) => {
+    if (a[0] === "diff") return "src/app/page.tsx";
+    if (a[0] === "show" && a[1].endsWith(":docs/impact-map.json")) return JSON.stringify({ uiPaths: UI });
+    if (a[0] === "show" && a[1] === "abc:package.json") return JSON.stringify(pkg);
+    return "";
+  };
+  const r = toolRulesReport("abc", { execFile: exec, git: mk({ devDependencies: { "@playwright/test": "^1" } }) });
+  assert.ok(r.startsWith(SCREEN_HEADING), "규칙 위반은 없고 화면 경고만");
+  assert.ok(!r.includes(RULES_HEADING), "검수자가 FAIL하는 제목은 붙지 않는다");
+  assert.equal(toolRulesReport("abc", { execFile: exec, git: mk({ dependencies: {} }) }), "", "Playwright 없는 저장소는 경고 안 함");
 });
