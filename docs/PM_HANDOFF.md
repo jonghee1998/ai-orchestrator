@@ -5,7 +5,7 @@ _마지막 갱신: 2026-12-12 (KST)_
 새 대화를 시작하면 PM(Claude)은 이 파일, 사용자 지침 장부 `docs/pm/rules.md`, 각 프로젝트 저장소의 `docs/PM_HANDOFF.md`를 먼저 읽는다. 사용자가 새 지침(일정·하지 마·방식)을 주면 그 자리에서 장부에 원문으로 한 줄 넣고, 주간 점검은 `docs/pm/weekly-review.md`에 남긴다.
 
 ## 현재 상태
-- 상황판 v2.94.3 (엔진 <!-- gen:engine-version -->2.94.0<!-- /gen:engine-version -->). 최근 반영 내용:
+- 상황판 v2.94.4 (엔진 <!-- gen:engine-version -->2.94.0<!-- /gen:engine-version -->). 최근 반영 내용:
   - 2.94.3 "건강검진 실행 실패 일부 조회 실패": `scripts/health.mjs` checkRepo가 실행 실패 상태 조회 중 422가 아닌 오류로 일부를 못 읽으면 🟡 읽기 실패, 기준 줄에 막힌 호출 조회 1000건 한계 문장 추가. 판정(judgeRepo)은 그대로.
   - 2.94.2 "건강검진 기준 줄 순찰 🟡 예외": `scripts/health.mjs` reportBody의 기준 줄에 순찰 부족 🟡 예외(일시정지 중·최근 6시간 9회 이상)를 추가함. 판정(judgeRepo)은 그대로.
   - 2.94.1 "건강검진 기준 줄 막힌 호출 기록 한계": 기준 줄에 막힌 호출 기록 한계(실행마다 많은 순 8종·900자) 안내 추가, PR #599.
@@ -49,6 +49,7 @@ _마지막 갱신: 2026-12-12 (KST)_
   - 2.63.0 / 엔진 2.63.0 "멈춘 자동 계획": 순찰 G7 — 시작 전 자동 계획이 2시간째 그대로면 마지막 감사대로 다시 부르고(2번), 안 되거나 24시간 넘으면 닫고 새 계획. 소유자 Issue만, 횟수는 소유자 댓글만, `orch:wait`은 제외, 일시정지·작업 시간대 밖에는 쉼, 감사 실패 뒤에는 바로 닫음(검토 반영).
   - 2.62.0 "사용자 지침 장부·PM 주간 점검": `docs/pm/rules.md`(지침 원문·지키는 방법·확인), `docs/pm/weekly-review.md`(날짜별 점검, 플러그인은 네 칸 양식). `scripts/pm-ledger.mjs`를 주간 회고가 읽어 지난 PM 제안 반영률·지침 어김(자동 6종 + 수동 기록)을 지표 표·본문에. 엔진 코드는 그대로.
   - 2.61.0 / 엔진 2.61.0 "구현 테스트 시간": 구현·수정 프롬프트 `core.IMPL_TESTS`(관련 테스트만, 끝에 전체 한 번 앞에서·timeout 10분), Claude 단계 `BASH_DEFAULT_TIMEOUT_MS` 10분·`ScheduleWakeup`/`CronCreate` 금지, 도구 규칙 4번(나중에 깨우기·안 읽은 백그라운드 검증 = 위반). 퀀트 구현 1회 16~20분 중 대부분이 전체 테스트 대기였음(12-11 로그 6건). 검수·재검수·Codex 검수 프롬프트도 `core.REVIEW_TESTS`(관련 테스트만, 전체는 CI). 스텝 PR "도구 사용" 줄에 `권한에 막힌 호출`(`tools.deniedCalls`, 도구·명령 첫 낱말만).
+  - 2.94.4 "건강검진 브랜치 모르는 실패": `health.mjs` `failGroups`가 startup_failure가 아닌 실패 중 head_branch가 없거나 빈 것은 묶지 않아 실패로 남김(다른 브랜치 성공으로 잘못 빠지던 것, Codex 통합 검수 지적), `reportBody` 기준 줄에 회복 확인 최대 `FIX_CHECK_MAX`(40)묶음·조회 실패·브랜치 미상은 실패로 셈을 적음.
   - 2.54.0 "건강검진이 이미 고친 실패는 안 셈": `health.mjs` `failGroups`·`fixedFailIds` — 실패를 워크플로(시작조차 못 한 startup_failure)나 워크플로·브랜치(그 밖) 묶음으로 모아, 가장 늦은 실패 뒤 같은 묶음에 성공한 실행이 있으면 "다시 성공"으로 빼고 남은 실패만 3건 이상일 때 🟡(뺀 수는 괄호). 묶음 확인은 최대 40번, 읽기 실패·초과는 실패로 둠. 밤샘 실측: 허브 48·퀀트 39·대시보드 19건이 모두 이미 고친 실패(지난 오전 pull_request_target 시작 실패 등)라 🟡이 사라짐.
   - 2.53.0 / 엔진 2.53.0 "PM 검수는 CI를 다시 안 돌림": `pmReviewPrompt`에 `CI_PASSED_LINE`(필수 체크가 이 커밋에서 통과)을 넣고 전체 테스트·타입 검사 재실행 지시를 뺌, `engine-pm-merge.yml` allowedTools에서 `Bash(npm test:*)` 제거. 원인: #520 검수가 `npm run typecheck`를 시도해 거절 3번, "타입 검사 못 돌림" 군말이 판정에 섞임.
   - 2.49.0 "건강검진에 안 쓰는 환경변수": `health.yml`이 등록 저장소를 토큰 없이 얕게 받아 `HEALTH_CLONES`로 넘기고, `health.mjs` `unusedEnvAt`이 check-projects S2와 같은 `envViolations`로 안 쓰는 이름을 🟡(알림 없음). 주 1회 회고까지 기다리지 않고 3시간마다 보임.
