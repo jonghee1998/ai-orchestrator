@@ -13,7 +13,7 @@ import * as C from "./core.mjs";
 import { client } from "./github.mjs";
 import { createLock } from "./lock.mjs";
 import { toolRulesReport } from "./tool-rules.mjs";
-import { readInstalledTools, readImpactMap, toolGuide } from "./tool-guide.mjs";
+import { readInstalledTools, readImpactMap, toolGuide, hasPlaywright, screenStep } from "./tool-guide.mjs";
 import * as R from "./reconcile.mjs";
 import { checkOwnToken } from "./token-check.mjs";
 import { checkSetup, ENGINE_LABELS, HUB } from "./setup-check.mjs";
@@ -1537,7 +1537,12 @@ async function prepare() {
 /** 2.24.0: 작업 checkout(cwd)에 설치된 스킬·에이전트와 impact-map으로 '이 스텝에서 쓸 도구'를 프롬프트 끝에 붙인다(모든 프로젝트 공통). */
 function withToolGuide(prompt, plan, stepId, mode, ciFailed) {
   try {
-    const g = toolGuide({ tools: readInstalledTools("."), impact: readImpactMap("."), step: plan.steps.find((s) => s.id === stepId), mode, ciFailed });
+    const step = plan.steps.find((s) => s.id === stepId);
+    const impact = readImpactMap(".");
+    const playwright = hasPlaywright(".");
+    // 2.87.0: 화면 스텝(또는 경로 모름)이고 Playwright가 있으면 워크플로가 브라우저를 설치한다(engine-claude-work 'Playwright 브라우저').
+    setOutput("screen", playwright && screenStep({ impact, step }) !== null ? "true" : "false");
+    const g = toolGuide({ tools: readInstalledTools("."), impact, step, mode, ciFailed, playwright });
     if (g) log(`tool guide: ${g.split("\n").filter((l) => l.startsWith("- **")).length} required line(s)`);
     return g ? `${prompt}\n\n${g}` : prompt;
   } catch (e) {
