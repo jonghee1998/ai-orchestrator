@@ -107,7 +107,7 @@ async function save(run, patch, logLine) {
 
 /** 레인에 두는 스텝 단위 값. 이 밖의 값(passed·stepInfo·reason·한도·engineSha·finalPr…)은 run 단위. */
 const LANE_KEYS = ["status", "attempt", "retries", "pr", "requestedAt", "redispatchedAt", "impl", "held", "nudged", "codexReviewFor",
-  "codexFallbackFor", "claudeReviewFor", "reviewRequestedAt", "claudeRetried", "fixFrom", "conflictRedo"];
+  "codexFallbackFor", "claudeReviewFor", "reviewRequestedAt", "claudeRetried", "fixFrom", "conflictRedo", "appAskedFor"];
 /** run 단위 상태: 레인 상태보다 우선한다. */
 const RUN_STATUSES = R.LANE_HALTED;   // run 전체 상태: 레인 상태보다 앞섬(reconcile L1과 같은 목록)
 
@@ -115,7 +115,7 @@ const isLaneRun = (st) => !!(st?.lanes && typeof st.lanes === "object");
 
 const newLane = (attempt = 1) => ({
   status: "implementing", attempt, retries: 0, pr: null, requestedAt: now(), redispatchedAt: null, impl: null, held: null, nudged: [],
-  codexReviewFor: null, codexFallbackFor: null, claudeReviewFor: null, reviewRequestedAt: null, claudeRetried: [], fixFrom: null, conflictRedo: 0,
+  codexReviewFor: null, codexFallbackFor: null, claudeReviewFor: null, reviewRequestedAt: null, claudeRetried: [], fixFrom: null, conflictRedo: 0, appAskedFor: null,
 });
 
 /** 스텝 k의 보기: run 값 위에 레인 값. 레인이 없으면 'stale', run이 중단·취소·최종 단계면 그 상태. */
@@ -309,12 +309,17 @@ async function setLabels(n, add = [], remove = []) {
 
 // 2.36.0 Codex 한도 메모(저장소 단위). 판단할 때마다 라벨 하나를 읽는다(GET 1번).
 async function repoCodexLimit() {
-  const label = await gh().get(`/labels/${encodeURIComponent(C.CODEX_LIMIT_LABEL)}`, { allow404: true }).catch(() => null);
-  return C.codexLimitMemo(label);
+  return (await repoCodexMemo()).until;
 }
-async function rememberCodexLimit(until) {
+/** 2.93.2: 메모 시각과 이유(한도·로그인 없음). */
+async function repoCodexMemo() {
+  const label = await gh().get(`/labels/${encodeURIComponent(C.CODEX_LIMIT_LABEL)}`, { allow404: true }).catch(() => null);
+  const until = C.codexLimitMemo(label);
+  return { until, why: until ? C.codexMemoWhy(label) : null };
+}
+async function rememberCodexLimit(until, why = "limit") {
   if (!until || !C.memoNeedsUpdate(await repoCodexLimit(), until)) return;
-  const body = { description: C.codexLimitDesc(until) };
+  const body = { description: C.codexLimitDesc(until, why) };
   try { await gh().patch(`/labels/${encodeURIComponent(C.CODEX_LIMIT_LABEL)}`, body); }
   catch { await gh().post("/labels", { name: C.CODEX_LIMIT_LABEL, color: "ededed", ...body }).catch((e) => log(`codex limit memo: ${e.message}`)); }
 }
@@ -719,8 +724,19 @@ async function evaluatePR(prNumber, { reviewRunFailed = false, reviewRunAt = nul
   const sw = SW();
   // 2.18.1: a recorded Codex usage limit sends every review straight to Claude until it lifts (no 1-3 min try per step).
   // 2.36.0: the repo memo (another plan hit the limit) counts too, so a new plan does not try Codex first.
-  const stL = C.withRepoLimit(st, await repoCodexLimit());
-  let route = C.reviewRoute(sw, st.codexFallbackFor === pr.head.sha || C.codexLimited(stL));
+  const memo = await repoCodexMemo();
+  const stL = C.withRepoLimit(st, memo.until, Date.now(), memo.why);
+  // 2.93.2: 직접 Codex가 못 도는 것을 이미 안다 — Secret CODEX_AUTH_KEY가 없다고 호출 파일이 알려 줌(ORCH_HAS_CODEX_KEY=no) 또는 '로그인 없음' 메모.
+  // 빈 값(예전 호출 파일 = 모름)은 지금처럼 Codex 먼저. 이것은 엔진의 직접 Codex 실행만 막고, 별도 GitHub Codex 앱의 검수는 막지 않는다.
+  //  - Claude(Opus)가 대신 검수할 수 있으면 처음부터 Claude(스텝마다 직접 Codex를 불러 실패하던 약 1분을 아낌).
+  //  - 못 하면(Opus OFF 또는 Claude 한도) 직접 Codex를 부르지 않고 Codex 앱 판정만 쓴다: 있으면 그대로, 없으면 기다림
+  //    (PR #585 지적: 전에는 route가 null이 되어 앱 PASS·FAIL을 두고 '검수할 AI 없음'으로 멈췄다).
+  const head0 = pr.head.sha;
+  const codexDown = env.ORCH_HAS_CODEX_KEY === "no" || (C.codexLimited(stL) && stL.codexLimitWhy === "login");
+  const claudeCan = sw.opus && !C.claudeLimited(st);
+  const appOnly = sw.codex && codexDown && !claudeCan && st.impl !== "codex";
+  const noCodexKey = env.ORCH_HAS_CODEX_KEY === "no";
+  let route = appOnly ? "codex" : C.reviewRoute(sw, st.codexFallbackFor === head0 || C.codexLimited(stL) || noCodexKey);
   // Codex wrote this step: Claude reviews it when Claude is available (independent reviewer); while Claude is
   // usage-limited the Codex review app (a separate session) reviews it so the night does not stop.
   if (st.impl === "codex" && sw.opus && !C.claudeLimited(st)) route = "claude";
@@ -731,18 +747,32 @@ async function evaluatePR(prNumber, { reviewRunFailed = false, reviewRunAt = nul
   // Release a review hold once a reviewer is available and nothing new needs dispatching.
   if (st.held?.mode === "review" && (route === "codex" ? st.codexReviewFor === pr.head.sha : st.claudeReviewFor === pr.head.sha)) await releaseHold(run);
   let review = codex;
-  if (route === "codex" && codex.result !== "pass" && codex.result !== "fail") {
+  if (appOnly) {
+    // 앱 판정만: pass/fail이면 아래 decide로, 진행 중·없음이면 기다린다(decide가 wait). 앱은 PR을 열 때만 스스로 검수하므로
+    // 이 head에 앱 판정이 없으면 '@codex review'를 head마다 한 번 남겨 부른다.
+    if (codex.result === "none" && st.appAskedFor !== head0) {
+      await gh().post(`/issues/${pr.number}/comments`, { body: `@codex review\n\n<!-- orch-app-review-req:v1 ${head0} -->` });
+      await save(run, { appAskedFor: head0 }, `🔍 직접 Codex 검수는 로그인이 없어 돌 수 없고 Claude도 검수할 수 없어, Codex 앱에 검수를 요청했습니다 (PR #${pr.number}).`);
+    }
+    log(`PR #${pr.number}: direct Codex unavailable and Claude cannot review -> Codex app verdict only (${codex.result})`);
+  } else if (route === "codex" && codex.result !== "pass" && codex.result !== "fail") {
     // The Codex app may still review on its own (e.g. when the PR opens): its verdict for this head counts if it
     // comes first. Otherwise the direct Codex review decides.
     const head = pr.head.sha;
     const dv = codexDirectFor(st, comments, head);
     const failed = dv.result === "error" || (dv.result === "none" && reviewRunFailed && st.codexReviewFor === head && !staleFailure(st, reviewRunAt));
     if (failed) {
-      const lim = C.validLimitUntil(dv.limitUntil);
-      await rememberCodexLimit(lim);
-      await save(run, { codexFallbackFor: head, ...(lim ? { codexLimitedUntil: lim } : {}) },
+      // 2.93.2: 한도(풀리는 시각)뿐 아니라 '로그인 없음'도 기억한다 — TIMERS.codexNoLoginMin 동안 바로 Claude, 그 뒤 다시 Codex 시도.
+      // 전에는 로그인이 없는 저장소(시험장 #216)가 스텝마다 Codex를 먼저 불러 실패하고 넘어가 스텝당 약 1분을 버렸다.
+      const limit = C.validLimitUntil(dv.limitUntil);
+      const noLogin = !limit && dv.result === "error" && C.codexLoginMissing(dv.summary);
+      const lim = limit ?? (noLogin ? new Date(Date.now() + R.TIMERS.codexNoLoginMin * 60000).toISOString() : null);
+      const why = noLogin ? "login" : "limit";
+      await rememberCodexLimit(lim, why);
+      await save(run, { codexFallbackFor: head, ...(lim ? { codexLimitedUntil: lim, codexLimitWhy: noLogin ? "login" : null } : {}) },
         `⚠️ Codex 직접 검수가 판정을 내지 못했습니다(${dv.summary ? C.oneLine(dv.summary, 160) : "실행 실패"}). Claude(Opus) 검수로 넘깁니다.`
-        + (lim ? ` Codex 사용량 한도라 ${C.kst(lim)}까지 이 저장소의 검수는 Codex를 건너뛰고 바로 Claude가 합니다.` : ""));
+        + (lim ? (noLogin ? ` Codex 로그인이 없어 ${C.kst(lim)}까지 이 저장소의 검수는 Codex를 건너뛰고 바로 Claude가 합니다(그 뒤 다시 Codex를 시도).`
+          : ` Codex 사용량 한도라 ${C.kst(lim)}까지 이 저장소의 검수는 Codex를 건너뛰고 바로 Claude가 합니다.`) : ""));
       return evaluatePR(prNumber);
     }
     if (dv.result === "none") {
@@ -750,6 +780,15 @@ async function evaluatePR(prNumber, { reviewRunFailed = false, reviewRunAt = nul
       return { run, pr, codex: dv, fallback: false };
     }
     review = dv;
+    // 2.93.2: 직접 Codex가 PASS를 먼저 냈어도 Codex 앱 검수가 이 head에서 도는 중이면 그 판정을 잠깐(상한) 기다린다 —
+    // 앱 지적이 나중에 오면 아래 갈래(앱 FAIL)가 수정 라운드로 보낸다. 최종 PR #222와 같은 경쟁을 스텝 PR에서도 막는다.
+    if (dv.result === "pass") {
+      const app = C.codexAppRunning({ comments, head, reactions: await prReactions(pr.number) });
+      if (app.wait) {
+        log(`PR #${pr.number}: direct Codex passed ${head.slice(0, 7)}; waiting for the running Codex app review (${app.why}, since ${app.since})`);
+        return { run, pr, codex: dv, fallback: false };
+      }
+    }
   } else if (route === "codex" && (st.codexReviewFor === pr.head.sha || (codex.result === "pass" && (st.nudged ?? []).includes(pr.head.sha)))) {
     // 2.93.0: 엔진이 이 head에 Codex 직접 검수를 요청했으면 그 판정도 본다. 전에는 Codex 앱이 '지적 없음'을 먼저 내면
     // 직접 검수의 FAIL(실제 지적)을 버리고 합쳤다(Quant #487·#482, ai-teaching #297, 대시보드 #180·#169).
@@ -773,7 +812,9 @@ async function evaluatePR(prNumber, { reviewRunFailed = false, reviewRunAt = nul
     }
   }
   if (route === "claude") {
-    const why = st.impl === "codex" ? "Codex가 구현한 스텝이라 독립 검수를 위해" : st.codexFallbackFor === pr.head.sha ? "Codex 직접 검수가 판정을 내지 못해" : C.codexLimited(stL) ? `Codex 사용량 한도(${C.kst(stL.codexLimitedUntil)}까지)라` : "Codex가 OFF라";
+    const why = st.impl === "codex" ? "Codex가 구현한 스텝이라 독립 검수를 위해" : st.codexFallbackFor === pr.head.sha ? "Codex 직접 검수가 판정을 내지 못해"
+      : C.codexLimited(stL) ? (stL.codexLimitWhy === "login" ? `Codex 로그인이 없어(${C.kst(stL.codexLimitedUntil)}까지 Codex를 건너뜀)라` : `Codex 사용량 한도(${C.kst(stL.codexLimitedUntil)}까지)라`)
+      : sw.codex && noCodexKey ? "Codex 로그인 열쇠(Secret CODEX_AUTH_KEY)가 없어" : "Codex가 OFF라";
     const cr = claudeVerdictFor(st, comments, pr.head.sha);
     log(`PR #${pr.number}: codex=${sw.codex ? codex.result : "off"} -> claude review ${cr.result}`);
     if (cr.result === "none") {
@@ -803,6 +844,22 @@ async function evaluatePR(prNumber, { reviewRunFailed = false, reviewRunAt = nul
       return block(run, "Claude 대체 검수가 판정을 내지 못했습니다.", cr.url ?? pr.html_url, "review");
     }
     review = cr;
+    // 2.93.2: Claude가 검수한 스텝도 Codex 앱(별도 세션, 엔진 Codex와 무관하게 PR을 본다)의 이 head 판정을 같이 본다.
+    // 시험장 #219: 직접 Codex가 '로그인 없음'이라 Claude가 PASS를 줬는데, 같은 커밋의 앱 P2 지적(미해결)을 두고 합쳐졌다.
+    // 앱의 미해결 지적은 FAIL로 세고(수정 지시에 앱 인라인 지적이 들어감), 앱 검수가 이 head에서 도는 중이면 잠깐(상한) 기다린다.
+    if (sw.codex && cr.result === "pass") {
+      if (codex.result === "fail") {
+        log(`PR #${pr.number}: Claude passed ${pr.head.sha.slice(0, 7)} but the Codex app left unresolved findings on it -> fix round`);
+        review = { ...codex, source: "codex" };
+      } else {
+        const app = C.codexAppRunning({ comments, head: pr.head.sha, reactions: await prReactions(pr.number) });
+        if (app.wait) {
+          log(`PR #${pr.number}: Claude passed ${pr.head.sha.slice(0, 7)}; waiting for the running Codex app review (${app.why}, since ${app.since})`);
+          return { run, pr, codex, fallback: true };
+        }
+        if (app.ranOut) log(`PR #${pr.number}: Codex app review still running after ${R.TIMERS.codexAppWaitMin} min (${app.why}); going on with the Claude verdict`);
+      }
+    }
   }
 
   const d = C.decide(review, ci, { requireCi: env.REQUIRE_CI !== "false" });
@@ -1067,7 +1124,8 @@ async function evaluateFinal(pr, n, opts = {}) {
   // 2.93.0: CI만 보고 합치지 않는다. 최종 PR의 지금 head에 Codex 앱의 미해결 지적이나 엔진 검수(Codex 직접·Claude) FAIL이 있으면
   // 한 번은 run 브랜치에서 고치고(재검수 경로: 수정 → Claude 재검수 → 통과 뒤 여기로), 그 뒤에도 남으면 'final' 중단.
   // 전에는 Quant #460이 화면 숫자가 틀렸다는 실제 지적(P2)을 둔 채 CI 통과만으로 합쳐졌다.
-  const finding = finalReviewFinding(await gh().all(`/issues/${pr.number}/comments`), pr.head.sha);
+  const finalComments = await gh().all(`/issues/${pr.number}/comments`);
+  const finding = finalReviewFinding(finalComments, pr.head.sha);
   if (finding) {
     if ((st.finalReviewFixes ?? 0) >= 1) {
       return block(run, `최종 PR에 검수 지적이 남아 자동 반영하지 않았습니다 (${finding.who}, 자동 수정 1번 뒤). 지적을 보고 고친 뒤 orch:go를 다시 붙이거나 직접 반영해 주세요.`, finding.url ?? pr.html_url, "final");
@@ -1078,6 +1136,15 @@ async function evaluateFinal(pr, n, opts = {}) {
     await dispatchWork(await loadRun(n), "fix");
     return;
   }
+  // 2.93.2: Codex 앱이 최종 head를 아직 검수하는 중이면 그 판정을 기다린다(상한 TIMERS.codexAppWaitMin, 지나면 로그를 남기고 반영).
+  // 시험장 #222: 앱 검수가 도는 중(10:42:02 표식)에 CI가 먼저 통과해 10:42:27에 합쳐졌고, 앱의 P2는 10:43:30에 왔다.
+  // 앱이 끝나면 요약 댓글을 고치고(issue_comment edited) 그 이벤트가 여기로 다시 온다. 못 오면 순찰 R10이 다시 본다.
+  const app = await finalAppRunning(pr, finalComments, st);
+  if (app.wait) {
+    log(`final PR #${pr.number}: CI passed but the Codex app review is running (${app.why}, since ${app.since}) -> waiting up to ${R.TIMERS.codexAppWaitMin} min`);
+    return;
+  }
+  if (app.ranOut) log(`final PR #${pr.number}: Codex app review not finished after ${R.TIMERS.codexAppWaitMin} min (${app.why}); merging on CI`);
   try {
     await gh().put(`/pulls/${pr.number}/merge`, {
       merge_method: "merge",
@@ -1100,6 +1167,23 @@ async function evaluateFinal(pr, n, opts = {}) {
   }
   const how = st.risk && st.risk !== "low" ? "자동 모드, CI 통과" : "위험 낮음, CI 통과";
   await finishRun(run, `🏁 최종 PR #${pr.number}을 main에 자동 반영했습니다 (${how}). 완료!`);
+}
+
+/** 2.93.2: PR에 달린 반응(앱은 검수 중에만 👀를 단다). 읽기가 실패하면 반응 없음으로 본다(진행을 막지 않음). */
+async function prReactions(n) {
+  return ro().all(`/issues/${n}/reactions`).catch((e) => (log(`PR #${n}: reactions read failed: ${e.message}`), []));
+}
+
+/** 2.93.2: 최종 PR의 Codex 앱 검수가 도는 중인지(core.codexAppRunning). 읽기가 실패하면 그 신호는 없는 것으로 본다(반영을 막지 않음). */
+async function finalAppRunning(pr, comments, st) {
+  const reactions = await prReactions(pr.number);
+  // 앱이 이 PR에 아직 아무것도 안 남겼고 PR이 막 열렸을 때만, 이 run의 마지막 스텝 PR을 앱이 검수했는지 본다(GET 1번).
+  const fresh = R.minutesSince(pr.created_at) < R.TIMERS.codexAppWaitMin && !comments.some((c) => C.isTrustedCodex(c.user));
+  const lastStepPr = Object.values(st?.passed ?? {}).filter(Number.isFinite).at(-1);
+  const appActive = fresh && lastStepPr
+    ? (await ro().all(`/issues/${lastStepPr}/comments`).catch(() => [])).some((c) => C.isTrustedCodex(c.user) && C.parseCodexState(c.body))
+    : false;
+  return C.codexAppRunning({ comments, reactions, head: pr.head.sha, prCreatedAt: pr.created_at ?? null, appActive });
 }
 
 /** 2.93.0: 최종 PR head에 남은 검수 지적 — Codex 앱의 미해결 지적, 또는 그 head의 최신 엔진 검수(Codex 직접·Claude)가 FAIL. 없으면 null. */
@@ -1599,18 +1683,12 @@ async function prepare() {
 
 /** 수정 지시에 넣을 검수 지적: 이 head의 Codex 앱 인라인 지적·리뷰 본문 + 이 head의 엔진 검수(Codex 직접·Claude) FAIL 지적. */
 async function reviewFindingsFor(prNumber, head) {
-  const inline = (await gh().all(`/pulls/${prNumber}/comments`))
-    .filter((c) => C.isTrustedCodex(c.user) && (c.commit_id === head || c.original_commit_id === head))
-    .map((c) => ({ path: c.path, line: c.line ?? c.original_line, body: c.body }));
-  const reviews = (await gh().all(`/pulls/${prNumber}/reviews`))
-    .filter((r) => C.isTrustedCodex(r.user) && r.commit_id === head)
-    .map((r) => r.body ?? "");
-  const cr = C.claudeReviewVerdict(await gh().all(`/issues/${prNumber}/comments`), head);
-  if (cr.result === "fail") {
-    inline.push(...cr.findings.map((f) => ({ path: f.path, line: f.line, body: f.body })));
-    if (cr.summary) reviews.push(`(${cr.reviewer === "codex" ? "Codex 검수" : "Claude 대체 검수"}) ${cr.summary}`);
-  }
-  return { inline, reviews };
+  return C.reviewFindings({
+    prComments: await gh().all(`/pulls/${prNumber}/comments`),
+    reviews: await gh().all(`/pulls/${prNumber}/reviews`),
+    comments: await gh().all(`/issues/${prNumber}/comments`),
+    head,
+  });
 }
 
 /** 2.24.0: 작업 checkout(cwd)에 설치된 스킬·에이전트와 impact-map으로 '이 스텝에서 쓸 도구'를 프롬프트 끝에 붙인다(모든 프로젝트 공통). */
