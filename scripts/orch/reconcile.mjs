@@ -193,9 +193,14 @@ export function reconcileRepo({ auto = false, active = false, pmPrs = 0, hasToke
   return acts;
 }
 
-/** G2: 사람 판단 대기가 아닌 열린 [plan] Issue가 있나. */
-export const planOpen = (issues, isParked) =>
-  (issues ?? []).some((i) => !i.pull_request && String(i.title ?? "").startsWith("[plan]") && !isParked(i));
+/** 2.95.5: [plan] Issue인가(PR 아님) — 계획 판정은 이것만 쓴다. */
+export const isPlanIssue = (i) => !!i && !i.pull_request && String(i.title ?? "").startsWith("[plan]");
+
+/**
+ * G2: 다음 계획을 막는 Issue가 있나. 2.95.5: 판정은 core.blocksNextPlan 한 곳 — 여기서 따로 판단하지 않는다
+ * (2.95.3·2.95.4 때 같은 판정이 plan-next·순찰 두 곳에 따로 있어 한 곳씩 고쳤음).
+ */
+export const planOpen = (issues, blocksNextPlan) => (issues ?? []).some((i) => blocksNextPlan(i));
 
 /**
  * G7(2.63.0): 시작 전 자동 계획이 멈췄나, 멈췄으면 무엇을 하나.
@@ -228,7 +233,7 @@ export function cancelledState(body) {
 function planIdle({ auto, issue, owner, autoMark, nowMs }) {
   if (!auto || !issue || issue.pull_request || issue.state !== "open") return null;
   if (!owner || issue.user?.login !== owner) return null;   // 공개 저장소: 소유자가 아닌 사람이 표시를 흉내 낸 Issue는 다시 잇지 않는다
-  if (!String(issue.title ?? "").startsWith("[plan]") || !String(issue.body ?? "").includes(autoMark)) return null;   // 사람이 쓴 계획은 사람 몫
+  if (!isPlanIssue(issue) || !String(issue.body ?? "").includes(autoMark)) return null;   // 사람이 쓴 계획은 사람 몫
   const labels = (issue.labels ?? []).map((l) => (typeof l === "string" ? l : l.name));
   if (labels.some((l) => PLAN_STOP_LABELS.includes(l))) return null;   // 이미 시작됨 — run 규칙(R·P)이 맡음
   if (cancelledState(issue.body)) return null;   // 2.95.3: 소유자가 취소한 계획은 되살리지 않는다(감사·시작 다시 부르기 금지)

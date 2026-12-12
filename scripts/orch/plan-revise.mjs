@@ -19,7 +19,7 @@ export function decideRevise({ issue, comments, owner, auto }) {
   comments = C.trustedOnly(comments, owner);   // 2.30.0: 남이 단 '이미 반영함' 표시로 수정을 막을 수 없게
   if (!auto) return { skip: true, reason: "자동 모드 꺼짐" };
   if (issue.state !== "open" || issue.pull_request) return { skip: true, reason: "열린 계획 Issue 아님" };
-  if (!String(issue.title ?? "").startsWith("[plan]")) return { skip: true, reason: "[plan] Issue 아님" };
+  if (!C.isPlanIssue(issue)) return { skip: true, reason: "[plan] Issue 아님" };
   const labels = (issue.labels ?? []).map((l) => (typeof l === "string" ? l : l.name));
   const stop = labels.find((l) => STOP_LABELS.includes(l));
   if (stop) return { skip: true, reason: `이미 시작됨 (${stop})` };

@@ -16,6 +16,7 @@ import { pathToFileURL } from "node:url";
 import { client } from "./orch/github.mjs";
 import { projectCaller } from "./engine-callers.mjs";
 import { envViolations } from "./orch/doc-sync.mjs";
+import { runState } from "./orch/core.mjs";
 
 export const HEALTH_LABEL = "orch:health";
 export const ALERT_LABELS = ["orch:alert", "orch:setup", "orch:token"];
@@ -264,7 +265,8 @@ export async function checkRepo(gh, repo, nowMs, { hub = false, paused = false, 
     const open = (await gh.all(`/repos/${repo}/issues?state=open&per_page=100`)).filter((i) => !i.pull_request);
     const names = (i) => (i.labels ?? []).map((l) => (typeof l === "string" ? l : l.name));
     out.alerts = open.filter((i) => names(i).some((n) => ALERT_LABELS.includes(n))).map((i) => ({ title: String(i.title ?? "").slice(0, 80), url: i.html_url }));
-    out.blocked = open.filter((i) => names(i).includes("orch:blocked") && Date.parse(i.updated_at) < nowMs - DAY).map((i) => ({ number: i.number, url: i.html_url, title: String(i.title ?? "").slice(0, 60) }));
+    // 2.95.5: 멈춤 판정은 core.runState 한 곳 — 취소된 계획(#616처럼 멈춤 표시가 남은 것)은 멈춘 계획으로 세지 않는다.
+    out.blocked = open.filter((i) => ["blocked", "parked"].includes(runState(i, nowMs)) && Date.parse(i.updated_at) < nowMs - DAY).map((i) => ({ number: i.number, url: i.html_url, title: String(i.title ?? "").slice(0, 60) }));
   } catch (e) { fail(e); }
   try {
     const created = encodeURIComponent(`>=${since}`);
