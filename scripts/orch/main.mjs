@@ -726,13 +726,17 @@ async function evaluatePR(prNumber, { reviewRunFailed = false, reviewRunAt = nul
   // 2.36.0: the repo memo (another plan hit the limit) counts too, so a new plan does not try Codex first.
   const memo = await repoCodexMemo();
   const stL = C.withRepoLimit(st, memo.until, Date.now(), memo.why);
-  // 2.93.2: Codex 로그인 열쇠(Secret CODEX_AUTH_KEY)가 없다고 호출 파일이 알려 주면(ORCH_HAS_CODEX_KEY=no) 직접 Codex 검수는 반드시
-  // 'Codex 로그인 없음'으로 끝난다 → 처음부터 Claude. 빈 값(예전 호출 파일 = 모름)은 지금처럼 Codex 먼저.
-  // 로그인 없음(열쇠 없음·로그인 없음 메모)은 Claude(Opus)가 대신 검수할 수 있을 때만 Codex를 건너뛴다. Opus가 꺼져 있으면 Codex 앱 판정이라도
-  // 쓰도록 전처럼 Codex 경로에 둔다(PR #585 Codex 지적: 아니면 검수할 AI가 없다며 앱 PASS·FAIL을 두고 멈춤).
-  const noCodexKey = env.ORCH_HAS_CODEX_KEY === "no" && sw.opus;
-  const limited = C.codexLimited(stL) && !(stL.codexLimitWhy === "login" && !sw.opus);
-  let route = C.reviewRoute(sw, st.codexFallbackFor === pr.head.sha || limited || noCodexKey);
+  // 2.93.2: 직접 Codex가 못 도는 것을 이미 안다 — Secret CODEX_AUTH_KEY가 없다고 호출 파일이 알려 줌(ORCH_HAS_CODEX_KEY=no) 또는 '로그인 없음' 메모.
+  // 빈 값(예전 호출 파일 = 모름)은 지금처럼 Codex 먼저. 이것은 엔진의 직접 Codex 실행만 막고, 별도 GitHub Codex 앱의 검수는 막지 않는다.
+  //  - Claude(Opus)가 대신 검수할 수 있으면 처음부터 Claude(스텝마다 직접 Codex를 불러 실패하던 약 1분을 아낌).
+  //  - 못 하면(Opus OFF 또는 Claude 한도) 직접 Codex를 부르지 않고 Codex 앱 판정만 쓴다: 있으면 그대로, 없으면 기다림
+  //    (PR #585 지적: 전에는 route가 null이 되어 앱 PASS·FAIL을 두고 '검수할 AI 없음'으로 멈췄다).
+  const head0 = pr.head.sha;
+  const codexDown = env.ORCH_HAS_CODEX_KEY === "no" || (C.codexLimited(stL) && stL.codexLimitWhy === "login");
+  const claudeCan = sw.opus && !C.claudeLimited(st);
+  const appOnly = sw.codex && codexDown && !claudeCan && st.impl !== "codex";
+  const noCodexKey = env.ORCH_HAS_CODEX_KEY === "no";
+  let route = appOnly ? "codex" : C.reviewRoute(sw, st.codexFallbackFor === head0 || C.codexLimited(stL) || noCodexKey);
   // Codex wrote this step: Claude reviews it when Claude is available (independent reviewer); while Claude is
   // usage-limited the Codex review app (a separate session) reviews it so the night does not stop.
   if (st.impl === "codex" && sw.opus && !C.claudeLimited(st)) route = "claude";
@@ -743,7 +747,15 @@ async function evaluatePR(prNumber, { reviewRunFailed = false, reviewRunAt = nul
   // Release a review hold once a reviewer is available and nothing new needs dispatching.
   if (st.held?.mode === "review" && (route === "codex" ? st.codexReviewFor === pr.head.sha : st.claudeReviewFor === pr.head.sha)) await releaseHold(run);
   let review = codex;
-  if (route === "codex" && codex.result !== "pass" && codex.result !== "fail") {
+  if (appOnly) {
+    // 앱 판정만: pass/fail이면 아래 decide로, 진행 중·없음이면 기다린다(decide가 wait). 앱은 PR을 열 때만 스스로 검수하므로
+    // 이 head에 앱 판정이 없으면 '@codex review'를 head마다 한 번 남겨 부른다.
+    if (codex.result === "none" && st.appAskedFor !== head0) {
+      await gh().post(`/issues/${pr.number}/comments`, { body: `@codex review\n\n<!-- orch-app-review-req:v1 ${head0} -->` });
+      await save(run, { appAskedFor: head0 }, `🔍 직접 Codex 검수는 로그인이 없어 돌 수 없고 Claude도 검수할 수 없어, Codex 앱에 검수를 요청했습니다 (PR #${pr.number}).`);
+    }
+    log(`PR #${pr.number}: direct Codex unavailable and Claude cannot review -> Codex app verdict only (${codex.result})`);
+  } else if (route === "codex" && codex.result !== "pass" && codex.result !== "fail") {
     // The Codex app may still review on its own (e.g. when the PR opens): its verdict for this head counts if it
     // comes first. Otherwise the direct Codex review decides.
     const head = pr.head.sha;
@@ -801,7 +813,7 @@ async function evaluatePR(prNumber, { reviewRunFailed = false, reviewRunAt = nul
   }
   if (route === "claude") {
     const why = st.impl === "codex" ? "Codex가 구현한 스텝이라 독립 검수를 위해" : st.codexFallbackFor === pr.head.sha ? "Codex 직접 검수가 판정을 내지 못해"
-      : limited ? (stL.codexLimitWhy === "login" ? `Codex 로그인이 없어(${C.kst(stL.codexLimitedUntil)}까지 Codex를 건너뜀)라` : `Codex 사용량 한도(${C.kst(stL.codexLimitedUntil)}까지)라`)
+      : C.codexLimited(stL) ? (stL.codexLimitWhy === "login" ? `Codex 로그인이 없어(${C.kst(stL.codexLimitedUntil)}까지 Codex를 건너뜀)라` : `Codex 사용량 한도(${C.kst(stL.codexLimitedUntil)}까지)라`)
       : sw.codex && noCodexKey ? "Codex 로그인 열쇠(Secret CODEX_AUTH_KEY)가 없어" : "Codex가 OFF라";
     const cr = claudeVerdictFor(st, comments, pr.head.sha);
     log(`PR #${pr.number}: codex=${sw.codex ? codex.result : "off"} -> claude review ${cr.result}`);

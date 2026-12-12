@@ -1831,22 +1831,54 @@ test("2.93.2 no Codex login secret (ORCH_HAS_CODEX_KEY=no): the first review goe
       assert.equal(r[0].reviewer, want, `flag=${flag}`);
       if (flag === "no") assert.ok(db.comments[n].some((c) => /CODEX_AUTH_KEY.*Claude\(Opus\) 대체 검수/.test(c.body)));
     }
-    // Opus OFF: nobody else could review, so the Codex app's verdict still counts as before (PR #585 Codex finding: no hold).
+    // Claude cannot review (Opus OFF, or Claude usage-limited): the direct Codex is never asked (it cannot run), the Codex app's
+    // verdict decides — PASS later -> merged, FAIL -> fix round (PR #585 review: before, route was null and the step was held).
+    const appOnly = async (s, switches, extra, verdict) => {
+      closeOthers();
+      process.env.ORCH_HAS_CODEX_KEY = "no";
+      await withSwitches(switches, async () => {
+        const issue = db.newIssue(plan(1));
+        const n = issue.number;
+        await fire("issues", { action: "labeled", label: { name: "orch:go" }, sender: { login: "o" }, issue });
+        if (extra) db.issues[n].body = db.issues[n].body.replace(C.stateMarker(state(n)), C.stateMarker({ ...state(n), ...extra }));
+        db.refs[C.stepBranch(n, 1)] = h(s);
+        await publish(n, "implement", 1);
+        const pr = state(n).pr;
+        ciPass(h(s));
+        await ciDone(pr);
+        assert.ok(!state(n).held, `${s}: not held — the Codex app can still review`);
+        assert.equal(state(n).codexReviewFor ?? null, null, `${s}: direct Codex not requested (it cannot run)`);
+        assert.equal(db.reviews.filter((r) => r.issue === String(n)).length, 0, `${s}: no review workflow dispatched`);
+        assert.ok(db.comments[pr].some((c) => /@codex review/.test(c.body)), `${s}: the Codex app is asked once`);
+        assert.equal(state(n).status, "reviewing", `${s}: waits for the app`);
+        await codexSays(pr, h(s), "completed", verdict === "FAIL", { direct: false });
+        if (verdict === "PASS") assert.ok(db.issues[pr].merged_at, `${s}: app PASS -> merged`);
+        else { assert.ok(!db.issues[pr].merged_at); assert.equal(state(n).status, "fixing", `${s}: app FAIL -> fix round`); }
+      });
+    };
+    await appOnly("d4", { ORCH_OPUS: "off" }, null, "PASS");
+    await appOnly("d5", { ORCH_OPUS: "off" }, null, "FAIL");
+    await appOnly("d6", {}, { claudeLimitedUntil: new Date(Date.now() + 3600 * 1000).toISOString() }, "PASS");
+    // Key unknown, Opus OFF: the direct review is tried, ends "Codex 로그인 없음" BEFORE the app speaks -> not held; the app's later PASS merges.
     closeOthers();
-    process.env.ORCH_HAS_CODEX_KEY = "no";
+    process.env.ORCH_HAS_CODEX_KEY = "";
     await withSwitches({ ORCH_OPUS: "off" }, async () => {
       const issue = db.newIssue(plan(1));
       const n = issue.number;
       await fire("issues", { action: "labeled", label: { name: "orch:go" }, sender: { login: "o" }, issue });
-      db.refs[C.stepBranch(n, 1)] = h("d4");
+      db.refs[C.stepBranch(n, 1)] = h("d7");
       await publish(n, "implement", 1);
       const pr = state(n).pr;
-      ciPass(h("d4"));
-      assert.ok(!state(n).held, "not held: Codex (app) can still review");
-      await codexSays(pr, h("d4"), "completed", false, { direct: false });
-      await codexDirectSays(pr, h("d4"), "ERROR");
-      assert.ok(db.issues[pr].merged_at, "app PASS stands when the direct review cannot run and Opus is off");
+      ciPass(h("d7"));
+      assert.equal(db.reviews.filter((r) => r.issue === String(n)).at(-1).reviewer, "codex");
+      db.addComment(pr, C.claudeReviewComment({ sha: h("d7"), verdict: "ERROR", summary: "검수 결과 파일이 없거나 형식이 잘못되었습니다 (Codex: Codex 로그인 없음).", findings: [], runUrl: "u", reviewer: "codex" }), ACTIONS);
+      await fire("workflow_run", { workflow: { name: "claude-review" }, workflow_run: { name: `claude-review #${n} pr ${pr}`, display_title: `claude-review #${n} pr ${pr}`, conclusion: "success" } });
+      assert.ok(!state(n).held, "direct ERROR first: not held");
+      assert.equal(state(n).status, "reviewing");
+      await codexSays(pr, h("d7"), "completed", false, { direct: false });
+      assert.ok(db.issues[pr].merged_at, "app PASS after the direct ERROR -> merged");
     });
+    db.labelDesc[C.CODEX_LIMIT_LABEL] = C.codexLimitDesc(new Date(Date.now() - 1000).toISOString(), "login");
   } finally {
     if (saved === undefined) delete process.env.ORCH_HAS_CODEX_KEY; else process.env.ORCH_HAS_CODEX_KEY = saved;
     closeOthers();
