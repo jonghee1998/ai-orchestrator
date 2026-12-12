@@ -11,6 +11,8 @@
 //   4) 허브 목록이 낡았는지(2.84.0): 이 저장소 CI에 검사 잡(다른 프로젝트가 필수로 쓰는 이름)이 있거나 main 규칙이 요구하는데
 //      허브 목록 requiredChecks에 없으면 알린다. 12-12 ai-teaching: CI에 screens·db가 있었지만 목록이 test·pii뿐이라
 //      main 규칙에서 둘이 빠진 걸 2)가 못 잡았다.
+//   5) (2.88.0) '합친 뒤 작업 갈래 자동 삭제(Automatically delete head branches)'가 켜져 있는지. 2026-12-12 퀀트·ai-teaching·개인 대시보드가 꺼져 있어
+//      합친 작업 갈래가 쌓였다(사용자 결정 3). 저장소 정보에 그 값이 없으면(권한 부족) 모름으로 두고 알리지 않는다.
 // 문제가 있으면 orch:setup Issue 하나를 열거나 고치고, 다 고쳐지면 닫는다. 확인을 못 한 항목은 알리지도, 닫지도 않는다.
 
 export const SETUP_LABEL = "orch:setup";
@@ -89,7 +91,7 @@ export function unlistedChecks({ entry, jobs = null, rules = null, gates = [] })
  * secrets: readSecretFlags 결과(null = 모름), codex: Codex 스위치, entry: 허브 목록의 이 저장소(null = 목록에 없음),
  * rules: readRules 결과(null = 못 읽음).
  */
-export function setupProblems({ repo, secrets = null, codex = true, entry = null, rules = null, missingTools = [], unlisted = [] }) {
+export function setupProblems({ repo, secrets = null, codex = true, entry = null, rules = null, missingTools = [], unlisted = [], deleteBranch = null }) {
   const out = [];
   const secretLink = `https://github.com/${repo}/settings/secrets/actions/new`;
   if (secrets?.claude === false) {
@@ -108,6 +110,9 @@ export function setupProblems({ repo, secrets = null, codex = true, entry = null
   }
   if (unlisted.length) {
     out.push(`검사 ${unlisted.map((c) => `\`${c}\``).join("·")}가 이 저장소 CI나 main 규칙에는 있는데 허브 목록(docs/projects.json requiredChecks)에는 없습니다. 목록에 없으면 main 규칙에서 이 검사가 빠져도 이 점검이 알아채지 못합니다. PM이 허브 목록에 넣습니다(사용자 할 일 없음): https://github.com/${HUB}/blob/main/docs/projects.json`);
+  }
+  if (entry && deleteBranch === false) {
+    out.push(`'합친 뒤 작업 갈래 자동 삭제(Automatically delete head branches)'가 꺼져 있습니다. 끄면 합친 작업 갈래가 계속 쌓입니다(엔진은 켜진 상태로 돕니다). 고치는 곳: https://github.com/${repo}/settings 의 Pull Requests 칸에서 켜 주세요.`);
   }
   if (missingTools.length) {
     out.push(`공통 도구 ${missingTools.map((t) => `\`${t}\``).join("·")}가 없습니다. 엔진이 스텝마다 쓸 도구를 이 목록으로 정해서, 없으면 이 프로젝트만 검증·디자인 절차가 빠집니다. PM이 허브에서 \`node scripts/sync-engine.mjs <이 저장소 경로>\`로 넣고 PR을 올립니다(사용자 할 일 없음). 안내: https://github.com/${HUB}/blob/main/docs/NEW_PROJECT.md`);
@@ -165,7 +170,7 @@ async function loadRegistry(gh) {
 export async function checkSetup({ gh, repo, codex = true, env = process.env, log = console.log }) {
   await ensureEngineLabels({ gh, log });
   const secrets = readSecretFlags(env);
-  let entry = null, rules = null, unsure = false, registry = null, missingTools = [], jobs = null;
+  let entry = null, rules = null, unsure = false, registry = null, missingTools = [], jobs = null, deleteBranch = null;
   try { registry = await loadRegistry(gh); entry = registryEntry(registry, repo); }
   catch (e) { unsure = true; log(`setup check: registry read failed: ${e.message}`); }
   if (entry) {
@@ -179,10 +184,12 @@ export async function checkSetup({ gh, repo, codex = true, env = process.env, lo
       const f = await gh.get("/contents/.github/workflows/ci.yml", { allow404: true });
       jobs = f == null ? [] : ciJobsOf(Buffer.from(f.content ?? "", "base64").toString("utf8"));
     } catch (e) { unsure = true; log(`setup check: ci.yml read failed: ${e.message}`); }
+    try { const v = (await gh.get(`/repos/${repo}`))?.delete_branch_on_merge; deleteBranch = typeof v === "boolean" ? v : null; }
+    catch (e) { log(`setup check: repo read failed: ${e.message}`); }
   }
   const unlisted = unlistedChecks({ entry, jobs, rules, gates: gateNames(registry) });
   // Secret 모름(예전 호출 파일)은 unsure로 치지 않는다 — 그 호출 파일로는 Secret 문제를 연 적도 없으니 닫는 데 걸림이 아니다.
-  const problems = setupProblems({ repo, secrets, codex, entry, rules, missingTools, unlisted });
+  const problems = setupProblems({ repo, secrets, codex, entry, rules, missingTools, unlisted, deleteBranch });
   let open;
   try { open = (await gh.get(`/issues?labels=${encodeURIComponent(SETUP_LABEL)}&state=open&per_page=10`)) ?? []; }
   catch (e) {

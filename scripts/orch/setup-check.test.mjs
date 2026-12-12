@@ -185,3 +185,17 @@ test("checkSetup opens a setup Issue when CI has a check the hub list lacks, and
   assert.equal(broken.unsure, true, "ci.yml read failed -> unsure, so an open Issue is not closed");
   assert.deepEqual((await checkSetup({ gh: fakeGh({ registry: fixed, ci: null, rules: fixedRules }), repo: "o/t", env: {}, log: () => {} })).problems, [], "no ci.yml -> no jobs, nothing told");
 });
+
+// 2.88.0 사용자 결정 3: 퀀트·ai-teaching·개인 대시보드가 '합친 뒤 작업 갈래 자동 삭제'를 꺼 둬 작업 갈래가 쌓였다.
+test("2.88.0: 'automatically delete head branches' off is one line with the settings link; unknown (no field) says nothing", async () => {
+  const entry = { requiredChecks: [] };
+  const off = setupProblems({ repo: "o/r", entry, deleteBranch: false });
+  assert.equal(off.length, 1);
+  assert.match(off[0], /작업 갈래 자동 삭제.*https:\/\/github\.com\/o\/r\/settings/);
+  assert.deepEqual(setupProblems({ repo: "o/r", entry, deleteBranch: true }), []);
+  assert.deepEqual(setupProblems({ repo: "o/r", entry, deleteBranch: null }), [], "권한이 없어 값을 못 읽으면 알리지 않음");
+  assert.deepEqual(setupProblems({ repo: "o/r", entry: null, deleteBranch: false }), [], "등록 안 된 저장소는 보지 않음");
+  const src = fs.readFileSync(new URL("./setup-check.mjs", import.meta.url), "utf8");
+  assert.match(src, /\?\.delete_branch_on_merge; deleteBranch = typeof v === "boolean" \? v : null/, "순찰이 저장소 정보에서 읽음");
+  assert.match(src, /setupProblems\(\{[^}]*deleteBranch \}\)/);
+});
