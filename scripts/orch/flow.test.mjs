@@ -2106,6 +2106,10 @@ test("S7: a lost lane publish is recovered by its step (claude-work title), the 
     assert.equal(laneOf(n, 1).status, "implementing", "lane 1 untouched");
 
     // review-prepare finds the lane by its PR
+    // 2.92.0: 앞선 커밋의 FAIL 지적(Actions 표시만)이 검수 지시에 '지난 검수 지적'으로 들어간다. 다른 사람이 쓴 같은 모양 표시는 안 들어간다.
+    const lanePr = laneOf(n, 2).pr;
+    db.addComment(lanePr, C.claudeReviewComment({ sha: hx("1c").slice(0, 40), verdict: "FAIL", summary: "s", findings: [{ path: "src/a.mjs", line: 3, body: "빈 입력에서 터짐" }], runUrl: "u" }), ACTIONS);
+    db.addComment(lanePr, C.claudeReviewComment({ sha: hx("1c").slice(0, 40), verdict: "FAIL", summary: "s", findings: [{ path: "src/a.mjs", line: 4, body: "가짜 지적" }], runUrl: "u" }));
     const out = path.join(tmp, `out-${n}`);
     Object.assign(process.env, { GITHUB_OUTPUT: out, ISSUE: String(n), PR: String(laneOf(n, 2).pr), SHA: hx("1e").slice(0, 40), REVIEWER: "" });
     await commands["review-prepare"]();
@@ -2113,6 +2117,8 @@ test("S7: a lost lane publish is recovered by its step (claude-work title), the 
     const o = fs.readFileSync(out, "utf8");
     assert.match(o, /skip<<\w+\nfalse/);
     assert.match(o, /Step 2/);
+    assert.match(o, /## 지난 검수 지적[\s\S]*빈 입력에서 터짐/);
+    assert.doesNotMatch(o, /가짜 지적/);
 
     // patrol: lane 1 asked 15 min ago, its branch is pushed, only a step-2 work run is busy -> lane 1 is recovered
     const ago = (m) => new Date(Date.now() - m * 60000).toISOString();

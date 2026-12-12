@@ -5,7 +5,8 @@ _마지막 갱신: 2026-12-12 (KST)_
 새 대화를 시작하면 PM(Claude)은 이 파일, 사용자 지침 장부 `docs/pm/rules.md`, 각 프로젝트 저장소의 `docs/PM_HANDOFF.md`를 먼저 읽는다. 사용자가 새 지침(일정·하지 마·방식)을 주면 그 자리에서 장부에 원문으로 한 줄 넣고, 주간 점검은 `docs/pm/weekly-review.md`에 남긴다.
 
 ## 현재 상태
-- 상황판 v2.91.0 (엔진 <!-- gen:engine-version -->2.91.0<!-- /gen:engine-version -->). 최근 반영 내용:
+- 상황판 v2.92.0 (엔진 <!-- gen:engine-version -->2.92.0<!-- /gen:engine-version -->). 최근 반영 내용:
+  - 2.92.0 / 엔진 2.92.0 "검수 기억과 구현자 스스로 검수": `core.previousFailFindings`(이 PR 앞선 커밋 FAIL 지적, Actions 표시만, 최근 12개) → `main.reviewPrepare`가 Codex·Claude 검수 지시에 "지난 검수 지적"으로, `REVIEW_MEMORY`(먼저 확인해 고쳐짐·안 고쳐짐 적기). 구현·수정 규칙 `IMPL_SELF_REVIEW`(검수 기준으로 diff 다시 읽기, 새 테스트는 핵심 코드를 일부러 틀려 실패 확인 뒤 되돌림, SUMMARY에 한 줄). 검수 기준·통과 기준 그대로. 근거: 검수 실패 진단 12-12(스텝 PR FAIL 101번 중 44번이 같은 PR 연속, 첫 FAIL 이유 1·2위 약한 테스트·같은 종류 재지적, 허브 #506 PASS 4번이 같은 문제 놓침). 재발 방지: core.test 2.92.0 세 개, flow.test S7. 효과 측정: 스텝 PR 첫 검수 통과율(기준 81%)·스텝당 수정 횟수.
   - 2.91.0 / 엔진 2.91.0 "계획 쓰는 AI도 감사 기준을 먼저": `core.PLAN_AUDIT_CRITERIA`(감사 기준 한 곳 — plan-review·plan-next·plan-revise 공용, 감사 문구·통과 기준 그대로), `PLAN_SELF_CHECK`(내기 전 점검 6가지 — 아래 체크리스트를 엔진에 넣은 것, 모든 프로젝트 공통), `PLAN_OFFLIST_TEXT`(lintPlan 목록에서 만든 안 되는 명령 글). plan-revise는 같은 종류 지적을 계획 전체에서 함께. 근거: 검수 실패 진단 12-12(계획 86개 중 첫 감사 OK 4개, 지적 554개 중 61% 쓰는 쪽에서 막을 수 있음, ai-teaching·시험장엔 체크리스트 없었음). 재발 방지: core.test 2.91.0 두 개. 효과 측정: 첫 감사 OK 비율·계획당 감사 수(기준치 5%·2.14회)를 [speed] 기록으로 비교.
   - 2.90.3 "속도 기록 바로잡기": `speed.mjs` — `shouldPublish`(KST 08시 이후, 오늘 기록 없을 때만 댓글; keeper가 3시간마다 건강검진을 불러 하루 여러 번 겹쳐 쌓이던 것), 차례 기다림은 🚀 시작 전 ⏸만(시작 뒤 '⏸️ 대기 (Step N)' 제외), 스텝 끝은 🎉/🟡 '전체 N개 스텝 통과' 둘 다. 근거: #573 Codex·Claude 검수 지적 3개가 합쳐진 뒤 남아 있었음(첫 기록 전 고침). 재발 방지: speed.test 2.90.3 세 개.
   - 2.90.2 "카나리 지켜보기": `canary.mjs` `followNext` — 한 번 부르면 `FOLLOW_MIN`(15분)까지 30초마다 다시 보고, 통과하면 바로 다시 봐서 쌓인 다음 엔진 시험을 엶. canary.yml 제한 20분. 근거: 속도 진단 12-12 카나리 기록(시험 4~6분, 옮기기까지 대기 3~17분, 평균 약 11분). 재발 방지: canary.test 2.90.2 두 개.
