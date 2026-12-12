@@ -86,6 +86,9 @@ export function unlistedChecks({ entry, jobs = null, rules = null, gates = [] })
   return [...seen].filter((c) => !listed.has(c)).sort();
 }
 
+/** 2.88.0: '자동 삭제 꺼짐' 경고 문구. 열린 [설정] Issue에 이 글자가 있는지로 그 경고가 열려 있는지 본다. */
+export const DELETE_BRANCH_TEXT = "합친 뒤 작업 갈래 자동 삭제";
+
 /**
  * 알릴 문제 목록(없으면 []). 사람에게 보일 문장 — 무엇이 빠졌고, 없으면 무슨 일이 생기고, 어디서 고치는지(링크).
  * secrets: readSecretFlags 결과(null = 모름), codex: Codex 스위치, entry: 허브 목록의 이 저장소(null = 목록에 없음),
@@ -112,7 +115,7 @@ export function setupProblems({ repo, secrets = null, codex = true, entry = null
     out.push(`검사 ${unlisted.map((c) => `\`${c}\``).join("·")}가 이 저장소 CI나 main 규칙에는 있는데 허브 목록(docs/projects.json requiredChecks)에는 없습니다. 목록에 없으면 main 규칙에서 이 검사가 빠져도 이 점검이 알아채지 못합니다. PM이 허브 목록에 넣습니다(사용자 할 일 없음): https://github.com/${HUB}/blob/main/docs/projects.json`);
   }
   if (entry && deleteBranch === false) {
-    out.push(`'합친 뒤 작업 갈래 자동 삭제(Automatically delete head branches)'가 꺼져 있습니다. 끄면 합친 작업 갈래가 계속 쌓입니다(엔진은 켜진 상태로 돕니다). 고치는 곳: https://github.com/${repo}/settings 의 Pull Requests 칸에서 켜 주세요.`);
+    out.push(`'${DELETE_BRANCH_TEXT}(Automatically delete head branches)'가 꺼져 있습니다. 끄면 합친 작업 갈래가 계속 쌓입니다(엔진은 켜진 상태로 돕니다). 고치는 곳: https://github.com/${repo}/settings 의 Pull Requests 칸에서 켜 주세요.`);
   }
   if (missingTools.length) {
     out.push(`공통 도구 ${missingTools.map((t) => `\`${t}\``).join("·")}가 없습니다. 엔진이 스텝마다 쓸 도구를 이 목록으로 정해서, 없으면 이 프로젝트만 검증·디자인 절차가 빠집니다. PM이 허브에서 \`node scripts/sync-engine.mjs <이 저장소 경로>\`로 넣고 PR을 올립니다(사용자 할 일 없음). 안내: https://github.com/${HUB}/blob/main/docs/NEW_PROJECT.md`);
@@ -170,7 +173,7 @@ async function loadRegistry(gh) {
 export async function checkSetup({ gh, repo, codex = true, env = process.env, log = console.log }) {
   await ensureEngineLabels({ gh, log });
   const secrets = readSecretFlags(env);
-  let entry = null, rules = null, unsure = false, registry = null, missingTools = [], jobs = null, deleteBranch = null;
+  let entry = null, rules = null, unsure = false, registry = null, missingTools = [], jobs = null, deleteBranch = null, deleteUnknown = false;
   try { registry = await loadRegistry(gh); entry = registryEntry(registry, repo); }
   catch (e) { unsure = true; log(`setup check: registry read failed: ${e.message}`); }
   if (entry) {
@@ -186,6 +189,8 @@ export async function checkSetup({ gh, repo, codex = true, env = process.env, lo
     } catch (e) { unsure = true; log(`setup check: ci.yml read failed: ${e.message}`); }
     try { const v = (await gh.get(`/repos/${repo}`))?.delete_branch_on_merge; deleteBranch = typeof v === "boolean" ? v : null; }
     catch (e) { log(`setup check: repo read failed: ${e.message}`); }
+    // 값을 못 읽었으면 '자동 삭제 꺼짐' 경고만은 닫지 않는다(일시 오류로 닫았다 다시 열지 않게). 다른 경고는 그대로 닫힌다.
+    if (entry && deleteBranch === null) deleteUnknown = true;
   }
   const unlisted = unlistedChecks({ entry, jobs, rules, gates: gateNames(registry) });
   // Secret 모름(예전 호출 파일)은 unsure로 치지 않는다 — 그 호출 파일로는 Secret 문제를 연 적도 없으니 닫는 데 걸림이 아니다.
@@ -200,7 +205,7 @@ export async function checkSetup({ gh, repo, codex = true, env = process.env, lo
   const mine = open.find((i) => !i.pull_request && String(i.body ?? "").includes(SETUP_MARK));
   if (!problems.length) {
     // 목록·규칙을 못 읽었으면 닫지 않는다 — 일시 오류로 경고를 닫았다 다시 열지 않게(G4와 같은 원칙).
-    if (mine && !unsure) await gh.patch(`/issues/${mine.number}`, { state: "closed" }).catch((e) => log(`setup issue close failed: ${e.message}`));
+    if (mine && !unsure && !(deleteUnknown && String(mine.body ?? "").includes(DELETE_BRANCH_TEXT))) await gh.patch(`/issues/${mine.number}`, { state: "closed" }).catch((e) => log(`setup issue close failed: ${e.message}`));
     return { problems, unsure };
   }
   for (const p of problems) console.log(`::warning::설정 점검: ${p}`);

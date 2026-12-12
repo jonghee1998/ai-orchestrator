@@ -318,6 +318,9 @@ test("denied calls: health counts 'permission-denied calls' from the last day's 
   assert.match(line, /권한에 막힌 호출: `Bash\(cd&&node\)×3`, `Monitor`/);
   assert.deepEqual(deniedCount([line, "권한에 막힌 호출: `Bash(cd&&node)×2` | 끝", null, "다른 글"]), { total: 6, top: [["Bash(cd&&node)", 5], ["Monitor", 1]] });
   assert.equal(deniedCount([]).total, 0);
+  // 2.88.0 Codex 리뷰: 파이프가 든 명령 이름(`Bash(node|tail)`)에서 세기가 끊기던 문제
+  const piped = formatTools({ counts: { Bash: 2 }, skills: [], agents: [], verify: [], denied: ["Bash(node|tail)", "Monitor"] });
+  assert.deepEqual(deniedCount([piped]), { total: 2, top: [["Bash(node|tail)", 1], ["Monitor", 1]] });
   const few = judgeRepo({ repo: "o/a", patrol: 72, denied: { total: 3, top: [["Monitor", 3]] } });
   assert.equal(few.level, "green", "참고 줄은 상태를 올리지 않음");
   assert.equal(few.items[0].level, "info");

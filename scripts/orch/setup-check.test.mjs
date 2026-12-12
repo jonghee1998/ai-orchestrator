@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";
-import { missingCommonTools, readSecretFlags, readRules, mergeClassic, setupProblems, registryEntry, ensureEngineLabels, ENGINE_LABELS, ciJobsOf, gateNames, unlistedChecks, checkSetup, SETUP_MARK } from "./setup-check.mjs";
+import { missingCommonTools, readSecretFlags, readRules, mergeClassic, setupProblems, registryEntry, ensureEngineLabels, ENGINE_LABELS, ciJobsOf, gateNames, unlistedChecks, checkSetup, SETUP_MARK, DELETE_BRANCH_TEXT } from "./setup-check.mjs";
 
 test("readSecretFlags: yes/no only; an old caller (empty) is unknown, never 'missing'", () => {
   assert.equal(readSecretFlags({}), null);
@@ -148,7 +148,7 @@ test("setupProblems: unlisted checks are one line that names them and where the 
   assert.deepEqual(setupProblems({ repo: "o/r", unlisted: [] }), []);
 });
 
-function fakeGh({ registry, ci, rules, ciFails = false }) {
+function fakeGh({ registry, ci, rules, ciFails = false, repoInfo, openIssues = [] }) {
   const posted = [], patched = [];
   const enc = (s) => ({ content: Buffer.from(s).toString("base64") });
   return {
@@ -160,7 +160,8 @@ function fakeGh({ registry, ci, rules, ciFails = false }) {
       if (p.startsWith("/contents/.github/workflows/ci.yml")) { if (ciFails) throw new Error("boom"); return ci == null ? null : enc(ci); }
       if (p.startsWith("/contents/")) return [];
       if (p.startsWith("/labels")) return Object.keys(ENGINE_LABELS).map((name) => ({ name }));
-      if (p.startsWith("/issues")) return [];
+      if (p.startsWith("/issues")) return openIssues;
+      if (repoInfo !== undefined && p.startsWith("/repos/")) { if (repoInfo instanceof Error) throw repoInfo; return repoInfo; }
       throw new Error(`unexpected ${p}`);
     },
     post: async (p, b) => { posted.push({ p, b }); return {}; },
@@ -198,4 +199,24 @@ test("2.88.0: 'automatically delete head branches' off is one line with the sett
   const src = fs.readFileSync(new URL("./setup-check.mjs", import.meta.url), "utf8");
   assert.match(src, /\?\.delete_branch_on_merge; deleteBranch = typeof v === "boolean" \? v : null/, "순찰이 저장소 정보에서 읽음");
   assert.match(src, /setupProblems\(\{[^}]*deleteBranch \}\)/);
+});
+
+// 2.88.0 Codex 리뷰: 자동 삭제 값을 잠깐 못 읽었다고 '꺼짐' 경고를 닫으면, 다음 순찰에서 다시 열린다.
+test("2.88.0: an open 'auto-delete off' setup Issue stays open while the setting can't be read; closes once it reads true", async () => {
+  const registry = { projects: [{ repo: "o/t", requiredChecks: ["test"] }] };
+  const rules = [{ type: "deletion" }, { type: "non_fast_forward" }, { type: "required_status_checks", parameters: { required_status_checks: [{ context: "test" }] } }];
+  const ci = "name: ci\njobs:\n  test:\n";
+  const open = [{ number: 7, body: `${SETUP_MARK}\n- '${DELETE_BRANCH_TEXT}(Automatically delete head branches)'가 꺼져 있습니다.` }];
+  for (const repoInfo of [new Error("502"), {}]) {
+    const gh = fakeGh({ registry, ci, rules, repoInfo, openIssues: open });
+    const r = await checkSetup({ gh, repo: "o/t", env: {}, log: () => {} });
+    assert.deepEqual(r.problems, []);
+    assert.equal(gh.patched.length, 0, "읽기 실패·값 없음이면 그 경고는 닫지 않음");
+  }
+  const ok = fakeGh({ registry, ci, rules, repoInfo: { delete_branch_on_merge: true }, openIssues: open });
+  await checkSetup({ gh: ok, repo: "o/t", env: {}, log: () => {} });
+  assert.deepEqual(ok.patched.map((x) => x.b.state), ["closed"], "켜진 게 확인되면 닫음");
+  const other = fakeGh({ registry, ci, rules, repoInfo: new Error("502"), openIssues: [{ number: 8, body: `${SETUP_MARK}\n- 다른 경고` }] });
+  await checkSetup({ gh: other, repo: "o/t", env: {}, log: () => {} });
+  assert.deepEqual(other.patched.map((x) => x.b.state), ["closed"], "자동 삭제와 상관없는 경고는 그대로 닫힘(권한 없는 저장소가 영영 못 닫는 일 없게)");
 });

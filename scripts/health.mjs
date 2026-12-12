@@ -189,7 +189,7 @@ export async function keeperReportsDrift(gh, hubRepo) {
 export function deniedCount(texts) {
   const n = new Map();
   for (const t of texts) {
-    for (const m of String(t ?? "").matchAll(/권한에 막힌 호출: ([^\n|]*)/g)) {
+    for (const m of String(t ?? "").matchAll(/권한에 막힌 호출: ((?:`[^`\n]*`(?:, )?)+)/g)) {
       for (const x of m[1].matchAll(/`([^`]+)`/g)) {
         const [, k, c] = x[1].match(/^(.*?)(?:×(\d+))?$/);
         n.set(k, (n.get(k) ?? 0) + (c ? Number(c) : 1));
