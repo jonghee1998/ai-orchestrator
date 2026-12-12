@@ -67,6 +67,29 @@ export function parkedSection(parked) {
   ].join("\n");
 }
 
+/**
+ * 2.95.2: 아직 안 합쳐진 PR(PM PR·사람 PR 등) 요약. 계획 AI가 이미 PR로 고치는 중인 일을 다시 계획하지 않게 한다
+ * (12-12 허브 #616: PM PR #615가 고치는 건강검진 조회 분리를 사람 할 일 목록에서 보고 다시 계획 → 감사가 '이미 됨 확인' 계획으로 바꿔 한 번 헛돎).
+ * run 갈래(`orch/…`)의 PR은 진행 중 run 이 이미 막으므로 뺀다. 최대 10개, PR마다 파일 30개까지.
+ * @param prs REST /pulls 객체(files: string[] 를 붙여서)
+ */
+export const OPEN_PR_MAX = 10;
+export function openPrInfo(prs) {
+  return (Array.isArray(prs) ? prs : [])
+    .filter((p) => p && !String(p.head?.ref ?? "").startsWith("orch/"))
+    .slice(0, OPEN_PR_MAX)
+    .map((p) => ({ number: p.number, title: String(p.title ?? "").replace(/\s+/g, " ").slice(0, 120), branch: String(p.head?.ref ?? "").slice(0, 60), files: (p.files ?? []).slice(0, 30).map((f) => String(f).slice(0, 120)) }));
+}
+export function openPrSection(prs) {
+  if (!prs?.length) return "";
+  return [
+    "## 아직 안 합쳐진 PR (이미 누가 고치는 중 — 건드리지 않는다)",
+    ...prs.map((p) => `- #${p.number} ${p.title} (갈래 \`${p.branch}\`)${p.files.length ? ` — 바꾸는 파일: ${p.files.join(", ")}` : ""}`),
+    "- 위 PR이 하는 일이나 바꾸는 파일과 겹치는 일은 고르지 않는다. 사람 할 일·인수인계·검수 지적에 같은 일이 적혀 있어도 이 PR이 하고 있으면 고르지 않는다(합쳐지면 main에 들어온다).",
+    "- 겹치지 않는 일이 없으면 계획을 쓰지 않는다(.orch/NEXT_NONE.md 에 '열린 PR과 겹침 (#번호)'이라고 쓴다).",
+  ].join("\n");
+}
+
 export function readNextState(body) {
   const m = NEXT_MARK_RE.exec(body ?? "");
   if (!m) return null;
@@ -89,7 +112,7 @@ export function codexPrompt({ repo }) {
   ].join("\n\n");
 }
 
-export function claudePrompt({ repo, facts, parked = [], todos = [] }) {
+export function claudePrompt({ repo, facts, parked = [], todos = [], prs = [] }) {
   return [
     `너는 ${repo} 의 PM(Claude)이다. 자동 모드라 사람 없이 다음 계획을 쓴다. 저장소 코드는 바꾸지 않는다(.orch/ 결과 파일만 쓴다).`,
     `## 읽을 것\n${CONTEXT_FILES}. 아래 Codex 사전 분석을 참고하되, 계획에 쓰는 파일·함수·줄 번호는 직접 열어 확인한다.`,
@@ -97,6 +120,7 @@ export function claudePrompt({ repo, facts, parked = [], todos = [] }) {
     facts?.trim() ? facts.trim().slice(0, 12000) : "(없음 — Codex 를 쓰지 못함. 직접 분석한다)",
     ...(parked.length ? [parkedSection(parked)] : []),
     ...(todos.length ? [humanSection(todos)] : []),
+    ...(prs.length ? [openPrSection(prs)] : []),
     "## 고르는 규칙",
     "- roadmap.json 에서 done 이 아닌 첫 단계를 이어 간다. PM_HANDOFF.md 의 결정(예: 미룬 일)을 따른다.",
     "- roadmap.json 에 phases 가 없거나 빈 배열이거나, 모두 done 이거나 보류(na) 단계만 남았으면: PM_HANDOFF.md '다음 할 일'과 검수 지적에서 대상을 고른다. 그중 `.github/`·`scripts/orch/` 같은 보호 경로를 바꿔야 하는 일(PM PR 몫)은 고르지 않는다. 고를 것이 없으면 .orch/NEXT_NONE.md 를 쓴다(2.72.0).",
@@ -241,13 +265,21 @@ async function context() {
 }
 
 async function prepare() {
-  const { issues, human, mainSha } = await context();
+  const { gh, issues, human, mainSha } = await context();
   const g = gate({ auto: C.readSwitches(env).auto, issues, human, mainSha, dailyCap: Number(env.ORCH_DAILY_PLANS) || DEFAULT_DAILY_CAP });
   if (g.skip) { console.log(`[plan-next] skip: ${g.reason}`); setOutput("skip", "true"); setOutput("reason", g.reason); return; }
   const repo = env.GITHUB_REPOSITORY;
   fs.writeFileSync(path.join(env.RUNNER_TEMP ?? ".", "plan-next-codex.md"), codexPrompt({ repo }));
   fs.writeFileSync(path.join(env.RUNNER_TEMP ?? ".", "plan-next-parked.json"), JSON.stringify(g.parked ?? []));
   fs.writeFileSync(path.join(env.RUNNER_TEMP ?? ".", "plan-next-human.json"), JSON.stringify(openTodos(human?.body)));   // 2.95.0
+  // 2.95.2: 열린 PR(파일 목록 포함). 읽기 실패는 계획을 막지 않고 빈 목록으로.
+  let prs = [];
+  try {
+    const open = openPrInfo((await gh.all("/pulls?state=open")).map((p) => ({ ...p, files: [] })));
+    for (const p of open) p.files = (await gh.all(`/pulls/${p.number}/files`)).map((f) => f.filename).slice(0, 30);
+    prs = open;
+  } catch (e) { console.log(`[plan-next] 열린 PR 읽기 실패 — 목록 없이 진행 (${e?.status ?? "오류"})`); }
+  fs.writeFileSync(path.join(env.RUNNER_TEMP ?? ".", "plan-next-prs.json"), JSON.stringify(prs));
   if (g.parked?.length) console.log(`[plan-next] 사람 판단 대기 run 을 피해 계획: ${g.parked.map((r) => `#${r.number}`).join(", ")}`);
   setOutput("skip", "false");
 }
@@ -259,7 +291,9 @@ async function claude() {
   try { parked = JSON.parse(read(path.join(env.RUNNER_TEMP ?? ".", "plan-next-parked.json")) || "[]"); } catch { /* none */ }
   let todos = [];
   try { todos = JSON.parse(read(path.join(env.RUNNER_TEMP ?? ".", "plan-next-human.json")) || "[]"); } catch { /* none */ }
-  const prompt = claudePrompt({ repo: env.GITHUB_REPOSITORY, facts, parked, todos });
+  let prs = [];
+  try { prs = JSON.parse(read(path.join(env.RUNNER_TEMP ?? ".", "plan-next-prs.json")) || "[]"); } catch { /* none */ }
+  const prompt = claudePrompt({ repo: env.GITHUB_REPOSITORY, facts, parked, todos, prs });
   fs.writeFileSync(path.join(env.RUNNER_TEMP ?? ".", "plan-next-pm.md"), prompt);   // Codex fallback uses the same prompt
   setOutput("prompt", prompt);
 }

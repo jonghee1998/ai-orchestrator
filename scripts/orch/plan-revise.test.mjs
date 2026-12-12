@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { decideRevise, replacePlan, checkRevised, noteComment, revisePrompt, NOTE_MARK } from "./plan-revise.mjs";
+import { decideRevise, replacePlan, checkRevised, noteComment, revisePrompt, NOTE_MARK, alreadyDoneComment } from "./plan-revise.mjs";
 import { autoNext, MAX_ROUNDS } from "./plan-review.mjs";
 
 const PLAN = { goal: "목표", steps: [{ id: 1, title: "스텝", task: "do", done_when: ["npm test 통과"] }] };
@@ -106,4 +106,27 @@ test("2.88.0 목표 고치기: 마지막 라운드가 아니면 받고(다음 �
   assert.match(revisePrompt({ plan: PLAN, review: { round: 3, findings: [] }, final: true }), /목표\(goal\) 문장은 한 글자도 바꾸지 않는다/);
   const src = fs.readFileSync(new URL("./plan-revise.mjs", import.meta.url), "utf8");
   assert.match(src, /checkRevised\(read\("\.orch\/PLAN_REVISED\.json"\), d\.plan, \{ final: d\.final \}\)/, "publish가 마지막 라운드인지 넘김");
+});
+
+// 2.95.2 — 이미 된 일을 '확인만 하고 닫기' 계획으로 바꾸지 않고 닫는다(12-12 허브 #616: 코드 없는 스텝이 엔진에서 멈춰 사람을 부름).
+test("2.95.2 revisePrompt: 이미 된 일은 코드 없는 계획 대신 PLAN_ALREADY_DONE.md", () => {
+  const p = revisePrompt({ plan: { goal: "g", steps: [{ id: 1, title: "t", task: "x", done_when: "y" }] }, review: { round: 1, findings: [] }, final: false });
+  assert.match(p, /PLAN_ALREADY_DONE\.md/);
+  assert.match(p, /확인만 하고 닫기/);
+  assert.match(p, /커밋이 없는 스텝/);
+});
+
+test("2.95.2 alreadyDoneComment: 근거가 있으면 닫는 댓글(라운드 표시 포함), 비면 null", () => {
+  const c = alreadyDoneComment({ round: 1, reason: "scripts/health.mjs 261~300줄에 이미 따로 try (2.95.1, #615)\n" });
+  assert.ok(c.startsWith(`${NOTE_MARK} round:1`));
+  assert.match(c, /이미 된 일이라 계획을 닫습니다/);
+  assert.match(c, /#615/);
+  assert.equal(alreadyDoneComment({ round: 2, reason: "  \n" }), null);
+  assert.equal(alreadyDoneComment({ round: 2 }), null);
+});
+
+test("2.95.2 engine-plan-revise.yml: Claude가 '이미 됨'을 쓰면 Codex 대체가 다시 계획을 쓰지 않는다", async () => {
+  const fs = await import("node:fs");
+  const y = fs.readFileSync(new URL("../../.github/workflows/engine-plan-revise.yml", import.meta.url), "utf8");
+  assert.match(y, /\[ -f \.orch\/PLAN_REVISED\.json \] \|\| \[ -f \.orch\/PLAN_ALREADY_DONE\.md \]/);
 });

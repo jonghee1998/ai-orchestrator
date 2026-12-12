@@ -48,9 +48,10 @@ export function revisePrompt({ plan, review, final }) {
     "- 지적에 동의하지 않으면 바꾸지 않아도 되지만, 코드 근거를 노트에 적는다.",
     "- **같은 종류는 계획 전체에서(2.91.0)**: 지적 하나를 고칠 때 같은 종류(같은 명령·같은 경로·같은 문서·같은 약한 기준·같은 빠진 경우)가 다른 스텝에도 있는지 찾아 함께 고친다. 지적된 자리만 고치면 다음 라운드가 같은 종류로 다시 '고쳐 와'를 낸다.",
     "- `.github/`·`scripts/orch/` 수정, push·PR 생성을 스텝에 넣지 않는다(구현 Claude가 할 수 없음).",
+    "- **이미 된 일(2.95.2)**: 저장소를 읽어 보니 계획의 일이 이미 main에 들어가 있거나 열린 PR이 하고 있으면, '확인만 하고 닫기'처럼 코드를 안 바꾸는 계획으로 고치지 않는다(엔진은 커밋이 없는 스텝을 '변경 사항 없이 끝남'으로 멈춰 사람을 부른다). 대신 `.orch/PLAN_ALREADY_DONE.md`에 근거(열어 본 파일·줄, 또는 PR 번호)를 두세 줄로 쓰고 `.orch/PLAN_REVISED.json`은 쓰지 않는다. 엔진이 계획을 '이미 됨'으로 닫는다. 일부만 되어 있으면 남은 부분만 하는 계획으로 고친다.",
     "- 계획 형식: goal, steps(최대 10개, 각 id·title·task·done_when, 선택 stop_if·model·paths·needs), 선택 phase·context·max_retries(0~3)·auto_merge·try. 기존 필드는 유지한다. paths(스텝이 바꿀 파일·폴더)·needs(먼저 끝나야 할 스텝 id, 없으면 [])가 빠진 스텝은 채우고, 스텝을 고치면 그 paths·needs도 맞춘다(동시 실행 판단에 쓰임).",
     ...C.planSelfCheckBlock(),
-    "## 결과 (둘 다 반드시 작성)",
+    "## 결과 (둘 다 반드시 작성 — 이미 된 일이면 위 규칙대로 PLAN_ALREADY_DONE.md 하나만)",
     "1. `.orch/PLAN_REVISED.json`: 고친 계획 JSON 전체(코드 블록 없이 JSON만).",
     "2. `.orch/PLAN_REVISE_NOTES.md`: 지적 번호마다 한 줄씩 '반영: 무엇을 어떻게' 또는 '반영 안 함: 근거'. 쉬운 한국어로.",
   ].join("\n\n");
@@ -105,6 +106,24 @@ export function noteComment({ round, final, notes, changed, start }) {
   ].join("\n");
 }
 
+/**
+ * 2.95.2: 고침 AI가 '이미 된 일'이라고 판단한 계획을 닫는 댓글. 12-12 허브 #616은 고침 AI가 목표를 '확인만 하고 닫기'로 바꿔
+ * 감사를 통과했지만, 엔진은 커밋 없는 스텝을 멈춤으로 처리해 사람이 orch:cancel 을 붙여야 했다.
+ * @returns {string|null} 근거가 비었으면 null(평소 흐름).
+ */
+export function alreadyDoneComment({ round, reason }) {
+  const r = String(reason ?? "").trim().slice(0, 3000);
+  if (!r) return null;
+  return [
+    `${NOTE_MARK} round:${round}`,
+    `### 🤖 PM 자동 반영 (감사 ${round}/${MAX_ROUNDS} 지적) — 이미 된 일이라 계획을 닫습니다`,
+    "",
+    r,
+    "",
+    "_코드를 바꿀 일이 남지 않아 시작하지 않고 닫습니다(엔진 2.95.2). 다시 하려면 Issue를 열고 계획을 고친 뒤 `orch:go`를 붙이세요._",
+  ].join("\n");
+}
+
 // ---------------------------------------------------------------- CLI
 
 const env = process.env;
@@ -137,6 +156,12 @@ async function publish() {
   const { gh, n, issue, d } = await load();
   if (d.skip) return console.log(`[plan-revise] skip #${n} at publish: ${d.reason}`);
   const read = (f) => { try { return fs.readFileSync(f, "utf8"); } catch { return ""; } };
+  const doneNote = alreadyDoneComment({ round: d.review.round, reason: read(".orch/PLAN_ALREADY_DONE.md") });
+  if (doneNote) {   // 2.95.2: 이미 된 일 → 코드 없는 계획으로 시작하지 않고 닫는다(닫힘 이벤트로 엔진이 run 을 정리)
+    await gh.post(`/issues/${n}/comments`, { body: doneNote });
+    await gh.patch(`/issues/${n}`, { state: "closed", state_reason: "not_planned" });
+    return console.log(`[plan-revise] #${n} round ${d.review.round}: 이미 된 일 → 닫음`);
+  }
   const notes = read(".orch/PLAN_REVISE_NOTES.md");
   const r = checkRevised(read(".orch/PLAN_REVISED.json"), d.plan, { final: d.final });
   let changed = false;

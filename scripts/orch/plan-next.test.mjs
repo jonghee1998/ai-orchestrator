@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import * as C from "./core.mjs";
-import { retryAt, gate, parkedSection, parseNextPlan, humanBody, openTodos, humanSection, parseHumanDone, todoKey, BOT_TODO_RE, readNextState, codexPrompt, claudePrompt, PLAN_MARK, DEFAULT_DAILY_CAP, TITLE_MAX, shortTitle } from "./plan-next.mjs";
+import { retryAt, gate, parkedSection, parseNextPlan, humanBody, openTodos, humanSection, parseHumanDone, todoKey, BOT_TODO_RE, readNextState, codexPrompt, claudePrompt, PLAN_MARK, DEFAULT_DAILY_CAP, TITLE_MAX, shortTitle, openPrInfo, openPrSection, OPEN_PR_MAX } from "./plan-next.mjs";
 
 const NOW = Date.parse("2026-11-25T03:00:00Z");   // 12:00 KST
 const iss = (n, o = {}) => ({ number: n, state: "open", title: "x", labels: [], body: "", created_at: "2026-11-20T00:00:00Z", ...o });
@@ -203,4 +203,29 @@ test("2.95.0 사람 할 일: 계획 AI 가 기존 항목을 보고, 말만 바�
   assert.ok(b4.indexOf("- [ ] 새로 생긴 일") < b4.indexOf("<details>"), "새 줄이 접힌 칸 앞");
   assert.ok(b4.indexOf("- [ ] 남은 일") < b4.indexOf("- [ ] 새로 생긴 일"));
   assert.equal(humanBody(folded, { todos: ["- 옛 일"], state: st }).match(/옛 일/g).length, 1, "접힌 칸의 체크된 줄과도 겹침 판정");
+});
+
+// 2.95.2 — 열린 PR 을 계획 AI에게 보여 준다(12-12 허브 #616: PM PR #615 가 고치던 일을 사람 할 일 목록에서 다시 계획).
+test("2.95.2 openPrInfo: run 갈래(orch/) PR은 빼고 번호·제목·갈래·파일만 남긴다", () => {
+  const prs = [
+    { number: 615, title: "엔진 2.95.1:\n막힌 명령", head: { ref: "pm/tools-health-fix" }, files: ["scripts/health.mjs", "scripts/orch/tools.mjs"] },
+    { number: 620, title: "run 결과", head: { ref: "orch/run-616" }, files: ["a.ts"] },
+  ];
+  const out = openPrInfo(prs);
+  assert.equal(out.length, 1);
+  assert.deepEqual(out[0], { number: 615, title: "엔진 2.95.1: 막힌 명령", branch: "pm/tools-health-fix", files: ["scripts/health.mjs", "scripts/orch/tools.mjs"] });
+  assert.equal(openPrInfo(Array.from({ length: 15 }, (_, i) => ({ number: i, title: "t", head: { ref: "pm/x" } }))).length, OPEN_PR_MAX);
+  assert.deepEqual(openPrInfo(undefined), []);
+});
+
+test("2.95.2 claudePrompt: 열린 PR이 있으면 '건드리지 않는다' 칸이 붙고, 없으면 안 붙는다", () => {
+  const prs = openPrInfo([{ number: 615, title: "건강검진 조회 분리", head: { ref: "pm/tools-health-fix" }, files: ["scripts/health.mjs"] }]);
+  const p = claudePrompt({ repo: "o/r", facts: "f", prs });
+  assert.match(p, /## 아직 안 합쳐진 PR/);
+  assert.match(p, /#615 건강검진 조회 분리/);
+  assert.match(p, /scripts\/health\.mjs/);
+  assert.match(p, /사람 할 일.*같은 일이 적혀 있어도/);
+  assert.match(p, /열린 PR과 겹침/);
+  assert.doesNotMatch(claudePrompt({ repo: "o/r", facts: "f" }), /아직 안 합쳐진 PR/);
+  assert.equal(openPrSection([]), "");
 });
