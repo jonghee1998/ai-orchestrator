@@ -150,6 +150,7 @@ function fakeGitHub() {
       pr.state = "closed"; pr.merged_at = ts(); db.merges.push({ pr: pr.number, ...body });
       return json(200, { merged: true });
     }
+    if ((m = /^\/pulls\/(\d+)\/comments$/.exec(p))) return paged(db.prComments?.[m[1]] ?? []);   // 2.93.0: Codex 앱 인라인 지적
     if (/^\/pulls\/\d+\/(comments|reviews)$/.test(p)) return paged([]);
     if (p.startsWith("/compare/")) {
       const head = decodeURIComponent(p.split("...")[1] ?? "");
@@ -1611,37 +1612,79 @@ test("Codex built + Codex reviewed while Claude limited → provisional; Claude 
   delete process.env.IMPL;
 });
 
-test("2.93.0 final PR: a Codex finding on the final head stops the auto-merge -> one fix round on the run branch -> Claude re-check -> merged (Quant #460)", async () => {
+test("2.93.0 final PR: a Codex finding on the final head stops the auto-merge -> one run-wide fix round -> Claude re-check of every step -> merged (Quant #460)", async () => {
   const h = (c) => c.repeat(20);
   closeOthers();
-  const issue = db.newIssue(plan(1));
+  const issue = db.newIssue(plan(2));
   const n = issue.number;
   await fire("issues", { action: "labeled", label: { name: "orch:go" }, sender: { login: "o" }, issue });
   db.refs[C.stepBranch(n, 1)] = h("e1");
   await publish(n, "implement", 1);
   ciPass(h("e1"));
   await codexSays(state(n).pr, h("e1"), "completed", false);
+  db.refs[C.stepBranch(n, 2)] = h("e3");
+  await publish(n, "implement", 2);
+  ciPass(h("e3"));
+  await codexSays(state(n).pr, h("e3"), "completed", false);
   assert.equal(state(n).status, "finalizing");
   const final = db.issues[state(n).finalPr];
-  // The Codex app reviews the final PR and leaves an unresolved finding (wrong numbers on a screen); CI passes.
+  // The Codex app reviews the final PR and leaves an unresolved finding in Step 1's code (wrong numbers on a screen); CI passes.
+  (db.prComments ??= {})[final.number] = [{ user: CODEX, commit_id: final.head.sha, path: "src/screen.tsx", line: 7, body: "화면 숫자가 틀림 (Step 1 코드)" }];
   await codexSays(final.number, final.head.sha, "completed", true, { direct: false });
   ciPass(final.head.sha);
   await ciDone(final.number);
   assert.ok(!final.merged_at, "not merged on CI alone while a review finding is open");
   assert.equal(state(n).status, "fixing", "one fix round on the run branch");
-  assert.deepEqual(state(n).recheck, [1]);
+  assert.equal(state(n).finalReviewFix, true, "run-wide fix (not the last step's 'Step N only' prompt)");
+  assert.deepEqual(state(n).recheck, [1, 2], "the re-check covers every step, not only the last");
   assert.equal(state(n).finalReviewFixes, 1);
-  assert.deepEqual(db.dispatches.at(-1), { issue: String(n), mode: "fix", step: "1" });
+  assert.deepEqual(db.dispatches.at(-1), { issue: String(n), mode: "fix", step: "2" });
   assert.match(db.comments[n].at(-1).body, /최종 PR #\d+에 Codex 지적/);
 
+  const fixedFrom = final.head.sha;
   final.head.sha = h("e2");
-  await publish(n, "fix", 1, { BRANCH: C.runBranch(n) });
+  await publish(n, "fix", 2, { BRANCH: C.runBranch(n) });
   assert.equal(state(n).status, "rechecking", "Claude re-checks the fixed final PR");
+  assert.ok(db.comments[n].some((c) => /최종 PR 검수 지적을 고쳐 푸시/.test(c.body)));
   assert.equal(db.reviews.at(-1).sha, h("e2"));
+  // The re-check prompt names the finding that was fixed and every step.
+  const out = path.join(tmp, `out-final-${n}`);
+  Object.assign(process.env, { GITHUB_OUTPUT: out, ISSUE: String(n), PR: String(final.number), SHA: h("e2"), REVIEWER: "" });
+  await commands["review-prepare"]();
+  delete process.env.GITHUB_OUTPUT;
+  const o = fs.readFileSync(out, "utf8");
+  assert.match(o, /## 고친 최종 PR 지적[\s\S]*src\/screen\.tsx:7.*화면 숫자가 틀림/);
+  assert.match(o, /재검수 대상: Step 1[\s\S]*재검수 대상: Step 2/);
+  assert.doesNotMatch(o, /임시 통과/);
+  assert.ok(fixedFrom !== h("e2"));
   ciPass(h("e2"));
   await claudeReviewSays(final.number, h("e2"), "PASS");
   assert.ok(final.merged_at, "merged after the fix and the re-check");
   assert.equal(state(n).status, "done");
+  assert.equal(state(n).finalReviewFix, null);
+});
+
+test("2.93.0 final PR: a final-review fix that cannot be made keeps the final PR and blocks as 'final' (the step is not redone)", async () => {
+  const h = (c) => c.repeat(20);
+  closeOthers();
+  const issue = db.newIssue(plan(1));
+  const n = issue.number;
+  await fire("issues", { action: "labeled", label: { name: "orch:go" }, sender: { login: "o" }, issue });
+  db.refs[C.stepBranch(n, 1)] = h("e4");
+  await publish(n, "implement", 1);
+  ciPass(h("e4"));
+  await codexSays(state(n).pr, h("e4"), "completed", false);
+  const final = db.issues[state(n).finalPr];
+  await codexSays(final.number, final.head.sha, "completed", true, { direct: false });
+  ciPass(final.head.sha);
+  await ciDone(final.number);
+  assert.equal(state(n).finalReviewFix, true);
+  await publish(n, "fix", 1, { BLOCKED: "운영 설정을 바꿔야 함", CHANGED: "false" });
+  assert.equal(state(n).status, "blocked");
+  assert.equal(state(n).blockKind, "final");
+  assert.equal(state(n).finalReviewFix, null);
+  assert.match(state(n).reason, /최종 PR 검수 지적을 자동으로 고치지 못했습니다/);
+  assert.equal(final.state, "open", "final PR kept");
 });
 
 test("2.93.0 final PR: a review finding still open after the one fix round blocks as 'final' (no second automatic round, no merge)", async () => {

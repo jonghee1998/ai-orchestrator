@@ -871,6 +871,30 @@ export function finalCiFixPrompt(plan, ciFailed) {
   ].join("\n\n");
 }
 
+/**
+ * 2.93.0 최종 PR 검수 지적 수정: CI는 통과했지만 최종 PR(run 전체)에 Codex 앱 지적이나 엔진 검수 FAIL이 남았다.
+ * 지적은 앞 스텝 코드일 수 있으므로 마지막 스텝 지시(fixPrompt, 'Step N만')가 아니라 run 전체를 범위로 고친다(PR #583 검수 지적).
+ */
+export function finalReviewFixPrompt(plan, { findings = [], reviewBodies = [], round = 1, maxRetries = 1 } = {}) {
+  const step = plan.steps.at(-1);
+  const f = (findings ?? []).map((x, i) => `${i + 1}. \`${x.path}${x.line ? `:${x.line}` : ""}\` — ${String(x.body ?? "").trim()}`);
+  const r = (reviewBodies ?? []).map((b) => String(b ?? "").trim()).filter(Boolean);
+  return [
+    `너는 이 저장소의 개발자다. 이 run의 모든 스텝은 검수를 통과했고 최종 PR(run 브랜치 → main)의 CI도 통과했지만, 최종 PR 검수에서 지적이 나왔다. 지적을 모두 고친다. (수정 ${round}/${maxRetries}회차)`,
+    `## 전체 목표\n${plan.goal}`,
+    `## 이 run의 스텝 (고칠 범위: 이 스텝들이 바꾼 코드 전체)\n${plan.steps.map((s) => `- Step ${s.id}. ${s.title}`).join("\n")}`,
+    f.length ? `## 최종 PR 검수 지적 (현재 커밋 기준)\n${f.join("\n")}` : "",
+    r.length ? `## 검수 본문\n${r.join("\n\n")}` : "",
+    !f.length && !r.length ? "## 지적 내용\n자동 수집된 지적이 없다. 최종 PR의 검수 댓글을 `git log`와 바뀐 코드로 다시 확인해 문제를 찾는다." : "",
+    "## 할 일",
+    "- 지적이 가리키는 코드가 어느 스텝에서 왔든(앞 스텝 포함) 이 run 안에서 고친다. 계획 목표 밖의 기능은 더하지 않는다.",
+    FIX_CLASS,
+    "- 검사를 끄거나 건너뛰게 하거나, 테스트를 지우거나 기대값을 느슨하게 하지 않는다.",
+    "- 고친 뒤 Claude가 최종 PR 전체를 다시 검수하고, 통과해야 반영된다.",
+    ...RULES(step).slice(2).filter((l) => !l.startsWith("- 이 지시의 Step")),
+  ].filter(Boolean).join("\n\n");
+}
+
 /** Final PR conflicts with main: main is already merged into the run branch with conflict markers left in `files`. */
 export function mergePrompt(plan, stepId, files) {
   const step = plan.steps.find((s) => s.id === stepId) ?? plan.steps.at(-1);
@@ -1236,11 +1260,16 @@ export function reviewPrompt(plan, stepId, baseRef, { reviewer = "claude", previ
 }
 
 /** Claude re-checks steps that Codex both implemented and reviewed (while Claude was limited) on the whole run diff. */
-export function recheckPrompt(plan, stepIds, baseRef) {
+export function recheckPrompt(plan, stepIds, baseRef, { finalReview = null } = {}) {
   const steps = plan.steps.filter((s) => stepIds.includes(s.id));
+  // 2.93.0: 최종 PR 검수 지적을 run 브랜치에서 고친 뒤의 재검수 — 고친 지적을 먼저 확인한다(임시 통과 재검수와 앞머리만 다름).
+  const fixed = (finalReview ?? []).map((f, i) => `${i + 1}. \`${f.path}${f.line ? `:${f.line}` : ""}\` — ${String(f.body ?? "").trim()}`);
   return [
-    "너는 이 저장소의 독립 검수자다. 아래 스텝들은 Claude 사용량 한도 동안 Codex가 구현하고 Codex가 검수해 '임시 통과'한 것이다.",
+    finalReview
+      ? "너는 이 저장소의 독립 검수자다. 아래 스텝들로 만든 최종 PR(run 전체)에 검수 지적이 있어, run 브랜치에서 고쳤다."
+      : "너는 이 저장소의 독립 검수자다. 아래 스텝들은 Claude 사용량 한도 동안 Codex가 구현하고 Codex가 검수해 '임시 통과'한 것이다.",
     "main에 반영하기 전에, 만든 AI와 다른 AI로서 다시 검수한다. 코드는 수정하지 않는다. 판정 파일 하나만 작성한다.",
+    ...(finalReview ? [`## 고친 최종 PR 지적 (먼저 확인)\n${fixed.join("\n") || "- (지적 목록을 읽지 못함: 최종 PR 검수 댓글을 확인)"}\n- 지적마다 지금 코드에서 고쳐졌는지 확인해 summary에 '지적 N개 중 고쳐짐 a·안 고쳐짐 b'로 적고, 안 고쳐진 것은 findings에 다시 적는다. 그다음 새 문제를 찾는다.`] : []),
     `## 전체 목표\n${plan.goal}`,
     ...steps.map((s) => `## 재검수 대상: Step ${s.id}. ${s.title}\n${s.task}\n\n완료 기준 (done_when):\n${s.done_when.map((x) => `- ${x}`).join("\n")}`),
     "## 검수 방법",
