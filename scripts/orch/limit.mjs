@@ -54,10 +54,27 @@ export function limitUntil(text, nowMs = Date.now()) {
   return new Date(until).toISOString();
 }
 
+/**
+ * 2.89.0: Claude refused the login key (CLAUDE_CODE_OAUTH_TOKEN expired, revoked or wrong). Before this the step only
+ * showed "작업 실행이 실패" and nobody was told to make a new key. Looks only at error results and API error events.
+ */
+export const AUTH_FAIL_RE = /(oauth token (?:has )?expired|invalid (?:api key|bearer token|x-api-key)|authentication_error|please run \/login|api error: 401\b|token (?:has been |was )?revoked)/i;
+export function authFailed(text) {
+  for (const e of events(text)) {
+    if (e?.type === "result" && e.is_error && AUTH_FAIL_RE.test(typeof e.result === "string" ? e.result : JSON.stringify(e.errors ?? ""))) return true;
+    if (e?.type === "assistant" && (e.error === "authentication_failed" || (e.isApiErrorMessage && AUTH_FAIL_RE.test(JSON.stringify(e.message?.content ?? ""))))) return true;
+  }
+  return false;
+}
+
 if (import.meta.url === pathToFileURL(process.argv[1] ?? "").href) {
   let text = "";
   try { text = fs.readFileSync(process.argv[2], "utf8"); } catch { /* no transcript */ }
   const until = limitUntil(text);
   console.log(`[limit] ${until ? `usage limit until ${until}` : "no usage limit"}`);
   if (until && process.env.GITHUB_OUTPUT) fs.appendFileSync(process.env.GITHUB_OUTPUT, `until=${until}\n`);
+  if (!until && authFailed(text)) {
+    console.log("[limit] Claude 로그인 열쇠가 거절됨");
+    if (process.env.GITHUB_OUTPUT) fs.appendFileSync(process.env.GITHUB_OUTPUT, "auth=failed\n");
+  }
 }

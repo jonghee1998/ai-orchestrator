@@ -18,12 +18,21 @@ export interface AgentRow { agent: AgentId; off: boolean; items: AgentItem[] }
 
 export const AGENT_ORDER: AgentId[] = ["sonnet", "opus", "fable", "codex", "user"];
 
-// Copies of scripts/orch/core.mjs (MODEL_LIGHT, MODEL_HEAVY, ESCALATE_AFTER, HEAVY_TEXT_RE).
+// Copies of scripts/orch/core.mjs (MODEL_LIGHT, MODEL_HEAVY, ESCALATE_AFTER, riskOf — 2.89.0).
 const MODEL_LIGHT = "sonnet";
 const MODEL_HEAVY = "opus";
 const MODEL_FABLE = "claude-fable-5-2";
 const ESCALATE_AFTER = 2;
-const HEAVY_TEXT_RE = /(migration|schema|\bsql\b|database|\bdb\b|auth|login|session|password|token|oauth|payment|billing|permission|security|deploy|DB|데이터베이스|스키마|인증|로그인|비밀번호|결제|권한|보안|배포|마이그레이션)/i;
+const DOC_TEST_PATH_RE = /(^|\/)(docs?|tests?|__tests__|e2e)\/|(^|\/)scripts\/screens\/|\.(md|mdx|txt)$|\.(test|spec)\.[cm]?[jt]sx?$|(^|\/)test_[^/]*\.py$|_test\.py$/i;
+const RISKY_PATH_RE = /(^|\/)(migrations?|schema|supabase|prisma|auth|login|session|payments?|billing|db)(\/|\.|$)|\.sql$|(^|\/)middleware\.[jt]s$|(^|\/)\.env|(^|\/)vercel\.json$|(^|\/)\.github\/workflows\//i;
+const HEAVY_TITLE_RE = /(마이그레이션|스키마|데이터베이스|인증|로그인|비밀번호|결제|권한|보안|배포|(?<![\w./-])(?:migrations?|schema|sql|database|db|auth\w*|login|session|password|oauth|payment|billing|permissions?|security|deploy\w*)(?![\w-]|\.\w))/i;
+function risky(step: { title?: string | null; paths?: string[] | null } | undefined): boolean {
+  const paths = step?.paths ?? [];
+  const code = paths.filter((p) => !DOC_TEST_PATH_RE.test(p));
+  if (paths.length && !code.length) return false;
+  if (code.some((p) => RISKY_PATH_RE.test(p))) return true;
+  return HEAVY_TITLE_RE.test(step?.title ?? "");
+}
 
 /** Engine default when switches could not be read: everything on. */
 const DEFAULT_SWITCHES: Switches = { sonnet: true, opus: true, fable: true, codex: true, paused: false, auto: false, codexDev: true, window: "" };
@@ -36,7 +45,7 @@ export function pickModel(run: Pick<OrchRun, "steps" | "planModel">, stepId: num
   let model: string;
   if (step?.model) model = step.model;
   else if (run.planModel) model = run.planModel;
-  else if (HEAVY_TEXT_RE.test(`${step?.title ?? ""}\n${step?.task ?? ""}`)) model = MODEL_HEAVY;
+  else if (risky(step)) model = MODEL_HEAVY;
   else model = MODEL_LIGHT;
   if (retries >= ESCALATE_AFTER && /sonnet|haiku/i.test(model)) model = MODEL_HEAVY;
   return model;

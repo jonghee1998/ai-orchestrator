@@ -1,6 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { limitUntil, events } from "./limit.mjs";
+import * as LIMIT from "./limit.mjs";
 import { exhaustedUntil } from "./codex-limits.mjs";
 
 const NOW = Date.parse("2026-11-24T07:34:00Z");
@@ -59,4 +60,19 @@ test("Codex (2.18.1): exhaustedUntil = latest reset of the windows at 100 %; not
   assert.equal(exhaustedUntil({ allowed: true, weekly: { pct: 100, resetsAt: h(24 * 9) } }, NOW), null, "more than 8 days");
   assert.equal(exhaustedUntil({ allowed: true, fiveHour: null, weekly: null, byLimit: [{ id: "x", primary: { pct: 100, resetsAt: h(3) } }] }, NOW), h(3));
   assert.equal(exhaustedUntil(null, NOW), null);
+});
+
+test("authFailed (2.89.0): an expired or revoked Claude login key is told apart from other failures", () => {
+  const { authFailed } = LIMIT;
+  const res = (result) => JSON.stringify({ type: "result", is_error: true, result });
+  assert.equal(authFailed(res("OAuth token has expired. Please obtain a new token or refresh your existing token.")), true);
+  assert.equal(authFailed(res("Invalid API key · Please run /login")), true);
+  assert.equal(authFailed(res('API Error: 401 {"type":"error","error":{"type":"authentication_error","message":"invalid x-api-key"}}')), true);
+  assert.equal(authFailed(JSON.stringify({ type: "assistant", error: "authentication_failed", message: { content: [] } })), true);
+  // 다른 실패는 아님
+  assert.equal(authFailed(res("API Error: 500")), false);
+  assert.equal(authFailed(res("Claude AI usage limit reached|1764000000")), false);
+  assert.equal(authFailed(JSON.stringify({ type: "result", is_error: false, result: "please run /login 문서를 고쳤다" })), false, "성공한 실행의 글은 보지 않음");
+  assert.equal(authFailed(JSON.stringify({ type: "assistant", message: { content: [{ type: "text", text: "authentication_error 처리 코드를 고친다" }] } })), false, "작업 내용 속 낱말은 아님");
+  assert.equal(authFailed(""), false);
 });

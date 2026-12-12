@@ -13,6 +13,7 @@ import * as C from "./core.mjs";
 import { client } from "./github.mjs";
 import { createLock } from "./lock.mjs";
 import { toolRulesReport } from "./tool-rules.mjs";
+import { noteClaudeAuth } from "./claude-auth.mjs";
 import { readInstalledTools, readImpactMap, toolGuide, hasPlaywright, screenStep } from "./tool-guide.mjs";
 import * as R from "./reconcile.mjs";
 import { checkOwnToken } from "./token-check.mjs";
@@ -1729,8 +1730,13 @@ async function publish() {
   if (env.WORK_RESULT !== "success") {
     const until = env.LIMIT_UNTIL;
     if (until && Date.parse(until) > Date.now()) return holdUntilLimit(run, mode, until);
+    if (env.CLAUDE_AUTH === "failed") {   // 2.89.0: 열쇠 만료·취소 → 사람 할 일에 새 열쇠 넣기 줄
+      await noteClaudeAuth(gh(), REPO, true, log);
+      return block(run, "Claude가 로그인 열쇠(CLAUDE_CODE_OAUTH_TOKEN)를 거절했습니다(만료·취소). 사람 할 일의 '새 열쇠 넣기'를 한 뒤 orch:go를 다시 붙여 주세요.", RUN_URL, "work");
+    }
     return block(run, `Claude 작업 실행이 실패했습니다 (${env.WORK_RESULT}).`, RUN_URL, "work");
   }
+  if (env.IMPL !== "codex") await noteClaudeAuth(gh(), REPO, false, log);   // 성공한 Claude 실행 → 열쇠 줄이 있으면 지움
   if (env.BLOCKED) return block(run, `Claude 중단 보고: ${C.oneLine(env.BLOCKED, 600)}`, RUN_URL, "work");
   if (env.CHANGED !== "true") {
     return block(run, mode === "fix" ? "수정 요청을 받았지만 새 커밋이 없습니다." : "변경 사항 없이 끝났습니다.", RUN_URL, "work");
