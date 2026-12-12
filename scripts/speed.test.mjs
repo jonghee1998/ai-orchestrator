@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import {
   SITUATIONS, TOKEN_WARN, parseTokenArtifact, tokenCost, tokenSummary, dayWarning, prevTokenTotals, dailyComment,
-  summarize, planTimeline, collectTokens, tokenTable,
+  summarize, planTimeline, collectTokens, tokenTable, shouldPublish, publishDaily, SPEED_MARK,
 } from "./speed.mjs";
 import { artifactName } from "./orch/tokens.mjs";
 
@@ -91,6 +91,43 @@ test("상황 판별: 고치기·차례 기다림이 있는 계획", () => {
   assert.deepEqual(p.situations, ["fixRounds", "queued"]);
   assert.equal(p.queue, 5);
   assert.equal(p.total, 55);
+});
+
+test("2.90.3 차례 기다림: 시작 뒤 '⏸️ 대기 (Step N)'는 차례로 안 셈", () => {
+  const at = (m) => new Date(Date.parse("2026-12-12T00:00:00Z") + m * 60_000).toISOString();
+  const c = (m, text) => ({ created_at: at(m), body: `<!-- orch:log -->\n${text}` });
+  const p = planTimeline({
+    issue: { number: 2, title: "[plan] y", created_at: at(0), closed_at: at(60), state: "closed", body: "" },
+    comments: [c(10, "🚀 시작 — Step 1 구현을 Claude에게 맡겼습니다"), c(20, "⏸️ 대기 (Step 1): Claude 사용량 한도."), c(30, "📝 Step 1 PR #9"), c(40, "🎉 전체 1개 스텝 통과. 자동 반영"), c(55, "🏁 반영")],
+  });
+  assert.ok(!p.situations.includes("queued"));
+  assert.equal(p.queue, 0);
+  assert.equal(p.audit, 10);
+});
+
+test("2.90.3 확인 필요 반영(🟡 전체 N개 스텝 통과)도 스텝 끝으로 셈", () => {
+  const at = (m) => new Date(Date.parse("2026-12-12T00:00:00Z") + m * 60_000).toISOString();
+  const c = (m, text) => ({ created_at: at(m), body: `<!-- orch:log -->\n${text}` });
+  const p = planTimeline({
+    issue: { number: 3, title: "[plan] z", created_at: at(0), closed_at: at(90), state: "closed", body: "" },
+    comments: [c(5, "🚀 시작 — Step 1 구현을 Claude에게 맡겼습니다"), c(20, "📝 Step 1 PR #9"), c(40, "🟡 전체 1개 스텝 통과. **확인 필요** (x) → 최종 PR #10"), c(80, "🏁 반영")],
+  });
+  assert.equal(p.work, 35);
+  assert.equal(p.final, 40);
+  assert.equal(p.steps[0].total, 35);
+});
+
+test("2.90.3 하루 한 번: KST 08시 전·오늘 기록 있으면 안 씀 (keeper가 3시간마다 건강검진을 부름)", async () => {
+  const kst = (s) => Date.parse(s + "+09:00");
+  const mine = (iso) => ({ created_at: iso, body: `${SPEED_MARK}{} -->` });
+  assert.equal(shouldPublish([], kst("2026-12-13T07:59:00")), false);
+  assert.equal(shouldPublish([], kst("2026-12-13T08:29:00")), true);
+  assert.equal(shouldPublish([mine("2026-12-12T23:29:00Z")], kst("2026-12-13T11:30:00")), false);
+  assert.equal(shouldPublish([mine("2026-12-11T23:29:00Z")], kst("2026-12-13T08:29:00")), true);
+  const posts = [];
+  const gh = { all: async (u) => u.includes("/comments") ? [mine("2026-12-12T23:29:00Z")] : [{ number: 5, state: "open" }], post: async (u, b) => posts.push(u) };
+  assert.equal(await publishDaily(gh, "o/h", "x", () => {}, kst("2026-12-13T14:30:00")), null);
+  assert.equal(posts.length, 0);
 });
 
 test("건강검진이 매일 속도·토큰 기록을 부름(실패해도 건강검진은 계속)", () => {

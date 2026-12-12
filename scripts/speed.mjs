@@ -80,9 +80,11 @@ export function planTimeline({ issue, comments, planRunStart = null, prevDone = 
   const ev = logEvents(comments);
   const created = t(issue.created_at);
   const first = (re, from = -Infinity) => ev.find((e) => e.at >= from && re.test(e.text))?.at ?? null;
-  const queued = first(/^⏸/);
   const start = first(/^🚀 시작/);
-  const allPass = first(/^🎉/);
+  // 차례 기다림은 시작 전 '⏸' 줄만. 시작 뒤 '⏸️ 대기 (Step N)'(스위치 꺼짐·Claude 한도)는 일하다 멈춘 것이라 차례가 아님.
+  const queued = ev.find((e) => /^⏸/.test(e.text) && (start == null || e.at < start))?.at ?? null;
+  // 자동 반영(🎉)과 확인 필요 반영(🟡) 둘 다 '전체 N개 스텝 통과'.
+  const allPass = first(/^(?:🎉|🟡) 전체 \d+개 스텝 통과/) ?? first(/^🎉/);
   const done = first(/^🏁/) ?? (issue.state === "closed" ? t(issue.closed_at) : null);
   const st = readPlanState(issue.body) ?? {};
   const steps = {};
@@ -464,9 +466,24 @@ export async function previousComments(gh, hubRepo) {
   return issue ? (await gh.all(`/repos/${hubRepo}/issues/${issue.number}/comments`)).slice(-30) : [];
 }
 
-export async function publishDaily(gh, hubRepo, body, log = console.log) {
+const KST_MS = 9 * 3600_000;
+export const kstDay = (ms) => new Date(ms + KST_MS).toISOString().slice(0, 10);
+
+/** 하루 한 번만: 건강검진은 매일 cron 말고도 keeper가 3시간마다 부른다. KST 08시 전이거나 오늘(KST) 기록이 이미 있으면 건너뜀. */
+export function shouldPublish(comments, nowMs) {
+  if (new Date(nowMs + KST_MS).getUTCHours() < 8) return false;
+  const today = kstDay(nowMs);
+  return !comments.some((c) => (c.body ?? "").startsWith(SPEED_MARK) && kstDay(t(c.created_at)) === today);
+}
+
+export async function publishDaily(gh, hubRepo, body, log = console.log, nowMs = Date.now()) {
   const list = (await gh.all(`/repos/${hubRepo}/issues?labels=${encodeURIComponent(SPEED_LABEL)}&state=all`)).filter((i) => !i.pull_request);
   let issue = list.find((i) => i.state === "open") ?? null;
+  const prev = issue ? (await gh.all(`/repos/${hubRepo}/issues/${issue.number}/comments`)).slice(-10) : [];
+  if (!shouldPublish(prev, nowMs)) {
+    log(`speed: 오늘(${kstDay(nowMs)}) 기록이 이미 있거나 08시 전이라 건너뜀`);
+    return null;
+  }
   if (!issue) {
     try { await gh.post(`/repos/${hubRepo}/labels`, { name: SPEED_LABEL, color: "c5def5", description: "단계별 속도 기록 (자동, 매일)" }); } catch (e) { if (e.status !== 422) throw e; }
     issue = await gh.post(`/repos/${hubRepo}/issues`, { title: "[speed] 단계별 속도 기록", body: "건강검진이 매일 한 번, 지난 24시간에 끝난 계획의 단계별 시간을 댓글로 쌓아요. 방법·기준치: docs/pm/speed.md", labels: [SPEED_LABEL] });
