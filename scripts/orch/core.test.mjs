@@ -403,6 +403,23 @@ test("lintPlan: a step that points at the plan Issue body is flagged (the implem
   assert.match(f[0].body, /자기 스텝 지시만/);
 });
 
+test("2.92.1 lintPlan: a long quote of existing file text is not a plan-body reference; short labels and plain refs still are", () => {
+  // 시험장 #194: README 문단을 위치로 옮겨 적은 스텝이 걸려 '수정 필요'가 됐다.
+  const quoted = C.lintPlan({ steps: [{ id: 1, task: "README.md 의 '상태는 계획 Issue 본문 끝의…' 문단(70줄) 다음에 새 절을 넣는다" }] });
+  assert.equal(quoted.length, 0);
+  for (const q of ['"상태는 계획 Issue 본문 끝의 마커에 저장됩니다"', "`상태는 계획 Issue 본문 끝의 마커에 저장됩니다`", "“상태는 계획 Issue 본문 끝의 마커에 저장됩니다”"]) {
+    assert.equal(C.lintPlan({ steps: [{ id: 1, task: `README 의 ${q} 문장 아래에 넣는다` }] }).length, 0, q);
+  }
+  // 그대로 잡는 것: 따옴표 밖 참조, 짧은 이름표 따옴표
+  assert.equal(C.lintPlan({ steps: [{ id: 1, task: "Issue 본문의 표대로 만든다" }] }).length, 1);
+  assert.equal(C.lintPlan({ steps: [{ id: 1, task: "'계획 본문' 참조" }] }).length, 1);
+  assert.equal(C.lintPlan({ steps: [{ id: 1, task: "계획 본문의 '확정 구성'대로 만든다, 'README 문단을 그대로 옮긴 아주 긴 글'" }] }).length, 1);
+  assert.equal(C.stripLongQuotes("a '짧은 글' b"), "a '짧은 글' b");
+  // PR #580 Codex: 짧은 따옴표 두 개 사이의 따옴표 밖 참조를 지워 버리면 안 된다
+  assert.equal(C.lintPlan({ steps: [{ id: 1, task: "'src/a.ts'를 수정하여 계획 본문에 적힌 요구사항을 구현하고 'src/b.ts'도 갱신한다" }] }).length, 1);
+  assert.equal(C.lintPlan({ steps: [{ id: 1, task: "`a.ts` 와 계획 본문의 표와 `b.ts`" }] }).length, 1);
+});
+
 test("mergePrompt: lists conflicted files, keeps both sides, forbids merge/commit commands", () => {
   const p = C.mergePrompt({ goal: "목표", steps: [{ id: 1, title: "t", task: "x" }] }, 1, ["scripts/screens/run.mjs", "docs/architecture.json"]);
   assert.match(p, /scripts\/screens\/run\.mjs/);

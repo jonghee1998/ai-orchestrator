@@ -627,6 +627,19 @@ export function offlistCommand(text) {
  */
 /** Step text that points at the plan Issue body, which the implementer never receives (only goal + its own step). */
 const PLAN_BODY_REF_RE = /(이|위|아래|본|해당)\s*계획(의)?\s*(본문|설명)|계획\s*본문|확정\s*(구성|본보기)|Issue\s*본문/;
+/**
+ * 2.92.1: 따옴표 안의 긴 글(15자 이상)은 기존 파일 문장을 그대로 옮겨 적은 위치 표시라 계획 본문 참조가 아니다.
+ * 시험장 #194: README 문단 '상태는 계획 Issue 본문 끝의…'를 위치로 적은 스텝이 이 검사에 걸려 감사가 고칠 것 없이 '수정 필요'가 됐다.
+ * 짧은 따옴표('확정 구성' 같은 이름표)는 그대로 둬서 "본문의 '확정 구성'대로"는 계속 잡는다.
+ */
+export function stripLongQuotes(text) {
+  // 따옴표 짝을 길이와 상관없이 먼저 맞춘 뒤, 안 글자가 15자 이상인 짝만 지운다.
+  // (길이 조건을 정규식에 넣으면 짧은 두 따옴표 사이의 '따옴표 밖' 글을 한 짝으로 오인해 지운다 — PR #580 Codex 지적)
+  return String(text ?? "").replace(/'([^'\n]*)'|"([^"\n]*)"|`([^`\n]*)`|‘([^’\n]*)’|“([^”\n]*)”/g, (m, ...g) => {
+    const inner = g.slice(0, 5).find((x) => x !== undefined) ?? "";
+    return [...inner].length >= 15 ? "''" : m;
+  });
+}
 
 /**
  * 2.75.0: 구현 AI가 쓸 수 없는 경로. `.claude/`는 Claude Code가 자기 설정·스킬 폴더라 비대화 실행에서 쓰기를 막는다
@@ -665,7 +678,7 @@ export function lintPlan(plan) {
       const [field, where] = hits[0];
       out.push({ step: s.id, severity: "medium", body: `[자동 검사] ${field}의 \`${String(where).slice(0, 80)}\`는 구현 AI가 고칠 수 없는 경로다(\`.claude/\`는 Claude Code가 쓰기를 막고, \`.github/\`·\`scripts/orch/\`는 PM PR 몫). 그 파일을 바꾸는 일은 스텝과 done_when에서 빼고, 계획 본문에 사람(또는 PM) 할 일로 따로 적는다(퀀트 #384 재발 방지, 엔진 2.75.0).` });
     }
-    const ref = PLAN_BODY_REF_RE.exec(String(s.task ?? ""));
+    const ref = PLAN_BODY_REF_RE.exec(stripLongQuotes(s.task));
     if (ref) out.push({ step: s.id, severity: "medium", body: `[자동 검사] task가 '${ref[0]}'을(를) 참조한다. 구현 AI는 전체 목표와 자기 스텝 지시만 받고 계획 Issue 본문은 받지 않는다. 필요한 내용(확정안·본보기·수치)을 이 스텝 task에 직접 적어라.` });
     for (const [field, text] of [["task", s.task], ...(s.done_when ?? []).map((x) => ["done_when", x])]) {
       const m = BLOCKED_CMD_RE.exec(String(text ?? ""));
