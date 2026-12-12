@@ -1159,6 +1159,51 @@ test("auto mode: a failed conflict resolution keeps the final PR and blocks as '
   });
 });
 
+test("2.92.2: a rejected Claude key while fixing the final PR (main conflict or CI) writes the key to-do and says so, keeping the final PR", async () => {
+  const ACT = { login: "github-actions[bot]", id: 41898282, type: "Bot" };
+  const keyTodo = () => Object.values(db.issues).some((i) => i.state === "open" && i.labels.some((l) => l.name === "orch:human") && /- \[ \] Claude 로그인 열쇠 다시 넣기/.test(i.body ?? ""));
+  const clearTodo = () => { for (const i of Object.values(db.issues)) if (i.labels.some((l) => l.name === "orch:human")) i.state = "closed"; };
+  await withSwitches({ ORCH_AUTO: "on" }, async () => {
+    try {
+      for (const kind of ["mergeMain", "ciFix"]) {
+        closeOthers(); clearTodo();
+        const issue = db.newIssue(plan(1));
+        const n = issue.number;
+        const h = kind === "mergeMain" ? "d1" : "d2";
+        await fire("issues", { action: "labeled", label: { name: "orch:go" }, sender: { login: "o" }, issue });
+        db.refs[C.stepBranch(n, 1)] = h.repeat(20);
+        await publish(n, "implement", 1);
+        ciPass(h.repeat(20));
+        await codexSays(state(n).pr, h.repeat(20), "completed", false);
+        const final = db.issues[state(n).finalPr];
+        if (kind === "mergeMain") {
+          final.mergeable = false;
+          ciPass(final.head.sha);
+          await ciDone(final.number);
+          db.addComment(final.number, C.finalSyncMarker({ head: final.head.sha, ok: false, files: ["docs/a.md"] }), ACT);
+          await ciDone(final.number);
+        } else {
+          ciFail(final.head.sha);
+          await ciDone(final.number);
+        }
+        assert.equal(state(n)[kind], true, `${kind} handed to Claude`);
+        assert.equal(keyTodo(), false);
+        await publish(n, "fix", 1, { WORK_RESULT: "failure", CHANGED: "false", CLAUDE_AUTH: "failed", LIMIT_UNTIL: "" });
+        assert.equal(state(n).status, "blocked", kind);
+        assert.equal(state(n).blockKind, "final", `${kind}: final PR kept, orch:go goes back to the final path`);
+        assert.equal(state(n)[kind], null);
+        assert.match(state(n).reason, /로그인 열쇠/, `${kind}: block reason names the rejected key, not the conflict/CI`);
+        assert.doesNotMatch(state(n).reason, /충돌을 풀고|원인을 고치고/);
+        assert.equal(final.state, "open", "final PR kept");
+        assert.ok(keyTodo(), `${kind}: the human to-do gets the new-key line`);
+      }
+    } finally {
+      process.env.CLAUDE_AUTH = "";
+      clearTodo();
+    }
+  });
+});
+
 test("auto mode: package.json conflicts are not handed to Claude (install would fail first)", async () => {
   const ACT = { login: "github-actions[bot]", id: 41898282, type: "Bot" };
   await withSwitches({ ORCH_AUTO: "on" }, async () => {

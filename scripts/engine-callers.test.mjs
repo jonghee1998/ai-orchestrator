@@ -138,8 +138,9 @@ test("화면 테스트 건너뛰기(2.18.0, S2): screens 잡은 잡 단위로 �
 test("테스트 환경 격리(2.18.0): npm test 는 test-env.mjs 를 먼저 불러 바깥 ORCH_* 변수(엔진 러너의 ORCH_ENGINE_SHA 등)를 지움", () => {
   const pkg = JSON.parse(fs.readFileSync(path.join(HUB, "package.json"), "utf8"));
   assert.match(pkg.scripts.test, /node --test (?:--\S+ )*--import \.\/scripts\/orch\/test-env\.mjs /);
-  // 2.90.1: 테스트 하나가 30초를 넘으면 실패 — 허브 npm test가 숨은 재시도 대기로 3분 넘게 걸리던 일(재발 방지).
-  assert.match(pkg.scripts.test, /node --test --test-timeout=30000 /);
+  // 2.90.1: 숨은 재시도 대기로 허브 npm test가 3분 넘게 걸리던 일(재발 방지) — 시간 상한을 둔다.
+  // 2.92.2: node 22는 이 상한을 파일 하나 전체에도 걸어 30초면 느린 파일이 통째로 취소됐다 → 120초(test-list.test가 아래 한도를 지킴).
+  assert.match(pkg.scripts.test, /node --test --test-timeout=120000 /);
   assert.deepEqual(Object.keys(process.env).filter((k) => k.startsWith("ORCH_")), [], "테스트 시작 시 ORCH_* 가 남아 있음");
 });
 

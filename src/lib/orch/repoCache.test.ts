@@ -198,3 +198,38 @@ test("a rejected read is not stored and the next call reads again", async () => 
   assert.equal(r.calls.length, 2);
   resetRepoCacheForTest();
 });
+
+test("2.92.2: fresh read incomplete → next normal poll calls read again (the older entry is dropped)", async () => {
+  resetRepoCacheForTest(); clock = 1_000_000;
+  const r = reader();
+  await readRepoCached("o/a", ENV, { read: r.read, nowMs });          // older, complete → stored
+  clock = 1_010_000;
+  const d = r.hold();
+  const p = readRepoCached("o/a", ENV, { read: r.read, nowMs, force: true });
+  d.resolve({ view: view("o/a", "fresh-partial", { plansError: "GitHub 오류 500" }), complete: false });
+  const f = await p;
+  assert.equal(f.readAt, 1_010_000);
+  clock = 1_015_000;   // still within 60 s of the older entry
+  const next = await readRepoCached("o/a", ENV, { read: r.read, nowMs });
+  assert.equal(r.calls.length, 3, "the screen already saw a newer (fresh) read, so the older entry must not be served");
+  assert.ok(next.readAt > f.readAt, "the new read is newer than the fresh one the screen saw");
+  resetRepoCacheForTest();
+});
+
+test("2.92.2: an incomplete fresh read does not drop an entry stored by a newer read", async () => {
+  resetRepoCacheForTest(); clock = 1_000_000;
+  const r = reader();
+  const dF = r.hold();
+  const pF = readRepoCached("o/a", ENV, { read: r.read, nowMs, force: true });
+  clock = 1_002_000;
+  const dN = r.hold();
+  const pN = readRepoCached("o/a", ENV, { read: r.read, nowMs, force: true });
+  dN.resolve({ view: view("o/a", "newer"), complete: true });
+  await pN;
+  dF.resolve({ view: view("o/a", "old-partial"), complete: false });
+  await pF;
+  const next = await readRepoCached("o/a", ENV, { read: r.read, nowMs });
+  assert.equal(r.calls.length, 2, "newer entry kept");
+  assert.equal(tagOf(next.view), "newer");
+  resetRepoCacheForTest();
+});
