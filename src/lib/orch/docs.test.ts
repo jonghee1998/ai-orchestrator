@@ -5,7 +5,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { PATCH_NOTES } from "../patchnotes";
 import { AGENT_ORDER, type AgentId } from "./agents";
-import { FLAG_KEYS, type FlagKey } from "./model";
+import { FLAG_KEYS, type FlagKey, configuredRepos } from "./model";
 
 const ROOT = process.cwd();
 const read = (p: string): string => fs.readFileSync(path.join(ROOT, p), "utf8");
@@ -766,4 +766,20 @@ test("docs U2: roadmap 0.16 note = 상황판 저장소 목록 실제 설정(등�
   for (const s of ["docs/projects.json", "ORCH_REPOS(선택)", "ORCH_GITHUB_TOKEN"]) {
     assert.ok((note as string).includes(s), `id 0.16 note 에 '${s}' 가 없음: ${String(note)}`);
   }
+});
+
+test("docs X: ORCH_MANUAL 설정표 ORCH_REPOS 선택·ORCH_REGISTRY off 행 = configuredRepos 동작", () => {
+  const lines = read("docs/ORCH_MANUAL.md").split("\n");
+  const repos = lines.filter((l) => l.startsWith("| `ORCH_REPOS` |"));
+  assert.equal(repos.length, 1);
+  assert.ok(repos[0].includes("선택"));
+  assert.ok(repos[0].includes("docs/projects.json"));
+  const registry = lines.filter((l) => l.startsWith("| `ORCH_REGISTRY` |"));
+  assert.equal(registry.length, 1);
+  assert.ok(registry[0].includes("`off`"));
+  assert.ok(registry[0].includes("선택"));
+
+  assert.deepEqual(configuredRepos({}, ["o/a"]), ["o/a"]);
+  assert.deepEqual(configuredRepos({ ORCH_REPOS: "o/b" }, ["o/a"]), ["o/b", "o/a"]);
+  assert.deepEqual(configuredRepos({ ORCH_REPOS: "o/b", ORCH_REGISTRY: "off" }, ["o/a"]), ["o/b"]);
 });
