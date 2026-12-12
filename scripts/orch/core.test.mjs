@@ -206,7 +206,7 @@ test("risk gate: dependencies, sensitive paths, file count", () => {
 test("pickModel: step > plan > auto, escalation after repeated failures", () => {
   const mk = (extra = {}, step = {}) => C.validatePlan({ goal: "g", ...extra, steps: [{ id: 1, title: "t", task: "문자열 유틸 추가", done_when: ["x"], ...step }] }).plan;
   assert.deepEqual(C.pickModel(mk(), 1), { model: "sonnet", why: "자동(일반 작업)" });
-  assert.equal(C.pickModel(mk({}, { task: "로그인 비밀번호 검사" }), 1).model, "opus");
+  assert.equal(C.pickModel(mk({}, { title: "로그인 비밀번호 검사" }), 1).model, "opus");
   assert.equal(C.pickModel(mk({}, { title: "Add DB migration" }), 1).model, "opus");
   assert.equal(C.pickModel(mk({ model: "opus" }), 1).why, "계획 지정");
   assert.equal(C.pickModel(mk({ model: "opus" }, { model: "sonnet" }), 1).model, "sonnet");
@@ -361,6 +361,30 @@ test("lintPlan: 구현 AI가 실행할 수 없는 명령(환경변수 앞붙임�
   assert.equal(C.lintPlan(plan("`npm run screens:ok`로 확인", "`npm test` 통과")).length, 0);
   assert.equal(C.lintPlan(plan("ORCH_FABLE=off 이면 Opus", "PATCH 값이 'on'")).length, 0, "설명 속 변수=값은 명령이 아니다");
   assert.match(C.lintPlan(plan("x", "SCREENS_SWITCH=partial npm run screens"))[0].body, /npm run/);
+});
+
+test("riskOf (2.89.0): judged by the step's paths, then its title — not words in the task text", () => {
+  // 12-11~12: these doc/test steps went to Opus because the task text said DB·DEPLOY.md·token·권한.
+  assert.equal(C.riskOf({ title: "수준별 차이 설명을 고치고 문서 회귀 테스트 추가", task: "tests/db/ 와 DB 잡, 권한 문구", paths: ["docs/PROJECT_PLAN.md", "tests/level-docs.test.mjs"] }), null);
+  assert.equal(C.riskOf({ title: "13번 준비: BOT_PAT 권한표 문서", paths: ["docs/BOT_PAT.md", "docs/ORCH_MANUAL.md"] }), null, "문서만 바꾸면 제목에 권한이 있어도 가벼운 일");
+  assert.equal(C.riskOf({ title: "health.mjs: 막힌 호출 세기", task: "ORCH_GITHUB_TOKEN 으로 client(token) … 권한에 막힌", paths: ["scripts/health.mjs", "scripts/health.test.mjs"] }), null);
+  assert.equal(C.riskOf({ title: "수신 규격 안내", task: "DEPLOY.md 참고", paths: ["scripts/screens/api-ingest.mjs"] }), null, "화면 테스트 폴더는 테스트");
+  // 진짜 위험한 일은 그대로 Opus
+  assert.match(C.riskOf({ title: "x", paths: ["db/migrations/005_add.sql"] }), /위험 경로/);
+  assert.match(C.riskOf({ title: "x", paths: ["lib/auth/session.ts"] }), /위험 경로/);
+  assert.match(C.riskOf({ title: "x", paths: ["middleware.ts"] }), /위험 경로/);
+  assert.match(C.riskOf({ title: "x", paths: [".github/workflows/deploy.yml"] }), /위험 경로/);
+  assert.match(C.riskOf({ title: "x", paths: ["quant/db/schema.py"] }), /위험 경로/);
+  assert.match(C.riskOf({ title: "Add DB migration" }), /제목/, "paths 없는 옛 계획은 제목으로");
+  assert.match(C.riskOf({ title: "로그인 세션 만료 처리", paths: ["app/me/page.tsx"] }), /제목 '로그인'/);
+  assert.match(C.riskOf({ title: "배포 전 점검 추가", paths: ["scripts/check.mjs"] }), /제목 '배포'/);
+  // 낱말 일부·파일 이름은 위험 낱말이 아님
+  assert.equal(C.riskOf({ title: "feedback 화면 정리", paths: ["app/feedback/page.tsx"] }), null);
+  assert.equal(C.riskOf({ title: "DEPLOY.md 목차 맞추기", paths: ["scripts/toc.mjs"] }), null);
+  assert.equal(C.riskOf({ title: "tests/db 폴더 이름 바꾸기 안내", paths: ["scripts/x.mjs"] }), null);
+  assert.equal(C.riskOf({ title: "문자열 유틸 추가", task: "token 갯수를 세는 유틸" }), null, "task 글은 보지 않음");
+  const plan = { steps: [{ id: 1, title: "x", task: "y", paths: ["supabase/migrations/1.sql"] }] };
+  assert.deepEqual(C.pickModel(plan, 1), { model: "opus", why: "자동(위험 작업: 위험 경로 supabase/migrations/1.sql)" });
 });
 
 test("pickModel: plan-level model skips the first fix rounds (auto pick), step model always wins", () => {

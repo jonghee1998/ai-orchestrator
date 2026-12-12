@@ -28,8 +28,10 @@ export interface RunStep {
   checks: { text: string; done: boolean }[];
   /** Plan step.model (any string the engine accepts), null when unset. */
   model: string | null;
-  /** Plan step.task (used only to mirror the engine's risky-text check), null when unset. */
+  /** Plan step.task, null when unset. */
   task: string | null;
+  /** Plan step.paths (files the step will change; engine 2.89.0 picks the model from them), absent/null when unset. */
+  paths?: string[] | null;
 }
 
 export interface OrchRun {
@@ -127,7 +129,7 @@ export function parseRun(repo: string, issue: IssueLike): OrchRun | null {
       .map((c) => str(c))
       .filter((c): c is string => c !== null)
       .map((c) => ({ text: c.slice(0, 200), done: state === "passed" }));
-    runSteps.push({ id, title: (str(s.title) ?? `스텝 ${id}`).slice(0, 200), state, checks, model: str(s.model), task: typeof s.task === "string" ? s.task : null });
+    runSteps.push({ id, title: (str(s.title) ?? `스텝 ${id}`).slice(0, 200), state, checks, model: str(s.model), task: typeof s.task === "string" ? s.task : null, ...(Array.isArray(s.paths) ? { paths: s.paths.filter((x: unknown): x is string => typeof x === "string").slice(0, 50) } : {}) });
   }
   const held = str(obj(st?.held)?.reason);
   const reason = status === "blocked" ? str(st?.reason) : null;

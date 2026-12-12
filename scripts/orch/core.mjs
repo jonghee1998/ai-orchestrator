@@ -197,12 +197,33 @@ export const MODEL_HEAVY = "opus";
 export const MODEL_FABLE = "claude-fable-5-2";
 /** After this many failed reviews on one step, a light model is escalated to the heavy one. */
 export const ESCALATE_AFTER = 2;
-/** Step text that suggests risky work (DB, auth, payment, permissions, deploy) → heavy model by default. */
-const HEAVY_TEXT_RE = /(migration|schema|\bsql\b|database|\bdb\b|auth|login|session|password|token|oauth|payment|billing|permission|security|deploy|DB|데이터베이스|스키마|인증|로그인|비밀번호|결제|권한|보안|배포|마이그레이션)/i;
+/**
+ * Risky work (DB, auth, payment, permissions, deploy) → heavy model by default (2.89.0: judged by what the step changes).
+ * Before 2.89.0 any of these words anywhere in the long task text sent the step to Opus — doc/test steps that only
+ * mention 'DB', 'DEPLOY.md', 'token' or '권한' included (12-11~12: 39 of 55 project steps, 37 of them that way).
+ *   1. paths (files the step will change) all docs/tests → light.
+ *   2. a path that touches DB·auth·payment·deploy code → heavy.
+ *   3. otherwise the step title (not the task text) with whole words only → heavy if it names such work.
+ * Hard-but-safe logic (concurrency, caching, algorithms) is the plan writer's call: step.model "opus".
+ */
+const DOC_TEST_PATH_RE = /(^|\/)(docs?|tests?|__tests__|e2e)\/|(^|\/)scripts\/screens\/|\.(md|mdx|txt)$|\.(test|spec)\.[cm]?[jt]sx?$|(^|\/)test_[^/]*\.py$|_test\.py$/i;
+const RISKY_PATH_RE = /(^|\/)(migrations?|schema|supabase|prisma|auth|login|session|payments?|billing|db)(\/|\.|$)|\.sql$|(^|\/)middleware\.[jt]s$|(^|\/)\.env|(^|\/)vercel\.json$|(^|\/)\.github\/workflows\//i;
+const HEAVY_TITLE_RE = /(마이그레이션|스키마|데이터베이스|인증|로그인|비밀번호|결제|권한|보안|배포|(?<![\w./-])(?:migrations?|schema|sql|database|db|auth\w*|login|session|password|oauth|payment|billing|permissions?|security|deploy\w*)(?![\w-]|\.\w))/i;
+
+/** Why a step counts as risky (heavy model), or null. @returns {string|null} */
+export function riskOf(step) {
+  const paths = (Array.isArray(step?.paths) ? step.paths : []).map(String);
+  const code = paths.filter((p) => !DOC_TEST_PATH_RE.test(p));
+  if (paths.length && !code.length) return null;
+  const hit = code.find((p) => RISKY_PATH_RE.test(p));
+  if (hit) return `위험 경로 ${hit}`;
+  const m = String(step?.title ?? "").match(HEAVY_TITLE_RE);
+  return m ? `제목 '${m[0]}'` : null;
+}
 
 /**
  * Model for a step's implement/fix run.
- * Priority: step.model > plan.model > auto (risky text → opus, else sonnet).
+ * Priority: step.model > plan.model > auto (riskOf → opus, else sonnet).
  * plan.model (a whole-plan default) does not apply to the first fix rounds (retries 1..ESCALATE_AFTER-1): review fixes
  * are usually small, so they go to the auto pick (주간 회고 2026-12-05: Opus 36/41 fixes came from plan-level "opus").
  * A light model is escalated to opus once the step has failed review ESCALATE_AFTER times.
@@ -213,7 +234,7 @@ export function pickModel(plan, stepId, retries = 0) {
   let model, why;
   if (step.model) [model, why] = [step.model, "스텝 지정"];
   else if (plan.model && !(retries > 0 && retries < ESCALATE_AFTER)) [model, why] = [plan.model, "계획 지정"];
-  else if (HEAVY_TEXT_RE.test(`${step.title ?? ""}\n${step.task ?? ""}`)) [model, why] = [MODEL_HEAVY, "자동(위험 작업)"];
+  else if (riskOf(step)) [model, why] = [MODEL_HEAVY, `자동(위험 작업: ${riskOf(step)})`];
   else [model, why] = [MODEL_LIGHT, "자동(일반 작업)"];
   if (retries >= ESCALATE_AFTER && /sonnet|haiku/i.test(model)) [model, why] = [MODEL_HEAVY, `검수 ${retries}회 실패로 상향`];
   return { model, why };
