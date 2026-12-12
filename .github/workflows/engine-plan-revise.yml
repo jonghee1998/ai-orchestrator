@@ -131,7 +131,7 @@ jobs:
         if: steps.prep.outputs.skip == 'false' && vars.ORCH_CODEX != 'off' && vars.ORCH_CODEX_DEV != 'off'
         continue-on-error: true
         run: |
-          if [ -f .orch/PLAN_REVISED.json ] || [ -f .orch/PLAN_REVISED.json ]; then echo "Claude 결과 있음"; exit 0; fi
+          if [ -f .orch/PLAN_REVISED.json ] || [ -f .orch/PLAN_ALREADY_DONE.md ]; then echo "Claude 결과 있음"; exit 0; fi
           [ -f ~/.codex/auth.json ] || { echo "Codex 로그인 없음"; exit 0; }
           mkdir -p .orch
           codex exec -s workspace-write -c sandbox_workspace_write.network_access=true -c approval_policy=never --skip-git-repo-check -o "$RUNNER_TEMP/codex-pm.md" \
