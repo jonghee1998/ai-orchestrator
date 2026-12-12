@@ -296,6 +296,23 @@ export async function checkRepo(gh, repo, nowMs, { hub = false, paused = false, 
   return judgeRepo(out);
 }
 
+/** 로그용 오류 설명 한 줄: 숫자 상태 코드 우선, 없으면 주소·인증 정보·토큰 꼴·제어 문자를 지운 메시지 앞 40자. */
+export function safeReason(e) {
+  const st = Number(e?.status);
+  if (Number.isInteger(st) && st >= 100 && st <= 599) return String(st);
+  const raw = typeof e === "string" ? e : typeof e?.message === "string" ? e.message : "";
+  const clean = raw
+    .replace(/[\p{Cc}\p{Zl}\p{Zp}]/gu, " ")
+    .replace(/\b(?:https?|ftp|wss?):\/\/\S*/gi, " ")
+    .replace(/\bwww\.\S*/gi, " ")
+    .replace(/\b(?:authorization|bearer|basic)\b\s*[:=]?\s*(?:(?:bearer|basic)\s+)?\S*/gi, " ")
+    .replace(/\S*(?:token|password|passwd|secret|apikey|api_key)\S*(?:\s*[:=]\s*\S+)?/gi, " ")
+    .replace(/\b(?:gh[a-z]_|github_pat_)\S*/gi, " ")
+    .replace(/\S*[A-Za-z0-9_\-]{24,}\S*/g, " ")
+    .replace(/\s+/g, " ").trim().slice(0, 40).trim();
+  return clean || "오류";
+}
+
 /**
  * 2.88.3: 댓글이 성공한 뒤에만 알림 완료 상태를 저장(실패하면 다음 점검이 다시 알림). 댓글 성공 뒤 본문 저장만 실패하면 한 번 더 알릴 수 있음.
  * 알리기 전에는 '아직 못 알림' 상태(pending)를 먼저 저장한다. 회복 댓글이 실패하면 retry:true를 달아 Issue를 연 채 두고,
@@ -322,7 +339,7 @@ export async function publish(gh, hubRepo, results, nowMs, log = console.log) {
   } else await gh.patch(`/repos/${hubRepo}/issues/${issue.number}`, { body });
   if (kind) {
     try { await gh.post(`/repos/${hubRepo}/issues/${issue.number}/comments`, { body: notifyBody(hubRepo.split("/")[0], kind, results) }); }
-    catch (e) { log(`health: 알림 댓글 실패 ${String(e?.status ?? e?.message).slice(0, 40)}`); throw e; }
+    catch (e) { log(`health: 알림 댓글 실패 ${safeReason(e)}`); throw e; }
     await gh.patch(`/repos/${hubRepo}/issues/${issue.number}`, { body: reportBody(results, nowMs, done) });
   }
   // 전체 🟢이면 열린 Issue는 언제나 닫음(🟡로 열렸거나 🔴→🟡→🟢이어도). 멘션 알림은 🔴에서 나아졌을 때만(위 kind). 회복 댓글을 다시 시도할 때(hold)는 열어 둠.

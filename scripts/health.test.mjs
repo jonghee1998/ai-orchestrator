@@ -391,6 +391,42 @@ test("publish (2.88.3): comment failure keeps 'not told' state so the next check
   const logs = []; const l = mk(undefined, 1);
   await assert.rejects(publish(l, "o/h", red, kst(13, 10), (x) => logs.push(x)));
   assert.ok(logs.includes("health: 알림 댓글 실패 502"));
+  // 상태 코드가 없는 오류: 주소·인증 정보·줄바꿈이 로그에 남지 않고 한 줄이다(가짜 값만 사용).
+  const bad = [
+    "fetch failed https://api.example.test/repos/o/h/issues/1/comments",
+    "Authorization: Bearer PLACEHOLDER-TOKEN-0000 rejected",
+    "line one\nline two\r\nline three",
+    "token=PLACEHOLDER0000 ghp_PLACEHOLDER0000PLACEHOLDER0000 x",
+    "http://example.test:8080/p?a=1 and www.example.test/x",
+    "\u001b[31mcolor\u001b[0m\ttab",
+  ];
+  for (const msg of bad) {
+    const out = []; const m = mk(undefined, 1);
+    const orig = m.post;
+    m.post = async (p, b) => { if (p.endsWith("/comments")) throw new Error(msg); return orig(p, b); };
+    await assert.rejects(publish(m, "o/h", red, kst(13, 10), (x) => out.push(x)), { message: msg });
+    assert.equal(out.length, 1);
+    const line = out[0];
+    assert.match(line, /^health: 알림 댓글 실패/);
+    assert.doesNotMatch(line, /[\r\n\t\u001b]/, msg);
+    assert.doesNotMatch(line, /https?:|www\.|example\.test|Bearer|PLACEHOLDER|ghp_|token=|Authorization/i, msg);
+    assert.ok(line.length <= "health: 알림 댓글 실패 ".length + 40, msg);
+  }
+  // 숫자 상태 코드가 있으면 메시지에 주소가 있어도 코드만
+  const lg = []; const s = mk(undefined, 0);
+  const so = s.post;
+  s.post = async (p, b) => { if (p.endsWith("/comments")) throw Object.assign(new Error("https://api.example.test Bearer PLACEHOLDER"), { status: 403 }); return so(p, b); };
+  await assert.rejects(publish(s, "o/h", red, kst(13, 10), (x) => lg.push(x)), { status: 403 });
+  assert.deepEqual(lg, ["health: 알림 댓글 실패 403"]);
+  // 오류가 문자열·undefined여도 로그는 안전하고 원래 값을 다시 던진다
+  for (const thrown of ["plain https://api.example.test", undefined]) {
+    const out = []; const m = mk(undefined, 0);
+    const orig = m.post;
+    m.post = async (p, b) => { if (p.endsWith("/comments")) throw thrown; return orig(p, b); };
+    await assert.rejects(publish(m, "o/h", red, kst(13, 10), (x) => out.push(x)), (e) => e === thrown);
+    assert.equal(out.length, 1);
+    assert.doesNotMatch(out[0], /https?:|example\.test/);
+  }
 });
 
 // 2.88.0 사용자 결정 6: 허용 목록은 그대로 두고 막힌 호출 수를 매일 점검에서 지켜본다.
