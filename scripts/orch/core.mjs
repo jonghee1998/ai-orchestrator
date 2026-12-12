@@ -821,7 +821,7 @@ export const IMPL_TESTS = "- 테스트: 작업 중에는 바꾼 코드와 관련
  * 2.79.0: 허용 명령도 허용 밖 명령과 이어 붙이면 통째로 거부된다(`cd web && npm test`, `node x | tail`, `mkdir -p a && cp …`).
  * 2026-12-11 스텝 PR 10개에서 15건, 거부마다 AI가 한 턴을 버리고 다시 시도했다. 재발 방지: core.test(규칙 문구), tools.test(막힌 모양 기록).
  */
-export const IMPL_SHELL_ONE = `- 셸 명령은 허용 목록(${IMPL_BASH_ALLOWED_TEXT})으로만 실행된다. \`&&\`·\`;\`·파이프(\`|\`)로 이으면 조각 하나라도 목록 밖(\`cp\`·\`rm\`·\`mv\`·\`sed\`·\`find\`·\`git checkout\` 등)이면 앞 명령이 허용돼도 통째로 거부된다. 되도록 저장소 맨 위에서 경로를 붙여 실행하고(\`npm --prefix web test\`, \`node web/x.js\`), 파일 보기는 Read, 찾기는 Grep·Glob, 복사는 Read 뒤 Write 도구를 쓴다. 출력이 길면 자르지 말고 그대로 읽는다.`;
+export const IMPL_SHELL_ONE = `- 셸 명령은 허용 목록(${IMPL_BASH_ALLOWED_TEXT})으로만 실행된다. \`&&\`·\`;\`·파이프(\`|\`)로 이으면 조각 하나라도 목록 밖(\`cp\`·\`rm\`·\`mv\`·\`sed\`·\`find\`·\`git checkout\` 등)이면 앞 명령이 허용돼도 통째로 거부된다. 되도록 저장소 맨 위에서 경로를 붙여 실행하고(\`npm --prefix web test\`, \`node web/x.js\`), 파일 보기는 Read, 찾기는 Grep·Glob, 복사는 Read 뒤 Write 도구를 쓴다. 파일 만들기·고치기는 Write·Edit 도구로만 한다. 셸에서 \`>\`·\`>>\`·\`cat <<EOF > 파일\`처럼 파일로 내보내면 허용 명령이어도 통째로 거부된다. 명령 출력도 파일로 보내지 말고 바로 읽는다. 출력이 길면 자르지 말고 그대로 읽는다.`;
 
 /**
  * 2.79.0: 한 회차에 반례 하나씩. ai-teaching #287 Step 1은 수정 3회 x 2번(#288·#290) 모두 검수가 같은 종류(문서 파싱의 코드 블록 예시)의

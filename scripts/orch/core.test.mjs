@@ -951,3 +951,9 @@ test("2.94.0 허용 명령 한 곳: IMPL_BASH_ALLOWED = 구현 잡 --allowedTool
   assert.ok(C.PLAN_SELF_CHECK[4].includes(C.IMPL_BASH_ALLOWED_TEXT));
   assert.ok(C.PLAN_AUDIT_CRITERIA.some((x) => x.includes(C.IMPL_BASH_ALLOWED_TEXT)));
 });
+
+test("2.94.5 파일 쓰기는 셸 대신 Write·Edit 도구", () => {
+  // 2.94.0 뒤 막힌 호출 대부분이 `cat > 파일`처럼 셸에서 파일로 내보낸 것이었다.
+  for (const w of ["Write·Edit 도구로만", "`>`", "`>>`", "`cat <<EOF > 파일`", "거부", "파일로 보내지 말고"]) assert.ok(C.IMPL_SHELL_ONE.includes(w), w);
+});
+
