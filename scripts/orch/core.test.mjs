@@ -1,6 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import * as C from "./core.mjs";
+import fs from "node:fs";
 import { TIMERS } from "./reconcile.mjs";
 
 const SHA = "a".repeat(40);
@@ -698,12 +699,12 @@ test("구현 지시가 .claude/는 읽기만 된다고 알린다 (2.75.0)", () =
   assert.match(p, /`\.claude\/` 아래 파일\(스킬·설정\)은 읽기만 된다/);
 });
 
-test("lintPlan: 허용 목록 밖 명령(grep·git rev-parse·pytest 등)을 잡는다 (2.76.0)", () => {
+test("lintPlan: 허용 목록 밖 명령(sed·git rev-parse·pytest 등)을 잡는다 (2.76.0, 2.94.0에 grep·head·tail·wc·echo는 허용으로)", () => {
   const plan = (task, done_when) => ({ steps: [{ id: 1, task, done_when }] });
   // 실제 계획에서 가져온 끝 조건(감사를 통과해 그대로 실행까지 간 것들)
   for (const d of [
-    "grep -n 'ecos_check' docs/DATA_SOURCES.md 가 한 줄 이상 나온다",          // 퀀트 #410
-    "grep -F 'sql.query(MACRO_FRESH_SQL, [today])' lib/status.ts",           // 퀀트 #408
+    "sed -n '1,5p' docs/DATA_SOURCES.md 가 한 줄 이상 나온다",
+    "rg -F 'sql.query(MACRO_FRESH_SQL, [today])' lib/status.ts",
     "`git rev-parse HEAD`를 기준점으로 적는다",                                 // 퀀트 #394
     "git merge-base HEAD origin/main 결과가 main과 같다",                        // 허브 #422
     "pytest tests/test_live_judge.py 통과",                                    // 퀀트 #372
@@ -714,7 +715,9 @@ test("lintPlan: 허용 목록 밖 명령(grep·git rev-parse·pytest 등)을 잡
     assert.match(f[0].body, /허용 명령이 아니라/);
   }
   // 허용 명령·설명 속 이름은 그대로
-  for (const d of ["`npm test` 통과", "`node -e \"x\"` 결과 0", "`python3 -m pytest -q` 통과", "`git diff --stat`에 page.tsx만", "grep 대신 node로 확인한다", "`grep`은 쓰지 않는다", "git 기록에 남는다", "sed 없이 고친다", "head 10줄이 같다"]) {
+  for (const d of ["`npm test` 통과", "`node -e \"x\"` 결과 0", "`python3 -m pytest -q` 통과", "`git diff --stat`에 page.tsx만", "grep 대신 node로 확인한다", "`grep`은 쓰지 않는다", "git 기록에 남는다", "sed 없이 고친다", "head 10줄이 같다",
+    // 2.94.0: 허용으로 바뀐 읽기·출력 명령(퀀트 #410·#408의 grep 끝 조건은 이제 실행된다)
+    "grep -n 'ecos_check' docs/DATA_SOURCES.md 가 한 줄 이상 나온다", "`grep -rn TODO src` 결과가 없다", "`tail -5 out.log`에 PASS", "`wc -l data.csv`가 101", "`echo ok` 출력"]) {
     assert.equal(C.lintPlan(plan("x", [d])).length, 0, d);
   }
   // 금지·바꾸기 문맥은 실행 요청이 아니다(#536 검수 지적)
@@ -723,7 +726,7 @@ test("lintPlan: 허용 목록 밖 명령(grep·git rev-parse·pytest 등)을 잡
     "`git fetch`는 실행하지 않는다",
     "`git push`를 하지 않는다",
     "`rm -rf node_modules` 금지",
-    "`grep -r foo src` 대신 node -e로 확인한다",
+    "`sed -i s/a/b/ src` 대신 node -e로 확인한다",
     "금지: `git push origin main`",
     "git push 하지 않는다",
     // 파일에 명령 문자열을 써넣는 단계(#536 검수 2차)
@@ -735,10 +738,10 @@ test("lintPlan: 허용 목록 밖 명령(grep·git rev-parse·pytest 등)을 잡
     assert.equal(C.lintPlan(plan("x", [d])).length, 0, d);
   }
   // 그 밖의 절·조사는 여전히 실행 요청
-  for (const d of ["`grep -r foo src` 결과가 없다", "`grep -rn TODO src`로 찾아 바꾼다", "`git rev-parse HEAD`를 기준점으로 적는다", "src에서 `grep -rn TODO src`로 찾아 적는다", "`pytest -q`를 실행해 통과, `git push`는 하지 않는다"]) {
+  for (const d of ["`rg foo src` 결과가 없다", "`find src -name x`로 찾아 바꾼다", "`git rev-parse HEAD`를 기준점으로 적는다", "src에서 `rg -n TODO src`로 찾아 적는다", "`pytest -q`를 실행해 통과, `git push`는 하지 않는다"]) {
     assert.equal(C.lintPlan(plan("x", [d])).length, 1, d);
   }
-  assert.equal(C.lintPlan(plan("`grep -rn foo src`로 찾은 뒤 고친다", ["ok"])).length, 1, "task 속 코드 표시도");
+  assert.equal(C.lintPlan(plan("`rg -n foo src`로 찾은 뒤 고친다", ["ok"])).length, 1, "task 속 코드 표시도");
   // 환경변수 앞붙임 지적과 겹치면 하나만
   assert.equal(C.lintPlan(plan("x", ["A=1 npm test 와 `grep -n x y`"])).length, 1);
 });
@@ -811,7 +814,8 @@ test("planSelfCheck (2.91.0): 점검표의 '안 되는 명령'은 lintPlan이 �
     assert.ok(!C.PLAN_SELF_CHECK.join("\n").includes(`\`${ok}\`는 거부`));
     assert.equal(C.lintPlan(plan(`\`${ok}\` 통과`)).length, 0, ok);
   }
-  for (const must of ["grep", "sed", "find", "head", "tail", "git fetch", "git show"]) assert.ok(names.includes(must), must);
+  for (const must of ["sed", "find", "cp", "rm", "mv", "git fetch", "git show", "git checkout"]) assert.ok(names.includes(must), must);
+  for (const now of C.IMPL_BASH_ALLOWED) assert.ok(!names.includes(now), `허용 명령이 거부 목록에: ${now}`);
 });
 
 // 2.92.0: 검수 기억 + 구현자 스스로 검수. 스텝 PR FAIL 101번 중 44번이 같은 PR에서 이어진 FAIL, 허브 #506은 PASS 4번이 같은 문제를 놓침.
@@ -925,4 +929,25 @@ test("2.93.2 reviewFindings: 엔진 검수(Claude 대체)가 PASS여도 같은 h
   assert.deepEqual(f.inline, [{ path: p2.path, line: 222, body: p2.body }], "이 head의 앱 지적만, 다른 사람·옛 커밋은 뺌");
   assert.deepEqual(f.reviews, ["Codex Review"]);
   assert.match(C.fixPrompt({ goal: "g", max_retries: 3, steps: [{ id: 1, title: "t", task: "x", done_when: ["d"], stop_if: [] }] }, 1, { round: 1, maxRetries: 3, findings: f.inline, reviewBodies: f.reviews, ciFailed: [] }), /content-check\.test\.mjs:222.*P2 Decouple/);
+});
+
+test("2.94.0 허용 명령 한 곳: IMPL_BASH_ALLOWED = 구현 잡 --allowedTools, 계획 검사·프롬프트가 같은 목록을 쓴다", () => {
+  const wf = fs.readFileSync(new URL("../../.github/workflows/engine-claude-work.yml", import.meta.url), "utf8");
+  const tools = wf.match(/--allowedTools "([^"]+)"/)[1].split(",");
+  const bash = tools.filter((t) => t.startsWith("Bash(")).map((t) => t.slice(5).replace(/:\*\)$/, ""));
+  assert.deepEqual([...bash].sort(), [...C.IMPL_BASH_ALLOWED].sort(), "yml과 core.IMPL_BASH_ALLOWED가 같아야 한다");
+  for (const add of ["echo", "printf", "head", "tail", "grep", "wc", "cd"]) assert.ok(C.IMPL_BASH_ALLOWED.includes(add), add);
+  // 사람 결정(12-12): 복사·삭제·이동·갈래 바꾸기는 계속 막는다
+  for (const keep of ["cp", "rm", "mv", "git checkout", "git switch", "git reset", "git push", "sed", "find", "curl"]) {
+    assert.ok(!C.IMPL_BASH_ALLOWED.includes(keep), keep);
+    assert.ok(!tools.some((t) => t === `Bash(${keep}:*)` || t === `Bash(${keep})`), keep);
+  }
+  const plan = (dw) => ({ goal: "g", steps: [{ id: 1, title: "t", task: "x", done_when: [dw], stop_if: [] }] });
+  for (const a of C.IMPL_BASH_ALLOWED) assert.equal(C.lintPlan(plan(`\`${a} x.txt\` 결과`)).length, 0, `허용인데 계획 검사가 거름: ${a}`);
+  // 프롬프트의 '목록 밖' 예시에 허용 명령이 없다
+  const outside = C.IMPL_SHELL_ONE.split("목록 밖(")[1].split(")")[0];
+  for (const a of C.IMPL_BASH_ALLOWED) assert.ok(!outside.includes(`\`${a}\``), `목록 밖 예시에 허용 명령: ${a}`);
+  for (const a of C.IMPL_BASH_ALLOWED) assert.ok(C.IMPL_SHELL_ONE.includes(a.startsWith("git ") ? a.slice(4) : `\`${a}\``), a);
+  assert.ok(C.PLAN_SELF_CHECK[4].includes(C.IMPL_BASH_ALLOWED_TEXT));
+  assert.ok(C.PLAN_AUDIT_CRITERIA.some((x) => x.includes(C.IMPL_BASH_ALLOWED_TEXT)));
 });

@@ -640,7 +640,18 @@ const BLOCKED_CMD_RE = /(?:^|[\s`'"(])((?:[A-Z][A-Z0-9_]*=\S*\s+)+(?:npm|npx|nod
  * `grep`·`git rev-parse`·`git merge-base` 같은 명령을 사람(감사 AI)이 찾아 한 회차를 썼다. 코드 표시(`…`) 안이나 done_when 맨 앞에
  * 인자와 함께 나올 때만 잡는다(설명 속 "grep 대신" 같은 말은 둠).
  */
-const OFFLIST_TOOLS = "grep|egrep|rg|sed|awk|find|wc|head|tail|jq|curl|wget|rm|mv|cp|touch|echo|test|diff|sort|uniq|xargs|chmod|pytest|tsc|vitest|jest|playwright";
+/**
+ * 2.94.0: 구현 AI가 실행할 수 있는 셸 명령. engine-claude-work.yml --allowedTools의 Bash(…:*)와 같아야 한다(core.test가 맞춤).
+ * 2.94.0에 읽기·출력 명령 7개(echo·printf·head·tail·grep·wc·cd)를 더했다 — 12-10~12 스텝 PR 막힌 호출 81건 중 35건이 이것(사람 결정 12-12 "7개 허용해줘").
+ * 복사·삭제·갈래 바꾸기(cp·rm·mv·git checkout 등)는 계속 막는다.
+ */
+export const IMPL_BASH_ALLOWED = ["npm", "npx", "node", "python3", "python", "ls", "cat", "mkdir", "echo", "printf", "head", "tail", "grep", "wc", "cd", "git status", "git diff", "git log", "git add", "git rm", "git commit"];
+/** 허용 목록을 사람이 읽는 글로(`npm`·…·`git status/diff/…`). */
+export const IMPL_BASH_ALLOWED_TEXT = [
+  ...IMPL_BASH_ALLOWED.filter((x) => !x.startsWith("git ")).map((x) => `\`${x}\``),
+  `\`git ${IMPL_BASH_ALLOWED.filter((x) => x.startsWith("git ")).map((x) => x.slice(4)).join("/")}\``,
+].join("·");
+const OFFLIST_TOOLS = "egrep|rg|sed|awk|find|jq|curl|wget|rm|mv|cp|touch|test|diff|sort|uniq|xargs|chmod|pytest|tsc|vitest|jest|playwright";
 const OFFLIST_GIT = "rev-parse|merge-base|fetch|checkout|switch|reset|merge|rebase|show|branch|rev-list|ls-files|grep|stash|tag|cherry-pick|restore|push|pull|clone|blame";
 const OFFLIST_CMD_RE = new RegExp(`^\\s*((?:${OFFLIST_TOOLS})\\s+\\S[^\\n]*|git\\s+(?:${OFFLIST_GIT})\\b[^\\n]*)`);
 /** 그 명령을 실행하라는 게 아니라 쓰지 말라는 절('…하지 않는다', '금지', '대신', '말고'). */
@@ -740,10 +751,10 @@ export function lintPlan(plan) {
     if (ref) out.push({ step: s.id, severity: "medium", body: `[자동 검사] task가 '${ref[0]}'을(를) 참조한다. 구현 AI는 전체 목표와 자기 스텝 지시만 받고 계획 Issue 본문은 받지 않는다. 필요한 내용(확정안·본보기·수치)을 이 스텝 task에 직접 적어라.` });
     for (const [field, text] of [["task", s.task], ...(s.done_when ?? []).map((x) => ["done_when", x])]) {
       const m = BLOCKED_CMD_RE.exec(String(text ?? ""));
-      if (m) out.push({ step: s.id, severity: "medium", body: `[자동 검사] ${field}의 \`${m[1].trim().slice(0, 80)}\`는 구현 AI 권한상 실행이 거부된다(허용: npm·npx·node·python3·ls·cat·mkdir·git 일부, 환경변수 앞붙임·env·bash -c 불가). package.json scripts에 넣고 \`npm run <이름>\`으로 바꿔라.` });
+      if (m) out.push({ step: s.id, severity: "medium", body: `[자동 검사] ${field}의 \`${m[1].trim().slice(0, 80)}\`는 구현 AI 권한상 실행이 거부된다(허용: ${IMPL_BASH_ALLOWED.join("·")}, 환경변수 앞붙임·env·bash -c 불가). package.json scripts에 넣고 \`npm run <이름>\`으로 바꿔라.` });
       else {
         const c = offlistCommand(text);
-        if (c) out.push({ step: s.id, severity: "medium", body: `[자동 검사] ${field}의 \`${c.slice(0, 80)}\`는 구현 AI 허용 명령이 아니라 실행이 거부된다(허용: npm·npx·node·python3·python·ls·cat·mkdir·git status/diff/log/add/rm/commit). 같은 확인은 테스트 단언이나 \`node -e\`·\`python3 -c\`로 적는다(엔진 2.76.0).` });
+        if (c) out.push({ step: s.id, severity: "medium", body: `[자동 검사] ${field}의 \`${c.slice(0, 80)}\`는 구현 AI 허용 명령이 아니라 실행이 거부된다(허용: ${IMPL_BASH_ALLOWED.join("·")}). 같은 확인은 테스트 단언이나 \`node -e\`·\`python3 -c\`로 적는다(엔진 2.76.0).` });
       }
     }
   }
@@ -763,7 +774,7 @@ export const PLAN_AUDIT_CRITERIA = [
   "- `done_when`이 기계로 확인 가능한지(테스트·명령·grep·화면 문구). '잘 동작함' 같은 모호한 기준은 지적한다.",
   "- 빠진 스텝·테스트·문서, 회귀 위험, 보안(인증·비밀값·권한), 데이터 손실 위험.",
   "- **이미 된 일을 다시 만드는지(2.72.0)**: 계획 목표와 같은 기능(파일·함수·워크플로·라벨)이 저장소에 이미 있거나 `src/lib/patchnotes.ts`(있으면)에 반영돼 있으면 high로 지적한다(근거 파일·버전을 적고, 계획을 닫고 인수인계를 고치라고 쓴다).",
-  "- 구현 Claude가 할 수 없는 일(`.github/`·`scripts/orch/` 수정, push·PR 생성, 허용 안 된 명령)을 스텝에 넣었는지. 허용 명령은 `npm`·`npx`·`node`·`python3`·`ls`·`cat`·`mkdir`·`git` 일부로 시작하는 것뿐이고, 환경변수 앞붙임(`FOO=1 npm …`)·`env`·`bash -c`는 거부된다(→ package.json scripts로). 구현 AI는 웹(WebFetch·WebSearch·외부 사이트)을 못 쓴다 — 공식 페이지·외부 자료를 확인해야 하는 스텝은 high로 지적한다(2.93.3, ai-teaching #296이 이것으로 9시간 멈춤).",
+  "- 구현 Claude가 할 수 없는 일(`.github/`·`scripts/orch/` 수정, push·PR 생성, 허용 안 된 명령)을 스텝에 넣었는지. 허용 명령은 " + IMPL_BASH_ALLOWED_TEXT + "로 시작하는 것뿐이고, 환경변수 앞붙임(`FOO=1 npm …`)·`env`·`bash -c`는 거부된다(→ package.json scripts로). 구현 AI는 웹(WebFetch·WebSearch·외부 사이트)을 못 쓴다 — 공식 페이지·외부 자료를 확인해야 하는 스텝은 high로 지적한다(2.93.3, ai-teaching #296이 이것으로 9시간 멈춤).",
   "- `paths`·`needs`(병렬 실행용): 스텝 2개 이상인데 빠진 스텝이 있으면 low로 적는다(동시 실행이 안 걸림). 있으면: 같은 파일(공용 타입·설정·package.json·문서 목차 등)을 함께 바꾸는 스텝이 `needs`로 이어져 있는지, `paths`가 실제로 바뀔 파일을 다 덮는지 본다. 동시에 진행된 두 스텝이 같은 파일을 바꾸면 뒤 스텝을 다시 하게 된다.",
   "- 모델(`model`)·`auto_merge`·`max_retries` 선택이 위험도에 맞는지.",
 ];
@@ -781,7 +792,7 @@ export const PLAN_SELF_CHECK = [
   "2. **같이 바뀔 곳**: 바꾸는 함수·값·문구·화면을 Grep으로 찾아, 그것을 쓰거나 기대하는 기존 테스트(화면 테스트 fixture·금지 문구 포함)와 문서(README·매뉴얼·인수인계·`docs/architecture.json`)를 그 스텝의 `paths`·task에 넣는다. `docs/impact-map.json` 규칙의 must 문서도 그 코드를 바꾸는 같은 스텝에 넣는다. 기존 검사는 옮기더라도 약하게 만들지 않는다고 적는다.",
   "3. **완료 기준 시험**: `done_when`마다 '틀리게 구현해도 이 기준을 통과하는 방법'을 하나 떠올린다. 통과해 버리면 기준을 구체적으로 고친다(어떤 입력에 어떤 결과, 어떤 테스트가 무엇을 단언, 호출 0회, HTTP 코드, CI 잡 이름). 구현 환경에서 못 돌리는 검사는 어느 CI 잡이 확인하는지 적는다.",
   "4. **실패·경계 경우**: 스텝마다 해당하는 것(빈 입력, 읽기 실패, 일부만 실패, 다시 실행해도 같은 결과, 권한·토큰 없음, 길이·개수 상한)을 task에 정해 둔다. 입력 모양을 알아보는 일(탐지·파싱·분류·변환)은 **지원하는 경우와 지원하지 않는 경우를 목록으로 못박고** 각각 테스트 예시를 적는다 — 범위가 열려 있으면 검수가 반례를 하나씩 찾아 수정이 끝나지 않는다.",
-  `5. **구현 AI가 못 하는 것**: 셸 명령은 \`npm\`·\`npx\`·\`node\`·\`python3\`·\`python\`·\`ls\`·\`cat\`·\`mkdir\`·\`git status/diff/log/add/rm/commit\`으로 시작해야 실행된다. ${PLAN_OFFLIST_TEXT}, \`cd\`, 파이프(\`|\`)·\`&&\` 잇기, 환경변수 앞붙임(\`FOO=1 npm …\`)·\`env\`·\`bash -c\`는 거부된다 — task·done_when에서 이런 명령을 실행하라고 쓰지 말고, 테스트 단언·\`node -e\`·\`python3 -c\`·package.json scripts(\`npm run 이름\`)로 쓴다. \`.github/\`·\`scripts/orch/\`·\`.claude/\` 아래는 고칠 수 없다. 구현 AI는 계획 Issue 본문을 받지 않으니 '계획 본문 참조' 대신 내용을 task에 직접 쓴다. 구현 AI는 웹(WebFetch·WebSearch)을 못 쓴다 — 공식 페이지·외부 자료 확인이 필요하면 그 값을 task에 직접 적거나(출처와 함께) 사람 몫(.orch/HUMAN_TODO.md)으로 뺀다.`,
+  `5. **구현 AI가 못 하는 것**: 셸 명령은 ${IMPL_BASH_ALLOWED_TEXT}으로 시작해야 실행된다. ${PLAN_OFFLIST_TEXT}는 거부되고, 파이프(\`|\`)·\`&&\`로 이으면 조각 하나라도 목록 밖이면 통째로 거부된다. 환경변수 앞붙임(\`FOO=1 npm …\`)·\`env\`·\`bash -c\`는 거부된다 — task·done_when에서 이런 명령을 실행하라고 쓰지 말고, 테스트 단언·\`node -e\`·\`python3 -c\`·package.json scripts(\`npm run 이름\`)로 쓴다. \`.github/\`·\`scripts/orch/\`·\`.claude/\` 아래는 고칠 수 없다. 구현 AI는 계획 Issue 본문을 받지 않으니 '계획 본문 참조' 대신 내용을 task에 직접 쓴다. 구현 AI는 웹(WebFetch·WebSearch)을 못 쓴다 — 공식 페이지·외부 자료 확인이 필요하면 그 값을 task에 직접 적거나(출처와 함께) 사람 몫(.orch/HUMAN_TODO.md)으로 뺀다.`,
   "6. **스텝 구성**: 모든 스텝에 `paths`·`needs`를 적고, 같은 파일을 바꾸는 스텝은 `needs`로 잇는다. 데이터·화면·문서를 한 스텝에 다 몰지 않는다.",
 ];
 
@@ -810,7 +821,7 @@ export const IMPL_TESTS = "- 테스트: 작업 중에는 바꾼 코드와 관련
  * 2.79.0: 허용 명령도 허용 밖 명령과 이어 붙이면 통째로 거부된다(`cd web && npm test`, `node x | tail`, `mkdir -p a && cp …`).
  * 2026-12-11 스텝 PR 10개에서 15건, 거부마다 AI가 한 턴을 버리고 다시 시도했다. 재발 방지: core.test(규칙 문구), tools.test(막힌 모양 기록).
  */
-export const IMPL_SHELL_ONE = "- 셸 명령은 한 번에 하나만 실행한다. `cd`·`&&`·`;`·파이프(`|`)로 허용 밖 명령(`cd`·`head`·`tail`·`grep`·`cp`·`echo` 등)을 이어 붙이면 앞 명령이 허용돼도 통째로 거부된다. 저장소 맨 위에서 경로를 붙여 실행하고(`npm --prefix web test`, `node web/x.js`), 파일 보기는 Read, 찾기는 Grep·Glob, 복사는 Read 뒤 Write 도구를 쓴다. 출력이 길면 자르지 말고 그대로 읽는다.";
+export const IMPL_SHELL_ONE = `- 셸 명령은 허용 목록(${IMPL_BASH_ALLOWED_TEXT})으로만 실행된다. \`&&\`·\`;\`·파이프(\`|\`)로 이으면 조각 하나라도 목록 밖(\`cp\`·\`rm\`·\`mv\`·\`sed\`·\`find\`·\`git checkout\` 등)이면 앞 명령이 허용돼도 통째로 거부된다. 되도록 저장소 맨 위에서 경로를 붙여 실행하고(\`npm --prefix web test\`, \`node web/x.js\`), 파일 보기는 Read, 찾기는 Grep·Glob, 복사는 Read 뒤 Write 도구를 쓴다. 출력이 길면 자르지 말고 그대로 읽는다.`;
 
 /**
  * 2.79.0: 한 회차에 반례 하나씩. ai-teaching #287 Step 1은 수정 3회 x 2번(#288·#290) 모두 검수가 같은 종류(문서 파싱의 코드 블록 예시)의
