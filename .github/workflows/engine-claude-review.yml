@@ -194,9 +194,19 @@ jobs:
             ${{ steps.model.outputs.args }}
             --allowedTools "Read,Glob,Grep,Write,Task,Agent,Bash(git diff:*),Bash(git log:*),Bash(git show:*),Bash(npm test:*),Bash(npm run:*),Bash(npx tsc:*),Bash(node:*),Bash(pytest:*),Bash(python -m pytest:*),Bash(python3:*),Bash(ls:*),Bash(mkdir:*)"
       - name: Token use (step-review, 실행 요약)
+        id: tokens
         if: always() && steps.prep.outputs.skip != 'true' && inputs.reviewer != 'codex'
         continue-on-error: true
         run: node "$RUNNER_TEMP/orch/tokens.mjs" step-review "$RUNNER_TEMP/claude-execution-output.json"
+      - name: Upload token record (속도 기록용, 2.90.0)
+        if: always() && steps.tokens.outputs.artifact != ''
+        continue-on-error: true
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ steps.tokens.outputs.artifact }}
+          path: ${{ runner.temp }}/orch-tokens.json
+          retention-days: 30
+          if-no-files-found: ignore
       - name: Summarize tool use (review sub-agents)
         id: tools
         if: always() && steps.prep.outputs.skip != 'true' && inputs.reviewer != 'codex'

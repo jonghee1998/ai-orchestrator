@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import * as C from "./core.mjs";
-import { decideUnblock, applyDecision, unblockPrompt, RESUME_MARK } from "./pm-unblock.mjs";
+import { decideUnblock, applyDecision, unblockPrompt, RESUME_MARK, NARROW_RULE, NARROW_AT, pmNoteCount } from "./pm-unblock.mjs";
 
 const plan = { goal: "g", steps: [{ id: 1, title: "t1", task: "k1", done_when: ["d"] }, { id: 2, title: "t2", task: "k2", done_when: ["d"] }] };
 const OWN = { login: "o", id: 7, type: "User" };
@@ -48,6 +48,22 @@ test("applyDecision: appends [PM 지시] to existing steps only; human passes th
   const withNull = { ...plan, model: null, steps: plan.steps.map((s) => ({ ...s, model: null })) };
   assert.equal(applyDecision(withNull, JSON.stringify({ action: "resume", cause: "c", notes: [{ step: 1, text: "x" }] })).ok, true);
   assert.match(unblockPrompt({ repo: "o/r", plan, state: { step: 1, reason: "r" }, logs: "", review: "" }), /PM_DECISION\.json/);
+});
+
+test("2.93.3 끝없는 반례: 요구를 더하지 말고 범위를 좁히라는 지시, 지시가 쌓였으면 경고", () => {
+  const mk = (task) => ({ goal: "g", steps: [{ id: 2, title: "t", task, done_when: ["d"], stop_if: [], paths: [], needs: [] }] });
+  const base = unblockPrompt({ repo: "o/r", plan: mk("k"), state: { step: 2, reason: "r" }, logs: "", review: "" });
+  assert.ok(base.includes(NARROW_RULE));
+  assert.doesNotMatch(base, /이미 \[PM 지시\]가/);
+  assert.equal(pmNoteCount("a [PM 지시] b [PM 지시] c"), 2);
+  assert.equal(pmNoteCount(undefined), 0);
+  const many = unblockPrompt({ repo: "o/r", plan: mk("k [PM 지시] a [PM 지시] b"), state: { step: 2, reason: "r" }, logs: "", review: "" });
+  assert.match(many, /Step 2에는 이미 \[PM 지시\]가 2개/);
+  assert.match(many, /human/);
+  assert.ok(NARROW_AT <= 2, "퀀트 #489는 지시 3개째에도 요구를 더했다");
+  // 다른 스텝의 지시는 세지 않는다
+  const other = { goal: "g", steps: [{ id: 1, title: "a", task: "[PM 지시] x [PM 지시] y", done_when: ["d"], stop_if: [], paths: [], needs: [] }, { id: 2, title: "b", task: "k", done_when: ["d"], stop_if: [], paths: [], needs: [] }] };
+  assert.doesNotMatch(unblockPrompt({ repo: "o/r", plan: other, state: { step: 2, reason: "r" }, logs: "", review: "" }), /이미 \[PM 지시\]가/);
 });
 
 test("2.30.0 isTrustedAuthor/trustedOnly: 소유자·Actions 봇·Codex 봇만", () => {

@@ -140,7 +140,7 @@ test("2.79.0 막힌 Bash 명령은 이어 붙인 모양까지 남긴다(값·경
     ["git -C some/secretPath show HEAD", "git show"],
     ["git --no-pager log -1", "git log"],
     ["node -e \"a|b; c&&d\"", "node"],
-    ["cat > notes.md <<'EOF'\nx | y && z\nEOF", "cat"],
+    ["cat > notes.md <<'EOF'\nx | y && z\nEOF", "cat[>파일]"],
     ["grep -rn secretValue src/", "grep"],
     ["FOO=1 npm test", "환경변수 앞붙임"],
     ["npm test &&", "npm"],
@@ -220,4 +220,24 @@ test("2.87.0 화면 열기는 실행만 센다: heredoc으로 스크립트를 �
   }
   const installOnly = summarizeTools([{ type: "assistant", message: { content: [u("i", "Bash", { command: "npx playwright install --with-deps chromium" })] } }, r("i")]);
   assert.equal(installOnly.screen, 0, "설치만 하면 0 → 화면 확인 경고가 붙음");
+});
+
+test("2.94.0 허용 명령인데 막힌 이유를 표시로 남긴다(파일로 보냄·명령 안 명령·저장소 밖 경로), 값·경로는 빼고", async () => {
+  const { bashShape } = await import("./tools.mjs");
+  const cases = [
+    ["cat > secretNotes.md <<'EOF'\nz\nEOF", "cat[>파일]"],
+    ["python3 x.py >> out.log", "python3[>파일]"],
+    ["node a.js 2>&1 | tail -20", "node|tail"],
+    ["node x.js > /dev/null", "node"],
+    ["npm test 2>/dev/null", "npm"],
+    ["cat /etc/secretFile", "cat[밖 경로]"],
+    ["cat ../secretRepo/a", "cat[밖 경로]"],
+    ["mkdir -p /tmp/w && cat > /tmp/w/a <<EOF\nz\nEOF", "mkdir&&cat[>파일,밖 경로]"],
+    ["node -e \"$(cat secretA)\"", "node[$()]"],
+    ["echo '$(x)'", "echo"],
+    ["git diff HEAD~1", "git diff"],
+    ["grep -rn x src", "grep"],
+  ];
+  for (const [cmd, want] of cases) assert.equal(bashShape(cmd), want, cmd);
+  assert.doesNotMatch(cases.map(([c]) => bashShape(c)).join(" "), /secret|tmp|etc|out\.log/);
 });

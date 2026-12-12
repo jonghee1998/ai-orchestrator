@@ -158,9 +158,19 @@ jobs:
             ${{ steps.model.outputs.args }}
             --allowedTools "Read,Glob,Grep,Write,Bash(ls:*),Bash(git log:*),Bash(mkdir:*)"
       - name: Token use (idea-review, 실행 요약)
+        id: tokens
         if: always() && steps.prep.outputs.skip == 'false'
         continue-on-error: true
         run: node scripts/orch/tokens.mjs idea-review "$RUNNER_TEMP/claude-execution-output.json"
+      - name: Upload token record (속도 기록용, 2.90.0)
+        if: always() && steps.tokens.outputs.artifact != ''
+        continue-on-error: true
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ steps.tokens.outputs.artifact }}
+          path: ${{ runner.temp }}/orch-tokens.json
+          retention-days: 30
+          if-no-files-found: ignore
 
       - name: Post opinion
         if: always() && steps.prep.outputs.skip == 'false'

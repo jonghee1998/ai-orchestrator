@@ -1,6 +1,8 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import * as C from "./core.mjs";
+import fs from "node:fs";
+import { TIMERS } from "./reconcile.mjs";
 
 const SHA = "a".repeat(40);
 const SHA2 = "b".repeat(40);
@@ -403,6 +405,23 @@ test("lintPlan: a step that points at the plan Issue body is flagged (the implem
   assert.match(f[0].body, /자기 스텝 지시만/);
 });
 
+test("2.92.1 lintPlan: a long quote of existing file text is not a plan-body reference; short labels and plain refs still are", () => {
+  // 시험장 #194: README 문단을 위치로 옮겨 적은 스텝이 걸려 '수정 필요'가 됐다.
+  const quoted = C.lintPlan({ steps: [{ id: 1, task: "README.md 의 '상태는 계획 Issue 본문 끝의…' 문단(70줄) 다음에 새 절을 넣는다" }] });
+  assert.equal(quoted.length, 0);
+  for (const q of ['"상태는 계획 Issue 본문 끝의 마커에 저장됩니다"', "`상태는 계획 Issue 본문 끝의 마커에 저장됩니다`", "“상태는 계획 Issue 본문 끝의 마커에 저장됩니다”"]) {
+    assert.equal(C.lintPlan({ steps: [{ id: 1, task: `README 의 ${q} 문장 아래에 넣는다` }] }).length, 0, q);
+  }
+  // 그대로 잡는 것: 따옴표 밖 참조, 짧은 이름표 따옴표
+  assert.equal(C.lintPlan({ steps: [{ id: 1, task: "Issue 본문의 표대로 만든다" }] }).length, 1);
+  assert.equal(C.lintPlan({ steps: [{ id: 1, task: "'계획 본문' 참조" }] }).length, 1);
+  assert.equal(C.lintPlan({ steps: [{ id: 1, task: "계획 본문의 '확정 구성'대로 만든다, 'README 문단을 그대로 옮긴 아주 긴 글'" }] }).length, 1);
+  assert.equal(C.stripLongQuotes("a '짧은 글' b"), "a '짧은 글' b");
+  // PR #580 Codex: 짧은 따옴표 두 개 사이의 따옴표 밖 참조를 지워 버리면 안 된다
+  assert.equal(C.lintPlan({ steps: [{ id: 1, task: "'src/a.ts'를 수정하여 계획 본문에 적힌 요구사항을 구현하고 'src/b.ts'도 갱신한다" }] }).length, 1);
+  assert.equal(C.lintPlan({ steps: [{ id: 1, task: "`a.ts` 와 계획 본문의 표와 `b.ts`" }] }).length, 1);
+});
+
 test("mergePrompt: lists conflicted files, keeps both sides, forbids merge/commit commands", () => {
   const p = C.mergePrompt({ goal: "목표", steps: [{ id: 1, title: "t", task: "x" }] }, 1, ["scripts/screens/run.mjs", "docs/architecture.json"]);
   assert.match(p, /scripts\/screens\/run\.mjs/);
@@ -607,6 +626,22 @@ test("2.79.0 반례 하나씩 회차 줄이기: 수정 프롬프트는 같은 �
   assert.match(C.REVIEW_ALL, /모두 findings/);
 });
 
+test("2.93.3 구현 AI는 웹을 못 쓴다: 계획 감사·스스로 점검에 적힘 (ai-teaching #296)", () => {
+  assert.ok(C.PLAN_AUDIT_CRITERIA.some((l) => /웹/.test(l) && /WebFetch/.test(l) && /high/.test(l)));
+  assert.ok(C.PLAN_SELF_CHECK.some((l) => /웹/.test(l) && /HUMAN_TODO/.test(l)));
+  assert.match(C.planSelfCheckBlock().join("\n"), /웹\(WebFetch/);
+});
+
+test("2.93.3 검수자는 스텝 task가 정한 검사 범위를 지킨다 (퀀트 #489 끝없는 반례)", () => {
+  const plan = { goal: "g", steps: [{ id: 1, title: "t", task: "x 범위 밖: FD 복제", done_when: ["npm test 통과"], stop_if: [], paths: [], needs: [] }] };
+  for (const p of [C.reviewPrompt(plan, 1, "origin/main"), C.reviewPrompt(plan, 1, "origin/main", { reviewer: "codex" }), C.recheckPrompt(plan, [1], "origin/main")]) {
+    assert.ok(p.includes(C.REVIEW_SCOPE));
+    assert.ok(p.indexOf(C.REVIEW_SCOPE) > p.indexOf(C.REVIEW_ALL), "'모두 적기' 다음에 범위 제한이 와야 함");
+  }
+  assert.match(C.REVIEW_SCOPE, /범위 밖/);
+  assert.match(C.REVIEW_SCOPE, /FAIL/);
+});
+
 test("2.61.0 검수자는 전체 npm test를 다시 돌리지 않고 관련 테스트만 (CI가 전체를 확인)", () => {
   const plan = { goal: "g", steps: [{ id: 1, title: "t", task: "x", done_when: ["npm test 통과"], stop_if: [], paths: [], needs: [] }] };
   for (const p of [C.reviewPrompt(plan, 1, "origin/main"), C.reviewPrompt(plan, 1, "origin/main", { reviewer: "codex" }), C.recheckPrompt(plan, [1], "origin/main")]) {
@@ -664,12 +699,12 @@ test("구현 지시가 .claude/는 읽기만 된다고 알린다 (2.75.0)", () =
   assert.match(p, /`\.claude\/` 아래 파일\(스킬·설정\)은 읽기만 된다/);
 });
 
-test("lintPlan: 허용 목록 밖 명령(grep·git rev-parse·pytest 등)을 잡는다 (2.76.0)", () => {
+test("lintPlan: 허용 목록 밖 명령(sed·git rev-parse·pytest 등)을 잡는다 (2.76.0, 2.94.0에 grep·head·tail·wc·echo는 허용으로)", () => {
   const plan = (task, done_when) => ({ steps: [{ id: 1, task, done_when }] });
   // 실제 계획에서 가져온 끝 조건(감사를 통과해 그대로 실행까지 간 것들)
   for (const d of [
-    "grep -n 'ecos_check' docs/DATA_SOURCES.md 가 한 줄 이상 나온다",          // 퀀트 #410
-    "grep -F 'sql.query(MACRO_FRESH_SQL, [today])' lib/status.ts",           // 퀀트 #408
+    "sed -n '1,5p' docs/DATA_SOURCES.md 가 한 줄 이상 나온다",
+    "rg -F 'sql.query(MACRO_FRESH_SQL, [today])' lib/status.ts",
     "`git rev-parse HEAD`를 기준점으로 적는다",                                 // 퀀트 #394
     "git merge-base HEAD origin/main 결과가 main과 같다",                        // 허브 #422
     "pytest tests/test_live_judge.py 통과",                                    // 퀀트 #372
@@ -680,7 +715,9 @@ test("lintPlan: 허용 목록 밖 명령(grep·git rev-parse·pytest 등)을 잡
     assert.match(f[0].body, /허용 명령이 아니라/);
   }
   // 허용 명령·설명 속 이름은 그대로
-  for (const d of ["`npm test` 통과", "`node -e \"x\"` 결과 0", "`python3 -m pytest -q` 통과", "`git diff --stat`에 page.tsx만", "grep 대신 node로 확인한다", "`grep`은 쓰지 않는다", "git 기록에 남는다", "sed 없이 고친다", "head 10줄이 같다"]) {
+  for (const d of ["`npm test` 통과", "`node -e \"x\"` 결과 0", "`python3 -m pytest -q` 통과", "`git diff --stat`에 page.tsx만", "grep 대신 node로 확인한다", "`grep`은 쓰지 않는다", "git 기록에 남는다", "sed 없이 고친다", "head 10줄이 같다",
+    // 2.94.0: 허용으로 바뀐 읽기·출력 명령(퀀트 #410·#408의 grep 끝 조건은 이제 실행된다)
+    "grep -n 'ecos_check' docs/DATA_SOURCES.md 가 한 줄 이상 나온다", "`grep -rn TODO src` 결과가 없다", "`tail -5 out.log`에 PASS", "`wc -l data.csv`가 101", "`echo ok` 출력"]) {
     assert.equal(C.lintPlan(plan("x", [d])).length, 0, d);
   }
   // 금지·바꾸기 문맥은 실행 요청이 아니다(#536 검수 지적)
@@ -689,7 +726,7 @@ test("lintPlan: 허용 목록 밖 명령(grep·git rev-parse·pytest 등)을 잡
     "`git fetch`는 실행하지 않는다",
     "`git push`를 하지 않는다",
     "`rm -rf node_modules` 금지",
-    "`grep -r foo src` 대신 node -e로 확인한다",
+    "`sed -i s/a/b/ src` 대신 node -e로 확인한다",
     "금지: `git push origin main`",
     "git push 하지 않는다",
     // 파일에 명령 문자열을 써넣는 단계(#536 검수 2차)
@@ -701,10 +738,10 @@ test("lintPlan: 허용 목록 밖 명령(grep·git rev-parse·pytest 등)을 잡
     assert.equal(C.lintPlan(plan("x", [d])).length, 0, d);
   }
   // 그 밖의 절·조사는 여전히 실행 요청
-  for (const d of ["`grep -r foo src` 결과가 없다", "`grep -rn TODO src`로 찾아 바꾼다", "`git rev-parse HEAD`를 기준점으로 적는다", "src에서 `grep -rn TODO src`로 찾아 적는다", "`pytest -q`를 실행해 통과, `git push`는 하지 않는다"]) {
+  for (const d of ["`rg foo src` 결과가 없다", "`find src -name x`로 찾아 바꾼다", "`git rev-parse HEAD`를 기준점으로 적는다", "src에서 `rg -n TODO src`로 찾아 적는다", "`pytest -q`를 실행해 통과, `git push`는 하지 않는다"]) {
     assert.equal(C.lintPlan(plan("x", [d])).length, 1, d);
   }
-  assert.equal(C.lintPlan(plan("`grep -rn foo src`로 찾은 뒤 고친다", ["ok"])).length, 1, "task 속 코드 표시도");
+  assert.equal(C.lintPlan(plan("`rg -n foo src`로 찾은 뒤 고친다", ["ok"])).length, 1, "task 속 코드 표시도");
   // 환경변수 앞붙임 지적과 겹치면 하나만
   assert.equal(C.lintPlan(plan("x", ["A=1 npm test 와 `grep -n x y`"])).length, 1);
 });
@@ -739,4 +776,178 @@ test("resolvePatchNotes (2.81.0): diff3 markers give the same result as the defa
   assert.equal(C.resolvePatchNotes(file(["<<<<<<< HEAD", e("1.13.0"), "||||||| b", "=======", e("1.12.1"), ">>>>>>> m"])), file([e("1.13.0"), e("1.12.1")]));
   const prFill = file(["<<<<<<< HEAD", e("1.13.1", 255), "||||||| b", e("1.13.1"), "=======", e("1.13.1"), ">>>>>>> m"]);
   assert.equal(C.resolvePatchNotes(prFill), file([e("1.13.1", 255)]), "base entry ignored, not duplicated");
+});
+
+// 2.91.0: 계획 쓰는 AI도 감사 기준을 먼저 본다. 지난 12일 계획 95%가 첫 감사에서 '고쳐 와'를 받았고, 지적의 61%는 쓰는 쪽에서 막을 수 있었다.
+test("planSelfCheck (2.91.0): 감사·계획 쓰기·고치기 프롬프트가 같은 감사 기준을 모두 담고, 감사 기준은 약해지지 않는다", async () => {
+  const { reviewPrompt } = await import("./plan-review.mjs");
+  const { claudePrompt } = await import("./plan-next.mjs");
+  const { revisePrompt } = await import("./plan-revise.mjs");
+  const plan = { goal: "g", steps: [{ id: 1, title: "t", task: "x", done_when: ["`npm test` 통과"], stop_if: [], paths: ["src/a.ts"], needs: [] }] };
+  const audit = reviewPrompt({ plan, round: 1, previous: null, reviewer: "claude" });
+  const write = claudePrompt({ repo: "o/r", facts: "" });
+  const revise = revisePrompt({ plan, review: { round: 1, findings: [{ step: 1, severity: "medium", body: "b" }] }, final: false });
+  assert.ok(C.PLAN_AUDIT_CRITERIA.length >= 8);
+  for (const line of C.PLAN_AUDIT_CRITERIA) {
+    assert.ok(audit.includes(line), `감사 프롬프트에 빠짐: ${line.slice(0, 40)}`);
+    assert.ok(write.includes(line), `계획 쓰기 프롬프트에 빠짐: ${line.slice(0, 40)}`);
+    assert.ok(revise.includes(line), `계획 고치기 프롬프트에 빠짐: ${line.slice(0, 40)}`);
+  }
+  assert.match(audit, /high\/medium 지적이 하나라도 있으면 REVISE/);   // 통과 기준 그대로
+  for (const p of [write, revise]) {
+    assert.match(p, /## 내기 전에 스스로 점검 \(필수\)/);
+    for (const item of C.PLAN_SELF_CHECK) assert.ok(p.includes(item));
+    assert.ok(p.indexOf("## 내기 전에 스스로 점검") < p.indexOf("## 결과"), "점검은 결과 쓰기 앞에");
+  }
+  assert.doesNotMatch(audit, /내기 전에 스스로 점검/);   // 감사자에게는 쓰는 쪽 점검을 주지 않는다(감사는 따로 본다)
+  assert.match(revise, /같은 종류는 계획 전체에서/);
+});
+
+test("planSelfCheck (2.91.0): 점검표의 '안 되는 명령'은 lintPlan이 실제로 잡는 목록과 같다", () => {
+  const plan = (dw) => ({ goal: "g", steps: [{ id: 1, title: "t", task: "x", done_when: [dw], stop_if: [] }] });
+  const tools = [...C.PLAN_OFFLIST_TEXT.matchAll(/`([^`]+)`/g)].map((m) => m[1]);
+  const [gitPart] = tools.filter((t) => t.startsWith("git "));
+  const names = [...tools.filter((t) => !t.startsWith("git ")), ...gitPart.slice(4).split("/").map((x) => `git ${x}`)];
+  assert.ok(names.length > 30);
+  for (const n of names) assert.equal(C.lintPlan(plan(`\`${n} x\` 실행 결과가 0`)).length, 1, `lintPlan이 못 잡음: ${n}`);
+  for (const ok of ["npm test", "npx tsc --noEmit", "node -e 1", "python3 -m pytest -q", "git diff --stat"]) {
+    assert.ok(!C.PLAN_SELF_CHECK.join("\n").includes(`\`${ok}\`는 거부`));
+    assert.equal(C.lintPlan(plan(`\`${ok}\` 통과`)).length, 0, ok);
+  }
+  for (const must of ["sed", "find", "cp", "rm", "mv", "git fetch", "git show", "git checkout"]) assert.ok(names.includes(must), must);
+  for (const now of C.IMPL_BASH_ALLOWED) assert.ok(!names.includes(now), `허용 명령이 거부 목록에: ${now}`);
+});
+
+// 2.92.0: 검수 기억 + 구현자 스스로 검수. 스텝 PR FAIL 101번 중 44번이 같은 PR에서 이어진 FAIL, 허브 #506은 PASS 4번이 같은 문제를 놓침.
+test("previousFailFindings (2.92.0): 믿을 수 있는 앞선 커밋 FAIL 지적만, 최근 것부터, 같은 글은 한 번", () => {
+  const ACT = C.ACTIONS_BOT;
+  const c = (sha, verdict, findings, at, user = ACT) => ({ user, created_at: at, body: C.claudeReviewComment({ sha, verdict, summary: "s", findings, runUrl: "u" }) });
+  const comments = [
+    c(SHA, "FAIL", [{ path: "a.mjs", line: 1, body: "옛 지적" }, { path: "b.mjs", body: "겹침" }], "2026-12-12T01:00:00Z"),
+    c(SHA2, "FAIL", [{ path: "b.mjs", body: "겹침" }, { path: "c.mjs", line: 9, body: "새 지적" }], "2026-12-12T02:00:00Z"),
+    c(SHA2, "PASS", [], "2026-12-12T02:30:00Z"),
+    c("c".repeat(40), "FAIL", [{ path: "d.mjs", body: "지금 커밋" }], "2026-12-12T03:00:00Z"),
+    c(SHA, "FAIL", [{ path: "e.mjs", body: "아무나 쓴 표시" }], "2026-12-12T04:00:00Z", { login: "x", id: 1, type: "User" }),
+  ];
+  const got = C.previousFailFindings(comments, "c".repeat(40));
+  assert.deepEqual(got.map((f) => f.body), ["겹침", "새 지적", "옛 지적"]);
+  assert.equal(got[1].sha, SHA2.slice(0, 7));
+  assert.equal(got[1].line, 9);
+  assert.equal(C.previousFailFindings(comments, "c".repeat(40), 1).length, 1);
+  assert.deepEqual(C.previousFailFindings([], SHA), []);
+});
+
+test("reviewPrompt (2.92.0): 지난 지적이 있으면 먼저 확인하게 하고, 없으면 전과 같다", () => {
+  const plan = { goal: "g", steps: [{ id: 1, title: "t", task: "x", done_when: ["d"], stop_if: [] }] };
+  const prev = [{ sha: "abcdef1", path: "src/a.mjs", line: 3, body: "빈 입력에서 터짐" }];
+  for (const reviewer of ["claude", "codex"]) {
+    const p = C.reviewPrompt(plan, 1, "origin/main", { reviewer, previous: prev });
+    assert.match(p, /## 지난 검수 지적[\s\S]*\(커밋 abcdef1\) `src\/a\.mjs:3` — 빈 입력에서 터짐/);
+    assert.ok(p.includes(C.REVIEW_MEMORY));
+    assert.ok(p.indexOf("## 지난 검수 지적") < p.indexOf("## 검수 방법"));
+    const none = C.reviewPrompt(plan, 1, "origin/main", { reviewer });
+    assert.doesNotMatch(none, /지난 검수 지적|지난 지적 먼저/);
+    assert.ok(none.includes(C.REVIEW_ALL));   // 검수 기준은 그대로
+    assert.match(none, /테스트가 기준을 실제로 검증하는지도 본다/);
+  }
+});
+
+test("IMPL_SELF_REVIEW (2.92.0): 구현·수정 지시가 검수 기준과 같은 눈으로 스스로 보고, 새 테스트를 일부러 틀려 확인하게 한다", () => {
+  const plan = { goal: "g", steps: [{ id: 1, title: "t", task: "x", done_when: ["d"], stop_if: [] }] };
+  const impl = C.implementPrompt(plan, 1);
+  const fix = C.fixPrompt(plan, 1, { round: 1, maxRetries: 2, findings: [{ path: "a", body: "b" }] });
+  for (const p of [impl, fix]) assert.ok(p.includes(C.IMPL_SELF_REVIEW));
+  // 검수자가 보는 항목(reviewPrompt)이 스스로 검수에도 모두 있다
+  for (const k of ["done_when", "버그", "경계", "보안", "범위 밖", "일부러 틀리게", "실패하는지"]) assert.ok(C.IMPL_SELF_REVIEW.includes(k), k);
+});
+
+test("2.93.0: final-review fix prompt is run-wide (no 'Step N only'), lists every step and the findings; the re-check names the fixed findings", () => {
+  const plan = { goal: "목표", steps: [{ id: 1, title: "API", task: "a", done_when: ["x"] }, { id: 2, title: "문서", task: "b", done_when: ["y"] }] };
+  const p = C.finalReviewFixPrompt(plan, { findings: [{ path: "src/api.mjs", line: 4, body: "빈 입력에서 틀림" }], reviewBodies: ["요약"] });
+  assert.doesNotMatch(p, /이 지시의 Step \d+만 구현한다/);
+  assert.match(p, /Step 1\. API[\s\S]*Step 2\. 문서/);
+  assert.match(p, /src\/api\.mjs:4.*빈 입력에서 틀림/);
+  assert.match(p, /앞 스텝 포함/);
+  assert.match(p, /BLOCKED\.md/, "the stop rule stays (for real out-of-plan changes)");
+  const r = C.recheckPrompt(plan, [1, 2], "origin/main", { finalReview: [{ path: "src/api.mjs", line: 4, body: "빈 입력에서 틀림" }] });
+  assert.match(r, /## 고친 최종 PR 지적[\s\S]*src\/api\.mjs:4/);
+  assert.doesNotMatch(r, /임시 통과/);
+  assert.match(C.recheckPrompt(plan, [1], "origin/main"), /임시 통과/, "the provisional re-check is unchanged");
+});
+
+test("2.93.2 codexAppRunning: Codex 앱 검수가 이 head에서 도는 동안(상태 표식 진행 중·👀·PR 연 직후) 기다리고, 15분이 지나면 기다리지 않음 (시험장 최종 PR #222)", () => {
+  const T = Date.parse("2026-12-12T10:42:27Z");   // #222가 합쳐진 시각: 앱 P2는 10:43:30에 옴
+  const iso = (min) => new Date(T - min * 60000).toISOString();
+  const CX = { login: C.CODEX_BOT.login, id: C.CODEX_BOT.id, type: "Bot" };
+  const pending = [codex(marker(SHA, "in_progress", false), iso(1))];
+  const r = C.codexAppRunning({ comments: pending, head: SHA, nowMs: T });
+  assert.equal(r.wait, true, "앱 상태 표식이 이 head에서 진행 중 → 기다림");
+  assert.equal(C.codexVerdict(pending, SHA).at, iso(1), "pending도 시각을 돌려줌(기다림 상한 계산)");
+  assert.deepEqual(C.codexAppRunning({ comments: [codex(marker(SHA, "in_progress", false), iso(TIMERS.codexAppWaitMin + 1))], head: SHA, nowMs: T }).wait, false, "15분 넘게 진행 중 → 기다리지 않음");
+  assert.equal(C.codexAppRunning({ comments: [codex(marker(SHA, "in_progress", false), iso(TIMERS.codexAppWaitMin + 1))], head: SHA, nowMs: T }).ranOut, true);
+  assert.equal(C.codexAppRunning({ comments: [codex(marker(SHA, "completed", false), iso(1))], head: SHA, nowMs: T }).wait, false, "끝났으면 기다리지 않음");
+  assert.equal(C.codexAppRunning({ comments: [codex(marker(SHA, "completed", true), iso(1))], head: SHA, nowMs: T }).wait, false, "지적은 다른 곳(finalReviewFinding)이 봄");
+  assert.equal(C.codexAppRunning({ comments: [codex(marker(SHA2, "in_progress", false), iso(1))], head: SHA, nowMs: T }).wait, false, "옛 커밋의 진행 중은 이 head와 무관");
+  // 👀 반응(앱이 검수하는 동안만 붙임)
+  const eyes = [{ user: CX, content: "eyes", created_at: iso(2) }];
+  assert.equal(C.codexAppRunning({ comments: [], reactions: eyes, head: SHA, nowMs: T }).wait, true, "👀 → 기다림");
+  assert.equal(C.codexAppRunning({ comments: [], reactions: [{ ...eyes[0], user: { login: "someone", id: 9, type: "User" } }], head: SHA, nowMs: T }).wait, false, "다른 사람의 👀는 무시");
+  assert.equal(C.codexAppRunning({ comments: [], reactions: [{ ...eyes[0], content: "+1" }], head: SHA, nowMs: T }).wait, false, "👍는 끝난 표시");
+  // 앱이 이 PR에 아직 아무것도 안 남겼지만 이 run의 스텝 PR은 검수해 왔음 → PR이 열린 지 얼마 안 됐으면 기다림
+  assert.equal(C.codexAppRunning({ comments: [], head: SHA, prCreatedAt: iso(1), appActive: true, nowMs: T }).wait, true);
+  assert.equal(C.codexAppRunning({ comments: [], head: SHA, prCreatedAt: iso(1), appActive: false, nowMs: T }).wait, false, "앱을 안 쓰는 저장소는 기다리지 않음");
+  assert.equal(C.codexAppRunning({ comments: [], head: SHA, prCreatedAt: iso(TIMERS.codexAppWaitMin + 1), appActive: true, nowMs: T }).wait, false, "15분 지나면 그냥 진행");
+  assert.equal(C.codexAppRunning({ comments: [codex(marker(SHA2, "completed", false), iso(1))], head: SHA, prCreatedAt: iso(1), appActive: true, nowMs: T }).wait, false, "앱이 이 PR의 옛 커밋을 이미 봤으면(새 커밋은 앱이 스스로 안 봄) 기다리지 않음");
+});
+
+test("2.93.2 Codex 로그인 없음: 직접 검수 ERROR 요약에서 알아보고, 저장소 메모에 '로그인 없음'으로 남겨 창 동안 Codex를 건너뜀 (시험장 #216)", () => {
+  assert.equal(C.codexLoginMissing("검수 결과 파일이 없거나 형식이 잘못되었습니다 (Codex: Codex 로그인 없음)."), true);
+  assert.equal(C.codexLoginMissing("검수 결과 파일이 없거나 형식이 잘못되었습니다 (Codex: Codex 로그인 복호화 실패)."), true);
+  assert.equal(C.codexLoginMissing("검수 결과 파일이 없거나 형식이 잘못되었습니다 (Codex: Codex 실행 실패(한도 또는 오류))."), false, "한도·오류는 다른 갈래");
+  assert.equal(C.codexLoginMissing(undefined), false);
+  const T = Date.parse("2026-12-12T00:00:00Z");
+  const until = "2026-12-12T03:00:00.000Z";
+  const desc = C.codexLimitDesc(until, "login");
+  assert.ok(desc.length <= 100, "GitHub 라벨 설명은 100자 이하");
+  assert.equal(C.codexLimitMemo({ description: desc }, T), until, "같은 메모 라벨이라 계획 감사·PM PR도 Codex를 건너뜀");
+  assert.equal(C.codexMemoWhy({ description: desc }), "login");
+  assert.equal(C.codexMemoWhy({ description: C.codexLimitDesc(until) }), "limit");
+  assert.equal(C.withRepoLimit({}, until, T, "login").codexLimitWhy, "login");
+  assert.equal(C.withRepoLimit({}, until, T).codexLimitWhy, undefined);
+  assert.equal(C.codexLimited(C.withRepoLimit({}, until, T, "login"), T), true);
+  assert.equal(C.pickImpl(C.withRepoLimit({ claudeLimitedUntil: until }, until, T, "login"), { codex: true, codexDev: true }, T), "claude", "로그인이 없으면 Codex가 구현을 넘겨받지도 않음");
+  assert.ok(TIMERS.codexNoLoginMin >= 60 && TIMERS.codexNoLoginMin <= 24 * 60, "창이 지나면 다시 Codex를 시도");
+});
+
+test("2.93.2 reviewFindings: 엔진 검수(Claude 대체)가 PASS여도 같은 head의 Codex 앱 인라인 지적은 수정 지시에 들어감 (시험장 #219)", () => {
+  const CX = { login: C.CODEX_BOT.login, id: C.CODEX_BOT.id, type: "Bot" };
+  const ACT = { login: "github-actions[bot]", id: 41898282, type: "Bot" };
+  const p2 = { user: CX, commit_id: SHA, original_commit_id: SHA, path: "replay/ai-teaching-287/tests/content-check.test.mjs", line: 222, body: "P2 Decouple diagnostic tests from current lesson counts and titles" };
+  const pass = { user: ACT, body: C.claudeReviewComment({ sha: SHA, verdict: "PASS", summary: "ok", findings: [], runUrl: "u", reviewer: "claude" }), created_at: "2026-12-12T10:32:36Z", updated_at: "2026-12-12T10:32:36Z" };
+  const f = C.reviewFindings({ prComments: [p2, { ...p2, commit_id: SHA2, original_commit_id: SHA2, body: "옛 커밋" }, { ...p2, user: { login: "x", id: 2, type: "User" }, body: "가짜" }],
+    reviews: [{ user: CX, commit_id: SHA, body: "Codex Review" }], comments: [pass], head: SHA });
+  assert.deepEqual(f.inline, [{ path: p2.path, line: 222, body: p2.body }], "이 head의 앱 지적만, 다른 사람·옛 커밋은 뺌");
+  assert.deepEqual(f.reviews, ["Codex Review"]);
+  assert.match(C.fixPrompt({ goal: "g", max_retries: 3, steps: [{ id: 1, title: "t", task: "x", done_when: ["d"], stop_if: [] }] }, 1, { round: 1, maxRetries: 3, findings: f.inline, reviewBodies: f.reviews, ciFailed: [] }), /content-check\.test\.mjs:222.*P2 Decouple/);
+});
+
+test("2.94.0 허용 명령 한 곳: IMPL_BASH_ALLOWED = 구현 잡 --allowedTools, 계획 검사·프롬프트가 같은 목록을 쓴다", () => {
+  const wf = fs.readFileSync(new URL("../../.github/workflows/engine-claude-work.yml", import.meta.url), "utf8");
+  const tools = wf.match(/--allowedTools "([^"]+)"/)[1].split(",");
+  const bash = tools.filter((t) => t.startsWith("Bash(")).map((t) => t.slice(5).replace(/:\*\)$/, ""));
+  assert.deepEqual([...bash].sort(), [...C.IMPL_BASH_ALLOWED].sort(), "yml과 core.IMPL_BASH_ALLOWED가 같아야 한다");
+  for (const add of ["echo", "printf", "head", "tail", "grep", "wc", "cd"]) assert.ok(C.IMPL_BASH_ALLOWED.includes(add), add);
+  // 사람 결정(12-12): 복사·삭제·이동·갈래 바꾸기는 계속 막는다
+  for (const keep of ["cp", "rm", "mv", "git checkout", "git switch", "git reset", "git push", "sed", "find", "curl"]) {
+    assert.ok(!C.IMPL_BASH_ALLOWED.includes(keep), keep);
+    assert.ok(!tools.some((t) => t === `Bash(${keep}:*)` || t === `Bash(${keep})`), keep);
+  }
+  const plan = (dw) => ({ goal: "g", steps: [{ id: 1, title: "t", task: "x", done_when: [dw], stop_if: [] }] });
+  for (const a of C.IMPL_BASH_ALLOWED) assert.equal(C.lintPlan(plan(`\`${a} x.txt\` 결과`)).length, 0, `허용인데 계획 검사가 거름: ${a}`);
+  // 프롬프트의 '목록 밖' 예시에 허용 명령이 없다
+  const outside = C.IMPL_SHELL_ONE.split("목록 밖(")[1].split(")")[0];
+  for (const a of C.IMPL_BASH_ALLOWED) assert.ok(!outside.includes(`\`${a}\``), `목록 밖 예시에 허용 명령: ${a}`);
+  for (const a of C.IMPL_BASH_ALLOWED) assert.ok(C.IMPL_SHELL_ONE.includes(a.startsWith("git ") ? a.slice(4) : `\`${a}\``), a);
+  assert.ok(C.PLAN_SELF_CHECK[4].includes(C.IMPL_BASH_ALLOWED_TEXT));
+  assert.ok(C.PLAN_AUDIT_CRITERIA.some((x) => x.includes(C.IMPL_BASH_ALLOWED_TEXT)));
 });

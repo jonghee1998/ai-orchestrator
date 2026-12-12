@@ -48,3 +48,11 @@ jobs:
           GITHUB_TOKEN: ${{ github.token }}
           ORCH_PAUSED: ${{ vars.ORCH_PAUSED }}
         run: node scripts/health.mjs
+      - name: Speed and token record
+        # 상황판 2.90.0: 지난 24시간에 끝난 계획의 단계·상황별 시간과 Claude 토큰 사용을 [speed] Issue 댓글로 쌓는다(읽기만, AI 안 씀).
+        # 기준: docs/pm/rules.md '속도 상황 기준'·'토큰 효율'. 실패해도 건강검진은 그대로 끝남.
+        if: always()
+        continue-on-error: true
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: node scripts/speed.mjs

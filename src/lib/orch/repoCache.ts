@@ -8,7 +8,8 @@
 //     readAt 으로 그 화면이 이미 본 저장소 값보다 오래된 값을 버린다.
 //   - 다른 사용자·다른 탭의 일반 폴링은 최대 60초 늦을 수 있다.
 //   - 인스턴스 간 공유 무효화(외부 저장소)와 인스턴스 시계 차이는 범위 밖이다.
-//   - 일부 조회가 실패한 결과(complete=false)는 저장하지 않는다.
+//   - 일부 조회가 실패한 결과(complete=false)는 저장하지 않는다. ?fresh=1 읽기가 그렇게 끝나면 그보다 먼저 시작한
+//     저장 값도 지워, 다음 일반 폴링이 새로 읽게 한다(2.92.2).
 import type { RepoView } from "./model";
 import { readRepoDetailed } from "./github";
 
@@ -52,6 +53,10 @@ export async function readRepoCached(
     const cur = entries.get(repo);
     if (complete && myGen === gen && (!cur || myTicket > cur.ticket)) {
       entries.set(repo, { at: nowMs(), readAt: myReadAt, ticket: myTicket, value: view });
+    } else if (force && !complete && myGen === gen && cur && cur.ticket < myTicket) {
+      // 2.92.2: 화면은 이 새 읽기(readAt)를 이미 봤으니 그보다 오래된 저장 값은 버린다. 남겨 두면 다음 일반 폴링이
+      // 그 오래된 값을 돌려주고 화면은 그걸 버려, 최대 60초 동안 화면이 멈춘 듯 보였다.
+      entries.delete(repo);
     }
     return { view, readAt: myReadAt };
   })();
