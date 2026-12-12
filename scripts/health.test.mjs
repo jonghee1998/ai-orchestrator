@@ -240,11 +240,19 @@ test("partial status-filter failure (non-422) is a 🟡 read failure; all-ok is 
 
 test("reportBody 기준 줄: 막힌 호출 조회 1000건 한계 문장이 한 번, 8종·900자 문장 뒤·밤 문장 앞", () => {
   const S = "막힌 호출 조회는 하루 안에 갱신된 PR·댓글을 각각 최대 1000건까지만 읽어서, 그보다 많으면 일부가 빠질 수 있어요.";
+  const PREV = "권한에 막힌 호출 수는 스텝 PR에 적힌 줄만 세는데, 그 줄은 실행마다 많은 순 8종·900자까지만 적혀 실제보다 적을 수 있어요.";
   for (const res of [[], [judgeRepo({ repo: "o/a", patrol: 72 })]]) {
     const b = reportBody(res, NOW, { level: "green", notifiedDay: null });
-    assert.equal(b.split(S).length - 1, 1);
-    assert.ok(b.indexOf("8종·900자") < b.indexOf(S) && b.indexOf(S) < b.indexOf("밤(23~08시 KST)"));
     assert.equal(b, reportBody(res, NOW, { level: "green", notifiedDay: null }));
+    const bases = b.split("\n").filter((l) => l.startsWith("기준:"));
+    assert.equal(bases.length, 1);
+    const line = bases[0];
+    assert.equal(line.split(S).length - 1, 1, "기준 줄 안에 정확히 1번");
+    assert.equal(b.split(S).length - 1, 1, "보고서 전체에서도 1번");
+    assert.equal(line.split(PREV).length - 1, 1);
+    assert.ok(line.indexOf(PREV) + PREV.length <= line.indexOf(S));
+    assert.ok(line.indexOf(S) < line.indexOf("밤(23~08시 KST)"));
+    assert.ok(line.includes(PREV + " " + S + " 밤(23~08시 KST)"), "문장이 줄 안에서 바로 이어짐");
   }
 });
 
