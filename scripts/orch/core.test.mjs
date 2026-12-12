@@ -740,3 +740,42 @@ test("resolvePatchNotes (2.81.0): diff3 markers give the same result as the defa
   const prFill = file(["<<<<<<< HEAD", e("1.13.1", 255), "||||||| b", e("1.13.1"), "=======", e("1.13.1"), ">>>>>>> m"]);
   assert.equal(C.resolvePatchNotes(prFill), file([e("1.13.1", 255)]), "base entry ignored, not duplicated");
 });
+
+// 2.91.0: 계획 쓰는 AI도 감사 기준을 먼저 본다. 지난 12일 계획 95%가 첫 감사에서 '고쳐 와'를 받았고, 지적의 61%는 쓰는 쪽에서 막을 수 있었다.
+test("planSelfCheck (2.91.0): 감사·계획 쓰기·고치기 프롬프트가 같은 감사 기준을 모두 담고, 감사 기준은 약해지지 않는다", async () => {
+  const { reviewPrompt } = await import("./plan-review.mjs");
+  const { claudePrompt } = await import("./plan-next.mjs");
+  const { revisePrompt } = await import("./plan-revise.mjs");
+  const plan = { goal: "g", steps: [{ id: 1, title: "t", task: "x", done_when: ["`npm test` 통과"], stop_if: [], paths: ["src/a.ts"], needs: [] }] };
+  const audit = reviewPrompt({ plan, round: 1, previous: null, reviewer: "claude" });
+  const write = claudePrompt({ repo: "o/r", facts: "" });
+  const revise = revisePrompt({ plan, review: { round: 1, findings: [{ step: 1, severity: "medium", body: "b" }] }, final: false });
+  assert.ok(C.PLAN_AUDIT_CRITERIA.length >= 8);
+  for (const line of C.PLAN_AUDIT_CRITERIA) {
+    assert.ok(audit.includes(line), `감사 프롬프트에 빠짐: ${line.slice(0, 40)}`);
+    assert.ok(write.includes(line), `계획 쓰기 프롬프트에 빠짐: ${line.slice(0, 40)}`);
+    assert.ok(revise.includes(line), `계획 고치기 프롬프트에 빠짐: ${line.slice(0, 40)}`);
+  }
+  assert.match(audit, /high\/medium 지적이 하나라도 있으면 REVISE/);   // 통과 기준 그대로
+  for (const p of [write, revise]) {
+    assert.match(p, /## 내기 전에 스스로 점검 \(필수\)/);
+    for (const item of C.PLAN_SELF_CHECK) assert.ok(p.includes(item));
+    assert.ok(p.indexOf("## 내기 전에 스스로 점검") < p.indexOf("## 결과"), "점검은 결과 쓰기 앞에");
+  }
+  assert.doesNotMatch(audit, /내기 전에 스스로 점검/);   // 감사자에게는 쓰는 쪽 점검을 주지 않는다(감사는 따로 본다)
+  assert.match(revise, /같은 종류는 계획 전체에서/);
+});
+
+test("planSelfCheck (2.91.0): 점검표의 '안 되는 명령'은 lintPlan이 실제로 잡는 목록과 같다", () => {
+  const plan = (dw) => ({ goal: "g", steps: [{ id: 1, title: "t", task: "x", done_when: [dw], stop_if: [] }] });
+  const tools = [...C.PLAN_OFFLIST_TEXT.matchAll(/`([^`]+)`/g)].map((m) => m[1]);
+  const [gitPart] = tools.filter((t) => t.startsWith("git "));
+  const names = [...tools.filter((t) => !t.startsWith("git ")), ...gitPart.slice(4).split("/").map((x) => `git ${x}`)];
+  assert.ok(names.length > 30);
+  for (const n of names) assert.equal(C.lintPlan(plan(`\`${n} x\` 실행 결과가 0`)).length, 1, `lintPlan이 못 잡음: ${n}`);
+  for (const ok of ["npm test", "npx tsc --noEmit", "node -e 1", "python3 -m pytest -q", "git diff --stat"]) {
+    assert.ok(!C.PLAN_SELF_CHECK.join("\n").includes(`\`${ok}\`는 거부`));
+    assert.equal(C.lintPlan(plan(`\`${ok}\` 통과`)).length, 0, ok);
+  }
+  for (const must of ["grep", "sed", "find", "head", "tail", "git fetch", "git show"]) assert.ok(names.includes(must), must);
+});
