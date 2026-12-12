@@ -98,7 +98,9 @@
       "ui": true,
       "requiredChecks": [
         "test",
-        "pii"
+        "pii",
+        "screens",
+        "db"
       ],
       "connection": {
         "run": "#15 → PR #17 반영 (2026-12-04)",

@@ -486,3 +486,8 @@ _작성: 2026-12-11 PM(Claude). 근거: 구조 진단 문서(2026-12-11), 회고
 - 엔진 2.82.2: `plan-next.parseNextPlan`이 120자 넘는 `[plan]` 제목을 거절하지 않고 `shortTitle`로 줄인다(전체 제목은 본문 첫 줄). 근거: 퀀트 12-11 23:09 계획 작성(3분)이 제목 길이로 버려져 1시간 쉼(최근 계획 작성 188번 중 1번).
 - 재발 방지: `reconcile.test` G7(20분 뒤 닫음·2시간에도 다시 부르지 않음 / 19분·고친 계획·감사 OK·형식 오류는 닫지 않음), `reviseNoted`(plan-revise `noteComment` 실제 모양, 다른 라운드·round:10·남의 댓글·첫 줄 아님 거절, main 연결). 변이 7종(닫기 빼기·시간·해시·판정·includes·작성자·연결) 각각 1 fail.
 
+## 필수 검사 목록이 실제보다 낡음 (2026-12-12, 보안 묶음 후속)
+- 실측: ai-teaching CI에는 `test`·`pii`·`screens`·`db` 잡이 있었지만 허브 `docs/projects.json` `requiredChecks`는 `test`·`pii`뿐이었다. 설정 점검(G5)은 목록에 있는 검사만 main 규칙과 비교해서, main 규칙에서 screens·db가 빠진 걸 알리지 않았다(12-12 사용자가 직접 추가). `check-projects` E3도 "목록에 있는데 CI에 없음"만 봤다.
+- 엔진 2.84.0: `setup-check.unlistedChecks` — 저장소 `ci.yml` 잡 중 어느 프로젝트든 필수로 쓰는 이름 + main 규칙이 요구하는 검사 − 목록. 있으면 `orch:setup` Issue 한 줄(PM이 허브 목록에 넣음, 사용자 할 일 없음). `ci.yml` 읽기 실패는 모름(닫지 않음). `check-projects` E3에 같은 반대 방향 검사. ai-teaching 목록에 screens·db 추가.
+- 재발 방지: `setup-check.test`(`ciJobsOf`가 트리거 키를 잡으로 안 셈, 12-12 실제 빈틈을 잡음, 아무도 필수로 안 쓰는 잡은 조용, 규칙이 요구하면 잡음, `checkSetup`이 실제로 Issue를 열고 고치면 조용·읽기 실패는 모름), `check-projects.test` E3. 변이 6개(문구 끔·규칙 무시·이름 거름 뺌·연결 끊음·읽기 실패를 확실로·E3 끔) 각각 1~2 fail.
+- 같이 하려던 것: 옛 작업 갈래 삭제(퀀트 302·ai-teaching 92·대시보드 29개, 이미 main에 합쳐지고 끝 커밋이 같은 것만)와 취약점 알림 켜기는 이 작업 환경에서 GitHub가 막아(403) 하지 못했다. 목록은 작업 노트에 남김.

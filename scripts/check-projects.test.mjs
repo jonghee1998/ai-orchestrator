@@ -313,3 +313,13 @@ test("S3 보안 헤더 (2.41.0): Next 앱이면 next.config에 네 가지가 있
   assert.deepEqual(routes, [{ source: "/:path*", headers: hubCfg.securityHeaders }]);
   assert.equal(byId(checkProject({ ...reg.projects.find((p) => p.role === "hub"), connection: { run: "x", control: "y" } }, HUB, reg))["S3 보안 헤더"].level, "OK");
 });
+
+test("E3 (2.84.0): CI에 다른 프로젝트가 필수로 쓰는 검사 잡이 있는데 requiredChecks에 없으면 FAIL — 12-12 ai-teaching screens·db 재발 방지", () => {
+  const d = makeProject();
+  fs.appendFileSync(path.join(d, ".github/workflows/ci.yml"), "  screens:\n    steps:\n      - run: echo\n  lint:\n    steps:\n      - run: echo\n");
+  const r = byId(checkProject(PROJ, d, reg));
+  assert.equal(r["E3 CI"].level, "FAIL");
+  assert.match(r["E3 CI"].text, /screens/);
+  assert.doesNotMatch(r["E3 CI"].text, /lint/, "a job no project gates on is not flagged");
+  assert.equal(byId(checkProject({ ...PROJ, requiredChecks: ["test", "pii", "screens"] }, d, reg))["E3 CI"].level, "OK", "listed -> OK");
+});
