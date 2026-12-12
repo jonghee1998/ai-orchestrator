@@ -29,6 +29,16 @@ export const VERIFY_PATTERNS = [
 export const DEFER_TOOLS = ["ScheduleWakeup", "CronCreate"];
 export const OUTPUT_TOOLS = ["BashOutput", "TaskOutput"];
 
+/**
+ * 2.85.0: 화면을 직접 열어 본 호출(사용자 결정 2026-12-12 "지시만 넣기" — 플러그인 없이 저장소의 Playwright로).
+ * Bash 명령에 playwright·chromium·`npm run screens`·scripts/screens가 있거나, playwright·chromium을 쓰는 스크립트를
+ * Write/Edit로 만든 뒤 node로 돌렸거나, 브라우저 도구(mcp…playwright)를 썼으면 '화면 열기'로 센다. 스크린샷(.png·.jpg)을 Read한 것은 따로 센다.
+ */
+// 화면을 실제로 여는 명령 한 조각(;·&&·|·줄바꿈으로 나눈 것). 설치·버전·도움말(`playwright install chromium` 등)은 페이지를 열지 않으므로 세지 않는다(#551 검수 지적 2).
+export const SCREEN_CMD = /\bplaywright\s+(?:test|screenshot|pdf|open|codegen|cr|ff|wk)\b|^\s*(?:\S*\/)?(?:chromium|chromium-browser|google-chrome|chrome)\s|\b(?:npm|pnpm|yarn)\s+(?:run\s+)?screens\b|\b(?:node|bash|sh|tsx)\s+\S*scripts\/screens\//i;
+const SCREEN_SRC = /\bplaywright\b|\bchromium\b/i;
+const IMAGE_FILE = /\.(?:png|jpe?g|webp)$/i;
+
 function toolUses(messages) {
   const out = [];
   for (const m of Array.isArray(messages) ? messages : []) {
@@ -50,7 +60,7 @@ function erroredIds(messages) {
   return ids;
 }
 
-/** @returns {{counts: Record<string, number>, skills: string[], agents: string[], verify: string[], unread: string[], deferred: number, failed: string[], turns: number|null}} */
+/** @returns {{counts: Record<string, number>, skills: string[], agents: string[], verify: string[], unread: string[], deferred: number, screen: number, shots: number, failed: string[], turns: number|null}} */
 export function summarizeTools(messages) {
   const uses = toolUses(messages);
   const errored = erroredIds(messages);
@@ -61,6 +71,8 @@ export function summarizeTools(messages) {
   const failed = new Set();
   const background = new Set(); // 2.61.0: 백그라운드로 돌린 검증 명령(결과를 안 읽으면 검증으로 세지 않음)
   let deferred = 0; // 2.61.0: 결과를 기다리지 않고 나중에 깨우기로 넘긴 호출(ScheduleWakeup·CronCreate)
+  let screen = 0, shots = 0; // 2.85.0: 화면 열기·스크린샷 보기
+  const screenScripts = new Set(); // playwright·chromium을 쓰는 스크립트 파일(이름만)
   for (const u of uses) {
     counts[u.name] = (counts[u.name] ?? 0) + 1;
     const input = u.input ?? {};
@@ -81,6 +93,14 @@ export function summarizeTools(messages) {
       use(agents, u.name, typeof a === "string" && a.trim() ? a.trim().slice(0, 60) : "general");
     }
     if (DEFER_TOOLS.includes(u.name)) deferred++;
+    if (!bad) {
+      if (/^mcp__.*playwright/i.test(u.name)) screen++;
+      if ((u.name === "Write" || u.name === "Edit") && typeof input.file_path === "string" && SCREEN_SRC.test(String(input.content ?? input.new_string ?? ""))) {
+        screenScripts.add(input.file_path.split("/").pop());
+      }
+      if (u.name === "Bash" && typeof input.command === "string" && screenBash(input.command, screenScripts)) screen++;
+      if (u.name === "Read" && typeof input.file_path === "string" && IMAGE_FILE.test(input.file_path)) shots++;
+    }
     if (u.name === "Bash" && typeof input.command === "string") {
       for (const [name, re] of VERIFY_PATTERNS) if (re.test(input.command)) (input.run_in_background === true ? background : verify).add(name);
     }
@@ -97,6 +117,8 @@ export function summarizeTools(messages) {
     verify: [...verify],
     unread: readBack ? [] : [...background].filter((v) => !verify.has(v)),
     deferred,
+    screen,
+    shots,
     failed: [...failed].filter((f) => !skills.has(f.replace(/^\w+\((.*)\)$/, "$1")) && !agents.has(f.replace(/^\w+\((.*)\)$/, "$1"))),
     turns: typeof result?.num_turns === "number" ? result.num_turns : null,
   };
@@ -143,6 +165,44 @@ export function bashShape(command) {
   return out.join("") || "?";
 }
 
+/**
+ * 2.85.0: 이 Bash 호출이 화면(브라우저)을 실제로 열었나. 명령 글자 전체가 아니라 '실행되는 부분'만 본다 —
+ * heredoc 본문·따옴표 안 글자는 실행이 아니므로(예: `cat > look.mjs <<'X' … playwright … X`는 파일만 씀, #551 검수 지적).
+ * 그런 본문이 playwright·chromium을 담고 파일로 쓰이면 Write/Edit처럼 `scripts`(파일 이름)에 넣어 두고, 나중에 node로 돌릴 때 센다.
+ * node·npx·tsx 등에 바로 넘긴 heredoc이나 `node -e "…"`는 실행이므로 본문을 본다.
+ * @param {string} cmd  @param {Set<string>} scripts 화면 스크립트 파일 이름(바뀜)
+ */
+export function screenBash(cmd, scripts) {
+  const RUNNER = /\b(?:node|npx|tsx|bun|deno)\b/;
+  let ran = false;
+  const lines = String(cmd).split("\n");
+  const kept = [];
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i];
+    const h = /<<-?\s*(['"]?)(\w+)\1/.exec(line);
+    if (!h) { kept.push(line); continue; }
+    const body = [];
+    let j = i + 1;
+    for (; j < lines.length && lines[j].trim() !== h[2]; j++) body.push(lines[j]);
+    i = j;   // 본문과 끝 표시 줄은 건너뜀
+    kept.push(line.slice(0, h.index));
+    if (!SCREEN_SRC.test(body.join("\n"))) continue;
+    const before = line.slice(0, h.index);
+    const out = /(?:>{1,2}|\btee\s+(?:-a\s+)?)\s*(['"]?)([^\s'";&|<>]+)\1/.exec(line);
+    if (RUNNER.test(before) && !out) ran = true;              // node <<'X' … X — 바로 실행
+    else if (out) scripts.add(out[2].split("/").pop());        // cat > x.mjs <<'X' … X — 쓰기만
+  }
+  // `node -e "…"`·`node -p '…'`처럼 실행할 코드를 따옴표로 넘긴 것은 실행
+  const joined = kept.join("\n");
+  for (const m of joined.matchAll(/\bnode\s+(?:--\S+\s+)*-[ep]\s+('[^']*'|"(?:\\.|[^"\\])*")/g)) if (SCREEN_SRC.test(m[1])) ran = true;
+  const bare = joined.replace(/'[^']*'|"(?:\\.|[^"\\])*"/g, '""');   // 그 밖의 따옴표 안 글자는 실행이 아님(echo "playwright" 등)
+  if (bare.split(/\n|&&|\|\||[;|]/).some((seg) => SCREEN_CMD.test(seg))) ran = true;
+  for (const f of scripts) {
+    if (f && new RegExp(String.raw`${RUNNER.source}[^\n;&|]*${f.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}`).test(bare)) ran = true;
+  }
+  return ran;
+}
+
 /** One markdown line, safe for a step output. */
 export function formatTools(s) {
   if (!s || !Object.keys(s.counts).length) return "";
@@ -153,6 +213,7 @@ export function formatTools(s) {
     `스킬: ${list(s.skills)}`,
     `보조 에이전트: ${list(s.agents)}`,
     `검증 명령: ${list(s.verify)}`,
+    ...(s.screen || s.shots ? [`화면 열기: ${s.screen ?? 0}번(스크린샷 본 것 ${s.shots ?? 0}장)`] : []),
     ...((s.failed ?? []).length ? [`실패한 호출: ${list(s.failed)}`] : []),
     ...((s.denied ?? []).length ? [`권한에 막힌 호출: ${list(s.denied.slice(0, 8))}`] : []),
   ].join(" | ").replace(/[\r\n]+/g, " ").slice(0, 900);

@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { formatTools, summarizeTools } from "./tools.mjs";
+import { screenBash, formatTools, summarizeTools } from "./tools.mjs";
 import * as C from "./core.mjs";
 
 const use = (name, input = {}) => ({ type: "tool_use", name, input });
@@ -170,4 +170,54 @@ test("2.61.0 권한에 막힌 호출: 도구·명령 첫 낱말만 세고, 값·
   assert.doesNotMatch(line, /secretValue|src\/|lib\/x/);
   assert.doesNotMatch(formatTools(summarizeTools([{ type: "assistant", message: { content: [use("Read")] } }])), /막힌/);
   assert.deepEqual(deniedCalls(undefined), []);
+});
+
+test("2.85.0 화면 열기 집계: Playwright 실행·화면 스크립트·스크린샷 읽기를 세고, 오류로 끝난 호출은 빼며, 줄에 적는다", () => {
+  const u = (id, name, input) => ({ type: "tool_use", id, name, input });
+  const r = (id, err = false) => ({ type: "user", message: { content: [{ type: "tool_result", tool_use_id: id, content: err ? "boom" : "ok", is_error: err }] } });
+  const s = summarizeTools([
+    { type: "assistant", message: { content: [u("a", "Write", { file_path: ".orch/screens/look.mjs", content: "import { chromium } from 'playwright';" })] } }, r("a"),
+    { type: "assistant", message: { content: [u("b", "Bash", { command: "node .orch/screens/look.mjs" })] } }, r("b"),
+    { type: "assistant", message: { content: [u("c", "Bash", { command: "npx playwright screenshot http://localhost:3000 x.png" })] } }, r("c", true),
+    { type: "assistant", message: { content: [u("d", "Bash", { command: "npm run screens" })] } }, r("d"),
+    { type: "assistant", message: { content: [u("e", "Read", { file_path: ".orch/screens/data-390.png" })] } }, r("e"),
+    { type: "assistant", message: { content: [u("f", "Bash", { command: "npm test" })] } }, r("f"),
+  ]);
+  assert.equal(s.screen, 2); // 직접 만든 스크립트 실행 + npm run screens (오류 난 c는 빼고, npm test는 화면 아님)
+  assert.equal(s.shots, 1);
+  assert.match(formatTools(s), /화면 열기: 2번\(스크린샷 본 것 1장\)/);
+  const none = summarizeTools([{ type: "assistant", message: { content: [u("x", "Bash", { command: "npm test" })] } }, r("x")]);
+  assert.equal(none.screen, 0);
+  assert.doesNotMatch(formatTools(none), /화면 열기/);
+});
+
+// #551 검수 지적: heredoc으로 Playwright 스크립트를 쓰기만 해도 '화면 열기'로 세어 화면 확인 경고가 빠졌다.
+test("2.85.0 화면 열기는 실행만 센다: heredoc으로 스크립트를 쓰기만 하면 0, 그 뒤 node로 돌리면 1; 따옴표 안 글자도 아님", () => {
+  const u = (id, name, input) => ({ type: "tool_use", id, name, input });
+  const r = (id) => ({ type: "user", message: { content: [{ type: "tool_result", tool_use_id: id, content: "ok" }] } });
+  const write = "cat > .orch/screens/look.mjs <<'X'\nimport { chromium } from 'playwright';\nconst b = await chromium.launch();\nX";
+  const only = summarizeTools([{ type: "assistant", message: { content: [u("a", "Bash", { command: write })] } }, r("a")]);
+  assert.equal(only.screen, 0, "쓰기만 함");
+  const ran = summarizeTools([
+    { type: "assistant", message: { content: [u("a", "Bash", { command: write })] } }, r("a"),
+    { type: "assistant", message: { content: [u("b", "Bash", { command: "node .orch/screens/look.mjs" })] } }, r("b"),
+  ]);
+  assert.equal(ran.screen, 1, "쓴 스크립트를 node로 돌림");
+  const S = new Set();
+  assert.equal(screenBash("cat > b.mjs <<EOF\nimport p from 'playwright'\nEOF\nnode b.mjs", S), true, "같은 호출에서 쓰고 바로 돌림");
+  assert.equal(screenBash("node <<'X'\nconst { chromium } = require('playwright');\nX", new Set()), true, "node에 바로 넘긴 heredoc은 실행");
+  assert.equal(screenBash(`node -e "require(\\"playwright\\")"`, new Set()), true, "node -e도 실행");
+  assert.equal(screenBash('echo "playwright is nice"', new Set()), false, "따옴표 안 글자는 실행 아님");
+  assert.equal(screenBash('git commit -m "화면 chromium 확인"', new Set()), false);
+  assert.equal(screenBash("tee .orch/screens/c.mjs <<'X'\nimport 'playwright'\nX", S), false);
+  assert.ok(S.has("c.mjs"), "tee로 쓴 파일도 기억");
+  // #551 검수 지적 2: 브라우저를 깔기만 해도 '화면 열기'로 셈
+  for (const c of ["npx playwright install chromium", "npx playwright install --with-deps chromium", "npx playwright --version", "npx playwright --help", "npm i -D playwright", "ls ~/.cache/ms-playwright", "cat scripts/screens/shot.mjs"]) {
+    assert.equal(screenBash(c, new Set()), false, `준비·정보 명령은 화면 열기 아님: ${c}`);
+  }
+  for (const c of ["npx playwright test e2e/home.spec.ts", "npx playwright install chromium && npx playwright screenshot http://localhost:3000 a.png", "chromium --headless --screenshot=a.png http://localhost:3000", "node scripts/screens/shot.mjs", "pnpm screens"]) {
+    assert.equal(screenBash(c, new Set()), true, `실제로 화면을 엶: ${c}`);
+  }
+  const installOnly = summarizeTools([{ type: "assistant", message: { content: [u("i", "Bash", { command: "npx playwright install --with-deps chromium" })] } }, r("i")]);
+  assert.equal(installOnly.screen, 0, "설치만 하면 0 → 화면 확인 경고가 붙음");
 });

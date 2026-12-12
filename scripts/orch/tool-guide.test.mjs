@@ -4,7 +4,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { frontMatter, readInstalledTools, pathsHitGlobs, requiredSkills, toolGuide, skillPathsOf } from "./tool-guide.mjs";
+import { frontMatter, readInstalledTools, pathsHitGlobs, requiredSkills, toolGuide, skillPathsOf, hasPlaywright, pkgHasPlaywright, screenStep, screenLookLine } from "./tool-guide.mjs";
 
 const HUB = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..");
 const sk = (...names) => names.map((name) => ({ name, description: `${name} 설명` }));
@@ -77,8 +77,40 @@ test("main.mjs prepare adds the guide to both implement and fix prompts, from th
   const src = fs.readFileSync(path.join(HUB, "scripts/orch/main.mjs"), "utf8");
   assert.match(src, /prompt = withToolGuide\(prompt, run\.plan, step, "fix", ci\.failed\)/);
   assert.match(src, /if \(mode === "implement"\) prompt = withToolGuide\(prompt, run\.plan, step, "implement", \[\]\)/);
-  assert.match(src, /toolGuide\(\{ tools: readInstalledTools\("\."\), impact: readImpactMap\("\."\)/);
+  assert.match(src, /const impact = readImpactMap\("\."\);/);
+  assert.match(src, /toolGuide\(\{ tools: readInstalledTools\("\."\), impact, step, mode, ciFailed, playwright \}\)/);
+  // 2.85.0: 화면 스텝이면 브라우저 설치 신호(screen)를 내보내고, 워크플로가 그 신호로 Playwright 브라우저를 깐다
+  assert.match(src, /setOutput\("screen", playwright && screenStep\(\{ impact, step \}\) !== null/);
+  const wf = fs.readFileSync(path.join(HUB, ".github/workflows/engine-claude-work.yml"), "utf8");
+  assert.match(wf, /steps\.prep\.outputs\.screen == 'true'[\s\S]*npx playwright install --with-deps chromium/);
   // 프롬프트 파일·출력은 가이드를 붙인 뒤에 쓴다
   const at = (re) => src.search(re);
   assert.ok(at(/if \(mode === "implement"\) prompt = withToolGuide/) < at(/fs\.writeFileSync\(path\.join\(env\.RUNNER_TEMP \?\? "\.", "work-prompt\.md"\), prompt\)/));
+});
+
+test("2.85.0 화면 직접 확인 지시: 화면 스텝 + Playwright 있을 때만, 스킬이 하나도 없어도 붙는다", () => {
+  const ui = { paths: ["app/data"] }, lib = { paths: ["lib/"] }, unknown = { paths: [] };
+  assert.equal(screenStep({ impact: IMPACT, step: ui }), true);
+  assert.equal(screenStep({ impact: IMPACT, step: unknown }), false);
+  assert.equal(screenStep({ impact: IMPACT, step: lib }), null);
+  assert.equal(screenStep({ impact: {}, step: ui }), null);
+  assert.match(screenLookLine({ impact: IMPACT, step: ui, playwright: true }), /^- \*\*필수 — 화면 직접 확인\*\*.*390px.*Read.*\.orch\/screens\/.*SUMMARY/);
+  assert.match(screenLookLine({ impact: IMPACT, step: unknown, playwright: true }), /조건부 필수 — 화면 직접 확인/);
+  assert.equal(screenLookLine({ impact: IMPACT, step: lib, playwright: true }), "");
+  assert.equal(screenLookLine({ impact: IMPACT, step: ui, playwright: false }), "");
+  const bare = toolGuide({ tools: { skills: [], agents: [] }, impact: IMPACT, step: ui, playwright: true });
+  assert.match(bare, /^## 이 스텝에서 쓸 도구[\s\S]*화면 직접 확인/);
+  assert.equal(toolGuide({ tools: { skills: [], agents: [] }, impact: IMPACT, step: ui, playwright: false }), "");
+  assert.match(toolGuide({ tools: ALL, impact: IMPACT, step: ui, playwright: true }), /화면 직접 확인/);
+  assert.match(toolGuide({ tools: ALL, impact: IMPACT, step: ui, mode: "fix", playwright: true }), /화면 직접 확인/);
+  assert.doesNotMatch(toolGuide({ tools: ALL, impact: IMPACT, step: ui }), /화면 직접 확인/);
+});
+
+test("2.85.0 Playwright 있는지: dependencies·devDependencies의 playwright·@playwright/test, 허브 자신도 있음", () => {
+  assert.equal(pkgHasPlaywright(JSON.stringify({ devDependencies: { "@playwright/test": "^1" } })), true);
+  assert.equal(pkgHasPlaywright(JSON.stringify({ dependencies: { playwright: "^1" } })), true);
+  assert.equal(pkgHasPlaywright(JSON.stringify({ dependencies: { next: "15" } })), false);
+  assert.equal(pkgHasPlaywright("not json"), false);
+  assert.equal(hasPlaywright(HUB), true);
+  assert.equal(hasPlaywright(fs.mkdtempSync(path.join(os.tmpdir(), "pw-"))), false);
 });
