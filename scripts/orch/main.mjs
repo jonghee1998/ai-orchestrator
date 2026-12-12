@@ -679,6 +679,7 @@ async function cancel(run, sender, why) {
   if (!liveState(st) && (run.issue.labels ?? []).some((l) => (l.name ?? l) === C.LABELS.wait)) {
     await save(run, { status: "cancelled", reason: why }, `🚫 취소: ${why} (선행 계획을 기다리던 중이라 시작하지 않았어요)`);
     await setLabels(run.n, [], [C.LABELS.wait, C.LABELS.go, C.LABELS.cancel]);
+    await closeCancelledAutoPlan(run);
     await startWaiting(run.n).catch((e) => log(`startWaiting failed: ${e.message}`));
     return;
   }
@@ -691,8 +692,16 @@ async function cancel(run, sender, why) {
   }
   await save(run, { status: "cancelled", reason: why }, `🚫 취소: ${why}`);
   // 2.23.5: 재개 차례를 기다리던(orch:wait) 멈춘 run도 대기열에서 뺀다.
-  await setLabels(run.n, [], [C.LABELS.run, C.LABELS.go, C.LABELS.cancel, C.LABELS.wait]);
+  // 2.95.3: 멈춘(orch:blocked) run을 취소해도 blocked 라벨이 남아 자동 계획(plan-next)이 '중단된 run 이 있음'으로 영영 멈췄다(허브 #616).
+  await setLabels(run.n, [], C.cancelDropLabels());
+  await closeCancelledAutoPlan(run);
   await startWaiting(run.n).catch((e) => log(`startWaiting failed: ${e.message}`));
+}
+
+/** 2.95.3: 자동 모드가 쓴 계획을 소유자가 취소하면 닫는다(not_planned) — 열어 두면 다음 자동 계획을 막거나 순찰(G7)이 다시 살렸다. 사람이 쓴 계획은 그대로 둔다. */
+async function closeCancelledAutoPlan(run) {
+  if (!C.closeOnCancel(run.issue?.body, AUTO_PLAN_MARK) || run.issue?.state !== "open") return;
+  await gh().patch(`/issues/${run.n}`, { state: "closed", state_reason: "not_planned" }).catch((e) => log(`close cancelled plan #${run.n} failed: ${e.message}`));
 }
 
 // ---------------------------------------------------------------- review evaluation

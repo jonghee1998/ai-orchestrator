@@ -229,3 +229,25 @@ test("2.95.2 claudePrompt: 열린 PR이 있으면 '건드리지 않는다' 칸�
   assert.doesNotMatch(claudePrompt({ repo: "o/r", facts: "f" }), /아직 안 합쳐진 PR/);
   assert.equal(openPrSection([]), "");
 });
+
+test("2.95.3 gate: 취소된 run/계획은 열려 있어도 다음 계획을 막지 않음(허브 #616)", () => {
+  const base = { auto: true, human: null, mainSha: "a", nowMs: NOW };
+  const st = (status) => `<!-- orch-state:v1 ${JSON.stringify({ v: 1, status, step: 1, blockedAt: "2026-11-25T02:00:00Z" })} -->`;
+  // #616: 멈춘 뒤 취소 → 상태 cancelled인데 blocked 라벨이 남아 '중단된 run 이 있음'으로 영영 건너뜀
+  const cancelled = iss(616, { title: "[plan] 건강검진", labels: lab("orch:blocked"), body: st("cancelled") });
+  assert.equal(gate({ ...base, issues: [cancelled] }).skip, false);
+  assert.equal(gate({ ...base, issues: [iss(7, { title: "[plan] 사람 계획", body: st("cancelled") })] }).skip, false, "취소된 사람 계획도 막지 않음");
+  // 다시 시작하려고 orch:go·wait를 붙인 취소 계획은 여전히 막음
+  assert.match(gate({ ...base, issues: [iss(8, { title: "[plan] 다시", labels: lab("orch:wait"), body: st("cancelled") })] }).reason, /열린 계획/);
+  // 진짜 멈춘 run은 그대로 막음
+  assert.match(gate({ ...base, issues: [iss(9, { title: "[plan] 막힘", labels: lab("orch:blocked"), body: st("blocked").replace("2026-11-25T02:00:00Z", new Date(NOW - 60_000).toISOString()) })] }).reason, /중단된 run/);
+  assert.equal(C.isCancelled(cancelled), true);
+});
+
+test("2.95.3 취소: blocked 라벨도 떼고, 자동 계획이면 닫음", () => {
+  assert.ok(C.cancelDropLabels().includes(C.LABELS.blocked));
+  for (const l of [C.LABELS.run, C.LABELS.go, C.LABELS.cancel, C.LABELS.wait]) assert.ok(C.cancelDropLabels().includes(l));
+  assert.equal(C.closeOnCancel(`${PLAN_MARK}\n계획`, PLAN_MARK), true);
+  assert.equal(C.closeOnCancel("사람이 쓴 계획", PLAN_MARK), false);
+  assert.equal(C.closeOnCancel(null, PLAN_MARK), false);
+});

@@ -31,7 +31,8 @@ export function gate({ auto, issues, human, mainSha, nowMs = Date.now(), dailyCa
   if (!auto) return { skip: true, reason: "자동 모드 꺼짐" };
   const real = issues.filter((i) => !i.pull_request);
   const labels = (i) => (i.labels ?? []).map((l) => (typeof l === "string" ? l : l.name));
-  const open = real.filter((i) => i.state === "open");
+  // 2.95.3: 소유자가 취소한 run/계획(상태 cancelled)은 열려 있어도 다음 계획을 막지 않는다(허브 #616: 취소 뒤에도 blocked 라벨이 남아 막음).
+  const open = real.filter((i) => i.state === "open" && !C.isCancelled(i));
   const alert = openAlert(open);   // 2.25.0: 같은 이유 반복 중단 알림 — 닫힐 때까지 새 계획을 쓰지 않는다
   if (alert) return { skip: true, reason: `같은 이유로 반복해서 멈춘 알림이 열려 있음 (#${alert.number}) — 원인을 고치고 닫으면 다시` };
   const parked = open.filter((i) => C.isParked(i, nowMs));   // 사람 판단 대기 run([plan] Issue 자체)은 막지 않는다
