@@ -835,3 +835,17 @@ test("docs T7: health 보고서 막힌 호출 한계 문장 = 매뉴얼·패치�
   const line = lines(manual).find((l) => l.includes(man)) ?? "";
   assert.ok(line.includes("8종") && line.includes("900자"), "같은 줄에 8종·900자");
 });
+
+test("docs T8: health 실행 실패 일부 조회·1000건 한계 = 매뉴얼·패치노트", () => {
+  const notes = PATCH_NOTES.filter((n) => n.version === "2.94.3");
+  assert.equal(notes.length, 1);
+  assert.ok(notes[0].title.includes("건강검진"), notes[0].title);
+  const count = (s: string, sub: string) => s.split(sub).length - 1;
+  const hm = "막힌 호출 조회는 하루 안에 갱신된 PR·댓글을 각각 최대 1000건까지만 읽어서, 그보다 많으면 일부가 빠질 수 있어요.";
+  assert.equal(count(read("scripts/health.mjs"), hm), 1);
+  const manual = read("docs/ORCH_MANUAL.md");
+  const m1 = "실행 실패는 세 종류(failure·startup_failure·timed_out)로 나눠 읽는데, GitHub가 한 종류 조회를 거절(422)하면 나머지만 세고, 그 밖의 오류로 일부를 못 읽으면 읽은 건수는 그대로 세면서 읽기 실패 🟡로 알려요(상황판 2.94.3).";
+  const m2 = "이 조회 한계도 `[health]` Issue 기준 설명에 적어요(상황판 2.94.3).";
+  assert.equal(count(manual, m1), 1);
+  assert.equal(count(manual, m2), 1);
+});
