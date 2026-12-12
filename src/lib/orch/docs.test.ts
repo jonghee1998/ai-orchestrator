@@ -807,3 +807,17 @@ test("docs T5: health 알림 재시도 주석·테스트 이름 버전 = 패치�
   one(tst, "POST 본문은 '아직 못 알림'", `// ${v}:`);
   assert.ok(read("docs/PM_HANDOFF.md").includes(`publish (${v}): comment failure keeps 'not told' state`));
 });
+
+test("docs T6: health safeReason 버전 표기 = 패치노트", () => {
+  const known = new Set(PATCH_NOTES.map((n) => n.version));
+  for (const file of ["scripts/health.mjs", "scripts/health.test.mjs"]) {
+    const src = read(file);
+    assert.ok(!src.includes("2.88.3"), `${file}: 근거 없는 2.88.3`);
+    for (const l of lines(src)) {
+      if (!l.includes("safeReason") && !l.includes("허용 목록")) continue;
+      for (const v of l.match(/\b2\.\d+\.\d+\b/g) ?? []) {
+        assert.ok(known.has(v), `${file}: 패치노트에 없는 버전 ${v} — ${l.trim()}`);
+      }
+    }
+  }
+});
