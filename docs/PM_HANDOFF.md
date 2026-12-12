@@ -5,7 +5,8 @@ _마지막 갱신: 2026-12-11 (KST)_
 새 대화를 시작하면 PM(Claude)은 이 파일, 사용자 지침 장부 `docs/pm/rules.md`, 각 프로젝트 저장소의 `docs/PM_HANDOFF.md`를 먼저 읽는다. 사용자가 새 지침(일정·하지 마·방식)을 주면 그 자리에서 장부에 원문으로 한 줄 넣고, 주간 점검은 `docs/pm/weekly-review.md`에 남긴다.
 
 ## 현재 상태
-- 상황판 v2.83.0 (엔진 <!-- gen:engine-version -->2.83.0<!-- /gen:engine-version -->). 최근 반영 내용:
+- 상황판 v2.85.0 (엔진 <!-- gen:engine-version -->2.85.0<!-- /gen:engine-version -->). 최근 반영 내용:
+  - 2.85.0 / 엔진 2.85.0 "사용자 결정 12-12 '전부 추천대로'": ① 순찰 **G8** — 열린 반복 알림(`orch:alert`)에 적힌 run이 모두 `orch:done`이면 설명 댓글 달고 닫음(`repeat-guard.alertSettled`, ai-teaching #291이 원인 run #287 통과 뒤에도 아침까지 새 계획을 막음). ② `plan-revise.checkRevised`가 마지막 라운드가 아니면 목표(goal) 바꿈을 받고, 노트에 '목표 바꿈: 전 → 후, 이유'를 남겨 다음 감사가 다시 봄(#183·#508 멈춤). ③ 건강검진은 지킴이의 `[설정] 호출 파일` Issue가 열려 있으면 프로젝트별 호출 파일 비교(🟡)를 안 함(같은 차이 두 번 알림 → 한 번, `health.keeperReportsDrift`, `DRIFT_MARK`는 health.mjs 한 곳). ④ 건강검진이 지난 24시간 '권한에 막힌 호출'을 세어 ℹ️(10번 이상 🟡) — 허용 목록은 그대로 두고 지켜보기. ⑤ G5 설정 점검이 '합친 뒤 작업 갈래 자동 삭제'가 꺼진 저장소를 `[설정]` Issue로 알림(퀀트·ai-teaching·개인 대시보드는 사용자가 켬, 우리 토큰은 설정 쓰기 못 함).
   - 2.83.0 / 엔진 2.83.0 "화면 직접 확인 지시"(사용자 결정 12-12 "지시만 넣기", 플러그인 없이): 화면 스텝(`uiPaths`와 겹침, 경로 모르면 조건부)이고 저장소에 Playwright가 있으면 `tool-guide.screenLookLine`이 '빌드해 띄우고 390px·1280px에서 직접 열어 스크린샷 보고 고쳐라'를 필수로 붙인다(스킬이 없어도). prepare가 `screen=true`를 내면 `engine-claude-work`가 ms-playwright 캐시로 chromium을 깐다. `tools.mjs`가 화면 열기(`screen`)·스크린샷 읽기(`shots`)를 세고, 화면 파일을 바꿨는데 0번이면 `tool-rules`가 `## 화면 확인 경고 (자동 확인)`을 붙인다(검수 FAIL 아님). 근거: orch-sandbox 시험(12-12) 지시 넣은 쪽 52·50점 vs 플러그인 52·46점, 플러그인은 시간·비용 약 30% 더.
   - 2.82.2 / 엔진 2.82.2 "긴 계획 제목 줄이기": `plan-next.parseNextPlan`이 120자 넘는 `[plan]` 제목을 거절(→1시간 쉼)하지 않고 `shortTitle`로 줄이며 전체 제목은 본문 첫 줄 `**전체 제목:**`에 둔다. `[plan]`으로 시작하지 않으면 그대로 거절.
   - 2.82.1 / 엔진 2.82.1 "고치지 못한 계획 바로 닫기": G7이 `reviseFailed`(마지막 REVISE 라운드에 소유자 `orch:pm-auto round:N` 표시가 있고 계획 해시 그대로)면 20분 뒤 닫고 plan-next. 전에는 plan-revise가 '이미 반영함'으로 건너뛰는데 2시간×2번 다시 불렀음(PD #183 8시간, 허브 #508 4.5시간).

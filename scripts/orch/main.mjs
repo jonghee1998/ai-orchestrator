@@ -17,7 +17,7 @@ import { readInstalledTools, readImpactMap, toolGuide, hasPlaywright, screenStep
 import * as R from "./reconcile.mjs";
 import { checkOwnToken } from "./token-check.mjs";
 import { checkSetup, ENGINE_LABELS, HUB } from "./setup-check.mjs";
-import { noteBlock, nextBlocks, reasonKey, openAlert, ALERT_LABEL } from "./repeat-guard.mjs";
+import { noteBlock, nextBlocks, reasonKey, openAlert, ALERT_LABEL, alertSettled, SETTLED_NOTE } from "./repeat-guard.mjs";
 import { PLAN_MARK as AUTO_PLAN_MARK } from "./plan-next.mjs";
 import { catchUpRunBranch } from "./run-catchup.mjs";
 import { previousReviews, planHash, autoNext, roundCap, MAX_ROUNDS } from "./plan-review.mjs";
@@ -1197,7 +1197,8 @@ async function watchdog() {
   // 그래도 할 일이 없으면 plan-next가 다음 계획을 정한다(놓친 디스패치·쉬는 시간 끝).
   const active = issues.some((i) => !i.pull_request && !C.isParked(i) && !isWaiting(i));
   const pmPrs = (await gh().all(`/issues?labels=${encodeURIComponent("orch:pm")}&state=open`)).filter((i) => i.pull_request).length;
-  for (const a of R.reconcileRepo({ auto: SW().auto, active, pmPrs, hasToken: !!env.BOT_PAT, hub: REPO === HUB && !SW().paused, gated: !!C.gateReason(SW()) })) {
+  const alerts = (await gh().get(`/issues?labels=${encodeURIComponent(ALERT_LABEL)}&state=open&per_page=10`).catch(() => [])).filter((i) => !i.pull_request);
+  for (const a of R.reconcileRepo({ auto: SW().auto, active, pmPrs, hasToken: !!env.BOT_PAT, hub: REPO === HUB && !SW().paused, gated: !!C.gateReason(SW()), alertOpen: alerts.length > 0 })) {
     log(`patrol ${a.rule}: ${a.act}`);
     if (a.act === "startWaiting") await startWaiting(null).catch((e) => log(`startWaiting failed: ${e.message}`));
     // G2: G1이 계획을 시작했으면 그 계획이 열린 [plan]이므로 plan-next를 부르지 않는다.
@@ -1212,6 +1213,21 @@ async function watchdog() {
     // G7 (2.63.0): 시작 전 자동 계획이 멈췄으면(감사·수정·시작 실행이 취소·실패) 마지막 감사대로 다시 부르고, 안 되면 닫고 새 계획.
     if (a.act === "stalePlans") await stalePlans().catch((e) => log(`stale plan check failed: ${e.message}`));
     if (a.act === "setupCheck") await checkSetup({ gh: gh(), repo: REPO, codex: SW().codex, log }).catch((e) => log(`setup check failed: ${e.message}`));
+    // G8 (2.85.0): 반복 알림의 원인 run이 모두 끝까지 통과했으면 알림을 닫는다(사람이 닫을 때까지 새 계획이 막히지 않게).
+    if (a.act === "alertSettle") await settleAlerts(alerts).catch((e) => log(`alert settle failed: ${e.message}`));
+  }
+}
+
+/** G8: 열린 반복 알림마다 적힌 run을 읽어 모두 orch:done이면 설명 댓글을 달고 닫는다. 못 읽은 run이 있으면 그대로 둔다. */
+async function settleAlerts(alerts) {
+  for (const al of alerts) {
+    const runsOf = {};
+    for (const n of alertSettled(al, {}).runs) runsOf[n] = await gh().get(`/issues/${n}`).catch(() => null);
+    const s = alertSettled(al, runsOf);
+    if (!s.close) continue;
+    await gh().post(`/issues/${al.number}/comments`, { body: SETTLED_NOTE(s.runs) });
+    await gh().patch(`/issues/${al.number}`, { state: "closed", state_reason: "completed" });
+    log(`patrol G8: closed repeat alert #${al.number} (runs ${s.runs.join(",")} done)`);
   }
 }
 

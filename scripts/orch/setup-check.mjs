@@ -8,6 +8,8 @@
 //   2) main 보호 규칙: 허브 docs/projects.json에 있는 저장소만. 삭제 막기·강제 푸시 막기·requiredChecks가 필수 검사에 다 있는지.
 //      ruleset(Settings → Rules)과 예전 방식 브랜치 보호(Settings → Branches)를 둘 다 본다.
 //   3) 엔진 라벨: 없으면 만든다(사람에게 묻지 않음).
+//   4) (2.85.0) '합친 뒤 작업 갈래 자동 삭제(Automatically delete head branches)'가 켜져 있는지. 2026-12-12 퀀트·ai-teaching·개인 대시보드가 꺼져 있어
+//      합친 작업 갈래가 쌓였다(사용자 결정 3). 저장소 정보에 그 값이 없으면(권한 부족) 모름으로 두고 알리지 않는다.
 // 문제가 있으면 orch:setup Issue 하나를 열거나 고치고, 다 고쳐지면 닫는다. 확인을 못 한 항목은 알리지도, 닫지도 않는다.
 
 export const SETUP_LABEL = "orch:setup";
@@ -63,7 +65,7 @@ export function mergeClassic(rules, branch) {
  * secrets: readSecretFlags 결과(null = 모름), codex: Codex 스위치, entry: 허브 목록의 이 저장소(null = 목록에 없음),
  * rules: readRules 결과(null = 못 읽음).
  */
-export function setupProblems({ repo, secrets = null, codex = true, entry = null, rules = null, missingTools = [] }) {
+export function setupProblems({ repo, secrets = null, codex = true, entry = null, rules = null, missingTools = [], deleteBranch = null }) {
   const out = [];
   const secretLink = `https://github.com/${repo}/settings/secrets/actions/new`;
   if (secrets?.claude === false) {
@@ -79,6 +81,9 @@ export function setupProblems({ repo, secrets = null, codex = true, entry = null
     const checks = (entry.requiredChecks ?? []).filter((c) => !rules.checks.includes(c));
     if (checks.length) miss.push(`필수 검사 ${checks.map((c) => `\`${c}\``).join("·")}(Require status checks to pass)`);
     if (miss.length) out.push(`main 보호 규칙에 ${miss.join(", ")}이 빠졌습니다. 빠진 검사가 끝나기 전에도 PR이 반영될 수 있습니다. 고치는 곳: https://github.com/${repo}/settings/rules`);
+  }
+  if (entry && deleteBranch === false) {
+    out.push(`'합친 뒤 작업 갈래 자동 삭제(Automatically delete head branches)'가 꺼져 있습니다. 끄면 합친 작업 갈래가 계속 쌓입니다(엔진은 켜진 상태로 돕니다). 고치는 곳: https://github.com/${repo}/settings 의 Pull Requests 칸에서 켜 주세요.`);
   }
   if (missingTools.length) {
     out.push(`공통 도구 ${missingTools.map((t) => `\`${t}\``).join("·")}가 없습니다. 엔진이 스텝마다 쓸 도구를 이 목록으로 정해서, 없으면 이 프로젝트만 검증·디자인 절차가 빠집니다. PM이 허브에서 \`node scripts/sync-engine.mjs <이 저장소 경로>\`로 넣고 PR을 올립니다(사용자 할 일 없음). 안내: https://github.com/${HUB}/blob/main/docs/NEW_PROJECT.md`);
@@ -136,7 +141,7 @@ async function loadRegistry(gh) {
 export async function checkSetup({ gh, repo, codex = true, env = process.env, log = console.log }) {
   await ensureEngineLabels({ gh, log });
   const secrets = readSecretFlags(env);
-  let entry = null, rules = null, unsure = false, registry = null, missingTools = [];
+  let entry = null, rules = null, unsure = false, registry = null, missingTools = [], deleteBranch = null;
   try { registry = await loadRegistry(gh); entry = registryEntry(registry, repo); }
   catch (e) { unsure = true; log(`setup check: registry read failed: ${e.message}`); }
   if (entry) {
@@ -145,9 +150,11 @@ export async function checkSetup({ gh, repo, codex = true, env = process.env, lo
     // 2.24.0: 공통 도구 빠짐(모든 프로젝트 같은 도구 — tool-guide.mjs가 이 목록으로 스텝마다 도구를 정함).
     try { const m = await missingCommonTools({ gh, registry, entry }); if (m == null) unsure = true; else missingTools = m; }
     catch (e) { unsure = true; log(`setup check: tools read failed: ${e.message}`); }
+    try { const v = (await gh.get(`/repos/${repo}`))?.delete_branch_on_merge; deleteBranch = typeof v === "boolean" ? v : null; }
+    catch (e) { log(`setup check: repo read failed: ${e.message}`); }
   }
   // Secret 모름(예전 호출 파일)은 unsure로 치지 않는다 — 그 호출 파일로는 Secret 문제를 연 적도 없으니 닫는 데 걸림이 아니다.
-  const problems = setupProblems({ repo, secrets, codex, entry, rules, missingTools });
+  const problems = setupProblems({ repo, secrets, codex, entry, rules, missingTools, deleteBranch });
   let open;
   try { open = (await gh.get(`/issues?labels=${encodeURIComponent(SETUP_LABEL)}&state=open&per_page=10`)) ?? []; }
   catch (e) {
