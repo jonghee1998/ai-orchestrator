@@ -839,3 +839,17 @@ test("IMPL_SELF_REVIEW (2.92.0): 구현·수정 지시가 검수 기준과 같�
   // 검수자가 보는 항목(reviewPrompt)이 스스로 검수에도 모두 있다
   for (const k of ["done_when", "버그", "경계", "보안", "범위 밖", "일부러 틀리게", "실패하는지"]) assert.ok(C.IMPL_SELF_REVIEW.includes(k), k);
 });
+
+test("2.93.0: final-review fix prompt is run-wide (no 'Step N only'), lists every step and the findings; the re-check names the fixed findings", () => {
+  const plan = { goal: "목표", steps: [{ id: 1, title: "API", task: "a", done_when: ["x"] }, { id: 2, title: "문서", task: "b", done_when: ["y"] }] };
+  const p = C.finalReviewFixPrompt(plan, { findings: [{ path: "src/api.mjs", line: 4, body: "빈 입력에서 틀림" }], reviewBodies: ["요약"] });
+  assert.doesNotMatch(p, /이 지시의 Step \d+만 구현한다/);
+  assert.match(p, /Step 1\. API[\s\S]*Step 2\. 문서/);
+  assert.match(p, /src\/api\.mjs:4.*빈 입력에서 틀림/);
+  assert.match(p, /앞 스텝 포함/);
+  assert.match(p, /BLOCKED\.md/, "the stop rule stays (for real out-of-plan changes)");
+  const r = C.recheckPrompt(plan, [1, 2], "origin/main", { finalReview: [{ path: "src/api.mjs", line: 4, body: "빈 입력에서 틀림" }] });
+  assert.match(r, /## 고친 최종 PR 지적[\s\S]*src\/api\.mjs:4/);
+  assert.doesNotMatch(r, /임시 통과/);
+  assert.match(C.recheckPrompt(plan, [1], "origin/main"), /임시 통과/, "the provisional re-check is unchanged");
+});

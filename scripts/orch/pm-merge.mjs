@@ -1,5 +1,6 @@
 // PM PR 자동 반영: PM(대화 세션의 Claude)이 올린 PR 중 라벨 `orch:pm`이 붙은 것을, CI 통과 + Codex 검수 지적 없음이 확인되면
 // 엔진이 소유자 토큰(BOT_PAT)으로 squash 반영한다. 대화 세션은 반영 권한이 막혀 있을 수 있어서(2026-12-05) 엔진이 대신한다.
+// (2.93.0: 앞 커밋 Claude FAIL이면 이 커밋 Claude PASS도 필요. 검수 전 GitHub auto-merge가 켜져 있으면 끔)
 // 사람이 반영하는 예외(PM_HANDOFF '반영 권한'): 실전 매매·주문 코드, 운영 DB 적용(마이그레이션) → 이 스크립트는 건너뛰고 이유를 남긴다.
 // Codex를 못 쓰면(한도·오류·OFF) Claude(Opus)가 같은 엔진 규칙으로 대체 검수한다(pm-merge.yml review 잡, 커밋당 한 번 요청).
 // Codex가 지적을 남기면 Claude(Opus)가 지적마다 실제 문제인지 재판정한다: 모두 오탐(PASS)이면 반영, 하나라도 맞으면(FAIL) 대기.
@@ -63,7 +64,16 @@ export function decidePmMerge({ pr, owner, labels, files, checks, comments, code
     if (nowMs - Math.max(...asked) < CODEX_WAIT_MS) return { action: "wait", reason: "Codex 검수 대기" };
     cx = { result: "error", status: "no_response" };   // 30분 무응답 → Claude 대체 검수
   }
-  if (cx.result === "pass") return { action: "merge", reason: "CI 통과 + Codex 지적 없음" };
+  if (cx.result === "pass") {
+    // 2.93.0: 앞 커밋에서 Claude가 FAIL했으면 Codex PASS만으로 합치지 않는다 — Claude가 자기 지적이 고쳐졌는지 이 커밋에서 다시 본다.
+    if (!priorClaudeFail(comments, pr.head.sha)) return { action: "merge", reason: "CI 통과 + Codex 지적 없음" };
+    const cl = C.claudeReviewVerdict(comments, pr.head.sha, { reviewer: "claude" });
+    if (cl.result === "pass") return { action: "merge", reason: "CI 통과 + Codex 지적 없음 + 앞 커밋 Claude 지적을 이 커밋에서 다시 확인: PASS" };
+    if (cl.result === "fail") return { action: "wait", reason: "Claude 지적 미해결(이 커밋에서도 FAIL) — 수정 필요" };
+    if (cl.result === "error") return { action: "wait", reason: "Claude 재확인 실패 — PM 확인 필요" };
+    if (!opusOn) return { action: "wait", reason: "앞 커밋 Claude FAIL, Opus OFF — Claude 재확인 못 함" };
+    return requestReview(comments, pr, nowMs, 0, "앞 커밋 Claude FAIL → 이 커밋 Claude 재확인 요청");
+  }
   if (cx.result === "fail") {
     // Codex 지적 → Claude(Opus) 재판정. 지적보다 뒤에 나온 판정만 믿는다(지적을 보고 내린 판정).
     const cl = C.claudeReviewVerdict(comments, pr.head.sha);
@@ -84,6 +94,37 @@ export function decidePmMerge({ pr, owner, labels, files, checks, comments, code
   return requestReview(comments, pr, nowMs, 0, `Codex 검수 불가(${cx.status}) → Claude 대체 검수 요청`);
 }
 
+/** 2.93.0: GitHub 자동 병합(auto-merge)이 켜진 orch:pm PR인데 검수가 아직 통과하지 않았으면 끈다(PM 세션이 켜서 #574·#569가 검수 전에 합쳐짐). */
+export function shouldDisableAutoMerge(pr, labels, decision) {
+  return (labels ?? []).includes(PM_LABEL) && !!pr?.auto_merge && decision?.action !== "merge";
+}
+const AUTO_MERGE_MARK = "<!-- orch-pm-automerge:v1 -->";
+/** GraphQL로 끈다(REST에는 끄는 길이 없음). PR마다 한 번 댓글. 실패해도 던지지 않는다. */
+export async function disableAutoMerge(rw, pr, comments, log = console.log) {
+  try {
+    await rw.graphql(`mutation($id:ID!){disablePullRequestAutoMerge(input:{pullRequestId:$id}){pullRequest{number}}}`, { id: pr.node_id });
+    log(`[pm-merge] #${pr.number} auto-merge turned off: PM PRs merge only after review (pm-merge merges them)`);
+    if (needsNote(comments, AUTO_MERGE_MARK)) {
+      await rw.post(`/issues/${pr.number}/comments`, { body: `${AUTO_MERGE_MARK}\n${C.LOG_MARK}\n⏸️ GitHub 자동 병합(auto-merge)을 껐어요. PM PR은 검수(Codex, 안 되면 Claude)가 통과한 뒤 엔진(pm-merge)이 반영해요 — 자동 병합을 켜면 검수 전에 합쳐져요.` });
+    }
+  } catch (e) {
+    log(`[pm-merge] #${pr.number} auto-merge off failed: ${e.status ?? e.message}`);
+  }
+}
+
+/** 2.93.0: 이 PR의 앞 커밋(지금 head가 아닌)들에 대한 Claude 판정 중 가장 최근 것이 FAIL인가(Actions 표시만 믿음). */
+export function priorClaudeFail(comments, headSha) {
+  let best = null;
+  for (const c of comments ?? []) {
+    if (!C.isTrustedActionsBot(c.user)) continue;
+    const r = C.parseClaudeReview(c.body);
+    if (!r || r.reviewer !== "claude" || r.sha === headSha || r.verdict === "ERROR") continue;
+    const at = c.created_at ?? "";
+    if (!best || at > best.at) best = { at, verdict: r.verdict };
+  }
+  return best?.verdict === "FAIL";
+}
+
 /** 이 커밋에 sinceMs 뒤 요청이 있으면 대기, 90분이 지나도 판정이 없으면(실행 실패·취소) 다시 요청한다. */
 function requestReview(comments, pr, nowMs, sinceMs, reason) {
   const asked = reqTimes(comments, REQ_RE, pr.head.sha).filter((t) => t >= sinceMs);
@@ -94,10 +135,16 @@ function requestReview(comments, pr, nowMs, sinceMs, reason) {
 export const CI_PASSED_LINE = "CI(테스트·타입 검사·문서 검사 등 이 저장소의 필수 체크)는 이 커밋에서 이미 통과했다. 전체 테스트나 타입 검사를 다시 돌리지 않는다.";
 
 /** Read-only review of a PM PR (no plan): the diff against main. Same verdict file as the engine's claude-review. */
-export function pmReviewPrompt(pr, codexFindings = []) {
+export function pmReviewPrompt(pr, codexFindings = [], previous = []) {
   return [
     "너는 이 저장소의 독립 검수자다. PM이 올린 PR을 반영해도 되는지 검증한다. 코드는 수정하지 않고 판정 파일 하나만 쓴다.",
     `## PR\n#${pr.number} ${pr.title}\n\n${String(pr.body ?? "").slice(0, 4000)}`,
+    // 2.93.0: 앞 커밋의 FAIL 지적(검수 기억) — 이 커밋에서 정말 고쳐졌는지 먼저 확인한다.
+    ...((previous ?? []).length ? [[
+      "## 지난 검수 지적",
+      ...previous.map((f, i) => `${i + 1}. (커밋 ${f.sha}) \`${f.path}${f.line ? `:${f.line}` : ""}\` — ${f.body}`),
+      C.REVIEW_MEMORY,
+    ].join("\n")] : []),
     ...(codexFindings.length ? [[
       "## Codex 지적 (재판정 대상)",
       ...codexFindings.slice(0, 15).map((f, i) => `${i + 1}. \`${f.path}${f.line ? `:${f.line}` : ""}\` — ${String(f.body).slice(0, 1500)}`),
@@ -135,7 +182,8 @@ async function reviewPrepare() {
   const codex = (await ro.all(`/pulls/${env.PR}/comments`))
     .filter((c) => C.isTrustedCodex(c.user) && !c.in_reply_to_id && (c.commit_id === env.SHA || c.original_commit_id === env.SHA))
     .map((c) => ({ path: c.path, line: c.line ?? c.original_line ?? null, body: c.body ?? "" }));
-  setOutput("prompt", pmReviewPrompt(pr, codex));
+  const previous = C.previousFailFindings(await ro.all(`/issues/${env.PR}/comments`).catch(() => []), env.SHA);
+  setOutput("prompt", pmReviewPrompt(pr, codex, previous));
 }
 
 async function reviewPublish() {
@@ -165,6 +213,7 @@ async function run() {
     const comments = await ro.all(`/issues/${pr.number}/comments`);
     const d = decidePmMerge({ pr, owner, labels: (pr.labels ?? []).map((l) => l.name), files, checks, comments, codexOn: sw.codex, opusOn: sw.opus, codexLimitedUntil });
     console.log(`[pm-merge] #${pr.number} ${d.action}: ${d.reason}`);
+    if (rw && shouldDisableAutoMerge(pr, (pr.labels ?? []).map((l) => l.name), d)) await disableAutoMerge(rw, pr, comments);
     if (d.action === "review" && rw && !paused) {
       // review 잡을 먼저 부르고(워크플로 토큰 — BOT_PAT에는 Actions 권한이 없음), 성공했을 때만 요청 표시를 남긴다.
       try {

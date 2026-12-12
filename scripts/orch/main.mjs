@@ -395,6 +395,23 @@ function codexDirectFor(st, comments, head) {
   return C.claudeReviewVerdict(comments, head, { since: st.reviewRequestedAt ?? null, reviewer: "codex" });
 }
 
+/** Dispatch the direct Codex review (claude-review.yml, reviewer=codex) for the PR head. Returns true when held by the gate instead. */
+async function requestDirectCodex(run, pr, sw) {
+  const gate = C.gateReason(sw);
+  if (gate) {
+    await holdWork(run, "review", gate);
+    return true;
+  }
+  await releaseHold(run);
+  const at = now();
+  await ro().post("/actions/workflows/claude-review.yml/dispatches", {
+    ref: "main",
+    inputs: { issue: String(run.n), pr: String(pr.number), sha: pr.head.sha, reviewer: "codex", ...pinInputs(run) },
+  });
+  await save(run, { codexReviewFor: pr.head.sha, reviewRequestedAt: at }, `🔍 Codex 검수를 요청했습니다 (PR #${pr.number}).`);
+  return false;
+}
+
 /**
  * A failed claude-review run reaches the engine twice (its own "wake" dispatch and the workflow_run completion).
  * Once a newer review was requested, a failure from a run created before that request is stale and is ignored,
@@ -729,23 +746,31 @@ async function evaluatePR(prNumber, { reviewRunFailed = false, reviewRunAt = nul
       return evaluatePR(prNumber);
     }
     if (dv.result === "none") {
-      if (st.codexReviewFor !== head) {
-        const gate = C.gateReason(sw);
-        if (gate) {
-          await holdWork(run, "review", gate);
-          return { run, pr, codex: dv, fallback: false, held: true };
-        }
-        await releaseHold(run);
-        const at = now();
-        await ro().post("/actions/workflows/claude-review.yml/dispatches", {
-          ref: "main",
-          inputs: { issue: String(run.n), pr: String(pr.number), sha: head, reviewer: "codex", ...pinInputs(run) },
-        });
-        await save(run, { codexReviewFor: head, reviewRequestedAt: at }, `🔍 Codex 검수를 요청했습니다 (PR #${pr.number}).`);
-      }
+      if (st.codexReviewFor !== head && await requestDirectCodex(run, pr, sw)) return { run, pr, codex: dv, fallback: false, held: true };
       return { run, pr, codex: dv, fallback: false };
     }
     review = dv;
+  } else if (route === "codex" && (st.codexReviewFor === pr.head.sha || (codex.result === "pass" && (st.nudged ?? []).includes(pr.head.sha)))) {
+    // 2.93.0: 엔진이 이 head에 Codex 직접 검수를 요청했으면 그 판정도 본다. 전에는 Codex 앱이 '지적 없음'을 먼저 내면
+    // 직접 검수의 FAIL(실제 지적)을 버리고 합쳤다(Quant #487·#482, ai-teaching #297, 대시보드 #180·#169).
+    // 둘 중 하나라도 FAIL이면 수정 라운드. 직접 검수가 아직이면 기다린다 — 40분 무응답이면 순찰 R3이 한 번 더 요청하고,
+    // 그 뒤에도 40분 없으면 앱 판정대로.
+    // 직접 검수가 판정 없이 실패(ERROR·실행 실패)하면 앱 PASS는 지금처럼 통과.
+    // 순찰 R3은 40분 무응답이면 codexReviewFor를 지우고 다시 부른다. 앱 PASS가 있어도 그 두 번째 요청을 실제로 보내고 기다린다(PR #583 Codex 지적).
+    const head = pr.head.sha;
+    if (st.codexReviewFor !== head) {
+      const held = await requestDirectCodex(run, pr, sw);
+      return { run, pr, codex: { result: "none", source: "codex", direct: true }, fallback: false, ...(held ? { held: true } : {}) };
+    }
+    const dv = codexDirectFor(st, comments, head);
+    // 그 두 번째 요청 뒤에도 codexSilentMin 동안 없으면 더 기다리지 않는다(R4 120분 중단으로 가지 않게).
+    const silent = (st.nudged ?? []).includes(head) && R.minutesSince(st.reviewRequestedAt) > R.TIMERS.codexSilentMin;
+    const ranOut = dv.result === "error" || silent || (dv.result === "none" && reviewRunFailed && !staleFailure(st, reviewRunAt));
+    if (dv.result === "fail") review = dv;
+    else if (codex.result === "pass" && dv.result === "none" && !ranOut) {
+      log(`PR #${pr.number}: Codex app passed ${head.slice(0, 7)}; waiting for the direct Codex review of the same head`);
+      return { run, pr, codex: dv, fallback: false };
+    }
   }
   if (route === "claude") {
     const why = st.impl === "codex" ? "Codex가 구현한 스텝이라 독립 검수를 위해" : st.codexFallbackFor === pr.head.sha ? "Codex 직접 검수가 판정을 내지 못해" : C.codexLimited(stL) ? `Codex 사용량 한도(${C.kst(stL.codexLimitedUntil)}까지)라` : "Codex가 OFF라";
@@ -967,7 +992,7 @@ async function evaluateRecheck(run, pr, { reviewRunFailed = false, reviewRunAt =
   if (cr.result === "pass") {
     const info = { ...(st.stepInfo ?? {}) };
     for (const id of st.recheck ?? []) info[id] = { ...info[id], provisional: false, reviewer: "claude" };
-    await save(run, { recheck: null, stepInfo: info, pr: null }, `✅ Claude 재검수 PASS (Step ${(st.recheck ?? []).join(", ")}).`);
+    await save(run, { recheck: null, stepInfo: info, pr: null, finalReviewFix: null }, `✅ Claude 재검수 PASS (Step ${(st.recheck ?? []).join(", ")}).`);
     const fresh = await loadRun(run.n);
     await afterFinal(fresh, pr, { autoMerge: st.autoMerge !== false, risk: { level: st.risk ?? "low", reasons: st.riskReasons ?? [] } });
     if (st.autoMerge !== false) return evaluateFinal(await gh().get(`/pulls/${pr.number}`), run.n);
@@ -1039,6 +1064,20 @@ async function evaluateFinal(pr, n, opts = {}) {
     const tried = st.ciFixes ? `, 자동 수정 ${st.ciFixes}번 뒤` : "";
     return block(run, `최종 PR CI 실패: ${names} (main과 합쳤을 때 문제${tried})`, pr.html_url, "final");
   }
+  // 2.93.0: CI만 보고 합치지 않는다. 최종 PR의 지금 head에 Codex 앱의 미해결 지적이나 엔진 검수(Codex 직접·Claude) FAIL이 있으면
+  // 한 번은 run 브랜치에서 고치고(재검수 경로: 수정 → Claude 재검수 → 통과 뒤 여기로), 그 뒤에도 남으면 'final' 중단.
+  // 전에는 Quant #460이 화면 숫자가 틀렸다는 실제 지적(P2)을 둔 채 CI 통과만으로 합쳐졌다.
+  const finding = finalReviewFinding(await gh().all(`/issues/${pr.number}/comments`), pr.head.sha);
+  if (finding) {
+    if ((st.finalReviewFixes ?? 0) >= 1) {
+      return block(run, `최종 PR에 검수 지적이 남아 자동 반영하지 않았습니다 (${finding.who}, 자동 수정 1번 뒤). 지적을 보고 고친 뒤 orch:go를 다시 붙이거나 직접 반영해 주세요.`, finding.url ?? pr.html_url, "final");
+    }
+    // 지적은 앞 스텝 코드일 수 있어 run 전체를 범위로 고치고(finalReviewFix → prepare의 전용 지시), 재검수도 모든 스텝을 본다.
+    await save(run, { status: "fixing", pr: pr.number, finalPr: pr.number, finalReviewFix: true, recheck: run.plan.steps.map((x) => x.id), retries: 1, fixFrom: pr.head.sha, requestedAt: now(), claudeReviewFor: null, finalReviewFixes: 1 },
+      `🔧 최종 PR #${pr.number}에 ${finding.who}이 있어 CI가 통과했지만 반영하지 않았습니다. run 브랜치에서 Claude에게 수정을 맡겼습니다 (1/1). 고친 뒤 Claude가 다시 검수하고, 통과해야 반영합니다.`);
+    await dispatchWork(await loadRun(n), "fix");
+    return;
+  }
   try {
     await gh().put(`/pulls/${pr.number}/merge`, {
       merge_method: "merge",
@@ -1061,6 +1100,15 @@ async function evaluateFinal(pr, n, opts = {}) {
   }
   const how = st.risk && st.risk !== "low" ? "자동 모드, CI 통과" : "위험 낮음, CI 통과";
   await finishRun(run, `🏁 최종 PR #${pr.number}을 main에 자동 반영했습니다 (${how}). 완료!`);
+}
+
+/** 2.93.0: 최종 PR head에 남은 검수 지적 — Codex 앱의 미해결 지적, 또는 그 head의 최신 엔진 검수(Codex 직접·Claude)가 FAIL. 없으면 null. */
+function finalReviewFinding(comments, head) {
+  const app = C.codexVerdict(comments, head);
+  if (app.result === "fail") return { who: "Codex 지적", url: app.url };
+  const eng = C.claudeReviewVerdict(comments, head);
+  if (eng.result === "fail") return { who: eng.reviewer === "codex" ? "Codex 검수 FAIL" : "Claude 검수 FAIL", url: eng.url };
+  return null;
 }
 
 async function finishRun(run, line) {
@@ -1498,23 +1546,21 @@ async function prepare() {
     }
     const ci = C.ciVerdict(await ro().all(`/commits/${pr.head.sha}/check-runs`), SELF_CHECKS);
     prompt = withToolGuide(C.finalCiFixPrompt(run.plan, ci.failed), run.plan, step, "fix", ci.failed);
+  } else if (st.finalReviewFix) {
+    // 2.93.0: 최종 PR 검수 지적 수정 — run 전체가 범위(앞 스텝 코드 지적도 고침). 'Step N만' 규칙이 붙은 스텝 지시를 쓰지 않는다.
+    const pr = await gh().get(`/pulls/${st.pr}`);
+    branch = pr.head.ref;
+    git("fetch", "origin", branch);
+    git("checkout", "-B", branch, `origin/${branch}`);
+    const { inline, reviews } = await reviewFindingsFor(pr.number, pr.head.sha);
+    prompt = withToolGuide(C.finalReviewFixPrompt(run.plan, { findings: inline, reviewBodies: reviews, round: st.retries ?? 1, maxRetries: run.plan.max_retries }), run.plan, step, "fix", []);
   } else {
     const pr = await gh().get(`/pulls/${st.pr}`);
     branch = pr.head.ref;
     git("fetch", "origin", branch);
     git("checkout", "-B", branch, `origin/${branch}`);
     const head = pr.head.sha;
-    const inline = (await gh().all(`/pulls/${pr.number}/comments`))
-      .filter((c) => C.isTrustedCodex(c.user) && (c.commit_id === head || c.original_commit_id === head))
-      .map((c) => ({ path: c.path, line: c.line ?? c.original_line, body: c.body }));
-    const reviews = (await gh().all(`/pulls/${pr.number}/reviews`))
-      .filter((r) => C.isTrustedCodex(r.user) && r.commit_id === head)
-      .map((r) => r.body ?? "");
-    const cr = C.claudeReviewVerdict(await gh().all(`/issues/${pr.number}/comments`), head);
-    if (cr.result === "fail") {
-      inline.push(...cr.findings.map((f) => ({ path: f.path, line: f.line, body: f.body })));
-      if (cr.summary) reviews.push(`(${cr.reviewer === "codex" ? "Codex 검수" : "Claude 대체 검수"}) ${cr.summary}`);
-    }
+    const { inline, reviews } = await reviewFindingsFor(pr.number, head);
     const ci = C.ciVerdict(await ro().all(`/commits/${head}/check-runs`), SELF_CHECKS);
     prompt = C.fixPrompt(run.plan, step, {
       round: st.retries, maxRetries: run.plan.max_retries, findings: inline, reviewBodies: reviews, ciFailed: ci.failed,
@@ -1549,6 +1595,22 @@ async function prepare() {
   setOutput("model_args", pick.model === C.MODEL_FABLE ? `--model ${pick.model} --fallback-model ${C.MODEL_HEAVY}` : `--model ${pick.model}`);
   setOutput("model", `${pick.model} (${pick.why})`);
   setOutput("prompt", prompt);
+}
+
+/** 수정 지시에 넣을 검수 지적: 이 head의 Codex 앱 인라인 지적·리뷰 본문 + 이 head의 엔진 검수(Codex 직접·Claude) FAIL 지적. */
+async function reviewFindingsFor(prNumber, head) {
+  const inline = (await gh().all(`/pulls/${prNumber}/comments`))
+    .filter((c) => C.isTrustedCodex(c.user) && (c.commit_id === head || c.original_commit_id === head))
+    .map((c) => ({ path: c.path, line: c.line ?? c.original_line, body: c.body }));
+  const reviews = (await gh().all(`/pulls/${prNumber}/reviews`))
+    .filter((r) => C.isTrustedCodex(r.user) && r.commit_id === head)
+    .map((r) => r.body ?? "");
+  const cr = C.claudeReviewVerdict(await gh().all(`/issues/${prNumber}/comments`), head);
+  if (cr.result === "fail") {
+    inline.push(...cr.findings.map((f) => ({ path: f.path, line: f.line, body: f.body })));
+    if (cr.summary) reviews.push(`(${cr.reviewer === "codex" ? "Codex 검수" : "Claude 대체 검수"}) ${cr.summary}`);
+  }
+  return { inline, reviews };
 }
 
 /** 2.24.0: 작업 checkout(cwd)에 설치된 스킬·에이전트와 impact-map으로 '이 스텝에서 쓸 도구'를 프롬프트 끝에 붙인다(모든 프로젝트 공통). */
@@ -1716,13 +1778,18 @@ async function publish() {
     return log(`state moved on (${st?.status}); not publishing`);
   }
   // 최종 PR 충돌 해결이 실패하면 최종 PR을 살린 채 'final' 중단으로 둔다(재개 시 스텝을 다시 하지 않고 충돌 처리로 돌아감).
-  if ((st.mergeMain || st.ciFix) && (env.WORK_RESULT !== "success" || env.BLOCKED || env.CHANGED !== "true")) {
+  if ((st.mergeMain || st.ciFix || st.finalReviewFix) && (env.WORK_RESULT !== "success" || env.BLOCKED || env.CHANGED !== "true")) {
     const until = env.WORK_RESULT !== "success" ? env.LIMIT_UNTIL : null;
     const why = until && Date.parse(until) > Date.now() ? "Claude 사용량 한도" : env.BLOCKED ? `Claude 보고: ${C.oneLine(env.BLOCKED, 300)}` : env.WORK_RESULT !== "success" ? `작업 실행 ${env.WORK_RESULT}` : "새 커밋 없음";
     // 2.92.2: 열쇠 거절(만료·취소)은 충돌·CI 탓이 아니다 → 사람 할 일에 새 열쇠 줄을 넣고 그대로 말한다(전에는 이 갈래가 먼저 끝나 줄도 안 생겼다).
     const keyRejected = env.WORK_RESULT !== "success" && env.CLAUDE_AUTH === "failed" && !(until && Date.parse(until) > Date.now());
     if (keyRejected) await noteClaudeAuth(gh(), REPO, true, log);
     const keyWhy = `Claude가 로그인 열쇠(CLAUDE_CODE_OAUTH_TOKEN)를 거절했습니다(만료·취소). 사람 할 일의 '새 열쇠 넣기'를 한 뒤 orch:go를 다시 붙여 주세요.`;
+    if (st.finalReviewFix) {
+      // 2.93.0: 최종 PR 검수 지적 수정이 안 되면 CI 수정처럼 최종 PR을 살린 채 'final' 중단(스텝을 다시 하지 않음).
+      await save(run, { status: "finalizing", finalReviewFix: null, recheck: null, pr: null });
+      return block(stepView(await loadRun(n), step), keyRejected ? `최종 PR 검수 지적을 고치는 중 ${keyWhy}` : `최종 PR 검수 지적을 자동으로 고치지 못했습니다 (${why}). 지적을 보고 고친 뒤 orch:go를 다시 붙이거나 직접 반영해 주세요.`, RUN_URL, "final");
+    }
     if (st.ciFix) {
       // 2.70.0: 최종 PR CI 자동 수정이 안 되면 최종 PR을 살린 채 'final' 중단(재개하면 다시 최종 PR 판단으로).
       await save(run, { status: "finalizing", ciFix: null, recheck: null, pr: null });
@@ -1757,10 +1824,11 @@ async function publish() {
   }
 
   if (st.recheck?.length) {
-    const what = st.ciFix ? `CI 실패 수정 ${st.ciFixes ?? 1}회차 반영` : `재검수 수정 ${st.retries}회차 반영`;
+    const what = st.ciFix ? `CI 실패 수정 ${st.ciFixes ?? 1}회차 반영` : st.finalReviewFix ? `최종 PR 검수 지적 수정 ${st.retries}회차 반영` : `재검수 수정 ${st.retries}회차 반영`;
     if (env.SUMMARY || env.MODEL || env.TOOL_RULES) await gh().post(`/issues/${st.pr}/comments`, { body: `${C.LOG_MARK}\n**${what}**${env.MODEL ? ` · 구현 모델: ${env.MODEL}` : ""}\n\n${withRules(env.SUMMARY)}` });
     await save(run, { status: "rechecking", reviewRequestedAt: now(), ciFix: null },
       st.ciFix ? `🔍 최종 PR CI 실패를 고쳐 푸시했습니다. Claude가 최종 PR 전체를 다시 검수하고, CI까지 통과하면 반영합니다 (최종 PR #${st.pr}).`
+        : st.finalReviewFix ? `🔍 최종 PR 검수 지적을 고쳐 푸시했습니다. Claude가 최종 PR 전체를 다시 검수하고, CI까지 통과하면 반영합니다 (최종 PR #${st.pr}).`
         : `🔍 재검수 지적을 고쳐 푸시했습니다. Claude가 다시 검수합니다 (최종 PR #${st.pr}).`);
     const pr = await gh().get(`/pulls/${st.pr}`);
     return evaluateRecheck(await loadRun(n), pr);
@@ -1802,7 +1870,16 @@ async function reviewPrepare() {
     fs.writeFileSync(path.join(tmp, "review-schema.json"), JSON.stringify(C.REVIEW_SCHEMA));
     return;
   }
-  setOutput("prompt", recheck ? C.recheckPrompt(run.plan, st.recheck ?? [], `origin/${pr.base.ref}`) : C.reviewPrompt(run.plan, st.step, `origin/${pr.base.ref}`, { previous }));
+  // 2.93.0: 최종 PR 검수 지적 수정 뒤 재검수는 고친 지적(그 커밋의 Codex 앱 인라인 지적 + 앞 커밋 엔진 FAIL 지적)을 먼저 확인한다.
+  const finalReview = recheck && st.finalReviewFix ? await finalReviewFindings(prNumber, st.fixFrom, sha).catch((e) => (log(`final review findings read failed: ${e.message}`), [])) : null;
+  setOutput("prompt", recheck ? C.recheckPrompt(run.plan, st.recheck ?? [], `origin/${pr.base.ref}`, { finalReview }) : C.reviewPrompt(run.plan, st.step, `origin/${pr.base.ref}`, { previous }));
+}
+
+async function finalReviewFindings(prNumber, fixFrom, head) {
+  const inline = (await ro().all(`/pulls/${prNumber}/comments`))
+    .filter((c) => C.isTrustedCodex(c.user) && fixFrom && (c.commit_id === fixFrom || c.original_commit_id === fixFrom))
+    .map((c) => ({ path: c.path, line: c.line ?? c.original_line ?? null, body: String(c.body ?? "").slice(0, 600) }));
+  return [...inline, ...C.previousFailFindings(await ro().all(`/issues/${prNumber}/comments`), head)].slice(0, 15);
 }
 
 async function reviewPublish() {
