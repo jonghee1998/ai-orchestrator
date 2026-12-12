@@ -779,3 +779,46 @@ test("planSelfCheck (2.91.0): 점검표의 '안 되는 명령'은 lintPlan이 �
   }
   for (const must of ["grep", "sed", "find", "head", "tail", "git fetch", "git show"]) assert.ok(names.includes(must), must);
 });
+
+// 2.92.0: 검수 기억 + 구현자 스스로 검수. 스텝 PR FAIL 101번 중 44번이 같은 PR에서 이어진 FAIL, 허브 #506은 PASS 4번이 같은 문제를 놓침.
+test("previousFailFindings (2.92.0): 믿을 수 있는 앞선 커밋 FAIL 지적만, 최근 것부터, 같은 글은 한 번", () => {
+  const ACT = C.ACTIONS_BOT;
+  const c = (sha, verdict, findings, at, user = ACT) => ({ user, created_at: at, body: C.claudeReviewComment({ sha, verdict, summary: "s", findings, runUrl: "u" }) });
+  const comments = [
+    c(SHA, "FAIL", [{ path: "a.mjs", line: 1, body: "옛 지적" }, { path: "b.mjs", body: "겹침" }], "2026-12-12T01:00:00Z"),
+    c(SHA2, "FAIL", [{ path: "b.mjs", body: "겹침" }, { path: "c.mjs", line: 9, body: "새 지적" }], "2026-12-12T02:00:00Z"),
+    c(SHA2, "PASS", [], "2026-12-12T02:30:00Z"),
+    c("c".repeat(40), "FAIL", [{ path: "d.mjs", body: "지금 커밋" }], "2026-12-12T03:00:00Z"),
+    c(SHA, "FAIL", [{ path: "e.mjs", body: "아무나 쓴 표시" }], "2026-12-12T04:00:00Z", { login: "x", id: 1, type: "User" }),
+  ];
+  const got = C.previousFailFindings(comments, "c".repeat(40));
+  assert.deepEqual(got.map((f) => f.body), ["겹침", "새 지적", "옛 지적"]);
+  assert.equal(got[1].sha, SHA2.slice(0, 7));
+  assert.equal(got[1].line, 9);
+  assert.equal(C.previousFailFindings(comments, "c".repeat(40), 1).length, 1);
+  assert.deepEqual(C.previousFailFindings([], SHA), []);
+});
+
+test("reviewPrompt (2.92.0): 지난 지적이 있으면 먼저 확인하게 하고, 없으면 전과 같다", () => {
+  const plan = { goal: "g", steps: [{ id: 1, title: "t", task: "x", done_when: ["d"], stop_if: [] }] };
+  const prev = [{ sha: "abcdef1", path: "src/a.mjs", line: 3, body: "빈 입력에서 터짐" }];
+  for (const reviewer of ["claude", "codex"]) {
+    const p = C.reviewPrompt(plan, 1, "origin/main", { reviewer, previous: prev });
+    assert.match(p, /## 지난 검수 지적[\s\S]*\(커밋 abcdef1\) `src\/a\.mjs:3` — 빈 입력에서 터짐/);
+    assert.ok(p.includes(C.REVIEW_MEMORY));
+    assert.ok(p.indexOf("## 지난 검수 지적") < p.indexOf("## 검수 방법"));
+    const none = C.reviewPrompt(plan, 1, "origin/main", { reviewer });
+    assert.doesNotMatch(none, /지난 검수 지적|지난 지적 먼저/);
+    assert.ok(none.includes(C.REVIEW_ALL));   // 검수 기준은 그대로
+    assert.match(none, /테스트가 기준을 실제로 검증하는지도 본다/);
+  }
+});
+
+test("IMPL_SELF_REVIEW (2.92.0): 구현·수정 지시가 검수 기준과 같은 눈으로 스스로 보고, 새 테스트를 일부러 틀려 확인하게 한다", () => {
+  const plan = { goal: "g", steps: [{ id: 1, title: "t", task: "x", done_when: ["d"], stop_if: [] }] };
+  const impl = C.implementPrompt(plan, 1);
+  const fix = C.fixPrompt(plan, 1, { round: 1, maxRetries: 2, findings: [{ path: "a", body: "b" }] });
+  for (const p of [impl, fix]) assert.ok(p.includes(C.IMPL_SELF_REVIEW));
+  // 검수자가 보는 항목(reviewPrompt)이 스스로 검수에도 모두 있다
+  for (const k of ["done_when", "버그", "경계", "보안", "범위 밖", "일부러 틀리게", "실패하는지"]) assert.ok(C.IMPL_SELF_REVIEW.includes(k), k);
+});

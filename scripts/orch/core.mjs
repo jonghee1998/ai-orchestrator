@@ -749,6 +749,13 @@ export const IMPL_SHELL_ONE = "- 셸 명령은 한 번에 하나만 실행한다
 export const FIX_CLASS = "- 지적이 반례(이런 입력·경우에서 틀린다)를 들었으면 그 반례 하나만 막지 않는다. 같은 종류의 경우(비슷한 입력 모양·위치·조합)를 스스로 더 떠올려 함께 고치고 테스트에 넣는다. 다음 검수가 같은 종류의 다른 반례로 다시 FAIL하지 않게 하는 게 목표다.";
 export const REVIEW_ALL = "- 문제를 하나 찾았다고 멈추지 않는다. 확인할 수 있는 문제를 모두 findings에 적는다. 반례를 찾았으면 같은 종류의 다른 반례도 몇 개 더 시험해 함께 적는다(한 회차에 하나씩 나오면 수정 회차만 늘어난다).";
 
+/**
+ * 2.92.0: 끝내기 전 검수자 눈으로 한 번. 스텝 PR 첫 검수 FAIL의 큰 몫이 '테스트가 기준을 실제로 검증하지 않음'(14)·'같은 종류 재지적'(14)·
+ * SUMMARY 자리표시자(5)였다. 검수 기준(reviewPrompt)과 같은 눈으로 보고, 새 테스트는 핵심 코드를 일부러 틀리게 해 실패하는지 확인한다.
+ * 재발 방지: core.test(구현·수정 프롬프트 문구, 검수 기준과 같은 항목).
+ */
+export const IMPL_SELF_REVIEW = "- **끝내기 전 스스로 검수(2.92.0)**: 다음 단계에서 다른 AI가 이 기준으로 검수한다 — done_when 하나하나가 코드와 테스트로 실제 확인되는지, 버그·빠진 경계 경우·보안 문제·스텝 범위 밖 변경이 없는지. 끝내기 전에 `git diff`를 처음 보는 검수자처럼 읽고 고친다. 새로 넣은 테스트마다 그 테스트가 지키는 핵심 코드 한 곳을 일부러 틀리게 바꿔 테스트가 실패하는지 한 번 확인하고 되돌린다(실패하지 않으면 테스트를 고친다). SUMMARY '완료 기준 확인'에 무엇을 틀리게 바꿔 어떤 테스트가 실패했는지 한 줄씩 적는다.";
+
 const RULES = (step) => [
   "## 작업 규칙",
   `- 이 지시의 Step ${step.id}만 구현한다. 다음 스텝을 미리 하지 않는다.`,
@@ -758,6 +765,7 @@ const RULES = (step) => [
   "- 파일을 지워야 하면 `git rm <경로>`를 쓴다 (`rm`은 허용되지 않음).",
   "- 셸 명령은 `npm`·`npx`·`node`·`python3`·`ls`·`cat`·`mkdir`·`git status/diff/log/add/rm/commit`으로 시작해야 허용된다. 환경변수를 앞에 붙인 명령(`FOO=1 npm …`)이나 `env`·`bash -c`는 거부되므로, 필요하면 `package.json` scripts에 넣고 `npm run <이름>`으로 실행한다.",
   IMPL_SHELL_ONE,
+  IMPL_SELF_REVIEW,
   "- **도구 규칙(필수, 엔진이 실행 기록으로 확인)**: ① 끝내기 전에 검증 명령(`npm test`·타입 검사·빌드 등 저장소에 있는 것)을 실행한다. `.claude/skills/verification-loop`가 있으면 Skill 도구로 그 절차를 따른다. ② 화면 파일(`docs/impact-map.json`의 `uiPaths`)을 바꾸면 먼저 `.claude/skills/impeccable/SKILL.md`를 읽고(또는 Skill 도구) 따른다. 빠지면 커밋에 '도구 규칙 위반'이 붙고 검수에서 FAIL된다.",
   "- 빌드·타입 오류는 `.claude/agents/build-error-resolver`가 있으면 Task 도구로 맡길 수 있다. 스킬·에이전트 지시가 이 규칙과 충돌하면 이 규칙이 우선한다.",
   "- **구조 지도(2.33.0)**: `docs/impact-map.json`의 `structureRoots`에 걸리는 새 폴더(모듈)를 만들면 `docs/architecture.json`의 '코드 지도' 표(경로 | 하는 일)에 그 경로를 한 줄 넣는다(상황판 구조 탭이 바로 보여 줌). 빠지면 CI 문서 검사(doc-sync)가 최종 반영을 막는다. (2.90.1) `docs/impact-map.json` 규칙의 must에 `docs/architecture.json`이 있는 파일(DB·인증·배포 설정 등)을 바꾸면 인수인계 문서만이 아니라 구조 그림(`docs/architecture.json`)도 꼭 같이 고친다(구조와 무관하면 커밋에 `Arch-Impact: none - 이유`).",
@@ -1092,6 +1100,30 @@ export function claudeReviewVerdict(comments, headSha, { since = null, reviewer 
   };
 }
 
+/**
+ * 2.92.0: 이 PR의 앞선 커밋에서 FAIL 판정이 낸 지적(검수 기억). 검수자는 커밋마다 처음 보듯 검수해서,
+ * 지난 지적이 정말 고쳐졌는지 따로 확인하지 않았다 — 같은 PR에서 FAIL이 이어진 경우 101번 중 44번, 허브 #506은 PASS 4번이 같은 문제를 놓침.
+ * 믿을 수 있는 Actions 판정 표시만 보고(공개 저장소), 지금 커밋 판정은 뺀다. 같은 글은 한 번, 최근 것부터 max개.
+ */
+export function previousFailFindings(comments, headSha, max = 12) {
+  const out = [], seen = new Set();
+  const rows = (comments ?? []).filter((c) => isTrustedActionsBot(c.user))
+    .map((c) => ({ c, r: parseClaudeReview(c.body) }))
+    .filter(({ r }) => r && r.verdict === "FAIL" && r.sha !== headSha)
+    .sort((a, b) => String(b.c.created_at ?? "").localeCompare(String(a.c.created_at ?? "")));
+  for (const { r } of rows) {
+    for (const f of r.findings ?? []) {
+      const body = String(f?.body ?? "").trim().slice(0, 600);
+      const key = `${f?.path ?? ""}|${body}`;
+      if (!body || seen.has(key)) continue;
+      seen.add(key);
+      out.push({ sha: r.sha.slice(0, 7), path: String(f?.path ?? "").slice(0, 200), line: Number.isInteger(f?.line) ? f.line : null, body });
+      if (out.length >= max) return out;
+    }
+  }
+  return out;
+}
+
 /** Validate the reviewer's .orch/REVIEW.json. Returns null if malformed (treated as ERROR). */
 export function parseReviewFile(text) {
   let j;
@@ -1167,14 +1199,19 @@ const reviewResult = (reviewer) => reviewer === "codex" ? CODEX_REVIEW_RESULT : 
   "- FAIL이면 findings에 고쳐야 할 항목을 1개 이상 구체적으로 적는다. PASS면 findings는 빈 배열.",
 ];
 
-export function reviewPrompt(plan, stepId, baseRef, { reviewer = "claude" } = {}) {
+export const REVIEW_MEMORY = "- **지난 지적 먼저(2.92.0)**: 위 '지난 검수 지적'을 하나씩 지금 코드에서 확인해 summary에 '지난 지적 N개 중 고쳐짐 a·안 고쳐짐 b'로 적는다. 안 고쳐진 것은 findings에 다시 적는다. 고쳐진 것을 다른 말로 다시 지적하지 않는다. 그다음 새 문제를 찾는다.";
+
+export function reviewPrompt(plan, stepId, baseRef, { reviewer = "claude", previous = [] } = {}) {
   const step = plan.steps.find((s) => s.id === stepId);
+  const prev = (previous ?? []).map((f, i) => `${i + 1}. (커밋 ${f.sha}) \`${f.path}${f.line ? `:${f.line}` : ""}\` — ${f.body}`);
   return [
     "너는 이 저장소의 독립 검수자다. 구현자와 별개로, 현재 체크아웃된 커밋이 아래 스텝을 올바르게 구현했는지 검증한다.",
     reviewer === "codex" ? "코드는 수정하지 않는다. 판정은 최종 답변(JSON)으로만 낸다." : "코드는 수정하지 않는다. 판정 파일 하나만 작성한다.",
     ...stepBlock(plan, step),
+    prev.length ? `## 지난 검수 지적 (이 PR의 앞선 커밋, 최근 것부터)\n${prev.join("\n")}` : "",
     "## 검수 방법",
     `- 변경 범위: \`git diff ${baseRef}...HEAD\` (필요하면 git log/show 사용)`,
+    prev.length ? REVIEW_MEMORY : "",
     REVIEW_TESTS,
     "- 완료 기준을 하나씩 실제 코드와 테스트로 확인한다. 테스트가 기준을 실제로 검증하는지도 본다.",
     "- 버그, 엣지 케이스 누락, 보안 문제, 스텝 범위 밖 변경을 찾는다. 스타일·취향만으로는 FAIL하지 않는다.",
@@ -1182,7 +1219,7 @@ export function reviewPrompt(plan, stepId, baseRef, { reviewer = "claude" } = {}
     "- `.orch/SUMMARY.md`는 커밋되지 않는다. 오케스트레이터가 그 내용을 커밋 메시지와 PR 본문으로 옮기므로 `git log -1 --format=%B`로 확인한다. 파일이 없다는 이유로 FAIL하지 않는다. 브라우저 화면 검사처럼 이 환경에서 못 돌리는 검사는 'CI 결과로 확인'이라고 적혀 있으면 PR의 CI 체크 결과를 기준으로 본다.",
     TOOL_RULE_REVIEW,
     ...reviewResult(reviewer),
-  ].join("\n\n");
+  ].filter(Boolean).join("\n\n");
 }
 
 /** Claude re-checks steps that Codex both implemented and reviewed (while Claude was limited) on the whole run diff. */

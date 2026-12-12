@@ -1789,14 +1789,16 @@ async function reviewPrepare() {
     return;
   }
   setOutput("skip", "false");
+  // 2.92.0: 검수 기억 — 이 PR 앞선 커밋의 FAIL 지적을 검수자에게 넘긴다(읽기 실패면 없이 검수).
+  const previous = recheck ? [] : C.previousFailFindings(await ro().all(`/issues/${prNumber}/comments`).catch((e) => (log(`previous findings read failed: ${e.message}`), [])), sha);
   if (env.REVIEWER === "codex") {
     // Direct Codex review (2.17.0): only step reviews; the final-PR re-check stays Claude's (the other AI).
     const tmp = env.RUNNER_TEMP ?? ".";
-    fs.writeFileSync(path.join(tmp, "review-prompt.md"), C.reviewPrompt(run.plan, st.step, `origin/${pr.base.ref}`, { reviewer: "codex" }));
+    fs.writeFileSync(path.join(tmp, "review-prompt.md"), C.reviewPrompt(run.plan, st.step, `origin/${pr.base.ref}`, { reviewer: "codex", previous }));
     fs.writeFileSync(path.join(tmp, "review-schema.json"), JSON.stringify(C.REVIEW_SCHEMA));
     return;
   }
-  setOutput("prompt", recheck ? C.recheckPrompt(run.plan, st.recheck ?? [], `origin/${pr.base.ref}`) : C.reviewPrompt(run.plan, st.step, `origin/${pr.base.ref}`));
+  setOutput("prompt", recheck ? C.recheckPrompt(run.plan, st.recheck ?? [], `origin/${pr.base.ref}`) : C.reviewPrompt(run.plan, st.step, `origin/${pr.base.ref}`, { previous }));
 }
 
 async function reviewPublish() {
