@@ -745,3 +745,25 @@ test("docs T4: PM_HANDOFF 체크리스트 12번 paths·needs 누락 설명 = 엔
     assert.ok(core.includes(s), `엔진 core.mjs 에 '${s}' 가 없음 — 엔진이 바뀌었으니 PM_HANDOFF 12번을 다시 볼 것`);
   }
 });
+
+test("docs U2: roadmap 0.16 note = 상황판 저장소 목록 실제 설정(등록부·ORCH_REPOS 선택·ORCH_GITHUB_TOKEN)", () => {
+  const roadmap = JSON.parse(read("docs/roadmap.json")) as unknown;
+  const items: Array<{ id?: unknown; status?: unknown; note?: unknown }> = [];
+  const walk = (v: unknown): void => {
+    if (Array.isArray(v)) v.forEach(walk);
+    else if (v && typeof v === "object") {
+      const o = v as Record<string, unknown>;
+      if (typeof o.id === "string") items.push(o);
+      Object.values(o).forEach(walk);
+    }
+  };
+  walk(roadmap);
+  const hits = items.filter((it) => it.id === "0.16");
+  assert.equal(hits.length, 1, "roadmap 에 id 0.16 항목이 정확히 1개여야 함");
+  assert.equal(hits[0].status, "done", "id 0.16 status 가 'done' 이 아님");
+  const note = hits[0].note;
+  assert.equal(typeof note, "string", "id 0.16 note 가 문자열이 아님");
+  for (const s of ["docs/projects.json", "ORCH_REPOS(선택)", "ORCH_GITHUB_TOKEN"]) {
+    assert.ok((note as string).includes(s), `id 0.16 note 에 '${s}' 가 없음: ${String(note)}`);
+  }
+});
