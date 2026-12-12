@@ -29,3 +29,16 @@ test("noteClaudeAuth: creates the human Issue when missing, never throws", async
   const none = []; await noteClaudeAuth({ all: async () => [], post: async (p) => none.push(p) }, repo, false, () => {});
   assert.equal(none.length, 0, "할 일 Issue가 없고 필요도 없으면 아무것도 안 만듦");
 });
+
+test("claudeAuthBody (2.92.2): a ticked key line comes back unchecked when the key is rejected again", () => {
+  const added = claudeAuthBody("## 사람 할 일\n\n- [ ] 다른 일\n\n<!-- orch-next:v1 {\"x\":1} -->", { need: true, repo });
+  const ticked = added.replace(`- [ ] ${CLAUDE_AUTH_KEY}`, `- [x] ${CLAUDE_AUTH_KEY}`);
+  const again = claudeAuthBody(ticked, { need: true, repo });
+  assert.notEqual(again, null, "체크된 줄이 있어도 다시 거절되면 바뀌어야 함");
+  assert.match(again, new RegExp(`- \\[ \\] ${CLAUDE_AUTH_KEY}`));
+  assert.doesNotMatch(again, new RegExp(`- \\[[xX]\\] ${CLAUDE_AUTH_KEY}`), "체크된 줄이 두 번 남지 않음");
+  assert.equal(again.split(CLAUDE_AUTH_KEY).length - 1, 1, "줄은 하나");
+  assert.match(again, /- \[ \] 다른 일/);
+  assert.match(again, /orch-next:v1 \{"x":1\}/);
+  assert.equal(claudeAuthBody(ticked, { need: false, repo }), null, "필요 없으면 체크된 줄은 그대로");
+});

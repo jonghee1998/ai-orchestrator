@@ -6,7 +6,7 @@
 // - Each step = one PR from orch/run-<n>-step-<k> into orch/run-<n>.
 // - Verdict = trusted Codex review-state on the exact PR head SHA + CI check runs.
 
-import { TIMERS, parkedSince } from "./reconcile.mjs";
+import { TIMERS, parkedSince, minutesSince } from "./reconcile.mjs";
 
 export const CODEX_BOT = Object.freeze({ login: "chatgpt-codex-connector[bot]", id: 199175422, type: "Bot" });
 
@@ -339,11 +339,22 @@ export const CODEX_LIMIT_LABEL = "orch:codex-limit";
 /** 라벨 설명에서 풀리는 시각(아직 안 지난 것만). 없거나 지났거나 이상하면 null. */
 export const codexLimitMemo = (label, nowMs = Date.now()) => validLimitUntil(/\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?Z/.exec(String(label?.description ?? ""))?.[0], nowMs);
 /** 라벨 설명(GitHub 100자 제한 안). */
-export const codexLimitDesc = (until) => `Codex 사용량 한도 ${until}까지 (엔진 자동 관리, 지나면 무시)`;
+export const codexLimitDesc = (until, why = "limit") => why === "login"
+  ? `Codex 로그인 없음 ${until}까지 다시 시도 안 함 (엔진 자동 관리, 지나면 무시)`
+  : `Codex 사용량 한도 ${until}까지 (엔진 자동 관리, 지나면 무시)`;
+/** 2.93.2: 메모가 '로그인 없음'으로 남긴 것인지(안내 문구만 다름 — 건너뛰는 동작은 한도와 같다). */
+export const codexMemoWhy = (label) => (/^Codex 로그인/.test(String(label?.description ?? "")) ? "login" : "limit");
+/**
+ * 2.93.2: 직접 Codex 검수가 로그인 때문에 못 돈 것(claude-review.yml의 note "Codex 로그인 없음"·"Codex 로그인 복호화 실패").
+ * 시험장처럼 로그인이 없는 저장소는 스텝마다 Codex를 먼저 불러 실패하고 Claude로 넘어가 스텝당 약 1분을 버렸다.
+ * 엔진은 이것도 한도처럼 TIMERS.codexNoLoginMin 동안 기억해 바로 Claude로 가고, 그 뒤 다시 Codex를 시도한다.
+ */
+export const codexLoginMissing = (summary) => /Codex 로그인 (?:없음|복호화 실패)/.test(String(summary ?? ""));
 /** run 상태에 저장소 메모를 합친 것: run에 아직 안 지난 한도가 있으면 그대로, 없으면 메모 시각. */
 // Two plans can hit the limit around the same time: only a later lift time replaces the memo (never shortens it).
 export const memoNeedsUpdate = (known, until) => !!until && !(known && Date.parse(known) >= Date.parse(until));
-export const withRepoLimit = (st, memo, nowMs = Date.now()) => (memo && !codexLimited(st, nowMs) ? { ...(st ?? {}), codexLimitedUntil: memo } : st);
+export const withRepoLimit = (st, memo, nowMs = Date.now(), why = null) =>
+  (memo && !codexLimited(st, nowMs) ? { ...(st ?? {}), codexLimitedUntil: memo, ...(why === "login" ? { codexLimitWhy: "login" } : {}) } : st);
 
 const MAX_LIMIT_MS = 8 * 24 * 3600 * 1000;   // the longest Codex window is 7 days; anything later is nonsense
 /** A limit-lift time worth keeping: an ISO time in the future, at most 8 days ahead. Otherwise null. */
@@ -529,7 +540,54 @@ export function codexVerdict(comments, headSha) {
   if (!best || best.sha !== headSha) return { result: "none" };
   if (best.status === "completed") return { result: best.unresolved ? "fail" : "pass", status: best.status, url: best.url, at: best.at };
   if (best.status === "failed") return { result: "error", status: best.status, url: best.url };
-  return { result: "pending", status: best.status, url: best.url };
+  return { result: "pending", status: best.status, url: best.url, at: best.at };
+}
+
+/**
+ * 수정 지시에 넣을 검수 지적: 이 head의 Codex 앱 인라인 지적·리뷰 본문 + 이 head의 엔진 검수(Codex 직접·Claude) FAIL 지적.
+ * 2.93.2: 엔진 검수가 PASS여도 앱 인라인 지적은 그대로 들어간다(시험장 #219: Claude PASS + 앱 P2 → 수정 라운드).
+ */
+export function reviewFindings({ prComments = [], reviews = [], comments = [], head }) {
+  const inline = (prComments ?? [])
+    .filter((c) => isTrustedCodex(c.user) && (c.commit_id === head || c.original_commit_id === head))
+    .map((c) => ({ path: c.path, line: c.line ?? c.original_line, body: c.body }));
+  const bodies = (reviews ?? []).filter((r) => isTrustedCodex(r.user) && r.commit_id === head).map((r) => r.body ?? "");
+  const cr = claudeReviewVerdict(comments, head);
+  if (cr.result === "fail") {
+    inline.push(...cr.findings.map((f) => ({ path: f.path, line: f.line, body: f.body })));
+    if (cr.summary) bodies.push(`(${cr.reviewer === "codex" ? "Codex 검수" : "Claude 대체 검수"}) ${cr.summary}`);
+  }
+  return { inline, reviews: bodies };
+}
+
+/**
+ * 2.93.2: Codex 앱 검수가 지금 이 head에서 도는 중인지. 최종 PR 자동 반영과 Claude 대체 검수 PASS 전에 본다.
+ * 시험장 최종 PR #222는 CI가 먼저 끝나 10:42:27에 합쳐졌고, 앱의 P2 지적은 10:43:30에 왔다(그때 앱 상태 표식은 '진행 중').
+ * 신호: (1) 앱 상태 표식이 이 head를 가리키는데 completed·failed가 아님, (2) 앱의 👀 반응(앱은 검수가 도는 동안만 붙인다),
+ * (3) 앱이 이 PR에 아직 아무것도 안 남겼는데 이 run의 스텝 PR은 검수해 왔고(appActive) PR이 막 열림(앱은 PR을 열 때 검수를 시작한다).
+ * 앱은 새 커밋을 스스로 다시 보지 않으므로, 이 PR의 옛 커밋을 이미 본 뒤의 새 head는 (1)·(2)가 없으면 기다리지 않는다.
+ * 신호 시각부터 TIMERS.codexAppWaitMin이 지나면 기다리지 않는다(ranOut: 호출하는 쪽이 로그를 남기고 진행).
+ * @returns {{wait: boolean, ranOut?: boolean, why?: string, since?: string}}
+ */
+export function codexAppRunning({ comments = [], reactions = [], head, prCreatedAt = null, appActive = false, nowMs = Date.now() }) {
+  const v = codexVerdict(comments, head);
+  let since = null;
+  let why = null;
+  if (v.result === "pending") {
+    since = v.at ?? null;
+    why = `Codex 앱 검수 진행 중(${v.status})`;
+  } else if (v.result === "none") {
+    const eyes = (reactions ?? []).filter((r) => isTrustedCodex(r.user) && r.content === "eyes").map((r) => r.created_at).filter(Boolean).sort()[0];
+    if (eyes) {
+      since = eyes;
+      why = "Codex 앱이 👀로 검수 중";
+    } else if (appActive && prCreatedAt && !(comments ?? []).some((c) => isTrustedCodex(c.user))) {
+      since = prCreatedAt;
+      why = "Codex 앱이 막 열린 PR을 아직 보지 않음";
+    }
+  }
+  if (!since) return { wait: false };
+  return minutesSince(since, nowMs) < TIMERS.codexAppWaitMin ? { wait: true, why, since } : { wait: false, ranOut: true, why, since };
 }
 
 // ---------------------------------------------------------------- CI verdict
@@ -582,7 +640,18 @@ const BLOCKED_CMD_RE = /(?:^|[\s`'"(])((?:[A-Z][A-Z0-9_]*=\S*\s+)+(?:npm|npx|nod
  * `grep`·`git rev-parse`·`git merge-base` 같은 명령을 사람(감사 AI)이 찾아 한 회차를 썼다. 코드 표시(`…`) 안이나 done_when 맨 앞에
  * 인자와 함께 나올 때만 잡는다(설명 속 "grep 대신" 같은 말은 둠).
  */
-const OFFLIST_TOOLS = "grep|egrep|rg|sed|awk|find|wc|head|tail|jq|curl|wget|rm|mv|cp|touch|echo|test|diff|sort|uniq|xargs|chmod|pytest|tsc|vitest|jest|playwright";
+/**
+ * 2.94.0: 구현 AI가 실행할 수 있는 셸 명령. engine-claude-work.yml --allowedTools의 Bash(…:*)와 같아야 한다(core.test가 맞춤).
+ * 2.94.0에 읽기·출력 명령 7개(echo·printf·head·tail·grep·wc·cd)를 더했다 — 12-10~12 스텝 PR 막힌 호출 81건 중 35건이 이것(사람 결정 12-12 "7개 허용해줘").
+ * 복사·삭제·갈래 바꾸기(cp·rm·mv·git checkout 등)는 계속 막는다.
+ */
+export const IMPL_BASH_ALLOWED = ["npm", "npx", "node", "python3", "python", "ls", "cat", "mkdir", "echo", "printf", "head", "tail", "grep", "wc", "cd", "git status", "git diff", "git log", "git add", "git rm", "git commit"];
+/** 허용 목록을 사람이 읽는 글로(`npm`·…·`git status/diff/…`). */
+export const IMPL_BASH_ALLOWED_TEXT = [
+  ...IMPL_BASH_ALLOWED.filter((x) => !x.startsWith("git ")).map((x) => `\`${x}\``),
+  `\`git ${IMPL_BASH_ALLOWED.filter((x) => x.startsWith("git ")).map((x) => x.slice(4)).join("/")}\``,
+].join("·");
+const OFFLIST_TOOLS = "egrep|rg|sed|awk|find|jq|curl|wget|rm|mv|cp|touch|test|diff|sort|uniq|xargs|chmod|pytest|tsc|vitest|jest|playwright";
 const OFFLIST_GIT = "rev-parse|merge-base|fetch|checkout|switch|reset|merge|rebase|show|branch|rev-list|ls-files|grep|stash|tag|cherry-pick|restore|push|pull|clone|blame";
 const OFFLIST_CMD_RE = new RegExp(`^\\s*((?:${OFFLIST_TOOLS})\\s+\\S[^\\n]*|git\\s+(?:${OFFLIST_GIT})\\b[^\\n]*)`);
 /** 그 명령을 실행하라는 게 아니라 쓰지 말라는 절('…하지 않는다', '금지', '대신', '말고'). */
@@ -627,6 +696,19 @@ export function offlistCommand(text) {
  */
 /** Step text that points at the plan Issue body, which the implementer never receives (only goal + its own step). */
 const PLAN_BODY_REF_RE = /(이|위|아래|본|해당)\s*계획(의)?\s*(본문|설명)|계획\s*본문|확정\s*(구성|본보기)|Issue\s*본문/;
+/**
+ * 2.92.1: 따옴표 안의 긴 글(15자 이상)은 기존 파일 문장을 그대로 옮겨 적은 위치 표시라 계획 본문 참조가 아니다.
+ * 시험장 #194: README 문단 '상태는 계획 Issue 본문 끝의…'를 위치로 적은 스텝이 이 검사에 걸려 감사가 고칠 것 없이 '수정 필요'가 됐다.
+ * 짧은 따옴표('확정 구성' 같은 이름표)는 그대로 둬서 "본문의 '확정 구성'대로"는 계속 잡는다.
+ */
+export function stripLongQuotes(text) {
+  // 따옴표 짝을 길이와 상관없이 먼저 맞춘 뒤, 안 글자가 15자 이상인 짝만 지운다.
+  // (길이 조건을 정규식에 넣으면 짧은 두 따옴표 사이의 '따옴표 밖' 글을 한 짝으로 오인해 지운다 — PR #580 Codex 지적)
+  return String(text ?? "").replace(/'([^'\n]*)'|"([^"\n]*)"|`([^`\n]*)`|‘([^’\n]*)’|“([^”\n]*)”/g, (m, ...g) => {
+    const inner = g.slice(0, 5).find((x) => x !== undefined) ?? "";
+    return [...inner].length >= 15 ? "''" : m;
+  });
+}
 
 /**
  * 2.75.0: 구현 AI가 쓸 수 없는 경로. `.claude/`는 Claude Code가 자기 설정·스킬 폴더라 비대화 실행에서 쓰기를 막는다
@@ -665,18 +747,64 @@ export function lintPlan(plan) {
       const [field, where] = hits[0];
       out.push({ step: s.id, severity: "medium", body: `[자동 검사] ${field}의 \`${String(where).slice(0, 80)}\`는 구현 AI가 고칠 수 없는 경로다(\`.claude/\`는 Claude Code가 쓰기를 막고, \`.github/\`·\`scripts/orch/\`는 PM PR 몫). 그 파일을 바꾸는 일은 스텝과 done_when에서 빼고, 계획 본문에 사람(또는 PM) 할 일로 따로 적는다(퀀트 #384 재발 방지, 엔진 2.75.0).` });
     }
-    const ref = PLAN_BODY_REF_RE.exec(String(s.task ?? ""));
+    const ref = PLAN_BODY_REF_RE.exec(stripLongQuotes(s.task));
     if (ref) out.push({ step: s.id, severity: "medium", body: `[자동 검사] task가 '${ref[0]}'을(를) 참조한다. 구현 AI는 전체 목표와 자기 스텝 지시만 받고 계획 Issue 본문은 받지 않는다. 필요한 내용(확정안·본보기·수치)을 이 스텝 task에 직접 적어라.` });
     for (const [field, text] of [["task", s.task], ...(s.done_when ?? []).map((x) => ["done_when", x])]) {
       const m = BLOCKED_CMD_RE.exec(String(text ?? ""));
-      if (m) out.push({ step: s.id, severity: "medium", body: `[자동 검사] ${field}의 \`${m[1].trim().slice(0, 80)}\`는 구현 AI 권한상 실행이 거부된다(허용: npm·npx·node·python3·ls·cat·mkdir·git 일부, 환경변수 앞붙임·env·bash -c 불가). package.json scripts에 넣고 \`npm run <이름>\`으로 바꿔라.` });
+      if (m) out.push({ step: s.id, severity: "medium", body: `[자동 검사] ${field}의 \`${m[1].trim().slice(0, 80)}\`는 구현 AI 권한상 실행이 거부된다(허용: ${IMPL_BASH_ALLOWED.join("·")}, 환경변수 앞붙임·env·bash -c 불가). package.json scripts에 넣고 \`npm run <이름>\`으로 바꿔라.` });
       else {
         const c = offlistCommand(text);
-        if (c) out.push({ step: s.id, severity: "medium", body: `[자동 검사] ${field}의 \`${c.slice(0, 80)}\`는 구현 AI 허용 명령이 아니라 실행이 거부된다(허용: npm·npx·node·python3·python·ls·cat·mkdir·git status/diff/log/add/rm/commit). 같은 확인은 테스트 단언이나 \`node -e\`·\`python3 -c\`로 적는다(엔진 2.76.0).` });
+        if (c) out.push({ step: s.id, severity: "medium", body: `[자동 검사] ${field}의 \`${c.slice(0, 80)}\`는 구현 AI 허용 명령이 아니라 실행이 거부된다(허용: ${IMPL_BASH_ALLOWED.join("·")}). 같은 확인은 테스트 단언이나 \`node -e\`·\`python3 -c\`로 적는다(엔진 2.76.0).` });
       }
     }
   }
   return out;
+}
+
+/**
+ * 2.91.0: 계획 감사 기준을 한 곳에. 감사(plan-review)와 계획 쓰기(plan-next)·고치기(plan-revise)가 같은 기준을 본다.
+ * 근거(12-01~12-12, 5개 저장소): 계획 86개 중 82개(95%)가 첫 감사에서 REVISE, 감사 184번·고치기 148번.
+ * 지적 554개 중 18%는 자동 검사(lintPlan)로, 43%는 쓰는 쪽 점검으로 막을 수 있었다. 계획 쓰는 AI는 감사 기준을 받지 못했고,
+ * '계획 작성 체크리스트'는 일부 프로젝트 인수인계에만 있었다(ai-teaching·시험장엔 없음). 감사 기준 자체는 그대로다(느슨하게 하지 않음).
+ * 재발 방지: plan-review·plan-next·plan-revise 테스트가 세 프롬프트에 이 목록이 모두 들어 있는지, 허용 밖 명령 목록이 lintPlan과 같은지 본다.
+ */
+export const PLAN_AUDIT_CRITERIA = [
+  "- 저장소 코드(`CLAUDE.md`, `docs/ORCH_MANUAL.md`, 관련 소스)를 직접 읽고 계획이 실제 코드와 맞는지 본다. 없는 파일·함수를 가정하면 지적한다.",
+  "- 스텝 분할: 한 스텝이 너무 크거나(파일 다수·성격이 다른 일 혼합) 순서가 틀리면(뒤 스텝이 앞 스텝 결과에 의존하지 않는데 묶임, 또는 그 반대) 지적한다.",
+  "- `done_when`이 기계로 확인 가능한지(테스트·명령·grep·화면 문구). '잘 동작함' 같은 모호한 기준은 지적한다.",
+  "- 빠진 스텝·테스트·문서, 회귀 위험, 보안(인증·비밀값·권한), 데이터 손실 위험.",
+  "- **이미 된 일을 다시 만드는지(2.72.0)**: 계획 목표와 같은 기능(파일·함수·워크플로·라벨)이 저장소에 이미 있거나 `src/lib/patchnotes.ts`(있으면)에 반영돼 있으면 high로 지적한다(근거 파일·버전을 적고, 계획을 닫고 인수인계를 고치라고 쓴다).",
+  "- 구현 Claude가 할 수 없는 일(`.github/`·`scripts/orch/` 수정, push·PR 생성, 허용 안 된 명령)을 스텝에 넣었는지. 허용 명령은 " + IMPL_BASH_ALLOWED_TEXT + "로 시작하는 것뿐이고, 환경변수 앞붙임(`FOO=1 npm …`)·`env`·`bash -c`는 거부된다(→ package.json scripts로). 구현 AI는 웹(WebFetch·WebSearch·외부 사이트)을 못 쓴다 — 공식 페이지·외부 자료를 확인해야 하는 스텝은 high로 지적한다(2.93.3, ai-teaching #296이 이것으로 9시간 멈춤).",
+  "- `paths`·`needs`(병렬 실행용): 스텝 2개 이상인데 빠진 스텝이 있으면 low로 적는다(동시 실행이 안 걸림). 있으면: 같은 파일(공용 타입·설정·package.json·문서 목차 등)을 함께 바꾸는 스텝이 `needs`로 이어져 있는지, `paths`가 실제로 바뀔 파일을 다 덮는지 본다. 동시에 진행된 두 스텝이 같은 파일을 바꾸면 뒤 스텝을 다시 하게 된다.",
+  "- 모델(`model`)·`auto_merge`·`max_retries` 선택이 위험도에 맞는지.",
+];
+
+/** 구현 AI가 실행할 수 없는 명령(2.91.0, lintPlan의 OFFLIST와 같은 목록에서 만든다 — 글과 검사가 어긋나지 않게). */
+export const PLAN_OFFLIST_TEXT = `${OFFLIST_TOOLS.split("|").map((x) => `\`${x}\``).join("·")}, \`git ${OFFLIST_GIT.split("|").join("/")}\``;
+
+/**
+ * 2.91.0: 계획을 내기 전 쓰는 AI가 스스로 하는 점검. 항목은 지적 554개를 나눈 결과에서 왔다:
+ * 실행 불가 명령·경로 83(전부 자동 검사로 잡힘), 약한 완료 기준 109, 코드와 안 맞음 125, 빠진 실패·경계 경우 118, 문서 어긋남 52, 스텝 구성 34.
+ * 열린 범위의 탐지·파싱 일은 검수가 반례를 하나씩 찾아 끝나지 않았다(퀀트 #490·#493·#495·#496, ai-teaching #287).
+ */
+export const PLAN_SELF_CHECK = [
+  "1. **코드 확인**: 계획에 쓰는 파일·함수·필드·명령·테스트 파일 이름은 Read·Grep으로 실제로 열어 확인한 것만 쓴다. 줄 번호는 확인한 그대로 쓴다.",
+  "2. **같이 바뀔 곳**: 바꾸는 함수·값·문구·화면을 Grep으로 찾아, 그것을 쓰거나 기대하는 기존 테스트(화면 테스트 fixture·금지 문구 포함)와 문서(README·매뉴얼·인수인계·`docs/architecture.json`)를 그 스텝의 `paths`·task에 넣는다. `docs/impact-map.json` 규칙의 must 문서도 그 코드를 바꾸는 같은 스텝에 넣는다. 기존 검사는 옮기더라도 약하게 만들지 않는다고 적는다.",
+  "3. **완료 기준 시험**: `done_when`마다 '틀리게 구현해도 이 기준을 통과하는 방법'을 하나 떠올린다. 통과해 버리면 기준을 구체적으로 고친다(어떤 입력에 어떤 결과, 어떤 테스트가 무엇을 단언, 호출 0회, HTTP 코드, CI 잡 이름). 구현 환경에서 못 돌리는 검사는 어느 CI 잡이 확인하는지 적는다.",
+  "4. **실패·경계 경우**: 스텝마다 해당하는 것(빈 입력, 읽기 실패, 일부만 실패, 다시 실행해도 같은 결과, 권한·토큰 없음, 길이·개수 상한)을 task에 정해 둔다. 입력 모양을 알아보는 일(탐지·파싱·분류·변환)은 **지원하는 경우와 지원하지 않는 경우를 목록으로 못박고** 각각 테스트 예시를 적는다 — 범위가 열려 있으면 검수가 반례를 하나씩 찾아 수정이 끝나지 않는다.",
+  `5. **구현 AI가 못 하는 것**: 셸 명령은 ${IMPL_BASH_ALLOWED_TEXT}으로 시작해야 실행된다. ${PLAN_OFFLIST_TEXT}는 거부되고, 파이프(\`|\`)·\`&&\`로 이으면 조각 하나라도 목록 밖이면 통째로 거부된다. 환경변수 앞붙임(\`FOO=1 npm …\`)·\`env\`·\`bash -c\`는 거부된다 — task·done_when에서 이런 명령을 실행하라고 쓰지 말고, 테스트 단언·\`node -e\`·\`python3 -c\`·package.json scripts(\`npm run 이름\`)로 쓴다. \`.github/\`·\`scripts/orch/\`·\`.claude/\` 아래는 고칠 수 없다. 구현 AI는 계획 Issue 본문을 받지 않으니 '계획 본문 참조' 대신 내용을 task에 직접 쓴다. 구현 AI는 웹(WebFetch·WebSearch)을 못 쓴다 — 공식 페이지·외부 자료 확인이 필요하면 그 값을 task에 직접 적거나(출처와 함께) 사람 몫(.orch/HUMAN_TODO.md)으로 뺀다.`,
+  "6. **스텝 구성**: 모든 스텝에 `paths`·`needs`를 적고, 같은 파일을 바꾸는 스텝은 `needs`로 잇는다. 데이터·화면·문서를 한 스텝에 다 몰지 않는다.",
+];
+
+/** 2.91.0: 계획 쓰기·고치기 프롬프트에 붙는 두 절(감사 기준 + 스스로 점검). */
+export function planSelfCheckBlock() {
+  return [
+    "## 감사 기준 (이 계획은 다음 단계에서 이 기준으로 감사된다)",
+    PLAN_AUDIT_CRITERIA.join("\n"),
+    "## 내기 전에 스스로 점검 (필수)",
+    "감사에서 '고쳐 와'를 받으면 감사·고치기가 한 번씩 더 돈다(지난 12일 계획 95%가 첫 감사에서 받았다). 결과 파일을 쓰기 전에 아래를 하나씩 직접 확인하고 고친다.",
+    PLAN_SELF_CHECK.join("\n"),
+  ];
 }
 
 // ---------------------------------------------------------------- prompts
@@ -693,7 +821,7 @@ export const IMPL_TESTS = "- 테스트: 작업 중에는 바꾼 코드와 관련
  * 2.79.0: 허용 명령도 허용 밖 명령과 이어 붙이면 통째로 거부된다(`cd web && npm test`, `node x | tail`, `mkdir -p a && cp …`).
  * 2026-12-11 스텝 PR 10개에서 15건, 거부마다 AI가 한 턴을 버리고 다시 시도했다. 재발 방지: core.test(규칙 문구), tools.test(막힌 모양 기록).
  */
-export const IMPL_SHELL_ONE = "- 셸 명령은 한 번에 하나만 실행한다. `cd`·`&&`·`;`·파이프(`|`)로 허용 밖 명령(`cd`·`head`·`tail`·`grep`·`cp`·`echo` 등)을 이어 붙이면 앞 명령이 허용돼도 통째로 거부된다. 저장소 맨 위에서 경로를 붙여 실행하고(`npm --prefix web test`, `node web/x.js`), 파일 보기는 Read, 찾기는 Grep·Glob, 복사는 Read 뒤 Write 도구를 쓴다. 출력이 길면 자르지 말고 그대로 읽는다.";
+export const IMPL_SHELL_ONE = `- 셸 명령은 허용 목록(${IMPL_BASH_ALLOWED_TEXT})으로만 실행된다. \`&&\`·\`;\`·파이프(\`|\`)로 이으면 조각 하나라도 목록 밖(\`cp\`·\`rm\`·\`mv\`·\`sed\`·\`find\`·\`git checkout\` 등)이면 앞 명령이 허용돼도 통째로 거부된다. 되도록 저장소 맨 위에서 경로를 붙여 실행하고(\`npm --prefix web test\`, \`node web/x.js\`), 파일 보기는 Read, 찾기는 Grep·Glob, 복사는 Read 뒤 Write 도구를 쓴다. 출력이 길면 자르지 말고 그대로 읽는다.`;
 
 /**
  * 2.79.0: 한 회차에 반례 하나씩. ai-teaching #287 Step 1은 수정 3회 x 2번(#288·#290) 모두 검수가 같은 종류(문서 파싱의 코드 블록 예시)의
@@ -702,6 +830,19 @@ export const IMPL_SHELL_ONE = "- 셸 명령은 한 번에 하나만 실행한다
  */
 export const FIX_CLASS = "- 지적이 반례(이런 입력·경우에서 틀린다)를 들었으면 그 반례 하나만 막지 않는다. 같은 종류의 경우(비슷한 입력 모양·위치·조합)를 스스로 더 떠올려 함께 고치고 테스트에 넣는다. 다음 검수가 같은 종류의 다른 반례로 다시 FAIL하지 않게 하는 게 목표다.";
 export const REVIEW_ALL = "- 문제를 하나 찾았다고 멈추지 않는다. 확인할 수 있는 문제를 모두 findings에 적는다. 반례를 찾았으면 같은 종류의 다른 반례도 몇 개 더 시험해 함께 적는다(한 회차에 하나씩 나오면 수정 회차만 늘어난다).";
+/**
+ * 2.93.3: 스텝 task가 정한 검사 범위를 검수자가 지킨다. 퀀트 #489 Step 2(공개 로그 검사)는 "본문을 찍는 줄을 모두 잡아라"라
+ * 검수자가 회차마다 새 셸 반례(FD 복제·mapfile·dd·sed w …)를 찾았고, PM 자동 재개는 지시를 덧붙이기만 해 4번 떨어지고 6시간 멈췄다.
+ * task에 '범위 밖'으로 적힌 모양은 FAIL 사유가 아니다. 재발 방지: core.test(세 검수 프롬프트에 포함), pm-unblock.test(범위 좁히기 지시).
+ */
+export const REVIEW_SCOPE = "- 스텝 task가 검사 범위를 정했으면(\"범위 밖\"·\"검사 범위\" 목록) 그 범위 밖 모양은 지적하지 않는다. 범위 안의 누락·오탐과 완료 기준만 FAIL 사유다. 범위 밖 모양을 찾았으면 FAIL 없이 summary에 한 줄로만 적는다.";
+
+/**
+ * 2.92.0: 끝내기 전 검수자 눈으로 한 번. 스텝 PR 첫 검수 FAIL의 큰 몫이 '테스트가 기준을 실제로 검증하지 않음'(14)·'같은 종류 재지적'(14)·
+ * SUMMARY 자리표시자(5)였다. 검수 기준(reviewPrompt)과 같은 눈으로 보고, 새 테스트는 핵심 코드를 일부러 틀리게 해 실패하는지 확인한다.
+ * 재발 방지: core.test(구현·수정 프롬프트 문구, 검수 기준과 같은 항목).
+ */
+export const IMPL_SELF_REVIEW = "- **끝내기 전 스스로 검수(2.92.0)**: 다음 단계에서 다른 AI가 이 기준으로 검수한다 — done_when 하나하나가 코드와 테스트로 실제 확인되는지, 버그·빠진 경계 경우·보안 문제·스텝 범위 밖 변경이 없는지. 끝내기 전에 `git diff`를 처음 보는 검수자처럼 읽고 고친다. 새로 넣은 테스트마다 그 테스트가 지키는 핵심 코드 한 곳을 일부러 틀리게 바꿔 테스트가 실패하는지 한 번 확인하고 되돌린다(실패하지 않으면 테스트를 고친다). SUMMARY '완료 기준 확인'에 무엇을 틀리게 바꿔 어떤 테스트가 실패했는지 한 줄씩 적는다.";
 
 const RULES = (step) => [
   "## 작업 규칙",
@@ -712,9 +853,10 @@ const RULES = (step) => [
   "- 파일을 지워야 하면 `git rm <경로>`를 쓴다 (`rm`은 허용되지 않음).",
   "- 셸 명령은 `npm`·`npx`·`node`·`python3`·`ls`·`cat`·`mkdir`·`git status/diff/log/add/rm/commit`으로 시작해야 허용된다. 환경변수를 앞에 붙인 명령(`FOO=1 npm …`)이나 `env`·`bash -c`는 거부되므로, 필요하면 `package.json` scripts에 넣고 `npm run <이름>`으로 실행한다.",
   IMPL_SHELL_ONE,
+  IMPL_SELF_REVIEW,
   "- **도구 규칙(필수, 엔진이 실행 기록으로 확인)**: ① 끝내기 전에 검증 명령(`npm test`·타입 검사·빌드 등 저장소에 있는 것)을 실행한다. `.claude/skills/verification-loop`가 있으면 Skill 도구로 그 절차를 따른다. ② 화면 파일(`docs/impact-map.json`의 `uiPaths`)을 바꾸면 먼저 `.claude/skills/impeccable/SKILL.md`를 읽고(또는 Skill 도구) 따른다. 빠지면 커밋에 '도구 규칙 위반'이 붙고 검수에서 FAIL된다.",
   "- 빌드·타입 오류는 `.claude/agents/build-error-resolver`가 있으면 Task 도구로 맡길 수 있다. 스킬·에이전트 지시가 이 규칙과 충돌하면 이 규칙이 우선한다.",
-  "- **구조 지도(2.33.0)**: `docs/impact-map.json`의 `structureRoots`에 걸리는 새 폴더(모듈)를 만들면 `docs/architecture.json`의 '코드 지도' 표(경로 | 하는 일)에 그 경로를 한 줄 넣는다(상황판 구조 탭이 바로 보여 줌). 빠지면 CI 문서 검사(doc-sync)가 최종 반영을 막는다.",
+  "- **구조 지도(2.33.0)**: `docs/impact-map.json`의 `structureRoots`에 걸리는 새 폴더(모듈)를 만들면 `docs/architecture.json`의 '코드 지도' 표(경로 | 하는 일)에 그 경로를 한 줄 넣는다(상황판 구조 탭이 바로 보여 줌). 빠지면 CI 문서 검사(doc-sync)가 최종 반영을 막는다. (2.90.1) `docs/impact-map.json` 규칙의 must에 `docs/architecture.json`이 있는 파일(DB·인증·배포 설정 등)을 바꾸면 인수인계 문서만이 아니라 구조 그림(`docs/architecture.json`)도 꼭 같이 고친다(구조와 무관하면 커밋에 `Arch-Impact: none - 이유`).",
   "- **새 화면은 화면 테스트에(2.46.0)**: 새 화면(`app/**/page.tsx` 같은 페이지 파일)을 만들면 `scripts/screens/`의 화면 테스트가 그 경로(예 `'/news'`)를 열도록 한 줄 넣는다. 일부러 뺄 화면이면 커밋 메시지에 `Screens-Impact: none - 이유`를 쓴다. 빠지면 CI 문서 검사(doc-sync)가 최종 반영을 막는다.",
   "- 작업을 시작하면 먼저 `.orch/SUMMARY.md`를 만들어 두고(제목·바꿀 파일), 끝나면 다음 형식으로 채운다:",
   "  - `## 변경 요약` 3~5줄",
@@ -802,6 +944,30 @@ export function finalCiFixPrompt(plan, ciFailed) {
     "- 병합 커밋은 오케스트레이터가 만든다. `git merge`·`git commit --amend`·`git reset`을 하지 않는다.",
     ...RULES(step).slice(2).filter((l) => !l.startsWith(`- 이 지시의 Step`)),
   ].join("\n\n");
+}
+
+/**
+ * 2.93.0 최종 PR 검수 지적 수정: CI는 통과했지만 최종 PR(run 전체)에 Codex 앱 지적이나 엔진 검수 FAIL이 남았다.
+ * 지적은 앞 스텝 코드일 수 있으므로 마지막 스텝 지시(fixPrompt, 'Step N만')가 아니라 run 전체를 범위로 고친다(PR #583 검수 지적).
+ */
+export function finalReviewFixPrompt(plan, { findings = [], reviewBodies = [], round = 1, maxRetries = 1 } = {}) {
+  const step = plan.steps.at(-1);
+  const f = (findings ?? []).map((x, i) => `${i + 1}. \`${x.path}${x.line ? `:${x.line}` : ""}\` — ${String(x.body ?? "").trim()}`);
+  const r = (reviewBodies ?? []).map((b) => String(b ?? "").trim()).filter(Boolean);
+  return [
+    `너는 이 저장소의 개발자다. 이 run의 모든 스텝은 검수를 통과했고 최종 PR(run 브랜치 → main)의 CI도 통과했지만, 최종 PR 검수에서 지적이 나왔다. 지적을 모두 고친다. (수정 ${round}/${maxRetries}회차)`,
+    `## 전체 목표\n${plan.goal}`,
+    `## 이 run의 스텝 (고칠 범위: 이 스텝들이 바꾼 코드 전체)\n${plan.steps.map((s) => `- Step ${s.id}. ${s.title}`).join("\n")}`,
+    f.length ? `## 최종 PR 검수 지적 (현재 커밋 기준)\n${f.join("\n")}` : "",
+    r.length ? `## 검수 본문\n${r.join("\n\n")}` : "",
+    !f.length && !r.length ? "## 지적 내용\n자동 수집된 지적이 없다. 최종 PR의 검수 댓글을 `git log`와 바뀐 코드로 다시 확인해 문제를 찾는다." : "",
+    "## 할 일",
+    "- 지적이 가리키는 코드가 어느 스텝에서 왔든(앞 스텝 포함) 이 run 안에서 고친다. 계획 목표 밖의 기능은 더하지 않는다.",
+    FIX_CLASS,
+    "- 검사를 끄거나 건너뛰게 하거나, 테스트를 지우거나 기대값을 느슨하게 하지 않는다.",
+    "- 고친 뒤 Claude가 최종 PR 전체를 다시 검수하고, 통과해야 반영된다.",
+    ...RULES(step).slice(2).filter((l) => !l.startsWith("- 이 지시의 Step")),
+  ].filter(Boolean).join("\n\n");
 }
 
 /** Final PR conflicts with main: main is already merged into the run branch with conflict markers left in `files`. */
@@ -1046,6 +1212,30 @@ export function claudeReviewVerdict(comments, headSha, { since = null, reviewer 
   };
 }
 
+/**
+ * 2.92.0: 이 PR의 앞선 커밋에서 FAIL 판정이 낸 지적(검수 기억). 검수자는 커밋마다 처음 보듯 검수해서,
+ * 지난 지적이 정말 고쳐졌는지 따로 확인하지 않았다 — 같은 PR에서 FAIL이 이어진 경우 101번 중 44번, 허브 #506은 PASS 4번이 같은 문제를 놓침.
+ * 믿을 수 있는 Actions 판정 표시만 보고(공개 저장소), 지금 커밋 판정은 뺀다. 같은 글은 한 번, 최근 것부터 max개.
+ */
+export function previousFailFindings(comments, headSha, max = 12) {
+  const out = [], seen = new Set();
+  const rows = (comments ?? []).filter((c) => isTrustedActionsBot(c.user))
+    .map((c) => ({ c, r: parseClaudeReview(c.body) }))
+    .filter(({ r }) => r && r.verdict === "FAIL" && r.sha !== headSha)
+    .sort((a, b) => String(b.c.created_at ?? "").localeCompare(String(a.c.created_at ?? "")));
+  for (const { r } of rows) {
+    for (const f of r.findings ?? []) {
+      const body = String(f?.body ?? "").trim().slice(0, 600);
+      const key = `${f?.path ?? ""}|${body}`;
+      if (!body || seen.has(key)) continue;
+      seen.add(key);
+      out.push({ sha: r.sha.slice(0, 7), path: String(f?.path ?? "").slice(0, 200), line: Number.isInteger(f?.line) ? f.line : null, body });
+      if (out.length >= max) return out;
+    }
+  }
+  return out;
+}
+
 /** Validate the reviewer's .orch/REVIEW.json. Returns null if malformed (treated as ERROR). */
 export function parseReviewFile(text) {
   let j;
@@ -1121,30 +1311,41 @@ const reviewResult = (reviewer) => reviewer === "codex" ? CODEX_REVIEW_RESULT : 
   "- FAIL이면 findings에 고쳐야 할 항목을 1개 이상 구체적으로 적는다. PASS면 findings는 빈 배열.",
 ];
 
-export function reviewPrompt(plan, stepId, baseRef, { reviewer = "claude" } = {}) {
+export const REVIEW_MEMORY = "- **지난 지적 먼저(2.92.0)**: 위 '지난 검수 지적'을 하나씩 지금 코드에서 확인해 summary에 '지난 지적 N개 중 고쳐짐 a·안 고쳐짐 b'로 적는다. 안 고쳐진 것은 findings에 다시 적는다. 고쳐진 것을 다른 말로 다시 지적하지 않는다. 그다음 새 문제를 찾는다.";
+
+export function reviewPrompt(plan, stepId, baseRef, { reviewer = "claude", previous = [] } = {}) {
   const step = plan.steps.find((s) => s.id === stepId);
+  const prev = (previous ?? []).map((f, i) => `${i + 1}. (커밋 ${f.sha}) \`${f.path}${f.line ? `:${f.line}` : ""}\` — ${f.body}`);
   return [
     "너는 이 저장소의 독립 검수자다. 구현자와 별개로, 현재 체크아웃된 커밋이 아래 스텝을 올바르게 구현했는지 검증한다.",
     reviewer === "codex" ? "코드는 수정하지 않는다. 판정은 최종 답변(JSON)으로만 낸다." : "코드는 수정하지 않는다. 판정 파일 하나만 작성한다.",
     ...stepBlock(plan, step),
+    prev.length ? `## 지난 검수 지적 (이 PR의 앞선 커밋, 최근 것부터)\n${prev.join("\n")}` : "",
     "## 검수 방법",
     `- 변경 범위: \`git diff ${baseRef}...HEAD\` (필요하면 git log/show 사용)`,
+    prev.length ? REVIEW_MEMORY : "",
     REVIEW_TESTS,
     "- 완료 기준을 하나씩 실제 코드와 테스트로 확인한다. 테스트가 기준을 실제로 검증하는지도 본다.",
     "- 버그, 엣지 케이스 누락, 보안 문제, 스텝 범위 밖 변경을 찾는다. 스타일·취향만으로는 FAIL하지 않는다.",
     REVIEW_ALL,
+    REVIEW_SCOPE,
     "- `.orch/SUMMARY.md`는 커밋되지 않는다. 오케스트레이터가 그 내용을 커밋 메시지와 PR 본문으로 옮기므로 `git log -1 --format=%B`로 확인한다. 파일이 없다는 이유로 FAIL하지 않는다. 브라우저 화면 검사처럼 이 환경에서 못 돌리는 검사는 'CI 결과로 확인'이라고 적혀 있으면 PR의 CI 체크 결과를 기준으로 본다.",
     TOOL_RULE_REVIEW,
     ...reviewResult(reviewer),
-  ].join("\n\n");
+  ].filter(Boolean).join("\n\n");
 }
 
 /** Claude re-checks steps that Codex both implemented and reviewed (while Claude was limited) on the whole run diff. */
-export function recheckPrompt(plan, stepIds, baseRef) {
+export function recheckPrompt(plan, stepIds, baseRef, { finalReview = null } = {}) {
   const steps = plan.steps.filter((s) => stepIds.includes(s.id));
+  // 2.93.0: 최종 PR 검수 지적을 run 브랜치에서 고친 뒤의 재검수 — 고친 지적을 먼저 확인한다(임시 통과 재검수와 앞머리만 다름).
+  const fixed = (finalReview ?? []).map((f, i) => `${i + 1}. \`${f.path}${f.line ? `:${f.line}` : ""}\` — ${String(f.body ?? "").trim()}`);
   return [
-    "너는 이 저장소의 독립 검수자다. 아래 스텝들은 Claude 사용량 한도 동안 Codex가 구현하고 Codex가 검수해 '임시 통과'한 것이다.",
+    finalReview
+      ? "너는 이 저장소의 독립 검수자다. 아래 스텝들로 만든 최종 PR(run 전체)에 검수 지적이 있어, run 브랜치에서 고쳤다."
+      : "너는 이 저장소의 독립 검수자다. 아래 스텝들은 Claude 사용량 한도 동안 Codex가 구현하고 Codex가 검수해 '임시 통과'한 것이다.",
     "main에 반영하기 전에, 만든 AI와 다른 AI로서 다시 검수한다. 코드는 수정하지 않는다. 판정 파일 하나만 작성한다.",
+    ...(finalReview ? [`## 고친 최종 PR 지적 (먼저 확인)\n${fixed.join("\n") || "- (지적 목록을 읽지 못함: 최종 PR 검수 댓글을 확인)"}\n- 지적마다 지금 코드에서 고쳐졌는지 확인해 summary에 '지적 N개 중 고쳐짐 a·안 고쳐짐 b'로 적고, 안 고쳐진 것은 findings에 다시 적는다. 그다음 새 문제를 찾는다.`] : []),
     `## 전체 목표\n${plan.goal}`,
     ...steps.map((s) => `## 재검수 대상: Step ${s.id}. ${s.title}\n${s.task}\n\n완료 기준 (done_when):\n${s.done_when.map((x) => `- ${x}`).join("\n")}`),
     "## 검수 방법",
@@ -1152,6 +1353,7 @@ export function recheckPrompt(plan, stepIds, baseRef) {
     REVIEW_TESTS,
     "- 완료 기준을 실제 코드와 테스트로 하나씩 확인한다. 버그, 엣지 케이스 누락, 보안 문제, 범위 밖 변경을 찾는다. 스타일만으로는 FAIL하지 않는다.",
     REVIEW_ALL,
+    REVIEW_SCOPE,
     "- `.orch/SUMMARY.md`는 커밋되지 않는다. 오케스트레이터가 그 내용을 커밋 메시지와 PR 본문으로 옮기므로 `git log -1 --format=%B`로 확인한다. 파일이 없다는 이유로 FAIL하지 않는다. 브라우저 화면 검사처럼 이 환경에서 못 돌리는 검사는 'CI 결과로 확인'이라고 적혀 있으면 PR의 CI 체크 결과를 기준으로 본다.",
     ...REVIEW_FILE_FIRST,
     "## 결과 (반드시 작성)",

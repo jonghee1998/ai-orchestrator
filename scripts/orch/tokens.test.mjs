@@ -1,6 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { summarizeTokens, formatTokens } from "./tokens.mjs";
+import fs from "node:fs";
+import { summarizeTokens, formatTokens, modelFamily } from "./tokens.mjs";
 
 const result = {
   type: "result",
@@ -25,4 +26,26 @@ test("토큰: 기록이 없거나 깨져도 null(워크플로를 멈추지 않�
   assert.equal(s.role, "abc");
   assert.equal(s.input, 0);
   assert.equal(s.output, 0);
+});
+
+test("모델 묶음: 보조 haiku가 아닌 첫 모델(2.90.0)", () => {
+  assert.equal(modelFamily(["claude-haiku-5-5", "claude-sonnet-5-5"]), "sonnet");
+  assert.equal(modelFamily(["claude-fable-5-2"]), "fable");
+  assert.equal(modelFamily(["claude-haiku-5-5"]), "haiku");
+  assert.equal(modelFamily([]), "other");
+});
+
+test("토큰 기록을 남기는 워크플로는 모두 아티팩트로 올림(2.90.0, 매일 속도·토큰 기록이 모음)", () => {
+  const files = fs.readdirSync(".github/workflows").filter((f) => f.endsWith(".yml"));
+  let n = 0;
+  for (const f of files) {
+    const y = fs.readFileSync(`.github/workflows/${f}`, "utf8");
+    const calls = (y.match(/tokens\.mjs" ?[\w-]+ |tokens\.mjs [\w-]+ /g) ?? []).length;
+    if (!calls) continue;
+    n++;
+    assert.equal((y.match(/\n\s+id: tokens\n/g) ?? []).length, calls, `${f}: Token use 단계에 id: tokens`);
+    assert.equal((y.match(/name: \$\{\{ steps\.tokens\.outputs\.artifact \}\}/g) ?? []).length, calls, `${f}: 올리기 단계`);
+    assert.match(y, /path: \$\{\{ runner\.temp \}\}\/orch-tokens\.json/);
+  }
+  assert.ok(n >= 9, `토큰 기록 워크플로 ${n}개`);
 });

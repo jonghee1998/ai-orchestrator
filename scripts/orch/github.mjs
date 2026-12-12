@@ -4,8 +4,12 @@ const API = "https://api.github.com";
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 /** Methods that are safe to repeat (same result if the first call actually landed). */
 export const RETRYABLE = new Set(["GET", "PATCH", "PUT", "DELETE"]);
-/** Waits before each retry on 5xx·429·network errors (env ORCH_RETRY_WAITS_MS="0,0,0" in tests). */
-export const RETRY_WAITS = (process.env.ORCH_RETRY_WAITS_MS ?? "2000,5000,10000").split(",").map(Number);
+/**
+ * Waits before each retry on 5xx·429·network errors (env ORCH_RETRY_WAITS_MS="0,0,0" in tests).
+ * 2.90.1: read at call time, not at import. A test file that imported this module (through core·plan-next) before
+ * setting the env kept the real 2+5+10 s waits — the hub's own `npm test` spent ~170 s of its ~190 s sleeping there.
+ */
+export const retryWaits = () => (process.env.ORCH_RETRY_WAITS_MS ?? "2000,5000,10000").split(",").map(Number);
 
 export function client(token, repo) {
   if (!token) throw new Error("GitHub token is missing");
@@ -14,6 +18,7 @@ export function client(token, repo) {
   let expiry = null;
   async function req(method, path, body, { allow404 = false } = {}) {
     const url = path.startsWith("http") ? path : path.startsWith("/repos/") || path === "/graphql" ? `${API}${path}` : `${API}/repos/${repo}${path}`;
+    const RETRY_WAITS = retryWaits();
     for (let attempt = 0; ; attempt++) {
       let res;
       try {

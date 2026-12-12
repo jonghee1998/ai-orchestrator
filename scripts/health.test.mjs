@@ -124,7 +124,8 @@ test("publish: opens one [health] issue when not green, comments to the owner on
   assert.deepEqual(await publish(g1, "o/h", red, NOW, () => {}), { level: "red", kind: "red", number: 77 });
   assert.ok(g1.calls.some(([m, p, b]) => m === "POST" && p === "/repos/o/h/issues" && b.labels[0] === HEALTH_LABEL));
   assert.ok(g1.calls.some(([m, p, b]) => m === "POST" && p === "/repos/o/h/issues/77/comments" && b.body.startsWith("@o ")));
-  const body = g1.calls.find(([m, p]) => m === "POST" && p === "/repos/o/h/issues")[2].body;
+  // 2.88.3: POST 본문은 '아직 못 알림' 상태라, 알림 완료 상태는 댓글 뒤 마지막 PATCH 본문에서 읽는다.
+  const body = g1.calls.filter(([m, p]) => m === "PATCH" && p === "/repos/o/h/issues/77").at(-1)[2].body;
   // 같은 날 다시: 본문만 고치고 알림 없음
   const g2 = fakeGh({ "/repos/o/h/issues": [{ number: 77, state: "open", body }] });
   assert.equal((await publish(g2, "o/h", red, NOW + 3 * 3600_000, () => {})).kind, null);
@@ -310,6 +311,124 @@ test("quiet hours (2.71.0): no mention 23:00–07:59 KST; a red held overnight i
   assert.deepEqual(readState(g.calls.find(([m, p]) => m === "POST" && p === "/repos/o/h/issues")[2].body), { level: "red", notifiedDay: null, told: false });
 });
 
+// 2.88.3: 댓글이 성공한 뒤에만 알림 완료 상태를 저장한다.
+test("publish (2.88.3): comment failure keeps 'not told' state so the next check re-notifies; recovery retry survives quiet hours", async () => {
+  const kst = (d, h, m = 0) => Date.parse(`2026-12-${d}T${String(h).padStart(2, "0")}:${String(m).padStart(2, "0")}:00+09:00`);
+  const red = [judgeRepo({ repo: "o/q", patrol: 1 })], green = [judgeRepo({ repo: "o/q", patrol: 72 })];
+  const yellow = [judgeRepo({ repo: "o/q", patrol: 72, fails: [{ name: "ci.yml", count: 3 }] })];
+  // post를 감싸 '/comments' 경로만 fails번 502로 실패시킨다.
+  const mk = (body, fails = 0) => {
+    const g = fakeGh(body === undefined ? {} : { "/repos/o/h/issues": [{ number: 77, state: "open", body }] });
+    const orig = g.post; let left = fails;
+    g.post = async (p, b) => { if (p.endsWith("/comments") && left-- > 0) { g.calls.push(["POST", p, b]); throw Object.assign(new Error("bad gateway"), { status: 502 }); } return orig(p, b); };
+    return g;
+  };
+  const comments = (g) => g.calls.filter(([m, p]) => m === "POST" && p.endsWith("/comments")).length;
+  const closes = (g) => g.calls.filter(([m, , b]) => m === "PATCH" && b?.state === "closed").length;
+  const lastBody = (g) => g.calls.filter(([m, , b]) => m === "PATCH" && b?.body).at(-1)[2].body;
+  const mkBody = (results, t, s) => reportBody(results, t, s);
+
+  // (a) 새 빨강 댓글 실패
+  const a = mk(undefined, 1);
+  await assert.rejects(publish(a, "o/h", red, kst(13, 10), () => {}), { status: 502 });
+  const aBody = a.calls.find(([m, p]) => m === "POST" && p === "/repos/o/h/issues")[2].body;
+  assert.deepEqual(readState(aBody), { level: "red", notifiedDay: null, told: false });
+  assert.equal(closes(a), 0);
+  // (b) 같은 날 재점검: 다시 알림
+  const b = mk(aBody);
+  assert.equal((await publish(b, "o/h", red, kst(13, 13), () => {})).kind, "red");
+  assert.equal(comments(b), 1);
+  assert.deepEqual(readState(lastBody(b)), { level: "red", notifiedDay: "2026-12-13", told: true });
+  // (c) 성공 뒤에는 같은 날 재알림 없음
+  const c = mk(lastBody(b));
+  assert.equal((await publish(c, "o/h", red, kst(13, 16), () => {})).kind, null);
+  assert.equal(comments(c), 0);
+  // (d) 못 알린 빨강이 green: 회복 멘션 없이 닫힘
+  const d = mk(aBody);
+  assert.equal((await publish(d, "o/h", green, kst(13, 13), () => {})).kind, null);
+  assert.equal(comments(d), 0); assert.equal(closes(d), 1);
+  // (e) 알린 빨강 → green에서 회복 댓글 실패: 닫지 않고 retry 표시
+  const told = mkBody(red, kst(13, 10), { level: "red", notifiedDay: "2026-12-13", told: true });
+  const e1 = mk(told, 1);
+  await assert.rejects(publish(e1, "o/h", green, kst(13, 14), () => {}), { status: 502 });
+  assert.equal(closes(e1), 0);
+  const eBody = lastBody(e1);
+  assert.deepEqual(readState(eBody), { level: "red", notifiedDay: "2026-12-13", told: true, retry: true });
+  const e2 = mk(eBody);
+  assert.equal((await publish(e2, "o/h", green, kst(13, 15), () => {})).kind, "recovered");
+  assert.equal(comments(e2), 1); assert.equal(closes(e2), 1);
+  assert.equal(readState(lastBody(e2)).retry, undefined, "retry 표시가 사라짐");
+  // (f) 정상 경로 회귀: kind null이면 본문 PATCH 1회, 댓글 0회
+  const f = mk(told);
+  assert.equal((await publish(f, "o/h", red, kst(13, 16), () => {})).kind, null);
+  assert.deepEqual(f.calls.filter(([m]) => m !== "GET").map(([m, p]) => `${m} ${p}`), ["PATCH /repos/o/h/issues/77"]);
+  const f2 = mk(mkBody(yellow, kst(13, 10), { level: "yellow", notifiedDay: null, told: false }));
+  await publish(f2, "o/h", yellow, kst(13, 13), () => {});
+  assert.deepEqual(f2.calls.filter(([m]) => m !== "GET").map(([m, p]) => `${m} ${p}`), ["PATCH /repos/o/h/issues/77"]);
+  // (g) 🔴 알림 → 🟡 → 🔴 댓글 실패: notifiedDay 초기화로 같은 날 다시 알림
+  const g1 = mk(told);
+  await publish(g1, "o/h", yellow, kst(13, 11), () => {});
+  const g2 = mk(lastBody(g1), 1);
+  await assert.rejects(publish(g2, "o/h", red, kst(13, 12), () => {}), { status: 502 });
+  const gBody = lastBody(g2);
+  assert.deepEqual(readState(gBody), { level: "red", notifiedDay: null, told: false });
+  const g3 = mk(gBody);
+  assert.equal((await publish(g3, "o/h", red, kst(13, 15), () => {})).kind, "red");
+  assert.equal(comments(g3), 1);
+  // (h) 회복 실패 뒤 밤 🟢·🟡: 상태·열린 Issue 보존, 아침 🟢이 다시 시도
+  const h1 = mk(eBody);
+  assert.equal((await publish(h1, "o/h", green, kst(13, 23, 30), () => {})).kind, null);
+  assert.equal(comments(h1), 0); assert.equal(closes(h1), 0);
+  assert.equal(readState(lastBody(h1)).retry, true);
+  const h2 = mk(lastBody(h1));
+  assert.equal((await publish(h2, "o/h", green, kst(14, 8, 30), () => {})).kind, "recovered");
+  assert.equal(comments(h2), 1); assert.equal(closes(h2), 1);
+  const h3 = mk(eBody);
+  await publish(h3, "o/h", yellow, kst(13, 23, 30), () => {});
+  assert.equal(closes(h3), 0); assert.equal(comments(h3), 0);
+  assert.deepEqual(readState(lastBody(h3)), { level: "red", notifiedDay: "2026-12-13", told: true, retry: true });
+  // 로그에는 상태 코드만
+  const logs = []; const l = mk(undefined, 1);
+  await assert.rejects(publish(l, "o/h", red, kst(13, 10), (x) => logs.push(x)));
+  assert.ok(logs.includes("health: 알림 댓글 실패 502"));
+  // 상태 코드가 없는 오류: 주소·인증 정보·줄바꿈이 로그에 남지 않고 한 줄이다(가짜 값만 사용).
+  const bad = [
+    "fetch failed https://api.example.test/repos/o/h/issues/1/comments",
+    "Authorization: Bearer PLACEHOLDER-TOKEN-0000 rejected",
+    "line one\nline two\r\nline three",
+    "token=PLACEHOLDER0000 ghp_PLACEHOLDER0000PLACEHOLDER0000 x",
+    "http://example.test:8080/p?a=1 and www.example.test/x",
+    "\u001b[31mcolor\u001b[0m\ttab",
+  ];
+  for (const msg of bad) {
+    const out = []; const m = mk(undefined, 1);
+    const orig = m.post;
+    m.post = async (p, b) => { if (p.endsWith("/comments")) throw new Error(msg); return orig(p, b); };
+    await assert.rejects(publish(m, "o/h", red, kst(13, 10), (x) => out.push(x)), { message: msg });
+    assert.equal(out.length, 1);
+    const line = out[0];
+    assert.match(line, /^health: 알림 댓글 실패/);
+    assert.doesNotMatch(line, /[\r\n\t\u001b]/, msg);
+    assert.doesNotMatch(line, /https?:|www\.|example\.test|Bearer|PLACEHOLDER|ghp_|token=|Authorization/i, msg);
+    assert.ok(line.length <= "health: 알림 댓글 실패 ".length + 40, msg);
+  }
+  // 숫자 상태 코드가 있으면 메시지에 주소가 있어도 코드만
+  const lg = []; const s = mk(undefined, 0);
+  const so = s.post;
+  s.post = async (p, b) => { if (p.endsWith("/comments")) throw Object.assign(new Error("https://api.example.test Bearer PLACEHOLDER"), { status: 403 }); return so(p, b); };
+  await assert.rejects(publish(s, "o/h", red, kst(13, 10), (x) => lg.push(x)), { status: 403 });
+  assert.deepEqual(lg, ["health: 알림 댓글 실패 403"]);
+  // 오류가 문자열·undefined여도 로그는 안전하고 원래 값을 다시 던진다
+  for (const thrown of ["plain https://api.example.test", undefined]) {
+    const out = []; const m = mk(undefined, 0);
+    const orig = m.post;
+    m.post = async (p, b) => { if (p.endsWith("/comments")) throw thrown; return orig(p, b); };
+    await assert.rejects(publish(m, "o/h", red, kst(13, 10), (x) => out.push(x)), (e) => e === thrown);
+    assert.equal(out.length, 1);
+    assert.doesNotMatch(out[0], /https?:|example\.test/);
+  }
+});
+
 // 2.88.0 사용자 결정 6: 허용 목록은 그대로 두고 막힌 호출 수를 매일 점검에서 지켜본다.
 test("denied calls: health counts 'permission-denied calls' from the last day's PR bodies and comments; info below the line, yellow at it", async () => {
   const { deniedCount, DENIED_WARN } = await import("./health.mjs");
@@ -471,5 +590,94 @@ test("checkRepo (2.88.2): a failed denied/earlier read still compares engine cal
   assert.ok(texts(rg).some((t) => /읽기 실패\(502\)/.test(t)), JSON.stringify(rg.items));
   assert.ok(!texts(rg).some((t) => /호출 파일/.test(t)), JSON.stringify(rg.items));
   assert.ok(texts(rg).some((t) => /권한에 막힌 호출/.test(t)), JSON.stringify(rg.items));
+});
+
+// 2.88.3 Codex 지적: 오류 설명은 허용 목록(상태 코드·알려진 네트워크 오류 코드·'오류')만. 메시지 일부를 그대로 내보내는 길이 없다.
+test("safeReason (2.88.3): allowlist only — status, known network code or '오류'; never any part of the message", async () => {
+  const { safeReason, reportFatal } = await import("./health.mjs");
+  const msg = (m, extra = {}) => Object.assign(new Error(m), extra);
+  const cases = [
+    // 감사 반례
+    [msg("getaddrinfo ENOTFOUND api.example.test"), "ENOTFOUND"],
+    [msg("connect ETIMEDOUT 192.0.2.1:443"), "ETIMEDOUT"],
+    [msg("Authorization: token dummy"), "오류"],
+    [msg("token= dummy"), "오류"],
+    // 같은 종류: IPv6·포트·공백 있는 비밀번호·인증 방식 변형·섞인 메시지
+    [msg("connect [2001:db8::1]:443"), "오류"],
+    [msg("connect ECONNREFUSED [2001:db8::1]:443"), "ECONNREFUSED"],
+    [msg("password= sample"), "오류"],
+    [msg("password : sample value"), "오류"],
+    [msg("Authorization:Basic dummy"), "오류"],
+    [msg("authorization = Bearer  dummy"), "오류"],
+    [msg("Proxy-Authorization: Digest dummy"), "오류"],
+    [msg("x-api-key: dummy"), "오류"],
+    [msg("cookie: sid=dummy"), "오류"],
+    [msg("user:dummy@host.example.test failed"), "오류"],
+    [msg("api.example.test:8443 dummy"), "오류"],
+    [msg("10.0.0.1 refused"), "오류"],
+    [msg("request to https://api.example.test/x failed, reason: read ECONNRESET token=dummy"), "ECONNRESET"],
+    [msg("fetch failed", { cause: msg("connect ETIMEDOUT 192.0.2.1:443", { code: "ETIMEDOUT", address: "192.0.2.1", port: 443 }) }), "ETIMEDOUT"],
+    [msg("x", { code: "EAI_AGAIN", hostname: "api.example.test" }), "EAI_AGAIN"],
+    [msg("x", { code: "dummy-not-a-code" }), "오류"],
+    [msg("EDUMMY api.example.test"), "오류"],
+    [msg("x", { name: "AbortError" }), "AbortError"],
+    [msg("x", { status: 502 }), "502"],
+    [msg("x", { status: "403" }), "403"],
+    [msg("api.example.test", { status: 99 }), "오류"],
+    [msg("api.example.test", { status: "dummy" }), "오류"],
+    ["plain api.example.test", "오류"],
+    ["connect ETIMEDOUT 192.0.2.1:443", "ETIMEDOUT"],
+    [undefined, "오류"],
+    [null, "오류"],
+    [{ message: 42 }, "오류"],
+  ];
+  for (const [e, want] of cases) assert.equal(safeReason(e), want, String(e?.message ?? e));
+  // checkRepo의 읽기 실패 줄(Issue 본문에 올라감)도 같은 허용 목록
+  const leaky = await checkRepo(fakeGh({ "/repos/o/q/pulls": new Error("getaddrinfo ENOTFOUND api.example.test token= dummy") }), "o/q", NOW);
+  const failLine = leaky.items.find((i) => /읽기 실패/.test(i.text));
+  assert.ok(failLine, JSON.stringify(leaky.items));
+  assert.match(failLine.text, /읽기 실패\(ENOTFOUND\)/);
+  assert.doesNotMatch(JSON.stringify(leaky.items), /example\.test|dummy|token/);
+  // 최상위 실패 처리: 원문·스택·추가 속성을 찍지 않고 안전한 한 줄 + 종료 코드 1
+  const secretish = msg("request to https://api.example.test/repos/o/h failed: Authorization: token dummy", { code: "ETIMEDOUT", headers: { authorization: "token dummy" } });
+  const out = [];
+  assert.equal(reportFatal(secretish, (...a) => out.push(a)), 1);
+  assert.equal(out.length, 1);
+  assert.equal(out[0].length, 1, "문자열 하나만 출력(오류 객체를 넘기지 않음)");
+  assert.equal(out[0][0], "health: 실패 ETIMEDOUT");
+  const o2 = [];
+  assert.equal(reportFatal(undefined, (...a) => o2.push(a)), 1);
+  assert.deepEqual(o2, [["health: 실패 오류"]]);
+  // 진입점이 원래 오류 객체를 console.error로 찍지 않고 reportFatal 결과로 종료한다
+  const src = fs.readFileSync(new URL("./health.mjs", import.meta.url), "utf8");
+  assert.doesNotMatch(src, /console\.error\(e\)/);
+  assert.match(src, /main\(\)\.catch\(\(e\) => process\.exit\(reportFatal\(e\)\)\)/);
+});
+
+test("publish (2.88.3): comment failure logs once (no duplicate at top level), rethrows the original error, and no output carries address/auth", async () => {
+  const { reportFatal } = await import("./health.mjs");
+  const red = [{ repo: "o/q", level: "red", items: [{ level: "red", text: "x" }] }];
+  const now = Date.parse("2026-12-13T10:00:00+09:00");
+  const inputs = [
+    Object.assign(new Error("getaddrinfo ENOTFOUND api.example.test"), { code: "ENOTFOUND" }),
+    new Error("connect ETIMEDOUT 192.0.2.1:443 Authorization: token dummy"),
+    new Error("token= dummy password= sample [2001:db8::1]:443"),
+    Object.assign(new Error("https://api.example.test token dummy"), { status: 502 }),
+  ];
+  const forbidden = /example\.test|192\.0\.2|2001:db8|dummy|sample|https?:|Authorization|token/i;
+  for (const err of inputs) {
+    const g = fakeGh({ "/repos/o/h/issues": [] });
+    const orig = g.post;
+    g.post = async (p, b) => { if (p.endsWith("/comments")) throw err; return orig(p, b); };
+    const lines = [];
+    const log = (...a) => lines.push(a.map(String).join(" "));
+    let caught;
+    await publish(g, "o/h", red, now, log).catch((e) => { caught = e; });
+    assert.equal(caught, err, "원래 오류 그대로 다시 던짐");
+    assert.equal(reportFatal(caught, log), 1);
+    assert.equal(lines.length, 1, `댓글 실패는 한 번만 기록: ${JSON.stringify(lines)}`);
+    assert.match(lines[0], /^health: 알림 댓글 실패 (?:\d{3}|E[A-Z_]+|오류)$/);
+    for (const l of lines) assert.doesNotMatch(l, forbidden, l);
+  }
 });
 

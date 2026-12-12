@@ -24,7 +24,7 @@ jobs:
   tick:
     if: vars.ORCH_PAUSED != 'on' && vars.ORCH_PAUSED != 'true'   # 전체 일시정지면 새 시험을 열지 않음
     runs-on: ubuntu-latest
-    timeout-minutes: 5
+    timeout-minutes: 20   # 2.90.2: 시험을 15분까지 지켜보다 끝나면 바로 옮김(canary.mjs FOLLOW_MIN)
     permissions:
       contents: read
     steps:

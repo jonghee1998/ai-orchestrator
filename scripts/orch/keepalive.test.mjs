@@ -24,3 +24,16 @@ test("keepalive: 사람 할 일 Issue가 없을 때 만들 본문", () => {
   assert.match(b, new RegExp(TODO_KEY));
   assert.deepEqual(readNextState(b), {});
 });
+
+test("keepalive (2.92.2): 체크된 로그인 줄 + 다시 로그인 필요 → 체크 안 된 줄로 돌아옴", () => {
+  const st = { none: true };
+  const added = keepaliveBody(humanBody("", { todos: ["다른 할 일"], state: st }), { need: true, repo: "o/r" });
+  const ticked = added.replace(`- [ ] ${TODO_KEY}`, `- [x] ${TODO_KEY}`);
+  const again = keepaliveBody(ticked, { need: true, repo: "o/r" });
+  assert.notEqual(again, null);
+  assert.match(again, new RegExp(`- \\[ \\] ${TODO_KEY}`));
+  assert.doesNotMatch(again, new RegExp(`- \\[[xX]\\] ${TODO_KEY}`));
+  assert.equal(again.split(TODO_KEY).length - 1, 1);
+  assert.deepEqual(readNextState(again), st);
+  assert.equal(keepaliveBody(ticked, { need: false, repo: "o/r" }), null);
+});

@@ -148,7 +148,10 @@ export function deniedCalls(denials) {
  */
 export function bashShape(command) {
   let cmd = String(command ?? "").trim();
-  cmd = cmd.replace(/<<-?\s*['"]?\w+['"]?[\s\S]*$/, "").replace(/'[^']*'|"(?:\\.|[^"\\])*"/g, "S");
+  cmd = cmd.replace(/<<-?\s*['"]?\w+['"]?[\s\S]*$/, "");
+  const subst = /\$\(|`/.test(cmd.replace(/'[^']*'/g, ""));   // 작은따옴표 안은 실행 안 됨
+  cmd = cmd.replace(/'[^']*'|"(?:\\.|[^"\\])*"/g, "S");
+  const marks = bashMarks(cmd, subst);
   if (/^\w+=/.test(cmd)) return "환경변수 앞붙임";
   const tokens = cmd.split(/(\|\||&&|;|\||\n)/).map((x, i) => (i % 2 ? x : x.trim()));
   const out = [];
@@ -162,7 +165,23 @@ export function bashShape(command) {
     out.push(word);
   }
   while (out.length && /^(?:\|\||&&|;|\|)$/.test(out[out.length - 1])) out.pop();
-  return out.join("") || "?";
+  const shape = out.join("") || "?";
+  return marks.length ? `${shape}[${marks.join(",")}]` : shape;
+}
+
+/**
+ * 2.94.0: 허용 명령(cat·node·mkdir…)인데도 막힌 호출이 12-10~12에 37건 — 모양만으로는 이유를 알 수 없었다.
+ * 허용 규칙이 거르는 흔한 이유를 표시로 남긴다: 출력을 파일로 보냄(`>`·`>>`, /dev/null·`2>&1` 제외), 명령 안 명령(`$(…)`·백틱),
+ * 저장소 밖 경로(절대 경로·`~`·`../`). 값·경로 자체는 남기지 않는다.
+ * @param {string} cmd 따옴표 안을 S로 바꾼 명령  @param {boolean} subst
+ */
+export function bashMarks(cmd, subst) {
+  const marks = [];
+  const redirect = [...cmd.matchAll(/(?:^|[^\d&>])>>?(?!&)\s*(\S+)/g)].some((m) => m[1] !== "/dev/null");
+  if (redirect) marks.push(">파일");
+  if (subst) marks.push("$()");
+  if (cmd.split(/[\s=]+/).some((t) => /^(?:\d?>+)?(?:\/(?!dev\/null\b)\S|~|\.\.\/)/.test(t))) marks.push("밖 경로");
+  return marks;
 }
 
 /**
