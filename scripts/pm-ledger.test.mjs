@@ -205,3 +205,12 @@ test("loadPmLedger: 파일·PR·플러그인·호출 파일 차이를 읽어 합
   assert.match(none.error, /지침 장부/);
   fs.rmSync(root, { recursive: true, force: true });
 });
+
+test("ruleChecks 2.90.0: 속도-기록·토큰-기록은 [speed] 댓글로 센다", () => {
+  const rules = parseRules("| R18 | 방식 | 상황별 속도 | 2026-12-12 | - | 매일 기록 | 자동:속도-기록 |\n| R20 | 방식 | 토큰 | 2026-12-12 | - | 매일 기록 | 자동:토큰-기록 |");
+  const run = (speed) => ruleChecks({ rules, sections: [], sinceMs: since, untilMs: until, facts: { speed } });
+  assert.deepEqual(run([{ at: "x", tokens: true }]).violations, []);
+  assert.deepEqual(run([{ at: "x", tokens: false }]).violations.map((v) => v.id), ["R20"]);
+  assert.deepEqual(run([]).violations.map((v) => v.id), ["R18", "R20"]);
+  assert.deepEqual(run(undefined).unchecked, ["R18", "R20"]);
+});

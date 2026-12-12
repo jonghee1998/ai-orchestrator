@@ -117,6 +117,11 @@ export function ruleChecks({ rules, sections, sinceMs, untilMs, facts = {} }) {
       if (facts.checkProjects == null) { unchecked.push(r.id); continue; }
       const hits = String(facts.checkProjects).split(" / ").filter((l) => /D4 구조 지도|U3/.test(l));
       if (hits.length) bad(`구조 그림·화면 반영 점검 경고 ${hits.length}건`);
+    } else if (kind === "속도-기록" || kind === "토큰-기록") {
+      // 2.90.0: 건강검진이 매일 [speed] Issue에 남기는 댓글(scripts/speed.mjs). speed = [{at, tokens}] 기간 안 댓글.
+      if (!facts.speed) { unchecked.push(r.id); continue; }
+      if (!facts.speed.length) bad("이번 주 상황별 속도 기록([speed] 댓글)이 없음");
+      else if (kind === "토큰-기록" && !facts.speed.some((x) => x.tokens)) bad("이번 주 속도 기록에 토큰 사용이 없음");
     } else { unchecked.push(r.id); counted--; }
   }
   // 수동 지침: 이번 주 섹션에 PM이 적은 어김
@@ -187,5 +192,11 @@ export async function loadPmLedger({ gh, ghFor, registry, sinceMs, untilMs, chec
     const open = await gh.all(`/issues?labels=${encodeURIComponent("orch:setup")}&state=open&per_page=50`);
     facts.drift = open.filter((i) => !i.pull_request && String(i.body ?? "").includes(DRIFT_MARK)).map((i) => i.number);
   } catch (e) { log(`[pm-ledger] drift: ${e.status ?? e.message}`); }
+  try {
+    const issue = (await gh.all(`/issues?labels=${encodeURIComponent("orch:speed")}&state=open`)).find((i) => !i.pull_request);
+    const cs = issue ? await gh.all(`/issues/${issue.number}/comments?since=${encodeURIComponent(new Date(sinceMs).toISOString())}`) : [];
+    facts.speed = cs.filter((c) => String(c.body ?? "").includes("<!-- orch-speed:v1 ") && Date.parse(c.created_at) <= untilMs)
+      .map((c) => ({ at: c.created_at, tokens: /"tokens":\{/.test(c.body) }));
+  } catch (e) { log(`[pm-ledger] speed: ${e.status ?? e.message}`); }
   return { rules: rules.length, adoption: reviewAdoption(sections, untilMs), checks: ruleChecks({ rules, sections, sinceMs, untilMs, facts }) };
 }

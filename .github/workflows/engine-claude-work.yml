@@ -194,9 +194,19 @@ jobs:
           BASH_MAX_TIMEOUT_MS: '900000'
       # ---- Codex develops (Claude usage-limited). Same prompt, same commit/push checks as Claude.
       - name: Token use (step-impl, 실행 요약)
+        id: tokens
         if: always() && steps.prep.outputs.skip != 'true' && steps.prep.outputs.impl != 'codex'
         continue-on-error: true
         run: node "$RUNNER_TEMP/orch/tokens.mjs" step-impl "$RUNNER_TEMP/claude-execution-output.json"
+      - name: Upload token record (속도 기록용, 2.90.0)
+        if: always() && steps.tokens.outputs.artifact != ''
+        continue-on-error: true
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ steps.tokens.outputs.artifact }}
+          path: ${{ runner.temp }}/orch-tokens.json
+          retention-days: 30
+          if-no-files-found: ignore
       - name: codex CLI 0.177.1 (cache)
         if: steps.prep.outputs.skip != 'true' && steps.prep.outputs.impl == 'codex'
         uses: actions/cache@v4

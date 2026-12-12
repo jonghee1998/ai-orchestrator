@@ -126,9 +126,19 @@ jobs:
             --allowedTools "Read,Glob,Grep,Write,Task,Agent,Bash(ls:*),Bash(git log:*),Bash(mkdir:*)"
       # ---- Claude wrote nothing (usage limit / error): Codex does the same job with the same prompt.
       - name: Token use (plan-write, 실행 요약)
+        id: tokens
         if: always() && steps.prep.outputs.skip == 'false'
         continue-on-error: true
         run: node "$RUNNER_TEMP/orch/tokens.mjs" plan-write "$RUNNER_TEMP/claude-execution-output.json"
+      - name: Upload token record (속도 기록용, 2.90.0)
+        if: always() && steps.tokens.outputs.artifact != ''
+        continue-on-error: true
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ steps.tokens.outputs.artifact }}
+          path: ${{ runner.temp }}/orch-tokens.json
+          retention-days: 30
+          if-no-files-found: ignore
       - name: Codex PM fallback
         if: steps.prep.outputs.skip == 'false' && vars.ORCH_CODEX != 'off' && vars.ORCH_CODEX_DEV != 'off'
         continue-on-error: true
