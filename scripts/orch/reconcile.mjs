@@ -216,6 +216,14 @@ export function staleRetries(comments, trusted) {
   if (!trusted) return PLAN_RETRY_MAX;   // 누가 믿을 만한지 모르면 더 부르지 않는다
   return (comments ?? []).filter((c) => c?.user?.login === trusted && String(c.body ?? "").includes(STALE_PLAN_MARK)).length;
 }
+/** 2.95.3: 본문의 마지막 run 상태가 cancelled인가(core.readState와 같은 표시 — core가 이 파일을 불러 순환을 피하려 여기 둔다). */
+export function cancelledState(body) {
+  let last = null;
+  for (const m of String(body ?? "").matchAll(/<!-- orch-state:v1 (\{[^<>\n]*\}) -->/g)) {
+    try { const s = JSON.parse(m[1]); if (s && typeof s === "object" && s.v === 1) last = s; } catch { /* not ours */ }
+  }
+  return last?.status === "cancelled";
+}
 /** G7 공통 거름: 자동·소유자·자동 계획 표시·시작 전·바뀐 시각이 있으면 멈춘 시간(분), 아니면 null. */
 function planIdle({ auto, issue, owner, autoMark, nowMs }) {
   if (!auto || !issue || issue.pull_request || issue.state !== "open") return null;
@@ -223,6 +231,7 @@ function planIdle({ auto, issue, owner, autoMark, nowMs }) {
   if (!String(issue.title ?? "").startsWith("[plan]") || !String(issue.body ?? "").includes(autoMark)) return null;   // 사람이 쓴 계획은 사람 몫
   const labels = (issue.labels ?? []).map((l) => (typeof l === "string" ? l : l.name));
   if (labels.some((l) => PLAN_STOP_LABELS.includes(l))) return null;   // 이미 시작됨 — run 규칙(R·P)이 맡음
+  if (cancelledState(issue.body)) return null;   // 2.95.3: 소유자가 취소한 계획은 되살리지 않는다(감사·시작 다시 부르기 금지)
   if (!issue.updated_at) return null;   // 언제 바뀌었는지 모르면 멈췄다고 보지 않는다
   return minutesSince(issue.updated_at, nowMs);
 }
