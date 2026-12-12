@@ -4,9 +4,12 @@
 //   1) 지난 PM 제안 반영률 — 가장 최근 점검 섹션의 `### 추천`·`### 제안` 줄 상태([대기]·[진행]·[반영]·[접음])
 //   2) 지침 어김 — `확인`이 `자동:`인 지침은 기록으로 세고, `수동`인 지침은 그 주 섹션 `### 지침 어김`에 PM이 적은 줄을 센다.
 //      일요일 지침 준수 점검(R14)은 `### 지침 준수`에 장부의 모든 지침을 지킴/어김/확인 못 함으로 판정하고, 빠진 지침이 있으면 어김.
-// 값·비밀은 읽지도 쓰지도 않는다(파일 이름·라벨·PR 본문의 '재발 방지' 글자만 본다).
+//   3) (2.93.1) 플러그인·도구 후보 보고 양식(R16: 후보마다 뭘 봤나·왜 봤나·왜 채택/별로), 플러그인 없이 화면 확인(R17: 허브·프로젝트에
+//      플러그인 설정·설치가 없는지 + 그 주 스텝 PR의 '화면 확인 경고' 수). 보고가 없던 주는 '해당 없음', 수동 지침은 '수동 확인'으로 보고서에 적는다.
+// 값·비밀은 읽지도 쓰지도 않는다(파일 이름·라벨·PR 본문의 '재발 방지' 글자, 설정의 플러그인 이름만 본다).
 import fs from "node:fs";
 import { DRIFT_MARK } from "./health.mjs";
+import { SCREEN_HEADING } from "./orch/tool-rules.mjs";
 
 export const RULES_FILE = "docs/pm/rules.md";
 export const REVIEW_FILE = "docs/pm/weekly-review.md";
@@ -30,22 +33,27 @@ export const STATUS = { "대기": "waiting", "진행": "moving", "반영": "done
  * 점검 기록 → [{date, title, heads:Set, proposals:[{status, text}], violations:[text], allowed:[name]}] (날짜 내림차순).
  * 섹션은 `## YYYY-MM-DD ...`. 제안은 `### 추천`·`### 제안` 아래 `- [상태] ...` 줄. 지침 어김은 `### 지침 어김` 아래 `- ...`(없음 제외).
  * 지침 준수 판정은 `### 지침 준수` 아래 `- R1 지킴` · `- R5 어김: 이유` · `- R3 확인 못 함: 이유` 줄(verdicts).
+ * 후보 보고(2.93.1, R16)는 `### 추천`·`### 제안`·`### 통과한 것`·`### 탈락` 아래 `- 후보` 줄과 그 아래 들여 쓴 줄(candidates, `없음` 제외).
  */
 export function parseReview(text) {
   const secs = [];
   let cur = null;
   let head = "";
+  let cand = null;   // 들여 쓴 줄을 이어 붙일 마지막 후보
   for (const raw of String(text ?? "").split("\n")) {
     const line = raw.trimEnd();
     const m = /^## (\d{4}-\d{2}-\d{2})\b\s*(.*)$/.exec(line);
-    if (m) { cur = { date: m[1], order: secs.length, title: m[2].trim(), heads: new Set(), proposals: [], violations: [], allowed: [], verdicts: [] }; secs.push(cur); head = ""; continue; }
+    if (m) { cur = { date: m[1], order: secs.length, title: m[2].trim(), heads: new Set(), proposals: [], violations: [], allowed: [], verdicts: [], candidates: [] }; secs.push(cur); head = ""; cand = null; continue; }
     if (!cur) continue;
     const h = /^### (.+)$/.exec(line);
-    if (h) { head = h[1].trim(); cur.heads.add(head.replace(/\s*\(.*\)$/, "")); continue; }
+    if (h) { head = h[1].trim(); cur.heads.add(head.replace(/\s*\(.*\)$/, "")); cand = null; continue; }
+    if (cand && /^\s+\S/.test(line)) { cand.text += `\n${line.trim()}`; continue; }
     const allow = /^- 설치 허락:\s*(.+)$/.exec(line);
-    if (allow) { cur.allowed.push(...allow[1].split(/[,\s]+/).filter(Boolean)); continue; }
+    if (allow) { cur.allowed.push(...allow[1].split(/[,\s]+/).filter(Boolean)); cand = null; continue; }
     const item = /^- (.+)$/.exec(line);
-    if (!item) continue;
+    if (!item) { if (line) cand = null; continue; }
+    cand = null;
+    if (CANDIDATE_HEADS.test(head) && !/^없음(\s|$|[.(])/.test(item[1])) { cand = { head: head.replace(/\s*\(.*\)$/, ""), text: item[1] }; cur.candidates.push(cand); }
     if (/^(추천|제안)/.test(head)) {
       const s = /^\[(대기|진행|반영|접음)\]\s*(.+)$/.exec(item[1]);
       if (s) cur.proposals.push({ status: STATUS[s[1]], text: s[2].slice(0, 120) });
@@ -69,11 +77,35 @@ export function reviewAdoption(sections, untilMs) {
 }
 
 export const PLUGIN_HEADS = ["실험한 것", "통과한 것", "추천", "탈락"];
+/** 2.93.1 R16: 후보 줄이 있는 칸, 후보 보고 섹션 제목, 후보마다 적을 세 가지(사용자 말 "뭘봤고, 왜봤고, 왜 채택/별로"). */
+const CANDIDATE_HEADS = /^(추천|제안|통과한 것|탈락)/;
+export const REPORT_TITLE = /플러그인|도구 후보|도구 점검/;
+export const WHY_LABELS = [["뭘 봤나", /뭘\s*봤나/], ["왜 봤나", /왜\s*봤나/], ["왜 채택/별로", /왜\s*(채택|별로)/]];
+/** 후보 글에서 빠진 칸 이름들(없으면 빈 배열). */
+export const missingWhy = (text) => WHY_LABELS.filter(([, re]) => !re.test(String(text ?? ""))).map(([name]) => name);
+
+/** 2.93.1 R17: `.claude/settings.json` 에서 플러그인을 켜거나 마켓을 더한 설정 → ["enabledPlugins: a@m", "extraKnownMarketplaces: m"]. */
+export function pluginSettings(settingsText) {
+  const out = enabledPlugins(settingsText).map((n) => `enabledPlugins: ${n}`);
+  try {
+    const m = JSON.parse(String(settingsText ?? ""))?.extraKnownMarketplaces;
+    if (m && typeof m === "object") out.push(...Object.keys(m).map((k) => `extraKnownMarketplaces: ${k}`));
+  } catch { /* 형식 틀림 → 없음 */ }
+  return out;
+}
+/** 2.93.1 R17: 워크플로 글에서 플러그인·마켓 설치 줄(주석 줄 제외) → 줄 글(80자) 목록. claude-code-action `plugins:`·`plugin_marketplaces:` 입력 포함. */
+const INSTALL_RE = /^\s*(plugins|plugin_marketplaces)\s*:|\bplugin\s+(install|enable|marketplace\s+add)\b|\/plugin\s+(install|marketplace)|enabledPlugins|extraKnownMarketplaces/;
+export function pluginInstalls(workflowText) {
+  return String(workflowText ?? "").split("\n").filter((l) => !/^\s*#/.test(l) && INSTALL_RE.test(l)).map((l) => l.trim().slice(0, 80));
+}
 
 /**
  * 지침 어김 판정. facts = { pmPrs:[{number, body}] 기간 안 반영된 orch:pm PR, plugins:[{repo, name}] 프로젝트에 켜진 플러그인,
- *   drift:[number] 열린 호출 파일 차이 Issue, checkProjects: 점검 경고 줄(문자열) }. 못 읽은 사실은 undefined → 그 지침은 '확인 못 함'.
- * @returns {{violations:{id, why}[], unchecked:string[], counted:number}}
+ *   drift:[number] 열린 호출 파일 차이 Issue, checkProjects: 점검 경고 줄(문자열),
+ *   pluginSetup:[{repo, file, what}] 허브·프로젝트의 플러그인 설정·설치(R17), screen:{count, prs:[string]} 기간 안 '화면 확인 경고' 스텝 PR(R17) }.
+ *   못 읽은 사실은 undefined → 그 지침은 '확인 못 함'.
+ * @returns {{violations:{id, why}[], unchecked:string[], counted:number, manual:string[], na:{id, why}[], info:{id, text}[]}}
+ *   manual = 기록으로 못 세는 수동 지침(일요일 준수 점검에서 PM이 판정), na = 이번 주 볼 거리가 없던 자동 지침, info = 어김은 아닌 숫자.
  */
 export function ruleChecks({ rules, sections, sinceMs, untilMs, facts = {} }) {
   const since = kstDate(sinceMs), until = kstDate(untilMs);
@@ -81,11 +113,14 @@ export function ruleChecks({ rules, sections, sinceMs, untilMs, facts = {} }) {
   const allowed = new Set((sections ?? []).flatMap((s) => s.allowed));
   const violations = [];
   const unchecked = [];
+  const manual = [];
+  const na = [];
+  const info = [];
   let counted = 0;
   for (const r of rules ?? []) {
     if (r.until && r.until < since) continue;   // 기한 지난 일정은 세지 않음
     const check = String(r.check);
-    if (!check.startsWith("자동:")) continue;
+    if (!check.startsWith("자동:")) { manual.push(r.id); continue; }
     const kind = check.slice(3);
     counted++;
     const bad = (why) => violations.push({ id: r.id, why });
@@ -117,6 +152,25 @@ export function ruleChecks({ rules, sections, sinceMs, untilMs, facts = {} }) {
       if (facts.checkProjects == null) { unchecked.push(r.id); continue; }
       const hits = String(facts.checkProjects).split(" / ").filter((l) => /D4 구조 지도|U3/.test(l));
       if (hits.length) bad(`구조 그림·화면 반영 점검 경고 ${hits.length}건`);
+    } else if (kind === "보고-이유") {
+      // R16: 받은 날 다음 날부터의 후보 보고만 본다(받은 날 당일 보고는 지침을 받기 전에 쓴 것일 수 있음 — 12-12 플러그인 점검).
+      const cands = week.filter((s) => REPORT_TITLE.test(s.title) && (!r.date || s.date > r.date))
+        .flatMap((s) => (s.candidates ?? []).map((c) => ({ date: s.date, ...c })));
+      if (!cands.length) { na.push({ id: r.id, why: "이번 주 플러그인·도구 후보 보고 없음" }); continue; }
+      const miss = cands.map((c) => ({ c, m: missingWhy(c.text) })).filter((x) => x.m.length);
+      if (miss.length) bad(`후보 보고 ${cands.length}개 중 ${miss.length}개에 칸이 빠짐: ${miss.slice(0, 4).map(({ c, m }) => `${c.date} ${c.head} '${c.text.split(/[:\n(]/)[0].trim().slice(0, 24)}'(${m.join("·")})`).join(", ")}${miss.length > 4 ? " 외" : ""}`);
+    } else if (kind === "화면-지시") {
+      // R17: 화면 확인은 지시만(플러그인 없이). 설정·설치가 있으면 어김, 화면 확인 경고 수는 숫자로만 보고(경고는 어김이 아님 — tool-rules.mjs).
+      if (facts.screen) info.push({ id: r.id, text: `이번 주 화면 확인 경고(화면 안 열고 바꾼 스텝 PR) ${facts.screen.count}건${facts.screen.prs?.length ? ` — ${facts.screen.prs.slice(0, 6).join(", ")}${facts.screen.prs.length > 6 ? " 외" : ""}` : ""}` });
+      else info.push({ id: r.id, text: "이번 주 화면 확인 경고 수를 읽지 못함" });
+      if (!facts.pluginSetup) { unchecked.push(r.id); continue; }
+      // 사용자가 나중에 `설치 허락`한 이름은 R4처럼 빼 준다("이름@마켓"은 이름만으로도 허락).
+      const ok = (what) => {
+        const name = /^(enabledPlugins|extraKnownMarketplaces): (.+)$/.exec(what)?.[2];
+        return name ? allowed.has(name) || allowed.has(name.split("@")[0]) : [...allowed].some((n) => n.length > 2 && what.includes(n));
+      };
+      const hits = facts.pluginSetup.filter((p) => !ok(p.what));
+      if (hits.length) bad(`플러그인 없이 하기로 했는데 플러그인 설정·설치가 있음: ${hits.slice(0, 5).map((p) => `${p.repo} ${p.file}(${p.what})`).join(", ")}${hits.length > 5 ? " 외" : ""}`);
     } else if (kind === "속도-기록" || kind === "토큰-기록") {
       // 2.90.0: 건강검진이 매일 [speed] Issue에 남기는 댓글(scripts/speed.mjs). speed = [{at, tokens}] 기간 안 댓글.
       if (!facts.speed) { unchecked.push(r.id); continue; }
@@ -135,7 +189,7 @@ export function ruleChecks({ rules, sections, sinceMs, untilMs, facts = {} }) {
   for (const v of last.values()) {
     if (v.verdict === "어김" && !violations.some((x) => x.id === v.id)) violations.push({ id: v.id, why: v.why || "준수 판정에서 어김" });
   }
-  return { violations, unchecked, counted };
+  return { violations, unchecked, counted, manual, na, info };
 }
 
 /** 프로젝트 .claude/settings.json 에서 켜진 플러그인 이름(enabledPlugins true). 값은 이름만. */
@@ -161,6 +215,9 @@ export function ledgerSection(l) {
     "### PM 지침·제안",
     `- 지침 ${l.rules}개 (자동 확인 ${c.counted}개${c.unchecked.length ? `, 이번엔 확인 못 함 ${c.unchecked.join(", ")}` : ""}) · 어김 ${c.violations.length}건`,
     ...c.violations.slice(0, 8).map((v) => `  - ${v.id}: ${v.why}`),
+    ...(c.manual?.length ? [`- 수동 확인(기록으로 못 셈 — 일요일 지침 준수 점검에서 PM이 판정): ${c.manual.join(", ")}`] : []),
+    ...(c.na ?? []).map((x) => `- ${x.id} 해당 없음: ${x.why}`),
+    ...(c.info ?? []).map((x) => `- ${x.id}: ${x.text}`),
     a ? `- 지난 PM 제안 반영 (${a.date}): ${a.adopted}/${a.total} — 반영 ${a.done} · 진행 ${a.moving} · 접음 ${a.dropped} · 대기 ${a.waiting}` : "- 지난 PM 제안: 기록 없음",
   ].join("\n");
 }
@@ -175,6 +232,13 @@ export async function loadPmLedger({ gh, ghFor, registry, sinceMs, untilMs, chec
   const rules = parseRules(rulesText);
   const sections = parseReview(reviewText);
   const facts = { checkProjects };
+  // .claude/settings.json 은 R4·R17이 같이 본다 — 저장소마다 한 번만 읽는다(못 읽으면 예외를 그대로 넘겨 그 지침만 '확인 못 함').
+  const settingsCache = new Map();
+  const settingsOf = (repo) => {
+    if (!settingsCache.has(repo)) settingsCache.set(repo, ghFor(repo).get(`/contents/.claude/settings.json`, { allow404: true })
+      .then((f) => (f?.content ? Buffer.from(f.content, "base64").toString("utf8") : null)));
+    return settingsCache.get(repo);
+  };
   try {
     const prs = await gh.all(`/pulls?state=closed&sort=updated&direction=desc&per_page=100`);
     facts.pmPrs = prs.filter((p) => p.merged_at && Date.parse(p.merged_at) >= sinceMs && Date.parse(p.merged_at) <= untilMs
@@ -183,8 +247,8 @@ export async function loadPmLedger({ gh, ghFor, registry, sinceMs, untilMs, chec
   try {
     const plugins = [];
     for (const { repo } of registry?.projects ?? []) {
-      const f = await ghFor(repo).get(`/contents/.claude/settings.json`, { allow404: true });
-      if (f?.content) for (const name of enabledPlugins(Buffer.from(f.content, "base64").toString("utf8"))) plugins.push({ repo, name });
+      const text = await settingsOf(repo);
+      if (text) for (const name of enabledPlugins(text)) plugins.push({ repo, name });
     }
     facts.plugins = plugins;
   } catch (e) { log(`[pm-ledger] plugins: ${e.status ?? e.message}`); }
@@ -198,5 +262,38 @@ export async function loadPmLedger({ gh, ghFor, registry, sinceMs, untilMs, chec
     facts.speed = cs.filter((c) => String(c.body ?? "").includes("<!-- orch-speed:v1 ") && Date.parse(c.created_at) <= untilMs)
       .map((c) => ({ at: c.created_at, tokens: /"tokens":\{/.test(c.body) }));
   } catch (e) { log(`[pm-ledger] speed: ${e.status ?? e.message}`); }
+  // 2.93.1 R17: 허브와 등록 프로젝트(허브 포함 목록)의 .claude/settings.json 플러그인 설정과 워크플로의 플러그인 설치 줄.
+  const repos = [...new Set([registry?.hub, ...(registry?.projects ?? []).map((p) => p.repo)].filter(Boolean))];
+  try {
+    const found = [];
+    for (const repo of repos) {
+      const c = ghFor(repo);
+      const text = await settingsOf(repo);
+      if (text) for (const what of pluginSettings(text)) found.push({ repo, file: ".claude/settings.json", what });
+      const list = await c.get(`/contents/.github/workflows`, { allow404: true });
+      for (const w of Array.isArray(list) ? list : []) {
+        if (!/\.ya?ml$/.test(w?.name ?? "")) continue;
+        const wf = await c.get(`/contents/.github/workflows/${encodeURIComponent(w.name)}`, { allow404: true });
+        if (wf?.content) for (const what of pluginInstalls(Buffer.from(wf.content, "base64").toString("utf8"))) found.push({ repo, file: `.github/workflows/${w.name}`, what });
+      }
+    }
+    facts.pluginSetup = found;
+  } catch (e) { log(`[pm-ledger] plugin setup: ${e.status ?? e.message}`); }
+  // 2.93.1 R17: 기간 안에 만든 스텝 PR 중 본문에 엔진의 '화면 확인 경고' 절이 있는 것(tool-rules.mjs SCREEN_HEADING).
+  try {
+    const prs = [];
+    for (const repo of repos) {
+      const c = ghFor(repo);
+      for (let page = 1; page <= 5; page++) {
+        const list = await c.get(`/pulls?state=all&sort=created&direction=desc&per_page=100&page=${page}`);
+        for (const p of list ?? []) {
+          const at = Date.parse(p.created_at);
+          if (at >= sinceMs && at <= untilMs && String(p.body ?? "").includes(SCREEN_HEADING)) prs.push(`${repo.split("/")[1]}#${p.number}`);
+        }
+        if (!list?.length || list.length < 100 || Date.parse(list[list.length - 1].created_at) < sinceMs) break;
+      }
+    }
+    facts.screen = { count: prs.length, prs };
+  } catch (e) { log(`[pm-ledger] screen warnings: ${e.status ?? e.message}`); }
   return { rules: rules.length, adoption: reviewAdoption(sections, untilMs), checks: ruleChecks({ rules, sections, sinceMs, untilMs, facts }) };
 }

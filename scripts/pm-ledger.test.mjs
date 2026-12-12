@@ -3,7 +3,8 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { parseRules, parseReview, reviewAdoption, ruleChecks, enabledPlugins, ledgerSection, loadPmLedger, DRIFT_MARK, RULES_FILE, REVIEW_FILE } from "./pm-ledger.mjs";
+import { parseRules, parseReview, reviewAdoption, ruleChecks, enabledPlugins, ledgerSection, loadPmLedger, DRIFT_MARK, RULES_FILE, REVIEW_FILE, missingWhy, pluginSettings, pluginInstalls } from "./pm-ledger.mjs";
+import { SCREEN_HEADING } from "./orch/tool-rules.mjs";
 
 const RULES = `| ID | 종류 | 사용자 말(원문) | 받은 날 | 기한 | 지키는 방법 | 확인 |
 |---|---|---|---|---|---|---|
@@ -213,4 +214,132 @@ test("ruleChecks 2.90.0: 속도-기록·토큰-기록은 [speed] 댓글로 센�
   assert.deepEqual(run([{ at: "x", tokens: false }]).violations.map((v) => v.id), ["R20"]);
   assert.deepEqual(run([]).violations.map((v) => v.id), ["R18", "R20"]);
   assert.deepEqual(run(undefined).unchecked, ["R18", "R20"]);
+});
+
+// 2.93.1: R16(후보 보고 양식)·R17(플러그인 없이 화면 확인)·수동 지침 표시
+const R1617 = `| R15 | 방식 | 긍정적으로 평가 | 2026-12-12 | - | 시험장 비교 | 수동 |
+| R16 | 방식 | "뭘봤고, 왜봤고, 왜 채택/별로" | 2026-12-12 | - | 후보마다 세 칸 | 자동:보고-이유 |
+| R17 | 방식 | "지시만넣기"(플러그인 없이) | 2026-12-12 | - | 지시만 | 자동:화면-지시 |`;
+const since2 = since + 7 * DAY, until2 = until + 7 * DAY;   // 12-13 01:00 ~ 12-20 01:00 KST (지침 받은 다음 주)
+const FULL = { pmPrs: [], plugins: [], drift: [], checkProjects: "", pluginSetup: [], screen: { count: 0, prs: [] } };
+
+test("R16 보고-이유: 후보마다 뭘 봤나·왜 봤나·왜 채택/별로 — 통과·어김·해당 없음", () => {
+  const rules = parseRules(R1617);
+  const run = (text, facts = FULL) => ruleChecks({ rules, sections: parseReview(text), sinceMs: since2, untilMs: until2, facts });
+  // 통과: 한 줄로 쓰거나, 후보 아래 들여 쓴 줄로 써도 된다. `없음` 줄은 후보가 아님.
+  const good = `## 2026-12-19 플러그인 점검
+### 실험한 것
+- 시험장에서 같은 일 비교
+### 통과한 것
+- 없음. 나아진 것 없음
+### 추천
+- [대기] context7: 뭘 봤나: 문서 찾기 실패 수 · 왜 봤나: 사용법 착오가 있었음 · 왜 채택: 실패 3→0
+### 탈락
+- Serena
+  - 뭘 봤나: 타입 오류 실패 수
+  - 왜 봤나: 코드 찾기가 느렸음
+  - 왜 별로: 시험장 비교에서 시간 차이 없음
+`;
+  const ok = run(good);
+  assert.deepEqual(ok.violations, []);
+  assert.deepEqual(ok.na, []);
+  assert.deepEqual(parseReview(good)[0].candidates.map((c) => c.head), ["추천", "탈락"]);
+  // 어김: 한 칸이라도 빠진 후보를 이름과 빠진 칸으로 알려 준다.
+  const bad = run(good.replace("  - 왜 봤나: 코드 찾기가 느렸음\n", "") + "\n### 탈락 (더)\n- Codeburn: 비용 도구\n");
+  assert.deepEqual(bad.violations.map((v) => v.id), ["R16"]);
+  assert.match(bad.violations[0].why, /Serena'\(왜 봤나\)/);
+  assert.match(bad.violations[0].why, /Codeburn'\(뭘 봤나·왜 봤나·왜 채택\/별로\)/);
+  assert.match(bad.violations[0].why, /3개 중 2개/);
+  // 해당 없음: 이번 주 후보 보고가 없거나(다른 섹션뿐), 받은 날 당일 보고뿐이면 실패가 아니라 해당 없음.
+  for (const text of ["## 2026-12-19 지침 준수\n### 지침 어김\n- 없음\n", "## 2026-12-19 플러그인 점검\n### 통과한 것\n- 없음\n", ""]) {
+    const r = run(text);
+    assert.deepEqual(r.violations, [], text);
+    assert.deepEqual(r.na.map((x) => x.id), ["R16"], text);
+  }
+  const sameDay = ruleChecks({ rules, sections: parseReview(REVIEW), sinceMs: since, untilMs: until, facts: FULL });
+  assert.ok(!sameDay.violations.some((v) => v.id === "R16"), "지침 받은 날(12-12) 보고는 세지 않음");
+  assert.deepEqual(sameDay.na.map((x) => x.id), ["R16"]);
+  assert.match(ledgerSection({ rules: 3, adoption: null, checks: run("") }), /R16 해당 없음: 이번 주 플러그인·도구 후보 보고 없음/);
+  assert.deepEqual(missingWhy("뭘봤나 왜봤나 왜 별로"), []);
+});
+
+test("R17 화면-지시: 플러그인 설정·설치가 있으면 어김, 화면 확인 경고 수는 숫자로, 못 읽으면 확인 못 함", () => {
+  const rules = parseRules(R1617);
+  const run = (facts, sections = []) => ruleChecks({ rules, sections, sinceMs: since2, untilMs: until2, facts: { ...FULL, ...facts } });
+  const ok = run({ screen: { count: 2, prs: ["Quant-Auto-Trade#470", "ai-teaching#290"] } });
+  assert.deepEqual(ok.violations, []);
+  assert.match(ok.info.find((x) => x.id === "R17").text, /화면 확인 경고.*2건 — Quant-Auto-Trade#470, ai-teaching#290/);
+  const bad = run({ pluginSetup: [{ repo: "o/p", file: ".claude/settings.json", what: "enabledPlugins: playwright@m" }, { repo: "o/hub", file: ".github/workflows/w.yml", what: "plugins: playwright" }] });
+  assert.deepEqual(bad.violations.map((v) => v.id), ["R17"]);
+  assert.match(bad.violations[0].why, /o\/p \.claude\/settings\.json\(enabledPlugins: playwright@m\).*o\/hub/);
+  // 사용자가 나중에 설치 허락한 이름은 R4처럼 빼 준다
+  const allowed = run({ pluginSetup: [{ repo: "o/p", file: ".claude/settings.json", what: "enabledPlugins: playwright@m" }] }, parseReview("## 2026-12-19 허락\n- 설치 허락: playwright\n"));
+  assert.deepEqual(allowed.violations, []);
+  // 못 읽음: 플러그인 설정을 못 읽으면 확인 못 함, 경고 수를 못 읽으면 그렇다고 적음
+  const blind = run({ pluginSetup: undefined, screen: undefined });
+  assert.deepEqual(blind.unchecked, ["R17"]);
+  assert.match(blind.info[0].text, /읽지 못함/);
+});
+
+test("R17 pluginSettings·pluginInstalls: 설정의 켜진 플러그인·마켓, 워크플로의 설치 줄(주석 제외)", () => {
+  assert.deepEqual(pluginSettings('{"enabledPlugins":{"a@m":true,"b@m":false},"extraKnownMarketplaces":{"m":{"source":{}}}}'), ["enabledPlugins: a@m", "extraKnownMarketplaces: m"]);
+  assert.deepEqual(pluginSettings('{"permissions":{}}'), []);
+  assert.deepEqual(pluginSettings("{"), []);
+  const wf = `jobs:\n  x:\n    steps:\n      # plugins: 쓰지 않음\n      - uses: anthropics/claude-code-action@v1\n        with:\n          plugins: "playwright@claude-plugins"\n          plugin_marketplaces: "https://example.invalid/m.git"\n      - run: claude plugin install foo@bar\n      - run: echo /plugin marketplace add x\n      - run: npx playwright test\n`;
+  assert.deepEqual(pluginInstalls(wf).length, 4);
+  assert.deepEqual(pluginInstalls("steps:\n  - run: npx playwright test\n  # claude plugin install x\n"), []);
+});
+
+test("실제 허브 워크플로·설정: R17 — 플러그인 설정·설치 줄이 없다", () => {
+  // 재발 방지: 사용자 결정 2026-12-12 "지시만넣기"(플러그인 없이). 허브 워크플로에 플러그인 설치가 들어오면 여기서 먼저 막힌다.
+  const root = new URL("..", import.meta.url);
+  const dir = new URL(".github/workflows/", root);
+  const hits = fs.readdirSync(dir).filter((f) => /\.ya?ml$/.test(f)).flatMap((f) => pluginInstalls(fs.readFileSync(new URL(f, dir), "utf8")).map((l) => `${f}: ${l}`));
+  assert.deepEqual(hits, []);
+  const settings = new URL(".claude/settings.json", root);
+  if (fs.existsSync(settings)) assert.deepEqual(pluginSettings(fs.readFileSync(settings, "utf8")), []);
+});
+
+test("수동 지침(R15 등)은 조용히 빠지지 않고 '수동 확인'으로 보고서에 적힌다", () => {
+  const rules = parseRules(RULES + R1617);
+  const r = ruleChecks({ rules, sections: [], sinceMs: since, untilMs: until, facts: FULL });
+  assert.deepEqual(r.manual, ["R2", "R15"]);
+  const later = ruleChecks({ rules, sections: [], sinceMs: since2, untilMs: until2, facts: FULL });
+  assert.deepEqual(later.manual, ["R15"], "기한 지난 수동 일정(R2)은 빠짐");
+  const text = ledgerSection({ rules: rules.length, adoption: null, checks: r });
+  assert.match(text, /수동 확인.*PM이 판정\): R2, R15/);
+  assert.match(text, /R17: 이번 주 화면 확인 경고/);
+});
+
+test("loadPmLedger 2.93.1: 허브·프로젝트 설정·워크플로의 플러그인과 기간 안 화면 확인 경고 PR을 읽는다 (가짜 GitHub)", async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "pmledger-"));
+  fs.mkdirSync(path.join(root, "docs/pm"), { recursive: true });
+  fs.writeFileSync(path.join(root, RULES_FILE), RULES + R1617);
+  fs.writeFileSync(path.join(root, REVIEW_FILE), REVIEW);
+  const b64 = (t) => Buffer.from(t).toString("base64");
+  const gh = { all: async () => [] };
+  const calls = [];
+  const ghFor = (repo) => ({
+    get: async (p) => {
+      calls.push(`${repo} ${p}`);
+      if (p === "/contents/.claude/settings.json") return repo === "o/hub" ? { content: b64('{"enabledPlugins":{"pw@m":true}}') } : null;
+      if (p === "/contents/.github/workflows") return repo === "o/p1" ? [{ name: "a.yml" }, { name: "notes.txt" }] : null;
+      if (p.startsWith("/contents/.github/workflows/")) return { content: b64("with:\n  plugins: pw@m\n") };
+      if (p.startsWith("/pulls")) return repo === "o/p1" ? [
+        { number: 3, created_at: "2026-12-10T00:00:00Z", body: `요약\n\n${SCREEN_HEADING}\n- 화면 안 열음` },
+        { number: 2, created_at: "2026-12-09T00:00:00Z", body: "경고 없음" },
+        { number: 1, created_at: "2026-11-01T00:00:00Z", body: SCREEN_HEADING },
+      ] : [];
+      return null;
+    },
+  });
+  const l = await loadPmLedger({ gh, ghFor, registry: { hub: "o/hub", projects: [{ repo: "o/hub" }, { repo: "o/p1" }] }, sinceMs: since, untilMs: until, checkProjects: "", root });
+  const v = Object.fromEntries(l.checks.violations.map((x) => [x.id, x.why]));
+  assert.match(v.R17, /o\/hub \.claude\/settings\.json\(enabledPlugins: pw@m\)/);
+  assert.match(v.R17, /o\/p1 \.github\/workflows\/a\.yml\(plugins: pw@m\)/);
+  assert.ok(!calls.some((c) => c.includes("notes.txt")), "yml만 읽음");
+  assert.equal(calls.filter((c) => c === "o/hub /contents/.claude/settings.json").length, 1, "허브는 목록에 두 번 있어도 한 번만");
+  assert.match(l.checks.info.find((x) => x.id === "R17").text, /1건 — p1#3/);
+  assert.deepEqual(l.checks.manual, ["R2", "R15"]);
+  fs.rmSync(root, { recursive: true, force: true });
 });
