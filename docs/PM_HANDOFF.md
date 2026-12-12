@@ -5,7 +5,8 @@ _마지막 갱신: 2026-12-11 (KST)_
 새 대화를 시작하면 PM(Claude)은 이 파일, 사용자 지침 장부 `docs/pm/rules.md`, 각 프로젝트 저장소의 `docs/PM_HANDOFF.md`를 먼저 읽는다. 사용자가 새 지침(일정·하지 마·방식)을 주면 그 자리에서 장부에 원문으로 한 줄 넣고, 주간 점검은 `docs/pm/weekly-review.md`에 남긴다.
 
 ## 현재 상태
-- 상황판 v2.84.0 (엔진 <!-- gen:engine-version -->2.84.0<!-- /gen:engine-version -->). 최근 반영 내용:
+- 상황판 v2.86.0 (엔진 <!-- gen:engine-version -->2.86.0<!-- /gen:engine-version -->). 최근 반영 내용:
+  - 2.86.0 / 엔진 2.86.0 "이미 합쳐진 갈래만 지우기": 수동 실행 `cleanup-branches`(본문 `engine-cleanup-branches.yml`)가 `scripts/orch/prune-branches.mjs`로 고른 갈래만 지움 — main으로 합쳐진 PR의 head이면서 끝 커밋이 그 커밋, 또는 작업 묶음에 합쳐졌고 그 묶음이 나중에 main으로 합쳐진 스텝 갈래. main·engine*·보호·열린 PR(head·base)·진행 중 run·안 합쳐짐·합친 뒤 새 커밋은 남김. 기본 시험 모드(dry_run)는 목록만. 전에는 안 합쳐진 갈래도 지웠음. 근거: 12-12 사용자 "불필요한건 싹" + 안 합쳐진 갈래는 남기기. 대화 세션은 갈래 삭제가 막혀(403) 사용자가 폰에서 Run workflow로 실행. 같은 PR: 보안 알림(Dependabot alerts) postcss 4건 — `package.json` `overrides.postcss: "$postcss"`로 Next가 묶은 8.4.31을 없앰, 테스트 `scripts/dependency-floor.test.mjs`.
   - 2.84.0 / 엔진 2.84.0 "필수 검사 목록 낡음 알림": 설정 점검(G5, `setup-check.mjs`)이 저장소 `ci.yml` 잡(`ciJobsOf`) 중 어느 프로젝트든 필수로 쓰는 이름(`gateNames`)과 main 규칙이 이미 요구하는 검사를 허브 `docs/projects.json` `requiredChecks`와 비교(`unlistedChecks`)해 빠진 게 있으면 `orch:setup` Issue에 "PM이 목록에 넣음"으로 알림. `check-projects` E3도 같은 반대 방향 검사. ai-teaching `requiredChecks`에 `screens`·`db` 추가. 근거: 12-12 ai-teaching CI에 screens·db가 있었지만 목록이 test·pii뿐이라 main 규칙에서 둘이 빠진 걸 G5가 못 잡음(사용자가 직접 추가).
   - 2.82.2 / 엔진 2.82.2 "긴 계획 제목 줄이기": `plan-next.parseNextPlan`이 120자 넘는 `[plan]` 제목을 거절(→1시간 쉼)하지 않고 `shortTitle`로 줄이며 전체 제목은 본문 첫 줄 `**전체 제목:**`에 둔다. `[plan]`으로 시작하지 않으면 그대로 거절.
   - 2.82.1 / 엔진 2.82.1 "고치지 못한 계획 바로 닫기": G7이 `reviseFailed`(마지막 REVISE 라운드에 소유자 `orch:pm-auto round:N` 표시가 있고 계획 해시 그대로)면 20분 뒤 닫고 plan-next. 전에는 plan-revise가 '이미 반영함'으로 건너뛰는데 2시간×2번 다시 불렀음(PD #183 8시간, 허브 #508 4.5시간).
