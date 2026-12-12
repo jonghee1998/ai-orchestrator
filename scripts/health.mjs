@@ -246,6 +246,7 @@ export function parseClones(s) {
 export async function checkRepo(gh, repo, nowMs, { hub = false, paused = false, callers = null, envDir = null } = {}) {
   const since = new Date(nowMs - DAY).toISOString();
   const out = { repo, paused };
+  const fail = (e) => { out.error ??= String(e.status ?? e.message).slice(0, 40); };   // 2.88.2: 처음 난 오류만 남김
   try {
     const open = (await gh.all(`/repos/${repo}/issues?state=open&per_page=100`)).filter((i) => !i.pull_request);
     const names = (i) => (i.labels ?? []).map((l) => (typeof l === "string" ? l : l.name));
@@ -273,18 +274,24 @@ export async function checkRepo(gh, repo, nowMs, { hub = false, paused = false, 
     // 2.88.0: 막힌 호출. 스텝 PR(orch-run 표시) 본문과 그 PR 댓글만, 2.88.1 — 오래전에 열린 스텝 PR의 최근 댓글도 잡도록 갱신순으로 읽고
     // 하루 안에 갱신된 PR만 남긴다(본문은 deniedTexts가 하루 안에 열린 것만 넣음). per_page·page는 gh.all이 붙인다.
     // 조회 한계: gh.all은 최대 10페이지(1000건)까지만 읽어서, 하루 안에 갱신된 PR이나 댓글이 1000건을 넘으면 일부 기록이 빠질 수 있다.
-    const prs = (await gh.all(`/repos/${repo}/pulls?state=all&sort=updated&direction=desc`)).filter((p) => Date.parse(p.updated_at) >= nowMs - DAY);
-    const comments = await gh.all(`/repos/${repo}/issues/comments?since=${encodeURIComponent(since)}`);
-    out.denied = deniedCount(deniedTexts(prs, comments, nowMs - DAY));
-    if (callers && !hub) {
+    // 2.88.2: 막힌 호출 조회 실패는 여기서 받아 읽기 실패로만 남긴다(denied 없음 = 0번으로 보이지 않음).
+    try {
+      const prs = (await gh.all(`/repos/${repo}/pulls?state=all&sort=updated&direction=desc`)).filter((p) => Date.parse(p.updated_at) >= nowMs - DAY);
+      const comments = await gh.all(`/repos/${repo}/issues/comments?since=${encodeURIComponent(since)}`);
+      out.denied = deniedCount(deniedTexts(prs, comments, nowMs - DAY));
+    } catch (e) { fail(e); }
+  } catch (e) { fail(e); }
+  // 2.88.2: 앞선 조회가 실패해도 엔진 호출 파일 차이는 따로 비교해 보여 준다.
+  if (callers && !hub) {
+    try {
       const actual = {};
       for (const f of Object.keys(callers)) {
         const c = await gh.get(`/repos/${repo}/contents/.github/workflows/${f}`, { allow404: true });
         if (c?.content) actual[f] = Buffer.from(c.content, "base64").toString("utf8");
       }
       out.drift = callerDrift(callers, actual);
-    }
-  } catch (e) { out.error = String(e.status ?? e.message).slice(0, 40); }
+    } catch (e) { fail(e); }
+  }
   out.unusedEnv = unusedEnvAt(envDir);
   return judgeRepo(out);
 }

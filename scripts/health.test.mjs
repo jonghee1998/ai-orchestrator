@@ -422,3 +422,54 @@ test("denied boundary (2.88.1): 9 → info/green, 10 and 11 → yellow '하루 1
   for (const r of [r9, r10, r11]) assert.doesNotMatch(r.items[0].text, /번 넘음/);
 });
 
+test("checkRepo (2.88.2): a failed denied/earlier read still compares engine callers; the failure is only a read-failure line, never '0 denied'", async () => {
+  const callers = { "orchestrator.yml": "on:\n  repository_dispatch:\n" };
+  const b64 = (t) => ({ content: Buffer.from(t).toString("base64") });
+  const fresh = new Date(NOW - 600_000).toISOString();
+  const patrol = Array.from({ length: 72 }, (_, i) => ({ id: i, path: "orchestrator.yml", event: "schedule", created_at: fresh }));
+  const PATROL = "/repos/o/q/actions/workflows/orchestrator.yml/runs?event=schedule";
+  const FILE = "/repos/o/q/contents/.github/workflows/orchestrator.yml";
+  const e502 = () => Object.assign(new Error("boom"), { status: 502 });
+  const texts = (r) => r.items.map((i) => i.text);
+  const fileCalls = (g) => g.calls.filter(([m, p]) => m === "GET1" && p === FILE).length;
+  const contentsCalls = (g) => g.calls.filter(([, p]) => p.includes("/contents/")).length;
+  const expectDriftAndFailure = (g, r, label) => {
+    assert.equal(fileCalls(g), 1, label);
+    assert.ok(texts(r).some((t) => /읽기 실패\(502\)/.test(t)), `${label}: ${JSON.stringify(r.items)}`);
+    assert.ok(texts(r).some((t) => /호출 파일 1개.*orchestrator\.yml/.test(t)), `${label}: ${JSON.stringify(r.items)}`);
+    assert.ok(!texts(r).some((t) => /권한에 막힌 호출/.test(t)), label);
+    assert.equal(r.level, "yellow", label);
+  };
+  // (a) PR 조회 502, 원격 호출 파일이 다름
+  const ga = fakeGh({ [PATROL]: patrol, "/repos/o/q/pulls": e502(), [FILE]: b64("on:\n  schedule:\n") });
+  expectDriftAndFailure(ga, await checkRepo(ga, "o/q", NOW, { callers }), "(a)");
+  // (b) PR은 정상, 댓글 조회만 502 (comments 키를 issues 키보다 먼저)
+  const gb = fakeGh({ [PATROL]: patrol, "/repos/o/q/issues/comments": e502(), "/repos/o/q/issues": [], "/repos/o/q/pulls": [], [FILE]: b64("on:\n  schedule:\n") });
+  expectDriftAndFailure(gb, await checkRepo(gb, "o/q", NOW, { callers }), "(b)");
+  // (c) PR 502, 파일은 기대와 같음: 잘못된 차이 경고 없음
+  const gc = fakeGh({ [PATROL]: patrol, "/repos/o/q/pulls": e502(), [FILE]: b64(callers["orchestrator.yml"]) });
+  const rc = await checkRepo(gc, "o/q", NOW, { callers });
+  assert.ok(!texts(rc).some((t) => /호출 파일/.test(t)), JSON.stringify(rc.items));
+  assert.ok(texts(rc).some((t) => /읽기 실패/.test(t)), JSON.stringify(rc.items));
+  // (d) 허브는 호출 파일을 조회하지 않음
+  const gd = fakeGh({ "/repos/o/q/pulls": e502(), [FILE]: b64("on:\n  schedule:\n") });
+  await checkRepo(gd, "o/q", NOW, { hub: true, callers });
+  assert.equal(contentsCalls(gd), 0);
+  // (e) callers 없음(지킴이 Issue가 알림)이면 비교하지 않음
+  const ge = fakeGh({ [PATROL]: patrol, "/repos/o/q/pulls": e502(), [FILE]: b64("on:\n  schedule:\n") });
+  await checkRepo(ge, "o/q", NOW);
+  assert.equal(contentsCalls(ge), 0);
+  // (f) 앞선 열린 Issue 조회가 502여도 호출 파일 비교는 계속
+  const gf = fakeGh({ "/repos/o/q/issues/comments": [], "/repos/o/q/issues": e502(), [PATROL]: patrol, [FILE]: b64("on:\n  schedule:\n") });
+  const rf = await checkRepo(gf, "o/q", NOW, { callers });
+  assert.ok(texts(rf).some((t) => /호출 파일 1개.*orchestrator\.yml/.test(t)), JSON.stringify(rf.items));
+  assert.ok(texts(rf).some((t) => /읽기 실패\(502\)/.test(t)), JSON.stringify(rf.items));
+  // (g) 호출 파일 조회 자체가 502: 차이 줄 없이 읽기 실패, 막힌 호출 결과는 유지
+  const hour = new Date(NOW - 3600_000).toISOString();
+  const gg = fakeGh({ [PATROL]: patrol, "/repos/o/q/pulls": [{ number: 1, created_at: hour, updated_at: hour, body: "<!-- orch-run:1:1 -->\n권한에 막힌 호출: `Monitor`" }], [FILE]: e502() });
+  const rg = await checkRepo(gg, "o/q", NOW, { callers });
+  assert.ok(texts(rg).some((t) => /읽기 실패\(502\)/.test(t)), JSON.stringify(rg.items));
+  assert.ok(!texts(rg).some((t) => /호출 파일/.test(t)), JSON.stringify(rg.items));
+  assert.ok(texts(rg).some((t) => /권한에 막힌 호출/.test(t)), JSON.stringify(rg.items));
+});
+
