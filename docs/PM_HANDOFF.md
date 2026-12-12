@@ -5,7 +5,8 @@ _마지막 갱신: 2026-12-12 (KST)_
 새 대화를 시작하면 PM(Claude)은 이 파일, 사용자 지침 장부 `docs/pm/rules.md`, 각 프로젝트 저장소의 `docs/PM_HANDOFF.md`를 먼저 읽는다. 사용자가 새 지침(일정·하지 마·방식)을 주면 그 자리에서 장부에 원문으로 한 줄 넣고, 주간 점검은 `docs/pm/weekly-review.md`에 남긴다.
 
 ## 현재 상태
-- 상황판 v2.94.5 (엔진 <!-- gen:engine-version -->2.94.5<!-- /gen:engine-version -->). 최근 반영 내용:
+- 상황판 v2.95.0 (엔진 <!-- gen:engine-version -->2.95.0<!-- /gen:engine-version -->). 최근 반영 내용:
+  - 2.95.0 / 엔진 2.95.0 "사람 할 일이 쌓이지 않게": `plan-next`가 계획 AI에게 남은 사람 할 일(`openTodos`·`humanSection`)을 번호로 보여 주고, 이미 있는 일은 다시 안 쓰게 함. 끝났거나 겹친 번호는 `.orch/HUMAN_DONE.md`(`- 번호: 근거`) → `parseHumanDone` → `humanBody`가 체크(봇 줄 `BOT_TODO_RE` 제외). `humanBody`는 링크·기호만 다른 줄도 겹침(`todoKey`), 새 줄은 `<details>` 앞에. 12-12 네 목록 520줄 → 남은 일 33개 + 접힌 옛 항목.
   - 2.94.5 / 엔진 2.94.5 "파일 쓰기는 셸 대신 Write·Edit": 2.94.0 뒤 막힌 호출(스텝 23개, 약 16건) 중 11건이 `[>파일]`. `core.IMPL_SHELL_ONE`에 'Write·Edit 도구로만, 셸 `>`·`>>`·`cat <<EOF > 파일` 거부, 출력도 파일로 보내지 않음' 추가(허용 목록 그대로). 재발 방지: core.test '2.94.5'.
   - 2.94.3 "건강검진 실행 실패 일부 조회 실패": `scripts/health.mjs` checkRepo가 실행 실패 상태 조회 중 422가 아닌 오류로 일부를 못 읽으면 🟡 읽기 실패, 기준 줄에 막힌 호출 조회 1000건 한계 문장 추가. 판정(judgeRepo)은 그대로.
   - 2.94.2 "건강검진 기준 줄 순찰 🟡 예외": `scripts/health.mjs` reportBody의 기준 줄에 순찰 부족 🟡 예외(일시정지 중·최근 6시간 9회 이상)를 추가함. 판정(judgeRepo)은 그대로.
