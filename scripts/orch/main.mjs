@@ -746,6 +746,21 @@ async function evaluatePR(prNumber, { reviewRunFailed = false, reviewRunAt = nul
       return { run, pr, codex: dv, fallback: false };
     }
     review = dv;
+  } else if (route === "codex" && st.codexReviewFor === pr.head.sha) {
+    // 2.93.0: 엔진이 이 head에 Codex 직접 검수를 요청했으면 그 판정도 본다. 전에는 Codex 앱이 '지적 없음'을 먼저 내면
+    // 직접 검수의 FAIL(실제 지적)을 버리고 합쳤다(Quant #487·#482, ai-teaching #297, 대시보드 #180·#169).
+    // 둘 중 하나라도 FAIL이면 수정 라운드. 직접 검수가 아직이면 기다린다 — 순찰 R3(codexSilentMin)이 요청을 지우면 앱 판정대로.
+    // 직접 검수가 판정 없이 실패(ERROR·실행 실패)하면 앱 PASS는 지금처럼 통과.
+    const head = pr.head.sha;
+    const dv = codexDirectFor(st, comments, head);
+    // 한 번 다시 요청한(R3) 뒤에도 codexSilentMin 동안 없으면 더 기다리지 않는다(R4 120분 중단으로 가지 않게).
+    const silent = (st.nudged ?? []).includes(head) && R.minutesSince(st.reviewRequestedAt) > R.TIMERS.codexSilentMin;
+    const ranOut = dv.result === "error" || silent || (dv.result === "none" && reviewRunFailed && !staleFailure(st, reviewRunAt));
+    if (dv.result === "fail") review = dv;
+    else if (codex.result === "pass" && dv.result === "none" && !ranOut) {
+      log(`PR #${pr.number}: Codex app passed ${head.slice(0, 7)}; waiting for the direct Codex review of the same head`);
+      return { run, pr, codex: dv, fallback: false };
+    }
   }
   if (route === "claude") {
     const why = st.impl === "codex" ? "Codex가 구현한 스텝이라 독립 검수를 위해" : st.codexFallbackFor === pr.head.sha ? "Codex 직접 검수가 판정을 내지 못해" : C.codexLimited(stL) ? `Codex 사용량 한도(${C.kst(stL.codexLimitedUntil)}까지)라` : "Codex가 OFF라";
@@ -1039,6 +1054,19 @@ async function evaluateFinal(pr, n, opts = {}) {
     const tried = st.ciFixes ? `, 자동 수정 ${st.ciFixes}번 뒤` : "";
     return block(run, `최종 PR CI 실패: ${names} (main과 합쳤을 때 문제${tried})`, pr.html_url, "final");
   }
+  // 2.93.0: CI만 보고 합치지 않는다. 최종 PR의 지금 head에 Codex 앱의 미해결 지적이나 엔진 검수(Codex 직접·Claude) FAIL이 있으면
+  // 한 번은 run 브랜치에서 고치고(재검수 경로: 수정 → Claude 재검수 → 통과 뒤 여기로), 그 뒤에도 남으면 'final' 중단.
+  // 전에는 Quant #460이 화면 숫자가 틀렸다는 실제 지적(P2)을 둔 채 CI 통과만으로 합쳐졌다.
+  const finding = finalReviewFinding(await gh().all(`/issues/${pr.number}/comments`), pr.head.sha);
+  if (finding) {
+    if ((st.finalReviewFixes ?? 0) >= 1) {
+      return block(run, `최종 PR에 검수 지적이 남아 자동 반영하지 않았습니다 (${finding.who}, 자동 수정 1번 뒤). 지적을 보고 고친 뒤 orch:go를 다시 붙이거나 직접 반영해 주세요.`, finding.url ?? pr.html_url, "final");
+    }
+    await save(run, { status: "fixing", pr: pr.number, finalPr: pr.number, recheck: [run.plan.steps.at(-1).id], retries: 1, fixFrom: pr.head.sha, requestedAt: now(), claudeReviewFor: null, finalReviewFixes: 1 },
+      `🔧 최종 PR #${pr.number}에 ${finding.who}이 있어 CI가 통과했지만 반영하지 않았습니다. run 브랜치에서 Claude에게 수정을 맡겼습니다 (1/1). 고친 뒤 Claude가 다시 검수하고, 통과해야 반영합니다.`);
+    await dispatchWork(await loadRun(n), "fix");
+    return;
+  }
   try {
     await gh().put(`/pulls/${pr.number}/merge`, {
       merge_method: "merge",
@@ -1061,6 +1089,15 @@ async function evaluateFinal(pr, n, opts = {}) {
   }
   const how = st.risk && st.risk !== "low" ? "자동 모드, CI 통과" : "위험 낮음, CI 통과";
   await finishRun(run, `🏁 최종 PR #${pr.number}을 main에 자동 반영했습니다 (${how}). 완료!`);
+}
+
+/** 2.93.0: 최종 PR head에 남은 검수 지적 — Codex 앱의 미해결 지적, 또는 그 head의 최신 엔진 검수(Codex 직접·Claude)가 FAIL. 없으면 null. */
+function finalReviewFinding(comments, head) {
+  const app = C.codexVerdict(comments, head);
+  if (app.result === "fail") return { who: "Codex 지적", url: app.url };
+  const eng = C.claudeReviewVerdict(comments, head);
+  if (eng.result === "fail") return { who: eng.reviewer === "codex" ? "Codex 검수 FAIL" : "Claude 검수 FAIL", url: eng.url };
+  return null;
 }
 
 async function finishRun(run, line) {

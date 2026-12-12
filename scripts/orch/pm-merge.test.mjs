@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import fs from "node:fs";
-import { decidePmMerge, HUMAN_ONLY_RE, RECUR_REASON, CONFLICT_REASON, conflictMark, needsNote, pmReviewPrompt, CI_PASSED_LINE } from "./pm-merge.mjs";
+import { decidePmMerge, HUMAN_ONLY_RE, RECUR_REASON, CONFLICT_REASON, conflictMark, needsNote, pmReviewPrompt, CI_PASSED_LINE, shouldDisableAutoMerge, disableAutoMerge } from "./pm-merge.mjs";
 import * as C from "./core.mjs";
 import { CODEX_BOT } from "./core.mjs";
 
@@ -142,4 +142,57 @@ test("2.53.0: 대체 검수는 CI 통과 뒤에만 열리니, 프롬프트가 �
   const tools = y.match(/--allowedTools "([^"]+)"/)[1];
   assert.doesNotMatch(tools, /Bash\(npm/, "PM 검수자는 npm을 돌리지 않음(CI가 이미 통과) — 2.53.0에서 뺀 권한");
   assert.match(tools, /Bash\(node:\*\)/);
+});
+
+test("2.93.0: Claude FAIL on an earlier head → a Codex pass on the new head is not enough; Claude must PASS the new head too", () => {
+  const OLD = "c".repeat(40);
+  const earlier = { ...claude(OLD, "FAIL"), created_at: "2026-12-05T00:30:00Z" };
+  const d = decidePmMerge(base({ comments: [earlier, ...codex(SHA, false)] }));
+  assert.equal(d.action, "review", "Codex PASS alone no longer merges after a Claude FAIL");
+  assert.match(d.reason, /앞 커밋 Claude FAIL/);
+  assert.equal(decidePmMerge(base({ comments: [earlier, ...codex(SHA, false)], opusOn: false })).action, "wait");
+  const asked = { user: { login: "o", id: 9, type: "User" }, created_at: "2026-12-05T01:30:00Z", body: `<!-- orch-pm-review-req:v1 ${SHA} -->` };
+  assert.equal(decidePmMerge(base({ comments: [earlier, ...codex(SHA, false), asked], nowMs: Date.parse("2026-12-05T01:40:00Z") })).reason, "Claude 검수 진행 중");
+  assert.equal(decidePmMerge(base({ comments: [earlier, ...codex(SHA, false), claude(SHA, "PASS")] })).action, "merge", "Claude PASS on the new head → merge");
+  assert.equal(decidePmMerge(base({ comments: [earlier, ...codex(SHA, false), claude(SHA, "FAIL")] })).action, "wait");
+  // The latest Claude verdict on earlier heads counts: a later PASS on an earlier head clears an older FAIL.
+  const OLDER = "d".repeat(40);
+  const older = { ...claude(OLDER, "FAIL"), created_at: "2026-12-05T00:10:00Z" };
+  const passLater = { ...claude(OLD, "PASS"), created_at: "2026-12-05T00:40:00Z" };
+  assert.equal(decidePmMerge(base({ comments: [older, passLater, ...codex(SHA, false)] })).action, "merge");
+  // A forged FAIL (not from Actions) changes nothing.
+  assert.equal(decidePmMerge(base({ comments: [{ ...earlier, user: { login: "x", id: 3, type: "User" } }, ...codex(SHA, false)] })).action, "merge");
+});
+
+test("2.93.0: the Claude re-check prompt carries the earlier FAIL findings (it checks its own finding)", () => {
+  const p = pmReviewPrompt({ number: 5, title: "t", body: "b" }, [], [{ sha: "ccccccc", path: "src/a.mjs", line: 3, body: "경계값 누락" }]);
+  assert.match(p, /지난 검수 지적/);
+  assert.match(p, /src\/a\.mjs:3.*경계값 누락/);
+  assert.match(p, new RegExp(C.REVIEW_MEMORY.slice(0, 20).replace(/[.*+?^${}()|[\]\\]/g, "\\$&")));
+  assert.doesNotMatch(pmReviewPrompt({ number: 5, title: "t", body: "b" }), /지난 검수 지적/);
+});
+
+test("2.93.0: GitHub auto-merge on a PM PR whose review has not passed is turned off (PM PRs #574·#569 merged before any review)", async () => {
+  const on = pr({ auto_merge: { merge_method: "squash" }, node_id: "PR_x" });
+  assert.equal(shouldDisableAutoMerge(on, ["orch:pm"], { action: "ask-codex" }), true);
+  assert.equal(shouldDisableAutoMerge(on, ["orch:pm"], { action: "wait" }), true);
+  assert.equal(shouldDisableAutoMerge(on, ["orch:pm"], { action: "review" }), true);
+  assert.equal(shouldDisableAutoMerge(on, ["orch:pm"], { action: "merge" }), false, "review passed: the engine merges it now");
+  assert.equal(shouldDisableAutoMerge(pr({ auto_merge: null }), ["orch:pm"], { action: "wait" }), false);
+  assert.equal(shouldDisableAutoMerge(on, [], { action: "skip" }), false, "only orch:pm PRs");
+  const calls = [], logs = [];
+  const rw = { graphql: async (q, v) => { calls.push(["gql", q, v]); return {}; }, post: async (p, b) => { calls.push(["post", p, b.body]); return {}; } };
+  await disableAutoMerge(rw, on, [], (l) => logs.push(l));
+  assert.match(calls[0][1], /disablePullRequestAutoMerge/);
+  assert.deepEqual(calls[0][2], { id: "PR_x" });
+  assert.equal(calls[1][1], "/issues/5/comments");
+  assert.match(calls[1][2], /자동 병합/);
+  assert.match(logs.join("\n"), /auto-merge/);
+  // A second patrol (auto-merge somehow back on) turns it off again but does not comment twice.
+  const before = calls.length;
+  await disableAutoMerge(rw, on, [{ body: calls[1][2] }], () => {});
+  assert.equal(calls.length, before + 1);
+  // Failure is logged, never thrown.
+  await disableAutoMerge({ graphql: async () => { throw new Error("denied"); }, post: async () => {} }, on, [], (l) => logs.push(l));
+  assert.match(logs.at(-1), /failed/);
 });
