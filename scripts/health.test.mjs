@@ -363,6 +363,27 @@ test("branch-less ordinary failures (2.94.4): not grouped, never asked, stay fai
   assert.equal(ge.n, 1);
 });
 
+test("branch-less failure id duplicated later with a branch stays failed (2.94.4 fix)", async () => {
+  const at = (h) => new Date(NOW - h * 3600_000).toISOString();
+  const run = (id, wf, branch, conclusion, h) => ({ id, name: "ci", workflow_id: wf, head_branch: branch, path: "x.yml", event: "push", conclusion, created_at: at(h) });
+  const since = NOW - 86400_000;
+  const url = `/repos/o/q/actions/workflows/12/runs?branch=pm%2Fc&status=success&created=${encodeURIComponent(`>=${at(4)}`)}&per_page=1`;
+  for (const bad of [null, undefined, "", 7, {}]) {
+    const runs = [run(1, 12, bad, "failure", 4), run(1, 12, "pm/c", "failure", 4)];
+    assert.deepEqual(failGroups(runs, since), [], `first branch=${String(bad)}`);
+    const gh = fakeGh({ [url]: { total_count: 1 } });
+    const ids = await fixedFailIds(gh, "o/q", failGroups(runs, since));
+    assert.equal(ids.size, 0);
+    assert.equal(countRuns(runs, since, ids).fails.reduce((x, f) => x + f.count, 0), 1);
+  }
+  // 반대 순서(브랜치 있는 것이 먼저)도 같은 id는 한 번만
+  const rev = [run(2, 12, "pm/c", "failure", 4), run(2, 12, "", "failure", 4)];
+  assert.deepEqual(failGroups(rev, since).map((g) => g.ids), [[2]]);
+  // startup_failure 첫 실행 뒤 같은 id 중복도 한 번만
+  const st = [run(3, 12, null, "startup_failure", 4), run(3, 12, "pm/c", "failure", 4)];
+  assert.deepEqual(failGroups(st, since).map((g) => [g.key, g.ids]), [["12@*", [3]]]);
+});
+
 test("reportBody 기준 줄: 회복 확인 40묶음 한계 문장이 한 번, 'ℹ️는 참고만.' 뒤·'권한에 막힌 호출 수는' 앞 (2.94.4)", () => {
   const S = "실행 실패는 그 뒤 같은 워크플로가 다시 성공하면(시작 실패는 어느 브랜치든, 그 밖은 같은 브랜치) 빼는데, 이 확인은 최근 실패 묶음부터 최대 40묶음까지만 하고 조회가 실패하거나 브랜치를 모르는 실패는 그대로 세어서, 이미 고친 실패가 남아 보일 수 있어요.";
   for (const res of [[], [judgeRepo({ repo: "o/a", patrol: 72 })]]) {

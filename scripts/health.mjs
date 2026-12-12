@@ -100,8 +100,8 @@ export function failGroups(runs, sinceMs) {
   for (const r of runs ?? []) {
     if (seen.has(r.id) || !FAILS.includes(r.conclusion) || !(Date.parse(r.created_at) >= sinceMs) || r.workflow_id == null) continue;
     const startup = r.conclusion === "startup_failure";
+    seen.add(r.id); // 브랜치를 몰라 빠지는 실행도 id를 기록해 같은 id의 뒤 중복이 묶음에 들어가지 않게 한다
     if (!startup && (typeof r.head_branch !== "string" || r.head_branch === "")) continue;
-    seen.add(r.id);
     const branch = startup ? null : r.head_branch;
     const key = `${r.workflow_id}@${branch ?? "*"}`;
     const cur = g.get(key) ?? { key, workflowId: r.workflow_id, branch, at: r.created_at, ids: [] };
