@@ -97,10 +97,7 @@ export function summarizeTools(messages) {
       if ((u.name === "Write" || u.name === "Edit") && typeof input.file_path === "string" && SCREEN_SRC.test(String(input.content ?? input.new_string ?? ""))) {
         screenScripts.add(input.file_path.split("/").pop());
       }
-      if (u.name === "Bash" && typeof input.command === "string") {
-        const c = input.command;
-        if (SCREEN_CMD.test(c) || [...screenScripts].some((f) => f && new RegExp(String.raw`\bnode\b[^\n;&|]*${f.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}`).test(c))) screen++;
-      }
+      if (u.name === "Bash" && typeof input.command === "string" && screenBash(input.command, screenScripts)) screen++;
       if (u.name === "Read" && typeof input.file_path === "string" && IMAGE_FILE.test(input.file_path)) shots++;
     }
     if (u.name === "Bash" && typeof input.command === "string") {
@@ -165,6 +162,44 @@ export function bashShape(command) {
   }
   while (out.length && /^(?:\|\||&&|;|\|)$/.test(out[out.length - 1])) out.pop();
   return out.join("") || "?";
+}
+
+/**
+ * 2.83.0: 이 Bash 호출이 화면(브라우저)을 실제로 열었나. 명령 글자 전체가 아니라 '실행되는 부분'만 본다 —
+ * heredoc 본문·따옴표 안 글자는 실행이 아니므로(예: `cat > look.mjs <<'X' … playwright … X`는 파일만 씀, #551 검수 지적).
+ * 그런 본문이 playwright·chromium을 담고 파일로 쓰이면 Write/Edit처럼 `scripts`(파일 이름)에 넣어 두고, 나중에 node로 돌릴 때 센다.
+ * node·npx·tsx 등에 바로 넘긴 heredoc이나 `node -e "…"`는 실행이므로 본문을 본다.
+ * @param {string} cmd  @param {Set<string>} scripts 화면 스크립트 파일 이름(바뀜)
+ */
+export function screenBash(cmd, scripts) {
+  const RUNNER = /\b(?:node|npx|tsx|bun|deno)\b/;
+  let ran = false;
+  const lines = String(cmd).split("\n");
+  const kept = [];
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i];
+    const h = /<<-?\s*(['"]?)(\w+)\1/.exec(line);
+    if (!h) { kept.push(line); continue; }
+    const body = [];
+    let j = i + 1;
+    for (; j < lines.length && lines[j].trim() !== h[2]; j++) body.push(lines[j]);
+    i = j;   // 본문과 끝 표시 줄은 건너뜀
+    kept.push(line.slice(0, h.index));
+    if (!SCREEN_SRC.test(body.join("\n"))) continue;
+    const before = line.slice(0, h.index);
+    const out = /(?:>{1,2}|\btee\s+(?:-a\s+)?)\s*(['"]?)([^\s'";&|<>]+)\1/.exec(line);
+    if (RUNNER.test(before) && !out) ran = true;              // node <<'X' … X — 바로 실행
+    else if (out) scripts.add(out[2].split("/").pop());        // cat > x.mjs <<'X' … X — 쓰기만
+  }
+  // `node -e "…"`·`node -p '…'`처럼 실행할 코드를 따옴표로 넘긴 것은 실행
+  const joined = kept.join("\n");
+  for (const m of joined.matchAll(/\bnode\s+(?:--\S+\s+)*-[ep]\s+('[^']*'|"(?:\\.|[^"\\])*")/g)) if (SCREEN_SRC.test(m[1])) ran = true;
+  const bare = joined.replace(/'[^']*'|"(?:\\.|[^"\\])*"/g, '""');   // 그 밖의 따옴표 안 글자는 실행이 아님(echo "playwright" 등)
+  if (SCREEN_CMD.test(bare)) ran = true;
+  for (const f of scripts) {
+    if (f && new RegExp(String.raw`${RUNNER.source}[^\n;&|]*${f.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}`).test(bare)) ran = true;
+  }
+  return ran;
 }
 
 /** One markdown line, safe for a step output. */
