@@ -331,3 +331,17 @@ test("2.95.3 엔진 취소가 blocked 라벨을 떼고 자동 계획을 닫음",
   assert.equal((fn.match(/await closeCancelledAutoPlan\(run\)/g) ?? []).length, 2, "기다리던 계획 취소·진행 중 run 취소 둘 다");
   assert.match(fn, /state_reason: "not_planned"/);
 });
+
+test("2.95.4 G2: 취소된 계획은 열린 계획으로 세지 않음 + G7이 남은 취소 자동 계획을 닫음", () => {
+  const cancelled = { title: "[plan] x", labels: [{ name: "orch:blocked" }], body: '<!-- orch-state:v1 {"v":1,"status":"cancelled"} -->' };
+  const live = { title: "[plan] y", labels: [], body: "" };
+  const held = (i) => C.isParked(i) || C.isCancelled(i);
+  assert.equal(planOpen([cancelled], held), false, "취소된 계획만 있으면 plan-next를 부름");
+  assert.equal(planOpen([cancelled, live], held), true);
+  assert.equal(planOpen([cancelled], C.isParked), true, "예전 판정(isParked만)은 막혀 있었음");
+  const main = fs.readFileSync(new URL("./main.mjs", import.meta.url), "utf8");
+  assert.match(main, /R\.planOpen\([^\n]*C\.isCancelled\(i\)/, "순찰 G2가 취소된 계획을 빼고 판단");
+  const g7 = main.slice(main.indexOf("async function stalePlans("), main.indexOf("R.stalePlanCandidate({ auto"));
+  assert.match(g7, /AUTO_PLAN_MARK\) && C\.isCancelled\(issue\)/);
+  assert.match(g7, /state_reason: "not_planned"/);
+});
