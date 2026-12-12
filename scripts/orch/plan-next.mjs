@@ -89,13 +89,14 @@ export function codexPrompt({ repo }) {
   ].join("\n\n");
 }
 
-export function claudePrompt({ repo, facts, parked = [] }) {
+export function claudePrompt({ repo, facts, parked = [], todos = [] }) {
   return [
     `너는 ${repo} 의 PM(Claude)이다. 자동 모드라 사람 없이 다음 계획을 쓴다. 저장소 코드는 바꾸지 않는다(.orch/ 결과 파일만 쓴다).`,
     `## 읽을 것\n${CONTEXT_FILES}. 아래 Codex 사전 분석을 참고하되, 계획에 쓰는 파일·함수·줄 번호는 직접 열어 확인한다.`,
     "## Codex 사전 분석",
     facts?.trim() ? facts.trim().slice(0, 12000) : "(없음 — Codex 를 쓰지 못함. 직접 분석한다)",
     ...(parked.length ? [parkedSection(parked)] : []),
+    ...(todos.length ? [humanSection(todos)] : []),
     "## 고르는 규칙",
     "- roadmap.json 에서 done 이 아닌 첫 단계를 이어 간다. PM_HANDOFF.md 의 결정(예: 미룬 일)을 따른다.",
     "- roadmap.json 에 phases 가 없거나 빈 배열이거나, 모두 done 이거나 보류(na) 단계만 남았으면: PM_HANDOFF.md '다음 할 일'과 검수 지적에서 대상을 고른다. 그중 `.github/`·`scripts/orch/` 같은 보호 경로를 바꿔야 하는 일(PM PR 몫)은 고르지 않는다. 고를 것이 없으면 .orch/NEXT_NONE.md 를 쓴다(2.72.0).",
@@ -114,7 +115,8 @@ export function claudePrompt({ repo, facts, parked = [] }) {
     "## 결과 (해당하는 것만 쓴다)",
     "1. 계획을 쓸 때: `.orch/NEXT_PLAN.md` — 첫 줄은 Issue 제목(`[plan] ` 로 시작, 120자 이하 — 넘으면 엔진이 줄임), 빈 줄 뒤 본문(한두 문단 설명 + ```json 계획 블록 하나. 다른 JSON 예시는 ```text 로 쓴다).",
     "2. 계획을 쓰지 않을 때: `.orch/NEXT_NONE.md` — 이유 한두 줄.",
-    "3. 사람 할 일이 있으면: `.orch/HUMAN_TODO.md` — 한 줄에 하나, '- ' 로 시작, 무엇을 어디서(링크) 하는지 쉬운 말로.",
+    "3. 새 사람 할 일이 있으면: `.orch/HUMAN_TODO.md` — 한 줄에 하나, '- ' 로 시작, 무엇을 어디서(링크) 하는지 쉬운 말로. 위 '이미 있는 사람 할 일'에 있는 일은 쓰지 않는다.",
+    "4. 이미 있는 사람 할 일 중 끝났거나 겹친 것이 있으면: `.orch/HUMAN_DONE.md` — `- 번호: 근거`.",
   ].join("\n\n");
 }
 
@@ -154,13 +156,68 @@ export function shortTitle(title) {
   return `${(at > 20 ? cut.slice(0, at) : cut).trimEnd()}…`;
 }
 
-/** Merge new human to-do lines into the orch:human Issue body (dedupe, keep done ones), and set the state marker. */
-export function humanBody(prevBody, { todos = [], state }) {
-  const lines = String(prevBody ?? "").replace(NEXT_MARK_RE, "").split("\n");
-  const have = new Set(lines.map((l) => l.replace(/^- \[[ x]\] /, "").trim()).filter(Boolean));
+/** 2.95.0: 봇이 넣고 빼는 줄(로그인·열쇠 알림)은 AI가 끝남 처리하지 않는다. keepalive.TODO_KEY·claude-auth.CLAUDE_AUTH_KEY와 같다(테스트가 맞춤). */
+export const BOT_TODO_RE = /^(Codex 로그인 필요|Claude 로그인 열쇠 다시 넣기)/;
+const itemText = (l) => l.replace(/^- \[[ xX]\] /, "").trim();
+/** 2.95.0: 겹침 판정용 — 링크·기호·띄어쓰기를 지운 글자만 비교한다(말만 조금 바뀐 같은 줄을 거른다). */
+export const todoKey = (t) => String(t ?? "").replace(/\[([^\]]*)\]\([^)]*\)/g, "$1").replace(/https?:\/\/\S+/g, "").replace(/[^\p{L}\p{N}]/gu, "").toLowerCase();
+
+/** 2.95.0: 사람 할 일 Issue 에서 아직 체크 안 된 항목(접힌 옛 항목 제외) — 계획 AI 에게 번호를 붙여 보여 준다. */
+export function openTodos(body) {
+  return String(body ?? "").split("\n").filter((l) => /^- \[ \] \S/.test(l)).map(itemText);
+}
+
+/** 2.95.0: 계획 AI 에게 보여 줄 '이미 있는 사람 할 일' 절. 같은 일을 말만 바꿔 다시 쓰던 문제(목록 520줄, 12-12) 때문. */
+export function humanSection(todos) {
+  if (!todos?.length) return "";
+  const shown = todos.slice(0, 40);
+  return [
+    "## 이미 있는 사람 할 일 (번호: 내용)",
+    ...shown.map((t, i) => `${i + 1}: ${t.length > 220 ? `${t.slice(0, 219)}…` : t}`),
+    ...(todos.length > shown.length ? [`(그 밖에 ${todos.length - shown.length}개 더 있음)`] : []),
+    "- 위 목록에 이미 있는 일은 말을 바꿔서라도 `.orch/HUMAN_TODO.md` 에 다시 쓰지 않는다. 새로 생긴 일만 쓴다.",
+    "- 위 항목이 이미 끝났거나(근거: 머지된 PR·main 의 파일·닫힌 Issue) 다른 번호와 같은 일이면 `.orch/HUMAN_DONE.md` 에 한 줄에 하나 `- 번호: 근거` 로 쓴다. 겹치면 `- 번호: N번과 같음`. 사람이 바깥 콘솔·비밀값에서 하는 일은 저장소에서 확인되지 않으면 적지 않는다.",
+  ].join("\n");
+}
+
+/** 2.95.0: HUMAN_DONE.md(`- 번호: 근거`) → [{text, why}]. 모르는 번호·봇 줄은 버린다. */
+export function parseHumanDone(md, todos) {
+  const out = [];
+  for (const l of String(md ?? "").split("\n")) {
+    const m = /^\s*-\s*(\d+)\s*[:：]\s*(.+)$/.exec(l);
+    if (!m) continue;
+    const text = todos?.[Number(m[1]) - 1];
+    if (!text || BOT_TODO_RE.test(text)) continue;
+    out.push({ text, why: m[2].trim().slice(0, 160) });
+  }
+  return out;
+}
+
+/** Merge new human to-do lines into the orch:human Issue body (dedupe, keep done ones), and set the state marker.
+ *  2.95.0: 링크·기호만 다른 같은 줄도 겹침으로 보고, 새 줄은 접힌 옛 항목(<details>) 앞에 넣고, done 항목은 체크한다. */
+export function humanBody(prevBody, { todos = [], state, done = [] }) {
+  let lines = String(prevBody ?? "").replace(NEXT_MARK_RE, "").split("\n");
+  const doneBy = new Map(done.map((d) => [d.text, d.why]));
+  if (doneBy.size) lines = lines.map((l) => (/^- \[ \] /.test(l) && doneBy.has(itemText(l)) ? `- [x] ${itemText(l)} — 자동 확인: ${doneBy.get(itemText(l))}` : l));
+  const have = new Set(lines.map((l) => todoKey(itemText(l))).filter(Boolean));
   const head = lines.some((l) => l.startsWith("## 사람 할 일")) ? [] : ["## 사람 할 일", "", "자동 모드가 건너뛴, 사람만 할 수 있는 일입니다. 끝나면 체크하세요. 대화를 시작하면 PM 이 이 목록부터 같이 봅니다.", ""];
-  const add = todos.map((t) => t.replace(/^-\s*(\[[ x]\]\s*)?/, "").trim()).filter((t) => t && !have.has(t)).map((t) => `- [ ] ${t}`);
-  const out = [...head, ...lines.filter((l, i, a) => !(l === "" && a[i - 1] === "")), ...add].join("\n").trim();
+  const add = [];
+  for (const t of todos.map((x) => x.replace(/^-\s*(\[[ x]\]\s*)?/, "").trim()).filter(Boolean)) {
+    const k = todoKey(t);
+    if (!k || have.has(k)) continue;
+    have.add(k);
+    add.push(`- [ ] ${t}`);
+  }
+  const body = lines.filter((l, i, a) => !(l === "" && a[i - 1] === ""));
+  const at = body.findIndex((l) => l.startsWith("<details>"));
+  let merged;
+  if (at < 0 || !add.length) merged = [...head, ...body, ...add];
+  else {
+    const before = body.slice(0, at);
+    while (before.length && before[before.length - 1] === "") before.pop();
+    merged = [...head, ...before, ...add, "", ...body.slice(at)];
+  }
+  const out = merged.join("\n").trim();
   return `${out}\n\n<!-- orch-next:v1 ${JSON.stringify(state)} -->`;
 }
 
@@ -190,6 +247,7 @@ async function prepare() {
   const repo = env.GITHUB_REPOSITORY;
   fs.writeFileSync(path.join(env.RUNNER_TEMP ?? ".", "plan-next-codex.md"), codexPrompt({ repo }));
   fs.writeFileSync(path.join(env.RUNNER_TEMP ?? ".", "plan-next-parked.json"), JSON.stringify(g.parked ?? []));
+  fs.writeFileSync(path.join(env.RUNNER_TEMP ?? ".", "plan-next-human.json"), JSON.stringify(openTodos(human?.body)));   // 2.95.0
   if (g.parked?.length) console.log(`[plan-next] 사람 판단 대기 run 을 피해 계획: ${g.parked.map((r) => `#${r.number}`).join(", ")}`);
   setOutput("skip", "false");
 }
@@ -199,7 +257,9 @@ async function claude() {
   const facts = read(path.join(env.RUNNER_TEMP ?? ".", "codex-facts.md"));
   let parked = [];
   try { parked = JSON.parse(read(path.join(env.RUNNER_TEMP ?? ".", "plan-next-parked.json")) || "[]"); } catch { /* none */ }
-  const prompt = claudePrompt({ repo: env.GITHUB_REPOSITORY, facts, parked });
+  let todos = [];
+  try { todos = JSON.parse(read(path.join(env.RUNNER_TEMP ?? ".", "plan-next-human.json")) || "[]"); } catch { /* none */ }
+  const prompt = claudePrompt({ repo: env.GITHUB_REPOSITORY, facts, parked, todos });
   fs.writeFileSync(path.join(env.RUNNER_TEMP ?? ".", "plan-next-pm.md"), prompt);   // Codex fallback uses the same prompt
   setOutput("prompt", prompt);
 }
@@ -213,6 +273,9 @@ async function publish() {
   if (g.skip) return console.log(`[plan-next] skip at publish: ${g.reason}`);
   const read = (f) => { try { return fs.readFileSync(f, "utf8"); } catch { return ""; } };
   const todos = read(".orch/HUMAN_TODO.md").split("\n").filter((l) => /^\s*-\s+\S/.test(l));
+  let shown = [];
+  try { shown = JSON.parse(read(path.join(env.RUNNER_TEMP ?? ".", "plan-next-human.json")) || "[]"); } catch { /* none */ }
+  const done = parseHumanDone(read(".orch/HUMAN_DONE.md"), shown);   // 2.95.0: 끝났거나 겹친 옛 항목 체크
   const next = parseNextPlan(read(".orch/NEXT_PLAN.md"));
   const none = read(".orch/NEXT_NONE.md").trim();
   const now = new Date().toISOString();
@@ -235,7 +298,7 @@ async function publish() {
   }
   // Human to-do + state marker live in one open orch:human Issue.
   if (human) {
-    await gh.patch(`/issues/${human.number}`, { body: humanBody(human.body, { todos, state }) });
+    await gh.patch(`/issues/${human.number}`, { body: humanBody(human.body, { todos, state, done }) });
   } else {
     try { await gh.post("/labels", { name: HUMAN_LABEL, color: "fbca04", description: "자동 모드가 건너뛴 사람 할 일" }); } catch (e) { if (e.status !== 422) throw e; }
     await gh.post("/issues", { title: "사람 할 일 (자동 모드)", body: humanBody("", { todos, state }), labels: [HUMAN_LABEL] });
