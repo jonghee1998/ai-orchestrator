@@ -156,7 +156,7 @@ test("envViolations(엔진 2.35.0): 엔진이 읽는 이름·기본값은 '안 �
   assert.ok(!EXAMPLE_ENV_RE.test(".env") && !EXAMPLE_ENV_RE.test(".env.local") && !EXAMPLE_ENV_RE.test("docs/env.md"));
 });
 
-test("영향 규칙 2.91.0: must에 구조 그림이 있으면 다른 문서만 바꿔서는 통과 안 함", () => {
+test("영향 규칙 2.90.1: must에 구조 그림이 있으면 다른 문서만 바꿔서는 통과 안 함", () => {
   const rules = [{ id: "DB 구조", when: ["db/migrations/**"], must: [ARCH_DOC, "docs/PM_HANDOFF.md"], why: "DB" }];
   const v = impactViolations(["db/migrations/3.sql", "docs/PM_HANDOFF.md"], rules);
   assert.equal(v.length, 1);

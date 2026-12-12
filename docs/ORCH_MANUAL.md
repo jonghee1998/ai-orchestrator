@@ -149,7 +149,7 @@ GitHub 저장소 **Settings → Secrets and variables → Actions → Variables*
 
 - **Codex 잠금(엔진 2.17.0)**: Codex 로그인 캐시를 열어 Codex를 돌리는 작업(Codex 검수, Codex 구현·Codex 원인 분석이 붙은 수정, 아이디어 검토, 멈춤 진단, 다음 계획, 계획 감사, 계획 수정, 사용량 조회, 주간 회고의 Codex 의견 — 워크플로: `claude-review`·`claude-work`·`idea-review`·`plan-next`·`plan-review`·`plan-revise`·`pm-unblock`·`retro`·`usage`)은 Codex 스텝 앞뒤에서만 잠금(`refs/orch-lock/codex`)을 잡아요. 예전 `orch-usage` 대기열처럼 기다리던 작업이 취소되지 않고, 잠금을 기다리는 동안에도 Codex가 아닌 스텝은 그대로 돌아요. 잠금을 잡은 실행이 끝났는데 2분 넘게 안 풀렸으면 다음 작업이 넘겨받고, 작업마다 정해 둔 시간(3~20분) 안에 못 잡으면 그 작업은 Codex 없이 끝나거나 판정 없음으로 알려요. 그러면 `orch:blocked`를 떼고 `orch:go`를 다시 붙여요. Codex 로그인(`codex-login`)은 자기 줄에서 하나씩만 돌고 잠그지 않아요. 종료된 설계 기록(2.17.0에서 대체): [ENGINE_QUEUE_PLAN.md](ENGINE_QUEUE_PLAN.md).
 - **CLI 고정 버전(엔진 2.18.0)**: 엔진 워크플로는 Codex CLI(`@openai/codex`)·Claude Code CLI(`@anthropic-ai/claude-code`)를 실행마다 최신으로 다시 받지 않고, `scripts/orch/cli-versions.json`에 적은 버전을 `~/.orch-cli/<이름>`에 설치해 Actions 캐시로 재사용해요. 버전을 올릴 때는 이 파일과 엔진 워크플로의 CLI 단계(이름·캐시 키·`CLI_VERSION`)를 같이 바꿔요. 다르면 `scripts/engine-callers.test.mjs`가 막아요. 버전 없는 `npm i -g`도 같은 테스트가 막아요.
-- **테스트 환경 격리(엔진 2.18.0)**: `npm test`는 `scripts/orch/test-env.mjs`를 먼저 불러 바깥 `ORCH_*` 변수를 지워요. 엔진 러너(검수·구현 잡)가 `ORCH_ENGINE_SHA` 같은 값을 넣은 채 테스트를 돌려도 결과가 같아요. 테스트에 필요한 값은 테스트가 스스로 넣어요.
+- **테스트 환경 격리(엔진 2.18.0)**: `npm test`는 `scripts/orch/test-env.mjs`를 먼저 불러 바깥 `ORCH_*` 변수를 지워요. 엔진 러너(검수·구현 잡)가 `ORCH_ENGINE_SHA` 같은 값을 넣은 채 테스트를 돌려도 결과가 같아요. 테스트에 필요한 값은 테스트가 스스로 넣어요. GitHub 호출 재시도 대기(`ORCH_RETRY_WAITS_MS`)는 부를 때마다 읽어서, 테스트가 나중에 넣은 0초 대기도 먹어요(엔진 2.90.1 — 전에는 불러온 순간 굳어 허브 `npm test` 약 190초 중 약 170초가 실제 대기였음). 테스트 하나가 30초를 넘으면 실패해요(`--test-timeout=30000`).
 
 | 하고 싶은 것 | 방법 |
 | --- | --- |

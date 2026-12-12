@@ -2,7 +2,7 @@
 // 구조 변경 ↔ 문서 정합성 검사 (결정적, AI 호출 없음). 규칙: 저장소의 docs/impact-map.json.
 //   node scripts/orch/doc-sync.mjs [base-ref]   (CI test 잡에서 실행, 기본 base: origin/main)
 // 1) 영향 규칙: 바뀐 파일이 규칙의 when 경로에 걸리면, 같은 변경(base...HEAD)에서 must 파일 중 하나 이상도 바뀌어야 한다.
-//    - (2.91.0) must에 docs/architecture.json이 있으면 그 파일은 꼭 같이(다른 문서만으로는 통과 안 함). 면제 `Arch-Impact: none - 이유`.
+//    - (2.90.1) must에 docs/architecture.json이 있으면 그 파일은 꼭 같이(다른 문서만으로는 통과 안 함). 면제 `Arch-Impact: none - 이유`.
 //    - main으로 가는 PR·main push(= 최종 반영)에서는 실패, 스텝 PR(orch/run-* 대상)에서는 경고만(문서는 뒤 스텝에 넣어도 됨).
 //    - 정말 문서 영향이 없으면 커밋 메시지에 `Docs-Impact: none - <이유>` 줄을 남긴다(검수가 이유를 본다).
 // 2) 환경변수 명세: 워크플로의 secrets.X·vars.X, 코드의 process.env.X·os.environ["X"]·os.getenv("X") 이름이
@@ -52,7 +52,7 @@ export function waivedFiles(commits, re = WAIVER_RE) {
 export const ARCH_DOC = "docs/architecture.json";
 /**
  * 영향 규칙 판정 → [{rule, hit:[파일], must, why, arch?}] (위반만).
- * 2.91.0: must에 docs/architecture.json이 있는 규칙은 다른 문서만 바꿔서는 통과하지 않는다 — 구조 그림은 꼭 같이
+ * 2.90.1: must에 docs/architecture.json이 있는 규칙은 다른 문서만 바꿔서는 통과하지 않는다 — 구조 그림은 꼭 같이
  * (사용자 12-11 "아키텍쳐도 기능수정시 같이반영되게"; 12-12 진단: 인수인계만 고치고 그림을 빠뜨려도 통과하던 구멍).
  * 구조와 정말 무관하면 그 파일을 바꾼 커밋에 `Arch-Impact: none - 이유`(archWaived).
  */
