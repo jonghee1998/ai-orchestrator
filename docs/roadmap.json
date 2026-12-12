@@ -16,7 +16,7 @@
     {"id": "0.13", "title": "Vercel 배포", "status": "done", "note": "Deploy Hook, 11/22 첫 배포", "ref": 247},
     {"id": "0.14", "title": "외부 서비스 연결", "status": "na", "note": "해당 없음(예전 Supabase 코드 정리 완료)"},
     {"id": "0.15", "title": "모바일 알림", "status": "done", "note": "ntfy(2026-11 사용 중단, 2026-12 엔진 코드 제거) — 지금은 상황판 PM 브리핑·주간 회고로 확인"},
-    {"id": "0.16", "title": "통합 상황판 연결", "status": "done", "note": "ORCH_REPOS·ORCH_GITHUB_TOKEN"},
+    {"id": "0.16", "title": "통합 상황판 연결", "status": "done", "note": "docs/projects.json 등록부·ORCH_REPOS(선택)·ORCH_GITHUB_TOKEN"},
     {"id": "0.17", "title": "사용량·시간·배포 정책", "status": "done", "note": "ON/OFF·시간대·10개 단위 배포"},
     {"id": "0.18", "title": "보안 검증", "status": "done", "note": "정식 점검표 docs/SECURITY_CHECKLIST.md", "ref": "docs/SECURITY_CHECKLIST.md"},
     {"id": "0.19", "title": "실제 E2E 테스트", "status": "done", "note": "실제 작업 10건+ 완주", "ref": 209},
