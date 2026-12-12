@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import * as C from "./core.mjs";
-import { retryAt, gate, parkedSection, parseNextPlan, humanBody, readNextState, codexPrompt, claudePrompt, PLAN_MARK, DEFAULT_DAILY_CAP, TITLE_MAX, shortTitle } from "./plan-next.mjs";
+import { retryAt, gate, parkedSection, parseNextPlan, humanBody, openTodos, humanSection, parseHumanDone, todoKey, BOT_TODO_RE, readNextState, codexPrompt, claudePrompt, PLAN_MARK, DEFAULT_DAILY_CAP, TITLE_MAX, shortTitle } from "./plan-next.mjs";
 
 const NOW = Date.parse("2026-11-25T03:00:00Z");   // 12:00 KST
 const iss = (n, o = {}) => ({ number: n, state: "open", title: "x", labels: [], body: "", created_at: "2026-11-20T00:00:00Z", ...o });
@@ -166,4 +166,41 @@ test("2.75.0 계획 지시가 구현 AI가 쓸 수 없는 경로(.claude/)를 �
   assert.match(p, /구현 AI가 쓸 수 없는 경로\(2\.75\.0\)/);
   assert.match(p, /`\.claude\/` 아래 파일/);
   assert.match(p, /스텝·done_when에 넣지 말고 계획 본문에 사람 할 일로/);
+});
+
+test("2.95.0 사람 할 일: 계획 AI 가 기존 항목을 보고, 말만 바꾼 같은 줄은 안 쌓이고, 끝난 건 체크", async () => {
+  const st = { none: true, mainSha: "a" };
+  // 계획 AI 에게 보여 주는 목록 — 체크 안 된 것만, 번호와 규칙
+  const prev = humanBody("", { todos: ["피클AI 콘솔에서 07:20 전송 확인 (https://x/1)", "CI 옛 백필 분기 지우기"], state: st });
+  const open = openTodos(prev);
+  assert.deepEqual(open, ["피클AI 콘솔에서 07:20 전송 확인 (https://x/1)", "CI 옛 백필 분기 지우기"]);
+  const sec = humanSection(open);
+  assert.match(sec, /^## 이미 있는 사람 할 일/);
+  assert.match(sec, /1: 피클AI/);
+  assert.match(sec, /말을 바꿔서라도/);
+  assert.match(sec, /HUMAN_DONE\.md/);
+  assert.match(claudePrompt({ repo: "o/r", facts: "", todos: open }), /## 이미 있는 사람 할 일/);
+  assert.doesNotMatch(claudePrompt({ repo: "o/r", facts: "" }), /## 이미 있는 사람 할 일/, "목록이 없으면 절도 없음");
+  // 링크·기호만 다른 같은 줄은 다시 넣지 않는다
+  assert.equal(todoKey("[피클AI](https://a) 콘솔에서 07:20 전송 확인!"), todoKey("피클AI 콘솔에서 0720 전송 확인 (https://b)"));
+  const b2 = humanBody(prev, { todos: ["- 피클AI 콘솔에서 07:20 전송 확인 (https://x/2)", "- 새 일"], state: st });
+  assert.equal(b2.match(/피클AI/g).length, 1, "링크만 다른 줄은 겹침");
+  assert.match(b2, /- \[ \] 새 일/);
+  // HUMAN_DONE.md → 체크, 모르는 번호·봇 줄은 무시
+  const shown = [...open, "Codex 로그인 필요: 다시 로그인하세요"];
+  const done = parseHumanDone("- 2: PR #9 머지\n- 9: 없는 번호\n- 3: 봇 줄\n아무 말", shown);
+  assert.deepEqual(done, [{ text: "CI 옛 백필 분기 지우기", why: "PR #9 머지" }]);
+  const b3 = humanBody(b2, { todos: [], state: st, done });
+  assert.match(b3, /- \[x\] CI 옛 백필 분기 지우기 — 자동 확인: PR #9 머지/);
+  assert.deepEqual(openTodos(b3), ["피클AI 콘솔에서 07:20 전송 확인 (https://x/1)", "새 일"]);
+  // 봇 줄 이름이 keepalive·claude-auth 와 같아야 한다
+  const { TODO_KEY } = await import("./keepalive.mjs");
+  const { CLAUDE_AUTH_KEY } = await import("./claude-auth.mjs");
+  assert.ok(BOT_TODO_RE.test(TODO_KEY) && BOT_TODO_RE.test(CLAUDE_AUTH_KEY));
+  // 접힌 옛 항목이 있으면 새 줄은 그 앞(열린 목록 끝)에 들어간다
+  const folded = "## 사람 할 일\n\n- [ ] 남은 일\n\n<details><summary>옛 항목</summary>\n\n- [x] 옛 일\n</details>\n\n<!-- orch-next:v1 {} -->";
+  const b4 = humanBody(folded, { todos: ["- 새로 생긴 일"], state: st });
+  assert.ok(b4.indexOf("- [ ] 새로 생긴 일") < b4.indexOf("<details>"), "새 줄이 접힌 칸 앞");
+  assert.ok(b4.indexOf("- [ ] 남은 일") < b4.indexOf("- [ ] 새로 생긴 일"));
+  assert.equal(humanBody(folded, { todos: ["- 옛 일"], state: st }).match(/옛 일/g).length, 1, "접힌 칸의 체크된 줄과도 겹침 판정");
 });
