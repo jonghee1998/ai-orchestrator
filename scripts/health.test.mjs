@@ -592,3 +592,92 @@ test("checkRepo (2.88.2): a failed denied/earlier read still compares engine cal
   assert.ok(texts(rg).some((t) => /권한에 막힌 호출/.test(t)), JSON.stringify(rg.items));
 });
 
+// 2.88.3 Codex 지적: 오류 설명은 허용 목록(상태 코드·알려진 네트워크 오류 코드·'오류')만. 메시지 일부를 그대로 내보내는 길이 없다.
+test("safeReason (2.88.3): allowlist only — status, known network code or '오류'; never any part of the message", async () => {
+  const { safeReason, reportFatal } = await import("./health.mjs");
+  const msg = (m, extra = {}) => Object.assign(new Error(m), extra);
+  const cases = [
+    // 감사 반례
+    [msg("getaddrinfo ENOTFOUND api.example.test"), "ENOTFOUND"],
+    [msg("connect ETIMEDOUT 192.0.2.1:443"), "ETIMEDOUT"],
+    [msg("Authorization: token dummy"), "오류"],
+    [msg("token= dummy"), "오류"],
+    // 같은 종류: IPv6·포트·공백 있는 비밀번호·인증 방식 변형·섞인 메시지
+    [msg("connect [2001:db8::1]:443"), "오류"],
+    [msg("connect ECONNREFUSED [2001:db8::1]:443"), "ECONNREFUSED"],
+    [msg("password= sample"), "오류"],
+    [msg("password : sample value"), "오류"],
+    [msg("Authorization:Basic dummy"), "오류"],
+    [msg("authorization = Bearer  dummy"), "오류"],
+    [msg("Proxy-Authorization: Digest dummy"), "오류"],
+    [msg("x-api-key: dummy"), "오류"],
+    [msg("cookie: sid=dummy"), "오류"],
+    [msg("user:dummy@host.example.test failed"), "오류"],
+    [msg("api.example.test:8443 dummy"), "오류"],
+    [msg("10.0.0.1 refused"), "오류"],
+    [msg("request to https://api.example.test/x failed, reason: read ECONNRESET token=dummy"), "ECONNRESET"],
+    [msg("fetch failed", { cause: msg("connect ETIMEDOUT 192.0.2.1:443", { code: "ETIMEDOUT", address: "192.0.2.1", port: 443 }) }), "ETIMEDOUT"],
+    [msg("x", { code: "EAI_AGAIN", hostname: "api.example.test" }), "EAI_AGAIN"],
+    [msg("x", { code: "dummy-not-a-code" }), "오류"],
+    [msg("EDUMMY api.example.test"), "오류"],
+    [msg("x", { name: "AbortError" }), "AbortError"],
+    [msg("x", { status: 502 }), "502"],
+    [msg("x", { status: "403" }), "403"],
+    [msg("api.example.test", { status: 99 }), "오류"],
+    [msg("api.example.test", { status: "dummy" }), "오류"],
+    ["plain api.example.test", "오류"],
+    ["connect ETIMEDOUT 192.0.2.1:443", "ETIMEDOUT"],
+    [undefined, "오류"],
+    [null, "오류"],
+    [{ message: 42 }, "오류"],
+  ];
+  for (const [e, want] of cases) assert.equal(safeReason(e), want, String(e?.message ?? e));
+  // checkRepo의 읽기 실패 줄(Issue 본문에 올라감)도 같은 허용 목록
+  const leaky = await checkRepo(fakeGh({ "/repos/o/q/pulls": new Error("getaddrinfo ENOTFOUND api.example.test token= dummy") }), "o/q", NOW);
+  const failLine = leaky.items.find((i) => /읽기 실패/.test(i.text));
+  assert.ok(failLine, JSON.stringify(leaky.items));
+  assert.match(failLine.text, /읽기 실패\(ENOTFOUND\)/);
+  assert.doesNotMatch(JSON.stringify(leaky.items), /example\.test|dummy|token/);
+  // 최상위 실패 처리: 원문·스택·추가 속성을 찍지 않고 안전한 한 줄 + 종료 코드 1
+  const secretish = msg("request to https://api.example.test/repos/o/h failed: Authorization: token dummy", { code: "ETIMEDOUT", headers: { authorization: "token dummy" } });
+  const out = [];
+  assert.equal(reportFatal(secretish, (...a) => out.push(a)), 1);
+  assert.equal(out.length, 1);
+  assert.equal(out[0].length, 1, "문자열 하나만 출력(오류 객체를 넘기지 않음)");
+  assert.equal(out[0][0], "health: 실패 ETIMEDOUT");
+  const o2 = [];
+  assert.equal(reportFatal(undefined, (...a) => o2.push(a)), 1);
+  assert.deepEqual(o2, [["health: 실패 오류"]]);
+  // 진입점이 원래 오류 객체를 console.error로 찍지 않고 reportFatal 결과로 종료한다
+  const src = fs.readFileSync(new URL("./health.mjs", import.meta.url), "utf8");
+  assert.doesNotMatch(src, /console\.error\(e\)/);
+  assert.match(src, /main\(\)\.catch\(\(e\) => process\.exit\(reportFatal\(e\)\)\)/);
+});
+
+test("publish (2.88.3): comment failure logs once (no duplicate at top level), rethrows the original error, and no output carries address/auth", async () => {
+  const { reportFatal } = await import("./health.mjs");
+  const red = [{ repo: "o/q", level: "red", items: [{ level: "red", text: "x" }] }];
+  const now = Date.parse("2026-12-13T10:00:00+09:00");
+  const inputs = [
+    Object.assign(new Error("getaddrinfo ENOTFOUND api.example.test"), { code: "ENOTFOUND" }),
+    new Error("connect ETIMEDOUT 192.0.2.1:443 Authorization: token dummy"),
+    new Error("token= dummy password= sample [2001:db8::1]:443"),
+    Object.assign(new Error("https://api.example.test token dummy"), { status: 502 }),
+  ];
+  const forbidden = /example\.test|192\.0\.2|2001:db8|dummy|sample|https?:|Authorization|token/i;
+  for (const err of inputs) {
+    const g = fakeGh({ "/repos/o/h/issues": [] });
+    const orig = g.post;
+    g.post = async (p, b) => { if (p.endsWith("/comments")) throw err; return orig(p, b); };
+    const lines = [];
+    const log = (...a) => lines.push(a.map(String).join(" "));
+    let caught;
+    await publish(g, "o/h", red, now, log).catch((e) => { caught = e; });
+    assert.equal(caught, err, "원래 오류 그대로 다시 던짐");
+    assert.equal(reportFatal(caught, log), 1);
+    assert.equal(lines.length, 1, `댓글 실패는 한 번만 기록: ${JSON.stringify(lines)}`);
+    assert.match(lines[0], /^health: 알림 댓글 실패 (?:\d{3}|E[A-Z_]+|오류)$/);
+    for (const l of lines) assert.doesNotMatch(l, forbidden, l);
+  }
+});
+

@@ -246,7 +246,7 @@ export function parseClones(s) {
 export async function checkRepo(gh, repo, nowMs, { hub = false, paused = false, callers = null, envDir = null } = {}) {
   const since = new Date(nowMs - DAY).toISOString();
   const out = { repo, paused };
-  const fail = (e) => { out.error ??= String(e.status ?? e.message).slice(0, 40); };   // 2.88.2: 처음 난 오류만 남김
+  const fail = (e) => { out.error ??= safeReason(e); };   // 2.88.2: 처음 난 오류만 남김. 2.88.3: Issue 본문에도 허용 목록 설명만
   try {
     const open = (await gh.all(`/repos/${repo}/issues?state=open&per_page=100`)).filter((i) => !i.pull_request);
     const names = (i) => (i.labels ?? []).map((l) => (typeof l === "string" ? l : l.name));
@@ -296,21 +296,38 @@ export async function checkRepo(gh, repo, nowMs, { hub = false, paused = false, 
   return judgeRepo(out);
 }
 
-/** 로그용 오류 설명 한 줄: 숫자 상태 코드 우선, 없으면 주소·인증 정보·토큰 꼴·제어 문자를 지운 메시지 앞 40자. */
+/** 로그에 내보내도 되는 네트워크 오류 분류(고정 목록). 이 목록 밖의 글자는 오류 메시지에서 하나도 꺼내지 않는다. */
+const NET_CODES = new Set([
+  "ENOTFOUND", "EAI_AGAIN", "ETIMEDOUT", "ECONNRESET", "ECONNREFUSED", "ECONNABORTED", "EHOSTUNREACH", "ENETUNREACH", "ENETDOWN", "EPIPE", "EPROTO",
+  "UND_ERR_CONNECT_TIMEOUT", "UND_ERR_HEADERS_TIMEOUT", "UND_ERR_BODY_TIMEOUT", "UND_ERR_SOCKET", "UND_ERR_CLOSED", "UND_ERR_ABORTED",
+]);
+const SAFE_NAMES = new Set(["AbortError", "TimeoutError"]);
+
+/**
+ * 로그용 오류 설명 한 줄(2.88.3: 허용 목록). 숫자 상태 코드 → 알려진 네트워크 오류 코드(e.code·e.cause.code·메시지 속 낱말) →
+ * 알려진 오류 이름 → '오류' 순. 오류 메시지의 임의 부분(주소·인증 정보 등)은 절대 그대로 내보내지 않는다.
+ */
 export function safeReason(e) {
   const st = Number(e?.status);
   if (Number.isInteger(st) && st >= 100 && st <= 599) return String(st);
-  const raw = typeof e === "string" ? e : typeof e?.message === "string" ? e.message : "";
-  const clean = raw
-    .replace(/[\p{Cc}\p{Zl}\p{Zp}]/gu, " ")
-    .replace(/\b(?:https?|ftp|wss?):\/\/\S*/gi, " ")
-    .replace(/\bwww\.\S*/gi, " ")
-    .replace(/\b(?:authorization|bearer|basic)\b\s*[:=]?\s*(?:(?:bearer|basic)\s+)?\S*/gi, " ")
-    .replace(/\S*(?:token|password|passwd|secret|apikey|api_key)\S*(?:\s*[:=]\s*\S+)?/gi, " ")
-    .replace(/\b(?:gh[a-z]_|github_pat_)\S*/gi, " ")
-    .replace(/\S*[A-Za-z0-9_\-]{24,}\S*/g, " ")
-    .replace(/\s+/g, " ").trim().slice(0, 40).trim();
-  return clean || "오류";
+  for (const x of [e, e?.cause]) {
+    if (typeof x?.code === "string" && NET_CODES.has(x.code)) return x.code;
+  }
+  for (const x of [e, e?.cause]) {
+    const m = typeof x === "string" ? x : typeof x?.message === "string" ? x.message : "";
+    const hit = (m.match(/\b[A-Z][A-Z0-9_]{2,}\b/g) ?? []).find((w) => NET_CODES.has(w));
+    if (hit) return hit;
+  }
+  if (typeof e?.name === "string" && SAFE_NAMES.has(e.name)) return e.name;
+  return "오류";
+}
+
+const REPORTED = new WeakSet();   // 이미 안전한 줄로 기록한 오류(최상위에서 다시 찍지 않음)
+
+/** 최상위 실패 처리: 오류 원문·스택·속성을 찍지 않고 안전한 한 줄만(이미 기록한 오류는 생략). 종료 코드 1을 돌려준다. */
+export function reportFatal(e, log = console.error) {
+  if (!(e && typeof e === "object" && REPORTED.has(e))) log(`health: 실패 ${safeReason(e)}`);
+  return 1;
 }
 
 /**
@@ -339,7 +356,7 @@ export async function publish(gh, hubRepo, results, nowMs, log = console.log) {
   } else await gh.patch(`/repos/${hubRepo}/issues/${issue.number}`, { body });
   if (kind) {
     try { await gh.post(`/repos/${hubRepo}/issues/${issue.number}/comments`, { body: notifyBody(hubRepo.split("/")[0], kind, results) }); }
-    catch (e) { log(`health: 알림 댓글 실패 ${safeReason(e)}`); throw e; }
+    catch (e) { log(`health: 알림 댓글 실패 ${safeReason(e)}`); if (e && typeof e === "object") REPORTED.add(e); throw e; }
     await gh.patch(`/repos/${hubRepo}/issues/${issue.number}`, { body: reportBody(results, nowMs, done) });
   }
   // 전체 🟢이면 열린 Issue는 언제나 닫음(🟡로 열렸거나 🔴→🟡→🟢이어도). 멘션 알림은 🔴에서 나아졌을 때만(위 kind). 회복 댓글을 다시 시도할 때(hold)는 열어 둠.
@@ -366,4 +383,4 @@ async function main() {
   await publish(gh, hubRepo, results, now);
 }
 
-if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) main().catch((e) => { console.error(e); process.exit(1); });
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) main().catch((e) => process.exit(reportFatal(e)));
