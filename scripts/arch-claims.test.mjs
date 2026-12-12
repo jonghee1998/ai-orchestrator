@@ -7,7 +7,8 @@ import fs from "node:fs";
 import path from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
-import { DEFAULT_MAX_RETRIES, MAX_STEPS } from "./orch/core.mjs";
+import { DEFAULT_MAX_RETRIES, MAX_STEPS, ESCALATE_AFTER, MODEL_HEAVY, MODEL_LIGHT, MODEL_FABLE } from "./orch/core.mjs";
+import { POLICY } from "./orch/models.mjs";
 import { MAX_ROUNDS } from "./orch/plan-review.mjs";
 import { DEFAULT_DAILY_CAP } from "./orch/plan-next.mjs";
 
@@ -103,4 +104,59 @@ test("readsEnv: 설정 참조만 사용으로 본다(설명 글 속 이름은 �
 test("diagramEnvNames: 묶음 이름을 펼친다", () => {
   const s = '<text font-family="ui-monospace">ORCH_SONNET · OPUS · CODEX</text><text font-family="ui-monospace">BOT_PAT</text>';
   assert.deepEqual(diagramEnvNames(s), ["ORCH_SONNET", "ORCH_OPUS", "ORCH_CODEX", "BOT_PAT"]);
+});
+
+// 2.89.0: 구조 탭의 'AI 역할' 표가 12-05(2.10.0) 뒤로 그대로라 모델 정책과 어긋났다(사용자 12-12 "구조 탭 지금 고쳐").
+// 역할·모델·주기·필수 검사가 코드에서 바뀌면 여기서 깨져 표도 같이 고치게 한다(재발 방지).
+/** models.mjs POLICY 역할 → 구조 탭 표에 적는 말. 역할을 더하면 여기에도 한 줄(아래 테스트가 빠짐을 잡음). */
+export const ROLE_LABEL = {
+  "plan-write": "다음 계획 작성",
+  "plan-audit": "계획 감사",
+  "step-review": "검수",
+  "plan-revise": "계획 고치기",
+  "idea-review": "아이디어 의견",
+  "pm-unblock": "멈춤 진단",
+  "pm-merge": "PM PR 검수",
+  "retro": "주간 회고",
+};
+const roleRow = (who) => new RegExp(`\\{ who: "${who}", does: "([^"]*)"`).exec(screen)?.[1] ?? "";
+
+test("구조 탭 AI 역할: models.mjs 역할마다 정책 모델(Sonnet·Opus) 줄에 적혀 있고 다른 모델 줄엔 없다", () => {
+  assert.deepEqual(Object.keys(ROLE_LABEL).sort(), Object.keys(POLICY).sort(), "새 역할은 ROLE_LABEL에 표 문구를 더함");
+  const rows = { [MODEL_LIGHT]: roleRow("Claude Sonnet"), [MODEL_HEAVY]: roleRow("Claude Opus") };
+  assert.ok(rows[MODEL_LIGHT] && rows[MODEL_HEAVY], "Sonnet·Opus 줄이 있음");
+  for (const [role, p] of Object.entries(POLICY)) {
+    assert.ok(rows[p.model]?.includes(ROLE_LABEL[role]), `${role}(${p.model}) → '${ROLE_LABEL[role]}'가 ${p.model} 줄에`);
+    for (const [m, row] of Object.entries(rows)) if (m !== p.model) assert.ok(!row.includes(ROLE_LABEL[role]), `${role}이 ${m} 줄에도 있음`);
+  }
+  assert.match(rows[MODEL_LIGHT], /일반 구현 \(기본/, "자동 구현 기본은 Sonnet(core.pickModel)");
+  assert.match(rows[MODEL_HEAVY], /위험 작업 구현/);
+});
+
+test("구조 탭: Opus 승격 횟수 = ESCALATE_AFTER, Fable 줄은 MODEL_FABLE이 있을 때만", () => {
+  const n = nums(screen, /(\d+)회 실패(?:하면| 시) (?:Opus|승격)/g);
+  assert.ok(n.length >= 3, "역할·흐름·재시도 세 곳");
+  for (const x of n) assert.equal(x, ESCALATE_AFTER);
+  assert.equal(Boolean(roleRow("Claude Fable")), Boolean(MODEL_FABLE));
+  assert.match(screen, /\["스위치", "Sonnet · Opus · Fable · Codex/);
+});
+
+test("구조 탭: 필수 검사 = docs/projects.json requiredChecks", () => {
+  const reg = JSON.parse(read("docs/projects.json"));
+  const line = /\["필수 검사", "([^"]*)"\]/.exec(screen)?.[1] ?? "";
+  const shown = Object.fromEntries(line.split(" / ").map((x) => x.split(": ")).map(([r, c]) => [r, c.split(" · ")]));
+  const want = Object.fromEntries(reg.projects.filter((p) => p.repo !== reg.engine?.canaryRepo).map((p) => [p.repo.split("/")[1], p.requiredChecks]));
+  assert.deepEqual(shown, want);
+});
+
+test("구조 탭: 주기 = 워크플로 cron, 화면 폭 = screens 시험 폭", () => {
+  const cron = (f) => /cron:\s*"([^"]+)"/.exec(read(`.github/workflows/${f}`))?.[1];
+  assert.equal(cron("orchestrator.yml"), "7,27,47 * * * *");
+  assert.match(screen, /"매시 7·27·47분"/);
+  assert.equal(cron("health.yml"), "29 23 * * *");
+  assert.match(screen, /"매일 08:29"/);
+  assert.equal(cron("codex-keepalive.yml"), "17 3 * * 1,4");
+  assert.match(screen, /"월·목 12:17"/);
+  const widths = /const WIDTHS = \[([^\]]+)\]/.exec(read("scripts/screens/run.mjs"))?.[1].split(",").map((x) => x.trim()).join(" · ");
+  assert.ok(screen.includes(`폰 폭 ${widths}px`), widths);
 });
