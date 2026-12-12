@@ -25,14 +25,17 @@ async function core(): Promise<Core> {
 }
 const kind = (m: string | null) => (m === null ? "hold" : /opus/i.test(m) ? "opus" : "sonnet");
 
-type PStep = { id: number; title?: string; task?: string; model?: string };
+type PStep = { id: number; title?: string; task?: string; model?: string; paths?: string[] };
 
 test("pickModel/resolveModel match scripts/orch/core.mjs", async () => {
   const eng = await core();
   const cases: { plan: { model?: string; steps: PStep[] }; retries: number }[] = [];
   const add = (steps: PStep[], model?: string, retries = 0) => cases.push({ plan: { ...(model ? { model } : {}), steps }, retries });
   add([{ id: 1, title: "버튼 색 변경", task: "색만 바꾼다" }]); // plain
-  add([{ id: 1, title: "버튼", task: "로그인 세션 수정" }]); // risky in task
+  add([{ id: 1, title: "버튼", task: "로그인 세션 수정" }]); // task text no longer counts (2.89.0)
+  add([{ id: 1, title: "버튼", task: "x", paths: ["lib/auth/session.ts"] }]); // risky path
+  add([{ id: 1, title: "권한표 문서", task: "x", paths: ["docs/BOT_PAT.md", "tests/a.test.mjs"] }]); // docs/tests only
+  add([{ id: 1, title: "배포 점검", task: "x", paths: ["scripts/check.mjs"] }]); // risky title
   add([{ id: 1, title: "DB 마이그레이션", task: "x" }]); // risky in title only
   add([{ id: 1, title: "t", task: "x", model: "opus" }]); // step
   add([{ id: 1, title: "t", task: "x", model: "sonnet" }], "opus"); // step beats plan
@@ -54,7 +57,7 @@ test("pickModel/resolveModel match scripts/orch/core.mjs", async () => {
       const r = run({
         planModel: plan.model ?? null,
         retries,
-        steps: plan.steps.map((p) => step(p.id, { title: p.title ?? "", task: p.task ?? null, model: p.model ?? null })),
+        steps: plan.steps.map((p) => step(p.id, { title: p.title ?? "", task: p.task ?? null, model: p.model ?? null, paths: p.paths ?? null })),
       });
       const mine = pickModel(r, 1, retries);
       const ctx = JSON.stringify({ plan, retries, s });
