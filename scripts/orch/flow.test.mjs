@@ -2442,6 +2442,34 @@ test("S7 2.23.3: on by default (2) with no variable, ORCH_PARALLEL=1 turns it of
   db.issues[i1.number].state = "closed";
 });
 
+test("2.93.2 S7: two lanes with only the Codex app able to review ask the app once per PR head, however often they are evaluated (PR #585 review)", async () => {
+  closeOthers();
+  const saved = process.env.ORCH_HAS_CODEX_KEY;
+  process.env.ORCH_HAS_CODEX_KEY = "no";
+  try {
+    await withSwitches({ ORCH_PARALLEL: "2", ORCH_OPUS: "off" }, async () => {
+      const issue = db.newIssue(lanePlan());
+      const n = issue.number;
+      await go(issue);
+      db.refs[C.stepBranch(n, 1)] = hx("1c").slice(0, 40);
+      await publish(n, "implement", 1);
+      db.refs[C.stepBranch(n, 2)] = hx("2c").slice(0, 40);
+      await publish(n, "implement", 2);
+      const pr1 = laneOf(n, 1).pr, pr2 = laneOf(n, 2).pr;
+      ciPass(hx("1c").slice(0, 40)); ciPass(hx("2c").slice(0, 40));
+      for (let i = 0; i < 3; i++) { await ciDone(pr1); await ciDone(pr2); await fire("schedule", {}); }
+      const asks = (pr) => db.comments[pr].filter((c) => /@codex review/.test(c.body)).length;
+      assert.equal(asks(pr1), 1, "lane 1: one ask for its head");
+      assert.equal(asks(pr2), 1, "lane 2: one ask for its head");
+      assert.equal(laneOf(n, 1).appAskedFor, hx("1c").slice(0, 40), "kept per lane");
+      assert.equal(laneOf(n, 2).appAskedFor, hx("2c").slice(0, 40));
+    });
+  } finally {
+    if (saved === undefined) delete process.env.ORCH_HAS_CODEX_KEY; else process.env.ORCH_HAS_CODEX_KEY = saved;
+    closeOthers();
+  }
+});
+
 test("S7: two steps with separate paths run at once -> both pass -> the step that needs both -> final", async () => {
   await withSwitches({ ORCH_PARALLEL: "2" }, async () => {
     const issue = db.newIssue(lanePlan());
