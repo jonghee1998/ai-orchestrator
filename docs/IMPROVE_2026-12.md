@@ -491,3 +491,9 @@ _작성: 2026-12-11 PM(Claude). 근거: 구조 진단 문서(2026-12-11), 회고
 - 엔진 2.84.0: `setup-check.unlistedChecks` — 저장소 `ci.yml` 잡 중 어느 프로젝트든 필수로 쓰는 이름 + main 규칙이 요구하는 검사 − 목록. 있으면 `orch:setup` Issue 한 줄(PM이 허브 목록에 넣음, 사용자 할 일 없음). `ci.yml` 읽기 실패는 모름(닫지 않음). `check-projects` E3에 같은 반대 방향 검사. ai-teaching 목록에 screens·db 추가.
 - 재발 방지: `setup-check.test`(`ciJobsOf`가 트리거 키를 잡으로 안 셈, 12-12 실제 빈틈을 잡음, 아무도 필수로 안 쓰는 잡은 조용, 규칙이 요구하면 잡음, `checkSetup`이 실제로 Issue를 열고 고치면 조용·읽기 실패는 모름), `check-projects.test` E3. 변이 6개(문구 끔·규칙 무시·이름 거름 뺌·연결 끊음·읽기 실패를 확실로·E3 끔) 각각 1~2 fail.
 - 같이 하려던 것: 옛 작업 갈래 삭제(퀀트 302·ai-teaching 92·대시보드 29개, 이미 main에 합쳐지고 끝 커밋이 같은 것만)와 취약점 알림 켜기는 이 작업 환경에서 GitHub가 막아(403) 하지 못했다. 목록은 작업 노트에 남김.
+
+## 옛 작업 갈래 정리 (2026-12-12, 사용자 "불필요한건 싹")
+- 실측: 퀀트 386·ai-teaching 239·대시보드 53개 갈래, 대부분 이미 main에 합쳐진 작업 복사본. 대화 세션에서 지우기는 막힘(403). 원래 있던 수동 실행 `cleanup-branches`는 main·엔진·열린 PR·진행 중 run 말고 모두 지워서, 안 합쳐진 갈래도 지울 수 있었다.
+- 엔진 2.86.0: `prune-branches.mjs`가 이미 main에 합쳐진 갈래만 고른다(직접 합쳐짐, 또는 작업 묶음을 거쳐 뒤에 main으로 합쳐짐 — 끝 커밋이 합친 커밋과 같을 때만). 12-12 기준 고른 수: 퀀트 371·ai-teaching 219·대시보드 45. 시험 모드 기본, 끄면 그 목록만 지움.
+- 재발 방지: `prune-branches.test`(합친 뒤 새 커밋·안 합침·닫기만 함·열린 PR head·base·engine*·보호·keep 남김, 묶음이 main에 안 갔거나 먼저 간 경우 남김, 명령줄 출력, 워크플로가 수동 실행·기본 시험 모드·지우기 한 곳·시험 모드면 지우기 전에 끝남). 변이 7개 각각 1 fail.
+- 같은 PR: 새로 켠 보안 알림(Dependabot alerts)이 허브·ai-teaching·대시보드에서 postcss 4건(높음 2)을 찾음 — Next가 묶어 쓰는 postcss 8.4.31. 허브는 `overrides.postcss: "$postcss"`(8.5.33), `scripts/dependency-floor.test.mjs`가 잠금 파일의 모든 postcss 8.5.23 이상을 지킴(옛 잠금 파일로 1 fail). ai-teaching #298, 대시보드는 zod(3→4, 높음 1)와 함께 따로.
