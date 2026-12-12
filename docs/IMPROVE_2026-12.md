@@ -485,9 +485,17 @@ _작성: 2026-12-11 PM(Claude). 근거: 구조 진단 문서(2026-12-11), 회고
 - 엔진 2.82.1: `reconcile.reviseNoted`(소유자 댓글 첫 줄이 `<!-- orch:pm-auto --> round:N`)를 `stalePlans`가 넘기고, `stalePlan`은 마지막 감사가 REVISE·해시가 지금 계획과 같고 그 표시가 있으면 20분(`planReviseFailMin`) 뒤 닫는다(다음 계획은 지금 코드 기준으로 새로). 목표 바꾸기 금지 검사는 그대로 둠(풀지는 아침 제안).
 - 엔진 2.82.2: `plan-next.parseNextPlan`이 120자 넘는 `[plan]` 제목을 거절하지 않고 `shortTitle`로 줄인다(전체 제목은 본문 첫 줄). 근거: 퀀트 12-11 23:09 계획 작성(3분)이 제목 길이로 버려져 1시간 쉼(최근 계획 작성 188번 중 1번).
 - 재발 방지: `reconcile.test` G7(20분 뒤 닫음·2시간에도 다시 부르지 않음 / 19분·고친 계획·감사 OK·형식 오류는 닫지 않음), `reviseNoted`(plan-revise `noteComment` 실제 모양, 다른 라운드·round:10·남의 댓글·첫 줄 아님 거절, main 연결). 변이 7종(닫기 빼기·시간·해시·판정·includes·작성자·연결) 각각 1 fail.
+- 엔진 2.87.0(사용자 결정 12-12 "지시만 넣기"): 화면 스텝 + Playwright 있는 저장소면 구현 프롬프트에 '화면 직접 확인'(필수), 워크플로가 chromium 설치, 화면 0번이면 `## 화면 확인 경고`(FAIL 아님). 근거: orch-sandbox 시험 run 48919934970 — 지시만 52·50점(8.3·8.0분), 플러그인 52·46점(12.4·8.9분), 화면 문제 2건(폰 폭 줄바꿈, 작은 값 0%) 실제로 찾아 고침. 재발 방지: `tools.test`(화면 열기·스크린샷 집계, 오류 호출 제외), `tool-guide.test`(지시 붙는 조건, 스킬 없어도, 연결·워크플로 설치), `tool-rules.test`(경고는 FAIL 제목과 다름, Playwright 없는 저장소는 경고 안 함).
+- 엔진 2.88.0(사용자 결정 12-12 "전부 추천대로!" 중 엔진 몫 1·3·4·6·9): G8 끝난 반복 알림 자동 닫기(ai-teaching #291 — 원인 run #287이 20:43 UTC에 통과했는데 사람이 닫을 때까지 아침까지 막음), 마지막 라운드가 아니면 목표 바꾼 계획 수정 허용(다음 감사가 다시 봄), 건강검진의 호출 파일 비교는 지킴이 Issue가 없을 때만(같은 차이 두 번 알림), 막힌 호출 수 ℹ️/🟡, 설정 점검 G5가 작업 갈래 자동 삭제 꺼짐 알림. 재발 방지: `reconcile.test`(G8 걸리는/안 걸리는 예·연결), `plan-revise.test`(마지막 라운드만 거절), `health.test`(지킴이 Issue 있으면 비교 안 함·못 읽으면 비교, 막힌 호출 세기를 실제 `formatTools` 줄로), `setup-check.test`(꺼짐 알림·모름은 조용).
 
 ## 필수 검사 목록이 실제보다 낡음 (2026-12-12, 보안 묶음 후속)
 - 실측: ai-teaching CI에는 `test`·`pii`·`screens`·`db` 잡이 있었지만 허브 `docs/projects.json` `requiredChecks`는 `test`·`pii`뿐이었다. 설정 점검(G5)은 목록에 있는 검사만 main 규칙과 비교해서, main 규칙에서 screens·db가 빠진 걸 알리지 않았다(12-12 사용자가 직접 추가). `check-projects` E3도 "목록에 있는데 CI에 없음"만 봤다.
 - 엔진 2.84.0: `setup-check.unlistedChecks` — 저장소 `ci.yml` 잡 중 어느 프로젝트든 필수로 쓰는 이름 + main 규칙이 요구하는 검사 − 목록. 있으면 `orch:setup` Issue 한 줄(PM이 허브 목록에 넣음, 사용자 할 일 없음). `ci.yml` 읽기 실패는 모름(닫지 않음). `check-projects` E3에 같은 반대 방향 검사. ai-teaching 목록에 screens·db 추가.
 - 재발 방지: `setup-check.test`(`ciJobsOf`가 트리거 키를 잡으로 안 셈, 12-12 실제 빈틈을 잡음, 아무도 필수로 안 쓰는 잡은 조용, 규칙이 요구하면 잡음, `checkSetup`이 실제로 Issue를 열고 고치면 조용·읽기 실패는 모름), `check-projects.test` E3. 변이 6개(문구 끔·규칙 무시·이름 거름 뺌·연결 끊음·읽기 실패를 확실로·E3 끔) 각각 1~2 fail.
 - 같이 하려던 것: 옛 작업 갈래 삭제(퀀트 302·ai-teaching 92·대시보드 29개, 이미 main에 합쳐지고 끝 커밋이 같은 것만)와 취약점 알림 켜기는 이 작업 환경에서 GitHub가 막아(403) 하지 못했다. 목록은 작업 노트에 남김.
+
+## 옛 작업 갈래 정리 (2026-12-12, 사용자 "불필요한건 싹")
+- 실측: 퀀트 386·ai-teaching 239·대시보드 53개 갈래, 대부분 이미 main에 합쳐진 작업 복사본. 대화 세션에서 지우기는 막힘(403). 원래 있던 수동 실행 `cleanup-branches`는 main·엔진·열린 PR·진행 중 run 말고 모두 지워서, 안 합쳐진 갈래도 지울 수 있었다.
+- 엔진 2.86.0: `prune-branches.mjs`가 이미 main에 합쳐진 갈래만 고른다(직접 합쳐짐, 또는 작업 묶음을 거쳐 뒤에 main으로 합쳐짐 — 끝 커밋이 합친 커밋과 같을 때만). 12-12 기준 고른 수: 퀀트 371·ai-teaching 219·대시보드 45. 시험 모드 기본, 끄면 그 목록만 지움.
+- 재발 방지: `prune-branches.test`(합친 뒤 새 커밋·안 합침·닫기만 함·열린 PR head·base·engine*·보호·keep 남김, 묶음이 main에 안 갔거나 먼저 간 경우 남김, 명령줄 출력, 워크플로가 수동 실행·기본 시험 모드·지우기 한 곳·시험 모드면 지우기 전에 끝남). 변이 7개 각각 1 fail.
+- 같은 PR: 새로 켠 보안 알림(Dependabot alerts)이 허브·ai-teaching·대시보드에서 postcss 4건(높음 2)을 찾음 — Next가 묶어 쓰는 postcss 8.4.31. 허브는 `overrides.postcss: "$postcss"`(8.5.33), `scripts/dependency-floor.test.mjs`가 잠금 파일의 모든 postcss 8.5.23 이상을 지킴(옛 잠금 파일로 1 fail). ai-teaching #298, 대시보드는 zod(3→4, 높음 1)와 함께 따로.

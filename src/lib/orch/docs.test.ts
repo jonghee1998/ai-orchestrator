@@ -5,7 +5,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { PATCH_NOTES } from "../patchnotes";
 import { AGENT_ORDER, type AgentId } from "./agents";
-import { FLAG_KEYS, type FlagKey } from "./model";
+import { FLAG_KEYS, type FlagKey, configuredRepos } from "./model";
 
 const ROOT = process.cwd();
 const read = (p: string): string => fs.readFileSync(path.join(ROOT, p), "utf8");
@@ -744,4 +744,42 @@ test("docs T4: PM_HANDOFF 체크리스트 12번 paths·needs 누락 설명 = 엔
   for (const s of ["step.needs ?? (step.id > 1 ? [step.id - 1] : [])", "if (cap < 2) return false;"]) {
     assert.ok(core.includes(s), `엔진 core.mjs 에 '${s}' 가 없음 — 엔진이 바뀌었으니 PM_HANDOFF 12번을 다시 볼 것`);
   }
+});
+
+test("docs U2: roadmap 0.16 note = 상황판 저장소 목록 실제 설정(등록부·ORCH_REPOS 선택·ORCH_GITHUB_TOKEN)", () => {
+  const roadmap = JSON.parse(read("docs/roadmap.json")) as unknown;
+  const items: Array<{ id?: unknown; status?: unknown; note?: unknown }> = [];
+  const walk = (v: unknown): void => {
+    if (Array.isArray(v)) v.forEach(walk);
+    else if (v && typeof v === "object") {
+      const o = v as Record<string, unknown>;
+      if (typeof o.id === "string") items.push(o);
+      Object.values(o).forEach(walk);
+    }
+  };
+  walk(roadmap);
+  const hits = items.filter((it) => it.id === "0.16");
+  assert.equal(hits.length, 1, "roadmap 에 id 0.16 항목이 정확히 1개여야 함");
+  assert.equal(hits[0].status, "done", "id 0.16 status 가 'done' 이 아님");
+  const note = hits[0].note;
+  assert.equal(typeof note, "string", "id 0.16 note 가 문자열이 아님");
+  for (const s of ["docs/projects.json", "ORCH_REPOS(선택)", "ORCH_GITHUB_TOKEN"]) {
+    assert.ok((note as string).includes(s), `id 0.16 note 에 '${s}' 가 없음: ${String(note)}`);
+  }
+});
+
+test("docs X: ORCH_MANUAL 설정표 ORCH_REPOS 선택·ORCH_REGISTRY off 행 = configuredRepos 동작", () => {
+  const lines = read("docs/ORCH_MANUAL.md").split("\n");
+  const repos = lines.filter((l) => l.startsWith("| `ORCH_REPOS` |"));
+  assert.equal(repos.length, 1);
+  assert.ok(repos[0].includes("선택"));
+  assert.ok(repos[0].includes("docs/projects.json"));
+  const registry = lines.filter((l) => l.startsWith("| `ORCH_REGISTRY` |"));
+  assert.equal(registry.length, 1);
+  assert.ok(registry[0].includes("`off`"));
+  assert.ok(registry[0].includes("선택"));
+
+  assert.deepEqual(configuredRepos({}, ["o/a"]), ["o/a"]);
+  assert.deepEqual(configuredRepos({ ORCH_REPOS: "o/b" }, ["o/a"]), ["o/b", "o/a"]);
+  assert.deepEqual(configuredRepos({ ORCH_REPOS: "o/b", ORCH_REGISTRY: "off" }, ["o/a"]), ["o/b"]);
 });

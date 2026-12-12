@@ -188,8 +188,22 @@ test("caller drift: a project whose engine caller differs from the hub's (or is 
   assert.ok(!h.calls.some(([, p]) => p.includes("/contents/")), "hub callers are the source, not checked");
   const src = fs.readFileSync(new URL("./health.mjs", import.meta.url), "utf8");
   assert.match(src, /projectCaller\(fs\.readFileSync\(`\.github\/workflows\/\$\{f\}`[^)]*\), \{ hub: reg\.hub, ref: eng\.stableRef \}\)/, "main() builds the expected callers like sync-engine does");
-  assert.match(src, /checkRepo\(gh, r, now, \{[^}]*callers[,}]/, "main() passes the expected callers");
+  assert.match(src, /checkRepo\(gh, r, now, \{[^}]*callers: ownDrift \? callers : null[,}]/, "main() passes the expected callers (지킴이 Issue가 없을 때만, 2.88.0)");
   assert.match(src, /checkRepo\(gh, r, now, \{[^}]*envDir: clones\[r\]/, "main() passes the shallow clone");
+});
+
+// 2.88.0 사용자 결정 9: 지킴이 [설정] Issue(🔴 열린 알림)와 건강검진 🟡 줄이 같은 차이를 두 번 알렸다.
+test("caller drift is reported once: an open keeper drift issue on the hub turns off health's own per-project comparison", async () => {
+  const { keeperReportsDrift, DRIFT_MARK } = await import("./health.mjs");
+  const keeper = await import("./keeper.mjs");
+  assert.equal(keeper.DRIFT_MARK, DRIFT_MARK, "지킴이와 건강검진이 같은 표시를 씀");
+  const gh = (issues, fail = false) => ({ all: async (p) => { assert.match(p, /labels=orch%3Asetup&state=open/); if (fail) throw new Error("x"); return issues; } });
+  assert.equal(await keeperReportsDrift(gh([{ body: `${DRIFT_MARK}\n- o/a` }]), "o/hub"), true);
+  assert.equal(await keeperReportsDrift(gh([{ body: "빠진 설정" }, { pull_request: {}, body: DRIFT_MARK }]), "o/hub"), false, "다른 [설정] Issue·PR은 아님");
+  assert.equal(await keeperReportsDrift(gh([], true), "o/hub"), false, "못 읽으면 직접 비교해 빠뜨리지 않음");
+  const src = fs.readFileSync(new URL("./health.mjs", import.meta.url), "utf8");
+  assert.match(src, /const ownDrift = !\(await keeperReportsDrift\(gh, hubRepo\)\)/);
+  assert.match(src, /callers: ownDrift \? callers : null/, "지킴이 Issue가 있으면 프로젝트별 비교를 넘기지 않음");
 });
 
 test("one rejected status filter keeps the other failure counts", async () => {
@@ -295,3 +309,28 @@ test("quiet hours (2.71.0): no mention 23:00–07:59 KST; a red held overnight i
   assert.ok(!g.calls.some(([, p]) => p.endsWith("/comments")), "no mention at night");
   assert.deepEqual(readState(g.calls.find(([m, p]) => m === "POST" && p === "/repos/o/h/issues")[2].body), { level: "red", notifiedDay: null, told: false });
 });
+
+// 2.88.0 사용자 결정 6: 허용 목록은 그대로 두고 막힌 호출 수를 매일 점검에서 지켜본다.
+test("denied calls: health counts 'permission-denied calls' from the last day's PR bodies and comments; info below the line, yellow at it", async () => {
+  const { deniedCount, DENIED_WARN } = await import("./health.mjs");
+  const { formatTools } = await import("./orch/tools.mjs");
+  const line = formatTools({ counts: { Bash: 9 }, skills: [], agents: [], verify: [], denied: ["Bash(cd&&node)×3", "Monitor"] });   // 스텝 PR에 실제로 적히는 줄
+  assert.match(line, /권한에 막힌 호출: `Bash\(cd&&node\)×3`, `Monitor`/);
+  assert.deepEqual(deniedCount([line, "권한에 막힌 호출: `Bash(cd&&node)×2` | 끝", null, "다른 글"]), { total: 6, top: [["Bash(cd&&node)", 5], ["Monitor", 1]] });
+  assert.equal(deniedCount([]).total, 0);
+  // 2.88.0 Codex 리뷰: 파이프가 든 명령 이름(`Bash(node|tail)`)에서 세기가 끊기던 문제
+  const piped = formatTools({ counts: { Bash: 2 }, skills: [], agents: [], verify: [], denied: ["Bash(node|tail)", "Monitor"] });
+  assert.deepEqual(deniedCount([piped]), { total: 2, top: [["Bash(node|tail)", 1], ["Monitor", 1]] });
+  const few = judgeRepo({ repo: "o/a", patrol: 72, denied: { total: 3, top: [["Monitor", 3]] } });
+  assert.equal(few.level, "green", "참고 줄은 상태를 올리지 않음");
+  assert.equal(few.items[0].level, "info");
+  assert.match(few.items[0].text, /권한에 막힌 호출 3번 \(`Monitor` 3\).*지켜보는 중/);
+  const many = judgeRepo({ repo: "o/a", patrol: 72, denied: { total: DENIED_WARN, top: [["Bash(cd&&node)", DENIED_WARN]] } });
+  assert.equal(many.level, "yellow");
+  assert.match(many.items[0].text, /PM이 넓힐지 제안/);
+  assert.equal(judgeRepo({ repo: "o/a", patrol: 72, denied: { total: 0, top: [] } }).items.length, 0);
+  const src = fs.readFileSync(new URL("./health.mjs", import.meta.url), "utf8");
+  assert.match(src, /issues\/comments\?since=/, "checkRepo가 지난 하루 댓글을 읽음");
+  assert.match(src, /out\.denied = deniedCount\(/);
+});
+

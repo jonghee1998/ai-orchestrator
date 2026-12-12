@@ -91,3 +91,19 @@ test("2.23.1: revising keeps paths·needs and the prompt asks to fill missing on
   assert.equal(r.ok, true, r.error);
   assert.deepEqual(r.plan.steps.map((s) => [s.paths, s.needs]), [[["src/a/"], []], [["src/b/"], []]]);
 });
+
+test("2.88.0 목표 고치기: 마지막 라운드가 아니면 받고(다음 감사가 다시 봄), 마지막 라운드면 거절 — 사용자 결정 12-12 4번", async () => {
+  // PD #183·허브 #508: 감사 지적을 따르다 목표 문장이 바뀌어 거절 → 계획이 몇 시간 멈춤
+  const fs = await import("node:fs");
+  const moved = JSON.stringify({ ...PLAN, goal: "감사 지적대로 고친 목표" });
+  assert.equal(checkRevised(moved, PLAN, { final: false }).ok, true);
+  const last = checkRevised(moved, PLAN, { final: true });
+  assert.equal(last.ok, false);
+  assert.match(last.error, /목표.*마지막 라운드/);
+  assert.equal(checkRevised(moved, PLAN).ok, false, "기본값은 예전처럼 막음(부르는 쪽이 라운드를 넘겨야 풀림)");
+  assert.equal(checkRevised(JSON.stringify({ goal: "x", steps: [] }), PLAN, { final: false }).ok, false, "형식 검사는 그대로");
+  assert.match(revisePrompt({ plan: PLAN, review: { round: 1, findings: [] }, final: false }), /목표 바꿈: 전 → 후, 이유/);
+  assert.match(revisePrompt({ plan: PLAN, review: { round: 3, findings: [] }, final: true }), /목표\(goal\) 문장은 한 글자도 바꾸지 않는다/);
+  const src = fs.readFileSync(new URL("./plan-revise.mjs", import.meta.url), "utf8");
+  assert.match(src, /checkRevised\(read\("\.orch\/PLAN_REVISED\.json"\), d\.plan, \{ final: d\.final \}\)/, "publish가 마지막 라운드인지 넘김");
+});
