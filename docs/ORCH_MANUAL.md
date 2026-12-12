@@ -421,7 +421,7 @@ Vercel 자동 배포는 꺼져 있습니다(`vercel.json`). 무료 플랜의 하
 | 함께 갱신할 것 | 파일 (저장소마다) |
 | --- | --- |
 | 실제 코드·환경변수 연결 | 코드, 워크플로, '이 저장소 설정' 표(허브는 8장 표) |
-| 상황판 아키텍처·로드맵 | `docs/architecture.json`, `docs/roadmap.json` (허브 구조 탭은 화면 코드) |
+| 상황판 아키텍처·로드맵 | `docs/architecture.json`, `docs/roadmap.json` (허브 구조 탭은 화면 코드 `ArchitectureScreen.tsx`. 그 안의 AI 역할·모델 배분, Opus 승격 횟수, 필수 검사, 정해진 일 시각, 화면 폭은 `scripts/arch-claims.test.mjs`가 엔진 코드·`docs/projects.json`·워크플로와 대조해 다르면 실패 — 2.89.2. 새 역할을 `models.mjs`에 더하면 그 테스트의 `ROLE_LABEL`과 구조 탭 표에도 한 줄) |
 | 개발 룰북·운영 매뉴얼 | `CLAUDE.md`, `AGENTS.md`, `docs/ORCH_MANUAL.md`, (허브) `docs/NEW_PROJECT.md` |
 | 디자인 규격·설명서 | `PRODUCT.md`, `DESIGN.md`, 프로젝트 디자인 문서 |
 | PM 인수인계 | `docs/PM_HANDOFF.md` (결정한 것·장애·원인) |

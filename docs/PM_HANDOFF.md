@@ -5,7 +5,8 @@ _마지막 갱신: 2026-12-12 (KST)_
 새 대화를 시작하면 PM(Claude)은 이 파일, 사용자 지침 장부 `docs/pm/rules.md`, 각 프로젝트 저장소의 `docs/PM_HANDOFF.md`를 먼저 읽는다. 사용자가 새 지침(일정·하지 마·방식)을 주면 그 자리에서 장부에 원문으로 한 줄 넣고, 주간 점검은 `docs/pm/weekly-review.md`에 남긴다.
 
 ## 현재 상태
-- 상황판 v2.89.1 (엔진 <!-- gen:engine-version -->2.89.0<!-- /gen:engine-version -->). 최근 반영 내용:
+- 상황판 v2.89.2 (엔진 <!-- gen:engine-version -->2.89.0<!-- /gen:engine-version -->). 최근 반영 내용:
+  - 2.89.2 "구조 탭 갱신": 구조 탭(ArchitectureScreen) 역할·Fable·필수 검사·정해진 일·Claude 열쇠·화면 보기 갱신(12-05 뒤 그대로였음) — `arch-claims.test` `ROLE_LABEL`이 models.mjs POLICY 역할을 표의 모델 줄과 대조, ESCALATE_AFTER·requiredChecks·cron·WIDTHS 대조. 역할을 더하면 ROLE_LABEL에도 한 줄.
   - 2.89.1 "건강검진 알림 재시도": `health.publish` — 멘션 댓글이 성공한 뒤에만 본문 상태를 told·notifiedDay로 저장. 새 빨강 알림이 실패하면 told:false·notifiedDay:null로 남아 같은 날 다시 알리고(그 사이 🟢이면 회복 멘션 없음), 이미 알린 빨강의 다음 날 재알림 실패는 이전 told 값을 유지. 회복 댓글 실패면 Issue를 닫지 않고 retry 표시를 남겨 낮 🟢·밤 🟢/🟡을 지나 아침 첫 🟢 점검이 다시 알림. 댓글 성공 뒤 본문 저장 실패 시 중복 1회 가능. 근거: Codex 통합 검수(2026-12-12). 재발 방지: `health.test` "publish (2.88.3): comment failure keeps 'not told' state so the next check re-notifies; recovery retry survives quiet hours"(댓글 실패 재알림·성공 뒤 중복 없음·전달 못 한 빨강 회복 멘션 없음·밤을 낀 회복 재시도).
   - 2.89.0 / 엔진 2.89.0 "구현 모델은 바꿀 파일로, Claude 열쇠 거절 알림": `core.riskOf` — 스텝 `paths`가 문서·테스트뿐이면 Sonnet, DB·인증·결제·배포 경로면 Opus, 그 밖엔 제목만(task 글은 안 봄). 근거: 12-11~12 프로젝트 구현 55건 중 Opus 39건(대부분 문서·테스트), Opus 구현이 Claude 사용량의 약 58%(속도 스레드 측정). 계획 작성 지시에 '어려운 논리는 model opus'. 상황판 `agents.ts` 같은 규칙. `limit.authFailed`+`claude-auth.mjs` — 열쇠 만료·취소면 멈추면서 사람 할 일 줄, 성공하면 지움. 재발 방지: core.test riskOf, agents.test 엔진 대조, limit.test·claude-auth.test.
   - 2.88.2 "건강검진 부분 실패": `health.checkRepo` — 막힌 호출 조회와 호출 파일 비교를 각자 따로 처리. 하나가 실패해도 호출 파일 차이 🟡는 남고, 실패는 읽기 실패로만 표시. 근거: Codex 통합 검수(2026-12-12). 재발 방지: `health.test` 2.88.2.
