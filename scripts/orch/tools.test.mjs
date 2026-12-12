@@ -211,4 +211,13 @@ test("2.83.0 화면 열기는 실행만 센다: heredoc으로 스크립트를 �
   assert.equal(screenBash('git commit -m "화면 chromium 확인"', new Set()), false);
   assert.equal(screenBash("tee .orch/screens/c.mjs <<'X'\nimport 'playwright'\nX", S), false);
   assert.ok(S.has("c.mjs"), "tee로 쓴 파일도 기억");
+  // #551 검수 지적 2: 브라우저를 깔기만 해도 '화면 열기'로 셈
+  for (const c of ["npx playwright install chromium", "npx playwright install --with-deps chromium", "npx playwright --version", "npx playwright --help", "npm i -D playwright", "ls ~/.cache/ms-playwright", "cat scripts/screens/shot.mjs"]) {
+    assert.equal(screenBash(c, new Set()), false, `준비·정보 명령은 화면 열기 아님: ${c}`);
+  }
+  for (const c of ["npx playwright test e2e/home.spec.ts", "npx playwright install chromium && npx playwright screenshot http://localhost:3000 a.png", "chromium --headless --screenshot=a.png http://localhost:3000", "node scripts/screens/shot.mjs", "pnpm screens"]) {
+    assert.equal(screenBash(c, new Set()), true, `실제로 화면을 엶: ${c}`);
+  }
+  const installOnly = summarizeTools([{ type: "assistant", message: { content: [u("i", "Bash", { command: "npx playwright install --with-deps chromium" })] } }, r("i")]);
+  assert.equal(installOnly.screen, 0, "설치만 하면 0 → 화면 확인 경고가 붙음");
 });

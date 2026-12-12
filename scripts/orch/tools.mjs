@@ -34,7 +34,8 @@ export const OUTPUT_TOOLS = ["BashOutput", "TaskOutput"];
  * Bash 명령에 playwright·chromium·`npm run screens`·scripts/screens가 있거나, playwright·chromium을 쓰는 스크립트를
  * Write/Edit로 만든 뒤 node로 돌렸거나, 브라우저 도구(mcp…playwright)를 썼으면 '화면 열기'로 센다. 스크린샷(.png·.jpg)을 Read한 것은 따로 센다.
  */
-export const SCREEN_CMD = /\bplaywright\b|\bchromium\b|\b(?:npm|pnpm|yarn)\s+(?:run\s+)?screens\b|scripts\/screens\//i;
+// 화면을 실제로 여는 명령 한 조각(;·&&·|·줄바꿈으로 나눈 것). 설치·버전·도움말(`playwright install chromium` 등)은 페이지를 열지 않으므로 세지 않는다(#551 검수 지적 2).
+export const SCREEN_CMD = /\bplaywright\s+(?:test|screenshot|pdf|open|codegen|cr|ff|wk)\b|^\s*(?:\S*\/)?(?:chromium|chromium-browser|google-chrome|chrome)\s|\b(?:npm|pnpm|yarn)\s+(?:run\s+)?screens\b|\b(?:node|bash|sh|tsx)\s+\S*scripts\/screens\//i;
 const SCREEN_SRC = /\bplaywright\b|\bchromium\b/i;
 const IMAGE_FILE = /\.(?:png|jpe?g|webp)$/i;
 
@@ -195,7 +196,7 @@ export function screenBash(cmd, scripts) {
   const joined = kept.join("\n");
   for (const m of joined.matchAll(/\bnode\s+(?:--\S+\s+)*-[ep]\s+('[^']*'|"(?:\\.|[^"\\])*")/g)) if (SCREEN_SRC.test(m[1])) ran = true;
   const bare = joined.replace(/'[^']*'|"(?:\\.|[^"\\])*"/g, '""');   // 그 밖의 따옴표 안 글자는 실행이 아님(echo "playwright" 등)
-  if (SCREEN_CMD.test(bare)) ran = true;
+  if (bare.split(/\n|&&|\|\||[;|]/).some((seg) => SCREEN_CMD.test(seg))) ran = true;
   for (const f of scripts) {
     if (f && new RegExp(String.raw`${RUNNER.source}[^\n;&|]*${f.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}`).test(bare)) ran = true;
   }
