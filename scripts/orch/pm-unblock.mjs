@@ -36,7 +36,16 @@ export function decideUnblock({ issue, comments, owner, auto, codex, opus = fals
   return { skip: false, state: st, plan: parsed.plan, blockedAt };
 }
 
+/** 2.93.3: 이 스텝에 이미 붙은 [PM 지시] 수. 이만큼(NARROW_AT) 쌓였으면 지시를 더 붙이지 말고 범위를 좁힌다. */
+export const NARROW_AT = 2;
+export const pmNoteCount = (task) => (String(task ?? "").match(/\[PM 지시/g) ?? []).length;
+
+// 2.93.3: 퀀트 #489 Step 2 — 검수가 회차마다 새 셸 반례를 찾았고 PM 자동 재개는 요구만 덧붙여(3번) 4번 떨어진 뒤 6시간 멈췄다.
+// 끝없는 반례는 요구를 더할 게 아니라 범위를 정할 일이다. 재발 방지: pm-unblock.test(규칙 문구·쌓였을 때 경고).
+export const NARROW_RULE = "- 지적이 회차마다 같은 기능의 새 반례(새 경계 사례)라면 범위가 끝없는 것이다. 요구를 더 붙이지 말고, 잡을 모양을 고정하고 나머지는 \"범위 밖\" 목록으로 적게 하는 지시를 쓴다(검수자는 범위 밖 모양으로 FAIL하지 않는다).";
+
 export function unblockPrompt({ repo, plan, state, logs, review }) {
+  const notes = pmNoteCount(plan.steps.find((s) => s.id === state.step)?.task);
   return [
     `너는 ${repo} 의 PM 이다. 자동 모드 run 이 멈췄다. 사람 없이 원인을 찾아 다시 돌게 하는 것이 일이다.`,
     "저장소 코드는 고치지 않는다. 결과 파일 하나만 쓴다: `.orch/PM_DECISION.json`.",
@@ -47,6 +56,8 @@ export function unblockPrompt({ repo, plan, state, logs, review }) {
     "## 계획 JSON", JSON.stringify(plan, null, 2).slice(0, 20000),
     "## 판단 방법",
     "- docs/PM_HANDOFF.md 와 docs/ORCH_MANUAL.md 가 있으면 읽는다. 지적·사유에 나온 파일을 실제로 열어 원인을 확인한다.",
+    NARROW_RULE,
+    notes >= NARROW_AT ? `- 주의: Step ${state.step}에는 이미 [PM 지시]가 ${notes}개 붙어 있다. 새 요구를 더 붙이지 않는다. 범위를 좁히는 지시(잡을 모양 고정, 범위 밖 목록, 앞 지시 중 범위 밖이 된 것은 따르지 않음)를 쓰거나, 좁힐 수 없으면 action 을 human 으로 한다.` : "",
     "- 같은 지적이 반복되거나 지시끼리 충돌하면: 구현 AI 가 다음 시도에서 피할 수 있게 해당 스텝 task 끝에 붙일 짧은 지시를 쓴다(무엇을 하고 무엇을 하지 말지, 근거 파일·줄).",
     "- 완료 기준이 실제로 불가능하면: 그 기준을 어떻게 바꿔야 하는지 지시로 쓴다(기준 자체는 PM 지시로 대신한다).",
     "- 구현 AI 가 할 수 없는 일(파일 반입, 비밀값, 외부 콘솔, .github/·scripts/orch/ 수정, 허용 안 된 명령)이 필요하면 action 을 human 으로 한다.",
@@ -54,7 +65,7 @@ export function unblockPrompt({ repo, plan, state, logs, review }) {
     "## 결과 (반드시 작성)",
     '`.orch/PM_DECISION.json`: {"action":"resume"|"human","cause":"원인 2~3줄","notes":[{"step":2,"text":"[PM 지시] ..."}]}',
     "- resume 이면 notes 가 1개 이상이어야 한다(멈춘 스텝 또는 그 뒤 스텝). human 이면 cause 에 사람이 할 일을 쉬운 말로 쓴다.",
-  ].join("\n\n");
+  ].filter(Boolean).join("\n\n");
 }
 
 /** Apply the decision to the plan. Returns {ok, plan, error}. Notes are appended to existing steps only. */
