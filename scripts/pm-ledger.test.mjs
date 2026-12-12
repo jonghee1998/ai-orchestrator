@@ -275,6 +275,14 @@ test("R17 화면-지시: 플러그인 설정·설치가 있으면 어김, 화면
   // 사용자가 나중에 설치 허락한 이름은 R4처럼 빼 준다
   const allowed = run({ pluginSetup: [{ repo: "o/p", file: ".claude/settings.json", what: "enabledPlugins: playwright@m" }] }, parseReview("## 2026-12-19 허락\n- 설치 허락: playwright\n"));
   assert.deepEqual(allowed.violations, []);
+  // 검수 지적: 워크플로 `plugins: |` 블록으로 설치한 것도 이름으로 허락을 맞춰 본다(허락 안 된 이름은 그대로 어김).
+  const wfSetup = pluginInstalls("with:\n  plugins: |\n    playwright@official\n    other@m\n").map((what) => ({ repo: "o/hub", file: ".github/workflows/w.yml", what }));
+  const partly = run({ pluginSetup: wfSetup }, parseReview("## 2026-12-19 허락\n- 설치 허락: playwright\n"));
+  assert.deepEqual(partly.violations.map((v) => v.id), ["R17"]);
+  assert.match(partly.violations[0].why, /plugins: other@m/);
+  assert.doesNotMatch(partly.violations[0].why, /playwright/);
+  const both = run({ pluginSetup: wfSetup }, parseReview("## 2026-12-19 허락\n- 설치 허락: playwright, other@m\n"));
+  assert.deepEqual(both.violations, []);
   // 못 읽음: 플러그인 설정을 못 읽으면 확인 못 함, 경고 수를 못 읽으면 그렇다고 적음
   const blind = run({ pluginSetup: undefined, screen: undefined });
   assert.deepEqual(blind.unchecked, ["R17"]);
@@ -286,7 +294,12 @@ test("R17 pluginSettings·pluginInstalls: 설정의 켜진 플러그인·마켓,
   assert.deepEqual(pluginSettings('{"permissions":{}}'), []);
   assert.deepEqual(pluginSettings("{"), []);
   const wf = `jobs:\n  x:\n    steps:\n      # plugins: 쓰지 않음\n      - uses: anthropics/claude-code-action@v1\n        with:\n          plugins: "playwright@claude-plugins"\n          plugin_marketplaces: "https://example.invalid/m.git"\n      - run: claude plugin install foo@bar\n      - run: echo /plugin marketplace add x\n      - run: npx playwright test\n`;
-  assert.deepEqual(pluginInstalls(wf).length, 4);
+  assert.deepEqual(pluginInstalls(wf), ["plugins: playwright@claude-plugins", "plugin_marketplaces: https://example.invalid/m.git", "plugin install: foo@bar", "- run: echo /plugin marketplace add x"]);
+  // 검수 지적: `plugins: |` 블록·목록·쉼표 값에서도 이름을 하나씩 뽑는다. 값이 비면 설치가 아니라 세지 않음.
+  assert.deepEqual(pluginInstalls("with:\n  plugins: |\n    playwright@official\n    # 주석\n    context7@m\n  prompt: x\n"), ["plugins: playwright@official", "plugins: context7@m"]);
+  assert.deepEqual(pluginInstalls("with:\n  plugins: >-\n    a@m, b@m\n"), ["plugins: a@m", "plugins: b@m"]);
+  assert.deepEqual(pluginInstalls("with:\n  plugins:\n    - a@m\n  prompt: x\n"), ["plugins: a@m"]);
+  assert.deepEqual(pluginInstalls('with:\n  plugins: ""\n  prompt: x\n'), []);
   assert.deepEqual(pluginInstalls("steps:\n  - run: npx playwright test\n  # claude plugin install x\n"), []);
 });
 

@@ -93,10 +93,37 @@ export function pluginSettings(settingsText) {
   } catch { /* 형식 틀림 → 없음 */ }
   return out;
 }
-/** 2.93.1 R17: 워크플로 글에서 플러그인·마켓 설치 줄(주석 줄 제외) → 줄 글(80자) 목록. claude-code-action `plugins:`·`plugin_marketplaces:` 입력 포함. */
+/**
+ * 2.93.1 R17: 워크플로 글에서 플러그인·마켓 설치(주석 줄 제외) → 80자 글 목록.
+ * claude-code-action `plugins:`·`plugin_marketplaces:` 입력은 이름마다 `plugins: 이름`으로 뽑는다 — 한 줄 값(쉼표·빈칸으로 나눔)과
+ * `|`·`>` 블록·목록(키보다 더 들여 쓴 다음 줄들) 모두. 값이 비면 설치가 없으니 세지 않는다. `plugin install 이름`은 `plugin install: 이름`.
+ * 이름 단위로 뽑아야 `설치 허락: 이름`과 맞춰 볼 수 있다(검수 지적: 블록 입력에서 이름이 버려져 허락받은 설치도 어김으로 셌음).
+ */
 const INSTALL_RE = /^\s*(plugins|plugin_marketplaces)\s*:|\bplugin\s+(install|enable|marketplace\s+add)\b|\/plugin\s+(install|marketplace)|enabledPlugins|extraKnownMarketplaces/;
 export function pluginInstalls(workflowText) {
-  return String(workflowText ?? "").split("\n").filter((l) => !/^\s*#/.test(l) && INSTALL_RE.test(l)).map((l) => l.trim().slice(0, 80));
+  const lines = String(workflowText ?? "").split("\n");
+  const out = [];
+  for (let i = 0; i < lines.length; i++) {
+    const l = lines[i];
+    if (/^\s*#/.test(l) || !INSTALL_RE.test(l)) continue;
+    const key = /^(\s*)(plugins|plugin_marketplaces)\s*:\s*(.*)$/.exec(l);
+    if (key) {
+      let vals = key[3].replace(/(^|\s)#.*$/, "").trim();
+      if (vals === "" || /^[|>][-+]?$/.test(vals)) {
+        vals = "";
+        while (i + 1 < lines.length && (!lines[i + 1].trim() || lines[i + 1].search(/\S/) > key[1].length)) {
+          i++;
+          if (!/^\s*#/.test(lines[i])) vals += `\n${lines[i]}`;
+        }
+      }
+      const names = vals.split(/[\s,]+/).map((x) => x.replace(/^["'[]+|["'\]]+$/g, "")).filter((x) => x && x !== "-");
+      for (const n of names) out.push(`${key[2]}: ${n}`.slice(0, 80));
+      continue;
+    }
+    const inst = /\bplugin\s+(?:install|enable)\s+([^\s"']+)/.exec(l);
+    out.push(inst ? `plugin install: ${inst[1]}`.slice(0, 80) : l.trim().slice(0, 80));
+  }
+  return out;
 }
 
 /**
@@ -166,7 +193,7 @@ export function ruleChecks({ rules, sections, sinceMs, untilMs, facts = {} }) {
       if (!facts.pluginSetup) { unchecked.push(r.id); continue; }
       // 사용자가 나중에 `설치 허락`한 이름은 R4처럼 빼 준다("이름@마켓"은 이름만으로도 허락).
       const ok = (what) => {
-        const name = /^(enabledPlugins|extraKnownMarketplaces): (.+)$/.exec(what)?.[2];
+        const name = /^(enabledPlugins|extraKnownMarketplaces|plugins|plugin_marketplaces|plugin install): (.+)$/.exec(what)?.[2];
         return name ? allowed.has(name) || allowed.has(name.split("@")[0]) : [...allowed].some((n) => n.length > 2 && what.includes(n));
       };
       const hits = facts.pluginSetup.filter((p) => !ok(p.what));
