@@ -763,7 +763,7 @@ export const PLAN_AUDIT_CRITERIA = [
   "- `done_when`이 기계로 확인 가능한지(테스트·명령·grep·화면 문구). '잘 동작함' 같은 모호한 기준은 지적한다.",
   "- 빠진 스텝·테스트·문서, 회귀 위험, 보안(인증·비밀값·권한), 데이터 손실 위험.",
   "- **이미 된 일을 다시 만드는지(2.72.0)**: 계획 목표와 같은 기능(파일·함수·워크플로·라벨)이 저장소에 이미 있거나 `src/lib/patchnotes.ts`(있으면)에 반영돼 있으면 high로 지적한다(근거 파일·버전을 적고, 계획을 닫고 인수인계를 고치라고 쓴다).",
-  "- 구현 Claude가 할 수 없는 일(`.github/`·`scripts/orch/` 수정, push·PR 생성, 허용 안 된 명령)을 스텝에 넣었는지. 허용 명령은 `npm`·`npx`·`node`·`python3`·`ls`·`cat`·`mkdir`·`git` 일부로 시작하는 것뿐이고, 환경변수 앞붙임(`FOO=1 npm …`)·`env`·`bash -c`는 거부된다(→ package.json scripts로).",
+  "- 구현 Claude가 할 수 없는 일(`.github/`·`scripts/orch/` 수정, push·PR 생성, 허용 안 된 명령)을 스텝에 넣었는지. 허용 명령은 `npm`·`npx`·`node`·`python3`·`ls`·`cat`·`mkdir`·`git` 일부로 시작하는 것뿐이고, 환경변수 앞붙임(`FOO=1 npm …`)·`env`·`bash -c`는 거부된다(→ package.json scripts로). 구현 AI는 웹(WebFetch·WebSearch·외부 사이트)을 못 쓴다 — 공식 페이지·외부 자료를 확인해야 하는 스텝은 high로 지적한다(2.93.3, ai-teaching #296이 이것으로 9시간 멈춤).",
   "- `paths`·`needs`(병렬 실행용): 스텝 2개 이상인데 빠진 스텝이 있으면 low로 적는다(동시 실행이 안 걸림). 있으면: 같은 파일(공용 타입·설정·package.json·문서 목차 등)을 함께 바꾸는 스텝이 `needs`로 이어져 있는지, `paths`가 실제로 바뀔 파일을 다 덮는지 본다. 동시에 진행된 두 스텝이 같은 파일을 바꾸면 뒤 스텝을 다시 하게 된다.",
   "- 모델(`model`)·`auto_merge`·`max_retries` 선택이 위험도에 맞는지.",
 ];
@@ -781,7 +781,7 @@ export const PLAN_SELF_CHECK = [
   "2. **같이 바뀔 곳**: 바꾸는 함수·값·문구·화면을 Grep으로 찾아, 그것을 쓰거나 기대하는 기존 테스트(화면 테스트 fixture·금지 문구 포함)와 문서(README·매뉴얼·인수인계·`docs/architecture.json`)를 그 스텝의 `paths`·task에 넣는다. `docs/impact-map.json` 규칙의 must 문서도 그 코드를 바꾸는 같은 스텝에 넣는다. 기존 검사는 옮기더라도 약하게 만들지 않는다고 적는다.",
   "3. **완료 기준 시험**: `done_when`마다 '틀리게 구현해도 이 기준을 통과하는 방법'을 하나 떠올린다. 통과해 버리면 기준을 구체적으로 고친다(어떤 입력에 어떤 결과, 어떤 테스트가 무엇을 단언, 호출 0회, HTTP 코드, CI 잡 이름). 구현 환경에서 못 돌리는 검사는 어느 CI 잡이 확인하는지 적는다.",
   "4. **실패·경계 경우**: 스텝마다 해당하는 것(빈 입력, 읽기 실패, 일부만 실패, 다시 실행해도 같은 결과, 권한·토큰 없음, 길이·개수 상한)을 task에 정해 둔다. 입력 모양을 알아보는 일(탐지·파싱·분류·변환)은 **지원하는 경우와 지원하지 않는 경우를 목록으로 못박고** 각각 테스트 예시를 적는다 — 범위가 열려 있으면 검수가 반례를 하나씩 찾아 수정이 끝나지 않는다.",
-  `5. **구현 AI가 못 하는 것**: 셸 명령은 \`npm\`·\`npx\`·\`node\`·\`python3\`·\`python\`·\`ls\`·\`cat\`·\`mkdir\`·\`git status/diff/log/add/rm/commit\`으로 시작해야 실행된다. ${PLAN_OFFLIST_TEXT}, \`cd\`, 파이프(\`|\`)·\`&&\` 잇기, 환경변수 앞붙임(\`FOO=1 npm …\`)·\`env\`·\`bash -c\`는 거부된다 — task·done_when에서 이런 명령을 실행하라고 쓰지 말고, 테스트 단언·\`node -e\`·\`python3 -c\`·package.json scripts(\`npm run 이름\`)로 쓴다. \`.github/\`·\`scripts/orch/\`·\`.claude/\` 아래는 고칠 수 없다. 구현 AI는 계획 Issue 본문을 받지 않으니 '계획 본문 참조' 대신 내용을 task에 직접 쓴다.`,
+  `5. **구현 AI가 못 하는 것**: 셸 명령은 \`npm\`·\`npx\`·\`node\`·\`python3\`·\`python\`·\`ls\`·\`cat\`·\`mkdir\`·\`git status/diff/log/add/rm/commit\`으로 시작해야 실행된다. ${PLAN_OFFLIST_TEXT}, \`cd\`, 파이프(\`|\`)·\`&&\` 잇기, 환경변수 앞붙임(\`FOO=1 npm …\`)·\`env\`·\`bash -c\`는 거부된다 — task·done_when에서 이런 명령을 실행하라고 쓰지 말고, 테스트 단언·\`node -e\`·\`python3 -c\`·package.json scripts(\`npm run 이름\`)로 쓴다. \`.github/\`·\`scripts/orch/\`·\`.claude/\` 아래는 고칠 수 없다. 구현 AI는 계획 Issue 본문을 받지 않으니 '계획 본문 참조' 대신 내용을 task에 직접 쓴다. 구현 AI는 웹(WebFetch·WebSearch)을 못 쓴다 — 공식 페이지·외부 자료 확인이 필요하면 그 값을 task에 직접 적거나(출처와 함께) 사람 몫(.orch/HUMAN_TODO.md)으로 뺀다.`,
   "6. **스텝 구성**: 모든 스텝에 `paths`·`needs`를 적고, 같은 파일을 바꾸는 스텝은 `needs`로 잇는다. 데이터·화면·문서를 한 스텝에 다 몰지 않는다.",
 ];
 

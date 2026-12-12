@@ -625,6 +625,12 @@ test("2.79.0 반례 하나씩 회차 줄이기: 수정 프롬프트는 같은 �
   assert.match(C.REVIEW_ALL, /모두 findings/);
 });
 
+test("2.93.3 구현 AI는 웹을 못 쓴다: 계획 감사·스스로 점검에 적힘 (ai-teaching #296)", () => {
+  assert.ok(C.PLAN_AUDIT_CRITERIA.some((l) => /웹/.test(l) && /WebFetch/.test(l) && /high/.test(l)));
+  assert.ok(C.PLAN_SELF_CHECK.some((l) => /웹/.test(l) && /HUMAN_TODO/.test(l)));
+  assert.match(C.planSelfCheckBlock().join("\n"), /웹\(WebFetch/);
+});
+
 test("2.93.3 검수자는 스텝 task가 정한 검사 범위를 지킨다 (퀀트 #489 끝없는 반례)", () => {
   const plan = { goal: "g", steps: [{ id: 1, title: "t", task: "x 범위 밖: FD 복제", done_when: ["npm test 통과"], stop_if: [], paths: [], needs: [] }] };
   for (const p of [C.reviewPrompt(plan, 1, "origin/main"), C.reviewPrompt(plan, 1, "origin/main", { reviewer: "codex" }), C.recheckPrompt(plan, [1], "origin/main")]) {
