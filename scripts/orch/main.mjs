@@ -1,0 +1,1994 @@
+// Orchestrator entry point.
+//   node scripts/orch/main.mjs event    -> orchestrator.yml (state transitions)
+//   node scripts/orch/main.mjs prepare  -> claude-work.yml / work job, before Claude
+//   node scripts/orch/main.mjs commit   -> claude-work.yml / work job, after Claude
+//   node scripts/orch/main.mjs publish  -> claude-work.yml / publish job (open PR / request review / block)
+
+import fs from "node:fs";
+import path from "node:path";
+import { execFileSync } from "node:child_process";
+import { AsyncLocalStorage } from "node:async_hooks";
+import { pathToFileURL } from "node:url";
+import * as C from "./core.mjs";
+import { client } from "./github.mjs";
+import { createLock } from "./lock.mjs";
+import { toolRulesReport } from "./tool-rules.mjs";
+import { noteClaudeAuth } from "./claude-auth.mjs";
+import { readInstalledTools, readImpactMap, toolGuide, hasPlaywright, screenStep } from "./tool-guide.mjs";
+import * as R from "./reconcile.mjs";
+import { checkOwnToken } from "./token-check.mjs";
+import { checkSetup, ENGINE_LABELS, HUB } from "./setup-check.mjs";
+import { noteBlock, nextBlocks, reasonKey, openAlert, ALERT_LABEL, alertSettled, SETTLED_NOTE } from "./repeat-guard.mjs";
+import { PLAN_MARK as AUTO_PLAN_MARK } from "./plan-next.mjs";
+import { catchUpRunBranch } from "./run-catchup.mjs";
+import { previousReviews, planHash, autoNext, roundCap, MAX_ROUNDS } from "./plan-review.mjs";
+
+const env = process.env;
+const REPO = env.GITHUB_REPOSITORY;
+const OWNER = REPO?.split("/")[0];
+const RUN_URL = `${env.GITHUB_SERVER_URL ?? "https://github.com"}/${REPO}/actions/runs/${env.GITHUB_RUN_ID}`;
+
+// Write client = owner PAT (its events trigger CI and Codex). Read/dispatch client = workflow GITHUB_TOKEN.
+const gh = () => client(env.BOT_PAT, REPO);
+const ro = () => client(env.READ_TOKEN || env.BOT_PAT, REPO);
+
+// 순찰 타이머는 reconcile.mjs의 TIMERS 한 곳에(2.21.0).
+const SELF_CHECKS = ["advance", "work", "publish"];
+
+// 2.16.0: 엔진 고정 — 재사용 워크플로가 받은 허브 엔진 SHA(ORCH_ENGINE_SHA)를 run 시작·재개 때 저장하고, 구현·검수·충돌 정리
+// 요청에 같은 SHA를 넘겨 한 계획이 같은 엔진으로 끝까지 돈다. 상태 기계(orchestrator)는 여러 run을 함께 보므로 늘 안정 엔진으로 돈다.
+const engineSha = () => (/^[0-9a-f]{40}$/.test(env.ORCH_ENGINE_SHA ?? "") ? env.ORCH_ENGINE_SHA : null);
+const pinNow = () => (engineSha() ? { engineSha: engineSha() } : {});
+const pinInputs = (run) => (/^[0-9a-f]{40}$/.test(run.state?.engineSha ?? "") ? { engine: run.state.engineSha } : {});
+
+const now = () => new Date().toISOString();
+const SW = () => C.readSwitches(env);
+const log = (...a) => console.log("[orch]", ...a);
+
+function setOutput(key, value) {
+  const v = String(value ?? "");
+  if (!env.GITHUB_OUTPUT) return log(`output ${key}=${v.slice(0, 200)}`);
+  const delim = `ORCH_${Math.random().toString(36).slice(2)}`;
+  fs.appendFileSync(env.GITHUB_OUTPUT, `${key}<<${delim}\n${v}\n${delim}\n`);
+}
+
+function git(...args) {
+  return execFileSync("git", args, { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }).trim();
+}
+/**
+ * claude-code-action rewrites the checkout's git credentials, so push with an explicit token URL.
+ * (BOT_PAT is a registered secret, so Actions masks it in any log output.)
+ */
+function pushUrl() {
+  return env.BOT_PAT ? `https://x-access-token:${env.BOT_PAT}@github.com/${REPO}.git` : "origin";
+}
+/** Same as git() but a non-zero exit (e.g. `git grep` with no match) returns "" instead of throwing. */
+function gitOk(...args) {
+  try { return git(...args); } catch (e) { return String(e.stdout ?? "").trim(); }
+}
+
+
+// ---------------------------------------------------------------- run I/O
+
+async function loadRun(n, c = gh()) {
+  const issue = await c.get(`/issues/${n}`, { allow404: true });
+  if (!issue || issue.pull_request) return null;
+  const parsed = C.parsePlan(issue.body);
+  return {
+    n: Number(n),
+    issue,
+    plan: parsed.ok ? parsed.plan : null,
+    planError: parsed.ok ? null : parsed.error,
+    state: C.readState(issue.body),
+  };
+}
+
+async function save(run, patch, logLine) {
+  let state;
+  if (run.lane != null || isLaneRun(run.state)) state = await saveShared(run, patch);
+  else {
+    state = { ...(run.state ?? { v: 1 }), ...patch, v: 1, updatedAt: now() };
+    const body = C.composeBody(run.issue.body, run.plan, state);
+    await gh().patch(`/issues/${run.n}`, { body });
+    run.state = state;
+    run.issue.body = body;
+  }
+  if (logLine) await comment(run.n, logLine);
+  return state;
+}
+
+// ---------------------------------------------------------------- lanes: parallel steps (2.23.0, S7)
+//
+// 동시 실행 run(state.lanes가 있음)은 진행 중인 스텝마다 '레인'(lanes[stepId])에 스텝 단위 값을 둔다. 스텝 단위 처리 함수
+// (dispatchWork·evaluatePR·onFail·publish·prepare·recoverPushedWork…)는 레인 보기(laneView)를 받아 예전 코드 그대로 돈다.
+// run 상위 status·step·pr는 가장 낮은 진행 중 레인을 비춘다(상황판·시작 가드·pm-unblock이 그대로 읽게). 중단·취소·최종 단계는
+// run 단위라 레인 상태보다 우선한다(늦게 온 레인 이벤트는 '오래된 이벤트'로 무시됨). 레인끼리는 이벤트 큐가 PR마다 따로라
+// 실제로 동시에 돌므로, 저장은 run 잠금(refs/orch-lock/run-<n>) 안에서 Issue를 다시 읽어 자기 레인·run 값만 바꾼다.
+
+/** 레인에 두는 스텝 단위 값. 이 밖의 값(passed·stepInfo·reason·한도·engineSha·finalPr…)은 run 단위. */
+const LANE_KEYS = ["status", "attempt", "retries", "pr", "requestedAt", "redispatchedAt", "impl", "held", "nudged", "codexReviewFor",
+  "codexFallbackFor", "claudeReviewFor", "reviewRequestedAt", "claudeRetried", "fixFrom", "conflictRedo", "appAskedFor"];
+/** run 단위 상태: 레인 상태보다 우선한다. */
+const RUN_STATUSES = R.LANE_HALTED;   // run 전체 상태: 레인 상태보다 앞섬(reconcile L1과 같은 목록)
+
+const isLaneRun = (st) => !!(st?.lanes && typeof st.lanes === "object");
+
+const newLane = (attempt = 1) => ({
+  status: "implementing", attempt, retries: 0, pr: null, requestedAt: now(), redispatchedAt: null, impl: null, held: null, nudged: [],
+  codexReviewFor: null, codexFallbackFor: null, claudeReviewFor: null, reviewRequestedAt: null, claudeRetried: [], fixFrom: null, conflictRedo: 0, appAskedFor: null,
+});
+
+/** 스텝 k의 보기: run 값 위에 레인 값. 레인이 없으면 'stale', run이 중단·취소·최종 단계면 그 상태. */
+function laneState(st, k) {
+  const l = st?.lanes?.[k];
+  const out = { ...st, ...(l ?? {}), step: Number(k) };
+  if (!l) out.status = "stale";
+  if (RUN_STATUSES.includes(st?.status)) out.status = st.status;
+  return out;
+}
+const laneView = (run, k) => ({ ...run, lane: Number(k), state: laneState(run.state, k) });
+/** 스텝 k 이벤트가 볼 run: 동시 실행 run이면 레인 보기, 아니면 그대로. */
+const stepView = (run, k) => (run && isLaneRun(run.state) ? laneView(run, k) : run);
+
+/** run 상위 값을 가장 낮은 레인(또는 prefer — 중단한 레인)으로 맞춘다. */
+function mirrorLanes(st, prefer = null) {
+  const ks = Object.keys(st.lanes ?? {}).map(Number).sort((a, b) => a - b);
+  if (!ks.length) return st;
+  const run = RUN_STATUSES.includes(st.status);
+  if (run && prefer == null) return st;
+  const k = prefer != null && st.lanes[prefer] ? prefer : ks[0];
+  const out = { ...st, step: k };
+  for (const key of LANE_KEYS) if (key !== "status") out[key] = st.lanes[k][key] ?? null;
+  if (!run) out.status = st.lanes[k].status;
+  return out;
+}
+
+const lockScope = new AsyncLocalStorage();
+/**
+ * run 잠금. 같은 실행 흐름 안에서는 다시 잡지 않는다(재진입).
+ * 2.23.1: 동시 실행 run 상태에는 저장할 때마다 1씩 늘어나는 번호(rev)가 있다. 잠금을 풀 때 마지막 rev를 잠금 커밋에 남기고,
+ * 다음에 잡는 쪽은 그 rev 이상인 Issue 본문을 읽을 때까지 다시 읽는다(GitHub의 쓰기 직후 읽기 지연으로 낡은 상태를 덮어쓰지 않게).
+ */
+async function withRunLock(n, fn) {
+  const held = lockScope.getStore();
+  if (held?.has(n)) return fn();
+  const lock = createLock(gh(), `run-${n}`, { owner: `${env.GITHUB_RUN_ID ?? "local"}:${n}`, staleMin: 5 });
+  if (!(await lock.acquire({ waitMs: 90_000 }))) throw new Error(`run #${n} 잠금을 얻지 못했습니다(다른 실행이 쓰는 중) — 순찰이 이어 갑니다`);
+  const ctx = { rev: Number(lock.prevNote?.rev) || 0 };
+  try {
+    return await lockScope.run(new Map([...(held ?? []), [n, ctx]]), fn);
+  } finally {
+    const freed = await lock.release({ note: { rev: ctx.rev } }).catch((e) => log(`run lock release failed: ${e.message}`));
+    // 2.23.6: 풀기가 거절되면 잠금이 그사이 남의 것이 됐다는 뜻(같이 잡혔던 것) — 조용히 넘기지 않고 남긴다.
+    if (freed === false) log(`run #${n} lock was no longer ours at release (rev ${ctx.rev}) — a racing save may have been overwritten; the patrol re-checks`);
+  }
+}
+
+/** 잠금 안에서 동시 실행 run 읽기: 이 잠금이 아는 마지막 저장(rev)보다 낡은 본문이면 다시 읽고, 끝내 낡으면 덮어쓰지 않고 멈춘다. */
+async function loadShared(n) {
+  const ctx = lockScope.getStore()?.get(n);
+  const want = ctx?.rev ?? 0;
+  const run = await loadRunExpecting(n, (r) => !r?.state || (r.state.rev ?? 0) >= want);
+  const got = run?.state?.rev ?? 0;
+  if (run?.state && got < want) throw new Error(`run #${n} 상태가 아직 최신이 아닙니다(rev ${got} < ${want}) — 덮어쓰지 않고 순찰이 이어 갑니다`);
+  if (ctx && got > ctx.rev) ctx.rev = got;
+  return run;
+}
+
+/** 동시 실행 run 저장: 잠금 안에서 다시 읽고, 레인 보기면 레인 값은 그 레인에만, 나머지는 run에. */
+async function saveShared(run, patch) {
+  return withRunLock(run.n, async () => {
+    const fresh = await loadShared(run.n);
+    const base = fresh?.state ?? run.state ?? { v: 1 };
+    const lanePatch = {}, top = {};
+    for (const [k, v] of Object.entries(patch)) {
+      if (run.lane != null && k === "step") continue;
+      const toLane = run.lane != null && LANE_KEYS.includes(k) && !(k === "status" && RUN_STATUSES.includes(v));
+      (toLane ? lanePatch : top)[k] = v;
+    }
+    let next = { ...base, ...top };
+    if (run.lane != null && Object.keys(lanePatch).length && next.lanes?.[run.lane]) {
+      next.lanes = { ...next.lanes, [run.lane]: { ...next.lanes[run.lane], ...lanePatch, updatedAt: now() } };
+    }
+    const rev = (base.rev ?? 0) + 1;
+    next = mirrorLanes({ ...next, v: 1, rev, updatedAt: now() }, RUN_STATUSES.includes(top.status) ? run.lane : null);
+    const issue = fresh?.issue ?? run.issue;
+    const body = C.composeBody(issue.body, fresh?.plan ?? run.plan, next);
+    await gh().patch(`/issues/${run.n}`, { body });
+    const ctx = lockScope.getStore()?.get(run.n);
+    if (ctx) ctx.rev = rev;
+    run.issue.body = body;
+    run.state = run.lane != null ? laneState(next, run.lane) : next;
+    return run.state;
+  });
+}
+
+/**
+ * 동시 실행 run에서 지금 시작할 수 있는 스텝을 레인으로 열고 구현을 맡긴다. 진행 중인 레인도 시작할 스텝도 없고 모든 스텝이
+ * 통과했으면 최종 PR을 연다. run 잠금 안에서, 방금 다시 읽은 run(레인 보기 아님)으로 부른다.
+ */
+async function schedule(run0) {
+  // 잠금 안에서 다시 읽는다: 부른 쪽이 가진 상태는 그사이 레인 디스패치(보류 저장 등)로 낡았을 수 있다.
+  const run = (await loadShared(run0.n)) ?? run0;
+  const st = run.state;
+  if (!isLaneRun(st) || RUN_STATUSES.includes(st.status)) return;
+  const running = Object.keys(st.lanes).map(Number);
+  const ready = C.readySteps(run.plan, { passed: st.passed ?? {}, running, cap: st.parallel ?? 2 });
+  if (ready.length) {
+    const lanes = { ...st.lanes };
+    for (const k of ready) lanes[k] = newLane();
+    const all = [...running, ...ready].sort((a, b) => a - b);
+    await save(run, { lanes }, `▶️ Step ${ready.join("·")} 구현 시작${all.length > 1 ? ` (동시 진행: Step ${all.join("·")})` : ""}`);
+    for (const k of ready) await dispatchWork(laneView(run, k), "implement");
+    return;
+  }
+  if (running.length) return;
+  if (run.plan.steps.every((s) => st.passed?.[s.id])) {
+    await save(run, { lanes: null, status: "implementing", step: run.plan.steps.length, pr: null, impl: null, held: null });
+    return openFinal(run);
+  }
+  // needs는 앞 스텝만 가리킬 수 있어(validatePlan) 여기 오면 안 되지만, 오면 조용히 멈추지 않고 사람에게 보인다.
+  return block(run, "동시 실행 계획에서 시작할 수 있는 스텝이 없습니다 (steps의 needs를 확인해 주세요).", null, "work");
+}
+
+/** 레인 PR이 먼저 합쳐진 다른 스텝과 겹침: 한 번은 run 브랜치 최신에서 다시 구현, 두 번째는 중단. */
+async function redoConflict(run, pr, why) {
+  const st = run.state;
+  if ((st.conflictRedo ?? 0) >= 1) {
+    return block(run, `Step ${st.step} PR #${pr.number}이 동시에 진행한 다른 스텝과 겹쳐 합칠 수 없습니다 (${why}, 다시 구현한 뒤에도). 겹치는 파일을 정리하고 orch:go를 다시 붙여 주세요.`, pr.html_url, "work");
+  }
+  const attempt = (st.attempt ?? 1) + 1;
+  // 먼저 저장해 레인이 이 PR을 놓게 한다(닫힘 이벤트가 먼저 돌면 '합쳐지지 않고 닫힘'으로 중단하지 않게).
+  await save(run, { ...newLane(attempt), conflictRedo: 1 },
+    `🔀 Step ${st.step} PR #${pr.number}이 먼저 합쳐진 다른 스텝과 겹칩니다 (${why}) → run 브랜치 최신에서 다시 구현합니다 (시도 ${attempt}).`);
+  await gh().post(`/issues/${pr.number}/comments`, { body: `${C.LOG_MARK}\n동시에 진행한 다른 스텝이 먼저 합쳐져 이 PR과 겹칩니다. run 브랜치 최신에서 이 스텝을 다시 구현하므로 닫습니다.` }).catch(() => {});
+  await gh().patch(`/pulls/${pr.number}`, { state: "closed" }).catch((e) => log(`close PR #${pr.number} failed: ${e.message}`));
+  await dispatchWork(run, "implement");
+}
+
+/** 레인 통과: 잠금 안에서 다시 읽고 통과를 적은 뒤 다음 스텝을 연다(두 레인이 동시에 통과해도 한 번씩). */
+async function passLane(view, pr, stepId, info, line) {
+  return withRunLock(view.n, async () => {
+    const run = await loadShared(view.n);
+    const st = run?.state;
+    if (!st?.lanes?.[stepId] || st.passed?.[stepId]) return log(`Step ${stepId} pass already recorded`);
+    const lanes = { ...st.lanes };
+    delete lanes[stepId];
+    await save(run, { passed: { ...(st.passed ?? {}), [stepId]: pr.number }, stepInfo: { ...(st.stepInfo ?? {}), [stepId]: info }, lanes }, line);
+    return schedule(run);
+  });
+}
+
+/** 중단된 동시 실행 run 재개: 끝나지 않은 레인마다 열린 PR을 닫고 새 시도로 다시 구현, 남는 자리는 다음 스텝으로. */
+async function resumeLanes(run0) {
+  return withRunLock(run0.n, async () => {
+    const run = await loadShared(run0.n);
+    const st = run.state;
+    const lanes = {}, passed = { ...(st.passed ?? {}) }, close = [], merged = [];
+    for (const [k, l] of Object.entries(st.lanes ?? {})) {
+      const pr = l.pr ? await gh().get(`/pulls/${l.pr}`, { allow404: true }) : null;
+      if (pr?.merged_at) { passed[k] = pr.number; merged.push(k); continue; }   // 합쳐졌는데 통과 기록 전에 멈춘 레인
+      if (pr?.state === "open") close.push(pr.number);
+      lanes[k] = newLane((l.attempt ?? 1) + 1);
+    }
+    const redo = Object.keys(lanes);
+    await save(run, { status: "implementing", reason: null, lanes, passed, ...pinNow() },
+      `▶️ 재개: ${redo.length ? `Step ${redo.join("·")}을 새로 구현합니다` : "남은 스텝을 이어 갑니다"}${merged.length ? ` (Step ${merged.join("·")}은 이미 합쳐져 통과로 기록)` : ""}.`);
+    for (const p of close) {
+      await gh().post(`/issues/${p}/comments`, { body: `${C.LOG_MARK}\n재개로 이 스텝을 처음부터 다시 구현하므로 PR을 닫습니다.` }).catch(() => {});
+      await gh().patch(`/pulls/${p}`, { state: "closed" }).catch((e) => log(`close PR #${p} failed: ${e.message}`));
+    }
+    await setLabels(run.n, [C.LABELS.run], [C.LABELS.blocked]);
+    for (const k of redo) await dispatchWork(laneView(run, k), "implement");
+    return schedule(run);
+  });
+}
+
+const comment = (num, text) => gh().post(`/issues/${num}/comments`, { body: `${C.LOG_MARK}\n${text}` });
+
+async function ensureLabels() {
+  for (const [name, color] of Object.entries(ENGINE_LABELS)) {
+    try {
+      await gh().post("/labels", { name, color });
+    } catch (e) {
+      if (e.status !== 422) throw e; // 422 = already exists
+    }
+  }
+}
+
+async function setLabels(n, add = [], remove = []) {
+  if (add.length) await gh().post(`/issues/${n}/labels`, { labels: add });
+  for (const l of remove) {
+    try {
+      await gh().del(`/issues/${n}/labels/${encodeURIComponent(l)}`);
+    } catch (e) {
+      if (e.status !== 404) throw e;
+    }
+  }
+}
+
+// 2.36.0 Codex 한도 메모(저장소 단위). 판단할 때마다 라벨 하나를 읽는다(GET 1번).
+async function repoCodexLimit() {
+  return (await repoCodexMemo()).until;
+}
+/** 2.93.2: 메모 시각과 이유(한도·로그인 없음). */
+async function repoCodexMemo() {
+  const label = await gh().get(`/labels/${encodeURIComponent(C.CODEX_LIMIT_LABEL)}`, { allow404: true }).catch(() => null);
+  const until = C.codexLimitMemo(label);
+  return { until, why: until ? C.codexMemoWhy(label) : null };
+}
+async function rememberCodexLimit(until, why = "limit") {
+  if (!until || !C.memoNeedsUpdate(await repoCodexLimit(), until)) return;
+  const body = { description: C.codexLimitDesc(until, why) };
+  try { await gh().patch(`/labels/${encodeURIComponent(C.CODEX_LIMIT_LABEL)}`, body); }
+  catch { await gh().post("/labels", { name: C.CODEX_LIMIT_LABEL, color: "ededed", ...body }).catch((e) => log(`codex limit memo: ${e.message}`)); }
+}
+
+/** Hold new work while switches forbid it. Logs once per distinct reason. */
+async function holdWork(run, mode, reason) {
+  const prev = run.state?.held;
+  if (prev?.mode === mode && prev?.reason === reason) return;
+  await save(run, { held: { mode, reason, since: now() } },
+    `⏸️ 대기 (Step ${run.state?.step ?? "-"}): ${reason}. 스위치가 다시 켜지면 자동으로 이어갑니다.`);
+}
+
+/** Claude hit the subscription usage limit: wait until it resets, then resume automatically (no block). */
+async function holdUntilLimit(run, mode, until) {
+  // Codex can develop while Claude is limited: hand the same step over instead of waiting.
+  if (C.pickImpl(C.withRepoLimit({ ...run.state, claudeLimitedUntil: until }, await repoCodexLimit()), SW()) === "codex") {
+    await save(run, { claudeLimitedUntil: until, held: null, requestedAt: now() },
+      `🔀 Step ${run.state?.step ?? "-"}: Claude 사용량 한도(${C.kst(until)}까지) → Codex가 이어서 ${mode === "fix" ? "수정" : "구현"}합니다.`);
+    await dispatchWork(run, mode);
+    return;
+  }
+  await save(run, { claudeLimitedUntil: until, held: { mode, reason: "Claude 사용량 한도", since: now(), until } },
+    `⏸️ 대기 (Step ${run.state?.step ?? "-"}): Claude 사용량 한도. ${C.kst(until)}에 한도가 풀리면 다음 순찰이 이어갑니다.`);
+}
+
+async function releaseHold(run) {
+  if (!run.state?.held) return;
+  const was = run.state.held;
+  await save(run, { held: null, requestedAt: now() }, `▶️ 대기 해제: ${was.reason} → 작업을 이어갑니다.`);
+}
+
+/** Dispatch implement/fix work unless the ON/OFF switches hold it. Returns true if dispatched. */
+async function dispatchWork(run, mode) {
+  const sw = SW();
+  const impl = C.pickImpl(C.withRepoLimit(run.state, await repoCodexLimit()), sw);
+  // Waiting for a Claude usage limit to lift: keep the hold until its reset time (the next patrol resumes it — R5),
+  // unless Codex can take the work now.
+  const until = run.state?.held?.until;
+  if (impl === "claude" && until && Date.parse(until) > Date.now()) return false;
+  const pick = C.pickModel(run.plan, run.state.step, mode === "implement" ? 0 : run.state.retries ?? 0);
+  const hold = C.gateReason(sw) ?? (impl === "codex" ? null : C.resolveModel(pick, sw).hold ?? null);
+  if (hold) {
+    await holdWork(run, mode, hold);
+    return false;
+  }
+  await releaseHold(run);
+  await ro().post("/actions/workflows/claude-work.yml/dispatches", {
+    ref: "main",
+    inputs: {
+      issue: String(run.n), mode, step: String(run.state.step),
+      ...(impl === "codex" ? { impl } : {}),
+      // Same rule as prepare's `diagnose`: only these fixes use Codex and need the serialized orch-usage slot.
+      ...(impl !== "codex" && mode === "fix" && (run.state.retries ?? 0) >= 2 ? { diag: "true" } : {}),
+      ...pinInputs(run),
+    },
+  });
+  return true;
+}
+
+
+/**
+ * The Claude verdict for `head` counts only when this run asked for it, and only if it was posted after that request
+ * (2.15.0). Before, a resumed run (claudeReviewFor reset to null) re-read the old ERROR on the same commit and stopped
+ * again without a new review — Quant #361·#368·#372·#384·#394·#401·#408·#410 sat blocked for days.
+ */
+function claudeVerdictFor(st, comments, head) {
+  if (st.claudeReviewFor !== head) return { result: "none", source: "claude" };
+  return C.claudeReviewVerdict(comments, head, { since: st.reviewRequestedAt ?? null, reviewer: "claude" });
+}
+
+/**
+ * 2.17.0: the engine runs the Codex review itself (claude-review.yml with reviewer=codex) instead of asking the Codex
+ * GitHub app with "@codex review" and waiting for it (15-minute nudge, app review failures and its separate usage
+ * limit stopped runs). Counts only the direct verdict this run asked for, posted after that request.
+ */
+function codexDirectFor(st, comments, head) {
+  if (st.codexReviewFor !== head) return { result: "none", source: "codex", direct: true };
+  return C.claudeReviewVerdict(comments, head, { since: st.reviewRequestedAt ?? null, reviewer: "codex" });
+}
+
+/** Dispatch the direct Codex review (claude-review.yml, reviewer=codex) for the PR head. Returns true when held by the gate instead. */
+async function requestDirectCodex(run, pr, sw) {
+  const gate = C.gateReason(sw);
+  if (gate) {
+    await holdWork(run, "review", gate);
+    return true;
+  }
+  await releaseHold(run);
+  const at = now();
+  await ro().post("/actions/workflows/claude-review.yml/dispatches", {
+    ref: "main",
+    inputs: { issue: String(run.n), pr: String(pr.number), sha: pr.head.sha, reviewer: "codex", ...pinInputs(run) },
+  });
+  await save(run, { codexReviewFor: pr.head.sha, reviewRequestedAt: at }, `🔍 Codex 검수를 요청했습니다 (PR #${pr.number}).`);
+  return false;
+}
+
+/**
+ * A failed claude-review run reaches the engine twice (its own "wake" dispatch and the workflow_run completion).
+ * Once a newer review was requested, a failure from a run created before that request is stale and is ignored,
+ * so it cannot block the retry that is already on its way (2.15.0). reviewRequestedAt is saved before dispatching,
+ * so the new run is always created after it; 5 s covers clock skew between runners and GitHub.
+ */
+function staleFailure(st, runCreatedAt) {
+  const run = Date.parse(runCreatedAt ?? "");
+  const req = Date.parse(st?.reviewRequestedAt ?? "");
+  return Number.isFinite(run) && Number.isFinite(req) && run < req - 5000;
+}
+
+async function reviewRunCreatedAt(id) {
+  if (!/^\d+$/.test(String(id ?? ""))) return null;
+  const r = await ro().get(`/actions/runs/${id}`, { allow404: true });
+  return r?.created_at ?? null;
+}
+
+/** A Claude review that left no verdict (ERROR or a failed run) is requested once more for the same commit (2.15.0). */
+async function retryClaudeReview(run, pr, kind) {
+  const st = run.state;
+  const head = pr.head.sha;
+  const tried = st.claudeRetried ?? [];
+  if (tried.includes(head)) return false;
+  // Paused or outside the work window: hold instead of dispatching, without using up the retry. Forgetting the request
+  // (claudeReviewFor null) makes the normal path ask for a fresh review once work is allowed again (its own gate check).
+  const gate = C.gateReason(SW());
+  if (gate) {
+    await save(run, { claudeReviewFor: null, held: { mode: kind === "recheck" ? "recheck" : "review", reason: gate, since: now() } },
+      `⏸️ 대기 (Step ${st.step ?? "-"}): Claude ${kind === "recheck" ? "재검수" : "대체 검수"}가 판정을 남기지 못했지만 ${gate}. 다시 허용되면 새로 검수를 요청합니다.`);
+    return true;
+  }
+  const at = now();
+  await ro().post("/actions/workflows/claude-review.yml/dispatches", {
+    ref: "main", inputs: { issue: String(run.n), pr: String(pr.number), sha: head, ...pinInputs(run) },
+  });
+  await save(run, { claudeReviewFor: head, reviewRequestedAt: at, claudeRetried: [...tried, head].slice(-10) },
+    `🔁 Claude ${kind === "recheck" ? "재검수" : "대체 검수"}가 판정을 남기지 못해 같은 커밋으로 한 번 더 요청했습니다 (PR #${pr.number}).`);
+  return true;
+}
+
+async function block(run, reason, url, kind = "work") {
+  const at = now();
+  const blocks = nextBlocks(run.state, reasonKey(reason), at);
+  await save(
+    run,
+    { status: "blocked", reason, blockKind: kind, blockedAt: at, unblockAt: null, blocks },
+    `⛔ **중단** (Step ${run.state?.step ?? "-"}): ${reason}${url ? `\n${url}` : ""}\n\n` +
+      "원인을 해결한 뒤 `orch:go` 라벨을 다시 붙이면 재개합니다. 취소하려면 `orch:cancel` 라벨을 붙이세요.",
+  );
+  await setLabels(run.n, [C.LABELS.blocked], []);
+  // 2.25.0: 같은 이유로 24시간 안에 두 번째 중단이면 orch:alert Issue(주인 알림) — 열려 있는 동안 자동 새 계획·대기 계획 시작을 멈춘다.
+  await noteBlock({ gh: gh(), repo: REPO, owner: OWNER, n: run.n, reason, blocks, nowMs: Date.parse(at), log }).catch((e) => log(`repeat guard failed: ${e.message}`));
+  // Auto mode: a PM AI looks at it right away (pm-unblock.yml: Codex, or Claude Opus when Codex is OFF/limited — 2.14.0).
+  // 관문이 닫혀 있거나 디스패치가 실패하면 unblockAt이 없어 순찰 R15가 관문이 열린 뒤 한 번 부른다(2.22.0).
+  if (kind !== "final" && unblockOpen(SW())) {
+    try {
+      await ro().post("/actions/workflows/pm-unblock.yml/dispatches", { ref: "main", inputs: { issue: String(run.n) } });
+      await save(run, { unblockAt: now() });
+    } catch (e) {
+      log(`pm-unblock dispatch failed: ${e.message}`);
+    }
+  }
+}
+
+/** PM 진단(pm-unblock)을 지금 부를 수 있나: 자동 모드, Codex나 Opus가 켜짐, 일시정지·작업 시간대 밖이 아님. */
+const unblockOpen = (sw) => !!(sw.auto && (sw.codex || sw.opus) && !C.gateReason(sw));
+
+// ---------------------------------------------------------------- start / resume / cancel
+
+async function start(run, sender) {
+  if (run.issue.user.login !== OWNER || sender !== OWNER) {
+    log(`ignored: issue author ${run.issue.user.login}, sender ${sender}, owner ${OWNER}`);
+    return;
+  }
+  await ensureLabels();
+  await setLabels(run.n, [], [C.LABELS.go, C.LABELS.wait]);
+  if (!run.plan) {
+    await comment(run.n, `❌ 계획을 읽을 수 없어 시작하지 않았습니다: ${run.planError}`);
+    return;
+  }
+  // 2.15.1: 취소·완료된 상태는 새 시작과 같다(다시 orch:go를 붙인 계획). 선행 계획 확인·대기열도 처음처럼 거친다.
+  let st = liveState(run.state);
+  // 먼저 끝나야 하는 계획(plan.after)이 아직 열려 있으면 기다린다. 그 계획이 끝나면(finishRun·cancel) 자동으로 시작한다.
+  if (!st && run.plan.after?.length) {
+    if (run.plan.after.includes(run.n)) {
+      await comment(run.n, `❌ after에 자기 자신(#${run.n})이 들어 있어 시작하지 않았습니다. 계획에서 빼고 orch:go를 다시 붙여 주세요.`);
+      return;
+    }
+    const open = await pendingDeps(run.plan.after);
+    if (open.length) {
+      await setLabels(run.n, [C.LABELS.wait], []);
+      await comment(run.n, `⏸ 먼저 끝나야 하는 계획 ${open.map((x) => `#${x}`).join(", ")}이 아직 진행 중이라 기다립니다. 끝나면 자동으로 시작합니다.`);
+      return;
+    }
+  }
+  // 2.25.0: 같은 이유 반복 알림(orch:alert)이 열려 있으면 자동 모드가 쓴 계획은 새로 시작하지 않고 기다린다(알림 전에 쓰여
+  // plan-review가 나중에 orch:go를 붙인 계획 포함). 알림이 닫히면 startWaiting(순찰 G1)이 시작한다.
+  if (!st && String(run.issue.body ?? "").includes(AUTO_PLAN_MARK)) {
+    const alert = openAlert(await gh().get(`/issues?labels=${encodeURIComponent(ALERT_LABEL)}&state=open&per_page=10`).catch(() => []));
+    if (alert) {
+      await setLabels(run.n, [C.LABELS.wait], []);
+      await comment(run.n, `⏸ 같은 이유로 반복해서 멈춘 알림 #${alert.number}이 열려 있어 자동 계획은 기다립니다. 원인을 고치고 알림을 닫으면 자동으로 시작합니다.`);
+      return;
+    }
+  }
+  if (st && ["implementing", "reviewing", "fixing", "finalizing"].includes(st.status)) {
+    await comment(run.n, `ℹ️ 이미 진행 중입니다 (${st.status}, Step ${st.step}).`);
+    return;
+  }
+  if (st?.status === "awaiting_merge") {
+    await comment(run.n, `ℹ️ 모든 스텝이 끝나 최종 PR #${st.finalPr} 반영(Merge)을 기다리고 있습니다.`);
+    return;
+  }
+
+  // 2.23.5: 자동 모드에서는 멈춘 run 재개도 저장소에 하나씩 — 다른 run이 진행 중이면 orch:wait로 기다렸다가 그 run이 끝나면
+  // 재개한다(2026-12-11 Quant 멈춘 계획 9개를 한꺼번에 재개하면 모두 동시에 돌 뻔함). 사람 판단 대기(isParked) run은 막지 않는다.
+  // 시작 잠금 안에서 확인하고 진행 중 라벨로 바꿔, 같은 순간 온 다른 재개·시작이 이 run을 진행 중으로 본다.
+  if (SW().auto && st?.status === "blocked") {
+    const lock = createLock(gh(), "start", { owner: `${process.env.GITHUB_RUN_ID ?? "local"}:${run.n}`, staleMin: 5 });
+    if (!(await lock.acquire({ waitMs: 60_000 }))) return deferStart(run, null, "재개");
+    try {
+      // 잠금 전에 읽은 run은 낡았을 수 있다: 같은 대기 run을 다른 run의 끝남·순찰·orch:go가 동시에 재개하려 할 수 있다
+      // (서로 다른 concurrency 그룹). 잠금 안에서 다시 읽어, 그 사이 다른 실행이 이미 재개했으면(중단 라벨이 빠짐·상태가 바뀜) 그만둔다.
+      const fresh = await loadRun(run.n);
+      const names = (fresh?.issue.labels ?? []).map((l) => l.name ?? l);
+      if (!fresh || fresh.issue.state !== "open" || fresh.state?.status !== "blocked" || !names.includes(C.LABELS.blocked) ||
+          (fresh.state?.updatedAt ?? null) !== (run.state?.updatedAt ?? null)) {
+        log(`resume #${run.n}: skipped — already resumed or closed by another run`);
+        return;
+      }
+      run = fresh;
+      st = liveState(fresh.state);
+      const busy = await activeRuns(run.n);
+      if (busy.length) return await deferStart(run, busy, "재개");
+      await setLabels(run.n, [C.LABELS.run], [C.LABELS.blocked, C.LABELS.wait]);
+    } finally {
+      await lock.release();
+    }
+  }
+
+  // Resume from blocked
+  if (st?.status === "blocked" && st.blockKind === "final") {
+    // A low-risk run that only stopped on a main conflict goes back to the automatic path once the conflict is gone.
+    // 자동 모드(ORCH_AUTO)면 위험도와 상관없이 자동 반영 경로로(소유자가 최종 승인을 맡김, 2026-11-24·12-03 결정).
+    // 2.81.1: 자동 모드면 이유(충돌·CI 실패 등)와 상관없이 바로 자동 경로로. 전에는 충돌이 아니면 '사용자 반영 대기'로 갔다가
+    // 순찰(R9 autoFinal)이 다시 자동으로 돌려 5~89분을 헛기다렸다(12-04~12-11 ai-teaching·Quant 7번, Quant #363 두 번).
+    const conflict = /충돌/.test(st.reason ?? "");
+    const auto = SW().auto || (conflict && st.risk === "low" && run.plan.auto_merge !== false);
+    await save(run, { status: auto ? "finalizing" : "awaiting_merge", reason: null, ...pinNow() },
+      auto ? (conflict ? `▶️ 충돌이 풀려 자동 반영 경로로 돌아갑니다. 최종 PR #${st.finalPr}의 CI가 통과하면 반영합니다.`
+        : `▶️ 자동 모드라 자동 반영 경로로 돌아갑니다. 최종 PR #${st.finalPr}의 CI가 통과하면 반영합니다.`)
+        : `▶️ 자동 반영을 멈추고 사용자 반영 대기로 바꿨습니다. 최종 PR #${st.finalPr}을 확인해 주세요.`);
+    await setLabels(run.n, [C.LABELS.run], [C.LABELS.blocked]);
+    if (auto) await watchOne(run.n);
+    return;
+  }
+  if (st?.status === "blocked" && isLaneRun(st)) return resumeLanes(run);
+  if (st?.status === "blocked") {
+    const pr = st.pr ? await gh().get(`/pulls/${st.pr}`, { allow404: true }) : null;
+    if (st.blockKind === "review" && pr?.state === "open" && st.finalPr === pr.number) {
+      // 2.15.0: 최종 PR 재검수(Claude 전용)가 멈춘 경우는 rechecking으로 되돌리고(reviewing으로 돌리면 evaluateFinal이
+      // 재검수로 넘기지 않아 다시 멈춘다), 요청은 비운 채 evaluateRecheck에 맡긴다. 그래야 일시정지·작업 시간대·Opus OFF·
+      // Claude 한도 관문을 거쳐, 허용될 때만 새 재검수를 요청한다.
+      await save(run, { status: "rechecking", reason: null, claudeReviewFor: null, claudeRetried: [], ...pinNow() },
+        `▶️ 재개: 최종 PR #${pr.number}의 Claude 재검수를 다시 진행합니다.`);
+      await setLabels(run.n, [C.LABELS.run], [C.LABELS.blocked]);
+      return evaluateRecheck(await loadRun(run.n), pr);
+    } else if (st.blockKind === "review" && pr?.state === "open") {
+      await save(run, { status: "reviewing", reason: null, reviewRequestedAt: now(), nudged: [], claudeReviewFor: null, codexReviewFor: null, codexFallbackFor: null, claudeRetried: [], ...pinNow() },
+        `▶️ 재개: PR #${pr.number} 재검증을 요청했습니다.`);
+      await setLabels(run.n, [C.LABELS.run], [C.LABELS.blocked]);
+      await evaluatePR(pr.number);
+      return;
+    } else {
+      if (pr?.state === "open") {
+        await gh().post(`/issues/${pr.number}/comments`, { body: `${C.LOG_MARK}\n재개로 이 스텝을 처음부터 다시 구현하므로 PR을 닫습니다.` });
+        await gh().patch(`/pulls/${pr.number}`, { state: "closed" });
+      }
+      await save(run, { status: "implementing", attempt: (st.attempt ?? 1) + 1, retries: 0, pr: null, reason: null, requestedAt: now(), redispatchedAt: null, ...pinNow() },
+        `▶️ 재개: Step ${st.step}을 새로 구현합니다 (시도 ${(st.attempt ?? 1) + 1}).`);
+      await dispatchWork(run, "implement");
+    }
+    await setLabels(run.n, [C.LABELS.run], [C.LABELS.blocked]);
+    return;
+  }
+
+  // 2.15.0: 자동 모드에서 선행(after) 지정이 없는 새 계획은 저장소에 하나씩 — 진행 중인 run이 있으면 기다린다.
+  // 두 시작이 동시에 '없음'을 읽지 않게 저장소 단위 시작 잠금 안에서 다시 조회하고 상태를 저장한다.
+  if (SW().auto && !run.plan.after?.length) {
+    const lock = createLock(gh(), "start", { owner: `${process.env.GITHUB_RUN_ID ?? "local"}:${run.n}`, staleMin: 5 });
+    if (!(await lock.acquire({ waitMs: 60_000 }))) return deferStart(run, null);
+    try {
+      // 잠금을 얻기 전에 읽은 run은 낡았을 수 있다(동시에 돈 watchdog 둘이 같은 대기 계획을 읽는 경우).
+      // 잠금 안에서 다시 읽어, 그 사이 다른 실행이 이미 시작했거나(상태가 바뀜) 계획이 닫혔으면 시작하지 않는다.
+      const fresh = await loadRun(run.n);
+      if (!fresh || fresh.issue.state !== "open" || (fresh.state?.updatedAt ?? null) !== (run.state?.updatedAt ?? null)) {
+        log(`start #${run.n}: skipped — already started or closed by another run`);
+        return;
+      }
+      const busy = await activeRuns(run.n);
+      if (busy.length) return await deferStart(fresh, busy);
+      return await freshStart(fresh);
+    } finally {
+      await lock.release();
+    }
+  }
+  return freshStart(run);
+}
+
+/** 진행 중이거나 막 중단된(사람 판단 대기 전) 다른 run. 사람 판단 대기(isParked) run은 막지 않는다. */
+async function activeRuns(exclude) {
+  const out = [];
+  for (const label of [C.LABELS.run, C.LABELS.blocked]) {
+    const list = await gh().all(`/issues?labels=${encodeURIComponent(label)}&state=open`);
+    for (const i of list) if (!i.pull_request && i.number !== exclude && !C.isParked(i) && !isWaiting(i) && !out.includes(i.number)) out.push(i.number);
+  }
+  return out;
+}
+
+async function deferStart(run, busy, verb = "시작") {
+  await setLabels(run.n, [C.LABELS.wait], []);
+  await comment(run.n, busy?.length
+    ? `⏸ 자동 모드: 진행 중인 계획 ${busy.map((x) => `#${x}`).join(", ")}이 끝나면 ${verb}합니다 (한 저장소에서 계획은 하나씩 진행).`
+    : `⏸ 다른 계획이 막 시작되는 중이라 잠시 기다립니다. 순찰 때 다시 ${verb}을 시도합니다.`);
+}
+
+/** 차례를 기다리는(orch:wait) run — 재개를 기다리는 멈춘 run도 진행 중이 아니다(2.23.5). */
+const isWaiting = (i) => (i.labels ?? []).some((l) => (l.name ?? l) === C.LABELS.wait);
+
+async function freshStart(run) {
+  const main = await gh().get("/git/ref/heads/main");
+  try {
+    await gh().post("/git/refs", { ref: `refs/heads/${C.runBranch(run.n)}`, sha: main.object.sha });
+  } catch (e) {
+    if (e.status !== 422) throw e; // already exists -> reuse
+  }
+  // 2.23.0 (S7): 동시 실행은 시작 때 정하고 run에 저장한다(중간에 ORCH_PARALLEL을 바꿔도 이 run의 방식은 그대로).
+  const cap = C.parallelCap(env);
+  const parallel = C.parallelPlan(run.plan, cap);
+  await save(
+    run,
+    { v: 1, status: "implementing", step: 1, attempt: 1, retries: 0, pr: null, finalPr: null, passed: {}, stepInfo: {}, startedAt: now(), requestedAt: now(), reason: null, engineSha: engineSha(),
+      parallel: parallel ? cap : null, lanes: parallel ? {} : null },
+    parallel
+      ? `🚀 시작: ${run.plan.steps.length}개 스텝, 통합 브랜치 \`${C.runBranch(run.n)}\`. 경로가 겹치지 않는 스텝은 최대 ${cap}개까지 동시에 진행합니다.`
+      : `🚀 시작: ${run.plan.steps.length}개 스텝, 통합 브랜치 \`${C.runBranch(run.n)}\`. Step 1 구현을 Claude에게 맡겼습니다.${C.parallelWhyNot(run.plan, cap) ? `\n\n↪ 동시 실행 안 됨: ${C.parallelWhyNot(run.plan, cap)}.` : ""}`,
+  );
+  await setLabels(run.n, [C.LABELS.run], [C.LABELS.blocked, C.LABELS.done]);
+  if (parallel) return withRunLock(run.n, () => schedule(run));
+  await dispatchWork(run, "implement");
+}
+
+async function cancel(run, sender, why) {
+  if (sender && sender !== OWNER) return;
+  const st = run.state;
+  // 선행 계획을 기다리던(orch:wait, 진행 중인 run 상태 없음) 계획도 취소되게 한다(2.14.1 — 전에는 아무 일도 안 일어남).
+  // 2.15.1: 취소 상태를 남기고 기다리던 다른 계획을 깨운다. 상태가 없으면 pendingDeps()가 이 계획을 계속 '안 끝남'으로 봐
+  // after로 이 계획을 기다리던 계획이 영영 시작하지 않았다.
+  if (!liveState(st) && (run.issue.labels ?? []).some((l) => (l.name ?? l) === C.LABELS.wait)) {
+    await save(run, { status: "cancelled", reason: why }, `🚫 취소: ${why} (선행 계획을 기다리던 중이라 시작하지 않았어요)`);
+    await setLabels(run.n, [], [C.LABELS.wait, C.LABELS.go, C.LABELS.cancel]);
+    await startWaiting(run.n).catch((e) => log(`startWaiting failed: ${e.message}`));
+    return;
+  }
+  if (!st || ["cancelled", "done"].includes(st.status)) return;
+  // 동시 실행 run은 모든 레인 PR을 닫는다(2.23.0).
+  const prs = isLaneRun(st) ? Object.values(st.lanes).map((l) => l.pr).filter(Boolean) : st.pr ? [st.pr] : [];
+  for (const num of prs) {
+    const pr = await gh().get(`/pulls/${num}`, { allow404: true });
+    if (pr?.state === "open") await gh().patch(`/pulls/${pr.number}`, { state: "closed" });
+  }
+  await save(run, { status: "cancelled", reason: why }, `🚫 취소: ${why}`);
+  // 2.23.5: 재개 차례를 기다리던(orch:wait) 멈춘 run도 대기열에서 뺀다.
+  await setLabels(run.n, [], [C.LABELS.run, C.LABELS.go, C.LABELS.cancel, C.LABELS.wait]);
+  await startWaiting(run.n).catch((e) => log(`startWaiting failed: ${e.message}`));
+}
+
+// ---------------------------------------------------------------- review evaluation
+
+async function evaluatePR(prNumber, { reviewRunFailed = false, reviewRunAt = null } = {}) {
+  const pr = await gh().get(`/pulls/${prNumber}`, { allow404: true });
+  if (!pr || pr.user.login !== OWNER) return;
+  if (pr.state !== "open") return recoverClosedStepPR(pr);
+  const link = C.parsePrMarker(pr.body);
+  if (!link) {
+    const finalOf = C.parseFinalMarker(pr.body);
+    return finalOf ? evaluateFinal(pr, finalOf, { reviewRunFailed, reviewRunAt }) : undefined;
+  }
+  const run = stepView(await loadRun(link.issue), link.step);
+  const st = run?.state;
+  if (!run?.plan || !st || st.status !== "reviewing" || st.pr !== pr.number || st.step !== link.step) {
+    log(`PR #${prNumber}: not the active review (state=${st?.status} pr=${st?.pr})`);
+    return;
+  }
+  // 2.23.0: 동시 실행 레인 PR이 먼저 합쳐진 다른 스텝과 겹치면(GitHub는 충돌 PR에 CI를 돌리지 않음) 다시 구현한다.
+  if (run.lane != null && pr.mergeable === false) return redoConflict(run, pr, "run 브랜치와 충돌");
+  const comments = await gh().all(`/issues/${pr.number}/comments`);
+  const codex = C.codexVerdict(comments, pr.head.sha);
+  const ci = C.ciVerdict(await ro().all(`/commits/${pr.head.sha}/check-runs`), SELF_CHECKS);
+
+  // Codex OFF, or the direct Codex review gave no verdict for this head -> independent Claude (Opus) review.
+  // 2.17.0: the Codex app's own failure (e.g. its code-review usage limit) no longer forces Claude: the engine runs
+  // Codex directly; only when that direct review fails too (codexFallbackFor) does Claude take over.
+  const sw = SW();
+  // 2.18.1: a recorded Codex usage limit sends every review straight to Claude until it lifts (no 1-3 min try per step).
+  // 2.36.0: the repo memo (another plan hit the limit) counts too, so a new plan does not try Codex first.
+  const memo = await repoCodexMemo();
+  const stL = C.withRepoLimit(st, memo.until, Date.now(), memo.why);
+  // 2.93.2: 직접 Codex가 못 도는 것을 이미 안다 — Secret CODEX_AUTH_KEY가 없다고 호출 파일이 알려 줌(ORCH_HAS_CODEX_KEY=no) 또는 '로그인 없음' 메모.
+  // 빈 값(예전 호출 파일 = 모름)은 지금처럼 Codex 먼저. 이것은 엔진의 직접 Codex 실행만 막고, 별도 GitHub Codex 앱의 검수는 막지 않는다.
+  //  - Claude(Opus)가 대신 검수할 수 있으면 처음부터 Claude(스텝마다 직접 Codex를 불러 실패하던 약 1분을 아낌).
+  //  - 못 하면(Opus OFF 또는 Claude 한도) 직접 Codex를 부르지 않고 Codex 앱 판정만 쓴다: 있으면 그대로, 없으면 기다림
+  //    (PR #585 지적: 전에는 route가 null이 되어 앱 PASS·FAIL을 두고 '검수할 AI 없음'으로 멈췄다).
+  const head0 = pr.head.sha;
+  const codexDown = env.ORCH_HAS_CODEX_KEY === "no" || (C.codexLimited(stL) && stL.codexLimitWhy === "login");
+  const claudeCan = sw.opus && !C.claudeLimited(st);
+  const appOnly = sw.codex && codexDown && !claudeCan && st.impl !== "codex";
+  const noCodexKey = env.ORCH_HAS_CODEX_KEY === "no";
+  let route = appOnly ? "codex" : C.reviewRoute(sw, st.codexFallbackFor === head0 || C.codexLimited(stL) || noCodexKey);
+  // Codex wrote this step: Claude reviews it when Claude is available (independent reviewer); while Claude is
+  // usage-limited the Codex review app (a separate session) reviews it so the night does not stop.
+  if (st.impl === "codex" && sw.opus && !C.claudeLimited(st)) route = "claude";
+  if (!route) {
+    await holdWork(run, "review", "검수할 수 있는 AI가 없음 (Codex OFF 또는 사용 불가 + Opus OFF)");
+    return { run, pr, codex, fallback: true, held: true };
+  }
+  // Release a review hold once a reviewer is available and nothing new needs dispatching.
+  if (st.held?.mode === "review" && (route === "codex" ? st.codexReviewFor === pr.head.sha : st.claudeReviewFor === pr.head.sha)) await releaseHold(run);
+  let review = codex;
+  if (appOnly) {
+    // 앱 판정만: pass/fail이면 아래 decide로, 진행 중·없음이면 기다린다(decide가 wait). 앱은 PR을 열 때만 스스로 검수하므로
+    // 이 head에 앱 판정이 없으면 '@codex review'를 head마다 한 번 남겨 부른다.
+    if (codex.result === "none" && st.appAskedFor !== head0) {
+      await gh().post(`/issues/${pr.number}/comments`, { body: `@codex review\n\n<!-- orch-app-review-req:v1 ${head0} -->` });
+      await save(run, { appAskedFor: head0 }, `🔍 직접 Codex 검수는 로그인이 없어 돌 수 없고 Claude도 검수할 수 없어, Codex 앱에 검수를 요청했습니다 (PR #${pr.number}).`);
+    }
+    log(`PR #${pr.number}: direct Codex unavailable and Claude cannot review -> Codex app verdict only (${codex.result})`);
+  } else if (route === "codex" && codex.result !== "pass" && codex.result !== "fail") {
+    // The Codex app may still review on its own (e.g. when the PR opens): its verdict for this head counts if it
+    // comes first. Otherwise the direct Codex review decides.
+    const head = pr.head.sha;
+    const dv = codexDirectFor(st, comments, head);
+    const failed = dv.result === "error" || (dv.result === "none" && reviewRunFailed && st.codexReviewFor === head && !staleFailure(st, reviewRunAt));
+    if (failed) {
+      // 2.93.2: 한도(풀리는 시각)뿐 아니라 '로그인 없음'도 기억한다 — TIMERS.codexNoLoginMin 동안 바로 Claude, 그 뒤 다시 Codex 시도.
+      // 전에는 로그인이 없는 저장소(시험장 #216)가 스텝마다 Codex를 먼저 불러 실패하고 넘어가 스텝당 약 1분을 버렸다.
+      const limit = C.validLimitUntil(dv.limitUntil);
+      const noLogin = !limit && dv.result === "error" && C.codexLoginMissing(dv.summary);
+      const lim = limit ?? (noLogin ? new Date(Date.now() + R.TIMERS.codexNoLoginMin * 60000).toISOString() : null);
+      const why = noLogin ? "login" : "limit";
+      await rememberCodexLimit(lim, why);
+      await save(run, { codexFallbackFor: head, ...(lim ? { codexLimitedUntil: lim, codexLimitWhy: noLogin ? "login" : null } : {}) },
+        `⚠️ Codex 직접 검수가 판정을 내지 못했습니다(${dv.summary ? C.oneLine(dv.summary, 160) : "실행 실패"}). Claude(Opus) 검수로 넘깁니다.`
+        + (lim ? (noLogin ? ` Codex 로그인이 없어 ${C.kst(lim)}까지 이 저장소의 검수는 Codex를 건너뛰고 바로 Claude가 합니다(그 뒤 다시 Codex를 시도).`
+          : ` Codex 사용량 한도라 ${C.kst(lim)}까지 이 저장소의 검수는 Codex를 건너뛰고 바로 Claude가 합니다.`) : ""));
+      return evaluatePR(prNumber);
+    }
+    if (dv.result === "none") {
+      if (st.codexReviewFor !== head && await requestDirectCodex(run, pr, sw)) return { run, pr, codex: dv, fallback: false, held: true };
+      return { run, pr, codex: dv, fallback: false };
+    }
+    review = dv;
+    // 2.93.2: 직접 Codex가 PASS를 먼저 냈어도 Codex 앱 검수가 이 head에서 도는 중이면 그 판정을 잠깐(상한) 기다린다 —
+    // 앱 지적이 나중에 오면 아래 갈래(앱 FAIL)가 수정 라운드로 보낸다. 최종 PR #222와 같은 경쟁을 스텝 PR에서도 막는다.
+    if (dv.result === "pass") {
+      const app = C.codexAppRunning({ comments, head, reactions: await prReactions(pr.number) });
+      if (app.wait) {
+        log(`PR #${pr.number}: direct Codex passed ${head.slice(0, 7)}; waiting for the running Codex app review (${app.why}, since ${app.since})`);
+        return { run, pr, codex: dv, fallback: false };
+      }
+    }
+  } else if (route === "codex" && (st.codexReviewFor === pr.head.sha || (codex.result === "pass" && (st.nudged ?? []).includes(pr.head.sha)))) {
+    // 2.93.0: 엔진이 이 head에 Codex 직접 검수를 요청했으면 그 판정도 본다. 전에는 Codex 앱이 '지적 없음'을 먼저 내면
+    // 직접 검수의 FAIL(실제 지적)을 버리고 합쳤다(Quant #487·#482, ai-teaching #297, 대시보드 #180·#169).
+    // 둘 중 하나라도 FAIL이면 수정 라운드. 직접 검수가 아직이면 기다린다 — 40분 무응답이면 순찰 R3이 한 번 더 요청하고,
+    // 그 뒤에도 40분 없으면 앱 판정대로.
+    // 직접 검수가 판정 없이 실패(ERROR·실행 실패)하면 앱 PASS는 지금처럼 통과.
+    // 순찰 R3은 40분 무응답이면 codexReviewFor를 지우고 다시 부른다. 앱 PASS가 있어도 그 두 번째 요청을 실제로 보내고 기다린다(PR #583 Codex 지적).
+    const head = pr.head.sha;
+    if (st.codexReviewFor !== head) {
+      const held = await requestDirectCodex(run, pr, sw);
+      return { run, pr, codex: { result: "none", source: "codex", direct: true }, fallback: false, ...(held ? { held: true } : {}) };
+    }
+    const dv = codexDirectFor(st, comments, head);
+    // 그 두 번째 요청 뒤에도 codexSilentMin 동안 없으면 더 기다리지 않는다(R4 120분 중단으로 가지 않게).
+    const silent = (st.nudged ?? []).includes(head) && R.minutesSince(st.reviewRequestedAt) > R.TIMERS.codexSilentMin;
+    const ranOut = dv.result === "error" || silent || (dv.result === "none" && reviewRunFailed && !staleFailure(st, reviewRunAt));
+    if (dv.result === "fail") review = dv;
+    else if (codex.result === "pass" && dv.result === "none" && !ranOut) {
+      log(`PR #${pr.number}: Codex app passed ${head.slice(0, 7)}; waiting for the direct Codex review of the same head`);
+      return { run, pr, codex: dv, fallback: false };
+    }
+  }
+  if (route === "claude") {
+    const why = st.impl === "codex" ? "Codex가 구현한 스텝이라 독립 검수를 위해" : st.codexFallbackFor === pr.head.sha ? "Codex 직접 검수가 판정을 내지 못해"
+      : C.codexLimited(stL) ? (stL.codexLimitWhy === "login" ? `Codex 로그인이 없어(${C.kst(stL.codexLimitedUntil)}까지 Codex를 건너뜀)라` : `Codex 사용량 한도(${C.kst(stL.codexLimitedUntil)}까지)라`)
+      : sw.codex && noCodexKey ? "Codex 로그인 열쇠(Secret CODEX_AUTH_KEY)가 없어" : "Codex가 OFF라";
+    const cr = claudeVerdictFor(st, comments, pr.head.sha);
+    log(`PR #${pr.number}: codex=${sw.codex ? codex.result : "off"} -> claude review ${cr.result}`);
+    if (cr.result === "none") {
+      if (reviewRunFailed && st.claudeReviewFor === pr.head.sha && !staleFailure(st, reviewRunAt)) {
+        if (await retryClaudeReview(run, pr, "step")) return { run, pr, codex, fallback: true };
+        return block(run, "Claude 대체 검수 워크플로가 판정 없이 실패했습니다.", pr.html_url, "review");
+      }
+      if (st.claudeReviewFor !== pr.head.sha) {
+        const gate = C.gateReason(sw);
+        if (gate) {
+          await holdWork(run, "review", gate);
+          return { run, pr, codex, fallback: true, held: true };
+        }
+        await releaseHold(run);
+        const at = now();
+        await ro().post("/actions/workflows/claude-review.yml/dispatches", {
+          ref: "main",
+          inputs: { issue: String(run.n), pr: String(pr.number), sha: pr.head.sha, ...pinInputs(run) },
+        });
+        await save(run, { claudeReviewFor: pr.head.sha, reviewRequestedAt: at },
+          `🔁 ${why} Claude(Opus) 대체 검수를 요청했습니다 (PR #${pr.number}).`);
+      }
+      return { run, pr, codex, fallback: true };
+    }
+    if (cr.result === "error") {
+      if (await retryClaudeReview(run, pr, "step")) return { run, pr, codex, fallback: true };
+      return block(run, "Claude 대체 검수가 판정을 내지 못했습니다.", cr.url ?? pr.html_url, "review");
+    }
+    review = cr;
+    // 2.93.2: Claude가 검수한 스텝도 Codex 앱(별도 세션, 엔진 Codex와 무관하게 PR을 본다)의 이 head 판정을 같이 본다.
+    // 시험장 #219: 직접 Codex가 '로그인 없음'이라 Claude가 PASS를 줬는데, 같은 커밋의 앱 P2 지적(미해결)을 두고 합쳐졌다.
+    // 앱의 미해결 지적은 FAIL로 세고(수정 지시에 앱 인라인 지적이 들어감), 앱 검수가 이 head에서 도는 중이면 잠깐(상한) 기다린다.
+    if (sw.codex && cr.result === "pass") {
+      if (codex.result === "fail") {
+        log(`PR #${pr.number}: Claude passed ${pr.head.sha.slice(0, 7)} but the Codex app left unresolved findings on it -> fix round`);
+        review = { ...codex, source: "codex" };
+      } else {
+        const app = C.codexAppRunning({ comments, head: pr.head.sha, reactions: await prReactions(pr.number) });
+        if (app.wait) {
+          log(`PR #${pr.number}: Claude passed ${pr.head.sha.slice(0, 7)}; waiting for the running Codex app review (${app.why}, since ${app.since})`);
+          return { run, pr, codex, fallback: true };
+        }
+        if (app.ranOut) log(`PR #${pr.number}: Codex app review still running after ${R.TIMERS.codexAppWaitMin} min (${app.why}); going on with the Claude verdict`);
+      }
+    }
+  }
+
+  const d = C.decide(review, ci, { requireCi: env.REQUIRE_CI !== "false" });
+  log(`PR #${pr.number} head ${pr.head.sha.slice(0, 7)}: review=${review.source ?? "codex"}:${review.result} ci=${ci.result} -> ${d.action}`);
+
+  if (d.action === "wait") return { run, pr, codex: review.source === "codex" ? review : codex, fallback: review.source === "claude" };
+  if (d.action === "block") return block(run, d.reason, codex.url ?? pr.html_url, "review");
+  if (d.action === "pass") return onPass(run, pr, review.source === "claude" ? "claude" : "codex");
+  return onFail(run, pr, d.reason);
+}
+
+/**
+ * A step PR that is no longer open while the run still waits on it (2.14.0). Seen when the merge landed but saving the
+ * next state failed (GitHub 500 on PATCH /issues — Quant-Auto-Trade #213 sat for 5 days). Merged → finish the pass
+ * (onPass tolerates the already-merged PR); closed without merge → block so a person or the PM sees it.
+ * Only after TIMERS.recoverMergedMin (R14): a normal onPass merges and then saves within seconds, and the watchdog runs in its own
+ * concurrency group — acting on a fresh merge would pass the step twice and dispatch the next step twice (2.14.0).
+ */
+async function recoverClosedStepPR(pr) {
+  const link = C.parsePrMarker(pr.body);
+  if (!link) return;
+  const run = stepView(await loadRun(link.issue), link.step);
+  const st = run?.state;
+  if (!run?.plan || !st || st.status !== "reviewing" || st.pr !== pr.number || st.step !== link.step) return;
+  if (pr.merged_at) {
+    if (!R.recoverMergedDue(pr.merged_at)) return log(`PR #${pr.number} merged just now; leaving it to the event run`);
+    log(`PR #${pr.number} already merged but run #${run.n} still reviewing it -> finishing the pass`);
+    return onPass(run, pr, st.claudeReviewFor === pr.head.sha ? "claude" : "codex");
+  }
+  return block(run, `검수 중인 스텝 PR #${pr.number}이 합쳐지지 않고 닫혔습니다.`, pr.html_url, "review");
+}
+
+const REVIEWER_TEXT = { codex: "Codex 지적 없음", claude: "Claude(Opus) 대체 검수 PASS" };
+const REVIEWER_SHORT = { codex: "Codex", claude: "Claude Opus (대체)" };
+const reviewerCell = (info) => (info.provisional ? "Codex (임시) → Claude 재검수" : REVIEWER_SHORT[info.reviewer] ?? "-");
+
+async function onPass(run, pr, reviewer = "codex") {
+  const reviewNote = REVIEWER_TEXT[reviewer];
+  const st = run.state;
+  const step = run.plan.steps.find((s) => s.id === st.step);
+  if (pr.merged_at) log(`PR #${pr.number} was already merged; recording the pass`);
+  else try {
+    await gh().put(`/pulls/${pr.number}/merge`, {
+      merge_method: "squash",
+      sha: pr.head.sha, // refuse if the head moved since we judged it
+      commit_title: `[run #${run.n}] Step ${step.id}: ${step.title} (#${pr.number})`,
+    });
+  } catch (e) {
+    const again = await gh().get(`/pulls/${pr.number}`);
+    const fresh = (await loadRun(run.n)).state;
+    const handled = run.lane != null ? !fresh?.lanes?.[run.lane] : fresh?.step !== st.step;
+    if (again.merged_at && handled) return log(`PR #${pr.number} already merged and handled`);
+    if (!again.merged_at) {
+      // 2.23.0: 동시 실행 레인은 먼저 합쳐진 다른 스텝과 겹치면(405 / mergeable=false) 한 번 다시 구현한다.
+      if (run.lane != null && (e.status === 405 || again.mergeable === false)) return redoConflict(run, pr, `합치기 거절 ${e.status}`);
+      return block(run, `스텝 PR 합치기 실패 (${e.status}): ${C.oneLine(e.message, 200)}`, pr.html_url, "work");
+    }
+    log(`PR #${pr.number} merged by a concurrent run; continuing`);
+  }
+  const passed = { ...(st.passed ?? {}), [step.id]: pr.number };
+  // Codex built it and Codex reviewed it (Claude was limited): pass provisionally; Claude re-checks before main.
+  const provisional = st.impl === "codex" && reviewer === "codex";
+  const stepInfo = { ...(st.stepInfo ?? {}), [step.id]: { reviewer, retries: st.retries ?? 0, ...(st.impl ? { impl: st.impl } : {}), ...(provisional ? { provisional: true } : {}) } };
+  const total = run.plan.steps.length;
+
+  if (run.lane != null) {
+    return passLane(run, pr, step.id, stepInfo[step.id],
+      `✅ Step ${step.id} ${provisional ? "임시 통과" : "통과"} (#${pr.number}, ${reviewNote} + CI 통과${provisional ? ", Codex 구현·검수라 최종 반영 전 Claude 재검수" : ""})`);
+  }
+
+  if (step.id < total) {
+    await save(run, { status: "implementing", step: step.id + 1, attempt: 1, retries: 0, pr: null, passed, stepInfo, impl: null, requestedAt: now(), redispatchedAt: null },
+      `✅ Step ${step.id} ${provisional ? "임시 통과" : "통과"} (#${pr.number}, ${reviewNote} + CI 통과${provisional ? ", Codex 구현·검수라 최종 반영 전 Claude 재검수" : ""}) → Step ${step.id + 1} 구현 시작`);
+    await dispatchWork(run, "implement");
+    return;
+  }
+
+  run.state = { ...st, passed, stepInfo };
+  return openFinal(run);
+}
+
+async function readPackageJson(ref) {
+  const f = await gh().get(`/contents/package.json?ref=${encodeURIComponent(ref)}`, { allow404: true });
+  if (!f?.content) return null;
+  try {
+    return JSON.parse(Buffer.from(f.content, "base64").toString("utf8"));
+  } catch {
+    return { __unparseable: true };
+  }
+}
+
+async function openFinal(run) {
+  const st = run.state;
+  const plan = run.plan;
+  const branch = C.runBranch(run.n);
+  const cmp = await gh().get(`/compare/main...${encodeURIComponent(branch)}`);
+  const files = cmp.files ?? [];
+  const deps = files.some((f) => f.filename === "package.json")
+    ? C.depDiff(await readPackageJson("main"), await readPackageJson(branch))
+    : [];
+  const risk = C.classifyRisk(files, deps);
+  // Auto mode (ORCH_AUTO): the owner delegated final approval, so every final PR merges itself after CI.
+  const auto = SW().auto;
+  const autoMerge = auto || (plan.auto_merge !== false && risk.level === "low");
+
+  const steps = [];
+  for (const s of plan.steps) {
+    const prNum = st.passed?.[s.id];
+    const prObj = prNum ? await gh().get(`/pulls/${prNum}`, { allow404: true }) : null;
+    let { summary, unmet } = C.extractSummary(prObj?.body);
+    if (!summary && prNum) {
+      const prFiles = await gh().get(`/pulls/${prNum}/files?per_page=100`, { allow404: true });
+      summary = C.filesSummary(prFiles);
+    }
+    const info = st.stepInfo?.[s.id] ?? {};
+    const usedModel = C.pickModel(plan, s.id, info.retries ?? 0).model;
+    steps.push({ id: s.id, title: s.title, pr: prNum, summary, unmet, model: usedModel, ecc: C.eccCell(prObj?.body), reviewer: reviewerCell(info), retries: info.retries ?? 0 });
+  }
+
+  const final = await gh().post("/pulls", {
+    title: `[orch] ${plan.goal}`,
+    head: branch,
+    base: "main",
+    body: C.finalReport({ n: run.n, plan, steps, risk, autoMerge }),
+  });
+
+  const recheck = plan.steps.filter((s) => st.stepInfo?.[s.id]?.provisional).map((s) => s.id);
+  if (recheck.length) {
+    await save(run, { status: "rechecking", pr: final.number, finalPr: final.number, risk: risk.level, riskReasons: risk.reasons, autoMerge, recheck, retries: 0, impl: null, claudeReviewFor: null },
+      `🔎 전체 ${plan.steps.length}개 스텝 통과. Step ${recheck.join(", ")}은 Codex가 만들고 검수한 임시 통과라, 최종 PR #${final.number}을 반영하기 전에 Claude(Opus)가 다시 검수합니다.`);
+    return evaluateRecheck(await loadRun(run.n), final);
+  }
+  return afterFinal(run, final, { autoMerge, risk, auto });
+}
+
+/** Final PR is open and needs no more review: auto-merge path or owner approval. */
+async function afterFinal(run, final, { autoMerge, risk, auto = SW().auto }) {
+  const plan = run.plan;
+  if (autoMerge) {
+    const why = auto && (risk.level !== "low" || plan.auto_merge === false)
+      ? `자동 모드 → 확인 필요 항목(${risk.reasons.map((r) => r.reason).join(", ") || "auto_merge: false"})도 완공 보고서에 남기고 자동 반영`
+      : "위험 낮음";
+    await save(run, { status: "finalizing", pr: null, finalPr: final.number, risk: risk.level },
+      `🎉 전체 ${plan.steps.length}개 스텝 통과. ${why} → 최종 PR #${final.number}의 CI가 통과하면 자동 반영합니다.`);
+    return;
+  }
+  const why = risk.reasons.length ? risk.reasons.map((r) => r.reason).join(", ") : "auto_merge: false";
+  await save(run, { status: "awaiting_merge", pr: null, finalPr: final.number, risk: risk.level },
+    `🟡 전체 ${plan.steps.length}개 스텝 통과. **확인 필요** (${why}) → 최종 PR #${final.number}의 완공 보고서를 보고 반영해 주세요 (PR의 Merge 버튼).`);
+}
+
+/**
+ * Claude re-check of provisional (Codex-built + Codex-reviewed) steps on the final PR. Waits while Claude is still
+ * usage-limited; FAIL goes through the normal fix loop on the run branch (max_retries), PASS continues to merge.
+ */
+async function evaluateRecheck(run, pr, { reviewRunFailed = false, reviewRunAt = null } = {}) {
+  const st = run.state;
+  const sw = SW();
+  if (C.claudeLimited(st)) {
+    if (!st.held?.until) {
+      await save(run, { held: { mode: "recheck", reason: "Claude 사용량 한도", since: now(), until: st.claudeLimitedUntil } },
+        `⏸️ Claude 재검수 대기: ${C.kst(st.claudeLimitedUntil)}에 Claude 한도가 풀리면 다음 순찰이 재검수합니다.`);
+    }
+    return;
+  }
+  const gate = C.gateReason(sw) ?? (sw.opus ? null : "Opus OFF (재검수는 Claude Opus가 함)");
+  if (gate) return holdWork(run, "recheck", gate);
+  await releaseHold(run);
+  const head = pr.head.sha;
+  const cr = claudeVerdictFor(st, await gh().all(`/issues/${pr.number}/comments`), head);
+  if (cr.result === "none") {
+    if (reviewRunFailed && st.claudeReviewFor === head && !staleFailure(st, reviewRunAt)) {
+      if (await retryClaudeReview(run, pr, "recheck")) return;
+      return block(run, "Claude 재검수 워크플로가 판정 없이 실패했습니다.", pr.html_url, "review");
+    }
+    if (st.claudeReviewFor !== head) {
+      const at = now();
+      await ro().post("/actions/workflows/claude-review.yml/dispatches", { ref: "main", inputs: { issue: String(run.n), pr: String(pr.number), sha: head, ...pinInputs(run) } });
+      await save(run, { claudeReviewFor: head, reviewRequestedAt: at }, `🔁 Claude(Opus) 재검수를 요청했습니다 (최종 PR #${pr.number}).`);
+    }
+    return;
+  }
+  if (cr.result === "error") {
+    if (await retryClaudeReview(run, pr, "recheck")) return;
+    return block(run, "Claude 재검수가 판정을 내지 못했습니다.", cr.url ?? pr.html_url, "review");
+  }
+  if (cr.result === "pass") {
+    const info = { ...(st.stepInfo ?? {}) };
+    for (const id of st.recheck ?? []) info[id] = { ...info[id], provisional: false, reviewer: "claude" };
+    await save(run, { recheck: null, stepInfo: info, pr: null, finalReviewFix: null }, `✅ Claude 재검수 PASS (Step ${(st.recheck ?? []).join(", ")}).`);
+    const fresh = await loadRun(run.n);
+    await afterFinal(fresh, pr, { autoMerge: st.autoMerge !== false, risk: { level: st.risk ?? "low", reasons: st.riskReasons ?? [] } });
+    if (st.autoMerge !== false) return evaluateFinal(await gh().get(`/pulls/${pr.number}`), run.n);
+    return;
+  }
+  const max = run.plan.max_retries;
+  if ((st.retries ?? 0) >= max) return block(run, `Claude 재검수 ${st.retries + 1}회 연속 FAIL`, pr.html_url, "review");
+  await save(run, { status: "fixing", retries: (st.retries ?? 0) + 1, fixFrom: head, requestedAt: now() },
+    `🔁 Claude 재검수 FAIL → run 브랜치에서 수정합니다 (${(st.retries ?? 0) + 1}/${max}).`);
+  await dispatchWork(run, "fix");
+}
+
+/** Final PR (run branch -> main) of a low-risk run: merge once its CI passes. */
+/**
+ * Final PR conflicts with main (another run landed first). GitHub runs no CI on a conflicted PR, so without this the
+ * run waits forever. First time for a head: ask final-sync.yml to merge main in (it auto-resolves patch-note-only
+ * conflicts). If that fails or nothing changes within 15 minutes, stop and ask the user.
+ * @returns {Promise<boolean>} true when the caller must not proceed (conflict being handled or blocked)
+ */
+async function handleFinalConflict(run, pr) {
+  const fresh = pr.mergeable === undefined ? await gh().get(`/pulls/${pr.number}`) : pr;
+  if (fresh.mergeable !== false) return false;               // true = clean; null = GitHub still computing
+  const st = run.state, head = fresh.head.sha;
+  if (st.syncFor !== head) {
+    await save(run, { syncFor: head, syncAt: now() },
+      `🔀 최종 PR #${pr.number}이 main과 충돌합니다 (그사이 다른 작업이 반영됨). main을 합쳐 자동 정리를 시도합니다.`);
+    await ro().post(`/actions/workflows/final-sync.yml/dispatches`, { ref: "main", inputs: { issue: String(run.n), pr: String(pr.number), ...pinInputs(run) } });
+    return true;
+  }
+  const comments = await ro().all(`/issues/${pr.number}/comments?per_page=100`);
+  const failed = C.finalSyncResult(comments, head);
+  if (failed?.ok === false || R.finalSyncOverdue(st.syncAt)) {
+    const fileList = failed?.files ?? [];
+    // 자동 모드: 한 head에 한 번, 보호 경로가 아닌 충돌이면 Claude가 main을 합쳐 직접 푼다(그 뒤 CI가 다시 판정).
+    // package.json·lock 충돌은 claude-work의 의존성 설치가 Claude보다 먼저 깨지므로 넘기지 않는다.
+    const manifest = fileList.some((f) => /(^|\/)(package(-lock)?\.json|npm-shrinkwrap\.json)$/.test(f));
+    if (SW().auto && fileList.length && !manifest && !C.touchesProtected(fileList).length && st.mergeFor !== head) {
+      await save(run, { status: "fixing", pr: fresh.number, mergeMain: true, mergeFor: head, mergeFrom: st.status, mergeFiles: fileList.slice(0, 30) },
+        `🤝 최종 PR #${fresh.number}의 main 충돌(${fileList.join(", ")})을 Claude에게 맡겼습니다. 양쪽 변경을 살려 합친 뒤 CI가 통과하면 반영합니다.`);
+      await dispatchWork(await loadRun(run.n), "fix");
+      return true;
+    }
+    const files = fileList.length ? ` (${fileList.join(", ")})` : "";
+    await block(run, `최종 PR이 main과 충돌해 자동 정리하지 못했습니다${files}. 충돌을 풀고 orch:go를 다시 붙여 주세요.`, fresh.html_url, "final");
+  }
+  return true;
+}
+
+async function evaluateFinal(pr, n, opts = {}) {
+  const run = await loadRun(n);
+  const st = run?.state;
+  if (st?.status === "rechecking" && st.finalPr === pr.number) return evaluateRecheck(run, pr, opts);
+  if (!st || st.status !== "finalizing" || st.finalPr !== pr.number) return;
+  if (await handleFinalConflict(run, pr)) return;
+  const ci = C.ciVerdict(await ro().all(`/commits/${pr.head.sha}/check-runs`), SELF_CHECKS);
+  log(`final PR #${pr.number}: ci=${ci.result} mergeable=${pr.mergeable}`);
+  if (ci.result === "pending" || ci.result === "none") return;
+  if (ci.result === "failure") {
+    const names = ci.failed.map((f) => f.name).join(", ");
+    // 2.70.0: 자동 모드면 사람 대신 Claude가 run 브랜치에서 고치고(main을 먼저 합침), Claude 재검수를 거쳐야 반영한다.
+    // 전에는 바로 'final' 중단이라 PM AI도 건너뛰어 사람이 올 때까지 멈췄다(Quant #363, 문서 한 줄 빠짐, 5일).
+    if (C.finalCiFixable({ auto: SW().auto, state: st, head: pr.head.sha, failed: ci.failed })) {
+      const k = (st.ciFixes ?? 0) + 1;
+      await save(run, { status: "fixing", pr: pr.number, finalPr: pr.number, ciFix: true, ciFixFor: pr.head.sha, ciFixes: k, recheck: [run.plan.steps.at(-1).id], fixFrom: pr.head.sha, requestedAt: now(), claudeReviewFor: null },
+        `🔧 최종 PR #${pr.number}의 CI가 실패했습니다(${names}). main을 합쳐 Claude에게 원인 수정을 맡겼습니다 (${k}/${C.FINAL_CI_FIX_MAX}). 고친 뒤 Claude가 다시 검수하고, 통과해야 반영합니다.`);
+      await dispatchWork(await loadRun(n), "fix");
+      return;
+    }
+    const tried = st.ciFixes ? `, 자동 수정 ${st.ciFixes}번 뒤` : "";
+    return block(run, `최종 PR CI 실패: ${names} (main과 합쳤을 때 문제${tried})`, pr.html_url, "final");
+  }
+  // 2.93.0: CI만 보고 합치지 않는다. 최종 PR의 지금 head에 Codex 앱의 미해결 지적이나 엔진 검수(Codex 직접·Claude) FAIL이 있으면
+  // 한 번은 run 브랜치에서 고치고(재검수 경로: 수정 → Claude 재검수 → 통과 뒤 여기로), 그 뒤에도 남으면 'final' 중단.
+  // 전에는 Quant #460이 화면 숫자가 틀렸다는 실제 지적(P2)을 둔 채 CI 통과만으로 합쳐졌다.
+  const finalComments = await gh().all(`/issues/${pr.number}/comments`);
+  const finding = finalReviewFinding(finalComments, pr.head.sha);
+  if (finding) {
+    if ((st.finalReviewFixes ?? 0) >= 1) {
+      return block(run, `최종 PR에 검수 지적이 남아 자동 반영하지 않았습니다 (${finding.who}, 자동 수정 1번 뒤). 지적을 보고 고친 뒤 orch:go를 다시 붙이거나 직접 반영해 주세요.`, finding.url ?? pr.html_url, "final");
+    }
+    // 지적은 앞 스텝 코드일 수 있어 run 전체를 범위로 고치고(finalReviewFix → prepare의 전용 지시), 재검수도 모든 스텝을 본다.
+    await save(run, { status: "fixing", pr: pr.number, finalPr: pr.number, finalReviewFix: true, recheck: run.plan.steps.map((x) => x.id), retries: 1, fixFrom: pr.head.sha, requestedAt: now(), claudeReviewFor: null, finalReviewFixes: 1 },
+      `🔧 최종 PR #${pr.number}에 ${finding.who}이 있어 CI가 통과했지만 반영하지 않았습니다. run 브랜치에서 Claude에게 수정을 맡겼습니다 (1/1). 고친 뒤 Claude가 다시 검수하고, 통과해야 반영합니다.`);
+    await dispatchWork(await loadRun(n), "fix");
+    return;
+  }
+  // 2.93.2: Codex 앱이 최종 head를 아직 검수하는 중이면 그 판정을 기다린다(상한 TIMERS.codexAppWaitMin, 지나면 로그를 남기고 반영).
+  // 시험장 #222: 앱 검수가 도는 중(10:42:02 표식)에 CI가 먼저 통과해 10:42:27에 합쳐졌고, 앱의 P2는 10:43:30에 왔다.
+  // 앱이 끝나면 요약 댓글을 고치고(issue_comment edited) 그 이벤트가 여기로 다시 온다. 못 오면 순찰 R10이 다시 본다.
+  const app = await finalAppRunning(pr, finalComments, st);
+  if (app.wait) {
+    log(`final PR #${pr.number}: CI passed but the Codex app review is running (${app.why}, since ${app.since}) -> waiting up to ${R.TIMERS.codexAppWaitMin} min`);
+    return;
+  }
+  if (app.ranOut) log(`final PR #${pr.number}: Codex app review not finished after ${R.TIMERS.codexAppWaitMin} min (${app.why}); merging on CI`);
+  try {
+    await gh().put(`/pulls/${pr.number}/merge`, {
+      merge_method: "merge",
+      sha: pr.head.sha,
+      commit_title: `[orch] ${run.plan.goal} (#${pr.number})`,
+    });
+  } catch (e) {
+    // 2.26.1: 같은 PR을 다른 실행이 합치는 중이면 GitHub이 405 "Merge already in progress"를 준다. 바로 막으면 ⛔ 뒤에 🏁가 오는
+    // 거짓 경보가 된다(7일 5건). 잠깐 다시 확인하고, 아직이면 막지 않고 다음 이벤트(CI 완료·순찰)가 다시 본다.
+    const busy = e.status === 405 && /already in progress/i.test(String(e.message ?? ""));
+    let again = await gh().get(`/pulls/${pr.number}`);
+    for (let i = 0; busy && !again.merged_at && i < 3; i++) {
+      await new Promise((r) => setTimeout(r, Number(env.ORCH_READ_WAIT_MS ?? 5000)));
+      again = await gh().get(`/pulls/${pr.number}`);
+    }
+    if (!again.merged_at) {
+      if (busy) { log(`final PR #${pr.number}: merge already in progress elsewhere — not blocking, next event re-checks`); return; }
+      return block(run, `최종 PR 자동 반영 실패 (${e.status}): ${C.oneLine(e.message, 200)}`, pr.html_url, "final");
+    }
+  }
+  const how = st.risk && st.risk !== "low" ? "자동 모드, CI 통과" : "위험 낮음, CI 통과";
+  await finishRun(run, `🏁 최종 PR #${pr.number}을 main에 자동 반영했습니다 (${how}). 완료!`);
+}
+
+/** 2.93.2: PR에 달린 반응(앱은 검수 중에만 👀를 단다). 읽기가 실패하면 반응 없음으로 본다(진행을 막지 않음). */
+async function prReactions(n) {
+  return ro().all(`/issues/${n}/reactions`).catch((e) => (log(`PR #${n}: reactions read failed: ${e.message}`), []));
+}
+
+/** 2.93.2: 최종 PR의 Codex 앱 검수가 도는 중인지(core.codexAppRunning). 읽기가 실패하면 그 신호는 없는 것으로 본다(반영을 막지 않음). */
+async function finalAppRunning(pr, comments, st) {
+  const reactions = await prReactions(pr.number);
+  // 앱이 이 PR에 아직 아무것도 안 남겼고 PR이 막 열렸을 때만, 이 run의 마지막 스텝 PR을 앱이 검수했는지 본다(GET 1번).
+  const fresh = R.minutesSince(pr.created_at) < R.TIMERS.codexAppWaitMin && !comments.some((c) => C.isTrustedCodex(c.user));
+  const lastStepPr = Object.values(st?.passed ?? {}).filter(Number.isFinite).at(-1);
+  const appActive = fresh && lastStepPr
+    ? (await ro().all(`/issues/${lastStepPr}/comments`).catch(() => [])).some((c) => C.isTrustedCodex(c.user) && C.parseCodexState(c.body))
+    : false;
+  return C.codexAppRunning({ comments, reactions, head: pr.head.sha, prCreatedAt: pr.created_at ?? null, appActive });
+}
+
+/** 2.93.0: 최종 PR head에 남은 검수 지적 — Codex 앱의 미해결 지적, 또는 그 head의 최신 엔진 검수(Codex 직접·Claude)가 FAIL. 없으면 null. */
+function finalReviewFinding(comments, head) {
+  const app = C.codexVerdict(comments, head);
+  if (app.result === "fail") return { who: "Codex 지적", url: app.url };
+  const eng = C.claudeReviewVerdict(comments, head);
+  if (eng.result === "fail") return { who: eng.reviewer === "codex" ? "Codex 검수 FAIL" : "Claude 검수 FAIL", url: eng.url };
+  return null;
+}
+
+async function finishRun(run, line) {
+  await save(run, { status: "done" }, line);
+  await setLabels(run.n, [C.LABELS.done], [C.LABELS.run]);
+  if (run.issue.state === "open") await gh().patch(`/issues/${run.n}`, { state: "closed", state_reason: "completed" });
+  await startWaiting(run.n).catch((e) => log(`startWaiting failed: ${e.message}`));
+  await dispatchNextPlan("run 완료");
+}
+
+/** 진행 중인 run 상태만 돌려준다. 취소·완료된 상태는 '시작 전'과 같게 본다(2.15.1). */
+const liveState = (st) => (st && !["cancelled", "done"].includes(st.status) ? st : null);
+
+/** plan.after 중 아직 끝나지 않은 Issue 번호. 닫혔거나 run이 완료·취소된 것은 끝난 것으로 본다(없는 번호도 막지 않음). */
+async function pendingDeps(after) {
+  const open = [];
+  for (const d of after ?? []) {
+    const r = await loadRun(d);
+    if (!r || r.issue.state !== "open") continue;
+    // 다시 orch:go를 받아 대기열(orch:wait)에 있는 계획은 저장된 상태가 취소·완료여도 아직 안 끝난 것으로 본다(2.15.1).
+    const queued = (r.issue.labels ?? []).some((l) => (l.name ?? l) === C.LABELS.wait);
+    if (!queued && ["done", "cancelled"].includes(r.state?.status)) continue;
+    open.push(d);
+  }
+  return open;
+}
+
+/** 방금 끝난 계획을 기다리던(orch:wait) 계획 중 선행 계획이 모두 끝난 것을 시작한다. */
+async function startWaiting(doneN) {
+  // 2.25.0: 같은 이유 반복 알림(orch:alert)이 열려 있으면 자동 모드가 쓴 계획은 시작하지 않는다 — 닫히면 다음 순찰(G1)이 시작한다.
+  // 사람이 쓴 계획·사람이 orch:go로 재개한 멈춘 run은 사람의 판단이라 그대로 둔다.
+  const alert = openAlert(await gh().get(`/issues?labels=${encodeURIComponent(ALERT_LABEL)}&state=open&per_page=10`).catch(() => []));
+  const waiting = await gh().get(`/issues?labels=${encodeURIComponent(C.LABELS.wait)}&state=open&per_page=50`).catch(() => []);
+  let serialStarted = false;
+  for (const is of [...(waiting ?? [])].sort((a, b) => a.number - b.number)) {
+    if (is.pull_request) continue;
+    const w = await loadRun(is.number);
+    const ls = w ? liveState(w.state) : null;
+    // 2.15.1: 취소된 뒤 다시 orch:go로 기다리던 계획도 시작한다. 2.23.5: 재개를 기다리던 멈춘 run도 같은 차례로 재개한다.
+    if (!w?.plan || (ls && ls.status !== "blocked")) continue;
+    if (alert && !ls && String(w.issue.body ?? "").includes(AUTO_PLAN_MARK)) { log(`startWaiting #${w.n} held: repeat alert #${alert.number} is open`); continue; }
+    if (!ls && w.plan.after?.length) {
+      if ((await pendingDeps(w.plan.after)).length) continue;
+      await comment(w.n, `▶️ 선행 계획 #${doneN}이 끝나 시작합니다.`);
+      await start(w, OWNER);
+      continue;
+    }
+    // 2.15.0: 자동 모드에서 '하나씩' 규칙으로 기다리던 계획은 가장 오래된 것 하나만, 진행 중인 run이 없을 때 시작한다.
+    if (!SW().auto || serialStarted || (await activeRuns(w.n)).length) continue;
+    serialStarted = true;
+    const verb = ls ? "재개" : "시작";
+    await comment(w.n, doneN ? `▶️ 진행 중이던 계획 #${doneN}이 끝나 ${verb}합니다.` : `▶️ 진행 중인 계획이 없어 ${verb}합니다.`);
+    await start(w, OWNER);
+  }
+}
+
+/** G6: 허브 순찰 지킴이가 돌거나 기다리는 중이 아니면 띄운다(엔진 2.26.0). */
+async function ensureKeeper() {
+  const busy = [];
+  for (const status of ["in_progress", "queued"]) busy.push(...((await ro().get(`/actions/workflows/keeper.yml/runs?status=${status}&per_page=5`))?.workflow_runs ?? []));
+  if (busy.length) return;
+  await ro().post("/actions/workflows/keeper.yml/dispatches", { ref: "main" });
+  log("patrol G6: keeper was not running — dispatched");
+}
+
+/** G7: 멈춘 자동 계획 다시 잇기(판단은 reconcile.stalePlan, 여기는 읽고 실행만). */
+async function stalePlans() {
+  const plans = (await gh().all("/issues?state=open")).filter((i) => !i.pull_request && String(i.title ?? "").startsWith("[plan]"));
+  for (const issue of plans) {
+    if (!R.stalePlanCandidate({ auto: SW().auto, issue, owner: OWNER, autoMark: AUTO_PLAN_MARK })) continue;   // 싼 판정 먼저(댓글 읽기 전) — 가장 짧은 시간 기준으로(2.82.1)
+    const comments = await gh().all(`/issues/${issue.number}/comments?per_page=100`);
+    const reviews = previousReviews(comments);
+    const last = reviews.at(-1);
+    const parsed = C.parsePlan(issue.body);
+    const plan = parsed.ok ? parsed.plan : null;
+    const a = R.stalePlan({
+      auto: SW().auto, issue, owner: OWNER, autoMark: AUTO_PLAN_MARK, reviews,
+      retries: R.staleRetries(comments, OWNER),   // G7 댓글은 소유자 토큰(gh())으로 단다
+      hash: plan ? planHash(plan) : null,
+      next: last && ["OK", "REVISE"].includes(last.verdict) ? autoNext({ review: last, round: last.round, auto: true, plan }) : null,   // 실패한 감사(ERROR)는 판정이 아님 — plan-review 실행처럼 next 없음
+      roundsLeft: reviews.length < MAX_ROUNDS && !(last && plan && reviews.length >= roundCap(plan, last.findings, last.verdict)),
+      reviseFailed: !!last && R.reviseNoted(comments, OWNER, last.round),
+    });
+    if (!a) continue;
+    const n = issue.number;
+    log(`patrol G7: #${n} ${a.act} — ${a.reason}`);
+    if (a.act === "close") {
+      await gh().post(`/issues/${n}/comments`, { body: `${R.STALE_PLAN_MARK}\n🧹 순찰(G7): 이 자동 계획을 닫습니다 — ${a.reason}. 다음 계획을 새로 씁니다(지금 코드 기준).` });
+      await gh().patch(`/issues/${n}`, { state: "closed", state_reason: "not_planned" });
+      await dispatchNextPlan("멈춘 계획 닫음");
+      continue;
+    }
+    const what = { review: "감사를 다시 부릅니다", revise: "수정(plan-revise)을 다시 부릅니다", go: "시작(`orch:go`)을 붙입니다" }[a.act];
+    await gh().post(`/issues/${n}/comments`, { body: `${R.STALE_PLAN_MARK}\n🔁 순찰(G7): ${a.reason} — ${what}.` });
+    if (a.act === "review") await ro().post("/actions/workflows/plan-review.yml/dispatches", { ref: "main", inputs: { issue: String(n) } });
+    if (a.act === "revise") await ro().post("/actions/workflows/plan-revise.yml/dispatches", { ref: "main", inputs: { issue: String(n), final: a.final ? "true" : "false" } });
+    if (a.act === "go") await gh().post(`/issues/${n}/labels`, { labels: [C.LABELS.go] });   // 소유자 토큰: 엔진은 소유자 라벨로만 시작
+  }
+}
+
+/** Auto mode: ask plan-next for the next plan (it re-checks everything itself, so extra calls are harmless). */
+async function dispatchNextPlan(why) {
+  if (!SW().auto) return;
+  try {
+    await ro().post("/actions/workflows/plan-next.yml/dispatches", { ref: "main" });
+    log(`plan-next dispatched (${why})`);
+  } catch (e) {
+    log(`plan-next dispatch failed: ${e.message}`);
+  }
+}
+
+async function onFail(run, pr, reason) {
+  const st = run.state;
+  const max = run.plan.max_retries;
+  if ((st.retries ?? 0) >= max) {
+    return block(run, `검증 ${st.retries + 1}회 연속 실패 (${reason})`, pr.html_url, "work");
+  }
+  await save(run, { status: "fixing", retries: (st.retries ?? 0) + 1, fixFrom: pr.head.sha, requestedAt: now() },
+    `🔁 Step ${st.step} 검증 실패: ${reason}. Claude에게 수정을 맡겼습니다 (${(st.retries ?? 0) + 1}/${max}).`);
+  await dispatchWork(run, "fix");
+}
+
+// ---------------------------------------------------------------- watchdog
+
+async function watchdog() {
+  const issues = await gh().all(`/issues?labels=${encodeURIComponent(C.LABELS.run)}&state=open`);
+  for (const it of issues.filter((i) => !i.pull_request)) {
+    try {
+      await watchOne(it.number);
+    } catch (e) {
+      log(`watchdog #${it.number} error: ${e.message}`);
+    }
+  }
+  // 저장소 규칙(G1·G2): 끝남 이벤트를 놓쳤거나 막힌 run이 사람 판단 대기(isParked)로 넘어가면 기다리던 계획을 시작하고,
+  // 그래도 할 일이 없으면 plan-next가 다음 계획을 정한다(놓친 디스패치·쉬는 시간 끝).
+  const active = issues.some((i) => !i.pull_request && !C.isParked(i) && !isWaiting(i));
+  const pmPrs = (await gh().all(`/issues?labels=${encodeURIComponent("orch:pm")}&state=open`)).filter((i) => i.pull_request).length;
+  const alerts = (await gh().get(`/issues?labels=${encodeURIComponent(ALERT_LABEL)}&state=open&per_page=10`).catch(() => [])).filter((i) => !i.pull_request);
+  for (const a of R.reconcileRepo({ auto: SW().auto, active, pmPrs, hasToken: !!env.BOT_PAT, hub: REPO === HUB && !SW().paused, gated: !!C.gateReason(SW()), alertOpen: alerts.length > 0 })) {
+    log(`patrol ${a.rule}: ${a.act}`);
+    if (a.act === "startWaiting") await startWaiting(null).catch((e) => log(`startWaiting failed: ${e.message}`));
+    // G2: G1이 계획을 시작했으면 그 계획이 열린 [plan]이므로 plan-next를 부르지 않는다.
+    if (a.act === "planNext" && !R.planOpen(await gh().all("/issues?state=open"), C.isParked)) await dispatchNextPlan("순찰");
+    // G3: 예전 pm-merge 매시 cron 대신. pm-merge가 스스로 PR마다 판단한다(아무것도 할 게 없으면 그냥 끝남).
+    if (a.act === "pmMerge") await ro().post("/actions/workflows/pm-merge.yml/dispatches", { ref: "main" }).catch((e) => log(`pm-merge dispatch failed: ${e.message}`));
+    // G4 (2.23.2): 이 저장소 BOT_PAT의 쓰기 권한(틀린 본문 POST → 422/403)과 만료(14일 전). 문제면 orch:token Issue.
+    if (a.act === "tokenCheck") await checkOwnToken({ gh: gh(), repo: REPO, log }).catch((e) => log(`token check failed: ${e.message}`));
+    // G5 (2.23.7): 빠진 설정(Secret 있음·main 보호 규칙·엔진 라벨). 라벨은 만들고, 나머지는 고칠 곳 링크와 함께 orch:setup Issue.
+    // G6 (2.26.0): 허브에서만. 순찰 지킴이(keeper.yml)가 돌고 있지 않으면 다시 띄운다 — cron·자기 호출과 함께 세 겹.
+    if (a.act === "keeperCheck") await ensureKeeper().catch((e) => log(`keeper check failed: ${e.message}`));
+    // G7 (2.63.0): 시작 전 자동 계획이 멈췄으면(감사·수정·시작 실행이 취소·실패) 마지막 감사대로 다시 부르고, 안 되면 닫고 새 계획.
+    if (a.act === "stalePlans") await stalePlans().catch((e) => log(`stale plan check failed: ${e.message}`));
+    if (a.act === "setupCheck") await checkSetup({ gh: gh(), repo: REPO, codex: SW().codex, log }).catch((e) => log(`setup check failed: ${e.message}`));
+    // G8 (2.88.0): 반복 알림의 원인 run이 모두 끝까지 통과했으면 알림을 닫는다(사람이 닫을 때까지 새 계획이 막히지 않게).
+    if (a.act === "alertSettle") await settleAlerts(alerts).catch((e) => log(`alert settle failed: ${e.message}`));
+  }
+}
+
+/** G8: 열린 반복 알림마다 적힌 run을 읽어 모두 orch:done이면 설명 댓글을 달고 닫는다. 못 읽은 run이 있으면 그대로 둔다. */
+async function settleAlerts(alerts) {
+  for (const al of alerts) {
+    const runsOf = {};
+    for (const n of alertSettled(al, {}).runs) runsOf[n] = await gh().get(`/issues/${n}`).catch(() => null);
+    const s = alertSettled(al, runsOf);
+    if (!s.close) continue;
+    await gh().post(`/issues/${al.number}/comments`, { body: SETTLED_NOTE(s.runs) });
+    await gh().patch(`/issues/${al.number}`, { state: "closed", state_reason: "completed" });
+    log(`patrol G8: closed repeat alert #${al.number} (runs ${s.runs.join(",")} done)`);
+  }
+}
+
+/** 순찰이 읽는 사실(reconcile.needs가 고른 것만). */
+async function patrolFacts(run, need) {
+  const n = run.n, st = run.state, facts = {};
+  if (need.includes("workBusy")) {
+    // 동시 실행 레인은 자기 스텝의 실행만 본다(다른 레인의 실행이 돌고 있다고 이 레인을 기다리지 않게, 2.23.0).
+    const mine = run.lane != null
+      ? (t) => new RegExp(`#${n} (implement|fix) step ${st.step}( |$)`).test(t)
+      : (t) => t.includes(`#${n} `);
+    facts.workBusy = [
+      ...(await ro().all("/actions/workflows/claude-work.yml/runs?status=in_progress")),
+      ...(await ro().all("/actions/workflows/claude-work.yml/runs?status=queued")),
+    ].some((w) => mine(w.display_title ?? ""));
+  }
+  if (need.includes("workEnded") && !facts.workBusy) {
+    const done = await ro().get(`/actions/workflows/claude-work.yml/runs?status=completed&per_page=20`);
+    facts.workEnded = (done?.workflow_runs ?? []).some((w) => new RegExp(`#${n} implement step ${st.step}( |$)`).test(w.display_title ?? "")
+      && Date.parse(w.created_at) >= Date.parse(st.requestedAt) - 60000);
+  }
+  if (need.includes("finalPr")) {
+    const pr = await gh().get(`/pulls/${st.finalPr}`, { allow404: true });
+    facts.finalPr = pr ? { open: pr.state === "open", merged: !!pr.merged_at, pr } : null;
+  }
+  return facts;
+}
+
+async function watchOne(n) {
+  const base = await loadRun(n);
+  if (!base?.state || !base.plan) return;
+  if (!isLaneRun(base.state) || RUN_STATUSES.includes(base.state.status)) return watchRun(base, () => loadRun(n));
+  // 2.23.0: 동시 실행 run은 레인마다 같은 규칙(R1~R8, R14)으로 본다. 레인이 하나도 없는데 끝나지 않았으면(L1) 이어 간다.
+  const ks = Object.keys(base.state.lanes).map(Number).sort((a, b) => a - b);
+  if (R.laneIdle(base.state)) {
+    log(`patrol #${n} L1: schedule`);
+    await withRunLock(n, () => schedule(base));
+    return patrolCaught(n, "L1");
+  }
+  for (const k of ks) {
+    const cur = await loadRun(n);
+    if (!isLaneRun(cur?.state) || RUN_STATUSES.includes(cur.state.status)) return;   // 앞 레인 처리로 run이 중단·마무리됨
+    if (!cur.state.lanes[k]) continue;
+    await watchRun(laneView(cur, k), async () => laneView(await loadRun(n), k));
+  }
+}
+
+async function watchRun(start, reload) {
+  let run = start;
+  const n = run.n;
+  const need = R.needs(run.state);
+  let facts = {};
+  let review = null;
+  if (need.includes("review")) {
+    // R1: re-evaluate in case an event was missed. Judging is itself the action; the rest decides on what it found.
+    review = await evaluatePR(run.state.pr);
+    const before = run.state.status;
+    run = await reload();
+    if (run.state.status !== before) {
+      await patrolCaught(n, "R1");
+      return;
+    }
+    facts.review = review ? { held: !!review.held, fallback: !!review.fallback, codexResult: review.codex?.result, head: review.pr?.head?.sha, url: review.pr?.html_url } : null;
+  } else {
+    facts = await patrolFacts(run, need);
+  }
+  const st = run.state;
+  const sw = SW();
+  for (const a of R.reconcile(st, facts, { auto: sw.auto, unblockOpen: unblockOpen(sw) })) {
+    log(`patrol #${n} ${a.rule}: ${a.act}`);
+    if (await patrolAct(run, a, facts)) {
+      if (R.CATCH_ACTS.includes(a.act)) await patrolCaught(n, a.rule);
+      return;
+    }
+  }
+}
+
+/** 순찰 보충 로그 — 주간 회고가 patrol_catch로 센다(이벤트가 놓쳐 순찰까지 기다린 횟수, 2.22.0). */
+const patrolCaught = (n, rule) =>
+  comment(n, `🩺 순찰 보충 (${rule}): 이벤트가 놓친 일을 순찰이 이어 갔습니다.`).catch((e) => log(`patrol log failed: ${e.message}`));
+
+/** 순찰 행동 실행 — 모두 예전부터 있던 처리 함수. true면 처리됨(뒤 행동은 하지 않음). */
+async function patrolAct(run, a, facts) {
+  const st = run.state, n = run.n;
+  switch (a.act) {
+    case "block":
+      await block(run, a.reason, a.url ?? null, a.kind);
+      return true;
+    case "nudgeCodex":
+      await save(run, { nudged: [...(st.nudged ?? []), a.head], codexReviewFor: null },
+        `🔔 ${R.TIMERS.codexSilentMin}분 동안 Codex 검수 결과가 없어 다시 요청합니다 (PR #${st.pr}).`);
+      await evaluatePR(st.pr);
+      return true;
+    case "dispatch":
+      await dispatchWork(run, a.mode);
+      return true;
+    case "recoverPushed":
+      return !!(await recoverPushedWork(run));
+    case "redispatch":
+      await save(run, { redispatchedAt: now() }, `♻️ Step ${st.step} 구현 실행이 결과 없이 끝나 한 번 더 맡깁니다.`);
+      await dispatchWork(run, "implement");
+      return true;
+    case "autoFinal":
+      await save(run, { status: "finalizing" }, `🤖 자동 모드가 켜져 있어 최종 PR #${st.finalPr}을 CI 통과 후 자동 반영합니다.`);
+      await evaluateFinal(facts.finalPr.pr, n);
+      return true;
+    case "evaluateFinal":
+      await evaluateFinal(facts.finalPr.pr, n);
+      return true;
+    case "finalConflict":
+      return !!(await handleFinalConflict(run, facts.finalPr.pr));
+    case "finish":
+      await finishRun(run, `🏁 최종 PR #${st.finalPr}이 반영되어 완료 처리했습니다.`);
+      return true;
+    case "pmUnblock":
+      await ro().post("/actions/workflows/pm-unblock.yml/dispatches", { ref: "main", inputs: { issue: String(n) } });
+      await save(run, { unblockAt: now() }, `🩺 작업 시간대·일시정지가 풀려 중단 원인 진단(PM)을 부릅니다.`);
+      return true;
+    case "cancelFinal":
+      await save(run, { status: "cancelled", reason: "최종 PR이 반영 없이 닫힘" }, "🚫 최종 PR이 반영 없이 닫혀 run을 종료했습니다.");
+      await setLabels(n, [], [C.LABELS.run]);
+      return true;
+    default:
+      log(`unknown patrol action ${a.act}`);
+      return false;
+  }
+}
+
+// ---------------------------------------------------------------- event router (orchestrator.yml)
+
+async function onEvent() {
+  const name = env.GITHUB_EVENT_NAME;
+  const ev = JSON.parse(fs.readFileSync(env.GITHUB_EVENT_PATH, "utf8"));
+  log(`event ${name}/${ev.action ?? "-"}`);
+
+  if (name === "issues") {
+    const run = await loadRun(ev.issue.number);
+    if (!run) return;
+    if (ev.action === "labeled" && ev.label?.name === C.LABELS.go) return start(run, ev.sender?.login);
+    if (ev.action === "labeled" && ev.label?.name === C.LABELS.cancel) return cancel(run, ev.sender?.login, "orch:cancel 라벨");
+    if (ev.action === "closed") {
+      if (["awaiting_merge", "finalizing"].includes(run.state?.status)) return watchOne(run.n);
+      return cancel(run, ev.sender?.login, "Issue가 닫힘");
+    }
+    return;
+  }
+
+  if (name === "issue_comment") {
+    if (ev.issue?.pull_request && C.isTrustedCodex(ev.comment?.user)) return evaluatePR(ev.issue.number);
+    return;
+  }
+
+  if (name === "workflow_run") {
+    const wr = ev.workflow_run;
+    // With `run-name`, workflow_run.name is the run title ("claude-review #1 pr 2"); use the workflow's name.
+    const wf = ev.workflow?.name ?? wr.name;
+    if (wf === "claude-review") {
+      const m = /#(\d+) pr (\d+)/.exec(wr.display_title ?? "");
+      return m ? evaluatePR(Number(m[2]), { reviewRunFailed: wr.conclusion !== "success", reviewRunAt: wr.created_at }) : undefined;
+    }
+    if (wf === "claude-work") {
+      // The publish job handles normal results. This only catches a run cancelled before publish could act.
+      const m = /#(\d+) (?:(?:implement|fix) step (\d+))?/.exec(wr.display_title ?? "");
+      if (!m || wr.conclusion === "success") return;
+      const loaded = await loadRun(m[1]);
+      // 동시 실행 run: 제목의 스텝 레인으로 본다(스텝 번호를 못 읽으면 판단하지 않음 — 순찰이 레인마다 회수).
+      if (isLaneRun(loaded?.state) && !m[2]) return;
+      const run = m[2] ? stepView(loaded, Number(m[2])) : loaded;
+      const st = run?.state;
+      if (st && ["implementing", "fixing"].includes(st.status) && Date.parse(wr.created_at) >= Date.parse(st.requestedAt) - 60000) {
+        if (await recoverPushedWork(run)) return;
+        return block(run, `Claude 작업 워크플로가 ${wr.conclusion} 상태로 끝났습니다.`, wr.html_url, "work");
+      }
+      return;
+    }
+    // ci 실행의 pull_requests가 비어 오는 일이 있다(소유자 토큰 푸시 등). 그러면 orch/ 브랜치의 열린 PR을 찾아 판정한다(2.22.0).
+    let prs = (wr.pull_requests ?? []).map((p) => p.number);
+    if (!prs.length && String(wr.head_branch ?? "").startsWith("orch/")) {
+      prs = (await ro().all(`/pulls?state=open&head=${encodeURIComponent(`${OWNER}:${wr.head_branch}`)}`)).map((p) => p.number);
+      if (prs.length) log(`workflow_run without pull_requests -> PR #${prs.join(", #")} by branch ${wr.head_branch}`);
+    }
+    for (const p of prs) await evaluatePR(p);
+    return;
+  }
+
+  if (name === "workflow_dispatch" && /^\d+$/.test(env.INPUT_PR ?? "")) {
+    // Sent by claude-review's always-run wake step; review_run names that run so a stale failure is recognised.
+    return evaluatePR(Number(env.INPUT_PR), { reviewRunFailed: true, reviewRunAt: await reviewRunCreatedAt(env.INPUT_REVIEW_RUN) });
+  }
+  // A closed orch/* PR (owner merge or close): run the watchdog now instead of waiting for the schedule,
+  // which GitHub delays or drops for hours. watchOne() re-reads live state, so a duplicate is a no-op.
+  if (["schedule", "workflow_dispatch", "pull_request_target", "push", "repository_dispatch"].includes(name)) return watchdog();   // repository_dispatch: 허브 지킴이(2.26.0)
+}
+
+// ---------------------------------------------------------------- claude-work: prepare / commit / publish
+
+function expectedStatus(mode) {
+  return mode === "fix" ? "fixing" : "implementing";
+}
+
+/**
+ * The orchestrator saves the Issue state and dispatches work right away; a read that follows immediately can still
+ * see the previous body (GitHub API read-after-write lag). Re-read a few times before deciding the work is stale.
+ */
+async function loadRunExpecting(n, ok, client, tries = Number(env.ORCH_READ_RETRIES ?? 4), waitMs = Number(env.ORCH_READ_WAIT_MS ?? 5000)) {
+  let run = null;
+  for (let i = 0; i < tries; i++) {
+    run = await loadRun(n, client);
+    if (ok(run)) return run;
+    if (i < tries - 1) { log(`state not ready (status=${run?.state?.status}); re-reading in ${waitMs / 1000}s`); await new Promise((r) => setTimeout(r, waitMs)); }
+  }
+  return run;
+}
+
+async function prepare() {
+  const n = Number(env.ISSUE), mode = env.MODE, step = Number(env.STEP);
+  const ok = (v) => v?.plan && v.state?.status === expectedStatus(mode) && v.state.step === step;
+  const run = stepView(await loadRunExpecting(n, (r) => ok(stepView(r, step))), step);
+  const st = run?.state;
+  if (!run?.plan || !st || st.status !== expectedStatus(mode) || st.step !== step) {
+    log(`skip: state=${st?.status} step=${st?.step} (expected ${expectedStatus(mode)} step ${step})`);
+    setOutput("skip", "true");
+    return;
+  }
+
+  let branch, prompt;
+  if (mode === "implement") {
+    branch = C.stepBranch(n, step, st.attempt ?? 1);
+    // 2.82.0: 오래된 통합 브랜치면 main을 먼저 합쳐 둔다(충돌 없거나 자동 정리될 때만) — 스텝 CI가 옛 설정·옛 테스트로 돌지 않게.
+    const from = env.ORCH_RUN_CATCHUP === "off"
+      ? (git("fetch", "origin", C.runBranch(n)), `origin/${C.runBranch(n)}`)
+      : catchUpRunBranch({ git, runBranch: C.runBranch(n), pushUrl: pushUrl(), log }).sha;
+    git("checkout", "-B", branch, from);
+    prompt = C.implementPrompt(run.plan, step, run.lane != null
+      ? { passed: Object.keys(st.passed ?? {}).map(Number), concurrent: Object.keys(st.lanes ?? {}).map(Number).filter((k) => k !== step) }
+      : null);
+  } else if (st.mergeMain) {
+    // 최종 PR 충돌 해결: run 브랜치에 main을 합쳐 두고(충돌 표시 남김) Claude가 푼다. 패치노트 충돌은 기존 규칙으로 먼저 정리.
+    const pr = await gh().get(`/pulls/${st.pr}`);
+    branch = pr.head.ref;
+    git("fetch", "origin", branch, "main");
+    git("checkout", "-B", branch, `origin/${branch}`);
+    setOutput("start_sha", git("rev-parse", "HEAD"));
+    try { git("merge", "--no-ff", "--no-commit", "origin/main"); } catch { /* conflicts are expected */ }
+    let conflicted = git("diff", "--name-only", "--diff-filter=U").split("\n").filter(Boolean);
+    for (const f of conflicted.filter((x) => C.AUTO_RESOLVE_FILES.includes(x))) {
+      const fixed = C.resolvePatchNotes(fs.readFileSync(f, "utf8"));
+      if (fixed !== null) { fs.writeFileSync(f, fixed); git("add", f); }
+    }
+    conflicted = git("diff", "--name-only", "--diff-filter=U").split("\n").filter(Boolean);
+    // 충돌 파일 목록: 커밋 전에 이 파일들에만 충돌 표시가 남았는지 본다(테스트 픽스처의 표시 문자열은 건드리지 않게).
+    fs.writeFileSync(path.join(env.RUNNER_TEMP ?? ".", "merge-main"), conflicted.join("\n"));
+    prompt = C.mergePrompt(run.plan, step, conflicted.length ? conflicted : st.mergeFiles);
+  } else if (st.ciFix) {
+    // 2.70.0 최종 PR CI 실패 수정: CI는 main과 합친 상태로 돌므로 충돌 없이 합쳐지면 합쳐 둔다(커밋은 commitAndPush).
+    // 충돌이면 합치지 않는다 — 충돌은 handleFinalConflict 몫.
+    const pr = await gh().get(`/pulls/${st.pr}`);
+    branch = pr.head.ref;
+    git("fetch", "origin", branch, "main");
+    git("checkout", "-B", branch, `origin/${branch}`);
+    setOutput("start_sha", git("rev-parse", "HEAD"));
+    try {
+      git("merge", "--no-ff", "--no-commit", "origin/main");
+      fs.writeFileSync(path.join(env.RUNNER_TEMP ?? ".", "merge-main"), "");
+    } catch {
+      gitOk("merge", "--abort");
+    }
+    const ci = C.ciVerdict(await ro().all(`/commits/${pr.head.sha}/check-runs`), SELF_CHECKS);
+    prompt = withToolGuide(C.finalCiFixPrompt(run.plan, ci.failed), run.plan, step, "fix", ci.failed);
+  } else if (st.finalReviewFix) {
+    // 2.93.0: 최종 PR 검수 지적 수정 — run 전체가 범위(앞 스텝 코드 지적도 고침). 'Step N만' 규칙이 붙은 스텝 지시를 쓰지 않는다.
+    const pr = await gh().get(`/pulls/${st.pr}`);
+    branch = pr.head.ref;
+    git("fetch", "origin", branch);
+    git("checkout", "-B", branch, `origin/${branch}`);
+    const { inline, reviews } = await reviewFindingsFor(pr.number, pr.head.sha);
+    prompt = withToolGuide(C.finalReviewFixPrompt(run.plan, { findings: inline, reviewBodies: reviews, round: st.retries ?? 1, maxRetries: run.plan.max_retries }), run.plan, step, "fix", []);
+  } else {
+    const pr = await gh().get(`/pulls/${st.pr}`);
+    branch = pr.head.ref;
+    git("fetch", "origin", branch);
+    git("checkout", "-B", branch, `origin/${branch}`);
+    const head = pr.head.sha;
+    const { inline, reviews } = await reviewFindingsFor(pr.number, head);
+    const ci = C.ciVerdict(await ro().all(`/commits/${head}/check-runs`), SELF_CHECKS);
+    prompt = C.fixPrompt(run.plan, step, {
+      round: st.retries, maxRetries: run.plan.max_retries, findings: inline, reviewBodies: reviews, ciFailed: ci.failed,
+    });
+    prompt = withToolGuide(prompt, run.plan, step, "fix", ci.failed);
+  }
+  if (mode === "implement") prompt = withToolGuide(prompt, run.plan, step, "implement", []);
+
+  setOutput("skip", "false");
+  setOutput("branch", branch);
+  if (!st.mergeMain && !st.ciFix) setOutput("start_sha", git("rev-parse", "HEAD"));
+  const impl = env.IMPL === "codex" ? "codex" : "claude";
+  setOutput("impl", impl);
+  fs.writeFileSync(path.join(env.RUNNER_TEMP ?? ".", "work-prompt.md"), prompt);
+  // Same step failed review twice: Codex (read-only) diagnoses the root cause before the next fix.
+  const diagnose = mode === "fix" && !st.mergeMain && !st.ciFix && (st.retries ?? 0) >= 2;
+  setOutput("diagnose", diagnose ? "true" : "false");
+  if (diagnose) fs.writeFileSync(path.join(env.RUNNER_TEMP ?? ".", "diag-prompt.md"), C.diagnosePrompt(prompt));
+  if (impl === "codex") {
+    log("implementer: codex (Claude usage limit)");
+    setOutput("model_args", "");
+    setOutput("model", "codex (Claude 사용량 한도로 대체)");
+    setOutput("prompt", prompt);
+    return;
+  }
+  // Already dispatched: switches turned off since then do not stop it (drain); only swap a model that is OFF.
+  const picked = C.pickModel(run.plan, step, mode === "implement" ? 0 : st.retries ?? 0);
+  const resolved = C.resolveModel(picked, SW());
+  const pick = resolved.hold ? picked : resolved;
+  log(`model: ${pick.model} (${pick.why})`);
+  // Fable may be unavailable/overloaded: the CLI falls back to Opus instead of failing the step.
+  setOutput("model_args", pick.model === C.MODEL_FABLE ? `--model ${pick.model} --fallback-model ${C.MODEL_HEAVY}` : `--model ${pick.model}`);
+  setOutput("model", `${pick.model} (${pick.why})`);
+  setOutput("prompt", prompt);
+}
+
+/** 수정 지시에 넣을 검수 지적: 이 head의 Codex 앱 인라인 지적·리뷰 본문 + 이 head의 엔진 검수(Codex 직접·Claude) FAIL 지적. */
+async function reviewFindingsFor(prNumber, head) {
+  return C.reviewFindings({
+    prComments: await gh().all(`/pulls/${prNumber}/comments`),
+    reviews: await gh().all(`/pulls/${prNumber}/reviews`),
+    comments: await gh().all(`/issues/${prNumber}/comments`),
+    head,
+  });
+}
+
+/** 2.24.0: 작업 checkout(cwd)에 설치된 스킬·에이전트와 impact-map으로 '이 스텝에서 쓸 도구'를 프롬프트 끝에 붙인다(모든 프로젝트 공통). */
+function withToolGuide(prompt, plan, stepId, mode, ciFailed) {
+  try {
+    const step = plan.steps.find((s) => s.id === stepId);
+    const impact = readImpactMap(".");
+    const playwright = hasPlaywright(".");
+    // 2.87.0: 화면 스텝(또는 경로 모름)이고 Playwright가 있으면 워크플로가 브라우저를 설치한다(engine-claude-work 'Playwright 브라우저').
+    setOutput("screen", playwright && screenStep({ impact, step }) !== null ? "true" : "false");
+    const g = toolGuide({ tools: readInstalledTools("."), impact, step, mode, ciFailed, playwright });
+    if (g) log(`tool guide: ${g.split("\n").filter((l) => l.startsWith("- **")).length} required line(s)`);
+    return g ? `${prompt}\n\n${g}` : prompt;
+  } catch (e) {
+    log(`tool guide skipped: ${e.message}`);
+    return prompt;
+  }
+}
+
+function readNote(file) {
+  try {
+    return fs.readFileSync(path.join(".orch", file), "utf8").trim();
+  } catch {
+    return "";
+  }
+}
+
+async function commitAndPush() {
+  const branch = env.BRANCH, startSha = env.START_SHA, n = env.ISSUE, step = env.STEP;
+  const blocked = readNote("BLOCKED.md");
+  const summary = readNote("SUMMARY.md");
+  fs.rmSync(".orch", { recursive: true, force: true });
+  setOutput("summary", summary.slice(0, 6000));
+
+  if (blocked) {
+    setOutput("blocked", blocked.slice(0, 1500));
+    setOutput("changed", "false");
+    return;
+  }
+
+  const merging = fs.existsSync(path.join(env.RUNNER_TEMP ?? ".", "merge-main"));
+  if (merging) {
+    // 충돌 표시가 하나라도 남았으면 커밋하지 않는다.
+    const files = fs.readFileSync(path.join(env.RUNNER_TEMP ?? ".", "merge-main"), "utf8").split("\n").filter((f) => f && fs.existsSync(f));
+    const left = files.length ? gitOk("grep", "-n", "-I", "--no-index", "-E", "^(<<<<<<<|>>>>>>>)( |$)", "--", ...files) : "";
+    if (left) {
+      setOutput("blocked", `충돌 표시가 남아 병합하지 않았습니다: ${left.split("\n").slice(0, 5).join(" / ").slice(0, 400)}`);
+      setOutput("changed", "false");
+      return;
+    }
+  }
+  git("add", "-A");
+  const staged = git("diff", "--cached", "--name-only");
+  const claudeCommitted = git("rev-parse", "HEAD") !== startSha;
+  // 2.20.0 도구 규칙(개선 4번): 이번 실행에서 바뀐 파일과 구현 Claude 실행 기록으로 확인. 병합 해결은 제외.
+  const rules = merging ? "" : toolRulesReport(startSha, { execFile: path.join(env.RUNNER_TEMP ?? ".", "claude-execution-output.json"), git: gitOk });
+  setOutput("tool_rules", rules);
+  // The summary also goes into the commit message, so a recovery path can rebuild the PR body.
+  const message = `Run #${n} step ${step}: ${merging ? "merge main (resolve conflicts)" : env.MODE === "fix" ? "address review findings" : "implement"}${summary ? `\n\n${summary}` : ""}${rules ? `\n\n${rules}` : ""}`;
+  if (merging && fs.existsSync(".git/MERGE_HEAD")) git("commit", "-m", message);
+  else if (staged) git("commit", "-m", message);
+  else if (claudeCommitted && summary) git("commit", "--allow-empty", "-m", message);
+  // 수정 회차에서 검수 지적이 SUMMARY(완료 기준 확인 기록)뿐이면 파일 변경 없이 SUMMARY만 고친다.
+  // 그대로 두면 '새 커밋 없음'으로 멈추므로, 새 SUMMARY를 담은 빈 커밋으로 반영한다(2026-12-06, ai-teaching #189·#190).
+  else if (env.MODE === "fix" && summary) git("commit", "--allow-empty", "-m", message);
+
+  const newCommits = Number(git("rev-list", "--count", `${startSha}..HEAD`) || 0);
+  const changedFiles = git("diff", "--name-only", `${startSha}..HEAD`).split("\n").filter(Boolean);
+  // 병합이면 main에서 들어온 보호 경로 변경은 정상: main과 달라진 파일만 본다(구현 AI가 보호 경로를 바꿨는지).
+  const prot = C.touchesProtected(merging ? git("diff", "--name-only", "origin/main", "HEAD").split("\n").filter(Boolean) : changedFiles);
+  if (prot.length) {
+    setOutput("blocked", `보호 경로를 수정해 푸시하지 않았습니다: ${prot.join(", ")}`);
+    setOutput("changed", "false");
+    return;
+  }
+  if (changedFiles.length === 0 && !(env.MODE === "fix" && newCommits > 0)) {
+    setOutput("changed", "false");
+    return;
+  }
+  git("push", pushUrl(), `HEAD:refs/heads/${branch}`);
+  setOutput("changed", "true");
+}
+
+async function resolveCodexThreads(prNumber) {
+  const [owner, name] = REPO.split("/");
+  const data = await gh().graphql(
+    `query($owner:String!,$name:String!,$pr:Int!){repository(owner:$owner,name:$name){pullRequest(number:$pr){
+      reviewThreads(first:100){nodes{id isResolved comments(first:1){nodes{author{login}}}}}}}}`,
+    { owner, name, pr: prNumber },
+  );
+  const threads = data.repository.pullRequest.reviewThreads.nodes.filter(
+    (t) => !t.isResolved && (t.comments.nodes[0]?.author?.login ?? "").startsWith("chatgpt-codex-connector"),
+  );
+  for (const t of threads) {
+    await gh().graphql(`mutation($id:ID!){resolveReviewThread(input:{threadId:$id}){thread{id}}}`, { id: t.id });
+  }
+  return threads.length;
+}
+
+/** 2.20.0: 커밋 단계가 찾은 도구 규칙 위반 절을 PR 본문·수정 댓글의 요약 뒤에 붙인다. */
+const withRules = (summary) => [summary ?? "", env.TOOL_RULES ?? ""].filter(Boolean).join("\n\n");
+
+async function openStepPR(run, branch, summary, note = "", tools = env.TOOLS ?? "") {
+  const step = run.state.step;
+  const step0 = run.plan.steps.find((s) => s.id === step);
+  const pr = await gh().post("/pulls", {
+    title: `[run #${run.n}] Step ${step}: ${step0.title}`,
+    head: branch,
+    base: C.runBranch(run.n),
+    body: C.prBody(run.n, run.plan, step, summary, tools, env.MODEL ?? ""),
+  });
+  const patch = { status: "reviewing", pr: pr.number, reviewRequestedAt: now(), nudged: [], codexReviewFor: null, codexFallbackFor: null, claudeReviewFor: null };
+  await save(run, patch, `📝 Step ${step} PR #${pr.number}을 열었습니다${note}. 검수와 CI를 기다립니다.`);
+  if (run.lane != null) await confirmLaneRecord(run, step, pr.number, patch);
+  // 2.17.0 (S5): ask for the review now, not when CI or the next patrol wakes the engine.
+  await evaluatePR(pr.number).catch((e) => log(`review request after PR open failed (patrol retries): ${e.message}`));
+  return pr;
+}
+
+/**
+ * 2.23.6: 동시 실행 레인이 PR을 연 기록이 다른 레인의 저장에 덮여 사라지면(sandbox #52) 그 PR은 검수를 받지 못하고 순찰(R6,
+ * 15분 뒤)까지 멈춘다. 저장 직후 다시 읽어 이 레인에 PR이 남았는지 확인하고, 레인이 아직 이 PR을 모르는 구현 상태면 한 번 더 저장한다.
+ */
+async function confirmLaneRecord(run, step, prNumber, patch) {
+  const view = (r) => stepView(r, step)?.state;
+  const back = await loadRunExpecting(run.n, (r) => view(r)?.pr === prNumber, undefined, 3, Number(env.ORCH_READ_WAIT_MS ?? 2000));
+  const v = view(back);
+  if (!v || v.pr === prNumber || v.status !== "implementing" || v.pr != null) return;
+  log(`run #${run.n} step ${step}: PR #${prNumber} record was lost (lane still implementing) — saving it again`);
+  await save(laneView(back, step), patch);
+}
+
+/**
+ * Recovery for implement work that was pushed but never published (e.g. the publish job was lost).
+ * Returns true if a PR was opened (or already exists) for the current step branch.
+ */
+async function recoverPushedWork(run) {
+  const st = run.state;
+  if (st.status !== "implementing") return false;
+  const branch = C.stepBranch(run.n, st.step, st.attempt ?? 1);
+  const ref = await gh().get(`/git/ref/heads/${encodeURIComponent(branch)}`, { allow404: true });
+  if (!ref) return false;
+  const cmp = await gh().get(`/compare/${encodeURIComponent(C.runBranch(run.n))}...${encodeURIComponent(branch)}`);
+  if (!cmp.ahead_by) return false;
+  const [owner] = REPO.split("/");
+  const open = await gh().get(`/pulls?state=open&head=${encodeURIComponent(`${owner}:${branch}`)}`);
+  if (open.length) {
+    await save(run, { status: "reviewing", pr: open[0].number, reviewRequestedAt: now(), nudged: [], codexReviewFor: null, codexFallbackFor: null, claudeReviewFor: null },
+      `♻️ Step ${st.step} PR #${open[0].number}을 찾아 검증 단계로 이어갑니다.`);
+    await evaluatePR(open[0].number).catch((e) => log(`review request failed (patrol retries): ${e.message}`));
+    return true;
+  }
+  const last = cmp.commits?.at(-1)?.commit?.message ?? "";
+  const summary = last.includes("\n\n") ? last.slice(last.indexOf("\n\n") + 2) : "";
+  await openStepPR(run, branch, summary, " (구현 결과를 복구해서)");
+  return true;
+}
+
+async function publish() {
+  if (env.SKIP === "true") return log("prepare skipped; nothing to publish");
+  const n = Number(env.ISSUE), mode = env.MODE, step = Number(env.STEP);
+  const run = stepView(await loadRun(n), step);
+  const st = run?.state;
+  if (!run?.plan || !st || st.status !== expectedStatus(mode) || st.step !== step) {
+    return log(`state moved on (${st?.status}); not publishing`);
+  }
+  // 최종 PR 충돌 해결이 실패하면 최종 PR을 살린 채 'final' 중단으로 둔다(재개 시 스텝을 다시 하지 않고 충돌 처리로 돌아감).
+  if ((st.mergeMain || st.ciFix || st.finalReviewFix) && (env.WORK_RESULT !== "success" || env.BLOCKED || env.CHANGED !== "true")) {
+    const until = env.WORK_RESULT !== "success" ? env.LIMIT_UNTIL : null;
+    const why = until && Date.parse(until) > Date.now() ? "Claude 사용량 한도" : env.BLOCKED ? `Claude 보고: ${C.oneLine(env.BLOCKED, 300)}` : env.WORK_RESULT !== "success" ? `작업 실행 ${env.WORK_RESULT}` : "새 커밋 없음";
+    // 2.92.2: 열쇠 거절(만료·취소)은 충돌·CI 탓이 아니다 → 사람 할 일에 새 열쇠 줄을 넣고 그대로 말한다(전에는 이 갈래가 먼저 끝나 줄도 안 생겼다).
+    const keyRejected = env.WORK_RESULT !== "success" && env.CLAUDE_AUTH === "failed" && !(until && Date.parse(until) > Date.now());
+    if (keyRejected) await noteClaudeAuth(gh(), REPO, true, log);
+    const keyWhy = `Claude가 로그인 열쇠(CLAUDE_CODE_OAUTH_TOKEN)를 거절했습니다(만료·취소). 사람 할 일의 '새 열쇠 넣기'를 한 뒤 orch:go를 다시 붙여 주세요.`;
+    if (st.finalReviewFix) {
+      // 2.93.0: 최종 PR 검수 지적 수정이 안 되면 CI 수정처럼 최종 PR을 살린 채 'final' 중단(스텝을 다시 하지 않음).
+      await save(run, { status: "finalizing", finalReviewFix: null, recheck: null, pr: null });
+      return block(stepView(await loadRun(n), step), keyRejected ? `최종 PR 검수 지적을 고치는 중 ${keyWhy}` : `최종 PR 검수 지적을 자동으로 고치지 못했습니다 (${why}). 지적을 보고 고친 뒤 orch:go를 다시 붙이거나 직접 반영해 주세요.`, RUN_URL, "final");
+    }
+    if (st.ciFix) {
+      // 2.70.0: 최종 PR CI 자동 수정이 안 되면 최종 PR을 살린 채 'final' 중단(재개하면 다시 최종 PR 판단으로).
+      await save(run, { status: "finalizing", ciFix: null, recheck: null, pr: null });
+      return block(stepView(await loadRun(n), step), keyRejected ? `최종 PR CI 실패를 고치는 중 ${keyWhy}` : `최종 PR CI 실패를 자동으로 고치지 못했습니다 (${why}). 원인을 고치고 orch:go를 다시 붙여 주세요.`, RUN_URL, "final");
+    }
+    await save(run, { status: st.mergeFrom ?? "finalizing", mergeMain: null, mergeFiles: null, pr: st.finalPr ?? st.pr });
+    return block(stepView(await loadRun(n), step), keyRejected ? `최종 PR의 main 충돌을 푸는 중 ${keyWhy}` : `최종 PR이 main과 충돌해 자동 정리하지 못했습니다 (Claude 충돌 해결 실패 — ${why}). 충돌을 풀고 orch:go를 다시 붙여 주세요.`, RUN_URL, "final");
+  }
+  if (env.WORK_RESULT !== "success") {
+    const until = env.LIMIT_UNTIL;
+    if (until && Date.parse(until) > Date.now()) return holdUntilLimit(run, mode, until);
+    if (env.CLAUDE_AUTH === "failed") {   // 2.89.0: 열쇠 만료·취소 → 사람 할 일에 새 열쇠 넣기 줄
+      await noteClaudeAuth(gh(), REPO, true, log);
+      return block(run, "Claude가 로그인 열쇠(CLAUDE_CODE_OAUTH_TOKEN)를 거절했습니다(만료·취소). 사람 할 일의 '새 열쇠 넣기'를 한 뒤 orch:go를 다시 붙여 주세요.", RUN_URL, "work");
+    }
+    return block(run, `Claude 작업 실행이 실패했습니다 (${env.WORK_RESULT}).`, RUN_URL, "work");
+  }
+  if (env.IMPL !== "codex") await noteClaudeAuth(gh(), REPO, false, log);   // 성공한 Claude 실행 → 열쇠 줄이 있으면 지움
+  if (env.BLOCKED) return block(run, `Claude 중단 보고: ${C.oneLine(env.BLOCKED, 600)}`, RUN_URL, "work");
+  if (env.CHANGED !== "true") {
+    return block(run, mode === "fix" ? "수정 요청을 받았지만 새 커밋이 없습니다." : "변경 사항 없이 끝났습니다.", RUN_URL, "work");
+  }
+
+  if (env.IMPL) await save(run, { impl: env.IMPL });   // who wrote this step (review goes to the other AI when possible)
+  if (mode === "implement") return openStepPR(run, env.BRANCH, withRules(env.SUMMARY));
+
+  if (st.mergeMain) {
+    if (env.SUMMARY || env.MODEL) await gh().post(`/issues/${st.pr}/comments`, { body: `${C.LOG_MARK}\n**main 충돌 해결 반영**${env.MODEL ? ` · 구현 모델: ${env.MODEL}` : ""}\n\n${env.SUMMARY ?? ""}` });
+    await save(run, { status: st.mergeFrom ?? "finalizing", mergeMain: null, syncFor: null, mergeFiles: null },
+      `🤝 Claude가 main 충돌을 풀어 최종 PR #${st.pr}에 푸시했습니다. CI가 통과하면 반영합니다.`);
+    return;
+  }
+
+  if (st.recheck?.length) {
+    const what = st.ciFix ? `CI 실패 수정 ${st.ciFixes ?? 1}회차 반영` : st.finalReviewFix ? `최종 PR 검수 지적 수정 ${st.retries}회차 반영` : `재검수 수정 ${st.retries}회차 반영`;
+    if (env.SUMMARY || env.MODEL || env.TOOL_RULES) await gh().post(`/issues/${st.pr}/comments`, { body: `${C.LOG_MARK}\n**${what}**${env.MODEL ? ` · 구현 모델: ${env.MODEL}` : ""}\n\n${withRules(env.SUMMARY)}` });
+    await save(run, { status: "rechecking", reviewRequestedAt: now(), ciFix: null },
+      st.ciFix ? `🔍 최종 PR CI 실패를 고쳐 푸시했습니다. Claude가 최종 PR 전체를 다시 검수하고, CI까지 통과하면 반영합니다 (최종 PR #${st.pr}).`
+        : st.finalReviewFix ? `🔍 최종 PR 검수 지적을 고쳐 푸시했습니다. Claude가 최종 PR 전체를 다시 검수하고, CI까지 통과하면 반영합니다 (최종 PR #${st.pr}).`
+        : `🔍 재검수 지적을 고쳐 푸시했습니다. Claude가 다시 검수합니다 (최종 PR #${st.pr}).`);
+    const pr = await gh().get(`/pulls/${st.pr}`);
+    return evaluateRecheck(await loadRun(n), pr);
+  }
+  const resolved = await resolveCodexThreads(st.pr).catch((e) => (log("resolve threads failed", e.message), 0));
+  if (env.SUMMARY || env.TOOLS || env.MODEL || env.TOOL_RULES) await gh().post(`/issues/${st.pr}/comments`, { body: `${C.LOG_MARK}\n**수정 ${st.retries}회차 반영**${env.MODEL ? ` · 구현 모델: ${env.MODEL}` : ""}\n\n${withRules(env.SUMMARY)}${env.TOOLS ? `\n\n### 도구 사용 (자동 기록)\n${env.TOOLS}` : ""}` });
+  await save(run, { status: "reviewing", reviewRequestedAt: now(), nudged: [], codexReviewFor: null, codexFallbackFor: null, claudeReviewFor: null },
+    `🔍 Step ${step} 수정 커밋을 푸시하고 재검증을 요청했습니다 (PR #${st.pr}, 기존 Codex 스레드 ${resolved}건 resolve).`);
+  // 2.17.0 (S5): request the review on the new head right away.
+  await evaluatePR(st.pr).catch((e) => log(`review request after fix failed (patrol retries): ${e.message}`));
+}
+
+// ---------------------------------------------------------------- main
+
+// ---------------------------------------------------------------- claude-review: prepare / publish
+// Runs with the workflow GITHUB_TOKEN only (no owner PAT): reads the plan, posts one verdict comment.
+
+async function reviewPrepare() {
+  const n = Number(env.ISSUE), prNumber = Number(env.PR), sha = env.SHA;
+  let run = await loadRun(n, ro());
+  // 2.23.0: 동시 실행 run이면 이 PR을 가진 레인으로 본다.
+  const laneOf = isLaneRun(run?.state) ? Object.entries(run.state.lanes).find(([, l]) => l?.pr === prNumber)?.[0] : null;
+  if (laneOf) run = laneView(run, laneOf);
+  const st = run?.state;
+  const pr = await ro().get(`/pulls/${prNumber}`, { allow404: true });
+  const recheck = st?.status === "rechecking" && st.finalPr === prNumber;
+  if (!run?.plan || !st || (st.status !== "reviewing" && !recheck) || st.pr !== prNumber || pr?.head.sha !== sha) {
+    log(`skip review: state=${st?.status} pr=${st?.pr} head=${pr?.head.sha?.slice(0, 7)}`);
+    setOutput("skip", "true");
+    return;
+  }
+  setOutput("skip", "false");
+  // 2.92.0: 검수 기억 — 이 PR 앞선 커밋의 FAIL 지적을 검수자에게 넘긴다(읽기 실패면 없이 검수).
+  const previous = recheck ? [] : C.previousFailFindings(await ro().all(`/issues/${prNumber}/comments`).catch((e) => (log(`previous findings read failed: ${e.message}`), [])), sha);
+  if (env.REVIEWER === "codex") {
+    // Direct Codex review (2.17.0): only step reviews; the final-PR re-check stays Claude's (the other AI).
+    const tmp = env.RUNNER_TEMP ?? ".";
+    fs.writeFileSync(path.join(tmp, "review-prompt.md"), C.reviewPrompt(run.plan, st.step, `origin/${pr.base.ref}`, { reviewer: "codex", previous }));
+    fs.writeFileSync(path.join(tmp, "review-schema.json"), JSON.stringify(C.REVIEW_SCHEMA));
+    return;
+  }
+  // 2.93.0: 최종 PR 검수 지적 수정 뒤 재검수는 고친 지적(그 커밋의 Codex 앱 인라인 지적 + 앞 커밋 엔진 FAIL 지적)을 먼저 확인한다.
+  const finalReview = recheck && st.finalReviewFix ? await finalReviewFindings(prNumber, st.fixFrom, sha).catch((e) => (log(`final review findings read failed: ${e.message}`), [])) : null;
+  setOutput("prompt", recheck ? C.recheckPrompt(run.plan, st.recheck ?? [], `origin/${pr.base.ref}`, { finalReview }) : C.reviewPrompt(run.plan, st.step, `origin/${pr.base.ref}`, { previous }));
+}
+
+async function finalReviewFindings(prNumber, fixFrom, head) {
+  const inline = (await ro().all(`/pulls/${prNumber}/comments`))
+    .filter((c) => C.isTrustedCodex(c.user) && fixFrom && (c.commit_id === fixFrom || c.original_commit_id === fixFrom))
+    .map((c) => ({ path: c.path, line: c.line ?? c.original_line ?? null, body: String(c.body ?? "").slice(0, 600) }));
+  return [...inline, ...C.previousFailFindings(await ro().all(`/issues/${prNumber}/comments`), head)].slice(0, 15);
+}
+
+async function reviewPublish() {
+  if (env.SKIP === "true") return;
+  const sha = env.SHA;
+  const reviewer = env.REVIEWER === "codex" ? "codex" : "claude";
+  const ran = reviewer === "codex" ? env.CODEX_OK === "true" : env.CLAUDE_OUTCOME === "success";
+  let parsed = null;
+  try {
+    parsed = ran ? C.parseReviewFile(fs.readFileSync(".orch/REVIEW.json", "utf8")) : null;
+  } catch { parsed = null; }
+  const verdict = parsed?.verdict ?? "ERROR";
+  const why = reviewer === "codex" ? `Codex: ${C.oneLine(env.CODEX_NOTE || (env.CODEX_OK === "true" ? "결과 형식 오류" : "실행 실패"), 200)}` : `Claude 실행 결과: ${env.CLAUDE_OUTCOME}`;
+  const summary = parsed?.summary ?? `검수 결과 파일이 없거나 형식이 잘못되었습니다 (${why}).`;
+  await ro().post(`/issues/${env.PR}/comments`, {
+    body: C.claudeReviewComment({ sha, verdict, summary, findings: parsed?.findings ?? [], runUrl: RUN_URL, tools: env.TOOLS ?? "", reviewer,
+      limitUntil: reviewer === "codex" && verdict === "ERROR" ? C.validLimitUntil(env.CODEX_LIMIT_UNTIL) : null }),
+  });
+  log(`${reviewer} review ${verdict} for ${sha.slice(0, 7)}`);
+}
+
+export const commands = { event: onEvent, prepare, commit: commitAndPush, publish, watchdog, "review-prepare": reviewPrepare, "review-publish": reviewPublish };
+
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+  const cmd = process.argv[2];
+  if (!commands[cmd]) {
+    console.error(`usage: main.mjs ${Object.keys(commands).join("|")}`);
+    process.exit(2);
+  }
+  commands[cmd]().catch(async (e) => {
+    console.error(e);
+    process.exit(1);
+  });
+}

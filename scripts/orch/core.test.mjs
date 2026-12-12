@@ -1,0 +1,953 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import * as C from "./core.mjs";
+import fs from "node:fs";
+import { TIMERS } from "./reconcile.mjs";
+
+const SHA = "a".repeat(40);
+const SHA2 = "b".repeat(40);
+const codex = (body, at = "2026-11-20T10:00:00Z", user = { login: C.CODEX_BOT.login, id: C.CODEX_BOT.id, type: "Bot" }) => ({
+  user, body, updated_at: at, html_url: "https://x/c",
+});
+const marker = (sha, status, unresolved) =>
+  `<!-- codex-review-state:v1 {"code_review":{"commit_sha":"${sha}","has_any_findings":${unresolved},"has_unresolved_findings":${unresolved},"status":"${status}"},"security_review":{"commit_sha":null}} -->\nsummary`;
+
+const planJson = {
+  goal: "단어 통계 기능",
+  steps: [
+    { id: 1, title: "문자 수", task: "charCount 추가", done_when: ["npm test 통과"] },
+    { id: 2, title: "문장 수", task: "sentenceCount 추가", done_when: ["npm test 통과"], stop_if: ["외부 패키지 필요"] },
+  ],
+};
+const issueBody = `설명\n\n\`\`\`json\n${JSON.stringify(planJson, null, 2)}\n\`\`\`\n`;
+
+test("parsePlan: valid plan with defaults", () => {
+  const r = C.parsePlan(issueBody);
+  assert.equal(r.ok, true);
+  assert.equal(r.plan.max_retries, 3);
+  assert.deepEqual(r.plan.steps[0].stop_if, []);
+  assert.equal(r.plan.model, null);
+});
+
+test("parsePlan: rejects missing block, bad JSON, bad ids, empty done_when, bad model", () => {
+  assert.equal(C.parsePlan("no plan").ok, false);
+  assert.equal(C.parsePlan("```json\n{bad\n```").ok, false);
+  const bad = (patch) => C.validatePlan({ ...planJson, ...patch }).ok;
+  assert.equal(bad({ steps: [{ ...planJson.steps[0], id: 2 }] }), false);
+  assert.equal(bad({ steps: [{ ...planJson.steps[0], done_when: [] }] }), false);
+  assert.equal(bad({ model: "opus; rm -rf /" }), false);
+  assert.equal(bad({ max_retries: 9 }), false);
+  assert.equal(bad({ steps: Array.from({ length: 11 }, (_, i) => ({ ...planJson.steps[0], id: i + 1 })) }), false);
+});
+
+test("state marker round-trip survives composeBody twice and escapes -->", () => {
+  const plan = C.parsePlan(issueBody).plan;
+  const s1 = { v: 1, status: "reviewing", step: 1, retries: 0, pr: 5, passed: {}, reason: "x --> y <z>" };
+  const b1 = C.composeBody(issueBody, plan, s1);
+  assert.deepEqual(C.readState(b1), s1);
+  const s2 = { ...s1, status: "implementing", step: 2, passed: { 1: 5 } };
+  const b2 = C.composeBody(b1, plan, s2);
+  assert.deepEqual(C.readState(b2), s2);
+  assert.equal(b2.match(/orch-board:start/g).length, 1, "board not duplicated");
+  assert.equal(b2.match(/orch-state:v1/g).length, 1, "state not duplicated");
+  assert.ok(b2.startsWith("설명"), "user text preserved");
+  assert.equal(C.parsePlan(b2).ok, true, "plan still parseable");
+  assert.match(b2, /- \[x\] Step 1\. 문자 수 — 통과 \(#5\)/);
+});
+
+test("readState: absent or malformed -> null", () => {
+  assert.equal(C.readState("nothing"), null);
+  assert.equal(C.readState("<!-- orch-state:v1 {oops -->"), null);
+  assert.equal(C.readState('<!-- orch-state:v1 {"v":2} -->'), null);
+});
+
+test("codexVerdict: pass / fail / pending / error on exact head", () => {
+  assert.equal(C.codexVerdict([codex(marker(SHA, "completed", false))], SHA).result, "pass");
+  assert.equal(C.codexVerdict([codex(marker(SHA, "completed", true))], SHA).result, "fail");
+  assert.equal(C.codexVerdict([codex(marker(SHA, "in_progress", false))], SHA).result, "pending");
+  assert.equal(C.codexVerdict([codex(marker(SHA, "failed", true))], SHA).result, "error");
+});
+
+test("codexVerdict: stale SHA, forged author, prose and broken JSON give none", () => {
+  assert.equal(C.codexVerdict([codex(marker(SHA2, "completed", false))], SHA).result, "none");
+  const forged = codex(marker(SHA, "completed", false), undefined, { login: C.CODEX_BOT.login, id: 1, type: "Bot" });
+  assert.equal(C.codexVerdict([forged], SHA).result, "none");
+  const human = codex(marker(SHA, "completed", false), undefined, { login: "jonghee1998", id: 129052128, type: "User" });
+  assert.equal(C.codexVerdict([human], SHA).result, "none");
+  assert.equal(C.codexVerdict([codex("LGTM, no findings, status completed")], SHA).result, "none");
+  assert.equal(C.codexVerdict([codex('<!-- codex-review-state:v1 {"code_review": -->')], SHA).result, "none");
+});
+
+test("codexVerdict: latest edit wins; old PASS on new head does not count", () => {
+  const old = codex(marker(SHA, "completed", false), "2026-11-20T10:00:00Z");
+  const newer = codex(marker(SHA2, "in_progress", false), "2026-11-20T11:00:00Z");
+  assert.equal(C.codexVerdict([old, newer], SHA2).result, "pending");
+  assert.equal(C.codexVerdict([old, newer], SHA).result, "none");
+});
+
+test("ciVerdict: none / pending / success / failure, excluding own jobs", () => {
+  const run = (name, status, conclusion) => ({ name, status, conclusion, html_url: `u/${name}` });
+  assert.equal(C.ciVerdict([]).result, "none");
+  assert.equal(C.ciVerdict([run("test", "in_progress", null)]).result, "pending");
+  assert.equal(C.ciVerdict([run("test", "completed", "success"), run("lint", "completed", "skipped")]).result, "success");
+  const f = C.ciVerdict([run("test", "completed", "failure")]);
+  assert.equal(f.result, "failure");
+  assert.deepEqual(f.failed, [{ name: "test", url: "u/test" }]);
+  assert.equal(C.ciVerdict([run("advance", "in_progress", null)], ["advance"]).result, "none");
+  // 2.16.0: 호출 파일의 재사용 워크플로 잡은 "engine / <잡>" 이름으로 보인다
+  assert.equal(C.ciVerdict([run("engine / advance", "in_progress", null), run("test", "completed", "success")], ["advance"]).result, "success");
+});
+
+test("decide: transitions", () => {
+  const ok = { result: "success", failed: [] };
+  const none = { result: "none", failed: [] };
+  const bad = { result: "failure", failed: [{ name: "test" }] };
+  const pend = { result: "pending", failed: [] };
+  assert.equal(C.decide({ result: "none" }, ok).action, "wait");
+  assert.equal(C.decide({ result: "pending" }, ok).action, "wait");
+  assert.equal(C.decide({ result: "pass" }, pend).action, "wait");
+  assert.equal(C.decide({ result: "pass" }, ok).action, "pass");
+  assert.equal(C.decide({ result: "pass" }, none).action, "wait", "CI not registered yet");
+  assert.equal(C.decide({ result: "pass" }, none, { requireCi: false }).action, "pass");
+  assert.equal(C.decide({ result: "pass" }, bad).action, "fail");
+  assert.equal(C.decide({ result: "fail" }, ok).action, "fail");
+  assert.match(C.decide({ result: "fail" }, bad).reason, /Codex.*CI 실패: test/);
+  assert.equal(C.decide({ result: "error", status: "failed" }, ok).action, "block");
+});
+
+test("PR marker and protected paths", () => {
+  assert.deepEqual(C.parsePrMarker(`x\n${C.prMarker(12, 3)}\ny`), { issue: 12, step: 3 });
+  assert.equal(C.parsePrMarker("<!-- orch-run:12 -->"), null);
+  assert.deepEqual(C.touchesProtected(["src/a.mjs", ".github/workflows/ci.yml", "scripts/orch/main.mjs"]),
+    [".github/workflows/ci.yml", "scripts/orch/main.mjs"]);
+  assert.equal(C.stepBranch(7, 2), "orch/run-7-step-2");
+  assert.equal(C.stepBranch(7, 2, 3), "orch/run-7-step-2-a3");
+});
+
+test("prompts include the step, criteria, findings and rules", () => {
+  const plan = C.parsePlan(issueBody).plan;
+  const p1 = C.implementPrompt(plan, 2);
+  assert.match(p1, /Step 2\/2: 문장 수/);
+  assert.match(p1, /외부 패키지 필요/);
+  assert.match(p1, /Step 1\. 문자 수 \(완료/);
+  assert.match(p1, /\.orch\/BLOCKED\.md/);
+  const p2 = C.fixPrompt(plan, 1, {
+    round: 1, maxRetries: 2,
+    findings: [{ path: "src/text.mjs", line: 4, body: "null 처리 누락" }],
+    reviewBodies: [], ciFailed: [{ name: "test", url: "u" }],
+  });
+  assert.match(p2, /수정 1\/2회차/);
+  assert.match(p2, /src\/text\.mjs:4` — null 처리 누락/);
+  assert.match(p2, /- test: u/);
+});
+
+test("Claude fallback review: trust, exact SHA, file validation", () => {
+  const ACT = { login: "github-actions[bot]", id: 41898282, type: "Bot" };
+  const body = (sha_, v) => C.claudeReviewComment({ sha: sha_, verdict: v, summary: "x --> y", findings: [], runUrl: "u" });
+  const c = (b, user = ACT, at = "2026-11-20T10:00:00Z") => ({ user, body: b, updated_at: at });
+  assert.equal(C.claudeReviewVerdict([c(body(SHA, "PASS"))], SHA).result, "pass");
+  assert.equal(C.claudeReviewVerdict([c(body(SHA, "FAIL"))], SHA).result, "fail");
+  assert.equal(C.claudeReviewVerdict([c(body(SHA, "ERROR"))], SHA).result, "error");
+  assert.equal(C.claudeReviewVerdict([c(body(SHA2, "PASS"))], SHA).result, "none", "other sha");
+  assert.equal(C.claudeReviewVerdict([c(body(SHA, "PASS"), { ...ACT, id: 1 })], SHA).result, "none", "forged id");
+  assert.equal(C.claudeReviewVerdict([c(body(SHA, "PASS"), { login: "jonghee1998", id: 1, type: "User" })], SHA).result, "none");
+  assert.equal(C.claudeReviewVerdict([c(body(SHA, "PASS"), ACT, "1"), c(body(SHA, "FAIL"), ACT, "2")], SHA).result, "fail", "latest wins");
+  // 2.15.0: since = this review request; an older verdict on the same commit (e.g. the ERROR before a resume) is ignored.
+  const at = (b, t) => ({ user: ACT, body: b, created_at: t, updated_at: t });
+  const oldErr = at(body(SHA, "ERROR"), "2026-12-06T10:00:00Z");
+  assert.equal(C.claudeReviewVerdict([oldErr], SHA, { since: "2026-12-11T00:00:00Z" }).result, "none", "old ERROR ignored");
+  assert.equal(C.claudeReviewVerdict([oldErr, at(body(SHA, "PASS"), "2026-12-11T00:05:00Z")], SHA, { since: "2026-12-11T00:00:00Z" }).result, "pass");
+  assert.equal(C.claudeReviewVerdict([oldErr], SHA, { since: "2026-12-06T10:00:00Z" }).result, "error", "same instant counts");
+  assert.equal(C.claudeReviewVerdict([oldErr], SHA).result, "error", "no since = old behaviour");
+  // GitHub times have whole seconds, the engine's have milliseconds: an ERROR from the same second but before the
+  // request must not count (string compare would say "...00Z" > "...00.500Z").
+  const sameSecond = at(body(SHA, "ERROR"), "2026-12-11T00:00:00Z");
+  assert.equal(C.claudeReviewVerdict([sameSecond], SHA, { since: "2026-12-11T00:00:00.500Z" }).result, "none", "earlier in the same second");
+  assert.equal(C.claudeReviewVerdict([at(body(SHA, "PASS"), "2026-12-11T00:00:01Z")], SHA, { since: "2026-12-11T00:00:00.500Z" }).result, "pass");
+
+  // 2.17.0: the same workflow posts the direct Codex review. Each reviewer only reads its own verdicts, so a Claude
+  // PASS can never pass a step that waits on Codex (and the other way round).
+  const cdx = (v) => C.claudeReviewComment({ sha: SHA, verdict: v, summary: "s", findings: [], runUrl: "u", reviewer: "codex" });
+  assert.match(cdx("PASS"), /### Codex 검수/);
+  assert.equal(C.parseClaudeReview(cdx("PASS")).reviewer, "codex");
+  assert.equal(C.parseClaudeReview(body(SHA, "PASS")).reviewer, "claude", "old markers without reviewer = Claude");
+  assert.equal(C.claudeReviewVerdict([c(body(SHA, "PASS"))], SHA, { reviewer: "codex" }).result, "none", "Claude PASS is not a Codex verdict");
+  assert.equal(C.claudeReviewVerdict([c(cdx("PASS"))], SHA, { reviewer: "claude" }).result, "none", "Codex PASS is not a Claude verdict");
+  const v = C.claudeReviewVerdict([c(cdx("FAIL"))], SHA, { reviewer: "codex" });
+  assert.equal(v.result, "fail");
+  assert.equal(v.source, "codex");
+  assert.equal(v.direct, true);
+  assert.equal(C.claudeReviewVerdict([c(body(SHA, "PASS")), c(cdx("ERROR"), ACT, "2")], SHA, { reviewer: "claude" }).result, "pass", "a later Codex ERROR does not hide the Claude verdict");
+  // Codex answers in the schema; every key is required and nothing else is allowed (codex exec --output-schema).
+  assert.equal(C.REVIEW_SCHEMA.additionalProperties, false);
+  assert.deepEqual([...C.REVIEW_SCHEMA.required].sort(), ["findings", "summary", "verdict"]);
+  assert.match(C.reviewPrompt(C.parsePlan(issueBody).plan, 1, "origin/main", { reviewer: "codex" }), /JSON/);
+
+  assert.deepEqual(C.parseReviewFile('{"verdict":"PASS","summary":"ok","findings":[]}'), { verdict: "PASS", summary: "ok", findings: [] });
+  assert.equal(C.parseReviewFile('{"verdict":"FAIL","findings":[]}'), null, "FAIL needs findings");
+  assert.equal(C.parseReviewFile('{"verdict":"MAYBE"}'), null);
+  assert.equal(C.parseReviewFile("not json"), null);
+  assert.equal(C.parseReviewFile('{"verdict":"FAIL","findings":[{"path":"a","line":2,"body":"b"}]}').findings[0].line, 2);
+  assert.match(C.reviewPrompt(C.parsePlan(issueBody).plan, 1, "origin/orch/run-1"), /git diff origin\/orch\/run-1\.\.\.HEAD/);
+});
+
+test("risk gate: dependencies, sensitive paths, file count", () => {
+  assert.deepEqual(C.depDiff({ dependencies: { a: "1" } }, { dependencies: { a: "2", b: "1" }, devDependencies: { c: "1" } }),
+    ["변경 a 1 → 2", "추가 b@1", "추가 c@1"]);
+  assert.deepEqual(C.depDiff({ dependencies: { a: "1" } }, {}), ["제거 a"]);
+  const f = (...names) => names.map((filename) => ({ filename }));
+  assert.equal(C.classifyRisk(f("src/text.mjs", "test/text.test.mjs", "README.md")).level, "low");
+  for (const risky of ["db/migrations/001.sql", "prisma/schema.prisma", "src/app/api/login/route.ts", "src/payment.mjs",
+    ".github/workflows/x.yml", "vercel.json", ".env.example", "package-lock.json", "scripts/orch/main.mjs"]) {
+    assert.equal(C.classifyRisk(f(risky)).level, "high", risky);
+  }
+  assert.equal(C.classifyRisk(f("src/a.mjs"), ["추가 x@1"]).level, "high");
+  assert.equal(C.classifyRisk(f(...Array.from({ length: 41 }, (_, i) => `src/f${i}.mjs`))).reasons[0].reason, "변경 파일이 많음");
+});
+
+test("pickModel: step > plan > auto, escalation after repeated failures", () => {
+  const mk = (extra = {}, step = {}) => C.validatePlan({ goal: "g", ...extra, steps: [{ id: 1, title: "t", task: "문자열 유틸 추가", done_when: ["x"], ...step }] }).plan;
+  assert.deepEqual(C.pickModel(mk(), 1), { model: "sonnet", why: "자동(일반 작업)" });
+  assert.equal(C.pickModel(mk({}, { title: "로그인 비밀번호 검사" }), 1).model, "opus");
+  assert.equal(C.pickModel(mk({}, { title: "Add DB migration" }), 1).model, "opus");
+  assert.equal(C.pickModel(mk({ model: "opus" }), 1).why, "계획 지정");
+  assert.equal(C.pickModel(mk({ model: "opus" }, { model: "sonnet" }), 1).model, "sonnet");
+  assert.equal(C.pickModel(mk(), 1, 1).model, "sonnet");
+  assert.deepEqual(C.pickModel(mk(), 1, 2), { model: "opus", why: "검수 2회 실패로 상향" });
+  assert.equal(C.pickModel(mk({}, { model: "claude-opus-5-5" }), 1, 3).model, "claude-opus-5-5");
+  assert.equal(C.validatePlan({ goal: "g", steps: [{ id: 1, title: "t", task: "x", done_when: ["x"], model: "a b" }] }).ok, false);
+});
+
+test("extractSummary + finalReport + plan options", () => {
+  const body = "<!-- orch-run:1:1 -->\nRun\n\n## 변경 요약\n- a 추가\n- b 수정\n\n## 완료 기준 확인\n- ✅ x\n- ❌ 이메일 발송은 확인 못 함\n\n---\n완료 기준:\n- ❌ not this";
+  const ex = C.extractSummary(body);
+  assert.equal(ex.summary, "- a 추가\n- b 수정");
+  assert.deepEqual(ex.unmet, ["❌ 이메일 발송은 확인 못 함"]);
+  const plan = C.parsePlan(issueBody).plan;
+  assert.equal(plan.auto_merge, true);
+  assert.equal(C.validatePlan({ ...planJson, auto_merge: "yes" }).ok, false);
+  const rep = C.finalReport({ n: 9, plan, autoMerge: false, risk: { level: "high", reasons: [{ reason: "DB 구조 변경", detail: "x.sql" }] },
+    steps: [{ id: 1, title: "문자 수", pr: 3, ...ex, reviewer: "Codex", retries: 0 }, { id: 2, title: "문장 수", pr: 4, summary: "", unmet: [], reviewer: "Codex", retries: 1 }] });
+  assert.equal(C.parseFinalMarker(rep), 9);
+  assert.match(rep, /확인 필요/);
+  assert.match(rep, /\*\*DB 구조 변경\*\*: x\.sql/);
+  assert.match(rep, /Step 1: ❌ 이메일 발송은 확인 못 함/);
+  assert.match(rep, /npm test 통과/, "done_when used as how-to when plan.try is empty");
+});
+
+test("filesSummary: fallback when SUMMARY.md is missing", () => {
+  assert.equal(C.filesSummary([]), "");
+  assert.equal(C.filesSummary(undefined), "");
+  assert.equal(C.filesSummary([{ filename: "src/a.mjs" }, "test/a.test.mjs"]), "- (자동 요약) 바뀐 파일: `src/a.mjs`, `test/a.test.mjs`");
+  assert.match(C.filesSummary(["1", "2", "3", "4", "5", "6", "7"]), /외 2개$/);
+});
+
+test("switches: parsing, time window (KST, wraps midnight, fail-closed), model resolution", () => {
+  assert.deepEqual(C.readSwitches({}), { sonnet: true, opus: true, fable: true, codex: true, paused: false, auto: false, codexDev: true, window: "" });
+  assert.equal(C.readSwitches({ ORCH_CODEX_DEV: "off" }).codexDev, false);
+  const lim = { claudeLimitedUntil: new Date(Date.now() + 60000).toISOString() };
+  assert.equal(C.pickImpl(lim, C.readSwitches({})), "codex");
+  assert.equal(C.pickImpl(lim, C.readSwitches({ ORCH_CODEX_DEV: "off" })), "claude");
+  assert.equal(C.pickImpl(lim, C.readSwitches({ ORCH_CODEX: "off" })), "claude");
+  assert.equal(C.pickImpl({ claudeLimitedUntil: new Date(Date.now() - 1000).toISOString() }, C.readSwitches({})), "claude");
+  assert.equal(C.pickImpl(null, C.readSwitches({})), "claude");
+  // 2.18.1: Codex out of usage too -> Claude (held), not a Codex run that would fail
+  assert.equal(C.pickImpl({ ...lim, codexLimitedUntil: new Date(Date.now() + 60000).toISOString() }, C.readSwitches({})), "claude");
+  assert.equal(C.readSwitches({ ORCH_AUTO: "on" }).auto, true);
+  assert.deepEqual(C.readSwitches({ ORCH_SONNET: "OFF", ORCH_OPUS: "false", ORCH_CODEX: "0", ORCH_PAUSED: "on" }),
+    { sonnet: false, opus: false, fable: true, codex: false, paused: true, auto: false, codexDev: true, window: "" });
+  assert.equal(C.readSwitches({ ORCH_CODEX: "maybe" }).codex, true, "unknown value keeps default");
+  const at = (hhmm) => Date.parse(`2026-11-20T${hhmm}:00+09:00`);
+  assert.equal(C.windowOpen("", at("03:00")), true);
+  assert.equal(C.windowOpen("09:00-18:00", at("09:00")), true);
+  assert.equal(C.windowOpen("09:00-18:00", at("18:00")), false);
+  assert.equal(C.windowOpen("22:00-06:00", at("23:30")), true);
+  assert.equal(C.windowOpen("22:00-06:00", at("05:59")), true);
+  assert.equal(C.windowOpen("22:00-06:00", at("12:00")), false);
+  assert.equal(C.windowOpen("08:00-24:00", at("23:59")), true);
+  assert.equal(C.windowOpen("bogus", at("12:00")), false, "invalid window fails closed");
+  assert.match(C.gateReason({ paused: true, window: "" }), /일시정지/);
+  assert.match(C.gateReason({ paused: false, window: "09:00-10:00" }, at("12:00")), /시간대/);
+  assert.equal(C.gateReason({ paused: false, window: "" }), null);
+  const on = { sonnet: true, opus: true };
+  assert.equal(C.resolveModel({ model: "opus", why: "a" }, on).model, "opus");
+  assert.equal(C.resolveModel({ model: "opus", why: "a" }, { sonnet: true, opus: false }).model, "sonnet");
+  assert.equal(C.resolveModel({ model: "sonnet", why: "a" }, { sonnet: false, opus: true }).model, "opus");
+  assert.ok(C.resolveModel({ model: "claude-opus-5-5", why: "a" }, { sonnet: false, opus: false }).hold);
+  assert.equal(C.resolveModel({ model: "fable", why: "a" }, { sonnet: true, opus: true, fable: true }).model, "claude-fable-5-2");
+  assert.equal(C.resolveModel({ model: "fable", why: "a" }, { sonnet: true, opus: true }).model, "claude-fable-5-2", "fable defaults on");
+  assert.deepEqual(C.resolveModel({ model: "fable", why: "a" }, { sonnet: true, opus: true, fable: false }), { model: "opus", why: "a → Fable OFF라 Opus" });
+  assert.equal(C.resolveModel({ model: "fable", why: "a" }, { sonnet: true, opus: false, fable: false }).model, "sonnet");
+  assert.equal(C.readSwitches({ ORCH_FABLE: "off" }).fable, false);
+  assert.equal(C.readSwitches({}).fable, true);
+  assert.equal(C.reviewRoute({ codex: true, opus: true }, false), "codex");
+  assert.equal(C.reviewRoute({ codex: true, opus: true }, true), "claude");
+  assert.equal(C.reviewRoute({ codex: false, opus: true }, false), "claude");
+  assert.equal(C.reviewRoute({ codex: false, opus: false }, false), null);
+});
+
+test("codexVerdict: plain-text usage-limit notice counts as Codex unavailable", () => {
+  const H1 = "1".repeat(40), H0 = "0".repeat(40);
+  const bot = { login: C.CODEX_BOT.login, id: C.CODEX_BOT.id, type: "Bot" };
+  const limit = (at) => ({ user: bot, body: "You have reached your Codex usage limits for code reviews. You can see your limits in the dashboard.", created_at: at, updated_at: at, html_url: "u" });
+  const state = (sha, at, status = "completed") => ({ user: bot, created_at: at, updated_at: at, html_url: "s",
+    body: `<!-- codex-review-state:v1 ${JSON.stringify({ code_review: { status, commit_sha: sha, has_unresolved_findings: false } })} -->` });
+  assert.deepEqual(C.codexVerdict([limit("2026-11-21T00:00:00Z")], H1), { result: "error", status: "usage_limit", url: "u" });
+  assert.equal(C.codexVerdict([limit("2026-11-21T00:00:00Z"), state(H1, "2026-11-21T01:00:00Z")], H1).result, "pass", "review after the notice wins");
+  assert.equal(C.codexVerdict([state(H0, "2026-11-20T23:00:00Z"), limit("2026-11-21T00:00:00Z")], H1).result, "error");
+  const fake = { ...limit("2026-11-21T00:00:00Z"), user: { login: bot.login, id: 1 } };
+  assert.equal(C.codexVerdict([fake], H1).result, "none", "untrusted author ignored");
+});
+
+test("readState: a plan that mentions the marker in prose does not hide the real state (run #239)", () => {
+  const prose = "context: 상태 마커는 <!-- orch-state:v1 --> 마커(passed 객체)이다.\n\n```json\n{}\n```";
+  const real = C.stateMarker({ v: 1, status: "implementing", step: 1 });
+  assert.equal(C.readState(`${prose}\n${real}`).status, "implementing");
+  assert.equal(C.readState(`${C.stateMarker({ v: 1, status: "old" })}\n${real}`).status, "implementing", "last valid marker wins");
+  assert.equal(C.readState(prose), null);
+  assert.match(C.stripManaged(`${prose}\n${real}`), /<!-- orch-state:v1 --> 마커/, "prose kept, real marker removed");
+  assert.doesNotMatch(C.stripManaged(`${prose}\n${real}`), /"status"/);
+});
+
+test("resolvePatchNotes: keeps both sides newest-first; refuses same version or non-entry conflicts", () => {
+  const e = (v) => `  { version: "${v}", date: "2026-11-21", title: "t${v}", items: ["x"] },`;
+  const file = (mid) => ["export const PATCH_NOTES = [", ...mid, e("1.12.0"), "];"].join("\n");
+  const conflicted = file(["<<<<<<< HEAD", e("1.13.0"), "=======", e("1.12.1"), ">>>>>>> origin/main"]);
+  assert.equal(C.resolvePatchNotes(conflicted), file([e("1.13.0"), e("1.12.1")]));
+  const reversed = file(["<<<<<<< HEAD", e("1.12.1"), "=======", e("1.13.0"), ">>>>>>> origin/main"]);
+  assert.equal(C.resolvePatchNotes(reversed), file([e("1.13.0"), e("1.12.1")]), "sorted by version, not by side");
+  assert.equal(C.resolvePatchNotes(file(["<<<<<<< HEAD", e("1.13.0"), "=======", e("1.13.0").replace("t1", "u1"), ">>>>>>> m"])), null);
+  assert.equal(C.resolvePatchNotes(file(["<<<<<<< HEAD", "const x = 1;", "=======", e("1.13.0"), ">>>>>>> m"])), null);
+  assert.equal(C.resolvePatchNotes(file(["<<<<<<< HEAD", e("1.13.0")])), null, "unterminated");
+  assert.equal(C.finalSyncResult([{ user: { id: 41898282, type: "Bot" }, body: C.finalSyncMarker({ head: "h", ok: false, files: [] }) }], "h").ok, false);
+  assert.equal(C.finalSyncResult([{ user: { id: 41898282, type: "Bot" }, body: C.finalSyncMarker({ head: "h", ok: false, files: [] }) }], "other"), null);
+});
+
+test("resolvePatchNotes: same entry on both sides, one with the PR number filled in → keep that one (run #254)", () => {
+  const e = (v, pr) => `  { version: "${v}", date: "2026-11-21",${pr ? ` pr: ${pr},` : ""} title: "t${v}", items: ["x"] },`;
+  const file = (mid) => ["export const PATCH_NOTES = [", ...mid, e("1.13.0", 249), "];"].join("\n");
+  const conflicted = file(["<<<<<<< HEAD", e("1.15.0"), e("1.13.1"), "=======", e("1.14.0", 253), e("1.13.1", 255), ">>>>>>> origin/main"]);
+  assert.equal(C.resolvePatchNotes(conflicted), file([e("1.15.0"), e("1.14.0", 253), e("1.13.1", 255)]));
+  const reversed = file(["<<<<<<< HEAD", e("1.13.1", 255), "=======", e("1.13.1"), ">>>>>>> m"]);
+  assert.equal(C.resolvePatchNotes(reversed), file([e("1.13.1", 255)]));
+});
+
+test("diagnosis: Codex root-cause prompt wraps the fix prompt; developer prompt gets it appended only when present", () => {
+  const p = C.diagnosePrompt("## 수정 지시\n- a.ts:3 실패");
+  assert.match(p, /읽기 전용/);
+  assert.match(p, /근본 원인/);
+  assert.match(p, /a\.ts:3 실패/);
+  assert.equal(C.withDiagnosis("원래 지시", ""), "원래 지시");
+  assert.equal(C.withDiagnosis("원래 지시", "  \n"), "원래 지시");
+  const w = C.withDiagnosis("원래 지시", "원인: 경계값");
+  assert.match(w, /^원래 지시/);
+  assert.match(w, /반복 실패 원인 분석 \(Codex, 참고\)/);
+  assert.match(w, /원인: 경계값$/);
+  assert.equal(C.withDiagnosis("x", "y".repeat(7000)).length < 6200, true, "capped");
+});
+
+test("ciVerdict: a check GitHub left at in_progress but with conclusion + completed_at counts as finished", () => {
+  const runs = [
+    { name: "test", status: "completed", conclusion: "success" },
+    { name: "pii", status: "in_progress", conclusion: "success", completed_at: "2026-11-24T22:56:46Z" },
+  ];
+  assert.equal(C.ciVerdict(runs).result, "success");
+  assert.equal(C.ciVerdict([{ name: "pii", status: "in_progress", conclusion: null, completed_at: null }]).result, "pending");
+});
+
+test("lintPlan: 구현 AI가 실행할 수 없는 명령(환경변수 앞붙임·env·bash -c)을 잡는다 (#379)", () => {
+  const plan = (task, done) => ({ steps: [{ id: 1, task, done_when: [done] }] });
+  assert.equal(C.lintPlan(plan("`SCREENS_SWITCH=ok npm run screens`로 확인", "ok")).length, 1);
+  assert.equal(C.lintPlan(plan("x", "A=1 B=2 node run.mjs 통과")).length, 1);
+  assert.equal(C.lintPlan(plan("bash -c 'npm test'", "ok")).length, 1);
+  assert.equal(C.lintPlan(plan("`npm run screens:ok`로 확인", "`npm test` 통과")).length, 0);
+  assert.equal(C.lintPlan(plan("ORCH_FABLE=off 이면 Opus", "PATCH 값이 'on'")).length, 0, "설명 속 변수=값은 명령이 아니다");
+  assert.match(C.lintPlan(plan("x", "SCREENS_SWITCH=partial npm run screens"))[0].body, /npm run/);
+});
+
+test("riskOf (2.89.0): judged by the step's paths, then its title — not words in the task text", () => {
+  // 12-11~12: these doc/test steps went to Opus because the task text said DB·DEPLOY.md·token·권한.
+  assert.equal(C.riskOf({ title: "수준별 차이 설명을 고치고 문서 회귀 테스트 추가", task: "tests/db/ 와 DB 잡, 권한 문구", paths: ["docs/PROJECT_PLAN.md", "tests/level-docs.test.mjs"] }), null);
+  assert.equal(C.riskOf({ title: "13번 준비: BOT_PAT 권한표 문서", paths: ["docs/BOT_PAT.md", "docs/ORCH_MANUAL.md"] }), null, "문서만 바꾸면 제목에 권한이 있어도 가벼운 일");
+  assert.equal(C.riskOf({ title: "health.mjs: 막힌 호출 세기", task: "ORCH_GITHUB_TOKEN 으로 client(token) … 권한에 막힌", paths: ["scripts/health.mjs", "scripts/health.test.mjs"] }), null);
+  assert.equal(C.riskOf({ title: "수신 규격 안내", task: "DEPLOY.md 참고", paths: ["scripts/screens/api-ingest.mjs"] }), null, "화면 테스트 폴더는 테스트");
+  // 진짜 위험한 일은 그대로 Opus
+  assert.match(C.riskOf({ title: "x", paths: ["db/migrations/005_add.sql"] }), /위험 경로/);
+  assert.match(C.riskOf({ title: "x", paths: ["lib/auth/session.ts"] }), /위험 경로/);
+  assert.match(C.riskOf({ title: "x", paths: ["middleware.ts"] }), /위험 경로/);
+  assert.match(C.riskOf({ title: "x", paths: [".github/workflows/deploy.yml"] }), /위험 경로/);
+  assert.match(C.riskOf({ title: "x", paths: ["quant/db/schema.py"] }), /위험 경로/);
+  assert.match(C.riskOf({ title: "Add DB migration" }), /제목/, "paths 없는 옛 계획은 제목으로");
+  assert.match(C.riskOf({ title: "로그인 세션 만료 처리", paths: ["app/me/page.tsx"] }), /제목 '로그인'/);
+  assert.match(C.riskOf({ title: "배포 전 점검 추가", paths: ["scripts/check.mjs"] }), /제목 '배포'/);
+  // 낱말 일부·파일 이름은 위험 낱말이 아님
+  assert.equal(C.riskOf({ title: "feedback 화면 정리", paths: ["app/feedback/page.tsx"] }), null);
+  assert.equal(C.riskOf({ title: "DEPLOY.md 목차 맞추기", paths: ["scripts/toc.mjs"] }), null);
+  assert.equal(C.riskOf({ title: "tests/db 폴더 이름 바꾸기 안내", paths: ["scripts/x.mjs"] }), null);
+  assert.equal(C.riskOf({ title: "문자열 유틸 추가", task: "token 갯수를 세는 유틸" }), null, "task 글은 보지 않음");
+  const plan = { steps: [{ id: 1, title: "x", task: "y", paths: ["supabase/migrations/1.sql"] }] };
+  assert.deepEqual(C.pickModel(plan, 1), { model: "opus", why: "자동(위험 작업: 위험 경로 supabase/migrations/1.sql)" });
+});
+
+test("pickModel: plan-level model skips the first fix rounds (auto pick), step model always wins", () => {
+  const plan = { model: "opus", steps: [{ id: 1, title: "문구 정리", task: "x" }, { id: 2, title: "t", task: "x", model: "claude-fable-x" }] };
+  assert.equal(C.pickModel(plan, 1, 0).model, "opus");                 // implement: plan model
+  assert.equal(C.pickModel(plan, 1, 1).model, C.MODEL_LIGHT);           // 1st fix: auto (light)
+  assert.equal(C.pickModel(plan, 1, C.ESCALATE_AFTER).model, "opus");   // later fixes: plan model again
+  assert.equal(C.pickModel(plan, 2, 1).model, "claude-fable-x");
+  assert.equal(C.pickModel({ model: "opus", steps: [{ id: 1, title: "DB 스키마", task: "migration" }] }, 1, 1).model, C.MODEL_HEAVY);
+});
+
+test("lintPlan: a step that points at the plan Issue body is flagged (the implementer never sees it)", () => {
+  const f = C.lintPlan({ steps: [{ id: 1, task: "이 계획 본문의 '확정 구성'대로 만든다" }, { id: 2, task: "레슨 1장을 해요체로 고친다" }] });
+  assert.equal(f.length, 1);
+  assert.equal(f[0].step, 1);
+  assert.match(f[0].body, /자기 스텝 지시만/);
+});
+
+test("2.92.1 lintPlan: a long quote of existing file text is not a plan-body reference; short labels and plain refs still are", () => {
+  // 시험장 #194: README 문단을 위치로 옮겨 적은 스텝이 걸려 '수정 필요'가 됐다.
+  const quoted = C.lintPlan({ steps: [{ id: 1, task: "README.md 의 '상태는 계획 Issue 본문 끝의…' 문단(70줄) 다음에 새 절을 넣는다" }] });
+  assert.equal(quoted.length, 0);
+  for (const q of ['"상태는 계획 Issue 본문 끝의 마커에 저장됩니다"', "`상태는 계획 Issue 본문 끝의 마커에 저장됩니다`", "“상태는 계획 Issue 본문 끝의 마커에 저장됩니다”"]) {
+    assert.equal(C.lintPlan({ steps: [{ id: 1, task: `README 의 ${q} 문장 아래에 넣는다` }] }).length, 0, q);
+  }
+  // 그대로 잡는 것: 따옴표 밖 참조, 짧은 이름표 따옴표
+  assert.equal(C.lintPlan({ steps: [{ id: 1, task: "Issue 본문의 표대로 만든다" }] }).length, 1);
+  assert.equal(C.lintPlan({ steps: [{ id: 1, task: "'계획 본문' 참조" }] }).length, 1);
+  assert.equal(C.lintPlan({ steps: [{ id: 1, task: "계획 본문의 '확정 구성'대로 만든다, 'README 문단을 그대로 옮긴 아주 긴 글'" }] }).length, 1);
+  assert.equal(C.stripLongQuotes("a '짧은 글' b"), "a '짧은 글' b");
+  // PR #580 Codex: 짧은 따옴표 두 개 사이의 따옴표 밖 참조를 지워 버리면 안 된다
+  assert.equal(C.lintPlan({ steps: [{ id: 1, task: "'src/a.ts'를 수정하여 계획 본문에 적힌 요구사항을 구현하고 'src/b.ts'도 갱신한다" }] }).length, 1);
+  assert.equal(C.lintPlan({ steps: [{ id: 1, task: "`a.ts` 와 계획 본문의 표와 `b.ts`" }] }).length, 1);
+});
+
+test("mergePrompt: lists conflicted files, keeps both sides, forbids merge/commit commands", () => {
+  const p = C.mergePrompt({ goal: "목표", steps: [{ id: 1, title: "t", task: "x" }] }, 1, ["scripts/screens/run.mjs", "docs/architecture.json"]);
+  assert.match(p, /scripts\/screens\/run\.mjs/);
+  assert.match(p, /양쪽 변경을 다 살린다/);
+  assert.match(p, /git merge.*하지 않는다/);
+  assert.match(p, /\.github\/.*수정하지 않는다/);
+  assert.doesNotMatch(p, /Step 1만 구현한다/);
+});
+
+// ---- 2.13.0: plan.after, SUMMARY 자리표시자·커밋 안내 (ai-teaching 2026-12-06 지연 원인)
+test("validatePlan: after는 Issue 번호 배열(중복 제거), 잘못된 값은 거부", () => {
+  const base = { goal: "g", steps: [{ id: 1, title: "t", task: "x", done_when: ["d"] }] };
+  assert.deepEqual(C.validatePlan({ ...base, after: [181, 181, 5] }).plan.after, [181, 5]);
+  assert.equal("after" in C.validatePlan(base).plan, false, "after 없으면 키도 없음(계획 해시 유지)");
+  assert.equal(C.validatePlan({ ...base, after: ["181"] }).ok, false);
+  assert.equal(C.validatePlan({ ...base, after: [0] }).ok, false);
+});
+
+test("구현 지시: SUMMARY는 자리표시자 금지·실행 불가 검사는 사실대로·SUMMARY만 고쳐도 됨", () => {
+  const plan = C.validatePlan({ goal: "g", steps: [{ id: 1, title: "t", task: "x", done_when: ["d"] }] }).plan;
+  for (const p of [C.implementPrompt(plan, 1), C.fixPrompt(plan, 1, { round: 1, maxRetries: 3 })]) {
+    assert.match(p, /자리표시자를 남기지 않는다/);
+    assert.match(p, /이 환경에서 실행 불가 — PR의 CI 결과로 확인/);
+    assert.match(p, /SUMMARY만 고쳐도 된다/);
+  }
+});
+
+test("검수 지시: SUMMARY 파일이 없다는 이유로 FAIL하지 않고 커밋 메시지로 본다", () => {
+  const plan = C.validatePlan({ goal: "g", steps: [{ id: 1, title: "t", task: "x", done_when: ["d"] }] }).plan;
+  for (const p of [C.reviewPrompt(plan, 1, "origin/main"), C.recheckPrompt(plan, [1], "origin/main")]) {
+    assert.match(p, /git log -1 --format=%B/);
+    assert.match(p, /파일이 없다는 이유로 FAIL하지 않는다/);
+  }
+});
+
+test("검수 지시 (2.15.0): 판정 파일을 먼저 쓰고, 거부된 명령은 다시 시도하지 않는다", () => {
+  const plan = C.validatePlan({ goal: "g", steps: [{ id: 1, title: "t", task: "x", done_when: ["d"] }] }).plan;
+  for (const p of [C.reviewPrompt(plan, 1, "origin/main"), C.recheckPrompt(plan, [1], "origin/main")]) {
+    assert.match(p, /판정 파일 먼저/);
+    assert.match(p, /다시 시도하지 말고/);
+    assert.ok(p.indexOf("판정 파일 먼저") < p.indexOf("## 결과 (반드시 작성)"));
+  }
+});
+
+test("LABELS: orch:wait", () => assert.equal(C.LABELS.wait, "orch:wait"));
+
+test("Codex usage limit (2.18.1): ERROR verdict carries limit_until only for codex, codexLimited/validLimitUntil", () => {
+  const sha = "a".repeat(40), now = Date.now();
+  const until = new Date(now + 3600e3).toISOString();
+  const body = C.claudeReviewComment({ sha, verdict: "ERROR", summary: "", findings: [], runUrl: "u", reviewer: "codex", limitUntil: until });
+  assert.equal(C.parseClaudeReview(body).limitUntil, until);
+  assert.match(body, /Codex 사용량 한도:/);
+  const bot = { login: "github-actions[bot]", id: 41898282, type: "Bot" };
+  assert.equal(C.claudeReviewVerdict([{ user: bot, body, created_at: new Date(now).toISOString() }], sha, { reviewer: "codex" }).limitUntil, until);
+  const claudeBody = C.claudeReviewComment({ sha, verdict: "ERROR", summary: "", findings: [], runUrl: "u", reviewer: "claude", limitUntil: until });
+  assert.equal(C.parseClaudeReview(claudeBody).limitUntil, undefined, "a Claude verdict never sets the Codex limit");
+  assert.equal(C.codexLimited({ codexLimitedUntil: until }), true);
+  assert.equal(C.codexLimited({ codexLimitedUntil: new Date(now - 1000).toISOString() }), false);
+  assert.equal(C.codexLimited({}), false);
+  assert.equal(C.validLimitUntil(until, now), until);
+  assert.equal(C.validLimitUntil(new Date(now - 1).toISOString(), now), null, "past");
+  assert.equal(C.validLimitUntil(new Date(now + 9 * 86400e3).toISOString(), now), null, "too far");
+  assert.equal(C.validLimitUntil("soon", now), null);
+  assert.equal(C.validLimitUntil(undefined, now), null);
+  assert.equal(C.reviewRoute({ codex: true, opus: true }, C.codexLimited({ codexLimitedUntil: until })), "claude");
+});
+
+// ---------------------------------------------------------------- 2.23.0 (S7): parallel steps
+const pStep = (id, extra = {}) => ({ id, title: `t${id}`, task: "x", done_when: ["d"], ...extra });
+const pPlan = (...steps) => C.validatePlan({ goal: "g", steps }).plan;
+
+test("validatePlan: paths·needs는 있을 때만 계획에 들어가고(계획 해시 유지), 잘못된 값은 거부", () => {
+  const plain = C.validatePlan({ goal: "g", steps: [pStep(1), pStep(2)] }).plan;
+  assert.equal("paths" in plain.steps[0], false);
+  assert.equal("needs" in plain.steps[1], false);
+  const withPaths = pPlan(pStep(1, { paths: ["src/a/"] }), pStep(2, { needs: [1, 1] }));
+  assert.deepEqual(withPaths.steps[0].paths, ["src/a/"]);
+  assert.deepEqual(withPaths.steps[1].needs, [1], "중복 제거");
+  assert.deepEqual(pPlan(pStep(1), pStep(2, { needs: [] })).steps[1].needs, [], "빈 needs = 앞 스텝을 기다리지 않음");
+  const bad = (s2) => C.validatePlan({ goal: "g", steps: [pStep(1), pStep(2, s2)] }).ok;
+  assert.equal(bad({ paths: [] }), false, "빈 paths");
+  assert.equal(bad({ paths: ["/etc"] }), false, "절대 경로");
+  assert.equal(bad({ paths: ["a/../b"] }), false, "..");
+  assert.equal(bad({ paths: "src" }), false, "배열 아님");
+  assert.equal(bad({ needs: [2] }), false, "자기 자신");
+  assert.equal(bad({ needs: [3] }), false, "뒤 스텝");
+  assert.equal(bad({ needs: [0] }), false);
+  assert.equal(bad({ needs: ["1"] }), false);
+});
+
+test("pathsOverlap: 폴더 경계로 비교, 글롭·빈 경로는 겹친다고 봄", () => {
+  assert.equal(C.pathsOverlap(["src/a/"], ["src/ab"]), false);
+  assert.equal(C.pathsOverlap(["src/a/**"], ["src/a/b.ts"]), true);
+  assert.equal(C.pathsOverlap(["./src/a"], ["src/a/x"]), true);
+  assert.equal(C.pathsOverlap(["src/*.ts"], ["docs/x"]), true, "글롭은 보수적으로");
+  assert.equal(C.pathsOverlap(["src/a"], ["docs"]), false);
+  assert.equal(C.pathsOverlap([""], ["docs"]), true, "빈 경로 = 어디든 바꿀 수 있음");
+});
+
+test("2.23.3 parallelCap: 변수 없이 기본 2(새 프로젝트 설정 불필요), 1·off로 끔, 최대 4", () => {
+  assert.equal(C.PARALLEL_DEFAULT, 2, "기본값을 바꾸면 매뉴얼 8장·NEW_PROJECT도 같이");
+  assert.equal(C.parallelCap({}), 2);
+  assert.equal(C.parallelCap({ ORCH_PARALLEL: "" }), 2, "Actions는 없는 변수를 빈 문자열로 넘긴다");
+  assert.equal(C.parallelCap({ ORCH_PARALLEL: " " }), 2);
+  assert.equal(C.parallelCap({ ORCH_PARALLEL: "x" }), 2, "읽을 수 없는 값 = 기본");
+  for (const off of ["1", "0", "off", "OFF", "false", "no"]) assert.equal(C.parallelCap({ ORCH_PARALLEL: off }), 1, off);
+  assert.equal(C.parallelCap({ ORCH_PARALLEL: "3" }), 3);
+  assert.equal(C.parallelCap({ ORCH_PARALLEL: "9" }), 4);
+});
+
+test("parallelPlan·readySteps: 경로가 안 겹치고 서로 기다리지 않는 스텝만 같이 연다", () => {
+  const p = pPlan(pStep(1, { paths: ["src/a/"], needs: [] }), pStep(2, { paths: ["src/b/"], needs: [] }), pStep(3, { needs: [1, 2] }));
+  assert.equal(C.parallelPlan(p, 2), true);
+  assert.equal(C.parallelPlan(p, 1), false, "끄면 순차");
+  assert.equal(C.parallelPlan(pPlan(pStep(1), pStep(2), pStep(3)), 2), false, "paths 없으면 순차");
+  assert.equal(C.parallelPlan(pPlan(pStep(1, { paths: ["a"] }), pStep(2, { paths: ["b"] })), 2), false, "needs 없으면 앞 스텝을 기다림");
+  assert.equal(C.parallelPlan(pPlan(pStep(1, { paths: ["a"], needs: [] }), pStep(2, { paths: ["a/x"], needs: [] })), 2), false, "경로가 겹침");
+  assert.deepEqual(C.readySteps(p, { passed: {}, running: [], cap: 2 }), [1, 2]);
+  assert.deepEqual(C.readySteps(p, { passed: {}, running: [], cap: 1 }), [1]);
+  assert.deepEqual(C.readySteps(p, { passed: {}, running: [1], cap: 2 }), [2]);
+  assert.deepEqual(C.readySteps(p, { passed: { 1: 11 }, running: [2], cap: 2 }), [], "3은 2도 기다림");
+  assert.deepEqual(C.readySteps(p, { passed: { 1: 11, 2: 12 }, running: [], cap: 2 }), [3]);
+  const q = pPlan(pStep(1, { paths: ["a"], needs: [] }), pStep(2, { needs: [] }));
+  assert.deepEqual(C.readySteps(q, { passed: {}, running: [1], cap: 2 }), [], "경로를 모르는 스텝은 다른 스텝과 같이 열지 않음");
+});
+
+test("implementPrompt: 레인이면 끝난 스텝과 동시에 진행 중인 스텝의 경로를 알려 준다", () => {
+  const p = pPlan(pStep(1, { paths: ["src/a/"], needs: [] }), pStep(2, { paths: ["src/b/"], needs: [] }), pStep(3, { needs: [1, 2] }));
+  const s = C.implementPrompt(p, 2, { passed: [], concurrent: [1] });
+  assert.match(s, /동시에 진행 중인 스텝/);
+  assert.match(s, /src\/a\//);
+  assert.match(s, /건드리지 않는다/);
+  assert.doesNotMatch(C.implementPrompt(p, 2), /동시에 진행 중인 스텝/, "순차 run은 그대로");
+});
+
+test("2.23.1 parallelWhyNot: 켠 상태에서 한 스텝씩 도는 이유를 알려 준다", () => {
+  const s = (id, o = {}) => ({ id, title: "t", task: "x", done_when: ["d"], ...o });
+  assert.equal(C.parallelWhyNot({ steps: [s(1), s(2)] }, 1), null, "꺼져 있으면 말하지 않음");
+  assert.equal(C.parallelWhyNot({ steps: [s(1)] }, 2), null, "스텝 하나");
+  assert.equal(C.parallelWhyNot({ steps: [s(1, { paths: ["a/"], needs: [] }), s(2, { paths: ["b/"], needs: [] })] }, 2), null, "동시 실행됨");
+  assert.match(C.parallelWhyNot({ steps: [s(1, { paths: ["a/"] }), s(2), s(3)] }, 2), /스텝 2·3에 `paths`가 없어/);
+  assert.match(C.parallelWhyNot({ steps: [s(1, { paths: ["a/"] }), s(2, { paths: ["a/x.ts"], needs: [] })] }, 2), /겹치거나/);
+});
+
+test("Codex 한도 메모(2.36.0): 라벨 설명에서 시각을 읽고, 지난 시각·이상한 값은 무시, 상태에 합칠 때 더 긴 쪽을 유지", () => {
+  const T = Date.parse("2026-12-12T00:00:00Z");
+  const until = "2026-12-12T03:00:00.000Z";
+  const desc = C.codexLimitDesc(until);
+  assert.ok(desc.length <= 100, "GitHub 라벨 설명은 100자 이하");
+  assert.equal(C.codexLimitMemo({ description: desc }, T), until);
+  assert.equal(C.codexLimitMemo({ description: desc }, Date.parse(until) + 1), null);
+  assert.equal(C.codexLimitMemo(null, T), null);
+  assert.equal(C.codexLimitMemo({ description: "아무 말" }, T), null);
+  assert.equal(C.codexLimitMemo({ description: C.codexLimitDesc("2099-01-01T00:00:00Z") }, T), null, "너무 먼 미래 시각은 믿지 않음");
+  assert.equal(C.withRepoLimit({ a: 1 }, until, T).codexLimitedUntil, until);
+  assert.equal(C.withRepoLimit({ a: 1 }, null, T).codexLimitedUntil, undefined);
+  const later = "2026-12-12T05:00:00.000Z";
+  assert.equal(C.withRepoLimit({ codexLimitedUntil: later }, until, T).codexLimitedUntil, later, "실행 상태가 이미 한도면 그대로");
+  assert.equal(C.codexLimited(C.withRepoLimit({}, until, T), T), true);
+  assert.equal(C.memoNeedsUpdate(null, until), true, "메모가 없으면 새로 남김");
+  assert.equal(C.memoNeedsUpdate(until, later), true, "더 늦은 해제 시각이면 늘림");
+  assert.equal(C.memoNeedsUpdate(later, until), false, "더 이른 해제 시각으로 줄이지 않음");
+  assert.equal(C.memoNeedsUpdate(until, until), false);
+  assert.equal(C.memoNeedsUpdate(until, null), false);
+});
+
+test("2.61.0 구현자 테스트 방법: 구현·수정 프롬프트 모두 관련 테스트 + 전체 한 번 앞에서, 나중에 깨우기 금지", () => {
+  const plan = { goal: "g", steps: [{ id: 1, title: "t", task: "x", done_when: ["npm test 통과"], stop_if: [] }] };
+  const prompts = [
+    C.implementPrompt(plan, 1),
+    C.fixPrompt(plan, 1, { round: 1, maxRetries: 2, findings: [], reviewBodies: [], ciFailed: [] }),
+  ];
+  for (const p of prompts) {
+    assert.ok(p.includes(C.IMPL_TESTS));
+    assert.match(p, /timeout을 600000/);
+    assert.match(p, /ScheduleWakeup/);
+    assert.ok(!p.includes("테스트가 있으면 실행해 통과시킨다 (`npm test`)"), "예전 문구(전체를 아무 제한 없이) 없음");
+  }
+});
+
+test("2.79.0 구현 AI 프롬프트는 셸 명령을 하나씩 실행하라고 알린다(이어 붙이면 통째로 거부)", () => {
+  const plan = { goal: "g", steps: [{ id: 1, title: "t", task: "x", done_when: ["npm test 통과"], stop_if: [] }] };
+  for (const p of [
+    C.implementPrompt(plan, 1),
+    C.fixPrompt(plan, 1, { round: 1, maxRetries: 2, findings: [], reviewBodies: [], ciFailed: [] }),
+  ]) {
+    assert.ok(p.includes(C.IMPL_SHELL_ONE));
+  }
+  for (const w of ["`cd`", "`&&`", "파이프", "`tail`", "Read", "Grep", "Write", "--prefix"]) assert.ok(C.IMPL_SHELL_ONE.includes(w), w);
+});
+
+test("2.79.0 반례 하나씩 회차 줄이기: 수정 프롬프트는 같은 종류를 함께, 검수 프롬프트는 찾은 것을 모두", () => {
+  const plan = { goal: "g", steps: [{ id: 1, title: "t", task: "x", done_when: ["npm test 통과"], stop_if: [], paths: [], needs: [] }] };
+  const withFinding = C.fixPrompt(plan, 1, { round: 1, maxRetries: 3, findings: [{ path: "a.ts", line: 3, body: "코드 블록 안 예시를 주장으로 센다" }], reviewBodies: [], ciFailed: [] });
+  assert.ok(withFinding.includes(C.FIX_CLASS));
+  const ciOnly = C.fixPrompt(plan, 1, { round: 1, maxRetries: 3, findings: [], reviewBodies: [], ciFailed: [{ name: "test", url: "u" }] });
+  assert.ok(!ciOnly.includes(C.FIX_CLASS), "CI 실패만이면 반례 문구 없음");
+  for (const p of [C.reviewPrompt(plan, 1, "origin/main"), C.reviewPrompt(plan, 1, "origin/main", { reviewer: "codex" }), C.recheckPrompt(plan, [1], "origin/main")]) {
+    assert.ok(p.includes(C.REVIEW_ALL));
+  }
+  assert.match(C.FIX_CLASS, /같은 종류/);
+  assert.match(C.REVIEW_ALL, /모두 findings/);
+});
+
+test("2.93.3 구현 AI는 웹을 못 쓴다: 계획 감사·스스로 점검에 적힘 (ai-teaching #296)", () => {
+  assert.ok(C.PLAN_AUDIT_CRITERIA.some((l) => /웹/.test(l) && /WebFetch/.test(l) && /high/.test(l)));
+  assert.ok(C.PLAN_SELF_CHECK.some((l) => /웹/.test(l) && /HUMAN_TODO/.test(l)));
+  assert.match(C.planSelfCheckBlock().join("\n"), /웹\(WebFetch/);
+});
+
+test("2.93.3 검수자는 스텝 task가 정한 검사 범위를 지킨다 (퀀트 #489 끝없는 반례)", () => {
+  const plan = { goal: "g", steps: [{ id: 1, title: "t", task: "x 범위 밖: FD 복제", done_when: ["npm test 통과"], stop_if: [], paths: [], needs: [] }] };
+  for (const p of [C.reviewPrompt(plan, 1, "origin/main"), C.reviewPrompt(plan, 1, "origin/main", { reviewer: "codex" }), C.recheckPrompt(plan, [1], "origin/main")]) {
+    assert.ok(p.includes(C.REVIEW_SCOPE));
+    assert.ok(p.indexOf(C.REVIEW_SCOPE) > p.indexOf(C.REVIEW_ALL), "'모두 적기' 다음에 범위 제한이 와야 함");
+  }
+  assert.match(C.REVIEW_SCOPE, /범위 밖/);
+  assert.match(C.REVIEW_SCOPE, /FAIL/);
+});
+
+test("2.61.0 검수자는 전체 npm test를 다시 돌리지 않고 관련 테스트만 (CI가 전체를 확인)", () => {
+  const plan = { goal: "g", steps: [{ id: 1, title: "t", task: "x", done_when: ["npm test 통과"], stop_if: [], paths: [], needs: [] }] };
+  for (const p of [C.reviewPrompt(plan, 1, "origin/main"), C.reviewPrompt(plan, 1, "origin/main", { reviewer: "codex" }), C.recheckPrompt(plan, [1], "origin/main")]) {
+    assert.ok(p.includes(C.REVIEW_TESTS));
+    assert.doesNotMatch(p, /`npm test`를 실행해 결과를 확인한다/);
+  }
+  assert.match(C.REVIEW_TESTS, /전체를 다시 돌리지 말고/);
+});
+
+test("2.70.0 최종 PR CI 실패 자동 수정: 자동 모드·한 head에 한 번·최대 횟수, 지시는 검사를 약하게 하지 않음", () => {
+  const failed = [{ name: "test", url: "u" }];
+  assert.equal(C.finalCiFixable({ auto: true, state: {}, head: "h", failed }), true);
+  assert.equal(C.finalCiFixable({ auto: false, state: {}, head: "h", failed }), false, "자동 모드가 아니면 사람 몫");
+  assert.equal(C.finalCiFixable({ auto: true, state: { ciFixFor: "h", ciFixes: 1 }, head: "h", failed }), false, "같은 head는 한 번만");
+  assert.equal(C.finalCiFixable({ auto: true, state: { ciFixFor: "old", ciFixes: 1 }, head: "h", failed }), true, "고친 뒤 새 head가 또 실패하면 한 번 더");
+  assert.equal(C.finalCiFixable({ auto: true, state: { ciFixFor: "old", ciFixes: C.FINAL_CI_FIX_MAX }, head: "h", failed }), false, "최대 횟수");
+  assert.equal(C.finalCiFixable({ auto: true, state: {}, head: "h", failed: [] }), false, "실패한 체크를 모르면 손대지 않음");
+  const p = C.finalCiFixPrompt({ goal: "목표", steps: [{ id: 1, title: "a", task: "t", done_when: ["x"] }, { id: 2, title: "b", task: "t", done_when: ["y"] }] }, failed);
+  assert.match(p, /- test: u/);
+  assert.match(p, /검사를 끄거나 건너뛰게 하거나/);
+  assert.match(p, /`\.github\/`와 `scripts\/orch\/`는 수정하지 않는다/);
+  assert.doesNotMatch(p, /이 지시의 Step/, "스텝 하나만 하라는 줄은 빼야 함(최종 PR 전체 수정)");
+});
+
+test("lintPlan: 구현 AI가 쓸 수 없는 경로(.claude/·.github/·scripts/orch/)를 고치는 스텝을 잡는다 (퀀트 #384, 2.75.0)", () => {
+  const plan = (task, done_when, paths) => ({ steps: [{ id: 1, task, done_when, ...(paths ? { paths } : {}) }] });
+  // #384 Step 2 그대로: done_when이 .claude/skills/… 파일이 바뀌어야 끝나게 적힘
+  const f = C.lintPlan(plan("문구를 고친다", ["grep -rn '잃을 땐 조금' app .claude/skills/quant-research/SKILL.md 결과가 비어 있다"])).filter((x) => /고칠 수 없는 경로/.test(x.body));
+  assert.equal(f.length, 1);
+  assert.match(f[0].body, /\.claude\/skills\/quant-research\/SKILL\.md/);
+  assert.match(f[0].body, /사람/);
+  assert.equal(C.lintPlan(plan("x", ["ok"], [".claude/settings.json"])).length, 1, "paths에 .claude/");
+  assert.equal(C.lintPlan(plan("x", ["ok"], ["./.github/workflows/ci.yml"])).length, 1, "paths에 .github/");
+  assert.equal(C.lintPlan(plan("x", ["scripts/orch/core.mjs에 함수가 있다"])).length, 0, "done_when 글 속 scripts/orch/·.github/는 paths로만 잡음");
+  assert.equal(C.lintPlan(plan("x", ["`.claude/agents/x.md`에 새 절이 있다"])).length, 1, "done_when 글 속 .claude/ 수정 요구");
+  // 읽기만 하는 언급(task)과 '바뀌지 않았다' 조건은 그대로 둔다 (#384 Step 1)
+  assert.equal(C.lintPlan(plan(".claude/skills/impeccable/reference/init.md 'Step 4' 순서로 PRODUCT.md를 쓴다", ["PRODUCT.md가 있다"], ["PRODUCT.md"])).length, 0);
+  assert.equal(C.lintPlan(plan("x", ["`.github/`와 `.claude/`는 바뀌지 않았다(git diff로 확인)"])).length, 0);
+  assert.equal(C.lintPlan(plan("x", ["docs/claude-notes.md가 있다", "src/.claudeish/x 그대로"], ["docs/"])).length, 0, "비슷한 이름은 아님");
+  // 실행·읽기만 하는 끝 조건은 수정 요구가 아니다 (#531 검수)
+  assert.equal(C.lintPlan(plan("x", ["node scripts/orch/doc-sync.mjs 통과", "`node scripts/orch/doc-sync.mjs origin/main`이 ❌ 0", "`cat .claude/skills/x/SKILL.md` 내용대로 따랐다", "node --test scripts/orch/core.test.mjs 통과"])).length, 0);
+  assert.equal(C.lintPlan(plan("x", ["node scripts/check.mjs 통과, .claude/skills/x/SKILL.md에 새 줄이 있다"])).length, 1, "실행 뒤 다른 .claude/ 언급은 잡음");
+  // 면제는 그 경로 자체를 두라는 절일 때만 (#531 검수 2차)
+  assert.equal(C.lintPlan(plan("x", ["grep -rn '잃을 땐 조금' app .claude/skills/quant-research/SKILL.md 결과가 없다"])).filter((x) => /고칠 수 없는 경로/.test(x.body)).length, 1, "검색 결과가 없다 = 수정 요구");
+  assert.equal(C.lintPlan(plan("x", [".claude/agents/x.md에 절을 추가하고 README.md는 그대로다"])).length, 1, "다른 파일이 그대로여도 수정 요구");
+  assert.equal(C.lintPlan(plan("x", ["README.md는 그대로이고 .claude/agents/x.md에 절이 있다"])).length, 1, "앞 절의 그대로는 면제 아님");
+  // 12월 실제 계획의 '건드리지 말라'·'CI 언급' 끝 조건은 잡지 않는다
+  for (const d of ["git diff --name-only 에 .github/ 와 scripts/orch/ 아래 파일이 없다", "git diff 에 .github/·scripts/orch/·인증 파일 변경 없음", "PR CI의 'Python DB tests' 단계(.github/workflows/ci.yml)에서 통과", "quant/ingest/run.py·.github/·scripts/orch/ 가 바뀌지 않았다", "`.claude/`가 git diff에 없다"]) {
+    assert.equal(C.lintPlan(plan("x", [d])).length, 0, d);
+  }
+});
+
+test("구현 지시가 .claude/는 읽기만 된다고 알린다 (2.75.0)", () => {
+  const p = C.implementPrompt(C.parsePlan(issueBody).plan, 1);
+  assert.match(p, /`\.claude\/` 아래 파일\(스킬·설정\)은 읽기만 된다/);
+});
+
+test("lintPlan: 허용 목록 밖 명령(sed·git rev-parse·pytest 등)을 잡는다 (2.76.0, 2.94.0에 grep·head·tail·wc·echo는 허용으로)", () => {
+  const plan = (task, done_when) => ({ steps: [{ id: 1, task, done_when }] });
+  // 실제 계획에서 가져온 끝 조건(감사를 통과해 그대로 실행까지 간 것들)
+  for (const d of [
+    "sed -n '1,5p' docs/DATA_SOURCES.md 가 한 줄 이상 나온다",
+    "rg -F 'sql.query(MACRO_FRESH_SQL, [today])' lib/status.ts",
+    "`git rev-parse HEAD`를 기준점으로 적는다",                                 // 퀀트 #394
+    "git merge-base HEAD origin/main 결과가 main과 같다",                        // 허브 #422
+    "pytest tests/test_live_judge.py 통과",                                    // 퀀트 #372
+    "`find app -name '*.tsx'` 결과 0개",
+  ]) {
+    const f = C.lintPlan(plan("x", [d]));
+    assert.equal(f.length, 1, d);
+    assert.match(f[0].body, /허용 명령이 아니라/);
+  }
+  // 허용 명령·설명 속 이름은 그대로
+  for (const d of ["`npm test` 통과", "`node -e \"x\"` 결과 0", "`python3 -m pytest -q` 통과", "`git diff --stat`에 page.tsx만", "grep 대신 node로 확인한다", "`grep`은 쓰지 않는다", "git 기록에 남는다", "sed 없이 고친다", "head 10줄이 같다",
+    // 2.94.0: 허용으로 바뀐 읽기·출력 명령(퀀트 #410·#408의 grep 끝 조건은 이제 실행된다)
+    "grep -n 'ecos_check' docs/DATA_SOURCES.md 가 한 줄 이상 나온다", "`grep -rn TODO src` 결과가 없다", "`tail -5 out.log`에 PASS", "`wc -l data.csv`가 101", "`echo ok` 출력"]) {
+    assert.equal(C.lintPlan(plan("x", [d])).length, 0, d);
+  }
+  // 금지·바꾸기 문맥은 실행 요청이 아니다(#536 검수 지적)
+  for (const d of [
+    "package.json의 `pytest -q`를 `python3 -m pytest -q`로 바꾼다",
+    "`git fetch`는 실행하지 않는다",
+    "`git push`를 하지 않는다",
+    "`rm -rf node_modules` 금지",
+    "`sed -i s/a/b/ src` 대신 node -e로 확인한다",
+    "금지: `git push origin main`",
+    "git push 하지 않는다",
+    // 파일에 명령 문자열을 써넣는 단계(#536 검수 2차)
+    "package.json scripts에 `pytest -q`를 test:py로 추가한다",
+    "package.json의 test 스크립트를 `vitest run`으로 바꾼다",
+    "README에 `curl -X POST /api/x` 예시를 추가한다",
+    "docs/DEPLOY.md에 `git fetch origin` 절차를 적는다",
+  ]) {
+    assert.equal(C.lintPlan(plan("x", [d])).length, 0, d);
+  }
+  // 그 밖의 절·조사는 여전히 실행 요청
+  for (const d of ["`rg foo src` 결과가 없다", "`find src -name x`로 찾아 바꾼다", "`git rev-parse HEAD`를 기준점으로 적는다", "src에서 `rg -n TODO src`로 찾아 적는다", "`pytest -q`를 실행해 통과, `git push`는 하지 않는다"]) {
+    assert.equal(C.lintPlan(plan("x", [d])).length, 1, d);
+  }
+  assert.equal(C.lintPlan(plan("`rg -n foo src`로 찾은 뒤 고친다", ["ok"])).length, 1, "task 속 코드 표시도");
+  // 환경변수 앞붙임 지적과 겹치면 하나만
+  assert.equal(C.lintPlan(plan("x", ["A=1 npm test 와 `grep -n x y`"])).length, 1);
+});
+
+test("resolveMarkdownAdds (2.81.0): both sides only added at the same spot → keep ours then theirs; anything else → AI", () => {
+  const doc = (mid) => ["# 제목", "", "기존 줄", ...mid, "", "## 끝"].join("\n");
+  const added = doc(["<<<<<<< HEAD", "## 우리 절", "우리 줄", "||||||| 0d122f3", "=======", "**그쪽 절**: 그쪽 줄", ">>>>>>> origin/main"]);
+  assert.equal(C.resolveMarkdownAdds(added), doc(["## 우리 절", "우리 줄", "**그쪽 절**: 그쪽 줄"]));
+  const blankBase = doc(["<<<<<<< HEAD", "a", "||||||| b", "", "=======", "c", ">>>>>>> m"]);
+  assert.equal(C.resolveMarkdownAdds(blankBase), doc(["a", "c"]), "a base of blank lines counts as empty");
+  const twoHunks = `${doc(["<<<<<<< HEAD", "a", "||||||| b", "=======", "c", ">>>>>>> m"])}\n<<<<<<< HEAD\nx\n||||||| b\n=======\ny\n>>>>>>> m`;
+  assert.equal(C.resolveMarkdownAdds(twoHunks), `${doc(["a", "c"])}\nx\ny`);
+  // one side changed a line (base not empty): Quant #455 '_마지막 갱신_' shape → AI
+  assert.equal(C.resolveMarkdownAdds(doc(["<<<<<<< HEAD", "_갱신: 12-11 A_", "||||||| b", "_갱신: 12-05_", "=======", "_갱신: 12-11 B_", ">>>>>>> m"])), null);
+  // no diff3 base section → cannot tell add from edit → AI
+  assert.equal(C.resolveMarkdownAdds(doc(["<<<<<<< HEAD", "a", "=======", "c", ">>>>>>> m"])), null);
+  assert.equal(C.resolveMarkdownAdds(doc(["<<<<<<< HEAD", "a", "||||||| b", "=======", "c"])), null, "unterminated");
+  assert.equal(C.resolveMarkdownAdds(doc(["=======", "c"])), null, "stray marker");
+  assert.equal(C.resolveMarkdownAdds(doc([])), null, "no conflict → nothing to resolve");
+});
+
+test("autoResolver (2.81.0): patch notes and Markdown only; code and tests stay with the AI", () => {
+  assert.equal(C.autoResolver("src/lib/patchnotes.ts"), C.resolvePatchNotes);
+  assert.equal(C.autoResolver("docs/DATA_SOURCES.md"), C.resolveMarkdownAdds);
+  assert.equal(C.autoResolver("README.MD"), C.resolveMarkdownAdds);
+  for (const f of ["tests/lesson-v2.test.mjs", "app/page.tsx", "docs/architecture.json", "docs/x.md.bak", "", undefined]) assert.equal(C.autoResolver(f), null, String(f));
+});
+
+test("resolvePatchNotes (2.81.0): diff3 markers give the same result as the default style", () => {
+  const e = (v, pr) => `  { version: "${v}", date: "2026-11-21",${pr ? ` pr: ${pr},` : ""} title: "t${v}", items: ["x"] },`;
+  const file = (mid) => ["export const PATCH_NOTES = [", ...mid, e("1.12.0"), "];"].join("\n");
+  assert.equal(C.resolvePatchNotes(file(["<<<<<<< HEAD", e("1.13.0"), "||||||| b", "=======", e("1.12.1"), ">>>>>>> m"])), file([e("1.13.0"), e("1.12.1")]));
+  const prFill = file(["<<<<<<< HEAD", e("1.13.1", 255), "||||||| b", e("1.13.1"), "=======", e("1.13.1"), ">>>>>>> m"]);
+  assert.equal(C.resolvePatchNotes(prFill), file([e("1.13.1", 255)]), "base entry ignored, not duplicated");
+});
+
+// 2.91.0: 계획 쓰는 AI도 감사 기준을 먼저 본다. 지난 12일 계획 95%가 첫 감사에서 '고쳐 와'를 받았고, 지적의 61%는 쓰는 쪽에서 막을 수 있었다.
+test("planSelfCheck (2.91.0): 감사·계획 쓰기·고치기 프롬프트가 같은 감사 기준을 모두 담고, 감사 기준은 약해지지 않는다", async () => {
+  const { reviewPrompt } = await import("./plan-review.mjs");
+  const { claudePrompt } = await import("./plan-next.mjs");
+  const { revisePrompt } = await import("./plan-revise.mjs");
+  const plan = { goal: "g", steps: [{ id: 1, title: "t", task: "x", done_when: ["`npm test` 통과"], stop_if: [], paths: ["src/a.ts"], needs: [] }] };
+  const audit = reviewPrompt({ plan, round: 1, previous: null, reviewer: "claude" });
+  const write = claudePrompt({ repo: "o/r", facts: "" });
+  const revise = revisePrompt({ plan, review: { round: 1, findings: [{ step: 1, severity: "medium", body: "b" }] }, final: false });
+  assert.ok(C.PLAN_AUDIT_CRITERIA.length >= 8);
+  for (const line of C.PLAN_AUDIT_CRITERIA) {
+    assert.ok(audit.includes(line), `감사 프롬프트에 빠짐: ${line.slice(0, 40)}`);
+    assert.ok(write.includes(line), `계획 쓰기 프롬프트에 빠짐: ${line.slice(0, 40)}`);
+    assert.ok(revise.includes(line), `계획 고치기 프롬프트에 빠짐: ${line.slice(0, 40)}`);
+  }
+  assert.match(audit, /high\/medium 지적이 하나라도 있으면 REVISE/);   // 통과 기준 그대로
+  for (const p of [write, revise]) {
+    assert.match(p, /## 내기 전에 스스로 점검 \(필수\)/);
+    for (const item of C.PLAN_SELF_CHECK) assert.ok(p.includes(item));
+    assert.ok(p.indexOf("## 내기 전에 스스로 점검") < p.indexOf("## 결과"), "점검은 결과 쓰기 앞에");
+  }
+  assert.doesNotMatch(audit, /내기 전에 스스로 점검/);   // 감사자에게는 쓰는 쪽 점검을 주지 않는다(감사는 따로 본다)
+  assert.match(revise, /같은 종류는 계획 전체에서/);
+});
+
+test("planSelfCheck (2.91.0): 점검표의 '안 되는 명령'은 lintPlan이 실제로 잡는 목록과 같다", () => {
+  const plan = (dw) => ({ goal: "g", steps: [{ id: 1, title: "t", task: "x", done_when: [dw], stop_if: [] }] });
+  const tools = [...C.PLAN_OFFLIST_TEXT.matchAll(/`([^`]+)`/g)].map((m) => m[1]);
+  const [gitPart] = tools.filter((t) => t.startsWith("git "));
+  const names = [...tools.filter((t) => !t.startsWith("git ")), ...gitPart.slice(4).split("/").map((x) => `git ${x}`)];
+  assert.ok(names.length > 30);
+  for (const n of names) assert.equal(C.lintPlan(plan(`\`${n} x\` 실행 결과가 0`)).length, 1, `lintPlan이 못 잡음: ${n}`);
+  for (const ok of ["npm test", "npx tsc --noEmit", "node -e 1", "python3 -m pytest -q", "git diff --stat"]) {
+    assert.ok(!C.PLAN_SELF_CHECK.join("\n").includes(`\`${ok}\`는 거부`));
+    assert.equal(C.lintPlan(plan(`\`${ok}\` 통과`)).length, 0, ok);
+  }
+  for (const must of ["sed", "find", "cp", "rm", "mv", "git fetch", "git show", "git checkout"]) assert.ok(names.includes(must), must);
+  for (const now of C.IMPL_BASH_ALLOWED) assert.ok(!names.includes(now), `허용 명령이 거부 목록에: ${now}`);
+});
+
+// 2.92.0: 검수 기억 + 구현자 스스로 검수. 스텝 PR FAIL 101번 중 44번이 같은 PR에서 이어진 FAIL, 허브 #506은 PASS 4번이 같은 문제를 놓침.
+test("previousFailFindings (2.92.0): 믿을 수 있는 앞선 커밋 FAIL 지적만, 최근 것부터, 같은 글은 한 번", () => {
+  const ACT = C.ACTIONS_BOT;
+  const c = (sha, verdict, findings, at, user = ACT) => ({ user, created_at: at, body: C.claudeReviewComment({ sha, verdict, summary: "s", findings, runUrl: "u" }) });
+  const comments = [
+    c(SHA, "FAIL", [{ path: "a.mjs", line: 1, body: "옛 지적" }, { path: "b.mjs", body: "겹침" }], "2026-12-12T01:00:00Z"),
+    c(SHA2, "FAIL", [{ path: "b.mjs", body: "겹침" }, { path: "c.mjs", line: 9, body: "새 지적" }], "2026-12-12T02:00:00Z"),
+    c(SHA2, "PASS", [], "2026-12-12T02:30:00Z"),
+    c("c".repeat(40), "FAIL", [{ path: "d.mjs", body: "지금 커밋" }], "2026-12-12T03:00:00Z"),
+    c(SHA, "FAIL", [{ path: "e.mjs", body: "아무나 쓴 표시" }], "2026-12-12T04:00:00Z", { login: "x", id: 1, type: "User" }),
+  ];
+  const got = C.previousFailFindings(comments, "c".repeat(40));
+  assert.deepEqual(got.map((f) => f.body), ["겹침", "새 지적", "옛 지적"]);
+  assert.equal(got[1].sha, SHA2.slice(0, 7));
+  assert.equal(got[1].line, 9);
+  assert.equal(C.previousFailFindings(comments, "c".repeat(40), 1).length, 1);
+  assert.deepEqual(C.previousFailFindings([], SHA), []);
+});
+
+test("reviewPrompt (2.92.0): 지난 지적이 있으면 먼저 확인하게 하고, 없으면 전과 같다", () => {
+  const plan = { goal: "g", steps: [{ id: 1, title: "t", task: "x", done_when: ["d"], stop_if: [] }] };
+  const prev = [{ sha: "abcdef1", path: "src/a.mjs", line: 3, body: "빈 입력에서 터짐" }];
+  for (const reviewer of ["claude", "codex"]) {
+    const p = C.reviewPrompt(plan, 1, "origin/main", { reviewer, previous: prev });
+    assert.match(p, /## 지난 검수 지적[\s\S]*\(커밋 abcdef1\) `src\/a\.mjs:3` — 빈 입력에서 터짐/);
+    assert.ok(p.includes(C.REVIEW_MEMORY));
+    assert.ok(p.indexOf("## 지난 검수 지적") < p.indexOf("## 검수 방법"));
+    const none = C.reviewPrompt(plan, 1, "origin/main", { reviewer });
+    assert.doesNotMatch(none, /지난 검수 지적|지난 지적 먼저/);
+    assert.ok(none.includes(C.REVIEW_ALL));   // 검수 기준은 그대로
+    assert.match(none, /테스트가 기준을 실제로 검증하는지도 본다/);
+  }
+});
+
+test("IMPL_SELF_REVIEW (2.92.0): 구현·수정 지시가 검수 기준과 같은 눈으로 스스로 보고, 새 테스트를 일부러 틀려 확인하게 한다", () => {
+  const plan = { goal: "g", steps: [{ id: 1, title: "t", task: "x", done_when: ["d"], stop_if: [] }] };
+  const impl = C.implementPrompt(plan, 1);
+  const fix = C.fixPrompt(plan, 1, { round: 1, maxRetries: 2, findings: [{ path: "a", body: "b" }] });
+  for (const p of [impl, fix]) assert.ok(p.includes(C.IMPL_SELF_REVIEW));
+  // 검수자가 보는 항목(reviewPrompt)이 스스로 검수에도 모두 있다
+  for (const k of ["done_when", "버그", "경계", "보안", "범위 밖", "일부러 틀리게", "실패하는지"]) assert.ok(C.IMPL_SELF_REVIEW.includes(k), k);
+});
+
+test("2.93.0: final-review fix prompt is run-wide (no 'Step N only'), lists every step and the findings; the re-check names the fixed findings", () => {
+  const plan = { goal: "목표", steps: [{ id: 1, title: "API", task: "a", done_when: ["x"] }, { id: 2, title: "문서", task: "b", done_when: ["y"] }] };
+  const p = C.finalReviewFixPrompt(plan, { findings: [{ path: "src/api.mjs", line: 4, body: "빈 입력에서 틀림" }], reviewBodies: ["요약"] });
+  assert.doesNotMatch(p, /이 지시의 Step \d+만 구현한다/);
+  assert.match(p, /Step 1\. API[\s\S]*Step 2\. 문서/);
+  assert.match(p, /src\/api\.mjs:4.*빈 입력에서 틀림/);
+  assert.match(p, /앞 스텝 포함/);
+  assert.match(p, /BLOCKED\.md/, "the stop rule stays (for real out-of-plan changes)");
+  const r = C.recheckPrompt(plan, [1, 2], "origin/main", { finalReview: [{ path: "src/api.mjs", line: 4, body: "빈 입력에서 틀림" }] });
+  assert.match(r, /## 고친 최종 PR 지적[\s\S]*src\/api\.mjs:4/);
+  assert.doesNotMatch(r, /임시 통과/);
+  assert.match(C.recheckPrompt(plan, [1], "origin/main"), /임시 통과/, "the provisional re-check is unchanged");
+});
+
+test("2.93.2 codexAppRunning: Codex 앱 검수가 이 head에서 도는 동안(상태 표식 진행 중·👀·PR 연 직후) 기다리고, 15분이 지나면 기다리지 않음 (시험장 최종 PR #222)", () => {
+  const T = Date.parse("2026-12-12T10:42:27Z");   // #222가 합쳐진 시각: 앱 P2는 10:43:30에 옴
+  const iso = (min) => new Date(T - min * 60000).toISOString();
+  const CX = { login: C.CODEX_BOT.login, id: C.CODEX_BOT.id, type: "Bot" };
+  const pending = [codex(marker(SHA, "in_progress", false), iso(1))];
+  const r = C.codexAppRunning({ comments: pending, head: SHA, nowMs: T });
+  assert.equal(r.wait, true, "앱 상태 표식이 이 head에서 진행 중 → 기다림");
+  assert.equal(C.codexVerdict(pending, SHA).at, iso(1), "pending도 시각을 돌려줌(기다림 상한 계산)");
+  assert.deepEqual(C.codexAppRunning({ comments: [codex(marker(SHA, "in_progress", false), iso(TIMERS.codexAppWaitMin + 1))], head: SHA, nowMs: T }).wait, false, "15분 넘게 진행 중 → 기다리지 않음");
+  assert.equal(C.codexAppRunning({ comments: [codex(marker(SHA, "in_progress", false), iso(TIMERS.codexAppWaitMin + 1))], head: SHA, nowMs: T }).ranOut, true);
+  assert.equal(C.codexAppRunning({ comments: [codex(marker(SHA, "completed", false), iso(1))], head: SHA, nowMs: T }).wait, false, "끝났으면 기다리지 않음");
+  assert.equal(C.codexAppRunning({ comments: [codex(marker(SHA, "completed", true), iso(1))], head: SHA, nowMs: T }).wait, false, "지적은 다른 곳(finalReviewFinding)이 봄");
+  assert.equal(C.codexAppRunning({ comments: [codex(marker(SHA2, "in_progress", false), iso(1))], head: SHA, nowMs: T }).wait, false, "옛 커밋의 진행 중은 이 head와 무관");
+  // 👀 반응(앱이 검수하는 동안만 붙임)
+  const eyes = [{ user: CX, content: "eyes", created_at: iso(2) }];
+  assert.equal(C.codexAppRunning({ comments: [], reactions: eyes, head: SHA, nowMs: T }).wait, true, "👀 → 기다림");
+  assert.equal(C.codexAppRunning({ comments: [], reactions: [{ ...eyes[0], user: { login: "someone", id: 9, type: "User" } }], head: SHA, nowMs: T }).wait, false, "다른 사람의 👀는 무시");
+  assert.equal(C.codexAppRunning({ comments: [], reactions: [{ ...eyes[0], content: "+1" }], head: SHA, nowMs: T }).wait, false, "👍는 끝난 표시");
+  // 앱이 이 PR에 아직 아무것도 안 남겼지만 이 run의 스텝 PR은 검수해 왔음 → PR이 열린 지 얼마 안 됐으면 기다림
+  assert.equal(C.codexAppRunning({ comments: [], head: SHA, prCreatedAt: iso(1), appActive: true, nowMs: T }).wait, true);
+  assert.equal(C.codexAppRunning({ comments: [], head: SHA, prCreatedAt: iso(1), appActive: false, nowMs: T }).wait, false, "앱을 안 쓰는 저장소는 기다리지 않음");
+  assert.equal(C.codexAppRunning({ comments: [], head: SHA, prCreatedAt: iso(TIMERS.codexAppWaitMin + 1), appActive: true, nowMs: T }).wait, false, "15분 지나면 그냥 진행");
+  assert.equal(C.codexAppRunning({ comments: [codex(marker(SHA2, "completed", false), iso(1))], head: SHA, prCreatedAt: iso(1), appActive: true, nowMs: T }).wait, false, "앱이 이 PR의 옛 커밋을 이미 봤으면(새 커밋은 앱이 스스로 안 봄) 기다리지 않음");
+});
+
+test("2.93.2 Codex 로그인 없음: 직접 검수 ERROR 요약에서 알아보고, 저장소 메모에 '로그인 없음'으로 남겨 창 동안 Codex를 건너뜀 (시험장 #216)", () => {
+  assert.equal(C.codexLoginMissing("검수 결과 파일이 없거나 형식이 잘못되었습니다 (Codex: Codex 로그인 없음)."), true);
+  assert.equal(C.codexLoginMissing("검수 결과 파일이 없거나 형식이 잘못되었습니다 (Codex: Codex 로그인 복호화 실패)."), true);
+  assert.equal(C.codexLoginMissing("검수 결과 파일이 없거나 형식이 잘못되었습니다 (Codex: Codex 실행 실패(한도 또는 오류))."), false, "한도·오류는 다른 갈래");
+  assert.equal(C.codexLoginMissing(undefined), false);
+  const T = Date.parse("2026-12-12T00:00:00Z");
+  const until = "2026-12-12T03:00:00.000Z";
+  const desc = C.codexLimitDesc(until, "login");
+  assert.ok(desc.length <= 100, "GitHub 라벨 설명은 100자 이하");
+  assert.equal(C.codexLimitMemo({ description: desc }, T), until, "같은 메모 라벨이라 계획 감사·PM PR도 Codex를 건너뜀");
+  assert.equal(C.codexMemoWhy({ description: desc }), "login");
+  assert.equal(C.codexMemoWhy({ description: C.codexLimitDesc(until) }), "limit");
+  assert.equal(C.withRepoLimit({}, until, T, "login").codexLimitWhy, "login");
+  assert.equal(C.withRepoLimit({}, until, T).codexLimitWhy, undefined);
+  assert.equal(C.codexLimited(C.withRepoLimit({}, until, T, "login"), T), true);
+  assert.equal(C.pickImpl(C.withRepoLimit({ claudeLimitedUntil: until }, until, T, "login"), { codex: true, codexDev: true }, T), "claude", "로그인이 없으면 Codex가 구현을 넘겨받지도 않음");
+  assert.ok(TIMERS.codexNoLoginMin >= 60 && TIMERS.codexNoLoginMin <= 24 * 60, "창이 지나면 다시 Codex를 시도");
+});
+
+test("2.93.2 reviewFindings: 엔진 검수(Claude 대체)가 PASS여도 같은 head의 Codex 앱 인라인 지적은 수정 지시에 들어감 (시험장 #219)", () => {
+  const CX = { login: C.CODEX_BOT.login, id: C.CODEX_BOT.id, type: "Bot" };
+  const ACT = { login: "github-actions[bot]", id: 41898282, type: "Bot" };
+  const p2 = { user: CX, commit_id: SHA, original_commit_id: SHA, path: "replay/ai-teaching-287/tests/content-check.test.mjs", line: 222, body: "P2 Decouple diagnostic tests from current lesson counts and titles" };
+  const pass = { user: ACT, body: C.claudeReviewComment({ sha: SHA, verdict: "PASS", summary: "ok", findings: [], runUrl: "u", reviewer: "claude" }), created_at: "2026-12-12T10:32:36Z", updated_at: "2026-12-12T10:32:36Z" };
+  const f = C.reviewFindings({ prComments: [p2, { ...p2, commit_id: SHA2, original_commit_id: SHA2, body: "옛 커밋" }, { ...p2, user: { login: "x", id: 2, type: "User" }, body: "가짜" }],
+    reviews: [{ user: CX, commit_id: SHA, body: "Codex Review" }], comments: [pass], head: SHA });
+  assert.deepEqual(f.inline, [{ path: p2.path, line: 222, body: p2.body }], "이 head의 앱 지적만, 다른 사람·옛 커밋은 뺌");
+  assert.deepEqual(f.reviews, ["Codex Review"]);
+  assert.match(C.fixPrompt({ goal: "g", max_retries: 3, steps: [{ id: 1, title: "t", task: "x", done_when: ["d"], stop_if: [] }] }, 1, { round: 1, maxRetries: 3, findings: f.inline, reviewBodies: f.reviews, ciFailed: [] }), /content-check\.test\.mjs:222.*P2 Decouple/);
+});
+
+test("2.94.0 허용 명령 한 곳: IMPL_BASH_ALLOWED = 구현 잡 --allowedTools, 계획 검사·프롬프트가 같은 목록을 쓴다", () => {
+  const wf = fs.readFileSync(new URL("../../.github/workflows/engine-claude-work.yml", import.meta.url), "utf8");
+  const tools = wf.match(/--allowedTools "([^"]+)"/)[1].split(",");
+  const bash = tools.filter((t) => t.startsWith("Bash(")).map((t) => t.slice(5).replace(/:\*\)$/, ""));
+  assert.deepEqual([...bash].sort(), [...C.IMPL_BASH_ALLOWED].sort(), "yml과 core.IMPL_BASH_ALLOWED가 같아야 한다");
+  for (const add of ["echo", "printf", "head", "tail", "grep", "wc", "cd"]) assert.ok(C.IMPL_BASH_ALLOWED.includes(add), add);
+  // 사람 결정(12-12): 복사·삭제·이동·갈래 바꾸기는 계속 막는다
+  for (const keep of ["cp", "rm", "mv", "git checkout", "git switch", "git reset", "git push", "sed", "find", "curl"]) {
+    assert.ok(!C.IMPL_BASH_ALLOWED.includes(keep), keep);
+    assert.ok(!tools.some((t) => t === `Bash(${keep}:*)` || t === `Bash(${keep})`), keep);
+  }
+  const plan = (dw) => ({ goal: "g", steps: [{ id: 1, title: "t", task: "x", done_when: [dw], stop_if: [] }] });
+  for (const a of C.IMPL_BASH_ALLOWED) assert.equal(C.lintPlan(plan(`\`${a} x.txt\` 결과`)).length, 0, `허용인데 계획 검사가 거름: ${a}`);
+  // 프롬프트의 '목록 밖' 예시에 허용 명령이 없다
+  const outside = C.IMPL_SHELL_ONE.split("목록 밖(")[1].split(")")[0];
+  for (const a of C.IMPL_BASH_ALLOWED) assert.ok(!outside.includes(`\`${a}\``), `목록 밖 예시에 허용 명령: ${a}`);
+  for (const a of C.IMPL_BASH_ALLOWED) assert.ok(C.IMPL_SHELL_ONE.includes(a.startsWith("git ") ? a.slice(4) : `\`${a}\``), a);
+  assert.ok(C.PLAN_SELF_CHECK[4].includes(C.IMPL_BASH_ALLOWED_TEXT));
+  assert.ok(C.PLAN_AUDIT_CRITERIA.some((x) => x.includes(C.IMPL_BASH_ALLOWED_TEXT)));
+});

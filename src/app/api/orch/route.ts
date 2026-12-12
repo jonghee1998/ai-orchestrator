@@ -1,0 +1,148 @@
+// Orchestrator engine status + ON/OFF switches for the mobile dashboard.
+//   GET  (read)          → runs and switches for every repo in ORCH_REPOS
+//   POST (admin + CSRF)  → { repo, key, value } writes one ORCH_* repository variable and wakes the engine
+//                          { key, value, scope: "all" } writes it to every configured repo (one failure does not stop
+//                          the rest) → 200 { ok: every repo saved, results: [{ repo, saved, woke, error? }] }
+//                          { action: "refresh-usage" } reads Claude usage live now (ORCH_CLAUDE_TOKEN) and runs usage.yml
+//                          in every configured repo (2-minute throttle) for Codex
+//                          → ok: any usage.yml request not unavailable, Claude live ok, or Codex live ok (codexLive)
+// GET also carries claudeLive: a live Claude read cached 60 s (null when ORCH_CLAUDE_TOKEN is not set), and
+// canRefreshUsage: the 지금 확인 button works with either a GitHub write token or ORCH_CLAUDE_TOKEN.
+// GET also carries codexLive: a live Codex read with the dashboard's own Codex login (60 s cache, null when it
+// cannot store one). { action: "codex-login-start" } / { action: "codex-login-poll", deviceAuthId, userCode }
+// run that login (device code, admin only) — see src/lib/orch/codexLive.ts.
+//                          { action: "approve", repo, issue, hash } re-checks a pending '[plan]' Issue and adds 'orch:go'
+//                          { action: "idea", repo, title, body } creates one '[idea] title' Issue (title 1~80, body ≤4000)
+// GET reads each repo through a 60-second per-repo cache (repoCache.ts); every repos[i] carries readAt (ms, when the read
+// that produced it started). GET ?fresh=1 bypasses that cache and the Codex live cache. Every POST past auth and body
+// checks clears this instance's repo cache before answering. 보장 범위: 같은 인스턴스는 쓰기 뒤 모든 GET 이 새로 읽고,
+// 인스턴스가 여러 개면 다른 인스턴스 캐시는 최대 60초 남는다(쓰기를 한 화면은 ?fresh=1 과 저장소별 readAt 으로 보완).
+// The engine (GitHub Actions) reads the same variables before every new dispatch, so OFF is enforced
+// even when this app is down.
+import { NextResponse } from "next/server";
+import { authorize } from "@/lib/session/guard";
+import { requireRead, NOSTORE } from "../_auth";
+import { switchChange } from "@/lib/orch/model";
+import { dashboardRepos } from "@/lib/orch/registry";
+import { applySwitchAll } from "@/lib/orch/switchAll";
+import { claudeLive, claudeToken } from "@/lib/orch/liveUsage";
+import { codexLive, pollDeviceLogin, startDeviceLogin } from "@/lib/orch/codexLive";
+import { GitHubError, approvePlan, checkIdea, createIdea, describeGitHubError, readToken, refreshUsageIfStale, requestUsageRun, writeSwitch, writeToken } from "@/lib/orch/github";
+import { clearRepoCache, readRepoCached } from "@/lib/orch/repoCache";
+
+export const dynamic = "force-dynamic";
+export const revalidate = 0;
+
+export async function GET(req: Request): Promise<Response> {
+  const denied = requireRead(req);
+  if (denied) return denied;
+  const repos = dashboardRepos(process.env);
+  if (!repos.length || !readToken(process.env)) return NextResponse.json({ mode: "unconfigured" }, { headers: NOSTORE });
+  const fresh = new URL(req.url).searchParams.get("fresh") === "1";
+  const [views, live, codex] = await Promise.all([
+    Promise.all(repos.map(async (r) => {
+      const { view: v, readAt } = await readRepoCached(r, process.env, { force: fresh });
+      // Outside the cache: a stale usage snapshot still asks for a usage.yml run on every GET.
+      return v.usage ? { ...v, readAt, usageRefresh: await refreshUsageIfStale(r, v.usage, process.env) } : { ...v, readAt };
+    })),
+    claudeLive(process.env),
+    fresh ? codexLive(process.env, true) : codexLive(process.env),
+  ]);
+  return NextResponse.json(
+    { mode: "live", generatedAt: new Date().toISOString(), canWrite: Boolean(writeToken(process.env)), canRefreshUsage: Boolean(writeToken(process.env) || claudeToken(process.env)), repos: views, claudeLive: live, codexLive: codex },
+    { headers: NOSTORE },
+  );
+}
+
+export async function POST(req: Request): Promise<Response> {
+  const auth = authorize(req.method, req.headers, "admin");
+  if (!auth.ok) return NextResponse.json({ error: auth.status === 503 ? "auth_unconfigured" : "unauthorized", reason: auth.reason }, { status: auth.status, headers: NOSTORE });
+  const raw = await req.text();
+  // An idea body may be 4000 chars (JSON-escaped up to 6 chars each); every other action stays under 2 KB.
+  if (raw.length > 32_768) return NextResponse.json({ error: "too_large" }, { status: 413, headers: NOSTORE });
+  let b: Record<string, unknown>;
+  try { b = JSON.parse(raw); } catch { return NextResponse.json({ error: "bad_request" }, { status: 400, headers: NOSTORE }); }
+  if (b?.action !== "idea" && raw.length > 2048) return NextResponse.json({ error: "too_large" }, { status: 413, headers: NOSTORE });
+  try {
+    return await handleAction(b);
+  } finally {
+    clearRepoCache(); // every write path (success, failure or throw) drops this instance's repo cache before answering
+  }
+}
+
+async function handleAction(b: Record<string, unknown>): Promise<Response> {
+  if (b?.action === "idea") {
+    const repo = typeof b.repo === "string" ? b.repo : "";
+    if (!dashboardRepos(process.env).includes(repo)) return NextResponse.json({ error: "unknown_repo" }, { status: 400, headers: NOSTORE });
+    const input = checkIdea(b.title, b.body);
+    if (!input.ok) return NextResponse.json({ error: input.error }, { status: 400, headers: NOSTORE });
+    if (!writeToken(process.env)) return NextResponse.json({ error: "write_unconfigured" }, { status: 503, headers: NOSTORE });
+    try {
+      const r = await createIdea(repo, input.title, input.body, process.env);
+      if (!r.ok) return NextResponse.json({ error: r.error }, { status: 400, headers: NOSTORE });
+      return NextResponse.json({ ok: true, issue: r.issue, url: r.url }, { headers: NOSTORE });
+    } catch (e) {
+      const cfg = e instanceof GitHubError && e.status === 503;
+      return NextResponse.json({ error: cfg ? "write_unconfigured" : "github_error", detail: describeGitHubError(e) }, { status: cfg ? 503 : 502, headers: NOSTORE });
+    }
+  }
+  if (b?.action === "refresh-usage") {
+    const repos = dashboardRepos(process.env);
+    const [live, codex] = await Promise.all([claudeLive(process.env, true), codexLive(process.env, true)]);
+    if (!writeToken(process.env)) {
+      if (live?.ok) return NextResponse.json({ ok: true, claudeLive: live, results: [] }, { headers: NOSTORE });
+      return NextResponse.json({ error: "write_unconfigured", claudeLive: live }, { status: 503, headers: NOSTORE });
+    }
+    const results = await Promise.all(repos.map(async (r) => ({ repo: r, result: await requestUsageRun(r, process.env) })));
+    return NextResponse.json({ ok: results.some((x) => x.result !== "unavailable") || !!live?.ok || !!codex?.ok, results, claudeLive: live, codexLive: codex }, { headers: NOSTORE });
+  }
+  if (b?.action === "codex-login-start" || b?.action === "codex-login-poll") {
+    if (!writeToken(process.env)) return NextResponse.json({ error: "write_unconfigured" }, { status: 503, headers: NOSTORE });
+    if (b.action === "codex-login-start") {
+      const r = await startDeviceLogin();
+      return NextResponse.json(r, { status: r.ok ? 200 : 502, headers: NOSTORE });
+    }
+    const id = typeof b.deviceAuthId === "string" ? b.deviceAuthId : "";
+    const code = typeof b.userCode === "string" ? b.userCode : "";
+    if (!/^[\w.-]{1,200}$/.test(id) || !/^[\w-]{1,32}$/.test(code)) return NextResponse.json({ error: "bad_request" }, { status: 400, headers: NOSTORE });
+    const r = await pollDeviceLogin(id, code, process.env);
+    return NextResponse.json(r, { status: r.ok ? 200 : 502, headers: NOSTORE });
+  }
+  if (b?.action === "approve") {
+    const repo = typeof b.repo === "string" ? b.repo : "";
+    if (!dashboardRepos(process.env).includes(repo)) return NextResponse.json({ error: "unknown_repo" }, { status: 400, headers: NOSTORE });
+    const issue = b.issue;
+    if (typeof issue !== "number" || !Number.isSafeInteger(issue) || issue <= 0) return NextResponse.json({ error: "bad_issue" }, { status: 400, headers: NOSTORE });
+    if (typeof b.hash !== "string" || !/^[0-9a-f]{16}$/.test(b.hash)) return NextResponse.json({ error: "bad_hash" }, { status: 400, headers: NOSTORE });
+    if (!writeToken(process.env)) return NextResponse.json({ error: "write_unconfigured" }, { status: 503, headers: NOSTORE });
+    try {
+      const r = await approvePlan(repo, issue, b.hash, process.env);
+      if (!r.ok) return NextResponse.json({ error: r.error }, { status: 409, headers: NOSTORE });
+      return NextResponse.json({ ok: true, issue: r.issue }, { headers: NOSTORE });
+    } catch (e) {
+      const cfg = e instanceof GitHubError && e.status === 503;
+      return NextResponse.json({ error: cfg ? "write_unconfigured" : "github_error", detail: describeGitHubError(e) }, { status: cfg ? 503 : 502, headers: NOSTORE });
+    }
+  }
+  if (b?.scope !== undefined) {
+    if (b.scope !== "all") return NextResponse.json({ error: "bad_scope" }, { status: 400, headers: NOSTORE });
+    const repos = dashboardRepos(process.env);
+    const check = switchChange(b.key, b.value);
+    if (!check.ok) return NextResponse.json({ error: check.error }, { status: 400, headers: NOSTORE });
+    if (!writeToken(process.env)) return NextResponse.json({ error: "write_unconfigured" }, { status: 503, headers: NOSTORE });
+    const out = await applySwitchAll(repos, b.key, b.value, (r, name, value) => writeSwitch(r, name, value, process.env), describeGitHubError);
+    if (out.kind === "invalid") return NextResponse.json({ error: out.error }, { status: 400, headers: NOSTORE });
+    return NextResponse.json({ ok: out.result.ok, results: out.result.results }, { headers: NOSTORE });
+  }
+  const repo = typeof b?.repo === "string" ? b.repo : "";
+  if (!dashboardRepos(process.env).includes(repo)) return NextResponse.json({ error: "unknown_repo" }, { status: 400, headers: NOSTORE });
+  const change = switchChange(b.key, b.value);
+  if (!change.ok) return NextResponse.json({ error: change.error }, { status: 400, headers: NOSTORE });
+  try {
+    const r = await writeSwitch(repo, change.name, change.value, process.env);
+    return NextResponse.json({ ok: true, name: change.name, value: change.value, woke: r.woke }, { headers: NOSTORE });
+  } catch (e) {
+    const cfg = e instanceof GitHubError && e.status === 503;
+    return NextResponse.json({ error: cfg ? "write_unconfigured" : "github_error", detail: describeGitHubError(e) }, { status: cfg ? 503 : 502, headers: NOSTORE });
+  }
+}

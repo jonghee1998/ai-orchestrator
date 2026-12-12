@@ -1,0 +1,171 @@
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { globRe, impactViolations, ARCH_DOC, envNames, documentedEnv, envViolations, ENGINE_ENV, exampleEnv, EXAMPLE_ENV_RE } from "./doc-sync.mjs";
+
+test("globRe: ** 와 * 구분", () => {
+  assert.ok(globRe("scripts/orch/**").test("scripts/orch/core.mjs"));
+  assert.ok(globRe("supabase/**").test("supabase/migrations/1.sql"));
+  assert.ok(globRe(".github/workflows/*.yml").test(".github/workflows/ci.yml"));
+  assert.ok(!globRe(".github/workflows/*.yml").test(".github/workflows/x/ci.yml"));
+  assert.ok(globRe("package.json").test("package.json"));
+  assert.ok(!globRe("package.json").test("app/package.json"));
+});
+
+const RULES = [
+  { id: "engine", when: ["scripts/orch/**"], except: ["scripts/orch/*.test.mjs"], must: ["docs/ORCH_MANUAL.md", "docs/NEW_PROJECT.md"], why: "엔진" },
+  { id: "db", when: ["db/**"], must: ["docs/architecture.json"], why: "DB" },
+];
+
+test("영향 규칙: 문서가 같이 바뀌면 통과, 빠지면 위반", () => {
+  assert.deepEqual(impactViolations(["scripts/orch/core.mjs", "docs/ORCH_MANUAL.md"], RULES), []);
+  const v = impactViolations(["scripts/orch/core.mjs", "db/1.sql", "docs/architecture.json"], RULES);
+  assert.equal(v.length, 1);
+  assert.equal(v[0].rule, "engine");
+  assert.deepEqual(impactViolations(["scripts/orch/core.test.mjs"], RULES), [], "예외 경로");
+  assert.deepEqual(impactViolations(["README.md"], RULES), []);
+  assert.deepEqual(impactViolations([], undefined), []);
+});
+
+test("envNames: 워크플로·코드에서 이름만 뽑고 GitHub 기본값은 뺌", () => {
+  const wf = "env:\n  A: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}\n  B: ${{ vars.ORCH_AUTO }}\n  C: ${{ secrets.GITHUB_TOKEN }}\nif: vars.LAB_AUTO == 'on'";
+  assert.deepEqual(envNames(wf, "workflow").sort(), ["CLAUDE_CODE_OAUTH_TOKEN", "LAB_AUTO", "ORCH_AUTO"]);
+  const code = `const a = process.env.ORCH_REPOS; process.env["X_KEY"]; os.environ["DATABASE_URL"]; os.environ.get("FRED_KEY"); os.getenv("TIINGO") ; process.env.NODE_ENV; env.ORCH_SELF_REPO; env?.CRON_SECRET`;
+  assert.deepEqual(envNames(code, "code").sort(), ["CRON_SECRET", "DATABASE_URL", "FRED_KEY", "ORCH_REPOS", "ORCH_SELF_REPO", "TIINGO", "X_KEY"]);
+});
+
+test("documentedEnv: 표 첫 칸의 `이름`만", () => {
+  assert.deepEqual([...documentedEnv("| `A_B` | Secret |\n| 설명 `C` |\n|`D`|x `E` |\n| `F`·`G_H` | Variable |")].sort(), ["A_B", "D", "F", "G_H"]);
+});
+
+test("envViolations: 설정표에 없는 소비 이름은 누락, 표에만 있는 이름은 참고", () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "docsync-"));
+  fs.mkdirSync(path.join(root, ".github/workflows"), { recursive: true });
+  fs.mkdirSync(path.join(root, "lib"), { recursive: true });
+  fs.mkdirSync(path.join(root, "docs"), { recursive: true });
+  fs.writeFileSync(path.join(root, ".github/workflows/a.yml"), "x: ${{ secrets.BOT_PAT }}\ny: ${{ vars.ORCH_PAUSED }}\n");
+  fs.writeFileSync(path.join(root, "lib/a.ts"), "process.env.APP_KEY");
+  fs.writeFileSync(path.join(root, "lib/a.test.ts"), "process.env.ONLY_IN_TEST");
+  fs.writeFileSync(path.join(root, "docs/M.md"), "| `BOT_PAT` | Secret |\n| `ORCH_PAUSED` | Variable |\n| `OLD` | x |\n| `EXT` | x |\n");
+  const r = envViolations(root, { envDoc: "docs/M.md", codeDirs: ["lib"], envExternal: ["EXT"] });
+  assert.deepEqual(r.missing.map(([n]) => n), ["APP_KEY"]);
+  assert.deepEqual(r.unused, ["OLD"]);
+  assert.deepEqual(envViolations(root, { envDoc: "docs/none.md", codeDirs: [] }).missing.length, 1);
+});
+
+test("면제는 선언한 커밋의 파일에만: 다른 커밋의 구조 변경은 그대로 검사", async () => {
+  const { waivedFiles } = await import("./doc-sync.mjs");
+  const commits = [
+    { msg: "README 오타\n\nDocs-Impact: none - 오타만", files: ["README.md", "scripts/orch/a.mjs"] },
+    { msg: "엔진 동작 변경", files: ["scripts/orch/core.mjs"] },
+    { msg: "둘 다 바꿈", files: ["scripts/orch/a.mjs"] },
+  ];
+  const w = waivedFiles(commits);
+  assert.deepEqual([...w], ["README.md"], "a.mjs는 면제 없는 커밋도 바꿨으므로 면제 아님");
+  const changed = ["README.md", "scripts/orch/core.mjs", "scripts/orch/a.mjs"].filter((f) => !w.has(f));
+  assert.equal(impactViolations(changed, RULES).length, 1);
+  assert.equal(waivedFiles([{ msg: "Docs-Impact: none", files: ["x"] }]).size, 0, "이유 없는 선언은 무효");
+});
+
+test("2.33.0 구조 지도: structureRoots 모듈 판정과 architecture.json 대조", async () => {
+  const { modulesOf, structureCheck, structureRootsOf, ARCH_WAIVER_RE } = await import("./doc-sync.mjs");
+  assert.deepEqual(structureRootsOf({ structureRoots: ["quant/*", "app/*/", "", "src/**", 3] }), ["quant/*/", "app/*/"]);
+  assert.deepEqual(structureRootsOf({}), []);
+  assert.deepEqual(modulesOf(["quant/kr/a.py", "quant/x.py", "quant/__pycache__/z.pyc", "app/news/page.tsx", "app/page.tsx", "lib/a.ts"], ["quant/*/", "app/*/"]), ["app/news", "quant/kr"]);
+  const roots = ["quant/*/", "app/*/"];
+  const baseFiles = ["quant/kr/a.py", "app/page.tsx"];
+  const headFiles = [...baseFiles, "quant/tax/t.py", "app/news/page.tsx"];
+  // 새 모듈 2개 중 quant/tax만 문서에 있음 → app/news가 빠짐(새 모듈), quant/kr는 원래부터 빠짐(안내만)
+  const r = structureCheck({ headFiles, baseFiles, roots, archText: '{"rows":[["quant/tax","세금"]]}' });
+  assert.deepEqual(r.added, ["app/news", "quant/tax"]);
+  assert.deepEqual(r.missingNew, ["app/news"]);
+  assert.deepEqual(r.missingOld, ["quant/kr"]);
+  // 문서에 다 있으면 빠진 것 없음
+  assert.deepEqual(structureCheck({ headFiles, baseFiles, roots, archText: "app/news quant/tax quant/kr" }).missingNew, []);
+  // Arch-Impact 면제: 그 모듈 파일을 만든 커밋이 면제를 달았으면 새 모듈이어도 통과
+  assert.deepEqual(structureCheck({ headFiles, baseFiles, roots, archText: "quant/tax", waived: new Set(["app/news/page.tsx"]) }).missingNew, []);
+  // 경로 경계: 비슷한 이름의 다른 경로(접두사 형제·더 긴 경로의 일부)는 인정하지 않음
+  assert.deepEqual(structureCheck({ headFiles, baseFiles, roots, archText: '{"rows":[["app/newsletter","소식지"],["src/quant/tax","x"]]}' }).missingNew, ["app/news", "quant/tax"]);
+  assert.deepEqual(structureCheck({ headFiles, baseFiles, roots, archText: '`app/news`, "quant/tax".' }).missingNew, []);
+  // 면제 범위: 새 모듈의 새 파일 중 하나라도 면제 없는 커밋에서 생겼으면 그 모듈은 면제 아님
+  const headMixed = [...headFiles, "app/news/fixture.json"];
+  assert.deepEqual(structureCheck({ headFiles: headMixed, baseFiles, roots, archText: "quant/tax", waived: new Set(["app/news/fixture.json"]) }).missingNew, ["app/news"]);
+  assert.deepEqual(structureCheck({ headFiles: headMixed, baseFiles, roots, archText: "quant/tax", waived: new Set(["app/news/fixture.json", "app/news/page.tsx"]) }).missingNew, []);
+  assert.ok(ARCH_WAIVER_RE.test("x\nArch-Impact: none - 시험용 폴더\n"));
+  assert.ok(!ARCH_WAIVER_RE.test("Arch-Impact: none"), "이유 없는 면제는 안 됨");
+  // 기준이 없으면 아무 모듈도 새것이 아님(같은 목록 비교) → 실패 없음
+  assert.deepEqual(structureCheck({ headFiles, baseFiles: headFiles, roots, archText: "" }).missingNew, []);
+});
+
+test("2.33.0 구조 지도: CLI — 새 모듈이 구조 문서에 없으면 main 대상 실패, 스텝 PR 경고, 넣으면 통과", async () => {
+  const { execFileSync, spawnSync } = await import("node:child_process");
+  const { fileURLToPath } = await import("node:url");
+  const script = fileURLToPath(new URL("./doc-sync.mjs", import.meta.url));
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "docsync-arch-"));
+  const g = (...a) => execFileSync("git", a, { cwd: root, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] });
+  const w = (f, t) => { fs.mkdirSync(path.dirname(path.join(root, f)), { recursive: true }); fs.writeFileSync(path.join(root, f), t); };
+  g("init", "-q", "-b", "main"); g("config", "user.email", "t@example.com"); g("config", "user.name", "t");
+  w("docs/impact-map.json", JSON.stringify({ version: 1, envDoc: "docs/ENV.md", codeDirs: [], rules: [], structureRoots: ["quant/*/"] }));
+  w("docs/ENV.md", "| `이름` | 설명 |\n");
+  w("docs/architecture.json", '{"sections":[]}');
+  w("quant/kr/a.py", "x = 1\n");
+  g("add", "-A"); g("commit", "-q", "-m", "base");
+  g("checkout", "-q", "-b", "feat");
+  w("quant/tax/t.py", "y = 2\n");
+  g("add", "-A"); g("commit", "-q", "-m", "add tax");
+  const run = (target) => spawnSync(process.execPath, [script, "main"], { cwd: root, encoding: "utf8", env: { ...process.env, GITHUB_BASE_REF: target, GITHUB_REF: "", GITHUB_ACTIONS: "" } });
+  let r = run("main");
+  assert.equal(r.status, 1, r.stdout);
+  assert.match(r.stdout, /새 모듈 `quant\/tax\/`이 docs\/architecture\.json에 없음/);
+  assert.match(r.stdout, /원래부터 docs\/architecture\.json에 없는 모듈 1개 — quant\/kr/);
+  r = run("orch/run-1");
+  assert.equal(r.status, 0, r.stdout);
+  assert.match(r.stdout, /⚠️ 구조 지도: 새 모듈 `quant\/tax\/`/);
+  w("docs/architecture.json", '{"sections":[{"rows":[["quant/tax","세금 계산"]]}]}');
+  g("add", "-A"); g("commit", "-q", "-m", "arch");
+  r = run("main");
+  assert.equal(r.status, 0, r.stdout);
+  assert.match(r.stdout, /✅ 구조 지도: 모듈 폴더 규칙 1개, 새 모듈 1개 모두 구조 문서에 있음/);
+  fs.rmSync(root, { recursive: true, force: true });
+});
+
+test("ENGINE_ENV(엔진 2.35.0): 허브 엔진 워크플로가 호출 저장소에서 읽는 Variables·Secrets 이름과 똑같다", () => {
+  const hub = path.resolve(path.dirname(new URL(import.meta.url).pathname), "../..");
+  const dir = path.join(hub, ".github/workflows");
+  const names = new Set();
+  for (const f of fs.readdirSync(dir).filter((x) => /^engine-.*\.ya?ml$/.test(x))) for (const n of envNames(fs.readFileSync(path.join(dir, f), "utf8"), "workflow")) names.add(n);
+  assert.deepEqual([...names].sort(), [...ENGINE_ENV].sort());
+});
+
+test("envViolations(엔진 2.35.0): 엔진이 읽는 이름·기본값은 '안 씀'이 아니고, 예시 env에만 있는 이름은 지울 후보", () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "docsync-"));
+  fs.mkdirSync(path.join(root, "lib"), { recursive: true });
+  fs.mkdirSync(path.join(root, "docs"), { recursive: true });
+  fs.writeFileSync(path.join(root, "lib/a.ts"), "process.env.APP_KEY");
+  fs.writeFileSync(path.join(root, "docs/M.md"), "| `ORCH_AUTO` | Variable |\n| `GITHUB_BASE_REF` | x |\n| `SCREENS_FULL` | x |\n| `APP_KEY` | x |\n");
+  fs.writeFileSync(path.join(root, ".env.example"), "APP_KEY=\n# OLD_KEY=\nexport GONE=1\nBOT_PAT=\n");
+  fs.mkdirSync(path.join(root, "app"));
+  fs.writeFileSync(path.join(root, "app/.env.local.example"), "APP_KEY=\nNESTED_OLD=\n");
+  const r = envViolations(root, { envDoc: "docs/M.md", codeDirs: ["lib"] });
+  assert.deepEqual(r.unused, []);
+  assert.deepEqual(r.exampleOnly.map(([n]) => n).sort(), ["GONE", "NESTED_OLD", "OLD_KEY"]);
+  assert.deepEqual([...exampleEnv("A=1\n  # B_C = x\nlower=1\n# 설명 D\n")].sort(), ["A", "B_C"]);
+  assert.ok(EXAMPLE_ENV_RE.test(".env.example") && EXAMPLE_ENV_RE.test("web/.env.local.example") && EXAMPLE_ENV_RE.test(".dev.vars.example"));
+  assert.ok(!EXAMPLE_ENV_RE.test(".env") && !EXAMPLE_ENV_RE.test(".env.local") && !EXAMPLE_ENV_RE.test("docs/env.md"));
+});
+
+test("영향 규칙 2.90.1: must에 구조 그림이 있으면 다른 문서만 바꿔서는 통과 안 함", () => {
+  const rules = [{ id: "DB 구조", when: ["db/migrations/**"], must: [ARCH_DOC, "docs/PM_HANDOFF.md"], why: "DB" }];
+  const v = impactViolations(["db/migrations/3.sql", "docs/PM_HANDOFF.md"], rules);
+  assert.equal(v.length, 1);
+  assert.equal(v[0].arch, true);
+  assert.deepEqual(v[0].must, [ARCH_DOC]);
+  assert.deepEqual(impactViolations(["db/migrations/3.sql", "docs/PM_HANDOFF.md", ARCH_DOC], rules), []);
+  assert.deepEqual(impactViolations(["db/migrations/3.sql", ARCH_DOC], rules), []);
+  assert.deepEqual(impactViolations(["db/migrations/3.sql", "docs/PM_HANDOFF.md"], rules, new Set(["db/migrations/3.sql"])), [], "Arch-Impact 면제");
+  assert.equal(impactViolations(["db/migrations/3.sql", "db/migrations/4.sql", "docs/PM_HANDOFF.md"], rules, new Set(["db/migrations/3.sql"]))[0].hit.join(), "db/migrations/4.sql", "면제는 그 파일만");
+  // 구조 그림이 must에 없는 규칙은 그대로 하나만 바뀌면 통과
+  assert.deepEqual(impactViolations(["scripts/orch/core.mjs", "docs/ORCH_MANUAL.md"], RULES), []);
+});

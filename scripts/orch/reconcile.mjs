@@ -1,0 +1,269 @@
+// 순찰 하나로 (엔진 2.21.0, 개선 14번).
+// The patrol (orchestrator.yml: schedule, push to main, dispatch) reads every open run and asks this module what to do
+// now. All patrol timers live here, in one table, and every decision is a pure function of (state, facts, now) — no
+// GitHub calls, no clock reads — so each rule has a test that makes it fire and one that keeps it quiet.
+// main.mjs gathers only the facts `needs()` names, then runs the returned actions through its existing handlers.
+// Events still do the real work; the patrol only catches what an event missed.
+
+/** 순찰 타이머(분). 엔진 안에서 '몇 분 지났으면'을 정하는 곳은 여기 한 곳뿐(점검: reconcile.test.mjs). */
+export const TIMERS = Object.freeze({
+  codexSilentMin: 40,     // R3: Codex 직접 검수를 요청했는데 결과가 없음 → 한 번 더 요청
+  codexAppWaitMin: 15,    // 2.93.2: Codex 앱 검수가 도는 중(진행 중 표식·👀·막 열린 최종 PR)이면 Claude PASS·최종 PR 반영을 이만큼까지 기다림
+  codexNoLoginMin: 180,   // 2.93.2: 직접 Codex 검수가 '로그인 없음'이면 이만큼 Codex를 건너뛰고 바로 Claude, 지나면 다시 Codex 시도
+  reviewIdleMin: 120,     // R2·R4: 검수 중인데 판정이 없음 → 중단
+  recoverMergedMin: 10,   // R14: 스텝 PR이 합쳐졌는데 상태가 '검수 중' → 저장이 빠진 것, 통과 마무리
+  workPushedMin: 10,      // R6·R7: 구현을 맡긴 뒤 실행이 없음 → 올린 작업 회수, 결과 없이 끝났으면 한 번 더
+  workIdleMin: 75,        // R8: 구현·수정 결과가 없음 → 회수 또는 중단
+  finalSyncMin: 15,       // R11: 최종 PR main 합치기 결과가 없음 → Claude가 풀거나 중단
+  parkMin: 30,            // P: 중단된 run이 이만큼 지나면 사람 판단 대기 — 다른 일을 막지 않음
+  pmCodexWaitMin: 30,     // pm-merge: PM PR 새 커밋에 @codex review를 부른 뒤 답이 없으면 Claude 대체 검수 (2.22.0에 표로)
+  pmReviewRetryMin: 90,   // pm-merge: Claude 대체 검수를 요청했는데 판정이 없으면 다시 요청 (2.22.0에 표로)
+  repeatWindowMin: 1440,  // 반복 중단 알림(2.25.0): 이 시간 안에 같은 이유로 두 번 멈추면 orch:alert, 자동 새 계획 멈춤
+  planIdleMin: 120,       // G7(2.63.0): 시작 전 자동 계획이 이만큼 아무 변화 없으면 감사·수정·시작을 다시 부름
+  planStaleMin: 1440,     // G7: 이만큼 멈춘 자동 계획은 내용이 낡았을 수 있어 닫고 새로 씀
+  planReviseFailMin: 20,  // G7(2.82.1): PM 자동 수정이 고친 계획을 쓰지 못한 계획은 다시 불러도 같은 결과 — 순찰 한 번 뒤 닫고 새로 씀
+});
+/** G7: 멈춘 자동 계획을 다시 부르는 횟수. 넘으면 닫고 새 계획(plan-next)에 맡긴다. */
+export const PLAN_RETRY_MAX = 2;
+export const STALE_PLAN_MARK = "<!-- orch-stale-plan:v1 -->";
+
+export const minutesSince = (iso, nowMs = Date.now()) => (iso ? (nowMs - Date.parse(iso)) / 60000 : Infinity);
+
+/**
+ * 규칙 표. ORCH_MANUAL의 순찰 표와 같은 id를 쓴다(점검: 모든 id가 설명서 표에 있음).
+ * when/then은 사람이 읽는 설명, 판단은 아래 함수들이 한다.
+ */
+export const RULES = Object.freeze([
+  { id: "R1", status: "reviewing", when: "검수 중인 PR이 있음", then: "PR을 다시 판정(놓친 CI·검수 이벤트 보충)" },
+  { id: "R2", status: "reviewing", when: `판정할 수 없는 상태로 ${TIMERS.reviewIdleMin}분`, then: "중단" },
+  { id: "R3", status: "reviewing", when: `Codex 직접 검수 요청 뒤 ${TIMERS.codexSilentMin}분 결과 없음(커밋당 한 번)`, then: "Codex 검수 다시 요청" },
+  { id: "R4", status: "reviewing", when: `검수 판정 없이 ${TIMERS.reviewIdleMin}분`, then: "중단" },
+  { id: "R5", status: "implementing·fixing", when: "스위치·한도로 보류됨", then: "다시 맡기기(한도가 안 풀렸거나 꺼져 있으면 계속 보류)" },
+  { id: "R6", status: "implementing", when: `맡긴 지 ${TIMERS.workPushedMin}분, 실행 중인 작업 없음`, then: "브랜치에 올라온 작업이 있으면 회수" },
+  { id: "R7", status: "implementing", when: `R6에서 회수할 것이 없고 이번 요청의 구현 실행이 결과 없이 끝남(한 번)`, then: "한 번 더 맡기기" },
+  { id: "R8", status: "implementing·fixing", when: `맡긴 지 ${TIMERS.workIdleMin}분, 실행 중인 작업 없음`, then: "회수, 없으면 중단" },
+  { id: "R9", status: "awaiting_merge", when: "자동 모드가 켜졌고 최종 PR이 열려 있음", then: "자동 반영 경로(finalizing)로" },
+  { id: "R10", status: "finalizing·rechecking", when: "최종 PR이 열려 있음", then: "최종 PR 다시 판정" },
+  { id: "R11", status: "awaiting_merge", when: `최종 PR이 main과 충돌(정리 결과 없이 ${TIMERS.finalSyncMin}분이면 Claude 정리 또는 중단)`, then: "main 합치기" },
+  { id: "R12", status: "awaiting_merge·finalizing", when: "최종 PR이 반영됨", then: "완료" },
+  { id: "R13", status: "awaiting_merge·finalizing", when: "최종 PR이 반영 없이 닫힘", then: "취소" },
+  { id: "R14", status: "reviewing", when: `스텝 PR이 합쳐졌는데 ${TIMERS.recoverMergedMin}분째 '검수 중'`, then: "통과 마무리(다음 스텝으로)" },
+  { id: "R15", status: "blocked", when: "중단 때 관문(일시정지·작업 시간대·자동 모드)이 닫혀 PM 진단을 못 불렀고 지금은 열림(중단당 한 번)", then: "PM 진단(pm-unblock) 부르기" },
+  { id: "L1", status: "레인", when: "병렬 run(2.23.0)인데 진행 중인 레인이 없고 끝나지도 않음", then: "다음 스텝 시작 또는 최종 PR" },
+  { id: "P", status: "blocked", when: `중단된 지 ${TIMERS.parkMin}분`, then: "사람 판단 대기 — 다음 계획·순찰을 막지 않음" },
+  { id: "G1", status: "-", when: "자동 모드, 진행 중인 run 없음", then: "기다리던 계획 시작" },
+  { id: "G2", status: "-", when: "자동 모드, 진행 중인 run과 열린 계획 없음", then: "다음 계획 쓰기(plan-next)" },
+  { id: "G3", status: "-", when: "열린 PM PR(orch:pm)이 있음", then: "pm-merge 실행(놓친 CI·검수 이벤트 보충, 예전 매시 cron 대신)" },
+  { id: "G4", status: "-", when: "순찰마다, BOT_PAT이 있으면(2.23.2)", then: "BOT_PAT 쓰기 권한·만료(14일 전) 점검, 문제면 orch:token Issue 하나, 고치면 닫음" },
+  { id: "G5", status: "-", when: "순찰마다, BOT_PAT이 있으면(2.23.7)", then: "빠진 설정 점검(Secret·main 보호 규칙·엔진 라벨), 라벨은 만들고 나머지는 고칠 곳 링크와 함께 orch:setup Issue 하나, 고치면 닫음" },
+  { id: "G6", status: "-", when: "허브에서만, 일시정지가 아니면(2.26.0)", then: "순찰 지킴이(keeper.yml)가 돌거나 기다리는 중이 아니면 띄움" },
+  { id: "G7", status: "-", when: `자동 모드(일시정지·작업 시간대 밖이 아닐 때), 시작 전 자동 계획([plan])이 ${TIMERS.planIdleMin}분째 변화 없음(2.63.0)`, then: `마지막 감사대로 다시 부름(감사·수정·시작, ${PLAN_RETRY_MAX}번까지). 그래도 멈추거나 ${TIMERS.planStaleMin / 60}시간 넘으면 닫고 다음 계획 쓰기. PM 자동 수정이 고친 계획을 쓰지 못했으면 ${TIMERS.planReviseFailMin}분 뒤 바로 닫음(2.82.1)` },
+  { id: "G8", status: "-", when: "열린 반복 알림(orch:alert)에 적힌 run이 모두 끝까지 통과(orch:done)(2.88.0)", then: "알림을 닫음(원인이 고쳐진 것 — 같은 이유로 또 멈추면 다시 열림)" },
+]);
+
+const WORK = ["implementing", "fixing"];
+const FINAL = ["awaiting_merge", "finalizing", "rechecking"];
+
+/**
+ * 이 run을 판단하려면 무엇을 읽어야 하나. main.mjs는 여기 적힌 것만 GitHub에서 읽는다.
+ * review: 검수 중 PR 다시 판정(R1 — 판정 자체가 할 일), workBusy: 이 run의 구현 실행이 돌고 있나,
+ * workEnded: 이번 요청의 구현 실행이 끝났나(R7), finalPr: 최종 PR 상태.
+ */
+export function needs(st, nowMs = Date.now()) {
+  if (!st) return [];
+  if (st.status === "reviewing" && st.pr) return ["review"];
+  if (WORK.includes(st.status) && !st.held) {
+    const waited = minutesSince(st.requestedAt, nowMs);
+    const out = [];
+    if ((st.status === "implementing" && waited > TIMERS.workPushedMin) || waited > TIMERS.workIdleMin) out.push("workBusy");
+    if (st.status === "implementing" && waited > TIMERS.workPushedMin && !st.redispatchedAt) out.push("workEnded");
+    return out;
+  }
+  if (FINAL.includes(st.status) && st.finalPr) return ["finalPr"];
+  return [];
+}
+
+/**
+ * 순찰이 이 run에 할 일. 차례로 실행하고, 앞 행동이 처리했다고(true) 하면 거기서 멈춘다.
+ * facts.review: null(판정 불가) | { held, fallback, codexResult, head, url } — R1 판정 뒤 다시 읽은 상태(st)와 함께.
+ * facts.workBusy·workEnded: boolean. facts.finalPr: null | { open, merged }.
+ * @returns {{rule: string, act: string, [k: string]: any}[]}
+ */
+export function reconcile(st, facts = {}, { auto = false, unblockOpen = false, nowMs = Date.now() } = {}) {
+  if (!st) return [];
+  const acts = [];
+
+  // R15: 2.21.0부터 중단 시각(blockedAt)이 있는 run만 — 예전에 중단된 run을 업그레이드 뒤 한꺼번에 깨우지 않는다.
+  if (st.status === "blocked") {
+    if (unblockOpen && st.blockedAt && !st.unblockAt && st.blockKind !== "final") acts.push({ rule: "R15", act: "pmUnblock" });
+    return acts;
+  }
+
+  if (st.status === "reviewing" && st.pr) {
+    const idle = minutesSince(st.updatedAt, nowMs) > TIMERS.reviewIdleMin;
+    const r = facts.review;
+    if (!r) {
+      if (idle) acts.push({ rule: "R2", act: "block", kind: "review", reason: `${TIMERS.reviewIdleMin}분 동안 검수 중인 PR #${st.pr}을 판정할 수 없습니다.` });
+      return acts;
+    }
+    if (r.held) return acts;
+    const nudged = st.nudged ?? [];
+    if (!r.fallback && r.codexResult === "none" && st.codexReviewFor === r.head
+        && minutesSince(st.reviewRequestedAt, nowMs) > TIMERS.codexSilentMin && !nudged.includes(r.head)) {
+      acts.push({ rule: "R3", act: "nudgeCodex", head: r.head });
+      return acts;
+    }
+    if (idle) acts.push({ rule: "R4", act: "block", kind: "review", url: r.url ?? null, reason: `${TIMERS.reviewIdleMin}분 동안 Codex/CI 판정이 없습니다.` });
+    return acts;
+  }
+
+  if (WORK.includes(st.status)) {
+    if (st.held) {
+      acts.push({ rule: "R5", act: "dispatch", mode: st.held.mode === "fix" || st.status === "fixing" ? "fix" : "implement" });
+      return acts;
+    }
+    const waited = minutesSince(st.requestedAt, nowMs);
+    if (facts.workBusy) return acts;
+    let recovering = false;
+    if (st.status === "implementing" && waited > TIMERS.workPushedMin) {
+      acts.push({ rule: "R6", act: "recoverPushed" });
+      recovering = true;
+      if (!st.redispatchedAt && facts.workEnded) acts.push({ rule: "R7", act: "redispatch" });
+    }
+    if (waited > TIMERS.workIdleMin) {
+      if (!recovering) acts.push({ rule: "R8", act: "recoverPushed" });
+      acts.push({ rule: "R8", act: "block", kind: "work", reason: `Claude 작업이 ${Math.round(waited)}분째 결과가 없습니다.` });
+    }
+    return acts;
+  }
+
+  if (FINAL.includes(st.status) && st.finalPr) {
+    const pr = facts.finalPr;
+    const open = !!pr?.open && !pr?.merged;
+    if (st.status === "awaiting_merge" && auto && open) return [{ rule: "R9", act: "autoFinal" }];
+    if (["finalizing", "rechecking"].includes(st.status) && pr?.open) return [{ rule: "R10", act: "evaluateFinal" }];
+    if (st.status === "awaiting_merge" && open) acts.push({ rule: "R11", act: "finalConflict" });
+    if (["awaiting_merge", "finalizing"].includes(st.status)) {
+      if (pr?.merged) acts.push({ rule: "R12", act: "finish" });
+      else if (pr && !pr.open) acts.push({ rule: "R13", act: "cancelFinal" });
+    }
+    return acts;
+  }
+  return acts;
+}
+
+/**
+ * 순찰 보충: 이벤트가 했어야 할 일을 순찰이 대신 이어 간 행동(R1 다시 판정으로 상태가 바뀐 것은 main.mjs가 함께 센다).
+ * 엔진은 이때 '🩺 순찰 보충' 로그를 남기고 주간 회고가 patrol_catch로 센다 — 즉시 깨우기(S5)가 새는 곳을 보이게(2.22.0).
+ */
+export const CATCH_ACTS = Object.freeze(["recoverPushed", "redispatch", "finish", "cancelFinal"]);
+
+/** R14: 합쳐진 스텝 PR을 순찰이 마무리해도 되나(막 합쳐진 PR은 이벤트 실행이 처리 중일 수 있음). */
+export const recoverMergedDue = (mergedAt, nowMs = Date.now()) => minutesSince(mergedAt, nowMs) >= TIMERS.recoverMergedMin;
+
+/** R11: 최종 PR main 합치기 결과를 더 기다리지 않아도 되나. */
+export const finalSyncOverdue = (syncAt, nowMs = Date.now()) => minutesSince(syncAt, nowMs) > TIMERS.finalSyncMin;
+
+/** P: 중단된 run이 사람 판단 대기로 넘어갔나(blockedAt이 없던 예전 run은 updatedAt). */
+export const parkedSince = (st, nowMs = Date.now()) => minutesSince(st?.blockedAt ?? st?.updatedAt, nowMs) >= TIMERS.parkMin;
+
+/**
+ * L1(2.23.0): 병렬 run(`st.lanes`가 있음)인데 진행 중인 레인이 하나도 없고 run이 끝나거나 멈추지도 않았으면
+ * 다음 스텝을 열거나 최종 PR로 넘어가야 한다(레인 통과와 다음 스텝 시작 사이에서 실행이 끊긴 경우).
+ */
+export const LANE_HALTED = ["blocked", "cancelled", "done", "finalizing", "awaiting_merge", "rechecking"];
+export function laneIdle(st) {
+  return !!st?.lanes && typeof st.lanes === "object" && !Object.keys(st.lanes).length && !LANE_HALTED.includes(st.status);
+}
+
+/**
+ * 저장소 전체 규칙(G1·G2). active: 사람 판단 대기가 아닌 진행 중 run이 있음.
+ * G2(planNext)는 G1 뒤에 열린 계획을 다시 읽어 planOpen()이 false일 때만 plan-next를 부른다.
+ */
+export function reconcileRepo({ auto = false, active = false, pmPrs = 0, hasToken = false, hub = false, gated = false, alertOpen = false } = {}) {
+  const acts = auto && !active ? [{ rule: "G1", act: "startWaiting" }, { rule: "G2", act: "planNext" }] : [];
+  if (pmPrs > 0) acts.push({ rule: "G3", act: "pmMerge" });
+  if (hasToken) acts.push({ rule: "G4", act: "tokenCheck" }, { rule: "G5", act: "setupCheck" });
+  if (hub) acts.push({ rule: "G6", act: "keeperCheck" });
+  // run이 돌고 있어도 본다(멈춘 계획은 run과 무관하게 다음 계획을 막음). 일시정지·작업 시간대 밖(gated)이면 감사가 건너뛰어
+  // 진행이 생길 수 없으니 아무것도 안 함 — 안 그러면 사람 없이 닫기·새 계획 쓰기가 6시간마다 되풀이됨(2.63.0 검수 지적).
+  if (auto && !gated) acts.push({ rule: "G7", act: "stalePlans" });
+  // G8(2.88.0): 열린 반복 알림의 원인 run이 모두 끝났으면 닫는다. 자동 모드와 무관(사람이 돌린 run이 고쳐도 닫힘).
+  if (alertOpen) acts.push({ rule: "G8", act: "alertSettle" });
+  return acts;
+}
+
+/** G2: 사람 판단 대기가 아닌 열린 [plan] Issue가 있나. */
+export const planOpen = (issues, isParked) =>
+  (issues ?? []).some((i) => !i.pull_request && String(i.title ?? "").startsWith("[plan]") && !isParked(i));
+
+/**
+ * G7(2.63.0): 시작 전 자동 계획이 멈췄나, 멈췄으면 무엇을 하나.
+ * 2026-12-05 ai-teaching #155: 감사가 '수정 필요'를 냈는데 수정(plan-revise) 실행이 취소되어 아무도 다시 부르지 않았고,
+ * 열린 [plan]이 6일 동안 plan-next를 막았다("열린 계획이 있음"). 이벤트 하나를 놓쳐도 순찰이 다시 이어 준다.
+ * @param issue    열린 Issue (REST)
+ * @param reviews  plan-review.previousReviews(comments) — 감사 라운드(오래된 것부터)
+ * @param retries  이 계획에 G7이 남긴 표시 댓글 수
+ * @param hash     planHash(현재 계획) 또는 계획 형식이 틀렸으면 null
+ * @param reviseFailed  마지막 감사 라운드에 PM 자동 수정 표시(소유자가 단 것)가 이미 있는데 계획이 그대로 — 고친 계획을 쓰지 못한 것(2.82.1)
+ * @param next     plan-review.autoNext({ review: 마지막 감사, round, auto: true, plan }) 결과(마지막 감사가 현재 본문일 때만 씀)
+ * @returns null(손대지 않음) | { act: "review"|"revise"|"go"|"close", final?, reason }
+ */
+// orch:wait — start()가 orch:go를 떼고 '선행 계획·진행 중 run·경보' 때문에 미뤄 둔 계획. G1이 이어 주므로 G7은 손대지 않는다.
+export const PLAN_STOP_LABELS = ["orch:go", "orch:wait", "orch:run", "orch:done", "orch:blocked", "orch:cancel"];
+/** G7 표시 댓글 수 — 순찰 자신(소유자 토큰)이 단 것만 센다. 남이 표시를 흉내 내 다시 부르기를 다 쓴 것처럼 만들지 못하게. */
+export function staleRetries(comments, trusted) {
+  if (!trusted) return PLAN_RETRY_MAX;   // 누가 믿을 만한지 모르면 더 부르지 않는다
+  return (comments ?? []).filter((c) => c?.user?.login === trusted && String(c.body ?? "").includes(STALE_PLAN_MARK)).length;
+}
+/** G7 공통 거름: 자동·소유자·자동 계획 표시·시작 전·바뀐 시각이 있으면 멈춘 시간(분), 아니면 null. */
+function planIdle({ auto, issue, owner, autoMark, nowMs }) {
+  if (!auto || !issue || issue.pull_request || issue.state !== "open") return null;
+  if (!owner || issue.user?.login !== owner) return null;   // 공개 저장소: 소유자가 아닌 사람이 표시를 흉내 낸 Issue는 다시 잇지 않는다
+  if (!String(issue.title ?? "").startsWith("[plan]") || !String(issue.body ?? "").includes(autoMark)) return null;   // 사람이 쓴 계획은 사람 몫
+  const labels = (issue.labels ?? []).map((l) => (typeof l === "string" ? l : l.name));
+  if (labels.some((l) => PLAN_STOP_LABELS.includes(l))) return null;   // 이미 시작됨 — run 규칙(R·P)이 맡음
+  if (!issue.updated_at) return null;   // 언제 바뀌었는지 모르면 멈췄다고 보지 않는다
+  return minutesSince(issue.updated_at, nowMs);
+}
+
+/**
+ * G7 싼 판정(댓글 읽기 전): stalePlan이 무엇이든 돌려줄 수 있는 계획이면 true.
+ * 가장 짧은 시간 기준(2.82.1 수정 실패 닫기 planReviseFailMin)을 써야 그 길이 막히지 않는다(2.82.1 검수 지적).
+ */
+export function stalePlanCandidate({ auto, issue, owner, autoMark, nowMs = Date.now() }) {
+  const idle = planIdle({ auto, issue, owner, autoMark, nowMs });
+  return idle !== null && idle >= Math.min(TIMERS.planIdleMin, TIMERS.planReviseFailMin);
+}
+
+export function stalePlan({ auto, issue, owner, autoMark, reviews = [], retries = 0, hash = null, next = null, roundsLeft = true, reviseFailed = false, nowMs = Date.now() }) {
+  const idle = planIdle({ auto, issue, owner, autoMark, nowMs });
+  if (idle === null) return null;
+  // 2.82.1: PM 자동 수정이 이 라운드 지적으로 고친 계획을 쓰지 못했으면(예: 목표가 바뀌어 거절) plan-revise는 '이미 반영함'으로
+  // 건너뛰므로, 2시간씩 두 번 다시 불러도 아무 일도 없다(PD #183: 15:23부터 8시간, 허브 #508: 4.5시간 plan-next를 막음). 바로 닫는다.
+  const lastR = reviews.at(-1);
+  if (reviseFailed && hash && lastR?.hash === hash && lastR.verdict === "REVISE" && idle >= TIMERS.planReviseFailMin) {
+    return { act: "close", reason: "PM 자동 수정이 감사 지적으로 고친 계획을 쓰지 못함(다시 불러도 같은 결과)" };
+  }
+  if (idle < TIMERS.planIdleMin) return null;
+  if (idle >= TIMERS.planStaleMin) return { act: "close", reason: `${Math.floor(idle / 60)}시간 동안 진행이 없어 내용이 낡았을 수 있음` };
+  if (retries >= PLAN_RETRY_MAX) return { act: "close", reason: `다시 부르기 ${retries}번에도 진행이 없음` };
+  if (!hash) return { act: "close", reason: "계획 형식이 틀려 감사를 할 수 없음" };
+  const last = reviews.at(-1);
+  if (!last || last.hash !== hash) return roundsLeft ? { act: "review", reason: "바뀐 계획을 아무도 감사하지 않음" } : { act: "close", reason: "감사 라운드를 다 써서 바뀐 계획을 감사할 수 없음" };
+  if (!["OK", "REVISE"].includes(last.verdict)) return { act: "close", reason: "마지막 감사가 판정 없이 끝남" };   // 감사 실패(ERROR)는 같은 계획을 다시 감사해도 건너뛰고 수정도 안 돎 — 바로 닫고 새 계획(2.63.0 검수)
+  if (next?.next === "go") return { act: "go", reason: "감사 OK인데 시작하지 않음" };
+  if (next?.next === "revise") return { act: "revise", final: !!next.final, reason: "감사가 수정 필요인데 수정하지 않음" };
+  return { act: "close", reason: "마지막 감사가 판정 없이 끝남" };
+}
+
+
+/**
+ * G7(2.82.1): 이 감사 라운드에 PM 자동 수정(plan-revise) 표시가 이미 있나 — 소유자가 단 것만(plan-revise.decideRevise와 같은 기준).
+ * 표시 첫 줄은 `<!-- orch:pm-auto --> round:N`.
+ */
+export const PM_REVISE_MARK = "<!-- orch:pm-auto -->";
+export function reviseNoted(comments, owner, round) {
+  if (!owner || !Number.isInteger(round)) return false;
+  return (comments ?? []).some((c) => c?.user?.login === owner && String(c.body ?? "").split("\n")[0].trim() === `${PM_REVISE_MARK} round:${round}`);
+}

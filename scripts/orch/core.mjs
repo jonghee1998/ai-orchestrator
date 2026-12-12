@@ -1,0 +1,1501 @@
+// Orchestrator core: pure functions only (no I/O). Easy to unit-test.
+//
+// Model
+// - Run = one GitHub Issue. The issue body holds the plan (first ```json block),
+//   a human-readable board, and a machine state marker <!-- orch-state:v1 {...} -->.
+// - Each step = one PR from orch/run-<n>-step-<k> into orch/run-<n>.
+// - Verdict = trusted Codex review-state on the exact PR head SHA + CI check runs.
+
+import { TIMERS, parkedSince, minutesSince } from "./reconcile.mjs";
+
+export const CODEX_BOT = Object.freeze({ login: "chatgpt-codex-connector[bot]", id: 199175422, type: "Bot" });
+
+export const LABELS = Object.freeze({
+  go: "orch:go",          // owner adds -> start / resume
+  cancel: "orch:cancel",  // owner adds -> cancel
+  run: "orch:run",        // set by orchestrator while a run is active
+  blocked: "orch:blocked",
+  done: "orch:done",
+  wait: "orch:wait",      // set by orchestrator: plan.after issues not finished yet (starts automatically later)
+});
+
+export const LOG_MARK = "<!-- orch:log -->";
+export const PROTECTED_PATHS = [/^\.github\//, /^scripts\/orch\//];
+export const MAX_STEPS = 10;
+export const DEFAULT_MAX_RETRIES = 3;
+
+export const runBranch = (n) => `orch/run-${n}`;
+export const stepBranch = (n, step, attempt = 1) =>
+  `orch/run-${n}-step-${step}${attempt > 1 ? `-a${attempt}` : ""}`;
+
+// ---------------------------------------------------------------- plan
+
+const PLAN_RE = /```json[^\n]*\n([\s\S]*?)```/;
+
+export function parsePlan(body) {
+  const m = PLAN_RE.exec(body ?? "");
+  if (!m) return { ok: false, error: "본문에 ```json 계획 블록이 없습니다." };
+  let raw;
+  try {
+    raw = JSON.parse(m[1]);
+  } catch (e) {
+    return { ok: false, error: `계획 JSON 파싱 실패: ${e.message}` };
+  }
+  return validatePlan(raw);
+}
+
+const isStr = (v) => typeof v === "string" && v.trim().length > 0;
+const isStrArr = (v) => Array.isArray(v) && v.every(isStr);
+const isPathStr = (v) => isStr(v) && v.length <= 200 && !v.trim().startsWith("/") && !/(^|\/)\.\.(\/|$)/.test(v);
+const isModel = (v) => typeof v === "string" && /^[a-z0-9][a-z0-9.\-]{0,63}$/.test(v);
+
+export function validatePlan(p) {
+  const err = (e) => ({ ok: false, error: e });
+  if (!p || typeof p !== "object") return err("계획이 객체가 아닙니다.");
+  if (!isStr(p.goal)) return err("goal이 비어 있습니다.");
+  if (!Array.isArray(p.steps) || p.steps.length === 0) return err("steps가 비어 있습니다.");
+  if (p.steps.length > MAX_STEPS) return err(`steps는 최대 ${MAX_STEPS}개입니다.`);
+  for (const [i, s] of p.steps.entries()) {
+    const at = `steps[${i}]`;
+    if (!s || typeof s !== "object") return err(`${at}가 객체가 아닙니다.`);
+    if (s.id !== i + 1) return err(`${at}.id는 ${i + 1}이어야 합니다.`);
+    if (!isStr(s.title)) return err(`${at}.title이 비어 있습니다.`);
+    if (!isStr(s.task)) return err(`${at}.task가 비어 있습니다.`);
+    if (!isStrArr(s.done_when) || s.done_when.length === 0) return err(`${at}.done_when이 비어 있습니다.`);
+    if (s.stop_if !== undefined && !Array.isArray(s.stop_if)) return err(`${at}.stop_if는 배열이어야 합니다.`);
+    if (s.stop_if && !isStrArr(s.stop_if)) return err(`${at}.stop_if에 빈 항목이 있습니다.`);
+    // 2.23.0 (S7): 동시 실행용 선택 필드. paths = 이 스텝이 바꿀 경로(저장소 기준 접두), needs = 먼저 끝나야 하는 앞 스텝 id.
+    if (s.paths !== undefined && !(Array.isArray(s.paths) && s.paths.length > 0 && s.paths.length <= 20 && s.paths.every(isPathStr))) {
+      return err(`${at}.paths는 이 스텝이 바꿀 경로(저장소 기준, 예: "src/lib/foo/") 배열입니다. 절대 경로·'..'는 쓸 수 없습니다.`);
+    }
+    if (s.needs !== undefined && !(Array.isArray(s.needs) && s.needs.length <= MAX_STEPS && s.needs.every((x) => Number.isInteger(x) && x >= 1 && x < s.id))) {
+      return err(`${at}.needs는 이 스텝보다 앞선 스텝 id 배열입니다(없으면 바로 앞 스텝 하나).`);
+    }
+  }
+  const maxRetries = p.max_retries ?? DEFAULT_MAX_RETRIES;
+  if (!Number.isInteger(maxRetries) || maxRetries < 0 || maxRetries > 3) return err("max_retries는 0~3 정수입니다.");
+  if (p.model !== undefined && !isModel(p.model)) return err("model 형식이 올바르지 않습니다.");
+  for (const [i, s] of p.steps.entries()) {
+    if (s.model !== undefined && !isModel(s.model)) return err(`steps[${i}].model 형식이 올바르지 않습니다.`);
+  }
+  if (p.auto_merge !== undefined && typeof p.auto_merge !== "boolean") return err("auto_merge는 true/false입니다.");
+  if (p.try !== undefined && !(typeof p.try === "string" && p.try.length <= 2000)) return err("try는 2000자 이내 문자열입니다.");
+  if (p.after !== undefined && !(Array.isArray(p.after) && p.after.length <= 10 && p.after.every((x) => Number.isInteger(x) && x > 0))) return err("after는 먼저 끝나야 하는 Issue 번호 배열(최대 10개)입니다.");
+  return {
+    ok: true,
+    plan: {
+      goal: p.goal.trim(),
+      context: isStr(p.context) ? p.context.trim() : "",
+      model: p.model ?? null,
+      max_retries: maxRetries,
+      auto_merge: p.auto_merge ?? true,
+      try: isStr(p.try) ? p.try.trim() : "",
+      // 비어 있으면 넣지 않는다: 정규화 결과는 계획 해시(감사 통과 표시)에 쓰이므로, after 없는 기존 계획의 해시를 바꾸지 않는다.
+      ...(p.after?.length ? { after: [...new Set(p.after)] } : {}),
+      steps: p.steps.map((s) => ({
+        id: s.id,
+        title: s.title.trim(),
+        task: s.task.trim(),
+        done_when: s.done_when.map((x) => x.trim()),
+        stop_if: (s.stop_if ?? []).map((x) => x.trim()),
+        model: s.model ?? null,
+        // 있을 때만 넣는다(after와 같은 이유: 이 필드 없는 기존 계획의 해시를 바꾸지 않음). needs: []는 '기다릴 스텝 없음'이라 남긴다.
+        ...(s.paths?.length ? { paths: s.paths.map((x) => x.trim()) } : {}),
+        ...(s.needs !== undefined ? { needs: [...new Set(s.needs)].sort((a, b) => a - b) } : {}),
+      })),
+    },
+  };
+}
+
+// ---------------------------------------------------------------- parallel steps (2.23.0, S7)
+//
+// 서로 다른 경로를 바꾸는 스텝을 같은 run 안에서 동시에 구현·검수한다. 기본 2(2.23.3 — 저장소마다 변수를 넣지 않아도 켜짐,
+// 끄려면 ORCH_PARALLEL=1). 켜져 있어도
+// 계획에 paths가 있는 스텝 쌍이 동시에 돌 수 있을 때만 run 시작 때 '레인' 모드가 된다(main.mjs).
+
+/** 2.23.3: 변수가 없거나 읽을 수 없는 값일 때의 동시 실행 상한. 새 프로젝트도 설정 없이 켜진다. */
+export const PARALLEL_DEFAULT = 2;
+
+/** 동시 실행 상한(ORCH_PARALLEL, 기본 PARALLEL_DEFAULT, 1·0·off = 끔, 최대 4). */
+export function parallelCap(e = {}) {
+  const raw = String(e.ORCH_PARALLEL ?? "").trim().toLowerCase();
+  if (["off", "false", "no", "0"].includes(raw)) return 1;
+  const n = Number(raw);
+  return raw && Number.isInteger(n) && n >= 1 ? Math.min(n, 4) : PARALLEL_DEFAULT;
+}
+
+/** 스텝이 기다릴 앞 스텝. needs를 적지 않으면 바로 앞 스텝 하나(지금처럼 순서대로). */
+export const stepNeeds = (step) => step.needs ?? (step.id > 1 ? [step.id - 1] : []);
+
+const normPath = (p) => String(p).trim().replace(/^\.\//, "").replace(/(\/\*\*?)+$/, "").replace(/\/+$/, "");
+
+/** 두 경로 목록이 겹치나. 접두(폴더 경계) 비교, glob 문자가 중간에 있거나 빈 경로면 판단하지 않고 겹친다고 본다. */
+export function pathsOverlap(a, b) {
+  for (const x0 of a ?? []) {
+    for (const y0 of b ?? []) {
+      const x = normPath(x0), y = normPath(y0);
+      if (/[*?[\]{}]/.test(x + y) || !x || !y) return true;
+      if (x === y || x.startsWith(`${y}/`) || y.startsWith(`${x}/`)) return true;
+    }
+  }
+  return false;
+}
+
+function needsClosure(plan, id, seen = new Set()) {
+  const step = plan.steps.find((s) => s.id === id);
+  for (const d of step ? stepNeeds(step) : []) if (!seen.has(d)) { seen.add(d); needsClosure(plan, d, seen); }
+  return seen;
+}
+
+/** run 시작 때: 레인 모드로 돌릴 계획인가 — 상한 2 이상이고, paths가 겹치지 않고 서로 기다리지 않는 스텝 쌍이 있다. */
+/**
+ * 2.23.1: ORCH_PARALLEL≥2인데 이 계획이 한 스텝씩 도는 이유(시작 댓글에 적어 PM이 다음 계획에 paths·needs를 채우게 한다).
+ * 끈 상태(cap<2), 스텝 1개, 동시에 돌 수 있는 계획이면 null.
+ */
+export function parallelWhyNot(plan, cap) {
+  if (cap < 2 || (plan?.steps?.length ?? 0) < 2 || parallelPlan(plan, cap)) return null;
+  const missing = plan.steps.filter((s) => !s.paths?.length).map((s) => s.id);
+  if (missing.length) return `스텝 ${missing.join("·")}에 \`paths\`가 없어 한 스텝씩 진행합니다(계획에 스텝마다 \`paths\`·\`needs\`를 적으면 동시에 진행)`;
+  return "모든 스텝이 경로가 겹치거나 앞 스텝을 기다려(\`needs\`) 한 스텝씩 진행합니다";
+}
+
+export function parallelPlan(plan, cap) {
+  if (cap < 2) return false;
+  const withPaths = plan.steps.filter((s) => s.paths?.length);
+  for (const a of withPaths) {
+    for (const b of withPaths) {
+      if (a.id >= b.id || pathsOverlap(a.paths, b.paths)) continue;
+      if (!needsClosure(plan, b.id).has(a.id)) return true;
+    }
+  }
+  return false;
+}
+
+/**
+ * 지금 새로 시작할 스텝 id. needs가 모두 통과했고, 다른 진행 중 스텝이 있으면 양쪽 모두 paths가 있고 겹치지 않을 때만,
+ * 진행 중 수 + 새로 시작하는 수가 상한(cap)을 넘지 않게. passed: {stepId: prNumber}, running: 진행 중 스텝 id.
+ */
+export function readySteps(plan, { passed = {}, running = [], cap = 1 } = {}) {
+  const active = plan.steps.filter((s) => running.includes(s.id));
+  const out = [];
+  for (const s of plan.steps) {
+    if (active.length + out.length >= cap) break;
+    if (passed[s.id] || running.includes(s.id)) continue;
+    if (!stepNeeds(s).every((d) => passed[d])) continue;
+    const others = [...active, ...out];
+    if (others.length && (!s.paths?.length || others.some((o) => !o.paths?.length || pathsOverlap(o.paths, s.paths)))) continue;
+    out.push(s);
+  }
+  return out.map((s) => s.id);
+}
+
+// ---------------------------------------------------------------- model selection
+
+export const MODEL_LIGHT = "sonnet";
+export const MODEL_HEAVY = "opus";
+/** "fable" in a plan → this model id (analysis·hypothesis·model-design steps). ORCH_FABLE off → Opus. */
+export const MODEL_FABLE = "claude-fable-5-2";
+/** After this many failed reviews on one step, a light model is escalated to the heavy one. */
+export const ESCALATE_AFTER = 2;
+/**
+ * Risky work (DB, auth, payment, permissions, deploy) → heavy model by default (2.89.0: judged by what the step changes).
+ * Before 2.89.0 any of these words anywhere in the long task text sent the step to Opus — doc/test steps that only
+ * mention 'DB', 'DEPLOY.md', 'token' or '권한' included (12-11~12: 39 of 55 project steps, 37 of them that way).
+ *   1. paths (files the step will change) all docs/tests → light.
+ *   2. a path that touches DB·auth·payment·deploy code → heavy.
+ *   3. otherwise the step title (not the task text) with whole words only → heavy if it names such work.
+ * Hard-but-safe logic (concurrency, caching, algorithms) is the plan writer's call: step.model "opus".
+ */
+const DOC_TEST_PATH_RE = /(^|\/)(docs?|tests?|__tests__|e2e)\/|(^|\/)scripts\/screens\/|\.(md|mdx|txt)$|\.(test|spec)\.[cm]?[jt]sx?$|(^|\/)test_[^/]*\.py$|_test\.py$/i;
+const RISKY_PATH_RE = /(^|\/)(migrations?|schema|supabase|prisma|auth|login|session|payments?|billing|db)(\/|\.|$)|\.sql$|(^|\/)middleware\.[jt]s$|(^|\/)\.env|(^|\/)vercel\.json$|(^|\/)\.github\/workflows\//i;
+const HEAVY_TITLE_RE = /(마이그레이션|스키마|데이터베이스|인증|로그인|비밀번호|결제|권한|보안|배포|(?<![\w./-])(?:migrations?|schema|sql|database|db|auth\w*|login|session|password|oauth|payment|billing|permissions?|security|deploy\w*)(?![\w-]|\.\w))/i;
+
+/** Why a step counts as risky (heavy model), or null. @returns {string|null} */
+export function riskOf(step) {
+  const paths = (Array.isArray(step?.paths) ? step.paths : []).map(String);
+  const code = paths.filter((p) => !DOC_TEST_PATH_RE.test(p));
+  if (paths.length && !code.length) return null;
+  const hit = code.find((p) => RISKY_PATH_RE.test(p));
+  if (hit) return `위험 경로 ${hit}`;
+  const m = String(step?.title ?? "").match(HEAVY_TITLE_RE);
+  return m ? `제목 '${m[0]}'` : null;
+}
+
+/**
+ * Model for a step's implement/fix run.
+ * Priority: step.model > plan.model > auto (riskOf → opus, else sonnet).
+ * plan.model (a whole-plan default) does not apply to the first fix rounds (retries 1..ESCALATE_AFTER-1): review fixes
+ * are usually small, so they go to the auto pick (주간 회고 2026-12-05: Opus 36/41 fixes came from plan-level "opus").
+ * A light model is escalated to opus once the step has failed review ESCALATE_AFTER times.
+ * @returns {{model: string, why: string}}
+ */
+export function pickModel(plan, stepId, retries = 0) {
+  const step = plan.steps.find((s) => s.id === stepId) ?? {};
+  let model, why;
+  if (step.model) [model, why] = [step.model, "스텝 지정"];
+  else if (plan.model && !(retries > 0 && retries < ESCALATE_AFTER)) [model, why] = [plan.model, "계획 지정"];
+  else if (riskOf(step)) [model, why] = [MODEL_HEAVY, `자동(위험 작업: ${riskOf(step)})`];
+  else [model, why] = [MODEL_LIGHT, "자동(일반 작업)"];
+  if (retries >= ESCALATE_AFTER && /sonnet|haiku/i.test(model)) [model, why] = [MODEL_HEAVY, `검수 ${retries}회 실패로 상향`];
+  return { model, why };
+}
+
+// ---------------------------------------------------------------- ON/OFF switches
+//
+// Read from repository variables (Settings → Secrets and variables → Actions → Variables), passed in as env:
+//   ORCH_SONNET / ORCH_OPUS / ORCH_CODEX  on|off   (unset = on)
+//   ORCH_PAUSED                            on|off   (on = no new work at all; unset = off)
+//   ORCH_WINDOW                            "HH:MM-HH:MM" in Asia/Seoul, e.g. "08:00-23:30" or "22:00-06:00" (unset = always)
+// Switches gate only NEW dispatches (implement / fix / fallback review). Work already running drains.
+
+const OFF_RE = /^(off|false|0|no|disabled?)$/i;
+const ON_RE = /^(on|true|1|yes|enabled?)$/i;
+const flag = (v, dflt) => {
+  const t = String(v ?? "").trim();
+  if (!t) return dflt;
+  if (OFF_RE.test(t)) return false;
+  if (ON_RE.test(t)) return true;
+  return dflt;
+};
+
+export function readSwitches(e = {}) {
+  return {
+    sonnet: flag(e.ORCH_SONNET, true),
+    opus: flag(e.ORCH_OPUS, true),
+    fable: flag(e.ORCH_FABLE, true),
+    codex: flag(e.ORCH_CODEX, true),
+    paused: flag(e.ORCH_PAUSED, false),
+    auto: flag(e.ORCH_AUTO, false),
+    codexDev: flag(e.ORCH_CODEX_DEV, true),
+    window: String(e.ORCH_WINDOW ?? "").trim(),
+  };
+}
+
+const WINDOW_RE = /^([01]\d|2[0-3]):([0-5]\d)\s*-\s*([01]\d|2[0-4]):([0-5]\d)$/;
+/** Is nowMs inside "HH:MM-HH:MM" (Asia/Seoul)? Empty → always open. Invalid → closed (fail closed). Wraps past midnight. */
+export function windowOpen(window, nowMs = Date.now()) {
+  if (!window) return true;
+  const m = WINDOW_RE.exec(window);
+  if (!m) return false;
+  const a = Number(m[1]) * 60 + Number(m[2]), b = Number(m[3]) * 60 + Number(m[4]);
+  const kst = new Date(nowMs + 9 * 3600 * 1000);
+  const t = kst.getUTCHours() * 60 + kst.getUTCMinutes();
+  if (a === b) return true;
+  return a < b ? t >= a && t < b : t >= a || t < b;
+}
+
+/** Reason new work may not start right now, or null. */
+export function gateReason(sw, nowMs = Date.now()) {
+  if (sw.paused) return "전체 일시정지(ORCH_PAUSED) 상태";
+  if (!windowOpen(sw.window, nowMs)) return `작업 시간대(${sw.window}, 한국시간) 밖`;
+  return null;
+}
+
+const isFable = (model) => /fable/i.test(model);
+const isHeavy = (model) => /opus|fable/i.test(model);
+
+/**
+ * Apply ON/OFF switches to a picked model.
+ * @returns {{model: string, why: string} | {hold: string}}
+ */
+export function resolveModel(pick, sw) {
+  if (isFable(pick.model)) {
+    if (sw.fable !== false) return { model: MODEL_FABLE, why: pick.why };
+    pick = { model: MODEL_HEAVY, why: `${pick.why} → Fable OFF라 Opus` };
+  }
+  const heavy = isHeavy(pick.model);
+  if (heavy ? sw.opus : sw.sonnet) return pick;
+  if (heavy && sw.sonnet) return { model: MODEL_LIGHT, why: `${pick.why} → Opus OFF라 Sonnet` };
+  if (!heavy && sw.opus) return { model: MODEL_HEAVY, why: `${pick.why} → Sonnet OFF라 Opus` };
+  return { hold: "Sonnet·Opus가 모두 OFF" };
+}
+
+/** Who reviews a step PR given the switches: codex first, Opus fallback. */
+/**
+ * Who implements/fixes now: Codex takes over while Claude is usage-limited (state.claudeLimitedUntil in the
+ * future), if Codex is ON and allowed to develop (ORCH_CODEX_DEV, default on). Otherwise Claude.
+ */
+export function pickImpl(st, sw, nowMs = Date.now()) {
+  const until = st?.claudeLimitedUntil ? Date.parse(st.claudeLimitedUntil) : NaN;
+  return sw.codex && sw.codexDev && until > nowMs && !codexLimited(st, nowMs) ? "codex" : "claude";
+}
+
+/** Claude is usage-limited right now (per the run state). */
+export const claudeLimited = (st, nowMs = Date.now()) => !!st?.claudeLimitedUntil && Date.parse(st.claudeLimitedUntil) > nowMs;
+
+/**
+ * Codex is usage-limited right now (2.18.1): a direct Codex review ran into the limit and recorded when it lifts
+ * (state.codexLimitedUntil). Until then the run's step reviews go straight to Claude (Opus) instead of trying Codex
+ * first on every step, and Codex does not take over implementation.
+ */
+export const codexLimited = (st, nowMs = Date.now()) => !!st?.codexLimitedUntil && Date.parse(st.codexLimitedUntil) > nowMs;
+
+/**
+ * 2.36.0 Codex 한도 메모: 한 계획이 Codex 한도를 만나면 저장소 라벨 `orch:codex-limit`의 설명에 풀리는 시각을 적는다.
+ * 같은 저장소의 다른 계획·다음 계획·PM PR도 이 메모를 보고 Codex를 시도하지 않고 바로 Claude(Opus)로 간다.
+ * 시각이 지나면 메모는 저절로 무시되어 Codex로 돌아온다(지울 필요 없음). Codex 한도는 계정 단위라 계획마다 다시 부딪힐 이유가 없다.
+ */
+export const CODEX_LIMIT_LABEL = "orch:codex-limit";
+/** 라벨 설명에서 풀리는 시각(아직 안 지난 것만). 없거나 지났거나 이상하면 null. */
+export const codexLimitMemo = (label, nowMs = Date.now()) => validLimitUntil(/\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?Z/.exec(String(label?.description ?? ""))?.[0], nowMs);
+/** 라벨 설명(GitHub 100자 제한 안). */
+export const codexLimitDesc = (until, why = "limit") => why === "login"
+  ? `Codex 로그인 없음 ${until}까지 다시 시도 안 함 (엔진 자동 관리, 지나면 무시)`
+  : `Codex 사용량 한도 ${until}까지 (엔진 자동 관리, 지나면 무시)`;
+/** 2.93.2: 메모가 '로그인 없음'으로 남긴 것인지(안내 문구만 다름 — 건너뛰는 동작은 한도와 같다). */
+export const codexMemoWhy = (label) => (/^Codex 로그인/.test(String(label?.description ?? "")) ? "login" : "limit");
+/**
+ * 2.93.2: 직접 Codex 검수가 로그인 때문에 못 돈 것(claude-review.yml의 note "Codex 로그인 없음"·"Codex 로그인 복호화 실패").
+ * 시험장처럼 로그인이 없는 저장소는 스텝마다 Codex를 먼저 불러 실패하고 Claude로 넘어가 스텝당 약 1분을 버렸다.
+ * 엔진은 이것도 한도처럼 TIMERS.codexNoLoginMin 동안 기억해 바로 Claude로 가고, 그 뒤 다시 Codex를 시도한다.
+ */
+export const codexLoginMissing = (summary) => /Codex 로그인 (?:없음|복호화 실패)/.test(String(summary ?? ""));
+/** run 상태에 저장소 메모를 합친 것: run에 아직 안 지난 한도가 있으면 그대로, 없으면 메모 시각. */
+// Two plans can hit the limit around the same time: only a later lift time replaces the memo (never shortens it).
+export const memoNeedsUpdate = (known, until) => !!until && !(known && Date.parse(known) >= Date.parse(until));
+export const withRepoLimit = (st, memo, nowMs = Date.now(), why = null) =>
+  (memo && !codexLimited(st, nowMs) ? { ...(st ?? {}), codexLimitedUntil: memo, ...(why === "login" ? { codexLimitWhy: "login" } : {}) } : st);
+
+const MAX_LIMIT_MS = 8 * 24 * 3600 * 1000;   // the longest Codex window is 7 days; anything later is nonsense
+/** A limit-lift time worth keeping: an ISO time in the future, at most 8 days ahead. Otherwise null. */
+export function validLimitUntil(v, nowMs = Date.now()) {
+  const t = typeof v === "string" ? Date.parse(v) : NaN;
+  return Number.isFinite(t) && t > nowMs && t - nowMs <= MAX_LIMIT_MS ? new Date(t).toISOString() : null;
+}
+
+/** Codex root-cause prompt for a step that failed review twice (read-only; the fixer gets its answer). */
+export function diagnosePrompt(fixPrompt) {
+  return [
+    "너는 독립 분석가다. 코드는 바꾸지 않는다(읽기 전용). 아래는 같은 스텝이 검수에서 두 번 이상 떨어진 뒤 개발자에게 줄 수정 지시다.",
+    "왜 반복해서 떨어지는지 근본 원인을 찾는다: 지적이 가리키는 코드·테스트를 직접 읽고, 지난 수정이 증상만 고쳤는지, 완료 기준과 구현 방향이 어긋났는지, 테스트·환경 문제인지 본다.",
+    "## 출력 (마크다운, 2000자 안팎)",
+    "1. 근본 원인 (파일·줄 근거)  2. 이번 수정에서 꼭 바꿔야 할 것  3. 하지 말아야 할 것(또 실패하는 방향)",
+    "## 수정 지시",
+    fixPrompt,
+  ].join("\n\n");
+}
+
+/** Append the Codex diagnosis (if any) to the developer prompt. */
+export function withDiagnosis(prompt, diag) {
+  const d = String(diag ?? "").trim();
+  return d ? `${prompt}\n\n## 반복 실패 원인 분석 (Codex, 참고)\n같은 스텝이 두 번 떨어져 Codex가 원인을 분석했다. 근거를 직접 확인하고 반영한다.\n\n${d.slice(0, 6000)}` : prompt;
+}
+
+export function reviewRoute(sw, codexUnavailable) {
+  if (sw.codex && !codexUnavailable) return "codex";
+  if (sw.opus) return "claude";
+  return null; // nobody can review
+}
+
+// ---------------------------------------------------------------- state marker + board
+
+// The marker JSON is one line with < and > escaped (stateMarker), so it can never span text the PM wrote.
+// A plan that merely mentions the marker (e.g. "<!-- orch-state:v1 --> 마커") does not match; the engine's own
+// marker is appended last, so the last valid match wins.
+const STATE_RE = /<!-- orch-state:v1 (\{[^<>\n]*\}) -->/g;
+const BOARD_RE = /\n*<!-- orch-board:start -->[\s\S]*?<!-- orch-board:end -->\n*/;
+
+/** 사람 판단을 기다리는 run이 다른 일을 막지 않게 되기까지의 시간(그동안 Codex PM 자동 재개를 시도한다). 값은 reconcile.mjs TIMERS.parkMin(P). */
+export const PARK_AFTER_MIN = TIMERS.parkMin;
+
+/** 중단(blocked)된 뒤 PARK_AFTER_MIN이 지난 run: 사람 판단 대기 — 다음 계획·순찰은 이 run과 겹치지 않는 일을 이어 간다. */
+export function isParked(issue, nowMs = Date.now()) {
+  const names = (issue?.labels ?? []).map((l) => (typeof l === "string" ? l : l.name));
+  if (!names.includes(LABELS.blocked)) return false;
+  const st = readState(issue.body);
+  if (!st || st.status !== "blocked") return false;
+  return parkedSince(st, nowMs);   // 2.21.0: 중단 시각(blockedAt) 기준 — 중단 뒤 다른 저장이 시계를 되돌리지 않음
+}
+
+export function readState(body) {
+  let found = null;
+  for (const m of (body ?? "").matchAll(STATE_RE)) {
+    try {
+      const s = JSON.parse(m[1]);
+      if (s && typeof s === "object" && s.v === 1) found = s;
+    } catch { /* not ours */ }
+  }
+  return found;
+}
+
+export function stateMarker(state) {
+  // Escape < and > so the JSON can never close the HTML comment early.
+  const json = JSON.stringify(state).replace(/</g, "\\u003c").replace(/>/g, "\\u003e");
+  return `<!-- orch-state:v1 ${json} -->`;
+}
+
+export function stripManaged(body) {
+  return (body ?? "").replace(BOARD_RE, "\n").replace(STATE_RE, "").trimEnd();
+}
+
+export function composeBody(original, plan, state, now = new Date()) {
+  const board = plan ? renderBoard(plan, state, now) : "";
+  return `${stripManaged(original)}\n\n<!-- orch-board:start -->\n${board}\n<!-- orch-board:end -->\n${stateMarker(state)}\n`;
+}
+
+export const WEEKDAY_KO = ["일", "월", "화", "수", "목", "금", "토"];
+
+/** "2026-11-21(토) 08:00 KST" — the weekday avoids date mix-ups on a phone. */
+export function kst(iso) {
+  const d = new Date(new Date(iso).getTime() + 9 * 3600 * 1000);
+  const t = d.toISOString();
+  return `${t.slice(0, 10)}(${WEEKDAY_KO[d.getUTCDay()]}) ${t.slice(11, 16)} KST`;
+}
+
+const STATUS_TEXT = {
+  implementing: "🔄 구현 중 (Claude)",
+  reviewing: "🔍 검증 중 (Codex + CI)",
+  fixing: "🛠️ 수정 중 (Claude)",
+  blocked: "⛔ 중단 — 판단 필요",
+  finalizing: "🟢 전체 통과 — 최종 CI 확인 후 자동 반영",
+  awaiting_merge: "🟡 전체 통과 — 반영 승인 대기 (완공 보고서 확인)",
+  done: "🏁 완료",
+  cancelled: "🚫 취소됨",
+};
+
+export function renderBoard(plan, state, now = new Date()) {
+  const total = plan.steps.length;
+  const st = state ?? {};
+  const head = st.status
+    ? `**상태**: ${STATUS_TEXT[st.status] ?? st.status} · Step ${st.step ?? "-"}/${total}` +
+      (st.status === "reviewing" || st.status === "fixing" ? ` · 재시도 ${st.retries ?? 0}/${plan.max_retries}` : "") +
+      (st.pr ? ` · PR #${st.pr}` : "") +
+      (st.finalPr ? ` · 최종 PR #${st.finalPr}` : "")
+    : "**상태**: 대기 — `orch:go` 라벨을 붙이면 시작합니다.";
+  const passed = st.passed ?? {};
+  const lines = plan.steps.map((s) => {
+    if (passed[s.id]) return `- [x] Step ${s.id}. ${s.title} — 통과 (#${passed[s.id]})`;
+    if (st.step === s.id && !["finalizing", "awaiting_merge", "done", "cancelled"].includes(st.status)) {
+      return `- [ ] **Step ${s.id}. ${s.title} — ${STATUS_TEXT[st.status] ?? st.status}**`;
+    }
+    return `- [ ] Step ${s.id}. ${s.title}`;
+  });
+  const reason = st.status === "blocked" && st.reason ? `\n> 중단 사유: ${oneLine(st.reason, 300)}`
+    : st.held ? `\n> ⏸️ 대기 중: ${oneLine(st.held.reason, 200)} (스위치가 켜지면 자동으로 이어감)` : "";
+  return [
+    "---",
+    "### 진행 상황 (orchestrator)",
+    head + reason,
+    "",
+    ...lines,
+    "",
+    `_마지막 갱신: ${kst(st.updatedAt ?? now.toISOString())}_`,
+  ].join("\n");
+}
+
+export const oneLine = (s, n = 200) => String(s ?? "").replace(/\s+/g, " ").trim().slice(0, n);
+
+// ---------------------------------------------------------------- PR linkage
+
+export const prMarker = (n, step) => `<!-- orch-run:${n}:${step} -->`;
+export function parsePrMarker(body) {
+  const m = /<!-- orch-run:(\d+):(\d+) -->/.exec(body ?? "");
+  return m ? { issue: Number(m[1]), step: Number(m[2]) } : null;
+}
+
+// ---------------------------------------------------------------- Codex verdict
+
+export function isTrustedCodex(user) {
+  return !!user && user.login === CODEX_BOT.login && Number(user.id) === CODEX_BOT.id && user.type === CODEX_BOT.type;
+}
+
+const CODEX_RE = /<!--\s*codex-review-state:v1\s+(\{[\s\S]*?\})\s*-->/;
+
+export function parseCodexState(body) {
+  const m = CODEX_RE.exec(body ?? "");
+  if (!m) return null;
+  let j;
+  try { j = JSON.parse(m[1]); } catch { return null; }
+  const cr = j?.code_review;
+  if (!cr || typeof cr !== "object") return null;
+  if (typeof cr.commit_sha !== "string" || !/^[a-f0-9]{40}$/.test(cr.commit_sha)) return null;
+  if (typeof cr.status !== "string") return null;
+  if (cr.status === "completed" && typeof cr.has_unresolved_findings !== "boolean") return null;
+  return { sha: cr.commit_sha, status: cr.status, unresolved: cr.has_unresolved_findings };
+}
+
+/**
+ * Codex verdict for an exact head SHA.
+ * The connector keeps ONE summary comment and edits it, so the latest trusted marker wins.
+ * If that latest marker is for another SHA, the head has no verdict yet ("none").
+ * @returns {{result: "none"|"pending"|"pass"|"fail"|"error", status?: string, url?: string}}
+ */
+const CODEX_LIMIT_RE = /reached your Codex usage limits?|usage limits? for code reviews?/i;
+
+export function codexVerdict(comments, headSha) {
+  let best = null;
+  let limit = null; // plain-text "usage limits" notice (no state marker)
+  for (const c of comments ?? []) {
+    if (!isTrustedCodex(c.user)) continue;
+    const at = c.updated_at ?? c.created_at ?? "";
+    const s = parseCodexState(c.body);
+    if (!s) {
+      if (CODEX_LIMIT_RE.test(c.body ?? "") && (!limit || at > limit.at)) limit = { at, url: c.html_url };
+      continue;
+    }
+    if (!best || at > best.at) best = { ...s, at, url: c.html_url };
+  }
+  // A limit notice newer than any review of the current head means Codex cannot review it.
+  if (limit && (!best || best.sha !== headSha || limit.at > best.at)) return { result: "error", status: "usage_limit", url: limit.url };
+  if (!best || best.sha !== headSha) return { result: "none" };
+  if (best.status === "completed") return { result: best.unresolved ? "fail" : "pass", status: best.status, url: best.url, at: best.at };
+  if (best.status === "failed") return { result: "error", status: best.status, url: best.url };
+  return { result: "pending", status: best.status, url: best.url, at: best.at };
+}
+
+/**
+ * 수정 지시에 넣을 검수 지적: 이 head의 Codex 앱 인라인 지적·리뷰 본문 + 이 head의 엔진 검수(Codex 직접·Claude) FAIL 지적.
+ * 2.93.2: 엔진 검수가 PASS여도 앱 인라인 지적은 그대로 들어간다(시험장 #219: Claude PASS + 앱 P2 → 수정 라운드).
+ */
+export function reviewFindings({ prComments = [], reviews = [], comments = [], head }) {
+  const inline = (prComments ?? [])
+    .filter((c) => isTrustedCodex(c.user) && (c.commit_id === head || c.original_commit_id === head))
+    .map((c) => ({ path: c.path, line: c.line ?? c.original_line, body: c.body }));
+  const bodies = (reviews ?? []).filter((r) => isTrustedCodex(r.user) && r.commit_id === head).map((r) => r.body ?? "");
+  const cr = claudeReviewVerdict(comments, head);
+  if (cr.result === "fail") {
+    inline.push(...cr.findings.map((f) => ({ path: f.path, line: f.line, body: f.body })));
+    if (cr.summary) bodies.push(`(${cr.reviewer === "codex" ? "Codex 검수" : "Claude 대체 검수"}) ${cr.summary}`);
+  }
+  return { inline, reviews: bodies };
+}
+
+/**
+ * 2.93.2: Codex 앱 검수가 지금 이 head에서 도는 중인지. 최종 PR 자동 반영과 Claude 대체 검수 PASS 전에 본다.
+ * 시험장 최종 PR #222는 CI가 먼저 끝나 10:42:27에 합쳐졌고, 앱의 P2 지적은 10:43:30에 왔다(그때 앱 상태 표식은 '진행 중').
+ * 신호: (1) 앱 상태 표식이 이 head를 가리키는데 completed·failed가 아님, (2) 앱의 👀 반응(앱은 검수가 도는 동안만 붙인다),
+ * (3) 앱이 이 PR에 아직 아무것도 안 남겼는데 이 run의 스텝 PR은 검수해 왔고(appActive) PR이 막 열림(앱은 PR을 열 때 검수를 시작한다).
+ * 앱은 새 커밋을 스스로 다시 보지 않으므로, 이 PR의 옛 커밋을 이미 본 뒤의 새 head는 (1)·(2)가 없으면 기다리지 않는다.
+ * 신호 시각부터 TIMERS.codexAppWaitMin이 지나면 기다리지 않는다(ranOut: 호출하는 쪽이 로그를 남기고 진행).
+ * @returns {{wait: boolean, ranOut?: boolean, why?: string, since?: string}}
+ */
+export function codexAppRunning({ comments = [], reactions = [], head, prCreatedAt = null, appActive = false, nowMs = Date.now() }) {
+  const v = codexVerdict(comments, head);
+  let since = null;
+  let why = null;
+  if (v.result === "pending") {
+    since = v.at ?? null;
+    why = `Codex 앱 검수 진행 중(${v.status})`;
+  } else if (v.result === "none") {
+    const eyes = (reactions ?? []).filter((r) => isTrustedCodex(r.user) && r.content === "eyes").map((r) => r.created_at).filter(Boolean).sort()[0];
+    if (eyes) {
+      since = eyes;
+      why = "Codex 앱이 👀로 검수 중";
+    } else if (appActive && prCreatedAt && !(comments ?? []).some((c) => isTrustedCodex(c.user))) {
+      since = prCreatedAt;
+      why = "Codex 앱이 막 열린 PR을 아직 보지 않음";
+    }
+  }
+  if (!since) return { wait: false };
+  return minutesSince(since, nowMs) < TIMERS.codexAppWaitMin ? { wait: true, why, since } : { wait: false, ranOut: true, why, since };
+}
+
+// ---------------------------------------------------------------- CI verdict
+
+const OK_CONCLUSIONS = new Set(["success", "skipped", "neutral"]);
+
+/** @returns {{result: "none"|"pending"|"success"|"failure", failed: {name: string, url: string}[]}} */
+export function ciVerdict(checkRuns, excludeNames = []) {
+  // 2.16.0: 엔진 워크플로는 호출 파일(잡 engine)이 부르는 재사용 워크플로라 검사 이름이 "engine / advance" 꼴이다.
+  const base = (name) => String(name ?? "").replace(/^.* \/ /, "");
+  const runs = (checkRuns ?? []).filter((r) => !excludeNames.includes(base(r.name)));
+  if (runs.length === 0) return { result: "none", failed: [] };
+  // GitHub sometimes leaves a finished check at status "in_progress" with its conclusion and completed_at set.
+  const done = (r) => r.status === "completed" || (!!r.conclusion && !!r.completed_at);
+  if (runs.some((r) => !done(r))) return { result: "pending", failed: [] };
+  const failed = runs.filter((r) => !OK_CONCLUSIONS.has(r.conclusion)).map((r) => ({ name: r.name, url: r.html_url }));
+  return { result: failed.length ? "failure" : "success", failed };
+}
+
+// ---------------------------------------------------------------- decision
+
+/**
+ * @returns {{action: "wait"|"pass"|"fail"|"block", reason?: string}}
+ */
+export function decide(codex, ci, { requireCi = true } = {}) {
+  if (codex.result === "error") {
+    return { action: "block", reason: `Codex 리뷰가 실패했습니다(status=${codex.status}). 사용량 한도를 확인한 뒤 재개해 주세요.` };
+  }
+  if (codex.result === "none" || codex.result === "pending") return { action: "wait", reason: "Codex 판정 대기" };
+  if (ci.result === "pending") return { action: "wait", reason: "CI 대기" };
+  // Codex can finish before CI has even registered its check runs: "none" means "not yet", not "no CI".
+  if (ci.result === "none" && requireCi) return { action: "wait", reason: "CI 시작 대기" };
+  const reasons = [];
+  if (codex.result === "fail") reasons.push(codex.source === "claude" ? "Claude 대체 검수 FAIL" : codex.direct ? "Codex 검수 FAIL" : "Codex 미해결 지적 있음");
+  if (ci.result === "failure") reasons.push(`CI 실패: ${ci.failed.map((f) => f.name).join(", ")}`);
+  return reasons.length ? { action: "fail", reason: reasons.join(" / ") } : { action: "pass" };
+}
+
+export function touchesProtected(files) {
+  return (files ?? []).filter((f) => PROTECTED_PATHS.some((re) => re.test(f)));
+}
+
+// ---------------------------------------------------------------- plan lint (deterministic checks before review)
+
+/** 구현 AI가 실행할 수 없는 명령 형태: 환경변수 앞붙임(FOO=1 npm …), env/bash -c 래퍼. */
+const BLOCKED_CMD_RE = /(?:^|[\s`'"(])((?:[A-Z][A-Z0-9_]*=\S*\s+)+(?:npm|npx|node|python3?|pytest)\b[^`'"\n]*|(?:env|bash\s+-c|sh\s+-c)\s+[^`'"\n]*)/;
+
+/**
+ * 2.76.0: 허용 목록(engine-claude-work.yml --allowedTools) 밖의 흔한 셸 명령. 지난 7일 계획 감사 138번 중 약 20번이
+ * `grep`·`git rev-parse`·`git merge-base` 같은 명령을 사람(감사 AI)이 찾아 한 회차를 썼다. 코드 표시(`…`) 안이나 done_when 맨 앞에
+ * 인자와 함께 나올 때만 잡는다(설명 속 "grep 대신" 같은 말은 둠).
+ */
+/**
+ * 2.94.0: 구현 AI가 실행할 수 있는 셸 명령. engine-claude-work.yml --allowedTools의 Bash(…:*)와 같아야 한다(core.test가 맞춤).
+ * 2.94.0에 읽기·출력 명령 7개(echo·printf·head·tail·grep·wc·cd)를 더했다 — 12-10~12 스텝 PR 막힌 호출 81건 중 35건이 이것(사람 결정 12-12 "7개 허용해줘").
+ * 복사·삭제·갈래 바꾸기(cp·rm·mv·git checkout 등)는 계속 막는다.
+ */
+export const IMPL_BASH_ALLOWED = ["npm", "npx", "node", "python3", "python", "ls", "cat", "mkdir", "echo", "printf", "head", "tail", "grep", "wc", "cd", "git status", "git diff", "git log", "git add", "git rm", "git commit"];
+/** 허용 목록을 사람이 읽는 글로(`npm`·…·`git status/diff/…`). */
+export const IMPL_BASH_ALLOWED_TEXT = [
+  ...IMPL_BASH_ALLOWED.filter((x) => !x.startsWith("git ")).map((x) => `\`${x}\``),
+  `\`git ${IMPL_BASH_ALLOWED.filter((x) => x.startsWith("git ")).map((x) => x.slice(4)).join("/")}\``,
+].join("·");
+const OFFLIST_TOOLS = "egrep|rg|sed|awk|find|jq|curl|wget|rm|mv|cp|touch|test|diff|sort|uniq|xargs|chmod|pytest|tsc|vitest|jest|playwright";
+const OFFLIST_GIT = "rev-parse|merge-base|fetch|checkout|switch|reset|merge|rebase|show|branch|rev-list|ls-files|grep|stash|tag|cherry-pick|restore|push|pull|clone|blame";
+const OFFLIST_CMD_RE = new RegExp(`^\\s*((?:${OFFLIST_TOOLS})\\s+\\S[^\\n]*|git\\s+(?:${OFFLIST_GIT})\\b[^\\n]*)`);
+/** 그 명령을 실행하라는 게 아니라 쓰지 말라는 절('…하지 않는다', '금지', '대신', '말고'). */
+const CMD_NEG_AFTER_RE = /(?:하|쓰|실행하|돌리|부르|호출하|사용하)지\s*(?:않|말)|안\s*(?:쓰|한다|돌|부르)|금지|없이|대신|말고/;
+/** '`pytest -q`를 `python3 -m pytest -q`로 바꾼다'처럼 파일 속 글자를 고치라는 절(목적격 조사로 시작할 때만). */
+const CMD_EDIT_AFTER_RE = /^\s*(?:을|를)[\s\S]*(?:바꾸|바꾼|바꿔|고친|고쳐|고치|교체|대체|치환|지운|지우|삭제|뺀|빼)/;
+/** 'package.json scripts에 `pytest -q`를 추가한다'·'README에 `curl …` 예시를 적는다'처럼 파일에 써넣는 절(앞이 '…에'). */
+const CMD_WRITE_AFTER_RE = /추가|넣|적는|적어|적고|적은|쓴다|써\s*넣|둔다|등록|기록|바꾸|바꾼|바꿔/;
+/** '…스크립트를 `vitest run`으로 바꾼다'처럼 명령이 바꿀 새 값인 절(앞이 '…를', 뒤가 '(으)로 바꾼다/둔다'). */
+const CMD_NEWVALUE_AFTER_RE = /^\s*(?:으)?로[\s\S]*(?:바꾸|바꾼|바꿔|고친|고쳐|둔다|교체|정한)/;
+/** 앞에 '금지:'·'하지 말고'가 붙은 경우. */
+const CMD_NEG_BEFORE_RE = /(?:금지|말\s*것|하지\s*말고?)\s*[:：(]?\s*$/;
+const CLAUSE_END_RE = /[,，;.。]|고\s|며\s/;
+/** 2.76.0(검수 반영): 명령 뒤 같은 절이 금지·바꾸기면 실행 요청이 아니다. */
+function notRunRequest(before, after) {
+  const rest = after.replace(/`[^`\n]*`/g, "X");
+  const clause = rest.split(CLAUSE_END_RE)[0];
+  const pre = before.split(CLAUSE_END_RE).pop();
+  if (CMD_NEG_AFTER_RE.test(clause) || CMD_EDIT_AFTER_RE.test(clause) || CMD_NEG_BEFORE_RE.test(pre)) return true;
+  if (/에\s*$/.test(pre) && CMD_WRITE_AFTER_RE.test(clause)) return true;      // 파일에 써넣기(검수 2차)
+  return /(?:을|를)\s*$/.test(pre) && CMD_NEWVALUE_AFTER_RE.test(clause);       // 바꿀 새 값
+}
+/** 텍스트 속 실행할 수 없는 명령 하나(코드 표시 안, 또는 맨 앞). 금지·바꾸기 문맥은 뺀다. */
+export function offlistCommand(text) {
+  const t = String(text ?? "");
+  for (const m of t.matchAll(/`([^`\n]+)`/g)) {
+    const c = OFFLIST_CMD_RE.exec(m[1]);
+    if (!c) continue;
+    if (notRunRequest(t.slice(0, m.index), t.slice(m.index + m[0].length))) continue;
+    return c[1].trim();
+  }
+  // 맨 앞(코드 표시 없이)은 인자가 명령처럼 생겼을 때만: -옵션, 따옴표, 경로(. / 포함). "grep 대신 …" 같은 설명은 둠.
+  const lead = OFFLIST_CMD_RE.exec(t);
+  if (!lead || (!lead[1].startsWith("git") && !/^\S+(?:\s+[a-z-]+)?\s+(?:-|'|"|\S*[./])/.test(lead[1]))) return null;
+  if (notRunRequest("", t.replace(/^\s*\S+/, ""))) return null;
+  return lead[1].split("`")[0].trim();
+}
+
+/**
+ * 계획에서 구현 AI 권한으로 실행할 수 없는 명령을 찾는다(#379 재발 방지).
+ * @returns {{step:number, severity:"medium", body:string}[]}
+ */
+/** Step text that points at the plan Issue body, which the implementer never receives (only goal + its own step). */
+const PLAN_BODY_REF_RE = /(이|위|아래|본|해당)\s*계획(의)?\s*(본문|설명)|계획\s*본문|확정\s*(구성|본보기)|Issue\s*본문/;
+/**
+ * 2.92.1: 따옴표 안의 긴 글(15자 이상)은 기존 파일 문장을 그대로 옮겨 적은 위치 표시라 계획 본문 참조가 아니다.
+ * 시험장 #194: README 문단 '상태는 계획 Issue 본문 끝의…'를 위치로 적은 스텝이 이 검사에 걸려 감사가 고칠 것 없이 '수정 필요'가 됐다.
+ * 짧은 따옴표('확정 구성' 같은 이름표)는 그대로 둬서 "본문의 '확정 구성'대로"는 계속 잡는다.
+ */
+export function stripLongQuotes(text) {
+  // 따옴표 짝을 길이와 상관없이 먼저 맞춘 뒤, 안 글자가 15자 이상인 짝만 지운다.
+  // (길이 조건을 정규식에 넣으면 짧은 두 따옴표 사이의 '따옴표 밖' 글을 한 짝으로 오인해 지운다 — PR #580 Codex 지적)
+  return String(text ?? "").replace(/'([^'\n]*)'|"([^"\n]*)"|`([^`\n]*)`|‘([^’\n]*)’|“([^”\n]*)”/g, (m, ...g) => {
+    const inner = g.slice(0, 5).find((x) => x !== undefined) ?? "";
+    return [...inner].length >= 15 ? "''" : m;
+  });
+}
+
+/**
+ * 2.75.0: 구현 AI가 쓸 수 없는 경로. `.claude/`는 Claude Code가 자기 설정·스킬 폴더라 비대화 실행에서 쓰기를 막는다
+ * (퀀트 #384 Step 2가 `.claude/skills/…/SKILL.md` 8줄을 못 고쳐 멈춤). `.github/`·`scripts/orch/`는 PM PR 몫.
+ * 읽기는 된다 — 그래서 task 속 언급은 두고, 스텝이 바꿀 경로(paths)와 끝 조건(done_when)에 있을 때만 잡는다.
+ */
+export const IMPL_UNWRITABLE = [/^\.claude\//, ...PROTECTED_PATHS];
+/** '바뀌지 않았다'처럼 그 경로를 건드리지 말라는 끝 조건은 잡지 않는다. */
+const NO_CHANGE_RE = /바뀌지\s*않|안\s*바뀌|그대로|수정하지\s*않|건드리지\s*않|변경(이)?\s*없|unchanged|(?:가|이|은|는|에)?\s*없(?:다|음|고|어|는지)/i;
+// done_when 글에서는 `.claude/`만 본다: `.github/`·`scripts/orch/`는 "git diff에 .github/가 없다"·"CI(.github/workflows/ci.yml)"처럼
+// 수정 요구가 아닌 언급이 대부분이라(12월 계획 103개로 확인) paths에서만 잡는다.
+const UNWRITABLE_IN_TEXT_RE = /(?:^|[\s`'"(])((?:\.\/)?\.claude\/[^\s`'",)]*)/g;
+/** 경로 바로 앞이 실행·읽기 명령이면(`node scripts/orch/doc-sync.mjs`, `cat .claude/…`) 수정 요구가 아니다(#531 검수). */
+const RUN_OR_READ_BEFORE_RE = /(?:^|[\s`'"(])(?:node|npx|python3?|cat|ls)(?:\s+-{1,2}[\w-]+)*\s*$/;
+function unwritableInText(text) {
+  const t = String(text ?? "");
+  for (const m of t.matchAll(UNWRITABLE_IN_TEXT_RE)) {
+    const before = t.slice(Math.max(0, m.index - 40), m.index + m[0].length - m[1].length);
+    if (RUN_OR_READ_BEFORE_RE.test(before)) continue;
+    // 면제는 그 경로 자체를 바꾸지 말라는 절일 때만(경로 뒤 같은 절). "…SKILL.md 결과가 없다"처럼 검색 결과를 말하면 수정 요구다(#531 검수 2차).
+    const clause = t.slice(m.index + m[0].length).split(/[,，;.]|고\s/)[0];
+    if (NO_CHANGE_RE.test(clause) && !/결과/.test(clause)) continue;
+    return m[1];
+  }
+  return null;
+}
+
+export function lintPlan(plan) {
+  const out = [];
+  for (const s of plan?.steps ?? []) {
+    const hits = [
+      ...(s.paths ?? []).filter((x) => IMPL_UNWRITABLE.some((re) => re.test(String(x).replace(/^\.\//, "")))).map((x) => ["paths", x]),
+      ...(s.done_when ?? []).map(unwritableInText).filter(Boolean).map((x) => ["done_when", x]),
+    ];
+    if (hits.length) {
+      const [field, where] = hits[0];
+      out.push({ step: s.id, severity: "medium", body: `[자동 검사] ${field}의 \`${String(where).slice(0, 80)}\`는 구현 AI가 고칠 수 없는 경로다(\`.claude/\`는 Claude Code가 쓰기를 막고, \`.github/\`·\`scripts/orch/\`는 PM PR 몫). 그 파일을 바꾸는 일은 스텝과 done_when에서 빼고, 계획 본문에 사람(또는 PM) 할 일로 따로 적는다(퀀트 #384 재발 방지, 엔진 2.75.0).` });
+    }
+    const ref = PLAN_BODY_REF_RE.exec(stripLongQuotes(s.task));
+    if (ref) out.push({ step: s.id, severity: "medium", body: `[자동 검사] task가 '${ref[0]}'을(를) 참조한다. 구현 AI는 전체 목표와 자기 스텝 지시만 받고 계획 Issue 본문은 받지 않는다. 필요한 내용(확정안·본보기·수치)을 이 스텝 task에 직접 적어라.` });
+    for (const [field, text] of [["task", s.task], ...(s.done_when ?? []).map((x) => ["done_when", x])]) {
+      const m = BLOCKED_CMD_RE.exec(String(text ?? ""));
+      if (m) out.push({ step: s.id, severity: "medium", body: `[자동 검사] ${field}의 \`${m[1].trim().slice(0, 80)}\`는 구현 AI 권한상 실행이 거부된다(허용: ${IMPL_BASH_ALLOWED.join("·")}, 환경변수 앞붙임·env·bash -c 불가). package.json scripts에 넣고 \`npm run <이름>\`으로 바꿔라.` });
+      else {
+        const c = offlistCommand(text);
+        if (c) out.push({ step: s.id, severity: "medium", body: `[자동 검사] ${field}의 \`${c.slice(0, 80)}\`는 구현 AI 허용 명령이 아니라 실행이 거부된다(허용: ${IMPL_BASH_ALLOWED.join("·")}). 같은 확인은 테스트 단언이나 \`node -e\`·\`python3 -c\`로 적는다(엔진 2.76.0).` });
+      }
+    }
+  }
+  return out;
+}
+
+/**
+ * 2.91.0: 계획 감사 기준을 한 곳에. 감사(plan-review)와 계획 쓰기(plan-next)·고치기(plan-revise)가 같은 기준을 본다.
+ * 근거(12-01~12-12, 5개 저장소): 계획 86개 중 82개(95%)가 첫 감사에서 REVISE, 감사 184번·고치기 148번.
+ * 지적 554개 중 18%는 자동 검사(lintPlan)로, 43%는 쓰는 쪽 점검으로 막을 수 있었다. 계획 쓰는 AI는 감사 기준을 받지 못했고,
+ * '계획 작성 체크리스트'는 일부 프로젝트 인수인계에만 있었다(ai-teaching·시험장엔 없음). 감사 기준 자체는 그대로다(느슨하게 하지 않음).
+ * 재발 방지: plan-review·plan-next·plan-revise 테스트가 세 프롬프트에 이 목록이 모두 들어 있는지, 허용 밖 명령 목록이 lintPlan과 같은지 본다.
+ */
+export const PLAN_AUDIT_CRITERIA = [
+  "- 저장소 코드(`CLAUDE.md`, `docs/ORCH_MANUAL.md`, 관련 소스)를 직접 읽고 계획이 실제 코드와 맞는지 본다. 없는 파일·함수를 가정하면 지적한다.",
+  "- 스텝 분할: 한 스텝이 너무 크거나(파일 다수·성격이 다른 일 혼합) 순서가 틀리면(뒤 스텝이 앞 스텝 결과에 의존하지 않는데 묶임, 또는 그 반대) 지적한다.",
+  "- `done_when`이 기계로 확인 가능한지(테스트·명령·grep·화면 문구). '잘 동작함' 같은 모호한 기준은 지적한다.",
+  "- 빠진 스텝·테스트·문서, 회귀 위험, 보안(인증·비밀값·권한), 데이터 손실 위험.",
+  "- **이미 된 일을 다시 만드는지(2.72.0)**: 계획 목표와 같은 기능(파일·함수·워크플로·라벨)이 저장소에 이미 있거나 `src/lib/patchnotes.ts`(있으면)에 반영돼 있으면 high로 지적한다(근거 파일·버전을 적고, 계획을 닫고 인수인계를 고치라고 쓴다).",
+  "- 구현 Claude가 할 수 없는 일(`.github/`·`scripts/orch/` 수정, push·PR 생성, 허용 안 된 명령)을 스텝에 넣었는지. 허용 명령은 " + IMPL_BASH_ALLOWED_TEXT + "로 시작하는 것뿐이고, 환경변수 앞붙임(`FOO=1 npm …`)·`env`·`bash -c`는 거부된다(→ package.json scripts로). 구현 AI는 웹(WebFetch·WebSearch·외부 사이트)을 못 쓴다 — 공식 페이지·외부 자료를 확인해야 하는 스텝은 high로 지적한다(2.93.3, ai-teaching #296이 이것으로 9시간 멈춤).",
+  "- `paths`·`needs`(병렬 실행용): 스텝 2개 이상인데 빠진 스텝이 있으면 low로 적는다(동시 실행이 안 걸림). 있으면: 같은 파일(공용 타입·설정·package.json·문서 목차 등)을 함께 바꾸는 스텝이 `needs`로 이어져 있는지, `paths`가 실제로 바뀔 파일을 다 덮는지 본다. 동시에 진행된 두 스텝이 같은 파일을 바꾸면 뒤 스텝을 다시 하게 된다.",
+  "- 모델(`model`)·`auto_merge`·`max_retries` 선택이 위험도에 맞는지.",
+];
+
+/** 구현 AI가 실행할 수 없는 명령(2.91.0, lintPlan의 OFFLIST와 같은 목록에서 만든다 — 글과 검사가 어긋나지 않게). */
+export const PLAN_OFFLIST_TEXT = `${OFFLIST_TOOLS.split("|").map((x) => `\`${x}\``).join("·")}, \`git ${OFFLIST_GIT.split("|").join("/")}\``;
+
+/**
+ * 2.91.0: 계획을 내기 전 쓰는 AI가 스스로 하는 점검. 항목은 지적 554개를 나눈 결과에서 왔다:
+ * 실행 불가 명령·경로 83(전부 자동 검사로 잡힘), 약한 완료 기준 109, 코드와 안 맞음 125, 빠진 실패·경계 경우 118, 문서 어긋남 52, 스텝 구성 34.
+ * 열린 범위의 탐지·파싱 일은 검수가 반례를 하나씩 찾아 끝나지 않았다(퀀트 #490·#493·#495·#496, ai-teaching #287).
+ */
+export const PLAN_SELF_CHECK = [
+  "1. **코드 확인**: 계획에 쓰는 파일·함수·필드·명령·테스트 파일 이름은 Read·Grep으로 실제로 열어 확인한 것만 쓴다. 줄 번호는 확인한 그대로 쓴다.",
+  "2. **같이 바뀔 곳**: 바꾸는 함수·값·문구·화면을 Grep으로 찾아, 그것을 쓰거나 기대하는 기존 테스트(화면 테스트 fixture·금지 문구 포함)와 문서(README·매뉴얼·인수인계·`docs/architecture.json`)를 그 스텝의 `paths`·task에 넣는다. `docs/impact-map.json` 규칙의 must 문서도 그 코드를 바꾸는 같은 스텝에 넣는다. 기존 검사는 옮기더라도 약하게 만들지 않는다고 적는다.",
+  "3. **완료 기준 시험**: `done_when`마다 '틀리게 구현해도 이 기준을 통과하는 방법'을 하나 떠올린다. 통과해 버리면 기준을 구체적으로 고친다(어떤 입력에 어떤 결과, 어떤 테스트가 무엇을 단언, 호출 0회, HTTP 코드, CI 잡 이름). 구현 환경에서 못 돌리는 검사는 어느 CI 잡이 확인하는지 적는다.",
+  "4. **실패·경계 경우**: 스텝마다 해당하는 것(빈 입력, 읽기 실패, 일부만 실패, 다시 실행해도 같은 결과, 권한·토큰 없음, 길이·개수 상한)을 task에 정해 둔다. 입력 모양을 알아보는 일(탐지·파싱·분류·변환)은 **지원하는 경우와 지원하지 않는 경우를 목록으로 못박고** 각각 테스트 예시를 적는다 — 범위가 열려 있으면 검수가 반례를 하나씩 찾아 수정이 끝나지 않는다.",
+  `5. **구현 AI가 못 하는 것**: 셸 명령은 ${IMPL_BASH_ALLOWED_TEXT}으로 시작해야 실행된다. ${PLAN_OFFLIST_TEXT}는 거부되고, 파이프(\`|\`)·\`&&\`로 이으면 조각 하나라도 목록 밖이면 통째로 거부된다. 환경변수 앞붙임(\`FOO=1 npm …\`)·\`env\`·\`bash -c\`는 거부된다 — task·done_when에서 이런 명령을 실행하라고 쓰지 말고, 테스트 단언·\`node -e\`·\`python3 -c\`·package.json scripts(\`npm run 이름\`)로 쓴다. \`.github/\`·\`scripts/orch/\`·\`.claude/\` 아래는 고칠 수 없다. 구현 AI는 계획 Issue 본문을 받지 않으니 '계획 본문 참조' 대신 내용을 task에 직접 쓴다. 구현 AI는 웹(WebFetch·WebSearch)을 못 쓴다 — 공식 페이지·외부 자료 확인이 필요하면 그 값을 task에 직접 적거나(출처와 함께) 사람 몫(.orch/HUMAN_TODO.md)으로 뺀다.`,
+  "6. **스텝 구성**: 모든 스텝에 `paths`·`needs`를 적고, 같은 파일을 바꾸는 스텝은 `needs`로 잇는다. 데이터·화면·문서를 한 스텝에 다 몰지 않는다.",
+];
+
+/** 2.91.0: 계획 쓰기·고치기 프롬프트에 붙는 두 절(감사 기준 + 스스로 점검). */
+export function planSelfCheckBlock() {
+  return [
+    "## 감사 기준 (이 계획은 다음 단계에서 이 기준으로 감사된다)",
+    PLAN_AUDIT_CRITERIA.join("\n"),
+    "## 내기 전에 스스로 점검 (필수)",
+    "감사에서 '고쳐 와'를 받으면 감사·고치기가 한 번씩 더 돈다(지난 12일 계획 95%가 첫 감사에서 받았다). 결과 파일을 쓰기 전에 아래를 하나씩 직접 확인하고 고친다.",
+    PLAN_SELF_CHECK.join("\n"),
+  ];
+}
+
+// ---------------------------------------------------------------- prompts
+
+/**
+ * 2.61.0: 구현자 테스트 방법. 퀀트 구현 잡 한 번이 16~20분, 그중 대부분이 전체 테스트(3~5분)를 Bash 기본 제한(2분)에 걸려
+ * 백그라운드로 다시 돌리고 기다리거나 '나중에 깨우기'로 넘긴 시간이었다(2026-12-11 로그 6건). 고친 회차 하나는 전체 테스트 결과를 못 보고 35초에 끝났다.
+ * 작업 중엔 관련 테스트만, 끝내기 전 전체는 한 번 앞에서 끝까지(타임아웃 10분). 워크플로가 BASH_DEFAULT_TIMEOUT_MS도 10분으로 준다.
+ * 재발 방지: tool-rules 4번(나중에 깨우기·결과 안 읽은 백그라운드 검증은 위반), core.test.
+ */
+export const IMPL_TESTS = "- 테스트: 작업 중에는 바꾼 코드와 관련된 테스트 파일만 돌린다(예: `node --test tests/x.test.mjs`, `python3 -m pytest -q tests/test_x.py`). 끝내기 전에 전체(`npm test`)를 **한 번, 앞에서(백그라운드 아님) 끝까지** 돌려 통과시킨다. 전체는 몇 분 걸릴 수 있으니 Bash 도구 timeout을 600000(10분)으로 준다. 백그라운드로 돌려 두고 끝내거나 나중에 깨우기(ScheduleWakeup)로 넘기지 않는다 — 이 환경은 세션이 끝나면 다시 깨어나지 않아 결과를 못 본다. 새 기능에는 테스트를 추가한다.";
+
+/**
+ * 2.79.0: 허용 명령도 허용 밖 명령과 이어 붙이면 통째로 거부된다(`cd web && npm test`, `node x | tail`, `mkdir -p a && cp …`).
+ * 2026-12-11 스텝 PR 10개에서 15건, 거부마다 AI가 한 턴을 버리고 다시 시도했다. 재발 방지: core.test(규칙 문구), tools.test(막힌 모양 기록).
+ */
+export const IMPL_SHELL_ONE = `- 셸 명령은 허용 목록(${IMPL_BASH_ALLOWED_TEXT})으로만 실행된다. \`&&\`·\`;\`·파이프(\`|\`)로 이으면 조각 하나라도 목록 밖(\`cp\`·\`rm\`·\`mv\`·\`sed\`·\`find\`·\`git checkout\` 등)이면 앞 명령이 허용돼도 통째로 거부된다. 되도록 저장소 맨 위에서 경로를 붙여 실행하고(\`npm --prefix web test\`, \`node web/x.js\`), 파일 보기는 Read, 찾기는 Grep·Glob, 복사는 Read 뒤 Write 도구를 쓴다. 출력이 길면 자르지 말고 그대로 읽는다.`;
+
+/**
+ * 2.79.0: 한 회차에 반례 하나씩. ai-teaching #287 Step 1은 수정 3회 x 2번(#288·#290) 모두 검수가 같은 종류(문서 파싱의 코드 블록 예시)의
+ * 새 반례를 하나씩 들어 FAIL했고, 구현자는 그 반례 하나만 막았다. 퀀트 #409도 같은 모양으로 2회. 구현자는 같은 종류를 함께 막고,
+ * 검수자는 찾은 것을 한 번에 다 적는다. 재발 방지: core.test(수정·검수 프롬프트 문구).
+ */
+export const FIX_CLASS = "- 지적이 반례(이런 입력·경우에서 틀린다)를 들었으면 그 반례 하나만 막지 않는다. 같은 종류의 경우(비슷한 입력 모양·위치·조합)를 스스로 더 떠올려 함께 고치고 테스트에 넣는다. 다음 검수가 같은 종류의 다른 반례로 다시 FAIL하지 않게 하는 게 목표다.";
+export const REVIEW_ALL = "- 문제를 하나 찾았다고 멈추지 않는다. 확인할 수 있는 문제를 모두 findings에 적는다. 반례를 찾았으면 같은 종류의 다른 반례도 몇 개 더 시험해 함께 적는다(한 회차에 하나씩 나오면 수정 회차만 늘어난다).";
+/**
+ * 2.93.3: 스텝 task가 정한 검사 범위를 검수자가 지킨다. 퀀트 #489 Step 2(공개 로그 검사)는 "본문을 찍는 줄을 모두 잡아라"라
+ * 검수자가 회차마다 새 셸 반례(FD 복제·mapfile·dd·sed w …)를 찾았고, PM 자동 재개는 지시를 덧붙이기만 해 4번 떨어지고 6시간 멈췄다.
+ * task에 '범위 밖'으로 적힌 모양은 FAIL 사유가 아니다. 재발 방지: core.test(세 검수 프롬프트에 포함), pm-unblock.test(범위 좁히기 지시).
+ */
+export const REVIEW_SCOPE = "- 스텝 task가 검사 범위를 정했으면(\"범위 밖\"·\"검사 범위\" 목록) 그 범위 밖 모양은 지적하지 않는다. 범위 안의 누락·오탐과 완료 기준만 FAIL 사유다. 범위 밖 모양을 찾았으면 FAIL 없이 summary에 한 줄로만 적는다.";
+
+/**
+ * 2.92.0: 끝내기 전 검수자 눈으로 한 번. 스텝 PR 첫 검수 FAIL의 큰 몫이 '테스트가 기준을 실제로 검증하지 않음'(14)·'같은 종류 재지적'(14)·
+ * SUMMARY 자리표시자(5)였다. 검수 기준(reviewPrompt)과 같은 눈으로 보고, 새 테스트는 핵심 코드를 일부러 틀리게 해 실패하는지 확인한다.
+ * 재발 방지: core.test(구현·수정 프롬프트 문구, 검수 기준과 같은 항목).
+ */
+export const IMPL_SELF_REVIEW = "- **끝내기 전 스스로 검수(2.92.0)**: 다음 단계에서 다른 AI가 이 기준으로 검수한다 — done_when 하나하나가 코드와 테스트로 실제 확인되는지, 버그·빠진 경계 경우·보안 문제·스텝 범위 밖 변경이 없는지. 끝내기 전에 `git diff`를 처음 보는 검수자처럼 읽고 고친다. 새로 넣은 테스트마다 그 테스트가 지키는 핵심 코드 한 곳을 일부러 틀리게 바꿔 테스트가 실패하는지 한 번 확인하고 되돌린다(실패하지 않으면 테스트를 고친다). SUMMARY '완료 기준 확인'에 무엇을 틀리게 바꿔 어떤 테스트가 실패했는지 한 줄씩 적는다.";
+
+const RULES = (step) => [
+  "## 작업 규칙",
+  `- 이 지시의 Step ${step.id}만 구현한다. 다음 스텝을 미리 하지 않는다.`,
+  IMPL_TESTS,
+  "- `.github/`와 `scripts/orch/`는 수정하지 않는다. `.claude/` 아래 파일(스킬·설정)은 읽기만 된다 — 쓰기는 실행 환경이 막으니, 지시가 그 파일을 고치라고 하면 다른 일을 먼저 끝내고 그 부분만 `.orch/BLOCKED.md`에 적는다(2.75.0).",
+  "- git push, 브랜치 생성, PR 생성은 하지 않는다. 커밋·푸시·PR은 오케스트레이터가 한다.",
+  "- 파일을 지워야 하면 `git rm <경로>`를 쓴다 (`rm`은 허용되지 않음).",
+  "- 셸 명령은 `npm`·`npx`·`node`·`python3`·`ls`·`cat`·`mkdir`·`git status/diff/log/add/rm/commit`으로 시작해야 허용된다. 환경변수를 앞에 붙인 명령(`FOO=1 npm …`)이나 `env`·`bash -c`는 거부되므로, 필요하면 `package.json` scripts에 넣고 `npm run <이름>`으로 실행한다.",
+  IMPL_SHELL_ONE,
+  IMPL_SELF_REVIEW,
+  "- **도구 규칙(필수, 엔진이 실행 기록으로 확인)**: ① 끝내기 전에 검증 명령(`npm test`·타입 검사·빌드 등 저장소에 있는 것)을 실행한다. `.claude/skills/verification-loop`가 있으면 Skill 도구로 그 절차를 따른다. ② 화면 파일(`docs/impact-map.json`의 `uiPaths`)을 바꾸면 먼저 `.claude/skills/impeccable/SKILL.md`를 읽고(또는 Skill 도구) 따른다. 빠지면 커밋에 '도구 규칙 위반'이 붙고 검수에서 FAIL된다.",
+  "- 빌드·타입 오류는 `.claude/agents/build-error-resolver`가 있으면 Task 도구로 맡길 수 있다. 스킬·에이전트 지시가 이 규칙과 충돌하면 이 규칙이 우선한다.",
+  "- **구조 지도(2.33.0)**: `docs/impact-map.json`의 `structureRoots`에 걸리는 새 폴더(모듈)를 만들면 `docs/architecture.json`의 '코드 지도' 표(경로 | 하는 일)에 그 경로를 한 줄 넣는다(상황판 구조 탭이 바로 보여 줌). 빠지면 CI 문서 검사(doc-sync)가 최종 반영을 막는다. (2.90.1) `docs/impact-map.json` 규칙의 must에 `docs/architecture.json`이 있는 파일(DB·인증·배포 설정 등)을 바꾸면 인수인계 문서만이 아니라 구조 그림(`docs/architecture.json`)도 꼭 같이 고친다(구조와 무관하면 커밋에 `Arch-Impact: none - 이유`).",
+  "- **새 화면은 화면 테스트에(2.46.0)**: 새 화면(`app/**/page.tsx` 같은 페이지 파일)을 만들면 `scripts/screens/`의 화면 테스트가 그 경로(예 `'/news'`)를 열도록 한 줄 넣는다. 일부러 뺄 화면이면 커밋 메시지에 `Screens-Impact: none - 이유`를 쓴다. 빠지면 CI 문서 검사(doc-sync)가 최종 반영을 막는다.",
+  "- 작업을 시작하면 먼저 `.orch/SUMMARY.md`를 만들어 두고(제목·바꿀 파일), 끝나면 다음 형식으로 채운다:",
+  "  - `## 변경 요약` 3~5줄",
+  "  - `## 완료 기준 확인` done_when 항목별 ✅/❌와 근거(실행한 명령과 실제 출력 숫자)",
+  "  - 이 환경에서 실행할 수 없는 검사(예: 브라우저 화면 검사)는 `- ⏭ <검사 이름>: 이 환경에서 실행 불가 — PR의 CI 결과로 확인`처럼 사실대로 적는다. `SCREENS_LINE` 같은 자리표시자를 남기지 않는다.",
+  "  - SUMMARY.md는 커밋되지 않고 오케스트레이터가 커밋 메시지·PR 본문으로 옮긴다. 검수 지적이 SUMMARY 내용뿐이면 SUMMARY만 고쳐도 된다(오케스트레이터가 빈 커밋으로 반영한다).",
+  "- 중단 조건에 해당하거나 범위 밖 변경 없이는 완료할 수 없으면, 구현을 멈추고",
+  "  `.orch/BLOCKED.md`에 이유와 사람이 판단할 내용을 적는다. 추측으로 진행하지 않는다.",
+];
+
+const stepBlock = (plan, step) => [
+  `## 전체 목표\n${plan.goal}`,
+  plan.context ? `## 맥락\n${plan.context}` : "",
+  `## Step ${step.id}/${plan.steps.length}: ${step.title}\n${step.task}`,
+  `## 완료 기준 (done_when)\n${step.done_when.map((x) => `- ${x}`).join("\n")}`,
+  step.stop_if.length ? `## 중단 조건 (stop_if)\n${step.stop_if.map((x) => `- ${x}`).join("\n")}` : "",
+];
+
+/**
+ * lanes (2.23.0, 동시 실행 run): { passed: 통과한 스텝 id, concurrent: 같은 run에서 동시에 진행 중인 다른 스텝 id }.
+ * 동시 실행이면 '이전 스텝'은 id 순서가 아니라 실제로 통과해 run 브랜치에 들어간 스텝이다.
+ */
+export function implementPrompt(plan, stepId, lanes = null) {
+  const step = plan.steps.find((s) => s.id === stepId);
+  const isDone = lanes ? (s) => (lanes.passed ?? []).includes(s.id) : (s) => s.id < stepId;
+  const done = plan.steps.filter(isDone).map((s) => `- Step ${s.id}. ${s.title} (완료, 이미 코드에 반영됨)`);
+  const others = lanes ? plan.steps.filter((s) => (lanes.concurrent ?? []).includes(s.id)) : [];
+  const parallel = others.length
+    ? `## 동시에 진행 중인 스텝\n${others.map((s) => `- Step ${s.id}. ${s.title} — 경로: ${(s.paths ?? []).join(", ")}`).join("\n")}\n` +
+      `위 경로는 다른 스텝이 지금 바꾸고 있다. 건드리지 않는다.${step.paths?.length ? ` 이 스텝은 ${step.paths.join(", ")} 안에서 작업한다(꼭 필요한 공용 파일은 최소한으로).` : ""}`
+    : "";
+  return [
+    "너는 이 저장소의 개발자다. 아래 스텝 하나를 구현한다.",
+    ...stepBlock(plan, step),
+    done.length ? `## 이전 스텝\n${done.join("\n")}` : "",
+    parallel,
+    ...RULES(step),
+  ].filter(Boolean).join("\n\n");
+}
+
+export function fixPrompt(plan, stepId, { round, maxRetries, findings, reviewBodies, ciFailed }) {
+  const step = plan.steps.find((s) => s.id === stepId);
+  const f = (findings ?? []).map((x, i) => `${i + 1}. \`${x.path}${x.line ? `:${x.line}` : ""}\` — ${x.body.trim()}`);
+  const r = (reviewBodies ?? []).map((b) => b.trim()).filter(Boolean);
+  const ci = (ciFailed ?? []).map((x) => `- ${x.name}: ${x.url}`);
+  return [
+    `너는 이 저장소의 개발자다. Step ${step.id} PR이 독립 검증에서 실패했다. 지적 사항을 모두 고친다. (수정 ${round}/${maxRetries}회차)`,
+    ...stepBlock(plan, step),
+    f.length ? `## Codex 지적 (현재 커밋 기준)\n${f.join("\n")}` : "",
+    r.length ? `## Codex 리뷰 본문\n${r.join("\n\n")}` : "",
+    ci.length ? `## 실패한 CI 체크\n${ci.join("\n")}\n로컬에서 같은 명령(npm test 등)을 실행해 원인을 찾아 고친다.` : "",
+    !f.length && !r.length && !ci.length ? "## 지적 내용\n자동 수집된 지적이 없다. 완료 기준을 다시 점검하고 누락된 부분을 보완한다." : "",
+    f.length || r.length ? FIX_CLASS : "",
+    ...RULES(step),
+  ].filter(Boolean).join("\n\n");
+}
+
+/** 최종 PR CI 실패 자동 수정(2.70.0): 자동 모드에서 한 head에 한 번, run 하나에 최대 이만큼만 Claude가 고친다. */
+export const FINAL_CI_FIX_MAX = 2;
+
+/**
+ * 최종 PR CI가 실패했을 때 사람 대신 Claude에게 고치게 할지(2.70.0). Quant #363은 문서 한 줄(docs/BRIEF.md)이 빠져
+ * 최종 PR CI가 실패한 채 5일 멈췄다 — 최종 PR 실패는 PM AI도 건너뛰어(사람 몫) 아무도 손대지 않았다.
+ * 같은 head는 한 번만(고쳐도 같은 실패면 사람 몫), 합쳐서 FINAL_CI_FIX_MAX번까지. 고친 뒤에는 Claude 재검수를 거쳐야 반영된다.
+ */
+export function finalCiFixable({ auto, state, head, failed }) {
+  if (!auto || !head || !failed?.length) return false;
+  if (state?.ciFixFor === head) return false;
+  return (state?.ciFixes ?? 0) < FINAL_CI_FIX_MAX;
+}
+
+/** 최종 PR CI 실패를 run 브랜치에서 고치는 지시(2.70.0). main은 오케스트레이터가 미리 합쳐 둔다(충돌이 없을 때). */
+export function finalCiFixPrompt(plan, ciFailed) {
+  const step = plan.steps.at(-1);
+  const ci = (ciFailed ?? []).map((x) => `- ${x.name}: ${x.url}`);
+  return [
+    "너는 이 저장소의 개발자다. 이 run의 모든 스텝은 검수를 통과했지만, 최종 PR(run 브랜치 → main)의 CI가 실패했다. CI는 run 브랜치를 main과 합친 상태로 돈다.",
+    `## 전체 목표\n${plan.goal}`,
+    `## 실패한 CI 체크\n${ci.join("\n") || "- (목록 없음: 저장소 CI 워크플로에 적힌 검사를 모두 돌려 본다)"}`,
+    "## 할 일",
+    "- 오케스트레이터가 `origin/main`을 run 브랜치에 미리 합쳐 두었다(충돌이 없을 때). CI 워크플로(`.github/workflows/`)에 적힌 검사(`npm test`, 문서 검사 `node scripts/orch/doc-sync.mjs origin/main` 등)를 로컬에서 그대로 돌려 실패를 재현한다.",
+    "- 원인만 고친다. 문서 검사가 '함께 갱신해야 함'이라고 하면 그 문서를 실제 변경 내용에 맞게 고친다.",
+    "- 검사를 끄거나 건너뛰게 하거나, 테스트를 지우거나 기대값을 느슨하게 하지 않는다. 계획 목표 밖의 기능을 더하지 않는다.",
+    "- 고친 뒤 Claude가 최종 PR 전체를 다시 검수하고, 통과해야 반영된다.",
+    "- 병합 커밋은 오케스트레이터가 만든다. `git merge`·`git commit --amend`·`git reset`을 하지 않는다.",
+    ...RULES(step).slice(2).filter((l) => !l.startsWith(`- 이 지시의 Step`)),
+  ].join("\n\n");
+}
+
+/**
+ * 2.93.0 최종 PR 검수 지적 수정: CI는 통과했지만 최종 PR(run 전체)에 Codex 앱 지적이나 엔진 검수 FAIL이 남았다.
+ * 지적은 앞 스텝 코드일 수 있으므로 마지막 스텝 지시(fixPrompt, 'Step N만')가 아니라 run 전체를 범위로 고친다(PR #583 검수 지적).
+ */
+export function finalReviewFixPrompt(plan, { findings = [], reviewBodies = [], round = 1, maxRetries = 1 } = {}) {
+  const step = plan.steps.at(-1);
+  const f = (findings ?? []).map((x, i) => `${i + 1}. \`${x.path}${x.line ? `:${x.line}` : ""}\` — ${String(x.body ?? "").trim()}`);
+  const r = (reviewBodies ?? []).map((b) => String(b ?? "").trim()).filter(Boolean);
+  return [
+    `너는 이 저장소의 개발자다. 이 run의 모든 스텝은 검수를 통과했고 최종 PR(run 브랜치 → main)의 CI도 통과했지만, 최종 PR 검수에서 지적이 나왔다. 지적을 모두 고친다. (수정 ${round}/${maxRetries}회차)`,
+    `## 전체 목표\n${plan.goal}`,
+    `## 이 run의 스텝 (고칠 범위: 이 스텝들이 바꾼 코드 전체)\n${plan.steps.map((s) => `- Step ${s.id}. ${s.title}`).join("\n")}`,
+    f.length ? `## 최종 PR 검수 지적 (현재 커밋 기준)\n${f.join("\n")}` : "",
+    r.length ? `## 검수 본문\n${r.join("\n\n")}` : "",
+    !f.length && !r.length ? "## 지적 내용\n자동 수집된 지적이 없다. 최종 PR의 검수 댓글을 `git log`와 바뀐 코드로 다시 확인해 문제를 찾는다." : "",
+    "## 할 일",
+    "- 지적이 가리키는 코드가 어느 스텝에서 왔든(앞 스텝 포함) 이 run 안에서 고친다. 계획 목표 밖의 기능은 더하지 않는다.",
+    FIX_CLASS,
+    "- 검사를 끄거나 건너뛰게 하거나, 테스트를 지우거나 기대값을 느슨하게 하지 않는다.",
+    "- 고친 뒤 Claude가 최종 PR 전체를 다시 검수하고, 통과해야 반영된다.",
+    ...RULES(step).slice(2).filter((l) => !l.startsWith("- 이 지시의 Step")),
+  ].filter(Boolean).join("\n\n");
+}
+
+/** Final PR conflicts with main: main is already merged into the run branch with conflict markers left in `files`. */
+export function mergePrompt(plan, stepId, files) {
+  const step = plan.steps.find((s) => s.id === stepId) ?? plan.steps.at(-1);
+  return [
+    "너는 이 저장소의 개발자다. 이 run의 모든 스텝은 검수를 통과했지만, 그사이 다른 작업이 main에 먼저 반영되어 최종 PR이 main과 충돌한다.",
+    "오케스트레이터가 이미 `origin/main`을 run 브랜치에 병합해 두었고, 아래 파일에 충돌 표시(`<<<<<<<`, `=======`, `>>>>>>>`)가 남아 있다.",
+    `## 전체 목표\n${plan.goal}`,
+    `## 충돌 파일\n${(files ?? []).map((f) => `- \`${f}\``).join("\n") || "- (git status로 확인)"}`,
+    "## 할 일",
+    "- `git diff`와 `git log origin/main`으로 양쪽이 무엇을 바꿨는지 읽는다.",
+    "- 충돌 표시를 모두 없애고 **양쪽 변경을 다 살린다**. 같은 줄을 서로 다르게 바꿨으면 main의 최신 결정(문구·일정·구조)을 따르되 이 run의 목표가 빠지지 않게 합친다. 검사 목록·테스트·문서 표처럼 양쪽이 항목을 더한 곳은 둘 다 남긴다.",
+    "- 한쪽이 바꾼 동작 때문에 다른 쪽 테스트·검사 기대값이 어긋나면, 지금 코드의 실제 동작에 맞게 기대값을 고친다(검사를 약하게 만들지 않는다).",
+    "- 테스트(`npm test` 등 이 저장소의 검사)를 실행해 통과시킨다.",
+    "- 병합 커밋은 오케스트레이터가 만든다. `git merge`·`git commit --amend`·`git reset`을 하지 않는다.",
+    "## 작업 규칙", ...RULES(step).slice(2),
+  ].join("\n\n");
+}
+
+export function prBody(n, plan, stepId, summary, tools = "", model = "") {
+  const step = plan.steps.find((s) => s.id === stepId);
+  return [
+    prMarker(n, stepId),
+    `Run #${n} · Step ${stepId}/${plan.steps.length}: **${step.title}**`,
+    ...(model ? [`구현 모델: ${model}`] : []),
+    "",
+    summary?.trim() || "_(Claude가 SUMMARY를 남기지 않았습니다)_",
+    "",
+    ...(tools ? ["### 도구 사용 (자동 기록)", tools, ""] : []),
+    "---",
+    `완료 기준:\n${step.done_when.map((x) => `- ${x}`).join("\n")}`,
+    "",
+    `_orchestrator가 생성한 스텝 PR입니다. Codex 검증과 CI를 통과하면 \`${runBranch(n)}\`에 자동으로 합쳐집니다._`,
+  ].join("\n");
+}
+
+/** ECC usage from a step PR's tool line: "스킬: `a`, `b` | 보조 에이전트: ..." → short cell text. */
+export function eccCell(body) {
+  const line = /^🧰 .*$/m.exec(body ?? "")?.[0];
+  if (!line) return "-";
+  const pick = (label) => {
+    const m = new RegExp(`${label}: ([^|]+)`).exec(line);
+    const v = (m?.[1] ?? "").trim();
+    return v && v !== "없음" ? v.replace(/`/g, "") : "";
+  };
+  const parts = [pick("스킬"), pick("보조 에이전트")].filter(Boolean);
+  return parts.length ? parts.join(" / ") : "없음";
+}
+
+// ---------------------------------------------------------------- final report + risk gate
+
+export const finalMarker = (n) => `<!-- orch-final:${n} -->`;
+export function parseFinalMarker(body) {
+  const m = /<!-- orch-final:(\d+) -->/.exec(body ?? "");
+  return m ? Number(m[1]) : null;
+}
+
+// Changes a non-developer owner should look at before they reach main.
+export const RISK_RULES = [
+  { re: /(^|\/)(migrations?|prisma)\/|\.sql$|(^|\/)schema\.(prisma|sql|[mc]?[jt]s)$/i, reason: "DB 구조 변경" },
+  { re: /(auth|login|logout|session|password|passwd|token|oauth|payment|billing|checkout|permission|rbac|acl|middleware)/i, reason: "로그인·결제·권한 관련 코드" },
+  { re: /^\.github\//, reason: "GitHub Actions·저장소 설정 변경" },
+  { re: /^scripts\/orch\//, reason: "오케스트레이터 자체 변경" },
+  { re: /(^|\/)(vercel\.json|netlify\.toml|Dockerfile|docker-compose\.ya?ml|fly\.toml|wrangler\.toml|next\.config\.[mc]?[jt]s)$/i, reason: "배포·빌드 설정 변경" },
+  { re: /(^|\/)\.env/i, reason: "환경변수 파일" },
+  { re: /(^|\/)certs?\//i, reason: "인증서 파일" },
+  { re: /(^|\/)(package-lock\.json|yarn\.lock|pnpm-lock\.yaml|requirements[^/]*\.txt|poetry\.lock|go\.sum|Cargo\.lock)$/i, reason: "의존성 잠금 파일 변경" },
+];
+export const MAX_LOW_RISK_FILES = 40;
+
+const DEP_FIELDS = ["dependencies", "devDependencies", "peerDependencies", "optionalDependencies"];
+
+/** Dependency changes between two package.json objects (null = file missing). */
+export function depDiff(oldPkg, newPkg) {
+  const out = [];
+  for (const field of DEP_FIELDS) {
+    const a = oldPkg?.[field] ?? {}, b = newPkg?.[field] ?? {};
+    for (const [k, v] of Object.entries(b)) {
+      if (!(k in a)) out.push(`추가 ${k}@${v}`);
+      else if (a[k] !== v) out.push(`변경 ${k} ${a[k]} → ${v}`);
+    }
+    for (const k of Object.keys(a)) if (!(k in b)) out.push(`제거 ${k}`);
+  }
+  return out;
+}
+
+/** @param files [{filename}] from the compare API */
+export function classifyRisk(files, deps = []) {
+  const byReason = new Map();
+  for (const f of files ?? []) {
+    for (const r of RISK_RULES) {
+      if (r.re.test(f.filename)) {
+        if (!byReason.has(r.reason)) byReason.set(r.reason, []);
+        byReason.get(r.reason).push(f.filename);
+      }
+    }
+  }
+  const reasons = [...byReason].map(([reason, list]) => ({ reason, detail: list.slice(0, 8).join(", ") + (list.length > 8 ? ` 외 ${list.length - 8}개` : "") }));
+  if (deps.length) reasons.push({ reason: "외부 패키지 추가·변경", detail: deps.slice(0, 8).join(", ") });
+  if ((files ?? []).length > MAX_LOW_RISK_FILES) reasons.push({ reason: "변경 파일이 많음", detail: `${files.length}개` });
+  return { level: reasons.length ? "high" : "low", reasons };
+}
+
+/** Pull the "## 변경 요약" section and any ❌ lines out of a step PR body. */
+export function extractSummary(prBodyText) {
+  const body = String(prBodyText ?? "").split(/\n---\n/)[0];
+  const sec = /##\s*변경 요약\s*\n([\s\S]*?)(?=\n#{2,3}\s|$)/.exec(body);
+  const summary = (sec ? sec[1] : "").trim().split("\n").filter(Boolean).slice(0, 6).join("\n");
+  const unmet = body.split("\n").filter((l) => l.includes("❌")).map((l) => l.replace(/^\s*[-*]\s*/, "").trim()).slice(0, 5);
+  return { summary, unmet };
+}
+
+/** Fallback summary when Claude left no SUMMARY.md: list the files the step changed. */
+export function filesSummary(files) {
+  const names = (files ?? []).map((f) => (typeof f === "string" ? f : f?.filename)).filter(Boolean);
+  if (!names.length) return "";
+  const shown = names.slice(0, 5).map((x) => `\`${x}\``).join(", ");
+  return `- (자동 요약) 바뀐 파일: ${shown}${names.length > 5 ? ` 외 ${names.length - 5}개` : ""}`;
+}
+
+/**
+ * Completion report written for a non-developer: what was built, how to try it,
+ * how it was checked, what to watch out for, what was not verified.
+ * @param steps [{id, title, pr, summary, unmet, reviewer, retries}]
+ */
+export function finalReport({ n, plan, steps, risk, autoMerge }) {
+  const verdict = autoMerge
+    ? "🟢 **위험 낮음 → 최종 CI 통과 시 main에 자동 반영됩니다.** 확인할 필요는 없지만, 아래 '확인 방법'으로 써볼 수 있습니다."
+    : risk.level === "high"
+      ? "🟡 **확인 필요 → 아래 '주의할 점'을 보고 반영 여부를 결정해 주세요 (PR의 Merge 버튼).**"
+      : "🟡 **계획에서 자동 반영을 꺼 두었습니다 (`auto_merge: false`). 확인 후 반영해 주세요 (PR의 Merge 버튼).**";
+  const built = steps.map((s) => `**${s.id}. ${s.title}** (#${s.pr})\n${s.summary ? s.summary.split("\n").map((l) => (l.startsWith("-") ? l : `- ${l}`)).join("\n") : "- (요약 없음)"}`);
+  const howTo = plan.try
+    ? plan.try
+    : plan.steps.flatMap((s) => s.done_when).map((x) => `- ${x}`).join("\n");
+  const checks = steps.map((s) => `| ${s.id}. ${s.title} | ${s.model ?? "-"} | ${s.ecc ?? "-"} | ${s.reviewer} | ${s.retries}회 | #${s.pr} |`);
+  const cautions = risk.reasons.length
+    ? risk.reasons.map((r) => `- **${r.reason}**: ${r.detail}`).join("\n")
+    : "- 없음 (DB·로그인·결제·권한·배포 설정·외부 패키지 변경 없음)";
+  const unmet = steps.flatMap((s) => s.unmet.map((u) => `- Step ${s.id}: ${u}`));
+  return [
+    finalMarker(n),
+    `## 완공 보고서 — ${plan.goal}`,
+    "",
+    verdict,
+    "",
+    "### 만든 것",
+    built.join("\n\n"),
+    "",
+    "### 확인 방법",
+    howTo,
+    "",
+    "### 검사 결과",
+    "| 스텝 | 구현 모델 | 스킬·보조 에이전트 | 검사 | 수정 | PR |",
+    "| --- | --- | --- | --- | --- | --- |",
+    ...checks,
+    "",
+    "모든 스텝이 독립 검사와 CI(`npm test`)를 통과했습니다.",
+    "",
+    "### 주의할 점",
+    cautions,
+    "",
+    "### 확인하지 못한 것",
+    ...(unmet.length ? unmet : []),
+    "- 실제 배포 환경에서는 실행해 보지 않았습니다 (CI 테스트까지만 확인).",
+    "",
+    `Run Issue: #${n}`,
+  ].join("\n");
+}
+
+// ---------------------------------------------------------------- Claude fallback review
+// Used only when Codex cannot review (status "failed", e.g. usage limit).
+// Trust: the verdict comment must be written by github-actions[bot] (the claude-review workflow's
+// GITHUB_TOKEN). The implementing Claude job has no token that can write issue comments.
+
+export const ACTIONS_BOT = Object.freeze({ login: "github-actions[bot]", id: 41898282, type: "Bot" });
+
+export function isTrustedActionsBot(user) {
+  return !!user && user.login === ACTIONS_BOT.login && Number(user.id) === ACTIONS_BOT.id && user.type === ACTIONS_BOT.type;
+}
+
+/**
+ * 엔진이 믿는 댓글 작성자(엔진 2.30.0): 저장소 소유자(엔진의 소유자 토큰 포함), Actions 봇, Codex 봇.
+ * 저장소가 공개라 누구나 댓글을 달 수 있다. 그 글이 AI 프롬프트에 들어가거나 '이미 처리함'·횟수 표시로 쓰이면
+ * 남이 자동 진행을 조종하거나 멈출 수 있으므로, 판단에 쓰는 댓글은 이 함수로 거른다.
+ */
+export function isTrustedAuthor(user, owner) {
+  if (!user) return false;
+  if (owner && user.login === owner && user.type !== "Bot") return true;
+  return isTrustedActionsBot(user) || isTrustedCodex(user);
+}
+export const trustedOnly = (comments, owner) => (comments ?? []).filter((c) => isTrustedAuthor(c?.user, owner));
+
+const CLAUDE_REVIEW_RE = /<!-- orch-claude-review:v1 ([\s\S]*?) -->/;
+const VERDICTS = new Set(["PASS", "FAIL", "ERROR"]);
+
+export function claudeReviewMarker(data) {
+  const json = JSON.stringify(data).replace(/</g, "\\u003c").replace(/>/g, "\\u003e");
+  return `<!-- orch-claude-review:v1 ${json} -->`;
+}
+
+export function parseClaudeReview(body) {
+  const m = CLAUDE_REVIEW_RE.exec(body ?? "");
+  if (!m) return null;
+  let j;
+  try { j = JSON.parse(m[1]); } catch { return null; }
+  if (!j || typeof j.commit_sha !== "string" || !/^[a-f0-9]{40}$/.test(j.commit_sha)) return null;
+  if (!VERDICTS.has(j.verdict)) return null;
+  const reviewer = j.reviewer === "codex" ? "codex" : "claude";
+  const limitUntil = reviewer === "codex" && typeof j.limit_until === "string" ? j.limit_until : null;
+  return { sha: j.commit_sha, verdict: j.verdict, findings: Array.isArray(j.findings) ? j.findings : [], summary: String(j.summary ?? ""), reviewer, ...(limitUntil ? { limitUntil } : {}) };
+}
+
+/** @returns {{result: "none"|"pass"|"fail"|"error", findings?: object[], summary?: string, url?: string, source: "claude"}} */
+/**
+ * Latest trusted Actions review verdict for headSha. `since` (ISO time of the current review request) drops verdicts
+ * posted before that request, so a resumed run or an automatic retry never re-reads an old ERROR for the same commit.
+ * `reviewer` ("claude" | "codex", 2.17.0) keeps only that reviewer's verdicts: the same workflow posts both the Claude
+ * review and the direct Codex review, and one must never be read as the other. Without it, the latest of either.
+ */
+export function claudeReviewVerdict(comments, headSha, { since = null, reviewer = null } = {}) {
+  const sinceMs = since ? Date.parse(since) : NaN;
+  let best = null;
+  for (const c of comments ?? []) {
+    if (!isTrustedActionsBot(c.user)) continue;
+    const r = parseClaudeReview(c.body);
+    if (!r || r.sha !== headSha) continue;
+    if (reviewer && r.reviewer !== reviewer) continue;
+    // GitHub times have whole seconds, the engine's have milliseconds: compare as instants, not strings.
+    if (Number.isFinite(sinceMs) && !(Date.parse(c.created_at ?? "") >= sinceMs)) continue;
+    const at = c.updated_at ?? c.created_at ?? "";
+    if (!best || at > best.at) best = { ...r, at, url: c.html_url };
+  }
+  const src = (r) => (r === "codex" ? "codex" : "claude");
+  if (!best) return { result: "none", source: src(reviewer) };
+  const result = best.verdict === "PASS" ? "pass" : best.verdict === "FAIL" ? "fail" : "error";
+  return {
+    result, findings: best.findings, summary: best.summary, url: best.url, status: `${best.reviewer}:${best.verdict}`,
+    source: src(best.reviewer), reviewer: best.reviewer, ...(best.reviewer === "codex" ? { direct: true } : {}), at: best.at,
+    ...(best.limitUntil ? { limitUntil: best.limitUntil } : {}),
+  };
+}
+
+/**
+ * 2.92.0: 이 PR의 앞선 커밋에서 FAIL 판정이 낸 지적(검수 기억). 검수자는 커밋마다 처음 보듯 검수해서,
+ * 지난 지적이 정말 고쳐졌는지 따로 확인하지 않았다 — 같은 PR에서 FAIL이 이어진 경우 101번 중 44번, 허브 #506은 PASS 4번이 같은 문제를 놓침.
+ * 믿을 수 있는 Actions 판정 표시만 보고(공개 저장소), 지금 커밋 판정은 뺀다. 같은 글은 한 번, 최근 것부터 max개.
+ */
+export function previousFailFindings(comments, headSha, max = 12) {
+  const out = [], seen = new Set();
+  const rows = (comments ?? []).filter((c) => isTrustedActionsBot(c.user))
+    .map((c) => ({ c, r: parseClaudeReview(c.body) }))
+    .filter(({ r }) => r && r.verdict === "FAIL" && r.sha !== headSha)
+    .sort((a, b) => String(b.c.created_at ?? "").localeCompare(String(a.c.created_at ?? "")));
+  for (const { r } of rows) {
+    for (const f of r.findings ?? []) {
+      const body = String(f?.body ?? "").trim().slice(0, 600);
+      const key = `${f?.path ?? ""}|${body}`;
+      if (!body || seen.has(key)) continue;
+      seen.add(key);
+      out.push({ sha: r.sha.slice(0, 7), path: String(f?.path ?? "").slice(0, 200), line: Number.isInteger(f?.line) ? f.line : null, body });
+      if (out.length >= max) return out;
+    }
+  }
+  return out;
+}
+
+/** Validate the reviewer's .orch/REVIEW.json. Returns null if malformed (treated as ERROR). */
+export function parseReviewFile(text) {
+  let j;
+  try { j = JSON.parse(text); } catch { return null; }
+  if (!j || !["PASS", "FAIL"].includes(j.verdict)) return null;
+  const findings = Array.isArray(j.findings) ? j.findings : [];
+  if (j.verdict === "FAIL" && findings.length === 0) return null; // a FAIL must say what to fix
+  const clean = findings.slice(0, 30).map((f) => ({
+    path: String(f?.path ?? "").slice(0, 200),
+    line: Number.isInteger(f?.line) ? f.line : null,
+    body: String(f?.body ?? "").slice(0, 2000),
+  })).filter((f) => f.body);
+  if (j.verdict === "FAIL" && clean.length === 0) return null;
+  return { verdict: j.verdict, summary: String(j.summary ?? "").slice(0, 3000), findings: clean };
+}
+
+/**
+ * 2.61.0: 검수자가 전체 `npm test`를 다시 돌리지 않는다. 전체 테스트는 CI(`test` 체크)가 같은 커밋에서 돌리고 관문이 CI 통과를
+ * 따로 확인한다(스텝 통과 = CI + 검수 PASS). 퀀트 검수 잡 10분 중 대부분이 CI와 같은 전체 테스트였다(2026-12-11 측정).
+ */
+export const REVIEW_TESTS = "- 전체 테스트(`npm test`)는 CI가 같은 커밋에서 돌리고 엔진이 CI 통과를 따로 확인한다. 그러니 전체를 다시 돌리지 말고, 바뀐 코드와 관련된 테스트 파일만 실행해 결과를 확인한다(예: `node --test tests/x.test.mjs`, `python3 -m pytest -q tests/test_x.py`). 완료 기준의 'npm test 통과'는 CI 결과가 확인한다.";
+
+/** 2.20.0 도구 규칙(개선 4번): 커밋 단계가 실행 기록으로 찾은 위반은 검수 FAIL 사유. */
+const TOOL_RULE_REVIEW = "- 최근 커밋 메시지(`git log -1 --format=%B`)에 `## 도구 규칙 위반 (자동 확인)` 절이 있으면 FAIL하고, 그 항목을 findings에 그대로 넣는다(구현자가 수정 회차에서 규칙대로 다시 한다). 이 절은 엔진이 실행 기록으로 만든 것이라 다시 확인할 필요 없다. `## 화면 확인 경고 (자동 확인)` 절은 FAIL 사유가 아니다(화면을 직접 못 연 경우가 있음) — 그 화면 변경을 코드로 더 꼼꼼히 본다.";
+
+/** 2.15.0: reviews that ran out of turns or hit a refused command left no verdict file (ERROR) and stopped runs. */
+const REVIEW_FILE_FIRST = [
+  "## 판정 파일 먼저 (중요)",
+  "- 시작하자마자 `.orch/REVIEW.json`에 임시 판정을 먼저 쓴다: `{\"verdict\":\"FAIL\",\"summary\":\"검수 진행 중 중단됨\",\"findings\":[{\"path\":\".\",\"body\":\"검수가 끝나기 전에 멈췄다\"}]}`. 검수가 끝나면 최종 판정으로 덮어쓴다.",
+  "- 쓸 수 있는 명령: git diff/log/show, npm test, npm run <스크립트>, npx tsc, node, python3, pytest, python -m pytest, ls, mkdir. 다른 명령이 거부되면 다시 시도하지 말고 코드 읽기로 확인한다.",
+  "- 확인을 끝내지 못한 항목이 있어도 판정 파일은 반드시 최종 내용으로 남긴다. 무엇을 확인하지 못했는지 summary에 적는다.",
+];
+
+/**
+ * Codex (2.17.0, direct review in Actions) answers with the verdict JSON as its final message (codex exec
+ * --output-schema -o), so it gets no "write the file first" or sub-agent rules — the workflow saves that answer as
+ * .orch/REVIEW.json and the same parseReviewFile/publish path judges it.
+ */
+const CODEX_REVIEW_RESULT = [
+  "## 결과 (반드시)",
+  "- 코드와 파일은 수정하지 않는다(테스트가 만드는 임시 파일은 괜찮다). 판정 파일도 쓰지 않는다.",
+  "- 최종 답변으로 아래 형식의 JSON 하나만 낸다(설명 문장 없이):",
+  '{"verdict":"PASS"|"FAIL","summary":"판정 근거 2~4줄","findings":[{"path":"src/x.mjs","line":12,"body":"무엇이 왜 문제이고 기대 동작은 무엇인지"}]}',
+  "- FAIL이면 findings에 고쳐야 할 항목을 1개 이상 구체적으로 적는다. PASS면 findings는 빈 배열. 줄 번호를 모르면 line은 null.",
+  "- 확인을 끝내지 못한 항목이 있으면 summary에 적는다.",
+];
+
+/** JSON schema for the direct Codex review's final answer (codex exec --output-schema; strict: every key required). */
+export const REVIEW_SCHEMA = Object.freeze({
+  type: "object",
+  additionalProperties: false,
+  required: ["verdict", "summary", "findings"],
+  properties: {
+    verdict: { type: "string", enum: ["PASS", "FAIL"] },
+    summary: { type: "string" },
+    findings: {
+      type: "array",
+      items: {
+        type: "object",
+        additionalProperties: false,
+        required: ["path", "line", "body"],
+        properties: { path: { type: "string" }, line: { type: ["integer", "null"] }, body: { type: "string" } },
+      },
+    },
+  },
+});
+
+const reviewResult = (reviewer) => reviewer === "codex" ? CODEX_REVIEW_RESULT : [
+  ...REVIEW_FILE_FIRST,
+  "## 결과 (반드시 작성)",
+  "`.orch/REVIEW.json`에 아래 JSON만 쓴다:",
+  '{"verdict":"PASS"|"FAIL","summary":"판정 근거 2~4줄","findings":[{"path":"src/x.mjs","line":12,"body":"무엇이 왜 문제이고 기대 동작은 무엇인지"}]}',
+  "- FAIL이면 findings에 고쳐야 할 항목을 1개 이상 구체적으로 적는다. PASS면 findings는 빈 배열.",
+];
+
+export const REVIEW_MEMORY = "- **지난 지적 먼저(2.92.0)**: 위 '지난 검수 지적'을 하나씩 지금 코드에서 확인해 summary에 '지난 지적 N개 중 고쳐짐 a·안 고쳐짐 b'로 적는다. 안 고쳐진 것은 findings에 다시 적는다. 고쳐진 것을 다른 말로 다시 지적하지 않는다. 그다음 새 문제를 찾는다.";
+
+export function reviewPrompt(plan, stepId, baseRef, { reviewer = "claude", previous = [] } = {}) {
+  const step = plan.steps.find((s) => s.id === stepId);
+  const prev = (previous ?? []).map((f, i) => `${i + 1}. (커밋 ${f.sha}) \`${f.path}${f.line ? `:${f.line}` : ""}\` — ${f.body}`);
+  return [
+    "너는 이 저장소의 독립 검수자다. 구현자와 별개로, 현재 체크아웃된 커밋이 아래 스텝을 올바르게 구현했는지 검증한다.",
+    reviewer === "codex" ? "코드는 수정하지 않는다. 판정은 최종 답변(JSON)으로만 낸다." : "코드는 수정하지 않는다. 판정 파일 하나만 작성한다.",
+    ...stepBlock(plan, step),
+    prev.length ? `## 지난 검수 지적 (이 PR의 앞선 커밋, 최근 것부터)\n${prev.join("\n")}` : "",
+    "## 검수 방법",
+    `- 변경 범위: \`git diff ${baseRef}...HEAD\` (필요하면 git log/show 사용)`,
+    prev.length ? REVIEW_MEMORY : "",
+    REVIEW_TESTS,
+    "- 완료 기준을 하나씩 실제 코드와 테스트로 확인한다. 테스트가 기준을 실제로 검증하는지도 본다.",
+    "- 버그, 엣지 케이스 누락, 보안 문제, 스텝 범위 밖 변경을 찾는다. 스타일·취향만으로는 FAIL하지 않는다.",
+    REVIEW_ALL,
+    REVIEW_SCOPE,
+    "- `.orch/SUMMARY.md`는 커밋되지 않는다. 오케스트레이터가 그 내용을 커밋 메시지와 PR 본문으로 옮기므로 `git log -1 --format=%B`로 확인한다. 파일이 없다는 이유로 FAIL하지 않는다. 브라우저 화면 검사처럼 이 환경에서 못 돌리는 검사는 'CI 결과로 확인'이라고 적혀 있으면 PR의 CI 체크 결과를 기준으로 본다.",
+    TOOL_RULE_REVIEW,
+    ...reviewResult(reviewer),
+  ].filter(Boolean).join("\n\n");
+}
+
+/** Claude re-checks steps that Codex both implemented and reviewed (while Claude was limited) on the whole run diff. */
+export function recheckPrompt(plan, stepIds, baseRef, { finalReview = null } = {}) {
+  const steps = plan.steps.filter((s) => stepIds.includes(s.id));
+  // 2.93.0: 최종 PR 검수 지적을 run 브랜치에서 고친 뒤의 재검수 — 고친 지적을 먼저 확인한다(임시 통과 재검수와 앞머리만 다름).
+  const fixed = (finalReview ?? []).map((f, i) => `${i + 1}. \`${f.path}${f.line ? `:${f.line}` : ""}\` — ${String(f.body ?? "").trim()}`);
+  return [
+    finalReview
+      ? "너는 이 저장소의 독립 검수자다. 아래 스텝들로 만든 최종 PR(run 전체)에 검수 지적이 있어, run 브랜치에서 고쳤다."
+      : "너는 이 저장소의 독립 검수자다. 아래 스텝들은 Claude 사용량 한도 동안 Codex가 구현하고 Codex가 검수해 '임시 통과'한 것이다.",
+    "main에 반영하기 전에, 만든 AI와 다른 AI로서 다시 검수한다. 코드는 수정하지 않는다. 판정 파일 하나만 작성한다.",
+    ...(finalReview ? [`## 고친 최종 PR 지적 (먼저 확인)\n${fixed.join("\n") || "- (지적 목록을 읽지 못함: 최종 PR 검수 댓글을 확인)"}\n- 지적마다 지금 코드에서 고쳐졌는지 확인해 summary에 '지적 N개 중 고쳐짐 a·안 고쳐짐 b'로 적고, 안 고쳐진 것은 findings에 다시 적는다. 그다음 새 문제를 찾는다.`] : []),
+    `## 전체 목표\n${plan.goal}`,
+    ...steps.map((s) => `## 재검수 대상: Step ${s.id}. ${s.title}\n${s.task}\n\n완료 기준 (done_when):\n${s.done_when.map((x) => `- ${x}`).join("\n")}`),
+    "## 검수 방법",
+    `- 변경 범위: \`git diff ${baseRef}...HEAD\` (run 전체). 위 스텝이 바꾼 부분을 중심으로 보되, 다른 스텝과의 충돌도 본다.`,
+    REVIEW_TESTS,
+    "- 완료 기준을 실제 코드와 테스트로 하나씩 확인한다. 버그, 엣지 케이스 누락, 보안 문제, 범위 밖 변경을 찾는다. 스타일만으로는 FAIL하지 않는다.",
+    REVIEW_ALL,
+    REVIEW_SCOPE,
+    "- `.orch/SUMMARY.md`는 커밋되지 않는다. 오케스트레이터가 그 내용을 커밋 메시지와 PR 본문으로 옮기므로 `git log -1 --format=%B`로 확인한다. 파일이 없다는 이유로 FAIL하지 않는다. 브라우저 화면 검사처럼 이 환경에서 못 돌리는 검사는 'CI 결과로 확인'이라고 적혀 있으면 PR의 CI 체크 결과를 기준으로 본다.",
+    ...REVIEW_FILE_FIRST,
+    "## 결과 (반드시 작성)",
+    "`.orch/REVIEW.json`에 아래 JSON만 쓴다:",
+    '{"verdict":"PASS"|"FAIL","summary":"판정 근거 2~4줄","findings":[{"path":"src/x.mjs","line":12,"body":"무엇이 왜 문제이고 기대 동작은 무엇인지"}]}',
+    "- FAIL이면 findings에 고쳐야 할 항목을 1개 이상 구체적으로 적는다. PASS면 findings는 빈 배열.",
+  ].join("\n\n");
+}
+
+export function claudeReviewComment({ sha, verdict, summary, findings, runUrl, tools = "", reviewer = "claude", limitUntil = null }) {
+  const head = verdict === "PASS" ? "✅ PASS" : verdict === "FAIL" ? "❌ FAIL" : "⚠️ ERROR";
+  const list = (findings ?? []).map((f, i) => `${i + 1}. \`${f.path}${f.line ? `:${f.line}` : ""}\` — ${f.body}`);
+  const codex = reviewer === "codex";
+  return [
+    claudeReviewMarker({ commit_sha: sha, verdict, summary, findings, ...(codex ? { reviewer: "codex" } : {}), ...(codex && limitUntil ? { limit_until: limitUntil } : {}) }),
+    codex ? `### Codex 검수 (Actions에서 직접 실행): ${head}` : `### Claude 대체 검수 (Opus, 독립 세션): ${head}`,
+    codex ? `커밋 \`${sha.slice(0, 7)}\` · 오케스트레이터가 Codex를 직접 불러 검수했습니다.` : `커밋 \`${sha.slice(0, 7)}\` · Codex 리뷰를 사용할 수 없어 대신 수행했습니다.`,
+    "",
+    summary || "",
+    codex && limitUntil ? `\nCodex 사용량 한도: ${kst(limitUntil)}에 풀립니다. 그때까지 이 저장소의 검수는 Claude(Opus)가 합니다.` : "",
+    list.length ? `\n**지적 사항**\n${list.join("\n")}` : "",
+    "",
+    ...(tools ? ["### 도구 사용 (자동 기록)", tools, ""] : []),
+    `[실행 로그](${runUrl})`,
+  ].join("\n");
+}
+
+// ---------------------------------------------------------------- final PR sync (final-sync.yml)
+
+const SYNC_RE = /<!-- orch-final-sync:v1 (\{[^<>\n]*\}) -->/;
+const ACTIONS_BOT_ID = 41898282;
+
+export function finalSyncMarker(r) {
+  return `<!-- orch-final-sync:v1 ${JSON.stringify(r).replace(/</g, "\\u003c").replace(/>/g, "\\u003e")} -->`;
+}
+
+/** Latest final-sync result for this head, written by the Actions bot only. */
+export function finalSyncResult(comments, head) {
+  let found = null;
+  for (const c of comments ?? []) {
+    if (c?.user?.id !== ACTIONS_BOT_ID || c?.user?.type !== "Bot") continue;
+    const m = SYNC_RE.exec(c.body ?? "");
+    if (!m) continue;
+    try { const j = JSON.parse(m[1]); if (j.head === head) found = j; } catch { /* ignore */ }
+  }
+  return found;
+}
+
+/** Files whose conflicts final-sync may resolve on its own. Anything else needs a person. */
+export const AUTO_RESOLVE_FILES = ["src/lib/patchnotes.ts"];
+
+/** 2.81.0: Markdown files go through resolveMarkdownAdds (both sides only added text at the same place). */
+export const isMarkdownFile = (f) => /\.md$/i.test(String(f ?? ""));
+
+/** Pick the resolver for one conflicted file, or null when final-sync must leave it to the AI. */
+export function autoResolver(f) {
+  if (AUTO_RESOLVE_FILES.includes(f)) return resolvePatchNotes;
+  if (isMarkdownFile(f)) return resolveMarkdownAdds;
+  return null;
+}
+
+/**
+ * 2.81.0: Markdown conflicts where both sides only ADDED text at the same spot (diff3 base section empty):
+ * keep ours, then theirs. Needs diff3 markers (git -c merge.conflictStyle=diff3). Any hunk with a non-empty base
+ * (a line one side changed or deleted), a missing base section, or an unterminated hunk → null (the AI decides).
+ * Quant 2026-12-11: 2 of 4 final conflicts (#471, #473) were this shape and waited ~10 min for an AI run.
+ */
+export function resolveMarkdownAdds(text) {
+  const lines = String(text ?? "").split("\n");
+  const out = [];
+  let hunks = 0;
+  for (let i = 0; i < lines.length; i++) {
+    if (!lines[i].startsWith("<<<<<<< ")) {
+      if (/^(?:=======|\|\|\|\|\|\|\| |>>>>>>> )/.test(lines[i])) return null;   // stray marker
+      out.push(lines[i]);
+      continue;
+    }
+    const ours = [], base = [], theirs = [];
+    let side = ours, sawBase = false, sawSplit = false;
+    for (i++; i < lines.length && !lines[i].startsWith(">>>>>>> "); i++) {
+      if (lines[i].startsWith("<<<<<<< ")) return null;
+      if (lines[i].startsWith("||||||| ") && side === ours) { side = base; sawBase = true; continue; }
+      if (lines[i] === "=======" && !sawSplit && sawBase) { side = theirs; sawSplit = true; continue; }
+      side.push(lines[i]);
+    }
+    if (i >= lines.length || !sawBase || !sawSplit) return null;
+    if (base.some((l) => l.trim())) return null;
+    hunks++;
+    out.push(...ours, ...theirs);
+  }
+  return hunks ? out.join("\n") : null;
+}
+
+/**
+ * Resolve git conflict markers in the patch-notes file: keep both sides' entries, newest version first.
+ * Returns null when it is not safe (same version on both sides, or markers outside entry lines).
+ */
+export function resolvePatchNotes(text) {
+  const lines = text.split("\n");
+  const out = [];
+  const isEntry = (l) => /^\s*\{ version: "\d+\.\d+\.\d+"/.test(l);
+  for (let i = 0; i < lines.length; i++) {
+    if (!lines[i].startsWith("<<<<<<< ")) { out.push(lines[i]); continue; }
+    const ours = [], theirs = [], base = [];
+    let side = ours;
+    for (i++; i < lines.length && !lines[i].startsWith(">>>>>>> "); i++) {
+      if (lines[i].startsWith("=======")) { side = theirs; continue; }
+      // 2.81.0: final-sync merges with diff3 markers; the base section is ignored, as with the default style.
+      if (lines[i].startsWith("||||||| ")) { if (side !== ours) return null; side = base; continue; }
+      side.push(lines[i]);
+    }
+    if (i >= lines.length) return null;
+    const both = [...ours, ...theirs];
+    if (!both.every((l) => isEntry(l) || !l.trim())) return null;
+    out.push(...both.filter((l) => l.trim()));
+  }
+  const idx = out.map((l, i) => (isEntry(l) ? i : -1)).filter((i) => i >= 0);
+  const ver = (l) => /version: "(\d+)\.(\d+)\.(\d+)"/.exec(l).slice(1).map(Number);
+  // Same entry on both sides that differs only by the PM-filled `pr: N` → keep the one with the PR number.
+  const withoutPr = (l) => l.replace(/ pr: \d+,/, "");
+  const byVer = new Map();
+  for (const i of idx) {
+    const k = ver(out[i]).join(".");
+    const prev = byVer.get(k);
+    if (prev === undefined) { byVer.set(k, i); continue; }
+    if (withoutPr(out[prev]) !== withoutPr(out[i])) return null;   // same version, different content: a person decides
+    const keep = / pr: \d+,/.test(out[i]) ? i : prev;
+    out[keep === i ? prev : i] = null;
+    byVer.set(k, keep);
+  }
+  for (let i = out.length - 1; i >= 0; i--) if (out[i] === null) out.splice(i, 1);
+  const idx2 = out.map((l, i) => (isEntry(l) ? i : -1)).filter((i) => i >= 0);
+  idx.length = 0; idx.push(...idx2);
+  const entries = idx.map((i) => out[i]);
+  entries.sort((a, b) => { const x = ver(a), y = ver(b); return y[0] - x[0] || y[1] - x[1] || y[2] - x[2]; });
+  idx.forEach((i, k) => { out[i] = entries[k]; });
+  return out.join("\n");
+}
+
+// 2.48.0: Codex 로그인 열쇠는 값을 넘기지 않고 "있다/없다"(ORCH_HAS_CODEX_KEY=yes|no)만 넘긴다.
+// 실제 값은 로그인 파일을 여는 단계(openssl)에만 들어간다. 옛 방식(값 자체)도 읽는다.
+export function hasCodexKey(env) {
+  if (env.ORCH_HAS_CODEX_KEY === "yes" || env.ORCH_HAS_CODEX_KEY === "no") return env.ORCH_HAS_CODEX_KEY === "yes";
+  return Boolean(env.CODEX_AUTH_KEY);
+}
