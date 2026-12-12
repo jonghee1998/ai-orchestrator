@@ -9,11 +9,10 @@
 import fs from "node:fs";
 import { pathToFileURL } from "node:url";
 import { client } from "./github.mjs";
-import { CODEX_BOT } from "./core.mjs";
+import { CODEX_BOT, isCodexLimitNotice } from "./core.mjs";
 
 export const USAGE_LABEL = "orch:usage";
 const MARK_RE = /<!-- orch-usage:v1 ([\s\S]*?) -->/;
-const LIMIT_RE = /usage limits?/i;
 
 // rate_limit_event utilization is a 0–1 fraction (same as the anthropic-ratelimit-unified-* headers).
 const pct = (v) => (typeof v === "number" && Number.isFinite(v) && v >= 0 ? Math.round(v * 1000) / 10 : null);
@@ -50,7 +49,8 @@ export function codexQuota(read, prev, nowIso, note) {
 export function codexFromComments(comments, nowMs = Date.now()) {
   const mine = (comments ?? []).filter((c) => c?.user?.login === CODEX_BOT.login && c?.user?.id === CODEX_BOT.id);
   const at = (c) => c.updated_at ?? c.created_at ?? null;
-  const limits = mine.filter((c) => LIMIT_RE.test(c.body ?? "")).map(at).filter(Boolean).sort();
+  const limits = mine.filter((c) => isCodexLimitNotice(c.body))   // 2.95.5: 검수 판정과 같은 판정(전엔 "usage limits" 아무 글이나)
+   .map(at).filter(Boolean).sort();
   const reviews = mine.filter((c) => /"status":"completed"/.test(c.body ?? "")).map(at).filter(Boolean).sort();
   const lastLimitAt = limits.at(-1) ?? null;
   const lastReviewAt = reviews.at(-1) ?? null;
