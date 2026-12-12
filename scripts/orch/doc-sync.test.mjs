@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { globRe, impactViolations, envNames, documentedEnv, envViolations, ENGINE_ENV, exampleEnv, EXAMPLE_ENV_RE } from "./doc-sync.mjs";
+import { globRe, impactViolations, ARCH_DOC, envNames, documentedEnv, envViolations, ENGINE_ENV, exampleEnv, EXAMPLE_ENV_RE } from "./doc-sync.mjs";
 
 test("globRe: ** 와 * 구분", () => {
   assert.ok(globRe("scripts/orch/**").test("scripts/orch/core.mjs"));
@@ -154,4 +154,18 @@ test("envViolations(엔진 2.35.0): 엔진이 읽는 이름·기본값은 '안 �
   assert.deepEqual([...exampleEnv("A=1\n  # B_C = x\nlower=1\n# 설명 D\n")].sort(), ["A", "B_C"]);
   assert.ok(EXAMPLE_ENV_RE.test(".env.example") && EXAMPLE_ENV_RE.test("web/.env.local.example") && EXAMPLE_ENV_RE.test(".dev.vars.example"));
   assert.ok(!EXAMPLE_ENV_RE.test(".env") && !EXAMPLE_ENV_RE.test(".env.local") && !EXAMPLE_ENV_RE.test("docs/env.md"));
+});
+
+test("영향 규칙 2.90.1: must에 구조 그림이 있으면 다른 문서만 바꿔서는 통과 안 함", () => {
+  const rules = [{ id: "DB 구조", when: ["db/migrations/**"], must: [ARCH_DOC, "docs/PM_HANDOFF.md"], why: "DB" }];
+  const v = impactViolations(["db/migrations/3.sql", "docs/PM_HANDOFF.md"], rules);
+  assert.equal(v.length, 1);
+  assert.equal(v[0].arch, true);
+  assert.deepEqual(v[0].must, [ARCH_DOC]);
+  assert.deepEqual(impactViolations(["db/migrations/3.sql", "docs/PM_HANDOFF.md", ARCH_DOC], rules), []);
+  assert.deepEqual(impactViolations(["db/migrations/3.sql", ARCH_DOC], rules), []);
+  assert.deepEqual(impactViolations(["db/migrations/3.sql", "docs/PM_HANDOFF.md"], rules, new Set(["db/migrations/3.sql"])), [], "Arch-Impact 면제");
+  assert.equal(impactViolations(["db/migrations/3.sql", "db/migrations/4.sql", "docs/PM_HANDOFF.md"], rules, new Set(["db/migrations/3.sql"]))[0].hit.join(), "db/migrations/4.sql", "면제는 그 파일만");
+  // 구조 그림이 must에 없는 규칙은 그대로 하나만 바뀌면 통과
+  assert.deepEqual(impactViolations(["scripts/orch/core.mjs", "docs/ORCH_MANUAL.md"], RULES), []);
 });
