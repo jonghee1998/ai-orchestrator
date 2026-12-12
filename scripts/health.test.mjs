@@ -124,7 +124,7 @@ test("publish: opens one [health] issue when not green, comments to the owner on
   assert.deepEqual(await publish(g1, "o/h", red, NOW, () => {}), { level: "red", kind: "red", number: 77 });
   assert.ok(g1.calls.some(([m, p, b]) => m === "POST" && p === "/repos/o/h/issues" && b.labels[0] === HEALTH_LABEL));
   assert.ok(g1.calls.some(([m, p, b]) => m === "POST" && p === "/repos/o/h/issues/77/comments" && b.body.startsWith("@o ")));
-  // 2.88.3: POST 본문은 '아직 못 알림' 상태라, 알림 완료 상태는 댓글 뒤 마지막 PATCH 본문에서 읽는다.
+  // 2.89.1: POST 본문은 '아직 못 알림' 상태라, 알림 완료 상태는 댓글 뒤 마지막 PATCH 본문에서 읽는다.
   const body = g1.calls.filter(([m, p]) => m === "PATCH" && p === "/repos/o/h/issues/77").at(-1)[2].body;
   // 같은 날 다시: 본문만 고치고 알림 없음
   const g2 = fakeGh({ "/repos/o/h/issues": [{ number: 77, state: "open", body }] });
@@ -311,8 +311,8 @@ test("quiet hours (2.71.0): no mention 23:00–07:59 KST; a red held overnight i
   assert.deepEqual(readState(g.calls.find(([m, p]) => m === "POST" && p === "/repos/o/h/issues")[2].body), { level: "red", notifiedDay: null, told: false });
 });
 
-// 2.88.3: 댓글이 성공한 뒤에만 알림 완료 상태를 저장한다.
-test("publish (2.88.3): comment failure keeps 'not told' state so the next check re-notifies; recovery retry survives quiet hours", async () => {
+// 2.89.1: 댓글이 성공한 뒤에만 알림 완료 상태를 저장한다.
+test("publish (2.89.1): comment failure keeps 'not told' state so the next check re-notifies; recovery retry survives quiet hours", async () => {
   const kst = (d, h, m = 0) => Date.parse(`2026-12-${d}T${String(h).padStart(2, "0")}:${String(m).padStart(2, "0")}:00+09:00`);
   const red = [judgeRepo({ repo: "o/q", patrol: 1 })], green = [judgeRepo({ repo: "o/q", patrol: 72 })];
   const yellow = [judgeRepo({ repo: "o/q", patrol: 72, fails: [{ name: "ci.yml", count: 3 }] })];
@@ -541,6 +541,43 @@ test("denied boundary (2.88.1): 9 → info/green, 10 and 11 → yellow '하루 1
   for (const r of [r9, r10, r11]) assert.doesNotMatch(r.items[0].text, /번 넘음/);
 });
 
+test("denied limit: step PR line keeps only top 8 kinds and 900 chars, so deniedCount can undercount; composite Bash label counts as one kind", async () => {
+  const { deniedCount } = await import("./health.mjs");
+  const { deniedCalls, formatTools } = await import("./orch/tools.mjs");
+  const make = (denied, skills = []) => formatTools({ counts: { Bash: 1 }, skills, agents: [], verify: [], denied });
+  // A: 서로 다른 10종 → 줄에는 상위 8종만
+  const tenKinds = deniedCalls(Array.from({ length: 10 }, (_, i) => ({ tool_name: `Tool${i}` })));
+  assert.equal(tenKinds.length, 10);
+  const a = deniedCount([make(tenKinds)]);
+  assert.equal(a.total, 8, "실제 10 → 기록 8");
+  assert.equal(a.top.length, 8);
+  // B: 같은 종류 반복은 빠지지 않음
+  const mon = deniedCalls(Array.from({ length: 10 }, () => ({ tool_name: "Monitor" })));
+  assert.deepEqual(mon, ["Monitor×10"]);
+  assert.deepEqual(deniedCount([make(mon)]), { total: 10, top: [["Monitor", 10]] });
+  // C: 엔진 2.94.0 복합 표시는 한 종류
+  assert.deepEqual(deniedCount([make(["Bash(mkdir&&cat[>파일,밖 경로])×3"])]), { total: 3, top: [["Bash(mkdir&&cat[>파일,밖 경로])", 3]] });
+  // D: 빈 입력
+  assert.deepEqual(deniedCalls([]), []);
+  const d = make([]);
+  assert.ok(!d.includes("권한에 막힌 호출"));
+  assert.equal(deniedCount([d]).total, 0);
+  // E: 3종(8종 한계와 무관)이어도 앞 칸이 길면 900자에서 잘려 뒤쪽 항목이 빠짐
+  const base = make([], ["x".repeat(0)]).length;
+  const head = " | 권한에 막힌 호출: ".length;
+  const n = 900 - base - head - ("`Tool0`".length + ", ".length + 3);
+  const e = make(["Tool0", "Tool1", "Tool2"], ["x".repeat(n)]);
+  assert.equal(e.length, 900);
+  assert.ok(e.includes("`Tool0`"));
+  assert.ok(!e.includes("`Tool1`"));
+  assert.equal(deniedCount([e]).total, 1, "실제 3 → 기록 1");
+  // E2: 앞 칸이 너무 길면 막힌 호출 칸이 통째로 사라짐
+  const e2 = make(["Tool0"], ["x".repeat(1000)]);
+  assert.equal(e2.length, 900);
+  assert.ok(!e2.includes("권한에 막힌 호출"));
+  assert.equal(deniedCount([e2]).total, 0);
+});
+
 test("checkRepo (2.88.2): a failed denied/earlier read still compares engine callers; the failure is only a read-failure line, never '0 denied'", async () => {
   const callers = { "orchestrator.yml": "on:\n  repository_dispatch:\n" };
   const b64 = (t) => ({ content: Buffer.from(t).toString("base64") });
@@ -654,7 +691,7 @@ test("safeReason (2.88.3): allowlist only — status, known network code or '오
   assert.match(src, /main\(\)\.catch\(\(e\) => process\.exit\(reportFatal\(e\)\)\)/);
 });
 
-test("publish (2.88.3): comment failure logs once (no duplicate at top level), rethrows the original error, and no output carries address/auth", async () => {
+test("publish (2.89.1): comment failure logs once (no duplicate at top level), rethrows the original error, and no output carries address/auth", async () => {
   const { reportFatal } = await import("./health.mjs");
   const red = [{ repo: "o/q", level: "red", items: [{ level: "red", text: "x" }] }];
   const now = Date.parse("2026-12-13T10:00:00+09:00");
