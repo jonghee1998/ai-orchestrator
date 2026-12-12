@@ -1794,6 +1794,33 @@ test("2.93.2 step PR: a Claude PASS waits for a running Codex app review at most
   closeOthers();
 });
 
+test("2.93.2 step PR: the Codex app's 👀 alone (no in-progress marker yet) holds a Claude PASS and a direct Codex PASS until the reaction goes (PR #585 review)", async () => {
+  const h = (c) => c.repeat(20);
+  closeOthers();
+  for (const [sha, route] of [[h("c7"), "claude"], [h("c8"), "codex"]]) {
+    const issue = db.newIssue(plan(1));
+    const n = issue.number;
+    await fire("issues", { action: "labeled", label: { name: "orch:go" }, sender: { login: "o" }, issue });
+    db.refs[C.stepBranch(n, 1)] = sha;
+    await publish(n, "implement", 1);
+    const pr = state(n).pr;
+    ciPass(sha);
+    (db.reactions ??= {})[pr] = [{ user: CODEX, content: "eyes", created_at: new Date(Date.now() - 60000).toISOString() }];
+    if (route === "claude") {
+      await codexDirectSays(pr, sha, "ERROR");
+      await claudeReviewSays(pr, sha, "PASS");
+    } else {
+      await codexDirectSays(pr, sha, "PASS");
+    }
+    assert.ok(!db.issues[pr].merged_at, `${route} PASS waits while the app shows 👀`);
+    db.reactions[pr] = [];
+    if (route === "claude") await claudeReviewSays(pr, sha, "PASS");
+    else await codexDirectSays(pr, sha, "PASS");
+    assert.ok(db.issues[pr].merged_at, `${route} PASS merges once the 👀 is gone`);
+    closeOthers();
+  }
+});
+
 test("2.93.2 step PR: a direct Codex PASS waits while the Codex app is still reviewing the same head; the app's finding then sends it to a fix round", async () => {
   const h = (c) => c.repeat(20);
   closeOthers();

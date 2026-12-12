@@ -783,7 +783,7 @@ async function evaluatePR(prNumber, { reviewRunFailed = false, reviewRunAt = nul
     // 2.93.2: 직접 Codex가 PASS를 먼저 냈어도 Codex 앱 검수가 이 head에서 도는 중이면 그 판정을 잠깐(상한) 기다린다 —
     // 앱 지적이 나중에 오면 아래 갈래(앱 FAIL)가 수정 라운드로 보낸다. 최종 PR #222와 같은 경쟁을 스텝 PR에서도 막는다.
     if (dv.result === "pass") {
-      const app = C.codexAppRunning({ comments, head });
+      const app = C.codexAppRunning({ comments, head, reactions: await prReactions(pr.number) });
       if (app.wait) {
         log(`PR #${pr.number}: direct Codex passed ${head.slice(0, 7)}; waiting for the running Codex app review (${app.why}, since ${app.since})`);
         return { run, pr, codex: dv, fallback: false };
@@ -852,7 +852,7 @@ async function evaluatePR(prNumber, { reviewRunFailed = false, reviewRunAt = nul
         log(`PR #${pr.number}: Claude passed ${pr.head.sha.slice(0, 7)} but the Codex app left unresolved findings on it -> fix round`);
         review = { ...codex, source: "codex" };
       } else {
-        const app = C.codexAppRunning({ comments, head: pr.head.sha });
+        const app = C.codexAppRunning({ comments, head: pr.head.sha, reactions: await prReactions(pr.number) });
         if (app.wait) {
           log(`PR #${pr.number}: Claude passed ${pr.head.sha.slice(0, 7)}; waiting for the running Codex app review (${app.why}, since ${app.since})`);
           return { run, pr, codex, fallback: true };
@@ -1169,9 +1169,14 @@ async function evaluateFinal(pr, n, opts = {}) {
   await finishRun(run, `🏁 최종 PR #${pr.number}을 main에 자동 반영했습니다 (${how}). 완료!`);
 }
 
+/** 2.93.2: PR에 달린 반응(앱은 검수 중에만 👀를 단다). 읽기가 실패하면 반응 없음으로 본다(진행을 막지 않음). */
+async function prReactions(n) {
+  return ro().all(`/issues/${n}/reactions`).catch((e) => (log(`PR #${n}: reactions read failed: ${e.message}`), []));
+}
+
 /** 2.93.2: 최종 PR의 Codex 앱 검수가 도는 중인지(core.codexAppRunning). 읽기가 실패하면 그 신호는 없는 것으로 본다(반영을 막지 않음). */
 async function finalAppRunning(pr, comments, st) {
-  const reactions = await ro().all(`/issues/${pr.number}/reactions`).catch((e) => (log(`final PR #${pr.number}: reactions read failed: ${e.message}`), []));
+  const reactions = await prReactions(pr.number);
   // 앱이 이 PR에 아직 아무것도 안 남겼고 PR이 막 열렸을 때만, 이 run의 마지막 스텝 PR을 앱이 검수했는지 본다(GET 1번).
   const fresh = R.minutesSince(pr.created_at) < R.TIMERS.codexAppWaitMin && !comments.some((c) => C.isTrustedCodex(c.user));
   const lastStepPr = Object.values(st?.passed ?? {}).filter(Number.isFinite).at(-1);
