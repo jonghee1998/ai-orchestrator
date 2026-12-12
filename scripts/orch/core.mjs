@@ -819,6 +819,12 @@ export const IMPL_SHELL_ONE = "- 셸 명령은 한 번에 하나만 실행한다
  */
 export const FIX_CLASS = "- 지적이 반례(이런 입력·경우에서 틀린다)를 들었으면 그 반례 하나만 막지 않는다. 같은 종류의 경우(비슷한 입력 모양·위치·조합)를 스스로 더 떠올려 함께 고치고 테스트에 넣는다. 다음 검수가 같은 종류의 다른 반례로 다시 FAIL하지 않게 하는 게 목표다.";
 export const REVIEW_ALL = "- 문제를 하나 찾았다고 멈추지 않는다. 확인할 수 있는 문제를 모두 findings에 적는다. 반례를 찾았으면 같은 종류의 다른 반례도 몇 개 더 시험해 함께 적는다(한 회차에 하나씩 나오면 수정 회차만 늘어난다).";
+/**
+ * 2.93.3: 스텝 task가 정한 검사 범위를 검수자가 지킨다. 퀀트 #489 Step 2(공개 로그 검사)는 "본문을 찍는 줄을 모두 잡아라"라
+ * 검수자가 회차마다 새 셸 반례(FD 복제·mapfile·dd·sed w …)를 찾았고, PM 자동 재개는 지시를 덧붙이기만 해 4번 떨어지고 6시간 멈췄다.
+ * task에 '범위 밖'으로 적힌 모양은 FAIL 사유가 아니다. 재발 방지: core.test(세 검수 프롬프트에 포함), pm-unblock.test(범위 좁히기 지시).
+ */
+export const REVIEW_SCOPE = "- 스텝 task가 검사 범위를 정했으면(\"범위 밖\"·\"검사 범위\" 목록) 그 범위 밖 모양은 지적하지 않는다. 범위 안의 누락·오탐과 완료 기준만 FAIL 사유다. 범위 밖 모양을 찾았으면 FAIL 없이 summary에 한 줄로만 적는다.";
 
 /**
  * 2.92.0: 끝내기 전 검수자 눈으로 한 번. 스텝 PR 첫 검수 FAIL의 큰 몫이 '테스트가 기준을 실제로 검증하지 않음'(14)·'같은 종류 재지적'(14)·
@@ -1311,6 +1317,7 @@ export function reviewPrompt(plan, stepId, baseRef, { reviewer = "claude", previ
     "- 완료 기준을 하나씩 실제 코드와 테스트로 확인한다. 테스트가 기준을 실제로 검증하는지도 본다.",
     "- 버그, 엣지 케이스 누락, 보안 문제, 스텝 범위 밖 변경을 찾는다. 스타일·취향만으로는 FAIL하지 않는다.",
     REVIEW_ALL,
+    REVIEW_SCOPE,
     "- `.orch/SUMMARY.md`는 커밋되지 않는다. 오케스트레이터가 그 내용을 커밋 메시지와 PR 본문으로 옮기므로 `git log -1 --format=%B`로 확인한다. 파일이 없다는 이유로 FAIL하지 않는다. 브라우저 화면 검사처럼 이 환경에서 못 돌리는 검사는 'CI 결과로 확인'이라고 적혀 있으면 PR의 CI 체크 결과를 기준으로 본다.",
     TOOL_RULE_REVIEW,
     ...reviewResult(reviewer),
@@ -1335,6 +1342,7 @@ export function recheckPrompt(plan, stepIds, baseRef, { finalReview = null } = {
     REVIEW_TESTS,
     "- 완료 기준을 실제 코드와 테스트로 하나씩 확인한다. 버그, 엣지 케이스 누락, 보안 문제, 범위 밖 변경을 찾는다. 스타일만으로는 FAIL하지 않는다.",
     REVIEW_ALL,
+    REVIEW_SCOPE,
     "- `.orch/SUMMARY.md`는 커밋되지 않는다. 오케스트레이터가 그 내용을 커밋 메시지와 PR 본문으로 옮기므로 `git log -1 --format=%B`로 확인한다. 파일이 없다는 이유로 FAIL하지 않는다. 브라우저 화면 검사처럼 이 환경에서 못 돌리는 검사는 'CI 결과로 확인'이라고 적혀 있으면 PR의 CI 체크 결과를 기준으로 본다.",
     ...REVIEW_FILE_FIRST,
     "## 결과 (반드시 작성)",
