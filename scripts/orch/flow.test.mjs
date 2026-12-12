@@ -1831,6 +1831,22 @@ test("2.93.2 no Codex login secret (ORCH_HAS_CODEX_KEY=no): the first review goe
       assert.equal(r[0].reviewer, want, `flag=${flag}`);
       if (flag === "no") assert.ok(db.comments[n].some((c) => /CODEX_AUTH_KEY.*Claude\(Opus\) 대체 검수/.test(c.body)));
     }
+    // Opus OFF: nobody else could review, so the Codex app's verdict still counts as before (PR #585 Codex finding: no hold).
+    closeOthers();
+    process.env.ORCH_HAS_CODEX_KEY = "no";
+    await withSwitches({ ORCH_OPUS: "off" }, async () => {
+      const issue = db.newIssue(plan(1));
+      const n = issue.number;
+      await fire("issues", { action: "labeled", label: { name: "orch:go" }, sender: { login: "o" }, issue });
+      db.refs[C.stepBranch(n, 1)] = h("d4");
+      await publish(n, "implement", 1);
+      const pr = state(n).pr;
+      ciPass(h("d4"));
+      assert.ok(!state(n).held, "not held: Codex (app) can still review");
+      await codexSays(pr, h("d4"), "completed", false, { direct: false });
+      await codexDirectSays(pr, h("d4"), "ERROR");
+      assert.ok(db.issues[pr].merged_at, "app PASS stands when the direct review cannot run and Opus is off");
+    });
   } finally {
     if (saved === undefined) delete process.env.ORCH_HAS_CODEX_KEY; else process.env.ORCH_HAS_CODEX_KEY = saved;
     closeOthers();

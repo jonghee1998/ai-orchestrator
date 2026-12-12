@@ -728,8 +728,11 @@ async function evaluatePR(prNumber, { reviewRunFailed = false, reviewRunAt = nul
   const stL = C.withRepoLimit(st, memo.until, Date.now(), memo.why);
   // 2.93.2: Codex 로그인 열쇠(Secret CODEX_AUTH_KEY)가 없다고 호출 파일이 알려 주면(ORCH_HAS_CODEX_KEY=no) 직접 Codex 검수는 반드시
   // 'Codex 로그인 없음'으로 끝난다 → 처음부터 Claude. 빈 값(예전 호출 파일 = 모름)은 지금처럼 Codex 먼저.
-  const noCodexKey = env.ORCH_HAS_CODEX_KEY === "no";
-  let route = C.reviewRoute(sw, st.codexFallbackFor === pr.head.sha || C.codexLimited(stL) || noCodexKey);
+  // 로그인 없음(열쇠 없음·로그인 없음 메모)은 Claude(Opus)가 대신 검수할 수 있을 때만 Codex를 건너뛴다. Opus가 꺼져 있으면 Codex 앱 판정이라도
+  // 쓰도록 전처럼 Codex 경로에 둔다(PR #585 Codex 지적: 아니면 검수할 AI가 없다며 앱 PASS·FAIL을 두고 멈춤).
+  const noCodexKey = env.ORCH_HAS_CODEX_KEY === "no" && sw.opus;
+  const limited = C.codexLimited(stL) && !(stL.codexLimitWhy === "login" && !sw.opus);
+  let route = C.reviewRoute(sw, st.codexFallbackFor === pr.head.sha || limited || noCodexKey);
   // Codex wrote this step: Claude reviews it when Claude is available (independent reviewer); while Claude is
   // usage-limited the Codex review app (a separate session) reviews it so the night does not stop.
   if (st.impl === "codex" && sw.opus && !C.claudeLimited(st)) route = "claude";
@@ -798,7 +801,7 @@ async function evaluatePR(prNumber, { reviewRunFailed = false, reviewRunAt = nul
   }
   if (route === "claude") {
     const why = st.impl === "codex" ? "Codex가 구현한 스텝이라 독립 검수를 위해" : st.codexFallbackFor === pr.head.sha ? "Codex 직접 검수가 판정을 내지 못해"
-      : C.codexLimited(stL) ? (stL.codexLimitWhy === "login" ? `Codex 로그인이 없어(${C.kst(stL.codexLimitedUntil)}까지 Codex를 건너뜀)라` : `Codex 사용량 한도(${C.kst(stL.codexLimitedUntil)}까지)라`)
+      : limited ? (stL.codexLimitWhy === "login" ? `Codex 로그인이 없어(${C.kst(stL.codexLimitedUntil)}까지 Codex를 건너뜀)라` : `Codex 사용량 한도(${C.kst(stL.codexLimitedUntil)}까지)라`)
       : sw.codex && noCodexKey ? "Codex 로그인 열쇠(Secret CODEX_AUTH_KEY)가 없어" : "Codex가 OFF라";
     const cr = claudeVerdictFor(st, comments, pr.head.sha);
     log(`PR #${pr.number}: codex=${sw.codex ? codex.result : "off"} -> claude review ${cr.result}`);
