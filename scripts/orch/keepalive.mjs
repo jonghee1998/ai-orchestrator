@@ -10,12 +10,17 @@ import { HUMAN_LABEL, humanBody, readNextState } from "./plan-next.mjs";
 export const TODO_KEY = "Codex 로그인 필요";
 export const todoLine = (repo) => `${TODO_KEY}: 저장된 로그인이 없거나 풀리지 않아요. https://github.com/${repo}/actions/workflows/codex-login.yml 에서 Run workflow로 다시 로그인하세요.`;
 
-/** 사람 할 일 본문을 고친다. need=true면 줄을 (없을 때만) 넣고, false면 체크 안 된 그 줄을 지운다. 바뀐 게 없으면 null. */
+/** 사람 할 일 본문을 고친다. need=true면 줄을 (없을 때만) 넣고, false면 체크 안 된 그 줄을 지운다. 바뀐 게 없으면 null.
+ *  2.92.2: 사람이 체크해 둔 줄(- [x])이 있으면 humanBody가 같은 글로 보고 새 줄을 안 넣었다 → 그 줄을 체크 안 된 줄로 되돌린다. */
 export function keepaliveBody(prev, { need, repo }) {
   const body = String(prev ?? "");
   const has = body.split("\n").some((l) => l.startsWith(`- [ ] ${TODO_KEY}`));
   if (need === has) return null;
-  if (need) return humanBody(body, { todos: [todoLine(repo)], state: readNextState(body) ?? {} });
+  if (need) {
+    const ticked = new RegExp(`^- \\[[xX]\\] ${TODO_KEY}`);
+    if (body.split("\n").some((l) => ticked.test(l))) return body.split("\n").map((l) => ticked.test(l) ? `- [ ] ${todoLine(repo)}` : l).join("\n");
+    return humanBody(body, { todos: [todoLine(repo)], state: readNextState(body) ?? {} });
+  }
   return body.split("\n").filter((l) => !l.startsWith(`- [ ] ${TODO_KEY}`)).join("\n");
 }
 

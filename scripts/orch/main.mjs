@@ -1719,13 +1719,17 @@ async function publish() {
   if ((st.mergeMain || st.ciFix) && (env.WORK_RESULT !== "success" || env.BLOCKED || env.CHANGED !== "true")) {
     const until = env.WORK_RESULT !== "success" ? env.LIMIT_UNTIL : null;
     const why = until && Date.parse(until) > Date.now() ? "Claude 사용량 한도" : env.BLOCKED ? `Claude 보고: ${C.oneLine(env.BLOCKED, 300)}` : env.WORK_RESULT !== "success" ? `작업 실행 ${env.WORK_RESULT}` : "새 커밋 없음";
+    // 2.92.2: 열쇠 거절(만료·취소)은 충돌·CI 탓이 아니다 → 사람 할 일에 새 열쇠 줄을 넣고 그대로 말한다(전에는 이 갈래가 먼저 끝나 줄도 안 생겼다).
+    const keyRejected = env.WORK_RESULT !== "success" && env.CLAUDE_AUTH === "failed" && !(until && Date.parse(until) > Date.now());
+    if (keyRejected) await noteClaudeAuth(gh(), REPO, true, log);
+    const keyWhy = `Claude가 로그인 열쇠(CLAUDE_CODE_OAUTH_TOKEN)를 거절했습니다(만료·취소). 사람 할 일의 '새 열쇠 넣기'를 한 뒤 orch:go를 다시 붙여 주세요.`;
     if (st.ciFix) {
       // 2.70.0: 최종 PR CI 자동 수정이 안 되면 최종 PR을 살린 채 'final' 중단(재개하면 다시 최종 PR 판단으로).
       await save(run, { status: "finalizing", ciFix: null, recheck: null, pr: null });
-      return block(stepView(await loadRun(n), step), `최종 PR CI 실패를 자동으로 고치지 못했습니다 (${why}). 원인을 고치고 orch:go를 다시 붙여 주세요.`, RUN_URL, "final");
+      return block(stepView(await loadRun(n), step), keyRejected ? `최종 PR CI 실패를 고치는 중 ${keyWhy}` : `최종 PR CI 실패를 자동으로 고치지 못했습니다 (${why}). 원인을 고치고 orch:go를 다시 붙여 주세요.`, RUN_URL, "final");
     }
     await save(run, { status: st.mergeFrom ?? "finalizing", mergeMain: null, mergeFiles: null, pr: st.finalPr ?? st.pr });
-    return block(stepView(await loadRun(n), step), `최종 PR이 main과 충돌해 자동 정리하지 못했습니다 (Claude 충돌 해결 실패 — ${why}). 충돌을 풀고 orch:go를 다시 붙여 주세요.`, RUN_URL, "final");
+    return block(stepView(await loadRun(n), step), keyRejected ? `최종 PR의 main 충돌을 푸는 중 ${keyWhy}` : `최종 PR이 main과 충돌해 자동 정리하지 못했습니다 (Claude 충돌 해결 실패 — ${why}). 충돌을 풀고 orch:go를 다시 붙여 주세요.`, RUN_URL, "final");
   }
   if (env.WORK_RESULT !== "success") {
     const until = env.LIMIT_UNTIL;
