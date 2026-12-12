@@ -224,7 +224,8 @@ GitHub 저장소 **Settings → Secrets and variables → Actions → Variables*
 ## 7. 구현 모델 선택
 
 1. 스텝의 `model` → 2. 계획의 `model` → 3. 자동
-   - 자동: 스텝 제목·내용에 DB·인증·로그인·비밀번호·결제·권한·보안·배포 관련 말이 있으면 **Opus**, 아니면 **Sonnet**
+   - 자동(엔진 2.89.0, `core.riskOf`): 스텝이 바꿀 파일(`paths`)이 **문서·테스트뿐이면 Sonnet**. 바꿀 파일에 DB·마이그레이션·인증·로그인·세션·결제·`.env`·`vercel.json`·`middleware`·워크플로가 있으면 **Opus**. 그 밖에는 **스텝 제목**에 그런 말(낱말 단위, `DEPLOY.md` 같은 파일 이름 제외)이 있으면 Opus, 아니면 Sonnet. 스텝 내용(task) 글은 보지 않습니다.
+   - 바꾼 이유: 2.88까지는 내용 글 어디든 'DB'·'token'·'권한'이 있으면 Opus여서, 12-11~12 프로젝트 구현 55건 중 39건이 Opus였고 대부분 문서·테스트만 고치는 일이었습니다(Opus 구현이 Claude 사용량의 약 58%). 위험하진 않지만 어려운 논리(동시 실행·캐시·알고리즘·통계 모델)는 계획 작성자가 스텝에 `"model":"opus"`를 적습니다.
 2. `"fable"`은 Claude Fable(`claude-fable-5-2`)로 실행합니다. 가설·분석·모델 설계처럼 깊게 생각할 스텝에 계획이 직접 지정할 때만 쓰고 자동 선택은 하지 않습니다. Fable이 과부하면 그 실행은 Opus로 넘어가고, `ORCH_FABLE`이 off면 처음부터 Opus이고, Opus도 꺼져 있으면 Sonnet, 셋 다 꺼져 있으면 대기입니다(4장).
 3. Sonnet으로 검수에 **2번** 떨어진 스텝은 다음 수정부터 Opus로 올립니다.
 4. ON/OFF 스위치가 마지막에 적용됩니다 (4장).
@@ -243,6 +244,8 @@ GitHub 저장소 **Settings → Secrets and variables → Actions → Variables*
 | `retro` | opus | 주간 회고 — 한 주의 기록을 종합해 개선안을 냄 |
 
 **토큰 기록(엔진 2.19.0):** Claude가 돈 모든 단계 뒤에 `tokens.mjs`가 입력·출력·캐시 읽기·캐시 쓰기 토큰과 턴 수, 걸린 시간을 실행 요약에 한 줄(`🔢 토큰(역할, 모델): …`)로 남기고, 로그에는 형식이 고정된 `[orch-tokens] {…}` 한 줄을 씁니다. 숫자만 담고 프롬프트·응답 내용은 담지 않습니다. 기록이 없거나 깨져도 실행은 멈추지 않습니다. 역할별 주간 합산은 아직 없습니다(개선 계획 6번 '달라진 점').
+
+**Claude 로그인 열쇠 거절(엔진 2.89.0):** 구현 실행 기록에 열쇠 만료·취소(`OAuth token has expired`, `authentication_error`, `Invalid API key` 등) 오류가 있으면 `limit.mjs`가 `auth=failed`를 내고, 엔진은 그 계획을 멈추면서 사람 할 일(orch:human)에 `Claude 로그인 열쇠 다시 넣기` 줄(`claude setup-token`으로 새 값 → Secret `CLAUDE_CODE_OAUTH_TOKEN`)을 넣습니다(`claude-auth.mjs`). 다음 Claude 구현이 성공하면 그 줄을 지웁니다. 열쇠는 1년짜리라 자주 생기지는 않지만, 전에는 '작업 실행 실패'만 남아 무엇을 할지 알 수 없었습니다.
 
 완공 보고서 "검사 결과" 표에 스텝별 구현 모델·**쓴 스킬과 보조 에이전트**·검수자·수정 횟수가 나옵니다. 스텝 PR 본문의 "도구 사용 (자동 기록)"에는 구현 Claude가 실제로 쓴 도구 횟수, 스킬(예: ECC `verification-loop`), 보조 에이전트(예: `build-error-resolver`), 돌린 검증 명령(typecheck/test/build)이 실행 기록에서 자동으로 뽑혀 남습니다. ECC 효과는 이 기록과 수정 횟수를 run별로 비교해서 봅니다.
 

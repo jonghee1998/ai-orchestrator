@@ -43,6 +43,7 @@ jobs:
       model: ${{ steps.prep.outputs.model }}
       impl: ${{ steps.prep.outputs.impl }}
       limit_until: ${{ steps.limit.outputs.until }}
+      auth: ${{ steps.limit.outputs.auth }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -331,6 +332,7 @@ jobs:
           TOOL_RULES: ${{ needs.work.outputs.tool_rules }}
           MODEL: ${{ needs.work.outputs.model }}
           LIMIT_UNTIL: ${{ needs.work.outputs.limit_until }}
+          CLAUDE_AUTH: ${{ needs.work.outputs.auth }}
           IMPL: ${{ needs.work.outputs.impl }}
           READ_TOKEN: ${{ github.token }}   # read runs and dispatch the next work / pm-unblock
           ORCH_SONNET: ${{ vars.ORCH_SONNET }}
