@@ -542,8 +542,7 @@ async function start(run, sender) {
       // 잠금 전에 읽은 run은 낡았을 수 있다: 같은 대기 run을 다른 run의 끝남·순찰·orch:go가 동시에 재개하려 할 수 있다
       // (서로 다른 concurrency 그룹). 잠금 안에서 다시 읽어, 그 사이 다른 실행이 이미 재개했으면(중단 라벨이 빠짐·상태가 바뀜) 그만둔다.
       const fresh = await loadRun(run.n);
-      const names = (fresh?.issue.labels ?? []).map((l) => l.name ?? l);
-      if (!fresh || fresh.issue.state !== "open" || fresh.state?.status !== "blocked" || !names.includes(C.LABELS.blocked) ||
+      if (!fresh || fresh.issue.state !== "open" || fresh.state?.status !== "blocked" || !C.hasLabel(fresh.issue, C.LABELS.blocked) ||
           (fresh.state?.updatedAt ?? null) !== (run.state?.updatedAt ?? null)) {
         log(`resume #${run.n}: skipped — already resumed or closed by another run`);
         return;
@@ -632,7 +631,7 @@ async function activeRuns(exclude) {
   const out = [];
   for (const label of [C.LABELS.run, C.LABELS.blocked]) {
     const list = await gh().all(`/issues?labels=${encodeURIComponent(label)}&state=open`);
-    for (const i of list) if (!i.pull_request && i.number !== exclude && !C.isParked(i) && !isWaiting(i) && !out.includes(i.number)) out.push(i.number);
+    for (const i of list) if (i.number !== exclude && C.blocksOtherRuns(i) && !out.includes(i.number)) out.push(i.number);   // 2.95.5: 판정은 core 한 곳
   }
   return out;
 }
@@ -644,8 +643,6 @@ async function deferStart(run, busy, verb = "시작") {
     : `⏸ 다른 계획이 막 시작되는 중이라 잠시 기다립니다. 순찰 때 다시 ${verb}을 시도합니다.`);
 }
 
-/** 차례를 기다리는(orch:wait) run — 재개를 기다리는 멈춘 run도 진행 중이 아니다(2.23.5). */
-const isWaiting = (i) => (i.labels ?? []).some((l) => (l.name ?? l) === C.LABELS.wait);
 
 async function freshStart(run) {
   const main = await gh().get("/git/ref/heads/main");
@@ -676,7 +673,7 @@ async function cancel(run, sender, why) {
   // 선행 계획을 기다리던(orch:wait, 진행 중인 run 상태 없음) 계획도 취소되게 한다(2.14.1 — 전에는 아무 일도 안 일어남).
   // 2.15.1: 취소 상태를 남기고 기다리던 다른 계획을 깨운다. 상태가 없으면 pendingDeps()가 이 계획을 계속 '안 끝남'으로 봐
   // after로 이 계획을 기다리던 계획이 영영 시작하지 않았다.
-  if (!liveState(st) && (run.issue.labels ?? []).some((l) => (l.name ?? l) === C.LABELS.wait)) {
+  if (!liveState(st) && C.isWaitingRun(run.issue)) {
     await save(run, { status: "cancelled", reason: why }, `🚫 취소: ${why} (선행 계획을 기다리던 중이라 시작하지 않았어요)`);
     await setLabels(run.n, [], [C.LABELS.wait, C.LABELS.go, C.LABELS.cancel]);
     await closeCancelledAutoPlan(run);
@@ -1222,7 +1219,7 @@ async function pendingDeps(after) {
     const r = await loadRun(d);
     if (!r || r.issue.state !== "open") continue;
     // 다시 orch:go를 받아 대기열(orch:wait)에 있는 계획은 저장된 상태가 취소·완료여도 아직 안 끝난 것으로 본다(2.15.1).
-    const queued = (r.issue.labels ?? []).some((l) => (l.name ?? l) === C.LABELS.wait);
+    const queued = C.isWaitingRun(r.issue);
     if (!queued && ["done", "cancelled"].includes(r.state?.status)) continue;
     open.push(d);
   }
@@ -1269,10 +1266,10 @@ async function ensureKeeper() {
 
 /** G7: 멈춘 자동 계획 다시 잇기(판단은 reconcile.stalePlan, 여기는 읽고 실행만). */
 async function stalePlans() {
-  const plans = (await gh().all("/issues?state=open")).filter((i) => !i.pull_request && String(i.title ?? "").startsWith("[plan]"));
+  const plans = (await gh().all("/issues?state=open")).filter(C.isPlanIssue);
   for (const issue of plans) {
     // 2.95.4: 2.95.3 전에 취소돼 열린 채 남은 자동 계획(예: 허브 #616)은 닫는다 — 2.95.3부터는 취소 때 바로 닫힘. 사람이 쓴 계획은 그대로 둠.
-    if (String(issue.body ?? "").includes(AUTO_PLAN_MARK) && C.isCancelled(issue)) {
+    if (String(issue.body ?? "").includes(AUTO_PLAN_MARK) && C.runState(issue) === "cancelled") {
       log(`patrol G7: #${issue.number} close — 취소된 자동 계획`);
       await gh().post(`/issues/${issue.number}/comments`, { body: `${R.STALE_PLAN_MARK}\n🧹 순찰(G7): 취소된 자동 계획이라 닫습니다(다시 하려면 다시 열고 \`orch:go\`).` }).catch((e) => log(`G7 comment failed: ${e.message}`));
       await gh().patch(`/issues/${issue.number}`, { state: "closed", state_reason: "not_planned" }).catch((e) => log(`G7 close failed: ${e.message}`));
@@ -1344,7 +1341,7 @@ async function watchdog() {
   }
   // 저장소 규칙(G1·G2): 끝남 이벤트를 놓쳤거나 막힌 run이 사람 판단 대기(isParked)로 넘어가면 기다리던 계획을 시작하고,
   // 그래도 할 일이 없으면 plan-next가 다음 계획을 정한다(놓친 디스패치·쉬는 시간 끝).
-  const active = issues.some((i) => !i.pull_request && !C.isParked(i) && !isWaiting(i));
+  const active = issues.some((i) => C.blocksOtherRuns(i));   // 2.95.5: 판정은 core 한 곳(취소된 run은 진행 중이 아님)
   const pmPrs = (await gh().all(`/issues?labels=${encodeURIComponent("orch:pm")}&state=open`)).filter((i) => i.pull_request).length;
   const alerts = (await gh().get(`/issues?labels=${encodeURIComponent(ALERT_LABEL)}&state=open&per_page=10`).catch(() => [])).filter((i) => !i.pull_request);
   for (const a of R.reconcileRepo({ auto: SW().auto, active, pmPrs, hasToken: !!env.BOT_PAT, hub: REPO === HUB && !SW().paused, gated: !!C.gateReason(SW()), alertOpen: alerts.length > 0 })) {
@@ -1352,7 +1349,7 @@ async function watchdog() {
     if (a.act === "startWaiting") await startWaiting(null).catch((e) => log(`startWaiting failed: ${e.message}`));
     // G2: G1이 계획을 시작했으면 그 계획이 열린 [plan]이므로 plan-next를 부르지 않는다.
     // 2.95.4: 취소된 계획(소유자가 orch:cancel)도 다음 계획을 막지 않는다 — 2026-12-12 허브 #616이 취소 뒤에도 열려 있어 순찰이 plan-next를 안 부름.
-    if (a.act === "planNext" && !R.planOpen(await gh().all("/issues?state=open"), (i) => C.isParked(i) || C.isCancelled(i))) await dispatchNextPlan("순찰");
+    if (a.act === "planNext" && !R.planOpen(await gh().all("/issues?state=open"), (i) => C.blocksNextPlan(i))) await dispatchNextPlan("순찰");
     // G3: 예전 pm-merge 매시 cron 대신. pm-merge가 스스로 PR마다 판단한다(아무것도 할 게 없으면 그냥 끝남).
     if (a.act === "pmMerge") await ro().post("/actions/workflows/pm-merge.yml/dispatches", { ref: "main" }).catch((e) => log(`pm-merge dispatch failed: ${e.message}`));
     // G4 (2.23.2): 이 저장소 BOT_PAT의 쓰기 권한(틀린 본문 POST → 422/403)과 만료(14일 전). 문제면 orch:token Issue.

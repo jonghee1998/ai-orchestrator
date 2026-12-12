@@ -6,7 +6,8 @@
 // - Each step = one PR from orch/run-<n>-step-<k> into orch/run-<n>.
 // - Verdict = trusted Codex review-state on the exact PR head SHA + CI check runs.
 
-import { TIMERS, parkedSince, minutesSince, cancelledState } from "./reconcile.mjs";
+import { TIMERS, parkedSince, minutesSince, cancelledState, isPlanIssue } from "./reconcile.mjs";
+export { isPlanIssue };
 
 export const CODEX_BOT = Object.freeze({ login: "chatgpt-codex-connector[bot]", id: 199175422, type: "Bot" });
 
@@ -424,6 +425,40 @@ export function isCancelled(issue) {
   return cancelledState(issue?.body);
 }
 
+/** 2.95.5: Issue에 라벨이 있나(문자열·객체 라벨 둘 다). */
+export function hasLabel(issue, name) {
+  return (issue?.labels ?? []).some((l) => (typeof l === "string" ? l : l?.name) === name);
+}
+
+/** 2.95.5: 차례를 기다리는(orch:wait) run. */
+export const isWaitingRun = (issue) => hasLabel(issue, LABELS.wait);
+
+/**
+ * 2.95.5: run/계획 Issue의 상태 — 엔진의 '막나/안 막나' 판정은 모두 이것에서 나온다(다른 파일에서 라벨·상태를 따로 읽지 않음).
+ * 2026-12-12: 같은 '취소된 계획' 판정이 plan-next·순찰 G2·진행 중 run 세기 세 곳에 따로 있어 2.95.3·2.95.4로 한 곳씩 고쳤다.
+ * 순서가 뜻이다: 닫힘 → 취소(다시 시작 라벨 없음) → 사람 판단 대기(멈춘 지 오래) → 차례 기다림 → 막 멈춤 → 진행 중 → 시작 전.
+ * @returns "none"|"closed"|"cancelled"|"parked"|"waiting"|"blocked"|"running"|"idle"
+ */
+export function runState(issue, nowMs = Date.now()) {
+  if (!issue || issue.pull_request) return "none";
+  if (issue.state && issue.state !== "open") return "closed";
+  if (isCancelled(issue)) return "cancelled";
+  if (isParked(issue, nowMs)) return "parked";
+  if (isWaitingRun(issue)) return "waiting";
+  if (hasLabel(issue, LABELS.blocked)) return "blocked";
+  if (hasLabel(issue, LABELS.run)) return "running";
+  return "idle";
+}
+
+/** 2.95.5: 다른 run 시작을 막나 — 진행 중이거나 막 멈춘(사람 판단 대기 전) run. 취소·대기·사람 판단 대기는 안 막음. */
+export const blocksOtherRuns = (issue, nowMs = Date.now()) => ["running", "blocked"].includes(runState(issue, nowMs));
+
+/** 2.95.5: 다음 자동 계획을 막나 — 다른 run을 막는 run, 또는 시작 전·차례 기다리는 [plan]. 순찰 G2와 plan-next가 같이 쓴다. */
+export function blocksNextPlan(issue, nowMs = Date.now()) {
+  const st = runState(issue, nowMs);
+  return ["running", "blocked"].includes(st) || (isPlanIssue(issue) && ["idle", "waiting"].includes(st));
+}
+
 export function readState(body) {
   let found = null;
   for (const m of (body ?? "").matchAll(STATE_RE)) {
@@ -538,6 +573,8 @@ export function parseCodexState(body) {
  * @returns {{result: "none"|"pending"|"pass"|"fail"|"error", status?: string, url?: string}}
  */
 const CODEX_LIMIT_RE = /reached your Codex usage limits?|usage limits? for code reviews?/i;
+/** 2.95.5: Codex가 "사용 한도 다 씀"이라고 단 댓글인가 — 검수 판정(codexResult)과 사용량 표(usage)가 같은 판정을 쓴다. */
+export const isCodexLimitNotice = (body) => CODEX_LIMIT_RE.test(String(body ?? ""));
 
 export function codexVerdict(comments, headSha) {
   let best = null;
@@ -547,7 +584,7 @@ export function codexVerdict(comments, headSha) {
     const at = c.updated_at ?? c.created_at ?? "";
     const s = parseCodexState(c.body);
     if (!s) {
-      if (CODEX_LIMIT_RE.test(c.body ?? "") && (!limit || at > limit.at)) limit = { at, url: c.html_url };
+      if (isCodexLimitNotice(c.body) && (!limit || at > limit.at)) limit = { at, url: c.html_url };
       continue;
     }
     if (!best || at > best.at) best = { ...s, at, url: c.html_url };

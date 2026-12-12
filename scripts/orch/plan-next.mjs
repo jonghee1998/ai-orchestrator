@@ -30,18 +30,19 @@ const kstDay = (ms) => new Date(ms + 9 * 3600 * 1000).toISOString().slice(0, 10)
 export function gate({ auto, issues, human, mainSha, nowMs = Date.now(), dailyCap = DEFAULT_DAILY_CAP }) {
   if (!auto) return { skip: true, reason: "자동 모드 꺼짐" };
   const real = issues.filter((i) => !i.pull_request);
-  const labels = (i) => (i.labels ?? []).map((l) => (typeof l === "string" ? l : l.name));
-  // 2.95.3: 소유자가 취소한 run/계획(상태 cancelled)은 열려 있어도 다음 계획을 막지 않는다(허브 #616: 취소 뒤에도 blocked 라벨이 남아 막음).
-  const open = real.filter((i) => i.state === "open" && !C.isCancelled(i));
+  // 2.95.5: 막나/안 막나는 C.runState·C.blocksNextPlan 한 곳에서 — 여기는 이유 문구만 고른다(순찰 G2와 같은 판정).
+  const state = (i) => C.runState(i, nowMs);
+  const open = real.filter((i) => !["closed", "cancelled"].includes(state(i)));
   const alert = openAlert(open);   // 2.25.0: 같은 이유 반복 중단 알림 — 닫힐 때까지 새 계획을 쓰지 않는다
   if (alert) return { skip: true, reason: `같은 이유로 반복해서 멈춘 알림이 열려 있음 (#${alert.number}) — 원인을 고치고 닫으면 다시` };
-  const parked = open.filter((i) => C.isParked(i, nowMs));   // 사람 판단 대기 run([plan] Issue 자체)은 막지 않는다
-  const openPlan = open.find((i) => String(i.title ?? "").startsWith("[plan]") && !parked.includes(i));
-  if (openPlan && !labels(openPlan).some((l) => l === C.LABELS.run || l === C.LABELS.blocked)) return { skip: true, reason: `열린 계획이 있음 (#${openPlan.number})` };
-  const blocked = open.find((i) => labels(i).includes(C.LABELS.blocked) && !parked.includes(i));
-  if (blocked) return { skip: true, reason: `중단된 run 이 있음 (#${blocked.number}) — 자동 재개 시도 중(${C.PARK_AFTER_MIN}분)` };
-  const running = open.find((i) => labels(i).includes(C.LABELS.run) && !parked.includes(i));
-  if (running) return { skip: true, reason: `진행 중인 run 이 있음 (#${running.number})` };
+  const parked = open.filter((i) => state(i) === "parked");   // 사람 판단 대기 run은 막지 않고, 계획 AI에게 피하라고 알려 준다
+  const blocker = open.find((i) => C.blocksNextPlan(i, nowMs));
+  if (blocker) {
+    const st = state(blocker);
+    if (st === "blocked") return { skip: true, reason: `중단된 run 이 있음 (#${blocker.number}) — 자동 재개 시도 중(${C.PARK_AFTER_MIN}분)` };
+    if (st === "running") return { skip: true, reason: `진행 중인 run 이 있음 (#${blocker.number})` };
+    return { skip: true, reason: `열린 계획이 있음 (#${blocker.number})` };
+  }
   const today = kstDay(nowMs);
   const made = real.filter((i) => (i.body ?? "").includes(PLAN_MARK) && i.created_at && kstDay(Date.parse(i.created_at)) === today).length;
   if (made >= dailyCap) return { skip: true, reason: `오늘 자동 계획 ${made}개로 하루 상한(${dailyCap})에 닿음` };
