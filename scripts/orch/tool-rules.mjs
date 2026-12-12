@@ -8,12 +8,29 @@
 //   4) (2.61.0) 결과를 기다리지 않고 나중에 깨우기(ScheduleWakeup·CronCreate)로 넘김 — CI는 세션이 끝나면 다시 깨어나지 않으므로 검증 결과를 버린 것.
 //      백그라운드로 돌리고 결과를 읽지 않은 검증 명령은 1)에서 검증으로 세지 않는다(tools.mjs unread).
 // 실행 기록이 없으면(Codex 구현·기록 손상) 판단하지 않는다 — 기록이 없다는 이유로 막지 않는다.
+// (2.87.0) 경고(FAIL 아님): 화면 파일을 바꿨고 저장소에 Playwright가 있는데 화면을 한 번도 열지 않음(tools.mjs summary.screen === 0)
+//   → '## 화면 확인 경고 (자동 확인)'. 사용자 결정 2026-12-12 "지시만 넣기"(tool-guide.mjs screenLookLine)의 재발 방지.
+//   검수자를 FAIL시키지 않는다 — DB·로그인 때문에 못 여는 화면도 있어서, 막기보다 PR에 드러내 사람이·매일 점검이 본다.
 import fs from "node:fs";
 import { globRe } from "./doc-sync.mjs";
 import { summarizeTools } from "./tools.mjs";
-import { skillPathsOf, filesHitGlobs } from "./tool-guide.mjs";
+import { skillPathsOf, filesHitGlobs, pkgHasPlaywright } from "./tool-guide.mjs";
 
 export const RULES_HEADING = "## 도구 규칙 위반 (자동 확인)";
+export const SCREEN_HEADING = "## 화면 확인 경고 (자동 확인)";
+
+/** 2.87.0: 화면을 직접 열지 않은 화면 변경 → 경고 문장들(없으면 빈 배열). */
+export function screenWarnings({ summary, files, uiPaths, playwright }) {
+  if (!playwright || !summary || !Object.keys(summary.counts ?? {}).length) return [];
+  const res = (Array.isArray(uiPaths) ? uiPaths : []).filter((x) => typeof x === "string" && x).map(globRe);
+  const ui = res.length ? (files ?? []).filter((f) => f && res.some((r) => r.test(f))) : [];
+  if (!ui.length || (summary.screen ?? 0) > 0) return [];
+  return [`화면 파일(${ui.slice(0, 3).map((f) => `\`${f}\``).join(", ")}${ui.length > 3 ? ` 외 ${ui.length - 3}개` : ""})을 바꿨는데 화면을 한 번도 직접 열어 보지 않았습니다(Playwright 실행 0번). 다음 회차에는 바뀐 화면을 휴대폰 폭·넓은 폭에서 열어 스크린샷을 보고 확인하세요.`];
+}
+
+export function formatScreenWarnings(list) {
+  return list.length ? `${SCREEN_HEADING}\n${list.map((x) => `- ${x}`).join("\n")}` : "";
+}
 
 /** @returns {string[]} 위반 문장들(없으면 빈 배열) */
 export function toolRuleViolations({ summary, files, uiPaths, skillPaths = {}, installed = null }) {
@@ -60,7 +77,9 @@ export function toolRulesReport(startSha, { execFile, git }) {
     let impact = {};
     try { impact = JSON.parse(git("show", `${startSha}:docs/impact-map.json`) || "{}"); } catch { /* 없음 → 화면·스킬 경로 규칙 없음 */ }
     const installed = git("ls-tree", "--name-only", `${startSha}:.claude/skills`).split("\n").filter(Boolean);
-    return formatViolations(toolRuleViolations({ summary, files, uiPaths: impact.uiPaths ?? [], skillPaths: impact.skillPaths ?? {}, installed }));
+    const rules = formatViolations(toolRuleViolations({ summary, files, uiPaths: impact.uiPaths ?? [], skillPaths: impact.skillPaths ?? {}, installed }));
+    const screen = formatScreenWarnings(screenWarnings({ summary, files, uiPaths: impact.uiPaths ?? [], playwright: pkgHasPlaywright(git("show", `${startSha}:package.json`)) }));
+    return [rules, screen].filter(Boolean).join("\n\n");
   } catch (e) {
     console.error(`[tool-rules] 확인 못 함: ${e.message}`);
     return "";

@@ -90,6 +90,18 @@ jobs:
       - name: Install dependencies
         if: steps.prep.outputs.skip != 'true'
         run: if [ -f package-lock.json ]; then npm ci; fi
+      # 2.87.0: 화면 스텝이면 구현 AI가 화면을 직접 열어 볼 수 있게 브라우저를 깐다(사용자 결정 2026-12-12 "지시만 넣기", 플러그인 없이).
+      #         프로젝트 CI(ci.yml)와 같은 캐시 키라 대부분 내려받기 없이 끝난다. 실패해도 작업은 계속(화면 못 열면 경고만 남음).
+      - name: Playwright browser (screen check, cache)
+        if: steps.prep.outputs.skip != 'true' && steps.prep.outputs.screen == 'true'
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/ms-playwright
+          key: playwright-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('package-lock.json') }}
+      - name: Playwright browser (screen check)
+        if: steps.prep.outputs.skip != 'true' && steps.prep.outputs.screen == 'true'
+        continue-on-error: true
+        run: npx playwright install --with-deps chromium
       - name: Set up Python (repos with requirements.txt)
         if: steps.prep.outputs.skip != 'true' && hashFiles('requirements.txt') != ''
         uses: actions/setup-python@v5
