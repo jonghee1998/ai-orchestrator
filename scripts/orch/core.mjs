@@ -557,6 +557,50 @@ export function touchesProtected(files) {
 const BLOCKED_CMD_RE = /(?:^|[\s`'"(])((?:[A-Z][A-Z0-9_]*=\S*\s+)+(?:npm|npx|node|python3?|pytest)\b[^`'"\n]*|(?:env|bash\s+-c|sh\s+-c)\s+[^`'"\n]*)/;
 
 /**
+ * 2.76.0: 허용 목록(engine-claude-work.yml --allowedTools) 밖의 흔한 셸 명령. 지난 7일 계획 감사 138번 중 약 20번이
+ * `grep`·`git rev-parse`·`git merge-base` 같은 명령을 사람(감사 AI)이 찾아 한 회차를 썼다. 코드 표시(`…`) 안이나 done_when 맨 앞에
+ * 인자와 함께 나올 때만 잡는다(설명 속 "grep 대신" 같은 말은 둠).
+ */
+const OFFLIST_TOOLS = "grep|egrep|rg|sed|awk|find|wc|head|tail|jq|curl|wget|rm|mv|cp|touch|echo|test|diff|sort|uniq|xargs|chmod|pytest|tsc|vitest|jest|playwright";
+const OFFLIST_GIT = "rev-parse|merge-base|fetch|checkout|switch|reset|merge|rebase|show|branch|rev-list|ls-files|grep|stash|tag|cherry-pick|restore|push|pull|clone|blame";
+const OFFLIST_CMD_RE = new RegExp(`^\\s*((?:${OFFLIST_TOOLS})\\s+\\S[^\\n]*|git\\s+(?:${OFFLIST_GIT})\\b[^\\n]*)`);
+/** 그 명령을 실행하라는 게 아니라 쓰지 말라는 절('…하지 않는다', '금지', '대신', '말고'). */
+const CMD_NEG_AFTER_RE = /(?:하|쓰|실행하|돌리|부르|호출하|사용하)지\s*(?:않|말)|안\s*(?:쓰|한다|돌|부르)|금지|없이|대신|말고/;
+/** '`pytest -q`를 `python3 -m pytest -q`로 바꾼다'처럼 파일 속 글자를 고치라는 절(목적격 조사로 시작할 때만). */
+const CMD_EDIT_AFTER_RE = /^\s*(?:을|를)[\s\S]*(?:바꾸|바꾼|바꿔|고친|고쳐|고치|교체|대체|치환|지운|지우|삭제|뺀|빼)/;
+/** 'package.json scripts에 `pytest -q`를 추가한다'·'README에 `curl …` 예시를 적는다'처럼 파일에 써넣는 절(앞이 '…에'). */
+const CMD_WRITE_AFTER_RE = /추가|넣|적는|적어|적고|적은|쓴다|써\s*넣|둔다|등록|기록|바꾸|바꾼|바꿔/;
+/** '…스크립트를 `vitest run`으로 바꾼다'처럼 명령이 바꿀 새 값인 절(앞이 '…를', 뒤가 '(으)로 바꾼다/둔다'). */
+const CMD_NEWVALUE_AFTER_RE = /^\s*(?:으)?로[\s\S]*(?:바꾸|바꾼|바꿔|고친|고쳐|둔다|교체|정한)/;
+/** 앞에 '금지:'·'하지 말고'가 붙은 경우. */
+const CMD_NEG_BEFORE_RE = /(?:금지|말\s*것|하지\s*말고?)\s*[:：(]?\s*$/;
+const CLAUSE_END_RE = /[,，;.。]|고\s|며\s/;
+/** 2.76.0(검수 반영): 명령 뒤 같은 절이 금지·바꾸기면 실행 요청이 아니다. */
+function notRunRequest(before, after) {
+  const rest = after.replace(/`[^`\n]*`/g, "X");
+  const clause = rest.split(CLAUSE_END_RE)[0];
+  const pre = before.split(CLAUSE_END_RE).pop();
+  if (CMD_NEG_AFTER_RE.test(clause) || CMD_EDIT_AFTER_RE.test(clause) || CMD_NEG_BEFORE_RE.test(pre)) return true;
+  if (/에\s*$/.test(pre) && CMD_WRITE_AFTER_RE.test(clause)) return true;      // 파일에 써넣기(검수 2차)
+  return /(?:을|를)\s*$/.test(pre) && CMD_NEWVALUE_AFTER_RE.test(clause);       // 바꿀 새 값
+}
+/** 텍스트 속 실행할 수 없는 명령 하나(코드 표시 안, 또는 맨 앞). 금지·바꾸기 문맥은 뺀다. */
+export function offlistCommand(text) {
+  const t = String(text ?? "");
+  for (const m of t.matchAll(/`([^`\n]+)`/g)) {
+    const c = OFFLIST_CMD_RE.exec(m[1]);
+    if (!c) continue;
+    if (notRunRequest(t.slice(0, m.index), t.slice(m.index + m[0].length))) continue;
+    return c[1].trim();
+  }
+  // 맨 앞(코드 표시 없이)은 인자가 명령처럼 생겼을 때만: -옵션, 따옴표, 경로(. / 포함). "grep 대신 …" 같은 설명은 둠.
+  const lead = OFFLIST_CMD_RE.exec(t);
+  if (!lead || (!lead[1].startsWith("git") && !/^\S+(?:\s+[a-z-]+)?\s+(?:-|'|"|\S*[./])/.test(lead[1]))) return null;
+  if (notRunRequest("", t.replace(/^\s*\S+/, ""))) return null;
+  return lead[1].split("`")[0].trim();
+}
+
+/**
  * 계획에서 구현 AI 권한으로 실행할 수 없는 명령을 찾는다(#379 재발 방지).
  * @returns {{step:number, severity:"medium", body:string}[]}
  */
@@ -605,6 +649,10 @@ export function lintPlan(plan) {
     for (const [field, text] of [["task", s.task], ...(s.done_when ?? []).map((x) => ["done_when", x])]) {
       const m = BLOCKED_CMD_RE.exec(String(text ?? ""));
       if (m) out.push({ step: s.id, severity: "medium", body: `[자동 검사] ${field}의 \`${m[1].trim().slice(0, 80)}\`는 구현 AI 권한상 실행이 거부된다(허용: npm·npx·node·python3·ls·cat·mkdir·git 일부, 환경변수 앞붙임·env·bash -c 불가). package.json scripts에 넣고 \`npm run <이름>\`으로 바꿔라.` });
+      else {
+        const c = offlistCommand(text);
+        if (c) out.push({ step: s.id, severity: "medium", body: `[자동 검사] ${field}의 \`${c.slice(0, 80)}\`는 구현 AI 허용 명령이 아니라 실행이 거부된다(허용: npm·npx·node·python3·python·ls·cat·mkdir·git status/diff/log/add/rm/commit). 같은 확인은 테스트 단언이나 \`node -e\`·\`python3 -c\`로 적는다(엔진 2.76.0).` });
+      }
     }
   }
   return out;
@@ -620,6 +668,20 @@ export function lintPlan(plan) {
  */
 export const IMPL_TESTS = "- 테스트: 작업 중에는 바꾼 코드와 관련된 테스트 파일만 돌린다(예: `node --test tests/x.test.mjs`, `python3 -m pytest -q tests/test_x.py`). 끝내기 전에 전체(`npm test`)를 **한 번, 앞에서(백그라운드 아님) 끝까지** 돌려 통과시킨다. 전체는 몇 분 걸릴 수 있으니 Bash 도구 timeout을 600000(10분)으로 준다. 백그라운드로 돌려 두고 끝내거나 나중에 깨우기(ScheduleWakeup)로 넘기지 않는다 — 이 환경은 세션이 끝나면 다시 깨어나지 않아 결과를 못 본다. 새 기능에는 테스트를 추가한다.";
 
+/**
+ * 2.79.0: 허용 명령도 허용 밖 명령과 이어 붙이면 통째로 거부된다(`cd web && npm test`, `node x | tail`, `mkdir -p a && cp …`).
+ * 2026-12-11 스텝 PR 10개에서 15건, 거부마다 AI가 한 턴을 버리고 다시 시도했다. 재발 방지: core.test(규칙 문구), tools.test(막힌 모양 기록).
+ */
+export const IMPL_SHELL_ONE = "- 셸 명령은 한 번에 하나만 실행한다. `cd`·`&&`·`;`·파이프(`|`)로 허용 밖 명령(`cd`·`head`·`tail`·`grep`·`cp`·`echo` 등)을 이어 붙이면 앞 명령이 허용돼도 통째로 거부된다. 저장소 맨 위에서 경로를 붙여 실행하고(`npm --prefix web test`, `node web/x.js`), 파일 보기는 Read, 찾기는 Grep·Glob, 복사는 Read 뒤 Write 도구를 쓴다. 출력이 길면 자르지 말고 그대로 읽는다.";
+
+/**
+ * 2.79.0: 한 회차에 반례 하나씩. ai-teaching #287 Step 1은 수정 3회 x 2번(#288·#290) 모두 검수가 같은 종류(문서 파싱의 코드 블록 예시)의
+ * 새 반례를 하나씩 들어 FAIL했고, 구현자는 그 반례 하나만 막았다. 퀀트 #409도 같은 모양으로 2회. 구현자는 같은 종류를 함께 막고,
+ * 검수자는 찾은 것을 한 번에 다 적는다. 재발 방지: core.test(수정·검수 프롬프트 문구).
+ */
+export const FIX_CLASS = "- 지적이 반례(이런 입력·경우에서 틀린다)를 들었으면 그 반례 하나만 막지 않는다. 같은 종류의 경우(비슷한 입력 모양·위치·조합)를 스스로 더 떠올려 함께 고치고 테스트에 넣는다. 다음 검수가 같은 종류의 다른 반례로 다시 FAIL하지 않게 하는 게 목표다.";
+export const REVIEW_ALL = "- 문제를 하나 찾았다고 멈추지 않는다. 확인할 수 있는 문제를 모두 findings에 적는다. 반례를 찾았으면 같은 종류의 다른 반례도 몇 개 더 시험해 함께 적는다(한 회차에 하나씩 나오면 수정 회차만 늘어난다).";
+
 const RULES = (step) => [
   "## 작업 규칙",
   `- 이 지시의 Step ${step.id}만 구현한다. 다음 스텝을 미리 하지 않는다.`,
@@ -628,6 +690,7 @@ const RULES = (step) => [
   "- git push, 브랜치 생성, PR 생성은 하지 않는다. 커밋·푸시·PR은 오케스트레이터가 한다.",
   "- 파일을 지워야 하면 `git rm <경로>`를 쓴다 (`rm`은 허용되지 않음).",
   "- 셸 명령은 `npm`·`npx`·`node`·`python3`·`ls`·`cat`·`mkdir`·`git status/diff/log/add/rm/commit`으로 시작해야 허용된다. 환경변수를 앞에 붙인 명령(`FOO=1 npm …`)이나 `env`·`bash -c`는 거부되므로, 필요하면 `package.json` scripts에 넣고 `npm run <이름>`으로 실행한다.",
+  IMPL_SHELL_ONE,
   "- **도구 규칙(필수, 엔진이 실행 기록으로 확인)**: ① 끝내기 전에 검증 명령(`npm test`·타입 검사·빌드 등 저장소에 있는 것)을 실행한다. `.claude/skills/verification-loop`가 있으면 Skill 도구로 그 절차를 따른다. ② 화면 파일(`docs/impact-map.json`의 `uiPaths`)을 바꾸면 먼저 `.claude/skills/impeccable/SKILL.md`를 읽고(또는 Skill 도구) 따른다. 빠지면 커밋에 '도구 규칙 위반'이 붙고 검수에서 FAIL된다.",
   "- 빌드·타입 오류는 `.claude/agents/build-error-resolver`가 있으면 Task 도구로 맡길 수 있다. 스킬·에이전트 지시가 이 규칙과 충돌하면 이 규칙이 우선한다.",
   "- **구조 지도(2.33.0)**: `docs/impact-map.json`의 `structureRoots`에 걸리는 새 폴더(모듈)를 만들면 `docs/architecture.json`의 '코드 지도' 표(경로 | 하는 일)에 그 경로를 한 줄 넣는다(상황판 구조 탭이 바로 보여 줌). 빠지면 CI 문서 검사(doc-sync)가 최종 반영을 막는다.",
@@ -683,6 +746,7 @@ export function fixPrompt(plan, stepId, { round, maxRetries, findings, reviewBod
     r.length ? `## Codex 리뷰 본문\n${r.join("\n\n")}` : "",
     ci.length ? `## 실패한 CI 체크\n${ci.join("\n")}\n로컬에서 같은 명령(npm test 등)을 실행해 원인을 찾아 고친다.` : "",
     !f.length && !r.length && !ci.length ? "## 지적 내용\n자동 수집된 지적이 없다. 완료 기준을 다시 점검하고 누락된 부분을 보완한다." : "",
+    f.length || r.length ? FIX_CLASS : "",
     ...RULES(step),
   ].filter(Boolean).join("\n\n");
 }
@@ -1047,6 +1111,7 @@ export function reviewPrompt(plan, stepId, baseRef, { reviewer = "claude" } = {}
     REVIEW_TESTS,
     "- 완료 기준을 하나씩 실제 코드와 테스트로 확인한다. 테스트가 기준을 실제로 검증하는지도 본다.",
     "- 버그, 엣지 케이스 누락, 보안 문제, 스텝 범위 밖 변경을 찾는다. 스타일·취향만으로는 FAIL하지 않는다.",
+    REVIEW_ALL,
     "- `.orch/SUMMARY.md`는 커밋되지 않는다. 오케스트레이터가 그 내용을 커밋 메시지와 PR 본문으로 옮기므로 `git log -1 --format=%B`로 확인한다. 파일이 없다는 이유로 FAIL하지 않는다. 브라우저 화면 검사처럼 이 환경에서 못 돌리는 검사는 'CI 결과로 확인'이라고 적혀 있으면 PR의 CI 체크 결과를 기준으로 본다.",
     TOOL_RULE_REVIEW,
     ...reviewResult(reviewer),
@@ -1065,6 +1130,7 @@ export function recheckPrompt(plan, stepIds, baseRef) {
     `- 변경 범위: \`git diff ${baseRef}...HEAD\` (run 전체). 위 스텝이 바꾼 부분을 중심으로 보되, 다른 스텝과의 충돌도 본다.`,
     REVIEW_TESTS,
     "- 완료 기준을 실제 코드와 테스트로 하나씩 확인한다. 버그, 엣지 케이스 누락, 보안 문제, 범위 밖 변경을 찾는다. 스타일만으로는 FAIL하지 않는다.",
+    REVIEW_ALL,
     "- `.orch/SUMMARY.md`는 커밋되지 않는다. 오케스트레이터가 그 내용을 커밋 메시지와 PR 본문으로 옮기므로 `git log -1 --format=%B`로 확인한다. 파일이 없다는 이유로 FAIL하지 않는다. 브라우저 화면 검사처럼 이 환경에서 못 돌리는 검사는 'CI 결과로 확인'이라고 적혀 있으면 PR의 CI 체크 결과를 기준으로 본다.",
     ...REVIEW_FILE_FIRST,
     "## 결과 (반드시 작성)",
@@ -1116,6 +1182,48 @@ export function finalSyncResult(comments, head) {
 /** Files whose conflicts final-sync may resolve on its own. Anything else needs a person. */
 export const AUTO_RESOLVE_FILES = ["src/lib/patchnotes.ts"];
 
+/** 2.81.0: Markdown files go through resolveMarkdownAdds (both sides only added text at the same place). */
+export const isMarkdownFile = (f) => /\.md$/i.test(String(f ?? ""));
+
+/** Pick the resolver for one conflicted file, or null when final-sync must leave it to the AI. */
+export function autoResolver(f) {
+  if (AUTO_RESOLVE_FILES.includes(f)) return resolvePatchNotes;
+  if (isMarkdownFile(f)) return resolveMarkdownAdds;
+  return null;
+}
+
+/**
+ * 2.81.0: Markdown conflicts where both sides only ADDED text at the same spot (diff3 base section empty):
+ * keep ours, then theirs. Needs diff3 markers (git -c merge.conflictStyle=diff3). Any hunk with a non-empty base
+ * (a line one side changed or deleted), a missing base section, or an unterminated hunk → null (the AI decides).
+ * Quant 2026-12-11: 2 of 4 final conflicts (#471, #473) were this shape and waited ~10 min for an AI run.
+ */
+export function resolveMarkdownAdds(text) {
+  const lines = String(text ?? "").split("\n");
+  const out = [];
+  let hunks = 0;
+  for (let i = 0; i < lines.length; i++) {
+    if (!lines[i].startsWith("<<<<<<< ")) {
+      if (/^(?:=======|\|\|\|\|\|\|\| |>>>>>>> )/.test(lines[i])) return null;   // stray marker
+      out.push(lines[i]);
+      continue;
+    }
+    const ours = [], base = [], theirs = [];
+    let side = ours, sawBase = false, sawSplit = false;
+    for (i++; i < lines.length && !lines[i].startsWith(">>>>>>> "); i++) {
+      if (lines[i].startsWith("<<<<<<< ")) return null;
+      if (lines[i].startsWith("||||||| ") && side === ours) { side = base; sawBase = true; continue; }
+      if (lines[i] === "=======" && !sawSplit && sawBase) { side = theirs; sawSplit = true; continue; }
+      side.push(lines[i]);
+    }
+    if (i >= lines.length || !sawBase || !sawSplit) return null;
+    if (base.some((l) => l.trim())) return null;
+    hunks++;
+    out.push(...ours, ...theirs);
+  }
+  return hunks ? out.join("\n") : null;
+}
+
 /**
  * Resolve git conflict markers in the patch-notes file: keep both sides' entries, newest version first.
  * Returns null when it is not safe (same version on both sides, or markers outside entry lines).
@@ -1126,11 +1234,12 @@ export function resolvePatchNotes(text) {
   const isEntry = (l) => /^\s*\{ version: "\d+\.\d+\.\d+"/.test(l);
   for (let i = 0; i < lines.length; i++) {
     if (!lines[i].startsWith("<<<<<<< ")) { out.push(lines[i]); continue; }
-    const ours = [], theirs = [];
+    const ours = [], theirs = [], base = [];
     let side = ours;
     for (i++; i < lines.length && !lines[i].startsWith(">>>>>>> "); i++) {
       if (lines[i].startsWith("=======")) { side = theirs; continue; }
-      if (lines[i].startsWith("||||||| ")) return null;
+      // 2.81.0: final-sync merges with diff3 markers; the base section is ignored, as with the default style.
+      if (lines[i].startsWith("||||||| ")) { if (side !== ours) return null; side = base; continue; }
       side.push(lines[i]);
     }
     if (i >= lines.length) return null;

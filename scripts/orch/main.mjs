@@ -19,6 +19,7 @@ import { checkOwnToken } from "./token-check.mjs";
 import { checkSetup, ENGINE_LABELS, HUB } from "./setup-check.mjs";
 import { noteBlock, nextBlocks, reasonKey, openAlert, ALERT_LABEL } from "./repeat-guard.mjs";
 import { PLAN_MARK as AUTO_PLAN_MARK } from "./plan-next.mjs";
+import { catchUpRunBranch } from "./run-catchup.mjs";
 import { previousReviews, planHash, autoNext, roundCap, MAX_ROUNDS } from "./plan-review.mjs";
 
 const env = process.env;
@@ -52,6 +53,13 @@ function setOutput(key, value) {
 
 function git(...args) {
   return execFileSync("git", args, { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }).trim();
+}
+/**
+ * claude-code-action rewrites the checkout's git credentials, so push with an explicit token URL.
+ * (BOT_PAT is a registered secret, so Actions masks it in any log output.)
+ */
+function pushUrl() {
+  return env.BOT_PAT ? `https://x-access-token:${env.BOT_PAT}@github.com/${REPO}.git` : "origin";
 }
 /** Same as git() but a non-zero exit (e.g. `git grep` with no match) returns "" instead of throwing. */
 function gitOk(...args) {
@@ -531,9 +539,13 @@ async function start(run, sender) {
   if (st?.status === "blocked" && st.blockKind === "final") {
     // A low-risk run that only stopped on a main conflict goes back to the automatic path once the conflict is gone.
     // 자동 모드(ORCH_AUTO)면 위험도와 상관없이 자동 반영 경로로(소유자가 최종 승인을 맡김, 2026-11-24·12-03 결정).
-    const auto = /충돌/.test(st.reason ?? "") && (SW().auto || (st.risk === "low" && run.plan.auto_merge !== false));
+    // 2.81.1: 자동 모드면 이유(충돌·CI 실패 등)와 상관없이 바로 자동 경로로. 전에는 충돌이 아니면 '사용자 반영 대기'로 갔다가
+    // 순찰(R9 autoFinal)이 다시 자동으로 돌려 5~89분을 헛기다렸다(12-04~12-11 ai-teaching·Quant 7번, Quant #363 두 번).
+    const conflict = /충돌/.test(st.reason ?? "");
+    const auto = SW().auto || (conflict && st.risk === "low" && run.plan.auto_merge !== false);
     await save(run, { status: auto ? "finalizing" : "awaiting_merge", reason: null, ...pinNow() },
-      auto ? `▶️ 충돌이 풀려 자동 반영 경로로 돌아갑니다. 최종 PR #${st.finalPr}의 CI가 통과하면 반영합니다.`
+      auto ? (conflict ? `▶️ 충돌이 풀려 자동 반영 경로로 돌아갑니다. 최종 PR #${st.finalPr}의 CI가 통과하면 반영합니다.`
+        : `▶️ 자동 모드라 자동 반영 경로로 돌아갑니다. 최종 PR #${st.finalPr}의 CI가 통과하면 반영합니다.`)
         : `▶️ 자동 반영을 멈추고 사용자 반영 대기로 바꿨습니다. 최종 PR #${st.finalPr}을 확인해 주세요.`);
     await setLabels(run.n, [C.LABELS.run], [C.LABELS.blocked]);
     if (auto) await watchOne(run.n);
@@ -1117,7 +1129,7 @@ async function ensureKeeper() {
 async function stalePlans() {
   const plans = (await gh().all("/issues?state=open")).filter((i) => !i.pull_request && String(i.title ?? "").startsWith("[plan]"));
   for (const issue of plans) {
-    if (R.stalePlan({ auto: SW().auto, issue, owner: OWNER, autoMark: AUTO_PLAN_MARK, hash: "x", next: { next: "go" } }) === null) continue;   // 싼 판정 먼저(댓글 읽기 전)
+    if (!R.stalePlanCandidate({ auto: SW().auto, issue, owner: OWNER, autoMark: AUTO_PLAN_MARK })) continue;   // 싼 판정 먼저(댓글 읽기 전) — 가장 짧은 시간 기준으로(2.82.1)
     const comments = await gh().all(`/issues/${issue.number}/comments?per_page=100`);
     const reviews = previousReviews(comments);
     const last = reviews.at(-1);
@@ -1129,6 +1141,7 @@ async function stalePlans() {
       hash: plan ? planHash(plan) : null,
       next: last && ["OK", "REVISE"].includes(last.verdict) ? autoNext({ review: last, round: last.round, auto: true, plan }) : null,   // 실패한 감사(ERROR)는 판정이 아님 — plan-review 실행처럼 next 없음
       roundsLeft: reviews.length < MAX_ROUNDS && !(last && plan && reviews.length >= roundCap(plan, last.findings, last.verdict)),
+      reviseFailed: !!last && R.reviseNoted(comments, OWNER, last.round),
     });
     if (!a) continue;
     const n = issue.number;
@@ -1427,8 +1440,11 @@ async function prepare() {
   let branch, prompt;
   if (mode === "implement") {
     branch = C.stepBranch(n, step, st.attempt ?? 1);
-    git("fetch", "origin", C.runBranch(n));
-    git("checkout", "-B", branch, `origin/${C.runBranch(n)}`);
+    // 2.82.0: 오래된 통합 브랜치면 main을 먼저 합쳐 둔다(충돌 없거나 자동 정리될 때만) — 스텝 CI가 옛 설정·옛 테스트로 돌지 않게.
+    const from = env.ORCH_RUN_CATCHUP === "off"
+      ? (git("fetch", "origin", C.runBranch(n)), `origin/${C.runBranch(n)}`)
+      : catchUpRunBranch({ git, runBranch: C.runBranch(n), pushUrl: pushUrl(), log }).sha;
+    git("checkout", "-B", branch, from);
     prompt = C.implementPrompt(run.plan, step, run.lane != null
       ? { passed: Object.keys(st.passed ?? {}).map(Number), concurrent: Object.keys(st.lanes ?? {}).map(Number).filter((k) => k !== step) }
       : null);
@@ -1590,10 +1606,7 @@ async function commitAndPush() {
     setOutput("changed", "false");
     return;
   }
-  // claude-code-action rewrites the checkout's git credentials, so push with an explicit token URL.
-  // (BOT_PAT is a registered secret, so Actions masks it in any log output.)
-  const url = env.BOT_PAT ? `https://x-access-token:${env.BOT_PAT}@github.com/${REPO}.git` : "origin";
-  git("push", url, `HEAD:refs/heads/${branch}`);
+  git("push", pushUrl(), `HEAD:refs/heads/${branch}`);
   setOutput("changed", "true");
 }
 

@@ -559,6 +559,30 @@ test("2.61.0 구현자 테스트 방법: 구현·수정 프롬프트 모두 관�
   }
 });
 
+test("2.79.0 구현 AI 프롬프트는 셸 명령을 하나씩 실행하라고 알린다(이어 붙이면 통째로 거부)", () => {
+  const plan = { goal: "g", steps: [{ id: 1, title: "t", task: "x", done_when: ["npm test 통과"], stop_if: [] }] };
+  for (const p of [
+    C.implementPrompt(plan, 1),
+    C.fixPrompt(plan, 1, { round: 1, maxRetries: 2, findings: [], reviewBodies: [], ciFailed: [] }),
+  ]) {
+    assert.ok(p.includes(C.IMPL_SHELL_ONE));
+  }
+  for (const w of ["`cd`", "`&&`", "파이프", "`tail`", "Read", "Grep", "Write", "--prefix"]) assert.ok(C.IMPL_SHELL_ONE.includes(w), w);
+});
+
+test("2.79.0 반례 하나씩 회차 줄이기: 수정 프롬프트는 같은 종류를 함께, 검수 프롬프트는 찾은 것을 모두", () => {
+  const plan = { goal: "g", steps: [{ id: 1, title: "t", task: "x", done_when: ["npm test 통과"], stop_if: [], paths: [], needs: [] }] };
+  const withFinding = C.fixPrompt(plan, 1, { round: 1, maxRetries: 3, findings: [{ path: "a.ts", line: 3, body: "코드 블록 안 예시를 주장으로 센다" }], reviewBodies: [], ciFailed: [] });
+  assert.ok(withFinding.includes(C.FIX_CLASS));
+  const ciOnly = C.fixPrompt(plan, 1, { round: 1, maxRetries: 3, findings: [], reviewBodies: [], ciFailed: [{ name: "test", url: "u" }] });
+  assert.ok(!ciOnly.includes(C.FIX_CLASS), "CI 실패만이면 반례 문구 없음");
+  for (const p of [C.reviewPrompt(plan, 1, "origin/main"), C.reviewPrompt(plan, 1, "origin/main", { reviewer: "codex" }), C.recheckPrompt(plan, [1], "origin/main")]) {
+    assert.ok(p.includes(C.REVIEW_ALL));
+  }
+  assert.match(C.FIX_CLASS, /같은 종류/);
+  assert.match(C.REVIEW_ALL, /모두 findings/);
+});
+
 test("2.61.0 검수자는 전체 npm test를 다시 돌리지 않고 관련 테스트만 (CI가 전체를 확인)", () => {
   const plan = { goal: "g", steps: [{ id: 1, title: "t", task: "x", done_when: ["npm test 통과"], stop_if: [], paths: [], needs: [] }] };
   for (const p of [C.reviewPrompt(plan, 1, "origin/main"), C.reviewPrompt(plan, 1, "origin/main", { reviewer: "codex" }), C.recheckPrompt(plan, [1], "origin/main")]) {
@@ -586,7 +610,7 @@ test("2.70.0 최종 PR CI 실패 자동 수정: 자동 모드·한 head에 한 �
 test("lintPlan: 구현 AI가 쓸 수 없는 경로(.claude/·.github/·scripts/orch/)를 고치는 스텝을 잡는다 (퀀트 #384, 2.75.0)", () => {
   const plan = (task, done_when, paths) => ({ steps: [{ id: 1, task, done_when, ...(paths ? { paths } : {}) }] });
   // #384 Step 2 그대로: done_when이 .claude/skills/… 파일이 바뀌어야 끝나게 적힘
-  const f = C.lintPlan(plan("문구를 고친다", ["grep -rn '잃을 땐 조금' app .claude/skills/quant-research/SKILL.md 결과가 비어 있다"]));
+  const f = C.lintPlan(plan("문구를 고친다", ["grep -rn '잃을 땐 조금' app .claude/skills/quant-research/SKILL.md 결과가 비어 있다"])).filter((x) => /고칠 수 없는 경로/.test(x.body));
   assert.equal(f.length, 1);
   assert.match(f[0].body, /\.claude\/skills\/quant-research\/SKILL\.md/);
   assert.match(f[0].body, /사람/);
@@ -614,4 +638,81 @@ test("lintPlan: 구현 AI가 쓸 수 없는 경로(.claude/·.github/·scripts/o
 test("구현 지시가 .claude/는 읽기만 된다고 알린다 (2.75.0)", () => {
   const p = C.implementPrompt(C.parsePlan(issueBody).plan, 1);
   assert.match(p, /`\.claude\/` 아래 파일\(스킬·설정\)은 읽기만 된다/);
+});
+
+test("lintPlan: 허용 목록 밖 명령(grep·git rev-parse·pytest 등)을 잡는다 (2.76.0)", () => {
+  const plan = (task, done_when) => ({ steps: [{ id: 1, task, done_when }] });
+  // 실제 계획에서 가져온 끝 조건(감사를 통과해 그대로 실행까지 간 것들)
+  for (const d of [
+    "grep -n 'ecos_check' docs/DATA_SOURCES.md 가 한 줄 이상 나온다",          // 퀀트 #410
+    "grep -F 'sql.query(MACRO_FRESH_SQL, [today])' lib/status.ts",           // 퀀트 #408
+    "`git rev-parse HEAD`를 기준점으로 적는다",                                 // 퀀트 #394
+    "git merge-base HEAD origin/main 결과가 main과 같다",                        // 허브 #422
+    "pytest tests/test_live_judge.py 통과",                                    // 퀀트 #372
+    "`find app -name '*.tsx'` 결과 0개",
+  ]) {
+    const f = C.lintPlan(plan("x", [d]));
+    assert.equal(f.length, 1, d);
+    assert.match(f[0].body, /허용 명령이 아니라/);
+  }
+  // 허용 명령·설명 속 이름은 그대로
+  for (const d of ["`npm test` 통과", "`node -e \"x\"` 결과 0", "`python3 -m pytest -q` 통과", "`git diff --stat`에 page.tsx만", "grep 대신 node로 확인한다", "`grep`은 쓰지 않는다", "git 기록에 남는다", "sed 없이 고친다", "head 10줄이 같다"]) {
+    assert.equal(C.lintPlan(plan("x", [d])).length, 0, d);
+  }
+  // 금지·바꾸기 문맥은 실행 요청이 아니다(#536 검수 지적)
+  for (const d of [
+    "package.json의 `pytest -q`를 `python3 -m pytest -q`로 바꾼다",
+    "`git fetch`는 실행하지 않는다",
+    "`git push`를 하지 않는다",
+    "`rm -rf node_modules` 금지",
+    "`grep -r foo src` 대신 node -e로 확인한다",
+    "금지: `git push origin main`",
+    "git push 하지 않는다",
+    // 파일에 명령 문자열을 써넣는 단계(#536 검수 2차)
+    "package.json scripts에 `pytest -q`를 test:py로 추가한다",
+    "package.json의 test 스크립트를 `vitest run`으로 바꾼다",
+    "README에 `curl -X POST /api/x` 예시를 추가한다",
+    "docs/DEPLOY.md에 `git fetch origin` 절차를 적는다",
+  ]) {
+    assert.equal(C.lintPlan(plan("x", [d])).length, 0, d);
+  }
+  // 그 밖의 절·조사는 여전히 실행 요청
+  for (const d of ["`grep -r foo src` 결과가 없다", "`grep -rn TODO src`로 찾아 바꾼다", "`git rev-parse HEAD`를 기준점으로 적는다", "src에서 `grep -rn TODO src`로 찾아 적는다", "`pytest -q`를 실행해 통과, `git push`는 하지 않는다"]) {
+    assert.equal(C.lintPlan(plan("x", [d])).length, 1, d);
+  }
+  assert.equal(C.lintPlan(plan("`grep -rn foo src`로 찾은 뒤 고친다", ["ok"])).length, 1, "task 속 코드 표시도");
+  // 환경변수 앞붙임 지적과 겹치면 하나만
+  assert.equal(C.lintPlan(plan("x", ["A=1 npm test 와 `grep -n x y`"])).length, 1);
+});
+
+test("resolveMarkdownAdds (2.81.0): both sides only added at the same spot → keep ours then theirs; anything else → AI", () => {
+  const doc = (mid) => ["# 제목", "", "기존 줄", ...mid, "", "## 끝"].join("\n");
+  const added = doc(["<<<<<<< HEAD", "## 우리 절", "우리 줄", "||||||| 0d122f3", "=======", "**그쪽 절**: 그쪽 줄", ">>>>>>> origin/main"]);
+  assert.equal(C.resolveMarkdownAdds(added), doc(["## 우리 절", "우리 줄", "**그쪽 절**: 그쪽 줄"]));
+  const blankBase = doc(["<<<<<<< HEAD", "a", "||||||| b", "", "=======", "c", ">>>>>>> m"]);
+  assert.equal(C.resolveMarkdownAdds(blankBase), doc(["a", "c"]), "a base of blank lines counts as empty");
+  const twoHunks = `${doc(["<<<<<<< HEAD", "a", "||||||| b", "=======", "c", ">>>>>>> m"])}\n<<<<<<< HEAD\nx\n||||||| b\n=======\ny\n>>>>>>> m`;
+  assert.equal(C.resolveMarkdownAdds(twoHunks), `${doc(["a", "c"])}\nx\ny`);
+  // one side changed a line (base not empty): Quant #455 '_마지막 갱신_' shape → AI
+  assert.equal(C.resolveMarkdownAdds(doc(["<<<<<<< HEAD", "_갱신: 12-11 A_", "||||||| b", "_갱신: 12-05_", "=======", "_갱신: 12-11 B_", ">>>>>>> m"])), null);
+  // no diff3 base section → cannot tell add from edit → AI
+  assert.equal(C.resolveMarkdownAdds(doc(["<<<<<<< HEAD", "a", "=======", "c", ">>>>>>> m"])), null);
+  assert.equal(C.resolveMarkdownAdds(doc(["<<<<<<< HEAD", "a", "||||||| b", "=======", "c"])), null, "unterminated");
+  assert.equal(C.resolveMarkdownAdds(doc(["=======", "c"])), null, "stray marker");
+  assert.equal(C.resolveMarkdownAdds(doc([])), null, "no conflict → nothing to resolve");
+});
+
+test("autoResolver (2.81.0): patch notes and Markdown only; code and tests stay with the AI", () => {
+  assert.equal(C.autoResolver("src/lib/patchnotes.ts"), C.resolvePatchNotes);
+  assert.equal(C.autoResolver("docs/DATA_SOURCES.md"), C.resolveMarkdownAdds);
+  assert.equal(C.autoResolver("README.MD"), C.resolveMarkdownAdds);
+  for (const f of ["tests/lesson-v2.test.mjs", "app/page.tsx", "docs/architecture.json", "docs/x.md.bak", "", undefined]) assert.equal(C.autoResolver(f), null, String(f));
+});
+
+test("resolvePatchNotes (2.81.0): diff3 markers give the same result as the default style", () => {
+  const e = (v, pr) => `  { version: "${v}", date: "2026-11-21",${pr ? ` pr: ${pr},` : ""} title: "t${v}", items: ["x"] },`;
+  const file = (mid) => ["export const PATCH_NOTES = [", ...mid, e("1.12.0"), "];"].join("\n");
+  assert.equal(C.resolvePatchNotes(file(["<<<<<<< HEAD", e("1.13.0"), "||||||| b", "=======", e("1.12.1"), ">>>>>>> m"])), file([e("1.13.0"), e("1.12.1")]));
+  const prFill = file(["<<<<<<< HEAD", e("1.13.1", 255), "||||||| b", e("1.13.1"), "=======", e("1.13.1"), ">>>>>>> m"]);
+  assert.equal(C.resolvePatchNotes(prFill), file([e("1.13.1", 255)]), "base entry ignored, not duplicated");
 });

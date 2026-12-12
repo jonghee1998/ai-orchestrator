@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";
-import { missingCommonTools, readSecretFlags, readRules, mergeClassic, setupProblems, registryEntry, ensureEngineLabels, ENGINE_LABELS } from "./setup-check.mjs";
+import { missingCommonTools, readSecretFlags, readRules, mergeClassic, setupProblems, registryEntry, ensureEngineLabels, ENGINE_LABELS, ciJobsOf, gateNames, unlistedChecks, checkSetup, SETUP_MARK } from "./setup-check.mjs";
 
 test("readSecretFlags: yes/no only; an old caller (empty) is unknown, never 'missing'", () => {
   assert.equal(readSecretFlags({}), null);
@@ -114,4 +114,74 @@ test("the real hub list names the common tools and the hub has every one of them
   const reg = JSON.parse(fs.readFileSync(new URL("../../docs/projects.json", import.meta.url), "utf8"));
   assert.ok(reg.engine.commonTools.length >= 4);
   for (const t of reg.engine.commonTools) assert.ok(fs.existsSync(new URL(`../../${t}`, import.meta.url)), t);
+});
+
+// 2.84.0 재발 방지: 12-12 ai-teaching — CI에 screens·db 잡이 있었지만 허브 목록 requiredChecks가 test·pii뿐이라
+// main 규칙에서 둘이 빠진 것을 설정 점검이 못 잡았다. 목록이 실제보다 낡으면 알린다.
+test("ciJobsOf reads job names under jobs: only", () => {
+  const ci = "name: ci\non:\n  pull_request:\n  push:\njobs:\n  test:\n    runs-on: x\n  screens:\n    steps:\n      - run: a\n  db:\n";
+  assert.deepEqual(ciJobsOf(ci), ["test", "screens", "db"], "trigger keys (pull_request/push) are not jobs");
+  assert.deepEqual(ciJobsOf(""), []);
+  assert.deepEqual(ciJobsOf(null), []);
+  assert.deepEqual(ciJobsOf("name: ci\non:\n  push:\n"), [], "no jobs: block");
+});
+
+test("unlistedChecks: the ai-teaching case is caught; other jobs and unknowns stay quiet", () => {
+  const reg = { projects: [{ repo: "a/q", requiredChecks: ["test", "pii", "screens", "db"] }, { repo: "a/t", requiredChecks: ["test", "pii"] }] };
+  const gates = gateNames(reg);
+  assert.deepEqual(gates.sort(), ["db", "pii", "screens", "test"]);
+  const entry = reg.projects[1];
+  assert.deepEqual(unlistedChecks({ entry, jobs: ["test", "pii", "screens", "db"], gates }), ["db", "screens"], "the real 12-12 gap");
+  assert.deepEqual(unlistedChecks({ entry, jobs: ["test", "pii", "lint"], gates }), [], "a job no project gates on is not a check to list");
+  assert.deepEqual(unlistedChecks({ entry, jobs: null, rules: { checks: ["test", "pii", "e2e"] }, gates }), ["e2e"], "main rules already require it -> the list is behind");
+  assert.deepEqual(unlistedChecks({ entry: reg.projects[0], jobs: ["test", "pii", "screens", "db"], rules: { checks: ["test", "pii", "screens", "db"] }, gates }), [], "matching -> quiet");
+  assert.deepEqual(unlistedChecks({ entry: null, jobs: ["screens"], gates }), [], "not in the hub list -> not checked");
+});
+
+test("setupProblems: unlisted checks are one line that names them and where the PM fixes it", () => {
+  const p = setupProblems({ repo: "o/r", unlisted: ["db", "screens"] });
+  assert.equal(p.length, 1);
+  assert.match(p[0], /`db`·`screens`/);
+  assert.match(p[0], /docs\/projects\.json requiredChecks/);
+  assert.match(p[0], /사용자 할 일 없음/);
+  assert.match(p[0], /https:\/\/github\.com\/jonghee1998\/ai-orchestrator\/blob\/main\/docs\/projects\.json/);
+  assert.deepEqual(setupProblems({ repo: "o/r", unlisted: [] }), []);
+});
+
+function fakeGh({ registry, ci, rules, ciFails = false }) {
+  const posted = [], patched = [];
+  const enc = (s) => ({ content: Buffer.from(s).toString("base64") });
+  return {
+    posted, patched,
+    get: async (p) => {
+      if (p.includes("docs/projects.json")) return enc(JSON.stringify(registry));
+      if (p === "/rules/branches/main") return rules;
+      if (p === "/branches/main") return { protected: true, protection: { enabled: false } };
+      if (p.startsWith("/contents/.github/workflows/ci.yml")) { if (ciFails) throw new Error("boom"); return ci == null ? null : enc(ci); }
+      if (p.startsWith("/contents/")) return [];
+      if (p.startsWith("/labels")) return Object.keys(ENGINE_LABELS).map((name) => ({ name }));
+      if (p.startsWith("/issues")) return [];
+      throw new Error(`unexpected ${p}`);
+    },
+    post: async (p, b) => { posted.push({ p, b }); return {}; },
+    patch: async (p, b) => { patched.push({ p, b }); return {}; },
+  };
+}
+
+test("checkSetup opens a setup Issue when CI has a check the hub list lacks, and stays unsure when ci.yml can't be read", async () => {
+  const registry = { projects: [{ repo: "o/q", requiredChecks: ["test", "pii", "screens", "db"] }, { repo: "o/t", requiredChecks: ["test", "pii"] }] };
+  const rules = [{ type: "deletion" }, { type: "non_fast_forward" }, { type: "required_status_checks", parameters: { required_status_checks: ["test", "pii"].map((context) => ({ context })) } }];
+  const ci = "name: ci\njobs:\n  test:\n  pii:\n  screens:\n  db:\n";
+  const gh = fakeGh({ registry, ci, rules });
+  const r = await checkSetup({ gh, repo: "o/t", env: {}, log: () => {} });
+  assert.equal(r.problems.length, 1);
+  assert.match(r.problems[0], /`db`·`screens`/);
+  const issue = gh.posted.find((x) => x.p === "/issues");
+  assert.ok(issue && issue.b.body.includes(SETUP_MARK), "an orch:setup Issue was opened");
+  const fixed = { projects: [registry.projects[0], { repo: "o/t", requiredChecks: ["test", "pii", "screens", "db"] }] };
+  const fixedRules = [{ type: "deletion" }, { type: "non_fast_forward" }, { type: "required_status_checks", parameters: { required_status_checks: ["test", "pii", "screens", "db"].map((context) => ({ context })) } }];
+  assert.deepEqual((await checkSetup({ gh: fakeGh({ registry: fixed, ci, rules: fixedRules }), repo: "o/t", env: {}, log: () => {} })).problems, [], "list and rules fixed -> quiet");
+  const broken = await checkSetup({ gh: fakeGh({ registry, ci, rules, ciFails: true }), repo: "o/t", env: {}, log: () => {} });
+  assert.equal(broken.unsure, true, "ci.yml read failed -> unsure, so an open Issue is not closed");
+  assert.deepEqual((await checkSetup({ gh: fakeGh({ registry: fixed, ci: null, rules: fixedRules }), repo: "o/t", env: {}, log: () => {} })).problems, [], "no ci.yml -> no jobs, nothing told");
 });

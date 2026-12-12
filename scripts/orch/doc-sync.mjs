@@ -125,7 +125,7 @@ export const ENV_IGNORE = new Set(["GITHUB_TOKEN", "GITHUB_OUTPUT", "GITHUB_STEP
  * 프로젝트 저장소 파일에는 안 보여도 엔진이 읽으므로 '안 쓰는 이름'이 아니다.
  * 재발 방지: doc-sync.test가 허브 engine-*.yml에서 뽑은 이름과 이 목록이 같은지 확인한다(엔진이 새 이름을 읽기 시작하면 여기도 같이 늘어야 함).
  */
-export const ENGINE_ENV = new Set(["BOT_PAT", "CLAUDE_CODE_OAUTH_TOKEN", "CODEX_AUTH_KEY", "ORCH_AUTO", "ORCH_CODEX", "ORCH_CODEX_DEV", "ORCH_DAILY_PLANS", "ORCH_FABLE", "ORCH_OPUS", "ORCH_PARALLEL", "ORCH_PAUSED", "ORCH_SONNET", "ORCH_WINDOW"]);
+export const ENGINE_ENV = new Set(["BOT_PAT", "CLAUDE_CODE_OAUTH_TOKEN", "CODEX_AUTH_KEY", "ORCH_AUTO", "ORCH_CODEX", "ORCH_CODEX_DEV", "ORCH_DAILY_PLANS", "ORCH_FABLE", "ORCH_OPUS", "ORCH_PARALLEL", "ORCH_PAUSED", "ORCH_RUN_CATCHUP", "ORCH_SONNET", "ORCH_WINDOW"]);
 
 /** 판정하지 않는 이름(GitHub·실행기·화면 검사 기본값). 소비 쪽에서 빼므로 '안 쓰는 이름'에서도 뺀다. */
 export const skippedEnv = (n) => ENV_IGNORE.has(n) || n.startsWith("GITHUB_") || n.startsWith("RUNNER_") || n.startsWith("SCREENS_") || n.startsWith("NEXT_PHASE");

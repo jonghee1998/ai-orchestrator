@@ -5,7 +5,17 @@ _마지막 갱신: 2026-12-11 (KST)_
 새 대화를 시작하면 PM(Claude)은 이 파일, 사용자 지침 장부 `docs/pm/rules.md`, 각 프로젝트 저장소의 `docs/PM_HANDOFF.md`를 먼저 읽는다. 사용자가 새 지침(일정·하지 마·방식)을 주면 그 자리에서 장부에 원문으로 한 줄 넣고, 주간 점검은 `docs/pm/weekly-review.md`에 남긴다.
 
 ## 현재 상태
-- 상황판 v2.75.0 (엔진 <!-- gen:engine-version -->2.75.0<!-- /gen:engine-version -->). 최근 반영 내용:
+- 상황판 v2.84.0 (엔진 <!-- gen:engine-version -->2.84.0<!-- /gen:engine-version -->). 최근 반영 내용:
+  - 2.84.0 / 엔진 2.84.0 "필수 검사 목록 낡음 알림": 설정 점검(G5, `setup-check.mjs`)이 저장소 `ci.yml` 잡(`ciJobsOf`) 중 어느 프로젝트든 필수로 쓰는 이름(`gateNames`)과 main 규칙이 이미 요구하는 검사를 허브 `docs/projects.json` `requiredChecks`와 비교(`unlistedChecks`)해 빠진 게 있으면 `orch:setup` Issue에 "PM이 목록에 넣음"으로 알림. `check-projects` E3도 같은 반대 방향 검사. ai-teaching `requiredChecks`에 `screens`·`db` 추가. 근거: 12-12 ai-teaching CI에 screens·db가 있었지만 목록이 test·pii뿐이라 main 규칙에서 둘이 빠진 걸 G5가 못 잡음(사용자가 직접 추가).
+  - 2.82.2 / 엔진 2.82.2 "긴 계획 제목 줄이기": `plan-next.parseNextPlan`이 120자 넘는 `[plan]` 제목을 거절(→1시간 쉼)하지 않고 `shortTitle`로 줄이며 전체 제목은 본문 첫 줄 `**전체 제목:**`에 둔다. `[plan]`으로 시작하지 않으면 그대로 거절.
+  - 2.82.1 / 엔진 2.82.1 "고치지 못한 계획 바로 닫기": G7이 `reviseFailed`(마지막 REVISE 라운드에 소유자 `orch:pm-auto round:N` 표시가 있고 계획 해시 그대로)면 20분 뒤 닫고 plan-next. 전에는 plan-revise가 '이미 반영함'으로 건너뛰는데 2시간×2번 다시 불렀음(PD #183 8시간, 허브 #508 4.5시간).
+  - 2.82.0 / 엔진 2.82.0 "스텝 시작 전 main 따라잡기": `prepare`(implement)가 `run-catchup.mjs`로 run 브랜치에 main을 먼저 합쳐 push(충돌 없거나 자동 정리될 때만, 경쟁에 지면 강제하지 않음). 끄기 `ORCH_RUN_CATCHUP=off`. 근거 Quant run #408 스텝 CI 485~733초 vs main 212초.
+  - 2.81.1 / 엔진 2.81.1 "최종 묶음 재개 바로 자동": 자동 모드에서 `blockKind: final`(충돌 아님, 예: 최종 CI 실패) run을 `orch:go`로 재개하면 `finalizing`으로 바로. 전에는 `awaiting_merge`로 갔다가 R9 autoFinal이 되돌림(12-04~12-11 7번, 5~89분).
+  - 2.81.0 / 엔진 2.81.0 "문서 덧붙이기 충돌 자동 정리": `final-sync`가 diff3로 main을 합치고, `*.md`에서 양쪽이 같은 자리에 덧붙이기만 한 충돌(공통 조상 구간이 빈 경우)은 `resolveMarkdownAdds`가 우리 쪽→main 쪽 순서로 이어 붙임. 같은 줄 고치기는 그대로 AI(`mergeMain`). 근거: 12-11 퀀트 최종 충돌 4번 중 2번(#471·#473)이 이 모양, 한 번에 AI 회차 약 10분.
+  - 2.80.0 "건강검진 아침 깨우기": 지킴이(`scripts/keeper.mjs`)가 조용한 시간이 끝난 뒤 첫 깨우기(KST 08:00~08:19, `isMorningTick`, `health.QUIET_UNTIL`)에도 `health.yml`을 부름(3시간 차례와 겹치면 한 번). 2026-12-12 지킴이가 19:50Z에 떠서 07:50 KST 점검이 조용한 시간에 걸려 아침 멘션이 10:50으로 밀릴 뻔함. 같은 PR: '모두 실패' 판정을 이 깨우기에서 부른 수 전체와 비교(전에는 순찰+카나리만 세어 3시간 차례엔 안 맞음). 재발 방지: `keeper.test` 아침 깨우기(경계·하루 정확히 한 번·tick 전달·main 소스).
+  - 2.79.0 / 엔진 2.79.0 "셸 명령 하나씩": 구현 규칙 `IMPL_SHELL_ONE`(cd·&&·파이프로 허용 밖 명령을 잇지 않기)과 막힌 명령 모양 기록 `bashShape`(`cd&&node`·`node|tail`). 근거: 12-11 스텝 PR 10개에 거부 15건, 대부분 허용 명령에 허용 밖 명령을 이어 붙인 것. `cd`·`head`·`tail`·`cp` 허용 추가는 권한 확대라 아침 제안으로 남김. 같은 버전에 `FIX_CLASS`(수정 때 같은 종류 반례 함께)·`REVIEW_ALL`(검수 때 찾은 것 모두) — ai-teaching #287 Step 1이 반례 하나씩 6회 FAIL.
+  - 2.78.0 "허브 구조 그림 숫자·이름 검사": `scripts/arch-claims.test.mjs`가 `archDiagrams.ts`·`ArchitectureScreen.tsx`의 감사 최대 횟수(`MAX_ROUNDS`), 자동 수정 최대 횟수(`DEFAULT_MAX_RETRIES`), 하루 자동 계획 수(`DEFAULT_DAILY_CAP`), 스텝 수(`MAX_STEPS`), 배포 주기(`deploy.yml` 기본값)와 배포 그림의 환경변수 이름(코드·워크플로가 실제로 읽는지)을 확인. 다른 프로젝트는 doc-sync 구조 지도(2.33.0)가 지키지만 허브 그림은 화면 코드라 지키는 게 없었음(구조 바뀌면 그림도 — 깊은 화면 반영).
+  - 2.76.0 / 엔진 2.76.0 "허용 밖 명령 자동 검사": `lintPlan`이 코드 표시 안이나 done_when 맨 앞의 `grep`·`find`·`sed`·`pytest`(단독)·`git rev-parse/merge-base/fetch` 등 허용 목록 밖 명령을 지적(`offlistCommand`). 설명 속 이름("grep 대신")과 금지·바꾸기 문장("`git push`를 하지 않는다", "`pytest -q`를 `python3 -m pytest -q`로 바꾼다", "package.json scripts에 `pytest -q`를 추가한다")은 둠. 근거: 12-01 이후 계획 103개 중 22개가 감사를 통과해 그런 명령을 품고 실행, 감사 138번 중 약 20번이 이 지적에 회차를 씀.
   - 2.75.0 / 엔진 2.75.0 "구현 AI가 쓸 수 없는 경로": `lintPlan`이 스텝 `paths`의 `.claude/`·`.github/`·`scripts/orch/`와 `done_when` 글의 `.claude/`(읽기·실행, '바뀌지 않았다·없다' 조건 제외)를 자동 지적(REVISE). 12월 계획 103개 역검사: #384만 잡힘. 구현 규칙에 `.claude/`는 읽기만 되니 그 부분만 BLOCKED로, `plan-next` 계획 지시에 그런 일은 사람 할 일로. 계기: 퀀트 #384.
   - 2.74.0 / 엔진 2.74.0 "엔진 내려받기 다시 시도": `engine-*.yml` 13곳의 허브 엔진 `git fetch`를 `for i in 1 2 3 … && break … sleep` 고리로 감쌈(10초씩 쉼, 세 번 실패면 실패). 재발 방지: `workflow-lint.test` 2개(모든 줄이 고리인지, 가짜 git으로 고리 동작).
   - 2.73.0 "배포 실행 요약 첫 배포": `deploy.yml` 세기 단계가 태그 `prod-deployed`가 없으면 "첫 배포 … 기준을 잡아요"로 적음(전에는 업데이트 10개라고 거짓 표기). 재발 방지: `scripts/deploy-workflow.test.mjs`가 그 단계를 bash로 실제 실행(임시 git 저장소, 태그 있음·없음·기준 도달).
@@ -143,7 +153,7 @@ _마지막 갱신: 2026-12-11 (KST)_
 9. **스텝 지시는 그 자체로 완결**(2026-12-05 회고): 구현 AI는 전체 목표와 자기 스텝 task만 받고 계획 Issue 본문은 받지 않는다. '이 계획 본문의 확정 구성' 같은 참조 대신 확정안·본보기·수치를 task에 직접 쓴다(`lintPlan`이 자동으로 걸러 REVISE).
 10. **계획 전체 `model`은 쓰지 않는다**(2026-12-05 회고): 계획 단위 `"model": "opus"` 때문에 한 주 수정 41회 중 36회가 Opus였다. 어려운 스텝에만 스텝 단위 `model`을 쓴다. 엔진도 계획 단위 model은 첫 수정 회차에는 적용하지 않는다.
 11. **주간 회고 개선안을 반영할 때** 패치노트 항목에 '(주간 회고)'를 붙이고 회고 Issue를 링크한다.
-12. **`paths`·`needs`는 모든 스텝에**(2026-12-11, 엔진 2.23.1): 스텝이 바꿀 파일·폴더(테스트·문서 포함)를 `paths`에, 먼저 끝나야 할 스텝 id를 `needs`에(없으면 `[]`) 적는다. 같은 파일(공용 타입·설정·`package.json`·문서 목차)을 바꾸는 스텝·앞 스텝 결과를 쓰는 스텝은 `needs`로 잇는다. 빠지면 `ORCH_PARALLEL`을 켜도 한 스텝씩 돈다.
+12. **`paths`·`needs`는 모든 스텝에**(2026-12-11, 엔진 2.23.1): 스텝이 바꿀 파일·폴더(테스트·문서 포함)를 `paths`에, 먼저 끝나야 할 스텝 id를 `needs`에(없으면 `[]`) 적는다. 같은 파일(공용 타입·설정·`package.json`·문서 목차)을 바꾸는 스텝·앞 스텝 결과를 쓰는 스텝은 `needs`로 잇는다. `paths`가 빠진 스텝은 다른 스텝과 같이 열리지 않고, `needs`가 빠진 스텝은(첫 스텝 제외) 바로 앞 스텝을 기다린다(엔진 `stepNeeds`). 동시 실행 상한이 2 이상(기본 2개, 엔진 2.23.3부터)일 때 같이 돌 수 있는 스텝 쌍(둘 다 `paths`가 있고 경로가 안 겹치며 서로 기다리지 않음)이 하나도 없으면 계획 전체가 한 스텝씩 돈다. 상한이 1(`ORCH_PARALLEL`=`1`·`0`·`off`)이면 그런 쌍이 있어도 한 스텝씩 돈다.
 
 ## 다음 할 일
 1. 사소한 것(나중에): 상황판 화면 다듬기는 사용자가 정리해서 줄 예정이다.
