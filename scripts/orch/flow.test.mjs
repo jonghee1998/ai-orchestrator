@@ -65,6 +65,8 @@ function fakeGitHub() {
     if (p === "/rules/branches/main") return json(200, db.mainRules ?? []);
     // 2.24.0 공통 도구 점검: db.claudeDirs = { ".claude/skills": [이름…], ".claude/agents": [파일…] } (없으면 404 = 설치 안 됨)
     if ((m = /^\/contents\/(\.claude\/(?:skills|agents))$/.exec(p))) return db.claudeDirs?.[m[1]] ? json(200, db.claudeDirs[m[1]].map((name) => ({ name }))) : json(404, {});
+    // 2.84.0 허브 목록 낡음 점검: db.ciYml = 저장소 ci.yml 글(없으면 404 = CI 없음, 잡 없음)
+    if (p === "/contents/.github/workflows/ci.yml") return db.ciYml != null ? json(200, { content: Buffer.from(db.ciYml).toString("base64") }) : json(404, {});
     if (p === "/branches/main") return json(200, db.mainBranch ?? { name: "main", protected: false });
     if (p === "/labels" && method === "GET") return paged([...db.labels].map((name) => ({ name })));
     if (p === "/labels" && method === "POST") {
@@ -2208,6 +2210,17 @@ test("2.23.7 setup check: labels are made; missing secrets and main rules open o
     db.mainBranch = { name: "main", protected: true, protection: { enabled: true, required_status_checks: { contexts: ["pii", "test"] } } };
     await fire("schedule", {});
     assert.equal(setupIssues().length, 0, "fixed (old-style protection) -> closed by the next patrol");
+
+    // 2.84.0: CI에 다른 프로젝트가 필수로 쓰는 검사 잡이 있는데 목록에 없으면 같은 Issue로 알리고, 목록을 고치면 닫는다.
+    db.registry = { projects: [{ repo: "O/R", requiredChecks: ["test", "pii"] }, { repo: "O/Q", requiredChecks: ["test", "pii", "screens"] }] };
+    db.ciYml = "name: ci\njobs:\n  test:\n  pii:\n  screens:\n";
+    await fire("schedule", {});
+    assert.equal(setupIssues().length, 1, "CI has screens, the hub list doesn't -> told");
+    assert.match(setupIssues()[0].body, /`screens`.*docs\/projects\.json requiredChecks/);
+    db.registry = { projects: [{ repo: "O/R", requiredChecks: ["test", "pii"] }] };
+    db.ciYml = null;
+    await fire("schedule", {});
+    assert.equal(setupIssues().length, 0, "list matches CI again -> closed");
 
     // 2.24.0: 공통 도구가 빠진 프로젝트도 같은 Issue로 알린다(모든 프로젝트 같은 도구).
     db.registry = { engine: { commonTools: [".claude/skills/verification-loop", ".claude/agents/build-error-resolver.md"] }, projects: [{ repo: "O/R", requiredChecks: ["test", "pii"] }] };
