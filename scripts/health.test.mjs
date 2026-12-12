@@ -429,7 +429,7 @@ test("publish (2.89.1): comment failure keeps 'not told' state so the next check
   }
 });
 
-// 2.88.0 사용자 결정 6: 허용 목록은 그대로 두고 막힌 호출 수를 매일 점검에서 지켜본다.
+// 2.88.0: 막힌 호출 수를 매일 점검에서 센다. 2.94.0 사람 결정(12-12)으로 읽기·출력 명령 7개를 허용했고, 더 넓힐지는 사람이 정한다.
 test("denied calls: health counts 'permission-denied calls' from the last day's PR bodies and comments; info below the line, yellow at it", async () => {
   const { deniedCount, DENIED_WARN } = await import("./health.mjs");
   const { formatTools } = await import("./orch/tools.mjs");
@@ -443,14 +443,30 @@ test("denied calls: health counts 'permission-denied calls' from the last day's 
   const few = judgeRepo({ repo: "o/a", patrol: 72, denied: { total: 3, top: [["Monitor", 3]] } });
   assert.equal(few.level, "green", "참고 줄은 상태를 올리지 않음");
   assert.equal(few.items[0].level, "info");
-  assert.match(few.items[0].text, /권한에 막힌 호출 3번 \(`Monitor` 3\).*지켜보는 중/);
+  assert.match(few.items[0].text, /권한에 막힌 호출 3번 \(`Monitor` 3\).*허용 목록을 넓힐지는 사람이 정함/);
   const many = judgeRepo({ repo: "o/a", patrol: 72, denied: { total: DENIED_WARN, top: [["Bash(cd&&node)", DENIED_WARN]] } });
   assert.equal(many.level, "yellow");
   assert.match(many.items[0].text, /PM이 넓힐지 제안/);
+  assert.match(many.items[0].text, /허용 목록을 넓힐지는 사람이 정함/);
+  for (const r of [few, many]) {
+    assert.doesNotMatch(r.items[0].text, /지켜보는 중/);
+    assert.doesNotMatch(r.items[0].text, /그대로 두고/);
+  }
   assert.equal(judgeRepo({ repo: "o/a", patrol: 72, denied: { total: 0, top: [] } }).items.length, 0);
   const src = fs.readFileSync(new URL("./health.mjs", import.meta.url), "utf8");
   assert.match(src, /issues\/comments\?since=/, "checkRepo가 지난 하루 댓글을 읽음");
   assert.match(src, /out\.denied = deniedCount\(/);
+});
+
+test("denied calls: stale 'keep watching' decision is gone from health.mjs and the manual points at 2.94.0", () => {
+  const src = fs.readFileSync(new URL("./health.mjs", import.meta.url), "utf8");
+  assert.ok(!src.includes("그대로 두고 지켜보는 중"));
+  assert.ok(!src.includes('그대로 두고 며칠 지켜보기"):'));
+  const manual = fs.readFileSync(new URL("../docs/ORCH_MANUAL.md", import.meta.url), "utf8");
+  const lines = manual.split("\n").filter((l) => l.includes("**권한에 막힌 호출(엔진 2.88.0)**"));
+  assert.equal(lines.length, 1);
+  assert.ok(lines[0].includes("2.94.0"));
+  assert.ok(!lines[0].includes('며칠 지켜보기"의 확인 방법이에요'));
 });
 
 // 2.88.1: 막힌 호출은 엔진 스텝 PR(본문 <!-- orch-run:N:S -->)의 본문과 그 PR 댓글만 센다.
