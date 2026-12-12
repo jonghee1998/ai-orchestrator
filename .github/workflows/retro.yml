@@ -259,9 +259,19 @@ jobs:
             ${{ needs.prepare.outputs.claude_args }}
             --allowedTools "Read,Glob,Grep,Write,Bash(ls:*),Bash(git log:*),Bash(mkdir:*)"
       - name: Token use (retro, 실행 요약)
+        id: tokens
         if: always() && needs.prepare.outputs.claude == 'true'
         continue-on-error: true
         run: node scripts/orch/tokens.mjs retro "$RUNNER_TEMP/claude-execution-output.json"
+      - name: Upload token record (속도 기록용, 2.90.0)
+        if: always() && steps.tokens.outputs.artifact != ''
+        continue-on-error: true
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ steps.tokens.outputs.artifact }}
+          path: ${{ runner.temp }}/orch-tokens.json
+          retention-days: 30
+          if-no-files-found: ignore
       - name: Detect Claude usage limit (reset time)
         id: limit
         if: always() && needs.prepare.outputs.claude == 'true'
