@@ -160,3 +160,12 @@ test("구조 탭: 주기 = 워크플로 cron, 화면 폭 = screens 시험 폭", 
   const widths = /const WIDTHS = \[([^\]]+)\]/.exec(read("scripts/screens/run.mjs"))?.[1].split(",").map((x) => x.trim()).join(" · ");
   assert.ok(screen.includes(`폰 폭 ${widths}px`), widths);
 });
+
+test("구조 탭에 옛 순찰 문구가 없음 — 화면 테스트(scripts/screens/run.mjs)와 같은 기준을 npm test에서 먼저 봄 (2.89.2)", () => {
+  const src = fs.readFileSync(path.join(root, "src/components/workspace/ArchitectureScreen.tsx"), "utf8");
+  const screens = fs.readFileSync(path.join(root, "scripts/screens/run.mjs"), "utf8");
+  for (const old of ["20분마다", "예약 작업"]) {
+    assert.ok(screens.includes(`getByText("${old}"`), `화면 테스트가 '${old}'를 더는 보지 않으면 이 목록도 고칠 것`);
+    assert.ok(!src.includes(old), `구조 탭에 옛 문구 '${old}'`);
+  }
+});
