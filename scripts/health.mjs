@@ -246,7 +246,7 @@ export function parseClones(s) {
 export async function checkRepo(gh, repo, nowMs, { hub = false, paused = false, callers = null, envDir = null } = {}) {
   const since = new Date(nowMs - DAY).toISOString();
   const out = { repo, paused };
-  const fail = (e) => { out.error ??= String(e.status ?? e.message).slice(0, 40); };   // 2.88.2: 처음 난 오류만 남김
+  const fail = (e) => { out.error ??= safeReason(e); };   // 2.88.2: 처음 난 오류만 남김. 2.88.3: Issue 본문에도 허용 목록 설명만
   try {
     const open = (await gh.all(`/repos/${repo}/issues?state=open&per_page=100`)).filter((i) => !i.pull_request);
     const names = (i) => (i.labels ?? []).map((l) => (typeof l === "string" ? l : l.name));
@@ -296,22 +296,71 @@ export async function checkRepo(gh, repo, nowMs, { hub = false, paused = false, 
   return judgeRepo(out);
 }
 
+/** 로그에 내보내도 되는 네트워크 오류 분류(고정 목록). 이 목록 밖의 글자는 오류 메시지에서 하나도 꺼내지 않는다. */
+const NET_CODES = new Set([
+  "ENOTFOUND", "EAI_AGAIN", "ETIMEDOUT", "ECONNRESET", "ECONNREFUSED", "ECONNABORTED", "EHOSTUNREACH", "ENETUNREACH", "ENETDOWN", "EPIPE", "EPROTO",
+  "UND_ERR_CONNECT_TIMEOUT", "UND_ERR_HEADERS_TIMEOUT", "UND_ERR_BODY_TIMEOUT", "UND_ERR_SOCKET", "UND_ERR_CLOSED", "UND_ERR_ABORTED",
+]);
+const SAFE_NAMES = new Set(["AbortError", "TimeoutError"]);
+
+/**
+ * 로그용 오류 설명 한 줄(2.88.3: 허용 목록). 숫자 상태 코드 → 알려진 네트워크 오류 코드(e.code·e.cause.code·메시지 속 낱말) →
+ * 알려진 오류 이름 → '오류' 순. 오류 메시지의 임의 부분(주소·인증 정보 등)은 절대 그대로 내보내지 않는다.
+ */
+export function safeReason(e) {
+  const st = Number(e?.status);
+  if (Number.isInteger(st) && st >= 100 && st <= 599) return String(st);
+  for (const x of [e, e?.cause]) {
+    if (typeof x?.code === "string" && NET_CODES.has(x.code)) return x.code;
+  }
+  for (const x of [e, e?.cause]) {
+    const m = typeof x === "string" ? x : typeof x?.message === "string" ? x.message : "";
+    const hit = (m.match(/\b[A-Z][A-Z0-9_]{2,}\b/g) ?? []).find((w) => NET_CODES.has(w));
+    if (hit) return hit;
+  }
+  if (typeof e?.name === "string" && SAFE_NAMES.has(e.name)) return e.name;
+  return "오류";
+}
+
+const REPORTED = new WeakSet();   // 이미 안전한 줄로 기록한 오류(최상위에서 다시 찍지 않음)
+
+/** 최상위 실패 처리: 오류 원문·스택·속성을 찍지 않고 안전한 한 줄만(이미 기록한 오류는 생략). 종료 코드 1을 돌려준다. */
+export function reportFatal(e, log = console.error) {
+  if (!(e && typeof e === "object" && REPORTED.has(e))) log(`health: 실패 ${safeReason(e)}`);
+  return 1;
+}
+
+/**
+ * 2.88.3: 댓글이 성공한 뒤에만 알림 완료 상태를 저장(실패하면 다음 점검이 다시 알림). 댓글 성공 뒤 본문 저장만 실패하면 한 번 더 알릴 수 있음.
+ * 알리기 전에는 '아직 못 알림' 상태(pending)를 먼저 저장한다. 회복 댓글이 실패하면 retry:true를 달아 Issue를 연 채 두고,
+ * 조용한 시간의 🟢·🟡 점검은 그 상태를 그대로 보존해 아침 첫 🟢 점검이 다시 시도한다.
+ */
 export async function publish(gh, hubRepo, results, nowMs, log = console.log) {
   const list = (await gh.all(`/repos/${hubRepo}/issues?labels=${encodeURIComponent(HEALTH_LABEL)}&state=all&per_page=10`)).filter((i) => !i.pull_request);
   let issue = list.find((i) => i.state === "open") ?? null;
   const prev = readState(issue?.body);
   const level = overall(results);
   const kind = decideNotify(prev, level, nowMs);
-  const state = nextState(prev, level, kind, nowMs);
+  const hold = prev?.retry === true && !kind && level !== "red";
+  const done = hold ? prev : nextState(prev, level, kind, nowMs);
   if (!issue && level === "green") { log("health: 🟢 이상 없음 (Issue 없음)"); return { level, kind: null }; }
-  const body = reportBody(results, nowMs, state);
+  let pending = done;
+  if (kind === "red") {
+    const wasRed = prev?.level === "red";
+    pending = { level: "red", notifiedDay: wasRed ? prev.notifiedDay ?? null : null, told: wasRed ? prev.told ?? true : false };
+  } else if (kind === "recovered") pending = { ...prev, retry: true };
+  const body = reportBody(results, nowMs, pending);
   if (!issue) {
     try { await gh.post(`/repos/${hubRepo}/labels`, { name: HEALTH_LABEL, color: "0e8a16", description: "매일 건강검진 (자동)" }); } catch (e) { if (e.status !== 422) throw e; }
     issue = await gh.post(`/repos/${hubRepo}/issues`, { title: "[health] 매일 건강검진", body, labels: [HEALTH_LABEL] });
   } else await gh.patch(`/repos/${hubRepo}/issues/${issue.number}`, { body });
-  if (kind) await gh.post(`/repos/${hubRepo}/issues/${issue.number}/comments`, { body: notifyBody(hubRepo.split("/")[0], kind, results) });
-  // 전체 🟢이면 열린 Issue는 언제나 닫음(🟡로 열렸거나 🔴→🟡→🟢이어도). 멘션 알림은 🔴에서 나아졌을 때만(위 kind).
-  if (level === "green") await gh.patch(`/repos/${hubRepo}/issues/${issue.number}`, { state: "closed", state_reason: "completed" });
+  if (kind) {
+    try { await gh.post(`/repos/${hubRepo}/issues/${issue.number}/comments`, { body: notifyBody(hubRepo.split("/")[0], kind, results) }); }
+    catch (e) { log(`health: 알림 댓글 실패 ${safeReason(e)}`); if (e && typeof e === "object") REPORTED.add(e); throw e; }
+    await gh.patch(`/repos/${hubRepo}/issues/${issue.number}`, { body: reportBody(results, nowMs, done) });
+  }
+  // 전체 🟢이면 열린 Issue는 언제나 닫음(🟡로 열렸거나 🔴→🟡→🟢이어도). 멘션 알림은 🔴에서 나아졌을 때만(위 kind). 회복 댓글을 다시 시도할 때(hold)는 열어 둠.
+  if (level === "green" && !hold) await gh.patch(`/repos/${hubRepo}/issues/${issue.number}`, { state: "closed", state_reason: "completed" });
   log(`health: ${ICON[level]} #${issue.number}${kind ? ` 알림=${kind}` : ""}`);
   return { level, kind, number: issue.number };
 }
@@ -334,4 +383,4 @@ async function main() {
   await publish(gh, hubRepo, results, now);
 }
 
-if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) main().catch((e) => { console.error(e); process.exit(1); });
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) main().catch((e) => process.exit(reportFatal(e)));
