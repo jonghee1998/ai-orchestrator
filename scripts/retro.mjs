@@ -66,7 +66,8 @@ export function classify(body) {
   if (/^⏸️.*(한도|limit)/m.test(b)) out.push("limit_hold");
   else if (/^⏸️/m.test(b)) out.push("hold");
   if (/검증 실패:/.test(b)) out.push(/CI/.test(b) ? "verify_fail_ci" : "verify_fail_review");
-  if (/\*\*(재검수 )?수정 \d+회차 반영\*\*/.test(b)) out.push("fix_round");
+  // 엔진 main.mjs 수정 로그 4종(일반·재검수·CI 실패·최종 PR 검수 지적)
+  if (/\*\*(?:재검수 |CI 실패 |최종 PR 검수 지적 )?수정 \d+회차 반영\*\*/.test(b)) out.push("fix_round");
   if (/대체 검수를 요청/.test(b)) out.push("fallback_review");   // 요청 때 한 번만(뒤따르는 'PASS' 로그는 세지 않음)
   if (/Claude 재검수 FAIL/.test(b)) out.push("recheck_fail");
   if (/사용자 반영 대기|반영\(Merge\)을 기다리고/.test(b)) out.push("user_merge_wait");

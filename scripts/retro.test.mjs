@@ -37,8 +37,36 @@ test("classify engine log lines (same wording as main.mjs)", () => {
   assert.deepEqual(classify("그냥 댓글"), []);
 });
 
+test("2.95.5 classify: 엔진 수정 로그 4종", () => {
+  for (const s of [
+    "**수정 2회차 반영** · 구현 모델: claude-sonnet-x",
+    "**재검수 수정 1회차 반영** · 구현 모델: claude-opus-x",
+    "**CI 실패 수정 1회차 반영** · 구현 모델: claude-sonnet-x",
+    "**최종 PR 검수 지적 수정 3회차 반영** · 구현 모델: claude-opus-x",
+    "**CI 실패 수정 12회차 반영**",
+  ]) assert.deepEqual(classify(s), ["fix_round"], s);
+  for (const s of [
+    "**main 충돌 해결 반영** · 구현 모델: x",
+    "CI 실패 수정 1회차 반영",
+    "**다른 수정 1회차 반영**",
+    "🔍 최종 PR CI 실패를 고쳐 푸시했습니다. Claude가 최종 PR 전체를 다시 검수하고, CI까지 통과하면 반영합니다 (최종 PR #5).",
+  ]) assert.deepEqual(classify(s), [], s);
+});
+
 const W = { since: "2026-11-28T16:00:00.000Z", until: "2026-12-05T16:00:00.000Z" };
 const log = (at, text) => ({ created_at: at, body: `${LOG_MARK}\n${text}` });
+test("2.95.5 summarizeRepo: CI·최종 PR 수정도 모델별로", () => {
+  const items = [{ number: 7, title: "[run #2] Step 1", pull_request: {}, html_url: "u7", created_at: "2026-12-01T00:00:00Z", comments: [
+    log("2026-12-01T01:00:00Z", "**재검수 수정 1회차 반영** · 구현 모델: claude-opus-x"),
+    log("2026-12-01T02:00:00Z", "**CI 실패 수정 1회차 반영** · 구현 모델: claude-sonnet-x"),
+    log("2026-12-01T03:00:00Z", "**최종 PR 검수 지적 수정 1회차 반영** · 구현 모델: claude-opus-x"),
+    log("2026-12-01T04:00:00Z", "**CI 실패 수정 2회차 반영**"),
+    log("2026-11-20T00:00:00Z", "**CI 실패 수정 1회차 반영** · 구현 모델: claude-sonnet-x"),   // 기간 밖
+  ] }];
+  const m = summarizeRepo("o/r", items, W.since, W.until);
+  assert.equal(m.events.fix_round, 4);
+  assert.deepEqual(m.fixModels, { "claude-opus-x": 2, "claude-sonnet-x": 1, unknown: 1 });
+});
 test("summarizeRepo: only comments inside the week, plan audits, fix models, reasons", () => {
   const items = [
     { number: 1, title: "[plan] A", html_url: "u1", created_at: "2026-12-01T00:00:00Z", comments: [
