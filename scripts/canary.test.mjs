@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { decide, permissionHint, readCanary, canaryMarker, trialBody, ENGINE_PATH_RE, TIMEOUT_MIN } from "./canary.mjs";
+import { decide, permissionHint, readCanary, canaryMarker, trialBody, ENGINE_PATH_RE, TIMEOUT_MIN, followNext, FOLLOW_MIN, FOLLOW_EVERY_MS } from "./canary.mjs";
 import { parsePlan, parallelPlan, parallelCap } from "./orch/core.mjs";
 
 const NOW = Date.parse("2026-12-11T12:00:00Z");
@@ -59,4 +59,21 @@ test("2.23.1 permissionHint: a token permission error becomes a fix-it line; oth
   assert.equal(permissionHint({ status: 404 }, "o/orch-sandbox") !== null, true);
   assert.equal(permissionHint({ status: 500 }, "o/orch-sandbox"), null);
   assert.equal(permissionHint(new Error("x"), "o/orch-sandbox"), null);
+});
+
+test("2.90.2 시험 지켜보기: 시험 중이면 30초 뒤 다시 보고, 통과하면 바로 다시 봐서 다음 엔진을 열고, 그 밖이나 시간이 다 되면 멈춤", () => {
+  const now = Date.parse("2026-12-12T07:00:00Z"), until = now + FOLLOW_MIN * 60_000;
+  for (const a of ["wait", "start", "kick"]) assert.equal(followNext(a, now, until), FOLLOW_EVERY_MS, a);
+  assert.equal(followNext("pass", now, until), 0);
+  for (const a of ["idle", "fail", "not-ready", undefined]) assert.equal(followNext(a, now, until), null, String(a));
+  assert.equal(followNext("wait", until, until), null);
+  assert.equal(followNext("pass", until + 1, until), null);
+});
+
+test("2.90.2 시험 지켜보기: 워크플로 제한 시간이 지켜보는 시간보다 김(중간에 잘리면 통과해도 못 옮김)", async () => {
+  const fs = await import("node:fs");
+  const y = fs.readFileSync(new URL("../.github/workflows/canary.yml", import.meta.url), "utf8");
+  const t = Number(/timeout-minutes:\s*(\d+)/.exec(y)?.[1]);
+  assert.ok(t >= FOLLOW_MIN + 3, `canary.yml timeout-minutes ${t} < 지켜보기 ${FOLLOW_MIN}분 + 3`);
+  assert.ok(FOLLOW_MIN < 20, "다음 정기 실행(20분 간격)과 겹치지 않게");
 });

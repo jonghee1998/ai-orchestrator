@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// 엔진 카나리 (엔진 2.16.0, docs/IMPROVE_2026-12.md PR2 2번). 허브 전용 — canary.yml이 main 반영·20분마다 부른다.
+// 엔진 카나리 (엔진 2.16.0, docs/IMPROVE_2026-12.md PR2 2번). 허브 전용 — canary.yml이 main 반영·20분마다 부르고, 한 번 부르면 시험을 15분까지 지켜본다(2.90.2).
 // 프로젝트는 엔진을 허브의 engine-stable에서 가져다 쓴다. main의 엔진이 바뀌면 바로 프로젝트로 가지 않고:
 //   1) engine-canary를 그 커밋에 두고, 엔진 시험장(orch-sandbox, 호출 파일이 @engine-canary)에 1스텝 계획을 연다.
 //   2) 그 계획이 끝까지(done) 가면 engine-stable을 그 커밋으로 옮긴다 → 그때부터 모든 프로젝트가 새 엔진을 쓴다.
@@ -15,6 +15,18 @@ import { probeWrite } from "./orch/token-check.mjs";
 export const ENGINE_PATH_RE = /^(scripts\/orch\/|\.github\/workflows\/engine-|\.github\/actions\/)/;
 export const TIMEOUT_MIN = 120;
 export const KICK_AFTER_MIN = 15;   // 계획이 시작 안 됐으면(orch:go 이벤트를 놓침) 라벨을 다시 붙인다
+// 2.90.2: 한 번 부를 때 시험을 이만큼 지켜보며 끝나면 바로 옮긴다. 전에는 시험장 계획이 5분 만에 끝나도
+// 다음 정기 실행(:11·:31·:51, GitHub이 늦추면 더)까지 평균 11분, 길게 17분을 기다려야 모든 프로젝트에 새 엔진이 갔다.
+export const FOLLOW_MIN = 15;
+export const FOLLOW_EVERY_MS = 30_000;
+
+/** 2.90.2: 이번 차례가 끝난 뒤 다시 볼지. 다시 보면 기다릴 ms, 그만이면 null. pass 뒤에는 바로 다시 봐서 쌓인 다음 엔진 시험을 연다. */
+export function followNext(action, nowMs, untilMs) {
+  if (nowMs >= untilMs) return null;
+  if (action === "pass") return 0;
+  if (action === "wait" || action === "start" || action === "kick") return FOLLOW_EVERY_MS;
+  return null;
+}
 export const LABEL = "orch:canary";
 const MARK_RE = /<!-- orch-canary:v1 (\{[^<>\n]*\}) -->/;
 
@@ -96,7 +108,7 @@ export function trialBody(sha, hub) {
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 
-async function main() {
+async function tick() {
   const env = process.env;
   const reg = JSON.parse(fs.readFileSync(path.join(ROOT, "docs/projects.json"), "utf8"));
   const { stableRef, canaryRef, canaryRepo } = reg.engine;
@@ -194,6 +206,16 @@ async function main() {
       await save({ ...rest, trial: { sha: mainSha, issue: is.number, startedAt: new Date(nowMs).toISOString(), kicks: 0 } },
         `🐤 카나리 시작: 엔진 \`${short(mainSha)}\` → ${canaryRepo}#${is.number}`);
     }
+  }
+  return d.action;
+}
+
+async function main() {
+  const until = Date.now() + Number(process.env.CANARY_FOLLOW_MIN ?? FOLLOW_MIN) * 60_000;
+  for (;;) {
+    const wait = followNext(await tick(), Date.now(), until);
+    if (wait === null) return;
+    if (wait) await new Promise((r) => setTimeout(r, wait));
   }
 }
 

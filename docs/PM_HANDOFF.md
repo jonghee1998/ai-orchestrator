@@ -5,7 +5,8 @@ _마지막 갱신: 2026-12-12 (KST)_
 새 대화를 시작하면 PM(Claude)은 이 파일, 사용자 지침 장부 `docs/pm/rules.md`, 각 프로젝트 저장소의 `docs/PM_HANDOFF.md`를 먼저 읽는다. 사용자가 새 지침(일정·하지 마·방식)을 주면 그 자리에서 장부에 원문으로 한 줄 넣고, 주간 점검은 `docs/pm/weekly-review.md`에 남긴다.
 
 ## 현재 상태
-- 상황판 v2.90.1 (엔진 <!-- gen:engine-version -->2.90.1<!-- /gen:engine-version -->). 최근 반영 내용:
+- 상황판 v2.90.2 (엔진 <!-- gen:engine-version -->2.90.1<!-- /gen:engine-version -->). 최근 반영 내용:
+  - 2.90.2 "카나리 지켜보기": `canary.mjs` `followNext` — 한 번 부르면 `FOLLOW_MIN`(15분)까지 30초마다 다시 보고, 통과하면 바로 다시 봐서 쌓인 다음 엔진 시험을 엶. canary.yml 제한 20분. 근거: 속도 진단 12-12 카나리 기록(시험 4~6분, 옮기기까지 대기 3~17분, 평균 약 11분). 재발 방지: canary.test 2.90.2 두 개.
   - 2.90.1 / 엔진 2.90.1 "허브 테스트 대기·구조 그림 필수": `github.retryWaits()` — 재시도 대기를 부를 때 읽음(flow.test가 core·plan-next를 통해 github.mjs를 먼저 불러 실제 2+5+10초 대기가 굳어, 허브 npm test 약 190초 중 약 170초가 대기 → 26초). `npm test --test-timeout=30000`. `doc-sync.impactViolations` — 규칙 must에 `docs/architecture.json`이 있으면 그 파일 꼭 같이(Arch-Impact 면제, 면제는 그 파일만). 근거: 속도 진단 12-12(허브 CI test 잡 3.4분), 흐름 구멍 진단(인수인계만 고쳐도 통과). 재발 방지: github.test 2.90.1, engine-callers.test 타임아웃, doc-sync.test 2.90.1 구조 그림.
   - 2.90.0 / 엔진 2.90.0 "상황별 속도·토큰 매일 기록": `scripts/speed.mjs`(health.yml이 매일, 실패해도 건강검진 계속) — 끝난 계획의 단계 시간·상황 12가지(`docs/pm/rules.md` '속도 상황 기준')와 토큰(엔진 9개 Claude 단계가 `tokens.mjs` `artifactName` 아티팩트로 올림 → 아티팩트 목록으로 모음)을 `[speed]` Issue(`orch:speed`) 댓글로. 경고 `TOKEN_WARN`. 장부 R18~R21, pm-ledger `자동:속도-기록`·`자동:토큰-기록`. 기준치 `docs/pm/speed.md`. 재발 방지: speed.test(장부 대조·이름 왕복·모으기), tokens.test(올리기 단계 빠짐), pm-ledger.test.
   - 2.89.2 "구조 탭 갱신": 구조 탭(ArchitectureScreen) 역할·Fable·필수 검사·정해진 일·Claude 열쇠·화면 보기 갱신(12-05 뒤 그대로였음) — `arch-claims.test` `ROLE_LABEL`이 models.mjs POLICY 역할을 표의 모델 줄과 대조, ESCALATE_AFTER·requiredChecks·cron·WIDTHS 대조. 역할을 더하면 ROLE_LABEL에도 한 줄.
