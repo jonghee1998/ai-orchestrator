@@ -645,8 +645,8 @@ test("checkRepo (2.88.2): a failed denied/earlier read still compares engine cal
   assert.ok(texts(rg).some((t) => /권한에 막힌 호출/.test(t)), JSON.stringify(rg.items));
 });
 
-// 2.88.3 Codex 지적: 오류 설명은 허용 목록(상태 코드·알려진 네트워크 오류 코드·'오류')만. 메시지 일부를 그대로 내보내는 길이 없다.
-test("safeReason (2.88.3): allowlist only — status, known network code or '오류'; never any part of the message", async () => {
+// Codex 지적: 오류 설명은 허용 목록(상태 코드·알려진 네트워크 오류 코드·'오류')만. 메시지 일부를 그대로 내보내는 길이 없다.
+test("safeReason: allowlist only — status, known network code or '오류'; never any part of the message", async () => {
   const { safeReason, reportFatal } = await import("./health.mjs");
   const msg = (m, extra = {}) => Object.assign(new Error(m), extra);
   const cases = [

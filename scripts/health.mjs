@@ -246,7 +246,7 @@ export function parseClones(s) {
 export async function checkRepo(gh, repo, nowMs, { hub = false, paused = false, callers = null, envDir = null } = {}) {
   const since = new Date(nowMs - DAY).toISOString();
   const out = { repo, paused };
-  const fail = (e) => { out.error ??= safeReason(e); };   // 2.88.2: 처음 난 오류만 남김. 2.88.3: Issue 본문에도 허용 목록 설명만
+  const fail = (e) => { out.error ??= safeReason(e); };   // 2.88.2: 처음 난 오류만 남김. Issue 본문에도 허용 목록 설명만
   try {
     const open = (await gh.all(`/repos/${repo}/issues?state=open&per_page=100`)).filter((i) => !i.pull_request);
     const names = (i) => (i.labels ?? []).map((l) => (typeof l === "string" ? l : l.name));
@@ -304,7 +304,7 @@ const NET_CODES = new Set([
 const SAFE_NAMES = new Set(["AbortError", "TimeoutError"]);
 
 /**
- * 로그용 오류 설명 한 줄(2.88.3: 허용 목록). 숫자 상태 코드 → 알려진 네트워크 오류 코드(e.code·e.cause.code·메시지 속 낱말) →
+ * 로그용 오류 설명 한 줄(허용 목록). 숫자 상태 코드 → 알려진 네트워크 오류 코드(e.code·e.cause.code·메시지 속 낱말) →
  * 알려진 오류 이름 → '오류' 순. 오류 메시지의 임의 부분(주소·인증 정보 등)은 절대 그대로 내보내지 않는다.
  */
 export function safeReason(e) {
