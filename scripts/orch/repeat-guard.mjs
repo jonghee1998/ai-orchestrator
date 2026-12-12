@@ -6,6 +6,8 @@
 //   1) orch:alert Issue 하나를 열거나 고친다(주인 @멘션 → GitHub 알림). 같은 이유는 한 줄로 모으고 run 번호를 붙인다.
 //   2) 이 Issue가 열려 있는 동안 자동 모드는 새 계획을 쓰지도(plan-next gate) 기다리던 계획을 시작하지도(startWaiting) 않는다.
 //      사람이 원인을 보고 Issue를 닫으면 다음 순찰이 다시 시작한다. 사람이 직접 붙이는 orch:go는 막지 않는다.
+// (2.86.0) 사람이 안 닫아도: 알림에 적힌 run이 모두 끝까지 통과(orch:done)하면 원인이 고쳐진 것이라 순찰(G8)이 닫는다
+//   (사용자 결정 2026-12-12 "추천대로" 1번 — ai-teaching #291은 원인 run #287이 20:43에 끝났는데 아침까지 새 계획을 막았다).
 // 이유 비교는 reasonKey로: 주소·#번호·숫자·커밋 해시를 지운 문장. 창 길이는 reconcile.mjs TIMERS.repeatWindowMin.
 import * as C from "./core.mjs";
 import { TIMERS } from "./reconcile.mjs";
@@ -119,3 +121,19 @@ export async function noteBlock({ gh, repo, owner, n, reason, blocks, nowMs = Da
   } catch (e) { log(`repeat guard: alert issue failed: ${e.message}`); }
   return { repeat: true, runs };
 }
+
+/**
+ * 2.86.0 G8: 열린 알림을 닫아도 되나. 알림에 적힌 run이 하나 이상이고 모두 orch:done이면 그 run들이 다시 이어서 끝까지 통과한 것.
+ * 하나라도 아직 열려 있거나(멈춤·진행 중), 끝나지 않고 닫혔거나(취소), 읽지 못했으면 닫지 않는다.
+ * @param alert   열린 알림 Issue(REST)
+ * @param runsOf  run 번호 → Issue(REST) 또는 null(못 읽음)
+ * @returns {{close: boolean, runs: number[]}}
+ */
+export function alertSettled(alert, runsOf) {
+  const runs = [...new Set(readAlertData(alert?.body).items.flatMap((x) => Array.isArray(x.runs) ? x.runs : []))].filter(Number.isInteger);
+  if (!runs.length) return { close: false, runs };
+  const done = (i) => i && i.state === "closed" && (i.labels ?? []).some((l) => (typeof l === "string" ? l : l.name) === C.LABELS.done);
+  return { close: runs.every((n) => done(runsOf[n])), runs };
+}
+
+export const SETTLED_NOTE = (runs) => `원인이 된 run(${runs.map((n) => `#${n}`).join(", ")})이 모두 다시 이어서 끝까지 통과해 순찰이 이 알림을 닫았어요(엔진 2.86.0). 같은 이유로 다시 멈추면 알림이 다시 열려요.`;

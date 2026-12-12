@@ -4,6 +4,7 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { alertBody, alertSettled, SETTLED_NOTE } from "./repeat-guard.mjs";
 import { TIMERS, RULES, CATCH_ACTS, needs, reconcile, reconcileRepo, planOpen, stalePlan, staleRetries, STALE_PLAN_MARK, PLAN_RETRY_MAX, recoverMergedDue, finalSyncOverdue, parkedSince, laneIdle, LANE_HALTED } from "./reconcile.mjs";
 import * as C from "./core.mjs";
 
@@ -165,6 +166,26 @@ const CASES = {
          assert.ok(!rules(reconcileRepo({ auto: false, hasToken: true })).includes("G7:stalePlans"));
          // 일시정지·작업 시간대 밖이면 감사가 건너뛰므로 G7도 쉰다(안 그러면 사람 없이 계획 닫기·새 계획이 되풀이됨)
          assert.ok(!rules(reconcileRepo({ auto: true, active: true, gated: true })).includes("G7:stalePlans"), "일시정지 중에는 멈춘 계획을 건드리지 않음");
+       }],
+  // 2.86.0 ai-teaching #291: 원인 run #287이 끝까지 통과했는데 사람이 닫을 때까지 알림이 새 계획을 막았다.
+  G8: [() => {
+         assert.ok(rules(reconcileRepo({ alertOpen: true })).includes("G8:alertSettle"), "자동 모드와 무관");
+         const al = { body: alertBody({ owner: "o", repo: "r", items: [{ key: "k", reason: "검증 3회 연속 실패", runs: [287, 290], first: ago(60), last: ago(30) }] }) };
+         const done = (n) => ({ number: n, state: "closed", labels: [{ name: C.LABELS.done }] });
+         assert.deepEqual(alertSettled(al, { 287: done(287), 290: done(290) }), { close: true, runs: [287, 290] });
+         assert.match(SETTLED_NOTE([287]), /#287.*끝까지 통과.*다시 열려요/);
+       },
+       () => {
+         assert.ok(!rules(reconcileRepo({ alertOpen: false, hasToken: true, auto: true })).includes("G8:alertSettle"));
+         const al = { body: alertBody({ owner: "o", repo: "r", items: [{ key: "k", reason: "x", runs: [287, 290], first: ago(60), last: ago(30) }] }) };
+         const done = { state: "closed", labels: [{ name: C.LABELS.done }] };
+         assert.equal(alertSettled(al, { 287: done, 290: { state: "open", labels: [{ name: C.LABELS.blocked }] } }).close, false, "하나라도 아직 멈춤");
+         assert.equal(alertSettled(al, { 287: done, 290: { state: "closed", labels: [{ name: "orch:cancel" }] } }).close, false, "취소된 run은 고쳐진 게 아님");
+         assert.equal(alertSettled(al, { 287: done, 290: null }).close, false, "못 읽으면 닫지 않음");
+         assert.equal(alertSettled({ body: "그냥 Issue" }, {}).close, false, "적힌 run이 없으면 닫지 않음");
+         const src = fs.readFileSync(path.join(HUB, "scripts/orch/main.mjs"), "utf8");
+         assert.match(src, /alertOpen: alerts\.length > 0/, "순찰이 열린 알림을 넘김");
+         assert.match(src, /a\.act === "alertSettle"\) await settleAlerts\(alerts\)/, "G8 연결");
        }],
   G2: [() => assert.equal(planOpen([{ title: "[plan] a" }], () => true), false, "사람 판단 대기 계획만 있으면 plan-next를 부름"),
        () => {

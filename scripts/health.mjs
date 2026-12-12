@@ -19,6 +19,8 @@ import { envViolations } from "./orch/doc-sync.mjs";
 
 export const HEALTH_LABEL = "orch:health";
 export const ALERT_LABELS = ["orch:alert", "orch:setup", "orch:token"];
+// 2.86.0: 지킴이(keeper.mjs reportDrift)가 호출 파일 차이를 허브 [설정] Issue로 알리는 표시. keeper가 이 값을 가져다 쓴다(한 곳에서만 정의).
+export const DRIFT_MARK = "<!-- orch-caller-drift:v1 -->";
 export const PATROL_PER_DAY = 72;
 export const PATROL_LOW_RATIO = 0.5;
 export const RECENT_H = 6;   // 회복 판단 창
@@ -29,12 +31,16 @@ const DAY = 24 * 3600 * 1000;
 const KST = 9 * 3600 * 1000;
 const MARK_RE = /<!-- orch-health:v1 (\{[^<>\n]*\}) -->/;
 const FAILS = ["failure", "startup_failure", "timed_out"];
-const RANK = { green: 0, yellow: 1, red: 2 };
-const ICON = { green: "🟢", yellow: "🟡", red: "🔴" };
+// 2.86.0: info는 상태를 올리지 않는 참고 줄(아이콘만 다름).
+const RANK = { info: 0, green: 0, yellow: 1, red: 2 };
+const ICON = { info: "ℹ️", green: "🟢", yellow: "🟡", red: "🔴" };
+// 2.86.0 사용자 결정 6("허용 목록은 그대로 두고 며칠 지켜보기"): 지난 24시간 스텝 PR·댓글의 '권한에 막힌 호출'(tools.mjs)을 센다.
+// 하루 이 수 이상이면 🟡(AI가 막힐 때마다 한 턴을 버림 — PM이 허용 목록을 넓힐지 제안), 그 아래는 참고 줄만.
+export const DENIED_WARN = 10;
 export const kstDay = (ms) => new Date(ms + KST).toISOString().slice(0, 10);
 
 /** 한 저장소의 읽은 값 → { level, items[] }. 숫자만 보고 정한다. */
-export function judgeRepo({ repo, alerts = [], patrol = null, patrolRecent = null, paused = false, blocked = [], fails = [], fixed = 0, keeper = null, drift = [], unusedEnv = [], error = null }) {
+export function judgeRepo({ repo, alerts = [], patrol = null, patrolRecent = null, paused = false, blocked = [], fails = [], fixed = 0, keeper = null, drift = [], unusedEnv = [], denied = null, error = null }) {
   const items = [];
   const add = (level, text) => items.push({ level, text });
   if (error) add("yellow", `읽기 실패(${error}) — 다음 점검 때 다시 봄`);
@@ -54,6 +60,10 @@ export function judgeRepo({ repo, alerts = [], patrol = null, patrolRecent = nul
   if (drift.length) add("yellow", `엔진 호출 파일 ${drift.length}개가 허브와 다름 (${drift.slice(0, 4).join(", ")}${drift.length > 4 ? " 등" : ""}) — PM이 sync-engine으로 다시 써야 새 트리거·권한이 닿음`);
   // 2.49.0: 매일 점검 S2와 같은 판정 — 설정표·예시 env에만 있고 어디서도 안 읽는 이름(값은 안 봄). 지울지는 사람이 정하니 🟡.
   if (unusedEnv.length) add("yellow", `안 쓰는 환경변수 ${unusedEnv.length}개 (${unusedEnv.slice(0, 4).join(", ")}${unusedEnv.length > 4 ? " 등" : ""}) — 안 쓰면 설정표·예시와 GitHub 설정에서 지우고, 외부 서비스용이면 impact-map envExternal에 추가`);
+  if (denied?.total) {
+    const top = denied.top.slice(0, 3).map(([k, v]) => `\`${k}\` ${v}`).join(", ");
+    add(denied.total >= DENIED_WARN ? "yellow" : "info", `지난 24시간 권한에 막힌 호출 ${denied.total}번 (${top}) — 허용 목록은 그대로 두고 지켜보는 중${denied.total >= DENIED_WARN ? `, 하루 ${DENIED_WARN}번 넘음: PM이 넓힐지 제안` : ""}`);
+  }
   const level = items.reduce((l, i) => (RANK[i.level] > RANK[l] ? i.level : l), "green");
   return { repo, level, items };
 }
@@ -145,7 +155,7 @@ export function reportBody(results, nowMs, state) {
     "", `**전체: ${ICON[lv]} ${lv === "green" ? "이상 없음" : lv === "yellow" ? "볼 것 있음" : "고칠 것 있음"}**`, "",
     "| 프로젝트 | 상태 | 내용 |", "|---|---|---|",
     ...results.map((r) => `| ${r.repo.split("/")[1]} | ${ICON[r.level]} | ${r.items.length ? r.items.map((i) => `${ICON[i.level]} ${i.text.replace(/\|/g, "／")}`).join("<br>") : "이상 없음"} |`),
-    "", "기준: 열린 알림 Issue·순찰이 24시간에 36회 미만·지킴이 꺼짐은 🔴, 24시간 넘게 멈춘 계획·그 뒤 다시 성공 못 한 실행 실패 3건 이상은 🟡. 밤(23~08시 KST)엔 멘션하지 않고 아침 첫 점검이 알려요.",
+    "", `기준: 열린 알림 Issue·순찰이 24시간에 36회 미만·지킴이 꺼짐은 🔴, 24시간 넘게 멈춘 계획·그 뒤 다시 성공 못 한 실행 실패 3건 이상·권한에 막힌 호출 하루 ${DENIED_WARN}번 이상은 🟡, ℹ️는 참고만. 밤(23~08시 KST)엔 멘션하지 않고 아침 첫 점검이 알려요.`,
     "", mark(state),
   ];
   return lines.join("\n");
@@ -158,6 +168,37 @@ export function notifyBody(owner, kind, results) {
 }
 
 // ---------------------------------------------------------------- GitHub I/O
+
+/**
+ * 2.86.0: 같은 차이를 두 번 알리지 않기. 지킴이의 [설정] 호출 파일 Issue가 허브에 열려 있으면
+ * 그 Issue가 이미 🔴 열린 알림으로 보이므로, 프로젝트마다 따로 비교한 🟡 줄은 만들지 않는다.
+ * 그 Issue가 없을 때(지킴이가 아직 확인 전·꺼짐)만 건강검진이 직접 비교해 받친다. 못 읽으면 직접 비교(빠뜨리지 않음).
+ */
+export async function keeperReportsDrift(gh, hubRepo) {
+  try {
+    const open = await gh.all(`/repos/${hubRepo}/issues?labels=${encodeURIComponent("orch:setup")}&state=open&per_page=20`);
+    return open.some((i) => !i.pull_request && String(i.body ?? "").includes(DRIFT_MARK));
+  } catch { return false; }
+}
+
+/**
+ * 2.86.0: 글 본문들에서 tools.mjs가 남긴 '권한에 막힌 호출: `a`×3, `b`' 줄을 모아 센다(같은 실행이 PR 본문과 댓글에 함께 남지 않음 —
+ * 스텝 PR 본문은 첫 구현, 댓글은 수정 회차·검수). 각 줄은 많은 순 8개까지만 적히므로 실제보다 적게 셀 수 있다.
+ * @returns {{total:number, top:[string,number][]}}
+ */
+export function deniedCount(texts) {
+  const n = new Map();
+  for (const t of texts) {
+    for (const m of String(t ?? "").matchAll(/권한에 막힌 호출: ([^\n|]*)/g)) {
+      for (const x of m[1].matchAll(/`([^`]+)`/g)) {
+        const [, k, c] = x[1].match(/^(.*?)(?:×(\d+))?$/);
+        n.set(k, (n.get(k) ?? 0) + (c ? Number(c) : 1));
+      }
+    }
+  }
+  const top = [...n.entries()].sort((a, b) => b[1] - a[1]);
+  return { total: top.reduce((x, [, v]) => x + v, 0), top };
+}
 
 /** 프로젝트 저장소의 호출 파일 글자 ↔ 허브가 기대하는 글자. 다르거나 없는 파일 이름 목록. */
 export function callerDrift(expected, actual) {
@@ -206,6 +247,10 @@ export async function checkRepo(gh, repo, nowMs, { hub = false, paused = false, 
       for (const st of ["in_progress", "queued"]) if ((await gh.all(`/repos/${repo}/actions/workflows/keeper.yml/runs?status=${st}`)).length) on = true;
       out.keeper = on ? "on" : paused ? "paused" : "off";
     }
+    // 2.86.0: 막힌 호출 — 지난 24시간에 만든 PR 본문과 달린 댓글(Issue·PR 댓글 모두)에서 센다.
+    const prs = (await gh.all(`/repos/${repo}/pulls?state=all&sort=created&direction=desc&per_page=50`)).filter((p) => Date.parse(p.created_at) >= nowMs - DAY);
+    const comments = await gh.all(`/repos/${repo}/issues/comments?since=${encodeURIComponent(since)}&per_page=100`);
+    out.denied = deniedCount([...prs.map((p) => p.body), ...comments.map((c) => c.body)]);
     if (callers && !hub) {
       const actual = {};
       for (const f of Object.keys(callers)) {
@@ -249,9 +294,10 @@ async function main() {
   const paused = ["on", "true"].includes(String(env.ORCH_PAUSED ?? "").toLowerCase());
   const eng = reg.engine ?? {};
   const callers = Object.fromEntries((eng.workflows ?? []).map((f) => [f, projectCaller(fs.readFileSync(`.github/workflows/${f}`, "utf8"), { hub: reg.hub, ref: eng.stableRef })]));
+  const ownDrift = !(await keeperReportsDrift(gh, hubRepo));   // 지킴이 Issue가 열려 있으면 그쪽 한 번만 알림
   const clones = parseClones(env.HEALTH_CLONES);   // health.yml이 얕게 받아 둔 저장소(안 쓰는 환경변수 판정용)
   const results = [];
-  for (const r of repos) results.push(await checkRepo(gh, r, now, { hub: r === hubRepo, paused, callers, envDir: clones[r] ?? null }));
+  for (const r of repos) results.push(await checkRepo(gh, r, now, { hub: r === hubRepo, paused, callers: ownDrift ? callers : null, envDir: clones[r] ?? null }));
   for (const r of results) for (const i of r.items) console.log(`${i.level === "red" ? "::error::" : i.level === "yellow" ? "::warning::" : ""}${r.repo}: ${i.text}`);
   await publish(gh, hubRepo, results, now);
 }
