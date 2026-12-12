@@ -6,7 +6,7 @@
 // - Each step = one PR from orch/run-<n>-step-<k> into orch/run-<n>.
 // - Verdict = trusted Codex review-state on the exact PR head SHA + CI check runs.
 
-import { TIMERS, parkedSince } from "./reconcile.mjs";
+import { TIMERS, parkedSince, minutesSince } from "./reconcile.mjs";
 
 export const CODEX_BOT = Object.freeze({ login: "chatgpt-codex-connector[bot]", id: 199175422, type: "Bot" });
 
@@ -339,11 +339,22 @@ export const CODEX_LIMIT_LABEL = "orch:codex-limit";
 /** 라벨 설명에서 풀리는 시각(아직 안 지난 것만). 없거나 지났거나 이상하면 null. */
 export const codexLimitMemo = (label, nowMs = Date.now()) => validLimitUntil(/\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?Z/.exec(String(label?.description ?? ""))?.[0], nowMs);
 /** 라벨 설명(GitHub 100자 제한 안). */
-export const codexLimitDesc = (until) => `Codex 사용량 한도 ${until}까지 (엔진 자동 관리, 지나면 무시)`;
+export const codexLimitDesc = (until, why = "limit") => why === "login"
+  ? `Codex 로그인 없음 ${until}까지 다시 시도 안 함 (엔진 자동 관리, 지나면 무시)`
+  : `Codex 사용량 한도 ${until}까지 (엔진 자동 관리, 지나면 무시)`;
+/** 2.93.2: 메모가 '로그인 없음'으로 남긴 것인지(안내 문구만 다름 — 건너뛰는 동작은 한도와 같다). */
+export const codexMemoWhy = (label) => (/^Codex 로그인/.test(String(label?.description ?? "")) ? "login" : "limit");
+/**
+ * 2.93.2: 직접 Codex 검수가 로그인 때문에 못 돈 것(claude-review.yml의 note "Codex 로그인 없음"·"Codex 로그인 복호화 실패").
+ * 시험장처럼 로그인이 없는 저장소는 스텝마다 Codex를 먼저 불러 실패하고 Claude로 넘어가 스텝당 약 1분을 버렸다.
+ * 엔진은 이것도 한도처럼 TIMERS.codexNoLoginMin 동안 기억해 바로 Claude로 가고, 그 뒤 다시 Codex를 시도한다.
+ */
+export const codexLoginMissing = (summary) => /Codex 로그인 (?:없음|복호화 실패)/.test(String(summary ?? ""));
 /** run 상태에 저장소 메모를 합친 것: run에 아직 안 지난 한도가 있으면 그대로, 없으면 메모 시각. */
 // Two plans can hit the limit around the same time: only a later lift time replaces the memo (never shortens it).
 export const memoNeedsUpdate = (known, until) => !!until && !(known && Date.parse(known) >= Date.parse(until));
-export const withRepoLimit = (st, memo, nowMs = Date.now()) => (memo && !codexLimited(st, nowMs) ? { ...(st ?? {}), codexLimitedUntil: memo } : st);
+export const withRepoLimit = (st, memo, nowMs = Date.now(), why = null) =>
+  (memo && !codexLimited(st, nowMs) ? { ...(st ?? {}), codexLimitedUntil: memo, ...(why === "login" ? { codexLimitWhy: "login" } : {}) } : st);
 
 const MAX_LIMIT_MS = 8 * 24 * 3600 * 1000;   // the longest Codex window is 7 days; anything later is nonsense
 /** A limit-lift time worth keeping: an ISO time in the future, at most 8 days ahead. Otherwise null. */
@@ -529,7 +540,54 @@ export function codexVerdict(comments, headSha) {
   if (!best || best.sha !== headSha) return { result: "none" };
   if (best.status === "completed") return { result: best.unresolved ? "fail" : "pass", status: best.status, url: best.url, at: best.at };
   if (best.status === "failed") return { result: "error", status: best.status, url: best.url };
-  return { result: "pending", status: best.status, url: best.url };
+  return { result: "pending", status: best.status, url: best.url, at: best.at };
+}
+
+/**
+ * 수정 지시에 넣을 검수 지적: 이 head의 Codex 앱 인라인 지적·리뷰 본문 + 이 head의 엔진 검수(Codex 직접·Claude) FAIL 지적.
+ * 2.93.2: 엔진 검수가 PASS여도 앱 인라인 지적은 그대로 들어간다(시험장 #219: Claude PASS + 앱 P2 → 수정 라운드).
+ */
+export function reviewFindings({ prComments = [], reviews = [], comments = [], head }) {
+  const inline = (prComments ?? [])
+    .filter((c) => isTrustedCodex(c.user) && (c.commit_id === head || c.original_commit_id === head))
+    .map((c) => ({ path: c.path, line: c.line ?? c.original_line, body: c.body }));
+  const bodies = (reviews ?? []).filter((r) => isTrustedCodex(r.user) && r.commit_id === head).map((r) => r.body ?? "");
+  const cr = claudeReviewVerdict(comments, head);
+  if (cr.result === "fail") {
+    inline.push(...cr.findings.map((f) => ({ path: f.path, line: f.line, body: f.body })));
+    if (cr.summary) bodies.push(`(${cr.reviewer === "codex" ? "Codex 검수" : "Claude 대체 검수"}) ${cr.summary}`);
+  }
+  return { inline, reviews: bodies };
+}
+
+/**
+ * 2.93.2: Codex 앱 검수가 지금 이 head에서 도는 중인지. 최종 PR 자동 반영과 Claude 대체 검수 PASS 전에 본다.
+ * 시험장 최종 PR #222는 CI가 먼저 끝나 10:42:27에 합쳐졌고, 앱의 P2 지적은 10:43:30에 왔다(그때 앱 상태 표식은 '진행 중').
+ * 신호: (1) 앱 상태 표식이 이 head를 가리키는데 completed·failed가 아님, (2) 앱의 👀 반응(앱은 검수가 도는 동안만 붙인다),
+ * (3) 앱이 이 PR에 아직 아무것도 안 남겼는데 이 run의 스텝 PR은 검수해 왔고(appActive) PR이 막 열림(앱은 PR을 열 때 검수를 시작한다).
+ * 앱은 새 커밋을 스스로 다시 보지 않으므로, 이 PR의 옛 커밋을 이미 본 뒤의 새 head는 (1)·(2)가 없으면 기다리지 않는다.
+ * 신호 시각부터 TIMERS.codexAppWaitMin이 지나면 기다리지 않는다(ranOut: 호출하는 쪽이 로그를 남기고 진행).
+ * @returns {{wait: boolean, ranOut?: boolean, why?: string, since?: string}}
+ */
+export function codexAppRunning({ comments = [], reactions = [], head, prCreatedAt = null, appActive = false, nowMs = Date.now() }) {
+  const v = codexVerdict(comments, head);
+  let since = null;
+  let why = null;
+  if (v.result === "pending") {
+    since = v.at ?? null;
+    why = `Codex 앱 검수 진행 중(${v.status})`;
+  } else if (v.result === "none") {
+    const eyes = (reactions ?? []).filter((r) => isTrustedCodex(r.user) && r.content === "eyes").map((r) => r.created_at).filter(Boolean).sort()[0];
+    if (eyes) {
+      since = eyes;
+      why = "Codex 앱이 👀로 검수 중";
+    } else if (appActive && prCreatedAt && !(comments ?? []).some((c) => isTrustedCodex(c.user))) {
+      since = prCreatedAt;
+      why = "Codex 앱이 막 열린 PR을 아직 보지 않음";
+    }
+  }
+  if (!since) return { wait: false };
+  return minutesSince(since, nowMs) < TIMERS.codexAppWaitMin ? { wait: true, why, since } : { wait: false, ranOut: true, why, since };
 }
 
 // ---------------------------------------------------------------- CI verdict

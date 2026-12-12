@@ -1,6 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import * as C from "./core.mjs";
+import { TIMERS } from "./reconcile.mjs";
 
 const SHA = "a".repeat(40);
 const SHA2 = "b".repeat(40);
@@ -852,4 +853,60 @@ test("2.93.0: final-review fix prompt is run-wide (no 'Step N only'), lists ever
   assert.match(r, /## 고친 최종 PR 지적[\s\S]*src\/api\.mjs:4/);
   assert.doesNotMatch(r, /임시 통과/);
   assert.match(C.recheckPrompt(plan, [1], "origin/main"), /임시 통과/, "the provisional re-check is unchanged");
+});
+
+test("2.93.2 codexAppRunning: Codex 앱 검수가 이 head에서 도는 동안(상태 표식 진행 중·👀·PR 연 직후) 기다리고, 15분이 지나면 기다리지 않음 (시험장 최종 PR #222)", () => {
+  const T = Date.parse("2026-12-12T10:42:27Z");   // #222가 합쳐진 시각: 앱 P2는 10:43:30에 옴
+  const iso = (min) => new Date(T - min * 60000).toISOString();
+  const CX = { login: C.CODEX_BOT.login, id: C.CODEX_BOT.id, type: "Bot" };
+  const pending = [codex(marker(SHA, "in_progress", false), iso(1))];
+  const r = C.codexAppRunning({ comments: pending, head: SHA, nowMs: T });
+  assert.equal(r.wait, true, "앱 상태 표식이 이 head에서 진행 중 → 기다림");
+  assert.equal(C.codexVerdict(pending, SHA).at, iso(1), "pending도 시각을 돌려줌(기다림 상한 계산)");
+  assert.deepEqual(C.codexAppRunning({ comments: [codex(marker(SHA, "in_progress", false), iso(TIMERS.codexAppWaitMin + 1))], head: SHA, nowMs: T }).wait, false, "15분 넘게 진행 중 → 기다리지 않음");
+  assert.equal(C.codexAppRunning({ comments: [codex(marker(SHA, "in_progress", false), iso(TIMERS.codexAppWaitMin + 1))], head: SHA, nowMs: T }).ranOut, true);
+  assert.equal(C.codexAppRunning({ comments: [codex(marker(SHA, "completed", false), iso(1))], head: SHA, nowMs: T }).wait, false, "끝났으면 기다리지 않음");
+  assert.equal(C.codexAppRunning({ comments: [codex(marker(SHA, "completed", true), iso(1))], head: SHA, nowMs: T }).wait, false, "지적은 다른 곳(finalReviewFinding)이 봄");
+  assert.equal(C.codexAppRunning({ comments: [codex(marker(SHA2, "in_progress", false), iso(1))], head: SHA, nowMs: T }).wait, false, "옛 커밋의 진행 중은 이 head와 무관");
+  // 👀 반응(앱이 검수하는 동안만 붙임)
+  const eyes = [{ user: CX, content: "eyes", created_at: iso(2) }];
+  assert.equal(C.codexAppRunning({ comments: [], reactions: eyes, head: SHA, nowMs: T }).wait, true, "👀 → 기다림");
+  assert.equal(C.codexAppRunning({ comments: [], reactions: [{ ...eyes[0], user: { login: "someone", id: 9, type: "User" } }], head: SHA, nowMs: T }).wait, false, "다른 사람의 👀는 무시");
+  assert.equal(C.codexAppRunning({ comments: [], reactions: [{ ...eyes[0], content: "+1" }], head: SHA, nowMs: T }).wait, false, "👍는 끝난 표시");
+  // 앱이 이 PR에 아직 아무것도 안 남겼지만 이 run의 스텝 PR은 검수해 왔음 → PR이 열린 지 얼마 안 됐으면 기다림
+  assert.equal(C.codexAppRunning({ comments: [], head: SHA, prCreatedAt: iso(1), appActive: true, nowMs: T }).wait, true);
+  assert.equal(C.codexAppRunning({ comments: [], head: SHA, prCreatedAt: iso(1), appActive: false, nowMs: T }).wait, false, "앱을 안 쓰는 저장소는 기다리지 않음");
+  assert.equal(C.codexAppRunning({ comments: [], head: SHA, prCreatedAt: iso(TIMERS.codexAppWaitMin + 1), appActive: true, nowMs: T }).wait, false, "15분 지나면 그냥 진행");
+  assert.equal(C.codexAppRunning({ comments: [codex(marker(SHA2, "completed", false), iso(1))], head: SHA, prCreatedAt: iso(1), appActive: true, nowMs: T }).wait, false, "앱이 이 PR의 옛 커밋을 이미 봤으면(새 커밋은 앱이 스스로 안 봄) 기다리지 않음");
+});
+
+test("2.93.2 Codex 로그인 없음: 직접 검수 ERROR 요약에서 알아보고, 저장소 메모에 '로그인 없음'으로 남겨 창 동안 Codex를 건너뜀 (시험장 #216)", () => {
+  assert.equal(C.codexLoginMissing("검수 결과 파일이 없거나 형식이 잘못되었습니다 (Codex: Codex 로그인 없음)."), true);
+  assert.equal(C.codexLoginMissing("검수 결과 파일이 없거나 형식이 잘못되었습니다 (Codex: Codex 로그인 복호화 실패)."), true);
+  assert.equal(C.codexLoginMissing("검수 결과 파일이 없거나 형식이 잘못되었습니다 (Codex: Codex 실행 실패(한도 또는 오류))."), false, "한도·오류는 다른 갈래");
+  assert.equal(C.codexLoginMissing(undefined), false);
+  const T = Date.parse("2026-12-12T00:00:00Z");
+  const until = "2026-12-12T03:00:00.000Z";
+  const desc = C.codexLimitDesc(until, "login");
+  assert.ok(desc.length <= 100, "GitHub 라벨 설명은 100자 이하");
+  assert.equal(C.codexLimitMemo({ description: desc }, T), until, "같은 메모 라벨이라 계획 감사·PM PR도 Codex를 건너뜀");
+  assert.equal(C.codexMemoWhy({ description: desc }), "login");
+  assert.equal(C.codexMemoWhy({ description: C.codexLimitDesc(until) }), "limit");
+  assert.equal(C.withRepoLimit({}, until, T, "login").codexLimitWhy, "login");
+  assert.equal(C.withRepoLimit({}, until, T).codexLimitWhy, undefined);
+  assert.equal(C.codexLimited(C.withRepoLimit({}, until, T, "login"), T), true);
+  assert.equal(C.pickImpl(C.withRepoLimit({ claudeLimitedUntil: until }, until, T, "login"), { codex: true, codexDev: true }, T), "claude", "로그인이 없으면 Codex가 구현을 넘겨받지도 않음");
+  assert.ok(TIMERS.codexNoLoginMin >= 60 && TIMERS.codexNoLoginMin <= 24 * 60, "창이 지나면 다시 Codex를 시도");
+});
+
+test("2.93.2 reviewFindings: 엔진 검수(Claude 대체)가 PASS여도 같은 head의 Codex 앱 인라인 지적은 수정 지시에 들어감 (시험장 #219)", () => {
+  const CX = { login: C.CODEX_BOT.login, id: C.CODEX_BOT.id, type: "Bot" };
+  const ACT = { login: "github-actions[bot]", id: 41898282, type: "Bot" };
+  const p2 = { user: CX, commit_id: SHA, original_commit_id: SHA, path: "replay/ai-teaching-287/tests/content-check.test.mjs", line: 222, body: "P2 Decouple diagnostic tests from current lesson counts and titles" };
+  const pass = { user: ACT, body: C.claudeReviewComment({ sha: SHA, verdict: "PASS", summary: "ok", findings: [], runUrl: "u", reviewer: "claude" }), created_at: "2026-12-12T10:32:36Z", updated_at: "2026-12-12T10:32:36Z" };
+  const f = C.reviewFindings({ prComments: [p2, { ...p2, commit_id: SHA2, original_commit_id: SHA2, body: "옛 커밋" }, { ...p2, user: { login: "x", id: 2, type: "User" }, body: "가짜" }],
+    reviews: [{ user: CX, commit_id: SHA, body: "Codex Review" }], comments: [pass], head: SHA });
+  assert.deepEqual(f.inline, [{ path: p2.path, line: 222, body: p2.body }], "이 head의 앱 지적만, 다른 사람·옛 커밋은 뺌");
+  assert.deepEqual(f.reviews, ["Codex Review"]);
+  assert.match(C.fixPrompt({ goal: "g", max_retries: 3, steps: [{ id: 1, title: "t", task: "x", done_when: ["d"], stop_if: [] }] }, 1, { round: 1, maxRetries: 3, findings: f.inline, reviewBodies: f.reviews, ciFailed: [] }), /content-check\.test\.mjs:222.*P2 Decouple/);
 });
