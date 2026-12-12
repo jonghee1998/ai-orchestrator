@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import * as C from "./core.mjs";
-import { retryAt, gate, parkedSection, parseNextPlan, humanBody, openTodos, humanSection, parseHumanDone, todoKey, BOT_TODO_RE, readNextState, codexPrompt, claudePrompt, PLAN_MARK, DEFAULT_DAILY_CAP, TITLE_MAX, shortTitle } from "./plan-next.mjs";
+import { retryAt, gate, parkedSection, parseNextPlan, humanBody, openTodos, humanSection, parseHumanDone, todoKey, BOT_TODO_RE, readNextState, codexPrompt, claudePrompt, PLAN_MARK, DEFAULT_DAILY_CAP, TITLE_MAX, shortTitle, openPrInfo, openPrSection, OPEN_PR_MAX, MINOR_ONLY_NONE, MINOR_REST_H, MINOR_RULE } from "./plan-next.mjs";
 
 const NOW = Date.parse("2026-11-25T03:00:00Z");   // 12:00 KST
 const iss = (n, o = {}) => ({ number: n, state: "open", title: "x", labels: [], body: "", created_at: "2026-11-20T00:00:00Z", ...o });
@@ -203,4 +203,69 @@ test("2.95.0 사람 할 일: 계획 AI 가 기존 항목을 보고, 말만 바�
   assert.ok(b4.indexOf("- [ ] 새로 생긴 일") < b4.indexOf("<details>"), "새 줄이 접힌 칸 앞");
   assert.ok(b4.indexOf("- [ ] 남은 일") < b4.indexOf("- [ ] 새로 생긴 일"));
   assert.equal(humanBody(folded, { todos: ["- 옛 일"], state: st }).match(/옛 일/g).length, 1, "접힌 칸의 체크된 줄과도 겹침 판정");
+});
+
+// 2.95.2 — 열린 PR 을 계획 AI에게 보여 준다(12-12 허브 #616: PM PR #615 가 고치던 일을 사람 할 일 목록에서 다시 계획).
+test("2.95.2 openPrInfo: run 갈래(orch/) PR은 빼고 번호·제목·갈래·파일만 남긴다", () => {
+  const prs = [
+    { number: 615, title: "엔진 2.95.1:\n막힌 명령", head: { ref: "pm/tools-health-fix" }, files: ["scripts/health.mjs", "scripts/orch/tools.mjs"] },
+    { number: 620, title: "run 결과", head: { ref: "orch/run-616" }, files: ["a.ts"] },
+  ];
+  const out = openPrInfo(prs);
+  assert.equal(out.length, 1);
+  assert.deepEqual(out[0], { number: 615, title: "엔진 2.95.1: 막힌 명령", branch: "pm/tools-health-fix", files: ["scripts/health.mjs", "scripts/orch/tools.mjs"] });
+  assert.equal(openPrInfo(Array.from({ length: 15 }, (_, i) => ({ number: i, title: "t", head: { ref: "pm/x" } }))).length, OPEN_PR_MAX);
+  assert.deepEqual(openPrInfo(undefined), []);
+});
+
+test("2.95.2 claudePrompt: 열린 PR이 있으면 '건드리지 않는다' 칸이 붙고, 없으면 안 붙는다", () => {
+  const prs = openPrInfo([{ number: 615, title: "건강검진 조회 분리", head: { ref: "pm/tools-health-fix" }, files: ["scripts/health.mjs"] }]);
+  const p = claudePrompt({ repo: "o/r", facts: "f", prs });
+  assert.match(p, /## 아직 안 합쳐진 PR/);
+  assert.match(p, /#615 건강검진 조회 분리/);
+  assert.match(p, /scripts\/health\.mjs/);
+  assert.match(p, /사람 할 일.*같은 일이 적혀 있어도/);
+  assert.match(p, /열린 PR과 겹침/);
+  assert.doesNotMatch(claudePrompt({ repo: "o/r", facts: "f" }), /아직 안 합쳐진 PR/);
+  assert.equal(openPrSection([]), "");
+});
+
+test("2.95.3 gate: 취소된 run/계획은 열려 있어도 다음 계획을 막지 않음(허브 #616)", () => {
+  const base = { auto: true, human: null, mainSha: "a", nowMs: NOW };
+  const st = (status) => `<!-- orch-state:v1 ${JSON.stringify({ v: 1, status, step: 1, blockedAt: "2026-11-25T02:00:00Z" })} -->`;
+  // #616: 멈춘 뒤 취소 → 상태 cancelled인데 blocked 라벨이 남아 '중단된 run 이 있음'으로 영영 건너뜀
+  const cancelled = iss(616, { title: "[plan] 건강검진", labels: lab("orch:blocked"), body: st("cancelled") });
+  assert.equal(gate({ ...base, issues: [cancelled] }).skip, false);
+  assert.equal(gate({ ...base, issues: [iss(7, { title: "[plan] 사람 계획", body: st("cancelled") })] }).skip, false, "취소된 사람 계획도 막지 않음");
+  // 다시 시작하려고 orch:go·wait를 붙인 취소 계획은 여전히 막음
+  assert.match(gate({ ...base, issues: [iss(8, { title: "[plan] 다시", labels: lab("orch:wait"), body: st("cancelled") })] }).reason, /열린 계획/);
+  // 진짜 멈춘 run은 그대로 막음
+  assert.match(gate({ ...base, issues: [iss(9, { title: "[plan] 막힘", labels: lab("orch:blocked"), body: st("blocked").replace("2026-11-25T02:00:00Z", new Date(NOW - 60_000).toISOString()) })] }).reason, /중단된 run/);
+  assert.equal(C.isCancelled(cancelled), true);
+});
+
+test("2.95.3 취소: blocked 라벨도 떼고, 자동 계획이면 닫음", () => {
+  assert.ok(C.cancelDropLabels().includes(C.LABELS.blocked));
+  for (const l of [C.LABELS.run, C.LABELS.go, C.LABELS.cancel, C.LABELS.wait]) assert.ok(C.cancelDropLabels().includes(l));
+  assert.equal(C.closeOnCancel(`${PLAN_MARK}\n계획`, PLAN_MARK), true);
+  assert.equal(C.closeOnCancel("사람이 쓴 계획", PLAN_MARK), false);
+  assert.equal(C.closeOnCancel(null, PLAN_MARK), false);
+});
+
+test("2.95.3 작은 검수 지적만 남으면 계획을 쓰지 않고 쉼(사람 결정 12-12)", () => {
+  // 지시: 계획 AI·사전 분석 둘 다 작은 지적과 실제 문제를 가르고, 작은 지적만이면 NEXT_NONE
+  const p = claudePrompt({ repo: "o/r", facts: "f" });
+  assert.ok(p.includes(MINOR_RULE));
+  assert.match(MINOR_RULE, /문구·표현/);
+  assert.match(MINOR_RULE, /버그/);
+  assert.ok(MINOR_RULE.includes(MINOR_ONLY_NONE));
+  assert.match(codexPrompt({ repo: "o/r" }), /작은 지적만 남음/);
+  // 쉬기: 작은 지적만 남음으로 끝났으면 main 이 바뀌어도 MINOR_REST_H 시간 건너뜀
+  const base = { auto: true, issues: [], mainSha: "new", nowMs: NOW };
+  const human = (reason, hoursAgo) => ({ body: humanBody("", { state: { none: true, at: new Date(NOW - hoursAgo * 3600_000).toISOString(), mainSha: "old", reason } }) });
+  assert.match(gate({ ...base, human: human(`${MINOR_ONLY_NONE} — 문구 지적 2개`, 1) }).reason, /작은 검수 지적만 남아 쉬는 중/);
+  assert.match(gate({ ...base, human: human(`# ${MINOR_ONLY_NONE}\n- 이름`, 1) }).reason, /쉬는 중/, "첫 줄 머리 기호가 있어도");
+  assert.equal(gate({ ...base, human: human(MINOR_ONLY_NONE, MINOR_REST_H + 0.1) }).skip, false, "쉬는 시간이 지나면 다시 봄");
+  assert.equal(gate({ ...base, human: human("로드맵 끝, 할 일 없음", 1) }).skip, false, "다른 이유의 없음은 main 이 바뀌면 바로 다시 봄(그대로)");
+  assert.match(gate({ ...base, mainSha: "old", human: human("로드맵 끝, 할 일 없음", 1) }).reason, /main 이 바뀌지 않음/);
 });

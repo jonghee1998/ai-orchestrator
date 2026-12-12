@@ -679,6 +679,7 @@ async function cancel(run, sender, why) {
   if (!liveState(st) && (run.issue.labels ?? []).some((l) => (l.name ?? l) === C.LABELS.wait)) {
     await save(run, { status: "cancelled", reason: why }, `🚫 취소: ${why} (선행 계획을 기다리던 중이라 시작하지 않았어요)`);
     await setLabels(run.n, [], [C.LABELS.wait, C.LABELS.go, C.LABELS.cancel]);
+    await closeCancelledAutoPlan(run);
     await startWaiting(run.n).catch((e) => log(`startWaiting failed: ${e.message}`));
     return;
   }
@@ -691,8 +692,16 @@ async function cancel(run, sender, why) {
   }
   await save(run, { status: "cancelled", reason: why }, `🚫 취소: ${why}`);
   // 2.23.5: 재개 차례를 기다리던(orch:wait) 멈춘 run도 대기열에서 뺀다.
-  await setLabels(run.n, [], [C.LABELS.run, C.LABELS.go, C.LABELS.cancel, C.LABELS.wait]);
+  // 2.95.3: 멈춘(orch:blocked) run을 취소해도 blocked 라벨이 남아 자동 계획(plan-next)이 '중단된 run 이 있음'으로 영영 멈췄다(허브 #616).
+  await setLabels(run.n, [], C.cancelDropLabels());
+  await closeCancelledAutoPlan(run);
   await startWaiting(run.n).catch((e) => log(`startWaiting failed: ${e.message}`));
+}
+
+/** 2.95.3: 자동 모드가 쓴 계획을 소유자가 취소하면 닫는다(not_planned) — 열어 두면 다음 자동 계획을 막거나 순찰(G7)이 다시 살렸다. 사람이 쓴 계획은 그대로 둔다. */
+async function closeCancelledAutoPlan(run) {
+  if (!C.closeOnCancel(run.issue?.body, AUTO_PLAN_MARK) || run.issue?.state !== "open") return;
+  await gh().patch(`/issues/${run.n}`, { state: "closed", state_reason: "not_planned" }).catch((e) => log(`close cancelled plan #${run.n} failed: ${e.message}`));
 }
 
 // ---------------------------------------------------------------- review evaluation
@@ -1262,6 +1271,13 @@ async function ensureKeeper() {
 async function stalePlans() {
   const plans = (await gh().all("/issues?state=open")).filter((i) => !i.pull_request && String(i.title ?? "").startsWith("[plan]"));
   for (const issue of plans) {
+    // 2.95.4: 2.95.3 전에 취소돼 열린 채 남은 자동 계획(예: 허브 #616)은 닫는다 — 2.95.3부터는 취소 때 바로 닫힘. 사람이 쓴 계획은 그대로 둠.
+    if (String(issue.body ?? "").includes(AUTO_PLAN_MARK) && C.isCancelled(issue)) {
+      log(`patrol G7: #${issue.number} close — 취소된 자동 계획`);
+      await gh().post(`/issues/${issue.number}/comments`, { body: `${R.STALE_PLAN_MARK}\n🧹 순찰(G7): 취소된 자동 계획이라 닫습니다(다시 하려면 다시 열고 \`orch:go\`).` }).catch((e) => log(`G7 comment failed: ${e.message}`));
+      await gh().patch(`/issues/${issue.number}`, { state: "closed", state_reason: "not_planned" }).catch((e) => log(`G7 close failed: ${e.message}`));
+      continue;
+    }
     if (!R.stalePlanCandidate({ auto: SW().auto, issue, owner: OWNER, autoMark: AUTO_PLAN_MARK })) continue;   // 싼 판정 먼저(댓글 읽기 전) — 가장 짧은 시간 기준으로(2.82.1)
     const comments = await gh().all(`/issues/${issue.number}/comments?per_page=100`);
     const reviews = previousReviews(comments);
@@ -1335,7 +1351,8 @@ async function watchdog() {
     log(`patrol ${a.rule}: ${a.act}`);
     if (a.act === "startWaiting") await startWaiting(null).catch((e) => log(`startWaiting failed: ${e.message}`));
     // G2: G1이 계획을 시작했으면 그 계획이 열린 [plan]이므로 plan-next를 부르지 않는다.
-    if (a.act === "planNext" && !R.planOpen(await gh().all("/issues?state=open"), C.isParked)) await dispatchNextPlan("순찰");
+    // 2.95.4: 취소된 계획(소유자가 orch:cancel)도 다음 계획을 막지 않는다 — 2026-12-12 허브 #616이 취소 뒤에도 열려 있어 순찰이 plan-next를 안 부름.
+    if (a.act === "planNext" && !R.planOpen(await gh().all("/issues?state=open"), (i) => C.isParked(i) || C.isCancelled(i))) await dispatchNextPlan("순찰");
     // G3: 예전 pm-merge 매시 cron 대신. pm-merge가 스스로 PR마다 판단한다(아무것도 할 게 없으면 그냥 끝남).
     if (a.act === "pmMerge") await ro().post("/actions/workflows/pm-merge.yml/dispatches", { ref: "main" }).catch((e) => log(`pm-merge dispatch failed: ${e.message}`));
     // G4 (2.23.2): 이 저장소 BOT_PAT의 쓰기 권한(틀린 본문 POST → 422/403)과 만료(14일 전). 문제면 orch:token Issue.

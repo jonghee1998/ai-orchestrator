@@ -6,7 +6,7 @@
 // - Each step = one PR from orch/run-<n>-step-<k> into orch/run-<n>.
 // - Verdict = trusted Codex review-state on the exact PR head SHA + CI check runs.
 
-import { TIMERS, parkedSince, minutesSince } from "./reconcile.mjs";
+import { TIMERS, parkedSince, minutesSince, cancelledState } from "./reconcile.mjs";
 
 export const CODEX_BOT = Object.freeze({ login: "chatgpt-codex-connector[bot]", id: 199175422, type: "Bot" });
 
@@ -405,6 +405,23 @@ export function isParked(issue, nowMs = Date.now()) {
   const st = readState(issue.body);
   if (!st || st.status !== "blocked") return false;
   return parkedSince(st, nowMs);   // 2.21.0: 중단 시각(blockedAt) 기준 — 중단 뒤 다른 저장이 시계를 되돌리지 않음
+}
+
+/** 2.95.3: 취소 때 떼는 라벨 — 멈춘(blocked) 표시도 뗀다. 취소된 run은 멈춘 게 아니다. */
+export function cancelDropLabels() {
+  return [LABELS.run, LABELS.go, LABELS.cancel, LABELS.wait, LABELS.blocked];
+}
+
+/** 2.95.3: 취소된 계획을 닫을까 — 자동 모드가 쓴 계획만(표시 autoMark가 본문에 있음). */
+export function closeOnCancel(body, autoMark) {
+  return !!autoMark && String(body ?? "").includes(autoMark);
+}
+
+/** 2.95.3: 취소된 채 놓인 run/계획인가 — 다음 자동 계획을 막지 않는다. 다시 시작하려고 orch:go·wait·run을 붙였으면 아님. */
+export function isCancelled(issue) {
+  const names = (issue?.labels ?? []).map((l) => (typeof l === "string" ? l : l.name));
+  if (names.some((l) => [LABELS.go, LABELS.wait, LABELS.run].includes(l))) return false;
+  return cancelledState(issue?.body);
 }
 
 export function readState(body) {
