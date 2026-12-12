@@ -34,8 +34,8 @@ const FAILS = ["failure", "startup_failure", "timed_out"];
 // 2.88.0: info는 상태를 올리지 않는 참고 줄(아이콘만 다름).
 const RANK = { info: 0, green: 0, yellow: 1, red: 2 };
 const ICON = { info: "ℹ️", green: "🟢", yellow: "🟡", red: "🔴" };
-// 2.88.0 사용자 결정 6("허용 목록은 그대로 두고 며칠 지켜보기"): 지난 24시간 스텝 PR·댓글의 '권한에 막힌 호출'(tools.mjs)을 센다.
-// 하루 이 수 이상이면 🟡(AI가 막힐 때마다 한 턴을 버림 — PM이 허용 목록을 넓힐지 제안), 그 아래는 참고 줄만.
+// 2.88.0에서 지난 24시간 스텝 PR·댓글의 '권한에 막힌 호출'(tools.mjs) 세기를 도입했다. 2.94.0 사람 결정(12-12)으로 읽기·출력 명령 7개를 허용 목록에 더했다.
+// 허용 목록을 더 넓힐지는 앞으로도 사람이 기록을 보고 정한다. 하루 이 수 이상이면 🟡(AI가 막힐 때마다 한 턴을 버림 — PM이 허용 목록을 넓힐지 제안), 그 아래는 참고 줄만.
 export const DENIED_WARN = 10;
 export const kstDay = (ms) => new Date(ms + KST).toISOString().slice(0, 10);
 
@@ -62,7 +62,7 @@ export function judgeRepo({ repo, alerts = [], patrol = null, patrolRecent = nul
   if (unusedEnv.length) add("yellow", `안 쓰는 환경변수 ${unusedEnv.length}개 (${unusedEnv.slice(0, 4).join(", ")}${unusedEnv.length > 4 ? " 등" : ""}) — 안 쓰면 설정표·예시와 GitHub 설정에서 지우고, 외부 서비스용이면 impact-map envExternal에 추가`);
   if (denied?.total) {
     const top = denied.top.slice(0, 3).map(([k, v]) => `\`${k}\` ${v}`).join(", ");
-    add(denied.total >= DENIED_WARN ? "yellow" : "info", `지난 24시간 권한에 막힌 호출 ${denied.total}번 (${top}) — 허용 목록은 그대로 두고 지켜보는 중${denied.total >= DENIED_WARN ? `, 하루 ${DENIED_WARN}번 이상: PM이 넓힐지 제안` : ""}`);
+    add(denied.total >= DENIED_WARN ? "yellow" : "info", `지난 24시간 권한에 막힌 호출 ${denied.total}번 (${top}) — 허용 목록을 넓힐지는 사람이 정함${denied.total >= DENIED_WARN ? `, 하루 ${DENIED_WARN}번 이상: PM이 넓힐지 제안` : ""}`);
   }
   const level = items.reduce((l, i) => (RANK[i.level] > RANK[l] ? i.level : l), "green");
   return { repo, level, items };
@@ -246,7 +246,7 @@ export function parseClones(s) {
 export async function checkRepo(gh, repo, nowMs, { hub = false, paused = false, callers = null, envDir = null } = {}) {
   const since = new Date(nowMs - DAY).toISOString();
   const out = { repo, paused };
-  const fail = (e) => { out.error ??= safeReason(e); };   // 2.88.2: 처음 난 오류만 남김. 2.88.3: Issue 본문에도 허용 목록 설명만
+  const fail = (e) => { out.error ??= safeReason(e); };   // 2.88.2: 처음 난 오류만 남김. Issue 본문에도 허용 목록 설명만
   try {
     const open = (await gh.all(`/repos/${repo}/issues?state=open&per_page=100`)).filter((i) => !i.pull_request);
     const names = (i) => (i.labels ?? []).map((l) => (typeof l === "string" ? l : l.name));
@@ -304,7 +304,7 @@ const NET_CODES = new Set([
 const SAFE_NAMES = new Set(["AbortError", "TimeoutError"]);
 
 /**
- * 로그용 오류 설명 한 줄(2.88.3: 허용 목록). 숫자 상태 코드 → 알려진 네트워크 오류 코드(e.code·e.cause.code·메시지 속 낱말) →
+ * 로그용 오류 설명 한 줄(허용 목록). 숫자 상태 코드 → 알려진 네트워크 오류 코드(e.code·e.cause.code·메시지 속 낱말) →
  * 알려진 오류 이름 → '오류' 순. 오류 메시지의 임의 부분(주소·인증 정보 등)은 절대 그대로 내보내지 않는다.
  */
 export function safeReason(e) {
