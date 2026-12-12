@@ -2,6 +2,7 @@
 // 구조 변경 ↔ 문서 정합성 검사 (결정적, AI 호출 없음). 규칙: 저장소의 docs/impact-map.json.
 //   node scripts/orch/doc-sync.mjs [base-ref]   (CI test 잡에서 실행, 기본 base: origin/main)
 // 1) 영향 규칙: 바뀐 파일이 규칙의 when 경로에 걸리면, 같은 변경(base...HEAD)에서 must 파일 중 하나 이상도 바뀌어야 한다.
+//    - (2.91.0) must에 docs/architecture.json이 있으면 그 파일은 꼭 같이(다른 문서만으로는 통과 안 함). 면제 `Arch-Impact: none - 이유`.
 //    - main으로 가는 PR·main push(= 최종 반영)에서는 실패, 스텝 PR(orch/run-* 대상)에서는 경고만(문서는 뒤 스텝에 넣어도 됨).
 //    - 정말 문서 영향이 없으면 커밋 메시지에 `Docs-Impact: none - <이유>` 줄을 남긴다(검수가 이유를 본다).
 // 2) 환경변수 명세: 워크플로의 secrets.X·vars.X, 코드의 process.env.X·os.environ["X"]·os.getenv("X") 이름이
@@ -48,14 +49,21 @@ export function waivedFiles(commits, re = WAIVER_RE) {
   return waived;
 }
 
-/** 영향 규칙 판정 → [{rule, hit:[파일], why}] (위반만). */
-export function impactViolations(changed, rules) {
+export const ARCH_DOC = "docs/architecture.json";
+/**
+ * 영향 규칙 판정 → [{rule, hit:[파일], must, why, arch?}] (위반만).
+ * 2.91.0: must에 docs/architecture.json이 있는 규칙은 다른 문서만 바꿔서는 통과하지 않는다 — 구조 그림은 꼭 같이
+ * (사용자 12-11 "아키텍쳐도 기능수정시 같이반영되게"; 12-12 진단: 인수인계만 고치고 그림을 빠뜨려도 통과하던 구멍).
+ * 구조와 정말 무관하면 그 파일을 바꾼 커밋에 `Arch-Impact: none - 이유`(archWaived).
+ */
+export function impactViolations(changed, rules, archWaived = new Set()) {
   const out = [];
   for (const r of rules ?? []) {
     const hit = changed.filter((f) => matchAny(f, r.when) && !matchAny(f, r.except ?? []));
     if (!hit.length) continue;
-    if (changed.some((f) => matchAny(f, r.must))) continue;
-    out.push({ rule: r.id, hit, must: r.must, why: r.why });
+    if (!changed.some((f) => matchAny(f, r.must))) { out.push({ rule: r.id, hit, must: r.must, why: r.why }); continue; }
+    const archHit = hit.filter((f) => !archWaived.has(f));
+    if ((r.must ?? []).includes(ARCH_DOC) && archHit.length && !changed.includes(ARCH_DOC)) out.push({ rule: r.id, hit: archHit, must: [ARCH_DOC], why: r.why, arch: true });
   }
   return out;
 }
@@ -232,9 +240,11 @@ function main() {
   }
   const waived = waivedFiles(commits);
   if (waived.size) console.log(`ℹ️ Docs-Impact: none 선언 커밋의 파일 ${waived.size}개는 영향 규칙에서 뺌 (검수가 이유를 확인)`);
-  const v = impactViolations(changed.filter((f) => !waived.has(f)), cfg.rules);
+  const v = impactViolations(changed.filter((f) => !waived.has(f)), cfg.rules, waivedFiles(commits, ARCH_WAIVER_RE));
   for (const x of v) {
-    const msg = `${x.rule}: ${x.hit.slice(0, 5).join(", ")} 변경 → ${x.must.join(" / ")} 중 하나도 함께 갱신해야 함 (${x.why})`;
+    const msg = x.arch
+      ? `${x.rule}: ${x.hit.slice(0, 5).join(", ")} 변경 → 구조 그림 ${ARCH_DOC}도 꼭 함께 갱신해야 함 (${x.why}; 구조와 무관하면 커밋에 Arch-Impact: none - 이유)`
+      : `${x.rule}: ${x.hit.slice(0, 5).join(", ")} 변경 → ${x.must.join(" / ")} 중 하나도 함께 갱신해야 함 (${x.why})`;
     if (strict) { failed = true; console.log(`❌ ${msg}`); } else console.log(`⚠️ ${msg} — 스텝 PR이라 경고만, 최종 반영 전까지 갱신`);
   }
   if (!v.length) console.log(`✅ 영향 규칙 ${cfg.rules?.length ?? 0}개: 바뀐 파일 ${changed.length}개, 누락 없음`);

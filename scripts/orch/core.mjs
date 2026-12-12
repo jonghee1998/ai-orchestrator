@@ -714,7 +714,7 @@ const RULES = (step) => [
   IMPL_SHELL_ONE,
   "- **도구 규칙(필수, 엔진이 실행 기록으로 확인)**: ① 끝내기 전에 검증 명령(`npm test`·타입 검사·빌드 등 저장소에 있는 것)을 실행한다. `.claude/skills/verification-loop`가 있으면 Skill 도구로 그 절차를 따른다. ② 화면 파일(`docs/impact-map.json`의 `uiPaths`)을 바꾸면 먼저 `.claude/skills/impeccable/SKILL.md`를 읽고(또는 Skill 도구) 따른다. 빠지면 커밋에 '도구 규칙 위반'이 붙고 검수에서 FAIL된다.",
   "- 빌드·타입 오류는 `.claude/agents/build-error-resolver`가 있으면 Task 도구로 맡길 수 있다. 스킬·에이전트 지시가 이 규칙과 충돌하면 이 규칙이 우선한다.",
-  "- **구조 지도(2.33.0)**: `docs/impact-map.json`의 `structureRoots`에 걸리는 새 폴더(모듈)를 만들면 `docs/architecture.json`의 '코드 지도' 표(경로 | 하는 일)에 그 경로를 한 줄 넣는다(상황판 구조 탭이 바로 보여 줌). 빠지면 CI 문서 검사(doc-sync)가 최종 반영을 막는다.",
+  "- **구조 지도(2.33.0)**: `docs/impact-map.json`의 `structureRoots`에 걸리는 새 폴더(모듈)를 만들면 `docs/architecture.json`의 '코드 지도' 표(경로 | 하는 일)에 그 경로를 한 줄 넣는다(상황판 구조 탭이 바로 보여 줌). 빠지면 CI 문서 검사(doc-sync)가 최종 반영을 막는다. (2.91.0) `docs/impact-map.json` 규칙의 must에 `docs/architecture.json`이 있는 파일(DB·인증·배포 설정 등)을 바꾸면 인수인계 문서만이 아니라 구조 그림(`docs/architecture.json`)도 꼭 같이 고친다(구조와 무관하면 커밋에 `Arch-Impact: none - 이유`).",
   "- **새 화면은 화면 테스트에(2.46.0)**: 새 화면(`app/**/page.tsx` 같은 페이지 파일)을 만들면 `scripts/screens/`의 화면 테스트가 그 경로(예 `'/news'`)를 열도록 한 줄 넣는다. 일부러 뺄 화면이면 커밋 메시지에 `Screens-Impact: none - 이유`를 쓴다. 빠지면 CI 문서 검사(doc-sync)가 최종 반영을 막는다.",
   "- 작업을 시작하면 먼저 `.orch/SUMMARY.md`를 만들어 두고(제목·바꿀 파일), 끝나면 다음 형식으로 채운다:",
   "  - `## 변경 요약` 3~5줄",
