@@ -6,6 +6,7 @@
 //      일요일 지침 준수 점검(R14)은 `### 지침 준수`에 장부의 모든 지침을 지킴/어김/확인 못 함으로 판정하고, 빠진 지침이 있으면 어김.
 // 값·비밀은 읽지도 쓰지도 않는다(파일 이름·라벨·PR 본문의 '재발 방지' 글자만 본다).
 import fs from "node:fs";
+import { DRIFT_MARK } from "./health.mjs";
 
 export const RULES_FILE = "docs/pm/rules.md";
 export const REVIEW_FILE = "docs/pm/weekly-review.md";
@@ -143,7 +144,7 @@ export function enabledPlugins(settingsText) {
   return [];
 }
 
-export const DRIFT_MARK = "<!-- orch-caller-drift:v1 -->";
+export { DRIFT_MARK };   // 2.87.0: health.mjs 한 곳에서 정의
 
 /** 보고서 한 단락. ledger = { rules, adoption, checks, error } */
 export function ledgerSection(l) {

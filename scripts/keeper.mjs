@@ -14,14 +14,14 @@ import fs from "node:fs";
 import { pathToFileURL } from "node:url";
 import { client } from "./orch/github.mjs";
 import { projectCaller } from "./engine-callers.mjs";
-import { QUIET_UNTIL } from "./health.mjs";
+import { QUIET_UNTIL, DRIFT_MARK } from "./health.mjs";
 
 export const TICK_MIN = 20;          // 순찰 깨우기 간격
 export const RUN_FOR_MIN = 340;      // 잡 시간 한도(6시간) 안에서 다음 지킴이에게 넘기는 시각
 export const RETRO_EVERY = 9;        // 9번째 깨우기마다(3시간) 회고 따라잡기
 export const PATROL_EVENT = "orch-patrol";
 export const DRIFT_LABEL = "orch:setup";
-export const DRIFT_MARK = "<!-- orch-caller-drift:v1 -->";
+export { DRIFT_MARK };   // 2.87.0: health.mjs에서 정의(건강검진이 같은 차이를 두 번 알리지 않으려고 읽음)
 
 /** 등록부 → 순찰을 깨울 저장소 목록(시험장 제외, 중복 제거). */
 export function patrolRepos(registry) {

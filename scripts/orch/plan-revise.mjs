@@ -42,7 +42,9 @@ export function revisePrompt({ plan, review, final }) {
     review.findings.map((f, i) => `${i + 1}. [${f.severity}] ${f.step ? `Step ${f.step}: ` : ""}${f.body}`).join("\n") || "(없음)",
     "## 규칙",
     "- 지적마다 저장소 코드(`CLAUDE.md`, `docs/ORCH_MANUAL.md`, `docs/PM_HANDOFF.md`의 '계획 작성 체크리스트', 관련 소스·테스트)를 직접 읽고 확인한 뒤 반영한다. 파일·함수·줄 번호는 실제로 열어 본 것만 쓴다.",
-    "- 목표(goal)와 범위는 바꾸지 않는다. 지적이 범위를 넓히라고 하면, 필요한 최소만 넣거나 범위 밖이라고 노트에 적는다.",
+    final
+      ? "- 마지막 라운드라 목표(goal) 문장은 한 글자도 바꾸지 않는다(바꾸면 거절된다). 범위도 넓히지 않는다. 목표를 바꿔야만 반영되는 지적은 '반영 안 함: 목표를 바꿔야 함'으로 노트에 적는다."
+      : "- 목표(goal)와 범위는 되도록 그대로 둔다. 지적을 반영하려면 목표 문장을 고쳐야 할 때만 고치고, 노트에 '목표 바꿈: 전 → 후, 이유'를 적는다(다음 라운드 감사가 다시 본다). 지적이 범위를 넓히라고 하면, 필요한 최소만 넣거나 범위 밖이라고 노트에 적는다.",
     "- 지적에 동의하지 않으면 바꾸지 않아도 되지만, 코드 근거를 노트에 적는다.",
     "- `.github/`·`scripts/orch/` 수정, push·PR 생성을 스텝에 넣지 않는다(구현 Claude가 할 수 없음).",
     "- 계획 형식: goal, steps(최대 10개, 각 id·title·task·done_when, 선택 stop_if·model·paths·needs), 선택 phase·context·max_retries(0~3)·auto_merge·try. 기존 필드는 유지한다. paths(스텝이 바꿀 파일·폴더)·needs(먼저 끝나야 할 스텝 id, 없으면 [])가 빠진 스텝은 채우고, 스텝을 고치면 그 paths·needs도 맞춘다(동시 실행 판단에 쓰임).",
@@ -72,14 +74,19 @@ export function normalizeModels(plan) {
   return plan;
 }
 
-/** Validate Claude's output against the old plan. */
-export function checkRevised(text, oldPlan) {
+/**
+ * Validate Claude's output against the old plan.
+ * 2.87.0(사용자 결정 2026-12-12 "추천대로" 4번): 마지막 라운드가 아니면 목표(goal) 문장을 고쳐도 받는다 — 다음 라운드 감사가
+ * 고친 계획을 다시 본다. 전에는 감사 지적을 따르다 목표 문장이 바뀌면 거절돼 계획이 멈췄다(PD #183 8시간, 허브 #508·#357).
+ * 마지막 라운드는 고친 뒤 감사 없이 바로 시작하므로 목표는 그대로여야 한다.
+ */
+export function checkRevised(text, oldPlan, { final = true } = {}) {
   let raw;
   try { raw = JSON.parse(String(text ?? "").trim().replace(/^```(?:json)?\s*/i, "").replace(/```\s*$/, "")); } catch (e) { return { ok: false, error: `JSON 파싱 실패: ${e.message}` }; }
   normalizeModels(raw);
   const v = C.validatePlan(raw);
   if (!v.ok) return v;
-  if (v.plan.goal !== oldPlan.goal) return { ok: false, error: "목표(goal)가 바뀜" };
+  if (final && v.plan.goal !== oldPlan.goal) return { ok: false, error: "목표(goal)가 바뀜(마지막 라운드)" };
   return { ok: true, plan: raw };
 }
 
@@ -129,7 +136,7 @@ async function publish() {
   if (d.skip) return console.log(`[plan-revise] skip #${n} at publish: ${d.reason}`);
   const read = (f) => { try { return fs.readFileSync(f, "utf8"); } catch { return ""; } };
   const notes = read(".orch/PLAN_REVISE_NOTES.md");
-  const r = checkRevised(read(".orch/PLAN_REVISED.json"), d.plan);
+  const r = checkRevised(read(".orch/PLAN_REVISED.json"), d.plan, { final: d.final });
   let changed = false;
   if (r.ok && JSON.stringify(r.plan) !== JSON.stringify(d.plan)) {
     const body = replacePlan(issue.body, r.plan);
