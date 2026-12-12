@@ -31,7 +31,8 @@ export function gate({ auto, issues, human, mainSha, nowMs = Date.now(), dailyCa
   if (!auto) return { skip: true, reason: "자동 모드 꺼짐" };
   const real = issues.filter((i) => !i.pull_request);
   const labels = (i) => (i.labels ?? []).map((l) => (typeof l === "string" ? l : l.name));
-  const open = real.filter((i) => i.state === "open");
+  // 2.95.3: 소유자가 취소한 run/계획(상태 cancelled)은 열려 있어도 다음 계획을 막지 않는다(허브 #616: 취소 뒤에도 blocked 라벨이 남아 막음).
+  const open = real.filter((i) => i.state === "open" && !C.isCancelled(i));
   const alert = openAlert(open);   // 2.25.0: 같은 이유 반복 중단 알림 — 닫힐 때까지 새 계획을 쓰지 않는다
   if (alert) return { skip: true, reason: `같은 이유로 반복해서 멈춘 알림이 열려 있음 (#${alert.number}) — 원인을 고치고 닫으면 다시` };
   const parked = open.filter((i) => C.isParked(i, nowMs));   // 사람 판단 대기 run([plan] Issue 자체)은 막지 않는다
@@ -46,6 +47,9 @@ export function gate({ auto, issues, human, mainSha, nowMs = Date.now(), dailyCa
   if (made >= dailyCap) return { skip: true, reason: `오늘 자동 계획 ${made}개로 하루 상한(${dailyCap})에 닿음` };
   const st = readNextState(human?.body);
   if (st?.none && st.mainSha === mainSha) return { skip: true, reason: "지난번에 할 일 없음으로 끝났고 그 뒤 main 이 바뀌지 않음" };
+  // 2.95.3: 작은 검수 지적만 남았다고 본 뒤에는 main 이 바뀌어도 MINOR_REST_H 시간 쉰다(PM PR 이 합쳐질 때마다 다시 분석하며 토큰을 쓰지 않게).
+  if (st?.none && String(st.reason ?? "").split("\n")[0].includes(MINOR_ONLY_NONE) && st.at && nowMs - Date.parse(st.at) < MINOR_REST_H * 3600_000)
+    return { skip: true, reason: `작은 검수 지적만 남아 쉬는 중 — ${MINOR_REST_H}시간마다 다시 봄(사람이 쓴 계획은 그대로 시작)` };
   if (st?.failAt && nowMs - Date.parse(st.failAt) < 60 * 60 * 1000) return { skip: true, reason: "1시간 안에 계획 작성이 실패함 — 잠시 뒤 다시" };
   return { skip: false, parked: parked.map(parkedInfo) };
 }
@@ -98,6 +102,18 @@ export function readNextState(body) {
 
 const CONTEXT_FILES = "`docs/roadmap.json`(진행 단계·상태), `docs/PM_HANDOFF.md`(현재 상태·결정·다음 할 일·계획 작성 체크리스트), `docs/DIAGNOSIS.md`·`docs/ORCH_MANUAL.md`·`CLAUDE.md`(있으면), 최근 닫힌 `[plan]` Issue 와 머지된 PR";
 
+/**
+ * 2.95.3: 작은 검수 지적만 남으면 계획을 쓰지 않는다(사람 결정 12-12 "추천대로 바꿔").
+ * 허브 자동 모드가 로드맵을 끝낸 뒤 검수의 문구·표현 지적을 새 일로 골라 하루에 계획 5개·PR 약 20개를 문구 다듬기에 썼다.
+ */
+export const MINOR_ONLY_NONE = "작은 검수 지적만 남음";
+export const MINOR_REST_H = 6;
+export const MINOR_RULE = [
+  "- **작은 검수 지적은 고르지 않는다(2.95.3)**: 로드맵 단계가 모두 끝나 인수인계·검수 지적에서 고를 때, 동작이 틀리지 않은 지적 — 문구·표현·말투·맞춤법, 이름 바꾸기, 주석·문서 다듬기, 동작이 같은 정리(리팩터링), 취향 — 은 새 계획거리가 아니다.",
+  "  고를 수 있는 것은 실제 문제뿐이다: 버그(틀린 결과·예외·데이터 손상), 기능이 빠지거나 요구와 다름, 보안·권한 문제, 실패하는 테스트·검사, 문서가 실제 동작과 달라 사람이 잘못 쓰게 되는 것.",
+  `  남은 것이 작은 지적뿐이면 계획을 쓰지 않고 .orch/NEXT_NONE.md 첫 줄에 '${MINOR_ONLY_NONE}'을 쓴다(뒤에 대표 지적 1~3개). 실제 문제를 고치는 계획에 같은 파일의 작은 지적을 곁들이는 것은 괜찮다.`,
+].join("\n");
+
 export function codexPrompt({ repo }) {
   return [
     `너는 ${repo} 저장소의 분석가다. 코드는 바꾸지 않는다(읽기 전용). PM(Claude)이 다음 계획을 쓰기 전에 사실을 정리해 준다.`,
@@ -108,6 +124,7 @@ export function codexPrompt({ repo }) {
     "   후보마다 **이미 된 일인지** 먼저 확인한다(2.72.0): 같은 기능의 파일·함수·워크플로가 이미 있는지, `src/lib/patchnotes.ts`(있으면)·최근 머지된 PR에 같은 일이 있는지. 이미 됐으면 후보에서 빼고 '이미 됨: 인수인계 N번 — 근거(파일·패치노트 버전)'로 따로 적는다.",
     "3. 사람이 해야 하는 일(운영 배포, 비밀값·환경변수 설정, 외부 콘솔 작업, 사용자 확인)이 섞여 있으면 따로 표시.",
     "4. 그 단계의 AI 몫이 모두 끝났다고 보이면 단계 통합 검수를 한다: 단계 목표(roadmap.json 의 note, DIAGNOSIS 등 관련 문서의 해당 절)·매뉴얼·실제 코드·테스트가 서로 맞는지 보고, 빠진 것·어긋난 것을 목록으로 쓴다. 빠진 것이 없을 때만 '단계 완료로 보임'과 근거를 쓴다.",
+    "   후보마다 실제 문제(버그·빠진 기능·보안·실패하는 검사)인지, 동작이 틀리지 않은 작은 지적(문구·표현·이름·주석·동작이 같은 정리)인지 표시한다(2.95.3). 작은 지적만 남았으면 '작은 지적만 남음'이라고 쓴다.",
     "추측은 '추측'이라고 쓰고, 파일·줄 번호는 실제로 열어 본 것만 쓴다.",
   ].join("\n\n");
 }
@@ -125,6 +142,7 @@ export function claudePrompt({ repo, facts, parked = [], todos = [], prs = [] })
     "- roadmap.json 에서 done 이 아닌 첫 단계를 이어 간다. PM_HANDOFF.md 의 결정(예: 미룬 일)을 따른다.",
     "- roadmap.json 에 phases 가 없거나 빈 배열이거나, 모두 done 이거나 보류(na) 단계만 남았으면: PM_HANDOFF.md '다음 할 일'과 검수 지적에서 대상을 고른다. 그중 `.github/`·`scripts/orch/` 같은 보호 경로를 바꿔야 하는 일(PM PR 몫)은 고르지 않는다. 고를 것이 없으면 .orch/NEXT_NONE.md 를 쓴다(2.72.0).",
     "- **이미 된 일은 다시 계획하지 않는다(2.72.0)**: 고른 일이 코드·`src/lib/patchnotes.ts`(있으면)·최근 머지된 PR에 이미 있으면(같은 기능의 파일·함수·워크플로) 고르지 않는다. 인수인계가 낡은 것이므로 .orch/HUMAN_TODO.md 에 '- 인수인계 다음 할 일 N번은 이미 됨(근거: 파일 또는 패치노트 버전) — 지워 주세요'를 적고 다른 일을 고른다.",
+    MINOR_RULE,
     "- Codex 통합 검수에 빠진 것·어긋난 것이 있으면 단계를 넘기기 전에 그것부터 계획한다.",
     "- 그 단계의 AI 몫이 다 끝났으면: 다음 계획의 첫 스텝에 'docs/roadmap.json 의 그 단계 status 를 done, 다음 단계를 doing 으로' 를 넣고 다음 단계 일을 이어서 계획한다.",
     "- 사람만 할 수 있는 일(운영 배포, 비밀값·환경변수, 외부 콘솔, 사용자 확인)은 계획에 넣지 않는다. 그 일이 끝났다고 가정하고 AI 가 할 수 있는 코드·테스트·문서를 계획한다. 사람 일은 .orch/HUMAN_TODO.md 에 적는다.",
