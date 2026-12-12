@@ -5,7 +5,8 @@ _마지막 갱신: 2026-12-12 (KST)_
 새 대화를 시작하면 PM(Claude)은 이 파일, 사용자 지침 장부 `docs/pm/rules.md`, 각 프로젝트 저장소의 `docs/PM_HANDOFF.md`를 먼저 읽는다. 사용자가 새 지침(일정·하지 마·방식)을 주면 그 자리에서 장부에 원문으로 한 줄 넣고, 주간 점검은 `docs/pm/weekly-review.md`에 남긴다.
 
 ## 현재 상태
-- 상황판 v2.94.2 (엔진 <!-- gen:engine-version -->2.94.0<!-- /gen:engine-version -->). 최근 반영 내용:
+- 상황판 v2.94.3 (엔진 <!-- gen:engine-version -->2.94.0<!-- /gen:engine-version -->). 최근 반영 내용:
+  - 2.94.3 "건강검진 실행 실패 일부 조회 실패": `scripts/health.mjs` checkRepo가 실행 실패 상태 조회 중 422가 아닌 오류로 일부를 못 읽으면 🟡 읽기 실패, 기준 줄에 막힌 호출 조회 1000건 한계 문장 추가. 판정(judgeRepo)은 그대로.
   - 2.94.2 "건강검진 기준 줄 순찰 🟡 예외": `scripts/health.mjs` reportBody의 기준 줄에 순찰 부족 🟡 예외(일시정지 중·최근 6시간 9회 이상)를 추가함. 판정(judgeRepo)은 그대로.
   - 2.94.1 "건강검진 기준 줄 막힌 호출 기록 한계": 기준 줄에 막힌 호출 기록 한계(실행마다 많은 순 8종·900자) 안내 추가, PR #599.
   - 2.94.0 / 엔진 2.94.0 "읽기·출력 명령 7개 허용" (사람 결정 12-12 "7개 허용해줘"): 12-10~12 스텝 PR 막힌 호출 81건 중 35건이 `echo`·`printf`·`head`·`tail`·`grep`·`wc`·`cd`. ① `engine-claude-work.yml` --allowedTools에 7개 추가(cp·rm·mv·git checkout 등은 계속 막음). ② `core.IMPL_BASH_ALLOWED` 한 곳 — `IMPL_SHELL_ONE`·`PLAN_SELF_CHECK` 5번·`PLAN_AUDIT_CRITERIA`·`lintPlan` 메시지가 같은 목록을 씀, `OFFLIST_TOOLS`에서 grep·wc·head·tail·echo 뺌. ③ 허용인데 막힌 37건의 이유를 보려고 `tools.bashShape`가 `[>파일]`·`[$()]`·`[밖 경로]` 표시를 붙임. 재발 방지: core.test(yml과 목록 일치, 막을 명령이 목록에 없음, 허용 명령은 lintPlan 통과, 프롬프트 '목록 밖' 예시에 허용 명령 없음), tools.test(표시·값 안 남김).
