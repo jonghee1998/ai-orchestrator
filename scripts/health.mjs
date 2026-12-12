@@ -93,13 +93,16 @@ export function countRuns(runs, sinceMs, fixedIds = new Set()) {
  * 2.54.0: 실패 실행 → '다시 성공했나'를 물을 묶음. 시작조차 못 한 실패(startup_failure)는 워크플로 파일 자체 문제라
  * 같은 워크플로가 어디서든 다시 성공하면 고쳐진 것 → 워크플로 단위. 그 밖의 실패는 같은 워크플로·같은 브랜치 단위.
  * 묶음마다 가장 늦은 실패 시각(at)부터 성공을 찾는다. 최근 실패 묶음이 앞.
+ * 브랜치를 모르는 일반 실패는 묶지 않아 실패로 남김(상황판 2.94.4).
  */
 export function failGroups(runs, sinceMs) {
   const g = new Map(), seen = new Set();
   for (const r of runs ?? []) {
     if (seen.has(r.id) || !FAILS.includes(r.conclusion) || !(Date.parse(r.created_at) >= sinceMs) || r.workflow_id == null) continue;
+    const startup = r.conclusion === "startup_failure";
+    if (!startup && (typeof r.head_branch !== "string" || r.head_branch === "")) continue;
     seen.add(r.id);
-    const branch = r.conclusion === "startup_failure" ? null : (r.head_branch ?? null);
+    const branch = startup ? null : r.head_branch;
     const key = `${r.workflow_id}@${branch ?? "*"}`;
     const cur = g.get(key) ?? { key, workflowId: r.workflow_id, branch, at: r.created_at, ids: [] };
     if (Date.parse(r.created_at) > Date.parse(cur.at)) cur.at = r.created_at;
@@ -155,7 +158,7 @@ export function reportBody(results, nowMs, state) {
     "", `**전체: ${ICON[lv]} ${lv === "green" ? "이상 없음" : lv === "yellow" ? "볼 것 있음" : "고칠 것 있음"}**`, "",
     "| 프로젝트 | 상태 | 내용 |", "|---|---|---|",
     ...results.map((r) => `| ${r.repo.split("/")[1]} | ${ICON[r.level]} | ${r.items.length ? r.items.map((i) => `${ICON[i.level]} ${i.text.replace(/\|/g, "／")}`).join("<br>") : "이상 없음"} |`),
-    "", `기준: 열린 알림 Issue·순찰이 24시간에 ${PATROL_PER_DAY * PATROL_LOW_RATIO}회 미만(단 일시정지 중이거나 최근 ${RECENT_H}시간 순찰이 ${RECENT_PER * PATROL_LOW_RATIO}회 이상이면 🟡)·지킴이 꺼짐은 🔴, 24시간 넘게 멈춘 계획·그 뒤 다시 성공 못 한 실행 실패 3건 이상·권한에 막힌 호출 하루 ${DENIED_WARN}번 이상은 🟡, ℹ️는 참고만. 권한에 막힌 호출 수는 스텝 PR에 적힌 줄만 세는데, 그 줄은 실행마다 많은 순 8종·900자까지만 적혀 실제보다 적을 수 있어요. 막힌 호출 조회는 하루 안에 갱신된 PR·댓글을 각각 최대 1000건까지만 읽어서, 그보다 많으면 일부가 빠질 수 있어요. 밤(23~08시 KST)엔 멘션하지 않고 아침 첫 점검이 알려요.`,
+    "", `기준: 열린 알림 Issue·순찰이 24시간에 ${PATROL_PER_DAY * PATROL_LOW_RATIO}회 미만(단 일시정지 중이거나 최근 ${RECENT_H}시간 순찰이 ${RECENT_PER * PATROL_LOW_RATIO}회 이상이면 🟡)·지킴이 꺼짐은 🔴, 24시간 넘게 멈춘 계획·그 뒤 다시 성공 못 한 실행 실패 3건 이상·권한에 막힌 호출 하루 ${DENIED_WARN}번 이상은 🟡, ℹ️는 참고만. 실행 실패는 그 뒤 같은 워크플로가 다시 성공하면(시작 실패는 어느 브랜치든, 그 밖은 같은 브랜치) 빼는데, 이 확인은 최근 실패 묶음부터 최대 ${FIX_CHECK_MAX}묶음까지만 하고 조회가 실패하거나 브랜치를 모르는 실패는 그대로 세어서, 이미 고친 실패가 남아 보일 수 있어요. 권한에 막힌 호출 수는 스텝 PR에 적힌 줄만 세는데, 그 줄은 실행마다 많은 순 8종·900자까지만 적혀 실제보다 적을 수 있어요. 막힌 호출 조회는 하루 안에 갱신된 PR·댓글을 각각 최대 1000건까지만 읽어서, 그보다 많으면 일부가 빠질 수 있어요. 밤(23~08시 KST)엔 멘션하지 않고 아침 첫 점검이 알려요.`,
     "", mark(state),
   ];
   return lines.join("\n");

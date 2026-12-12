@@ -319,6 +319,65 @@ test("already-fixed failures (2.54.0): a later success of the same workflow (sta
   assert.match(judgeRepo({ repo: "o/q", fails: [{ name: "ci", count: 3 }], fixed: 40 }).items[0].text, /다른 40건은 그 뒤 다시 성공/);
 });
 
+test("branch-less ordinary failures (2.94.4): not grouped, never asked, stay failed; startup_failure and same-branch recovery unchanged; no cap use", async () => {
+  const at = (h) => new Date(NOW - h * 3600_000).toISOString();
+  const run = (id, wf, branch, conclusion, h) => ({ id, name: "ci", workflow_id: wf, head_branch: branch, path: "x.yml", event: "push", conclusion, created_at: at(h) });
+  const since = NOW - 86400_000;
+  const succ = (n) => ({ total_count: n });
+  const counting = (db) => { const g = fakeGh(db); const inner = g.get; g.n = 0; g.get = async (p) => { g.n++; return inner(p); }; return g; };
+  const q = (wf, h, branch) => `/repos/o/q/actions/workflows/${wf}/runs?${branch ? `branch=${encodeURIComponent(branch)}&` : ""}status=success&created=${encodeURIComponent(`>=${at(h)}`)}&per_page=1`;
+  // A
+  const a = [run(1, 12, null, "failure", 5), run(2, 12, undefined, "failure", 4), run(3, 12, "", "failure", 3)];
+  assert.deepEqual(failGroups(a, since), []);
+  const ga = counting({ [q(12, 3)]: succ(1), [q(12, 5)]: succ(1) });
+  assert.equal((await fixedFailIds(ga, "o/q", failGroups(a, since))).size, 0);
+  assert.equal(ga.n, 0);
+  const gc = counting({ "/repos/o/q/actions/runs?status=failure": a, [q(12, 3)]: succ(1), [q(12, 5)]: succ(1), [q(12, 4)]: succ(1),
+    "/repos/o/q/actions/workflows/orchestrator.yml/runs?event=schedule": Array.from({ length: 72 }, (_, i) => ({ id: 1000 + i, path: "orchestrator.yml", event: "schedule", created_at: at(1) })) });
+  const ra = await checkRepo(gc, "o/q", NOW);
+  assert.equal(ra.level, "yellow", JSON.stringify(ra.items));
+  assert.ok(ra.items.some((i) => /아직 다시 성공 못 한 3건/.test(i.text) && !/다시 성공\)/.test(i.text) && !/다른 \d+건/.test(i.text)), JSON.stringify(ra.items));
+  assert.equal(gc.n, 0);
+  // B
+  const b = [run(4, 12, "", "timed_out", 2)];
+  assert.deepEqual(failGroups(b, since), []);
+  const gb = counting({});
+  await fixedFailIds(gb, "o/q", failGroups(b, since));
+  assert.equal(gb.n, 0);
+  assert.equal(countRuns(b, since, await fixedFailIds(gb, "o/q", failGroups(b, since))).fails.reduce((x, f) => x + f.count, 0), 1);
+  // C
+  const c = [run(5, 12, null, "startup_failure", 6), run(6, 12, "pm/x", "startup_failure", 5)];
+  const cg = failGroups(c, since);
+  assert.deepEqual(cg.map((g) => g.key), ["12@*"]);
+  assert.deepEqual([...await fixedFailIds(fakeGh({ [q(12, 5)]: succ(1) }), "o/q", cg)].sort(), [5, 6]);
+  // D
+  const d = [run(7, 12, "pm/c", "failure", 4)];
+  assert.deepEqual([...await fixedFailIds(fakeGh({ [q(12, 4, "pm/c")]: succ(1) }), "o/q", failGroups(d, since))], [7]);
+  assert.equal((await fixedFailIds(fakeGh({ [q(12, 4, "pm/c")]: succ(0) }), "o/q", failGroups(d, since))).size, 0);
+  // E
+  const e = [...Array.from({ length: 41 }, (_, i) => run(100 + i, 200 + i, i % 2 ? "" : null, "failure", 1)), run(300, 12, "pm/c", "failure", 4)];
+  const eg = failGroups(e, since);
+  assert.equal(eg.length, 1);
+  const ge = counting({ [q(12, 4, "pm/c")]: succ(1) });
+  assert.deepEqual([...await fixedFailIds(ge, "o/q", eg)], [300]);
+  assert.equal(ge.n, 1);
+});
+
+test("reportBody 기준 줄: 회복 확인 40묶음 한계 문장이 한 번, 'ℹ️는 참고만.' 뒤·'권한에 막힌 호출 수는' 앞 (2.94.4)", () => {
+  const S = "실행 실패는 그 뒤 같은 워크플로가 다시 성공하면(시작 실패는 어느 브랜치든, 그 밖은 같은 브랜치) 빼는데, 이 확인은 최근 실패 묶음부터 최대 40묶음까지만 하고 조회가 실패하거나 브랜치를 모르는 실패는 그대로 세어서, 이미 고친 실패가 남아 보일 수 있어요.";
+  for (const res of [[], [judgeRepo({ repo: "o/a", patrol: 72 })]]) {
+    const b = reportBody(res, NOW, { level: "green", notifiedDay: null });
+    assert.equal(b, reportBody(res, NOW, { level: "green", notifiedDay: null }));
+    const bases = b.split("\n").filter((l) => l.startsWith("기준:"));
+    assert.equal(bases.length, 1);
+    const line = bases[0];
+    assert.equal(b.split(S).length - 1, 1);
+    assert.ok(!S.includes("|"));
+    assert.ok(line.includes("ℹ️는 참고만. " + S + " 권한에 막힌 호출 수는"), "문장이 줄 안에서 바로 이어짐");
+    assert.ok(line.indexOf("ℹ️는 참고만.") + "ℹ️는 참고만.".length <= line.indexOf(S));
+  }
+});
+
 test("quiet hours (2.71.0): no mention 23:00–07:59 KST; a red held overnight is told at the first morning check; recovery is told only for a red that was told", async () => {
   const kst = (d, h, m = 0) => Date.parse(`2026-12-${d}T${String(h).padStart(2, "0")}:${String(m).padStart(2, "0")}:00+09:00`);
   assert.equal(isQuiet(kst(12, 22, 59)), false); assert.equal(isQuiet(kst(12, 23)), true);
