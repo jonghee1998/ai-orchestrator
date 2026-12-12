@@ -783,3 +783,27 @@ test("docs X: ORCH_MANUAL 설정표 ORCH_REPOS 선택·ORCH_REGISTRY off 행 = c
   assert.deepEqual(configuredRepos({ ORCH_REPOS: "o/b" }, ["o/a"]), ["o/b", "o/a"]);
   assert.deepEqual(configuredRepos({ ORCH_REPOS: "o/b", ORCH_REGISTRY: "off" }, ["o/a"]), ["o/b"]);
 });
+
+test("docs T5: health 알림 재시도 주석·테스트 이름 버전 = 패치노트", () => {
+  const notes = PATCH_NOTES.filter((n) => n.title.includes("알림 댓글이 실패해도"));
+  assert.equal(notes.length, 1, JSON.stringify(notes.map((n) => n.version)));
+  const v = notes[0].version;
+  const mjs = read("scripts/health.mjs");
+  const tst = read("scripts/health.test.mjs");
+  const one = (src: string, needle: string, prefix: string): void => {
+    const found = lines(src).filter((l) => l.includes(needle));
+    assert.equal(found.length, 1, JSON.stringify(found));
+    assert.ok(found[0].trim().startsWith(prefix), JSON.stringify(found));
+    assert.ok(!found[0].includes("2.88.3"), JSON.stringify(found));
+  };
+  one(mjs, "댓글이 성공한 뒤에만 알림 완료 상태를 저장", `* ${v}:`);
+  const names = lines(tst).filter((l) => l.includes('test("publish (') && l.includes("comment failure"));
+  assert.equal(names.length, 2, JSON.stringify(names));
+  for (const l of names) {
+    assert.ok(l.includes(`publish (${v}):`), JSON.stringify(l));
+    assert.ok(!l.includes("2.88.3"), JSON.stringify(l));
+  }
+  one(tst, "댓글이 성공한 뒤에만 알림 완료 상태를 저장한다", `// ${v}:`);
+  one(tst, "POST 본문은 '아직 못 알림'", `// ${v}:`);
+  assert.ok(read("docs/PM_HANDOFF.md").includes(`publish (${v}): comment failure keeps 'not told' state`));
+});
