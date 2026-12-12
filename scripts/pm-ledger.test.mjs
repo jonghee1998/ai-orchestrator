@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { parseRules, parseReview, reviewAdoption, ruleChecks, enabledPlugins, ledgerSection, loadPmLedger, DRIFT_MARK, RULES_FILE, REVIEW_FILE, missingWhy, pluginSettings, pluginInstalls } from "./pm-ledger.mjs";
+import { parseRules, parseReview, reviewAdoption, ruleChecks, enabledPlugins, ledgerSection, loadPmLedger, DRIFT_MARK, RULES_FILE, REVIEW_FILE, missingWhy, pluginSettings, pluginInstalls, screenWarnedStepPr } from "./pm-ledger.mjs";
 import { SCREEN_HEADING } from "./orch/tool-rules.mjs";
 
 const RULES = `| ID | 종류 | 사용자 말(원문) | 받은 날 | 기한 | 지키는 방법 | 확인 |
@@ -339,7 +339,8 @@ test("loadPmLedger 2.93.1: 허브·프로젝트 설정·워크플로의 플러�
       if (p === "/contents/.github/workflows") return repo === "o/p1" ? [{ name: "a.yml" }, { name: "notes.txt" }] : null;
       if (p.startsWith("/contents/.github/workflows/")) return { content: b64("with:\n  plugins: pw@m\n") };
       if (p.startsWith("/pulls")) return repo === "o/p1" ? [
-        { number: 3, created_at: "2026-12-10T00:00:00Z", body: `요약\n\n${SCREEN_HEADING}\n- 화면 안 열음` },
+        { number: 4, created_at: "2026-12-10T00:00:00Z", body: `PM PR: 엔진이 \`${SCREEN_HEADING}\`를 붙여요` },
+        { number: 3, created_at: "2026-12-10T00:00:00Z", body: `<!-- orch-run:12:2 -->\n요약\n\n${SCREEN_HEADING}\n- 화면 안 열음` },
         { number: 2, created_at: "2026-12-09T00:00:00Z", body: "경고 없음" },
         { number: 1, created_at: "2026-11-01T00:00:00Z", body: SCREEN_HEADING },
       ] : [];
@@ -355,4 +356,14 @@ test("loadPmLedger 2.93.1: 허브·프로젝트 설정·워크플로의 플러�
   assert.match(l.checks.info.find((x) => x.id === "R17").text, /1건 — p1#3/);
   assert.deepEqual(l.checks.manual, ["R2", "R15"]);
   fs.rmSync(root, { recursive: true, force: true });
+});
+
+test("R17 screenWarnedStepPr: 엔진 스텝 PR의 실제 경고 제목 줄만 센다(글 속 인용·스텝 표시 없는 PR은 아님)", () => {
+  const step = "<!-- orch-run:7:3 -->\nRun #7 · Step 3/4: **화면**\n\n요약";
+  assert.equal(screenWarnedStepPr(`${step}\n\n${SCREEN_HEADING}\n- 화면 안 열음`), true);
+  assert.equal(screenWarnedStepPr(`${step}\r\n\r\n${SCREEN_HEADING}\r\n- 화면 안 열음`), true);
+  assert.equal(screenWarnedStepPr(`${step}\n\n엔진은 \`${SCREEN_HEADING}\`를 붙인다`), false, "줄 가운데 인용");
+  assert.equal(screenWarnedStepPr(`PM PR\n\n${SCREEN_HEADING}\n- x`), false, "스텝 PR 표시 없음");
+  assert.equal(screenWarnedStepPr(step), false);
+  assert.equal(screenWarnedStepPr(null), false);
 });

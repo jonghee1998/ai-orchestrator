@@ -84,6 +84,13 @@ export const WHY_LABELS = [["뭘 봤나", /뭘\s*봤나/], ["왜 봤나", /왜\s
 /** 후보 글에서 빠진 칸 이름들(없으면 빈 배열). */
 export const missingWhy = (text) => WHY_LABELS.filter(([, re]) => !re.test(String(text ?? ""))).map(([name]) => name);
 
+/**
+ * 2.93.1 R17: 엔진 스텝 PR(본문 `<!-- orch-run:N:S -->` 표시, core.mjs prMarker)이고 '화면 확인 경고' 제목이 줄 하나로 있는 본문인가.
+ * 글 속에 제목을 인용만 한 PM·문서 PR은 세지 않는다(검수 지적: 이 PR 본문 자체가 1건으로 셈).
+ */
+const SCREEN_LINE = new RegExp(`^${SCREEN_HEADING.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}\\s*$`, "m");
+export const screenWarnedStepPr = (body) => /<!-- orch-run:\d+:\d+ -->/.test(String(body ?? "")) && SCREEN_LINE.test(String(body ?? ""));
+
 /** 2.93.1 R17: `.claude/settings.json` 에서 플러그인을 켜거나 마켓을 더한 설정 → ["enabledPlugins: a@m", "extraKnownMarketplaces: m"]. */
 export function pluginSettings(settingsText) {
   const out = enabledPlugins(settingsText).map((n) => `enabledPlugins: ${n}`);
@@ -315,7 +322,7 @@ export async function loadPmLedger({ gh, ghFor, registry, sinceMs, untilMs, chec
         const list = await c.get(`/pulls?state=all&sort=created&direction=desc&per_page=100&page=${page}`);
         for (const p of list ?? []) {
           const at = Date.parse(p.created_at);
-          if (at >= sinceMs && at <= untilMs && String(p.body ?? "").includes(SCREEN_HEADING)) prs.push(`${repo.split("/")[1]}#${p.number}`);
+          if (at >= sinceMs && at <= untilMs && screenWarnedStepPr(p.body)) prs.push(`${repo.split("/")[1]}#${p.number}`);
         }
         if (!list?.length || list.length < 100 || Date.parse(list[list.length - 1].created_at) < sinceMs) break;
       }
