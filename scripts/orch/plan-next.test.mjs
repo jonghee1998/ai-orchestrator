@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import * as C from "./core.mjs";
-import { retryAt, gate, parkedSection, parseNextPlan, humanBody, openTodos, humanSection, parseHumanDone, todoKey, BOT_TODO_RE, readNextState, codexPrompt, claudePrompt, PLAN_MARK, DEFAULT_DAILY_CAP, TITLE_MAX, shortTitle, openPrInfo, openPrSection, OPEN_PR_MAX } from "./plan-next.mjs";
+import { retryAt, gate, parkedSection, parseNextPlan, humanBody, openTodos, humanSection, parseHumanDone, todoKey, BOT_TODO_RE, readNextState, codexPrompt, claudePrompt, PLAN_MARK, DEFAULT_DAILY_CAP, TITLE_MAX, shortTitle, openPrInfo, openPrSection, OPEN_PR_MAX, MINOR_ONLY_NONE, MINOR_REST_H, MINOR_RULE } from "./plan-next.mjs";
 
 const NOW = Date.parse("2026-11-25T03:00:00Z");   // 12:00 KST
 const iss = (n, o = {}) => ({ number: n, state: "open", title: "x", labels: [], body: "", created_at: "2026-11-20T00:00:00Z", ...o });
@@ -250,4 +250,22 @@ test("2.95.3 취소: blocked 라벨도 떼고, 자동 계획이면 닫음", () =
   assert.equal(C.closeOnCancel(`${PLAN_MARK}\n계획`, PLAN_MARK), true);
   assert.equal(C.closeOnCancel("사람이 쓴 계획", PLAN_MARK), false);
   assert.equal(C.closeOnCancel(null, PLAN_MARK), false);
+});
+
+test("2.95.3 작은 검수 지적만 남으면 계획을 쓰지 않고 쉼(사람 결정 12-12)", () => {
+  // 지시: 계획 AI·사전 분석 둘 다 작은 지적과 실제 문제를 가르고, 작은 지적만이면 NEXT_NONE
+  const p = claudePrompt({ repo: "o/r", facts: "f" });
+  assert.ok(p.includes(MINOR_RULE));
+  assert.match(MINOR_RULE, /문구·표현/);
+  assert.match(MINOR_RULE, /버그/);
+  assert.ok(MINOR_RULE.includes(MINOR_ONLY_NONE));
+  assert.match(codexPrompt({ repo: "o/r" }), /작은 지적만 남음/);
+  // 쉬기: 작은 지적만 남음으로 끝났으면 main 이 바뀌어도 MINOR_REST_H 시간 건너뜀
+  const base = { auto: true, issues: [], mainSha: "new", nowMs: NOW };
+  const human = (reason, hoursAgo) => ({ body: humanBody("", { state: { none: true, at: new Date(NOW - hoursAgo * 3600_000).toISOString(), mainSha: "old", reason } }) });
+  assert.match(gate({ ...base, human: human(`${MINOR_ONLY_NONE} — 문구 지적 2개`, 1) }).reason, /작은 검수 지적만 남아 쉬는 중/);
+  assert.match(gate({ ...base, human: human(`# ${MINOR_ONLY_NONE}\n- 이름`, 1) }).reason, /쉬는 중/, "첫 줄 머리 기호가 있어도");
+  assert.equal(gate({ ...base, human: human(MINOR_ONLY_NONE, MINOR_REST_H + 0.1) }).skip, false, "쉬는 시간이 지나면 다시 봄");
+  assert.equal(gate({ ...base, human: human("로드맵 끝, 할 일 없음", 1) }).skip, false, "다른 이유의 없음은 main 이 바뀌면 바로 다시 봄(그대로)");
+  assert.match(gate({ ...base, mainSha: "old", human: human("로드맵 끝, 할 일 없음", 1) }).reason, /main 이 바뀌지 않음/);
 });
