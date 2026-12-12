@@ -62,7 +62,7 @@ export function judgeRepo({ repo, alerts = [], patrol = null, patrolRecent = nul
   if (unusedEnv.length) add("yellow", `안 쓰는 환경변수 ${unusedEnv.length}개 (${unusedEnv.slice(0, 4).join(", ")}${unusedEnv.length > 4 ? " 등" : ""}) — 안 쓰면 설정표·예시와 GitHub 설정에서 지우고, 외부 서비스용이면 impact-map envExternal에 추가`);
   if (denied?.total) {
     const top = denied.top.slice(0, 3).map(([k, v]) => `\`${k}\` ${v}`).join(", ");
-    add(denied.total >= DENIED_WARN ? "yellow" : "info", `지난 24시간 권한에 막힌 호출 ${denied.total}번 (${top}) — 허용 목록은 그대로 두고 지켜보는 중${denied.total >= DENIED_WARN ? `, 하루 ${DENIED_WARN}번 넘음: PM이 넓힐지 제안` : ""}`);
+    add(denied.total >= DENIED_WARN ? "yellow" : "info", `지난 24시간 권한에 막힌 호출 ${denied.total}번 (${top}) — 허용 목록은 그대로 두고 지켜보는 중${denied.total >= DENIED_WARN ? `, 하루 ${DENIED_WARN}번 이상: PM이 넓힐지 제안` : ""}`);
   }
   const level = items.reduce((l, i) => (RANK[i.level] > RANK[l] ? i.level : l), "green");
   return { repo, level, items };
@@ -184,6 +184,7 @@ export async function keeperReportsDrift(gh, hubRepo) {
 /**
  * 2.88.0: 글 본문들에서 tools.mjs가 남긴 '권한에 막힌 호출: `a`×3, `b`' 줄을 모아 센다(같은 실행이 PR 본문과 댓글에 함께 남지 않음 —
  * 스텝 PR 본문은 첫 구현, 댓글은 수정 회차·검수). 각 줄은 많은 순 8개까지만 적히므로 실제보다 적게 셀 수 있다.
+ * 스텝 PR(orch-run 표시) 본문과 그 PR 댓글만, 2.88.1 — 넘기는 글은 deniedTexts가 고른다.
  * @returns {{total:number, top:[string,number][]}}
  */
 export function deniedCount(texts) {
@@ -198,6 +199,28 @@ export function deniedCount(texts) {
   }
   const top = [...n.entries()].sort((a, b) => b[1] - a[1]);
   return { total: top.reduce((x, [, v]) => x + v, 0), top };
+}
+
+// 2.88.1: 엔진 스텝 PR 본문 표시(core.mjs prMarker, tool-usage.mjs와 같은 식). 엔진 모듈을 import하지 않고 여기서 정의.
+export const STEP_PR_RE = /<!-- orch-run:\d+:\d+ -->/;
+
+/**
+ * 2.88.1: 막힌 호출을 셀 글만 고른다. 스텝 PR(본문이 STEP_PR_RE에 맞음) 중 sinceMs 뒤에 열린 것의 본문 +
+ * 스텝 PR에 sinceMs 뒤 달린 댓글(issue_url 끝 번호로 판단, PR이 오래전에 열렸어도 넣음). 그 밖의 Issue·PR 글은 뺀다.
+ * @returns {string[]}
+ */
+export function deniedTexts(prs, comments, sinceMs) {
+  const p = Array.isArray(prs) ? prs : [];
+  const c = Array.isArray(comments) ? comments : [];
+  const after = (x) => Date.parse(x?.created_at) >= sinceMs;
+  const steps = p.filter((x) => STEP_PR_RE.test(String(x?.body ?? "")));
+  const nums = new Set(steps.map((x) => Number(x.number)));
+  const out = steps.filter(after).map((x) => String(x.body));
+  for (const x of c) {
+    const m = /\/issues\/(\d+)$/.exec(String(x?.issue_url ?? ""));
+    if (m && nums.has(Number(m[1])) && after(x)) out.push(String(x.body ?? ""));
+  }
+  return out;
 }
 
 /** 프로젝트 저장소의 호출 파일 글자 ↔ 허브가 기대하는 글자. 다르거나 없는 파일 이름 목록. */
@@ -247,10 +270,12 @@ export async function checkRepo(gh, repo, nowMs, { hub = false, paused = false, 
       for (const st of ["in_progress", "queued"]) if ((await gh.all(`/repos/${repo}/actions/workflows/keeper.yml/runs?status=${st}`)).length) on = true;
       out.keeper = on ? "on" : paused ? "paused" : "off";
     }
-    // 2.88.0: 막힌 호출 — 지난 24시간에 만든 PR 본문과 달린 댓글(Issue·PR 댓글 모두)에서 센다.
-    const prs = (await gh.all(`/repos/${repo}/pulls?state=all&sort=created&direction=desc&per_page=50`)).filter((p) => Date.parse(p.created_at) >= nowMs - DAY);
-    const comments = await gh.all(`/repos/${repo}/issues/comments?since=${encodeURIComponent(since)}&per_page=100`);
-    out.denied = deniedCount([...prs.map((p) => p.body), ...comments.map((c) => c.body)]);
+    // 2.88.0: 막힌 호출. 스텝 PR(orch-run 표시) 본문과 그 PR 댓글만, 2.88.1 — 오래전에 열린 스텝 PR의 최근 댓글도 잡도록 갱신순으로 읽고
+    // 하루 안에 갱신된 PR만 남긴다(본문은 deniedTexts가 하루 안에 열린 것만 넣음). per_page·page는 gh.all이 붙인다.
+    // 조회 한계: gh.all은 최대 10페이지(1000건)까지만 읽어서, 하루 안에 갱신된 PR이나 댓글이 1000건을 넘으면 일부 기록이 빠질 수 있다.
+    const prs = (await gh.all(`/repos/${repo}/pulls?state=all&sort=updated&direction=desc`)).filter((p) => Date.parse(p.updated_at) >= nowMs - DAY);
+    const comments = await gh.all(`/repos/${repo}/issues/comments?since=${encodeURIComponent(since)}`);
+    out.denied = deniedCount(deniedTexts(prs, comments, nowMs - DAY));
     if (callers && !hub) {
       const actual = {};
       for (const f of Object.keys(callers)) {
