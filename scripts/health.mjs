@@ -155,7 +155,7 @@ export function reportBody(results, nowMs, state) {
     "", `**전체: ${ICON[lv]} ${lv === "green" ? "이상 없음" : lv === "yellow" ? "볼 것 있음" : "고칠 것 있음"}**`, "",
     "| 프로젝트 | 상태 | 내용 |", "|---|---|---|",
     ...results.map((r) => `| ${r.repo.split("/")[1]} | ${ICON[r.level]} | ${r.items.length ? r.items.map((i) => `${ICON[i.level]} ${i.text.replace(/\|/g, "／")}`).join("<br>") : "이상 없음"} |`),
-    "", `기준: 열린 알림 Issue·순찰이 24시간에 ${PATROL_PER_DAY * PATROL_LOW_RATIO}회 미만(단 일시정지 중이거나 최근 ${RECENT_H}시간 순찰이 ${RECENT_PER * PATROL_LOW_RATIO}회 이상이면 🟡)·지킴이 꺼짐은 🔴, 24시간 넘게 멈춘 계획·그 뒤 다시 성공 못 한 실행 실패 3건 이상·권한에 막힌 호출 하루 ${DENIED_WARN}번 이상은 🟡, ℹ️는 참고만. 권한에 막힌 호출 수는 스텝 PR에 적힌 줄만 세는데, 그 줄은 실행마다 많은 순 8종·900자까지만 적혀 실제보다 적을 수 있어요. 밤(23~08시 KST)엔 멘션하지 않고 아침 첫 점검이 알려요.`,
+    "", `기준: 열린 알림 Issue·순찰이 24시간에 ${PATROL_PER_DAY * PATROL_LOW_RATIO}회 미만(단 일시정지 중이거나 최근 ${RECENT_H}시간 순찰이 ${RECENT_PER * PATROL_LOW_RATIO}회 이상이면 🟡)·지킴이 꺼짐은 🔴, 24시간 넘게 멈춘 계획·그 뒤 다시 성공 못 한 실행 실패 3건 이상·권한에 막힌 호출 하루 ${DENIED_WARN}번 이상은 🟡, ℹ️는 참고만. 권한에 막힌 호출 수는 스텝 PR에 적힌 줄만 세는데, 그 줄은 실행마다 많은 순 8종·900자까지만 적혀 실제보다 적을 수 있어요. 막힌 호출 조회는 하루 안에 갱신된 PR·댓글을 각각 최대 1000건까지만 읽어서, 그보다 많으면 일부가 빠질 수 있어요. 밤(23~08시 KST)엔 멘션하지 않고 아침 첫 점검이 알려요.`,
     "", mark(state),
   ];
   return lines.join("\n");
@@ -258,10 +258,10 @@ export async function checkRepo(gh, repo, nowMs, { hub = false, paused = false, 
       try { runs.push(...await gh.all(`/repos/${repo}/actions/workflows/orchestrator.yml/runs?event=${ev}&created=${created}`)); }
       catch (e) { if (e.status !== 404) throw e; }
     }
-    let bad = 0;   // 상태 필터 하나가 거절돼도 나머지는 센다(전부 실패면 읽기 실패)
+    let bad = 0;   // 상태 조회가 일부만 실패해도 나머지는 센다. 전부 실패면 읽기 실패, 422(상태 필터 거절)만 조용히, 그 밖은 읽기 실패 🟡(상황판 2.94.3)
     for (const st of FAILS) {
       try { runs.push(...await gh.all(`/repos/${repo}/actions/runs?status=${st}&created=${created}`)); }
-      catch (e) { if (++bad === FAILS.length) throw e; }
+      catch (e) { if (++bad === FAILS.length) throw e; if (e?.status !== 422) fail(e); }
     }
     const c = countRuns(runs, nowMs - DAY, await fixedFailIds(gh, repo, failGroups(runs, nowMs - DAY)));
     out.patrol = c.patrol; out.fails = c.fails; out.fixed = c.fixed;
