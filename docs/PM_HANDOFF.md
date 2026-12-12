@@ -5,7 +5,8 @@ _마지막 갱신: 2026-12-11 (KST)_
 새 대화를 시작하면 PM(Claude)은 이 파일, 사용자 지침 장부 `docs/pm/rules.md`, 각 프로젝트 저장소의 `docs/PM_HANDOFF.md`를 먼저 읽는다. 사용자가 새 지침(일정·하지 마·방식)을 주면 그 자리에서 장부에 원문으로 한 줄 넣고, 주간 점검은 `docs/pm/weekly-review.md`에 남긴다.
 
 ## 현재 상태
-- 상황판 v2.82.2 (엔진 <!-- gen:engine-version -->2.82.2<!-- /gen:engine-version -->). 최근 반영 내용:
+- 상황판 v2.84.0 (엔진 <!-- gen:engine-version -->2.84.0<!-- /gen:engine-version -->). 최근 반영 내용:
+  - 2.84.0 / 엔진 2.84.0 "필수 검사 목록 낡음 알림": 설정 점검(G5, `setup-check.mjs`)이 저장소 `ci.yml` 잡(`ciJobsOf`) 중 어느 프로젝트든 필수로 쓰는 이름(`gateNames`)과 main 규칙이 이미 요구하는 검사를 허브 `docs/projects.json` `requiredChecks`와 비교(`unlistedChecks`)해 빠진 게 있으면 `orch:setup` Issue에 "PM이 목록에 넣음"으로 알림. `check-projects` E3도 같은 반대 방향 검사. ai-teaching `requiredChecks`에 `screens`·`db` 추가. 근거: 12-12 ai-teaching CI에 screens·db가 있었지만 목록이 test·pii뿐이라 main 규칙에서 둘이 빠진 걸 G5가 못 잡음(사용자가 직접 추가).
   - 2.82.2 / 엔진 2.82.2 "긴 계획 제목 줄이기": `plan-next.parseNextPlan`이 120자 넘는 `[plan]` 제목을 거절(→1시간 쉼)하지 않고 `shortTitle`로 줄이며 전체 제목은 본문 첫 줄 `**전체 제목:**`에 둔다. `[plan]`으로 시작하지 않으면 그대로 거절.
   - 2.82.1 / 엔진 2.82.1 "고치지 못한 계획 바로 닫기": G7이 `reviseFailed`(마지막 REVISE 라운드에 소유자 `orch:pm-auto round:N` 표시가 있고 계획 해시 그대로)면 20분 뒤 닫고 plan-next. 전에는 plan-revise가 '이미 반영함'으로 건너뛰는데 2시간×2번 다시 불렀음(PD #183 8시간, 허브 #508 4.5시간).
   - 2.82.0 / 엔진 2.82.0 "스텝 시작 전 main 따라잡기": `prepare`(implement)가 `run-catchup.mjs`로 run 브랜치에 main을 먼저 합쳐 push(충돌 없거나 자동 정리될 때만, 경쟁에 지면 강제하지 않음). 끄기 `ORCH_RUN_CATCHUP=off`. 근거 Quant run #408 스텝 CI 485~733초 vs main 212초.

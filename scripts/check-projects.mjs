@@ -13,6 +13,7 @@ import { globRe, structureRootsOf, modulesOf, mentionsPath, envViolations } from
 import { runInterpolations } from "./orch/workflow-lint.mjs";
 import { routesOf, routeCovered, skipped, screensTextOf, screensScriptProblem, SCREENS_RUNNER } from "./orch/screen-routes.mjs";
 import { execFileSync } from "node:child_process";
+import { ciJobsOf, gateNames } from "./orch/setup-check.mjs";
 
 const HUB_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const ENGINE_BODY = "engine-"; // 엔진 본문(재사용 워크플로) 파일 이름 앞부분 — 허브에만 있다(2.16.0)
@@ -155,11 +156,14 @@ export function checkProject(proj, dir, registry, hubRoot = HUB_ROOT) {
   if (!exists(ciP)) add("E3 CI", "FAIL", "ci.yml 없음");
   else {
     const ci = read(ciP);
-    const jobs = [...ci.slice(Math.max(0, ci.search(/^jobs:/m))).matchAll(/^  ([A-Za-z0-9_-]+):\s*$/gm)].map((m) => m[1]);
+    const jobs = ciJobsOf(ci);
     const miss = [];
     if (!/^name:\s*ci\s*$/m.test(ci)) miss.push("name: ci 아님");
     if (!/^\s*pull_request:/m.test(ci)) miss.push("pull_request 트리거 없음");
     for (const j of proj.requiredChecks ?? []) if (!jobs.includes(j)) miss.push(`필수 검사 잡 ${j} 없음`);
+    // 2.84.0 반대 방향: CI에 검사 잡이 있는데 목록에 없으면 main 규칙 점검(setup-check)이 그 검사를 안 본다(12-12 ai-teaching screens·db).
+    const unlisted = jobs.filter((j) => gateNames(registry).includes(j) && !(proj.requiredChecks ?? []).includes(j));
+    if (unlisted.length) miss.push(`CI에 있는 검사 잡 ${unlisted.join("·")}이 docs/projects.json requiredChecks에 없음`);
     if (!/orch\/doc-sync\.mjs/.test(ci)) miss.push("구조 변경 정합성 검사(doc-sync) 없음");
     if (proj.public && !isHub && !/pii-scan\.mjs/.test(ci)) miss.push("공개 저장소인데 개인정보 검사(pii-scan) 없음");
     add("E3 CI", miss.length ? "FAIL" : "OK", miss.length ? miss.join(", ") : `잡 ${jobs.join("·")} / 필수 ${(proj.requiredChecks ?? []).join("·")}`);
