@@ -215,6 +215,47 @@ test("one rejected status filter keeps the other failure counts", async () => {
   assert.ok(!r.items.some((i) => /읽기 실패/.test(i.text)));
 });
 
+// 2.94.3: 실행 실패 상태 조회 일부 실패 — 422만 조용히, 그 밖은 읽기 실패 🟡
+const PATROL_KEY = "/repos/o/q/actions/workflows/orchestrator.yml/runs?event=schedule";
+const patrol72 = (fresh) => Array.from({ length: 72 }, (_, i) => ({ id: i, path: "orchestrator.yml", event: "schedule", created_at: fresh }));
+const failRuns = (fresh) => [1001, 1002, 1003].map((id) => ({ id, name: "ci", path: "ci.yml", event: "push", conclusion: "failure", created_at: fresh }));
+
+test("partial status-filter failure (non-422) is a 🟡 read failure; all-ok is green; all-failed stays one line", async () => {
+  const fresh = new Date(NOW - 600_000).toISOString();
+  const texts = (r) => r.items.map((i) => i.text);
+  const r1 = await checkRepo(fakeGh({ [PATROL_KEY]: patrol72(fresh), "/repos/o/q/actions/runs?status=failure": Object.assign(new Error("bad gateway"), { status: 502 }) }), "o/q", NOW);
+  assert.equal(r1.level, "yellow");
+  assert.equal(texts(r1).filter((t) => /읽기 실패\(502\)/.test(t)).length, 1, JSON.stringify(r1.items));
+  assert.equal(r1.items.length, 1, "순찰·실행 실패 줄 없음");
+  const r2 = await checkRepo(fakeGh({ [PATROL_KEY]: patrol72(fresh), "/repos/o/q/actions/runs?status=failure": failRuns(fresh), "/repos/o/q/actions/runs?status=timed_out": Object.assign(new Error("connect ECONNRESET https://api.example.test"), { code: "ECONNRESET" }) }), "o/q", NOW);
+  assert.ok(texts(r2).some((t) => /아직 다시 성공 못 한 3건/.test(t)), JSON.stringify(r2.items));
+  assert.ok(texts(r2).some((t) => /읽기 실패\(ECONNRESET\)/.test(t)), JSON.stringify(r2.items));
+  assert.ok(!texts(r2).some((t) => /api\.example\.test|connect/.test(t)));
+  const r3 = await checkRepo(fakeGh({ [PATROL_KEY]: patrol72(fresh) }), "o/q", NOW);
+  assert.equal(r3.level, "green"); assert.equal(r3.items.length, 0);
+  const e502 = () => Object.assign(new Error("bad gateway"), { status: 502 });
+  const r4 = await checkRepo(fakeGh({ [PATROL_KEY]: patrol72(fresh), "/repos/o/q/actions/runs?status=": e502() }), "o/q", NOW);
+  assert.equal(texts(r4).filter((t) => /읽기 실패\(502\)/.test(t)).length, 1, JSON.stringify(r4.items));
+});
+
+test("reportBody 기준 줄: 막힌 호출 조회 1000건 한계 문장이 한 번, 8종·900자 문장 뒤·밤 문장 앞", () => {
+  const S = "막힌 호출 조회는 하루 안에 갱신된 PR·댓글을 각각 최대 1000건까지만 읽어서, 그보다 많으면 일부가 빠질 수 있어요.";
+  const PREV = "권한에 막힌 호출 수는 스텝 PR에 적힌 줄만 세는데, 그 줄은 실행마다 많은 순 8종·900자까지만 적혀 실제보다 적을 수 있어요.";
+  for (const res of [[], [judgeRepo({ repo: "o/a", patrol: 72 })]]) {
+    const b = reportBody(res, NOW, { level: "green", notifiedDay: null });
+    assert.equal(b, reportBody(res, NOW, { level: "green", notifiedDay: null }));
+    const bases = b.split("\n").filter((l) => l.startsWith("기준:"));
+    assert.equal(bases.length, 1);
+    const line = bases[0];
+    assert.equal(line.split(S).length - 1, 1, "기준 줄 안에 정확히 1번");
+    assert.equal(b.split(S).length - 1, 1, "보고서 전체에서도 1번");
+    assert.equal(line.split(PREV).length - 1, 1);
+    assert.ok(line.indexOf(PREV) + PREV.length <= line.indexOf(S));
+    assert.ok(line.indexOf(S) < line.indexOf("밤(23~08시 KST)"));
+    assert.ok(line.includes(PREV + " " + S + " 밤(23~08시 KST)"), "문장이 줄 안에서 바로 이어짐");
+  }
+});
+
 test("unused env (2.49.0): same rule as check-projects S2, from a shallow clone; 🟡 only, never a mention", async () => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "health-env-"));
   fs.mkdirSync(path.join(root, "docs"), { recursive: true });
