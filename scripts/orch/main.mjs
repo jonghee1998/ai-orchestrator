@@ -395,6 +395,23 @@ function codexDirectFor(st, comments, head) {
   return C.claudeReviewVerdict(comments, head, { since: st.reviewRequestedAt ?? null, reviewer: "codex" });
 }
 
+/** Dispatch the direct Codex review (claude-review.yml, reviewer=codex) for the PR head. Returns true when held by the gate instead. */
+async function requestDirectCodex(run, pr, sw) {
+  const gate = C.gateReason(sw);
+  if (gate) {
+    await holdWork(run, "review", gate);
+    return true;
+  }
+  await releaseHold(run);
+  const at = now();
+  await ro().post("/actions/workflows/claude-review.yml/dispatches", {
+    ref: "main",
+    inputs: { issue: String(run.n), pr: String(pr.number), sha: pr.head.sha, reviewer: "codex", ...pinInputs(run) },
+  });
+  await save(run, { codexReviewFor: pr.head.sha, reviewRequestedAt: at }, `🔍 Codex 검수를 요청했습니다 (PR #${pr.number}).`);
+  return false;
+}
+
 /**
  * A failed claude-review run reaches the engine twice (its own "wake" dispatch and the workflow_run completion).
  * Once a newer review was requested, a failure from a run created before that request is stale and is ignored,
@@ -729,31 +746,24 @@ async function evaluatePR(prNumber, { reviewRunFailed = false, reviewRunAt = nul
       return evaluatePR(prNumber);
     }
     if (dv.result === "none") {
-      if (st.codexReviewFor !== head) {
-        const gate = C.gateReason(sw);
-        if (gate) {
-          await holdWork(run, "review", gate);
-          return { run, pr, codex: dv, fallback: false, held: true };
-        }
-        await releaseHold(run);
-        const at = now();
-        await ro().post("/actions/workflows/claude-review.yml/dispatches", {
-          ref: "main",
-          inputs: { issue: String(run.n), pr: String(pr.number), sha: head, reviewer: "codex", ...pinInputs(run) },
-        });
-        await save(run, { codexReviewFor: head, reviewRequestedAt: at }, `🔍 Codex 검수를 요청했습니다 (PR #${pr.number}).`);
-      }
+      if (st.codexReviewFor !== head && await requestDirectCodex(run, pr, sw)) return { run, pr, codex: dv, fallback: false, held: true };
       return { run, pr, codex: dv, fallback: false };
     }
     review = dv;
-  } else if (route === "codex" && st.codexReviewFor === pr.head.sha) {
+  } else if (route === "codex" && (st.codexReviewFor === pr.head.sha || (codex.result === "pass" && (st.nudged ?? []).includes(pr.head.sha)))) {
     // 2.93.0: 엔진이 이 head에 Codex 직접 검수를 요청했으면 그 판정도 본다. 전에는 Codex 앱이 '지적 없음'을 먼저 내면
     // 직접 검수의 FAIL(실제 지적)을 버리고 합쳤다(Quant #487·#482, ai-teaching #297, 대시보드 #180·#169).
-    // 둘 중 하나라도 FAIL이면 수정 라운드. 직접 검수가 아직이면 기다린다 — 순찰 R3(codexSilentMin)이 요청을 지우면 앱 판정대로.
+    // 둘 중 하나라도 FAIL이면 수정 라운드. 직접 검수가 아직이면 기다린다 — 40분 무응답이면 순찰 R3이 한 번 더 요청하고,
+    // 그 뒤에도 40분 없으면 앱 판정대로.
     // 직접 검수가 판정 없이 실패(ERROR·실행 실패)하면 앱 PASS는 지금처럼 통과.
+    // 순찰 R3은 40분 무응답이면 codexReviewFor를 지우고 다시 부른다. 앱 PASS가 있어도 그 두 번째 요청을 실제로 보내고 기다린다(PR #583 Codex 지적).
     const head = pr.head.sha;
+    if (st.codexReviewFor !== head) {
+      const held = await requestDirectCodex(run, pr, sw);
+      return { run, pr, codex: { result: "none", source: "codex", direct: true }, fallback: false, ...(held ? { held: true } : {}) };
+    }
     const dv = codexDirectFor(st, comments, head);
-    // 한 번 다시 요청한(R3) 뒤에도 codexSilentMin 동안 없으면 더 기다리지 않는다(R4 120분 중단으로 가지 않게).
+    // 그 두 번째 요청 뒤에도 codexSilentMin 동안 없으면 더 기다리지 않는다(R4 120분 중단으로 가지 않게).
     const silent = (st.nudged ?? []).includes(head) && R.minutesSince(st.reviewRequestedAt) > R.TIMERS.codexSilentMin;
     const ranOut = dv.result === "error" || silent || (dv.result === "none" && reviewRunFailed && !staleFailure(st, reviewRunAt));
     if (dv.result === "fail") review = dv;

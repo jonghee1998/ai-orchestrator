@@ -693,7 +693,7 @@ test("2.93.0 step PR: the Codex app's 'no findings' does not override the direct
   assert.equal(state(n).status, "finalizing");
 });
 
-test("2.93.0 step PR: app pass + direct review that gives no verdict (ERROR) still passes; app pass + direct silent after the one re-ask passes", async () => {
+test("2.93.0 step PR: app pass + direct ERROR still passes; app pass + direct silent: asked once more, then the app's pass stands; a late FAIL still wins", async () => {
   const h = (c) => c.repeat(20);
   const ACT = { login: "github-actions[bot]", id: 41898282, type: "Bot" };
   closeOthers();
@@ -723,9 +723,37 @@ test("2.93.0 step PR: app pass + direct review that gives no verdict (ERROR) sti
   assert.equal(state(m).status, "reviewing");
   const ago = (min) => new Date(Date.now() - min * 60000).toISOString();
   const setState = (patch) => { db.issues[m].body = db.issues[m].body.replace(C.stateMarker(state(m)), C.stateMarker({ ...state(m), ...patch })); };
+  const asked = () => db.reviews.filter((r) => r.issue === String(m) && r.reviewer === "codex").length;
+  const asked0 = asked();
   setState({ reviewRequestedAt: ago(41) });
   await fire("schedule", {});
-  assert.ok(db.issues[pr2].merged_at, "after the re-ask window the app's pass stands");
+  assert.ok(!db.issues[pr2].merged_at, "40 min: the app's pass does not stand yet (PR #583 Codex finding)");
+  assert.equal(asked(), asked0 + 1, "the second direct review is really dispatched");
+  assert.equal(state(m).codexReviewFor, h("b2"));
+  await fire("schedule", {});
+  assert.ok(!db.issues[pr2].merged_at, "still inside the second window");
+  setState({ reviewRequestedAt: ago(41) });
+  await fire("schedule", {});
+  assert.ok(db.issues[pr2].merged_at, "after the second window the app's pass stands (no 2-hour block)");
+  assert.equal(asked(), asked0 + 1, "asked only once more");
+
+  // A late direct FAIL inside the second window still wins.
+  closeOthers();
+  const issue3 = db.newIssue(plan(1));
+  const k = issue3.number;
+  await fire("issues", { action: "labeled", label: { name: "orch:go" }, sender: { login: "o" }, issue: issue3 });
+  db.refs[C.stepBranch(k, 1)] = h("b3");
+  await publish(k, "implement", 1);
+  const pr3 = state(k).pr;
+  ciPass(h("b3"));
+  await codexSays(pr3, h("b3"), "completed", false, { direct: false });
+  db.issues[k].body = db.issues[k].body.replace(C.stateMarker(state(k)), C.stateMarker({ ...state(k), reviewRequestedAt: ago(41) }));
+  await fire("schedule", {});
+  assert.equal(state(k).status, "reviewing");
+  db.addComment(pr3, C.claudeReviewComment({ sha: h("b3"), verdict: "FAIL", summary: "늦은 지적", findings: [{ path: "src/text.mjs", line: 2, body: "늦은 지적" }], runUrl: "u", reviewer: "codex" }), ACT);
+  await fire("workflow_run", { workflow: { name: "claude-review" }, workflow_run: { name: `claude-review #${k} pr ${pr3}`, display_title: `claude-review #${k} pr ${pr3}`, conclusion: "success" } });
+  assert.equal(state(k).status, "fixing", "a late direct FAIL after the re-ask is not discarded");
+  assert.ok(!db.issues[pr3].merged_at);
 });
 
 test("Codex usage limit (2.18.1): remembered until it lifts -> later heads go straight to Claude, no Codex try; after the reset Codex again", async () => {
