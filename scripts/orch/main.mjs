@@ -517,7 +517,7 @@ async function block(run, reason, url, kind = "work") {
   await noteBlock({ gh: gh(), repo: REPO, owner: OWNER, n: run.n, reason, blocks, nowMs: Date.parse(at), log }).catch((e) => log(`repeat guard failed: ${e.message}`));
   // Auto mode: a PM AI looks at it right away (pm-unblock.yml: Codex, or Claude Opus when Codex is OFF/limited — 2.14.0).
   // 관문이 닫혀 있거나 디스패치가 실패하면 unblockAt이 없어 순찰 R15가 관문이 열린 뒤 한 번 부른다(2.22.0).
-  if (kind !== "final" && unblockOpen(SW())) {
+  if (!C.HUMAN_BLOCK_KINDS.includes(kind) && unblockOpen(SW())) {
     try {
       await ro().post("/actions/workflows/pm-unblock.yml/dispatches", { ref: "main", inputs: { issue: String(run.n) } });
       await save(run, { unblockAt: now() });
@@ -1758,6 +1758,20 @@ async function prepare() {
   let branch, prompt;
   if (mode === "implement") {
     branch = C.stepBranch(n, step, st.attempt ?? 1);
+    // 2.100.6: 통합 브랜치가 지워졌으면 git fetch가 죽어 'Claude 작업 실행이 실패'로만 멈추고 PM 진단이 세 번 같은 실패를 되풀이했다
+    // (12-13 시험장 #489). 아직 합쳐진 스텝이 없으면 main에서 다시 만들고, 있으면 앞 결과를 잃으니 사람이 판단하게 'branch'로 멈춘다.
+    const rb = C.runBranch(n);
+    if (!git("ls-remote", "--heads", "origin", `refs/heads/${rb}`)) {
+      const merged = (await gh().get(`/pulls?state=closed&base=${encodeURIComponent(rb)}&per_page=100`)).filter((p) => p.merged_at);
+      const why = C.missingRunBranch(rb, merged.length);
+      if (why) {
+        setOutput("prep_error", why);
+        throw new Error(why);
+      }
+      git("fetch", "origin", "main");
+      git("push", pushUrl(), `origin/main:refs/heads/${rb}`);
+      log(`run branch ${rb} was missing; recreated from main (no merged step yet)`);
+    }
     // 2.82.0: 오래된 통합 브랜치면 main을 먼저 합쳐 둔다(충돌 없거나 자동 정리될 때만) — 스텝 CI가 옛 설정·옛 테스트로 돌지 않게.
     const from = env.ORCH_RUN_CATCHUP === "off"
       ? (git("fetch", "origin", C.runBranch(n)), `origin/${C.runBranch(n)}`)
@@ -2052,6 +2066,7 @@ async function publish() {
     await save(run, { status: st.mergeFrom ?? "finalizing", mergeMain: null, mergeFiles: null, pr: st.finalPr ?? st.pr });
     return block(stepView(await loadRun(n), step), keyRejected ? `최종 PR의 main 충돌을 푸는 중 ${keyWhy}` : `최종 PR이 main과 충돌해 자동 정리하지 못했습니다 (Claude 충돌 해결 실패 — ${why}). 충돌을 풀고 orch:go를 다시 붙여 주세요.`, RUN_URL, "final");
   }
+  if (env.WORK_RESULT !== "success" && env.PREP_ERROR) return block(run, env.PREP_ERROR, RUN_URL, "branch");   // 2.100.6
   if (env.WORK_RESULT !== "success") {
     const until = env.LIMIT_UNTIL;
     if (until && Date.parse(until) > Date.now()) return holdUntilLimit(run, mode, until);

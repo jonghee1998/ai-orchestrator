@@ -71,3 +71,10 @@ test("2.30.0 isTrustedAuthor/trustedOnly: 소유자·Actions 봇·Codex 봇만",
   assert.deepEqual(C.trustedOnly(cs, "o").map((c) => c.body), ["a", "b"]);
   assert.deepEqual(C.trustedOnly(cs, undefined).map((c) => c.body), ["b"], "소유자를 모르면 봇만");
 });
+
+test("2.100.6 decideUnblock: 지워진 통합 브랜치('branch' 중단)는 PM이 재개하지 않음", () => {
+  const issue = { body: body({ status: "blocked", step: 1, reason: "통합 브랜치 없음", blockKind: "branch", blockedAt: "T1" }) };
+  const d = decideUnblock({ issue, comments: [], auto: true, codex: true, opus: true });
+  assert.equal(d.skip, true);
+  assert.match(d.reason, /통합 브랜치/);
+});

@@ -34,6 +34,7 @@ jobs:
       id-token: write
     outputs:
       skip: ${{ steps.prep.outputs.skip }}
+      prep_error: ${{ steps.prep.outputs.prep_error }}   # 2.100.6: 준비 단계가 알아낸 멈춤 이유(통합 브랜치 없음 등)
       branch: ${{ steps.prep.outputs.branch }}
       changed: ${{ steps.commit.outputs.changed }}
       blocked: ${{ steps.commit.outputs.blocked }}
@@ -364,6 +365,7 @@ jobs:
           STEP: ${{ inputs.step }}
           WORK_RESULT: ${{ needs.work.result }}
           SKIP: ${{ needs.work.outputs.skip }}
+          PREP_ERROR: ${{ needs.work.outputs.prep_error }}
           BRANCH: ${{ needs.work.outputs.branch }}
           CHANGED: ${{ needs.work.outputs.changed }}
           BLOCKED: ${{ needs.work.outputs.blocked }}

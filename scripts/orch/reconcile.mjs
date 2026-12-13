@@ -5,6 +5,9 @@
 // main.mjs gathers only the facts `needs()` names, then runs the returned actions through its existing handlers.
 // Events still do the real work; the patrol only catches what an event missed.
 
+/** 2.100.6: PM 진단(pm-unblock·순찰 R15)을 부르지 않고 사람이 판단하는 중단 종류 — 세 곳(block·R15·decideUnblock)이 이 한 목록만 본다. */
+export const HUMAN_BLOCK_KINDS = ["final", "branch"];
+
 /** 순찰 타이머(분). 엔진 안에서 '몇 분 지났으면'을 정하는 곳은 여기 한 곳뿐(점검: reconcile.test.mjs). */
 export const TIMERS = Object.freeze({
   codexSilentMin: 40,     // R3: Codex 직접 검수를 요청했는데 결과가 없음 → 한 번 더 요청
@@ -96,7 +99,7 @@ export function reconcile(st, facts = {}, { auto = false, unblockOpen = false, n
 
   // R15: 2.21.0부터 중단 시각(blockedAt)이 있는 run만 — 예전에 중단된 run을 업그레이드 뒤 한꺼번에 깨우지 않는다.
   if (st.status === "blocked") {
-    if (unblockOpen && st.blockedAt && !st.unblockAt && st.blockKind !== "final") acts.push({ rule: "R15", act: "pmUnblock" });
+    if (unblockOpen && st.blockedAt && !st.unblockAt && !HUMAN_BLOCK_KINDS.includes(st.blockKind)) acts.push({ rule: "R15", act: "pmUnblock" });
     return acts;
   }
 
