@@ -49,3 +49,22 @@ export function fakeLimitTranscript(untilIso) {
   return `${JSON.stringify({ type: "rate_limit_event", rate_limit_info: { status: "rejected", resetsAt, unifiedWindows: { five_hour: { status: "rejected", resetsAt } } } })}\n`
     + `${JSON.stringify({ type: "result", is_error: true, result: "시험장 시험: 가짜 Claude 사용량 한도" })}\n`;
 }
+
+// 워크플로 단계 조건(if:)은 JS가 아니라 vars.ORCH_CODEX / vars.ORCH_CODEX_DEV 를 직접 본다(2.100.0 검수 지적).
+// 그래서 시험장 단계가 시험 스위치를 덮은 실제 값을 ORCH_GATE_CODEX / ORCH_GATE_CODEX_DEV 로 $GITHUB_ENV 에 쓰고,
+// 단계 조건은 (env.ORCH_GATE_CODEX || vars.ORCH_CODEX) 를 본다. 다른 저장소에선 이 단계가 안 돌아 vars 그대로.
+export const GATE_ENV = { ORCH_CODEX: "ORCH_GATE_CODEX", ORCH_CODEX_DEV: "ORCH_GATE_CODEX_DEV" };
+/** 단계 조건에 쓸 값 줄(KEY=값). 시험 스위치가 그 스위치를 덮을 때만. */
+export function gateLines(env = {}, nowMs = Date.now()) {
+  const t = readTestSwitches(env, nowMs);
+  if (!t) return [];
+  return Object.entries(GATE_ENV).filter(([k]) => k in t.switches).map(([k, g]) => `${g}=${t.switches[k]}`);
+}
+
+import { fileURLToPath } from "node:url";
+import { appendFileSync } from "node:fs";
+if (process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1] && process.argv[2] === "gate") {
+  const lines = gateLines(process.env);
+  if (lines.length && process.env.GITHUB_ENV) appendFileSync(process.env.GITHUB_ENV, lines.join("\n") + "\n");
+  console.log(lines.length ? `단계 조건용 시험 스위치: ${lines.join(", ")}` : "단계 조건용 시험 스위치 없음");
+}

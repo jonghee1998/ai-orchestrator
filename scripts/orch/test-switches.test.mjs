@@ -3,7 +3,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import * as C from "./core.mjs";
-import { readTestSwitches, withTestSwitches, fakeLimitTranscript, SANDBOX_REPO, MAX_HOURS } from "./test-switches.mjs";
+import { readTestSwitches, withTestSwitches, fakeLimitTranscript, gateLines, SANDBOX_REPO, MAX_HOURS } from "./test-switches.mjs";
 import { limitUntil } from "./limit.mjs";
 
 const NOW = Date.parse("2026-12-13T06:00:00Z");
@@ -67,4 +67,30 @@ test("2.100.0 스위치를 읽는 엔진 워크플로마다 시험장 시험 스
   assert.match(w, /- name: Claude\n\s+if: [^\n]*steps\.prep\.outputs\.fake_limit != 'true'/);
   const lim = w.indexOf("orch/limit.mjs"), fail = w.indexOf("Sandbox fake Claude limit ends the job"), commit = w.indexOf("- name: Commit and push");
   assert.ok(lim > 0 && fail > lim && commit > fail, "가짜 한도 끝내기 단계는 한도 판정 뒤, 커밋 앞");
+});
+
+// 2.100.0 검수 지적: 워크플로 단계 조건(if:)이 vars.ORCH_CODEX 를 직접 봐서 시험 스위치가 안 먹었다.
+test("2.100.0 단계 조건용 값: 시험 스위치가 codex·codexDev를 덮을 때만 ORCH_GATE_* 줄을 낸다", () => {
+  assert.deepEqual(gateLines(box({ until: iso(60), switches: { codex: "off", codexDev: "on", fable: "off" } }), NOW),
+    ["ORCH_GATE_CODEX=off", "ORCH_GATE_CODEX_DEV=on"]);
+  assert.deepEqual(gateLines(box({ until: iso(60), switches: { fable: "off" } }), NOW), []);
+  assert.deepEqual(gateLines({ ...box({ until: iso(60), switches: { codex: "off" } }), GITHUB_REPOSITORY: "jonghee1998/Quant-Auto-Trade" }, NOW), []);
+  assert.deepEqual(gateLines(box({ until: iso(-1), switches: { codex: "off" } }), NOW), []);
+});
+
+test("2.100.0 단계 조건 계약: 엔진 워크플로 단계 if:는 Codex 스위치를 ORCH_GATE_*를 먼저 보고, 시험장 단계가 그 값을 쓴다", () => {
+  const dir = ".github/workflows";
+  for (const f of fs.readdirSync(dir).filter((x) => /^engine-.*\.yml$/.test(x))) {
+    const y = fs.readFileSync(`${dir}/${f}`, "utf8");
+    const stepIfs = y.split("\n").filter((l) => /^ {8}if: /.test(l));
+    for (const l of stepIfs) {
+      assert.ok(!/(?<!\|\| )vars\.ORCH_CODEX != 'off'/.test(l), `${f}: 단계 조건이 vars.ORCH_CODEX를 직접 봄 → ${l.trim()}`);
+      assert.ok(!/(?<!\|\| )vars\.ORCH_CODEX_DEV != 'off'/.test(l), `${f}: 단계 조건이 vars.ORCH_CODEX_DEV를 직접 봄 → ${l.trim()}`);
+    }
+    if (stepIfs.some((l) => l.includes("env.ORCH_GATE_CODEX"))) {
+      const sb = y.indexOf("Sandbox test switches"), first = y.indexOf("env.ORCH_GATE_CODEX");
+      assert.ok(sb >= 0 && sb < first, `${f}: 시험장 단계가 Codex 조건 단계보다 앞에 있어야 함`);
+      assert.match(y, /test-switches\.mjs" gate/, `${f}: 시험장 단계가 gate 값을 써야 함`);
+    }
+  }
 });

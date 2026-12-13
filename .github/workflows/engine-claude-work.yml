@@ -73,9 +73,11 @@ jobs:
         continue-on-error: true
         env:
           GH_TOKEN: ${{ github.token }}
+          ORCH_CODEX: ${{ vars.ORCH_CODEX }}
+          ORCH_CODEX_DEV: ${{ vars.ORCH_CODEX_DEV }}
         run: |
           j=$(curl -fsSL --max-time 20 -H "Authorization: Bearer $GH_TOKEN" -H "Accept: application/vnd.github.raw" "https://api.github.com/repos/$GITHUB_REPOSITORY/contents/.github/orch-test-switches.json" || true)
-          if [ -n "$j" ]; then { echo "ORCH_TEST_SWITCHES<<ORCH_TS_EOF"; printf '%s\n' "$j" | head -c 4000; echo; echo "ORCH_TS_EOF"; } >> "$GITHUB_ENV"; echo "시험 스위치 파일 있음"; fi
+          if [ -n "$j" ]; then { echo "ORCH_TEST_SWITCHES<<ORCH_TS_EOF"; printf '%s\n' "$j" | head -c 4000; echo; echo "ORCH_TS_EOF"; } >> "$GITHUB_ENV"; echo "시험 스위치 파일 있음"; ORCH_TEST_SWITCHES="$j" node "$RUNNER_TEMP/orch/test-switches.mjs" gate || true; fi
       - name: Prepare branch and prompt
         id: prep
         run: |
@@ -122,13 +124,13 @@ jobs:
         run: python -m pip install -r requirements.txt
       # ---- Same step failed review twice: Codex (read-only) diagnoses the root cause first.
       - name: codex CLI 0.177.1 (cache)
-        if: steps.prep.outputs.skip != 'true' && steps.prep.outputs.diagnose == 'true' && inputs.diag == 'true' && steps.prep.outputs.impl != 'codex' && vars.ORCH_CODEX != 'off'
+        if: steps.prep.outputs.skip != 'true' && steps.prep.outputs.diagnose == 'true' && inputs.diag == 'true' && steps.prep.outputs.impl != 'codex' && (env.ORCH_GATE_CODEX || vars.ORCH_CODEX) != 'off'
         uses: actions/cache@v4
         with:
           path: ~/.orch-cli/codex
           key: orch-cli-codex-0.177.1-${{ runner.os }}-${{ runner.arch }}
       - name: codex CLI 0.177.1 (install if not cached)
-        if: steps.prep.outputs.skip != 'true' && steps.prep.outputs.diagnose == 'true' && inputs.diag == 'true' && steps.prep.outputs.impl != 'codex' && vars.ORCH_CODEX != 'off'
+        if: steps.prep.outputs.skip != 'true' && steps.prep.outputs.diagnose == 'true' && inputs.diag == 'true' && steps.prep.outputs.impl != 'codex' && (env.ORCH_GATE_CODEX || vars.ORCH_CODEX) != 'off'
         env:
           CLI_VERSION: '0.177.1'
         run: |
@@ -136,13 +138,13 @@ jobs:
           echo "$HOME/.orch-cli/codex/bin" >> "$GITHUB_PATH"
       - name: Codex login lock (diagnosis)
         id: codexlock_diagnosis
-        if: steps.prep.outputs.skip != 'true' && steps.prep.outputs.diagnose == 'true' && inputs.diag == 'true' && steps.prep.outputs.impl != 'codex' && vars.ORCH_CODEX != 'off'
+        if: steps.prep.outputs.skip != 'true' && steps.prep.outputs.diagnose == 'true' && inputs.diag == 'true' && steps.prep.outputs.impl != 'codex' && (env.ORCH_GATE_CODEX || vars.ORCH_CODEX) != 'off'
         run: node "$RUNNER_TEMP/orch/codex-lock.mjs" acquire
         env:
           BOT_PAT: ${{ secrets.BOT_PAT }}
           WAIT_MIN: '10'
       - name: Restore encrypted Codex login (diagnosis)
-        if: steps.prep.outputs.skip != 'true' && steps.prep.outputs.diagnose == 'true' && inputs.diag == 'true' && steps.prep.outputs.impl != 'codex' && vars.ORCH_CODEX != 'off' && steps.codexlock_diagnosis.outputs.held == 'true'
+        if: steps.prep.outputs.skip != 'true' && steps.prep.outputs.diagnose == 'true' && inputs.diag == 'true' && steps.prep.outputs.impl != 'codex' && (env.ORCH_GATE_CODEX || vars.ORCH_CODEX) != 'off' && steps.codexlock_diagnosis.outputs.held == 'true'
         uses: actions/cache/restore@v4
         with:
           path: ~/.orch/codex-auth.enc
@@ -150,7 +152,7 @@ jobs:
           restore-keys: codex-auth-
       - name: Codex root-cause analysis
         id: diag
-        if: steps.prep.outputs.skip != 'true' && steps.prep.outputs.diagnose == 'true' && inputs.diag == 'true' && steps.prep.outputs.impl != 'codex' && vars.ORCH_CODEX != 'off'
+        if: steps.prep.outputs.skip != 'true' && steps.prep.outputs.diagnose == 'true' && inputs.diag == 'true' && steps.prep.outputs.impl != 'codex' && (env.ORCH_GATE_CODEX || vars.ORCH_CODEX) != 'off'
         continue-on-error: true
         env:
           CODEX_AUTH_KEY: ${{ secrets.CODEX_AUTH_KEY }}
@@ -346,9 +348,11 @@ jobs:
         continue-on-error: true
         env:
           GH_TOKEN: ${{ github.token }}
+          ORCH_CODEX: ${{ vars.ORCH_CODEX }}
+          ORCH_CODEX_DEV: ${{ vars.ORCH_CODEX_DEV }}
         run: |
           j=$(curl -fsSL --max-time 20 -H "Authorization: Bearer $GH_TOKEN" -H "Accept: application/vnd.github.raw" "https://api.github.com/repos/$GITHUB_REPOSITORY/contents/.github/orch-test-switches.json" || true)
-          if [ -n "$j" ]; then { echo "ORCH_TEST_SWITCHES<<ORCH_TS_EOF"; printf '%s\n' "$j" | head -c 4000; echo; echo "ORCH_TS_EOF"; } >> "$GITHUB_ENV"; echo "시험 스위치 파일 있음"; fi
+          if [ -n "$j" ]; then { echo "ORCH_TEST_SWITCHES<<ORCH_TS_EOF"; printf '%s\n' "$j" | head -c 4000; echo; echo "ORCH_TS_EOF"; } >> "$GITHUB_ENV"; echo "시험 스위치 파일 있음"; ORCH_TEST_SWITCHES="$j" node "$RUNNER_TEMP/orch/test-switches.mjs" gate || true; fi
       - uses: actions/setup-node@v4
         with:
           node-version: 22
