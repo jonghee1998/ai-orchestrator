@@ -255,17 +255,22 @@ async function schedule(run0) {
   return block(run, "동시 실행 계획에서 시작할 수 있는 스텝이 없습니다 (steps의 needs를 확인해 주세요).", null, "work");
 }
 
-/** 레인 PR이 먼저 합쳐진 다른 스텝과 겹침: 한 번은 run 브랜치 최신에서 다시 구현, 두 번째는 중단. */
+/**
+ * 스텝 PR이 통합 브랜치(orch/run-N)의 새 변경과 겹침: 한 번은 통합 브랜치 최신에서 다시 구현, 두 번째는 중단.
+ * 동시 실행 레인은 먼저 합쳐진 다른 스텝과 겹칠 때(2.23.0), 한 스텝씩 도는 계획은 그사이 사람이 통합 브랜치를 직접 고쳤을 때
+ * (2.100.10, 시험장 SC12 #524 — 전에는 '스텝 PR 합치기 실패 (405): PUT … {json}' 원문으로 바로 멈춤).
+ */
 async function redoConflict(run, pr, why) {
   const st = run.state;
+  const by = run.lane != null ? "동시에 진행한 다른 스텝" : "그사이 들어온 다른 변경(사람이 직접 고친 것 등)";
   if ((st.conflictRedo ?? 0) >= 1) {
-    return block(run, `Step ${st.step} PR #${pr.number}이 동시에 진행한 다른 스텝과 겹쳐 합칠 수 없습니다 (${why}, 다시 구현한 뒤에도). 겹치는 파일을 정리하고 orch:go를 다시 붙여 주세요.`, pr.html_url, "work");
+    return block(run, `Step ${st.step} PR #${pr.number}이 통합 브랜치의 ${by}과 겹쳐 합칠 수 없습니다 (${why}, 다시 구현한 뒤에도). 겹치는 파일을 정리하고 orch:go를 다시 붙여 주세요.`, pr.html_url, "work");
   }
   const attempt = (st.attempt ?? 1) + 1;
-  // 먼저 저장해 레인이 이 PR을 놓게 한다(닫힘 이벤트가 먼저 돌면 '합쳐지지 않고 닫힘'으로 중단하지 않게).
+  // 먼저 저장해 이 PR을 놓게 한다(닫힘 이벤트가 먼저 돌면 '합쳐지지 않고 닫힘'으로 중단하지 않게).
   await save(run, { ...newLane(attempt), conflictRedo: 1 },
-    `🔀 Step ${st.step} PR #${pr.number}이 먼저 합쳐진 다른 스텝과 겹칩니다 (${why}) → run 브랜치 최신에서 다시 구현합니다 (시도 ${attempt}).`);
-  await gh().post(`/issues/${pr.number}/comments`, { body: `${C.LOG_MARK}\n동시에 진행한 다른 스텝이 먼저 합쳐져 이 PR과 겹칩니다. run 브랜치 최신에서 이 스텝을 다시 구현하므로 닫습니다.` }).catch(() => {});
+    `🔀 Step ${st.step} PR #${pr.number}이 통합 브랜치의 ${by}과 겹칩니다 (${why}) → 통합 브랜치 최신에서 다시 구현합니다 (시도 ${attempt}).`);
+  await gh().post(`/issues/${pr.number}/comments`, { body: `${C.LOG_MARK}\n통합 브랜치에 ${by}이 먼저 들어와 이 PR과 겹칩니다. 통합 브랜치 최신에서 이 스텝을 다시 구현하므로 닫습니다.` }).catch(() => {});
   await gh().patch(`/pulls/${pr.number}`, { state: "closed" }).catch((e) => log(`close PR #${pr.number} failed: ${e.message}`));
   await dispatchWork(run, "implement");
 }
@@ -432,12 +437,48 @@ function codexDirectFor(st, comments, head) {
 }
 
 /** 2.98.3: 다른 잡이 방금 같은 head 검수를 요청했는지 — 이 잡이 읽은 상태가 아니라 Issue를 다시 읽어 본다(레인이면 그 스텝 보기). */
-async function askedAlready(run, key, head) {
-  const fresh = await loadRun(run.n).catch(() => null);
-  if (!fresh) return false;
-  const view = run.lane != null ? stepView(fresh, run.lane) : fresh;
-  return C.alreadyAskedFor(view.state, key, head);
+/**
+ * 2.100.10: 검수(claude-review.yml) 요청을 같은 head에 한 번만 보낸다 — 한 곳에서. run 잠금 안에서 상태를 다시 읽어 이미
+ * 요청됐으면(asked) 보내지 않고, 아니면 요청 기록(patch)을 먼저 저장해 자리를 잡은 뒤 보낸다. 보내기가 실패하면 기록을 되돌린다.
+ * 전에는 '다시 읽고 → 보내고 → 저장' 사이에 다른 이벤트 줄이 끼어 같은 커밋 검수가 두 번 돌았다(2.98.3 시험장 #294 PR #298,
+ * 2.100.10 시험장 SC6 #519 PR #522 — 동시 실행 레인에서 PR 이벤트와 Issue 이벤트가 같은 초에 직접 Codex 검수를 두 번 보냄).
+ */
+/** 2.100.10 (시험장 SC12 #524): GitHub 오류 원문("PUT /pulls/527/merge -> 405: {json}")에서 사람이 읽을 메시지만 꺼냄. */
+function apiErrorText(e) {
+  const raw = String(e?.message ?? e).replace(/^.*?-> \d+: /, "");
+  try { const j = JSON.parse(raw); if (j && typeof j.message === "string") return j.message; } catch { /* JSON 아님 */ }
+  return raw;
 }
+
+async function dispatchReviewOnce(run, pr, { asked, patch, undo, line, inputs = {} }) {
+  const head = pr.head.sha;
+  let before = run.state?.reviewRequestedAt ?? null;
+  const claimed = await withRunLock(run.n, async () => {
+    const fresh = await loadShared(run.n).catch(() => null);
+    const view = fresh && run.lane != null ? stepView(fresh, run.lane) : fresh;
+    if (view?.state && asked(view.state, head)) return false;
+    if (view?.state) before = view.state.reviewRequestedAt ?? null;
+    // 자리 잡기(상태 저장)와 알림 글은 따로: 글 올리기가 실패해도 요청은 나가야 한다(PR #651 검수 1 — 전에는 자리만 잡고 못 보내 멈춤).
+    await save(run, { ...patch, reviewRequestedAt: now() });
+    return true;
+  });
+  if (!claimed) {
+    log(`PR #${pr.number}: review for ${head.slice(0, 7)} was already requested by another job; not sending again`);
+    return false;
+  }
+  try {
+    await ro().post("/actions/workflows/claude-review.yml/dispatches", {
+      ref: "main", inputs: { issue: String(run.n), pr: String(pr.number), sha: head, ...inputs, ...pinInputs(run) },
+    });
+  } catch (e) {
+    // 요청 시각도 되돌린다(PR #651 검수 2 — 남겨 두면 그보다 먼저 온 ERROR 판정을 못 봐 재시도도 새 요청도 없이 멈춤).
+    await save(run, { ...undo, reviewRequestedAt: before }).catch((e2) => log(`review claim undo failed: ${e2.message}`));
+    throw e;
+  }
+  if (line) await comment(run.n, line).catch((e) => log(`review log comment for #${run.n} failed: ${e.message}`));
+  return true;
+}
+const askedFor = (key) => (st, head) => C.alreadyAskedFor(st, key, head);
 
 /** Dispatch the direct Codex review (claude-review.yml, reviewer=codex) for the PR head. Returns true when held by the gate instead. */
 async function requestDirectCodex(run, pr, sw) {
@@ -446,19 +487,10 @@ async function requestDirectCodex(run, pr, sw) {
     await holdWork(run, "review", gate);
     return true;
   }
-  // 2.98.3: 수정 푸시 직후 claude-work(commitAndPush→evaluatePR)와 순찰이 같은 head를 몇 초 차이로 함께 요청해
-  // 같은 커밋 검수가 두 번 돌았다(시험장 #294 PR #298, 02:01:24·02:01:26). 보내기 직전에 상태를 다시 읽어 이미 요청됐으면 보내지 않는다.
-  if (await askedAlready(run, "codexReviewFor", pr.head.sha)) {
-    log(`PR #${pr.number}: direct Codex review for ${pr.head.sha.slice(0, 7)} was already requested by another job; not sending again`);
-    return false;
-  }
+  // 2.98.3·2.100.10: 같은 head를 두 이벤트가 함께 요청해도 한 번만 보낸다(dispatchReviewOnce).
   await releaseHold(run);
-  const at = now();
-  await ro().post("/actions/workflows/claude-review.yml/dispatches", {
-    ref: "main",
-    inputs: { issue: String(run.n), pr: String(pr.number), sha: pr.head.sha, reviewer: "codex", ...pinInputs(run) },
-  });
-  await save(run, { codexReviewFor: pr.head.sha, reviewRequestedAt: at }, `🔍 Codex 검수를 요청했습니다 (PR #${pr.number}).`);
+  await dispatchReviewOnce(run, pr, { asked: askedFor("codexReviewFor"), patch: { codexReviewFor: pr.head.sha }, undo: { codexReviewFor: null },
+    line: `🔍 Codex 검수를 요청했습니다 (PR #${pr.number}).`, inputs: { reviewer: "codex" } });
   return false;
 }
 
@@ -494,12 +526,9 @@ async function retryClaudeReview(run, pr, kind) {
       `⏸️ 대기 (Step ${st.step ?? "-"}): Claude ${kind === "recheck" ? "재검수" : "대체 검수"}가 판정을 남기지 못했지만 ${gate}. 다시 허용되면 새로 검수를 요청합니다.`);
     return true;
   }
-  const at = now();
-  await ro().post("/actions/workflows/claude-review.yml/dispatches", {
-    ref: "main", inputs: { issue: String(run.n), pr: String(pr.number), sha: head, ...pinInputs(run) },
-  });
-  await save(run, { claudeReviewFor: head, reviewRequestedAt: at, claudeRetried: [...tried, head].slice(-10) },
-    `🔁 Claude ${kind === "recheck" ? "재검수" : "대체 검수"}가 판정을 남기지 못해 같은 커밋으로 한 번 더 요청했습니다 (PR #${pr.number}).`);
+  await dispatchReviewOnce(run, pr, { asked: (s, h) => (s.claudeRetried ?? []).includes(h),
+    patch: { claudeReviewFor: head, claudeRetried: [...tried, head].slice(-10) }, undo: { claudeRetried: tried },
+    line: `🔁 Claude ${kind === "recheck" ? "재검수" : "대체 검수"}가 판정을 남기지 못해 같은 커밋으로 한 번 더 요청했습니다 (PR #${pr.number}).` });
   return true;
 }
 
@@ -966,13 +995,8 @@ async function evaluatePR(prNumber, { reviewRunFailed = false, reviewRunAt = nul
           return { run, pr, codex, fallback: true, held: true };
         }
         await releaseHold(run);
-        const at = now();
-        await ro().post("/actions/workflows/claude-review.yml/dispatches", {
-          ref: "main",
-          inputs: { issue: String(run.n), pr: String(pr.number), sha: pr.head.sha, ...pinInputs(run) },
-        });
-        await save(run, { claudeReviewFor: pr.head.sha, reviewRequestedAt: at },
-          `🔁 ${why} Claude(Opus) 대체 검수를 요청했습니다 (PR #${pr.number}).`);
+        await dispatchReviewOnce(run, pr, { asked: askedFor("claudeReviewFor"), patch: { claudeReviewFor: pr.head.sha }, undo: { claudeReviewFor: null },
+          line: `🔁 ${why} Claude(Opus) 대체 검수를 요청했습니다 (PR #${pr.number}).` });
       }
       return { run, pr, codex, fallback: true };
     }
@@ -1052,9 +1076,9 @@ async function onPass(run, pr, reviewer = "codex") {
     const handled = run.lane != null ? !fresh?.lanes?.[run.lane] : fresh?.step !== st.step;
     if (again.merged_at && handled) return log(`PR #${pr.number} already merged and handled`);
     if (!again.merged_at) {
-      // 2.23.0: 동시 실행 레인은 먼저 합쳐진 다른 스텝과 겹치면(405 / mergeable=false) 한 번 다시 구현한다.
-      if (run.lane != null && (e.status === 405 || again.mergeable === false)) return redoConflict(run, pr, `합치기 거절 ${e.status}`);
-      return block(run, `스텝 PR 합치기 실패 (${e.status}): ${C.oneLine(e.message, 200)}`, pr.html_url, "work");
+      // 2.23.0·2.100.10: 통합 브랜치의 새 변경과 겹치면(mergeable=false) 한 번 다시 구현한다 — 레인이든 한 스텝씩이든.
+      if (again.mergeable === false || (run.lane != null && e.status === 405)) return redoConflict(run, pr, `합치기 거절 ${e.status}`);
+      return block(run, `스텝 PR #${pr.number}을 통합 브랜치에 합치지 못했습니다 (GitHub 응답 ${e.status}: ${C.oneLine(apiErrorText(e), 160)}).`, pr.html_url, "work");
     }
     log(`PR #${pr.number} merged by a concurrent run; continuing`);
   }
@@ -1070,7 +1094,7 @@ async function onPass(run, pr, reviewer = "codex") {
   }
 
   if (step.id < total) {
-    await save(run, { status: "implementing", step: step.id + 1, attempt: 1, retries: 0, pr: null, passed, stepInfo, impl: null, requestedAt: now(), redispatchedAt: null },
+    await save(run, { status: "implementing", step: step.id + 1, attempt: 1, retries: 0, pr: null, passed, stepInfo, impl: null, requestedAt: now(), redispatchedAt: null, conflictRedo: 0 },
       `✅ Step ${step.id} ${provisional ? "임시 통과" : "통과"} (#${pr.number}, ${reviewNote} + CI 통과${provisional ? ", Codex 구현·검수라 최종 반영 전 Claude 재검수" : ""}) → Step ${step.id + 1} 구현 시작`);
     await dispatchWork(run, "implement");
     return;
@@ -1184,9 +1208,8 @@ async function evaluateRecheck(run, pr, { reviewRunFailed = false, reviewRunAt =
       return block(run, "Claude 재검수 워크플로가 판정 없이 실패했습니다.", pr.html_url, "review");
     }
     if (st.claudeReviewFor !== head) {
-      const at = now();
-      await ro().post("/actions/workflows/claude-review.yml/dispatches", { ref: "main", inputs: { issue: String(run.n), pr: String(pr.number), sha: head, ...pinInputs(run) } });
-      await save(run, { claudeReviewFor: head, reviewRequestedAt: at }, `🔁 Claude(Opus) 재검수를 요청했습니다 (최종 PR #${pr.number}).`);
+      await dispatchReviewOnce(run, pr, { asked: askedFor("claudeReviewFor"), patch: { claudeReviewFor: head }, undo: { claudeReviewFor: null },
+        line: `🔁 Claude(Opus) 재검수를 요청했습니다 (최종 PR #${pr.number}).` });
     }
     return;
   }

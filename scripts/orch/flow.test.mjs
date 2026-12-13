@@ -119,6 +119,7 @@ function fakeGitHub() {
     }
     if ((m = /^\/issues\/(\d+)\/reactions$/.exec(p))) return paged(db.reactions?.[m[1]] ?? []);   // 2.93.2: Codex 앱 👀(검수 중)
     if ((m = /^\/issues\/(\d+)\/comments$/.exec(p))) {
+      if (method === "POST" && db.failCommentPost?.test(body.body)) { db.failCommentPost = null; return json(500, { message: "Server Error" }); }
       if (method === "POST") return json(201, db.addComment(m[1], body.body));
       return paged(db.comments[m[1]] ?? []);
     }
@@ -179,7 +180,10 @@ function fakeGitHub() {
     }
     if ((m = /^\/commits\/([a-f0-9]+)\/check-runs$/.exec(p))) return json(200, { check_runs: page > 1 ? [] : db.checks[m[1]] ?? [] });
     if (p === "/actions/workflows/claude-work.yml/dispatches") { db.dispatches.push(body.inputs); return json(204); }
-    if (p === "/actions/workflows/claude-review.yml/dispatches") { db.reviews.push(body.inputs); return json(204); }
+    if (p === "/actions/workflows/claude-review.yml/dispatches") {
+      if (db.failReviewDispatch > 0) { db.failReviewDispatch--; return json(500, { message: "Server Error" }); }
+      db.reviews.push(body.inputs); return json(204);
+    }
     if (p === "/actions/workflows/final-sync.yml/dispatches") { (db.syncs ??= []).push(body.inputs); return json(204); }
     if (p === "/actions/workflows/wait.yml/dispatches") { (db.waits ??= []).push(body.inputs); return json(204); }
     if (p === "/actions/workflows/plan-next.yml/dispatches") { db.nexts = (db.nexts ?? 0) + 1; return json(204); }
@@ -2954,6 +2958,58 @@ test("2.93.2 S7: two lanes with only the Codex app able to review ask the app on
   }
 });
 
+test("2.100.10 (PR #651 검수): 검수 알림 글이 실패해도 요청은 나가고, 재시도 요청이 실패하면 요청 시각도 되돌려 다음 이벤트가 다시 시도", async () => {
+  closeOthers();
+  await withSwitches({ ORCH_PARALLEL: "1" }, async () => {
+    const issue = db.newIssue(plan(1));
+    const n = issue.number;
+    await go(issue);
+    db.refs[C.stepBranch(n, 1)] = H("e1");
+    await publish(n, "implement", 1);
+    const pr = state(n).pr;
+    ciPass(H("e1"));
+    // 1) Codex 직접 검수 ERROR → Claude 대체 검수 요청. 그 알림 글이 실패해도 요청은 나감
+    const first = db.reviews.length;
+    db.failCommentPost = /대체 검수를 요청했습니다/;
+    try { await codexDirectSays(pr, H("e1"), "ERROR"); } catch { /* 이벤트 하나가 실패해도 됨 */ } finally { db.failCommentPost = null; }
+    assert.equal(db.reviews.length, first + 1, "전에는 자리만 잡고 요청을 못 보내 멈춤");
+    assert.equal(db.reviews.at(-1).reviewer ?? "claude", "claude");
+    // 2) Claude ERROR → 재시도 요청이 실패 → 요청 시각까지 되돌아가 다음 이벤트가 다시 재시도
+    const at = state(n).reviewRequestedAt;
+    db.failReviewDispatch = 1;
+    try { await claudeReviewSays(pr, H("e1"), "ERROR"); } catch { /* 요청 실패는 이벤트 실패 */ } finally { db.failReviewDispatch = 0; }
+    assert.equal(state(n).reviewRequestedAt, at, "실패한 재시도 요청의 시각이 남으면 ERROR 판정이 안 보여 멈춤");
+    assert.deepEqual(state(n).claudeRetried ?? [], []);
+    const before = db.reviews.length;
+    await fire("schedule", {});
+    assert.equal(db.reviews.length, before + 1, "다음 순찰이 재시도를 다시 보냄");
+    db.issues[n].state = "closed";
+  });
+  closeOthers();
+});
+
+test("2.100.10 S7: 동시 실행 레인 PR을 두 이벤트가 같은 순간 판단해도 직접 Codex 검수는 head마다 한 번 (시험장 SC6 #519 PR #522)", async () => {
+  closeOthers();
+  await withSwitches({ ORCH_PARALLEL: "2" }, async () => {
+    const issue = db.newIssue(lanePlan());
+    const n = issue.number;
+    await go(issue);
+    db.refs[C.stepBranch(n, 2)] = hx("5e").slice(0, 40);
+    await publish(n, "implement", 2);
+    const pr2 = laneOf(n, 2).pr, head = hx("5e").slice(0, 40);
+    const asks = () => db.reviews.filter((r) => r.pr === String(pr2) && r.sha === head && r.reviewer === "codex").length;
+    assert.equal(asks(), 1, "PR을 열 때 한 번");
+    // 순찰 R3처럼 요청 기록을 지운 뒤(다시 불러야 하는 상황), 두 이벤트 줄이 같은 순간 이 PR을 판단
+    const st = state(n);
+    db.issues[n].body = db.issues[n].body.replace(C.stateMarker(st), C.stateMarker({ ...st, rev: (st.rev ?? 0) + 1, lanes: { ...st.lanes, 2: { ...st.lanes[2], codexReviewFor: null } } }));
+    ciPass(head);
+    await Promise.all([ciDone(pr2), fire("schedule", {}), ciDone(pr2)]);
+    assert.equal(asks(), 2, "다시 부른 요청도 한 번만(전에는 두세 번)");
+    assert.equal(laneOf(n, 2).codexReviewFor, head);
+  });
+  closeOthers();
+});
+
 test("S7: two steps with separate paths run at once -> both pass -> the step that needs both -> final", async () => {
   await withSwitches({ ORCH_PARALLEL: "2" }, async () => {
     const issue = db.newIssue(lanePlan());
@@ -3544,9 +3600,46 @@ test("경로 점검(12-13) E9: 스텝 PR 합치기가 거절되면(405, 동시 �
   assert.equal(db.issues[pr].merged_at, undefined, "합쳐지지 않음");
   assert.equal(state(n).status, "blocked");
   assert.equal(state(n).blockKind, "work");
-  assert.match(state(n).reason, /^스텝 PR 합치기 실패 \(405\): /);
+  assert.match(state(n).reason, /^스텝 PR #\d+을 통합 브랜치에 합치지 못했습니다 \(GitHub 응답 405: Pull Request is not mergeable\)/, "2.100.10: API 원문 대신 쉬운 문장");
   assert.ok(labels(n).includes("orch:blocked"));
   assert.deepEqual(state(n).passed, {}, "통과로 기록하지 않음");
+});
+
+test("2.100.10 SC12: 검수 중 사람이 통합 브랜치를 직접 고쳐 스텝 PR이 겹치면 한 번은 최신에서 다시 구현, 또 겹치면 쉬운 말로 중단", async () => {
+  closeOthers();
+  await withSwitches({ ORCH_PARALLEL: "1" }, async () => {
+    const issue = db.newIssue(plan(2));
+    const n = issue.number;
+    await go(issue);
+    db.refs[C.stepBranch(n, 1)] = H("c1");
+    await publish(n, "implement", 1);
+    const pr = state(n).pr;
+    ciPass(H("c1"));
+    db.issues[pr].mergeable = false;   // 시험장 #524 PR #527: mergeable=false(dirty), 합치기 405
+    db.unmergeable = new Set([pr]);
+    const before = db.dispatches.length;
+    try { await codexSays(pr, H("c1"), "completed", false); } finally { db.unmergeable = null; }
+    assert.equal(state(n).status, "implementing", "전에는 바로 'work' 중단(원문 JSON)");
+    assert.equal(state(n).attempt, 2);
+    assert.equal(state(n).conflictRedo, 1);
+    assert.equal(state(n).pr, null);
+    assert.equal(db.issues[pr].state, "closed", "겹친 PR은 닫음");
+    assert.equal(db.dispatches.length, before + 1);
+    assert.ok(saidOn(n, /통합 브랜치의 그사이 들어온 다른 변경\(사람이 직접 고친 것 등\)과 겹칩니다/));
+    // 다시 구현한 PR도 겹치면 중단
+    db.refs[C.stepBranch(n, 1)] = H("c2");
+    await publish(n, "implement", 1);
+    const pr2 = state(n).pr;
+    ciPass(H("c2"));
+    db.issues[pr2].mergeable = false;
+    db.unmergeable = new Set([pr2]);
+    try { await codexSays(pr2, H("c2"), "completed", false); } finally { db.unmergeable = null; }
+    assert.equal(state(n).status, "blocked");
+    assert.match(state(n).reason, /다시 구현한 뒤에도/);
+    // 다음 스텝은 겹침 재구현 한 번을 새로 가짐
+    db.issues[n].state = "closed";
+  });
+  closeOthers();
 });
 
 test("경로 점검(12-13) E10: 검수 중인 스텝 PR이 합쳐지지 않고 닫히면 중단(review)", async () => {

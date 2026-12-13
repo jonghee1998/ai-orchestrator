@@ -1009,11 +1009,12 @@ test("2.98.3 같은 head 검수는 한 번만 요청: 보내기 직전 상태를
   assert.equal(C.alreadyAskedFor({ codexReviewFor: null }, "codexReviewFor", "abc"), false);
   assert.equal(C.alreadyAskedFor({ codexReviewFor: "old" }, "codexReviewFor", "abc"), false);
   assert.equal(C.alreadyAskedFor(null, "codexReviewFor", "abc"), false);
+  // 2.100.10: 검수 요청은 dispatchReviewOnce 한 곳에서만 보내고, 잠금 안에서 다시 읽고 자리를 잡은 뒤에 보낸다.
   const main = fs.readFileSync(new URL("./main.mjs", import.meta.url), "utf8");
-  const fn = main.slice(main.indexOf("async function requestDirectCodex("), main.indexOf("async function requestDirectCodex(") + 1500);
-  const ask = fn.indexOf('askedAlready(run, "codexReviewFor", pr.head.sha)');
-  assert.ok(ask > 0 && ask < fn.indexOf("claude-review.yml/dispatches"), "보내기 전에 다시 확인");
-  assert.ok(main.includes("async function askedAlready(") && /askedAlready[\s\S]{0,200}loadRun\(run\.n\)/.test(main), "Issue를 다시 읽음");
+  assert.equal(main.split("claude-review.yml/dispatches").length - 1, 1, "검수 요청을 보내는 곳은 한 곳");
+  const fn = main.slice(main.indexOf("async function dispatchReviewOnce("));
+  const lock = fn.indexOf("withRunLock("), read = fn.indexOf("loadShared("), claim = fn.indexOf("await save(run, { ...patch"), send = fn.indexOf("claude-review.yml/dispatches");
+  assert.ok(lock > 0 && lock < read && read < claim && claim < send, "잠금 → 다시 읽기 → 자리 잡기 → 보내기 순서");
 });
 
 test("2.98.2 여러 줄 묶음(heredoc) 내보내기는 작업 폴더 안이어도 막힌다고 안내", () => {
