@@ -537,6 +537,32 @@ async function haltBrokenPlan(run) {
   return true;
 }
 
+/** 2.100.9: 한 스텝(또는 레인)을 멈춘 자리에서 다시 움직인다 — 열린 구현 PR은 검수부터, 아니면 구현·수정을 다시 맡긴다. */
+async function continueAt(view) {
+  const st = view.state;
+  if ((st.status === "implementing" || st.status === "reviewing") && st.pr) return evaluatePR(st.pr);
+  if (st.status === "implementing" || st.status === "fixing") {
+    await save(view, { requestedAt: now(), redispatchedAt: null });
+    return dispatchWork(view, st.status === "fixing" ? "fix" : "implement");
+  }
+}
+
+/** 2.100.9: 'plan' 중단 재개. 멈추기 전 상태(planFrom)로 돌리고, 레인 run이면 레인마다 그 자리에서 이어 간다. */
+async function resumePlanBlock(run) {
+  const st = run.state, from = st.planFrom;
+  const lanes = isLaneRun(st) && !RUN_STATUSES.includes(from);
+  await save(run, { status: from, planFrom: null, reason: null, ...pinNow() },
+    `▶️ 재개: 계획을 다시 읽었습니다. ${lanes ? "레인마다 멈춘 곳부터" : `멈춘 곳(${from})부터`} 이어 갑니다.`);
+  await setLabels(run.n, [C.LABELS.run], [C.LABELS.blocked]);
+  const fresh = await loadRun(run.n);
+  if (!lanes) {
+    if (["implementing", "fixing", "reviewing"].includes(from)) return continueAt(fresh);
+    return watchOne(run.n);
+  }
+  for (const k of Object.keys(fresh.state.lanes ?? {})) await continueAt(laneView(fresh, k));
+  return withRunLock(run.n, async () => schedule(await loadShared(run.n)));
+}
+
 /** PM 진단(pm-unblock)을 지금 부를 수 있나: 자동 모드, Codex나 Opus가 켜짐, 일시정지·작업 시간대 밖이 아님. */
 const unblockOpen = (sw) => !!(sw.auto && (sw.codex || sw.opus) && !C.gateReason(sw));
 
@@ -634,21 +660,10 @@ async function start(run, sender) {
     if (auto) await watchOne(run.n);
     return;
   }
-  if (st?.status === "blocked" && isLaneRun(st)) return resumeLanes(run);
   // 2.100.9: 계획 형식이 깨져 멈춘 run은 처음부터 다시 하지 않고 멈춘 자리(구현·수정·검수·최종)로 돌아간다.
-  if (st?.status === "blocked" && st.blockKind === "plan" && st.planFrom) {
-    const from = st.planFrom;
-    await save(run, { status: from, planFrom: null, reason: null, requestedAt: now(), redispatchedAt: null, ...pinNow() },
-      `▶️ 재개: 계획을 다시 읽었습니다. 멈춘 곳(${from})부터 이어 갑니다.`);
-    await setLabels(run.n, [C.LABELS.run], [C.LABELS.blocked]);
-    if (from === "implementing" || from === "fixing") {
-      if (st.pr && from === "implementing") return evaluatePR(st.pr);   // 구현 PR이 이미 열렸으면 검수부터
-      await dispatchWork(await loadRun(run.n), from === "fixing" ? "fix" : "implement");
-      return;
-    }
-    if (from === "reviewing" && st.pr) return evaluatePR(st.pr);
-    return watchOne(run.n);
-  }
+  // 동시 실행 run도 레인별 자리·PR을 그대로 둔다(일반 레인 재개는 열린 PR을 닫고 새로 구현하므로 그보다 먼저 본다).
+  if (st?.status === "blocked" && st.blockKind === "plan" && st.planFrom) return resumePlanBlock(run);
+  if (st?.status === "blocked" && isLaneRun(st)) return resumeLanes(run);
   if (st?.status === "blocked") {
     const pr = st.pr ? await gh().get(`/pulls/${st.pr}`, { allow404: true }) : null;
     if (st.blockKind === "review" && pr?.state === "open" && st.finalPr === pr.number) {
@@ -2106,6 +2121,11 @@ async function publish() {
     }
     await save(run, { status: st.mergeFrom ?? "finalizing", mergeMain: null, mergeFiles: null, pr: st.finalPr ?? st.pr });
     return block(stepView(await loadRun(n), step), keyRejected ? `최종 PR의 main 충돌을 푸는 중 ${keyWhy}` : `최종 PR이 main과 충돌해 자동 정리하지 못했습니다 (Claude 충돌 해결 실패 — ${why}). 충돌을 풀고 orch:go를 다시 붙여 주세요.`, RUN_URL, "final");
+  }
+  if (env.WORK_RESULT !== "success" && env.PREP_KIND === "plan") {
+    // 2.100.9: 준비 때는 계획이 깨져 있었지만 지금은 읽힌다(그사이 사람이 고침) — 낡은 준비 오류로 멈추지 않고 다시 맡긴다.
+    await save(run, { requestedAt: now(), redispatchedAt: null }, `▶️ 계획이 다시 읽혀 Step ${step} 작업을 다시 맡깁니다.`);
+    return dispatchWork(run, mode);
   }
   if (env.WORK_RESULT !== "success" && env.PREP_ERROR) return block(run, env.PREP_ERROR, RUN_URL, env.PREP_KIND || "branch");   // 2.100.6
   if (env.WORK_RESULT !== "success") {

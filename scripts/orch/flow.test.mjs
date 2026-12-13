@@ -227,7 +227,7 @@ async function fire(name, payload) {
 async function publish(issue, mode, step, extra = {}) {
   Object.assign(process.env, {
     ISSUE: String(issue), MODE: mode, STEP: String(step), WORK_RESULT: "success", SKIP: "false",
-    CHANGED: "true", BLOCKED: "", PREP_ERROR: "", SUMMARY: "## 변경 요약\n- 테스트", BRANCH: C.stepBranch(issue, step), ...extra,
+    CHANGED: "true", BLOCKED: "", PREP_ERROR: "", PREP_KIND: "", SUMMARY: "## 변경 요약\n- 테스트", BRANCH: C.stepBranch(issue, step), ...extra,
   });
   await commands.publish();
 }
@@ -2618,6 +2618,53 @@ test("2.100.9 진행 중 계획 JSON이 깨지면: 조용히 멈추지 않고 'p
     assert.equal(db.issues[pr].state, "open", "PR을 닫지 않음");
     assert.equal(db.dispatches.length, before, "다시 구현하지 않음");
   });
+});
+
+test("2.100.9 (PR #649 검수): 동시 실행 계획이 'plan'으로 멈췄다가 재개해도 레인별 PR·자리를 그대로 둠", async () => {
+  closeOthers();
+  const breakPlan = (n) => { db.issues[n].body = db.issues[n].body.replace("```json\n{", "```json\n{,"); };
+  const fixPlan = (n) => { db.issues[n].body = db.issues[n].body.replace("```json\n{,", "```json\n{"); };
+  await withSwitches({ ORCH_PARALLEL: "2" }, async () => {
+    const issue = db.newIssue(lanePlan());
+    const n = issue.number;
+    await go(issue);
+    db.refs[C.stepBranch(n, 1)] = hx("91").slice(0, 40);
+    await publish(n, "implement", 1);
+    const pr1 = laneOf(n, 1).pr;
+    assert.equal(laneOf(n, 1).status, "reviewing");
+    assert.equal(laneOf(n, 2).status, "implementing");
+    breakPlan(n);
+    await fire("schedule", {});
+    assert.equal(state(n).status, "blocked");
+    assert.equal(state(n).blockKind, "plan");
+    fixPlan(n);
+    const before = workDispatches(n).length;
+    await go(db.issues[n]);
+    assert.notEqual(state(n).status, "blocked");
+    assert.equal(laneOf(n, 1).pr, pr1, "레인 1 PR 그대로");
+    assert.equal(db.issues[pr1].state, "open", "검수 중인 PR을 닫지 않음(전에는 일반 레인 재개가 닫고 새로 구현)");
+    assert.equal(laneOf(n, 1).attempt ?? 1, 1);
+    assert.equal(laneOf(n, 2).attempt ?? 1, 1, "레인 2도 처음부터 다시 하지 않음");
+    assert.deepEqual(workDispatches(n).slice(before), ["implement:2"], "구현 중이던 레인 2만 다시 맡김");
+  });
+  closeOthers();
+});
+
+test("2.100.9 (PR #649 검수): 준비 때 계획이 깨졌다가 결과를 올리기 전에 고쳐졌으면 멈추지 않고 다시 맡김", async () => {
+  closeOthers();
+  await withSwitches({ ORCH_PARALLEL: "1" }, async () => {
+    const issue = db.newIssue(plan(2));
+    const n = issue.number;
+    await go(issue);
+    const before = db.dispatches.length;
+    await publish(n, "implement", 1, { WORK_RESULT: "failure", PREP_ERROR: "계획을 읽을 수 없어 작업 브랜치를 준비하지 못했습니다", PREP_KIND: "plan" });
+    assert.equal(state(n).status, "implementing", "낡은 준비 오류로 planFrom 없는 'plan' 중단을 남기지 않음");
+    assert.equal(state(n).attempt ?? 1, 1);
+    assert.equal(db.dispatches.length, before + 1);
+    assert.equal(db.dispatches.at(-1).mode, "implement");
+  });
+  delete process.env.PREP_KIND;
+  closeOthers();
 });
 
 // ---------------------------------------------------------------- 2.22.0 순찰 보강 (S5)
