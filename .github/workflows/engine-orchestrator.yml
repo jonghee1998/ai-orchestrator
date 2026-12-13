@@ -84,6 +84,7 @@ jobs:
           ORCH_OPUS: ${{ vars.ORCH_OPUS }}
           ORCH_FABLE: ${{ vars.ORCH_FABLE }}
           ORCH_CODEX: ${{ vars.ORCH_CODEX }}
+          ORCH_CODEX_DEV: ${{ vars.ORCH_CODEX_DEV }}   # 2.97.0: 빠져 있어 '개발 대체 OFF'가 무시됐다(기본 ON으로 읽힘)
           ORCH_PAUSED: ${{ vars.ORCH_PAUSED }}
           ORCH_AUTO: ${{ vars.ORCH_AUTO }}
           ORCH_WINDOW: ${{ vars.ORCH_WINDOW }}

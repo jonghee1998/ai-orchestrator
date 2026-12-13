@@ -92,3 +92,9 @@ export function alignResultMessage(list: AlignKeyResult[]): SwitchMessage {
   if (bad.length) return { tone: "warn", text: `일부 실패: ${bad.join(" / ")}` };
   return { tone: "ok", text: `모두 맞춤 · ${list.map((k) => SWITCH_LABEL[k.key]).join(", ")}` };
 }
+
+/** 2.97.0 작업 시간대 칸 아래 한 줄: 지금 엔진이 실제로 따르는 값(빈 칸이면 항상 작업). */
+export function windowNowText(value: string): string {
+  const v = (value ?? "").trim();
+  return v ? `지금: ${v}에만 새 작업을 맡겨요 (한국시간)` : "지금: 비어 있음 → 시간 제한 없이 항상 작업해요";
+}
