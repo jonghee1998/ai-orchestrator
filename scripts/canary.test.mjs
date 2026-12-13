@@ -77,3 +77,7 @@ test("2.90.2 시험 지켜보기: 워크플로 제한 시간이 지켜보는 시
   assert.ok(t >= FOLLOW_MIN + 3, `canary.yml timeout-minutes ${t} < 지켜보기 ${FOLLOW_MIN}분 + 3`);
   assert.ok(FOLLOW_MIN < 20, "다음 정기 실행(20분 간격)과 겹치지 않게");
 });
+
+test("2.100.7 permissionHint: 사용량 제한 403은 토큰 권한 안내로 바꾸지 않음", () => {
+  assert.equal(permissionHint({ status: 403, rateLimited: true }, "o/orch-sandbox"), null);
+});

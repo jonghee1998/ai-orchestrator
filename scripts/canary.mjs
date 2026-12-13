@@ -71,7 +71,7 @@ export function decide({ st, mainSha, changed, sandbox, ready, nowMs }) {
  * 08:49 카나리가 403으로 죽었는데 Actions 실패로만 남아 30분 동안 아무도 몰랐던 일의 재발 방지.
  */
 export function permissionHint(e, canaryRepo) {
-  if (![401, 403, 404].includes(e?.status)) return null;
+  if (e?.rateLimited || ![401, 403, 404].includes(e?.status)) return null;   // 2.100.7: 사용량 제한은 권한 문제가 아님
   return `허브 \`BOT_PAT\`이 엔진 시험장(${canaryRepo})에 Issue를 쓸 수 없습니다(HTTP ${e.status}). 토큰 설정(https://github.com/settings/personal-access-tokens)에서 허브용 토큰의 Repository access에 ${canaryRepo.split("/")[1]}를 넣고 Contents·Issues·Pull requests를 읽기·쓰기로 주세요. 고치면 다음 카나리 차례에 자동으로 다시 시도합니다.`;
 }
 
