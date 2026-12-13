@@ -384,6 +384,22 @@ export function exhaustedUntil(limits, nowMs = Date.now()) {
 }
 
 /**
+ * 2.96.1 "다 썼나"는 리셋 시각과 따로 본다: 계정이 사용 불가(allowed:false)라 하거나, 어느 창이든 100 %인데
+ * 그 창의 리셋 시각이 없거나 아직 안 왔으면 다 쓴 것. 리셋이 이미 지난 예전 100 % 값만 버린다.
+ * (2.96.1은 exhaustedUntil 하나로 묶어, 리셋 시각 없는 100 %를 "정상"으로 보였다 — PR #629 검수 지적.)
+ */
+export function quotaExhausted(limits, nowMs = Date.now()) {
+  if (!limits || typeof limits !== "object") return false;
+  if (limits.allowed === false) return true;
+  const wins = [limits.fiveHour, limits.weekly, ...(limits.byLimit ?? []).flatMap((b) => [b?.primary, b?.secondary])].filter(Boolean);
+  return wins.some((w) => {
+    if (typeof w.pct !== "number" || w.pct < 100) return false;
+    const t = Date.parse(w.resetsAt ?? "");
+    return !Number.isFinite(t) || t > nowMs;
+  });
+}
+
+/**
  * 2.96.1 한 곳 판단 — 지금 Codex가 한도에 걸렸나. 걸렸으면 풀리는 시각, 아니면 null.
  * 엔진 검수 길(라벨 메모 → reviewRoute)과 상황판 표시(usage.mjs 스냅샷, 대시보드 model.ts)가 이 답 하나를 쓴다.
  * 근거는 둘뿐: ① 한도 메모(orch:codex-limit, 아직 안 지난 것) ② 실제 남은 양(다 쓴 창의 리셋이 아직 안 옴). 늦은 쪽.

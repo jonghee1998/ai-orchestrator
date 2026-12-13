@@ -47,6 +47,12 @@ test("2.96.1 codexStatus: 한도 판단은 엔진과 같다 — 메모(라벨) �
   assert.equal(codexStatus({ quota: q(100, 52, "2026-12-12T20:00:00Z"), nowMs: now }).limited, false);
   // 아무 근거 없음 → 정상
   assert.equal(codexStatus({ nowMs: now }).limited, false);
+  // PR #629 검수 지적: 다 썼는데 리셋 시각을 모르면(normalizeLimits가 null로 둠) 걸림 + 시각 없음
+  assert.deepEqual(codexStatus({ quota: { allowed: false, fiveHour: { pct: 100, resetsAt: null }, weekly: null }, nowMs: now }),
+    { limited: true, limitedUntil: null, limitWhy: "limit" });
+  assert.deepEqual(codexStatus({ quota: { allowed: null, fiveHour: { pct: 100, resetsAt: null }, weekly: { pct: 40, resetsAt: null } }, nowMs: now }),
+    { limited: true, limitedUntil: null, limitWhy: "limit" });
+  assert.equal(C.quotaExhausted({ allowed: true, fiveHour: { pct: 99, resetsAt: null } }, now), false);
 });
 
 test("2.96.1 표시와 실제 검수 길이 같은 답: codexStatus.limited ⇔ 엔진 reviewRoute가 Claude(Opus)로 감", () => {

@@ -9,7 +9,7 @@
 import fs from "node:fs";
 import { pathToFileURL } from "node:url";
 import { client } from "./github.mjs";
-import { CODEX_BOT, isCodexLimitNotice, codexLimitUntil, codexLimitMemo, codexMemoWhy, CODEX_LIMIT_LABEL } from "./core.mjs";
+import { CODEX_BOT, isCodexLimitNotice, codexLimitUntil, codexLimitMemo, codexMemoWhy, CODEX_LIMIT_LABEL, quotaExhausted } from "./core.mjs";
 
 export const USAGE_LABEL = "orch:usage";
 const MARK_RE = /<!-- orch-usage:v1 ([\s\S]*?) -->/;
@@ -65,9 +65,11 @@ export function codexFromComments(comments, nowMs = Date.now()) {
  */
 export function codexStatus({ memoLabel = null, quota = null, nowMs = Date.now() } = {}) {
   const limitedUntil = codexLimitUntil({ memoLabel, quota, nowMs });
+  // 2.96.1: 다 썼는데 리셋 시각을 모르면 걸림 + 시각 없음(null). "다 썼나"와 "언제 풀리나"를 따로 본다.
+  const limited = !!limitedUntil || quotaExhausted(quota, nowMs);
   // 왜 걸렸나: 로그인 없음 메모(2.93.2)만 있으면 "login", 그 밖엔 "limit"(한도).
-  const limitWhy = !limitedUntil ? null : codexLimitMemo(memoLabel, nowMs) === limitedUntil && codexMemoWhy(memoLabel) === "login" ? "login" : "limit";
-  return { limited: !!limitedUntil, limitedUntil, limitWhy };
+  const limitWhy = !limited ? null : limitedUntil && codexLimitMemo(memoLabel, nowMs) === limitedUntil && codexMemoWhy(memoLabel) === "login" ? "login" : "limit";
+  return { limited, limitedUntil, limitWhy };
 }
 
 export function readUsage(body) {

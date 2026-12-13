@@ -222,6 +222,8 @@ test("2.96.1 withCodexLive/parseUsage: 풀리는 시각이 지난 '걸림'은 �
   assert.equal(withCodexLive(still, live, now).usage?.codex.limited, true, "메모가 아직이면 걸림(엔진도 Opus로 감)");
   const full = { ...live, weekly: { pct: 100, resetsAt: null } };
   assert.deepEqual([withCodexLive(stale, full, now).usage?.codex.limited, withCodexLive(stale, full, now).usage?.codex.limitWhy], [true, "limit"]);
+  const oldFull = { ...live, weekly: { pct: 100, resetsAt: "2026-12-12T20:00:00Z" } };
+  assert.equal(withCodexLive(stale, oldFull, now).usage?.codex.limited, false, "리셋이 이미 지난 100%는 엔진처럼 버림");
   const body = (codex: object) => `<!-- orch-usage:v1 ${JSON.stringify({ v: 1, updatedAt: "2026-12-13T00:00:00Z", codex })} -->`;
   assert.equal(parseUsage(body({ limited: true, limitedUntil: "2026-12-12T19:09:05Z" }), now)?.codex.limited, false, "묵은 스냅샷도 시각 지나면 정상");
   assert.equal(parseUsage(body({ limited: true, limitedUntil: "2026-12-13T03:00:00Z", limitWhy: "login" }), now)?.codex.limitWhy, "login");

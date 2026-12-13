@@ -355,7 +355,9 @@ export function withCodexLive(u: UsageView | null, live: CodexLiveView | null | 
   if (!live?.ok) return { usage: u, codexLive: false };
   if (u?.codex.checkedAt && u.codex.checkedAt > live.checkedAt) return { usage: u, codexLive: false };
   const base: UsageView = u ?? { updatedAt: null, claude: null, claudeCheckedAt: null, claudeError: null, codex: { fiveHour: null, weekly: null, checkedAt: null, error: null, needsLogin: false, limited: false, limitedUntil: null, limitWhy: null, lastReviewAt: null } };
-  const exhausted = live.allowed === false || (live.fiveHour?.pct ?? 0) >= 100 || (live.weekly?.pct ?? 0) >= 100;
+  // 엔진 core.quotaExhausted와 같은 판단: 100 %인데 리셋 시각이 없거나 아직 안 왔으면 다 쓴 것.
+  const full = (w: UsageWindow | null | undefined) => (w?.pct ?? 0) >= 100 && !(Date.parse(w?.resetsAt ?? "") <= nowMs);
+  const exhausted = live.allowed === false || full(live.fiveHour) || full(live.weekly);
   // 2.96.1: 스냅샷의 "걸림"은 풀리는 시각이 지났으면 버린다(엔진이 이미 Codex로 돌아옴). 실시간 조회가 다 썼다고 하면 걸림.
   const fromSnapshot = codexLimitedNow(base.codex.limited, base.codex.limitedUntil, nowMs);
   const limited = fromSnapshot || exhausted;
