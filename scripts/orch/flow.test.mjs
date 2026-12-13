@@ -2663,6 +2663,28 @@ test("2.100.9 (PR #649 검수): 준비 때 계획이 깨졌다가 결과를 올�
     assert.equal(db.dispatches.length, before + 1);
     assert.equal(db.dispatches.at(-1).mode, "implement");
   });
+  // 최종 PR CI 수정 중에도: 수정 실패 처리(ciFix 지우고 'final' 중단)보다 먼저 보고 같은 수정을 다시 맡김
+  const h = (c) => c.repeat(20);
+  await withSwitches({ ORCH_AUTO: "on" }, async () => {
+    closeOthers();
+    const issue = db.newIssue(plan(1));
+    const n = issue.number;
+    await go(issue);
+    db.refs[C.stepBranch(n, 1)] = h("e4");
+    await publish(n, "implement", 1);
+    ciPass(h("e4"));
+    await codexSays(state(n).pr, h("e4"), "completed", false);
+    const final = db.issues[state(n).finalPr];
+    db.checks[final.head.sha] = [{ name: "test", status: "completed", conclusion: "failure", html_url: "u" }];
+    await ciDone(final.number);
+    assert.equal(state(n).ciFix, true);
+    const before = db.dispatches.length;
+    await publish(n, "fix", 1, { WORK_RESULT: "failure", PREP_ERROR: "계획을 읽을 수 없어", PREP_KIND: "plan", BRANCH: C.runBranch(n) });
+    assert.equal(state(n).status, "fixing", "PR #649 2차 검수: 전에는 'final' 중단 + ciFix 지움");
+    assert.equal(state(n).ciFix, true, "CI 수정 표시 그대로");
+    assert.equal(db.dispatches.length, before + 1);
+    assert.equal(db.dispatches.at(-1).mode, "fix");
+  });
   delete process.env.PREP_KIND;
   closeOthers();
 });
