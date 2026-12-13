@@ -906,7 +906,14 @@ export const IMPL_TESTS = "- 테스트: 작업 중에는 바꾼 코드와 관련
  * 2.79.0: 허용 명령도 허용 밖 명령과 이어 붙이면 통째로 거부된다(`cd web && npm test`, `node x | tail`, `mkdir -p a && cp …`).
  * 2026-12-11 스텝 PR 10개에서 15건, 거부마다 AI가 한 턴을 버리고 다시 시도했다. 재발 방지: core.test(규칙 문구), tools.test(막힌 모양 기록).
  */
-export const IMPL_SHELL_ONE = `- 셸 명령은 허용 목록(${IMPL_BASH_ALLOWED_TEXT})으로만 실행된다. \`&&\`·\`;\`·파이프(\`|\`)로 이으면 조각 하나라도 목록 밖(\`cp\`·\`rm\`·\`mv\`·\`sed\`·\`find\`·\`git checkout\` 등)이면 앞 명령이 허용돼도 통째로 거부된다. 되도록 저장소 맨 위에서 경로를 붙여 실행하고(\`npm --prefix web test\`, \`node web/x.js\`), 파일 보기는 Read, 찾기는 Grep·Glob, 복사는 Read 뒤 Write 도구를 쓴다. 파일 만들기·고치기는 Write·Edit 도구로만 한다. 셸에서 \`>\`·\`>>\`·\`cat <<EOF > 파일\`처럼 파일로 내보내면 허용 명령이어도 통째로 거부된다. 명령 출력도 파일로 보내지 말고 바로 읽는다. 출력이 길면 자르지 말고 그대로 읽는다.`;
+/**
+ * 2.98.0: 구현 잡은 `--permission-mode acceptEdits`로 돈다 — 작업 폴더(저장소) 안 파일로 내보내기(`>`·`>>`·heredoc)·`mkdir`·`touch`·`sed`가
+ * 허용되고, 작업 폴더 밖 경로는 여전히 거부된다. 지울·옮길·복사 명령(IMPL_BASH_DENIED)은 금지 목록이 모드보다 앞서서 계속 막힌다.
+ * 12-12 24시간 막힌 호출(허브 15·퀀트 26) 대부분이 `cat > 파일`·`printf … > 파일`이었다(사람 결정 12-13 "추천대로").
+ */
+export const IMPL_PERMISSION_MODE = "acceptEdits";
+export const IMPL_BASH_DENIED = ["rm", "rmdir", "mv", "cp"];
+export const IMPL_SHELL_ONE = `- 셸 명령은 허용 목록(${IMPL_BASH_ALLOWED_TEXT})으로만 실행된다. \`&&\`·\`;\`·파이프(\`|\`)로 이으면 조각 하나라도 목록 밖(\`cp\`·\`rm\`·\`mv\`·\`find\`·\`git checkout\` 등)이면 앞 명령이 허용돼도 통째로 거부된다. 되도록 저장소 맨 위에서 경로를 붙여 실행하고(\`npm --prefix web test\`, \`node web/x.js\`), 파일 보기는 Read, 찾기는 Grep·Glob, 복사는 Read 뒤 Write 도구를 쓴다. 파일 만들기·고치기는 Write·Edit 도구가 기본이다. 셸에서 \`>\`·\`>>\`·\`cat <<EOF > 파일\`로 내보내는 것은 작업 폴더(저장소) 안 경로일 때만 된다 — \`/tmp\`·\`~\`·\`../\` 같은 작업 폴더 밖 경로는 거부된다. 지우기·옮기기·복사(\`rm\`·\`rmdir\`·\`mv\`·\`cp\`)는 작업 폴더 안이어도 거부된다. 출력이 길면 자르지 말고 그대로 읽는다.`;
 
 /**
  * 2.79.0: 한 회차에 반례 하나씩. ai-teaching #287 Step 1은 수정 3회 x 2번(#288·#290) 모두 검수가 같은 종류(문서 파싱의 코드 블록 예시)의

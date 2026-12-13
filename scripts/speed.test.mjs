@@ -136,3 +136,10 @@ test("건강검진이 매일 속도·토큰 기록을 부름(실패해도 건강
   assert.match(step, /continue-on-error: true/);
   assert.match(step, /node scripts\/speed\.mjs/);
 });
+
+// 2.98.0 재발 방지: 08:18 KST(=전날 23:18 UTC) 기록 제목이 전날 날짜로 찍혔다(12-13 기록이 "12-12").
+import { speedTitleDay } from "./speed.mjs";
+test("2.98.0 speedTitleDay: 기록 제목은 한국 날짜", () => {
+  assert.equal(speedTitleDay("2026-12-12T23:16"), "2026-12-13");
+  assert.equal(speedTitleDay("2026-12-12T09:34"), "2026-12-12");
+});

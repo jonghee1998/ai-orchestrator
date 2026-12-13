@@ -11,7 +11,7 @@ import Link from "next/link";
 import { AlertIcon, ArrowRightIcon, CheckIcon, ChevronIcon, EditIcon, KeyIcon, PauseIcon, RefreshIcon, StateIcon, StopIcon, type StateKind } from "@/components/icons";
 import { FLAG_KEYS, nowStepsLabel, approveMessage, deployLabel, latestUsage, mergedSwitches, type SwitchKey, phaseStatus, planReviewBadge, roadmapCount, type FlagKey, type OrchRun, type PendingPlan, type PlanBadgeTone, type RepoView, type RoadmapItem, type RoadmapStatus, type RunStep, type UsageWindow, type ClaudeLiveView, withClaudeLive, type CodexLiveView, withCodexLive } from "@/lib/orch/model";
 import { activeAgents, type AgentId } from "@/lib/orch/agents";
-import { WRITE_UNCONFIGURED_TEXT, alignResultMessage, alignSwitches, differsText, switchResultMessage, type SwitchAllResponse, type SwitchMessage } from "@/lib/orch/switchUi";
+import { WRITE_UNCONFIGURED_TEXT, alignResultMessage, alignSwitches, differsText, switchResultMessage, windowNowText, type SwitchAllResponse, type SwitchMessage } from "@/lib/orch/switchUi";
 import { readCollapsed, toggleCollapsed, writeCollapsed } from "@/lib/orch/collapse";
 import { mergeOrchRepos } from "@/lib/orch/mergeRepos";
 import { LIFECYCLE, boardNeedsUser, boardRemaining, columnRemaining, itemProgress, phaseBoard, stageBoard, type BoardColumn, type BoardItem, type DonePhase, type PhaseColumn, type PhaseGroup } from "@/lib/orch/lifecycle";
@@ -723,7 +723,7 @@ export function OrchSwitchesPanel() {
   return (
     <section aria-label="엔진 ON/OFF" className="space-y-2" data-testid="orch-switches">
       <h2 className={SECTION_TITLE}>AI ON/OFF</h2>
-      <p className="px-1 text-xs text-text-muted">끄면 새 작업만 막고, 이미 실행 중인 작업은 끝까지 진행합니다. GitHub 저장소 변수에 저장되어 이 앱이 꺼져 있어도 지켜집니다.</p>
+      <p className="px-1 text-xs text-text-muted">끄면 새로 맡기는 일만 막아요. 지금 돌고 있는 작업 하나는 끝까지 하고, 계획의 다음 단계와 새 계획 쓰기는 다시 켤 때까지 기다려요. GitHub 저장소 변수에 저장되어 이 앱이 꺼져 있어도 지켜집니다.</p>
       {msg && <p role="status" className={`${STATUS_BOX} ${msg.tone === "warn" ? "text-warn" : ""}`} data-testid="orch-switch-msg">{msg.text}</p>}
       {differs && (
         <div className="flex items-center gap-2 px-1" data-testid="orch-switch-differs">
@@ -772,10 +772,12 @@ function WindowEditor({ id, value, disabled, onSave }: { id: string; value: stri
     <div className={`space-y-1.5 ${ROW} pb-0`}>
       <label className="block text-sm font-medium" htmlFor={id}>작업 시간대 (한국시간, 비우면 항상)</label>
       <div className="flex gap-2">
-        <input id={id} value={w} onChange={(e) => setW(e.target.value)} placeholder="08:00-24:00" inputMode="numeric" data-testid="orch-window-input"
+        <input id={id} value={w} onChange={(e) => setW(e.target.value)} placeholder="예: 08:00-24:00" inputMode="numeric" data-testid="orch-window-input"
           className={`${FIELD} min-h-11 min-w-0 flex-1 tabular-nums`} />
         <button type="button" disabled={disabled || w.trim() === value} onClick={() => onSave(w.trim())} className={BUTTON}>저장</button>
       </div>
+      {/* 2.98.0: 빈 칸의 회색 예시를 설정된 값으로 오해했다(12-13 화면). 지금 실제로 지켜지는 값을 따로 적는다. */}
+      <p className="text-xs text-text-muted" data-testid="orch-window-now">{windowNowText(value)}</p>
     </div>
   );
 }

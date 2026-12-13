@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import type { SwitchKey, Switches } from "./model";
-import { alignResultMessage, alignSwitches, differsText, switchResultMessage, type SwitchAllResponse } from "./switchUi";
+import { alignResultMessage, alignSwitches, differsText, switchResultMessage, windowNowText, type SwitchAllResponse } from "./switchUi";
 
 const OK = (repo: string) => ({ repo, saved: true, woke: true });
 const ALL_OK = /^\d+개 프로젝트에 적용$/;
@@ -119,4 +119,10 @@ test("fable: differsText names Fable(repo); alignSwitches posts fable then codex
   const out = await alignSwitches(VALUE, [...differs].reverse(), async (k, v) => { calls.push([k, v]); return r200([OK("o/a"), OK("o/b")]); });
   assert.deepEqual(calls, [["fable", true], ["codex", false]]);
   assert.match(alignResultMessage(out).text, /Fable/);
+});
+
+// 2.98.0 재발 방지: 빈 작업 시간대 칸의 회색 예시("08:00-24:00")를 설정된 값으로 읽었다(12-13). 지금 값을 따로 적는다.
+test("2.98.0 windowNowText: 비면 '항상', 값이 있으면 그 시간대", () => {
+  assert.match(windowNowText(""), /항상/);
+  assert.match(windowNowText(" 08:00-24:00 "), /08:00-24:00에만/);
 });
