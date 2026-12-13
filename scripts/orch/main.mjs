@@ -1263,6 +1263,13 @@ async function evaluateFinal(pr, n, opts = {}) {
       if (busy) { log(`final PR #${pr.number}: merge already in progress elsewhere — not blocking, next event re-checks`); return; }
       return block(run, `최종 PR 자동 반영 실패 (${e.status}): ${C.oneLine(e.message, 200)}`, pr.html_url, "final");
     }
+    // 2.100.8: 다른 실행(순찰·같은 PR 이벤트, 서로 다른 concurrency 그룹)이 먼저 합쳤다. 그 실행이 곧 완료 처리하니 잠깐 기다려
+    // 완료됐으면 그만둔다. 전에는 둘 다 완료 처리해 '🏁 완료!' 두 번 + 다음 계획 호출 두 번(시험장 #496, 12-13 12:49:36·12:49:40).
+    // 끝내 완료가 안 되면(사람이 직접 합침 등) 여기서 완료 처리한다.
+    for (let i = 0; i < 3; i++) {
+      if ((await loadRun(n))?.state?.status === "done") return log(`final PR #${pr.number}: merged and finished by a concurrent run`);
+      await new Promise((r) => setTimeout(r, Number(env.ORCH_READ_WAIT_MS ?? 5000)));
+    }
   }
   const how = st.risk && st.risk !== "low" ? "자동 모드, CI 통과" : "위험 낮음, CI 통과";
   await finishRun(run, `🏁 최종 PR #${pr.number}을 main에 자동 반영했습니다 (${how}). 완료!`);
@@ -1335,6 +1342,9 @@ function finalReviewFinding(comments, head) {
 }
 
 async function finishRun(run, line) {
+  // 2.100.8: 같은 run을 다른 실행이 이미 완료 처리했으면 두 번 하지 않는다(완료 댓글·다음 계획 호출·대기 계획 시작이 겹침).
+  const live = await gh().get(`/issues/${run.n}`).catch(() => null);
+  if (live && C.readState(live.body)?.status === "done") return log(`run #${run.n} already finished by another run`);
   await save(run, { status: "done" }, line);
   await setLabels(run.n, [C.LABELS.done], [C.LABELS.run]);
   if (run.issue.state === "open") await gh().patch(`/issues/${run.n}`, { state: "closed", state_reason: "completed" });
