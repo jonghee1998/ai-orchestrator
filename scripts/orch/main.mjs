@@ -255,17 +255,22 @@ async function schedule(run0) {
   return block(run, "동시 실행 계획에서 시작할 수 있는 스텝이 없습니다 (steps의 needs를 확인해 주세요).", null, "work");
 }
 
-/** 레인 PR이 먼저 합쳐진 다른 스텝과 겹침: 한 번은 run 브랜치 최신에서 다시 구현, 두 번째는 중단. */
+/**
+ * 스텝 PR이 통합 브랜치(orch/run-N)의 새 변경과 겹침: 한 번은 통합 브랜치 최신에서 다시 구현, 두 번째는 중단.
+ * 동시 실행 레인은 먼저 합쳐진 다른 스텝과 겹칠 때(2.23.0), 한 스텝씩 도는 계획은 그사이 사람이 통합 브랜치를 직접 고쳤을 때
+ * (2.100.10, 시험장 SC12 #524 — 전에는 '스텝 PR 합치기 실패 (405): PUT … {json}' 원문으로 바로 멈춤).
+ */
 async function redoConflict(run, pr, why) {
   const st = run.state;
+  const by = run.lane != null ? "동시에 진행한 다른 스텝" : "그사이 들어온 다른 변경(사람이 직접 고친 것 등)";
   if ((st.conflictRedo ?? 0) >= 1) {
-    return block(run, `Step ${st.step} PR #${pr.number}이 동시에 진행한 다른 스텝과 겹쳐 합칠 수 없습니다 (${why}, 다시 구현한 뒤에도). 겹치는 파일을 정리하고 orch:go를 다시 붙여 주세요.`, pr.html_url, "work");
+    return block(run, `Step ${st.step} PR #${pr.number}이 통합 브랜치의 ${by}과 겹쳐 합칠 수 없습니다 (${why}, 다시 구현한 뒤에도). 겹치는 파일을 정리하고 orch:go를 다시 붙여 주세요.`, pr.html_url, "work");
   }
   const attempt = (st.attempt ?? 1) + 1;
-  // 먼저 저장해 레인이 이 PR을 놓게 한다(닫힘 이벤트가 먼저 돌면 '합쳐지지 않고 닫힘'으로 중단하지 않게).
+  // 먼저 저장해 이 PR을 놓게 한다(닫힘 이벤트가 먼저 돌면 '합쳐지지 않고 닫힘'으로 중단하지 않게).
   await save(run, { ...newLane(attempt), conflictRedo: 1 },
-    `🔀 Step ${st.step} PR #${pr.number}이 먼저 합쳐진 다른 스텝과 겹칩니다 (${why}) → run 브랜치 최신에서 다시 구현합니다 (시도 ${attempt}).`);
-  await gh().post(`/issues/${pr.number}/comments`, { body: `${C.LOG_MARK}\n동시에 진행한 다른 스텝이 먼저 합쳐져 이 PR과 겹칩니다. run 브랜치 최신에서 이 스텝을 다시 구현하므로 닫습니다.` }).catch(() => {});
+    `🔀 Step ${st.step} PR #${pr.number}이 통합 브랜치의 ${by}과 겹칩니다 (${why}) → 통합 브랜치 최신에서 다시 구현합니다 (시도 ${attempt}).`);
+  await gh().post(`/issues/${pr.number}/comments`, { body: `${C.LOG_MARK}\n통합 브랜치에 ${by}이 먼저 들어와 이 PR과 겹칩니다. 통합 브랜치 최신에서 이 스텝을 다시 구현하므로 닫습니다.` }).catch(() => {});
   await gh().patch(`/pulls/${pr.number}`, { state: "closed" }).catch((e) => log(`close PR #${pr.number} failed: ${e.message}`));
   await dispatchWork(run, "implement");
 }
@@ -438,6 +443,13 @@ function codexDirectFor(st, comments, head) {
  * 전에는 '다시 읽고 → 보내고 → 저장' 사이에 다른 이벤트 줄이 끼어 같은 커밋 검수가 두 번 돌았다(2.98.3 시험장 #294 PR #298,
  * 2.100.10 시험장 SC6 #519 PR #522 — 동시 실행 레인에서 PR 이벤트와 Issue 이벤트가 같은 초에 직접 Codex 검수를 두 번 보냄).
  */
+/** 2.100.10 (시험장 SC12 #524): GitHub 오류 원문("PUT /pulls/527/merge -> 405: {json}")에서 사람이 읽을 메시지만 꺼냄. */
+function apiErrorText(e) {
+  const raw = String(e?.message ?? e).replace(/^.*?-> \d+: /, "");
+  try { const j = JSON.parse(raw); if (j && typeof j.message === "string") return j.message; } catch { /* JSON 아님 */ }
+  return raw;
+}
+
 async function dispatchReviewOnce(run, pr, { asked, patch, undo, line, inputs = {} }) {
   const head = pr.head.sha;
   const claimed = await withRunLock(run.n, async () => {
@@ -1059,9 +1071,9 @@ async function onPass(run, pr, reviewer = "codex") {
     const handled = run.lane != null ? !fresh?.lanes?.[run.lane] : fresh?.step !== st.step;
     if (again.merged_at && handled) return log(`PR #${pr.number} already merged and handled`);
     if (!again.merged_at) {
-      // 2.23.0: 동시 실행 레인은 먼저 합쳐진 다른 스텝과 겹치면(405 / mergeable=false) 한 번 다시 구현한다.
-      if (run.lane != null && (e.status === 405 || again.mergeable === false)) return redoConflict(run, pr, `합치기 거절 ${e.status}`);
-      return block(run, `스텝 PR 합치기 실패 (${e.status}): ${C.oneLine(e.message, 200)}`, pr.html_url, "work");
+      // 2.23.0·2.100.10: 통합 브랜치의 새 변경과 겹치면(mergeable=false) 한 번 다시 구현한다 — 레인이든 한 스텝씩이든.
+      if (again.mergeable === false || (run.lane != null && e.status === 405)) return redoConflict(run, pr, `합치기 거절 ${e.status}`);
+      return block(run, `스텝 PR #${pr.number}을 통합 브랜치에 합치지 못했습니다 (GitHub 응답 ${e.status}: ${C.oneLine(apiErrorText(e), 160)}).`, pr.html_url, "work");
     }
     log(`PR #${pr.number} merged by a concurrent run; continuing`);
   }
@@ -1077,7 +1089,7 @@ async function onPass(run, pr, reviewer = "codex") {
   }
 
   if (step.id < total) {
-    await save(run, { status: "implementing", step: step.id + 1, attempt: 1, retries: 0, pr: null, passed, stepInfo, impl: null, requestedAt: now(), redispatchedAt: null },
+    await save(run, { status: "implementing", step: step.id + 1, attempt: 1, retries: 0, pr: null, passed, stepInfo, impl: null, requestedAt: now(), redispatchedAt: null, conflictRedo: 0 },
       `✅ Step ${step.id} ${provisional ? "임시 통과" : "통과"} (#${pr.number}, ${reviewNote} + CI 통과${provisional ? ", Codex 구현·검수라 최종 반영 전 Claude 재검수" : ""}) → Step ${step.id + 1} 구현 시작`);
     await dispatchWork(run, "implement");
     return;

@@ -3566,9 +3566,46 @@ test("경로 점검(12-13) E9: 스텝 PR 합치기가 거절되면(405, 동시 �
   assert.equal(db.issues[pr].merged_at, undefined, "합쳐지지 않음");
   assert.equal(state(n).status, "blocked");
   assert.equal(state(n).blockKind, "work");
-  assert.match(state(n).reason, /^스텝 PR 합치기 실패 \(405\): /);
+  assert.match(state(n).reason, /^스텝 PR #\d+을 통합 브랜치에 합치지 못했습니다 \(GitHub 응답 405: Pull Request is not mergeable\)/, "2.100.10: API 원문 대신 쉬운 문장");
   assert.ok(labels(n).includes("orch:blocked"));
   assert.deepEqual(state(n).passed, {}, "통과로 기록하지 않음");
+});
+
+test("2.100.10 SC12: 검수 중 사람이 통합 브랜치를 직접 고쳐 스텝 PR이 겹치면 한 번은 최신에서 다시 구현, 또 겹치면 쉬운 말로 중단", async () => {
+  closeOthers();
+  await withSwitches({ ORCH_PARALLEL: "1" }, async () => {
+    const issue = db.newIssue(plan(2));
+    const n = issue.number;
+    await go(issue);
+    db.refs[C.stepBranch(n, 1)] = H("c1");
+    await publish(n, "implement", 1);
+    const pr = state(n).pr;
+    ciPass(H("c1"));
+    db.issues[pr].mergeable = false;   // 시험장 #524 PR #527: mergeable=false(dirty), 합치기 405
+    db.unmergeable = new Set([pr]);
+    const before = db.dispatches.length;
+    try { await codexSays(pr, H("c1"), "completed", false); } finally { db.unmergeable = null; }
+    assert.equal(state(n).status, "implementing", "전에는 바로 'work' 중단(원문 JSON)");
+    assert.equal(state(n).attempt, 2);
+    assert.equal(state(n).conflictRedo, 1);
+    assert.equal(state(n).pr, null);
+    assert.equal(db.issues[pr].state, "closed", "겹친 PR은 닫음");
+    assert.equal(db.dispatches.length, before + 1);
+    assert.ok(saidOn(n, /통합 브랜치의 그사이 들어온 다른 변경\(사람이 직접 고친 것 등\)과 겹칩니다/));
+    // 다시 구현한 PR도 겹치면 중단
+    db.refs[C.stepBranch(n, 1)] = H("c2");
+    await publish(n, "implement", 1);
+    const pr2 = state(n).pr;
+    ciPass(H("c2"));
+    db.issues[pr2].mergeable = false;
+    db.unmergeable = new Set([pr2]);
+    try { await codexSays(pr2, H("c2"), "completed", false); } finally { db.unmergeable = null; }
+    assert.equal(state(n).status, "blocked");
+    assert.match(state(n).reason, /다시 구현한 뒤에도/);
+    // 다음 스텝은 겹침 재구현 한 번을 새로 가짐
+    db.issues[n].state = "closed";
+  });
+  closeOthers();
 });
 
 test("경로 점검(12-13) E10: 검수 중인 스텝 PR이 합쳐지지 않고 닫히면 중단(review)", async () => {
