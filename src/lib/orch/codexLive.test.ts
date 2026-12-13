@@ -212,8 +212,8 @@ test("withCodexLive: newer live replaces Codex numbers, keeps the engine login w
   assert.equal(withCodexLive({ ...snap, codex: { ...snap.codex, checkedAt: "2026-12-05T04:00:00Z" } }, live).codexLive, false);
 });
 
-// 2.96.1 재발 방지: 한도가 풀렸는데 상황판에 "한도 소진 · Opus 대체 검수"가 남던 문제(12-13, Codex 7%/52%).
-test("2.96.1 withCodexLive/parseUsage: 풀리는 시각이 지난 '걸림'은 버린다, 아직이면 유지, 실시간이 다 썼다고 하면 걸림", () => {
+// 2.97.1 재발 방지: 한도가 풀렸는데 상황판에 "한도 소진 · Opus 대체 검수"가 남던 문제(12-13, Codex 7%/52%).
+test("2.97.1 withCodexLive/parseUsage: 풀리는 시각이 지난 '걸림'은 버린다, 아직이면 유지, 실시간이 다 썼다고 하면 걸림", () => {
   const now = Date.parse("2026-12-13T00:45:30Z");
   const live = { ok: true as const, fiveHour: { pct: 7, resetsAt: null }, weekly: { pct: 52, resetsAt: null }, allowed: true, checkedAt: "2026-12-13T00:45:17.000Z" };
   const stale = { ...snap, codex: { ...snap.codex, needsLogin: false, limited: true, limitedUntil: "2026-12-12T19:09:05Z", limitWhy: "limit" as const } };
@@ -230,7 +230,7 @@ test("2.96.1 withCodexLive/parseUsage: 풀리는 시각이 지난 '걸림'은 �
   assert.equal(parseUsage(body({ limited: true }), now)?.codex.limited, true, "예전 스냅샷(시각 없음)은 적힌 그대로");
 });
 
-test("2.96.1 withCodexLive: 풀리는 시각을 다시 계산 — 지난 스냅샷 시각 버림, 더 늦은 실시간 창, 시각 모르면 null (#629 검수 지적)", () => {
+test("2.97.1 withCodexLive: 풀리는 시각을 다시 계산 — 지난 스냅샷 시각 버림, 더 늦은 실시간 창, 시각 모르면 null (#629 검수 지적)", () => {
   const now = Date.parse("2026-12-13T02:00:00Z");
   const live = { ok: true as const, fiveHour: { pct: 7, resetsAt: "2026-12-13T05:00:00Z" }, weekly: { pct: 100, resetsAt: "2026-12-18T00:00:00Z" }, allowed: false, checkedAt: "2026-12-13T01:59:00.000Z" };
   const lim = (until: string | null) => ({ ...snap, codex: { ...snap.codex, needsLogin: false, limited: true, limitedUntil: until, limitWhy: "limit" as const } });

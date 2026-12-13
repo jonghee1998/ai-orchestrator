@@ -384,9 +384,9 @@ export function exhaustedUntil(limits, nowMs = Date.now()) {
 }
 
 /**
- * 2.96.1 "다 썼나"는 리셋 시각과 따로 본다: 계정이 사용 불가(allowed:false)라 하거나, 어느 창이든 100 %인데
+ * 2.97.1 "다 썼나"는 리셋 시각과 따로 본다: 계정이 사용 불가(allowed:false)라 하거나, 어느 창이든 100 %인데
  * 그 창의 리셋 시각이 없거나 아직 안 왔으면 다 쓴 것. 리셋이 이미 지난 예전 100 % 값만 버린다.
- * (2.96.1은 exhaustedUntil 하나로 묶어, 리셋 시각 없는 100 %를 "정상"으로 보였다 — PR #629 검수 지적.)
+ * (2.97.1은 exhaustedUntil 하나로 묶어, 리셋 시각 없는 100 %를 "정상"으로 보였다 — PR #629 검수 지적.)
  */
 export function quotaExhausted(limits, nowMs = Date.now()) {
   if (!limits || typeof limits !== "object") return false;
@@ -400,7 +400,7 @@ export function quotaExhausted(limits, nowMs = Date.now()) {
 }
 
 /**
- * 2.96.1 한 곳 판단 — 지금 Codex가 한도에 걸렸나. 걸렸으면 풀리는 시각, 아니면 null.
+ * 2.97.1 한 곳 판단 — 지금 Codex가 한도에 걸렸나. 걸렸으면 풀리는 시각, 아니면 null.
  * 엔진 검수 길(라벨 메모 → reviewRoute)과 상황판 표시(usage.mjs 스냅샷, 대시보드 model.ts)가 이 답 하나를 쓴다.
  * 근거는 둘뿐: ① 한도 메모(orch:codex-limit, 아직 안 지난 것) ② 실제 남은 양(다 쓴 창의 리셋이 아직 안 옴). 늦은 쪽.
  * Codex 앱의 "한도" 댓글은 근거가 아니다 — 전엔 표시만 그 댓글을 24시간 믿어서, 리셋이 지나 엔진은 Codex로
@@ -486,6 +486,23 @@ export function hasLabel(issue, name) {
   return (issue?.labels ?? []).some((l) => (typeof l === "string" ? l : l?.name) === name);
 }
 
+/** 2.97.0: 닫혔고 orch:done 라벨이 있는 계획 Issue — 본문 상태와 상관없이 끝난 것(상황판 model.ts doneByLabel과 같은 판정). */
+export function doneByLabel(issue) {
+  return !!issue && !issue.pull_request && issue.state === "closed" && hasLabel(issue, LABELS.done);
+}
+
+/**
+ * 2.97.0: 끝난 계획(닫힘 + orch:done)인데 본문 진행 표시(상태 블록)는 아직 '완료'가 아닌가.
+ * 사실은 라벨·닫힘이고 본문은 그 요약이다. 2026-12-06 ai-teaching #190: 최종 PR #211로 끝나 닫힌 뒤 한 번 더 돌다
+ * '변경 사항 없이 끝남'으로 멈췄고, 라벨은 orch:done으로 정리됐지만 본문은 '⛔ 중단 — 판단 필요'로 남아
+ * 상황판이 멈춘 계획처럼 보여 줬다. 순찰 G9가 이것으로 찾아 본문을 '완료'로 맞추고, 상황판은 doneByLabel로 완료를 보인다.
+ */
+export function staleDoneBoard(issue) {
+  if (!doneByLabel(issue)) return false;
+  const st = readState(issue.body);
+  return !!st && st.status !== "done";
+}
+
 /** 2.95.5: 차례를 기다리는(orch:wait) run. */
 export const isWaitingRun = (issue) => hasLabel(issue, LABELS.wait);
 
@@ -560,6 +577,11 @@ const STATUS_TEXT = {
   done: "🏁 완료",
   cancelled: "🚫 취소됨",
 };
+
+/** 2.97.0: 본문 상태 이름을 사람이 읽는 말로(진행 표시와 같은 글). */
+export function statusText(status) {
+  return STATUS_TEXT[status] ?? String(status ?? "-");
+}
 
 export function renderBoard(plan, state, now = new Date()) {
   const total = plan.steps.length;

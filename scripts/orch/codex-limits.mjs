@@ -31,7 +31,7 @@ export function normalizeLimits(result) {
   };
 }
 
-// 2.96.1: exhaustedUntil는 core.mjs로 옮김(엔진 검수 길과 상황판 표시가 같은 판단을 쓰도록). 여기선 그대로 내보낸다.
+// 2.97.1: exhaustedUntil는 core.mjs로 옮김(엔진 검수 길과 상황판 표시가 같은 판단을 쓰도록). 여기선 그대로 내보낸다.
 export { exhaustedUntil } from "./core.mjs";
 import { exhaustedUntil } from "./core.mjs";
 

@@ -27,9 +27,9 @@ test("codexFromComments: trusted bot only; only the last limit/review times (no 
     { lastLimitAt: "2026-11-20T17:00:00Z", lastReviewAt: "2026-11-20T10:00:00Z" });
 });
 
-// 2.96.1 재발 방지: 12-13 상황판이 Codex 5시간 7%·주간 52%인데 "한도 소진 · Opus 대체 검수"를 띄웠다.
+// 2.97.1 재발 방지: 12-13 상황판이 Codex 5시간 7%·주간 52%인데 "한도 소진 · Opus 대체 검수"를 띄웠다.
 // 원인: 표시는 Codex 앱의 한도 댓글을 24시간 믿었고(04:06 댓글 → 09:36 리뷰까지), 엔진은 라벨 메모·리셋 시각으로 이미 Codex로 돌아와 있었다.
-test("2.96.1 codexStatus: 한도 판단은 엔진과 같다 — 메모(라벨) 또는 실제 남은 양, 앱의 한도 댓글은 근거 아님", () => {
+test("2.97.1 codexStatus: 한도 판단은 엔진과 같다 — 메모(라벨) 또는 실제 남은 양, 앱의 한도 댓글은 근거 아님", () => {
   const now = Date.parse("2026-12-13T00:45:00Z");
   const label = (until, why = "limit") => ({ name: C.CODEX_LIMIT_LABEL, description: C.codexLimitDesc(until, why) });
   const q = (fh, wk, fhReset = "2026-12-13T05:24:24Z", wkReset = "2026-12-19T04:03:15Z") =>
@@ -55,7 +55,7 @@ test("2.96.1 codexStatus: 한도 판단은 엔진과 같다 — 메모(라벨) �
   assert.equal(C.quotaExhausted({ allowed: true, fiveHour: { pct: 99, resetsAt: null } }, now), false);
 });
 
-test("2.96.1 표시와 실제 검수 길이 같은 답: codexStatus.limited ⇔ 엔진 reviewRoute가 Claude(Opus)로 감", () => {
+test("2.97.1 표시와 실제 검수 길이 같은 답: codexStatus.limited ⇔ 엔진 reviewRoute가 Claude(Opus)로 감", () => {
   const sw = { codex: true, opus: true };
   const label = (until) => ({ name: C.CODEX_LIMIT_LABEL, description: C.codexLimitDesc(until) });
   const until = "2026-12-13T03:00:00.000Z";
@@ -71,7 +71,7 @@ test("2.96.1 표시와 실제 검수 길이 같은 답: codexStatus.limited ⇔ 
   assert.equal(C.reviewRoute(sw, C.codexLimited(C.withRepoLimit({}, C.codexLimitMemo(label(until), after), after), after)), "codex");
 });
 
-test("2.96.1 usageBody: 걸림이면 풀리는 시각, 로그인 없음은 그렇게 적는다", () => {
+test("2.97.1 usageBody: 걸림이면 풀리는 시각, 로그인 없음은 그렇게 적는다", () => {
   const base = { v: 1, updatedAt: "2026-12-13T00:00:00Z", claude: null, claudeCheckedAt: null, claudeError: null };
   assert.match(usageBody({ ...base, codex: { limited: true, limitedUntil: "2026-12-13T03:00:00.000Z", limitWhy: "limit" } }), /한도 소진 — Opus가 대체 검수 중 \(12-13\(일\) 12:00에 풀림\)/);
   assert.match(usageBody({ ...base, codex: { limited: true, limitedUntil: "2026-12-13T03:00:00.000Z", limitWhy: "login" } }), /로그인 없음 — Opus/);
