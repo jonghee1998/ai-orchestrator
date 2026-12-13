@@ -379,3 +379,15 @@ test("R17 screenWarnedStepPr: 엔진 스텝 PR의 실제 경고 제목 줄만 �
   assert.equal(screenWarnedStepPr(step), false);
   assert.equal(screenWarnedStepPr(null), false);
 });
+
+test("전체 점검 기준(12-13): R23은 12항목, 9~12는 실제로 돌린 결과로만 통과, R24 일요일 점검도 9~12를 돈다", () => {
+  const text = fs.readFileSync(new URL("../docs/pm/rules.md", import.meta.url), "utf8");
+  const r23 = text.split("\n").find((l) => l.startsWith("| R23 |")) ?? "";
+  const r24 = text.split("\n").find((l) => l.startsWith("| R24 |")) ?? "";
+  for (const item of ["1 엔진 버전", "2 재발 방지", "3 검수 무시", "4 멈춤", "5 예약", "6 진행 중 계획", "7 더 좋아질 점", "8 근본 해결", "9 실제로 돌려 보기", "10 병목 찾기", "11 모든 코드 돌리기", "12 스위치·화면"]) {
+    assert.ok(r23.includes(item), `R23에 '${item}'`);
+  }
+  assert.match(r23, /9~12는 실제로 돌려 본 결과로만/);
+  assert.match(r23, /다섯 저장소/);
+  assert.match(r24, /9~12번/);
+});
