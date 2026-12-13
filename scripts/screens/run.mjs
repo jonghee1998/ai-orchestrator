@@ -184,7 +184,7 @@ try {
     const cards = await sec.getByTestId("orch-switch-card").count();
     if (cards !== 1) problems.push(`[${who}] 스위치 카드가 1개가 아님 (${cards})`);
     const secText = ((await sec.textContent()) ?? "").replace(/\s+/g, " ");
-    for (const want of ["AI ON/OFF", "등록된 모든 프로젝트에 한 번에 적용", "끄면 새 작업만 막고", "작업 시간대 (한국시간, 비우면 항상)", ...SWITCH_NAMES]) if (!secText.includes(want)) problems.push(`[${who}] 스위치 영역에 '${want}' 이 없음`);
+    for (const want of ["AI ON/OFF", "등록된 모든 프로젝트에 한 번에 적용", "끄면 새로 맡기는 일만 막아요", "다음 단계와 새 계획 쓰기는 다시 켤 때까지 기다려요", "지금: ", "작업 시간대 (한국시간, 비우면 항상)", ...SWITCH_NAMES]) if (!secText.includes(want)) problems.push(`[${who}] 스위치 영역에 '${want}' 이 없음`);
     const sw = sec.getByRole("switch");
     if ((await sw.count()) !== SWITCH_NAMES.length) problems.push(`[${who}] 스위치가 ${SWITCH_NAMES.length}개가 아님 (${await sw.count()}) — 저장소별로 반복되면 안 됨`);
     const FABLE = "Claude Fable (깊은 분석·가설·모델 설계)";
