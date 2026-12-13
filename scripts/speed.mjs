@@ -468,7 +468,7 @@ export async function previousComments(gh, hubRepo) {
 
 const KST_MS = 9 * 3600_000;
 export const kstDay = (ms) => new Date(ms + KST_MS).toISOString().slice(0, 10);
-/** 2.97.0 기록 제목 날짜 = 한국 날짜. range.until은 UTC "YYYY-MM-DDTHH:MM"이라 08시 기록이 전날로 찍혔다(12-13 기록이 "12-12"). */
+/** 2.98.0 기록 제목 날짜 = 한국 날짜. range.until은 UTC "YYYY-MM-DDTHH:MM"이라 08시 기록이 전날로 찍혔다(12-13 기록이 "12-12"). */
 export const speedTitleDay = (untilUtc) => kstDay(Date.parse(`${String(untilUtc).slice(0, 16)}:00Z`));
 
 /** 하루 한 번만: 건강검진은 매일 cron 말고도 keeper가 3시간마다 부른다. KST 08시 전이거나 오늘(KST) 기록이 이미 있으면 건너뜀. */

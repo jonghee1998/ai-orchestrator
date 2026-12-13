@@ -954,12 +954,12 @@ test("2.94.0 허용 명령 한 곳: IMPL_BASH_ALLOWED = 구현 잡 --allowedTool
 
 test("2.94.5 파일 쓰기는 셸 대신 Write·Edit 도구", () => {
   // 2.94.0 뒤 막힌 호출 대부분이 `cat > 파일`처럼 셸에서 파일로 내보낸 것이었다.
-  // 2.97.0: 작업 폴더 안 내보내기는 허용으로 바뀜(사람 결정 12-13) — 안내는 '안만 되고 밖은 거부'
+  // 2.98.0: 작업 폴더 안 내보내기는 허용으로 바뀜(사람 결정 12-13) — 안내는 '안만 되고 밖은 거부'
   for (const w of ["Write·Edit 도구가 기본", "`>`", "`>>`", "`cat <<EOF > 파일`", "작업 폴더(저장소) 안 경로일 때만", "작업 폴더 밖 경로는 거부"]) assert.ok(C.IMPL_SHELL_ONE.includes(w), w);
 });
 
 
-test("2.97.0 작업 폴더 안 파일 쓰기만 허용: 구현 잡은 acceptEdits, 밖 경로·지우기·옮기기·복사는 계속 막힘", () => {
+test("2.98.0 작업 폴더 안 파일 쓰기만 허용: 구현 잡은 acceptEdits, 밖 경로·지우기·옮기기·복사는 계속 막힘", () => {
   const wf = fs.readFileSync(new URL("../../.github/workflows/engine-claude-work.yml", import.meta.url), "utf8");
   const blk = wf.slice(wf.indexOf("- name: Claude\n"), wf.indexOf("- name: Token use (step-impl"));
   assert.ok(blk.includes(`--permission-mode ${C.IMPL_PERMISSION_MODE}`), "구현 잡 권한 모드");

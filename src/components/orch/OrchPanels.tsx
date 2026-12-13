@@ -776,7 +776,7 @@ function WindowEditor({ id, value, disabled, onSave }: { id: string; value: stri
           className={`${FIELD} min-h-11 min-w-0 flex-1 tabular-nums`} />
         <button type="button" disabled={disabled || w.trim() === value} onClick={() => onSave(w.trim())} className={BUTTON}>저장</button>
       </div>
-      {/* 2.97.0: 빈 칸의 회색 예시를 설정된 값으로 오해했다(12-13 화면). 지금 실제로 지켜지는 값을 따로 적는다. */}
+      {/* 2.98.0: 빈 칸의 회색 예시를 설정된 값으로 오해했다(12-13 화면). 지금 실제로 지켜지는 값을 따로 적는다. */}
       <p className="text-xs text-text-muted" data-testid="orch-window-now">{windowNowText(value)}</p>
     </div>
   );

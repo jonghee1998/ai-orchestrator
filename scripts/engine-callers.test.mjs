@@ -229,9 +229,9 @@ test("pull_request_target 없음(2.23.4): 공개 저장소에서 2026-12-02부�
   assert.ok(!usesPrTarget("on:\n  # pull_request_target:\n  push:\n") && !usesPrTarget("    if: github.event_name == 'pull_request_target'\n"));
 });
 
-// 2.97.0 재발 방지(12-13 스위치 점검): engine-orchestrator.yml이 ORCH_CODEX_DEV를 넘기지 않아 '개발 대체 OFF'가 기본 ON으로 읽혔고,
+// 2.98.0 재발 방지(12-13 스위치 점검): engine-orchestrator.yml이 ORCH_CODEX_DEV를 넘기지 않아 '개발 대체 OFF'가 기본 ON으로 읽혔고,
 // 계획 쓰기·수정은 일시정지·시간대 변수를 받지 않았다. 스위치를 읽는 스크립트를 부르는 단계는 readSwitches가 읽는 변수를 모두 받아야 한다.
-test("2.97.0 스위치를 읽는 엔진 단계는 readSwitches가 읽는 ORCH_* 변수를 모두 넘긴다", () => {
+test("2.98.0 스위치를 읽는 엔진 단계는 readSwitches가 읽는 ORCH_* 변수를 모두 넘긴다", () => {
   const core = fs.readFileSync("scripts/orch/core.mjs", "utf8");
   const body = /export function readSwitches[\s\S]*?\n}\n/.exec(core)[0];
   const need = [...new Set([...body.matchAll(/e\.(ORCH_[A-Z_]+)/g)].map((m) => m[1]))];

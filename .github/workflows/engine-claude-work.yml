@@ -190,7 +190,7 @@ jobs:
             --permission-mode acceptEdits
             --disallowedTools "ScheduleWakeup,CronCreate,Bash(rm:*),Bash(rmdir:*),Bash(mv:*),Bash(cp:*)"
         env:
-          # 2.97.0: acceptEdits = 작업 폴더 안 파일 쓰기(>·>>·heredoc·mkdir·touch·sed)만 허용, 밖은 거부. 지우기·옮기기·복사는 금지 목록으로 계속 막음(core.IMPL_PERMISSION_MODE·IMPL_BASH_DENIED)
+          # 2.98.0: acceptEdits = 작업 폴더 안 파일 쓰기(>·>>·heredoc·mkdir·touch·sed)만 허용, 밖은 거부. 지우기·옮기기·복사는 금지 목록으로 계속 막음(core.IMPL_PERMISSION_MODE·IMPL_BASH_DENIED)
           # 2.61.0: 전체 테스트(3~5분)가 Bash 기본 제한 2분에 잘려 백그라운드·대기로 새던 시간을 막음(core.IMPL_TESTS)
           BASH_DEFAULT_TIMEOUT_MS: '600000'
           BASH_MAX_TIMEOUT_MS: '900000'

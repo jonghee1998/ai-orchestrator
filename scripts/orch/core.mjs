@@ -885,7 +885,7 @@ export const IMPL_TESTS = "- 테스트: 작업 중에는 바꾼 코드와 관련
  * 2026-12-11 스텝 PR 10개에서 15건, 거부마다 AI가 한 턴을 버리고 다시 시도했다. 재발 방지: core.test(규칙 문구), tools.test(막힌 모양 기록).
  */
 /**
- * 2.97.0: 구현 잡은 `--permission-mode acceptEdits`로 돈다 — 작업 폴더(저장소) 안 파일로 내보내기(`>`·`>>`·heredoc)·`mkdir`·`touch`·`sed`가
+ * 2.98.0: 구현 잡은 `--permission-mode acceptEdits`로 돈다 — 작업 폴더(저장소) 안 파일로 내보내기(`>`·`>>`·heredoc)·`mkdir`·`touch`·`sed`가
  * 허용되고, 작업 폴더 밖 경로는 여전히 거부된다. 지울·옮길·복사 명령(IMPL_BASH_DENIED)은 금지 목록이 모드보다 앞서서 계속 막힌다.
  * 12-12 24시간 막힌 호출(허브 15·퀀트 26) 대부분이 `cat > 파일`·`printf … > 파일`이었다(사람 결정 12-13 "추천대로").
  */

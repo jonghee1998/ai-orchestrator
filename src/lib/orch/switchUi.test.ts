@@ -121,8 +121,8 @@ test("fable: differsText names Fable(repo); alignSwitches posts fable then codex
   assert.match(alignResultMessage(out).text, /Fable/);
 });
 
-// 2.97.0 재발 방지: 빈 작업 시간대 칸의 회색 예시("08:00-24:00")를 설정된 값으로 읽었다(12-13). 지금 값을 따로 적는다.
-test("2.97.0 windowNowText: 비면 '항상', 값이 있으면 그 시간대", () => {
+// 2.98.0 재발 방지: 빈 작업 시간대 칸의 회색 예시("08:00-24:00")를 설정된 값으로 읽었다(12-13). 지금 값을 따로 적는다.
+test("2.98.0 windowNowText: 비면 '항상', 값이 있으면 그 시간대", () => {
   assert.match(windowNowText(""), /항상/);
   assert.match(windowNowText(" 08:00-24:00 "), /08:00-24:00에만/);
 });

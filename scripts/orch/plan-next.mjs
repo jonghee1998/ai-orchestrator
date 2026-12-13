@@ -30,7 +30,7 @@ const kstDay = (ms) => new Date(ms + 9 * 3600 * 1000).toISOString().slice(0, 10)
  */
 export function gate({ auto, issues, human, mainSha, nowMs = Date.now(), dailyCap = DEFAULT_DAILY_CAP, switches = null }) {
   if (!auto) return { skip: true, reason: "자동 모드 꺼짐" };
-  // 2.97.0: 일시정지·작업 시간대·모델 스위치도 엔진 스텝과 같이 따른다(switches 없으면 예전처럼 자동 모드만).
+  // 2.98.0: 일시정지·작업 시간대·모델 스위치도 엔진 스텝과 같이 따른다(switches 없으면 예전처럼 자동 모드만).
   const w = switches ? writerGate("plan-write", switches, nowMs) : { skip: false, claude: true };
   if (w.skip) return { skip: true, reason: w.reason };
   const real = issues.filter((i) => !i.pull_request);
@@ -292,7 +292,7 @@ async function prepare() {
   const sw = C.readSwitches(env);
   const g = gate({ auto: sw.auto, issues, human, mainSha, dailyCap: Number(env.ORCH_DAILY_PLANS) || DEFAULT_DAILY_CAP, switches: sw });
   if (g.skip) { console.log(`[plan-next] skip: ${g.reason}`); setOutput("skip", "true"); setOutput("reason", g.reason); return; }
-  setOutput("claude", g.claude === false ? "false" : "true");   // 2.97.0: Claude 모델이 모두 꺼지면 Codex만 씀
+  setOutput("claude", g.claude === false ? "false" : "true");   // 2.98.0: Claude 모델이 모두 꺼지면 Codex만 씀
   const repo = env.GITHUB_REPOSITORY;
   fs.writeFileSync(path.join(env.RUNNER_TEMP ?? ".", "plan-next-codex.md"), codexPrompt({ repo }));
   fs.writeFileSync(path.join(env.RUNNER_TEMP ?? ".", "plan-next-parked.json"), JSON.stringify(g.parked ?? []));

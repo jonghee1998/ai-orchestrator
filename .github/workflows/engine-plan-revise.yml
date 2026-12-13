@@ -52,7 +52,7 @@ jobs:
           BOT_PAT: ${{ secrets.BOT_PAT }}
           ISSUE: ${{ inputs.issue }}
           ORCH_AUTO: ${{ vars.ORCH_AUTO }}
-          # 2.97.0: 상황판 스위치 전부(일시정지·작업 시간대·모델·Codex 개발 대체) — writerGate(모델 정책 파일)가 엔진 스텝과 같은 규칙으로 봄
+          # 2.98.0: 상황판 스위치 전부(일시정지·작업 시간대·모델·Codex 개발 대체) — writerGate(모델 정책 파일)가 엔진 스텝과 같은 규칙으로 봄
           ORCH_SONNET: ${{ vars.ORCH_SONNET }}
           ORCH_OPUS: ${{ vars.ORCH_OPUS }}
           ORCH_FABLE: ${{ vars.ORCH_FABLE }}
