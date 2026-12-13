@@ -158,6 +158,8 @@ function fakeGitHub() {
     if (/^\/pulls\/\d+\/(comments|reviews)$/.test(p)) return paged([]);
     if (p.startsWith("/compare/")) {
       const head = decodeURIComponent(p.split("...")[1] ?? "");
+      // 2.100.4: 시험이 정한 최종 PR 커밋 목록(엔진 밖 커밋 확인용)
+      if (db.compareCommits?.[head]) return json(200, { ahead_by: db.compareCommits[head].length, files: db.compareFiles.map((filename) => ({ filename })), commits: db.compareCommits[head] });
       return json(200, { ahead_by: db.refs[head] ? 1 : 0, files: db.compareFiles.map((filename) => ({ filename })),
         commits: db.refs[head] ? [{ commit: { message: "Run #1 step 1: implement\n\n## 변경 요약\n- 복구된 요약" } }] : [] });
     }
@@ -1625,6 +1627,84 @@ test("Codex built + Codex reviewed while Claude limited → provisional; Claude 
   assert.ok(final.merged_at, "merged after Claude re-check");
   assert.equal(state(n).status, "done");
   delete process.env.IMPL;
+});
+
+test("2.100.4 final PR (sandbox #413): a commit pushed to the run branch outside the engine stops the auto-merge -> Claude re-checks the whole final PR -> merged", async () => {
+  const issue = db.newIssue(plan(1));
+  const n = issue.number;
+  await fire("issues", { action: "labeled", label: { name: "orch:go" }, sender: { login: "o" }, issue });
+  db.refs[C.stepBranch(n, 1)] = sha("e");
+  await publish(n, "implement", 1);
+  const pr1 = state(n).pr;
+  ciPass(sha("e"));
+  await codexSays(pr1, sha("e"), "completed", false);
+  let st = state(n);
+  assert.equal(st.status, "finalizing", "nothing foreign yet -> normal auto path");
+  const final = db.issues[st.finalPr];
+  db.issues[pr1].merge_commit_sha = sha("5");
+  const stepCommit = { sha: sha("5"), commit: { committer: { name: "GitHub" }, message: `[run #${n}] Step 1: 스텝1 (#${pr1})` }, parents: [{}] };
+  const syncCommit = { sha: sha("6"), commit: { committer: { name: "orch-bot" }, message: `Merge remote-tracking branch 'origin/main' into ${C.runBranch(n)}` }, parents: [{}, {}] };
+  const human = { sha: sha("7"), commit: { committer: { name: "Someone" }, message: "test: 통합 브랜치에 직접 푸시" }, parents: [{}] };
+  final.head.sha = sha("7");
+  db.compareCommits = { [sha("7")]: [stepCommit, syncCommit, human] };
+  ciPass(sha("7"));
+  const reviews0 = db.reviews.length;
+  await ciDone(final.number);
+  st = state(n);
+  assert.equal(final.merged_at ?? null, null, "CI passed but not merged");
+  assert.equal(st.status, "rechecking");
+  assert.equal(st.foreignCheck, true);
+  assert.deepEqual(st.recheck, [1], "every step is re-checked");
+  assert.equal(db.reviews.length, reviews0 + 1);
+  assert.equal(db.reviews.at(-1).sha, sha("7"), "Claude reviews the head with the foreign commit");
+  assert.ok(db.comments[n].some((c) => /엔진이 만들지 않은\(검수받지 않은\) 커밋 1개\(7777777\)/.test(c.body)), "the issue says why");
+
+  await claudeReviewSays(final.number, sha("7"), "PASS");
+  assert.ok(final.merged_at, "merged after the Claude re-check");
+  assert.equal(db.merges.at(-1).sha, sha("7"));
+  assert.equal(state(n).status, "done");
+  assert.equal(state(n).stepInfo[1].reviewer, "codex", "the step's own review record stays");
+  db.compareCommits = null;
+});
+
+test("2.100.4 final PR: engine-made commits only (step PR merges, main merges, Claude fixes) merge on CI as before", async () => {
+  const issue = db.newIssue(plan(1));
+  const n = issue.number;
+  await fire("issues", { action: "labeled", label: { name: "orch:go" }, sender: { login: "o" }, issue });
+  db.refs[C.stepBranch(n, 1)] = sha("e");
+  await publish(n, "implement", 1);
+  const pr1 = state(n).pr;
+  ciPass(sha("e"));
+  await codexSays(pr1, sha("e"), "completed", false);
+  const final = db.issues[state(n).finalPr];
+  db.issues[pr1].merge_commit_sha = sha("5");
+  final.head.sha = sha("8");
+  db.compareCommits = { [sha("8")]: [
+    { sha: sha("5"), commit: { committer: { name: "GitHub" }, message: `[run #${n}] Step 1: 스텝1 (#${pr1})` }, parents: [{}] },
+    { sha: sha("6"), commit: { committer: { name: "claude[bot]" }, message: `Run #${n} step 1: merge main (resolve conflicts)` }, parents: [{}, {}] },
+  ] };
+  ciPass(sha("8"));
+  await ciDone(final.number);
+  assert.ok(final.merged_at);
+  assert.equal(state(n).status, "done");
+  // a step-looking commit whose PR merge sha does not match is not trusted
+  const issue2 = db.newIssue(plan(1));
+  const n2 = issue2.number;
+  await fire("issues", { action: "labeled", label: { name: "orch:go" }, sender: { login: "o" }, issue: issue2 });
+  db.refs[C.stepBranch(n2, 1)] = sha("f");
+  await publish(n2, "implement", 1);
+  const pr2 = state(n2).pr;
+  ciPass(sha("f"));
+  await codexSays(pr2, sha("f"), "completed", false);
+  const final2 = db.issues[state(n2).finalPr];
+  db.issues[pr2].merge_commit_sha = sha("3");
+  final2.head.sha = sha("4");
+  db.compareCommits = { [sha("4")]: [{ sha: sha("4"), commit: { committer: { name: "GitHub" }, message: `[run #${n2}] Step 1: 스텝1 (#${pr2})` }, parents: [{}] }] };
+  ciPass(sha("4"));
+  await ciDone(final2.number);
+  assert.equal(final2.merged_at ?? null, null);
+  assert.equal(state(n2).status, "rechecking");
+  db.compareCommits = null;
 });
 
 test("2.93.0 final PR: a Codex finding on the final head stops the auto-merge -> one run-wide fix round -> Claude re-check of every step -> merged (Quant #460)", async () => {

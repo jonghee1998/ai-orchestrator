@@ -1618,6 +1618,38 @@ export function finalSyncMarker(r) {
 }
 
 /** Latest final-sync result for this head, written by the Actions bot only. */
+/** 2.100.4: 엔진이 run 브랜치에 직접 커밋할 때 쓰는 이름(final-sync·main 따라잡기·claude-work 수정·충돌 해결). */
+export const ENGINE_COMMITTERS = ["orch-bot", "claude[bot]", "github-actions[bot]"];
+
+/**
+ * 2.100.4: 최종 PR에 엔진이 만들지 않은(검수받지 않은) 커밋. 시험장 #413: '전체 통과' 2초 뒤 통합 브랜치에 들어온 사람 커밋이
+ * CI만 통과하고 검수 없이 main에 반영됐다. 믿는 커밋 = 통과한 스텝 PR의 합치기 커밋(stepShas, PR의 merge_commit_sha로 확인한 것)
+ * + 엔진 이름으로 만든 커밋(main 합치기·수정 커밋 — 수정 커밋은 뒤에 Claude 재검수를 받는다) + 이미 재검수 받은 커밋(reviewed).
+ * 이름은 사람이 흉내 낼 수 있지만, 막으려는 것은 '실수로 들어온 검수 없는 커밋'이다. 잘못 걸리면 재검수 한 번이 더 들 뿐(안전한 쪽).
+ * @returns {string[]} 엔진 밖 커밋 sha
+ */
+export function foreignCommits(commits, { stepShas = [], reviewed = [] } = {}) {
+  const ok = new Set([...stepShas, ...reviewed].filter(Boolean));
+  return (commits ?? [])
+    .filter((c) => !ok.has(c.sha) && !ENGINE_COMMITTERS.includes(String(c.commit?.committer?.name ?? "")))
+    .map((c) => c.sha);
+}
+
+/** 2.100.4: 커밋 sha 짧게(최대 3개 + 나머지 수). */
+export function shortShas(shas) {
+  const list = (shas ?? []).slice(0, 3).map((x) => String(x).slice(0, 7)).join(", ");
+  return (shas ?? []).length > 3 ? `${list} 외 ${shas.length - 3}개` : list;
+}
+
+/** 2.100.4: 스텝 PR 합치기 커밋처럼 보이는 것(제목 "[run #N] Step X: … (#PR)", PR이 통과 기록에 있음) → 그 PR 번호. 아니면 null. */
+export function stepMergePr(commit, n, passedPrs) {
+  const first = String(commit?.commit?.message ?? "").split("\n")[0];
+  const m = first.match(/^\[run #(\d+)\] Step [^:]+: .*\(#(\d+)\)$/);
+  if (!m || Number(m[1]) !== Number(n)) return null;
+  const pr = Number(m[2]);
+  return (passedPrs ?? []).map(Number).includes(pr) ? pr : null;
+}
+
 export function finalSyncResult(comments, head) {
   let found = null;
   for (const c of comments ?? []) {
@@ -1669,7 +1701,11 @@ export function resolveMarkdownAdds(text) {
     if (i >= lines.length || !sawBase || !sawSplit) return null;
     if (base.some((l) => l.trim())) return null;
     hunks++;
-    out.push(...ours, ...theirs);
+    // 2.100.4: 양쪽이 같은 줄로 시작하면(예: 둘 다 새로 만든 문서의 같은 제목 '# 시험 S8d') 그 공통 앞부분은 한 번만 남긴다.
+    // diff3 표시는 공통 줄을 걸러 주지 않아서, 전에는 제목이 두 번 들어갔다(시험장 S8d).
+    let same = 0;
+    while (same < ours.length && same < theirs.length && ours[same] === theirs[same]) same++;
+    out.push(...ours, ...theirs.slice(same));
   }
   return hunks ? out.join("\n") : null;
 }
