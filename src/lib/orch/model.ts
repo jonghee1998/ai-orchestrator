@@ -263,6 +263,9 @@ export interface UsageView {
     error: string | null;
     needsLogin: boolean;
     limited: boolean;
+    /** 2.96.1: 풀리는 시각(엔진과 같은 판단). 있으면 이 시각이 지나는 순간 상황판이 스스로 "정상"으로 돌아온다. */
+    limitedUntil: string | null;
+    limitWhy: "limit" | "login" | null;
     lastReviewAt: string | null;
   };
 }
@@ -276,7 +279,19 @@ const window = (v: unknown): UsageWindow | null => {
 };
 
 /** Parse the usage snapshot marker. Unknown shapes → null fields, never invented numbers. */
-export function parseUsage(body: string | null | undefined): UsageView | null {
+/**
+ * 2.96.1 Codex "한도 걸림" 표시 = 엔진 판단(core.codexLimitUntil)을 적은 스냅샷 + 풀리는 시각.
+ * 스냅샷은 1시간마다 갱신돼 최대 1시간 묵는다 → 풀리는 시각이 지났으면 묵은 "걸림"을 버린다.
+ * 풀리는 시각이 없는 예전 스냅샷(2.96.0 이하)은 적힌 값 그대로.
+ */
+export function codexLimitedNow(limited: boolean, limitedUntil: string | null, nowMs = Date.now()): boolean {
+  if (!limited) return false;
+  if (!limitedUntil) return true;
+  const t = Date.parse(limitedUntil);
+  return !Number.isFinite(t) || t > nowMs;
+}
+
+export function parseUsage(body: string | null | undefined, nowMs = Date.now()): UsageView | null {
   const j = parseJson(USAGE_RE.exec(body ?? "")?.[1]);
   if (!j || j.v !== 1) return null;
   const c = obj(j.claude);
@@ -293,7 +308,9 @@ export function parseUsage(body: string | null | undefined): UsageView | null {
       checkedAt: str(x.quotaCheckedAt),
       error: str(x.quotaError),
       needsLogin: x.needsLogin === true,
-      limited: x.limited === true,
+      limited: codexLimitedNow(x.limited === true, str(x.limitedUntil), nowMs),
+      limitedUntil: str(x.limitedUntil),
+      limitWhy: x.limitWhy === "login" || x.limitWhy === "limit" ? x.limitWhy : null,
       lastReviewAt: str(x.lastReviewAt),
     },
   };
@@ -319,7 +336,7 @@ export function withClaudeLive(u: UsageView | null, live: ClaudeLiveView | null 
   if (live.ok) {
     if (u?.claudeCheckedAt && u.claudeCheckedAt > live.checkedAt) return { usage: u, claudeLive: false };
     const claude = { fiveHour: live.fiveHour, sevenDay: live.sevenDay };
-    const base: UsageView = u ?? { updatedAt: null, claude: null, claudeCheckedAt: null, claudeError: null, codex: { fiveHour: null, weekly: null, checkedAt: null, error: null, needsLogin: false, limited: false, lastReviewAt: null } };
+    const base: UsageView = u ?? { updatedAt: null, claude: null, claudeCheckedAt: null, claudeError: null, codex: { fiveHour: null, weekly: null, checkedAt: null, error: null, needsLogin: false, limited: false, limitedUntil: null, limitWhy: null, lastReviewAt: null } };
     return { usage: { ...base, claude, claudeCheckedAt: live.checkedAt, claudeError: null }, claudeLive: true };
   }
   return { usage: u ? { ...u, claudeError: live.error } : u, claudeLive: false };
@@ -334,13 +351,16 @@ export type CodexLiveView =
  * Codex card = live read when it worked and is newer than the snapshot; otherwise the snapshot unchanged.
  * needsLogin stays the snapshot's: it is the ENGINE (Actions cache) login, which the dashboard login does not fix.
  */
-export function withCodexLive(u: UsageView | null, live: CodexLiveView | null | undefined): { usage: UsageView | null; codexLive: boolean } {
+export function withCodexLive(u: UsageView | null, live: CodexLiveView | null | undefined, nowMs = Date.now()): { usage: UsageView | null; codexLive: boolean } {
   if (!live?.ok) return { usage: u, codexLive: false };
   if (u?.codex.checkedAt && u.codex.checkedAt > live.checkedAt) return { usage: u, codexLive: false };
-  const base: UsageView = u ?? { updatedAt: null, claude: null, claudeCheckedAt: null, claudeError: null, codex: { fiveHour: null, weekly: null, checkedAt: null, error: null, needsLogin: false, limited: false, lastReviewAt: null } };
+  const base: UsageView = u ?? { updatedAt: null, claude: null, claudeCheckedAt: null, claudeError: null, codex: { fiveHour: null, weekly: null, checkedAt: null, error: null, needsLogin: false, limited: false, limitedUntil: null, limitWhy: null, lastReviewAt: null } };
   const exhausted = live.allowed === false || (live.fiveHour?.pct ?? 0) >= 100 || (live.weekly?.pct ?? 0) >= 100;
+  // 2.96.1: 스냅샷의 "걸림"은 풀리는 시각이 지났으면 버린다(엔진이 이미 Codex로 돌아옴). 실시간 조회가 다 썼다고 하면 걸림.
+  const fromSnapshot = codexLimitedNow(base.codex.limited, base.codex.limitedUntil, nowMs);
+  const limited = fromSnapshot || exhausted;
   return {
-    usage: { ...base, codex: { ...base.codex, fiveHour: live.fiveHour, weekly: live.weekly, checkedAt: live.checkedAt, error: null, needsLogin: base.codex.needsLogin, limited: base.codex.limited || exhausted } },
+    usage: { ...base, codex: { ...base.codex, fiveHour: live.fiveHour, weekly: live.weekly, checkedAt: live.checkedAt, error: null, needsLogin: base.codex.needsLogin, limited, limitWhy: limited ? (fromSnapshot ? base.codex.limitWhy : "limit") : null } },
     codexLive: true,
   };
 }

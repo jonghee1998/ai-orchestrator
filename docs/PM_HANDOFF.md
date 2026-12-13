@@ -5,7 +5,8 @@ _마지막 갱신: 2026-12-13 (KST)_
 새 대화를 시작하면 PM(Claude)은 이 파일, 사용자 지침 장부 `docs/pm/rules.md`, 각 프로젝트 저장소의 `docs/PM_HANDOFF.md`를 먼저 읽는다. 사용자가 새 지침(일정·하지 마·방식)을 주면 그 자리에서 장부에 원문으로 한 줄 넣고, 주간 점검은 `docs/pm/weekly-review.md`에 남긴다.
 
 ## 현재 상태
-- 상황판 v2.96.0 (엔진 <!-- gen:engine-version -->2.96.0<!-- /gen:engine-version -->). 최근 반영 내용:
+- 상황판 v2.96.1 (엔진 <!-- gen:engine-version -->2.96.1<!-- /gen:engine-version -->). 최근 반영 내용:
+  - 2.96.1 / 엔진 2.96.1 "Codex 한도 표시 = 엔진 판단": `core.codexLimitUntil({memoLabel, quota})`(한도 메모 `orch:codex-limit` 또는 `exhaustedUntil`(core로 옮김, codex-limits는 다시 내보냄), 늦은 쪽) 하나를 `usage.mjs codexStatus`가 써서 스냅샷에 `limited`·`limitedUntil`·`limitWhy`를 적고, 대시보드 `model.ts codexLimitedNow`가 풀리는 시각이 지난 걸림을 버림(`parseUsage`·`withCodexLive`). `codexFromComments`는 마지막 한도·리뷰 시각만(전엔 앱 한도 댓글을 24시간 믿어 12-13 04:06 댓글이 09:36까지 '한도 소진' 표시). 재발 방지: usage.test·codexLive.test '2.96.1'(표시 ⇔ reviewRoute 같은 답, 풀림 뒤 정상).
   - 2.96.0 / 엔진 2.96.0 "사람 판단 대기 알림": `health.mjs`가 멈춘 지 `WAIT_TELL_H`(3)시간 넘은 계획(`runState` blocked·parked)을 🔴로(주인 멘션, 조용한 시간엔 아침). 멈춘 시각은 `core.blockedMinutes`(blockedAt → 상태 updatedAt → Issue updated_at). 전에는 Issue updated_at 24시간 기준 🟡(멘션 없음). 계기: 지난주 중간값을 끌어올린 퀀트 #361~#410(12-06~11, 4~5일)·ai-teaching #296(8.5시간). 재발 방지: health.test '2.96.0'.
   - 2.95.6 / 엔진 2.95.5 "상태 판정 한 곳": `core.runState(issue)` → none·closed·cancelled·parked·waiting·blocked·running·idle, `C.blocksNextPlan`(plan-next gate·순찰 G2 `R.planOpen(issues, C.blocksNextPlan)`), `C.blocksOtherRuns`(`activeRuns`·순찰 active), `C.isWaitingRun`·`C.hasLabel`·`C.isPlanIssue`(reconcile에서 정의). `health.mjs` 멈춘 계획도 `runState`. Codex 한도 알림은 `C.isCodexLimitNotice`(core·usage). 재발 방지: `plan-state.test`(모양 10가지 세 판정 일치 + core·reconcile 밖에서 isParked/isCancelled/cancelledState/[plan] 제목/상태 라벨 직접 읽기 금지).
   - 2.95.5 "회고 수정 회차 4종": scripts/retro.mjs classify()의 fix_round 정규식이 CI 실패 수정·최종 PR 검수 지적 수정(main.mjs 1922행 로그)도 잡음 → fixModels에 반영. 계기 회고 #612. 재발 방지: retro.test '2.95.5'.

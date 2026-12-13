@@ -364,6 +364,37 @@ export function validLimitUntil(v, nowMs = Date.now()) {
   return Number.isFinite(t) && t > nowMs && t - nowMs <= MAX_LIMIT_MS ? new Date(t).toISOString() : null;
 }
 
+/**
+ * When a used-up Codex limit lifts (2.18.1), from normalizeLimits() output: the latest resetsAt among the windows at
+ * 100 % (or every window when the account says ordinary usage is not allowed). Null when nothing is used up, or the
+ * time is missing, past or more than 8 days ahead.
+ */
+export function exhaustedUntil(limits, nowMs = Date.now()) {
+  if (!limits || typeof limits !== "object") return null;
+  const wins = [limits.fiveHour, limits.weekly, ...(limits.byLimit ?? []).flatMap((b) => [b?.primary, b?.secondary])].filter(Boolean);
+  const reset = (w) => Date.parse(w?.resetsAt ?? "");
+  const future = (ws) => ws.map(reset).filter((t) => Number.isFinite(t) && t > nowMs);
+  // Every used-up window must reset before Codex works again → the latest. Not allowed but no window at 100 %
+  // (which one is unknown) → the earliest reset, so Codex is tried again soon rather than skipped for a week.
+  const full = future(wins.filter((w) => typeof w.pct === "number" && w.pct >= 100));
+  const ts = full.length ? [Math.max(...full)] : limits.allowed === false ? [Math.min(...future(wins), Infinity)].filter(Number.isFinite) : [];
+  if (!ts.length) return null;
+  const t = ts[0];
+  return t - nowMs <= 8 * 24 * 3600 * 1000 ? new Date(t).toISOString() : null;
+}
+
+/**
+ * 2.96.1 한 곳 판단 — 지금 Codex가 한도에 걸렸나. 걸렸으면 풀리는 시각, 아니면 null.
+ * 엔진 검수 길(라벨 메모 → reviewRoute)과 상황판 표시(usage.mjs 스냅샷, 대시보드 model.ts)가 이 답 하나를 쓴다.
+ * 근거는 둘뿐: ① 한도 메모(orch:codex-limit, 아직 안 지난 것) ② 실제 남은 양(다 쓴 창의 리셋이 아직 안 옴). 늦은 쪽.
+ * Codex 앱의 "한도" 댓글은 근거가 아니다 — 전엔 표시만 그 댓글을 24시간 믿어서, 리셋이 지나 엔진은 Codex로
+ * 돌아왔는데도 상황판에 "한도 소진 · Opus 대체 검수"가 몇 시간씩 남았다(12-13 04:06 댓글 → 09:36까지 표시).
+ */
+export function codexLimitUntil({ memoLabel = null, quota = null, nowMs = Date.now() } = {}) {
+  const ts = [codexLimitMemo(memoLabel, nowMs), quota ? exhaustedUntil(quota, nowMs) : null].filter(Boolean);
+  return ts.length ? ts.sort().at(-1) : null;
+}
+
 /** Codex root-cause prompt for a step that failed review twice (read-only; the fixer gets its answer). */
 export function diagnosePrompt(fixPrompt) {
   return [

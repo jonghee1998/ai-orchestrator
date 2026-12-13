@@ -891,7 +891,7 @@ export function OrchUsagePanel() {
         <Card className="space-y-3">
           <div className="flex items-start justify-between gap-2">
             <h3 className={CARD_TITLE}>Codex</h3>
-            {u.codex.limited && <span className="rounded-full bg-warn/10 px-2 py-0.5 text-xs font-medium text-warn">한도 소진 · Opus 대체 검수</span>}
+            {u.codex.limited && <span className="rounded-full bg-warn/10 px-2 py-0.5 text-xs font-medium text-warn" data-testid="codex-limited-badge">{u.codex.limitWhy === "login" ? "로그인 없음" : "한도 소진"} · Opus 대체 검수{u.codex.limitedUntil ? ` · ${formatKstShort(u.codex.limitedUntil, "")} 풀림` : ""}</span>}
           </div>
           {u.codex.fiveHour || u.codex.weekly ? <><Bar label="5시간" w={u.codex.fiveHour} /><Bar label="주간" w={u.codex.weekly} /></> : <p className="text-sm text-text-muted">사용률 확인 불가</p>}
           {canCodexLogin && codexNeedsLiveLogin && <CodexLiveLogin onDone={() => reload({ fresh: true })} />}

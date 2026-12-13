@@ -1,7 +1,8 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { claudeFromStream, codexFromComments, readUsage, usageBody } from "./usage.mjs";
+import { claudeFromStream, codexFromComments, codexStatus, readUsage, usageBody } from "./usage.mjs";
 import { CODEX_BOT } from "./core.mjs";
+import * as C from "./core.mjs";
 
 const EVENT = '{"type":"rate_limit_event","rate_limit_info":{"status":"allowed","resetsAt":1795219200,"rateLimitType":"five_hour","unifiedWindows":{"five_hour":{"utilization":0.11,"resetsAt":1795219200,"status":"allowed"},"seven_day":{"utilization":0.21,"resetsAt":1795705200,"status":"allowed"}}}}';
 
@@ -15,7 +16,7 @@ test("claudeFromStream: last rate_limit_event, fraction → percent, epoch → I
   assert.equal(claudeFromStream('{"type":"rate_limit_event","rate_limit_info":{"status":"allowed"}}').fiveHour, null, "old CLI without windows");
 });
 
-test("codexFromComments: trusted bot only; limited until a newer completed review", () => {
+test("codexFromComments: trusted bot only; only the last limit/review times (no 'limited' guess)", () => {
   const bot = { login: CODEX_BOT.login, id: CODEX_BOT.id };
   const now = Date.parse("2026-11-21T00:00:00Z");
   const c = (user, body, at) => ({ user, body, created_at: at, updated_at: at });
@@ -23,9 +24,52 @@ test("codexFromComments: trusted bot only; limited until a newer completed revie
   const done = (at) => c(bot, '<!-- codex-review-state:v1 {"code_review":{"status":"completed"}} -->', at);
   const fake = c({ login: CODEX_BOT.login, id: 1 }, "usage limits", "2026-11-20T23:00:00Z");
   assert.deepEqual(codexFromComments([done("2026-11-20T10:00:00Z"), limit, fake], now),
-    { limited: true, lastLimitAt: "2026-11-20T17:00:00Z", lastReviewAt: "2026-11-20T10:00:00Z" });
-  assert.equal(codexFromComments([limit, done("2026-11-20T18:00:00Z")], now).limited, false, "review after limit → recovered");
-  assert.equal(codexFromComments([limit], Date.parse("2026-11-22T00:00:00Z")).limited, false, "stale after 24h");
+    { lastLimitAt: "2026-11-20T17:00:00Z", lastReviewAt: "2026-11-20T10:00:00Z" });
+});
+
+// 2.96.1 재발 방지: 12-13 상황판이 Codex 5시간 7%·주간 52%인데 "한도 소진 · Opus 대체 검수"를 띄웠다.
+// 원인: 표시는 Codex 앱의 한도 댓글을 24시간 믿었고(04:06 댓글 → 09:36 리뷰까지), 엔진은 라벨 메모·리셋 시각으로 이미 Codex로 돌아와 있었다.
+test("2.96.1 codexStatus: 한도 판단은 엔진과 같다 — 메모(라벨) 또는 실제 남은 양, 앱의 한도 댓글은 근거 아님", () => {
+  const now = Date.parse("2026-12-13T00:45:00Z");
+  const label = (until, why = "limit") => ({ name: C.CODEX_LIMIT_LABEL, description: C.codexLimitDesc(until, why) });
+  const q = (fh, wk, fhReset = "2026-12-13T05:24:24Z", wkReset = "2026-12-19T04:03:15Z") =>
+    ({ allowed: true, fiveHour: { pct: fh, resetsAt: fhReset }, weekly: { pct: wk, resetsAt: wkReset } });
+  // 12-13 그대로: 메모는 12-12 19:09에 지남, 사용률 7%/52% → 정상
+  assert.deepEqual(codexStatus({ memoLabel: label("2026-12-12T19:09:05Z"), quota: q(7, 52), nowMs: now }), { limited: false, limitedUntil: null, limitWhy: null });
+  // 메모가 아직 안 지남 → 걸림 + 풀리는 시각
+  assert.deepEqual(codexStatus({ memoLabel: label("2026-12-13T03:00:00Z"), quota: q(7, 52), nowMs: now }),
+    { limited: true, limitedUntil: "2026-12-13T03:00:00.000Z", limitWhy: "limit" });
+  // 로그인 없음 메모 → 걸림이지만 이유는 login
+  assert.equal(codexStatus({ memoLabel: label("2026-12-13T01:00:00Z", "login"), nowMs: now }).limitWhy, "login");
+  // 메모 없이 실제로 다 씀(주간 100%, 리셋 아직) → 걸림, 풀리는 시각 = 그 리셋
+  assert.deepEqual(codexStatus({ quota: q(7, 100), nowMs: now }), { limited: true, limitedUntil: "2026-12-19T04:03:15.000Z", limitWhy: "limit" });
+  // 이번 조회 실패로 남은 예전 값이 100%여도 그 리셋이 지났으면 정상(한도가 풀린 뒤 Codex로 돌아옴)
+  assert.equal(codexStatus({ quota: q(100, 52, "2026-12-12T20:00:00Z"), nowMs: now }).limited, false);
+  // 아무 근거 없음 → 정상
+  assert.equal(codexStatus({ nowMs: now }).limited, false);
+});
+
+test("2.96.1 표시와 실제 검수 길이 같은 답: codexStatus.limited ⇔ 엔진 reviewRoute가 Claude(Opus)로 감", () => {
+  const sw = { codex: true, opus: true };
+  const label = (until) => ({ name: C.CODEX_LIMIT_LABEL, description: C.codexLimitDesc(until) });
+  const until = "2026-12-13T03:00:00.000Z";
+  for (const nowMs of [Date.parse("2026-12-13T02:00:00Z"), Date.parse("2026-12-13T03:00:01Z")]) {
+    const memoLabel = label(until);
+    const stL = C.withRepoLimit({}, C.codexLimitMemo(memoLabel, nowMs), nowMs);       // main.mjs evaluatePR와 같은 순서
+    const route = C.reviewRoute(sw, C.codexLimited(stL, nowMs));
+    const shown = codexStatus({ memoLabel, nowMs }).limited;
+    assert.equal(shown, route === "claude", `${new Date(nowMs).toISOString()}: 표시=${shown} 길=${route}`);
+  }
+  // 한도 풀림(시각 지남) 뒤엔 둘 다 Codex로 돌아옴
+  const after = Date.parse("2026-12-13T03:00:01Z");
+  assert.equal(C.reviewRoute(sw, C.codexLimited(C.withRepoLimit({}, C.codexLimitMemo(label(until), after), after), after)), "codex");
+});
+
+test("2.96.1 usageBody: 걸림이면 풀리는 시각, 로그인 없음은 그렇게 적는다", () => {
+  const base = { v: 1, updatedAt: "2026-12-13T00:00:00Z", claude: null, claudeCheckedAt: null, claudeError: null };
+  assert.match(usageBody({ ...base, codex: { limited: true, limitedUntil: "2026-12-13T03:00:00.000Z", limitWhy: "limit" } }), /한도 소진 — Opus가 대체 검수 중 \(12-13\(일\) 12:00에 풀림\)/);
+  assert.match(usageBody({ ...base, codex: { limited: true, limitedUntil: "2026-12-13T03:00:00.000Z", limitWhy: "login" } }), /로그인 없음 — Opus/);
+  assert.match(usageBody({ ...base, codex: { limited: false, limitedUntil: null } }), /상태: 정상/);
 });
 
 test("usageBody/readUsage round-trip with human table", () => {
