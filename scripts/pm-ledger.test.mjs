@@ -155,7 +155,9 @@ test("실제 장부·주간 기록: 지침 준수 섹션마다 판정 줄이 `##
   assert.ok(secs.length >= 1);
   for (const s of secs) {
     const seen = new Set(s.verdicts.map((v) => v.id));
-    const miss = rules.filter((r) => !(r.until && r.until < s.date) && !seen.has(r.id)).map((r) => r.id);
+    // 그 섹션을 쓴 날이나 그 뒤에 받은 지침은 그 섹션에 판정이 없어도 된다(받은 날 당일 섹션은 지침을 받기 전에 썼을 수 있음 — R16과 같은 기준).
+    // 재발 방지(12-13): R22~R24를 장부에 더하자 12-12 섹션에 판정이 없다고 실패했다. 주간 판정은 ruleChecks가 그 주 섹션을 합쳐서 본다.
+    const miss = rules.filter((r) => !(r.until && r.until < s.date) && !(r.date && r.date >= s.date) && !seen.has(r.id)).map((r) => r.id);
     assert.deepEqual(miss, [], `${s.date} ${s.title}: 판정이 읽히지 않는 지침`);
   }
 });
