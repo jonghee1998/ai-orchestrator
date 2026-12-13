@@ -1072,3 +1072,30 @@ test("2.99.0 구현 스스로 검수에 테스트 규칙 대조가 들어 있다
   assert.match(C.IMPL_SELF_REVIEW, /테스트 규칙 대조/);
   assert.match(C.IMPL_SELF_REVIEW, /CLAUDE\.md·AGENTS\.md/);
 });
+
+// 2.100.1 재발 방지(시험장 S1~S4c): 완공 보고서가 pickModel()로 모델을 다시 계산해 Fable OFF→Opus, Codex 대체,
+// Sonnet OFF→Opus, Opus OFF→Sonnet을 모두 틀리게 적었다. 실제 기록(스텝 PR 본문·수정 댓글)에서 읽는다.
+test("2.100.1 usedModelOf: 스텝 PR·수정 댓글의 '구현 모델'을 순서대로, 바뀐 것만", () => {
+  assert.equal(C.usedModelOf("x\n구현 모델: opus (스텝 지정 → Fable OFF라 Opus)\n"), "opus");
+  assert.equal(C.usedModelOf("구현 모델: codex (Claude 사용량 한도로 대체)"), "codex");
+  assert.equal(C.usedModelOf("구현 모델: sonnet (자동(일반 작업))", [{ body: "**수정 1회차 반영** · 구현 모델: sonnet (x)" }, "**수정 2회차 반영** · 구현 모델: opus (검수 2회 실패로 상향)"]), "sonnet → opus");
+  assert.equal(C.usedModelOf("요약만 있음", []), "");
+  assert.equal(C.usedModelOf(undefined), "");
+  // prBody가 쓰는 줄과 같은 형식이어야 한다(형식이 바뀌면 여기서 걸림).
+  const plan = { steps: [{ id: 1, title: "t", done_when: ["a"] }] };
+  assert.equal(C.usedModelOf(C.prBody(5, plan, 1, "s", "", "claude-fable-5-2 (스텝 지정)")), "claude-fable-5-2");
+});
+
+test("2.100.1 finalReport: 자동 모드가 위험·auto_merge:false를 넘어 반영하면 '위험 낮음'이라 적지 않는다", () => {
+  const plan = { goal: "g", steps: [{ id: 1, title: "t", done_when: ["a"] }] };
+  const steps = [{ id: 1, title: "t", pr: 3, summary: "", unmet: [], reviewer: "Codex", retries: 0, model: "opus → sonnet" }];
+  const high = { level: "high", reasons: [{ reason: "DB 구조 변경", detail: "x.sql" }] };
+  const autoHigh = C.finalReport({ n: 1, plan, steps, risk: high, autoMerge: true, auto: true });
+  assert.doesNotMatch(autoHigh, /위험 낮음/);
+  assert.match(autoHigh, /확인 필요 항목이 있지만 자동 모드라/);
+  assert.match(autoHigh, /\| opus → sonnet \|/);
+  const autoOff = C.finalReport({ n: 1, plan: { ...plan, auto_merge: false }, steps, risk: { level: "low", reasons: [] }, autoMerge: true, auto: true });
+  assert.match(autoOff, /auto_merge: false.*자동 모드라/);
+  assert.match(C.finalReport({ n: 1, plan, steps, risk: { level: "low", reasons: [] }, autoMerge: true, auto: true }), /위험 낮음/);
+  assert.match(C.finalReport({ n: 1, plan, steps, risk: { level: "low", reasons: [] }, autoMerge: true }), /위험 낮음/);
+});
