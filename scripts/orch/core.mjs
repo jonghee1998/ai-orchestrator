@@ -510,7 +510,11 @@ export function doneByLabel(issue) {
 export function staleDoneBoard(issue) {
   if (!doneByLabel(issue)) return false;
   const st = readState(issue.body);
-  return !!st && st.status !== "done";
+  if (!st) return false;
+  if (st.status !== "done") return true;
+  // 2.98.4: '완료'인데 진행 칸이 빈 채(재실행이 통과 기록을 비운 #190). 지금 renderBoard는 완료면 모두 체크하니 한 번 맞추면 조용함
+  const board = /<!-- orch-board:start -->([\s\S]*?)<!-- orch-board:end -->/.exec(String(issue.body ?? ""))?.[1] ?? "";
+  return /^- \[ \] /m.test(board);
 }
 
 /** 2.95.5: 차례를 기다리는(orch:wait) run. */

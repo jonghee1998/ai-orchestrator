@@ -1398,8 +1398,10 @@ async function syncDoneBoards() {
     const run = await loadRun(it.number);
     if (!run?.plan || !C.staleDoneBoard(run.issue)) continue;
     const was = C.statusText(run.state?.status);
-    await save(run, { status: "done", step: run.plan.steps.length, reason: null, blockKind: null, held: null },
-      `🧹 순찰(G9): 이 계획은 이미 끝났는데(닫힘·\`orch:done\`) 진행 표시가 '${was}'로 남아 있어 '완료'로 맞췄습니다. 할 일은 없어요.`);
+    const note = run.state?.status === "done"
+      ? "🧹 순찰(G9): 이 계획은 끝났는데 진행 칸이 빈 채로 남아 있어 모두 체크로 맞췄습니다. 할 일은 없어요."
+      : `🧹 순찰(G9): 이 계획은 이미 끝났는데(닫힘·\`orch:done\`) 진행 표시가 '${was}'로 남아 있어 '완료'로 맞췄습니다. 할 일은 없어요.`;
+    await save(run, { status: "done", step: run.plan.steps.length, reason: null, blockKind: null, held: null }, note);
     await setLabels(run.n, [], [C.LABELS.blocked, C.LABELS.run, C.LABELS.wait]);
     log(`patrol G9: #${run.n} board ${was} -> done`);
   }
