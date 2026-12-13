@@ -1276,10 +1276,10 @@ export function filesSummary(files) {
  * 순서대로 모아 바뀐 것만 잇는다(예: "opus → sonnet"). 기록이 없으면 "" (호출 쪽이 계획상 모델로 대신).
  * 예전에는 완공 보고서가 pickModel()로 다시 계산해 스위치·Codex 대체를 무시했다(시험장 S1~S4c 4건 오표기).
  */
-/** 2.100.1: 이 계획(#n)의 구현·검수 잡인지 — 잡 이름(run-name)이 "claude-work #n …" / "claude-review #n …". */
+/** 2.100.2: 이 계획(#n)의 구현·검수 잡인지 — 잡 이름(run-name)이 "claude-work #n …" / "claude-review #n …". */
 export const isRunJob = (title, n) => new RegExp(`^(claude-work|claude-review) #${n} `).test(title ?? "");
 
-/** 2.100.1: 계획 시작 안내의 Step 1 줄 — 실제로 맡긴 AI, 또는 바로 멈춘다는 사실을 적는다. */
+/** 2.100.2: 계획 시작 안내의 Step 1 줄 — 실제로 맡긴 AI, 또는 바로 멈춘다는 사실을 적는다. */
 export function startWhoLine(d) {
   if (d?.hold) return "Step 1 구현은 아래 이유로 잠시 기다립니다.";
   if (d?.limitWait) return "Step 1 구현은 Claude 사용량 한도가 풀리면 시작합니다.";

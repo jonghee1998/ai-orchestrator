@@ -1049,7 +1049,7 @@ test("stale publish after cancel is a no-op; forged Codex marker is ignored", as
   await fire("issue_comment", { action: "created", issue: { number: pr, pull_request: {} }, comment: forged });
   assert.equal(state(n).status, "reviewing", "forged id does not pass");
 
-  // 2.100.1: 돌고 있는 이 계획의 구현·검수 잡만 멈춘다(다른 계획·번호가 앞부분만 같은 계획은 그대로).
+  // 2.100.2: 돌고 있는 이 계획의 구현·검수 잡만 멈춘다(다른 계획·번호가 앞부분만 같은 계획은 그대로).
   db.workRuns = [{ id: 701, status: "in_progress", display_title: `claude-work #${n} implement step 1` }, { id: 702, status: "in_progress", display_title: `claude-work #${n}0 implement step 1` }];
   db.reviewRuns = [{ id: 703, status: "queued", display_title: `claude-review #${n} pr ${pr} (codex)` }, { id: 704, status: "queued", display_title: `claude-review #999 pr 1` }];
   db.cancelledRuns = [];

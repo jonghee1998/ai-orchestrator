@@ -1100,7 +1100,7 @@ test("2.100.1 finalReport: 자동 모드가 위험·auto_merge:false를 넘어 �
   assert.match(C.finalReport({ n: 1, plan, steps, risk: { level: "low", reasons: [] }, autoMerge: true }), /위험 낮음/);
 });
 
-test("2.100.1 startWhoLine: 시작 안내가 실제 맡긴 AI·멈춤을 적는다", () => {
+test("2.100.2 startWhoLine: 시작 안내가 실제 맡긴 AI·멈춤을 적는다", () => {
   assert.equal(C.startWhoLine({ impl: "claude" }), "Step 1 구현을 Claude에게 맡겼습니다.");
   assert.equal(C.startWhoLine({ impl: "codex" }), "Step 1 구현을 Codex에게 맡겼습니다.");
   assert.match(C.startWhoLine({ impl: "claude", hold: "작업 시간대(02:00-03:00, 한국시간) 밖" }), /기다립니다/);
