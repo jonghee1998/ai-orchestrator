@@ -3642,6 +3642,32 @@ test("2.100.10 SC12: 검수 중 사람이 통합 브랜치를 직접 고쳐 스�
   closeOthers();
 });
 
+test("2.100.11 SC12b: 겹친 스텝 PR을 두 이벤트가 같은 순간 판단해도 다시 구현은 한 번 (시험장 #537: 🔀 두 번·구현 작업 두 개)", async () => {
+  closeOthers();
+  await withSwitches({ ORCH_PARALLEL: "1" }, async () => {
+    const issue = db.newIssue(plan(2));
+    const n = issue.number;
+    await go(issue);
+    db.refs[C.stepBranch(n, 1)] = H("d1");
+    await publish(n, "implement", 1);
+    const pr = state(n).pr;
+    ciPass(H("d1"));
+    db.issues[pr].mergeable = false;
+    db.unmergeable = new Set([pr]);
+    const before = db.dispatches.length;
+    try {
+      await Promise.all([codexSays(pr, H("d1"), "completed", false), ciDone(pr), ciDone(pr)]);
+    } finally { db.unmergeable = null; }
+    const redoLines = (db.comments[n] ?? []).filter((c) => /🔀 Step 1 PR/.test(c.body)).length;
+    assert.equal(redoLines, 1, "전에는 🔀 줄이 두 번");
+    assert.equal(db.dispatches.length - before, 1, "전에는 구현 작업이 두 번 맡겨짐");
+    assert.equal(state(n).status, "implementing");
+    assert.equal(state(n).attempt, 2);
+    db.issues[n].state = "closed";
+  });
+  closeOthers();
+});
+
 test("경로 점검(12-13) E10: 검수 중인 스텝 PR이 합쳐지지 않고 닫히면 중단(review)", async () => {
   closeOthers();
   const issue = db.newIssue(plan(1));

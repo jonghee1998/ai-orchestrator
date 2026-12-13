@@ -261,15 +261,25 @@ async function schedule(run0) {
  * (2.100.10, 시험장 SC12 #524 — 전에는 '스텝 PR 합치기 실패 (405): PUT … {json}' 원문으로 바로 멈춤).
  */
 async function redoConflict(run, pr, why) {
-  const st = run.state;
   const by = run.lane != null ? "동시에 진행한 다른 스텝" : "그사이 들어온 다른 변경(사람이 직접 고친 것 등)";
-  if ((st.conflictRedo ?? 0) >= 1) {
-    return block(run, `Step ${st.step} PR #${pr.number}이 통합 브랜치의 ${by}과 겹쳐 합칠 수 없습니다 (${why}, 다시 구현한 뒤에도). 겹치는 파일을 정리하고 orch:go를 다시 붙여 주세요.`, pr.html_url, "work");
+  // 2.100.11: 두 이벤트(검수 결과·CI 등)가 같은 겹친 PR을 동시에 평가하면 다시 구현이 두 번 돌았다(시험장 #537: 🔀 두 번, 구현 작업 두 개).
+  // 잠금 안에서 다시 읽어 아직 이 PR을 들고 있을 때만 한 번 차지한다.
+  const claim = await withRunLock(run.n, async () => {
+    const fresh = await loadShared(run.n).catch(() => null);
+    const view = fresh && run.lane != null ? stepView(fresh, run.lane) : fresh;
+    const st = view?.state ?? run.state;
+    if (view?.state && (st.pr !== pr.number || st.status === "blocked" || (st.attempt ?? 1) !== (run.state.attempt ?? 1))) return null;
+    if ((st.conflictRedo ?? 0) >= 1) return { block: st };
+    const attempt = (st.attempt ?? 1) + 1;
+    // 먼저 저장해 이 PR을 놓게 한다(닫힘 이벤트가 먼저 돌면 '합쳐지지 않고 닫힘'으로 중단하지 않게).
+    await save(run, { ...newLane(attempt), conflictRedo: 1 },
+      `🔀 Step ${st.step} PR #${pr.number}이 통합 브랜치의 ${by}과 겹칩니다 (${why}) → 통합 브랜치 최신에서 다시 구현합니다 (시도 ${attempt}).`);
+    return { redo: true };
+  });
+  if (!claim) return log(`Step PR #${pr.number} conflict already handled by another job`);
+  if (claim.block) {
+    return block(run, `Step ${claim.block.step} PR #${pr.number}이 통합 브랜치의 ${by}과 겹쳐 합칠 수 없습니다 (${why}, 다시 구현한 뒤에도). 겹치는 파일을 정리하고 orch:go를 다시 붙여 주세요.`, pr.html_url, "work");
   }
-  const attempt = (st.attempt ?? 1) + 1;
-  // 먼저 저장해 이 PR을 놓게 한다(닫힘 이벤트가 먼저 돌면 '합쳐지지 않고 닫힘'으로 중단하지 않게).
-  await save(run, { ...newLane(attempt), conflictRedo: 1 },
-    `🔀 Step ${st.step} PR #${pr.number}이 통합 브랜치의 ${by}과 겹칩니다 (${why}) → 통합 브랜치 최신에서 다시 구현합니다 (시도 ${attempt}).`);
   await gh().post(`/issues/${pr.number}/comments`, { body: `${C.LOG_MARK}\n통합 브랜치에 ${by}이 먼저 들어와 이 PR과 겹칩니다. 통합 브랜치 최신에서 이 스텝을 다시 구현하므로 닫습니다.` }).catch(() => {});
   await gh().patch(`/pulls/${pr.number}`, { state: "closed" }).catch((e) => log(`close PR #${pr.number} failed: ${e.message}`));
   await dispatchWork(run, "implement");
