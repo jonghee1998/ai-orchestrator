@@ -867,6 +867,8 @@ async function evaluatePR(prNumber, { reviewRunFailed = false, reviewRunAt = nul
     }
     if (cr.result === "error") {
       if (await retryClaudeReview(run, pr, "step")) return { run, pr, codex, fallback: true };
+      // 2.99.0: 두 번 다 끝나기 전에 멈췄으면 멈추지 않고 전처럼 수정 라운드(구현이 더 작게·명확하게 다시 냄).
+      if (C.unfinishedError(cr)) return onFail(run, pr, "Claude 대체 검수가 두 번 연속 끝나기 전에 멈춤");
       return block(run, "Claude 대체 검수가 판정을 내지 못했습니다.", cr.url ?? pr.html_url, "review");
     }
     review = cr;
@@ -1070,7 +1072,8 @@ async function evaluateRecheck(run, pr, { reviewRunFailed = false, reviewRunAt =
   }
   if (cr.result === "error") {
     if (await retryClaudeReview(run, pr, "recheck")) return;
-    return block(run, "Claude 재검수가 판정을 내지 못했습니다.", cr.url ?? pr.html_url, "review");
+    if (!C.unfinishedError(cr)) return block(run, "Claude 재검수가 판정을 내지 못했습니다.", cr.url ?? pr.html_url, "review");
+    // 2.99.0: 두 번 다 끝나기 전에 멈춤 → 아래 FAIL과 같이 수정 라운드.
   }
   if (cr.result === "pass") {
     const info = { ...(st.stepInfo ?? {}) };
@@ -2025,6 +2028,8 @@ async function reviewPublish() {
   try {
     parsed = ran ? C.parseReviewFile(fs.readFileSync(".orch/REVIEW.json", "utf8")) : null;
   } catch { parsed = null; }
+  // 2.99.0: 임시 판정이 그대로면 끝나기 전에 멈춘 것 — FAIL이 아니라 판정 없음(ERROR)으로 올린다(같은 커밋 재검수).
+  if (C.unfinishedReview(parsed)) parsed = { verdict: "ERROR", summary: C.REVIEW_UNFINISHED_ERROR, findings: [] };
   const verdict = parsed?.verdict ?? "ERROR";
   const why = reviewer === "codex" ? `Codex: ${C.oneLine(env.CODEX_NOTE || (env.CODEX_OK === "true" ? "결과 형식 오류" : "실행 실패"), 200)}` : `Claude 실행 결과: ${env.CLAUDE_OUTCOME}`;
   const summary = parsed?.summary ?? `검수 결과 파일이 없거나 형식이 잘못되었습니다 (${why}).`;

@@ -1023,3 +1023,52 @@ test("renderBoard: 완료면 모든 스텝 체크, 통과 기록이 있으면 PR
   const cancelled = C.renderBoard(plan, { status: "cancelled", step: 1 });
   assert.match(cancelled, /- \[ \] Step 1\. a$/m, "취소는 끝났어도 통과한 게 아니라 빈 칸");
 });
+
+test("2.99.0 검수 FAIL이면 CI를 기다리지 않고 바로 수정 (병목 8)", () => {
+  const pend = { result: "pending", failed: [] };
+  const none = { result: "none", failed: [] };
+  for (const ci of [pend, none]) {
+    const d = C.decide({ result: "fail", source: "claude" }, ci);
+    assert.equal(d.action, "fail", `ci=${ci.result}`);
+    assert.match(d.reason, /CI 결과를 기다리지 않고/);
+  }
+  assert.match(C.decide({ result: "fail", direct: true }, pend).reason, /^Codex 검수 FAIL/);
+  // PASS는 여전히 CI를 기다린다(합치기 전에 CI 통과가 필요).
+  assert.equal(C.decide({ result: "pass" }, pend).action, "wait");
+  assert.equal(C.decide({ result: "pass" }, none).action, "wait");
+});
+
+test("2.99.0 검수가 끝나기 전에 멈춘 임시 판정은 FAIL이 아니라 ERROR (병목 14)", () => {
+  // 검수 지시문의 임시 판정을 그대로 파싱하면 '끝나기 전 멈춤'으로 알아본다.
+  const placeholder = C.parseReviewFile(JSON.stringify({ verdict: "FAIL", summary: C.REVIEW_UNFINISHED, findings: [{ path: ".", body: "검수가 끝나기 전에 멈췄다" }] }));
+  assert.ok(placeholder, "임시 판정도 형식은 맞다");
+  assert.equal(C.unfinishedReview(placeholder), true);
+  assert.equal(C.unfinishedReview({ verdict: "FAIL", summary: "실제 지적", findings: [{ path: "a", body: "b" }] }), false);
+  assert.equal(C.unfinishedReview({ verdict: "PASS", summary: C.REVIEW_UNFINISHED, findings: [] }), false);
+  // 판정 표시로 올라간 ERROR를 다시 읽으면 unfinishedError가 알아본다.
+  const body = C.claudeReviewComment({ sha: "a".repeat(40), verdict: "ERROR", summary: C.REVIEW_UNFINISHED_ERROR, findings: [], runUrl: "u" });
+  const v = C.claudeReviewVerdict([{ user: { login: "github-actions[bot]", id: 41898282, type: "Bot" }, body, created_at: "2026-12-13T00:00:00Z" }], "a".repeat(40));
+  assert.equal(v.result, "error");
+  assert.equal(C.unfinishedError(v), true);
+  assert.equal(C.unfinishedError({ result: "error", summary: "검수 결과 파일이 없거나" }), false);
+  // 지시문 속 임시 판정 문구와 상수가 어긋나지 않는다(문구만 바뀌면 알아보지 못함).
+  const src = fs.readFileSync(new URL("./core.mjs", import.meta.url), "utf8");
+  assert.match(src, /"summary":"\$\{REVIEW_UNFINISHED\}"/);
+});
+
+test("2.99.0 수정 회차 검수는 좁게: 지난 지적이 있을 때만 FAIL 사유 넷으로 제한 (병목 3)", () => {
+  const plan = { goal: "g", steps: [{ id: 1, title: "t", task: "k", done_when: ["d"], stop_if: [] }] };
+  const first = C.reviewPrompt(plan, 1, "main");
+  assert.ok(!first.includes(C.REVIEW_CONVERGE), "첫 검수는 넓게");
+  for (const reviewer of ["claude", "codex"]) {
+    const again = C.reviewPrompt(plan, 1, "main", { reviewer, previous: [{ sha: "abc1234", path: "a.mjs", line: 3, body: "x" }] });
+    assert.ok(again.includes(C.REVIEW_CONVERGE), `${reviewer} 수정 회차`);
+    assert.ok(again.indexOf(C.REVIEW_MEMORY) < again.indexOf(C.REVIEW_CONVERGE), "지난 지적 확인 다음에");
+  }
+  assert.match(C.REVIEW_CONVERGE, /참고:/);
+});
+
+test("2.99.0 구현 스스로 검수에 테스트 규칙 대조가 들어 있다 (병목 15)", () => {
+  assert.match(C.IMPL_SELF_REVIEW, /테스트 규칙 대조/);
+  assert.match(C.IMPL_SELF_REVIEW, /CLAUDE\.md·AGENTS\.md/);
+});

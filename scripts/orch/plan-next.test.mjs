@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import * as C from "./core.mjs";
-import { retryAt, gate, parkedSection, parseNextPlan, humanBody, openTodos, humanSection, parseHumanDone, todoKey, BOT_TODO_RE, readNextState, codexPrompt, claudePrompt, PLAN_MARK, DEFAULT_DAILY_CAP, TITLE_MAX, shortTitle, openPrInfo, openPrSection, OPEN_PR_MAX, MINOR_ONLY_NONE, MINOR_REST_H, MINOR_RULE } from "./plan-next.mjs";
+import { retryAt, failCoolMin, gate, parkedSection, parseNextPlan, humanBody, openTodos, humanSection, parseHumanDone, todoKey, BOT_TODO_RE, readNextState, codexPrompt, claudePrompt, PLAN_MARK, DEFAULT_DAILY_CAP, TITLE_MAX, shortTitle, openPrInfo, openPrSection, OPEN_PR_MAX, MINOR_ONLY_NONE, MINOR_REST_H, MINOR_RULE } from "./plan-next.mjs";
 
 const NOW = Date.parse("2026-11-25T03:00:00Z");   // 12:00 KST
 const iss = (n, o = {}) => ({ number: n, state: "open", title: "x", labels: [], body: "", created_at: "2026-11-20T00:00:00Z", ...o });
@@ -40,8 +40,16 @@ test("gate: after 'nothing to do' wait for main to change; after a failure wait 
   const human = (st) => ({ body: `## 사람 할 일\n\n<!-- orch-next:v1 ${JSON.stringify(st)} -->` });
   assert.match(gate({ ...base, human: human({ none: true, mainSha: "a" }) }).reason, /main 이 바뀌지 않음/);
   assert.equal(gate({ ...base, human: human({ none: true, mainSha: "b" }) }).skip, false);
-  assert.match(gate({ ...base, human: human({ none: false, mainSha: "a", failAt: "2026-11-25T02:30:00Z" }) }).reason, /1시간/);
-  assert.equal(gate({ ...base, human: human({ none: false, mainSha: "a", failAt: "2026-11-25T01:30:00Z" }) }).skip, false);
+  // 2.99.0: 첫 실패는 10분, 연속 실패부터 60분 쉰다(병목 12).
+  assert.match(gate({ ...base, human: human({ none: false, mainSha: "a", failAt: "2026-11-25T02:30:00Z", failCount: 2 }) }).reason, /60분/);
+  assert.equal(gate({ ...base, human: human({ none: false, mainSha: "a", failAt: "2026-11-25T01:30:00Z", failCount: 2 }) }).skip, false);
+  assert.equal(gate({ ...base, human: human({ none: false, mainSha: "a", failAt: "2026-11-25T02:30:00Z" }) }).skip, false, "첫 실패 30분 뒤면 다시 씀");
+  assert.match(gate({ ...base, human: human({ none: false, mainSha: "a", failAt: new Date(NOW - 5 * 60000).toISOString() }) }).reason, /10분/);
+  assert.equal(failCoolMin(undefined), 10);
+  assert.equal(failCoolMin(1), 10);
+  assert.equal(failCoolMin(3), 60);
+  assert.equal(retryAt("2026-11-25T00:00:00Z"), "2026-11-25T00:11:00.000Z");
+  assert.equal(retryAt("2026-11-25T00:00:00Z", 2), "2026-11-25T01:01:00.000Z");
 });
 
 test("parseNextPlan: '[plan] …' title line + body with a valid plan block", () => {
@@ -112,12 +120,17 @@ test("workflows: codex exec uses only flags the current CLI accepts (--full-auto
   }
 });
 
-test("retryAt: wake-up after the 1h cool-down, and the gate lets it through then", () => {
+test("retryAt: wake-up after the cool-down (10분 첫 실패 / 1시간 연속), and the gate lets it through then", () => {
   const fail = "2026-11-24T20:41:35.000Z";
-  assert.equal(retryAt(fail), "2026-11-24T21:42:35.000Z");
-  const st = { none: false, at: fail, mainSha: "a", failAt: fail };
-  const g = gate({ auto: true, issues: [], human: { body: humanBody("", { todos: [], state: st }) }, mainSha: "a", dailyCap: 8, nowMs: Date.parse(retryAt(fail)) });
-  assert.equal(g.skip, false, g.reason);
+  assert.equal(retryAt(fail), "2026-11-24T20:52:35.000Z");
+  for (const failCount of [1, 2]) {
+    const st = { none: false, at: fail, mainSha: "a", failAt: fail, failCount };
+    const human = { body: humanBody("", { todos: [], state: st }) };
+    const g = gate({ auto: true, issues: [], human, mainSha: "a", dailyCap: 8, nowMs: Date.parse(retryAt(fail, failCount)) });
+    assert.equal(g.skip, false, g.reason);
+    const early = gate({ auto: true, issues: [], human, mainSha: "a", dailyCap: 8, nowMs: Date.parse(retryAt(fail, failCount)) - 2 * 60000 });
+    assert.equal(early.skip, true, `failCount=${failCount}: 쉬는 시간 안에는 다시 쓰지 않음`);
+  }
 });
 
 test("parseNextPlan: a quoted JSON sample before the plan block does not hide the plan", () => {
