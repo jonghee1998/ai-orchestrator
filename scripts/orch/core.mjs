@@ -1271,8 +1271,25 @@ export function filesSummary(files) {
  * how it was checked, what to watch out for, what was not verified.
  * @param steps [{id, title, pr, summary, unmet, reviewer, retries}]
  */
-export function finalReport({ n, plan, steps, risk, autoMerge }) {
-  const verdict = autoMerge
+/**
+ * 2.100.1: 스텝을 실제로 만든 모델. 스텝 PR 본문 "구현 모델: X (…)"와 수정·충돌 해결 댓글 "· 구현 모델: X"에서
+ * 순서대로 모아 바뀐 것만 잇는다(예: "opus → sonnet"). 기록이 없으면 "" (호출 쪽이 계획상 모델로 대신).
+ * 예전에는 완공 보고서가 pickModel()로 다시 계산해 스위치·Codex 대체를 무시했다(시험장 S1~S4c 4건 오표기).
+ */
+export function usedModelOf(prBody, comments = []) {
+  const out = [];
+  for (const t of [prBody ?? "", ...comments.map((c) => (typeof c === "string" ? c : c?.body ?? ""))]) {
+    for (const m of t.matchAll(/구현 모델:\s*([^\s(·,]+)/g)) if (out[out.length - 1] !== m[1]) out.push(m[1]);
+  }
+  return out.join(" → ");
+}
+
+export function finalReport({ n, plan, steps, risk, autoMerge, auto = false }) {
+  // 2.100.1: 자동 모드가 위험·auto_merge:false를 넘어 자동 반영할 때 "위험 낮음"이라 적지 않는다.
+  const overridden = autoMerge && auto && (risk.level !== "low" || plan.auto_merge === false);
+  const verdict = overridden
+    ? `🟠 **${risk.level !== "low" ? "확인 필요 항목이 있지만" : "계획에서 자동 반영을 꺼 두었지만(`auto_merge: false`)"} 자동 모드라 최종 CI 통과 시 main에 자동 반영됩니다.** 아래 '주의할 점'을 확인해 주세요.`
+    : autoMerge
     ? "🟢 **위험 낮음 → 최종 CI 통과 시 main에 자동 반영됩니다.** 확인할 필요는 없지만, 아래 '확인 방법'으로 써볼 수 있습니다."
     : risk.level === "high"
       ? "🟡 **확인 필요 → 아래 '주의할 점'을 보고 반영 여부를 결정해 주세요 (PR의 Merge 버튼).**"

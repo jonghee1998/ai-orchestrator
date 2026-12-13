@@ -1004,7 +1004,9 @@ async function openFinal(run) {
       summary = C.filesSummary(prFiles);
     }
     const info = st.stepInfo?.[s.id] ?? {};
-    const usedModel = C.pickModel(plan, s.id, info.retries ?? 0).model;
+    // 2.100.1: 다시 계산하지 않고 실제 기록(스텝 PR 본문·수정 댓글)에서 읽는다 — 스위치·Codex 대체가 반영된 값.
+    const prComments = prNum ? await gh().all(`/issues/${prNum}/comments`).catch(() => []) : [];
+    const usedModel = C.usedModelOf(prObj?.body, prComments) || C.pickModel(plan, s.id, info.retries ?? 0).model;
     steps.push({ id: s.id, title: s.title, pr: prNum, summary, unmet, model: usedModel, ecc: C.eccCell(prObj?.body), reviewer: reviewerCell(info), retries: info.retries ?? 0 });
   }
 
@@ -1012,7 +1014,7 @@ async function openFinal(run) {
     title: `[orch] ${plan.goal}`,
     head: branch,
     base: "main",
-    body: C.finalReport({ n: run.n, plan, steps, risk, autoMerge }),
+    body: C.finalReport({ n: run.n, plan, steps, risk, autoMerge, auto }),
   });
 
   const recheck = plan.steps.filter((s) => st.stepInfo?.[s.id]?.provisional).map((s) => s.id);
