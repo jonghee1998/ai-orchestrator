@@ -84,10 +84,33 @@ async function loadRun(n, c = gh()) {
   };
 }
 
+/** 2.100.5: 취소된 run을 저장하려다 멈춤 — 이벤트 처리는 여기서 끝낸다(로그만). */
+class CancelledRace extends Error {
+  constructor(n) { super(`run #${n} was cancelled meanwhile; dropping this event`); this.name = "CancelledRace"; }
+}
+
+/** 2.100.5: 이 run 갈래에서 열린 PR(스텝·최종)을 모두 닫는다. 저장된 상태가 아니라 지금 열린 PR 목록을 본다. */
+async function closeRunPrs(n) {
+  const open = await ro().all(`/pulls?state=open&per_page=100`).catch((e) => { log(`list open PRs for #${n} failed: ${e.message}`); return []; });
+  for (const pr of open.filter((p) => p.user?.login === OWNER && C.isRunBranch(p.head?.ref, n))) {
+    await gh().patch(`/pulls/${pr.number}`, { state: "closed" }).catch((e) => log(`close PR #${pr.number} for #${n} failed: ${e.message}`));
+    log(`closed PR #${pr.number} of cancelled run #${n}`);
+  }
+}
+
 async function save(run, patch, logLine) {
   let state;
   if (run.lane != null || isLaneRun(run.state)) state = await saveShared(run, patch);
   else {
+    // 2.100.5: 취소는 다른 이벤트 줄에서 올 수 있다 — 취소 전에 읽은 상태로 덮어쓰지 않고, 그새 연 PR도 닫는다.
+    if (run.state && patch?.status !== "cancelled" && run.state.status !== "cancelled") {
+      const live = await gh().get(`/issues/${run.n}`).catch(() => null);
+      const fresh = live ? C.readState(live.body) : null;
+      if (C.cancelledUnderneath(run.state, fresh, patch)) {
+        await closeRunPrs(run.n);
+        throw new CancelledRace(run.n);
+      }
+    }
     state = { ...(run.state ?? { v: 1 }), ...patch, v: 1, updatedAt: now() };
     const body = C.composeBody(run.issue.body, run.plan, state);
     await gh().patch(`/issues/${run.n}`, { body });
@@ -717,6 +740,7 @@ async function cancel(run, sender, why) {
     if (pr?.state === "open") await gh().patch(`/pulls/${pr.number}`, { state: "closed" });
   }
   await save(run, { status: "cancelled", reason: why }, `🚫 취소: ${why}`);
+  await closeRunPrs(run.n);   // 2.100.5: 저장된 PR 번호만 닫으면 그새 열린 최종 PR이 남았다(시험장 #474 → #476)
   await stopRunJobs(run.n);
   // 2.23.5: 재개 차례를 기다리던(orch:wait) 멈춘 run도 대기열에서 뺀다.
   // 2.95.3: 멈춘(orch:blocked) run을 취소해도 blocked 라벨이 남아 자동 계획(plan-next)이 '중단된 run 이 있음'으로 영영 멈췄다(허브 #616).
@@ -2142,6 +2166,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
     process.exit(2);
   }
   commands[cmd]().catch(async (e) => {
+    if (e?.name === "CancelledRace") return log(e.message);   // 2.100.5: 그새 취소된 run — 정상 종료
     console.error(e);
     process.exit(1);
   });

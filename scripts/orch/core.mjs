@@ -29,6 +29,20 @@ export const DEFAULT_MAX_RETRIES = 3;
 export const runBranch = (n) => `orch/run-${n}`;
 export const stepBranch = (n, step, attempt = 1) =>
   `orch/run-${n}-step-${step}${attempt > 1 ? `-a${attempt}` : ""}`;
+/** 2.100.5: 이 run의 갈래(통합 브랜치 orch/run-N 또는 스텝 갈래 orch/run-N-step-…)인가 — 취소 때 열린 PR을 빠짐없이 닫으려고. */
+export const isRunBranch = (ref, n) => ref === runBranch(n) || String(ref ?? "").startsWith(`${runBranch(n)}-step-`);
+
+/**
+ * 2.100.5: 취소 경합 — 다른 이벤트 줄(PR 줄)이 취소 전에 읽은 상태로 저장하려 하면 막는다.
+ * 지금 Issue 상태가 취소(cancelled)인데, 저장하려는 쪽은 취소 전 상태에서 출발했고 취소로 바꾸는 저장도 아니면 true.
+ * 취소된 run을 orch:go로 다시 시작할 때는 출발 상태가 이미 취소라 막지 않는다.
+ * (시험장 #474 12-13: 취소 라벨과 검수 통과가 몇 초 사이로 겹쳐 취소 뒤에 최종 PR #476이 열린 채 남음.)
+ */
+export function cancelledUnderneath(loaded, fresh, patch) {
+  if (patch?.status === "cancelled") return false;
+  if (loaded?.status === "cancelled") return false;
+  return fresh?.status === "cancelled";
+}
 
 // ---------------------------------------------------------------- plan
 

@@ -1143,3 +1143,18 @@ test("2.100.2 startWhoLine: 시작 안내가 실제 맡긴 AI·멈춤을 적는�
   assert.doesNotMatch(src, /Step 1 구현을 Claude에게 맡겼습니다/);
   assert.match(src, /C\.startWhoLine\(first\)/);
 });
+
+test("2.100.5 취소 경합 판정: isRunBranch·cancelledUnderneath", () => {
+  assert.equal(C.isRunBranch("orch/run-47", 47), true);
+  assert.equal(C.isRunBranch("orch/run-47-step-1", 47), true);
+  assert.equal(C.isRunBranch("orch/run-47-step-2-a2", 47), true);
+  assert.equal(C.isRunBranch("orch/run-470", 47), false, "번호 앞부분만 같은 다른 계획");
+  assert.equal(C.isRunBranch("orch/run-470-step-1", 47), false);
+  assert.equal(C.isRunBranch(undefined, 47), false);
+  const rv = { status: "reviewing" }, cx = { status: "cancelled" };
+  assert.equal(C.cancelledUnderneath(rv, cx, { status: "finalizing" }), true, "취소 전 상태로 덮어쓰기 막음");
+  assert.equal(C.cancelledUnderneath(rv, cx, { status: "cancelled" }), false, "취소 저장은 그대로");
+  assert.equal(C.cancelledUnderneath(cx, cx, { status: "implementing" }), false, "취소된 계획 다시 시작은 허용");
+  assert.equal(C.cancelledUnderneath(rv, rv, { status: "fixing" }), false);
+  assert.equal(C.cancelledUnderneath(rv, null, {}), false);
+});
