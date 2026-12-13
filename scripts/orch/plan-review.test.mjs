@@ -102,3 +102,11 @@ test("2.72.0 감사는 이미 된 일을 다시 만드는 계획을 high로 지�
   assert.match(p, /patchnotes\.ts/);
   assert.match(p, /high로 지적/);
 });
+
+test("2.100.3 decide: 한 번 시작했던 계획(취소 등)·닫힌 계획은 감사하지 않는다", () => {
+  const ran = (status) => issue({ body: body() + `\n\n<!-- orch-state:v1 ${JSON.stringify({ v: 1, status })} -->` });
+  for (const st of ["cancelled", "done", "blocked", "implementing"]) assert.match(decide({ issue: ran(st), comments: [], env: {}, hasCodexKey: true }).reason, new RegExp(`이미 시작했던 계획 \\(상태: ${st}\\)`));
+  assert.match(decide({ issue: issue({ state: "closed" }), comments: [], env: {}, hasCodexKey: true }).reason, /닫힌 계획/);
+  // 본문에 표식 글자만 언급한 새 계획은 그대로 감사한다.
+  assert.equal(decide({ issue: issue({ body: body() + "\n<!-- orch-state:v1 --> 마커 설명" }), comments: [], env: {}, hasCodexKey: true }).skip, false);
+});
