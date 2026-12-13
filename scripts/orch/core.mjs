@@ -7,6 +7,7 @@
 // - Verdict = trusted Codex review-state on the exact PR head SHA + CI check runs.
 
 import { TIMERS, parkedSince, minutesSince, cancelledState, isPlanIssue } from "./reconcile.mjs";
+import { withTestSwitches } from "./test-switches.mjs";
 export { isPlanIssue };
 
 export const CODEX_BOT = Object.freeze({ login: "chatgpt-codex-connector[bot]", id: 199175422, type: "Bot" });
@@ -28,6 +29,35 @@ export const DEFAULT_MAX_RETRIES = 3;
 export const runBranch = (n) => `orch/run-${n}`;
 export const stepBranch = (n, step, attempt = 1) =>
   `orch/run-${n}-step-${step}${attempt > 1 ? `-a${attempt}` : ""}`;
+/** 2.100.5: 이 run의 갈래(통합 브랜치 orch/run-N 또는 스텝 갈래 orch/run-N-step-…)인가 — 취소 때 열린 PR을 빠짐없이 닫으려고. */
+export { HUMAN_BLOCK_KINDS } from "./reconcile.mjs";
+/** 2.100.6: 통합 브랜치가 없을 때 — 합쳐진 스텝이 없으면 null(main에서 다시 만들면 됨), 있으면 사람이 볼 중단 이유. */
+export function missingRunBranch(rb, mergedSteps) {
+  if (!mergedSteps) return null;
+  return `통합 브랜치 \`${rb}\`가 지워져 이미 합친 스텝 ${mergedSteps}개의 결과를 이어받을 수 없습니다. GitHub에서 브랜치를 되살린(Restore branch) 뒤 orch:go를 다시 붙이거나, 계획을 취소(orch:cancel)해 주세요.`;
+}
+/**
+ * 2.100.9: 진행 중인 run의 계획 JSON이 깨졌나(사람이 진행 중에 계획을 고치다 형식이 틀림). 깨졌으면 멈춤 이유, 아니면 null.
+ * 전에는 모든 이벤트·순찰이 '계획 없음'을 보고 조용히 건너뛰어, 아무 알림 없이 영영 멈췄다(시험장 SC9 #510).
+ * 이미 멈춤·취소·완료면 null(두 번 알리지 않음).
+ */
+export function brokenPlanReason(state, plan, error) {
+  if (plan || !state || ["blocked", "cancelled", "done"].includes(state.status)) return null;
+  return `계획 JSON을 읽을 수 없어 진행을 멈췄습니다 (${oneLine(error, 200)}). Issue 본문의 계획을 고친 뒤 orch:go를 다시 붙이면 멈춘 곳부터 이어 갑니다.`;
+}
+export const isRunBranch = (ref, n) => ref === runBranch(n) || String(ref ?? "").startsWith(`${runBranch(n)}-step-`);
+
+/**
+ * 2.100.5: 취소 경합 — 다른 이벤트 줄(PR 줄)이 취소 전에 읽은 상태로 저장하려 하면 막는다.
+ * 지금 Issue 상태가 취소(cancelled)인데, 저장하려는 쪽은 취소 전 상태에서 출발했고 취소로 바꾸는 저장도 아니면 true.
+ * 취소된 run을 orch:go로 다시 시작할 때는 출발 상태가 이미 취소라 막지 않는다.
+ * (시험장 #474 12-13: 취소 라벨과 검수 통과가 몇 초 사이로 겹쳐 취소 뒤에 최종 PR #476이 열린 채 남음.)
+ */
+export function cancelledUnderneath(loaded, fresh, patch) {
+  if (patch?.status === "cancelled") return false;
+  if (loaded?.status === "cancelled") return false;
+  return fresh?.status === "cancelled";
+}
 
 // ---------------------------------------------------------------- plan
 
@@ -119,6 +149,7 @@ export const PARALLEL_DEFAULT = 2;
 
 /** 동시 실행 상한(ORCH_PARALLEL, 기본 PARALLEL_DEFAULT, 1·0·off = 끔, 최대 4). */
 export function parallelCap(e = {}) {
+  e = withTestSwitches(e);   // 2.100.0: 시험장 시험 스위치(test-switches.mjs)
   const raw = String(e.ORCH_PARALLEL ?? "").trim().toLowerCase();
   if (["off", "false", "no", "0"].includes(raw)) return 1;
   const n = Number(raw);
@@ -260,6 +291,7 @@ const flag = (v, dflt) => {
 };
 
 export function readSwitches(e = {}) {
+  e = withTestSwitches(e);   // 2.100.0: 시험장(orch-sandbox)만 — .github/orch-test-switches.json 이 저장소 변수 위에 덮임(test-switches.mjs)
   return {
     sonnet: flag(e.ORCH_SONNET, true),
     opus: flag(e.ORCH_OPUS, true),
@@ -765,6 +797,11 @@ export function decide(codex, ci, { requireCi = true } = {}) {
     return { action: "block", reason: `Codex 리뷰가 실패했습니다(status=${codex.status}). 사용량 한도를 확인한 뒤 재개해 주세요.` };
   }
   if (codex.result === "none" || codex.result === "pending") return { action: "wait", reason: "Codex 판정 대기" };
+  // 2.99.0: 검수가 이미 FAIL이면 CI 결과를 기다리지 않고 바로 수정 라운드로 보낸다(어차피 새 커밋에서 CI가 다시 돈다).
+  // 전에는 Quant CI(8~16분)를 기다렸다가 수정을 시작해 19번·약 82분을 잃었다(병목 조사 12-13, 원인 8).
+  if (codex.result === "fail" && (ci.result === "pending" || ci.result === "none")) {
+    return { action: "fail", reason: `${codex.source === "claude" ? "Claude 대체 검수 FAIL" : codex.direct ? "Codex 검수 FAIL" : "Codex 미해결 지적 있음"} (CI 결과를 기다리지 않고 바로 수정)`, ciPending: true };
+  }
   if (ci.result === "pending") return { action: "wait", reason: "CI 대기" };
   // Codex can finish before CI has even registered its check runs: "none" means "not yet", not "no CI".
   if (ci.result === "none" && requireCi) return { action: "wait", reason: "CI 시작 대기" };
@@ -997,7 +1034,7 @@ export const REVIEW_SCOPE = "- 스텝 task가 검사 범위를 정했으면(\"�
  * SUMMARY 자리표시자(5)였다. 검수 기준(reviewPrompt)과 같은 눈으로 보고, 새 테스트는 핵심 코드를 일부러 틀리게 해 실패하는지 확인한다.
  * 재발 방지: core.test(구현·수정 프롬프트 문구, 검수 기준과 같은 항목).
  */
-export const IMPL_SELF_REVIEW = "- **끝내기 전 스스로 검수(2.92.0)**: 다음 단계에서 다른 AI가 이 기준으로 검수한다 — done_when 하나하나가 코드와 테스트로 실제 확인되는지, 버그·빠진 경계 경우·보안 문제·스텝 범위 밖 변경이 없는지. 끝내기 전에 `git diff`를 처음 보는 검수자처럼 읽고 고친다. 새로 넣은 테스트마다 그 테스트가 지키는 핵심 코드 한 곳을 일부러 틀리게 바꿔 테스트가 실패하는지 한 번 확인하고 되돌린다(실패하지 않으면 테스트를 고친다). SUMMARY '완료 기준 확인'에 무엇을 틀리게 바꿔 어떤 테스트가 실패했는지 한 줄씩 적는다.";
+export const IMPL_SELF_REVIEW = "- **끝내기 전 스스로 검수(2.92.0)**: 다음 단계에서 다른 AI가 이 기준으로 검수한다 — done_when 하나하나가 코드와 테스트로 실제 확인되는지, 버그·빠진 경계 경우·보안 문제·스텝 범위 밖 변경이 없는지. 끝내기 전에 `git diff`를 처음 보는 검수자처럼 읽고 고친다. 새로 넣은 테스트마다 그 테스트가 지키는 핵심 코드 한 곳을 일부러 틀리게 바꿔 테스트가 실패하는지 한 번 확인하고 되돌린다(실패하지 않으면 테스트를 고친다). SUMMARY '완료 기준 확인'에 무엇을 틀리게 바꿔 어떤 테스트가 실패했는지 한 줄씩 적는다. 2.99.0: 스텝 지시와 저장소 규칙 파일(CLAUDE.md·AGENTS.md)에 적힌 테스트 규칙(테스트 날짜 범위, 실데이터·비밀값 금지, 고정 값 사용 등)도 하나씩 새 테스트와 대조하고, SUMMARY에 '테스트 규칙 대조: 지킴 n/n'으로 적는다(퀀트 #408 Step 1이 2030년대 날짜로 규칙을 어겨 수정 2회).";
 
 const RULES = (step) => [
   "## 작업 규칙",
@@ -1263,8 +1300,35 @@ export function filesSummary(files) {
  * how it was checked, what to watch out for, what was not verified.
  * @param steps [{id, title, pr, summary, unmet, reviewer, retries}]
  */
-export function finalReport({ n, plan, steps, risk, autoMerge }) {
-  const verdict = autoMerge
+/**
+ * 2.100.1: 스텝을 실제로 만든 모델. 스텝 PR 본문 "구현 모델: X (…)"와 수정·충돌 해결 댓글 "· 구현 모델: X"에서
+ * 순서대로 모아 바뀐 것만 잇는다(예: "opus → sonnet"). 기록이 없으면 "" (호출 쪽이 계획상 모델로 대신).
+ * 예전에는 완공 보고서가 pickModel()로 다시 계산해 스위치·Codex 대체를 무시했다(시험장 S1~S4c 4건 오표기).
+ */
+/** 2.100.2: 이 계획(#n)의 구현·검수 잡인지 — 잡 이름(run-name)이 "claude-work #n …" / "claude-review #n …". */
+export const isRunJob = (title, n) => new RegExp(`^(claude-work|claude-review) #${n} `).test(title ?? "");
+
+/** 2.100.2: 계획 시작 안내의 Step 1 줄 — 실제로 맡긴 AI, 또는 바로 멈춘다는 사실을 적는다. */
+export function startWhoLine(d) {
+  if (d?.hold) return "Step 1 구현은 아래 이유로 잠시 기다립니다.";
+  if (d?.limitWait) return "Step 1 구현은 Claude 사용량 한도가 풀리면 시작합니다.";
+  return `Step 1 구현을 ${d?.impl === "codex" ? "Codex" : "Claude"}에게 맡겼습니다.`;
+}
+
+export function usedModelOf(prBody, comments = []) {
+  const out = [];
+  for (const t of [prBody ?? "", ...comments.map((c) => (typeof c === "string" ? c : c?.body ?? ""))]) {
+    for (const m of t.matchAll(/구현 모델:\s*([^\s(·,]+)/g)) if (out[out.length - 1] !== m[1]) out.push(m[1]);
+  }
+  return out.join(" → ");
+}
+
+export function finalReport({ n, plan, steps, risk, autoMerge, auto = false }) {
+  // 2.100.1: 자동 모드가 위험·auto_merge:false를 넘어 자동 반영할 때 "위험 낮음"이라 적지 않는다.
+  const overridden = autoMerge && auto && (risk.level !== "low" || plan.auto_merge === false);
+  const verdict = overridden
+    ? `🟠 **${risk.level !== "low" ? "확인 필요 항목이 있지만" : "계획에서 자동 반영을 꺼 두었지만(`auto_merge: false`)"} 자동 모드라 최종 CI 통과 시 main에 자동 반영됩니다.** 아래 '주의할 점'을 확인해 주세요.`
+    : autoMerge
     ? "🟢 **위험 낮음 → 최종 CI 통과 시 main에 자동 반영됩니다.** 확인할 필요는 없지만, 아래 '확인 방법'으로 써볼 수 있습니다."
     : risk.level === "high"
       ? "🟡 **확인 필요 → 아래 '주의할 점'을 보고 반영 여부를 결정해 주세요 (PR의 Merge 버튼).**"
@@ -1430,10 +1494,25 @@ export const REVIEW_TESTS = "- 전체 테스트(`npm test`)는 CI가 같은 커�
 /** 2.20.0 도구 규칙(개선 4번): 커밋 단계가 실행 기록으로 찾은 위반은 검수 FAIL 사유. */
 const TOOL_RULE_REVIEW = "- 최근 커밋 메시지(`git log -1 --format=%B`)에 `## 도구 규칙 위반 (자동 확인)` 절이 있으면 FAIL하고, 그 항목을 findings에 그대로 넣는다(구현자가 수정 회차에서 규칙대로 다시 한다). 이 절은 엔진이 실행 기록으로 만든 것이라 다시 확인할 필요 없다. `## 화면 확인 경고 (자동 확인)` 절은 FAIL 사유가 아니다(화면을 직접 못 연 경우가 있음) — 그 화면 변경을 코드로 더 꼼꼼히 본다.";
 
+/**
+ * 2.99.0: '판정 파일 먼저'의 임시 판정. 이것이 그대로 남았으면 검수가 끝나기 전에 멈춘 것(턴·시간 초과)이지 코드 FAIL이 아니다.
+ * 전에는 이것을 FAIL로 세어 고칠 것이 없는 수정 라운드가 돌았다(Quant #361 S4·#384 S1, 약 52분). 이제 판정 없음(ERROR)으로
+ * 올려 같은 커밋을 한 번 더 검수하고, 두 번째도 끝나지 못하면 전처럼 수정 라운드로 보낸다(멈춤 대신).
+ */
+export const REVIEW_UNFINISHED = "검수 진행 중 중단됨";
+export const REVIEW_UNFINISHED_ERROR = "검수가 끝나기 전에 멈춰(턴·시간 초과) 판정이 없습니다. 같은 커밋을 한 번 더 검수합니다.";
+export function unfinishedReview(parsed) {
+  return parsed?.verdict === "FAIL" && String(parsed.summary ?? "").trim() === REVIEW_UNFINISHED;
+}
+/** 판정 표시(claudeReviewVerdict 결과)가 '끝나기 전에 멈춤'으로 올린 ERROR인지. */
+export function unfinishedError(v) {
+  return v?.result === "error" && String(v.summary ?? "").startsWith(REVIEW_UNFINISHED_ERROR);
+}
+
 /** 2.15.0: reviews that ran out of turns or hit a refused command left no verdict file (ERROR) and stopped runs. */
 const REVIEW_FILE_FIRST = [
   "## 판정 파일 먼저 (중요)",
-  "- 시작하자마자 `.orch/REVIEW.json`에 임시 판정을 먼저 쓴다: `{\"verdict\":\"FAIL\",\"summary\":\"검수 진행 중 중단됨\",\"findings\":[{\"path\":\".\",\"body\":\"검수가 끝나기 전에 멈췄다\"}]}`. 검수가 끝나면 최종 판정으로 덮어쓴다.",
+  `- 시작하자마자 \`.orch/REVIEW.json\`에 임시 판정을 먼저 쓴다: \`{"verdict":"FAIL","summary":"${REVIEW_UNFINISHED}","findings":[{"path":".","body":"검수가 끝나기 전에 멈췄다"}]}\`. 검수가 끝나면 최종 판정으로 덮어쓴다.`,
   "- 쓸 수 있는 명령: git diff/log/show, npm test, npm run <스크립트>, npx tsc, node, python3, pytest, python -m pytest, ls, mkdir. 다른 명령이 거부되면 다시 시도하지 말고 코드 읽기로 확인한다.",
   "- 확인을 끝내지 못한 항목이 있어도 판정 파일은 반드시 최종 내용으로 남긴다. 무엇을 확인하지 못했는지 summary에 적는다.",
 ];
@@ -1482,6 +1561,13 @@ const reviewResult = (reviewer) => reviewer === "codex" ? CODEX_REVIEW_RESULT : 
 
 export const REVIEW_MEMORY = "- **지난 지적 먼저(2.92.0)**: 위 '지난 검수 지적'을 하나씩 지금 코드에서 확인해 summary에 '지난 지적 N개 중 고쳐짐 a·안 고쳐짐 b'로 적는다. 안 고쳐진 것은 findings에 다시 적는다. 고쳐진 것을 다른 말로 다시 지적하지 않는다. 그다음 새 문제를 찾는다.";
 
+/**
+ * 2.99.0: 수정 회차 검수는 수렴해야 한다. 같은 PR에서 FAIL이 이어질 때 검수가 회차마다 완료 기준 밖의 새 반례를 찾아
+ * 수정이 끝나지 않았다(Quant #489 653분, ai-teaching #287, 허브 #485·#567 — 병목 조사 12-13, 원인 3).
+ * 지난 지적이 있는(=수정 회차) 검수에만 붙는다. 첫 검수는 지금처럼 넓게 본다.
+ */
+export const REVIEW_CONVERGE = "- **수정 회차는 좁게(2.99.0)**: 이 PR은 이미 FAIL을 받고 고친 커밋이다. 이번 FAIL 사유는 넷뿐이다 — ① 지난 지적이 안 고쳐짐 ② 완료 기준을 아직 못 채움 ③ 이번 수정이 새로 만든 결함 ④ 보안 구멍·데이터 손상·비밀값 노출 같은 심각한 버그. 그 밖의 새 반례(완료 기준에 없는 입력 모양, 이 스텝 전부터 있던 동작)는 FAIL하지 않고 summary 끝에 '참고:'로 한 줄씩만 적는다.";
+
 export function reviewPrompt(plan, stepId, baseRef, { reviewer = "claude", previous = [] } = {}) {
   const step = plan.steps.find((s) => s.id === stepId);
   const prev = (previous ?? []).map((f, i) => `${i + 1}. (커밋 ${f.sha}) \`${f.path}${f.line ? `:${f.line}` : ""}\` — ${f.body}`);
@@ -1493,6 +1579,7 @@ export function reviewPrompt(plan, stepId, baseRef, { reviewer = "claude", previ
     "## 검수 방법",
     `- 변경 범위: \`git diff ${baseRef}...HEAD\` (필요하면 git log/show 사용)`,
     prev.length ? REVIEW_MEMORY : "",
+    prev.length ? REVIEW_CONVERGE : "",
     REVIEW_TESTS,
     "- 완료 기준을 하나씩 실제 코드와 테스트로 확인한다. 테스트가 기준을 실제로 검증하는지도 본다.",
     "- 버그, 엣지 케이스 누락, 보안 문제, 스텝 범위 밖 변경을 찾는다. 스타일·취향만으로는 FAIL하지 않는다.",
@@ -1560,6 +1647,38 @@ export function finalSyncMarker(r) {
 }
 
 /** Latest final-sync result for this head, written by the Actions bot only. */
+/** 2.100.4: 엔진이 run 브랜치에 직접 커밋할 때 쓰는 이름(final-sync·main 따라잡기·claude-work 수정·충돌 해결). */
+export const ENGINE_COMMITTERS = ["orch-bot", "claude[bot]", "github-actions[bot]"];
+
+/**
+ * 2.100.4: 최종 PR에 엔진이 만들지 않은(검수받지 않은) 커밋. 시험장 #413: '전체 통과' 2초 뒤 통합 브랜치에 들어온 사람 커밋이
+ * CI만 통과하고 검수 없이 main에 반영됐다. 믿는 커밋 = 통과한 스텝 PR의 합치기 커밋(stepShas, PR의 merge_commit_sha로 확인한 것)
+ * + 엔진 이름으로 만든 커밋(main 합치기·수정 커밋 — 수정 커밋은 뒤에 Claude 재검수를 받는다) + 이미 재검수 받은 커밋(reviewed).
+ * 이름은 사람이 흉내 낼 수 있지만, 막으려는 것은 '실수로 들어온 검수 없는 커밋'이다. 잘못 걸리면 재검수 한 번이 더 들 뿐(안전한 쪽).
+ * @returns {string[]} 엔진 밖 커밋 sha
+ */
+export function foreignCommits(commits, { stepShas = [], reviewed = [] } = {}) {
+  const ok = new Set([...stepShas, ...reviewed].filter(Boolean));
+  return (commits ?? [])
+    .filter((c) => !ok.has(c.sha) && !ENGINE_COMMITTERS.includes(String(c.commit?.committer?.name ?? "")))
+    .map((c) => c.sha);
+}
+
+/** 2.100.4: 커밋 sha 짧게(최대 3개 + 나머지 수). */
+export function shortShas(shas) {
+  const list = (shas ?? []).slice(0, 3).map((x) => String(x).slice(0, 7)).join(", ");
+  return (shas ?? []).length > 3 ? `${list} 외 ${shas.length - 3}개` : list;
+}
+
+/** 2.100.4: 스텝 PR 합치기 커밋처럼 보이는 것(제목 "[run #N] Step X: … (#PR)", PR이 통과 기록에 있음) → 그 PR 번호. 아니면 null. */
+export function stepMergePr(commit, n, passedPrs) {
+  const first = String(commit?.commit?.message ?? "").split("\n")[0];
+  const m = first.match(/^\[run #(\d+)\] Step [^:]+: .*\(#(\d+)\)$/);
+  if (!m || Number(m[1]) !== Number(n)) return null;
+  const pr = Number(m[2]);
+  return (passedPrs ?? []).map(Number).includes(pr) ? pr : null;
+}
+
 export function finalSyncResult(comments, head) {
   let found = null;
   for (const c of comments ?? []) {
@@ -1611,7 +1730,11 @@ export function resolveMarkdownAdds(text) {
     if (i >= lines.length || !sawBase || !sawSplit) return null;
     if (base.some((l) => l.trim())) return null;
     hunks++;
-    out.push(...ours, ...theirs);
+    // 2.100.4: 양쪽이 같은 줄로 시작하면(예: 둘 다 새로 만든 문서의 같은 제목 '# 시험 S8d') 그 공통 앞부분은 한 번만 남긴다.
+    // diff3 표시는 공통 줄을 걸러 주지 않아서, 전에는 제목이 두 번 들어갔다(시험장 S8d).
+    let same = 0;
+    while (same < ours.length && same < theirs.length && ours[same] === theirs[same]) same++;
+    out.push(...ours, ...theirs.slice(same));
   }
   return hunks ? out.join("\n") : null;
 }

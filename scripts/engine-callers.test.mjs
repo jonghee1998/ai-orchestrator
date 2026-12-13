@@ -246,7 +246,8 @@ test("2.98.0 스위치를 읽는 엔진 단계는 readSwitches가 읽는 ORCH_* 
     const at = y.indexOf(marker);
     assert.ok(at > 0, `${file}: ${marker} 단계 없음`);
     const step = y.slice(y.lastIndexOf("- name:", at), y.indexOf("- name:", at + 1) === -1 ? undefined : y.indexOf("- name:", at + 1));
-    const missing = need.filter((v) => !new RegExp(`\\b${v}: \\$\\{\\{ vars\\.${v} \\}\\}`).test(step));
+    // 2.100.0: 시험 스위치용 (env.ORCH_GATE_X || vars.ORCH_X) 형태도 같은 변수를 넘긴 것.
+    const missing = need.filter((v) => !new RegExp(`\\b${v}: \\$\\{\\{ (vars\\.${v}|\\(env\\.${v.replace("ORCH_", "ORCH_GATE_")} \\|\\| vars\\.${v}\\)) \\}\\}`).test(step));
     assert.deepEqual(missing, [], `${file} (${marker}) 단계에 빠진 스위치 변수`);
   }
 });

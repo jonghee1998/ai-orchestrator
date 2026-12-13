@@ -346,6 +346,20 @@ async function homepageOf(repo) {
   } catch { return undefined; }
 }
 
+/**
+ * 2026-12-13 시나리오 SC10: 인자로 받은 저장소 중 등록부에 없는 것(점검 없이 조용히 빠지던 것)과,
+ * 등록부에 있는데 경로를 못 받은 것(❌ 줄 없이 FAIL 수만 늘던 것)을 골라 낸다.
+ * @returns {{ unknown: string[], skipped: string[] }}
+ */
+export function targetProblems(registry, dirs) {
+  const known = new Set([registry.hub, ...registry.projects.map((p) => p.repo)].map((r) => r.toLowerCase()));
+  const given = new Set(Object.keys(dirs).map((r) => r.toLowerCase()));
+  return {
+    unknown: [...given].filter((r) => !known.has(r)).sort(),
+    skipped: registry.projects.map((p) => p.repo).filter((r) => !given.has(r.toLowerCase())),
+  };
+}
+
 async function main(argv) {
   const registry = JSON.parse(read(path.join(HUB_ROOT, "docs/projects.json")));
   const dirs = { [registry.hub]: HUB_ROOT };
@@ -356,10 +370,15 @@ async function main(argv) {
   }
   const lower = Object.fromEntries(Object.entries(dirs).map(([k, v]) => [k.toLowerCase(), v]));
   let fail = 0;
+  const probs = targetProblems(registry, dirs);
+  for (const repo of probs.unknown) {
+    console.log(`\n## ${repo}\n❌ R0 등록: docs/projects.json 등록부에 없어 점검하지 못함 — docs/NEW_PROJECT.md 1장 10번대로 등록부에 넣은 뒤 다시 점검`);
+    fail++;
+  }
   for (const proj of registry.projects) {
     const dir = lower[proj.repo.toLowerCase()];
     console.log(`\n## ${proj.repo}${dir ? "" : " — 경로를 주지 않아 건너뜀"}`);
-    if (!dir) { fail++; continue; }
+    if (!dir) { console.log(`❌ R0 경로: 이 저장소 경로(owner/repo=경로)를 받지 못해 점검하지 못함`); fail++; continue; }
     const a1 = appLinkCheck(proj, proj.ui && proj.role !== "hub" ? await homepageOf(proj.repo) : null);
     for (const x of [...checkProject(proj, dir, registry), ...(a1 ? [a1] : [])]) {
       if (x.level === "FAIL") fail++;

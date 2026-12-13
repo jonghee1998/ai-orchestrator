@@ -4,7 +4,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { checkProject, diffDirs, SEC_HEADERS } from "./check-projects.mjs";
+import { checkProject, diffDirs, SEC_HEADERS, targetProblems } from "./check-projects.mjs";
 import { projectCaller } from "./engine-callers.mjs";
 
 const HUB = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
@@ -322,4 +322,24 @@ test("E3 (2.84.0): CI에 다른 프로젝트가 필수로 쓰는 검사 잡이 �
   assert.match(r["E3 CI"].text, /screens/);
   assert.doesNotMatch(r["E3 CI"].text, /lint/, "a job no project gates on is not flagged");
   assert.equal(byId(checkProject({ ...PROJ, requiredChecks: ["test", "pii", "screens"] }, d, reg))["E3 CI"].level, "OK", "listed -> OK");
+});
+
+test("2026-12-13 시나리오 SC10: 등록부에 없는 인자는 R0 등록 실패, 경로를 못 받은 등록 저장소는 건너뜀 목록(❌ 줄)으로", () => {
+  const r = { hub: "o/hub", projects: [{ repo: "o/hub" }, { repo: "o/a" }, { repo: "O/B" }] };
+  const p = targetProblems(r, { "o/hub": "/h", "o/a": "/a", "o/new-sim": "/n" });
+  assert.deepEqual(p.unknown, ["o/new-sim"]);
+  assert.deepEqual(p.skipped, ["O/B"]);
+  assert.deepEqual(targetProblems(r, { "o/hub": "/h", "o/a": "/a", "o/b": "/b" }), { unknown: [], skipped: [] });
+});
+
+test("2026-12-13 시나리오 SC10: 실제 실행 — 등록부에 없는 저장소를 주면 ❌ R0 줄이 나오고, 건너뛴 저장소마다 ❌ 줄이 있어 FAIL 수와 ❌ 줄 수가 같음", async () => {
+  const { spawnSync } = await import("node:child_process");
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "cp-unknown-"));
+  const out = spawnSync(process.execPath, [path.join(HUB, "scripts/check-projects.mjs"), `zz-none/not-registered=${tmp}`], { encoding: "utf8", env: { ...process.env, GITHUB_TOKEN: "" } });
+  const text = out.stdout;
+  assert.match(text, /## zz-none\/not-registered\n❌ R0 등록/);
+  const total = Number(/❌ FAIL (\d+)개/.exec(text)?.[1]);
+  const crosses = text.split("\n").filter((l) => l.startsWith("❌ ") && !l.startsWith("❌ FAIL")).length;
+  assert.equal(crosses, total);
+  assert.equal(out.status, 1);
 });

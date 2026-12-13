@@ -172,6 +172,42 @@ export function planTimeline({ issue, comments, planRunStart = null, prevDone = 
   };
 }
 
+/**
+ * 병목 목록(12-13 전체 점검 10번 "병목 찾기"): 가운데값이 아니라 기준을 넘은 경우를 하나하나 모두 적는다.
+ * 12-13에 가운데값만 보다가 퀀트 #489 수정 653분·검수 FAIL 뒤 CI 대기 같은 긴 곳을 놓쳤다.
+ * 반환: [{ where, phase, min, why }] 긴 순서.
+ */
+export const BOTTLENECK_LIMITS = { impl: 30, afterPr: 60, waitAfterCi: 10, lost: 30, fixes: 2, denied: 3, audit: 30, queue: 30, final: 30, missedMin: 20, blocked: 1 };
+export function bottleneckRows(plans, L = BOTTLENECK_LIMITS) {
+  const out = [];
+  for (const p of plans ?? []) {
+    const at = `${p.repo ? short(p.repo) : "?"} #${p.number}`;
+    const sit = (p.situations ?? []).filter((x) => x !== "clean").join(", ");
+    const add = (where, phase, min, why) => out.push({ where, phase, min: Math.round((min ?? 0) * 10) / 10, why });
+    if ((p.audit ?? 0) > L.audit) add(at, "감사", p.audit, `감사 ${p.auditRounds ?? 0}라운드`);
+    if ((p.queue ?? 0) > L.queue) add(at, "차례 기다림", p.queue, "앞 계획이 끝나기를 기다림");
+    if ((p.final ?? 0) > L.final) add(at, "마무리(최종 PR)", p.final, p.finalCi != null ? `최종 CI ${f(p.finalCi)}분` : "최종 PR 반영까지");
+    if ((p.blocked ?? 0) >= L.blocked) add(at, "중단", p.blocked, `중단 ${p.blocks}번${sit ? ` [${sit}]` : ""}`);
+    if ((p.missedMin ?? 0) > L.missedMin) add(at, "이벤트 놓침", p.missedMin, `순찰 보충 ${p.missed}번`);
+    for (const r of p.steps ?? []) {
+      const w = `${at} Step ${r.step}`;
+      if ((r.impl ?? 0) > L.impl) add(w, "구현", r.impl, r.implBy === "codex" ? "Codex 구현" : "구현이 김");
+      if ((r.waitAfterCi ?? 0) > L.waitAfterCi) add(w, "CI 끝난 뒤 대기", r.waitAfterCi, `검수 ${r.reviewer ?? "?"} 판정 기다림`);
+      if ((r.lost ?? 0) > L.lost || (r.fixes ?? 0) >= L.fixes) add(w, "재수정", r.lost ?? 0, `수정 ${r.fixes}회${r.blocks ? `·중단 ${r.blocks}` : ""}`);
+      else if ((r.afterPr ?? 0) > L.afterPr) add(w, "PR 뒤 통과까지", r.afterPr, r.ci != null ? `CI ${f(r.ci)}분` : "검수·CI");
+      if ((r.denied ?? 0) >= L.denied) add(w, "막힌 명령", 0, `막힌 명령 ${r.denied}번`);
+    }
+  }
+  return out.sort((a, b) => b.min - a.min);
+}
+
+export function bottleneckList(rows, cap = 30) {
+  if (!rows.length) return "- 기준을 넘은 곳 없음";
+  const lines = rows.slice(0, cap).map((r) => `- ${r.where} · ${r.phase}${r.min ? ` ${f(r.min)}분` : ""} — ${r.why}`);
+  if (rows.length > cap) lines.push(`- 그 밖에 ${rows.length - cap}곳`);
+  return lines.join("\n");
+}
+
 /** 체크 실행(github-actions만, 순찰 advance 제외) → { wall, end, screens, slowest }. */
 export function ciWall(checkRuns) {
   const runs = (checkRuns ?? []).filter((r) => (r.app?.slug ?? "github-actions") === "github-actions" && r.started_at && r.completed_at && !/advance|orchestrat/i.test(r.name ?? ""));
@@ -384,7 +420,7 @@ export function dailyComment(sum, plans, range, canary = [], tokens = null, warn
   const sit = situationSummary(plans);
   const data = { v: 3, tokens: tokens ? { total: tokens.total, runs: tokens.runs, implOpusShare: tokens.implOpusShare, rows: tokens.rows.map((r) => [r.repo, r.role, r.fam, r.n, r.cost]) } : null, situations: Object.fromEntries(Object.entries(sit.plan).map(([k, by]) => [k, Object.fromEntries(Object.entries(by).map(([r, c]) => [short(r), [c.n, c.med, c.max]]))])), stepKinds: Object.fromEntries(Object.entries(sit.step).map(([k, by]) => [k, Object.fromEntries(Object.entries(by).map(([r, c]) => [short(r), [c.n, c.med, c.max]]))])), since: range.since, until: range.until, repos: Object.fromEntries(Object.entries(sum).map(([r, s]) => [r, { n: s.n, steps: s.steps, fixes: s.fixes, blocks: s.blocks, lostSum: s.lostSum, cols: Object.fromEntries(Object.entries(s.cols).map(([k, c]) => [k, [c.med, c.max, c.n]])) }])) };
   const list = plans.map((p) => `- ${short(p.repo)} #${p.number}: 전체 ${f(p.total)}분 (계획쓰기 ${f(p.write)} · 감사 ${f(p.audit)}${p.queue ? ` · 차례 ${f(p.queue)}` : ""} · 스텝 ${f(p.work)} · 마무리 ${f(p.final)}${p.lost ? ` · 날림 ${f(p.lost)}` : ""}) [${p.situations.join(", ")}]`).join("\n");
-  return `${SPEED_MARK}${JSON.stringify(data)} -->\n### ⏱ 단계별 시간 ${speedTitleDay(range.until)}\n\n${reportTable(sum, range)}\n\n#### 상황별 (기준: docs/pm/rules.md '속도 상황 기준')\n\n${situationTable(sit)}\n\n${canaryLine(canary)}\n\n#### 토큰 (기준: docs/pm/rules.md '토큰 효율')\n\n${tokens ? tokenTable(tokens, warn) : "- 토큰: 읽지 못함"}\n\n<details><summary>계획별</summary>\n\n${list || "- 이 기간에 끝난 계획 없음"}\n</details>`;
+  return `${SPEED_MARK}${JSON.stringify(data)} -->\n### ⏱ 단계별 시간 ${speedTitleDay(range.until)}\n\n${reportTable(sum, range)}\n\n#### 상황별 (기준: docs/pm/rules.md '속도 상황 기준')\n\n${situationTable(sit)}\n\n${canaryLine(canary)}\n\n#### 토큰 (기준: docs/pm/rules.md '토큰 효율')\n\n${tokens ? tokenTable(tokens, warn) : "- 토큰: 읽지 못함"}\n\n#### 병목 목록 (기준을 넘은 곳 모두, 긴 순서)\n\n${bottleneckList(bottleneckRows(plans))}\n\n<details><summary>계획별</summary>\n\n${list || "- 이 기간에 끝난 계획 없음"}\n</details>`;
 }
 
 /** 한 저장소의 기간 안 끝난 계획을 읽어 단계 시간으로. gh: client 같은 꼴({ all, get }). */
