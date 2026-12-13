@@ -200,6 +200,12 @@ const CASES = {
          assert.ok(!rules(reconcileRepo({ hasToken: false })).includes("G9:doneBoards"), "Issue를 쓸 토큰이 없으면 건너뜀");
          const issue = (status, extra = {}) => ({ number: 7, state: "closed", labels: [{ name: C.LABELS.done }], body: C.stateMarker({ v: 1, status }), ...extra });
          assert.equal(C.staleDoneBoard(issue("done")), false, "이미 완료로 맞음");
+         const doneEmpty = issue("done"); doneEmpty.body += "\n<!-- orch-board:start -->\n### 진행 상황 (orchestrator)\n- [ ] Step 1. a\n- [ ] Step 2. b\n<!-- orch-board:end -->";
+         assert.equal(C.staleDoneBoard(doneEmpty), true, "2.98.4: 완료인데 진행 칸이 빈 채(#190)");
+         const doneFull = issue("done"); doneFull.body += "\n<!-- orch-board:start -->\n### 진행 상황 (orchestrator)\n- [x] Step 1. a — 완료\n- [x] Step 2. b — 완료\n<!-- orch-board:end -->";
+         assert.equal(C.staleDoneBoard(doneFull), false, "2.98.4: 모두 체크면 조용함");
+         const planText = issue("done"); planText.body = "- [ ] 계획 설명 속 체크 칸\n" + planText.body;
+         assert.equal(C.staleDoneBoard(planText), false, "진행 상황 블록 밖 체크 칸은 보지 않음");
          assert.equal(C.staleDoneBoard(issue("blocked", { state: "open" })), false, "열린 계획은 본문이 사실(다시 돌리는 중일 수 있음)");
          assert.equal(C.staleDoneBoard(issue("blocked", { labels: [{ name: C.LABELS.blocked }] })), false, "orch:done 없이 닫힌 계획은 건드리지 않음");
          assert.equal(C.staleDoneBoard(issue("blocked", { pull_request: {} })), false, "PR은 계획이 아님");

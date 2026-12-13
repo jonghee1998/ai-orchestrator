@@ -1010,3 +1010,16 @@ test("2.98.0 작업 폴더 안 파일 쓰기만 허용: 구현 잡은 acceptEdit
   }
   for (const w of ["/tmp", "../", "rm", "cp"]) assert.ok(C.IMPL_SHELL_ONE.includes(w), w);
 });
+
+// 2.98.4: 끝난 계획은 통과 기록이 없는 스텝도 체크로 그린다(ai-teaching #190: G9가 '완료'로 맞췄지만 두 칸이 빈 채로 남음).
+test("renderBoard: 완료면 모든 스텝 체크, 통과 기록이 있으면 PR 번호, 끝나기 전엔 그대로 빈 칸 (2.98.4)", () => {
+  const plan = { steps: [{ id: 1, title: "a" }, { id: 2, title: "b" }], max_retries: 3 };
+  const done = C.renderBoard(plan, { status: "done", step: 2, passed: { 1: 11 } });
+  assert.match(done, /- \[x\] Step 1\. a — 통과 \(#11\)/);
+  assert.match(done, /- \[x\] Step 2\. b — 완료/);
+  assert.doesNotMatch(done, /- \[ \]/);
+  const running = C.renderBoard(plan, { status: "implementing", step: 2, passed: { 1: 11 } });
+  assert.match(running, /- \[ \] \*\*Step 2\. b/);
+  const cancelled = C.renderBoard(plan, { status: "cancelled", step: 1 });
+  assert.match(cancelled, /- \[ \] Step 1\. a$/m, "취소는 끝났어도 통과한 게 아니라 빈 칸");
+});

@@ -2981,10 +2981,16 @@ test("순찰 G9: 끝난 계획(닫힘·orch:done)의 '중단' 진행 표시를 '
   const reopened = db.newIssue(`${plan(1)}\n${C.stateMarker({ v: 1, status: "blocked", step: 1, reason: "x" })}`);
   reopened.labels = [{ name: "orch:done" }, { name: "orch:blocked" }];   // 다시 열린 계획은 본문이 사실 — 건드리지 않음
   const fineBody = fine.body, fineComments = db.comments[fine.number].length;
+  // 2.98.4: 12-13 10:37 G9가 맞춘 뒤의 #190 모양 — 완료인데 진행 칸이 빈 채
+  const emptyBoxes = db.newIssue(`${plan(2)}\n<!-- orch-board:start -->\n---\n### 진행 상황 (orchestrator)\n**상태**: 🏁 완료 · Step 1/2\n\n- [ ] Step 1. s1\n- [ ] Step 2. s2\n<!-- orch-board:end -->\n${C.stateMarker({ v: 1, status: "done", step: 1 })}`);
+  emptyBoxes.state = "closed";
+  emptyBoxes.labels = [{ name: "orch:done" }];
 
   await fire("schedule", {});
   assert.equal(state(stale.number).status, "done", "본문 진행 표시를 완료로");
-  assert.match(stale.body, /\*\*상태\*\*: 🏁 완료/);
+  assert.match(stale.body, /\*\*상태\*\*: 🏁 완료 · Step 2\/2/, "2.98.4: 마지막 스텝으로");
+  assert.doesNotMatch(stale.body, /- \[ \] Step/, "2.98.4: 끝난 계획에 빈 체크 칸이 남지 않음");
+  assert.match(stale.body, /- \[x\] Step 1\. .* — 완료/);
   assert.doesNotMatch(stale.body, /중단 — 판단 필요/);
   assert.equal(state(stale.number).reason, null);
   assert.deepEqual(labels(stale.number), ["orch:done"], "남은 중단 라벨을 뗌");
@@ -2993,9 +2999,14 @@ test("순찰 G9: 끝난 계획(닫힘·orch:done)의 '중단' 진행 표시를 '
   assert.equal(fine.body, fineBody, "이미 맞는 계획은 그대로");
   assert.equal(db.comments[fine.number].length, fineComments);
   assert.equal(state(reopened.number).status, "blocked", "열린 계획은 그대로");
+  assert.doesNotMatch(emptyBoxes.body, /- \[ \] Step/, "2.98.4: 완료인데 빈 칸이던 계획도 모두 체크");
+  assert.match(emptyBoxes.body, /🏁 완료 · Step 2\/2/);
+  assert.match(db.comments[emptyBoxes.number].at(-1).body, /진행 칸이 빈 채로 남아 있어 모두 체크로 맞췄습니다/);
+  const emptyComments = db.comments[emptyBoxes.number].length;
 
   const comments = db.comments[stale.number].length;
   await fire("schedule", {});
   assert.equal(db.comments[stale.number].length, comments, "한 번 맞추면 다음 순찰은 조용함");
+  assert.equal(db.comments[emptyBoxes.number].length, emptyComments, "2.98.4: 빈 칸도 한 번 맞추면 조용함");
   reopened.state = "closed"; reopened.labels = [];
 });

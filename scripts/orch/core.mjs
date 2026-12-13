@@ -510,7 +510,11 @@ export function doneByLabel(issue) {
 export function staleDoneBoard(issue) {
   if (!doneByLabel(issue)) return false;
   const st = readState(issue.body);
-  return !!st && st.status !== "done";
+  if (!st) return false;
+  if (st.status !== "done") return true;
+  // 2.98.4: '완료'인데 진행 칸이 빈 채(재실행이 통과 기록을 비운 #190). 지금 renderBoard는 완료면 모두 체크하니 한 번 맞추면 조용함
+  const board = /<!-- orch-board:start -->([\s\S]*?)<!-- orch-board:end -->/.exec(String(issue.body ?? ""))?.[1] ?? "";
+  return /^- \[ \] /m.test(board);
 }
 
 /** 2.95.5: 차례를 기다리는(orch:wait) run. */
@@ -605,6 +609,8 @@ export function renderBoard(plan, state, now = new Date()) {
   const passed = st.passed ?? {};
   const lines = plan.steps.map((s) => {
     if (passed[s.id]) return `- [x] Step ${s.id}. ${s.title} — 통과 (#${passed[s.id]})`;
+    // 2.98.4: 끝난 계획은 통과 기록(PR 번호)이 없는 스텝도 체크(상황판 model.ts allPassed와 같음). 순찰 G9가 맞춘 #190이 '완료'인데 빈 칸으로 남았다
+    if (st.status === "done") return `- [x] Step ${s.id}. ${s.title} — 완료`;
     if (st.step === s.id && !["finalizing", "awaiting_merge", "done", "cancelled"].includes(st.status)) {
       return `- [ ] **Step ${s.id}. ${s.title} — ${STATUS_TEXT[st.status] ?? st.status}**`;
     }
