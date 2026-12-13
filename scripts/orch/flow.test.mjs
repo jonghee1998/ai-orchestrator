@@ -2650,6 +2650,35 @@ test("2.100.9 (PR #649 검수): 동시 실행 계획이 'plan'으로 멈췄다�
   closeOthers();
 });
 
+test("2.100.9 (PR #649 검수 2): 구현 잡이 도는 동안 계획이 깨져 멈췄다가 고쳐 재개하면 그 잡을 기다리고 새로 맡기지 않음", async () => {
+  closeOthers();
+  await withSwitches({ ORCH_PARALLEL: "1" }, async () => {
+    const issue = db.newIssue(plan(2));
+    const n = issue.number;
+    await go(issue);
+    assert.equal(state(n).status, "implementing");
+    db.issues[n].body = db.issues[n].body.replace("```json\n{", "```json\n{,");
+    db.workRuns = [{ id: 911, status: "in_progress", display_title: `claude-work #${n} implement step 1` }];
+    try {
+      await fire("schedule", {});
+      assert.equal(state(n).status, "blocked");
+      assert.equal(state(n).blockKind, "plan");
+      db.issues[n].body = db.issues[n].body.replace("```json\n{,", "```json\n{");
+      const before = db.dispatches.length;
+      await fire("issues", { action: "labeled", label: { name: "orch:go" }, sender: { login: "o" }, issue: db.issues[n] });
+      assert.equal(state(n).status, "implementing");
+      assert.equal(db.dispatches.length, before, "전에는 돌고 있는 잡이 있어도 같은 스텝을 또 맡김");
+      assert.ok(saidOn(n, /아직 돌고 있어 그 결과를 기다립니다/));
+    } finally { db.workRuns = []; }
+    // 그 잡이 끝나 결과를 올리면 그대로 검수로 감
+    db.refs[C.stepBranch(n, 1)] = H("d1");
+    await publish(n, "implement", 1);
+    assert.equal(state(n).status, "reviewing");
+    db.issues[n].state = "closed";
+  });
+  closeOthers();
+});
+
 test("2.100.9 (PR #649 검수): 준비 때 계획이 깨졌다가 결과를 올리기 전에 고쳐졌으면 멈추지 않고 다시 맡김", async () => {
   closeOthers();
   await withSwitches({ ORCH_PARALLEL: "1" }, async () => {

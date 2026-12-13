@@ -542,6 +542,12 @@ async function continueAt(view) {
   const st = view.state;
   if ((st.status === "implementing" || st.status === "reviewing") && st.pr) return evaluatePR(st.pr);
   if (st.status === "implementing" || st.status === "fixing") {
+    // PR #649 검수(2): 순찰이 구현·수정 잡이 도는 동안 계획이 깨진 걸 보고 멈췄으면 그 잡은 아직 돌고 있다.
+    // 그때 또 맡기면 같은 스텝·같은 브랜치에 구현 두 개가 겹치니(사용량 두 배, push 경합) 그 잡 결과를 기다린다.
+    if ((await patrolFacts(view, ["workBusy"])).workBusy) {
+      await save(view, { requestedAt: now(), redispatchedAt: null }, `⏳ Step ${st.step}: 멈추기 전에 맡긴 작업이 아직 돌고 있어 그 결과를 기다립니다.`);
+      return;
+    }
     await save(view, { requestedAt: now(), redispatchedAt: null });
     return dispatchWork(view, st.status === "fixing" ? "fix" : "implement");
   }
