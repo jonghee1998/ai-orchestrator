@@ -528,12 +528,12 @@ async function block(run, reason, url, kind = "work") {
 }
 
 /** 2.100.9: 진행 중 계획 JSON이 깨졌으면 'plan'으로 멈추고(사람 판단) true. 멈추기 전 상태를 남겨 재개 때 그 자리로 돌아간다. */
-async function haltBrokenPlan(run) {
+async function haltBrokenPlan(run, keep = {}) {
   const why = C.brokenPlanReason(run?.state, run?.plan, run?.planError);
   if (!why) return false;
   const from = run.state.status;
   await block(run, why, run.issue.html_url, "plan");
-  await save(run, { planFrom: from });
+  await save(run, { planFrom: from, ...keep });
   return true;
 }
 
@@ -551,7 +551,8 @@ async function continueAt(view) {
     // PR #649 검수(3): 멈추기 전(또는 멈춘 뒤) 작업이 이미 결과를 push했으면 다시 맡기지 않고 그 결과로 잇는다(순찰 R6과 같은 순서).
     // 전에는 같은 브랜치에 처음부터 다시 구현해 사용량이 두 배 들고, force 없는 push가 거절돼 'work'로 멈췄다.
     if (st.status === "implementing" && await recoverPushedWork(view)) return;
-    if (st.status === "fixing" && st.pr && st.fixFrom) {
+    // 최종 단계 main 충돌 해결(mergeMain)의 fixFrom은 앞 스텝 수정 때 값이 남은 것이라 비교하지 않고 충돌 해결을 다시 맡긴다(PR #649 검수).
+    if (st.status === "fixing" && st.pr && st.fixFrom && !st.mergeMain) {
       const pr = await gh().get(`/pulls/${st.pr}`, { allow404: true });
       if (pr?.state === "open" && pr.head.sha !== st.fixFrom) {
         if (st.recheck?.length) {
@@ -2118,7 +2119,8 @@ async function publish() {
   const n = Number(env.ISSUE), mode = env.MODE, step = Number(env.STEP);
   const run = stepView(await loadRun(n), step);
   const st = run?.state;
-  if (st?.status === expectedStatus(mode) && st.step === step && await haltBrokenPlan(run)) return;   // 2.100.9
+  // 2.100.9: 성공한 작업의 구현자(Codex·Claude)는 멈출 때도 남긴다 — 재개 뒤 push된 결과로 PR을 열 때 검수자를 바르게 고르게(PR #649 검수).
+  if (st?.status === expectedStatus(mode) && st.step === step && await haltBrokenPlan(run, env.WORK_RESULT === "success" && env.IMPL ? { impl: env.IMPL } : {})) return;
   if (!run?.plan || !st || st.status !== expectedStatus(mode) || st.step !== step) {
     return log(`state moved on (${st?.status}); not publishing`);
   }
