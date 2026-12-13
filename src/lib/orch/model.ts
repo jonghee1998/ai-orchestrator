@@ -70,6 +70,16 @@ export interface IssueLike {
   body?: string | null;
   state?: string;
   labels?: { name?: string }[];
+  pull_request?: unknown;
+}
+
+/**
+ * 2.97.0: 닫혔고 orch:done 라벨이 있는 계획 Issue는 본문 상태 표시와 상관없이 끝난 것.
+ * scripts/orch/core.mjs doneByLabel과 같은 판정(model.test.ts가 둘을 맞춰 봄).
+ * ai-teaching #190: 끝난 뒤 다시 돌아 본문에 '중단'이 남았고, 상황판이 본문만 읽어 '중단 · 판단 필요'로 보여 줬다.
+ */
+export function doneByLabel(issue: Pick<IssueLike, "state" | "labels" | "pull_request">): boolean {
+  return !issue.pull_request && issue.state === "closed" && (issue.labels ?? []).some((l) => l?.name === "orch:done");
 }
 
 /** Engine state marker: one-line JSON with < > escaped; the last valid one wins (a plan may mention the marker in prose). */
@@ -109,7 +119,7 @@ export function parseRun(repo: string, issue: IssueLike): OrchRun | null {
   if (!plan || !steps || !str(plan.goal)) return null;
   const st = lastState(body);
   const raw = st && st.v === 1 ? str(st.status) : null;
-  const status: OrchStatus = raw && STATUSES.has(raw) ? (raw as OrchStatus) : "waiting";
+  const status: OrchStatus = doneByLabel(issue) ? "done" : raw && STATUSES.has(raw) ? (raw as OrchStatus) : "waiting";
   const passedMap = obj(st?.passed) ?? {};
   const curStep = num(st?.step);
   // 2.23.0: 병렬 run은 st.lanes의 키가 지금 진행 중인 스텝들이다.

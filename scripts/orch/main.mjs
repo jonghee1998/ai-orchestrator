@@ -494,6 +494,12 @@ async function start(run, sender) {
   }
   await ensureLabels();
   await setLabels(run.n, [], [C.LABELS.go, C.LABELS.wait]);
+  // 2.97.0: 닫힌 계획은 시작하지 않는다. 2026-12-06 ai-teaching #190은 최종 PR로 끝나 닫힌 직후 orch:go가 다시 붙어 한 번 더 돌았고,
+  // 할 일이 이미 main에 있어 '변경 사항 없이 끝남'으로 멈춘 표시가 본문에 남았다. 다시 돌리려면 Issue를 먼저 다시 연다.
+  if (run.issue.state !== "open") {
+    await comment(run.n, "ℹ️ 닫힌 계획이라 시작하지 않았어요. 다시 돌리려면 Issue를 다시 연 뒤 `orch:go`를 붙여 주세요.");
+    return;
+  }
   if (!run.plan) {
     await comment(run.n, `❌ 계획을 읽을 수 없어 시작하지 않았습니다: ${run.planError}`);
     return;
@@ -1362,6 +1368,26 @@ async function watchdog() {
     if (a.act === "setupCheck") await checkSetup({ gh: gh(), repo: REPO, codex: SW().codex, log }).catch((e) => log(`setup check failed: ${e.message}`));
     // G8 (2.88.0): 반복 알림의 원인 run이 모두 끝까지 통과했으면 알림을 닫는다(사람이 닫을 때까지 새 계획이 막히지 않게).
     if (a.act === "alertSettle") await settleAlerts(alerts).catch((e) => log(`alert settle failed: ${e.message}`));
+    // G9 (2.97.0): 끝난 계획(닫힘·orch:done)의 본문 진행 표시가 '완료'가 아니면 맞춘다(ai-teaching #190처럼 '중단'이 남은 것).
+    if (a.act === "doneBoards") await syncDoneBoards().catch((e) => log(`done board sync failed: ${e.message}`));
+  }
+}
+
+/**
+ * G9 (2.97.0): 끝난 계획(닫힘 + orch:done)인데 본문 진행 표시가 '완료'가 아닌 것을 '완료'로 맞춘다. 판정은 core.staleDoneBoard 한 곳.
+ * 닫힌 orch:done 계획 전부를 읽는다(프로젝트당 100개에 GET 1번) — 예전에 남은 것(#190)도 다음 순찰에서 정리된다.
+ * 쓰기 전에 Issue를 다시 읽어, 그 사이 다시 열렸거나 이미 맞춰졌으면 건드리지 않는다.
+ */
+async function syncDoneBoards() {
+  const list = (await gh().all(`/issues?labels=${encodeURIComponent(C.LABELS.done)}&state=closed&per_page=100`)).filter((i) => C.staleDoneBoard(i));
+  for (const it of list) {
+    const run = await loadRun(it.number);
+    if (!run?.plan || !C.staleDoneBoard(run.issue)) continue;
+    const was = C.statusText(run.state?.status);
+    await save(run, { status: "done", reason: null, blockKind: null, held: null },
+      `🧹 순찰(G9): 이 계획은 이미 끝났는데(닫힘·\`orch:done\`) 진행 표시가 '${was}'로 남아 있어 '완료'로 맞췄습니다. 할 일은 없어요.`);
+    await setLabels(run.n, [], [C.LABELS.blocked, C.LABELS.run, C.LABELS.wait]);
+    log(`patrol G9: #${run.n} board ${was} -> done`);
   }
 }
 
