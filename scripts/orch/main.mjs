@@ -1041,10 +1041,17 @@ async function openFinal(run) {
     body: C.finalReport({ n: run.n, plan, steps, risk, autoMerge, auto }),
   });
 
-  const recheck = plan.steps.filter((s) => st.stepInfo?.[s.id]?.provisional).map((s) => s.id);
+  const provisional = plan.steps.filter((s) => st.stepInfo?.[s.id]?.provisional).map((s) => s.id);
+  // 2.100.4: 스텝 PR 밖에서 통합 브랜치에 들어온 커밋이 있으면 최종 PR 전체를 Claude가 다시 검수한 뒤에만 반영한다.
+  const foreign = await foreignOnFinal(run, final.head?.sha ?? branch);
+  const recheck = foreign.length ? plan.steps.map((s) => s.id) : provisional;
   if (recheck.length) {
-    await save(run, { status: "rechecking", pr: final.number, finalPr: final.number, risk: risk.level, riskReasons: risk.reasons, autoMerge, recheck, retries: 0, impl: null, claudeReviewFor: null },
-      `🔎 전체 ${plan.steps.length}개 스텝 통과. Step ${recheck.join(", ")}은 Codex가 만들고 검수한 임시 통과라, 최종 PR #${final.number}을 반영하기 전에 Claude(Opus)가 다시 검수합니다.`);
+    const why = [
+      provisional.length ? `Step ${provisional.join(", ")}은 Codex가 만들고 검수한 임시 통과라` : "",
+      foreign.length ? `통합 브랜치에 엔진이 만들지 않은(검수받지 않은) 커밋 ${foreign.length}개(${C.shortShas(foreign)})가 있어` : "",
+    ].filter(Boolean).join(", ");
+    await save(run, { status: "rechecking", pr: final.number, finalPr: final.number, risk: risk.level, riskReasons: risk.reasons, autoMerge, recheck, retries: 0, impl: null, claudeReviewFor: null, foreignCheck: foreign.length ? true : null },
+      `🔎 전체 ${plan.steps.length}개 스텝 통과. ${why}, 최종 PR #${final.number}을 반영하기 전에 Claude(Opus)가 ${foreign.length ? "최종 PR 전체를 " : ""}다시 검수합니다.`);
     return evaluateRecheck(await loadRun(run.n), final);
   }
   return afterFinal(run, final, { autoMerge, risk, auto });
@@ -1104,8 +1111,11 @@ async function evaluateRecheck(run, pr, { reviewRunFailed = false, reviewRunAt =
   }
   if (cr.result === "pass") {
     const info = { ...(st.stepInfo ?? {}) };
-    for (const id of st.recheck ?? []) info[id] = { ...info[id], provisional: false, reviewer: "claude" };
-    await save(run, { recheck: null, stepInfo: info, pr: null, finalReviewFix: null }, `✅ Claude 재검수 PASS (Step ${(st.recheck ?? []).join(", ")}).`);
+    // 2.100.4: 엔진 밖 커밋 때문에 모든 스텝을 다시 본 경우엔 임시 통과였던 스텝만 검수자 표시를 바꾼다(나머지 스텝의 원래 검수 기록 유지).
+    for (const id of st.recheck ?? []) if (!st.foreignCheck || info[id]?.provisional) info[id] = { ...info[id], provisional: false, reviewer: "claude" };
+    // reviewedHead: 이 커밋까지는 Claude가 최종 PR 전체를 보고 통과시켰다 → 반영 직전 '엔진 밖 커밋' 확인에서 뺀다.
+    await save(run, { recheck: null, stepInfo: info, pr: null, finalReviewFix: null, foreignCheck: null, reviewedHead: head },
+      st.foreignCheck ? `✅ Claude 재검수 PASS (엔진 밖 커밋을 포함한 최종 PR 전체).` : `✅ Claude 재검수 PASS (Step ${(st.recheck ?? []).join(", ")}).`);
     const fresh = await loadRun(run.n);
     await afterFinal(fresh, pr, { autoMerge: st.autoMerge !== false, risk: { level: st.risk ?? "low", reasons: st.riskReasons ?? [] } });
     if (st.autoMerge !== false) return evaluateFinal(await gh().get(`/pulls/${pr.number}`), run.n);
@@ -1113,7 +1123,8 @@ async function evaluateRecheck(run, pr, { reviewRunFailed = false, reviewRunAt =
   }
   const max = run.plan.max_retries;
   if ((st.retries ?? 0) >= max) return block(run, `Claude 재검수 ${st.retries + 1}회 연속 FAIL`, pr.html_url, "review");
-  await save(run, { status: "fixing", retries: (st.retries ?? 0) + 1, fixFrom: head, requestedAt: now() },
+  // 2.100.4: 엔진 밖 커밋 재검수의 FAIL은 앞 스텝 코드일 수 있다 → run 전체가 범위인 수정 지시(finalReviewFix)로 고친다.
+  await save(run, { status: "fixing", retries: (st.retries ?? 0) + 1, fixFrom: head, requestedAt: now(), ...(st.foreignCheck ? { finalReviewFix: true } : {}) },
     `🔁 Claude 재검수 FAIL → run 브랜치에서 수정합니다 (${(st.retries ?? 0) + 1}/${max}).`);
   await dispatchWork(run, "fix");
 }
@@ -1177,6 +1188,14 @@ async function evaluateFinal(pr, n, opts = {}) {
     const tried = st.ciFixes ? `, 자동 수정 ${st.ciFixes}번 뒤` : "";
     return block(run, `최종 PR CI 실패: ${names} (main과 합쳤을 때 문제${tried})`, pr.html_url, "final");
   }
+  // 2.100.4: CI 통과만 보고 합치지 않는다 — 스텝 PR 밖에서 통합 브랜치에 들어온 커밋(사람 푸시 등)이 있으면 Claude가 최종 PR 전체를
+  // 다시 검수하고 통과해야 반영한다. 시험장 #413: '전체 통과' 2초 뒤 들어온 커밋이 검수 없이 main에 반영돼 앞 스텝 변경을 덮었다.
+  const foreign = await foreignOnFinal(run, pr.head.sha);
+  if (foreign.length) {
+    await save(run, { status: "rechecking", pr: pr.number, finalPr: pr.number, recheck: run.plan.steps.map((x) => x.id), foreignCheck: true, retries: 0, claudeReviewFor: null },
+      `🔎 최종 PR #${pr.number}에 엔진이 만들지 않은(검수받지 않은) 커밋 ${foreign.length}개(${C.shortShas(foreign)})가 들어와, CI는 통과했지만 반영하지 않았습니다. Claude(Opus)가 최종 PR 전체를 다시 검수하고, 통과해야 반영합니다.`);
+    return evaluateRecheck(await loadRun(n), pr);
+  }
   // 2.93.0: CI만 보고 합치지 않는다. 최종 PR의 지금 head에 Codex 앱의 미해결 지적이나 엔진 검수(Codex 직접·Claude) FAIL이 있으면
   // 한 번은 run 브랜치에서 고치고(재검수 경로: 수정 → Claude 재검수 → 통과 뒤 여기로), 그 뒤에도 남으면 'final' 중단.
   // 전에는 Quant #460이 화면 숫자가 틀렸다는 실제 지적(P2)을 둔 채 CI 통과만으로 합쳐졌다.
@@ -1223,6 +1242,46 @@ async function evaluateFinal(pr, n, opts = {}) {
   }
   const how = st.risk && st.risk !== "low" ? "자동 모드, CI 통과" : "위험 낮음, CI 통과";
   await finishRun(run, `🏁 최종 PR #${pr.number}을 main에 자동 반영했습니다 (${how}). 완료!`);
+}
+
+/**
+ * 2.100.4: 최종 PR(main...head)의 커밋 중 엔진이 만들지 않은 것(core.foreignCommits). 스텝 PR 합치기 커밋은 PR의 merge_commit_sha로
+ * 확인하고, 이미 Claude 재검수를 받은 커밋(reviewedHead까지)은 뺀다.
+ */
+async function foreignOnFinal(run, head) {
+  const st = run.state ?? {};
+  const commits = await compareCommits(head);
+  if (!commits.length) return [];
+  const reviewed = st.reviewedHead ? (await compareCommits(st.reviewedHead)).map((c) => c.sha) : [];
+  const passedPrs = Object.values(st.passed ?? {}).filter(Number.isFinite);
+  const stepShas = [];
+  for (const c of commits) {
+    const prNum = C.stepMergePr(c, run.n, passedPrs);
+    if (!prNum) continue;
+    const p = await gh().get(`/pulls/${prNum}`, { allow404: true });
+    if (p?.merge_commit_sha === c.sha) stepShas.push(c.sha);
+  }
+  const foreign = C.foreignCommits(commits, { stepShas, reviewed });
+  if (foreign.length) log(`final PR of run #${run.n}: commits made outside the engine: ${foreign.join(", ")}`);
+  return foreign;
+}
+
+/**
+ * 2.100.4: main...head의 커밋 전부(compare API는 한 번에 최대 250개 — 페이지를 끝까지 읽는다). 다 읽지 못했으면(total_commits보다 적음)
+ * 알 수 없는 커밋 자리표시를 넣어 엔진 밖 커밋으로 세게 한다(놓치는 쪽보다 재검수 한 번이 안전).
+ */
+async function compareCommits(head) {
+  const out = [];
+  let total = 0;
+  for (let page = 1; page <= 30; page++) {
+    const r = await gh().get(`/compare/main...${encodeURIComponent(head)}?per_page=100&page=${page}`);
+    const batch = r.commits ?? [];
+    total = r.total_commits ?? total;
+    out.push(...batch);
+    if (batch.length < 100 || (total && out.length >= total)) break;
+  }
+  if (total > out.length) out.push({ sha: `unread-${total - out.length}`, commit: { committer: { name: "?" }, message: "(compare 목록을 다 읽지 못함)" } });
+  return out;
 }
 
 /** 2.93.2: PR에 달린 반응(앱은 검수 중에만 👀를 단다). 읽기가 실패하면 반응 없음으로 본다(진행을 막지 않음). */

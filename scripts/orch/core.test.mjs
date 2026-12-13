@@ -763,6 +763,38 @@ test("resolveMarkdownAdds (2.81.0): both sides only added at the same spot → k
   assert.equal(C.resolveMarkdownAdds(doc([])), null, "no conflict → nothing to resolve");
 });
 
+test("resolveMarkdownAdds (2.100.4): add/add with the same opening lines keeps the shared heading once (sandbox S8d)", () => {
+  const addAdd = ["<<<<<<< HEAD", "# 시험 S8d", "", "- 우리 줄", "||||||| 0d122f3", "=======", "# 시험 S8d", "", "- 그쪽 줄", ">>>>>>> origin/main"].join("\n");
+  assert.equal(C.resolveMarkdownAdds(addAdd), ["# 시험 S8d", "", "- 우리 줄", "- 그쪽 줄"].join("\n"));
+  const same = ["<<<<<<< HEAD", "a", "b", "||||||| x", "=======", "a", "b", ">>>>>>> m"].join("\n");
+  assert.equal(C.resolveMarkdownAdds(same), "a\nb", "identical sides → once");
+  const differentStart = ["<<<<<<< HEAD", "a", "||||||| x", "=======", "b", "a", ">>>>>>> m"].join("\n");
+  assert.equal(C.resolveMarkdownAdds(differentStart), "a\nb\na", "only a shared PREFIX is dropped");
+});
+
+test("foreignCommits / stepMergePr (2.100.4): only commits the engine did not make (sandbox #413)", () => {
+  const c = (sha, committer, message = "x", parents = 1) => ({ sha, commit: { committer: { name: committer }, message }, parents: Array.from({ length: parents }, (_, i) => ({ sha: `p${i}` })) });
+  const commits = [
+    c("s1", "GitHub", "[run #413] Step 1: S11 기록 한 줄 (#415)"),
+    c("s2", "GitHub", "[run #413] Step 2: S11 머리 주석 (#416)"),
+    c("m1", "orch-bot", "Merge remote-tracking branch 'origin/main' into orch/run-413", 2),
+    c("m2", "orch-bot", "orch: main를 통합 브랜치에 미리 합침 (스텝 시작 전)", 2),
+    c("f1", "claude[bot]", "Run #413 step 2: merge main (resolve conflicts)", 2),
+    c("h1", "Claude", "test: S11 레인 충돌 1"),
+    c("h2", "GitHub", "Update duration.mjs"),
+  ];
+  assert.deepEqual(C.foreignCommits(commits, { stepShas: ["s1", "s2"] }), ["h1", "h2"]);
+  assert.deepEqual(C.foreignCommits(commits, { stepShas: ["s1", "s2"], reviewed: ["h1"] }), ["h2"], "already re-reviewed commits are out");
+  assert.deepEqual(C.foreignCommits(commits, { stepShas: ["s1"] }), ["s2", "h1", "h2"], "a step-looking commit is trusted only when its PR's merge sha matches");
+  assert.deepEqual(C.foreignCommits([], {}), []);
+  assert.equal(C.stepMergePr(commits[0], 413, [415, 416]), 415);
+  assert.equal(C.stepMergePr(commits[0], 4130, [415]), null, "another run's number");
+  assert.equal(C.stepMergePr(commits[0], 413, [416]), null, "PR not in this run's passed list");
+  assert.equal(C.stepMergePr(c("x", "GitHub", "[run #413] Step 1: 제목 (#415) 뒤에 덧붙임"), 413, [415]), null);
+  assert.equal(C.shortShas(["aaaaaaaaa1", "bbbbbbbbb2"]), "aaaaaaa, bbbbbbb");
+  assert.equal(C.shortShas(["a1", "b2", "c3", "d4", "e5"]), "a1, b2, c3 외 2개");
+});
+
 test("autoResolver (2.81.0): patch notes and Markdown only; code and tests stay with the AI", () => {
   assert.equal(C.autoResolver("src/lib/patchnotes.ts"), C.resolvePatchNotes);
   assert.equal(C.autoResolver("docs/DATA_SOURCES.md"), C.resolveMarkdownAdds);
