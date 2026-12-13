@@ -452,11 +452,14 @@ function apiErrorText(e) {
 
 async function dispatchReviewOnce(run, pr, { asked, patch, undo, line, inputs = {} }) {
   const head = pr.head.sha;
+  let before = run.state?.reviewRequestedAt ?? null;
   const claimed = await withRunLock(run.n, async () => {
     const fresh = await loadShared(run.n).catch(() => null);
     const view = fresh && run.lane != null ? stepView(fresh, run.lane) : fresh;
     if (view?.state && asked(view.state, head)) return false;
-    await save(run, { ...patch, reviewRequestedAt: now() }, line);
+    if (view?.state) before = view.state.reviewRequestedAt ?? null;
+    // 자리 잡기(상태 저장)와 알림 글은 따로: 글 올리기가 실패해도 요청은 나가야 한다(PR #651 검수 1 — 전에는 자리만 잡고 못 보내 멈춤).
+    await save(run, { ...patch, reviewRequestedAt: now() });
     return true;
   });
   if (!claimed) {
@@ -468,9 +471,11 @@ async function dispatchReviewOnce(run, pr, { asked, patch, undo, line, inputs = 
       ref: "main", inputs: { issue: String(run.n), pr: String(pr.number), sha: head, ...inputs, ...pinInputs(run) },
     });
   } catch (e) {
-    await save(run, undo).catch((e2) => log(`review claim undo failed: ${e2.message}`));
+    // 요청 시각도 되돌린다(PR #651 검수 2 — 남겨 두면 그보다 먼저 온 ERROR 판정을 못 봐 재시도도 새 요청도 없이 멈춤).
+    await save(run, { ...undo, reviewRequestedAt: before }).catch((e2) => log(`review claim undo failed: ${e2.message}`));
     throw e;
   }
+  if (line) await comment(run.n, line).catch((e) => log(`review log comment for #${run.n} failed: ${e.message}`));
   return true;
 }
 const askedFor = (key) => (st, head) => C.alreadyAskedFor(st, key, head);

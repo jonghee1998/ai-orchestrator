@@ -119,6 +119,7 @@ function fakeGitHub() {
     }
     if ((m = /^\/issues\/(\d+)\/reactions$/.exec(p))) return paged(db.reactions?.[m[1]] ?? []);   // 2.93.2: Codex 앱 👀(검수 중)
     if ((m = /^\/issues\/(\d+)\/comments$/.exec(p))) {
+      if (method === "POST" && db.failCommentPost?.test(body.body)) { db.failCommentPost = null; return json(500, { message: "Server Error" }); }
       if (method === "POST") return json(201, db.addComment(m[1], body.body));
       return paged(db.comments[m[1]] ?? []);
     }
@@ -179,7 +180,10 @@ function fakeGitHub() {
     }
     if ((m = /^\/commits\/([a-f0-9]+)\/check-runs$/.exec(p))) return json(200, { check_runs: page > 1 ? [] : db.checks[m[1]] ?? [] });
     if (p === "/actions/workflows/claude-work.yml/dispatches") { db.dispatches.push(body.inputs); return json(204); }
-    if (p === "/actions/workflows/claude-review.yml/dispatches") { db.reviews.push(body.inputs); return json(204); }
+    if (p === "/actions/workflows/claude-review.yml/dispatches") {
+      if (db.failReviewDispatch > 0) { db.failReviewDispatch--; return json(500, { message: "Server Error" }); }
+      db.reviews.push(body.inputs); return json(204);
+    }
     if (p === "/actions/workflows/final-sync.yml/dispatches") { (db.syncs ??= []).push(body.inputs); return json(204); }
     if (p === "/actions/workflows/wait.yml/dispatches") { (db.waits ??= []).push(body.inputs); return json(204); }
     if (p === "/actions/workflows/plan-next.yml/dispatches") { db.nexts = (db.nexts ?? 0) + 1; return json(204); }
@@ -2952,6 +2956,36 @@ test("2.93.2 S7: two lanes with only the Codex app able to review ask the app on
     if (saved === undefined) delete process.env.ORCH_HAS_CODEX_KEY; else process.env.ORCH_HAS_CODEX_KEY = saved;
     closeOthers();
   }
+});
+
+test("2.100.10 (PR #651 검수): 검수 알림 글이 실패해도 요청은 나가고, 재시도 요청이 실패하면 요청 시각도 되돌려 다음 이벤트가 다시 시도", async () => {
+  closeOthers();
+  await withSwitches({ ORCH_PARALLEL: "1" }, async () => {
+    const issue = db.newIssue(plan(1));
+    const n = issue.number;
+    await go(issue);
+    db.refs[C.stepBranch(n, 1)] = H("e1");
+    await publish(n, "implement", 1);
+    const pr = state(n).pr;
+    ciPass(H("e1"));
+    // 1) Codex 직접 검수 ERROR → Claude 대체 검수 요청. 그 알림 글이 실패해도 요청은 나감
+    const first = db.reviews.length;
+    db.failCommentPost = /대체 검수를 요청했습니다/;
+    try { await codexDirectSays(pr, H("e1"), "ERROR"); } catch { /* 이벤트 하나가 실패해도 됨 */ } finally { db.failCommentPost = null; }
+    assert.equal(db.reviews.length, first + 1, "전에는 자리만 잡고 요청을 못 보내 멈춤");
+    assert.equal(db.reviews.at(-1).reviewer ?? "claude", "claude");
+    // 2) Claude ERROR → 재시도 요청이 실패 → 요청 시각까지 되돌아가 다음 이벤트가 다시 재시도
+    const at = state(n).reviewRequestedAt;
+    db.failReviewDispatch = 1;
+    try { await claudeReviewSays(pr, H("e1"), "ERROR"); } catch { /* 요청 실패는 이벤트 실패 */ } finally { db.failReviewDispatch = 0; }
+    assert.equal(state(n).reviewRequestedAt, at, "실패한 재시도 요청의 시각이 남으면 ERROR 판정이 안 보여 멈춤");
+    assert.deepEqual(state(n).claudeRetried ?? [], []);
+    const before = db.reviews.length;
+    await fire("schedule", {});
+    assert.equal(db.reviews.length, before + 1, "다음 순찰이 재시도를 다시 보냄");
+    db.issues[n].state = "closed";
+  });
+  closeOthers();
 });
 
 test("2.100.10 S7: 동시 실행 레인 PR을 두 이벤트가 같은 순간 판단해도 직접 Codex 검수는 head마다 한 번 (시험장 SC6 #519 PR #522)", async () => {
