@@ -959,6 +959,31 @@ test("2.94.5 파일 쓰기는 셸 대신 Write·Edit 도구", () => {
 });
 
 
+test("2.98.3 수정 지시: 지적이 스텝 지시와 어긋나거나 서로 반대면 지시를 따름", () => {
+  // 시험장 #294 PR #298: Codex 앱 '반올림하지 말라' → 수정 → 직접 검수 '지시는 3 × round(gap)' → 되돌리기. 수정 한 회차를 버림.
+  const plan = { goal: "g", steps: [{ id: 1, title: "t", task: "기준은 max(14, 3 × round(gap))", done_when: ["d"], stop_if: [], paths: ["a"] }] };
+  const p = C.fixPrompt(plan, 1, { round: 1, maxRetries: 2, findings: [{ path: "a", line: 1, body: "반올림하지 마라" }], reviewBodies: [] });
+  assert.ok(p.includes(C.FIX_SPEC), "지적이 있으면 FIX_SPEC");
+  for (const w of ["지시가 우선", "따르지 않음", "서로 반대", "Codex 앱", "계산으로 만들어지는 값"]) assert.ok(C.FIX_SPEC.includes(w), w);
+  const none = C.fixPrompt(plan, 1, { round: 1, maxRetries: 2, findings: [], reviewBodies: [], ciFailed: [{ name: "test", url: "u" }] });
+  assert.ok(!none.includes(C.FIX_SPEC), "CI만 실패면 안 붙임");
+  const fin = C.finalReviewFixPrompt(plan, { findings: [{ path: "a", body: "x" }] });
+  assert.ok(fin.includes("계획 목표·스텝 지시") && fin.includes("지시가 우선"), "최종 PR 수정에도");
+});
+
+test("2.98.3 같은 head 검수는 한 번만 요청: 보내기 직전 상태를 다시 읽음", () => {
+  // 시험장 #294 PR #298: 수정 푸시 뒤 02:01:24·02:01:26 같은 커밋 Codex 검수가 두 번 돌았다.
+  assert.equal(C.alreadyAskedFor({ codexReviewFor: "abc" }, "codexReviewFor", "abc"), true);
+  assert.equal(C.alreadyAskedFor({ codexReviewFor: null }, "codexReviewFor", "abc"), false);
+  assert.equal(C.alreadyAskedFor({ codexReviewFor: "old" }, "codexReviewFor", "abc"), false);
+  assert.equal(C.alreadyAskedFor(null, "codexReviewFor", "abc"), false);
+  const main = fs.readFileSync(new URL("./main.mjs", import.meta.url), "utf8");
+  const fn = main.slice(main.indexOf("async function requestDirectCodex("), main.indexOf("async function requestDirectCodex(") + 1500);
+  const ask = fn.indexOf('askedAlready(run, "codexReviewFor", pr.head.sha)');
+  assert.ok(ask > 0 && ask < fn.indexOf("claude-review.yml/dispatches"), "보내기 전에 다시 확인");
+  assert.ok(main.includes("async function askedAlready(") && /askedAlready[\s\S]{0,200}loadRun\(run\.n\)/.test(main), "Issue를 다시 읽음");
+});
+
 test("2.98.2 여러 줄 묶음(heredoc) 내보내기는 작업 폴더 안이어도 막힌다고 안내", () => {
   // 시험장 #287(12-13): `printf … >`·`>>`는 됐지만 `cat <<'EOF' >>`는 "A file redirect in this command can't be checked before it runs"로 거부.
   // 안내가 heredoc도 된다고 하면 AI가 같은 막힘을 반복한다.
