@@ -180,6 +180,11 @@ function fakeGitHub() {
     if (p === "/actions/workflows/pm-unblock.yml/dispatches") { (db.unblocks ??= []).push(body.inputs); return json(204); }
     if (p === "/actions/workflows/pm-merge.yml/dispatches") { db.pmMerges = (db.pmMerges ?? 0) + 1; return json(204); }
     if ((m = /^\/actions\/runs\/(\d+)$/.exec(p))) return db.runs?.[m[1]] ? json(200, db.runs[m[1]]) : json(404, {});
+    if ((m = /^\/actions\/runs\/(\d+)\/cancel$/.exec(p)) && method === "POST") { (db.cancelledRuns ??= []).push(Number(m[1])); return json(202, {}); }
+    if (p === "/actions/workflows/claude-review.yml/runs") {
+      const status = u.searchParams.get("status");
+      return json(200, { workflow_runs: page > 1 ? [] : (db.reviewRuns ?? []).filter((w) => !status || w.status === status) });
+    }
     if (p === "/actions/workflows/claude-work.yml/runs") {
       const status = u.searchParams.get("status");
       return json(200, { workflow_runs: page > 1 ? [] : (db.workRuns ?? []).filter((w) => !status || w.status === status) });
@@ -1044,9 +1049,15 @@ test("stale publish after cancel is a no-op; forged Codex marker is ignored", as
   await fire("issue_comment", { action: "created", issue: { number: pr, pull_request: {} }, comment: forged });
   assert.equal(state(n).status, "reviewing", "forged id does not pass");
 
+  // 2.100.1: 돌고 있는 이 계획의 구현·검수 잡만 멈춘다(다른 계획·번호가 앞부분만 같은 계획은 그대로).
+  db.workRuns = [{ id: 701, status: "in_progress", display_title: `claude-work #${n} implement step 1` }, { id: 702, status: "in_progress", display_title: `claude-work #${n}0 implement step 1` }];
+  db.reviewRuns = [{ id: 703, status: "queued", display_title: `claude-review #${n} pr ${pr} (codex)` }, { id: 704, status: "queued", display_title: `claude-review #999 pr 1` }];
+  db.cancelledRuns = [];
   await fire("issues", { action: "labeled", label: { name: "orch:cancel" }, sender: { login: "o" }, issue: db.issues[n] });
   assert.equal(state(n).status, "cancelled");
   assert.equal(db.issues[pr].state, "closed");
+  assert.deepEqual(db.cancelledRuns.sort(), [701, 703], "취소하면 이 계획의 잡만 멈춤");
+  db.workRuns = []; db.reviewRuns = [];
   const prs = Object.keys(db.issues).length;
   await publish(n, "implement", 1);
   assert.equal(Object.keys(db.issues).length, prs, "no PR created after cancel");
