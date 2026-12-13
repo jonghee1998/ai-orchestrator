@@ -351,6 +351,14 @@ export type CodexLiveView =
  * Codex card = live read when it worked and is newer than the snapshot; otherwise the snapshot unchanged.
  * needsLogin stays the snapshot's: it is the ENGINE (Actions cache) login, which the dashboard login does not fix.
  */
+/** 엔진 core.exhaustedUntil과 같은 규칙: 다 쓴(100 %) 창 중 아직 안 지난 리셋의 가장 늦은 시각, 100 % 창 없이 사용 불가면 가장 이른 리셋, 8일 넘으면 모름. */
+export function liveExhaustedUntil(live: Pick<Extract<CodexLiveView, { ok: true }>, "allowed" | "fiveHour" | "weekly">, nowMs = Date.now()): string | null {
+  const wins = [live.fiveHour, live.weekly].filter((w): w is UsageWindow => !!w);
+  const future = (ws: UsageWindow[]) => ws.map((w) => Date.parse(w.resetsAt ?? "")).filter((t) => Number.isFinite(t) && t > nowMs);
+  const full = future(wins.filter((w) => typeof w.pct === "number" && w.pct >= 100));
+  const t = full.length ? Math.max(...full) : live.allowed === false ? Math.min(...future(wins), Infinity) : Infinity;
+  return Number.isFinite(t) && t - nowMs <= 8 * 24 * 3600 * 1000 ? new Date(t).toISOString() : null;
+}
 export function withCodexLive(u: UsageView | null, live: CodexLiveView | null | undefined, nowMs = Date.now()): { usage: UsageView | null; codexLive: boolean } {
   if (!live?.ok) return { usage: u, codexLive: false };
   if (u?.codex.checkedAt && u.codex.checkedAt > live.checkedAt) return { usage: u, codexLive: false };
@@ -361,8 +369,13 @@ export function withCodexLive(u: UsageView | null, live: CodexLiveView | null | 
   // 2.96.1: 스냅샷의 "걸림"은 풀리는 시각이 지났으면 버린다(엔진이 이미 Codex로 돌아옴). 실시간 조회가 다 썼다고 하면 걸림.
   const fromSnapshot = codexLimitedNow(base.codex.limited, base.codex.limitedUntil, nowMs);
   const limited = fromSnapshot || exhausted;
+  // 2.96.1 (#629 검수 지적): 풀리는 시각도 다시 계산한다 — 아직 유효한 스냅샷 시각과 실시간 다 쓴 창의 시각 중 늦은 쪽.
+  // 지난 스냅샷 시각이나, 더 늦게 풀리는 실시간 창을 두고 이른 시각을 보여 주지 않게.
+  const times = [fromSnapshot ? base.codex.limitedUntil : null, exhausted ? liveExhaustedUntil(live, nowMs) : null]
+    .map((t) => Date.parse(t ?? "")).filter((t) => Number.isFinite(t) && t > nowMs);
+  const limitedUntil = limited && times.length ? new Date(Math.max(...times)).toISOString() : null;
   return {
-    usage: { ...base, codex: { ...base.codex, fiveHour: live.fiveHour, weekly: live.weekly, checkedAt: live.checkedAt, error: null, needsLogin: base.codex.needsLogin, limited, limitWhy: limited ? (fromSnapshot ? base.codex.limitWhy : "limit") : null } },
+    usage: { ...base, codex: { ...base.codex, fiveHour: live.fiveHour, weekly: live.weekly, checkedAt: live.checkedAt, error: null, needsLogin: base.codex.needsLogin, limited, limitedUntil, limitWhy: limited ? (fromSnapshot ? base.codex.limitWhy : "limit") : null } },
     codexLive: true,
   };
 }

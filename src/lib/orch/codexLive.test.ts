@@ -230,6 +230,18 @@ test("2.96.1 withCodexLive/parseUsage: 풀리는 시각이 지난 '걸림'은 �
   assert.equal(parseUsage(body({ limited: true }), now)?.codex.limited, true, "예전 스냅샷(시각 없음)은 적힌 그대로");
 });
 
+test("2.96.1 withCodexLive: 풀리는 시각을 다시 계산 — 지난 스냅샷 시각 버림, 더 늦은 실시간 창, 시각 모르면 null (#629 검수 지적)", () => {
+  const now = Date.parse("2026-12-13T02:00:00Z");
+  const live = { ok: true as const, fiveHour: { pct: 7, resetsAt: "2026-12-13T05:00:00Z" }, weekly: { pct: 100, resetsAt: "2026-12-18T00:00:00Z" }, allowed: false, checkedAt: "2026-12-13T01:59:00.000Z" };
+  const lim = (until: string | null) => ({ ...snap, codex: { ...snap.codex, needsLogin: false, limited: true, limitedUntil: until, limitWhy: "limit" as const } });
+  const at = (u: ReturnType<typeof withCodexLive>) => u.usage?.codex.limitedUntil ?? null;
+  assert.equal(at(withCodexLive(lim("2026-12-13T01:00:00Z"), live, now)), "2026-12-18T00:00:00.000Z", "지난 01:00 대신 주간 리셋");
+  assert.equal(at(withCodexLive(lim("2026-12-13T03:00:00Z"), live, now)), "2026-12-18T00:00:00.000Z", "더 늦게 풀리는 실시간 창");
+  assert.equal(at(withCodexLive(lim("2026-12-19T00:00:00Z"), live, now)), "2026-12-19T00:00:00.000Z", "스냅샷이 더 늦으면 스냅샷");
+  assert.equal(at(withCodexLive(lim("2026-12-13T01:00:00Z"), { ...live, weekly: { pct: 100, resetsAt: null }, allowed: true }, now)), null, "다 썼는데 시각 모름");
+  assert.equal(at(withCodexLive(lim("2026-12-13T01:00:00Z"), { ...live, weekly: { pct: 40, resetsAt: null }, allowed: true }, now)), null, "정상이면 null");
+});
+
 // ---------------------------------------------------------------- login 뒤 이전 결과 재사용 금지 · force 는 새로 읽음
 
 const VAR_URL = `https://api.github.com/repos/${REPO}/actions/variables/${CODEX_VAR}`;
