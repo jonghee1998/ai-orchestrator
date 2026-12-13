@@ -605,6 +605,8 @@ export function renderBoard(plan, state, now = new Date()) {
   const passed = st.passed ?? {};
   const lines = plan.steps.map((s) => {
     if (passed[s.id]) return `- [x] Step ${s.id}. ${s.title} — 통과 (#${passed[s.id]})`;
+    // 2.98.4: 끝난 계획은 통과 기록(PR 번호)이 없는 스텝도 체크(상황판 model.ts allPassed와 같음). 순찰 G9가 맞춘 #190이 '완료'인데 빈 칸으로 남았다
+    if (st.status === "done") return `- [x] Step ${s.id}. ${s.title} — 완료`;
     if (st.step === s.id && !["finalizing", "awaiting_merge", "done", "cancelled"].includes(st.status)) {
       return `- [ ] **Step ${s.id}. ${s.title} — ${STATUS_TEXT[st.status] ?? st.status}**`;
     }

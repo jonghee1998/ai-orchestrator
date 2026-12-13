@@ -2984,7 +2984,9 @@ test("순찰 G9: 끝난 계획(닫힘·orch:done)의 '중단' 진행 표시를 '
 
   await fire("schedule", {});
   assert.equal(state(stale.number).status, "done", "본문 진행 표시를 완료로");
-  assert.match(stale.body, /\*\*상태\*\*: 🏁 완료/);
+  assert.match(stale.body, /\*\*상태\*\*: 🏁 완료 · Step 2\/2/, "2.98.4: 마지막 스텝으로");
+  assert.doesNotMatch(stale.body, /- \[ \] Step/, "2.98.4: 끝난 계획에 빈 체크 칸이 남지 않음");
+  assert.match(stale.body, /- \[x\] Step 1\. .* — 완료/);
   assert.doesNotMatch(stale.body, /중단 — 판단 필요/);
   assert.equal(state(stale.number).reason, null);
   assert.deepEqual(labels(stale.number), ["orch:done"], "남은 중단 라벨을 뗌");
