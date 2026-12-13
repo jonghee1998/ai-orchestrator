@@ -67,6 +67,15 @@ jobs:
           mv "$d/scripts/orch" "$RUNNER_TEMP/orch"
           echo "ORCH_ENGINE_SHA=$(git -C "$d" rev-parse FETCH_HEAD)" >> "$GITHUB_ENV"
           rm -rf "$d"
+      - name: Sandbox test switches (orch-sandbox only, 2.100.0)
+        # 시험장 main의 .github/orch-test-switches.json 을 ORCH_TEST_SWITCHES 로 넘긴다(scripts/orch/test-switches.mjs). 다른 저장소는 건너뜀.
+        if: github.repository == 'jonghee1998/orch-sandbox'
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          j=$(curl -fsSL --max-time 20 -H "Authorization: Bearer $GH_TOKEN" -H "Accept: application/vnd.github.raw" "https://api.github.com/repos/$GITHUB_REPOSITORY/contents/.github/orch-test-switches.json" || true)
+          if [ -n "$j" ]; then { echo "ORCH_TEST_SWITCHES<<ORCH_TS_EOF"; printf '%s\n' "$j" | head -c 4000; echo; echo "ORCH_TS_EOF"; } >> "$GITHUB_ENV"; echo "시험 스위치 파일 있음"; fi
       - name: Prepare branch and prompt
         id: prep
         run: |
@@ -176,7 +185,7 @@ jobs:
         if: steps.prep.outputs.skip != 'true'
         run: node "$RUNNER_TEMP/orch/diag.mjs"
       - name: Claude
-        if: steps.prep.outputs.skip != 'true' && steps.prep.outputs.impl != 'codex'
+        if: steps.prep.outputs.skip != 'true' && steps.prep.outputs.impl != 'codex' && steps.prep.outputs.fake_limit != 'true'
         uses: anthropics/claude-code-action@v1
         with:
           claude_code_oauth_token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
@@ -197,7 +206,7 @@ jobs:
       # ---- Codex develops (Claude usage-limited). Same prompt, same commit/push checks as Claude.
       - name: Token use (step-impl, 실행 요약)
         id: tokens
-        if: always() && steps.prep.outputs.skip != 'true' && steps.prep.outputs.impl != 'codex'
+        if: always() && steps.prep.outputs.skip != 'true' && steps.prep.outputs.impl != 'codex' && steps.prep.outputs.fake_limit != 'true'
         continue-on-error: true
         run: node "$RUNNER_TEMP/orch/tokens.mjs" step-impl "$RUNNER_TEMP/claude-execution-output.json"
       - name: Upload token record (속도 기록용, 2.90.0)
@@ -278,6 +287,12 @@ jobs:
         if: always() && steps.prep.outputs.skip != 'true' && steps.prep.outputs.impl != 'codex'
         continue-on-error: true
         run: node "$RUNNER_TEMP/orch/limit.mjs" "$RUNNER_TEMP/claude-execution-output.json"
+      - name: Sandbox fake Claude limit ends the job (orch-sandbox only, 2.100.0)
+        # 시험장 시험: prep이 가짜 한도 대본을 남겼으면 Claude 실행이 한도로 실패한 것처럼 끝낸다 → publish가 진짜 한도 처리(holdUntilLimit)를 탐.
+        if: steps.prep.outputs.fake_limit == 'true'
+        run: |
+          echo "::warning::시험장 시험: 가짜 Claude 사용량 한도로 작업을 끝냅니다"
+          exit 1
       - name: Summarize tool use (skills, sub-agents, verification commands)
         id: tools
         if: always() && steps.prep.outputs.skip != 'true'
@@ -325,6 +340,15 @@ jobs:
           mv "$d/scripts/orch" "$RUNNER_TEMP/orch"
           echo "ORCH_ENGINE_SHA=$(git -C "$d" rev-parse FETCH_HEAD)" >> "$GITHUB_ENV"
           rm -rf "$d"
+      - name: Sandbox test switches (orch-sandbox only, 2.100.0)
+        # 시험장 main의 .github/orch-test-switches.json 을 ORCH_TEST_SWITCHES 로 넘긴다(scripts/orch/test-switches.mjs). 다른 저장소는 건너뜀.
+        if: github.repository == 'jonghee1998/orch-sandbox'
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          j=$(curl -fsSL --max-time 20 -H "Authorization: Bearer $GH_TOKEN" -H "Accept: application/vnd.github.raw" "https://api.github.com/repos/$GITHUB_REPOSITORY/contents/.github/orch-test-switches.json" || true)
+          if [ -n "$j" ]; then { echo "ORCH_TEST_SWITCHES<<ORCH_TS_EOF"; printf '%s\n' "$j" | head -c 4000; echo; echo "ORCH_TS_EOF"; } >> "$GITHUB_ENV"; echo "시험 스위치 파일 있음"; fi
       - uses: actions/setup-node@v4
         with:
           node-version: 22

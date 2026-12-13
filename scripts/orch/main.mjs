@@ -22,6 +22,7 @@ import { noteBlock, nextBlocks, reasonKey, openAlert, ALERT_LABEL, alertSettled,
 import { PLAN_MARK as AUTO_PLAN_MARK } from "./plan-next.mjs";
 import { catchUpRunBranch } from "./run-catchup.mjs";
 import { previousReviews, planHash, autoNext, roundCap, MAX_ROUNDS } from "./plan-review.mjs";
+import { readTestSwitches, fakeLimitTranscript } from "./test-switches.mjs";
 
 const env = process.env;
 const REPO = env.GITHUB_REPOSITORY;
@@ -1728,6 +1729,13 @@ async function prepare() {
     setOutput("model", "codex (Claude 사용량 한도로 대체)");
     setOutput("prompt", prompt);
     return;
+  }
+  // 2.100.0: 시험장 시험 — 가짜 Claude 한도(test-switches.mjs). Claude를 부르지 않고 한도 대본만 남겨 limit.mjs·holdUntilLimit·Codex 대체를 진짜로 탄다.
+  const fakeUntil = readTestSwitches(env)?.fakeClaudeLimitUntil;
+  setOutput("fake_limit", fakeUntil ? "true" : "false");
+  if (fakeUntil) {
+    log(`시험장 시험: 가짜 Claude 사용량 한도(${fakeUntil}까지)`);
+    fs.writeFileSync(path.join(env.RUNNER_TEMP ?? ".", "claude-execution-output.json"), fakeLimitTranscript(fakeUntil));
   }
   // Already dispatched: switches turned off since then do not stop it (drain); only swap a model that is OFF.
   const picked = C.pickModel(run.plan, step, mode === "implement" ? 0 : st.retries ?? 0);
