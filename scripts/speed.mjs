@@ -384,7 +384,7 @@ export function dailyComment(sum, plans, range, canary = [], tokens = null, warn
   const sit = situationSummary(plans);
   const data = { v: 3, tokens: tokens ? { total: tokens.total, runs: tokens.runs, implOpusShare: tokens.implOpusShare, rows: tokens.rows.map((r) => [r.repo, r.role, r.fam, r.n, r.cost]) } : null, situations: Object.fromEntries(Object.entries(sit.plan).map(([k, by]) => [k, Object.fromEntries(Object.entries(by).map(([r, c]) => [short(r), [c.n, c.med, c.max]]))])), stepKinds: Object.fromEntries(Object.entries(sit.step).map(([k, by]) => [k, Object.fromEntries(Object.entries(by).map(([r, c]) => [short(r), [c.n, c.med, c.max]]))])), since: range.since, until: range.until, repos: Object.fromEntries(Object.entries(sum).map(([r, s]) => [r, { n: s.n, steps: s.steps, fixes: s.fixes, blocks: s.blocks, lostSum: s.lostSum, cols: Object.fromEntries(Object.entries(s.cols).map(([k, c]) => [k, [c.med, c.max, c.n]])) }])) };
   const list = plans.map((p) => `- ${short(p.repo)} #${p.number}: 전체 ${f(p.total)}분 (계획쓰기 ${f(p.write)} · 감사 ${f(p.audit)}${p.queue ? ` · 차례 ${f(p.queue)}` : ""} · 스텝 ${f(p.work)} · 마무리 ${f(p.final)}${p.lost ? ` · 날림 ${f(p.lost)}` : ""}) [${p.situations.join(", ")}]`).join("\n");
-  return `${SPEED_MARK}${JSON.stringify(data)} -->\n### ⏱ 단계별 시간 ${range.until.slice(0, 10)}\n\n${reportTable(sum, range)}\n\n#### 상황별 (기준: docs/pm/rules.md '속도 상황 기준')\n\n${situationTable(sit)}\n\n${canaryLine(canary)}\n\n#### 토큰 (기준: docs/pm/rules.md '토큰 효율')\n\n${tokens ? tokenTable(tokens, warn) : "- 토큰: 읽지 못함"}\n\n<details><summary>계획별</summary>\n\n${list || "- 이 기간에 끝난 계획 없음"}\n</details>`;
+  return `${SPEED_MARK}${JSON.stringify(data)} -->\n### ⏱ 단계별 시간 ${speedTitleDay(range.until)}\n\n${reportTable(sum, range)}\n\n#### 상황별 (기준: docs/pm/rules.md '속도 상황 기준')\n\n${situationTable(sit)}\n\n${canaryLine(canary)}\n\n#### 토큰 (기준: docs/pm/rules.md '토큰 효율')\n\n${tokens ? tokenTable(tokens, warn) : "- 토큰: 읽지 못함"}\n\n<details><summary>계획별</summary>\n\n${list || "- 이 기간에 끝난 계획 없음"}\n</details>`;
 }
 
 /** 한 저장소의 기간 안 끝난 계획을 읽어 단계 시간으로. gh: client 같은 꼴({ all, get }). */
@@ -468,6 +468,8 @@ export async function previousComments(gh, hubRepo) {
 
 const KST_MS = 9 * 3600_000;
 export const kstDay = (ms) => new Date(ms + KST_MS).toISOString().slice(0, 10);
+/** 2.98.0 기록 제목 날짜 = 한국 날짜. range.until은 UTC "YYYY-MM-DDTHH:MM"이라 08시 기록이 전날로 찍혔다(12-13 기록이 "12-12"). */
+export const speedTitleDay = (untilUtc) => kstDay(Date.parse(`${String(untilUtc).slice(0, 16)}:00Z`));
 
 /** 하루 한 번만: 건강검진은 매일 cron 말고도 keeper가 3시간마다 부른다. KST 08시 전이거나 오늘(KST) 기록이 이미 있으면 건너뜀. */
 export function shouldPublish(comments, nowMs) {
