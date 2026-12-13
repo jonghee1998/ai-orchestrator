@@ -17,7 +17,8 @@ export const PROBES = [
 ];
 
 /** 한 확인 요청의 결과: "ok" | "missing" | "unknown". */
-export function probeResult(status) {
+export function probeResult(status, rateLimited = false) {
+  if (rateLimited) return "unknown";   // 2.100.7: GitHub 사용량 제한(403)은 권한 없음이 아니다
   if (status === 422) return "ok";
   if ([401, 403, 404].includes(status)) return "missing";
   return "unknown";
@@ -27,14 +28,15 @@ export function probeResult(status) {
 export async function probeWrite(gh, repo = null) {
   const missing = [], unknown = [];
   for (const p of PROBES) {
-    let status;
+    let status, rateLimited = false;
     try {
       await gh.post(repo ? `/repos/${repo}${p.path}` : p.path, p.body);
       status = 200;   // 만들어졌다면(일어나면 안 됨) 권한은 있는 것
     } catch (e) {
       status = e.status;
+      rateLimited = !!e.rateLimited;
     }
-    const r = status === 200 ? "ok" : probeResult(status);
+    const r = status === 200 ? "ok" : probeResult(status, rateLimited);
     if (r === "missing") missing.push(p.perm);
     else if (r === "unknown") unknown.push(`${p.perm}(${status ?? "연결 오류"})`);
   }
