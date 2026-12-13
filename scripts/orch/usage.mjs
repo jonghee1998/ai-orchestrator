@@ -54,19 +54,19 @@ export function codexFromComments(comments, nowMs = Date.now()) {
   const reviews = mine.filter((c) => /"status":"completed"/.test(c.body ?? "")).map(at).filter(Boolean).sort();
   const lastLimitAt = limits.at(-1) ?? null;
   const lastReviewAt = reviews.at(-1) ?? null;
-  // 2.97.1: 이 댓글들은 참고 기록(마지막 리뷰·한도 응답 시각)만. "한도 걸림"은 codexStatus()가 엔진과 같은 판단으로 정한다.
+  // 2.98.1: 이 댓글들은 참고 기록(마지막 리뷰·한도 응답 시각)만. "한도 걸림"은 codexStatus()가 엔진과 같은 판단으로 정한다.
   return { lastLimitAt, lastReviewAt };
 }
 
 /**
- * 2.97.1 상황판의 Codex "한도 걸림" = 엔진 검수 길과 같은 판단(core.codexLimitUntil): 한도 메모(라벨) 또는 실제 남은 양.
+ * 2.98.1 상황판의 Codex "한도 걸림" = 엔진 검수 길과 같은 판단(core.codexLimitUntil): 한도 메모(라벨) 또는 실제 남은 양.
  * limitedUntil을 같이 적어, 스냅샷이 최대 1시간 묵어도 상황판이 그 시각이 지나면 스스로 "정상"으로 돌아오게 한다.
  * 사용률 조회가 이번에 실패해 지난 값(quota)을 쓰는 경우에도, 그 창의 리셋이 지났으면 걸림으로 보지 않는다(exhaustedUntil).
  */
 export function codexStatus({ memoLabel = null, quota = null, nowMs = Date.now() } = {}) {
   // #629 검수 지적: 다 쓴 창 하나라도 리셋 시각을 모르면 풀리는 시각도 모름(null) — 이른 창 시각으로 "정상"이 되지 않게.
   const limitedUntil = fullWithoutReset(quota) ? null : codexLimitUntil({ memoLabel, quota, nowMs });
-  // 2.97.1: 다 썼는데 리셋 시각을 모르면 걸림 + 시각 없음(null). "다 썼나"와 "언제 풀리나"를 따로 본다.
+  // 2.98.1: 다 썼는데 리셋 시각을 모르면 걸림 + 시각 없음(null). "다 썼나"와 "언제 풀리나"를 따로 본다.
   const limited = !!limitedUntil || quotaExhausted(quota, nowMs);
   // 왜 걸렸나: 로그인 없음 메모(2.93.2)만 있으면 "login", 그 밖엔 "limit"(한도).
   const limitWhy = !limited ? null : limitedUntil && codexLimitMemo(memoLabel, nowMs) === limitedUntil && codexMemoWhy(memoLabel) === "login" ? "login" : "limit";

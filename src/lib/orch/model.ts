@@ -273,7 +273,7 @@ export interface UsageView {
     error: string | null;
     needsLogin: boolean;
     limited: boolean;
-    /** 2.97.1: 풀리는 시각(엔진과 같은 판단). 있으면 이 시각이 지나는 순간 상황판이 스스로 "정상"으로 돌아온다. */
+    /** 2.98.1: 풀리는 시각(엔진과 같은 판단). 있으면 이 시각이 지나는 순간 상황판이 스스로 "정상"으로 돌아온다. */
     limitedUntil: string | null;
     limitWhy: "limit" | "login" | null;
     lastReviewAt: string | null;
@@ -290,7 +290,7 @@ const window = (v: unknown): UsageWindow | null => {
 
 /** Parse the usage snapshot marker. Unknown shapes → null fields, never invented numbers. */
 /**
- * 2.97.1 Codex "한도 걸림" 표시 = 엔진 판단(core.codexLimitUntil)을 적은 스냅샷 + 풀리는 시각.
+ * 2.98.1 Codex "한도 걸림" 표시 = 엔진 판단(core.codexLimitUntil)을 적은 스냅샷 + 풀리는 시각.
  * 스냅샷은 1시간마다 갱신돼 최대 1시간 묵는다 → 풀리는 시각이 지났으면 묵은 "걸림"을 버린다.
  * 풀리는 시각이 없는 예전 스냅샷(2.96.0 이하)은 적힌 값 그대로.
  */
@@ -378,10 +378,10 @@ export function withCodexLive(u: UsageView | null, live: CodexLiveView | null | 
   // 엔진 core.quotaExhausted와 같은 판단: 100 %인데 리셋 시각이 없거나 아직 안 왔으면 다 쓴 것.
   const full = (w: UsageWindow | null | undefined) => (w?.pct ?? 0) >= 100 && !(Date.parse(w?.resetsAt ?? "") <= nowMs);
   const exhausted = live.allowed === false || full(live.fiveHour) || full(live.weekly);
-  // 2.97.1: 스냅샷의 "걸림"은 풀리는 시각이 지났으면 버린다(엔진이 이미 Codex로 돌아옴). 실시간 조회가 다 썼다고 하면 걸림.
+  // 2.98.1: 스냅샷의 "걸림"은 풀리는 시각이 지났으면 버린다(엔진이 이미 Codex로 돌아옴). 실시간 조회가 다 썼다고 하면 걸림.
   const fromSnapshot = codexLimitedNow(base.codex.limited, base.codex.limitedUntil, nowMs);
   const limited = fromSnapshot || exhausted;
-  // 2.97.1 (#629 검수 지적): 풀리는 시각도 다시 계산한다 — 아직 유효한 스냅샷 시각과 실시간 다 쓴 창의 시각 중 늦은 쪽.
+  // 2.98.1 (#629 검수 지적): 풀리는 시각도 다시 계산한다 — 아직 유효한 스냅샷 시각과 실시간 다 쓴 창의 시각 중 늦은 쪽.
   // 지난 스냅샷 시각이나, 더 늦게 풀리는 실시간 창을 두고 이른 시각을 보여 주지 않게.
   const times = [fromSnapshot ? base.codex.limitedUntil : null, exhausted ? liveExhaustedUntil(live, nowMs) : null]
     .map((t) => Date.parse(t ?? "")).filter((t) => Number.isFinite(t) && t > nowMs);
