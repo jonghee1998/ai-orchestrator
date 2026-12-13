@@ -439,6 +439,23 @@ export function hasLabel(issue, name) {
   return (issue?.labels ?? []).some((l) => (typeof l === "string" ? l : l?.name) === name);
 }
 
+/** 2.97.0: 닫혔고 orch:done 라벨이 있는 계획 Issue — 본문 상태와 상관없이 끝난 것(상황판 model.ts doneByLabel과 같은 판정). */
+export function doneByLabel(issue) {
+  return !!issue && !issue.pull_request && issue.state === "closed" && hasLabel(issue, LABELS.done);
+}
+
+/**
+ * 2.97.0: 끝난 계획(닫힘 + orch:done)인데 본문 진행 표시(상태 블록)는 아직 '완료'가 아닌가.
+ * 사실은 라벨·닫힘이고 본문은 그 요약이다. 2026-12-06 ai-teaching #190: 최종 PR #211로 끝나 닫힌 뒤 한 번 더 돌다
+ * '변경 사항 없이 끝남'으로 멈췄고, 라벨은 orch:done으로 정리됐지만 본문은 '⛔ 중단 — 판단 필요'로 남아
+ * 상황판이 멈춘 계획처럼 보여 줬다. 순찰 G9가 이것으로 찾아 본문을 '완료'로 맞추고, 상황판은 doneByLabel로 완료를 보인다.
+ */
+export function staleDoneBoard(issue) {
+  if (!doneByLabel(issue)) return false;
+  const st = readState(issue.body);
+  return !!st && st.status !== "done";
+}
+
 /** 2.95.5: 차례를 기다리는(orch:wait) run. */
 export const isWaitingRun = (issue) => hasLabel(issue, LABELS.wait);
 
@@ -513,6 +530,11 @@ const STATUS_TEXT = {
   done: "🏁 완료",
   cancelled: "🚫 취소됨",
 };
+
+/** 2.97.0: 본문 상태 이름을 사람이 읽는 말로(진행 표시와 같은 글). */
+export function statusText(status) {
+  return STATUS_TEXT[status] ?? String(status ?? "-");
+}
 
 export function renderBoard(plan, state, now = new Date()) {
   const total = plan.steps.length;

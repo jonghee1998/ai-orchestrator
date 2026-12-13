@@ -59,6 +59,7 @@ export const RULES = Object.freeze([
   { id: "G6", status: "-", when: "허브에서만, 일시정지가 아니면(2.26.0)", then: "순찰 지킴이(keeper.yml)가 돌거나 기다리는 중이 아니면 띄움" },
   { id: "G7", status: "-", when: `자동 모드(일시정지·작업 시간대 밖이 아닐 때), 시작 전 자동 계획([plan])이 ${TIMERS.planIdleMin}분째 변화 없음(2.63.0)`, then: `마지막 감사대로 다시 부름(감사·수정·시작, ${PLAN_RETRY_MAX}번까지). 그래도 멈추거나 ${TIMERS.planStaleMin / 60}시간 넘으면 닫고 다음 계획 쓰기. PM 자동 수정이 고친 계획을 쓰지 못했으면 ${TIMERS.planReviseFailMin}분 뒤 바로 닫음(2.82.1)` },
   { id: "G8", status: "-", when: "열린 반복 알림(orch:alert)에 적힌 run이 모두 끝까지 통과(orch:done)(2.88.0)", then: "알림을 닫음(원인이 고쳐진 것 — 같은 이유로 또 멈추면 다시 열림)" },
+  { id: "G9", status: "-", when: "순찰마다, BOT_PAT이 있으면: 끝난 계획(닫힘·orch:done)인데 본문 진행 표시가 '완료'가 아님(2.97.0)", then: "본문 진행 표시를 '완료'로 맞추고 남은 진행·중단 라벨을 뗌(ai-teaching #190처럼 '중단'이 남아 상황판이 멈춘 계획으로 보이던 것)" },
 ]);
 
 const WORK = ["implementing", "fixing"];
@@ -183,7 +184,8 @@ export function laneIdle(st) {
 export function reconcileRepo({ auto = false, active = false, pmPrs = 0, hasToken = false, hub = false, gated = false, alertOpen = false } = {}) {
   const acts = auto && !active ? [{ rule: "G1", act: "startWaiting" }, { rule: "G2", act: "planNext" }] : [];
   if (pmPrs > 0) acts.push({ rule: "G3", act: "pmMerge" });
-  if (hasToken) acts.push({ rule: "G4", act: "tokenCheck" }, { rule: "G5", act: "setupCheck" });
+  // G9(2.97.0): 끝난 계획(닫힘·orch:done)의 본문 진행 표시를 '완료'로 맞춘다. Issue를 쓰므로 토큰이 있을 때, 자동 모드·일시정지와 무관하게.
+  if (hasToken) acts.push({ rule: "G4", act: "tokenCheck" }, { rule: "G5", act: "setupCheck" }, { rule: "G9", act: "doneBoards" });
   if (hub) acts.push({ rule: "G6", act: "keeperCheck" });
   // run이 돌고 있어도 본다(멈춘 계획은 run과 무관하게 다음 계획을 막음). 일시정지·작업 시간대 밖(gated)이면 감사가 건너뛰어
   // 진행이 생길 수 없으니 아무것도 안 함 — 안 그러면 사람 없이 닫기·새 계획 쓰기가 6시간마다 되풀이됨(2.63.0 검수 지적).

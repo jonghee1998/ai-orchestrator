@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { FLAG_KEYS, nowStepsLabel, STATUS_LABEL, approveMessage, deployLabel, configuredRepos, registryRepos, parseRun, planReviewBadge, sortRuns, switchChange, switchesFromVars } from "./model";
+import { doneByLabel, FLAG_KEYS, nowStepsLabel, STATUS_LABEL, approveMessage, deployLabel, configuredRepos, registryRepos, parseRun, planReviewBadge, sortRuns, switchChange, switchesFromVars } from "./model";
 import { readRepo, writeSwitch } from "./github";
 import { readFileSync, readdirSync, statSync } from "node:fs";
 import { join } from "node:path";
@@ -326,4 +326,37 @@ test("parseRun: 병렬 run(2.23.0)은 레인마다 진행 중으로 보이고 '�
   assert.equal(nowStepsLabel(seq), "2번");
   const fin = parseRun("o/r", issue(22, { status: "finalizing", step: 2, lanes: null, passed: { 1: 10, 2: 11 } }))!;
   assert.equal(nowStepsLabel(fin), null);
+});
+
+// 2.97.0 ai-teaching #190: 끝나 닫힌(orch:done) 계획에 다시 돈 흔적('중단')이 본문에 남아도 상황판은 '완료'로 보여 준다.
+test("parseRun: 닫힘 + orch:done이면 본문이 '중단'이어도 완료 (2.97.0, ai-teaching #190)", () => {
+  const stale = { ...issue(190, { status: "blocked", step: 1, reason: "변경 사항 없이 끝났습니다." }), state: "closed", labels: [{ name: "orch:done" }] };
+  const r = parseRun("o/r", stale)!;
+  assert.equal(r.status, "done");
+  assert.equal(r.statusLabel, STATUS_LABEL.done);
+  assert.equal(r.needsUser, false, "판단 필요로 띄우지 않음");
+  assert.equal(r.reason, null);
+  assert.equal(r.next, "없음");
+  assert.equal(r.passed, r.total);
+  // 다시 열린 계획, orch:done 없이 닫힌 계획은 본문을 그대로 믿는다
+  assert.equal(parseRun("o/r", { ...stale, state: "open" })!.status, "blocked");
+  assert.equal(parseRun("o/r", { ...stale, labels: [] })!.status, "blocked");
+  assert.equal(parseRun("o/r", { ...stale, pull_request: {} })!.status, "blocked");
+});
+
+test("doneByLabel: 상황판(model.ts)과 엔진(core.mjs)의 판정이 같음 (2.97.0)", async () => {
+  const { pathToFileURL } = await import("node:url");
+  const path = await import("node:path");
+  type Core = { doneByLabel: (i: object) => boolean };
+  const core = await (new Function("p", "return import(p)") as (p: string) => Promise<Core>)(pathToFileURL(path.resolve("scripts/orch/core.mjs")).href);
+  const cases = [
+    { state: "closed", labels: [{ name: "orch:done" }] },
+    { state: "closed", labels: [{ name: "orch:done" }, { name: "orch:blocked" }] },
+    { state: "open", labels: [{ name: "orch:done" }] },
+    { state: "closed", labels: [{ name: "orch:cancel" }] },
+    { state: "closed", labels: [] },
+    { state: "closed", labels: [{ name: "orch:done" }], pull_request: {} },
+    { state: "closed" },
+  ];
+  for (const c of cases) assert.equal(doneByLabel(c), core.doneByLabel(c), JSON.stringify(c));
 });
