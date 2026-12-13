@@ -6,7 +6,7 @@
 // Events still do the real work; the patrol only catches what an event missed.
 
 /** 2.100.6: PM 진단(pm-unblock·순찰 R15)을 부르지 않고 사람이 판단하는 중단 종류 — 세 곳(block·R15·decideUnblock)이 이 한 목록만 본다. */
-export const HUMAN_BLOCK_KINDS = ["final", "branch"];
+export const HUMAN_BLOCK_KINDS = ["final", "branch", "plan"];   // 2.100.9: plan — 사람이 고친 계획 형식이 깨짐
 
 /** 순찰 타이머(분). 엔진 안에서 '몇 분 지났으면'을 정하는 곳은 여기 한 곳뿐(점검: reconcile.test.mjs). */
 export const TIMERS = Object.freeze({

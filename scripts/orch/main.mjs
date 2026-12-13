@@ -527,6 +527,64 @@ async function block(run, reason, url, kind = "work") {
   }
 }
 
+/** 2.100.9: 진행 중 계획 JSON이 깨졌으면 'plan'으로 멈추고(사람 판단) true. 멈추기 전 상태를 남겨 재개 때 그 자리로 돌아간다. */
+async function haltBrokenPlan(run, keep = {}) {
+  const why = C.brokenPlanReason(run?.state, run?.plan, run?.planError);
+  if (!why) return false;
+  const from = run.state.status;
+  await block(run, why, run.issue.html_url, "plan");
+  await save(run, { planFrom: from, ...keep });
+  return true;
+}
+
+/** 2.100.9: 한 스텝(또는 레인)을 멈춘 자리에서 다시 움직인다 — 열린 구현 PR은 검수부터, 아니면 구현·수정을 다시 맡긴다. */
+async function continueAt(view) {
+  const st = view.state;
+  if ((st.status === "implementing" || st.status === "reviewing") && st.pr) return evaluatePR(st.pr);
+  if (st.status === "implementing" || st.status === "fixing") {
+    // PR #649 검수(2): 순찰이 구현·수정 잡이 도는 동안 계획이 깨진 걸 보고 멈췄으면 그 잡은 아직 돌고 있다.
+    // 그때 또 맡기면 같은 스텝·같은 브랜치에 구현 두 개가 겹치니(사용량 두 배, push 경합) 그 잡 결과를 기다린다.
+    if ((await patrolFacts(view, ["workBusy"])).workBusy) {
+      await save(view, { requestedAt: now(), redispatchedAt: null }, `⏳ Step ${st.step}: 멈추기 전에 맡긴 작업이 아직 돌고 있어 그 결과를 기다립니다.`);
+      return;
+    }
+    // PR #649 검수(3): 멈추기 전(또는 멈춘 뒤) 작업이 이미 결과를 push했으면 다시 맡기지 않고 그 결과로 잇는다(순찰 R6과 같은 순서).
+    // 전에는 같은 브랜치에 처음부터 다시 구현해 사용량이 두 배 들고, force 없는 push가 거절돼 'work'로 멈췄다.
+    if (st.status === "implementing" && await recoverPushedWork(view)) return;
+    // 최종 단계 main 충돌 해결(mergeMain)의 fixFrom은 앞 스텝 수정 때 값이 남은 것이라 비교하지 않고 충돌 해결을 다시 맡긴다(PR #649 검수).
+    if (st.status === "fixing" && st.pr && st.fixFrom && !st.mergeMain) {
+      const pr = await gh().get(`/pulls/${st.pr}`, { allow404: true });
+      if (pr?.state === "open" && pr.head.sha !== st.fixFrom) {
+        if (st.recheck?.length) {
+          await save(view, { status: "rechecking", reviewRequestedAt: now(), ciFix: null }, `🔍 멈추기 전에 올라온 수정 커밋으로 최종 PR을 다시 검수합니다 (PR #${pr.number}).`);
+          return evaluateRecheck(await loadRun(view.n), pr);
+        }
+        await save(view, { status: "reviewing", reviewRequestedAt: now(), nudged: [], codexReviewFor: null, codexFallbackFor: null, claudeReviewFor: null },
+          `🔍 Step ${st.step}: 멈추기 전에 올라온 수정 커밋으로 재검증합니다 (PR #${pr.number}).`);
+        return evaluatePR(pr.number);
+      }
+    }
+    await save(view, { requestedAt: now(), redispatchedAt: null });
+    return dispatchWork(view, st.status === "fixing" ? "fix" : "implement");
+  }
+}
+
+/** 2.100.9: 'plan' 중단 재개. 멈추기 전 상태(planFrom)로 돌리고, 레인 run이면 레인마다 그 자리에서 이어 간다. */
+async function resumePlanBlock(run) {
+  const st = run.state, from = st.planFrom;
+  const lanes = isLaneRun(st) && !RUN_STATUSES.includes(from);
+  await save(run, { status: from, planFrom: null, reason: null, ...pinNow() },
+    `▶️ 재개: 계획을 다시 읽었습니다. ${lanes ? "레인마다 멈춘 곳부터" : `멈춘 곳(${from})부터`} 이어 갑니다.`);
+  await setLabels(run.n, [C.LABELS.run], [C.LABELS.blocked]);
+  const fresh = await loadRun(run.n);
+  if (!lanes) {
+    if (["implementing", "fixing", "reviewing"].includes(from)) return continueAt(fresh);
+    return watchOne(run.n);
+  }
+  for (const k of Object.keys(fresh.state.lanes ?? {})) await continueAt(laneView(fresh, k));
+  return withRunLock(run.n, async () => schedule(await loadShared(run.n)));
+}
+
 /** PM 진단(pm-unblock)을 지금 부를 수 있나: 자동 모드, Codex나 Opus가 켜짐, 일시정지·작업 시간대 밖이 아님. */
 const unblockOpen = (sw) => !!(sw.auto && (sw.codex || sw.opus) && !C.gateReason(sw));
 
@@ -624,6 +682,9 @@ async function start(run, sender) {
     if (auto) await watchOne(run.n);
     return;
   }
+  // 2.100.9: 계획 형식이 깨져 멈춘 run은 처음부터 다시 하지 않고 멈춘 자리(구현·수정·검수·최종)로 돌아간다.
+  // 동시 실행 run도 레인별 자리·PR을 그대로 둔다(일반 레인 재개는 열린 PR을 닫고 새로 구현하므로 그보다 먼저 본다).
+  if (st?.status === "blocked" && st.blockKind === "plan" && st.planFrom) return resumePlanBlock(run);
   if (st?.status === "blocked" && isLaneRun(st)) return resumeLanes(run);
   if (st?.status === "blocked") {
     const pr = st.pr ? await gh().get(`/pulls/${st.pr}`, { allow404: true }) : null;
@@ -783,6 +844,7 @@ async function evaluatePR(prNumber, { reviewRunFailed = false, reviewRunAt = nul
   }
   const run = stepView(await loadRun(link.issue), link.step);
   const st = run?.state;
+  if (await haltBrokenPlan(run)) return;   // 2.100.9
   if (!run?.plan || !st || st.status !== "reviewing" || st.pr !== pr.number || st.step !== link.step) {
     log(`PR #${prNumber}: not the active review (state=${st?.status} pr=${st?.pr})`);
     return;
@@ -1191,6 +1253,7 @@ async function handleFinalConflict(run, pr) {
 
 async function evaluateFinal(pr, n, opts = {}) {
   const run = await loadRun(n);
+  if (await haltBrokenPlan(run)) return;   // 2.100.9
   const st = run?.state;
   if (st?.status === "rechecking" && st.finalPr === pr.number) return evaluateRecheck(run, pr, opts);
   if (!st || st.status !== "finalizing" || st.finalPr !== pr.number) return;
@@ -1570,6 +1633,7 @@ async function patrolFacts(run, need) {
 
 async function watchOne(n) {
   const base = await loadRun(n);
+  if (await haltBrokenPlan(base)) return;   // 2.100.9
   if (!base?.state || !base.plan) return;
   if (!isLaneRun(base.state) || RUN_STATUSES.includes(base.state.status)) return watchRun(base, () => loadRun(n));
   // 2.23.0: 동시 실행 run은 레인마다 같은 규칙(R1~R8, R14)으로 본다. 레인이 하나도 없는데 끝나지 않았으면(L1) 이어 간다.
@@ -1756,9 +1820,12 @@ async function loadRunExpecting(n, ok, client, tries = Number(env.ORCH_READ_RETR
 
 async function prepare() {
   const n = Number(env.ISSUE), mode = env.MODE, step = Number(env.STEP);
-  const ok = (v) => v?.plan && v.state?.status === expectedStatus(mode) && v.state.step === step;
+  // 2.100.9: 계획 형식이 깨진 것은 기다려도 안 고쳐진다 — 상태만 맞으면 바로 멈춤 이유를 넘긴다(전에는 15초 기다린 뒤 조용히 건너뜀).
+  const ok = (v) => v?.state?.status === expectedStatus(mode) && v.state.step === step;
   const run = stepView(await loadRunExpecting(n, (r) => ok(stepView(r, step))), step);
   const st = run?.state;
+  const broken = ok(run) ? C.brokenPlanReason(st, run.plan, run.planError) : null;
+  if (broken) { setOutput("prep_error", broken); setOutput("prep_kind", "plan"); throw new Error(broken); }
   if (!run?.plan || !st || st.status !== expectedStatus(mode) || st.step !== step) {
     log(`skip: state=${st?.status} step=${st?.step} (expected ${expectedStatus(mode)} step ${step})`);
     setOutput("skip", "true");
@@ -2052,8 +2119,16 @@ async function publish() {
   const n = Number(env.ISSUE), mode = env.MODE, step = Number(env.STEP);
   const run = stepView(await loadRun(n), step);
   const st = run?.state;
+  // 2.100.9: 성공한 작업의 구현자(Codex·Claude)는 멈출 때도 남긴다 — 재개 뒤 push된 결과로 PR을 열 때 검수자를 바르게 고르게(PR #649 검수).
+  if (st?.status === expectedStatus(mode) && st.step === step && await haltBrokenPlan(run, env.WORK_RESULT === "success" && env.IMPL ? { impl: env.IMPL } : {})) return;
   if (!run?.plan || !st || st.status !== expectedStatus(mode) || st.step !== step) {
     return log(`state moved on (${st?.status}); not publishing`);
+  }
+  if (env.WORK_RESULT !== "success" && env.PREP_KIND === "plan") {
+    // 2.100.9: 준비 때는 계획이 깨져 있었지만 지금은 읽힌다(그사이 사람이 고침) — 낡은 준비 오류로 멈추지 않고 다시 맡긴다.
+    // 최종 PR 수정(충돌·CI·검수 지적) 실패 처리보다 먼저 봐야 그 표시(ciFix 등)와 원래 작업이 남는다(PR #649 검수).
+    await save(run, { requestedAt: now(), redispatchedAt: null }, `▶️ 계획이 다시 읽혀 Step ${step} 작업을 다시 맡깁니다.`);
+    return dispatchWork(run, mode);
   }
   // 최종 PR 충돌 해결이 실패하면 최종 PR을 살린 채 'final' 중단으로 둔다(재개 시 스텝을 다시 하지 않고 충돌 처리로 돌아감).
   if ((st.mergeMain || st.ciFix || st.finalReviewFix) && (env.WORK_RESULT !== "success" || env.BLOCKED || env.CHANGED !== "true")) {
@@ -2076,7 +2151,7 @@ async function publish() {
     await save(run, { status: st.mergeFrom ?? "finalizing", mergeMain: null, mergeFiles: null, pr: st.finalPr ?? st.pr });
     return block(stepView(await loadRun(n), step), keyRejected ? `최종 PR의 main 충돌을 푸는 중 ${keyWhy}` : `최종 PR이 main과 충돌해 자동 정리하지 못했습니다 (Claude 충돌 해결 실패 — ${why}). 충돌을 풀고 orch:go를 다시 붙여 주세요.`, RUN_URL, "final");
   }
-  if (env.WORK_RESULT !== "success" && env.PREP_ERROR) return block(run, env.PREP_ERROR, RUN_URL, "branch");   // 2.100.6
+  if (env.WORK_RESULT !== "success" && env.PREP_ERROR) return block(run, env.PREP_ERROR, RUN_URL, env.PREP_KIND || "branch");   // 2.100.6
   if (env.WORK_RESULT !== "success") {
     const until = env.LIMIT_UNTIL;
     if (until && Date.parse(until) > Date.now()) return holdUntilLimit(run, mode, until);

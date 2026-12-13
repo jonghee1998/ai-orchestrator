@@ -1162,5 +1162,13 @@ test("2.100.5 취소 경합 판정: isRunBranch·cancelledUnderneath", () => {
 test("2.100.6 통합 브랜치 없음 판정: 합친 스텝이 없으면 다시 만들고(null), 있으면 사람이 볼 이유", () => {
   assert.equal(C.missingRunBranch("orch/run-7", 0), null);
   assert.match(C.missingRunBranch("orch/run-7", 2), /orch\/run-7.*2개.*Restore branch.*orch:cancel/);
-  assert.deepEqual(C.HUMAN_BLOCK_KINDS, ["final", "branch"]);
+  assert.deepEqual(C.HUMAN_BLOCK_KINDS, ["final", "branch", "plan"]);
+});
+
+test("2.100.9 brokenPlanReason: 진행 중인데 계획이 없을 때만 이유", () => {
+  assert.match(C.brokenPlanReason({ status: "implementing" }, null, "계획 JSON 파싱 실패: x"), /계획 JSON을 읽을 수 없어.*파싱 실패/);
+  assert.match(C.brokenPlanReason({ status: "finalizing" }, null, "e"), /orch:go/);
+  assert.equal(C.brokenPlanReason({ status: "implementing" }, { steps: [] }, null), null, "계획 있으면 null");
+  for (const status of ["blocked", "cancelled", "done"]) assert.equal(C.brokenPlanReason({ status }, null, "e"), null, `${status}는 이미 멈춤`);
+  assert.equal(C.brokenPlanReason(null, null, "e"), null, "시작 전 계획은 start가 알림");
 });

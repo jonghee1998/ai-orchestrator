@@ -36,6 +36,15 @@ export function missingRunBranch(rb, mergedSteps) {
   if (!mergedSteps) return null;
   return `통합 브랜치 \`${rb}\`가 지워져 이미 합친 스텝 ${mergedSteps}개의 결과를 이어받을 수 없습니다. GitHub에서 브랜치를 되살린(Restore branch) 뒤 orch:go를 다시 붙이거나, 계획을 취소(orch:cancel)해 주세요.`;
 }
+/**
+ * 2.100.9: 진행 중인 run의 계획 JSON이 깨졌나(사람이 진행 중에 계획을 고치다 형식이 틀림). 깨졌으면 멈춤 이유, 아니면 null.
+ * 전에는 모든 이벤트·순찰이 '계획 없음'을 보고 조용히 건너뛰어, 아무 알림 없이 영영 멈췄다(시험장 SC9 #510).
+ * 이미 멈춤·취소·완료면 null(두 번 알리지 않음).
+ */
+export function brokenPlanReason(state, plan, error) {
+  if (plan || !state || ["blocked", "cancelled", "done"].includes(state.status)) return null;
+  return `계획 JSON을 읽을 수 없어 진행을 멈췄습니다 (${oneLine(error, 200)}). Issue 본문의 계획을 고친 뒤 orch:go를 다시 붙이면 멈춘 곳부터 이어 갑니다.`;
+}
 export const isRunBranch = (ref, n) => ref === runBranch(n) || String(ref ?? "").startsWith(`${runBranch(n)}-step-`);
 
 /**
