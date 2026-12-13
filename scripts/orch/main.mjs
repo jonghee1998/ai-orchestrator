@@ -353,15 +353,22 @@ async function releaseHold(run) {
 }
 
 /** Dispatch implement/fix work unless the ON/OFF switches hold it. Returns true if dispatched. */
-async function dispatchWork(run, mode) {
+/** 2.100.1: 구현을 누가 맡을지·지금 멈출지 — dispatchWork와 시작 안내 줄이 같은 판단을 쓴다(시작 줄이 '맡겼습니다'라 쓰고 바로 멈추던 것 고침). */
+async function workDecision(run, mode) {
   const sw = SW();
   const impl = C.pickImpl(C.withRepoLimit(run.state, await repoCodexLimit()), sw);
   // Waiting for a Claude usage limit to lift: keep the hold until its reset time (the next patrol resumes it — R5),
   // unless Codex can take the work now.
   const until = run.state?.held?.until;
-  if (impl === "claude" && until && Date.parse(until) > Date.now()) return false;
+  const limitWait = !!(impl === "claude" && until && Date.parse(until) > Date.now());
   const pick = C.pickModel(run.plan, run.state.step, mode === "implement" ? 0 : run.state.retries ?? 0);
   const hold = C.gateReason(sw) ?? (impl === "codex" ? null : C.resolveModel(pick, sw).hold ?? null);
+  return { impl, limitWait, hold };
+}
+
+async function dispatchWork(run, mode) {
+  const { impl, limitWait, hold } = await workDecision(run, mode);
+  if (limitWait) return false;
   if (hold) {
     await holdWork(run, mode, hold);
     return false;
@@ -675,13 +682,14 @@ async function freshStart(run) {
   // 2.23.0 (S7): 동시 실행은 시작 때 정하고 run에 저장한다(중간에 ORCH_PARALLEL을 바꿔도 이 run의 방식은 그대로).
   const cap = C.parallelCap(env);
   const parallel = C.parallelPlan(run.plan, cap);
+  const first = parallel ? null : await workDecision({ ...run, state: { ...(run.state ?? {}), step: 1, retries: 0, held: null } }, "implement");
   await save(
     run,
     { v: 1, status: "implementing", step: 1, attempt: 1, retries: 0, pr: null, finalPr: null, passed: {}, stepInfo: {}, startedAt: now(), requestedAt: now(), reason: null, engineSha: engineSha(),
       parallel: parallel ? cap : null, lanes: parallel ? {} : null },
     parallel
       ? `🚀 시작: ${run.plan.steps.length}개 스텝, 통합 브랜치 \`${C.runBranch(run.n)}\`. 경로가 겹치지 않는 스텝은 최대 ${cap}개까지 동시에 진행합니다.`
-      : `🚀 시작: ${run.plan.steps.length}개 스텝, 통합 브랜치 \`${C.runBranch(run.n)}\`. Step 1 구현을 Claude에게 맡겼습니다.${C.parallelWhyNot(run.plan, cap) ? `\n\n↪ 동시 실행 안 됨: ${C.parallelWhyNot(run.plan, cap)}.` : ""}`,
+      : `🚀 시작: ${run.plan.steps.length}개 스텝, 통합 브랜치 \`${C.runBranch(run.n)}\`. ${C.startWhoLine(first)}${C.parallelWhyNot(run.plan, cap) ? `\n\n↪ 동시 실행 안 됨: ${C.parallelWhyNot(run.plan, cap)}.` : ""}`,
   );
   await setLabels(run.n, [C.LABELS.run], [C.LABELS.blocked, C.LABELS.done]);
   if (parallel) return withRunLock(run.n, () => schedule(run));

@@ -1099,3 +1099,15 @@ test("2.100.1 finalReport: 자동 모드가 위험·auto_merge:false를 넘어 �
   assert.match(C.finalReport({ n: 1, plan, steps, risk: { level: "low", reasons: [] }, autoMerge: true, auto: true }), /위험 낮음/);
   assert.match(C.finalReport({ n: 1, plan, steps, risk: { level: "low", reasons: [] }, autoMerge: true }), /위험 낮음/);
 });
+
+test("2.100.1 startWhoLine: 시작 안내가 실제 맡긴 AI·멈춤을 적는다", () => {
+  assert.equal(C.startWhoLine({ impl: "claude" }), "Step 1 구현을 Claude에게 맡겼습니다.");
+  assert.equal(C.startWhoLine({ impl: "codex" }), "Step 1 구현을 Codex에게 맡겼습니다.");
+  assert.match(C.startWhoLine({ impl: "claude", hold: "작업 시간대(02:00-03:00, 한국시간) 밖" }), /기다립니다/);
+  assert.doesNotMatch(C.startWhoLine({ impl: "claude", hold: "x" }), /맡겼습니다/);
+  assert.match(C.startWhoLine({ impl: "claude", limitWait: true }), /한도가 풀리면/);
+  // 계약: 시작 줄에 '맡겼습니다'를 직접 쓰지 않고 이 함수를 거친다(시험장 S4·S6에서 멈추기 직전 '맡겼습니다'가 찍힘).
+  const src = fs.readFileSync(new URL("./main.mjs", import.meta.url), "utf8");
+  assert.doesNotMatch(src, /Step 1 구현을 Claude에게 맡겼습니다/);
+  assert.match(src, /C\.startWhoLine\(first\)/);
+});
