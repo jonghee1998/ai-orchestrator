@@ -64,12 +64,12 @@ jobs:
         env:
           BOT_PAT: ${{ secrets.BOT_PAT }}
           READ_TOKEN: ${{ github.token }}
-          ORCH_SONNET: ${{ vars.ORCH_SONNET }}
-          ORCH_OPUS: ${{ vars.ORCH_OPUS }}
-          ORCH_FABLE: ${{ vars.ORCH_FABLE }}
-          ORCH_CODEX: ${{ vars.ORCH_CODEX }}
-          ORCH_PAUSED: ${{ vars.ORCH_PAUSED }}
-          ORCH_WINDOW: ${{ vars.ORCH_WINDOW }}
+          ORCH_SONNET: ${{ (env.ORCH_GATE_SONNET || vars.ORCH_SONNET) }}
+          ORCH_OPUS: ${{ (env.ORCH_GATE_OPUS || vars.ORCH_OPUS) }}
+          ORCH_FABLE: ${{ (env.ORCH_GATE_FABLE || vars.ORCH_FABLE) }}
+          ORCH_CODEX: ${{ (env.ORCH_GATE_CODEX || vars.ORCH_CODEX) }}
+          ORCH_PAUSED: ${{ (env.ORCH_GATE_PAUSED || vars.ORCH_PAUSED) }}
+          ORCH_WINDOW: ${{ (env.ORCH_GATE_WINDOW || vars.ORCH_WINDOW) }}
 
   review:
     if: github.event_name == 'workflow_dispatch' && inputs.review_pr != ''
@@ -134,12 +134,12 @@ jobs:
         id: gate
         run: node "$RUNNER_TEMP/orch/gate.mjs" pm-merge
         env:
-          ORCH_SONNET: ${{ vars.ORCH_SONNET }}
-          ORCH_OPUS: ${{ vars.ORCH_OPUS }}
-          ORCH_FABLE: ${{ vars.ORCH_FABLE }}
-          ORCH_CODEX: ${{ vars.ORCH_CODEX }}
-          ORCH_PAUSED: ${{ vars.ORCH_PAUSED }}
-          ORCH_WINDOW: ${{ vars.ORCH_WINDOW }}
+          ORCH_SONNET: ${{ (env.ORCH_GATE_SONNET || vars.ORCH_SONNET) }}
+          ORCH_OPUS: ${{ (env.ORCH_GATE_OPUS || vars.ORCH_OPUS) }}
+          ORCH_FABLE: ${{ (env.ORCH_GATE_FABLE || vars.ORCH_FABLE) }}
+          ORCH_CODEX: ${{ (env.ORCH_GATE_CODEX || vars.ORCH_CODEX) }}
+          ORCH_PAUSED: ${{ (env.ORCH_GATE_PAUSED || vars.ORCH_PAUSED) }}
+          ORCH_WINDOW: ${{ (env.ORCH_GATE_WINDOW || vars.ORCH_WINDOW) }}
       - name: Prepare review prompt
         id: prep
         if: steps.gate.outputs.run == 'true'

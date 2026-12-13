@@ -91,14 +91,14 @@ jobs:
           MODE: ${{ inputs.mode }}
           STEP: ${{ inputs.step }}
           IMPL: ${{ inputs.impl }}
-          ORCH_SONNET: ${{ vars.ORCH_SONNET }}
+          ORCH_SONNET: ${{ (env.ORCH_GATE_SONNET || vars.ORCH_SONNET) }}
           ORCH_RUN_CATCHUP: ${{ vars.ORCH_RUN_CATCHUP }}   # 2.82.0: off면 스텝 시작 전 main 따라잡기를 끔
-          ORCH_OPUS: ${{ vars.ORCH_OPUS }}
-          ORCH_FABLE: ${{ vars.ORCH_FABLE }}
-          ORCH_CODEX: ${{ vars.ORCH_CODEX }}
-          ORCH_PAUSED: ${{ vars.ORCH_PAUSED }}
-          ORCH_AUTO: ${{ vars.ORCH_AUTO }}
-          ORCH_WINDOW: ${{ vars.ORCH_WINDOW }}
+          ORCH_OPUS: ${{ (env.ORCH_GATE_OPUS || vars.ORCH_OPUS) }}
+          ORCH_FABLE: ${{ (env.ORCH_GATE_FABLE || vars.ORCH_FABLE) }}
+          ORCH_CODEX: ${{ (env.ORCH_GATE_CODEX || vars.ORCH_CODEX) }}
+          ORCH_PAUSED: ${{ (env.ORCH_GATE_PAUSED || vars.ORCH_PAUSED) }}
+          ORCH_AUTO: ${{ (env.ORCH_GATE_AUTO || vars.ORCH_AUTO) }}
+          ORCH_WINDOW: ${{ (env.ORCH_GATE_WINDOW || vars.ORCH_WINDOW) }}
       - name: Install dependencies
         if: steps.prep.outputs.skip != 'true'
         run: if [ -f package-lock.json ]; then npm ci; fi
@@ -375,10 +375,10 @@ jobs:
           CLAUDE_AUTH: ${{ needs.work.outputs.auth }}
           IMPL: ${{ needs.work.outputs.impl }}
           READ_TOKEN: ${{ github.token }}   # read runs and dispatch the next work / pm-unblock
-          ORCH_SONNET: ${{ vars.ORCH_SONNET }}
-          ORCH_OPUS: ${{ vars.ORCH_OPUS }}
-          ORCH_FABLE: ${{ vars.ORCH_FABLE }}
-          ORCH_CODEX: ${{ vars.ORCH_CODEX }}
-          ORCH_PAUSED: ${{ vars.ORCH_PAUSED }}
-          ORCH_AUTO: ${{ vars.ORCH_AUTO }}
-          ORCH_WINDOW: ${{ vars.ORCH_WINDOW }}
+          ORCH_SONNET: ${{ (env.ORCH_GATE_SONNET || vars.ORCH_SONNET) }}
+          ORCH_OPUS: ${{ (env.ORCH_GATE_OPUS || vars.ORCH_OPUS) }}
+          ORCH_FABLE: ${{ (env.ORCH_GATE_FABLE || vars.ORCH_FABLE) }}
+          ORCH_CODEX: ${{ (env.ORCH_GATE_CODEX || vars.ORCH_CODEX) }}
+          ORCH_PAUSED: ${{ (env.ORCH_GATE_PAUSED || vars.ORCH_PAUSED) }}
+          ORCH_AUTO: ${{ (env.ORCH_GATE_AUTO || vars.ORCH_AUTO) }}
+          ORCH_WINDOW: ${{ (env.ORCH_GATE_WINDOW || vars.ORCH_WINDOW) }}

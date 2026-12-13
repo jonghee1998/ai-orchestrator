@@ -69,28 +69,38 @@ test("2.100.0 스위치를 읽는 엔진 워크플로마다 시험장 시험 스
   assert.ok(lim > 0 && fail > lim && commit > fail, "가짜 한도 끝내기 단계는 한도 판정 뒤, 커밋 앞");
 });
 
-// 2.100.0 검수 지적: 워크플로 단계 조건(if:)이 vars.ORCH_CODEX 를 직접 봐서 시험 스위치가 안 먹었다.
-test("2.100.0 단계 조건용 값: 시험 스위치가 codex·codexDev를 덮을 때만 ORCH_GATE_* 줄을 낸다", () => {
-  assert.deepEqual(gateLines(box({ until: iso(60), switches: { codex: "off", codexDev: "on", fable: "off" } }), NOW),
-    ["ORCH_GATE_CODEX=off", "ORCH_GATE_CODEX_DEV=on"]);
-  assert.deepEqual(gateLines(box({ until: iso(60), switches: { fable: "off" } }), NOW), []);
+// 2.100.0 검수 지적(2번): 단계 조건(if:)뿐 아니라 셸에서 AI를 고르는 단계(pm-unblock "Which PM AIs are ON",
+// plan-review "Decide Claude fallback" 등)도 vars.ORCH_* 를 직접 봐서 시험 스위치가 안 먹었다 → 9개 스위치 모두 ORCH_GATE_*.
+test("2.100.0 단계용 값: 시험 스위치가 덮는 스위치만 ORCH_GATE_* 줄을 낸다(9개 모두)", () => {
+  assert.deepEqual(gateLines(box({ until: iso(60), switches: { codex: "off", codexDev: "on", fable: "off" } }), NOW).sort(),
+    ["ORCH_GATE_CODEX=off", "ORCH_GATE_CODEX_DEV=on", "ORCH_GATE_FABLE=off"]);
+  assert.deepEqual(gateLines(box({ until: iso(60), switches: { opus: "off", sonnet: "off", paused: "on", auto: "on", window: "", parallel: "1" } }), NOW).sort(),
+    ["ORCH_GATE_AUTO=on", "ORCH_GATE_OPUS=off", "ORCH_GATE_PARALLEL=1", "ORCH_GATE_PAUSED=on", "ORCH_GATE_SONNET=off", "ORCH_GATE_WINDOW="]);
+  assert.deepEqual(gateLines(box({ until: iso(60), switches: {} }), NOW), []);
   assert.deepEqual(gateLines({ ...box({ until: iso(60), switches: { codex: "off" } }), GITHUB_REPOSITORY: "jonghee1998/Quant-Auto-Trade" }, NOW), []);
   assert.deepEqual(gateLines(box({ until: iso(-1), switches: { codex: "off" } }), NOW), []);
 });
 
-test("2.100.0 단계 조건 계약: 엔진 워크플로 단계 if:는 Codex 스위치를 ORCH_GATE_*를 먼저 보고, 시험장 단계가 그 값을 쓴다", () => {
+test("2.100.0 스위치 계약: 엔진 워크플로는 스위치를 (env.ORCH_GATE_X || vars.ORCH_X)로만 읽고, 그 잡에서 시험장 단계가 먼저 돈다", () => {
   const dir = ".github/workflows";
+  const SW = "SONNET|OPUS|FABLE|CODEX_DEV|CODEX|PAUSED|AUTO|WINDOW|PARALLEL";
+  const bare = new RegExp(`(?<!\\|\\| )vars\\.ORCH_(${SW})\\b`);
   for (const f of fs.readdirSync(dir).filter((x) => /^engine-.*\.yml$/.test(x))) {
-    const y = fs.readFileSync(`${dir}/${f}`, "utf8");
-    const stepIfs = y.split("\n").filter((l) => /^ {8}if: /.test(l));
-    for (const l of stepIfs) {
-      assert.ok(!/(?<!\|\| )vars\.ORCH_CODEX != 'off'/.test(l), `${f}: 단계 조건이 vars.ORCH_CODEX를 직접 봄 → ${l.trim()}`);
-      assert.ok(!/(?<!\|\| )vars\.ORCH_CODEX_DEV != 'off'/.test(l), `${f}: 단계 조건이 vars.ORCH_CODEX_DEV를 직접 봄 → ${l.trim()}`);
-    }
-    if (stepIfs.some((l) => l.includes("env.ORCH_GATE_CODEX"))) {
-      const sb = y.indexOf("Sandbox test switches"), first = y.indexOf("env.ORCH_GATE_CODEX");
-      assert.ok(sb >= 0 && sb < first, `${f}: 시험장 단계가 Codex 조건 단계보다 앞에 있어야 함`);
-      assert.match(y, /test-switches\.mjs" gate/, `${f}: 시험장 단계가 gate 값을 써야 함`);
+    const lines = fs.readFileSync(`${dir}/${f}`, "utf8").split("\n");
+    let job = "", sandboxSeen = false, inSandbox = false, gateCalled = false;
+    for (const l of lines) {
+      if (/^  [A-Za-z0-9_-]+:\s*$/.test(l)) { job = l.trim(); sandboxSeen = false; inSandbox = false; gateCalled = false; }
+      if (/^ {6}- /.test(l)) inSandbox = l.includes("Sandbox test switches");
+      if (inSandbox) { sandboxSeen = true; if (/test-switches\.mjs" gate/.test(l)) gateCalled = true; }
+      if (bare.test(l)) {
+        const ok = (inSandbox && /^ {10}ORCH_CODEX(_DEV)?: \$\{\{ vars\.ORCH_CODEX(_DEV)? \}\}/.test(l))
+          || (f === "engine-codex-keepalive.yml" && /^ {4}if: vars\.ORCH_CODEX != 'off'/.test(l)); // 잡 단위 if는 env를 못 읽음(문서에 적은 예외)
+        assert.ok(ok, `${f} ${job}: 스위치를 vars로 직접 읽음 → ${l.trim()}`);
+      }
+      if (/env\.ORCH_GATE_/.test(l)) {
+        assert.ok(sandboxSeen && !inSandbox, `${f} ${job}: 시험장 단계보다 앞에서 ORCH_GATE를 읽음 → ${l.trim()}`);
+        assert.ok(gateCalled, `${f} ${job}: 시험장 단계가 gate 값을 쓰지 않음`);
+      }
     }
   }
 });

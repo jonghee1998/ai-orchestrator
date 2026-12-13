@@ -61,16 +61,16 @@ jobs:
         run: node "$RUNNER_TEMP/orch/plan-next.mjs" prepare
         env:
           BOT_PAT: ${{ secrets.BOT_PAT }}
-          ORCH_AUTO: ${{ vars.ORCH_AUTO }}
+          ORCH_AUTO: ${{ (env.ORCH_GATE_AUTO || vars.ORCH_AUTO) }}
           ORCH_DAILY_PLANS: ${{ vars.ORCH_DAILY_PLANS }}
           # 2.98.0: 상황판 스위치 전부(일시정지·작업 시간대·모델·Codex 개발 대체) — writerGate(모델 정책 파일)가 엔진 스텝과 같은 규칙으로 봄
-          ORCH_SONNET: ${{ vars.ORCH_SONNET }}
-          ORCH_OPUS: ${{ vars.ORCH_OPUS }}
-          ORCH_FABLE: ${{ vars.ORCH_FABLE }}
-          ORCH_CODEX: ${{ vars.ORCH_CODEX }}
-          ORCH_CODEX_DEV: ${{ vars.ORCH_CODEX_DEV }}
-          ORCH_PAUSED: ${{ vars.ORCH_PAUSED }}
-          ORCH_WINDOW: ${{ vars.ORCH_WINDOW }}
+          ORCH_SONNET: ${{ (env.ORCH_GATE_SONNET || vars.ORCH_SONNET) }}
+          ORCH_OPUS: ${{ (env.ORCH_GATE_OPUS || vars.ORCH_OPUS) }}
+          ORCH_FABLE: ${{ (env.ORCH_GATE_FABLE || vars.ORCH_FABLE) }}
+          ORCH_CODEX: ${{ (env.ORCH_GATE_CODEX || vars.ORCH_CODEX) }}
+          ORCH_CODEX_DEV: ${{ (env.ORCH_GATE_CODEX_DEV || vars.ORCH_CODEX_DEV) }}
+          ORCH_PAUSED: ${{ (env.ORCH_GATE_PAUSED || vars.ORCH_PAUSED) }}
+          ORCH_WINDOW: ${{ (env.ORCH_GATE_WINDOW || vars.ORCH_WINDOW) }}
 
       # ---- Codex fact sheet (read-only sandbox). Optional: without it Claude analyses on its own.
       - name: codex CLI 0.177.1 (cache)
@@ -127,9 +127,9 @@ jobs:
         if: steps.prep.outputs.skip == 'false' && steps.prep.outputs.claude != 'false'
         run: node "$RUNNER_TEMP/orch/models.mjs" plan-write
         env:
-          ORCH_SONNET: ${{ vars.ORCH_SONNET }}
-          ORCH_OPUS: ${{ vars.ORCH_OPUS }}
-          ORCH_FABLE: ${{ vars.ORCH_FABLE }}
+          ORCH_SONNET: ${{ (env.ORCH_GATE_SONNET || vars.ORCH_SONNET) }}
+          ORCH_OPUS: ${{ (env.ORCH_GATE_OPUS || vars.ORCH_OPUS) }}
+          ORCH_FABLE: ${{ (env.ORCH_GATE_FABLE || vars.ORCH_FABLE) }}
       - name: Claude writes the next plan
         if: steps.prep.outputs.skip == 'false' && steps.prep.outputs.claude != 'false'
         continue-on-error: true
@@ -209,5 +209,5 @@ jobs:
         run: node "$RUNNER_TEMP/orch/plan-next.mjs" publish
         env:
           BOT_PAT: ${{ secrets.BOT_PAT }}
-          ORCH_AUTO: ${{ vars.ORCH_AUTO }}
+          ORCH_AUTO: ${{ (env.ORCH_GATE_AUTO || vars.ORCH_AUTO) }}
           ORCH_DAILY_PLANS: ${{ vars.ORCH_DAILY_PLANS }}
