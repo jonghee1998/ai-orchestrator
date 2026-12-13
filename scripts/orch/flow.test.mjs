@@ -2565,6 +2565,61 @@ test("2.100.6 통합 브랜치 없음: 준비 단계 이유로 'branch' 중단, 
   });
 });
 
+test("2.100.9 진행 중 계획 JSON이 깨지면: 조용히 멈추지 않고 'plan' 중단(PM 안 부름), 고친 뒤 orch:go면 멈춘 자리부터", async () => {
+  const breakPlan = (n) => { db.issues[n].body = db.issues[n].body.replace("```json\n{", "```json\n{,"); };
+  const fixPlan = (n) => { db.issues[n].body = db.issues[n].body.replace("```json\n{,", "```json\n{"); };
+  const unblocks = (n) => (db.unblocks ?? []).filter((x) => x.issue === String(n)).length;
+  // 구현 중에 깨짐 → 작업 결과를 올리는 단계가 알아챔(시작·재개는 자동 모드 대기열을 피하려 자동 모드 밖에서)
+  const i1 = db.newIssue(plan(2));
+  const n1 = i1.number;
+  await fire("issues", { action: "labeled", label: { name: "orch:go" }, sender: { login: "o" }, issue: i1 });
+  assert.equal(state(n1).status, "implementing");
+  await withSwitches({ ORCH_AUTO: "on" }, async () => {
+    const n = n1;
+    breakPlan(n);
+    await publish(n, "implement", 1);
+    assert.equal(state(n).status, "blocked", "silent skip before (시험장 SC9 #510)");
+    assert.equal(state(n).blockKind, "plan");
+    assert.equal(state(n).planFrom, "implementing");
+    assert.match(state(n).reason, /계획 JSON을 읽을 수 없어/);
+    assert.equal(unblocks(n), 0, "사람이 고친 계획 — PM이 손대지 않음");
+    await fire("schedule", {});
+    assert.equal(db.comments[n].filter((c) => /⛔/.test(c.body)).length, 1, "한 번만 알림");
+  });
+  await withSwitches({}, async () => {
+    const n = n1;
+    fixPlan(n);
+    const before = db.dispatches.length;
+    await fire("issues", { action: "labeled", label: { name: "orch:go" }, sender: { login: "o" }, issue: db.issues[n] });
+    assert.equal(state(n).status, "implementing");
+    assert.equal(state(n).attempt ?? 1, 1, "처음부터 다시 하지 않음(시도 수 그대로)");
+    assert.equal(db.dispatches.length, before + 1, "같은 스텝 구현을 다시 맡김");
+    assert.equal(db.dispatches.at(-1).mode, "implement");
+  });
+  await withSwitches({}, async () => {   // 자동 모드면 위 계획이 진행 중이라 대기열에 들어감 — 여기선 꺼 둠
+    // 검수 중에 깨짐 → 순찰이 알아챔, 재개하면 열린 PR을 그대로 검수
+    const i2 = db.newIssue(plan(2));
+    const n = i2.number;
+    await fire("issues", { action: "labeled", label: { name: "orch:go" }, sender: { login: "o" }, issue: i2 });
+    db.refs[C.stepBranch(n, 1)] = sha("8");
+    await publish(n, "implement", 1);
+    const pr = state(n).pr;
+    assert.equal(state(n).status, "reviewing");
+    breakPlan(n);
+    await fire("schedule", {});
+    assert.equal(state(n).status, "blocked");
+    assert.equal(state(n).blockKind, "plan");
+    assert.equal(state(n).planFrom, "reviewing");
+    fixPlan(n);
+    const before = db.dispatches.length;
+    await fire("issues", { action: "labeled", label: { name: "orch:go" }, sender: { login: "o" }, issue: db.issues[n] });
+    assert.equal(state(n).status, "reviewing");
+    assert.equal(state(n).pr, pr, "열린 스텝 PR을 그대로 씀");
+    assert.equal(db.issues[pr].state, "open", "PR을 닫지 않음");
+    assert.equal(db.dispatches.length, before, "다시 구현하지 않음");
+  });
+});
+
 // ---------------------------------------------------------------- 2.22.0 순찰 보강 (S5)
 
 test("R15: blocked while paused -> no PM diagnosis; patrol calls pm-unblock once after the pause lifts", async () => {
