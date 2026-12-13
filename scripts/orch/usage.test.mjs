@@ -55,6 +55,16 @@ test("2.97.1 codexStatus: 한도 판단은 엔진과 같다 — 메모(라벨) �
   assert.equal(C.quotaExhausted({ allowed: true, fiveHour: { pct: 99, resetsAt: null } }, now), false);
 });
 
+test("2.97.1 codexStatus: 다 쓴 창 하나라도 리셋 시각을 모르면 풀리는 시각 null, 걸림은 유지 (#629 검수 지적)", () => {
+  const now = Date.parse("2026-12-13T02:00:00Z");
+  const quota = { allowed: false, fiveHour: { pct: 100, resetsAt: "2026-12-13T03:00:00Z" }, weekly: { pct: 100, resetsAt: null } };
+  assert.deepEqual(codexStatus({ quota, nowMs: now }), { limited: true, limitedUntil: null, limitWhy: "limit" });
+  // 03:00이 지나도 주간이 아직 다 쓴 상태면 여전히 걸림
+  assert.equal(codexStatus({ quota, nowMs: Date.parse("2026-12-13T04:00:00Z") }).limited, true);
+  assert.equal(C.fullWithoutReset(quota), true);
+  assert.equal(C.fullWithoutReset({ fiveHour: { pct: 100, resetsAt: "2026-12-13T03:00:00Z" }, weekly: { pct: 50, resetsAt: null } }), false, "다 안 쓴 창의 시각 없음은 상관없음");
+});
+
 test("2.97.1 표시와 실제 검수 길이 같은 답: codexStatus.limited ⇔ 엔진 reviewRoute가 Claude(Opus)로 감", () => {
   const sw = { codex: true, opus: true };
   const label = (until) => ({ name: C.CODEX_LIMIT_LABEL, description: C.codexLimitDesc(until) });

@@ -400,6 +400,16 @@ export function quotaExhausted(limits, nowMs = Date.now()) {
 }
 
 /**
+ * 2.97.1 (#629 검수 지적) 다 쓴 창 중 하나라도 리셋 시각을 모르면 "언제 풀리나"도 모른다.
+ * 상황판은 이때 풀리는 시각을 비워(null) 두어, 다른 창의 이른 리셋 시각이 지났다고 "정상"으로 돌아가지 않게 한다.
+ */
+export function fullWithoutReset(limits) {
+  if (!limits || typeof limits !== "object") return false;
+  const wins = [limits.fiveHour, limits.weekly, ...(limits.byLimit ?? []).flatMap((b) => [b?.primary, b?.secondary])].filter(Boolean);
+  return wins.some((w) => typeof w.pct === "number" && w.pct >= 100 && !Number.isFinite(Date.parse(w.resetsAt ?? "")));
+}
+
+/**
  * 2.97.1 한 곳 판단 — 지금 Codex가 한도에 걸렸나. 걸렸으면 풀리는 시각, 아니면 null.
  * 엔진 검수 길(라벨 메모 → reviewRoute)과 상황판 표시(usage.mjs 스냅샷, 대시보드 model.ts)가 이 답 하나를 쓴다.
  * 근거는 둘뿐: ① 한도 메모(orch:codex-limit, 아직 안 지난 것) ② 실제 남은 양(다 쓴 창의 리셋이 아직 안 옴). 늦은 쪽.

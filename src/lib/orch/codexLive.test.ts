@@ -242,6 +242,19 @@ test("2.97.1 withCodexLive: 풀리는 시각을 다시 계산 — 지난 스냅�
   assert.equal(at(withCodexLive(lim("2026-12-13T01:00:00Z"), { ...live, weekly: { pct: 40, resetsAt: null }, allowed: true }, now)), null, "정상이면 null");
 });
 
+test("2.97.1 withCodexLive/parseUsage: 다 쓴 창 하나라도 리셋 시각을 모르면 풀리는 시각도 모름 — 이른 창 시각으로 '정상'이 되지 않음 (#629 검수 지적)", () => {
+  const now = Date.parse("2026-12-13T02:00:00Z");
+  const live = { ok: true as const, fiveHour: { pct: 100, resetsAt: "2026-12-13T03:00:00Z" }, weekly: { pct: 100, resetsAt: null }, allowed: false, checkedAt: "2026-12-13T01:59:00.000Z" };
+  const r = withCodexLive(null, live, now);
+  assert.equal(r.usage?.codex.limited, true);
+  assert.equal(r.usage?.codex.limitedUntil, null, "03:00이 아니라 모름");
+  // 스냅샷이 시각 모름(null)으로 걸림이면, 실시간 창 시각이 있어도 모름 유지
+  const unknownSnap = { ...snap, codex: { ...snap.codex, needsLogin: false, limited: true, limitedUntil: null, limitWhy: "limit" as const } };
+  const r2 = withCodexLive(unknownSnap, { ...live, weekly: { pct: 40, resetsAt: "2026-12-18T00:00:00Z" } }, now);
+  assert.equal(r2.usage?.codex.limited, true);
+  assert.equal(r2.usage?.codex.limitedUntil, null);
+});
+
 // ---------------------------------------------------------------- login 뒤 이전 결과 재사용 금지 · force 는 새로 읽음
 
 const VAR_URL = `https://api.github.com/repos/${REPO}/actions/variables/${CODEX_VAR}`;

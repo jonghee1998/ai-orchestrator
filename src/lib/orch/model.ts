@@ -365,6 +365,8 @@ export type CodexLiveView =
 export function liveExhaustedUntil(live: Pick<Extract<CodexLiveView, { ok: true }>, "allowed" | "fiveHour" | "weekly">, nowMs = Date.now()): string | null {
   const wins = [live.fiveHour, live.weekly].filter((w): w is UsageWindow => !!w);
   const future = (ws: UsageWindow[]) => ws.map((w) => Date.parse(w.resetsAt ?? "")).filter((t) => Number.isFinite(t) && t > nowMs);
+  // #629 검수 지적: 다 쓴 창 하나라도 리셋 시각을 모르면 풀리는 시각도 모름(엔진 core.fullWithoutReset과 같은 판단).
+  if (wins.some((w) => typeof w.pct === "number" && w.pct >= 100 && !Number.isFinite(Date.parse(w.resetsAt ?? "")))) return null;
   const full = future(wins.filter((w) => typeof w.pct === "number" && w.pct >= 100));
   const t = full.length ? Math.max(...full) : live.allowed === false ? Math.min(...future(wins), Infinity) : Infinity;
   return Number.isFinite(t) && t - nowMs <= 8 * 24 * 3600 * 1000 ? new Date(t).toISOString() : null;
@@ -383,7 +385,9 @@ export function withCodexLive(u: UsageView | null, live: CodexLiveView | null | 
   // 지난 스냅샷 시각이나, 더 늦게 풀리는 실시간 창을 두고 이른 시각을 보여 주지 않게.
   const times = [fromSnapshot ? base.codex.limitedUntil : null, exhausted ? liveExhaustedUntil(live, nowMs) : null]
     .map((t) => Date.parse(t ?? "")).filter((t) => Number.isFinite(t) && t > nowMs);
-  const limitedUntil = limited && times.length ? new Date(Math.max(...times)).toISOString() : null;
+  // #629 검수 지적: 걸린 근거 중 하나라도 풀리는 시각을 모르면(스냅샷 시각 없음, 실시간 다 쓴 창 시각 없음) 전체도 모름.
+  const unknown = (fromSnapshot && !base.codex.limitedUntil) || (exhausted && !liveExhaustedUntil(live, nowMs));
+  const limitedUntil = limited && !unknown && times.length ? new Date(Math.max(...times)).toISOString() : null;
   return {
     usage: { ...base, codex: { ...base.codex, fiveHour: live.fiveHour, weekly: live.weekly, checkedAt: live.checkedAt, error: null, needsLogin: base.codex.needsLogin, limited, limitedUntil, limitWhy: limited ? (fromSnapshot ? base.codex.limitWhy : "limit") : null } },
     codexLive: true,

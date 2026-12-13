@@ -9,7 +9,7 @@
 import fs from "node:fs";
 import { pathToFileURL } from "node:url";
 import { client } from "./github.mjs";
-import { CODEX_BOT, isCodexLimitNotice, codexLimitUntil, codexLimitMemo, codexMemoWhy, CODEX_LIMIT_LABEL, quotaExhausted } from "./core.mjs";
+import { CODEX_BOT, isCodexLimitNotice, codexLimitUntil, codexLimitMemo, codexMemoWhy, CODEX_LIMIT_LABEL, quotaExhausted, fullWithoutReset } from "./core.mjs";
 
 export const USAGE_LABEL = "orch:usage";
 const MARK_RE = /<!-- orch-usage:v1 ([\s\S]*?) -->/;
@@ -64,7 +64,8 @@ export function codexFromComments(comments, nowMs = Date.now()) {
  * 사용률 조회가 이번에 실패해 지난 값(quota)을 쓰는 경우에도, 그 창의 리셋이 지났으면 걸림으로 보지 않는다(exhaustedUntil).
  */
 export function codexStatus({ memoLabel = null, quota = null, nowMs = Date.now() } = {}) {
-  const limitedUntil = codexLimitUntil({ memoLabel, quota, nowMs });
+  // #629 검수 지적: 다 쓴 창 하나라도 리셋 시각을 모르면 풀리는 시각도 모름(null) — 이른 창 시각으로 "정상"이 되지 않게.
+  const limitedUntil = fullWithoutReset(quota) ? null : codexLimitUntil({ memoLabel, quota, nowMs });
   // 2.97.1: 다 썼는데 리셋 시각을 모르면 걸림 + 시각 없음(null). "다 썼나"와 "언제 풀리나"를 따로 본다.
   const limited = !!limitedUntil || quotaExhausted(quota, nowMs);
   // 왜 걸렸나: 로그인 없음 메모(2.93.2)만 있으면 "login", 그 밖엔 "limit"(한도).
