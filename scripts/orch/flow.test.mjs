@@ -103,7 +103,9 @@ function fakeGitHub() {
     }
     if (p === "/issues" && method === "GET") {
       const label = u.searchParams.get("labels");
-      return paged(Object.values(db.issues).filter((i) => i.state === "open" && (!label || i.labels.some((l) => l.name === label))));
+      // 2.97.0 순찰 G9는 state=closed를 읽는다. 그 밖(기본·all)은 예전처럼 열린 것만 — 앞선 테스트가 남긴 닫힌 Issue가 반복 감시(state=all)에 섞이지 않게
+      const want = u.searchParams.get("state") === "closed" ? "closed" : "open";
+      return paged(Object.values(db.issues).filter((i) => i.state === want && (!label || i.labels.some((l) => l.name === label))));
     }
     if ((m = /^\/issues\/(\d+)$/.exec(p))) {
       const it = db.issues[m[1]];
@@ -2953,3 +2955,58 @@ test("G7 (2.63.0): 감사 '수정 필요' 뒤 수정 실행이 사라진 자동 
   });
 });
 
+
+// 2.97.0 ai-teaching #190: 12-06 최종 PR #211로 끝나 닫힌 뒤 orch:go가 다시 붙어 한 번 더 돌았고, '변경 사항 없이 끝남'으로 멈춘
+// 표시가 본문에 남았다(라벨은 orch:done). 상황판은 본문을 읽어 12-13까지 '중단 · 판단 필요'로 보여 줬다.
+test("닫힌 계획에 orch:go가 붙어도 다시 돌지 않음 (2.97.0, ai-teaching #190)", async () => {
+  const done = db.newIssue(`${plan(2)}\n${C.stateMarker({ v: 1, status: "done", step: 2, passed: { 1: 3, 2: 4 } })}`);
+  done.state = "closed";
+  done.labels = [{ name: "orch:done" }, { name: "orch:go" }];
+  const dispatches = db.dispatches.length;
+  await fire("issues", { action: "labeled", label: { name: "orch:go" }, sender: { login: "o" }, issue: done });
+  assert.equal(state(done.number).status, "done", "본문 상태 그대로");
+  assert.deepEqual(labels(done.number), ["orch:done"], "orch:go만 떼고 완료 라벨은 그대로");
+  assert.equal(db.dispatches.length, dispatches, "구현을 맡기지 않음");
+  assert.equal(db.refs[C.runBranch(done.number)], undefined, "통합 브랜치를 만들지 않음");
+  assert.match(db.comments[done.number].at(-1).body, /닫힌 계획이라 시작하지 않았어요.*다시 연 뒤/);
+});
+
+test("순찰 G9: 끝난 계획(닫힘·orch:done)의 '중단' 진행 표시를 '완료'로 맞춤, 두 번째 순찰은 아무것도 안 함 (2.97.0, ai-teaching #190)", async () => {
+  const stale = db.newIssue(`${plan(2)}\n${C.stateMarker({ v: 1, status: "blocked", step: 1, reason: "변경 사항 없이 끝났습니다.", blockKind: "work", blockedAt: "2026-12-06T09:59:00Z" })}`);
+  stale.state = "closed";
+  stale.labels = [{ name: "orch:done" }, { name: "orch:blocked" }];
+  const fine = db.newIssue(`${plan(1)}\n${C.stateMarker({ v: 1, status: "done", step: 1, passed: { 1: 5 } })}`);
+  fine.state = "closed";
+  fine.labels = [{ name: "orch:done" }];
+  const reopened = db.newIssue(`${plan(1)}\n${C.stateMarker({ v: 1, status: "blocked", step: 1, reason: "x" })}`);
+  reopened.labels = [{ name: "orch:done" }, { name: "orch:blocked" }];   // 다시 열린 계획은 본문이 사실 — 건드리지 않음
+  const fineBody = fine.body, fineComments = db.comments[fine.number].length;
+  // 2.98.4: 12-13 10:37 G9가 맞춘 뒤의 #190 모양 — 완료인데 진행 칸이 빈 채
+  const emptyBoxes = db.newIssue(`${plan(2)}\n<!-- orch-board:start -->\n---\n### 진행 상황 (orchestrator)\n**상태**: 🏁 완료 · Step 1/2\n\n- [ ] Step 1. s1\n- [ ] Step 2. s2\n<!-- orch-board:end -->\n${C.stateMarker({ v: 1, status: "done", step: 1 })}`);
+  emptyBoxes.state = "closed";
+  emptyBoxes.labels = [{ name: "orch:done" }];
+
+  await fire("schedule", {});
+  assert.equal(state(stale.number).status, "done", "본문 진행 표시를 완료로");
+  assert.match(stale.body, /\*\*상태\*\*: 🏁 완료 · Step 2\/2/, "2.98.4: 마지막 스텝으로");
+  assert.doesNotMatch(stale.body, /- \[ \] Step/, "2.98.4: 끝난 계획에 빈 체크 칸이 남지 않음");
+  assert.match(stale.body, /- \[x\] Step 1\. .* — 완료/);
+  assert.doesNotMatch(stale.body, /중단 — 판단 필요/);
+  assert.equal(state(stale.number).reason, null);
+  assert.deepEqual(labels(stale.number), ["orch:done"], "남은 중단 라벨을 뗌");
+  assert.equal(stale.state, "closed", "닫힌 채로");
+  assert.match(db.comments[stale.number].at(-1).body, /🧹 순찰\(G9\).*'⛔ 중단 — 판단 필요'로 남아.*'완료'로 맞췄습니다/);
+  assert.equal(fine.body, fineBody, "이미 맞는 계획은 그대로");
+  assert.equal(db.comments[fine.number].length, fineComments);
+  assert.equal(state(reopened.number).status, "blocked", "열린 계획은 그대로");
+  assert.doesNotMatch(emptyBoxes.body, /- \[ \] Step/, "2.98.4: 완료인데 빈 칸이던 계획도 모두 체크");
+  assert.match(emptyBoxes.body, /🏁 완료 · Step 2\/2/);
+  assert.match(db.comments[emptyBoxes.number].at(-1).body, /진행 칸이 빈 채로 남아 있어 모두 체크로 맞췄습니다/);
+  const emptyComments = db.comments[emptyBoxes.number].length;
+
+  const comments = db.comments[stale.number].length;
+  await fire("schedule", {});
+  assert.equal(db.comments[stale.number].length, comments, "한 번 맞추면 다음 순찰은 조용함");
+  assert.equal(db.comments[emptyBoxes.number].length, emptyComments, "2.98.4: 빈 칸도 한 번 맞추면 조용함");
+  reopened.state = "closed"; reopened.labels = [];
+});

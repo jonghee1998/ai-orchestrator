@@ -11,6 +11,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import * as C from "./core.mjs";
+import { writerGate } from "./models.mjs";
 import { client } from "./github.mjs";
 import { openAlert } from "./repeat-guard.mjs";
 
@@ -27,8 +28,11 @@ const kstDay = (ms) => new Date(ms + 9 * 3600 * 1000).toISOString().slice(0, 10)
  * @param human    the orch:human Issue or null
  * @param mainSha  current main HEAD
  */
-export function gate({ auto, issues, human, mainSha, nowMs = Date.now(), dailyCap = DEFAULT_DAILY_CAP }) {
+export function gate({ auto, issues, human, mainSha, nowMs = Date.now(), dailyCap = DEFAULT_DAILY_CAP, switches = null }) {
   if (!auto) return { skip: true, reason: "자동 모드 꺼짐" };
+  // 2.98.0: 일시정지·작업 시간대·모델 스위치도 엔진 스텝과 같이 따른다(switches 없으면 예전처럼 자동 모드만).
+  const w = switches ? writerGate("plan-write", switches, nowMs) : { skip: false, claude: true };
+  if (w.skip) return { skip: true, reason: w.reason };
   const real = issues.filter((i) => !i.pull_request);
   // 2.95.5: 막나/안 막나는 C.runState·C.blocksNextPlan 한 곳에서 — 여기는 이유 문구만 고른다(순찰 G2와 같은 판정).
   const state = (i) => C.runState(i, nowMs);
@@ -52,7 +56,7 @@ export function gate({ auto, issues, human, mainSha, nowMs = Date.now(), dailyCa
   if (st?.none && String(st.reason ?? "").split("\n")[0].includes(MINOR_ONLY_NONE) && st.at && nowMs - Date.parse(st.at) < MINOR_REST_H * 3600_000)
     return { skip: true, reason: `작은 검수 지적만 남아 쉬는 중 — ${MINOR_REST_H}시간마다 다시 봄(사람이 쓴 계획은 그대로 시작)` };
   if (st?.failAt && nowMs - Date.parse(st.failAt) < 60 * 60 * 1000) return { skip: true, reason: "1시간 안에 계획 작성이 실패함 — 잠시 뒤 다시" };
-  return { skip: false, parked: parked.map(parkedInfo) };
+  return { skip: false, parked: parked.map(parkedInfo), claude: w.claude };
 }
 
 /** 사람 판단을 기다리는 run 요약(다음 계획이 겹치지 않게). */
@@ -285,8 +289,10 @@ async function context() {
 
 async function prepare() {
   const { gh, issues, human, mainSha } = await context();
-  const g = gate({ auto: C.readSwitches(env).auto, issues, human, mainSha, dailyCap: Number(env.ORCH_DAILY_PLANS) || DEFAULT_DAILY_CAP });
+  const sw = C.readSwitches(env);
+  const g = gate({ auto: sw.auto, issues, human, mainSha, dailyCap: Number(env.ORCH_DAILY_PLANS) || DEFAULT_DAILY_CAP, switches: sw });
   if (g.skip) { console.log(`[plan-next] skip: ${g.reason}`); setOutput("skip", "true"); setOutput("reason", g.reason); return; }
+  setOutput("claude", g.claude === false ? "false" : "true");   // 2.98.0: Claude 모델이 모두 꺼지면 Codex만 씀
   const repo = env.GITHUB_REPOSITORY;
   fs.writeFileSync(path.join(env.RUNNER_TEMP ?? ".", "plan-next-codex.md"), codexPrompt({ repo }));
   fs.writeFileSync(path.join(env.RUNNER_TEMP ?? ".", "plan-next-parked.json"), JSON.stringify(g.parked ?? []));

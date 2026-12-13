@@ -954,6 +954,72 @@ test("2.94.0 허용 명령 한 곳: IMPL_BASH_ALLOWED = 구현 잡 --allowedTool
 
 test("2.94.5 파일 쓰기는 셸 대신 Write·Edit 도구", () => {
   // 2.94.0 뒤 막힌 호출 대부분이 `cat > 파일`처럼 셸에서 파일로 내보낸 것이었다.
-  for (const w of ["Write·Edit 도구로만", "`>`", "`>>`", "`cat <<EOF > 파일`", "거부", "파일로 보내지 말고"]) assert.ok(C.IMPL_SHELL_ONE.includes(w), w);
+  // 2.98.0: 작업 폴더 안 내보내기는 허용으로 바뀜(사람 결정 12-13) — 안내는 '안만 되고 밖은 거부'
+  for (const w of ["Write·Edit 도구가 기본", "`>`", "`>>`", "`cat <<EOF > 파일`", "작업 폴더 안이어도 거부", "작업 폴더(저장소) 안 경로일 때만", "작업 폴더 밖 경로는 거부"]) assert.ok(C.IMPL_SHELL_ONE.includes(w), w);
 });
 
+
+test("2.98.3 수정 지시: 지적이 스텝 지시와 어긋나거나 서로 반대면 지시를 따름", () => {
+  // 시험장 #294 PR #298: Codex 앱 '반올림하지 말라' → 수정 → 직접 검수 '지시는 3 × round(gap)' → 되돌리기. 수정 한 회차를 버림.
+  const plan = { goal: "g", steps: [{ id: 1, title: "t", task: "기준은 max(14, 3 × round(gap))", done_when: ["d"], stop_if: [], paths: ["a"] }] };
+  const p = C.fixPrompt(plan, 1, { round: 1, maxRetries: 2, findings: [{ path: "a", line: 1, body: "반올림하지 마라" }], reviewBodies: [] });
+  assert.ok(p.includes(C.FIX_SPEC), "지적이 있으면 FIX_SPEC");
+  for (const w of ["지시가 우선", "따르지 않음", "서로 반대", "Codex 앱", "계산으로 만들어지는 값"]) assert.ok(C.FIX_SPEC.includes(w), w);
+  const none = C.fixPrompt(plan, 1, { round: 1, maxRetries: 2, findings: [], reviewBodies: [], ciFailed: [{ name: "test", url: "u" }] });
+  assert.ok(!none.includes(C.FIX_SPEC), "CI만 실패면 안 붙임");
+  const fin = C.finalReviewFixPrompt(plan, { findings: [{ path: "a", body: "x" }] });
+  assert.ok(fin.includes("계획 목표·스텝 지시") && fin.includes("지시가 우선"), "최종 PR 수정에도");
+});
+
+test("2.98.3 같은 head 검수는 한 번만 요청: 보내기 직전 상태를 다시 읽음", () => {
+  // 시험장 #294 PR #298: 수정 푸시 뒤 02:01:24·02:01:26 같은 커밋 Codex 검수가 두 번 돌았다.
+  assert.equal(C.alreadyAskedFor({ codexReviewFor: "abc" }, "codexReviewFor", "abc"), true);
+  assert.equal(C.alreadyAskedFor({ codexReviewFor: null }, "codexReviewFor", "abc"), false);
+  assert.equal(C.alreadyAskedFor({ codexReviewFor: "old" }, "codexReviewFor", "abc"), false);
+  assert.equal(C.alreadyAskedFor(null, "codexReviewFor", "abc"), false);
+  const main = fs.readFileSync(new URL("./main.mjs", import.meta.url), "utf8");
+  const fn = main.slice(main.indexOf("async function requestDirectCodex("), main.indexOf("async function requestDirectCodex(") + 1500);
+  const ask = fn.indexOf('askedAlready(run, "codexReviewFor", pr.head.sha)');
+  assert.ok(ask > 0 && ask < fn.indexOf("claude-review.yml/dispatches"), "보내기 전에 다시 확인");
+  assert.ok(main.includes("async function askedAlready(") && /askedAlready[\s\S]{0,200}loadRun\(run\.n\)/.test(main), "Issue를 다시 읽음");
+});
+
+test("2.98.2 여러 줄 묶음(heredoc) 내보내기는 작업 폴더 안이어도 막힌다고 안내", () => {
+  // 시험장 #287(12-13): `printf … >`·`>>`는 됐지만 `cat <<'EOF' >>`는 "A file redirect in this command can't be checked before it runs"로 거부.
+  // 안내가 heredoc도 된다고 하면 AI가 같은 막힘을 반복한다.
+  const sentence = C.IMPL_SHELL_ONE.split(/(?<=다\.)\s/).find((x) => x.includes("cat <<EOF"));
+  assert.ok(sentence, "heredoc 문장");
+  assert.ok(sentence.includes("거부") && sentence.includes("Write 도구"), sentence);
+  assert.ok(!/>>`[^.]*cat <<EOF[^.]*안 경로일 때만 된다/.test(C.IMPL_SHELL_ONE), "heredoc을 '안이면 된다' 목록에 넣으면 안 됨");
+});
+
+test("2.98.0 작업 폴더 안 파일 쓰기만 허용: 구현 잡은 acceptEdits, 밖 경로·지우기·옮기기·복사는 계속 막힘", () => {
+  const wf = fs.readFileSync(new URL("../../.github/workflows/engine-claude-work.yml", import.meta.url), "utf8");
+  const blk = wf.slice(wf.indexOf("- name: Claude\n"), wf.indexOf("- name: Token use (step-impl"));
+  assert.ok(blk.includes(`--permission-mode ${C.IMPL_PERMISSION_MODE}`), "구현 잡 권한 모드");
+  assert.equal(C.IMPL_PERMISSION_MODE, "acceptEdits", "bypassPermissions 같은 더 넓은 모드로 바뀌면 안 됨");
+  const deny = blk.match(/--disallowedTools "([^"]+)"/)[1].split(",");
+  for (const d of C.IMPL_BASH_DENIED) assert.ok(deny.includes(`Bash(${d}:*)`), `금지 목록에 ${d}`);
+  for (const d of ["rm", "mv", "cp"]) assert.ok(C.IMPL_BASH_DENIED.includes(d), d);
+  // 작업 폴더 밖을 열어 주는 설정이 없어야 함(밖 경로는 계속 거부)
+  assert.ok(!/--add-dir|additionalDirectories|bypassPermissions|dangerously/i.test(wf), "작업 폴더 밖 허용 설정 금지");
+  // 다른 Claude 잡(계획 쓰기·검수·합치기·PM)은 모드를 바꾸지 않음 — 넓힌 건 구현 잡 하나
+  const dir = new URL("../../.github/workflows/", import.meta.url);
+  for (const f of fs.readdirSync(dir).filter((x) => x.endsWith(".yml") && x !== "engine-claude-work.yml")) {
+    assert.ok(!/--permission-mode/.test(fs.readFileSync(new URL(f, dir), "utf8")), `${f}: 권한 모드는 구현 잡만`);
+  }
+  for (const w of ["/tmp", "../", "rm", "cp"]) assert.ok(C.IMPL_SHELL_ONE.includes(w), w);
+});
+
+// 2.98.4: 끝난 계획은 통과 기록이 없는 스텝도 체크로 그린다(ai-teaching #190: G9가 '완료'로 맞췄지만 두 칸이 빈 채로 남음).
+test("renderBoard: 완료면 모든 스텝 체크, 통과 기록이 있으면 PR 번호, 끝나기 전엔 그대로 빈 칸 (2.98.4)", () => {
+  const plan = { steps: [{ id: 1, title: "a" }, { id: 2, title: "b" }], max_retries: 3 };
+  const done = C.renderBoard(plan, { status: "done", step: 2, passed: { 1: 11 } });
+  assert.match(done, /- \[x\] Step 1\. a — 통과 \(#11\)/);
+  assert.match(done, /- \[x\] Step 2\. b — 완료/);
+  assert.doesNotMatch(done, /- \[ \]/);
+  const running = C.renderBoard(plan, { status: "implementing", step: 2, passed: { 1: 11 } });
+  assert.match(running, /- \[ \] \*\*Step 2\. b/);
+  const cancelled = C.renderBoard(plan, { status: "cancelled", step: 1 });
+  assert.match(cancelled, /- \[ \] Step 1\. a$/m, "취소는 끝났어도 통과한 게 아니라 빈 칸");
+});

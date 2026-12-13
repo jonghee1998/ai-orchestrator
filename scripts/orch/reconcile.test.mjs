@@ -116,7 +116,7 @@ const CASES = {
        }],
   G3: [() => assert.deepEqual(rules(reconcileRepo({ auto: false, active: true, pmPrs: 1 })), ["G3:pmMerge"], "자동 모드와 무관"),
        () => assert.deepEqual(reconcileRepo({ auto: false, active: true, pmPrs: 0 }), [])],
-  G4: [() => assert.deepEqual(rules(reconcileRepo({ hasToken: true })), ["G4:tokenCheck", "G5:setupCheck"], "할 일이 없어도 토큰은 봄"),
+  G4: [() => assert.deepEqual(rules(reconcileRepo({ hasToken: true })), ["G4:tokenCheck", "G5:setupCheck", "G9:doneBoards"], "할 일이 없어도 토큰은 봄"),
        () => assert.deepEqual(reconcileRepo({ hasToken: false }), [], "토큰이 없으면 엔진 자체가 실패로 드러남")],
   G5: [() => assert.ok(rules(reconcileRepo({ hasToken: true })).includes("G5:setupCheck"), "할 일이 없어도 설정은 봄"),
        () => assert.ok(!rules(reconcileRepo({ hasToken: false })).includes("G5:setupCheck"), "Issue를 쓸 토큰이 없으면 건너뜀")],
@@ -186,6 +186,30 @@ const CASES = {
          const src = fs.readFileSync(path.join(HUB, "scripts/orch/main.mjs"), "utf8");
          assert.match(src, /alertOpen: alerts\.length > 0/, "순찰이 열린 알림을 넘김");
          assert.match(src, /a\.act === "alertSettle"\) await settleAlerts\(alerts\)/, "G8 연결");
+       }],
+  // 2.97.0 ai-teaching #190: 12-06에 끝나 닫히고 orch:done인데 본문은 '⛔ 중단 — 판단 필요'로 남아 상황판이 멈춘 계획처럼 보임.
+  G9: [() => {
+         assert.ok(rules(reconcileRepo({ hasToken: true })).includes("G9:doneBoards"), "자동 모드·일시정지와 무관하게 늘 봄");
+         assert.ok(rules(reconcileRepo({ hasToken: true, auto: true, active: true, gated: true })).includes("G9:doneBoards"), "일시정지 중에도 표시는 맞춤");
+         const issue = (status, extra = {}) => ({ number: 190, state: "closed", labels: [{ name: C.LABELS.done }], body: C.stateMarker({ v: 1, status, step: 1 }), ...extra });
+         for (const st of ["blocked", "implementing", "reviewing", "fixing", "finalizing", "awaiting_merge", "cancelled"]) assert.equal(C.staleDoneBoard(issue(st)), true, st);
+         const src = fs.readFileSync(path.join(HUB, "scripts/orch/main.mjs"), "utf8");
+         assert.match(src, /a\.act === "doneBoards"\) await syncDoneBoards\(\)/, "G9 연결");
+       },
+       () => {
+         assert.ok(!rules(reconcileRepo({ hasToken: false })).includes("G9:doneBoards"), "Issue를 쓸 토큰이 없으면 건너뜀");
+         const issue = (status, extra = {}) => ({ number: 7, state: "closed", labels: [{ name: C.LABELS.done }], body: C.stateMarker({ v: 1, status }), ...extra });
+         assert.equal(C.staleDoneBoard(issue("done")), false, "이미 완료로 맞음");
+         const doneEmpty = issue("done"); doneEmpty.body += "\n<!-- orch-board:start -->\n### 진행 상황 (orchestrator)\n- [ ] Step 1. a\n- [ ] Step 2. b\n<!-- orch-board:end -->";
+         assert.equal(C.staleDoneBoard(doneEmpty), true, "2.98.4: 완료인데 진행 칸이 빈 채(#190)");
+         const doneFull = issue("done"); doneFull.body += "\n<!-- orch-board:start -->\n### 진행 상황 (orchestrator)\n- [x] Step 1. a — 완료\n- [x] Step 2. b — 완료\n<!-- orch-board:end -->";
+         assert.equal(C.staleDoneBoard(doneFull), false, "2.98.4: 모두 체크면 조용함");
+         const planText = issue("done"); planText.body = "- [ ] 계획 설명 속 체크 칸\n" + planText.body;
+         assert.equal(C.staleDoneBoard(planText), false, "진행 상황 블록 밖 체크 칸은 보지 않음");
+         assert.equal(C.staleDoneBoard(issue("blocked", { state: "open" })), false, "열린 계획은 본문이 사실(다시 돌리는 중일 수 있음)");
+         assert.equal(C.staleDoneBoard(issue("blocked", { labels: [{ name: C.LABELS.blocked }] })), false, "orch:done 없이 닫힌 계획은 건드리지 않음");
+         assert.equal(C.staleDoneBoard(issue("blocked", { pull_request: {} })), false, "PR은 계획이 아님");
+         assert.equal(C.staleDoneBoard({ number: 8, state: "closed", labels: [{ name: C.LABELS.done }], body: "상태 블록 없음" }), false, "진행 표시가 없으면 맞출 것도 없음");
        }],
   // 2.95.5: planOpen은 판정 함수(C.blocksNextPlan)를 받아 세기만 한다.
   G2: [() => {

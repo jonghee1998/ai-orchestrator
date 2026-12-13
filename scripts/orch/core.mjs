@@ -364,6 +364,63 @@ export function validLimitUntil(v, nowMs = Date.now()) {
   return Number.isFinite(t) && t > nowMs && t - nowMs <= MAX_LIMIT_MS ? new Date(t).toISOString() : null;
 }
 
+/**
+ * When a used-up Codex limit lifts (2.18.1), from normalizeLimits() output: the latest resetsAt among the windows at
+ * 100 % (or every window when the account says ordinary usage is not allowed). Null when nothing is used up, or the
+ * time is missing, past or more than 8 days ahead.
+ */
+export function exhaustedUntil(limits, nowMs = Date.now()) {
+  if (!limits || typeof limits !== "object") return null;
+  const wins = [limits.fiveHour, limits.weekly, ...(limits.byLimit ?? []).flatMap((b) => [b?.primary, b?.secondary])].filter(Boolean);
+  const reset = (w) => Date.parse(w?.resetsAt ?? "");
+  const future = (ws) => ws.map(reset).filter((t) => Number.isFinite(t) && t > nowMs);
+  // Every used-up window must reset before Codex works again → the latest. Not allowed but no window at 100 %
+  // (which one is unknown) → the earliest reset, so Codex is tried again soon rather than skipped for a week.
+  const full = future(wins.filter((w) => typeof w.pct === "number" && w.pct >= 100));
+  const ts = full.length ? [Math.max(...full)] : limits.allowed === false ? [Math.min(...future(wins), Infinity)].filter(Number.isFinite) : [];
+  if (!ts.length) return null;
+  const t = ts[0];
+  return t - nowMs <= 8 * 24 * 3600 * 1000 ? new Date(t).toISOString() : null;
+}
+
+/**
+ * 2.98.1 "다 썼나"는 리셋 시각과 따로 본다: 계정이 사용 불가(allowed:false)라 하거나, 어느 창이든 100 %인데
+ * 그 창의 리셋 시각이 없거나 아직 안 왔으면 다 쓴 것. 리셋이 이미 지난 예전 100 % 값만 버린다.
+ * (2.98.1은 exhaustedUntil 하나로 묶어, 리셋 시각 없는 100 %를 "정상"으로 보였다 — PR #629 검수 지적.)
+ */
+export function quotaExhausted(limits, nowMs = Date.now()) {
+  if (!limits || typeof limits !== "object") return false;
+  if (limits.allowed === false) return true;
+  const wins = [limits.fiveHour, limits.weekly, ...(limits.byLimit ?? []).flatMap((b) => [b?.primary, b?.secondary])].filter(Boolean);
+  return wins.some((w) => {
+    if (typeof w.pct !== "number" || w.pct < 100) return false;
+    const t = Date.parse(w.resetsAt ?? "");
+    return !Number.isFinite(t) || t > nowMs;
+  });
+}
+
+/**
+ * 2.98.1 (#629 검수 지적) 다 쓴 창 중 하나라도 리셋 시각을 모르면 "언제 풀리나"도 모른다.
+ * 상황판은 이때 풀리는 시각을 비워(null) 두어, 다른 창의 이른 리셋 시각이 지났다고 "정상"으로 돌아가지 않게 한다.
+ */
+export function fullWithoutReset(limits) {
+  if (!limits || typeof limits !== "object") return false;
+  const wins = [limits.fiveHour, limits.weekly, ...(limits.byLimit ?? []).flatMap((b) => [b?.primary, b?.secondary])].filter(Boolean);
+  return wins.some((w) => typeof w.pct === "number" && w.pct >= 100 && !Number.isFinite(Date.parse(w.resetsAt ?? "")));
+}
+
+/**
+ * 2.98.1 한 곳 판단 — 지금 Codex가 한도에 걸렸나. 걸렸으면 풀리는 시각, 아니면 null.
+ * 엔진 검수 길(라벨 메모 → reviewRoute)과 상황판 표시(usage.mjs 스냅샷, 대시보드 model.ts)가 이 답 하나를 쓴다.
+ * 근거는 둘뿐: ① 한도 메모(orch:codex-limit, 아직 안 지난 것) ② 실제 남은 양(다 쓴 창의 리셋이 아직 안 옴). 늦은 쪽.
+ * Codex 앱의 "한도" 댓글은 근거가 아니다 — 전엔 표시만 그 댓글을 24시간 믿어서, 리셋이 지나 엔진은 Codex로
+ * 돌아왔는데도 상황판에 "한도 소진 · Opus 대체 검수"가 몇 시간씩 남았다(12-13 04:06 댓글 → 09:36까지 표시).
+ */
+export function codexLimitUntil({ memoLabel = null, quota = null, nowMs = Date.now() } = {}) {
+  const ts = [codexLimitMemo(memoLabel, nowMs), quota ? exhaustedUntil(quota, nowMs) : null].filter(Boolean);
+  return ts.length ? ts.sort().at(-1) : null;
+}
+
 /** Codex root-cause prompt for a step that failed review twice (read-only; the fixer gets its answer). */
 export function diagnosePrompt(fixPrompt) {
   return [
@@ -437,6 +494,27 @@ export function isCancelled(issue) {
 /** 2.95.5: Issue에 라벨이 있나(문자열·객체 라벨 둘 다). */
 export function hasLabel(issue, name) {
   return (issue?.labels ?? []).some((l) => (typeof l === "string" ? l : l?.name) === name);
+}
+
+/** 2.97.0: 닫혔고 orch:done 라벨이 있는 계획 Issue — 본문 상태와 상관없이 끝난 것(상황판 model.ts doneByLabel과 같은 판정). */
+export function doneByLabel(issue) {
+  return !!issue && !issue.pull_request && issue.state === "closed" && hasLabel(issue, LABELS.done);
+}
+
+/**
+ * 2.97.0: 끝난 계획(닫힘 + orch:done)인데 본문 진행 표시(상태 블록)는 아직 '완료'가 아닌가.
+ * 사실은 라벨·닫힘이고 본문은 그 요약이다. 2026-12-06 ai-teaching #190: 최종 PR #211로 끝나 닫힌 뒤 한 번 더 돌다
+ * '변경 사항 없이 끝남'으로 멈췄고, 라벨은 orch:done으로 정리됐지만 본문은 '⛔ 중단 — 판단 필요'로 남아
+ * 상황판이 멈춘 계획처럼 보여 줬다. 순찰 G9가 이것으로 찾아 본문을 '완료'로 맞추고, 상황판은 doneByLabel로 완료를 보인다.
+ */
+export function staleDoneBoard(issue) {
+  if (!doneByLabel(issue)) return false;
+  const st = readState(issue.body);
+  if (!st) return false;
+  if (st.status !== "done") return true;
+  // 2.98.4: '완료'인데 진행 칸이 빈 채(재실행이 통과 기록을 비운 #190). 지금 renderBoard는 완료면 모두 체크하니 한 번 맞추면 조용함
+  const board = /<!-- orch-board:start -->([\s\S]*?)<!-- orch-board:end -->/.exec(String(issue.body ?? ""))?.[1] ?? "";
+  return /^- \[ \] /m.test(board);
 }
 
 /** 2.95.5: 차례를 기다리는(orch:wait) run. */
@@ -514,6 +592,11 @@ const STATUS_TEXT = {
   cancelled: "🚫 취소됨",
 };
 
+/** 2.97.0: 본문 상태 이름을 사람이 읽는 말로(진행 표시와 같은 글). */
+export function statusText(status) {
+  return STATUS_TEXT[status] ?? String(status ?? "-");
+}
+
 export function renderBoard(plan, state, now = new Date()) {
   const total = plan.steps.length;
   const st = state ?? {};
@@ -526,6 +609,8 @@ export function renderBoard(plan, state, now = new Date()) {
   const passed = st.passed ?? {};
   const lines = plan.steps.map((s) => {
     if (passed[s.id]) return `- [x] Step ${s.id}. ${s.title} — 통과 (#${passed[s.id]})`;
+    // 2.98.4: 끝난 계획은 통과 기록(PR 번호)이 없는 스텝도 체크(상황판 model.ts allPassed와 같음). 순찰 G9가 맞춘 #190이 '완료'인데 빈 칸으로 남았다
+    if (st.status === "done") return `- [x] Step ${s.id}. ${s.title} — 완료`;
     if (st.step === s.id && !["finalizing", "awaiting_merge", "done", "cancelled"].includes(st.status)) {
       return `- [ ] **Step ${s.id}. ${s.title} — ${STATUS_TEXT[st.status] ?? st.status}**`;
     }
@@ -884,7 +969,14 @@ export const IMPL_TESTS = "- 테스트: 작업 중에는 바꾼 코드와 관련
  * 2.79.0: 허용 명령도 허용 밖 명령과 이어 붙이면 통째로 거부된다(`cd web && npm test`, `node x | tail`, `mkdir -p a && cp …`).
  * 2026-12-11 스텝 PR 10개에서 15건, 거부마다 AI가 한 턴을 버리고 다시 시도했다. 재발 방지: core.test(규칙 문구), tools.test(막힌 모양 기록).
  */
-export const IMPL_SHELL_ONE = `- 셸 명령은 허용 목록(${IMPL_BASH_ALLOWED_TEXT})으로만 실행된다. \`&&\`·\`;\`·파이프(\`|\`)로 이으면 조각 하나라도 목록 밖(\`cp\`·\`rm\`·\`mv\`·\`sed\`·\`find\`·\`git checkout\` 등)이면 앞 명령이 허용돼도 통째로 거부된다. 되도록 저장소 맨 위에서 경로를 붙여 실행하고(\`npm --prefix web test\`, \`node web/x.js\`), 파일 보기는 Read, 찾기는 Grep·Glob, 복사는 Read 뒤 Write 도구를 쓴다. 파일 만들기·고치기는 Write·Edit 도구로만 한다. 셸에서 \`>\`·\`>>\`·\`cat <<EOF > 파일\`처럼 파일로 내보내면 허용 명령이어도 통째로 거부된다. 명령 출력도 파일로 보내지 말고 바로 읽는다. 출력이 길면 자르지 말고 그대로 읽는다.`;
+/**
+ * 2.98.0: 구현 잡은 `--permission-mode acceptEdits`로 돈다 — 작업 폴더(저장소) 안 파일로 내보내기(`>`·`>>`·heredoc)·`mkdir`·`touch`·`sed`가
+ * 허용되고, 작업 폴더 밖 경로는 여전히 거부된다. 지울·옮길·복사 명령(IMPL_BASH_DENIED)은 금지 목록이 모드보다 앞서서 계속 막힌다.
+ * 12-12 24시간 막힌 호출(허브 15·퀀트 26) 대부분이 `cat > 파일`·`printf … > 파일`이었다(사람 결정 12-13 "추천대로").
+ */
+export const IMPL_PERMISSION_MODE = "acceptEdits";
+export const IMPL_BASH_DENIED = ["rm", "rmdir", "mv", "cp"];
+export const IMPL_SHELL_ONE = `- 셸 명령은 허용 목록(${IMPL_BASH_ALLOWED_TEXT})으로만 실행된다. \`&&\`·\`;\`·파이프(\`|\`)로 이으면 조각 하나라도 목록 밖(\`cp\`·\`rm\`·\`mv\`·\`find\`·\`git checkout\` 등)이면 앞 명령이 허용돼도 통째로 거부된다. 되도록 저장소 맨 위에서 경로를 붙여 실행하고(\`npm --prefix web test\`, \`node web/x.js\`), 파일 보기는 Read, 찾기는 Grep·Glob, 복사는 Read 뒤 Write 도구를 쓴다. 파일 만들기·고치기는 Write·Edit 도구가 기본이다. 셸에서 \`>\`·\`>>\`(예: \`printf '...' > 파일\`)로 내보내는 것은 작업 폴더(저장소) 안 경로일 때만 된다 — \`/tmp\`·\`~\`·\`../\` 같은 작업 폴더 밖 경로는 거부된다. 여러 줄 묶음(heredoc, \`cat <<EOF > 파일\`)으로 내보내기는 쓸 곳을 미리 확인할 수 없어 작업 폴더 안이어도 거부되니, 여러 줄 내용은 Write 도구로 쓴다. 지우기·옮기기·복사(\`rm\`·\`rmdir\`·\`mv\`·\`cp\`)는 작업 폴더 안이어도 거부된다. 출력이 길면 자르지 말고 그대로 읽는다.`;
 
 /**
  * 2.79.0: 한 회차에 반례 하나씩. ai-teaching #287 Step 1은 수정 3회 x 2번(#288·#290) 모두 검수가 같은 종류(문서 파싱의 코드 블록 예시)의
@@ -960,6 +1052,18 @@ export function implementPrompt(plan, stepId, lanes = null) {
   ].filter(Boolean).join("\n\n");
 }
 
+/** 2.98.3: 같은 head에 검수 요청이 이미 기록돼 있는지(다른 잡이 먼저 보냄). key: codexReviewFor·claudeReviewFor. */
+export function alreadyAskedFor(state, key, head) {
+  return !!head && state?.[key] === head;
+}
+
+/**
+ * 2.98.3: 수정 AI가 검수 지적끼리 서로 반대이거나 지적이 스텝 지시와 어긋날 때 지시를 따르게 한다. 시험장 #294: Codex 앱이
+ * '중앙값을 반올림하지 말라'(P2)고 해서 고쳤더니, 직접 검수가 '지시는 3 × round(gap)'이라며 되돌리게 해 수정 한 회차를 버렸다.
+ * 앱 검수는 계획을 보지 못한다. 새로 넣는 테스트 값도 계획·저장소 규칙을 지키게 한다(같은 run 3회차: 늘린 경계 값이 2027년 날짜를 만들어 FAIL).
+ */
+export const FIX_SPEC = "- 지적이 위 스텝 지시(작업 설명·완료 기준)에 적힌 값·공식·범위와 어긋나면 지시가 우선한다. 그 지적은 고치지 말고 SUMMARY에 '지시와 어긋나 따르지 않음'과 지시의 해당 문장을 적는다. 지적끼리 서로 반대면 지시에 맞는 쪽을 따른다(Codex 앱 지적은 계획을 보지 못하고 쓴 것이다). 같은 종류의 경우를 더 넣을 때도 새 테스트 값·날짜가 계획과 저장소 규칙(예: 테스트 날짜 범위)을 지키는지, 계산으로 만들어지는 값까지 확인한다.";
+
 export function fixPrompt(plan, stepId, { round, maxRetries, findings, reviewBodies, ciFailed }) {
   const step = plan.steps.find((s) => s.id === stepId);
   const f = (findings ?? []).map((x, i) => `${i + 1}. \`${x.path}${x.line ? `:${x.line}` : ""}\` — ${x.body.trim()}`);
@@ -973,6 +1077,7 @@ export function fixPrompt(plan, stepId, { round, maxRetries, findings, reviewBod
     ci.length ? `## 실패한 CI 체크\n${ci.join("\n")}\n로컬에서 같은 명령(npm test 등)을 실행해 원인을 찾아 고친다.` : "",
     !f.length && !r.length && !ci.length ? "## 지적 내용\n자동 수집된 지적이 없다. 완료 기준을 다시 점검하고 누락된 부분을 보완한다." : "",
     f.length || r.length ? FIX_CLASS : "",
+    f.length || r.length ? FIX_SPEC : "",
     ...RULES(step),
   ].filter(Boolean).join("\n\n");
 }
@@ -1027,6 +1132,7 @@ export function finalReviewFixPrompt(plan, { findings = [], reviewBodies = [], r
     "## 할 일",
     "- 지적이 가리키는 코드가 어느 스텝에서 왔든(앞 스텝 포함) 이 run 안에서 고친다. 계획 목표 밖의 기능은 더하지 않는다.",
     FIX_CLASS,
+    FIX_SPEC.replace("위 스텝 지시(작업 설명·완료 기준)", "계획 목표·스텝 지시"),
     "- 검사를 끄거나 건너뛰게 하거나, 테스트를 지우거나 기대값을 느슨하게 하지 않는다.",
     "- 고친 뒤 Claude가 최종 PR 전체를 다시 검수하고, 통과해야 반영된다.",
     ...RULES(step).slice(2).filter((l) => !l.startsWith("- 이 지시의 Step")),
