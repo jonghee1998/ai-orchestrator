@@ -970,7 +970,7 @@ export const IMPL_TESTS = "- 테스트: 작업 중에는 바꾼 코드와 관련
  */
 export const IMPL_PERMISSION_MODE = "acceptEdits";
 export const IMPL_BASH_DENIED = ["rm", "rmdir", "mv", "cp"];
-export const IMPL_SHELL_ONE = `- 셸 명령은 허용 목록(${IMPL_BASH_ALLOWED_TEXT})으로만 실행된다. \`&&\`·\`;\`·파이프(\`|\`)로 이으면 조각 하나라도 목록 밖(\`cp\`·\`rm\`·\`mv\`·\`find\`·\`git checkout\` 등)이면 앞 명령이 허용돼도 통째로 거부된다. 되도록 저장소 맨 위에서 경로를 붙여 실행하고(\`npm --prefix web test\`, \`node web/x.js\`), 파일 보기는 Read, 찾기는 Grep·Glob, 복사는 Read 뒤 Write 도구를 쓴다. 파일 만들기·고치기는 Write·Edit 도구가 기본이다. 셸에서 \`>\`·\`>>\`·\`cat <<EOF > 파일\`로 내보내는 것은 작업 폴더(저장소) 안 경로일 때만 된다 — \`/tmp\`·\`~\`·\`../\` 같은 작업 폴더 밖 경로는 거부된다. 지우기·옮기기·복사(\`rm\`·\`rmdir\`·\`mv\`·\`cp\`)는 작업 폴더 안이어도 거부된다. 출력이 길면 자르지 말고 그대로 읽는다.`;
+export const IMPL_SHELL_ONE = `- 셸 명령은 허용 목록(${IMPL_BASH_ALLOWED_TEXT})으로만 실행된다. \`&&\`·\`;\`·파이프(\`|\`)로 이으면 조각 하나라도 목록 밖(\`cp\`·\`rm\`·\`mv\`·\`find\`·\`git checkout\` 등)이면 앞 명령이 허용돼도 통째로 거부된다. 되도록 저장소 맨 위에서 경로를 붙여 실행하고(\`npm --prefix web test\`, \`node web/x.js\`), 파일 보기는 Read, 찾기는 Grep·Glob, 복사는 Read 뒤 Write 도구를 쓴다. 파일 만들기·고치기는 Write·Edit 도구가 기본이다. 셸에서 \`>\`·\`>>\`(예: \`printf '...' > 파일\`)로 내보내는 것은 작업 폴더(저장소) 안 경로일 때만 된다 — \`/tmp\`·\`~\`·\`../\` 같은 작업 폴더 밖 경로는 거부된다. 여러 줄 묶음(heredoc, \`cat <<EOF > 파일\`)으로 내보내기는 쓸 곳을 미리 확인할 수 없어 작업 폴더 안이어도 거부되니, 여러 줄 내용은 Write 도구로 쓴다. 지우기·옮기기·복사(\`rm\`·\`rmdir\`·\`mv\`·\`cp\`)는 작업 폴더 안이어도 거부된다. 출력이 길면 자르지 말고 그대로 읽는다.`;
 
 /**
  * 2.79.0: 한 회차에 반례 하나씩. ai-teaching #287 Step 1은 수정 3회 x 2번(#288·#290) 모두 검수가 같은 종류(문서 파싱의 코드 블록 예시)의
