@@ -49,6 +49,17 @@ jobs:
           mv "$d/scripts/orch" "$RUNNER_TEMP/orch"
           echo "ORCH_ENGINE_SHA=$(git -C "$d" rev-parse FETCH_HEAD)" >> "$GITHUB_ENV"
           rm -rf "$d"
+      - name: Sandbox test switches (orch-sandbox only, 2.100.0)
+        # 시험장 main의 .github/orch-test-switches.json 을 ORCH_TEST_SWITCHES 로 넘긴다(scripts/orch/test-switches.mjs). 다른 저장소는 건너뜀.
+        if: github.repository == 'jonghee1998/orch-sandbox'
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ORCH_CODEX: ${{ vars.ORCH_CODEX }}
+          ORCH_CODEX_DEV: ${{ vars.ORCH_CODEX_DEV }}
+        run: |
+          j=$(curl -fsSL --max-time 20 -H "Authorization: Bearer $GH_TOKEN" -H "Accept: application/vnd.github.raw" "https://api.github.com/repos/$GITHUB_REPOSITORY/contents/.github/orch-test-switches.json" || true)
+          if [ -n "$j" ]; then { echo "ORCH_TEST_SWITCHES<<ORCH_TS_EOF"; printf '%s\n' "$j" | head -c 4000; echo; echo "ORCH_TS_EOF"; } >> "$GITHUB_ENV"; echo "시험 스위치 파일 있음"; ORCH_TEST_SWITCHES="$j" node "$RUNNER_TEMP/orch/test-switches.mjs" gate || true; fi
       - uses: actions/setup-node@v4
         with:
           node-version: 22
@@ -59,9 +70,9 @@ jobs:
           GITHUB_TOKEN: ${{ github.token }}
           ISSUE: ${{ inputs.issue || github.event.issue.number }}
           ORCH_HAS_CODEX_KEY: ${{ secrets.CODEX_AUTH_KEY != '' && 'yes' || 'no' }}   # 2.48.0: 값 대신 있다/없다만
-          ORCH_OPUS: ${{ vars.ORCH_OPUS }}
-          ORCH_CODEX: ${{ vars.ORCH_CODEX }}
-          ORCH_PAUSED: ${{ vars.ORCH_PAUSED }}
+          ORCH_OPUS: ${{ (env.ORCH_GATE_OPUS || vars.ORCH_OPUS) }}
+          ORCH_CODEX: ${{ (env.ORCH_GATE_CODEX || vars.ORCH_CODEX) }}
+          ORCH_PAUSED: ${{ (env.ORCH_GATE_PAUSED || vars.ORCH_PAUSED) }}
 
   review:
     needs: gate
@@ -97,6 +108,17 @@ jobs:
           mv "$d/scripts/orch" "$RUNNER_TEMP/orch"
           echo "ORCH_ENGINE_SHA=$(git -C "$d" rev-parse FETCH_HEAD)" >> "$GITHUB_ENV"
           rm -rf "$d"
+      - name: Sandbox test switches (orch-sandbox only, 2.100.0)
+        # 시험장 main의 .github/orch-test-switches.json 을 ORCH_TEST_SWITCHES 로 넘긴다(scripts/orch/test-switches.mjs). 다른 저장소는 건너뜀.
+        if: github.repository == 'jonghee1998/orch-sandbox'
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ORCH_CODEX: ${{ vars.ORCH_CODEX }}
+          ORCH_CODEX_DEV: ${{ vars.ORCH_CODEX_DEV }}
+        run: |
+          j=$(curl -fsSL --max-time 20 -H "Authorization: Bearer $GH_TOKEN" -H "Accept: application/vnd.github.raw" "https://api.github.com/repos/$GITHUB_REPOSITORY/contents/.github/orch-test-switches.json" || true)
+          if [ -n "$j" ]; then { echo "ORCH_TEST_SWITCHES<<ORCH_TS_EOF"; printf '%s\n' "$j" | head -c 4000; echo; echo "ORCH_TS_EOF"; } >> "$GITHUB_ENV"; echo "시험 스위치 파일 있음"; ORCH_TEST_SWITCHES="$j" node "$RUNNER_TEMP/orch/test-switches.mjs" gate || true; fi
       - name: Decide round and reviewer
         id: prep
         run: node "$RUNNER_TEMP/orch/plan-review.mjs" prepare
@@ -104,12 +126,12 @@ jobs:
           GITHUB_TOKEN: ${{ github.token }}
           ISSUE: ${{ inputs.issue || github.event.issue.number }}
           ORCH_HAS_CODEX_KEY: ${{ secrets.CODEX_AUTH_KEY != '' && 'yes' || 'no' }}   # 2.48.0: 값 대신 있다/없다만
-          ORCH_SONNET: ${{ vars.ORCH_SONNET }}
-          ORCH_OPUS: ${{ vars.ORCH_OPUS }}
-          ORCH_FABLE: ${{ vars.ORCH_FABLE }}
-          ORCH_CODEX: ${{ vars.ORCH_CODEX }}
-          ORCH_PAUSED: ${{ vars.ORCH_PAUSED }}
-          ORCH_AUTO: ${{ vars.ORCH_AUTO }}
+          ORCH_SONNET: ${{ (env.ORCH_GATE_SONNET || vars.ORCH_SONNET) }}
+          ORCH_OPUS: ${{ (env.ORCH_GATE_OPUS || vars.ORCH_OPUS) }}
+          ORCH_FABLE: ${{ (env.ORCH_GATE_FABLE || vars.ORCH_FABLE) }}
+          ORCH_CODEX: ${{ (env.ORCH_GATE_CODEX || vars.ORCH_CODEX) }}
+          ORCH_PAUSED: ${{ (env.ORCH_GATE_PAUSED || vars.ORCH_PAUSED) }}
+          ORCH_AUTO: ${{ (env.ORCH_GATE_AUTO || vars.ORCH_AUTO) }}
 
       # ---- Codex (read-only sandbox)
       - name: codex CLI 0.177.1 (cache)
@@ -194,8 +216,8 @@ jobs:
         env:
           REVIEWER: ${{ steps.prep.outputs.reviewer }}
           CODEX_OK: ${{ steps.codex.outputs.ok }}
-          ORCH_OPUS: ${{ vars.ORCH_OPUS }}
-          ORCH_FABLE: ${{ vars.ORCH_FABLE }}
+          ORCH_OPUS: ${{ (env.ORCH_GATE_OPUS || vars.ORCH_OPUS) }}
+          ORCH_FABLE: ${{ (env.ORCH_GATE_FABLE || vars.ORCH_FABLE) }}
         run: |
           opus_off=$(echo "$ORCH_OPUS" | tr '[:upper:]' '[:lower:]' | xargs)
           if [ "$REVIEWER" = claude ] || { [ "$CODEX_OK" != true ] && ! echo "$opus_off" | grep -Eq '^(off|false|0|no|disabled?)$'; }; then
@@ -206,9 +228,9 @@ jobs:
         if: steps.fb.outputs.run == 'true'
         run: node "$RUNNER_TEMP/orch/models.mjs" plan-audit
         env:
-          ORCH_SONNET: ${{ vars.ORCH_SONNET }}
-          ORCH_OPUS: ${{ vars.ORCH_OPUS }}
-          ORCH_FABLE: ${{ vars.ORCH_FABLE }}
+          ORCH_SONNET: ${{ (env.ORCH_GATE_SONNET || vars.ORCH_SONNET) }}
+          ORCH_OPUS: ${{ (env.ORCH_GATE_OPUS || vars.ORCH_OPUS) }}
+          ORCH_FABLE: ${{ (env.ORCH_GATE_FABLE || vars.ORCH_FABLE) }}
       - name: Claude plan audit
         id: claude
         if: steps.fb.outputs.run == 'true'
@@ -244,7 +266,7 @@ jobs:
         run: node "$RUNNER_TEMP/orch/plan-review.mjs" publish
         env:
           GITHUB_TOKEN: ${{ github.token }}
-          ORCH_AUTO: ${{ vars.ORCH_AUTO }}
+          ORCH_AUTO: ${{ (env.ORCH_GATE_AUTO || vars.ORCH_AUTO) }}
           ISSUE: ${{ inputs.issue || github.event.issue.number }}
           ROUND: ${{ steps.prep.outputs.round }}
           HASH: ${{ steps.prep.outputs.hash }}

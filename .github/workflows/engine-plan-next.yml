@@ -45,31 +45,42 @@ jobs:
           mv "$d/scripts/orch" "$RUNNER_TEMP/orch"
           echo "ORCH_ENGINE_SHA=$(git -C "$d" rev-parse FETCH_HEAD)" >> "$GITHUB_ENV"
           rm -rf "$d"
+      - name: Sandbox test switches (orch-sandbox only, 2.100.0)
+        # 시험장 main의 .github/orch-test-switches.json 을 ORCH_TEST_SWITCHES 로 넘긴다(scripts/orch/test-switches.mjs). 다른 저장소는 건너뜀.
+        if: github.repository == 'jonghee1998/orch-sandbox'
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ORCH_CODEX: ${{ vars.ORCH_CODEX }}
+          ORCH_CODEX_DEV: ${{ vars.ORCH_CODEX_DEV }}
+        run: |
+          j=$(curl -fsSL --max-time 20 -H "Authorization: Bearer $GH_TOKEN" -H "Accept: application/vnd.github.raw" "https://api.github.com/repos/$GITHUB_REPOSITORY/contents/.github/orch-test-switches.json" || true)
+          if [ -n "$j" ]; then { echo "ORCH_TEST_SWITCHES<<ORCH_TS_EOF"; printf '%s\n' "$j" | head -c 4000; echo; echo "ORCH_TS_EOF"; } >> "$GITHUB_ENV"; echo "시험 스위치 파일 있음"; ORCH_TEST_SWITCHES="$j" node "$RUNNER_TEMP/orch/test-switches.mjs" gate || true; fi
       - name: Should we write a plan now?
         id: prep
         run: node "$RUNNER_TEMP/orch/plan-next.mjs" prepare
         env:
           BOT_PAT: ${{ secrets.BOT_PAT }}
-          ORCH_AUTO: ${{ vars.ORCH_AUTO }}
+          ORCH_AUTO: ${{ (env.ORCH_GATE_AUTO || vars.ORCH_AUTO) }}
           ORCH_DAILY_PLANS: ${{ vars.ORCH_DAILY_PLANS }}
           # 2.98.0: 상황판 스위치 전부(일시정지·작업 시간대·모델·Codex 개발 대체) — writerGate(모델 정책 파일)가 엔진 스텝과 같은 규칙으로 봄
-          ORCH_SONNET: ${{ vars.ORCH_SONNET }}
-          ORCH_OPUS: ${{ vars.ORCH_OPUS }}
-          ORCH_FABLE: ${{ vars.ORCH_FABLE }}
-          ORCH_CODEX: ${{ vars.ORCH_CODEX }}
-          ORCH_CODEX_DEV: ${{ vars.ORCH_CODEX_DEV }}
-          ORCH_PAUSED: ${{ vars.ORCH_PAUSED }}
-          ORCH_WINDOW: ${{ vars.ORCH_WINDOW }}
+          ORCH_SONNET: ${{ (env.ORCH_GATE_SONNET || vars.ORCH_SONNET) }}
+          ORCH_OPUS: ${{ (env.ORCH_GATE_OPUS || vars.ORCH_OPUS) }}
+          ORCH_FABLE: ${{ (env.ORCH_GATE_FABLE || vars.ORCH_FABLE) }}
+          ORCH_CODEX: ${{ (env.ORCH_GATE_CODEX || vars.ORCH_CODEX) }}
+          ORCH_CODEX_DEV: ${{ (env.ORCH_GATE_CODEX_DEV || vars.ORCH_CODEX_DEV) }}
+          ORCH_PAUSED: ${{ (env.ORCH_GATE_PAUSED || vars.ORCH_PAUSED) }}
+          ORCH_WINDOW: ${{ (env.ORCH_GATE_WINDOW || vars.ORCH_WINDOW) }}
 
       # ---- Codex fact sheet (read-only sandbox). Optional: without it Claude analyses on its own.
       - name: codex CLI 0.177.1 (cache)
-        if: steps.prep.outputs.skip == 'false' && vars.ORCH_CODEX != 'off'
+        if: steps.prep.outputs.skip == 'false' && (env.ORCH_GATE_CODEX || vars.ORCH_CODEX) != 'off'
         uses: actions/cache@v4
         with:
           path: ~/.orch-cli/codex
           key: orch-cli-codex-0.177.1-${{ runner.os }}-${{ runner.arch }}
       - name: codex CLI 0.177.1 (install if not cached)
-        if: steps.prep.outputs.skip == 'false' && vars.ORCH_CODEX != 'off'
+        if: steps.prep.outputs.skip == 'false' && (env.ORCH_GATE_CODEX || vars.ORCH_CODEX) != 'off'
         env:
           CLI_VERSION: '0.177.1'
         run: |
@@ -77,20 +88,20 @@ jobs:
           echo "$HOME/.orch-cli/codex/bin" >> "$GITHUB_PATH"
       - name: Codex login lock
         id: codexlock
-        if: steps.prep.outputs.skip == 'false' && vars.ORCH_CODEX != 'off'
+        if: steps.prep.outputs.skip == 'false' && (env.ORCH_GATE_CODEX || vars.ORCH_CODEX) != 'off'
         run: node "$RUNNER_TEMP/orch/codex-lock.mjs" acquire
         env:
           BOT_PAT: ${{ secrets.BOT_PAT }}
           WAIT_MIN: '15'
       - name: Restore encrypted Codex login
-        if: steps.prep.outputs.skip == 'false' && vars.ORCH_CODEX != 'off' && steps.codexlock.outputs.held == 'true'
+        if: steps.prep.outputs.skip == 'false' && (env.ORCH_GATE_CODEX || vars.ORCH_CODEX) != 'off' && steps.codexlock.outputs.held == 'true'
         uses: actions/cache/restore@v4
         with:
           path: ~/.orch/codex-auth.enc
           key: codex-auth-latest
           restore-keys: codex-auth-
       - name: Codex pre-analysis
-        if: steps.prep.outputs.skip == 'false' && vars.ORCH_CODEX != 'off'
+        if: steps.prep.outputs.skip == 'false' && (env.ORCH_GATE_CODEX || vars.ORCH_CODEX) != 'off'
         continue-on-error: true
         env:
           CODEX_AUTH_KEY: ${{ secrets.CODEX_AUTH_KEY }}
@@ -116,9 +127,9 @@ jobs:
         if: steps.prep.outputs.skip == 'false' && steps.prep.outputs.claude != 'false'
         run: node "$RUNNER_TEMP/orch/models.mjs" plan-write
         env:
-          ORCH_SONNET: ${{ vars.ORCH_SONNET }}
-          ORCH_OPUS: ${{ vars.ORCH_OPUS }}
-          ORCH_FABLE: ${{ vars.ORCH_FABLE }}
+          ORCH_SONNET: ${{ (env.ORCH_GATE_SONNET || vars.ORCH_SONNET) }}
+          ORCH_OPUS: ${{ (env.ORCH_GATE_OPUS || vars.ORCH_OPUS) }}
+          ORCH_FABLE: ${{ (env.ORCH_GATE_FABLE || vars.ORCH_FABLE) }}
       - name: Claude writes the next plan
         if: steps.prep.outputs.skip == 'false' && steps.prep.outputs.claude != 'false'
         continue-on-error: true
@@ -148,7 +159,7 @@ jobs:
           retention-days: 30
           if-no-files-found: ignore
       - name: Codex PM fallback
-        if: steps.prep.outputs.skip == 'false' && vars.ORCH_CODEX != 'off' && vars.ORCH_CODEX_DEV != 'off'
+        if: steps.prep.outputs.skip == 'false' && (env.ORCH_GATE_CODEX || vars.ORCH_CODEX) != 'off' && (env.ORCH_GATE_CODEX_DEV || vars.ORCH_CODEX_DEV) != 'off'
         continue-on-error: true
         run: |
           if [ -f .orch/NEXT_PLAN.md ] || [ -f .orch/NEXT_NONE.md ]; then echo "Claude 결과 있음"; exit 0; fi
@@ -198,5 +209,5 @@ jobs:
         run: node "$RUNNER_TEMP/orch/plan-next.mjs" publish
         env:
           BOT_PAT: ${{ secrets.BOT_PAT }}
-          ORCH_AUTO: ${{ vars.ORCH_AUTO }}
+          ORCH_AUTO: ${{ (env.ORCH_GATE_AUTO || vars.ORCH_AUTO) }}
           ORCH_DAILY_PLANS: ${{ vars.ORCH_DAILY_PLANS }}

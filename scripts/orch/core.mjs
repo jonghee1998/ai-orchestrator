@@ -7,6 +7,7 @@
 // - Verdict = trusted Codex review-state on the exact PR head SHA + CI check runs.
 
 import { TIMERS, parkedSince, minutesSince, cancelledState, isPlanIssue } from "./reconcile.mjs";
+import { withTestSwitches } from "./test-switches.mjs";
 export { isPlanIssue };
 
 export const CODEX_BOT = Object.freeze({ login: "chatgpt-codex-connector[bot]", id: 199175422, type: "Bot" });
@@ -119,6 +120,7 @@ export const PARALLEL_DEFAULT = 2;
 
 /** 동시 실행 상한(ORCH_PARALLEL, 기본 PARALLEL_DEFAULT, 1·0·off = 끔, 최대 4). */
 export function parallelCap(e = {}) {
+  e = withTestSwitches(e);   // 2.100.0: 시험장 시험 스위치(test-switches.mjs)
   const raw = String(e.ORCH_PARALLEL ?? "").trim().toLowerCase();
   if (["off", "false", "no", "0"].includes(raw)) return 1;
   const n = Number(raw);
@@ -260,6 +262,7 @@ const flag = (v, dflt) => {
 };
 
 export function readSwitches(e = {}) {
+  e = withTestSwitches(e);   // 2.100.0: 시험장(orch-sandbox)만 — .github/orch-test-switches.json 이 저장소 변수 위에 덮임(test-switches.mjs)
   return {
     sonnet: flag(e.ORCH_SONNET, true),
     opus: flag(e.ORCH_OPUS, true),
