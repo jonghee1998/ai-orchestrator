@@ -148,6 +148,8 @@ function fakeGitHub() {
     }
     if ((m = /^\/pulls\/(\d+)\/merge$/.exec(p))) {
       const pr = db.issues[m[1]];
+      // 2.100.8: 다른 실행이 막 합치고 완료 처리까지 한 경우(이 실행의 합치기는 405)
+      if (pr.mergedByOther) { pr.state = "closed"; pr.merged_at = ts(); const f = pr.mergedByOther; pr.mergedByOther = null; f(); return json(405, { message: "Pull Request is not mergeable" }); }
       if (db.unmergeable?.has(pr.number)) return json(405, { message: "Pull Request is not mergeable" });
       if (db.mergeBusy?.has(pr.number)) return json(405, { message: "Merge already in progress" });
       if (body.sha !== pr.head.sha) return json(409, { message: "Head branch was modified" });
@@ -391,6 +393,35 @@ test("2.26.1: 최종 PR 합치기 405 'Merge already in progress'는 막지 않�
         assert.equal(state(n).status, "done");
       }
     }
+  } finally {
+    if (saved === undefined) delete process.env.ORCH_READ_WAIT_MS; else process.env.ORCH_READ_WAIT_MS = saved;
+  }
+});
+
+test("2.100.8: 다른 실행이 최종 PR을 먼저 합치고 완료 처리했으면 다시 완료 처리하지 않음(완료 댓글·다음 계획 호출 한 번)", async () => {
+  const saved = process.env.ORCH_READ_WAIT_MS;
+  process.env.ORCH_READ_WAIT_MS = "0";
+  try {
+    const issue = db.newIssue(plan(1));
+    const n = issue.number;
+    await fire("issues", { action: "labeled", label: { name: "orch:go" }, sender: { login: "o" }, issue });
+    db.refs[C.stepBranch(n, 1)] = sha("7");
+    await publish(n, "implement", 1);
+    ciPass(sha("7"));
+    await codexSays(state(n).pr, sha("7"), "completed", false);
+    const final = db.issues[state(n).finalPr];
+    assert.equal(state(n).status, "finalizing");
+    final.mergedByOther = () => {                    // 순찰이 먼저 합치고 완료 처리
+      const it = db.issues[n];
+      it.body = C.composeBody(it.body, C.parsePlan(it.body).plan ?? C.parsePlan(it.body), { ...C.readState(it.body), status: "done" });
+      (db.comments[n] ??= []).push({ body: `🏁 최종 PR #${final.number}을 main에 자동 반영했습니다 (다른 실행). 완료!`, user: { login: "bot" } });
+    };
+    ciPass(final.head.sha);
+    await ciDone(final.number);
+    const done = db.comments[n].filter((c) => /🏁/.test(c.body));
+    assert.equal(done.length, 1, "only the run that merged posts the finish line");
+    assert.equal(state(n).status, "done");
+    assert.ok(!db.comments[n].some((c) => /⛔/.test(c.body)), "no block");
   } finally {
     if (saved === undefined) delete process.env.ORCH_READ_WAIT_MS; else process.env.ORCH_READ_WAIT_MS = saved;
   }
