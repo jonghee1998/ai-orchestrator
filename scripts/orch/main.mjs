@@ -353,15 +353,22 @@ async function releaseHold(run) {
 }
 
 /** Dispatch implement/fix work unless the ON/OFF switches hold it. Returns true if dispatched. */
-async function dispatchWork(run, mode) {
+/** 2.100.2: 구현을 누가 맡을지·지금 멈출지 — dispatchWork와 시작 안내 줄이 같은 판단을 쓴다(시작 줄이 '맡겼습니다'라 쓰고 바로 멈추던 것 고침). */
+async function workDecision(run, mode) {
   const sw = SW();
   const impl = C.pickImpl(C.withRepoLimit(run.state, await repoCodexLimit()), sw);
   // Waiting for a Claude usage limit to lift: keep the hold until its reset time (the next patrol resumes it — R5),
   // unless Codex can take the work now.
   const until = run.state?.held?.until;
-  if (impl === "claude" && until && Date.parse(until) > Date.now()) return false;
+  const limitWait = !!(impl === "claude" && until && Date.parse(until) > Date.now());
   const pick = C.pickModel(run.plan, run.state.step, mode === "implement" ? 0 : run.state.retries ?? 0);
   const hold = C.gateReason(sw) ?? (impl === "codex" ? null : C.resolveModel(pick, sw).hold ?? null);
+  return { impl, limitWait, hold };
+}
+
+async function dispatchWork(run, mode) {
+  const { impl, limitWait, hold } = await workDecision(run, mode);
+  if (limitWait) return false;
   if (hold) {
     await holdWork(run, mode, hold);
     return false;
@@ -675,13 +682,14 @@ async function freshStart(run) {
   // 2.23.0 (S7): 동시 실행은 시작 때 정하고 run에 저장한다(중간에 ORCH_PARALLEL을 바꿔도 이 run의 방식은 그대로).
   const cap = C.parallelCap(env);
   const parallel = C.parallelPlan(run.plan, cap);
+  const first = parallel ? null : await workDecision({ ...run, state: { ...(run.state ?? {}), step: 1, retries: 0, held: null } }, "implement");
   await save(
     run,
     { v: 1, status: "implementing", step: 1, attempt: 1, retries: 0, pr: null, finalPr: null, passed: {}, stepInfo: {}, startedAt: now(), requestedAt: now(), reason: null, engineSha: engineSha(),
       parallel: parallel ? cap : null, lanes: parallel ? {} : null },
     parallel
       ? `🚀 시작: ${run.plan.steps.length}개 스텝, 통합 브랜치 \`${C.runBranch(run.n)}\`. 경로가 겹치지 않는 스텝은 최대 ${cap}개까지 동시에 진행합니다.`
-      : `🚀 시작: ${run.plan.steps.length}개 스텝, 통합 브랜치 \`${C.runBranch(run.n)}\`. Step 1 구현을 Claude에게 맡겼습니다.${C.parallelWhyNot(run.plan, cap) ? `\n\n↪ 동시 실행 안 됨: ${C.parallelWhyNot(run.plan, cap)}.` : ""}`,
+      : `🚀 시작: ${run.plan.steps.length}개 스텝, 통합 브랜치 \`${C.runBranch(run.n)}\`. ${C.startWhoLine(first)}${C.parallelWhyNot(run.plan, cap) ? `\n\n↪ 동시 실행 안 됨: ${C.parallelWhyNot(run.plan, cap)}.` : ""}`,
   );
   await setLabels(run.n, [C.LABELS.run], [C.LABELS.blocked, C.LABELS.done]);
   if (parallel) return withRunLock(run.n, () => schedule(run));
@@ -709,11 +717,27 @@ async function cancel(run, sender, why) {
     if (pr?.state === "open") await gh().patch(`/pulls/${pr.number}`, { state: "closed" });
   }
   await save(run, { status: "cancelled", reason: why }, `🚫 취소: ${why}`);
+  await stopRunJobs(run.n);
   // 2.23.5: 재개 차례를 기다리던(orch:wait) 멈춘 run도 대기열에서 뺀다.
   // 2.95.3: 멈춘(orch:blocked) run을 취소해도 blocked 라벨이 남아 자동 계획(plan-next)이 '중단된 run 이 있음'으로 영영 멈췄다(허브 #616).
   await setLabels(run.n, [], C.cancelDropLabels());
   await closeCancelledAutoPlan(run);
   await startWaiting(run.n).catch((e) => log(`startWaiting failed: ${e.message}`));
+}
+
+/**
+ * 2.100.2: 취소하면 이 계획의 돌고 있는(또는 줄 선) 구현·검수 잡도 멈춘다. 시험장 S7f(#355): 취소 뒤에도 구현 잡이 끝까지 돌아
+ * Claude 사용량을 썼다(결과는 publish가 버려 PR은 안 생김). 실패해도 취소 자체는 이미 끝났으니 기록만 남긴다.
+ */
+async function stopRunJobs(n) {
+  for (const wf of ["claude-work.yml", "claude-review.yml"]) {
+    for (const status of ["in_progress", "queued"]) {
+      const runs = await ro().all(`/actions/workflows/${wf}/runs?status=${status}`).catch(() => []);
+      for (const w of runs.filter((x) => C.isRunJob(x.display_title, n))) {
+        await ro().post(`/actions/runs/${w.id}/cancel`).catch((e) => log(`stop job ${w.id} for #${n} failed: ${e.message}`));
+      }
+    }
+  }
 }
 
 /** 2.95.3: 자동 모드가 쓴 계획을 소유자가 취소하면 닫는다(not_planned) — 열어 두면 다음 자동 계획을 막거나 순찰(G7)이 다시 살렸다. 사람이 쓴 계획은 그대로 둔다. */
