@@ -168,7 +168,8 @@ function fakeGitHub() {
     }
     if (p === "/pulls" && method === "GET") {
       const head = (u.searchParams.get("head") ?? "").split(":")[1];
-      return json(200, Object.values(db.issues).filter((i) => i.pull_request && i.state === "open" && i.head.ref === head));
+      // 2.100.5: head 없이 부르면 열린 PR 전부(취소 때 run 갈래 PR을 모두 닫으려고)
+      return json(200, page > 1 ? [] : Object.values(db.issues).filter((i) => i.pull_request && i.state === "open" && (head === undefined || i.head?.ref === head)));
     }
     if (p === "/contents/package.json") {
       const pkg = db.pkg[u.searchParams.get("ref")];
@@ -3308,6 +3309,50 @@ test("경로 점검(12-13) H7: run Issue가 닫히면(최종 단계 아님) 취�
   assert.equal(db.issues[pr].state, "closed", "열린 스텝 PR을 닫음");
   assert.ok(!labels(n).includes("orch:run"));
   assert.match(db.comments[n].at(-1).body, /🚫 취소: Issue가 닫힘$/);
+});
+
+test("2.100.5 취소 경합(시험장 #474): 취소가 읽은 상태보다 늦게 열린 최종 PR도 닫음", async () => {
+  closeOthers();
+  const issue = db.newIssue(plan(1));
+  const n = issue.number;
+  await go(issue);
+  db.refs[C.stepBranch(n, 1)] = H("c1");
+  await publish(n, "implement", 1);
+  const stale = db.issues[n].body;   // 취소 줄이 읽은 상태(스텝 검수 중)
+  const pr = state(n).pr;
+  ciPass(H("c1"));
+  await codexSays(pr, H("c1"), "completed", false);
+  const finalPr = state(n).finalPr;
+  assert.ok(finalPr, "검수 통과로 최종 PR이 열림");
+  db.issues[n].body = stale;          // 취소가 최종 PR이 열리기 전 상태를 들고 처리됨
+  await fire("issues", { action: "labeled", label: { name: "orch:cancel" }, sender: { login: "o" }, issue });
+  assert.equal(state(n).status, "cancelled");
+  assert.equal(db.issues[finalPr].state, "closed", "저장된 상태에 없던 최종 PR도 닫음");
+});
+
+test("2.100.5 취소 경합: 취소 뒤에 도착한 검수 통과는 저장하지 않고 그새 연 PR을 닫음", async () => {
+  closeOthers();
+  const issue = db.newIssue(plan(1));
+  const n = issue.number;
+  await go(issue);
+  db.refs[C.stepBranch(n, 1)] = H("c2");
+  await publish(n, "implement", 1);
+  const pr = state(n).pr;
+  ciPass(H("c2"));
+  // 검수 통과 처리 중(스텝 PR 합친 직후) 다른 줄에서 취소가 저장됨
+  const realMerge = db.issues[pr];
+  const origAssign = Object.getOwnPropertyDescriptor(realMerge, "merged_at");
+  let cancelled = false;
+  Object.defineProperty(realMerge, "merged_at", {
+    configurable: true, enumerable: true,
+    get() { return this._m; },
+    set(v) { this._m = v; if (v && !cancelled) { cancelled = true; db.issues[n].body = C.composeBody(db.issues[n].body, C.parsePlan(db.issues[n].body).plan, { ...state(n), status: "cancelled", reason: "orch:cancel 라벨" }); } },
+  });
+  void origAssign;
+  await assert.rejects(codexSays(pr, H("c2"), "completed", false), { name: "CancelledRace" }, "이 이벤트 처리는 멈춤(명령줄에서는 정상 종료)");
+  assert.equal(state(n).status, "cancelled", "취소를 덮어쓰지 않음");
+  const opened = Object.values(db.issues).filter((i) => i.pull_request && i.head?.ref === C.runBranch(n));
+  assert.ok(opened.every((p) => p.state === "closed"), "그새 연 최종 PR은 닫힘");
 });
 
 test("경로 점검(12-13) A16: 순찰(G7)이 취소된 채 열려 남은 자동 계획을 닫음(사람이 쓴 취소 계획은 그대로)", async () => {
