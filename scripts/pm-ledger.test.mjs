@@ -155,9 +155,21 @@ test("실제 장부·주간 기록: 지침 준수 섹션마다 판정 줄이 `##
   assert.ok(secs.length >= 1);
   for (const s of secs) {
     const seen = new Set(s.verdicts.map((v) => v.id));
-    const miss = rules.filter((r) => !(r.until && r.until < s.date) && !seen.has(r.id)).map((r) => r.id);
+    // 그 섹션을 쓴 날이나 그 뒤에 받은 지침은 그 섹션에 판정이 없어도 된다(받은 날 당일 섹션은 지침을 받기 전에 썼을 수 있음 — R16과 같은 기준).
+    // 재발 방지(12-13): R22~R24를 장부에 더하자 12-12 섹션에 판정이 없다고 실패했다. 주간 판정은 ruleChecks가 그 주 섹션을 합쳐서 본다.
+    const miss = rules.filter((r) => !(r.until && r.until < s.date) && !(r.date && r.date >= s.date) && !seen.has(r.id)).map((r) => r.id);
     assert.deepEqual(miss, [], `${s.date} ${s.title}: 판정이 읽히지 않는 지침`);
   }
+});
+
+test("실제 주간 기록: R16을 받은 뒤의 플러그인·도구 점검 섹션은 후보 줄마다 세 칸이 있다", () => {
+  // 재발 방지(12-13): 플러그인 점검 섹션의 `### 추천` 아래에 플러그인과 무관한 제안 줄을 적어 회고가 R16 어김을 하나 더 셌다(지침 준수 칸엔 'R16 지킴').
+  const root = new URL("..", import.meta.url);
+  const r16 = parseRules(fs.readFileSync(new URL(RULES_FILE, root), "utf8")).find((r) => r.id === "R16");
+  assert.ok(r16?.date);
+  const secs = parseReview(fs.readFileSync(new URL(REVIEW_FILE, root), "utf8")).filter((s) => /플러그인|도구 후보|도구 점검/.test(s.title) && s.date > r16.date);
+  const bad = secs.flatMap((s) => s.candidates.map((c) => ({ s, c, m: missingWhy(c.text) })).filter((x) => x.m.length).map(({ s, c, m }) => `${s.date} ${c.head} '${c.text.slice(0, 30)}' (${m.join("·")})`));
+  assert.deepEqual(bad, [], "후보 칸에 세 칸이 없는 줄(플러그인과 무관한 추천은 후보 칸 밖에 적기)");
 });
 
 test("enabledPlugins: 켜진 이름만, 형식이 틀리면 없음", () => {

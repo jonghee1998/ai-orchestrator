@@ -1,11 +1,12 @@
 # PM 인수인계 (ai-orchestrator)
 
-_마지막 갱신: 2026-12-12 (KST)_
+_마지막 갱신: 2026-12-13 (KST)_
 
 새 대화를 시작하면 PM(Claude)은 이 파일, 사용자 지침 장부 `docs/pm/rules.md`, 각 프로젝트 저장소의 `docs/PM_HANDOFF.md`를 먼저 읽는다. 사용자가 새 지침(일정·하지 마·방식)을 주면 그 자리에서 장부에 원문으로 한 줄 넣고, 주간 점검은 `docs/pm/weekly-review.md`에 남긴다.
 
 ## 현재 상태
-- 상황판 v2.95.6 (엔진 <!-- gen:engine-version -->2.95.5<!-- /gen:engine-version -->). 최근 반영 내용:
+- 상황판 v2.96.0 (엔진 <!-- gen:engine-version -->2.96.0<!-- /gen:engine-version -->). 최근 반영 내용:
+  - 2.96.0 / 엔진 2.96.0 "사람 판단 대기 알림": `health.mjs`가 멈춘 지 `WAIT_TELL_H`(3)시간 넘은 계획(`runState` blocked·parked)을 🔴로(주인 멘션, 조용한 시간엔 아침). 멈춘 시각은 `core.blockedMinutes`(blockedAt → 상태 updatedAt → Issue updated_at). 전에는 Issue updated_at 24시간 기준 🟡(멘션 없음). 계기: 지난주 중간값을 끌어올린 퀀트 #361~#410(12-06~11, 4~5일)·ai-teaching #296(8.5시간). 재발 방지: health.test '2.96.0'.
   - 2.95.6 / 엔진 2.95.5 "상태 판정 한 곳": `core.runState(issue)` → none·closed·cancelled·parked·waiting·blocked·running·idle, `C.blocksNextPlan`(plan-next gate·순찰 G2 `R.planOpen(issues, C.blocksNextPlan)`), `C.blocksOtherRuns`(`activeRuns`·순찰 active), `C.isWaitingRun`·`C.hasLabel`·`C.isPlanIssue`(reconcile에서 정의). `health.mjs` 멈춘 계획도 `runState`. Codex 한도 알림은 `C.isCodexLimitNotice`(core·usage). 재발 방지: `plan-state.test`(모양 10가지 세 판정 일치 + core·reconcile 밖에서 isParked/isCancelled/cancelledState/[plan] 제목/상태 라벨 직접 읽기 금지).
   - 2.95.5 "회고 수정 회차 4종": scripts/retro.mjs classify()의 fix_round 정규식이 CI 실패 수정·최종 PR 검수 지적 수정(main.mjs 1922행 로그)도 잡음 → fixModels에 반영. 계기 회고 #612. 재발 방지: retro.test '2.95.5'.
   - 2.95.4 / 엔진 2.95.4 "취소된 계획이 순찰 G2를 막지 않기": `main` 순찰 G2가 `R.planOpen(issues, (i) => C.isParked(i) || C.isCancelled(i))`로 취소된 계획을 빼고 판단. G7 `stalePlans`가 2.95.3 전에 취소돼 열린 자동 계획(`PLAN_MARK` + `C.isCancelled`)을 not planned로 닫음(사람 계획은 둠). 계기: 12-12 18:55 허브 순찰이 #616 때문에 plan-next를 안 부름. 재발 방지: `reconcile.test` "2.95.4 G2".
