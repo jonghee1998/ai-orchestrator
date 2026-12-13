@@ -162,6 +162,16 @@ test("실제 장부·주간 기록: 지침 준수 섹션마다 판정 줄이 `##
   }
 });
 
+test("실제 주간 기록: R16을 받은 뒤의 플러그인·도구 점검 섹션은 후보 줄마다 세 칸이 있다", () => {
+  // 재발 방지(12-13): 플러그인 점검 섹션의 `### 추천` 아래에 플러그인과 무관한 제안 줄을 적어 회고가 R16 어김을 하나 더 셌다(지침 준수 칸엔 'R16 지킴').
+  const root = new URL("..", import.meta.url);
+  const r16 = parseRules(fs.readFileSync(new URL(RULES_FILE, root), "utf8")).find((r) => r.id === "R16");
+  assert.ok(r16?.date);
+  const secs = parseReview(fs.readFileSync(new URL(REVIEW_FILE, root), "utf8")).filter((s) => /플러그인|도구 후보|도구 점검/.test(s.title) && s.date > r16.date);
+  const bad = secs.flatMap((s) => s.candidates.map((c) => ({ s, c, m: missingWhy(c.text) })).filter((x) => x.m.length).map(({ s, c, m }) => `${s.date} ${c.head} '${c.text.slice(0, 30)}' (${m.join("·")})`));
+  assert.deepEqual(bad, [], "후보 칸에 세 칸이 없는 줄(플러그인과 무관한 추천은 후보 칸 밖에 적기)");
+});
+
 test("enabledPlugins: 켜진 이름만, 형식이 틀리면 없음", () => {
   assert.deepEqual(enabledPlugins('{"enabledPlugins":{"a@m":true,"b@m":false}}'), ["a@m"]);
   assert.deepEqual(enabledPlugins('{"enabledPlugins":["x"]}'), ["x"]);
