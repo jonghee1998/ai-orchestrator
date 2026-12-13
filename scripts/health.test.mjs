@@ -8,11 +8,11 @@ import { judgeRepo, overall, countRuns, failGroups, fixedFailIds, decideNotify, 
 
 const NOW = Date.parse("2026-12-12T00:30:00Z");   // 09:30 KST
 
-test("judgeRepo: open alerts, low patrol (not paused, not recovering) and keeper off are red; old blocked plans and 3+ failures are yellow; quiet repo is green", () => {
+test("judgeRepo: open alerts, low patrol (not paused, not recovering), keeper off and plans waiting on a person are red; 3+ failures are yellow; quiet repo is green", () => {
   assert.equal(judgeRepo({ repo: "o/a", alerts: [], patrol: 70, blocked: [], fails: [] }).level, "green");
   const q = judgeRepo({ repo: "o/q", alerts: [{ title: "[알림] 같은 이유로 또 멈춤", url: "u" }], patrol: 2, blocked: [{ number: 361, url: "b", title: "t" }], fails: [{ name: "claude-review", count: 4 }] });
   assert.equal(q.level, "red");
-  assert.deepEqual(q.items.map((i) => i.level), ["red", "red", "yellow", "yellow"]);
+  assert.deepEqual(q.items.map((i) => i.level), ["red", "red", "red", "yellow"], "2.96.0: 사람 판단 대기 계획은 🔴");
   assert.match(q.items[1].text, /순찰 2\/72회/);
   assert.equal(judgeRepo({ repo: "o/a", patrol: 36 }).level, "green", "half is enough");
   assert.equal(judgeRepo({ repo: "o/a", patrol: 35 }).level, "red");
@@ -67,8 +67,10 @@ test("report and notice: per-project rows, owner mention lists only red items, s
   assert.match(body, /\| pd \| 🟢 \| 이상 없음 \|/);
   assert.deepEqual(readState(body), { level: "red", notifiedDay: "2026-12-12" });
   const n = notifyBody("jh", "red", res);
-  assert.match(n, /^@jh 건강검진에서 고칠 것이 2개/);
-  assert.doesNotMatch(n, /멈춘 계획/, "yellow items are not in the ping");
+  assert.match(n, /^@jh 건강검진에서 고칠 것이 3개/);
+  assert.match(n, /사람 판단을 기다리는 계획.*\[#1\]\(b\)/, "2.96.0: 사람 판단 대기 계획은 멘션에 들어감");
+  const y = judgeRepo({ repo: "o/y", patrol: 72, fails: [{ name: "ci", count: 3 }] });
+  assert.doesNotMatch(notifyBody("jh", "red", [...res, y]), /실행 실패/, "yellow items are not in the ping");
   assert.match(notifyBody("jh", "recovered", res), /^@jh .*🟢/);
 });
 
@@ -98,7 +100,8 @@ test("checkRepo reads alerts, old blocked plans, patrol and failures (24h), and 
   });
   const r = await checkRepo(gh, "o/q", NOW);
   assert.equal(r.level, "red");
-  assert.deepEqual(r.items.map((i) => i.text.slice(0, 12)), ["열린 알림: [[알림]", "지난 24시간 순찰 1", "24시간 넘게 멈춘 계"]);
+  assert.deepEqual(r.items.map((i) => i.text.slice(0, 12)), ["열린 알림: [[알림]", "지난 24시간 순찰 1", "사람 판단을 기다리는 "]);
+  assert.match(r.items[2].text, /#361/); assert.doesNotMatch(r.items.map((i) => i.text).join(" "), /#362/, "1시간 전 멈춤은 아직 PM 몫");
   assert.ok(!gh.calls.some(([, p]) => p.includes("keeper.yml")), "projects don't check the keeper");
   assert.ok(gh.calls.filter(([, p]) => p.includes("/actions/runs?status=")).length === 3);
   assert.equal(r.items[1].level, "red", "1 patrol in 24h, 1 in 6h");
@@ -871,7 +874,7 @@ test("reportBody 기준 줄은 막힌 호출 집계 한계를 항상 알린다",
 });
 
 test("reportBody 기준 줄은 순찰 부족의 🟡 예외를 판정과 같게 알린다", () => {
-  const PAT = "순찰이 24시간에 36회 미만(단 일시정지 중이거나 최근 6시간 순찰이 9회 이상이면 🟡)·지킴이 꺼짐은 🔴";
+  const PAT = "순찰이 24시간에 36회 미만(단 일시정지 중이거나 최근 6시간 순찰이 9회 이상이면 🟡)·지킴이 꺼짐·3시간 넘게 사람 판단을 기다리는 계획(PM 자동 재개가 끝난 뒤)은 🔴";
   const SENT = "권한에 막힌 호출 수는 스텝 PR에 적힌 줄만 세요(엔진 2.95.1부터 줄에 총수가 적혀 다 세고, 이름을 못 적은 9종째부터는 '그 밖'으로 묶어요. 그 전 줄은 많은 순 8종까지만 적혀 실제보다 적을 수 있어요).";
   const state = { level: "green", notifiedDay: null };
   const body = reportBody([judgeRepo({ repo: "o/a", patrol: 72 })], NOW, state);
@@ -914,4 +917,30 @@ test("2.95.1 checkRepo: 열린 Issue 조회가 실패해도 순찰·지킴이·�
   const r2 = await checkRepo(g2, "o/q", NOW);
   assert.ok(r2.items.some((i) => /^열린 알림/.test(i.text)));
   assert.ok(!r2.items.some((i) => /순찰 0\//.test(i.text)), "못 읽은 순찰을 0회로 보이지 않는다");
+});
+
+
+test("2.96.0 사람 판단 대기 계획: 멈춘 지 3시간이면 🔴·멘션, 시각은 중단 시각(blockedAt) 기준", async () => {
+  // 재발 방지: 2026-12-06~11 퀀트 계획 10개(#361 등)가 'PM 점검 — 사람 판단 필요' 댓글만 남긴 채 4~5일 멈췄고,
+  // 건강검진은 24시간 넘어야 🟡(멘션 없음)이었다. 12-12 ai-teaching #296도 03:36Z 멈춤 → 12:05Z에야 사람이 재개(8.5시간).
+  const at = (h) => new Date(NOW - h * 3600_000).toISOString();
+  const st = (blockedAt) => `<!-- orch-state:v1 ${JSON.stringify({ v: 1, status: "blocked", blockedAt, updatedAt: blockedAt })} -->`;
+  const issue = (number, blockedAt, updated_at = at(0.1)) => ({ number, title: `[plan] ${number}`, html_url: `u${number}`, labels: [{ name: "orch:blocked" }], body: st(blockedAt), updated_at });
+  const gh = fakeGh({ "/repos/o/t/issues": [
+    issue(296, at(4)),           // 4시간 전 멈춤, 방금 댓글이 달려 updated_at은 새것 → 그래도 알림
+    issue(361, at(5 * 24)),      // 5일 멈춤 → 알림
+    issue(400, at(1)),           // 1시간 전 멈춤 → 아직 PM 자동 재개 몫
+    { ...issue(401, at(9)), labels: [] },   // 멈춤 표시 없음(취소·재개됨) → 아님
+  ] });
+  const r = await checkRepo(gh, "o/t", NOW);
+  const waits = r.items.filter((i) => /사람 판단을 기다리는 계획/.test(i.text));
+  assert.deepEqual(waits.map((i) => /#(\d+)/.exec(i.text)[1]), ["296", "361"]);
+  assert.ok(waits.every((i) => i.level === "red"));
+  assert.match(waits[0].text, /멈춘 지 4시간 넘음/); assert.match(waits[1].text, /멈춘 지 120시간 넘음/);
+  assert.match(waits[0].text, /orch:go\(재개\)나 orch:cancel\(취소\)/);
+  // 낮(09:30 KST)엔 바로 주인 멘션, 같은 날 다시는 안 함, 밤엔 아침까지 미룸
+  assert.equal(decideNotify({ level: "green" }, overall([r]), NOW), "red");
+  assert.equal(decideNotify({ level: "red", notifiedDay: kstDay(NOW) }, overall([r]), NOW), null);
+  assert.equal(decideNotify({ level: "green" }, overall([r]), Date.parse("2026-12-11T15:00:00Z")), null, "00:00 KST는 조용한 시간");
+  assert.match(notifyBody("jh", "red", [r]), /#296.*\n.*#361/s);
 });

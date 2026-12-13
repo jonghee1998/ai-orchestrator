@@ -408,6 +408,15 @@ export function isParked(issue, nowMs = Date.now()) {
   return parkedSince(st, nowMs);   // 2.21.0: 중단 시각(blockedAt) 기준 — 중단 뒤 다른 저장이 시계를 되돌리지 않음
 }
 
+/**
+ * 2.96.0: 멈춘 run이 멈춘 지 몇 분인가 — 중단 시각(blockedAt) 기준, 없으면 상태의 updatedAt, 그것도 없으면 Issue의 updated_at.
+ * Issue의 updated_at만 보면 댓글 하나에 시계가 되돌아가 오래 멈춘 계획을 놓친다. 건강검진의 '사람 판단 대기' 알림이 쓴다.
+ */
+export function blockedMinutes(issue, nowMs = Date.now()) {
+  const st = readState(issue?.body);
+  return minutesSince(st?.blockedAt ?? st?.updatedAt ?? issue?.updated_at, nowMs);
+}
+
 /** 2.95.3: 취소 때 떼는 라벨 — 멈춘(blocked) 표시도 뗀다. 취소된 run은 멈춘 게 아니다. */
 export function cancelDropLabels() {
   return [LABELS.run, LABELS.go, LABELS.cancel, LABELS.wait, LABELS.blocked];
