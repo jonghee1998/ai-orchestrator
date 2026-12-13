@@ -1123,7 +1123,8 @@ async function evaluateRecheck(run, pr, { reviewRunFailed = false, reviewRunAt =
   }
   const max = run.plan.max_retries;
   if ((st.retries ?? 0) >= max) return block(run, `Claude 재검수 ${st.retries + 1}회 연속 FAIL`, pr.html_url, "review");
-  await save(run, { status: "fixing", retries: (st.retries ?? 0) + 1, fixFrom: head, requestedAt: now() },
+  // 2.100.4: 엔진 밖 커밋 재검수의 FAIL은 앞 스텝 코드일 수 있다 → run 전체가 범위인 수정 지시(finalReviewFix)로 고친다.
+  await save(run, { status: "fixing", retries: (st.retries ?? 0) + 1, fixFrom: head, requestedAt: now(), ...(st.foreignCheck ? { finalReviewFix: true } : {}) },
     `🔁 Claude 재검수 FAIL → run 브랜치에서 수정합니다 (${(st.retries ?? 0) + 1}/${max}).`);
   await dispatchWork(run, "fix");
 }
@@ -1249,9 +1250,9 @@ async function evaluateFinal(pr, n, opts = {}) {
  */
 async function foreignOnFinal(run, head) {
   const st = run.state ?? {};
-  const commits = (await gh().get(`/compare/main...${encodeURIComponent(head)}`)).commits ?? [];
+  const commits = await compareCommits(head);
   if (!commits.length) return [];
-  const reviewed = st.reviewedHead ? ((await gh().get(`/compare/main...${st.reviewedHead}`)).commits ?? []).map((c) => c.sha) : [];
+  const reviewed = st.reviewedHead ? (await compareCommits(st.reviewedHead)).map((c) => c.sha) : [];
   const passedPrs = Object.values(st.passed ?? {}).filter(Number.isFinite);
   const stepShas = [];
   for (const c of commits) {
@@ -1263,6 +1264,24 @@ async function foreignOnFinal(run, head) {
   const foreign = C.foreignCommits(commits, { stepShas, reviewed });
   if (foreign.length) log(`final PR of run #${run.n}: commits made outside the engine: ${foreign.join(", ")}`);
   return foreign;
+}
+
+/**
+ * 2.100.4: main...head의 커밋 전부(compare API는 한 번에 최대 250개 — 페이지를 끝까지 읽는다). 다 읽지 못했으면(total_commits보다 적음)
+ * 알 수 없는 커밋 자리표시를 넣어 엔진 밖 커밋으로 세게 한다(놓치는 쪽보다 재검수 한 번이 안전).
+ */
+async function compareCommits(head) {
+  const out = [];
+  let total = 0;
+  for (let page = 1; page <= 30; page++) {
+    const r = await gh().get(`/compare/main...${encodeURIComponent(head)}?per_page=100&page=${page}`);
+    const batch = r.commits ?? [];
+    total = r.total_commits ?? total;
+    out.push(...batch);
+    if (batch.length < 100 || (total && out.length >= total)) break;
+  }
+  if (total > out.length) out.push({ sha: `unread-${total - out.length}`, commit: { committer: { name: "?" }, message: "(compare 목록을 다 읽지 못함)" } });
+  return out;
 }
 
 /** 2.93.2: PR에 달린 반응(앱은 검수 중에만 👀를 단다). 읽기가 실패하면 반응 없음으로 본다(진행을 막지 않음). */

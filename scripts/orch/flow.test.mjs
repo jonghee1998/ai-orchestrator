@@ -157,9 +157,12 @@ function fakeGitHub() {
     if ((m = /^\/pulls\/(\d+)\/comments$/.exec(p))) return paged(db.prComments?.[m[1]] ?? []);   // 2.93.0: Codex 앱 인라인 지적
     if (/^\/pulls\/\d+\/(comments|reviews)$/.test(p)) return paged([]);
     if (p.startsWith("/compare/")) {
-      const head = decodeURIComponent(p.split("...")[1] ?? "");
+      const head = decodeURIComponent((p.split("...")[1] ?? "").split("?")[0]);
       // 2.100.4: 시험이 정한 최종 PR 커밋 목록(엔진 밖 커밋 확인용)
-      if (db.compareCommits?.[head]) return json(200, { ahead_by: db.compareCommits[head].length, files: db.compareFiles.map((filename) => ({ filename })), commits: db.compareCommits[head] });
+      if (db.compareCommits?.[head]) {
+        const all = db.compareCommits[head], per = Number(u.searchParams.get("per_page") ?? 250), pg = Number(u.searchParams.get("page") ?? 1);
+        return json(200, { ahead_by: all.length, total_commits: (db.compareTotal ?? {})[head] ?? all.length, files: db.compareFiles.map((filename) => ({ filename })), commits: all.slice((pg - 1) * per, pg * per) });
+      }
       return json(200, { ahead_by: db.refs[head] ? 1 : 0, files: db.compareFiles.map((filename) => ({ filename })),
         commits: db.refs[head] ? [{ commit: { message: "Run #1 step 1: implement\n\n## 변경 요약\n- 복구된 요약" } }] : [] });
     }
@@ -1665,6 +1668,53 @@ test("2.100.4 final PR (sandbox #413): a commit pushed to the run branch outside
   assert.equal(state(n).status, "done");
   assert.equal(state(n).stepInfo[1].reviewer, "codex", "the step's own review record stays");
   db.compareCommits = null;
+});
+
+test("2.100.4 final PR: a whole-PR re-check FAIL caused by a foreign commit is fixed run-wide (finalReviewFix), and commits past the first compare page count", async () => {
+  const issue = db.newIssue(plan(2));
+  const n = issue.number;
+  await fire("issues", { action: "labeled", label: { name: "orch:go" }, sender: { login: "o" }, issue });
+  db.refs[C.stepBranch(n, 1)] = sha("a");
+  await publish(n, "implement", 1);
+  ciPass(sha("a"));
+  await codexSays(state(n).pr, sha("a"), "completed", false);
+  db.refs[C.stepBranch(n, 2)] = sha("b");
+  await publish(n, "implement", 2);
+  ciPass(sha("b"));
+  await codexSays(state(n).pr, sha("b"), "completed", false);
+  const final = db.issues[state(n).finalPr];
+  // 150 engine commits, then a foreign one on the second page
+  const bot = (i) => ({ sha: `bot${i}`.padEnd(40, "0"), commit: { committer: { name: "orch-bot" }, message: `orch: main를 통합 브랜치에 미리 합침 (스텝 시작 전)` }, parents: [{}, {}] });
+  final.head.sha = sha("7");
+  db.compareCommits = { [sha("7")]: [...Array.from({ length: 150 }, (_, i) => bot(i)), { sha: sha("7"), commit: { committer: { name: "Someone" }, message: "직접 푸시" }, parents: [{}] }] };
+  ciPass(sha("7"));
+  await ciDone(final.number);
+  assert.equal(state(n).status, "rechecking", "the foreign commit on page 2 is seen");
+  assert.deepEqual(state(n).recheck, [1, 2]);
+  await claudeReviewSays(final.number, sha("7"), "FAIL", [{ path: "src/a.mjs", line: 1, body: "Step 1 코드가 깨짐" }]);
+  const st = state(n);
+  assert.equal(st.status, "fixing");
+  assert.equal(st.finalReviewFix, true, "run-wide fix prompt, not 'only the last step'");
+  assert.equal(final.merged_at ?? null, null);
+  db.compareCommits = null;
+
+  // compare that cannot be read to the end (total_commits larger than what came back) counts as foreign
+  const issue2 = db.newIssue(plan(1));
+  const n2 = issue2.number;
+  await fire("issues", { action: "labeled", label: { name: "orch:go" }, sender: { login: "o" }, issue: issue2 });
+  db.refs[C.stepBranch(n2, 1)] = sha("c");
+  await publish(n2, "implement", 1);
+  ciPass(sha("c"));
+  await codexSays(state(n2).pr, sha("c"), "completed", false);
+  const final2 = db.issues[state(n2).finalPr];
+  final2.head.sha = sha("8");
+  db.compareCommits = { [sha("8")]: [bot(1)] };
+  db.compareTotal = { [sha("8")]: 400 };
+  ciPass(sha("8"));
+  await ciDone(final2.number);
+  assert.equal(final2.merged_at ?? null, null);
+  assert.equal(state(n2).status, "rechecking");
+  db.compareCommits = null; db.compareTotal = null;
 });
 
 test("2.100.4 final PR: engine-made commits only (step PR merges, main merges, Claude fixes) merge on CI as before", async () => {
