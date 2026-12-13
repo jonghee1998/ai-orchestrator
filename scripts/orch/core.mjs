@@ -1046,6 +1046,18 @@ export function implementPrompt(plan, stepId, lanes = null) {
   ].filter(Boolean).join("\n\n");
 }
 
+/** 2.98.3: 같은 head에 검수 요청이 이미 기록돼 있는지(다른 잡이 먼저 보냄). key: codexReviewFor·claudeReviewFor. */
+export function alreadyAskedFor(state, key, head) {
+  return !!head && state?.[key] === head;
+}
+
+/**
+ * 2.98.3: 수정 AI가 검수 지적끼리 서로 반대이거나 지적이 스텝 지시와 어긋날 때 지시를 따르게 한다. 시험장 #294: Codex 앱이
+ * '중앙값을 반올림하지 말라'(P2)고 해서 고쳤더니, 직접 검수가 '지시는 3 × round(gap)'이라며 되돌리게 해 수정 한 회차를 버렸다.
+ * 앱 검수는 계획을 보지 못한다. 새로 넣는 테스트 값도 계획·저장소 규칙을 지키게 한다(같은 run 3회차: 늘린 경계 값이 2027년 날짜를 만들어 FAIL).
+ */
+export const FIX_SPEC = "- 지적이 위 스텝 지시(작업 설명·완료 기준)에 적힌 값·공식·범위와 어긋나면 지시가 우선한다. 그 지적은 고치지 말고 SUMMARY에 '지시와 어긋나 따르지 않음'과 지시의 해당 문장을 적는다. 지적끼리 서로 반대면 지시에 맞는 쪽을 따른다(Codex 앱 지적은 계획을 보지 못하고 쓴 것이다). 같은 종류의 경우를 더 넣을 때도 새 테스트 값·날짜가 계획과 저장소 규칙(예: 테스트 날짜 범위)을 지키는지, 계산으로 만들어지는 값까지 확인한다.";
+
 export function fixPrompt(plan, stepId, { round, maxRetries, findings, reviewBodies, ciFailed }) {
   const step = plan.steps.find((s) => s.id === stepId);
   const f = (findings ?? []).map((x, i) => `${i + 1}. \`${x.path}${x.line ? `:${x.line}` : ""}\` — ${x.body.trim()}`);
@@ -1059,6 +1071,7 @@ export function fixPrompt(plan, stepId, { round, maxRetries, findings, reviewBod
     ci.length ? `## 실패한 CI 체크\n${ci.join("\n")}\n로컬에서 같은 명령(npm test 등)을 실행해 원인을 찾아 고친다.` : "",
     !f.length && !r.length && !ci.length ? "## 지적 내용\n자동 수집된 지적이 없다. 완료 기준을 다시 점검하고 누락된 부분을 보완한다." : "",
     f.length || r.length ? FIX_CLASS : "",
+    f.length || r.length ? FIX_SPEC : "",
     ...RULES(step),
   ].filter(Boolean).join("\n\n");
 }
@@ -1113,6 +1126,7 @@ export function finalReviewFixPrompt(plan, { findings = [], reviewBodies = [], r
     "## 할 일",
     "- 지적이 가리키는 코드가 어느 스텝에서 왔든(앞 스텝 포함) 이 run 안에서 고친다. 계획 목표 밖의 기능은 더하지 않는다.",
     FIX_CLASS,
+    FIX_SPEC.replace("위 스텝 지시(작업 설명·완료 기준)", "계획 목표·스텝 지시"),
     "- 검사를 끄거나 건너뛰게 하거나, 테스트를 지우거나 기대값을 느슨하게 하지 않는다.",
     "- 고친 뒤 Claude가 최종 PR 전체를 다시 검수하고, 통과해야 반영된다.",
     ...RULES(step).slice(2).filter((l) => !l.startsWith("- 이 지시의 Step")),

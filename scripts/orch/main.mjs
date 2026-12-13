@@ -400,12 +400,26 @@ function codexDirectFor(st, comments, head) {
   return C.claudeReviewVerdict(comments, head, { since: st.reviewRequestedAt ?? null, reviewer: "codex" });
 }
 
+/** 2.98.3: 다른 잡이 방금 같은 head 검수를 요청했는지 — 이 잡이 읽은 상태가 아니라 Issue를 다시 읽어 본다(레인이면 그 스텝 보기). */
+async function askedAlready(run, key, head) {
+  const fresh = await loadRun(run.n).catch(() => null);
+  if (!fresh) return false;
+  const view = run.lane != null ? stepView(fresh, run.lane) : fresh;
+  return C.alreadyAskedFor(view.state, key, head);
+}
+
 /** Dispatch the direct Codex review (claude-review.yml, reviewer=codex) for the PR head. Returns true when held by the gate instead. */
 async function requestDirectCodex(run, pr, sw) {
   const gate = C.gateReason(sw);
   if (gate) {
     await holdWork(run, "review", gate);
     return true;
+  }
+  // 2.98.3: 수정 푸시 직후 claude-work(commitAndPush→evaluatePR)와 순찰이 같은 head를 몇 초 차이로 함께 요청해
+  // 같은 커밋 검수가 두 번 돌았다(시험장 #294 PR #298, 02:01:24·02:01:26). 보내기 직전에 상태를 다시 읽어 이미 요청됐으면 보내지 않는다.
+  if (await askedAlready(run, "codexReviewFor", pr.head.sha)) {
+    log(`PR #${pr.number}: direct Codex review for ${pr.head.sha.slice(0, 7)} was already requested by another job; not sending again`);
+    return false;
   }
   await releaseHold(run);
   const at = now();
