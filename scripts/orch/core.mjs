@@ -30,6 +30,12 @@ export const runBranch = (n) => `orch/run-${n}`;
 export const stepBranch = (n, step, attempt = 1) =>
   `orch/run-${n}-step-${step}${attempt > 1 ? `-a${attempt}` : ""}`;
 /** 2.100.5: 이 run의 갈래(통합 브랜치 orch/run-N 또는 스텝 갈래 orch/run-N-step-…)인가 — 취소 때 열린 PR을 빠짐없이 닫으려고. */
+export { HUMAN_BLOCK_KINDS } from "./reconcile.mjs";
+/** 2.100.6: 통합 브랜치가 없을 때 — 합쳐진 스텝이 없으면 null(main에서 다시 만들면 됨), 있으면 사람이 볼 중단 이유. */
+export function missingRunBranch(rb, mergedSteps) {
+  if (!mergedSteps) return null;
+  return `통합 브랜치 \`${rb}\`가 지워져 이미 합친 스텝 ${mergedSteps}개의 결과를 이어받을 수 없습니다. GitHub에서 브랜치를 되살린(Restore branch) 뒤 orch:go를 다시 붙이거나, 계획을 취소(orch:cancel)해 주세요.`;
+}
 export const isRunBranch = (ref, n) => ref === runBranch(n) || String(ref ?? "").startsWith(`${runBranch(n)}-step-`);
 
 /**

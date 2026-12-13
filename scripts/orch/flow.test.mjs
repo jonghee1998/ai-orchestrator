@@ -225,7 +225,7 @@ async function fire(name, payload) {
 async function publish(issue, mode, step, extra = {}) {
   Object.assign(process.env, {
     ISSUE: String(issue), MODE: mode, STEP: String(step), WORK_RESULT: "success", SKIP: "false",
-    CHANGED: "true", BLOCKED: "", SUMMARY: "## 변경 요약\n- 테스트", BRANCH: C.stepBranch(issue, step), ...extra,
+    CHANGED: "true", BLOCKED: "", PREP_ERROR: "", SUMMARY: "## 변경 요약\n- 테스트", BRANCH: C.stepBranch(issue, step), ...extra,
   });
   await commands.publish();
 }
@@ -2515,6 +2515,23 @@ test("engine pin: a run keeps the engine SHA it started with for work and review
   } finally {
     if (saved === undefined) delete process.env.ORCH_ENGINE_SHA; else process.env.ORCH_ENGINE_SHA = saved;
   }
+});
+
+test("2.100.6 통합 브랜치 없음: 준비 단계 이유로 'branch' 중단, PM 진단·순찰 R15를 부르지 않음", async () => {
+  const issue = db.newIssue(plan(1));
+  const n = issue.number;
+  await fire("issues", { action: "labeled", label: { name: "orch:go" }, sender: { login: "o" }, issue });
+  const unblocks = () => (db.unblocks ?? []).filter((x) => x.issue === String(n)).length;
+  await withSwitches({ ORCH_AUTO: "on" }, async () => {
+    const why = "통합 브랜치 `orch/run-1`가 지워져 이미 합친 스텝 1개의 결과를 이어받을 수 없습니다.";
+    await publish(n, "implement", 1, { WORK_RESULT: "failure", PREP_ERROR: why });
+    assert.equal(state(n).status, "blocked");
+    assert.equal(state(n).blockKind, "branch");
+    assert.equal(state(n).reason, why, "'Claude 작업 실행이 실패'가 아니라 진짜 이유");
+    assert.equal(unblocks(), 0, "같은 실패를 PM이 세 번 되풀이하지 않음(12-13 시험장 #489)");
+    await fire("schedule", {});
+    assert.equal(unblocks(), 0, "순찰 R15도 부르지 않음");
+  });
 });
 
 // ---------------------------------------------------------------- 2.22.0 순찰 보강 (S5)
