@@ -55,7 +55,8 @@ export function gate({ auto, issues, human, mainSha, nowMs = Date.now(), dailyCa
   // 2.95.3: 작은 검수 지적만 남았다고 본 뒤에는 main 이 바뀌어도 MINOR_REST_H 시간 쉰다(PM PR 이 합쳐질 때마다 다시 분석하며 토큰을 쓰지 않게).
   if (st?.none && String(st.reason ?? "").split("\n")[0].includes(MINOR_ONLY_NONE) && st.at && nowMs - Date.parse(st.at) < MINOR_REST_H * 3600_000)
     return { skip: true, reason: `작은 검수 지적만 남아 쉬는 중 — ${MINOR_REST_H}시간마다 다시 봄(사람이 쓴 계획은 그대로 시작)` };
-  if (st?.failAt && nowMs - Date.parse(st.failAt) < 60 * 60 * 1000) return { skip: true, reason: "1시간 안에 계획 작성이 실패함 — 잠시 뒤 다시" };
+  if (st?.failAt && nowMs - Date.parse(st.failAt) < failCoolMin(st.failCount) * 60_000)
+    return { skip: true, reason: `${failCoolMin(st.failCount)}분 안에 계획 작성이 실패함(${st.failCount ?? 1}번째) — 잠시 뒤 다시` };
   return { skip: false, parked: parked.map(parkedInfo), claude: w.claude };
 }
 
@@ -323,8 +324,13 @@ async function claude() {
   setOutput("prompt", prompt);
 }
 
+/**
+ * 2.99.0: 계획 쓰기 실패 뒤 쉬는 시간. 첫 실패는 10분 뒤 한 번 더(일시적 오류가 대부분), 연속 실패부터 1시간.
+ * 전에는 첫 실패에도 1시간 쉬어 Quant가 83분을 잃었다(병목 조사 12-13, 원인 12).
+ */
+export const failCoolMin = (count) => ((count ?? 1) >= 2 ? 60 : 10);
 /** When a failed plan-next may run again (gate cool-down + 1 minute). */
-export const retryAt = (failAtIso) => new Date(Date.parse(failAtIso) + 61 * 60 * 1000).toISOString();
+export const retryAt = (failAtIso, count = 1) => new Date(Date.parse(failAtIso) + (failCoolMin(count) + 1) * 60 * 1000).toISOString();
 
 async function publish() {
   const { gh, issues, human, mainSha } = await context();
@@ -343,8 +349,10 @@ async function publish() {
   if (!next.ok && !none) {
     // Claude wrote nothing usable (usage limit, error, bad format): no plan, retry after a cool-down.
     console.log(`[plan-next] NEXT_PLAN.md 앞부분 (형식 확인용):\n${read(".orch/NEXT_PLAN.md").slice(0, 1500)}`);
-    state = { none: false, at: now, mainSha, failAt: now, reason: next.error.slice(0, 300) };
-    note = `🤖 자동 모드: 다음 계획 작성 실패 — ${state.reason} (1시간 뒤 다시 시도)`;
+    const prev = readNextState(human?.body);
+    const failCount = prev?.failAt && Date.parse(now) - Date.parse(prev.failAt) < 3 * 3600_000 ? (prev.failCount ?? 1) + 1 : 1;   // 3시간 안 연속 실패만 셈
+    state = { none: false, at: now, mainSha, failAt: now, failCount, reason: next.error.slice(0, 300) };
+    note = `🤖 자동 모드: 다음 계획 작성 실패(${failCount}번째) — ${state.reason} (${failCoolMin(failCount)}분 뒤 다시 시도)`;
   } else if (next.ok) {
     const body = `${PLAN_MARK}\n${next.body}\n\n---\n_🤖 자동 모드: PM(Claude)이 다음 계획을 썼습니다(Codex 사전 분석 참고). 감사를 통과하면 자동으로 시작합니다._`;
     const issue = await gh.post("/issues", { title: next.title, body });   // owner PAT → plan-review runs (owner-authored)
@@ -363,7 +371,7 @@ async function publish() {
     await gh.post("/issues", { title: "사람 할 일 (자동 모드)", body: humanBody("", { todos, state }), labels: [HUMAN_LABEL] });
   }
   // Schedules are unreliable (GitHub drops them for hours): wake the watchdog ourselves when the cool-down ends.
-  // 쓰기에 실패하면 1시간 쉰다(retryAt). 그 뒤 다시 부르는 것은 순찰 G2(reconcile.mjs) — 잠자는 wait.yml은 2.21.0에 뺐다.
+  // 쓰기에 실패하면 10분(연속이면 1시간) 쉰다(retryAt). 그 뒤 다시 부르는 것은 순찰 G2(reconcile.mjs) — 잠자는 wait.yml은 2.21.0에 뺐다.
   console.log(`[plan-next] ${note}`);
 }
 

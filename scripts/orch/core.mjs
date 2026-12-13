@@ -765,6 +765,11 @@ export function decide(codex, ci, { requireCi = true } = {}) {
     return { action: "block", reason: `Codex 리뷰가 실패했습니다(status=${codex.status}). 사용량 한도를 확인한 뒤 재개해 주세요.` };
   }
   if (codex.result === "none" || codex.result === "pending") return { action: "wait", reason: "Codex 판정 대기" };
+  // 2.99.0: 검수가 이미 FAIL이면 CI 결과를 기다리지 않고 바로 수정 라운드로 보낸다(어차피 새 커밋에서 CI가 다시 돈다).
+  // 전에는 Quant CI(8~16분)를 기다렸다가 수정을 시작해 19번·약 82분을 잃었다(병목 조사 12-13, 원인 8).
+  if (codex.result === "fail" && (ci.result === "pending" || ci.result === "none")) {
+    return { action: "fail", reason: `${codex.source === "claude" ? "Claude 대체 검수 FAIL" : codex.direct ? "Codex 검수 FAIL" : "Codex 미해결 지적 있음"} (CI 결과를 기다리지 않고 바로 수정)`, ciPending: true };
+  }
   if (ci.result === "pending") return { action: "wait", reason: "CI 대기" };
   // Codex can finish before CI has even registered its check runs: "none" means "not yet", not "no CI".
   if (ci.result === "none" && requireCi) return { action: "wait", reason: "CI 시작 대기" };
@@ -997,7 +1002,7 @@ export const REVIEW_SCOPE = "- 스텝 task가 검사 범위를 정했으면(\"�
  * SUMMARY 자리표시자(5)였다. 검수 기준(reviewPrompt)과 같은 눈으로 보고, 새 테스트는 핵심 코드를 일부러 틀리게 해 실패하는지 확인한다.
  * 재발 방지: core.test(구현·수정 프롬프트 문구, 검수 기준과 같은 항목).
  */
-export const IMPL_SELF_REVIEW = "- **끝내기 전 스스로 검수(2.92.0)**: 다음 단계에서 다른 AI가 이 기준으로 검수한다 — done_when 하나하나가 코드와 테스트로 실제 확인되는지, 버그·빠진 경계 경우·보안 문제·스텝 범위 밖 변경이 없는지. 끝내기 전에 `git diff`를 처음 보는 검수자처럼 읽고 고친다. 새로 넣은 테스트마다 그 테스트가 지키는 핵심 코드 한 곳을 일부러 틀리게 바꿔 테스트가 실패하는지 한 번 확인하고 되돌린다(실패하지 않으면 테스트를 고친다). SUMMARY '완료 기준 확인'에 무엇을 틀리게 바꿔 어떤 테스트가 실패했는지 한 줄씩 적는다.";
+export const IMPL_SELF_REVIEW = "- **끝내기 전 스스로 검수(2.92.0)**: 다음 단계에서 다른 AI가 이 기준으로 검수한다 — done_when 하나하나가 코드와 테스트로 실제 확인되는지, 버그·빠진 경계 경우·보안 문제·스텝 범위 밖 변경이 없는지. 끝내기 전에 `git diff`를 처음 보는 검수자처럼 읽고 고친다. 새로 넣은 테스트마다 그 테스트가 지키는 핵심 코드 한 곳을 일부러 틀리게 바꿔 테스트가 실패하는지 한 번 확인하고 되돌린다(실패하지 않으면 테스트를 고친다). SUMMARY '완료 기준 확인'에 무엇을 틀리게 바꿔 어떤 테스트가 실패했는지 한 줄씩 적는다. 2.99.0: 스텝 지시와 저장소 규칙 파일(CLAUDE.md·AGENTS.md)에 적힌 테스트 규칙(테스트 날짜 범위, 실데이터·비밀값 금지, 고정 값 사용 등)도 하나씩 새 테스트와 대조하고, SUMMARY에 '테스트 규칙 대조: 지킴 n/n'으로 적는다(퀀트 #408 Step 1이 2030년대 날짜로 규칙을 어겨 수정 2회).";
 
 const RULES = (step) => [
   "## 작업 규칙",
@@ -1430,10 +1435,25 @@ export const REVIEW_TESTS = "- 전체 테스트(`npm test`)는 CI가 같은 커�
 /** 2.20.0 도구 규칙(개선 4번): 커밋 단계가 실행 기록으로 찾은 위반은 검수 FAIL 사유. */
 const TOOL_RULE_REVIEW = "- 최근 커밋 메시지(`git log -1 --format=%B`)에 `## 도구 규칙 위반 (자동 확인)` 절이 있으면 FAIL하고, 그 항목을 findings에 그대로 넣는다(구현자가 수정 회차에서 규칙대로 다시 한다). 이 절은 엔진이 실행 기록으로 만든 것이라 다시 확인할 필요 없다. `## 화면 확인 경고 (자동 확인)` 절은 FAIL 사유가 아니다(화면을 직접 못 연 경우가 있음) — 그 화면 변경을 코드로 더 꼼꼼히 본다.";
 
+/**
+ * 2.99.0: '판정 파일 먼저'의 임시 판정. 이것이 그대로 남았으면 검수가 끝나기 전에 멈춘 것(턴·시간 초과)이지 코드 FAIL이 아니다.
+ * 전에는 이것을 FAIL로 세어 고칠 것이 없는 수정 라운드가 돌았다(Quant #361 S4·#384 S1, 약 52분). 이제 판정 없음(ERROR)으로
+ * 올려 같은 커밋을 한 번 더 검수하고, 두 번째도 끝나지 못하면 전처럼 수정 라운드로 보낸다(멈춤 대신).
+ */
+export const REVIEW_UNFINISHED = "검수 진행 중 중단됨";
+export const REVIEW_UNFINISHED_ERROR = "검수가 끝나기 전에 멈춰(턴·시간 초과) 판정이 없습니다. 같은 커밋을 한 번 더 검수합니다.";
+export function unfinishedReview(parsed) {
+  return parsed?.verdict === "FAIL" && String(parsed.summary ?? "").trim() === REVIEW_UNFINISHED;
+}
+/** 판정 표시(claudeReviewVerdict 결과)가 '끝나기 전에 멈춤'으로 올린 ERROR인지. */
+export function unfinishedError(v) {
+  return v?.result === "error" && String(v.summary ?? "").startsWith(REVIEW_UNFINISHED_ERROR);
+}
+
 /** 2.15.0: reviews that ran out of turns or hit a refused command left no verdict file (ERROR) and stopped runs. */
 const REVIEW_FILE_FIRST = [
   "## 판정 파일 먼저 (중요)",
-  "- 시작하자마자 `.orch/REVIEW.json`에 임시 판정을 먼저 쓴다: `{\"verdict\":\"FAIL\",\"summary\":\"검수 진행 중 중단됨\",\"findings\":[{\"path\":\".\",\"body\":\"검수가 끝나기 전에 멈췄다\"}]}`. 검수가 끝나면 최종 판정으로 덮어쓴다.",
+  `- 시작하자마자 \`.orch/REVIEW.json\`에 임시 판정을 먼저 쓴다: \`{"verdict":"FAIL","summary":"${REVIEW_UNFINISHED}","findings":[{"path":".","body":"검수가 끝나기 전에 멈췄다"}]}\`. 검수가 끝나면 최종 판정으로 덮어쓴다.`,
   "- 쓸 수 있는 명령: git diff/log/show, npm test, npm run <스크립트>, npx tsc, node, python3, pytest, python -m pytest, ls, mkdir. 다른 명령이 거부되면 다시 시도하지 말고 코드 읽기로 확인한다.",
   "- 확인을 끝내지 못한 항목이 있어도 판정 파일은 반드시 최종 내용으로 남긴다. 무엇을 확인하지 못했는지 summary에 적는다.",
 ];
@@ -1482,6 +1502,13 @@ const reviewResult = (reviewer) => reviewer === "codex" ? CODEX_REVIEW_RESULT : 
 
 export const REVIEW_MEMORY = "- **지난 지적 먼저(2.92.0)**: 위 '지난 검수 지적'을 하나씩 지금 코드에서 확인해 summary에 '지난 지적 N개 중 고쳐짐 a·안 고쳐짐 b'로 적는다. 안 고쳐진 것은 findings에 다시 적는다. 고쳐진 것을 다른 말로 다시 지적하지 않는다. 그다음 새 문제를 찾는다.";
 
+/**
+ * 2.99.0: 수정 회차 검수는 수렴해야 한다. 같은 PR에서 FAIL이 이어질 때 검수가 회차마다 완료 기준 밖의 새 반례를 찾아
+ * 수정이 끝나지 않았다(Quant #489 653분, ai-teaching #287, 허브 #485·#567 — 병목 조사 12-13, 원인 3).
+ * 지난 지적이 있는(=수정 회차) 검수에만 붙는다. 첫 검수는 지금처럼 넓게 본다.
+ */
+export const REVIEW_CONVERGE = "- **수정 회차는 좁게(2.99.0)**: 이 PR은 이미 FAIL을 받고 고친 커밋이다. 이번 FAIL 사유는 넷뿐이다 — ① 지난 지적이 안 고쳐짐 ② 완료 기준을 아직 못 채움 ③ 이번 수정이 새로 만든 결함 ④ 보안 구멍·데이터 손상·비밀값 노출 같은 심각한 버그. 그 밖의 새 반례(완료 기준에 없는 입력 모양, 이 스텝 전부터 있던 동작)는 FAIL하지 않고 summary 끝에 '참고:'로 한 줄씩만 적는다.";
+
 export function reviewPrompt(plan, stepId, baseRef, { reviewer = "claude", previous = [] } = {}) {
   const step = plan.steps.find((s) => s.id === stepId);
   const prev = (previous ?? []).map((f, i) => `${i + 1}. (커밋 ${f.sha}) \`${f.path}${f.line ? `:${f.line}` : ""}\` — ${f.body}`);
@@ -1493,6 +1520,7 @@ export function reviewPrompt(plan, stepId, baseRef, { reviewer = "claude", previ
     "## 검수 방법",
     `- 변경 범위: \`git diff ${baseRef}...HEAD\` (필요하면 git log/show 사용)`,
     prev.length ? REVIEW_MEMORY : "",
+    prev.length ? REVIEW_CONVERGE : "",
     REVIEW_TESTS,
     "- 완료 기준을 하나씩 실제 코드와 테스트로 확인한다. 테스트가 기준을 실제로 검증하는지도 본다.",
     "- 버그, 엣지 케이스 누락, 보안 문제, 스텝 범위 밖 변경을 찾는다. 스타일·취향만으로는 FAIL하지 않는다.",
