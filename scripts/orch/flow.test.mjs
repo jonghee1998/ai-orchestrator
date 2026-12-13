@@ -2954,6 +2954,28 @@ test("2.93.2 S7: two lanes with only the Codex app able to review ask the app on
   }
 });
 
+test("2.100.10 S7: 동시 실행 레인 PR을 두 이벤트가 같은 순간 판단해도 직접 Codex 검수는 head마다 한 번 (시험장 SC6 #519 PR #522)", async () => {
+  closeOthers();
+  await withSwitches({ ORCH_PARALLEL: "2" }, async () => {
+    const issue = db.newIssue(lanePlan());
+    const n = issue.number;
+    await go(issue);
+    db.refs[C.stepBranch(n, 2)] = hx("5e").slice(0, 40);
+    await publish(n, "implement", 2);
+    const pr2 = laneOf(n, 2).pr, head = hx("5e").slice(0, 40);
+    const asks = () => db.reviews.filter((r) => r.pr === String(pr2) && r.sha === head && r.reviewer === "codex").length;
+    assert.equal(asks(), 1, "PR을 열 때 한 번");
+    // 순찰 R3처럼 요청 기록을 지운 뒤(다시 불러야 하는 상황), 두 이벤트 줄이 같은 순간 이 PR을 판단
+    const st = state(n);
+    db.issues[n].body = db.issues[n].body.replace(C.stateMarker(st), C.stateMarker({ ...st, rev: (st.rev ?? 0) + 1, lanes: { ...st.lanes, 2: { ...st.lanes[2], codexReviewFor: null } } }));
+    ciPass(head);
+    await Promise.all([ciDone(pr2), fire("schedule", {}), ciDone(pr2)]);
+    assert.equal(asks(), 2, "다시 부른 요청도 한 번만(전에는 두세 번)");
+    assert.equal(laneOf(n, 2).codexReviewFor, head);
+  });
+  closeOthers();
+});
+
 test("S7: two steps with separate paths run at once -> both pass -> the step that needs both -> final", async () => {
   await withSwitches({ ORCH_PARALLEL: "2" }, async () => {
     const issue = db.newIssue(lanePlan());
