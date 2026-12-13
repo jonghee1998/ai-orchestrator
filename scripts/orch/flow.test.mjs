@@ -2679,6 +2679,57 @@ test("2.100.9 (PR #649 검수 2): 구현 잡이 도는 동안 계획이 깨져 �
   closeOthers();
 });
 
+test("2.100.9 (PR #649 검수 3): 멈추기 전 작업이 결과를 이미 push했으면 재개 때 다시 맡기지 않고 그 결과로 이어 감(구현·수정)", async () => {
+  closeOthers();
+  const brk = (n) => { db.issues[n].body = db.issues[n].body.replace("```json\n{", "```json\n{,"); };
+  const fix = (n) => { db.issues[n].body = db.issues[n].body.replace("```json\n{,", "```json\n{"); };
+  const goOn = (n) => fire("issues", { action: "labeled", label: { name: "orch:go" }, sender: { login: "o" }, issue: db.issues[n] });
+  await withSwitches({ ORCH_PARALLEL: "1" }, async () => {
+    // 구현: 결과 push 뒤 올리기 단계가 깨진 계획을 보고 멈춤(PR 없음)
+    const i1 = db.newIssue(plan(2));
+    const n = i1.number;
+    await go(i1);
+    brk(n);
+    db.refs[C.stepBranch(n, 1)] = H("f1");
+    await publish(n, "implement", 1);
+    assert.equal(state(n).blockKind, "plan");
+    assert.equal(state(n).pr ?? null, null);
+    fix(n);
+    const before = db.dispatches.length;
+    await goOn(n);
+    assert.equal(state(n).status, "reviewing", "push된 결과로 PR을 열어 검수로");
+    assert.ok(state(n).pr);
+    assert.equal(db.dispatches.length, before, "전에는 같은 브랜치에 처음부터 다시 구현(push 거절로 'work' 중단)");
+    db.issues[n].state = "closed";
+  });
+  closeOthers();
+  await withSwitches({ ORCH_PARALLEL: "1" }, async () => {
+    // 수정: 수정 커밋이 PR에 올라간 뒤 멈춤 → 재개하면 새 head로 재검증
+    const i2 = db.newIssue(plan(2));
+    const n = i2.number;
+    await go(i2);
+    db.refs[C.stepBranch(n, 1)] = H("f2");
+    await publish(n, "implement", 1);
+    const pr = state(n).pr;
+    ciPass(H("f2"));
+    await codexSays(pr, H("f2"), "completed", true);
+    assert.equal(state(n).status, "fixing");
+    brk(n);
+    db.issues[pr].head.sha = H("f3");
+    await publish(n, "fix", 1);
+    assert.equal(state(n).blockKind, "plan");
+    assert.equal(state(n).planFrom, "fixing");
+    fix(n);
+    const before = db.dispatches.length;
+    await goOn(n);
+    assert.equal(state(n).status, "reviewing");
+    assert.equal(db.dispatches.length, before, "수정을 또 맡기지 않음");
+    assert.equal(db.reviews.at(-1).sha, H("f3"), "새 head로 검수 요청");
+    db.issues[n].state = "closed";
+  });
+  closeOthers();
+});
+
 test("2.100.9 (PR #649 검수): 준비 때 계획이 깨졌다가 결과를 올리기 전에 고쳐졌으면 멈추지 않고 다시 맡김", async () => {
   closeOthers();
   await withSwitches({ ORCH_PARALLEL: "1" }, async () => {

@@ -548,6 +548,21 @@ async function continueAt(view) {
       await save(view, { requestedAt: now(), redispatchedAt: null }, `⏳ Step ${st.step}: 멈추기 전에 맡긴 작업이 아직 돌고 있어 그 결과를 기다립니다.`);
       return;
     }
+    // PR #649 검수(3): 멈추기 전(또는 멈춘 뒤) 작업이 이미 결과를 push했으면 다시 맡기지 않고 그 결과로 잇는다(순찰 R6과 같은 순서).
+    // 전에는 같은 브랜치에 처음부터 다시 구현해 사용량이 두 배 들고, force 없는 push가 거절돼 'work'로 멈췄다.
+    if (st.status === "implementing" && await recoverPushedWork(view)) return;
+    if (st.status === "fixing" && st.pr && st.fixFrom) {
+      const pr = await gh().get(`/pulls/${st.pr}`, { allow404: true });
+      if (pr?.state === "open" && pr.head.sha !== st.fixFrom) {
+        if (st.recheck?.length) {
+          await save(view, { status: "rechecking", reviewRequestedAt: now(), ciFix: null }, `🔍 멈추기 전에 올라온 수정 커밋으로 최종 PR을 다시 검수합니다 (PR #${pr.number}).`);
+          return evaluateRecheck(await loadRun(view.n), pr);
+        }
+        await save(view, { status: "reviewing", reviewRequestedAt: now(), nudged: [], codexReviewFor: null, codexFallbackFor: null, claudeReviewFor: null },
+          `🔍 Step ${st.step}: 멈추기 전에 올라온 수정 커밋으로 재검증합니다 (PR #${pr.number}).`);
+        return evaluatePR(pr.number);
+      }
+    }
     await save(view, { requestedAt: now(), redispatchedAt: null });
     return dispatchWork(view, st.status === "fixing" ? "fix" : "implement");
   }
