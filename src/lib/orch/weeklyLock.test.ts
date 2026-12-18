@@ -424,3 +424,31 @@ test("2.104.6 GET: 이 프로세스가 A 를 쓴 뒤 엔진이 더 새 값 C 로
     assert.equal(labels[HUB_REPO][WEEKLY_MEMO_LABEL], c, "C 그대로");
   }, { live });
 });
+
+test("2.104.6 GET: A 를 쓴 뒤 엔진이 실시간 B 와 같은 값·더 새 시각 C 로 바꾼 허브 메모는 C 의 시각을 지킨다", async () => {
+  const live = { pct: 61, resetsAt: inMs(2 * DAY) };
+  await withRoute({}, ENV_LIVE, async ({ get, labels }) => {
+    assert.ok((await claudeLive(process.env))?.ok);
+    await get(); // A(61%) 기록 → lastIssued = A
+    assert.equal(parseWeekMemo(labels[HUB_REPO][WEEKLY_MEMO_LABEL])?.pct, 61);
+    live.pct = 60; // 새 실시간 B(60%)
+    resetLiveCacheForTest();
+    const lvB = await claudeLive(process.env);
+    assert.ok(lvB?.ok);
+    const cAt = new Date(Date.parse(lvB.checkedAt) + 2 * 60_000).toISOString();
+    const c = weekMemo({ pct: 60, resetsAt: live.resetsAt, checkedAt: cAt }); // 엔진이 B 보다 나중에 같은 값을 기록
+    labels[HUB_REPO][WEEKLY_MEMO_LABEL] = c;
+    const view = await get("?fresh=1");
+    const memo = parseWeekMemo(labels[HUB_REPO][WEEKLY_MEMO_LABEL]);
+    assert.equal(memo?.pct, 60);
+    assert.equal(Date.parse(memo!.checkedAt), Date.parse(cAt), "메모의 더 새 확인 시각을 B 의 낡은 시각으로 되돌리지 않음");
+    assert.equal(view.weeklyLock.reading?.pct, 60);
+    // 그 뒤 B 와 C 사이 시각의 다른 값은 C 를 덮지 않음(같은 프로세스에서 C 시각이 최신으로 등록됨)
+    live.pct = 70;
+    resetLiveCacheForTest();
+    await claudeLive(process.env);
+    await get("?fresh=1");
+    assert.equal(Date.parse(parseWeekMemo(labels[HUB_REPO][WEEKLY_MEMO_LABEL])!.checkedAt), Date.parse(cAt), "C 그대로");
+    assert.equal(parseWeekMemo(labels[HUB_REPO][WEEKLY_MEMO_LABEL])?.pct, 60);
+  }, { live });
+});

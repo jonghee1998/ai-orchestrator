@@ -237,6 +237,52 @@ test("2.104.6 skip=same (iv): 복구 쓰기 실패 뒤 같은 B(same)를 다시 
   assert.equal(w2.calls.length, 1, "합류라 쓰기 1회");
 });
 
+// Codex 지적 #2(run 666): 대기 중 쓰기가 연달아 취소되면 lastIssued 는 마지막 '실제' 쓰기로 돌아가야 한다.
+// 앞선 실제 쓰기 없음 / 60% 성공 / 60% 실패 × 취소된 대기 쓰기 2개·3개.
+for (const prior of ["none", "ok", "fail"] as const) {
+  for (const pending of [2, 3]) {
+    test(`2.104.6 연속 취소(${pending}개, 앞선 실제 쓰기 ${prior}) 뒤 lastIssued 는 마지막 실제 쓰기`, async () => {
+      const w = fakeWriter(R(60, -20));
+      const p0 = R(60, -10);
+      if (prior !== "none") {
+        w.plan.push(prior === "ok");
+        assert.equal(await syncWeekMemo(p0, w.write), prior === "ok" ? "written" : "failed");
+      }
+      const before = w.calls.length;
+      const ps = Array.from({ length: pending }, (_, i) => syncWeekMemo(R(61 + i, i), w.write)); // 모두 chain 대기
+      const pc = syncWeekMemo(R(80, 10), w.write, { skip: "newer" }); // 더 새 값 등록 → 대기 쓰기 전부 취소
+      assert.deepEqual(await Promise.all(ps), Array(pending).fill("stale"));
+      assert.equal(await pc, "skipped");
+      assert.equal(w.calls.length, before, "취소된 쓰기는 write 호출 없음");
+      const d = R(60, 11);
+      const out = await syncWeekMemo(d, w.write, { skip: "same" });
+      if (prior === "fail") {
+        assert.equal(out, "written", "마지막 실제 쓰기가 실패면 생략하지 않고 쓴다");
+        assert.equal(w.calls.length, before + 1);
+      } else {
+        assert.equal(out, "skipped", "실제로 쓴 적 없음·같은 값 성공이면 쓰기 0회");
+        assert.equal(w.calls.length, before);
+      }
+    });
+  }
+}
+
+test("2.104.6 대기 쓰기 일부만 취소: 뒤의 실제 쓰기가 lastIssued 로 남음", async () => {
+  const w = fakeWriter();
+  const z = R(50, -5), a = R(61, 0), b = R(62, 1);
+  const dZ = deferred();
+  w.plan.push(dZ);
+  const pZ = syncWeekMemo(z, w.write);
+  await tick();
+  const pA = syncWeekMemo(a, w.write); // B 가 오면 취소
+  const pB = syncWeekMemo(b, w.write); // 실제로 씀
+  dZ.resolve(true);
+  assert.deepEqual(await Promise.all([pZ, pA, pB]), ["written", "stale", "written"]);
+  assert.equal(await syncWeekMemo(R(62, 2), w.write, { skip: "same" }), "skipped", "마지막 실제 쓰기 B(62%) 성공 = 같은 값");
+  assert.equal(await syncWeekMemo(R(61, 3), w.write, { skip: "same" }), "written", "취소된 A(61%)는 마지막 쓰기로 치지 않음 → 마지막 실제 쓰기 B(62%)와 값이 달라 쓴다");
+  assert.deepEqual(w.calls, [z, b, R(61, 3)]);
+});
+
 test("2.104.6 skip=newer (v): 엔진이 쓴 더 새 값 C(80%)는 lastIssued 가 있어도 덮어쓰지 않음", async () => {
   const w = fakeWriter();
   const a = R(60, 0), b = R(61, 1), c = R(80, 2);

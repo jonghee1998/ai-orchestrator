@@ -77,7 +77,9 @@ function liveMemoDecision(liveReading: WeekReading | null, readings: WeekReading
   const best = pickWeekReading(readings);
   if (!best) return { reading: liveReading };
   const same = liveReading.pct === best.pct && Date.parse(liveReading.resetsAt) === Date.parse(best.resetsAt);
-  if (same) return { reading: liveReading, skip: "same" };
+  // 값이 같은데 메모(예: 엔진 기록)가 더 새로우면 그 확인 시각을 지킨다: 복구 쓰기가 나가도 메모의 더 새 checkedAt 을
+  // 낡은 실시간 시각으로 되돌리지 않게(값은 같으니 쓰는 내용 = 그 메모 그대로). Codex 지적 #1(run 666).
+  if (same) return { reading: Date.parse(best.checkedAt) > Date.parse(liveReading.checkedAt) ? { ...liveReading, checkedAt: best.checkedAt } : liveReading, skip: "same" };
   if (Date.parse(liveReading.checkedAt) > Date.parse(best.checkedAt)) return { reading: liveReading };
   return { reading: liveReading, skip: "newer" };
 }

@@ -17,7 +17,10 @@ let cur: number | null = null; // 지금 다루는 가장 새 실시간 값의 c
 let done = false; // cur 값의 실제 쓰기 성공(생략으로는 true 가 되지 않음)
 let attempts = 0; // cur 값의 쓰기 시도 횟수
 let inflight: Promise<WeekMemoSyncOutcome> | null = null; // cur 값의 진행 중 쓰기
-let last: Issued | null = null; // 마지막으로 write 를 시작한 값과 그 결과
+// 시작한 쓰기들(오래된 것 → 새 것). 실행 직전 stale 로 취소된 쓰기는 빼고, 끝난 쓰기 앞의 것은 정리한다.
+// 마지막 원소가 lastIssued·lastOk — 취소가 여러 개 연달아 나도 마지막 '실제' 쓰기(또는 대기 중인 쓰기)로 되돌아간다.
+let issued: Issued[] = [];
+const lastIssued = (): Issued | null => issued[issued.length - 1] ?? null;
 let chain: Promise<unknown> = Promise.resolve(); // 모든 쓰기를 한 줄로(실패해도 끊기지 않음)
 let epoch = 0; // resetWeekMemoSyncForTest 이전 쓰기가 새 상태를 건드리지 않게
 
@@ -50,6 +53,7 @@ export async function syncWeekMemo(
     await awaitWeekMemoIdle();
     return "skipped";
   }
+  const last = lastIssued();
   if (opts.skip === "same" && (!last || (last.ok === true && sameValue(last.r, r)))) {
     await awaitWeekMemoIdle();
     return "skipped";
@@ -61,19 +65,23 @@ export async function syncWeekMemo(
   // (라) 쓰기 실행(한 줄로)
   attempts++;
   const myEpoch = epoch;
-  const prev = last;
   const mine: Issued = { r, ok: null };
-  last = mine;
+  issued.push(mine);
   const run = chain.then(async (): Promise<WeekMemoSyncOutcome> => {
     if (myEpoch !== epoch) return "stale";
     if (cur !== t) {
       // 그새 더 새 값이 등록됨: 쓰지 않는다. cur 가 바뀌며 attempts 는 이미 새 값 기준으로 초기화됐다(이 값의 횟수는 남지 않음).
-      if (last === mine) last = prev; // 그 사이 다른 쓰기가 시작됐다면 되돌리지 않음
+      // 실제로 쓰지 않았으니 lastIssued 기록에서 뺀다(뒤에 시작한 쓰기가 있으면 그것이 그대로 마지막).
+      const i = issued.indexOf(mine);
+      if (i >= 0) issued.splice(i, 1);
       return "stale";
     }
     let ok = false;
     try { ok = (await write(r)) === true; } catch { ok = false; }
     mine.ok = ok;
+    // 쓰기는 한 줄이라 이 앞의 쓰기는 모두 끝났거나 취소됐다: 기록을 이 쓰기부터로 줄인다.
+    const i = issued.indexOf(mine);
+    if (i > 0) issued = issued.slice(i);
     if (myEpoch === epoch && cur === t) {
       if (ok) done = true;
       inflight = null;
@@ -91,6 +99,6 @@ export function resetWeekMemoSyncForTest(): void {
   done = false;
   attempts = 0;
   inflight = null;
-  last = null;
+  issued = [];
   chain = Promise.resolve();
 }
