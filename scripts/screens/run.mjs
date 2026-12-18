@@ -20,6 +20,9 @@ import { buildFailures, writeFailures } from "./failures.mjs";
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..");
 const OUT = path.resolve(process.env.SCREENS_DIR || path.join(ROOT, ".screens"));
 const WIDTHS = [360, 390, 430];
+// 주간 잠금 선택 칸 높이 허용 범위(2.106.2): 얇으면(2.104.14 전 약 36px·아이폰 24px) 보기 안 좋고, 48px는 너무 높다는 사용자 12-18.
+const CAP_MIN_H = 44;
+const CAP_MAX_H = 46;
 // 화면 글자 중 글자·숫자 덩어리(2~15글자, 문장부호에서 끊음)가 두 줄에 걸친 것을 찾는다. 긴 주소·파일 목록(break-all)은 제외.
 async function brokenWords(page) {
   return page.evaluate(() => {
@@ -458,9 +461,9 @@ try {
       if (t.name === "agents") {
         const one = await page.getByTestId("weekly-lock-label").evaluate((el) => { const lh = parseFloat(getComputedStyle(el).lineHeight) || 20; return el.getBoundingClientRect().height <= lh * 1.5; }).catch(() => false);
         if (!one) problems.push(`[agents] ${w}px 에서 '주간 잠금' 이름이 한 줄이 아님`);
-        // 2.104.14 재발 방지: 주간 잠금 선택 칸이 얇아 보임(사용자 12-18). 높이 44px 미만이면 실패.
+        // 2.104.14·2.106.2 재발 방지: 주간 잠금 선택 칸이 얇아 보임 → 48px는 너무 높음(사용자 12-18). 44~46px 밖이면 실패.
         const capH = await page.getByTestId("weekly-lock-cap").evaluate((el) => el.getBoundingClientRect().height).catch(() => 0);
-        if (capH && capH < 44) problems.push(`[agents] ${w}px 에서 '주간 잠금' 선택 칸 높이 ${Math.round(capH)}px (44px 이상이어야 함)`);
+        if (capH && (capH < CAP_MIN_H || capH > CAP_MAX_H)) problems.push(`[agents] ${w}px 에서 '주간 잠금' 선택 칸 높이 ${Math.round(capH)}px (${CAP_MIN_H}~${CAP_MAX_H}px 이어야 함)`);
       }
       fs.mkdirSync(OUT, { recursive: true });
       const file = path.join(OUT, `${t.name}-${w}.png`);
@@ -984,7 +987,7 @@ try {
           await wp.setViewportSize({ width: w, height: 844 });
           await wp.waitForTimeout(150);
           const h = await wp.getByTestId("weekly-lock-cap").evaluate((el) => el.getBoundingClientRect().height);
-          if (h < 44) problems.push(`[webkit] ${w}px 에서 '주간 잠금' 선택 칸 높이 ${Math.round(h)}px (44px 이상이어야 함, 사파리 기본 모양이 높이를 무시하는지 확인)`);
+          if (h < CAP_MIN_H || h > CAP_MAX_H) problems.push(`[webkit] ${w}px 에서 '주간 잠금' 선택 칸 높이 ${Math.round(h)}px (${CAP_MIN_H}~${CAP_MAX_H}px 이어야 함, 사파리 기본 모양이 높이를 무시하는지 확인)`);
           const ap = await wp.getByTestId("weekly-lock-cap").evaluate((el) => getComputedStyle(el).webkitAppearance || getComputedStyle(el).appearance);
           if (ap !== "none") problems.push(`[webkit] '주간 잠금' 선택 칸이 기본 모양(appearance ${ap})이라 아이폰에서 높이가 무시될 수 있음`);
           fs.mkdirSync(OUT, { recursive: true });

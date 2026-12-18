@@ -6,12 +6,14 @@ import fs from "node:fs";
 
 const read = (p) => fs.readFileSync(new URL(`../${p}`, import.meta.url), "utf8");
 
-test("주간 잠금 선택 칸: appearance-none + 명시 높이 h-12 (min-h만으로는 사파리가 무시)", () => {
+test("주간 잠금 선택 칸: appearance-none + 명시 높이 h-11 = 44px (min-h만으로는 사파리가 무시, 48px h-12는 너무 높음)", () => {
   const src = read("src/components/orch/OrchPanels.tsx");
   const sel = src.split("\n").find((l) => l.includes("<select") && l.includes('data-testid="weekly-lock-cap"')) ?? "";
   assert.ok(sel, "weekly-lock-cap select 없음");
   assert.match(sel, /appearance-none/);
-  assert.match(sel, /\bh-12\b/);
+  assert.match(sel, /\bh-11\b/);
+  assert.doesNotMatch(sel, /\bh-12\b/, "48px는 너무 높다는 사용자 12-18 (2.106.2)");
+  assert.match(sel, /leading-\[2\.75rem\]/, "글자 줄 높이도 44px에 맞춤");
 });
 
 test("화면 테스트가 WebKit으로 AI 팀 화면 선택 칸 높이를 재고 사진을 남김", () => {
@@ -20,6 +22,13 @@ test("화면 테스트가 WebKit으로 AI 팀 화면 선택 칸 높이를 재고
   assert.match(run, /webkit\.launch/);
   assert.match(run, /agents-webkit-/);
   assert.match(run, /\[webkit\][^\n]*높이/);
+})
+
+test("화면 테스트가 선택 칸 높이를 위아래 둘 다 잼 (44~46px, 2.106.2)", () => {
+  const run = read("scripts/screens/run.mjs");
+  assert.match(run, /const CAP_MIN_H = 44;/);
+  assert.match(run, /const CAP_MAX_H = 46;/);
+  assert.equal((run.match(/capH > CAP_MAX_H|h > CAP_MAX_H/g) ?? []).length, 2, "크롬·WebKit 둘 다 너무 높음 검사");
 });
 
 test("CI 화면 잡이 WebKit을 설치하고 캐시 키가 WebKit 포함판", () => {
