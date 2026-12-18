@@ -250,7 +250,7 @@ export function shapeProblems(rows, shapes) {
     const inGroup = real.filter((r) => groupOf(r.case) === g.group).map((r) => `${r.case} ${r.expect}`);
     const lack = g.states.filter(([, re]) => !inGroup.some((x) => re.test(x))).map(([n]) => n);
     if (lack.length) out.push(`${g.label} 코드 ${a.length}곳(${at(a)})이 있는데 [겹침]에 '${lack.join("'·'")}' 때 같은 호출이 오는 경우가 없음 — 그 때마다 한 줄씩 경우와 테스트를 적을 것(허브 #668: 예약만 되고 시작 전인 쓰기에 합류 안 함)`);
-    if (!inGroup.some((x) => g.combos.some((re) => re.test(x)))) out.push(`${g.label} 코드 ${a.length}곳(${at(a)})이 있는데 [겹침]에 '모든 순서' 줄이 없음 — 호출 세 개(같은 값 A, 다른 값 B, A 다시)를 앞 호출이 시작 전·진행 중·성공·실패인 모든 순서로 돌리는 테스트 하나를 쓰고(가짜 쓰기는 끝내는 때를 테스트가 정함), 조합마다 '마지막에 부른 값이 남고 같은 값 실제 쓰기는 한 번'을 확인한 뒤 그 줄을 [겹침]에 적을 것(허브 #668 재현 3차: A 성공 → B 진행 → A 다시가 남은 성공 표시로 바로 끝남)`);
+    if (!inGroup.some((x) => g.combos.some((re) => re.test(x)))) out.push(`${g.label} 코드 ${a.length}곳(${at(a)})이 있는데 [겹침]에 '모든 순서' 줄이 없음 — 호출 세 개(같은 값 A, 다른 값 B, A 다시)를 앞 호출이 시작 전·진행 중·성공·실패인 모든 순서로 돌리는 테스트 하나를 쓰고(가짜 쓰기는 끝내는 때를 테스트가 정함), 조합마다 '마지막에 부른 값이 남고 같은 값 실제 쓰기는 한 번'을 확인한 뒤 그 줄을 [겹침]에 적을 것(가짜 저장소만 쓰지 말고 실제 쓰기·다시 읽기 함수를 이어서)(허브 #668 재현 3차: A 성공 → B 진행 → A 다시가 남은 성공 표시로 바로 끝남)`);
   }
   for (const k of ["expiry", "gap", "abort"]) {
     const s = shapes?.[k] ?? [];

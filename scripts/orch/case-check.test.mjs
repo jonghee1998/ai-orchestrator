@@ -501,5 +501,5 @@ test("2.118.0 #679: 줄 세우기 코드인데 네 때만 한 줄씩 적은 표(
 });
 test("2.118.0: 구현 지시가 세 호출 모든 순서 테스트와 완료 기준마다의 줄·테스트를 요구한다", async () => {
   const C = await import("./core.mjs");
-  for (const w of ["모든 순서", "A 다시", "완료 기준(done_when)마다", "첫 조회 시간 초과"]) assert.ok(C.IMPL_CASE_TABLE.includes(w), w);
+  for (const w of ["모든 순서", "A 다시", "완료 기준(done_when)마다", "첫 조회 시간 초과", "실제 쓰기·다시 읽기 함수", "공백만 있는 글자"]) assert.ok(C.IMPL_CASE_TABLE.includes(w), w);
 });
