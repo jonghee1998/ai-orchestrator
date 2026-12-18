@@ -352,6 +352,109 @@ test("nextLink: Link 헤더에서 rel=\"next\" 주소만 뽑는다", () => {
   assert.equal(nextLink(""), null);
 });
 
+// 2.126.1: 깨진 Link 헤더를 '다음 페이지 없음'(null)으로 읽어 커밋을 끝까지 봤다고 쳤다 → 깨졌으면 던진다.
+const LK2 = "https://api.github.com/x?page=2";
+const LK5 = "https://api.github.com/x?page=5";
+test("nextLink 경우표: 정상 Link는 null 또는 next URL(순서 무관)", () => {
+  const ok = [
+    [null, null],
+    [undefined, null],
+    ["", null],
+    ['<https://api.github.com/x?page=1>; rel="first", <https://api.github.com/x?page=5>; rel="last"', null],
+    [`<${LK2}>; rel="next"`, LK2],
+    [`<${LK2}>; rel=next`, LK2],
+    [`<${LK2}>; rel="prev next"`, LK2],
+    [`<${LK2}>; rel="next", <${LK5}>; rel="last"`, LK2],
+    [`<${LK5}>; rel="last", <${LK2}>; rel="next"`, LK2],
+    [`<https://api.github.com/x?page=1>; rel="first", <${LK2}>; rel="next"`, LK2],
+    [`< ${LK2} >; rel="next"`, LK2],
+  ];
+  for (const [h, want] of ok) assert.equal(nextLink(h), want, String(h));
+});
+
+test("nextLink 경우표: 깨진 Link 헤더는 던진다", () => {
+  const broken = [
+    '<>; rel="next"',
+    '<   >; rel="next"',
+    `${LK2}; rel="next"`,
+    `<${LK2}; rel="next"`,
+    "garbage",
+    `<${LK5}>; rel="last",`,
+    "   ",
+    `<${LK2}>; rel="next", <https://api.github.com/x?page=3>; rel="next"`,
+    `<${LK2}>;`,
+    `<${LK2}>; title="x"`,
+    `<${LK2}>; rel=`,
+    `<${LK2}>; rel="`,
+    `<${LK2}>; rel="next`,
+    `<${LK2}>; rel=""`,
+    `<${LK2}>; rel="next", garbage`,
+    `garbage, <${LK2}>; rel="next"`,
+    `<${LK5}>; rel="last", <${LK2}>; rel=`,
+    `<${LK2}>; rel=, <${LK5}>; rel="last"`,
+  ];
+  for (const h of broken) {
+    assert.throws(() => nextLink(h), (e) => e instanceof Error && /깨진 Link 헤더/.test(e.message) && !e.message.includes("api.github.com") && !e.message.includes("garbage"), JSON.stringify(h));
+  }
+});
+
+// 수정 1회차(Codex): 끝 따옴표만 보고 `rel="next"junk"`를 받아들인 뒤 next가 아니라며 null을 돌려줬다.
+const BAD_QUOTE_RELS = [
+  `<${LK2}>; rel="next"junk"`,
+  `<${LK2}>; rel="next" "last"`,
+  `<${LK2}>; rel="ne"xt"`,
+  `<${LK2}>; rel=""next""`,
+  `<${LK2}>; rel="next"x`,
+  `<${LK2}>; rel=next"`,
+  `<${LK2}>; rel=ne"xt`,
+  `<${LK2}>; rel=next junk`,
+  `<${LK2}>; rel="next\\"`,
+  `<${LK2}>; rel='next'`,
+  `<${LK2}>; rel="'next'"`,
+  `<${LK2}>; rel="next"; title="x`,
+  `<${LK2}>; title="x"y"; rel="next"`,
+  `<${LK2}>; rel="last"; rel="next"`,
+  `<${LK2}>; rel="next"; rel="last"`,
+  `<${LK2}>; "rel"="next"`,
+];
+test("nextLink 경우표: 따옴표가 섞이거나 매개변수가 깨진 rel은 던진다", () => {
+  const isBroken = (e) => e instanceof Error && /깨진 Link 헤더/.test(e.message) && !e.message.includes("api.github.com") && !e.message.includes("junk");
+  for (const h of BAD_QUOTE_RELS) {
+    assert.throws(() => nextLink(h), isBroken, JSON.stringify(h));
+    // 정상 next·last 앞/뒤 어디에 붙어도 던진다
+    const bad = h.replace(LK2, "https://api.github.com/x?page=3");
+    for (const combo of [`${bad}, <${LK5}>; rel="last"`, `<${LK5}>; rel="last", ${bad}`, `<${LK2}>; rel="next", ${bad}`, `${bad}, <${LK2}>; rel="next"`]) {
+      assert.throws(() => nextLink(combo), isBroken, JSON.stringify(combo));
+    }
+  }
+});
+test("nextLink 경우표: 따옴표 검사를 더해도 정상 변형은 그대로 읽는다", () => {
+  const ok = [
+    [`<${LK2}>; rel=next`, LK2],
+    [`<${LK2}>; rel="prev next"`, LK2],
+    [`<${LK2}>; rel = "next"`, LK2],
+    [`<${LK2}>; rel="next";`, LK2],
+    [`<${LK2}>; rel="next"; title="a b"`, LK2],
+    [`<${LK2}>; title="a b"; rel="next"`, LK2],
+    [`<${LK2}>; REL="NEXT"`, LK2],
+    [`<${LK2}>;rel="next",<${LK5}>;rel="last"`, LK2],
+    [`<${LK5}>; rel="last"; title="z"`, null],
+  ];
+  for (const [h, want] of ok) assert.equal(nextLink(h), want, h);
+});
+test("collectCommitFiles+ghPage: 따옴표 섞인 rel(Link)은 failed:true, 요청 1회", async () => {
+  for (const link of [`<${LK2}>; rel="next"junk"`, `<${LK2}>; rel="next" "last"`, `<${LK2}>; rel="last"; rel="next"`]) {
+    const c = { n: 0 };
+    const fetchImpl = async () => { c.n++; return { ok: true, status: 200, headers: { get: (h) => (h.toLowerCase() === "link" ? link : null) }, json: async () => ({ files: [{ filename: "docs/a.md" }] }) }; };
+    await assert.rejects(ghPage("/repos/o/r/commits/abc", { fetchImpl, token: "test-token" }), /깨진 Link 헤더/, link);
+    c.n = 0;
+    const r = await collectCommitFiles((u, t) => ghPage(u ?? "/repos/o/r/commits/abc", { fetchImpl, token: "test-token", timeoutMs: t }).then((p) => ({ files: p.json.files, next: p.next })));
+    assert.equal(c.n, 1, link);
+    // ghPage가 던지므로 그 페이지 파일은 담기지 않고 조회 실패로 끝난다
+    assert.deepEqual(r, { files: [], complete: false, failed: true }, link);
+  }
+});
+
 test("isGithubApiUrl: https://api.github.com 주소(사용자정보 없음)만 허용", () => {
   assert.equal(isGithubApiUrl("https://api.github.com/repos/o/r/commits/x?page=2"), true);
   for (const u of ["http://api.github.com/x", "https://evil.example/x", "https://api.github.com.evil.example/x", "https://api.github.com@evil.example/x", "https://user@api.github.com/x", "https://user:pw@api.github.com/x", "not a url"]) {
@@ -385,6 +488,18 @@ test("ghPage: 허용 안 된 주소는 요청 전에 거부하고, 정상 주소
   // 실패 응답은 던진다
   const bad = async () => ({ ok: false, status: 404, headers: { get: () => null }, json: async () => ({}) });
   await assert.rejects(ghPage("/x", { fetchImpl: bad, token: "test-token" }), /GitHub 404 \/x/);
+});
+
+const linkFetch = (link, counter) => async () => { counter.n++; return { ok: true, status: 200, headers: { get: (h) => (h.toLowerCase() === "link" ? link : null) }, json: async () => ({ files: [] }) }; };
+test('ghPage: 깨진 Link(<>; rel="next")는 reject하고 fetch는 1회', async () => {
+  const c = { n: 0 };
+  await assert.rejects(ghPage("/repos/o/r/commits/abc", { fetchImpl: linkFetch('<>; rel="next"', c), token: "test-token" }), /깨진 Link 헤더/);
+  assert.equal(c.n, 1);
+});
+test("ghPage: 잘린 rel(<URL>; rel=)은 reject하고 fetch는 1회", async () => {
+  const c = { n: 0 };
+  await assert.rejects(ghPage("/repos/o/r/commits/abc", { fetchImpl: linkFetch("<https://api.github.com/x?page=2>; rel=", c), token: "test-token" }), /깨진 Link 헤더/);
+  assert.equal(c.n, 1);
 });
 
 const docsItems = (n, prefix = "docs/d") => Array.from({ length: n }, (_, i) => ({ filename: `${prefix}${i}.md` }));
@@ -535,6 +650,37 @@ test("collectCommitFiles: 구조 한계(페이지 상한·3000개·되풀이 nex
   assert.deepEqual(await collectCommitFiles(async () => ({ files: [{}], next: null })), { files: [], complete: false, malformed: true });
 });
 
+// 2.126.1: next가 빈 문자열이면 `!nx`로 마지막 페이지로 쳐서 끝까지 봤다고 했다.
+test('collectCommitFiles: 깨진 next(""·"  "·0·false·{}·[]·숫자)는 failed:true, 1회만 요청', async () => {
+  for (const bad of ["", "  ", 0, false, {}, [], 42]) {
+    let n = 0;
+    const r = await collectCommitFiles(async () => { n++; return { files: [{ filename: "docs/a.md" }], next: bad }; });
+    assert.equal(n, 1, JSON.stringify(bad));
+    assert.deepEqual(r, { files: ["docs/a.md"], complete: false, failed: true }, JSON.stringify(bad));
+  }
+});
+test("collectCommitFiles: next가 undefined·null이면 마지막 페이지(complete:true)", async () => {
+  let n = 0;
+  const u = await collectCommitFiles(async () => { n++; return { files: [{ filename: "docs/a.md" }] }; });
+  assert.equal(n, 1);
+  assert.deepEqual(u, { files: ["docs/a.md"], complete: true });
+  const nl = await collectCommitFiles(async () => ({ files: [{ filename: "docs/a.md" }], next: null }));
+  assert.deepEqual(nl, { files: ["docs/a.md"], complete: true });
+});
+test("collectCommitFiles: 공백 뺀 길이 1 이상인 next는 따라간다", async () => {
+  const asked = [];
+  const pages = [{ files: [{ filename: "docs/a.md" }], next: "a" }, { files: [{ filename: "src/b.tsx" }], next: null }];
+  const r = await collectCommitFiles(async (u) => { asked.push(u); return pages[asked.length - 1]; });
+  assert.deepEqual(asked, [null, "a"]);
+  assert.deepEqual(r, { files: ["docs/a.md", "src/b.tsx"], complete: true });
+});
+test("collectCommitFiles: 첫 페이지 정상 next 뒤 둘째 페이지 next가 깨지면 failed:true", async () => {
+  let n = 0;
+  const r = await collectCommitFiles(async () => { n++; return { files: [{ filename: `docs/p${n}.md` }], next: n === 1 ? "https://api.github.com/x?page=2" : "" }; });
+  assert.equal(n, 2);
+  assert.deepEqual(r, { files: ["docs/p1.md", "docs/p2.md"], complete: false, failed: true });
+});
+
 // abort 신호가 올 때까지 멈추는 가짜 fetch(신호가 없으면 영원히 멈춤 → 테스트가 2초 경주에서 진다).
 const hangingFetch = (calls) => (url, init = {}) => { calls.push({ url, init }); return new Promise((_, reject) => {
   const s = init.signal;
@@ -663,6 +809,42 @@ test("driftAge: 확인 못 한 커밋은 증명되는 최소 시간으로 재고
   check("M", driftAge({ changedCount: 1, listed: [{ date: ago(50) }, { date: ago(8) }], inspected: [{ date: ago(8), files: ["docs/a.md"], complete: false }], total: 4, now }), 8, true, true, false);
 });
 
+// 2.126.1: 분으로 내린 뒤 > 30을 비교해 30분 1초~30분 59초를 경고하지 않았다. 판정은 밀리초로.
+test("driftAge: 30분 경계는 분 내림 전 밀리초로 판정", () => {
+  const now = Date.parse("2026-12-18T12:00:00Z");
+  const at = (ms) => new Date(now - ms).toISOString();
+  const MIN = 60000;
+  // [이름, 경과 ms, 내림 분, stale]
+  const bounds = [
+    ["30:00", 30 * MIN, 30, false],
+    ["30:00.001", 30 * MIN + 1, 30, true],
+    ["30:59", 30 * MIN + 59000, 30, true],
+    ["31:00", 31 * MIN, 31, true],
+    ["29:59.999", 30 * MIN - 1, 29, false],
+  ];
+  const check = (name, age, mins, stale, truncated, unknown = false) => {
+    assert.equal(age.mins, mins, `${name}.mins`);
+    assert.equal(age.stale, stale, `${name}.stale`);
+    assert.equal(age.truncated, truncated, `${name}.truncated`);
+    assert.equal(age.unknown, unknown, `${name}.unknown`);
+  };
+  for (const [n, ms, mins, stale] of bounds) {
+    // S: 확인된 화면 커밋 하나 → (b)
+    check(`S ${n}`, driftAge({ changedCount: 1, inspected: [{ date: at(ms), files: ["src/a.tsx"] }], total: 1, now }), mins, stale, false);
+    // (a): 불완전 커밋 + 10분 전 화면 커밋 → mins 10 고정
+    check(`a ${n}`, driftAge({ changedCount: 1, inspected: [{ date: at(ms), files: ["docs/a.md"], complete: false }, { date: at(10 * MIN), files: ["src/a.tsx"], complete: true }], now }), 10, stale, true);
+    // U만 → (c)
+    check(`U ${n}`, driftAge({ changedCount: 1, inspected: [{ date: at(ms), files: ["docs/a.md"], complete: false }], now }), mins, stale, true);
+  }
+  // 파일을 안 본 listed 커밋: 못 본 커밋은 경계 하나뿐이라 mins는 그 내림 분(30), stale만 경계로 바뀜
+  for (const [n, ms, stale] of [["30:00.001", 30 * MIN + 1, true], ["30:00", 30 * MIN, false]]) {
+    const r = driftAge({ changedCount: 1, listed: [{ date: at(ms) }, { date: at(2 * MIN) }], inspected: [{ date: at(2 * MIN), files: ["docs/b.md"] }], total: 2, now });
+    assert.equal(r.stale, stale, `listed ${n}.stale`);
+    assert.equal(r.mins, 30, `listed ${n}.mins`);
+    assert.equal(r.truncated, true, `listed ${n}.truncated`);
+  }
+});
+
 test("driftAge: 날짜 모르는 화면 커밋은 최근 화면 커밋과 섞여도 경고", () => {
   const now = Date.parse("2026-12-18T12:00:00Z");
   const ago = (m) => new Date(now - m * 60000).toISOString();
@@ -770,6 +952,18 @@ const hangUntilAbort = (signal) => new Promise((_, reject) => {
 });
 const API = "https://api.github.com/repos/o/r";
 const json = (status, body) => new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json" } });
+const jsonLink = (status, body, link) => new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json", link } });
+const C1P2 = API + "/commits/" + SHA_C1 + "?page=2";
+const LINKS = {
+  "link-empty-next": '<>; rel="next"',
+  "link-no-brackets": C1P2 + '; rel="next"',
+  "link-garbage": "garbage",
+  "link-truncated-rel": "<" + C1P2 + ">; rel=",
+  "link-next-then-garbage": "<" + C1P2 + '>; rel="next", garbage',
+  "link-last-only": "<" + API + "/commits/" + SHA_C1 + '?page=1>; rel="first"',
+  "link-embedded-quote": "<" + C1P2 + '>; rel="next"junk"',
+  "link-two-quoted": "<" + C1P2 + '>; rel="next" "last"',
+};
 globalThis.fetch = async (input, init = {}) => {
   const url = String(input);
   const method = (init.method ?? "GET").toUpperCase();
@@ -821,7 +1015,10 @@ globalThis.fetch = async (input, init = {}) => {
       if (m === "total-without-commits") return json(200, { total_commits: 1, files: [], commits: [] });
       if (m === "dup-sha") return json(200, { total_commits: 2, files: docs300, commits: [{ sha: SHA_D, commit: { committer: { date } } }, { sha: SHA_D, commit: { committer: { date } } }] });
       if (m === "dup-sha-case") return json(200, { total_commits: 2, files: docs300, commits: [{ sha: SHA_D, commit: { committer: { date } } }, { sha: SHA_D.toUpperCase(), commit: { committer: { date } } }] });
+      if (m in LINKS) return json(200, { total_commits: 1, files: docs300, commits: [c1r] });
     }
+    // 2.126.1: 커밋 응답에 Link 헤더를 붙인다(깨진 것은 '모름', first만은 끝까지 봄).
+    if (method === "GET" && url === C1 && m in LINKS) return jsonLink(200, { files: [{ filename: "docs/a.md" }] }, LINKS[m]);
     if (method === "GET" && (m === "dup-sha" || m === "dup-sha-case") && (url === API + "/commits/" + SHA_D || url === API + "/commits/" + SHA_D.toUpperCase())) return json(200, { files: [{ filename: "docs/a.md" }] });
     if (method === "GET" && url === C1 && m === "capped-commit-nofiles") return json(200, {});
     if (method === "GET" && url === C1 && (m === "capped-commit-badentry" || m === "recent-badonly" || m === "recent-bad-then-good")) return json(200, { files: [{}] });
@@ -1005,6 +1202,32 @@ test("경우표: 정상 화면 커밋 뒤 조회 실패 커밋이 와도(recent-
   assert.equal(r.count("GET", `${API_REPO}/commits/${SHA_C1}`), 1, r.why);
   assert.equal(r.count("GET", `${API_REPO}/commits/${SHA_C2}`), 1, r.why);
   assert.match(r.stdout, /얼마나 밀렸는지 모른 채/, r.why);
+});
+
+// 2.126.1: 커밋 응답의 Link 헤더가 깨졌으면 '끝까지 봄'이 아니라 조회 실패(모름) → 경고, Issue 안 닫음, 다음 페이지 안 따라감.
+function expectLinkUnknown(name) {
+  const r = expectWarnOnly(name, false);
+  assert.match(r.stdout, /얼마나 밀렸는지 모른 채/, r.why);
+  assert.equal(commitCalls(r, SHA_C1), 1, r.why);
+  assert.equal(r.calls.filter((c) => c.url.startsWith(`${API_REPO}/commits/`) && c.url.includes("?page=")).length, 0, r.why);
+  return r;
+}
+test("경우표: 커밋 Link가 빈 주소면(link-empty-next) Issue를 닫지 않는다", () => expectLinkUnknown("link-empty-next"));
+test("경우표: 커밋 Link에 꺾쇠가 없으면(link-no-brackets) Issue를 닫지 않는다", () => expectLinkUnknown("link-no-brackets"));
+test("경우표: 커밋 Link가 해석 못 할 글자면(link-garbage) Issue를 닫지 않는다", () => expectLinkUnknown("link-garbage"));
+test("경우표: 커밋 Link rel이 잘리면(link-truncated-rel) Issue를 닫지 않는다", () => expectLinkUnknown("link-truncated-rel"));
+test("경우표: 커밋 Link가 정상 next 뒤 깨진 조각이면(link-next-then-garbage) Issue를 닫지 않는다", () => expectLinkUnknown("link-next-then-garbage"));
+// 수정 1회차(Codex): 따옴표가 섞인 rel 값을 null(next 없음)로 읽어 Issue를 닫을 수 있었다.
+test("경우표: 커밋 Link rel에 따옴표가 섞이면(link-embedded-quote) Issue를 닫지 않는다", () => expectLinkUnknown("link-embedded-quote"));
+test("경우표: 커밋 Link rel이 따옴표 값 두 개면(link-two-quoted) Issue를 닫지 않는다", () => expectLinkUnknown("link-two-quoted"));
+test("경우표: 커밋 Link가 first만이면(link-last-only) 기존처럼 닫는다", () => {
+  const r = runVerify("drift", { prodUrl: "https://prod.example.invalid", openIssue: true, mockCompare: "link-last-only" });
+  assert.equal(r.code, 0, r.why);
+  assert.equal(r.count("PATCH", `${API_REPO}/issues/7`), 1, r.why);
+  const comments = r.calls.filter((c) => c.method === "POST" && c.url === `${API_REPO}/issues/7/comments`);
+  assert.equal(comments.length, 1, r.why);
+  assert.ok(JSON.parse(comments[0].body).body.startsWith("해결:"), r.why);
+  assert.equal(commitCalls(r, SHA_C1), 1, r.why);
 });
 
 // 형식 검사에서 먼저 걸려야 하므로 개별 커밋 조회(GET /commits/…)는 0회여야 한다.
