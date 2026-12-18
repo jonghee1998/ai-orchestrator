@@ -9,6 +9,7 @@ import path from "node:path";
 import { execFileSync } from "node:child_process";
 import { AsyncLocalStorage } from "node:async_hooks";
 import { pathToFileURL } from "node:url";
+import { decide as testsDecide } from "./tests-needed.mjs";
 import * as C from "./core.mjs";
 import { client } from "./github.mjs";
 import { createLock } from "./lock.mjs";
@@ -1206,8 +1207,8 @@ async function afterFinal(run, final, { autoMerge, risk, auto = SW().auto }) {
       : "위험 낮음";
     await save(run, { status: "finalizing", pr: null, finalPr: final.number, risk: risk.level },
       `🎉 전체 ${plan.steps.length}개 스텝 통과. ${why} → 최종 PR #${final.number}의 CI가 통과하면 자동 반영합니다.`);
-    // 2.115.0: 스텝 1개면 같은 코드의 스텝 CI로 바로 반영할 수 있는지 지금 본다(안 되면 최종 PR CI 완료 이벤트가 다시 봄).
-    if (plan.steps.length === 1) {
+    // 2.115.0: 같은 코드의 스텝 CI로 바로 반영할 수 있는지 지금 본다(안 되면 최종 PR CI 완료 이벤트가 다시 봄). 2.120.0: 스텝 여럿도.
+    if (plan.steps.length >= 1) {
       const fresh = await gh().get(`/pulls/${final.number}`, { allow404: true });
       if (fresh?.state === "open") await evaluateFinal(fresh, run.n, { waitChecks: true });
     }
@@ -1455,14 +1456,36 @@ async function stepMergeShas(run, commits) {
  */
 async function stepCiReuse(run, pr, finalChecks, { waitChecks = false } = {}) {
   const steps = run.plan?.steps ?? [];
-  if (steps.length !== 1) return C.stepCiCovers({ stepCount: steps.length });
-  const stepPr = run.state?.passed?.[steps[0].id];
-  const p = Number.isFinite(stepPr) ? await gh().get(`/pulls/${stepPr}`, { allow404: true }) : null;
+  if (!steps.length) return C.stepCiCovers({ stepCount: 0 });
+  let p = null, sameCode = false;
+  if (steps.length === 1) {
+    const stepPr = run.state?.passed?.[steps[0].id];
+    p = Number.isFinite(stepPr) ? await gh().get(`/pulls/${stepPr}`, { allow404: true }) : null;
+  } else {
+    // 2.120.0: 스텝 여럿 — 최종 PR 맨 끝 커밋을 만든 스텝 PR을 찾아, 그 PR이 최종 코드와 같은 코드를 검사했는지 확인한다.
+    for (const n of Object.values(run.state?.passed ?? {})) {
+      if (!Number.isFinite(n)) continue;
+      const q = await gh().get(`/pulls/${n}`, { allow404: true });
+      if (q?.merge_commit_sha && q.merge_commit_sha === pr.head.sha) { p = q; break; }
+    }
+    if (!p?.head?.sha) return { ok: false, why: "최종 PR 맨 끝 커밋이 스텝 합치기가 아님" };
+    const finalCommit = await gh().get(`/commits/${pr.head.sha}`, { allow404: true });
+    const parent = finalCommit?.parents?.[0]?.sha;
+    const stepCommit = await gh().get(`/commits/${p.head.sha}`, { allow404: true });
+    const pc = parent ? await gh().get(`/compare/${parent}...${encodeURIComponent(p.head.sha)}`, { allow404: true }) : null;
+    const same = C.lastStepSameCode({ finalHead: pr.head.sha, finalCommit, stepPr: p, stepCommit, behindParent: pc?.behind_by ?? null });
+    if (!same.ok) return same;
+    // 마지막 스텝 PR이 데이터 테스트를 건너뛰었으면(가벼운 검사), main 대상 최종 PR은 앞 스텝 파일까지 보고 전체를 돌 수 있다 → 기다림.
+    const map = await readMainImpactMap();
+    const light = map?.lightTestPaths?.length ? testsDecide({ changed: (pc?.files ?? []).map((f) => f.filename), lightPaths: map.lightTestPaths, dataPaths: map.dataPaths ?? [], event: "pull_request" }) : { full: true };
+    if (!light.full) return { ok: false, why: `마지막 스텝 PR은 가벼운 검사만 돎(${light.why}) — 최종 PR 전체 검사를 기다림` };
+    sameCode = true;
+  }
   if (!p?.head?.sha) return { ok: false, why: "스텝 PR을 못 읽음" };
   const cmp = await gh().get(`/compare/main...${encodeURIComponent(pr.head.sha)}`);
   const covered = await finalStepCovered(run, pr.head.sha);
   const stepChecks = await ro().all(`/commits/${p.head.sha}/check-runs`);
-  const judge = (fin) => C.stepCiCovers({ stepCount: 1, covered, behindBy: cmp.behind_by ?? null, stepChecks, finalChecks: fin, exclude: SELF_CHECKS });
+  const judge = (fin) => C.stepCiCovers({ stepCount: steps.length, sameCode, covered, behindBy: cmp.behind_by ?? null, stepChecks, finalChecks: fin, exclude: SELF_CHECKS });
   let r = judge(finalChecks);
   // 다른 조건은 다 맞고 최종 PR 검사만 아직 안 걸렸을 때만 잠깐 기다린다.
   for (let i = 0; waitChecks && i < 4 && !r.ok && C.ciVerdict(finalChecks, SELF_CHECKS).result === "none" && r.why.startsWith("최종 PR에 검사가 아직"); i++) {
@@ -1471,6 +1494,13 @@ async function stepCiReuse(run, pr, finalChecks, { waitChecks = false } = {}) {
     r = judge(finalChecks);
   }
   return r;
+}
+
+/** 2.120.0: main의 docs/impact-map.json(없거나 못 읽으면 null = 나누지 않음, 언제나 전체). */
+async function readMainImpactMap() {
+  const f = await gh().get(`/contents/docs/impact-map.json?ref=main`, { allow404: true }).catch(() => null);
+  if (!f?.content) return null;
+  try { return JSON.parse(Buffer.from(f.content, "base64").toString("utf8")); } catch { return null; }
 }
 
 /** 2.106.0: 최종 PR의 커밋이 모두 통과한 스텝 PR의 합치기 커밋인가(core.finalCoveredBySteps). */
@@ -2301,6 +2331,18 @@ async function publish() {
     // 최종 PR 수정(충돌·CI·검수 지적) 실패 처리보다 먼저 봐야 그 표시(ciFix 등)와 원래 작업이 남는다(PR #649 검수).
     await save(run, { requestedAt: now(), redispatchedAt: null }, `▶️ 계획이 다시 읽혀 Step ${step} 작업을 다시 맡깁니다.`);
     return dispatchWork(run, mode);
+  }
+  // 2.117.0: 작업 준비 단계(저장소 내려받기·엔진 내려받기·준비)에서 GitHub 연결이 잠깐 끊겨 실패하면 사람이 orch:go를 다시
+  // 붙일 때까지 멈췄다(12-19 시험장 #679·#685, 3분 동안 github.com 연결 실패). AI는 아직 아무것도 안 했으니 잠깐 기다렸다 다시 맡긴다.
+  // 표시: 준비가 끝나야 나오는 branch 출력이 비었고, 준비가 알아낸 멈춤 이유·한도·열쇠 거절도 아님. 같은 회차에 최대 C.INFRA_RETRY_MAX번.
+  if (C.infraFailure(env) && !(env.LIMIT_UNTIL && Date.parse(env.LIMIT_UNTIL) > Date.now())) {
+    const key = `${step}:${mode}:${st.attempt ?? 0}:${st.retries ?? 0}:${st.mergeMain ? "m" : ""}${st.ciFix ? "c" : ""}${st.finalReviewFix ? "r" : ""}`;
+    const tries = st.infraRetry?.key === key ? Number(st.infraRetry.n) || 0 : 0;
+    if (tries < C.INFRA_RETRY_MAX) {
+      await new Promise((r) => setTimeout(r, C.infraRetryWaitMs(tries, env.ORCH_INFRA_WAIT_MS)));
+      await save(run, { infraRetry: { key, n: tries + 1 }, requestedAt: now(), redispatchedAt: null }, `🔁 Step ${step} 작업 준비(저장소·엔진 내려받기)가 GitHub 연결 문제로 실패해 잠깐 기다렸다 다시 맡깁니다 (${tries + 1}/${C.INFRA_RETRY_MAX}). AI는 아직 아무것도 하지 않았습니다.`);
+      return dispatchWork(run, mode);
+    }
   }
   // 최종 PR 충돌 해결이 실패하면 최종 PR을 살린 채 'final' 중단으로 둔다(재개 시 스텝을 다시 하지 않고 충돌 처리로 돌아감).
   if ((st.mergeMain || st.ciFix || st.finalReviewFix) && (env.WORK_RESULT !== "success" || env.BLOCKED || env.CHANGED !== "true")) {

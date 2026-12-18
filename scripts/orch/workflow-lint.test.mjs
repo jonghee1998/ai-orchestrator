@@ -51,9 +51,9 @@ test("엔진 내려받기는 실패하면 세 번까지 다시 시도한다(엔�
   let seen = 0;
   for (const f of fs.readdirSync(dir).filter((x) => /\.ya?ml$/.test(x))) {
     fs.readFileSync(path.join(dir, f), "utf8").split("\n").forEach((l, i) => {
-      if (!/git -C "\$d" fetch .*ai-orchestrator\.git/.test(l)) return;
+      if (!/git (?:-c \S+ )*-C "\$d" fetch .*ai-orchestrator\.git/.test(l)) return;
       seen++;
-      if (!/^\s*for i in 1 2 3; do git -C "\$d" fetch .*&& break; \[ "\$i" = 3 \] && exit 1;.*sleep .*; done/.test(l)) bad.push(`${f}:${i + 1}`);
+      if (!/^\s*for i in 1 2 3; do git (?:-c \S+ )*-C "\$d" fetch .*&& break; \[ "\$i" = 3 \] && exit 1;.*sleep .*; done/.test(l)) bad.push(`${f}:${i + 1}`);
     });
   }
   assert.ok(seen >= 10, `엔진 내려받기 줄을 찾아야 함 (찾은 수 ${seen})`);
@@ -63,7 +63,7 @@ test("엔진 내려받기는 실패하면 세 번까지 다시 시도한다(엔�
 test("다시 시도 고리는 실제로 세 번째에 성공하면 이어가고, 세 번 다 실패하면 멈춘다", async () => {
   const { execFileSync } = await import("node:child_process");
   const os = await import("node:os");
-  const line = fs.readFileSync(path.join(ROOT, ".github/workflows/engine-orchestrator.yml"), "utf8").split("\n").find((l) => /for i in 1 2 3; do git -C "\$d" fetch/.test(l)).trim();
+  const line = fs.readFileSync(path.join(ROOT, ".github/workflows/engine-orchestrator.yml"), "utf8").split("\n").find((l) => /for i in 1 2 3; do git (?:-c \S+ )*-C "\$d" fetch/.test(l)).trim();
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "retry-"));
   const run = (failTimes) => {
     // 가짜 git: 앞의 failTimes번은 실패, 그 다음 성공. sleep은 바로 끝나게.
@@ -144,7 +144,7 @@ test("2.108.0 엔진 받기는 부분 받기(--filter=blob:none)를 쓰지 않�
   for (const f of fs.readdirSync(dir).filter((x) => /^engine-.*\.ya?ml$/.test(x))) {
     const src = fs.readFileSync(path.join(dir, f), "utf8");
     for (const line of src.split("\n")) {
-      if (!/git -C "\$d" fetch .*ai-orchestrator\.git/.test(line)) continue;
+      if (!/git (?:-c \S+ )*-C "\$d" fetch .*ai-orchestrator\.git/.test(line)) continue;
       fetches++;
       if (/--filter=/.test(line)) bad.push(`${f}: ${line.trim().slice(0, 80)}`);
       if (!/--depth 1/.test(line)) bad.push(`${f}: depth 1 아님`);
@@ -180,4 +180,24 @@ test("2.109.0 파이썬 패키지는 보관본(가상 환경)을 다시 쓰고, 
     assert.ok(!lines.some((l) => /run: python -m pip install -r requirements\.txt/.test(l)), `${f}: 맨 설치 줄이 남으면 안 됨`);
     assert.ok(lines.some((l) => /VIRTUAL_ENV=\$HOME\/\.orch-venv/.test(l)), `${f}: 뒤 단계가 가상 환경 파이썬을 쓰게`);
   }
+});
+
+test("2.124.0 엔진 내려받기는 느린 연결에서 멈추지 않는다: git -c http.lowSpeedLimit·lowSpeedTime + 'Engine scripts' 단계 timeout-minutes", () => {
+  // 계기(12-19 시험장 #706 스텝 2 구현 잡): GitHub 연결이 나쁜 동안 'Engine scripts' 단계의 git fetch가 7분 넘게 멈춰 있었다.
+  // 다시 시도 고리는 실패해야 도는데 멈추면 잡 시간(60분)까지 서 있다. 느리면 끊고(20초에 1KB 미만), 단계도 4분이면 끝낸다(→ 2.117.0이 다시 맡김).
+  const dir = path.join(ROOT, ".github/workflows");
+  const bad = [];
+  let seen = 0;
+  for (const f of fs.readdirSync(dir).filter((x) => /^engine-.*\.ya?ml$/.test(x))) {
+    const lines = fs.readFileSync(path.join(dir, f), "utf8").split("\n");
+    lines.forEach((l, i) => {
+      if (/^\s*- name: Engine scripts/.test(l)) {
+        seen++;
+        if (!/^\s*timeout-minutes: \d+/.test(lines[i + 1] ?? "")) bad.push(`${f}:${i + 1} timeout-minutes 없음`);
+      }
+      if (/fetch .*ai-orchestrator\.git/.test(l) && !/git -c http\.lowSpeedLimit=\d+ -c http\.lowSpeedTime=\d+ -C/.test(l)) bad.push(`${f}:${i + 1} lowSpeed 없음`);
+    });
+  }
+  assert.ok(seen >= 10, `Engine scripts 단계를 찾아야 함 (${seen})`);
+  assert.deepEqual(bad, []);
 });

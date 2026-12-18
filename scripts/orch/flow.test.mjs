@@ -166,9 +166,9 @@ function fakeGitHub() {
       // 2.100.4: 시험이 정한 최종 PR 커밋 목록(엔진 밖 커밋 확인용)
       if (db.compareCommits?.[head]) {
         const all = db.compareCommits[head], per = Number(u.searchParams.get("per_page") ?? 250), pg = Number(u.searchParams.get("page") ?? 1);
-        return json(200, { ahead_by: all.length, behind_by: db.behindBy ?? 0, total_commits: (db.compareTotal ?? {})[head] ?? all.length, files: db.compareFiles.map((filename) => ({ filename })), commits: all.slice((pg - 1) * per, pg * per) });
+        return json(200, { ahead_by: all.length, behind_by: db.compareBehind?.[head] ?? db.behindBy ?? 0, total_commits: (db.compareTotal ?? {})[head] ?? all.length, files: db.compareFiles.map((filename) => ({ filename })), commits: all.slice((pg - 1) * per, pg * per) });
       }
-      return json(200, { ahead_by: db.refs[head] ? 1 : 0, behind_by: db.behindBy ?? 0, files: db.compareFiles.map((filename) => ({ filename })),
+      return json(200, { ahead_by: db.refs[head] ? 1 : 0, behind_by: db.compareBehind?.[head] ?? db.behindBy ?? 0, files: db.compareFiles.map((filename) => ({ filename })),
         commits: db.refs[head] ? [{ commit: { message: "Run #1 step 1: implement\n\n## 변경 요약\n- 복구된 요약" } }] : [] });
     }
     if (p === "/pulls" && method === "GET") {
@@ -176,10 +176,12 @@ function fakeGitHub() {
       // 2.100.5: head 없이 부르면 열린 PR 전부(취소 때 run 갈래 PR을 모두 닫으려고)
       return json(200, page > 1 ? [] : Object.values(db.issues).filter((i) => i.pull_request && i.state === "open" && (head === undefined || i.head?.ref === head)));
     }
+    if (p === "/contents/docs/impact-map.json") return db.impactMap ? json(200, { content: Buffer.from(JSON.stringify(db.impactMap)).toString("base64") }) : json(404, {});   // 2.120.0
     if (p === "/contents/package.json") {
       const pkg = db.pkg[u.searchParams.get("ref")];
       return pkg ? json(200, { content: Buffer.from(JSON.stringify(pkg)).toString("base64") }) : json(404, {});
     }
+    if ((m = /^\/commits\/([a-f0-9]+)$/.exec(p))) return db.commitInfo?.[m[1]] ? json(200, db.commitInfo[m[1]]) : json(404, {});   // 2.120.0: 커밋 부모·tree
     if ((m = /^\/commits\/([a-f0-9]+)\/check-runs$/.exec(p))) return json(200, { check_runs: page > 1 ? [] : db.checks[m[1]] ?? [] });
     if (p === "/actions/workflows/claude-work.yml/dispatches") { db.dispatches.push(body.inputs); return json(204); }
     if (p === "/actions/workflows/claude-review.yml/dispatches") {
@@ -4318,4 +4320,131 @@ test("2.115.0 스텝 2개 이상 계획은 스텝 CI를 쓰지 않고 최종 PR 
   ciPass(final.head.sha);
   await ciDone(final.number);
   assert.ok(final.merged_at);
+});
+
+// 2.117.0 재발 방지: 12-19 시험장 #679·#685 — 3분 동안 github.com 연결이 끊겨 작업 준비(저장소·엔진 내려받기)가 실패했는데,
+// AI가 아무것도 안 했는데도 '작업 실행 실패'로 멈춰 사람이 orch:go를 다시 붙일 때까지 섰다. 밤이면 아침까지 멈춘다.
+test("2.117.0 작업 준비가 연결 문제로 실패하면(branch 출력 없음) 잠깐 기다렸다 같은 회차를 최대 2번 다시 맡기고, 그래도 안 되면 멈춤", async () => {
+  const saved = process.env.ORCH_INFRA_WAIT_MS;
+  process.env.ORCH_INFRA_WAIT_MS = "0";
+  try {
+    const issue = db.newIssue(plan(1));
+    const n = issue.number;
+    await fire("issues", { action: "labeled", label: { name: "orch:go" }, sender: { login: "o" }, issue });
+    const before = db.dispatches.length;
+    // 한도 시각이 이미 지난 값이 남아 있어도(한도 아님) 준비 실패로 다시 맡긴다
+    await publish(n, "implement", 1, { WORK_RESULT: "failure", BRANCH: "", CHANGED: "", LIMIT_UNTIL: new Date(Date.now() - 1000).toISOString() });
+    assert.notEqual(state(n).status, "blocked");
+    assert.equal(db.dispatches.length, before + 1);
+    assert.deepEqual(db.dispatches.at(-1), { issue: String(n), mode: "implement", step: "1" });
+    assert.equal(state(n).infraRetry.n, 1);
+    assert.match(db.comments[n].at(-1).body, /GitHub 연결 문제로 실패해 잠깐 기다렸다 다시 맡깁니다 \(1\/2\)/);
+    await publish(n, "implement", 1, { WORK_RESULT: "failure", BRANCH: "", CHANGED: "", LIMIT_UNTIL: "" });
+    assert.equal(db.dispatches.length, before + 2);
+    assert.equal(state(n).infraRetry.n, 2);
+    await publish(n, "implement", 1, { WORK_RESULT: "failure", BRANCH: "", CHANGED: "", LIMIT_UNTIL: "" });
+    assert.equal(state(n).status, "blocked", "세 번째는 멈춤(끝없이 다시 맡기지 않음)");
+    assert.equal(db.dispatches.length, before + 2);
+    assert.match(state(n).reason, /Claude 작업 실행이 실패/);
+  } finally {
+    if (saved === undefined) delete process.env.ORCH_INFRA_WAIT_MS; else process.env.ORCH_INFRA_WAIT_MS = saved;
+  }
+});
+test("2.117.0 AI가 일한 뒤 실패(branch 있음)·준비가 알아낸 멈춤·건너뜀·취소·한도·열쇠 거절은 다시 맡기지 않음", async () => {
+  const saved = process.env.ORCH_INFRA_WAIT_MS;
+  process.env.ORCH_INFRA_WAIT_MS = "0";
+  try {
+    const cases = [
+      [{ WORK_RESULT: "failure" }, "blocked"],                                                    // branch 출력 있음 = 준비 끝나고 AI가 돈 뒤 실패
+      [{ WORK_RESULT: "failure", BRANCH: "", PREP_ERROR: "통합 브랜치가 지워짐" }, "blocked"],
+      [{ WORK_RESULT: "cancelled", BRANCH: "", CHANGED: "" }, "blocked"],
+      [{ WORK_RESULT: "failure", BRANCH: "", CHANGED: "", CLAUDE_AUTH: "failed", LIMIT_UNTIL: "" }, "blocked"],
+    ];
+    for (const [extra, want] of cases) {
+      const issue = db.newIssue(plan(1));
+      const n = issue.number;
+      await fire("issues", { action: "labeled", label: { name: "orch:go" }, sender: { login: "o" }, issue });
+      const before = db.dispatches.length;
+      await publish(n, "implement", 1, extra);
+      assert.equal(state(n).status, want, JSON.stringify(extra));
+      assert.equal(db.dispatches.length, before, `다시 맡기지 않음: ${JSON.stringify(extra)}`);
+      assert.equal(state(n).infraRetry ?? null, null);
+    }
+    // 한도: 다시 맡기지 않고 한도 대기로
+    const issue = db.newIssue(plan(1));
+    const n = issue.number;
+    await fire("issues", { action: "labeled", label: { name: "orch:go" }, sender: { login: "o" }, issue });
+    const before = db.dispatches.length;
+    await publish(n, "implement", 1, { WORK_RESULT: "failure", BRANCH: "", CHANGED: "", LIMIT_UNTIL: new Date(Date.now() + 3600e3).toISOString() });
+    assert.equal(state(n).infraRetry ?? null, null, "한도는 기존 한도 처리(대기·Codex 대신)로");
+    assert.doesNotMatch(db.comments[n].map((c) => c.body).join("\n"), /GitHub 연결 문제/);
+    void before;
+  } finally {
+    if (saved === undefined) delete process.env.ORCH_INFRA_WAIT_MS; else process.env.ORCH_INFRA_WAIT_MS = saved;
+  }
+});
+
+// 2.120.0 재발 방지: 실제 계획 121개 중 106개가 스텝 2개 이상인데 2.115.0은 스텝 1개만 최종 CI를 건너뛰었다(시험장 #689 스텝 2개 13.1분, 최종 CI 5.5분).
+// 마지막 스텝 PR이 앞 스텝을 합친 갈래에서 나왔고(P...H behind 0) 그 코드(tree)가 최종 PR 맨 끝 커밋과 같으면 같은 코드다.
+test("2.120.0 스텝 여럿: 마지막 스텝 PR 코드 = 최종 코드(차례로 돈 스텝)면 스텝 CI로 바로 반영, 나란히 돌았거나 코드가 다르면 최종 CI를 기다림", async () => {
+  const saved = process.env.ORCH_READ_WAIT_MS;
+  process.env.ORCH_READ_WAIT_MS = "0";
+  const run2 = async (tag, { sameTree = true, behind = 0, lastIsStep = true } = {}) => {
+    closeOthers();
+    const issue = db.newIssue(plan(2));
+    const n = issue.number;
+    await fire("issues", { action: "labeled", label: { name: "orch:go" }, sender: { login: "o" }, issue });
+    const heads = [`${tag}1`.padEnd(40, "a"), `${tag}2`.padEnd(40, "b")];
+    const squash = [`${tag}5`.padEnd(40, "c"), `${tag}6`.padEnd(40, "d")];
+    const fin = squash[1];
+    db.finalSha = fin;
+    const prs = [];
+    for (const k of [1, 2]) {
+      const h = heads[k - 1];
+      db.refs[C.stepBranch(n, k)] = h;
+      await publish(n, "implement", k);
+      const pr = state(n).pr;
+      prs.push(pr);
+      db.issues[pr].merge_commit_sha = k === 2 && !lastIsStep ? "e".repeat(40) : squash[k - 1];
+      if (k === 2) db.compareCommits = { [fin]: squash.map((s2, i) => ({ sha: s2, commit: { committer: { name: "GitHub" }, message: `[run #${n}] Step ${i + 1}: s (#${prs[i]})` }, parents: [{}] })) };
+      ciPass(h);
+      await codexSays(pr, h, "completed", false);
+    }
+    return { n, final: db.issues[state(n).finalPr], heads, squash, fin };
+  };
+  try {
+    // 준비: 같은 tree·뒤처짐 없음 — 최종 PR이 열리자마자 다시 보도록 미리 정보를 넣고 돌린다
+    const prep = (tag, o = {}) => {
+      const heads = [`${tag}1`.padEnd(40, "a"), `${tag}2`.padEnd(40, "b")];
+      const squash = [`${tag}5`.padEnd(40, "c"), `${tag}6`.padEnd(40, "d")];
+      db.commitInfo = { ...(db.commitInfo ?? {}), [squash[1]]: { parents: [{ sha: squash[0] }], commit: { tree: { sha: `${tag}tree` } } }, [heads[1]]: { commit: { tree: { sha: o.sameTree === false ? `${tag}other` : `${tag}tree` } } } };
+      db.compareBehind = { ...(db.compareBehind ?? {}), [heads[1]]: o.behind ?? 0 };
+      db.checks[squash[1]] = [{ name: "test", status: "in_progress", conclusion: null, html_url: "u" }];
+    };
+    prep("a1");
+    { const { n, final } = await run2("a1"); assert.ok(final.merged_at, "차례로 돈 스텝: 바로 반영"); assert.equal(state(n).status, "done"); assert.ok(db.comments[n].some((c) => /같은 코드의 스텝 CI 통과/.test(c.body))); }
+    prep("a2", { behind: 1 });
+    { const { n, final } = await run2("a2"); assert.ok(!final.merged_at, "마지막 스텝 갈래가 앞 스텝 합치기 전(나란히 돎)"); assert.equal(state(n).status, "finalizing"); ciPass(final.head.sha); await ciDone(final.number); assert.ok(final.merged_at, "최종 CI 통과 뒤 반영"); }
+    prep("a3", { sameTree: false });
+    { const { final } = await run2("a3"); assert.ok(!final.merged_at, "코드(tree)가 다르면 기다림"); }
+    prep("a4");
+    { const { final } = await run2("a4", { lastIsStep: false }); assert.ok(!final.merged_at, "맨 끝 커밋이 스텝 합치기가 아니면 기다림"); }
+    // main이 앞서가면 스텝 여럿도 기다림
+    prep("a5"); db.behindBy = 3;
+    { const { final } = await run2("a5"); assert.ok(!final.merged_at, "main이 움직였으면 기다림"); }
+    db.behindBy = 0;
+    // 마지막 스텝이 화면만 바꿔 가벼운 검사만 돌았으면(최종은 앞 스텝 데이터 파일까지 보고 전체) 기다림, 일반 코드면 바로 반영
+    const savedFiles = db.compareFiles;
+    db.impactMap = { lightTestPaths: ["src/ui/**"], dataPaths: [] };
+    db.compareFiles = ["src/ui/badge.tsx"];
+    prep("a6");
+    { const { final } = await run2("a6"); assert.ok(!final.merged_at, "마지막 스텝이 가벼운 검사만 돎 → 최종 전체 검사를 기다림"); }
+    db.compareFiles = ["src/lib/sum.ts"];
+    prep("a7");
+    { const { final } = await run2("a7"); assert.ok(final.merged_at, "마지막 스텝이 전체 검사를 돌았으면 바로 반영"); }
+    db.impactMap = null; db.compareFiles = savedFiles;
+  } finally {
+    if (saved === undefined) delete process.env.ORCH_READ_WAIT_MS; else process.env.ORCH_READ_WAIT_MS = saved;
+    db.commitInfo = {}; db.compareBehind = {};
+  }
 });

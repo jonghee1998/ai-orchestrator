@@ -47,6 +47,7 @@ const REQ_RE = /<!-- orch-pm-review-req:v1 ([a-f0-9]{40}) -->/;
 const CODEX_REQ_RE = /<!-- orch-pm-codex-req:v1 ([a-f0-9]{40}) -->/;
 /** Codex는 PR을 열 때만 스스로 검수한다 → 새 커밋은 '@codex review'로 부르고, 이만큼 답이 없으면 Claude 대체 검수. */
 export const CODEX_WAIT_MS = TIMERS.pmCodexWaitMin * 60_000;
+export const CODEX_SILENT_MS = TIMERS.pmCodexSilentMin * 60_000;
 const reqTimes = (comments, re, sha) => (comments ?? []).filter((c) => re.exec(c.body ?? "")?.[1] === sha).map((c) => Date.parse(c.created_at ?? "")).filter(Number.isFinite);
 
 /**
@@ -75,8 +76,13 @@ export function decidePmMerge({ pr, owner, labels, files, checks, comments, code
   if (cx.result === "none") {
     const asked = reqTimes(comments, CODEX_REQ_RE, pr.head.sha);
     if (!asked.length) return { action: "ask-codex", reason: "이 커밋에 Codex 검수 없음 → @codex review 요청" };
-    if (nowMs - Math.max(...asked) < CODEX_WAIT_MS) return { action: "wait", reason: "Codex 검수 대기" };
-    cx = { result: "error", status: "no_response" };   // 30분 무응답 → Claude 대체 검수
+    const waited = nowMs - Math.max(...asked);
+    // 2.119.0: Codex 앱은 PR이 열리면 요약 글을 먼저 남긴다. 이 PR에 Codex 글이 하나도 없으면 PR 알림 자체를 못 받은 것
+    // (12-19 허브 #711: GitHub 연결 장애 뒤 Codex가 PR을 못 봐 30분을 그냥 기다림) → 10분 뒤 Claude 대체 검수. 검수를 건너뛰지는 않는다.
+    const codexSeen = (comments ?? []).some((c) => C.isTrustedCodex(c.user));
+    if (!codexSeen && waited >= CODEX_SILENT_MS) cx = { result: "error", status: "no_sign" };
+    else if (waited < CODEX_WAIT_MS) return { action: "wait", reason: "Codex 검수 대기" };
+    else cx = { result: "error", status: "no_response" };   // 30분 무응답 → Claude 대체 검수
   }
   if (cx.result === "pass") {
     // 2.93.0: 앞 커밋에서 Claude가 FAIL했으면 Codex PASS만으로 합치지 않는다 — Claude가 자기 지적이 고쳐졌는지 이 커밋에서 다시 본다.
