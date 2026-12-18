@@ -18,6 +18,7 @@ import { pathToFileURL } from "node:url";
 import { isDocLikePath, CASE_GROUPS, CASES_FIRST_CASES } from "./core.mjs";
 import { readTestSwitches } from "./test-switches.mjs";
 import { summarizeTools } from "./tools.mjs";
+import { toolRuleViolations } from "./tool-rules.mjs";
 
 export const CASES_FILE = ".orch/CASES.md";
 /** 표에 꼭 따져 볼 묶음(모든 코드 공통, core.CASE_GROUPS). 2.105.0 CASE_TABLE_CASES에 겹침·되풀이·경계를 더했다(#668·#670·#686). */
@@ -330,12 +331,13 @@ export function verifyPrompt({ mode } = {}) {
     "3. SUMMARY.md '완료 기준 확인'에 실행한 명령과 실제 출력 숫자(통과·실패 개수)를 적는다.",
   ].join("\n");
 }
-export function retryPrompt(res, { mode, verifyMissing = false } = {}) {
+export function retryPrompt(res, { mode, verifyMissing = false, misses = [] } = {}) {
   return [
     "# 경우 표 채우기 (엔진 2.107.0 — 검수에 넘기기 전 마지막 한 번)",
     "",
     `방금 끝낸 ${mode === "fix" ? "수정" : "구현"}을 엔진이 기계로 확인했더니 경우 표가 모자랍니다. 검수에 넘어가기 전에 이것만 고치세요.`,
     ...(verifyMissing ? ["", `- ${VERIFY_MISSING} 아래 5번에서 꼭 돌린다.`] : []),
+    ...(misses.length ? ["", "도구 규칙도 어겼습니다(2.122.0) — 그 스킬의 SKILL.md를 읽고 바꾼 파일에 적용한다:", ...misses.map((m) => `- ${m}`)] : []),
     "",
     ...res.problems.map((p) => `- ${p}`),
     "",
@@ -426,6 +428,46 @@ function noVerify(execFile, changedCount) {
   try { return noVerifyIn(JSON.parse(fs.readFileSync(execFile, "utf8")), changedCount); } catch { return false; }
 }
 
+/**
+ * 2.122.0: 검증 말고 다른 도구 규칙(화면 파일인데 impeccable 안 씀·담당 스킬 안 씀·결과를 안 기다리고 넘김)도 검수 전에 고치게 한다.
+ * 이대로 검수에 가면 '도구 규칙 위반'으로 1차 FAIL이 확정이다(개인 대시보드 #220: 화면 훅을 바꾸고 impeccable을 안 읽어 FAIL).
+ * 검증 명령 규칙은 noVerifyIn이 따로 본다. 기록이 없거나 못 읽으면 [](기록 없다고 막지 않음).
+ */
+export function ruleMissesIn({ transcript, files, impact = {}, installed = [] } = {}) {
+  const summary = summarizeTools(Array.isArray(transcript) ? transcript : []);
+  if (!summary || !Object.keys(summary.counts ?? {}).length) return [];
+  return toolRuleViolations({ summary, files, uiPaths: impact?.uiPaths ?? [], skillPaths: impact?.skillPaths ?? {}, installed })
+    .filter((v) => !v.startsWith("검증 명령"));
+}
+function ruleMisses(execFile, startSha, files) {
+  try {
+    const transcript = JSON.parse(fs.readFileSync(execFile, "utf8"));
+    const show = (spec) => { try { return execFileSync("git", ["show", spec], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }); } catch { return ""; } };
+    let impact = {};
+    try { impact = JSON.parse(show(`${startSha}:docs/impact-map.json`) || "{}"); } catch { impact = {}; }
+    let installed = [];
+    try { installed = execFileSync("git", ["ls-tree", "--name-only", `${startSha}:.claude/skills`], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }).split("\n").filter(Boolean); } catch { installed = []; }
+    return ruleMissesIn({ transcript, files, impact, installed });
+  } catch { return []; }
+}
+/** 2.122.0: 표는 맞는데 도구 규칙만 어겼을 때(검증 안 돌림 포함) 이어 갈 지시. */
+export function rulesPrompt({ mode, verifyMissing = false, misses = [] } = {}) {
+  if (!misses.length) return verifyPrompt({ mode });
+  return [
+    "# 도구 규칙 지키기 (엔진 2.122.0 — 검수에 넘기기 전)",
+    "",
+    `방금 끝낸 ${mode === "fix" ? "수정" : "구현"}을 엔진이 확인했더니 아래 규칙을 어겼습니다. 이대로 검수에 가면 '도구 규칙 위반'으로 반드시 FAIL됩니다. 검수 전에 이것만 고치세요.`,
+    "",
+    ...misses.map((m) => `- ${m}`),
+    ...(verifyMissing ? [`- ${VERIFY_MISSING}`] : []),
+    "",
+    "할 일:",
+    "1. 위에 적힌 스킬의 SKILL.md를 읽고, 이번에 바꾼 그 파일들에 그 지침을 실제로 적용한다(필요하면 고친다). 이 스텝 범위 밖 파일은 건드리지 않는다.",
+    "2. 저장소의 전체 검증 명령(`npm test` 등)을 앞에서(백그라운드 아님) 끝까지 한 번 돌려 통과를 확인한다(Bash timeout 600000).",
+    "3. SUMMARY.md 끝에 '도구 규칙 보완: 읽은 스킬·고친 것'을 한 줄 더한다.",
+  ].join("\n");
+}
+
 function setOutput(k, v) {
   const out = process.env.GITHUB_OUTPUT;
   const s = String(v ?? "");
@@ -454,11 +496,16 @@ if (import.meta.url === pathToFileURL(process.argv[1] ?? "").href) {
       console.log("시험장 시험 스위치: 경우 표 채우기 단계를 일부러 한 번 돌림");
     }
     // 2.114.0: 검증 명령을 한 번도 안 돌렸으면 검수 전에 이어서 돌리게 한다(안 그러면 도구 규칙 위반으로 1차 검수 FAIL 확정, 시험장 #648).
-    const verifyMissing = noVerify(path.join(process.env.RUNNER_TEMP ?? ".", "claude-execution-output.json"), res.code.length || collect(startSha).changed.length);
+    const execPath = path.join(process.env.RUNNER_TEMP ?? ".", "claude-execution-output.json");
+    const changedNow = collect(startSha).changed;
+    const verifyMissing = noVerify(execPath, res.code.length || changedNow.length);
     if (verifyMissing) console.log("검증 명령을 한 번도 안 돌림 — 검수 전에 이어서 돌리게 함");
-    setOutput("retry", retry || verifyMissing ? "true" : "false");
-    if (retry) setOutput("prompt", retryPrompt(res, { mode, verifyMissing }));
-    else if (verifyMissing) setOutput("prompt", verifyPrompt({ mode }));
+    // 2.122.0: 화면 파일인데 impeccable 안 씀 등 다른 도구 규칙도 검수 전에 고치게(고치기 회차 포함 — 회차마다 같은 규칙).
+    const misses = ruleMisses(execPath, startSha, changedNow);
+    for (const m of misses) console.log(`도구 규칙 위반 — 검수 전에 고치게 함: ${m}`);
+    setOutput("retry", retry || verifyMissing || misses.length ? "true" : "false");
+    if (retry) setOutput("prompt", retryPrompt(res, { mode, verifyMissing, misses }));
+    else if (verifyMissing || misses.length) setOutput("prompt", rulesPrompt({ mode, verifyMissing, misses }));
   } else if (cmd === "save-transcript" || cmd === "join-transcript") {
     // 두 번째 Claude 실행이 실행 기록 파일을 덮어쓰므로, 첫 기록을 따로 두었다가 뒤에 이어 붙인다(토큰·주간 사용량·도구 규칙이 둘 다 셈).
     const dir = process.env.RUNNER_TEMP ?? ".";

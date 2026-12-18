@@ -503,3 +503,42 @@ test("2.118.0: 구현 지시가 세 호출 모든 순서 테스트와 완료 기
   const C = await import("./core.mjs");
   for (const w of ["모든 순서", "A 다시", "완료 기준(done_when)마다", "첫 조회 시간 초과", "실제 쓰기·다시 읽기 함수", "공백만 있는 글자"]) assert.ok(C.IMPL_CASE_TABLE.includes(w), w);
 });
+
+// 2.122.0 재발 방지: 개인 대시보드 #220 — 화면 훅(components/dashboard/use-dashboard-data.ts)을 바꾸고 디자인 스킬 impeccable을 안 읽어
+// '도구 규칙 위반'으로 1차 검수 FAIL. 엔진이 검수 전에 알 수 있는 위반이라 검증 안 돌림(2.114.0)처럼 검수 전에 이어서 고치게 한다.
+const editT = (fp) => ({ type: "assistant", message: { content: [{ type: "tool_use", name: "Edit", input: { file_path: fp } }] } });
+const bashT = (command) => ({ type: "assistant", message: { content: [{ type: "tool_use", name: "Bash", input: { command } }] } });
+const readT = (fp) => ({ type: "assistant", message: { content: [{ type: "tool_use", name: "Read", input: { file_path: fp } }] } });
+test("2.122.0 ruleMissesIn: 화면 파일을 바꿨는데 impeccable을 안 쓰면 위반, 읽었으면 없음, 검증 규칙은 따로(noVerifyIn)", () => {
+  const impact = { uiPaths: ["components/**"] };
+  const files = ["components/dashboard/use-dashboard-data.ts"];
+  const miss = CC.ruleMissesIn({ transcript: [editT("/w/components/dashboard/use-dashboard-data.ts"), bashT("npm test")], files, impact, installed: ["impeccable"] });
+  assert.equal(miss.length, 1);
+  assert.match(miss[0], /impeccable/);
+  assert.deepEqual(CC.ruleMissesIn({ transcript: [readT("/w/.claude/skills/impeccable/SKILL.md"), editT("/w/components/a.tsx"), bashT("npm test")], files, impact, installed: ["impeccable"] }), []);
+  assert.deepEqual(CC.ruleMissesIn({ transcript: [editT("/w/components/a.tsx")], files, impact: {}, installed: [] }), [], "화면 경로 목록이 없으면 규칙 없음, 검증 안 돌림은 여기서 안 셈");
+  assert.deepEqual(CC.ruleMissesIn({ transcript: [], files, impact, installed: ["impeccable"] }), [], "실행 기록이 없으면(Codex 구현 등) 막지 않음");
+  assert.deepEqual(CC.ruleMissesIn({ transcript: [editT("/w/src/lib/a.ts"), bashT("npm test")], files: ["src/lib/a.ts"], impact, installed: ["impeccable"] }), [], "화면 파일이 아니면 없음");
+});
+test("2.122.0 CLI: 표는 맞는데 화면 파일을 바꾸고 impeccable을 안 썼으면 retry=true + 그 스킬을 읽고 적용하라는 지시", () => {
+  const { d } = repo();
+  fs.mkdirSync(path.join(d, "docs"), { recursive: true });
+  fs.writeFileSync(path.join(d, "docs/impact-map.json"), JSON.stringify({ uiPaths: ["src/ui/**"] }));
+  fs.mkdirSync(path.join(d, ".claude/skills/impeccable"), { recursive: true });
+  fs.writeFileSync(path.join(d, ".claude/skills/impeccable/SKILL.md"), "# impeccable\n");
+  execFileSync("git", ["add", "."], { cwd: d }); execFileSync("git", ["commit", "-qm", "map"], { cwd: d });
+  const sha = execFileSync("git", ["rev-parse", "HEAD"], { cwd: d, encoding: "utf8" }).trim();
+  fs.mkdirSync(path.join(d, "src/ui"), { recursive: true });
+  fs.writeFileSync(path.join(d, "src/ui/badge.ts"), "export const badge = (x) => x ?? '';\n");
+  fs.mkdirSync(path.join(d, ".orch"));
+  fs.writeFileSync(path.join(d, ".orch/CASES.md"), table(["| [빈 값] x가 없음 | 빈 글자 | `x가 없으면 빈 글자` |"]));
+  fs.writeFileSync(path.join(d, "src/ui/badge.test.ts"), 'test("x가 없으면 빈 글자", () => {});\n');
+  fs.writeFileSync(path.join(d, "claude-execution-output.json"), JSON.stringify([editT(path.join(d, "src/ui/badge.ts")), bashT("npm test")]));
+  const out = run(d, sha);
+  assert.match(out, /retry<<\S+\ntrue\n/);
+  assert.match(out, /도구 규칙 지키기/);
+  assert.match(out, /impeccable/);
+  assert.doesNotMatch(out, /경우 표 채우기/, "표는 맞음");
+  fs.writeFileSync(path.join(d, "claude-execution-output.json"), JSON.stringify([readT(path.join(d, ".claude/skills/impeccable/SKILL.md")), editT(path.join(d, "src/ui/badge.ts")), bashT("npm test")]));
+  assert.match(run(d, sha), /retry<<\S+\nfalse\n/, "스킬을 읽었으면 다시 안 부름");
+});
