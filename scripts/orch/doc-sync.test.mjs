@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { globRe, impactViolations, ARCH_DOC, envNames, documentedEnv, envViolations, ENGINE_ENV, exampleEnv, EXAMPLE_ENV_RE } from "./doc-sync.mjs";
+import { globRe, impactViolations, ARCH_DOC, envNames, documentedEnv, envViolations, ENGINE_ENV, exampleEnv, EXAMPLE_ENV_RE, testCountClaims, countTests, resolveTestFile, testCountCheck, addedLines, TEST_COUNT_DOCS } from "./doc-sync.mjs";
 
 test("globRe: ** 와 * 구분", () => {
   assert.ok(globRe("scripts/orch/**").test("scripts/orch/core.mjs"));
@@ -182,4 +182,72 @@ test("envViolations(엔진 2.102.0): envDoc가 없는 impact-map이면 죽지 �
   const env = Object.fromEntries(Object.entries(process.env).filter(([k]) => !/^(GITHUB_|CI$)/.test(k)));   // CI의 PR 비교 설정이 이 빈 저장소에 새지 않게
   const out = execFileSync(process.execPath, [new URL("./doc-sync.mjs", import.meta.url).pathname, "HEAD"], { cwd: root, encoding: "utf8", env });
   assert.match(out, /envDoc 없음 — 이 확인은 건너뜀/);
+});
+
+test("2.105.0 testCountClaims·countTests·resolveTestFile: 문서의 '`이름.test` N개'와 실제 test(·it( 수", () => {
+  assert.deepEqual(TEST_COUNT_DOCS, ["docs/ORCH_MANUAL.md", "docs/PM_HANDOFF.md"]);
+  const doc = "재발 방지: `weeklyLock.test` 5개, `weekly-lock.test` 15개(…)\n`scripts/deploy-workflow.test.mjs` 6개 추가 / `flow.test`의 1개 / `a.test` 3개 더 / `b.test` 2 개";
+  assert.deepEqual(testCountClaims(doc), [
+    { line: 1, name: "weeklyLock.test", n: 5 },
+    { line: 1, name: "weekly-lock.test", n: 15 },
+    { line: 2, name: "b.test", n: 2 },
+  ]);   // 'N개 추가'·'N개 더'(이번에 더한 수)와 백틱 뒤에 다른 말이 낀 것은 세지 않음
+  assert.equal(countTests("test('a', () => {});\n  test(\"b\", () => {});\nit('c', f);\ntest.skip('d');\n// test('주석은 줄 앞이 아님')\nconst x = test;\n  it.only ('e')"), 5);
+  const files = ["src/lib/orch/weeklyLock.test.ts", "scripts/orch/weekly-lock.test.mjs", "scripts/orch/weekly-lock.mjs", "a/x.test.mjs", "b/x.test.ts"];
+  assert.equal(resolveTestFile("weeklyLock.test", files), "src/lib/orch/weeklyLock.test.ts");
+  assert.equal(resolveTestFile("weekly-lock.test", files), "scripts/orch/weekly-lock.test.mjs");
+  assert.equal(resolveTestFile("scripts/orch/weekly-lock.test.mjs", files), "scripts/orch/weekly-lock.test.mjs");
+  assert.equal(resolveTestFile("x.test", files), null, "여러 개면 건너뜀");
+  assert.equal(resolveTestFile("nope.test", files), null);
+});
+
+test("2.105.0 testCountCheck: 이번에 바뀐 줄의 틀린 개수는 실패, 원래부터 틀린 줄은 안내, 바뀐 줄을 모르면 경고", () => {
+  const files = ["t/a.test.mjs", "t/b.test.mjs"];
+  const src = { "t/a.test.mjs": "test('1');\ntest('2');\ntest('3');\n", "t/b.test.mjs": "test('1');\n" };
+  const read = (f) => src[f];
+  const text = "x `a.test` 5개\ny `b.test` 1개\nz `b.test` 4개\nw `a.test` 3개";
+  const r = testCountCheck({ docs: [{ path: "docs/ORCH_MANUAL.md", text, changed: new Set([1, 2, 4]) }], files, read });
+  assert.deepEqual(r.bad, [{ doc: "docs/ORCH_MANUAL.md", line: 1, name: "a.test", file: "t/a.test.mjs", said: 5, actual: 3 }]);   // 허브 #662: 5라 썼는데 실제 다름
+  assert.deepEqual(r.old.map((x) => x.line), [3]);
+  assert.equal(r.checked, 4);
+  const u = testCountCheck({ docs: [{ path: "d", text, changed: null }], files, read });
+  assert.deepEqual(u.unknown.map((x) => x.line), [1, 3]);
+  assert.equal(u.bad.length, 0);
+  assert.deepEqual(addedLines("@@ -3,0 +4,2 @@\n+a\n+b\n@@ -10 +12 @@\n-x\n+y\n@@ -20,3 +23,0 @@\n"), new Set([4, 5, 12]));
+});
+
+test("2.105.0 doc-sync CLI: 매뉴얼에 새로 쓴 테스트 개수가 실제와 다르면 실패, 'N개 추가'·맞는 수·옛 줄은 통과", async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "testcount-"));
+  const { execFileSync, spawnSync } = await import("node:child_process");
+  const g = (...a) => execFileSync("git", a, { cwd: root, stdio: "pipe" });
+  g("init", "-q", "-b", "main"); g("config", "user.email", "t@t"); g("config", "user.name", "t");
+  fs.mkdirSync(path.join(root, "docs")); fs.mkdirSync(path.join(root, "t"));
+  fs.writeFileSync(path.join(root, "docs/impact-map.json"), JSON.stringify({ rules: [] }));
+  fs.writeFileSync(path.join(root, "t/lock.test.mjs"), "test('a');\ntest('b');\n");
+  fs.writeFileSync(path.join(root, "docs/ORCH_MANUAL.md"), "# 매뉴얼\n옛 기록: `lock.test` 1개\n");
+  g("add", "-A"); g("commit", "-q", "-m", "base");
+  const base = execFileSync("git", ["rev-parse", "HEAD"], { cwd: root, encoding: "utf8" }).trim();
+  const env = Object.fromEntries(Object.entries(process.env).filter(([k]) => !/^(GITHUB_|CI$)/.test(k)));
+  const cli = new URL("./doc-sync.mjs", import.meta.url).pathname;
+  const run = () => spawnSync(process.execPath, [cli, base], { cwd: root, encoding: "utf8", env });
+  fs.appendFileSync(path.join(root, "docs/ORCH_MANUAL.md"), "재발 방지: `lock.test` 5개\n");
+  g("commit", "-qam", "wrong");
+  let r = run();
+  assert.equal(r.status, 1, r.stdout);
+  assert.match(r.stdout, /❌ 테스트 개수: docs\/ORCH_MANUAL\.md:3 `lock\.test` 5개라 적었지만 t\/lock\.test\.mjs의 test\(·it\( 는 2개/);
+  assert.match(r.stdout, /ℹ️ 테스트 개수: 원래부터 다른 줄 1개/);   // 옛 줄(1개)은 실패 아님
+  fs.writeFileSync(path.join(root, "docs/ORCH_MANUAL.md"), "# 매뉴얼\n옛 기록: `lock.test` 1개\n재발 방지: `lock.test` 2개, 이번 `lock.test` 1개 추가\n");
+  g("commit", "-qam", "fixed");
+  r = run();
+  assert.equal(r.status, 0, r.stdout);
+  assert.match(r.stdout, /✅ 테스트 개수/);
+  fs.rmSync(root, { recursive: true, force: true });
+});
+
+test("diffBase: 기준이 지금 커밋(main 푸시 CI)이면 바로 앞 커밋과 비교한다(Codex #692 — 새로 틀린 테스트 개수를 옛 기록으로 넘기던 문제)", async () => {
+  const { diffBase } = await import("./doc-sync.mjs");
+  const fake = (map) => (args) => { const k = args.join(" "); if (!(k in map)) throw new Error("no"); return map[k]; };
+  assert.equal(diffBase("origin/main", fake({ "merge-base origin/main HEAD": "aaa", "rev-parse HEAD": "aaa", "rev-parse HEAD~1": "bbb" })), "bbb");
+  assert.equal(diffBase("origin/main", fake({ "merge-base origin/main HEAD": "ccc", "rev-parse HEAD": "aaa", "rev-parse HEAD~1": "bbb" })), "ccc");
+  assert.equal(diffBase("origin/x", fake({ "rev-parse HEAD": "aaa", "rev-parse HEAD~1": "bbb" })), "bbb");
 });

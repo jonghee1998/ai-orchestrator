@@ -14,6 +14,9 @@
 //    상황판 구조 탭은 main의 architecture.json을 바로 읽으므로, 반영되면 화면 구조도 바로 바뀐다.
 // 4) (2.46.0) 새 화면은 화면 테스트에: scripts/screens/run.mjs가 있는 저장소에서 새 화면 경로(app/**/page.*)는
 //    scripts/screens/ 코드에 그 경로가 있어야 한다(테스트가 연다). 판정은 screen-routes.mjs, 면제 `Screens-Impact: none - <이유>`.
+// 5) (2.105.0) 문서 속 테스트 개수: docs/ORCH_MANUAL.md·docs/PM_HANDOFF.md에 "`weeklyLock.test` 17개"처럼 (백틱 이름 바로 뒤) 쓴 개수가
+//    그 테스트 파일의 실제 test(·it( 수와 맞는지 본다. 이번 변경에서 바뀐 줄이 틀리면 실패, 원래부터 틀린 줄은 안내만(옛 기록은 그때 숫자라서).
+//    이번에 더한 수는 "N개 추가"로 쓰면 세지 않는다. 파일을 못 찾거나 여러 개면 건너뛴다. 근거: 허브 #662 — 매뉴얼에 5개라 썼는데 실제 17개(검수 FAIL 5.2분).
 // 이 파일은 scripts/orch/ 에 있어 구현 AI가 바꿀 수 없고, 모든 프로젝트에 같은 내용으로 설치된다.
 import fs from "node:fs";
 import path from "node:path";
@@ -211,7 +214,71 @@ export function envViolations(root, cfg) {
   return { missing, unused, exampleOnly };
 }
 
+/** 2.105.0: 테스트 개수를 맞춰 볼 문서. */
+export const TEST_COUNT_DOCS = ["docs/ORCH_MANUAL.md", "docs/PM_HANDOFF.md"];
+/** 문서 글자 → [{line, name, n}]. "`이름.test` N개"(백틱 바로 뒤 숫자)만 세고, "N개 추가·더·늘" 은 이번에 더한 수라 뺀다. */
+export function testCountClaims(text) {
+  const out = [];
+  String(text ?? "").split("\n").forEach((l, i) => {
+    for (const m of l.matchAll(/`([\w./-]+\.test(?:\.[a-z]+)?)`\s?(\d+)\s?개(?!\s?(?:추가|더|늘|증가|새로))/g)) out.push({ line: i + 1, name: m[1], n: Number(m[2]) });
+  });
+  return out;
+}
+/** 테스트 파일 글자 → test(·it( 부르는 수(줄 앞, .only·.skip·.todo 포함). */
+export function countTests(text) {
+  return (String(text ?? "").match(/^[ \t]*(?:test|it)(?:\.(?:only|skip|todo))?\s*\(/gm) ?? []).length;
+}
+/** 문서의 테스트 이름 → 추적 파일 하나(경로 그대로, 또는 끝 이름·확장자 뺀 이름이 같은 것). 없거나 여러 개면 null. */
+export function resolveTestFile(name, files) {
+  const same = (f) => f === name || f.endsWith(`/${name}`);
+  const noExt = (f) => f.replace(/\.[a-z]+$/, "");
+  const hits = (files ?? []).filter((f) => same(f) || (!/\.test\.[a-z]+$/.test(name) && same(noExt(f)) && /\.test\.[a-z]+$/.test(f)));
+  return hits.length === 1 ? hits[0] : null;
+}
+/**
+ * docs: [{path, text, changed: Set<줄 번호>|null}] (null = 바뀐 줄을 모름 → 경고), files: 추적 파일 목록, read(f) → 글자.
+ * @returns {{bad: object[], old: object[], unknown: object[], checked: number}} bad = 바뀐 줄의 어긋남(실패), old = 원래부터(안내), unknown = 바뀐 줄 모름(경고)
+ */
+export function testCountCheck({ docs, files, read }) {
+  const bad = [], old = [], unknown = [];
+  let checked = 0;
+  for (const d of docs ?? []) {
+    for (const c of testCountClaims(d.text)) {
+      const file = resolveTestFile(c.name, files);
+      if (!file) continue;
+      checked++;
+      let actual;
+      try { actual = countTests(read(file)); } catch { continue; }
+      if (actual === c.n) continue;
+      const row = { doc: d.path, line: c.line, name: c.name, file, said: c.n, actual };
+      (d.changed === null ? unknown : d.changed.has(c.line) ? bad : old).push(row);
+    }
+  }
+  return { bad, old, unknown, checked };
+}
+/** `git diff -U0` 출력 → 새 쪽에서 바뀐(더한) 줄 번호. */
+export function addedLines(diff) {
+  const out = new Set();
+  for (const m of String(diff ?? "").matchAll(/^@@ -\d+(?:,\d+)? \+(\d+)(?:,(\d+))? @@/gm)) {
+    const start = Number(m[1]), n = m[2] === undefined ? 1 : Number(m[2]);
+    for (let i = 0; i < n; i++) out.add(start + i);
+  }
+  return out;
+}
+
 const git = (args) => execFileSync("git", args, { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }).trim();
+
+/**
+ * 비교 기준 커밋. 세 검사(영향 규칙·구조/화면 트리·테스트 개수)가 같은 기준을 쓰게 한 곳에 둔다(2.105.0, Codex #692).
+ * main에 푸시된 CI에서는 origin/main이 지금 커밋 자체라 merge-base가 HEAD → 바뀐 줄이 0개가 되어 새로 틀린 내용을
+ * '옛 기록'으로 넘기던 문제(테스트 개수)를 막으려고, 기준이 HEAD면 바로 앞 커밋(HEAD~1)과 비교한다.
+ */
+export function diffBase(baseRef, run = git) {
+  let base;
+  try { base = run(["merge-base", baseRef, "HEAD"]); } catch { base = run(["rev-parse", "HEAD~1"]); }
+  if (base === run(["rev-parse", "HEAD"])) base = run(["rev-parse", "HEAD~1"]);
+  return base;
+}
 
 function main() {
   const root = process.cwd();
@@ -226,9 +293,7 @@ function main() {
   const strict = target === "main" || target === "";
   let changed = [], commits = [];
   try {
-    let base;
-    try { base = git(["merge-base", baseRef, "HEAD"]); } catch { base = git(["rev-parse", "HEAD~1"]); }
-    if (base === git(["rev-parse", "HEAD"])) base = git(["rev-parse", "HEAD~1"]);
+    const base = diffBase(baseRef);
     changed = git(["diff", "--name-only", "--no-renames", `${base}...HEAD`]).split("\n").filter(Boolean);
     // 병합 커밋(PR CI가 검사하는 GitHub 검사용 merge 포함)은 면제 판단에서 뺀다 — 면제는 실제 작성 커밋에만.
     // 병합에서만 바뀐 파일은 어느 커밋에도 면제되지 않으므로 그대로 검사된다.
@@ -258,9 +323,7 @@ function main() {
     trees = { headFiles: [], baseFiles: null };
     try {
       trees.headFiles = git(["ls-files"]).split("\n").filter(Boolean);
-      let base;
-      try { base = git(["merge-base", baseRef, "HEAD"]); } catch { base = git(["rev-parse", "HEAD~1"]); }
-      if (base === git(["rev-parse", "HEAD"])) base = git(["rev-parse", "HEAD~1"]);
+      const base = diffBase(baseRef);
       trees.baseFiles = git(["ls-tree", "-r", "--name-only", base]).split("\n").filter(Boolean);
     } catch (e) { console.log(`⚠️ 비교 기준을 못 읽음(${String(e.message).split("\n")[0]}) — 새 모듈·새 화면 판정 건너뜀`); }
     return trees;
@@ -296,6 +359,24 @@ function main() {
       if (sr.missingOld.length) console.log(`ℹ️ 화면 테스트가 원래부터 열지 않는 화면 ${sr.missingOld.length}개 — ${sr.missingOld.slice(0, 12).join(", ")}${sr.missingOld.length > 12 ? " …" : ""}`);
       if (!sr.missingNew.length) console.log(`✅ 새 화면: 화면 ${sr.total}개 중 새 화면 ${sr.added.length}개 모두 화면 테스트가 엶`);
     }
+  }
+
+  // 5) 문서 속 테스트 개수 (2.105.0)
+  {
+    const { headFiles } = readTrees();
+    let base = null;
+    try { base = diffBase(baseRef); } catch { /* 모름(첫 커밋 등) */ }
+    const docs = TEST_COUNT_DOCS.filter((d) => fs.existsSync(path.join(root, d))).map((d) => {
+      let changed = null;
+      if (base) { try { changed = addedLines(git(["diff", "-U0", "--no-renames", base, "--", d])); } catch { changed = null; } }
+      return { path: d, text: fs.readFileSync(path.join(root, d), "utf8"), changed };
+    });
+    const tc = testCountCheck({ docs, files: headFiles, read: (f) => fs.readFileSync(path.join(root, f), "utf8") });
+    const say = (x) => `${x.doc}:${x.line} \`${x.name}\` ${x.said}개라 적었지만 ${x.file}의 test(·it( 는 ${x.actual}개`;
+    for (const x of tc.bad) { failed = true; console.log(`❌ 테스트 개수: ${say(x)} — 전체 개수면 실제 수로 고치고, 이번에 더한 수면 'N개 추가'로 쓰기`); }
+    for (const x of tc.unknown) console.log(`⚠️ 테스트 개수: ${say(x)} (비교 기준이 없어 이번에 바뀐 줄인지 모름)`);
+    if (tc.old.length) console.log(`ℹ️ 테스트 개수: 원래부터 다른 줄 ${tc.old.length}개(옛 기록일 수 있음) — ${tc.old.slice(0, 5).map(say).join(" / ")}`);
+    if (!tc.bad.length && !tc.unknown.length) console.log(`✅ 테스트 개수: 문서에 적은 개수 ${tc.checked}곳 중 바뀐 줄은 모두 실제와 같음`);
   }
 
   // 2) 환경변수 명세
