@@ -43,3 +43,6 @@ credentials.json
 
 # 결과 화면 테스트 스크린샷
 .screens/
+
+# 경우 표·SUMMARY 등 엔진 작업 파일(커밋하지 않음, 2.107.0)
+.orch/

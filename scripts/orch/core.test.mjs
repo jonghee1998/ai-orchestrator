@@ -897,7 +897,14 @@ test("IMPL_SELF_REVIEW (2.92.0): 구현·수정 지시가 검수 기준과 같�
   // 2.105.0: 판정·감시·동시성·API 페이지 코드면 SUMMARY에 경우 표 + 경우마다 테스트, '모름'은 실패 쪽(fail-closed)
   assert.ok(C.IMPL_SELF_REVIEW.includes(C.IMPL_CASE_TABLE));
   for (const k of ["판정", "감시", "동시성", "페이지", "경우 표", "SUMMARY", "fail-closed", "테스트"]) assert.ok(C.IMPL_CASE_TABLE.includes(k), k);
-  for (const c of C.CASE_TABLE_CASES) assert.ok(C.IMPL_CASE_TABLE.includes(c), c);
+  // 2.107.0: 구현 지시는 옛 경우 목록 대신 아홉 묶음 "경우 먼저" 표를 코드보다 먼저 쓰게 한다(엔진이 case-check로 확인).
+  for (const c of C.CASES_FIRST_CASES) assert.ok(C.IMPL_CASE_TABLE.includes(c), c);
+  for (const k of [".orch/CASES.md", "| 경우 | 기대 동작 | 지키는 테스트 |", "전에", "해당 없음 — 이유", "백틱"]) assert.ok(C.IMPL_CASE_TABLE.includes(k), k);
+  assert.equal(C.CASE_GROUPS.length, 9);
+  for (const g of ["빈 값", "없음", "실패", "잘림", "겹침", "순서", "되풀이", "경로", "경계"]) assert.ok(C.CASE_GROUPS.some(([l]) => l === g), g);
+  // 검수는 엔진 검사 ⚠️를 FAIL로, 표에 없던 경우를 따로 지적한다. 수정은 지적마다 경우 표 줄+테스트를 먼저.
+  for (const k of ["경우 표 검사", "⚠️", "FAIL", "경우 표에 없던 경우"]) assert.ok(C.REVIEW_CASES.includes(k), k);
+  for (const k of ["CASES.md", "테스트"]) assert.ok(C.FIX_CASES.includes(k), k);
   for (const c of ["빈 값", "키 없음", "시간 초과", "예외", "설정 없음", "A→B", "B→A"]) assert.ok(C.CASE_TABLE_CASES.join("·").includes(c), c);
   assert.match(C.FAIL_CLOSED, /성공·'문제 없음'으로 치지 않는다/);
 });

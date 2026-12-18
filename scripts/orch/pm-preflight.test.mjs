@@ -88,14 +88,19 @@ test("2.106.0 pm-preflight 실제 저장소: 영향 문서 빠짐·버전 겹침
     assert.match(r.line, /관련 테스트 실패/);
     assert.match(r.line, /패치노트 2\.104\.11가 기준\(main\) 2\.104\.11보다 크지 않음/);
     assert.ok(r.details.some((d) => /docs\/ORCH_MANUAL\.md/.test(d)), r.details.join("\n"));
-    // 다 고침
-    w("scripts/orch/widget.test.mjs", 'import test from "node:test"; import assert from "node:assert"; import { x } from "./widget.mjs"; test("x", () => assert.equal(x, 2));\n');
+    assert.match(r.line, /❌ 경우 표 모자람/, "2.107.0: 코드를 바꿨는데 경우 표가 없음");
+    // 다 고침(2.107.0: 경우 표는 커밋하지 않는 .orch/CASES.md에)
+    w("scripts/orch/widget.test.mjs", 'import test from "node:test"; import assert from "node:assert"; import { x } from "./widget.mjs"; test("x는 2를 내보낸다", () => assert.equal(x, 2));\n');
+    fs.mkdirSync(path.join(dir, ".orch"), { recursive: true });
+    fs.writeFileSync(path.join(dir, ".orch/CASES.md"), ["| 경우 | 기대 동작 | 지키는 테스트 |", "|---|---|---|", "| [경계] 값이 2 | x === 2 | `x는 2를 내보낸다` |",
+      ...["빈 값", "없음", "실패", "잘림", "겹침", "순서", "되풀이", "경로"].map((g) => `| [${g}] 상수 | 해당 없음 — 입력 없는 상수 | 해당 없음 — 위와 같음 |`)].join("\n"));
     w("docs/ORCH_MANUAL.md", "# 매뉴얼\n- x는 2\n");
     w("src/lib/patchnotes.ts", 'export const PATCH_NOTES = [\n  { version: "2.104.12", date: "2026-12-18", title: "fix", items: ["b"] },\n  { version: "2.104.11", date: "2026-12-18", title: "t", items: ["a"] },\n];\n');
     git("commit", "-qam", "fix");
     r = run();
     assert.equal(r.ok, true, `${r.line}\n${r.details.join("\n")}`);
-    assert.match(r.line, /^pm-preflight: ✅ doc-sync 통과 · 영향 문서 규칙 1개 통과 · 관련 테스트 1개 파일 통과\(1개\) · 패치노트 2\.104\.12 > 2\.104\.11 \(기준 base, 커밋 [0-9a-f]+\)$/);
+    assert.match(r.line, /^pm-preflight: ✅ doc-sync 통과 · 영향 문서 규칙 1개 통과 · 관련 테스트 1개 파일 통과\(1개\) · 패치노트 2\.104\.12 > 2\.104\.11 · 경우 표 1개·테스트 1\/1 \(기준 base, 커밋 [0-9a-f]+\)$/);
+    assert.match(r.caseNote, /경우 표 검사 \(엔진 자동, 2\.107\.0\): ✅/);
     // 찾기만(--no-run)
     assert.match(runPreflight({ cwd: dir, base: "base", fetch: false, run: false }).line, /관련 테스트 1개 찾음\(안 돌림\)/);
   } finally {

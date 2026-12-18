@@ -14,6 +14,7 @@ import { client } from "./github.mjs";
 import { createLock } from "./lock.mjs";
 import { toolRulesReport } from "./tool-rules.mjs";
 import { checkWorktree as checkLineJoins, describe as describeJoin } from "./diff-shape.mjs";
+import { runCheck as checkCasesNow, summaryNote as casesNote } from "./case-check.mjs";
 import { noteClaudeAuth } from "./claude-auth.mjs";
 import { readInstalledTools, readImpactMap, toolGuide, hasPlaywright, screenStep } from "./tool-guide.mjs";
 import * as R from "./reconcile.mjs";
@@ -2072,8 +2073,18 @@ async function commitAndPush() {
   const branch = env.BRANCH, startSha = env.START_SHA, n = env.ISSUE, step = env.STEP;
   const blocked = readNote("BLOCKED.md");
   let summary = readNote("SUMMARY.md");
-  fs.rmSync(".orch", { recursive: true, force: true });
   const merging0 = fs.existsSync(path.join(env.RUNNER_TEMP ?? ".", "merge-main"));
+  // 2.107.0 경우 먼저: .orch/CASES.md(코드보다 먼저 쓴 경우 표)를 지우기 전에 기계로 확인해 SUMMARY에 붙인다 — 검수자가 표와 빠진 것을 본다.
+  // 모자라면 이미 같은 작업 안에서 'Claude (경우 표 채우기)'가 한 번 더 돌았다(engine-claude-work). 여기는 마지막 결과를 남길 뿐 막지 않는다.
+  let caseNote = "";
+  if (!blocked && !merging0 && startSha) {
+    try {
+      const { rows, res } = checkCasesNow({ startSha, mode: env.MODE, execFile: path.join(env.RUNNER_TEMP ?? ".", "claude-execution-output.json") });
+      caseNote = casesNote(res, rows);
+      if (res.needed) log(res.ok ? `경우 표 ✅ ${res.covered}/${res.real}` : `경우 표 모자람: ${res.problems.join(" / ")}`);
+    } catch (e) { log(`경우 표 확인 실패(건너뜀): ${e.message}`); }
+  }
+  fs.rmSync(".orch", { recursive: true, force: true });
   // 2.102.0: 문장을 지우다 줄바꿈까지 지워 다음 줄이 앞 줄 끝에 붙은 곳을 원래 두 줄로 되돌린다(퀀트 #543: 검수 FAIL → 고치기 1회 7분).
   // 구현 AI의 스스로 검수는 뜻을 읽어 공백 실수를 놓쳤다. 되돌린 것은 SUMMARY에 적어 검수자도 본다. 충돌 해결(병합)은 건드리지 않는다.
   if (!blocked && !merging0 && startSha) {
@@ -2088,6 +2099,9 @@ async function commitAndPush() {
       }
     } catch (e) { log(`붙은 줄 확인 실패(건너뜀): ${e.message}`); }
   }
+
+  const wroteSummary = Boolean(summary);   // diff --stat은 AI가 SUMMARY를 썼을 때만(엔진 글만으로는 안 붙임)
+  if (caseNote) summary = summary ? `${summary}\n\n${caseNote}` : caseNote;
 
   if (blocked) {
     setOutput("summary", summary.slice(0, 6000));
@@ -2111,7 +2125,7 @@ async function commitAndPush() {
   git("add", "-A");
   // 2.105.0: SUMMARY 끝에 스텝 전체의 바뀐 파일(git diff --stat, 기준 = run 브랜치와 갈린 곳, 없으면 시작 커밋)을 붙인다 — 검수가 'diff 확인 기록 없음'으로
   // FAIL하지 않게(허브 #683). 병합 해결은 main 변경이 섞이므로 붙이지 않는다. 커밋 메시지에도 같이 들어가 검수가 `git log -1`로 본다.
-  if (summary && !merging && startSha) {
+  if (wroteSummary && !merging && startSha) {
     const base = gitOk("merge-base", `origin/${C.runBranch(n)}`, "HEAD") || startSha;
     const note = C.diffStatNote(gitOk("diff", "--cached", "--stat=100", "--no-renames", base), base);
     summary = `${summary.slice(0, Math.max(0, 6000 - note.length - 2))}\n\n${note}`;   // 아래 6000자 자르기에 stat이 잘리지 않게
