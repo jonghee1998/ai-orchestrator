@@ -206,7 +206,7 @@ export async function waitForLive({ fetchBuild, matches, deadline, now = () => D
     if (!(remaining > 0)) return { ok: false, seen }; // NaN(잘못된 WAIT_MIN)도 마감으로 본다
     let got = null;
     try { got = await fetchBuild(Math.min(requestTimeoutMs, remaining)); } catch { got = null; }
-    if (got) seen = got;
+    seen = got || null; // 매 요청 결과로 갱신한다: 마지막 요청이 null·예외면 이전 빌드를 남기지 않는다
     if (now() >= deadline) return { ok: false, seen };
     if (got) {
       let ok = false;

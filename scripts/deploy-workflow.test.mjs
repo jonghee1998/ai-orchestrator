@@ -733,6 +733,55 @@ test("waitForLive: fetchBuild·matches가 던져도 reject하지 않고 다시 �
   assert.deepEqual(r3, { ok: false, seen: "abc1234" });
 });
 
+// Codex 반례: 이전 요청에서 불일치 빌드를 읽고 마지막 요청이 null·예외이면 이전 빌드가 seen으로 남아 실패 Issue에 표시됐다.
+// seen은 매 요청의 결과(예외·빈 값은 null)여야 한다. 종료 경로(응답 뒤 마감, 대기 남은 시간 0, 반복 시작 마감)마다 확인한다.
+test("waitForLive: seen은 마지막 요청 결과 — 이전 불일치 뒤 null·예외·빈 값이면 seen:null", async () => {
+  const seq = (...steps) => { let i = 0; return async () => steps[Math.min(i++, steps.length - 1)](); };
+  const mismatch = async () => false;
+  // ① 불일치 뒤 마지막 요청이 마감 시점에 null (응답 뒤 마감 경로)
+  {
+    const c = fakeClock(); const deadline = c.t + 30000;
+    const r = await waitForLive({ fetchBuild: seq(() => "abc1234", () => { c.t = deadline; return null; }), matches: mismatch, deadline, now: c.now, sleep: c.sleep });
+    assert.deepEqual(r, { ok: false, seen: null });
+  }
+  // ② 불일치 뒤 마지막 요청이 마감 시점에 예외
+  {
+    const c = fakeClock(); const deadline = c.t + 30000;
+    const r = await waitForLive({ fetchBuild: seq(() => "abc1234", () => { c.t = deadline; throw new Error("net"); }), matches: mismatch, deadline, now: c.now, sleep: c.sleep });
+    assert.deepEqual(r, { ok: false, seen: null });
+  }
+  // ③ 불일치 뒤 마감 1ms 전에 null, 남은 1ms 대기 후 마감 (대기 경로)
+  {
+    const c = fakeClock(); const deadline = c.t + 40000;
+    const r = await waitForLive({ fetchBuild: seq(() => "abc1234", () => { c.t = deadline - 1; return null; }), matches: mismatch, deadline, now: c.now, sleep: c.sleep, pollMs: 1 });
+    assert.deepEqual(r, { ok: false, seen: null });
+  }
+  // ④ 불일치 뒤 예외가 계속 나다가 반복 시작에서 마감 (반복 시작 경로)
+  {
+    const c = fakeClock(); const deadline = c.t + 50000;
+    const r = await waitForLive({ fetchBuild: seq(() => "abc1234", () => { throw new Error("net"); }), matches: mismatch, deadline, now: c.now, sleep: c.sleep });
+    assert.deepEqual(r, { ok: false, seen: null });
+  }
+  // ⑤ 불일치 뒤 빈 문자열(빌드 표시 없음)도 null로 본다
+  {
+    const c = fakeClock(); const deadline = c.t + 30000;
+    const r = await waitForLive({ fetchBuild: seq(() => "abc1234", () => ""), matches: mismatch, deadline, now: c.now, sleep: c.sleep });
+    assert.deepEqual(r, { ok: false, seen: null });
+  }
+  // ⑥ 불일치 빌드가 바뀌면 마지막 값을 남긴다
+  {
+    const c = fakeClock(); const deadline = c.t + 30000;
+    const r = await waitForLive({ fetchBuild: seq(() => "abc1234", () => "def5678"), matches: mismatch, deadline, now: c.now, sleep: c.sleep });
+    assert.deepEqual(r, { ok: false, seen: "def5678" });
+  }
+  // ⑦ null 뒤 마지막 요청이 불일치 빌드면 그 값
+  {
+    const c = fakeClock(); const deadline = c.t + 30000;
+    const r = await waitForLive({ fetchBuild: seq(() => null, () => "abc1234"), matches: mismatch, deadline, now: c.now, sleep: c.sleep });
+    assert.deepEqual(r, { ok: false, seen: "abc1234" });
+  }
+});
+
 test("waitForLive의 now 기본값은 () => Date.now() (소스)", () => {
   const src = readFileSync(new URL("./deploy-verify.mjs", import.meta.url), "utf8");
   const at = src.indexOf("export async function waitForLive(");
