@@ -178,8 +178,11 @@ export function parseNameOnlyZ(out) {
 const gitOpts = (opts, ...a) => execFileSync("git", a, { encoding: "utf8", ...opts }).trim();
 
 /** Link 헤더에서 rel="next" 주소를 뽑는다. 없으면 null, 깨졌으면 던진다.
- *  쉼표로 나눈 모든 조각을 끝까지 검사한다: 조각마다 `<URL>; …` 꼴이고 rel 값이 있어야(따옴표는 닫혀야) 하며,
+ *  쉼표로 나눈 모든 조각을 끝까지 검사한다: 조각마다 `<URL>; …` 꼴이고 rel 매개변수가 정확히 하나 있어야 하며,
+ *  모든 매개변수 값은 따옴표 없는 토큰이거나 안에 따옴표·역슬래시가 없는 `"…"` 하나여야 한다
+ *  (`rel="next"junk"`·`rel="next" "last"`처럼 따옴표가 섞이면 던진다). rel 값의 각 관계 이름에도 따옴표가 없어야 한다.
  *  next 조각은 URL이 비지 않고 하나뿐이어야 한다. 오류 메시지에 헤더 원문은 넣지 않는다. */
+const LINK_PARAM_RE = /^\s*([A-Za-z0-9!#$%&*+.^_`|~-]+)\s*(?:=\s*("[^"\\]*"|[A-Za-z0-9!#$%&*+.^_`|~-]*)\s*)?$/s;
 export function nextLink(header) {
   if (header === null || header === undefined || header === "") return null;
   const broken = () => new Error("깨진 Link 헤더");
@@ -189,18 +192,18 @@ export function nextLink(header) {
     const m = /^\s*<([^<>]*)>\s*;(.*)$/s.exec(part);
     if (!m) throw broken();
     let relValue = null;
+    let rels = 0;
     for (const param of m[2].split(";")) {
-      const p = /^\s*([^=\s]+)\s*=(.*)$/s.exec(param);
-      if (!p || p[1].toLowerCase() !== "rel") continue;
-      let v = p[2].trim();
-      if (v.startsWith('"')) {
-        if (v.length < 2 || !v.endsWith('"')) throw broken();
-        v = v.slice(1, -1);
-      } else if (v.includes('"')) throw broken();
-      relValue = v.trim();
-      break;
+      if (param.trim() === "") continue;
+      const p = LINK_PARAM_RE.exec(param);
+      if (!p) throw broken();
+      if (p[1].toLowerCase() !== "rel") continue;
+      rels++;
+      const raw = p[2] ?? "";
+      relValue = (raw.startsWith('"') ? raw.slice(1, -1) : raw).trim();
     }
-    if (!relValue) throw broken();
+    if (rels !== 1 || !relValue) throw broken();
+    if (relValue.split(/\s+/).some((t) => /["'\\]/.test(t))) throw broken();
     if (relValue.toLowerCase().split(/\s+/).includes("next")) {
       const url = m[1].trim();
       if (!url) throw broken();
