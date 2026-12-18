@@ -200,6 +200,21 @@ export const SHAPE_RULES = {
     need: [/(만료|지난|지남|지났|이미\s*지|과거|expired|past)/i],
     hint: "'이미 지난 시각'(만료된 값, 예: 초기화 시각이 지났는데 확인 시각은 더 새 것)과 '딱 그 시각'을 [경계]에 적고 테스트",
   },
+  // 2.116.0 재발 방지: 허브 #670 재현(시험장 #648 Step 2) 1차 FAIL — "기다림이 끝난 뒤 다음 일(저장·호출)을 하기 전" 틈에
+  // 새 쓰기가 끼어드는 경우를 표가 안 따짐. 2.114.0 모양(줄 세우기·진행 중 표시)에는 안 걸리는 코드였다.
+  gap: {
+    label: "다 끝나기를 기다린 뒤 이어서 하는 일(대기 뒤 틈)",
+    re: [
+      // await waitIdle() / awaitWeekMemoIdle() / q.drain() / whenSettled() / flush() 처럼 '다 끝나기를' 기다리는 호출
+      /\bawait\s+(?![\w$.]*allSettled)[\w$.]*?(?:[Ii]dle|[Dd]rain|[Ss]ettle|[Qq]uiet|[Ff]lush|[Ww]aitFor|[Ww]aitUntil|[Ww]hen[A-Z]|[Aa]llDone)\w*\s*\(/,
+      // const c = chain; … if (c === chain) — 사슬을 찍어 두고 기다린 뒤 바뀌었는지 보는 모양
+      /\b(?:const|let|var)\s+[\w$]+\s*=\s*(?:this\.)?(?:chain|queue|tail|running|pending|inflight|inFlight|current|lastDone)(?:Write|Run|Job|Task|Promise|Op|Call|Sync|Save|Chain|Queue)?\s*;?\s*$/,
+      /\b[\w$]+\s*[!=]==?\s*(?:this\.)?(?:chain|queue|tail)\b/,
+    ],
+    need: [/(?:(?:기다림|기다린|대기|idle|비는|빈\s*상태|끝나|끝난|풀린)[^|]{0,30}(?:뒤|직후|후|다음)[^|]{0,40}(?:전에|전\s|전$|사이|틈))|틈|재개\s*전|(?:직후|바로\s*뒤)[^|]{0,30}(?:새|다른|또)/i],
+    group: "겹침",
+    hint: "'기다림이 끝난 뒤 다음 일(저장·호출)을 하기 전 사이에 새 작업이 들어오는' 경우를 [겹침]에 적고 테스트 — 다 끝났는지 한 번만 보지 말고 다음 일 직전에 다시 확인할 것(허브 #670: 메모 쓰기 대기가 끝난 뒤 cap 저장 전에 새 메모 쓰기가 끼어듦)",
+  },
   abort: {
     label: "중단(AbortController·signal)",
     re: [/\bAbortController\b|\.abort\s*\(|\bAbortSignal\b/],
@@ -209,7 +224,7 @@ export const SHAPE_RULES = {
 };
 const STRING_LIT = /(["'`])(?:\\.|(?!\1)[^\\])*\1/g;
 export function shapeSites(lines) {
-  const out = { async: [], expiry: [], abort: [] };
+  const out = { async: [], expiry: [], gap: [], abort: [] };
   for (const l of lines ?? []) {
     if (l && l.added === false) continue;
     // 글자(따옴표·백틱 안)는 지운다 — 지시문 안의 \`chain = chain.then\` 같은 글을 코드로 세지 않게(2.114.0 PM 검사에서 잡힘)
@@ -232,11 +247,12 @@ export function shapeProblems(rows, shapes) {
     const lack = g.states.filter(([, re]) => !inGroup.some((x) => re.test(x))).map(([n]) => n);
     if (lack.length) out.push(`${g.label} 코드 ${a.length}곳(${at(a)})이 있는데 [겹침]에 '${lack.join("'·'")}' 때 같은 호출이 오는 경우가 없음 — 그 때마다 한 줄씩 경우와 테스트를 적을 것(허브 #668: 예약만 되고 시작 전인 쓰기에 합류 안 함)`);
   }
-  for (const k of ["expiry", "abort"]) {
+  for (const k of ["expiry", "gap", "abort"]) {
     const s = shapes?.[k] ?? [];
     if (!s.length) continue;
     const r = SHAPE_RULES[k];
-    if (!real.some((row) => r.need.some((re) => re.test(`${row.case} ${row.expect}`)))) out.push(`${r.label} 코드 ${s.length}곳(${at(s)})이 있는데 그 경우가 표에 없음 — ${r.hint}`);
+    const pool = r.group ? real.filter((row) => groupOf(row.case) === r.group) : real;
+    if (!pool.some((row) => r.need.some((re) => re.test(`${row.case} ${row.expect}`)))) out.push(`${r.label} 코드 ${s.length}곳(${at(s)})이 있는데 그 경우가 표에 없음 — ${r.hint}`);
   }
   return out;
 }
