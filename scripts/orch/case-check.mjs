@@ -61,7 +61,9 @@ export function parseCases(text) {
     const [kase, expect, ...rest] = c;
     const test = rest.join(" | ").trim();
     // 해당 없음은 테스트 칸으로 본다. 기대 칸의 '없음'은 '결과 없음'이라는 진짜 기대일 수 있다(#696 Codex P2) — 기대 칸은 '해당 없음'·n/a만 해당 없음.
-    out.push({ case: kase, expect, test, na: NA.test(test) || NA_EXPECT.test(expect) });
+    // 2.110.0: 첫 칸에 '[묶음] 해당 없음 — 이유'로 적은 줄도 해당 없음(시험장 #614: 이유가 첫 칸에 있어 '이유 없음'으로 잘못 걸림).
+    const caseNa = NA_EXPECT.test(kase.replace(/^\s*\[[^\]]+\]\s*/, ""));
+    out.push({ case: kase, expect, test, na: caseNa || NA.test(test) || NA_EXPECT.test(expect) });
   }
   return out;
 }
@@ -96,9 +98,9 @@ const FILE_ONLY = /^[\w./-]+\.(test|spec)\.[cm]?[jt]sx?$|^[\w./-]*test_[\w-]*\.p
  *   addedTests: 이번 변경에서 테스트 파일에 더한 줄 전부(이어 붙인 글자).
  * @returns {{needed: boolean, ok: boolean, problems: string[], warnings: string[], real: number, covered: number, code: string[]}}
  */
-export function checkCases({ rows, changed, addedTests, order = null, present = true, mode = "implement" }) {
+export function checkCases({ rows, changed, addedTests, existingTests = "", order = null, present = true, mode = "implement" }) {
   const code = (changed ?? []).filter(isCodeFile);
-  const res = { needed: code.length > 0, ok: true, problems: [], warnings: [], real: 0, covered: 0, code };
+  const res = { needed: code.length > 0, ok: true, problems: [], warnings: [], real: 0, covered: 0, existing: 0, code };
   if (!res.needed) return res;
   const real = (rows ?? []).filter((r) => !r.na);
   res.real = real.length;
@@ -109,14 +111,19 @@ export function checkCases({ rows, changed, addedTests, order = null, present = 
     const seen = new Set((rows ?? []).map((r) => groupOf(r.case)).filter(Boolean));
     const lacking = GROUP_LABELS.filter((g) => !seen.has(g));
     if (lacking.length) res.problems.push(`따지지 않은 묶음 ${lacking.length}개: ${lacking.map((g) => `[${g}]`).join(" ")} — 묶음마다 경우 한 줄 또는 '해당 없음 — 이유'`);
-    const naNoWhy = (rows ?? []).filter((r) => r.na && !/[—\-:]\s*\S.*\S/.test(`${r.test} ${r.expect}`.replace(/^(해당\s*없음|없음|n\/?a)/i, "")));
+    const why = (x) => /[—\-:]\s*\S.*\S/.test(String(x ?? "").replace(/^\s*\[[^\]]+\]\s*/, "").replace(/^(해당\s*없음|없음|n\/?a)/i, ""));
+    const naNoWhy = (rows ?? []).filter((r) => r.na && !why(r.test) && !why(r.expect) && !why(r.case));
     if (naNoWhy.length) res.problems.push(`'해당 없음'에 이유가 없는 줄 ${naNoWhy.length}개: ${naNoWhy.slice(0, 5).map((r) => `'${r.case}'`).join(", ")}`);
   }
   const hay = String(addedTests ?? "");
+  // 2.110.0: 이미 있는 테스트가 지키는 경우도 지킨 것으로 친다(시험장 #614: 기존 테스트를 적었다고 '모자람' → 검수 FAIL,
+  // 다시 채우기가 바꾸지 않은 함수의 테스트까지 더해 '범위 밖'으로 또 FAIL). 새 코드의 경우는 새 테스트가 지키는지 검수자가 본다.
+  const old = String(existingTests ?? "");
   const missing = [];
   for (const r of real) {
     const needles = testNeedles(r.test).filter((n) => !FILE_ONLY.test(n));
     if (needles.length && needles.some((n) => hay.includes(n))) res.covered++;
+    else if (needles.length && needles.some((n) => old.includes(n))) { res.covered++; res.existing++; }
     else missing.push(r);
   }
   if (missing.length) {
@@ -154,9 +161,11 @@ export function writeOrder(messages) {
 }
 
 /** 검사 결과를 SUMMARY에 붙일 글. */
-export function summaryNote(res, rows) {
-  if (!res.needed) return "";
-  const head = res.ok ? `### 경우 표 검사 (엔진 자동, 2.107.0): ✅ 경우 ${res.real}개 · 테스트 있음 ${res.covered}/${res.real}` : `### 경우 표 검사 (엔진 자동, 2.107.0): ⚠️ 모자람 — 검수자는 빠진 경우를 먼저 볼 것`;
+export function summaryNote(res, rows, { mode } = {}) {
+  // 2.110.0: 수정 회차에 코드 파일을 안 바꿨으면(경우 표·테스트만 고침) 그렇다고 적는다 — 시험장 #613은 이 글이 없어
+  // 검수자가 '지난 ⚠️가 풀렸는지 확인할 수 없음'으로 다시 FAIL했다.
+  if (!res.needed) return mode === "fix" ? "### 경우 표 검사 (엔진 자동, 2.110.0): 이번 수정은 코드 파일을 바꾸지 않음(테스트·표만) — 검사할 코드 없음" : "";
+  const head = res.ok ? `### 경우 표 검사 (엔진 자동, 2.107.0): ✅ 경우 ${res.real}개 · 테스트 있음 ${res.covered}/${res.real}${res.existing ? ` (그중 기존 테스트 ${res.existing}개)` : ""}` : `### 경우 표 검사 (엔진 자동, 2.107.0): ⚠️ 모자람 — 검수자는 빠진 경우를 먼저 볼 것`;
   const lines = [head, ...res.problems.map((p) => `- ❌ ${p}`), ...res.warnings.map((w) => `- ⚠️ ${w}`)];
   const real = (rows ?? []).filter((r) => !r.na);
   if (real.length) lines.push("", "| 경우 | 기대 동작 | 지키는 테스트 |", "|---|---|---|", ...real.slice(0, 30).map((r) => `| ${r.case} | ${r.expect} | ${r.test} |`));
@@ -176,7 +185,8 @@ export function retryPrompt(res, { mode } = {}) {
     `1. \`${CASES_FILE}\`에 표를 채운다: \`| 경우 | 기대 동작 | 지키는 테스트 |\`. 바꾼 코드(${res.code.slice(0, 6).join(", ")})에 대해 첫 칸을 묶음 이름으로 시작해 아홉 묶음을 모두 따진다: ${CASE_PROMPTS.join(" · ")}. 묶음마다 해당하는 경우를 한 줄 이상, 해당 없으면 그 묶음 한 줄에 \`해당 없음 — 이유\`. 진짜 경우가 적어도 하나는 있어야 한다.`,
     "2. '지키는 테스트' 칸에는 테스트 파일 안에 실제로 있는 테스트 이름(test(\"…\")·it(\"…\")·def test_… 의 글자)을 백틱으로 적는다. 파일 이름만 적으면 안 된다.",
     "3. 테스트가 없는 경우는 테스트를 새로 쓴다. 그 테스트가 지키는 코드 한 곳을 일부러 틀리게 바꿔 실패하는지 확인하고 되돌린다. 테스트가 실패하면 코드를 고친다(경우가 버그를 찾은 것).",
-    "4. 다른 파일은 건드리지 않는다. 테스트를 돌려 통과를 확인하고 SUMMARY.md 끝에 '경우 표 보완: 새 테스트 n개'를 한 줄 더한다.",
+    "4. 이번 스텝에서 바꾸거나 새로 만든 함수·동작의 경우만 적는다. 바꾸지 않은 함수의 경우를 표에 넣거나 그 테스트를 새로 더하지 않는다(범위 밖이라 검수에서 FAIL). 이미 있는 테스트가 지키는 경우는 그 테스트 이름을 적으면 된다.",
+    "5. 다른 파일은 건드리지 않는다. 테스트를 돌려 통과를 확인하고 SUMMARY.md 끝에 '경우 표 보완: 새 테스트 n개'를 한 줄 더한다.",
   ].join("\n");
 }
 
@@ -203,17 +213,23 @@ export function collect(startSha) {
   for (const t of tests) {   // 새 파일(추적 안 함)은 diff에 안 나온다 → 통째로
     if (!git("ls-files", "--", t)) { try { added += "\n" + fs.readFileSync(t, "utf8"); } catch { /* 없음 */ } }
   }
-  return { changed, added };
+  // 2.110.0: 저장소의 다른 테스트 파일 전체(이미 있는 테스트 이름 찾기용, 최대 4MB).
+  let existing = "";
+  for (const t of git("ls-files").split("\n").filter(isTestPath)) {
+    if (existing.length > 4 << 20) break;
+    try { existing += "\n" + fs.readFileSync(t, "utf8"); } catch { /* 없음 */ }
+  }
+  return { changed, added, existing };
 }
 
 export function runCheck({ startSha, execFile, mode = "implement" } = {}) {
   let text = "", present = false;
   try { text = fs.readFileSync(CASES_FILE, "utf8"); present = true; } catch { /* 없음 */ }
   const rows = parseCases(text);
-  const { changed, added } = collect(startSha);
+  const { changed, added, existing } = collect(startSha);
   let order = null;
   try { if (execFile && fs.existsSync(execFile)) order = writeOrder(JSON.parse(fs.readFileSync(execFile, "utf8"))); } catch { order = null; }
-  return { rows, res: checkCases({ rows, changed, addedTests: added, order, present, mode }) };
+  return { rows, res: checkCases({ rows, changed, addedTests: added, existingTests: existing, order, present, mode }) };
 }
 
 function setOutput(k, v) {

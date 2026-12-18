@@ -188,8 +188,16 @@ export function runPreflight({ cwd = process.cwd(), base = "origin/main", run = 
     const tests = changed.filter(isTestPath);
     let added = "";
     try { if (tests.length) added = git("diff", "--no-renames", "-U0", `${mb}...HEAD`, "--", ...tests).split("\n").filter((l) => l.startsWith("+") && !l.startsWith("+++")).map((l) => l.slice(1)).join("\n"); } catch { /* 없음 */ }
+    // 2.110.0: 저장소에 이미 있는 테스트 이름도 '지킴'으로 친다(엔진 case-check.collect와 같게, #699 검수).
+    let existing = "";
+    try {
+      for (const t of git("ls-files").split("\n").filter(isTestPath)) {
+        if (existing.length > 4 << 20) break;
+        try { existing += "\n" + fs.readFileSync(path.join(cwd, t), "utf8"); } catch { /* 없음 */ }
+      }
+    } catch { /* 없음 */ }
     const rows = parseCases(text);
-    const res = checkCases({ rows, changed, addedTests: added, present, mode: "implement" });
+    const res = checkCases({ rows, changed, addedTests: added, existingTests: existing, present, mode: "implement" });
     if (res.needed) {
       caseNote = summaryNote(res, rows);
       if (res.ok) parts.push(`경우 표 ${res.real}개·테스트 ${res.covered}/${res.real}`);

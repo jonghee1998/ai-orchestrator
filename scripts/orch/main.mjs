@@ -2080,7 +2080,7 @@ async function commitAndPush() {
   if (!blocked && !merging0 && startSha) {
     try {
       const { rows, res } = checkCasesNow({ startSha, mode: env.MODE, execFile: path.join(env.RUNNER_TEMP ?? ".", "claude-execution-output.json") });
-      caseNote = casesNote(res, rows);
+      caseNote = casesNote(res, rows, { mode: env.MODE });
       if (res.needed) log(res.ok ? `경우 표 ✅ ${res.covered}/${res.real}` : `경우 표 모자람: ${res.problems.join(" / ")}`);
     } catch (e) { log(`경우 표 확인 실패(건너뜀): ${e.message}`); }
   }
