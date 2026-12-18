@@ -6,8 +6,12 @@
 // 실패·어긋남은 허브의 [deploy] Issue(라벨 orch:deploy) 하나에 적고, 맞으면 그 Issue를 닫는다.
 import { execFileSync } from "node:child_process";
 
-/** 화면(상황판 앱) 빌드에 들어가는 파일. 엔진(scripts/·.github/)·문서만 바뀐 건 10개마다 배포 그대로. 한 곳에서만 정한다. */
-export const SCREEN_PATH_RE = /^(src\/|public\/|next\.config\.mjs$|tailwind\.config\.ts$|postcss\.config\.mjs$|package(-lock)?\.json$|tsconfig\.json$)/;
+/** 화면(상황판 앱) 빌드에 들어가는 파일. 엔진(scripts/·.github/)·문서만 바뀐 건 10개마다 배포 그대로. 한 곳에서만 정한다.
+ *  docs/projects.json은 src/lib/orch/registry.ts가 빌드 때 묶어 상황판 프로젝트 목록을 만드므로 화면 파일이다
+ *  (src/ 밖에서 빌드에 들어가는 파일이 새로 생기면 여기와 deploy-workflow.test의 '빌드 입력 전수' 검사가 같이 잡는다). */
+export const SCREEN_PATH_RE = /^(src\/|public\/|docs\/projects\.json$|next\.config\.mjs$|tailwind\.config\.ts$|postcss\.config\.mjs$|package(-lock)?\.json$|tsconfig\.json$)/;
+/** GitHub compare API가 돌려주는 바뀐 파일 수 상한. 이만큼 왔으면 목록이 잘렸을 수 있다. */
+export const COMPARE_FILES_CAP = 300;
 export const DEPLOY_LABEL = "orch:deploy";
 export const DRIFT_GRACE_MIN = 30;
 
@@ -29,13 +33,19 @@ export function driftMinutes(commits, now = Date.now()) {
 }
 
 // 화면 변경이 얼마나 밀렸는지 판정. inspected = 파일까지 본 커밋(최근 것부터 최대 100개),
-// listed = 비교 결과에 나온 커밋 전체(날짜만), total = 밀린 커밋 총수.
+// listed = 비교 결과에 나온 커밋 전체(날짜만), total = 밀린 커밋 총수,
+// filesCapped = 비교 결과의 파일 목록이 상한(300개)에 닿아 잘렸을 수 있음.
 // 못 본 오래된 커밋에 화면 변경이 있을 수 있으면(잘림) 본 것 중 가장 오래된 날짜를 최소 나이로 쓰고,
 // 나이를 끝내 모르면 "모름"으로 경고한다 — 절대 "다 배포됨"으로 닫지 않는다.
-export function driftAge({ changedCount, inspected, listed = [], total, now = Date.now() }) {
-  if (!changedCount) return { mins: null, stale: false, unknown: false, truncated: false };
+export function driftAge({ changedCount, inspected, listed = [], total, filesCapped = false, now = Date.now() }) {
   const truncated = (total ?? listed.length) > inspected.length;
-  let mins = driftMinutes(screenCommits(inspected), now);
+  const fromCommits = screenCommits(inspected);
+  if (!changedCount && !fromCommits.length) {
+    // 파일 목록도 잘렸고 커밋도 다 못 봤으면 화면 변경이 없다고 말할 수 없다.
+    if (filesCapped && truncated) return { mins: null, stale: true, unknown: true, truncated: true };
+    return { mins: null, stale: false, unknown: false, truncated: false };
+  }
+  let mins = driftMinutes(fromCommits, now);
   if (mins === null && truncated) mins = driftMinutes(listed.length ? listed : inspected, now);
   const unknown = mins === null;
   return { mins, stale: unknown || mins > DRIFT_GRACE_MIN, unknown, truncated };
@@ -115,19 +125,22 @@ async function main() {
     const seen = await liveBuild(url);
     if (!seen) { await report(repo, false, `실제 주소 ${url} 에서 빌드 표시(orch-build)를 못 읽음 — 옛 빌드이거나 사이트가 안 열림`); return; }
     const cmp = await gh(`/repos/${repo}/compare/${seen}...main`);
-    const changed = screenFiles((cmp.files ?? []).map((f) => f.filename));
+    const cmpFiles = (cmp.files ?? []).map((f) => f.filename);
+    const filesCapped = cmpFiles.length >= COMPARE_FILES_CAP;
+    let changed = screenFiles(cmpFiles);
     const listed = (cmp.commits ?? []).map((c) => ({ date: c.commit?.committer?.date }));
     const inspected = [];
-    if (changed.length) {
+    if (changed.length || filesCapped) {
       for (const c of (cmp.commits ?? []).slice(-100)) {
         const full = await gh(`/repos/${repo}/commits/${c.sha}`);
         inspected.push({ date: c.commit?.committer?.date, files: (full.files ?? []).map((f) => f.filename) });
       }
     }
-    const age = driftAge({ changedCount: changed.length, inspected, listed, total: cmp.total_commits });
+    if (!changed.length) changed = [...new Set(screenCommits(inspected).flatMap((c) => screenFiles(c.files)))];
+    const age = driftAge({ changedCount: changed.length, inspected, listed, total: cmp.total_commits, filesCapped });
     if (age.stale) {
       const howLong = age.unknown ? "얼마나 밀렸는지 모른 채" : `${age.truncated ? "최소 " : ""}${age.mins}분째`;
-      await report(repo, false, `실제 주소 ${url} 빌드 ${seen.slice(0, 7)} 뒤로 main에 화면 변경 ${changed.length}개 파일이 ${howLong} 배포 안 됨 (예: ${changed.slice(0, 3).join(", ")}) — deploy 실행 기록 확인`);
+      await report(repo, false, `실제 주소 ${url} 빌드 ${seen.slice(0, 7)} 뒤로 main에 ${changed.length ? `화면 변경 ${changed.length}개 파일이` : "화면 변경이 있는지(바뀐 파일이 너무 많아 목록이 잘림)"} ${howLong} 배포 안 됨${changed.length ? ` (예: ${changed.slice(0, 3).join(", ")})` : ""} — deploy 실행 기록 확인`);
       console.log(`::warning::화면 변경 ${changed.length}개가 ${howLong} 배포 안 됨`);
     } else if (changed.length) {
       console.log(`화면 변경 ${changed.length}개가 아직 ${age.mins}분 — ${DRIFT_GRACE_MIN}분 안이라 기다림`);

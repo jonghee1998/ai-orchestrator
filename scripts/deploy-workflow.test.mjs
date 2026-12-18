@@ -3,7 +3,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync, mkdtempSync, writeFileSync, mkdirSync, copyFileSync } from "node:fs";
-import { buildFromHtml, screenFiles, screenCommits, driftMinutes, driftAge, SCREEN_PATH_RE } from "./deploy-verify.mjs";
+import { buildFromHtml, screenFiles, screenCommits, driftMinutes, driftAge, SCREEN_PATH_RE, COMPARE_FILES_CAP } from "./deploy-verify.mjs";
 import { execFileSync } from "node:child_process";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -77,6 +77,30 @@ test("엔진·문서만 바뀌면 10개마다 배포 그대로", () => {
 test("화면 파일 목록", () => {
   assert.deepEqual(screenFiles(["src/app/page.tsx", "public/a.png", "package.json", "next.config.mjs", "scripts/x.mjs", "docs/a.md", "src2/x"]), ["src/app/page.tsx", "public/a.png", "package.json", "next.config.mjs"]);
   assert.ok(!SCREEN_PATH_RE.test(".github/workflows/deploy.yml"));
+  // 프로젝트 등록부는 상황판 빌드에 묶인다 (Codex 지적)
+  assert.ok(SCREEN_PATH_RE.test("docs/projects.json"));
+  assert.ok(!SCREEN_PATH_RE.test("docs/projects.json.bak"));
+});
+
+test("src/ 밖에서 화면 빌드에 들어가는 파일은 모두 화면 파일로 본다 (빌드 입력 전수)", async () => {
+  const { readdirSync, statSync } = await import("node:fs");
+  const { join, resolve, relative, dirname } = await import("node:path");
+  const root = resolve(new URL("..", import.meta.url).pathname);
+  const outside = new Set();
+  const walk = (d) => {
+    for (const n of readdirSync(d)) {
+      const p = join(d, n);
+      if (statSync(p).isDirectory()) { walk(p); continue; }
+      if (!/\.(ts|tsx|mjs|js|css)$/.test(n)) continue;
+      for (const m of readFileSync(p, "utf8").matchAll(/(?:from|import\()\s*["'](\.{1,2}\/[^"']+)["']/g)) {
+        const rel = relative(root, resolve(dirname(p), m[1])).replace(/\\/g, "/");
+        if (!rel.startsWith("src/")) outside.add(rel);
+      }
+    }
+  };
+  walk(join(root, "src"));
+  assert.ok(outside.has("docs/projects.json"), "지금 알려진 바깥 빌드 입력");
+  for (const f of outside) assert.ok(SCREEN_PATH_RE.test(f), `${f}가 화면 빌드에 들어가는데 SCREEN_PATH_RE에 없음`);
 });
 
 test("실제 주소 HTML에서 빌드 커밋 읽기", () => {
@@ -135,3 +159,28 @@ test("밀린 커밋이 100개를 넘어 화면 커밋을 못 봐도 '다 배포�
   assert.equal(fresh.stale, false);
   assert.equal(fresh.mins, 10);
 });
+
+test("비교 파일 목록이 300개 상한에 닿으면 '다 배포됨'으로 닫지 않는다 (Codex 지적)", () => {
+  const now = Date.parse("2026-12-18T12:00:00Z");
+  assert.equal(COMPARE_FILES_CAP, 300);
+  // 파일 목록은 잘렸고(화면 파일 안 보임) 커밋도 다 못 봄 → 모름으로 경고
+  const docs = Array.from({ length: 100 }, (_, i) => ({ date: new Date(now - (100 - i) * 60000).toISOString(), files: ["docs/x.md"] }));
+  const blind = driftAge({ changedCount: 0, inspected: docs, listed: docs, total: 150, filesCapped: true, now });
+  assert.equal(blind.stale, true);
+  assert.equal(blind.unknown, true);
+  // 잘렸지만 커밋을 다 봤고 화면 커밋이 있으면 그 커밋 시각으로 잼
+  const seen = [...docs.slice(0, 99), { date: new Date(now - 40 * 60000).toISOString(), files: ["src/a.tsx"] }];
+  const found = driftAge({ changedCount: 0, inspected: seen, listed: seen, total: 100, filesCapped: true, now });
+  assert.equal(found.stale, true);
+  assert.equal(found.mins, 40);
+  // 잘렸지만 커밋을 다 봤고 화면 커밋이 없으면 정상
+  assert.equal(driftAge({ changedCount: 0, inspected: docs, listed: docs, total: 100, filesCapped: true, now }).stale, false);
+});
+
+test("drift는 파일 목록이 잘렸을 때 커밋별 파일을 보고 driftAge에 알려 준다", () => {
+  const src = readFileSync(new URL("./deploy-verify.mjs", import.meta.url), "utf8");
+  assert.match(src, /filesCapped = cmpFiles\.length >= COMPARE_FILES_CAP/);
+  assert.match(src, /if \(changed\.length \|\| filesCapped\)/);
+  assert.match(src, /driftAge\(\{[^}]*filesCapped/);
+});
+
