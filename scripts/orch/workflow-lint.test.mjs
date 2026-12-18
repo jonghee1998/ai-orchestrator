@@ -126,9 +126,9 @@ test("허브 워크플로는 숨김 폴더를 빠뜨리고 올리지 않는다(�
 test("2.106.0 Codex 직접 검수 잡은 파이썬을 설치하지 않고, 구현·수정 잡과 Claude 검수는 그대로 설치한다", () => {
   // 계기(speed-1218): 퀀트·시험장 Codex CLI 검수마다 파이썬 설치 40~53초. 검수 자체는 평균 33초, Codex는 파이썬 테스트를 돌리지 않음.
   const steps = (f) => fs.readFileSync(path.join(ROOT, ".github/workflows", f), "utf8").split(/\n(?=      - )/);
-  const python = (f) => steps(f).filter((s) => /uses: actions\/setup-python|pip install -r requirements\.txt/.test(s));
+  const python = (f) => steps(f).filter((s) => /uses: actions\/setup-python|pip install (-q )?-r requirements\.txt|path: ~\/\.orch-venv/.test(s));
   const review = python("engine-claude-review.yml");
-  assert.equal(review.length, 2, "검수 잡의 파이썬 단계(설치 준비·패키지 설치) 둘을 찾아야 함");
+  assert.equal(review.length, 4, "검수 잡의 파이썬 단계(설치 준비·보관본 꺼내기·패키지 설치·보관) 넷을 찾아야 함(2.109.0)");
   for (const s of review) assert.match(s, /if: .*inputs\.reviewer != 'codex'/, `Codex 검수는 건너뛰어야 함:\n${s}`);
   const work = python("engine-claude-work.yml");
   assert.ok(work.length >= 2, "구현·수정 잡은 파이썬 단계가 있어야 함");
@@ -152,4 +152,32 @@ test("2.108.0 엔진 받기는 부분 받기(--filter=blob:none)를 쓰지 않�
   }
   assert.ok(fetches >= 11, `엔진 받기 줄을 찾아야 함(${fetches})`);
   assert.deepEqual(bad, []);
+});
+
+test("2.109.0 파이썬 패키지는 보관본(가상 환경)을 다시 쓰고, 보관은 AI가 돌기 전에만 한다 — 전에는 작업마다 pip 설치 43~52초", () => {
+  const cases = [
+    ["engine-claude-work.yml", /^      - name: Claude$/],
+    ["engine-claude-review.yml", /^      - name: Claude review$/],
+  ];
+  for (const [f, aiStep] of cases) {
+    const lines = fs.readFileSync(path.join(ROOT, ".github/workflows", f), "utf8").split("\n");
+    const at = (re) => lines.findIndex((l) => re.test(l));
+    const venvAt = (re) => lines.findIndex((l, i) => re.test(l) && lines.slice(i, i + 3).some((x) => /path: ~\/\.orch-venv/.test(x)));
+    const restore = venvAt(/uses: actions\/cache\/restore@v4/);
+    const install = at(/orch-venv\/bin\/python -m pip install -q -r requirements\.txt/);
+    const save = venvAt(/uses: actions\/cache\/save@v4/);
+    const ai = at(aiStep);
+    assert.ok(restore > 0 && install > restore, `${f}: 보관본 꺼내기가 설치보다 먼저`);
+    assert.ok(save > install, `${f}: 보관은 설치 뒤`);
+    assert.ok(ai > save, `${f}: 보관은 AI 단계(${aiStep}) 전 — AI가 만든 파일이 보관본에 섞이면 안 됨`);
+    const saveBlock = lines.slice(save - 3, save + 4).join("\n");
+    assert.match(saveBlock, /cache-hit != 'true'/, `${f}: 보관본을 찾았으면 다시 저장하지 않음`);
+    const keys = lines.filter((l) => /key: orch-venv-/.test(l));
+    assert.equal(keys.length, 2, `${f}: 꺼내기·보관 키 두 줄`);
+    assert.equal(keys[0], keys[1], `${f}: 꺼내기·보관 키가 같아야 함`);
+    assert.match(keys[0], /python-version/, `${f}: 파이썬 버전이 키에 있어야 함(버전 바뀌면 가상 환경 깨짐)`);
+    assert.match(keys[0], /hashFiles\('requirements\.txt'\)/, `${f}: requirements.txt가 바뀌면 새로`);
+    assert.ok(!lines.some((l) => /run: python -m pip install -r requirements\.txt/.test(l)), `${f}: 맨 설치 줄이 남으면 안 됨`);
+    assert.ok(lines.some((l) => /VIRTUAL_ENV=\$HOME\/\.orch-venv/.test(l)), `${f}: 뒤 단계가 가상 환경 파이썬을 쓰게`);
+  }
 });
