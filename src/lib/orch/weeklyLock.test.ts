@@ -5,7 +5,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import path from "node:path";
 import Module from "node:module";
-import { WEEKLY_CAP_LABEL, WEEKLY_MEMO_LABEL, HUB_REPO, SANDBOX_REPO, capFor, capValue, parseWeekMemo, pickWeekReading, validCap, weekMemo, weeklyLockLines, weeklyLockView, kstShort, type WeekReading } from "./weeklyLock";
+import { WEEKLY_CAP_LABEL, WEEKLY_MEMO_LABEL, HUB_REPO, SANDBOX_REPO, capFor, capValue, parseWeekMemo, pickWeekReading, validCap, weekMemo, weeklyCapSaveText, weeklyLockLines, weeklyLockView, kstShort, type WeekReading } from "./weeklyLock";
 import { resetRepoCacheForTest } from "./repoCache";
 import { resetCodexCacheForTest } from "./codexLive";
 import { resetLiveCacheForTest } from "./liveUsage";
@@ -299,6 +299,20 @@ test("2.104.1 (i) 경계 회귀: 고른 직후 초기화 시각이 지나도 7�
   } finally {
     Date.now = realNow;
   }
+});
+
+test("2.104.1 weeklyCapSaveText: 저장 결과 문구 표(성공·write_unconfigured·week_unknown·기타 error·body null)", () => {
+  const W = "쓰기 설정 안내";
+  const WEEK = "주간 초기화 시각을 아직 몰라 저장하지 않았어요 · 잠시 뒤 다시 골라 주세요";
+  const rows: [boolean, { ok?: boolean; cap?: number; error?: string } | null, string][] = [
+    [true, { ok: true, cap: 70 }, "70%로 저장했어요"],
+    [false, { error: "write_unconfigured" }, W],
+    [false, { error: "week_unknown" }, WEEK],
+    [false, { error: "boom" }, "저장 실패 · boom"],
+    [false, null, "저장 실패"],
+  ];
+  for (const [httpOk, body, want] of rows) assert.equal(weeklyCapSaveText(httpOk, body, W), want);
+  assert.doesNotMatch(weeklyCapSaveText(false, { error: "week_unknown" }, W), /week_unknown/);
 });
 
 // 2.104.0 재발 방지: AI ON/OFF 맨 위 주간 잠금 두 줄(사용자가 정한 문구 12-18).

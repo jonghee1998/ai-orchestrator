@@ -95,3 +95,12 @@ export function weeklyLockLines(lock: Pick<WeeklyLockView, "locked" | "reading" 
   const when = kstShort(lock.reading?.resetsAt ?? lock.capUntil ?? "");
   return { state, hint: when ? `% 올리거나 ${when} 초기화 예정` : "% 올리거나 주간 초기화 때 초기화 예정(시각 확인 중)" };
 }
+
+/** 주간 잠금 저장(POST claude-cap) 결과를 화면 문구로. 2.104.1: week_unknown은 영문 코드 대신 안내 문장. */
+export function weeklyCapSaveText(httpOk: boolean, body: { ok?: boolean; cap?: number; error?: string } | null, writeUnconfiguredText: string): string {
+  if (httpOk && body?.ok) return `${body.cap}%로 저장했어요`;
+  const error = body?.error;
+  if (error === "write_unconfigured") return writeUnconfiguredText;
+  if (error === "week_unknown") return "주간 초기화 시각을 아직 몰라 저장하지 않았어요 · 잠시 뒤 다시 골라 주세요";
+  return error ? `저장 실패 · ${error}` : "저장 실패";
+}
