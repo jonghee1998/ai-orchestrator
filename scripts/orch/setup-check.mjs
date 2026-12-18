@@ -13,7 +13,11 @@
 //      main 규칙에서 둘이 빠진 걸 2)가 못 잡았다.
 //   5) (2.88.0) '합친 뒤 작업 갈래 자동 삭제(Automatically delete head branches)'가 켜져 있는지. 2026-12-12 퀀트·ai-teaching·개인 대시보드가 꺼져 있어
 //      합친 작업 갈래가 쌓였다(사용자 결정 3). 저장소 정보에 그 값이 없으면(권한 부족) 모름으로 두고 알리지 않는다.
+//   6) (2.104.1) CI가 숨김 폴더(.screens/ 등)를 올리는데 include-hidden-files: true가 없는지. 2026-12-18 허브·퀀트·개인 대시보드·ai-teaching
+//      화면 테스트가 스크린샷을 찍고도 하나도 안 남기고 있었다(upload-artifact v4가 숨김 파일을 기본으로 뺌).
 // 문제가 있으면 orch:setup Issue 하나를 열거나 고치고, 다 고쳐지면 닫는다. 확인을 못 한 항목은 알리지도, 닫지도 않는다.
+
+import { hiddenArtifactUploads } from "./workflow-lint.mjs";
 
 export const SETUP_LABEL = "orch:setup";
 export const SETUP_MARK = "<!-- orch-setup-check -->";
@@ -94,7 +98,7 @@ export const DELETE_BRANCH_TEXT = "합친 뒤 작업 갈래 자동 삭제";
  * secrets: readSecretFlags 결과(null = 모름), codex: Codex 스위치, entry: 허브 목록의 이 저장소(null = 목록에 없음),
  * rules: readRules 결과(null = 못 읽음).
  */
-export function setupProblems({ repo, secrets = null, codex = true, entry = null, rules = null, missingTools = [], unlisted = [], deleteBranch = null }) {
+export function setupProblems({ repo, secrets = null, codex = true, entry = null, rules = null, missingTools = [], unlisted = [], deleteBranch = null, hiddenUploads = [] }) {
   const out = [];
   const secretLink = `https://github.com/${repo}/settings/secrets/actions/new`;
   if (secrets?.claude === false) {
@@ -113,6 +117,9 @@ export function setupProblems({ repo, secrets = null, codex = true, entry = null
   }
   if (unlisted.length) {
     out.push(`검사 ${unlisted.map((c) => `\`${c}\``).join("·")}가 이 저장소 CI나 main 규칙에는 있는데 허브 목록(docs/projects.json requiredChecks)에는 없습니다. 목록에 없으면 main 규칙에서 이 검사가 빠져도 이 점검이 알아채지 못합니다. PM이 허브 목록에 넣습니다(사용자 할 일 없음): https://github.com/${HUB}/blob/main/docs/projects.json`);
+  }
+  if (hiddenUploads.length) {
+    out.push(`CI가 숨김 폴더 ${hiddenUploads.map((h) => `\`${h.path}\``).join("·")}를 결과물로 올리는데 \`include-hidden-files: true\`가 없어 아무것도 안 남습니다(화면 테스트 스크린샷 등). PM이 .github/workflows/ci.yml ${hiddenUploads.map((h) => `${h.line}번째 줄`).join("·")} 업로드에 그 줄을 넣습니다(사용자 할 일 없음): https://github.com/${repo}/blob/main/.github/workflows/ci.yml`);
   }
   if (entry && deleteBranch === false) {
     out.push(`'${DELETE_BRANCH_TEXT}(Automatically delete head branches)'가 꺼져 있습니다. 끄면 합친 작업 갈래가 계속 쌓입니다(엔진은 켜진 상태로 돕니다). 고치는 곳: https://github.com/${repo}/settings 의 Pull Requests 칸에서 켜 주세요.`);
@@ -173,7 +180,7 @@ async function loadRegistry(gh) {
 export async function checkSetup({ gh, repo, codex = true, env = process.env, log = console.log }) {
   await ensureEngineLabels({ gh, log });
   const secrets = readSecretFlags(env);
-  let entry = null, rules = null, unsure = false, registry = null, missingTools = [], jobs = null, deleteBranch = null, deleteUnknown = false;
+  let entry = null, rules = null, unsure = false, registry = null, missingTools = [], jobs = null, deleteBranch = null, deleteUnknown = false, hiddenUploads = [];
   try { registry = await loadRegistry(gh); entry = registryEntry(registry, repo); }
   catch (e) { unsure = true; log(`setup check: registry read failed: ${e.message}`); }
   if (entry) {
@@ -185,7 +192,9 @@ export async function checkSetup({ gh, repo, codex = true, env = process.env, lo
     // 2.84.0: 허브 목록이 실제 CI보다 낡았는지. ci.yml이 없으면(404) 잡 없음으로 본다.
     try {
       const f = await gh.get("/contents/.github/workflows/ci.yml", { allow404: true });
-      jobs = f == null ? [] : ciJobsOf(Buffer.from(f.content ?? "", "base64").toString("utf8"));
+      const ci = f == null ? "" : Buffer.from(f.content ?? "", "base64").toString("utf8");
+      jobs = ciJobsOf(ci);
+      hiddenUploads = hiddenArtifactUploads(ci);   // 2.104.1
     } catch (e) { unsure = true; log(`setup check: ci.yml read failed: ${e.message}`); }
     try { const v = (await gh.get(`/repos/${repo}`))?.delete_branch_on_merge; deleteBranch = typeof v === "boolean" ? v : null; }
     catch (e) { log(`setup check: repo read failed: ${e.message}`); }
@@ -194,7 +203,7 @@ export async function checkSetup({ gh, repo, codex = true, env = process.env, lo
   }
   const unlisted = unlistedChecks({ entry, jobs, rules, gates: gateNames(registry) });
   // Secret 모름(예전 호출 파일)은 unsure로 치지 않는다 — 그 호출 파일로는 Secret 문제를 연 적도 없으니 닫는 데 걸림이 아니다.
-  const problems = setupProblems({ repo, secrets, codex, entry, rules, missingTools, unlisted, deleteBranch });
+  const problems = setupProblems({ repo, secrets, codex, entry, rules, missingTools, unlisted, deleteBranch, hiddenUploads });
   let open;
   try { open = (await gh.get(`/issues?labels=${encodeURIComponent(SETUP_LABEL)}&state=open&per_page=10`)) ?? []; }
   catch (e) {
