@@ -214,6 +214,7 @@ test("밀린 커밋이 100개를 넘어 화면 커밋을 못 봐도 '다 배포�
   assert.equal(age.stale, true);
   assert.equal(age.truncated, true);
   assert.ok(age.mins >= 120, `최소 나이는 본 커밋 중 가장 오래된 것 기준: ${age.mins}`);
+  assert.equal(age.mins, 240); // 파일을 안 본 커밋은 08:00 하나뿐 → 그 커밋의 나이가 증명되는 최소값
   // 나이를 아예 모르면 "모름"으로 경고
   const unknown = driftAge({ changedCount: 2, inspected: [], listed: [], total: 0, now });
   assert.equal(unknown.stale, true);
@@ -379,6 +380,45 @@ test("driftAge: 끝까지 못 본 커밋이 있으면 '다 배포됨'으로 닫�
   const newerBlind = driftAge({ changedCount: 0, inspected: [{ date: ago(40), files: ["src/a.tsx"], complete: true }, { date: ago(10), files: ["docs/a.md"], complete: false }], now });
   assert.equal(newerBlind.mins, 40);
   assert.equal(newerBlind.truncated, false);
+});
+
+test("driftAge: 확인 못 한 커밋은 증명되는 최소 시간으로 재고, 30분 넘은 게 있으면 경고", () => {
+  const now = Date.parse("2026-12-18T12:00:00Z");
+  const ago = (m) => new Date(now - m * 60000).toISOString();
+  const check = (name, age, mins, stale, truncated, unknown) => {
+    assert.equal(age.mins, mins, `${name}.mins`);
+    assert.equal(age.stale, stale, `${name}.stale`);
+    assert.equal(age.truncated, truncated, `${name}.truncated`);
+    assert.equal(age.unknown, unknown, `${name}.unknown`);
+  };
+  // A: 확인된 화면 커밋은 10분 전이지만, 90분 전 커밋을 끝까지 못 봄 → 경고
+  check("A", driftAge({ changedCount: 1, inspected: [{ date: ago(90), files: ["docs/a.md"], complete: false }, { date: ago(10), files: ["src/a.tsx"], complete: true }], now }), 10, true, true, false);
+  // B: 못 본 커밋이 20분 전이면 아직 기다림(최소 10분째)
+  check("B", driftAge({ changedCount: 1, inspected: [{ date: ago(20), files: ["docs/a.md"], complete: false }, { date: ago(10), files: ["src/a.tsx"], complete: true }], now }), 10, false, true, false);
+  // C: 못 본 커밋이 화면 커밋보다 최근이면 잘림 아님
+  check("C", driftAge({ changedCount: 1, inspected: [{ date: ago(10), files: ["src/a.tsx"], complete: true }, { date: ago(5), files: ["docs/a.md"], complete: false }], now }), 10, false, false, false);
+  // D: 파일을 안 본 커밋 {240, 5} → 최소값은 가장 최근 5분(240 아님), 240분 커밋 때문에 경고
+  const listedD = [{ date: ago(240) }, { date: ago(5) }, { date: ago(2) }];
+  check("D", driftAge({ changedCount: 1, listed: listedD, inspected: [{ date: ago(2), files: ["docs/b.md"] }], total: 3, now }), 5, true, true, false);
+  // E: 파일을 안 본 커밋이 {25, 5}면 아직 기다림
+  const listedE = [{ date: ago(25) }, { date: ago(5) }, { date: ago(2) }];
+  check("E", driftAge({ changedCount: 1, listed: listedE, inspected: [{ date: ago(2), files: ["docs/b.md"] }], total: 3, now }), 5, false, true, false);
+  // F: 목록 밖 커밋만 남음 → 본 커밋 중 가장 오래된 20분이 하한
+  const seenF = [{ date: ago(20), files: ["docs/a.md"] }, { date: ago(10), files: ["docs/b.md"] }];
+  check("F", driftAge({ changedCount: 1, listed: seenF, inspected: seenF, total: 5, now }), 20, true, true, false);
+  // G: 날짜 모르는 불완전 커밋 → 경고, 최소 10분째
+  check("G", driftAge({ changedCount: 1, inspected: [{ date: undefined, files: ["docs/a.md"], complete: false }, { date: ago(10), files: ["src/a.tsx"], complete: true }], now }), 10, true, true, false);
+  // H: 화면 커밋 못 찾음, 확인 못 한 커밋은 40분 전 하나 → 40
+  check("H", driftAge({ changedCount: 1, inspected: [{ date: ago(40), files: ["docs/a.md"], complete: false }, { date: ago(10), files: ["docs/b.md"], complete: true }], now }), 40, true, true, false);
+  // I: 같은 커밋이 화면 커밋이면서 불완전 → 자기 때문에 잘림 아님
+  check("I", driftAge({ changedCount: 1, inspected: [{ date: ago(40), files: ["src/a.tsx"], complete: false }], now }), 40, true, false, false);
+  // J/K: 30분 딱은 안 넘음, 31분은 넘음
+  check("J", driftAge({ changedCount: 1, inspected: [{ date: ago(30), files: ["docs/a.md"], complete: false }, { date: ago(10), files: ["src/a.tsx"], complete: true }], now }), 10, false, true, false);
+  check("K", driftAge({ changedCount: 1, inspected: [{ date: ago(31), files: ["docs/a.md"], complete: false }, { date: ago(10), files: ["src/a.tsx"], complete: true }], now }), 10, true, true, false);
+  // L: 날짜 모르는 확인 못 한 커밋이 더 최근일 수 있음 → 하한 증명 불가(모름)
+  check("L", driftAge({ changedCount: 1, inspected: [{ date: ago(90), files: ["docs/a.md"], complete: false }, { date: undefined, files: ["docs/b.md"], complete: false }], now }), null, true, true, true);
+  // M: 확인 못 한 커밋 {50, 8} + 목록 밖 → 최소 8분째, 경고
+  check("M", driftAge({ changedCount: 1, listed: [{ date: ago(50) }, { date: ago(8) }], inspected: [{ date: ago(8), files: ["docs/a.md"], complete: false }], total: 4, now }), 8, true, true, false);
 });
 
 test("drift는 커밋별 파일을 다음 페이지까지 시간 예산 안에서 보고 complete를 넘긴다", () => {

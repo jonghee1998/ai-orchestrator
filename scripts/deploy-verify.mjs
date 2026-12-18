@@ -44,30 +44,64 @@ export function driftMinutes(commits, now = Date.now()) {
 // 화면 변경이 얼마나 밀렸는지 판정. inspected = 파일까지 본 커밋(최근 것부터 최대 100개),
 // listed = 비교 결과에 나온 커밋 전체(날짜만), total = 밀린 커밋 총수,
 // filesCapped = 비교 결과의 파일 목록이 상한(300개)에 닿아 잘렸을 수 있음.
-// 못 본 오래된 커밋에 화면 변경이 있을 수 있으면(잘림) 본 것 중 가장 오래된 날짜를 최소 나이로 쓰고,
-// 나이를 끝내 모르면 "모름"으로 경고한다 — 절대 "다 배포됨"으로 닫지 않는다.
-// inspected 항목의 complete === false = 그 커밋의 파일 목록을 끝까지 못 봄(페이지 상한·3,000개·시간 예산·오류).
+// '확인 못 한 커밋' U = (a) 파일 목록을 끝까지 못 본 커밋(complete === false)
+//   + (b) 파일을 안 본 커밋(listed 중 inspected보다 앞쪽) + (c) 목록 밖 커밋(total이 listed·inspected보다 많음,
+//   날짜는 모르지만 listed·inspected 전부보다 오래됐다).
+// 확인된 화면 커밋 S가 있으면 그중 가장 오래된 것의 나이를 쓰고, S보다 엄격히 오래되거나 날짜 모르는 U가 있으면 '최소 N분째'.
+// S가 없으면 화면 변경은 U 안에 있으므로 증명되는 최소값만 쓴다: (a)(b) 중 가장 최근 날짜의 나이,
+// (c)만 남으면 본 날짜 중 가장 오래된 것의 나이. 하한을 증명 못 하면(날짜 모르는 (a)(b)) "모름"으로 경고한다.
+// U 중 30분 넘은 것(또는 날짜 모름)이 있으면 S가 최근이어도 경고한다 — 절대 "다 배포됨"으로 닫지 않는다.
 // complete가 없는 항목은 다 본 것으로 친다.
 export function driftAge({ changedCount, inspected, listed = [], total, filesCapped = false, now = Date.now() }) {
-  let truncated = (total ?? listed.length) > inspected.length;
   const fromCommits = screenCommits(inspected);
   const incomplete = inspected.filter((c) => c.complete === false);
   if (!changedCount && !fromCommits.length) {
+    const truncated = (total ?? listed.length) > inspected.length;
     // 끝까지 못 본 커밋에 화면 파일이 있을 수 있다 → 모름.
     if (incomplete.length) return { mins: null, stale: true, unknown: true, truncated: true };
     // 파일 목록도 잘렸고 커밋도 다 못 봤으면 화면 변경이 없다고 말할 수 없다.
     if (filesCapped && truncated) return { mins: null, stale: true, unknown: true, truncated: true };
     return { mins: null, stale: false, unknown: false, truncated: false };
   }
-  let mins = driftMinutes(fromCommits, now);
-  if (mins !== null && incomplete.length) {
-    // 찾은 화면 커밋보다 오래된 커밋을 끝까지 못 봤으면 실제로는 더 밀렸을 수 있다 → '최소 N분째'.
-    const oldestScreen = Math.min(...fromCommits.map((c) => Date.parse(c.date)).filter(Number.isFinite));
-    if (incomplete.some((c) => Date.parse(c.date) < oldestScreen)) truncated = true;
+  // (a)(b): 날짜(읽히지 않으면 NaN)만 모은다.
+  const unseen = listed.slice(0, Math.max(0, listed.length - inspected.length));
+  const uTimes = [...incomplete, ...unseen].map((c) => Date.parse(c.date));
+  const uKnown = uTimes.filter(Number.isFinite);
+  const uUndated = uKnown.length < uTimes.length;
+  // (c): 목록 밖 커밋(날짜 모름, 가장 오래됨).
+  const beyond = (total ?? listed.length) > Math.max(listed.length, inspected.length);
+  const ageOf = (t) => Math.floor((now - t) / 60000);
+  const uOld = uUndated || uKnown.some((t) => ageOf(t) > DRIFT_GRACE_MIN);
+
+  let mins;
+  let stale;
+  let truncated;
+  if (fromCommits.length) {
+    mins = driftMinutes(fromCommits, now);
+    const screenTimes = fromCommits.map((c) => Date.parse(c.date)).filter(Number.isFinite);
+    const oldestScreen = screenTimes.length ? Math.min(...screenTimes) : -Infinity;
+    // 같은 커밋이 S와 (a)에 동시에 있을 수 있으므로 엄격히 '더 이름'만 잘림으로 본다.
+    truncated = uUndated || uKnown.some((t) => t < oldestScreen) || beyond;
+    stale = (mins !== null && mins > DRIFT_GRACE_MIN) || uOld || beyond;
+  } else if (uUndated) {
+    // 날짜 모르는 확인 못 한 커밋이 더 최근일 수 있어 하한을 증명할 수 없다.
+    return { mins: null, stale: true, unknown: true, truncated: true };
+  } else if (uKnown.length) {
+    mins = ageOf(Math.max(...uKnown));
+    truncated = true;
+    stale = mins > DRIFT_GRACE_MIN || uOld || beyond;
+  } else if (beyond) {
+    const seen = [...listed, ...inspected].map((c) => Date.parse(c.date)).filter(Number.isFinite);
+    mins = seen.length ? ageOf(Math.min(...seen)) : null;
+    truncated = true;
+    stale = true;
+  } else {
+    mins = null;
+    truncated = (total ?? listed.length) > inspected.length;
+    stale = true;
   }
-  if (mins === null && truncated) mins = driftMinutes(listed.length ? listed : inspected, now);
   const unknown = mins === null;
-  return { mins, stale: unknown || mins > DRIFT_GRACE_MIN, unknown, truncated };
+  return { mins, stale: unknown || stale, unknown, truncated };
 }
 
 /** GitHub 파일 항목에서 경로를 모두 뽑는다: 새 경로(filename)와 이름 바꾼 옛 경로(previous_filename). */
