@@ -90,8 +90,11 @@ export function driftAge({ changedCount, inspected, listed = [], total, filesCap
     const screenTimes = fromCommits.map((c) => Date.parse(c.date)).filter(Number.isFinite);
     const oldestScreen = screenTimes.length ? Math.min(...screenTimes) : -Infinity;
     // 같은 커밋이 S와 (a)에 동시에 있을 수 있으므로 엄격히 '더 이름'만 잘림으로 본다.
-    truncated = uUndated || uKnown.some((t) => t < oldestScreen) || beyond;
-    stale = (mins !== null && mins > DRIFT_GRACE_MIN) || uOld || beyond;
+    // 날짜를 못 읽은 화면 커밋은 30분을 넘었을 수 있다 → 날짜 있는 커밋이 있을 때 '최소 N분째'로 경고.
+    // (모두 못 읽으면 mins null → unknown 경고로 아래에서 처리, truncated는 기존 값 유지)
+    const screenUndated = screenTimes.length > 0 && screenTimes.length < fromCommits.length;
+    truncated = uUndated || uKnown.some((t) => t < oldestScreen) || beyond || screenUndated;
+    stale = (mins !== null && mins > DRIFT_GRACE_MIN) || uOld || beyond || screenUndated;
   } else if (uUndated) {
     // 날짜 모르는 확인 못 한 커밋이 더 최근일 수 있어 하한을 증명할 수 없다.
     return { mins: null, stale: true, unknown: true, truncated: true };

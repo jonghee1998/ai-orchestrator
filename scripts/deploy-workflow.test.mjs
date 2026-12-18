@@ -515,6 +515,28 @@ test("driftAge: 확인 못 한 커밋은 증명되는 최소 시간으로 재고
   check("M", driftAge({ changedCount: 1, listed: [{ date: ago(50) }, { date: ago(8) }], inspected: [{ date: ago(8), files: ["docs/a.md"], complete: false }], total: 4, now }), 8, true, true, false);
 });
 
+test("driftAge: 날짜 모르는 화면 커밋은 최근 화면 커밋과 섞여도 경고", () => {
+  const now = Date.parse("2026-12-18T12:00:00Z");
+  const ago = (m) => new Date(now - m * 60000).toISOString();
+  const check = (name, age, mins, stale, truncated, unknown) => {
+    assert.equal(age.mins, mins, `${name}.mins`);
+    assert.equal(age.stale, stale, `${name}.stale`);
+    assert.equal(age.truncated, truncated, `${name}.truncated`);
+    assert.equal(age.unknown, unknown, `${name}.unknown`);
+  };
+  const a = (date) => ({ date, files: ["src/a.tsx"], complete: true });
+  const b = () => ({ date: ago(0), files: ["src/b.tsx"], complete: true });
+  const run = (inspected) => driftAge({ changedCount: inspected.length, inspected, now });
+  check("N1", run([a(undefined), b()]), 0, true, true, false);
+  check("N2", run([a("not-a-date"), b()]), 0, true, true, false);
+  check("N3", run([a(""), b()]), 0, true, true, false);
+  check("N4", run([b(), a(undefined)]), 0, true, true, false);
+  check("N5", run([a(undefined)]), null, true, false, true);
+  check("N6", run([a(ago(5)), b()]), 5, false, false, false);
+  check("N7", run([a(null), b()]), 0, true, true, false);
+  check("N8", run([b(), a(null)]), 0, true, true, false);
+});
+
 // 운영 주소를 모르면 '확인 건너뜀'으로 성공 처리했다 → [deploy] Issue에 적고 실패로 끝낸다.
 // 자식 프로세스에 mock fetch 모듈을 --import로 넣는다. 정해진 주소 밖은 예외(실제 네트워크 차단).
 const FAKE_EXPECT = "0123456789abcdef0123456789abcdef01234567";
