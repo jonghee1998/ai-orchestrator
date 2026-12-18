@@ -340,7 +340,9 @@ test("2.114.0 #668: 줄 세우기 코드인데 [겹침]에 '예약됐지만 아�
   const full = [...rows648,
     "| [겹침] 앞 쓰기가 예약됐지만 아직 시작 전에 같은 값이 옴 | 예약된 쓰기에 합류 | `예약된 쓰기에 합류` |",
     "| [겹침] 앞 쓰기가 성공한 뒤 같은 값 | 다시 쓰지 않음 | `성공 뒤 같은 값은 생략` |",
-    "| [겹침] 앞 쓰기가 실패한 뒤 같은 값 | 다시 씀 | `실패 뒤 같은 값은 다시 쓴다` |"];
+    "| [겹침] 앞 쓰기가 실패한 뒤 같은 값 | 다시 씀 | `실패 뒤 같은 값은 다시 쓴다` |",
+    // 2.118.0: 네 때의 모든 순서를 도는 테스트 줄도 있어야 통과
+    "| [겹침] 호출 세 개(A·B·A 다시)를 네 때의 모든 순서로 | 마지막에 부른 값이 남고 같은 값 쓰기는 한 번 | `세 호출 모든 순서` |"];
   const r2 = check(table(full), full.map((r) => `test("${/`([^`]+)`/.exec(r)[1]}", () => {});`).join("\n"), { shapes });
   assert.equal(r2.ok, true, r2.problems.join("\n"));
   // [겹침]을 '해당 없음'으로 넘기면 안 된다(줄 세우기 코드가 있으니)
@@ -464,4 +466,40 @@ test("2.116.0 CLI: 바꾼 코드에 'await …Idle()'이 있고 그 틈 경우�
 test("2.116.0: 구현 지시가 '기다림이 끝난 뒤 다음 일 전' 경우를 따지라고 한다", async () => {
   const C = await import("./core.mjs");
   for (const w of ["기다림이 끝난 뒤 다음 일을 하기 전", "허브 #670"]) assert.ok(C.IMPL_CASE_TABLE.includes(w), w);
+});
+
+// 2.118.0 재발 방지: 시험장 #679(허브 #668 재현 3차, 엔진 2.116.0) 스텝 1도 1차 FAIL. 표에는 네 때·대기 뒤 틈 줄이 다 있었는데
+// 리뷰가 찾은 건 세 호출 조합(A 성공 → 다른 값 B 진행 → A 다시: 남은 성공 표시로 A를 바로 '재사용', 복구 쓰기 합류 안 함)과
+// 완료 기준 '첫 조회 시간 초과'의 테스트 누락이었다.
+const rows679 = [
+  "| [겹침] 같은 값 앞 쓰기가 진행 중일 때 같은 호출 | 합류(write 1회) | `동시 두 호출 write 1회` |",
+  "| [겹침] 같은 값 앞 쓰기가 예약됐지만 아직 시작 전일 때 같은 호출 | 그 Promise에 합류 | `예약된 쓰기에 합류` |",
+  "| [겹침] 같은 값 앞 쓰기가 성공한 뒤 같은 호출 | write 0회·reused | `성공 뒤 reused` |",
+  "| [겹침] 같은 값 앞 쓰기가 실패한 뒤 같은 호출 | 다시 write | `실패 뒤 다시 write` |",
+  "| [겹침] 같은 checkedAt 다른 값이 진행 중 A에 겹침(A→B, B→A) | 나중 등록 값 채택 | `다른 값 두 순서` |",
+];
+test("2.118.0 #679: 줄 세우기 코드인데 네 때만 한 줄씩 적은 표(시험장 #679 실제 모양)는 '모든 순서' 줄이 없어 잡히고, 그 줄을 더하면 통과", () => {
+  const shapes = { async: [{ file: "replay/hub-666/src/lib/orch/weekMemoSync.ts", line: 57, text: "inflight = p;" }], expiry: [], gap: [], abort: [] };
+  const r1 = check(table(rows679), testsOf(rows679), { shapes });
+  assert.equal(r1.ok, false);
+  const p = r1.problems.find((x) => x.includes("모든 순서"));
+  assert.ok(p && p.includes("A 다시") && p.includes("같은 값 실제 쓰기는 한 번"), r1.problems.join("\n"));
+  assert.ok(!r1.problems.some((x) => x.includes("'예약됐지만 아직 시작 전'")), "네 때는 이미 채움");
+  for (const c of [
+    "| [겹침] 호출 세 개(A·B·A 다시)를 네 때의 모든 순서로 | 마지막 값이 남고 같은 값 쓰기 한 번 | `세 호출 모든 순서` |",
+    "| [겹침] 가능한 끼어들기 조합 전부 | 마지막 값이 남음 | `끼어들기 전부` |",
+    "| [겹침] 세 번의 호출 순열 | 마지막 값이 남음 | `세 호출 순열` |",
+  ]) {
+    const rows = [...rows679, c];
+    assert.equal(check(table(rows), testsOf(rows), { shapes }).ok, true, c);
+  }
+  // [순서]에 적으면 안 센다
+  const wrong = [...rows679, "| [순서] 호출 세 개를 모든 순서로 | 마지막 값 | `세 호출 모든 순서` |"];
+  assert.ok(check(table(wrong), testsOf(wrong), { shapes }).problems.some((x) => x.includes("모든 순서")));
+  // 줄 세우기 코드가 없으면 요구하지 않는다
+  assert.equal(check(table(rows679), testsOf(rows679), { shapes: { async: [], expiry: [], gap: [], abort: [] } }).ok, true);
+});
+test("2.118.0: 구현 지시가 세 호출 모든 순서 테스트와 완료 기준마다의 줄·테스트를 요구한다", async () => {
+  const C = await import("./core.mjs");
+  for (const w of ["모든 순서", "A 다시", "완료 기준(done_when)마다", "첫 조회 시간 초과"]) assert.ok(C.IMPL_CASE_TABLE.includes(w), w);
 });
