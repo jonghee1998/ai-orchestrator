@@ -13,13 +13,16 @@ import net from "node:net";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { chromium } from "playwright";
+import { chromium, webkit } from "playwright";
 import { githubFixtures, REPO, REPO2, REPO3, REPO4 } from "./fixtures.mjs";
 import { buildFailures, writeFailures } from "./failures.mjs";
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..");
 const OUT = path.resolve(process.env.SCREENS_DIR || path.join(ROOT, ".screens"));
 const WIDTHS = [360, 390, 430];
+// 주간 잠금 선택 칸 높이 허용 범위(2.106.2): 얇으면(2.104.14 전 약 36px·아이폰 24px) 보기 안 좋고, 48px·44px도 높다는 사용자 12-18 → 40px.
+const CAP_MIN_H = 40;
+const CAP_MAX_H = 42;
 // 화면 글자 중 글자·숫자 덩어리(2~15글자, 문장부호에서 끊음)가 두 줄에 걸친 것을 찾는다. 긴 주소·파일 목록(break-all)은 제외.
 async function brokenWords(page) {
   return page.evaluate(() => {
@@ -458,6 +461,9 @@ try {
       if (t.name === "agents") {
         const one = await page.getByTestId("weekly-lock-label").evaluate((el) => { const lh = parseFloat(getComputedStyle(el).lineHeight) || 20; return el.getBoundingClientRect().height <= lh * 1.5; }).catch(() => false);
         if (!one) problems.push(`[agents] ${w}px 에서 '주간 잠금' 이름이 한 줄이 아님`);
+        // 2.104.14·2.106.2 재발 방지: 주간 잠금 선택 칸이 얇아 보임 → 48px·44px도 높음(사용자 12-18). 40~42px 밖이면 실패.
+        const capH = await page.getByTestId("weekly-lock-cap").evaluate((el) => el.getBoundingClientRect().height).catch(() => 0);
+        if (capH && (capH < CAP_MIN_H || capH > CAP_MAX_H)) problems.push(`[agents] ${w}px 에서 '주간 잠금' 선택 칸 높이 ${Math.round(capH)}px (${CAP_MIN_H}~${CAP_MAX_H}px 이어야 함)`);
       }
       fs.mkdirSync(OUT, { recursive: true });
       const file = path.join(OUT, `${t.name}-${w}.png`);
@@ -953,6 +959,47 @@ try {
       const file = path.join(OUT, `switch-${SWITCH}.png`);
       await page.screenshot({ path: file, fullPage: true });
       shots.push(path.relative(ROOT, file));
+    }
+  }
+  // 2.104.14 재발 방지: 크롬 사진은 괜찮았는데 아이폰 사파리에서 주간 잠금 선택 칸이 얇게 나왔음(사파리가 기본 select 모양으로 높이를 무시).
+  // 사파리와 같은 엔진(WebKit)으로도 AI 팀 화면을 열어 선택 칸 높이를 재고 사진을 남긴다. CI는 WebKit을 설치하므로 못 띄우면 실패, 로컬은 경고만.
+  if (!SWITCH) {
+    let wk;
+    try {
+      wk = await webkit.launch({ headless: true });
+    } catch (e) {
+      if (process.env.CI) problems.push(`[webkit] WebKit을 띄우지 못함(npx playwright install --with-deps webkit 필요): ${String(e?.message ?? e).split("\n")[0]}`);
+      else console.warn(`[webkit] 건너뜀: ${String(e?.message ?? e).split("\n")[0]}`);
+    }
+    if (wk) {
+      try {
+        const wctx = await wk.newContext({ ignoreHTTPSErrors: true, viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true, locale: "ko-KR" });
+        const wp = await wctx.newPage();
+        await wp.route("**/*", (r) => (r.request().url().startsWith(base) ? r.continue() : r.abort()));
+        await wp.goto(`${base}/projects`);
+        await wp.getByLabel("아이디", { exact: true }).fill(user);
+        await wp.getByLabel("비밀번호", { exact: true }).fill(password);
+        await wp.getByRole("button", { name: "로그인", exact: true }).click();
+        await wp.getByRole("navigation", { name: "주 메뉴" }).waitFor();
+        await wp.goto(`${base}/agents`);
+        await wp.getByTestId("weekly-lock-cap").waitFor({ timeout: 15000 });
+        for (const w of [360, 390]) {
+          await wp.setViewportSize({ width: w, height: 844 });
+          await wp.waitForTimeout(150);
+          const h = await wp.getByTestId("weekly-lock-cap").evaluate((el) => el.getBoundingClientRect().height);
+          if (h < CAP_MIN_H || h > CAP_MAX_H) problems.push(`[webkit] ${w}px 에서 '주간 잠금' 선택 칸 높이 ${Math.round(h)}px (${CAP_MIN_H}~${CAP_MAX_H}px 이어야 함, 사파리 기본 모양이 높이를 무시하는지 확인)`);
+          const ap = await wp.getByTestId("weekly-lock-cap").evaluate((el) => getComputedStyle(el).webkitAppearance || getComputedStyle(el).appearance);
+          if (ap !== "none") problems.push(`[webkit] '주간 잠금' 선택 칸이 기본 모양(appearance ${ap})이라 아이폰에서 높이가 무시될 수 있음`);
+          fs.mkdirSync(OUT, { recursive: true });
+          const file = path.join(OUT, `agents-webkit-${w}.png`);
+          await wp.screenshot({ path: file, fullPage: true });
+          shots.push(path.relative(ROOT, file));
+        }
+      } catch (e) {
+        problems.push(`[webkit] AI 팀 화면 확인 실패: ${String(e?.message ?? e).split("\n")[0]}`);
+      } finally {
+        await wk.close().catch(() => {});
+      }
     }
   }
   if (pageErrors.length) problems.push(`페이지 오류: ${pageErrors.slice(0, 3).join(" | ")}`);

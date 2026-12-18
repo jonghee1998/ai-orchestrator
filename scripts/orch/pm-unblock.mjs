@@ -17,6 +17,8 @@ import { applyWeeklyLock } from "./weekly-lock.mjs";
 export const RESUME_MARK = "<!-- orch:pm-resume -->";
 export const HUMAN_MARK = "<!-- orch:pm -->";
 export const MAX_AUTO_RESUMES = 3;
+/** PM 자동 재개 댓글 수(엔진 2.105.0: 고치기 2번째 새 반례를 PM 재설계로 앞당길 때 엔진도 같은 셈을 쓴다). 믿을 수 있는 댓글만 넘긴다. */
+export const countAutoResumes = (comments) => (comments ?? []).filter((c) => (c.body ?? "").startsWith(RESUME_MARK) && /PM 자동 재개/.test(c.body ?? "")).length;
 
 /** Should Codex try to unblock this run now? */
 export function decideUnblock({ issue, comments, owner, auto, codex, opus = false, gate = null }) {
@@ -30,7 +32,7 @@ export function decideUnblock({ issue, comments, owner, auto, codex, opus = fals
   if (C.HUMAN_BLOCK_KINDS.includes(st.blockKind)) return { skip: true, reason: st.blockKind === "final" ? "최종 PR 문제는 사람이 판단" : "지워진 통합 브랜치는 사람이 판단(2.100.6)" };
   const parsed = C.parsePlan(issue.body);
   if (!parsed.ok) return { skip: true, reason: `계획 형식 오류: ${parsed.error}` };
-  const autoResumes = comments.filter((c) => (c.body ?? "").startsWith(RESUME_MARK) && /PM 자동 재개/.test(c.body ?? "")).length;
+  const autoResumes = countAutoResumes(comments);
   if (autoResumes >= MAX_AUTO_RESUMES) return { skip: true, reason: `PM AI 가 이 run 을 이미 ${autoResumes}번 재개함 — 사람 판단` };
   const blockedAt = st.blockedAt ?? st.updatedAt ?? "";   // 2.21.0: block()이 남기는 중단 시각, 예전 run은 updatedAt
   if (comments.some((c) => (c.body ?? "").includes(`pm-unblock:${blockedAt}`))) return { skip: true, reason: "이번 중단은 이미 처리함" };
@@ -45,6 +47,9 @@ export const pmNoteCount = (task) => (String(task ?? "").match(/\[PM 지시/g) ?
 // 끝없는 반례는 요구를 더할 게 아니라 범위를 정할 일이다. 재발 방지: pm-unblock.test(규칙 문구·쌓였을 때 경고).
 export const NARROW_RULE = "- 지적이 회차마다 같은 기능의 새 반례(새 경계 사례)라면 범위가 끝없는 것이다. 요구를 더 붙이지 말고, 잡을 모양을 고정하고 나머지는 \"범위 밖\" 목록으로 적게 하는 지시를 쓴다(검수자는 범위 밖 모양으로 FAIL하지 않는다).";
 
+// 2.105.0: 엔진이 '고치기 2번째도 새 반례'로 멈춘 것(C.REDESIGN_PREFIX)은 같은 방식을 한 번 더 고칠 일이 아니라 방식을 다시 정할 일이다(허브 #668).
+export const REDESIGN_RULE = "- **재설계 요청(엔진 2.105.0)**: 멈춘 사유가 '고치기 2번째도 새 반례'면, 같은 방식에 반례 하나를 더 막으라는 지시를 쓰지 않는다. 반례가 계속 나오는 원인(손으로 만든 줄 세우기·상태 기계·추측 규칙 등)을 찾아, 더 단순한 방식(한 곳에서 순서를 정함, 이미 있는 검증된 도구, 범위를 좁힘)과 그 방식에서 지켜야 할 경우 표(순서 A→B·B→A, 실패·시간 초과 등)와 경우마다 테스트를 지시로 쓴다.";
+
 export function unblockPrompt({ repo, plan, state, logs, review }) {
   const notes = pmNoteCount(plan.steps.find((s) => s.id === state.step)?.task);
   return [
@@ -58,6 +63,7 @@ export function unblockPrompt({ repo, plan, state, logs, review }) {
     "## 판단 방법",
     "- docs/PM_HANDOFF.md 와 docs/ORCH_MANUAL.md 가 있으면 읽는다. 지적·사유에 나온 파일을 실제로 열어 원인을 확인한다.",
     NARROW_RULE,
+    String(state.reason ?? "").startsWith(C.REDESIGN_PREFIX) ? REDESIGN_RULE : "",
     notes >= NARROW_AT ? `- 주의: Step ${state.step}에는 이미 [PM 지시]가 ${notes}개 붙어 있다. 새 요구를 더 붙이지 않는다. 범위를 좁히는 지시(잡을 모양 고정, 범위 밖 목록, 앞 지시 중 범위 밖이 된 것은 따르지 않음)를 쓰거나, 좁힐 수 없으면 action 을 human 으로 한다.` : "",
     "- 같은 지적이 반복되거나 지시끼리 충돌하면: 구현 AI 가 다음 시도에서 피할 수 있게 해당 스텝 task 끝에 붙일 짧은 지시를 쓴다(무엇을 하고 무엇을 하지 말지, 근거 파일·줄).",
     "- 완료 기준이 실제로 불가능하면: 그 기준을 어떻게 바꿔야 하는지 지시로 쓴다(기준 자체는 PM 지시로 대신한다).",

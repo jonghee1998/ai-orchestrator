@@ -64,7 +64,7 @@ jobs:
         run: |
           set -euo pipefail
           d="$RUNNER_TEMP/orch-engine"; rm -rf "$d" "$RUNNER_TEMP/orch"; git init -q "$d"
-          for i in 1 2 3; do git -C "$d" fetch -q --depth 1 --filter=blob:none https://github.com/jonghee1998/ai-orchestrator.git "$ENGINE_REF" && break; [ "$i" = 3 ] && exit 1; echo "::warning::엔진 내려받기 실패 ($i/3), 잠시 뒤 다시 시도"; sleep 10; done   # 2.74.0: 잠깐 생기는 403 대비
+          for i in 1 2 3; do git -C "$d" fetch -q --depth 1 https://github.com/jonghee1998/ai-orchestrator.git "$ENGINE_REF" && break; [ "$i" = 3 ] && exit 1; echo "::warning::엔진 내려받기 실패 ($i/3), 잠시 뒤 다시 시도"; sleep 10; done   # 2.74.0: 잠깐 생기는 403 대비
           git -C "$d" checkout -q FETCH_HEAD -- scripts/orch
           mv "$d/scripts/orch" "$RUNNER_TEMP/orch"
           echo "ORCH_ENGINE_SHA=$(git -C "$d" rev-parse FETCH_HEAD)" >> "$GITHUB_ENV"
@@ -116,13 +116,35 @@ jobs:
         continue-on-error: true
         run: npx playwright install --with-deps chromium
       - name: Set up Python (repos with requirements.txt)
+        id: py
         if: steps.prep.outputs.skip != 'true' && hashFiles('requirements.txt') != ''
         uses: actions/setup-python@v5
         with:
           python-version: '3.12'
+      # 2.109.0: 설치된 파이썬 패키지(가상 환경)를 통째로 보관해 다시 쓴다. 전에는 작업마다 pip 설치 43~52초(torch·pandas).
+      # 보관은 설치 직후, AI가 돌기 전에 한다(AI가 만든 파일이 보관본에 섞이지 않게). requirements.txt·파이썬 버전이 바뀌면 새로 만든다.
+      - name: Python packages (restore saved env, 2.109.0)
+        id: pyenv
+        if: steps.prep.outputs.skip != 'true' && hashFiles('requirements.txt') != ''
+        continue-on-error: true
+        uses: actions/cache/restore@v4
+        with:
+          path: ~/.orch-venv
+          key: orch-venv-${{ runner.os }}-${{ runner.arch }}-py${{ steps.py.outputs.python-version }}-${{ hashFiles('requirements.txt') }}
       - name: Install Python dependencies
         if: steps.prep.outputs.skip != 'true' && hashFiles('requirements.txt') != ''
-        run: python -m pip install -r requirements.txt
+        run: |
+          [ -x ~/.orch-venv/bin/python ] || python -m venv ~/.orch-venv
+          ~/.orch-venv/bin/python -m pip install -q -r requirements.txt
+          echo "$HOME/.orch-venv/bin" >> "$GITHUB_PATH"
+          echo "VIRTUAL_ENV=$HOME/.orch-venv" >> "$GITHUB_ENV"
+      - name: Python packages (save env before AI runs, 2.109.0)
+        if: steps.prep.outputs.skip != 'true' && hashFiles('requirements.txt') != '' && steps.pyenv.outputs.cache-hit != 'true'
+        continue-on-error: true
+        uses: actions/cache/save@v4
+        with:
+          path: ~/.orch-venv
+          key: orch-venv-${{ runner.os }}-${{ runner.arch }}-py${{ steps.py.outputs.python-version }}-${{ hashFiles('requirements.txt') }}
       # ---- Same step failed review twice: Codex (read-only) diagnoses the root cause first.
       - name: codex CLI 0.177.1 (cache)
         if: steps.prep.outputs.skip != 'true' && steps.prep.outputs.diagnose == 'true' && inputs.diag == 'true' && steps.prep.outputs.impl != 'codex' && (env.ORCH_GATE_CODEX || vars.ORCH_CODEX) != 'off'
@@ -227,6 +249,107 @@ jobs:
           path: ${{ runner.temp }}/orch-tokens.json
           retention-days: 30
           if-no-files-found: ignore
+      # ---- 2.107.0 경우 먼저: 구현이 끝나면 .orch/CASES.md(코드보다 먼저 쓴 경우 표)를 기계로 확인하고(case-check.mjs),
+      # 모자라면(표 없음·빠진 묶음·진짜 경우 0·테스트 없는 경우) 검수에 넘기기 전에 같은 작업 안에서 구현 AI를 한 번 더 부른다.
+      # 1차 검수 실패의 가장 큰 몫(경우의 수 안 따짐: 허브 #668·#670·#686)을 검수 전에 막는다. 재발 방지: case-check.test·cli-paths.test.
+      - name: Case check (경우 먼저, 2.107.0)
+        id: cases
+        if: steps.prep.outputs.skip != 'true' && steps.prep.outputs.impl != 'codex' && steps.prep.outputs.fake_limit != 'true'
+        continue-on-error: true
+        run: node "$RUNNER_TEMP/orch/case-check.mjs" check
+        env:
+          MODE: ${{ inputs.mode }}
+          START_SHA: ${{ steps.prep.outputs.start_sha }}
+      - name: Keep first transcript (경우 표 채우기 전)
+        id: keep
+        if: steps.cases.outputs.retry == 'true'
+        continue-on-error: true
+        run: node "$RUNNER_TEMP/orch/case-check.mjs" save-transcript
+      # 2.113.0: 새 대화 대신 방금 끝난 구현 대화를 이어서(--resume) 채운다 — 저장소·지시를 다시 읽는 몇 분을 아낌(시험장 #612: 새 대화 6분).
+      - name: Claude (경우 표 채우기, 2.107.0)
+        id: cases_ai
+        if: steps.cases.outputs.retry == 'true'
+        continue-on-error: true
+        uses: anthropics/claude-code-action@v1
+        with:
+          claude_code_oauth_token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
+          github_token: ${{ secrets.BOT_PAT }}
+          prompt: ${{ steps.cases.outputs.prompt }}
+          allowed_bots: "*"
+          claude_args: >-
+            --max-turns 60
+            ${{ steps.keep.outputs.resume_args }}
+            ${{ steps.prep.outputs.model_args }}
+            --allowedTools "Edit,Write,Read,Glob,Grep,LS,Bash(npm:*),Bash(npx:*),Bash(node:*),Bash(python3:*),Bash(python:*),Bash(ls:*),Bash(cat:*),Bash(mkdir:*),Bash(echo:*),Bash(printf:*),Bash(head:*),Bash(tail:*),Bash(grep:*),Bash(wc:*),Bash(cd:*),Bash(git status:*),Bash(git diff:*),Bash(git log:*),Bash(git add:*),Bash(git rm:*),Bash(git commit:*)"
+            --permission-mode acceptEdits
+            --disallowedTools "ScheduleWakeup,CronCreate,Bash(rm:*),Bash(rmdir:*),Bash(mv:*),Bash(cp:*)"
+        env:
+          BASH_DEFAULT_TIMEOUT_MS: '600000'
+          BASH_MAX_TIMEOUT_MS: '900000'
+      - name: Token use (step-impl, 경우 표 채우기)
+        id: tokens_cases
+        if: always() && steps.cases.outputs.retry == 'true'
+        continue-on-error: true
+        run: node "$RUNNER_TEMP/orch/tokens.mjs" step-impl "$RUNNER_TEMP/claude-execution-output.json"
+      - name: Upload token record (경우 표 채우기)
+        if: always() && steps.tokens_cases.outputs.artifact != ''
+        continue-on-error: true
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ steps.tokens_cases.outputs.artifact }}
+          path: ${{ runner.temp }}/orch-tokens.json
+          retention-days: 30
+          if-no-files-found: ignore
+      # 2.113.0: 이어가기가 실패하면(대화 파일 없음 등) 전처럼 새 대화로 한 번.
+      - name: Claude (경우 표 채우기, 이어가기 실패 → 새 대화)
+        if: steps.cases.outputs.retry == 'true' && steps.keep.outputs.resume_args != '' && steps.cases_ai.outcome == 'failure'
+        continue-on-error: true
+        uses: anthropics/claude-code-action@v1
+        with:
+          claude_code_oauth_token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
+          github_token: ${{ secrets.BOT_PAT }}
+          prompt: ${{ steps.cases.outputs.prompt }}
+          allowed_bots: "*"
+          claude_args: >-
+            --max-turns 60
+            ${{ steps.prep.outputs.model_args }}
+            --allowedTools "Edit,Write,Read,Glob,Grep,LS,Bash(npm:*),Bash(npx:*),Bash(node:*),Bash(python3:*),Bash(python:*),Bash(ls:*),Bash(cat:*),Bash(mkdir:*),Bash(echo:*),Bash(printf:*),Bash(head:*),Bash(tail:*),Bash(grep:*),Bash(wc:*),Bash(cd:*),Bash(git status:*),Bash(git diff:*),Bash(git log:*),Bash(git add:*),Bash(git rm:*),Bash(git commit:*)"
+            --permission-mode acceptEdits
+            --disallowedTools "ScheduleWakeup,CronCreate,Bash(rm:*),Bash(rmdir:*),Bash(mv:*),Bash(cp:*)"
+        env:
+          BASH_DEFAULT_TIMEOUT_MS: '600000'
+          BASH_MAX_TIMEOUT_MS: '900000'
+      - name: Token use (step-impl, 경우 표 채우기 새 대화)
+        id: tokens_cases_fb
+        if: always() && steps.cases.outputs.retry == 'true' && steps.keep.outputs.resume_args != '' && steps.cases_ai.outcome == 'failure'
+        continue-on-error: true
+        run: node "$RUNNER_TEMP/orch/tokens.mjs" step-impl "$RUNNER_TEMP/claude-execution-output.json"
+      - name: Upload token record (경우 표 채우기 새 대화)
+        if: always() && steps.tokens_cases_fb.outputs.artifact != ''
+        continue-on-error: true
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ steps.tokens_cases_fb.outputs.artifact }}
+          path: ${{ runner.temp }}/orch-tokens.json
+          retention-days: 30
+          if-no-files-found: ignore
+      - name: Claude weekly usage memo (경우 표 채우기 새 대화 뒤)
+        if: always() && steps.cases.outputs.retry == 'true' && steps.keep.outputs.resume_args != '' && steps.cases_ai.outcome == 'failure'
+        continue-on-error: true
+        env:
+          BOT_PAT: ${{ secrets.BOT_PAT }}
+        run: node "$RUNNER_TEMP/orch/weekly-record.mjs" "$RUNNER_TEMP/claude-execution-output.json"
+      # 한도 감지·도구 요약·도구 규칙이 두 실행을 다 보게 실행 기록을 이어 붙인다(주간 사용량 메모는 마지막 기록을 다시 남김).
+      - name: Join transcripts (경우 표 채우기 포함)
+        if: always() && steps.cases.outputs.retry == 'true'
+        continue-on-error: true
+        run: node "$RUNNER_TEMP/orch/case-check.mjs" join-transcript
+      - name: Claude weekly usage memo (경우 표 채우기 뒤)
+        if: always() && steps.cases.outputs.retry == 'true'
+        continue-on-error: true
+        env:
+          BOT_PAT: ${{ secrets.BOT_PAT }}
+        run: node "$RUNNER_TEMP/orch/weekly-record.mjs" "$RUNNER_TEMP/claude-execution-output.json"
       - name: codex CLI 0.177.1 (cache)
         if: steps.prep.outputs.skip != 'true' && steps.prep.outputs.impl == 'codex'
         uses: actions/cache@v4
@@ -344,7 +467,7 @@ jobs:
         run: |
           set -euo pipefail
           d="$RUNNER_TEMP/orch-engine"; rm -rf "$d" "$RUNNER_TEMP/orch"; git init -q "$d"
-          for i in 1 2 3; do git -C "$d" fetch -q --depth 1 --filter=blob:none https://github.com/jonghee1998/ai-orchestrator.git "$ENGINE_REF" && break; [ "$i" = 3 ] && exit 1; echo "::warning::엔진 내려받기 실패 ($i/3), 잠시 뒤 다시 시도"; sleep 10; done   # 2.74.0: 잠깐 생기는 403 대비
+          for i in 1 2 3; do git -C "$d" fetch -q --depth 1 https://github.com/jonghee1998/ai-orchestrator.git "$ENGINE_REF" && break; [ "$i" = 3 ] && exit 1; echo "::warning::엔진 내려받기 실패 ($i/3), 잠시 뒤 다시 시도"; sleep 10; done   # 2.74.0: 잠깐 생기는 403 대비
           git -C "$d" checkout -q FETCH_HEAD -- scripts/orch
           mv "$d/scripts/orch" "$RUNNER_TEMP/orch"
           echo "ORCH_ENGINE_SHA=$(git -C "$d" rev-parse FETCH_HEAD)" >> "$GITHUB_ENV"

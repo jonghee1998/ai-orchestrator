@@ -55,7 +55,7 @@ jobs:
         continue-on-error: true
         env:
           GITHUB_TOKEN: ${{ github.token }}
-          ORCH_PROD_URL: ${{ vars.ORCH_PROD_URL }}
+          ORCH_PROD_URL: ${{ vars.ORCH_PROD_URL || 'https://ai-orchestrator-beryl-five.vercel.app' }}
         run: node scripts/deploy-verify.mjs drift
       - name: Speed and token record
         # 상황판 2.90.0: 지난 24시간에 끝난 계획의 단계·상황별 시간과 Claude 토큰 사용을 [speed] Issue 댓글로 쌓는다(읽기만, AI 안 씀).

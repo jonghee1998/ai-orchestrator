@@ -5,7 +5,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { alertBody, alertSettled, SETTLED_NOTE } from "./repeat-guard.mjs";
-import { TIMERS, RULES, CATCH_ACTS, needs, reconcile, reconcileRepo, planOpen, stalePlan, cancelledState, staleRetries, STALE_PLAN_MARK, PLAN_RETRY_MAX, recoverMergedDue, finalSyncOverdue, parkedSince, laneIdle, LANE_HALTED } from "./reconcile.mjs";
+import { TIMERS, RULES, CATCH_ACTS, needs, reconcile, reconcileRepo, planOpen, planNextBusy, stalePlan, cancelledState, staleRetries, STALE_PLAN_MARK, PLAN_RETRY_MAX, recoverMergedDue, finalSyncOverdue, parkedSince, laneIdle, LANE_HALTED } from "./reconcile.mjs";
 import * as C from "./core.mjs";
 
 const HUB = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..");
@@ -363,4 +363,14 @@ test("2.95.4 G7: 2.95.3 전에 취소돼 열린 자동 계획을 순찰이 닫�
   const g7 = main.slice(main.indexOf("async function stalePlans("), main.indexOf("R.stalePlanCandidate({ auto"));
   assert.match(g7, /AUTO_PLAN_MARK\) && C\.runState\(issue\) === "cancelled"/);
   assert.match(g7, /state_reason: "not_planned"/);
+});
+
+test("2.106.0 planNextBusy: 줄 선 plan-next가 있으면 언제나 busy, 도는 중은 순찰(running)만 busy", () => {
+  assert.deepEqual(planNextBusy([]), { busy: false });
+  assert.deepEqual(planNextBusy(null), { busy: false });
+  assert.deepEqual(planNextBusy([{ id: 1, status: "completed" }], { running: true }), { busy: false });
+  assert.deepEqual(planNextBusy([{ id: 2, status: "queued" }]), { busy: true, status: "queued", id: 2 });
+  for (const status of ["waiting", "requested", "pending"]) assert.equal(planNextBusy([{ id: 3, status }]).busy, true, status);
+  assert.equal(planNextBusy([{ id: 4, status: "in_progress" }]).busy, false, "계획이 막 끝난 쪽: 도는 실행은 옛 상태일 수 있어 부름");
+  assert.deepEqual(planNextBusy([{ id: 4, status: "in_progress" }], { running: true }), { busy: true, status: "in_progress", id: 4 });
 });

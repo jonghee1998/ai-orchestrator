@@ -197,6 +197,7 @@ function fakeGitHub() {
       const status = u.searchParams.get("status");
       return json(200, { workflow_runs: page > 1 ? [] : (db.reviewRuns ?? []).filter((w) => !status || w.status === status) });
     }
+    if (p === "/actions/workflows/plan-next.yml/runs") return json(200, { workflow_runs: page > 1 ? [] : db.nextRuns ?? [] });   // 2.106.0
     if (p === "/actions/workflows/claude-work.yml/runs") {
       const status = u.searchParams.get("status");
       return json(200, { workflow_runs: page > 1 ? [] : (db.workRuns ?? []).filter((w) => !status || w.status === status) });
@@ -617,6 +618,31 @@ const claudeReviewSays = (pr, headSha, verdict, findings = [], reviewer = "claud
 const later = () => db.later();
 const codexDirectSays = (pr, headSha, verdict, findings = []) => claudeReviewSays(pr, headSha, verdict, findings, "codex");
 
+test("2.106.0 the Codex app hit its usage limit but the engine's Codex review passed -> the pass line and stepInfo record the app limit (speed counts it)", async () => {
+  closeOthers();
+  const issue = db.newIssue(plan(2));
+  const n = issue.number;
+  await fire("issues", { action: "labeled", label: { name: "orch:go" }, sender: { login: "o" }, issue });
+  db.refs[C.stepBranch(n, 1)] = sha("c");
+  await publish(n, "implement", 1);
+  const pr = state(n).pr;
+  ciPass(sha("c"));
+  db.addComment(pr, "You have reached your Codex usage limits for code reviews.", CODEX);   // 허브 #671·#673 19:22~19:58
+  await later();
+  await codexDirectSays(pr, sha("c"), "PASS");
+  assert.equal(state(n).step, 2, "step 1 passed on the engine's own review");
+  const line = db.comments[n].map((c) => c.body).find((b) => /✅ Step 1 통과/.test(b));
+  assert.ok(line?.includes(`Codex 지적 없음 · ${C.CODEX_APP_LIMIT_NOTE}`), line);
+  assert.equal(state(n).stepInfo[1].appLimit, true);
+  // the next step's app review works again -> plain pass line, no flag
+  db.refs[C.stepBranch(n, 2)] = sha("d");
+  await publish(n, "implement", 2);
+  ciPass(sha("d"));
+  await codexSays(state(n).pr, sha("d"), "completed", false);
+  assert.equal(state(n).stepInfo[2].appLimit, undefined);
+  closeOthers();
+});
+
 test("direct Codex review ERROR (usage limit) -> Claude fallback review once -> FAIL -> fix -> fallback PASS -> done", async () => {
   const issue = db.newIssue(plan(1));
   const n = issue.number;
@@ -758,6 +784,85 @@ test("2.93.0 step PR: the Codex app's 'no findings' does not override the direct
   await reviewDone(n, pr);
   assert.ok(db.issues[pr].merged_at, "both passed -> merged");
   assert.equal(state(n).status, "finalizing");
+});
+
+test("2.105.0 fix loop: in auto mode a 2nd FAIL whose findings are a NEW counterexample (previous ones fixed) goes to PM redesign at once; a repeated finding keeps fixing", async () => {
+  const h = (c) => c.repeat(20);
+  const ACT = { login: "github-actions[bot]", id: 41898282, type: "Bot" };
+  const direct = (pr, head, summary, body) => db.addComment(pr, C.claudeReviewComment({ sha: head, verdict: "FAIL", summary,
+    findings: [{ path: "src/queue.mjs", line: 3, body }], runUrl: "u", reviewer: "codex" }), ACT);
+  const reviewDone = (n, pr) => fire("workflow_run", { workflow: { name: "claude-review" }, workflow_run: { name: `claude-review #${n} pr ${pr}`, display_title: `claude-review #${n} pr ${pr}`, conclusion: "success" } });
+  const FIRST = "대기 쓰기를 연속 취소하면 상태가 옛 값으로 복원된다";
+  await withSwitches({ ORCH_AUTO: "on" }, async () => {
+    // (1) new counterexample on the 2nd FAIL -> blocked with the redesign reason, PM (pm-unblock) called right away
+    closeOthers();
+    const issue = db.newIssue(plan(1, { max_retries: 3 }));
+    const n = issue.number;
+    await fire("issues", { action: "labeled", label: { name: "orch:go" }, sender: { login: "o" }, issue });
+    db.refs[C.stepBranch(n, 1)] = h("c1");
+    await publish(n, "implement", 1);
+    const pr = state(n).pr;
+    ciPass(h("c1"));
+    direct(pr, h("c1"), "첫 검수", FIRST);
+    await reviewDone(n, pr);
+    assert.equal(state(n).status, "fixing", "1st FAIL -> fix as before");
+    assert.equal(state(n).retries, 1);
+    db.issues[pr].head.sha = h("c2");
+    await publish(n, "fix", 1);
+    ciPass(h("c2"));
+    const unblocks = (db.unblocks ?? []).length;
+    direct(pr, h("c2"), "지난 지적 1개 중 고쳐짐 1·안 고쳐짐 0. 새 문제를 찾음", "GET 쓰기가 줄 선 뒤 POST가 끝나면 더 새 엔진 메모를 덮어쓴다(B→A 순서)");
+    await reviewDone(n, pr);
+    assert.equal(state(n).status, "blocked", "2nd FAIL with a new counterexample -> no 3rd blind fix");
+    assert.ok(state(n).reason.startsWith(C.REDESIGN_PREFIX), state(n).reason);
+    assert.equal(state(n).blockKind, "work", "a kind the PM handles (not a human-only kind)");
+    assert.equal((db.unblocks ?? []).length, unblocks + 1, "PM redesign dispatched");
+    assert.deepEqual(db.unblocks.at(-1), { issue: String(n) });
+    assert.equal(db.dispatches.filter((d) => d.issue === String(n) && d.mode === "fix").length, 1, "only the first fix was dispatched");
+
+    // (2) the same finding again on the 2nd FAIL -> normal fix round (not redesign)
+    closeOthers();
+    const issue2 = db.newIssue(plan(1, { max_retries: 3 }));
+    const n2 = issue2.number;
+    await fire("issues", { action: "labeled", label: { name: "orch:go" }, sender: { login: "o" }, issue: issue2 });
+    db.refs[C.stepBranch(n2, 1)] = h("d1");
+    await publish(n2, "implement", 1);
+    const pr2 = state(n2).pr;
+    ciPass(h("d1"));
+    direct(pr2, h("d1"), "첫 검수", FIRST);
+    await reviewDone(n2, pr2);
+    db.issues[pr2].head.sha = h("d2");
+    await publish(n2, "fix", 1);
+    ciPass(h("d2"));
+    direct(pr2, h("d2"), "지난 지적 1개 중 고쳐짐 0·안 고쳐짐 1", FIRST);
+    await reviewDone(n2, pr2);
+    assert.equal(state(n2).status, "fixing", "not fixed yet -> keep fixing");
+    assert.equal(state(n2).retries, 2);
+  });
+  // (3) PM can't take it (auto resumes used up / auto mode off) -> the normal fix round as before, not a stop nobody picks up
+  const NEW = "GET 쓰기가 줄 선 뒤 POST가 끝나면 더 새 엔진 메모를 덮어쓴다(B→A 순서)";
+  for (const [label, switches, resumes] of [["resumes used up", { ORCH_AUTO: "on" }, 3], ["auto off", {}, 0]]) {
+    await withSwitches(switches, async () => {
+      closeOthers();
+      const issue = db.newIssue(plan(1, { max_retries: 3 }));
+      const n = issue.number;
+      await fire("issues", { action: "labeled", label: { name: "orch:go" }, sender: { login: "o" }, issue });
+      for (let i = 0; i < resumes; i++) db.addComment(n, `<!-- orch:pm-resume -->\n### 🤖 Codex PM 자동 재개\n원인`, ACT);
+      db.refs[C.stepBranch(n, 1)] = h("e1");
+      await publish(n, "implement", 1);
+      const pr = state(n).pr;
+      ciPass(h("e1"));
+      direct(pr, h("e1"), "첫 검수", FIRST);
+      await reviewDone(n, pr);
+      db.issues[pr].head.sha = h("e2");
+      await publish(n, "fix", 1);
+      ciPass(h("e2"));
+      direct(pr, h("e2"), "지난 지적 1개 중 고쳐짐 1·안 고쳐짐 0", NEW);
+      await reviewDone(n, pr);
+      assert.equal(state(n).status, "fixing", label);
+      assert.equal(state(n).retries, 2, label);
+    });
+  }
 });
 
 test("2.93.0 step PR: app pass + direct ERROR still passes; app pass + direct silent: asked once more, then the app's pass stands; a late FAIL still wins", async () => {
@@ -1643,6 +1748,49 @@ test("auto mode: idle watchdog asks plan-next; not while a run or an open [plan]
   });
 });
 
+test("2.106.0 plan-next is not dispatched twice: the patrol skips while one is queued or running; a finished run skips only a queued one", async () => {
+  // 허브 12-18: 완료 처리(10:28:44)가 부른 뒤 29초 뒤 순찰(G2)이 또 불러 두 번째가 6분 줄 섰다(50276290156·50276366939).
+  for (const it of Object.values(db.issues)) if (it.state === "open") it.state = "closed";
+  const count = () => db.nexts ?? 0;
+  await withSwitches({ ORCH_AUTO: "on" }, async () => {
+    let before = count();
+    db.nextRuns = [{ id: 1, status: "in_progress" }];
+    await fire("schedule", {});
+    assert.equal(count(), before, "patrol: one already running → no second dispatch");
+    db.nextRuns = [{ id: 2, status: "queued" }, { id: 1, status: "completed" }];
+    await fire("schedule", {});
+    assert.equal(count(), before, "patrol: one already queued → no second dispatch");
+    db.nextRuns = [{ id: 1, status: "completed" }];
+    await fire("schedule", {});
+    assert.equal(count(), before + 1, "patrol: nothing running → dispatch as before");
+    // A run that just finished: a running plan-next may have read the old state → still dispatches; a queued one is enough.
+    const runOnce = async (s) => {
+      closeOthers();
+      const issue = db.newIssue(plan(1));
+      const n = issue.number;
+      await fire("issues", { action: "labeled", label: { name: "orch:go" }, sender: { login: "o" }, issue });
+      db.refs[C.stepBranch(n, 1)] = sha(s);
+      await publish(n, "implement", 1);
+      ciPass(sha(s));
+      await codexDirectSays(state(n).pr, sha(s), "PASS");
+      const final = db.issues[state(n).finalPr];
+      ciPass(final.head.sha);
+      await ciDone(final.number);
+      assert.equal(state(n).status, "done");
+    };
+    db.nextRuns = [{ id: 3, status: "in_progress" }];
+    before = count();
+    await runOnce("c");
+    assert.equal(count(), before + 1, "finish: a running plan-next may be stale → dispatch");
+    db.nextRuns = [{ id: 4, status: "queued" }];
+    before = count();
+    await runOnce("d");
+    assert.equal(count(), before, "finish: a queued plan-next will read the new state → no second dispatch");
+  });
+  db.nextRuns = null;
+  closeOthers();
+});
+
 test("Claude usage limit with Codex development ON: Codex takes over the step, Claude reviews it after the limit", async () => {
   const issue = db.newIssue(plan(2));
   const n = issue.number;
@@ -2238,6 +2386,65 @@ test("2.93.2 final PR: waits for the app's 👀 and for its first look at a just
     await ciDone(final.number);
     assert.ok(final.merged_at, "no Codex app in this repo -> merge as before");
   }
+  closeOthers();
+});
+
+test("2.106.0 final PR: every commit is an already-reviewed step PR -> merges on CI without waiting for the app's re-review; a commit made outside the steps keeps the wait", async () => {
+  const h = (c) => c.repeat(20);
+  const ago = (min) => new Date(Date.now() - min * 60000).toISOString();
+  const runTo = async (s) => {
+    closeOthers();
+    const issue = db.newIssue(plan(1));
+    const n = issue.number;
+    await fire("issues", { action: "labeled", label: { name: "orch:go" }, sender: { login: "o" }, issue });
+    db.refs[C.stepBranch(n, 1)] = h(s);
+    await publish(n, "implement", 1);
+    const pr1 = state(n).pr;
+    ciPass(h(s));
+    await codexSays(pr1, h(s), "completed", false);   // the app reviewed this run's step PR
+    const final = db.issues[state(n).finalPr];
+    db.issues[pr1].merge_commit_sha = sha("5");
+    const stepCommit = { sha: sha("5"), commit: { committer: { name: "GitHub" }, message: `[run #${n}] Step 1: 스텝1 (#${pr1})` }, parents: [{}] };
+    return { n, final, stepCommit };
+  };
+  // Only the step's squash commit, the app shows 👀 on the final PR -> no wait, merge on CI.
+  {
+    const { n, final, stepCommit } = await runTo("b1");
+    final.head.sha = sha("7");
+    db.compareCommits = { [sha("7")]: [stepCommit] };
+    (db.reactions ??= {})[final.number] = [{ user: CODEX, content: "eyes", created_at: ago(1) }];
+    ciPass(sha("7"));
+    await ciDone(final.number);
+    assert.ok(final.merged_at, "all commits were reviewed as step PRs -> merged without the app re-review");
+    assert.equal(state(n).status, "done");
+  }
+  // The same, plus the engine's merge of main into the run branch (final-sync / conflict fix) -> wait for the app like before.
+  {
+    const { n, final, stepCommit } = await runTo("b2");
+    const syncCommit = { sha: sha("6"), commit: { committer: { name: "orch-bot" }, message: `Merge remote-tracking branch 'origin/main' into ${C.runBranch(n)}` }, parents: [{}, {}] };
+    final.head.sha = sha("6");
+    db.compareCommits = { [sha("6")]: [stepCommit, syncCommit] };
+    (db.reactions ??= {})[final.number] = [{ user: CODEX, content: "eyes", created_at: ago(1) }];
+    ciPass(sha("6"));
+    await ciDone(final.number);
+    assert.ok(!final.merged_at, "a commit outside the step reviews -> keep waiting for the app");
+    db.reactions[final.number] = [{ user: CODEX, content: "eyes", created_at: ago(16) }];
+    await ciDone(final.number);
+    assert.ok(final.merged_at, "after the bound it merges as before");
+    assert.equal(state(n).status, "done");
+  }
+  // Compare list could not be read to the end -> unknown -> wait.
+  {
+    const { final, stepCommit } = await runTo("b3");
+    final.head.sha = sha("8");
+    db.compareCommits = { [sha("8")]: [stepCommit] };
+    db.compareTotal = { [sha("8")]: 400 };
+    (db.reactions ??= {})[final.number] = [{ user: CODEX, content: "eyes", created_at: ago(1) }];
+    ciPass(sha("8"));
+    await ciDone(final.number);
+    assert.ok(!final.merged_at, "unread commits count as not covered");
+  }
+  db.compareCommits = null; db.compareTotal = null;
   closeOthers();
 });
 
@@ -3937,4 +4144,75 @@ test("경로 점검(12-13) 모델 스위치: Sonnet OFF면 일반 스텝을 prep
   assert.equal(r.skip, "false");
   assert.equal(r.model, "opus (자동(일반 작업) → Sonnet OFF라 Opus)");
   assert.equal(r.args, "--model opus");
+});
+
+// 2.105.0: 커밋 단계가 SUMMARY 끝에 스텝 전체의 `git diff --stat`(기준 = run 브랜치와 갈린 곳)을 붙인다 — 검수가 'diff 확인 기록 없음'으로 FAIL하지 않게(허브 #683).
+async function commitRun({ mode, summary, files, runFirst = null, cases = null }) {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "orch-commit-"));
+  const g = (cwd, ...a) => execFileSync("git", ["-c", "user.name=t", "-c", "user.email=t@t", ...a], { cwd, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] });
+  g(dir, "init", "-q", "--bare", "origin.git");
+  g(dir, "clone", "-q", "origin.git", "work");
+  const work = path.join(dir, "work");
+  fs.writeFileSync(path.join(work, "README.md"), "x\n");
+  g(work, "add", ".");
+  g(work, "commit", "-qm", "base");
+  g(work, "push", "-q", "origin", "HEAD:refs/heads/main", `HEAD:refs/heads/${C.runBranch(77)}`);
+  g(work, "fetch", "-q", "origin");
+  g(work, "checkout", "-q", "-b", C.stepBranch(77, 1));
+  if (runFirst) { for (const [f, t] of Object.entries(runFirst)) fs.writeFileSync(path.join(work, f), t); g(work, "add", "."); g(work, "commit", "-qm", "first round"); }
+  const start = g(work, "rev-parse", "HEAD").trim();
+  for (const [f, t] of Object.entries(files)) fs.writeFileSync(path.join(work, f), t);
+  fs.mkdirSync(path.join(work, ".orch"));
+  fs.writeFileSync(path.join(work, ".orch/SUMMARY.md"), summary);
+  if (cases != null) fs.writeFileSync(path.join(work, ".orch/CASES.md"), cases);
+  const out = path.join(dir, "out");
+  const cwd = process.cwd();
+  const saved = { ...process.env };
+  Object.assign(process.env, { ISSUE: "77", STEP: "1", MODE: mode, BRANCH: C.stepBranch(77, 1), START_SHA: start, GITHUB_OUTPUT: out, RUNNER_TEMP: dir, GIT_AUTHOR_NAME: "t", GIT_AUTHOR_EMAIL: "t@t", GIT_COMMITTER_NAME: "t", GIT_COMMITTER_EMAIL: "t@t" });
+  delete process.env.BOT_PAT;   // push to the local bare origin
+  process.chdir(work);
+  try { await commands.commit(); } finally {
+    process.chdir(cwd);
+    for (const k of Object.keys(process.env)) if (!(k in saved)) delete process.env[k];
+    Object.assign(process.env, saved);
+  }
+  const text = fs.readFileSync(out, "utf8");
+  const vals = (k) => [...text.matchAll(new RegExp(`^${k}<<(\\w+)\\n([\\s\\S]*?)\\n\\1$`, "gm"))].map((m) => m[2]);
+  const msg = g(work, "log", "-1", "--format=%B");
+  fs.rmSync(dir, { recursive: true, force: true });
+  return { summaries: vals("summary"), changed: vals("changed").at(-1), msg };
+}
+
+test("2.105.0 commit: SUMMARY and the commit message end with the step's git diff --stat (fix round counts from the run branch, not just this round)", async () => {
+  const r = await commitRun({ mode: "implement", summary: "## 변경 요약\n- a 추가", files: { "a.mjs": "export const a = 1;\n" } });
+  assert.equal(r.changed, "true");
+  assert.equal(r.summaries.length, 1, "summary is output once");
+  assert.ok(r.summaries[0].startsWith("## 변경 요약"));
+  assert.ok(r.summaries[0].includes(C.DIFF_STAT_HEAD));
+  assert.match(r.summaries[0], /a\.mjs \| 1 \+/);
+  assert.match(r.summaries[0], /1 file changed/);
+  assert.ok(r.msg.includes(C.DIFF_STAT_HEAD), "the reviewer reads it with git log -1");
+  // fix round: the stat covers the whole step (first round's b.mjs too), based on where the step left the run branch
+  const f = await commitRun({ mode: "fix", summary: "## 변경 요약\n- 고침", runFirst: { "b.mjs": "b\n" }, files: { "c.mjs": "c\n" } });
+  assert.match(f.summaries[0], /b\.mjs/);
+  assert.match(f.summaries[0], /c\.mjs/);
+  assert.match(f.summaries[0], /2 files changed/);
+  // no SUMMARY written -> nothing invented
+  const none = await commitRun({ mode: "implement", summary: "", files: { "d.mjs": "d\n" } });
+  assert.ok(!none.summaries[0].includes(C.DIFF_STAT_HEAD));
+});
+
+test("2.107.0 commit: 경우 표 검사 결과가 SUMMARY·커밋 메시지에 붙어 검수자가 본다(없으면 ⚠️, 채우면 ✅, 문서만이면 없음)", async () => {
+  const sum = "## 변경 요약\n- x";
+  const bad = await commitRun({ mode: "implement", summary: sum, files: { "a.mjs": "export const a = 1;\n" } });
+  assert.match(bad.summaries[0], /### 경우 표 검사 \(엔진 자동, 2\.107\.0\): ⚠️/);
+  assert.ok(bad.msg.includes("경우 표 검사"), "검수는 git log -1로 읽는다");
+  const groups = ["빈 값", "없음", "실패", "잘림", "겹침", "순서", "되풀이", "경로", "경계"];
+  const table = ["| 경우 | 기대 동작 | 지키는 테스트 |", "|---|---|---|", "| [빈 값] 입력 없음 | 0 | `입력이 없으면 0` |",
+    ...groups.slice(1).map((g) => `| [${g}] 이 함수에 없음 | 해당 없음 — 상수만 내보냄 | 해당 없음 — 위와 같음 |`)].join("\n");
+  const good = await commitRun({ mode: "implement", summary: sum, cases: table, files: { "a.mjs": "export const a = 1;\n", "a.test.mjs": 'test("입력이 없으면 0", () => {});\n' } });
+  assert.match(good.summaries[0], /경우 표 검사 \(엔진 자동, 2\.107\.0\): ✅ 경우 1개 · 테스트 있음 1\/1/);
+  assert.ok(good.summaries[0].indexOf("경우 표 검사") < good.summaries[0].indexOf(C.DIFF_STAT_HEAD), "diff --stat은 끝에 그대로");
+  const docs = await commitRun({ mode: "implement", summary: sum, files: { "NOTES.md": "x\n" } });
+  assert.ok(!docs.summaries[0].includes("경우 표 검사"));
 });

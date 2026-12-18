@@ -7,6 +7,7 @@ import {
   bottleneckRows, bottleneckList,
 } from "./speed.mjs";
 import { artifactName } from "./orch/tokens.mjs";
+import { CODEX_APP_LIMIT_NOTE } from "./orch/core.mjs";
 
 const rules = fs.readFileSync("docs/pm/rules.md", "utf8");
 
@@ -188,4 +189,22 @@ test("하루 보고에 '병목 목록' 칸이 있음", () => {
   const body = dailyComment(sum, plans, { since: "2026-12-12T00:00", until: "2026-12-13T00:00" }, [], null, null);
   assert.match(body, /병목 목록/);
   assert.match(body, /Quant #9 · 감사 50분/);
+});
+
+test("2.106.0 Codex 앱 사용량 한도: 통과 기록 문구·stepInfo.appLimit을 codexOff로 셈(예전 'Codex 지적 없음'만이면 깔끔)", () => {
+  const at = (m) => new Date(Date.parse("2026-12-18T10:00:00Z") + m * 60_000).toISOString();
+  const c = (m, text) => ({ created_at: at(m), body: `<!-- orch:log -->\n${text}` });
+  const issue = (body = "") => ({ number: 671, title: "[plan] x", created_at: at(0), closed_at: at(30), state: "closed", body });
+  const base = [c(1, "🚀 시작 — Step 1 구현을 Claude에게 맡겼습니다"), c(5, "📝 Step 1 PR #9")];
+  const done = [c(20, "🎉 전체 2개 스텝 통과. 자동 반영"), c(25, "🏁 반영")];
+  // 엔진이 남기는 그대로의 문구(core.CODEX_APP_LIMIT_NOTE)
+  const p1 = planTimeline({ issue: issue(), comments: [...base, c(10, `✅ Step 1 통과 (#9, Codex 지적 없음 · ${CODEX_APP_LIMIT_NOTE} + CI 통과) → Step 2 구현 시작`), ...done] });
+  assert.deepEqual(p1.situations, ["codexOff"]);
+  // 마지막 스텝은 ✅ 줄이 없다 → 상태의 stepInfo.appLimit
+  const st = `<!-- orch-state:v1 ${JSON.stringify({ v: 1, stepInfo: { 1: { reviewer: "codex", retries: 0, appLimit: true } } })} -->`;
+  const p2 = planTimeline({ issue: issue(st), comments: [...base, ...done] });
+  assert.deepEqual(p2.situations, ["codexOff"]);
+  // 앱이 검수한 평소 통과는 깔끔
+  const p3 = planTimeline({ issue: issue(), comments: [...base, c(10, "✅ Step 1 통과 (#9, Codex 지적 없음 + CI 통과) → Step 2 구현 시작"), ...done] });
+  assert.deepEqual(p3.situations, ["clean"]);
 });

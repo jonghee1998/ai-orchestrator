@@ -43,8 +43,10 @@ test("토큰 기록을 남기는 워크플로는 모두 아티팩트로 올림(2
     const calls = (y.match(/tokens\.mjs" ?[\w-]+ |tokens\.mjs [\w-]+ /g) ?? []).length;
     if (!calls) continue;
     n++;
-    assert.equal((y.match(/\n\s+id: tokens\n/g) ?? []).length, calls, `${f}: Token use 단계에 id: tokens`);
-    assert.equal((y.match(/name: \$\{\{ steps\.tokens\.outputs\.artifact \}\}/g) ?? []).length, calls, `${f}: 올리기 단계`);
+    // 2.107.0: 한 잡에 Claude 실행이 둘(경우 표 채우기)이면 두 번째는 id: tokens_cases — 단계 id는 잡 안에서 겹치면 안 됨.
+    const ids = [...y.matchAll(/\n\s+id: (tokens(?:_\w+)?)\n/g)].map((m) => m[1]);
+    assert.equal(ids.length, calls, `${f}: Token use 단계에 id: tokens`);
+    for (const id of ids) assert.ok(y.includes(`name: \${{ steps.${id}.outputs.artifact }}`), `${f}: ${id} 올리기 단계`);
     assert.match(y, /path: \$\{\{ runner\.temp \}\}\/orch-tokens\.json/);
   }
   assert.ok(n >= 9, `토큰 기록 워크플로 ${n}개`);

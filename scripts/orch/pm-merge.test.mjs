@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import fs from "node:fs";
-import { decidePmMerge, HUMAN_ONLY_RE, RECUR_REASON, CONFLICT_REASON, conflictMark, needsNote, pmReviewPrompt, CI_PASSED_LINE, shouldDisableAutoMerge, disableAutoMerge } from "./pm-merge.mjs";
+import { decidePmMerge, HUMAN_ONLY_RE, RECUR_REASON, CONFLICT_REASON, conflictMark, needsNote, pmReviewPrompt, CI_PASSED_LINE, shouldDisableAutoMerge, disableAutoMerge, preflightWarning, PREFLIGHT_WARN } from "./pm-merge.mjs";
 import * as C from "./core.mjs";
 import { CODEX_BOT } from "./core.mjs";
 
@@ -195,4 +195,18 @@ test("2.93.0: GitHub auto-merge on a PM PR whose review has not passed is turned
   // Failure is logged, never thrown.
   await disableAutoMerge({ graphql: async () => { throw new Error("denied"); }, post: async () => {} }, on, [], (l) => logs.push(l));
   assert.match(logs.at(-1), /failed/);
+});
+
+test("2.106.0 pm-preflight 줄이 없는 orch:pm PR은 경고만(반영 판단은 그대로)", () => {
+  const noLine = pr({ body: "## 재발 방지\n- 테스트" });
+  assert.equal(preflightWarning(noLine, ["orch:pm"]), PREFLIGHT_WARN);
+  assert.match(PREFLIGHT_WARN, /<허브 클론>\/scripts\/orch\/pm-preflight\.mjs/, "프로젝트 저장소엔 scripts/orch가 없으니 허브 클론 경로로 돌리는 법을 알려 줌(Codex #693)");
+  assert.equal(decidePmMerge(base({ pr: noLine })).action, "merge", "경고일 뿐 반영은 막지 않음");
+  const withLine = pr({ body: "## 재발 방지\n- 테스트\n\npm-preflight: ✅ doc-sync 통과 · 패치노트 2.106.0 > 2.104.11 (기준 origin/main, 커밋 abc1234)" });
+  assert.equal(preflightWarning(withLine, ["orch:pm"]), null);
+  assert.equal(preflightWarning(noLine, []), null, "orch:pm 아닌 PR은 안 봄");
+  assert.equal(preflightWarning(pr({ draft: true, body: "" }), ["orch:pm"]), null, "초안은 안 봄");
+  // pm-merge 실행이 경고 댓글을 PR마다 한 번 남긴다(표시로 중복 방지)
+  const src = fs.readFileSync(new URL("./pm-merge.mjs", import.meta.url), "utf8");
+  assert.match(src, /needsNote\(comments, PREFLIGHT_MARK\)/);
 });
