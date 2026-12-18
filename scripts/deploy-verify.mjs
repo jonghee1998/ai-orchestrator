@@ -128,7 +128,6 @@ export function parseNameOnlyZ(out) {
   return out ? out.split("\0").filter(Boolean) : [];
 }
 
-const git = (...a) => gitOpts({}, ...a);
 const gitOpts = (opts, ...a) => execFileSync("git", a, { encoding: "utf8", ...opts }).trim();
 
 /** Link 헤더에서 rel="next" 주소를 뽑는다. 없으면 null. */
@@ -186,7 +185,9 @@ export async function collectCommitFiles(fetchPage, { maxPages = COMMIT_FILE_PAG
     let page;
     calls++;
     try { page = await fetchPage(next); } catch { return { files, complete: false }; }
-    const list = Array.isArray(page?.files) ? page.files : [];
+    // 목록이 빠진 응답(없음·null·객체·문자열)을 빈 목록으로 뭉개 '끝까지 봄'으로 치지 않는다.
+    if (!Array.isArray(page?.files)) return { files, complete: false };
+    const list = page.files;
     items += list.length;
     files.push(...changedPaths(list));
     const nx = page?.next ?? null;
@@ -197,16 +198,62 @@ export async function collectCommitFiles(fetchPage, { maxPages = COMMIT_FILE_PAG
   }
 }
 
+/** wait: 실제 주소 빌드가 EXPECT 이후가 될 때까지 deadline 안에서만 다시 확인한다.
+ *  요청 제한 시간·대기 시간은 남은 시간을 넘지 않고, 응답이나 판정이 마감 뒤에 끝나면 맞더라도 성공으로 치지 않는다.
+ *  fetchBuild(timeoutMs) → 빌드 커밋 또는 null, matches(seen) → boolean. 예외는 밖으로 던지지 않는다. */
+export async function waitForLive({ fetchBuild, matches, deadline, now = () => Date.now(), sleep = (ms) => new Promise((r) => setTimeout(r, ms)), pollMs = 20000, requestTimeoutMs = REQUEST_TIMEOUT_MS }) {
+  let seen = null;
+  for (;;) {
+    const remaining = deadline - now();
+    if (!(remaining > 0)) return { ok: false, seen }; // NaN(잘못된 WAIT_MIN)도 마감으로 본다
+    let got = null;
+    try { got = await fetchBuild(Math.min(requestTimeoutMs, remaining)); } catch { got = null; }
+    seen = got || null; // 매 요청 결과로 갱신한다: 마지막 요청이 null·예외면 이전 빌드를 남기지 않는다
+    if (now() >= deadline) return { ok: false, seen };
+    if (got) {
+      let ok = false;
+      try { ok = Boolean(await matches(got)); } catch { ok = false; }
+      if (now() >= deadline) return { ok: false, seen };
+      if (ok) return { ok: true, seen };
+    }
+    const wait = Math.min(pollMs, deadline - now());
+    if (!(wait > 0)) return { ok: false, seen };
+    await sleep(wait);
+  }
+}
+
+/** seen 빌드가 expect를 포함하는지. 접두사가 같으면 git 없이 true, 아니면 origin에서 seen을 받아 merge-base로 본다.
+ *  git 호출마다 직전에 남은 시간을 다시 재서, 마감이 지났으면 그 호출부터 하지 않고 false. 예외는 던지지 않는다. */
+export async function buildMatches({ expect, seen, deadline, now = () => Date.now(), run = (args, timeoutMs) => gitOpts({ stdio: "pipe", timeout: timeoutMs }, ...args) }) {
+  if (expect.startsWith(seen) || seen.startsWith(expect)) return true;
+  const budget = () => { const left = deadline - now(); return !(left > 0) ? 0 : Math.max(1, Math.min(60000, left)); };
+  let t = budget();
+  if (!t) return false;
+  try { await run(["fetch", "-q", "origin", seen], t); } catch {}
+  t = budget();
+  if (!t) return false;
+  try { await run(["merge-base", "--is-ancestor", expect, seen], t); return true; } catch { return false; }
+}
+
 async function prodUrl(repo) {
   if (process.env.ORCH_PROD_URL) return process.env.ORCH_PROD_URL;
   const r = await gh(`/repos/${repo}`);
   return r.homepage || null;
 }
 
-async function liveBuild(url) {
+/** 실제 주소의 빌드 커밋. 요청과 본문 읽기 모두 timeoutMs 안에 끝나야 하고, 실패·중단은 null. */
+async function liveBuild(url, timeoutMs) {
+  const signal = AbortSignal.timeout(timeoutMs);
   try {
-    const res = await fetch(`${url.replace(/\/$/, "")}/?orch-verify=${Date.now()}`, { headers: { "cache-control": "no-cache" } });
-    return res.ok ? buildFromHtml(await res.text()) : null;
+    const res = await fetch(`${url.replace(/\/$/, "")}/?orch-verify=${Date.now()}`, { headers: { "cache-control": "no-cache" }, signal });
+    if (!res.ok) return null;
+    // 본문 읽기가 signal을 무시하는 경우에도 중단 시점에 reject되게 같은 signal과 경주시킨다.
+    const aborted = new Promise((_, reject) => {
+      if (signal.aborted) reject(signal.reason);
+      else signal.addEventListener("abort", () => reject(signal.reason), { once: true });
+    });
+    aborted.catch(() => {});
+    return buildFromHtml(await Promise.race([res.text(), aborted]));
   } catch { return null; }
 }
 
@@ -252,17 +299,8 @@ async function main() {
   if (mode === "wait") {
     const expect = process.env.EXPECT;
     const deadline = Date.now() + Number(process.env.WAIT_MIN ?? 12) * 60000;
-    let seen = null;
-    while (Date.now() < deadline) {
-      seen = await liveBuild(url);
-      if (seen) {
-        if (expect.startsWith(seen) || seen.startsWith(expect)) break;
-        try { git("fetch", "-q", "origin", seen); } catch {}
-        try { git("merge-base", "--is-ancestor", expect, seen); break; } catch {}
-      }
-      await new Promise((r) => setTimeout(r, 20000));
-    }
-    const ok = Boolean(seen) && (() => { if (expect.startsWith(seen) || seen.startsWith(expect)) return true; try { git("merge-base", "--is-ancestor", expect, seen); return true; } catch { return false; } })();
+    // 요청·본문 읽기·대기·git 호출 모두 마감 안에서만. 마감 뒤에 다시 판정하지 않는다.
+    const { ok, seen } = await waitForLive({ fetchBuild: (t) => liveBuild(url, t), matches: (seen) => buildMatches({ expect, seen, deadline }), deadline });
     const line = ok ? `실제 주소 ${url} 가 ${seen.slice(0, 7)} 빌드로 바뀜 (요청 ${expect.slice(0, 7)})` : `배포 요청(${expect.slice(0, 7)}) 뒤 ${process.env.WAIT_MIN ?? 12}분이 지나도 실제 주소 ${url} 빌드가 ${seen ? seen.slice(0, 7) : "확인 안 됨"} — Vercel Deployments에서 빌드 실패인지 확인`;
     console.log(line);
     if (process.env.GITHUB_STEP_SUMMARY) execFileSync("bash", ["-c", `echo "$0" >> "$GITHUB_STEP_SUMMARY"`, line]);
@@ -271,22 +309,28 @@ async function main() {
     return;
   }
   if (mode === "drift") {
-    const seen = await liveBuild(url);
+    const seen = await liveBuild(url, REQUEST_TIMEOUT_MS);
     if (!seen) { await report(repo, false, `실제 주소 ${url} 에서 빌드 표시(orch-build)를 못 읽음 — 옛 빌드이거나 사이트가 안 열림`); return; }
     const cmp = await gh(`/repos/${repo}/compare/${seen}...main`);
-    const cmpFiles = cmp.files ?? [];
+    if (!cmp || typeof cmp !== "object" || !Array.isArray(cmp.files) || !Array.isArray(cmp.commits)) {
+      // 파일·커밋 목록이 빠진 응답은 '변경 없음'이 아니다 — Issue를 닫지 않고 다음 건강검진에서 다시 본다.
+      await report(repo, false, `실제 주소 ${url} 빌드 ${seen.slice(0, 7)} 와 main 비교 응답에 파일·커밋 목록이 없어 화면 변경을 확인 못 함 — 다음 건강검진에서 다시 확인`);
+      console.log("::warning::main 비교 응답에 파일·커밋 목록이 없어 화면 변경을 확인 못 함");
+      return;
+    }
+    const cmpFiles = cmp.files;
     const cmpPaths = changedPaths(cmpFiles);
     const filesCapped = cmpFiles.length >= COMPARE_FILES_CAP;
     let changed = screenFiles(cmpPaths);
-    const listed = (cmp.commits ?? []).map((c) => ({ date: c.commit?.committer?.date }));
+    const listed = cmp.commits.map((c) => ({ date: c.commit?.committer?.date }));
     const inspected = [];
     if (changed.length || filesCapped) {
       // 파일 300개 넘는 커밋은 다음 페이지까지(커밋당 최대 10쪽, 요청당 20초, 전체 8분). 예산이 다 되면
       // 남은 커밋은 조회 없이 complete:false로 넣어 driftAge가 '모름'으로 판정하게 한다(루프는 멈추지 않음).
       const deadline = Date.now() + DRIFT_BUDGET_MS;
-      for (const c of (cmp.commits ?? []).slice(-100)) {
+      for (const c of cmp.commits.slice(-100)) {
         const date = c.commit?.committer?.date;
-        const { files, complete } = await collectCommitFiles((u) => ghPage(u ?? `/repos/${repo}/commits/${c.sha}`).then(({ json, next }) => ({ files: json?.files ?? [], next })), { deadline });
+        const { files, complete } = await collectCommitFiles((u) => ghPage(u ?? `/repos/${repo}/commits/${c.sha}`).then(({ json, next }) => ({ files: json?.files, next })), { deadline });
         inspected.push({ date, files, complete });
       }
     }
