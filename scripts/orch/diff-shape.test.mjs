@@ -7,7 +7,7 @@ import os from "node:os";
 import path from "node:path";
 import { execFileSync, spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
-import { findLineJoins, splitJoins, checkWorktree, standaloneLine } from "./diff-shape.mjs";
+import { findLineJoins, splitJoins, checkWorktree, standaloneLine, FIX_RE } from "./diff-shape.mjs";
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 
@@ -109,6 +109,25 @@ test("한 줄 앞에 글자를 붙인 정상 수정은 쪼개지 않는다: 제�
     "+//    runTask(options);",
     "+//    logDone(result);",
   ].join("\n"))), []);
+});
+
+test("코드 파일은 찾아서 알리기만 하고 고치지 않는다: 여러 줄 글자 안 줄바꿈을 일부러 지웠을 수 있음 (검수 지적 2.102.0)", () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "diffshape-code-"));
+  const git = (...a) => execFileSync("git", a, { cwd: dir, encoding: "utf8" });
+  git("init", "-q"); git("config", "user.email", "t@t"); git("config", "user.name", "t");
+  const before = "export const message = `Hello there\n    world and friends!`;\n";
+  const after = "export const message = `Hello there    world and friends!`;\n";
+  fs.writeFileSync(path.join(dir, "msg.ts"), before);
+  git("add", "-A"); git("commit", "-qm", "base");
+  const base = git("rev-parse", "HEAD").trim();
+  fs.writeFileSync(path.join(dir, "msg.ts"), after);
+  const r = checkWorktree(base, { fix: true, cwd: dir });
+  assert.equal(r.found.length, 1, "찾기는 한다(검수가 볼 수 있게 SUMMARY에 적힘)");
+  assert.deepEqual(r.fixed, []);
+  assert.equal(r.left.length, 1);
+  assert.equal(fs.readFileSync(path.join(dir, "msg.ts"), "utf8"), after, "코드 파일은 그대로");
+  assert.ok(FIX_RE.test("docs/PM_HANDOFF.md") && FIX_RE.test("README.txt") && !FIX_RE.test("lib/labRounds.ts") && !FIX_RE.test("a.py"));
+  fs.rmSync(dir, { recursive: true, force: true });
 });
 
 test("되돌릴 줄 글이 지금 파일과 다르면 손대지 않고 못 되돌린 것으로 남긴다", () => {

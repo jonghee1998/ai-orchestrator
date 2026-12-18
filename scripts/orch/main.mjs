@@ -2030,7 +2030,7 @@ async function commitAndPush() {
       const lj = checkLineJoins(startSha, { fix: true });
       if (lj.found.length) {
         const fixedLine = lj.fixed.length ? `엔진이 붙은 줄 ${lj.fixed.reduce((a, f) => a + f.count, 0)}곳을 원래 두 줄로 되돌림: ${lj.fixed.map((f) => `${f.file} ${f.count}곳`).join(", ")}` : "";
-        const leftLines = lj.left.map((j) => `붙은 줄(못 되돌림): ${describeJoin(j)}`);
+        const leftLines = lj.left.map((j) => `붙은 줄 같음(자동으로 안 고침 — 코드는 일부러 줄을 합쳤을 수 있어 검수가 판단): ${describeJoin(j)}`);
         log([fixedLine, ...leftLines].filter(Boolean).join("\n"));
         const note = ["### 줄바꿈 확인 (엔진 자동, 2.102.0)", ...[fixedLine, ...leftLines].filter(Boolean).map((l) => `- ${l}`)].join("\n");
         summary = summary ? `${summary}\n\n${note}` : note;

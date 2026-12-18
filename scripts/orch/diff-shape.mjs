@@ -8,12 +8,14 @@
 // 붙은 B가 들여쓴 줄이거나 목록·제목·표·인용·코드 울타리 줄일 때만 센다(문단을 일부러 한 줄로 합친 것은 세지 않는다).
 //
 // 쓰임: node diff-shape.mjs [기준 커밋]          — 찾은 것을 보여 주고 있으면 종료 코드 1 (구현 AI가 끝내기 전 실행)
-//       node diff-shape.mjs --fix [기준 커밋]    — 붙은 줄을 원래 두 줄로 되돌림(지운 줄 B를 그대로 다시 세움). 엔진이 커밋 직전에 부른다.
+//       node diff-shape.mjs --fix [기준 커밋]    — 문서 파일의 붙은 줄을 원래 두 줄로 되돌림(지운 줄 B를 그대로 다시 세움), 코드 파일은 알리기만. 엔진이 커밋 직전에 부른다.
 // 지난 기록에서 문서(퀀트 #543)와 코드(퀀트 lib/labRounds.ts, run #504 — 그대로 main에 들어감) 둘 다 나왔다.
 import fs from "node:fs";
 import { execFileSync } from "node:child_process";
 import { pathToFileURL } from "node:url";
 
+/** 엔진이 스스로 되돌리는 파일: 문서·글. 코드 파일은 찾아서 알리기만(구현 AI·검수가 판단). */
+export const FIX_RE = /\.(md|mdx|markdown|txt|rst|adoc)$/i;
 const BLOCK_START = /^(?:[-*+]\s|\d+[.)]\s|#{1,6}\s|\||>|```|~~~)/;
 
 /** 붙은 B로 셀 만한 줄인지: 들여쓴 줄 또는 목록·제목·표·인용·코드 울타리로 시작. 너무 짧으면 우연일 수 있어 뺀다. */
@@ -102,6 +104,8 @@ export function checkWorktree(base, { fix = false, cwd = process.cwd() } = {}) {
     const byFile = new Map();
     for (const j of found) byFile.set(j.file, [...(byFile.get(j.file) ?? []), j]);
     for (const [file, js] of byFile) {
+      // 자동으로 고치는 건 문서 파일만. 코드는 여러 줄 글자(문자열) 안의 줄바꿈을 일부러 지운 것일 수 있어 알리기만 한다(검수 지적 2.102.0).
+      if (!FIX_RE.test(file)) { left.push(...js); continue; }
       const p = `${cwd}/${file}`;
       const r = splitJoins(fs.readFileSync(p, "utf8"), js);
       if (r.fixed) { fs.writeFileSync(p, r.text); fixed.push({ file, count: r.fixed }); }
