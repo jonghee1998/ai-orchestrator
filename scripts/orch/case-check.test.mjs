@@ -321,7 +321,8 @@ test("2.114.0 #668: 줄 세우기·진행 중 표시·시각 비교·중단 코�
   assert.equal(s.async.length, 3);
   assert.equal(s.expiry.length, 2);
   assert.equal(s.abort.length, 1);
-  const none = CC.shapeSites(["await new Promise((r) => setTimeout(r, 10));", "const currentUser = me;", "for (let i = 0; i < n; i++) {}", "if (running === x) {}", "const xs = items.map((x) => x.until);", "const p: Array<Until> = [];", "// chain = chain.then(x)"].map((t) => added(t)));
+  const none = CC.shapeSites(["await new Promise((r) => setTimeout(r, 10));", "const currentUser = me;", "for (let i = 0; i < n; i++) {}", "if (running === x) {}", "const xs = items.map((x) => x.until);", "const p: Array<Until> = [];", "// chain = chain.then(x)",
+    "const s = \"chain = chain.then(x) running = 1 a.resetsAt < b new AbortController()\";", "export const T = `글 \\`chain = chain.then(…)\\` 와 \\`running\\` = 1`;", "log('pending = ' + n);"].map((t) => added(t)));
   assert.deepEqual([none.async.length, none.expiry.length, none.abort.length], [0, 0, 0]);
 });
 test("2.114.0 #668: 줄 세우기 코드인데 [겹침]에 '예약됐지만 아직 시작 전'이 없으면 잡히고(시험장 #648 실제 표 모양), 네 때를 다 적으면 통과", () => {

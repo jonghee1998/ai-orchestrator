@@ -207,11 +207,13 @@ export const SHAPE_RULES = {
     hint: "중단되는 경우를 적고, 테스트의 가짜 fetch는 signal을 보고 멈추게 해 실제로 중단됐는지 확인(signal을 무시하는 가짜는 중단을 증명 못 함)",
   },
 };
+const STRING_LIT = /(["'`])(?:\\.|(?!\1)[^\\])*\1/g;
 export function shapeSites(lines) {
   const out = { async: [], expiry: [], abort: [] };
   for (const l of lines ?? []) {
     if (l && l.added === false) continue;
-    const t = String(l?.text ?? "").replace(/\/\/.*$/, "").trim();
+    // 글자(따옴표·백틱 안)는 지운다 — 지시문 안의 \`chain = chain.then\` 같은 글을 코드로 세지 않게(2.114.0 PM 검사에서 잡힘)
+    const t = String(l?.text ?? "").replace(STRING_LIT, '""').replace(/\/\/.*$/, "").trim();
     if (!t || /^\s*(\*|\/\*|#)/.test(t) || /^(?:import|export\s+\{)/.test(t)) continue;
     for (const [k, rule] of Object.entries(SHAPE_RULES)) {
       if (out[k].length < 20 && rule.re.some((re) => re.test(t))) out[k].push({ file: l.file, line: l.line, text: t.slice(0, 80) });
