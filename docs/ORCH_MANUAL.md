@@ -407,7 +407,7 @@ GitHub 저장소 **Settings → Secrets and variables → Actions → Variables*
 
 Vercel 자동 배포는 꺼져 있습니다(`vercel.json`). 무료 플랜의 하루 배포 한도를 보호하기 위해서입니다. 대신 `deploy` 워크플로가 main에 커밋(first-parent 기준)이 **10개** 쌓일 때마다 Vercel Deploy Hook으로 한 번 배포합니다.
 
-- 화면 변경은 바로 배포(상황판 2.104.5): 마지막 배포(`prod-deployed`) 뒤 화면 파일(`src/`·`public/`·`package.json`·`next.config.mjs`·빌드에 묶이는 `docs/projects.json` 등, 목록은 `scripts/deploy-verify.mjs`의 `SCREEN_PATH_RE` 한 곳)이 바뀌었으면 개수와 상관없이 바로 배포합니다. 엔진·문서만 바뀐 건 10개마다 그대로. 계기: 12-18 새 화면(2.104.0)을 합쳤는데 10개가 안 차서 실제 주소엔 옛 화면이 남았고, 화면 테스트는 CI 안에서 새로 빌드한 화면만 봐서 몰랐음.
+- 화면 변경은 바로 배포(상황판 2.104.5): 마지막 배포(`prod-deployed`) 뒤 화면 파일(`src/`·`public/`·`package.json`·`next.config.mjs`·빌드에 묶이는 `docs/projects.json` 등, 목록은 `scripts/deploy-verify.mjs`의 `SCREEN_PATH_RE` 한 곳)이 바뀌었으면 개수와 상관없이 바로 배포합니다. 엔진·문서만 바뀐 건 10개마다 그대로. 파일 이동·이름 바꿈은 옛 경로와 새 경로를 모두 보고 어느 쪽이든 화면 파일이면 화면 변경, 한글 등 비ASCII 경로도 같게 본다(상황판 2.104.7). 계기: 12-18 새 화면(2.104.0)을 합쳤는데 10개가 안 차서 실제 주소엔 옛 화면이 남았고, 화면 테스트는 CI 안에서 새로 빌드한 화면만 봐서 몰랐음.
 - 실제 주소 확인(상황판 2.104.5): 상황판 HTML에 빌드한 커밋 `<meta name="orch-build">`(Vercel `VERCEL_GIT_COMMIT_SHA`)를 넣고, `deploy`가 배포 요청 뒤 실제 주소(`ORCH_PROD_URL` 변수 → 저장소 Website)가 그 커밋 이후 빌드가 될 때까지 최대 12분 기다립니다('Verify live site' 단계). 안 바뀌면 실패하고 `[deploy]` Issue(라벨 `orch:deploy`)에 적습니다. 매일 건강검진(`health`)도 실제 주소 빌드 뒤로 main에 화면 변경이 30분 넘게 남아 있으면 같은 Issue로 알리고, 맞으면 닫습니다. 재발 방지: `scripts/deploy-workflow.test.mjs`.
 
 - 기준점: 태그 `prod-deployed`는 배포 대기 수를 세는 기준점입니다(deploy 워크플로가 Hook 요청을 보낸 뒤 그 커밋으로 옮깁니다). 태그 위치가 실제 배포 성공을 뜻하지는 않습니다. 개수는 그 이후 main에 쌓인 커밋 수(first-parent 기준: 머지·squash 머지·직접 커밋 각각 1개, `git rev-list --count --first-parent prod-deployed..HEAD`)입니다.

@@ -3,7 +3,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync, mkdtempSync, writeFileSync, mkdirSync, copyFileSync } from "node:fs";
-import { buildFromHtml, screenFiles, screenCommits, driftMinutes, driftAge, SCREEN_PATH_RE, COMPARE_FILES_CAP } from "./deploy-verify.mjs";
+import { changedPaths, parseNameOnlyZ, buildFromHtml, screenFiles, screenCommits, driftMinutes, driftAge, SCREEN_PATH_RE, COMPARE_FILES_CAP } from "./deploy-verify.mjs";
 import { execFileSync } from "node:child_process";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -18,12 +18,27 @@ function countScript() {
   return yml.slice(run + "run: |".length, end).split("\n").map((l) => l.replace(/^ {10}/, "")).join("\n");
 }
 
-function runCount({ tag, commitsAfterTag = 0, every = "10", force = "false", files = [] }) {
+function runCount({ tag, commitsAfterTag = 0, every = "10", force = "false", files = [], base = [], moves = [], after = [] }) {
   const dir = mkdtempSync(join(tmpdir(), "deploy-"));
-  const git = (...a) => execFileSync("git", a, { cwd: dir, stdio: "pipe" });
+  const git = (...a) => execFileSync("git", a, { cwd: dir, stdio: "pipe", maxBuffer: 256 * 1024 * 1024 });
+  const ident = ["-c", "user.email=t@t", "-c", "user.name=t"];
   git("init", "-q");
-  git("-c", "user.email=t@t", "-c", "user.name=t", "commit", "-q", "--allow-empty", "-m", "0");
+  git(...ident, "commit", "-q", "--allow-empty", "-m", "0");
+  if (base.length) {
+    for (const f of base) { mkdirSync(join(dir, f, ".."), { recursive: true }); writeFileSync(join(dir, f), "same content"); }
+    git("add", "-A");
+    git(...ident, "commit", "-q", "-m", "base");
+  }
   if (tag) git("tag", "prod-deployed");
+  if (moves.length) {
+    for (const [from, to] of moves) { mkdirSync(join(dir, to, ".."), { recursive: true }); git("mv", from, to); }
+    git(...ident, "commit", "-q", "-m", "move");
+  }
+  if (after.length) {
+    for (const f of after) { mkdirSync(join(dir, f, ".."), { recursive: true }); writeFileSync(join(dir, f), "x"); }
+    git("add", "-A");
+    git(...ident, "commit", "-q", "-m", "after");
+  }
   for (let i = 0; i < commitsAfterTag; i++) git("-c", "user.email=t@t", "-c", "user.name=t", "commit", "-q", "--allow-empty", "-m", String(i + 1));
   for (const f of files) {
     mkdirSync(join(dir, f, ".."), { recursive: true });
@@ -72,6 +87,56 @@ test("엔진·문서만 바뀌면 10개마다 배포 그대로", () => {
   const r = runCount({ tag: true, files: ["scripts/orch/core.mjs", "docs/PM_HANDOFF.md", ".github/workflows/ci.yml"] });
   assert.doesNotMatch(r.out, /go=true/);
   assert.match(r.sum, /화면 변경: false/);
+});
+
+test("화면 파일을 문서 폴더로 옮겨도 바로 배포", () => {
+  const r = runCount({ tag: true, base: ["public/a.png"], moves: [["public/a.png", "docs/a.png"]] });
+  assert.match(r.out, /go=true/);
+  assert.match(r.sum, /화면 변경: true/);
+});
+
+test("문서 파일을 화면 폴더로 옮기면 바로 배포", () => {
+  const r = runCount({ tag: true, base: ["docs/a.png"], moves: [["docs/a.png", "public/a.png"]] });
+  assert.match(r.out, /go=true/);
+  assert.match(r.sum, /화면 변경: true/);
+});
+
+test("문서끼리 옮기면 10개마다 그대로", () => {
+  const r = runCount({ tag: true, base: ["docs/a.md"], moves: [["docs/a.md", "docs/b.md"]] });
+  assert.doesNotMatch(r.out, /go=true/);
+  assert.match(r.sum, /화면 변경: false/);
+});
+
+test("한글 이름 화면 파일을 문서 폴더로 옮겨도 바로 배포", () => {
+  const r = runCount({ tag: true, base: ["public/그림.png"], moves: [["public/그림.png", "docs/그림.png"]] });
+  assert.match(r.out, /go=true/);
+  assert.match(r.sum, /화면 변경: true/);
+});
+
+test("한글 이름 문서끼리 옮기면 10개마다 그대로", () => {
+  const r = runCount({ tag: true, base: ["docs/그림.md"], moves: [["docs/그림.md", "docs/그림2.md"]] });
+  assert.doesNotMatch(r.out, /go=true/);
+  assert.match(r.sum, /화면 변경: false/);
+});
+
+test("경로 출력이 1MiB를 넘어도 화면 변경을 놓치지 않음", () => {
+  const dirName = "d".repeat(100);
+  const docs = Array.from({ length: 6000 }, (_, i) => `docs/${dirName}/${String(i).padStart(6, "0")}${"f".repeat(94)}.md`);
+  const r = runCount({ tag: true, after: [...docs, "src/z.ts"] });
+  assert.match(r.out, /go=true/);
+  assert.match(r.sum, /화면 변경: true/);
+});
+
+test("changedPaths·parseNameOnlyZ", () => {
+  const rename = { filename: "docs/a.png", previous_filename: "public/a.png", status: "renamed" };
+  assert.deepEqual(changedPaths([rename, { filename: "src/x.ts" }]), ["docs/a.png", "public/a.png", "src/x.ts"]);
+  assert.deepEqual(changedPaths(undefined), []);
+  assert.deepEqual(changedPaths(null), []);
+  assert.deepEqual(screenFiles(changedPaths([rename])), ["public/a.png"]);
+  assert.deepEqual(parseNameOnlyZ("public/그림.png\0docs/그림.png\0"), ["public/그림.png", "docs/그림.png"]);
+  assert.deepEqual(parseNameOnlyZ(""), []);
+  assert.deepEqual(parseNameOnlyZ(null), []);
+  assert.deepEqual(parseNameOnlyZ(undefined), []);
 });
 
 test("화면 파일 목록", () => {

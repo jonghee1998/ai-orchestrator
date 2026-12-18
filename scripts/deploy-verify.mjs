@@ -51,7 +51,23 @@ export function driftAge({ changedCount, inspected, listed = [], total, filesCap
   return { mins, stale: unknown || mins > DRIFT_GRACE_MIN, unknown, truncated };
 }
 
-const git = (...a) => execFileSync("git", a, { encoding: "utf8" }).trim();
+/** GitHub 파일 항목에서 경로를 모두 뽑는다: 새 경로(filename)와 이름 바꾼 옛 경로(previous_filename). */
+export function changedPaths(files) {
+  const out = [];
+  for (const f of files ?? []) {
+    if (f?.filename) out.push(f.filename);
+    if (f?.previous_filename) out.push(f.previous_filename);
+  }
+  return out;
+}
+
+/** `git diff --name-only -z` 출력(NUL 구분)을 경로 배열로. */
+export function parseNameOnlyZ(out) {
+  return out ? out.split("\0").filter(Boolean) : [];
+}
+
+const git = (...a) => gitOpts({}, ...a);
+const gitOpts = (opts, ...a) => execFileSync("git", a, { encoding: "utf8", ...opts }).trim();
 
 async function gh(path, init = {}) {
   const res = await fetch(`https://api.github.com${path}`, {
@@ -94,7 +110,7 @@ async function main() {
   const repo = process.env.GITHUB_REPOSITORY;
   if (mode === "screen-changed") {
     let files = [];
-    try { files = git("diff", "--name-only", "prod-deployed", "HEAD").split("\n").filter(Boolean); } catch { files = []; }
+    try { files = parseNameOnlyZ(gitOpts({ maxBuffer: 256 * 1024 * 1024 }, "diff", "--name-only", "-z", "--no-renames", "prod-deployed", "HEAD")); } catch { files = []; }
     process.stdout.write(screenFiles(files).length ? "true" : "false");
     return;
   }
@@ -125,15 +141,16 @@ async function main() {
     const seen = await liveBuild(url);
     if (!seen) { await report(repo, false, `실제 주소 ${url} 에서 빌드 표시(orch-build)를 못 읽음 — 옛 빌드이거나 사이트가 안 열림`); return; }
     const cmp = await gh(`/repos/${repo}/compare/${seen}...main`);
-    const cmpFiles = (cmp.files ?? []).map((f) => f.filename);
+    const cmpFiles = cmp.files ?? [];
+    const cmpPaths = changedPaths(cmpFiles);
     const filesCapped = cmpFiles.length >= COMPARE_FILES_CAP;
-    let changed = screenFiles(cmpFiles);
+    let changed = screenFiles(cmpPaths);
     const listed = (cmp.commits ?? []).map((c) => ({ date: c.commit?.committer?.date }));
     const inspected = [];
     if (changed.length || filesCapped) {
       for (const c of (cmp.commits ?? []).slice(-100)) {
         const full = await gh(`/repos/${repo}/commits/${c.sha}`);
-        inspected.push({ date: c.commit?.committer?.date, files: (full.files ?? []).map((f) => f.filename) });
+        inspected.push({ date: c.commit?.committer?.date, files: changedPaths(full.files) });
       }
     }
     if (!changed.length) changed = [...new Set(screenCommits(inspected).flatMap((c) => screenFiles(c.files)))];
