@@ -10,6 +10,7 @@ import * as C from "./core.mjs";
 import { writerGate } from "./models.mjs";
 import { client } from "./github.mjs";
 import { previousReviews, roundCap, MAX_ROUNDS } from "./plan-review.mjs";
+import { applyWeeklyLock } from "./weekly-lock.mjs";
 
 export const NOTE_MARK = "<!-- orch:pm-auto -->";
 const STOP_LABELS = ["orch:go", "orch:run", "orch:done", "orch:blocked", "orch:cancel"];
@@ -186,5 +187,5 @@ async function publish() {
 if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
   const cmd = { prepare, publish }[process.argv[2]];
   if (!cmd) { console.error("usage: plan-revise.mjs prepare|publish"); process.exit(2); }
-  cmd().catch((e) => { console.error(e); process.exit(1); });
+  applyWeeklyLock(process.env).then(cmd).catch((e) => { console.error(e); process.exit(1); });   // 2.103.0: 주간 사용량 잠금
 }

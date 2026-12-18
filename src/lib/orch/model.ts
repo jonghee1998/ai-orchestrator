@@ -332,6 +332,21 @@ export function latestUsage(views: { usage?: UsageView | null }[]): UsageView | 
     .sort((a, b) => (b.updatedAt ?? "").localeCompare(a.updatedAt ?? ""))[0] ?? null;
 }
 
+/**
+ * 2.103.0: 예비 기록(orch:usage)의 Claude 창 중 초기화 시각이 지난 것은 지난 주 값이라 보여 주지 않는다.
+ * (12-15부터 일시정지로 확인이 멈춘 기록이 '7일 100%'로 남아 실시간 조회가 실패하면 그대로 보일 뻔했다.)
+ */
+export function expireClaude(u: UsageView | null, nowMs = Date.now()): UsageView | null {
+  if (!u?.claude) return u;
+  let expired = false;
+  const ex = (w: UsageWindow | null): UsageWindow | null => {
+    if (w?.resetsAt && Date.parse(w.resetsAt) <= nowMs) { expired = true; return { pct: null, resetsAt: null }; }
+    return w;
+  };
+  const claude = { fiveHour: ex(u.claude.fiveHour), sevenDay: ex(u.claude.sevenDay) };
+  return expired ? { ...u, claude, claudeError: u.claudeError ?? "지난 기록은 초기화 시각이 지나 표시하지 않음" } : u;
+}
+
 /** Live Claude read from the dashboard server (liveUsage.ts), as sent to the browser. */
 export type ClaudeLiveView =
   | { ok: true; fiveHour: UsageWindow | null; sevenDay: UsageWindow | null; checkedAt: string; source: "usage" | "headers" }

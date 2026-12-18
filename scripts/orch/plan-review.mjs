@@ -10,6 +10,7 @@ import crypto from "node:crypto";
 import { fileURLToPath } from "node:url";
 import * as C from "./core.mjs";
 import { client } from "./github.mjs";
+import { applyWeeklyLock } from "./weekly-lock.mjs";
 
 export const MAX_ROUNDS = 3;
 const MARK_RE = /<!-- orch-plan-review:v1 ([\s\S]*?) -->/;
@@ -68,6 +69,7 @@ export function decide({ issue, comments, env, hasCodexKey, codexLimitedUntil = 
   if (prev.length && prev.length >= roundCap(parsed.plan, prev.at(-1).findings, prev.at(-1).verdict)) return { skip: true, reason: "작은 계획(스텝 2개 이하, 큰 지적 없음)이라 감사는 1회만" };
   const sw = C.readSwitches(env);
   if (sw.paused) return { skip: true, reason: "전체 일시정지 중" };
+  if (sw.lock) return { skip: true, reason: sw.lock };   // 2.103.0 주간 사용량 잠금
   // 2.36.0: 저장소 Codex 한도 메모가 아직 유효하면 Codex를 시도하지 않고 바로 Claude가 감사한다.
   const codexOk = sw.codex && hasCodexKey && !C.codexLimited({ codexLimitedUntil }, nowMs);
   const reviewer = codexOk ? "codex" : sw.opus ? "claude" : null;
@@ -226,5 +228,5 @@ async function publish() {
 if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
   const cmd = { gate, prepare, publish }[process.argv[2]];
   if (!cmd) { console.error("usage: plan-review.mjs gate|prepare|publish"); process.exit(2); }
-  cmd().catch((e) => { console.error(e); process.exit(1); });
+  applyWeeklyLock(process.env).then(cmd).catch((e) => { console.error(e); process.exit(1); });   // 2.103.0: 주간 사용량 잠금
 }

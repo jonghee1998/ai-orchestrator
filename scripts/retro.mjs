@@ -12,6 +12,7 @@ import { fileURLToPath } from "node:url";
 import * as C from "./orch/core.mjs";
 import { client } from "./orch/github.mjs";
 import { decideGate } from "./orch/gate.mjs";
+import { applyWeeklyLock } from "./orch/weekly-lock.mjs";
 import { readUsage } from "./orch/usage.mjs";
 import { loadToolUsage, unusedSection } from "./orch/tool-usage.mjs";
 import { patrolRepos } from "./keeper.mjs";
@@ -814,5 +815,5 @@ function saveMark(claude, codex) {
 if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
   const cmd = { prepare, "claude-prompt": claudePromptCmd, publish }[process.argv[2]];
   if (!cmd) { console.error("usage: retro.mjs prepare|claude-prompt|publish"); process.exit(2); }
-  cmd().catch((e) => { console.error(e); process.exit(1); });
+  applyWeeklyLock(process.env).then(cmd).catch((e) => { console.error(e); process.exit(1); });   // 2.103.0: 주간 사용량 잠금
 }

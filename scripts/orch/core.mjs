@@ -301,6 +301,7 @@ export function readSwitches(e = {}) {
     auto: flag(e.ORCH_AUTO, false),
     codexDev: flag(e.ORCH_CODEX_DEV, true),
     window: String(e.ORCH_WINDOW ?? "").trim(),
+    lock: String(e.ORCH_CLAUDE_LOCK ?? "").trim(),   // 2.103.0: Claude 주간 사용량 잠금 이유(weekly-lock.mjs applyWeeklyLock이 채움). 비면 안 잠김
   };
 }
 
@@ -318,10 +319,108 @@ export function windowOpen(window, nowMs = Date.now()) {
 }
 
 /** Reason new work may not start right now, or null. */
+/**
+ * 2.103.0: 이미 끝난 AI 결과를 올릴지 정하는 관문 — 주간 사용량 잠금만 뺀 gateReason.
+ * 잠금은 새 작업 시작을 막는 것이라, 같은 작업의 Claude 실행이 방금 기준을 넘겼어도 그 결과는 올린다(허브 #657 검수 지적).
+ * 결과를 올리는 중에 새 AI 작업을 보내는 판단은 그대로 gateReason(잠금 포함)을 쓴다.
+ */
+export function finishGate(sw, nowMs = Date.now()) {
+  return gateReason({ ...sw, lock: "" }, nowMs);
+}
+
 export function gateReason(sw, nowMs = Date.now()) {
   if (sw.paused) return "전체 일시정지(ORCH_PAUSED) 상태";
+  if (sw.lock) return sw.lock;   // 2.103.0: 주간 사용량 잠금 — Claude·Codex 모두 새 작업을 시작하지 않음(사용자 결정 12-18 "잠금걸린동안은 전체 멈춤")
   if (!windowOpen(sw.window, nowMs)) return `작업 시간대(${sw.window}, 한국시간) 밖`;
   return null;
+}
+
+// ---------------------------------------------------------------- Claude weekly lock (2.103.0)
+//
+// 사용자 요청(12-18): "주간한도에 따른 락 ... 클로드기준 / 기본으로 50%로 잡되, 내가 조절할수있게 / 10단위로 /
+// 일주일지나서 주간한도 초기화되면 다시 50%로". 잠긴 동안은 Codex까지 전체 멈춤(하던 작업 하나는 끝냄).
+//   잠금 %   : 허브 라벨 orch:claude-cap 설명 "<pct>@<그 주 초기화 ISO>" — 상황판이 10단위로 씀. 초기화 시각이 지나면 50으로.
+//   사용량   : 저장소마다 라벨 orch:claude-week 설명 "7일 63% · 초기화 <ISO> · 확인 <ISO>" — Claude 작업이 끝날 때마다 씀.
+// 상황판(src/lib/orch/weeklyLock.ts)도 같은 규칙을 쓴다 — 바꾸면 둘 다(scripts/weekly-lock-parity.test.mjs가 대조).
+export const WEEKLY_CAP_DEFAULT = 50;
+export const WEEKLY_CAP_STEPS = [10, 20, 30, 40, 50, 60, 70, 80, 90, 100];
+export const WEEKLY_CAP_LABEL = "orch:claude-cap";
+export const WEEKLY_MEMO_LABEL = "orch:claude-week";
+const WEEK_AHEAD_MAX_MS = 8 * 24 * 3600_000;
+const isoOk = (v) => { const t = Date.parse(String(v ?? "")); return Number.isFinite(t) ? t : null; };
+
+/** 10·20·…·100 만 받는다. 그 밖(숫자 아님·5·55·0·110)은 null. */
+export function validCap(v) {
+  const s = String(v ?? "").trim();
+  if (!/^\d{1,3}$/.test(s)) return null;
+  const n = Number(s);
+  return WEEKLY_CAP_STEPS.includes(n) ? n : null;
+}
+
+/** 저장값 "<pct>@<ISO>" → 지금 적용되는 잠금 %. 형식이 틀리거나, 그 주 초기화 시각이 지났거나, 8일보다 멀면 기본 50. */
+export function capFor(raw, nowMs = Date.now()) {
+  const m = /^(\d{1,3})@(\S+)$/.exec(String(raw ?? "").trim());
+  const pct = m ? validCap(m[1]) : null;
+  const until = m ? isoOk(m[2]) : null;
+  if (pct == null || until == null || nowMs >= until || until - nowMs > WEEK_AHEAD_MAX_MS) return WEEKLY_CAP_DEFAULT;
+  return pct;
+}
+
+/** 상황판이 저장할 값. 초기화 시각을 모르거나(사용량 기록 없음) 이상하면 지금부터 7일. pct가 10단위가 아니면 null(저장 안 함). */
+export function capValue(pct, resetsAt, nowMs = Date.now()) {
+  const p = validCap(pct);
+  if (p == null) return null;
+  let t = isoOk(resetsAt);
+  if (t == null || t <= nowMs || t - nowMs > WEEK_AHEAD_MAX_MS) t = nowMs + 7 * 24 * 3600_000;
+  return `${p}@${new Date(t).toISOString()}`;
+}
+
+/** 사용량 메모 한 줄(라벨 설명, 100자 안). */
+export function weekMemo({ pct, resetsAt, checkedAt }) {
+  const p = Math.max(0, Math.min(100, Math.round(Number(pct) * 10) / 10));
+  return `7일 ${p}% · 초기화 ${new Date(isoOk(resetsAt)).toISOString()} · 확인 ${new Date(isoOk(checkedAt)).toISOString()}`;
+}
+
+/** 라벨 설명 → {pct, resetsAt, checkedAt} 또는 null. */
+export function parseWeekMemo(desc) {
+  const m = /^7일 (\d{1,3}(?:\.\d)?)% · 초기화 (\S+) · 확인 (\S+)$/.exec(String(desc ?? "").trim());
+  if (!m) return null;
+  const pct = Number(m[1]);
+  if (!(pct >= 0 && pct <= 100) || isoOk(m[2]) == null || isoOk(m[3]) == null) return null;
+  return { pct, resetsAt: new Date(isoOk(m[2])).toISOString(), checkedAt: new Date(isoOk(m[3])).toISOString() };
+}
+
+/**
+ * 여러 곳의 사용량 기록 중 지금 쓸 것: 초기화 시각이 아직 안 지났고(지난 주 값은 버림), 확인 시각이 미래가 아닌 것 중 가장 최근.
+ * 2.103.0: 낡은 '100%'(허브 예비 기록이 일시정지 중 안 갱신돼 12-15부터 100%로 남았던 일)가 잠금을 걸지 않게.
+ */
+export function pickWeekReading(readings, nowMs = Date.now()) {
+  let best = null;
+  for (const r of readings ?? []) {
+    const reset = isoOk(r?.resetsAt), checked = isoOk(r?.checkedAt);
+    if (reset == null || checked == null || !(Number(r.pct) >= 0)) continue;
+    if (reset <= nowMs || reset - nowMs > WEEK_AHEAD_MAX_MS || checked > nowMs + 5 * 60_000) continue;
+    if (!best || checked > isoOk(best.checkedAt)) best = r;
+  }
+  return best;
+}
+
+const kstText = (iso) => {
+  const d = new Date(isoOk(iso) + 9 * 3600_000);
+  const p = (n) => String(n).padStart(2, "0");
+  return `${d.getUTCMonth() + 1}/${d.getUTCDate()} ${p(d.getUTCHours())}:${p(d.getUTCMinutes())}`;
+};
+
+export const WEEKLY_LOCK_PREFIX = "Claude 주간 사용량 잠금";
+export const isWeeklyLock = (reason) => String(reason ?? "").startsWith(WEEKLY_LOCK_PREFIX);
+
+/** 잠금 이유 또는 null. 기록이 없으면 잠그지 않는다(진짜 한도에 닿으면 기존 한도 처리가 맡음). */
+export function weeklyLockReason(reading, cap, nowMs = Date.now()) {
+  const r = pickWeekReading(reading ? [reading] : [], nowMs);
+  if (!r) return null;
+  const c = validCap(cap) ?? WEEKLY_CAP_DEFAULT;
+  if (Number(r.pct) < c) return null;
+  return `${WEEKLY_LOCK_PREFIX}(지금 ${r.pct}% ≥ 잠금 ${c}%) — 상황판에서 잠금 %를 올리거나 ${kstText(r.resetsAt)}(한국시간) 주간 초기화 때 풀림`;
 }
 
 const isFable = (model) => /fable/i.test(model);

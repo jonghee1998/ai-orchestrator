@@ -13,6 +13,9 @@
 // run that login (device code, admin only) — see src/lib/orch/codexLive.ts.
 //                          { action: "approve", repo, issue, hash } re-checks a pending '[plan]' Issue and adds 'orch:go'
 //                          { action: "idea", repo, title, body } creates one '[idea] title' Issue (title 1~80, body ≤4000)
+//                          { action: "claude-cap", value: 10|20|…|100 } Claude 주간 사용량 잠금 %를 허브에 저장하고 엔진을 깨움(2.103.0).
+//                          그 주 초기화 시각까지만 유효 — 지나면 엔진·화면 모두 기본 50%. 10단위가 아니면 400 bad_cap.
+// GET also carries weeklyLock: { cap, stored, reading, locked, capUntil } — 엔진과 같은 규칙(weeklyLock.ts ↔ core.mjs).
 // GET reads each repo through a 60-second per-repo cache (repoCache.ts); every repos[i] carries readAt (ms, when the read
 // that produced it started). GET ?fresh=1 bypasses that cache and the Codex live cache. Every POST past auth and body
 // checks clears this instance's repo cache before answering. 보장 범위: 같은 인스턴스는 쓰기 뒤 모든 GET 이 새로 읽고,
@@ -27,8 +30,10 @@ import { dashboardRepos } from "@/lib/orch/registry";
 import { applySwitchAll } from "@/lib/orch/switchAll";
 import { claudeLive, claudeToken } from "@/lib/orch/liveUsage";
 import { codexLive, pollDeviceLogin, startDeviceLogin } from "@/lib/orch/codexLive";
-import { GitHubError, approvePlan, checkIdea, createIdea, describeGitHubError, readToken, refreshUsageIfStale, requestUsageRun, writeSwitch, writeToken } from "@/lib/orch/github";
-import { clearRepoCache, readRepoCached } from "@/lib/orch/repoCache";
+import { GitHubError, approvePlan, checkIdea, createIdea, describeGitHubError, readToken, readWeeklyLock, refreshUsageIfStale, requestUsageRun, writeSwitch, writeToken, writeWeekMemo, writeWeeklyCap } from "@/lib/orch/github";
+import { capValue, pickWeekReading, validCap, weeklyLockView, type WeekReading, type WeeklyLockView } from "@/lib/orch/weeklyLock";
+import type { ClaudeLiveView } from "@/lib/orch/model";
+import { clearRepoCache, readRepoCached, readWeeklyLockCached } from "@/lib/orch/repoCache";
 
 export const dynamic = "force-dynamic";
 export const revalidate = 0;
@@ -39,7 +44,7 @@ export async function GET(req: Request): Promise<Response> {
   const repos = dashboardRepos(process.env);
   if (!repos.length || !readToken(process.env)) return NextResponse.json({ mode: "unconfigured" }, { headers: NOSTORE });
   const fresh = new URL(req.url).searchParams.get("fresh") === "1";
-  const [views, live, codex] = await Promise.all([
+  const [views, live, codex, week] = await Promise.all([
     Promise.all(repos.map(async (r) => {
       const { view: v, readAt } = await readRepoCached(r, process.env, { force: fresh });
       // Outside the cache: a stale usage snapshot still asks for a usage.yml run on every GET.
@@ -47,11 +52,26 @@ export async function GET(req: Request): Promise<Response> {
     })),
     claudeLive(process.env),
     fresh ? codexLive(process.env, true) : codexLive(process.env),
+    readWeeklyLockCached(repos, process.env, { force: fresh }),
   ]);
+  const weeklyLock = await weeklyLockWithLive(week, live);
   return NextResponse.json(
-    { mode: "live", generatedAt: new Date().toISOString(), canWrite: Boolean(writeToken(process.env)), canRefreshUsage: Boolean(writeToken(process.env) || claudeToken(process.env)), repos: views, claudeLive: live, codexLive: codex },
+    { mode: "live", generatedAt: new Date().toISOString(), canWrite: Boolean(writeToken(process.env)), canRefreshUsage: Boolean(writeToken(process.env) || claudeToken(process.env)), repos: views, claudeLive: live, codexLive: codex, weeklyLock },
     { headers: NOSTORE },
   );
+}
+
+let lastMemoWrite = "";
+/** 실시간 Claude 값(있으면)을 메모들에 더해 잠금 상태를 만든다. 실시간 값이 메모보다 새롭고 다르면 허브 메모도 고쳐 엔진이 같은 값으로 판정하게. */
+async function weeklyLockWithLive(week: { capRaw: string; readings: WeekReading[] }, live: ClaudeLiveView | null): Promise<WeeklyLockView> {
+  const s = live?.ok ? live.sevenDay : null;
+  const liveReading: WeekReading | null = live?.ok && s && typeof s.pct === "number" && s.resetsAt ? { pct: s.pct, resetsAt: s.resetsAt, checkedAt: live.checkedAt } : null;
+  const best = pickWeekReading(week.readings);
+  if (liveReading && liveReading.checkedAt !== lastMemoWrite && pickWeekReading([liveReading]) && (!best || (liveReading.checkedAt > best.checkedAt && (liveReading.pct !== best.pct || liveReading.resetsAt !== best.resetsAt)))) {
+    lastMemoWrite = liveReading.checkedAt; // 같은 실시간 값(60초 캐시)으로 폴링마다 다시 쓰지 않게
+    await writeWeekMemo(liveReading, process.env);
+  }
+  return weeklyLockView(week.capRaw, liveReading ? [...week.readings, liveReading] : week.readings);
 }
 
 export async function POST(req: Request): Promise<Response> {
@@ -95,6 +115,21 @@ async function handleAction(b: Record<string, unknown>): Promise<Response> {
     }
     const results = await Promise.all(repos.map(async (r) => ({ repo: r, result: await requestUsageRun(r, process.env) })));
     return NextResponse.json({ ok: results.some((x) => x.result !== "unavailable") || !!live?.ok || !!codex?.ok, results, claudeLive: live, codexLive: codex }, { headers: NOSTORE });
+  }
+  if (b?.action === "claude-cap") {
+    const pct = validCap(b.value);
+    if (pct == null) return NextResponse.json({ error: "bad_cap" }, { status: 400, headers: NOSTORE });
+    if (!writeToken(process.env)) return NextResponse.json({ error: "write_unconfigured" }, { status: 503, headers: NOSTORE });
+    const repos = dashboardRepos(process.env);
+    const [week, live] = await Promise.all([readWeeklyLock(repos, process.env), claudeLive(process.env)]);
+    const liveReset = live?.ok ? live.sevenDay?.resetsAt ?? null : null;
+    const stored = capValue(pct, liveReset ?? pickWeekReading(week.readings)?.resetsAt ?? null) as string;
+    try {
+      const r = await writeWeeklyCap(stored, repos, process.env);
+      return NextResponse.json({ ok: true, cap: pct, stored, woke: r.woke }, { headers: NOSTORE });
+    } catch (e) {
+      return NextResponse.json({ error: "github_error", detail: describeGitHubError(e) }, { status: 502, headers: NOSTORE });
+    }
   }
   if (b?.action === "codex-login-start" || b?.action === "codex-login-poll") {
     if (!writeToken(process.env)) return NextResponse.json({ error: "write_unconfigured" }, { status: 503, headers: NOSTORE });

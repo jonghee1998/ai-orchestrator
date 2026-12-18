@@ -234,7 +234,8 @@ test("pull_request_target 없음(2.23.4): 공개 저장소에서 2026-12-02부�
 test("2.98.0 스위치를 읽는 엔진 단계는 readSwitches가 읽는 ORCH_* 변수를 모두 넘긴다", () => {
   const core = fs.readFileSync("scripts/orch/core.mjs", "utf8");
   const body = /export function readSwitches[\s\S]*?\n}\n/.exec(core)[0];
-  const need = [...new Set([...body.matchAll(/e\.(ORCH_[A-Z_]+)/g)].map((m) => m[1]))];
+  // 2.103.0: ORCH_CLAUDE_LOCK 은 저장소 변수가 아니라 엔진이 실행 중에 채우는 값(weekly-lock.mjs applyWeeklyLock)이라 넘길 필요 없음.
+  const need = [...new Set([...body.matchAll(/e\.(ORCH_[A-Z_]+)/g)].map((m) => m[1]))].filter((v) => v !== "ORCH_CLAUDE_LOCK");
   assert.ok(need.includes("ORCH_CODEX_DEV") && need.includes("ORCH_WINDOW"), need.join(","));
   const steps = [
     [".github/workflows/engine-orchestrator.yml", "main.mjs"],

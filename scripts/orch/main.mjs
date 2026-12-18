@@ -24,6 +24,7 @@ import { PLAN_MARK as AUTO_PLAN_MARK } from "./plan-next.mjs";
 import { catchUpRunBranch } from "./run-catchup.mjs";
 import { previousReviews, planHash, autoNext, roundCap, MAX_ROUNDS } from "./plan-review.mjs";
 import { readTestSwitches, fakeLimitTranscript } from "./test-switches.mjs";
+import { applyWeeklyLock } from "./weekly-lock.mjs";
 
 const env = process.env;
 const REPO = env.GITHUB_REPOSITORY;
@@ -369,7 +370,7 @@ async function holdWork(run, mode, reason) {
   const prev = run.state?.held;
   if (prev?.mode === mode && prev?.reason === reason) return;
   await save(run, { held: { mode, reason, since: now() } },
-    `⏸️ 대기 (Step ${run.state?.step ?? "-"}): ${reason}. 스위치가 다시 켜지면 자동으로 이어갑니다.`);
+    `⏸️ 대기 (Step ${run.state?.step ?? "-"}): ${reason}. ${C.isWeeklyLock(reason) ? "잠금이 풀리면" : "스위치가 다시 켜지면"} 자동으로 이어갑니다.`);
 }
 
 /** Claude hit the subscription usage limit: wait until it resets, then resume automatically (no block). */
@@ -928,6 +929,13 @@ async function evaluatePR(prNumber, { reviewRunFailed = false, reviewRunAt = nul
     // 앱 판정만: pass/fail이면 아래 decide로, 진행 중·없음이면 기다린다(decide가 wait). 앱은 PR을 열 때만 스스로 검수하므로
     // 이 head에 앱 판정이 없으면 '@codex review'를 head마다 한 번 남겨 부른다.
     if (codex.result === "none" && st.appAskedFor !== head0) {
+      // 2.103.0: 앱 검수 요청도 새 AI 작업이다 — 일시정지·주간 잠금이면 부르지 않고 대기(이미 나온 앱 판정은 아래에서 그대로 씀). PR #657 Codex 지적.
+      const gate = C.gateReason(sw);
+      if (gate) {
+        await holdWork(run, "review", gate);
+        return { run, pr, codex, fallback: false, held: true };
+      }
+      if (st.held?.mode === "review") await releaseHold(run);
       await gh().post(`/issues/${pr.number}/comments`, { body: `@codex review\n\n<!-- orch-app-review-req:v1 ${head0} -->` });
       await save(run, { appAskedFor: head0 }, `🔍 직접 Codex 검수는 로그인이 없어 돌 수 없고 Claude도 검수할 수 없어, Codex 앱에 검수를 요청했습니다 (PR #${pr.number}).`);
     }
@@ -2314,7 +2322,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
     console.error(`usage: main.mjs ${Object.keys(commands).join("|")}`);
     process.exit(2);
   }
-  commands[cmd]().catch(async (e) => {
+  applyWeeklyLock(process.env).then(() => commands[cmd]()).catch(async (e) => {   // 2.103.0: 주간 사용량 잠금을 먼저 읽음
     if (e?.name === "CancelledRace") return log(e.message);   // 2.100.5: 그새 취소된 run — 정상 종료
     console.error(e);
     process.exit(1);
