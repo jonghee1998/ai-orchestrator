@@ -44,9 +44,30 @@ export function buildFromHtml(html) {
 /** 화면 파일을 바꾼 커밋만 고른다(엔진·문서만 바꾼 커밋의 오래된 시각으로 유예 30분을 재지 않게). */
 export const screenCommits = (commits) => commits.filter((c) => screenFiles(c.files ?? []).length > 0);
 
+/** 커밋 시각이 now보다 이만큼(5분)까지 앞서면 시계 오차로 보고 now로 친다. 더 앞서면 믿을 수 없는 시각. */
+export const DRIFT_FUTURE_SKEW_MS = 300000;
+const COMMIT_TIME_RE = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2}):(\d{2})(\.\d{1,9})?(Z|[+-](\d{2}):(\d{2}))$/;
+const daysInMonth = (y, m) => (m === 2 ? ((y % 4 === 0 && y % 100 !== 0) || y % 400 === 0 ? 29 : 28) : [4, 6, 9, 11].includes(m) ? 30 : 31);
+
+/** 커밋 시각(밀리초). 시간대 있는 ISO 8601 문자열이고 실제 있는 날짜일 때만 읽는다. 그 밖(문자열 아님·형식 다름·없는 날짜)과
+ *  now+5분 넘는 미래는 NaN(= 날짜 모름 → 경고 쪽). 5분 이내 미래는 now. now가 유한한 숫자가 아니면 NaN. */
+export function commitTime(value, now) {
+  if (typeof now !== "number" || !Number.isFinite(now)) return NaN;
+  if (typeof value !== "string") return NaN;
+  const m = COMMIT_TIME_RE.exec(value);
+  if (!m) return NaN;
+  const [y, mo, d, h, mi, s] = m.slice(1, 7).map(Number);
+  if (mo < 1 || mo > 12 || d < 1 || d > daysInMonth(y, mo) || h > 23 || mi > 59 || s > 59) return NaN;
+  if (m[8] !== "Z" && (Number(m[9]) > 23 || Number(m[10]) > 59)) return NaN;
+  const t = Date.parse(value);
+  if (!Number.isFinite(t)) return NaN;
+  if (t > now + DRIFT_FUTURE_SKEW_MS) return NaN;
+  return t > now ? now : t;
+}
+
 /** 화면 변경이 남은 커밋 중 가장 오래된 것이 몇 분 지났는지. 남은 게 없으면 null. */
 export function driftMinutes(commits, now = Date.now()) {
-  const times = commits.map((c) => Date.parse(c.date)).filter(Number.isFinite);
+  const times = commits.map((c) => commitTime(c.date, now)).filter(Number.isFinite);
   return times.length ? Math.floor((now - Math.min(...times)) / 60000) : null;
 }
 
@@ -79,7 +100,7 @@ export function driftAge({ changedCount, inspected, listed = [], total, filesCap
   }
   // (a)(b): 날짜(읽히지 않으면 NaN)만 모은다.
   const unseen = listed.slice(0, Math.max(0, listed.length - inspected.length));
-  const uTimes = [...incomplete, ...unseen].map((c) => Date.parse(c.date));
+  const uTimes = [...incomplete, ...unseen].map((c) => commitTime(c.date, now));
   const uKnown = uTimes.filter(Number.isFinite);
   const uUndated = uKnown.length < uTimes.length;
   // (c): 목록 밖 커밋(날짜 모름, 가장 오래됨).
@@ -94,7 +115,7 @@ export function driftAge({ changedCount, inspected, listed = [], total, filesCap
   let truncated;
   if (fromCommits.length) {
     mins = driftMinutes(fromCommits, now);
-    const screenTimes = fromCommits.map((c) => Date.parse(c.date)).filter(Number.isFinite);
+    const screenTimes = fromCommits.map((c) => commitTime(c.date, now)).filter(Number.isFinite);
     const oldestScreen = screenTimes.length ? Math.min(...screenTimes) : -Infinity;
     // 같은 커밋이 S와 (a)에 동시에 있을 수 있으므로 엄격히 '더 이름'만 잘림으로 본다.
     // 날짜를 못 읽은 화면 커밋은 30분을 넘었을 수 있다 → 날짜 있는 커밋이 있을 때 '최소 N분째'로 경고.
@@ -110,7 +131,7 @@ export function driftAge({ changedCount, inspected, listed = [], total, filesCap
     truncated = true;
     stale = overGrace(Math.max(...uKnown)) || uOld || beyond;
   } else if (beyond) {
-    const seen = [...listed, ...inspected].map((c) => Date.parse(c.date)).filter(Number.isFinite);
+    const seen = [...listed, ...inspected].map((c) => commitTime(c.date, now)).filter(Number.isFinite);
     mins = seen.length ? ageOf(Math.min(...seen)) : null;
     truncated = true;
     stale = true;
