@@ -192,6 +192,8 @@ export function consumedEnv(root, cfg) {
 }
 
 export function envViolations(root, cfg) {
+  // 2.102.0: envDoc가 없는 저장소(시험장 등)에서 path.join(undefined)로 죽던 것 — 설정표가 없으면 이 확인만 건너뜀.
+  if (!cfg.envDoc) return { missing: [], unused: [], skipped: true };
   const doc = path.join(root, cfg.envDoc);
   if (!fs.existsSync(doc)) return { missing: [[`(envDoc ${cfg.envDoc} 없음)`, ""]], unused: [] };
   const documented = documentedEnv(fs.readFileSync(doc, "utf8"));
@@ -299,7 +301,8 @@ function main() {
   // 2) 환경변수 명세
   const ev = envViolations(root, cfg);
   for (const [n, f] of ev.missing) { failed = true; console.log(`❌ 환경변수 ${n}(${f})가 ${cfg.envDoc} 설정표에 없음`); }
-  if (!ev.missing.length) console.log(`✅ 환경변수: 쓰는 이름 모두 ${cfg.envDoc}에 있음`);
+  if (ev.skipped) console.log("ℹ️ 환경변수: impact-map에 envDoc 없음 — 이 확인은 건너뜀");
+  else if (!ev.missing.length) console.log(`✅ 환경변수: 쓰는 이름 모두 ${cfg.envDoc}에 있음`);
   if (ev.unused.length) console.log(`ℹ️ 설정표에만 있는 이름(외부 서비스용이면 envExternal에 추가): ${ev.unused.join(", ")}`);
   if (ev.exampleOnly?.length) console.log(`ℹ️ 예시 env 파일에만 있는 이름(어디서도 안 읽음): ${ev.exampleOnly.map(([n, f]) => `${n}(${f})`).join(", ")}`);
   process.exit(failed ? 1 : 0);

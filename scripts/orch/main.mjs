@@ -13,6 +13,7 @@ import * as C from "./core.mjs";
 import { client } from "./github.mjs";
 import { createLock } from "./lock.mjs";
 import { toolRulesReport } from "./tool-rules.mjs";
+import { checkWorktree as checkLineJoins, describe as describeJoin } from "./diff-shape.mjs";
 import { noteClaudeAuth } from "./claude-auth.mjs";
 import { readInstalledTools, readImpactMap, toolGuide, hasPlaywright, screenStep } from "./tool-guide.mjs";
 import * as R from "./reconcile.mjs";
@@ -2019,8 +2020,23 @@ function readNote(file) {
 async function commitAndPush() {
   const branch = env.BRANCH, startSha = env.START_SHA, n = env.ISSUE, step = env.STEP;
   const blocked = readNote("BLOCKED.md");
-  const summary = readNote("SUMMARY.md");
+  let summary = readNote("SUMMARY.md");
   fs.rmSync(".orch", { recursive: true, force: true });
+  const merging0 = fs.existsSync(path.join(env.RUNNER_TEMP ?? ".", "merge-main"));
+  // 2.102.0: 문장을 지우다 줄바꿈까지 지워 다음 줄이 앞 줄 끝에 붙은 곳을 원래 두 줄로 되돌린다(퀀트 #543: 검수 FAIL → 고치기 1회 7분).
+  // 구현 AI의 스스로 검수는 뜻을 읽어 공백 실수를 놓쳤다. 되돌린 것은 SUMMARY에 적어 검수자도 본다. 충돌 해결(병합)은 건드리지 않는다.
+  if (!blocked && !merging0 && startSha) {
+    try {
+      const lj = checkLineJoins(startSha, { fix: true });
+      if (lj.found.length) {
+        const fixedLine = lj.fixed.length ? `엔진이 붙은 줄 ${lj.fixed.reduce((a, f) => a + f.count, 0)}곳을 원래 두 줄로 되돌림: ${lj.fixed.map((f) => `${f.file} ${f.count}곳`).join(", ")}` : "";
+        const leftLines = lj.left.map((j) => `붙은 줄 같음(자동으로 안 고침 — 코드는 일부러 줄을 합쳤을 수 있어 검수가 판단): ${describeJoin(j)}`);
+        log([fixedLine, ...leftLines].filter(Boolean).join("\n"));
+        const note = ["### 줄바꿈 확인 (엔진 자동, 2.102.0)", ...[fixedLine, ...leftLines].filter(Boolean).map((l) => `- ${l}`)].join("\n");
+        summary = summary ? `${summary}\n\n${note}` : note;
+      }
+    } catch (e) { log(`붙은 줄 확인 실패(건너뜀): ${e.message}`); }
+  }
   setOutput("summary", summary.slice(0, 6000));
 
   if (blocked) {
