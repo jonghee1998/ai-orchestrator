@@ -929,6 +929,13 @@ async function evaluatePR(prNumber, { reviewRunFailed = false, reviewRunAt = nul
     // 앱 판정만: pass/fail이면 아래 decide로, 진행 중·없음이면 기다린다(decide가 wait). 앱은 PR을 열 때만 스스로 검수하므로
     // 이 head에 앱 판정이 없으면 '@codex review'를 head마다 한 번 남겨 부른다.
     if (codex.result === "none" && st.appAskedFor !== head0) {
+      // 2.103.0: 앱 검수 요청도 새 AI 작업이다 — 일시정지·주간 잠금이면 부르지 않고 대기(이미 나온 앱 판정은 아래에서 그대로 씀). PR #657 Codex 지적.
+      const gate = C.gateReason(sw);
+      if (gate) {
+        await holdWork(run, "review", gate);
+        return { run, pr, codex, fallback: false, held: true };
+      }
+      if (st.held?.mode === "review") await releaseHold(run);
       await gh().post(`/issues/${pr.number}/comments`, { body: `@codex review\n\n<!-- orch-app-review-req:v1 ${head0} -->` });
       await save(run, { appAskedFor: head0 }, `🔍 직접 Codex 검수는 로그인이 없어 돌 수 없고 Claude도 검수할 수 없어, Codex 앱에 검수를 요청했습니다 (PR #${pr.number}).`);
     }

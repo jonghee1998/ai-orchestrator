@@ -1123,7 +1123,7 @@ test("stale publish after cancel is a no-op; forged Codex marker is ignored", as
 // ---------------------------------------------------------------- ON/OFF switches
 
 const withSwitches = async (vars, fn) => {
-  const keys = ["ORCH_SONNET", "ORCH_OPUS", "ORCH_CODEX", "ORCH_PAUSED", "ORCH_WINDOW", "ORCH_AUTO", "ORCH_CODEX_DEV", "ORCH_PARALLEL"];
+  const keys = ["ORCH_SONNET", "ORCH_OPUS", "ORCH_CODEX", "ORCH_PAUSED", "ORCH_WINDOW", "ORCH_AUTO", "ORCH_CODEX_DEV", "ORCH_PARALLEL", "ORCH_CLAUDE_LOCK"];
   const saved = Object.fromEntries(keys.map((k) => [k, process.env[k]]));
   Object.assign(process.env, vars);
   try { await fn(); } finally { for (const k of keys) { if (saved[k] === undefined) delete process.env[k]; else process.env[k] = saved[k]; } }
@@ -1152,6 +1152,56 @@ test("switches: Sonnet+Opus OFF holds new work without dispatch, watchdog resume
     await publish(n, "implement", 1);                 // running work drains even while paused
     assert.equal(state(n).status, "reviewing");
   });
+});
+
+test("2.103.0 주간 잠금 중엔 Codex 앱 검수도 새로 부르지 않고 대기, 이미 나온 앱 판정은 그대로 쓰고, 풀리면 부름 (PR #657 Codex 지적)", async () => {
+  const h = (c) => c.repeat(20);
+  const saved = process.env.ORCH_HAS_CODEX_KEY;
+  const LOCK = "Claude 주간 사용량 60%가 잠금 50% 이상 — 잠금이 풀리면 자동으로 이어갑니다";
+  try {
+    process.env.ORCH_HAS_CODEX_KEY = "no";
+    // (1) 잠금 중, 앱 판정 없음: @codex review를 남기지 않고 잠금 이유로 대기. 풀리면 순찰이 한 번 부름.
+    closeOthers();
+    let n, pr;
+    await withSwitches({ ORCH_OPUS: "off" }, async () => {
+      const issue = db.newIssue(plan(1));
+      n = issue.number;
+      await fire("issues", { action: "labeled", label: { name: "orch:go" }, sender: { login: "o" }, issue });
+      db.refs[C.stepBranch(n, 1)] = h("e7");
+      await withSwitches({ ORCH_CLAUDE_LOCK: LOCK }, async () => {
+        await publish(n, "implement", 1);            // 하던 구현 결과는 잠금 중에도 올라감
+        pr = state(n).pr;
+        assert.ok(pr, "finished implement is still published while locked");
+        ciPass(h("e7"));
+        await ciDone(pr);
+        assert.ok(!(db.comments[pr] ?? []).some((c) => /@codex review/.test(c.body)), "no new Codex app review while locked");
+        assert.equal(state(n).held?.reason, LOCK, "held with the lock reason");
+        await fire("schedule", {});
+        assert.ok(!(db.comments[pr] ?? []).some((c) => /@codex review/.test(c.body)), "still not asked on the watchdog while locked");
+      });
+      await ciDone(pr);
+      assert.ok(db.comments[pr].some((c) => /@codex review/.test(c.body)), "asked once the lock lifts");
+      assert.equal(state(n).held ?? null, null, "hold released");
+    });
+    // (2) 잠금 중이라도 앱이 이미 낸 판정(PASS)은 그대로 써서 합침 — 끝난 검수 결과는 버리지 않음.
+    closeOthers();
+    await withSwitches({ ORCH_OPUS: "off" }, async () => {
+      const issue = db.newIssue(plan(1));
+      const m = issue.number;
+      await fire("issues", { action: "labeled", label: { name: "orch:go" }, sender: { login: "o" }, issue });
+      db.refs[C.stepBranch(m, 1)] = h("e8");
+      await publish(m, "implement", 1);
+      const p2 = state(m).pr;
+      ciPass(h("e8"));
+      await withSwitches({ ORCH_CLAUDE_LOCK: LOCK }, async () => {
+        await codexSays(p2, h("e8"), "completed", false, { direct: false });
+        assert.ok(db.issues[p2].merged_at, "an existing app PASS is still used while locked");
+      });
+    });
+  } finally {
+    if (saved === undefined) delete process.env.ORCH_HAS_CODEX_KEY; else process.env.ORCH_HAS_CODEX_KEY = saved;
+    closeOthers();
+  }
 });
 
 test("switches: Codex OFF routes review to Opus and ignores Codex verdicts; Codex+Opus OFF holds review", async () => {
