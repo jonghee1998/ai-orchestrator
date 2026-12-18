@@ -340,6 +340,22 @@ test("happy path with one fix round: start -> PR -> FAIL -> fix -> PASS -> next 
   assert.deepEqual(labels(n), ["orch:done"]);
 });
 
+test("2.101.0: 검수가 '다시 고쳐'(FAIL)라면 아직 도는 자동 검사(CI)를 기다리지 않고 바로 수정을 맡김", async () => {
+  const issue = db.newIssue(plan(2));
+  const n = issue.number;
+  await fire("issues", { action: "labeled", label: { name: "orch:go" }, sender: { login: "o" }, issue });
+  db.refs[C.stepBranch(n, 1)] = sha("8");
+  await publish(n, "implement", 1);
+  const pr = state(n).pr;
+  // 자동 검사는 아직 도는 중(긴 테스트)
+  db.checks[sha("8")] = [{ name: "test", status: "in_progress", conclusion: null, html_url: "u" }];
+  await codexSays(pr, sha("8"), "completed", true);
+  assert.equal(state(n).status, "fixing", "CI가 끝나기 전에 수정으로 넘어감");
+  assert.equal(state(n).retries, 1);
+  assert.deepEqual(db.dispatches.at(-1), { issue: String(n), mode: "fix", step: "1" });
+  assert.equal(db.issues[pr].merged_at, undefined, "합치지 않음");
+});
+
 test("high risk (new dependency + auth file) -> awaiting owner with report; owner merge -> done", async () => {
   db.compareFiles = ["src/auth/login.mjs", "package.json", "package-lock.json"];
   db.pkg = { main: { dependencies: {} }, [C.runBranch(db.seq + 1)]: { dependencies: { bcrypt: "^6.0.0" } } };

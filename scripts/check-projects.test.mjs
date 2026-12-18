@@ -234,6 +234,41 @@ test("U2: 화면 테스트가 읽는 파일이 screensSkipPaths에 걸리면 FAI
   assert.match(r["U2 화면 건너뛰기"].text, /1개/);
 });
 
+test("U4 데이터 테스트 나누기 (2.101.0): 화면만 목록이 데이터 파일을 덮거나, 데이터 테스트가 읽는 화면 경로 파일을 ci.yml이 안 돌리면 FAIL", () => {
+  const d = makeProject();
+  fs.mkdirSync(path.join(d, "tests"), { recursive: true });
+  fs.mkdirSync(path.join(d, "lib"), { recursive: true });
+  fs.mkdirSync(path.join(d, "quant"), { recursive: true });
+  fs.writeFileSync(path.join(d, "lib/streak.ts"), "export const Q = 'select 1';");
+  fs.writeFileSync(path.join(d, "quant/a.py"), "x = 1");
+  fs.writeFileSync(path.join(d, "docs/HANDOFF.md"), "x");
+  fs.writeFileSync(path.join(d, "tests/test_doc.py"), 'h = (ROOT / "docs" / "HANDOFF.md").read_text()');
+  const map = (light, data = []) => fs.writeFileSync(path.join(d, "docs/impact-map.json"), JSON.stringify({ envDoc: "docs/ORCH_MANUAL.md", rules: [], lightTestPaths: light, dataPaths: data }));
+  const ci = path.join(d, ".github/workflows/ci.yml");
+  const ci0 = fs.readFileSync(ci, "utf8");
+  // 목록이 없으면 항목 없음
+  assert.equal(byId(checkProject(PROJ, d, reg))["U4 데이터 테스트 나누기"], undefined);
+  // 데이터 파일(quant/*.py)을 덮는 목록 → FAIL
+  map(["**"]);
+  let r = byId(checkProject(PROJ, d, reg));
+  assert.equal(r["U4 데이터 테스트 나누기"].level, "FAIL");
+  assert.match(r["U4 데이터 테스트 나누기"].text, /quant\/a\.py/);
+  // 저장소 dataPaths(lib/**)도 데이터
+  map(["lib/**", "docs/**"], ["lib/**"]);
+  assert.match(byId(checkProject(PROJ, d, reg))["U4 데이터 테스트 나누기"].text, /lib\/streak\.ts/);
+  // 목록은 맞지만 ci.yml이 판단을 안 씀 → WARN
+  map(["docs/**", "components/**"]);
+  r = byId(checkProject(PROJ, d, reg));
+  assert.equal(r["U4 데이터 테스트 나누기"].level, "WARN");
+  // 판단은 쓰지만 데이터 테스트가 읽는 docs/HANDOFF.md를 돌리지 않음(outputs.tests 없음) → FAIL
+  fs.writeFileSync(ci, ci0 + "\n# node \"$RUNNER_TEMP/orch/tests-needed.mjs\"\n# if: steps.need.outputs.full != 'false'\n");
+  r = byId(checkProject(PROJ, d, reg));
+  assert.equal(r["U4 데이터 테스트 나누기"].level, "FAIL");
+  assert.match(r["U4 데이터 테스트 나누기"].text, /docs\/HANDOFF\.md←tests\/test_doc\.py/);
+  fs.writeFileSync(ci, ci0 + "\n# node \"$RUNNER_TEMP/orch/tests-needed.mjs\"\n# if: steps.need.outputs.full != 'false'\n# TESTS: ${{ steps.need.outputs.tests }}\n");
+  assert.equal(byId(checkProject(PROJ, d, reg))["U4 데이터 테스트 나누기"].level, "OK");
+});
+
 test("U2: 화면 스크립트가 import하는 코드(와 그 import)도 건너뛰기에 걸리면 FAIL", () => {
   const d = makeProject();
   fs.mkdirSync(path.join(d, "scripts/screens"), { recursive: true });
