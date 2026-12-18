@@ -153,6 +153,7 @@
     "scripts/orch/pm-merge.mjs",
     "scripts/orch/pm-unblock.mjs",
     "scripts/orch/screens-needed.mjs",
+    "scripts/orch/tests-needed.mjs",
     "scripts/orch/test-env.mjs",
     "scripts/orch/token-check.mjs",
     "scripts/orch/tokens.mjs",

@@ -2056,9 +2056,9 @@ async function commitAndPush() {
   else if (env.MODE === "fix" && summary) git("commit", "--allow-empty", "-m", message);
 
   const newCommits = Number(git("rev-list", "--count", `${startSha}..HEAD`) || 0);
-  const changedFiles = git("diff", "--name-only", `${startSha}..HEAD`).split("\n").filter(Boolean);
+  const changedFiles = git("diff", "--name-only", "--no-renames", `${startSha}..HEAD`).split("\n").filter(Boolean);
   // 병합이면 main에서 들어온 보호 경로 변경은 정상: main과 달라진 파일만 본다(구현 AI가 보호 경로를 바꿨는지).
-  const prot = C.touchesProtected(merging ? git("diff", "--name-only", "origin/main", "HEAD").split("\n").filter(Boolean) : changedFiles);
+  const prot = C.touchesProtected(merging ? git("diff", "--name-only", "--no-renames", "origin/main", "HEAD").split("\n").filter(Boolean) : changedFiles);
   if (prot.length) {
     setOutput("blocked", `보호 경로를 수정해 푸시하지 않았습니다: ${prot.join(", ")}`);
     setOutput("changed", "false");

@@ -227,7 +227,7 @@ function main() {
     let base;
     try { base = git(["merge-base", baseRef, "HEAD"]); } catch { base = git(["rev-parse", "HEAD~1"]); }
     if (base === git(["rev-parse", "HEAD"])) base = git(["rev-parse", "HEAD~1"]);
-    changed = git(["diff", "--name-only", `${base}...HEAD`]).split("\n").filter(Boolean);
+    changed = git(["diff", "--name-only", "--no-renames", `${base}...HEAD`]).split("\n").filter(Boolean);
     // 병합 커밋(PR CI가 검사하는 GitHub 검사용 merge 포함)은 면제 판단에서 뺀다 — 면제는 실제 작성 커밋에만.
     // 병합에서만 바뀐 파일은 어느 커밋에도 면제되지 않으므로 그대로 검사된다.
     for (const h of git(["rev-list", "--no-merges", `${base}..HEAD`]).split("\n").filter(Boolean)) {

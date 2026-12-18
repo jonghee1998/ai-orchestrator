@@ -1,11 +1,12 @@
 # PM 인수인계 (ai-orchestrator)
 
-_마지막 갱신: 2026-12-13 (KST)_
+_마지막 갱신: 2026-12-18 (KST)_
 
 새 대화를 시작하면 PM(Claude)은 이 파일, 사용자 지침 장부 `docs/pm/rules.md`, 각 프로젝트 저장소의 `docs/PM_HANDOFF.md`를 먼저 읽는다. 사용자가 새 지침(일정·하지 마·방식)을 주면 그 자리에서 장부에 원문으로 한 줄 넣고, 주간 점검은 `docs/pm/weekly-review.md`에 남긴다.
 
 ## 현재 상태
-- 상황판 v2.100.11 (엔진 <!-- gen:engine-version -->2.100.11<!-- /gen:engine-version -->). 최근 반영 내용:
+- 상황판 v2.101.0 (엔진 <!-- gen:engine-version -->2.101.0<!-- /gen:engine-version -->). 최근 반영 내용:
+  - 2.101.0 / 엔진 2.101.0 "데이터 테스트 나누기": 사용자 "데이터를 건들때를 기준으로 나눠야지"(12-18). 퀀트 ci test 잡 실측 — npm test 228~454초(pytest 1844 passed, -n auto 2CPU), pip 35~47초. 새 `scripts/orch/tests-needed.mjs`(PR에서 바뀐 파일이 모두 저장소 `lightTestPaths` 안이고 데이터(내장 DATA_GLOBS + `dataPaths`)가 아니면 full=false, 그 파일을 읽는 파이썬 테스트만 tests=…; 모르면 전체). 저장소 ci.yml은 need 단계(스크립트 없으면 full=true)로 무거운 단계에 if. check-projects U4(목록이 데이터 파일을 덮음·데이터 테스트가 읽는 화면 경로를 ci가 안 돌림 → FAIL, 판단 안 씀 → WARN). 검수 FAIL이면 CI 대기 없이 수정(2.99.0)은 flow.test "2.101.0"으로 끝까지 확인. 퀀트부터 켬, 시험장 #555(전)·다음 계획(후)으로 측정. PR #654 Codex P2 두 개: 이름 바꾸기(data→public)를 새 경로만 봄 → 엔진의 범위 `git diff --name-only` 모두 `--no-renames`(tests-needed·screens-needed·doc-sync·main 보호 경로, tests-needed.test가 전부 검사), 지운 문서를 읽던 테스트를 놓침 → refs에 바뀐 파일(지운 것) 포함. 2차 Codex/Claude P2: 슬래시 없는 파일 이름(`(ROOT / "README.md")`, `open("x.md")`, `DOCS / "HANDOFF.md"`)을 놓침 → BARE 글자를 같은 이름의 모든 추적 파일에 이음(더 많이 돌리는 쪽).
   - 2.100.11 / 엔진 2.100.11 "겹침 재구현 한 번만": 시험장 SC12b(#537, 카나리 2.100.10) — 검수 결과·CI 두 이벤트가 동시에 겹친 스텝 PR을 판단해 `redoConflict`가 두 번(🔀 14:03:15·17, implement 두 개). 이제 `withRunLock` 안에서 다시 읽어 아직 그 PR·시도 번호일 때만 저장(차지)하고, 두 번째 겹침 중단 판단도 그 안에서. flow.test "2.100.11 SC12b"(Promise.all 세 이벤트, 고치기 전 실패 확인).
   - 2.100.10 / 엔진 2.100.10 "검수 요청 한 곳·겹침 재구현": 시험장 SC6(#519 PR #522 직접 Codex 두 번)·SC12(#524 PR #527 사람 커밋으로 겹침 → 405 원문 중단). main `dispatchReviewOnce`(잠금→다시 읽기→자리 저장→보내기, 실패 시 자리·reviewRequestedAt 되돌림, 로그 글은 보낸 뒤 실패 무시)를 직접 Codex·Claude 대체·재시도·최종 재검수가 씀. `redoConflict`를 레인 아닌 run에도(onPass에서 mergeable=false면 한 번 재구현, 그 밖은 `apiErrorText` 쉬운 문장). 재발 방지 flow.test '2.100.10'(S7·SC12·PR #651 검수), core.test '2.98.3'(보내기 한 곳).
   - 2.100.9 / 엔진 2.100.9 "깨진 계획 알리기": 시나리오 SC9(진행 중 계획 JSON 깨짐, 시험장 #510) — 전에는 prepare·publish·evaluatePR·watchOne이 `!run.plan`으로 조용히 return해 알림 없이 영영 멈춤. `core.brokenPlanReason(state, plan, error)` 한 곳 판정 → main `haltBrokenPlan`이 block(kind 'plan', `HUMAN_BLOCK_KINDS`에 추가) + `planFrom` 저장. prepare는 기다리지 않고 prep_error·prep_kind=plan 출력(작업 job은 읽기 전용), publish가 `PREP_KIND`로 중단. 재개: blockKind plan이면 planFrom으로 돌아가 구현·수정은 같은 시도로 다시 맡기고 PR이 있으면 검수, 그 밖은 watchOne. 재발 방지 flow·core test '2.100.9'.
