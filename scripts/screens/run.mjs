@@ -458,7 +458,7 @@ try {
       if (t.name === "agents") {
         const one = await page.getByTestId("weekly-lock-label").evaluate((el) => { const lh = parseFloat(getComputedStyle(el).lineHeight) || 20; return el.getBoundingClientRect().height <= lh * 1.5; }).catch(() => false);
         if (!one) problems.push(`[agents] ${w}px 에서 '주간 잠금' 이름이 한 줄이 아님`);
-        // 2.104.12 재발 방지: 주간 잠금 선택 칸이 얇아 보임(사용자 12-18). 높이 44px 미만이면 실패.
+        // 2.104.14 재발 방지: 주간 잠금 선택 칸이 얇아 보임(사용자 12-18). 높이 44px 미만이면 실패.
         const capH = await page.getByTestId("weekly-lock-cap").evaluate((el) => el.getBoundingClientRect().height).catch(() => 0);
         if (capH && capH < 44) problems.push(`[agents] ${w}px 에서 '주간 잠금' 선택 칸 높이 ${Math.round(capH)}px (44px 이상이어야 함)`);
       }
@@ -958,7 +958,7 @@ try {
       shots.push(path.relative(ROOT, file));
     }
   }
-  // 2.104.12 재발 방지: 크롬 사진은 괜찮았는데 아이폰 사파리에서 주간 잠금 선택 칸이 얇게 나왔음(사파리가 기본 select 모양으로 높이를 무시).
+  // 2.104.14 재발 방지: 크롬 사진은 괜찮았는데 아이폰 사파리에서 주간 잠금 선택 칸이 얇게 나왔음(사파리가 기본 select 모양으로 높이를 무시).
   // 사파리와 같은 엔진(WebKit)으로도 AI 팀 화면을 열어 선택 칸 높이를 재고 사진을 남긴다. CI는 WebKit을 설치하므로 못 띄우면 실패, 로컬은 경고만.
   if (!SWITCH) {
     let wk;

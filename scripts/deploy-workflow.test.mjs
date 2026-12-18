@@ -919,3 +919,16 @@ test("⑧ wait: 응답이 마감(12분) 뒤에 오면 같은 빌드여도 실패
   assert.match(JSON.parse(r.calls.find((c) => c.method === "POST" && c.url === `${API_REPO}/issues`).body).body, /12분이 지나도/);
 });
 
+
+// 2.104.13 재발 방지: 저장소 Website가 개발용 주소(ai-orchestrator-dev, 배포 없음)라 배포마다 실제 주소 확인이 12분 기다리다 실패(#667).
+// 사용자가 알려 준 운영 주소를 deploy·health 두 워크플로가 같은 기본값으로 쓴다(변수가 있으면 변수 우선).
+test("2.104.13 운영 주소 기본값: deploy·health가 같은 주소, 개발용 주소 아님", () => {
+  const want = "${{ vars.ORCH_PROD_URL || 'https://ai-orchestrator-beryl-five.vercel.app' }}";
+  for (const f of [".github/workflows/deploy.yml", ".github/workflows/health.yml"]) {
+    const wf = readFileSync(new URL(`../${f}`, import.meta.url), "utf8");
+    const lines = wf.split("\n").filter((l) => l.includes("ORCH_PROD_URL:"));
+    assert.ok(lines.length >= 1, `${f}: ORCH_PROD_URL 없음`);
+    for (const l of lines) assert.equal(l.trim(), `ORCH_PROD_URL: ${want}`, f);
+    assert.doesNotMatch(wf, /ai-orchestrator-dev\.vercel\.app/);
+  }
+});

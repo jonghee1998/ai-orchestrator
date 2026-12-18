@@ -1,4 +1,4 @@
-// 2.104.12 재발 방지: 크롬 사진은 괜찮은데 아이폰 사파리에서 '주간 잠금' 선택 칸이 얇게 나왔음.
+// 2.104.14 재발 방지: 크롬 사진은 괜찮은데 아이폰 사파리에서 '주간 잠금' 선택 칸이 얇게 나왔음.
 // (1) 선택 칸은 기본 모양을 끄고(appearance-none) 높이를 직접 정한다 (2) 화면 테스트가 WebKit으로도 재고 (3) CI가 WebKit을 설치한다.
 import { test } from "node:test";
 import assert from "node:assert/strict";

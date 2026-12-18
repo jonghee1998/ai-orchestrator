@@ -795,7 +795,7 @@ function WeeklyLockControl({ lock, canEdit, onSaved }: { lock: WeeklyLockView; c
       <div className="flex items-center justify-between gap-3">
         <label htmlFor={id} className="shrink-0 whitespace-nowrap text-sm font-medium" data-testid="weekly-lock-label">주간 잠금</label>
         {canEdit ? (
-          // 2.104.12: 아이폰 사파리는 기본 select 모양을 쓰면 min-height·padding을 무시해 얇은 알약이 됨 → 기본 모양을 끄고(appearance-none) 높이·화살표를 직접 그림.
+          // 2.104.14: 아이폰 사파리는 기본 select 모양을 쓰면 min-height·padding을 무시해 얇은 알약이 됨 → 기본 모양을 끄고(appearance-none) 높이·화살표를 직접 그림.
           <span className="relative inline-flex shrink-0">
             <select id={id} className={`${FIELD.replace("w-full ", "")} h-12 min-w-28 appearance-none pr-9 leading-[3rem]`} value={lock.cap} disabled={busy} onChange={(e) => save(Number(e.target.value))} data-testid="weekly-lock-cap">
               {WEEKLY_CAP_STEPS.map((v) => <option key={v} value={v}>{v}%</option>)}
