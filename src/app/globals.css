@@ -18,6 +18,9 @@ body {
     "Pretendard Variable", Pretendard, -apple-system, sans-serif;
   letter-spacing: -0.01em;
   font-variant-numeric: tabular-nums;
+  /* 2.104.4: 한국어는 띄어쓰기에서만 줄바꿈("대신 구/현" 같은 단어 중간 끊김 금지). 긴 영문·주소는 넘치기 전에만 끊음. */
+  word-break: keep-all;
+  overflow-wrap: break-word;
 }
 
 h1,

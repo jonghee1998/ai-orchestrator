@@ -20,6 +20,29 @@ import { buildFailures, writeFailures } from "./failures.mjs";
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..");
 const OUT = path.resolve(process.env.SCREENS_DIR || path.join(ROOT, ".screens"));
 const WIDTHS = [360, 390, 430];
+// 화면 글자 중 한 단어(띄어쓰기 사이, 2~15글자)가 두 줄에 걸친 것을 찾는다. 긴 주소·파일 목록(break-all)은 제외.
+async function brokenWords(page) {
+  return page.evaluate(() => {
+    const out = new Set();
+    const root = document.querySelector("main") ?? document.body;
+    const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
+    const range = document.createRange();
+    for (let n = walker.nextNode(); n; n = walker.nextNode()) {
+      const el = n.parentElement;
+      if (!el || !el.getClientRects().length) continue;
+      const cs = getComputedStyle(el);
+      if (cs.visibility === "hidden" || cs.wordBreak === "break-all" || cs.whiteSpace.startsWith("pre")) continue;
+      const re = /\S+/g;
+      for (let m = re.exec(n.textContent ?? ""); m; m = re.exec(n.textContent ?? "")) {
+        if (m[0].length < 2 || m[0].length > 15) continue;
+        range.setStart(n, m.index); range.setEnd(n, m.index + m[0].length);
+        const tops = new Set([...range.getClientRects()].filter((r) => r.width > 0 && r.height > 0).map((r) => Math.round(r.top)));
+        if (tops.size > 1) out.add(m[0]);
+      }
+    }
+    return [...out].slice(0, 10);
+  });
+}
 const CURRENT_VERSION = /version: "(\d+\.\d+\.\d+)"/.exec(fs.readFileSync(path.join(ROOT, "src/lib/patchnotes.ts"), "utf8"))?.[1];
 
 const freePort = () => new Promise((ok) => { const s = net.createServer().listen(0, "127.0.0.1", () => { const p = s.address().port; s.close(() => ok(p)); }); });
@@ -188,7 +211,7 @@ try {
     const cards = await sec.getByTestId("orch-switch-card").count();
     if (cards !== 1) problems.push(`[${who}] 스위치 카드가 1개가 아님 (${cards})`);
     const secText = ((await sec.textContent()) ?? "").replace(/\s+/g, " ");
-    for (const want of ["AI ON/OFF", "등록된 모든 프로젝트에 한 번에 적용", "주간 잠금", ...SWITCH_NAMES, ...SWITCH_HINTS]) if (!secText.includes(want)) problems.push(`[${who}] 스위치 영역에 '${want}' 이 없음`);
+    for (const want of ["AI ON/OFF", "등록된 모든 프로젝트에 한 번에 적용", "주간 잠금", ...SWITCH_NAMES, ...SWITCH_HINTS.flatMap((h) => h.split(" / "))]) if (!secText.includes(want)) problems.push(`[${who}] 스위치 영역에 '${want}' 이 없음`);
     for (const gone of ["작업 시간대", "끄면 새로 맡기는 일만 막아요", "지금: ", "넘으면", "풀림:"]) if (secText.includes(gone)) problems.push(`[${who}] 스위치 영역에 없앤 문구 '${gone}' 가 남음`);
     // 2.104.0 주간 잠금: 카드 맨 위(첫 스위치보다 앞), 현상태 한 줄 + 작은 초기화 줄, 사용량 카드에는 없음
     const lock = sec.getByTestId("weekly-lock");
@@ -199,7 +222,7 @@ try {
       const st = ((await lock.getByTestId("weekly-lock-state").textContent()) ?? "").trim();
       if (st !== "현상태: 운영 중") problems.push(`[${who}] 주간 잠금 상태가 '현상태: 운영 중' 이 아님 (${st})`);
       const hint = ((await lock.getByTestId("weekly-lock-hint").textContent()) ?? "").trim();
-      if (!/^% 올리거나 \d{1,2}\/\d{1,2} \d{1,2}시( \d{1,2}분)? 초기화 예정$/.test(hint)) problems.push(`[${who}] 주간 잠금 작은 줄이 '% 올리거나 {M/D H시} 초기화 예정' 이 아님 (${hint})`);
+      if (!/^한도가 찼을 경우: % 올리거나 \d{1,2}\/\d{1,2} \d{1,2}시( \d{1,2}분)? 초기화 예정$/.test(hint)) problems.push(`[${who}] 주간 잠금 안내가 '한도가 찼을 경우: % 올리거나 {M/D H시} 초기화 예정' 이 아님 (${hint})`);
       const capShown = who.startsWith("agents-read") ? ((await lock.getByTestId("weekly-lock-cap-text").textContent()) ?? "").trim() : `${await lock.getByTestId("weekly-lock-cap").inputValue()}%`;
       if (capShown !== "50%") problems.push(`[${who}] 주간 잠금 값이 저장값(기본 50%)과 다름 (${capShown})`);
     }
@@ -209,7 +232,10 @@ try {
     const FABLE = "Claude Fable";
     const fableSw = sec.getByRole("switch", { name: FABLE, exact: true });
     if ((await fableSw.getAttribute("aria-checked").catch(() => null)) !== "false") problems.push(`[${who}] Fable 스위치가 aria-checked=false 가 아님`);
-    if (((await sec.getByTestId("orch-switch-hint-fable").textContent().catch(() => "")) ?? "").trim() !== SWITCH_HINTS[2]) problems.push(`[${who}] Fable 켜짐/꺼짐 줄이 없음`);
+    // 2.104.4: 스위치마다 켜짐 한 줄·꺼짐 한 줄(사용자 12-18). 각 줄이 따로 된 <p> 두 개여야 한다.
+    const hintRows = await sec.locator('[data-testid^="orch-switch-hint-"]').evaluateAll((els) => els.map((e) => [...e.querySelectorAll(":scope > p")].map((p) => (p.textContent ?? "").trim())));
+    if (hintRows.length !== SWITCH_NAMES.length) problems.push(`[${who}] 켜짐/꺼짐 묶음이 ${SWITCH_NAMES.length}개가 아님 (${hintRows.length})`);
+    hintRows.forEach((rows, i) => { if (rows.join(" / ") !== SWITCH_HINTS[i]) problems.push(`[${who}] ${SWITCH_NAMES[i]} 켜짐/꺼짐이 두 줄로 나뉘지 않음 (${JSON.stringify(rows)})`); });
     if ((await sw.nth(2).getAttribute("aria-label").catch(() => null)) !== FABLE) problems.push(`[${who}] Fable 스위치가 Opus 바로 다음(index 2)이 아님`);
     for (const n of SWITCH_NAMES) if ((await sec.getByRole("switch", { name: n, exact: true }).count()) !== 1) problems.push(`[${who}] '${n}' 스위치가 1개가 아님`);
     if ((await sec.locator("h3").filter({ hasText: /orch-screens|orch-second/ }).count()) || (await sec.locator('[aria-label*="orch-"]').count())) problems.push(`[${who}] 저장소별 스위치 카드가 남아 있음`);
@@ -426,6 +452,12 @@ try {
       await page.setViewportSize({ width: w, height: 844 });
       await page.waitForTimeout(150);
       if (await page.evaluate(() => document.documentElement.scrollWidth > document.documentElement.clientWidth)) problems.push(`[${t.name}] ${w}px 에서 가로 넘침`);
+      // 2.104.4 재발 방지: 단어 중간 줄바꿈("주/간/잠/금", "대신 구/현") 금지. 사진을 사람이 보기 전에 기계가 먼저 잡는다.
+      for (const b of await brokenWords(page)) problems.push(`[${t.name}] ${w}px 에서 단어 중간 줄바꿈: '${b}'`);
+      if (t.name === "agents") {
+        const one = await page.getByTestId("weekly-lock-label").evaluate((el) => { const lh = parseFloat(getComputedStyle(el).lineHeight) || 20; return el.getBoundingClientRect().height <= lh * 1.5; }).catch(() => false);
+        if (!one) problems.push(`[agents] ${w}px 에서 '주간 잠금' 이름이 한 줄이 아님`);
+      }
       fs.mkdirSync(OUT, { recursive: true });
       const file = path.join(OUT, `${t.name}-${w}.png`);
       await page.screenshot({ path: file, fullPage: true });
