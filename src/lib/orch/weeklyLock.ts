@@ -88,12 +88,13 @@ export function kstShort(iso: string): string | null {
 /**
  * 2.104.0 AI ON/OFF 카드 맨 위 '주간 잠금' 두 줄(사용자가 정한 문구 12-18).
  *   state: "현상태: 운영 중" | "현상태: 주간 허용 한도 초과로 멈춤"
- *   hint : "% 올리거나 {초기화 시각} 초기화 예정" — 시각은 Claude가 알려 준 이번 주 초기화 시각(매주 바뀜, 고정값 아님).
+ *   hint : "한도가 찼을 경우: % 올리거나 {초기화 시각} 초기화 예정" (2.104.4: 잠김 여부와 상관없이 공지처럼 항상) — 시각은 Claude가 알려 준 이번 주 초기화 시각(매주 바뀜, 고정값 아님).
  */
 export function weeklyLockLines(lock: Pick<WeeklyLockView, "locked" | "reading" | "capUntil">): { state: string; hint: string } {
   const state = `현상태: ${lock.locked ? "주간 허용 한도 초과로 멈춤" : "운영 중"}`;
   const when = kstShort(lock.reading?.resetsAt ?? lock.capUntil ?? "");
-  return { state, hint: when ? `% 올리거나 ${when} 초기화 예정` : "% 올리거나 주간 초기화 때 초기화 예정(시각 확인 중)" };
+  // 2.104.4: 운영 중이든 멈춤이든 공지처럼 항상 보이는 안내(사용자 12-18 "한도가 찼을 경우: 하고 공지처럼 상시로").
+  return { state, hint: when ? `한도가 찼을 경우: % 올리거나 ${when} 초기화 예정` : "한도가 찼을 경우: % 올리거나 주간 초기화 때 초기화 예정(시각 확인 중)" };
 }
 
 /** 주간 잠금 저장(POST claude-cap) 결과를 화면 문구로. 2.104.1: week_unknown은 영문 코드 대신 안내 문장. */
