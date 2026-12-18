@@ -1049,6 +1049,18 @@ export function lintPlan(plan) {
 }
 
 /**
+ * 2.105.0: 판정·감시·동시성·API 페이지 코드는 '모르는 상태'를 표로 한 번에 훑는다. 12-18 '다시 고쳐' 분석(f): 허브 #668(경합, 33.7분)·#670·#686과
+ * 배포 확인 연쇄(계획 4개·126분)의 구멍이 모두 같은 종류 — 예외·키 없음·잘림·시간 초과·설정 없음을 '문제 없음'으로 처리하거나, GitHub API
+ * 한도(커밋 100/250·파일 300·페이지·이름 바꿈)를 놓침. 일반 문장 '빠진 경계 경우'로는 검수 때마다 1~2개씩 나왔다.
+ * 구현(IMPL_SELF_REVIEW)·계획 감사(PLAN_AUDIT_CRITERIA)·다음 계획(plan-next)이 같은 목록을 쓴다. 재발 방지: core.test·plan-review.test·plan-next.test.
+ */
+export const RISKY_CODE_KINDS = "판정·감시·동시성(줄 세우기·잠금·재시도)·외부 API 목록/페이지 읽기";
+export const CASE_TABLE_CASES = ["빈 값", "키 없음", "잘리거나 페이지로 나뉜 목록", "시간 초과", "예외", "설정 없음", "이름 바꾼·지운 파일 경로", "순서 A→B와 B→A"];
+export const FAIL_CLOSED = "'모름'(읽기 실패·키 없음·잘림·시간 초과·예외·설정 없음)은 기본으로 실패·경고 쪽으로 처리하고 성공·'문제 없음'으로 치지 않는다(fail-closed)";
+/** 2.105.0: 판정·감시·동시성·API 페이지 코드를 바꾸는 스텝은 done_when에 경우를 적어야 감사를 통과한다(RISKY_CODE_KINDS 주석 참고). */
+export const PLAN_CASE_TABLE = `- **경우 표(2.105.0)**: ${RISKY_CODE_KINDS} 코드를 바꾸는 스텝은 \`done_when\`에 해당하는 경우(${CASE_TABLE_CASES.join("·")})와 경우마다 테스트를 적어야 한다. 없으면 medium 이상으로 지적해 REVISE 한다. ${FAIL_CLOSED} — '모름'을 성공으로 치는 스텝은 high.`;
+
+/**
  * 2.91.0: 계획 감사 기준을 한 곳에. 감사(plan-review)와 계획 쓰기(plan-next)·고치기(plan-revise)가 같은 기준을 본다.
  * 근거(12-01~12-12, 5개 저장소): 계획 86개 중 82개(95%)가 첫 감사에서 REVISE, 감사 184번·고치기 148번.
  * 지적 554개 중 18%는 자동 검사(lintPlan)로, 43%는 쓰는 쪽 점검으로 막을 수 있었다. 계획 쓰는 AI는 감사 기준을 받지 못했고,
@@ -1064,6 +1076,7 @@ export const PLAN_AUDIT_CRITERIA = [
   "- 구현 Claude가 할 수 없는 일(`.github/`·`scripts/orch/` 수정, push·PR 생성, 허용 안 된 명령)을 스텝에 넣었는지. 허용 명령은 " + IMPL_BASH_ALLOWED_TEXT + "로 시작하는 것뿐이고, 환경변수 앞붙임(`FOO=1 npm …`)·`env`·`bash -c`는 거부된다(→ package.json scripts로). 구현 AI는 웹(WebFetch·WebSearch·외부 사이트)을 못 쓴다 — 공식 페이지·외부 자료를 확인해야 하는 스텝은 high로 지적한다(2.93.3, ai-teaching #296이 이것으로 9시간 멈춤).",
   "- `paths`·`needs`(병렬 실행용): 스텝 2개 이상인데 빠진 스텝이 있으면 low로 적는다(동시 실행이 안 걸림). 있으면: 같은 파일(공용 타입·설정·package.json·문서 목차 등)을 함께 바꾸는 스텝이 `needs`로 이어져 있는지, `paths`가 실제로 바뀔 파일을 다 덮는지 본다. 동시에 진행된 두 스텝이 같은 파일을 바꾸면 뒤 스텝을 다시 하게 된다.",
   "- 모델(`model`)·`auto_merge`·`max_retries` 선택이 위험도에 맞는지.",
+  PLAN_CASE_TABLE,
 ];
 
 /** 구현 AI가 실행할 수 없는 명령(2.91.0, lintPlan의 OFFLIST와 같은 목록에서 만든다 — 글과 검사가 어긋나지 않게). */
@@ -1132,11 +1145,20 @@ export const REVIEW_ALL = "- 문제를 하나 찾았다고 멈추지 않는다. 
 export const REVIEW_SCOPE = "- 스텝 task가 검사 범위를 정했으면(\"범위 밖\"·\"검사 범위\" 목록) 그 범위 밖 모양은 지적하지 않는다. 범위 안의 누락·오탐과 완료 기준만 FAIL 사유다. 범위 밖 모양을 찾았으면 FAIL 없이 summary에 한 줄로만 적는다.";
 
 /**
+ * 2.105.0: 보고 형식·범위 밖 극단값은 참고. 12-18 '다시 고쳐' 분석(e): 허브 #683은 검수자가 diff가 세 파일뿐임을 스스로 확인하고도
+ * 'SUMMARY에 git diff 검토 기록 없음'으로 FAIL(5.1분, 코드 0줄), 시험장 #557은 측정용 함수의 1e308 오버플로로 FAIL(6.1분).
+ * 엔진이 SUMMARY에 `git diff --stat`을 자동으로 붙이고(diffStatNote), 이런 지적은 summary 끝 '참고:'로만 적게 한다. 재발 방지: core.test.
+ */
+export const REVIEW_NOTE_ONLY = "- **참고로만 적을 것(2.105.0)**: ① 보고 형식만의 누락(SUMMARY에 어떤 확인 기록이 빠짐 등)인데 그 내용을 검수자가 직접 확인해 맞았으면 FAIL하지 않는다. ② 스텝 범위 밖이거나 실제로 들어올 수 없는 극단값(예: 측정용 함수에 1e308)은 FAIL하지 않는다. 둘 다 summary 끝에 '참고:'로 한 줄씩 적는다. SUMMARY 끝의 '바뀐 파일 (엔진 자동)' 절은 엔진이 `git diff --stat`으로 붙인 것이다.";
+
+/**
  * 2.92.0: 끝내기 전 검수자 눈으로 한 번. 스텝 PR 첫 검수 FAIL의 큰 몫이 '테스트가 기준을 실제로 검증하지 않음'(14)·'같은 종류 재지적'(14)·
  * SUMMARY 자리표시자(5)였다. 검수 기준(reviewPrompt)과 같은 눈으로 보고, 새 테스트는 핵심 코드를 일부러 틀리게 해 실패하는지 확인한다.
  * 재발 방지: core.test(구현·수정 프롬프트 문구, 검수 기준과 같은 항목).
  */
-export const IMPL_SELF_REVIEW = "- **끝내기 전 스스로 검수(2.92.0)**: 다음 단계에서 다른 AI가 이 기준으로 검수한다 — done_when 하나하나가 코드와 테스트로 실제 확인되는지, 버그·빠진 경계 경우·보안 문제·스텝 범위 밖 변경이 없는지. 끝내기 전에 `git diff`를 처음 보는 검수자처럼 읽고 고친다. 새로 넣은 테스트마다 그 테스트가 지키는 핵심 코드 한 곳을 일부러 틀리게 바꿔 테스트가 실패하는지 한 번 확인하고 되돌린다(실패하지 않으면 테스트를 고친다). SUMMARY '완료 기준 확인'에 무엇을 틀리게 바꿔 어떤 테스트가 실패했는지 한 줄씩 적는다. 2.99.0: 스텝 지시와 저장소 규칙 파일(CLAUDE.md·AGENTS.md)에 적힌 테스트 규칙(테스트 날짜 범위, 실데이터·비밀값 금지, 고정 값 사용 등)도 하나씩 새 테스트와 대조하고, SUMMARY에 '테스트 규칙 대조: 지킴 n/n'으로 적는다(퀀트 #408 Step 1이 2030년대 날짜로 규칙을 어겨 수정 2회).";
+export const IMPL_CASE_TABLE = `- **경우 표(2.105.0)**: 이 스텝이 ${RISKY_CODE_KINDS} 코드를 바꾸면, SUMMARY에 '경우 표'를 적는다 — ${CASE_TABLE_CASES.join("·")} 중 해당하는 경우마다 한 줄(경우 | 기대 동작 | 지키는 테스트 이름). 경우마다 테스트를 하나씩 넣는다. ${FAIL_CLOSED}. 해당 없는 경우는 '해당 없음 — 이유'로 적는다.`;
+
+export const IMPL_SELF_REVIEW = "- **끝내기 전 스스로 검수(2.92.0)**: 다음 단계에서 다른 AI가 이 기준으로 검수한다 — done_when 하나하나가 코드와 테스트로 실제 확인되는지, 버그·빠진 경계 경우·보안 문제·스텝 범위 밖 변경이 없는지. 끝내기 전에 `git diff`를 처음 보는 검수자처럼 읽고 고친다. 새로 넣은 테스트마다 그 테스트가 지키는 핵심 코드 한 곳을 일부러 틀리게 바꿔 테스트가 실패하는지 한 번 확인하고 되돌린다(실패하지 않으면 테스트를 고친다). SUMMARY '완료 기준 확인'에 무엇을 틀리게 바꿔 어떤 테스트가 실패했는지 한 줄씩 적는다. 2.99.0: 스텝 지시와 저장소 규칙 파일(CLAUDE.md·AGENTS.md)에 적힌 테스트 규칙(테스트 날짜 범위, 실데이터·비밀값 금지, 고정 값 사용 등)도 하나씩 새 테스트와 대조하고, SUMMARY에 '테스트 규칙 대조: 지킴 n/n'으로 적는다(퀀트 #408 Step 1이 2030년대 날짜로 규칙을 어겨 수정 2회).\n" + IMPL_CASE_TABLE;
 
 const RULES = (step) => [
   "## 작업 규칙",
@@ -1571,6 +1593,71 @@ export function previousFailFindings(comments, headSha, max = 12) {
   return out;
 }
 
+/**
+ * 2.105.0: 고치기 2번째 FAIL이 '새 반례'면 세 번째로 그냥 고치지 않고 PM 재설계(중단 → pm-unblock)로 보낸다.
+ * 12-18 '다시 고쳐' 분석(f): 허브 #668은 손으로 만든 쓰기 줄 세우기를 고칠 때마다 다른 끼어들기 순서에서 새 반례가 나와 FAIL 3번(33.7분) 뒤에야
+ * ⛔ → PM 지시로 새로 했다. 2번째 FAIL(첫 수정 뒤) 때 이미 '지난 지적은 고쳐짐, 다른 반례'였다 — 그때 갔으면 약 12분 절약.
+ * '새 반례' 판단은 보수적으로 한다(둘 다 맞을 때만):
+ *   ① 검수 summary에 '지난 지적 N개 중 고쳐짐 a·안 고쳐짐 0'이 있다(REVIEW_MEMORY가 검수자에게 쓰게 함) — 이 줄이 없으면 판단하지 않는다(모름 → 그냥 고치기).
+ *   ② 지금 지적마다 지난 지적과 본문 글이 많이 겹치지 않는다(낱말 겹침 비율 < REDESIGN_OVERLAP, 짧은 쪽 기준 — 애매하면 '같음'으로 기울게).
+ * 그 밖에 CI 실패가 같이 있거나, 지적 목록이 없거나(Codex 앱 지적만), 지난 지적을 못 읽었으면 판단하지 않고 지금처럼 고치기로 간다.
+ * 재발 방지: core.test(판단 함수), flow.test(2번째 FAIL이 새 반례면 중단·PM 호출, 같은 지적이면 고치기).
+ */
+export const REDESIGN_AT_RETRY = 1;
+export const REDESIGN_OVERLAP = 0.5;
+export const REDESIGN_PREFIX = "고치기 2번째도 새 반례 — PM 재설계";
+const wordsOf = (t) => new Set(String(t ?? "").toLowerCase().match(/[\p{L}\p{N}_./-]{2,}/gu) ?? []);
+/** 두 글의 낱말 겹침 비율(짧은 쪽 기준, 0~1). 낱말이 없으면 0. */
+export function textOverlap(a, b) {
+  const A = wordsOf(a), B = wordsOf(b);
+  if (!A.size || !B.size) return 0;
+  let hit = 0;
+  for (const w of A) if (B.has(w)) hit++;
+  return hit / Math.min(A.size, B.size);
+}
+/** summary의 '지난 지적 N개 중 고쳐짐 a·안 고쳐짐 b' → {total, fixed, unfixed} 또는 null. */
+export function memoryCounts(summary) {
+  const m = /지난 지적\s*(\d+)\s*개\s*중\s*고쳐짐\s*(\d+)\s*(?:개\s*)?[·,/]\s*안\s*고쳐짐\s*(\d+)/.exec(String(summary ?? ""));
+  return m ? { total: Number(m[1]), fixed: Number(m[2]), unfixed: Number(m[3]) } : null;
+}
+/**
+ * @param retries  지금까지 고친 횟수(state.retries) — REDESIGN_AT_RETRY(1)일 때만 판단(= 2번째 FAIL)
+ * @param review   이번 판정(claudeReviewVerdict 꼴: result, findings, summary)
+ * @param previous previousFailFindings 결과(앞선 커밋 FAIL 지적)
+ * @param ciFailed CI도 실패했는지
+ * @returns {{redesign: boolean, why: string}}
+ */
+export function newCounterexampleFail({ retries, review, previous = [], ciFailed = false } = {}) {
+  const no = (why) => ({ redesign: false, why });
+  if (retries !== REDESIGN_AT_RETRY) return no("2번째 FAIL이 아님");
+  if (review?.result !== "fail") return no("검수 FAIL이 아님");
+  if (ciFailed) return no("CI 실패가 같이 있음");
+  const now = (review.findings ?? []).map((f) => String(f?.body ?? "")).filter((t) => t.trim());
+  if (!now.length) return no("지적 목록 없음");
+  if (!previous?.length) return no("지난 지적을 못 읽음");
+  const mem = memoryCounts(review.summary);
+  if (!mem) return no("검수 summary에 지난 지적 확인 줄이 없음");
+  if (mem.unfixed > 0) return no(`지난 지적 중 안 고쳐짐 ${mem.unfixed}개`);
+  const prev = previous.map((f) => String(f?.body ?? ""));
+  const same = now.find((t) => prev.some((p) => textOverlap(t, p) >= REDESIGN_OVERLAP));
+  if (same) return no("지난 지적과 비슷한 지적이 있음");
+  return { redesign: true, why: `지난 지적 ${mem.total}개는 고쳐졌고 새 지적 ${now.length}개가 모두 다른 반례` };
+}
+
+/**
+ * 2.105.0: 엔진이 SUMMARY 끝에 붙이는 바뀐 파일 목록(`git diff --stat`). 12-18 허브 #683: 'SUMMARY에 git diff 검토 기록 없음'으로 FAIL(코드 0줄 수정).
+ * stat이 비었거나 읽지 못했으면 그렇다고 적는다(빈 절을 '바뀐 것 없음'으로 보이게 하지 않음). 재발 방지: core.test.
+ */
+export const DIFF_STAT_HEAD = "### 바뀐 파일 (엔진 자동, git diff --stat)";
+export function diffStatNote(stat, base) {
+  const lines = String(stat ?? "").split("\n").map((l) => l.trimEnd()).filter(Boolean);
+  const where = base ? ` — 기준 \`${String(base).slice(0, 12)}\`` : "";
+  if (!lines.length) return `${DIFF_STAT_HEAD}${where}\n(읽지 못함 — 검수는 \`git diff\`로 직접 확인)`;
+  const MAX = 40;
+  const body = lines.length > MAX ? [...lines.slice(0, MAX - 1), `… (${lines.length - MAX} 줄 더)`, lines.at(-1)] : lines;
+  return `${DIFF_STAT_HEAD}${where}\n\`\`\`text\n${body.join("\n")}\n\`\`\``;
+}
+
 /** Validate the reviewer's .orch/REVIEW.json. Returns null if malformed (treated as ERROR). */
 export function parseReviewFile(text) {
   let j;
@@ -1687,6 +1774,7 @@ export function reviewPrompt(plan, stepId, baseRef, { reviewer = "claude", previ
     "- 버그, 엣지 케이스 누락, 보안 문제, 스텝 범위 밖 변경을 찾는다. 스타일·취향만으로는 FAIL하지 않는다.",
     REVIEW_ALL,
     REVIEW_SCOPE,
+    REVIEW_NOTE_ONLY,
     "- `.orch/SUMMARY.md`는 커밋되지 않는다. 오케스트레이터가 그 내용을 커밋 메시지와 PR 본문으로 옮기므로 `git log -1 --format=%B`로 확인한다. 파일이 없다는 이유로 FAIL하지 않는다. 브라우저 화면 검사처럼 이 환경에서 못 돌리는 검사는 'CI 결과로 확인'이라고 적혀 있으면 PR의 CI 체크 결과를 기준으로 본다.",
     TOOL_RULE_REVIEW,
     ...reviewResult(reviewer),
@@ -1712,6 +1800,7 @@ export function recheckPrompt(plan, stepIds, baseRef, { finalReview = null } = {
     "- 완료 기준을 실제 코드와 테스트로 하나씩 확인한다. 버그, 엣지 케이스 누락, 보안 문제, 범위 밖 변경을 찾는다. 스타일만으로는 FAIL하지 않는다.",
     REVIEW_ALL,
     REVIEW_SCOPE,
+    REVIEW_NOTE_ONLY,
     "- `.orch/SUMMARY.md`는 커밋되지 않는다. 오케스트레이터가 그 내용을 커밋 메시지와 PR 본문으로 옮기므로 `git log -1 --format=%B`로 확인한다. 파일이 없다는 이유로 FAIL하지 않는다. 브라우저 화면 검사처럼 이 환경에서 못 돌리는 검사는 'CI 결과로 확인'이라고 적혀 있으면 PR의 CI 체크 결과를 기준으로 본다.",
     ...REVIEW_FILE_FIRST,
     "## 결과 (반드시 작성)",

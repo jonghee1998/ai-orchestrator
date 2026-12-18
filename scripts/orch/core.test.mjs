@@ -894,6 +894,82 @@ test("IMPL_SELF_REVIEW (2.92.0): 구현·수정 지시가 검수 기준과 같�
   for (const p of [impl, fix]) assert.ok(p.includes(C.IMPL_SELF_REVIEW));
   // 검수자가 보는 항목(reviewPrompt)이 스스로 검수에도 모두 있다
   for (const k of ["done_when", "버그", "경계", "보안", "범위 밖", "일부러 틀리게", "실패하는지"]) assert.ok(C.IMPL_SELF_REVIEW.includes(k), k);
+  // 2.105.0: 판정·감시·동시성·API 페이지 코드면 SUMMARY에 경우 표 + 경우마다 테스트, '모름'은 실패 쪽(fail-closed)
+  assert.ok(C.IMPL_SELF_REVIEW.includes(C.IMPL_CASE_TABLE));
+  for (const k of ["판정", "감시", "동시성", "페이지", "경우 표", "SUMMARY", "fail-closed", "테스트"]) assert.ok(C.IMPL_CASE_TABLE.includes(k), k);
+  for (const c of C.CASE_TABLE_CASES) assert.ok(C.IMPL_CASE_TABLE.includes(c), c);
+  for (const c of ["빈 값", "키 없음", "시간 초과", "예외", "설정 없음", "A→B", "B→A"]) assert.ok(C.CASE_TABLE_CASES.join("·").includes(c), c);
+  assert.match(C.FAIL_CLOSED, /성공·'문제 없음'으로 치지 않는다/);
+});
+
+test("2.105.0 경우 표: 계획 감사 기준에 들어가 감사·계획 쓰기·고치기가 같이 보고, 없으면 REVISE·'모름=성공'은 high", () => {
+  assert.ok(C.PLAN_AUDIT_CRITERIA.includes(C.PLAN_CASE_TABLE));
+  assert.match(C.PLAN_CASE_TABLE, /done_when/);
+  assert.match(C.PLAN_CASE_TABLE, /REVISE/);
+  assert.match(C.PLAN_CASE_TABLE, /high/);
+  for (const c of C.CASE_TABLE_CASES) assert.ok(C.PLAN_CASE_TABLE.includes(c), c);
+});
+
+test("2.105.0 검수: 직접 확인한 보고 형식 누락·범위 밖 극단값은 참고(FAIL 아님) — 스텝 검수·재검수 모두, 실제 결함 기준은 그대로", () => {
+  const plan = { goal: "g", steps: [{ id: 1, title: "t", task: "x", done_when: ["d"], stop_if: [] }] };
+  for (const reviewer of ["claude", "codex"]) assert.ok(C.reviewPrompt(plan, 1, "origin/main", { reviewer }).includes(C.REVIEW_NOTE_ONLY), reviewer);
+  assert.ok(C.recheckPrompt(plan, [1], "origin/main").includes(C.REVIEW_NOTE_ONLY));
+  assert.match(C.REVIEW_NOTE_ONLY, /직접 확인해 맞았으면 FAIL하지 않는다/);
+  assert.match(C.REVIEW_NOTE_ONLY, /범위 밖/);
+  assert.match(C.REVIEW_NOTE_ONLY, /참고:/);
+  assert.ok(C.REVIEW_NOTE_ONLY.includes("바뀐 파일 (엔진 자동)") && C.DIFF_STAT_HEAD.includes("바뀐 파일 (엔진 자동"), "검수 문구가 엔진이 붙이는 절 이름과 같다");
+  const p = C.reviewPrompt(plan, 1, "origin/main");
+  assert.match(p, /버그, 엣지 케이스 누락, 보안 문제/);   // 실제 결함은 여전히 FAIL 사유
+});
+
+test("2.105.0 diffStatNote: SUMMARY 끝에 붙는 git diff --stat 절(기준 커밋, 못 읽으면 그렇다고, 길면 줄임)", () => {
+  const stat = " src/a.mjs | 4 +++-\n test/a.test.mjs | 10 ++++++++++\n 2 files changed, 13 insertions(+), 1 deletion(-)\n";
+  const n = C.diffStatNote(stat, "abcdef0123456789");
+  assert.ok(n.startsWith(C.DIFF_STAT_HEAD));
+  assert.match(n, /기준 `abcdef012345`/);
+  assert.match(n, /src\/a\.mjs \| 4/);
+  assert.match(n, /2 files changed/);
+  assert.match(C.diffStatNote("", "abc"), /읽지 못함/);   // 빈 stat을 '바뀐 것 없음'처럼 보이게 하지 않음
+  assert.match(C.diffStatNote(null), /읽지 못함/);
+  const many = Array.from({ length: 60 }, (_, i) => ` f${i}.mjs | 1 +`).concat([" 60 files changed, 60 insertions(+)"]).join("\n");
+  const cut = C.diffStatNote(many, "b");
+  assert.match(cut, /줄 더/);
+  assert.match(cut, /60 files changed/);   // 합계 줄은 남긴다
+  assert.ok(cut.split("\n").length < 50);
+});
+
+test("2.105.0 newCounterexampleFail: 2번째 FAIL이 '지난 지적은 고쳐짐 + 새 반례'일 때만 PM 재설계, 애매하면 그냥 고치기", () => {
+  const prev = [{ sha: "a1", path: "src/q.mjs", line: 3, body: "대기 쓰기를 연속 취소하면 상태가 옛 값으로 복원된다" }];
+  const fresh = { result: "fail", summary: "지난 지적 1개 중 고쳐짐 1·안 고쳐짐 0. 새 문제: 끼어들기 순서", findings: [{ path: "src/q.mjs", line: 9, body: "GET 쓰기가 줄 선 뒤 POST가 끝나면 더 새 엔진 메모를 덮어쓴다(B→A 순서)" }] };
+  const yes = C.newCounterexampleFail({ retries: 1, review: fresh, previous: prev });
+  assert.equal(yes.redesign, true, yes.why);
+  assert.match(yes.why, /새 지적 1개/);
+  // 같은 지적이 다시 나옴(안 고쳐짐) → 고치기
+  assert.equal(C.newCounterexampleFail({ retries: 1, review: { ...fresh, summary: "지난 지적 1개 중 고쳐짐 0·안 고쳐짐 1" }, previous: prev }).redesign, false);
+  // 검수자가 고쳐졌다고 했어도 지적 글이 지난 것과 비슷하면 → 고치기(보수적)
+  const similar = { ...fresh, findings: [{ path: "src/q.mjs", body: "대기 쓰기를 연속 취소하면 상태가 옛 값으로 복원된다 (다른 줄)" }] };
+  assert.equal(C.newCounterexampleFail({ retries: 1, review: similar, previous: prev }).redesign, false);
+  // 지적 여럿 중 하나만 비슷해도 → 고치기
+  assert.equal(C.newCounterexampleFail({ retries: 1, review: { ...fresh, findings: [...fresh.findings, ...similar.findings] }, previous: prev }).redesign, false);
+  // 지난 지적 확인 줄이 없으면 모름 → 고치기
+  assert.equal(C.newCounterexampleFail({ retries: 1, review: { ...fresh, summary: "새 반례" }, previous: prev }).redesign, false);
+  // 첫 FAIL·3번째 FAIL, CI 실패 동반, 지적 목록 없음, 지난 지적 못 읽음, PASS → 고치기
+  for (const r of [0, 2, 3]) assert.equal(C.newCounterexampleFail({ retries: r, review: fresh, previous: prev }).redesign, false, `retries ${r}`);
+  assert.equal(C.newCounterexampleFail({ retries: 1, review: fresh, previous: prev, ciFailed: true }).redesign, false);
+  assert.equal(C.newCounterexampleFail({ retries: 1, review: { ...fresh, findings: [] }, previous: prev }).redesign, false);
+  assert.equal(C.newCounterexampleFail({ retries: 1, review: fresh, previous: [] }).redesign, false);
+  assert.equal(C.newCounterexampleFail({ retries: 1, review: { ...fresh, result: "pass" }, previous: prev }).redesign, false);
+  assert.equal(C.newCounterexampleFail({}).redesign, false);
+});
+
+test("2.105.0 memoryCounts·textOverlap: 검수 summary의 지난 지적 줄 읽기, 낱말 겹침(짧은 쪽 기준)", () => {
+  assert.deepEqual(C.memoryCounts("지난 지적 3개 중 고쳐짐 2·안 고쳐짐 1"), { total: 3, fixed: 2, unfixed: 1 });
+  assert.deepEqual(C.memoryCounts("요약 … 지난 지적 2개 중 고쳐짐 2개, 안 고쳐짐 0 …"), { total: 2, fixed: 2, unfixed: 0 });
+  assert.equal(C.memoryCounts("지난 지적 확인 못 함"), null);
+  assert.equal(C.memoryCounts(undefined), null);
+  assert.equal(C.textOverlap("a b", ""), 0);
+  assert.equal(C.textOverlap("빈 입력에서 틀림", "빈 입력에서 틀림 여전히"), 1);
+  assert.ok(C.textOverlap("메모를 덮어쓴다 순서", "취소하면 복원된다") < C.REDESIGN_OVERLAP);
 });
 
 test("2.93.0: final-review fix prompt is run-wide (no 'Step N only'), lists every step and the findings; the re-check names the fixed findings", () => {
