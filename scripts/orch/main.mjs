@@ -14,7 +14,7 @@ import { client } from "./github.mjs";
 import { createLock } from "./lock.mjs";
 import { toolRulesReport } from "./tool-rules.mjs";
 import { checkWorktree as checkLineJoins, describe as describeJoin } from "./diff-shape.mjs";
-import { runCheck as checkCasesNow, summaryNote as casesNote } from "./case-check.mjs";
+import { runCheck as checkCasesNow, summaryNote as casesNote, fitSummary } from "./case-check.mjs";
 import { noteClaudeAuth } from "./claude-auth.mjs";
 import { readInstalledTools, readImpactMap, toolGuide, hasPlaywright, screenStep } from "./tool-guide.mjs";
 import * as R from "./reconcile.mjs";
@@ -2101,7 +2101,9 @@ async function commitAndPush() {
   }
 
   const wroteSummary = Boolean(summary);   // diff --stat은 AI가 SUMMARY를 썼을 때만(엔진 글만으로는 안 붙임)
-  if (caseNote) summary = summary ? `${summary}\n\n${caseNote}` : caseNote;
+  // 2.107.0: 엔진이 붙이는 글(경우 표 검사·diff --stat)은 6000자 자르기에 잘리지 않게 AI 글 쪽을 줄여 자리를 남긴다(#696 Codex P2).
+  const aiBody = summary;
+  summary = fitSummary(aiBody, [caseNote]);
 
   if (blocked) {
     setOutput("summary", summary.slice(0, 6000));
@@ -2128,7 +2130,7 @@ async function commitAndPush() {
   if (wroteSummary && !merging && startSha) {
     const base = gitOk("merge-base", `origin/${C.runBranch(n)}`, "HEAD") || startSha;
     const note = C.diffStatNote(gitOk("diff", "--cached", "--stat=100", "--no-renames", base), base);
-    summary = `${summary.slice(0, Math.max(0, 6000 - note.length - 2))}\n\n${note}`;   // 아래 6000자 자르기에 stat이 잘리지 않게
+    summary = fitSummary(aiBody, [caseNote, note]);   // 아래 6000자 자르기에 stat·경우 표 검사가 잘리지 않게
   }
   setOutput("summary", summary.slice(0, 6000));
   const staged = git("diff", "--cached", "--name-only");

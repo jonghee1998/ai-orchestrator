@@ -37,6 +37,7 @@ const TEST_FILE = /(^|\/)(tests?|__tests__|e2e)\/.*\.(m?[jt]sx?|cjs|py)$|\.(test
 export const isTestPath = (f) => TEST_FILE.test(String(f ?? ""));
 
 const NA = /^(해당\s*없음|없음|n\/?a|-|—)(?=$|[\s—\-:,(])/i;
+const NA_EXPECT = /^(해당\s*없음|n\/a)(?=$|[\s—\-:,(])/i;
 const cells = (line) => line.trim().replace(/^\|/, "").replace(/\|\s*$/, "").split("|").map((c) => c.trim());
 
 /**
@@ -59,9 +60,20 @@ export function parseCases(text) {
     if (c.length < 3 || !c[0]) continue;
     const [kase, expect, ...rest] = c;
     const test = rest.join(" | ").trim();
-    out.push({ case: kase, expect, test, na: NA.test(test) || NA.test(expect) });
+    // 해당 없음은 테스트 칸으로 본다. 기대 칸의 '없음'은 '결과 없음'이라는 진짜 기대일 수 있다(#696 Codex P2) — 기대 칸은 '해당 없음'·n/a만 해당 없음.
+    out.push({ case: kase, expect, test, na: NA.test(test) || NA_EXPECT.test(expect) });
   }
   return out;
+}
+
+/** SUMMARY를 max자에 맞추되 엔진이 붙인 꼬리 글(tails)은 통째로 남기고 앞쪽 AI 글만 줄인다(#696 Codex P2). */
+export function fitSummary(body, tails, max = 6000) {
+  const t = (tails ?? []).filter(Boolean).join("\n\n");
+  const b = String(body ?? "");
+  if (!t) return b.slice(0, max);
+  if (!b) return t.slice(0, max);
+  const room = Math.max(0, max - t.length - 2);
+  return `${b.slice(0, room)}\n\n${t}`.slice(0, max);
 }
 
 /** 테스트 칸에서 찾을 이름 후보: `…` 안 글자들, 없으면 따옴표 안, 없으면 칸 전체. 4글자 미만은 버린다. */

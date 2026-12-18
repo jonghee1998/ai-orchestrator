@@ -131,3 +131,23 @@ test("CLI: 문서만 바꾸면 retry=false", () => {
   fs.writeFileSync(path.join(d, "README.md"), "x\n");
   assert.match(run(d, sha), /retry<<\S+\nfalse\n/);
 });
+
+test("#696 Codex P2: SUMMARY가 6000자에 가까워도 경우 표 검사·stat 꼬리 글은 통째로 남는다", () => {
+  const ai = "가".repeat(6000);
+  const note = "### 경우 표 검사 (엔진 자동, 2.107.0): ⚠️ 모자람 — 경우 표 파일 없음";
+  const stat = "### 바뀐 파일\n a.mjs | 3 ++-";
+  const out = CC.fitSummary(ai, [note, stat]);
+  assert.ok(out.length <= 6000);
+  assert.ok(out.endsWith(`${note}\n\n${stat}`));
+  assert.equal(CC.fitSummary("", [note]), note);
+  assert.equal(CC.fitSummary("짧음", []), "짧음");
+});
+
+test("#696 Codex P2: 기대 칸 '없음'(결과 없음)은 진짜 경우, 테스트 칸 '해당 없음'만 해당 없음", () => {
+  const rows = CC.parseCases("| 경우 | 기대 | 테스트 |\n|---|---|---|\n| [없음] 목록 비어 있음 | 없음 | `빈 목록이면 아무것도 안 돌려준다` |\n| [잘림] 긴 글 | 해당 없음 — 글 안 다룸 | 해당 없음 |");
+  assert.equal(rows[0].na, false);
+  assert.equal(rows[1].na, true);
+  const r = CC.checkCases({ rows: rows.slice(0, 1), changed: ["src/a.mjs"], addedTests: "test(\"빈 목록이면 아무것도 안 돌려준다\")", mode: "fix" });
+  assert.equal(r.ok, true, r.problems.join("; "));
+  assert.equal(r.real, 1);
+});
