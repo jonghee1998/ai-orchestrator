@@ -1,0 +1,198 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import fs from "node:fs";
+import { decidePmMerge, HUMAN_ONLY_RE, RECUR_REASON, CONFLICT_REASON, conflictMark, needsNote, pmReviewPrompt, CI_PASSED_LINE, shouldDisableAutoMerge, disableAutoMerge } from "./pm-merge.mjs";
+import * as C from "./core.mjs";
+import { CODEX_BOT } from "./core.mjs";
+
+const SHA = "b".repeat(40);
+const pr = (o = {}) => ({ number: 5, state: "open", merged: false, draft: false, user: { login: "o" }, head: { sha: SHA, repo: { full_name: "o/r" } }, base: { ref: "main", repo: { full_name: "o/r" } }, mergeable: true, body: "## 재발 방지\n- 테스트", ...o });
+const ok = [{ name: "test", status: "completed", conclusion: "success" }, { name: "screens", status: "completed", conclusion: "success" }];
+const codex = (sha, unresolved, status = "completed") => [{ user: CODEX_BOT, created_at: "2026-12-05T00:00:00Z", body: `<!-- codex-review-state:v1 {"code_review":{"commit_sha":"${sha}","has_any_findings":${unresolved},"has_unresolved_findings":${unresolved},"status":"${status}"}} -->` }];
+const base = (o = {}) => ({ pr: pr(), owner: "o", labels: ["orch:pm"], files: ["docs/a.md"], checks: ok, comments: codex(SHA, false), ...o });
+
+test("merges a labelled owner PR once CI passes and Codex has no findings on the head", () => {
+  assert.deepEqual(decidePmMerge(base()), { action: "merge", reason: "CI 통과 + Codex 지적 없음" });
+});
+
+test("waits for CI, Codex, findings, conflicts; Codex OFF needs CI only", () => {
+  assert.equal(decidePmMerge(base({ checks: [{ name: "test", status: "in_progress", conclusion: null }] })).reason, "CI 대기");
+  assert.match(decidePmMerge(base({ checks: [{ name: "test", status: "completed", conclusion: "failure" }] })).reason, /CI 실패: test/);
+  assert.equal(decidePmMerge(base({ comments: codex(SHA, true) })).action, "review", "Codex 지적 → Claude 재판정 요청");
+  assert.equal(decidePmMerge(base({ comments: codex(SHA, true), opusOn: false })).reason, "Codex 지적 미해결, Opus OFF");
+  assert.equal(decidePmMerge(base({ comments: codex("c".repeat(40), false) })).action, "ask-codex");   // review of an older head does not count
+  assert.equal(decidePmMerge(base({ comments: codex(SHA, false, "running") })).action, "wait");
+  assert.equal(decidePmMerge(base({ pr: pr({ mergeable: false }) })).action, "wait");
+  assert.equal(decidePmMerge(base({ comments: [], codexOn: false })).action, "review");   // Codex OFF → Claude 대체 검수
+  assert.equal(decidePmMerge(base({ checks: [] })).reason, "CI 기록 없음");
+});
+
+test("never merges: no label, not owner, fork, draft, not main, forged Codex comment", () => {
+  assert.equal(decidePmMerge(base({ labels: [] })).action, "skip");
+  assert.equal(decidePmMerge(base({ pr: pr({ user: { login: "x" } }) })).action, "skip");
+  assert.equal(decidePmMerge(base({ pr: pr({ head: { sha: SHA, repo: { full_name: "x/r" } } }) })).action, "skip");
+  assert.equal(decidePmMerge(base({ pr: pr({ draft: true }) })).action, "skip");
+  assert.equal(decidePmMerge(base({ pr: pr({ base: { ref: "dev", repo: { full_name: "o/r" } } }) })).action, "skip");
+  const forged = codex(SHA, false).map((c) => ({ ...c, user: { login: "someone", id: 1, type: "User" } }));
+  assert.notEqual(decidePmMerge(base({ comments: forged })).action, "merge");
+});
+
+test("human-only changes (production DB migrations, order/trading code) are skipped with a reason", () => {
+  for (const f of ["db/migrations/0003_x.sql", "supabase/migrations/2026_x.sql", "quant/kis_client.py", "quant/order/send.py", "lib/orders.ts"]) assert.ok(HUMAN_ONLY_RE.test(f), f);
+  for (const f of ["docs/ORCH_MANUAL.md", "scripts/orch/main.mjs", "quant/lab/ranker.py", "app/page.tsx"]) assert.ok(!HUMAN_ONLY_RE.test(f), f);
+  const d = decidePmMerge(base({ files: ["docs/a.md", "quant/kis_client.py"] }));
+  assert.equal(d.action, "skip");
+  assert.match(d.reason, /사람 반영 대상/);
+});
+
+const ACT = { login: "github-actions[bot]", id: 41898282, type: "Bot" };
+const limit = [{ user: CODEX_BOT, created_at: "2026-12-05T01:00:00Z", body: "You have reached your Codex usage limits for code reviews." }];
+const claude = (sha, verdict) => ({ user: ACT, created_at: "2026-12-05T02:00:00Z", body: C.claudeReviewComment({ sha, verdict, summary: "s", findings: verdict === "FAIL" ? [{ path: "a", line: 1, body: "b" }] : [], runUrl: "u" }) });
+test("Codex unavailable (limit/OFF): ask Claude (Opus) once per commit, merge on its PASS", () => {
+  assert.equal(decidePmMerge(base({ comments: limit })).action, "review");
+  const asked = [...limit, { user: { login: "o", id: 9, type: "User" }, created_at: "2026-12-05T01:30:00Z", body: `<!-- orch-pm-review-req:v1 ${SHA} -->` }];
+  const askedAt = Date.parse("2026-12-05T01:30:00Z");
+  assert.equal(decidePmMerge(base({ comments: asked, nowMs: askedAt + 10 * 60_000 })).reason, "Claude 검수 진행 중");
+  assert.equal(decidePmMerge(base({ comments: asked, nowMs: askedAt + 91 * 60_000 })).action, "review");   // 판정 없이 90분 → 다시 요청
+  assert.equal(decidePmMerge(base({ comments: [...asked, claude(SHA, "PASS")] })).action, "merge");
+  assert.equal(decidePmMerge(base({ comments: [...asked, claude(SHA, "FAIL")] })).reason, "Claude 대체 검수 지적 미해결");
+  assert.equal(decidePmMerge(base({ comments: [...asked, claude("c".repeat(40), "PASS")], nowMs: askedAt })).action, "wait");   // 다른 커밋의 PASS는 무효
+  const forged = { ...claude(SHA, "PASS"), user: { login: "someone", id: 2, type: "User" } };
+  assert.equal(decidePmMerge(base({ comments: [...asked, forged], nowMs: askedAt })).action, "wait");
+  assert.match(decidePmMerge(base({ comments: limit, opusOn: false })).reason, /Opus OFF/);
+});
+
+test("Codex findings: Claude (Opus) re-judges them — merge only on a PASS made after the findings", () => {
+  const AT = Date.parse("2026-12-05T00:00:00Z");   // Codex 지적 시각
+  const cj = (verdict, at) => ({ ...claude(SHA, verdict), created_at: at });
+  const req = (at) => ({ user: { login: "o", id: 9, type: "User" }, created_at: at, body: `<!-- orch-pm-review-req:v1 ${SHA} -->` });
+  const fail = codex(SHA, true);
+  assert.equal(decidePmMerge(base({ comments: [...fail, cj("PASS", "2026-12-05T00:10:00Z")] })).action, "merge");
+  assert.match(decidePmMerge(base({ comments: [...fail, cj("PASS", "2026-12-05T00:10:00Z")] })).reason, /오탐/);
+  assert.match(decidePmMerge(base({ comments: [...fail, cj("FAIL", "2026-12-05T00:10:00Z")] })).reason, /Codex 지적 유효/);
+  // 지적보다 먼저 나온 PASS(대체 검수 등)는 재판정이 아니다 → 새로 요청
+  assert.equal(decidePmMerge(base({ comments: [cj("PASS", "2026-12-04T23:00:00Z"), ...fail] })).action, "review");
+  // 요청 후 진행 중 / 90분 무판정이면 다시 / 지적 이전 요청은 무시
+  assert.equal(decidePmMerge(base({ comments: [...fail, req("2026-12-05T00:05:00Z")], nowMs: AT + 20 * 60_000 })).reason, "Claude 검수 진행 중");
+  assert.equal(decidePmMerge(base({ comments: [...fail, req("2026-12-05T00:05:00Z")], nowMs: AT + 100 * 60_000 })).action, "review");
+  assert.equal(decidePmMerge(base({ comments: [req("2026-12-04T23:00:00Z"), ...fail], nowMs: AT + 5 * 60_000 })).action, "review");
+  // 사람 반영 대상은 재판정과 무관하게 건너뜀
+  assert.equal(decidePmMerge(base({ files: ["db/migrations/001.sql"], comments: [...fail, cj("PASS", "2026-12-05T00:10:00Z")] })).action, "skip");
+});
+
+test("no Codex review on the head (new commit): ask '@codex review' once, then Claude fallback after 30 minutes", () => {
+  const T = Date.parse("2026-12-05T03:00:00Z");
+  const ask = { user: { login: "o", id: 9, type: "User" }, created_at: "2026-12-05T03:00:00Z", body: `@codex review\n\n<!-- orch-pm-codex-req:v1 ${SHA} -->` };
+  const old = codex("a".repeat(40), false);   // 이전 커밋 검수만 있음
+  assert.equal(decidePmMerge(base({ comments: old, nowMs: T })).action, "ask-codex");
+  assert.equal(decidePmMerge(base({ comments: [...old, ask], nowMs: T + 10 * 60_000 })).reason, "Codex 검수 대기");
+  const late = decidePmMerge(base({ comments: [...old, ask], nowMs: T + 31 * 60_000 }));
+  assert.equal(late.action, "review");
+  assert.match(late.reason, /no_response/);
+  assert.equal(decidePmMerge(base({ comments: [...old, ask, { ...codex(SHA, false)[0], created_at: "2026-12-05T03:20:00Z" }], nowMs: T + 31 * 60_000 })).action, "merge");
+});
+
+test("Codex 한도 메모(2.36.0): 메모가 유효하면 @codex를 부르지도 30분 기다리지도 않고 바로 Claude 대체 검수", () => {
+  const T = Date.parse("2026-12-12T00:00:00Z");
+  const until = "2026-12-12T03:00:00Z";
+  const d = decidePmMerge(base({ comments: [], codexLimitedUntil: until, nowMs: T }));
+  assert.equal(d.action, "review");
+  assert.match(d.reason, /usage_limit/);
+  // 메모가 지나면 다시 Codex부터
+  assert.equal(decidePmMerge(base({ comments: [], codexLimitedUntil: until, nowMs: Date.parse(until) + 1 })).action, "ask-codex");
+  // Codex가 이미 이 커밋에 답했으면 그 판정을 그대로 쓴다(메모는 빈자리만 채움)
+  assert.equal(decidePmMerge(base({ codexLimitedUntil: until, nowMs: T })).action, "merge");
+  // 메모 없으면 기존대로
+  assert.equal(decidePmMerge(base({ comments: [], nowMs: T })).action, "ask-codex");
+});
+
+test("2.42.0: 본문에 '재발 방지'가 없으면 반영하지 않고 기다린다 (지침 R7)", () => {
+  const ok = { pr: pr(), owner: "o", labels: ["orch:pm"], files: ["a.mjs"], checks: [{ name: "test", status: "completed", conclusion: "success" }], comments: codex(SHA, false) };
+  assert.equal(decidePmMerge(ok).action, "merge");
+  for (const body of ["", null, "테스트를 넣었어요"]) {
+    const d = decidePmMerge({ ...ok, pr: pr({ body }) });
+    assert.deepEqual(d, { action: "wait", reason: RECUR_REASON }, String(body));
+  }
+  assert.equal(decidePmMerge({ ...ok, pr: pr({ body: "재발방지: 변이 검사" }) }).action, "merge", "띄어쓰기 없이 써도 됨");
+  // 사람 반영 대상은 여전히 먼저 skip(본문과 상관없이)
+  assert.equal(decidePmMerge({ ...ok, pr: pr({ body: "" }), files: ["db/migrations/001.sql"] }).action, "skip");
+});
+
+test("2.42.0: main과 충돌하면 기다리고, 커밋마다 한 번만 알린다", () => {
+  const d = decidePmMerge({ pr: pr({ mergeable: false }), owner: "o", labels: ["orch:pm"], files: ["a.mjs"], checks: [], comments: [] });
+  assert.deepEqual(d, { action: "wait", reason: CONFLICT_REASON });
+  const sha2 = "d".repeat(40);
+  const noted = [{ body: `${conflictMark(SHA)}\n알림` }];
+  assert.equal(needsNote([], conflictMark(SHA)), true);
+  assert.equal(needsNote(noted, conflictMark(SHA)), false, "같은 커밋은 한 번만");
+  assert.equal(needsNote(noted, conflictMark(sha2)), true, "새 커밋이 또 충돌하면 다시 알림");
+  assert.equal(needsNote([{ body: null }], conflictMark(SHA)), true);
+});
+
+test("2.53.0: 대체 검수는 CI 통과 뒤에만 열리니, 프롬프트가 전체 테스트·타입 검사를 다시 돌리라고 하지 않는다", () => {
+  // CI가 대기·실패면 검수 요청 자체가 없음(전제)
+  assert.notEqual(decidePmMerge(base({ checks: [{ name: "test", status: "in_progress" }], comments: [], codexOn: false })).action, "review");
+  assert.notEqual(decidePmMerge(base({ checks: [{ name: "test", status: "completed", conclusion: "failure" }], comments: [], codexOn: false })).action, "review");
+  assert.equal(decidePmMerge(base({ comments: [], codexOn: false })).action, "review");
+  const p = pmReviewPrompt({ number: 5, title: "t", body: "b" });
+  assert.ok(p.includes(CI_PASSED_LINE));
+  assert.doesNotMatch(p, /`npm test`|npm run typecheck/, "no full re-run (reviewer's allowedTools has no npm run, so it was denied)");
+  assert.match(p, /node --test 파일/);
+  const y = fs.readFileSync(new URL("../../.github/workflows/engine-pm-merge.yml", import.meta.url), "utf8");
+  const tools = y.match(/--allowedTools "([^"]+)"/)[1];
+  assert.doesNotMatch(tools, /Bash\(npm/, "PM 검수자는 npm을 돌리지 않음(CI가 이미 통과) — 2.53.0에서 뺀 권한");
+  assert.match(tools, /Bash\(node:\*\)/);
+});
+
+test("2.93.0: Claude FAIL on an earlier head → a Codex pass on the new head is not enough; Claude must PASS the new head too", () => {
+  const OLD = "c".repeat(40);
+  const earlier = { ...claude(OLD, "FAIL"), created_at: "2026-12-05T00:30:00Z" };
+  const d = decidePmMerge(base({ comments: [earlier, ...codex(SHA, false)] }));
+  assert.equal(d.action, "review", "Codex PASS alone no longer merges after a Claude FAIL");
+  assert.match(d.reason, /앞 커밋 Claude FAIL/);
+  assert.equal(decidePmMerge(base({ comments: [earlier, ...codex(SHA, false)], opusOn: false })).action, "wait");
+  const asked = { user: { login: "o", id: 9, type: "User" }, created_at: "2026-12-05T01:30:00Z", body: `<!-- orch-pm-review-req:v1 ${SHA} -->` };
+  assert.equal(decidePmMerge(base({ comments: [earlier, ...codex(SHA, false), asked], nowMs: Date.parse("2026-12-05T01:40:00Z") })).reason, "Claude 검수 진행 중");
+  assert.equal(decidePmMerge(base({ comments: [earlier, ...codex(SHA, false), claude(SHA, "PASS")] })).action, "merge", "Claude PASS on the new head → merge");
+  assert.equal(decidePmMerge(base({ comments: [earlier, ...codex(SHA, false), claude(SHA, "FAIL")] })).action, "wait");
+  // The latest Claude verdict on earlier heads counts: a later PASS on an earlier head clears an older FAIL.
+  const OLDER = "d".repeat(40);
+  const older = { ...claude(OLDER, "FAIL"), created_at: "2026-12-05T00:10:00Z" };
+  const passLater = { ...claude(OLD, "PASS"), created_at: "2026-12-05T00:40:00Z" };
+  assert.equal(decidePmMerge(base({ comments: [older, passLater, ...codex(SHA, false)] })).action, "merge");
+  // A forged FAIL (not from Actions) changes nothing.
+  assert.equal(decidePmMerge(base({ comments: [{ ...earlier, user: { login: "x", id: 3, type: "User" } }, ...codex(SHA, false)] })).action, "merge");
+});
+
+test("2.93.0: the Claude re-check prompt carries the earlier FAIL findings (it checks its own finding)", () => {
+  const p = pmReviewPrompt({ number: 5, title: "t", body: "b" }, [], [{ sha: "ccccccc", path: "src/a.mjs", line: 3, body: "경계값 누락" }]);
+  assert.match(p, /지난 검수 지적/);
+  assert.match(p, /src\/a\.mjs:3.*경계값 누락/);
+  assert.match(p, new RegExp(C.REVIEW_MEMORY.slice(0, 20).replace(/[.*+?^${}()|[\]\\]/g, "\\$&")));
+  assert.doesNotMatch(pmReviewPrompt({ number: 5, title: "t", body: "b" }), /지난 검수 지적/);
+});
+
+test("2.93.0: GitHub auto-merge on a PM PR whose review has not passed is turned off (PM PRs #574·#569 merged before any review)", async () => {
+  const on = pr({ auto_merge: { merge_method: "squash" }, node_id: "PR_x" });
+  assert.equal(shouldDisableAutoMerge(on, ["orch:pm"], { action: "ask-codex" }), true);
+  assert.equal(shouldDisableAutoMerge(on, ["orch:pm"], { action: "wait" }), true);
+  assert.equal(shouldDisableAutoMerge(on, ["orch:pm"], { action: "review" }), true);
+  assert.equal(shouldDisableAutoMerge(on, ["orch:pm"], { action: "merge" }), false, "review passed: the engine merges it now");
+  assert.equal(shouldDisableAutoMerge(pr({ auto_merge: null }), ["orch:pm"], { action: "wait" }), false);
+  assert.equal(shouldDisableAutoMerge(on, [], { action: "skip" }), false, "only orch:pm PRs");
+  const calls = [], logs = [];
+  const rw = { graphql: async (q, v) => { calls.push(["gql", q, v]); return {}; }, post: async (p, b) => { calls.push(["post", p, b.body]); return {}; } };
+  await disableAutoMerge(rw, on, [], (l) => logs.push(l));
+  assert.match(calls[0][1], /disablePullRequestAutoMerge/);
+  assert.deepEqual(calls[0][2], { id: "PR_x" });
+  assert.equal(calls[1][1], "/issues/5/comments");
+  assert.match(calls[1][2], /자동 병합/);
+  assert.match(logs.join("\n"), /auto-merge/);
+  // A second patrol (auto-merge somehow back on) turns it off again but does not comment twice.
+  const before = calls.length;
+  await disableAutoMerge(rw, on, [{ body: calls[1][2] }], () => {});
+  assert.equal(calls.length, before + 1);
+  // Failure is logged, never thrown.
+  await disableAutoMerge({ graphql: async () => { throw new Error("denied"); }, post: async () => {} }, on, [], (l) => logs.push(l));
+  assert.match(logs.at(-1), /failed/);
+});
