@@ -2,9 +2,10 @@
 // 계기: 태그 prod-deployed가 없을 때도 요약이 '마지막 배포 이후 업데이트 10개'라고 거짓으로 적었다.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { readFileSync, mkdtempSync, writeFileSync, mkdirSync, copyFileSync } from "node:fs";
-import { changedPaths, parseNameOnlyZ, buildFromHtml, screenFiles, screenCommits, driftMinutes, driftAge, SCREEN_PATH_RE, COMPARE_FILES_CAP, COMMIT_FILE_PAGES_CAP, COMMIT_FILES_API_CAP, DRIFT_BUDGET_MS, REQUEST_TIMEOUT_MS, nextLink, isGithubApiUrl, ghPage, collectCommitFiles } from "./deploy-verify.mjs";
-import { execFileSync } from "node:child_process";
+import { readFileSync, mkdtempSync, writeFileSync, mkdirSync, copyFileSync, chmodSync, existsSync } from "node:fs";
+import { screenChangedResult, changedPaths, parseNameOnlyZ, buildFromHtml, screenFiles, screenCommits, driftMinutes, driftAge, SCREEN_PATH_RE, COMPARE_FILES_CAP, COMMIT_FILE_PAGES_CAP, COMMIT_FILES_API_CAP, DRIFT_BUDGET_MS, REQUEST_TIMEOUT_MS, nextLink, isGithubApiUrl, ghPage, collectCommitFiles } from "./deploy-verify.mjs";
+import { execFileSync, spawnSync } from "node:child_process";
+import { fileURLToPath } from "node:url";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -18,7 +19,27 @@ function countScript() {
   return yml.slice(run + "run: |".length, end).split("\n").map((l) => l.replace(/^ {10}/, "")).join("\n");
 }
 
-function runCount({ tag, commitsAfterTag = 0, every = "10", force = "false", files = [], base = [], moves = [], after = [] }) {
+const LEAK = "LEAK-MARKER-/secret/path";
+
+function findRealGit() {
+  for (const d of (process.env.PATH ?? "").split(":")) {
+    if (!d) continue;
+    const p = join(d, "git");
+    if (existsSync(p)) return p;
+  }
+  throw new Error("git을 PATH에서 못 찾음");
+}
+
+/** 가짜 git: FAKE_GIT_FAIL이 첫 인자(diff·rev-parse)와 같으면 LEAK을 stderr에 쓰고 128, 아니면 진짜 git에 그대로 넘긴다. */
+function makeFakeGitBin() {
+  const bin = mkdtempSync(join(tmpdir(), "fakegit-"));
+  const file = join(bin, "git");
+  writeFileSync(file, `#!/bin/sh\nif [ "$1" = "$FAKE_GIT_FAIL" ]; then echo "${LEAK}" >&2; exit 128; fi\nexec "${findRealGit()}" "$@"\n`);
+  chmodSync(file, 0o755);
+  return bin;
+}
+
+function runCount({ tag, commitsAfterTag = 0, every = "10", force = "false", files = [], base = [], moves = [], after = [], failDiff = false }) {
   const dir = mkdtempSync(join(tmpdir(), "deploy-"));
   const git = (...a) => execFileSync("git", a, { cwd: dir, stdio: "pipe", maxBuffer: 256 * 1024 * 1024 });
   const ident = ["-c", "user.email=t@t", "-c", "user.name=t"];
@@ -52,7 +73,10 @@ function runCount({ tag, commitsAfterTag = 0, every = "10", force = "false", fil
   writeFileSync(out, ""); writeFileSync(sum, "");
   execFileSync("bash", ["-e", "-c", countScript()], {
     cwd: dir, stdio: "pipe",
-    env: { ...process.env, EVERY: every, FORCE: force, GITHUB_OUTPUT: out, GITHUB_STEP_SUMMARY: sum },
+    env: {
+      ...process.env, EVERY: every, FORCE: force, GITHUB_OUTPUT: out, GITHUB_STEP_SUMMARY: sum,
+      ...(failDiff ? { PATH: `${makeFakeGitBin()}:${process.env.PATH}`, FAKE_GIT_FAIL: "diff" } : {}),
+    },
   });
   return { out: readFileSync(out, "utf8"), sum: readFileSync(sum, "utf8") };
 }
@@ -125,6 +149,76 @@ test("경로 출력이 1MiB를 넘어도 화면 변경을 놓치지 않음", () 
   const r = runCount({ tag: true, after: [...docs, "src/z.ts"] });
   assert.match(r.out, /go=true/);
   assert.match(r.sum, /화면 변경: true/);
+});
+
+test("태그가 있는데 마지막 배포와 비교(git diff)가 실패하면 화면 변경 true로 배포", () => {
+  const r = runCount({ tag: true, commitsAfterTag: 3, failDiff: true });
+  assert.match(r.out, /go=true/);
+  assert.match(r.sum, /화면 변경: true/);
+  assert.match(r.sum, /마지막 배포 이후 업데이트 3개/);
+});
+
+test("screenChangedResult 판정", () => {
+  assert.equal(screenChangedResult({ tag: "present", files: [] }), "false");
+  assert.equal(screenChangedResult({ tag: "present", files: ["src/a.ts"] }), "true");
+  assert.equal(screenChangedResult({ tag: "present", files: null }), "true");
+  assert.equal(screenChangedResult({ tag: "missing", files: null }), "true");
+  assert.equal(screenChangedResult({ tag: "unknown", files: null }), "true");
+});
+
+// screen-changed를 자식 프로세스로 직접 실행. failOn: 가짜 git이 실패시킬 첫 인자(없으면 진짜 git).
+function runCli({ tag, files = [], failOn }) {
+  const dir = mkdtempSync(join(tmpdir(), "deploy-cli-"));
+  const git = (...a) => execFileSync("git", a, { cwd: dir, stdio: "pipe" });
+  const ident = ["-c", "user.email=t@t", "-c", "user.name=t"];
+  git("init", "-q");
+  git(...ident, "commit", "-q", "--allow-empty", "-m", "0");
+  if (tag) git("tag", "prod-deployed");
+  for (const f of files) {
+    mkdirSync(join(dir, f, ".."), { recursive: true });
+    writeFileSync(join(dir, f), "x");
+    git("add", f);
+    git(...ident, "commit", "-q", "-m", f);
+  }
+  const script = fileURLToPath(new URL("./deploy-verify.mjs", import.meta.url));
+  const env = { ...process.env };
+  if (failOn) { env.PATH = `${makeFakeGitBin()}:${process.env.PATH}`; env.FAKE_GIT_FAIL = failOn; }
+  const r = spawnSync("node", [script, "screen-changed"], { cwd: dir, env, encoding: "utf8" });
+  return { code: r.status, stdout: r.stdout, stderr: r.stderr };
+}
+
+const WARN = "::warning::화면 변경을 확인하지 못해 배포합니다(마지막 배포와 비교 실패)";
+
+test("CLI: 태그 없음 → true, 경고 없음", () => {
+  const r = runCli({ tag: false });
+  assert.equal(r.code, 0);
+  assert.equal(r.stdout, "true");
+  assert.doesNotMatch(r.stderr, /::warning::/);
+});
+
+for (const [name, failOn] of [["태그 확인 실패", "rev-parse"], ["diff 실패", "diff"]]) {
+  test(`CLI: ${name} → true + 경고 한 줄, 오류 원문 안 샘`, () => {
+    const r = runCli({ tag: true, files: ["docs/a.md"], failOn });
+    assert.equal(r.code, 0);
+    assert.equal(r.stdout, "true");
+    assert.equal(r.stderr.trim(), WARN);
+    assert.equal(r.stderr.trim().split("\n").length, 1);
+    assert.ok(!r.stdout.includes(LEAK) && !r.stderr.includes(LEAK));
+  });
+}
+
+test("CLI: 태그 있음 + 문서만 바뀜 → false, 경고 없음", () => {
+  const r = runCli({ tag: true, files: ["docs/a.md"] });
+  assert.equal(r.code, 0);
+  assert.equal(r.stdout, "false");
+  assert.doesNotMatch(r.stderr, /::warning::/);
+});
+
+test("CLI: 태그 있음 + 화면 파일 바뀜 → true, 경고 없음", () => {
+  const r = runCli({ tag: true, files: ["src/a.ts"] });
+  assert.equal(r.code, 0);
+  assert.equal(r.stdout, "true");
+  assert.doesNotMatch(r.stderr, /::warning::/);
 });
 
 test("changedPaths·parseNameOnlyZ", () => {
