@@ -268,6 +268,18 @@ export function addedLines(diff) {
 
 const git = (args) => execFileSync("git", args, { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }).trim();
 
+/**
+ * 비교 기준 커밋. 세 검사(영향 규칙·구조/화면 트리·테스트 개수)가 같은 기준을 쓰게 한 곳에 둔다(2.105.0, Codex #692).
+ * main에 푸시된 CI에서는 origin/main이 지금 커밋 자체라 merge-base가 HEAD → 바뀐 줄이 0개가 되어 새로 틀린 내용을
+ * '옛 기록'으로 넘기던 문제(테스트 개수)를 막으려고, 기준이 HEAD면 바로 앞 커밋(HEAD~1)과 비교한다.
+ */
+export function diffBase(baseRef, run = git) {
+  let base;
+  try { base = run(["merge-base", baseRef, "HEAD"]); } catch { base = run(["rev-parse", "HEAD~1"]); }
+  if (base === run(["rev-parse", "HEAD"])) base = run(["rev-parse", "HEAD~1"]);
+  return base;
+}
+
 function main() {
   const root = process.cwd();
   const cfgPath = path.join(root, "docs/impact-map.json");
@@ -281,9 +293,7 @@ function main() {
   const strict = target === "main" || target === "";
   let changed = [], commits = [];
   try {
-    let base;
-    try { base = git(["merge-base", baseRef, "HEAD"]); } catch { base = git(["rev-parse", "HEAD~1"]); }
-    if (base === git(["rev-parse", "HEAD"])) base = git(["rev-parse", "HEAD~1"]);
+    const base = diffBase(baseRef);
     changed = git(["diff", "--name-only", "--no-renames", `${base}...HEAD`]).split("\n").filter(Boolean);
     // 병합 커밋(PR CI가 검사하는 GitHub 검사용 merge 포함)은 면제 판단에서 뺀다 — 면제는 실제 작성 커밋에만.
     // 병합에서만 바뀐 파일은 어느 커밋에도 면제되지 않으므로 그대로 검사된다.
@@ -313,9 +323,7 @@ function main() {
     trees = { headFiles: [], baseFiles: null };
     try {
       trees.headFiles = git(["ls-files"]).split("\n").filter(Boolean);
-      let base;
-      try { base = git(["merge-base", baseRef, "HEAD"]); } catch { base = git(["rev-parse", "HEAD~1"]); }
-      if (base === git(["rev-parse", "HEAD"])) base = git(["rev-parse", "HEAD~1"]);
+      const base = diffBase(baseRef);
       trees.baseFiles = git(["ls-tree", "-r", "--name-only", base]).split("\n").filter(Boolean);
     } catch (e) { console.log(`⚠️ 비교 기준을 못 읽음(${String(e.message).split("\n")[0]}) — 새 모듈·새 화면 판정 건너뜀`); }
     return trees;
@@ -357,7 +365,7 @@ function main() {
   {
     const { headFiles } = readTrees();
     let base = null;
-    try { base = git(["merge-base", baseRef, "HEAD"]); } catch { /* 모름 */ }
+    try { base = diffBase(baseRef); } catch { /* 모름(첫 커밋 등) */ }
     const docs = TEST_COUNT_DOCS.filter((d) => fs.existsSync(path.join(root, d))).map((d) => {
       let changed = null;
       if (base) { try { changed = addedLines(git(["diff", "-U0", "--no-renames", base, "--", d])); } catch { changed = null; } }

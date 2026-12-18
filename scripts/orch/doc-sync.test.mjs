@@ -243,3 +243,11 @@ test("2.105.0 doc-sync CLI: 매뉴얼에 새로 쓴 테스트 개수가 실제�
   assert.match(r.stdout, /✅ 테스트 개수/);
   fs.rmSync(root, { recursive: true, force: true });
 });
+
+test("diffBase: 기준이 지금 커밋(main 푸시 CI)이면 바로 앞 커밋과 비교한다(Codex #692 — 새로 틀린 테스트 개수를 옛 기록으로 넘기던 문제)", async () => {
+  const { diffBase } = await import("./doc-sync.mjs");
+  const fake = (map) => (args) => { const k = args.join(" "); if (!(k in map)) throw new Error("no"); return map[k]; };
+  assert.equal(diffBase("origin/main", fake({ "merge-base origin/main HEAD": "aaa", "rev-parse HEAD": "aaa", "rev-parse HEAD~1": "bbb" })), "bbb");
+  assert.equal(diffBase("origin/main", fake({ "merge-base origin/main HEAD": "ccc", "rev-parse HEAD": "aaa", "rev-parse HEAD~1": "bbb" })), "ccc");
+  assert.equal(diffBase("origin/x", fake({ "rev-parse HEAD": "aaa", "rev-parse HEAD~1": "bbb" })), "bbb");
+});
