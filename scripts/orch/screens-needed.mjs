@@ -29,7 +29,7 @@ export function decide({ changed, skipPaths, event }) {
 
 function changedFiles(base) {
   try {
-    return execFileSync("git", ["diff", "--name-only", `${base}...HEAD`], { encoding: "utf8" }).split("\n").filter(Boolean);
+    return execFileSync("git", ["diff", "--name-only", "--no-renames", `${base}...HEAD`], { encoding: "utf8" }).split("\n").filter(Boolean);
   } catch {
     return null;
   }

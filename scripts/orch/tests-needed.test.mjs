@@ -1,5 +1,8 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
 import { decide, ALWAYS, DATA_GLOBS, lightCoversData, heavyRefs, isHeavyTest } from "./tests-needed.mjs";
 
 // 퀀트(2026-12-18)와 같은 모양의 설정
@@ -68,4 +71,56 @@ test("2.101.0 데이터 테스트가 읽는 화면 경로 파일이 바뀌면 �
   assert.equal(decide({ changed: ["docs/SQL_NOTES.md"], lightPaths: light, dataPaths, event: "pull_request", refs }).full, true);
   assert.equal(isHeavyTest("tests/test_a.py"), true);
   assert.equal(isHeavyTest("tests/a.test.mjs"), false);
+});
+
+// PR #654 Codex 지적 두 개를 진짜 git 저장소로 재현한다(판단 함수만 보면 못 잡음).
+import { execFileSync as run } from "node:child_process";
+import { fileURLToPath } from "node:url";
+const CLI = fileURLToPath(new URL("./tests-needed.mjs", import.meta.url));
+function repo(files, light) {
+  const d = fs.mkdtempSync(path.join(os.tmpdir(), "tn-"));
+  const g = (...a) => run("git", a, { cwd: d, encoding: "utf8" });
+  g("init", "-q", "-b", "main"); g("config", "user.email", "t@t"); g("config", "user.name", "t");
+  for (const [f, t] of Object.entries({ ...files, "docs/impact-map.json": JSON.stringify({ lightTestPaths: light }) })) {
+    fs.mkdirSync(path.dirname(path.join(d, f)), { recursive: true }); fs.writeFileSync(path.join(d, f), t);
+  }
+  g("add", "-A"); g("commit", "-qm", "base"); g("checkout", "-qb", "pr");
+  return { d, g };
+}
+function cli(d) {
+  const out = path.join(d, ".out");
+  fs.writeFileSync(out, "");
+  run("node", [CLI, "main"], { cwd: d, encoding: "utf8", env: { ...process.env, GITHUB_EVENT_NAME: "pull_request", GITHUB_OUTPUT: out, GITHUB_STEP_SUMMARY: "" } });
+  return Object.fromEntries(fs.readFileSync(out, "utf8").trim().split("\n").map((l) => l.split(/=(.*)/s).slice(0, 2)));
+}
+
+test("2.101.0 (PR #654 지적): 데이터 파일을 화면 경로로 옮겨도(이름 바꾸기) 전체 테스트", () => {
+  const prices = JSON.stringify({ rows: Array.from({ length: 40 }, (_, i) => ({ d: i, p: i * 1.5 })) });
+  const { d, g } = repo({ "data/prices.json": prices, "public/a.txt": "a" }, ["public/**", "docs/**"]);
+  g("mv", "data/prices.json", "public/prices.json"); g("commit", "-qm", "move");
+  assert.equal(cli(d).full, "true");
+});
+
+test("2.101.0 (PR #654 지적): 데이터 테스트가 읽던 문서를 지우면 그 테스트를 돌림", () => {
+  const { d, g } = repo({ "docs/HANDOFF.md": "x", "docs/other.md": "y", "tests/test_doc.py": 'h = (ROOT / "docs" / "HANDOFF.md").read_text()\n' }, ["docs/**"]);
+  g("rm", "-q", "docs/HANDOFF.md"); g("commit", "-qm", "rm");
+  const r = cli(d);
+  assert.equal(r.full, "false");
+  assert.equal(r.tests, "tests/test_doc.py");
+  // 아무도 안 읽는 문서만 바꾸면 가벼운 검사
+  g("checkout", "-q", "main"); g("checkout", "-qb", "pr2");
+  fs.writeFileSync(path.join(d, "docs/other.md"), "z"); g("commit", "-qam", "doc");
+  assert.deepEqual(cli(d), { full: "false", tests: "" });
+});
+
+test("2.101.0: 엔진의 '바뀐 파일' 비교(git diff --name-only 범위)는 모두 --no-renames — 옮긴 파일의 원래 경로를 놓치지 않게", () => {
+  const dir = path.dirname(CLI);
+  const bad = [];
+  for (const f of [...fs.readdirSync(dir).filter((x) => x.endsWith(".mjs") && !x.endsWith(".test.mjs")).map((x) => path.join(dir, x)), path.join(dir, "../check-projects.mjs")]) {
+    for (const line of fs.readFileSync(f, "utf8").split("\n")) {
+      if (!/"diff",\s*"--name-only"/.test(line) || /--diff-filter=U|"--cached"/.test(line)) continue;
+      if (!line.includes('"--no-renames"')) bad.push(`${path.basename(f)}: ${line.trim()}`);
+    }
+  }
+  assert.deepEqual(bad, []);
 });

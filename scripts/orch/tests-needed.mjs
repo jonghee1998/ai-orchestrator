@@ -102,9 +102,11 @@ function trackedFiles() {
   try { return execFileSync("git", ["ls-files"], { encoding: "utf8", maxBuffer: 64 << 20 }).split("\n").filter(Boolean); } catch { return []; }
 }
 
+// --no-renames: 이름 바꾸기를 '지움 + 새로 만듦' 두 경로로 본다. 기본(이름 바꾸기 감지)이면 새 경로만 나와
+// data/x.json → public/x.json 이동이 '화면만'으로 보였다(PR #654 Codex 지적). 엔진의 모든 '바뀐 파일' 비교가 같은 규칙(core.test).
 function changedFiles(base) {
   try {
-    return execFileSync("git", ["diff", "--name-only", `${base}...HEAD`], { encoding: "utf8" }).split("\n").filter(Boolean);
+    return execFileSync("git", ["diff", "--name-only", "--no-renames", `${base}...HEAD`], { encoding: "utf8" }).split("\n").filter(Boolean);
   } catch {
     return null;
   }
@@ -115,8 +117,11 @@ if (import.meta.url === pathToFileURL(process.argv[1] ?? "").href) {
   let map = {};
   try { map = JSON.parse(fs.readFileSync(path.resolve("docs/impact-map.json"), "utf8")); } catch { /* 없음 → 언제나 전체 */ }
   const lightPaths = map.lightTestPaths ?? null;
-  const refs = Array.isArray(lightPaths) && lightPaths.length ? heavyRefs(trackedFiles(), (f) => fs.readFileSync(f, "utf8")) : null;
-  const r = decide({ changed: changedFiles(base), lightPaths, dataPaths: map.dataPaths ?? [], event: process.env.GITHUB_EVENT_NAME, refs });
+  const changed = changedFiles(base);
+  // 지운 파일도 넣는다: 테스트가 읽던 문서를 지운 PR은 그 테스트를 돌려야 한다(지금 HEAD 목록엔 없음 — PR #654 Codex 지적).
+  const refs = Array.isArray(lightPaths) && lightPaths.length
+    ? heavyRefs([...new Set([...trackedFiles(), ...(changed ?? [])])], (f) => fs.readFileSync(f, "utf8")) : null;
+  const r = decide({ changed, lightPaths, dataPaths: map.dataPaths ?? [], event: process.env.GITHUB_EVENT_NAME, refs });
   const line = `전체 테스트 ${r.full ? "실행" : "건너뜀(가벼운 검사만)"}: ${r.why}${r.tests?.length ? ` (${r.tests.join(", ")})` : ""}`;
   console.log(line);
   if (process.env.GITHUB_OUTPUT) fs.appendFileSync(process.env.GITHUB_OUTPUT, `full=${r.full}\ntests=${(r.tests ?? []).join(" ")}\n`);
