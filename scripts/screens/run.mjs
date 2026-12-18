@@ -20,7 +20,7 @@ import { buildFailures, writeFailures } from "./failures.mjs";
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..");
 const OUT = path.resolve(process.env.SCREENS_DIR || path.join(ROOT, ".screens"));
 const WIDTHS = [360, 390, 430];
-// 화면 글자 중 한 단어(띄어쓰기 사이, 2~15글자)가 두 줄에 걸친 것을 찾는다. 긴 주소·파일 목록(break-all)은 제외.
+// 화면 글자 중 글자·숫자 덩어리(2~15글자, 문장부호에서 끊음)가 두 줄에 걸친 것을 찾는다. 긴 주소·파일 목록(break-all)은 제외.
 async function brokenWords(page) {
   return page.evaluate(() => {
     const out = new Set();
@@ -32,7 +32,8 @@ async function brokenWords(page) {
       if (!el || !el.getClientRects().length) continue;
       const cs = getComputedStyle(el);
       if (cs.visibility === "hidden" || cs.wordBreak === "break-all" || cs.whiteSpace.startsWith("pre")) continue;
-      const re = /\S+/g;
+      // 글자·숫자가 이어진 한 덩어리만 본다. '·' '(' '/' 같은 문장부호 자리에서 바뀌는 줄은 괜찮다.
+      const re = /[\p{L}\p{N}]+/gu;
       for (let m = re.exec(n.textContent ?? ""); m; m = re.exec(n.textContent ?? "")) {
         if (m[0].length < 2 || m[0].length > 15) continue;
         range.setStart(n, m.index); range.setEnd(n, m.index + m[0].length);
