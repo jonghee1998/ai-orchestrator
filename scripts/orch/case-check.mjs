@@ -163,6 +163,20 @@ export function stickySites(lines) {
   }
   return out;
 }
+/** 2.111.0: git diff(-U40) 글에서 새 쪽 줄(바뀐 줄 + 앞뒤 문맥)만 {file, line, text}로. 엔진 구현 검사와 pm-preflight가 같이 쓴다. */
+export function diffCodeLines(diff) {
+  const out = [];
+  let file = "", ln = 0;
+  for (const l of String(diff ?? "").split("\n")) {
+    if (l.startsWith("+++ ")) { file = l.replace(/^\+\+\+ (b\/)?/, ""); continue; }
+    if (l.startsWith("--- ")) continue;
+    const h = /^@@ -\d+(?:,\d+)? \+(\d+)/.exec(l);
+    if (h) { ln = Number(h[1]); continue; }
+    if (!file || l.startsWith("-") || l.startsWith("\\")) continue;
+    if (l.startsWith("+") || l.startsWith(" ")) { out.push({ file, line: ln, text: l.slice(1) }); ln++; }
+  }
+  return out;
+}
 /** 표에 '값이 있다가 다음·마지막 응답이 비거나 실패' 경우가 있는지. */
 export const STICKY_CASE = /(마지막|다음\s*(회차|응답|번|읽기|호출)|앞\s*(회차|값)|이전\s*값|있다가|→\s*(null|없|빈|실패|예외)|\bthen\b|\blast\b)/i;
 export const STICKY_EMPTY = /(null|undefined|없|비[어었]|빈|실패|예외|던지|throw|오류|못\s*읽)/i;
@@ -251,18 +265,10 @@ export function collect(startSha) {
     try { existing += "\n" + fs.readFileSync(t, "utf8"); } catch { /* 없음 */ }
   }
   // 2.111.0: 바꾼 코드 파일의 바뀐 곳 앞뒤 40줄(앞 값을 남기는 코드 찾기용). 새 파일(추적 안 함)은 통째로.
-  const codeLines = [];
   const code = changed.filter(isCodeFile);
+  const codeLines = [];
   if (code.length) {
-    let file = "", ln = 0;
-    for (const l of git("diff", "--no-renames", "-U40", startSha, "--", ...code).split("\n")) {
-      if (l.startsWith("+++ ")) { file = l.replace(/^\+\+\+ (b\/)?/, ""); continue; }
-      if (l.startsWith("--- ")) continue;
-      const h = /^@@ -\d+(?:,\d+)? \+(\d+)/.exec(l);
-      if (h) { ln = Number(h[1]); continue; }
-      if (!file || l.startsWith("-") || l.startsWith("\\")) continue;
-      if (l.startsWith("+") || l.startsWith(" ")) { codeLines.push({ file, line: ln, text: l.slice(1) }); ln++; }
-    }
+    codeLines.push(...diffCodeLines(git("diff", "--no-renames", "-U40", startSha, "--", ...code)));
     for (const f of code) {
       if (git("ls-files", "--", f)) continue;
       try { fs.readFileSync(f, "utf8").split("\n").forEach((text, i) => codeLines.push({ file: f, line: i + 1, text })); } catch { /* 없음 */ }

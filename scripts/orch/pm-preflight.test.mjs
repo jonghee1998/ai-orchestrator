@@ -157,3 +157,25 @@ test("2.110.0 pm-preflight: 경우 표에 저장소에 이미 있는 테스트 �
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });
+test("2.111.0 pm-preflight: 앞 값을 남기는 코드(if (got) seen = got)를 바꿨는데 '값→다음 응답 null' 경우가 없으면 ❌, 적으면 ✅ (#686)", () => {
+  const { dir, git, w } = repo();
+  try {
+    w("scripts/orch/live.mjs", "export async function waitForLive(fetchBuild) {\n  let seen = null;\n  let got = null;\n  try { got = await fetchBuild(); } catch { got = null; }\n  if (got) seen = got;\n  return seen;\n}\n");
+    w("scripts/orch/live.test.mjs", 'import test from "node:test"; test("늘 null이면 null", () => {});\ntest("마지막 응답이 null이면 seen을 비운다", () => {});\n');
+    w("docs/ORCH_MANUAL.md", "# 매뉴얼\n- live\n");
+    w("src/lib/patchnotes.ts", 'export const PATCH_NOTES = [\n  { version: "2.104.12", date: "2026-12-18", title: "fix", items: ["b"] },\n  { version: "2.104.11", date: "2026-12-18", title: "t", items: ["a"] },\n];\n');
+    git("add", "-A"); git("commit", "-qm", "live");
+    fs.mkdirSync(path.join(dir, ".orch"), { recursive: true });
+    const write = (extra) => fs.writeFileSync(path.join(dir, ".orch/CASES.md"), ["| 경우 | 기대 동작 | 지키는 테스트 |", "|---|---|---|", "| [빈 값] fetchBuild 늘 null | null | `늘 null이면 null` |", ...extra,
+      ...["없음", "실패", "잘림", "겹침", "순서", "되풀이", "경로", "경계"].filter((g) => !extra.some((e) => e.startsWith(`| [${g}]`))).map((g) => `| [${g}] 해당 없음 — 시험용 작은 함수 | | |`)].join("\n"));
+    write([]);
+    const bad = runPreflight({ cwd: dir, base: "base", fetch: false });
+    assert.equal(bad.ok, false, bad.line);
+    assert.ok(bad.details.some((d) => d.includes("앞 값을 남기는 코드") && d.includes("scripts/orch/live.mjs:5")), bad.details.join("\n"));
+    write(["| [되풀이] 값이 있다가 마지막 응답이 null | seen을 비운다 | `마지막 응답이 null이면 seen을 비운다` |"]);
+    const ok = runPreflight({ cwd: dir, base: "base", fetch: false });
+    assert.equal(ok.ok, true, `${ok.line}\n${ok.details.join("\n")}`);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
