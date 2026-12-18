@@ -664,6 +664,43 @@ for (const outcome of ["success", "fail"] as const) {
   });
 }
 
+test("2.104.6 POST claude-cap (h) 이 POST 의 쓰기를 기다리는 동안 더 새 값이 줄에 들어와도 그것까지 끝나야 cap 저장·dispatches", async () => {
+  const old = weekMemo({ pct: 50, resetsAt: inMs(2 * DAY), checkedAt: inMs(-3_600_000) });
+  await withRoute({ [HUB_REPO]: { [WEEKLY_MEMO_LABEL]: old } }, ENV_LIVE, async ({ post, calls, labels, opts }) => {
+    const lv = await claudeLive(process.env);
+    assert.ok(lv?.ok);
+    const gate1 = deferred();
+    const gate2 = deferred();
+    opts.holdMemoWrites = gate1.p;
+    const p = post({ action: "claude-cap", value: 70 });
+    for (let i = 0; i < 20 && hubMemoWrites(calls).length < 1; i++) await flush();
+    assert.equal(hubMemoWrites(calls).length, 1, "이 POST 의 값 A 쓰기가 진행 중");
+    const b = { pct: 64, resetsAt: inMs(2 * DAY), checkedAt: new Date(Date.parse(lv.checkedAt) + 1000).toISOString() };
+    opts.holdMemoWrites = gate2.p; // B 의 쓰기만 따로 붙잡는다(A 는 PATCH 한 번이라 이미 gate1 에서 기다리는 중)
+    const bw = syncWeekMemo(b, (x) => writeWeekMemo(x, process.env)); // A 가 진행 중일 때 줄에 들어온 더 새 값
+    let settled = false;
+    void p.then(() => { settled = true; });
+    gate1.release();
+    for (let i = 0; i < 20 && hubMemoWrites(calls).length < 2; i++) await flush();
+    assert.equal(hubMemoWrites(calls).length, 2, "B 쓰기 시작");
+    await flush();
+    assert.equal(settled, false);
+    assert.equal(calls.filter(isCapWrite).length, 0, "B 가 끝나기 전 cap 저장 0회");
+    assert.equal(calls.filter(isDispatch).length, 0, "dispatches 0회");
+    gate2.release();
+    assert.equal(await bw, "written");
+    const r = await p;
+    assert.equal(r.status, 200);
+    const j = (await r.json()) as CapJson;
+    assert.equal(labels[HUB_REPO][WEEKLY_CAP_LABEL], j.stored);
+    assert.ok(calls.filter(isDispatch).length >= 1);
+    const lastMemo = calls.lastIndexOf(hubMemoWrites(calls).at(-1)!);
+    assert.ok(calls.findIndex(isCapWrite) > lastMemo, "cap 저장은 B 의 메모 쓰기가 모두 끝난 뒤");
+    assert.ok(calls.findIndex(isDispatch) > lastMemo);
+    assert.equal(labels[HUB_REPO][WEEKLY_MEMO_LABEL], weekMemo(b));
+  }, { live: { pct: 63, resetsAt: inMs(2 * DAY) } });
+});
+
 for (const [name, env, liveOpt] of [["토큰 없음", ENV, {}], ["조회 실패", ENV_LIVE, { fail: true }]] as const) {
   for (const outcome of ["success", "fail"] as const) {
     test(`2.104.6 POST claude-cap (g) 실시간 값 없음(${name}) + 유효 메모 → 진행 중인 메모 쓰기(${outcome})가 끝나야 cap 저장·dispatches`, async () => {

@@ -152,9 +152,10 @@ async function handleAction(b: Record<string, unknown>): Promise<Response> {
     if (d) {
       const o = await syncWeekMemo(d.reading, (x) => writeWeekMemo(x, process.env), { skip: d.skip, memo: d.memo });
       memo = o === "written" ? "written" : o === "reused" ? "already" : o === "failed" ? "failed" : "skipped";
-    } else {
-      await awaitWeekMemoIdle();
     }
+    // 이 요청의 쓰기가 끝나는 동안 들어온 더 새 쓰기(다른 GET)도 끝난 뒤에 cap 저장·엔진 깨우기를 한다.
+    // 이 요청의 쓰기가 끝나는 동안 들어온 더 새 쓰기(다른 GET)도 끝난 뒤에 cap 저장·엔진 깨우기를 한다.
+    await awaitWeekMemoIdle();
     try {
       const r = await writeWeeklyCap(stored, repos, process.env);
       return NextResponse.json({ ok: true, cap: pct, stored, woke: r.woke, memo }, { headers: NOSTORE });
