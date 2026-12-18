@@ -5,7 +5,9 @@ _마지막 갱신: 2026-12-18 (KST)_
 새 대화를 시작하면 PM(Claude)은 이 파일, 사용자 지침 장부 `docs/pm/rules.md`, 각 프로젝트 저장소의 `docs/PM_HANDOFF.md`를 먼저 읽는다. 사용자가 새 지침(일정·하지 마·방식)을 주면 그 자리에서 장부에 원문으로 한 줄 넣고, 주간 점검은 `docs/pm/weekly-review.md`에 남긴다.
 
 ## 현재 상태
-- 상황판 v2.104.5 (엔진 <!-- gen:engine-version -->2.104.5<!-- /gen:engine-version -->). 최근 반영 내용:
+- 상황판 v2.104.8 (엔진 <!-- gen:engine-version -->2.104.5<!-- /gen:engine-version -->). 최근 반영 내용:
+  - 2.104.8 "파일 300개 넘는 커밋의 화면 변경 놓침": 건강검진(drift)이 커밋별 'Get a commit' 첫 페이지(300개)만 봐서 뒤쪽 화면 파일을 놓치고 '다 배포됨'으로 닫을 수 있었다. 고침: Link 헤더 next를 커밋당 최대 10쪽·요청당 20초·전체 8분 예산 안에서 따라가고(주소는 https://api.github.com·사용자정보 없음만, 리다이렉트 금지), 3,000개 상한·페이지 상한·예산 초과·오류로 끝까지 못 본 커밋이 있으면 모름/최소 N분으로 [deploy] Issue에 남김. 재발 방지: `scripts/deploy-workflow.test.mjs`의 nextLink·isGithubApiUrl·ghPage·collectCommitFiles·driftAge(불완전 커밋) 테스트.
+  - 2.104.7 "화면 파일 이동·이름 바꿈 놓침": 화면 파일을 문서 폴더로 옮기거나(한글 경로 포함) 이름을 바꾸면 화면 변경으로 안 보던 것을 옛 경로·새 경로 모두 보게 고침(경로 출력 1MiB 초과도). 재발 방지: `scripts/deploy-workflow.test.mjs` 이동·한글 경로·1MiB 테스트.
   - 2.104.5 "새 화면이 실제 주소에 안 나감": 2.104.0 화면을 합쳤지만 deploy가 main 10개마다만 배포해서(15:27 2.103.0 뒤 3개) 실제 주소엔 옛 화면이 남았고, PM은 CI 빌드 화면만 보고 '적용됨'이라 보고했다. 고침: 사용자 승인 뒤 강제 배포, 화면 파일이 바뀌면 바로 배포, 배포 뒤 실제 주소 `orch-build` 커밋 확인(deploy 'Verify live site'), 건강검진 어긋남 알림(`[deploy]` Issue). 재발 방지: `scripts/deploy-workflow.test.mjs` 6개 추가. 앞으로 화면 적용 보고는 실제 주소 확인 뒤에만.
   - 2.104.4 "AI ON/OFF 글자 정리": 사용자 12-18 "3번그대로 두자 / 4번은 한도가 찼을 경우: 하고 공지처럼 상시로". (1) 주간 잠금 이름 세로 꺾임 → label shrink-0·nowrap, select w-full 뺌. (2) `switchUi.switchHintLines`로 켜짐/꺼짐 두 줄(원본 SWITCH_HINT 하나). (3) `weeklyLockLines.hint` = '한도가 찼을 경우: % 올리거나 {시각} 초기화 예정', 잠김 여부 무관 항상. (4) globals.css body word-break: keep-all + overflow-wrap: break-word. 재발 방지: screens/run.mjs 모든 탭·폭에서 단어 중간 줄바꿈 검사(brokenWords), 주간 잠금 이름 한 줄, 켜짐/꺼짐 <p> 두 개, switchUi.test·weeklyLock.test '2.104.4'.
   - 2.104.2 "주간 잠금 저장 보정": 저장은 유효한 이번 주 초기화 시각(실시간·기록 중 가장 새 것)을 알 때만, 모르면 503 week_unknown으로 저장 안 함(지난주 기준이 남지 않게). 화면은 "잠시 뒤 다시 골라 주세요"(`weeklyLock.weeklyCapSaveText`). 재발 방지: weeklyLock.test.
