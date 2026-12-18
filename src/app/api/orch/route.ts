@@ -31,7 +31,7 @@ import { applySwitchAll } from "@/lib/orch/switchAll";
 import { claudeLive, claudeToken } from "@/lib/orch/liveUsage";
 import { codexLive, pollDeviceLogin, startDeviceLogin } from "@/lib/orch/codexLive";
 import { GitHubError, approvePlan, checkIdea, createIdea, describeGitHubError, readToken, readWeeklyLock, refreshUsageIfStale, requestUsageRun, writeSwitch, writeToken, writeWeekMemo, writeWeeklyCap } from "@/lib/orch/github";
-import { capValue, pickWeekReading, validCap, weeklyLockView, type WeekReading, type WeeklyLockView } from "@/lib/orch/weeklyLock";
+import { pickWeekReading, validCap, weeklyLockView, type WeekReading, type WeeklyLockView } from "@/lib/orch/weeklyLock";
 import type { ClaudeLiveView } from "@/lib/orch/model";
 import { clearRepoCache, readRepoCached, readWeeklyLockCached } from "@/lib/orch/repoCache";
 
@@ -61,11 +61,16 @@ export async function GET(req: Request): Promise<Response> {
   );
 }
 
+/** 실시간 Claude 값 → 주간 기록. GET 화면과 claude-cap 저장이 같은 변환을 쓴다. */
+function liveWeekReading(live: ClaudeLiveView | null): WeekReading | null {
+  const s = live?.ok ? live.sevenDay : null;
+  return live?.ok && s && typeof s.pct === "number" && s.resetsAt ? { pct: s.pct, resetsAt: s.resetsAt, checkedAt: live.checkedAt } : null;
+}
+
 let lastMemoWrite = "";
 /** 실시간 Claude 값(있으면)을 메모들에 더해 잠금 상태를 만든다. 실시간 값이 메모보다 새롭고 다르면 허브 메모도 고쳐 엔진이 같은 값으로 판정하게. */
 async function weeklyLockWithLive(week: { capRaw: string; readings: WeekReading[] }, live: ClaudeLiveView | null): Promise<WeeklyLockView> {
-  const s = live?.ok ? live.sevenDay : null;
-  const liveReading: WeekReading | null = live?.ok && s && typeof s.pct === "number" && s.resetsAt ? { pct: s.pct, resetsAt: s.resetsAt, checkedAt: live.checkedAt } : null;
+  const liveReading = liveWeekReading(live);
   const best = pickWeekReading(week.readings);
   if (liveReading && liveReading.checkedAt !== lastMemoWrite && pickWeekReading([liveReading]) && (!best || (liveReading.checkedAt > best.checkedAt && (liveReading.pct !== best.pct || liveReading.resetsAt !== best.resetsAt)))) {
     lastMemoWrite = liveReading.checkedAt; // 같은 실시간 값(60초 캐시)으로 폴링마다 다시 쓰지 않게
@@ -122,8 +127,11 @@ async function handleAction(b: Record<string, unknown>): Promise<Response> {
     if (!writeToken(process.env)) return NextResponse.json({ error: "write_unconfigured" }, { status: 503, headers: NOSTORE });
     const repos = dashboardRepos(process.env);
     const [week, live] = await Promise.all([readWeeklyLock(repos, process.env), claudeLive(process.env)]);
-    const liveReset = live?.ok ? live.sevenDay?.resetsAt ?? null : null;
-    const stored = capValue(pct, liveReset ?? pickWeekReading(week.readings)?.resetsAt ?? null) as string;
+    const liveReading = liveWeekReading(live);
+    // GET 과 같은 규칙으로 한 번만 고른다. 저장 문자열 헬퍼는 Date.now() 를 다시 평가해 경계에서 7일 대체가 날 수 있어 쓰지 않는다.
+    const pick = pickWeekReading(liveReading ? [...week.readings, liveReading] : week.readings);
+    if (!pick) return NextResponse.json({ error: "week_unknown" }, { status: 503, headers: NOSTORE });
+    const stored = `${pct}@${new Date(Date.parse(pick.resetsAt)).toISOString()}`;
     try {
       const r = await writeWeeklyCap(stored, repos, process.env);
       return NextResponse.json({ ok: true, cap: pct, stored, woke: r.woke }, { headers: NOSTORE });
