@@ -5,8 +5,9 @@ _마지막 갱신: 2026-12-18 (KST)_
 새 대화를 시작하면 PM(Claude)은 이 파일, 사용자 지침 장부 `docs/pm/rules.md`, 각 프로젝트 저장소의 `docs/PM_HANDOFF.md`를 먼저 읽는다. 사용자가 새 지침(일정·하지 마·방식)을 주면 그 자리에서 장부에 원문으로 한 줄 넣고, 주간 점검은 `docs/pm/weekly-review.md`에 남긴다.
 
 ## 현재 상태
-- 상황판 v2.106.2 (엔진 <!-- gen:engine-version -->2.110.0<!-- /gen:engine-version -->). 최근 반영 내용:
+- 상황판 v2.106.2 (엔진 <!-- gen:engine-version -->2.111.0<!-- /gen:engine-version -->). 최근 반영 내용:
   - 2.106.2 "주간 잠금 선택 칸 높이 낮춤": 사용자 12-18 "높이를 한 8%만 줄여볼래? 사실 지금은 너무높아", 44px 사진에 "좀만 더 줄여줘" → select `h-12`(48px) → `h-10`(40px), `leading-[2.5rem]`. 재발 방지: `scripts/screens/run.mjs`가 크롬 360·390·430과 WebKit 360·390에서 높이 40~42px(`CAP_MIN_H`·`CAP_MAX_H`) 밖이면 실패(얇음·너무 높음 둘 다), `scripts/screens-webkit.test.mjs`.
+  - 엔진 2.111.0: 앞 값을 남기는 코드(`if (got) seen = got` 등)가 있으면 '값→다음 응답 null' 경우를 표에 꼭 적게 검사. 계기 시험장 #610(#686 재현). 재발 방지: case-check.test '2.111.0'.
   - 엔진 2.110.0: 경우 표 검사 오판 고침(첫 칸 '해당 없음 — 이유' 인정, 기존 테스트 인정, 바꾸지 않은 함수 테스트 더하지 않기, 검수는 실제 구멍만 FAIL). 계기 시험장 #614. 재발 방지: case-check.test '2.110.0'.
   - 엔진 2.109.0: 구현·Claude 검수의 파이썬 설치를 가상 환경 보관본으로 — 작업마다 43~52초 → 몇 초. 보관은 AI 단계 전에만. 재발 방지: workflow-lint.test '2.109.0'.
   - 엔진 2.108.0: 엔진 받기 `--filter=blob:none` 뺌 — 잡마다 엔진 받기 20초 → 1초(11개 엔진 워크플로). 재발 방지: workflow-lint.test '2.108.0'.

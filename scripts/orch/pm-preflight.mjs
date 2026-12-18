@@ -18,7 +18,7 @@ import path from "node:path";
 import { execFileSync, spawnSync } from "node:child_process";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { impactViolations, waivedFiles, ARCH_WAIVER_RE } from "./doc-sync.mjs";
-import { parseCases, checkCases, summaryNote, isTestPath, CASES_FILE } from "./case-check.mjs";
+import { parseCases, checkCases, summaryNote, isTestPath, isCodeFile, diffCodeLines, stickySites, CASES_FILE } from "./case-check.mjs";
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 export const LINE_PREFIX = "pm-preflight:";
@@ -196,8 +196,11 @@ export function runPreflight({ cwd = process.cwd(), base = "origin/main", run = 
         try { existing += "\n" + fs.readFileSync(path.join(cwd, t), "utf8"); } catch { /* 없음 */ }
       }
     } catch { /* 없음 */ }
+    // 2.111.0: 앞 값을 남기는 코드(바뀐 곳 앞뒤 40줄)가 있으면 '값→다음 응답 null' 경우를 요구(엔진 구현 검사와 같게, #686).
+    let sticky = [];
+    try { const code = changed.filter(isCodeFile); if (code.length) sticky = stickySites(diffCodeLines(git("diff", "--no-renames", "-U40", `${mb}...HEAD`, "--", ...code))); } catch { /* 없음 */ }
     const rows = parseCases(text);
-    const res = checkCases({ rows, changed, addedTests: added, existingTests: existing, present, mode: "implement" });
+    const res = checkCases({ rows, changed, addedTests: added, existingTests: existing, sticky, present, mode: "implement" });
     if (res.needed) {
       caseNote = summaryNote(res, rows);
       if (res.ok) parts.push(`경우 표 ${res.real}개·테스트 ${res.covered}/${res.real}`);

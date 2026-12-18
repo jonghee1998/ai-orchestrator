@@ -98,7 +98,7 @@ const FILE_ONLY = /^[\w./-]+\.(test|spec)\.[cm]?[jt]sx?$|^[\w./-]*test_[\w-]*\.p
  *   addedTests: 이번 변경에서 테스트 파일에 더한 줄 전부(이어 붙인 글자).
  * @returns {{needed: boolean, ok: boolean, problems: string[], warnings: string[], real: number, covered: number, code: string[]}}
  */
-export function checkCases({ rows, changed, addedTests, existingTests = "", order = null, present = true, mode = "implement" }) {
+export function checkCases({ rows, changed, addedTests, existingTests = "", sticky = [], order = null, present = true, mode = "implement" }) {
   const code = (changed ?? []).filter(isCodeFile);
   const res = { needed: code.length > 0, ok: true, problems: [], warnings: [], real: 0, covered: 0, existing: 0, code };
   if (!res.needed) return res;
@@ -114,6 +114,11 @@ export function checkCases({ rows, changed, addedTests, existingTests = "", orde
     const why = (x) => /[—\-:]\s*\S.*\S/.test(String(x ?? "").replace(/^\s*\[[^\]]+\]\s*/, "").replace(/^(해당\s*없음|없음|n\/?a)/i, ""));
     const naNoWhy = (rows ?? []).filter((r) => r.na && !why(r.test) && !why(r.expect) && !why(r.case));
     if (naNoWhy.length) res.problems.push(`'해당 없음'에 이유가 없는 줄 ${naNoWhy.length}개: ${naNoWhy.slice(0, 5).map((r) => `'${r.case}'`).join(", ")}`);
+  }
+  // 2.111.0: 앞 값을 남기는 코드가 있으면 '값 → 다음(마지막) 응답 없음·실패' 경우를 적었어야 한다(허브 #686).
+  if (present && (sticky ?? []).length) {
+    const has = (rows ?? []).some((r) => !r.na && STICKY_CASE.test(`${r.case} ${r.expect}`) && STICKY_EMPTY.test(`${r.case} ${r.expect}`));
+    if (!has) res.problems.push(`앞 값을 남기는 코드 ${sticky.length}곳(${sticky.slice(0, 3).map((x) => `${x.file}:${x.line} \`${x.text}\``).join(", ")})이 있는데 '값이 있다가 다음·마지막 응답이 비거나 실패하는 경우'(값→null)가 표에 없음 — [되풀이]에 그 경우와 테스트를 적을 것. 앞 값을 남기는 게 맞으면 기대 동작에 이유를 적는다`);
   }
   const hay = String(addedTests ?? "");
   // 2.110.0: 이미 있는 테스트가 지키는 경우도 지킨 것으로 친다(시험장 #614: 기존 테스트를 적었다고 '모자람' → 검수 FAIL,
@@ -135,6 +140,46 @@ export function checkCases({ rows, changed, addedTests, existingTests = "", orde
   res.ok = res.problems.length === 0;
   return res;
 }
+
+/**
+ * 2.111.0 앞 값을 남기는 코드 찾기(허브 #686 재현 시험장 #610: 구현 AI가 \`if (got) seen = got\`를 다시 썼고, 경우 표에는
+ * '늘 null'과 '불일치 되풀이'만 있고 '불일치 뒤 마지막 응답 null'(값→null)은 없어 1차 검수에서 FAIL했다).
+ * 코드 줄 목록에서 '값이 있을 때만 덮어써 앞 값을 남기는' 모양을 찾는다.
+ * @param {{file: string, line: number, text: string}[]} lines
+ */
+export const STICKY_RES = [
+  /\bif\s*\(\s*([A-Za-z_$][\w$]*)\s*(?:!==?\s*(?:null|undefined)\s*)?\)\s*\{?\s*([A-Za-z_$][\w$.]*)\s*=\s*\1\s*;?\s*\}?\s*$/,
+  /\b([A-Za-z_$][\w$.]*)\s*=\s*([A-Za-z_$][\w$]*)\s*(?:\?\?|\|\|)\s*\1\s*;?\s*$/,
+];
+export function stickySites(lines) {
+  const out = [];
+  for (const l of lines ?? []) {
+    const t = String(l.text ?? "").replace(/\/\/.*$/, "").trim();
+    if (!t || /^\s*(\*|\/\*|#)/.test(t)) continue;
+    for (const re of STICKY_RES) {
+      const m = re.exec(t);
+      if (m && m[1] !== m[2]) { out.push({ file: l.file, line: l.line, text: t.slice(0, 80) }); break; }
+    }
+  }
+  return out;
+}
+/** 2.111.0: git diff(-U40) 글에서 새 쪽 줄(바뀐 줄 + 앞뒤 문맥)만 {file, line, text}로. 엔진 구현 검사와 pm-preflight가 같이 쓴다. */
+export function diffCodeLines(diff) {
+  const out = [];
+  let file = "", ln = 0;
+  for (const l of String(diff ?? "").split("\n")) {
+    if (l.startsWith("+++ ")) { file = l.replace(/^\+\+\+ (b\/)?/, ""); continue; }
+    if (l.startsWith("--- ")) continue;
+    const h = /^@@ -\d+(?:,\d+)? \+(\d+)/.exec(l);
+    if (h) { ln = Number(h[1]); continue; }
+    if (!file || l.startsWith("-") || l.startsWith("\\")) continue;
+    if (l.startsWith("+") || l.startsWith(" ")) { out.push({ file, line: ln, text: l.slice(1) }); ln++; }
+  }
+  return out;
+}
+/** 표에 '값이 있다가 다음·마지막 응답이 비거나 실패' 경우가 있는지. */
+export const STICKY_CASE = /(마지막|다음\s*(회차|응답|번|읽기|호출)|앞\s*(회차|값)|이전\s*값|있다가|→\s*(null|없|빈|실패|예외)|\bthen\b|\blast\b)/i;
+export const STICKY_EMPTY = /(null|undefined|없|비[어었]|빈|실패|예외|던지|throw|오류|못\s*읽)/i;
 
 const WRITE_TOOLS = new Set(["Write", "Edit", "MultiEdit", "NotebookEdit"]);
 /**
@@ -219,17 +264,27 @@ export function collect(startSha) {
     if (existing.length > 4 << 20) break;
     try { existing += "\n" + fs.readFileSync(t, "utf8"); } catch { /* 없음 */ }
   }
-  return { changed, added, existing };
+  // 2.111.0: 바꾼 코드 파일의 바뀐 곳 앞뒤 40줄(앞 값을 남기는 코드 찾기용). 새 파일(추적 안 함)은 통째로.
+  const code = changed.filter(isCodeFile);
+  const codeLines = [];
+  if (code.length) {
+    codeLines.push(...diffCodeLines(git("diff", "--no-renames", "-U40", startSha, "--", ...code)));
+    for (const f of code) {
+      if (git("ls-files", "--", f)) continue;
+      try { fs.readFileSync(f, "utf8").split("\n").forEach((text, i) => codeLines.push({ file: f, line: i + 1, text })); } catch { /* 없음 */ }
+    }
+  }
+  return { changed, added, existing, codeLines };
 }
 
 export function runCheck({ startSha, execFile, mode = "implement" } = {}) {
   let text = "", present = false;
   try { text = fs.readFileSync(CASES_FILE, "utf8"); present = true; } catch { /* 없음 */ }
   const rows = parseCases(text);
-  const { changed, added, existing } = collect(startSha);
+  const { changed, added, existing, codeLines } = collect(startSha);
   let order = null;
   try { if (execFile && fs.existsSync(execFile)) order = writeOrder(JSON.parse(fs.readFileSync(execFile, "utf8"))); } catch { order = null; }
-  return { rows, res: checkCases({ rows, changed, addedTests: added, existingTests: existing, order, present, mode }) };
+  return { rows, res: checkCases({ rows, changed, addedTests: added, existingTests: existing, sticky: mode === "fix" ? [] : stickySites(codeLines), order, present, mode }) };
 }
 
 function setOutput(k, v) {
