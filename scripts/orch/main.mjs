@@ -1049,7 +1049,8 @@ async function evaluatePR(prNumber, { reviewRunFailed = false, reviewRunAt = nul
 
   if (d.action === "wait") return { run, pr, codex: review.source === "codex" ? review : codex, fallback: review.source === "claude" };
   if (d.action === "block") return block(run, d.reason, codex.url ?? pr.html_url, "review");
-  if (d.action === "pass") return onPass(run, pr, review.source === "claude" ? "claude" : "codex");
+  // 2.106.0: Codex 앱이 사용량 한도로 이 head를 검수하지 못했으면(codexVerdict status usage_limit) 통과 기록에 따로 남긴다.
+  if (d.action === "pass") return onPass(run, pr, review.source === "claude" ? "claude" : "codex", { appLimit: codex.status === "usage_limit" });
   return onFail(run, pr, d.reason);
 }
 
@@ -1075,11 +1076,12 @@ async function recoverClosedStepPR(pr) {
 }
 
 const REVIEWER_TEXT = { codex: "Codex 지적 없음", claude: "Claude(Opus) 대체 검수 PASS" };
+
 const REVIEWER_SHORT = { codex: "Codex", claude: "Claude Opus (대체)" };
 const reviewerCell = (info) => (info.provisional ? "Codex (임시) → Claude 재검수" : REVIEWER_SHORT[info.reviewer] ?? "-");
 
-async function onPass(run, pr, reviewer = "codex") {
-  const reviewNote = REVIEWER_TEXT[reviewer];
+async function onPass(run, pr, reviewer = "codex", { appLimit = false } = {}) {
+  const reviewNote = `${REVIEWER_TEXT[reviewer]}${appLimit ? ` · ${C.CODEX_APP_LIMIT_NOTE}` : ""}`;
   const st = run.state;
   const step = run.plan.steps.find((s) => s.id === st.step);
   if (pr.merged_at) log(`PR #${pr.number} was already merged; recording the pass`);
@@ -1104,7 +1106,7 @@ async function onPass(run, pr, reviewer = "codex") {
   const passed = { ...(st.passed ?? {}), [step.id]: pr.number };
   // Codex built it and Codex reviewed it (Claude was limited): pass provisionally; Claude re-checks before main.
   const provisional = st.impl === "codex" && reviewer === "codex";
-  const stepInfo = { ...(st.stepInfo ?? {}), [step.id]: { reviewer, retries: st.retries ?? 0, ...(st.impl ? { impl: st.impl } : {}), ...(provisional ? { provisional: true } : {}) } };
+  const stepInfo = { ...(st.stepInfo ?? {}), [step.id]: { reviewer, retries: st.retries ?? 0, ...(st.impl ? { impl: st.impl } : {}), ...(provisional ? { provisional: true } : {}), ...(appLimit ? { appLimit: true } : {}) } };
   const total = run.plan.steps.length;
 
   if (run.lane != null) {
@@ -1343,10 +1345,17 @@ async function evaluateFinal(pr, n, opts = {}) {
   // 2.93.2: Codex 앱이 최종 head를 아직 검수하는 중이면 그 판정을 기다린다(상한 TIMERS.codexAppWaitMin, 지나면 로그를 남기고 반영).
   // 시험장 #222: 앱 검수가 도는 중(10:42:02 표식)에 CI가 먼저 통과해 10:42:27에 합쳐졌고, 앱의 P2는 10:43:30에 왔다.
   // 앱이 끝나면 요약 댓글을 고치고(issue_comment edited) 그 이벤트가 여기로 다시 온다. 못 오면 순찰 R10이 다시 본다.
+  // 2.106.0: 최종 PR의 커밋이 모두 이미 통과한 스텝 PR의 합치기 커밋이면(core.finalCoveredBySteps) 앱이 같은 변경을 다시 보는 것을
+  // 기다리지 않는다 — 계획당 1.5~2분(speed-1218). main 합치기·충돌 풀기·최종 수정 등 스텝 밖 커밋이 있으면 지금처럼 기다린다.
+  // 앱이 이미 남긴 지적(finalReviewFinding)은 위에서 그대로 본다.
   const app = await finalAppRunning(pr, finalComments, st);
   if (app.wait) {
-    log(`final PR #${pr.number}: CI passed but the Codex app review is running (${app.why}, since ${app.since}) -> waiting up to ${R.TIMERS.codexAppWaitMin} min`);
-    return;
+    const covered = await finalStepCovered(run, pr.head.sha).catch((e) => (log(`final PR #${pr.number}: step coverage check failed: ${e.message}`), false));
+    if (!covered) {
+      log(`final PR #${pr.number}: CI passed but the Codex app review is running (${app.why}, since ${app.since}) -> waiting up to ${R.TIMERS.codexAppWaitMin} min`);
+      return;
+    }
+    log(`final PR #${pr.number}: every commit is a step PR that already passed review -> not waiting for the Codex app re-review (${app.why})`);
   }
   if (app.ranOut) log(`final PR #${pr.number}: Codex app review not finished after ${R.TIMERS.codexAppWaitMin} min (${app.why}); merging on CI`);
   try {
@@ -1389,17 +1398,29 @@ async function foreignOnFinal(run, head) {
   const commits = await compareCommits(head);
   if (!commits.length) return [];
   const reviewed = st.reviewedHead ? (await compareCommits(st.reviewedHead)).map((c) => c.sha) : [];
-  const passedPrs = Object.values(st.passed ?? {}).filter(Number.isFinite);
-  const stepShas = [];
+  const stepShas = await stepMergeShas(run, commits);
+  const foreign = C.foreignCommits(commits, { stepShas, reviewed });
+  if (foreign.length) log(`final PR of run #${run.n}: commits made outside the engine: ${foreign.join(", ")}`);
+  return foreign;
+}
+
+/** 2.100.4: 커밋 중 이 run의 통과한 스텝 PR 합치기 커밋(PR의 merge_commit_sha와 같은 것)의 sha. */
+async function stepMergeShas(run, commits) {
+  const passedPrs = Object.values(run.state?.passed ?? {}).filter(Number.isFinite);
+  const out = [];
   for (const c of commits) {
     const prNum = C.stepMergePr(c, run.n, passedPrs);
     if (!prNum) continue;
     const p = await gh().get(`/pulls/${prNum}`, { allow404: true });
-    if (p?.merge_commit_sha === c.sha) stepShas.push(c.sha);
+    if (p?.merge_commit_sha === c.sha) out.push(c.sha);
   }
-  const foreign = C.foreignCommits(commits, { stepShas, reviewed });
-  if (foreign.length) log(`final PR of run #${run.n}: commits made outside the engine: ${foreign.join(", ")}`);
-  return foreign;
+  return out;
+}
+
+/** 2.106.0: 최종 PR의 커밋이 모두 통과한 스텝 PR의 합치기 커밋인가(core.finalCoveredBySteps). */
+async function finalStepCovered(run, head) {
+  const commits = await compareCommits(head);
+  return C.finalCoveredBySteps(commits, { stepShas: await stepMergeShas(run, commits) });
 }
 
 /**
@@ -1554,9 +1575,18 @@ async function stalePlans() {
   }
 }
 
-/** Auto mode: ask plan-next for the next plan (it re-checks everything itself, so extra calls are harmless). */
-async function dispatchNextPlan(why) {
+/**
+ * Auto mode: ask plan-next for the next plan (it re-checks everything itself, so extra calls are harmless).
+ * 2.106.0: 이미 줄 선 plan-next가 있으면 부르지 않고, 순찰(ifIdle)은 도는 중인 것이 있어도 부르지 않는다(reconcile.planNextBusy).
+ * 목록을 못 읽으면 전처럼 부른다(놓치는 것보다 한 번 더가 낫다).
+ */
+async function dispatchNextPlan(why, { ifIdle = false } = {}) {
   if (!SW().auto) return;
+  const runs = await ro().get("/actions/workflows/plan-next.yml/runs?per_page=10")
+    .then((r) => r?.workflow_runs ?? [])
+    .catch((e) => (log(`plan-next runs read failed: ${e.message}`), null));
+  const busy = runs ? R.planNextBusy(runs, { running: ifIdle }) : { busy: false };
+  if (busy.busy) return log(`plan-next not dispatched (${why}): run ${busy.id ?? "?"} is already ${busy.status}`);
   try {
     await ro().post("/actions/workflows/plan-next.yml/dispatches", { ref: "main" });
     log(`plan-next dispatched (${why})`);
@@ -1597,7 +1627,7 @@ async function watchdog() {
     if (a.act === "startWaiting") await startWaiting(null).catch((e) => log(`startWaiting failed: ${e.message}`));
     // G2: G1이 계획을 시작했으면 그 계획이 열린 [plan]이므로 plan-next를 부르지 않는다.
     // 2.95.4: 취소된 계획(소유자가 orch:cancel)도 다음 계획을 막지 않는다 — 2026-12-12 허브 #616이 취소 뒤에도 열려 있어 순찰이 plan-next를 안 부름.
-    if (a.act === "planNext" && !R.planOpen(await gh().all("/issues?state=open"), (i) => C.blocksNextPlan(i))) await dispatchNextPlan("순찰");
+    if (a.act === "planNext" && !R.planOpen(await gh().all("/issues?state=open"), (i) => C.blocksNextPlan(i))) await dispatchNextPlan("순찰", { ifIdle: true });
     // G3: 예전 pm-merge 매시 cron 대신. pm-merge가 스스로 PR마다 판단한다(아무것도 할 게 없으면 그냥 끝남).
     if (a.act === "pmMerge") await ro().post("/actions/workflows/pm-merge.yml/dispatches", { ref: "main" }).catch((e) => log(`pm-merge dispatch failed: ${e.message}`));
     // G4 (2.23.2): 이 저장소 BOT_PAT의 쓰기 권한(틀린 본문 POST → 422/403)과 만료(14일 전). 문제면 orch:token Issue.

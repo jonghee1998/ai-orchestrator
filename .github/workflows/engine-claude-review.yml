@@ -93,13 +93,15 @@ jobs:
       - name: Install dependencies
         if: steps.prep.outputs.skip != 'true'
         run: if [ -f package-lock.json ]; then npm ci; fi
-      - name: Set up Python (repos with requirements.txt)
-        if: steps.prep.outputs.skip != 'true' && hashFiles('requirements.txt') != ''
+      # 2.106.0: Codex 직접 검수(reviewer=codex)는 파이썬 테스트를 돌리지 않는다(샌드박스 셸 제한 — 퀀트 #543 검수 '셸 제한으로 실행하지 않고').
+      # 그런데 파이썬 설치에 검수마다 40~53초(검수 자체는 평균 33초)를 썼다 → Codex 검수는 건너뛴다. Claude 검수는 pytest를 돌릴 수 있어 그대로.
+      - name: Set up Python (repos with requirements.txt, not for the Codex review)
+        if: steps.prep.outputs.skip != 'true' && inputs.reviewer != 'codex' && hashFiles('requirements.txt') != ''
         uses: actions/setup-python@v5
         with:
           python-version: '3.12'
-      - name: Install Python dependencies
-        if: steps.prep.outputs.skip != 'true' && hashFiles('requirements.txt') != ''
+      - name: Install Python dependencies (not for the Codex review)
+        if: steps.prep.outputs.skip != 'true' && inputs.reviewer != 'codex' && hashFiles('requirements.txt') != ''
         run: python -m pip install -r requirements.txt
       # ---- Codex reviews in Actions (2.17.0). The checkout has no repo credentials; the job token is not given to Codex.
       - name: codex CLI 0.177.1 (cache)

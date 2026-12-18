@@ -380,6 +380,18 @@ test("riskOf (2.89.0): judged by the step's paths, then its title — not words 
   assert.deepEqual(C.pickModel(plan, 1), { model: "opus", why: "자동(위험 작업: 위험 경로 supabase/migrations/1.sql)" });
 });
 
+test("2.106.0 riskOf: 패치노트(src/lib/patchnotes.ts)는 문서 — 문서·패치노트만 바꾸는 스텝은 제목에 '배포'가 있어도 Sonnet", () => {
+  // 허브 #678(+5−3, 패치노트·문서)이 '자동(위험 작업: 제목 '배포')'로 Opus를 썼다.
+  const docStep = { id: 1, title: "배포 확인 매뉴얼·패치노트를 2.104.9로 맞추기", task: "x", paths: ["src/lib/patchnotes.ts", "docs/ORCH_MANUAL.md", "docs/PM_HANDOFF.md"] };
+  assert.equal(C.riskOf(docStep), null);
+  assert.deepEqual(C.pickModel({ steps: [docStep] }, 1), { model: "sonnet", why: "자동(일반 작업)" });
+  assert.equal(C.isDocLikePath("src/lib/patchnotes.ts"), true);
+  assert.equal(C.isDocLikePath("lib/patchnotes.mjs"), true);
+  assert.equal(C.isDocLikePath("src/lib/patchnotes-view.tsx"), false, "패치노트를 그리는 화면 코드는 코드");
+  // 코드가 섞이면 제목 단어가 그대로 위험을 올린다
+  assert.match(C.riskOf({ title: "배포 확인 고치기", paths: ["src/lib/patchnotes.ts", "scripts/deploy-check.mjs"] }), /제목 '배포'/);
+});
+
 test("pickModel: plan-level model skips the first fix rounds (auto pick), step model always wins", () => {
   const plan = { model: "opus", steps: [{ id: 1, title: "문구 정리", task: "x" }, { id: 2, title: "t", task: "x", model: "claude-fable-x" }] };
   assert.equal(C.pickModel(plan, 1, 0).model, "opus");                 // implement: plan model
@@ -1179,4 +1191,13 @@ test("2.100.9 brokenPlanReason: 진행 중인데 계획이 없을 때만 이유"
   assert.equal(C.brokenPlanReason({ status: "implementing" }, { steps: [] }, null), null, "계획 있으면 null");
   for (const status of ["blocked", "cancelled", "done"]) assert.equal(C.brokenPlanReason({ status }, null, "e"), null, `${status}는 이미 멈춤`);
   assert.equal(C.brokenPlanReason(null, null, "e"), null, "시작 전 계획은 start가 알림");
+});
+
+test("2.106.0 finalCoveredBySteps: 최종 PR 커밋이 모두 통과한 스텝 PR 합치기 커밋일 때만 true(모르면 false)", () => {
+  const c = (x) => ({ sha: x.repeat(40) });
+  assert.equal(C.finalCoveredBySteps([c("a"), c("b")], { stepShas: ["a".repeat(40), "b".repeat(40)] }), true);
+  assert.equal(C.finalCoveredBySteps([c("a"), c("c")], { stepShas: ["a".repeat(40)] }), false, "main 합치기·충돌 풀기 커밋이 섞임");
+  assert.equal(C.finalCoveredBySteps([], { stepShas: ["a".repeat(40)] }), false, "빈 목록은 모름");
+  assert.equal(C.finalCoveredBySteps([{ sha: "unread-3" }], { stepShas: [] }), false, "다 못 읽은 목록 자리표시");
+  assert.equal(C.finalCoveredBySteps([{}], { stepShas: [undefined] }), false, "sha 없는 커밋");
 });

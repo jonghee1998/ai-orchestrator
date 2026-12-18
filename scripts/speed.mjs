@@ -49,7 +49,7 @@ const stepNums = (s) => s.split("·").map(Number).filter((n) => n > 0);
  */
 export const SITUATIONS = [
   ["clean", "깔끔(평소)", "아래 어느 것에도 안 듦: Codex 검수·Claude 구현, 고치기·멈춤·충돌·차례 대기 없음"],
-  ["codexOff", "Codex 한도 → Claude 대체 검수", "기록에 'Codex 사용량 한도' 또는 'usage_limit'(Codex 리뷰를 쓸 수 없어), 또는 스텝 검수자(stepInfo.reviewer)가 codex가 아닌데 아래 Codex 실패 줄이 없음"],
+  ["codexOff", "Codex 한도 → Claude 대체 검수", "기록에 'Codex 사용량 한도' 또는 'usage_limit'(Codex 리뷰를 쓸 수 없어), 또는 스텝 검수자(stepInfo.reviewer)가 codex가 아닌데 아래 Codex 실패 줄이 없음, 또는 Codex 앱 한도(2.106.0: 통과 기록 'Codex 앱 사용량 한도로 앱 검수 없음'·stepInfo.appLimit — 엔진 검수만으로 통과)"],
   ["codexError", "Codex 실행 실패 → Claude 대체 검수", "기록에 'Codex 직접 검수가 판정을 내지 못'(결과 파일 없음·형식 오류·실행 실패)"],
   ["claudeOff", "Claude 못 씀 → Codex 구현", "스텝 구현자(stepInfo.impl)가 codex, 또는 기록에 'Claude 사용량 한도'"],
   ["fixRounds", "검수 지적 → 고치기 반복", "기록에 '🔁 Step N 검증 실패'가 1번 이상"],
@@ -62,7 +62,7 @@ export const SITUATIONS = [
   ["denied", "AI가 권한에 막힘", "스텝 PR 본문에 '권한에 막힌 호출'이 1번 이상"],
 ];
 const SITU_RE = [
-  ["codexOff", /Codex 사용량 한도|usage_limit/],
+  ["codexOff", /Codex (?:앱 )?사용량 한도|usage_limit/],   // 2.106.0: 'Codex 앱 사용량 한도'(core.CODEX_APP_LIMIT_NOTE)
   ["codexError", /Codex 직접 검수가 판정을 내지 못/],
   ["claudeOff", /Claude 사용량 한도|Codex에게 (구현|수정)/],
   ["fixRounds", /^🔁 Step \d+ 검증 실패/],
@@ -138,6 +138,7 @@ export function planTimeline({ issue, comments, planRunStart = null, prevDone = 
   const fin = st.finalPr ? ci[st.finalPr] : null;
   const engineSha = st.engineSha ?? null;
   if (!seen.has("codexError") && Object.values(st.stepInfo ?? {}).some((i) => i.reviewer && i.reviewer !== "codex")) seen.add("codexOff");
+  if (Object.values(st.stepInfo ?? {}).some((i) => i.appLimit)) seen.add("codexOff");   // 2.106.0: 마지막 스텝은 ✅ 줄 없이 🎉로 가서 기록 글자로 못 셈
   if (Object.values(st.stepInfo ?? {}).some((i) => i.impl === "codex")) seen.add("claudeOff");
   if (queued != null) seen.add("queued");
   if (reviews >= 2) seen.add("auditRounds");

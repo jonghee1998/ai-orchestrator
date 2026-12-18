@@ -14,6 +14,7 @@ import * as C from "./core.mjs";
 import { client } from "./github.mjs";
 import { TIMERS } from "./reconcile.mjs";
 import { applyWeeklyLock } from "./weekly-lock.mjs";
+import { hasPreflightLine } from "./pm-preflight.mjs";
 
 export const PM_LABEL = "orch:pm";
 /** 엔진 자신이 만드는 체크(판정에서 뺌). main.mjs SELF_CHECKS와 같다. */
@@ -25,6 +26,17 @@ const MARK = "<!-- orch-pm-merge:v1 -->";
 export const RECUR_RE = /재발\s*방지/;
 export const RECUR_REASON = "본문에 '재발 방지'(이번에 넣은 장치) 없음 — PM이 PR 본문에 적으면 이어서 진행";
 const RECUR_MARK = "<!-- orch-pm-recur:v1 -->";
+/**
+ * 2.106.0: PM이 올리기 전에 scripts/orch/pm-preflight.mjs를 돌려 그 결과 줄(`pm-preflight: …`)을 본문에 붙였나. 없으면 경고 댓글만
+ * 남긴다(반영은 막지 않음). CI가 올린 뒤에야 잡던 문서 맞춤·영향 문서·관련 테스트·버전 겹침을 올리기 전에 잡으려는 것(speed-1218).
+ */
+export const PREFLIGHT_MARK = "<!-- orch-pm-preflight:v1 -->";
+export const PREFLIGHT_WARN = "본문에 'pm-preflight:' 줄 없음 — 올리기 전 검사(node scripts/orch/pm-preflight.mjs)를 돌리지 않은 것 같음(경고만, 반영은 막지 않음)";
+/** 경고할 문구, 없으면 null. orch:pm 라벨이 있고 초안이 아닌 PR만. */
+export function preflightWarning(pr, labels) {
+  if (!(labels ?? []).includes(PM_LABEL) || pr?.draft) return null;
+  return hasPreflightLine(pr?.body) ? null : PREFLIGHT_WARN;
+}
 /** 2.42.0: main과 충돌한 PM PR은 CI가 아예 돌지 않아 조용히 멈춘다 → 커밋마다 한 번 댓글로 알린다(PM이 PR 소식으로 바로 봄). */
 export const CONFLICT_REASON = "main과 충돌 — PM이 풀어야 함";
 export const conflictMark = (sha) => `<!-- orch-pm-conflict:v1 ${sha} -->`;
@@ -214,6 +226,14 @@ async function run() {
     const comments = await ro.all(`/issues/${pr.number}/comments`);
     const d = decidePmMerge({ pr, owner, labels: (pr.labels ?? []).map((l) => l.name), files, checks, comments, codexOn: sw.codex, opusOn: sw.opus, codexLimitedUntil });
     console.log(`[pm-merge] #${pr.number} ${d.action}: ${d.reason}`);
+    const pfWarn = preflightWarning(pr, (pr.labels ?? []).map((l) => l.name));
+    if (pfWarn) {
+      console.log(`[pm-merge] #${pr.number} warning: ${pfWarn}`);
+      // 지금 합치는 PR은 반영 댓글 한 줄에 같이 적는다(댓글 하나 더 달지 않음). 기다리는 PR만 따로 한 번 알린다.
+      if (rw && d.action !== "skip" && d.action !== "merge" && needsNote(comments, PREFLIGHT_MARK)) {
+        await rw.post(`/issues/${pr.number}/comments`, { body: `${PREFLIGHT_MARK}\n${C.LOG_MARK}\n⚠️ PM PR 본문에 \`pm-preflight:\` 줄이 없어요. 올리기 전 검사(\`node scripts/orch/pm-preflight.mjs\`: 문서 맞춤·영향 문서·관련 테스트·버전 겹침)를 돌리고 마지막 줄을 본문에 붙여 주세요. 경고만이고 반영은 막지 않아요.` }).catch((e) => console.log(`[pm-merge] #${pr.number} preflight note failed: ${e.status ?? e.message}`));
+      }
+    }
     if (rw && shouldDisableAutoMerge(pr, (pr.labels ?? []).map((l) => l.name), d)) await disableAutoMerge(rw, pr, comments);
     if (d.action === "review" && rw && !paused) {
       // review 잡을 먼저 부르고(워크플로 토큰 — BOT_PAT에는 Actions 권한이 없음), 성공했을 때만 요청 표시를 남긴다.
@@ -243,7 +263,7 @@ async function run() {
     if (d.action !== "merge" || !rw) continue;
     try {
       await rw.put(`/pulls/${pr.number}/merge`, { merge_method: "squash", sha: pr.head.sha, commit_title: `${pr.title} (#${pr.number})` });
-      await rw.post(`/issues/${pr.number}/comments`, { body: `${C.LOG_MARK}\n🏁 PM PR 자동 반영 (${d.reason}).` });
+      await rw.post(`/issues/${pr.number}/comments`, { body: `${C.LOG_MARK}\n🏁 PM PR 자동 반영 (${d.reason}).${pfWarn ? `\n⚠️ ${pfWarn}` : ""}` });
     } catch (e) {
       console.log(`[pm-merge] #${pr.number} merge failed: ${e.status ?? e.message}`);
     }
