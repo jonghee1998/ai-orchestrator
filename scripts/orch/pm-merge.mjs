@@ -13,6 +13,7 @@ import { fileURLToPath } from "node:url";
 import * as C from "./core.mjs";
 import { client } from "./github.mjs";
 import { TIMERS } from "./reconcile.mjs";
+import { applyWeeklyLock } from "./weekly-lock.mjs";
 
 export const PM_LABEL = "orch:pm";
 /** 엔진 자신이 만드는 체크(판정에서 뺌). main.mjs SELF_CHECKS와 같다. */
@@ -252,5 +253,5 @@ async function run() {
 if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
   const cmd = { run, "review-prepare": reviewPrepare, "review-publish": reviewPublish }[process.argv[2] ?? "run"];
   if (!cmd) { console.error("usage: pm-merge.mjs [run|review-prepare|review-publish]"); process.exit(2); }
-  cmd().catch((e) => { console.error(e); process.exit(1); });
+  applyWeeklyLock(process.env).then(cmd).catch((e) => { console.error(e); process.exit(1); });   // 2.103.0: 주간 사용량 잠금
 }

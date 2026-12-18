@@ -105,6 +105,7 @@ const CASES = {
           assert.deepEqual(run(st, {}, { unblockOpen: false }), [], "관문이 닫혀 있으면 기다림");
           assert.deepEqual(run({ ...st, unblockAt: ago(4) }, {}, { unblockOpen: true }), [], "중단당 한 번");
           assert.deepEqual(run({ ...st, blockKind: "final" }, {}, { unblockOpen: true }), [], "최종 PR 문제는 사람 몫");
+          assert.deepEqual(run({ ...st, blockKind: "branch" }, {}, { unblockOpen: true }), [], "2.100.6 지워진 통합 브랜치도 사람 몫");
           assert.deepEqual(run({ status: "blocked", blockKind: "work", updatedAt: ago(999) }, {}, { unblockOpen: true }), [], "2.21.0 전에 중단된 run은 깨우지 않음");
         }],
   L1: [() => assert.equal(laneIdle({ status: "reviewing", lanes: {} }), true, "레인이 다 끝났는데 다음 스텝·최종 PR이 안 열림"),
@@ -116,7 +117,7 @@ const CASES = {
        }],
   G3: [() => assert.deepEqual(rules(reconcileRepo({ auto: false, active: true, pmPrs: 1 })), ["G3:pmMerge"], "자동 모드와 무관"),
        () => assert.deepEqual(reconcileRepo({ auto: false, active: true, pmPrs: 0 }), [])],
-  G4: [() => assert.deepEqual(rules(reconcileRepo({ hasToken: true })), ["G4:tokenCheck", "G5:setupCheck"], "할 일이 없어도 토큰은 봄"),
+  G4: [() => assert.deepEqual(rules(reconcileRepo({ hasToken: true })), ["G4:tokenCheck", "G5:setupCheck", "G9:doneBoards"], "할 일이 없어도 토큰은 봄"),
        () => assert.deepEqual(reconcileRepo({ hasToken: false }), [], "토큰이 없으면 엔진 자체가 실패로 드러남")],
   G5: [() => assert.ok(rules(reconcileRepo({ hasToken: true })).includes("G5:setupCheck"), "할 일이 없어도 설정은 봄"),
        () => assert.ok(!rules(reconcileRepo({ hasToken: false })).includes("G5:setupCheck"), "Issue를 쓸 토큰이 없으면 건너뜀")],
@@ -164,7 +165,7 @@ const CASES = {
          assert.equal(sp({ title: "버그 신고" }), null, "계획이 아님");
          assert.equal(stalePlan({ auto: true, issue: { state: "open", title: "[plan] a", body: MARK, labels: [], user: { login: "me" } }, owner: "me", autoMark: MARK, hash: "h", next: { next: "go" }, nowMs: NOW }), null, "바뀐 시각을 모르면 멈췄다고 보지 않음");
          assert.ok(!rules(reconcileRepo({ auto: false, hasToken: true })).includes("G7:stalePlans"));
-         // 일시정지·작업 시간대 밖이면 감사가 건너뛰므로 G7도 쉰다(안 그러면 사람 없이 계획 닫기·새 계획이 되풀이됨)
+         // 일시정지·주간 잠금이면 감사가 건너뛰므로 G7도 쉰다(안 그러면 사람 없이 계획 닫기·새 계획이 되풀이됨)
          assert.ok(!rules(reconcileRepo({ auto: true, active: true, gated: true })).includes("G7:stalePlans"), "일시정지 중에는 멈춘 계획을 건드리지 않음");
        }],
   // 2.88.0 ai-teaching #291: 원인 run #287이 끝까지 통과했는데 사람이 닫을 때까지 알림이 새 계획을 막았다.
@@ -187,11 +188,36 @@ const CASES = {
          assert.match(src, /alertOpen: alerts\.length > 0/, "순찰이 열린 알림을 넘김");
          assert.match(src, /a\.act === "alertSettle"\) await settleAlerts\(alerts\)/, "G8 연결");
        }],
-  G2: [() => assert.equal(planOpen([{ title: "[plan] a" }], () => true), false, "사람 판단 대기 계획만 있으면 plan-next를 부름"),
+  // 2.97.0 ai-teaching #190: 12-06에 끝나 닫히고 orch:done인데 본문은 '⛔ 중단 — 판단 필요'로 남아 상황판이 멈춘 계획처럼 보임.
+  G9: [() => {
+         assert.ok(rules(reconcileRepo({ hasToken: true })).includes("G9:doneBoards"), "자동 모드·일시정지와 무관하게 늘 봄");
+         assert.ok(rules(reconcileRepo({ hasToken: true, auto: true, active: true, gated: true })).includes("G9:doneBoards"), "일시정지 중에도 표시는 맞춤");
+         const issue = (status, extra = {}) => ({ number: 190, state: "closed", labels: [{ name: C.LABELS.done }], body: C.stateMarker({ v: 1, status, step: 1 }), ...extra });
+         for (const st of ["blocked", "implementing", "reviewing", "fixing", "finalizing", "awaiting_merge", "cancelled"]) assert.equal(C.staleDoneBoard(issue(st)), true, st);
+         const src = fs.readFileSync(path.join(HUB, "scripts/orch/main.mjs"), "utf8");
+         assert.match(src, /a\.act === "doneBoards"\) await syncDoneBoards\(\)/, "G9 연결");
+       },
        () => {
-         assert.equal(planOpen([{ title: "[plan] a" }], () => false), true);
-         assert.equal(planOpen([{ title: "[plan] a", pull_request: {} }], () => false), false, "PR은 계획이 아님");
+         assert.ok(!rules(reconcileRepo({ hasToken: false })).includes("G9:doneBoards"), "Issue를 쓸 토큰이 없으면 건너뜀");
+         const issue = (status, extra = {}) => ({ number: 7, state: "closed", labels: [{ name: C.LABELS.done }], body: C.stateMarker({ v: 1, status }), ...extra });
+         assert.equal(C.staleDoneBoard(issue("done")), false, "이미 완료로 맞음");
+         const doneEmpty = issue("done"); doneEmpty.body += "\n<!-- orch-board:start -->\n### 진행 상황 (orchestrator)\n- [ ] Step 1. a\n- [ ] Step 2. b\n<!-- orch-board:end -->";
+         assert.equal(C.staleDoneBoard(doneEmpty), true, "2.98.4: 완료인데 진행 칸이 빈 채(#190)");
+         const doneFull = issue("done"); doneFull.body += "\n<!-- orch-board:start -->\n### 진행 상황 (orchestrator)\n- [x] Step 1. a — 완료\n- [x] Step 2. b — 완료\n<!-- orch-board:end -->";
+         assert.equal(C.staleDoneBoard(doneFull), false, "2.98.4: 모두 체크면 조용함");
+         const planText = issue("done"); planText.body = "- [ ] 계획 설명 속 체크 칸\n" + planText.body;
+         assert.equal(C.staleDoneBoard(planText), false, "진행 상황 블록 밖 체크 칸은 보지 않음");
+         assert.equal(C.staleDoneBoard(issue("blocked", { state: "open" })), false, "열린 계획은 본문이 사실(다시 돌리는 중일 수 있음)");
+         assert.equal(C.staleDoneBoard(issue("blocked", { labels: [{ name: C.LABELS.blocked }] })), false, "orch:done 없이 닫힌 계획은 건드리지 않음");
+         assert.equal(C.staleDoneBoard(issue("blocked", { pull_request: {} })), false, "PR은 계획이 아님");
+         assert.equal(C.staleDoneBoard({ number: 8, state: "closed", labels: [{ name: C.LABELS.done }], body: "상태 블록 없음" }), false, "진행 표시가 없으면 맞출 것도 없음");
        }],
+  // 2.95.5: planOpen은 판정 함수(C.blocksNextPlan)를 받아 세기만 한다.
+  G2: [() => {
+         assert.equal(planOpen([{ title: "[plan] a", state: "open", labels: [], body: '<!-- orch-state:v1 {"v":1,"status":"cancelled"} -->' }], C.blocksNextPlan), false, "취소된 계획만 있으면 plan-next를 부름");
+         assert.equal(planOpen([{ title: "[plan] a", state: "open", labels: [], pull_request: {} }], C.blocksNextPlan), false, "PR은 계획이 아님");
+       },
+       () => assert.equal(planOpen([{ title: "[plan] a", state: "open", labels: [], body: "" }], C.blocksNextPlan), true)],
 };
 
 for (const [id, [fires, quiet]] of Object.entries(CASES)) {
@@ -220,7 +246,7 @@ test("사람 판단 대기 시간은 순찰 표의 값(core.PARK_AFTER_MIN === T
 const engineFiles = () => fs.readdirSync(path.join(HUB, "scripts/orch")).filter((f) => f.endsWith(".mjs") && !f.endsWith(".test.mjs"));
 // 잠금의 낡음 판정(lock·codex-lock)은 순찰 타이머가 아니다. pm-merge의 기다림 2개도 2.22.0부터 TIMERS에서 온다.
 const TIMER_FILES = new Set(["reconcile.mjs", "lock.mjs", "codex-lock.mjs"]);
-const BOUNDS = new Set(["MAX_LIMIT_MS", "MAX_WAIT_MS"]);   // 한도 시각이 말이 되는지 보는 상한 — 기다림이 아님
+const BOUNDS = new Set(["MAX_LIMIT_MS", "MAX_WAIT_MS", "WEEK_AHEAD_MAX_MS"]);   // 한도·주간 초기화 시각이 말이 되는지 보는 상한 — 기다림이 아님
 
 test("순찰 타이머는 reconcile.mjs 한 곳에만(분·밀리초 상수, minutesSince)", () => {
   for (const f of engineFiles()) {
@@ -332,16 +358,9 @@ test("2.95.3 엔진 취소가 blocked 라벨을 떼고 자동 계획을 닫음",
   assert.match(fn, /state_reason: "not_planned"/);
 });
 
-test("2.95.4 G2: 취소된 계획은 열린 계획으로 세지 않음 + G7이 남은 취소 자동 계획을 닫음", () => {
-  const cancelled = { title: "[plan] x", labels: [{ name: "orch:blocked" }], body: '<!-- orch-state:v1 {"v":1,"status":"cancelled"} -->' };
-  const live = { title: "[plan] y", labels: [], body: "" };
-  const held = (i) => C.isParked(i) || C.isCancelled(i);
-  assert.equal(planOpen([cancelled], held), false, "취소된 계획만 있으면 plan-next를 부름");
-  assert.equal(planOpen([cancelled, live], held), true);
-  assert.equal(planOpen([cancelled], C.isParked), true, "예전 판정(isParked만)은 막혀 있었음");
+test("2.95.4 G7: 2.95.3 전에 취소돼 열린 자동 계획을 순찰이 닫음", () => {
   const main = fs.readFileSync(new URL("./main.mjs", import.meta.url), "utf8");
-  assert.match(main, /R\.planOpen\([^\n]*C\.isCancelled\(i\)/, "순찰 G2가 취소된 계획을 빼고 판단");
   const g7 = main.slice(main.indexOf("async function stalePlans("), main.indexOf("R.stalePlanCandidate({ auto"));
-  assert.match(g7, /AUTO_PLAN_MARK\) && C\.isCancelled\(issue\)/);
+  assert.match(g7, /AUTO_PLAN_MARK\) && C\.runState\(issue\) === "cancelled"/);
   assert.match(g7, /state_reason: "not_planned"/);
 });

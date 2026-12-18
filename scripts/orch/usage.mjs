@@ -9,11 +9,10 @@
 import fs from "node:fs";
 import { pathToFileURL } from "node:url";
 import { client } from "./github.mjs";
-import { CODEX_BOT } from "./core.mjs";
+import { CODEX_BOT, isCodexLimitNotice, codexLimitUntil, codexLimitMemo, codexMemoWhy, CODEX_LIMIT_LABEL, quotaExhausted, fullWithoutReset } from "./core.mjs";
 
 export const USAGE_LABEL = "orch:usage";
 const MARK_RE = /<!-- orch-usage:v1 ([\s\S]*?) -->/;
-const LIMIT_RE = /usage limits?/i;
 
 // rate_limit_event utilization is a 0–1 fraction (same as the anthropic-ratelimit-unified-* headers).
 const pct = (v) => (typeof v === "number" && Number.isFinite(v) && v >= 0 ? Math.round(v * 1000) / 10 : null);
@@ -50,13 +49,28 @@ export function codexQuota(read, prev, nowIso, note) {
 export function codexFromComments(comments, nowMs = Date.now()) {
   const mine = (comments ?? []).filter((c) => c?.user?.login === CODEX_BOT.login && c?.user?.id === CODEX_BOT.id);
   const at = (c) => c.updated_at ?? c.created_at ?? null;
-  const limits = mine.filter((c) => LIMIT_RE.test(c.body ?? "")).map(at).filter(Boolean).sort();
+  const limits = mine.filter((c) => isCodexLimitNotice(c.body))   // 2.95.5: 검수 판정과 같은 판정(전엔 "usage limits" 아무 글이나)
+   .map(at).filter(Boolean).sort();
   const reviews = mine.filter((c) => /"status":"completed"/.test(c.body ?? "")).map(at).filter(Boolean).sort();
   const lastLimitAt = limits.at(-1) ?? null;
   const lastReviewAt = reviews.at(-1) ?? null;
-  // "limited" while the latest signal is a limit message and it is less than 24h old.
-  const limited = !!lastLimitAt && (!lastReviewAt || lastLimitAt > lastReviewAt) && nowMs - Date.parse(lastLimitAt) < 24 * 3600 * 1000;
-  return { limited, lastLimitAt, lastReviewAt };
+  // 2.98.1: 이 댓글들은 참고 기록(마지막 리뷰·한도 응답 시각)만. "한도 걸림"은 codexStatus()가 엔진과 같은 판단으로 정한다.
+  return { lastLimitAt, lastReviewAt };
+}
+
+/**
+ * 2.98.1 상황판의 Codex "한도 걸림" = 엔진 검수 길과 같은 판단(core.codexLimitUntil): 한도 메모(라벨) 또는 실제 남은 양.
+ * limitedUntil을 같이 적어, 스냅샷이 최대 1시간 묵어도 상황판이 그 시각이 지나면 스스로 "정상"으로 돌아오게 한다.
+ * 사용률 조회가 이번에 실패해 지난 값(quota)을 쓰는 경우에도, 그 창의 리셋이 지났으면 걸림으로 보지 않는다(exhaustedUntil).
+ */
+export function codexStatus({ memoLabel = null, quota = null, nowMs = Date.now() } = {}) {
+  // #629 검수 지적: 다 쓴 창 하나라도 리셋 시각을 모르면 풀리는 시각도 모름(null) — 이른 창 시각으로 "정상"이 되지 않게.
+  const limitedUntil = fullWithoutReset(quota) ? null : codexLimitUntil({ memoLabel, quota, nowMs });
+  // 2.98.1: 다 썼는데 리셋 시각을 모르면 걸림 + 시각 없음(null). "다 썼나"와 "언제 풀리나"를 따로 본다.
+  const limited = !!limitedUntil || quotaExhausted(quota, nowMs);
+  // 왜 걸렸나: 로그인 없음 메모(2.93.2)만 있으면 "login", 그 밖엔 "limit"(한도).
+  const limitWhy = !limited ? null : limitedUntil && codexLimitMemo(memoLabel, nowMs) === limitedUntil && codexMemoWhy(memoLabel) === "login" ? "login" : "limit";
+  return { limited, limitedUntil, limitWhy };
 }
 
 export function readUsage(body) {
@@ -89,7 +103,7 @@ export function usageBody(u) {
       : "사용률 확인 불가",
     `_확인: ${kst(u.codex.quotaCheckedAt)}${u.codex.quotaError ? ` · 이번 조회: ${u.codex.quotaError}` : ""}_`,
     u.codex.needsLogin ? "- 🔑 **폰 로그인 필요** — Actions → `codex-login` → Run workflow 후 이 Issue에 올라오는 코드로 승인" : "",
-    `- 상태: ${u.codex.limited ? "⚠️ 한도 소진 — Opus가 대체 검수 중" : "정상"}`,
+    `- 상태: ${u.codex.limited ? `⚠️ ${u.codex.limitWhy === "login" ? "로그인 없음" : "한도 소진"} — Opus가 대체 검수 중${u.codex.limitedUntil ? ` (${kst(u.codex.limitedUntil)}에 풀림)` : ""}` : "정상"}`,
     `- 마지막 리뷰 완료: ${kst(u.codex.lastReviewAt)} · 마지막 한도 응답: ${kst(u.codex.lastLimitAt)}`,
     "",
     `<!-- orch-usage:v1 ${JSON.stringify(u)} -->`,
@@ -121,8 +135,10 @@ async function publish(file) {
   let read = null;
   try { if (env.CODEX_LIMITS_FILE && fs.existsSync(env.CODEX_LIMITS_FILE)) read = JSON.parse(fs.readFileSync(env.CODEX_LIMITS_FILE, "utf8")); } catch { read = null; }
   const q = codexQuota(read, prev?.codex, now.toISOString(), env.CODEX_NOTE || null);
-  const exhausted = q.quota?.allowed === false || (q.quota?.weekly?.pct ?? 0) >= 100 || (q.quota?.fiveHour?.pct ?? 0) >= 100;
-  const codex = { ...activity, ...q, limited: activity.limited || (!!q.quota && exhausted) };
+  let memoLabel = null;
+  try { memoLabel = await gh.get(`/labels/${encodeURIComponent(CODEX_LIMIT_LABEL)}`, { allow404: true }); }
+  catch (e) { console.log(`[usage] codex limit memo unavailable: ${e.status ?? e.message}`); }
+  const codex = { ...activity, ...q, ...codexStatus({ memoLabel, quota: q.quota, nowMs: now.getTime() }) };
 
   // Keep the last good Claude value when this probe could not read one (skipped or failed).
   const u = {

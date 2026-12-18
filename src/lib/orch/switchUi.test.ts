@@ -1,7 +1,8 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import type { SwitchKey, Switches } from "./model";
-import { alignResultMessage, alignSwitches, differsText, switchResultMessage, type SwitchAllResponse } from "./switchUi";
+import { alignResultMessage, alignSwitches, differsText, switchResultMessage, SWITCH_HINT, SWITCH_LABEL, type SwitchAllResponse } from "./switchUi";
+import { FLAG_KEYS } from "./model";
 
 const OK = (repo: string) => ({ repo, saved: true, woke: true });
 const ALL_OK = /^\d+개 프로젝트에 적용$/;
@@ -56,49 +57,40 @@ test("switchResultMessage: 503 → existing write-token wording; other errors an
 
 test("differsText: key labels with short repo names; none → null", () => {
   assert.equal(differsText([]), null);
-  assert.equal(differsText([{ key: "codex", repos: ["o/b"] }, { key: "window", repos: ["o/b", "o/c"] }]), "일부 프로젝트 값이 다름: Codex(b) · 작업 시간대(b, c)");
+  assert.equal(differsText([{ key: "codex", repos: ["o/b"] }, { key: "auto", repos: ["o/b", "o/c"] }]), "일부 프로젝트 값이 다름: Codex 검수(b) · 자동 모드(b, c)");
 });
 
 // ---------------------------------------------------------------- alignSwitches / alignResultMessage
 
-const VALUE: Switches = { sonnet: true, opus: true, fable: true, codex: false, paused: false, auto: false, codexDev: true, window: "08:00-24:00" };
+const VALUE: Switches = { sonnet: true, opus: true, fable: true, codex: false, paused: false, auto: false, codexDev: true };
 
-test("alignSwitches: only differing keys, in FLAG_KEYS → window order, with the reference value", async () => {
-  const calls: [SwitchKey, boolean | string][] = [];
-  const out = await alignSwitches(VALUE, [{ key: "window", repos: ["o/b"] }, { key: "codex", repos: ["o/b"] }], async (k, v) => { calls.push([k, v]); return r200([OK("o/a"), OK("o/b")]); });
-  assert.deepEqual(calls, [["codex", false], ["window", "08:00-24:00"]]);
-  assert.deepEqual(out.map((k) => k.key), ["codex", "window"]);
-  assert.deepEqual(alignResultMessage(out), { tone: "ok", text: "모두 맞춤 · Codex, 작업 시간대" });
+test("alignSwitches: only differing keys, in FLAG_KEYS order, with the reference value", async () => {
+  const calls: [SwitchKey, boolean][] = [];
+  const out = await alignSwitches(VALUE, [{ key: "auto", repos: ["o/b"] }, { key: "codex", repos: ["o/b"] }], async (k, v) => { calls.push([k, v]); return r200([OK("o/a"), OK("o/b")]); });
+  assert.deepEqual(calls, [["codex", false], ["auto", false]]);
+  assert.deepEqual(out.map((k) => k.key), ["codex", "auto"]);
+  assert.deepEqual(alignResultMessage(out), { tone: "ok", text: "모두 맞춤 · Codex 검수, 자동 모드" });
 });
 
-test("alignSwitches mixed: first key rejected → next keys continue; one key save failure, another wake failure, all identified", async () => {
-  // 기준 값의 작업 시간대가 형식에 맞지 않음(옛 값) → switchChange 거부, 요청 없음
-  const value: Switches = { ...VALUE, window: "아무때나" };
-  const differs = [{ key: "sonnet" as const, repos: ["o/b"] }, { key: "opus" as const, repos: ["o/b"] }, { key: "codex" as const, repos: ["o/c"] }, { key: "window" as const, repos: ["o/b"] }];
+test("alignSwitches mixed: first key request fails → next keys continue; one key save failure, another wake failure, all identified", async () => {
+  const differs = [{ key: "sonnet" as const, repos: ["o/b"] }, { key: "opus" as const, repos: ["o/b"] }, { key: "codex" as const, repos: ["o/c"] }];
   const replies: Record<string, () => Promise<SwitchAllResponse>> = {
     sonnet: async () => { throw new Error("offline"); }, // 요청 실패
     opus: async () => ({ status: 200, body: { ok: false, results: [OK("o/a"), { repo: "o/b", saved: false, woke: false, error: "GitHub 403" }] } }),
     codex: async () => r200([OK("o/a"), { repo: "o/c", saved: true, woke: false }]),
   };
   const calls: string[] = [];
-  const out = await alignSwitches(value, differs, (k) => { calls.push(k); return replies[k](); });
-  assert.deepEqual(calls, ["sonnet", "opus", "codex"]); // window 은 거부되어 요청하지 않음, 앞 키 실패에도 계속
+  const out = await alignSwitches(VALUE, differs, (k) => { calls.push(k); return replies[k](); });
+  assert.deepEqual(calls, ["sonnet", "opus", "codex"]); // 앞 키 실패에도 계속
   assert.deepEqual(out, [
     { key: "sonnet", rejected: "네트워크 오류", results: [] },
     { key: "opus", results: [OK("o/a"), { repo: "o/b", saved: false, woke: false, error: "GitHub 403" }] },
     { key: "codex", results: [OK("o/a"), { repo: "o/c", saved: true, woke: false }] },
-    { key: "window", rejected: "bad_window", results: [] },
   ]);
   const m = alignResultMessage(out);
   assert.equal(m.tone, "warn");
-  assert.equal(m.text, "일부 실패: Sonnet: 거부(네트워크 오류) / Opus: b(저장 실패) / Codex: c(즉시 실행 실패) / 작업 시간대: 거부(bad_window)");
+  assert.equal(m.text, "일부 실패: Claude Sonnet: 거부(네트워크 오류) / Claude Opus: b(저장 실패) / Codex 검수: c(즉시 실행 실패)");
   assert.doesNotMatch(m.text, /모두 맞춤|프로젝트에 적용/);
-});
-
-test("alignSwitches: window rejected by switchChange, other key succeeds → still not a full success", async () => {
-  const out = await alignSwitches({ ...VALUE, window: "x" }, [{ key: "window", repos: ["o/b"] }, { key: "paused", repos: ["o/b"] }], async () => r200([OK("o/a")]));
-  assert.deepEqual(out.map((k) => [k.key, k.rejected ?? null]), [["paused", null], ["window", "bad_window"]]);
-  assert.deepEqual(alignResultMessage(out), { tone: "warn", text: "일부 실패: 작업 시간대: 거부(bad_window)" });
 });
 
 test("alignSwitches: HTTP error, 503 and empty targets are per-key rejections", async () => {
@@ -115,8 +107,48 @@ test("alignSwitches: HTTP error, 503 and empty targets are per-key rejections", 
 test("fable: differsText names Fable(repo); alignSwitches posts fable then codex in FLAG_KEYS order", async () => {
   const differs = [{ key: "fable" as const, repos: ["o/b"] }, { key: "codex" as const, repos: ["o/b"] }];
   assert.match(differsText(differs)!, /Fable\(b\)/);
-  const calls: [SwitchKey, boolean | string][] = [];
+  const calls: [SwitchKey, boolean][] = [];
   const out = await alignSwitches(VALUE, [...differs].reverse(), async (k, v) => { calls.push([k, v]); return r200([OK("o/a"), OK("o/b")]); });
   assert.deepEqual(calls, [["fable", true], ["codex", false]]);
   assert.match(alignResultMessage(out).text, /Fable/);
+});
+
+
+// 2.104.0 재발 방지: 스위치마다 '켜짐: … / 꺼짐: …' 한 줄(사용자가 정한 문구), 엔진 대체 순서와 같은지.
+test("2.104.0 SWITCH_HINT: 모든 스위치에 한 줄, 켜짐/꺼짐(일시정지는 운영 중/멈춤), 엔진 대체와 같은 말", () => {
+  for (const k of FLAG_KEYS) {
+    assert.ok(SWITCH_LABEL[k], k);
+    const want = k === "paused" ? /^운영 중: .+ \/ 멈춤: .+$/ : /^켜짐: .+ \/ 꺼짐: .+$/;
+    assert.match(SWITCH_HINT[k], want, k);
+    assert.ok(!SWITCH_HINT[k].includes("\n"), k);
+  }
+  // 엔진: resolveModel(Sonnet OFF → Opus, Opus OFF → Sonnet, Fable OFF → Opus), reviewRoute(Codex OFF → Opus), pickImpl(대체 개발 OFF → 한도 동안 대기)
+  assert.match(SWITCH_HINT.sonnet, /꺼짐: Opus가 대신 구현/);
+  assert.match(SWITCH_HINT.opus, /꺼짐: Sonnet이 대신 구현/);
+  assert.match(SWITCH_HINT.fable, /꺼짐: Opus가 대신 분석/);
+  assert.match(SWITCH_HINT.codex, /꺼짐: Opus가 대신 검수/);
+  assert.match(SWITCH_HINT.codexDev, /꺼짐: Claude 한도 차면 멈춤/);
+  assert.equal(Object.keys(SWITCH_HINT).length, FLAG_KEYS.length);
+});
+
+test("2.104.0 SWITCH_HINT 의 '꺼짐' 대체 = 엔진이 실제로 하는 일(core.mjs 직접 호출)", async () => {
+  const { pathToFileURL } = await import("node:url");
+  const path = await import("node:path");
+  type Sw = Record<string, boolean>;
+  type Pick = { model: string; why: string };
+  const C = await (new Function("p", "return import(p)") as (p: string) => Promise<{
+    resolveModel: (p: Pick, sw: Sw) => { model?: string; hold?: string };
+    reviewRoute: (sw: Sw, unavailable: boolean) => string | null;
+    pickImpl: (st: unknown, sw: Sw, now: number) => string;
+    MODEL_HEAVY: string; MODEL_LIGHT: string;
+  }>)(pathToFileURL(path.resolve("scripts/orch/core.mjs")).href);
+  const ON: Sw = { sonnet: true, opus: true, fable: true, codex: true, codexDev: true };
+  assert.equal(C.resolveModel({ model: C.MODEL_LIGHT, why: "" }, { ...ON, sonnet: false }).model, C.MODEL_HEAVY, "Sonnet 꺼짐 → Opus");
+  assert.equal(C.resolveModel({ model: C.MODEL_HEAVY, why: "" }, { ...ON, opus: false }).model, C.MODEL_LIGHT, "Opus 꺼짐 → Sonnet");
+  assert.equal(C.resolveModel({ model: "claude-fable-5-2", why: "" }, { ...ON, fable: false }).model, C.MODEL_HEAVY, "Fable 꺼짐 → Opus");
+  assert.equal(C.reviewRoute({ ...ON, codex: false }, false), "claude", "Codex 검수 꺼짐 → Opus(claude)가 검수");
+  const now = Date.now();
+  const limited = { claudeLimitedUntil: new Date(now + 3600_000).toISOString() };
+  assert.equal(C.pickImpl(limited, ON, now), "codex", "대체 개발 켜짐: Claude 한도면 Codex가 구현");
+  assert.equal(C.pickImpl(limited, { ...ON, codexDev: false }, now), "claude", "대체 개발 꺼짐: Claude가 풀릴 때까지(멈춤)");
 });

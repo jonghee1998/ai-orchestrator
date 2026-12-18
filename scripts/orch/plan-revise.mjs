@@ -7,8 +7,10 @@ import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import * as C from "./core.mjs";
+import { writerGate } from "./models.mjs";
 import { client } from "./github.mjs";
 import { previousReviews, roundCap, MAX_ROUNDS } from "./plan-review.mjs";
+import { applyWeeklyLock } from "./weekly-lock.mjs";
 
 export const NOTE_MARK = "<!-- orch:pm-auto -->";
 const STOP_LABELS = ["orch:go", "orch:run", "orch:done", "orch:blocked", "orch:cancel"];
@@ -19,7 +21,7 @@ export function decideRevise({ issue, comments, owner, auto }) {
   comments = C.trustedOnly(comments, owner);   // 2.30.0: 남이 단 '이미 반영함' 표시로 수정을 막을 수 없게
   if (!auto) return { skip: true, reason: "자동 모드 꺼짐" };
   if (issue.state !== "open" || issue.pull_request) return { skip: true, reason: "열린 계획 Issue 아님" };
-  if (!String(issue.title ?? "").startsWith("[plan]")) return { skip: true, reason: "[plan] Issue 아님" };
+  if (!C.isPlanIssue(issue)) return { skip: true, reason: "[plan] Issue 아님" };
   const labels = (issue.labels ?? []).map((l) => (typeof l === "string" ? l : l.name));
   const stop = labels.find((l) => STOP_LABELS.includes(l));
   if (stop) return { skip: true, reason: `이미 시작됨 (${stop})` };
@@ -146,6 +148,10 @@ async function load() {
 async function prepare() {
   const { n, d } = await load();
   if (d.skip) { console.log(`[plan-revise] skip #${n}: ${d.reason}`); setOutput("skip", "true"); return; }
+  // 2.98.0: 일시정지·모델 스위치(엔진 스텝과 같은 규칙). 건너뛰면 순찰 G7이 나중에 다시 부른다.
+  const w = writerGate("plan-revise", C.readSwitches(env));
+  if (w.skip) { console.log(`[plan-revise] skip #${n}: ${w.reason}`); setOutput("skip", "true"); return; }
+  setOutput("claude", w.claude ? "true" : "false");
   const prompt = revisePrompt(d);
   fs.writeFileSync(path.join(env.RUNNER_TEMP ?? ".", "plan-revise-prompt.md"), prompt);   // Codex fallback
   setOutput("skip", "false");
@@ -181,5 +187,5 @@ async function publish() {
 if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
   const cmd = { prepare, publish }[process.argv[2]];
   if (!cmd) { console.error("usage: plan-revise.mjs prepare|publish"); process.exit(2); }
-  cmd().catch((e) => { console.error(e); process.exit(1); });
+  applyWeeklyLock(process.env).then(cmd).catch((e) => { console.error(e); process.exit(1); });   // 2.103.0: 주간 사용량 잠금
 }

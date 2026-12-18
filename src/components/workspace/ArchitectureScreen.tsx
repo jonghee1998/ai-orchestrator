@@ -81,7 +81,7 @@ const CONTROLS: [string, string][] = [
   ["한도 대응", "Claude 한도면 Codex가 이어서 개발(스위치로 끄면 풀리는 시각까지 대기). 중단하지 않음."],
   ["재시도 · 승격", "스텝마다 최대 3회 자동 수정, 2회 실패하면 Opus로 올림. 그래도 안 되면 멈추고 PM이 원인 보고."],
   ["보호 파일", "구현 AI는 .github · scripts/orch(엔진)를 고칠 수 없음. 고치면 푸시가 거부됨."],
-  ["스위치", "Sonnet · Opus · Fable · Codex · Codex 개발 대체 · 자동 모드 ON/OFF, 일시정지, 시간대. 끄면 새 작업만 막음."],
+  ["스위치", "Sonnet · Opus · Fable · Codex · Codex 개발 대체 · 자동 모드 ON/OFF, 일시정지, 시간대. 끄면 새로 맡기는 일만 막고, 계획 다음 단계·새 계획 쓰기도 다시 켤 때까지 기다림."],
   ["자동 계획 상한", "하루 8개, 열린 계획 · 진행 · 중단된 run이 있으면 새 계획을 쓰지 않음."],
   ["비밀 정보", "토큰 · 비밀번호는 GitHub · Vercel 비밀 설정에만. 코드 · 로그 · 테스트에 넣지 않음."],
   ["작업 한도", "구현 1회당 150동작. 무한 반복을 막는 안전장치."],
@@ -100,7 +100,7 @@ const ROUTINES: [string, string][] = [
 
 const REPO_SETTINGS: [string, string][] = [
   ["Secrets", "CLAUDE_CODE_OAUTH_TOKEN · BOT_PAT(소유자 토큰) · CODEX_AUTH_KEY(Codex 로그인 암호화). 등록된 모든 저장소 같음"],
-  ["Variables", "ORCH_AUTO · ORCH_CODEX_DEV · ORCH_SONNET · ORCH_OPUS · ORCH_FABLE · ORCH_CODEX · ORCH_PAUSED · ORCH_WINDOW. 상황판 스위치가 모든 저장소에 한 번에 씀"],
+  ["Variables", "ORCH_AUTO · ORCH_CODEX_DEV · ORCH_SONNET · ORCH_OPUS · ORCH_FABLE · ORCH_CODEX · ORCH_PAUSED. 상황판 스위치가 모든 저장소에 한 번에 씀"],
   ["필수 검사", "ai-orchestrator: test · screens / Personal-dashboard: test · screens · db · pii / Quant-Auto-Trade: test · pii · screens · db / ai-teaching: test · pii · screens · db"],
   ["main 규칙", "자동 머지 허용 · 필수 검사 통과해야 반영 · 브랜치 삭제 금지 · 강제 push 금지"],
   ["Codex 앱", "저장소 Code review 켜짐. Actions의 Codex는 로그인을 캐시에 암호화해 씀"],

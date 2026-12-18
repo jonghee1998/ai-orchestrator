@@ -4,6 +4,7 @@ import fs from "node:fs";
 import {
   SITUATIONS, TOKEN_WARN, parseTokenArtifact, tokenCost, tokenSummary, dayWarning, prevTokenTotals, dailyComment,
   summarize, planTimeline, collectTokens, tokenTable, shouldPublish, publishDaily, SPEED_MARK,
+  bottleneckRows, bottleneckList,
 } from "./speed.mjs";
 import { artifactName } from "./orch/tokens.mjs";
 
@@ -135,4 +136,56 @@ test("건강검진이 매일 속도·토큰 기록을 부름(실패해도 건강
   const step = y.split("- name: Speed and token record")[1] ?? "";
   assert.match(step, /continue-on-error: true/);
   assert.match(step, /node scripts\/speed\.mjs/);
+});
+
+// 2.98.0 재발 방지: 08:18 KST(=전날 23:18 UTC) 기록 제목이 전날 날짜로 찍혔다(12-13 기록이 "12-12").
+import { speedTitleDay } from "./speed.mjs";
+test("2.98.0 speedTitleDay: 기록 제목은 한국 날짜", () => {
+  assert.equal(speedTitleDay("2026-12-12T23:16"), "2026-12-13");
+  assert.equal(speedTitleDay("2026-12-12T09:34"), "2026-12-12");
+});
+
+// 12-13 전체 점검 10번 "병목 찾기": 가운데값에 묻힌 긴 곳을 놓쳐서(퀀트 #489 653분) 기준 넘는 곳을 하나하나 다 적게 함.
+test("병목 목록: 가운데값이 아니라 기준 넘은 곳을 모두, 긴 순서로", () => {
+  const plans = [
+    { repo: "o/Quant", number: 489, audit: 5, queue: 0, final: 10, blocked: 0, missedMin: 0, situations: ["clean"],
+      steps: [
+        { step: 1, impl: 12, afterPr: 20, waitAfterCi: 2, fixes: 0, lost: 0, denied: 0 },
+        { step: 2, impl: 25, afterPr: 653, waitAfterCi: 153, fixes: 3, blocks: 1, lost: 600, denied: 4, reviewer: "codex", ci: 30 },
+      ] },
+    { repo: "o/hub", number: 7, audit: 45, auditRounds: 3, queue: 40, final: 35, finalCi: 20, blocked: 25, blocks: 1, missedMin: 30, missed: 2, situations: ["blocked"],
+      steps: [{ step: 1, impl: 31, implBy: "codex", afterPr: 61, waitAfterCi: 0, fixes: 0, lost: 0, denied: 0, ci: 15 }] },
+    { repo: "o/clean", number: 1, audit: 3, queue: 0, final: 2, blocked: 0, missedMin: 0, situations: ["clean"], steps: [{ step: 1, impl: 5, afterPr: 9, fixes: 0, lost: 0 }] },
+  ];
+  const rows = bottleneckRows(plans);
+  const where = rows.map((r) => `${r.where}|${r.phase}`);
+  // 깨끗한 계획·짧은 스텝은 안 나옴
+  assert.ok(!where.some((w) => w.startsWith("clean")));
+  assert.ok(!where.includes("Quant #489 Step 1|구현"));
+  // 긴 곳은 다 나옴
+  for (const w of ["Quant #489 Step 2|재수정", "Quant #489 Step 2|CI 끝난 뒤 대기", "Quant #489 Step 2|막힌 명령",
+    "hub #7|감사", "hub #7|차례 기다림", "hub #7|마무리(최종 PR)", "hub #7|중단", "hub #7|이벤트 놓침", "hub #7 Step 1|구현", "hub #7 Step 1|PR 뒤 통과까지"]) {
+    assert.ok(where.includes(w), w);
+  }
+  // 재수정으로 잡힌 스텝은 'PR 뒤 통과까지'를 따로 또 적지 않음(같은 시간 두 번 세지 않기)
+  assert.ok(!where.includes("Quant #489 Step 2|PR 뒤 통과까지"));
+  // 긴 순서
+  assert.deepEqual(rows.map((r) => r.min), [...rows.map((r) => r.min)].sort((a, b) => b - a));
+  assert.equal(rows[0].where, "Quant #489 Step 2");
+});
+
+test("병목 목록 글: 없으면 '없음', 많으면 30줄 + 나머지 수", () => {
+  assert.match(bottleneckList([]), /기준을 넘은 곳 없음/);
+  const many = Array.from({ length: 35 }, (_, i) => ({ where: `r #${i}`, phase: "구현", min: 40, why: "구현이 김" }));
+  const out = bottleneckList(many).split("\n");
+  assert.equal(out.length, 31);
+  assert.match(out.at(-1), /그 밖에 5곳/);
+});
+
+test("하루 보고에 '병목 목록' 칸이 있음", () => {
+  const plans = [{ repo: "o/Quant", number: 9, audit: 50, auditRounds: 2, queue: 0, final: 1, blocked: 0, missedMin: 0, situations: ["auditRounds"], steps: [] }];
+  const sum = summarize(plans);
+  const body = dailyComment(sum, plans, { since: "2026-12-12T00:00", until: "2026-12-13T00:00" }, [], null, null);
+  assert.match(body, /병목 목록/);
+  assert.match(body, /Quant #9 · 감사 50분/);
 });

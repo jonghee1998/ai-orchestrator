@@ -37,3 +37,8 @@ test("parseExpiry reads GitHub's header; tokenProblems warns 14 days ahead, afte
   assert.match(miss[0], /o\/r의 Contents 쓰기 권한이 없습니다/);
   assert.match(miss[0], /Repository access에 r를 넣고/);
 });
+
+test("2.100.7 probeResult: GitHub 사용량 제한(403)은 권한 없음이 아니라 모름", () => {
+  assert.equal(probeResult(403, true), "unknown");
+  assert.equal(probeResult(403), "missing");
+});

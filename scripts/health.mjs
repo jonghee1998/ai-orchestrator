@@ -3,7 +3,7 @@
 // 그래서 등록된 모든 저장소를 짧게 본다(읽기만, AI 안 씀):
 //   - 열린 알림 Issue(orch:alert 같은 이유 반복 멈춤 · orch:setup 빠진 설정 · orch:token 토큰 문제) → 빨강
 //   - 지난 24시간 순찰 횟수(orchestrator.yml의 정기 실행·지킴이 호출) — 기대 72회, 절반 미만이면 빨강
-//   - 24시간 넘게 멈춘 계획(orch:blocked) → 노랑(사람 판단 대기)
+//   - 3시간 넘게 사람 판단을 기다리는 계획(orch:blocked) → 빨강(주인 멘션, 2.96.0 — 전엔 24시간 넘어야 노랑, 멘션 없음)
 //   - 지난 24시간 실행 실패(failure·startup_failure·timed_out) 3건 이상 → 노랑
 //   - 허브: 순찰 지킴이(keeper.yml)가 돌거나 기다리는 중이 아니면 빨강(일시정지 중이면 노랑)
 //   - 프로젝트 엔진 호출 파일이 허브 것(sync-engine이 쓸 글자)과 다르면 노랑 — 새 트리거·권한이 그 저장소에 안 닿음
@@ -16,6 +16,7 @@ import { pathToFileURL } from "node:url";
 import { client } from "./orch/github.mjs";
 import { projectCaller } from "./engine-callers.mjs";
 import { envViolations } from "./orch/doc-sync.mjs";
+import { runState, blockedMinutes } from "./orch/core.mjs";
 
 export const HEALTH_LABEL = "orch:health";
 export const ALERT_LABELS = ["orch:alert", "orch:setup", "orch:token"];
@@ -37,6 +38,8 @@ const ICON = { info: "ℹ️", green: "🟢", yellow: "🟡", red: "🔴" };
 // 2.88.0에서 지난 24시간 스텝 PR·댓글의 '권한에 막힌 호출'(tools.mjs) 세기를 도입했다. 2.94.0 사람 결정(12-12)으로 읽기·출력 명령 7개를 허용 목록에 더했다.
 // 허용 목록을 더 넓힐지는 앞으로도 사람이 기록을 보고 정한다. 하루 이 수 이상이면 🟡(AI가 막힐 때마다 한 턴을 버림 — PM이 허용 목록을 넓힐지 제안), 그 아래는 참고 줄만.
 export const DENIED_WARN = 10;
+/** 2.96.0: 멈춘 계획을 사람에게 알리는 시각(시간). PM 자동 재개는 멈춘 뒤 30분 안(parkMin)에 끝나므로 그 뒤는 사람 몫. 점검 간격(3시간)과 같게. */
+export const WAIT_TELL_H = 3;
 export const kstDay = (ms) => new Date(ms + KST).toISOString().slice(0, 10);
 
 /** 한 저장소의 읽은 값 → { level, items[] }. 숫자만 보고 정한다. */
@@ -51,7 +54,9 @@ export function judgeRepo({ repo, alerts = [], patrol = null, patrolRecent = nul
     else if (patrolRecent != null && patrolRecent >= RECENT_PER * PATROL_LOW_RATIO) add("yellow", `지난 24시간 순찰 ${patrol}/${PATROL_PER_DAY}회로 적었지만 최근 ${RECENT_H}시간은 ${patrolRecent}/${RECENT_PER}회 — 회복 중`);
     else add("red", `지난 24시간 순찰 ${patrol}/${PATROL_PER_DAY}회 — 절반도 못 돎`);
   }
-  for (const b of blocked) add("yellow", `24시간 넘게 멈춘 계획: [#${b.number}](${b.url}) ${b.title}`);
+  // 2.96.0: 멈춘 지 WAIT_TELL_H시간이 지난 계획은 PM 자동 재개가 끝난 뒤라 사람 몫 — 🔴(주인 멘션). 2026-12-06~11 퀀트 계획 10개가
+  // '사람 판단 필요' 댓글만 남긴 채 4~5일 멈췄고(멘션 없음), 12-12 ai-teaching #296도 8.5시간 뒤에야 사람이 알았다.
+  for (const b of blocked) add("red", `사람 판단을 기다리는 계획(멈춘 지 ${b.hours ?? WAIT_TELL_H}시간 넘음): [#${b.number}](${b.url}) ${b.title} — 이유를 읽고 orch:go(재개)나 orch:cancel(취소)`);
   const nf = fails.reduce((x, f) => x + f.count, 0);
   // 2.54.0: 그 뒤 같은 워크플로가 다시 성공한 실패(이미 고친 것)는 빼고 센다. 뺀 수는 괄호로만 알림.
   if (nf >= FAIL_WARN) add("yellow", `지난 24시간 실행 실패 중 아직 다시 성공 못 한 ${nf}건 (${fails.slice(0, 3).map((f) => `${f.name} ${f.count}`).join(", ")})${fixed ? ` — 다른 ${fixed}건은 그 뒤 다시 성공` : ""}`);
@@ -158,7 +163,7 @@ export function reportBody(results, nowMs, state) {
     "", `**전체: ${ICON[lv]} ${lv === "green" ? "이상 없음" : lv === "yellow" ? "볼 것 있음" : "고칠 것 있음"}**`, "",
     "| 프로젝트 | 상태 | 내용 |", "|---|---|---|",
     ...results.map((r) => `| ${r.repo.split("/")[1]} | ${ICON[r.level]} | ${r.items.length ? r.items.map((i) => `${ICON[i.level]} ${i.text.replace(/\|/g, "／")}`).join("<br>") : "이상 없음"} |`),
-    "", `기준: 열린 알림 Issue·순찰이 24시간에 ${PATROL_PER_DAY * PATROL_LOW_RATIO}회 미만(단 일시정지 중이거나 최근 ${RECENT_H}시간 순찰이 ${RECENT_PER * PATROL_LOW_RATIO}회 이상이면 🟡)·지킴이 꺼짐은 🔴, 24시간 넘게 멈춘 계획·그 뒤 다시 성공 못 한 실행 실패 3건 이상·권한에 막힌 호출 하루 ${DENIED_WARN}번 이상은 🟡, ℹ️는 참고만. 실행 실패는 그 뒤 같은 워크플로가 다시 성공하면(시작 실패는 어느 브랜치든, 그 밖은 같은 브랜치) 빼는데, 이 확인은 최근 실패 묶음부터 최대 ${FIX_CHECK_MAX}묶음까지만 하고 조회가 실패하거나 브랜치를 모르는 실패는 그대로 세어서, 이미 고친 실패가 남아 보일 수 있어요. 권한에 막힌 호출 수는 스텝 PR에 적힌 줄만 세요(엔진 2.95.1부터 줄에 총수가 적혀 다 세고, 이름을 못 적은 9종째부터는 '그 밖'으로 묶어요. 그 전 줄은 많은 순 8종까지만 적혀 실제보다 적을 수 있어요). 막힌 호출 조회는 하루 안에 갱신된 PR·댓글을 각각 최대 1000건까지만 읽어서, 그보다 많으면 일부가 빠질 수 있어요. 밤(23~08시 KST)엔 멘션하지 않고 아침 첫 점검이 알려요.`,
+    "", `기준: 열린 알림 Issue·순찰이 24시간에 ${PATROL_PER_DAY * PATROL_LOW_RATIO}회 미만(단 일시정지 중이거나 최근 ${RECENT_H}시간 순찰이 ${RECENT_PER * PATROL_LOW_RATIO}회 이상이면 🟡)·지킴이 꺼짐·${WAIT_TELL_H}시간 넘게 사람 판단을 기다리는 계획(PM 자동 재개가 끝난 뒤)은 🔴, 그 뒤 다시 성공 못 한 실행 실패 3건 이상·권한에 막힌 호출 하루 ${DENIED_WARN}번 이상은 🟡, ℹ️는 참고만. 실행 실패는 그 뒤 같은 워크플로가 다시 성공하면(시작 실패는 어느 브랜치든, 그 밖은 같은 브랜치) 빼는데, 이 확인은 최근 실패 묶음부터 최대 ${FIX_CHECK_MAX}묶음까지만 하고 조회가 실패하거나 브랜치를 모르는 실패는 그대로 세어서, 이미 고친 실패가 남아 보일 수 있어요. 권한에 막힌 호출 수는 스텝 PR에 적힌 줄만 세요(엔진 2.95.1부터 줄에 총수가 적혀 다 세고, 이름을 못 적은 9종째부터는 '그 밖'으로 묶어요. 그 전 줄은 많은 순 8종까지만 적혀 실제보다 적을 수 있어요). 막힌 호출 조회는 하루 안에 갱신된 PR·댓글을 각각 최대 1000건까지만 읽어서, 그보다 많으면 일부가 빠질 수 있어요. 밤(23~08시 KST)엔 멘션하지 않고 아침 첫 점검이 알려요.`,
     "", mark(state),
   ];
   return lines.join("\n");
@@ -264,7 +269,10 @@ export async function checkRepo(gh, repo, nowMs, { hub = false, paused = false, 
     const open = (await gh.all(`/repos/${repo}/issues?state=open&per_page=100`)).filter((i) => !i.pull_request);
     const names = (i) => (i.labels ?? []).map((l) => (typeof l === "string" ? l : l.name));
     out.alerts = open.filter((i) => names(i).some((n) => ALERT_LABELS.includes(n))).map((i) => ({ title: String(i.title ?? "").slice(0, 80), url: i.html_url }));
-    out.blocked = open.filter((i) => names(i).includes("orch:blocked") && Date.parse(i.updated_at) < nowMs - DAY).map((i) => ({ number: i.number, url: i.html_url, title: String(i.title ?? "").slice(0, 60) }));
+    // 2.95.5: 멈춤 판정은 core.runState 한 곳 — 취소된 계획(#616처럼 멈춤 표시가 남은 것)은 멈춘 계획으로 세지 않는다.
+    // 2.96.0: 멈춘 시각은 core.blockedMinutes 한 곳(중단 시각 기준 — 댓글 하나로 시계가 되돌아가지 않음).
+    out.blocked = open.filter((i) => ["blocked", "parked"].includes(runState(i, nowMs)) && blockedMinutes(i, nowMs) >= WAIT_TELL_H * 60)
+      .map((i) => ({ number: i.number, url: i.html_url, title: String(i.title ?? "").slice(0, 60), hours: Math.floor(blockedMinutes(i, nowMs) / 60) }));
   } catch (e) { fail(e); }
   try {
     const created = encodeURIComponent(`>=${since}`);

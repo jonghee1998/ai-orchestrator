@@ -75,6 +75,9 @@ const ghServer = http.createServer((req, res) => {
     res.end(hit?.body === undefined ? JSON.stringify({ message: "Not Found" }) : JSON.stringify(hit.body));
   });
 });
+// 2.104.0 주간 잠금: 허브 사용량 메모(라벨) 하나 — 초기화 시각이 화면 작은 줄에 그대로 나오는지 본다(고정값 아님).
+const WEEK_RESET = new Date(Math.ceil((Date.now() + 3 * 86400_000) / 3600_000) * 3600_000).toISOString();
+ghOverrides.set("/repos/jonghee1998/ai-orchestrator/labels/orch%3Aclaude-week", { status: 200, body: { name: "orch:claude-week", description: `7일 20% · 초기화 ${WEEK_RESET} · 확인 ${new Date(Date.now() - 60_000).toISOString()}` } });
 const ghPort = await listen(ghServer);
 
 // ---- app (real build) with throwaway admin credentials
@@ -176,28 +179,44 @@ try {
   const navLabels = (await page.getByRole("navigation", { name: "주 메뉴" }).getByRole("link").allInnerTexts()).map((t) => t.replace(/\s+/g, " ").trim());
   for (const t of TABS) if (!navLabels.some((l) => l.includes(t.nav))) problems.push(`하단 탭에 '${t.nav}' 없음 (${navLabels.join(", ")})`);
 
-  // 스위치 카드: 카드 하나에 스위치 한 벌(4개 + 작업 시간대), 저장소별 카드 없음, 두 가짜 저장소 Codex 값이 달라 '일부 프로젝트 값이 다름'
-  const SWITCH_NAMES = ["Claude Sonnet (구현)", "Claude Opus (고난도 구현·대체 검수)", "Claude Fable (깊은 분석·가설·모델 설계)", "Codex (독립 검수)", "Codex 개발 대체 (Claude 한도일 때)", "전체 일시정지", "자동 모드 (시작·반영 자동)"];
+  // 스위치 카드: 카드 하나에 맨 위 주간 잠금 + 스위치 한 벌(작업 시간대는 2.104.0에 없앰), 저장소별 카드 없음, 두 가짜 저장소 Codex 값이 달라 '일부 프로젝트 값이 다름'
+  const SWITCH_NAMES = ["Claude Sonnet", "Claude Opus", "Claude Fable", "Codex 검수", "Codex 대체 개발", "전체 일시정지", "자동 모드"];
+  const SWITCH_HINTS = ["켜짐: 구현 담당 / 꺼짐: Opus가 대신 구현", "켜짐: 어려운 구현 담당 / 꺼짐: Sonnet이 대신 구현", "켜짐: 분석·설계 담당 / 꺼짐: Opus가 대신 분석", "켜짐: Codex가 검수 / 꺼짐: Opus가 대신 검수", "켜짐: Claude 한도 차면 Codex가 구현 / 꺼짐: Claude 한도 차면 멈춤", "운영 중: 평소대로 / 멈춤: 새 일 전부 멈춤", "켜짐: 시작·반영 자동 / 꺼짐: 직접 눌러야 시작·반영"];
   const checkSwitchCard = async (who) => {
     const sec = page.getByTestId("orch-switches");
     try { await sec.getByRole("switch").first().waitFor({ timeout: 15000 }); } catch { problems.push(`[${who}] 스위치가 보이지 않음`); return; }
     const cards = await sec.getByTestId("orch-switch-card").count();
     if (cards !== 1) problems.push(`[${who}] 스위치 카드가 1개가 아님 (${cards})`);
     const secText = ((await sec.textContent()) ?? "").replace(/\s+/g, " ");
-    for (const want of ["AI ON/OFF", "등록된 모든 프로젝트에 한 번에 적용", "끄면 새 작업만 막고", "작업 시간대 (한국시간, 비우면 항상)", ...SWITCH_NAMES]) if (!secText.includes(want)) problems.push(`[${who}] 스위치 영역에 '${want}' 이 없음`);
+    for (const want of ["AI ON/OFF", "등록된 모든 프로젝트에 한 번에 적용", "주간 잠금", ...SWITCH_NAMES, ...SWITCH_HINTS]) if (!secText.includes(want)) problems.push(`[${who}] 스위치 영역에 '${want}' 이 없음`);
+    for (const gone of ["작업 시간대", "끄면 새로 맡기는 일만 막아요", "지금: ", "넘으면", "풀림:"]) if (secText.includes(gone)) problems.push(`[${who}] 스위치 영역에 없앤 문구 '${gone}' 가 남음`);
+    // 2.104.0 주간 잠금: 카드 맨 위(첫 스위치보다 앞), 현상태 한 줄 + 작은 초기화 줄, 사용량 카드에는 없음
+    const lock = sec.getByTestId("weekly-lock");
+    if ((await lock.count()) !== 1) problems.push(`[${who}] 주간 잠금이 AI ON/OFF 안에 1개가 아님 (${await lock.count()})`);
+    else {
+      const first = await sec.evaluate((el) => { const l = el.querySelector('[data-testid="weekly-lock"]'); const s0 = el.querySelector('[role="switch"]'); return !!l && !!s0 && !!(l.compareDocumentPosition(s0) & Node.DOCUMENT_POSITION_FOLLOWING); });
+      if (!first) problems.push(`[${who}] 주간 잠금이 스위치 목록 맨 위가 아님`);
+      const st = ((await lock.getByTestId("weekly-lock-state").textContent()) ?? "").trim();
+      if (st !== "현상태: 운영 중") problems.push(`[${who}] 주간 잠금 상태가 '현상태: 운영 중' 이 아님 (${st})`);
+      const hint = ((await lock.getByTestId("weekly-lock-hint").textContent()) ?? "").trim();
+      if (!/^% 올리거나 \d{1,2}\/\d{1,2} \d{1,2}시( \d{1,2}분)? 초기화 예정$/.test(hint)) problems.push(`[${who}] 주간 잠금 작은 줄이 '% 올리거나 {M/D H시} 초기화 예정' 이 아님 (${hint})`);
+      const capShown = who.startsWith("agents-read") ? ((await lock.getByTestId("weekly-lock-cap-text").textContent()) ?? "").trim() : `${await lock.getByTestId("weekly-lock-cap").inputValue()}%`;
+      if (capShown !== "50%") problems.push(`[${who}] 주간 잠금 값이 저장값(기본 50%)과 다름 (${capShown})`);
+    }
+    if ((await page.getByTestId("weekly-lock").count()) !== 1) problems.push(`[${who}] 주간 잠금이 화면에 1개가 아님 — AI 사용량 카드에 남아 있으면 안 됨`);
     const sw = sec.getByRole("switch");
     if ((await sw.count()) !== SWITCH_NAMES.length) problems.push(`[${who}] 스위치가 ${SWITCH_NAMES.length}개가 아님 (${await sw.count()}) — 저장소별로 반복되면 안 됨`);
-    const FABLE = "Claude Fable (깊은 분석·가설·모델 설계)";
+    const FABLE = "Claude Fable";
     const fableSw = sec.getByRole("switch", { name: FABLE, exact: true });
     if ((await fableSw.getAttribute("aria-checked").catch(() => null)) !== "false") problems.push(`[${who}] Fable 스위치가 aria-checked=false 가 아님`);
-    if (!secText.includes("꺼짐 · Fable 스텝을 Opus가 함 (Opus도 꺼지면 Sonnet, 셋 다 꺼지면 대기)")) problems.push(`[${who}] Fable OFF 안내가 없음`);
+    if (((await sec.getByTestId("orch-switch-hint-fable").textContent().catch(() => "")) ?? "").trim() !== SWITCH_HINTS[2]) problems.push(`[${who}] Fable 켜짐/꺼짐 줄이 없음`);
     if ((await sw.nth(2).getAttribute("aria-label").catch(() => null)) !== FABLE) problems.push(`[${who}] Fable 스위치가 Opus 바로 다음(index 2)이 아님`);
     for (const n of SWITCH_NAMES) if ((await sec.getByRole("switch", { name: n, exact: true }).count()) !== 1) problems.push(`[${who}] '${n}' 스위치가 1개가 아님`);
     if ((await sec.locator("h3").filter({ hasText: /orch-screens|orch-second/ }).count()) || (await sec.locator('[aria-label*="orch-"]').count())) problems.push(`[${who}] 저장소별 스위치 카드가 남아 있음`);
-    if ((await sec.locator("input#win-all").count()) !== 1 || (await sec.locator("input").count()) !== 1) problems.push(`[${who}] 작업 시간대 입력이 하나가 아님`);
+    if (await sec.locator("input").count()) problems.push(`[${who}] 없앤 작업 시간대 입력 칸이 남음`);
     const diff = sec.getByTestId("orch-switch-differs");
     const diffText = ((await diff.textContent().catch(() => "")) ?? "").replace(/\s+/g, " ").trim();
-    if (!diffText.includes("일부 프로젝트 값이 다름: Codex(orch-second)")) problems.push(`[${who}] '일부 프로젝트 값이 다름: Codex(orch-second)' 가 없음 (${diffText})`);
+    if (!diffText.includes("일부 프로젝트 값이 다름: Codex 검수(orch-second)")) problems.push(`[${who}] '일부 프로젝트 값이 다름: Codex 검수(orch-second)' 가 없음 (${diffText})`);
     if (!/text-warn/.test((await diff.locator("p").getAttribute("class").catch(() => "")) ?? "")) problems.push(`[${who}] '일부 프로젝트 값이 다름' 줄이 warn 색이 아님`);
     return { sec, align: diff.getByRole("button", { name: "모두 맞추기" }) };
   };
@@ -260,7 +279,7 @@ try {
       const sc = await checkSwitchCard("agents");
       if (sc) {
         if (!(await sc.align.isEnabled().catch(() => false))) problems.push("[agents] 관리자 세션에서 '모두 맞추기' 가 비활성");
-        if (!(await sc.sec.getByRole("switch", { name: "Codex (독립 검수)" }).isEnabled())) problems.push("[agents] 관리자 세션에서 Codex 스위치가 비활성");
+        if (!(await sc.sec.getByRole("switch", { name: "Codex 검수" }).isEnabled())) problems.push("[agents] 관리자 세션에서 Codex 스위치가 비활성");
       }
     }
     if (t.name === "projects") {
@@ -714,7 +733,7 @@ try {
           if (!(await sc.align.count())) problems.push("[agents-read] '모두 맞추기' 버튼이 없음");
           else if (await sc.align.isEnabled()) problems.push("[agents-read] 읽기 세션에서 '모두 맞추기' 가 눌림 (비활성이어야 함)");
           for (const n of SWITCH_NAMES) if (await sc.sec.getByRole("switch", { name: n, exact: true }).isEnabled()) problems.push(`[agents-read] 읽기 세션에서 '${n}' 스위치가 눌림`);
-          if (await sc.sec.getByRole("button", { name: "저장", exact: true }).isEnabled()) problems.push("[agents-read] 읽기 세션에서 작업 시간대 '저장' 이 눌림");
+          if (await sc.sec.getByTestId("weekly-lock-cap").count()) problems.push("[agents-read] 읽기 세션에서 주간 잠금 선택 칸이 보임");
           if (!(await sc.sec.getByText("관리자 로그인에서만 바꿀 수 있습니다.").count())) problems.push("[agents-read] '관리자 로그인에서만 바꿀 수 있습니다.' 안내가 없음");
         }
         const file = path.join(OUT, "agents-read-390.png");
@@ -726,19 +745,19 @@ try {
     await rctx.close();
   } else {
     // 쓰기 시나리오: 관리자 로그인 → AI 팀 탭 → Codex 토글 (기준 orch-screens 가 off → on 으로 모든 프로젝트에 저장)
-    // ok 시나리오는 그 사이 다른 곳에서 작업 시간대가 바뀐 것으로 두어, 저장 뒤 다시 읽을 때 시간대 입력값도 갱신되는지 본다.
+    // ok 시나리오는 그 사이 다른 곳에서 자동 모드가 바뀐 것으로 두어, 저장 뒤 다시 읽을 때 그 스위치도 갱신되는지 본다.
     await page.getByRole("navigation", { name: "주 메뉴" }).getByRole("link", { name: /AI 팀/ }).click();
     await page.waitForURL((u) => u.pathname.startsWith("/agents"));
     const sc = await checkSwitchCard(`switch-${SWITCH}`);
     if (sc) {
       const before = ghCalls.length;
-      const win = sc.sec.locator("input#win-all");
-      if ((await win.inputValue()) !== "") problems.push(`[switch-${SWITCH}] 처음 작업 시간대 입력이 비어 있지 않음 (${await win.inputValue()})`);
-      if (SWITCH === "ok") for (const r of [REPO, REPO2, REPO3, REPO4]) setVar(r, "ORCH_WINDOW", "09:00-21:00"); // 화면이 읽은 뒤 바뀐 기준값
+      const autoBefore = await sc.sec.getByRole("switch", { name: "자동 모드", exact: true }).getAttribute("aria-checked");
+      const autoNext = autoBefore === "true" ? "off" : "on";
+      if (SWITCH === "ok") for (const r of [REPO, REPO2, REPO3, REPO4]) setVar(r, "ORCH_AUTO", autoNext); // 화면이 읽은 뒤 바뀐 기준값
       // 저장 응답을 먼저 받고 문구를 읽는다: 응답 전 빈 문구를 읽어 흔들리던 문제(#379·주간 회고 #436). 거부는 만들 때 바로 처리한다.
       const resp = page.waitForResponse((r) => r.url().endsWith("/api/orch") && r.request().method() === "POST", { timeout: 15000 })
         .catch(() => { problems.push(`[switch-${SWITCH}] 저장 응답(POST /api/orch)이 오지 않음`); return null; });
-      await sc.sec.getByRole("switch", { name: "Codex (독립 검수)" }).click();
+      await sc.sec.getByRole("switch", { name: "Codex 검수" }).click();
       await resp;
       const msg = sc.sec.getByTestId("orch-switch-msg");
       try { await page.waitForFunction(() => (document.querySelector('[data-testid="orch-switches"] [data-testid="orch-switch-msg"]')?.textContent ?? "").trim() !== "", null, { timeout: 10000 }); }
@@ -762,17 +781,18 @@ try {
       const reread = () => ghCalls.slice(before).some((c) => c.startsWith(`GET /repos/${REPO}/actions/variables`));
       for (let i = 0; i < 100 && !reread(); i++) await new Promise((r) => setTimeout(r, 100));
       if (!reread()) problems.push(`[switch-${SWITCH}] 저장 뒤 다시 읽지 않음`);
-      // 다시 읽은 뒤: Codex 는 기준 값(ON), ok 는 시간대 입력도 새 기준값으로 갱신
-      try { await page.waitForFunction(() => document.querySelector('[data-testid="orch-switches"] [role="switch"][aria-label="Codex (독립 검수)"]')?.getAttribute("aria-checked") === "true", null, { timeout: 10000 }); }
+      // 다시 읽은 뒤: Codex 는 기준 값(ON), ok 는 자동 모드도 새 기준값으로 갱신
+      try { await page.waitForFunction(() => document.querySelector('[data-testid="orch-switches"] [role="switch"][aria-label="Codex 검수"]')?.getAttribute("aria-checked") === "true", null, { timeout: 10000 }); }
       catch { problems.push(`[switch-${SWITCH}] 다시 읽은 뒤 Codex 가 ON 이 아님`); }
       if (SWITCH === "ok") {
-        try { await page.waitForFunction(() => document.querySelector("input#win-all")?.value === "09:00-21:00", null, { timeout: 10000 }); }
-        catch { problems.push(`[switch-ok] 기준값이 바뀌었는데 작업 시간대 입력이 갱신되지 않음 (${await win.inputValue()})`); }
+        const want = autoNext === "on" ? "true" : "false";
+        try { await page.waitForFunction((w) => document.querySelector('[data-testid="orch-switches"] [role="switch"][aria-label="자동 모드"]')?.getAttribute("aria-checked") === w, want, { timeout: 10000 }); }
+        catch { problems.push(`[switch-ok] 기준값이 바뀌었는데 자동 모드 스위치가 갱신되지 않음`); }
       }
       // Fable 토글 (Codex 다음): 네 저장소 모두 off → on. 결과 문구·색이 Codex 와 같으므로 이전 요소 제거·새 요소 삽입을 DOM 관찰로 확인한다.
       {
         const P = `[switch-${SWITCH}-fable]`;
-        const FABLE = "Claude Fable (깊은 분석·가설·모델 설계)";
+        const FABLE = "Claude Fable";
         const ALL = [REPO, REPO2, REPO3, REPO4];
         // ① 구간 시작
         const beforeFable = ghCalls.length;

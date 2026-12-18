@@ -155,9 +155,21 @@ test("실제 장부·주간 기록: 지침 준수 섹션마다 판정 줄이 `##
   assert.ok(secs.length >= 1);
   for (const s of secs) {
     const seen = new Set(s.verdicts.map((v) => v.id));
-    const miss = rules.filter((r) => !(r.until && r.until < s.date) && !seen.has(r.id)).map((r) => r.id);
+    // 그 섹션을 쓴 날이나 그 뒤에 받은 지침은 그 섹션에 판정이 없어도 된다(받은 날 당일 섹션은 지침을 받기 전에 썼을 수 있음 — R16과 같은 기준).
+    // 재발 방지(12-13): R22~R24를 장부에 더하자 12-12 섹션에 판정이 없다고 실패했다. 주간 판정은 ruleChecks가 그 주 섹션을 합쳐서 본다.
+    const miss = rules.filter((r) => !(r.until && r.until < s.date) && !(r.date && r.date >= s.date) && !seen.has(r.id)).map((r) => r.id);
     assert.deepEqual(miss, [], `${s.date} ${s.title}: 판정이 읽히지 않는 지침`);
   }
+});
+
+test("실제 주간 기록: R16을 받은 뒤의 플러그인·도구 점검 섹션은 후보 줄마다 세 칸이 있다", () => {
+  // 재발 방지(12-13): 플러그인 점검 섹션의 `### 추천` 아래에 플러그인과 무관한 제안 줄을 적어 회고가 R16 어김을 하나 더 셌다(지침 준수 칸엔 'R16 지킴').
+  const root = new URL("..", import.meta.url);
+  const r16 = parseRules(fs.readFileSync(new URL(RULES_FILE, root), "utf8")).find((r) => r.id === "R16");
+  assert.ok(r16?.date);
+  const secs = parseReview(fs.readFileSync(new URL(REVIEW_FILE, root), "utf8")).filter((s) => /플러그인|도구 후보|도구 점검/.test(s.title) && s.date > r16.date);
+  const bad = secs.flatMap((s) => s.candidates.map((c) => ({ s, c, m: missingWhy(c.text) })).filter((x) => x.m.length).map(({ s, c, m }) => `${s.date} ${c.head} '${c.text.slice(0, 30)}' (${m.join("·")})`));
+  assert.deepEqual(bad, [], "후보 칸에 세 칸이 없는 줄(플러그인과 무관한 추천은 후보 칸 밖에 적기)");
 });
 
 test("enabledPlugins: 켜진 이름만, 형식이 틀리면 없음", () => {
@@ -366,4 +378,16 @@ test("R17 screenWarnedStepPr: 엔진 스텝 PR의 실제 경고 제목 줄만 �
   assert.equal(screenWarnedStepPr(`PM PR\n\n${SCREEN_HEADING}\n- x`), false, "스텝 PR 표시 없음");
   assert.equal(screenWarnedStepPr(step), false);
   assert.equal(screenWarnedStepPr(null), false);
+});
+
+test("전체 점검 기준(12-13): R23은 12항목, 9~12는 실제로 돌린 결과로만 통과, R24 일요일 점검도 9~12를 돈다", () => {
+  const text = fs.readFileSync(new URL("../docs/pm/rules.md", import.meta.url), "utf8");
+  const r23 = text.split("\n").find((l) => l.startsWith("| R23 |")) ?? "";
+  const r24 = text.split("\n").find((l) => l.startsWith("| R24 |")) ?? "";
+  for (const item of ["1 엔진 버전", "2 재발 방지", "3 검수 무시", "4 멈춤", "5 예약", "6 진행 중 계획", "7 더 좋아질 점", "8 근본 해결", "9 실제로 돌려 보기", "10 병목 찾기", "11 모든 코드 돌리기", "12 스위치·화면"]) {
+    assert.ok(r23.includes(item), `R23에 '${item}'`);
+  }
+  assert.match(r23, /9~12는 실제로 돌려 본 결과로만/);
+  assert.match(r23, /다섯 저장소/);
+  assert.match(r24, /9~12번/);
 });

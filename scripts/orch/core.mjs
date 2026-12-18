@@ -6,7 +6,9 @@
 // - Each step = one PR from orch/run-<n>-step-<k> into orch/run-<n>.
 // - Verdict = trusted Codex review-state on the exact PR head SHA + CI check runs.
 
-import { TIMERS, parkedSince, minutesSince, cancelledState } from "./reconcile.mjs";
+import { TIMERS, parkedSince, minutesSince, cancelledState, isPlanIssue } from "./reconcile.mjs";
+import { withTestSwitches } from "./test-switches.mjs";
+export { isPlanIssue };
 
 export const CODEX_BOT = Object.freeze({ login: "chatgpt-codex-connector[bot]", id: 199175422, type: "Bot" });
 
@@ -27,6 +29,35 @@ export const DEFAULT_MAX_RETRIES = 3;
 export const runBranch = (n) => `orch/run-${n}`;
 export const stepBranch = (n, step, attempt = 1) =>
   `orch/run-${n}-step-${step}${attempt > 1 ? `-a${attempt}` : ""}`;
+/** 2.100.5: 이 run의 갈래(통합 브랜치 orch/run-N 또는 스텝 갈래 orch/run-N-step-…)인가 — 취소 때 열린 PR을 빠짐없이 닫으려고. */
+export { HUMAN_BLOCK_KINDS } from "./reconcile.mjs";
+/** 2.100.6: 통합 브랜치가 없을 때 — 합쳐진 스텝이 없으면 null(main에서 다시 만들면 됨), 있으면 사람이 볼 중단 이유. */
+export function missingRunBranch(rb, mergedSteps) {
+  if (!mergedSteps) return null;
+  return `통합 브랜치 \`${rb}\`가 지워져 이미 합친 스텝 ${mergedSteps}개의 결과를 이어받을 수 없습니다. GitHub에서 브랜치를 되살린(Restore branch) 뒤 orch:go를 다시 붙이거나, 계획을 취소(orch:cancel)해 주세요.`;
+}
+/**
+ * 2.100.9: 진행 중인 run의 계획 JSON이 깨졌나(사람이 진행 중에 계획을 고치다 형식이 틀림). 깨졌으면 멈춤 이유, 아니면 null.
+ * 전에는 모든 이벤트·순찰이 '계획 없음'을 보고 조용히 건너뛰어, 아무 알림 없이 영영 멈췄다(시험장 SC9 #510).
+ * 이미 멈춤·취소·완료면 null(두 번 알리지 않음).
+ */
+export function brokenPlanReason(state, plan, error) {
+  if (plan || !state || ["blocked", "cancelled", "done"].includes(state.status)) return null;
+  return `계획 JSON을 읽을 수 없어 진행을 멈췄습니다 (${oneLine(error, 200)}). Issue 본문의 계획을 고친 뒤 orch:go를 다시 붙이면 멈춘 곳부터 이어 갑니다.`;
+}
+export const isRunBranch = (ref, n) => ref === runBranch(n) || String(ref ?? "").startsWith(`${runBranch(n)}-step-`);
+
+/**
+ * 2.100.5: 취소 경합 — 다른 이벤트 줄(PR 줄)이 취소 전에 읽은 상태로 저장하려 하면 막는다.
+ * 지금 Issue 상태가 취소(cancelled)인데, 저장하려는 쪽은 취소 전 상태에서 출발했고 취소로 바꾸는 저장도 아니면 true.
+ * 취소된 run을 orch:go로 다시 시작할 때는 출발 상태가 이미 취소라 막지 않는다.
+ * (시험장 #474 12-13: 취소 라벨과 검수 통과가 몇 초 사이로 겹쳐 취소 뒤에 최종 PR #476이 열린 채 남음.)
+ */
+export function cancelledUnderneath(loaded, fresh, patch) {
+  if (patch?.status === "cancelled") return false;
+  if (loaded?.status === "cancelled") return false;
+  return fresh?.status === "cancelled";
+}
 
 // ---------------------------------------------------------------- plan
 
@@ -118,6 +149,7 @@ export const PARALLEL_DEFAULT = 2;
 
 /** 동시 실행 상한(ORCH_PARALLEL, 기본 PARALLEL_DEFAULT, 1·0·off = 끔, 최대 4). */
 export function parallelCap(e = {}) {
+  e = withTestSwitches(e);   // 2.100.0: 시험장 시험 스위치(test-switches.mjs)
   const raw = String(e.ORCH_PARALLEL ?? "").trim().toLowerCase();
   if (["off", "false", "no", "0"].includes(raw)) return 1;
   const n = Number(raw);
@@ -245,7 +277,7 @@ export function pickModel(plan, stepId, retries = 0) {
 // Read from repository variables (Settings → Secrets and variables → Actions → Variables), passed in as env:
 //   ORCH_SONNET / ORCH_OPUS / ORCH_CODEX  on|off   (unset = on)
 //   ORCH_PAUSED                            on|off   (on = no new work at all; unset = off)
-//   ORCH_WINDOW                            "HH:MM-HH:MM" in Asia/Seoul, e.g. "08:00-23:30" or "22:00-06:00" (unset = always)
+//   (2.104.0: 작업 시간대 변수는 없앰 — 저장소에 남아 있어도 엔진은 읽지 않는다)
 // Switches gate only NEW dispatches (implement / fix / fallback review). Work already running drains.
 
 const OFF_RE = /^(off|false|0|no|disabled?)$/i;
@@ -259,6 +291,7 @@ const flag = (v, dflt) => {
 };
 
 export function readSwitches(e = {}) {
+  e = withTestSwitches(e);   // 2.100.0: 시험장(orch-sandbox)만 — .github/orch-test-switches.json 이 저장소 변수 위에 덮임(test-switches.mjs)
   return {
     sonnet: flag(e.ORCH_SONNET, true),
     opus: flag(e.ORCH_OPUS, true),
@@ -267,28 +300,115 @@ export function readSwitches(e = {}) {
     paused: flag(e.ORCH_PAUSED, false),
     auto: flag(e.ORCH_AUTO, false),
     codexDev: flag(e.ORCH_CODEX_DEV, true),
-    window: String(e.ORCH_WINDOW ?? "").trim(),
+    lock: String(e.ORCH_CLAUDE_LOCK ?? "").trim(),   // 2.103.0: Claude 주간 사용량 잠금 이유(weekly-lock.mjs applyWeeklyLock이 채움). 비면 안 잠김
   };
 }
 
-const WINDOW_RE = /^([01]\d|2[0-3]):([0-5]\d)\s*-\s*([01]\d|2[0-4]):([0-5]\d)$/;
-/** Is nowMs inside "HH:MM-HH:MM" (Asia/Seoul)? Empty → always open. Invalid → closed (fail closed). Wraps past midnight. */
-export function windowOpen(window, nowMs = Date.now()) {
-  if (!window) return true;
-  const m = WINDOW_RE.exec(window);
-  if (!m) return false;
-  const a = Number(m[1]) * 60 + Number(m[2]), b = Number(m[3]) * 60 + Number(m[4]);
-  const kst = new Date(nowMs + 9 * 3600 * 1000);
-  const t = kst.getUTCHours() * 60 + kst.getUTCMinutes();
-  if (a === b) return true;
-  return a < b ? t >= a && t < b : t >= a || t < b;
+/**
+ * 2.103.0: 이미 끝난 AI 결과를 올릴지 정하는 관문 — 주간 사용량 잠금만 뺀 gateReason.
+ * 잠금은 새 작업 시작을 막는 것이라, 같은 작업의 Claude 실행이 방금 기준을 넘겼어도 그 결과는 올린다(허브 #657 검수 지적).
+ * 결과를 올리는 중에 새 AI 작업을 보내는 판단은 그대로 gateReason(잠금 포함)을 쓴다.
+ */
+export function finishGate(sw, nowMs = Date.now()) {
+  return gateReason({ ...sw, lock: "" }, nowMs);
 }
 
-/** Reason new work may not start right now, or null. */
-export function gateReason(sw, nowMs = Date.now()) {
+/**
+ * Reason new work may not start right now, or null. 관문은 일시정지와 주간 사용량 잠금 둘뿐.
+ * 2.104.0: 작업 시간대는 없앰. 두 번째 인자(시각)는 이제 안 쓰지만 부르는 곳(gate.mjs·models.mjs·finishGate)이 넘기므로 자리만 남김.
+ */
+export function gateReason(sw, _nowMs = Date.now()) {
   if (sw.paused) return "전체 일시정지(ORCH_PAUSED) 상태";
-  if (!windowOpen(sw.window, nowMs)) return `작업 시간대(${sw.window}, 한국시간) 밖`;
+  if (sw.lock) return sw.lock;   // 2.103.0: 주간 사용량 잠금 — Claude·Codex 모두 새 작업을 시작하지 않음(사용자 결정 12-18 "잠금걸린동안은 전체 멈춤")
   return null;
+}
+
+// ---------------------------------------------------------------- Claude weekly lock (2.103.0)
+//
+// 사용자 요청(12-18): "주간한도에 따른 락 ... 클로드기준 / 기본으로 50%로 잡되, 내가 조절할수있게 / 10단위로 /
+// 일주일지나서 주간한도 초기화되면 다시 50%로". 잠긴 동안은 Codex까지 전체 멈춤(하던 작업 하나는 끝냄).
+//   잠금 %   : 허브 라벨 orch:claude-cap 설명 "<pct>@<그 주 초기화 ISO>" — 상황판이 10단위로 씀. 초기화 시각이 지나면 50으로.
+//   사용량   : 저장소마다 라벨 orch:claude-week 설명 "7일 63% · 초기화 <ISO> · 확인 <ISO>" — Claude 작업이 끝날 때마다 씀.
+// 상황판(src/lib/orch/weeklyLock.ts)도 같은 규칙을 쓴다 — 바꾸면 둘 다(scripts/weekly-lock-parity.test.mjs가 대조).
+export const WEEKLY_CAP_DEFAULT = 50;
+export const WEEKLY_CAP_STEPS = [10, 20, 30, 40, 50, 60, 70, 80, 90, 100];
+export const WEEKLY_CAP_LABEL = "orch:claude-cap";
+export const WEEKLY_MEMO_LABEL = "orch:claude-week";
+const WEEK_AHEAD_MAX_MS = 8 * 24 * 3600_000;
+const isoOk = (v) => { const t = Date.parse(String(v ?? "")); return Number.isFinite(t) ? t : null; };
+
+/** 10·20·…·100 만 받는다. 그 밖(숫자 아님·5·55·0·110)은 null. */
+export function validCap(v) {
+  const s = String(v ?? "").trim();
+  if (!/^\d{1,3}$/.test(s)) return null;
+  const n = Number(s);
+  return WEEKLY_CAP_STEPS.includes(n) ? n : null;
+}
+
+/** 저장값 "<pct>@<ISO>" → 지금 적용되는 잠금 %. 형식이 틀리거나, 그 주 초기화 시각이 지났거나, 8일보다 멀면 기본 50. */
+export function capFor(raw, nowMs = Date.now()) {
+  const m = /^(\d{1,3})@(\S+)$/.exec(String(raw ?? "").trim());
+  const pct = m ? validCap(m[1]) : null;
+  const until = m ? isoOk(m[2]) : null;
+  if (pct == null || until == null || nowMs >= until || until - nowMs > WEEK_AHEAD_MAX_MS) return WEEKLY_CAP_DEFAULT;
+  return pct;
+}
+
+/** 상황판이 저장할 값. 초기화 시각을 모르거나(사용량 기록 없음) 이상하면 지금부터 7일. pct가 10단위가 아니면 null(저장 안 함). */
+export function capValue(pct, resetsAt, nowMs = Date.now()) {
+  const p = validCap(pct);
+  if (p == null) return null;
+  let t = isoOk(resetsAt);
+  if (t == null || t <= nowMs || t - nowMs > WEEK_AHEAD_MAX_MS) t = nowMs + 7 * 24 * 3600_000;
+  return `${p}@${new Date(t).toISOString()}`;
+}
+
+/** 사용량 메모 한 줄(라벨 설명, 100자 안). */
+export function weekMemo({ pct, resetsAt, checkedAt }) {
+  const p = Math.max(0, Math.min(100, Math.round(Number(pct) * 10) / 10));
+  return `7일 ${p}% · 초기화 ${new Date(isoOk(resetsAt)).toISOString()} · 확인 ${new Date(isoOk(checkedAt)).toISOString()}`;
+}
+
+/** 라벨 설명 → {pct, resetsAt, checkedAt} 또는 null. */
+export function parseWeekMemo(desc) {
+  const m = /^7일 (\d{1,3}(?:\.\d)?)% · 초기화 (\S+) · 확인 (\S+)$/.exec(String(desc ?? "").trim());
+  if (!m) return null;
+  const pct = Number(m[1]);
+  if (!(pct >= 0 && pct <= 100) || isoOk(m[2]) == null || isoOk(m[3]) == null) return null;
+  return { pct, resetsAt: new Date(isoOk(m[2])).toISOString(), checkedAt: new Date(isoOk(m[3])).toISOString() };
+}
+
+/**
+ * 여러 곳의 사용량 기록 중 지금 쓸 것: 초기화 시각이 아직 안 지났고(지난 주 값은 버림), 확인 시각이 미래가 아닌 것 중 가장 최근.
+ * 2.103.0: 낡은 '100%'(허브 예비 기록이 일시정지 중 안 갱신돼 12-15부터 100%로 남았던 일)가 잠금을 걸지 않게.
+ */
+export function pickWeekReading(readings, nowMs = Date.now()) {
+  let best = null;
+  for (const r of readings ?? []) {
+    const reset = isoOk(r?.resetsAt), checked = isoOk(r?.checkedAt);
+    if (reset == null || checked == null || !(Number(r.pct) >= 0)) continue;
+    if (reset <= nowMs || reset - nowMs > WEEK_AHEAD_MAX_MS || checked > nowMs + 5 * 60_000) continue;
+    if (!best || checked > isoOk(best.checkedAt)) best = r;
+  }
+  return best;
+}
+
+const kstText = (iso) => {
+  const d = new Date(isoOk(iso) + 9 * 3600_000);
+  const p = (n) => String(n).padStart(2, "0");
+  return `${d.getUTCMonth() + 1}/${d.getUTCDate()} ${p(d.getUTCHours())}:${p(d.getUTCMinutes())}`;
+};
+
+export const WEEKLY_LOCK_PREFIX = "Claude 주간 사용량 잠금";
+export const isWeeklyLock = (reason) => String(reason ?? "").startsWith(WEEKLY_LOCK_PREFIX);
+
+/** 잠금 이유 또는 null. 기록이 없으면 잠그지 않는다(진짜 한도에 닿으면 기존 한도 처리가 맡음). */
+export function weeklyLockReason(reading, cap, nowMs = Date.now()) {
+  const r = pickWeekReading(reading ? [reading] : [], nowMs);
+  if (!r) return null;
+  const c = validCap(cap) ?? WEEKLY_CAP_DEFAULT;
+  if (Number(r.pct) < c) return null;
+  return `${WEEKLY_LOCK_PREFIX}(지금 ${r.pct}% ≥ 잠금 ${c}%) — 상황판에서 잠금 %를 올리거나 ${kstText(r.resetsAt)}(한국시간) 주간 초기화 때 풀림`;
 }
 
 const isFable = (model) => /fable/i.test(model);
@@ -363,6 +483,63 @@ export function validLimitUntil(v, nowMs = Date.now()) {
   return Number.isFinite(t) && t > nowMs && t - nowMs <= MAX_LIMIT_MS ? new Date(t).toISOString() : null;
 }
 
+/**
+ * When a used-up Codex limit lifts (2.18.1), from normalizeLimits() output: the latest resetsAt among the windows at
+ * 100 % (or every window when the account says ordinary usage is not allowed). Null when nothing is used up, or the
+ * time is missing, past or more than 8 days ahead.
+ */
+export function exhaustedUntil(limits, nowMs = Date.now()) {
+  if (!limits || typeof limits !== "object") return null;
+  const wins = [limits.fiveHour, limits.weekly, ...(limits.byLimit ?? []).flatMap((b) => [b?.primary, b?.secondary])].filter(Boolean);
+  const reset = (w) => Date.parse(w?.resetsAt ?? "");
+  const future = (ws) => ws.map(reset).filter((t) => Number.isFinite(t) && t > nowMs);
+  // Every used-up window must reset before Codex works again → the latest. Not allowed but no window at 100 %
+  // (which one is unknown) → the earliest reset, so Codex is tried again soon rather than skipped for a week.
+  const full = future(wins.filter((w) => typeof w.pct === "number" && w.pct >= 100));
+  const ts = full.length ? [Math.max(...full)] : limits.allowed === false ? [Math.min(...future(wins), Infinity)].filter(Number.isFinite) : [];
+  if (!ts.length) return null;
+  const t = ts[0];
+  return t - nowMs <= 8 * 24 * 3600 * 1000 ? new Date(t).toISOString() : null;
+}
+
+/**
+ * 2.98.1 "다 썼나"는 리셋 시각과 따로 본다: 계정이 사용 불가(allowed:false)라 하거나, 어느 창이든 100 %인데
+ * 그 창의 리셋 시각이 없거나 아직 안 왔으면 다 쓴 것. 리셋이 이미 지난 예전 100 % 값만 버린다.
+ * (2.98.1은 exhaustedUntil 하나로 묶어, 리셋 시각 없는 100 %를 "정상"으로 보였다 — PR #629 검수 지적.)
+ */
+export function quotaExhausted(limits, nowMs = Date.now()) {
+  if (!limits || typeof limits !== "object") return false;
+  if (limits.allowed === false) return true;
+  const wins = [limits.fiveHour, limits.weekly, ...(limits.byLimit ?? []).flatMap((b) => [b?.primary, b?.secondary])].filter(Boolean);
+  return wins.some((w) => {
+    if (typeof w.pct !== "number" || w.pct < 100) return false;
+    const t = Date.parse(w.resetsAt ?? "");
+    return !Number.isFinite(t) || t > nowMs;
+  });
+}
+
+/**
+ * 2.98.1 (#629 검수 지적) 다 쓴 창 중 하나라도 리셋 시각을 모르면 "언제 풀리나"도 모른다.
+ * 상황판은 이때 풀리는 시각을 비워(null) 두어, 다른 창의 이른 리셋 시각이 지났다고 "정상"으로 돌아가지 않게 한다.
+ */
+export function fullWithoutReset(limits) {
+  if (!limits || typeof limits !== "object") return false;
+  const wins = [limits.fiveHour, limits.weekly, ...(limits.byLimit ?? []).flatMap((b) => [b?.primary, b?.secondary])].filter(Boolean);
+  return wins.some((w) => typeof w.pct === "number" && w.pct >= 100 && !Number.isFinite(Date.parse(w.resetsAt ?? "")));
+}
+
+/**
+ * 2.98.1 한 곳 판단 — 지금 Codex가 한도에 걸렸나. 걸렸으면 풀리는 시각, 아니면 null.
+ * 엔진 검수 길(라벨 메모 → reviewRoute)과 상황판 표시(usage.mjs 스냅샷, 대시보드 model.ts)가 이 답 하나를 쓴다.
+ * 근거는 둘뿐: ① 한도 메모(orch:codex-limit, 아직 안 지난 것) ② 실제 남은 양(다 쓴 창의 리셋이 아직 안 옴). 늦은 쪽.
+ * Codex 앱의 "한도" 댓글은 근거가 아니다 — 전엔 표시만 그 댓글을 24시간 믿어서, 리셋이 지나 엔진은 Codex로
+ * 돌아왔는데도 상황판에 "한도 소진 · Opus 대체 검수"가 몇 시간씩 남았다(12-13 04:06 댓글 → 09:36까지 표시).
+ */
+export function codexLimitUntil({ memoLabel = null, quota = null, nowMs = Date.now() } = {}) {
+  const ts = [codexLimitMemo(memoLabel, nowMs), quota ? exhaustedUntil(quota, nowMs) : null].filter(Boolean);
+  return ts.length ? ts.sort().at(-1) : null;
+}
+
 /** Codex root-cause prompt for a step that failed review twice (read-only; the fixer gets its answer). */
 export function diagnosePrompt(fixPrompt) {
   return [
@@ -407,6 +584,15 @@ export function isParked(issue, nowMs = Date.now()) {
   return parkedSince(st, nowMs);   // 2.21.0: 중단 시각(blockedAt) 기준 — 중단 뒤 다른 저장이 시계를 되돌리지 않음
 }
 
+/**
+ * 2.96.0: 멈춘 run이 멈춘 지 몇 분인가 — 중단 시각(blockedAt) 기준, 없으면 상태의 updatedAt, 그것도 없으면 Issue의 updated_at.
+ * Issue의 updated_at만 보면 댓글 하나에 시계가 되돌아가 오래 멈춘 계획을 놓친다. 건강검진의 '사람 판단 대기' 알림이 쓴다.
+ */
+export function blockedMinutes(issue, nowMs = Date.now()) {
+  const st = readState(issue?.body);
+  return minutesSince(st?.blockedAt ?? st?.updatedAt ?? issue?.updated_at, nowMs);
+}
+
 /** 2.95.3: 취소 때 떼는 라벨 — 멈춘(blocked) 표시도 뗀다. 취소된 run은 멈춘 게 아니다. */
 export function cancelDropLabels() {
   return [LABELS.run, LABELS.go, LABELS.cancel, LABELS.wait, LABELS.blocked];
@@ -422,6 +608,61 @@ export function isCancelled(issue) {
   const names = (issue?.labels ?? []).map((l) => (typeof l === "string" ? l : l.name));
   if (names.some((l) => [LABELS.go, LABELS.wait, LABELS.run].includes(l))) return false;
   return cancelledState(issue?.body);
+}
+
+/** 2.95.5: Issue에 라벨이 있나(문자열·객체 라벨 둘 다). */
+export function hasLabel(issue, name) {
+  return (issue?.labels ?? []).some((l) => (typeof l === "string" ? l : l?.name) === name);
+}
+
+/** 2.97.0: 닫혔고 orch:done 라벨이 있는 계획 Issue — 본문 상태와 상관없이 끝난 것(상황판 model.ts doneByLabel과 같은 판정). */
+export function doneByLabel(issue) {
+  return !!issue && !issue.pull_request && issue.state === "closed" && hasLabel(issue, LABELS.done);
+}
+
+/**
+ * 2.97.0: 끝난 계획(닫힘 + orch:done)인데 본문 진행 표시(상태 블록)는 아직 '완료'가 아닌가.
+ * 사실은 라벨·닫힘이고 본문은 그 요약이다. 2026-12-06 ai-teaching #190: 최종 PR #211로 끝나 닫힌 뒤 한 번 더 돌다
+ * '변경 사항 없이 끝남'으로 멈췄고, 라벨은 orch:done으로 정리됐지만 본문은 '⛔ 중단 — 판단 필요'로 남아
+ * 상황판이 멈춘 계획처럼 보여 줬다. 순찰 G9가 이것으로 찾아 본문을 '완료'로 맞추고, 상황판은 doneByLabel로 완료를 보인다.
+ */
+export function staleDoneBoard(issue) {
+  if (!doneByLabel(issue)) return false;
+  const st = readState(issue.body);
+  if (!st) return false;
+  if (st.status !== "done") return true;
+  // 2.98.4: '완료'인데 진행 칸이 빈 채(재실행이 통과 기록을 비운 #190). 지금 renderBoard는 완료면 모두 체크하니 한 번 맞추면 조용함
+  const board = /<!-- orch-board:start -->([\s\S]*?)<!-- orch-board:end -->/.exec(String(issue.body ?? ""))?.[1] ?? "";
+  return /^- \[ \] /m.test(board);
+}
+
+/** 2.95.5: 차례를 기다리는(orch:wait) run. */
+export const isWaitingRun = (issue) => hasLabel(issue, LABELS.wait);
+
+/**
+ * 2.95.5: run/계획 Issue의 상태 — 엔진의 '막나/안 막나' 판정은 모두 이것에서 나온다(다른 파일에서 라벨·상태를 따로 읽지 않음).
+ * 2026-12-12: 같은 '취소된 계획' 판정이 plan-next·순찰 G2·진행 중 run 세기 세 곳에 따로 있어 2.95.3·2.95.4로 한 곳씩 고쳤다.
+ * 순서가 뜻이다: 닫힘 → 취소(다시 시작 라벨 없음) → 사람 판단 대기(멈춘 지 오래) → 차례 기다림 → 막 멈춤 → 진행 중 → 시작 전.
+ * @returns "none"|"closed"|"cancelled"|"parked"|"waiting"|"blocked"|"running"|"idle"
+ */
+export function runState(issue, nowMs = Date.now()) {
+  if (!issue || issue.pull_request) return "none";
+  if (issue.state && issue.state !== "open") return "closed";
+  if (isCancelled(issue)) return "cancelled";
+  if (isParked(issue, nowMs)) return "parked";
+  if (isWaitingRun(issue)) return "waiting";
+  if (hasLabel(issue, LABELS.blocked)) return "blocked";
+  if (hasLabel(issue, LABELS.run)) return "running";
+  return "idle";
+}
+
+/** 2.95.5: 다른 run 시작을 막나 — 진행 중이거나 막 멈춘(사람 판단 대기 전) run. 취소·대기·사람 판단 대기는 안 막음. */
+export const blocksOtherRuns = (issue, nowMs = Date.now()) => ["running", "blocked"].includes(runState(issue, nowMs));
+
+/** 2.95.5: 다음 자동 계획을 막나 — 다른 run을 막는 run, 또는 시작 전·차례 기다리는 [plan]. 순찰 G2와 plan-next가 같이 쓴다. */
+export function blocksNextPlan(issue, nowMs = Date.now()) {
+  const st = runState(issue, nowMs);
+  return ["running", "blocked"].includes(st) || (isPlanIssue(issue) && ["idle", "waiting"].includes(st));
 }
 
 export function readState(body) {
@@ -470,6 +711,11 @@ const STATUS_TEXT = {
   cancelled: "🚫 취소됨",
 };
 
+/** 2.97.0: 본문 상태 이름을 사람이 읽는 말로(진행 표시와 같은 글). */
+export function statusText(status) {
+  return STATUS_TEXT[status] ?? String(status ?? "-");
+}
+
 export function renderBoard(plan, state, now = new Date()) {
   const total = plan.steps.length;
   const st = state ?? {};
@@ -482,6 +728,8 @@ export function renderBoard(plan, state, now = new Date()) {
   const passed = st.passed ?? {};
   const lines = plan.steps.map((s) => {
     if (passed[s.id]) return `- [x] Step ${s.id}. ${s.title} — 통과 (#${passed[s.id]})`;
+    // 2.98.4: 끝난 계획은 통과 기록(PR 번호)이 없는 스텝도 체크(상황판 model.ts allPassed와 같음). 순찰 G9가 맞춘 #190이 '완료'인데 빈 칸으로 남았다
+    if (st.status === "done") return `- [x] Step ${s.id}. ${s.title} — 완료`;
     if (st.step === s.id && !["finalizing", "awaiting_merge", "done", "cancelled"].includes(st.status)) {
       return `- [ ] **Step ${s.id}. ${s.title} — ${STATUS_TEXT[st.status] ?? st.status}**`;
     }
@@ -538,6 +786,8 @@ export function parseCodexState(body) {
  * @returns {{result: "none"|"pending"|"pass"|"fail"|"error", status?: string, url?: string}}
  */
 const CODEX_LIMIT_RE = /reached your Codex usage limits?|usage limits? for code reviews?/i;
+/** 2.95.5: Codex가 "사용 한도 다 씀"이라고 단 댓글인가 — 검수 판정(codexResult)과 사용량 표(usage)가 같은 판정을 쓴다. */
+export const isCodexLimitNotice = (body) => CODEX_LIMIT_RE.test(String(body ?? ""));
 
 export function codexVerdict(comments, headSha) {
   let best = null;
@@ -547,7 +797,7 @@ export function codexVerdict(comments, headSha) {
     const at = c.updated_at ?? c.created_at ?? "";
     const s = parseCodexState(c.body);
     if (!s) {
-      if (CODEX_LIMIT_RE.test(c.body ?? "") && (!limit || at > limit.at)) limit = { at, url: c.html_url };
+      if (isCodexLimitNotice(c.body) && (!limit || at > limit.at)) limit = { at, url: c.html_url };
       continue;
     }
     if (!best || at > best.at) best = { ...s, at, url: c.html_url };
@@ -634,6 +884,11 @@ export function decide(codex, ci, { requireCi = true } = {}) {
     return { action: "block", reason: `Codex 리뷰가 실패했습니다(status=${codex.status}). 사용량 한도를 확인한 뒤 재개해 주세요.` };
   }
   if (codex.result === "none" || codex.result === "pending") return { action: "wait", reason: "Codex 판정 대기" };
+  // 2.99.0: 검수가 이미 FAIL이면 CI 결과를 기다리지 않고 바로 수정 라운드로 보낸다(어차피 새 커밋에서 CI가 다시 돈다).
+  // 전에는 Quant CI(8~16분)를 기다렸다가 수정을 시작해 19번·약 82분을 잃었다(병목 조사 12-13, 원인 8).
+  if (codex.result === "fail" && (ci.result === "pending" || ci.result === "none")) {
+    return { action: "fail", reason: `${codex.source === "claude" ? "Claude 대체 검수 FAIL" : codex.direct ? "Codex 검수 FAIL" : "Codex 미해결 지적 있음"} (CI 결과를 기다리지 않고 바로 수정)`, ciPending: true };
+  }
   if (ci.result === "pending") return { action: "wait", reason: "CI 대기" };
   // Codex can finish before CI has even registered its check runs: "none" means "not yet", not "no CI".
   if (ci.result === "none" && requireCi) return { action: "wait", reason: "CI 시작 대기" };
@@ -838,7 +1093,14 @@ export const IMPL_TESTS = "- 테스트: 작업 중에는 바꾼 코드와 관련
  * 2.79.0: 허용 명령도 허용 밖 명령과 이어 붙이면 통째로 거부된다(`cd web && npm test`, `node x | tail`, `mkdir -p a && cp …`).
  * 2026-12-11 스텝 PR 10개에서 15건, 거부마다 AI가 한 턴을 버리고 다시 시도했다. 재발 방지: core.test(규칙 문구), tools.test(막힌 모양 기록).
  */
-export const IMPL_SHELL_ONE = `- 셸 명령은 허용 목록(${IMPL_BASH_ALLOWED_TEXT})으로만 실행된다. \`&&\`·\`;\`·파이프(\`|\`)로 이으면 조각 하나라도 목록 밖(\`cp\`·\`rm\`·\`mv\`·\`sed\`·\`find\`·\`git checkout\` 등)이면 앞 명령이 허용돼도 통째로 거부된다. 되도록 저장소 맨 위에서 경로를 붙여 실행하고(\`npm --prefix web test\`, \`node web/x.js\`), 파일 보기는 Read, 찾기는 Grep·Glob, 복사는 Read 뒤 Write 도구를 쓴다. 파일 만들기·고치기는 Write·Edit 도구로만 한다. 셸에서 \`>\`·\`>>\`·\`cat <<EOF > 파일\`처럼 파일로 내보내면 허용 명령이어도 통째로 거부된다. 명령 출력도 파일로 보내지 말고 바로 읽는다. 출력이 길면 자르지 말고 그대로 읽는다.`;
+/**
+ * 2.98.0: 구현 잡은 `--permission-mode acceptEdits`로 돈다 — 작업 폴더(저장소) 안 파일로 내보내기(`>`·`>>`·heredoc)·`mkdir`·`touch`·`sed`가
+ * 허용되고, 작업 폴더 밖 경로는 여전히 거부된다. 지울·옮길·복사 명령(IMPL_BASH_DENIED)은 금지 목록이 모드보다 앞서서 계속 막힌다.
+ * 12-12 24시간 막힌 호출(허브 15·퀀트 26) 대부분이 `cat > 파일`·`printf … > 파일`이었다(사람 결정 12-13 "추천대로").
+ */
+export const IMPL_PERMISSION_MODE = "acceptEdits";
+export const IMPL_BASH_DENIED = ["rm", "rmdir", "mv", "cp"];
+export const IMPL_SHELL_ONE = `- 셸 명령은 허용 목록(${IMPL_BASH_ALLOWED_TEXT})으로만 실행된다. \`&&\`·\`;\`·파이프(\`|\`)로 이으면 조각 하나라도 목록 밖(\`cp\`·\`rm\`·\`mv\`·\`find\`·\`git checkout\` 등)이면 앞 명령이 허용돼도 통째로 거부된다. 되도록 저장소 맨 위에서 경로를 붙여 실행하고(\`npm --prefix web test\`, \`node web/x.js\`), 파일 보기는 Read, 찾기는 Grep·Glob, 복사는 Read 뒤 Write 도구를 쓴다. 파일 만들기·고치기는 Write·Edit 도구가 기본이다. 셸에서 \`>\`·\`>>\`(예: \`printf '...' > 파일\`)로 내보내는 것은 작업 폴더(저장소) 안 경로일 때만 된다 — \`/tmp\`·\`~\`·\`../\` 같은 작업 폴더 밖 경로는 거부된다. 여러 줄 묶음(heredoc, \`cat <<EOF > 파일\`)으로 내보내기는 쓸 곳을 미리 확인할 수 없어 작업 폴더 안이어도 거부되니, 여러 줄 내용은 Write 도구로 쓴다. 지우기·옮기기·복사(\`rm\`·\`rmdir\`·\`mv\`·\`cp\`)는 작업 폴더 안이어도 거부된다. 출력이 길면 자르지 말고 그대로 읽는다.`;
 
 /**
  * 2.79.0: 한 회차에 반례 하나씩. ai-teaching #287 Step 1은 수정 3회 x 2번(#288·#290) 모두 검수가 같은 종류(문서 파싱의 코드 블록 예시)의
@@ -859,7 +1121,7 @@ export const REVIEW_SCOPE = "- 스텝 task가 검사 범위를 정했으면(\"�
  * SUMMARY 자리표시자(5)였다. 검수 기준(reviewPrompt)과 같은 눈으로 보고, 새 테스트는 핵심 코드를 일부러 틀리게 해 실패하는지 확인한다.
  * 재발 방지: core.test(구현·수정 프롬프트 문구, 검수 기준과 같은 항목).
  */
-export const IMPL_SELF_REVIEW = "- **끝내기 전 스스로 검수(2.92.0)**: 다음 단계에서 다른 AI가 이 기준으로 검수한다 — done_when 하나하나가 코드와 테스트로 실제 확인되는지, 버그·빠진 경계 경우·보안 문제·스텝 범위 밖 변경이 없는지. 끝내기 전에 `git diff`를 처음 보는 검수자처럼 읽고 고친다. 새로 넣은 테스트마다 그 테스트가 지키는 핵심 코드 한 곳을 일부러 틀리게 바꿔 테스트가 실패하는지 한 번 확인하고 되돌린다(실패하지 않으면 테스트를 고친다). SUMMARY '완료 기준 확인'에 무엇을 틀리게 바꿔 어떤 테스트가 실패했는지 한 줄씩 적는다.";
+export const IMPL_SELF_REVIEW = "- **끝내기 전 스스로 검수(2.92.0)**: 다음 단계에서 다른 AI가 이 기준으로 검수한다 — done_when 하나하나가 코드와 테스트로 실제 확인되는지, 버그·빠진 경계 경우·보안 문제·스텝 범위 밖 변경이 없는지. 끝내기 전에 `git diff`를 처음 보는 검수자처럼 읽고 고친다. 새로 넣은 테스트마다 그 테스트가 지키는 핵심 코드 한 곳을 일부러 틀리게 바꿔 테스트가 실패하는지 한 번 확인하고 되돌린다(실패하지 않으면 테스트를 고친다). SUMMARY '완료 기준 확인'에 무엇을 틀리게 바꿔 어떤 테스트가 실패했는지 한 줄씩 적는다. 2.99.0: 스텝 지시와 저장소 규칙 파일(CLAUDE.md·AGENTS.md)에 적힌 테스트 규칙(테스트 날짜 범위, 실데이터·비밀값 금지, 고정 값 사용 등)도 하나씩 새 테스트와 대조하고, SUMMARY에 '테스트 규칙 대조: 지킴 n/n'으로 적는다(퀀트 #408 Step 1이 2030년대 날짜로 규칙을 어겨 수정 2회).";
 
 const RULES = (step) => [
   "## 작업 규칙",
@@ -914,6 +1176,18 @@ export function implementPrompt(plan, stepId, lanes = null) {
   ].filter(Boolean).join("\n\n");
 }
 
+/** 2.98.3: 같은 head에 검수 요청이 이미 기록돼 있는지(다른 잡이 먼저 보냄). key: codexReviewFor·claudeReviewFor. */
+export function alreadyAskedFor(state, key, head) {
+  return !!head && state?.[key] === head;
+}
+
+/**
+ * 2.98.3: 수정 AI가 검수 지적끼리 서로 반대이거나 지적이 스텝 지시와 어긋날 때 지시를 따르게 한다. 시험장 #294: Codex 앱이
+ * '중앙값을 반올림하지 말라'(P2)고 해서 고쳤더니, 직접 검수가 '지시는 3 × round(gap)'이라며 되돌리게 해 수정 한 회차를 버렸다.
+ * 앱 검수는 계획을 보지 못한다. 새로 넣는 테스트 값도 계획·저장소 규칙을 지키게 한다(같은 run 3회차: 늘린 경계 값이 2027년 날짜를 만들어 FAIL).
+ */
+export const FIX_SPEC = "- 지적이 위 스텝 지시(작업 설명·완료 기준)에 적힌 값·공식·범위와 어긋나면 지시가 우선한다. 그 지적은 고치지 말고 SUMMARY에 '지시와 어긋나 따르지 않음'과 지시의 해당 문장을 적는다. 지적끼리 서로 반대면 지시에 맞는 쪽을 따른다(Codex 앱 지적은 계획을 보지 못하고 쓴 것이다). 같은 종류의 경우를 더 넣을 때도 새 테스트 값·날짜가 계획과 저장소 규칙(예: 테스트 날짜 범위)을 지키는지, 계산으로 만들어지는 값까지 확인한다.";
+
 export function fixPrompt(plan, stepId, { round, maxRetries, findings, reviewBodies, ciFailed }) {
   const step = plan.steps.find((s) => s.id === stepId);
   const f = (findings ?? []).map((x, i) => `${i + 1}. \`${x.path}${x.line ? `:${x.line}` : ""}\` — ${x.body.trim()}`);
@@ -927,6 +1201,7 @@ export function fixPrompt(plan, stepId, { round, maxRetries, findings, reviewBod
     ci.length ? `## 실패한 CI 체크\n${ci.join("\n")}\n로컬에서 같은 명령(npm test 등)을 실행해 원인을 찾아 고친다.` : "",
     !f.length && !r.length && !ci.length ? "## 지적 내용\n자동 수집된 지적이 없다. 완료 기준을 다시 점검하고 누락된 부분을 보완한다." : "",
     f.length || r.length ? FIX_CLASS : "",
+    f.length || r.length ? FIX_SPEC : "",
     ...RULES(step),
   ].filter(Boolean).join("\n\n");
 }
@@ -981,6 +1256,7 @@ export function finalReviewFixPrompt(plan, { findings = [], reviewBodies = [], r
     "## 할 일",
     "- 지적이 가리키는 코드가 어느 스텝에서 왔든(앞 스텝 포함) 이 run 안에서 고친다. 계획 목표 밖의 기능은 더하지 않는다.",
     FIX_CLASS,
+    FIX_SPEC.replace("위 스텝 지시(작업 설명·완료 기준)", "계획 목표·스텝 지시"),
     "- 검사를 끄거나 건너뛰게 하거나, 테스트를 지우거나 기대값을 느슨하게 하지 않는다.",
     "- 고친 뒤 Claude가 최종 PR 전체를 다시 검수하고, 통과해야 반영된다.",
     ...RULES(step).slice(2).filter((l) => !l.startsWith("- 이 지시의 Step")),
@@ -1111,8 +1387,35 @@ export function filesSummary(files) {
  * how it was checked, what to watch out for, what was not verified.
  * @param steps [{id, title, pr, summary, unmet, reviewer, retries}]
  */
-export function finalReport({ n, plan, steps, risk, autoMerge }) {
-  const verdict = autoMerge
+/**
+ * 2.100.1: 스텝을 실제로 만든 모델. 스텝 PR 본문 "구현 모델: X (…)"와 수정·충돌 해결 댓글 "· 구현 모델: X"에서
+ * 순서대로 모아 바뀐 것만 잇는다(예: "opus → sonnet"). 기록이 없으면 "" (호출 쪽이 계획상 모델로 대신).
+ * 예전에는 완공 보고서가 pickModel()로 다시 계산해 스위치·Codex 대체를 무시했다(시험장 S1~S4c 4건 오표기).
+ */
+/** 2.100.2: 이 계획(#n)의 구현·검수 잡인지 — 잡 이름(run-name)이 "claude-work #n …" / "claude-review #n …". */
+export const isRunJob = (title, n) => new RegExp(`^(claude-work|claude-review) #${n} `).test(title ?? "");
+
+/** 2.100.2: 계획 시작 안내의 Step 1 줄 — 실제로 맡긴 AI, 또는 바로 멈춘다는 사실을 적는다. */
+export function startWhoLine(d) {
+  if (d?.hold) return "Step 1 구현은 아래 이유로 잠시 기다립니다.";
+  if (d?.limitWait) return "Step 1 구현은 Claude 사용량 한도가 풀리면 시작합니다.";
+  return `Step 1 구현을 ${d?.impl === "codex" ? "Codex" : "Claude"}에게 맡겼습니다.`;
+}
+
+export function usedModelOf(prBody, comments = []) {
+  const out = [];
+  for (const t of [prBody ?? "", ...comments.map((c) => (typeof c === "string" ? c : c?.body ?? ""))]) {
+    for (const m of t.matchAll(/구현 모델:\s*([^\s(·,]+)/g)) if (out[out.length - 1] !== m[1]) out.push(m[1]);
+  }
+  return out.join(" → ");
+}
+
+export function finalReport({ n, plan, steps, risk, autoMerge, auto = false }) {
+  // 2.100.1: 자동 모드가 위험·auto_merge:false를 넘어 자동 반영할 때 "위험 낮음"이라 적지 않는다.
+  const overridden = autoMerge && auto && (risk.level !== "low" || plan.auto_merge === false);
+  const verdict = overridden
+    ? `🟠 **${risk.level !== "low" ? "확인 필요 항목이 있지만" : "계획에서 자동 반영을 꺼 두었지만(`auto_merge: false`)"} 자동 모드라 최종 CI 통과 시 main에 자동 반영됩니다.** 아래 '주의할 점'을 확인해 주세요.`
+    : autoMerge
     ? "🟢 **위험 낮음 → 최종 CI 통과 시 main에 자동 반영됩니다.** 확인할 필요는 없지만, 아래 '확인 방법'으로 써볼 수 있습니다."
     : risk.level === "high"
       ? "🟡 **확인 필요 → 아래 '주의할 점'을 보고 반영 여부를 결정해 주세요 (PR의 Merge 버튼).**"
@@ -1278,10 +1581,25 @@ export const REVIEW_TESTS = "- 전체 테스트(`npm test`)는 CI가 같은 커�
 /** 2.20.0 도구 규칙(개선 4번): 커밋 단계가 실행 기록으로 찾은 위반은 검수 FAIL 사유. */
 const TOOL_RULE_REVIEW = "- 최근 커밋 메시지(`git log -1 --format=%B`)에 `## 도구 규칙 위반 (자동 확인)` 절이 있으면 FAIL하고, 그 항목을 findings에 그대로 넣는다(구현자가 수정 회차에서 규칙대로 다시 한다). 이 절은 엔진이 실행 기록으로 만든 것이라 다시 확인할 필요 없다. `## 화면 확인 경고 (자동 확인)` 절은 FAIL 사유가 아니다(화면을 직접 못 연 경우가 있음) — 그 화면 변경을 코드로 더 꼼꼼히 본다.";
 
+/**
+ * 2.99.0: '판정 파일 먼저'의 임시 판정. 이것이 그대로 남았으면 검수가 끝나기 전에 멈춘 것(턴·시간 초과)이지 코드 FAIL이 아니다.
+ * 전에는 이것을 FAIL로 세어 고칠 것이 없는 수정 라운드가 돌았다(Quant #361 S4·#384 S1, 약 52분). 이제 판정 없음(ERROR)으로
+ * 올려 같은 커밋을 한 번 더 검수하고, 두 번째도 끝나지 못하면 전처럼 수정 라운드로 보낸다(멈춤 대신).
+ */
+export const REVIEW_UNFINISHED = "검수 진행 중 중단됨";
+export const REVIEW_UNFINISHED_ERROR = "검수가 끝나기 전에 멈춰(턴·시간 초과) 판정이 없습니다. 같은 커밋을 한 번 더 검수합니다.";
+export function unfinishedReview(parsed) {
+  return parsed?.verdict === "FAIL" && String(parsed.summary ?? "").trim() === REVIEW_UNFINISHED;
+}
+/** 판정 표시(claudeReviewVerdict 결과)가 '끝나기 전에 멈춤'으로 올린 ERROR인지. */
+export function unfinishedError(v) {
+  return v?.result === "error" && String(v.summary ?? "").startsWith(REVIEW_UNFINISHED_ERROR);
+}
+
 /** 2.15.0: reviews that ran out of turns or hit a refused command left no verdict file (ERROR) and stopped runs. */
 const REVIEW_FILE_FIRST = [
   "## 판정 파일 먼저 (중요)",
-  "- 시작하자마자 `.orch/REVIEW.json`에 임시 판정을 먼저 쓴다: `{\"verdict\":\"FAIL\",\"summary\":\"검수 진행 중 중단됨\",\"findings\":[{\"path\":\".\",\"body\":\"검수가 끝나기 전에 멈췄다\"}]}`. 검수가 끝나면 최종 판정으로 덮어쓴다.",
+  `- 시작하자마자 \`.orch/REVIEW.json\`에 임시 판정을 먼저 쓴다: \`{"verdict":"FAIL","summary":"${REVIEW_UNFINISHED}","findings":[{"path":".","body":"검수가 끝나기 전에 멈췄다"}]}\`. 검수가 끝나면 최종 판정으로 덮어쓴다.`,
   "- 쓸 수 있는 명령: git diff/log/show, npm test, npm run <스크립트>, npx tsc, node, python3, pytest, python -m pytest, ls, mkdir. 다른 명령이 거부되면 다시 시도하지 말고 코드 읽기로 확인한다.",
   "- 확인을 끝내지 못한 항목이 있어도 판정 파일은 반드시 최종 내용으로 남긴다. 무엇을 확인하지 못했는지 summary에 적는다.",
 ];
@@ -1330,6 +1648,13 @@ const reviewResult = (reviewer) => reviewer === "codex" ? CODEX_REVIEW_RESULT : 
 
 export const REVIEW_MEMORY = "- **지난 지적 먼저(2.92.0)**: 위 '지난 검수 지적'을 하나씩 지금 코드에서 확인해 summary에 '지난 지적 N개 중 고쳐짐 a·안 고쳐짐 b'로 적는다. 안 고쳐진 것은 findings에 다시 적는다. 고쳐진 것을 다른 말로 다시 지적하지 않는다. 그다음 새 문제를 찾는다.";
 
+/**
+ * 2.99.0: 수정 회차 검수는 수렴해야 한다. 같은 PR에서 FAIL이 이어질 때 검수가 회차마다 완료 기준 밖의 새 반례를 찾아
+ * 수정이 끝나지 않았다(Quant #489 653분, ai-teaching #287, 허브 #485·#567 — 병목 조사 12-13, 원인 3).
+ * 지난 지적이 있는(=수정 회차) 검수에만 붙는다. 첫 검수는 지금처럼 넓게 본다.
+ */
+export const REVIEW_CONVERGE = "- **수정 회차는 좁게(2.99.0)**: 이 PR은 이미 FAIL을 받고 고친 커밋이다. 이번 FAIL 사유는 넷뿐이다 — ① 지난 지적이 안 고쳐짐 ② 완료 기준을 아직 못 채움 ③ 이번 수정이 새로 만든 결함 ④ 보안 구멍·데이터 손상·비밀값 노출 같은 심각한 버그. 그 밖의 새 반례(완료 기준에 없는 입력 모양, 이 스텝 전부터 있던 동작)는 FAIL하지 않고 summary 끝에 '참고:'로 한 줄씩만 적는다.";
+
 export function reviewPrompt(plan, stepId, baseRef, { reviewer = "claude", previous = [] } = {}) {
   const step = plan.steps.find((s) => s.id === stepId);
   const prev = (previous ?? []).map((f, i) => `${i + 1}. (커밋 ${f.sha}) \`${f.path}${f.line ? `:${f.line}` : ""}\` — ${f.body}`);
@@ -1341,6 +1666,7 @@ export function reviewPrompt(plan, stepId, baseRef, { reviewer = "claude", previ
     "## 검수 방법",
     `- 변경 범위: \`git diff ${baseRef}...HEAD\` (필요하면 git log/show 사용)`,
     prev.length ? REVIEW_MEMORY : "",
+    prev.length ? REVIEW_CONVERGE : "",
     REVIEW_TESTS,
     "- 완료 기준을 하나씩 실제 코드와 테스트로 확인한다. 테스트가 기준을 실제로 검증하는지도 본다.",
     "- 버그, 엣지 케이스 누락, 보안 문제, 스텝 범위 밖 변경을 찾는다. 스타일·취향만으로는 FAIL하지 않는다.",
@@ -1408,6 +1734,38 @@ export function finalSyncMarker(r) {
 }
 
 /** Latest final-sync result for this head, written by the Actions bot only. */
+/** 2.100.4: 엔진이 run 브랜치에 직접 커밋할 때 쓰는 이름(final-sync·main 따라잡기·claude-work 수정·충돌 해결). */
+export const ENGINE_COMMITTERS = ["orch-bot", "claude[bot]", "github-actions[bot]"];
+
+/**
+ * 2.100.4: 최종 PR에 엔진이 만들지 않은(검수받지 않은) 커밋. 시험장 #413: '전체 통과' 2초 뒤 통합 브랜치에 들어온 사람 커밋이
+ * CI만 통과하고 검수 없이 main에 반영됐다. 믿는 커밋 = 통과한 스텝 PR의 합치기 커밋(stepShas, PR의 merge_commit_sha로 확인한 것)
+ * + 엔진 이름으로 만든 커밋(main 합치기·수정 커밋 — 수정 커밋은 뒤에 Claude 재검수를 받는다) + 이미 재검수 받은 커밋(reviewed).
+ * 이름은 사람이 흉내 낼 수 있지만, 막으려는 것은 '실수로 들어온 검수 없는 커밋'이다. 잘못 걸리면 재검수 한 번이 더 들 뿐(안전한 쪽).
+ * @returns {string[]} 엔진 밖 커밋 sha
+ */
+export function foreignCommits(commits, { stepShas = [], reviewed = [] } = {}) {
+  const ok = new Set([...stepShas, ...reviewed].filter(Boolean));
+  return (commits ?? [])
+    .filter((c) => !ok.has(c.sha) && !ENGINE_COMMITTERS.includes(String(c.commit?.committer?.name ?? "")))
+    .map((c) => c.sha);
+}
+
+/** 2.100.4: 커밋 sha 짧게(최대 3개 + 나머지 수). */
+export function shortShas(shas) {
+  const list = (shas ?? []).slice(0, 3).map((x) => String(x).slice(0, 7)).join(", ");
+  return (shas ?? []).length > 3 ? `${list} 외 ${shas.length - 3}개` : list;
+}
+
+/** 2.100.4: 스텝 PR 합치기 커밋처럼 보이는 것(제목 "[run #N] Step X: … (#PR)", PR이 통과 기록에 있음) → 그 PR 번호. 아니면 null. */
+export function stepMergePr(commit, n, passedPrs) {
+  const first = String(commit?.commit?.message ?? "").split("\n")[0];
+  const m = first.match(/^\[run #(\d+)\] Step [^:]+: .*\(#(\d+)\)$/);
+  if (!m || Number(m[1]) !== Number(n)) return null;
+  const pr = Number(m[2]);
+  return (passedPrs ?? []).map(Number).includes(pr) ? pr : null;
+}
+
 export function finalSyncResult(comments, head) {
   let found = null;
   for (const c of comments ?? []) {
@@ -1459,7 +1817,11 @@ export function resolveMarkdownAdds(text) {
     if (i >= lines.length || !sawBase || !sawSplit) return null;
     if (base.some((l) => l.trim())) return null;
     hunks++;
-    out.push(...ours, ...theirs);
+    // 2.100.4: 양쪽이 같은 줄로 시작하면(예: 둘 다 새로 만든 문서의 같은 제목 '# 시험 S8d') 그 공통 앞부분은 한 번만 남긴다.
+    // diff3 표시는 공통 줄을 걸러 주지 않아서, 전에는 제목이 두 번 들어갔다(시험장 S8d).
+    let same = 0;
+    while (same < ours.length && same < theirs.length && ours[same] === theirs[same]) same++;
+    out.push(...ours, ...theirs.slice(same));
   }
   return hunks ? out.join("\n") : null;
 }

@@ -242,8 +242,8 @@ test("filesSummary: fallback when SUMMARY.md is missing", () => {
   assert.match(C.filesSummary(["1", "2", "3", "4", "5", "6", "7"]), /외 2개$/);
 });
 
-test("switches: parsing, time window (KST, wraps midnight, fail-closed), model resolution", () => {
-  assert.deepEqual(C.readSwitches({}), { sonnet: true, opus: true, fable: true, codex: true, paused: false, auto: false, codexDev: true, window: "" });
+test("switches: parsing, gate (paused·lock), model resolution", () => {
+  assert.deepEqual(C.readSwitches({}), { sonnet: true, opus: true, fable: true, codex: true, paused: false, auto: false, codexDev: true, lock: "" });
   assert.equal(C.readSwitches({ ORCH_CODEX_DEV: "off" }).codexDev, false);
   const lim = { claudeLimitedUntil: new Date(Date.now() + 60000).toISOString() };
   assert.equal(C.pickImpl(lim, C.readSwitches({})), "codex");
@@ -255,20 +255,11 @@ test("switches: parsing, time window (KST, wraps midnight, fail-closed), model r
   assert.equal(C.pickImpl({ ...lim, codexLimitedUntil: new Date(Date.now() + 60000).toISOString() }, C.readSwitches({})), "claude");
   assert.equal(C.readSwitches({ ORCH_AUTO: "on" }).auto, true);
   assert.deepEqual(C.readSwitches({ ORCH_SONNET: "OFF", ORCH_OPUS: "false", ORCH_CODEX: "0", ORCH_PAUSED: "on" }),
-    { sonnet: false, opus: false, fable: true, codex: false, paused: true, auto: false, codexDev: true, window: "" });
+    { sonnet: false, opus: false, fable: true, codex: false, paused: true, auto: false, codexDev: true, lock: "" });
   assert.equal(C.readSwitches({ ORCH_CODEX: "maybe" }).codex, true, "unknown value keeps default");
-  const at = (hhmm) => Date.parse(`2026-11-20T${hhmm}:00+09:00`);
-  assert.equal(C.windowOpen("", at("03:00")), true);
-  assert.equal(C.windowOpen("09:00-18:00", at("09:00")), true);
-  assert.equal(C.windowOpen("09:00-18:00", at("18:00")), false);
-  assert.equal(C.windowOpen("22:00-06:00", at("23:30")), true);
-  assert.equal(C.windowOpen("22:00-06:00", at("05:59")), true);
-  assert.equal(C.windowOpen("22:00-06:00", at("12:00")), false);
-  assert.equal(C.windowOpen("08:00-24:00", at("23:59")), true);
-  assert.equal(C.windowOpen("bogus", at("12:00")), false, "invalid window fails closed");
-  assert.match(C.gateReason({ paused: true, window: "" }), /일시정지/);
-  assert.match(C.gateReason({ paused: false, window: "09:00-10:00" }, at("12:00")), /시간대/);
-  assert.equal(C.gateReason({ paused: false, window: "" }), null);
+  assert.match(C.gateReason({ paused: true }), /일시정지/);
+  assert.equal(C.gateReason({ paused: false, lock: "주간 잠금" }), "주간 잠금");
+  assert.equal(C.gateReason({ paused: false, lock: "" }), null);
   const on = { sonnet: true, opus: true };
   assert.equal(C.resolveModel({ model: "opus", why: "a" }, on).model, "opus");
   assert.equal(C.resolveModel({ model: "opus", why: "a" }, { sonnet: true, opus: false }).model, "sonnet");
@@ -763,6 +754,38 @@ test("resolveMarkdownAdds (2.81.0): both sides only added at the same spot → k
   assert.equal(C.resolveMarkdownAdds(doc([])), null, "no conflict → nothing to resolve");
 });
 
+test("resolveMarkdownAdds (2.100.4): add/add with the same opening lines keeps the shared heading once (sandbox S8d)", () => {
+  const addAdd = ["<<<<<<< HEAD", "# 시험 S8d", "", "- 우리 줄", "||||||| 0d122f3", "=======", "# 시험 S8d", "", "- 그쪽 줄", ">>>>>>> origin/main"].join("\n");
+  assert.equal(C.resolveMarkdownAdds(addAdd), ["# 시험 S8d", "", "- 우리 줄", "- 그쪽 줄"].join("\n"));
+  const same = ["<<<<<<< HEAD", "a", "b", "||||||| x", "=======", "a", "b", ">>>>>>> m"].join("\n");
+  assert.equal(C.resolveMarkdownAdds(same), "a\nb", "identical sides → once");
+  const differentStart = ["<<<<<<< HEAD", "a", "||||||| x", "=======", "b", "a", ">>>>>>> m"].join("\n");
+  assert.equal(C.resolveMarkdownAdds(differentStart), "a\nb\na", "only a shared PREFIX is dropped");
+});
+
+test("foreignCommits / stepMergePr (2.100.4): only commits the engine did not make (sandbox #413)", () => {
+  const c = (sha, committer, message = "x", parents = 1) => ({ sha, commit: { committer: { name: committer }, message }, parents: Array.from({ length: parents }, (_, i) => ({ sha: `p${i}` })) });
+  const commits = [
+    c("s1", "GitHub", "[run #413] Step 1: S11 기록 한 줄 (#415)"),
+    c("s2", "GitHub", "[run #413] Step 2: S11 머리 주석 (#416)"),
+    c("m1", "orch-bot", "Merge remote-tracking branch 'origin/main' into orch/run-413", 2),
+    c("m2", "orch-bot", "orch: main를 통합 브랜치에 미리 합침 (스텝 시작 전)", 2),
+    c("f1", "claude[bot]", "Run #413 step 2: merge main (resolve conflicts)", 2),
+    c("h1", "Claude", "test: S11 레인 충돌 1"),
+    c("h2", "GitHub", "Update duration.mjs"),
+  ];
+  assert.deepEqual(C.foreignCommits(commits, { stepShas: ["s1", "s2"] }), ["h1", "h2"]);
+  assert.deepEqual(C.foreignCommits(commits, { stepShas: ["s1", "s2"], reviewed: ["h1"] }), ["h2"], "already re-reviewed commits are out");
+  assert.deepEqual(C.foreignCommits(commits, { stepShas: ["s1"] }), ["s2", "h1", "h2"], "a step-looking commit is trusted only when its PR's merge sha matches");
+  assert.deepEqual(C.foreignCommits([], {}), []);
+  assert.equal(C.stepMergePr(commits[0], 413, [415, 416]), 415);
+  assert.equal(C.stepMergePr(commits[0], 4130, [415]), null, "another run's number");
+  assert.equal(C.stepMergePr(commits[0], 413, [416]), null, "PR not in this run's passed list");
+  assert.equal(C.stepMergePr(c("x", "GitHub", "[run #413] Step 1: 제목 (#415) 뒤에 덧붙임"), 413, [415]), null);
+  assert.equal(C.shortShas(["aaaaaaaaa1", "bbbbbbbbb2"]), "aaaaaaa, bbbbbbb");
+  assert.equal(C.shortShas(["a1", "b2", "c3", "d4", "e5"]), "a1, b2, c3 외 2개");
+});
+
 test("autoResolver (2.81.0): patch notes and Markdown only; code and tests stay with the AI", () => {
   assert.equal(C.autoResolver("src/lib/patchnotes.ts"), C.resolvePatchNotes);
   assert.equal(C.autoResolver("docs/DATA_SOURCES.md"), C.resolveMarkdownAdds);
@@ -954,6 +977,206 @@ test("2.94.0 허용 명령 한 곳: IMPL_BASH_ALLOWED = 구현 잡 --allowedTool
 
 test("2.94.5 파일 쓰기는 셸 대신 Write·Edit 도구", () => {
   // 2.94.0 뒤 막힌 호출 대부분이 `cat > 파일`처럼 셸에서 파일로 내보낸 것이었다.
-  for (const w of ["Write·Edit 도구로만", "`>`", "`>>`", "`cat <<EOF > 파일`", "거부", "파일로 보내지 말고"]) assert.ok(C.IMPL_SHELL_ONE.includes(w), w);
+  // 2.98.0: 작업 폴더 안 내보내기는 허용으로 바뀜(사람 결정 12-13) — 안내는 '안만 되고 밖은 거부'
+  for (const w of ["Write·Edit 도구가 기본", "`>`", "`>>`", "`cat <<EOF > 파일`", "작업 폴더 안이어도 거부", "작업 폴더(저장소) 안 경로일 때만", "작업 폴더 밖 경로는 거부"]) assert.ok(C.IMPL_SHELL_ONE.includes(w), w);
 });
 
+
+test("2.98.3 수정 지시: 지적이 스텝 지시와 어긋나거나 서로 반대면 지시를 따름", () => {
+  // 시험장 #294 PR #298: Codex 앱 '반올림하지 말라' → 수정 → 직접 검수 '지시는 3 × round(gap)' → 되돌리기. 수정 한 회차를 버림.
+  const plan = { goal: "g", steps: [{ id: 1, title: "t", task: "기준은 max(14, 3 × round(gap))", done_when: ["d"], stop_if: [], paths: ["a"] }] };
+  const p = C.fixPrompt(plan, 1, { round: 1, maxRetries: 2, findings: [{ path: "a", line: 1, body: "반올림하지 마라" }], reviewBodies: [] });
+  assert.ok(p.includes(C.FIX_SPEC), "지적이 있으면 FIX_SPEC");
+  for (const w of ["지시가 우선", "따르지 않음", "서로 반대", "Codex 앱", "계산으로 만들어지는 값"]) assert.ok(C.FIX_SPEC.includes(w), w);
+  const none = C.fixPrompt(plan, 1, { round: 1, maxRetries: 2, findings: [], reviewBodies: [], ciFailed: [{ name: "test", url: "u" }] });
+  assert.ok(!none.includes(C.FIX_SPEC), "CI만 실패면 안 붙임");
+  const fin = C.finalReviewFixPrompt(plan, { findings: [{ path: "a", body: "x" }] });
+  assert.ok(fin.includes("계획 목표·스텝 지시") && fin.includes("지시가 우선"), "최종 PR 수정에도");
+});
+
+test("2.98.3 같은 head 검수는 한 번만 요청: 보내기 직전 상태를 다시 읽음", () => {
+  // 시험장 #294 PR #298: 수정 푸시 뒤 02:01:24·02:01:26 같은 커밋 Codex 검수가 두 번 돌았다.
+  assert.equal(C.alreadyAskedFor({ codexReviewFor: "abc" }, "codexReviewFor", "abc"), true);
+  assert.equal(C.alreadyAskedFor({ codexReviewFor: null }, "codexReviewFor", "abc"), false);
+  assert.equal(C.alreadyAskedFor({ codexReviewFor: "old" }, "codexReviewFor", "abc"), false);
+  assert.equal(C.alreadyAskedFor(null, "codexReviewFor", "abc"), false);
+  // 2.100.10: 검수 요청은 dispatchReviewOnce 한 곳에서만 보내고, 잠금 안에서 다시 읽고 자리를 잡은 뒤에 보낸다.
+  const main = fs.readFileSync(new URL("./main.mjs", import.meta.url), "utf8");
+  assert.equal(main.split("claude-review.yml/dispatches").length - 1, 1, "검수 요청을 보내는 곳은 한 곳");
+  const fn = main.slice(main.indexOf("async function dispatchReviewOnce("));
+  const lock = fn.indexOf("withRunLock("), read = fn.indexOf("loadShared("), claim = fn.indexOf("await save(run, { ...patch"), send = fn.indexOf("claude-review.yml/dispatches");
+  assert.ok(lock > 0 && lock < read && read < claim && claim < send, "잠금 → 다시 읽기 → 자리 잡기 → 보내기 순서");
+});
+
+test("2.98.2 여러 줄 묶음(heredoc) 내보내기는 작업 폴더 안이어도 막힌다고 안내", () => {
+  // 시험장 #287(12-13): `printf … >`·`>>`는 됐지만 `cat <<'EOF' >>`는 "A file redirect in this command can't be checked before it runs"로 거부.
+  // 안내가 heredoc도 된다고 하면 AI가 같은 막힘을 반복한다.
+  const sentence = C.IMPL_SHELL_ONE.split(/(?<=다\.)\s/).find((x) => x.includes("cat <<EOF"));
+  assert.ok(sentence, "heredoc 문장");
+  assert.ok(sentence.includes("거부") && sentence.includes("Write 도구"), sentence);
+  assert.ok(!/>>`[^.]*cat <<EOF[^.]*안 경로일 때만 된다/.test(C.IMPL_SHELL_ONE), "heredoc을 '안이면 된다' 목록에 넣으면 안 됨");
+});
+
+test("2.98.0 작업 폴더 안 파일 쓰기만 허용: 구현 잡은 acceptEdits, 밖 경로·지우기·옮기기·복사는 계속 막힘", () => {
+  const wf = fs.readFileSync(new URL("../../.github/workflows/engine-claude-work.yml", import.meta.url), "utf8");
+  const blk = wf.slice(wf.indexOf("- name: Claude\n"), wf.indexOf("- name: Token use (step-impl"));
+  assert.ok(blk.includes(`--permission-mode ${C.IMPL_PERMISSION_MODE}`), "구현 잡 권한 모드");
+  assert.equal(C.IMPL_PERMISSION_MODE, "acceptEdits", "bypassPermissions 같은 더 넓은 모드로 바뀌면 안 됨");
+  const deny = blk.match(/--disallowedTools "([^"]+)"/)[1].split(",");
+  for (const d of C.IMPL_BASH_DENIED) assert.ok(deny.includes(`Bash(${d}:*)`), `금지 목록에 ${d}`);
+  for (const d of ["rm", "mv", "cp"]) assert.ok(C.IMPL_BASH_DENIED.includes(d), d);
+  // 작업 폴더 밖을 열어 주는 설정이 없어야 함(밖 경로는 계속 거부)
+  assert.ok(!/--add-dir|additionalDirectories|bypassPermissions|dangerously/i.test(wf), "작업 폴더 밖 허용 설정 금지");
+  // 다른 Claude 잡(계획 쓰기·검수·합치기·PM)은 모드를 바꾸지 않음 — 넓힌 건 구현 잡 하나
+  const dir = new URL("../../.github/workflows/", import.meta.url);
+  for (const f of fs.readdirSync(dir).filter((x) => x.endsWith(".yml") && x !== "engine-claude-work.yml")) {
+    assert.ok(!/--permission-mode/.test(fs.readFileSync(new URL(f, dir), "utf8")), `${f}: 권한 모드는 구현 잡만`);
+  }
+  for (const w of ["/tmp", "../", "rm", "cp"]) assert.ok(C.IMPL_SHELL_ONE.includes(w), w);
+});
+
+// 2.98.4: 끝난 계획은 통과 기록이 없는 스텝도 체크로 그린다(ai-teaching #190: G9가 '완료'로 맞췄지만 두 칸이 빈 채로 남음).
+test("renderBoard: 완료면 모든 스텝 체크, 통과 기록이 있으면 PR 번호, 끝나기 전엔 그대로 빈 칸 (2.98.4)", () => {
+  const plan = { steps: [{ id: 1, title: "a" }, { id: 2, title: "b" }], max_retries: 3 };
+  const done = C.renderBoard(plan, { status: "done", step: 2, passed: { 1: 11 } });
+  assert.match(done, /- \[x\] Step 1\. a — 통과 \(#11\)/);
+  assert.match(done, /- \[x\] Step 2\. b — 완료/);
+  assert.doesNotMatch(done, /- \[ \]/);
+  const running = C.renderBoard(plan, { status: "implementing", step: 2, passed: { 1: 11 } });
+  assert.match(running, /- \[ \] \*\*Step 2\. b/);
+  const cancelled = C.renderBoard(plan, { status: "cancelled", step: 1 });
+  assert.match(cancelled, /- \[ \] Step 1\. a$/m, "취소는 끝났어도 통과한 게 아니라 빈 칸");
+});
+
+test("2.99.0 검수 FAIL이면 CI를 기다리지 않고 바로 수정 (병목 8)", () => {
+  const pend = { result: "pending", failed: [] };
+  const none = { result: "none", failed: [] };
+  for (const ci of [pend, none]) {
+    const d = C.decide({ result: "fail", source: "claude" }, ci);
+    assert.equal(d.action, "fail", `ci=${ci.result}`);
+    assert.match(d.reason, /CI 결과를 기다리지 않고/);
+  }
+  assert.match(C.decide({ result: "fail", direct: true }, pend).reason, /^Codex 검수 FAIL/);
+  // PASS는 여전히 CI를 기다린다(합치기 전에 CI 통과가 필요).
+  assert.equal(C.decide({ result: "pass" }, pend).action, "wait");
+  assert.equal(C.decide({ result: "pass" }, none).action, "wait");
+});
+
+test("2.99.0 검수가 끝나기 전에 멈춘 임시 판정은 FAIL이 아니라 ERROR (병목 14)", () => {
+  // 검수 지시문의 임시 판정을 그대로 파싱하면 '끝나기 전 멈춤'으로 알아본다.
+  const placeholder = C.parseReviewFile(JSON.stringify({ verdict: "FAIL", summary: C.REVIEW_UNFINISHED, findings: [{ path: ".", body: "검수가 끝나기 전에 멈췄다" }] }));
+  assert.ok(placeholder, "임시 판정도 형식은 맞다");
+  assert.equal(C.unfinishedReview(placeholder), true);
+  assert.equal(C.unfinishedReview({ verdict: "FAIL", summary: "실제 지적", findings: [{ path: "a", body: "b" }] }), false);
+  assert.equal(C.unfinishedReview({ verdict: "PASS", summary: C.REVIEW_UNFINISHED, findings: [] }), false);
+  // 판정 표시로 올라간 ERROR를 다시 읽으면 unfinishedError가 알아본다.
+  const body = C.claudeReviewComment({ sha: "a".repeat(40), verdict: "ERROR", summary: C.REVIEW_UNFINISHED_ERROR, findings: [], runUrl: "u" });
+  const v = C.claudeReviewVerdict([{ user: { login: "github-actions[bot]", id: 41898282, type: "Bot" }, body, created_at: "2026-12-13T00:00:00Z" }], "a".repeat(40));
+  assert.equal(v.result, "error");
+  assert.equal(C.unfinishedError(v), true);
+  assert.equal(C.unfinishedError({ result: "error", summary: "검수 결과 파일이 없거나" }), false);
+  // 지시문 속 임시 판정 문구와 상수가 어긋나지 않는다(문구만 바뀌면 알아보지 못함).
+  const src = fs.readFileSync(new URL("./core.mjs", import.meta.url), "utf8");
+  assert.match(src, /"summary":"\$\{REVIEW_UNFINISHED\}"/);
+});
+
+test("2.99.0 수정 회차 검수는 좁게: 지난 지적이 있을 때만 FAIL 사유 넷으로 제한 (병목 3)", () => {
+  const plan = { goal: "g", steps: [{ id: 1, title: "t", task: "k", done_when: ["d"], stop_if: [] }] };
+  const first = C.reviewPrompt(plan, 1, "main");
+  assert.ok(!first.includes(C.REVIEW_CONVERGE), "첫 검수는 넓게");
+  for (const reviewer of ["claude", "codex"]) {
+    const again = C.reviewPrompt(plan, 1, "main", { reviewer, previous: [{ sha: "abc1234", path: "a.mjs", line: 3, body: "x" }] });
+    assert.ok(again.includes(C.REVIEW_CONVERGE), `${reviewer} 수정 회차`);
+    assert.ok(again.indexOf(C.REVIEW_MEMORY) < again.indexOf(C.REVIEW_CONVERGE), "지난 지적 확인 다음에");
+  }
+  assert.match(C.REVIEW_CONVERGE, /참고:/);
+});
+
+test("2.99.0 구현 스스로 검수에 테스트 규칙 대조가 들어 있다 (병목 15)", () => {
+  assert.match(C.IMPL_SELF_REVIEW, /테스트 규칙 대조/);
+  assert.match(C.IMPL_SELF_REVIEW, /CLAUDE\.md·AGENTS\.md/);
+});
+
+// 2.100.1 재발 방지(시험장 S1~S4c): 완공 보고서가 pickModel()로 모델을 다시 계산해 Fable OFF→Opus, Codex 대체,
+// Sonnet OFF→Opus, Opus OFF→Sonnet을 모두 틀리게 적었다. 실제 기록(스텝 PR 본문·수정 댓글)에서 읽는다.
+test("2.100.1 usedModelOf: 스텝 PR·수정 댓글의 '구현 모델'을 순서대로, 바뀐 것만", () => {
+  assert.equal(C.usedModelOf("x\n구현 모델: opus (스텝 지정 → Fable OFF라 Opus)\n"), "opus");
+  assert.equal(C.usedModelOf("구현 모델: codex (Claude 사용량 한도로 대체)"), "codex");
+  assert.equal(C.usedModelOf("구현 모델: sonnet (자동(일반 작업))", [{ body: "**수정 1회차 반영** · 구현 모델: sonnet (x)" }, "**수정 2회차 반영** · 구현 모델: opus (검수 2회 실패로 상향)"]), "sonnet → opus");
+  assert.equal(C.usedModelOf("요약만 있음", []), "");
+  assert.equal(C.usedModelOf(undefined), "");
+  // prBody가 쓰는 줄과 같은 형식이어야 한다(형식이 바뀌면 여기서 걸림).
+  const plan = { steps: [{ id: 1, title: "t", done_when: ["a"] }] };
+  assert.equal(C.usedModelOf(C.prBody(5, plan, 1, "s", "", "claude-fable-5-2 (스텝 지정)")), "claude-fable-5-2");
+});
+
+test("2.100.1 finalReport: 자동 모드가 위험·auto_merge:false를 넘어 반영하면 '위험 낮음'이라 적지 않는다", () => {
+  const plan = { goal: "g", steps: [{ id: 1, title: "t", done_when: ["a"] }] };
+  const steps = [{ id: 1, title: "t", pr: 3, summary: "", unmet: [], reviewer: "Codex", retries: 0, model: "opus → sonnet" }];
+  const high = { level: "high", reasons: [{ reason: "DB 구조 변경", detail: "x.sql" }] };
+  const autoHigh = C.finalReport({ n: 1, plan, steps, risk: high, autoMerge: true, auto: true });
+  assert.doesNotMatch(autoHigh, /위험 낮음/);
+  assert.match(autoHigh, /확인 필요 항목이 있지만 자동 모드라/);
+  assert.match(autoHigh, /\| opus → sonnet \|/);
+  const autoOff = C.finalReport({ n: 1, plan: { ...plan, auto_merge: false }, steps, risk: { level: "low", reasons: [] }, autoMerge: true, auto: true });
+  assert.match(autoOff, /auto_merge: false.*자동 모드라/);
+  assert.match(C.finalReport({ n: 1, plan, steps, risk: { level: "low", reasons: [] }, autoMerge: true, auto: true }), /위험 낮음/);
+  assert.match(C.finalReport({ n: 1, plan, steps, risk: { level: "low", reasons: [] }, autoMerge: true }), /위험 낮음/);
+});
+
+// 2.104.0 재발 방지: 작업 시간대(ORCH_WINDOW)를 없앴다. 어느 저장소에 변수가 남아 있어도, 지금이 몇 시든 엔진은 멈추지 않는다.
+test("2.104.0 재발 방지: ORCH_WINDOW가 남아 있어도 관문이 닫히지 않음(작업 시간대 삭제)", () => {
+  const sw = C.readSwitches({ ORCH_WINDOW: "02:00-02:01", ORCH_AUTO: "on" });
+  assert.equal("window" in sw, false, "readSwitches 결과에 window 칸이 없음");
+  assert.equal(C.windowOpen, undefined, "windowOpen은 더 이상 내보내지 않음");
+  // 하루 24시간을 10분마다 — 1분짜리 창 밖이어도 막지 않는다
+  const day = Date.parse("2026-12-18T00:00:00+09:00");
+  for (let m = 0; m < 24 * 60; m += 10) {
+    assert.equal(C.gateReason(sw, day + m * 60000), null, `KST ${Math.floor(m / 60)}:${m % 60}`);
+    assert.equal(C.finishGate(sw, day + m * 60000), null);
+  }
+  for (const w of ["22:00-06:00", "엉터리", "00:00-00:00"]) assert.equal(C.gateReason(C.readSwitches({ ORCH_WINDOW: w })), null, w);
+  // 일시정지·주간 잠금은 그대로 막는다
+  assert.match(C.gateReason(C.readSwitches({ ORCH_WINDOW: "02:00-02:01", ORCH_PAUSED: "on" })), /일시정지/);
+});
+
+test("2.100.2 startWhoLine: 시작 안내가 실제 맡긴 AI·멈춤을 적는다", () => {
+  assert.equal(C.startWhoLine({ impl: "claude" }), "Step 1 구현을 Claude에게 맡겼습니다.");
+  assert.equal(C.startWhoLine({ impl: "codex" }), "Step 1 구현을 Codex에게 맡겼습니다.");
+  assert.match(C.startWhoLine({ impl: "claude", hold: "전체 일시정지(ORCH_PAUSED) 상태" }), /기다립니다/);
+  assert.doesNotMatch(C.startWhoLine({ impl: "claude", hold: "x" }), /맡겼습니다/);
+  assert.match(C.startWhoLine({ impl: "claude", limitWait: true }), /한도가 풀리면/);
+  // 계약: 시작 줄에 '맡겼습니다'를 직접 쓰지 않고 이 함수를 거친다(시험장 S4·S6에서 멈추기 직전 '맡겼습니다'가 찍힘).
+  const src = fs.readFileSync(new URL("./main.mjs", import.meta.url), "utf8");
+  assert.doesNotMatch(src, /Step 1 구현을 Claude에게 맡겼습니다/);
+  assert.match(src, /C\.startWhoLine\(first\)/);
+});
+
+test("2.100.5 취소 경합 판정: isRunBranch·cancelledUnderneath", () => {
+  assert.equal(C.isRunBranch("orch/run-47", 47), true);
+  assert.equal(C.isRunBranch("orch/run-47-step-1", 47), true);
+  assert.equal(C.isRunBranch("orch/run-47-step-2-a2", 47), true);
+  assert.equal(C.isRunBranch("orch/run-470", 47), false, "번호 앞부분만 같은 다른 계획");
+  assert.equal(C.isRunBranch("orch/run-470-step-1", 47), false);
+  assert.equal(C.isRunBranch(undefined, 47), false);
+  const rv = { status: "reviewing" }, cx = { status: "cancelled" };
+  assert.equal(C.cancelledUnderneath(rv, cx, { status: "finalizing" }), true, "취소 전 상태로 덮어쓰기 막음");
+  assert.equal(C.cancelledUnderneath(rv, cx, { status: "cancelled" }), false, "취소 저장은 그대로");
+  assert.equal(C.cancelledUnderneath(cx, cx, { status: "implementing" }), false, "취소된 계획 다시 시작은 허용");
+  assert.equal(C.cancelledUnderneath(rv, rv, { status: "fixing" }), false);
+  assert.equal(C.cancelledUnderneath(rv, null, {}), false);
+});
+
+test("2.100.6 통합 브랜치 없음 판정: 합친 스텝이 없으면 다시 만들고(null), 있으면 사람이 볼 이유", () => {
+  assert.equal(C.missingRunBranch("orch/run-7", 0), null);
+  assert.match(C.missingRunBranch("orch/run-7", 2), /orch\/run-7.*2개.*Restore branch.*orch:cancel/);
+  assert.deepEqual(C.HUMAN_BLOCK_KINDS, ["final", "branch", "plan"]);
+});
+
+test("2.100.9 brokenPlanReason: 진행 중인데 계획이 없을 때만 이유", () => {
+  assert.match(C.brokenPlanReason({ status: "implementing" }, null, "계획 JSON 파싱 실패: x"), /계획 JSON을 읽을 수 없어.*파싱 실패/);
+  assert.match(C.brokenPlanReason({ status: "finalizing" }, null, "e"), /orch:go/);
+  assert.equal(C.brokenPlanReason({ status: "implementing" }, { steps: [] }, null), null, "계획 있으면 null");
+  for (const status of ["blocked", "cancelled", "done"]) assert.equal(C.brokenPlanReason({ status }, null, "e"), null, `${status}는 이미 멈춤`);
+  assert.equal(C.brokenPlanReason(null, null, "e"), null, "시작 전 계획은 start가 알림");
+});

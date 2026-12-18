@@ -14,6 +14,7 @@ import { runInterpolations } from "./orch/workflow-lint.mjs";
 import { routesOf, routeCovered, skipped, screensTextOf, screensScriptProblem, SCREENS_RUNNER } from "./orch/screen-routes.mjs";
 import { execFileSync } from "node:child_process";
 import { ciJobsOf, gateNames } from "./orch/setup-check.mjs";
+import { lightCoversData, heavyRefs } from "./orch/tests-needed.mjs";
 
 const HUB_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const ENGINE_BODY = "engine-"; // 엔진 본문(재사용 워크플로) 파일 이름 앞부분 — 허브에만 있다(2.16.0)
@@ -104,6 +105,32 @@ export function screensSkipReads(dir, screensDir = "scripts/screens") {
     if (glob) bad.push({ file, by, glob });
   }
   return { skip, reads: reads.size, bad };
+}
+
+/**
+ * U4 데이터 테스트 나누기 (엔진 2.101.0): lightTestPaths(화면만, 데이터 테스트 건너뜀)가 데이터를 덮지 않는지.
+ * ① 목록이 데이터 경로(엔진 기본 + dataPaths)에 걸리는 추적 파일을 덮음 ② 데이터 테스트(.py)가 글자로 읽는 화면 경로 파일이 있는데
+ * ci.yml이 그 테스트만 돌리는 outputs.tests를 안 씀(퀀트 test_checks.py가 docs/PM_HANDOFF.md 문구를 확인) ③ 목록만 있고 ci.yml이 판단을 안 씀.
+ * ④ (2.102.0) 고른 파이썬 테스트를 돌리면서 requirements 전체를 설치(light-pytest.mjs 안 씀) → 가벼운 검사가 설치에 45~50초(퀀트 #542~#544) — warn.
+ * @returns {{ light: string[], bad: string[], warn: string[], ciUses: boolean, refs: number } | null} 목록이 없으면 null
+ */
+export function lightTestProblems(dir, files = trackedFiles(dir)) {
+  let map = {};
+  try { map = JSON.parse(read(path.join(dir, "docs/impact-map.json"))); } catch { return null; }
+  const light = Array.isArray(map.lightTestPaths) ? map.lightTestPaths : [];
+  if (!light.length) return null;
+  const bad = lightCoversData(files, light, Array.isArray(map.dataPaths) ? map.dataPaths : []).map((b) => `${b.file}(${b.glob}가 데이터 ${b.data}를 덮음)`);
+  // 데이터 테스트가 읽는 화면 경로 파일: tests-needed가 그 테스트만 돌리므로 ci.yml이 outputs.tests를 써야 한다.
+  const refs = [...heavyRefs(files, (f) => read(path.join(dir, f)))].filter(([f]) => light.some((g) => globRe(g).test(f)));
+  let ci = "";
+  try { ci = read(path.join(dir, ".github/workflows/ci.yml")); } catch { /* 없음 */ }
+  const ciUses = /tests-needed\.mjs/.test(ci) && /outputs\.full/.test(ci);
+  if (ciUses && refs.length && !/outputs\.tests/.test(ci))
+    bad.push(`데이터 테스트가 읽는 화면 경로 파일 ${refs.length}개(${refs.slice(0, 3).map(([f, t]) => `${f}←${t[0]}`).join(", ")}) — ci.yml이 그 테스트만 돌리는 outputs.tests를 쓰지 않음`);
+  const warn = [];
+  if (ciUses && /outputs\.tests/.test(ci) && !/light-pytest\.mjs/.test(ci))
+    warn.push("고른 파이썬 테스트(outputs.tests)를 돌리려고 requirements 전체를 설치함 — light-pytest.mjs로 pytest만 먼저 설치(엔진 2.102.0)");
+  return { light, bad, warn, ciUses, refs: refs.length };
 }
 
 /**
@@ -273,6 +300,16 @@ export function checkProject(proj, dir, registry, hubRoot = HUB_ROOT) {
       : `화면 테스트가 읽는 파일 ${skipFiles.reads}개 모두 건너뛰지 않음`);
   }
 
+  // U4 데이터 테스트 나누기 (2.101.0, 사람 결정 12-18 "데이터를 건들때를 기준으로 나눠야지"): 화면만 바꾼 스텝은 데이터 테스트를 건너뛰는데,
+  // 그 목록이 데이터 파일이나 데이터 테스트가 읽는 파일을 덮으면 데이터 변경이 가벼운 검사만 받고 지나간다.
+  const lt = lightTestProblems(dir);
+  if (lt) {
+    const probs = [...lt.bad, ...lt.warn, ...(lt.ciUses ? [] : ["ci.yml이 tests-needed.mjs 판단(steps.need.outputs.full)을 쓰지 않음 — 목록만 있고 나누지 않음"])];
+    add("U4 데이터 테스트 나누기", lt.bad.length ? "FAIL" : probs.length ? "WARN" : "OK", probs.length
+      ? `${probs.join(", ")} — docs/impact-map.json lightTestPaths에서 그 파일이 빠지게(또는 dataPaths에 넣게) 고침`
+      : `화면만 경로 ${lt.light.length}개, 데이터 파일·데이터 테스트가 읽는 파일을 덮지 않음`);
+  }
+
   // U3 새 화면은 화면 테스트에 (2.46.0): 화면이 있는 프로젝트는 화면 테스트(scripts/screens/run.mjs)가 있고,
   // 모든 화면 경로(app/**/page.*)를 그 테스트가 연다. 새 화면은 doc-sync가 반영 때 막고, 여기서는 원래 빠진 것과 테스트가 없는 프로젝트를 알린다.
   if (proj.ui) {
@@ -346,6 +383,20 @@ async function homepageOf(repo) {
   } catch { return undefined; }
 }
 
+/**
+ * 2026-12-13 시나리오 SC10: 인자로 받은 저장소 중 등록부에 없는 것(점검 없이 조용히 빠지던 것)과,
+ * 등록부에 있는데 경로를 못 받은 것(❌ 줄 없이 FAIL 수만 늘던 것)을 골라 낸다.
+ * @returns {{ unknown: string[], skipped: string[] }}
+ */
+export function targetProblems(registry, dirs) {
+  const known = new Set([registry.hub, ...registry.projects.map((p) => p.repo)].map((r) => r.toLowerCase()));
+  const given = new Set(Object.keys(dirs).map((r) => r.toLowerCase()));
+  return {
+    unknown: [...given].filter((r) => !known.has(r)).sort(),
+    skipped: registry.projects.map((p) => p.repo).filter((r) => !given.has(r.toLowerCase())),
+  };
+}
+
 async function main(argv) {
   const registry = JSON.parse(read(path.join(HUB_ROOT, "docs/projects.json")));
   const dirs = { [registry.hub]: HUB_ROOT };
@@ -356,10 +407,15 @@ async function main(argv) {
   }
   const lower = Object.fromEntries(Object.entries(dirs).map(([k, v]) => [k.toLowerCase(), v]));
   let fail = 0;
+  const probs = targetProblems(registry, dirs);
+  for (const repo of probs.unknown) {
+    console.log(`\n## ${repo}\n❌ R0 등록: docs/projects.json 등록부에 없어 점검하지 못함 — docs/NEW_PROJECT.md 1장 10번대로 등록부에 넣은 뒤 다시 점검`);
+    fail++;
+  }
   for (const proj of registry.projects) {
     const dir = lower[proj.repo.toLowerCase()];
     console.log(`\n## ${proj.repo}${dir ? "" : " — 경로를 주지 않아 건너뜀"}`);
-    if (!dir) { fail++; continue; }
+    if (!dir) { console.log(`❌ R0 경로: 이 저장소 경로(owner/repo=경로)를 받지 못해 점검하지 못함`); fail++; continue; }
     const a1 = appLinkCheck(proj, proj.ui && proj.role !== "hub" ? await homepageOf(proj.repo) : null);
     for (const x of [...checkProject(proj, dir, registry), ...(a1 ? [a1] : [])]) {
       if (x.level === "FAIL") fail++;

@@ -16,7 +16,7 @@ test("decideUnblock: only blocked runs in auto mode, not final, not twice for th
   // 2.14.0: Codex OFF/limited but Opus ON → Claude takes the PM seat
   assert.equal(decideUnblock({ issue, comments: [], auto: true, codex: false, opus: true }).skip, false);
   assert.equal(decideUnblock({ issue, comments: [], auto: true, codex: false, opus: false }).skip, true);
-  // 관문(전체 일시정지·시간대 밖)이 닫히면 Codex·Claude 어느 쪽도 PM 진단을 돌리지 않음
+  // 관문(전체 일시정지·주간 사용량 잠금)이 닫히면 Codex·Claude 어느 쪽도 PM 진단을 돌리지 않음
   const closed = decideUnblock({ issue, comments: [], auto: true, codex: true, opus: true, gate: "전체 일시정지(ORCH_PAUSED) 상태" });
   assert.equal(closed.skip, true);
   assert.match(closed.reason, /관문 닫힘/);
@@ -70,4 +70,11 @@ test("2.30.0 isTrustedAuthor/trustedOnly: 소유자·Actions 봇·Codex 봇만",
   const cs = [own("a"), { user: C.ACTIONS_BOT, body: "b" }, { user: { login: "x", id: 1, type: "User" }, body: "c" }, { user: { login: "github-actions[bot]", id: 5, type: "Bot" }, body: "d" }, { body: "e" }];
   assert.deepEqual(C.trustedOnly(cs, "o").map((c) => c.body), ["a", "b"]);
   assert.deepEqual(C.trustedOnly(cs, undefined).map((c) => c.body), ["b"], "소유자를 모르면 봇만");
+});
+
+test("2.100.6 decideUnblock: 지워진 통합 브랜치('branch' 중단)는 PM이 재개하지 않음", () => {
+  const issue = { body: body({ status: "blocked", step: 1, reason: "통합 브랜치 없음", blockKind: "branch", blockedAt: "T1" }) };
+  const d = decideUnblock({ issue, comments: [], auto: true, codex: true, opus: true });
+  assert.equal(d.skip, true);
+  assert.match(d.reason, /통합 브랜치/);
 });

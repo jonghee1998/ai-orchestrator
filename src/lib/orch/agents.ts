@@ -35,7 +35,7 @@ function risky(step: { title?: string | null; paths?: string[] | null } | undefi
 }
 
 /** Engine default when switches could not be read: everything on. */
-const DEFAULT_SWITCHES: Switches = { sonnet: true, opus: true, fable: true, codex: true, paused: false, auto: false, codexDev: true, window: "" };
+const DEFAULT_SWITCHES: Switches = { sonnet: true, opus: true, fable: true, codex: true, paused: false, auto: false, codexDev: true };
 
 const isFable = (model: string) => /fable/i.test(model);
 const isHeavy = (model: string) => /opus|fable/i.test(model);

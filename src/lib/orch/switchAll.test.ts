@@ -3,7 +3,7 @@ import test from "node:test";
 import { mergedSwitches, switchesFromVars, type RepoView, type Switches } from "./model";
 import { applySwitchAll, type SwitchWriter } from "./switchAll";
 
-const ON: Switches = { sonnet: true, opus: true, fable: true, codex: true, paused: false, auto: false, codexDev: true, window: "" };
+const ON: Switches = { sonnet: true, opus: true, fable: true, codex: true, paused: false, auto: false, codexDev: true };
 const view = (repo: string, switches: Switches | null, isSelf = false): RepoView => ({
   repo, plans: [], plansError: null, ideas: [], ideasError: null, switches, switchesError: switches ? null : "권한 없음 또는 저장소 없음",
   runs: [], runsError: null, roadmap: null, roadmapError: null, deployPending: null, deployMode: "unknown", app: null, deployEvery: 10, isSelf,
@@ -30,11 +30,6 @@ test("mergedSwitches: own repo (isSelf) is the reference, differences listed per
     { key: "paused", repos: ["o/a"] },
   ]);
   assert.deepEqual(m.unreadable, []);
-});
-
-test("mergedSwitches: window differences are compared too", () => {
-  const m = mergedSwitches([view("o/self", { ...ON, window: "08:00-24:00" }, true), view("o/a", ON), view("o/b", { ...ON, window: "08:00-24:00" })]);
-  assert.deepEqual(m.differs, [{ key: "window", repos: ["o/a"] }]);
 });
 
 test("mergedSwitches: unreadable repos are listed separately, not counted as different", () => {
@@ -84,7 +79,7 @@ test("applySwitchAll: every repo saved and woken → ok true, one write per repo
 
 test("applySwitchAll: one repo fails to save → recorded, the rest still written, ok false", async () => {
   const w = fakeWriter(["o/a"]);
-  const out = await applySwitchAll(REPOS, "window", " 08:00-24:00 ", w.writer, () => "권한 없음 또는 저장소 없음");
+  const out = await applySwitchAll(REPOS, "fable", false, w.writer, () => "권한 없음 또는 저장소 없음");
   assert.equal(out.kind, "done");
   if (out.kind !== "done") return;
   assert.deepEqual(out.result, {
@@ -96,7 +91,7 @@ test("applySwitchAll: one repo fails to save → recorded, the rest still writte
     ],
   });
   assert.equal(w.calls.length, 3, "continued after the failure");
-  assert.ok(w.calls.every((c) => c.endsWith("ORCH_WINDOW=08:00-24:00")));
+  assert.ok(w.calls.every((c) => c.endsWith("ORCH_FABLE=off")));
 });
 
 test("applySwitchAll: saved but wake failed → saved true woke false, still ok", async () => {
@@ -115,7 +110,7 @@ test("applySwitchAll: no target repos → ok false, results []", async () => {
 
 test("applySwitchAll: invalid key/value → invalid, zero writes", async () => {
   const w = fakeWriter();
-  for (const [k, v] of [["gpt", true], ["codex", "off"], ["window", "25:00-26:00"], ["window", 3], ["__proto__", true], [undefined, true]] as [unknown, unknown][]) {
+  for (const [k, v] of [["gpt", true], ["codex", "off"], ["window", "08:00-24:00"], ["window", ""], ["__proto__", true], [undefined, true]] as [unknown, unknown][]) {
     const out = await applySwitchAll(REPOS, k, v, w.writer);
     assert.equal(out.kind, "invalid", JSON.stringify([k, v]));
   }

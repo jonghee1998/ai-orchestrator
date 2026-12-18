@@ -133,7 +133,7 @@ export const ENV_IGNORE = new Set(["GITHUB_TOKEN", "GITHUB_OUTPUT", "GITHUB_STEP
  * 프로젝트 저장소 파일에는 안 보여도 엔진이 읽으므로 '안 쓰는 이름'이 아니다.
  * 재발 방지: doc-sync.test가 허브 engine-*.yml에서 뽑은 이름과 이 목록이 같은지 확인한다(엔진이 새 이름을 읽기 시작하면 여기도 같이 늘어야 함).
  */
-export const ENGINE_ENV = new Set(["BOT_PAT", "CLAUDE_CODE_OAUTH_TOKEN", "CODEX_AUTH_KEY", "ORCH_AUTO", "ORCH_CODEX", "ORCH_CODEX_DEV", "ORCH_DAILY_PLANS", "ORCH_FABLE", "ORCH_OPUS", "ORCH_PARALLEL", "ORCH_PAUSED", "ORCH_RUN_CATCHUP", "ORCH_SONNET", "ORCH_WINDOW"]);
+export const ENGINE_ENV = new Set(["BOT_PAT", "CLAUDE_CODE_OAUTH_TOKEN", "CODEX_AUTH_KEY", "ORCH_AUTO", "ORCH_CODEX", "ORCH_CODEX_DEV", "ORCH_DAILY_PLANS", "ORCH_FABLE", "ORCH_OPUS", "ORCH_PARALLEL", "ORCH_PAUSED", "ORCH_RUN_CATCHUP", "ORCH_SONNET"]);
 
 /** 판정하지 않는 이름(GitHub·실행기·화면 검사 기본값). 소비 쪽에서 빼므로 '안 쓰는 이름'에서도 뺀다. */
 export const skippedEnv = (n) => ENV_IGNORE.has(n) || n.startsWith("GITHUB_") || n.startsWith("RUNNER_") || n.startsWith("SCREENS_") || n.startsWith("NEXT_PHASE");
@@ -192,6 +192,8 @@ export function consumedEnv(root, cfg) {
 }
 
 export function envViolations(root, cfg) {
+  // 2.102.0: envDoc가 없는 저장소(시험장 등)에서 path.join(undefined)로 죽던 것 — 설정표가 없으면 이 확인만 건너뜀.
+  if (!cfg.envDoc) return { missing: [], unused: [], skipped: true };
   const doc = path.join(root, cfg.envDoc);
   if (!fs.existsSync(doc)) return { missing: [[`(envDoc ${cfg.envDoc} 없음)`, ""]], unused: [] };
   const documented = documentedEnv(fs.readFileSync(doc, "utf8"));
@@ -227,7 +229,7 @@ function main() {
     let base;
     try { base = git(["merge-base", baseRef, "HEAD"]); } catch { base = git(["rev-parse", "HEAD~1"]); }
     if (base === git(["rev-parse", "HEAD"])) base = git(["rev-parse", "HEAD~1"]);
-    changed = git(["diff", "--name-only", `${base}...HEAD`]).split("\n").filter(Boolean);
+    changed = git(["diff", "--name-only", "--no-renames", `${base}...HEAD`]).split("\n").filter(Boolean);
     // 병합 커밋(PR CI가 검사하는 GitHub 검사용 merge 포함)은 면제 판단에서 뺀다 — 면제는 실제 작성 커밋에만.
     // 병합에서만 바뀐 파일은 어느 커밋에도 면제되지 않으므로 그대로 검사된다.
     for (const h of git(["rev-list", "--no-merges", `${base}..HEAD`]).split("\n").filter(Boolean)) {
@@ -299,7 +301,8 @@ function main() {
   // 2) 환경변수 명세
   const ev = envViolations(root, cfg);
   for (const [n, f] of ev.missing) { failed = true; console.log(`❌ 환경변수 ${n}(${f})가 ${cfg.envDoc} 설정표에 없음`); }
-  if (!ev.missing.length) console.log(`✅ 환경변수: 쓰는 이름 모두 ${cfg.envDoc}에 있음`);
+  if (ev.skipped) console.log("ℹ️ 환경변수: impact-map에 envDoc 없음 — 이 확인은 건너뜀");
+  else if (!ev.missing.length) console.log(`✅ 환경변수: 쓰는 이름 모두 ${cfg.envDoc}에 있음`);
   if (ev.unused.length) console.log(`ℹ️ 설정표에만 있는 이름(외부 서비스용이면 envExternal에 추가): ${ev.unused.join(", ")}`);
   if (ev.exampleOnly?.length) console.log(`ℹ️ 예시 env 파일에만 있는 이름(어디서도 안 읽음): ${ev.exampleOnly.map(([n, f]) => `${n}(${f})`).join(", ")}`);
   process.exit(failed ? 1 : 0);

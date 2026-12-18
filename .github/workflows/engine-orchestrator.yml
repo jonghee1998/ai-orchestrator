@@ -67,6 +67,17 @@ jobs:
           mv "$d/scripts/orch" "$RUNNER_TEMP/orch"
           echo "ORCH_ENGINE_SHA=$(git -C "$d" rev-parse FETCH_HEAD)" >> "$GITHUB_ENV"
           rm -rf "$d"
+      - name: Sandbox test switches (orch-sandbox only, 2.100.0)
+        # 시험장 main의 .github/orch-test-switches.json 을 ORCH_TEST_SWITCHES 로 넘긴다(scripts/orch/test-switches.mjs). 다른 저장소는 건너뜀.
+        if: github.repository == 'jonghee1998/orch-sandbox'
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ORCH_CODEX: ${{ vars.ORCH_CODEX }}
+          ORCH_CODEX_DEV: ${{ vars.ORCH_CODEX_DEV }}
+        run: |
+          j=$(curl -fsSL --max-time 20 -H "Authorization: Bearer $GH_TOKEN" -H "Accept: application/vnd.github.raw" "https://api.github.com/repos/$GITHUB_REPOSITORY/contents/.github/orch-test-switches.json" || true)
+          if [ -n "$j" ]; then { echo "ORCH_TEST_SWITCHES<<ORCH_TS_EOF"; printf '%s\n' "$j" | head -c 4000; echo; echo "ORCH_TS_EOF"; } >> "$GITHUB_ENV"; echo "시험 스위치 파일 있음"; ORCH_TEST_SWITCHES="$j" node "$RUNNER_TEMP/orch/test-switches.mjs" gate || true; fi
       - uses: actions/setup-node@v4
         with:
           node-version: 22
@@ -80,11 +91,11 @@ jobs:
           ORCH_HAS_CLAUDE_TOKEN: ${{ inputs.check_secrets && (secrets.CLAUDE_CODE_OAUTH_TOKEN != '' && 'yes' || 'no') || '' }}
           ORCH_HAS_CODEX_KEY: ${{ inputs.check_secrets && (secrets.CODEX_AUTH_KEY != '' && 'yes' || 'no') || '' }}
           # ON/OFF switches (repository variables; unset = default)
-          ORCH_SONNET: ${{ vars.ORCH_SONNET }}
-          ORCH_OPUS: ${{ vars.ORCH_OPUS }}
-          ORCH_FABLE: ${{ vars.ORCH_FABLE }}
-          ORCH_CODEX: ${{ vars.ORCH_CODEX }}
-          ORCH_PAUSED: ${{ vars.ORCH_PAUSED }}
-          ORCH_AUTO: ${{ vars.ORCH_AUTO }}
-          ORCH_WINDOW: ${{ vars.ORCH_WINDOW }}
-          ORCH_PARALLEL: ${{ vars.ORCH_PARALLEL }}   # 2.23.0: 경로가 안 겹치는 스텝 동시 진행(2.23.3부터 기본 2, 1이면 끔, 최대 4)
+          ORCH_SONNET: ${{ (env.ORCH_GATE_SONNET || vars.ORCH_SONNET) }}
+          ORCH_OPUS: ${{ (env.ORCH_GATE_OPUS || vars.ORCH_OPUS) }}
+          ORCH_FABLE: ${{ (env.ORCH_GATE_FABLE || vars.ORCH_FABLE) }}
+          ORCH_CODEX: ${{ (env.ORCH_GATE_CODEX || vars.ORCH_CODEX) }}
+          ORCH_CODEX_DEV: ${{ (env.ORCH_GATE_CODEX_DEV || vars.ORCH_CODEX_DEV) }}   # 2.98.0: 빠져 있어 '개발 대체 OFF'가 무시됐다(기본 ON으로 읽힘)
+          ORCH_PAUSED: ${{ (env.ORCH_GATE_PAUSED || vars.ORCH_PAUSED) }}
+          ORCH_AUTO: ${{ (env.ORCH_GATE_AUTO || vars.ORCH_AUTO) }}
+          ORCH_PARALLEL: ${{ (env.ORCH_GATE_PARALLEL || vars.ORCH_PARALLEL) }}   # 2.23.0: 경로가 안 겹치는 스텝 동시 진행(2.23.3부터 기본 2, 1이면 끔, 최대 4)

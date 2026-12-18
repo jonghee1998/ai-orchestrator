@@ -116,7 +116,7 @@ const snap = (claudeCheckedAt: string | null): UsageView => ({
   updatedAt: "2026-12-05T02:17:00Z",
   claude: { fiveHour: { pct: 10, resetsAt: null }, sevenDay: { pct: 20, resetsAt: null } },
   claudeCheckedAt, claudeError: null,
-  codex: { fiveHour: { pct: 5, resetsAt: null }, weekly: null, checkedAt: null, error: null, needsLogin: false, limited: false, lastReviewAt: null },
+  codex: { fiveHour: { pct: 5, resetsAt: null }, weekly: null, checkedAt: null, error: null, needsLogin: false, limited: false, limitedUntil: null, limitWhy: null, lastReviewAt: null },
 });
 const live = { ok: true as const, fiveHour: { pct: 40, resetsAt: null }, sevenDay: { pct: 50, resetsAt: null }, checkedAt: "2026-12-05T03:00:00.000Z", source: "usage" as const };
 

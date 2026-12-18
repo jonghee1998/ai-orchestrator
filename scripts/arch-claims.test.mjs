@@ -93,11 +93,11 @@ test("readsEnv: 설정 참조만 사용으로 본다(설명 글 속 이름은 �
   assert.equal(readsEnv("const t = process.env.BOT_PAT;", "BOT_PAT"), true);
   assert.equal(readsEnv("token: ${{ secrets.BOT_PAT }}", "BOT_PAT"), true);
   assert.equal(readsEnv("if: vars.ORCH_PAUSED == 'on'", "ORCH_PAUSED"), true);
-  assert.equal(readsEnv('echo "$ORCH_WINDOW"', "ORCH_WINDOW"), true);
-  assert.equal(readsEnv("        ORCH_WINDOW: x", "ORCH_WINDOW"), true);
+  assert.equal(readsEnv('echo "$ORCH_AUTO"', "ORCH_AUTO"), true);
+  assert.equal(readsEnv("        ORCH_AUTO: x", "ORCH_AUTO"), true);
   assert.equal(readsEnv('const x = env["CODEX_AUTH_KEY"]', "CODEX_AUTH_KEY"), true);
   assert.equal(readsEnv('["BOT_PAT", "PR·라벨 작업을 하는 토큰"]', "BOT_PAT"), false);
-  assert.equal(readsEnv("설정 화면의 ORCH_WINDOW 스위치", "ORCH_WINDOW"), false);
+  assert.equal(readsEnv("설정 화면의 ORCH_AUTO 스위치", "ORCH_AUTO"), false);
   assert.equal(readsEnv("process.env.BOT_PAT_OLD", "BOT_PAT"), false);
 });
 

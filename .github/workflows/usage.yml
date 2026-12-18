@@ -58,6 +58,13 @@ jobs:
             on|true|1|yes|enabled|enable) echo "note=전체 일시정지 중이라 이번 확인 생략" >> "$GITHUB_OUTPUT"; exit 0;;
           esac
           claude -p "Reply with OK only." --model haiku --max-turns 1 --output-format stream-json --verbose > "$RUNNER_TEMP/usage.jsonl"
+      - name: Claude weekly usage memo (주간 잠금용, 2.103.0)
+        # 잠긴 동안엔 엔진이 Claude를 안 돌려 새 기록이 안 생긴다 — 3시간마다 이 확인이 허브 메모를 새로 써서 사용량이 내려가면 잠금이 풀리게.
+        if: steps.probe.outcome == 'success'
+        continue-on-error: true
+        env:
+          BOT_PAT: ${{ secrets.BOT_PAT }}
+        run: node scripts/orch/weekly-record.mjs "$RUNNER_TEMP/usage.jsonl"
       - name: Codex quota schedule (every 3h)
         id: codex
         env:

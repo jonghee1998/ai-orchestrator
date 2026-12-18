@@ -11,8 +11,10 @@ import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import * as C from "./core.mjs";
+import { writerGate } from "./models.mjs";
 import { client } from "./github.mjs";
 import { openAlert } from "./repeat-guard.mjs";
+import { applyWeeklyLock } from "./weekly-lock.mjs";
 
 export const HUMAN_LABEL = "orch:human";
 export const NEXT_MARK_RE = /<!-- orch-next:v1 (\{[^\n]*?\}) -->/;
@@ -27,21 +29,25 @@ const kstDay = (ms) => new Date(ms + 9 * 3600 * 1000).toISOString().slice(0, 10)
  * @param human    the orch:human Issue or null
  * @param mainSha  current main HEAD
  */
-export function gate({ auto, issues, human, mainSha, nowMs = Date.now(), dailyCap = DEFAULT_DAILY_CAP }) {
+export function gate({ auto, issues, human, mainSha, nowMs = Date.now(), dailyCap = DEFAULT_DAILY_CAP, switches = null }) {
   if (!auto) return { skip: true, reason: "자동 모드 꺼짐" };
+  // 2.98.0: 일시정지·모델 스위치도 엔진 스텝과 같이 따른다(switches 없으면 예전처럼 자동 모드만).
+  const w = switches ? writerGate("plan-write", switches, nowMs) : { skip: false, claude: true };
+  if (w.skip) return { skip: true, reason: w.reason };
   const real = issues.filter((i) => !i.pull_request);
-  const labels = (i) => (i.labels ?? []).map((l) => (typeof l === "string" ? l : l.name));
-  // 2.95.3: 소유자가 취소한 run/계획(상태 cancelled)은 열려 있어도 다음 계획을 막지 않는다(허브 #616: 취소 뒤에도 blocked 라벨이 남아 막음).
-  const open = real.filter((i) => i.state === "open" && !C.isCancelled(i));
+  // 2.95.5: 막나/안 막나는 C.runState·C.blocksNextPlan 한 곳에서 — 여기는 이유 문구만 고른다(순찰 G2와 같은 판정).
+  const state = (i) => C.runState(i, nowMs);
+  const open = real.filter((i) => !["closed", "cancelled"].includes(state(i)));
   const alert = openAlert(open);   // 2.25.0: 같은 이유 반복 중단 알림 — 닫힐 때까지 새 계획을 쓰지 않는다
   if (alert) return { skip: true, reason: `같은 이유로 반복해서 멈춘 알림이 열려 있음 (#${alert.number}) — 원인을 고치고 닫으면 다시` };
-  const parked = open.filter((i) => C.isParked(i, nowMs));   // 사람 판단 대기 run([plan] Issue 자체)은 막지 않는다
-  const openPlan = open.find((i) => String(i.title ?? "").startsWith("[plan]") && !parked.includes(i));
-  if (openPlan && !labels(openPlan).some((l) => l === C.LABELS.run || l === C.LABELS.blocked)) return { skip: true, reason: `열린 계획이 있음 (#${openPlan.number})` };
-  const blocked = open.find((i) => labels(i).includes(C.LABELS.blocked) && !parked.includes(i));
-  if (blocked) return { skip: true, reason: `중단된 run 이 있음 (#${blocked.number}) — 자동 재개 시도 중(${C.PARK_AFTER_MIN}분)` };
-  const running = open.find((i) => labels(i).includes(C.LABELS.run) && !parked.includes(i));
-  if (running) return { skip: true, reason: `진행 중인 run 이 있음 (#${running.number})` };
+  const parked = open.filter((i) => state(i) === "parked");   // 사람 판단 대기 run은 막지 않고, 계획 AI에게 피하라고 알려 준다
+  const blocker = open.find((i) => C.blocksNextPlan(i, nowMs));
+  if (blocker) {
+    const st = state(blocker);
+    if (st === "blocked") return { skip: true, reason: `중단된 run 이 있음 (#${blocker.number}) — 자동 재개 시도 중(${C.PARK_AFTER_MIN}분)` };
+    if (st === "running") return { skip: true, reason: `진행 중인 run 이 있음 (#${blocker.number})` };
+    return { skip: true, reason: `열린 계획이 있음 (#${blocker.number})` };
+  }
   const today = kstDay(nowMs);
   const made = real.filter((i) => (i.body ?? "").includes(PLAN_MARK) && i.created_at && kstDay(Date.parse(i.created_at)) === today).length;
   if (made >= dailyCap) return { skip: true, reason: `오늘 자동 계획 ${made}개로 하루 상한(${dailyCap})에 닿음` };
@@ -50,8 +56,9 @@ export function gate({ auto, issues, human, mainSha, nowMs = Date.now(), dailyCa
   // 2.95.3: 작은 검수 지적만 남았다고 본 뒤에는 main 이 바뀌어도 MINOR_REST_H 시간 쉰다(PM PR 이 합쳐질 때마다 다시 분석하며 토큰을 쓰지 않게).
   if (st?.none && String(st.reason ?? "").split("\n")[0].includes(MINOR_ONLY_NONE) && st.at && nowMs - Date.parse(st.at) < MINOR_REST_H * 3600_000)
     return { skip: true, reason: `작은 검수 지적만 남아 쉬는 중 — ${MINOR_REST_H}시간마다 다시 봄(사람이 쓴 계획은 그대로 시작)` };
-  if (st?.failAt && nowMs - Date.parse(st.failAt) < 60 * 60 * 1000) return { skip: true, reason: "1시간 안에 계획 작성이 실패함 — 잠시 뒤 다시" };
-  return { skip: false, parked: parked.map(parkedInfo) };
+  if (st?.failAt && nowMs - Date.parse(st.failAt) < failCoolMin(st.failCount) * 60_000)
+    return { skip: true, reason: `${failCoolMin(st.failCount)}분 안에 계획 작성이 실패함(${st.failCount ?? 1}번째) — 잠시 뒤 다시` };
+  return { skip: false, parked: parked.map(parkedInfo), claude: w.claude };
 }
 
 /** 사람 판단을 기다리는 run 요약(다음 계획이 겹치지 않게). */
@@ -284,8 +291,10 @@ async function context() {
 
 async function prepare() {
   const { gh, issues, human, mainSha } = await context();
-  const g = gate({ auto: C.readSwitches(env).auto, issues, human, mainSha, dailyCap: Number(env.ORCH_DAILY_PLANS) || DEFAULT_DAILY_CAP });
+  const sw = C.readSwitches(env);
+  const g = gate({ auto: sw.auto, issues, human, mainSha, dailyCap: Number(env.ORCH_DAILY_PLANS) || DEFAULT_DAILY_CAP, switches: sw });
   if (g.skip) { console.log(`[plan-next] skip: ${g.reason}`); setOutput("skip", "true"); setOutput("reason", g.reason); return; }
+  setOutput("claude", g.claude === false ? "false" : "true");   // 2.98.0: Claude 모델이 모두 꺼지면 Codex만 씀
   const repo = env.GITHUB_REPOSITORY;
   fs.writeFileSync(path.join(env.RUNNER_TEMP ?? ".", "plan-next-codex.md"), codexPrompt({ repo }));
   fs.writeFileSync(path.join(env.RUNNER_TEMP ?? ".", "plan-next-parked.json"), JSON.stringify(g.parked ?? []));
@@ -316,8 +325,13 @@ async function claude() {
   setOutput("prompt", prompt);
 }
 
+/**
+ * 2.99.0: 계획 쓰기 실패 뒤 쉬는 시간. 첫 실패는 10분 뒤 한 번 더(일시적 오류가 대부분), 연속 실패부터 1시간.
+ * 전에는 첫 실패에도 1시간 쉬어 Quant가 83분을 잃었다(병목 조사 12-13, 원인 12).
+ */
+export const failCoolMin = (count) => ((count ?? 1) >= 2 ? 60 : 10);
 /** When a failed plan-next may run again (gate cool-down + 1 minute). */
-export const retryAt = (failAtIso) => new Date(Date.parse(failAtIso) + 61 * 60 * 1000).toISOString();
+export const retryAt = (failAtIso, count = 1) => new Date(Date.parse(failAtIso) + (failCoolMin(count) + 1) * 60 * 1000).toISOString();
 
 async function publish() {
   const { gh, issues, human, mainSha } = await context();
@@ -336,8 +350,10 @@ async function publish() {
   if (!next.ok && !none) {
     // Claude wrote nothing usable (usage limit, error, bad format): no plan, retry after a cool-down.
     console.log(`[plan-next] NEXT_PLAN.md 앞부분 (형식 확인용):\n${read(".orch/NEXT_PLAN.md").slice(0, 1500)}`);
-    state = { none: false, at: now, mainSha, failAt: now, reason: next.error.slice(0, 300) };
-    note = `🤖 자동 모드: 다음 계획 작성 실패 — ${state.reason} (1시간 뒤 다시 시도)`;
+    const prev = readNextState(human?.body);
+    const failCount = prev?.failAt && Date.parse(now) - Date.parse(prev.failAt) < 3 * 3600_000 ? (prev.failCount ?? 1) + 1 : 1;   // 3시간 안 연속 실패만 셈
+    state = { none: false, at: now, mainSha, failAt: now, failCount, reason: next.error.slice(0, 300) };
+    note = `🤖 자동 모드: 다음 계획 작성 실패(${failCount}번째) — ${state.reason} (${failCoolMin(failCount)}분 뒤 다시 시도)`;
   } else if (next.ok) {
     const body = `${PLAN_MARK}\n${next.body}\n\n---\n_🤖 자동 모드: PM(Claude)이 다음 계획을 썼습니다(Codex 사전 분석 참고). 감사를 통과하면 자동으로 시작합니다._`;
     const issue = await gh.post("/issues", { title: next.title, body });   // owner PAT → plan-review runs (owner-authored)
@@ -356,12 +372,12 @@ async function publish() {
     await gh.post("/issues", { title: "사람 할 일 (자동 모드)", body: humanBody("", { todos, state }), labels: [HUMAN_LABEL] });
   }
   // Schedules are unreliable (GitHub drops them for hours): wake the watchdog ourselves when the cool-down ends.
-  // 쓰기에 실패하면 1시간 쉰다(retryAt). 그 뒤 다시 부르는 것은 순찰 G2(reconcile.mjs) — 잠자는 wait.yml은 2.21.0에 뺐다.
+  // 쓰기에 실패하면 10분(연속이면 1시간) 쉰다(retryAt). 그 뒤 다시 부르는 것은 순찰 G2(reconcile.mjs) — 잠자는 wait.yml은 2.21.0에 뺐다.
   console.log(`[plan-next] ${note}`);
 }
 
 if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
   const cmd = { prepare, claude, publish }[process.argv[2]];
   if (!cmd) { console.error("usage: plan-next.mjs prepare|claude|publish"); process.exit(2); }
-  cmd().catch((e) => { console.error(e); process.exit(1); });
+  applyWeeklyLock(process.env).then(cmd).catch((e) => { console.error(e); process.exit(1); });   // 2.103.0: 주간 사용량 잠금
 }

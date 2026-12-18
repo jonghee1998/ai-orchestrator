@@ -112,7 +112,7 @@ test("2.61.0 구현 잡 설정: Claude 단계가 Bash 제한 10분·나중에 �
   const wf = fs.readFileSync(new URL("../../.github/workflows/engine-claude-work.yml", import.meta.url), "utf8");
   const step = wf.slice(wf.indexOf("- name: Claude\n"), wf.indexOf("- name: Token use (step-impl"));
   assert.match(step, /uses: anthropics\/claude-code-action@v1/);
-  assert.match(step, /--disallowedTools "ScheduleWakeup,CronCreate"/);
+  assert.match(step, /--disallowedTools "ScheduleWakeup,CronCreate[,"]/);
   assert.match(step, /BASH_DEFAULT_TIMEOUT_MS: '600000'/);
 });
 

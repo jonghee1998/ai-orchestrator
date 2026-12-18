@@ -5,6 +5,9 @@
 // main.mjs gathers only the facts `needs()` names, then runs the returned actions through its existing handlers.
 // Events still do the real work; the patrol only catches what an event missed.
 
+/** 2.100.6: PM 진단(pm-unblock·순찰 R15)을 부르지 않고 사람이 판단하는 중단 종류 — 세 곳(block·R15·decideUnblock)이 이 한 목록만 본다. */
+export const HUMAN_BLOCK_KINDS = ["final", "branch", "plan"];   // 2.100.9: plan — 사람이 고친 계획 형식이 깨짐
+
 /** 순찰 타이머(분). 엔진 안에서 '몇 분 지났으면'을 정하는 곳은 여기 한 곳뿐(점검: reconcile.test.mjs). */
 export const TIMERS = Object.freeze({
   codexSilentMin: 40,     // R3: Codex 직접 검수를 요청했는데 결과가 없음 → 한 번 더 요청
@@ -48,7 +51,7 @@ export const RULES = Object.freeze([
   { id: "R12", status: "awaiting_merge·finalizing", when: "최종 PR이 반영됨", then: "완료" },
   { id: "R13", status: "awaiting_merge·finalizing", when: "최종 PR이 반영 없이 닫힘", then: "취소" },
   { id: "R14", status: "reviewing", when: `스텝 PR이 합쳐졌는데 ${TIMERS.recoverMergedMin}분째 '검수 중'`, then: "통과 마무리(다음 스텝으로)" },
-  { id: "R15", status: "blocked", when: "중단 때 관문(일시정지·작업 시간대·자동 모드)이 닫혀 PM 진단을 못 불렀고 지금은 열림(중단당 한 번)", then: "PM 진단(pm-unblock) 부르기" },
+  { id: "R15", status: "blocked", when: "중단 때 관문(일시정지·자동 모드)이 닫혀 PM 진단을 못 불렀고 지금은 열림(중단당 한 번)", then: "PM 진단(pm-unblock) 부르기" },
   { id: "L1", status: "레인", when: "병렬 run(2.23.0)인데 진행 중인 레인이 없고 끝나지도 않음", then: "다음 스텝 시작 또는 최종 PR" },
   { id: "P", status: "blocked", when: `중단된 지 ${TIMERS.parkMin}분`, then: "사람 판단 대기 — 다음 계획·순찰을 막지 않음" },
   { id: "G1", status: "-", when: "자동 모드, 진행 중인 run 없음", then: "기다리던 계획 시작" },
@@ -57,8 +60,9 @@ export const RULES = Object.freeze([
   { id: "G4", status: "-", when: "순찰마다, BOT_PAT이 있으면(2.23.2)", then: "BOT_PAT 쓰기 권한·만료(14일 전) 점검, 문제면 orch:token Issue 하나, 고치면 닫음" },
   { id: "G5", status: "-", when: "순찰마다, BOT_PAT이 있으면(2.23.7)", then: "빠진 설정 점검(Secret·main 보호 규칙·엔진 라벨), 라벨은 만들고 나머지는 고칠 곳 링크와 함께 orch:setup Issue 하나, 고치면 닫음" },
   { id: "G6", status: "-", when: "허브에서만, 일시정지가 아니면(2.26.0)", then: "순찰 지킴이(keeper.yml)가 돌거나 기다리는 중이 아니면 띄움" },
-  { id: "G7", status: "-", when: `자동 모드(일시정지·작업 시간대 밖이 아닐 때), 시작 전 자동 계획([plan])이 ${TIMERS.planIdleMin}분째 변화 없음(2.63.0)`, then: `마지막 감사대로 다시 부름(감사·수정·시작, ${PLAN_RETRY_MAX}번까지). 그래도 멈추거나 ${TIMERS.planStaleMin / 60}시간 넘으면 닫고 다음 계획 쓰기. PM 자동 수정이 고친 계획을 쓰지 못했으면 ${TIMERS.planReviseFailMin}분 뒤 바로 닫음(2.82.1)` },
+  { id: "G7", status: "-", when: `자동 모드(일시정지가 아닐 때), 시작 전 자동 계획([plan])이 ${TIMERS.planIdleMin}분째 변화 없음(2.63.0)`, then: `마지막 감사대로 다시 부름(감사·수정·시작, ${PLAN_RETRY_MAX}번까지). 그래도 멈추거나 ${TIMERS.planStaleMin / 60}시간 넘으면 닫고 다음 계획 쓰기. PM 자동 수정이 고친 계획을 쓰지 못했으면 ${TIMERS.planReviseFailMin}분 뒤 바로 닫음(2.82.1)` },
   { id: "G8", status: "-", when: "열린 반복 알림(orch:alert)에 적힌 run이 모두 끝까지 통과(orch:done)(2.88.0)", then: "알림을 닫음(원인이 고쳐진 것 — 같은 이유로 또 멈추면 다시 열림)" },
+  { id: "G9", status: "-", when: "순찰마다, BOT_PAT이 있으면: 끝난 계획(닫힘·orch:done)인데 본문 진행 표시가 '완료'가 아니거나(2.97.0) 진행 칸이 빈 채(2.98.4)", then: "본문 진행 표시를 '완료'로 맞추고 남은 진행·중단 라벨을 뗌(ai-teaching #190처럼 '중단'이 남아 상황판이 멈춘 계획으로 보이던 것)" },
 ]);
 
 const WORK = ["implementing", "fixing"];
@@ -95,7 +99,7 @@ export function reconcile(st, facts = {}, { auto = false, unblockOpen = false, n
 
   // R15: 2.21.0부터 중단 시각(blockedAt)이 있는 run만 — 예전에 중단된 run을 업그레이드 뒤 한꺼번에 깨우지 않는다.
   if (st.status === "blocked") {
-    if (unblockOpen && st.blockedAt && !st.unblockAt && st.blockKind !== "final") acts.push({ rule: "R15", act: "pmUnblock" });
+    if (unblockOpen && st.blockedAt && !st.unblockAt && !HUMAN_BLOCK_KINDS.includes(st.blockKind)) acts.push({ rule: "R15", act: "pmUnblock" });
     return acts;
   }
 
@@ -183,9 +187,10 @@ export function laneIdle(st) {
 export function reconcileRepo({ auto = false, active = false, pmPrs = 0, hasToken = false, hub = false, gated = false, alertOpen = false } = {}) {
   const acts = auto && !active ? [{ rule: "G1", act: "startWaiting" }, { rule: "G2", act: "planNext" }] : [];
   if (pmPrs > 0) acts.push({ rule: "G3", act: "pmMerge" });
-  if (hasToken) acts.push({ rule: "G4", act: "tokenCheck" }, { rule: "G5", act: "setupCheck" });
+  // G9(2.97.0): 끝난 계획(닫힘·orch:done)의 본문 진행 표시를 '완료'로 맞춘다. Issue를 쓰므로 토큰이 있을 때, 자동 모드·일시정지와 무관하게.
+  if (hasToken) acts.push({ rule: "G4", act: "tokenCheck" }, { rule: "G5", act: "setupCheck" }, { rule: "G9", act: "doneBoards" });
   if (hub) acts.push({ rule: "G6", act: "keeperCheck" });
-  // run이 돌고 있어도 본다(멈춘 계획은 run과 무관하게 다음 계획을 막음). 일시정지·작업 시간대 밖(gated)이면 감사가 건너뛰어
+  // run이 돌고 있어도 본다(멈춘 계획은 run과 무관하게 다음 계획을 막음). 일시정지·주간 잠금(gated)이면 감사가 건너뛰어
   // 진행이 생길 수 없으니 아무것도 안 함 — 안 그러면 사람 없이 닫기·새 계획 쓰기가 6시간마다 되풀이됨(2.63.0 검수 지적).
   if (auto && !gated) acts.push({ rule: "G7", act: "stalePlans" });
   // G8(2.88.0): 열린 반복 알림의 원인 run이 모두 끝났으면 닫는다. 자동 모드와 무관(사람이 돌린 run이 고쳐도 닫힘).
@@ -193,9 +198,14 @@ export function reconcileRepo({ auto = false, active = false, pmPrs = 0, hasToke
   return acts;
 }
 
-/** G2: 사람 판단 대기가 아닌 열린 [plan] Issue가 있나. */
-export const planOpen = (issues, isParked) =>
-  (issues ?? []).some((i) => !i.pull_request && String(i.title ?? "").startsWith("[plan]") && !isParked(i));
+/** 2.95.5: [plan] Issue인가(PR 아님) — 계획 판정은 이것만 쓴다. */
+export const isPlanIssue = (i) => !!i && !i.pull_request && String(i.title ?? "").startsWith("[plan]");
+
+/**
+ * G2: 다음 계획을 막는 Issue가 있나. 2.95.5: 판정은 core.blocksNextPlan 한 곳 — 여기서 따로 판단하지 않는다
+ * (2.95.3·2.95.4 때 같은 판정이 plan-next·순찰 두 곳에 따로 있어 한 곳씩 고쳤음).
+ */
+export const planOpen = (issues, blocksNextPlan) => (issues ?? []).some((i) => blocksNextPlan(i));
 
 /**
  * G7(2.63.0): 시작 전 자동 계획이 멈췄나, 멈췄으면 무엇을 하나.
@@ -228,7 +238,7 @@ export function cancelledState(body) {
 function planIdle({ auto, issue, owner, autoMark, nowMs }) {
   if (!auto || !issue || issue.pull_request || issue.state !== "open") return null;
   if (!owner || issue.user?.login !== owner) return null;   // 공개 저장소: 소유자가 아닌 사람이 표시를 흉내 낸 Issue는 다시 잇지 않는다
-  if (!String(issue.title ?? "").startsWith("[plan]") || !String(issue.body ?? "").includes(autoMark)) return null;   // 사람이 쓴 계획은 사람 몫
+  if (!isPlanIssue(issue) || !String(issue.body ?? "").includes(autoMark)) return null;   // 사람이 쓴 계획은 사람 몫
   const labels = (issue.labels ?? []).map((l) => (typeof l === "string" ? l : l.name));
   if (labels.some((l) => PLAN_STOP_LABELS.includes(l))) return null;   // 이미 시작됨 — run 규칙(R·P)이 맡음
   if (cancelledState(issue.body)) return null;   // 2.95.3: 소유자가 취소한 계획은 되살리지 않는다(감사·시작 다시 부르기 금지)

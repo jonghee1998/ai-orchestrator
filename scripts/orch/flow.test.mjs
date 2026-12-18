@@ -4,6 +4,7 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { execFileSync } from "node:child_process";
 import * as C from "./core.mjs";
 import { planHash } from "./plan-review.mjs";
 import { PLAN_MARK as AUTO_PLAN } from "./plan-next.mjs";
@@ -103,7 +104,9 @@ function fakeGitHub() {
     }
     if (p === "/issues" && method === "GET") {
       const label = u.searchParams.get("labels");
-      return paged(Object.values(db.issues).filter((i) => i.state === "open" && (!label || i.labels.some((l) => l.name === label))));
+      // 2.97.0 순찰 G9는 state=closed를 읽는다. 그 밖(기본·all)은 예전처럼 열린 것만 — 앞선 테스트가 남긴 닫힌 Issue가 반복 감시(state=all)에 섞이지 않게
+      const want = u.searchParams.get("state") === "closed" ? "closed" : "open";
+      return paged(Object.values(db.issues).filter((i) => i.state === want && (!label || i.labels.some((l) => l.name === label))));
     }
     if ((m = /^\/issues\/(\d+)$/.exec(p))) {
       const it = db.issues[m[1]];
@@ -116,6 +119,7 @@ function fakeGitHub() {
     }
     if ((m = /^\/issues\/(\d+)\/reactions$/.exec(p))) return paged(db.reactions?.[m[1]] ?? []);   // 2.93.2: Codex 앱 👀(검수 중)
     if ((m = /^\/issues\/(\d+)\/comments$/.exec(p))) {
+      if (method === "POST" && db.failCommentPost?.test(body.body)) { db.failCommentPost = null; return json(500, { message: "Server Error" }); }
       if (method === "POST") return json(201, db.addComment(m[1], body.body));
       return paged(db.comments[m[1]] ?? []);
     }
@@ -145,6 +149,8 @@ function fakeGitHub() {
     }
     if ((m = /^\/pulls\/(\d+)\/merge$/.exec(p))) {
       const pr = db.issues[m[1]];
+      // 2.100.8: 다른 실행이 막 합치고 완료 처리까지 한 경우(이 실행의 합치기는 405)
+      if (pr.mergedByOther) { pr.state = "closed"; pr.merged_at = ts(); const f = pr.mergedByOther; pr.mergedByOther = null; f(); return json(405, { message: "Pull Request is not mergeable" }); }
       if (db.unmergeable?.has(pr.number)) return json(405, { message: "Pull Request is not mergeable" });
       if (db.mergeBusy?.has(pr.number)) return json(405, { message: "Merge already in progress" });
       if (body.sha !== pr.head.sha) return json(409, { message: "Head branch was modified" });
@@ -154,13 +160,19 @@ function fakeGitHub() {
     if ((m = /^\/pulls\/(\d+)\/comments$/.exec(p))) return paged(db.prComments?.[m[1]] ?? []);   // 2.93.0: Codex 앱 인라인 지적
     if (/^\/pulls\/\d+\/(comments|reviews)$/.test(p)) return paged([]);
     if (p.startsWith("/compare/")) {
-      const head = decodeURIComponent(p.split("...")[1] ?? "");
+      const head = decodeURIComponent((p.split("...")[1] ?? "").split("?")[0]);
+      // 2.100.4: 시험이 정한 최종 PR 커밋 목록(엔진 밖 커밋 확인용)
+      if (db.compareCommits?.[head]) {
+        const all = db.compareCommits[head], per = Number(u.searchParams.get("per_page") ?? 250), pg = Number(u.searchParams.get("page") ?? 1);
+        return json(200, { ahead_by: all.length, total_commits: (db.compareTotal ?? {})[head] ?? all.length, files: db.compareFiles.map((filename) => ({ filename })), commits: all.slice((pg - 1) * per, pg * per) });
+      }
       return json(200, { ahead_by: db.refs[head] ? 1 : 0, files: db.compareFiles.map((filename) => ({ filename })),
         commits: db.refs[head] ? [{ commit: { message: "Run #1 step 1: implement\n\n## 변경 요약\n- 복구된 요약" } }] : [] });
     }
     if (p === "/pulls" && method === "GET") {
       const head = (u.searchParams.get("head") ?? "").split(":")[1];
-      return json(200, Object.values(db.issues).filter((i) => i.pull_request && i.state === "open" && i.head.ref === head));
+      // 2.100.5: head 없이 부르면 열린 PR 전부(취소 때 run 갈래 PR을 모두 닫으려고)
+      return json(200, page > 1 ? [] : Object.values(db.issues).filter((i) => i.pull_request && i.state === "open" && (head === undefined || i.head?.ref === head)));
     }
     if (p === "/contents/package.json") {
       const pkg = db.pkg[u.searchParams.get("ref")];
@@ -168,7 +180,10 @@ function fakeGitHub() {
     }
     if ((m = /^\/commits\/([a-f0-9]+)\/check-runs$/.exec(p))) return json(200, { check_runs: page > 1 ? [] : db.checks[m[1]] ?? [] });
     if (p === "/actions/workflows/claude-work.yml/dispatches") { db.dispatches.push(body.inputs); return json(204); }
-    if (p === "/actions/workflows/claude-review.yml/dispatches") { db.reviews.push(body.inputs); return json(204); }
+    if (p === "/actions/workflows/claude-review.yml/dispatches") {
+      if (db.failReviewDispatch > 0) { db.failReviewDispatch--; return json(500, { message: "Server Error" }); }
+      db.reviews.push(body.inputs); return json(204);
+    }
     if (p === "/actions/workflows/final-sync.yml/dispatches") { (db.syncs ??= []).push(body.inputs); return json(204); }
     if (p === "/actions/workflows/wait.yml/dispatches") { (db.waits ??= []).push(body.inputs); return json(204); }
     if (p === "/actions/workflows/plan-next.yml/dispatches") { db.nexts = (db.nexts ?? 0) + 1; return json(204); }
@@ -177,6 +192,11 @@ function fakeGitHub() {
     if (p === "/actions/workflows/pm-unblock.yml/dispatches") { (db.unblocks ??= []).push(body.inputs); return json(204); }
     if (p === "/actions/workflows/pm-merge.yml/dispatches") { db.pmMerges = (db.pmMerges ?? 0) + 1; return json(204); }
     if ((m = /^\/actions\/runs\/(\d+)$/.exec(p))) return db.runs?.[m[1]] ? json(200, db.runs[m[1]]) : json(404, {});
+    if ((m = /^\/actions\/runs\/(\d+)\/cancel$/.exec(p)) && method === "POST") { (db.cancelledRuns ??= []).push(Number(m[1])); return json(202, {}); }
+    if (p === "/actions/workflows/claude-review.yml/runs") {
+      const status = u.searchParams.get("status");
+      return json(200, { workflow_runs: page > 1 ? [] : (db.reviewRuns ?? []).filter((w) => !status || w.status === status) });
+    }
     if (p === "/actions/workflows/claude-work.yml/runs") {
       const status = u.searchParams.get("status");
       return json(200, { workflow_runs: page > 1 ? [] : (db.workRuns ?? []).filter((w) => !status || w.status === status) });
@@ -211,7 +231,7 @@ async function fire(name, payload) {
 async function publish(issue, mode, step, extra = {}) {
   Object.assign(process.env, {
     ISSUE: String(issue), MODE: mode, STEP: String(step), WORK_RESULT: "success", SKIP: "false",
-    CHANGED: "true", BLOCKED: "", SUMMARY: "## 변경 요약\n- 테스트", BRANCH: C.stepBranch(issue, step), ...extra,
+    CHANGED: "true", BLOCKED: "", PREP_ERROR: "", PREP_KIND: "", SUMMARY: "## 변경 요약\n- 테스트", BRANCH: C.stepBranch(issue, step), ...extra,
   });
   await commands.publish();
 }
@@ -320,6 +340,22 @@ test("happy path with one fix round: start -> PR -> FAIL -> fix -> PASS -> next 
   assert.deepEqual(labels(n), ["orch:done"]);
 });
 
+test("2.101.0: 검수가 '다시 고쳐'(FAIL)라면 아직 도는 자동 검사(CI)를 기다리지 않고 바로 수정을 맡김", async () => {
+  const issue = db.newIssue(plan(2));
+  const n = issue.number;
+  await fire("issues", { action: "labeled", label: { name: "orch:go" }, sender: { login: "o" }, issue });
+  db.refs[C.stepBranch(n, 1)] = sha("8");
+  await publish(n, "implement", 1);
+  const pr = state(n).pr;
+  // 자동 검사는 아직 도는 중(긴 테스트)
+  db.checks[sha("8")] = [{ name: "test", status: "in_progress", conclusion: null, html_url: "u" }];
+  await codexSays(pr, sha("8"), "completed", true);
+  assert.equal(state(n).status, "fixing", "CI가 끝나기 전에 수정으로 넘어감");
+  assert.equal(state(n).retries, 1);
+  assert.deepEqual(db.dispatches.at(-1), { issue: String(n), mode: "fix", step: "1" });
+  assert.equal(db.issues[pr].merged_at, undefined, "합치지 않음");
+});
+
 test("high risk (new dependency + auth file) -> awaiting owner with report; owner merge -> done", async () => {
   db.compareFiles = ["src/auth/login.mjs", "package.json", "package-lock.json"];
   db.pkg = { main: { dependencies: {} }, [C.runBranch(db.seq + 1)]: { dependencies: { bcrypt: "^6.0.0" } } };
@@ -377,6 +413,35 @@ test("2.26.1: 최종 PR 합치기 405 'Merge already in progress'는 막지 않�
         assert.equal(state(n).status, "done");
       }
     }
+  } finally {
+    if (saved === undefined) delete process.env.ORCH_READ_WAIT_MS; else process.env.ORCH_READ_WAIT_MS = saved;
+  }
+});
+
+test("2.100.8: 다른 실행이 최종 PR을 먼저 합치고 완료 처리했으면 다시 완료 처리하지 않음(완료 댓글·다음 계획 호출 한 번)", async () => {
+  const saved = process.env.ORCH_READ_WAIT_MS;
+  process.env.ORCH_READ_WAIT_MS = "0";
+  try {
+    const issue = db.newIssue(plan(1));
+    const n = issue.number;
+    await fire("issues", { action: "labeled", label: { name: "orch:go" }, sender: { login: "o" }, issue });
+    db.refs[C.stepBranch(n, 1)] = sha("7");
+    await publish(n, "implement", 1);
+    ciPass(sha("7"));
+    await codexSays(state(n).pr, sha("7"), "completed", false);
+    const final = db.issues[state(n).finalPr];
+    assert.equal(state(n).status, "finalizing");
+    final.mergedByOther = () => {                    // 순찰이 먼저 합치고 완료 처리
+      const it = db.issues[n];
+      it.body = C.composeBody(it.body, C.parsePlan(it.body).plan ?? C.parsePlan(it.body), { ...C.readState(it.body), status: "done" });
+      (db.comments[n] ??= []).push({ body: `🏁 최종 PR #${final.number}을 main에 자동 반영했습니다 (다른 실행). 완료!`, user: { login: "bot" } });
+    };
+    ciPass(final.head.sha);
+    await ciDone(final.number);
+    const done = db.comments[n].filter((c) => /🏁/.test(c.body));
+    assert.equal(done.length, 1, "only the run that merged posts the finish line");
+    assert.equal(state(n).status, "done");
+    assert.ok(!db.comments[n].some((c) => /⛔/.test(c.body)), "no block");
   } finally {
     if (saved === undefined) delete process.env.ORCH_READ_WAIT_MS; else process.env.ORCH_READ_WAIT_MS = saved;
   }
@@ -1041,9 +1106,15 @@ test("stale publish after cancel is a no-op; forged Codex marker is ignored", as
   await fire("issue_comment", { action: "created", issue: { number: pr, pull_request: {} }, comment: forged });
   assert.equal(state(n).status, "reviewing", "forged id does not pass");
 
+  // 2.100.2: 돌고 있는 이 계획의 구현·검수 잡만 멈춘다(다른 계획·번호가 앞부분만 같은 계획은 그대로).
+  db.workRuns = [{ id: 701, status: "in_progress", display_title: `claude-work #${n} implement step 1` }, { id: 702, status: "in_progress", display_title: `claude-work #${n}0 implement step 1` }];
+  db.reviewRuns = [{ id: 703, status: "queued", display_title: `claude-review #${n} pr ${pr} (codex)` }, { id: 704, status: "queued", display_title: `claude-review #999 pr 1` }];
+  db.cancelledRuns = [];
   await fire("issues", { action: "labeled", label: { name: "orch:cancel" }, sender: { login: "o" }, issue: db.issues[n] });
   assert.equal(state(n).status, "cancelled");
   assert.equal(db.issues[pr].state, "closed");
+  assert.deepEqual(db.cancelledRuns.sort(), [701, 703], "취소하면 이 계획의 잡만 멈춤");
+  db.workRuns = []; db.reviewRuns = [];
   const prs = Object.keys(db.issues).length;
   await publish(n, "implement", 1);
   assert.equal(Object.keys(db.issues).length, prs, "no PR created after cancel");
@@ -1052,7 +1123,7 @@ test("stale publish after cancel is a no-op; forged Codex marker is ignored", as
 // ---------------------------------------------------------------- ON/OFF switches
 
 const withSwitches = async (vars, fn) => {
-  const keys = ["ORCH_SONNET", "ORCH_OPUS", "ORCH_CODEX", "ORCH_PAUSED", "ORCH_WINDOW", "ORCH_AUTO", "ORCH_CODEX_DEV", "ORCH_PARALLEL"];
+  const keys = ["ORCH_SONNET", "ORCH_OPUS", "ORCH_CODEX", "ORCH_PAUSED", "ORCH_AUTO", "ORCH_CODEX_DEV", "ORCH_PARALLEL", "ORCH_CLAUDE_LOCK"];
   const saved = Object.fromEntries(keys.map((k) => [k, process.env[k]]));
   Object.assign(process.env, vars);
   try { await fn(); } finally { for (const k of keys) { if (saved[k] === undefined) delete process.env[k]; else process.env[k] = saved[k]; } }
@@ -1081,6 +1152,56 @@ test("switches: Sonnet+Opus OFF holds new work without dispatch, watchdog resume
     await publish(n, "implement", 1);                 // running work drains even while paused
     assert.equal(state(n).status, "reviewing");
   });
+});
+
+test("2.103.0 주간 잠금 중엔 Codex 앱 검수도 새로 부르지 않고 대기, 이미 나온 앱 판정은 그대로 쓰고, 풀리면 부름 (PR #657 Codex 지적)", async () => {
+  const h = (c) => c.repeat(20);
+  const saved = process.env.ORCH_HAS_CODEX_KEY;
+  const LOCK = "Claude 주간 사용량 60%가 잠금 50% 이상 — 잠금이 풀리면 자동으로 이어갑니다";
+  try {
+    process.env.ORCH_HAS_CODEX_KEY = "no";
+    // (1) 잠금 중, 앱 판정 없음: @codex review를 남기지 않고 잠금 이유로 대기. 풀리면 순찰이 한 번 부름.
+    closeOthers();
+    let n, pr;
+    await withSwitches({ ORCH_OPUS: "off" }, async () => {
+      const issue = db.newIssue(plan(1));
+      n = issue.number;
+      await fire("issues", { action: "labeled", label: { name: "orch:go" }, sender: { login: "o" }, issue });
+      db.refs[C.stepBranch(n, 1)] = h("e7");
+      await withSwitches({ ORCH_CLAUDE_LOCK: LOCK }, async () => {
+        await publish(n, "implement", 1);            // 하던 구현 결과는 잠금 중에도 올라감
+        pr = state(n).pr;
+        assert.ok(pr, "finished implement is still published while locked");
+        ciPass(h("e7"));
+        await ciDone(pr);
+        assert.ok(!(db.comments[pr] ?? []).some((c) => /@codex review/.test(c.body)), "no new Codex app review while locked");
+        assert.equal(state(n).held?.reason, LOCK, "held with the lock reason");
+        await fire("schedule", {});
+        assert.ok(!(db.comments[pr] ?? []).some((c) => /@codex review/.test(c.body)), "still not asked on the watchdog while locked");
+      });
+      await ciDone(pr);
+      assert.ok(db.comments[pr].some((c) => /@codex review/.test(c.body)), "asked once the lock lifts");
+      assert.equal(state(n).held ?? null, null, "hold released");
+    });
+    // (2) 잠금 중이라도 앱이 이미 낸 판정(PASS)은 그대로 써서 합침 — 끝난 검수 결과는 버리지 않음.
+    closeOthers();
+    await withSwitches({ ORCH_OPUS: "off" }, async () => {
+      const issue = db.newIssue(plan(1));
+      const m = issue.number;
+      await fire("issues", { action: "labeled", label: { name: "orch:go" }, sender: { login: "o" }, issue });
+      db.refs[C.stepBranch(m, 1)] = h("e8");
+      await publish(m, "implement", 1);
+      const p2 = state(m).pr;
+      ciPass(h("e8"));
+      await withSwitches({ ORCH_CLAUDE_LOCK: LOCK }, async () => {
+        await codexSays(p2, h("e8"), "completed", false, { direct: false });
+        assert.ok(db.issues[p2].merged_at, "an existing app PASS is still used while locked");
+      });
+    });
+  } finally {
+    if (saved === undefined) delete process.env.ORCH_HAS_CODEX_KEY; else process.env.ORCH_HAS_CODEX_KEY = saved;
+    closeOthers();
+  }
 });
 
 test("switches: Codex OFF routes review to Opus and ignores Codex verdicts; Codex+Opus OFF holds review", async () => {
@@ -1611,6 +1732,131 @@ test("Codex built + Codex reviewed while Claude limited → provisional; Claude 
   assert.ok(final.merged_at, "merged after Claude re-check");
   assert.equal(state(n).status, "done");
   delete process.env.IMPL;
+});
+
+test("2.100.4 final PR (sandbox #413): a commit pushed to the run branch outside the engine stops the auto-merge -> Claude re-checks the whole final PR -> merged", async () => {
+  const issue = db.newIssue(plan(1));
+  const n = issue.number;
+  await fire("issues", { action: "labeled", label: { name: "orch:go" }, sender: { login: "o" }, issue });
+  db.refs[C.stepBranch(n, 1)] = sha("e");
+  await publish(n, "implement", 1);
+  const pr1 = state(n).pr;
+  ciPass(sha("e"));
+  await codexSays(pr1, sha("e"), "completed", false);
+  let st = state(n);
+  assert.equal(st.status, "finalizing", "nothing foreign yet -> normal auto path");
+  const final = db.issues[st.finalPr];
+  db.issues[pr1].merge_commit_sha = sha("5");
+  const stepCommit = { sha: sha("5"), commit: { committer: { name: "GitHub" }, message: `[run #${n}] Step 1: 스텝1 (#${pr1})` }, parents: [{}] };
+  const syncCommit = { sha: sha("6"), commit: { committer: { name: "orch-bot" }, message: `Merge remote-tracking branch 'origin/main' into ${C.runBranch(n)}` }, parents: [{}, {}] };
+  const human = { sha: sha("7"), commit: { committer: { name: "Someone" }, message: "test: 통합 브랜치에 직접 푸시" }, parents: [{}] };
+  final.head.sha = sha("7");
+  db.compareCommits = { [sha("7")]: [stepCommit, syncCommit, human] };
+  ciPass(sha("7"));
+  const reviews0 = db.reviews.length;
+  await ciDone(final.number);
+  st = state(n);
+  assert.equal(final.merged_at ?? null, null, "CI passed but not merged");
+  assert.equal(st.status, "rechecking");
+  assert.equal(st.foreignCheck, true);
+  assert.deepEqual(st.recheck, [1], "every step is re-checked");
+  assert.equal(db.reviews.length, reviews0 + 1);
+  assert.equal(db.reviews.at(-1).sha, sha("7"), "Claude reviews the head with the foreign commit");
+  assert.ok(db.comments[n].some((c) => /엔진이 만들지 않은\(검수받지 않은\) 커밋 1개\(7777777\)/.test(c.body)), "the issue says why");
+
+  await claudeReviewSays(final.number, sha("7"), "PASS");
+  assert.ok(final.merged_at, "merged after the Claude re-check");
+  assert.equal(db.merges.at(-1).sha, sha("7"));
+  assert.equal(state(n).status, "done");
+  assert.equal(state(n).stepInfo[1].reviewer, "codex", "the step's own review record stays");
+  db.compareCommits = null;
+});
+
+test("2.100.4 final PR: a whole-PR re-check FAIL caused by a foreign commit is fixed run-wide (finalReviewFix), and commits past the first compare page count", async () => {
+  const issue = db.newIssue(plan(2));
+  const n = issue.number;
+  await fire("issues", { action: "labeled", label: { name: "orch:go" }, sender: { login: "o" }, issue });
+  db.refs[C.stepBranch(n, 1)] = sha("a");
+  await publish(n, "implement", 1);
+  ciPass(sha("a"));
+  await codexSays(state(n).pr, sha("a"), "completed", false);
+  db.refs[C.stepBranch(n, 2)] = sha("b");
+  await publish(n, "implement", 2);
+  ciPass(sha("b"));
+  await codexSays(state(n).pr, sha("b"), "completed", false);
+  const final = db.issues[state(n).finalPr];
+  // 150 engine commits, then a foreign one on the second page
+  const bot = (i) => ({ sha: `bot${i}`.padEnd(40, "0"), commit: { committer: { name: "orch-bot" }, message: `orch: main를 통합 브랜치에 미리 합침 (스텝 시작 전)` }, parents: [{}, {}] });
+  final.head.sha = sha("7");
+  db.compareCommits = { [sha("7")]: [...Array.from({ length: 150 }, (_, i) => bot(i)), { sha: sha("7"), commit: { committer: { name: "Someone" }, message: "직접 푸시" }, parents: [{}] }] };
+  ciPass(sha("7"));
+  await ciDone(final.number);
+  assert.equal(state(n).status, "rechecking", "the foreign commit on page 2 is seen");
+  assert.deepEqual(state(n).recheck, [1, 2]);
+  await claudeReviewSays(final.number, sha("7"), "FAIL", [{ path: "src/a.mjs", line: 1, body: "Step 1 코드가 깨짐" }]);
+  const st = state(n);
+  assert.equal(st.status, "fixing");
+  assert.equal(st.finalReviewFix, true, "run-wide fix prompt, not 'only the last step'");
+  assert.equal(final.merged_at ?? null, null);
+  db.compareCommits = null;
+
+  // compare that cannot be read to the end (total_commits larger than what came back) counts as foreign
+  const issue2 = db.newIssue(plan(1));
+  const n2 = issue2.number;
+  await fire("issues", { action: "labeled", label: { name: "orch:go" }, sender: { login: "o" }, issue: issue2 });
+  db.refs[C.stepBranch(n2, 1)] = sha("c");
+  await publish(n2, "implement", 1);
+  ciPass(sha("c"));
+  await codexSays(state(n2).pr, sha("c"), "completed", false);
+  const final2 = db.issues[state(n2).finalPr];
+  final2.head.sha = sha("8");
+  db.compareCommits = { [sha("8")]: [bot(1)] };
+  db.compareTotal = { [sha("8")]: 400 };
+  ciPass(sha("8"));
+  await ciDone(final2.number);
+  assert.equal(final2.merged_at ?? null, null);
+  assert.equal(state(n2).status, "rechecking");
+  db.compareCommits = null; db.compareTotal = null;
+});
+
+test("2.100.4 final PR: engine-made commits only (step PR merges, main merges, Claude fixes) merge on CI as before", async () => {
+  const issue = db.newIssue(plan(1));
+  const n = issue.number;
+  await fire("issues", { action: "labeled", label: { name: "orch:go" }, sender: { login: "o" }, issue });
+  db.refs[C.stepBranch(n, 1)] = sha("e");
+  await publish(n, "implement", 1);
+  const pr1 = state(n).pr;
+  ciPass(sha("e"));
+  await codexSays(pr1, sha("e"), "completed", false);
+  const final = db.issues[state(n).finalPr];
+  db.issues[pr1].merge_commit_sha = sha("5");
+  final.head.sha = sha("8");
+  db.compareCommits = { [sha("8")]: [
+    { sha: sha("5"), commit: { committer: { name: "GitHub" }, message: `[run #${n}] Step 1: 스텝1 (#${pr1})` }, parents: [{}] },
+    { sha: sha("6"), commit: { committer: { name: "claude[bot]" }, message: `Run #${n} step 1: merge main (resolve conflicts)` }, parents: [{}, {}] },
+  ] };
+  ciPass(sha("8"));
+  await ciDone(final.number);
+  assert.ok(final.merged_at);
+  assert.equal(state(n).status, "done");
+  // a step-looking commit whose PR merge sha does not match is not trusted
+  const issue2 = db.newIssue(plan(1));
+  const n2 = issue2.number;
+  await fire("issues", { action: "labeled", label: { name: "orch:go" }, sender: { login: "o" }, issue: issue2 });
+  db.refs[C.stepBranch(n2, 1)] = sha("f");
+  await publish(n2, "implement", 1);
+  const pr2 = state(n2).pr;
+  ciPass(sha("f"));
+  await codexSays(pr2, sha("f"), "completed", false);
+  const final2 = db.issues[state(n2).finalPr];
+  db.issues[pr2].merge_commit_sha = sha("3");
+  final2.head.sha = sha("4");
+  db.compareCommits = { [sha("4")]: [{ sha: sha("4"), commit: { committer: { name: "GitHub" }, message: `[run #${n2}] Step 1: 스텝1 (#${pr2})` }, parents: [{}] }] };
+  ciPass(sha("4"));
+  await ciDone(final2.number);
+  assert.equal(final2.merged_at ?? null, null);
+  assert.equal(state(n2).status, "rechecking");
+  db.compareCommits = null;
 });
 
 test("2.93.0 final PR: a Codex finding on the final head stops the auto-merge -> one run-wide fix round -> Claude re-check of every step -> merged (Quant #460)", async () => {
@@ -2372,6 +2618,287 @@ test("engine pin: a run keeps the engine SHA it started with for work and review
   }
 });
 
+test("2.100.6 통합 브랜치 없음: 준비 단계 이유로 'branch' 중단, PM 진단·순찰 R15를 부르지 않음", async () => {
+  const issue = db.newIssue(plan(1));
+  const n = issue.number;
+  await fire("issues", { action: "labeled", label: { name: "orch:go" }, sender: { login: "o" }, issue });
+  const unblocks = () => (db.unblocks ?? []).filter((x) => x.issue === String(n)).length;
+  await withSwitches({ ORCH_AUTO: "on" }, async () => {
+    const why = "통합 브랜치 `orch/run-1`가 지워져 이미 합친 스텝 1개의 결과를 이어받을 수 없습니다.";
+    await publish(n, "implement", 1, { WORK_RESULT: "failure", PREP_ERROR: why });
+    assert.equal(state(n).status, "blocked");
+    assert.equal(state(n).blockKind, "branch");
+    assert.equal(state(n).reason, why, "'Claude 작업 실행이 실패'가 아니라 진짜 이유");
+    assert.equal(unblocks(), 0, "같은 실패를 PM이 세 번 되풀이하지 않음(12-13 시험장 #489)");
+    await fire("schedule", {});
+    assert.equal(unblocks(), 0, "순찰 R15도 부르지 않음");
+  });
+});
+
+test("2.100.9 진행 중 계획 JSON이 깨지면: 조용히 멈추지 않고 'plan' 중단(PM 안 부름), 고친 뒤 orch:go면 멈춘 자리부터", async () => {
+  const breakPlan = (n) => { db.issues[n].body = db.issues[n].body.replace("```json\n{", "```json\n{,"); };
+  const fixPlan = (n) => { db.issues[n].body = db.issues[n].body.replace("```json\n{,", "```json\n{"); };
+  const unblocks = (n) => (db.unblocks ?? []).filter((x) => x.issue === String(n)).length;
+  // 구현 중에 깨짐 → 작업 결과를 올리는 단계가 알아챔(시작·재개는 자동 모드 대기열을 피하려 자동 모드 밖에서)
+  const i1 = db.newIssue(plan(2));
+  const n1 = i1.number;
+  await fire("issues", { action: "labeled", label: { name: "orch:go" }, sender: { login: "o" }, issue: i1 });
+  assert.equal(state(n1).status, "implementing");
+  await withSwitches({ ORCH_AUTO: "on" }, async () => {
+    const n = n1;
+    breakPlan(n);
+    await publish(n, "implement", 1);
+    assert.equal(state(n).status, "blocked", "silent skip before (시험장 SC9 #510)");
+    assert.equal(state(n).blockKind, "plan");
+    assert.equal(state(n).planFrom, "implementing");
+    assert.match(state(n).reason, /계획 JSON을 읽을 수 없어/);
+    assert.equal(unblocks(n), 0, "사람이 고친 계획 — PM이 손대지 않음");
+    await fire("schedule", {});
+    assert.equal(db.comments[n].filter((c) => /⛔/.test(c.body)).length, 1, "한 번만 알림");
+  });
+  await withSwitches({}, async () => {
+    const n = n1;
+    fixPlan(n);
+    const before = db.dispatches.length;
+    await fire("issues", { action: "labeled", label: { name: "orch:go" }, sender: { login: "o" }, issue: db.issues[n] });
+    assert.equal(state(n).status, "implementing");
+    assert.equal(state(n).attempt ?? 1, 1, "처음부터 다시 하지 않음(시도 수 그대로)");
+    assert.equal(db.dispatches.length, before + 1, "같은 스텝 구현을 다시 맡김");
+    assert.equal(db.dispatches.at(-1).mode, "implement");
+  });
+  await withSwitches({}, async () => {   // 자동 모드면 위 계획이 진행 중이라 대기열에 들어감 — 여기선 꺼 둠
+    // 검수 중에 깨짐 → 순찰이 알아챔, 재개하면 열린 PR을 그대로 검수
+    const i2 = db.newIssue(plan(2));
+    const n = i2.number;
+    await fire("issues", { action: "labeled", label: { name: "orch:go" }, sender: { login: "o" }, issue: i2 });
+    db.refs[C.stepBranch(n, 1)] = sha("8");
+    await publish(n, "implement", 1);
+    const pr = state(n).pr;
+    assert.equal(state(n).status, "reviewing");
+    breakPlan(n);
+    await fire("schedule", {});
+    assert.equal(state(n).status, "blocked");
+    assert.equal(state(n).blockKind, "plan");
+    assert.equal(state(n).planFrom, "reviewing");
+    fixPlan(n);
+    const before = db.dispatches.length;
+    await fire("issues", { action: "labeled", label: { name: "orch:go" }, sender: { login: "o" }, issue: db.issues[n] });
+    assert.equal(state(n).status, "reviewing");
+    assert.equal(state(n).pr, pr, "열린 스텝 PR을 그대로 씀");
+    assert.equal(db.issues[pr].state, "open", "PR을 닫지 않음");
+    assert.equal(db.dispatches.length, before, "다시 구현하지 않음");
+  });
+});
+
+test("2.100.9 (PR #649 검수): 동시 실행 계획이 'plan'으로 멈췄다가 재개해도 레인별 PR·자리를 그대로 둠", async () => {
+  closeOthers();
+  const breakPlan = (n) => { db.issues[n].body = db.issues[n].body.replace("```json\n{", "```json\n{,"); };
+  const fixPlan = (n) => { db.issues[n].body = db.issues[n].body.replace("```json\n{,", "```json\n{"); };
+  await withSwitches({ ORCH_PARALLEL: "2" }, async () => {
+    const issue = db.newIssue(lanePlan());
+    const n = issue.number;
+    await go(issue);
+    db.refs[C.stepBranch(n, 1)] = hx("91").slice(0, 40);
+    await publish(n, "implement", 1);
+    const pr1 = laneOf(n, 1).pr;
+    assert.equal(laneOf(n, 1).status, "reviewing");
+    assert.equal(laneOf(n, 2).status, "implementing");
+    breakPlan(n);
+    await fire("schedule", {});
+    assert.equal(state(n).status, "blocked");
+    assert.equal(state(n).blockKind, "plan");
+    fixPlan(n);
+    const before = workDispatches(n).length;
+    await go(db.issues[n]);
+    assert.notEqual(state(n).status, "blocked");
+    assert.equal(laneOf(n, 1).pr, pr1, "레인 1 PR 그대로");
+    assert.equal(db.issues[pr1].state, "open", "검수 중인 PR을 닫지 않음(전에는 일반 레인 재개가 닫고 새로 구현)");
+    assert.equal(laneOf(n, 1).attempt ?? 1, 1);
+    assert.equal(laneOf(n, 2).attempt ?? 1, 1, "레인 2도 처음부터 다시 하지 않음");
+    assert.deepEqual(workDispatches(n).slice(before), ["implement:2"], "구현 중이던 레인 2만 다시 맡김");
+  });
+  closeOthers();
+});
+
+test("2.100.9 (PR #649 검수 2): 구현 잡이 도는 동안 계획이 깨져 멈췄다가 고쳐 재개하면 그 잡을 기다리고 새로 맡기지 않음", async () => {
+  closeOthers();
+  await withSwitches({ ORCH_PARALLEL: "1" }, async () => {
+    const issue = db.newIssue(plan(2));
+    const n = issue.number;
+    await go(issue);
+    assert.equal(state(n).status, "implementing");
+    db.issues[n].body = db.issues[n].body.replace("```json\n{", "```json\n{,");
+    db.workRuns = [{ id: 911, status: "in_progress", display_title: `claude-work #${n} implement step 1` }];
+    try {
+      await fire("schedule", {});
+      assert.equal(state(n).status, "blocked");
+      assert.equal(state(n).blockKind, "plan");
+      db.issues[n].body = db.issues[n].body.replace("```json\n{,", "```json\n{");
+      const before = db.dispatches.length;
+      await fire("issues", { action: "labeled", label: { name: "orch:go" }, sender: { login: "o" }, issue: db.issues[n] });
+      assert.equal(state(n).status, "implementing");
+      assert.equal(db.dispatches.length, before, "전에는 돌고 있는 잡이 있어도 같은 스텝을 또 맡김");
+      assert.ok(saidOn(n, /아직 돌고 있어 그 결과를 기다립니다/));
+    } finally { db.workRuns = []; }
+    // 그 잡이 끝나 결과를 올리면 그대로 검수로 감
+    db.refs[C.stepBranch(n, 1)] = H("d1");
+    await publish(n, "implement", 1);
+    assert.equal(state(n).status, "reviewing");
+    db.issues[n].state = "closed";
+  });
+  closeOthers();
+});
+
+test("2.100.9 (PR #649 검수 3): 멈추기 전 작업이 결과를 이미 push했으면 재개 때 다시 맡기지 않고 그 결과로 이어 감(구현·수정)", async () => {
+  closeOthers();
+  const brk = (n) => { db.issues[n].body = db.issues[n].body.replace("```json\n{", "```json\n{,"); };
+  const fix = (n) => { db.issues[n].body = db.issues[n].body.replace("```json\n{,", "```json\n{"); };
+  const goOn = (n) => fire("issues", { action: "labeled", label: { name: "orch:go" }, sender: { login: "o" }, issue: db.issues[n] });
+  await withSwitches({ ORCH_PARALLEL: "1" }, async () => {
+    // 구현: 결과 push 뒤 올리기 단계가 깨진 계획을 보고 멈춤(PR 없음)
+    const i1 = db.newIssue(plan(2));
+    const n = i1.number;
+    await go(i1);
+    brk(n);
+    db.refs[C.stepBranch(n, 1)] = H("f1");
+    await publish(n, "implement", 1);
+    assert.equal(state(n).blockKind, "plan");
+    assert.equal(state(n).pr ?? null, null);
+    fix(n);
+    const before = db.dispatches.length;
+    await goOn(n);
+    assert.equal(state(n).status, "reviewing", "push된 결과로 PR을 열어 검수로");
+    assert.ok(state(n).pr);
+    assert.equal(db.dispatches.length, before, "전에는 같은 브랜치에 처음부터 다시 구현(push 거절로 'work' 중단)");
+    db.issues[n].state = "closed";
+  });
+  closeOthers();
+  await withSwitches({ ORCH_PARALLEL: "1" }, async () => {
+    // 수정: 수정 커밋이 PR에 올라간 뒤 멈춤 → 재개하면 새 head로 재검증
+    const i2 = db.newIssue(plan(2));
+    const n = i2.number;
+    await go(i2);
+    db.refs[C.stepBranch(n, 1)] = H("f2");
+    await publish(n, "implement", 1);
+    const pr = state(n).pr;
+    ciPass(H("f2"));
+    await codexSays(pr, H("f2"), "completed", true);
+    assert.equal(state(n).status, "fixing");
+    brk(n);
+    db.issues[pr].head.sha = H("f3");
+    await publish(n, "fix", 1);
+    assert.equal(state(n).blockKind, "plan");
+    assert.equal(state(n).planFrom, "fixing");
+    fix(n);
+    const before = db.dispatches.length;
+    await goOn(n);
+    assert.equal(state(n).status, "reviewing");
+    assert.equal(db.dispatches.length, before, "수정을 또 맡기지 않음");
+    assert.equal(db.reviews.at(-1).sha, H("f3"), "새 head로 검수 요청");
+    db.issues[n].state = "closed";
+  });
+  closeOthers();
+});
+
+test("2.100.9 (PR #649 검수 4): 최종 main 충돌 해결 중 멈췄다 재개하면 충돌 해결로, Codex가 구현한 결과는 Codex 표시를 지킨 채 이어 감", async () => {
+  const ACT = { login: "github-actions[bot]", id: 41898282, type: "Bot" };
+  const brk = (n) => { db.issues[n].body = db.issues[n].body.replace("```json\n{", "```json\n{,"); };
+  const fix = (n) => { db.issues[n].body = db.issues[n].body.replace("```json\n{,", "```json\n{"); };
+  const goOn = (n) => fire("issues", { action: "labeled", label: { name: "orch:go" }, sender: { login: "o" }, issue: db.issues[n] });
+  closeOthers();
+  await withSwitches({ ORCH_AUTO: "on" }, async () => {
+    const issue = db.newIssue(plan(1));
+    const n = issue.number;
+    await goOn(issue.number);
+    db.refs[C.stepBranch(n, 1)] = H("a1");
+    await publish(n, "implement", 1);
+    const pr = state(n).pr;
+    ciPass(H("a1"));
+    await codexSays(pr, H("a1"), "completed", true);      // 스텝 수정 한 번 → fixFrom이 남음
+    db.issues[pr].head.sha = H("a2");
+    await publish(n, "fix", 1);
+    ciPass(H("a2"));
+    await codexSays(pr, H("a2"), "completed", false);
+    const final = db.issues[state(n).finalPr];
+    final.mergeable = false;
+    ciPass(final.head.sha);
+    await ciDone(final.number);
+    db.addComment(final.number, C.finalSyncMarker({ head: final.head.sha, ok: false, files: ["x.mjs"] }), ACT);
+    await ciDone(final.number);
+    assert.equal(state(n).mergeMain, true);
+    assert.ok(state(n).fixFrom, "앞 스텝 수정의 fixFrom이 남아 있음");
+    brk(n);
+    await publish(n, "fix", 1);
+    assert.equal(state(n).blockKind, "plan");
+    fix(n);
+    const before = db.dispatches.length;
+    await goOn(n);
+    assert.equal(state(n).status, "fixing", "전에는 최종 PR을 스텝 재검증(reviewing)으로 보내 멈춤");
+    assert.equal(state(n).mergeMain, true);
+    assert.equal(db.dispatches.length, before + 1);
+    assert.equal(db.dispatches.at(-1).mode, "fix");
+    db.issues[n].state = "closed";
+  });
+  closeOthers();
+  await withSwitches({ ORCH_PARALLEL: "1" }, async () => {
+    const issue = db.newIssue(plan(2));
+    const n = issue.number;
+    await go(issue);
+    brk(n);
+    db.refs[C.stepBranch(n, 1)] = H("b1");
+    await publish(n, "implement", 1, { IMPL: "codex" });
+    assert.equal(state(n).blockKind, "plan");
+    assert.equal(state(n).impl, "codex", "멈춰도 구현자를 남김");
+    fix(n);
+    await goOn(n);
+    assert.equal(state(n).status, "reviewing");
+    assert.equal(state(n).impl, "codex");
+    assert.notEqual(db.reviews.at(-1).reviewer, "codex", "Codex가 만든 스텝은 Codex에게 검수를 맡기지 않음");
+    db.issues[n].state = "closed";
+  });
+  delete process.env.IMPL;
+  closeOthers();
+});
+
+test("2.100.9 (PR #649 검수): 준비 때 계획이 깨졌다가 결과를 올리기 전에 고쳐졌으면 멈추지 않고 다시 맡김", async () => {
+  closeOthers();
+  await withSwitches({ ORCH_PARALLEL: "1" }, async () => {
+    const issue = db.newIssue(plan(2));
+    const n = issue.number;
+    await go(issue);
+    const before = db.dispatches.length;
+    await publish(n, "implement", 1, { WORK_RESULT: "failure", PREP_ERROR: "계획을 읽을 수 없어 작업 브랜치를 준비하지 못했습니다", PREP_KIND: "plan" });
+    assert.equal(state(n).status, "implementing", "낡은 준비 오류로 planFrom 없는 'plan' 중단을 남기지 않음");
+    assert.equal(state(n).attempt ?? 1, 1);
+    assert.equal(db.dispatches.length, before + 1);
+    assert.equal(db.dispatches.at(-1).mode, "implement");
+  });
+  // 최종 PR CI 수정 중에도: 수정 실패 처리(ciFix 지우고 'final' 중단)보다 먼저 보고 같은 수정을 다시 맡김
+  const h = (c) => c.repeat(20);
+  await withSwitches({ ORCH_AUTO: "on" }, async () => {
+    closeOthers();
+    const issue = db.newIssue(plan(1));
+    const n = issue.number;
+    await go(issue);
+    db.refs[C.stepBranch(n, 1)] = h("e4");
+    await publish(n, "implement", 1);
+    ciPass(h("e4"));
+    await codexSays(state(n).pr, h("e4"), "completed", false);
+    const final = db.issues[state(n).finalPr];
+    db.checks[final.head.sha] = [{ name: "test", status: "completed", conclusion: "failure", html_url: "u" }];
+    await ciDone(final.number);
+    assert.equal(state(n).ciFix, true);
+    const before = db.dispatches.length;
+    await publish(n, "fix", 1, { WORK_RESULT: "failure", PREP_ERROR: "계획을 읽을 수 없어", PREP_KIND: "plan", BRANCH: C.runBranch(n) });
+    assert.equal(state(n).status, "fixing", "PR #649 2차 검수: 전에는 'final' 중단 + ciFix 지움");
+    assert.equal(state(n).ciFix, true, "CI 수정 표시 그대로");
+    assert.equal(db.dispatches.length, before + 1);
+    assert.equal(db.dispatches.at(-1).mode, "fix");
+  });
+  delete process.env.PREP_KIND;
+  closeOthers();
+});
+
 // ---------------------------------------------------------------- 2.22.0 순찰 보강 (S5)
 
 test("R15: blocked while paused -> no PM diagnosis; patrol calls pm-unblock once after the pause lifts", async () => {
@@ -2495,6 +3022,58 @@ test("2.93.2 S7: two lanes with only the Codex app able to review ask the app on
     if (saved === undefined) delete process.env.ORCH_HAS_CODEX_KEY; else process.env.ORCH_HAS_CODEX_KEY = saved;
     closeOthers();
   }
+});
+
+test("2.100.10 (PR #651 검수): 검수 알림 글이 실패해도 요청은 나가고, 재시도 요청이 실패하면 요청 시각도 되돌려 다음 이벤트가 다시 시도", async () => {
+  closeOthers();
+  await withSwitches({ ORCH_PARALLEL: "1" }, async () => {
+    const issue = db.newIssue(plan(1));
+    const n = issue.number;
+    await go(issue);
+    db.refs[C.stepBranch(n, 1)] = H("e1");
+    await publish(n, "implement", 1);
+    const pr = state(n).pr;
+    ciPass(H("e1"));
+    // 1) Codex 직접 검수 ERROR → Claude 대체 검수 요청. 그 알림 글이 실패해도 요청은 나감
+    const first = db.reviews.length;
+    db.failCommentPost = /대체 검수를 요청했습니다/;
+    try { await codexDirectSays(pr, H("e1"), "ERROR"); } catch { /* 이벤트 하나가 실패해도 됨 */ } finally { db.failCommentPost = null; }
+    assert.equal(db.reviews.length, first + 1, "전에는 자리만 잡고 요청을 못 보내 멈춤");
+    assert.equal(db.reviews.at(-1).reviewer ?? "claude", "claude");
+    // 2) Claude ERROR → 재시도 요청이 실패 → 요청 시각까지 되돌아가 다음 이벤트가 다시 재시도
+    const at = state(n).reviewRequestedAt;
+    db.failReviewDispatch = 1;
+    try { await claudeReviewSays(pr, H("e1"), "ERROR"); } catch { /* 요청 실패는 이벤트 실패 */ } finally { db.failReviewDispatch = 0; }
+    assert.equal(state(n).reviewRequestedAt, at, "실패한 재시도 요청의 시각이 남으면 ERROR 판정이 안 보여 멈춤");
+    assert.deepEqual(state(n).claudeRetried ?? [], []);
+    const before = db.reviews.length;
+    await fire("schedule", {});
+    assert.equal(db.reviews.length, before + 1, "다음 순찰이 재시도를 다시 보냄");
+    db.issues[n].state = "closed";
+  });
+  closeOthers();
+});
+
+test("2.100.10 S7: 동시 실행 레인 PR을 두 이벤트가 같은 순간 판단해도 직접 Codex 검수는 head마다 한 번 (시험장 SC6 #519 PR #522)", async () => {
+  closeOthers();
+  await withSwitches({ ORCH_PARALLEL: "2" }, async () => {
+    const issue = db.newIssue(lanePlan());
+    const n = issue.number;
+    await go(issue);
+    db.refs[C.stepBranch(n, 2)] = hx("5e").slice(0, 40);
+    await publish(n, "implement", 2);
+    const pr2 = laneOf(n, 2).pr, head = hx("5e").slice(0, 40);
+    const asks = () => db.reviews.filter((r) => r.pr === String(pr2) && r.sha === head && r.reviewer === "codex").length;
+    assert.equal(asks(), 1, "PR을 열 때 한 번");
+    // 순찰 R3처럼 요청 기록을 지운 뒤(다시 불러야 하는 상황), 두 이벤트 줄이 같은 순간 이 PR을 판단
+    const st = state(n);
+    db.issues[n].body = db.issues[n].body.replace(C.stateMarker(st), C.stateMarker({ ...st, rev: (st.rev ?? 0) + 1, lanes: { ...st.lanes, 2: { ...st.lanes[2], codexReviewFor: null } } }));
+    ciPass(head);
+    await Promise.all([ciDone(pr2), fire("schedule", {}), ciDone(pr2)]);
+    assert.equal(asks(), 2, "다시 부른 요청도 한 번만(전에는 두세 번)");
+    assert.equal(laneOf(n, 2).codexReviewFor, head);
+  });
+  closeOthers();
 });
 
 test("S7: two steps with separate paths run at once -> both pass -> the step that needs both -> final", async () => {
@@ -2953,3 +3532,409 @@ test("G7 (2.63.0): 감사 '수정 필요' 뒤 수정 실행이 사라진 자동 
   });
 });
 
+
+// 2.97.0 ai-teaching #190: 12-06 최종 PR #211로 끝나 닫힌 뒤 orch:go가 다시 붙어 한 번 더 돌았고, '변경 사항 없이 끝남'으로 멈춘
+// 표시가 본문에 남았다(라벨은 orch:done). 상황판은 본문을 읽어 12-13까지 '중단 · 판단 필요'로 보여 줬다.
+test("닫힌 계획에 orch:go가 붙어도 다시 돌지 않음 (2.97.0, ai-teaching #190)", async () => {
+  const done = db.newIssue(`${plan(2)}\n${C.stateMarker({ v: 1, status: "done", step: 2, passed: { 1: 3, 2: 4 } })}`);
+  done.state = "closed";
+  done.labels = [{ name: "orch:done" }, { name: "orch:go" }];
+  const dispatches = db.dispatches.length;
+  await fire("issues", { action: "labeled", label: { name: "orch:go" }, sender: { login: "o" }, issue: done });
+  assert.equal(state(done.number).status, "done", "본문 상태 그대로");
+  assert.deepEqual(labels(done.number), ["orch:done"], "orch:go만 떼고 완료 라벨은 그대로");
+  assert.equal(db.dispatches.length, dispatches, "구현을 맡기지 않음");
+  assert.equal(db.refs[C.runBranch(done.number)], undefined, "통합 브랜치를 만들지 않음");
+  assert.match(db.comments[done.number].at(-1).body, /닫힌 계획이라 시작하지 않았어요.*다시 연 뒤/);
+});
+
+test("순찰 G9: 끝난 계획(닫힘·orch:done)의 '중단' 진행 표시를 '완료'로 맞춤, 두 번째 순찰은 아무것도 안 함 (2.97.0, ai-teaching #190)", async () => {
+  const stale = db.newIssue(`${plan(2)}\n${C.stateMarker({ v: 1, status: "blocked", step: 1, reason: "변경 사항 없이 끝났습니다.", blockKind: "work", blockedAt: "2026-12-06T09:59:00Z" })}`);
+  stale.state = "closed";
+  stale.labels = [{ name: "orch:done" }, { name: "orch:blocked" }];
+  const fine = db.newIssue(`${plan(1)}\n${C.stateMarker({ v: 1, status: "done", step: 1, passed: { 1: 5 } })}`);
+  fine.state = "closed";
+  fine.labels = [{ name: "orch:done" }];
+  const reopened = db.newIssue(`${plan(1)}\n${C.stateMarker({ v: 1, status: "blocked", step: 1, reason: "x" })}`);
+  reopened.labels = [{ name: "orch:done" }, { name: "orch:blocked" }];   // 다시 열린 계획은 본문이 사실 — 건드리지 않음
+  const fineBody = fine.body, fineComments = db.comments[fine.number].length;
+  // 2.98.4: 12-13 10:37 G9가 맞춘 뒤의 #190 모양 — 완료인데 진행 칸이 빈 채
+  const emptyBoxes = db.newIssue(`${plan(2)}\n<!-- orch-board:start -->\n---\n### 진행 상황 (orchestrator)\n**상태**: 🏁 완료 · Step 1/2\n\n- [ ] Step 1. s1\n- [ ] Step 2. s2\n<!-- orch-board:end -->\n${C.stateMarker({ v: 1, status: "done", step: 1 })}`);
+  emptyBoxes.state = "closed";
+  emptyBoxes.labels = [{ name: "orch:done" }];
+
+  await fire("schedule", {});
+  assert.equal(state(stale.number).status, "done", "본문 진행 표시를 완료로");
+  assert.match(stale.body, /\*\*상태\*\*: 🏁 완료 · Step 2\/2/, "2.98.4: 마지막 스텝으로");
+  assert.doesNotMatch(stale.body, /- \[ \] Step/, "2.98.4: 끝난 계획에 빈 체크 칸이 남지 않음");
+  assert.match(stale.body, /- \[x\] Step 1\. .* — 완료/);
+  assert.doesNotMatch(stale.body, /중단 — 판단 필요/);
+  assert.equal(state(stale.number).reason, null);
+  assert.deepEqual(labels(stale.number), ["orch:done"], "남은 중단 라벨을 뗌");
+  assert.equal(stale.state, "closed", "닫힌 채로");
+  assert.match(db.comments[stale.number].at(-1).body, /🧹 순찰\(G9\).*'⛔ 중단 — 판단 필요'로 남아.*'완료'로 맞췄습니다/);
+  assert.equal(fine.body, fineBody, "이미 맞는 계획은 그대로");
+  assert.equal(db.comments[fine.number].length, fineComments);
+  assert.equal(state(reopened.number).status, "blocked", "열린 계획은 그대로");
+  assert.doesNotMatch(emptyBoxes.body, /- \[ \] Step/, "2.98.4: 완료인데 빈 칸이던 계획도 모두 체크");
+  assert.match(emptyBoxes.body, /🏁 완료 · Step 2\/2/);
+  assert.match(db.comments[emptyBoxes.number].at(-1).body, /진행 칸이 빈 채로 남아 있어 모두 체크로 맞췄습니다/);
+  const emptyComments = db.comments[emptyBoxes.number].length;
+
+  const comments = db.comments[stale.number].length;
+  await fire("schedule", {});
+  assert.equal(db.comments[stale.number].length, comments, "한 번 맞추면 다음 순찰은 조용함");
+  assert.equal(db.comments[emptyBoxes.number].length, emptyComments, "2.98.4: 빈 칸도 한 번 맞추면 조용함");
+  reopened.state = "closed"; reopened.labels = [];
+});
+
+// ---------------------------------------------------------------- 경로 점검(12-13)
+// 시험장(sandbox)에서 한 번도 돌지 않은 엔진 갈래를 모의 GitHub로 한 번씩 실행한다. 엔진 동작은 바꾸지 않고, 갈래가 실제로 돌았는지
+// (남긴 댓글·상태)만 확인한다. 각 테스트는 앞 테스트가 남긴 열린 run이 순찰에 섞이지 않게 closeOthers()로 시작한다.
+
+const H = (s) => s.repeat(40).slice(0, 40);   // 16진 글자만(check-runs 경로가 16진 sha만 받음)
+const saidOn = (n, re) => db.comments[n].some((c) => re.test(c.body));
+const setState = (n, patch) => {
+  const st = state(n);
+  db.issues[n].body = db.issues[n].body.replace(C.stateMarker(st), C.stateMarker({ ...st, ...patch }));
+};
+
+test("경로 점검(12-13) B7: 진행 중인 run에 orch:go를 다시 붙이면 '이미 진행 중' 안내만 하고 다시 맡기지 않음", async () => {
+  closeOthers();
+  const issue = db.newIssue(plan(1));
+  const n = issue.number;
+  await go(issue);
+  assert.equal(state(n).status, "implementing");
+  const before = db.dispatches.length, comments = db.comments[n].length;
+  await go(issue);
+  assert.equal(db.dispatches.length, before, "두 번째 orch:go는 구현을 다시 맡기지 않음");
+  assert.equal(state(n).status, "implementing");
+  assert.equal(db.comments[n].length, comments + 1);
+  assert.match(db.comments[n].at(-1).body, /ℹ️ 이미 진행 중입니다 \(implementing, Step 1\)\./);
+});
+
+test("경로 점검(12-13) B8: 최종 PR 반영을 기다리는 run에 orch:go를 붙이면 '반영(Merge)을 기다리고 있습니다' 안내만", async () => {
+  closeOthers();
+  const issue = db.newIssue(plan(1, { auto_merge: false }));
+  const n = issue.number;
+  await go(issue);
+  db.refs[C.stepBranch(n, 1)] = H("b8");
+  await publish(n, "implement", 1);
+  ciPass(H("b8"));
+  await codexSays(state(n).pr, H("b8"), "completed", false);
+  assert.equal(state(n).status, "awaiting_merge");
+  const finalPr = state(n).finalPr, before = db.dispatches.length;
+  await go(issue);
+  assert.equal(state(n).status, "awaiting_merge", "상태 그대로");
+  assert.equal(state(n).finalPr, finalPr);
+  assert.equal(db.dispatches.length, before);
+  assert.match(db.comments[n].at(-1).body, new RegExp(`ℹ️ 모든 스텝이 끝나 최종 PR #${finalPr} 반영\\(Merge\\)을 기다리고 있습니다\\.`));
+});
+
+test("경로 점검(12-13) C19: 발행이 사라진 구현 — 스텝 브랜치에 이미 열린 PR이 있으면 새 PR을 열지 않고 그 PR로 검증 단계에 이어감", async () => {
+  closeOthers();
+  const issue = db.newIssue(plan(1));
+  const n = issue.number;
+  await go(issue);
+  const branch = C.stepBranch(n, 1);
+  db.refs[branch] = H("c19");
+  const open = db.newIssue("사람이 연 스텝 PR", OWNER, { pull_request: {}, title: "step", head: { ref: branch, sha: H("c19") }, base: { ref: C.runBranch(n) } });
+  const prsBefore = Object.values(db.issues).filter((x) => x.pull_request).length;
+  await fire("workflow_run", { workflow: { name: "claude-work" }, workflow_run: {
+    name: `claude-work #${n} implement step 1`, display_title: `claude-work #${n} implement step 1`,
+    conclusion: "cancelled", created_at: new Date().toISOString(), html_url: "u" } });
+  assert.equal(state(n).status, "reviewing");
+  assert.equal(state(n).pr, open.number, "이미 열린 PR을 씀");
+  assert.equal(Object.values(db.issues).filter((x) => x.pull_request).length, prsBefore, "새 PR 없음");
+  assert.ok(saidOn(n, new RegExp(`♻️ Step 1 PR #${open.number}을 찾아 검증 단계로 이어갑니다\\.`)));
+  open.state = "closed";
+});
+
+test("경로 점검(12-13) E9: 스텝 PR 합치기가 거절되면(405, 동시 실행 레인 아님) 중단", async () => {
+  closeOthers();
+  const issue = db.newIssue(plan(1));
+  const n = issue.number;
+  await go(issue);
+  db.refs[C.stepBranch(n, 1)] = H("e9");
+  await publish(n, "implement", 1);
+  const pr = state(n).pr;
+  ciPass(H("e9"));
+  db.unmergeable = new Set([pr]);
+  try {
+    await codexSays(pr, H("e9"), "completed", false);
+  } finally { db.unmergeable = null; }
+  assert.equal(db.issues[pr].merged_at, undefined, "합쳐지지 않음");
+  assert.equal(state(n).status, "blocked");
+  assert.equal(state(n).blockKind, "work");
+  assert.match(state(n).reason, /^스텝 PR #\d+을 통합 브랜치에 합치지 못했습니다 \(GitHub 응답 405: Pull Request is not mergeable\)/, "2.100.10: API 원문 대신 쉬운 문장");
+  assert.ok(labels(n).includes("orch:blocked"));
+  assert.deepEqual(state(n).passed, {}, "통과로 기록하지 않음");
+});
+
+test("2.100.10 SC12: 검수 중 사람이 통합 브랜치를 직접 고쳐 스텝 PR이 겹치면 한 번은 최신에서 다시 구현, 또 겹치면 쉬운 말로 중단", async () => {
+  closeOthers();
+  await withSwitches({ ORCH_PARALLEL: "1" }, async () => {
+    const issue = db.newIssue(plan(2));
+    const n = issue.number;
+    await go(issue);
+    db.refs[C.stepBranch(n, 1)] = H("c1");
+    await publish(n, "implement", 1);
+    const pr = state(n).pr;
+    ciPass(H("c1"));
+    db.issues[pr].mergeable = false;   // 시험장 #524 PR #527: mergeable=false(dirty), 합치기 405
+    db.unmergeable = new Set([pr]);
+    const before = db.dispatches.length;
+    try { await codexSays(pr, H("c1"), "completed", false); } finally { db.unmergeable = null; }
+    assert.equal(state(n).status, "implementing", "전에는 바로 'work' 중단(원문 JSON)");
+    assert.equal(state(n).attempt, 2);
+    assert.equal(state(n).conflictRedo, 1);
+    assert.equal(state(n).pr, null);
+    assert.equal(db.issues[pr].state, "closed", "겹친 PR은 닫음");
+    assert.equal(db.dispatches.length, before + 1);
+    assert.ok(saidOn(n, /통합 브랜치의 그사이 들어온 다른 변경\(사람이 직접 고친 것 등\)과 겹칩니다/));
+    // 다시 구현한 PR도 겹치면 중단
+    db.refs[C.stepBranch(n, 1)] = H("c2");
+    await publish(n, "implement", 1);
+    const pr2 = state(n).pr;
+    ciPass(H("c2"));
+    db.issues[pr2].mergeable = false;
+    db.unmergeable = new Set([pr2]);
+    try { await codexSays(pr2, H("c2"), "completed", false); } finally { db.unmergeable = null; }
+    assert.equal(state(n).status, "blocked");
+    assert.match(state(n).reason, /다시 구현한 뒤에도/);
+    // 다음 스텝은 겹침 재구현 한 번을 새로 가짐
+    db.issues[n].state = "closed";
+  });
+  closeOthers();
+});
+
+test("2.100.11 SC12b: 겹친 스텝 PR을 두 이벤트가 같은 순간 판단해도 다시 구현은 한 번 (시험장 #537: 🔀 두 번·구현 작업 두 개)", async () => {
+  closeOthers();
+  await withSwitches({ ORCH_PARALLEL: "1" }, async () => {
+    const issue = db.newIssue(plan(2));
+    const n = issue.number;
+    await go(issue);
+    db.refs[C.stepBranch(n, 1)] = H("d1");
+    await publish(n, "implement", 1);
+    const pr = state(n).pr;
+    ciPass(H("d1"));
+    db.issues[pr].mergeable = false;
+    db.unmergeable = new Set([pr]);
+    const before = db.dispatches.length;
+    try {
+      await Promise.all([codexSays(pr, H("d1"), "completed", false), ciDone(pr), ciDone(pr)]);
+    } finally { db.unmergeable = null; }
+    const redoLines = (db.comments[n] ?? []).filter((c) => /🔀 Step 1 PR/.test(c.body)).length;
+    assert.equal(redoLines, 1, "전에는 🔀 줄이 두 번");
+    assert.equal(db.dispatches.length - before, 1, "전에는 구현 작업이 두 번 맡겨짐");
+    assert.equal(state(n).status, "implementing");
+    assert.equal(state(n).attempt, 2);
+    db.issues[n].state = "closed";
+  });
+  closeOthers();
+});
+
+test("경로 점검(12-13) E10: 검수 중인 스텝 PR이 합쳐지지 않고 닫히면 중단(review)", async () => {
+  closeOthers();
+  const issue = db.newIssue(plan(1));
+  const n = issue.number;
+  await go(issue);
+  db.refs[C.stepBranch(n, 1)] = H("e10");
+  await publish(n, "implement", 1);
+  const pr = state(n).pr;
+  assert.equal(state(n).status, "reviewing");
+  db.issues[pr].state = "closed";            // 사람이 합치지 않고 닫음
+  await ciDone(pr);
+  assert.equal(state(n).status, "blocked");
+  assert.equal(state(n).blockKind, "review");
+  assert.equal(state(n).reason, `검수 중인 스텝 PR #${pr}이 합쳐지지 않고 닫혔습니다.`);
+});
+
+test("경로 점검(12-13) F6: 동시 실행 run에서 시작할 스텝도 진행 중인 레인도 없고 끝나지도 않았으면 조용히 멈추지 않고 중단", async () => {
+  await withSwitches({ ORCH_PARALLEL: "2" }, async () => {
+    closeOthers();
+    const issue = db.newIssue(lanePlan());
+    const n = issue.number;
+    await go(issue);
+    assert.deepEqual(Object.keys(state(n).lanes).sort(), ["1", "2"]);
+    // 상태가 망가진 경우(레인 없음 + 동시 실행 자리 0): needs 검증 때문에 정상 계획으로는 닿지 않는 갈래 — 순찰 L1이 schedule을 부름
+    setState(n, { lanes: {}, parallel: 0, passed: {} });
+    const before = db.dispatches.length;
+    await fire("schedule", {});
+    assert.equal(db.dispatches.length, before, "맡긴 일 없음");
+    assert.equal(state(n).status, "blocked");
+    assert.match(state(n).reason, /동시 실행 계획에서 시작할 수 있는 스텝이 없습니다/);
+    assert.ok(saidOn(n, /🩺 순찰 보충 \(L1\)/));
+  });
+});
+
+test("경로 점검(12-13) G17: 최종 PR 자동 반영이 거절되면(405 'not mergeable') 중단(final)", async () => {
+  closeOthers();
+  const issue = db.newIssue(plan(1));
+  const n = issue.number;
+  await go(issue);
+  db.refs[C.stepBranch(n, 1)] = H("f17");
+  await publish(n, "implement", 1);
+  ciPass(H("f17"));
+  await codexSays(state(n).pr, H("f17"), "completed", false);
+  assert.equal(state(n).status, "finalizing");
+  const final = db.issues[state(n).finalPr];
+  db.unmergeable = new Set([final.number]);
+  try {
+    ciPass(final.head.sha);
+    await ciDone(final.number);
+  } finally { db.unmergeable = null; }
+  assert.equal(final.merged_at, undefined);
+  assert.equal(state(n).status, "blocked");
+  assert.equal(state(n).blockKind, "final");
+  assert.match(state(n).reason, /^최종 PR 자동 반영 실패 \(405\): /);
+  assert.notEqual(db.issues[n].state, "closed");
+});
+
+test("경로 점검(12-13) H7: run Issue가 닫히면(최종 단계 아님) 취소하고 진행 중 라벨을 뗌", async () => {
+  closeOthers();
+  const issue = db.newIssue(plan(1));
+  const n = issue.number;
+  await go(issue);
+  db.refs[C.stepBranch(n, 1)] = H("a7");
+  await publish(n, "implement", 1);
+  const pr = state(n).pr;
+  issue.state = "closed";
+  await fire("issues", { action: "closed", sender: { login: "o" }, issue });
+  assert.equal(state(n).status, "cancelled");
+  assert.equal(state(n).reason, "Issue가 닫힘");
+  assert.equal(db.issues[pr].state, "closed", "열린 스텝 PR을 닫음");
+  assert.ok(!labels(n).includes("orch:run"));
+  assert.match(db.comments[n].at(-1).body, /🚫 취소: Issue가 닫힘$/);
+});
+
+test("2.100.5 취소 경합(시험장 #474): 취소가 읽은 상태보다 늦게 열린 최종 PR도 닫음", async () => {
+  closeOthers();
+  const issue = db.newIssue(plan(1));
+  const n = issue.number;
+  await go(issue);
+  db.refs[C.stepBranch(n, 1)] = H("c1");
+  await publish(n, "implement", 1);
+  const stale = db.issues[n].body;   // 취소 줄이 읽은 상태(스텝 검수 중)
+  const pr = state(n).pr;
+  ciPass(H("c1"));
+  await codexSays(pr, H("c1"), "completed", false);
+  const finalPr = state(n).finalPr;
+  assert.ok(finalPr, "검수 통과로 최종 PR이 열림");
+  db.issues[n].body = stale;          // 취소가 최종 PR이 열리기 전 상태를 들고 처리됨
+  await fire("issues", { action: "labeled", label: { name: "orch:cancel" }, sender: { login: "o" }, issue });
+  assert.equal(state(n).status, "cancelled");
+  assert.equal(db.issues[finalPr].state, "closed", "저장된 상태에 없던 최종 PR도 닫음");
+});
+
+test("2.100.5 취소 경합: 취소 뒤에 도착한 검수 통과는 저장하지 않고 그새 연 PR을 닫음", async () => {
+  closeOthers();
+  const issue = db.newIssue(plan(1));
+  const n = issue.number;
+  await go(issue);
+  db.refs[C.stepBranch(n, 1)] = H("c2");
+  await publish(n, "implement", 1);
+  const pr = state(n).pr;
+  ciPass(H("c2"));
+  // 검수 통과 처리 중(스텝 PR 합친 직후) 다른 줄에서 취소가 저장됨
+  const realMerge = db.issues[pr];
+  const origAssign = Object.getOwnPropertyDescriptor(realMerge, "merged_at");
+  let cancelled = false;
+  Object.defineProperty(realMerge, "merged_at", {
+    configurable: true, enumerable: true,
+    get() { return this._m; },
+    set(v) { this._m = v; if (v && !cancelled) { cancelled = true; db.issues[n].body = C.composeBody(db.issues[n].body, C.parsePlan(db.issues[n].body).plan, { ...state(n), status: "cancelled", reason: "orch:cancel 라벨" }); } },
+  });
+  void origAssign;
+  await assert.rejects(codexSays(pr, H("c2"), "completed", false), { name: "CancelledRace" }, "이 이벤트 처리는 멈춤(명령줄에서는 정상 종료)");
+  assert.equal(state(n).status, "cancelled", "취소를 덮어쓰지 않음");
+  const opened = Object.values(db.issues).filter((i) => i.pull_request && i.head?.ref === C.runBranch(n));
+  assert.ok(opened.every((p) => p.state === "closed"), "그새 연 최종 PR은 닫힘");
+});
+
+test("경로 점검(12-13) A16: 순찰(G7)이 취소된 채 열려 남은 자동 계획을 닫음(사람이 쓴 취소 계획은 그대로)", async () => {
+  await withSwitches({ ORCH_AUTO: "on" }, async () => {
+    closeOthers();
+    const cancelled = C.stateMarker({ v: 1, status: "cancelled", step: 1, reason: "orch:cancel 라벨" });
+    const auto = db.newIssue(`${AUTO_PLAN}\n${plan(1)}\n${cancelled}`, OWNER, { title: "[plan] 취소된 자동 계획", updated_at: new Date().toISOString() });
+    const human = db.newIssue(`${plan(1)}\n${cancelled}`, OWNER, { title: "[plan] 취소된 사람 계획", updated_at: new Date().toISOString() });
+    await fire("schedule", {});
+    assert.equal(auto.state, "closed");
+    assert.equal(auto.state_reason, "not_planned");
+    assert.ok(saidOn(auto.number, /^🧹 순찰\(G7\): 취소된 자동 계획이라 닫습니다/m));
+    assert.equal(human.state, "open", "사람이 쓴 계획은 닫지 않음");
+    assert.ok(!saidOn(human.number, /순찰\(G7\)/));
+    human.state = "closed";
+  });
+});
+
+test("경로 점검(12-13) J2: Claude 한도가 풀리면 순찰(R5)이 보류를 풀고('▶️ 대기 해제') 다시 맡김", async () => {
+  await withSwitches({ ORCH_CODEX_DEV: "off" }, async () => {
+    closeOthers();
+    const issue = db.newIssue(plan(1));
+    const n = issue.number;
+    await go(issue);
+    const until = new Date(Date.now() + 3600 * 1000).toISOString();
+    await publish(n, "implement", 1, { WORK_RESULT: "failure", LIMIT_UNTIL: until });
+    assert.equal(state(n).held.until, until);
+    const before = db.dispatches.length;
+    setState(n, { held: { ...state(n).held, until: new Date(Date.now() - 1000).toISOString() } });
+    await fire("schedule", {});
+    assert.equal(db.dispatches.length, before + 1);
+    assert.deepEqual(db.dispatches.at(-1), { issue: String(n), mode: "implement", step: "1" });
+    assert.equal(state(n).held, null);
+    assert.ok(saidOn(n, /▶️ 대기 해제: Claude 사용량 한도 → 작업을 이어갑니다\./));
+  });
+});
+
+// 모델 스위치가 claude-work prepare(main.mjs prepare)의 실제 모델 고르기에 닿는지 — 임시 git 저장소에서 prepare를 돌린다.
+async function prepareModel(planBody, switches) {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "orch-prep-"));
+  const g = (cwd, ...a) => execFileSync("git", ["-c", "user.name=t", "-c", "user.email=t@t", ...a], { cwd, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] });
+  g(dir, "init", "-q", "--bare", "origin.git");
+  g(dir, "clone", "-q", "origin.git", "work");
+  const work = path.join(dir, "work");
+  fs.writeFileSync(path.join(work, "README.md"), "x\n");
+  g(work, "add", ".");
+  g(work, "commit", "-qm", "base");
+  g(work, "push", "-q", "origin", "HEAD:refs/heads/main");
+  let out = null;
+  await withSwitches(switches, async () => {
+    closeOthers();
+    const issue = db.newIssue(planBody);
+    const n = issue.number;
+    await go(issue);
+    assert.equal(state(n).status, "implementing");
+    g(work, "push", "-q", "origin", `HEAD:refs/heads/${C.runBranch(n)}`);
+    const file = path.join(dir, "out");
+    const cwd = process.cwd();
+    const saved = { ...process.env };
+    Object.assign(process.env, { ISSUE: String(n), MODE: "implement", STEP: "1", ORCH_RUN_CATCHUP: "off", GITHUB_OUTPUT: file, RUNNER_TEMP: dir, ORCH_READ_RETRIES: "1", IMPL: "" });
+    process.chdir(work);
+    try { await commands.prepare(); } finally {
+      process.chdir(cwd);
+      for (const k of Object.keys(process.env)) if (!(k in saved)) delete process.env[k];
+      Object.assign(process.env, saved);
+    }
+    out = fs.readFileSync(file, "utf8");
+    issue.state = "closed";
+  });
+  const val = (k) => new RegExp(`^${k}<<(\\w+)\\n([\\s\\S]*?)\\n\\1$`, "m").exec(out)?.[2];
+  return { model: val("model"), args: val("model_args"), skip: val("skip"), branch: val("branch") };
+}
+
+test("경로 점검(12-13) 모델 스위치: Opus OFF면 Opus 스텝을 prepare가 Sonnet으로 돌림('Opus OFF라 Sonnet')", async () => {
+  const body = `계획\n\n\`\`\`json\n${JSON.stringify({ goal: "g", steps: [{ id: 1, title: "s1", task: "do", done_when: ["npm test 통과"], model: "opus" }] })}\n\`\`\``;
+  const r = await prepareModel(body, { ORCH_OPUS: "off" });
+  assert.equal(r.skip, "false");
+  assert.match(r.branch, /^orch\/run-\d+-step-1$/);
+  assert.equal(r.model, "sonnet (스텝 지정 → Opus OFF라 Sonnet)");
+  assert.equal(r.args, "--model sonnet");
+});
+
+test("경로 점검(12-13) 모델 스위치: Sonnet OFF면 일반 스텝을 prepare가 Opus로 돌림('Sonnet OFF라 Opus')", async () => {
+  const r = await prepareModel(plan(1), { ORCH_SONNET: "off" });
+  assert.equal(r.skip, "false");
+  assert.equal(r.model, "opus (자동(일반 작업) → Sonnet OFF라 Opus)");
+  assert.equal(r.args, "--model opus");
+});

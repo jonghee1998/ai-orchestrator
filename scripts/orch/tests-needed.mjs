@@ -1,0 +1,139 @@
+#!/usr/bin/env node
+// 전체(무거운) 테스트가 필요한지 판단 (엔진 2.101.0). 결정적, AI 호출 없음.
+//   node tests-needed.mjs [base-ref]   → GITHUB_OUTPUT full=true|false, 이유는 표준 출력·실행 요약
+// 기준은 '데이터를 건드렸나'(사람 결정 2026-12-18 "매매 로직이라기보단 데이터를 건들때를 기준으로 나눠야지").
+// 퀀트는 무엇을 바꾸든 스텝마다 파이썬 테스트 1,844개(4~7.5분)를 다 돌렸다. 화면만 바꾼 스텝엔 그 테스트가 볼 것이 없다.
+//
+// 가볍게(full=false)는 바뀐 파일이 **모두** 저장소 docs/impact-map.json `lightTestPaths`(화면만인 경로)에 들어가고,
+// 그중 하나도 '데이터 경로'가 아닐 때뿐이다. 데이터 경로 = 엔진 기본(DATA_GLOBS) + 저장소 `dataPaths`.
+// 목록에 없는 새 경로·데이터 경로·설정 파일(ALWAYS)이 하나라도 바뀌면, PR이 아니면, 비교에 실패하면, 목록이 없으면 언제나 전체.
+// 그래서 빠뜨려도 느려질 뿐 데이터 변경이 가벼운 검사만 받고 지나가지 않는다.
+// 가벼운 검사도 타입 검사·화면용 테스트·빌드·화면 테스트는 그대로 돈다(프로젝트 ci.yml이 무거운 단계에만 조건을 붙임).
+// 데이터 테스트(tests/ 아래 .py)가 글자로 읽는 파일(예: 퀀트 test_checks.py가 docs/PM_HANDOFF.md 문구를 확인)이 바뀌면,
+// 전체 대신 그 테스트 파일만 돌린다: GITHUB_OUTPUT tests="tests/a.py tests/b.py". .sql 테스트가 읽는 파일이면 전체.
+import fs from "node:fs";
+import path from "node:path";
+import { execFileSync } from "node:child_process";
+import { pathToFileURL } from "node:url";
+import { globRe } from "./doc-sync.mjs";
+
+/** 바뀌면 언제나 전체: 검사 설정·의존성 목록. */
+export const ALWAYS = [".github/workflows/ci.yml", "docs/impact-map.json", "package.json", "package-lock.json", "requirements.txt", "pyproject.toml"];
+/** 엔진이 언제나 데이터로 보는 경로(저장소 dataPaths와 합쳐짐). 저장소 목록이 실수로 이것을 덮어도 전체가 돈다. */
+export const DATA_GLOBS = ["**/*.sql", "**/*.py", "db/**", "**/migrations/**", "**/api/**", "requirements*.txt", "**/fixtures/**", "data/**"];
+
+const match = (f, globs) => globs.find((g) => globRe(g).test(f)) ?? null;
+
+/**
+ * @param {{ changed: string[]|null, lightPaths: string[]|null, dataPaths?: string[]|null, event?: string }} a
+ * @returns {{ full: boolean, why: string }}
+ */
+export function decide({ changed, lightPaths, dataPaths = [], event, refs = null }) {
+  if (event && event !== "pull_request") return { full: true, why: `PR이 아님(${event})` };
+  if (!Array.isArray(lightPaths) || lightPaths.length === 0) return { full: true, why: "lightTestPaths 없음(이 저장소는 나누지 않음)" };
+  if (!Array.isArray(changed)) return { full: true, why: "바뀐 파일을 알 수 없음" };
+  if (changed.length === 0) return { full: true, why: "바뀐 파일 없음(비교 확인 불가로 봄)" };
+  const always = changed.find((f) => ALWAYS.includes(f));
+  if (always) return { full: true, why: `${always} 변경` };
+  const data = [...DATA_GLOBS, ...(Array.isArray(dataPaths) ? dataPaths : [])];
+  for (const f of changed) {
+    const g = match(f, data);
+    if (g) return { full: true, why: `데이터를 건드림: ${f} (${g})` };
+  }
+  const other = changed.find((f) => !match(f, lightPaths));
+  if (other) return { full: true, why: `화면만인 경로가 아님: ${other}` };
+  // 화면만인 파일이라도 데이터 테스트가 그 글자를 확인하면 그 테스트 파일은 돌린다.
+  const tests = new Set();
+  for (const f of changed) for (const t of refs?.get(f) ?? []) {
+    if (!/\.py$/.test(t) || !SAFE.test(t)) return { full: true, why: `${f}를 ${t}가 읽음(일부만 돌릴 수 없는 테스트)` };
+    tests.add(t);
+  }
+  if (tests.size) return { full: false, tests: [...tests].sort(), why: `바뀐 파일 ${changed.length}개 모두 화면만 — 그 파일을 읽는 데이터 테스트 ${tests.size}개만 돌림` };
+  return { full: false, tests: [], why: `바뀐 파일 ${changed.length}개 모두 화면만(lightTestPaths) — 데이터 테스트 건너뜀` };
+}
+
+const SAFE = /^[\w./-]+$/;
+/** 데이터 테스트 파일: tests/ 또는 test/ 아래 .py·.sql. */
+export const isHeavyTest = (f) => /(^|\/)tests?\//.test(f) && /\.(py|sql)$/.test(f);
+const LIT = /['"`]([A-Za-z0-9_@.\-/[\]]+\/[A-Za-z0-9_@.\-[\]]+\.[A-Za-z0-9]+)['"`]/g;
+const JOIN = /(?:["'][\w.\-]+["']\s*[/,]\s*)+["'][\w.\-]+\.[A-Za-z0-9]+["']/g;
+// 슬래시 없는 파일 이름 글자("README.md"). 루트 파일이거나 폴더 변수에 이어 붙인 이름(DOCS / "HANDOFF.md")이라
+// 같은 이름의 추적 파일 모두에 잇는다(더 많이 돌리는 쪽으로 틀림). 2026-12-18 Codex P2.
+const BARE = /['"`]([A-Za-z0-9_@.\-[\]]+\.[A-Za-z0-9]+)['"`]/g;
+
+/**
+ * 데이터 테스트가 글자로 읽는 저장소 파일 → 그 테스트 파일들. 'docs/a.md' 같은 글자, 파이썬 경로 잇기
+ * (ROOT / "lib" / "streak.ts", os.path.join("docs", "a.md")), 슬래시 없는 파일 이름("README.md" → 그 이름의
+ * 모든 추적 파일)을 본다. 계산해서 만드는 이름(f-string)은 못 본다.
+ * @param {string[]} files 저장소 추적 파일, @param {(f:string)=>string} readFile
+ * @returns {Map<string, string[]>}
+ */
+export function heavyRefs(files, readFile) {
+  const set = new Set(files), out = new Map(), byName = new Map();
+  for (const f of files) {
+    const b = path.posix.basename(f);
+    if (!byName.has(b)) byName.set(b, []);
+    byName.get(b).push(f);
+  }
+  for (const t of files.filter(isHeavyTest)) {
+    let text = "";
+    try { text = readFile(t); } catch { continue; }
+    const found = [...text.matchAll(LIT)].map((m) => m[1]);
+    for (const m of text.matchAll(JOIN)) found.push(m[0].match(/["'][^"']+["']/g).map((q) => q.slice(1, -1)).join("/"));
+    for (const m of text.matchAll(BARE)) if (!m[1].includes("/")) found.push(...(byName.get(m[1]) ?? []));
+    for (const r of found) {
+      const f = path.posix.normalize(r.replace(/^\.\//, ""));
+      if (f === t || !set.has(f)) continue;
+      if (!out.has(f)) out.set(f, []);
+      if (!out.get(f).includes(t)) out.get(f).push(t);
+    }
+  }
+  return out;
+}
+
+/**
+ * lightTestPaths 자체가 데이터 경로를 덮는지(설정 실수). 덮어도 decide가 전체를 돌리지만, 설정을 고치라고 알린다.
+ * 예: "lib/**"를 넣으면 DB 조회문이 든 lib/streak.ts도 덮는다(퀀트 2026-12-18).
+ * @param {string[]} files 저장소 추적 파일
+ * @returns {{file:string, glob:string, data:string}[]}
+ */
+export function lightCoversData(files, lightPaths, dataPaths = []) {
+  const data = [...DATA_GLOBS, ...(dataPaths ?? [])];
+  const out = [];
+  for (const f of files ?? []) {
+    const glob = match(f, lightPaths ?? []);
+    const d = glob && match(f, data);
+    if (d) out.push({ file: f, glob, data: d });
+  }
+  return out;
+}
+
+function trackedFiles() {
+  try { return execFileSync("git", ["ls-files"], { encoding: "utf8", maxBuffer: 64 << 20 }).split("\n").filter(Boolean); } catch { return []; }
+}
+
+// --no-renames: 이름 바꾸기를 '지움 + 새로 만듦' 두 경로로 본다. 기본(이름 바꾸기 감지)이면 새 경로만 나와
+// data/x.json → public/x.json 이동이 '화면만'으로 보였다(PR #654 Codex 지적). 엔진의 모든 '바뀐 파일' 비교가 같은 규칙(core.test).
+function changedFiles(base) {
+  try {
+    return execFileSync("git", ["diff", "--name-only", "--no-renames", `${base}...HEAD`], { encoding: "utf8" }).split("\n").filter(Boolean);
+  } catch {
+    return null;
+  }
+}
+
+if (import.meta.url === pathToFileURL(process.argv[1] ?? "").href) {
+  const base = process.argv[2] || "origin/main";
+  let map = {};
+  try { map = JSON.parse(fs.readFileSync(path.resolve("docs/impact-map.json"), "utf8")); } catch { /* 없음 → 언제나 전체 */ }
+  const lightPaths = map.lightTestPaths ?? null;
+  const changed = changedFiles(base);
+  // 지운 파일도 넣는다: 테스트가 읽던 문서를 지운 PR은 그 테스트를 돌려야 한다(지금 HEAD 목록엔 없음 — PR #654 Codex 지적).
+  const refs = Array.isArray(lightPaths) && lightPaths.length
+    ? heavyRefs([...new Set([...trackedFiles(), ...(changed ?? [])])], (f) => fs.readFileSync(f, "utf8")) : null;
+  const r = decide({ changed, lightPaths, dataPaths: map.dataPaths ?? [], event: process.env.GITHUB_EVENT_NAME, refs });
+  const line = `전체 테스트 ${r.full ? "실행" : "건너뜀(가벼운 검사만)"}: ${r.why}${r.tests?.length ? ` (${r.tests.join(", ")})` : ""}`;
+  console.log(line);
+  if (process.env.GITHUB_OUTPUT) fs.appendFileSync(process.env.GITHUB_OUTPUT, `full=${r.full}\ntests=${(r.tests ?? []).join(" ")}\n`);
+  if (process.env.GITHUB_STEP_SUMMARY) fs.appendFileSync(process.env.GITHUB_STEP_SUMMARY, `${line}\n`);
+}

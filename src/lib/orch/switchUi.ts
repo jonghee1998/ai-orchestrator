@@ -7,7 +7,22 @@ export type SwitchTone = "ok" | "warn";
 export interface SwitchMessage { tone: SwitchTone; text: string }
 
 /** 짧은 키 이름: 차이 줄·실패 메시지에 쓴다. */
-export const SWITCH_LABEL: Record<SwitchKey, string> = { sonnet: "Sonnet", opus: "Opus", fable: "Fable", codex: "Codex", paused: "일시정지", auto: "자동 모드", codexDev: "Codex 개발", window: "작업 시간대" };
+/** 스위치 이름: 카드 행 제목·차이 줄·실패 메시지가 모두 이것을 쓴다(2.104.0 이름 정리). */
+export const SWITCH_LABEL: Record<SwitchKey, string> = { sonnet: "Claude Sonnet", opus: "Claude Opus", fable: "Claude Fable", codex: "Codex 검수", codexDev: "Codex 대체 개발", paused: "전체 일시정지", auto: "자동 모드" };
+
+/**
+ * 스위치마다 이름 아래 작은 한 줄(사용자가 정한 문구 12-18). 엔진의 실제 대체 순서와 같아야 한다:
+ * models.resolveModel(Sonnet↔Opus, Fable→Opus), core.reviewRoute(Codex→Opus), core.pickImpl(Codex 대체 개발), gateReason(일시정지).
+ */
+export const SWITCH_HINT: Record<SwitchKey, string> = {
+  sonnet: "켜짐: 구현 담당 / 꺼짐: Opus가 대신 구현",
+  opus: "켜짐: 어려운 구현 담당 / 꺼짐: Sonnet이 대신 구현",
+  fable: "켜짐: 분석·설계 담당 / 꺼짐: Opus가 대신 분석",
+  codex: "켜짐: Codex가 검수 / 꺼짐: Opus가 대신 검수",
+  codexDev: "켜짐: Claude 한도 차면 Codex가 구현 / 꺼짐: Claude 한도 차면 멈춤",
+  paused: "운영 중: 평소대로 / 멈춤: 새 일 전부 멈춤",
+  auto: "켜짐: 시작·반영 자동 / 꺼짐: 직접 눌러야 시작·반영",
+};
 
 export const WRITE_UNCONFIGURED_TEXT = "서버에 쓰기 토큰(ORCH_GITHUB_TOKEN)이 없어 읽기만 가능합니다.";
 
@@ -46,7 +61,7 @@ export function switchResultMessage(res: SwitchAllResponse): SwitchMessage {
   return { tone: "ok", text: `${results.length}개 프로젝트에 적용` };
 }
 
-/** 카드 위 경고 한 줄: '일부 프로젝트 값이 다름: Codex(orch-second) · 작업 시간대(a, b)'. 다름이 없으면 null. */
+/** 카드 위 경고 한 줄: '일부 프로젝트 값이 다름: Codex(orch-second) · Opus(a, b)'. 다름이 없으면 null. */
 export function differsText(differs: MergedSwitches["differs"]): string | null {
   if (!differs.length) return null;
   return `일부 프로젝트 값이 다름: ${differs.map((d) => `${SWITCH_LABEL[d.key]}(${d.repos.map(short).join(", ")})`).join(" · ")}`;
@@ -55,16 +70,15 @@ export function differsText(differs: MergedSwitches["differs"]): string | null {
 /** '모두 맞추기' 키 하나의 결과. rejected = switchChange 거부 또는 요청 실패 사유(그 키는 쓰지 않았거나 결과를 모름). */
 export interface AlignKeyResult { key: SwitchKey; rejected?: string; results: SwitchAllRepoResult[] }
 
-export type SwitchPoster = (key: SwitchKey, value: boolean | string) => Promise<SwitchAllResponse>;
+export type SwitchPoster = (key: SwitchKey, value: boolean) => Promise<SwitchAllResponse>;
 
 /**
  * 다른 키만 기준 값(value)으로 차례로 scope all 저장. 한 키가 거부·실패해도 그 키만 실패로 남기고 다음 키를 계속한다.
- * 순서는 differs 순서(FLAG_KEYS → window).
+ * 순서는 FLAG_KEYS 순서.
  */
 export async function alignSwitches(value: Switches, differs: MergedSwitches["differs"], post: SwitchPoster): Promise<AlignKeyResult[]> {
   const out: AlignKeyResult[] = [];
-  const order: SwitchKey[] = [...FLAG_KEYS, "window"];
-  const keys = order.filter((k) => differs.some((d) => d.key === k));
+  const keys = FLAG_KEYS.filter((k) => differs.some((d) => d.key === k));
   for (const key of keys) {
     const v = value[key];
     const check = switchChange(key, v);

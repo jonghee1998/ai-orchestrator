@@ -67,3 +67,13 @@ test("오래된 스냅샷 + running 상태에서 버튼 갱신", () => {
   const b = usageRefreshingNote([{ usageRefresh: "running" }])!;
   for (const s of [a, b]) no(s, "1~2분", "반영됩니다", "새로고침하면 반영");
 });
+
+// 2.104.0 재발 방지: 실시간 값이 보이는데 '값이 1시간 넘게 지났어요'가 떴다(12-18 화면).
+test("2.104.0 usageRefreshingNote: Claude·Codex 둘 다 실시간이면 숨김, 하나만 실시간이면 나머지 이름으로", () => {
+  for (const r of [[{ usageRefresh: "requested" }], [{ usageRefresh: "running" }]]) {
+    assert.equal(usageRefreshingNote(r, { claudeLive: true, codexLive: true }), null);
+    assert.match(usageRefreshingNote(r, { claudeLive: true, codexLive: false })!, /^Codex 값이/);
+    assert.match(usageRefreshingNote(r, { claudeLive: false, codexLive: true })!, /^Claude 값이/);
+    assert.match(usageRefreshingNote(r)!, /^값이/);
+  }
+});

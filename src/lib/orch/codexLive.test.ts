@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { CODEX_CLIENT_ID, CODEX_VAR, accountIdFrom, codexLive, needsRefresh, parseWham, pollDeviceLogin, readCodexLive, resetCodexCacheForTest, seal, startDeviceLogin, unseal, type CodexAuth } from "./codexLive";
-import { withCodexLive, type UsageView } from "./model";
+import { parseUsage, withCodexLive, type UsageView } from "./model";
 
 const ENV = { ORCH_GITHUB_TOKEN: "fake-gh-token", CONTROL_ADMIN_TOKEN: "fake-admin-secret-for-test" };
 const NOW = Date.parse("2026-12-05T03:00:00Z");
@@ -198,7 +198,7 @@ test("rotated login that failed to save is kept and saved on the next read", asy
 
 const snap: UsageView = {
   updatedAt: "2026-12-05T02:17:00Z", claude: null, claudeCheckedAt: null, claudeError: null,
-  codex: { fiveHour: { pct: 5, resetsAt: null }, weekly: { pct: 9, resetsAt: null }, checkedAt: "2026-12-05T00:00:00Z", error: "조회 실패", needsLogin: true, limited: false, lastReviewAt: null },
+  codex: { fiveHour: { pct: 5, resetsAt: null }, weekly: { pct: 9, resetsAt: null }, checkedAt: "2026-12-05T00:00:00Z", error: "조회 실패", needsLogin: true, limited: false, limitedUntil: null, limitWhy: null, lastReviewAt: null },
 };
 test("withCodexLive: newer live replaces Codex numbers, keeps the engine login warning; failure keeps snapshot", () => {
   const live = { ok: true as const, fiveHour: { pct: 100, resetsAt: null }, weekly: { pct: 40, resetsAt: null }, allowed: true, checkedAt: "2026-12-05T03:00:00.000Z" };
@@ -210,6 +210,49 @@ test("withCodexLive: newer live replaces Codex numbers, keeps the engine login w
   assert.equal(a.usage?.codex.limited, true);
   assert.deepEqual(withCodexLive(snap, { ok: false, error: "x", needsLogin: true }), { usage: snap, codexLive: false });
   assert.equal(withCodexLive({ ...snap, codex: { ...snap.codex, checkedAt: "2026-12-05T04:00:00Z" } }, live).codexLive, false);
+});
+
+// 2.98.1 재발 방지: 한도가 풀렸는데 상황판에 "한도 소진 · Opus 대체 검수"가 남던 문제(12-13, Codex 7%/52%).
+test("2.98.1 withCodexLive/parseUsage: 풀리는 시각이 지난 '걸림'은 버린다, 아직이면 유지, 실시간이 다 썼다고 하면 걸림", () => {
+  const now = Date.parse("2026-12-13T00:45:30Z");
+  const live = { ok: true as const, fiveHour: { pct: 7, resetsAt: null }, weekly: { pct: 52, resetsAt: null }, allowed: true, checkedAt: "2026-12-13T00:45:17.000Z" };
+  const stale = { ...snap, codex: { ...snap.codex, needsLogin: false, limited: true, limitedUntil: "2026-12-12T19:09:05Z", limitWhy: "limit" as const } };
+  assert.equal(withCodexLive(stale, live, now).usage?.codex.limited, false, "한도 풀린 뒤 실시간 7%/52% → 정상");
+  const still = { ...stale, codex: { ...stale.codex, limitedUntil: "2026-12-13T03:00:00Z" } };
+  assert.equal(withCodexLive(still, live, now).usage?.codex.limited, true, "메모가 아직이면 걸림(엔진도 Opus로 감)");
+  const full = { ...live, weekly: { pct: 100, resetsAt: null } };
+  assert.deepEqual([withCodexLive(stale, full, now).usage?.codex.limited, withCodexLive(stale, full, now).usage?.codex.limitWhy], [true, "limit"]);
+  const oldFull = { ...live, weekly: { pct: 100, resetsAt: "2026-12-12T20:00:00Z" } };
+  assert.equal(withCodexLive(stale, oldFull, now).usage?.codex.limited, false, "리셋이 이미 지난 100%는 엔진처럼 버림");
+  const body = (codex: object) => `<!-- orch-usage:v1 ${JSON.stringify({ v: 1, updatedAt: "2026-12-13T00:00:00Z", codex })} -->`;
+  assert.equal(parseUsage(body({ limited: true, limitedUntil: "2026-12-12T19:09:05Z" }), now)?.codex.limited, false, "묵은 스냅샷도 시각 지나면 정상");
+  assert.equal(parseUsage(body({ limited: true, limitedUntil: "2026-12-13T03:00:00Z", limitWhy: "login" }), now)?.codex.limitWhy, "login");
+  assert.equal(parseUsage(body({ limited: true }), now)?.codex.limited, true, "예전 스냅샷(시각 없음)은 적힌 그대로");
+});
+
+test("2.98.1 withCodexLive: 풀리는 시각을 다시 계산 — 지난 스냅샷 시각 버림, 더 늦은 실시간 창, 시각 모르면 null (#629 검수 지적)", () => {
+  const now = Date.parse("2026-12-13T02:00:00Z");
+  const live = { ok: true as const, fiveHour: { pct: 7, resetsAt: "2026-12-13T05:00:00Z" }, weekly: { pct: 100, resetsAt: "2026-12-18T00:00:00Z" }, allowed: false, checkedAt: "2026-12-13T01:59:00.000Z" };
+  const lim = (until: string | null) => ({ ...snap, codex: { ...snap.codex, needsLogin: false, limited: true, limitedUntil: until, limitWhy: "limit" as const } });
+  const at = (u: ReturnType<typeof withCodexLive>) => u.usage?.codex.limitedUntil ?? null;
+  assert.equal(at(withCodexLive(lim("2026-12-13T01:00:00Z"), live, now)), "2026-12-18T00:00:00.000Z", "지난 01:00 대신 주간 리셋");
+  assert.equal(at(withCodexLive(lim("2026-12-13T03:00:00Z"), live, now)), "2026-12-18T00:00:00.000Z", "더 늦게 풀리는 실시간 창");
+  assert.equal(at(withCodexLive(lim("2026-12-19T00:00:00Z"), live, now)), "2026-12-19T00:00:00.000Z", "스냅샷이 더 늦으면 스냅샷");
+  assert.equal(at(withCodexLive(lim("2026-12-13T01:00:00Z"), { ...live, weekly: { pct: 100, resetsAt: null }, allowed: true }, now)), null, "다 썼는데 시각 모름");
+  assert.equal(at(withCodexLive(lim("2026-12-13T01:00:00Z"), { ...live, weekly: { pct: 40, resetsAt: null }, allowed: true }, now)), null, "정상이면 null");
+});
+
+test("2.98.1 withCodexLive/parseUsage: 다 쓴 창 하나라도 리셋 시각을 모르면 풀리는 시각도 모름 — 이른 창 시각으로 '정상'이 되지 않음 (#629 검수 지적)", () => {
+  const now = Date.parse("2026-12-13T02:00:00Z");
+  const live = { ok: true as const, fiveHour: { pct: 100, resetsAt: "2026-12-13T03:00:00Z" }, weekly: { pct: 100, resetsAt: null }, allowed: false, checkedAt: "2026-12-13T01:59:00.000Z" };
+  const r = withCodexLive(null, live, now);
+  assert.equal(r.usage?.codex.limited, true);
+  assert.equal(r.usage?.codex.limitedUntil, null, "03:00이 아니라 모름");
+  // 스냅샷이 시각 모름(null)으로 걸림이면, 실시간 창 시각이 있어도 모름 유지
+  const unknownSnap = { ...snap, codex: { ...snap.codex, needsLogin: false, limited: true, limitedUntil: null, limitWhy: "limit" as const } };
+  const r2 = withCodexLive(unknownSnap, { ...live, weekly: { pct: 40, resetsAt: "2026-12-18T00:00:00Z" } }, now);
+  assert.equal(r2.usage?.codex.limited, true);
+  assert.equal(r2.usage?.codex.limitedUntil, null);
 });
 
 // ---------------------------------------------------------------- login 뒤 이전 결과 재사용 금지 · force 는 새로 읽음

@@ -31,24 +31,9 @@ export function normalizeLimits(result) {
   };
 }
 
-/**
- * When a used-up Codex limit lifts (2.18.1), from normalizeLimits() output: the latest resetsAt among the windows at
- * 100 % (or every window when the account says ordinary usage is not allowed). Null when nothing is used up, or the
- * time is missing, past or more than 8 days ahead.
- */
-export function exhaustedUntil(limits, nowMs = Date.now()) {
-  if (!limits || typeof limits !== "object") return null;
-  const wins = [limits.fiveHour, limits.weekly, ...(limits.byLimit ?? []).flatMap((b) => [b?.primary, b?.secondary])].filter(Boolean);
-  const reset = (w) => Date.parse(w?.resetsAt ?? "");
-  const future = (ws) => ws.map(reset).filter((t) => Number.isFinite(t) && t > nowMs);
-  // Every used-up window must reset before Codex works again → the latest. Not allowed but no window at 100 %
-  // (which one is unknown) → the earliest reset, so Codex is tried again soon rather than skipped for a week.
-  const full = future(wins.filter((w) => typeof w.pct === "number" && w.pct >= 100));
-  const ts = full.length ? [Math.max(...full)] : limits.allowed === false ? [Math.min(...future(wins), Infinity)].filter(Number.isFinite) : [];
-  if (!ts.length) return null;
-  const t = ts[0];
-  return t - nowMs <= 8 * 24 * 3600 * 1000 ? new Date(t).toISOString() : null;
-}
+// 2.98.1: exhaustedUntil는 core.mjs로 옮김(엔진 검수 길과 상황판 표시가 같은 판단을 쓰도록). 여기선 그대로 내보낸다.
+export { exhaustedUntil } from "./core.mjs";
+import { exhaustedUntil } from "./core.mjs";
 
 export function readLimits({ bin = "codex", timeoutMs = 45000 } = {}) {
   return new Promise((resolve, reject) => {

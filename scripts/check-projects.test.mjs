@@ -4,7 +4,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { checkProject, diffDirs, SEC_HEADERS } from "./check-projects.mjs";
+import { checkProject, diffDirs, SEC_HEADERS, targetProblems } from "./check-projects.mjs";
 import { projectCaller } from "./engine-callers.mjs";
 
 const HUB = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
@@ -234,6 +234,46 @@ test("U2: 화면 테스트가 읽는 파일이 screensSkipPaths에 걸리면 FAI
   assert.match(r["U2 화면 건너뛰기"].text, /1개/);
 });
 
+test("U4 데이터 테스트 나누기 (2.101.0): 화면만 목록이 데이터 파일을 덮거나, 데이터 테스트가 읽는 화면 경로 파일을 ci.yml이 안 돌리면 FAIL", () => {
+  const d = makeProject();
+  fs.mkdirSync(path.join(d, "tests"), { recursive: true });
+  fs.mkdirSync(path.join(d, "lib"), { recursive: true });
+  fs.mkdirSync(path.join(d, "quant"), { recursive: true });
+  fs.writeFileSync(path.join(d, "lib/streak.ts"), "export const Q = 'select 1';");
+  fs.writeFileSync(path.join(d, "quant/a.py"), "x = 1");
+  fs.writeFileSync(path.join(d, "docs/HANDOFF.md"), "x");
+  fs.writeFileSync(path.join(d, "tests/test_doc.py"), 'h = (ROOT / "docs" / "HANDOFF.md").read_text()');
+  const map = (light, data = []) => fs.writeFileSync(path.join(d, "docs/impact-map.json"), JSON.stringify({ envDoc: "docs/ORCH_MANUAL.md", rules: [], lightTestPaths: light, dataPaths: data }));
+  const ci = path.join(d, ".github/workflows/ci.yml");
+  const ci0 = fs.readFileSync(ci, "utf8");
+  // 목록이 없으면 항목 없음
+  assert.equal(byId(checkProject(PROJ, d, reg))["U4 데이터 테스트 나누기"], undefined);
+  // 데이터 파일(quant/*.py)을 덮는 목록 → FAIL
+  map(["**"]);
+  let r = byId(checkProject(PROJ, d, reg));
+  assert.equal(r["U4 데이터 테스트 나누기"].level, "FAIL");
+  assert.match(r["U4 데이터 테스트 나누기"].text, /quant\/a\.py/);
+  // 저장소 dataPaths(lib/**)도 데이터
+  map(["lib/**", "docs/**"], ["lib/**"]);
+  assert.match(byId(checkProject(PROJ, d, reg))["U4 데이터 테스트 나누기"].text, /lib\/streak\.ts/);
+  // 목록은 맞지만 ci.yml이 판단을 안 씀 → WARN
+  map(["docs/**", "components/**"]);
+  r = byId(checkProject(PROJ, d, reg));
+  assert.equal(r["U4 데이터 테스트 나누기"].level, "WARN");
+  // 판단은 쓰지만 데이터 테스트가 읽는 docs/HANDOFF.md를 돌리지 않음(outputs.tests 없음) → FAIL
+  fs.writeFileSync(ci, ci0 + "\n# node \"$RUNNER_TEMP/orch/tests-needed.mjs\"\n# if: steps.need.outputs.full != 'false'\n");
+  r = byId(checkProject(PROJ, d, reg));
+  assert.equal(r["U4 데이터 테스트 나누기"].level, "FAIL");
+  assert.match(r["U4 데이터 테스트 나누기"].text, /docs\/HANDOFF\.md←tests\/test_doc\.py/);
+  // 2.102.0: 고른 테스트를 돌리면서 전체 설치(light-pytest 안 씀) → WARN
+  fs.writeFileSync(ci, ci0 + "\n# node \"$RUNNER_TEMP/orch/tests-needed.mjs\"\n# if: steps.need.outputs.full != 'false'\n# TESTS: ${{ steps.need.outputs.tests }}\n# run: python3 -m pytest -q $TESTS\n");
+  r = byId(checkProject(PROJ, d, reg));
+  assert.equal(r["U4 데이터 테스트 나누기"].level, "WARN");
+  assert.match(r["U4 데이터 테스트 나누기"].text, /light-pytest\.mjs/);
+  fs.writeFileSync(ci, ci0 + "\n# node \"$RUNNER_TEMP/orch/tests-needed.mjs\"\n# if: steps.need.outputs.full != 'false'\n# TESTS: ${{ steps.need.outputs.tests }}\n# run: node \"$RUNNER_TEMP/orch/light-pytest.mjs\"\n");
+  assert.equal(byId(checkProject(PROJ, d, reg))["U4 데이터 테스트 나누기"].level, "OK");
+});
+
 test("U2: 화면 스크립트가 import하는 코드(와 그 import)도 건너뛰기에 걸리면 FAIL", () => {
   const d = makeProject();
   fs.mkdirSync(path.join(d, "scripts/screens"), { recursive: true });
@@ -322,4 +362,24 @@ test("E3 (2.84.0): CI에 다른 프로젝트가 필수로 쓰는 검사 잡이 �
   assert.match(r["E3 CI"].text, /screens/);
   assert.doesNotMatch(r["E3 CI"].text, /lint/, "a job no project gates on is not flagged");
   assert.equal(byId(checkProject({ ...PROJ, requiredChecks: ["test", "pii", "screens"] }, d, reg))["E3 CI"].level, "OK", "listed -> OK");
+});
+
+test("2026-12-13 시나리오 SC10: 등록부에 없는 인자는 R0 등록 실패, 경로를 못 받은 등록 저장소는 건너뜀 목록(❌ 줄)으로", () => {
+  const r = { hub: "o/hub", projects: [{ repo: "o/hub" }, { repo: "o/a" }, { repo: "O/B" }] };
+  const p = targetProblems(r, { "o/hub": "/h", "o/a": "/a", "o/new-sim": "/n" });
+  assert.deepEqual(p.unknown, ["o/new-sim"]);
+  assert.deepEqual(p.skipped, ["O/B"]);
+  assert.deepEqual(targetProblems(r, { "o/hub": "/h", "o/a": "/a", "o/b": "/b" }), { unknown: [], skipped: [] });
+});
+
+test("2026-12-13 시나리오 SC10: 실제 실행 — 등록부에 없는 저장소를 주면 ❌ R0 줄이 나오고, 건너뛴 저장소마다 ❌ 줄이 있어 FAIL 수와 ❌ 줄 수가 같음", async () => {
+  const { spawnSync } = await import("node:child_process");
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "cp-unknown-"));
+  const out = spawnSync(process.execPath, [path.join(HUB, "scripts/check-projects.mjs"), `zz-none/not-registered=${tmp}`], { encoding: "utf8", env: { ...process.env, GITHUB_TOKEN: "" } });
+  const text = out.stdout;
+  assert.match(text, /## zz-none\/not-registered\n❌ R0 등록/);
+  const total = Number(/❌ FAIL (\d+)개/.exec(text)?.[1]);
+  const crosses = text.split("\n").filter((l) => l.startsWith("❌ ") && !l.startsWith("❌ FAIL")).length;
+  assert.equal(crosses, total);
+  assert.equal(out.status, 1);
 });
