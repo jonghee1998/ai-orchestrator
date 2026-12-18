@@ -161,8 +161,10 @@ export function writeOrder(messages) {
 }
 
 /** 검사 결과를 SUMMARY에 붙일 글. */
-export function summaryNote(res, rows) {
-  if (!res.needed) return "";
+export function summaryNote(res, rows, { mode } = {}) {
+  // 2.110.0: 수정 회차에 코드 파일을 안 바꿨으면(경우 표·테스트만 고침) 그렇다고 적는다 — 시험장 #613은 이 글이 없어
+  // 검수자가 '지난 ⚠️가 풀렸는지 확인할 수 없음'으로 다시 FAIL했다.
+  if (!res.needed) return mode === "fix" ? "### 경우 표 검사 (엔진 자동, 2.110.0): 이번 수정은 코드 파일을 바꾸지 않음(테스트·표만) — 검사할 코드 없음" : "";
   const head = res.ok ? `### 경우 표 검사 (엔진 자동, 2.107.0): ✅ 경우 ${res.real}개 · 테스트 있음 ${res.covered}/${res.real}${res.existing ? ` (그중 기존 테스트 ${res.existing}개)` : ""}` : `### 경우 표 검사 (엔진 자동, 2.107.0): ⚠️ 모자람 — 검수자는 빠진 경우를 먼저 볼 것`;
   const lines = [head, ...res.problems.map((p) => `- ❌ ${p}`), ...res.warnings.map((w) => `- ⚠️ ${w}`)];
   const real = (rows ?? []).filter((r) => !r.na);

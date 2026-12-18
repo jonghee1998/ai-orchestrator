@@ -195,3 +195,11 @@ test("2.110.0 CLI: 저장소에 이미 있는 테스트 이름을 적으면 retr
   fs.writeFileSync(path.join(d, "src/a.test.ts"), 'test("x가 없으면 0", () => {});\n');
   assert.match(run(d, base), /retry<<\S+\nfalse\n/);
 });
+test("2.110.0 #613: 수정 회차에 코드를 안 바꿨으면 '코드 파일을 바꾸지 않음'을 적고, 검수는 그걸 FAIL 사유로 치지 않는다", async () => {
+  const r = CC.checkCases({ rows: [], changed: ["test/strings.test.mjs"], addedTests: "", mode: "fix" });
+  assert.equal(r.needed, false);
+  assert.match(CC.summaryNote(r, [], { mode: "fix" }), /코드 파일을 바꾸지 않음/);
+  assert.equal(CC.summaryNote(r, []), "");
+  const C = await import("./core.mjs");
+  assert.ok(C.REVIEW_CASES.includes("코드 파일을 바꾸지 않음"));
+});
