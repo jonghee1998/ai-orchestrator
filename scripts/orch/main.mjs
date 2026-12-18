@@ -24,6 +24,7 @@ import { PLAN_MARK as AUTO_PLAN_MARK } from "./plan-next.mjs";
 import { catchUpRunBranch } from "./run-catchup.mjs";
 import { previousReviews, planHash, autoNext, roundCap, MAX_ROUNDS } from "./plan-review.mjs";
 import { readTestSwitches, fakeLimitTranscript } from "./test-switches.mjs";
+import { applyWeeklyLock } from "./weekly-lock.mjs";
 
 const env = process.env;
 const REPO = env.GITHUB_REPOSITORY;
@@ -369,7 +370,7 @@ async function holdWork(run, mode, reason) {
   const prev = run.state?.held;
   if (prev?.mode === mode && prev?.reason === reason) return;
   await save(run, { held: { mode, reason, since: now() } },
-    `⏸️ 대기 (Step ${run.state?.step ?? "-"}): ${reason}. 스위치가 다시 켜지면 자동으로 이어갑니다.`);
+    `⏸️ 대기 (Step ${run.state?.step ?? "-"}): ${reason}. ${C.isWeeklyLock(reason) ? "잠금이 풀리면" : "스위치가 다시 켜지면"} 자동으로 이어갑니다.`);
 }
 
 /** Claude hit the subscription usage limit: wait until it resets, then resume automatically (no block). */
@@ -2314,7 +2315,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
     console.error(`usage: main.mjs ${Object.keys(commands).join("|")}`);
     process.exit(2);
   }
-  commands[cmd]().catch(async (e) => {
+  applyWeeklyLock(process.env).then(() => commands[cmd]()).catch(async (e) => {   // 2.103.0: 주간 사용량 잠금을 먼저 읽음
     if (e?.name === "CancelledRace") return log(e.message);   // 2.100.5: 그새 취소된 run — 정상 종료
     console.error(e);
     process.exit(1);

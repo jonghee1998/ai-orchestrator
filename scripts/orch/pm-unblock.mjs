@@ -12,6 +12,7 @@ import { fileURLToPath } from "node:url";
 import * as C from "./core.mjs";
 import { client } from "./github.mjs";
 import { replacePlan } from "./plan-revise.mjs";
+import { applyWeeklyLock } from "./weekly-lock.mjs";
 
 export const RESUME_MARK = "<!-- orch:pm-resume -->";
 export const HUMAN_MARK = "<!-- orch:pm -->";
@@ -160,5 +161,5 @@ async function publish() {
 if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
   const cmd = { prepare, publish }[process.argv[2]];
   if (!cmd) { console.error("usage: pm-unblock.mjs prepare|publish"); process.exit(2); }
-  cmd().catch((e) => { console.error(e); process.exit(1); });
+  applyWeeklyLock(process.env).then(cmd).catch((e) => { console.error(e); process.exit(1); });   // 2.103.0: 주간 사용량 잠금
 }

@@ -8,6 +8,7 @@ import crypto from "node:crypto";
 import { fileURLToPath } from "node:url";
 import * as C from "./core.mjs";
 import { client } from "./github.mjs";
+import { applyWeeklyLock } from "./weekly-lock.mjs";
 
 const MARK_RE = /<!-- orch-idea:v1 (\{[^<>\n]*\}) -->/;
 const ACTIONS_BOT_ID = 41898282;
@@ -39,6 +40,7 @@ export function decide({ issue, comments, env, hasCodexKey, force = false }) {
   // Same text already reviewed: only re-run when Codex was missing then and is available now (or forced).
   if (prev?.hash === hash && !force && !(prev.codexPending && codex)) return { skip: true, reason: "이미 의견을 냄 (본문 변경 없음)" };
   if (sw.paused) return { skip: true, reason: "전체 일시정지 중" };
+  if (sw.lock) return { skip: true, reason: sw.lock };   // 2.103.0 주간 사용량 잠금
   if (!sw.opus && !sw.sonnet) return { skip: true, reason: "Claude 모델이 모두 OFF" };
   return { skip: false, hash, codex, title: ideaTitle(issue.title), mine: String(issue.body ?? "").slice(0, 6000) };
 }
@@ -181,5 +183,5 @@ async function publish() {
 if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
   const cmd = { prepare, "claude-prompt": async () => claudePromptCmd(), publish }[process.argv[2]];
   if (!cmd) { console.error("usage: idea-review.mjs prepare|claude-prompt|publish"); process.exit(2); }
-  cmd().catch((e) => { console.error(e); process.exit(1); });
+  applyWeeklyLock(process.env).then(cmd).catch((e) => { console.error(e); process.exit(1); });   // 2.103.0: 주간 사용량 잠금
 }

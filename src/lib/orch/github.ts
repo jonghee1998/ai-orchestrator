@@ -11,6 +11,7 @@
 import type { PatchNote } from "@/lib/patchnotes";
 import { ARCH_MAX_BYTES, USAGE_RETRY_MS, appFromEnv, parseAppLink, type RoadmapApp, type DeployMode, parseArchitecture, type Architecture, deployEveryFromVars, isSelfRepo, parseRoadmap, parseRun, parseUsage, parseRetro, type RetroView, sortRuns, switchesFromVars, usageStale, type Idea, type OrchRun, type PendingPlan, type RepoView, type Roadmap, type UsageRefresh, type UsageView, parsePatchNotes, parseAiJobs, type AiJob } from "./model";
 import { isPlanCandidate, parsePendingPlan, type PlanComment, type PlanIssue } from "./plans";
+import { HUB_REPO, SANDBOX_REPO, WEEKLY_CAP_LABEL, WEEKLY_MEMO_LABEL, parseWeekMemo, weekMemo, type WeekReading } from "./weeklyLock";
 import { IDEA_PREFIX, MAX_MINE, isIdeaCandidate, parseIdea, type IdeaComment, type IdeaIssue } from "./ideas";
 
 type Env = Readonly<Record<string, string | undefined>>;
@@ -465,3 +466,46 @@ export async function createIdea(repo: string, title: unknown, body: unknown, en
 }
 
 export { describe as describeGitHubError };
+
+// ---------------------------------------------------------------- Claude weekly lock (엔진 2.103.0, weeklyLock.ts)
+
+/** 잠금 %(허브 라벨)와 저장소별 사용량 메모(허브·시험장·등록된 저장소). 못 읽은 곳은 건너뜀. */
+export async function readWeeklyLock(repos: readonly string[], env: Env, f: Fetch = fetch): Promise<{ capRaw: string; readings: WeekReading[] }> {
+  const token = readToken(env);
+  if (!token) return { capRaw: "", readings: [] };
+  const all = [...new Set([HUB_REPO, SANDBOX_REPO, ...repos])];
+  const label = async (repo: string, name: string) => {
+    try { return ((await call(f, token, "GET", `/repos/${repo}/labels/${encodeURIComponent(name)}`)) as { description?: string } | null)?.description ?? ""; }
+    catch { return ""; }
+  };
+  const [capRaw, ...memos] = await Promise.all([label(HUB_REPO, WEEKLY_CAP_LABEL), ...all.map((r) => label(r, WEEKLY_MEMO_LABEL))]);
+  return { capRaw: capRaw.trim(), readings: memos.map(parseWeekMemo).filter((r): r is WeekReading => !!r) };
+}
+
+async function putLabel(f: Fetch, token: string, repo: string, name: string, description: string): Promise<void> {
+  try {
+    await call(f, token, "PATCH", `/repos/${repo}/labels/${encodeURIComponent(name)}`, { description });
+  } catch (e) {
+    if (!(e instanceof GitHubError && e.status === 404)) throw e;
+    await call(f, token, "POST", `/repos/${repo}/labels`, { name, color: "ededed", description });
+  }
+}
+
+/** 잠금 %를 허브에 저장(value = capValue 결과)하고 모든 저장소 엔진을 깨운다 — 잠금이 풀렸으면 대기 중인 작업이 이어지게. */
+export async function writeWeeklyCap(value: string, repos: readonly string[], env: Env, f: Fetch = fetch): Promise<{ woke: string[] }> {
+  const token = writeToken(env);
+  if (!token) throw new GitHubError(503, "ORCH_GITHUB_TOKEN not configured");
+  await putLabel(f, token, HUB_REPO, WEEKLY_CAP_LABEL, value);
+  const woke: string[] = [];
+  await Promise.all(repos.map(async (r) => {
+    try { await call(f, token, "POST", `/repos/${r}/actions/workflows/orchestrator.yml/dispatches`, { ref: "main" }); woke.push(r); } catch { /* 다음 순찰이 이어감 */ }
+  }));
+  return { woke };
+}
+
+/** 상황판 실시간 확인 값을 허브 메모에 남긴다(엔진이 같은 값으로 판정하게). 쓰기 토큰 없으면 안 씀. */
+export async function writeWeekMemo(r: WeekReading, env: Env, f: Fetch = fetch): Promise<boolean> {
+  const token = writeToken(env);
+  if (!token) return false;
+  try { await putLabel(f, token, HUB_REPO, WEEKLY_MEMO_LABEL, weekMemo(r)); return true; } catch { return false; }
+}
