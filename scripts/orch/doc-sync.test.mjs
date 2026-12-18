@@ -169,3 +169,16 @@ test("영향 규칙 2.90.1: must에 구조 그림이 있으면 다른 문서만 
   // 구조 그림이 must에 없는 규칙은 그대로 하나만 바뀌면 통과
   assert.deepEqual(impactViolations(["scripts/orch/core.mjs", "docs/ORCH_MANUAL.md"], RULES), []);
 });
+
+test("envViolations(엔진 2.102.0): envDoc가 없는 impact-map이면 죽지 않고 건너뜀 + CLI도 끝까지 돎", async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "envskip-"));
+  assert.deepEqual(envViolations(root, { codeDirs: [] }), { missing: [], unused: [], skipped: true });
+  const { execFileSync } = await import("node:child_process");
+  const g = (...a) => execFileSync("git", a, { cwd: root, stdio: "pipe" });
+  g("init", "-q", "-b", "main"); g("config", "user.email", "t@t"); g("config", "user.name", "t");
+  fs.mkdirSync(path.join(root, "docs"));
+  fs.writeFileSync(path.join(root, "docs/impact-map.json"), JSON.stringify({ rules: [] }));
+  g("add", "-A"); g("commit", "-q", "-m", "a");
+  const out = execFileSync(process.execPath, [new URL("./doc-sync.mjs", import.meta.url).pathname, "HEAD"], { cwd: root, encoding: "utf8" });
+  assert.match(out, /envDoc 없음 — 이 확인은 건너뜀/);
+});
