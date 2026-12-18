@@ -795,7 +795,7 @@ function WeeklyLockControl({ lock, canEdit, onSaved }: { lock: WeeklyLockView; c
       <div className="flex items-center justify-between gap-3">
         <label htmlFor={id} className="shrink-0 whitespace-nowrap text-sm font-medium" data-testid="weekly-lock-label">주간 잠금</label>
         {canEdit ? (
-          <select id={id} className={`${FIELD.replace("w-full ", "")} min-h-11 min-w-24 shrink-0`} value={lock.cap} disabled={busy} onChange={(e) => save(Number(e.target.value))} data-testid="weekly-lock-cap">
+          <select id={id} className={`${FIELD.replace("w-full ", "")} h-12 min-w-28 shrink-0`} value={lock.cap} disabled={busy} onChange={(e) => save(Number(e.target.value))} data-testid="weekly-lock-cap">
             {WEEKLY_CAP_STEPS.map((v) => <option key={v} value={v}>{v}%</option>)}
           </select>
         ) : <span className="text-sm font-semibold tabular-nums" data-testid="weekly-lock-cap-text">{lock.cap}%</span>}
