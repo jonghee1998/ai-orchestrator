@@ -28,7 +28,7 @@ const match = (f, globs) => globs.find((g) => globRe(g).test(f)) ?? null;
  * @param {{ changed: string[]|null, lightPaths: string[]|null, dataPaths?: string[]|null, event?: string }} a
  * @returns {{ full: boolean, why: string }}
  */
-export function decide({ changed, lightPaths, dataPaths = [], event, refs = null }) {
+export function decide({ changed, lightPaths, dataPaths = [], event, refs = null, mode = "allow", deps = null }) {
   if (event && event !== "pull_request") return { full: true, why: `PR이 아님(${event})` };
   if (!Array.isArray(lightPaths) || lightPaths.length === 0) return { full: true, why: "lightTestPaths 없음(이 저장소는 나누지 않음)" };
   if (!Array.isArray(changed)) return { full: true, why: "바뀐 파일을 알 수 없음" };
@@ -41,7 +41,14 @@ export function decide({ changed, lightPaths, dataPaths = [], event, refs = null
     if (g) return { full: true, why: `데이터를 건드림: ${f} (${g})` };
   }
   const other = changed.find((f) => !match(f, lightPaths));
-  if (other) return { full: true, why: `화면만인 경로가 아님: ${other}` };
+  // 2.127.0 '데이터만 기준' 모드(impact-map lightMode: "data-only", 사람 결정 2026-12-19 "ㅇㅇ좋네" — 결정 1):
+  // 화면만이 아닌 코드도, 데이터 경로가 아니고 데이터 테스트가 불러 쓰지 않으면 데이터 테스트를 건너뛴다.
+  // 데이터 테스트가 불러 쓰는 파일 목록(deps)을 못 만들었으면(별칭 import 등) 예전처럼 전체.
+  if (other && mode === "data-only") {
+    if (!(deps instanceof Map) || deps.unknown) return { full: true, why: `데이터 테스트가 불러 쓰는 파일을 다 알 수 없음${deps?.unknown ? `(${deps.unknown})` : ""} — 전체` };
+    const used = changed.find((f) => deps.has(f));
+    if (used) return { full: true, why: `데이터 테스트가 불러 씀: ${used} (${deps.get(used)[0]})` };
+  } else if (other) return { full: true, why: `화면만인 경로가 아님: ${other}` };
   // 화면만인 파일이라도 데이터 테스트가 그 글자를 확인하면 그 테스트 파일은 돌린다.
   const tests = new Set();
   for (const f of changed) for (const t of refs?.get(f) ?? []) {
@@ -49,7 +56,46 @@ export function decide({ changed, lightPaths, dataPaths = [], event, refs = null
     tests.add(t);
   }
   if (tests.size) return { full: false, tests: [...tests].sort(), why: `바뀐 파일 ${changed.length}개 모두 화면만 — 그 파일을 읽는 데이터 테스트 ${tests.size}개만 돌림` };
+  if (other) return { full: false, tests: [], why: `바뀐 파일 ${changed.length}개 모두 데이터와 무관(데이터 경로 아님·데이터 테스트가 안 불러 씀) — 데이터 테스트 건너뜀` };
   return { full: false, tests: [], why: `바뀐 파일 ${changed.length}개 모두 화면만(lightTestPaths) — 데이터 테스트 건너뜀` };
+}
+
+const JS = /\.(?:mjs|cjs|js|jsx|ts|tsx|mts|cts)$/;
+const IMPORT = /(?:\bimport\s*(?:[\w${}\s,*]+\s*from\s*)?|\bexport\s+[\w${}\s,*]+\s+from\s*|\brequire\s*\(\s*|\bimport\s*\(\s*)["'`]([^"'`]+)["'`]/g;
+/**
+ * 2.127.0: 데이터 테스트(JS·TS)가 불러 쓰는 저장소 파일 → 그 테스트들. 상대 경로 import를 끝까지 따라간다.
+ * 별칭(@/·~/·#)이나 못 찾는 상대 경로가 있으면 Map.unknown에 이유를 적는다(decide가 전체로 봄).
+ * 파이썬 데이터 테스트는 .py만 불러 쓸 수 있고 .py는 언제나 데이터라 따로 따라가지 않는다.
+ * @param {string[]} files 저장소 추적 파일, @param {(f:string)=>string} readFile, @param {string[]} heavyGlobs 저장소 heavyTestPaths
+ */
+export function heavyDeps(files, readFile, heavyGlobs = []) {
+  const set = new Set(files), out = new Map();
+  const heavy = files.filter((f) => JS.test(f) && (isHeavyTest(f) || match(f, heavyGlobs ?? [])));
+  const resolve = (from, spec) => {
+    const base = path.posix.normalize(path.posix.join(path.posix.dirname(from), spec));
+    for (const c of [base, ...[".mjs", ".js", ".ts", ".tsx", ".cjs", ".jsx", ".mts", ".json"].map((e) => base + e), ...["index.mjs", "index.js", "index.ts", "index.tsx"].map((i) => `${base}/${i}`)]) if (set.has(c)) return c;
+    return null;
+  };
+  for (const t of heavy) {
+    const seen = new Set([t]), todo = [t];
+    while (todo.length) {
+      const f = todo.pop();
+      if (!JS.test(f)) continue;
+      let text = "";
+      try { text = readFile(f); } catch { out.unknown = `${f}를 못 읽음`; continue; }
+      for (const m of text.matchAll(IMPORT)) {
+        const spec = m[1];
+        if (/^(?:@\/|~\/|#|\/)/.test(spec)) { out.unknown = `${f}의 별칭 import ${spec}`; continue; }
+        if (!spec.startsWith(".")) continue; // 패키지·node: 내장
+        const r = resolve(f, spec);
+        if (!r) { out.unknown = `${f}의 ${spec}를 못 찾음`; continue; }
+        if (!out.has(r)) out.set(r, []);
+        if (!out.get(r).includes(t)) out.get(r).push(t);
+        if (!seen.has(r)) { seen.add(r); todo.push(r); }
+      }
+    }
+  }
+  return out;
 }
 
 const SAFE = /^[\w./-]+$/;
@@ -131,7 +177,10 @@ if (import.meta.url === pathToFileURL(process.argv[1] ?? "").href) {
   // 지운 파일도 넣는다: 테스트가 읽던 문서를 지운 PR은 그 테스트를 돌려야 한다(지금 HEAD 목록엔 없음 — PR #654 Codex 지적).
   const refs = Array.isArray(lightPaths) && lightPaths.length
     ? heavyRefs([...new Set([...trackedFiles(), ...(changed ?? [])])], (f) => fs.readFileSync(f, "utf8")) : null;
-  const r = decide({ changed, lightPaths, dataPaths: map.dataPaths ?? [], event: process.env.GITHUB_EVENT_NAME, refs });
+  const mode = map.lightMode === "data-only" ? "data-only" : "allow";
+  const deps = mode === "data-only" && Array.isArray(lightPaths) && lightPaths.length
+    ? heavyDeps(trackedFiles(), (f) => fs.readFileSync(f, "utf8"), map.heavyTestPaths ?? []) : null;
+  const r = decide({ changed, lightPaths, dataPaths: map.dataPaths ?? [], event: process.env.GITHUB_EVENT_NAME, refs, mode, deps });
   const line = `전체 테스트 ${r.full ? "실행" : "건너뜀(가벼운 검사만)"}: ${r.why}${r.tests?.length ? ` (${r.tests.join(", ")})` : ""}`;
   console.log(line);
   if (process.env.GITHUB_OUTPUT) fs.appendFileSync(process.env.GITHUB_OUTPUT, `full=${r.full}\ntests=${(r.tests ?? []).join(" ")}\n`);

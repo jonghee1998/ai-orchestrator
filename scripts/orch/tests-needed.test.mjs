@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { decide, ALWAYS, DATA_GLOBS, lightCoversData, heavyRefs, isHeavyTest } from "./tests-needed.mjs";
+import { decide, ALWAYS, DATA_GLOBS, lightCoversData, heavyRefs, isHeavyTest, heavyDeps } from "./tests-needed.mjs";
 
 // 퀀트(2026-12-18)와 같은 모양의 설정
 const light = ["app/**/*.tsx", "app/**/*.css", "components/**", "public/**", "docs/**", "*.md", "tests/*.test.mjs", "scripts/screens/**"];
@@ -142,4 +142,46 @@ test("2.101.0: 엔진의 '바뀐 파일' 비교(git diff --name-only 범위)는 
     }
   }
   assert.deepEqual(bad, []);
+});
+
+// 2.127.0: '데이터만 기준' 모드(lightMode: "data-only", 사람 결정 2026-12-19 결정 1) — 화면만이 아닌 코드도
+// 데이터 경로가 아니고 데이터 테스트가 불러 쓰지 않으면 데이터 테스트를 건너뛴다. 모르면 전체.
+const SBX = {
+  "test-data/prices.test.mjs": 'import { test } from "node:test";\nimport { average } from "../src/data/prices.mjs";',
+  "src/data/prices.mjs": 'import { sum } from "../sum.mjs";\nexport const average = (xs) => sum(xs) / xs.length;',
+  "src/sum.mjs": "export const sum = (xs) => xs.reduce((a, b) => a + b, 0);",
+  "src/text.mjs": "export const trim = (s) => s.trim();",
+  "src/ui/page.mjs": "export const x = 1;",
+};
+const sbxRead = (f) => { if (!(f in SBX)) throw new Error("no"); return SBX[f]; };
+const LIGHT = ["src/ui/**", "docs/**", "*.md"], DATA = ["src/data/**", "test-data/**"];
+test("2.127.0 데이터만 기준: 데이터와 무관한 코드는 건너뛰고, 데이터 테스트가 (끝까지 따라가) 불러 쓰는 파일·데이터 경로·모르는 import는 전체", () => {
+  const deps = heavyDeps(Object.keys(SBX), sbxRead, ["test-data/**"]);
+  assert.deepEqual([...deps.keys()].sort(), ["src/data/prices.mjs", "src/sum.mjs"]);
+  const d = (changed, extra = {}) => decide({ changed, lightPaths: LIGHT, dataPaths: DATA, event: "pull_request", mode: "data-only", deps, ...extra });
+  // [경로] 데이터와 무관한 코드 → 건너뜀
+  assert.equal(d(["src/text.mjs"]).full, false);
+  assert.match(d(["src/text.mjs"]).why, /데이터와 무관/);
+  // [겹침] 화면 파일과 섞여도 건너뜀
+  assert.equal(d(["src/text.mjs", "src/ui/page.mjs"]).full, false);
+  // [되풀이] 데이터 테스트가 두 단계 건너 불러 쓰는 파일(prices → sum) → 전체
+  assert.equal(d(["src/sum.mjs"]).full, true);
+  assert.match(d(["src/sum.mjs"]).why, /불러 씀: src\/sum\.mjs/);
+  // [실패] 데이터 경로 → 전체
+  assert.equal(d(["src/data/prices.mjs"]).full, true);
+  // [없음] 불러 쓰는 목록을 못 만들었으면 전체
+  assert.equal(d(["src/text.mjs"], { deps: null }).full, true);
+  // [빈 값] 모드를 안 켠 저장소는 예전처럼(화면만 아니면 전체)
+  assert.equal(d(["src/text.mjs"], { mode: "allow" }).full, true);
+  // [경계] 별칭 import(@/…)나 못 찾는 상대 경로가 있으면 모름 → 전체
+  const alias = heavyDeps(["test-data/a.test.mjs", "src/text.mjs"], (f) => (f.endsWith("a.test.mjs") ? 'import x from "@/lib/x";' : ""), ["test-data/**"]);
+  assert.ok(alias.unknown);
+  assert.equal(d(["src/text.mjs"], { deps: alias }).full, true);
+  const missing = heavyDeps(["test-data/b.test.mjs"], () => 'import y from "./nope.mjs";', ["test-data/**"]);
+  assert.ok(missing.unknown);
+  // [순서] require·동적 import·export from도 따라감
+  const forms = heavyDeps(["test-data/c.test.mjs", "src/a.mjs", "src/b.mjs", "src/c.mjs"], (f) => ({ "test-data/c.test.mjs": 'const a = require("../src/a.mjs"); await import("../src/b.mjs");', "src/a.mjs": 'export { z } from "./c.mjs";' }[f] ?? ""), ["test-data/**"]);
+  assert.deepEqual([...forms.keys()].sort(), ["src/a.mjs", "src/b.mjs", "src/c.mjs"]);
+  // [잘림] 설정 파일(ALWAYS)은 모드와 상관없이 전체
+  assert.equal(d(["package.json"]).full, true);
 });
