@@ -182,6 +182,11 @@ test("2.127.0 데이터만 기준: 데이터와 무관한 코드는 건너뛰고
   // [순서] require·동적 import·export from도 따라감
   const forms = heavyDeps(["test-data/c.test.mjs", "src/a.mjs", "src/b.mjs", "src/c.mjs"], (f) => ({ "test-data/c.test.mjs": 'const a = require("../src/a.mjs"); await import("../src/b.mjs");', "src/a.mjs": 'export { z } from "./c.mjs";' }[f] ?? ""), ["test-data/**"]);
   assert.deepEqual([...forms.keys()].sort(), ["src/a.mjs", "src/b.mjs", "src/c.mjs"]);
+  // [실패] 데이터 테스트 파일 자체를 고치거나 새로 추가(heavyTestPaths) → 전체(2.127.0 Claude 검수 지적)
+  const dh = (changed) => d(changed, { dataPaths: ["src/data/**"], heavyGlobs: ["test-data/**"] });
+  assert.equal(dh(["test-data/prices.test.mjs"]).full, true);
+  assert.equal(dh(["test-data/new-spread.test.mjs"]).full, true, "새로 추가한 데이터 테스트");
+  assert.equal(dh(["src/text.mjs"]).full, false);
   // [잘림] 설정 파일(ALWAYS)은 모드와 상관없이 전체
   assert.equal(d(["package.json"]).full, true);
 });

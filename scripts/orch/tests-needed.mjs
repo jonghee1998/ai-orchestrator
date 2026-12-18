@@ -28,14 +28,15 @@ const match = (f, globs) => globs.find((g) => globRe(g).test(f)) ?? null;
  * @param {{ changed: string[]|null, lightPaths: string[]|null, dataPaths?: string[]|null, event?: string }} a
  * @returns {{ full: boolean, why: string }}
  */
-export function decide({ changed, lightPaths, dataPaths = [], event, refs = null, mode = "allow", deps = null }) {
+export function decide({ changed, lightPaths, dataPaths = [], event, refs = null, mode = "allow", deps = null, heavyGlobs = [] }) {
   if (event && event !== "pull_request") return { full: true, why: `PR이 아님(${event})` };
   if (!Array.isArray(lightPaths) || lightPaths.length === 0) return { full: true, why: "lightTestPaths 없음(이 저장소는 나누지 않음)" };
   if (!Array.isArray(changed)) return { full: true, why: "바뀐 파일을 알 수 없음" };
   if (changed.length === 0) return { full: true, why: "바뀐 파일 없음(비교 확인 불가로 봄)" };
   const always = changed.find((f) => ALWAYS.includes(f));
   if (always) return { full: true, why: `${always} 변경` };
-  const data = [...DATA_GLOBS, ...(Array.isArray(dataPaths) ? dataPaths : [])];
+  // 2.127.0: 데이터 테스트 파일 자체(heavyTestPaths, 새로 추가한 것 포함)를 바꾸면 그 테스트를 돌려야 하니 데이터로 본다.
+  const data = [...DATA_GLOBS, ...(Array.isArray(dataPaths) ? dataPaths : []), ...(Array.isArray(heavyGlobs) ? heavyGlobs : [])];
   for (const f of changed) {
     const g = match(f, data);
     if (g) return { full: true, why: `데이터를 건드림: ${f} (${g})` };
@@ -180,7 +181,7 @@ if (import.meta.url === pathToFileURL(process.argv[1] ?? "").href) {
   const mode = map.lightMode === "data-only" ? "data-only" : "allow";
   const deps = mode === "data-only" && Array.isArray(lightPaths) && lightPaths.length
     ? heavyDeps(trackedFiles(), (f) => fs.readFileSync(f, "utf8"), map.heavyTestPaths ?? []) : null;
-  const r = decide({ changed, lightPaths, dataPaths: map.dataPaths ?? [], event: process.env.GITHUB_EVENT_NAME, refs, mode, deps });
+  const r = decide({ changed, lightPaths, dataPaths: map.dataPaths ?? [], event: process.env.GITHUB_EVENT_NAME, refs, mode, deps, heavyGlobs: map.heavyTestPaths ?? [] });
   const line = `전체 테스트 ${r.full ? "실행" : "건너뜀(가벼운 검사만)"}: ${r.why}${r.tests?.length ? ` (${r.tests.join(", ")})` : ""}`;
   console.log(line);
   if (process.env.GITHUB_OUTPUT) fs.appendFileSync(process.env.GITHUB_OUTPUT, `full=${r.full}\ntests=${(r.tests ?? []).join(" ")}\n`);

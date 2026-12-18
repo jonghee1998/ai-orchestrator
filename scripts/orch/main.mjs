@@ -1481,7 +1481,7 @@ async function stepCiReuse(run, pr, finalChecks, { waitChecks = false } = {}) {
     // 모르면 가볍게 돌았다고 보고 최종 PR 전체 검사를 기다린다(안전한 쪽).
     const files = (pc?.files ?? []).map((f) => f.filename);
     const light = !map?.lightTestPaths?.length ? { full: true }
-      : map.lightMode === "data-only" && files.length && !testsDecide({ changed: files, lightPaths: [...map.lightTestPaths, "**"], dataPaths: map.dataPaths ?? [], event: "pull_request" }).full
+      : map.lightMode === "data-only" && files.length && !testsDecide({ changed: files, lightPaths: [...map.lightTestPaths, "**"], dataPaths: map.dataPaths ?? [], heavyGlobs: map.heavyTestPaths ?? [], event: "pull_request" }).full
         ? { full: false, why: "데이터만 기준 모드에서 데이터를 안 건드림(가볍게 돌았을 수 있음)" }
         : testsDecide({ changed: files, lightPaths: map.lightTestPaths, dataPaths: map.dataPaths ?? [], event: "pull_request" });
     if (!light.full) return { ok: false, why: `마지막 스텝 PR은 가벼운 검사만 돎(${light.why}) — 최종 PR 전체 검사를 기다림` };
