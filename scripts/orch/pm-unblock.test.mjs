@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import * as C from "./core.mjs";
-import { decideUnblock, applyDecision, unblockPrompt, RESUME_MARK, NARROW_RULE, NARROW_AT, pmNoteCount } from "./pm-unblock.mjs";
+import { decideUnblock, applyDecision, unblockPrompt, RESUME_MARK, NARROW_RULE, NARROW_AT, pmNoteCount, REDESIGN_RULE, countAutoResumes, MAX_AUTO_RESUMES } from "./pm-unblock.mjs";
 
 const plan = { goal: "g", steps: [{ id: 1, title: "t1", task: "k1", done_when: ["d"] }, { id: 2, title: "t2", task: "k2", done_when: ["d"] }] };
 const OWN = { login: "o", id: 7, type: "User" };
@@ -77,4 +77,21 @@ test("2.100.6 decideUnblock: 지워진 통합 브랜치('branch' 중단)는 PM�
   const d = decideUnblock({ issue, comments: [], auto: true, codex: true, opus: true });
   assert.equal(d.skip, true);
   assert.match(d.reason, /통합 브랜치/);
+});
+
+test("2.105.0 재설계 요청: 엔진이 '고치기 2번째도 새 반례'로 멈추면 PM 지시는 반례 하나 더가 아니라 방식을 다시 정하게 한다", () => {
+  const plan = { goal: "g", steps: [{ id: 1, title: "t", task: "k", done_when: ["d"], stop_if: [], paths: [], needs: [] }] };
+  const re = unblockPrompt({ repo: "o/r", plan, state: { step: 1, reason: `${C.REDESIGN_PREFIX}: Codex 검수 FAIL — 새 지적 1개` }, logs: "", review: "" });
+  assert.ok(re.includes(REDESIGN_RULE));
+  assert.match(REDESIGN_RULE, /반례 하나를 더 막으라는 지시를 쓰지 않는다/);
+  assert.match(REDESIGN_RULE, /더 단순한 방식/);
+  assert.match(REDESIGN_RULE, /A→B·B→A/);
+  assert.doesNotMatch(unblockPrompt({ repo: "o/r", plan, state: { step: 1, reason: "검증 4회 연속 실패" }, logs: "", review: "" }), /재설계 요청/);
+});
+
+test("2.105.0 countAutoResumes: 엔진과 PM이 같은 셈(자동 재개 댓글만)", () => {
+  const c = (body) => ({ body });
+  assert.equal(countAutoResumes([c(`${RESUME_MARK}\n### 🤖 Codex PM 자동 재개`), c(`${RESUME_MARK}\n사람 판단`), c("PM 자동 재개"), c(`${RESUME_MARK}\nClaude PM 자동 재개`)]), 2);
+  assert.equal(countAutoResumes(undefined), 0);
+  assert.equal(MAX_AUTO_RESUMES, 3);
 });

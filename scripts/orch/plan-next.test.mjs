@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import * as C from "./core.mjs";
-import { retryAt, failCoolMin, gate, parkedSection, parseNextPlan, humanBody, openTodos, humanSection, parseHumanDone, todoKey, BOT_TODO_RE, readNextState, codexPrompt, claudePrompt, PLAN_MARK, DEFAULT_DAILY_CAP, TITLE_MAX, shortTitle, openPrInfo, openPrSection, OPEN_PR_MAX, MINOR_ONLY_NONE, MINOR_REST_H, MINOR_RULE } from "./plan-next.mjs";
+import { retryAt, failCoolMin, gate, parkedSection, parseNextPlan, humanBody, openTodos, humanSection, parseHumanDone, todoKey, BOT_TODO_RE, readNextState, codexPrompt, claudePrompt, PLAN_MARK, DEFAULT_DAILY_CAP, TITLE_MAX, shortTitle, openPrInfo, openPrSection, OPEN_PR_MAX, MINOR_ONLY_NONE, MINOR_REST_H, MINOR_RULE, CLASS_SWEEP_RULE, FAILURE_FIRST_RULE, FAILURE_LABELS, failureIssueInfo, failureSection } from "./plan-next.mjs";
 
 const NOW = Date.parse("2026-11-25T03:00:00Z");   // 12:00 KST
 const iss = (n, o = {}) => ({ number: n, state: "open", title: "x", labels: [], body: "", created_at: "2026-11-20T00:00:00Z", ...o });
@@ -293,4 +293,45 @@ test("2.98.0 gate: 스위치를 넘기면 일시정지·Claude와 Codex 개발 �
   assert.equal(gate({ ...base, switches: sw(off) }).claude, false, "Claude 모두 꺼짐 → Codex만");
   assert.equal(gate({ ...base, switches: sw({ ...off, ORCH_CODEX_DEV: "off" }) }).skip, true);
   assert.equal(gate(base).skip, false, "스위치 없이 부르면 예전과 같음");
+});
+
+test("2.105.0 claudePrompt: 찾은 버그가 한 종류면 그 종류를 파일 전체에서 한 계획으로 훑고(경우 목록 포함), 같은 영역의 열린 실패 알림을 먼저 본다", () => {
+  const p = claudePrompt({ repo: "o/r", facts: "f" });
+  assert.ok(p.includes(CLASS_SWEEP_RULE));
+  assert.ok(p.includes(FAILURE_FIRST_RULE), "알림 목록이 없어도 규칙은 늘 있다");
+  assert.match(CLASS_SWEEP_RULE, /찾은 1~2곳만 고치는 계획을 쓰지 않는다/);
+  assert.match(CLASS_SWEEP_RULE, /'모름'을 성공/);
+  assert.match(CLASS_SWEEP_RULE, /GitHub API 한도/);
+  assert.match(CLASS_SWEEP_RULE, /관련 파일 전체/);
+  for (const c of C.CASE_TABLE_CASES) assert.ok(CLASS_SWEEP_RULE.includes(c), c);
+  assert.match(FAILURE_FIRST_RULE, /실제 실패부터/);
+  assert.match(FAILURE_FIRST_RULE, /확인 도구만 계속 다듬는 계획은 쓰지 않는다/);
+  assert.ok(p.indexOf(CLASS_SWEEP_RULE) < p.indexOf("## 결과"));
+  // Codex 사전 분석도 실패 알림과 같은 종류를 본다
+  assert.match(codexPrompt({ repo: "o/r" }), /열린 실패 알림 Issue/);
+  assert.match(codexPrompt({ repo: "o/r" }), /같은 종류의 다른 자리/);
+});
+
+test("2.105.0 failureIssueInfo/failureSection: 열린 [deploy]·[health]·[canary] 알림(라벨 또는 제목)만, PR·닫힌 것·다른 Issue는 빼고, 프롬프트에 목록으로", () => {
+  assert.deepEqual(FAILURE_LABELS, ["orch:deploy", "orch:health", "orch:canary"]);
+  const list = failureIssueInfo([
+    iss(667, { title: "[deploy] 상황판 실제 주소가 최신 화면이 아님", labels: lab("orch:deploy"), body: "12분 안에\n확인 안 됨" }),
+    iss(668, { title: "[health] 건강검진", labels: [] }),          // 제목만으로도
+    iss(669, { title: "알림", labels: ["orch:canary"] }),           // 라벨이 글자일 때도
+    iss(670, { title: "[deploy] 옛 알림", state: "closed", labels: lab("orch:deploy") }),
+    iss(671, { title: "[deploy] PR", pull_request: {}, labels: lab("orch:deploy") }),
+    iss(672, { title: "[plan] 배포 확인 다듬기", labels: lab("orch:go") }),
+  ]);
+  assert.deepEqual(list.map((x) => x.number), [667, 668, 669]);
+  assert.equal(list[0].body, "12분 안에 확인 안 됨", "한 줄로");
+  assert.deepEqual(failureIssueInfo(null), []);
+  assert.equal(failureIssueInfo(Array.from({ length: 9 }, (_, i) => iss(i + 1, { title: "[deploy] x" }))).length, 5);
+  const sec = failureSection(list);
+  assert.match(sec, /## 열린 실패 알림/);
+  assert.match(sec, /#667 \[deploy\] 상황판 실제 주소가 최신 화면이 아님/);
+  assert.equal(failureSection([]), "");
+  const p = claudePrompt({ repo: "o/r", facts: "f", failures: list });
+  assert.ok(p.includes(sec));
+  assert.ok(p.indexOf(sec) < p.indexOf("## 고르는 규칙"));
+  assert.doesNotMatch(claudePrompt({ repo: "o/r", facts: "f" }), /## 열린 실패 알림/);
 });

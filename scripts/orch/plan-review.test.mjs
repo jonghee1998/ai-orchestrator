@@ -110,3 +110,17 @@ test("2.100.3 decide: 한 번 시작했던 계획(취소 등)·닫힌 계획은 
   // 본문에 표식 글자만 언급한 새 계획은 그대로 감사한다.
   assert.equal(decide({ issue: issue({ body: body() + "\n<!-- orch-state:v1 --> 마커 설명" }), comments: [], env: {}, hasCodexKey: true }).skip, false);
 });
+
+test("2.105.0 감사: 판정·감시·동시성·API 페이지 코드를 바꾸는 스텝의 done_when에 경우(빈 값·키 없음·잘림·시간 초과·예외·설정 없음·이름 바꿈·순서 A→B/B→A)가 없으면 REVISE", () => {
+  for (const reviewer of ["claude", "codex"]) {
+    const p = reviewPrompt({ plan, round: 1, previous: null, reviewer });
+    assert.ok(p.includes(C.PLAN_CASE_TABLE), reviewer);
+    assert.match(p, /경우 표\(2\.105\.0\)/);
+    for (const c of ["빈 값", "키 없음", "시간 초과", "예외", "설정 없음", "A→B", "B→A", "페이지"]) assert.ok(p.includes(c), c);
+    assert.match(p, /done_when`에 해당하는 경우/);
+    assert.match(p, /없으면 medium 이상으로 지적해 REVISE/);
+    assert.match(p, /'모름'을 성공으로 치는 스텝은 high/);
+    assert.match(p, /high\/medium 지적이 하나라도 있으면 REVISE/);   // medium 이상이면 실제로 REVISE가 되는 통과 기준
+    assert.ok(p.indexOf(C.PLAN_CASE_TABLE) < p.indexOf("## 결과"), "감사 기준 안에 있다");
+  }
+});

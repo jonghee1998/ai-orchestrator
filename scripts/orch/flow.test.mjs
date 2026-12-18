@@ -760,6 +760,85 @@ test("2.93.0 step PR: the Codex app's 'no findings' does not override the direct
   assert.equal(state(n).status, "finalizing");
 });
 
+test("2.105.0 fix loop: in auto mode a 2nd FAIL whose findings are a NEW counterexample (previous ones fixed) goes to PM redesign at once; a repeated finding keeps fixing", async () => {
+  const h = (c) => c.repeat(20);
+  const ACT = { login: "github-actions[bot]", id: 41898282, type: "Bot" };
+  const direct = (pr, head, summary, body) => db.addComment(pr, C.claudeReviewComment({ sha: head, verdict: "FAIL", summary,
+    findings: [{ path: "src/queue.mjs", line: 3, body }], runUrl: "u", reviewer: "codex" }), ACT);
+  const reviewDone = (n, pr) => fire("workflow_run", { workflow: { name: "claude-review" }, workflow_run: { name: `claude-review #${n} pr ${pr}`, display_title: `claude-review #${n} pr ${pr}`, conclusion: "success" } });
+  const FIRST = "대기 쓰기를 연속 취소하면 상태가 옛 값으로 복원된다";
+  await withSwitches({ ORCH_AUTO: "on" }, async () => {
+    // (1) new counterexample on the 2nd FAIL -> blocked with the redesign reason, PM (pm-unblock) called right away
+    closeOthers();
+    const issue = db.newIssue(plan(1, { max_retries: 3 }));
+    const n = issue.number;
+    await fire("issues", { action: "labeled", label: { name: "orch:go" }, sender: { login: "o" }, issue });
+    db.refs[C.stepBranch(n, 1)] = h("c1");
+    await publish(n, "implement", 1);
+    const pr = state(n).pr;
+    ciPass(h("c1"));
+    direct(pr, h("c1"), "첫 검수", FIRST);
+    await reviewDone(n, pr);
+    assert.equal(state(n).status, "fixing", "1st FAIL -> fix as before");
+    assert.equal(state(n).retries, 1);
+    db.issues[pr].head.sha = h("c2");
+    await publish(n, "fix", 1);
+    ciPass(h("c2"));
+    const unblocks = (db.unblocks ?? []).length;
+    direct(pr, h("c2"), "지난 지적 1개 중 고쳐짐 1·안 고쳐짐 0. 새 문제를 찾음", "GET 쓰기가 줄 선 뒤 POST가 끝나면 더 새 엔진 메모를 덮어쓴다(B→A 순서)");
+    await reviewDone(n, pr);
+    assert.equal(state(n).status, "blocked", "2nd FAIL with a new counterexample -> no 3rd blind fix");
+    assert.ok(state(n).reason.startsWith(C.REDESIGN_PREFIX), state(n).reason);
+    assert.equal(state(n).blockKind, "work", "a kind the PM handles (not a human-only kind)");
+    assert.equal((db.unblocks ?? []).length, unblocks + 1, "PM redesign dispatched");
+    assert.deepEqual(db.unblocks.at(-1), { issue: String(n) });
+    assert.equal(db.dispatches.filter((d) => d.issue === String(n) && d.mode === "fix").length, 1, "only the first fix was dispatched");
+
+    // (2) the same finding again on the 2nd FAIL -> normal fix round (not redesign)
+    closeOthers();
+    const issue2 = db.newIssue(plan(1, { max_retries: 3 }));
+    const n2 = issue2.number;
+    await fire("issues", { action: "labeled", label: { name: "orch:go" }, sender: { login: "o" }, issue: issue2 });
+    db.refs[C.stepBranch(n2, 1)] = h("d1");
+    await publish(n2, "implement", 1);
+    const pr2 = state(n2).pr;
+    ciPass(h("d1"));
+    direct(pr2, h("d1"), "첫 검수", FIRST);
+    await reviewDone(n2, pr2);
+    db.issues[pr2].head.sha = h("d2");
+    await publish(n2, "fix", 1);
+    ciPass(h("d2"));
+    direct(pr2, h("d2"), "지난 지적 1개 중 고쳐짐 0·안 고쳐짐 1", FIRST);
+    await reviewDone(n2, pr2);
+    assert.equal(state(n2).status, "fixing", "not fixed yet -> keep fixing");
+    assert.equal(state(n2).retries, 2);
+  });
+  // (3) PM can't take it (auto resumes used up / auto mode off) -> the normal fix round as before, not a stop nobody picks up
+  const NEW = "GET 쓰기가 줄 선 뒤 POST가 끝나면 더 새 엔진 메모를 덮어쓴다(B→A 순서)";
+  for (const [label, switches, resumes] of [["resumes used up", { ORCH_AUTO: "on" }, 3], ["auto off", {}, 0]]) {
+    await withSwitches(switches, async () => {
+      closeOthers();
+      const issue = db.newIssue(plan(1, { max_retries: 3 }));
+      const n = issue.number;
+      await fire("issues", { action: "labeled", label: { name: "orch:go" }, sender: { login: "o" }, issue });
+      for (let i = 0; i < resumes; i++) db.addComment(n, `<!-- orch:pm-resume -->\n### 🤖 Codex PM 자동 재개\n원인`, ACT);
+      db.refs[C.stepBranch(n, 1)] = h("e1");
+      await publish(n, "implement", 1);
+      const pr = state(n).pr;
+      ciPass(h("e1"));
+      direct(pr, h("e1"), "첫 검수", FIRST);
+      await reviewDone(n, pr);
+      db.issues[pr].head.sha = h("e2");
+      await publish(n, "fix", 1);
+      ciPass(h("e2"));
+      direct(pr, h("e2"), "지난 지적 1개 중 고쳐짐 1·안 고쳐짐 0", NEW);
+      await reviewDone(n, pr);
+      assert.equal(state(n).status, "fixing", label);
+      assert.equal(state(n).retries, 2, label);
+    });
+  }
+});
+
 test("2.93.0 step PR: app pass + direct ERROR still passes; app pass + direct silent: asked once more, then the app's pass stands; a late FAIL still wins", async () => {
   const h = (c) => c.repeat(20);
   const ACT = { login: "github-actions[bot]", id: 41898282, type: "Bot" };
@@ -3937,4 +4016,59 @@ test("경로 점검(12-13) 모델 스위치: Sonnet OFF면 일반 스텝을 prep
   assert.equal(r.skip, "false");
   assert.equal(r.model, "opus (자동(일반 작업) → Sonnet OFF라 Opus)");
   assert.equal(r.args, "--model opus");
+});
+
+// 2.105.0: 커밋 단계가 SUMMARY 끝에 스텝 전체의 `git diff --stat`(기준 = run 브랜치와 갈린 곳)을 붙인다 — 검수가 'diff 확인 기록 없음'으로 FAIL하지 않게(허브 #683).
+async function commitRun({ mode, summary, files, runFirst = null }) {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "orch-commit-"));
+  const g = (cwd, ...a) => execFileSync("git", ["-c", "user.name=t", "-c", "user.email=t@t", ...a], { cwd, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] });
+  g(dir, "init", "-q", "--bare", "origin.git");
+  g(dir, "clone", "-q", "origin.git", "work");
+  const work = path.join(dir, "work");
+  fs.writeFileSync(path.join(work, "README.md"), "x\n");
+  g(work, "add", ".");
+  g(work, "commit", "-qm", "base");
+  g(work, "push", "-q", "origin", "HEAD:refs/heads/main", `HEAD:refs/heads/${C.runBranch(77)}`);
+  g(work, "fetch", "-q", "origin");
+  g(work, "checkout", "-q", "-b", C.stepBranch(77, 1));
+  if (runFirst) { for (const [f, t] of Object.entries(runFirst)) fs.writeFileSync(path.join(work, f), t); g(work, "add", "."); g(work, "commit", "-qm", "first round"); }
+  const start = g(work, "rev-parse", "HEAD").trim();
+  for (const [f, t] of Object.entries(files)) fs.writeFileSync(path.join(work, f), t);
+  fs.mkdirSync(path.join(work, ".orch"));
+  fs.writeFileSync(path.join(work, ".orch/SUMMARY.md"), summary);
+  const out = path.join(dir, "out");
+  const cwd = process.cwd();
+  const saved = { ...process.env };
+  Object.assign(process.env, { ISSUE: "77", STEP: "1", MODE: mode, BRANCH: C.stepBranch(77, 1), START_SHA: start, GITHUB_OUTPUT: out, RUNNER_TEMP: dir, GIT_AUTHOR_NAME: "t", GIT_AUTHOR_EMAIL: "t@t", GIT_COMMITTER_NAME: "t", GIT_COMMITTER_EMAIL: "t@t" });
+  delete process.env.BOT_PAT;   // push to the local bare origin
+  process.chdir(work);
+  try { await commands.commit(); } finally {
+    process.chdir(cwd);
+    for (const k of Object.keys(process.env)) if (!(k in saved)) delete process.env[k];
+    Object.assign(process.env, saved);
+  }
+  const text = fs.readFileSync(out, "utf8");
+  const vals = (k) => [...text.matchAll(new RegExp(`^${k}<<(\\w+)\\n([\\s\\S]*?)\\n\\1$`, "gm"))].map((m) => m[2]);
+  const msg = g(work, "log", "-1", "--format=%B");
+  fs.rmSync(dir, { recursive: true, force: true });
+  return { summaries: vals("summary"), changed: vals("changed").at(-1), msg };
+}
+
+test("2.105.0 commit: SUMMARY and the commit message end with the step's git diff --stat (fix round counts from the run branch, not just this round)", async () => {
+  const r = await commitRun({ mode: "implement", summary: "## 변경 요약\n- a 추가", files: { "a.mjs": "export const a = 1;\n" } });
+  assert.equal(r.changed, "true");
+  assert.equal(r.summaries.length, 1, "summary is output once");
+  assert.ok(r.summaries[0].startsWith("## 변경 요약"));
+  assert.ok(r.summaries[0].includes(C.DIFF_STAT_HEAD));
+  assert.match(r.summaries[0], /a\.mjs \| 1 \+/);
+  assert.match(r.summaries[0], /1 file changed/);
+  assert.ok(r.msg.includes(C.DIFF_STAT_HEAD), "the reviewer reads it with git log -1");
+  // fix round: the stat covers the whole step (first round's b.mjs too), based on where the step left the run branch
+  const f = await commitRun({ mode: "fix", summary: "## 변경 요약\n- 고침", runFirst: { "b.mjs": "b\n" }, files: { "c.mjs": "c\n" } });
+  assert.match(f.summaries[0], /b\.mjs/);
+  assert.match(f.summaries[0], /c\.mjs/);
+  assert.match(f.summaries[0], /2 files changed/);
+  // no SUMMARY written -> nothing invented
+  const none = await commitRun({ mode: "implement", summary: "", files: { "d.mjs": "d\n" } });
+  assert.ok(!none.summaries[0].includes(C.DIFF_STAT_HEAD));
 });
