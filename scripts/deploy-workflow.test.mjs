@@ -3,7 +3,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync, mkdtempSync, writeFileSync, mkdirSync, copyFileSync } from "node:fs";
-import { buildFromHtml, screenFiles, screenCommits, driftMinutes, driftAge, SCREEN_PATH_RE, COMPARE_FILES_CAP } from "./deploy-verify.mjs";
+import { changedPaths, parseNameOnlyZ, buildFromHtml, screenFiles, screenCommits, driftMinutes, driftAge, SCREEN_PATH_RE, COMPARE_FILES_CAP, COMMIT_FILE_PAGES_CAP, COMMIT_FILES_API_CAP, DRIFT_BUDGET_MS, REQUEST_TIMEOUT_MS, nextLink, isGithubApiUrl, ghPage, collectCommitFiles } from "./deploy-verify.mjs";
 import { execFileSync } from "node:child_process";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -18,12 +18,27 @@ function countScript() {
   return yml.slice(run + "run: |".length, end).split("\n").map((l) => l.replace(/^ {10}/, "")).join("\n");
 }
 
-function runCount({ tag, commitsAfterTag = 0, every = "10", force = "false", files = [] }) {
+function runCount({ tag, commitsAfterTag = 0, every = "10", force = "false", files = [], base = [], moves = [], after = [] }) {
   const dir = mkdtempSync(join(tmpdir(), "deploy-"));
-  const git = (...a) => execFileSync("git", a, { cwd: dir, stdio: "pipe" });
+  const git = (...a) => execFileSync("git", a, { cwd: dir, stdio: "pipe", maxBuffer: 256 * 1024 * 1024 });
+  const ident = ["-c", "user.email=t@t", "-c", "user.name=t"];
   git("init", "-q");
-  git("-c", "user.email=t@t", "-c", "user.name=t", "commit", "-q", "--allow-empty", "-m", "0");
+  git(...ident, "commit", "-q", "--allow-empty", "-m", "0");
+  if (base.length) {
+    for (const f of base) { mkdirSync(join(dir, f, ".."), { recursive: true }); writeFileSync(join(dir, f), "same content"); }
+    git("add", "-A");
+    git(...ident, "commit", "-q", "-m", "base");
+  }
   if (tag) git("tag", "prod-deployed");
+  if (moves.length) {
+    for (const [from, to] of moves) { mkdirSync(join(dir, to, ".."), { recursive: true }); git("mv", from, to); }
+    git(...ident, "commit", "-q", "-m", "move");
+  }
+  if (after.length) {
+    for (const f of after) { mkdirSync(join(dir, f, ".."), { recursive: true }); writeFileSync(join(dir, f), "x"); }
+    git("add", "-A");
+    git(...ident, "commit", "-q", "-m", "after");
+  }
   for (let i = 0; i < commitsAfterTag; i++) git("-c", "user.email=t@t", "-c", "user.name=t", "commit", "-q", "--allow-empty", "-m", String(i + 1));
   for (const f of files) {
     mkdirSync(join(dir, f, ".."), { recursive: true });
@@ -72,6 +87,56 @@ test("엔진·문서만 바뀌면 10개마다 배포 그대로", () => {
   const r = runCount({ tag: true, files: ["scripts/orch/core.mjs", "docs/PM_HANDOFF.md", ".github/workflows/ci.yml"] });
   assert.doesNotMatch(r.out, /go=true/);
   assert.match(r.sum, /화면 변경: false/);
+});
+
+test("화면 파일을 문서 폴더로 옮겨도 바로 배포", () => {
+  const r = runCount({ tag: true, base: ["public/a.png"], moves: [["public/a.png", "docs/a.png"]] });
+  assert.match(r.out, /go=true/);
+  assert.match(r.sum, /화면 변경: true/);
+});
+
+test("문서 파일을 화면 폴더로 옮기면 바로 배포", () => {
+  const r = runCount({ tag: true, base: ["docs/a.png"], moves: [["docs/a.png", "public/a.png"]] });
+  assert.match(r.out, /go=true/);
+  assert.match(r.sum, /화면 변경: true/);
+});
+
+test("문서끼리 옮기면 10개마다 그대로", () => {
+  const r = runCount({ tag: true, base: ["docs/a.md"], moves: [["docs/a.md", "docs/b.md"]] });
+  assert.doesNotMatch(r.out, /go=true/);
+  assert.match(r.sum, /화면 변경: false/);
+});
+
+test("한글 이름 화면 파일을 문서 폴더로 옮겨도 바로 배포", () => {
+  const r = runCount({ tag: true, base: ["public/그림.png"], moves: [["public/그림.png", "docs/그림.png"]] });
+  assert.match(r.out, /go=true/);
+  assert.match(r.sum, /화면 변경: true/);
+});
+
+test("한글 이름 문서끼리 옮기면 10개마다 그대로", () => {
+  const r = runCount({ tag: true, base: ["docs/그림.md"], moves: [["docs/그림.md", "docs/그림2.md"]] });
+  assert.doesNotMatch(r.out, /go=true/);
+  assert.match(r.sum, /화면 변경: false/);
+});
+
+test("경로 출력이 1MiB를 넘어도 화면 변경을 놓치지 않음", () => {
+  const dirName = "d".repeat(100);
+  const docs = Array.from({ length: 6000 }, (_, i) => `docs/${dirName}/${String(i).padStart(6, "0")}${"f".repeat(94)}.md`);
+  const r = runCount({ tag: true, after: [...docs, "src/z.ts"] });
+  assert.match(r.out, /go=true/);
+  assert.match(r.sum, /화면 변경: true/);
+});
+
+test("changedPaths·parseNameOnlyZ", () => {
+  const rename = { filename: "docs/a.png", previous_filename: "public/a.png", status: "renamed" };
+  assert.deepEqual(changedPaths([rename, { filename: "src/x.ts" }]), ["docs/a.png", "public/a.png", "src/x.ts"]);
+  assert.deepEqual(changedPaths(undefined), []);
+  assert.deepEqual(changedPaths(null), []);
+  assert.deepEqual(screenFiles(changedPaths([rename])), ["public/a.png"]);
+  assert.deepEqual(parseNameOnlyZ("public/그림.png\0docs/그림.png\0"), ["public/그림.png", "docs/그림.png"]);
+  assert.deepEqual(parseNameOnlyZ(""), []);
+  assert.deepEqual(parseNameOnlyZ(null), []);
+  assert.deepEqual(parseNameOnlyZ(undefined), []);
 });
 
 test("화면 파일 목록", () => {
@@ -182,5 +247,146 @@ test("drift는 파일 목록이 잘렸을 때 커밋별 파일을 보고 driftAg
   assert.match(src, /filesCapped = cmpFiles\.length >= COMPARE_FILES_CAP/);
   assert.match(src, /if \(changed\.length \|\| filesCapped\)/);
   assert.match(src, /driftAge\(\{[^}]*filesCapped/);
+});
+
+// 2.104.8: 커밋 하나가 파일 300개를 넘으면 'Get a commit' API가 첫 페이지만 줘서 뒤쪽 화면 파일을 놓쳤다.
+test("nextLink: Link 헤더에서 rel=\"next\" 주소만 뽑는다", () => {
+  assert.equal(nextLink('<https://api.github.com/x?page=2>; rel="next", <https://api.github.com/x?page=5>; rel="last"'), "https://api.github.com/x?page=2");
+  assert.equal(nextLink('<https://api.github.com/x?page=1>; rel="first", <https://api.github.com/x?page=5>; rel="last"'), null);
+  assert.equal(nextLink(null), null);
+  assert.equal(nextLink(""), null);
+});
+
+test("isGithubApiUrl: https://api.github.com 주소(사용자정보 없음)만 허용", () => {
+  assert.equal(isGithubApiUrl("https://api.github.com/repos/o/r/commits/x?page=2"), true);
+  for (const u of ["http://api.github.com/x", "https://evil.example/x", "https://api.github.com.evil.example/x", "https://api.github.com@evil.example/x", "https://user@api.github.com/x", "https://user:pw@api.github.com/x", "not a url"]) {
+    assert.equal(isGithubApiUrl(u), false, u);
+  }
+});
+
+test("ghPage: 허용 안 된 주소는 요청 전에 거부하고, 정상 주소는 타임아웃·리다이렉트 금지로 한 번 부른다", async () => {
+  let calls = 0;
+  const seen = [];
+  const fetchImpl = async (url, init) => {
+    calls++;
+    seen.push({ url, init });
+    return { ok: true, status: 200, headers: { get: (h) => (h.toLowerCase() === "link" ? '<https://api.github.com/x?page=3>; rel="next"' : null) }, json: async () => ({ files: [] }) };
+  };
+  for (const u of ["https://evil.example/x", "http://api.github.com/x", "https://user@api.github.com/x", "https://user:pw@api.github.com/x"]) {
+    await assert.rejects(ghPage(u, { fetchImpl, token: "test-token" }), undefined, u);
+  }
+  assert.equal(calls, 0);
+  const r = await ghPage("https://api.github.com/x?page=2", { fetchImpl, token: "test-token" });
+  assert.equal(calls, 1);
+  assert.equal(seen[0].url, "https://api.github.com/x?page=2");
+  assert.equal(seen[0].init.headers.authorization, "Bearer test-token");
+  assert.ok(seen[0].init.signal, "signal이 있어야 함");
+  assert.equal(seen[0].init.redirect, "error");
+  assert.equal(r.next, "https://api.github.com/x?page=3");
+  assert.deepEqual(r.json, { files: [] });
+  // 경로는 api.github.com 뒤에 붙인다
+  await ghPage("/repos/o/r/commits/abc", { fetchImpl, token: "test-token" });
+  assert.equal(seen[1].url, "https://api.github.com/repos/o/r/commits/abc");
+  // 실패 응답은 던진다
+  const bad = async () => ({ ok: false, status: 404, headers: { get: () => null }, json: async () => ({}) });
+  await assert.rejects(ghPage("/x", { fetchImpl: bad, token: "test-token" }), /GitHub 404 \/x/);
+});
+
+const docsItems = (n, prefix = "docs/d") => Array.from({ length: n }, (_, i) => ({ filename: `${prefix}${i}.md` }));
+
+test("collectCommitFiles: 다음 페이지까지 따라가 화면 파일을 찾는다", async () => {
+  const pages = [{ files: docsItems(300), next: "https://api.github.com/x?page=2" }, { files: [{ filename: "src/a.tsx" }], next: null }];
+  const asked = [];
+  const r = await collectCommitFiles(async (u) => { asked.push(u); return pages[asked.length - 1]; });
+  assert.deepEqual(asked, [null, "https://api.github.com/x?page=2"]);
+  assert.equal(r.complete, true);
+  assert.ok(r.files.includes("src/a.tsx"));
+  assert.equal(r.files.length, 301);
+  // 한 페이지(next 없음)
+  let n = 0;
+  const one = await collectCommitFiles(async () => { n++; return { files: [{ filename: "docs/a.md" }], next: null }; });
+  assert.equal(n, 1);
+  assert.equal(one.complete, true);
+  assert.deepEqual(one.files, ["docs/a.md"]);
+});
+
+test("collectCommitFiles: 페이지 상한·예외·되풀이 next에서는 complete:false", async () => {
+  assert.equal(COMMIT_FILE_PAGES_CAP, 10);
+  let n = 0;
+  const endless = await collectCommitFiles(async () => { n++; return { files: docsItems(300), next: `https://api.github.com/x?page=${n + 1}` }; });
+  assert.equal(n, 10);
+  assert.equal(endless.complete, false);
+
+  n = 0;
+  const broken = await collectCommitFiles(async () => { n++; if (n === 2) throw new Error("timeout"); return { files: [{ filename: "docs/p1.md" }], next: "https://api.github.com/x?page=2" }; });
+  assert.equal(broken.complete, false);
+  assert.deepEqual(broken.files, ["docs/p1.md"]);
+
+  n = 0;
+  const loop = await collectCommitFiles(async () => { n++; return { files: [{ filename: "docs/a.md" }], next: "https://api.github.com/x?page=2" }; });
+  assert.equal(n, 2);
+  assert.equal(loop.complete, false);
+});
+
+test("collectCommitFiles: 파일 항목 3,000개에 닿으면 next가 없어도 닫지 않는다 (항목 수 기준)", async () => {
+  assert.equal(COMMIT_FILES_API_CAP, 3000);
+  const capped = await collectCommitFiles(async () => ({ files: docsItems(3000), next: null }));
+  assert.equal(capped.complete, false);
+  assert.equal(capped.files.length, 3000);
+  const under = await collectCommitFiles(async () => ({ files: docsItems(2999), next: null }));
+  assert.equal(under.complete, true);
+  const renames = Array.from({ length: 2000 }, (_, i) => ({ filename: `docs/n${i}.md`, previous_filename: `docs/o${i}.md` }));
+  const moved = await collectCommitFiles(async () => ({ files: renames, next: null }));
+  assert.equal(moved.files.length, 4000);
+  assert.equal(moved.complete, true);
+});
+
+test("collectCommitFiles: 시간 예산이 다 되면 더 부르지 않는다", async () => {
+  let n = 0;
+  const late = await collectCommitFiles(async () => { n++; return { files: [{ filename: "src/a.tsx" }], next: null }; }, { now: () => 1000, deadline: 500 });
+  assert.equal(n, 0);
+  assert.deepEqual(late, { files: [], complete: false });
+
+  n = 0;
+  let t = 0;
+  const clock = () => { const v = t; t = 1000; return v; };
+  const mid = await collectCommitFiles(async () => { n++; return { files: [{ filename: "docs/p1.md" }], next: "https://api.github.com/x?page=2" }; }, { now: clock, deadline: 500 });
+  assert.equal(n, 1);
+  assert.deepEqual(mid.files, ["docs/p1.md"]);
+  assert.equal(mid.complete, false);
+});
+
+test("driftAge: 끝까지 못 본 커밋이 있으면 '다 배포됨'으로 닫지 않는다", () => {
+  const now = Date.parse("2026-12-18T12:00:00Z");
+  const ago = (m) => new Date(now - m * 60000).toISOString();
+  const page2 = driftAge({ changedCount: 0, inspected: [{ date: ago(40), files: [...docsItems(300).map((f) => f.filename), "src/a.tsx"], complete: true }], now });
+  assert.equal(page2.stale, true);
+  assert.equal(page2.mins, 40);
+
+  const blind = driftAge({ changedCount: 0, inspected: [{ date: ago(40), files: ["docs/a.md"], complete: false }], now });
+  assert.equal(blind.stale, true);
+  assert.equal(blind.unknown, true);
+  assert.equal(blind.truncated, true);
+
+  const clean = driftAge({ changedCount: 0, inspected: [{ date: ago(40), files: ["docs/a.md"], complete: true }, { date: ago(10), files: ["docs/b.md"], complete: true }], now });
+  assert.equal(clean.stale, false);
+
+  const olderBlind = driftAge({ changedCount: 0, inspected: [{ date: ago(90), files: ["docs/a.md"], complete: false }, { date: ago(40), files: ["src/a.tsx"], complete: true }], now });
+  assert.equal(olderBlind.mins, 40);
+  assert.equal(olderBlind.truncated, true);
+  assert.equal(olderBlind.stale, true);
+
+  const newerBlind = driftAge({ changedCount: 0, inspected: [{ date: ago(40), files: ["src/a.tsx"], complete: true }, { date: ago(10), files: ["docs/a.md"], complete: false }], now });
+  assert.equal(newerBlind.mins, 40);
+  assert.equal(newerBlind.truncated, false);
+});
+
+test("drift는 커밋별 파일을 다음 페이지까지 시간 예산 안에서 보고 complete를 넘긴다", () => {
+  const src = readFileSync(new URL("./deploy-verify.mjs", import.meta.url), "utf8");
+  assert.match(src, /const deadline = Date\.now\(\) \+ DRIFT_BUDGET_MS/);
+  assert.match(src, /await collectCommitFiles\([\s\S]*?\{ deadline \}\)/);
+  assert.match(src, /inspected\.push\(\{[^}]*complete/);
+  assert.equal(DRIFT_BUDGET_MS, 480000);
+  assert.equal(REQUEST_TIMEOUT_MS, 20000);
 });
 
