@@ -200,6 +200,7 @@ test("2.93.0: GitHub auto-merge on a PM PR whose review has not passed is turned
 test("2.106.0 pm-preflight 줄이 없는 orch:pm PR은 경고만(반영 판단은 그대로)", () => {
   const noLine = pr({ body: "## 재발 방지\n- 테스트" });
   assert.equal(preflightWarning(noLine, ["orch:pm"]), PREFLIGHT_WARN);
+  assert.match(PREFLIGHT_WARN, /<허브 클론>\/scripts\/orch\/pm-preflight\.mjs/, "프로젝트 저장소엔 scripts/orch가 없으니 허브 클론 경로로 돌리는 법을 알려 줌(Codex #693)");
   assert.equal(decidePmMerge(base({ pr: noLine })).action, "merge", "경고일 뿐 반영은 막지 않음");
   const withLine = pr({ body: "## 재발 방지\n- 테스트\n\npm-preflight: ✅ doc-sync 통과 · 패치노트 2.106.0 > 2.104.11 (기준 origin/main, 커밋 abc1234)" });
   assert.equal(preflightWarning(withLine, ["orch:pm"]), null);

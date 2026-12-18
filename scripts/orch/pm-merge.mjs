@@ -31,7 +31,8 @@ const RECUR_MARK = "<!-- orch-pm-recur:v1 -->";
  * 남긴다(반영은 막지 않음). CI가 올린 뒤에야 잡던 문서 맞춤·영향 문서·관련 테스트·버전 겹침을 올리기 전에 잡으려는 것(speed-1218).
  */
 export const PREFLIGHT_MARK = "<!-- orch-pm-preflight:v1 -->";
-export const PREFLIGHT_WARN = "본문에 'pm-preflight:' 줄 없음 — 올리기 전 검사(node scripts/orch/pm-preflight.mjs)를 돌리지 않은 것 같음(경고만, 반영은 막지 않음)";
+export const PREFLIGHT_CMD = "허브는 `node scripts/orch/pm-preflight.mjs`, 프로젝트 저장소는 그 폴더에서 `node <허브 클론>/scripts/orch/pm-preflight.mjs`";
+export const PREFLIGHT_WARN = `본문에 'pm-preflight:' 줄 없음 — 올리기 전 검사(${PREFLIGHT_CMD})를 돌리지 않은 것 같음(경고만, 반영은 막지 않음)`;
 /** 경고할 문구, 없으면 null. orch:pm 라벨이 있고 초안이 아닌 PR만. */
 export function preflightWarning(pr, labels) {
   if (!(labels ?? []).includes(PM_LABEL) || pr?.draft) return null;
@@ -231,7 +232,7 @@ async function run() {
       console.log(`[pm-merge] #${pr.number} warning: ${pfWarn}`);
       // 지금 합치는 PR은 반영 댓글 한 줄에 같이 적는다(댓글 하나 더 달지 않음). 기다리는 PR만 따로 한 번 알린다.
       if (rw && d.action !== "skip" && d.action !== "merge" && needsNote(comments, PREFLIGHT_MARK)) {
-        await rw.post(`/issues/${pr.number}/comments`, { body: `${PREFLIGHT_MARK}\n${C.LOG_MARK}\n⚠️ PM PR 본문에 \`pm-preflight:\` 줄이 없어요. 올리기 전 검사(\`node scripts/orch/pm-preflight.mjs\`: 문서 맞춤·영향 문서·관련 테스트·버전 겹침)를 돌리고 마지막 줄을 본문에 붙여 주세요. 경고만이고 반영은 막지 않아요.` }).catch((e) => console.log(`[pm-merge] #${pr.number} preflight note failed: ${e.status ?? e.message}`));
+        await rw.post(`/issues/${pr.number}/comments`, { body: `${PREFLIGHT_MARK}\n${C.LOG_MARK}\n⚠️ PM PR 본문에 \`pm-preflight:\` 줄이 없어요. 올리기 전 검사(${PREFLIGHT_CMD}: 문서 맞춤·영향 문서·관련 테스트·버전 겹침)를 돌리고 마지막 줄을 본문에 붙여 주세요. 경고만이고 반영은 막지 않아요.` }).catch((e) => console.log(`[pm-merge] #${pr.number} preflight note failed: ${e.status ?? e.message}`));
       }
     }
     if (rw && shouldDisableAutoMerge(pr, (pr.labels ?? []).map((l) => l.name), d)) await disableAutoMerge(rw, pr, comments);
