@@ -542,3 +542,40 @@ test("2.122.0 CLI: 표는 맞는데 화면 파일을 바꾸고 impeccable을 안
   fs.writeFileSync(path.join(d, "claude-execution-output.json"), JSON.stringify([readT(path.join(d, ".claude/skills/impeccable/SKILL.md")), editT(path.join(d, "src/ui/badge.ts")), bashT("npm test")]));
   assert.match(run(d, sha), /retry<<\S+\nfalse\n/, "스킬을 읽었으면 다시 안 부름");
 });
+
+// 2.123.0 재발 방지: 시험장 #706 스텝 1(medianOf, PR #707) 1차 FAIL — (nums[mid - 1] + nums[mid]) / 2 가 1e308 두 개면 Infinity.
+// 표 [경계]에는 '원소 1개·홀수·짝수·음수'만 있었다.
+const added707 = [
+  "  const nums = xs.filter((x) => typeof x === \"number\" && Number.isFinite(x));",
+  "  return nums.length % 2 === 1 ? nums[mid] : (nums[mid - 1] + nums[mid]) / 2;",
+].map((text, i) => ({ file: "src/sum.mjs", line: 5 + i, text, added: true }));
+const rows707 = [
+  "| [빈 값] 빈 배열 | null | `medianOf는 배열이 아니거나 빈 배열이면 null` |",
+  "| [실패] 숫자 아닌 값 섞임(NaN·Infinity·문자열) | 무시 | `medianOf는 숫자가 아닌 값을 무시한다` |",
+  "| [경계] 원소 1개, 홀수 개, 짝수 개, 음수 | 가운데 값/평균 | `medianOf는 홀수 개면 가운데 값, 짝수 개면 가운데 두 값의 평균` |",
+];
+test("2.123.0 #707: 숫자 입력 코드(Number.isFinite·(a + b) / 2)는 [경계]에 '아주 큰·작은 값'이 없으면 잡히고, 그 줄을 더하면 통과", () => {
+  const shapes = CC.shapeSites(added707);
+  assert.equal(shapes.number.length, 2);
+  const r1 = check(table(rows707), testsOf(rows707), { shapes });
+  assert.equal(r1.ok, false);
+  const p = r1.problems.find((x) => x.includes("숫자 계산"));
+  assert.ok(p && p.includes("a / 2 + b / 2") && p.includes("#706"), r1.problems.join("\n"));
+  const fixed = [...rows707, "| [경계] 아주 큰 값 두 개(1e308, 1e308)의 평균 | 넘치지 않고 1e308 | `medianOf는 아주 큰 두 값의 평균이 넘치지 않는다` |"];
+  assert.equal(check(table(fixed), testsOf(fixed), { shapes }).ok, true);
+  for (const c of ["| [경계] Number.MAX_VALUE 입력 | 그대로 | `최댓값 입력은 그대로 돌려준다` |", "| [경계] 소수 정밀도(0.1 + 0.2) | 오차 허용 | `소수 정밀도 오차를 허용한다` |", "| [경계] 오버플로 | 넘치지 않음 | `오버플로 없이 평균을 낸다` |"]) {
+    const rows = [...rows707, c];
+    const r = check(table(rows), testsOf(rows), { shapes });
+    assert.equal(r.ok, true, `${c}\n${r.problems.join("\n")}`);
+  }
+  // [순서]에 적으면 안 셈
+  const wrong = [...rows707, "| [순서] 아주 큰 값 두 개 | 넘치지 않음 | `큰 값 순서` |"];
+  assert.ok(check(table(wrong), testsOf(wrong), { shapes }).problems.some((x) => x.includes("숫자 계산")));
+  // 화면 계산(Math.round(px / 2))이나 글자 속 표현은 숫자 입력 코드로 안 셈
+  const none = CC.shapeSites(["const w = Math.round(px / 2);", "log(\"Number.isFinite(x)\");", "// (a + b) / 2", "const half = total / 2;"].map((t) => added(t)));
+  assert.equal(none.number.length, 0, JSON.stringify(none.number));
+});
+test("2.123.0: 구현 지시가 숫자 입력 코드의 '아주 큰 값·아주 작은 값'을 따지라고 한다", async () => {
+  const C = await import("./core.mjs");
+  for (const w of ["아주 큰 값·아주 작은 값", "시험장 #706"]) assert.ok(C.IMPL_CASE_TABLE.includes(w), w);
+});

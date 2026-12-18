@@ -220,6 +220,15 @@ export const SHAPE_RULES = {
     group: "겹침",
     hint: "'기다림이 끝난 뒤 다음 일(저장·호출)을 하기 전 사이에 새 작업이 들어오는' 경우를 [겹침]에 적고 테스트 — 다 끝났는지 한 번만 보지 말고 다음 일 직전에 다시 확인할 것(허브 #670: 메모 쓰기 대기가 끝난 뒤 cap 저장 전에 새 메모 쓰기가 끼어듦)",
   },
+  // 2.123.0 재발 방지: 시험장 #706 스텝 1(medianOf, PR #707) 1차 FAIL — 짝수 개 가운데 두 값을 (a + b) / 2로 더해 아주 큰 값이면
+  // Infinity가 됨. 표 [경계]에는 '원소 1개·홀짝·음수'만 있었다. 숫자 입력을 다루는 코드면 '아주 큰·작은 값'을 따지게 한다.
+  number: {
+    label: "숫자 계산(아주 큰·작은 값)",
+    re: [/\bNumber\.isFinite\(|(?<![\w.$])isFinite\(|\bparseFloat\(|\)\s*\/\s*2\b/],
+    need: [/(아주|매우|엄청)\s*(큰|작은)|큰\s*(값|수)|최댓값|최솟값|오버플로|넘침|overflow|MAX_VALUE|MAX_SAFE|MIN_VALUE|1e30\d|Infinity|정밀도|precision/i],
+    group: "경계",
+    hint: "'아주 큰 값·아주 작은 값'(예: 1e308 두 개의 평균, Number.MAX_VALUE, 소수 정밀도)을 [경계]에 적고 테스트 — 두 값을 더한 뒤 나누면 넘칠 수 있으니 a / 2 + b / 2처럼 계산 순서를 바꿀 것(시험장 #706: 중앙값 평균이 Infinity)",
+  },
   abort: {
     label: "중단(AbortController·signal)",
     re: [/\bAbortController\b|\.abort\s*\(|\bAbortSignal\b/],
@@ -229,7 +238,7 @@ export const SHAPE_RULES = {
 };
 const STRING_LIT = /(["'`])(?:\\.|(?!\1)[^\\])*\1/g;
 export function shapeSites(lines) {
-  const out = { async: [], expiry: [], gap: [], abort: [] };
+  const out = { async: [], expiry: [], gap: [], number: [], abort: [] };
   for (const l of lines ?? []) {
     if (l && l.added === false) continue;
     // 글자(따옴표·백틱 안)는 지운다 — 지시문 안의 \`chain = chain.then\` 같은 글을 코드로 세지 않게(2.114.0 PM 검사에서 잡힘)
@@ -253,7 +262,7 @@ export function shapeProblems(rows, shapes) {
     if (lack.length) out.push(`${g.label} 코드 ${a.length}곳(${at(a)})이 있는데 [겹침]에 '${lack.join("'·'")}' 때 같은 호출이 오는 경우가 없음 — 그 때마다 한 줄씩 경우와 테스트를 적을 것(허브 #668: 예약만 되고 시작 전인 쓰기에 합류 안 함)`);
     if (!inGroup.some((x) => g.combos.some((re) => re.test(x)))) out.push(`${g.label} 코드 ${a.length}곳(${at(a)})이 있는데 [겹침]에 '모든 순서' 줄이 없음 — 호출 세 개(같은 값 A, 다른 값 B, A 다시)를 앞 호출이 시작 전·진행 중·성공·실패인 모든 순서로 돌리는 테스트 하나를 쓰고(가짜 쓰기는 끝내는 때를 테스트가 정함), 조합마다 '마지막에 부른 값이 남고 같은 값 실제 쓰기는 한 번'을 확인한 뒤 그 줄을 [겹침]에 적을 것(가짜 저장소만 쓰지 말고 실제 쓰기·다시 읽기 함수를 이어서)(허브 #668 재현 3차: A 성공 → B 진행 → A 다시가 남은 성공 표시로 바로 끝남)`);
   }
-  for (const k of ["expiry", "gap", "abort"]) {
+  for (const k of ["expiry", "gap", "number", "abort"]) {
     const s = shapes?.[k] ?? [];
     if (!s.length) continue;
     const r = SHAPE_RULES[k];
