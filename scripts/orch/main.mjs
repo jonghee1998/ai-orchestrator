@@ -1491,7 +1491,8 @@ async function stepCiReuse(run, pr, finalChecks, { waitChecks = false } = {}) {
   const cmp = await gh().get(`/compare/main...${encodeURIComponent(pr.head.sha)}`);
   const covered = await finalStepCovered(run, pr.head.sha);
   const stepChecks = await ro().all(`/commits/${p.head.sha}/check-runs`);
-  const judge = (fin) => C.stepCiCovers({ stepCount: steps.length, sameCode, covered, behindBy: cmp.behind_by ?? null, stepChecks, finalChecks: fin, exclude: SELF_CHECKS });
+  const screensSameBase = steps.length === 1 && (await readMainImpactMap())?.screensSameForAnyBase === true;
+  const judge = (fin) => C.stepCiCovers({ stepCount: steps.length, sameCode, covered, behindBy: cmp.behind_by ?? null, stepChecks, finalChecks: fin, exclude: SELF_CHECKS, screensSameBase });
   let r = judge(finalChecks);
   // 다른 조건은 다 맞고 최종 PR 검사만 아직 안 걸렸을 때만 잠깐 기다린다.
   for (let i = 0; waitChecks && i < 4 && !r.ok && C.ciVerdict(finalChecks, SELF_CHECKS).result === "none" && r.why.startsWith("최종 PR에 검사가 아직"); i++) {

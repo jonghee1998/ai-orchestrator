@@ -1930,7 +1930,7 @@ export function lastStepSameCode({ finalHead, finalCommit, stepPr, stepCommit, b
 }
 /** 2.120.0: 대상 갈래(base)에 따라 검사 범위가 달라질 수 있는 검사 이름(화면·브라우저 검사). */
 export const BASE_SCOPED_CHECK = /screen|e2e|playwright|visual|browser/i;
-export function stepCiCovers({ stepCount, covered, behindBy, stepChecks, finalChecks, exclude = [], sameCode = false } = {}) {
+export function stepCiCovers({ stepCount, covered, behindBy, stepChecks, finalChecks, exclude = [], sameCode = false, screensSameBase = false } = {}) {
   // 2.120.0: 스텝이 여럿이면 마지막 스텝 PR이 최종 PR과 같은 코드임을 따로 확인했을 때(sameCode)만 — 실제 계획 121개 중 106개가 2스텝 이상.
   if (stepCount !== 1 && !(stepCount > 1 && sameCode)) return { ok: false, why: stepCount > 1 ? `스텝 ${stepCount}개: 마지막 스텝 PR이 최종 코드와 같은지 확인 못 함(나란히 돈 스텝 등)` : `스텝 ${stepCount ?? "?"}개` };
   if (!covered) return { ok: false, why: "최종 PR에 스텝 합치기 말고 다른 커밋이 있음" };
@@ -1949,7 +1949,10 @@ export function stepCiCovers({ stepCount, covered, behindBy, stepChecks, finalCh
   if (bad) return { ok: false, why: `최종 PR 검사 실패: ${base(bad.name)}` };
   // 2.120.0: 화면 검사는 main 대상 PR에서 범위가 넓어질 수 있다(예: ai-teaching scope.mjs — 스텝 PR은 바뀐 화면만, main 대상은 전체).
   // 그런 검사는 스텝 결과로 덮지 않고 최종 PR에서 끝난 결과를 기다린다.
-  const scoped = fin.find((r) => BASE_SCOPED_CHECK.test(base(r.name)) && !(done(r) && OK_CONCLUSIONS.has(r.conclusion)));
+  // 2.128.0(사람 결정 2026-12-19 결정 4): 스텝 1개 + main 그대로면 스텝 PR과 최종 PR의 바탕(base) 커밋·바뀐 파일이 같다.
+  // 화면 검사가 바탕 갈래 '이름'으로 범위를 바꾸지 않는 저장소(impact-map screensSameForAnyBase: true — 허브·개인 대시보드)는
+  // 스텝 PR의 화면 검사 결과도 그대로 쓴다. 스텝 여럿이면 마지막 스텝 PR은 앞 스텝 화면 파일을 안 보니 여전히 기다린다.
+  const scoped = !(screensSameBase && stepCount === 1) && fin.find((r) => BASE_SCOPED_CHECK.test(base(r.name)) && !(done(r) && OK_CONCLUSIONS.has(r.conclusion)));
   if (scoped) return { ok: false, why: `화면 검사(${base(scoped.name)})는 main 대상 PR에서 범위가 넓어질 수 있어 최종 PR 결과를 기다림` };
   return { ok: true, why: `같은 코드를 스텝 PR CI가 이미 통과(${[...passed].join(", ")})` };
 }
