@@ -302,6 +302,8 @@ GitHub 저장소 **Settings → Secrets and variables → Actions → Variables*
 | `ORCH_RUN_CATCHUP` | Variable · 선택(넣지 않아도 됨, 상황판 스위치 없음) | 엔진 `claude-work` 준비 단계(2.82.0 스텝 시작 전 main 따라잡기) | 기본 켜짐. 끄려면 저장소에 `off` |
 | `ORCH_DAILY_PLANS` | Variable · 선택 | `plan-next` 하루 자동 계획 상한(기본 8) | 기본값 |
 | `ORCH_DEPLOY_EVERY` | Variable · 선택 | `deploy` 배포 간격(기본 10) | 기본값 |
+| `ORCH_PROD_URL` | Variable · 선택 | `deploy` 'Verify live site'·`health` 실제 주소 확인(2.104.2) | 저장소 Website(About → Website) |
+| `VERCEL_GIT_COMMIT_SHA` | Vercel이 빌드 때 자동으로 넣음(설정 안 함) | 상황판 `<meta name="orch-build">` — 실제 주소 빌드 커밋 확인 | `local` |
 | `ORCH_REPOS` | Vercel(상황판) · 선택 | 상황판이 읽고 스위치를 쓰는 저장소 목록에 더할 저장소. 등록부 `docs/projects.json`의 저장소는 이 값 없이도 들어감(2026-12-11) | 등록부 저장소만 |
 | `ORCH_REGISTRY` | Vercel(상황판) · 선택 | `off`면 등록부를 읽지 않고 `ORCH_REPOS`만 씀(화면 테스트 가짜 저장소용) | 등록부 저장소를 더함 |
 | `ORCH_GITHUB_TOKEN` | Vercel(상황판) · 서버 (권한은 10장 표) | 상황판 읽기·쓰기 | 읽기만(아래 토큰) |
