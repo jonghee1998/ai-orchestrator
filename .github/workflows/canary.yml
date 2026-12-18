@@ -1,0 +1,42 @@
+# 엔진 카나리 (허브 전용, 엔진 2.16.0, docs/IMPROVE_2026-12.md PR2 2번).
+# main의 엔진(scripts/orch·engine-*.yml·엔진 액션)이 바뀌면 엔진 시험장(orch-sandbox)에서 1스텝 계획을 끝까지 돌려 본 뒤에만
+# engine-stable(모든 프로젝트가 쓰는 엔진)을 옮긴다. 실패하면 허브에 "[canary] 중단" Issue. 본문: scripts/canary.mjs.
+name: canary
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "scripts/orch/**"
+      - ".github/workflows/engine-*.yml"
+      - ".github/actions/**"
+  schedule:
+    - cron: "11,31,51 * * * *"        # 시험 결과 확인(시험장 계획은 보통 30분~1시간)
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: canary
+  cancel-in-progress: false
+
+jobs:
+  tick:
+    if: vars.ORCH_PAUSED != 'on' && vars.ORCH_PAUSED != 'true'   # 전체 일시정지면 새 시험을 열지 않음
+    runs-on: ubuntu-latest
+    timeout-minutes: 20   # 2.90.2: 시험을 15분까지 지켜보다 끝나면 바로 옮김(canary.mjs FOLLOW_MIN)
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          sparse-checkout: |
+            scripts
+            docs/projects.json
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Canary tick
+        env:
+          BOT_PAT: ${{ secrets.BOT_PAT }}   # 허브 ref(engine-canary·engine-stable)와 시험장 Issue를 쓴다
+        run: node scripts/canary.mjs
