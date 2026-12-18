@@ -6,6 +6,7 @@
 // 형식: {"until":"<ISO, 지금부터 6시간 안>","switches":{"fable":"off","codex":"off",...},"fakeClaudeLimitUntil":"<ISO>"}
 //   until 이 지났거나 6시간보다 멀면 통째로 무시(잊고 둔 파일이 시험장을 계속 바꾸지 않게).
 //   2.103.0: "fakeClaudeWeek":{"pct":63,"resetsAt":"<ISO, 8일 안>"} 가짜 Claude 7일 사용량, "claudeCap":"30" 잠금 %(10단위) — 주간 잠금 시험(weekly-lock.mjs).
+//   2.113.0: "forceCaseRetry":true 구현 뒤 경우 표가 맞아도 '경우 표 채우기'(구현 대화 이어서)를 한 번 돌림.
 //   fakeClaudeLimitUntil: 그때까지 Claude 구현·수정이 '사용량 한도'로 끝난 것처럼 한다(진짜 한도 판정 코드 limit.mjs 를 그대로 탐).
 
 export const SANDBOX_REPO = "jonghee1998/orch-sandbox";
@@ -40,7 +41,8 @@ export function readTestSwitches(env = {}, nowMs = Date.now()) {
   const fakeClaudeWeek = wk && Number(wk.pct) >= 0 && Number(wk.pct) <= 100 && Number.isFinite(wkReset) && wkReset > nowMs && wkReset - nowMs <= 8 * 24 * 3600_000
     ? { pct: Number(wk.pct), resetsAt: new Date(wkReset).toISOString(), checkedAt: new Date(nowMs).toISOString() } : null;
   const claudeCap = /^(10|20|30|40|50|60|70|80|90|100)$/.test(String(j.claudeCap ?? "")) ? String(j.claudeCap) : null;
-  return { until: new Date(Date.parse(j.until)).toISOString(), switches, fakeClaudeLimitUntil: fake, fakeClaudeWeek, claudeCap };
+  const forceCaseRetry = j.forceCaseRetry === true;   // 2.113.0: 경우 표 채우기(이어서) 경로 시험
+  return { until: new Date(Date.parse(j.until)).toISOString(), switches, fakeClaudeLimitUntil: fake, fakeClaudeWeek, claudeCap, forceCaseRetry };
 }
 
 /** 저장소 변수(env) 위에 시험 스위치를 덮은 env. 시험 스위치가 없으면 env 그대로. */

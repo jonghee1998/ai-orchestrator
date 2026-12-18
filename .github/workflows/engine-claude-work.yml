@@ -261,10 +261,13 @@ jobs:
           MODE: ${{ inputs.mode }}
           START_SHA: ${{ steps.prep.outputs.start_sha }}
       - name: Keep first transcript (경우 표 채우기 전)
+        id: keep
         if: steps.cases.outputs.retry == 'true'
         continue-on-error: true
         run: node "$RUNNER_TEMP/orch/case-check.mjs" save-transcript
+      # 2.113.0: 새 대화 대신 방금 끝난 구현 대화를 이어서(--resume) 채운다 — 저장소·지시를 다시 읽는 몇 분을 아낌(시험장 #612: 새 대화 6분).
       - name: Claude (경우 표 채우기, 2.107.0)
+        id: cases_ai
         if: steps.cases.outputs.retry == 'true'
         continue-on-error: true
         uses: anthropics/claude-code-action@v1
@@ -275,6 +278,7 @@ jobs:
           allowed_bots: "*"
           claude_args: >-
             --max-turns 60
+            ${{ steps.keep.outputs.resume_args }}
             ${{ steps.prep.outputs.model_args }}
             --allowedTools "Edit,Write,Read,Glob,Grep,LS,Bash(npm:*),Bash(npx:*),Bash(node:*),Bash(python3:*),Bash(python:*),Bash(ls:*),Bash(cat:*),Bash(mkdir:*),Bash(echo:*),Bash(printf:*),Bash(head:*),Bash(tail:*),Bash(grep:*),Bash(wc:*),Bash(cd:*),Bash(git status:*),Bash(git diff:*),Bash(git log:*),Bash(git add:*),Bash(git rm:*),Bash(git commit:*)"
             --permission-mode acceptEdits
@@ -296,6 +300,45 @@ jobs:
           path: ${{ runner.temp }}/orch-tokens.json
           retention-days: 30
           if-no-files-found: ignore
+      # 2.113.0: 이어가기가 실패하면(대화 파일 없음 등) 전처럼 새 대화로 한 번.
+      - name: Claude (경우 표 채우기, 이어가기 실패 → 새 대화)
+        if: steps.cases.outputs.retry == 'true' && steps.keep.outputs.resume_args != '' && steps.cases_ai.outcome == 'failure'
+        continue-on-error: true
+        uses: anthropics/claude-code-action@v1
+        with:
+          claude_code_oauth_token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
+          github_token: ${{ secrets.BOT_PAT }}
+          prompt: ${{ steps.cases.outputs.prompt }}
+          allowed_bots: "*"
+          claude_args: >-
+            --max-turns 60
+            ${{ steps.prep.outputs.model_args }}
+            --allowedTools "Edit,Write,Read,Glob,Grep,LS,Bash(npm:*),Bash(npx:*),Bash(node:*),Bash(python3:*),Bash(python:*),Bash(ls:*),Bash(cat:*),Bash(mkdir:*),Bash(echo:*),Bash(printf:*),Bash(head:*),Bash(tail:*),Bash(grep:*),Bash(wc:*),Bash(cd:*),Bash(git status:*),Bash(git diff:*),Bash(git log:*),Bash(git add:*),Bash(git rm:*),Bash(git commit:*)"
+            --permission-mode acceptEdits
+            --disallowedTools "ScheduleWakeup,CronCreate,Bash(rm:*),Bash(rmdir:*),Bash(mv:*),Bash(cp:*)"
+        env:
+          BASH_DEFAULT_TIMEOUT_MS: '600000'
+          BASH_MAX_TIMEOUT_MS: '900000'
+      - name: Token use (step-impl, 경우 표 채우기 새 대화)
+        id: tokens_cases_fb
+        if: always() && steps.cases.outputs.retry == 'true' && steps.keep.outputs.resume_args != '' && steps.cases_ai.outcome == 'failure'
+        continue-on-error: true
+        run: node "$RUNNER_TEMP/orch/tokens.mjs" step-impl "$RUNNER_TEMP/claude-execution-output.json"
+      - name: Upload token record (경우 표 채우기 새 대화)
+        if: always() && steps.tokens_cases_fb.outputs.artifact != ''
+        continue-on-error: true
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ steps.tokens_cases_fb.outputs.artifact }}
+          path: ${{ runner.temp }}/orch-tokens.json
+          retention-days: 30
+          if-no-files-found: ignore
+      - name: Claude weekly usage memo (경우 표 채우기 새 대화 뒤)
+        if: always() && steps.cases.outputs.retry == 'true' && steps.keep.outputs.resume_args != '' && steps.cases_ai.outcome == 'failure'
+        continue-on-error: true
+        env:
+          BOT_PAT: ${{ secrets.BOT_PAT }}
+        run: node "$RUNNER_TEMP/orch/weekly-record.mjs" "$RUNNER_TEMP/claude-execution-output.json"
       # 한도 감지·도구 요약·도구 규칙이 두 실행을 다 보게 실행 기록을 이어 붙인다(주간 사용량 메모는 마지막 기록을 다시 남김).
       - name: Join transcripts (경우 표 채우기 포함)
         if: always() && steps.cases.outputs.retry == 'true'

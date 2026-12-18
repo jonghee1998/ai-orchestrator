@@ -16,6 +16,7 @@ import path from "node:path";
 import { execFileSync } from "node:child_process";
 import { pathToFileURL } from "node:url";
 import { isDocLikePath, CASE_GROUPS, CASES_FIRST_CASES } from "./core.mjs";
+import { readTestSwitches } from "./test-switches.mjs";
 
 export const CASES_FILE = ".orch/CASES.md";
 /** 표에 꼭 따져 볼 묶음(모든 코드 공통, core.CASE_GROUPS). 2.105.0 CASE_TABLE_CASES에 겹침·되풀이·경계를 더했다(#668·#670·#686). */
@@ -235,6 +236,21 @@ export function retryPrompt(res, { mode } = {}) {
   ].join("\n");
 }
 
+/**
+ * 2.113.0: 경우 표 채우기를 새 대화가 아니라 방금 끝난 구현 대화를 이어서 한다(--resume <세션>).
+ * 새 대화는 저장소·지시를 처음부터 다시 읽느라 시험장 #612에서 6분(18:15:34–18:21:35) 들었다. 같은 잡·같은 작업 폴더라 대화 파일이 남아 있다.
+ * 실행 기록(stream-json)의 첫 system init 줄의 session_id. UUID 모양이 아니면 '' (명령줄에 넣으므로 다른 글자는 받지 않음).
+ */
+export const SESSION_ID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+export function sessionIdOf(transcript) {
+  const a = Array.isArray(transcript) ? transcript : [];
+  const init = a.find((e) => e && e.type === "system" && e.subtype === "init" && typeof e.session_id === "string")
+    ?? a.find((e) => e && typeof e.session_id === "string");
+  const id = String(init?.session_id ?? "").trim();
+  return SESSION_ID_RE.test(id) ? id : "";
+}
+export const resumeArgs = (transcript) => { const id = sessionIdOf(transcript); return id ? `--resume ${id}` : ""; };
+
 /** 첫 실행 기록 뒤에 두 번째를 붙인다. 두 번째가 첫 기록을 이미 담고 있으면(같은 파일을 이어 쓴 경우) 두 번째만. */
 export function joinTranscripts(first, second) {
   const a = Array.isArray(first) ? first : [], b = Array.isArray(second) ? second : [];
@@ -307,7 +323,13 @@ if (import.meta.url === pathToFileURL(process.argv[1] ?? "").href) {
     const { res } = runCheck({ startSha, mode, execFile: path.join(process.env.RUNNER_TEMP ?? ".", "claude-execution-output.json") });
     console.log(res.needed ? (res.ok ? `경우 표 ✅ ${res.covered}/${res.real}` : `경우 표 모자람: ${res.problems.join(" / ")}`) : "코드 변경 없음 — 경우 표 필요 없음");
     for (const w of res.warnings) console.log(`경고: ${w}`);
-    const retry = res.needed && !res.ok;
+    let retry = res.needed && !res.ok;
+    // 2.113.0 시험장 전용: forceCaseRetry 스위치면 표가 맞아도 한 번 채우기 단계를 돌려 '이어서 채우기' 경로를 실제로 시험한다.
+    if (!retry && res.needed && mode !== "fix" && readTestSwitches(process.env)?.forceCaseRetry) {
+      retry = true;
+      res.problems = ["시험장 시험(forceCaseRetry): 표를 한 번 더 훑어 빠진 경우만 더하세요. 다 맞으면 아무것도 바꾸지 말고 끝내세요."];
+      console.log("시험장 시험 스위치: 경우 표 채우기 단계를 일부러 한 번 돌림");
+    }
     setOutput("retry", retry ? "true" : "false");
     if (retry) setOutput("prompt", retryPrompt(res, { mode }));
   } else if (cmd === "save-transcript" || cmd === "join-transcript") {
@@ -315,7 +337,12 @@ if (import.meta.url === pathToFileURL(process.argv[1] ?? "").href) {
     const dir = process.env.RUNNER_TEMP ?? ".";
     const main = path.join(dir, "claude-execution-output.json"), first = path.join(dir, "claude-execution-output-first.json");
     const read = (f) => { try { const a = JSON.parse(fs.readFileSync(f, "utf8")); return Array.isArray(a) ? a : []; } catch { return []; } };
-    if (cmd === "save-transcript") { if (fs.existsSync(main)) fs.copyFileSync(main, first); }
+    if (cmd === "save-transcript") {
+      if (fs.existsSync(main)) fs.copyFileSync(main, first);
+      const args = resumeArgs(read(main));   // 2.113.0: 이어서 할 대화
+      setOutput("resume_args", args);
+      console.log(args ? `구현 대화를 이어서 경우 표를 채움 (${args})` : "대화 번호 없음 — 새 대화로 채움");
+    }
     else if (fs.existsSync(first)) { fs.writeFileSync(main, JSON.stringify(joinTranscripts(read(first), read(main)))); console.log("실행 기록 둘을 이어 붙임"); }
   } else {
     console.error("usage: case-check.mjs check|save-transcript|join-transcript");
