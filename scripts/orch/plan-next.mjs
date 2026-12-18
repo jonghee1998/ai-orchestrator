@@ -1,0 +1,383 @@
+// Auto mode: write the next plan without a person, so the project keeps moving after a run finishes.
+//   node plan-next.mjs prepare  → outputs: skip, reason, codex_prompt, claude_prompt (+ files in $RUNNER_TEMP)
+//   node plan-next.mjs publish  → opens the "[plan] …" Issue as the owner (plan-review → auto start follows),
+//                                 or records "nothing to do" and the human to-do list in the orch:human Issue.
+// Flow inside plan-next.yml: Codex (read-only) writes a fact sheet about the current phase's remaining work and the
+// code it touches → Claude (Opus) picks the next piece of work and writes the plan, using the fact sheet.
+// Guards: auto mode only; nothing open ([plan] Issue or orch:run); a blocked run holds planning only while Codex PM may
+// still resume it (C.PARK_AFTER_MIN) — after that it waits for a person and the next plan avoids its area; a daily cap;
+// after "nothing to do" it does not run again until main changes.
+import fs from "node:fs";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+import * as C from "./core.mjs";
+import { writerGate } from "./models.mjs";
+import { client } from "./github.mjs";
+import { openAlert } from "./repeat-guard.mjs";
+import { applyWeeklyLock } from "./weekly-lock.mjs";
+
+export const HUMAN_LABEL = "orch:human";
+export const NEXT_MARK_RE = /<!-- orch-next:v1 (\{[^\n]*?\}) -->/;
+export const PLAN_MARK = "<!-- orch:auto-plan -->";
+export const DEFAULT_DAILY_CAP = 8;
+
+const kstDay = (ms) => new Date(ms + 9 * 3600 * 1000).toISOString().slice(0, 10);
+
+/**
+ * Should plan-next run now?
+ * @param issues   open + recently closed issues (REST /issues objects; PRs are ignored)
+ * @param human    the orch:human Issue or null
+ * @param mainSha  current main HEAD
+ */
+export function gate({ auto, issues, human, mainSha, nowMs = Date.now(), dailyCap = DEFAULT_DAILY_CAP, switches = null }) {
+  if (!auto) return { skip: true, reason: "자동 모드 꺼짐" };
+  // 2.98.0: 일시정지·모델 스위치도 엔진 스텝과 같이 따른다(switches 없으면 예전처럼 자동 모드만).
+  const w = switches ? writerGate("plan-write", switches, nowMs) : { skip: false, claude: true };
+  if (w.skip) return { skip: true, reason: w.reason };
+  const real = issues.filter((i) => !i.pull_request);
+  // 2.95.5: 막나/안 막나는 C.runState·C.blocksNextPlan 한 곳에서 — 여기는 이유 문구만 고른다(순찰 G2와 같은 판정).
+  const state = (i) => C.runState(i, nowMs);
+  const open = real.filter((i) => !["closed", "cancelled"].includes(state(i)));
+  const alert = openAlert(open);   // 2.25.0: 같은 이유 반복 중단 알림 — 닫힐 때까지 새 계획을 쓰지 않는다
+  if (alert) return { skip: true, reason: `같은 이유로 반복해서 멈춘 알림이 열려 있음 (#${alert.number}) — 원인을 고치고 닫으면 다시` };
+  const parked = open.filter((i) => state(i) === "parked");   // 사람 판단 대기 run은 막지 않고, 계획 AI에게 피하라고 알려 준다
+  const blocker = open.find((i) => C.blocksNextPlan(i, nowMs));
+  if (blocker) {
+    const st = state(blocker);
+    if (st === "blocked") return { skip: true, reason: `중단된 run 이 있음 (#${blocker.number}) — 자동 재개 시도 중(${C.PARK_AFTER_MIN}분)` };
+    if (st === "running") return { skip: true, reason: `진행 중인 run 이 있음 (#${blocker.number})` };
+    return { skip: true, reason: `열린 계획이 있음 (#${blocker.number})` };
+  }
+  const today = kstDay(nowMs);
+  const made = real.filter((i) => (i.body ?? "").includes(PLAN_MARK) && i.created_at && kstDay(Date.parse(i.created_at)) === today).length;
+  if (made >= dailyCap) return { skip: true, reason: `오늘 자동 계획 ${made}개로 하루 상한(${dailyCap})에 닿음` };
+  const st = readNextState(human?.body);
+  if (st?.none && st.mainSha === mainSha) return { skip: true, reason: "지난번에 할 일 없음으로 끝났고 그 뒤 main 이 바뀌지 않음" };
+  // 2.95.3: 작은 검수 지적만 남았다고 본 뒤에는 main 이 바뀌어도 MINOR_REST_H 시간 쉰다(PM PR 이 합쳐질 때마다 다시 분석하며 토큰을 쓰지 않게).
+  if (st?.none && String(st.reason ?? "").split("\n")[0].includes(MINOR_ONLY_NONE) && st.at && nowMs - Date.parse(st.at) < MINOR_REST_H * 3600_000)
+    return { skip: true, reason: `작은 검수 지적만 남아 쉬는 중 — ${MINOR_REST_H}시간마다 다시 봄(사람이 쓴 계획은 그대로 시작)` };
+  if (st?.failAt && nowMs - Date.parse(st.failAt) < failCoolMin(st.failCount) * 60_000)
+    return { skip: true, reason: `${failCoolMin(st.failCount)}분 안에 계획 작성이 실패함(${st.failCount ?? 1}번째) — 잠시 뒤 다시` };
+  return { skip: false, parked: parked.map(parkedInfo), claude: w.claude };
+}
+
+/** 사람 판단을 기다리는 run 요약(다음 계획이 겹치지 않게). */
+export function parkedInfo(issue) {
+  const st = C.readState(issue.body) ?? {};
+  const p = C.parsePlan(issue.body);
+  return { number: issue.number, title: String(issue.title ?? "").slice(0, 120), step: st.step ?? null, reason: String(st.reason ?? "").slice(0, 300), goal: p.ok ? String(p.plan.goal ?? "").slice(0, 300) : "" };
+}
+
+export function parkedSection(parked) {
+  if (!parked?.length) return "";
+  return [
+    "## 사람 판단을 기다리는 run (건드리지 않는다)",
+    ...parked.map((r) => `- #${r.number} ${r.title} — Step ${r.step ?? "-"} 중단: ${r.reason}${r.goal ? ` (목표: ${r.goal})` : ""}`),
+    "- 위 run 이 고치던 일·파일·기능과 겹치지 않고, 그 결과에 의존하지 않는 일을 고른다. 그 run 의 문제를 대신 풀거나 같은 파일을 바꾸지 않는다.",
+    "- 겹치지 않는 일이 없으면 계획을 쓰지 않는다(.orch/NEXT_NONE.md 에 '사람 판단 대기 run 과 겹침'이라고 쓴다).",
+  ].join("\n");
+}
+
+/**
+ * 2.95.2: 아직 안 합쳐진 PR(PM PR·사람 PR 등) 요약. 계획 AI가 이미 PR로 고치는 중인 일을 다시 계획하지 않게 한다
+ * (12-12 허브 #616: PM PR #615가 고치는 건강검진 조회 분리를 사람 할 일 목록에서 보고 다시 계획 → 감사가 '이미 됨 확인' 계획으로 바꿔 한 번 헛돎).
+ * run 갈래(`orch/…`)의 PR은 진행 중 run 이 이미 막으므로 뺀다. 최대 10개, PR마다 파일 30개까지.
+ * @param prs REST /pulls 객체(files: string[] 를 붙여서)
+ */
+export const OPEN_PR_MAX = 10;
+export function openPrInfo(prs) {
+  return (Array.isArray(prs) ? prs : [])
+    .filter((p) => p && !String(p.head?.ref ?? "").startsWith("orch/"))
+    .slice(0, OPEN_PR_MAX)
+    .map((p) => ({ number: p.number, title: String(p.title ?? "").replace(/\s+/g, " ").slice(0, 120), branch: String(p.head?.ref ?? "").slice(0, 60), files: (p.files ?? []).slice(0, 30).map((f) => String(f).slice(0, 120)) }));
+}
+export function openPrSection(prs) {
+  if (!prs?.length) return "";
+  return [
+    "## 아직 안 합쳐진 PR (이미 누가 고치는 중 — 건드리지 않는다)",
+    ...prs.map((p) => `- #${p.number} ${p.title} (갈래 \`${p.branch}\`)${p.files.length ? ` — 바꾸는 파일: ${p.files.join(", ")}` : ""}`),
+    "- 위 PR이 하는 일이나 바꾸는 파일과 겹치는 일은 고르지 않는다. 사람 할 일·인수인계·검수 지적에 같은 일이 적혀 있어도 이 PR이 하고 있으면 고르지 않는다(합쳐지면 main에 들어온다).",
+    "- 겹치지 않는 일이 없으면 계획을 쓰지 않는다(.orch/NEXT_NONE.md 에 '열린 PR과 겹침 (#번호)'이라고 쓴다).",
+  ].join("\n");
+}
+
+export function readNextState(body) {
+  const m = NEXT_MARK_RE.exec(body ?? "");
+  if (!m) return null;
+  try { return JSON.parse(m[1]); } catch { return null; }
+}
+
+const CONTEXT_FILES = "`docs/roadmap.json`(진행 단계·상태), `docs/PM_HANDOFF.md`(현재 상태·결정·다음 할 일·계획 작성 체크리스트), `docs/DIAGNOSIS.md`·`docs/ORCH_MANUAL.md`·`CLAUDE.md`(있으면), 최근 닫힌 `[plan]` Issue 와 머지된 PR";
+
+/**
+ * 2.95.3: 작은 검수 지적만 남으면 계획을 쓰지 않는다(사람 결정 12-12 "추천대로 바꿔").
+ * 허브 자동 모드가 로드맵을 끝낸 뒤 검수의 문구·표현 지적을 새 일로 골라 하루에 계획 5개·PR 약 20개를 문구 다듬기에 썼다.
+ */
+export const MINOR_ONLY_NONE = "작은 검수 지적만 남음";
+export const MINOR_REST_H = 6;
+export const MINOR_RULE = [
+  "- **작은 검수 지적은 고르지 않는다(2.95.3)**: 로드맵 단계가 모두 끝나 인수인계·검수 지적에서 고를 때, 동작이 틀리지 않은 지적 — 문구·표현·말투·맞춤법, 이름 바꾸기, 주석·문서 다듬기, 동작이 같은 정리(리팩터링), 취향 — 은 새 계획거리가 아니다.",
+  "  고를 수 있는 것은 실제 문제뿐이다: 버그(틀린 결과·예외·데이터 손상), 기능이 빠지거나 요구와 다름, 보안·권한 문제, 실패하는 테스트·검사, 문서가 실제 동작과 달라 사람이 잘못 쓰게 되는 것.",
+  `  남은 것이 작은 지적뿐이면 계획을 쓰지 않고 .orch/NEXT_NONE.md 첫 줄에 '${MINOR_ONLY_NONE}'을 쓴다(뒤에 대표 지적 1~3개). 실제 문제를 고치는 계획에 같은 파일의 작은 지적을 곁들이는 것은 괜찮다.`,
+].join("\n");
+
+export function codexPrompt({ repo }) {
+  return [
+    `너는 ${repo} 저장소의 분석가다. 코드는 바꾸지 않는다(읽기 전용). PM(Claude)이 다음 계획을 쓰기 전에 사실을 정리해 준다.`,
+    `## 읽을 것\n${CONTEXT_FILES}, 그리고 관련 소스·테스트.`,
+    "## 정리할 것 (마크다운, 3000자 안팎)",
+    "1. 지금 진행 중인 단계(roadmap.json phases 중 done 이 아닌 첫 단계)와, 그 단계에서 아직 안 끝난 일 목록(완료 근거가 된 PR·파일을 함께).",
+    "2. 다음에 할 만한 일 1~3개 후보: 각각 관련 파일·함수·줄 번호, 기존 테스트 파일과 바뀔 기대값, 재사용할 수 있는 기존 코드, 영향 범위, 위험(DB·인증·배포·외부 서비스). 로드맵 단계가 없거나 모두 done·na 면 PM_HANDOFF '다음 할 일'·검수 지적에서 찾는다.",
+    "   후보마다 **이미 된 일인지** 먼저 확인한다(2.72.0): 같은 기능의 파일·함수·워크플로가 이미 있는지, `src/lib/patchnotes.ts`(있으면)·최근 머지된 PR에 같은 일이 있는지. 이미 됐으면 후보에서 빼고 '이미 됨: 인수인계 N번 — 근거(파일·패치노트 버전)'로 따로 적는다.",
+    "3. 사람이 해야 하는 일(운영 배포, 비밀값·환경변수 설정, 외부 콘솔 작업, 사용자 확인)이 섞여 있으면 따로 표시.",
+    "4. 그 단계의 AI 몫이 모두 끝났다고 보이면 단계 통합 검수를 한다: 단계 목표(roadmap.json 의 note, DIAGNOSIS 등 관련 문서의 해당 절)·매뉴얼·실제 코드·테스트가 서로 맞는지 보고, 빠진 것·어긋난 것을 목록으로 쓴다. 빠진 것이 없을 때만 '단계 완료로 보임'과 근거를 쓴다.",
+    "   후보마다 실제 문제(버그·빠진 기능·보안·실패하는 검사)인지, 동작이 틀리지 않은 작은 지적(문구·표현·이름·주석·동작이 같은 정리)인지 표시한다(2.95.3). 작은 지적만 남았으면 '작은 지적만 남음'이라고 쓴다.",
+    "추측은 '추측'이라고 쓰고, 파일·줄 번호는 실제로 열어 본 것만 쓴다.",
+  ].join("\n\n");
+}
+
+export function claudePrompt({ repo, facts, parked = [], todos = [], prs = [] }) {
+  return [
+    `너는 ${repo} 의 PM(Claude)이다. 자동 모드라 사람 없이 다음 계획을 쓴다. 저장소 코드는 바꾸지 않는다(.orch/ 결과 파일만 쓴다).`,
+    `## 읽을 것\n${CONTEXT_FILES}. 아래 Codex 사전 분석을 참고하되, 계획에 쓰는 파일·함수·줄 번호는 직접 열어 확인한다.`,
+    "## Codex 사전 분석",
+    facts?.trim() ? facts.trim().slice(0, 12000) : "(없음 — Codex 를 쓰지 못함. 직접 분석한다)",
+    ...(parked.length ? [parkedSection(parked)] : []),
+    ...(todos.length ? [humanSection(todos)] : []),
+    ...(prs.length ? [openPrSection(prs)] : []),
+    "## 고르는 규칙",
+    "- roadmap.json 에서 done 이 아닌 첫 단계를 이어 간다. PM_HANDOFF.md 의 결정(예: 미룬 일)을 따른다.",
+    "- roadmap.json 에 phases 가 없거나 빈 배열이거나, 모두 done 이거나 보류(na) 단계만 남았으면: PM_HANDOFF.md '다음 할 일'과 검수 지적에서 대상을 고른다. 그중 `.github/`·`scripts/orch/` 같은 보호 경로를 바꿔야 하는 일(PM PR 몫)은 고르지 않는다. 고를 것이 없으면 .orch/NEXT_NONE.md 를 쓴다(2.72.0).",
+    "- **이미 된 일은 다시 계획하지 않는다(2.72.0)**: 고른 일이 코드·`src/lib/patchnotes.ts`(있으면)·최근 머지된 PR에 이미 있으면(같은 기능의 파일·함수·워크플로) 고르지 않는다. 인수인계가 낡은 것이므로 .orch/HUMAN_TODO.md 에 '- 인수인계 다음 할 일 N번은 이미 됨(근거: 파일 또는 패치노트 버전) — 지워 주세요'를 적고 다른 일을 고른다.",
+    MINOR_RULE,
+    "- Codex 통합 검수에 빠진 것·어긋난 것이 있으면 단계를 넘기기 전에 그것부터 계획한다.",
+    "- 그 단계의 AI 몫이 다 끝났으면: 다음 계획의 첫 스텝에 'docs/roadmap.json 의 그 단계 status 를 done, 다음 단계를 doing 으로' 를 넣고 다음 단계 일을 이어서 계획한다.",
+    "- 사람만 할 수 있는 일(운영 배포, 비밀값·환경변수, 외부 콘솔, 사용자 확인)은 계획에 넣지 않는다. 그 일이 끝났다고 가정하고 AI 가 할 수 있는 코드·테스트·문서를 계획한다. 사람 일은 .orch/HUMAN_TODO.md 에 적는다.",
+    "- 한 계획은 스텝 2~4개. 서로 관련 없는 작은 일은 한 스텝으로 묶어 스텝 수를 줄인다. 데이터 계층과 화면은 나눈다.",
+    "- **구현 AI가 쓸 수 없는 경로(2.75.0)**: `.claude/` 아래 파일(스킬·설정)은 구현 AI가 읽기만 하고 고칠 수 없다(실행 환경이 막음). `.github/`·`scripts/orch/`는 PM PR 몫이다. 그런 파일을 바꿔야 하면 스텝·done_when에 넣지 말고 계획 본문에 사람 할 일로 적는다.",
+    "- 아래 '내기 전에 스스로 점검'이 모든 프로젝트 공통 체크리스트다(2.91.0). docs/PM_HANDOFF.md 에 '계획 작성 체크리스트'가 있으면 그것도 지킨다.",
+    "- 계획 JSON 최상위에 \"phase\": \"<단계 id>\" 를 넣는다. .github/·scripts/orch/ 수정은 넣지 않는다.",
+    "- 계획 JSON 형식(엔진이 이 키만 읽는다): {\"phase\":\"9\",\"goal\":\"한 문장 목표\",\"context\":\"공통 맥락\",\"max_retries\":2,\"steps\":[{\"id\":1,\"title\":\"…\",\"task\":\"…\",\"done_when\":[\"기계로 확인할 기준\"],\"stop_if\":[\"…\"],\"paths\":[\"src/a/\"],\"needs\":[]}]}. id 는 1부터 차례로, done_when 은 1개 이상. 모든 스텝에 paths(그 스텝이 바꿀 파일·폴더, 테스트·문서 포함)와 needs(먼저 끝나야 하는 스텝 id 목록, 기다릴 것이 없으면 [])를 반드시 적는다. 엔진은 paths 가 안 겹치고 서로 기다리지 않는 스텝을 동시에 진행한다(ORCH_PARALLEL≥2). 같은 파일(공용 타입·설정·package.json·문서 목차)을 바꾸는 스텝, 앞 스텝 결과를 쓰는 스텝은 needs 로 잇는다. 다른 이름(목표·plan 감싸기 등)을 쓰지 않는다. 기존 [plan] Issue 의 JSON 을 열어 보고 같은 모양으로 쓴다.",
+    "- 구현 모델(2.89.0): 엔진은 스텝 paths 를 보고 DB·인증·결제·배포 코드를 바꾸면 Opus, 문서·테스트만이면 Sonnet, 그 밖엔 제목으로 고른다. 위험하지는 않지만 어려운 논리(동시 실행·캐시 무효화·알고리즘·통계 모델)는 그 스텝에 \"model\":\"opus\" 를 적는다. 쉬운 스텝엔 적지 않는다(토큰 절약).",
+    "- 로드맵 단계가 모두 끝났고 인수인계·검수 지적에도 AI 가 할 일이 없거나, 남은 일이 사람만 할 수 있는 일·PM PR 몫뿐이면 계획을 쓰지 않는다.",
+    ...C.planSelfCheckBlock(),
+    "## 결과 (해당하는 것만 쓴다)",
+    "1. 계획을 쓸 때: `.orch/NEXT_PLAN.md` — 첫 줄은 Issue 제목(`[plan] ` 로 시작, 120자 이하 — 넘으면 엔진이 줄임), 빈 줄 뒤 본문(한두 문단 설명 + ```json 계획 블록 하나. 다른 JSON 예시는 ```text 로 쓴다).",
+    "2. 계획을 쓰지 않을 때: `.orch/NEXT_NONE.md` — 이유 한두 줄.",
+    "3. 새 사람 할 일이 있으면: `.orch/HUMAN_TODO.md` — 한 줄에 하나, '- ' 로 시작, 무엇을 어디서(링크) 하는지 쉬운 말로. 위 '이미 있는 사람 할 일'에 있는 일은 쓰지 않는다.",
+    "4. 이미 있는 사람 할 일 중 끝났거나 겹친 것이 있으면: `.orch/HUMAN_DONE.md` — `- 번호: 근거`.",
+  ].join("\n\n");
+}
+
+/** Parse Claude's NEXT_PLAN.md → {title, body, plan} or an error. */
+export function parseNextPlan(text) {
+  const s = String(text ?? "").replace(/\r\n/g, "\n").trim();
+  if (!s) return { ok: false, error: "비어 있음" };
+  const nl = s.indexOf("\n");
+  const title = (nl < 0 ? s : s.slice(0, nl)).trim();
+  if (!/^\[plan\] \S/.test(title)) return { ok: false, error: "제목이 '[plan] …' 형식이 아님" };
+  let body = nl < 0 ? "" : s.slice(nl + 1).trim();
+  // 2.82.2: 제목이 길기만 하면 버리지 않고 줄인다(전체 제목은 본문 첫 줄에). 전에는 3분 걸려 쓴 계획을 버리고 1시간 쉬었다(퀀트 12-11 23:09).
+  const short = shortTitle(title);
+  if (short !== title) body = `**전체 제목:** ${title.slice("[plan] ".length)}\n\n${body}`;
+  let p = C.parsePlan(body);
+  if (!p.ok) {
+    // The body may quote other JSON (an API payload, a sample) before the plan. Use the block that is a valid plan and
+    // turn the other ```json fences into ```text so the engine (which reads the first ```json block) finds the plan.
+    const blocks = [...body.matchAll(/```json[^\n]*\n[\s\S]*?```/g)];
+    const hit = blocks.find((m) => C.parsePlan(m[0]).ok);
+    if (hit) {
+      body = body.replace(/```json[^\n]*\n[\s\S]*?```/g, (blk, at) => (at === hit.index ? blk : blk.replace(/^```json[^\n]*/, "```text")));
+      p = C.parsePlan(body);
+    }
+  }
+  if (!p.ok) return { ok: false, error: p.error };
+  return { ok: true, title: short, body, plan: p.plan };
+}
+
+/** 2.82.2: Issue 제목 길이 상한. 넘으면 마지막 띄어쓰기에서 자르고 '…'를 붙인다. */
+export const TITLE_MAX = 120;
+export function shortTitle(title) {
+  const t = String(title ?? "");
+  if (t.length <= TITLE_MAX) return t;
+  const cut = t.slice(0, TITLE_MAX - 1);
+  const at = cut.lastIndexOf(" ");
+  return `${(at > 20 ? cut.slice(0, at) : cut).trimEnd()}…`;
+}
+
+/** 2.95.0: 봇이 넣고 빼는 줄(로그인·열쇠 알림)은 AI가 끝남 처리하지 않는다. keepalive.TODO_KEY·claude-auth.CLAUDE_AUTH_KEY와 같다(테스트가 맞춤). */
+export const BOT_TODO_RE = /^(Codex 로그인 필요|Claude 로그인 열쇠 다시 넣기)/;
+const itemText = (l) => l.replace(/^- \[[ xX]\] /, "").trim();
+/** 2.95.0: 겹침 판정용 — 링크·기호·띄어쓰기를 지운 글자만 비교한다(말만 조금 바뀐 같은 줄을 거른다). */
+export const todoKey = (t) => String(t ?? "").replace(/\[([^\]]*)\]\([^)]*\)/g, "$1").replace(/https?:\/\/\S+/g, "").replace(/[^\p{L}\p{N}]/gu, "").toLowerCase();
+
+/** 2.95.0: 사람 할 일 Issue 에서 아직 체크 안 된 항목(접힌 옛 항목 제외) — 계획 AI 에게 번호를 붙여 보여 준다. */
+export function openTodos(body) {
+  return String(body ?? "").split("\n").filter((l) => /^- \[ \] \S/.test(l)).map(itemText);
+}
+
+/** 2.95.0: 계획 AI 에게 보여 줄 '이미 있는 사람 할 일' 절. 같은 일을 말만 바꿔 다시 쓰던 문제(목록 520줄, 12-12) 때문. */
+export function humanSection(todos) {
+  if (!todos?.length) return "";
+  const shown = todos.slice(0, 40);
+  return [
+    "## 이미 있는 사람 할 일 (번호: 내용)",
+    ...shown.map((t, i) => `${i + 1}: ${t.length > 220 ? `${t.slice(0, 219)}…` : t}`),
+    ...(todos.length > shown.length ? [`(그 밖에 ${todos.length - shown.length}개 더 있음)`] : []),
+    "- 위 목록에 이미 있는 일은 말을 바꿔서라도 `.orch/HUMAN_TODO.md` 에 다시 쓰지 않는다. 새로 생긴 일만 쓴다.",
+    "- 위 항목이 이미 끝났거나(근거: 머지된 PR·main 의 파일·닫힌 Issue) 다른 번호와 같은 일이면 `.orch/HUMAN_DONE.md` 에 한 줄에 하나 `- 번호: 근거` 로 쓴다. 겹치면 `- 번호: N번과 같음`. 사람이 바깥 콘솔·비밀값에서 하는 일은 저장소에서 확인되지 않으면 적지 않는다.",
+  ].join("\n");
+}
+
+/** 2.95.0: HUMAN_DONE.md(`- 번호: 근거`) → [{text, why}]. 모르는 번호·봇 줄은 버린다. */
+export function parseHumanDone(md, todos) {
+  const out = [];
+  for (const l of String(md ?? "").split("\n")) {
+    const m = /^\s*-\s*(\d+)\s*[:：]\s*(.+)$/.exec(l);
+    if (!m) continue;
+    const text = todos?.[Number(m[1]) - 1];
+    if (!text || BOT_TODO_RE.test(text)) continue;
+    out.push({ text, why: m[2].trim().slice(0, 160) });
+  }
+  return out;
+}
+
+/** Merge new human to-do lines into the orch:human Issue body (dedupe, keep done ones), and set the state marker.
+ *  2.95.0: 링크·기호만 다른 같은 줄도 겹침으로 보고, 새 줄은 접힌 옛 항목(<details>) 앞에 넣고, done 항목은 체크한다. */
+export function humanBody(prevBody, { todos = [], state, done = [] }) {
+  let lines = String(prevBody ?? "").replace(NEXT_MARK_RE, "").split("\n");
+  const doneBy = new Map(done.map((d) => [d.text, d.why]));
+  if (doneBy.size) lines = lines.map((l) => (/^- \[ \] /.test(l) && doneBy.has(itemText(l)) ? `- [x] ${itemText(l)} — 자동 확인: ${doneBy.get(itemText(l))}` : l));
+  const have = new Set(lines.map((l) => todoKey(itemText(l))).filter(Boolean));
+  const head = lines.some((l) => l.startsWith("## 사람 할 일")) ? [] : ["## 사람 할 일", "", "자동 모드가 건너뛴, 사람만 할 수 있는 일입니다. 끝나면 체크하세요. 대화를 시작하면 PM 이 이 목록부터 같이 봅니다.", ""];
+  const add = [];
+  for (const t of todos.map((x) => x.replace(/^-\s*(\[[ x]\]\s*)?/, "").trim()).filter(Boolean)) {
+    const k = todoKey(t);
+    if (!k || have.has(k)) continue;
+    have.add(k);
+    add.push(`- [ ] ${t}`);
+  }
+  const body = lines.filter((l, i, a) => !(l === "" && a[i - 1] === ""));
+  const at = body.findIndex((l) => l.startsWith("<details>"));
+  let merged;
+  if (at < 0 || !add.length) merged = [...head, ...body, ...add];
+  else {
+    const before = body.slice(0, at);
+    while (before.length && before[before.length - 1] === "") before.pop();
+    merged = [...head, ...before, ...add, "", ...body.slice(at)];
+  }
+  const out = merged.join("\n").trim();
+  return `${out}\n\n<!-- orch-next:v1 ${JSON.stringify(state)} -->`;
+}
+
+// ---------------------------------------------------------------- CLI
+
+const env = process.env;
+
+function setOutput(key, value) {
+  const v = String(value ?? "");
+  if (!env.GITHUB_OUTPUT) return console.log(`[plan-next] ${key}=${v.slice(0, 200)}`);
+  const delim = `PN_${Math.random().toString(36).slice(2)}`;
+  fs.appendFileSync(env.GITHUB_OUTPUT, `${key}<<${delim}\n${v}\n${delim}\n`);
+}
+
+async function context() {
+  const gh = client(env.BOT_PAT, env.GITHUB_REPOSITORY);
+  const issues = await gh.get("/issues?state=all&sort=created&direction=desc&per_page=100");
+  const human = (await gh.all(`/issues?labels=${encodeURIComponent(HUMAN_LABEL)}&state=open`)).find((i) => !i.pull_request) ?? null;
+  const main = await gh.get("/git/ref/heads/main");
+  return { gh, issues, human, mainSha: main.object.sha };
+}
+
+async function prepare() {
+  const { gh, issues, human, mainSha } = await context();
+  const sw = C.readSwitches(env);
+  const g = gate({ auto: sw.auto, issues, human, mainSha, dailyCap: Number(env.ORCH_DAILY_PLANS) || DEFAULT_DAILY_CAP, switches: sw });
+  if (g.skip) { console.log(`[plan-next] skip: ${g.reason}`); setOutput("skip", "true"); setOutput("reason", g.reason); return; }
+  setOutput("claude", g.claude === false ? "false" : "true");   // 2.98.0: Claude 모델이 모두 꺼지면 Codex만 씀
+  const repo = env.GITHUB_REPOSITORY;
+  fs.writeFileSync(path.join(env.RUNNER_TEMP ?? ".", "plan-next-codex.md"), codexPrompt({ repo }));
+  fs.writeFileSync(path.join(env.RUNNER_TEMP ?? ".", "plan-next-parked.json"), JSON.stringify(g.parked ?? []));
+  fs.writeFileSync(path.join(env.RUNNER_TEMP ?? ".", "plan-next-human.json"), JSON.stringify(openTodos(human?.body)));   // 2.95.0
+  // 2.95.2: 열린 PR(파일 목록 포함). 읽기 실패는 계획을 막지 않고 빈 목록으로.
+  let prs = [];
+  try {
+    const open = openPrInfo((await gh.all("/pulls?state=open")).map((p) => ({ ...p, files: [] })));
+    for (const p of open) p.files = (await gh.all(`/pulls/${p.number}/files`)).map((f) => f.filename).slice(0, 30);
+    prs = open;
+  } catch (e) { console.log(`[plan-next] 열린 PR 읽기 실패 — 목록 없이 진행 (${e?.status ?? "오류"})`); }
+  fs.writeFileSync(path.join(env.RUNNER_TEMP ?? ".", "plan-next-prs.json"), JSON.stringify(prs));
+  if (g.parked?.length) console.log(`[plan-next] 사람 판단 대기 run 을 피해 계획: ${g.parked.map((r) => `#${r.number}`).join(", ")}`);
+  setOutput("skip", "false");
+}
+
+async function claude() {
+  const read = (f) => { try { return fs.readFileSync(f, "utf8"); } catch { return ""; } };
+  const facts = read(path.join(env.RUNNER_TEMP ?? ".", "codex-facts.md"));
+  let parked = [];
+  try { parked = JSON.parse(read(path.join(env.RUNNER_TEMP ?? ".", "plan-next-parked.json")) || "[]"); } catch { /* none */ }
+  let todos = [];
+  try { todos = JSON.parse(read(path.join(env.RUNNER_TEMP ?? ".", "plan-next-human.json")) || "[]"); } catch { /* none */ }
+  let prs = [];
+  try { prs = JSON.parse(read(path.join(env.RUNNER_TEMP ?? ".", "plan-next-prs.json")) || "[]"); } catch { /* none */ }
+  const prompt = claudePrompt({ repo: env.GITHUB_REPOSITORY, facts, parked, todos, prs });
+  fs.writeFileSync(path.join(env.RUNNER_TEMP ?? ".", "plan-next-pm.md"), prompt);   // Codex fallback uses the same prompt
+  setOutput("prompt", prompt);
+}
+
+/**
+ * 2.99.0: 계획 쓰기 실패 뒤 쉬는 시간. 첫 실패는 10분 뒤 한 번 더(일시적 오류가 대부분), 연속 실패부터 1시간.
+ * 전에는 첫 실패에도 1시간 쉬어 Quant가 83분을 잃었다(병목 조사 12-13, 원인 12).
+ */
+export const failCoolMin = (count) => ((count ?? 1) >= 2 ? 60 : 10);
+/** When a failed plan-next may run again (gate cool-down + 1 minute). */
+export const retryAt = (failAtIso, count = 1) => new Date(Date.parse(failAtIso) + (failCoolMin(count) + 1) * 60 * 1000).toISOString();
+
+async function publish() {
+  const { gh, issues, human, mainSha } = await context();
+  const g = gate({ auto: C.readSwitches(env).auto, issues, human, mainSha, dailyCap: Number(env.ORCH_DAILY_PLANS) || DEFAULT_DAILY_CAP });
+  if (g.skip) return console.log(`[plan-next] skip at publish: ${g.reason}`);
+  const read = (f) => { try { return fs.readFileSync(f, "utf8"); } catch { return ""; } };
+  const todos = read(".orch/HUMAN_TODO.md").split("\n").filter((l) => /^\s*-\s+\S/.test(l));
+  let shown = [];
+  try { shown = JSON.parse(read(path.join(env.RUNNER_TEMP ?? ".", "plan-next-human.json")) || "[]"); } catch { /* none */ }
+  const done = parseHumanDone(read(".orch/HUMAN_DONE.md"), shown);   // 2.95.0: 끝났거나 겹친 옛 항목 체크
+  const next = parseNextPlan(read(".orch/NEXT_PLAN.md"));
+  const none = read(".orch/NEXT_NONE.md").trim();
+  const now = new Date().toISOString();
+
+  let state, title, note;
+  if (!next.ok && !none) {
+    // Claude wrote nothing usable (usage limit, error, bad format): no plan, retry after a cool-down.
+    console.log(`[plan-next] NEXT_PLAN.md 앞부분 (형식 확인용):\n${read(".orch/NEXT_PLAN.md").slice(0, 1500)}`);
+    const prev = readNextState(human?.body);
+    const failCount = prev?.failAt && Date.parse(now) - Date.parse(prev.failAt) < 3 * 3600_000 ? (prev.failCount ?? 1) + 1 : 1;   // 3시간 안 연속 실패만 셈
+    state = { none: false, at: now, mainSha, failAt: now, failCount, reason: next.error.slice(0, 300) };
+    note = `🤖 자동 모드: 다음 계획 작성 실패(${failCount}번째) — ${state.reason} (${failCoolMin(failCount)}분 뒤 다시 시도)`;
+  } else if (next.ok) {
+    const body = `${PLAN_MARK}\n${next.body}\n\n---\n_🤖 자동 모드: PM(Claude)이 다음 계획을 썼습니다(Codex 사전 분석 참고). 감사를 통과하면 자동으로 시작합니다._`;
+    const issue = await gh.post("/issues", { title: next.title, body });   // owner PAT → plan-review runs (owner-authored)
+    state = { none: false, at: now, mainSha, plan: issue.number };
+    note = `🤖 다음 계획 #${issue.number}: ${next.title}`;
+    title = next.title;
+  } else {
+    state = { none: true, at: now, mainSha, reason: (none || next.error).slice(0, 300) };
+    note = `🤖 자동 모드: 다음 계획 없음 — ${state.reason}`;
+  }
+  // Human to-do + state marker live in one open orch:human Issue.
+  if (human) {
+    await gh.patch(`/issues/${human.number}`, { body: humanBody(human.body, { todos, state, done }) });
+  } else {
+    try { await gh.post("/labels", { name: HUMAN_LABEL, color: "fbca04", description: "자동 모드가 건너뛴 사람 할 일" }); } catch (e) { if (e.status !== 422) throw e; }
+    await gh.post("/issues", { title: "사람 할 일 (자동 모드)", body: humanBody("", { todos, state }), labels: [HUMAN_LABEL] });
+  }
+  // Schedules are unreliable (GitHub drops them for hours): wake the watchdog ourselves when the cool-down ends.
+  // 쓰기에 실패하면 10분(연속이면 1시간) 쉰다(retryAt). 그 뒤 다시 부르는 것은 순찰 G2(reconcile.mjs) — 잠자는 wait.yml은 2.21.0에 뺐다.
+  console.log(`[plan-next] ${note}`);
+}
+
+if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+  const cmd = { prepare, claude, publish }[process.argv[2]];
+  if (!cmd) { console.error("usage: plan-next.mjs prepare|claude|publish"); process.exit(2); }
+  applyWeeklyLock(process.env).then(cmd).catch((e) => { console.error(e); process.exit(1); });   // 2.103.0: 주간 사용량 잠금
+}

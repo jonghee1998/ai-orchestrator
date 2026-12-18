@@ -1,0 +1,77 @@
+// 시험장 전용 시험 스위치 (엔진 2.100.0). 전체 점검 11번(모든 경로를 시험장에서 실제로 돌리기)을 위해.
+// 스위치(ORCH_FABLE 등)는 저장소 변수라 PM 세션에서 못 바꾸고, 시험장에서 한 번도 꺼 본 적이 없어
+// 'Fable OFF라 Opus'·'Codex OFF'·'Claude 한도 → Codex가 이어서' 같은 경로가 실제로 돈 적이 없었다(2026-12-13 점검).
+// 그래서 시험장(orch-sandbox) main의 .github/orch-test-switches.json 이 있으면 엔진 워크플로가 그 내용을
+// ORCH_TEST_SWITCHES 로 넘기고, 여기서 저장소 변수 위에 덮는다. 다른 저장소에서는 아무 일도 하지 않는다.
+// 형식: {"until":"<ISO, 지금부터 6시간 안>","switches":{"fable":"off","codex":"off",...},"fakeClaudeLimitUntil":"<ISO>"}
+//   until 이 지났거나 6시간보다 멀면 통째로 무시(잊고 둔 파일이 시험장을 계속 바꾸지 않게).
+//   2.103.0: "fakeClaudeWeek":{"pct":63,"resetsAt":"<ISO, 8일 안>"} 가짜 Claude 7일 사용량, "claudeCap":"30" 잠금 %(10단위) — 주간 잠금 시험(weekly-lock.mjs).
+//   fakeClaudeLimitUntil: 그때까지 Claude 구현·수정이 '사용량 한도'로 끝난 것처럼 한다(진짜 한도 판정 코드 limit.mjs 를 그대로 탐).
+
+export const SANDBOX_REPO = "jonghee1998/orch-sandbox";
+export const TEST_FILE = ".github/orch-test-switches.json";
+export const MAX_HOURS = 6;
+export const SWITCH_ENV = {
+  sonnet: "ORCH_SONNET", opus: "ORCH_OPUS", fable: "ORCH_FABLE", codex: "ORCH_CODEX", codexDev: "ORCH_CODEX_DEV",
+  paused: "ORCH_PAUSED", auto: "ORCH_AUTO", parallel: "ORCH_PARALLEL",   // 2.104.0: 작업 시간대(window) 없앰
+};
+const VALUE_RE = /^[\w:.\- ]{0,20}$/;
+
+const within = (iso, nowMs) => {
+  const t = Date.parse(iso ?? "");
+  return Number.isFinite(t) && t > nowMs && t - nowMs <= MAX_HOURS * 3600_000;
+};
+
+/** 시험 스위치 파일 내용(env.ORCH_TEST_SWITCHES)을 읽는다. 시험장이 아니거나 형식이 틀리거나 기한이 지났으면 null. */
+export function readTestSwitches(env = {}, nowMs = Date.now()) {
+  if (env.GITHUB_REPOSITORY !== SANDBOX_REPO) return null;
+  const raw = String(env.ORCH_TEST_SWITCHES ?? "").trim();
+  if (!raw) return null;
+  let j;
+  try { j = JSON.parse(raw); } catch { return null; }
+  if (!j || typeof j !== "object" || !within(j.until, nowMs)) return null;
+  const switches = {};
+  for (const [k, v] of Object.entries(j.switches ?? {})) {
+    if (SWITCH_ENV[k] && VALUE_RE.test(String(v))) switches[SWITCH_ENV[k]] = String(v);
+  }
+  const fake = within(j.fakeClaudeLimitUntil, nowMs) ? new Date(Date.parse(j.fakeClaudeLimitUntil)).toISOString() : null;
+  const wk = j.fakeClaudeWeek;
+  const wkReset = Date.parse(wk?.resetsAt ?? "");
+  const fakeClaudeWeek = wk && Number(wk.pct) >= 0 && Number(wk.pct) <= 100 && Number.isFinite(wkReset) && wkReset > nowMs && wkReset - nowMs <= 8 * 24 * 3600_000
+    ? { pct: Number(wk.pct), resetsAt: new Date(wkReset).toISOString(), checkedAt: new Date(nowMs).toISOString() } : null;
+  const claudeCap = /^(10|20|30|40|50|60|70|80|90|100)$/.test(String(j.claudeCap ?? "")) ? String(j.claudeCap) : null;
+  return { until: new Date(Date.parse(j.until)).toISOString(), switches, fakeClaudeLimitUntil: fake, fakeClaudeWeek, claudeCap };
+}
+
+/** 저장소 변수(env) 위에 시험 스위치를 덮은 env. 시험 스위치가 없으면 env 그대로. */
+export function withTestSwitches(env = {}, nowMs = Date.now()) {
+  const t = readTestSwitches(env, nowMs);
+  return t && Object.keys(t.switches).length ? { ...env, ...t.switches } : env;
+}
+
+/** 가짜 Claude 한도의 대본(claude-execution-output.json) — limit.mjs 가 진짜 한도 이벤트처럼 읽는다. */
+export function fakeLimitTranscript(untilIso) {
+  const resetsAt = Math.floor(Date.parse(untilIso) / 1000);
+  return `${JSON.stringify({ type: "rate_limit_event", rate_limit_info: { status: "rejected", resetsAt, unifiedWindows: { five_hour: { status: "rejected", resetsAt } } } })}\n`
+    + `${JSON.stringify({ type: "result", is_error: true, result: "시험장 시험: 가짜 Claude 사용량 한도" })}\n`;
+}
+
+// 워크플로 단계 조건(if:)은 JS가 아니라 vars.ORCH_CODEX / vars.ORCH_CODEX_DEV 를 직접 본다(2.100.0 검수 지적).
+// 그래서 시험장 단계가 시험 스위치를 덮은 실제 값을 ORCH_GATE_CODEX / ORCH_GATE_CODEX_DEV 로 $GITHUB_ENV 에 쓰고,
+// 단계 조건은 (env.ORCH_GATE_CODEX || vars.ORCH_CODEX) 를 본다. 다른 저장소에선 이 단계가 안 돌아 vars 그대로.
+// 2.100.0: 모든 스위치(9개, 2.104.0 작업 시간대 삭제로 8개). 워크플로가 vars.ORCH_X 대신 (env.ORCH_GATE_X || vars.ORCH_X)로 읽는다.
+export const GATE_ENV = Object.fromEntries(Object.values(SWITCH_ENV).map((k) => [k, k.replace(/^ORCH_/, "ORCH_GATE_")]));
+/** 단계 조건에 쓸 값 줄(KEY=값). 시험 스위치가 그 스위치를 덮을 때만. */
+export function gateLines(env = {}, nowMs = Date.now()) {
+  const t = readTestSwitches(env, nowMs);
+  if (!t) return [];
+  return Object.entries(GATE_ENV).filter(([k]) => k in t.switches).map(([k, g]) => `${g}=${t.switches[k]}`);
+}
+
+import { fileURLToPath } from "node:url";
+import { appendFileSync } from "node:fs";
+if (process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1] && process.argv[2] === "gate") {
+  const lines = gateLines(process.env);
+  if (lines.length && process.env.GITHUB_ENV) appendFileSync(process.env.GITHUB_ENV, lines.join("\n") + "\n");
+  console.log(lines.length ? `단계 조건용 시험 스위치: ${lines.join(", ")}` : "단계 조건용 시험 스위치 없음");
+}

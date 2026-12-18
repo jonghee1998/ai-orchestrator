@@ -1,0 +1,254 @@
+// 2.103.0 Claude 주간 사용량 잠금 재발 방지 (사용자 12-18 "주간한도에 따른 락 … 기본 50% … 10단위 … 초기화되면 다시 50%",
+// "잠금걸린동안은 전체 멈춤임"). 잠금 넘김·초기화 후 50%·10단위 아닌 값 거부·낡은 기록 무시·모든 진입점이 잠금을 읽는지.
+import test from "node:test";
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import path from "node:path";
+import * as C from "./core.mjs";
+import { readWeeklyLock, applyWeeklyLock, lockRepos, HUB } from "./weekly-lock.mjs";
+import { decideUnblock } from "./pm-unblock.mjs";
+import { weekFromTranscript, recordWeek } from "./weekly-record.mjs";
+import { SANDBOX_REPO } from "./test-switches.mjs";
+
+const NOW = Date.parse("2026-12-18T06:00:00Z");
+const RESET = "2026-12-24T15:00:00.000Z";          // 그 주 초기화(한국시간 12/25 00:00)
+const iso = (min) => new Date(NOW + min * 60_000).toISOString();
+const reading = (pct, extra = {}) => ({ pct, resetsAt: RESET, checkedAt: iso(-10), ...extra });
+
+test("2.103.0 잠금: 지금 사용량이 잠금 % 이상이면 잠기고, 아래면 안 잠김", () => {
+  assert.match(C.weeklyLockReason(reading(50), 50, NOW), /^Claude 주간 사용량 잠금\(지금 50% ≥ 잠금 50%\)/);
+  assert.match(C.weeklyLockReason(reading(63), 50, NOW), /12\/25 00:00\(한국시간\) 주간 초기화 때 풀림/);
+  assert.equal(C.weeklyLockReason(reading(49.9), 50, NOW), null);
+  assert.equal(C.weeklyLockReason(reading(63), 70, NOW), null, "잠금 %를 올리면 풀림");
+  assert.equal(C.weeklyLockReason(null, 50, NOW), null, "기록이 없으면 잠그지 않음(진짜 한도는 기존 한도 처리가 맡음)");
+  assert.ok(C.isWeeklyLock(C.weeklyLockReason(reading(63), 50, NOW)));
+  assert.equal(C.isWeeklyLock("일시정지"), false);
+});
+
+test("2.103.0 잠금 중에는 Claude·Codex 모두 멈춤: gateReason이 일시정지 다음으로 잠금 이유를 돌려줌", () => {
+  const lock = C.weeklyLockReason(reading(63), 50, NOW);
+  const sw = C.readSwitches({ ORCH_CLAUDE_LOCK: lock });
+  assert.equal(sw.lock, lock);
+  assert.equal(C.gateReason(sw), lock);
+  assert.match(C.gateReason(C.readSwitches({ ORCH_CLAUDE_LOCK: lock, ORCH_PAUSED: "on" })), /일시정지/);
+  assert.equal(C.gateReason(C.readSwitches({ ORCH_CODEX: "on" })), null);
+});
+
+test("2.103.0 초기화 뒤 50%: 저장한 잠금 %는 그 주 초기화 시각까지만, 지나면 기본 50", () => {
+  assert.equal(C.WEEKLY_CAP_DEFAULT, 50);
+  assert.equal(C.capFor(`70@${RESET}`, NOW), 70);
+  assert.equal(C.capFor(`70@${RESET}`, Date.parse(RESET)), 50, "초기화 시각이 되면 50");
+  assert.equal(C.capFor(`70@${RESET}`, Date.parse(RESET) + 1), 50);
+  assert.equal(C.capFor("", NOW), 50, "저장값 없음");
+  assert.equal(C.capFor(`70@${new Date(NOW + 9 * 24 * 3600_000).toISOString()}`, NOW), 50, "8일보다 먼 기한은 믿지 않음");
+  // 저장할 때: 초기화 시각을 모르면(또는 지났거나 너무 멀면) 지금부터 7일
+  assert.equal(C.capValue(70, RESET, NOW), `70@${RESET}`);
+  assert.equal(C.capValue(70, iso(-1), NOW), `70@${new Date(NOW + 7 * 24 * 3600_000).toISOString()}`);
+  assert.equal(C.capValue(70, null, NOW), `70@${new Date(NOW + 7 * 24 * 3600_000).toISOString()}`);
+});
+
+test("2.103.0 10단위가 아닌 잠금 %는 거부(저장도, 읽기도 50으로)", () => {
+  for (const v of [10, "20", 50, 100, " 90 "]) assert.equal(C.validCap(v), Number(String(v).trim()));
+  for (const v of [0, 5, 55, 49, 110, 1000, -10, "abc", "", null, undefined, "50%", "5e1", 50.0001]) {
+    assert.equal(C.validCap(v), null, `거부: ${JSON.stringify(v)}`);
+  }
+  assert.equal(C.capValue(55, RESET, NOW), null);
+  assert.equal(C.capFor(`55@${RESET}`, NOW), 50);
+  assert.equal(C.capFor(`abc@${RESET}`, NOW), 50);
+  assert.deepEqual(C.WEEKLY_CAP_STEPS, [10, 20, 30, 40, 50, 60, 70, 80, 90, 100]);
+});
+
+test("2.103.0 낡은 기록 무시: 초기화 시각이 지난 기록(지난주 100% 등)·미래 확인 시각은 버리고 가장 최근 유효 기록을 고름", () => {
+  const old = { pct: 100, resetsAt: iso(-60), checkedAt: iso(-3 * 24 * 60) };   // 12-15 예비 기록 100% 같은 것
+  assert.equal(C.pickWeekReading([old], NOW), null);
+  assert.equal(C.weeklyLockReason(old, 50, NOW), null, "지난주 100%로 잠그지 않음");
+  const a = reading(40, { checkedAt: iso(-30) }), b = reading(63, { checkedAt: iso(-5) });
+  assert.deepEqual(C.pickWeekReading([a, old, b], NOW), b);
+  assert.deepEqual(C.pickWeekReading([b, a], NOW), b);
+  assert.equal(C.pickWeekReading([reading(90, { checkedAt: iso(30) })], NOW), null, "시계가 앞선 기록");
+  assert.equal(C.pickWeekReading([reading(90, { resetsAt: new Date(NOW + 9 * 24 * 3600_000).toISOString() })], NOW), null);
+});
+
+test("2.103.0 사용량 메모 형식: 쓰고 다시 읽으면 같은 값, 틀린 형식은 버림", () => {
+  const r = { pct: 63.4, resetsAt: RESET, checkedAt: iso(0) };
+  const memo = C.weekMemo(r);
+  assert.equal(memo, `7일 63.4% · 초기화 ${RESET} · 확인 ${iso(0)}`);
+  assert.deepEqual(C.parseWeekMemo(memo), r);
+  assert.ok(memo.length <= 100, "GitHub 라벨 설명은 100자까지");
+  for (const bad of ["", "7일 % · 초기화 x · 확인 y", "7일 120% · 초기화 2026-12-24T15:00:00Z · 확인 2026-12-18T06:00:00Z", "hello"]) assert.equal(C.parseWeekMemo(bad), null);
+});
+
+test("2.103.0 Claude 실행 기록에서 7일 사용률·초기화 시각을 읽음(JSON 배열·줄마다 JSON, 마지막 이벤트)", () => {
+  const ev = (u, resetSec) => ({ type: "rate_limit_event", rate_limit_info: { status: "allowed", unifiedWindows: { five_hour: { utilization: 0.1, resetsAt: 1 }, seven_day: { utilization: u, resetsAt: resetSec } } } });
+  const sec = Date.parse(RESET) / 1000;
+  const arr = JSON.stringify([{ type: "system" }, ev(0.41, sec), { type: "assistant" }, ev(0.634, sec), { type: "result" }]);
+  assert.deepEqual(weekFromTranscript(arr), { pct: 63.4, resetsAt: RESET });
+  const lines = [ev(0.2, sec), ev(0.5, sec)].map((e) => JSON.stringify(e)).join("\n");
+  assert.deepEqual(weekFromTranscript(lines), { pct: 50, resetsAt: RESET });
+  assert.equal(weekFromTranscript(JSON.stringify([{ type: "result" }])), null);
+  assert.equal(weekFromTranscript(""), null);
+});
+
+// 가짜 GitHub: labels[repo][name] = description
+function fakeGitHub(labels = {}, { projects = [] } = {}) {
+  const calls = [];
+  const f = async (url, init = {}) => {
+    const u = new URL(url);
+    const method = init.method ?? "GET";
+    calls.push({ method, path: u.pathname, body: init.body ? JSON.parse(init.body) : null, auth: init.headers?.Authorization });
+    const m = /^\/repos\/([^/]+\/[^/]+)\/(.*)$/.exec(u.pathname);
+    const json = (status, body) => new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json" } });
+    if (!m) return json(404, {});
+    const [, repo, rest] = m;
+    if (rest === "contents/docs/projects.json") return json(200, { content: Buffer.from(JSON.stringify({ projects })).toString("base64") });
+    const lm = /^labels\/(.+)$/.exec(rest);
+    if (lm && method === "GET") {
+      const name = decodeURIComponent(lm[1]);
+      const d = labels[repo]?.[name];
+      return d == null ? json(404, {}) : json(200, { name, description: d });
+    }
+    if (lm && method === "PATCH") {
+      const name = decodeURIComponent(lm[1]);
+      if (labels[repo]?.[name] == null) return json(404, {});
+      labels[repo][name] = JSON.parse(init.body).description;
+      return json(200, {});
+    }
+    if (rest === "labels" && method === "POST") {
+      const b = JSON.parse(init.body);
+      (labels[repo] ??= {})[b.name] = b.description;
+      return json(201, {});
+    }
+    return json(404, {});
+  };
+  return { f, calls, labels };
+}
+
+test("2.103.0 엔진은 등록된 모든 저장소+허브+시험장의 메모 중 최신 유효값과 허브 잠금 %로 판정", async () => {
+  const Q = "jonghee1998/Quant-Auto-Trade";
+  const g = fakeGitHub({
+    [HUB]: { [C.WEEKLY_CAP_LABEL]: `60@${RESET}`, [C.WEEKLY_MEMO_LABEL]: C.weekMemo(reading(40, { checkedAt: iso(-120) })) },
+    [Q]: { [C.WEEKLY_MEMO_LABEL]: C.weekMemo(reading(62, { checkedAt: iso(-3) })) },
+  }, { projects: [{ repo: Q }, { repo: "bad repo name" }] });
+  assert.deepEqual((await lockRepos({ fetchFn: g.f })).sort(), [HUB, SANDBOX_REPO, Q].sort());
+  const r = await readWeeklyLock({ GITHUB_REPOSITORY: Q, GITHUB_TOKEN: "t" }, { fetchFn: g.f, nowMs: NOW });
+  assert.equal(r.cap, 60);
+  assert.equal(r.reading.pct, 62);
+  assert.match(r.lock, /지금 62% ≥ 잠금 60%/);
+  // 잠금 %가 없으면 기본 50
+  const g2 = fakeGitHub({ [Q]: { [C.WEEKLY_MEMO_LABEL]: C.weekMemo(reading(45)) } }, { projects: [{ repo: Q }] });
+  const r2 = await readWeeklyLock({ GITHUB_REPOSITORY: Q }, { fetchFn: g2.f, nowMs: NOW });
+  assert.equal(r2.cap, 50);
+  assert.equal(r2.lock, "");
+});
+
+test("2.103.0 읽기 실패는 잠그지 않음(fail open), 이미 넘겨받은 잠금 값은 그대로", async () => {
+  const env = { GITHUB_REPOSITORY: "o/r" };
+  const r = await applyWeeklyLock(env, { fetchFn: async () => { throw new Error("network"); }, nowMs: NOW });
+  assert.equal(env.ORCH_CLAUDE_LOCK, "");
+  assert.equal(r.lock, "");
+  const env2 = { ORCH_CLAUDE_LOCK: "Claude 주간 사용량 잠금(테스트)" };
+  await applyWeeklyLock(env2, { fetchFn: async () => { throw new Error("불리면 안 됨"); } });
+  assert.equal(env2.ORCH_CLAUDE_LOCK, "Claude 주간 사용량 잠금(테스트)");
+});
+
+test("2.103.0 Claude 작업 뒤 사용량 메모를 자기 저장소 라벨에 씀(없으면 만듦), 기록·토큰 없으면 안 씀", async () => {
+  const sec = Date.parse(RESET) / 1000;
+  const text = JSON.stringify([{ type: "rate_limit_event", rate_limit_info: { unifiedWindows: { seven_day: { utilization: 0.55, resetsAt: sec } } } }]);
+  const g = fakeGitHub({});
+  const env = { GITHUB_REPOSITORY: "o/r", BOT_PAT: "pat" };
+  const a = await recordWeek(text, env, { fetchFn: g.f, nowMs: NOW });
+  assert.equal(a.wrote, true);
+  assert.deepEqual(C.parseWeekMemo(g.labels["o/r"][C.WEEKLY_MEMO_LABEL]), { pct: 55, resetsAt: RESET, checkedAt: iso(0) });
+  assert.deepEqual(g.calls.map((c) => c.method), ["PATCH", "POST"]);
+  const b = await recordWeek(text, env, { fetchFn: g.f, nowMs: NOW + 60_000 });
+  assert.equal(b.wrote, true);
+  assert.equal(g.calls.at(-1).method, "PATCH");
+  assert.equal((await recordWeek("", env, { fetchFn: g.f })).wrote, false);
+  assert.equal((await recordWeek(text, { GITHUB_REPOSITORY: "o/r" }, { fetchFn: g.f })).wrote, false);
+});
+
+test("2.103.0 시험장만: fakeClaudeWeek·claudeCap 으로 덮어 실제 잠금을 시험, 다른 저장소는 무시", async () => {
+  const sw = JSON.stringify({ until: iso(60), fakeClaudeWeek: { pct: 40, resetsAt: RESET }, claudeCap: "30" });
+  const g = fakeGitHub({});
+  const box = await readWeeklyLock({ GITHUB_REPOSITORY: SANDBOX_REPO, ORCH_TEST_SWITCHES: sw }, { fetchFn: g.f, nowMs: NOW });
+  assert.equal(box.cap, 30);
+  assert.match(box.lock, /지금 40% ≥ 잠금 30%/);
+  const other = await readWeeklyLock({ GITHUB_REPOSITORY: "jonghee1998/Quant-Auto-Trade", ORCH_TEST_SWITCHES: sw }, { fetchFn: g.f, nowMs: NOW });
+  assert.equal(other.lock, "");
+  assert.equal(other.cap, 50);
+});
+
+test("2.103.0 끝난 결과 올리기는 잠금으로 버리지 않고(finishGate), 새 작업 판단은 그대로 잠김(gateReason)", async () => {
+  const sw = JSON.stringify({ until: iso(60), fakeClaudeWeek: { pct: 90, resetsAt: RESET } });
+  const env = { GITHUB_REPOSITORY: SANDBOX_REPO, ORCH_TEST_SWITCHES: sw };
+  await applyWeeklyLock(env, { fetchFn: fakeGitHub({}).f, nowMs: NOW });   // 결과 올리는 단계도 잠금을 읽는다
+  const s = C.readSwitches(env);
+  assert.match(C.gateReason(s), /지금 90% ≥ 잠금 50%/);   // 그 중에 보내는 검수·다음 스텝은 대기
+  assert.equal(C.finishGate(s), null);                    // 끝난 결과는 올림
+  assert.equal(C.finishGate({ ...s, paused: true }), C.gateReason({ ...s, lock: "", paused: true }));   // 일시정지 등 다른 관문은 그대로
+  // pm-unblock: 끝난 PM 진단(publish)은 잠금이어도 반영, 새 진단 시작(prepare)은 멈춤
+  const plan = { goal: "g", steps: [{ id: 1, title: "t1", task: "k1", done_when: ["d"] }] };
+  const issue = { body: "계획\n\n```json\n" + JSON.stringify(plan) + "\n```\n" + C.stateMarker({ v: 1, status: "blocked", step: 1, reason: "r", blockedAt: "T1" }) };
+  const base = { issue, comments: [], owner: "o", auto: true, codex: true, opus: true };
+  assert.equal(decideUnblock({ ...base, gate: C.gateReason(s) }).skip, true);
+  const fin = decideUnblock({ ...base, gate: C.finishGate(s) });
+  assert.equal(fin.skip, false, fin.reason);
+});
+
+// ---- 빠짐 방지(정적 점검)
+const HERE = path.dirname(new URL(import.meta.url).pathname);
+const ROOT = path.resolve(HERE, "../..");
+
+test("2.103.0 스위치를 읽는 모든 엔진 진입점은 먼저 applyWeeklyLock을 부른다(새 진입점이 잠금을 빼먹지 않게)", () => {
+  const files = [...fs.readdirSync(HERE).filter((f) => f.endsWith(".mjs") && !f.endsWith(".test.mjs")).map((f) => path.join(HERE, f)), path.join(ROOT, "scripts/retro.mjs")];
+  const missing = [];
+  for (const f of files) {
+    const src = fs.readFileSync(f, "utf8");
+    const usesGate = /\breadSwitches\(|\bdecideGate\(/.test(src) && /process\.argv\[1\]/.test(src);
+    // models.mjs CLI는 모델 이름만 고른다(관문은 그 앞 단계 plan-next·plan-revise·gate.mjs가 잠금을 읽고 판정).
+    if (!usesGate || /(weekly-lock|core|models)\.mjs$/.test(f)) continue;
+    if (!/applyWeeklyLock\(process\.env\)/.test(src)) missing.push(path.relative(ROOT, f));
+  }
+  assert.deepEqual(missing, []);
+});
+
+test("2.103.0 Claude를 돌리고 토큰을 세는 워크플로는 모두 주간 사용량 메모도 남긴다", () => {
+  const dir = path.join(ROOT, ".github/workflows");
+  const missing = [];
+  for (const f of fs.readdirSync(dir).filter((x) => x.endsWith(".yml"))) {
+    const y = fs.readFileSync(path.join(dir, f), "utf8");
+    const tok = (y.match(/tokens\.mjs/g) ?? []).length;
+    const rec = (y.match(/weekly-record\.mjs/g) ?? []).length;
+    if (tok > rec) missing.push(`${f} (토큰 ${tok}, 메모 ${rec})`);
+  }
+  assert.deepEqual(missing, []);
+  assert.match(fs.readFileSync(path.join(dir, "usage.yml"), "utf8"), /weekly-record\.mjs" ?"\$RUNNER_TEMP\/usage\.jsonl"|weekly-record\.mjs "\$RUNNER_TEMP\/usage\.jsonl"/, "3시간마다 확인도 메모를 고침(잠긴 동안에도 값이 새로워지게)");
+});
+
+test("2.103.0 결과 올리기 단계(사용량 메모 뒤)는 잠금 관문으로 결과를 버리지 않는다 — gateReason은 finishGate로만", () => {
+  const FIN = { publish: "publish", commit: "commitAndPush", "review-publish": "reviewPublish" };
+  const dir = path.join(ROOT, ".github/workflows");
+  const fns = new Set();
+  for (const f of fs.readdirSync(dir).filter((x) => x.endsWith(".yml"))) {
+    const lines = fs.readFileSync(path.join(dir, f), "utf8").split("\n");
+    const at = lines.findIndex((l) => /weekly-record\.mjs/.test(l));
+    if (at < 0) continue;
+    for (const l of lines.slice(at + 1)) {
+      const m = /(?:orch\/|scripts\/)(main|plan-next|plan-review|plan-revise|pm-merge|pm-unblock|idea-review|retro)\.mjs"?\s+([\w-]+)/.exec(l);
+      if (!m) continue;
+      assert.ok(FIN[m[2]], `${f}: 메모 뒤 '${m[1]} ${m[2]}'은 결과 올리기 단계가 아님 — 새 단계면 이 표에 넣고 잠금 처리를 확인할 것`);
+      fns.add(`${m[1]}:${FIN[m[2]]}`);
+    }
+  }
+  assert.ok(fns.size >= 8, [...fns].join(","));
+  const body = (src, name) => { const i = src.indexOf(`async function ${name}(`); if (i < 0) return ""; const rest = src.slice(i + 1); const j = rest.search(/\n(async )?function |\nexport /); return src.slice(i, j < 0 ? undefined : i + 1 + j); };
+  const bad = [];
+  for (const k of fns) {
+    const [script, fn] = k.split(":");
+    const src = fs.readFileSync(script === "retro" ? path.join(ROOT, "scripts/retro.mjs") : path.join(HERE, `${script}.mjs`), "utf8");
+    let b = body(src, fn);
+    const load = /await load\(\{ finishing: true \}\)/.test(b) ? body(src, "load").replace(/finishing \? C\.finishGate\(sw\) : C\.gateReason\(sw\)/, "") : /await load\(/.test(b) ? body(src, "load") : "";
+    if (/gateReason\(|\bsw\.lock\b/.test(b + load)) bad.push(k);
+  }
+  assert.deepEqual(bad, []);
+});
