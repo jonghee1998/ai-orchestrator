@@ -61,7 +61,7 @@ test("기준에 닿으면 배포", () => {
   assert.match(r.sum, /업데이트 2개 \/ 기준 2개/);
 });
 
-// 12-18: 새 화면(2.104.0)을 합쳤는데 '10개마다 배포' 때문에 실제 주소엔 옛 화면이 남았다 (상황판 2.104.2).
+// 12-18: 새 화면(2.104.0)을 합쳤는데 '10개마다 배포' 때문에 실제 주소엔 옛 화면이 남았다 (상황판 2.104.3).
 test("화면 파일이 바뀌면 개수가 모자라도 바로 배포", () => {
   const r = runCount({ tag: true, files: ["src/components/workspace/OrchPanels.tsx"] });
   assert.match(r.out, /go=true/);

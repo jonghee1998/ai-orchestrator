@@ -302,7 +302,7 @@ GitHub 저장소 **Settings → Secrets and variables → Actions → Variables*
 | `ORCH_RUN_CATCHUP` | Variable · 선택(넣지 않아도 됨, 상황판 스위치 없음) | 엔진 `claude-work` 준비 단계(2.82.0 스텝 시작 전 main 따라잡기) | 기본 켜짐. 끄려면 저장소에 `off` |
 | `ORCH_DAILY_PLANS` | Variable · 선택 | `plan-next` 하루 자동 계획 상한(기본 8) | 기본값 |
 | `ORCH_DEPLOY_EVERY` | Variable · 선택 | `deploy` 배포 간격(기본 10) | 기본값 |
-| `ORCH_PROD_URL` | Variable · 선택 | `deploy` 'Verify live site'·`health` 실제 주소 확인(2.104.2) | 저장소 Website(About → Website) |
+| `ORCH_PROD_URL` | Variable · 선택 | `deploy` 'Verify live site'·`health` 실제 주소 확인(2.104.3) | 저장소 Website(About → Website) |
 | `VERCEL_GIT_COMMIT_SHA` | Vercel이 빌드 때 자동으로 넣음(설정 안 함) | 상황판 `<meta name="orch-build">` — 실제 주소 빌드 커밋 확인 | `local` |
 | `ORCH_REPOS` | Vercel(상황판) · 선택 | 상황판이 읽고 스위치를 쓰는 저장소 목록에 더할 저장소. 등록부 `docs/projects.json`의 저장소는 이 값 없이도 들어감(2026-12-11) | 등록부 저장소만 |
 | `ORCH_REGISTRY` | Vercel(상황판) · 선택 | `off`면 등록부를 읽지 않고 `ORCH_REPOS`만 씀(화면 테스트 가짜 저장소용) | 등록부 저장소를 더함 |
@@ -407,8 +407,8 @@ GitHub 저장소 **Settings → Secrets and variables → Actions → Variables*
 
 Vercel 자동 배포는 꺼져 있습니다(`vercel.json`). 무료 플랜의 하루 배포 한도를 보호하기 위해서입니다. 대신 `deploy` 워크플로가 main에 커밋(first-parent 기준)이 **10개** 쌓일 때마다 Vercel Deploy Hook으로 한 번 배포합니다.
 
-- 화면 변경은 바로 배포(상황판 2.104.2): 마지막 배포(`prod-deployed`) 뒤 화면 파일(`src/`·`public/`·`package.json`·`next.config.mjs` 등, 목록은 `scripts/deploy-verify.mjs`의 `SCREEN_PATH_RE` 한 곳)이 바뀌었으면 개수와 상관없이 바로 배포합니다. 엔진·문서만 바뀐 건 10개마다 그대로. 계기: 12-18 새 화면(2.104.0)을 합쳤는데 10개가 안 차서 실제 주소엔 옛 화면이 남았고, 화면 테스트는 CI 안에서 새로 빌드한 화면만 봐서 몰랐음.
-- 실제 주소 확인(상황판 2.104.2): 상황판 HTML에 빌드한 커밋 `<meta name="orch-build">`(Vercel `VERCEL_GIT_COMMIT_SHA`)를 넣고, `deploy`가 배포 요청 뒤 실제 주소(`ORCH_PROD_URL` 변수 → 저장소 Website)가 그 커밋 이후 빌드가 될 때까지 최대 12분 기다립니다('Verify live site' 단계). 안 바뀌면 실패하고 `[deploy]` Issue(라벨 `orch:deploy`)에 적습니다. 매일 건강검진(`health`)도 실제 주소 빌드 뒤로 main에 화면 변경이 30분 넘게 남아 있으면 같은 Issue로 알리고, 맞으면 닫습니다. 재발 방지: `scripts/deploy-workflow.test.mjs`.
+- 화면 변경은 바로 배포(상황판 2.104.3): 마지막 배포(`prod-deployed`) 뒤 화면 파일(`src/`·`public/`·`package.json`·`next.config.mjs` 등, 목록은 `scripts/deploy-verify.mjs`의 `SCREEN_PATH_RE` 한 곳)이 바뀌었으면 개수와 상관없이 바로 배포합니다. 엔진·문서만 바뀐 건 10개마다 그대로. 계기: 12-18 새 화면(2.104.0)을 합쳤는데 10개가 안 차서 실제 주소엔 옛 화면이 남았고, 화면 테스트는 CI 안에서 새로 빌드한 화면만 봐서 몰랐음.
+- 실제 주소 확인(상황판 2.104.3): 상황판 HTML에 빌드한 커밋 `<meta name="orch-build">`(Vercel `VERCEL_GIT_COMMIT_SHA`)를 넣고, `deploy`가 배포 요청 뒤 실제 주소(`ORCH_PROD_URL` 변수 → 저장소 Website)가 그 커밋 이후 빌드가 될 때까지 최대 12분 기다립니다('Verify live site' 단계). 안 바뀌면 실패하고 `[deploy]` Issue(라벨 `orch:deploy`)에 적습니다. 매일 건강검진(`health`)도 실제 주소 빌드 뒤로 main에 화면 변경이 30분 넘게 남아 있으면 같은 Issue로 알리고, 맞으면 닫습니다. 재발 방지: `scripts/deploy-workflow.test.mjs`.
 
 - 기준점: 태그 `prod-deployed`는 배포 대기 수를 세는 기준점입니다(deploy 워크플로가 Hook 요청을 보낸 뒤 그 커밋으로 옮깁니다). 태그 위치가 실제 배포 성공을 뜻하지는 않습니다. 개수는 그 이후 main에 쌓인 커밋 수(first-parent 기준: 머지·squash 머지·직접 커밋 각각 1개, `git rev-list --count --first-parent prod-deployed..HEAD`)입니다.
 - 프로젝트 카드 머리의 배포 문구: 비교 대상은 `prod-deployed...main` 고정이고, compare 404 또는 기준점 뒤 대기가 0이면 '배포 완료', 대기가 있으면 '배포 대기 N', 404 이외의 오류(403·500 등)나 읽기 실패는 '배포 대기 ?'로 표시합니다. 'N'도 위와 같은 first-parent 기준입니다. 완전성 검사는 다음과 같습니다: `total_commits`가 받은 커밋 수와 다르면(250개에서 잘린 경우 포함) '배포 대기 ?', `total_commits` 없이 커밋이 250개 이상 오면 '배포 대기 ?', 한 줄로 이어진(단일 체인) 커밋 250개가 `total_commits` 250과 함께 모두 오면 '배포 대기 250'입니다. 형식을 읽을 수 없으면 '배포 대기 ?'이고, 250개를 다 받아도 머지로 들어온 옆 가지 커밋이 섞여 있으면 first-parent 경로의 커밋만 세므로 250보다 작게 나옵니다. '배포 완료'는 카드 표시 조건일 뿐 워크플로가 방금 배포했다는 뜻은 아닙니다. 그래서 첫 배포 전 저장소도 '배포 완료'로 보일 수 있습니다. compare 404는 태그 `prod-deployed`가 없을 때(첫 배포 전), 기본 브랜치가 main이 아닌 저장소에 main 브랜치가 없을 때, 토큰 권한이 없어 GitHub가 404로 답할 때 모두 같은 응답이라 상황판은 구별하지 않고(기본 브랜치 조회 등 추가 API 호출 없음) 모두 '배포 완료'로 표시합니다(접근 거부가 403 등 404가 아닌 오류로 오면 '배포 대기 ?'). 기본 브랜치 이름이 달라도 main 브랜치가 있으면 그것만으로 404가 나지는 않습니다. 그래서 실제 배포 여부는 카드가 아니라 아래 '배포 요청 확인'(GitHub Actions의 `deploy` 실행)과 '빌드 확인'(Vercel Deployments)으로 확인합니다.

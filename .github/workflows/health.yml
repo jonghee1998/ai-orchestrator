@@ -49,7 +49,7 @@ jobs:
           ORCH_PAUSED: ${{ vars.ORCH_PAUSED }}
         run: node scripts/health.mjs
       - name: Live site version
-        # 상황판 2.104.2: 실제 주소의 빌드 커밋(orch-build) 뒤로 main에 화면 변경이 30분 넘게 남아 있으면 [deploy] Issue로 알림.
+        # 상황판 2.104.3: 실제 주소의 빌드 커밋(orch-build) 뒤로 main에 화면 변경이 30분 넘게 남아 있으면 [deploy] Issue로 알림.
         # 12-18 새 화면이 '10개마다 배포' 규칙 때문에 실제 주소에 안 나간 일. 실패해도 건강검진은 그대로 끝남.
         if: always()
         continue-on-error: true
