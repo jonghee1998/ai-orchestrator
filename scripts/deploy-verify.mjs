@@ -324,7 +324,15 @@ async function main() {
     process.stdout.write(screenChangedResult({ tag, files }));
     return;
   }
-  const url = await prodUrl(repo);
+  let url;
+  if (mode === "drift") {
+    // 저장소 조회가 실패·시간 초과여도 예외로 끝내지 않는다 — 화면 변경을 확인 못 한 '모름'이라 경고하고 Issue는 닫지 않는다. 오류 원문은 출력하지 않는다.
+    try { url = await prodUrl(repo); } catch {
+      await report(repo, false, "운영 주소를 저장소 설정(Website)에서 읽지 못해(오류 또는 20초 초과) 화면 변경을 확인 못 함 — 다음 건강검진에서 다시 확인");
+      console.log("::warning::운영 주소 조회 실패로 화면 변경을 확인 못 함");
+      return;
+    }
+  } else url = await prodUrl(repo);
   if (!url && (mode === "wait" || mode === "drift")) {
     // 주소를 모르면 실제 화면을 확인 못 한 것이다 — 성공으로 끝내지 않고 [deploy] Issue에 적는다.
     // 다른 모드는 report 없이 아래 마지막 throw(알 수 없는 모드)로 간다.
@@ -349,7 +357,12 @@ async function main() {
   if (mode === "drift") {
     const seen = await liveBuild(url, REQUEST_TIMEOUT_MS);
     if (!seen) { await report(repo, false, `실제 주소 ${url} 에서 빌드 표시(orch-build)를 못 읽음 — 옛 빌드이거나 사이트가 안 열림`); return; }
-    const cmp = await gh(`/repos/${repo}/compare/${seen}...main`);
+    let cmp;
+    try { cmp = await gh(`/repos/${repo}/compare/${seen}...main`); } catch {
+      await report(repo, false, `실제 주소 ${url} 빌드 ${seen.slice(0, 7)} 와 main 비교 요청이 실패해(오류 또는 20초 초과) 화면 변경을 확인 못 함 — 다음 건강검진에서 다시 확인`);
+      console.log("::warning::main 비교 요청 실패로 화면 변경을 확인 못 함");
+      return;
+    }
     if (!cmp || typeof cmp !== "object" || !Array.isArray(cmp.files) || !Array.isArray(cmp.commits) || !fileEntriesOk(cmp.files)) {
       // 파일·커밋 목록이 빠졌거나 항목이 깨진 응답은 '변경 없음'이 아니다 — Issue를 닫지 않고 다음 건강검진에서 다시 본다.
       await report(repo, false, `실제 주소 ${url} 빌드 ${seen.slice(0, 7)} 와 main 비교 응답에 파일·커밋 목록이 없어서 또는 형식이 틀려 화면 변경을 확인 못 함 — 다음 건강검진에서 다시 확인`);
