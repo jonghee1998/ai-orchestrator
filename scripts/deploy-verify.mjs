@@ -1,0 +1,253 @@
+// 운영 배포 확인 (상황판 2.104.5). 계기 12-18: 새 화면(2.104.0)을 합쳤는데 '10개마다 배포' 규칙 때문에
+// 실제 주소에는 옛 화면이 남았고, 화면 테스트는 CI 안에서 새로 빌드한 화면만 봐서 아무도 몰랐다.
+//   screen-changed  — 마지막 배포(태그 prod-deployed) 뒤 화면 파일이 바뀌었으면 'true' 출력 (deploy.yml이 바로 배포)
+//   wait            — 배포 요청 뒤 실제 주소의 빌드 커밋(<meta name="orch-build">)이 EXPECT 이후가 될 때까지 기다림
+//   drift           — 실제 주소 빌드 커밋과 main 사이에 화면 변경이 30분 넘게 남아 있으면 알림 (health.yml)
+// 실패·어긋남은 허브의 [deploy] Issue(라벨 orch:deploy) 하나에 적고, 맞으면 그 Issue를 닫는다.
+import { execFileSync } from "node:child_process";
+
+/** 화면(상황판 앱) 빌드에 들어가는 파일. 엔진(scripts/·.github/)·문서만 바뀐 건 10개마다 배포 그대로. 한 곳에서만 정한다.
+ *  docs/projects.json은 src/lib/orch/registry.ts가 빌드 때 묶어 상황판 프로젝트 목록을 만드므로 화면 파일이다
+ *  (src/ 밖에서 빌드에 들어가는 파일이 새로 생기면 여기와 deploy-workflow.test의 '빌드 입력 전수' 검사가 같이 잡는다). */
+export const SCREEN_PATH_RE = /^(src\/|public\/|docs\/projects\.json$|next\.config\.mjs$|tailwind\.config\.ts$|postcss\.config\.mjs$|package(-lock)?\.json$|tsconfig\.json$)/;
+/** GitHub compare API가 돌려주는 바뀐 파일 수 상한. 이만큼 왔으면 목록이 잘렸을 수 있다. */
+export const COMPARE_FILES_CAP = 300;
+export const DEPLOY_LABEL = "orch:deploy";
+export const DRIFT_GRACE_MIN = 30;
+/** 커밋 하나의 파일 목록을 따라갈 최대 페이지 수('Get a commit' API는 페이지당 300개). */
+export const COMMIT_FILE_PAGES_CAP = 10;
+/** 'Get a commit' API가 커밋당 돌려주는 파일 수 상한. 여기 닿으면 next가 없어도 잘렸을 수 있다. */
+export const COMMIT_FILES_API_CAP = 3000;
+/** drift의 커밋별 조회 전체 시간 예산(8분). health.yml 잡 제한 15분 안에 report 호출 시간을 남긴다. */
+export const DRIFT_BUDGET_MS = 480000;
+/** GitHub 페이지 요청 하나의 제한 시간. */
+export const REQUEST_TIMEOUT_MS = 20000;
+const API_ORIGIN = "https://api.github.com";
+
+export const screenFiles = (files) => files.filter((f) => SCREEN_PATH_RE.test(f));
+
+/** 실제 주소 HTML에서 빌드 커밋을 읽는다. 없으면 null (이 표시가 생기기 전 빌드). */
+export function buildFromHtml(html) {
+  const m = /<meta[^>]*name="orch-build"[^>]*content="([0-9a-f]{7,40})"/i.exec(html) ?? /<meta[^>]*content="([0-9a-f]{7,40})"[^>]*name="orch-build"/i.exec(html);
+  return m ? m[1] : null;
+}
+
+/** 화면 파일을 바꾼 커밋만 고른다(엔진·문서만 바꾼 커밋의 오래된 시각으로 유예 30분을 재지 않게). */
+export const screenCommits = (commits) => commits.filter((c) => screenFiles(c.files ?? []).length > 0);
+
+/** 화면 변경이 남은 커밋 중 가장 오래된 것이 몇 분 지났는지. 남은 게 없으면 null. */
+export function driftMinutes(commits, now = Date.now()) {
+  const times = commits.map((c) => Date.parse(c.date)).filter(Number.isFinite);
+  return times.length ? Math.floor((now - Math.min(...times)) / 60000) : null;
+}
+
+// 화면 변경이 얼마나 밀렸는지 판정. inspected = 파일까지 본 커밋(최근 것부터 최대 100개),
+// listed = 비교 결과에 나온 커밋 전체(날짜만), total = 밀린 커밋 총수,
+// filesCapped = 비교 결과의 파일 목록이 상한(300개)에 닿아 잘렸을 수 있음.
+// 못 본 오래된 커밋에 화면 변경이 있을 수 있으면(잘림) 본 것 중 가장 오래된 날짜를 최소 나이로 쓰고,
+// 나이를 끝내 모르면 "모름"으로 경고한다 — 절대 "다 배포됨"으로 닫지 않는다.
+// inspected 항목의 complete === false = 그 커밋의 파일 목록을 끝까지 못 봄(페이지 상한·3,000개·시간 예산·오류).
+// complete가 없는 항목은 다 본 것으로 친다.
+export function driftAge({ changedCount, inspected, listed = [], total, filesCapped = false, now = Date.now() }) {
+  let truncated = (total ?? listed.length) > inspected.length;
+  const fromCommits = screenCommits(inspected);
+  const incomplete = inspected.filter((c) => c.complete === false);
+  if (!changedCount && !fromCommits.length) {
+    // 끝까지 못 본 커밋에 화면 파일이 있을 수 있다 → 모름.
+    if (incomplete.length) return { mins: null, stale: true, unknown: true, truncated: true };
+    // 파일 목록도 잘렸고 커밋도 다 못 봤으면 화면 변경이 없다고 말할 수 없다.
+    if (filesCapped && truncated) return { mins: null, stale: true, unknown: true, truncated: true };
+    return { mins: null, stale: false, unknown: false, truncated: false };
+  }
+  let mins = driftMinutes(fromCommits, now);
+  if (mins !== null && incomplete.length) {
+    // 찾은 화면 커밋보다 오래된 커밋을 끝까지 못 봤으면 실제로는 더 밀렸을 수 있다 → '최소 N분째'.
+    const oldestScreen = Math.min(...fromCommits.map((c) => Date.parse(c.date)).filter(Number.isFinite));
+    if (incomplete.some((c) => Date.parse(c.date) < oldestScreen)) truncated = true;
+  }
+  if (mins === null && truncated) mins = driftMinutes(listed.length ? listed : inspected, now);
+  const unknown = mins === null;
+  return { mins, stale: unknown || mins > DRIFT_GRACE_MIN, unknown, truncated };
+}
+
+/** GitHub 파일 항목에서 경로를 모두 뽑는다: 새 경로(filename)와 이름 바꾼 옛 경로(previous_filename). */
+export function changedPaths(files) {
+  const out = [];
+  for (const f of files ?? []) {
+    if (f?.filename) out.push(f.filename);
+    if (f?.previous_filename) out.push(f.previous_filename);
+  }
+  return out;
+}
+
+/** `git diff --name-only -z` 출력(NUL 구분)을 경로 배열로. */
+export function parseNameOnlyZ(out) {
+  return out ? out.split("\0").filter(Boolean) : [];
+}
+
+const git = (...a) => gitOpts({}, ...a);
+const gitOpts = (opts, ...a) => execFileSync("git", a, { encoding: "utf8", ...opts }).trim();
+
+/** Link 헤더에서 rel="next" 주소를 뽑는다. 없으면 null. */
+export function nextLink(header) {
+  if (!header) return null;
+  for (const part of String(header).split(",")) {
+    const m = /^\s*<([^>]*)>\s*;(.*)$/.exec(part);
+    const rel = m && /(?:^|;)\s*rel\s*=\s*"?([^";]*)"?/i.exec(m[2]);
+    if (rel && rel[1].trim().split(/\s+/).includes("next")) return m[1];
+  }
+  return null;
+}
+
+/** 인증 토큰을 실어 보내도 되는 주소인지: https://api.github.com 이고 사용자정보가 없을 때만. */
+export function isGithubApiUrl(u) {
+  let url;
+  try { url = new URL(u); } catch { return false; }
+  return url.protocol === "https:" && url.origin === API_ORIGIN && url.username === "" && url.password === "";
+}
+
+/** GitHub API 요청 공통부(헤더·오류 처리). label은 오류 메시지에 쓴다. */
+async function ghRequest(url, label, init = {}, { fetchImpl = fetch, token = process.env.GITHUB_TOKEN } = {}) {
+  const res = await fetchImpl(url, {
+    ...init,
+    headers: { authorization: `Bearer ${token}`, accept: "application/vnd.github+json", "content-type": "application/json", ...(init.headers ?? {}) },
+  });
+  if (!res.ok) throw new Error(`GitHub ${res.status} ${label}`);
+  return res;
+}
+
+async function gh(path, init = {}) {
+  const res = await ghRequest(`${API_ORIGIN}${path}`, path, init);
+  return res.status === 204 ? null : res.json();
+}
+
+/** 한 페이지를 읽고 Link 헤더의 다음 페이지 주소를 같이 돌려준다. 절대 주소는 api.github.com 것만 따른다. */
+export async function ghPage(pathOrUrl, { fetchImpl = fetch, token = process.env.GITHUB_TOKEN } = {}) {
+  let url;
+  if (typeof pathOrUrl === "string" && pathOrUrl.startsWith("/")) url = `${API_ORIGIN}${pathOrUrl}`;
+  else if (isGithubApiUrl(pathOrUrl)) url = pathOrUrl;
+  else throw new Error(`허용 안 된 GitHub 주소: ${String(pathOrUrl).slice(0, 200)}`);
+  const res = await ghRequest(url, pathOrUrl, { signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS), redirect: "error" }, { fetchImpl, token });
+  return { json: res.status === 204 ? null : await res.json(), next: nextLink(res.headers.get("link")) };
+}
+
+/** 커밋 하나의 바뀐 파일을 다음 페이지까지 모은다. 끝까지 확실히 봤을 때만 complete:true. 예외는 밖으로 던지지 않는다. */
+export async function collectCommitFiles(fetchPage, { maxPages = COMMIT_FILE_PAGES_CAP, deadline = Infinity, now = Date.now } = {}) {
+  const files = [];
+  const seen = new Set();
+  let items = 0;
+  let calls = 0;
+  let next = null;
+  for (;;) {
+    if (calls >= maxPages || now() >= deadline) return { files, complete: false };
+    let page;
+    calls++;
+    try { page = await fetchPage(next); } catch { return { files, complete: false }; }
+    const list = Array.isArray(page?.files) ? page.files : [];
+    items += list.length;
+    files.push(...changedPaths(list));
+    const nx = page?.next ?? null;
+    if (!nx) return { files, complete: items < COMMIT_FILES_API_CAP };
+    if (seen.has(nx)) return { files, complete: false };
+    seen.add(nx);
+    next = nx;
+  }
+}
+
+async function prodUrl(repo) {
+  if (process.env.ORCH_PROD_URL) return process.env.ORCH_PROD_URL;
+  const r = await gh(`/repos/${repo}`);
+  return r.homepage || null;
+}
+
+async function liveBuild(url) {
+  try {
+    const res = await fetch(`${url.replace(/\/$/, "")}/?orch-verify=${Date.now()}`, { headers: { "cache-control": "no-cache" } });
+    return res.ok ? buildFromHtml(await res.text()) : null;
+  } catch { return null; }
+}
+
+async function report(repo, ok, text) {
+  const open = await gh(`/repos/${repo}/issues?labels=${encodeURIComponent(DEPLOY_LABEL)}&state=open&per_page=1`);
+  const issue = open[0];
+  if (ok) {
+    if (issue) {
+      await gh(`/repos/${repo}/issues/${issue.number}/comments`, { method: "POST", body: JSON.stringify({ body: `해결: ${text}` }) });
+      await gh(`/repos/${repo}/issues/${issue.number}`, { method: "PATCH", body: JSON.stringify({ state: "closed" }) });
+    }
+    return;
+  }
+  if (issue) await gh(`/repos/${repo}/issues/${issue.number}/comments`, { method: "POST", body: JSON.stringify({ body: text }) });
+  else await gh(`/repos/${repo}/issues`, { method: "POST", body: JSON.stringify({ title: "[deploy] 상황판 실제 주소가 최신 화면이 아님", body: text, labels: [DEPLOY_LABEL] }) });
+}
+
+async function main() {
+  const mode = process.argv[2];
+  const repo = process.env.GITHUB_REPOSITORY;
+  if (mode === "screen-changed") {
+    let files = [];
+    try { files = parseNameOnlyZ(gitOpts({ maxBuffer: 256 * 1024 * 1024 }, "diff", "--name-only", "-z", "--no-renames", "prod-deployed", "HEAD")); } catch { files = []; }
+    process.stdout.write(screenFiles(files).length ? "true" : "false");
+    return;
+  }
+  const url = await prodUrl(repo);
+  if (!url) { console.log("::warning::운영 주소를 모름(ORCH_PROD_URL·저장소 Website 없음) — 확인 건너뜀"); return; }
+  if (mode === "wait") {
+    const expect = process.env.EXPECT;
+    const deadline = Date.now() + Number(process.env.WAIT_MIN ?? 12) * 60000;
+    let seen = null;
+    while (Date.now() < deadline) {
+      seen = await liveBuild(url);
+      if (seen) {
+        if (expect.startsWith(seen) || seen.startsWith(expect)) break;
+        try { git("fetch", "-q", "origin", seen); } catch {}
+        try { git("merge-base", "--is-ancestor", expect, seen); break; } catch {}
+      }
+      await new Promise((r) => setTimeout(r, 20000));
+    }
+    const ok = Boolean(seen) && (() => { if (expect.startsWith(seen) || seen.startsWith(expect)) return true; try { git("merge-base", "--is-ancestor", expect, seen); return true; } catch { return false; } })();
+    const line = ok ? `실제 주소 ${url} 가 ${seen.slice(0, 7)} 빌드로 바뀜 (요청 ${expect.slice(0, 7)})` : `배포 요청(${expect.slice(0, 7)}) 뒤 ${process.env.WAIT_MIN ?? 12}분이 지나도 실제 주소 ${url} 빌드가 ${seen ? seen.slice(0, 7) : "확인 안 됨"} — Vercel Deployments에서 빌드 실패인지 확인`;
+    console.log(line);
+    if (process.env.GITHUB_STEP_SUMMARY) execFileSync("bash", ["-c", `echo "$0" >> "$GITHUB_STEP_SUMMARY"`, line]);
+    await report(repo, ok, line);
+    if (!ok) process.exit(1);
+    return;
+  }
+  if (mode === "drift") {
+    const seen = await liveBuild(url);
+    if (!seen) { await report(repo, false, `실제 주소 ${url} 에서 빌드 표시(orch-build)를 못 읽음 — 옛 빌드이거나 사이트가 안 열림`); return; }
+    const cmp = await gh(`/repos/${repo}/compare/${seen}...main`);
+    const cmpFiles = cmp.files ?? [];
+    const cmpPaths = changedPaths(cmpFiles);
+    const filesCapped = cmpFiles.length >= COMPARE_FILES_CAP;
+    let changed = screenFiles(cmpPaths);
+    const listed = (cmp.commits ?? []).map((c) => ({ date: c.commit?.committer?.date }));
+    const inspected = [];
+    if (changed.length || filesCapped) {
+      // 파일 300개 넘는 커밋은 다음 페이지까지(커밋당 최대 10쪽, 요청당 20초, 전체 8분). 예산이 다 되면
+      // 남은 커밋은 조회 없이 complete:false로 넣어 driftAge가 '모름'으로 판정하게 한다(루프는 멈추지 않음).
+      const deadline = Date.now() + DRIFT_BUDGET_MS;
+      for (const c of (cmp.commits ?? []).slice(-100)) {
+        const date = c.commit?.committer?.date;
+        const { files, complete } = await collectCommitFiles((u) => ghPage(u ?? `/repos/${repo}/commits/${c.sha}`).then(({ json, next }) => ({ files: json?.files ?? [], next })), { deadline });
+        inspected.push({ date, files, complete });
+      }
+    }
+    if (!changed.length) changed = [...new Set(screenCommits(inspected).flatMap((c) => screenFiles(c.files)))];
+    const age = driftAge({ changedCount: changed.length, inspected, listed, total: cmp.total_commits, filesCapped });
+    if (age.stale) {
+      const howLong = age.unknown ? "얼마나 밀렸는지 모른 채" : `${age.truncated ? "최소 " : ""}${age.mins}분째`;
+      await report(repo, false, `실제 주소 ${url} 빌드 ${seen.slice(0, 7)} 뒤로 main에 ${changed.length ? `화면 변경 ${changed.length}개 파일이` : "화면 변경이 있는지(바뀐 파일이 너무 많아 목록이 잘림)"} ${howLong} 배포 안 됨${changed.length ? ` (예: ${changed.slice(0, 3).join(", ")})` : ""} — deploy 실행 기록 확인`);
+      console.log(`::warning::화면 변경 ${changed.length}개가 ${howLong} 배포 안 됨`);
+    } else if (changed.length) {
+      console.log(`화면 변경 ${changed.length}개가 아직 ${age.mins}분 — ${DRIFT_GRACE_MIN}분 안이라 기다림`);
+    } else {
+      await report(repo, true, `실제 주소 빌드 ${seen.slice(0, 7)}에 화면 변경이 다 들어가 있음`);
+      console.log(`실제 주소 빌드 ${seen.slice(0, 7)} — 남은 화면 변경 없음`);
+    }
+    return;
+  }
+  throw new Error(`알 수 없는 모드: ${mode}`);
+}
+
+if (import.meta.url === `file://${process.argv[1]}`) main().catch((e) => { console.error(e.message); process.exit(1); });
