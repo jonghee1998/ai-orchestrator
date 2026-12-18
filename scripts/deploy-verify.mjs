@@ -23,6 +23,8 @@ export const DRIFT_BUDGET_MS = 480000;
 /** GitHub 페이지 요청 하나의 제한 시간. */
 export const REQUEST_TIMEOUT_MS = 20000;
 const API_ORIGIN = "https://api.github.com";
+/** 운영 주소를 못 찾았을 때 wait·drift가 찍고 [deploy] Issue에 적는 안내. */
+export const NO_PROD_URL_MSG = "운영 주소를 모름(ORCH_PROD_URL 변수·저장소 Website 둘 다 비어 있음) — 실제 주소 확인을 못 했어요. Actions Variables의 ORCH_PROD_URL 또는 저장소 About → Website에 운영 주소를 넣어 주세요";
 
 export const screenFiles = (files) => files.filter((f) => SCREEN_PATH_RE.test(f));
 
@@ -238,7 +240,15 @@ async function main() {
     return;
   }
   const url = await prodUrl(repo);
-  if (!url) { console.log("::warning::운영 주소를 모름(ORCH_PROD_URL·저장소 Website 없음) — 확인 건너뜀"); return; }
+  if (!url && (mode === "wait" || mode === "drift")) {
+    // 주소를 모르면 실제 화면을 확인 못 한 것이다 — 성공으로 끝내지 않고 [deploy] Issue에 적는다.
+    // 다른 모드는 report 없이 아래 마지막 throw(알 수 없는 모드)로 간다.
+    const line = NO_PROD_URL_MSG;
+    console.log(line);
+    if (process.env.GITHUB_STEP_SUMMARY) execFileSync("bash", ["-c", `echo "$0" >> "$GITHUB_STEP_SUMMARY"`, line]);
+    await report(repo, false, line);
+    process.exit(1);
+  }
   if (mode === "wait") {
     const expect = process.env.EXPECT;
     const deadline = Date.now() + Number(process.env.WAIT_MIN ?? 12) * 60000;
