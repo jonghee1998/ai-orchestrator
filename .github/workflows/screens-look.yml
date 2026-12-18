@@ -1,0 +1,35 @@
+# 임시: 고친 화면(PR #690)의 화면 테스트 스크린샷을 로그로 꺼내 PM이 직접 봄 (아티팩트 내려받기가 막힌 환경). 합치지 않음.
+name: screens-look
+on:
+  push:
+    branches: ["claude/screens-look-*"]
+permissions:
+  contents: read
+jobs:
+  look:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - run: npx playwright install --with-deps chromium webkit
+      - run: npm run build
+      - run: npm run screens || true
+        env:
+          SCREENS_DIR: .screens
+      - name: Dump agents screenshots
+        run: |
+          ls -la .screens
+          for f in .screens/agents-390.png .screens/agents-webkit-390.png .screens/agents-webkit-360.png; do
+            [ -f "$f" ] || continue
+            echo "=====BEGIN $f"
+            base64 -w 0 "$f" | fold -w 8000
+            echo
+            echo "=====END $f"
+          done
