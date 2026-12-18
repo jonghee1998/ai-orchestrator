@@ -71,5 +71,6 @@ jobs:
         with:
           name: screens
           path: .screens/
+          include-hidden-files: true   # 2.104.1: .screens는 숨김 폴더라 이 줄 없으면 v4가 빼고 올린다(workflow-lint 재발 방지)
           retention-days: 14
           if-no-files-found: ignore
