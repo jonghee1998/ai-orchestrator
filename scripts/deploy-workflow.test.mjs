@@ -3,7 +3,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync, mkdtempSync, writeFileSync, mkdirSync, copyFileSync, chmodSync, existsSync } from "node:fs";
-import { screenChangedResult, changedPaths, parseNameOnlyZ, buildFromHtml, screenFiles, screenCommits, driftMinutes, driftAge, SCREEN_PATH_RE, COMPARE_FILES_CAP, COMMIT_FILE_PAGES_CAP, COMMIT_FILES_API_CAP, DRIFT_BUDGET_MS, REQUEST_TIMEOUT_MS, nextLink, isGithubApiUrl, ghPage, gh, collectCommitFiles, fileEntriesOk, waitForLive, buildMatches } from "./deploy-verify.mjs";
+import { screenChangedResult, changedPaths, parseNameOnlyZ, buildFromHtml, screenFiles, screenCommits, driftMinutes, driftAge, SCREEN_PATH_RE, COMPARE_FILES_CAP, COMMIT_FILE_PAGES_CAP, COMMIT_FILES_API_CAP, DRIFT_BUDGET_MS, REQUEST_TIMEOUT_MS, nextLink, isGithubApiUrl, ghPage, gh, collectCommitFiles, fileEntriesOk, compareShapeOk, waitForLive, buildMatches } from "./deploy-verify.mjs";
 import { execFileSync, spawnSync } from "node:child_process";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { tmpdir } from "node:os";
@@ -685,13 +685,78 @@ test("driftAge: 날짜 모르는 화면 커밋은 최근 화면 커밋과 섞여
   check("N8", run([b(), a(null)]), 0, true, true, false);
 });
 
+test("driftAge: 잘못된 총개수·모순된 총개수는 '모름'으로 경고", () => {
+  const unknown = (r, name) => { assert.equal(r.stale, true, `${name}.stale`); assert.equal(r.unknown, true, `${name}.unknown`); assert.equal(r.mins, null, `${name}.mins`); assert.equal(r.truncated, true, `${name}.truncated`); };
+  for (const total of ["?", -1, 1.5, NaN, "3", null]) {
+    unknown(driftAge({ changedCount: 0, inspected: [], listed: [], total, filesCapped: true }), `total=${String(total)}`);
+    unknown(driftAge({ changedCount: 0, inspected: [], listed: [], total, filesCapped: false }), `total=${String(total)}/notcapped`);
+  }
+  // 화면 커밋이 있어도 잘못된 총개수는 모름
+  unknown(driftAge({ changedCount: 1, inspected: [{ date: new Date().toISOString(), files: ["src/a.tsx"], complete: true }], listed: [{ date: new Date().toISOString() }], total: "?" }), "screen+bad-total");
+  // 총개수는 양수인데 목록이 비어 있으면 모순 → 모름
+  unknown(driftAge({ changedCount: 0, inspected: [], listed: [], total: 1, filesCapped: false }), "total1-empty");
+  unknown(driftAge({ changedCount: 0, inspected: [], listed: [], total: 1 }), "total1-empty-default");
+  // total 0·undefined(빈 목록)은 기존대로 문제 없음
+  assert.equal(driftAge({ changedCount: 0, inspected: [], listed: [], total: 0 }).stale, false);
+  assert.equal(driftAge({ changedCount: 0, inspected: [], listed: [] }).stale, false);
+});
+
+const H40 = (ch) => ch.repeat(40);
+const shaOk = (...shas) => ({ files: [], commits: shas.map((sha) => ({ sha })), total_commits: shas.length });
+test("compareShapeOk: 지원 모양은 true", () => {
+  assert.equal(compareShapeOk({ files: [], commits: [], total_commits: 0 }), true);
+  assert.equal(compareShapeOk(shaOk(H40("a"))), true);
+  assert.equal(compareShapeOk({ files: [], commits: Array.from({ length: 250 }, (_, i) => ({ sha: i.toString(16).padStart(40, "0") })), total_commits: 400 }), true);
+  assert.equal(compareShapeOk(shaOk("a".repeat(64))), true);
+  assert.equal(compareShapeOk(shaOk("aBcDeF0123".repeat(4))), true);
+  assert.equal(compareShapeOk({ files: [{ filename: "docs/a.md" }], commits: [{ sha: H40("b") }], total_commits: 1 }), true);
+  assert.equal(compareShapeOk(shaOk(H40("a"), H40("b"))), true);
+  assert.equal(compareShapeOk({ files: [], commits: [{ sha: H40("c"), commit: {} }], total_commits: 1 }), true);
+});
+test("compareShapeOk: 미지원 모양은 모두 false", () => {
+  const f = [{ filename: "docs/a.md" }];
+  const bad = {
+    "null": null, "array": [], "string": "x",
+    "files 없음": { commits: [], total_commits: 0 },
+    "files 깨진 항목": { files: [{}], commits: [], total_commits: 0 },
+    "commits 없음": { files: [], total_commits: 0 },
+    "commits 객체": { files: [], commits: {}, total_commits: 0 },
+    "항목 null": { files: f, commits: [null], total_commits: 1 },
+    "항목 숫자": { files: f, commits: [1], total_commits: 1 },
+    "항목 배열": { files: f, commits: [[]], total_commits: 1 },
+    "sha 없음": { files: f, commits: [{}], total_commits: 1 },
+    "sha 빈 글자": { files: f, commits: [{ sha: "" }], total_commits: 1 },
+    "sha 공백": { files: f, commits: [{ sha: " " }], total_commits: 1 },
+    "sha 숫자": { files: f, commits: [{ sha: 123 }], total_commits: 1 },
+    "sha c1": { files: f, commits: [{ sha: "c1" }], total_commits: 1 },
+    "sha g 섞임": { files: f, commits: [{ sha: "g" + "a".repeat(39) }], total_commits: 1 },
+    "sha 앞뒤 공백": { files: f, commits: [{ sha: " " + H40("a") + " " }], total_commits: 1 },
+    "sha 39자": { files: f, commits: [{ sha: "a".repeat(39) }], total_commits: 1 },
+    "sha 41자": { files: f, commits: [{ sha: "a".repeat(41) }], total_commits: 1 },
+    "같은 sha 2개": { files: docsItems(300), commits: [{ sha: H40("a") }, { sha: H40("a") }], total_commits: 2 },
+    "대소문자만 다른 sha": { files: [], commits: [{ sha: H40("a") }, { sha: H40("A") }], total_commits: 2 },
+    "total 없음": { files: [], commits: [] },
+    "total '?'": { files: [], commits: [], total_commits: "?" },
+    "total '3'": { files: [], commits: [{ sha: H40("a") }], total_commits: "3" },
+    "total -1": { files: [], commits: [], total_commits: -1 },
+    "total 1.5": { files: [], commits: [{ sha: H40("a") }], total_commits: 1.5 },
+    "total NaN": { files: [], commits: [], total_commits: NaN },
+    "total이 개수보다 작음": { files: [], commits: [{ sha: H40("a") }, { sha: H40("b") }], total_commits: 1 },
+    "commits [] total 1": { files: [], commits: [], total_commits: 1 },
+    "files 있는데 commits []": { files: f, commits: [], total_commits: 0 },
+  };
+  for (const [name, cmp] of Object.entries(bad)) assert.equal(compareShapeOk(cmp), false, name);
+});
+
 // 운영 주소를 모르면 '확인 건너뜀'으로 성공 처리했다 → [deploy] Issue에 적고 실패로 끝낸다.
 // 자식 프로세스에 mock fetch 모듈을 --import로 넣는다. 정해진 주소 밖은 예외(실제 네트워크 차단).
 const FAKE_EXPECT = "0123456789abcdef0123456789abcdef01234567";
 // 가짜 GitHub 커밋 sha(40자리 소문자 16진수, 서로 다름). mock 소스 안과 테스트 본문이 같은 값을 쓴다.
 const SHA_C1 = "1111111111111111111111111111111111111111";
 const SHA_C2 = "2222222222222222222222222222222222222222";
+const SHA_D = "dddddddddddddddddddddddddddddddddddddddd";
 const MOCK_FETCH_SRC = `
+const SHA_D = "${SHA_D}";
 const SHA_C1 = "${SHA_C1}";
 const SHA_C2 = "${SHA_C2}";
 let off = 0; const realNow = Date.now; Date.now = () => realNow() + off;
@@ -743,7 +808,21 @@ globalThis.fetch = async (input, init = {}) => {
       if (m === "nocommits") return json(200, { total_commits: 1, files: [{ filename: "docs/a.md" }] });
       if (m === "capped-commit-nofiles") return json(200, { total_commits: 1, files: Array.from({ length: 300 }, (_, i) => ({ filename: "docs/d" + i + ".md" })), commits: [commit] });
       if (m === "clean") return json(200, { total_commits: 1, files: [{ filename: "docs/a.md" }], commits: [commit] });
+      const docs1 = [{ filename: "docs/a.md" }];
+      const date = ago40;
+      if (m === "commit-null") return json(200, { total_commits: 1, files: docs1, commits: [null] });
+      if (m === "commit-nosha") return json(200, { total_commits: 1, files: docs1, commits: [{ commit: { committer: { date } } }] });
+      if (m === "commit-blank-sha") return json(200, { total_commits: 1, files: docs1, commits: [{ sha: " ", commit: { committer: { date } } }] });
+      if (m === "commit-bad-sha") return json(200, { total_commits: 1, files: docs1, commits: [{ sha: "not-a-sha" }] });
+      if (m === "total-string") return json(200, { total_commits: "?", files: docs1, commits: [commit] });
+      if (m === "total-negative") return json(200, { total_commits: -1, files: docs1, commits: [commit] });
+      const docs300 = Array.from({ length: 300 }, (_, i) => ({ filename: "docs/d" + i + ".md" }));
+      if (m === "capped-empty-commits") return json(200, { total_commits: 0, files: docs300, commits: [] });
+      if (m === "total-without-commits") return json(200, { total_commits: 1, files: [], commits: [] });
+      if (m === "dup-sha") return json(200, { total_commits: 2, files: docs300, commits: [{ sha: SHA_D, commit: { committer: { date } } }, { sha: SHA_D, commit: { committer: { date } } }] });
+      if (m === "dup-sha-case") return json(200, { total_commits: 2, files: docs300, commits: [{ sha: SHA_D, commit: { committer: { date } } }, { sha: SHA_D.toUpperCase(), commit: { committer: { date } } }] });
     }
+    if (method === "GET" && (m === "dup-sha" || m === "dup-sha-case") && (url === API + "/commits/" + SHA_D || url === API + "/commits/" + SHA_D.toUpperCase())) return json(200, { files: [{ filename: "docs/a.md" }] });
     if (method === "GET" && url === C1 && m === "capped-commit-nofiles") return json(200, {});
     if (method === "GET" && url === C1 && (m === "capped-commit-badentry" || m === "recent-badonly" || m === "recent-bad-then-good")) return json(200, { files: [{}] });
     if (method === "GET" && url === C1 && m === "recent-good-then-bad") return json(200, { files: [{ filename: "src/b.tsx" }] });
@@ -927,6 +1006,19 @@ test("경우표: 정상 화면 커밋 뒤 조회 실패 커밋이 와도(recent-
   assert.equal(r.count("GET", `${API_REPO}/commits/${SHA_C2}`), 1, r.why);
   assert.match(r.stdout, /얼마나 밀렸는지 모른 채/, r.why);
 });
+
+// 형식 검사에서 먼저 걸려야 하므로 개별 커밋 조회(GET /commits/…)는 0회여야 한다.
+const noCommitLookups = (r) => assert.equal(r.calls.filter((c) => c.url.startsWith(`${API_REPO}/commits/`)).length, 0, r.why);
+test("경우표: 커밋 항목이 null이면(commit-null) Issue를 닫지 않는다", () => expectWarnOnly("commit-null", true));
+test("경우표: 커밋 항목에 sha가 없으면(commit-nosha) 개별 조회 없이 경고한다", () => noCommitLookups(expectWarnOnly("commit-nosha", true)));
+test("경우표: 커밋 sha가 공백이면(commit-blank-sha) 개별 조회 없이 경고한다", () => noCommitLookups(expectWarnOnly("commit-blank-sha", true)));
+test("경우표: 커밋 sha 형식이 틀리면(commit-bad-sha) 개별 조회 없이 경고한다", () => noCommitLookups(expectWarnOnly("commit-bad-sha", true)));
+test("경우표: 총개수가 문자열이면(total-string) Issue를 닫지 않는다", () => expectWarnOnly("total-string", true));
+test("경우표: 총개수가 음수면(total-negative) Issue를 닫지 않는다", () => expectWarnOnly("total-negative", true));
+test("경우표: 파일 300개인데 커밋 목록이 비면(capped-empty-commits) Issue를 닫지 않는다", () => expectWarnOnly("capped-empty-commits", true));
+test("경우표: 총개수가 1인데 커밋 목록이 비면(total-without-commits) 개별 조회 없이 경고한다", () => noCommitLookups(expectWarnOnly("total-without-commits", true)));
+test("경우표: 같은 sha가 두 번 나오면(dup-sha) 개별 조회 없이 경고한다", () => noCommitLookups(expectWarnOnly("dup-sha", true)));
+test("경우표: 대소문자만 다른 같은 sha가 두 번 나오면(dup-sha-case) 개별 조회 없이 경고한다", () => noCommitLookups(expectWarnOnly("dup-sha-case", true)));
 
 test("drift: compare가 정상이고 화면 변경이 없으면 기존처럼 '해결:' 댓글 후 Issue를 닫는다", () => {
   const r = runVerify("drift", { prodUrl: "https://prod.example.invalid", openIssue: true, mockCompare: "clean" });
