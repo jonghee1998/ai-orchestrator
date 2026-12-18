@@ -252,3 +252,56 @@ test("2.111.0 CLI: 바꾼 코드에 `if (got) seen = got`가 있고 표에 그 �
   fs.writeFileSync(path.join(d, "src/a.test.ts"), 'test("늘 null이면 null", () => {});\ntest("마지막 응답이 null이면 seen을 비운다", () => {});\n');
   assert.match(run(d, sha), /retry<<\S+\nfalse\n/);
 });
+
+// 2.113.0 재발 방지: 경우 표 채우기가 새 대화로 시작해 저장소·지시를 다시 읽느라 6분 들었다(시험장 #612, 18:15:34–18:21:35).
+const SID = "3f2a9c1e-7b4d-4e8a-9c21-0d5e6f7a8b9c";
+test("2.113.0: 실행 기록의 system init 줄에서 대화 번호를 읽고, UUID 모양이 아니면 빈 값(명령줄 주입 막기)", () => {
+  assert.equal(CC.sessionIdOf([{ type: "system", subtype: "init", session_id: SID }, { type: "result" }]), SID);
+  assert.equal(CC.resumeArgs([{ type: "assistant" }, { type: "system", subtype: "init", session_id: SID }]), `--resume ${SID}`);
+  assert.equal(CC.sessionIdOf([{ type: "result", session_id: SID }]), SID, "init 없으면 다른 줄의 session_id");
+  assert.equal(CC.resumeArgs([{ type: "system", subtype: "init", session_id: `${SID} --dangerously-skip-permissions` }]), "", "UUID 아닌 글자");
+  assert.equal(CC.resumeArgs([{ type: "system", subtype: "init", session_id: "abc" }]), "");
+  assert.equal(CC.resumeArgs(null), "");
+  assert.equal(CC.resumeArgs([]), "");
+});
+test("2.113.0 CLI: save-transcript가 첫 기록을 따로 두고 resume_args를 내보낸다, 기록이 없으면 빈 값", () => {
+  const d = fs.mkdtempSync(path.join(os.tmpdir(), "cc-r-"));
+  const out = path.join(d, ".gh-out");
+  const save = () => { fs.writeFileSync(out, ""); execFileSync("node", [path.join(here, "case-check.mjs"), "save-transcript"], { cwd: d, env: { ...process.env, GITHUB_OUTPUT: out, RUNNER_TEMP: d }, stdio: "ignore" }); return fs.readFileSync(out, "utf8"); };
+  assert.match(save(), /resume_args<<\S+\n\n/);
+  fs.writeFileSync(path.join(d, "claude-execution-output.json"), JSON.stringify([{ type: "system", subtype: "init", session_id: SID }, { type: "result" }]));
+  assert.match(save(), new RegExp(`resume_args<<\\S+\\n--resume ${SID}\\n`));
+  assert.ok(fs.existsSync(path.join(d, "claude-execution-output-first.json")));
+});
+test("2.113.0 워크플로: 경우 표 채우기는 구현 대화를 이어서(--resume) 하고, 이어가기가 실패하면 새 대화로 한 번", () => {
+  const wf = fs.readFileSync(path.join(here, "../../.github/workflows/engine-claude-work.yml"), "utf8");
+  const i = wf.indexOf("name: Claude (경우 표 채우기, 2.107.0)");
+  const j = wf.indexOf("name: Claude (경우 표 채우기, 이어가기 실패 → 새 대화)");
+  assert.ok(i > 0 && j > i, "두 단계 모두 있고 순서대로");
+  assert.match(wf.slice(wf.indexOf("name: Keep first transcript"), i), /id: keep/);
+  assert.match(wf.slice(i, j), /id: cases_ai[\s\S]*\$\{\{ steps\.keep\.outputs\.resume_args \}\}/);
+  const fb = wf.slice(j, wf.indexOf("name: Token use (step-impl, 경우 표 채우기 새 대화)"));
+  assert.match(fb, /steps\.cases_ai\.outcome == 'failure'/);
+  assert.match(fb, /steps\.keep\.outputs\.resume_args != ''/);
+  assert.doesNotMatch(fb, /resume_args \}\}/, "새 대화 단계는 이어가기 인자를 넣지 않음");
+  assert.match(fb, /Bash\(rm:\*\)/, "같은 금지 목록");
+});
+test("2.113.0 시험장 스위치 forceCaseRetry: 표가 맞아도 채우기 단계를 한 번 돌림, 시험장 밖·스위치 없음·고치기 회차는 그대로", () => {
+  const { d, sha } = repo();
+  fs.writeFileSync(path.join(d, "src/a.ts"), "export const a = (x) => x ?? 0;\n");
+  fs.mkdirSync(path.join(d, ".orch"));
+  fs.writeFileSync(path.join(d, ".orch/CASES.md"), table(["| [빈 값] x가 없음 | 0 | `x가 없으면 0` |"]));
+  fs.writeFileSync(path.join(d, "src/a.test.ts"), 'test("x가 없으면 0", () => {});\n');
+  const sw = JSON.stringify({ until: new Date(Date.now() + 3600_000).toISOString(), forceCaseRetry: true });
+  const runEnv = (extra, mode = "implement") => {
+    const out = path.join(d, ".gh-out"); fs.writeFileSync(out, "");
+    execFileSync("node", [path.join(here, "case-check.mjs"), "check"], { cwd: d, env: { ...process.env, START_SHA: sha, MODE: mode, GITHUB_OUTPUT: out, RUNNER_TEMP: d, ...extra }, stdio: "ignore" });
+    return fs.readFileSync(out, "utf8");
+  };
+  assert.match(runEnv({}), /retry<<\S+\nfalse\n/, "스위치 없음");
+  const forced = runEnv({ GITHUB_REPOSITORY: "jonghee1998/orch-sandbox", ORCH_TEST_SWITCHES: sw });
+  assert.match(forced, /retry<<\S+\ntrue\n/);
+  assert.match(forced, /forceCaseRetry/);
+  assert.match(runEnv({ GITHUB_REPOSITORY: "someone/else", ORCH_TEST_SWITCHES: sw }), /retry<<\S+\nfalse\n/, "시험장 밖");
+  assert.match(runEnv({ GITHUB_REPOSITORY: "jonghee1998/orch-sandbox", ORCH_TEST_SWITCHES: sw }, "fix"), /retry<<\S+\nfalse\n/, "고치기 회차");
+});
