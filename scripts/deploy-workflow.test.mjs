@@ -3,7 +3,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync, mkdtempSync, writeFileSync, mkdirSync, copyFileSync } from "node:fs";
-import { buildFromHtml, screenFiles, screenCommits, driftMinutes, SCREEN_PATH_RE } from "./deploy-verify.mjs";
+import { buildFromHtml, screenFiles, screenCommits, driftMinutes, driftAge, SCREEN_PATH_RE } from "./deploy-verify.mjs";
 import { execFileSync } from "node:child_process";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -109,4 +109,29 @@ test("유예 시간은 화면을 바꾼 커밋 시각으로만 잰다 (Codex 지
   ];
   assert.equal(driftMinutes(screenCommits(pending), now), 1);
   assert.equal(driftMinutes(screenCommits([{ date: "2026-12-18T07:00:00Z", files: ["scripts/x.mjs"] }]), now), null);
+});
+
+test("밀린 커밋이 100개를 넘어 화면 커밋을 못 봐도 '다 배포됨'으로 닫지 않는다 (Codex 지적)", () => {
+  const now = Date.parse("2026-12-18T12:00:00Z");
+  // 오래된 화면 커밋 1개 + 문서 커밋 100개: 파일을 본 건 최근 100개(문서)뿐
+  const listed = [{ date: "2026-12-18T08:00:00Z" }];
+  const inspected = [];
+  for (let i = 0; i < 100; i++) {
+    const d = new Date(Date.parse("2026-12-18T09:00:00Z") + i * 60000).toISOString();
+    listed.push({ date: d });
+    inspected.push({ date: d, files: ["docs/x.md"] });
+  }
+  const age = driftAge({ changedCount: 1, inspected, listed, total: 101, now });
+  assert.equal(age.stale, true);
+  assert.equal(age.truncated, true);
+  assert.ok(age.mins >= 120, `최소 나이는 본 커밋 중 가장 오래된 것 기준: ${age.mins}`);
+  // 나이를 아예 모르면 "모름"으로 경고
+  const unknown = driftAge({ changedCount: 2, inspected: [], listed: [], total: 0, now });
+  assert.equal(unknown.stale, true);
+  assert.equal(unknown.unknown, true);
+  // 화면 변경 없으면 정상, 30분 안이면 기다림
+  assert.equal(driftAge({ changedCount: 0, inspected: [], now }).stale, false);
+  const fresh = driftAge({ changedCount: 1, inspected: [{ date: "2026-12-18T11:50:00Z", files: ["src/a.tsx"] }], total: 1, now });
+  assert.equal(fresh.stale, false);
+  assert.equal(fresh.mins, 10);
 });
