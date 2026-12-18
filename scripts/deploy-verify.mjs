@@ -177,15 +177,39 @@ export function parseNameOnlyZ(out) {
 
 const gitOpts = (opts, ...a) => execFileSync("git", a, { encoding: "utf8", ...opts }).trim();
 
-/** Link 헤더에서 rel="next" 주소를 뽑는다. 없으면 null. */
+/** Link 헤더에서 rel="next" 주소를 뽑는다. 없으면 null, 깨졌으면 던진다.
+ *  쉼표로 나눈 모든 조각을 끝까지 검사한다: 조각마다 `<URL>; …` 꼴이고 rel 값이 있어야(따옴표는 닫혀야) 하며,
+ *  next 조각은 URL이 비지 않고 하나뿐이어야 한다. 오류 메시지에 헤더 원문은 넣지 않는다. */
 export function nextLink(header) {
-  if (!header) return null;
+  if (header === null || header === undefined || header === "") return null;
+  const broken = () => new Error("깨진 Link 헤더");
+  let next = null;
+  let nexts = 0;
   for (const part of String(header).split(",")) {
-    const m = /^\s*<([^>]*)>\s*;(.*)$/.exec(part);
-    const rel = m && /(?:^|;)\s*rel\s*=\s*"?([^";]*)"?/i.exec(m[2]);
-    if (rel && rel[1].trim().split(/\s+/).includes("next")) return m[1];
+    const m = /^\s*<([^<>]*)>\s*;(.*)$/s.exec(part);
+    if (!m) throw broken();
+    let relValue = null;
+    for (const param of m[2].split(";")) {
+      const p = /^\s*([^=\s]+)\s*=(.*)$/s.exec(param);
+      if (!p || p[1].toLowerCase() !== "rel") continue;
+      let v = p[2].trim();
+      if (v.startsWith('"')) {
+        if (v.length < 2 || !v.endsWith('"')) throw broken();
+        v = v.slice(1, -1);
+      } else if (v.includes('"')) throw broken();
+      relValue = v.trim();
+      break;
+    }
+    if (!relValue) throw broken();
+    if (relValue.toLowerCase().split(/\s+/).includes("next")) {
+      const url = m[1].trim();
+      if (!url) throw broken();
+      nexts++;
+      next = url;
+    }
   }
-  return null;
+  if (nexts > 1) throw broken();
+  return next;
 }
 
 /** 인증 토큰을 실어 보내도 되는 주소인지: https://api.github.com 이고 사용자정보가 없을 때만. */
@@ -219,6 +243,7 @@ export async function gh(path, init = {}, { fetchImpl = fetch, token = process.e
 }
 
 /** 한 페이지를 읽고 Link 헤더의 다음 페이지 주소를 같이 돌려준다. 절대 주소는 api.github.com 것만 따른다.
+ *  Link 헤더가 깨졌으면 nextLink 예외를 그대로 던진다(collectCommitFiles가 조회 실패로 바꾼다).
  *  timeoutMs(기본 20초) 안에 끝나지 않으면 중단하고, 양의 유한수가 아니면 요청하지 않고 던진다. */
 export async function ghPage(pathOrUrl, { fetchImpl = fetch, token = process.env.GITHUB_TOKEN, timeoutMs = REQUEST_TIMEOUT_MS } = {}) {
   let url;
@@ -232,7 +257,7 @@ export async function ghPage(pathOrUrl, { fetchImpl = fetch, token = process.env
 
 /** 커밋 하나의 바뀐 파일을 다음 페이지까지 모은다. 끝까지 확실히 봤을 때만 complete:true. 예외는 밖으로 던지지 않는다.
  *  fetchPage(next, timeoutMs): 요청 제한 시간은 남은 시간과 REQUEST_TIMEOUT_MS 중 작은 값.
- *  조회 실패(마감 지남·NaN 마감·예외·시간 초과·목록 없는 응답·응답 뒤 마감)는 failed:true — driftAge가 유예 없이 '모름'으로 경고한다.
+ *  조회 실패(마감 지남·NaN 마감·예외·시간 초과·목록 없는 응답·응답 뒤 마감·깨진 다음 페이지 정보)는 failed:true — driftAge가 유예 없이 '모름'으로 경고한다.
  *  페이지 상한·3000개 상한·같은 next 되풀이는 구조 한계라 failed를 붙이지 않는다. */
 export async function collectCommitFiles(fetchPage, { maxPages = COMMIT_FILE_PAGES_CAP, deadline = Infinity, now = Date.now } = {}) {
   const files = [];
@@ -255,8 +280,10 @@ export async function collectCommitFiles(fetchPage, { maxPages = COMMIT_FILE_PAG
     files.push(...changedPaths(list));
     // 응답이 마감 뒤에 왔으면 next가 없어도 '끝까지 봄'으로 치지 않고 더 요청하지 않는다.
     if (!(deadline - now() > 0)) return { files, complete: false, failed: true };
-    const nx = page?.next ?? null;
-    if (!nx) return { files, complete: items < COMMIT_FILES_API_CAP };
+    const nx = page.next;
+    if (nx === null || nx === undefined) return { files, complete: items < COMMIT_FILES_API_CAP };
+    // 빈·공백 문자열이나 문자열 아닌 값(0·false·객체 등)은 '다음 페이지 없음'이 아니라 깨진 다음 페이지 정보.
+    if (typeof nx !== "string" || nx.trim().length < 1) return { files, complete: false, failed: true };
     if (seen.has(nx)) return { files, complete: false };
     seen.add(nx);
     next = nx;
