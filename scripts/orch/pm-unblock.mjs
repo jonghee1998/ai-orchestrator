@@ -22,7 +22,7 @@ export const MAX_AUTO_RESUMES = 3;
 export function decideUnblock({ issue, comments, owner, auto, codex, opus = false, gate = null }) {
   comments = C.trustedOnly(comments, owner);   // 2.30.0: 남이 단 '처리함'·'재개' 표시로 멈추게 할 수 없게
   if (!auto) return { skip: true, reason: "자동 모드 꺼짐" };
-  // 상황판 관문(전체 일시정지·작업 시간대)은 엔진의 다른 AI 호출과 똑같이 PM 진단에도 적용 — 닫혀 있으면 사람 몫.
+  // 상황판 관문(전체 일시정지·주간 사용량 잠금)은 엔진의 다른 AI 호출과 똑같이 PM 진단에도 적용 — 닫혀 있으면 사람 몫.
   if (gate) return { skip: true, reason: `관문 닫힘: ${gate}` };
   if (!codex && !opus) return { skip: true, reason: "Codex·Opus 모두 꺼짐" };
   const st = C.readState(issue.body);

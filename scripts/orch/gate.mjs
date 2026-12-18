@@ -2,7 +2,7 @@
 // 엔진 밖 AI 워크플로(브리프·실험실·QA 등)가 상황판 스위치를 엔진과 똑같이 따르게 하는 관문.
 //   node scripts/orch/gate.mjs <sonnet|opus|fable|codex|역할>   역할(2.19.0)은 scripts/orch/models.mjs POLICY 의 이름(예: pm-merge) → 그 모델 종류
 //   입력: 저장소 변수 ORCH_* (env로 전달). 출력(GITHUB_OUTPUT, 없으면 stdout):
-//     run=true|false     — false면 그 AI 단계를 건너뛴다(전체 일시정지·주간 사용량 잠금·시간대 밖·모델 모두 OFF·Codex OFF)
+//     run=true|false     — false면 그 AI 단계를 건너뛴다(전체 일시정지·주간 사용량 잠금·모델 모두 OFF·Codex OFF)
 //     args=<claude_args 조각>  — 예: "--model opus", "--model claude-fable-5-2 --fallback-model opus"
 //     model=<실제 모델>, reason=<건너뛴 이유 또는 대체 이유>
 // 규칙은 core.mjs(readSwitches·gateReason·resolveModel)와 같다 — 매뉴얼 4장·7장.

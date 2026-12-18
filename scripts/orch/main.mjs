@@ -530,7 +530,7 @@ async function retryClaudeReview(run, pr, kind) {
   const head = pr.head.sha;
   const tried = st.claudeRetried ?? [];
   if (tried.includes(head)) return false;
-  // Paused or outside the work window: hold instead of dispatching, without using up the retry. Forgetting the request
+  // Paused or weekly-locked: hold instead of dispatching, without using up the retry. Forgetting the request
   // (claudeReviewFor null) makes the normal path ask for a fresh review once work is allowed again (its own gate check).
   const gate = C.gateReason(SW());
   if (gate) {
@@ -626,7 +626,7 @@ async function resumePlanBlock(run) {
   return withRunLock(run.n, async () => schedule(await loadShared(run.n)));
 }
 
-/** PM 진단(pm-unblock)을 지금 부를 수 있나: 자동 모드, Codex나 Opus가 켜짐, 일시정지·작업 시간대 밖이 아님. */
+/** PM 진단(pm-unblock)을 지금 부를 수 있나: 자동 모드, Codex나 Opus가 켜짐, 일시정지·주간 잠금이 아님. */
 const unblockOpen = (sw) => !!(sw.auto && (sw.codex || sw.opus) && !C.gateReason(sw));
 
 // ---------------------------------------------------------------- start / resume / cancel
@@ -731,7 +731,7 @@ async function start(run, sender) {
     const pr = st.pr ? await gh().get(`/pulls/${st.pr}`, { allow404: true }) : null;
     if (st.blockKind === "review" && pr?.state === "open" && st.finalPr === pr.number) {
       // 2.15.0: 최종 PR 재검수(Claude 전용)가 멈춘 경우는 rechecking으로 되돌리고(reviewing으로 돌리면 evaluateFinal이
-      // 재검수로 넘기지 않아 다시 멈춘다), 요청은 비운 채 evaluateRecheck에 맡긴다. 그래야 일시정지·작업 시간대·Opus OFF·
+      // 재검수로 넘기지 않아 다시 멈춘다), 요청은 비운 채 evaluateRecheck에 맡긴다. 그래야 일시정지·Opus OFF·
       // Claude 한도 관문을 거쳐, 허용될 때만 새 재검수를 요청한다.
       await save(run, { status: "rechecking", reason: null, claudeReviewFor: null, claudeRetried: [], ...pinNow() },
         `▶️ 재개: 최종 PR #${pr.number}의 Claude 재검수를 다시 진행합니다.`);
@@ -1762,7 +1762,7 @@ async function patrolAct(run, a, facts) {
       return true;
     case "pmUnblock":
       await ro().post("/actions/workflows/pm-unblock.yml/dispatches", { ref: "main", inputs: { issue: String(n) } });
-      await save(run, { unblockAt: now() }, `🩺 작업 시간대·일시정지가 풀려 중단 원인 진단(PM)을 부릅니다.`);
+      await save(run, { unblockAt: now() }, `🩺 일시정지가 풀려 중단 원인 진단(PM)을 부릅니다.`);
       return true;
     case "cancelFinal":
       await save(run, { status: "cancelled", reason: "최종 PR이 반영 없이 닫힘" }, "🚫 최종 PR이 반영 없이 닫혀 run을 종료했습니다.");

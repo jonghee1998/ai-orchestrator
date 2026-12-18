@@ -32,7 +32,7 @@ export function modelFor(role, env = {}) {
 /**
  * 2.98.0 계획 쓰기·계획 수정처럼 "Claude가 쓰고, Claude가 못 쓰면 Codex가 대신 쓰는" 단계의 관문 한 곳.
  * 상황판 스위치를 엔진 스텝과 똑같이 따른다:
- *   전체 일시정지·작업 시간대 밖 → 건너뜀(gateReason)
+ *   전체 일시정지·주간 사용량 잠금 → 건너뜀(gateReason)
  *   이 역할의 Claude 모델이 꺼짐(대체 모델도 꺼짐) → Codex 개발 대체(ORCH_CODEX·ORCH_CODEX_DEV)가 켜져 있으면 Codex만 씀, 아니면 건너뜀
  * 전엔 이 두 단계가 자동 모드만 보고, 일시정지 중에도 계획을 쓰고 Claude가 모두 꺼져도 Opus로 썼다(12-13 스위치 점검).
  * @returns {{skip: boolean, reason?: string, claude?: boolean}}

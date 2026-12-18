@@ -148,7 +148,7 @@ async function load() {
 async function prepare() {
   const { n, d } = await load();
   if (d.skip) { console.log(`[plan-revise] skip #${n}: ${d.reason}`); setOutput("skip", "true"); return; }
-  // 2.98.0: 일시정지·작업 시간대·모델 스위치(엔진 스텝과 같은 규칙). 건너뛰면 순찰 G7이 나중에 다시 부른다.
+  // 2.98.0: 일시정지·모델 스위치(엔진 스텝과 같은 규칙). 건너뛰면 순찰 G7이 나중에 다시 부른다.
   const w = writerGate("plan-revise", C.readSwitches(env));
   if (w.skip) { console.log(`[plan-revise] skip #${n}: ${w.reason}`); setOutput("skip", "true"); return; }
   setOutput("claude", w.claude ? "true" : "false");

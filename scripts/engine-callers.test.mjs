@@ -236,7 +236,7 @@ test("2.98.0 스위치를 읽는 엔진 단계는 readSwitches가 읽는 ORCH_* 
   const body = /export function readSwitches[\s\S]*?\n}\n/.exec(core)[0];
   // 2.103.0: ORCH_CLAUDE_LOCK 은 저장소 변수가 아니라 엔진이 실행 중에 채우는 값(weekly-lock.mjs applyWeeklyLock)이라 넘길 필요 없음.
   const need = [...new Set([...body.matchAll(/e\.(ORCH_[A-Z_]+)/g)].map((m) => m[1]))].filter((v) => v !== "ORCH_CLAUDE_LOCK");
-  assert.ok(need.includes("ORCH_CODEX_DEV") && need.includes("ORCH_WINDOW"), need.join(","));
+  assert.ok(need.includes("ORCH_CODEX_DEV") && need.includes("ORCH_PAUSED"), need.join(","));
   const steps = [
     [".github/workflows/engine-orchestrator.yml", "main.mjs"],
     [".github/workflows/engine-plan-next.yml", "plan-next.mjs\" prepare"],
@@ -251,4 +251,15 @@ test("2.98.0 스위치를 읽는 엔진 단계는 readSwitches가 읽는 ORCH_* 
     const missing = need.filter((v) => !new RegExp(`\\b${v}: \\$\\{\\{ (vars\\.${v}|\\(env\\.${v.replace("ORCH_", "ORCH_GATE_")} \\|\\| vars\\.${v}\\)) \\}\\}`).test(step));
     assert.deepEqual(missing, [], `${file} (${marker}) 단계에 빠진 스위치 변수`);
   }
+});
+
+// 2.104.0 재발 방지: 작업 시간대(ORCH_WINDOW)를 없앴다. 워크플로가 다시 넘기거나 엔진 코드가 다시 읽으면,
+// 어느 저장소에 변수가 남아 있을 때 AI 작업이 조용히 멈춘다(사용자가 끈 기능이 되살아남).
+test("2.104.0 재발 방지: 워크플로와 엔진 코드 어디에도 ORCH_WINDOW가 없음", () => {
+  const hits = [];
+  const wf = path.join(HUB, ".github/workflows");
+  for (const f of fs.readdirSync(wf).filter((x) => /\.ya?ml$/.test(x))) if (fs.readFileSync(path.join(wf, f), "utf8").includes("ORCH_WINDOW")) hits.push(`.github/workflows/${f}`);
+  const orch = path.join(HUB, "scripts/orch");
+  for (const f of fs.readdirSync(orch).filter((x) => x.endsWith(".mjs") && !x.endsWith(".test.mjs"))) if (fs.readFileSync(path.join(orch, f), "utf8").includes("ORCH_WINDOW")) hits.push(`scripts/orch/${f}`);
+  assert.deepEqual(hits, [], `ORCH_WINDOW가 남은 파일: ${hits.join(", ")}`);
 });

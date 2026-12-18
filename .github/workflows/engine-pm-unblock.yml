@@ -71,7 +71,6 @@ jobs:
           ORCH_CODEX: ${{ (env.ORCH_GATE_CODEX || vars.ORCH_CODEX) }}
           ORCH_OPUS: ${{ (env.ORCH_GATE_OPUS || vars.ORCH_OPUS) }}
           ORCH_PAUSED: ${{ (env.ORCH_GATE_PAUSED || vars.ORCH_PAUSED) }}
-          ORCH_WINDOW: ${{ (env.ORCH_GATE_WINDOW || vars.ORCH_WINDOW) }}
       - name: Which PM AIs are ON
         id: who
         if: steps.prep.outputs.skip == 'false'
@@ -79,7 +78,6 @@ jobs:
           ORCH_CODEX: ${{ (env.ORCH_GATE_CODEX || vars.ORCH_CODEX) }}
           ORCH_OPUS: ${{ (env.ORCH_GATE_OPUS || vars.ORCH_OPUS) }}
           ORCH_PAUSED: ${{ (env.ORCH_GATE_PAUSED || vars.ORCH_PAUSED) }}
-          ORCH_WINDOW: ${{ (env.ORCH_GATE_WINDOW || vars.ORCH_WINDOW) }}
         run: |
           off() { echo "$1" | tr '[:upper:]' '[:lower:]' | xargs | grep -Eq '^(off|false|0|no|disabled?)$'; }
           off "$ORCH_CODEX" && echo "codex=false" >> "$GITHUB_OUTPUT" || echo "codex=true" >> "$GITHUB_OUTPUT"
@@ -174,7 +172,6 @@ jobs:
           ORCH_FABLE: ${{ (env.ORCH_GATE_FABLE || vars.ORCH_FABLE) }}
           ORCH_CODEX: ${{ (env.ORCH_GATE_CODEX || vars.ORCH_CODEX) }}
           ORCH_PAUSED: ${{ (env.ORCH_GATE_PAUSED || vars.ORCH_PAUSED) }}
-          ORCH_WINDOW: ${{ (env.ORCH_GATE_WINDOW || vars.ORCH_WINDOW) }}
       - name: Decide Claude fallback
         id: fb
         if: steps.prep.outputs.skip == 'false'
@@ -227,5 +224,4 @@ jobs:
           ORCH_CODEX: ${{ (env.ORCH_GATE_CODEX || vars.ORCH_CODEX) }}
           ORCH_OPUS: ${{ (env.ORCH_GATE_OPUS || vars.ORCH_OPUS) }}
           ORCH_PAUSED: ${{ (env.ORCH_GATE_PAUSED || vars.ORCH_PAUSED) }}
-          ORCH_WINDOW: ${{ (env.ORCH_GATE_WINDOW || vars.ORCH_WINDOW) }}
           PM_BY: ${{ steps.fb.outputs.run == 'true' && 'claude' || 'codex' }}

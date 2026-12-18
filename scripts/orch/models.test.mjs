@@ -36,17 +36,16 @@ test("매뉴얼 7장 역할별 모델 표가 POLICY와 같음(표만 바뀌고 �
   }
 });
 
-// 2.98.0 재발 방지(12-13 스위치 점검): 계획 쓰기·수정이 일시정지·작업 시간대·모델 OFF를 무시하고 Opus로 계획을 썼다.
+// 2.98.0 재발 방지(12-13 스위치 점검): 계획 쓰기·수정이 일시정지·모델 OFF를 무시하고 Opus로 계획을 썼다.
 import { writerGate } from "./models.mjs";
 import * as C2 from "./core.mjs";
 test("2.98.0 writerGate: 계획 쓰기·수정도 엔진 스텝과 같은 스위치 규칙", () => {
   const sw = (o = {}) => C2.readSwitches({ ORCH_AUTO: "on", ...o });
   assert.deepEqual(writerGate("plan-write", sw()), { skip: false, claude: true });
   assert.equal(writerGate("plan-write", sw({ ORCH_PAUSED: "on" })).skip, true, "일시정지 → 안 씀");
-  // 작업 시간대 밖: 지금 시각과 겹치지 않는 1분 창
-  const d = new Date(Date.now() + 9 * 3600_000 + 2 * 3600_000);
-  const hh = String(d.getUTCHours()).padStart(2, "0");
-  assert.equal(writerGate("plan-write", sw({ ORCH_WINDOW: `${hh}:00-${hh}:01` })).skip, true, "작업 시간대 밖 → 안 씀");
+  assert.equal(writerGate("plan-write", sw({ ORCH_CLAUDE_LOCK: "주간 잠금" })).skip, true, "주간 사용량 잠금 → 안 씀");
+  // 2.104.0: 작업 시간대는 없앰 — ORCH_WINDOW가 남아 있어도 막지 않음
+  assert.equal(writerGate("plan-write", sw({ ORCH_WINDOW: "02:00-02:01" })).skip, false, "ORCH_WINDOW는 무시");
   // Claude 모두 꺼짐 → Codex 개발 대체가 켜져 있으면 Codex만, 꺼져 있으면 안 씀
   const off = { ORCH_SONNET: "off", ORCH_OPUS: "off" };
   assert.deepEqual(writerGate("plan-write", sw(off)), { skip: false, claude: false });

@@ -313,7 +313,7 @@ test("route POST scope all: read session, missing/wrong CSRF, no auth, bad input
     assert.equal((await post(allOff, { ...same, cookie: ck(admin), "x-csrf-token": "wrong" })).status, 403);
     assert.equal((await post(allOff, { ...same, cookie: ck(read), "x-csrf-token": csrfToken(read.session, process.env) })).status, 403, "read role");
     const h = { ...same, cookie: ck(admin), "x-csrf-token": csrfToken(admin.session, process.env) };
-    for (const b of [{ ...allOff, key: "gpt" }, { ...allOff, value: "off" }, { key: "window", value: "25:00-26:00", scope: "all" }, { ...allOff, scope: "every" }, { ...allOff, scope: true }]) {
+    for (const b of [{ ...allOff, key: "gpt" }, { ...allOff, value: "off" }, { key: "window", value: "08:00-24:00", scope: "all" }, { ...allOff, scope: "every" }, { ...allOff, scope: true }]) {
       assert.equal((await post(b, h)).status, 400, JSON.stringify(b));
     }
     assert.equal(g.calls.length, 0);
@@ -327,7 +327,7 @@ test("route POST scope all: read session, missing/wrong CSRF, no auth, bad input
 
 test("route POST scope all: one repo fails to save → the rest continue; wake failure reported as woke false", async () => {
   await withRoute(ALL3, issue(), async (post, g) => {
-    const r = await post({ key: "window", value: "08:00-24:00", scope: "all" }, { "x-admin-token": ADMIN });
+    const r = await post({ key: "fable", value: false, scope: "all" }, { "x-admin-token": ADMIN });
     assert.equal(r.status, 200);
     assert.deepEqual(await r.json(), {
       ok: false,
@@ -337,7 +337,7 @@ test("route POST scope all: one repo fails to save → the rest continue; wake f
         { repo: R3, saved: true, woke: false },
       ],
     });
-    assert.deepEqual(patches(g), [REPO, R2, R3].map((x) => `/repos/${x}/actions/variables/ORCH_WINDOW`), "continued after the failing repo");
+    assert.deepEqual(patches(g), [REPO, R2, R3].map((x) => `/repos/${x}/actions/variables/ORCH_FABLE`), "continued after the failing repo");
     assert.ok(!g.calls.some((c) => c.method === "POST" && c.path === `/repos/${REPO}/actions/workflows/orchestrator.yml/dispatches`), "no wake for an unsaved repo");
   }, { saveFail: { [REPO]: 403 }, wakeFail: [R3] });
 });
@@ -477,7 +477,7 @@ test("readRepo: switches read across variable pages; a failing page → switches
     return json(404, {});
   }) as typeof fetch;
   const ok = await readRepo(REPO, { ...ENV, ORCH_SELF_REPO: REPO }, fakeVars(200));
-  assert.deepEqual(ok.switches, { sonnet: true, opus: true, fable: true, codex: false, paused: false, auto: false, codexDev: true, window: "08:00-24:00" });
+  assert.deepEqual(ok.switches, { sonnet: true, opus: true, fable: true, codex: false, paused: false, auto: false, codexDev: true });
   assert.deepEqual(calls, ["?per_page=100&page=1", "?per_page=100&page=2"], "stops at total_count");
   assert.deepEqual(mergedSwitches([ok]).value, ok.switches);
   const noTotal = await readRepo(REPO, ENV, fakeVars(200, undefined));
