@@ -798,11 +798,12 @@ test("foreignCommits / stepMergePr (2.100.4): only commits the engine did not ma
   assert.equal(C.shortShas(["a1", "b2", "c3", "d4", "e5"]), "a1, b2, c3 외 2개");
 });
 
-test("autoResolver (2.81.0): patch notes and Markdown only; code and tests stay with the AI", () => {
+test("autoResolver (2.81.0, 2.112.0): patch notes, Markdown, and (2.112.0) test files with the safe resolver; code stays with the AI", () => {
   assert.equal(C.autoResolver("src/lib/patchnotes.ts"), C.resolvePatchNotes);
   assert.equal(C.autoResolver("docs/DATA_SOURCES.md"), C.resolveMarkdownAdds);
   assert.equal(C.autoResolver("README.MD"), C.resolveMarkdownAdds);
-  for (const f of ["tests/lesson-v2.test.mjs", "app/page.tsx", "docs/architecture.json", "docs/x.md.bak", "", undefined]) assert.equal(C.autoResolver(f), null, String(f));
+  assert.equal(C.autoResolver("tests/lesson-v2.test.mjs"), C.resolveTestAdds);
+  for (const f of ["app/page.tsx", "docs/architecture.json", "docs/x.md.bak", "", undefined]) assert.equal(C.autoResolver(f), null, String(f));
 });
 
 test("resolvePatchNotes (2.81.0): diff3 markers give the same result as the default style", () => {
@@ -1283,4 +1284,39 @@ test("2.106.0 finalCoveredBySteps: 최종 PR 커밋이 모두 통과한 스텝 P
   assert.equal(C.finalCoveredBySteps([], { stepShas: ["a".repeat(40)] }), false, "빈 목록은 모름");
   assert.equal(C.finalCoveredBySteps([{ sha: "unread-3" }], { stepShas: [] }), false, "다 못 읽은 목록 자리표시");
   assert.equal(C.finalCoveredBySteps([{}], { stepShas: [undefined] }), false, "sha 없는 커밋");
+});
+
+// 2.112.0 재발 방지: 시험장 #613 마지막 PR이 test/strings.test.mjs 충돌로 막힘(두 계획이 같은 가져오기 줄에 이름을 하나씩 더하고 테스트를 덧붙임).
+const CONFLICT_613 = [
+  "import { test } from 'node:test';",
+  "<<<<<<< HEAD",
+  "import { slugify, truncate } from '../src/strings.mjs';",
+  "||||||| bbe2ec9",
+  "import { slugify } from '../src/strings.mjs';",
+  "=======",
+  "import { slugify, capitalize } from '../src/strings.mjs';",
+  "",
+  "test('capitalize basic', () => {});",
+  ">>>>>>> origin/main",
+  "",
+  "test('truncate basic', () => {});",
+].join("\n");
+test("2.112.0 #613: 테스트 파일 충돌 — 같은 가져오기 줄 이름 합치기 + 양쪽이 더한 테스트 둘 다 남기기", () => {
+  assert.equal(C.autoResolver("test/strings.test.mjs"), C.resolveTestAdds);
+  assert.equal(C.autoResolver("tests/test_prices.py"), C.resolveTestAdds);
+  assert.equal(C.autoResolver("src/strings.mjs"), null, "코드 파일은 여전히 AI 몫");
+  const r = C.resolveTestAdds(CONFLICT_613);
+  assert.equal(r, ["import { test } from 'node:test';", "import { slugify, truncate, capitalize } from '../src/strings.mjs';", "", "test('capitalize basic', () => {});", "", "test('truncate basic', () => {});"].join("\n"));
+  assert.equal(C.resolveTestAdds(["<<<<<<< H", "from app.x import a, b", "||||||| b", "from app.x import a", "=======", "from app.x import a, c", ">>>>>>> m"].join("\n")), "from app.x import a, b, c");
+  // 바탕이 빈 덩어리(양쪽 덧붙임)는 우리 것 → 그쪽 것
+  assert.equal(C.resolveTestAdds(["x", "<<<<<<< H", "test('a')", "||||||| b", "=======", "test('b')", ">>>>>>> m"].join("\n")), "x\ntest('a')\ntest('b')");
+});
+test("2.112.0 #613: 테스트 본문을 서로 다르게 고쳤거나, 모듈이 다르거나, 이름을 뺐거나, diff3 표시가 아니면 null(AI가 푼다)", () => {
+  const hunk = (o, b, t) => ["<<<<<<< H", ...o, "||||||| b", ...b, "=======", ...t, ">>>>>>> m"].join("\n");
+  assert.equal(C.resolveTestAdds(hunk(["assert.equal(f(1), 2);"], ["assert.equal(f(1), 1);"], ["assert.equal(f(1), 3);"])), null);
+  assert.equal(C.resolveTestAdds(hunk(["import { a, b } from './x.mjs';"], ["import { a } from './x.mjs';"], ["import { a, c } from './y.mjs';"])), null, "모듈이 다름");
+  assert.equal(C.resolveTestAdds(hunk(["import { b } from './x.mjs';"], ["import { a } from './x.mjs';"], ["import { a, c } from './x.mjs';"])), null, "한쪽이 이름을 뺌");
+  assert.equal(C.resolveTestAdds(["<<<<<<< H", "a", "=======", "b", ">>>>>>> m"].join("\n")), null, "diff3 아님");
+  assert.equal(C.resolveTestAdds("no conflict"), null);
+  assert.equal(C.resolveTestAdds(["=======", "x"].join("\n")), null, "떠도는 표시");
 });

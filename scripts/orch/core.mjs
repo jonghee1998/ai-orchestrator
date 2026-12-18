@@ -1926,11 +1926,78 @@ export const AUTO_RESOLVE_FILES = ["src/lib/patchnotes.ts"];
 /** 2.81.0: Markdown files go through resolveMarkdownAdds (both sides only added text at the same place). */
 export const isMarkdownFile = (f) => /\.md$/i.test(String(f ?? ""));
 
+/** 테스트 파일 경로(경우 표 검사 case-check.mjs와 같은 규칙). */
+const TEST_FILE_RE = /(^|\/)(tests?|__tests__|e2e)\/.*\.(m?[jt]sx?|cjs|py)$|\.(test|spec)\.(m?[jt]sx?|cjs)$|(^|\/)test_[^/]*\.py$|_test\.py$/i;
+export const isTestFilePath = (f) => TEST_FILE_RE.test(String(f ?? ""));
+
 /** Pick the resolver for one conflicted file, or null when final-sync must leave it to the AI. */
 export function autoResolver(f) {
   if (AUTO_RESOLVE_FILES.includes(f)) return resolvePatchNotes;
   if (isMarkdownFile(f)) return resolveMarkdownAdds;
+  if (isTestFilePath(f)) return resolveTestAdds;   // 2.112.0
   return null;
+}
+
+/** 2.112.0: 한 줄 이름 가져오기 — JS `import { a, b } from "x";` / 파이썬 `from x import a, b`. 아니면 null. */
+const JS_NAMED_IMPORT = /^(\s*import\s*\{)([^{}]*)(\}\s*from\s*(['"])([^'"]+)\4\s*;?\s*)$/;
+const PY_FROM_IMPORT = /^(\s*from\s+([\w.]+)\s+import\s+)([\w\s,]+?)(\s*)$/;
+function parseNamedImport(line) {
+  let m = JS_NAMED_IMPORT.exec(line);
+  if (m) return { kind: "js", from: m[5], names: m[2].split(",").map((x) => x.trim()).filter(Boolean), make: (ns) => `${m[1]} ${ns.join(", ")} ${m[3].trimStart()}` };
+  m = PY_FROM_IMPORT.exec(line);
+  if (m && !/\bas\b.*,|\(/.test(m[3])) return { kind: "py", from: m[2], names: m[3].split(",").map((x) => x.trim()).filter(Boolean), make: (ns) => `${m[1]}${ns.join(", ")}` };
+  return null;
+}
+
+/**
+ * 2.112.0: 테스트 파일 충돌을 AI 없이 푼다(시험장 #613: 두 계획이 test/strings.test.mjs 끝에 테스트를 더하고
+ * 같은 가져오기 줄에 이름을 하나씩 더해 마지막 PR이 막힘 — 자동이면 AI가 몇 분 들여 풂).
+ * 덩어리마다: 바탕이 비었으면 우리 것 → 그쪽 것(resolveMarkdownAdds와 같음). 바탕이 가져오기 줄뿐이면
+ * 양쪽 앞 n줄이 같은 모듈의 가져오기일 때 이름을 합치고(바탕 → 우리 → 그쪽 순, 겹치면 한 번), 나머지 줄은 우리 것 → 그쪽 것.
+ * 그 밖(다른 줄을 고치거나 지움, 모듈이 다름, 이름을 뺌, diff3 표시 아님)은 null → AI가 푼다. 결과는 최종 PR CI가 다시 돈다.
+ */
+export function resolveTestAdds(text) {
+  const lines = String(text ?? "").split("\n");
+  const out = [];
+  let hunks = 0;
+  for (let i = 0; i < lines.length; i++) {
+    if (!lines[i].startsWith("<<<<<<< ")) {
+      if (/^(?:=======|\|\|\|\|\|\|\| |>>>>>>> )/.test(lines[i])) return null;
+      out.push(lines[i]);
+      continue;
+    }
+    const ours = [], base = [], theirs = [];
+    let side = ours, sawBase = false, sawSplit = false;
+    for (i++; i < lines.length && !lines[i].startsWith(">>>>>>> "); i++) {
+      if (lines[i].startsWith("<<<<<<< ")) return null;
+      if (lines[i].startsWith("||||||| ") && side === ours) { side = base; sawBase = true; continue; }
+      if (lines[i] === "=======" && !sawSplit && sawBase) { side = theirs; sawSplit = true; continue; }
+      side.push(lines[i]);
+    }
+    if (i >= lines.length || !sawBase || !sawSplit) return null;
+    hunks++;
+    if (!base.some((l) => l.trim())) {
+      let same = 0;
+      while (same < ours.length && same < theirs.length && ours[same] === theirs[same]) same++;
+      out.push(...ours, ...theirs.slice(same));
+      continue;
+    }
+    const n = base.length;
+    if (ours.length < n || theirs.length < n) return null;
+    for (let k = 0; k < n; k++) {
+      const b = parseNamedImport(base[k]), o = parseNamedImport(ours[k]), t = parseNamedImport(theirs[k]);
+      if (!b || !o || !t || o.from !== b.from || t.from !== b.from || o.kind !== b.kind || t.kind !== b.kind) return null;
+      if (b.names.some((x) => !o.names.includes(x) || !t.names.includes(x))) return null;   // 한쪽이 이름을 뺐으면 AI 몫
+      const names = [...b.names];
+      for (const x of [...o.names, ...t.names]) if (!names.includes(x)) names.push(x);
+      out.push(o.make(names));
+    }
+    const restO = ours.slice(n), restT = theirs.slice(n);
+    let same = 0;
+    while (same < restO.length && same < restT.length && restO[same] === restT[same]) same++;
+    out.push(...restO, ...restT.slice(same));
+  }
+  return hunks ? out.join("\n") : null;
 }
 
 /**
