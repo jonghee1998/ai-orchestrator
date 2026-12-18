@@ -2302,6 +2302,18 @@ async function publish() {
     await save(run, { requestedAt: now(), redispatchedAt: null }, `▶️ 계획이 다시 읽혀 Step ${step} 작업을 다시 맡깁니다.`);
     return dispatchWork(run, mode);
   }
+  // 2.117.0: 작업 준비 단계(저장소 내려받기·엔진 내려받기·준비)에서 GitHub 연결이 잠깐 끊겨 실패하면 사람이 orch:go를 다시
+  // 붙일 때까지 멈췄다(12-19 시험장 #679·#685, 3분 동안 github.com 연결 실패). AI는 아직 아무것도 안 했으니 잠깐 기다렸다 다시 맡긴다.
+  // 표시: 준비가 끝나야 나오는 branch 출력이 비었고, 준비가 알아낸 멈춤 이유·한도·열쇠 거절도 아님. 같은 회차에 최대 C.INFRA_RETRY_MAX번.
+  if (C.infraFailure(env) && !(env.LIMIT_UNTIL && Date.parse(env.LIMIT_UNTIL) > Date.now())) {
+    const key = `${step}:${mode}:${st.attempt ?? 0}:${st.retries ?? 0}:${st.mergeMain ? "m" : ""}${st.ciFix ? "c" : ""}${st.finalReviewFix ? "r" : ""}`;
+    const tries = st.infraRetry?.key === key ? Number(st.infraRetry.n) || 0 : 0;
+    if (tries < C.INFRA_RETRY_MAX) {
+      await new Promise((r) => setTimeout(r, C.infraRetryWaitMs(tries, env.ORCH_INFRA_WAIT_MS)));
+      await save(run, { infraRetry: { key, n: tries + 1 }, requestedAt: now(), redispatchedAt: null }, `🔁 Step ${step} 작업 준비(저장소·엔진 내려받기)가 GitHub 연결 문제로 실패해 잠깐 기다렸다 다시 맡깁니다 (${tries + 1}/${C.INFRA_RETRY_MAX}). AI는 아직 아무것도 하지 않았습니다.`);
+      return dispatchWork(run, mode);
+    }
+  }
   // 최종 PR 충돌 해결이 실패하면 최종 PR을 살린 채 'final' 중단으로 둔다(재개 시 스텝을 다시 하지 않고 충돌 처리로 돌아감).
   if ((st.mergeMain || st.ciFix || st.finalReviewFix) && (env.WORK_RESULT !== "success" || env.BLOCKED || env.CHANGED !== "true")) {
     const until = env.WORK_RESULT !== "success" ? env.LIMIT_UNTIL : null;

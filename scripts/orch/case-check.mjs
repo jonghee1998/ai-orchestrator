@@ -191,6 +191,10 @@ export const SHAPE_RULES = {
       ["실패한 뒤", /(실패|예외|오류|거부|reject|throw|던지)/i],
     ],
     group: "겹침",
+    // 2.118.0: 네 때를 한 줄씩 적어도 1차 FAIL(시험장 #679, 허브 #668 재현 3차) — 리뷰가 찾은 건 세 호출 조합
+    // (A 성공 → 다른 값 B 진행 → A 다시 = 앞 성공 표시가 남아 A를 바로 '재사용'으로 끝냄, 복구 쓰기에 합류 안 함).
+    // 한 줄씩 적는 표로는 조합이 끝이 없으니, 모든 순서를 도는 테스트 한 개를 요구한다.
+    combos: [/(모든|전부|가능한|모두)[^|]{0,12}(순서|조합|끼어들기|경우의\s*수)|세\s*(번|개)\s*(의\s*)?(호출|쓰기|요청)|순열|permut|exhaustive/i],
   },
   expiry: {
     label: "시각 비교(만료·기한·더 새 값)",
@@ -246,6 +250,7 @@ export function shapeProblems(rows, shapes) {
     const inGroup = real.filter((r) => groupOf(r.case) === g.group).map((r) => `${r.case} ${r.expect}`);
     const lack = g.states.filter(([, re]) => !inGroup.some((x) => re.test(x))).map(([n]) => n);
     if (lack.length) out.push(`${g.label} 코드 ${a.length}곳(${at(a)})이 있는데 [겹침]에 '${lack.join("'·'")}' 때 같은 호출이 오는 경우가 없음 — 그 때마다 한 줄씩 경우와 테스트를 적을 것(허브 #668: 예약만 되고 시작 전인 쓰기에 합류 안 함)`);
+    if (!inGroup.some((x) => g.combos.some((re) => re.test(x)))) out.push(`${g.label} 코드 ${a.length}곳(${at(a)})이 있는데 [겹침]에 '모든 순서' 줄이 없음 — 호출 세 개(같은 값 A, 다른 값 B, A 다시)를 앞 호출이 시작 전·진행 중·성공·실패인 모든 순서로 돌리는 테스트 하나를 쓰고(가짜 쓰기는 끝내는 때를 테스트가 정함), 조합마다 '마지막에 부른 값이 남고 같은 값 실제 쓰기는 한 번'을 확인한 뒤 그 줄을 [겹침]에 적을 것(가짜 저장소만 쓰지 말고 실제 쓰기·다시 읽기 함수를 이어서)(허브 #668 재현 3차: A 성공 → B 진행 → A 다시가 남은 성공 표시로 바로 끝남)`);
   }
   for (const k of ["expiry", "gap", "abort"]) {
     const s = shapes?.[k] ?? [];

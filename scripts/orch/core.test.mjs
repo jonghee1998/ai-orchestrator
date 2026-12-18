@@ -1352,3 +1352,19 @@ test("2.115.0 stepCiCovers: 스텝 1개·스텝 합치기만·main 그대로·�
   assert.equal(C.stepCiCovers({ ...base, finalChecks: [...pend, { name: "engine / advance", status: "in_progress" }] }).ok, true, "엔진 자기 검사는 뺌");
   assert.equal(C.stepCiCovers({}).ok, false, "빈 입력");
 });
+
+test("2.117.0 infraFailure·infraRetryWaitMs: 준비 단계 연결 실패만 다시 맡김, 기다림 30초→90초", () => {
+  assert.equal(C.infraFailure({ WORK_RESULT: "failure" }), true);
+  assert.equal(C.infraFailure({ WORK_RESULT: "failure", BRANCH: "orch/run-1-step-1" }), false, "AI가 돈 뒤");
+  assert.equal(C.infraFailure({ WORK_RESULT: "failure", PREP_ERROR: "x" }), false);
+  assert.equal(C.infraFailure({ WORK_RESULT: "failure", SKIP: "true" }), false);
+  assert.equal(C.infraFailure({ WORK_RESULT: "failure", CLAUDE_AUTH: "failed" }), false);
+  assert.equal(C.infraFailure({ WORK_RESULT: "failure", CHANGED: "true" }), false);
+  assert.equal(C.infraFailure({ WORK_RESULT: "cancelled" }), false, "취소는 사람 뜻");
+  assert.equal(C.infraFailure({ WORK_RESULT: "success" }), false);
+  assert.equal(C.infraRetryWaitMs(0), 30000);
+  assert.equal(C.infraRetryWaitMs(1), 90000);
+  assert.equal(C.infraRetryWaitMs(1, "0"), 0);
+  assert.equal(C.infraRetryWaitMs(0, "abc"), 30000);
+  assert.equal(C.INFRA_RETRY_MAX, 2);
+});

@@ -210,3 +210,22 @@ test("2.106.0 pm-preflight 줄이 없는 orch:pm PR은 경고만(반영 판단�
   const src = fs.readFileSync(new URL("./pm-merge.mjs", import.meta.url), "utf8");
   assert.match(src, /needsNote\(comments, PREFLIGHT_MARK\)/);
 });
+
+// 2.119.0 재발 방지: 12-19 허브 #711 — GitHub 연결 장애(19:56~20:12) 뒤 Codex 앱이 PR 알림을 못 받아 요약 글조차 없는데
+// @codex review를 부르고 30분을 그냥 기다렸다. Codex 글이 하나도 없으면 10분 뒤 Claude 대체 검수(검수를 건너뛰지 않음).
+test("2.119.0 Codex 앱이 이 PR에 글을 한 번도 안 남겼으면 10분 뒤 Claude 대체 검수, 한 번이라도 남겼으면 지금처럼 30분", () => {
+  const T = Date.parse("2026-12-05T03:00:00Z");
+  const ask = { user: { login: "o", id: 9, type: "User" }, created_at: "2026-12-05T03:00:00Z", body: `@codex review\n\n<!-- orch-pm-codex-req:v1 ${SHA} -->` };
+  assert.equal(decidePmMerge(base({ comments: [ask], nowMs: T + 9 * 60_000 })).reason, "Codex 검수 대기", "10분 전에는 기다림");
+  const silent = decidePmMerge(base({ comments: [ask], nowMs: T + 10 * 60_000 }));
+  assert.equal(silent.action, "review");
+  assert.match(silent.reason, /no_sign/);
+  // 이전 커밋을 검수한 Codex 글이 있으면(알림은 받는 PR) 30분 기다림 그대로
+  const old = codex("a".repeat(40), false);
+  assert.equal(decidePmMerge(base({ comments: [...old, ask], nowMs: T + 12 * 60_000 })).reason, "Codex 검수 대기");
+  // 사람이 codex 흉내 이름으로 쓴 글은 Codex 글로 세지 않음
+  const fake = { user: { login: "chatgpt-codex-connector", id: 1, type: "User" }, created_at: "2026-12-05T02:00:00Z", body: "hi" };
+  assert.match(decidePmMerge(base({ comments: [fake, ask], nowMs: T + 10 * 60_000 })).reason, /no_sign/);
+  // 10분 뒤 Codex 판정이 오면 그것으로 반영
+  assert.equal(decidePmMerge(base({ comments: [ask, { ...codex(SHA, false)[0], created_at: "2026-12-05T03:11:00Z" }], nowMs: T + 12 * 60_000 })).action, "merge");
+});

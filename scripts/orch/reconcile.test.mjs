@@ -374,3 +374,9 @@ test("2.106.0 planNextBusy: 줄 선 plan-next가 있으면 언제나 busy, 도�
   assert.equal(planNextBusy([{ id: 4, status: "in_progress" }]).busy, false, "계획이 막 끝난 쪽: 도는 실행은 옛 상태일 수 있어 부름");
   assert.deepEqual(planNextBusy([{ id: 4, status: "in_progress" }], { running: true }), { busy: true, status: "in_progress", id: 4 });
 });
+
+test("2.119.0 pm-merge Codex 무소식 기다림도 순찰 타이머 표의 값", async () => {
+  const pm = await import("./pm-merge.mjs");
+  assert.equal(pm.CODEX_SILENT_MS, TIMERS.pmCodexSilentMin * 60_000);
+  assert.ok(TIMERS.pmCodexSilentMin < TIMERS.pmCodexWaitMin);
+});

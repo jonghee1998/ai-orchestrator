@@ -4319,3 +4319,65 @@ test("2.115.0 스텝 2개 이상 계획은 스텝 CI를 쓰지 않고 최종 PR 
   await ciDone(final.number);
   assert.ok(final.merged_at);
 });
+
+// 2.117.0 재발 방지: 12-19 시험장 #679·#685 — 3분 동안 github.com 연결이 끊겨 작업 준비(저장소·엔진 내려받기)가 실패했는데,
+// AI가 아무것도 안 했는데도 '작업 실행 실패'로 멈춰 사람이 orch:go를 다시 붙일 때까지 섰다. 밤이면 아침까지 멈춘다.
+test("2.117.0 작업 준비가 연결 문제로 실패하면(branch 출력 없음) 잠깐 기다렸다 같은 회차를 최대 2번 다시 맡기고, 그래도 안 되면 멈춤", async () => {
+  const saved = process.env.ORCH_INFRA_WAIT_MS;
+  process.env.ORCH_INFRA_WAIT_MS = "0";
+  try {
+    const issue = db.newIssue(plan(1));
+    const n = issue.number;
+    await fire("issues", { action: "labeled", label: { name: "orch:go" }, sender: { login: "o" }, issue });
+    const before = db.dispatches.length;
+    // 한도 시각이 이미 지난 값이 남아 있어도(한도 아님) 준비 실패로 다시 맡긴다
+    await publish(n, "implement", 1, { WORK_RESULT: "failure", BRANCH: "", CHANGED: "", LIMIT_UNTIL: new Date(Date.now() - 1000).toISOString() });
+    assert.notEqual(state(n).status, "blocked");
+    assert.equal(db.dispatches.length, before + 1);
+    assert.deepEqual(db.dispatches.at(-1), { issue: String(n), mode: "implement", step: "1" });
+    assert.equal(state(n).infraRetry.n, 1);
+    assert.match(db.comments[n].at(-1).body, /GitHub 연결 문제로 실패해 잠깐 기다렸다 다시 맡깁니다 \(1\/2\)/);
+    await publish(n, "implement", 1, { WORK_RESULT: "failure", BRANCH: "", CHANGED: "", LIMIT_UNTIL: "" });
+    assert.equal(db.dispatches.length, before + 2);
+    assert.equal(state(n).infraRetry.n, 2);
+    await publish(n, "implement", 1, { WORK_RESULT: "failure", BRANCH: "", CHANGED: "", LIMIT_UNTIL: "" });
+    assert.equal(state(n).status, "blocked", "세 번째는 멈춤(끝없이 다시 맡기지 않음)");
+    assert.equal(db.dispatches.length, before + 2);
+    assert.match(state(n).reason, /Claude 작업 실행이 실패/);
+  } finally {
+    if (saved === undefined) delete process.env.ORCH_INFRA_WAIT_MS; else process.env.ORCH_INFRA_WAIT_MS = saved;
+  }
+});
+test("2.117.0 AI가 일한 뒤 실패(branch 있음)·준비가 알아낸 멈춤·건너뜀·취소·한도·열쇠 거절은 다시 맡기지 않음", async () => {
+  const saved = process.env.ORCH_INFRA_WAIT_MS;
+  process.env.ORCH_INFRA_WAIT_MS = "0";
+  try {
+    const cases = [
+      [{ WORK_RESULT: "failure" }, "blocked"],                                                    // branch 출력 있음 = 준비 끝나고 AI가 돈 뒤 실패
+      [{ WORK_RESULT: "failure", BRANCH: "", PREP_ERROR: "통합 브랜치가 지워짐" }, "blocked"],
+      [{ WORK_RESULT: "cancelled", BRANCH: "", CHANGED: "" }, "blocked"],
+      [{ WORK_RESULT: "failure", BRANCH: "", CHANGED: "", CLAUDE_AUTH: "failed", LIMIT_UNTIL: "" }, "blocked"],
+    ];
+    for (const [extra, want] of cases) {
+      const issue = db.newIssue(plan(1));
+      const n = issue.number;
+      await fire("issues", { action: "labeled", label: { name: "orch:go" }, sender: { login: "o" }, issue });
+      const before = db.dispatches.length;
+      await publish(n, "implement", 1, extra);
+      assert.equal(state(n).status, want, JSON.stringify(extra));
+      assert.equal(db.dispatches.length, before, `다시 맡기지 않음: ${JSON.stringify(extra)}`);
+      assert.equal(state(n).infraRetry ?? null, null);
+    }
+    // 한도: 다시 맡기지 않고 한도 대기로
+    const issue = db.newIssue(plan(1));
+    const n = issue.number;
+    await fire("issues", { action: "labeled", label: { name: "orch:go" }, sender: { login: "o" }, issue });
+    const before = db.dispatches.length;
+    await publish(n, "implement", 1, { WORK_RESULT: "failure", BRANCH: "", CHANGED: "", LIMIT_UNTIL: new Date(Date.now() + 3600e3).toISOString() });
+    assert.equal(state(n).infraRetry ?? null, null, "한도는 기존 한도 처리(대기·Codex 대신)로");
+    assert.doesNotMatch(db.comments[n].map((c) => c.body).join("\n"), /GitHub 연결 문제/);
+    void before;
+  } finally {
+    if (saved === undefined) delete process.env.ORCH_INFRA_WAIT_MS; else process.env.ORCH_INFRA_WAIT_MS = saved;
+  }
+});
