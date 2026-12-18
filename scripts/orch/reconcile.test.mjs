@@ -165,7 +165,7 @@ const CASES = {
          assert.equal(sp({ title: "버그 신고" }), null, "계획이 아님");
          assert.equal(stalePlan({ auto: true, issue: { state: "open", title: "[plan] a", body: MARK, labels: [], user: { login: "me" } }, owner: "me", autoMark: MARK, hash: "h", next: { next: "go" }, nowMs: NOW }), null, "바뀐 시각을 모르면 멈췄다고 보지 않음");
          assert.ok(!rules(reconcileRepo({ auto: false, hasToken: true })).includes("G7:stalePlans"));
-         // 일시정지·작업 시간대 밖이면 감사가 건너뛰므로 G7도 쉰다(안 그러면 사람 없이 계획 닫기·새 계획이 되풀이됨)
+         // 일시정지·주간 잠금이면 감사가 건너뛰므로 G7도 쉰다(안 그러면 사람 없이 계획 닫기·새 계획이 되풀이됨)
          assert.ok(!rules(reconcileRepo({ auto: true, active: true, gated: true })).includes("G7:stalePlans"), "일시정지 중에는 멈춘 계획을 건드리지 않음");
        }],
   // 2.88.0 ai-teaching #291: 원인 run #287이 끝까지 통과했는데 사람이 닫을 때까지 알림이 새 계획을 막았다.

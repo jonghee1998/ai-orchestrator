@@ -75,3 +75,23 @@ export function weeklyLockView(capRaw: unknown, readings: readonly (WeekReading 
   const capUntil = until != null && until > nowMs && until - nowMs <= WEEK_AHEAD_MAX_MS ? new Date(until).toISOString() : null;
   return { cap, stored: String(capRaw ?? "").trim(), reading, locked: !!reading && reading.pct >= cap, capUntil };
 }
+
+/** "12/25 0시" 또는 "12/25 0시 30분" (한국 시각). */
+export function kstShort(iso: string): string | null {
+  const t = isoOk(iso);
+  if (t == null) return null;
+  const d = new Date(t + 9 * 3600_000);
+  const min = d.getUTCMinutes();
+  return `${d.getUTCMonth() + 1}/${d.getUTCDate()} ${d.getUTCHours()}시${min ? ` ${min}분` : ""}`;
+}
+
+/**
+ * 2.104.0 AI ON/OFF 카드 맨 위 '주간 잠금' 두 줄(사용자가 정한 문구 12-18).
+ *   state: "현상태: 운영 중" | "현상태: 주간 허용 한도 초과로 멈춤"
+ *   hint : "% 올리거나 {초기화 시각} 초기화 예정" — 시각은 Claude가 알려 준 이번 주 초기화 시각(매주 바뀜, 고정값 아님).
+ */
+export function weeklyLockLines(lock: Pick<WeeklyLockView, "locked" | "reading" | "capUntil">): { state: string; hint: string } {
+  const state = `현상태: ${lock.locked ? "주간 허용 한도 초과로 멈춤" : "운영 중"}`;
+  const when = kstShort(lock.reading?.resetsAt ?? lock.capUntil ?? "");
+  return { state, hint: when ? `% 올리거나 ${when} 초기화 예정` : "% 올리거나 주간 초기화 때 초기화 예정(시각 확인 중)" };
+}

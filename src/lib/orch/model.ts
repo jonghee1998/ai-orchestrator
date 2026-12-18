@@ -191,13 +191,12 @@ export const SWITCH_VARS = {
   paused: "ORCH_PAUSED",
   auto: "ORCH_AUTO",
   codexDev: "ORCH_CODEX_DEV",
-  window: "ORCH_WINDOW",
-} as const;
+} as const;  // 2.104.0: 작업 시간대(ORCH_WINDOW) 없앰
 export type SwitchKey = keyof typeof SWITCH_VARS;
-export type FlagKey = Exclude<SwitchKey, "window">;
+export type FlagKey = SwitchKey;
 export const FLAG_KEYS: FlagKey[] = ["sonnet", "opus", "fable", "codex", "codexDev", "paused", "auto"];
 
-export interface Switches { sonnet: boolean; opus: boolean; fable: boolean; codex: boolean; paused: boolean; auto: boolean; codexDev: boolean; window: string }
+export interface Switches { sonnet: boolean; opus: boolean; fable: boolean; codex: boolean; paused: boolean; auto: boolean; codexDev: boolean }
 
 const OFF_RE = /^(off|false|0|no|disabled?)$/i;
 const ON_RE = /^(on|true|1|yes|enabled?)$/i;
@@ -209,7 +208,7 @@ const flag = (v: string | undefined, dflt: boolean) => {
   return dflt;
 };
 
-/** Same defaults as scripts/orch/core.mjs readSwitches: unset → AI on, not paused, auto mode off, no window. */
+/** Same defaults as scripts/orch/core.mjs readSwitches: unset → AI on, not paused, auto mode off. */
 export function switchesFromVars(vars: { name: string; value: string }[]): Switches {
   const get = (k: string) => vars.find((v) => v.name === k)?.value;
   return {
@@ -220,22 +219,13 @@ export function switchesFromVars(vars: { name: string; value: string }[]): Switc
     paused: flag(get(SWITCH_VARS.paused), false),
     auto: flag(get(SWITCH_VARS.auto), false),
     codexDev: flag(get(SWITCH_VARS.codexDev), true),
-    window: (get(SWITCH_VARS.window) ?? "").trim(),
   };
 }
-
-const WINDOW_RE = /^([01]\d|2[0-3]):[0-5]\d\s*-\s*([01]\d|2[0-4]):[0-5]\d$/;
 
 /** Validate a dashboard change into the repository variable write it implies. */
 export function switchChange(key: unknown, value: unknown): { ok: true; name: string; value: string } | { ok: false; error: string } {
   if (typeof key !== "string" || !Object.prototype.hasOwnProperty.call(SWITCH_VARS, key)) return { ok: false, error: "unknown_switch" };
   const k = key as SwitchKey;
-  if (k === "window") {
-    if (typeof value !== "string") return { ok: false, error: "bad_value" };
-    const v = value.trim();
-    if (v && !WINDOW_RE.test(v)) return { ok: false, error: "bad_window" };
-    return { ok: true, name: SWITCH_VARS.window, value: v };
-  }
   if (typeof value !== "boolean") return { ok: false, error: "bad_value" };
   return { ok: true, name: SWITCH_VARS[k], value: value ? "on" : "off" };
 }
@@ -613,7 +603,7 @@ export function isSelfRepo(repo: string, env: Readonly<Record<string, string | u
 export interface MergedSwitches {
   /** The dashboard's own repo (RepoView.isSelf) switches; null when that repo is missing or unreadable (never another repo's values). */
   value: Switches | null;
-  /** Per key (FLAG_KEYS then window), readable repos whose value differs from `value`. Only keys with at least one repo. */
+  /** Per key (FLAG_KEYS order), readable repos whose value differs from `value`. Only keys with at least one repo. */
   differs: { key: SwitchKey; repos: string[] }[];
   /** Repos whose switches could not be read (switches null), the own repo included. */
   unreadable: string[];
@@ -626,7 +616,7 @@ export function mergedSwitches(repos: RepoView[]): MergedSwitches {
   const unreadable = repos.filter((r) => !r.switches).map((r) => r.repo);
   const differs: MergedSwitches["differs"] = [];
   if (value) {
-    for (const key of [...FLAG_KEYS, "window"] as SwitchKey[]) {
+    for (const key of FLAG_KEYS) {
       const list = repos.filter((r) => r.switches && r.switches[key] !== value[key]).map((r) => r.repo);
       if (list.length) differs.push({ key, repos: list });
     }

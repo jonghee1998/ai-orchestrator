@@ -192,8 +192,8 @@ test("docs K: ORCH_MANUAL 10장 AI 팀 행은 AGENT_ORDER·FLAG_KEYS 순서", ()
   // 화면 코드의 AGENT_NAME·FLAG_TEXT 표시명과 같게 유지 (키가 늘면 typecheck 실패).
   const AGENT_LABEL: Record<AgentId, string> = { sonnet: "Sonnet", opus: "Opus", fable: "Fable", codex: "Codex", user: "사용자" };
   const FLAG_LABEL: Record<FlagKey, string> = {
-    sonnet: "Sonnet", opus: "Opus", fable: "Fable", codex: "Codex",
-    codexDev: "Codex 개발 대체", paused: "전체 일시정지", auto: "자동 모드",
+    sonnet: "Claude Sonnet", opus: "Claude Opus", fable: "Claude Fable", codex: "Codex 검수",
+    codexDev: "Codex 대체 개발", paused: "전체 일시정지", auto: "자동 모드",
   };
   const agents = AGENT_ORDER.map((k) => AGENT_LABEL[k]).join("·");
   const flags = FLAG_KEYS.map((k) => FLAG_LABEL[k]).join(" / ");
@@ -228,9 +228,11 @@ test("docs K: ORCH_MANUAL 10장 AI 팀 행은 AGENT_ORDER·FLAG_KEYS 순서", ()
   const b = row.indexOf(agents);
   const c = row.indexOf("**사용량**");
   const d = row.indexOf(SW_HEAD);
-  const e = row.indexOf("작업 시간대");
+  const e = row.indexOf("**주간 잠금**");
   for (const [n, v] of Object.entries({ a, b, c, d, e })) assert.ok(v >= 0, n);
-  assert.ok(a < b && b < c && c < d && d < e, `순서 ${a} ${b} ${c} ${d} ${e}`);
+  // 2.104.0: 주간 잠금은 AI ON/OFF 카드 맨 위(스위치 앞), 작업 시간대는 없앰.
+  assert.ok(a < b && b < c && c < e && e < d, `순서 ${a} ${b} ${c} ${e} ${d}`);
+  assert.ok(!row.includes("작업 시간대"), "없앤 작업 시간대가 문서에 남음");
 
   // 상태 문구 (AI 목록 구절 안).
   const agentPart = row.slice(a, c);

@@ -9,12 +9,12 @@ import { formatKst, formatKstShort, formatKstTime } from "@/lib/time/kst";
 import { refreshSucceeded, usageRefreshMessage, usageRefreshingNote } from "@/lib/orch/refresh";
 import Link from "next/link";
 import { AlertIcon, ArrowRightIcon, CheckIcon, ChevronIcon, EditIcon, KeyIcon, PauseIcon, RefreshIcon, StateIcon, StopIcon, type StateKind } from "@/components/icons";
-import { FLAG_KEYS, nowStepsLabel, approveMessage, deployLabel, latestUsage, mergedSwitches, type SwitchKey, phaseStatus, planReviewBadge, roadmapCount, type FlagKey, type OrchRun, type PendingPlan, type PlanBadgeTone, type RepoView, type RoadmapItem, type RoadmapStatus, type RunStep, type UsageWindow, type ClaudeLiveView, withClaudeLive, expireClaude, type CodexLiveView, withCodexLive } from "@/lib/orch/model";
+import { FLAG_KEYS, nowStepsLabel, approveMessage, deployLabel, latestUsage, mergedSwitches, type SwitchKey, phaseStatus, planReviewBadge, roadmapCount, type OrchRun, type PendingPlan, type PlanBadgeTone, type RepoView, type RoadmapItem, type RoadmapStatus, type RunStep, type UsageWindow, type ClaudeLiveView, withClaudeLive, expireClaude, type CodexLiveView, withCodexLive } from "@/lib/orch/model";
 import { activeAgents, type AgentId } from "@/lib/orch/agents";
-import { WRITE_UNCONFIGURED_TEXT, alignResultMessage, alignSwitches, differsText, switchResultMessage, windowNowText, type SwitchAllResponse, type SwitchMessage } from "@/lib/orch/switchUi";
+import { WRITE_UNCONFIGURED_TEXT, alignResultMessage, alignSwitches, differsText, switchResultMessage, SWITCH_HINT, SWITCH_LABEL, type SwitchAllResponse, type SwitchMessage } from "@/lib/orch/switchUi";
 import { readCollapsed, toggleCollapsed, writeCollapsed } from "@/lib/orch/collapse";
 import { mergeOrchRepos } from "@/lib/orch/mergeRepos";
-import { WEEKLY_CAP_STEPS, type WeeklyLockView } from "@/lib/orch/weeklyLock";
+import { WEEKLY_CAP_STEPS, weeklyLockLines, type WeeklyLockView } from "@/lib/orch/weeklyLock";
 import { LIFECYCLE, boardNeedsUser, boardRemaining, columnRemaining, itemProgress, phaseBoard, stageBoard, type BoardColumn, type BoardItem, type DonePhase, type PhaseColumn, type PhaseGroup } from "@/lib/orch/lifecycle";
 
 // readAt: 서버가 그 저장소를 읽기 시작한 시각(ms). 저장소별로 이미 보여 준 값보다 오래된 응답은 mergeOrchRepos 가 버린다.
@@ -677,16 +677,6 @@ export function OrchRetroPanel() {
   );
 }
 
-const FLAG_TEXT: Record<FlagKey, { name: string; off: string }> = {
-  sonnet: { name: "Claude Sonnet (구현)", off: "Opus가 대신 구현" },
-  opus: { name: "Claude Opus (고난도 구현·대체 검수)", off: "Sonnet이 대신 구현, 대체 검수 없음" },
-  fable: { name: "Claude Fable (깊은 분석·가설·모델 설계)", off: "Fable 스텝을 Opus가 함 (Opus도 꺼지면 Sonnet, 셋 다 꺼지면 대기)" },
-  codex: { name: "Codex (독립 검수)", off: "Opus가 바로 검수" },
-  codexDev: { name: "Codex 개발 대체 (Claude 한도일 때)", off: "Claude 한도가 풀릴 때까지 대기" },
-  paused: { name: "전체 일시정지", off: "" },
-  auto: { name: "자동 모드 (시작·반영 자동)", off: "계획 시작(orch:go)과 위험 변경 반영은 사람이 함" },
-};
-
 /** AI 팀 탭: 스위치 한 벌을 등록된 모든 프로젝트에 한 번에 적용(POST scope all). 관리자 세션에서만 조작 가능. */
 export function OrchSwitchesPanel() {
   const { state, reload } = useOrch();
@@ -700,14 +690,14 @@ export function OrchSwitchesPanel() {
   const locked = !canEdit || busy !== null || !value;
   const differs = merged ? differsText(merged.differs) : null;
 
-  async function postAll(key: SwitchKey, v: boolean | string): Promise<SwitchAllResponse> {
+  async function postAll(key: SwitchKey, v: boolean): Promise<SwitchAllResponse> {
     try {
       const r = await fetch("/api/orch", { method: "POST", credentials: "same-origin", headers: { "content-type": "application/json", ...csrfHeaders() }, body: JSON.stringify({ key, value: v, scope: "all" }) });
       return { status: r.status, body: await r.json().catch(() => null) };
     } catch { return { status: 0, body: null }; }
   }
 
-  async function change(key: SwitchKey, v: boolean | string) {
+  async function change(key: SwitchKey, v: boolean) {
     if (locked) return;
     setBusy(key); setMsg(null);
     try { setMsg(switchResultMessage(await postAll(key, v))); await reload({ fresh: true }); }
@@ -724,7 +714,6 @@ export function OrchSwitchesPanel() {
   return (
     <section aria-label="엔진 ON/OFF" className="space-y-2" data-testid="orch-switches">
       <h2 className={SECTION_TITLE}>AI ON/OFF</h2>
-      <p className="px-1 text-xs text-text-muted">끄면 새로 맡기는 일만 막아요. 지금 돌고 있는 작업 하나는 끝까지 하고, 계획의 다음 단계와 새 계획 쓰기는 다시 켤 때까지 기다려요. GitHub 저장소 변수에 저장되어 이 앱이 꺼져 있어도 지켜집니다.</p>
       {msg && <p role="status" className={`${STATUS_BOX} ${msg.tone === "warn" ? "text-warn" : ""}`} data-testid="orch-switch-msg">{msg.text}</p>}
       {differs && (
         <div className="flex items-center gap-2 px-1" data-testid="orch-switch-differs">
@@ -740,14 +729,16 @@ export function OrchSwitchesPanel() {
             <p className="mt-[3px] text-xs text-text-muted">등록된 모든 프로젝트에 한 번에 적용</p>
             {!value && <p className="mt-2 text-xs text-danger">스위치를 읽지 못했습니다</p>}
             <div className="mt-2">
+              {/* 2.104.0: 주간 잠금은 AI 사용량 카드에서 이 목록 맨 위로 옮김(사용자 결정 12-18). */}
+              {state.data.weeklyLock && <WeeklyLockControl lock={state.data.weeklyLock} canEdit={canEdit} onSaved={() => reload({ fresh: true })} />}
               {FLAG_KEYS.map((k) => {
                 const on = value?.[k] ?? false;
                 const label = !value ? "—" : k === "paused" ? (on ? "정지됨" : "운영 중") : on ? "ON" : "OFF";
                 const active = !!value && (k === "paused" ? !on : on);
                 return (
                   <div key={k} className={`flex items-center justify-between gap-3 ${ROW} py-2`}>
-                    <div className="min-w-0"><p className="text-sm font-medium">{FLAG_TEXT[k].name}</p>{value && !active && FLAG_TEXT[k].off && <p className="mt-[3px] text-xs text-text-muted">꺼짐 · {FLAG_TEXT[k].off}</p>}</div>
-                    <button type="button" role="switch" aria-checked={active} aria-label={FLAG_TEXT[k].name} disabled={locked}
+                    <div className="min-w-0"><p className="text-sm font-medium">{SWITCH_LABEL[k]}</p><p className="mt-[3px] text-xs text-text-muted" data-testid={`orch-switch-hint-${k}`}>{SWITCH_HINT[k]}</p></div>
+                    <button type="button" role="switch" aria-checked={active} aria-label={SWITCH_LABEL[k]} disabled={locked}
                       onClick={() => change(k, !on)}
                       className={`min-h-11 min-w-20 shrink-0 rounded-full px-3 text-[13px] font-semibold disabled:opacity-50 ${active ? "bg-accent text-white" : "bg-bg text-text-muted ring-1 ring-inset ring-border"}`}>
                       {busy === k ? "…" : label}
@@ -755,31 +746,12 @@ export function OrchSwitchesPanel() {
                   </div>
                 );
               })}
-              <WindowEditor id="win-all" value={value?.window ?? ""} disabled={locked} onSave={(w) => change("window", w)} />
             </div>
           </Card>
         </div>
       )}
       {state.kind === "ok" && !canEdit && <p className="px-1 text-xs text-text-muted">{session.role !== "admin" ? "관리자 로그인에서만 바꿀 수 있습니다." : WRITE_UNCONFIGURED_TEXT}</p>}
     </section>
-  );
-}
-
-/** 작업 시간대 입력. 기준값(value)이 바뀌면(저장 뒤 다시 읽기 등) 입력값도 새 기준값으로 맞춘다. */
-function WindowEditor({ id, value, disabled, onSave }: { id: string; value: string; disabled: boolean; onSave(v: string): void }) {
-  const [w, setW] = useState(value);
-  useEffect(() => { setW(value); }, [value]);
-  return (
-    <div className={`space-y-1.5 ${ROW} pb-0`}>
-      <label className="block text-sm font-medium" htmlFor={id}>작업 시간대 (한국시간, 비우면 항상)</label>
-      <div className="flex gap-2">
-        <input id={id} value={w} onChange={(e) => setW(e.target.value)} placeholder="예: 08:00-24:00" inputMode="numeric" data-testid="orch-window-input"
-          className={`${FIELD} min-h-11 min-w-0 flex-1 tabular-nums`} />
-        <button type="button" disabled={disabled || w.trim() === value} onClick={() => onSave(w.trim())} className={BUTTON}>저장</button>
-      </div>
-      {/* 2.98.0: 빈 칸의 회색 예시를 설정된 값으로 오해했다(12-13 화면). 지금 실제로 지켜지는 값을 따로 적는다. */}
-      <p className="text-xs text-text-muted" data-testid="orch-window-now">{windowNowText(value)}</p>
-    </div>
   );
 }
 
@@ -812,27 +784,25 @@ function WeeklyLockControl({ lock, canEdit, onSaved }: { lock: WeeklyLockView; c
     try {
       const r = await fetch("/api/orch", { method: "POST", credentials: "same-origin", headers: { "content-type": "application/json", ...csrfHeaders() }, body: JSON.stringify({ action: "claude-cap", value: v }) });
       const j = (await r.json().catch(() => null)) as { ok?: boolean; cap?: number; error?: string } | null;
-      setMsg(r.ok && j?.ok ? `잠금 ${j.cap}%로 저장했어요. 주간 초기화 때 50%로 돌아갑니다.` : j?.error === "write_unconfigured" ? WRITE_UNCONFIGURED_TEXT : `저장 실패${j?.error ? ` · ${j.error}` : ""}`);
+      setMsg(r.ok && j?.ok ? `${j.cap}%로 저장했어요` : j?.error === "write_unconfigured" ? WRITE_UNCONFIGURED_TEXT : `저장 실패${j?.error ? ` · ${j.error}` : ""}`);
       await onSaved();
     } catch { setMsg("저장 실패 · 네트워크 오류"); }
     finally { setBusy(false); }
   }
-  const pct = lock.reading?.pct ?? null;
+  const { state, hint } = weeklyLockLines(lock);
   return (
-    <div className="space-y-2 border-t border-border pt-2.5" data-testid="weekly-lock">
-      <div className="flex items-center justify-between gap-2 text-sm">
-        <label htmlFor={id} className="text-text-muted">주간 잠금</label>
+    <div className={`${ROW} py-2`} data-testid="weekly-lock">
+      <div className="flex items-center justify-between gap-3">
+        <label htmlFor={id} className="text-sm font-medium">주간 잠금</label>
         {canEdit ? (
-          <select id={id} className={FIELD} value={lock.cap} disabled={busy} onChange={(e) => save(Number(e.target.value))} data-testid="weekly-lock-cap">
+          <select id={id} className={`${FIELD} min-h-11 shrink-0`} value={lock.cap} disabled={busy} onChange={(e) => save(Number(e.target.value))} data-testid="weekly-lock-cap">
             {WEEKLY_CAP_STEPS.map((v) => <option key={v} value={v}>{v}%</option>)}
           </select>
-        ) : <span className="font-semibold tabular-nums" data-testid="weekly-lock-cap-text">{lock.cap}%</span>}
+        ) : <span className="text-sm font-semibold tabular-nums" data-testid="weekly-lock-cap-text">{lock.cap}%</span>}
       </div>
-      <p className={`text-[12px] ${lock.locked ? "text-danger" : "text-text-muted"}`} data-testid="weekly-lock-state">
-        {lock.locked ? `잠김 · 7일 ${pct}% ≥ ${lock.cap}% — 새 작업(Claude·Codex)을 멈췄어요. 하던 작업 하나는 끝냅니다.` : `안 잠김 · 7일 ${pct == null ? "기록 없음" : `${pct}%`} / 잠금 ${lock.cap}%`}
-        {lock.capUntil || lock.reading?.resetsAt ? ` · ${formatKstShort(lock.capUntil ?? lock.reading?.resetsAt, "")} 주간 초기화 때 ${lock.cap === 50 ? "풀림" : "50%로 돌아감"}` : " · 기본 50%"}
-      </p>
-      {msg && <p role="status" className={STATUS_BOX}>{msg}</p>}
+      <p className={`mt-[3px] text-[13px] ${lock.locked ? "font-medium text-danger" : ""}`} data-testid="weekly-lock-state">{state}</p>
+      <p className="mt-[3px] text-xs text-text-muted" data-testid="weekly-lock-hint">{hint}</p>
+      {msg && <p role="status" className={`${STATUS_BOX} mt-2`}>{msg}</p>}
     </div>
   );
 }
@@ -899,7 +869,7 @@ export function OrchUsagePanel() {
   const { usage: u, codexLive: isCodexLive } = withCodexLive(withClaude, codexLiveView);
   const codexNeedsLiveLogin = codexLiveView ? !codexLiveView.ok && codexLiveView.needsLogin : false;
   const canCodexLogin = session.role === "admin" && state.data.canWrite && codexLiveView !== null;
-  const refreshingNote = usageRefreshingNote(state.data.repos);
+  const refreshingNote = usageRefreshingNote(state.data.repos, { claudeLive: isLive, codexLive: isCodexLive });
   const canRefresh = session.role === "admin" && (state.data.canWrite || state.data.canRefreshUsage === true);
 
   async function refresh() {
@@ -927,7 +897,6 @@ export function OrchUsagePanel() {
         <Card className="space-y-3">
           <h3 className={CARD_TITLE}>Claude <span className="text-xs font-normal tracking-normal text-text-muted">구독 전체 · 직접 대화 포함</span></h3>
           {u.claude ? <><Bar label="5시간" w={u.claude.fiveHour} /><Bar label="7일" w={u.claude.sevenDay} /></> : <p className="text-sm text-text-muted">확인 불가{u.claudeError ? ` · ${u.claudeError}` : ""}</p>}
-          {state.data.weeklyLock && <WeeklyLockControl lock={state.data.weeklyLock} canEdit={session.role === "admin" && state.data.canWrite} onSaved={() => reload({ fresh: true })} />}
           <p className="border-t border-border pt-2.5 text-[11px] tabular-nums text-text-muted" data-testid="usage-claude-checked">확인 {formatKst(u.claudeCheckedAt, "없음")}{isLive ? " · 실시간" : ""}{u.claude && u.claudeError ? ` · 이번 확인: ${u.claudeError}` : ""}</p>
         </Card>
         <Card className="space-y-3">

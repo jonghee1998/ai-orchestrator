@@ -69,7 +69,6 @@ jobs:
           ORCH_FABLE: ${{ (env.ORCH_GATE_FABLE || vars.ORCH_FABLE) }}
           ORCH_CODEX: ${{ (env.ORCH_GATE_CODEX || vars.ORCH_CODEX) }}
           ORCH_PAUSED: ${{ (env.ORCH_GATE_PAUSED || vars.ORCH_PAUSED) }}
-          ORCH_WINDOW: ${{ (env.ORCH_GATE_WINDOW || vars.ORCH_WINDOW) }}
 
   review:
     if: github.event_name == 'workflow_dispatch' && inputs.review_pr != ''
@@ -139,7 +138,6 @@ jobs:
           ORCH_FABLE: ${{ (env.ORCH_GATE_FABLE || vars.ORCH_FABLE) }}
           ORCH_CODEX: ${{ (env.ORCH_GATE_CODEX || vars.ORCH_CODEX) }}
           ORCH_PAUSED: ${{ (env.ORCH_GATE_PAUSED || vars.ORCH_PAUSED) }}
-          ORCH_WINDOW: ${{ (env.ORCH_GATE_WINDOW || vars.ORCH_WINDOW) }}
       - name: Prepare review prompt
         id: prep
         if: steps.gate.outputs.run == 'true'

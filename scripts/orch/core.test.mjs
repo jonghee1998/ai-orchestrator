@@ -242,8 +242,8 @@ test("filesSummary: fallback when SUMMARY.md is missing", () => {
   assert.match(C.filesSummary(["1", "2", "3", "4", "5", "6", "7"]), /외 2개$/);
 });
 
-test("switches: parsing, time window (KST, wraps midnight, fail-closed), model resolution", () => {
-  assert.deepEqual(C.readSwitches({}), { sonnet: true, opus: true, fable: true, codex: true, paused: false, auto: false, codexDev: true, window: "", lock: "" });
+test("switches: parsing, gate (paused·lock), model resolution", () => {
+  assert.deepEqual(C.readSwitches({}), { sonnet: true, opus: true, fable: true, codex: true, paused: false, auto: false, codexDev: true, lock: "" });
   assert.equal(C.readSwitches({ ORCH_CODEX_DEV: "off" }).codexDev, false);
   const lim = { claudeLimitedUntil: new Date(Date.now() + 60000).toISOString() };
   assert.equal(C.pickImpl(lim, C.readSwitches({})), "codex");
@@ -255,20 +255,11 @@ test("switches: parsing, time window (KST, wraps midnight, fail-closed), model r
   assert.equal(C.pickImpl({ ...lim, codexLimitedUntil: new Date(Date.now() + 60000).toISOString() }, C.readSwitches({})), "claude");
   assert.equal(C.readSwitches({ ORCH_AUTO: "on" }).auto, true);
   assert.deepEqual(C.readSwitches({ ORCH_SONNET: "OFF", ORCH_OPUS: "false", ORCH_CODEX: "0", ORCH_PAUSED: "on" }),
-    { sonnet: false, opus: false, fable: true, codex: false, paused: true, auto: false, codexDev: true, window: "", lock: "" });
+    { sonnet: false, opus: false, fable: true, codex: false, paused: true, auto: false, codexDev: true, lock: "" });
   assert.equal(C.readSwitches({ ORCH_CODEX: "maybe" }).codex, true, "unknown value keeps default");
-  const at = (hhmm) => Date.parse(`2026-11-20T${hhmm}:00+09:00`);
-  assert.equal(C.windowOpen("", at("03:00")), true);
-  assert.equal(C.windowOpen("09:00-18:00", at("09:00")), true);
-  assert.equal(C.windowOpen("09:00-18:00", at("18:00")), false);
-  assert.equal(C.windowOpen("22:00-06:00", at("23:30")), true);
-  assert.equal(C.windowOpen("22:00-06:00", at("05:59")), true);
-  assert.equal(C.windowOpen("22:00-06:00", at("12:00")), false);
-  assert.equal(C.windowOpen("08:00-24:00", at("23:59")), true);
-  assert.equal(C.windowOpen("bogus", at("12:00")), false, "invalid window fails closed");
-  assert.match(C.gateReason({ paused: true, window: "" }), /일시정지/);
-  assert.match(C.gateReason({ paused: false, window: "09:00-10:00" }, at("12:00")), /시간대/);
-  assert.equal(C.gateReason({ paused: false, window: "" }), null);
+  assert.match(C.gateReason({ paused: true }), /일시정지/);
+  assert.equal(C.gateReason({ paused: false, lock: "주간 잠금" }), "주간 잠금");
+  assert.equal(C.gateReason({ paused: false, lock: "" }), null);
   const on = { sonnet: true, opus: true };
   assert.equal(C.resolveModel({ model: "opus", why: "a" }, on).model, "opus");
   assert.equal(C.resolveModel({ model: "opus", why: "a" }, { sonnet: true, opus: false }).model, "sonnet");
@@ -1133,10 +1124,26 @@ test("2.100.1 finalReport: 자동 모드가 위험·auto_merge:false를 넘어 �
   assert.match(C.finalReport({ n: 1, plan, steps, risk: { level: "low", reasons: [] }, autoMerge: true }), /위험 낮음/);
 });
 
+// 2.104.0 재발 방지: 작업 시간대(ORCH_WINDOW)를 없앴다. 어느 저장소에 변수가 남아 있어도, 지금이 몇 시든 엔진은 멈추지 않는다.
+test("2.104.0 재발 방지: ORCH_WINDOW가 남아 있어도 관문이 닫히지 않음(작업 시간대 삭제)", () => {
+  const sw = C.readSwitches({ ORCH_WINDOW: "02:00-02:01", ORCH_AUTO: "on" });
+  assert.equal("window" in sw, false, "readSwitches 결과에 window 칸이 없음");
+  assert.equal(C.windowOpen, undefined, "windowOpen은 더 이상 내보내지 않음");
+  // 하루 24시간을 10분마다 — 1분짜리 창 밖이어도 막지 않는다
+  const day = Date.parse("2026-12-18T00:00:00+09:00");
+  for (let m = 0; m < 24 * 60; m += 10) {
+    assert.equal(C.gateReason(sw, day + m * 60000), null, `KST ${Math.floor(m / 60)}:${m % 60}`);
+    assert.equal(C.finishGate(sw, day + m * 60000), null);
+  }
+  for (const w of ["22:00-06:00", "엉터리", "00:00-00:00"]) assert.equal(C.gateReason(C.readSwitches({ ORCH_WINDOW: w })), null, w);
+  // 일시정지·주간 잠금은 그대로 막는다
+  assert.match(C.gateReason(C.readSwitches({ ORCH_WINDOW: "02:00-02:01", ORCH_PAUSED: "on" })), /일시정지/);
+});
+
 test("2.100.2 startWhoLine: 시작 안내가 실제 맡긴 AI·멈춤을 적는다", () => {
   assert.equal(C.startWhoLine({ impl: "claude" }), "Step 1 구현을 Claude에게 맡겼습니다.");
   assert.equal(C.startWhoLine({ impl: "codex" }), "Step 1 구현을 Codex에게 맡겼습니다.");
-  assert.match(C.startWhoLine({ impl: "claude", hold: "작업 시간대(02:00-03:00, 한국시간) 밖" }), /기다립니다/);
+  assert.match(C.startWhoLine({ impl: "claude", hold: "전체 일시정지(ORCH_PAUSED) 상태" }), /기다립니다/);
   assert.doesNotMatch(C.startWhoLine({ impl: "claude", hold: "x" }), /맡겼습니다/);
   assert.match(C.startWhoLine({ impl: "claude", limitWait: true }), /한도가 풀리면/);
   // 계약: 시작 줄에 '맡겼습니다'를 직접 쓰지 않고 이 함수를 거친다(시험장 S4·S6에서 멈추기 직전 '맡겼습니다'가 찍힘).

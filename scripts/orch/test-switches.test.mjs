@@ -71,11 +71,11 @@ test("2.100.0 스위치를 읽는 엔진 워크플로마다 시험장 시험 스
 
 // 2.100.0 검수 지적(2번): 단계 조건(if:)뿐 아니라 셸에서 AI를 고르는 단계(pm-unblock "Which PM AIs are ON",
 // plan-review "Decide Claude fallback" 등)도 vars.ORCH_* 를 직접 봐서 시험 스위치가 안 먹었다 → 9개 스위치 모두 ORCH_GATE_*.
-test("2.100.0 단계용 값: 시험 스위치가 덮는 스위치만 ORCH_GATE_* 줄을 낸다(9개 모두)", () => {
+test("2.100.0 단계용 값: 시험 스위치가 덮는 스위치만 ORCH_GATE_* 줄을 낸다(8개 모두, 2.104.0 작업 시간대 삭제)", () => {
   assert.deepEqual(gateLines(box({ until: iso(60), switches: { codex: "off", codexDev: "on", fable: "off" } }), NOW).sort(),
     ["ORCH_GATE_CODEX=off", "ORCH_GATE_CODEX_DEV=on", "ORCH_GATE_FABLE=off"]);
-  assert.deepEqual(gateLines(box({ until: iso(60), switches: { opus: "off", sonnet: "off", paused: "on", auto: "on", window: "", parallel: "1" } }), NOW).sort(),
-    ["ORCH_GATE_AUTO=on", "ORCH_GATE_OPUS=off", "ORCH_GATE_PARALLEL=1", "ORCH_GATE_PAUSED=on", "ORCH_GATE_SONNET=off", "ORCH_GATE_WINDOW="]);
+  assert.deepEqual(gateLines(box({ until: iso(60), switches: { opus: "off", sonnet: "off", paused: "on", auto: "on", window: "02:00-02:01", parallel: "1" } }), NOW).sort(),
+    ["ORCH_GATE_AUTO=on", "ORCH_GATE_OPUS=off", "ORCH_GATE_PARALLEL=1", "ORCH_GATE_PAUSED=on", "ORCH_GATE_SONNET=off"], "window는 모르는 키라 버림(2.104.0)");
   assert.deepEqual(gateLines(box({ until: iso(60), switches: {} }), NOW), []);
   assert.deepEqual(gateLines({ ...box({ until: iso(60), switches: { codex: "off" } }), GITHUB_REPOSITORY: "jonghee1998/Quant-Auto-Trade" }, NOW), []);
   assert.deepEqual(gateLines(box({ until: iso(-1), switches: { codex: "off" } }), NOW), []);
@@ -83,7 +83,7 @@ test("2.100.0 단계용 값: 시험 스위치가 덮는 스위치만 ORCH_GATE_*
 
 test("2.100.0 스위치 계약: 엔진 워크플로는 스위치를 (env.ORCH_GATE_X || vars.ORCH_X)로만 읽고, 그 잡에서 시험장 단계가 먼저 돈다", () => {
   const dir = ".github/workflows";
-  const SW = "SONNET|OPUS|FABLE|CODEX_DEV|CODEX|PAUSED|AUTO|WINDOW|PARALLEL";
+  const SW = "SONNET|OPUS|FABLE|CODEX_DEV|CODEX|PAUSED|AUTO|PARALLEL";
   const bare = new RegExp(`(?<!\\|\\| )vars\\.ORCH_(${SW})\\b`);
   for (const f of fs.readdirSync(dir).filter((x) => /^engine-.*\.yml$/.test(x))) {
     const lines = fs.readFileSync(`${dir}/${f}`, "utf8").split("\n");

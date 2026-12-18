@@ -12,17 +12,19 @@ test("gate: 기본값이면 요청한 모델 그대로", () => {
   assert.equal(decideGate("codex", {}, NOON).run, true);
 });
 
-test("gate: 전체 일시정지·시간대 밖이면 모든 종류가 건너뜀", () => {
+test("gate: 전체 일시정지면 모든 종류가 건너뜀", () => {
   for (const k of ["sonnet", "opus", "fable", "codex"]) {
     const p = decideGate(k, { ORCH_PAUSED: "on" }, NOON);
     assert.equal(p.run, false, k);
     assert.match(p.reason, /ORCH_PAUSED/);
-    const w = decideGate(k, { ORCH_WINDOW: "22:00-06:00" }, NOON);
-    assert.equal(w.run, false, k);
-    assert.match(w.reason, /시간대/);
   }
-  assert.equal(decideGate("opus", { ORCH_WINDOW: "08:00-24:00" }, NOON).run, true);
-  assert.equal(decideGate("opus", { ORCH_WINDOW: "엉터리" }, NOON).run, false, "형식 오류는 닫힘");
+});
+
+// 2.104.0 재발 방지: 작업 시간대를 없앴다 — 저장소에 ORCH_WINDOW가 남아 있어도 관문은 닫히지 않는다.
+test("2.104.0 재발 방지: 관문(gate.mjs)은 ORCH_WINDOW가 남아 있어도 막지 않음", () => {
+  for (const k of ["sonnet", "opus", "fable", "codex"]) {
+    for (const w of ["22:00-06:00", "02:00-02:01", "엉터리"]) assert.equal(decideGate(k, { ORCH_WINDOW: w }, NOON).run, true, `${k} ${w}`);
+  }
 });
 
 test("gate: 모델 대체 규칙은 엔진(resolveModel)과 같음", () => {
