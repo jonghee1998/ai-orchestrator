@@ -1206,6 +1206,11 @@ async function afterFinal(run, final, { autoMerge, risk, auto = SW().auto }) {
       : "위험 낮음";
     await save(run, { status: "finalizing", pr: null, finalPr: final.number, risk: risk.level },
       `🎉 전체 ${plan.steps.length}개 스텝 통과. ${why} → 최종 PR #${final.number}의 CI가 통과하면 자동 반영합니다.`);
+    // 2.115.0: 스텝 1개면 같은 코드의 스텝 CI로 바로 반영할 수 있는지 지금 본다(안 되면 최종 PR CI 완료 이벤트가 다시 봄).
+    if (plan.steps.length === 1) {
+      const fresh = await gh().get(`/pulls/${final.number}`, { allow404: true });
+      if (fresh?.state === "open") await evaluateFinal(fresh, run.n, { waitChecks: true });
+    }
     return;
   }
   const why = risk.reasons.length ? risk.reasons.map((r) => r.reason).join(", ") : "auto_merge: false";
@@ -1311,9 +1316,20 @@ async function evaluateFinal(pr, n, opts = {}) {
   if (st?.status === "rechecking" && st.finalPr === pr.number) return evaluateRecheck(run, pr, opts);
   if (!st || st.status !== "finalizing" || st.finalPr !== pr.number) return;
   if (await handleFinalConflict(run, pr)) return;
-  const ci = C.ciVerdict(await ro().all(`/commits/${pr.head.sha}/check-runs`), SELF_CHECKS);
+  const finalChecks = await ro().all(`/commits/${pr.head.sha}/check-runs`);
+  const ci = C.ciVerdict(finalChecks, SELF_CHECKS);
   log(`final PR #${pr.number}: ci=${ci.result} mergeable=${pr.mergeable}`);
-  if (ci.result === "pending" || ci.result === "none") return;
+  // 2.115.0: 스텝 1개 계획이면 같은 코드를 이미 통과한 스텝 PR CI를 쓰고, 최종 PR CI(시험장 4분 30초)를 기다리지 않는다.
+  let reused = null;
+  if (ci.result === "pending" || ci.result === "none") {
+    reused = st.ciReuseOff === pr.head.sha ? null
+      : await stepCiReuse(run, pr, finalChecks, opts).catch((e) => (log(`final PR #${pr.number}: step CI reuse check failed: ${e.message}`), null));
+    if (!reused?.ok) {
+      if (reused) log(`final PR #${pr.number}: waiting for its own CI (${reused.why})`);
+      return;
+    }
+    log(`final PR #${pr.number}: ${reused.why} -> not waiting for the same tests again`);
+  }
   if (ci.result === "failure") {
     const names = ci.failed.map((f) => f.name).join(", ");
     // 2.70.0: 자동 모드면 사람 대신 Claude가 run 브랜치에서 고치고(main을 먼저 합침), Claude 재검수를 거쳐야 반영한다.
@@ -1374,6 +1390,12 @@ async function evaluateFinal(pr, n, opts = {}) {
       commit_title: `[orch] ${run.plan.goal} (#${pr.number})`,
     });
   } catch (e) {
+    // 2.115.0: 스텝 CI를 쓴 합치기를 저장소 규칙(필수 검사)이 막으면 멈추지 않고, 이 head는 최종 PR CI를 기다린다.
+    if (reused && !(e.status === 405 && /already in progress/i.test(String(e.message ?? "")))) {
+      log(`final PR #${pr.number}: merge on the step's CI refused (${e.status}) -> waiting for the final PR's own CI`);
+      await save(run, { ciReuseOff: pr.head.sha });
+      return;
+    }
     // 2.26.1: 같은 PR을 다른 실행이 합치는 중이면 GitHub이 405 "Merge already in progress"를 준다. 바로 막으면 ⛔ 뒤에 🏁가 오는
     // 거짓 경보가 된다(7일 5건). 잠깐 다시 확인하고, 아직이면 막지 않고 다음 이벤트(CI 완료·순찰)가 다시 본다.
     const busy = e.status === 405 && /already in progress/i.test(String(e.message ?? ""));
@@ -1394,7 +1416,8 @@ async function evaluateFinal(pr, n, opts = {}) {
       await new Promise((r) => setTimeout(r, Number(env.ORCH_READ_WAIT_MS ?? 5000)));
     }
   }
-  const how = st.risk && st.risk !== "low" ? "자동 모드, CI 통과" : "위험 낮음, CI 통과";
+  const ciWord = reused ? "같은 코드의 스텝 CI 통과" : "CI 통과";
+  const how = st.risk && st.risk !== "low" ? `자동 모드, ${ciWord}` : `위험 낮음, ${ciWord}`;
   await finishRun(run, `🏁 최종 PR #${pr.number}을 main에 자동 반영했습니다 (${how}). 완료!`);
 }
 
@@ -1424,6 +1447,30 @@ async function stepMergeShas(run, commits) {
     if (p?.merge_commit_sha === c.sha) out.push(c.sha);
   }
   return out;
+}
+
+/**
+ * 2.115.0: 최종 PR CI 대신 스텝 PR CI를 써도 되는가(core.stepCiCovers). 최종 PR을 막 연 때는 검사가 아직 안 걸렸을 수 있어
+ * waitChecks면 잠깐(ORCH_READ_WAIT_MS × 4) 걸리기를 기다린다.
+ */
+async function stepCiReuse(run, pr, finalChecks, { waitChecks = false } = {}) {
+  const steps = run.plan?.steps ?? [];
+  if (steps.length !== 1) return C.stepCiCovers({ stepCount: steps.length });
+  const stepPr = run.state?.passed?.[steps[0].id];
+  const p = Number.isFinite(stepPr) ? await gh().get(`/pulls/${stepPr}`, { allow404: true }) : null;
+  if (!p?.head?.sha) return { ok: false, why: "스텝 PR을 못 읽음" };
+  const cmp = await gh().get(`/compare/main...${encodeURIComponent(pr.head.sha)}`);
+  const covered = await finalStepCovered(run, pr.head.sha);
+  const stepChecks = await ro().all(`/commits/${p.head.sha}/check-runs`);
+  const judge = (fin) => C.stepCiCovers({ stepCount: 1, covered, behindBy: cmp.behind_by ?? null, stepChecks, finalChecks: fin, exclude: SELF_CHECKS });
+  let r = judge(finalChecks);
+  // 다른 조건은 다 맞고 최종 PR 검사만 아직 안 걸렸을 때만 잠깐 기다린다.
+  for (let i = 0; waitChecks && i < 4 && !r.ok && C.ciVerdict(finalChecks, SELF_CHECKS).result === "none" && r.why.startsWith("최종 PR에 검사가 아직"); i++) {
+    await new Promise((res) => setTimeout(res, Number(env.ORCH_READ_WAIT_MS ?? 5000)));
+    finalChecks = await ro().all(`/commits/${pr.head.sha}/check-runs`);
+    r = judge(finalChecks);
+  }
+  return r;
 }
 
 /** 2.106.0: 최종 PR의 커밋이 모두 통과한 스텝 PR의 합치기 커밋인가(core.finalCoveredBySteps). */

@@ -135,8 +135,9 @@ function fakeGitHub() {
       it.labels = it.labels.filter((l) => l.name !== name); return json(200, []);
     }
     if (p === "/pulls" && method === "POST") {
+      // 2.115.0: 최종 PR(main 대상)의 head는 run 갈래의 squash 커밋이라 스텝 head와 다른 sha(실제와 같게).
       const pr = db.newIssue(body.body, OWNER, {
-        pull_request: {}, title: body.title, head: { ref: body.head, sha: db.refs[body.head] ?? sha("1") }, base: { ref: body.base },
+        pull_request: {}, title: body.title, head: { ref: body.head, sha: body.base === "main" ? db.finalSha ?? `f${String(db.seq + 1).padStart(39, "0")}` : db.refs[body.head] ?? sha("1") }, base: { ref: body.base },
       });
       return json(201, pr);
     }
@@ -152,6 +153,7 @@ function fakeGitHub() {
       // 2.100.8: 다른 실행이 막 합치고 완료 처리까지 한 경우(이 실행의 합치기는 405)
       if (pr.mergedByOther) { pr.state = "closed"; pr.merged_at = ts(); const f = pr.mergedByOther; pr.mergedByOther = null; f(); return json(405, { message: "Pull Request is not mergeable" }); }
       if (db.unmergeable?.has(pr.number)) return json(405, { message: "Pull Request is not mergeable" });
+      if (db.unmergeableOnce && pr.base?.ref === "main") { db.unmergeableOnce = false; return json(405, { message: "Required status check \"test\" is expected." }); }
       if (db.mergeBusy?.has(pr.number)) return json(405, { message: "Merge already in progress" });
       if (body.sha !== pr.head.sha) return json(409, { message: "Head branch was modified" });
       pr.state = "closed"; pr.merged_at = ts(); db.merges.push({ pr: pr.number, ...body });
@@ -164,9 +166,9 @@ function fakeGitHub() {
       // 2.100.4: 시험이 정한 최종 PR 커밋 목록(엔진 밖 커밋 확인용)
       if (db.compareCommits?.[head]) {
         const all = db.compareCommits[head], per = Number(u.searchParams.get("per_page") ?? 250), pg = Number(u.searchParams.get("page") ?? 1);
-        return json(200, { ahead_by: all.length, total_commits: (db.compareTotal ?? {})[head] ?? all.length, files: db.compareFiles.map((filename) => ({ filename })), commits: all.slice((pg - 1) * per, pg * per) });
+        return json(200, { ahead_by: all.length, behind_by: db.behindBy ?? 0, total_commits: (db.compareTotal ?? {})[head] ?? all.length, files: db.compareFiles.map((filename) => ({ filename })), commits: all.slice((pg - 1) * per, pg * per) });
       }
-      return json(200, { ahead_by: db.refs[head] ? 1 : 0, files: db.compareFiles.map((filename) => ({ filename })),
+      return json(200, { ahead_by: db.refs[head] ? 1 : 0, behind_by: db.behindBy ?? 0, files: db.compareFiles.map((filename) => ({ filename })),
         commits: db.refs[head] ? [{ commit: { message: "Run #1 step 1: implement\n\n## 변경 요약\n- 복구된 요약" } }] : [] });
     }
     if (p === "/pulls" && method === "GET") {
@@ -4215,4 +4217,105 @@ test("2.107.0 commit: 경우 표 검사 결과가 SUMMARY·커밋 메시지에 �
   assert.ok(good.summaries[0].indexOf("경우 표 검사") < good.summaries[0].indexOf(C.DIFF_STAT_HEAD), "diff --stat은 끝에 그대로");
   const docs = await commitRun({ mode: "implement", summary: sum, files: { "NOTES.md": "x\n" } });
   assert.ok(!docs.summaries[0].includes("경우 표 검사"));
+});
+
+test("2.115.0 스텝 1개 계획: 최종 PR이 같은 코드(스텝 squash 하나, main 그대로)면 스텝 PR CI 통과로 바로 반영 — 최종 PR CI를 다시 기다리지 않음", async () => {
+  const saved = process.env.ORCH_READ_WAIT_MS;
+  process.env.ORCH_READ_WAIT_MS = "0";
+  const setup = (s, fin, { checks = [{ name: "test", status: "in_progress", conclusion: null, html_url: "u" }], extra = [] } = {}) => async () => {
+    closeOthers();
+    const issue = db.newIssue(plan(1));
+    const n = issue.number;
+    await fire("issues", { action: "labeled", label: { name: "orch:go" }, sender: { login: "o" }, issue });
+    db.refs[C.stepBranch(n, 1)] = s;
+    await publish(n, "implement", 1);
+    const pr1 = state(n).pr;
+    db.issues[pr1].merge_commit_sha = sha("5");
+    db.finalSha = fin;
+    db.compareCommits = { [fin]: [{ sha: sha("5"), commit: { committer: { name: "GitHub" }, message: `[run #${n}] Step 1: 스텝1 (#${pr1})` }, parents: [{}] }, ...extra] };
+    db.checks[fin] = checks;
+    ciPass(s);
+    await codexSays(pr1, s, "completed", false);
+    return { n, final: db.issues[state(n).finalPr] };
+  };
+  try {
+    // 같은 코드: 최종 PR 검사가 아직 도는 중이어도 바로 반영
+    {
+      const { n, final } = await setup("c1".repeat(20), "d1".repeat(20))();
+      assert.ok(final.merged_at, "스텝 CI로 바로 반영");
+      assert.equal(state(n).status, "done");
+      assert.ok(db.comments[n].some((c) => /같은 코드의 스텝 CI 통과/.test(c.body)), "완료 글에 이유");
+    }
+    // main이 앞서감 -> 기다림, 최종 CI 통과 뒤 반영
+    {
+      db.behindBy = 2;
+      const { n, final } = await setup("c2".repeat(20), "d2".repeat(20))();
+      assert.ok(!final.merged_at, "main이 움직였으면 같은 코드가 아님");
+      assert.equal(state(n).status, "finalizing");
+      db.behindBy = 0;
+      ciPass(final.head.sha);
+      await ciDone(final.number);
+      assert.ok(final.merged_at);
+    }
+    // 스텝 밖 커밋(main 합치기)이 섞임 -> 기다림
+    {
+      const sync = { sha: sha("6"), commit: { committer: { name: "orch-bot" }, message: "Merge origin/main" }, parents: [{}, {}] };
+      const { n, final } = await setup("c3".repeat(20), "d3".repeat(20), { extra: [sync] })();
+      assert.ok(!final.merged_at);
+      assert.equal(state(n).status, "finalizing");
+    }
+    // 최종 PR에만 있는 검사(main 대상 PR에만 도는 e2e) -> 기다림
+    {
+      const { final } = await setup("c4".repeat(20), "d4".repeat(20), { checks: [{ name: "test", status: "queued", conclusion: null }, { name: "e2e", status: "queued", conclusion: null }] })();
+      assert.ok(!final.merged_at, "스텝 PR이 안 돌린 검사가 있으면 그 결과를 기다림");
+    }
+    // 최종 PR 검사가 이미 실패 -> 스텝 CI로 덮지 않음(평소 실패 경로)
+    {
+      const { n, final } = await setup("c5".repeat(20), "d5".repeat(20), { checks: [{ name: "test", status: "completed", conclusion: "failure", html_url: "u" }] })();
+      assert.ok(!final.merged_at);
+      assert.notEqual(state(n).status, "done");
+    }
+    // 최종 PR에 검사가 아직 하나도 안 걸림 -> 잠깐 기다려도 없으면 반영 안 함
+    {
+      const { final } = await setup("c6".repeat(20), "d6".repeat(20), { checks: [] })();
+      assert.ok(!final.merged_at, "검사가 안 걸린 상태는 모르는 것");
+    }
+    // 저장소 규칙(필수 검사)이 합치기를 막으면 멈추지 않고 그 head는 최종 CI를 기다림
+    {
+      db.unmergeableOnce = true;
+      const { n, final } = await setup("c7".repeat(20), "d7".repeat(20))();
+      assert.ok(!final.merged_at);
+      assert.equal(state(n).status, "finalizing", "막힘(⛔)이 아님");
+      assert.equal(state(n).ciReuseOff, final.head.sha);
+      await ciDone(final.number);                       // 아직 최종 CI 도는 중 -> 다시 스텝 CI로 합치지 않음
+      assert.ok(!final.merged_at);
+      ciPass(final.head.sha);
+      await ciDone(final.number);
+      assert.ok(final.merged_at, "최종 CI 통과 뒤 평소대로 반영");
+    }
+  } finally {
+    db.finalSha = null; db.compareCommits = null; db.behindBy = 0; db.unmergeableOnce = false;
+    if (saved === undefined) delete process.env.ORCH_READ_WAIT_MS; else process.env.ORCH_READ_WAIT_MS = saved;
+  }
+});
+
+test("2.115.0 스텝 2개 이상 계획은 스텝 CI를 쓰지 않고 최종 PR CI를 기다린다(앞 스텝 CI는 다른 코드·가벼운 검사였을 수 있음)", async () => {
+  closeOthers();
+  const issue = db.newIssue(plan(2));
+  const n = issue.number;
+  await fire("issues", { action: "labeled", label: { name: "orch:go" }, sender: { login: "o" }, issue });
+  for (const [k, s] of [[1, "e1".repeat(20)], [2, "e2".repeat(20)]]) {
+    db.refs[C.stepBranch(n, k)] = s;
+    await publish(n, "implement", k);
+    ciPass(s);
+    await codexSays(state(n).pr, s, "completed", false);
+  }
+  const final = db.issues[state(n).finalPr];
+  assert.equal(state(n).status, "finalizing");
+  db.checks[final.head.sha] = [{ name: "test", status: "in_progress", conclusion: null, html_url: "u" }];
+  await ciDone(final.number);
+  assert.ok(!final.merged_at);
+  ciPass(final.head.sha);
+  await ciDone(final.number);
+  assert.ok(final.merged_at);
 });

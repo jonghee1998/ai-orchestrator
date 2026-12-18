@@ -1894,6 +1894,35 @@ export function finalCoveredBySteps(commits, { stepShas = [] } = {}) {
   return list.every((c) => !!c?.sha && ok.has(c.sha));
 }
 
+/**
+ * 2.115.0: 최종 PR의 자동 검사(CI)를 다시 기다리지 않고, 같은 코드를 이미 검사한 스텝 PR의 CI 통과를 그대로 써도 되는가.
+ * 스텝 1개짜리 계획은 최종 PR = 그 스텝 PR의 squash 커밋 하나라, main이 그새 안 움직였으면 최종 PR이 합칠 코드와
+ * 스텝 PR CI가 돌린 코드(스텝 PR을 통합 브랜치에 합친 모양)가 글자 하나까지 같다. 시험장 #660: 같은 검사를 두 번 4분 30초씩.
+ * 하나라도 모르면 false → 지금처럼 최종 PR CI를 기다린다:
+ *  스텝 2개 이상(앞 스텝 CI는 다른 코드를 봤고, 스텝마다 '가벼운 검사'로 끝났을 수 있음) · 커밋이 스텝 합치기 커밋만이 아님 ·
+ *  main이 앞서감 · 스텝 CI가 통과가 아님 · 최종 PR에 아직 검사가 하나도 안 걸림 · 최종 PR에만 있는 검사 이름(main 대상 PR에만 도는 검사) ·
+ *  최종 PR 검사 중 이미 실패한 것.
+ * @returns {{ ok: boolean, why: string }}
+ */
+export function stepCiCovers({ stepCount, covered, behindBy, stepChecks, finalChecks, exclude = [] } = {}) {
+  if (stepCount !== 1) return { ok: false, why: `스텝 ${stepCount ?? "?"}개(1개일 때만)` };
+  if (!covered) return { ok: false, why: "최종 PR에 스텝 합치기 말고 다른 커밋이 있음" };
+  if (behindBy !== 0) return { ok: false, why: `main이 ${behindBy ?? "?"}커밋 앞서감` };
+  const base = (name) => String(name ?? "").replace(/^.* \/ /, "");
+  const own = (list) => (list ?? []).filter((r) => !exclude.includes(base(r.name)));
+  const step = own(stepChecks);
+  if (ciVerdict(step).result !== "success") return { ok: false, why: "스텝 PR CI가 통과 상태가 아님" };
+  const passed = new Set(step.map((r) => base(r.name)));
+  const fin = own(finalChecks);
+  if (!fin.length) return { ok: false, why: "최종 PR에 검사가 아직 안 걸림" };
+  const extra = fin.find((r) => !passed.has(base(r.name)));
+  if (extra) return { ok: false, why: `최종 PR에만 있는 검사: ${base(extra.name)}` };
+  const done = (r) => r.status === "completed" || (!!r.conclusion && !!r.completed_at);
+  const bad = fin.find((r) => done(r) && !OK_CONCLUSIONS.has(r.conclusion));
+  if (bad) return { ok: false, why: `최종 PR 검사 실패: ${base(bad.name)}` };
+  return { ok: true, why: `같은 코드를 스텝 PR CI가 이미 통과(${[...passed].join(", ")})` };
+}
+
 /** 2.100.4: 커밋 sha 짧게(최대 3개 + 나머지 수). */
 export function shortShas(shas) {
   const list = (shas ?? []).slice(0, 3).map((x) => String(x).slice(0, 7)).join(", ");
