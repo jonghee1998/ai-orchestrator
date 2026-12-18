@@ -203,3 +203,52 @@ test("2.110.0 #613: 수정 회차에 코드를 안 바꿨으면 '코드 파일�
   const C = await import("./core.mjs");
   assert.ok(C.REVIEW_CASES.includes("코드 파일을 바꾸지 않음"));
 });
+
+// 2.111.0 재발 방지: 허브 #686 재현(시험장 #610)에서 구현 AI가 `if (got) seen = got`(앞 값을 남기는 코드)를 다시 썼다.
+// 표에는 '[빈 값] 늘 null'과 '[되풀이] 불일치 되풀이 → 마지막 값'만 있고 '값이 있다가 마지막 응답이 null'은 없어 1차 검수에서 FAIL.
+const STICKY_686 = "let got = null;\ntry { got = await fetchBuild(url); } catch { got = null; }\nif (got) seen = got;";
+test("2.111.0 #686: 앞 값을 남기는 코드 모양을 찾고, 평범한 기본값·다른 변수 대입은 안 찾는다", () => {
+  const L = (t) => t.split("\n").map((text, i) => ({ file: "src/live.mjs", line: i + 1, text }));
+  const hit = CC.stickySites(L(STICKY_686));
+  assert.equal(hit.length, 1); assert.equal(hit[0].line, 3);
+  assert.equal(CC.stickySites(L("last = v ?? last;\nz = a || z;\nif (x !== null) y = x\nif (got) { seen = got; }")).length, 4);
+  assert.equal(CC.stickySites(L("opts = opts || {};\nif (a) b = c;\nconst y = x ?? 0;\nif (ok) return x;\n// if (got) seen = got")).length, 0);
+});
+test("2.111.0 #686: 앞 값을 남기는 코드가 있는데 '값→마지막 응답 null' 경우가 없으면 잡히고, 적으면 통과", () => {
+  const sticky = [{ file: "src/live.mjs", line: 3, text: "if (got) seen = got;" }];
+  const replay = table([
+    "| [빈 값] fetchBuild 늘 null | 시간이 다 되면 실패로 보고 | `늘 null이면 실패` |",
+    "| [되풀이] 불일치 되풀이 → 마지막 값을 seen에 | seen은 마지막으로 받은 빌드 | `불일치가 되풀이되면 마지막 값` |",
+  ]);
+  const tests = 'test("늘 null이면 실패")\ntest("불일치가 되풀이되면 마지막 값")';
+  const bad = check(replay, tests, { sticky });
+  assert.equal(bad.ok, false);
+  assert.ok(bad.problems.some((p) => p.includes("앞 값을 남기는 코드") && p.includes("src/live.mjs:3")), bad.problems.join("\n"));
+  const good = table([
+    "| [빈 값] fetchBuild 늘 null | 시간이 다 되면 실패로 보고 | `늘 null이면 실패` |",
+    "| [되풀이] 불일치 응답 뒤 마지막 응답이 null | 옛 빌드 값을 남기지 않고 비운다 | `불일치 뒤 마지막 응답이 null이면 seen을 비운다` |",
+  ]);
+  const ok = check(good, 'test("늘 null이면 실패")\ntest("불일치 뒤 마지막 응답이 null이면 seen을 비운다")', { sticky });
+  assert.equal(ok.ok, true, ok.problems.join("\n"));
+  // 앞 값을 남기는 코드가 없으면 이 검사는 끼어들지 않는다
+  assert.equal(check(replay, tests).ok, true);
+});
+test("2.111.0 #686: 구현 지시와 [되풀이] 묶음 설명이 '값→null'을 따지라고 한다", async () => {
+  const C = await import("./core.mjs");
+  assert.ok(C.IMPL_CASE_TABLE.includes("앞 값을 남기는 코드") && C.IMPL_CASE_TABLE.includes("허브 #686"));
+  assert.ok(C.CASE_GROUPS.find(([g]) => g === "되풀이")[1].includes("값→null"));
+});
+test("2.111.0 CLI: 바꾼 코드에 `if (got) seen = got`가 있고 표에 그 경우가 없으면 retry=true, 적으면 false", () => {
+  const { d, sha } = repo();
+  fs.writeFileSync(path.join(d, "src/a.ts"), `export async function waitForLive(fetchBuild) {\n  let seen = null;\n  ${STICKY_686.replace(/\n/g, "\n  ")}\n  return seen;\n}\n`);
+  fs.mkdirSync(path.join(d, ".orch"));
+  const rows = ["| [빈 값] fetchBuild 늘 null | null | `늘 null이면 null` |"];
+  fs.writeFileSync(path.join(d, ".orch/CASES.md"), table(rows));
+  fs.writeFileSync(path.join(d, "src/a.test.ts"), 'test("늘 null이면 null", () => {});\n');
+  const out1 = run(d, sha);
+  assert.match(out1, /retry<<\S+\ntrue\n/);
+  assert.match(out1, /앞 값을 남기는 코드/);
+  fs.writeFileSync(path.join(d, ".orch/CASES.md"), table([...rows, "| [되풀이] 값이 있다가 마지막 응답이 null | seen을 비운다 | `마지막 응답이 null이면 seen을 비운다` |"]));
+  fs.writeFileSync(path.join(d, "src/a.test.ts"), 'test("늘 null이면 null", () => {});\ntest("마지막 응답이 null이면 seen을 비운다", () => {});\n');
+  assert.match(run(d, sha), /retry<<\S+\nfalse\n/);
+});
