@@ -111,7 +111,8 @@ export function screensSkipReads(dir, screensDir = "scripts/screens") {
  * U4 데이터 테스트 나누기 (엔진 2.101.0): lightTestPaths(화면만, 데이터 테스트 건너뜀)가 데이터를 덮지 않는지.
  * ① 목록이 데이터 경로(엔진 기본 + dataPaths)에 걸리는 추적 파일을 덮음 ② 데이터 테스트(.py)가 글자로 읽는 화면 경로 파일이 있는데
  * ci.yml이 그 테스트만 돌리는 outputs.tests를 안 씀(퀀트 test_checks.py가 docs/PM_HANDOFF.md 문구를 확인) ③ 목록만 있고 ci.yml이 판단을 안 씀.
- * @returns {{ light: string[], bad: string[], ciUses: boolean, refs: number } | null} 목록이 없으면 null
+ * ④ (2.102.0) 고른 파이썬 테스트를 돌리면서 requirements 전체를 설치(light-pytest.mjs 안 씀) → 가벼운 검사가 설치에 45~50초(퀀트 #542~#544) — warn.
+ * @returns {{ light: string[], bad: string[], warn: string[], ciUses: boolean, refs: number } | null} 목록이 없으면 null
  */
 export function lightTestProblems(dir, files = trackedFiles(dir)) {
   let map = {};
@@ -126,7 +127,10 @@ export function lightTestProblems(dir, files = trackedFiles(dir)) {
   const ciUses = /tests-needed\.mjs/.test(ci) && /outputs\.full/.test(ci);
   if (ciUses && refs.length && !/outputs\.tests/.test(ci))
     bad.push(`데이터 테스트가 읽는 화면 경로 파일 ${refs.length}개(${refs.slice(0, 3).map(([f, t]) => `${f}←${t[0]}`).join(", ")}) — ci.yml이 그 테스트만 돌리는 outputs.tests를 쓰지 않음`);
-  return { light, bad, ciUses, refs: refs.length };
+  const warn = [];
+  if (ciUses && /outputs\.tests/.test(ci) && !/light-pytest\.mjs/.test(ci))
+    warn.push("고른 파이썬 테스트(outputs.tests)를 돌리려고 requirements 전체를 설치함 — light-pytest.mjs로 pytest만 먼저 설치(엔진 2.102.0)");
+  return { light, bad, warn, ciUses, refs: refs.length };
 }
 
 /**
@@ -300,7 +304,7 @@ export function checkProject(proj, dir, registry, hubRoot = HUB_ROOT) {
   // 그 목록이 데이터 파일이나 데이터 테스트가 읽는 파일을 덮으면 데이터 변경이 가벼운 검사만 받고 지나간다.
   const lt = lightTestProblems(dir);
   if (lt) {
-    const probs = [...lt.bad, ...(lt.ciUses ? [] : ["ci.yml이 tests-needed.mjs 판단(steps.need.outputs.full)을 쓰지 않음 — 목록만 있고 나누지 않음"])];
+    const probs = [...lt.bad, ...lt.warn, ...(lt.ciUses ? [] : ["ci.yml이 tests-needed.mjs 판단(steps.need.outputs.full)을 쓰지 않음 — 목록만 있고 나누지 않음"])];
     add("U4 데이터 테스트 나누기", lt.bad.length ? "FAIL" : probs.length ? "WARN" : "OK", probs.length
       ? `${probs.join(", ")} — docs/impact-map.json lightTestPaths에서 그 파일이 빠지게(또는 dataPaths에 넣게) 고침`
       : `화면만 경로 ${lt.light.length}개, 데이터 파일·데이터 테스트가 읽는 파일을 덮지 않음`);

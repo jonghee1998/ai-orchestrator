@@ -265,7 +265,12 @@ test("U4 데이터 테스트 나누기 (2.101.0): 화면만 목록이 데이터 
   r = byId(checkProject(PROJ, d, reg));
   assert.equal(r["U4 데이터 테스트 나누기"].level, "FAIL");
   assert.match(r["U4 데이터 테스트 나누기"].text, /docs\/HANDOFF\.md←tests\/test_doc\.py/);
-  fs.writeFileSync(ci, ci0 + "\n# node \"$RUNNER_TEMP/orch/tests-needed.mjs\"\n# if: steps.need.outputs.full != 'false'\n# TESTS: ${{ steps.need.outputs.tests }}\n");
+  // 2.102.0: 고른 테스트를 돌리면서 전체 설치(light-pytest 안 씀) → WARN
+  fs.writeFileSync(ci, ci0 + "\n# node \"$RUNNER_TEMP/orch/tests-needed.mjs\"\n# if: steps.need.outputs.full != 'false'\n# TESTS: ${{ steps.need.outputs.tests }}\n# run: python3 -m pytest -q $TESTS\n");
+  r = byId(checkProject(PROJ, d, reg));
+  assert.equal(r["U4 데이터 테스트 나누기"].level, "WARN");
+  assert.match(r["U4 데이터 테스트 나누기"].text, /light-pytest\.mjs/);
+  fs.writeFileSync(ci, ci0 + "\n# node \"$RUNNER_TEMP/orch/tests-needed.mjs\"\n# if: steps.need.outputs.full != 'false'\n# TESTS: ${{ steps.need.outputs.tests }}\n# run: node \"$RUNNER_TEMP/orch/light-pytest.mjs\"\n");
   assert.equal(byId(checkProject(PROJ, d, reg))["U4 데이터 테스트 나누기"].level, "OK");
 });
 
