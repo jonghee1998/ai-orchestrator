@@ -4,6 +4,8 @@
 //   - 더 새 checkedAt 이 등록되면 낡은 값은 쓰지 않는다('stale', 실행 직전에도 다시 확인).
 //   - 생략(skipped)은 성공(done)이 아니다. skip="newer"(더 새 허브 메모)는 절대 덮어쓰지 않는다.
 //     skip="same" 은 이 프로세스가 쓴 적이 없거나 마지막 쓰기가 같은 값으로 성공했을 때만 생략한다.
+//   - 재시도 횟수는 실시간 checkedAt(r.checkedAt) 기준이고, 저장할 메모 시각은 따로(opts.memo 로 본 같은 값의 더 새 메모 시각) —
+//     허브 메모 시각이 바뀌어도 같은 실시간 값의 총 쓰기는 WEEK_MEMO_MAX_ATTEMPTS 번 이내.
 import type { WeekReading } from "./weeklyLock";
 
 export const WEEK_MEMO_MAX_ATTEMPTS = 3;
@@ -23,8 +25,29 @@ let issued: Issued[] = [];
 const lastIssued = (): Issued | null => issued[issued.length - 1] ?? null;
 let chain: Promise<unknown> = Promise.resolve(); // 모든 쓰기를 한 줄로(실패해도 끊기지 않음)
 let epoch = 0; // resetWeekMemoSyncForTest 이전 쓰기가 새 상태를 건드리지 않게
+// 저장할 메모 시각은 재시도 기준(cur = 실시간 checkedAt)과 따로 둔다(Codex 지적, run 666 수정 2회차):
+//   sameFloor — 호출자가 본 '실시간과 같은 값·더 새 시각' 메모 중 가장 새 것. 쓸 때 같은 값이면 이 시각으로 써서 메모 시각을 되돌리지 않는다.
+//   newestMemo — 호출자가 본 메모 중 가장 새 것. 이보다 이전 시각이고 값이 다른 실시간 값은 메모 정보가 없어도(조회 실패) 쓰지 않는다.
+let sameFloor: WeekReading | null = null;
+let newestMemo: WeekReading | null = null;
 
 const sameValue = (a: WeekReading, b: WeekReading) => a.pct === b.pct && Date.parse(a.resetsAt) === Date.parse(b.resetsAt);
+
+/** 호출자가 읽어 둔 메모(opts.memo)를 기억한다. 시각은 앞으로만 간다. */
+function noteMemo(r: WeekReading, t: number, memo: WeekReading | undefined): void {
+  const m = memo ? Date.parse(memo.checkedAt) : NaN;
+  if (!memo || !Number.isFinite(m)) return;
+  if (!newestMemo || m > Date.parse(newestMemo.checkedAt)) newestMemo = memo;
+  if (sameValue(memo, r) && m > t && (!sameFloor || !sameValue(sameFloor, memo) || m > Date.parse(sameFloor.checkedAt))) sameFloor = memo;
+}
+
+/** 본 적 있는 더 새(같은 시각 포함) 메모가 r 과 값이 다르다 = r 로 쓰면 더 새 메모를 덮는다. */
+const behindNewerMemo = (r: WeekReading, t: number) => !!newestMemo && t <= Date.parse(newestMemo.checkedAt) && !sameValue(newestMemo, r);
+
+/** 실제로 쓸 내용: 값은 r 그대로, 시각은 본 적 있는 같은 값의 더 새 메모 시각(있으면). */
+function toWrite(r: WeekReading): WeekReading {
+  return sameFloor && sameValue(sameFloor, r) && Date.parse(sameFloor.checkedAt) > Date.parse(r.checkedAt) ? { ...r, checkedAt: sameFloor.checkedAt } : r;
+}
 
 /** 지금 chain(이미 시작·대기 중인 모든 메모 쓰기)이 성공이든 실패든 끝날 때까지 기다린다. reject 없음. */
 export function awaitWeekMemoIdle(): Promise<void> {
@@ -34,9 +57,10 @@ export function awaitWeekMemoIdle(): Promise<void> {
 export async function syncWeekMemo(
   r: WeekReading,
   write: (r: WeekReading) => Promise<boolean>,
-  opts: { skip?: "same" | "newer" } = {},
+  opts: { skip?: "same" | "newer"; memo?: WeekReading } = {},
 ): Promise<WeekMemoSyncOutcome> {
   const t = Date.parse(r.checkedAt);
+  if (Number.isFinite(t)) noteMemo(r, t, opts.memo);
   // (가) 최신 확인 시각 등록. 낡은 값은 쓰지 않되, 이미 시작·대기 중인 더 새 값의 쓰기가 끝날 때까지 기다린다.
   if (!Number.isFinite(t) || (cur !== null && t < cur)) {
     await awaitWeekMemoIdle();
@@ -49,7 +73,8 @@ export async function syncWeekMemo(
     inflight = null; // 이전 값의 쓰기는 chain 에 남아 순서대로 끝난다
   }
   // (나) 쓸 필요 판단
-  if (opts.skip === "newer") {
+  // 다른 값의 더 새 메모를 이미 봤으면(메모 조회 실패로 skip 이 없어도) 그 이전 시각의 실시간 값은 쓰지 않는다.
+  if (opts.skip === "newer" || (opts.skip === undefined && behindNewerMemo(r, t))) {
     await awaitWeekMemoIdle();
     return "skipped";
   }
@@ -77,7 +102,7 @@ export async function syncWeekMemo(
       return "stale";
     }
     let ok = false;
-    try { ok = (await write(r)) === true; } catch { ok = false; }
+    try { ok = (await write(toWrite(r))) === true; } catch { ok = false; }
     mine.ok = ok;
     // 쓰기는 한 줄이라 이 앞의 쓰기는 모두 끝났거나 취소됐다: 기록을 이 쓰기부터로 줄인다.
     const i = issued.indexOf(mine);
@@ -101,4 +126,6 @@ export function resetWeekMemoSyncForTest(): void {
   inflight = null;
   issued = [];
   chain = Promise.resolve();
+  sameFloor = null;
+  newestMemo = null;
 }

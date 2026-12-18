@@ -283,6 +283,75 @@ test("2.104.6 대기 쓰기 일부만 취소: 뒤의 실제 쓰기가 lastIssued
   assert.deepEqual(w.calls, [z, b, R(61, 3)]);
 });
 
+// Codex 지적(run 666 수정 2회차): 재시도 횟수는 실시간 checkedAt 기준, 저장할 메모 시각은 따로(opts.memo).
+// 같은 실시간 값이면 메모 시각이 어떻게 바뀌어도 총 쓰기 3회 이내, 쓸 때는 본 적 있는 같은 값의 더 새 메모 시각을 지킨다.
+for (const k of [1, 2, 3]) {
+  test(`2.104.6 같은 실시간 값 ${k}번 실패 뒤 같은 값·더 새 메모 시각이 계속 바뀌어도 총 쓰기 3회(추가 ${3 - k}회)`, async () => {
+    const w = fakeWriter();
+    const b = R(63, 0);
+    w.plan.push(...Array(10).fill(false));
+    for (let i = 0; i < k; i++) assert.equal(await syncWeekMemo(b, w.write), "failed");
+    for (let i = 1; i <= 5; i++) assert.equal(await syncWeekMemo(b, w.write, { skip: "same", memo: R(63, i) }), "failed");
+    assert.equal(w.calls.length, 3, "메모 시각이 바뀌어도 횟수는 실시간 checkedAt 기준");
+    for (const c of w.calls.slice(k)) assert.ok(Date.parse(c.checkedAt) > Date.parse(b.checkedAt), "복구 쓰기는 더 새 메모 시각으로");
+  });
+}
+
+test("2.104.6 남은 횟수 안의 복구 쓰기는 본 적 있는 같은 값의 가장 새 메모 시각으로 쓰고, 그 뒤 생략", async () => {
+  const w = fakeWriter();
+  const b = R(63, 0);
+  w.plan.push(false);
+  assert.equal(await syncWeekMemo(b, w.write), "failed");
+  w.plan.push(false);
+  assert.equal(await syncWeekMemo(b, w.write, { skip: "same", memo: R(63, 3) }), "failed");
+  // 메모 조회 실패(메모 정보 없음)·더 낡은 메모 시각이 와도 시각을 되돌리지 않는다
+  assert.equal(await syncWeekMemo(b, w.write, { skip: "same", memo: R(63, 2) }), "written");
+  assert.equal(w.calls.length, 3);
+  assert.equal(w.calls[2].checkedAt, at(3), "본 적 있는 가장 새 메모 시각(+3분)");
+  assert.equal(await syncWeekMemo(b, w.write, { skip: "same", memo: R(63, 3) }), "skipped");
+  assert.equal(w.calls.length, 3);
+});
+
+test("2.104.6 메모 조회 실패로 메모 정보가 없어도 앞서 본 같은 값의 더 새 메모 시각을 지킨다", async () => {
+  const w = fakeWriter();
+  const b = R(63, 0);
+  w.plan.push(false, false);
+  assert.equal(await syncWeekMemo(b, w.write), "failed");
+  assert.equal(await syncWeekMemo(b, w.write, { skip: "same", memo: R(63, 4) }), "failed");
+  assert.equal(await syncWeekMemo(b, w.write), "written");
+  assert.equal(w.calls[2].checkedAt, at(4));
+  assert.deepEqual(w.store.memo, R(63, 4));
+});
+
+test("2.104.6 실제 실시간 checkedAt 이 새로 오면 다시 3회, 메모가 더 새로우면 메모 시각을 지킴", async () => {
+  const w = fakeWriter();
+  w.plan.push(false, false, false);
+  for (let i = 0; i < 3; i++) await syncWeekMemo(R(63, 0), w.write);
+  assert.equal(await syncWeekMemo(R(63, 0), w.write, { skip: "same", memo: R(63, 5) }), "failed");
+  assert.equal(w.calls.length, 3);
+  assert.equal(await syncWeekMemo(R(63, 1), w.write, { skip: "same", memo: R(63, 5) }), "written", "새 실시간 값은 다시 시작");
+  assert.equal(w.calls.length, 4);
+  assert.equal(w.calls[3].checkedAt, at(5));
+  // 실시간이 메모보다 새로우면 실시간 시각 그대로
+  assert.equal(await syncWeekMemo(R(64, 6), w.write, { memo: R(63, 5) }), "written");
+  assert.deepEqual(w.calls[4], R(64, 6));
+});
+
+test("2.104.6 다른 값의 더 새 메모(skip=newer)를 본 뒤 메모 정보 없이 같은 실시간 값이 와도 덮지 않음", async () => {
+  const w = fakeWriter();
+  const b = R(60, 0), c = R(80, 2);
+  w.plan.push(false);
+  assert.equal(await syncWeekMemo(b, w.write), "failed");
+  w.store.memo = c;
+  assert.equal(await syncWeekMemo(b, w.write, { skip: "newer", memo: c }), "skipped");
+  assert.equal(await syncWeekMemo(b, w.write), "skipped", "메모 조회 실패로 skip 이 없어도 C 를 덮지 않음");
+  assert.equal(await syncWeekMemo(R(60, 1), w.write), "skipped", "C 보다 이전 시각의 실시간 값도 덮지 않음");
+  assert.equal(w.calls.length, 1);
+  assert.deepEqual(w.store.memo, c);
+  assert.equal(await syncWeekMemo(R(61, 3), w.write), "written", "C 보다 새 실시간 값은 쓴다");
+  assert.deepEqual(w.store.memo, R(61, 3));
+});
+
 test("2.104.6 skip=newer (v): 엔진이 쓴 더 새 값 C(80%)는 lastIssued 가 있어도 덮어쓰지 않음", async () => {
   const w = fakeWriter();
   const a = R(60, 0), b = R(61, 1), c = R(80, 2);

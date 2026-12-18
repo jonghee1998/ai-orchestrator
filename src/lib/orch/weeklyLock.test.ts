@@ -443,7 +443,7 @@ test("2.104.6 GET: A 를 쓴 뒤 엔진이 실시간 B 와 같은 값·더 새 �
     assert.equal(memo?.pct, 60);
     assert.equal(Date.parse(memo!.checkedAt), Date.parse(cAt), "메모의 더 새 확인 시각을 B 의 낡은 시각으로 되돌리지 않음");
     assert.equal(view.weeklyLock.reading?.pct, 60);
-    // 그 뒤 B 와 C 사이 시각의 다른 값은 C 를 덮지 않음(같은 프로세스에서 C 시각이 최신으로 등록됨)
+    // 그 뒤 B 와 C 사이 시각의 다른 값은 C 를 덮지 않음(메모 C 가 더 새롭고 값이 달라 skip=newer)
     live.pct = 70;
     resetLiveCacheForTest();
     await claudeLive(process.env);
@@ -451,4 +451,96 @@ test("2.104.6 GET: A 를 쓴 뒤 엔진이 실시간 B 와 같은 값·더 새 �
     assert.equal(Date.parse(parseWeekMemo(labels[HUB_REPO][WEEKLY_MEMO_LABEL])!.checkedAt), Date.parse(cAt), "C 그대로");
     assert.equal(parseWeekMemo(labels[HUB_REPO][WEEKLY_MEMO_LABEL])?.pct, 60);
   }, { live });
+});
+
+// Codex 지적(run 666 수정 2회차): 같은 실시간 캐시 값이면 허브 메모 시각이 바뀌어도 총 쓰기 3회(PATCH 500 이라 PATCH 수 = 시도 수).
+const hubMemoPatches = (calls: Call[]) => hubMemoWrites(calls).filter((c) => c.method === "PATCH").length;
+const memoAt = (lvAt: string, min: number) => new Date(Date.parse(lvAt) + min * 60_000).toISOString();
+
+for (const k of [1, 2, 3]) {
+  test(`2.104.6 GET: 실시간 63% 쓰기 ${k}번 실패 뒤 같은 값·더 새 시각 메모가 계속 바뀌어도 추가 시도 ${3 - k}회`, async () => {
+    const live = { pct: 63, resetsAt: inMs(2 * DAY) };
+    await withRoute({ [HUB_REPO]: {} }, ENV_LIVE, async ({ get, calls, labels, opts }) => {
+      const lv = await claudeLive(process.env);
+      assert.ok(lv?.ok);
+      labels[HUB_REPO][WEEKLY_MEMO_LABEL] = weekMemo({ pct: 10, resetsAt: live.resetsAt, checkedAt: inMs(-3600_000) }); // PATCH 경로(404→POST 없음)
+      for (let i = 0; i < k; i++) await get("?fresh=1");
+      assert.equal(hubMemoPatches(calls), k);
+      for (let i = 1; i <= 4; i++) {
+        labels[HUB_REPO][WEEKLY_MEMO_LABEL] = weekMemo({ pct: 63, resetsAt: live.resetsAt, checkedAt: memoAt(lv.checkedAt, i) });
+        await get("?fresh=1");
+        await get("?fresh=1");
+      }
+      assert.equal(hubMemoPatches(calls), 3, "같은 실시간 값은 메모 시각이 바뀌어도 총 3회");
+      assert.equal(hubMemoWrites(calls).filter((c) => c.method === "POST").length, 0);
+      assert.ok((opts.failMemoWrites ?? 0) > 0, "끝까지 계속 실패하는 조건");
+    }, { live }, { failMemoWrites: 100 });
+  });
+}
+
+test("2.104.6 GET: 남은 횟수 안의 복구 쓰기는 성공하고 메모의 더 새 시각을 지키며, 메모 조회가 실패해도 시각을 되돌리지 않음", async () => {
+  const live = { pct: 63, resetsAt: inMs(2 * DAY) };
+  await withRoute({ [HUB_REPO]: {} }, ENV_LIVE, async ({ get, calls, labels, opts }) => {
+    const lv = await claudeLive(process.env);
+    assert.ok(lv?.ok);
+    labels[HUB_REPO][WEEKLY_MEMO_LABEL] = weekMemo({ pct: 10, resetsAt: live.resetsAt, checkedAt: inMs(-3600_000) });
+    await get("?fresh=1"); // 1번째 실패
+    const cAt = memoAt(lv.checkedAt, 2);
+    labels[HUB_REPO][WEEKLY_MEMO_LABEL] = weekMemo({ pct: 63, resetsAt: live.resetsAt, checkedAt: cAt });
+    await get("?fresh=1"); // 2번째 실패(같은 값·더 새 메모 시각 등록)
+    assert.equal(hubMemoPatches(calls), 2);
+    labels[HUB_REPO][WEEKLY_MEMO_LABEL] = weekMemo({ pct: 10, resetsAt: live.resetsAt, checkedAt: inMs(-3600_000) }); // 메모가 다른 낡은 값으로 바뀜
+    opts.failMemoWrites = 0;
+    opts.failMemoReads = true; // 메모를 못 읽어도
+    await get("?fresh=1"); // 3번째 시도 성공
+    assert.equal(hubMemoPatches(calls), 3);
+    const m = parseWeekMemo(labels[HUB_REPO][WEEKLY_MEMO_LABEL]);
+    assert.equal(m?.pct, 63);
+    assert.equal(Date.parse(m!.checkedAt), Date.parse(cAt), "본 적 있는 더 새 메모 시각을 지킴");
+    opts.failMemoReads = false;
+    await get("?fresh=1");
+    await get("?fresh=1");
+    assert.equal(hubMemoPatches(calls), 3, "성공 뒤 같은 값은 다시 쓰지 않음");
+  }, { live }, { failMemoWrites: 100 });
+});
+
+test("2.104.6 GET: 3번 실패 뒤 실제 실시간 checkedAt 이 새로 오면 다시 쓰고 더 새 메모 시각을 지킴", async () => {
+  const live = { pct: 63, resetsAt: inMs(2 * DAY) };
+  await withRoute({ [HUB_REPO]: {} }, ENV_LIVE, async ({ get, calls, labels, opts }) => {
+    const lv = await claudeLive(process.env);
+    assert.ok(lv?.ok);
+    labels[HUB_REPO][WEEKLY_MEMO_LABEL] = weekMemo({ pct: 10, resetsAt: live.resetsAt, checkedAt: inMs(-3600_000) });
+    for (let i = 0; i < 3; i++) await get("?fresh=1");
+    const cAt = memoAt(lv.checkedAt, 3);
+    labels[HUB_REPO][WEEKLY_MEMO_LABEL] = weekMemo({ pct: 63, resetsAt: live.resetsAt, checkedAt: cAt });
+    await get("?fresh=1");
+    assert.equal(hubMemoPatches(calls), 3);
+    opts.failMemoWrites = 0;
+    await new Promise((r) => setTimeout(r, 5));
+    resetLiveCacheForTest();
+    const lv2 = await claudeLive(process.env);
+    assert.ok(lv2?.ok && Date.parse(lv2.checkedAt) > Date.parse(lv.checkedAt));
+    await get("?fresh=1");
+    assert.equal(hubMemoPatches(calls), 4, "새 실시간 값은 다시 시작");
+    assert.equal(Date.parse(parseWeekMemo(labels[HUB_REPO][WEEKLY_MEMO_LABEL])!.checkedAt), Date.parse(cAt));
+  }, { live }, { failMemoWrites: 100 });
+});
+
+test("2.104.6 GET: 첫 쓰기 실패 뒤 엔진이 다른 더 새 값 C 로 바꾸면, 메모 조회가 실패해도 C 를 덮지 않음", async () => {
+  const live = { pct: 60, resetsAt: inMs(2 * DAY) };
+  await withRoute({}, ENV_LIVE, async ({ get, calls, labels, opts }) => {
+    const lv = await claudeLive(process.env);
+    assert.ok(lv?.ok);
+    await get(); // 실패
+    assert.equal(labels[HUB_REPO]?.[WEEKLY_MEMO_LABEL], undefined);
+    const c = weekMemo({ pct: 80, resetsAt: live.resetsAt, checkedAt: memoAt(lv.checkedAt, 2) });
+    (labels[HUB_REPO] ??= {})[WEEKLY_MEMO_LABEL] = c;
+    await get("?fresh=1"); // skip=newer
+    opts.failMemoReads = true;
+    const before = hubMemoWrites(calls).length;
+    await get("?fresh=1");
+    await get("?fresh=1");
+    assert.equal(hubMemoWrites(calls).length, before);
+    assert.equal(labels[HUB_REPO][WEEKLY_MEMO_LABEL], c, "C 그대로");
+  }, { live }, { failMemoWrites: 1 });
 });
