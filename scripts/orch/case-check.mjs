@@ -197,7 +197,7 @@ export const SHAPE_RULES = {
     re: [
       /\b\w*(?:reset|expir|until|deadline|ttl|validUntil|notAfter|[a-z]At\b|Date\.parse|Date\.now|getTime)\w*\b[^;]*\s[<>]=?\s|\s[<>]=?\s[^;]*\b\w*(?:reset|expir|until|deadline|ttl|validUntil|notAfter|[a-z]At\b|Date\.parse|Date\.now|getTime)/,
     ],
-    need: [/(만료|지난|지남|지났|이미\s*지|과거|시간\s*초과|expired|past|timeout)/i],
+    need: [/(만료|지난|지남|지났|이미\s*지|과거|expired|past)/i],
     hint: "'이미 지난 시각'(만료된 값, 예: 초기화 시각이 지났는데 확인 시각은 더 새 것)과 '딱 그 시각'을 [경계]에 적고 테스트",
   },
   abort: {

@@ -358,6 +358,11 @@ test("2.114.0 #668: 시각 비교 코드면 '이미 지난 시각', 중단 코�
     "| [실패] 시간 초과로 요청 중단 | 실패로 처리하고 요청을 끊는다 | `시간 초과면 요청을 중단한다` |"];
   const r2 = check(table(more), more.map((r) => `test("${/`([^`]+)`/.exec(r)[1]}", () => {});`).join("\n"), { shapes });
   assert.equal(r2.ok, true, r2.problems.join("\n"));
+  // 시험장 #648 표처럼 '시간 초과' 줄만 있으면 중단은 채워도 '이미 지난 시각'은 안 채운 것
+  const onlyTimeout = [...base, "| [실패] 시간 초과로 요청 중단 | 실패로 처리하고 요청을 끊는다 | `시간 초과면 요청을 중단한다` |"];
+  const r3 = check(table(onlyTimeout), onlyTimeout.map((r) => `test("${/`([^`]+)`/.exec(r)[1]}", () => {});`).join("\n"), { shapes });
+  assert.ok(r3.problems.some((x) => /시각 비교/.test(x)), r3.problems.join("\n"));
+  assert.ok(!r3.problems.some((x) => /중단\(AbortController/.test(x)), r3.problems.join("\n"));
 });
 test("2.114.0 #648: 검증 명령을 안 돌린 실행 기록은 잡고, TypeScript 테스트를 node 옵션과 함께 돌린 것도 검증으로 센다", () => {
   const bash = (command) => ({ type: "assistant", message: { content: [{ type: "tool_use", name: "Bash", input: { command } }] } });
