@@ -57,20 +57,30 @@ const SAFE = /^[\w./-]+$/;
 export const isHeavyTest = (f) => /(^|\/)tests?\//.test(f) && /\.(py|sql)$/.test(f);
 const LIT = /['"`]([A-Za-z0-9_@.\-/[\]]+\/[A-Za-z0-9_@.\-[\]]+\.[A-Za-z0-9]+)['"`]/g;
 const JOIN = /(?:["'][\w.\-]+["']\s*[/,]\s*)+["'][\w.\-]+\.[A-Za-z0-9]+["']/g;
+// 슬래시 없는 파일 이름 글자("README.md"). 루트 파일이거나 폴더 변수에 이어 붙인 이름(DOCS / "HANDOFF.md")이라
+// 같은 이름의 추적 파일 모두에 잇는다(더 많이 돌리는 쪽으로 틀림). 2026-12-18 Codex P2.
+const BARE = /['"`]([A-Za-z0-9_@.\-[\]]+\.[A-Za-z0-9]+)['"`]/g;
 
 /**
- * 데이터 테스트가 글자로 읽는 저장소 파일 → 그 테스트 파일들. 'docs/a.md' 같은 글자와 파이썬 경로 잇기
- * (ROOT / "lib" / "streak.ts", os.path.join("docs", "a.md"))를 본다. 계산해서 만드는 경로(f-string)는 못 본다.
+ * 데이터 테스트가 글자로 읽는 저장소 파일 → 그 테스트 파일들. 'docs/a.md' 같은 글자, 파이썬 경로 잇기
+ * (ROOT / "lib" / "streak.ts", os.path.join("docs", "a.md")), 슬래시 없는 파일 이름("README.md" → 그 이름의
+ * 모든 추적 파일)을 본다. 계산해서 만드는 이름(f-string)은 못 본다.
  * @param {string[]} files 저장소 추적 파일, @param {(f:string)=>string} readFile
  * @returns {Map<string, string[]>}
  */
 export function heavyRefs(files, readFile) {
-  const set = new Set(files), out = new Map();
+  const set = new Set(files), out = new Map(), byName = new Map();
+  for (const f of files) {
+    const b = path.posix.basename(f);
+    if (!byName.has(b)) byName.set(b, []);
+    byName.get(b).push(f);
+  }
   for (const t of files.filter(isHeavyTest)) {
     let text = "";
     try { text = readFile(t); } catch { continue; }
     const found = [...text.matchAll(LIT)].map((m) => m[1]);
     for (const m of text.matchAll(JOIN)) found.push(m[0].match(/["'][^"']+["']/g).map((q) => q.slice(1, -1)).join("/"));
+    for (const m of text.matchAll(BARE)) if (!m[1].includes("/")) found.push(...(byName.get(m[1]) ?? []));
     for (const r of found) {
       const f = path.posix.normalize(r.replace(/^\.\//, ""));
       if (f === t || !set.has(f)) continue;

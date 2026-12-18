@@ -113,6 +113,25 @@ test("2.101.0 (PR #654 지적): 데이터 테스트가 읽던 문서를 지우�
   assert.deepEqual(cli(d), { full: "false", tests: "" });
 });
 
+test("2.101.0 (PR #654 지적): 루트 파일·폴더 변수에 붙인 이름(슬래시 없는 글자)도 찾음", () => {
+  const src = {
+    "tests/test_readme.py": 'r = (ROOT / "README.md").read_text()\n',
+    "tests/test_open.py": 'with open("CHANGELOG.md") as f: pass\n',
+    "tests/test_handoff.py": 'DOCS = ROOT / "docs"\nh = (DOCS / "HANDOFF.md").read_text()\n',
+  };
+  const files = [...Object.keys(src), "README.md", "CHANGELOG.md", "docs/HANDOFF.md", "docs/other.md"];
+  const refs = heavyRefs(files, (f) => src[f]);
+  assert.deepEqual(refs.get("README.md"), ["tests/test_readme.py"]);
+  assert.deepEqual(refs.get("CHANGELOG.md"), ["tests/test_open.py"]);
+  assert.deepEqual(refs.get("docs/HANDOFF.md"), ["tests/test_handoff.py"]);
+  assert.equal(refs.has("docs/other.md"), false);
+  assert.deepEqual(decide({ changed: ["README.md"], lightPaths: ["README.md", "*.md", "docs/**"], event: "pull_request", refs }).tests, ["tests/test_readme.py"]);
+  // 진짜 git 저장소: 루트 README.md를 지워도 그것을 읽는 테스트를 돌린다
+  const { d, g } = repo({ "README.md": "x", "tests/test_readme.py": src["tests/test_readme.py"] }, ["*.md"]);
+  g("rm", "-q", "README.md"); g("commit", "-qm", "rm");
+  assert.deepEqual(cli(d), { full: "false", tests: "tests/test_readme.py" });
+});
+
 test("2.101.0: 엔진의 '바뀐 파일' 비교(git diff --name-only 범위)는 모두 --no-renames — 옮긴 파일의 원래 경로를 놓치지 않게", () => {
   const dir = path.dirname(CLI);
   const bad = [];
