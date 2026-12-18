@@ -9,6 +9,7 @@ import path from "node:path";
 import { execFileSync } from "node:child_process";
 import { AsyncLocalStorage } from "node:async_hooks";
 import { pathToFileURL } from "node:url";
+import { decide as testsDecide } from "./tests-needed.mjs";
 import * as C from "./core.mjs";
 import { client } from "./github.mjs";
 import { createLock } from "./lock.mjs";
@@ -1471,9 +1472,13 @@ async function stepCiReuse(run, pr, finalChecks, { waitChecks = false } = {}) {
     const finalCommit = await gh().get(`/commits/${pr.head.sha}`, { allow404: true });
     const parent = finalCommit?.parents?.[0]?.sha;
     const stepCommit = await gh().get(`/commits/${p.head.sha}`, { allow404: true });
-    const behindParent = parent ? (await gh().get(`/compare/${parent}...${encodeURIComponent(p.head.sha)}`, { allow404: true }))?.behind_by ?? null : null;
-    const same = C.lastStepSameCode({ finalHead: pr.head.sha, finalCommit, stepPr: p, stepCommit, behindParent });
+    const pc = parent ? await gh().get(`/compare/${parent}...${encodeURIComponent(p.head.sha)}`, { allow404: true }) : null;
+    const same = C.lastStepSameCode({ finalHead: pr.head.sha, finalCommit, stepPr: p, stepCommit, behindParent: pc?.behind_by ?? null });
     if (!same.ok) return same;
+    // 마지막 스텝 PR이 데이터 테스트를 건너뛰었으면(가벼운 검사), main 대상 최종 PR은 앞 스텝 파일까지 보고 전체를 돌 수 있다 → 기다림.
+    const map = await readMainImpactMap();
+    const light = map?.lightTestPaths?.length ? testsDecide({ changed: (pc?.files ?? []).map((f) => f.filename), lightPaths: map.lightTestPaths, dataPaths: map.dataPaths ?? [], event: "pull_request" }) : { full: true };
+    if (!light.full) return { ok: false, why: `마지막 스텝 PR은 가벼운 검사만 돎(${light.why}) — 최종 PR 전체 검사를 기다림` };
     sameCode = true;
   }
   if (!p?.head?.sha) return { ok: false, why: "스텝 PR을 못 읽음" };
@@ -1489,6 +1494,13 @@ async function stepCiReuse(run, pr, finalChecks, { waitChecks = false } = {}) {
     r = judge(finalChecks);
   }
   return r;
+}
+
+/** 2.120.0: main의 docs/impact-map.json(없거나 못 읽으면 null = 나누지 않음, 언제나 전체). */
+async function readMainImpactMap() {
+  const f = await gh().get(`/contents/docs/impact-map.json?ref=main`, { allow404: true }).catch(() => null);
+  if (!f?.content) return null;
+  try { return JSON.parse(Buffer.from(f.content, "base64").toString("utf8")); } catch { return null; }
 }
 
 /** 2.106.0: 최종 PR의 커밋이 모두 통과한 스텝 PR의 합치기 커밋인가(core.finalCoveredBySteps). */

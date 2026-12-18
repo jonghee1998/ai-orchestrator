@@ -176,6 +176,7 @@ function fakeGitHub() {
       // 2.100.5: head 없이 부르면 열린 PR 전부(취소 때 run 갈래 PR을 모두 닫으려고)
       return json(200, page > 1 ? [] : Object.values(db.issues).filter((i) => i.pull_request && i.state === "open" && (head === undefined || i.head?.ref === head)));
     }
+    if (p === "/contents/docs/impact-map.json") return db.impactMap ? json(200, { content: Buffer.from(JSON.stringify(db.impactMap)).toString("base64") }) : json(404, {});   // 2.120.0
     if (p === "/contents/package.json") {
       const pkg = db.pkg[u.searchParams.get("ref")];
       return pkg ? json(200, { content: Buffer.from(JSON.stringify(pkg)).toString("base64") }) : json(404, {});
@@ -4432,6 +4433,16 @@ test("2.120.0 스텝 여럿: 마지막 스텝 PR 코드 = 최종 코드(차례�
     prep("a5"); db.behindBy = 3;
     { const { final } = await run2("a5"); assert.ok(!final.merged_at, "main이 움직였으면 기다림"); }
     db.behindBy = 0;
+    // 마지막 스텝이 화면만 바꿔 가벼운 검사만 돌았으면(최종은 앞 스텝 데이터 파일까지 보고 전체) 기다림, 일반 코드면 바로 반영
+    const savedFiles = db.compareFiles;
+    db.impactMap = { lightTestPaths: ["src/ui/**"], dataPaths: [] };
+    db.compareFiles = ["src/ui/badge.tsx"];
+    prep("a6");
+    { const { final } = await run2("a6"); assert.ok(!final.merged_at, "마지막 스텝이 가벼운 검사만 돎 → 최종 전체 검사를 기다림"); }
+    db.compareFiles = ["src/lib/sum.ts"];
+    prep("a7");
+    { const { final } = await run2("a7"); assert.ok(final.merged_at, "마지막 스텝이 전체 검사를 돌았으면 바로 반영"); }
+    db.impactMap = null; db.compareFiles = savedFiles;
   } finally {
     if (saved === undefined) delete process.env.ORCH_READ_WAIT_MS; else process.env.ORCH_READ_WAIT_MS = saved;
     db.commitInfo = {}; db.compareBehind = {};
