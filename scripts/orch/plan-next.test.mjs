@@ -283,8 +283,8 @@ test("2.95.3 작은 검수 지적만 남으면 계획을 쓰지 않고 쉼(사�
   assert.match(gate({ ...base, mainSha: "old", human: human("로드맵 끝, 할 일 없음", 1) }).reason, /main 이 바뀌지 않음/);
 });
 
-// 2.98.0 재발 방지(12-13 스위치 점검): 다음 계획 쓰기가 자동 모드만 보고 일시정지·작업 시간대·모델 OFF를 무시했다.
-test("2.98.0 gate: 스위치를 넘기면 일시정지·시간대 밖·Claude와 Codex 개발 대체 모두 꺼짐이면 안 씀, Claude만 꺼지면 Codex가 씀", () => {
+// 2.98.0 재발 방지(12-13 스위치 점검): 다음 계획 쓰기가 자동 모드만 보고 일시정지·모델 OFF를 무시했다.
+test("2.98.0 gate: 스위치를 넘기면 일시정지·Claude와 Codex 개발 대체 모두 꺼짐이면 안 씀, Claude만 꺼지면 Codex가 씀", () => {
   const base = { auto: true, issues: [], human: null, mainSha: "a", nowMs: NOW };
   const sw = (o = {}) => C.readSwitches({ ORCH_AUTO: "on", ...o });
   assert.equal(gate({ ...base, switches: sw() }).claude, true);

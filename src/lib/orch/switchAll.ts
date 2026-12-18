@@ -1,4 +1,4 @@
-// "Apply to every project": write one ON/OFF switch (or the work window) to every registered repo.
+// "Apply to every project": write one ON/OFF switch to every registered repo.
 // Pure orchestration over an injected writer so the route logic is testable without GitHub.
 import { switchChange } from "./model";
 

@@ -277,7 +277,7 @@ export function pickModel(plan, stepId, retries = 0) {
 // Read from repository variables (Settings → Secrets and variables → Actions → Variables), passed in as env:
 //   ORCH_SONNET / ORCH_OPUS / ORCH_CODEX  on|off   (unset = on)
 //   ORCH_PAUSED                            on|off   (on = no new work at all; unset = off)
-//   ORCH_WINDOW                            "HH:MM-HH:MM" in Asia/Seoul, e.g. "08:00-23:30" or "22:00-06:00" (unset = always)
+//   (2.104.0: 작업 시간대 변수는 없앰 — 저장소에 남아 있어도 엔진은 읽지 않는다)
 // Switches gate only NEW dispatches (implement / fix / fallback review). Work already running drains.
 
 const OFF_RE = /^(off|false|0|no|disabled?)$/i;
@@ -300,25 +300,10 @@ export function readSwitches(e = {}) {
     paused: flag(e.ORCH_PAUSED, false),
     auto: flag(e.ORCH_AUTO, false),
     codexDev: flag(e.ORCH_CODEX_DEV, true),
-    window: String(e.ORCH_WINDOW ?? "").trim(),
     lock: String(e.ORCH_CLAUDE_LOCK ?? "").trim(),   // 2.103.0: Claude 주간 사용량 잠금 이유(weekly-lock.mjs applyWeeklyLock이 채움). 비면 안 잠김
   };
 }
 
-const WINDOW_RE = /^([01]\d|2[0-3]):([0-5]\d)\s*-\s*([01]\d|2[0-4]):([0-5]\d)$/;
-/** Is nowMs inside "HH:MM-HH:MM" (Asia/Seoul)? Empty → always open. Invalid → closed (fail closed). Wraps past midnight. */
-export function windowOpen(window, nowMs = Date.now()) {
-  if (!window) return true;
-  const m = WINDOW_RE.exec(window);
-  if (!m) return false;
-  const a = Number(m[1]) * 60 + Number(m[2]), b = Number(m[3]) * 60 + Number(m[4]);
-  const kst = new Date(nowMs + 9 * 3600 * 1000);
-  const t = kst.getUTCHours() * 60 + kst.getUTCMinutes();
-  if (a === b) return true;
-  return a < b ? t >= a && t < b : t >= a || t < b;
-}
-
-/** Reason new work may not start right now, or null. */
 /**
  * 2.103.0: 이미 끝난 AI 결과를 올릴지 정하는 관문 — 주간 사용량 잠금만 뺀 gateReason.
  * 잠금은 새 작업 시작을 막는 것이라, 같은 작업의 Claude 실행이 방금 기준을 넘겼어도 그 결과는 올린다(허브 #657 검수 지적).
@@ -328,10 +313,13 @@ export function finishGate(sw, nowMs = Date.now()) {
   return gateReason({ ...sw, lock: "" }, nowMs);
 }
 
-export function gateReason(sw, nowMs = Date.now()) {
+/**
+ * Reason new work may not start right now, or null. 관문은 일시정지와 주간 사용량 잠금 둘뿐.
+ * 2.104.0: 작업 시간대는 없앰. 두 번째 인자(시각)는 이제 안 쓰지만 부르는 곳(gate.mjs·models.mjs·finishGate)이 넘기므로 자리만 남김.
+ */
+export function gateReason(sw, _nowMs = Date.now()) {
   if (sw.paused) return "전체 일시정지(ORCH_PAUSED) 상태";
   if (sw.lock) return sw.lock;   // 2.103.0: 주간 사용량 잠금 — Claude·Codex 모두 새 작업을 시작하지 않음(사용자 결정 12-18 "잠금걸린동안은 전체 멈춤")
-  if (!windowOpen(sw.window, nowMs)) return `작업 시간대(${sw.window}, 한국시간) 밖`;
   return null;
 }
 
