@@ -1904,6 +1904,17 @@ export function finalCoveredBySteps(commits, { stepShas = [] } = {}) {
  *  최종 PR 검사 중 이미 실패한 것.
  * @returns {{ ok: boolean, why: string }}
  */
+/** 2.117.0: 작업 준비 단계 실패(AI가 일하기 전) — 저장소·엔진 내려받기가 GitHub 연결 문제로 죽으면 준비가 끝나야 나오는 branch 출력이 빈다.
+ * 준비가 스스로 알아낸 멈춤(prep_error)·건너뜀(skip)·열쇠 거절은 아님. 이때는 잠깐 기다렸다 다시 맡겨도 아무것도 두 번 하지 않는다. */
+export function infraFailure(e = {}) {
+  return e.WORK_RESULT === "failure" && !e.BRANCH && !e.PREP_ERROR && e.SKIP !== "true" && e.CLAUDE_AUTH !== "failed" && !e.BLOCKED && e.CHANGED !== "true";
+}
+export const INFRA_RETRY_MAX = 2;
+/** 기다림: 1번째 30초, 2번째 90초(잠깐 끊긴 연결이 돌아올 시간). 시험은 ORCH_INFRA_WAIT_MS로 줄인다. */
+export function infraRetryWaitMs(tries, override) {
+  if (override !== undefined && override !== "" && Number.isFinite(Number(override))) return Math.max(0, Number(override));
+  return tries <= 0 ? 30000 : 90000;
+}
 export function stepCiCovers({ stepCount, covered, behindBy, stepChecks, finalChecks, exclude = [] } = {}) {
   if (stepCount !== 1) return { ok: false, why: `스텝 ${stepCount ?? "?"}개(1개일 때만)` };
   if (!covered) return { ok: false, why: "최종 PR에 스텝 합치기 말고 다른 커밋이 있음" };
