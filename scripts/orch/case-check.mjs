@@ -240,6 +240,24 @@ export const SHAPE_RULES = {
     group: "경계",
     hint: "'아주 큰 값·아주 작은 값'(예: 1e308 두 개의 평균, Number.MAX_VALUE, 소수 정밀도)을 [경계]에 적고 테스트 — 두 값을 더한 뒤 나누면 넘칠 수 있으니 a / 2 + b / 2처럼 계산 순서를 바꿀 것(시험장 #706: 중앙값 평균이 Infinity)",
   },
+  // 2.125.0 재발 방지: 시험장 #715(허브 #668 재현 5차, 엔진 2.124) 스텝 1 1차 FAIL 두 가지.
+  // (1) '실제 쓰기 기록'(lastIssued·lastOk 같은 변수)을 두는 코드에서 실제 쓰기를 시작하기 전 실패(다시 읽기 500·토큰 없음·시간 초과)도
+  //     쓰기 기록을 바꿈 — 시험장 #702(재현 4차)의 '실제로 안 썼는데 written'과 같은 뿌리라 두 번째다.
+  record: {
+    label: "실제 쓰기 기록(lastIssued·lastOk 같은 변수)",
+    re: [/\blast(?:Issued|Written|Write|Saved|Save|Ok|OK|Sent|Committed|Success|Succeeded)\w*(?:\s*:[^=;]+)?\s*=(?!=)/],
+    need: [/(실제\s*쓰기\s*전|쓰기\s*전|쓰기를?\s*시작하기?\s*전|재조회|다시\s*읽기|토큰\s*없|시간\s*초과)[^|]{0,60}(쓰기\s*기록|기록|lastIssued|lastOk|last[A-Z]\w*)[^|]{0,20}(안\s*바|바꾸지|그대로|유지|남기지|안\s*남)|(쓰기\s*기록|기록|lastIssued|lastOk)[^|]{0,20}(안\s*바|바꾸지|그대로|유지)[^|]{0,60}(쓰기\s*전|재조회|다시\s*읽기|토큰|시간\s*초과|실패)/i],
+    group: "실패",
+    hint: "'실제 쓰기를 시작하기 전에 실패'(다시 읽기 실패·토큰 없음·시간 초과)와 '실제 쓰기가 실패'를 [실패]에 따로 적고, 앞의 것은 쓰기 기록(lastIssued·lastOk 등)을 바꾸지 않음을 테스트할 것 — 실제로 쓰지 않았으면 '썼다'·'쓰기 실패'로 기록하지 않는다(시험장 #702·#715)",
+  },
+  // (2) 건너뛰기(같은 값 생략·재사용) 판단을 부른 때가 아니라 앞 쓰기가 끝난 뒤에 함 — 앞 쓰기가 진행 중에 들어온 '확인 시각만 더 새 값'이 건너뛰어짐.
+  decide: {
+    label: "건너뛰기·재사용 판단(canSkip·reuse)",
+    re: [/\bcan(?:Skip|Reuse|Join|Coalesce)\w*\s*\(|\b(?:skip|reuse)(?:Same|If|When)\w*\s*\(|\bmustWrite\b|\bshouldSkip\w*\b/],
+    need: [/(부른|부를|호출한|호출할|등록한|등록할|요청한)\s*(때|시점|당시)[^|]{0,30}(상태|판단|기준|정)|(진행\s*중|쓰는\s*중)[^|]{0,40}(들어온|등록된|부른)[^|]{0,60}(건너뛰지\s*않|생략하지\s*않|재사용하지\s*않|안\s*건너뛰|새로\s*씀|순서대로)/i],
+    group: "겹침",
+    hint: "건너뛸지(같은 값 생략·재사용)는 부른 때의 상태로 정한다 — '앞 쓰기가 진행 중일 때 들어온 같은 값(확인 시각만 더 새 것)'을 [겹침]에 적고, 앞 쓰기가 나중에 성공했다는 이유로 건너뛰지 않음을 테스트할 것(시험장 #715: B의 확인 시각이 기록 안 됨)",
+  },
   abort: {
     label: "중단(AbortController·signal)",
     re: [/\bAbortController\b|\.abort\s*\(|\bAbortSignal\b/],
@@ -249,7 +267,7 @@ export const SHAPE_RULES = {
 };
 const STRING_LIT = /(["'`])(?:\\.|(?!\1)[^\\])*\1/g;
 export function shapeSites(lines) {
-  const out = { async: [], expiry: [], gap: [], cancel: [], number: [], abort: [] };
+  const out = { async: [], expiry: [], gap: [], cancel: [], number: [], abort: [], record: [], decide: [] };
   for (const l of lines ?? []) {
     if (l && l.added === false) continue;
     // 글자(따옴표·백틱 안)는 지운다 — 지시문 안의 \`chain = chain.then\` 같은 글을 코드로 세지 않게(2.114.0 PM 검사에서 잡힘)
@@ -274,11 +292,11 @@ export function shapeProblems(rows, shapes) {
     if (lack.length) out.push(`${g.label} 코드 ${a.length}곳(${at(a)})이 있는데 [겹침]에 '${lack.join("'·'")}' 때 같은 호출이 오는 경우가 없음 — 그 때마다 한 줄씩 경우와 테스트를 적을 것(허브 #668: 예약만 되고 시작 전인 쓰기에 합류 안 함)`);
     if (!inGroup.some((x) => g.combos.some((re) => re.test(x)))) out.push(`${g.label} 코드 ${a.length}곳(${at(a)})이 있는데 [겹침]에 '모든 순서' 줄이 없음 — 호출 세 개(같은 값 A, 다른 값 B, A 다시)를 앞 호출이 시작 전·진행 중·성공·실패인 모든 순서로 돌리는 테스트 하나를 쓰고(가짜 쓰기는 끝내는 때를 테스트가 정함), 조합마다 '마지막에 부른 값이 남고 같은 값 실제 쓰기는 한 번'을 확인한 뒤 그 줄을 [겹침]에 적을 것(가짜 저장소만 쓰지 말고 실제 쓰기·다시 읽기 함수를 이어서, 호출 사이에 await Promise.resolve()를 0·1·2번 넣어 finally 정리 전 한 박자도 지나가게)(허브 #668 재현 3차: A 성공 → B 진행 → A 다시가 남은 성공 표시로 바로 끝남)`);
   }
-  for (const k of ["expiry", "gap", "cancel", "number", "abort"]) {
+  for (const k of ["expiry", "gap", "cancel", "number", "abort", "record", "decide"]) {
     const s = shapes?.[k] ?? [];
     if (!s.length) continue;
-    // 취소·낡음은 동시 실행 코드(줄 세우기·대기)와 함께일 때만 — 'stale' 같은 이름은 배포 확인 등 다른 뜻으로도 흔하다.
-    if (k === "cancel" && !(shapes?.async?.length || shapes?.gap?.length)) continue;
+    // 취소·낡음·쓰기 기록·건너뛰기 판단은 동시 실행 코드(줄 세우기·대기)와 함께일 때만 — 'stale'·'lastOk' 같은 이름은 다른 뜻으로도 흔하다.
+    if (["cancel", "record", "decide"].includes(k) && !(shapes?.async?.length || shapes?.gap?.length)) continue;
     const r = SHAPE_RULES[k];
     const pool = r.group ? real.filter((row) => groupOf(row.case) === r.group) : real;
     if (!pool.some((row) => r.need.some((re) => re.test(`${row.case} ${row.expect}`)))) out.push(`${r.label} 코드 ${s.length}곳(${at(s)})이 있는데 그 경우가 표에 없음 — ${r.hint}`);
