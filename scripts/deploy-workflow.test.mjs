@@ -3,7 +3,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync, mkdtempSync, writeFileSync, mkdirSync, copyFileSync, chmodSync, existsSync } from "node:fs";
-import { screenChangedResult, changedPaths, parseNameOnlyZ, buildFromHtml, screenFiles, screenCommits, driftMinutes, driftAge, SCREEN_PATH_RE, COMPARE_FILES_CAP, COMMIT_FILE_PAGES_CAP, COMMIT_FILES_API_CAP, DRIFT_BUDGET_MS, REQUEST_TIMEOUT_MS, nextLink, isGithubApiUrl, ghPage, gh, collectCommitFiles, fileEntriesOk, compareShapeOk, waitForLive, buildMatches } from "./deploy-verify.mjs";
+import { screenChangedResult, changedPaths, parseNameOnlyZ, buildFromHtml, screenFiles, screenCommits, driftMinutes, driftAge, commitTime, DRIFT_FUTURE_SKEW_MS, SCREEN_PATH_RE, COMPARE_FILES_CAP, COMMIT_FILE_PAGES_CAP, COMMIT_FILES_API_CAP, DRIFT_BUDGET_MS, REQUEST_TIMEOUT_MS, nextLink, isGithubApiUrl, ghPage, gh, collectCommitFiles, fileEntriesOk, compareShapeOk, waitForLive, buildMatches } from "./deploy-verify.mjs";
 import { execFileSync, spawnSync } from "node:child_process";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { tmpdir } from "node:os";
@@ -865,6 +865,112 @@ test("driftAge: 날짜 모르는 화면 커밋은 최근 화면 커밋과 섞여
   check("N6", run([a(ago(5)), b()]), 5, false, false, false);
   check("N7", run([a(null), b()]), 0, true, true, false);
   check("N8", run([b(), a(null)]), 0, true, true, false);
+});
+
+test("commitTime: 지원하는 시각과 지원하지 않는 값 경우표", () => {
+  const now = Date.parse("2026-12-18T12:00:00Z");
+  assert.equal(DRIFT_FUTURE_SKEW_MS, 300000);
+  const supported = [
+    ["2026-12-18T11:59:00Z", Date.parse("2026-12-18T11:59:00Z")],
+    ["2026-12-18T11:59:00.123Z", Date.parse("2026-12-18T11:59:00.123Z")],
+    ["2026-12-18T11:59:00.123456789Z", Date.parse("2026-12-18T11:59:00.123Z")],
+    ["2026-12-18T20:59:00+09:00", Date.parse("2026-12-18T11:59:00Z")],
+    ["2024-02-29T12:00:00Z", Date.parse("2024-02-29T12:00:00Z")],
+    ["2000-02-29T00:00:00Z", Date.parse("2000-02-29T00:00:00Z")],
+    ["2026-04-30T12:00:00Z", Date.parse("2026-04-30T12:00:00Z")],
+    [new Date(now + 60000).toISOString(), now],
+    [new Date(now + 300000).toISOString(), now],
+  ];
+  for (const [input, want] of supported) {
+    assert.ok(Number.isFinite(want), `기대값 유한: ${input}`);
+    assert.equal(commitTime(input, now), want, `지원: ${input}`);
+  }
+  const unsupported = [
+    2099, ["2099-01-01"], {}, true, null, undefined, "", "   ", "2026", "2026-12-18", "12/18/2026",
+    "2026-12-18 11:59:00Z", "2026-12-18T11:59:00", "2026-13-40T00:00:00Z", "2026-02-29T12:00:00Z",
+    "1900-02-29T12:00:00Z", "2026-04-31T12:00:00Z", "2026-12-18T24:00:00Z", "2026-12-18T11:60:00Z",
+    "2026-12-18T11:59:60Z", "2026-12-18T11:59:00+24:00", "2026-12-18T11:59:00+09:60",
+    new Date(now + 300001).toISOString(), "2099-01-01T00:00:00Z",
+  ];
+  for (const input of unsupported) {
+    assert.ok(Number.isNaN(commitTime(input, now)), `지원 안 함: ${JSON.stringify(input) ?? String(input)}`);
+  }
+  // now가 유한한 숫자가 아니면 정상 문자열도 NaN
+  for (const badNow of [NaN, Infinity, undefined, "2026-12-18T12:00:00Z"]) {
+    assert.ok(Number.isNaN(commitTime("2026-12-18T11:59:00Z", badNow)), `now=${String(badNow)}`);
+  }
+  // 순수 함수: 같은 입력이면 같은 결과
+  assert.equal(commitTime("2026-12-18T11:59:00Z", now), commitTime("2026-12-18T11:59:00Z", now));
+});
+
+test("driftAge: 믿을 수 없는 커밋 시각은 유예하지 않고 경고(양쪽 순서)", () => {
+  const now = Date.parse("2026-12-18T12:00:00Z");
+  const ago = (m) => new Date(now - m * 60000).toISOString();
+  const iso = (ms) => new Date(ms).toISOString();
+  const show = (d) => JSON.stringify(d) ?? String(d);
+  const solo = (date) => driftAge({ changedCount: 1, inspected: [{ date, files: ["src/a.tsx"] }], listed: [{ date }], total: 1, now });
+  for (const date of [2099, ["2099-01-01"], "2099-01-01T00:00:00Z", "2026", "12/18/2026", "2026-02-29T12:00:00Z", iso(now + 6 * 60000), null]) {
+    const r = solo(date);
+    assert.equal(r.mins, null, `solo ${show(date)}.mins`);
+    assert.equal(r.unknown, true, `solo ${show(date)}.unknown`);
+    assert.equal(r.stale, true, `solo ${show(date)}.stale`);
+    assert.deepEqual(solo(date), r, `solo ${show(date)} 두 번 같은 결과`);
+  }
+  // 시계 오차(5분 이내 미래)는 경과 0분
+  for (const ms of [now + 2 * 60000, now + 300000]) {
+    const r = solo(iso(ms));
+    assert.equal(r.mins, 0, `skew ${iso(ms)}.mins`);
+    assert.equal(r.stale, false, `skew ${iso(ms)}.stale`);
+    assert.equal(r.unknown, false, `skew ${iso(ms)}.unknown`);
+  }
+  const over = solo(iso(now + 300001));
+  assert.equal(over.unknown, true, "now+5분+1ms.unknown");
+  assert.equal(over.stale, true, "now+5분+1ms.stale");
+  // 섞임: 정상 ago(1) + 미래(숫자 2099) — 두 순서 모두
+  const good = { date: ago(1), files: ["src/a.tsx"] };
+  const future = { date: 2099, files: ["src/b.tsx"] };
+  for (const [name, inspected] of [["정상→미래", [good, future]], ["미래→정상", [future, good]]]) {
+    const r = driftAge({ changedCount: 2, inspected, listed: inspected.map((c) => ({ date: c.date })), total: 2, now });
+    assert.equal(r.mins, 1, `${name}.mins`);
+    assert.equal(r.stale, true, `${name}.stale`);
+    assert.equal(r.truncated, true, `${name}.truncated`);
+    assert.equal(r.unknown, false, `${name}.unknown`);
+  }
+  // 섞임: 오래된 정상 ago(40) + 미래
+  const old = { date: ago(40), files: ["src/a.tsx"] };
+  for (const inspected of [[old, future], [future, old]]) {
+    assert.equal(driftAge({ changedCount: 2, inspected, total: 2, now }).stale, true, "old+future.stale");
+  }
+  // (a) 확인 못 한 커밋의 날짜가 미래
+  const a = driftAge({ changedCount: 1, inspected: [{ date: "2099-01-01T00:00:00Z", files: ["docs/a.md"], complete: false }, { date: ago(10), files: ["src/a.tsx"], complete: true }], now });
+  assert.equal(a.stale, true, "(a).stale");
+  assert.equal(a.truncated, true, "(a).truncated");
+  assert.equal(a.mins, 10, "(a).mins");
+  // (b) 파일 안 본 listed 커밋의 날짜가 미래, 화면 커밋 없음
+  const b = driftAge({ changedCount: 1, listed: [{ date: "2099-01-01T00:00:00Z" }, { date: ago(2) }], inspected: [{ date: ago(2), files: ["docs/b.md"] }], total: 2, now });
+  assert.equal(b.mins, null, "(b).mins");
+  assert.equal(b.unknown, true, "(b).unknown");
+  assert.equal(b.stale, true, "(b).stale");
+  // (c) 목록 밖만 남고 본 날짜가 모두 미래
+  const c = driftAge({ changedCount: 1, listed: [{ date: 2099 }], inspected: [{ date: 2099, files: ["docs/b.md"] }], total: 3, now });
+  assert.equal(c.mins, null, "(c).mins");
+  assert.equal(c.unknown, true, "(c).unknown");
+  assert.equal(c.stale, true, "(c).stale");
+  // 화면 변경 없음: 날짜는 판정에 안 쓰인다
+  const none = driftAge({ changedCount: 0, inspected: [{ date: 2099, files: ["docs/a.md"] }], listed: [{ date: 2099 }], total: 1, now });
+  assert.equal(none.stale, false, "none.stale");
+  assert.equal(none.unknown, false, "none.unknown");
+  // driftMinutes
+  assert.equal(driftMinutes([{ date: 2099 }], now), null);
+  assert.equal(driftMinutes([{ date: "2099-01-01T00:00:00Z" }, { date: "2026-12-18T11:00:00Z" }], now), 60);
+  assert.equal(driftMinutes([], now), null);
+});
+
+test("deploy-verify: 커밋 날짜는 commitTime으로만 읽는다(Date.parse(c.date) 없음)", () => {
+  const src = readFileSync(new URL("./deploy-verify.mjs", import.meta.url), "utf8");
+  assert.doesNotMatch(src, /Date\.parse\(c\.date\)/);
+  assert.match(src, /export function commitTime\(value, now\)/);
+  assert.match(src, /export const DRIFT_FUTURE_SKEW_MS = 300000;/);
 });
 
 test("driftAge: 잘못된 총개수·모순된 총개수는 '모름'으로 경고", () => {
