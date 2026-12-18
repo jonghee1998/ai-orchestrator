@@ -8,7 +8,8 @@ import Module from "node:module";
 import { WEEKLY_CAP_LABEL, WEEKLY_MEMO_LABEL, HUB_REPO, SANDBOX_REPO, capFor, capValue, parseWeekMemo, pickWeekReading, validCap, weekMemo, weeklyCapSaveText, weeklyLockLines, weeklyLockView, kstShort, type WeekReading } from "./weeklyLock";
 import { resetRepoCacheForTest } from "./repoCache";
 import { resetCodexCacheForTest } from "./codexLive";
-import { resetLiveCacheForTest } from "./liveUsage";
+import { claudeLive, resetLiveCacheForTest } from "./liveUsage";
+import { resetWeekMemoSyncForTest } from "./weekMemoSync";
 
 type Core = {
   validCap: (v: unknown) => number | null;
@@ -91,14 +92,24 @@ const REPO = "o/r";
 type Call = { host: string; method: string; path: string; body?: string };
 /** 실시간 Claude(Anthropic) 가짜 응답: live 가 있으면 usage 가 그 값을 주고, fail 이면 usage 500 · messages 401. */
 type LiveOpt = { live?: { pct: number; resetsAt: string }; fail?: boolean };
+/** 2.104.6 메모 라벨 실패 흉내(참조로 넘겨 테스트 중간에 바꿀 수 있음): 허브 메모 PATCH·POST 처음 N번 500, 메모 GET 500. */
+type MemoOpts = { failMemoWrites?: number; failMemoReads?: boolean };
 
-function fakeGitHub(labels: Record<string, Record<string, string>>, liveOpt: LiveOpt = {}) {
+function fakeGitHub(labels: Record<string, Record<string, string>>, liveOpt: LiveOpt = {}, memoOpts: MemoOpts = {}) {
   const calls: Call[] = [];
   const f = (async (url: string | URL, init?: RequestInit) => {
     const u = new URL(String(url));
     const method = init?.method ?? "GET";
     calls.push({ host: u.hostname, method, path: u.pathname, body: init?.body ? String(init.body) : undefined });
     const json = (status: number, j: unknown) => new Response(JSON.stringify(j), { status, headers: { "content-type": "application/json" } });
+    if (u.hostname === "api.github.com") {
+      const memoPath = `/labels/${encodeURIComponent(WEEKLY_MEMO_LABEL)}`;
+      const isMemoRead = method === "GET" && u.pathname.endsWith(memoPath);
+      const isHubMemoWrite = (method === "PATCH" && u.pathname === `/repos/${HUB_REPO}${memoPath}`)
+        || (method === "POST" && u.pathname === `/repos/${HUB_REPO}/labels` && JSON.parse(String(init?.body ?? "{}")).name === WEEKLY_MEMO_LABEL);
+      if (isMemoRead && memoOpts.failMemoReads) return json(500, { message: "boom" });
+      if (isHubMemoWrite && (memoOpts.failMemoWrites ?? 0) > 0) { memoOpts.failMemoWrites = (memoOpts.failMemoWrites ?? 0) - 1; return json(500, { message: "boom" }); }
+    }
     if (u.hostname === "api.anthropic.com") {
       if (u.pathname === "/api/oauth/usage" && method === "GET" && liveOpt.live && !liveOpt.fail) return json(200, { seven_day: { utilization: liveOpt.live.pct, resets_at: liveOpt.live.resetsAt } });
       if (u.pathname === "/api/oauth/usage") return json(500, {});
@@ -127,14 +138,15 @@ function fakeGitHub(labels: Record<string, Record<string, string>>, liveOpt: Liv
   return { f, calls, labels };
 }
 
-async function withRoute(labels: Record<string, Record<string, string>>, env: Record<string, string | undefined>, run: (h: { post: (b: unknown, h?: Record<string, string>) => Promise<Response>; get: (q?: string) => Promise<{ weeklyLock: ReturnType<typeof weeklyLockView> }>; calls: Call[]; labels: typeof labels }) => Promise<void>, liveOpt: LiveOpt = {}) {
+async function withRoute(labels: Record<string, Record<string, string>>, env: Record<string, string | undefined>, run: (h: { post: (b: unknown, h?: Record<string, string>) => Promise<Response>; get: (q?: string) => Promise<{ weeklyLock: ReturnType<typeof weeklyLockView> }>; calls: Call[]; labels: typeof labels; opts: MemoOpts }) => Promise<void>, liveOpt: LiveOpt = {}, opts: MemoOpts = {}) {
   const keys = ["ORCH_REPOS", "ORCH_REGISTRY", "GITHUB_REPO", "ORCH_GITHUB_TOKEN", "GITHUB_READ_TOKEN", "GITHUB_TOKEN", "CONTROL_ADMIN_TOKEN", "CONTROL_READ_TOKEN", "ORCH_SELF_REPO", "ORCH_CLAUDE_TOKEN"];
   const saved = Object.fromEntries(keys.map((k) => [k, process.env[k]]));
   const savedFetch = globalThis.fetch;
-  const g = fakeGitHub(labels, liveOpt);
+  const g = fakeGitHub(labels, liveOpt, opts);
   resetRepoCacheForTest();
   resetCodexCacheForTest();
   resetLiveCacheForTest();
+  resetWeekMemoSyncForTest();
   try {
     for (const k of keys) delete process.env[k];
     for (const [k, v] of Object.entries(env)) if (v !== undefined) process.env[k] = v;
@@ -147,13 +159,14 @@ async function withRoute(labels: Record<string, Record<string, string>>, env: Re
       assert.equal(r.status, 200);
       return (await r.json()) as { weeklyLock: ReturnType<typeof weeklyLockView> };
     };
-    await run({ post, get, calls: g.calls, labels: g.labels });
+    await run({ post, get, calls: g.calls, labels: g.labels, opts });
   } finally {
     globalThis.fetch = savedFetch;
     for (const k of keys) if (saved[k] === undefined) delete process.env[k]; else process.env[k] = saved[k];
     resetRepoCacheForTest();
     resetCodexCacheForTest();
     resetLiveCacheForTest();
+    resetWeekMemoSyncForTest();
   }
 }
 const ENV = { ORCH_REPOS: REPO, ORCH_REGISTRY: "off", ORCH_GITHUB_TOKEN: "ghp_test_write_token", CONTROL_ADMIN_TOKEN: ADMIN };
@@ -353,4 +366,61 @@ test("2.104.4 weeklyLockLines: '한도가 찼을 경우:' 안내는 잠김 여�
   const shut = weeklyLockLines({ locked: true, reading: r, capUntil: null }).hint;
   assert.equal(open, "한도가 찼을 경우: % 올리거나 12/25 0시 초기화 예정");
   assert.equal(shut, open);
+});
+
+// 2.104.6 재발 방지: GET 이 본 실시간 사용량을 허브 메모에 확실히 남긴다(실패하면 다음 GET 에서 다시, 동시 GET 은 한 번, 더 새 허브 메모는 보존).
+const hubMemoPath = `/repos/${HUB_REPO}/labels`;
+const hubMemoWrites = (calls: Call[]) => calls.filter((c) => c.host === "api.github.com" && (c.method === "PATCH" || c.method === "POST") && c.path.startsWith(hubMemoPath)
+  && (c.method === "PATCH" ? c.path === `${hubMemoPath}/${encodeURIComponent(WEEKLY_MEMO_LABEL)}` : JSON.parse(c.body ?? "{}").name === WEEKLY_MEMO_LABEL));
+
+test("2.104.6 GET: 첫 허브 메모 쓰기가 500 이면 다음 GET 에서 다시 써서 메모 = 실시간 값, 그 뒤 GET 은 다시 쓰지 않음", async () => {
+  const live = { pct: 63, resetsAt: inMs(2 * DAY) };
+  await withRoute({}, ENV_LIVE, async ({ get, calls, labels }) => {
+    const lv = await claudeLive(process.env); // 60초 캐시를 채워 이어지는 GET 이 같은 checkedAt 을 쓰게
+    assert.ok(lv?.ok);
+    const reading = { pct: 63, resetsAt: live.resetsAt, checkedAt: lv.checkedAt };
+    const first = await get();
+    assert.equal(first.weeklyLock.locked, true, "화면 값은 쓰기 실패와 상관없이 실시간 값");
+    assert.equal(labels[HUB_REPO]?.[WEEKLY_MEMO_LABEL], undefined, "첫 쓰기 실패 → 메모 없음");
+    await get();
+    assert.equal(labels[HUB_REPO]?.[WEEKLY_MEMO_LABEL], weekMemo(reading), "다음 GET 에서 다시 써서 메모 = 실시간 값");
+    const before = hubMemoWrites(calls).length;
+    await get();
+    assert.equal(hubMemoWrites(calls).length, before, "성공 뒤 같은 값은 다시 쓰지 않음");
+  }, { live }, { failMemoWrites: 1 });
+});
+
+test("2.104.6 GET 동시 두 번(같은 실시간 값) → 허브 메모 PATCH 1회·POST /labels 1회", async () => {
+  const live = { pct: 63, resetsAt: inMs(2 * DAY) };
+  await withRoute({}, ENV_LIVE, async ({ get, calls, labels }) => {
+    const lv = await claudeLive(process.env);
+    assert.ok(lv?.ok);
+    await Promise.all([get(), get()]);
+    const w = calls.filter((c) => c.host === "api.github.com" && c.method !== "GET");
+    assert.equal(w.filter((c) => c.method === "PATCH" && c.path === `${hubMemoPath}/${encodeURIComponent(WEEKLY_MEMO_LABEL)}`).length, 1);
+    assert.equal(w.filter((c) => c.method === "POST" && c.path === hubMemoPath).length, 1);
+    assert.equal(labels[HUB_REPO][WEEKLY_MEMO_LABEL], weekMemo({ pct: 63, resetsAt: live.resetsAt, checkedAt: lv.checkedAt }));
+  }, { live });
+});
+
+test("2.104.6 GET: 이 프로세스가 A 를 쓴 뒤 엔진이 더 새 값 C 로 바꾼 허브 메모는 덮어쓰지 않음", async () => {
+  const live = { pct: 60, resetsAt: inMs(2 * DAY) };
+  await withRoute({}, ENV_LIVE, async ({ get, calls, labels }) => {
+    const lv = await claudeLive(process.env);
+    assert.ok(lv?.ok);
+    await get();
+    assert.equal(labels[HUB_REPO][WEEKLY_MEMO_LABEL], weekMemo({ pct: 60, resetsAt: live.resetsAt, checkedAt: lv.checkedAt }), "A 기록");
+    const c = weekMemo({ pct: 80, resetsAt: live.resetsAt, checkedAt: inMs(2 * 60_000) }); // 엔진이 나중에 쓴 다른 값
+    labels[HUB_REPO][WEEKLY_MEMO_LABEL] = c;
+    const before = hubMemoWrites(calls).length;
+    await get("?fresh=1"); // 같은 실시간 캐시 값, 메모는 새로 읽음
+    assert.equal(hubMemoWrites(calls).length, before);
+    assert.equal(labels[HUB_REPO][WEEKLY_MEMO_LABEL], c, "C 그대로");
+    // 새 실시간 checkedAt(여전히 C 보다 이전, 값 다름)으로도 C 를 덮지 않음
+    resetLiveCacheForTest();
+    await claudeLive(process.env);
+    await get("?fresh=1");
+    assert.equal(hubMemoWrites(calls).length, before);
+    assert.equal(labels[HUB_REPO][WEEKLY_MEMO_LABEL], c, "C 그대로");
+  }, { live });
 });
