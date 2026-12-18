@@ -538,6 +538,19 @@ globalThis.fetch = async (input, init = {}) => {
   if (method === "GET" && url.startsWith(API + "/issues?labels=")) return json(200, process.env.MOCK_OPEN_ISSUE ? [{ number: 7 }] : []);
   if (method === "POST" && url === API + "/issues") return json(201, {});
   if (method === "POST" && url === API + "/issues/7/comments") return json(201, {});
+  if (method === "PATCH" && url === API + "/issues/7") return json(200, {});
+  if (process.env.MOCK_COMPARE) {
+    const ago40 = new Date(realNow() - 40 * 60000).toISOString();
+    const commit = { sha: "c1", commit: { committer: { date: ago40 } } };
+    const m = process.env.MOCK_COMPARE;
+    if (method === "GET" && url === API + "/compare/" + process.env.EXPECT + "...main") {
+      if (m === "nofiles") return json(200, { total_commits: 1, commits: [commit] });
+      if (m === "nocommits") return json(200, { total_commits: 1, files: [{ filename: "docs/a.md" }] });
+      if (m === "capped-commit-nofiles") return json(200, { total_commits: 1, files: Array.from({ length: 300 }, (_, i) => ({ filename: "docs/d" + i + ".md" })), commits: [commit] });
+      if (m === "clean") return json(200, { total_commits: 1, files: [{ filename: "docs/a.md" }], commits: [commit] });
+    }
+    if (method === "GET" && url === API + "/commits/c1" && m === "capped-commit-nofiles") return json(200, {});
+  }
   if (method === "GET" && url.startsWith("https://prod.example.invalid/")) {
     if (process.env.MOCK_PROD === "hang") return hangUntilAbort(init.signal);
     if (process.env.MOCK_PROD === "bodyhang") return { ok: true, status: 200, headers: new Headers(), text: () => hangUntilAbort(init.signal) };
@@ -548,7 +561,7 @@ globalThis.fetch = async (input, init = {}) => {
 };
 `;
 
-function runVerify(mode, { prodUrl, homepage, openIssue = false, stepSummary = false, mockProd, waitMin = "1" } = {}) {
+function runVerify(mode, { prodUrl, homepage, openIssue = false, stepSummary = false, mockProd, mockCompare, waitMin = "1" } = {}) {
   const dir = mkdtempSync(join(tmpdir(), "deploy-verify-mock-"));
   const mock = join(dir, "mock-fetch.mjs");
   writeFileSync(mock, MOCK_FETCH_SRC);
@@ -560,6 +573,7 @@ function runVerify(mode, { prodUrl, homepage, openIssue = false, stepSummary = f
     PATH: process.env.PATH, HOME: process.env.HOME ?? dir,
     GITHUB_REPOSITORY: "o/r", GITHUB_TOKEN: "x", EXPECT: FAKE_EXPECT, WAIT_MIN: waitMin, MOCK_LOG: log,
     ...(mockProd ? { MOCK_PROD: mockProd } : {}),
+    ...(mockCompare ? { MOCK_COMPARE: mockCompare } : {}),
     ...(prodUrl ? { ORCH_PROD_URL: prodUrl } : {}),
     ...(homepage ? { MOCK_HOMEPAGE: homepage } : {}),
     ...(openIssue ? { MOCK_OPEN_ISSUE: "1" } : {}),
@@ -639,6 +653,55 @@ test("⑤ wait: ORCH_PROD_URL이 있으면 저장소 정보(GET /repos/o/r)를 �
   assert.equal(r.code, 0, r.why);
   assert.equal(r.count("GET", API_REPO), 0, r.why);
   assert.ok(r.calls.some((c) => c.url.startsWith("https://prod.example.invalid/")), r.why);
+});
+
+for (const [name, expectNote] of [["nofiles", true], ["nocommits", true], ["capped-commit-nofiles", false]]) {
+  test(`drift: compare 응답이 ${name}이면 Issue를 닫지 않고 경고만 남긴다`, () => {
+    const r = runVerify("drift", { prodUrl: "https://prod.example.invalid", openIssue: true, mockCompare: name });
+    assert.equal(r.code, 0, r.why);
+    assert.equal(r.count("PATCH", `${API_REPO}/issues/7`), 0, r.why);
+    const comments = r.calls.filter((c) => c.method === "POST" && c.url === `${API_REPO}/issues/7/comments`);
+    assert.equal(comments.length, 1, r.why);
+    assert.ok(!JSON.parse(comments[0].body).body.startsWith("해결:"), r.why);
+    if (expectNote) assert.match(JSON.parse(comments[0].body).body, /목록이 없어/, r.why);
+    assert.match(r.stdout, /::warning::/, r.why);
+  });
+}
+
+test("drift: compare가 정상이고 화면 변경이 없으면 기존처럼 '해결:' 댓글 후 Issue를 닫는다", () => {
+  const r = runVerify("drift", { prodUrl: "https://prod.example.invalid", openIssue: true, mockCompare: "clean" });
+  assert.equal(r.code, 0, r.why);
+  assert.equal(r.count("PATCH", `${API_REPO}/issues/7`), 1, r.why);
+  const comments = r.calls.filter((c) => c.method === "POST" && c.url === `${API_REPO}/issues/7/comments`);
+  assert.equal(comments.length, 1, r.why);
+  assert.ok(JSON.parse(comments[0].body).body.startsWith("해결:"), r.why);
+});
+
+test("collectCommitFiles: 목록이 빠진 응답은 complete:false (빈 배열은 정상)", async () => {
+  assert.deepEqual(await collectCommitFiles(async () => ({})), { files: [], complete: false });
+  for (const bad of [{ files: null, next: null }, { files: {}, next: null }, { files: "x", next: null }, null]) {
+    const r = await collectCommitFiles(async () => bad);
+    assert.equal(r.complete, false, JSON.stringify(bad));
+    assert.deepEqual(r.files, []);
+  }
+  assert.deepEqual(await collectCommitFiles(async () => ({ files: [], next: null })), { files: [], complete: true });
+  let n = 0;
+  const second = await collectCommitFiles(async () => { n++; return n === 1 ? { files: [{ filename: "docs/a.md" }], next: "https://api.github.com/x?page=2" } : { next: null }; });
+  assert.equal(n, 2);
+  assert.deepEqual(second, { files: ["docs/a.md"], complete: false });
+});
+
+test("driftAge: 목록 없는 커밋(complete:false)은 stale·unknown으로 닫지 않는다", () => {
+  const now = Date.parse("2026-01-01T12:00:00Z");
+  const date = new Date(now - 40 * 60000).toISOString();
+  const r = driftAge({ changedCount: 0, inspected: [{ date, files: [], complete: false }], listed: [{ date }], total: 1, filesCapped: true, now });
+  assert.equal(r.stale, true);
+  assert.equal(r.unknown, true);
+});
+
+test("deploy-verify 소스에 목록 누락을 빈 목록으로 만드는 ?? [] 가 없다", () => {
+  const src = readFileSync(new URL("./deploy-verify.mjs", import.meta.url), "utf8");
+  for (const s of ["json?.files ?? []", "cmp.files ?? []", "cmp.commits ?? []"]) assert.ok(!src.includes(s), s);
 });
 
 test("운영 주소 모름을 '확인 건너뜀'으로 성공 처리하지 않는다 (소스)", () => {
