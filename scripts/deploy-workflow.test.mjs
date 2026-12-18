@@ -2,9 +2,10 @@
 // 계기: 태그 prod-deployed가 없을 때도 요약이 '마지막 배포 이후 업데이트 10개'라고 거짓으로 적었다.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { readFileSync, mkdtempSync, writeFileSync, mkdirSync, copyFileSync } from "node:fs";
-import { changedPaths, parseNameOnlyZ, buildFromHtml, screenFiles, screenCommits, driftMinutes, driftAge, SCREEN_PATH_RE, COMPARE_FILES_CAP, COMMIT_FILE_PAGES_CAP, COMMIT_FILES_API_CAP, DRIFT_BUDGET_MS, REQUEST_TIMEOUT_MS, nextLink, isGithubApiUrl, ghPage, collectCommitFiles } from "./deploy-verify.mjs";
-import { execFileSync } from "node:child_process";
+import { readFileSync, mkdtempSync, writeFileSync, mkdirSync, copyFileSync, chmodSync, existsSync } from "node:fs";
+import { screenChangedResult, changedPaths, parseNameOnlyZ, buildFromHtml, screenFiles, screenCommits, driftMinutes, driftAge, SCREEN_PATH_RE, COMPARE_FILES_CAP, COMMIT_FILE_PAGES_CAP, COMMIT_FILES_API_CAP, DRIFT_BUDGET_MS, REQUEST_TIMEOUT_MS, nextLink, isGithubApiUrl, ghPage, collectCommitFiles } from "./deploy-verify.mjs";
+import { execFileSync, spawnSync } from "node:child_process";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -18,7 +19,27 @@ function countScript() {
   return yml.slice(run + "run: |".length, end).split("\n").map((l) => l.replace(/^ {10}/, "")).join("\n");
 }
 
-function runCount({ tag, commitsAfterTag = 0, every = "10", force = "false", files = [], base = [], moves = [], after = [] }) {
+const LEAK = "LEAK-MARKER-/secret/path";
+
+function findRealGit() {
+  for (const d of (process.env.PATH ?? "").split(":")) {
+    if (!d) continue;
+    const p = join(d, "git");
+    if (existsSync(p)) return p;
+  }
+  throw new Error("git을 PATH에서 못 찾음");
+}
+
+/** 가짜 git: FAKE_GIT_FAIL이 첫 인자(diff·rev-parse)와 같으면 LEAK을 stderr에 쓰고 128, 아니면 진짜 git에 그대로 넘긴다. */
+function makeFakeGitBin() {
+  const bin = mkdtempSync(join(tmpdir(), "fakegit-"));
+  const file = join(bin, "git");
+  writeFileSync(file, `#!/bin/sh\nif [ "$1" = "$FAKE_GIT_FAIL" ]; then echo "${LEAK}" >&2; exit 128; fi\nexec "${findRealGit()}" "$@"\n`);
+  chmodSync(file, 0o755);
+  return bin;
+}
+
+function runCount({ tag, commitsAfterTag = 0, every = "10", force = "false", files = [], base = [], moves = [], after = [], failDiff = false }) {
   const dir = mkdtempSync(join(tmpdir(), "deploy-"));
   const git = (...a) => execFileSync("git", a, { cwd: dir, stdio: "pipe", maxBuffer: 256 * 1024 * 1024 });
   const ident = ["-c", "user.email=t@t", "-c", "user.name=t"];
@@ -52,7 +73,10 @@ function runCount({ tag, commitsAfterTag = 0, every = "10", force = "false", fil
   writeFileSync(out, ""); writeFileSync(sum, "");
   execFileSync("bash", ["-e", "-c", countScript()], {
     cwd: dir, stdio: "pipe",
-    env: { ...process.env, EVERY: every, FORCE: force, GITHUB_OUTPUT: out, GITHUB_STEP_SUMMARY: sum },
+    env: {
+      ...process.env, EVERY: every, FORCE: force, GITHUB_OUTPUT: out, GITHUB_STEP_SUMMARY: sum,
+      ...(failDiff ? { PATH: `${makeFakeGitBin()}:${process.env.PATH}`, FAKE_GIT_FAIL: "diff" } : {}),
+    },
   });
   return { out: readFileSync(out, "utf8"), sum: readFileSync(sum, "utf8") };
 }
@@ -125,6 +149,76 @@ test("경로 출력이 1MiB를 넘어도 화면 변경을 놓치지 않음", () 
   const r = runCount({ tag: true, after: [...docs, "src/z.ts"] });
   assert.match(r.out, /go=true/);
   assert.match(r.sum, /화면 변경: true/);
+});
+
+test("태그가 있는데 마지막 배포와 비교(git diff)가 실패하면 화면 변경 true로 배포", () => {
+  const r = runCount({ tag: true, commitsAfterTag: 3, failDiff: true });
+  assert.match(r.out, /go=true/);
+  assert.match(r.sum, /화면 변경: true/);
+  assert.match(r.sum, /마지막 배포 이후 업데이트 3개/);
+});
+
+test("screenChangedResult 판정", () => {
+  assert.equal(screenChangedResult({ tag: "present", files: [] }), "false");
+  assert.equal(screenChangedResult({ tag: "present", files: ["src/a.ts"] }), "true");
+  assert.equal(screenChangedResult({ tag: "present", files: null }), "true");
+  assert.equal(screenChangedResult({ tag: "missing", files: null }), "true");
+  assert.equal(screenChangedResult({ tag: "unknown", files: null }), "true");
+});
+
+// screen-changed를 자식 프로세스로 직접 실행. failOn: 가짜 git이 실패시킬 첫 인자(없으면 진짜 git).
+function runCli({ tag, files = [], failOn }) {
+  const dir = mkdtempSync(join(tmpdir(), "deploy-cli-"));
+  const git = (...a) => execFileSync("git", a, { cwd: dir, stdio: "pipe" });
+  const ident = ["-c", "user.email=t@t", "-c", "user.name=t"];
+  git("init", "-q");
+  git(...ident, "commit", "-q", "--allow-empty", "-m", "0");
+  if (tag) git("tag", "prod-deployed");
+  for (const f of files) {
+    mkdirSync(join(dir, f, ".."), { recursive: true });
+    writeFileSync(join(dir, f), "x");
+    git("add", f);
+    git(...ident, "commit", "-q", "-m", f);
+  }
+  const script = fileURLToPath(new URL("./deploy-verify.mjs", import.meta.url));
+  const env = { ...process.env };
+  if (failOn) { env.PATH = `${makeFakeGitBin()}:${process.env.PATH}`; env.FAKE_GIT_FAIL = failOn; }
+  const r = spawnSync("node", [script, "screen-changed"], { cwd: dir, env, encoding: "utf8" });
+  return { code: r.status, stdout: r.stdout, stderr: r.stderr };
+}
+
+const WARN = "::warning::화면 변경을 확인하지 못해 배포합니다(마지막 배포와 비교 실패)";
+
+test("CLI: 태그 없음 → true, 경고 없음", () => {
+  const r = runCli({ tag: false });
+  assert.equal(r.code, 0);
+  assert.equal(r.stdout, "true");
+  assert.doesNotMatch(r.stderr, /::warning::/);
+});
+
+for (const [name, failOn] of [["태그 확인 실패", "rev-parse"], ["diff 실패", "diff"]]) {
+  test(`CLI: ${name} → true + 경고 한 줄, 오류 원문 안 샘`, () => {
+    const r = runCli({ tag: true, files: ["docs/a.md"], failOn });
+    assert.equal(r.code, 0);
+    assert.equal(r.stdout, "true");
+    assert.equal(r.stderr.trim(), WARN);
+    assert.equal(r.stderr.trim().split("\n").length, 1);
+    assert.ok(!r.stdout.includes(LEAK) && !r.stderr.includes(LEAK));
+  });
+}
+
+test("CLI: 태그 있음 + 문서만 바뀜 → false, 경고 없음", () => {
+  const r = runCli({ tag: true, files: ["docs/a.md"] });
+  assert.equal(r.code, 0);
+  assert.equal(r.stdout, "false");
+  assert.doesNotMatch(r.stderr, /::warning::/);
+});
+
+test("CLI: 태그 있음 + 화면 파일 바뀜 → true, 경고 없음", () => {
+  const r = runCli({ tag: true, files: ["src/a.ts"] });
+  assert.equal(r.code, 0);
+  assert.equal(r.stdout, "true");
+  assert.doesNotMatch(r.stderr, /::warning::/);
 });
 
 test("changedPaths·parseNameOnlyZ", () => {
@@ -419,6 +513,125 @@ test("driftAge: 확인 못 한 커밋은 증명되는 최소 시간으로 재고
   check("L", driftAge({ changedCount: 1, inspected: [{ date: ago(90), files: ["docs/a.md"], complete: false }, { date: undefined, files: ["docs/b.md"], complete: false }], now }), null, true, true, true);
   // M: 확인 못 한 커밋 {50, 8} + 목록 밖 → 최소 8분째, 경고
   check("M", driftAge({ changedCount: 1, listed: [{ date: ago(50) }, { date: ago(8) }], inspected: [{ date: ago(8), files: ["docs/a.md"], complete: false }], total: 4, now }), 8, true, true, false);
+});
+
+// 운영 주소를 모르면 '확인 건너뜀'으로 성공 처리했다 → [deploy] Issue에 적고 실패로 끝낸다.
+// 자식 프로세스에 mock fetch 모듈을 --import로 넣는다. 정해진 주소 밖은 예외(실제 네트워크 차단).
+const FAKE_EXPECT = "0123456789abcdef0123456789abcdef01234567";
+const MOCK_FETCH_SRC = `
+import { appendFileSync } from "node:fs";
+const API = "https://api.github.com/repos/o/r";
+const json = (status, body) => new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json" } });
+globalThis.fetch = async (input, init = {}) => {
+  const url = String(input);
+  const method = (init.method ?? "GET").toUpperCase();
+  appendFileSync(process.env.MOCK_LOG, JSON.stringify({ url, method, body: init.body ?? null }) + "\\n");
+  if (method === "GET" && url === API) return json(200, { homepage: process.env.MOCK_HOMEPAGE || null });
+  if (method === "GET" && url.startsWith(API + "/issues?labels=")) return json(200, process.env.MOCK_OPEN_ISSUE ? [{ number: 7 }] : []);
+  if (method === "POST" && url === API + "/issues") return json(201, {});
+  if (method === "POST" && url === API + "/issues/7/comments") return json(201, {});
+  if (method === "GET" && url.startsWith("https://prod.example.invalid/")) {
+    return new Response('<html><head><meta name="orch-build" content="' + process.env.EXPECT + '"></head></html>', { status: 200, headers: { "content-type": "text/html" } });
+  }
+  throw new Error("mock fetch: 허용 안 된 주소 " + method + " " + url);
+};
+`;
+
+function runVerify(mode, { prodUrl, homepage, openIssue = false, stepSummary = false } = {}) {
+  const dir = mkdtempSync(join(tmpdir(), "deploy-verify-mock-"));
+  const mock = join(dir, "mock-fetch.mjs");
+  writeFileSync(mock, MOCK_FETCH_SRC);
+  const log = join(dir, "log.jsonl");
+  writeFileSync(log, "");
+  const summary = join(dir, "summary.md");
+  writeFileSync(summary, "");
+  const env = {
+    PATH: process.env.PATH, HOME: process.env.HOME ?? dir,
+    GITHUB_REPOSITORY: "o/r", GITHUB_TOKEN: "x", EXPECT: FAKE_EXPECT, WAIT_MIN: "1", MOCK_LOG: log,
+    ...(prodUrl ? { ORCH_PROD_URL: prodUrl } : {}),
+    ...(homepage ? { MOCK_HOMEPAGE: homepage } : {}),
+    ...(openIssue ? { MOCK_OPEN_ISSUE: "1" } : {}),
+    ...(stepSummary ? { GITHUB_STEP_SUMMARY: summary } : {}),
+  };
+  const root = fileURLToPath(new URL("..", import.meta.url));
+  const script = fileURLToPath(new URL("./deploy-verify.mjs", import.meta.url));
+  const r = spawnSync("node", ["--import", pathToFileURL(mock).href, script, mode], { cwd: root, env, encoding: "utf8", timeout: 60000 });
+  const calls = readFileSync(log, "utf8").split("\n").filter(Boolean).map((l) => JSON.parse(l));
+  const count = (method, url) => calls.filter((c) => c.method === method && c.url === url).length;
+  const why = `\n--- stdout ---\n${r.stdout}\n--- stderr ---\n${r.stderr}\n--- calls ---\n${JSON.stringify(calls, null, 1)}`;
+  return { code: r.status, stdout: r.stdout, stderr: r.stderr, calls, count, why, summary: readFileSync(summary, "utf8") };
+}
+
+const API_REPO = "https://api.github.com/repos/o/r";
+
+test("mock fetch는 정해진 주소 밖 호출에 예외를 던진다 (실제 네트워크 차단)", () => {
+  const dir = mkdtempSync(join(tmpdir(), "deploy-verify-mock-"));
+  const mock = join(dir, "mock-fetch.mjs");
+  writeFileSync(mock, MOCK_FETCH_SRC);
+  const log = join(dir, "log.jsonl");
+  writeFileSync(log, "");
+  const probe = `for (const u of ["https://example.com/", "https://api.github.com/repos/other/repo", "https://prod.example.invalid.evil/"]) { try { await fetch(u); console.log("NOT-BLOCKED " + u); } catch (e) { console.log("blocked " + u); } }`;
+  const r = spawnSync("node", ["--import", pathToFileURL(mock).href, "--input-type=module", "-e", probe], { env: { PATH: process.env.PATH, MOCK_LOG: log, EXPECT: FAKE_EXPECT }, encoding: "utf8", timeout: 60000 });
+  assert.equal(r.status, 0, r.stderr);
+  assert.equal(r.stdout.match(/^blocked /gm)?.length, 3, r.stdout + r.stderr);
+  assert.doesNotMatch(r.stdout, /NOT-BLOCKED/);
+  // drift: 정해진 밖 주소의 실제 사이트는 응답을 못 받아 빌드 표시를 못 읽음 → [deploy] Issue
+  const d = runVerify("drift", { prodUrl: "https://elsewhere.example.invalid" });
+  assert.ok(d.calls.some((c) => c.url.startsWith("https://elsewhere.example.invalid/")), d.why);
+  assert.equal(d.count("POST", `${API_REPO}/issues`), 1, d.why);
+  assert.match(JSON.parse(d.calls.find((c) => c.method === "POST").body).body, /orch-build/);
+});
+
+test("① wait: 운영 주소 모름 + 열린 Issue 없음 → 종료 코드 1, 새 [deploy] Issue, 요약 파일에 안내", () => {
+  const r = runVerify("wait", { stepSummary: true });
+  assert.equal(r.code, 1, r.why);
+  assert.equal(r.count("POST", `${API_REPO}/issues`), 1, r.why);
+  const post = r.calls.find((c) => c.method === "POST" && c.url === `${API_REPO}/issues`);
+  const body = JSON.parse(post.body);
+  assert.ok(body.labels.includes("orch:deploy"), r.why);
+  assert.match(body.body, /ORCH_PROD_URL/);
+  assert.match(r.summary, /ORCH_PROD_URL/);
+  assert.match(r.summary, /운영 주소를 모름/);
+  assert.match(r.stdout, /운영 주소를 모름\(ORCH_PROD_URL 변수·저장소 Website 둘 다 비어 있음\)/);
+  assert.doesNotMatch(r.stdout + r.stderr, /확인 건너뜀/);
+});
+
+test("② drift: 운영 주소 모름 → 종료 코드 1, 새 [deploy] Issue", () => {
+  const r = runVerify("drift");
+  assert.equal(r.code, 1, r.why);
+  assert.equal(r.count("POST", `${API_REPO}/issues`), 1, r.why);
+  const body = JSON.parse(r.calls.find((c) => c.method === "POST" && c.url === `${API_REPO}/issues`).body);
+  assert.ok(body.labels.includes("orch:deploy"), r.why);
+  assert.match(body.body, /ORCH_PROD_URL/);
+});
+
+test("③ wait: 운영 주소 모름 + 열린 [deploy] Issue 있음 → 종료 코드 1, 그 Issue에 댓글만", () => {
+  const r = runVerify("wait", { openIssue: true });
+  assert.equal(r.code, 1, r.why);
+  assert.equal(r.count("POST", `${API_REPO}/issues/7/comments`), 1, r.why);
+  assert.equal(r.count("POST", `${API_REPO}/issues`), 0, r.why);
+  const c = r.calls.find((x) => x.method === "POST" && x.url === `${API_REPO}/issues/7/comments`);
+  assert.match(JSON.parse(c.body).body, /ORCH_PROD_URL/);
+});
+
+test("④ wait: ORCH_PROD_URL 없고 저장소 Website만 있으면 그 주소로 확인하고 성공", () => {
+  const r = runVerify("wait", { homepage: "https://prod.example.invalid" });
+  assert.equal(r.code, 0, r.why);
+  assert.equal(r.count("GET", API_REPO), 1, r.why);
+  assert.ok(r.calls.filter((c) => c.url.startsWith("https://prod.example.invalid/")).length >= 1, r.why);
+  assert.equal(r.calls.filter((c) => c.method === "POST" && c.url.startsWith(`${API_REPO}/issues`)).length, 0, r.why);
+});
+
+test("⑤ wait: ORCH_PROD_URL이 있으면 저장소 정보(GET /repos/o/r)를 부르지 않는다", () => {
+  const r = runVerify("wait", { prodUrl: "https://prod.example.invalid" });
+  assert.equal(r.code, 0, r.why);
+  assert.equal(r.count("GET", API_REPO), 0, r.why);
+  assert.ok(r.calls.some((c) => c.url.startsWith("https://prod.example.invalid/")), r.why);
+});
+
+test("운영 주소 모름을 '확인 건너뜀'으로 성공 처리하지 않는다 (소스)", () => {
+  const src = readFileSync(new URL("./deploy-verify.mjs", import.meta.url), "utf8");
+  assert.ok(!src.includes("확인 건너뜀"));
 });
 
 test("drift는 커밋별 파일을 다음 페이지까지 시간 예산 안에서 보고 complete를 넘긴다", () => {

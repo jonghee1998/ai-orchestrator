@@ -23,8 +23,17 @@ export const DRIFT_BUDGET_MS = 480000;
 /** GitHub 페이지 요청 하나의 제한 시간. */
 export const REQUEST_TIMEOUT_MS = 20000;
 const API_ORIGIN = "https://api.github.com";
+/** 운영 주소를 못 찾았을 때 wait·drift가 찍고 [deploy] Issue에 적는 안내. */
+export const NO_PROD_URL_MSG = "운영 주소를 모름(ORCH_PROD_URL 변수·저장소 Website 둘 다 비어 있음) — 실제 주소 확인을 못 했어요. Actions Variables의 ORCH_PROD_URL 또는 저장소 About → Website에 운영 주소를 넣어 주세요";
 
 export const screenFiles = (files) => files.filter((f) => SCREEN_PATH_RE.test(f));
+
+/** screen-changed 판정. tag: 'present'|'missing'|'unknown', files: 바뀐 파일 목록(null이면 diff 실패).
+ *  태그가 없거나 비교를 못 했으면 화면 변경 있음('true')으로 본다 — '변경 없음'으로 뭉개지 않는다. */
+export function screenChangedResult({ tag, files }) {
+  if (tag !== "present" || !Array.isArray(files)) return "true";
+  return screenFiles(files).length ? "true" : "false";
+}
 
 /** 실제 주소 HTML에서 빌드 커밋을 읽는다. 없으면 null (이 표시가 생기기 전 빌드). */
 export function buildFromHtml(html) {
@@ -219,13 +228,27 @@ async function main() {
   const mode = process.argv[2];
   const repo = process.env.GITHUB_REPOSITORY;
   if (mode === "screen-changed") {
-    let files = [];
-    try { files = parseNameOnlyZ(gitOpts({ maxBuffer: 256 * 1024 * 1024 }, "diff", "--name-only", "-z", "--no-renames", "prod-deployed", "HEAD")); } catch { files = []; }
-    process.stdout.write(screenFiles(files).length ? "true" : "false");
+    // 태그 없음(첫 배포)·확인 실패·비교 실패를 '변경 없음'으로 뭉개지 않는다. 오류 원문은 출력하지 않는다.
+    let tag = "present";
+    try { gitOpts({ stdio: "pipe" }, "rev-parse", "-q", "--verify", "refs/tags/prod-deployed"); } catch (e) { tag = e?.status === 1 ? "missing" : "unknown"; }
+    let files = null;
+    if (tag === "present") {
+      try { files = parseNameOnlyZ(gitOpts({ stdio: "pipe", maxBuffer: 256 * 1024 * 1024 }, "diff", "--name-only", "-z", "--no-renames", "prod-deployed", "HEAD")); } catch { files = null; }
+    }
+    if (tag === "unknown" || (tag === "present" && files === null)) process.stderr.write("::warning::화면 변경을 확인하지 못해 배포합니다(마지막 배포와 비교 실패)\n");
+    process.stdout.write(screenChangedResult({ tag, files }));
     return;
   }
   const url = await prodUrl(repo);
-  if (!url) { console.log("::warning::운영 주소를 모름(ORCH_PROD_URL·저장소 Website 없음) — 확인 건너뜀"); return; }
+  if (!url && (mode === "wait" || mode === "drift")) {
+    // 주소를 모르면 실제 화면을 확인 못 한 것이다 — 성공으로 끝내지 않고 [deploy] Issue에 적는다.
+    // 다른 모드는 report 없이 아래 마지막 throw(알 수 없는 모드)로 간다.
+    const line = NO_PROD_URL_MSG;
+    console.log(line);
+    if (process.env.GITHUB_STEP_SUMMARY) execFileSync("bash", ["-c", `echo "$0" >> "$GITHUB_STEP_SUMMARY"`, line]);
+    await report(repo, false, line);
+    process.exit(1);
+  }
   if (mode === "wait") {
     const expect = process.env.EXPECT;
     const deadline = Date.now() + Number(process.env.WAIT_MIN ?? 12) * 60000;
