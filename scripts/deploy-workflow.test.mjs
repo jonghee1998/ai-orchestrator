@@ -3,7 +3,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync, mkdtempSync, writeFileSync, mkdirSync, copyFileSync } from "node:fs";
-import { buildFromHtml, screenFiles, driftMinutes, SCREEN_PATH_RE } from "./deploy-verify.mjs";
+import { buildFromHtml, screenFiles, screenCommits, driftMinutes, SCREEN_PATH_RE } from "./deploy-verify.mjs";
 import { execFileSync } from "node:child_process";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -99,4 +99,14 @@ test("배포 뒤 실제 주소 확인과 매일 어긋남 확인이 연결돼 �
   assert.match(health, /deploy-verify\.mjs drift/);
   const layout = readFileSync(new URL("../src/app/layout.tsx", import.meta.url), "utf8");
   assert.match(layout, /"orch-build": process\.env\.VERCEL_GIT_COMMIT_SHA/);
+});
+
+test("유예 시간은 화면을 바꾼 커밋 시각으로만 잰다 (Codex 지적)", () => {
+  const now = Date.parse("2026-12-18T09:00:00Z");
+  const pending = [
+    { date: "2026-12-18T07:00:00Z", files: ["docs/PM_HANDOFF.md"] },
+    { date: "2026-12-18T08:59:00Z", files: ["src/app/page.tsx"] },
+  ];
+  assert.equal(driftMinutes(screenCommits(pending), now), 1);
+  assert.equal(driftMinutes(screenCommits([{ date: "2026-12-18T07:00:00Z", files: ["scripts/x.mjs"] }]), now), null);
 });

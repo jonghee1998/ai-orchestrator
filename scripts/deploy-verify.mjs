@@ -19,6 +19,9 @@ export function buildFromHtml(html) {
   return m ? m[1] : null;
 }
 
+/** 화면 파일을 바꾼 커밋만 고른다(엔진·문서만 바꾼 커밋의 오래된 시각으로 유예 30분을 재지 않게). */
+export const screenCommits = (commits) => commits.filter((c) => screenFiles(c.files ?? []).length > 0);
+
 /** 화면 변경이 남은 커밋 중 가장 오래된 것이 몇 분 지났는지. 남은 게 없으면 null. */
 export function driftMinutes(commits, now = Date.now()) {
   const times = commits.map((c) => Date.parse(c.date)).filter(Number.isFinite);
@@ -100,7 +103,15 @@ async function main() {
     if (!seen) { await report(repo, false, `실제 주소 ${url} 에서 빌드 표시(orch-build)를 못 읽음 — 옛 빌드이거나 사이트가 안 열림`); return; }
     const cmp = await gh(`/repos/${repo}/compare/${seen}...main`);
     const changed = screenFiles((cmp.files ?? []).map((f) => f.filename));
-    const mins = changed.length ? driftMinutes((cmp.commits ?? []).map((c) => ({ date: c.commit?.committer?.date }))) : null;
+    let mins = null;
+    if (changed.length) {
+      const pending = [];
+      for (const c of (cmp.commits ?? []).slice(-100)) {
+        const full = await gh(`/repos/${repo}/commits/${c.sha}`);
+        pending.push({ date: c.commit?.committer?.date, files: (full.files ?? []).map((f) => f.filename) });
+      }
+      mins = driftMinutes(screenCommits(pending));
+    }
     if (changed.length && mins !== null && mins > DRIFT_GRACE_MIN) {
       await report(repo, false, `실제 주소 ${url} 빌드 ${seen.slice(0, 7)} 뒤로 main에 화면 변경 ${changed.length}개 파일이 ${mins}분째 배포 안 됨 (예: ${changed.slice(0, 3).join(", ")}) — deploy 실행 기록 확인`);
       console.log(`::warning::화면 변경 ${changed.length}개가 ${mins}분째 배포 안 됨`);
