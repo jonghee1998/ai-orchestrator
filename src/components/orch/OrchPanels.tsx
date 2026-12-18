@@ -11,10 +11,10 @@ import Link from "next/link";
 import { AlertIcon, ArrowRightIcon, CheckIcon, ChevronIcon, EditIcon, KeyIcon, PauseIcon, RefreshIcon, StateIcon, StopIcon, type StateKind } from "@/components/icons";
 import { FLAG_KEYS, nowStepsLabel, approveMessage, deployLabel, latestUsage, mergedSwitches, type SwitchKey, phaseStatus, planReviewBadge, roadmapCount, type OrchRun, type PendingPlan, type PlanBadgeTone, type RepoView, type RoadmapItem, type RoadmapStatus, type RunStep, type UsageWindow, type ClaudeLiveView, withClaudeLive, expireClaude, type CodexLiveView, withCodexLive } from "@/lib/orch/model";
 import { activeAgents, type AgentId } from "@/lib/orch/agents";
-import { WRITE_UNCONFIGURED_TEXT, alignResultMessage, alignSwitches, differsText, switchResultMessage, SWITCH_HINT, SWITCH_LABEL, type SwitchAllResponse, type SwitchMessage } from "@/lib/orch/switchUi";
+import { WRITE_UNCONFIGURED_TEXT, alignResultMessage, alignSwitches, differsText, switchHintLines, switchResultMessage, SWITCH_LABEL, type SwitchAllResponse, type SwitchMessage } from "@/lib/orch/switchUi";
 import { readCollapsed, toggleCollapsed, writeCollapsed } from "@/lib/orch/collapse";
 import { mergeOrchRepos } from "@/lib/orch/mergeRepos";
-import { WEEKLY_CAP_STEPS, weeklyLockLines, type WeeklyLockView } from "@/lib/orch/weeklyLock";
+import { WEEKLY_CAP_STEPS, weeklyCapSaveText, weeklyLockLines, type WeeklyLockView } from "@/lib/orch/weeklyLock";
 import { LIFECYCLE, boardNeedsUser, boardRemaining, columnRemaining, itemProgress, phaseBoard, stageBoard, type BoardColumn, type BoardItem, type DonePhase, type PhaseColumn, type PhaseGroup } from "@/lib/orch/lifecycle";
 
 // readAt: 서버가 그 저장소를 읽기 시작한 시각(ms). 저장소별로 이미 보여 준 값보다 오래된 응답은 mergeOrchRepos 가 버린다.
@@ -737,7 +737,7 @@ export function OrchSwitchesPanel() {
                 const active = !!value && (k === "paused" ? !on : on);
                 return (
                   <div key={k} className={`flex items-center justify-between gap-3 ${ROW} py-2`}>
-                    <div className="min-w-0"><p className="text-sm font-medium">{SWITCH_LABEL[k]}</p><p className="mt-[3px] text-xs text-text-muted" data-testid={`orch-switch-hint-${k}`}>{SWITCH_HINT[k]}</p></div>
+                    <div className="min-w-0"><p className="text-sm font-medium">{SWITCH_LABEL[k]}</p><div className="mt-[3px] space-y-px text-xs text-text-muted" data-testid={`orch-switch-hint-${k}`}>{switchHintLines(k).map((line) => <p key={line}>{line}</p>)}</div></div>
                     <button type="button" role="switch" aria-checked={active} aria-label={SWITCH_LABEL[k]} disabled={locked}
                       onClick={() => change(k, !on)}
                       className={`min-h-11 min-w-20 shrink-0 rounded-full px-3 text-[13px] font-semibold disabled:opacity-50 ${active ? "bg-accent text-white" : "bg-bg text-text-muted ring-1 ring-inset ring-border"}`}>
@@ -784,7 +784,7 @@ function WeeklyLockControl({ lock, canEdit, onSaved }: { lock: WeeklyLockView; c
     try {
       const r = await fetch("/api/orch", { method: "POST", credentials: "same-origin", headers: { "content-type": "application/json", ...csrfHeaders() }, body: JSON.stringify({ action: "claude-cap", value: v }) });
       const j = (await r.json().catch(() => null)) as { ok?: boolean; cap?: number; error?: string } | null;
-      setMsg(r.ok && j?.ok ? `${j.cap}%로 저장했어요` : j?.error === "write_unconfigured" ? WRITE_UNCONFIGURED_TEXT : `저장 실패${j?.error ? ` · ${j.error}` : ""}`);
+      setMsg(weeklyCapSaveText(r.ok, j, WRITE_UNCONFIGURED_TEXT));
       await onSaved();
     } catch { setMsg("저장 실패 · 네트워크 오류"); }
     finally { setBusy(false); }
@@ -793,15 +793,15 @@ function WeeklyLockControl({ lock, canEdit, onSaved }: { lock: WeeklyLockView; c
   return (
     <div className={`${ROW} py-2`} data-testid="weekly-lock">
       <div className="flex items-center justify-between gap-3">
-        <label htmlFor={id} className="text-sm font-medium">주간 잠금</label>
+        <label htmlFor={id} className="shrink-0 whitespace-nowrap text-sm font-medium" data-testid="weekly-lock-label">주간 잠금</label>
         {canEdit ? (
-          <select id={id} className={`${FIELD} min-h-11 shrink-0`} value={lock.cap} disabled={busy} onChange={(e) => save(Number(e.target.value))} data-testid="weekly-lock-cap">
+          <select id={id} className={`${FIELD.replace("w-full ", "")} min-h-11 min-w-24 shrink-0`} value={lock.cap} disabled={busy} onChange={(e) => save(Number(e.target.value))} data-testid="weekly-lock-cap">
             {WEEKLY_CAP_STEPS.map((v) => <option key={v} value={v}>{v}%</option>)}
           </select>
         ) : <span className="text-sm font-semibold tabular-nums" data-testid="weekly-lock-cap-text">{lock.cap}%</span>}
       </div>
       <p className={`mt-[3px] text-[13px] ${lock.locked ? "font-medium text-danger" : ""}`} data-testid="weekly-lock-state">{state}</p>
-      <p className="mt-[3px] text-xs text-text-muted" data-testid="weekly-lock-hint">{hint}</p>
+      <p className="mt-2 rounded-lg bg-bg px-2.5 py-1.5 text-xs text-text-muted" data-testid="weekly-lock-hint">{hint}</p>
       {msg && <p role="status" className={`${STATUS_BOX} mt-2`}>{msg}</p>}
     </div>
   );

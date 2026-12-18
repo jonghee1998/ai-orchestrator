@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { runInterpolations } from "./workflow-lint.mjs";
+import { runInterpolations, hiddenArtifactUploads } from "./workflow-lint.mjs";
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..");
 
@@ -73,4 +73,52 @@ test("다시 시도 고리는 실제로 세 번째에 성공하면 이어가고,
   assert.equal(run(0), "ok 1");
   assert.equal(run(2), "ok 3");
   assert.equal(run(3), "exit 1");
+});
+
+test("workflow-lint: 숨김 경로(.screens/ 등)를 올리면 include-hidden-files: true가 있어야 한다", () => {
+  const wf = [
+    "jobs:",
+    "  a:",
+    "    steps:",
+    "      - uses: actions/upload-artifact@v4",
+    "        with:",
+    "          name: screens",
+    "          path: .screens/",
+    "      - uses: actions/upload-artifact@v4",
+    "        with:",
+    "          path: .screens/",
+    "          include-hidden-files: true",
+    "      - uses: actions/upload-artifact@v4",
+    "        with:",
+    "          path: ${{ runner.temp }}/orch-tokens.json",
+    "      - uses: actions/upload-artifact@v4",
+    "        with:",
+    "          path: |",
+    "            ${{ runner.temp }}/a.json",
+    "            out/.cache/b.json",
+    "      - uses: actions/upload-artifact@v4",
+    "        with:",
+    "          path: ./out/",
+    "      - name: keep",
+    "        if: always()",
+    "        uses: actions/upload-artifact@v4",
+    "        with:",
+    "          path: .shots/",
+    "      - run: echo .hidden/",
+  ].join("\n");
+  assert.deepEqual(hiddenArtifactUploads(wf), [
+    { line: 4, path: ".screens/" },
+    { line: 15, path: "out/.cache/b.json" },
+    { line: 25, path: ".shots/" },
+  ]);
+});
+
+test("허브 워크플로는 숨김 폴더를 빠뜨리고 올리지 않는다(엔진 2.104.1 재발 방지)", () => {
+  // 계기: 2026-12-18 CI 화면 테스트가 스크린샷 26장을 찍었는데 .screens/가 숨김 폴더라 아티팩트가 비었다.
+  const dir = path.join(ROOT, ".github/workflows");
+  const bad = [];
+  for (const f of fs.readdirSync(dir).filter((x) => /\.ya?ml$/.test(x))) {
+    for (const h of hiddenArtifactUploads(fs.readFileSync(path.join(dir, f), "utf8"))) bad.push(`${f}:${h.line} ${h.path}`);
+  }
+  assert.deepEqual(bad, [], "숨김 경로를 올리는 upload-artifact에는 include-hidden-files: true");
 });

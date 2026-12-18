@@ -24,6 +24,12 @@ export const SWITCH_HINT: Record<SwitchKey, string> = {
   auto: "켜짐: 시작·반영 자동 / 꺼짐: 직접 눌러야 시작·반영",
 };
 
+/** 2.104.4: 화면에는 켜짐 한 줄·꺼짐 한 줄로 나눠 보여 준다(사용자 12-18 "켜짐 한 줄, 꺼짐 한 줄"). 문구 원본은 SWITCH_HINT 하나. */
+export function switchHintLines(k: SwitchKey): [string, string] {
+  const [on, off] = SWITCH_HINT[k].split(" / ");
+  return [on, off];
+}
+
 export const WRITE_UNCONFIGURED_TEXT = "서버에 쓰기 토큰(ORCH_GITHUB_TOKEN)이 없어 읽기만 가능합니다.";
 
 const short = (repo: string) => repo.split("/")[1] ?? repo;

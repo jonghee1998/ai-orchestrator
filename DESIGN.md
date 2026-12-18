@@ -95,6 +95,8 @@ rounded:
 | 글꼴 | `"Pretendard Variable", Pretendard, -apple-system, sans-serif` | src/app/globals.css |
 | 본문 자간 | `letter-spacing: -0.01em` | src/app/globals.css |
 | 숫자 | `font-variant-numeric: tabular-nums` | src/app/globals.css |
+| 줄바꿈 | `word-break: keep-all` (한국어는 띄어쓰기에서만, 단어 중간 끊김 금지 — 화면 테스트 `brokenWords`가 검사) | src/app/globals.css |
+| 긴 낱말 | `overflow-wrap: break-word` (긴 영문·주소는 넘칠 때만 끊음) | src/app/globals.css |
 | 선택 영역 | `::selection { background: #EEF3FD; color: #111418; }` | src/app/globals.css |
 | 포커스 링 | `outline: 2px solid #2563D9` | src/app/globals.css |
 | 포커스 링 간격 | `outline-offset: 3px` | src/app/globals.css |
