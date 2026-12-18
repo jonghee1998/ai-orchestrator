@@ -1,0 +1,171 @@
+// 순찰 지킴이 (허브 전용, 엔진 2.26.0). keeper.yml이 부른다.
+// 2026-12-11 진단: GitHub 정기 실행(cron)이 프로젝트 순찰을 하루 72번 중 1~3번만 돌렸다(퀀트 12-02~11).
+// 순찰이 거의 안 도니 놓친 이벤트·멈춘 run·대기 계획이 몇 시간씩 그대로 있었다.
+// 그래서 허브에서 잡 하나가 6시간 가까이 깨어 있으면서 20분마다 등록된 모든 저장소의 순찰을 직접 깨운다:
+//   - 등록부(docs/projects.json) 저장소마다 repository_dispatch(orch-patrol) — BOT_PAT(Contents 쓰기)로. 호출 파일 orchestrator.yml이 받는다.
+//   - 허브의 canary.yml(20분마다)·retro.yml·health.yml(3시간마다)은 workflow_dispatch — GITHUB_TOKEN(actions: write)로.
+//   끝나기 전에 keeper.yml을 스스로 다시 부르고, 매시 cron과 허브 순찰(G6)도 꺼진 지킴이를 다시 띄운다(어느 하나만 살아도 이어짐).
+//   둘이 겹쳐 뜨면 번호가 큰 쪽이 바로 물러난다(동시 실행 그룹은 기다리는 실행을 취소로 남겨 회고 숫자를 흐리므로 쓰지 않음).
+// 엔진 시험장은 깨우지 않는다(카나리가 깨울 때만 도는 곳).
+// 3시간마다 프로젝트 호출 파일이 엔진(engine-stable)과 같은지 보고, 다르면 허브에 [설정] Issue 하나(2.34.0).
+//   node scripts/keeper.mjs          → 루프
+//   KEEPER_ONCE=1 node scripts/keeper.mjs → 한 번만(수동 점검)
+import fs from "node:fs";
+import { pathToFileURL } from "node:url";
+import { client } from "./orch/github.mjs";
+import { projectCaller } from "./engine-callers.mjs";
+import { QUIET_UNTIL, DRIFT_MARK } from "./health.mjs";
+
+export const TICK_MIN = 20;          // 순찰 깨우기 간격
+export const RUN_FOR_MIN = 340;      // 잡 시간 한도(6시간) 안에서 다음 지킴이에게 넘기는 시각
+export const RETRO_EVERY = 9;        // 9번째 깨우기마다(3시간) 회고 따라잡기
+export const PATROL_EVENT = "orch-patrol";
+export const DRIFT_LABEL = "orch:setup";
+export { DRIFT_MARK };   // 2.88.0: health.mjs에서 정의(건강검진이 같은 차이를 두 번 알리지 않으려고 읽음)
+
+/** 등록부 → 순찰을 깨울 저장소 목록(시험장 제외, 중복 제거). */
+export function patrolRepos(registry) {
+  const canary = registry?.engine?.canaryRepo;
+  const out = [];
+  for (const p of registry?.projects ?? []) if (p?.repo && p.repo !== canary && !out.includes(p.repo)) out.push(p.repo);
+  return out;
+}
+
+/**
+ * 2.80.0: 조용한 시간이 끝난 뒤 첫 깨우기(KST 08:00~08:19)인가. 건강검진은 3시간마다라 지킴이 시작 시각에 따라
+ * 아침 첫 점검이 10시대로 밀렸다(2026-12-12: 19:50Z 시작 → 07:50 KST는 아직 조용한 시간, 다음은 10:50).
+ * 08:29 cron은 GitHub이 자주 건너뛴다. 그래서 이 깨우기에 건강검진을 한 번 더 부른다(같은 날 두 번 알리지 않음은 decideNotify가 지킴).
+ */
+export const isMorningTick = (nowMs) => { const d = new Date(nowMs + 9 * 3600 * 1000); return d.getUTCHours() === QUIET_UNTIL && d.getUTCMinutes() < TICK_MIN; };
+
+/** n번째(0부터) 깨우기에서 할 일. */
+export function tickActions(n, repos, nowMs = null) {
+  const acts = repos.map((repo) => ({ kind: "patrol", repo }));
+  acts.push({ kind: "workflow", file: "canary.yml" });
+  if (n % RETRO_EVERY === 0) acts.push({ kind: "workflow", file: "retro.yml" }, { kind: "workflow", file: "health.yml" });   // 2.47.0: 건강검진도 3시간마다
+  else if (nowMs != null && isMorningTick(nowMs)) acts.push({ kind: "workflow", file: "health.yml" });   // 2.80.0: 아침 첫 깨우기
+  return acts;
+}
+
+/** 한 번 깨우기. 실패는 모아서 돌려준다(한 저장소 실패가 나머지를 막지 않음). */
+export async function tick({ n, registry, bot, hub, log = console.log, nowMs = null }) {
+  const fails = [];
+  for (const a of tickActions(n, patrolRepos(registry), nowMs)) {
+    try {
+      if (a.kind === "patrol") await bot.post(`/repos/${a.repo}/dispatches`, { event_type: PATROL_EVENT, client_payload: { tick: n } });
+      else await hub.post(`/actions/workflows/${a.file}/dispatches`, { ref: "main" });
+      log(`keeper: ${a.kind === "patrol" ? `patrol ${a.repo}` : a.file} ok`);
+    } catch (e) {
+      fails.push(`${a.repo ?? a.file}: ${e.message}`);
+      console.log(`::warning::지킴이: ${a.repo ?? a.file} 깨우기 실패 — ${e.message}`);
+    }
+  }
+  return fails;
+}
+
+/**
+ * 호출 파일 어긋남 (엔진 2.34.0). 2026-12-12: 지킴이(2.26.0)가 깨워도 세 프로젝트 호출 파일에 repository_dispatch가 없어
+ * 반나절 동안 순찰이 거의 안 돌았다(check-projects E2가 '다름'을 보였지만 주간 회고에서만 보임).
+ * 프로젝트 호출 파일은 허브 호출 파일의 engine-stable 판을 바꾼 글자(projectCaller)와 같아야 한다.
+ * main 판과 비교하지 않는 이유: 엔진이 engine-stable로 옮겨지기 전에 호출 파일을 먼저 바꾸면 예전 엔진이 모르는 입력이라 실패한다.
+ * @param hubAt (file) → 허브 호출 파일의 engine-stable 글자(못 읽으면 null)
+ * @param projectAt (repo, file) → 프로젝트 main의 글자(없으면 "", 못 읽으면 null)
+ * @returns {{drift: {repo: string, file: string, why: string}[], unsure: boolean}}
+ */
+export async function callerDrift({ registry, hubAt, projectAt }) {
+  const eng = registry?.engine ?? {};
+  const drift = [];
+  let unsure = false;
+  const want = {};
+  for (const f of eng.workflows ?? []) {
+    const t = await hubAt(f).catch(() => null);
+    if (t == null) { unsure = true; continue; }
+    want[f] = projectCaller(t, { hub: registry.hub, ref: eng.stableRef });
+  }
+  for (const repo of patrolRepos(registry).filter((r) => r !== registry.hub)) {
+    for (const [f, w] of Object.entries(want)) {
+      const got = await projectAt(repo, f).catch(() => null);
+      if (got == null) { unsure = true; continue; }
+      if (got === "") drift.push({ repo, file: f, why: "없음" });
+      else if (got !== w) drift.push({ repo, file: f, why: "다름" });
+    }
+  }
+  return { drift, unsure };
+}
+
+const b64 = (f) => (f?.content == null ? null : Buffer.from(f.content, "base64").toString("utf8"));
+
+/** 허브에 [설정] Issue 하나로 알리고, 모두 맞으면 닫는다. 못 읽은 곳이 있으면 닫지 않는다(일시 오류로 열고 닫기 반복 방지). */
+export async function reportDrift({ registry, hub, read, log = console.log }) {
+  const ref = registry.engine.stableRef;
+  const { drift, unsure } = await callerDrift({
+    registry,
+    hubAt: async (f) => b64(await read.get(`/repos/${registry.hub}/contents/.github/workflows/${f}?ref=${encodeURIComponent(ref)}`)),
+    projectAt: async (repo, f) => { const r = await read.get(`/repos/${repo}/contents/.github/workflows/${f}?ref=main`, { allow404: true }); return r === null ? "" : b64(r); },
+  });
+  const open = (await hub.get(`/issues?labels=${encodeURIComponent(DRIFT_LABEL)}&state=open&per_page=20`).catch(() => null)) ?? null;
+  if (open == null) { for (const d of drift) console.log(`::warning::호출 파일 ${d.why}: ${d.repo} ${d.file}`); return { drift, unsure }; }
+  const mine = open.find((i) => !i.pull_request && String(i.body ?? "").includes(DRIFT_MARK));
+  if (!drift.length) {
+    if (mine && !unsure) await hub.patch(`/issues/${mine.number}`, { state: "closed" }).catch((e) => log(`drift close failed: ${e.message}`));
+    return { drift, unsure };
+  }
+  for (const d of drift) console.log(`::warning::호출 파일 ${d.why}: ${d.repo} ${d.file}`);
+  const repos = [...new Set(drift.map((d) => d.repo))];
+  const body = `${DRIFT_MARK}\n지킴이가 프로젝트 호출 파일을 엔진(@${ref})과 비교했습니다. 다르면 새 엔진 기능(예: 순찰 깨우기)이 그 저장소에서 안 돕니다.\n\n`
+    + drift.map((d) => `- ${d.repo} \`${d.file}\`: ${d.why}`).join("\n")
+    + `\n\n고치기: 허브에서 \`node scripts/sync-engine.mjs <프로젝트 경로>\` → 그 저장소에 PR(라벨 orch:pm). 맞춰지면 다음 확인(3시간마다)에서 이 Issue가 닫힙니다.\n저장소: ${repos.join(", ")}`;
+  try {
+    if (mine) { if (mine.body !== body) await hub.patch(`/issues/${mine.number}`, { body }); }
+    else {
+      try { await hub.post("/labels", { name: DRIFT_LABEL, color: "fbca04", description: "엔진 설정 점검" }); } catch (e) { if (e.status !== 422) throw e; }
+      await hub.post("/issues", { title: "[설정] 프로젝트 호출 파일이 엔진과 다름", body, labels: [DRIFT_LABEL] });
+    }
+  } catch (e) { log(`drift issue failed: ${e.message}`); }
+  return { drift, unsure };
+}
+
+/** 먼저 돌던 지킴이가 있으면 이 실행은 물러난다(번호가 작은 쪽이 남음). after = 나를 부르고 끝나는 앞 지킴이(무시). */
+export function shouldYield(runs, selfId, after) {
+  return (runs ?? []).some((r) => r.id !== selfId && String(r.id) !== String(after ?? "") && r.id < selfId);
+}
+
+async function othersRunning(hub) {
+  const out = [];
+  for (const status of ["in_progress", "queued"]) {
+    const r = await hub.get(`/actions/workflows/keeper.yml/runs?status=${status}&per_page=20`);
+    out.push(...(r?.workflow_runs ?? []));
+  }
+  return out;
+}
+
+async function main() {
+  const env = process.env;
+  if (!env.BOT_PAT) throw new Error("BOT_PAT 없음 — 프로젝트 순찰을 깨울 수 없음");
+  const hubRepo = env.GITHUB_REPOSITORY;
+  const bot = client(env.BOT_PAT, hubRepo);
+  const hub = client(env.GITHUB_TOKEN, hubRepo);
+  const started = Date.now();
+  const once = env.KEEPER_ONCE === "1";
+  const selfId = Number(env.GITHUB_RUN_ID);
+  if (!once && shouldYield(await othersRunning(hub), selfId, env.KEEPER_AFTER)) { console.log("keeper: 이미 도는 지킴이가 있어 물러남"); return; }
+  for (let n = 0; ; n++) {
+    const registry = JSON.parse(fs.readFileSync("docs/projects.json", "utf8"));
+    const nowMs = Date.now();
+    const fails = await tick({ n, registry, bot, hub, nowMs });
+    // 2.34.0: 3시간마다(회고 따라잡기와 같은 차례) 프로젝트 호출 파일이 엔진과 같은지 확인.
+    if (n % RETRO_EVERY === 0) await reportDrift({ registry, hub, read: bot }).catch((e) => console.log(`::warning::호출 파일 확인 실패 — ${e.message}`));
+    // 2.80.0: '모두 실패'는 이 깨우기에서 부른 수 전체와 비교(전에는 순찰+카나리만 세어 회고·건강검진 차례엔 안 맞았음).
+    if (fails.length && fails.length === tickActions(n, patrolRepos(registry), nowMs).length) throw new Error(`모든 깨우기 실패: ${fails.join(" / ")}`);
+    if (once) return;
+    if ((Date.now() - started) / 60000 + TICK_MIN > RUN_FOR_MIN) break;
+    await new Promise((r) => setTimeout(r, TICK_MIN * 60000));
+  }
+  // 다음 지킴이. 나는 곧 끝나므로 다음 지킴이가 나를 보고 물러나지 않게 내 번호를 넘긴다.
+  await hub.post("/actions/workflows/keeper.yml/dispatches", { ref: "main", inputs: { after: String(selfId) } });
+  console.log("keeper: next keeper dispatched");
+}
+
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+  main().catch((e) => { console.error(e); process.exit(1); });
+}
