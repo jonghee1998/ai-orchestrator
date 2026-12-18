@@ -65,6 +65,6 @@ jobs:
         if: steps.count.outputs.go == 'true'
         env:
           GITHUB_TOKEN: ${{ github.token }}
-          ORCH_PROD_URL: ${{ vars.ORCH_PROD_URL }}
+          ORCH_PROD_URL: ${{ vars.ORCH_PROD_URL || 'https://ai-orchestrator-beryl-five.vercel.app' }}
           EXPECT: ${{ github.sha }}
         run: node scripts/deploy-verify.mjs wait
