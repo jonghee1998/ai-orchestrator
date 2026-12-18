@@ -107,7 +107,7 @@ function setOutput(key, value) {
   fs.appendFileSync(env.GITHUB_OUTPUT, `${key}<<${delim}\n${v}\n${delim}\n`);
 }
 
-async function load() {
+async function load({ finishing = false } = {}) {
   const gh = client(env.BOT_PAT, env.GITHUB_REPOSITORY);
   const n = Number(env.ISSUE);
   const issue = await gh.get(`/issues/${n}`);
@@ -115,7 +115,7 @@ async function load() {
   // 2.30.0: 공개 저장소 — 소유자·Actions 봇·Codex 봇 댓글만 PM 프롬프트와 판단에 쓴다(남의 댓글로 [PM 지시]를 심지 못하게)
   const comments = C.trustedOnly(await gh.all(`/issues/${n}/comments?per_page=100`), owner);
   const sw = C.readSwitches(env);
-  return { gh, n, issue, owner, comments, d: decideUnblock({ issue, comments, owner, auto: sw.auto, codex: sw.codex, opus: sw.opus, gate: C.gateReason(sw) }) };
+  return { gh, n, issue, owner, comments, d: decideUnblock({ issue, comments, owner, auto: sw.auto, codex: sw.codex, opus: sw.opus, gate: finishing ? C.finishGate(sw) : C.gateReason(sw) }) };   // 2.103.0: publish는 끝난 진단을 주간 잠금으로 버리지 않음
 }
 
 async function prepare() {
@@ -139,7 +139,7 @@ async function prepare() {
 }
 
 async function publish() {
-  const { gh, n, issue, d } = await load();
+  const { gh, n, issue, d } = await load({ finishing: true });
   if (d.skip) return console.log(`[pm-unblock] skip #${n} at publish: ${d.reason}`);
   let raw = "";
   try { raw = fs.readFileSync(".orch/PM_DECISION.json", "utf8"); } catch { /* none */ }
@@ -161,5 +161,5 @@ async function publish() {
 if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
   const cmd = { prepare, publish }[process.argv[2]];
   if (!cmd) { console.error("usage: pm-unblock.mjs prepare|publish"); process.exit(2); }
-  applyWeeklyLock(process.env, { cmd: process.argv[2] }).then(cmd).catch((e) => { console.error(e); process.exit(1); });   // 2.103.0: 주간 사용량 잠금
+  applyWeeklyLock(process.env).then(cmd).catch((e) => { console.error(e); process.exit(1); });   // 2.103.0: 주간 사용량 잠금
 }

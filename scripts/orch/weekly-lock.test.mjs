@@ -5,7 +5,8 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
 import * as C from "./core.mjs";
-import { readWeeklyLock, applyWeeklyLock, lockRepos, HUB, FINISH_CMDS } from "./weekly-lock.mjs";
+import { readWeeklyLock, applyWeeklyLock, lockRepos, HUB } from "./weekly-lock.mjs";
+import { decideUnblock } from "./pm-unblock.mjs";
 import { weekFromTranscript, recordWeek } from "./weekly-record.mjs";
 import { SANDBOX_REPO } from "./test-switches.mjs";
 
@@ -177,20 +178,21 @@ test("2.103.0 시험장만: fakeClaudeWeek·claudeCap 으로 덮어 실제 잠�
   assert.equal(other.cap, 50);
 });
 
-test("2.103.0 하던 작업 마무리(결과 올리기·커밋)는 잠그지 않음 — 방금 Claude 실행이 기준을 넘겨도 결과를 버리지 않게", async () => {
+test("2.103.0 끝난 결과 올리기는 잠금으로 버리지 않고(finishGate), 새 작업 판단은 그대로 잠김(gateReason)", async () => {
   const sw = JSON.stringify({ until: iso(60), fakeClaudeWeek: { pct: 90, resetsAt: RESET } });
-  for (const cmd of ["publish", "commit", "review-publish"]) {
-    const env = { GITHUB_REPOSITORY: SANDBOX_REPO, ORCH_TEST_SWITCHES: sw };
-    const r = await applyWeeklyLock(env, { cmd, fetchFn: async () => { throw new Error("마무리 단계는 읽지 않음"); }, nowMs: NOW });
-    assert.equal(env.ORCH_CLAUDE_LOCK, "", cmd);
-    assert.equal(r.finishing, true);
-    assert.equal(C.gateReason(C.readSwitches(env)), null, cmd);
-  }
-  // 새 작업 시작은 그대로 잠김
   const env = { GITHUB_REPOSITORY: SANDBOX_REPO, ORCH_TEST_SWITCHES: sw };
-  await applyWeeklyLock(env, { cmd: "prepare", fetchFn: fakeGitHub({}).f, nowMs: NOW });
-  assert.match(env.ORCH_CLAUDE_LOCK, /지금 90% ≥ 잠금 50%/);
-  assert.match(C.gateReason(C.readSwitches(env)), /지금 90%/);
+  await applyWeeklyLock(env, { fetchFn: fakeGitHub({}).f, nowMs: NOW });   // 결과 올리는 단계도 잠금을 읽는다
+  const s = C.readSwitches(env);
+  assert.match(C.gateReason(s), /지금 90% ≥ 잠금 50%/);   // 그 중에 보내는 검수·다음 스텝은 대기
+  assert.equal(C.finishGate(s), null);                    // 끝난 결과는 올림
+  assert.equal(C.finishGate({ ...s, paused: true }), C.gateReason({ ...s, lock: "", paused: true }));   // 일시정지 등 다른 관문은 그대로
+  // pm-unblock: 끝난 PM 진단(publish)은 잠금이어도 반영, 새 진단 시작(prepare)은 멈춤
+  const plan = { goal: "g", steps: [{ id: 1, title: "t1", task: "k1", done_when: ["d"] }] };
+  const issue = { body: "계획\n\n```json\n" + JSON.stringify(plan) + "\n```\n" + C.stateMarker({ v: 1, status: "blocked", step: 1, reason: "r", blockedAt: "T1" }) };
+  const base = { issue, comments: [], owner: "o", auto: true, codex: true, opus: true };
+  assert.equal(decideUnblock({ ...base, gate: C.gateReason(s) }).skip, true);
+  const fin = decideUnblock({ ...base, gate: C.finishGate(s) });
+  assert.equal(fin.skip, false, fin.reason);
 });
 
 // ---- 빠짐 방지(정적 점검)
@@ -205,7 +207,7 @@ test("2.103.0 스위치를 읽는 모든 엔진 진입점은 먼저 applyWeeklyL
     const usesGate = /\breadSwitches\(|\bdecideGate\(/.test(src) && /process\.argv\[1\]/.test(src);
     // models.mjs CLI는 모델 이름만 고른다(관문은 그 앞 단계 plan-next·plan-revise·gate.mjs가 잠금을 읽고 판정).
     if (!usesGate || /(weekly-lock|core|models)\.mjs$/.test(f)) continue;
-    if (!/applyWeeklyLock\(process\.env, \{ cmd\b/.test(src)) missing.push(path.relative(ROOT, f));   // cmd를 넘겨야 마무리 단계가 잠기지 않음
+    if (!/applyWeeklyLock\(process\.env\)/.test(src)) missing.push(path.relative(ROOT, f));
   }
   assert.deepEqual(missing, []);
 });
@@ -223,17 +225,30 @@ test("2.103.0 Claude를 돌리고 토큰을 세는 워크플로는 모두 주간
   assert.match(fs.readFileSync(path.join(dir, "usage.yml"), "utf8"), /weekly-record\.mjs" ?"\$RUNNER_TEMP\/usage\.jsonl"|weekly-record\.mjs "\$RUNNER_TEMP\/usage\.jsonl"/, "3시간마다 확인도 메모를 고침(잠긴 동안에도 값이 새로워지게)");
 });
 
-test("2.103.0 워크플로에서 사용량 메모 뒤에 오는 엔진 단계는 모두 마무리 단계(FINISH_CMDS)다 — 끝난 결과를 잠금이 버리지 않게", () => {
+test("2.103.0 결과 올리기 단계(사용량 메모 뒤)는 잠금 관문으로 결과를 버리지 않는다 — gateReason은 finishGate로만", () => {
+  const FIN = { publish: "publish", commit: "commitAndPush", "review-publish": "reviewPublish" };
   const dir = path.join(ROOT, ".github/workflows");
-  const bad = [];
+  const fns = new Set();
   for (const f of fs.readdirSync(dir).filter((x) => x.endsWith(".yml"))) {
     const lines = fs.readFileSync(path.join(dir, f), "utf8").split("\n");
     const at = lines.findIndex((l) => /weekly-record\.mjs/.test(l));
     if (at < 0) continue;
     for (const l of lines.slice(at + 1)) {
-      const m = /(?:orch\/|scripts\/)(main|gate|plan-next|plan-review|plan-revise|pm-merge|pm-unblock|idea-review|retro)\.mjs"?\s+([\w-]+)/.exec(l);
-      if (m && !FINISH_CMDS.has(m[2])) bad.push(`${f}: ${m[1]} ${m[2]}`);
+      const m = /(?:orch\/|scripts\/)(main|plan-next|plan-review|plan-revise|pm-merge|pm-unblock|idea-review|retro)\.mjs"?\s+([\w-]+)/.exec(l);
+      if (!m) continue;
+      assert.ok(FIN[m[2]], `${f}: 메모 뒤 '${m[1]} ${m[2]}'은 결과 올리기 단계가 아님 — 새 단계면 이 표에 넣고 잠금 처리를 확인할 것`);
+      fns.add(`${m[1]}:${FIN[m[2]]}`);
     }
+  }
+  assert.ok(fns.size >= 8, [...fns].join(","));
+  const body = (src, name) => { const i = src.indexOf(`async function ${name}(`); if (i < 0) return ""; const rest = src.slice(i + 1); const j = rest.search(/\n(async )?function |\nexport /); return src.slice(i, j < 0 ? undefined : i + 1 + j); };
+  const bad = [];
+  for (const k of fns) {
+    const [script, fn] = k.split(":");
+    const src = fs.readFileSync(script === "retro" ? path.join(ROOT, "scripts/retro.mjs") : path.join(HERE, `${script}.mjs`), "utf8");
+    let b = body(src, fn);
+    const load = /await load\(\{ finishing: true \}\)/.test(b) ? body(src, "load").replace(/finishing \? C\.finishGate\(sw\) : C\.gateReason\(sw\)/, "") : /await load\(/.test(b) ? body(src, "load") : "";
+    if (/gateReason\(|\bsw\.lock\b/.test(b + load)) bad.push(k);
   }
   assert.deepEqual(bad, []);
 });

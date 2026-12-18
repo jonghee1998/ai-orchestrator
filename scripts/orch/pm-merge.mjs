@@ -253,5 +253,5 @@ async function run() {
 if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
   const cmd = { run, "review-prepare": reviewPrepare, "review-publish": reviewPublish }[process.argv[2] ?? "run"];
   if (!cmd) { console.error("usage: pm-merge.mjs [run|review-prepare|review-publish]"); process.exit(2); }
-  applyWeeklyLock(process.env, { cmd: process.argv[2] }).then(cmd).catch((e) => { console.error(e); process.exit(1); });   // 2.103.0: 주간 사용량 잠금
+  applyWeeklyLock(process.env).then(cmd).catch((e) => { console.error(e); process.exit(1); });   // 2.103.0: 주간 사용량 잠금
 }

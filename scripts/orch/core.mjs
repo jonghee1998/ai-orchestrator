@@ -319,6 +319,15 @@ export function windowOpen(window, nowMs = Date.now()) {
 }
 
 /** Reason new work may not start right now, or null. */
+/**
+ * 2.103.0: 이미 끝난 AI 결과를 올릴지 정하는 관문 — 주간 사용량 잠금만 뺀 gateReason.
+ * 잠금은 새 작업 시작을 막는 것이라, 같은 작업의 Claude 실행이 방금 기준을 넘겼어도 그 결과는 올린다(허브 #657 검수 지적).
+ * 결과를 올리는 중에 새 AI 작업을 보내는 판단은 그대로 gateReason(잠금 포함)을 쓴다.
+ */
+export function finishGate(sw, nowMs = Date.now()) {
+  return gateReason({ ...sw, lock: "" }, nowMs);
+}
+
 export function gateReason(sw, nowMs = Date.now()) {
   if (sw.paused) return "전체 일시정지(ORCH_PAUSED) 상태";
   if (sw.lock) return sw.lock;   // 2.103.0: 주간 사용량 잠금 — Claude·Codex 모두 새 작업을 시작하지 않음(사용자 결정 12-18 "잠금걸린동안은 전체 멈춤")

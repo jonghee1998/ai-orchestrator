@@ -2315,7 +2315,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
     console.error(`usage: main.mjs ${Object.keys(commands).join("|")}`);
     process.exit(2);
   }
-  applyWeeklyLock(process.env, { cmd }).then(() => commands[cmd]()).catch(async (e) => {   // 2.103.0: 주간 사용량 잠금을 먼저 읽음
+  applyWeeklyLock(process.env).then(() => commands[cmd]()).catch(async (e) => {   // 2.103.0: 주간 사용량 잠금을 먼저 읽음
     if (e?.name === "CancelledRace") return log(e.message);   // 2.100.5: 그새 취소된 run — 정상 종료
     console.error(e);
     process.exit(1);
