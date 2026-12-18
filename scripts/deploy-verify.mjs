@@ -85,7 +85,9 @@ export function driftAge({ changedCount, inspected, listed = [], total, filesCap
   // (c): 목록 밖 커밋(날짜 모름, 가장 오래됨).
   const beyond = (total ?? listed.length) > Math.max(listed.length, inspected.length);
   const ageOf = (t) => Math.floor((now - t) / 60000);
-  const uOld = uUndated || uKnown.some((t) => ageOf(t) > DRIFT_GRACE_MIN);
+  // 경고 판정은 분으로 내리기 전 실제 경과 시간(ms)으로 한다. 표시용 분(mins)은 내림 그대로.
+  const overGrace = (t) => now - t > DRIFT_GRACE_MIN * 60000;
+  const uOld = uUndated || uKnown.some(overGrace);
 
   let mins;
   let stale;
@@ -99,14 +101,14 @@ export function driftAge({ changedCount, inspected, listed = [], total, filesCap
     // (모두 못 읽으면 mins null → unknown 경고로 아래에서 처리, truncated는 기존 값 유지)
     const screenUndated = screenTimes.length > 0 && screenTimes.length < fromCommits.length;
     truncated = uUndated || uKnown.some((t) => t < oldestScreen) || beyond || screenUndated;
-    stale = (mins !== null && mins > DRIFT_GRACE_MIN) || uOld || beyond || screenUndated;
+    stale = (screenTimes.length > 0 && overGrace(oldestScreen)) || uOld || beyond || screenUndated;
   } else if (uUndated) {
     // 날짜 모르는 확인 못 한 커밋이 더 최근일 수 있어 하한을 증명할 수 없다.
     return { mins: null, stale: true, unknown: true, truncated: true };
   } else if (uKnown.length) {
     mins = ageOf(Math.max(...uKnown));
     truncated = true;
-    stale = mins > DRIFT_GRACE_MIN || uOld || beyond;
+    stale = overGrace(Math.max(...uKnown)) || uOld || beyond;
   } else if (beyond) {
     const seen = [...listed, ...inspected].map((c) => Date.parse(c.date)).filter(Number.isFinite);
     mins = seen.length ? ageOf(Math.min(...seen)) : null;

@@ -809,6 +809,42 @@ test("driftAge: 확인 못 한 커밋은 증명되는 최소 시간으로 재고
   check("M", driftAge({ changedCount: 1, listed: [{ date: ago(50) }, { date: ago(8) }], inspected: [{ date: ago(8), files: ["docs/a.md"], complete: false }], total: 4, now }), 8, true, true, false);
 });
 
+// 2.126.1: 분으로 내린 뒤 > 30을 비교해 30분 1초~30분 59초를 경고하지 않았다. 판정은 밀리초로.
+test("driftAge: 30분 경계는 분 내림 전 밀리초로 판정", () => {
+  const now = Date.parse("2026-12-18T12:00:00Z");
+  const at = (ms) => new Date(now - ms).toISOString();
+  const MIN = 60000;
+  // [이름, 경과 ms, 내림 분, stale]
+  const bounds = [
+    ["30:00", 30 * MIN, 30, false],
+    ["30:00.001", 30 * MIN + 1, 30, true],
+    ["30:59", 30 * MIN + 59000, 30, true],
+    ["31:00", 31 * MIN, 31, true],
+    ["29:59.999", 30 * MIN - 1, 29, false],
+  ];
+  const check = (name, age, mins, stale, truncated, unknown = false) => {
+    assert.equal(age.mins, mins, `${name}.mins`);
+    assert.equal(age.stale, stale, `${name}.stale`);
+    assert.equal(age.truncated, truncated, `${name}.truncated`);
+    assert.equal(age.unknown, unknown, `${name}.unknown`);
+  };
+  for (const [n, ms, mins, stale] of bounds) {
+    // S: 확인된 화면 커밋 하나 → (b)
+    check(`S ${n}`, driftAge({ changedCount: 1, inspected: [{ date: at(ms), files: ["src/a.tsx"] }], total: 1, now }), mins, stale, false);
+    // (a): 불완전 커밋 + 10분 전 화면 커밋 → mins 10 고정
+    check(`a ${n}`, driftAge({ changedCount: 1, inspected: [{ date: at(ms), files: ["docs/a.md"], complete: false }, { date: at(10 * MIN), files: ["src/a.tsx"], complete: true }], now }), 10, stale, true);
+    // U만 → (c)
+    check(`U ${n}`, driftAge({ changedCount: 1, inspected: [{ date: at(ms), files: ["docs/a.md"], complete: false }], now }), mins, stale, true);
+  }
+  // 파일을 안 본 listed 커밋: 못 본 커밋은 경계 하나뿐이라 mins는 그 내림 분(30), stale만 경계로 바뀜
+  for (const [n, ms, stale] of [["30:00.001", 30 * MIN + 1, true], ["30:00", 30 * MIN, false]]) {
+    const r = driftAge({ changedCount: 1, listed: [{ date: at(ms) }, { date: at(2 * MIN) }], inspected: [{ date: at(2 * MIN), files: ["docs/b.md"] }], total: 2, now });
+    assert.equal(r.stale, stale, `listed ${n}.stale`);
+    assert.equal(r.mins, 30, `listed ${n}.mins`);
+    assert.equal(r.truncated, true, `listed ${n}.truncated`);
+  }
+});
+
 test("driftAge: 날짜 모르는 화면 커밋은 최근 화면 커밋과 섞여도 경고", () => {
   const now = Date.parse("2026-12-18T12:00:00Z");
   const ago = (m) => new Date(now - m * 60000).toISOString();
