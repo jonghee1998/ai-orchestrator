@@ -64,6 +64,9 @@ export function driftMinutes(commits, now = Date.now()) {
 export function driftAge({ changedCount, inspected, listed = [], total, filesCapped = false, now = Date.now() }) {
   // 조회 실패(시간 초과·요청 실패·목록 없는 응답·예산 소진) 커밋이 하나라도 있으면 날짜·유예와 관계없이 '모름'으로 경고한다.
   if (inspected.some((c) => c.failed === true)) return { mins: null, stale: true, unknown: true, truncated: true };
+  // 총개수가 정수가 아니거나 음수면(또는 양수인데 목록이 전부 비어 있으면) 믿을 수 없다 → '모름'.
+  if (total !== undefined && (!Number.isInteger(total) || total < 0)) return { mins: null, stale: true, unknown: true, truncated: true };
+  if (total > 0 && !listed.length && !inspected.length) return { mins: null, stale: true, unknown: true, truncated: true };
   const fromCommits = screenCommits(inspected);
   const incomplete = inspected.filter((c) => c.complete === false);
   if (!changedCount && !fromCommits.length) {
@@ -141,6 +144,30 @@ export function fileEntriesOk(list) {
     if (f.status === "renamed" && !str(f.previous_filename)) return false;
     return true;
   });
+}
+
+const GIT_SHA_RE = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/i;
+
+/**
+ * compare 응답의 모양 검사. 하나라도 틀리면 false(모름 → 경고, Issue 안 닫음).
+ * files 항목·commits 항목(sha 형식·중복)·total_commits(정수, 목록 길이 이상)·서로의 모순까지 본다.
+ */
+export function compareShapeOk(cmp) {
+  if (!cmp || typeof cmp !== "object" || Array.isArray(cmp)) return false;
+  if (!Array.isArray(cmp.files) || !fileEntriesOk(cmp.files)) return false;
+  if (!Array.isArray(cmp.commits)) return false;
+  const seen = new Set();
+  for (const c of cmp.commits) {
+    if (c === null || typeof c !== "object" || Array.isArray(c)) return false;
+    if (typeof c.sha !== "string" || !GIT_SHA_RE.test(c.sha)) return false;
+    const key = c.sha.toLowerCase();
+    if (seen.has(key)) return false;
+    seen.add(key);
+  }
+  if (!Number.isInteger(cmp.total_commits) || cmp.total_commits < cmp.commits.length) return false;
+  if (cmp.commits.length === 0 && cmp.total_commits !== 0) return false;
+  if (cmp.files.length > 0 && cmp.commits.length === 0) return false;
+  return true;
 }
 
 /** `git diff --name-only -z` 출력(NUL 구분)을 경로 배열로. */
@@ -363,7 +390,7 @@ async function main() {
       console.log("::warning::main 비교 요청 실패로 화면 변경을 확인 못 함");
       return;
     }
-    if (!cmp || typeof cmp !== "object" || !Array.isArray(cmp.files) || !Array.isArray(cmp.commits) || !fileEntriesOk(cmp.files)) {
+    if (!compareShapeOk(cmp)) {
       // 파일·커밋 목록이 빠졌거나 항목이 깨진 응답은 '변경 없음'이 아니다 — Issue를 닫지 않고 다음 건강검진에서 다시 본다.
       await report(repo, false, `실제 주소 ${url} 빌드 ${seen.slice(0, 7)} 와 main 비교 응답에 파일·커밋 목록이 없어서 또는 형식이 틀려 화면 변경을 확인 못 함 — 다음 건강검진에서 다시 확인`);
       console.log("::warning::main 비교 응답에 파일·커밋 목록이 없어서 또는 형식이 틀려 화면 변경을 확인 못 함");
