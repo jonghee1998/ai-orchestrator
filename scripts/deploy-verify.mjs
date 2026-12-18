@@ -62,6 +62,8 @@ export function driftMinutes(commits, now = Date.now()) {
 // U 중 30분 넘은 것(또는 날짜 모름)이 있으면 S가 최근이어도 경고한다 — 절대 "다 배포됨"으로 닫지 않는다.
 // complete가 없는 항목은 다 본 것으로 친다.
 export function driftAge({ changedCount, inspected, listed = [], total, filesCapped = false, now = Date.now() }) {
+  // 조회 실패(시간 초과·요청 실패·목록 없는 응답·예산 소진) 커밋이 하나라도 있으면 날짜·유예와 관계없이 '모름'으로 경고한다.
+  if (inspected.some((c) => c.failed === true)) return { mins: null, stale: true, unknown: true, truncated: true };
   const fromCommits = screenCommits(inspected);
   const incomplete = inspected.filter((c) => c.complete === false);
   if (!changedCount && !fromCommits.length) {
@@ -176,22 +178,35 @@ async function ghRequest(url, label, init = {}, { fetchImpl = fetch, token = pro
   return res;
 }
 
-async function gh(path, init = {}) {
-  const res = await ghRequest(`${API_ORIGIN}${path}`, path, init);
+/** 요청 제한 시간이 양의 유한수인지. 아니면 요청하지 않고 던진다(0·NaN·Infinity로 제한 없는 요청이 나가지 않게). */
+function checkTimeout(timeoutMs) {
+  if (typeof timeoutMs !== "number" || !Number.isFinite(timeoutMs) || !(timeoutMs > 0)) throw new Error(`잘못된 요청 제한 시간: ${String(timeoutMs)}`);
+}
+
+/** GitHub API 요청(경로). init.signal이 없으면 timeoutMs(기본 20초) 제한을 붙인다 — compare·report·저장소 정보 모두. */
+export async function gh(path, init = {}, { fetchImpl = fetch, token = process.env.GITHUB_TOKEN, timeoutMs = REQUEST_TIMEOUT_MS } = {}) {
+  let signal = init.signal;
+  if (!signal) { checkTimeout(timeoutMs); signal = AbortSignal.timeout(timeoutMs); }
+  const res = await ghRequest(`${API_ORIGIN}${path}`, path, { ...init, signal }, { fetchImpl, token });
   return res.status === 204 ? null : res.json();
 }
 
-/** 한 페이지를 읽고 Link 헤더의 다음 페이지 주소를 같이 돌려준다. 절대 주소는 api.github.com 것만 따른다. */
-export async function ghPage(pathOrUrl, { fetchImpl = fetch, token = process.env.GITHUB_TOKEN } = {}) {
+/** 한 페이지를 읽고 Link 헤더의 다음 페이지 주소를 같이 돌려준다. 절대 주소는 api.github.com 것만 따른다.
+ *  timeoutMs(기본 20초) 안에 끝나지 않으면 중단하고, 양의 유한수가 아니면 요청하지 않고 던진다. */
+export async function ghPage(pathOrUrl, { fetchImpl = fetch, token = process.env.GITHUB_TOKEN, timeoutMs = REQUEST_TIMEOUT_MS } = {}) {
   let url;
   if (typeof pathOrUrl === "string" && pathOrUrl.startsWith("/")) url = `${API_ORIGIN}${pathOrUrl}`;
   else if (isGithubApiUrl(pathOrUrl)) url = pathOrUrl;
   else throw new Error(`허용 안 된 GitHub 주소: ${String(pathOrUrl).slice(0, 200)}`);
-  const res = await ghRequest(url, pathOrUrl, { signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS), redirect: "error" }, { fetchImpl, token });
+  checkTimeout(timeoutMs);
+  const res = await ghRequest(url, pathOrUrl, { signal: AbortSignal.timeout(timeoutMs), redirect: "error" }, { fetchImpl, token });
   return { json: res.status === 204 ? null : await res.json(), next: nextLink(res.headers.get("link")) };
 }
 
-/** 커밋 하나의 바뀐 파일을 다음 페이지까지 모은다. 끝까지 확실히 봤을 때만 complete:true. 예외는 밖으로 던지지 않는다. */
+/** 커밋 하나의 바뀐 파일을 다음 페이지까지 모은다. 끝까지 확실히 봤을 때만 complete:true. 예외는 밖으로 던지지 않는다.
+ *  fetchPage(next, timeoutMs): 요청 제한 시간은 남은 시간과 REQUEST_TIMEOUT_MS 중 작은 값.
+ *  조회 실패(마감 지남·NaN 마감·예외·시간 초과·목록 없는 응답·응답 뒤 마감)는 failed:true — driftAge가 유예 없이 '모름'으로 경고한다.
+ *  페이지 상한·3000개 상한·같은 next 되풀이는 구조 한계라 failed를 붙이지 않는다. */
 export async function collectCommitFiles(fetchPage, { maxPages = COMMIT_FILE_PAGES_CAP, deadline = Infinity, now = Date.now } = {}) {
   const files = [];
   const seen = new Set();
@@ -199,16 +214,20 @@ export async function collectCommitFiles(fetchPage, { maxPages = COMMIT_FILE_PAG
   let calls = 0;
   let next = null;
   for (;;) {
-    if (calls >= maxPages || now() >= deadline) return { files, complete: false };
+    if (calls >= maxPages) return { files, complete: false };
+    const remaining = deadline - now();
+    if (!(remaining > 0)) return { files, complete: false, failed: true }; // NaN 마감도 마감으로 본다
     let page;
     calls++;
-    try { page = await fetchPage(next); } catch { return { files, complete: false }; }
+    try { page = await fetchPage(next, Math.min(REQUEST_TIMEOUT_MS, remaining)); } catch { return { files, complete: false, failed: true }; }
     // 목록이 빠진 응답(없음·null·객체·문자열)을 빈 목록으로 뭉개 '끝까지 봄'으로 치지 않는다.
-    if (!Array.isArray(page?.files)) return { files, complete: false };
+    if (!Array.isArray(page?.files)) return { files, complete: false, failed: true };
     if (!fileEntriesOk(page.files)) return { files, complete: false, malformed: true };
     const list = page.files;
     items += list.length;
     files.push(...changedPaths(list));
+    // 응답이 마감 뒤에 왔으면 next가 없어도 '끝까지 봄'으로 치지 않고 더 요청하지 않는다.
+    if (!(deadline - now() > 0)) return { files, complete: false, failed: true };
     const nx = page?.next ?? null;
     if (!nx) return { files, complete: items < COMMIT_FILES_API_CAP };
     if (seen.has(nx)) return { files, complete: false };
@@ -344,13 +363,13 @@ async function main() {
     const listed = cmp.commits.map((c) => ({ date: c.commit?.committer?.date }));
     const inspected = [];
     if (changed.length || filesCapped) {
-      // 파일 300개 넘는 커밋은 다음 페이지까지(커밋당 최대 10쪽, 요청당 20초, 전체 8분). 예산이 다 되면
-      // 남은 커밋은 조회 없이 complete:false로 넣어 driftAge가 '모름'으로 판정하게 한다(루프는 멈추지 않음).
+      // 파일 300개 넘는 커밋은 다음 페이지까지(커밋당 최대 10쪽, 요청당 min(20초, 남은 시간), 전체 8분). 예산이 다 되거나
+      // 조회가 실패하면 그 커밋은 failed:true로 넣어 driftAge가 최근이어도 유예 없이 '모름'으로 판정하게 한다(루프는 멈추지 않음).
       const deadline = Date.now() + DRIFT_BUDGET_MS;
       for (const c of cmp.commits.slice(-100)) {
         const date = c.commit?.committer?.date;
-        const { files, complete, malformed } = await collectCommitFiles((u) => ghPage(u ?? `/repos/${repo}/commits/${c.sha}`).then(({ json, next }) => ({ files: json?.files, next })), { deadline });
-        inspected.push({ date, files, complete, malformed });
+        const { files, complete, malformed, failed } = await collectCommitFiles((u, t) => ghPage(u ?? `/repos/${repo}/commits/${c.sha}`, { timeoutMs: t }).then(({ json, next }) => ({ files: json?.files, next })), { deadline });
+        inspected.push({ date, files, complete, malformed, failed });
       }
     }
     if (!changed.length) changed = [...new Set(screenCommits(inspected).flatMap((c) => screenFiles(c.files)))];

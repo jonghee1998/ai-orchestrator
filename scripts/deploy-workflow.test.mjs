@@ -3,7 +3,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync, mkdtempSync, writeFileSync, mkdirSync, copyFileSync, chmodSync, existsSync } from "node:fs";
-import { screenChangedResult, changedPaths, parseNameOnlyZ, buildFromHtml, screenFiles, screenCommits, driftMinutes, driftAge, SCREEN_PATH_RE, COMPARE_FILES_CAP, COMMIT_FILE_PAGES_CAP, COMMIT_FILES_API_CAP, DRIFT_BUDGET_MS, REQUEST_TIMEOUT_MS, nextLink, isGithubApiUrl, ghPage, collectCommitFiles, fileEntriesOk, waitForLive, buildMatches } from "./deploy-verify.mjs";
+import { screenChangedResult, changedPaths, parseNameOnlyZ, buildFromHtml, screenFiles, screenCommits, driftMinutes, driftAge, SCREEN_PATH_RE, COMPARE_FILES_CAP, COMMIT_FILE_PAGES_CAP, COMMIT_FILES_API_CAP, DRIFT_BUDGET_MS, REQUEST_TIMEOUT_MS, nextLink, isGithubApiUrl, ghPage, gh, collectCommitFiles, fileEntriesOk, waitForLive, buildMatches } from "./deploy-verify.mjs";
 import { execFileSync, spawnSync } from "node:child_process";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { tmpdir } from "node:os";
@@ -440,7 +440,7 @@ test("collectCommitFiles: 시간 예산이 다 되면 더 부르지 않는다", 
   let n = 0;
   const late = await collectCommitFiles(async () => { n++; return { files: [{ filename: "src/a.tsx" }], next: null }; }, { now: () => 1000, deadline: 500 });
   assert.equal(n, 0);
-  assert.deepEqual(late, { files: [], complete: false });
+  assert.deepEqual(late, { files: [], complete: false, failed: true });
 
   n = 0;
   let t = 0;
@@ -449,6 +449,154 @@ test("collectCommitFiles: 시간 예산이 다 되면 더 부르지 않는다", 
   assert.equal(n, 1);
   assert.deepEqual(mid.files, ["docs/p1.md"]);
   assert.equal(mid.complete, false);
+  assert.equal(mid.failed, true);
+});
+
+test("collectCommitFiles: 응답 뒤 마감이 지나면 next가 없어도 complete:false·failed:true", async () => {
+  const seq = (...vals) => { let i = 0; return () => vals[Math.min(i++, vals.length - 1)]; };
+  let n = 0;
+  const page = async () => { n++; return { files: [{ filename: "src/a.tsx" }, { filename: "docs/b.png", previous_filename: "public/b.png", status: "renamed" }], next: null }; };
+  // ① 요청 전 499 < 500, 응답 뒤 501
+  const after = await collectCommitFiles(page, { now: seq(499, 501), deadline: 500 });
+  assert.equal(n, 1);
+  assert.deepEqual(after, { files: ["src/a.tsx", "docs/b.png", "public/b.png"], complete: false, failed: true });
+  // ③ 응답 뒤 시계가 마감과 같음
+  n = 0;
+  const equal = await collectCommitFiles(page, { now: seq(499, 500), deadline: 500 });
+  assert.equal(n, 1);
+  assert.deepEqual(equal, { files: ["src/a.tsx", "docs/b.png", "public/b.png"], complete: false, failed: true });
+  // 응답 뒤에도 마감 안이면 기존처럼 complete:true(failed 없음)
+  n = 0;
+  const inTime = await collectCommitFiles(page, { now: seq(498, 499), deadline: 500 });
+  assert.deepEqual(inTime, { files: ["src/a.tsx", "docs/b.png", "public/b.png"], complete: true });
+});
+
+test("collectCommitFiles: 응답 뒤 마감이면 next가 있어도 더 요청하지 않는다", async () => {
+  const seq = (...vals) => { let i = 0; return () => vals[Math.min(i++, vals.length - 1)]; };
+  let n = 0;
+  const r = await collectCommitFiles(async () => { n++; return { files: [{ filename: "docs/p1.md" }], next: "https://api.github.com/x?page=2" }; }, { now: seq(499, 501, 0, 0), deadline: 500 });
+  assert.equal(n, 1);
+  assert.deepEqual(r, { files: ["docs/p1.md"], complete: false, failed: true });
+});
+
+test("collectCommitFiles: 요청 제한 시간은 남은 시간과 20000 중 작은 값", async () => {
+  const limits = [];
+  await collectCommitFiles(async (_u, t) => { limits.push(t); return { files: [], next: null }; }, { now: () => 0, deadline: 700 });
+  assert.deepEqual(limits, [700]);
+  limits.length = 0;
+  await collectCommitFiles(async (_u, t) => { limits.push(t); return { files: [], next: null }; });
+  assert.deepEqual(limits, [REQUEST_TIMEOUT_MS]);
+  assert.equal(REQUEST_TIMEOUT_MS, 20000);
+  // 두 페이지: 첫 요청 때 남은 30000 → 20000, 둘째 요청 때 남은 5000 → 5000
+  limits.length = 0;
+  let t = 0;
+  const pages = [{ files: [{ filename: "docs/a.md" }], next: "https://api.github.com/x?page=2" }, { files: [{ filename: "src/b.tsx" }], next: null }];
+  const r = await collectCommitFiles(async (_u, lim) => { limits.push(lim); const p = pages[limits.length - 1]; t += limits.length === 1 ? 25000 : 1000; return p; }, { now: () => t, deadline: 30000 });
+  assert.deepEqual(limits, [20000, 5000]);
+  assert.deepEqual(r, { files: ["docs/a.md", "src/b.tsx"], complete: true });
+});
+
+test("collectCommitFiles: NaN 마감은 요청 없이 failed:true", async () => {
+  let n = 0;
+  const r = await collectCommitFiles(async () => { n++; return { files: [], next: null }; }, { now: () => 0, deadline: NaN });
+  assert.equal(n, 0);
+  assert.deepEqual(r, { files: [], complete: false, failed: true });
+  // 시계가 NaN을 돌려줘도 마감으로 본다
+  n = 0;
+  const r2 = await collectCommitFiles(async () => { n++; return { files: [], next: null }; }, { now: () => NaN, deadline: 500 });
+  assert.equal(n, 0);
+  assert.deepEqual(r2, { files: [], complete: false, failed: true });
+});
+
+test("collectCommitFiles: 조회 실패(시간 초과 예외)는 failed:true, 예외 안 던짐", async () => {
+  const timeout = () => { const e = new Error("The operation was aborted due to timeout"); e.name = "TimeoutError"; return e; };
+  const first = await collectCommitFiles(async () => { throw timeout(); });
+  assert.deepEqual(first, { files: [], complete: false, failed: true });
+  let n = 0;
+  const second = await collectCommitFiles(async () => { n++; if (n === 2) throw timeout(); return { files: [{ filename: "docs/p1.md" }], next: "https://api.github.com/x?page=2" }; });
+  assert.equal(n, 2);
+  assert.deepEqual(second, { files: ["docs/p1.md"], complete: false, failed: true });
+});
+
+test("collectCommitFiles: 구조 한계(페이지 상한·3000개·되풀이 next)에는 failed가 없다", async () => {
+  let n = 0;
+  const endless = await collectCommitFiles(async () => { n++; return { files: [{ filename: `docs/p${n}.md` }], next: `https://api.github.com/x?page=${n + 1}` }; });
+  assert.equal(n, COMMIT_FILE_PAGES_CAP);
+  assert.equal(endless.complete, false);
+  assert.equal("failed" in endless, false);
+  const capped = await collectCommitFiles(async () => ({ files: docsItems(3000), next: null }));
+  assert.equal(capped.complete, false);
+  assert.equal("failed" in capped, false);
+  n = 0;
+  const loop = await collectCommitFiles(async () => { n++; return { files: [{ filename: "docs/a.md" }], next: "https://api.github.com/x?page=2" }; });
+  assert.equal(n, 2);
+  assert.deepEqual(loop, { files: ["docs/a.md", "docs/a.md"], complete: false });
+  // 깨진 항목은 기존처럼 malformed만
+  assert.deepEqual(await collectCommitFiles(async () => ({ files: [{}], next: null })), { files: [], complete: false, malformed: true });
+});
+
+// abort 신호가 올 때까지 멈추는 가짜 fetch(신호가 없으면 영원히 멈춤 → 테스트가 2초 경주에서 진다).
+const hangingFetch = (calls) => (url, init = {}) => { calls.push({ url, init }); return new Promise((_, reject) => {
+  const s = init.signal;
+  if (!s) return;
+  if (s.aborted) reject(s.reason); else s.addEventListener("abort", () => reject(s.reason), { once: true });
+}); };
+const within = (p, ms) => { let t; return Promise.race([p, new Promise((_, rej) => { t = setTimeout(() => rej(new Error(`${ms}ms 안에 안 끝남`)), ms); })]).finally(() => clearTimeout(t)); };
+
+test("ghPage: 요청 제한 시간(timeoutMs)이 지나면 중단하고, 0·NaN이면 요청하지 않는다", async () => {
+  const calls = [];
+  const started = Date.now();
+  await assert.rejects(within(ghPage("/repos/o/r/commits/abc", { fetchImpl: hangingFetch(calls), token: "test-token", timeoutMs: 50 }), 2000), (e) => !/안 끝남/.test(e.message));
+  assert.ok(Date.now() - started < 2000);
+  assert.equal(calls.length, 1);
+  assert.ok(calls[0].init.signal instanceof AbortSignal);
+  for (const bad of [0, NaN, -1, Infinity, "50", null]) {
+    const c = [];
+    await assert.rejects(ghPage("/x", { fetchImpl: hangingFetch(c), token: "test-token", timeoutMs: bad }), String(bad));
+    assert.equal(c.length, 0, String(bad));
+  }
+});
+
+test("gh: 기본 20초 제한(timeoutMs) 신호를 붙이고 init.signal은 그대로 쓴다", async () => {
+  const calls = [];
+  await assert.rejects(within(gh("/repos/o/r/issues", {}, { fetchImpl: hangingFetch(calls), token: "test-token", timeoutMs: 50 }), 2000), (e) => !/안 끝남/.test(e.message));
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0].url, "https://api.github.com/repos/o/r/issues");
+  assert.ok(calls[0].init.signal instanceof AbortSignal);
+  // init.signal을 주면 그 signal을 그대로 쓴다
+  const ac = new AbortController();
+  const seen = [];
+  const ok = async (url, init) => { seen.push(init); return { ok: true, status: 200, headers: { get: () => null }, json: async () => ({ a: 1 }) }; };
+  assert.deepEqual(await gh("/x", { method: "POST", body: "{}", signal: ac.signal }, { fetchImpl: ok, token: "test-token" }), { a: 1 });
+  assert.equal(seen[0].signal, ac.signal);
+  assert.equal(seen[0].method, "POST");
+  // 기본값(timeoutMs 없음)도 신호를 붙인다
+  await gh("/x", {}, { fetchImpl: ok, token: "test-token" });
+  assert.ok(seen[1].signal instanceof AbortSignal);
+  assert.equal(seen[1].signal.aborted, false);
+  // 204는 null
+  const noContent = async () => ({ ok: true, status: 204, headers: { get: () => null }, json: async () => { throw new Error("no body"); } });
+  assert.equal(await gh("/x", { method: "PATCH" }, { fetchImpl: noContent, token: "test-token" }), null);
+});
+
+test("driftAge: 조회 실패(failed) 커밋은 최근이어도 양방향 모두 경고", () => {
+  const now = Date.parse("2026-12-18T12:00:00Z");
+  const ago = (m) => new Date(now - m * 60000).toISOString();
+  const fail = { date: ago(5), files: [], complete: false, failed: true };
+  const good = { date: ago(10), files: ["src/a.tsx"], complete: true };
+  const expectUnknown = (name, r) => { assert.equal(r.stale, true, `${name}.stale`); assert.equal(r.unknown, true, `${name}.unknown`); assert.equal(r.mins, null, `${name}.mins`); assert.equal(r.truncated, true, `${name}.truncated`); };
+  expectUnknown("only", driftAge({ changedCount: 1, inspected: [fail], now }));
+  expectUnknown("only0", driftAge({ changedCount: 0, inspected: [fail], now }));
+  expectUnknown("good-fail", driftAge({ changedCount: 1, inspected: [good, fail], now }));
+  expectUnknown("fail-good", driftAge({ changedCount: 1, inspected: [fail, good], now }));
+  // failed 없이 complete:false면 기존 판정 그대로(유예)
+  const { failed, ...plain } = fail;
+  const keep = driftAge({ changedCount: 1, inspected: [plain], now });
+  assert.deepEqual(keep, { mins: 5, stale: false, unknown: false, truncated: true });
+  const keep2 = driftAge({ changedCount: 1, inspected: [good, plain], now });
+  assert.deepEqual(keep2, { mins: 10, stale: false, unknown: false, truncated: false });
+  // failed:false는 실패 표시가 아니다
+  assert.deepEqual(driftAge({ changedCount: 1, inspected: [{ ...plain, failed: false }], now }), keep);
 });
 
 test("driftAge: 끝까지 못 본 커밋이 있으면 '다 배포됨'으로 닫지 않는다", () => {
@@ -540,7 +688,12 @@ test("driftAge: 날짜 모르는 화면 커밋은 최근 화면 커밋과 섞여
 // 운영 주소를 모르면 '확인 건너뜀'으로 성공 처리했다 → [deploy] Issue에 적고 실패로 끝낸다.
 // 자식 프로세스에 mock fetch 모듈을 --import로 넣는다. 정해진 주소 밖은 예외(실제 네트워크 차단).
 const FAKE_EXPECT = "0123456789abcdef0123456789abcdef01234567";
+// 가짜 GitHub 커밋 sha(40자리 소문자 16진수, 서로 다름). mock 소스 안과 테스트 본문이 같은 값을 쓴다.
+const SHA_C1 = "1111111111111111111111111111111111111111";
+const SHA_C2 = "2222222222222222222222222222222222222222";
 const MOCK_FETCH_SRC = `
+const SHA_C1 = "${SHA_C1}";
+const SHA_C2 = "${SHA_C2}";
 let off = 0; const realNow = Date.now; Date.now = () => realNow() + off;
 import { appendFileSync } from "node:fs";
 // 참조된 타이머로 이벤트 루프를 붙잡고, signal이 abort되면 해제하고 reject한다. signal이 없으면 계속 대기.
@@ -563,12 +716,14 @@ globalThis.fetch = async (input, init = {}) => {
   if (method === "PATCH" && url === API + "/issues/7") return json(200, {});
   if (process.env.MOCK_COMPARE) {
     const ago40 = new Date(realNow() - 40 * 60000).toISOString();
-    const commit = { sha: "c1", commit: { committer: { date: ago40 } } };
+    const commit = { sha: SHA_C1, commit: { committer: { date: ago40 } } };
     const m = process.env.MOCK_COMPARE;
     const ago5 = new Date(realNow() - 5 * 60000).toISOString();
     const ago3 = new Date(realNow() - 3 * 60000).toISOString();
-    const c1r = { sha: "c1", commit: { committer: { date: ago5 } } };
-    const c2r = { sha: "c2", commit: { committer: { date: ago3 } } };
+    const c1r = { sha: SHA_C1, commit: { committer: { date: ago5 } } };
+    const c2r = { sha: SHA_C2, commit: { committer: { date: ago3 } } };
+    const C1 = API + "/commits/" + SHA_C1;
+    const C2 = API + "/commits/" + SHA_C2;
     const tsx = [{ filename: "src/a.tsx" }];
     if (method === "GET" && url === API + "/compare/" + process.env.EXPECT + "...main") {
       if (m === "badentry") return json(200, { total_commits: 1, files: [{ filename: "docs/a.md" }, {}], commits: [commit] });
@@ -576,16 +731,23 @@ globalThis.fetch = async (input, init = {}) => {
       if (m === "capped-commit-badentry") return json(200, { total_commits: 1, files: Array.from({ length: 300 }, (_, i) => ({ filename: "docs/d" + i + ".md" })), commits: [commit] });
       if (m === "recent-badonly") return json(200, { total_commits: 1, files: tsx, commits: [c1r] });
       if (m === "recent-bad-then-good" || m === "recent-good-then-bad") return json(200, { total_commits: 2, files: tsx, commits: [c1r, c2r] });
+      if (m === "recent-fail-only") return json(200, { total_commits: 1, files: tsx, commits: [c1r] });
+      if (m === "recent-fail-then-good" || m === "recent-good-then-fail") return json(200, { total_commits: 2, files: tsx, commits: [c1r, c2r] });
       if (m === "nofiles") return json(200, { total_commits: 1, commits: [commit] });
       if (m === "nocommits") return json(200, { total_commits: 1, files: [{ filename: "docs/a.md" }] });
       if (m === "capped-commit-nofiles") return json(200, { total_commits: 1, files: Array.from({ length: 300 }, (_, i) => ({ filename: "docs/d" + i + ".md" })), commits: [commit] });
       if (m === "clean") return json(200, { total_commits: 1, files: [{ filename: "docs/a.md" }], commits: [commit] });
     }
-    if (method === "GET" && url === API + "/commits/c1" && m === "capped-commit-nofiles") return json(200, {});
-    if (method === "GET" && url === API + "/commits/c1" && (m === "capped-commit-badentry" || m === "recent-badonly" || m === "recent-bad-then-good")) return json(200, { files: [{}] });
-    if (method === "GET" && url === API + "/commits/c1" && m === "recent-good-then-bad") return json(200, { files: [{ filename: "src/b.tsx" }] });
-    if (method === "GET" && url === API + "/commits/c2" && m === "recent-bad-then-good") return json(200, { files: [{ filename: "src/b.tsx" }] });
-    if (method === "GET" && url === API + "/commits/c2" && m === "recent-good-then-bad") return json(200, { files: [{}] });
+    if (method === "GET" && url === C1 && m === "capped-commit-nofiles") return json(200, {});
+    if (method === "GET" && url === C1 && (m === "capped-commit-badentry" || m === "recent-badonly" || m === "recent-bad-then-good")) return json(200, { files: [{}] });
+    if (method === "GET" && url === C1 && m === "recent-good-then-bad") return json(200, { files: [{ filename: "src/b.tsx" }] });
+    if (method === "GET" && url === C2 && m === "recent-bad-then-good") return json(200, { files: [{ filename: "src/b.tsx" }] });
+    if (method === "GET" && url === C2 && m === "recent-good-then-bad") return json(200, { files: [{}] });
+    // 조회 실패(500): GitHub 오류 응답은 '확인 끝'이 아니라 '모름'
+    if (method === "GET" && url === C1 && (m === "recent-fail-only" || m === "recent-fail-then-good")) return json(500, { message: "boom" });
+    if (method === "GET" && url === C1 && m === "recent-good-then-fail") return json(200, { files: [{ filename: "src/b.tsx" }] });
+    if (method === "GET" && url === C2 && m === "recent-fail-then-good") return json(200, { files: [{ filename: "src/b.tsx" }] });
+    if (method === "GET" && url === C2 && m === "recent-good-then-fail") return json(500, { message: "boom" });
   }
   if (method === "GET" && url.startsWith("https://prod.example.invalid/")) {
     if (process.env.MOCK_PROD === "hang") return hangUntilAbort(init.signal);
@@ -716,13 +878,48 @@ function expectWarnOnly(name, note) {
   assert.ok(!/기다림/.test(r.stdout), r.why);
   if (note) assert.match(body, /목록이 없어/, r.why);
   assert.match(r.stdout, /::warning::/, r.why);
+  return r;
 }
 test("경우표: compare files 항목이 깨지면(badentry) Issue를 닫지 않는다", () => expectWarnOnly("badentry", true));
 test("경우표: compare 이동 항목에 옛 경로가 없으면(badrename) Issue를 닫지 않는다", () => expectWarnOnly("badrename", true));
-test("경우표: 개별 커밋 응답이 깨지면(capped-commit-badentry) Issue를 닫지 않는다", () => expectWarnOnly("capped-commit-badentry", false));
-test("경우표: 최근 커밋 하나만 깨져도(recent-badonly) 유예하지 않고 경고한다", () => expectWarnOnly("recent-badonly", false));
-test("경우표: 깨진 최근 커밋 뒤에 정상 화면 커밋이 와도(recent-bad-then-good) 경고한다", () => expectWarnOnly("recent-bad-then-good", false));
-test("경우표: 정상 화면 커밋 뒤에 깨진 최근 커밋이 와도(recent-good-then-bad) 경고한다", () => expectWarnOnly("recent-good-then-bad", false));
+// 커밋 주소가 40자리 sha 그대로 불렸는지(가짜 GitHub가 정해진 주소로 답했는지)도 센다.
+const commitCalls = (r, sha) => r.count("GET", `${API_REPO}/commits/${sha}`);
+test("경우표: 개별 커밋 응답이 깨지면(capped-commit-badentry) Issue를 닫지 않는다", () => {
+  const r = expectWarnOnly("capped-commit-badentry", false);
+  assert.equal(commitCalls(r, SHA_C1), 1, r.why);
+});
+test("경우표: 최근 커밋 하나만 깨져도(recent-badonly) 유예하지 않고 경고한다", () => {
+  const r = expectWarnOnly("recent-badonly", false);
+  assert.equal(commitCalls(r, SHA_C1), 1, r.why);
+});
+test("경우표: 깨진 최근 커밋 뒤에 정상 화면 커밋이 와도(recent-bad-then-good) 경고한다", () => {
+  const r = expectWarnOnly("recent-bad-then-good", false);
+  assert.equal(commitCalls(r, SHA_C1), 1, r.why);
+  assert.equal(commitCalls(r, SHA_C2), 1, r.why);
+});
+test("경우표: 정상 화면 커밋 뒤에 깨진 최근 커밋이 와도(recent-good-then-bad) 경고한다", () => {
+  const r = expectWarnOnly("recent-good-then-bad", false);
+  assert.equal(commitCalls(r, SHA_C1), 1, r.why);
+  assert.equal(commitCalls(r, SHA_C2), 1, r.why);
+});
+// 커밋별 조회가 실패(GitHub 500·시간 초과)하면 그 커밋이 최근이어도 '기다림'이 아니라 '모름' 경고.
+test("경우표: 최근 커밋 조회 실패만 있어도(recent-fail-only) 유예하지 않고 경고한다", () => {
+  const r = expectWarnOnly("recent-fail-only", false);
+  assert.equal(r.count("GET", `${API_REPO}/commits/${SHA_C1}`), 1, r.why);
+  assert.match(r.stdout, /얼마나 밀렸는지 모른 채/, r.why);
+});
+test("경우표: 조회 실패 최근 커밋 뒤 정상 화면 커밋이 와도(recent-fail-then-good) 경고한다", () => {
+  const r = expectWarnOnly("recent-fail-then-good", false);
+  assert.equal(r.count("GET", `${API_REPO}/commits/${SHA_C1}`), 1, r.why);
+  assert.equal(r.count("GET", `${API_REPO}/commits/${SHA_C2}`), 1, r.why);
+  assert.match(r.stdout, /얼마나 밀렸는지 모른 채/, r.why);
+});
+test("경우표: 정상 화면 커밋 뒤 조회 실패 커밋이 와도(recent-good-then-fail) 경고한다", () => {
+  const r = expectWarnOnly("recent-good-then-fail", false);
+  assert.equal(r.count("GET", `${API_REPO}/commits/${SHA_C1}`), 1, r.why);
+  assert.equal(r.count("GET", `${API_REPO}/commits/${SHA_C2}`), 1, r.why);
+  assert.match(r.stdout, /얼마나 밀렸는지 모른 채/, r.why);
+});
 
 test("drift: compare가 정상이고 화면 변경이 없으면 기존처럼 '해결:' 댓글 후 Issue를 닫는다", () => {
   const r = runVerify("drift", { prodUrl: "https://prod.example.invalid", openIssue: true, mockCompare: "clean" });
@@ -734,17 +931,18 @@ test("drift: compare가 정상이고 화면 변경이 없으면 기존처럼 '�
 });
 
 test("collectCommitFiles: 목록이 빠진 응답은 complete:false (빈 배열은 정상)", async () => {
-  assert.deepEqual(await collectCommitFiles(async () => ({})), { files: [], complete: false });
+  assert.deepEqual(await collectCommitFiles(async () => ({})), { files: [], complete: false, failed: true });
   for (const bad of [{ files: null, next: null }, { files: {}, next: null }, { files: "x", next: null }, null]) {
     const r = await collectCommitFiles(async () => bad);
     assert.equal(r.complete, false, JSON.stringify(bad));
+    assert.equal(r.failed, true, JSON.stringify(bad));
     assert.deepEqual(r.files, []);
   }
   assert.deepEqual(await collectCommitFiles(async () => ({ files: [], next: null })), { files: [], complete: true });
   let n = 0;
   const second = await collectCommitFiles(async () => { n++; return n === 1 ? { files: [{ filename: "docs/a.md" }], next: "https://api.github.com/x?page=2" } : { next: null }; });
   assert.equal(n, 2);
-  assert.deepEqual(second, { files: ["docs/a.md"], complete: false });
+  assert.deepEqual(second, { files: ["docs/a.md"], complete: false, failed: true });
 });
 
 test("fileEntriesOk", () => {
@@ -811,6 +1009,9 @@ test("drift는 커밋별 파일을 다음 페이지까지 시간 예산 안에�
   assert.match(src, /const deadline = Date\.now\(\) \+ DRIFT_BUDGET_MS/);
   assert.match(src, /await collectCommitFiles\([\s\S]*?\{ deadline \}\)/);
   assert.match(src, /inspected\.push\(\{[^}]*complete/);
+  // 남은 시간을 요청 제한 시간으로 넘기고, 조회 실패 표시도 inspected에 넣는다
+  assert.match(src, /await collectCommitFiles\(\(u, t\) => ghPage\([^;]*\{ timeoutMs: t \}\)[\s\S]*?\{ deadline \}\)/);
+  assert.match(src, /inspected\.push\(\{[^}]*failed/);
   assert.equal(DRIFT_BUDGET_MS, 480000);
   assert.equal(REQUEST_TIMEOUT_MS, 20000);
 });
