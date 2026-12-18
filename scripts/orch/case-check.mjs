@@ -1,0 +1,351 @@
+#!/usr/bin/env node
+// 경우 먼저 검사 (엔진 2.107.0, 결정적, AI 호출 없음).
+// 계기(speed-1218, 사용자 2026-12-18 "결국 1차검수 실패 줄이는게 주요 목적" · "제대로막아"): 1차 검수 실패의 가장 큰 몫이
+// '경우의 수를 안 따짐'(동시 실행·순서·빈 값)이었다 — 허브 #668(동시 쓰기 반례 3번, 33.7분), #670(줄 선 순서 반대, 9.4분),
+// #686(마지막 응답 없음, 6.7분). 2.105.0은 SUMMARY에 경우 표를 '적으라'고만 했고(판정·감시·동시성 코드만) 아무도 확인하지 않았다.
+// 이제 코드를 바꾸는 모든 스텝은
+//   1) 코드를 고치기 **전에** .orch/CASES.md에 경우 표(| 경우 | 기대 동작 | 지키는 테스트 |)를 먼저 쓴다.
+//   2) 구현이 끝나면 이 검사가 기계로 본다: 표가 없거나 진짜 경우가 0개면 실패, 경우마다 적은 테스트 이름이
+//      이번 변경의 테스트 파일 추가 줄에 실제로 있어야 한다(없으면 실패). 코드보다 표를 늦게 썼으면 경고.
+//   3) 실패하면 검수에 넘기기 전에 같은 작업 안에서 구현 AI를 한 번 더 불러 빠진 경우·테스트를 채우게 한다
+//      (engine-claude-work 'Claude (경우 표 채우기)'). 그래도 모자라면 SUMMARY에 ⚠️로 적혀 검수자가 본다.
+// PM PR(orch:pm)은 pm-preflight.mjs가 같은 checkCases로 PR 본문의 경우 표를 본다.
+//   node case-check.mjs check   (env START_SHA, MODE, RUNNER_TEMP) → GITHUB_OUTPUT retry=true|false, prompt=…
+import fs from "node:fs";
+import path from "node:path";
+import { execFileSync } from "node:child_process";
+import { pathToFileURL } from "node:url";
+import { isDocLikePath, CASE_GROUPS, CASES_FIRST_CASES } from "./core.mjs";
+import { readTestSwitches } from "./test-switches.mjs";
+
+export const CASES_FILE = ".orch/CASES.md";
+/** 표에 꼭 따져 볼 묶음(모든 코드 공통, core.CASE_GROUPS). 2.105.0 CASE_TABLE_CASES에 겹침·되풀이·경계를 더했다(#668·#670·#686). */
+export const CASE_PROMPTS = CASES_FIRST_CASES;
+export const GROUP_LABELS = CASE_GROUPS.map(([l]) => l);
+/** 첫 칸 앞머리 [묶음] → 묶음 이름(없으면 null). */
+export const groupOf = (kase) => {
+  const m = /^\s*\[([^\]]+)\]/.exec(String(kase ?? ""));
+  return m && GROUP_LABELS.includes(m[1].trim()) ? m[1].trim() : null;
+};
+
+const CODE_EXT = /\.(m?[jt]sx?|cjs|py|sql|go|rs|sh|rb|java|kt|swift|php|cs)$/i;
+/** 경우 표가 필요한 '코드' 파일: 코드 확장자이고 문서·테스트·글 데이터가 아님(.orch 제외). */
+export const isCodeFile = (f) => {
+  const s = String(f ?? "");
+  return !s.startsWith(".orch/") && CODE_EXT.test(s) && !isDocLikePath(s);
+};
+const TEST_FILE = /(^|\/)(tests?|__tests__|e2e)\/.*\.(m?[jt]sx?|cjs|py)$|\.(test|spec)\.(m?[jt]sx?|cjs)$|(^|\/)test_[^/]*\.py$|_test\.py$/i;
+export const isTestPath = (f) => TEST_FILE.test(String(f ?? ""));
+
+const NA = /^(해당\s*없음|없음|n\/?a|-|—)(?=$|[\s—\-:,(])/i;
+const NA_EXPECT = /^(해당\s*없음|n\/a)(?=$|[\s—\-:,(])/i;
+const cells = (line) => line.trim().replace(/^\|/, "").replace(/\|\s*$/, "").split("|").map((c) => c.trim());
+
+/**
+ * 마크다운 경우 표 읽기. 머리줄(첫 칸에 '경우')과 구분줄(---)을 빼고, 칸이 3개 이상인 줄을 한 경우로 본다.
+ * 표가 여러 개면 '경우' 머리줄 뒤의 표만 읽는다.
+ * @returns {{case: string, expect: string, test: string, na: boolean}[]}
+ */
+export function parseCases(text) {
+  const out = [];
+  let inTable = false;
+  for (const raw of String(text ?? "").split("\n")) {
+    const line = raw.trim();
+    if (!line.startsWith("|")) { inTable = false; continue; }
+    const c = cells(line);
+    if (c.every((x) => /^:?-{2,}:?$/.test(x) || x === "")) continue;
+    if (!inTable) {
+      if (/경우|case/i.test(c[0] ?? "")) inTable = true;
+      continue;
+    }
+    if (c.length < 3 || !c[0]) continue;
+    const [kase, expect, ...rest] = c;
+    const test = rest.join(" | ").trim();
+    // 해당 없음은 테스트 칸으로 본다. 기대 칸의 '없음'은 '결과 없음'이라는 진짜 기대일 수 있다(#696 Codex P2) — 기대 칸은 '해당 없음'·n/a만 해당 없음.
+    // 2.110.0: 첫 칸에 '[묶음] 해당 없음 — 이유'로 적은 줄도 해당 없음(시험장 #614: 이유가 첫 칸에 있어 '이유 없음'으로 잘못 걸림).
+    const caseNa = NA_EXPECT.test(kase.replace(/^\s*\[[^\]]+\]\s*/, ""));
+    out.push({ case: kase, expect, test, na: caseNa || NA.test(test) || NA_EXPECT.test(expect) });
+  }
+  return out;
+}
+
+/** SUMMARY를 max자에 맞추되 엔진이 붙인 꼬리 글(tails)은 통째로 남기고 앞쪽 AI 글만 줄인다(#696 Codex P2). */
+export function fitSummary(body, tails, max = 6000) {
+  const t = (tails ?? []).filter(Boolean).join("\n\n");
+  const b = String(body ?? "");
+  if (!t) return b.slice(0, max);
+  if (!b) return t.slice(0, max);
+  const room = Math.max(0, max - t.length - 2);
+  return `${b.slice(0, room)}\n\n${t}`.slice(0, max);
+}
+
+/** 테스트 칸에서 찾을 이름 후보: `…` 안 글자들, 없으면 따옴표 안, 없으면 칸 전체. 4글자 미만은 버린다. */
+export function testNeedles(cell) {
+  const s = String(cell ?? "");
+  const pick = (re) => [...s.matchAll(re)].map((m) => m[1].trim()).filter((x) => x.length >= 4);
+  const bt = pick(/`([^`]+)`/g);
+  if (bt.length) return bt;
+  const q = pick(/["“]([^"”]+)["”]/g);
+  if (q.length) return q;
+  const whole = s.replace(/\s*\(.*?\)\s*$/, "").trim();
+  return whole.length >= 4 ? [whole] : [];
+}
+
+/** 테스트 파일 이름만 적은 칸(예: `flow.test.mjs`)은 이름이 아니다 — 무슨 테스트인지 모른다. */
+const FILE_ONLY = /^[\w./-]+\.(test|spec)\.[cm]?[jt]sx?$|^[\w./-]*test_[\w-]*\.py$/i;
+
+/**
+ * @param {{rows: ReturnType<typeof parseCases>, changed: string[], addedTests: string, order?: {cases: number, code: number}|null, present?: boolean}} a
+ *   addedTests: 이번 변경에서 테스트 파일에 더한 줄 전부(이어 붙인 글자).
+ * @returns {{needed: boolean, ok: boolean, problems: string[], warnings: string[], real: number, covered: number, code: string[]}}
+ */
+export function checkCases({ rows, changed, addedTests, existingTests = "", sticky = [], order = null, present = true, mode = "implement" }) {
+  const code = (changed ?? []).filter(isCodeFile);
+  const res = { needed: code.length > 0, ok: true, problems: [], warnings: [], real: 0, covered: 0, existing: 0, code };
+  if (!res.needed) return res;
+  const real = (rows ?? []).filter((r) => !r.na);
+  res.real = real.length;
+  if (!present) res.problems.push(`경우 표(${CASES_FILE})가 없음 — 코드 ${code.length}개를 바꿨는데 경우를 먼저 적지 않음`);
+  else if (!real.length) res.problems.push(`경우 표에 진짜 경우가 0개(빈 표 또는 전부 '해당 없음') — 코드 ${code.length}개를 바꿈`);
+  // 구현 회차: 아홉 묶음을 모두 따졌어야 한다(진짜 경우든 '해당 없음 — 이유'든 한 줄 이상). 수정 회차는 지적마다 경우 한 줄이면 된다.
+  if (present && mode !== "fix") {
+    const seen = new Set((rows ?? []).map((r) => groupOf(r.case)).filter(Boolean));
+    const lacking = GROUP_LABELS.filter((g) => !seen.has(g));
+    if (lacking.length) res.problems.push(`따지지 않은 묶음 ${lacking.length}개: ${lacking.map((g) => `[${g}]`).join(" ")} — 묶음마다 경우 한 줄 또는 '해당 없음 — 이유'`);
+    const why = (x) => /[—\-:]\s*\S.*\S/.test(String(x ?? "").replace(/^\s*\[[^\]]+\]\s*/, "").replace(/^(해당\s*없음|없음|n\/?a)/i, ""));
+    const naNoWhy = (rows ?? []).filter((r) => r.na && !why(r.test) && !why(r.expect) && !why(r.case));
+    if (naNoWhy.length) res.problems.push(`'해당 없음'에 이유가 없는 줄 ${naNoWhy.length}개: ${naNoWhy.slice(0, 5).map((r) => `'${r.case}'`).join(", ")}`);
+  }
+  // 2.111.0: 앞 값을 남기는 코드가 있으면 '값 → 다음(마지막) 응답 없음·실패' 경우를 적었어야 한다(허브 #686).
+  if (present && (sticky ?? []).length) {
+    const has = (rows ?? []).some((r) => !r.na && STICKY_CASE.test(`${r.case} ${r.expect}`) && STICKY_EMPTY.test(`${r.case} ${r.expect}`));
+    if (!has) res.problems.push(`앞 값을 남기는 코드 ${sticky.length}곳(${sticky.slice(0, 3).map((x) => `${x.file}:${x.line} \`${x.text}\``).join(", ")})이 있는데 '값이 있다가 다음·마지막 응답이 비거나 실패하는 경우'(값→null)가 표에 없음 — [되풀이]에 그 경우와 테스트를 적을 것. 앞 값을 남기는 게 맞으면 기대 동작에 이유를 적는다`);
+  }
+  const hay = String(addedTests ?? "");
+  // 2.110.0: 이미 있는 테스트가 지키는 경우도 지킨 것으로 친다(시험장 #614: 기존 테스트를 적었다고 '모자람' → 검수 FAIL,
+  // 다시 채우기가 바꾸지 않은 함수의 테스트까지 더해 '범위 밖'으로 또 FAIL). 새 코드의 경우는 새 테스트가 지키는지 검수자가 본다.
+  const old = String(existingTests ?? "");
+  const missing = [];
+  for (const r of real) {
+    const needles = testNeedles(r.test).filter((n) => !FILE_ONLY.test(n));
+    if (needles.length && needles.some((n) => hay.includes(n))) res.covered++;
+    else if (needles.length && needles.some((n) => old.includes(n))) { res.covered++; res.existing++; }
+    else missing.push(r);
+  }
+  if (missing.length) {
+    res.problems.push(`테스트가 이번 변경에 없는 경우 ${missing.length}개: ${missing.slice(0, 8).map((r) => `'${r.case}'${r.test ? `(적은 테스트: ${r.test.slice(0, 60)})` : "(테스트 칸 비어 있음)"}`).join(", ")}${missing.length > 8 ? " …" : ""}`);
+  }
+  if (order && order.code >= 0 && (order.cases < 0 || order.cases > order.code)) {
+    res.warnings.push(order.cases < 0 ? "경우 표를 쓰는 기록이 실행 기록에 없음(다른 방법으로 썼을 수 있음)" : "경우 표를 코드보다 나중에 씀 — 다음부터 코드 전에 먼저");
+  }
+  res.ok = res.problems.length === 0;
+  return res;
+}
+
+/**
+ * 2.111.0 앞 값을 남기는 코드 찾기(허브 #686 재현 시험장 #610: 구현 AI가 \`if (got) seen = got\`를 다시 썼고, 경우 표에는
+ * '늘 null'과 '불일치 되풀이'만 있고 '불일치 뒤 마지막 응답 null'(값→null)은 없어 1차 검수에서 FAIL했다).
+ * 코드 줄 목록에서 '값이 있을 때만 덮어써 앞 값을 남기는' 모양을 찾는다.
+ * @param {{file: string, line: number, text: string}[]} lines
+ */
+export const STICKY_RES = [
+  /\bif\s*\(\s*([A-Za-z_$][\w$]*)\s*(?:!==?\s*(?:null|undefined)\s*)?\)\s*\{?\s*([A-Za-z_$][\w$.]*)\s*=\s*\1\s*;?\s*\}?\s*$/,
+  /\b([A-Za-z_$][\w$.]*)\s*=\s*([A-Za-z_$][\w$]*)\s*(?:\?\?|\|\|)\s*\1\s*;?\s*$/,
+];
+export function stickySites(lines) {
+  const out = [];
+  for (const l of lines ?? []) {
+    const t = String(l.text ?? "").replace(/\/\/.*$/, "").trim();
+    if (!t || /^\s*(\*|\/\*|#)/.test(t)) continue;
+    for (const re of STICKY_RES) {
+      const m = re.exec(t);
+      if (m && m[1] !== m[2]) { out.push({ file: l.file, line: l.line, text: t.slice(0, 80) }); break; }
+    }
+  }
+  return out;
+}
+/** 2.111.0: git diff(-U40) 글에서 새 쪽 줄(바뀐 줄 + 앞뒤 문맥)만 {file, line, text}로. 엔진 구현 검사와 pm-preflight가 같이 쓴다. */
+export function diffCodeLines(diff) {
+  const out = [];
+  let file = "", ln = 0;
+  for (const l of String(diff ?? "").split("\n")) {
+    if (l.startsWith("+++ ")) { file = l.replace(/^\+\+\+ (b\/)?/, ""); continue; }
+    if (l.startsWith("--- ")) continue;
+    const h = /^@@ -\d+(?:,\d+)? \+(\d+)/.exec(l);
+    if (h) { ln = Number(h[1]); continue; }
+    if (!file || l.startsWith("-") || l.startsWith("\\")) continue;
+    if (l.startsWith("+") || l.startsWith(" ")) { out.push({ file, line: ln, text: l.slice(1) }); ln++; }
+  }
+  return out;
+}
+/** 표에 '값이 있다가 다음·마지막 응답이 비거나 실패' 경우가 있는지. */
+export const STICKY_CASE = /(마지막|다음\s*(회차|응답|번|읽기|호출)|앞\s*(회차|값)|이전\s*값|있다가|→\s*(null|없|빈|실패|예외)|\bthen\b|\blast\b)/i;
+export const STICKY_EMPTY = /(null|undefined|없|비[어었]|빈|실패|예외|던지|throw|오류|못\s*읽)/i;
+
+const WRITE_TOOLS = new Set(["Write", "Edit", "MultiEdit", "NotebookEdit"]);
+/**
+ * 실행 기록(claude-code-action execution file)에서 첫 경우 표 쓰기와 첫 코드 파일 고치기의 순서(도구 호출 번호, 없으면 -1).
+ */
+export function writeOrder(messages) {
+  let i = 0, cases = -1, code = -1;
+  for (const m of Array.isArray(messages) ? messages : []) {
+    const content = m?.message?.content;
+    if (m?.type !== "assistant" || !Array.isArray(content)) continue;
+    for (const c of content) {
+      if (c?.type !== "tool_use") continue;
+      i++;
+      const input = c.input ?? {};
+      const fp = String(input.file_path ?? input.notebook_path ?? "");
+      const isCases = (WRITE_TOOLS.has(c.name) && /(^|\/)\.orch\/CASES\.md$/.test(fp))
+        || (c.name === "Bash" && /\.orch\/CASES\.md/.test(String(input.command ?? "")) && /(>|tee\s)/.test(String(input.command ?? "")));
+      if (isCases && cases < 0) cases = i;
+      const rel = fp.replace(/^.*?\/(?=(src|app|lib|scripts|pages|components|server|api|db|backend|frontend|packages)\/)/, "");
+      if (WRITE_TOOLS.has(c.name) && fp && !isCases && isCodeFile(rel) && code < 0) code = i;
+    }
+  }
+  return { cases, code };
+}
+
+/** 검사 결과를 SUMMARY에 붙일 글. */
+export function summaryNote(res, rows, { mode } = {}) {
+  // 2.110.0: 수정 회차에 코드 파일을 안 바꿨으면(경우 표·테스트만 고침) 그렇다고 적는다 — 시험장 #613은 이 글이 없어
+  // 검수자가 '지난 ⚠️가 풀렸는지 확인할 수 없음'으로 다시 FAIL했다.
+  if (!res.needed) return mode === "fix" ? "### 경우 표 검사 (엔진 자동, 2.110.0): 이번 수정은 코드 파일을 바꾸지 않음(테스트·표만) — 검사할 코드 없음" : "";
+  const head = res.ok ? `### 경우 표 검사 (엔진 자동, 2.107.0): ✅ 경우 ${res.real}개 · 테스트 있음 ${res.covered}/${res.real}${res.existing ? ` (그중 기존 테스트 ${res.existing}개)` : ""}` : `### 경우 표 검사 (엔진 자동, 2.107.0): ⚠️ 모자람 — 검수자는 빠진 경우를 먼저 볼 것`;
+  const lines = [head, ...res.problems.map((p) => `- ❌ ${p}`), ...res.warnings.map((w) => `- ⚠️ ${w}`)];
+  const real = (rows ?? []).filter((r) => !r.na);
+  if (real.length) lines.push("", "| 경우 | 기대 동작 | 지키는 테스트 |", "|---|---|---|", ...real.slice(0, 30).map((r) => `| ${r.case} | ${r.expect} | ${r.test} |`));
+  return lines.join("\n");
+}
+
+/** 같은 작업 안에서 구현 AI를 한 번 더 부를 때 줄 지시. */
+export function retryPrompt(res, { mode } = {}) {
+  return [
+    "# 경우 표 채우기 (엔진 2.107.0 — 검수에 넘기기 전 마지막 한 번)",
+    "",
+    `방금 끝낸 ${mode === "fix" ? "수정" : "구현"}을 엔진이 기계로 확인했더니 경우 표가 모자랍니다. 검수에 넘어가기 전에 이것만 고치세요.`,
+    "",
+    ...res.problems.map((p) => `- ${p}`),
+    "",
+    "할 일:",
+    `1. \`${CASES_FILE}\`에 표를 채운다: \`| 경우 | 기대 동작 | 지키는 테스트 |\`. 바꾼 코드(${res.code.slice(0, 6).join(", ")})에 대해 첫 칸을 묶음 이름으로 시작해 아홉 묶음을 모두 따진다: ${CASE_PROMPTS.join(" · ")}. 묶음마다 해당하는 경우를 한 줄 이상, 해당 없으면 그 묶음 한 줄에 \`해당 없음 — 이유\`. 진짜 경우가 적어도 하나는 있어야 한다.`,
+    "2. '지키는 테스트' 칸에는 테스트 파일 안에 실제로 있는 테스트 이름(test(\"…\")·it(\"…\")·def test_… 의 글자)을 백틱으로 적는다. 파일 이름만 적으면 안 된다.",
+    "3. 테스트가 없는 경우는 테스트를 새로 쓴다. 그 테스트가 지키는 코드 한 곳을 일부러 틀리게 바꿔 실패하는지 확인하고 되돌린다. 테스트가 실패하면 코드를 고친다(경우가 버그를 찾은 것).",
+    "4. 이번 스텝에서 바꾸거나 새로 만든 함수·동작의 경우만 적는다. 바꾸지 않은 함수의 경우를 표에 넣거나 그 테스트를 새로 더하지 않는다(범위 밖이라 검수에서 FAIL). 이미 있는 테스트가 지키는 경우는 그 테스트 이름을 적으면 된다.",
+    "5. 다른 파일은 건드리지 않는다. 테스트를 돌려 통과를 확인하고 SUMMARY.md 끝에 '경우 표 보완: 새 테스트 n개'를 한 줄 더한다.",
+  ].join("\n");
+}
+
+/**
+ * 2.113.0: 경우 표 채우기를 새 대화가 아니라 방금 끝난 구현 대화를 이어서 한다(--resume <세션>).
+ * 새 대화는 저장소·지시를 처음부터 다시 읽느라 시험장 #612에서 6분(18:15:34–18:21:35) 들었다. 같은 잡·같은 작업 폴더라 대화 파일이 남아 있다.
+ * 실행 기록(stream-json)의 첫 system init 줄의 session_id. UUID 모양이 아니면 '' (명령줄에 넣으므로 다른 글자는 받지 않음).
+ */
+export const SESSION_ID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+export function sessionIdOf(transcript) {
+  const a = Array.isArray(transcript) ? transcript : [];
+  const init = a.find((e) => e && e.type === "system" && e.subtype === "init" && typeof e.session_id === "string")
+    ?? a.find((e) => e && typeof e.session_id === "string");
+  const id = String(init?.session_id ?? "").trim();
+  return SESSION_ID_RE.test(id) ? id : "";
+}
+export const resumeArgs = (transcript) => { const id = sessionIdOf(transcript); return id ? `--resume ${id}` : ""; };
+
+/** 첫 실행 기록 뒤에 두 번째를 붙인다. 두 번째가 첫 기록을 이미 담고 있으면(같은 파일을 이어 쓴 경우) 두 번째만. */
+export function joinTranscripts(first, second) {
+  const a = Array.isArray(first) ? first : [], b = Array.isArray(second) ? second : [];
+  if (!b.length) return a;
+  if (a.length && b.length >= a.length && JSON.stringify(b.slice(0, a.length)) === JSON.stringify(a)) return b;
+  return [...a, ...b];
+}
+
+function git(...args) {
+  try { return execFileSync("git", args, { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"], maxBuffer: 1 << 28 }).trim(); } catch { return ""; }
+}
+
+/** 지금 작업 폴더(커밋 안 한 것 포함)에서 startSha 대비 바뀐 파일과 테스트 파일 추가 줄. */
+export function collect(startSha) {
+  const changed = [...new Set([
+    ...git("diff", "--name-only", "--no-renames", startSha).split("\n"),
+    ...git("ls-files", "--others", "--exclude-standard").split("\n"),
+  ].filter(Boolean).filter((f) => !f.startsWith(".orch/")))];
+  const tests = changed.filter(isTestPath);
+  let added = tests.length ? git("diff", "--no-renames", "-U0", startSha, "--", ...tests).split("\n").filter((l) => l.startsWith("+") && !l.startsWith("+++")).map((l) => l.slice(1)).join("\n") : "";
+  for (const t of tests) {   // 새 파일(추적 안 함)은 diff에 안 나온다 → 통째로
+    if (!git("ls-files", "--", t)) { try { added += "\n" + fs.readFileSync(t, "utf8"); } catch { /* 없음 */ } }
+  }
+  // 2.110.0: 저장소의 다른 테스트 파일 전체(이미 있는 테스트 이름 찾기용, 최대 4MB).
+  let existing = "";
+  for (const t of git("ls-files").split("\n").filter(isTestPath)) {
+    if (existing.length > 4 << 20) break;
+    try { existing += "\n" + fs.readFileSync(t, "utf8"); } catch { /* 없음 */ }
+  }
+  // 2.111.0: 바꾼 코드 파일의 바뀐 곳 앞뒤 40줄(앞 값을 남기는 코드 찾기용). 새 파일(추적 안 함)은 통째로.
+  const code = changed.filter(isCodeFile);
+  const codeLines = [];
+  if (code.length) {
+    codeLines.push(...diffCodeLines(git("diff", "--no-renames", "-U40", startSha, "--", ...code)));
+    for (const f of code) {
+      if (git("ls-files", "--", f)) continue;
+      try { fs.readFileSync(f, "utf8").split("\n").forEach((text, i) => codeLines.push({ file: f, line: i + 1, text })); } catch { /* 없음 */ }
+    }
+  }
+  return { changed, added, existing, codeLines };
+}
+
+export function runCheck({ startSha, execFile, mode = "implement" } = {}) {
+  let text = "", present = false;
+  try { text = fs.readFileSync(CASES_FILE, "utf8"); present = true; } catch { /* 없음 */ }
+  const rows = parseCases(text);
+  const { changed, added, existing, codeLines } = collect(startSha);
+  let order = null;
+  try { if (execFile && fs.existsSync(execFile)) order = writeOrder(JSON.parse(fs.readFileSync(execFile, "utf8"))); } catch { order = null; }
+  return { rows, res: checkCases({ rows, changed, addedTests: added, existingTests: existing, sticky: mode === "fix" ? [] : stickySites(codeLines), order, present, mode }) };
+}
+
+function setOutput(k, v) {
+  const out = process.env.GITHUB_OUTPUT;
+  const s = String(v ?? "");
+  if (!out) { console.log(`${k}=${s.slice(0, 200)}`); return; }
+  const tag = `EOF_${Math.random().toString(36).slice(2)}`;
+  fs.appendFileSync(out, `${k}<<${tag}\n${s}\n${tag}\n`);
+}
+
+if (import.meta.url === pathToFileURL(process.argv[1] ?? "").href) {
+  const cmd = process.argv[2];
+  if (cmd === "check") {
+    const startSha = process.env.START_SHA;
+    const mode = process.env.MODE;
+    if (!startSha || mode === "merge" || fs.existsSync(path.join(process.env.RUNNER_TEMP ?? ".", "merge-main")) || fs.existsSync(".orch/BLOCKED.md")) {
+      setOutput("retry", "false");
+      process.exit(0);
+    }
+    const { res } = runCheck({ startSha, mode, execFile: path.join(process.env.RUNNER_TEMP ?? ".", "claude-execution-output.json") });
+    console.log(res.needed ? (res.ok ? `경우 표 ✅ ${res.covered}/${res.real}` : `경우 표 모자람: ${res.problems.join(" / ")}`) : "코드 변경 없음 — 경우 표 필요 없음");
+    for (const w of res.warnings) console.log(`경고: ${w}`);
+    let retry = res.needed && !res.ok;
+    // 2.113.0 시험장 전용: forceCaseRetry 스위치면 표가 맞아도 한 번 채우기 단계를 돌려 '이어서 채우기' 경로를 실제로 시험한다.
+    if (!retry && res.needed && mode !== "fix" && readTestSwitches(process.env)?.forceCaseRetry) {
+      retry = true;
+      res.problems = ["시험장 시험(forceCaseRetry): 표를 한 번 더 훑어 빠진 경우만 더하세요. 다 맞으면 아무것도 바꾸지 말고 끝내세요."];
+      console.log("시험장 시험 스위치: 경우 표 채우기 단계를 일부러 한 번 돌림");
+    }
+    setOutput("retry", retry ? "true" : "false");
+    if (retry) setOutput("prompt", retryPrompt(res, { mode }));
+  } else if (cmd === "save-transcript" || cmd === "join-transcript") {
+    // 두 번째 Claude 실행이 실행 기록 파일을 덮어쓰므로, 첫 기록을 따로 두었다가 뒤에 이어 붙인다(토큰·주간 사용량·도구 규칙이 둘 다 셈).
+    const dir = process.env.RUNNER_TEMP ?? ".";
+    const main = path.join(dir, "claude-execution-output.json"), first = path.join(dir, "claude-execution-output-first.json");
+    const read = (f) => { try { const a = JSON.parse(fs.readFileSync(f, "utf8")); return Array.isArray(a) ? a : []; } catch { return []; } };
+    if (cmd === "save-transcript") {
+      if (fs.existsSync(main)) fs.copyFileSync(main, first);
+      const args = resumeArgs(read(main));   // 2.113.0: 이어서 할 대화
+      setOutput("resume_args", args);
+      console.log(args ? `구현 대화를 이어서 경우 표를 채움 (${args})` : "대화 번호 없음 — 새 대화로 채움");
+    }
+    else if (fs.existsSync(first)) { fs.writeFileSync(main, JSON.stringify(joinTranscripts(read(first), read(main)))); console.log("실행 기록 둘을 이어 붙임"); }
+  } else {
+    console.error("usage: case-check.mjs check|save-transcript|join-transcript");
+    process.exit(2);
+  }
+}

@@ -4147,7 +4147,7 @@ test("경로 점검(12-13) 모델 스위치: Sonnet OFF면 일반 스텝을 prep
 });
 
 // 2.105.0: 커밋 단계가 SUMMARY 끝에 스텝 전체의 `git diff --stat`(기준 = run 브랜치와 갈린 곳)을 붙인다 — 검수가 'diff 확인 기록 없음'으로 FAIL하지 않게(허브 #683).
-async function commitRun({ mode, summary, files, runFirst = null }) {
+async function commitRun({ mode, summary, files, runFirst = null, cases = null }) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "orch-commit-"));
   const g = (cwd, ...a) => execFileSync("git", ["-c", "user.name=t", "-c", "user.email=t@t", ...a], { cwd, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] });
   g(dir, "init", "-q", "--bare", "origin.git");
@@ -4164,6 +4164,7 @@ async function commitRun({ mode, summary, files, runFirst = null }) {
   for (const [f, t] of Object.entries(files)) fs.writeFileSync(path.join(work, f), t);
   fs.mkdirSync(path.join(work, ".orch"));
   fs.writeFileSync(path.join(work, ".orch/SUMMARY.md"), summary);
+  if (cases != null) fs.writeFileSync(path.join(work, ".orch/CASES.md"), cases);
   const out = path.join(dir, "out");
   const cwd = process.cwd();
   const saved = { ...process.env };
@@ -4199,4 +4200,19 @@ test("2.105.0 commit: SUMMARY and the commit message end with the step's git dif
   // no SUMMARY written -> nothing invented
   const none = await commitRun({ mode: "implement", summary: "", files: { "d.mjs": "d\n" } });
   assert.ok(!none.summaries[0].includes(C.DIFF_STAT_HEAD));
+});
+
+test("2.107.0 commit: 경우 표 검사 결과가 SUMMARY·커밋 메시지에 붙어 검수자가 본다(없으면 ⚠️, 채우면 ✅, 문서만이면 없음)", async () => {
+  const sum = "## 변경 요약\n- x";
+  const bad = await commitRun({ mode: "implement", summary: sum, files: { "a.mjs": "export const a = 1;\n" } });
+  assert.match(bad.summaries[0], /### 경우 표 검사 \(엔진 자동, 2\.107\.0\): ⚠️/);
+  assert.ok(bad.msg.includes("경우 표 검사"), "검수는 git log -1로 읽는다");
+  const groups = ["빈 값", "없음", "실패", "잘림", "겹침", "순서", "되풀이", "경로", "경계"];
+  const table = ["| 경우 | 기대 동작 | 지키는 테스트 |", "|---|---|---|", "| [빈 값] 입력 없음 | 0 | `입력이 없으면 0` |",
+    ...groups.slice(1).map((g) => `| [${g}] 이 함수에 없음 | 해당 없음 — 상수만 내보냄 | 해당 없음 — 위와 같음 |`)].join("\n");
+  const good = await commitRun({ mode: "implement", summary: sum, cases: table, files: { "a.mjs": "export const a = 1;\n", "a.test.mjs": 'test("입력이 없으면 0", () => {});\n' } });
+  assert.match(good.summaries[0], /경우 표 검사 \(엔진 자동, 2\.107\.0\): ✅ 경우 1개 · 테스트 있음 1\/1/);
+  assert.ok(good.summaries[0].indexOf("경우 표 검사") < good.summaries[0].indexOf(C.DIFF_STAT_HEAD), "diff --stat은 끝에 그대로");
+  const docs = await commitRun({ mode: "implement", summary: sum, files: { "NOTES.md": "x\n" } });
+  assert.ok(!docs.summaries[0].includes("경우 표 검사"));
 });

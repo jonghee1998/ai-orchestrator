@@ -798,11 +798,12 @@ test("foreignCommits / stepMergePr (2.100.4): only commits the engine did not ma
   assert.equal(C.shortShas(["a1", "b2", "c3", "d4", "e5"]), "a1, b2, c3 외 2개");
 });
 
-test("autoResolver (2.81.0): patch notes and Markdown only; code and tests stay with the AI", () => {
+test("autoResolver (2.81.0, 2.112.0): patch notes, Markdown, and (2.112.0) test files with the safe resolver; code stays with the AI", () => {
   assert.equal(C.autoResolver("src/lib/patchnotes.ts"), C.resolvePatchNotes);
   assert.equal(C.autoResolver("docs/DATA_SOURCES.md"), C.resolveMarkdownAdds);
   assert.equal(C.autoResolver("README.MD"), C.resolveMarkdownAdds);
-  for (const f of ["tests/lesson-v2.test.mjs", "app/page.tsx", "docs/architecture.json", "docs/x.md.bak", "", undefined]) assert.equal(C.autoResolver(f), null, String(f));
+  assert.equal(C.autoResolver("tests/lesson-v2.test.mjs"), C.resolveTestAdds);
+  for (const f of ["app/page.tsx", "docs/architecture.json", "docs/x.md.bak", "", undefined]) assert.equal(C.autoResolver(f), null, String(f));
 });
 
 test("resolvePatchNotes (2.81.0): diff3 markers give the same result as the default style", () => {
@@ -897,7 +898,14 @@ test("IMPL_SELF_REVIEW (2.92.0): 구현·수정 지시가 검수 기준과 같�
   // 2.105.0: 판정·감시·동시성·API 페이지 코드면 SUMMARY에 경우 표 + 경우마다 테스트, '모름'은 실패 쪽(fail-closed)
   assert.ok(C.IMPL_SELF_REVIEW.includes(C.IMPL_CASE_TABLE));
   for (const k of ["판정", "감시", "동시성", "페이지", "경우 표", "SUMMARY", "fail-closed", "테스트"]) assert.ok(C.IMPL_CASE_TABLE.includes(k), k);
-  for (const c of C.CASE_TABLE_CASES) assert.ok(C.IMPL_CASE_TABLE.includes(c), c);
+  // 2.107.0: 구현 지시는 옛 경우 목록 대신 아홉 묶음 "경우 먼저" 표를 코드보다 먼저 쓰게 한다(엔진이 case-check로 확인).
+  for (const c of C.CASES_FIRST_CASES) assert.ok(C.IMPL_CASE_TABLE.includes(c), c);
+  for (const k of [".orch/CASES.md", "| 경우 | 기대 동작 | 지키는 테스트 |", "전에", "해당 없음 — 이유", "백틱"]) assert.ok(C.IMPL_CASE_TABLE.includes(k), k);
+  assert.equal(C.CASE_GROUPS.length, 9);
+  for (const g of ["빈 값", "없음", "실패", "잘림", "겹침", "순서", "되풀이", "경로", "경계"]) assert.ok(C.CASE_GROUPS.some(([l]) => l === g), g);
+  // 검수는 엔진 검사 ⚠️를 FAIL로, 표에 없던 경우를 따로 지적한다. 수정은 지적마다 경우 표 줄+테스트를 먼저.
+  for (const k of ["경우 표 검사", "⚠️", "FAIL", "경우 표에 없던 경우"]) assert.ok(C.REVIEW_CASES.includes(k), k);
+  for (const k of ["CASES.md", "테스트"]) assert.ok(C.FIX_CASES.includes(k), k);
   for (const c of ["빈 값", "키 없음", "시간 초과", "예외", "설정 없음", "A→B", "B→A"]) assert.ok(C.CASE_TABLE_CASES.join("·").includes(c), c);
   assert.match(C.FAIL_CLOSED, /성공·'문제 없음'으로 치지 않는다/);
 });
@@ -1276,4 +1284,51 @@ test("2.106.0 finalCoveredBySteps: 최종 PR 커밋이 모두 통과한 스텝 P
   assert.equal(C.finalCoveredBySteps([], { stepShas: ["a".repeat(40)] }), false, "빈 목록은 모름");
   assert.equal(C.finalCoveredBySteps([{ sha: "unread-3" }], { stepShas: [] }), false, "다 못 읽은 목록 자리표시");
   assert.equal(C.finalCoveredBySteps([{}], { stepShas: [undefined] }), false, "sha 없는 커밋");
+});
+
+// 2.112.0 재발 방지: 시험장 #613 마지막 PR이 test/strings.test.mjs 충돌로 막힘(두 계획이 같은 가져오기 줄에 이름을 하나씩 더하고 테스트를 덧붙임).
+const CONFLICT_613 = [
+  "import { test } from 'node:test';",
+  "<<<<<<< HEAD",
+  "import { slugify, truncate } from '../src/strings.mjs';",
+  "||||||| bbe2ec9",
+  "import { slugify } from '../src/strings.mjs';",
+  "=======",
+  "import { slugify, capitalize } from '../src/strings.mjs';",
+  "",
+  "test('capitalize basic', () => {});",
+  ">>>>>>> origin/main",
+  "",
+  "test('truncate basic', () => {});",
+].join("\n");
+test("2.112.0 #613: 테스트 파일 충돌 — 같은 가져오기 줄 이름 합치기 + 양쪽이 더한 테스트 둘 다 남기기", () => {
+  assert.equal(C.autoResolver("test/strings.test.mjs"), C.resolveTestAdds);
+  assert.equal(C.autoResolver("tests/test_prices.py"), C.resolveTestAdds);
+  assert.equal(C.autoResolver("src/strings.mjs"), null, "코드 파일은 여전히 AI 몫");
+  const r = C.resolveTestAdds(CONFLICT_613);
+  assert.equal(r, ["import { test } from 'node:test';", "import { slugify, truncate, capitalize } from '../src/strings.mjs';", "", "test('capitalize basic', () => {});", "", "test('truncate basic', () => {});"].join("\n"));
+  assert.equal(C.resolveTestAdds(["<<<<<<< H", "from app.x import a, b", "||||||| b", "from app.x import a", "=======", "from app.x import a, c", ">>>>>>> m"].join("\n")), "from app.x import a, b, c");
+  // 바탕이 빈 덩어리(양쪽 덧붙임)는 우리 것 → 그쪽 것
+  assert.equal(C.resolveTestAdds(["x", "<<<<<<< H", "test('a')", "||||||| b", "=======", "test('b')", ">>>>>>> m"].join("\n")), "x\ntest('a')\ntest('b')");
+});
+test("2.112.0 #613: 테스트 본문을 서로 다르게 고쳤거나, 모듈이 다르거나, 이름을 뺐거나, diff3 표시가 아니면 null(AI가 푼다)", () => {
+  const hunk = (o, b, t) => ["<<<<<<< H", ...o, "||||||| b", ...b, "=======", ...t, ">>>>>>> m"].join("\n");
+  assert.equal(C.resolveTestAdds(hunk(["assert.equal(f(1), 2);"], ["assert.equal(f(1), 1);"], ["assert.equal(f(1), 3);"])), null);
+  assert.equal(C.resolveTestAdds(hunk(["import { a, b } from './x.mjs';"], ["import { a } from './x.mjs';"], ["import { a, c } from './y.mjs';"])), null, "모듈이 다름");
+  assert.equal(C.resolveTestAdds(hunk(["import { b } from './x.mjs';"], ["import { a } from './x.mjs';"], ["import { a, c } from './x.mjs';"])), null, "한쪽이 이름을 뺌");
+  assert.equal(C.resolveTestAdds(["<<<<<<< H", "a", "=======", "b", ">>>>>>> m"].join("\n")), null, "diff3 아님");
+  assert.equal(C.resolveTestAdds("no conflict"), null);
+  assert.equal(C.resolveTestAdds(["=======", "x"].join("\n")), null, "떠도는 표시");
+});
+// 2.112.0 검수 지적(PR #701, Claude 대체 검수 FAIL): 같은 첫 줄로 시작하는 두 블록을 '앞줄 한 번만'으로 합치면 코드가 깨진다.
+test("2.112.0 검수 지적: 같은 첫 줄(describe·def·장식 줄)로 시작하는 두 블록은 섞지 않고 null(AI 몫), 통째로 같거나 빈 줄만 겹치면 합친다", () => {
+  const hunk = (o, t) => ["<<<<<<< H", ...o, "||||||| b", "=======", ...t, ">>>>>>> m"].join("\n");
+  assert.equal(C.resolveTestAdds(hunk(['describe("s", () => {', '  test("a", () => {});', "});"], ['describe("s", () => {', '  test("b", () => {});', "});"])), null, "describe 같은 첫 줄 → 닫는 줄 하나 남는 문법 오류 막기");
+  assert.equal(C.resolveTestAdds(hunk(["def test_x():", "    assert f(1) == 1"], ["def test_x():", "    assert f(2) == 2"])), null, "파이썬 같은 함수 이름 → 두 본문이 한 함수로 섞임 막기");
+  assert.equal(C.resolveTestAdds(hunk(["@pytest.fixture", "def a(): return 1"], ["@pytest.fixture", "def b(): return 2"])), null, "같은 장식 줄 → 한쪽이 장식을 잃음 막기");
+  assert.equal(C.resolveTestAdds(hunk(["test('a')"], ["test('a')"])), "test('a')", "통째로 같으면 한 번");
+  assert.equal(C.resolveTestAdds(hunk(["", "test('a')"], ["", "test('b')"])), "\ntest('a')\ntest('b')", "빈 줄만 겹치면 빈 줄 한 번 + 우리 것 + 그쪽 것");
+  // 가져오기 줄 뒤 나머지에도 같은 규칙
+  const imp = ["<<<<<<< H", "import { a, b } from './x.mjs';", "def test_x():", "    assert 1", "||||||| b", "import { a } from './x.mjs';", "=======", "import { a, c } from './x.mjs';", "def test_x():", "    assert 2", ">>>>>>> m"].join("\n");
+  assert.equal(C.resolveTestAdds(imp), null, "가져오기 뒤 나머지가 같은 첫 줄로 시작");
 });

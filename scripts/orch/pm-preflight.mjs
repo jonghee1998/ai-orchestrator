@@ -18,6 +18,7 @@ import path from "node:path";
 import { execFileSync, spawnSync } from "node:child_process";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { impactViolations, waivedFiles, ARCH_WAIVER_RE } from "./doc-sync.mjs";
+import { parseCases, checkCases, summaryNote, isTestPath, isCodeFile, diffCodeLines, stickySites, CASES_FILE } from "./case-check.mjs";
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 export const LINE_PREFIX = "pm-preflight:";
@@ -94,7 +95,7 @@ function sh(cwd, cmd, args, opts = {}) {
  * 검사 전부. 돌려주는 값: {ok, line, details[]}. details는 사람이 읽는 줄(실패 이유 포함).
  * cwd: 저장소 뿌리, base: 비교 기준, run: 테스트를 실제로 돌리나.
  */
-export function runPreflight({ cwd = process.cwd(), base = "origin/main", run = true, fetch = true, log = () => {} } = {}) {
+export function runPreflight({ cwd = process.cwd(), base = "origin/main", run = true, fetch = true, log = () => {}, casesFile = null } = {}) {
   const git = (...a) => sh(cwd, "git", a);
   const details = [];
   const parts = [];
@@ -177,17 +178,48 @@ export function runPreflight({ cwd = process.cwd(), base = "origin/main", run = 
     if (vc.ok) parts.push(vc.msg);
     else fail(vc.msg);
   }
-  return { ok, line: preflightLine({ ok, parts, base, head }), details };
+  // 5) 2.107.0 경우 먼저: 코드를 바꾼 PM PR도 아홉 묶음 경우 표 + 경우마다 이번 변경의 테스트(1차 검수 실패의 가장 큰 몫, 12-18 #654·#655·#657 주간 잠금).
+  //    표는 커밋하지 않는 파일(기본 .orch/CASES.md, --cases <경로>)에 쓰고, 아래 caseNote를 PR 본문에 붙인다(검수자가 읽음).
+  let caseNote = "";
+  {
+    const cf = casesFile ? path.resolve(cwd, casesFile) : path.join(cwd, CASES_FILE);
+    let text = "", present = false;
+    try { text = fs.readFileSync(cf, "utf8"); present = true; } catch { /* 없음 */ }
+    const tests = changed.filter(isTestPath);
+    let added = "";
+    try { if (tests.length) added = git("diff", "--no-renames", "-U0", `${mb}...HEAD`, "--", ...tests).split("\n").filter((l) => l.startsWith("+") && !l.startsWith("+++")).map((l) => l.slice(1)).join("\n"); } catch { /* 없음 */ }
+    // 2.110.0: 저장소에 이미 있는 테스트 이름도 '지킴'으로 친다(엔진 case-check.collect와 같게, #699 검수).
+    let existing = "";
+    try {
+      for (const t of git("ls-files").split("\n").filter(isTestPath)) {
+        if (existing.length > 4 << 20) break;
+        try { existing += "\n" + fs.readFileSync(path.join(cwd, t), "utf8"); } catch { /* 없음 */ }
+      }
+    } catch { /* 없음 */ }
+    // 2.111.0: 앞 값을 남기는 코드(바뀐 곳 앞뒤 40줄)가 있으면 '값→다음 응답 null' 경우를 요구(엔진 구현 검사와 같게, #686).
+    let sticky = [];
+    try { const code = changed.filter(isCodeFile); if (code.length) sticky = stickySites(diffCodeLines(git("diff", "--no-renames", "-U40", `${mb}...HEAD`, "--", ...code))); } catch { /* 없음 */ }
+    const rows = parseCases(text);
+    const res = checkCases({ rows, changed, addedTests: added, existingTests: existing, sticky, present, mode: "implement" });
+    if (res.needed) {
+      caseNote = summaryNote(res, rows);
+      if (res.ok) parts.push(`경우 표 ${res.real}개·테스트 ${res.covered}/${res.real}`);
+      else fail("경우 표 모자람", res.problems.map((p) => `❌ ${p}`).concat(`ℹ️ ${path.relative(cwd, cf) || cf}에 \`| 경우 | 기대 동작 | 지키는 테스트 |\` 표를 쓰고(커밋하지 않음) 다시 돌리기`));
+    }
+  }
+  return { ok, line: preflightLine({ ok, parts, base, head }), details, caseNote };
 }
 
 function main() {
   const argv = process.argv.slice(2);
-  const base = argv.find((a) => !a.startsWith("--")) || "origin/main";
+  const base = argv.find((a, i) => !a.startsWith("--") && argv[i - 1] !== "--cases") || "origin/main";
   let root = process.cwd();
   try { root = sh(process.cwd(), "git", ["rev-parse", "--show-toplevel"]); } catch { /* not a repo — runPreflight reports */ }
-  const r = runPreflight({ cwd: root, base, run: !argv.includes("--no-run"), fetch: !argv.includes("--no-fetch"), log: argv.includes("--verbose") ? console.log : () => {} });
+  const ci = argv.indexOf("--cases");
+  const r = runPreflight({ cwd: root, base, run: !argv.includes("--no-run"), fetch: !argv.includes("--no-fetch"), log: argv.includes("--verbose") ? console.log : () => {}, casesFile: ci >= 0 ? argv[ci + 1] : null });
   for (const d of r.details) console.log(d);
   console.log("");
+  if (r.caseNote) { console.log("PR 본문에 아래 경우 표 검사도 붙이세요(검수자가 읽음):"); console.log(r.caseNote); console.log(""); }
   console.log("PR 본문에 아래 줄을 그대로 붙이세요:");
   console.log(r.line);
   process.exit(r.ok ? 0 : 1);
