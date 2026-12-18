@@ -62,6 +62,11 @@ export function driftMinutes(commits, now = Date.now()) {
 // U 중 30분 넘은 것(또는 날짜 모름)이 있으면 S가 최근이어도 경고한다 — 절대 "다 배포됨"으로 닫지 않는다.
 // complete가 없는 항목은 다 본 것으로 친다.
 export function driftAge({ changedCount, inspected, listed = [], total, filesCapped = false, now = Date.now() }) {
+  // 조회 실패(시간 초과·요청 실패·목록 없는 응답·예산 소진) 커밋이 하나라도 있으면 날짜·유예와 관계없이 '모름'으로 경고한다.
+  if (inspected.some((c) => c.failed === true)) return { mins: null, stale: true, unknown: true, truncated: true };
+  // 총개수가 정수가 아니거나 음수면(또는 양수인데 목록이 전부 비어 있으면) 믿을 수 없다 → '모름'.
+  if (total !== undefined && (!Number.isInteger(total) || total < 0)) return { mins: null, stale: true, unknown: true, truncated: true };
+  if (total > 0 && !listed.length && !inspected.length) return { mins: null, stale: true, unknown: true, truncated: true };
   const fromCommits = screenCommits(inspected);
   const incomplete = inspected.filter((c) => c.complete === false);
   if (!changedCount && !fromCommits.length) {
@@ -141,6 +146,30 @@ export function fileEntriesOk(list) {
   });
 }
 
+const GIT_SHA_RE = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/i;
+
+/**
+ * compare 응답의 모양 검사. 하나라도 틀리면 false(모름 → 경고, Issue 안 닫음).
+ * files 항목·commits 항목(sha 형식·중복)·total_commits(정수, 목록 길이 이상)·서로의 모순까지 본다.
+ */
+export function compareShapeOk(cmp) {
+  if (!cmp || typeof cmp !== "object" || Array.isArray(cmp)) return false;
+  if (!Array.isArray(cmp.files) || !fileEntriesOk(cmp.files)) return false;
+  if (!Array.isArray(cmp.commits)) return false;
+  const seen = new Set();
+  for (const c of cmp.commits) {
+    if (c === null || typeof c !== "object" || Array.isArray(c)) return false;
+    if (typeof c.sha !== "string" || !GIT_SHA_RE.test(c.sha)) return false;
+    const key = c.sha.toLowerCase();
+    if (seen.has(key)) return false;
+    seen.add(key);
+  }
+  if (!Number.isInteger(cmp.total_commits) || cmp.total_commits < cmp.commits.length) return false;
+  if (cmp.commits.length === 0 && cmp.total_commits !== 0) return false;
+  if (cmp.files.length > 0 && cmp.commits.length === 0) return false;
+  return true;
+}
+
 /** `git diff --name-only -z` 출력(NUL 구분)을 경로 배열로. */
 export function parseNameOnlyZ(out) {
   return out ? out.split("\0").filter(Boolean) : [];
@@ -176,22 +205,35 @@ async function ghRequest(url, label, init = {}, { fetchImpl = fetch, token = pro
   return res;
 }
 
-async function gh(path, init = {}) {
-  const res = await ghRequest(`${API_ORIGIN}${path}`, path, init);
+/** 요청 제한 시간이 양의 유한수인지. 아니면 요청하지 않고 던진다(0·NaN·Infinity로 제한 없는 요청이 나가지 않게). */
+function checkTimeout(timeoutMs) {
+  if (typeof timeoutMs !== "number" || !Number.isFinite(timeoutMs) || !(timeoutMs > 0)) throw new Error(`잘못된 요청 제한 시간: ${String(timeoutMs)}`);
+}
+
+/** GitHub API 요청(경로). init.signal이 없으면 timeoutMs(기본 20초) 제한을 붙인다 — compare·report·저장소 정보 모두. */
+export async function gh(path, init = {}, { fetchImpl = fetch, token = process.env.GITHUB_TOKEN, timeoutMs = REQUEST_TIMEOUT_MS } = {}) {
+  let signal = init.signal;
+  if (!signal) { checkTimeout(timeoutMs); signal = AbortSignal.timeout(timeoutMs); }
+  const res = await ghRequest(`${API_ORIGIN}${path}`, path, { ...init, signal }, { fetchImpl, token });
   return res.status === 204 ? null : res.json();
 }
 
-/** 한 페이지를 읽고 Link 헤더의 다음 페이지 주소를 같이 돌려준다. 절대 주소는 api.github.com 것만 따른다. */
-export async function ghPage(pathOrUrl, { fetchImpl = fetch, token = process.env.GITHUB_TOKEN } = {}) {
+/** 한 페이지를 읽고 Link 헤더의 다음 페이지 주소를 같이 돌려준다. 절대 주소는 api.github.com 것만 따른다.
+ *  timeoutMs(기본 20초) 안에 끝나지 않으면 중단하고, 양의 유한수가 아니면 요청하지 않고 던진다. */
+export async function ghPage(pathOrUrl, { fetchImpl = fetch, token = process.env.GITHUB_TOKEN, timeoutMs = REQUEST_TIMEOUT_MS } = {}) {
   let url;
   if (typeof pathOrUrl === "string" && pathOrUrl.startsWith("/")) url = `${API_ORIGIN}${pathOrUrl}`;
   else if (isGithubApiUrl(pathOrUrl)) url = pathOrUrl;
   else throw new Error(`허용 안 된 GitHub 주소: ${String(pathOrUrl).slice(0, 200)}`);
-  const res = await ghRequest(url, pathOrUrl, { signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS), redirect: "error" }, { fetchImpl, token });
+  checkTimeout(timeoutMs);
+  const res = await ghRequest(url, pathOrUrl, { signal: AbortSignal.timeout(timeoutMs), redirect: "error" }, { fetchImpl, token });
   return { json: res.status === 204 ? null : await res.json(), next: nextLink(res.headers.get("link")) };
 }
 
-/** 커밋 하나의 바뀐 파일을 다음 페이지까지 모은다. 끝까지 확실히 봤을 때만 complete:true. 예외는 밖으로 던지지 않는다. */
+/** 커밋 하나의 바뀐 파일을 다음 페이지까지 모은다. 끝까지 확실히 봤을 때만 complete:true. 예외는 밖으로 던지지 않는다.
+ *  fetchPage(next, timeoutMs): 요청 제한 시간은 남은 시간과 REQUEST_TIMEOUT_MS 중 작은 값.
+ *  조회 실패(마감 지남·NaN 마감·예외·시간 초과·목록 없는 응답·응답 뒤 마감)는 failed:true — driftAge가 유예 없이 '모름'으로 경고한다.
+ *  페이지 상한·3000개 상한·같은 next 되풀이는 구조 한계라 failed를 붙이지 않는다. */
 export async function collectCommitFiles(fetchPage, { maxPages = COMMIT_FILE_PAGES_CAP, deadline = Infinity, now = Date.now } = {}) {
   const files = [];
   const seen = new Set();
@@ -199,16 +241,20 @@ export async function collectCommitFiles(fetchPage, { maxPages = COMMIT_FILE_PAG
   let calls = 0;
   let next = null;
   for (;;) {
-    if (calls >= maxPages || now() >= deadline) return { files, complete: false };
+    if (calls >= maxPages) return { files, complete: false };
+    const remaining = deadline - now();
+    if (!(remaining > 0)) return { files, complete: false, failed: true }; // NaN 마감도 마감으로 본다
     let page;
     calls++;
-    try { page = await fetchPage(next); } catch { return { files, complete: false }; }
+    try { page = await fetchPage(next, Math.min(REQUEST_TIMEOUT_MS, remaining)); } catch { return { files, complete: false, failed: true }; }
     // 목록이 빠진 응답(없음·null·객체·문자열)을 빈 목록으로 뭉개 '끝까지 봄'으로 치지 않는다.
-    if (!Array.isArray(page?.files)) return { files, complete: false };
+    if (!Array.isArray(page?.files)) return { files, complete: false, failed: true };
     if (!fileEntriesOk(page.files)) return { files, complete: false, malformed: true };
     const list = page.files;
     items += list.length;
     files.push(...changedPaths(list));
+    // 응답이 마감 뒤에 왔으면 next가 없어도 '끝까지 봄'으로 치지 않고 더 요청하지 않는다.
+    if (!(deadline - now() > 0)) return { files, complete: false, failed: true };
     const nx = page?.next ?? null;
     if (!nx) return { files, complete: items < COMMIT_FILES_API_CAP };
     if (seen.has(nx)) return { files, complete: false };
@@ -305,7 +351,15 @@ async function main() {
     process.stdout.write(screenChangedResult({ tag, files }));
     return;
   }
-  const url = await prodUrl(repo);
+  let url;
+  if (mode === "drift") {
+    // 저장소 조회가 실패·시간 초과여도 예외로 끝내지 않는다 — 화면 변경을 확인 못 한 '모름'이라 경고하고 Issue는 닫지 않는다. 오류 원문은 출력하지 않는다.
+    try { url = await prodUrl(repo); } catch {
+      await report(repo, false, "운영 주소를 저장소 설정(Website)에서 읽지 못해(오류 또는 20초 초과) 화면 변경을 확인 못 함 — 다음 건강검진에서 다시 확인");
+      console.log("::warning::운영 주소 조회 실패로 화면 변경을 확인 못 함");
+      return;
+    }
+  } else url = await prodUrl(repo);
   if (!url && (mode === "wait" || mode === "drift")) {
     // 주소를 모르면 실제 화면을 확인 못 한 것이다 — 성공으로 끝내지 않고 [deploy] Issue에 적는다.
     // 다른 모드는 report 없이 아래 마지막 throw(알 수 없는 모드)로 간다.
@@ -330,8 +384,13 @@ async function main() {
   if (mode === "drift") {
     const seen = await liveBuild(url, REQUEST_TIMEOUT_MS);
     if (!seen) { await report(repo, false, `실제 주소 ${url} 에서 빌드 표시(orch-build)를 못 읽음 — 옛 빌드이거나 사이트가 안 열림`); return; }
-    const cmp = await gh(`/repos/${repo}/compare/${seen}...main`);
-    if (!cmp || typeof cmp !== "object" || !Array.isArray(cmp.files) || !Array.isArray(cmp.commits) || !fileEntriesOk(cmp.files)) {
+    let cmp;
+    try { cmp = await gh(`/repos/${repo}/compare/${seen}...main`); } catch {
+      await report(repo, false, `실제 주소 ${url} 빌드 ${seen.slice(0, 7)} 와 main 비교 요청이 실패해(오류 또는 20초 초과) 화면 변경을 확인 못 함 — 다음 건강검진에서 다시 확인`);
+      console.log("::warning::main 비교 요청 실패로 화면 변경을 확인 못 함");
+      return;
+    }
+    if (!compareShapeOk(cmp)) {
       // 파일·커밋 목록이 빠졌거나 항목이 깨진 응답은 '변경 없음'이 아니다 — Issue를 닫지 않고 다음 건강검진에서 다시 본다.
       await report(repo, false, `실제 주소 ${url} 빌드 ${seen.slice(0, 7)} 와 main 비교 응답에 파일·커밋 목록이 없어서 또는 형식이 틀려 화면 변경을 확인 못 함 — 다음 건강검진에서 다시 확인`);
       console.log("::warning::main 비교 응답에 파일·커밋 목록이 없어서 또는 형식이 틀려 화면 변경을 확인 못 함");
@@ -344,13 +403,13 @@ async function main() {
     const listed = cmp.commits.map((c) => ({ date: c.commit?.committer?.date }));
     const inspected = [];
     if (changed.length || filesCapped) {
-      // 파일 300개 넘는 커밋은 다음 페이지까지(커밋당 최대 10쪽, 요청당 20초, 전체 8분). 예산이 다 되면
-      // 남은 커밋은 조회 없이 complete:false로 넣어 driftAge가 '모름'으로 판정하게 한다(루프는 멈추지 않음).
+      // 파일 300개 넘는 커밋은 다음 페이지까지(커밋당 최대 10쪽, 요청당 min(20초, 남은 시간), 전체 8분). 예산이 다 되거나
+      // 조회가 실패하면 그 커밋은 failed:true로 넣어 driftAge가 최근이어도 유예 없이 '모름'으로 판정하게 한다(루프는 멈추지 않음).
       const deadline = Date.now() + DRIFT_BUDGET_MS;
       for (const c of cmp.commits.slice(-100)) {
         const date = c.commit?.committer?.date;
-        const { files, complete, malformed } = await collectCommitFiles((u) => ghPage(u ?? `/repos/${repo}/commits/${c.sha}`).then(({ json, next }) => ({ files: json?.files, next })), { deadline });
-        inspected.push({ date, files, complete, malformed });
+        const { files, complete, malformed, failed } = await collectCommitFiles((u, t) => ghPage(u ?? `/repos/${repo}/commits/${c.sha}`, { timeoutMs: t }).then(({ json, next }) => ({ files: json?.files, next })), { deadline });
+        inspected.push({ date, files, complete, malformed, failed });
       }
     }
     if (!changed.length) changed = [...new Set(screenCommits(inspected).flatMap((c) => screenFiles(c.files)))];
