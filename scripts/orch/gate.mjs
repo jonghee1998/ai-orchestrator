@@ -40,4 +40,4 @@ function main() {
   if (!d.run && process.env.GITHUB_STEP_SUMMARY) fs.appendFileSync(process.env.GITHUB_STEP_SUMMARY, `⏸️ AI 단계 건너뜀: ${d.reason}\n`);
 }
 
-if (import.meta.url === pathToFileURL(process.argv[1] ?? "").href) applyWeeklyLock(process.env).then(main);   // 2.103.0: 주간 사용량 잠금
+if (import.meta.url === pathToFileURL(process.argv[1] ?? "").href) applyWeeklyLock(process.env, { cmd: process.argv[2] }).then(main);   // 2.103.0: 주간 사용량 잠금

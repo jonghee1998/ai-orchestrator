@@ -57,9 +57,14 @@ export async function readWeeklyLock(env = {}, { fetchFn = fetch, nowMs = Date.n
 
 /**
  * 엔진 진입점이 맨 먼저 부른다. env.ORCH_CLAUDE_LOCK 을 채운다(이미 값이 있으면 — 테스트·상위 단계가 넘긴 경우 — 그대로 둠).
- * 2.103.0 사용자 결정: 잠긴 동안은 Claude·Codex 모두 새 작업을 멈춘다. 하던 작업 하나는 끝낸다(진입점에서만 막음).
+ * 2.103.0 사용자 결정: 잠긴 동안은 Claude·Codex 모두 새 작업을 멈춘다. 하던 작업 하나는 끝낸다 — opts.cmd가 FINISH_CMDS면 잠그지 않음.
  */
+// 이미 시작한 작업을 마무리하는 단계(AI가 끝낸 결과 올리기·커밋). 잠금은 새 작업 시작만 막으므로 여기선 읽지 않는다 —
+// 그 작업의 Claude 실행이 방금 기준을 넘겨도 결과를 버리지 않게(허브 #657 Codex 지적: pm-unblock publish가 끝난 진단을 버림).
+export const FINISH_CMDS = new Set(["publish", "commit", "review-publish", "claude", "claude-prompt"]);
+
 export async function applyWeeklyLock(env = process.env, opts = {}) {
+  if (FINISH_CMDS.has(opts.cmd)) { env.ORCH_CLAUDE_LOCK = ""; return { lock: "", finishing: true }; }
   if (env.ORCH_CLAUDE_LOCK != null && env.ORCH_CLAUDE_LOCK !== "") return { lock: env.ORCH_CLAUDE_LOCK, skipped: true };
   try {
     const r = await readWeeklyLock(env, opts);

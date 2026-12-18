@@ -183,5 +183,5 @@ async function publish() {
 if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
   const cmd = { prepare, "claude-prompt": async () => claudePromptCmd(), publish }[process.argv[2]];
   if (!cmd) { console.error("usage: idea-review.mjs prepare|claude-prompt|publish"); process.exit(2); }
-  applyWeeklyLock(process.env).then(cmd).catch((e) => { console.error(e); process.exit(1); });   // 2.103.0: 주간 사용량 잠금
+  applyWeeklyLock(process.env, { cmd: process.argv[2] }).then(cmd).catch((e) => { console.error(e); process.exit(1); });   // 2.103.0: 주간 사용량 잠금
 }

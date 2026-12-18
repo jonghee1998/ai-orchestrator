@@ -5,7 +5,7 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
 import * as C from "./core.mjs";
-import { readWeeklyLock, applyWeeklyLock, lockRepos, HUB } from "./weekly-lock.mjs";
+import { readWeeklyLock, applyWeeklyLock, lockRepos, HUB, FINISH_CMDS } from "./weekly-lock.mjs";
 import { weekFromTranscript, recordWeek } from "./weekly-record.mjs";
 import { SANDBOX_REPO } from "./test-switches.mjs";
 
@@ -177,6 +177,22 @@ test("2.103.0 시험장만: fakeClaudeWeek·claudeCap 으로 덮어 실제 잠�
   assert.equal(other.cap, 50);
 });
 
+test("2.103.0 하던 작업 마무리(결과 올리기·커밋)는 잠그지 않음 — 방금 Claude 실행이 기준을 넘겨도 결과를 버리지 않게", async () => {
+  const sw = JSON.stringify({ until: iso(60), fakeClaudeWeek: { pct: 90, resetsAt: RESET } });
+  for (const cmd of ["publish", "commit", "review-publish"]) {
+    const env = { GITHUB_REPOSITORY: SANDBOX_REPO, ORCH_TEST_SWITCHES: sw };
+    const r = await applyWeeklyLock(env, { cmd, fetchFn: async () => { throw new Error("마무리 단계는 읽지 않음"); }, nowMs: NOW });
+    assert.equal(env.ORCH_CLAUDE_LOCK, "", cmd);
+    assert.equal(r.finishing, true);
+    assert.equal(C.gateReason(C.readSwitches(env)), null, cmd);
+  }
+  // 새 작업 시작은 그대로 잠김
+  const env = { GITHUB_REPOSITORY: SANDBOX_REPO, ORCH_TEST_SWITCHES: sw };
+  await applyWeeklyLock(env, { cmd: "prepare", fetchFn: fakeGitHub({}).f, nowMs: NOW });
+  assert.match(env.ORCH_CLAUDE_LOCK, /지금 90% ≥ 잠금 50%/);
+  assert.match(C.gateReason(C.readSwitches(env)), /지금 90%/);
+});
+
 // ---- 빠짐 방지(정적 점검)
 const HERE = path.dirname(new URL(import.meta.url).pathname);
 const ROOT = path.resolve(HERE, "../..");
@@ -189,7 +205,7 @@ test("2.103.0 스위치를 읽는 모든 엔진 진입점은 먼저 applyWeeklyL
     const usesGate = /\breadSwitches\(|\bdecideGate\(/.test(src) && /process\.argv\[1\]/.test(src);
     // models.mjs CLI는 모델 이름만 고른다(관문은 그 앞 단계 plan-next·plan-revise·gate.mjs가 잠금을 읽고 판정).
     if (!usesGate || /(weekly-lock|core|models)\.mjs$/.test(f)) continue;
-    if (!/applyWeeklyLock\(process\.env\)/.test(src)) missing.push(path.relative(ROOT, f));
+    if (!/applyWeeklyLock\(process\.env, \{ cmd\b/.test(src)) missing.push(path.relative(ROOT, f));   // cmd를 넘겨야 마무리 단계가 잠기지 않음
   }
   assert.deepEqual(missing, []);
 });
@@ -205,4 +221,19 @@ test("2.103.0 Claude를 돌리고 토큰을 세는 워크플로는 모두 주간
   }
   assert.deepEqual(missing, []);
   assert.match(fs.readFileSync(path.join(dir, "usage.yml"), "utf8"), /weekly-record\.mjs" ?"\$RUNNER_TEMP\/usage\.jsonl"|weekly-record\.mjs "\$RUNNER_TEMP\/usage\.jsonl"/, "3시간마다 확인도 메모를 고침(잠긴 동안에도 값이 새로워지게)");
+});
+
+test("2.103.0 워크플로에서 사용량 메모 뒤에 오는 엔진 단계는 모두 마무리 단계(FINISH_CMDS)다 — 끝난 결과를 잠금이 버리지 않게", () => {
+  const dir = path.join(ROOT, ".github/workflows");
+  const bad = [];
+  for (const f of fs.readdirSync(dir).filter((x) => x.endsWith(".yml"))) {
+    const lines = fs.readFileSync(path.join(dir, f), "utf8").split("\n");
+    const at = lines.findIndex((l) => /weekly-record\.mjs/.test(l));
+    if (at < 0) continue;
+    for (const l of lines.slice(at + 1)) {
+      const m = /(?:orch\/|scripts\/)(main|gate|plan-next|plan-review|plan-revise|pm-merge|pm-unblock|idea-review|retro)\.mjs"?\s+([\w-]+)/.exec(l);
+      if (m && !FINISH_CMDS.has(m[2])) bad.push(`${f}: ${m[1]} ${m[2]}`);
+    }
+  }
+  assert.deepEqual(bad, []);
 });
