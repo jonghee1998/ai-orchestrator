@@ -708,8 +708,12 @@ const json = (status, body) => new Response(JSON.stringify(body), { status, head
 globalThis.fetch = async (input, init = {}) => {
   const url = String(input);
   const method = (init.method ?? "GET").toUpperCase();
-  appendFileSync(process.env.MOCK_LOG, JSON.stringify({ url, method, body: init.body ?? null }) + "\\n");
-  if (method === "GET" && url === API) return json(200, { homepage: process.env.MOCK_HOMEPAGE || null });
+  appendFileSync(process.env.MOCK_LOG, JSON.stringify({ url, method, body: init.body ?? null, signal: Boolean(init.signal) }) + "\\n");
+  if (method === "GET" && url === API) {
+    if (process.env.MOCK_REPO === "error") return json(500, { message: "boom-repo" });
+    if (process.env.MOCK_REPO === "timeout") throw new DOMException("x", "TimeoutError");
+    return json(200, { homepage: process.env.MOCK_HOMEPAGE || null });
+  }
   if (method === "GET" && url.startsWith(API + "/issues?labels=")) return json(200, process.env.MOCK_OPEN_ISSUE ? [{ number: 7 }] : []);
   if (method === "POST" && url === API + "/issues") return json(201, {});
   if (method === "POST" && url === API + "/issues/7/comments") return json(201, {});
@@ -726,6 +730,8 @@ globalThis.fetch = async (input, init = {}) => {
     const C2 = API + "/commits/" + SHA_C2;
     const tsx = [{ filename: "src/a.tsx" }];
     if (method === "GET" && url === API + "/compare/" + process.env.EXPECT + "...main") {
+      if (m === "compare-error") return json(500, { message: "boom-compare" });
+      if (m === "compare-timeout") throw new DOMException("x", "TimeoutError");
       if (m === "badentry") return json(200, { total_commits: 1, files: [{ filename: "docs/a.md" }, {}], commits: [commit] });
       if (m === "badrename") return json(200, { total_commits: 1, files: [{ filename: "docs/a.png", status: "renamed" }], commits: [commit] });
       if (m === "capped-commit-badentry") return json(200, { total_commits: 1, files: Array.from({ length: 300 }, (_, i) => ({ filename: "docs/d" + i + ".md" })), commits: [commit] });
@@ -759,7 +765,7 @@ globalThis.fetch = async (input, init = {}) => {
 };
 `;
 
-function runVerify(mode, { prodUrl, homepage, openIssue = false, stepSummary = false, mockProd, mockCompare, waitMin = "1" } = {}) {
+function runVerify(mode, { prodUrl, homepage, openIssue = false, stepSummary = false, mockProd, mockCompare, mockRepo, waitMin = "1" } = {}) {
   const dir = mkdtempSync(join(tmpdir(), "deploy-verify-mock-"));
   const mock = join(dir, "mock-fetch.mjs");
   writeFileSync(mock, MOCK_FETCH_SRC);
@@ -772,6 +778,7 @@ function runVerify(mode, { prodUrl, homepage, openIssue = false, stepSummary = f
     GITHUB_REPOSITORY: "o/r", GITHUB_TOKEN: "x", EXPECT: FAKE_EXPECT, WAIT_MIN: waitMin, MOCK_LOG: log,
     ...(mockProd ? { MOCK_PROD: mockProd } : {}),
     ...(mockCompare ? { MOCK_COMPARE: mockCompare } : {}),
+    ...(mockRepo ? { MOCK_REPO: mockRepo } : {}),
     ...(prodUrl ? { ORCH_PROD_URL: prodUrl } : {}),
     ...(homepage ? { MOCK_HOMEPAGE: homepage } : {}),
     ...(openIssue ? { MOCK_OPEN_ISSUE: "1" } : {}),
@@ -928,6 +935,57 @@ test("drift: compare가 정상이고 화면 변경이 없으면 기존처럼 '�
   const comments = r.calls.filter((c) => c.method === "POST" && c.url === `${API_REPO}/issues/7/comments`);
   assert.equal(comments.length, 1, r.why);
   assert.ok(JSON.parse(comments[0].body).body.startsWith("해결:"), r.why);
+});
+
+// 요청 실패·시간 초과는 예외로 끝나지 않고 경고(Issue는 닫지 않음). 요청에 시간 제한 신호(signal)가 붙었는지도 기록으로 확인한다.
+function expectWarnNoClose(r, bodyRe, signalUrl) {
+  assert.equal(r.code, 0, r.why);
+  assert.equal(r.count("PATCH", `${API_REPO}/issues/7`), 0, r.why);
+  const comments = r.calls.filter((c) => c.method === "POST" && c.url === `${API_REPO}/issues/7/comments`);
+  assert.equal(comments.length, 1, r.why);
+  const body = JSON.parse(comments[0].body).body;
+  assert.ok(!body.startsWith("해결:"), r.why);
+  assert.match(body, bodyRe, r.why);
+  assert.match(r.stdout, /::warning::/, r.why);
+  assert.ok(!/boom|TimeoutError/.test(r.stdout + r.stderr), r.why);
+  assert.ok(!/\bx\b/.test(r.stdout + r.stderr), r.why);
+  const sent = r.calls.filter((c) => c.method === "GET" && c.url === signalUrl);
+  assert.ok(sent.length >= 1, r.why);
+  assert.ok(sent.every((c) => c.signal === true), r.why);
+}
+const COMPARE_URL = `${API_REPO}/compare/${FAKE_EXPECT}...main`;
+test("drift: compare-error — compare 요청이 500이면 경고만 남기고 Issue를 닫지 않는다", () => {
+  const r = runVerify("drift", { prodUrl: "https://prod.example.invalid", openIssue: true, mockCompare: "compare-error" });
+  expectWarnNoClose(r, /비교 요청이 실패/, COMPARE_URL);
+  assert.match(r.stdout, /main 비교 요청 실패로 화면 변경을 확인 못 함/, r.why);
+});
+test("drift: compare-timeout — compare 요청이 시간 초과면 경고만 남기고 Issue를 닫지 않는다", () => {
+  const r = runVerify("drift", { prodUrl: "https://prod.example.invalid", openIssue: true, mockCompare: "compare-timeout" });
+  expectWarnNoClose(r, /비교 요청이 실패/, COMPARE_URL);
+  assert.match(r.stdout, /main 비교 요청 실패로 화면 변경을 확인 못 함/, r.why);
+});
+test("drift: 저장소 조회 실패(mockRepo error)면 경고만 남기고 Issue를 닫지 않는다", () => {
+  const r = runVerify("drift", { openIssue: true, mockRepo: "error" });
+  expectWarnNoClose(r, /운영 주소를 저장소 설정/, API_REPO);
+  assert.match(r.stdout, /운영 주소 조회 실패로 화면 변경을 확인 못 함/, r.why);
+  assert.equal(r.calls.filter((c) => c.url.startsWith("https://prod.example.invalid")).length, 0, r.why);
+});
+test("drift: 저장소 조회 시간 초과(mockRepo timeout)면 경고만 남기고 Issue를 닫지 않는다", () => {
+  const r = runVerify("drift", { openIssue: true, mockRepo: "timeout" });
+  expectWarnNoClose(r, /운영 주소를 저장소 설정/, API_REPO);
+  assert.match(r.stdout, /운영 주소 조회 실패로 화면 변경을 확인 못 함/, r.why);
+  assert.equal(r.calls.filter((c) => c.url.startsWith("https://prod.example.invalid")).length, 0, r.why);
+});
+test("drift: 저장소 조회 실패 + 열린 Issue 없음이면 새 Issue를 만든다(⑶)", () => {
+  const r = runVerify("drift", { mockRepo: "error" });
+  assert.equal(r.code, 0, r.why);
+  assert.equal(r.count("POST", `${API_REPO}/issues`), 1, r.why);
+  assert.equal(r.count("PATCH", `${API_REPO}/issues/7`), 0, r.why);
+});
+test("drift: ORCH_PROD_URL이 있으면 저장소 GET을 하지 않는다(⑷)", () => {
+  const r = runVerify("drift", { prodUrl: "https://prod.example.invalid", mockRepo: "error", mockCompare: "clean" });
+  assert.equal(r.code, 0, r.why);
+  assert.equal(r.count("GET", API_REPO), 0, r.why);
 });
 
 test("collectCommitFiles: 목록이 빠진 응답은 complete:false (빈 배열은 정상)", async () => {
