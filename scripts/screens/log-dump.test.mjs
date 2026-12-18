@@ -30,8 +30,9 @@ test("이름이 경로처럼 생긴 사진은 찍지도 되돌리지도 않는�
 });
 
 test("고르는 사진: 폰 폭 390과 WebKit만, 최대 장수 제한", () => {
-  const names = ["agents-360.png", "agents-390.png", "agents-430.png", "agents-webkit-360.png", "failures.json", "home-390.png"];
-  assert.deepEqual(pickShots(names), ["agents-390.png", "agents-webkit-360.png", "home-390.png"]);
+  const names = ["agents-360.png", "agents-390.png", "agents-430.png", "agents-webkit-360.png", "failures.json", "home-390.png", "architecture-expanded-390.png", "projects-390.png"];
+  // 기본 탭 사진 → WebKit → 펼침 사진 순(이름순이면 크기 한도에 걸려 projects 탭이 빠졌음)
+  assert.deepEqual(pickShots(names), ["agents-390.png", "home-390.png", "projects-390.png", "agents-webkit-360.png", "architecture-expanded-390.png"]);
   const many = Array.from({ length: 30 }, (_, i) => `t${String(i).padStart(2, "0")}-390.png`);
   assert.equal(pickShots(many).length, MAX_FILES);
 });
@@ -56,4 +57,18 @@ test("명령으로 큰 사진을 파이프로 찍어도 끝까지 나간다(proc
   assert.equal(shots.size, 2);
   assert.ok(shots.get("agents-webkit-390.png").equals(big));
   fs.rmSync(dir, { recursive: true, force: true });
+});
+
+test("로그 조각 경계의 BOM이 줄 앞에 끼어도 사진을 되돌린다(12-18 #693 실제 로그)", () => {
+  const lines = encode([{ name: "architecture-expanded-390.png", data: Buffer.concat([PNG, Buffer.alloc(50000, 9)]) }]).split("\n");
+  const log = lines.map((l) => `2026-12-18T14:52:23.9073652Z ${l}`);
+  log[2] = "\uFEFF" + log[2]; // 실제 로그처럼 시각 앞에 BOM
+  assert.equal(decode(log.join("\n")).size, 1);
+});
+
+test("한 장이 크기 한도를 넘으면 그 장만 빼고 뒤의 작은 사진은 찍는다", async () => {
+  const { MAX_BYTES } = await import("./log-dump.mjs");
+  const huge = Buffer.concat([PNG.subarray(0, 8), Buffer.alloc(MAX_BYTES, 1)]);
+  const shots = decode(encode([{ name: "a-390.png", data: huge }, { name: "b-390.png", data: PNG }]));
+  assert.deepEqual([...shots.keys()], ["b-390.png"]);
 });

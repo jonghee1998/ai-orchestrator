@@ -19,11 +19,15 @@ export const LINE = 8000;
 export const MAX_FILES = 12;
 export const MAX_BYTES = 4 * 1024 * 1024;
 
-// 폰 폭 390 사진(탭마다)과 사파리 엔진(WebKit) 사진을 고른다. 360·430은 artifact에만.
+// 고르는 순서(12-18 #693 실제 실행에서 이름순으로 찍다 크기 한도에 걸려 가장 중요한 '프로젝트' 탭이 빠짐):
+//  1) 탭마다 기본 폰 폭 390 사진  2) 사파리 엔진(WebKit) 사진  3) 펼침·접힘 같은 추가 390 사진. 360·430은 artifact에만.
+const EXTRA = /-(expanded|collapsed|read|phases)-\d+\.png$/;
 export function pickShots(names) {
   const png = names.filter((n) => /^[\w.-]+\.png$/.test(n)).sort();
-  const want = png.filter((n) => /-390\.png$/.test(n) || /^agents-webkit-\d+\.png$/.test(n));
-  return want.slice(0, MAX_FILES);
+  const main = png.filter((n) => /-390\.png$/.test(n) && !EXTRA.test(n) && !/^agents-webkit-/.test(n));
+  const webkit = png.filter((n) => /^agents-webkit-\d+\.png$/.test(n));
+  const extra = png.filter((n) => /-390\.png$/.test(n) && EXTRA.test(n));
+  return [...main, ...webkit, ...extra].slice(0, MAX_FILES);
 }
 
 export function encode(entries) {
@@ -32,7 +36,7 @@ export function encode(entries) {
   let total = 0;
   for (const { name, data } of entries) {
     if (!/^[\w.-]+\.png$/.test(name)) continue;
-    if (total + data.length > MAX_BYTES) { out.push(`(사진 크기 한도 ${MAX_BYTES}바이트를 넘어 ${name}부터 뺌 — artifact에는 있음)`); break; }
+    if (total + data.length > MAX_BYTES) { out.push(`(사진 크기 한도 ${MAX_BYTES}바이트를 넘어 ${name}은 뺌 — artifact에는 있음)`); continue; }
     total += data.length;
     const b64 = data.toString("base64");
     out.push(BEGIN + name);
@@ -50,7 +54,8 @@ export function decode(text) {
   let cur = null;
   let buf = [];
   for (const raw of String(text).split(/\r?\n/)) {
-    const line = raw.replace(STAMP, "");
+    // 로그 조각 경계마다 줄 앞에 BOM(U+FEFF)이 끼는 일이 있다(12-18 #693 실제 로그: 큰 사진 1장이 그래서 안 풀림).
+    const line = raw.replace(/^\uFEFF/, "").replace(STAMP, "");
     if (line.startsWith(BEGIN)) { cur = line.slice(BEGIN.length).trim(); buf = []; continue; }
     if (cur && line.startsWith(END)) {
       const name = line.slice(END.length).trim();
