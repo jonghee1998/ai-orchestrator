@@ -650,6 +650,13 @@ test("2.125.0 #715: 실제 쓰기 기록(lastIssued·lastOk)이 있으면 [실�
   // 다른 말투도 인정: '부른 때의 상태로 판단'
   const alt = [...real717, fixed[real717.length], "| [겹침] 건너뛸지는 부른 때의 상태로 판단 | 진행 중이면 생략 불가 유지 | `건너뛰기는 부른 때 상태로 정한다` |"];
   assert.equal(check(table(alt), testsOf(alt), { shapes }).ok, true);
+  // [순서]에 같은 말을 적으면 안 셈, [실패]·[겹침] 줄이 하나도 없으면 둘 다 잡음
+  const wrongGroup = [...real717, fixed[real717.length].replace("[실패]", "[순서]"), fixed[real717.length + 1].replace("[겹침]", "[순서]")];
+  const r4 = check(table(wrongGroup), testsOf(wrongGroup), { shapes });
+  assert.ok(r4.problems.some((x) => x.includes("실제 쓰기 기록")) && r4.problems.some((x) => x.includes("건너뛰기·재사용")), r4.problems.join("\n"));
+  const none = ["| [빈 값] 값 없음 | 아무것도 안 함 | `값 없으면 아무것도 안 한다` |"];
+  const r5 = check(table(none), testsOf(none), { shapes });
+  assert.ok(r5.problems.some((x) => x.includes("실제 쓰기 기록")) && r5.problems.some((x) => x.includes("건너뛰기·재사용")), r5.problems.join("\n"));
   // 동시 실행 코드 없이 lastOk·canSkip만 있으면 요구하지 않음
   const lone = CC.shapeSites(["  lastOk = true;", "  if (canSkipSame(r)) return;"].map((t) => added(t)));
   assert.equal(lone.async.length, 0);
