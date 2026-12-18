@@ -305,3 +305,99 @@ test("2.113.0 시험장 스위치 forceCaseRetry: 표가 맞아도 채우기 단
   assert.match(runEnv({ GITHUB_REPOSITORY: "someone/else", ORCH_TEST_SWITCHES: sw }), /retry<<\S+\nfalse\n/, "시험장 밖");
   assert.match(runEnv({ GITHUB_REPOSITORY: "jonghee1998/orch-sandbox", ORCH_TEST_SWITCHES: sw }, "fix"), /retry<<\S+\nfalse\n/, "고치기 회차");
 });
+
+// 2.114.0 재발 방지: 허브 #668 재현(시험장 #648 Step 1)은 경우 표 42줄·테스트가 다 있었는데 1차 검수 FAIL.
+// 놓친 셋은 모두 코드 '모양'에서 나오는 경우였다 — ① 줄 세우는 쓰기가 '예약됐지만 아직 시작 전'일 때 같은 값 호출이 합류 안 함
+// ② 시각 비교(checkedAt)에서 '이미 지난 초기화 시각' 경우 없음 ③ 중단(AbortController) 테스트의 가짜 fetch가 signal을 무시.
+// 넷째는 TypeScript 테스트를 `node --experimental-strip-types --test`로 돌렸는데 검증 0번으로 잡혀 '도구 규칙 위반'.
+const added = (text, line = 1) => ({ file: "src/lib/sync.ts", line, text, added: true });
+test("2.114.0 #668: 줄 세우기·진행 중 표시·시각 비교·중단 코드 모양을 바꾼 줄에서만 찾는다", () => {
+  const s = CC.shapeSites([
+    added("chain = chain.then(() => write(v));"), added("this.running = true;"), added("let pending = null;"),
+    added("if (Date.parse(hub.checkedAt) > Date.parse(r.checkedAt)) return;"), added("if (memo.resetsAt < now) return;"),
+    added("const ac = new AbortController();"),
+    { file: "src/lib/sync.ts", line: 9, text: "running = r;", added: false },   // 둘레 문맥 줄(안 바꿈)은 안 센다
+  ]);
+  assert.equal(s.async.length, 3);
+  assert.equal(s.expiry.length, 2);
+  assert.equal(s.abort.length, 1);
+  const none = CC.shapeSites(["await new Promise((r) => setTimeout(r, 10));", "const currentUser = me;", "for (let i = 0; i < n; i++) {}", "if (running === x) {}", "const xs = items.map((x) => x.until);", "const p: Array<Until> = [];", "// chain = chain.then(x)"].map((t) => added(t)));
+  assert.deepEqual([none.async.length, none.expiry.length, none.abort.length], [0, 0, 0]);
+});
+test("2.114.0 #668: 줄 세우기 코드인데 [겹침]에 '예약됐지만 아직 시작 전'이 없으면 잡히고(시험장 #648 실제 표 모양), 네 때를 다 적으면 통과", () => {
+  const shapes = { async: [{ file: "src/lib/sync.ts", line: 40, text: "running = r;" }], expiry: [], abort: [] };
+  const rows648 = [
+    "| [겹침] 같은 checkedAt 동시 두 호출 | write 1회, 둘 다 written | `동시 두 호출은 write 1회` |",
+    "| [겹침] 같은 값 B의 쓰기가 진행 중에 B가 skip same으로 옴 | 진행 중 쓰기에 합류 | `진행 중 합류` |",
+    "| [겹침] 같은 확인 시각 다른 값, 진행 중 | 줄 서서 나중 값 채택 | `다른 값은 줄 선다` |",
+  ];
+  const tests = rows648.map((r) => `test("${/`([^`]+)`/.exec(r)[1]}", () => {});`).join("\n");
+  const r1 = check(table(rows648), tests, { shapes });
+  assert.equal(r1.ok, false);
+  const p = r1.problems.find((x) => x.includes("동시 실행 상태"));
+  assert.ok(p && p.includes("예약됐지만 아직 시작 전") && p.includes("성공한 뒤") && p.includes("실패한 뒤") && !p.includes("'진행 중'"), r1.problems.join("\n"));
+  const full = [...rows648,
+    "| [겹침] 앞 쓰기가 예약됐지만 아직 시작 전에 같은 값이 옴 | 예약된 쓰기에 합류 | `예약된 쓰기에 합류` |",
+    "| [겹침] 앞 쓰기가 성공한 뒤 같은 값 | 다시 쓰지 않음 | `성공 뒤 같은 값은 생략` |",
+    "| [겹침] 앞 쓰기가 실패한 뒤 같은 값 | 다시 씀 | `실패 뒤 같은 값은 다시 쓴다` |"];
+  const r2 = check(table(full), full.map((r) => `test("${/`([^`]+)`/.exec(r)[1]}", () => {});`).join("\n"), { shapes });
+  assert.equal(r2.ok, true, r2.problems.join("\n"));
+  // [겹침]을 '해당 없음'으로 넘기면 안 된다(줄 세우기 코드가 있으니)
+  const r3 = check(table(["| [빈 값] 값 없음 | 그대로 | `값 없으면 그대로` |"]), 'test("값 없으면 그대로", () => {});', { shapes });
+  assert.ok(r3.problems.some((x) => x.includes("동시 실행 상태")));
+});
+test("2.114.0 #668: 시각 비교 코드면 '이미 지난 시각', 중단 코드면 중단 경우가 표에 있어야 한다", () => {
+  const shapes = { async: [], expiry: [{ file: "src/lib/github.ts", line: 551, text: "if (Date.parse(hub.checkedAt) > Date.parse(r.checkedAt))" }], abort: [{ file: "src/lib/github.ts", line: 512, text: "const ac = new AbortController();" }] };
+  const base = ["| [순서] 허브 값이 더 새로우면 건너뜀 | skipped | `허브 값이 더 새로우면 건너뜀` |"];
+  const r1 = check(table(base), 'test("허브 값이 더 새로우면 건너뜀", () => {});', { shapes });
+  assert.equal(r1.problems.filter((x) => /시각 비교|중단\(AbortController/.test(x)).length, 2, r1.problems.join("\n"));
+  assert.ok(r1.problems.some((x) => x.includes("signal을 보고 멈추게")), "가짜 fetch가 signal을 존중해야 한다는 안내");
+  const more = [...base,
+    "| [경계] 초기화 시각이 이미 지난 메모(확인 시각은 더 새 것) | 만료로 보고 덮어씀 | `만료된 메모는 덮어쓴다` |",
+    "| [실패] 시간 초과로 요청 중단 | 실패로 처리하고 요청을 끊는다 | `시간 초과면 요청을 중단한다` |"];
+  const r2 = check(table(more), more.map((r) => `test("${/`([^`]+)`/.exec(r)[1]}", () => {});`).join("\n"), { shapes });
+  assert.equal(r2.ok, true, r2.problems.join("\n"));
+});
+test("2.114.0 #648: 검증 명령을 안 돌린 실행 기록은 잡고, TypeScript 테스트를 node 옵션과 함께 돌린 것도 검증으로 센다", () => {
+  const bash = (command) => ({ type: "assistant", message: { content: [{ type: "tool_use", name: "Bash", input: { command } }] } });
+  const edit = { type: "assistant", message: { content: [{ type: "tool_use", name: "Edit", input: { file_path: "/w/src/a.ts" } }] } };
+  assert.equal(CC.noVerifyIn([edit], 2), true, "고치기만 하고 검증 0번");
+  assert.equal(CC.noVerifyIn([edit, bash("node --experimental-strip-types --test src/lib/sync.test.ts")], 2), false);
+  assert.equal(CC.noVerifyIn([edit, bash("npx tsx --test src/a.test.ts")], 2), false);
+  assert.equal(CC.noVerifyIn([edit, bash("node --import ./scripts/orch/test-env.mjs --test x.test.mjs")], 2), false);
+  assert.equal(CC.noVerifyIn([edit, bash("npm test")], 2), false);
+  assert.equal(CC.noVerifyIn([edit, bash("node scripts/a.mjs --test")], 2), true, "스크립트 인자의 --test는 검증 아님");
+  assert.equal(CC.noVerifyIn([], 2), false, "실행 기록이 없으면 막지 않는다");
+  assert.equal(CC.noVerifyIn([edit], 0), false, "바꾼 파일이 없으면 상관없음");
+});
+test("2.114.0 CLI: 표는 맞고 검증만 안 돌렸으면 retry=true + 짧은 '검증 돌리기' 지시, 돌렸으면 false", () => {
+  const { d, sha } = repo();
+  fs.writeFileSync(path.join(d, "src/a.ts"), "export const a = (x) => x ?? 0;\n");
+  fs.mkdirSync(path.join(d, ".orch"));
+  fs.writeFileSync(path.join(d, ".orch/CASES.md"), table(["| [빈 값] x가 없음 | 0 | `x가 없으면 0` |"]));
+  fs.writeFileSync(path.join(d, "src/a.test.ts"), 'test("x가 없으면 0", () => {});\n');
+  const edit = { type: "assistant", message: { content: [{ type: "tool_use", name: "Edit", input: { file_path: path.join(d, "src/a.ts") } }] } };
+  fs.writeFileSync(path.join(d, "claude-execution-output.json"), JSON.stringify([edit]));
+  const out1 = run(d, sha);
+  assert.match(out1, /retry<<\S+\ntrue\n/);
+  assert.match(out1, /검증 돌리기/);
+  assert.doesNotMatch(out1, /경우 표 채우기/, "표는 맞으니 표 지시는 안 줌");
+  fs.writeFileSync(path.join(d, "claude-execution-output.json"), JSON.stringify([edit, { type: "assistant", message: { content: [{ type: "tool_use", name: "Bash", input: { command: "npm test" } }] } }]));
+  assert.match(run(d, sha), /retry<<\S+\nfalse\n/);
+});
+test("2.114.0 CLI: 바꾼 코드에 줄 세우기(chain = chain.then)가 있고 [겹침] 네 때가 없으면 retry=true, 표가 모자라고 검증도 안 돌렸으면 한 지시에 둘 다", () => {
+  const { d, sha } = repo();
+  fs.writeFileSync(path.join(d, "src/a.ts"), "let chain = Promise.resolve();\nexport function save(v) {\n  chain = chain.then(() => write(v));\n  return chain;\n}\n");
+  fs.mkdirSync(path.join(d, ".orch"));
+  fs.writeFileSync(path.join(d, ".orch/CASES.md"), table(["| [겹침] 같은 값 두 번, 진행 중 | 한 번만 씀 | `진행 중 같은 값은 한 번` |"]));
+  fs.writeFileSync(path.join(d, "src/a.test.ts"), 'test("진행 중 같은 값은 한 번", () => {});\n');
+  fs.writeFileSync(path.join(d, "claude-execution-output.json"), JSON.stringify([{ type: "assistant", message: { content: [{ type: "tool_use", name: "Edit", input: { file_path: path.join(d, "src/a.ts") } }] } }]));
+  const out = run(d, sha);
+  assert.match(out, /retry<<\S+\ntrue\n/);
+  assert.match(out, /예약됐지만 아직 시작 전/);
+  assert.match(out, /검증 명령\(`npm test`/);
+});
+test("2.114.0: 구현 지시가 세 모양(줄 세우기 네 때·지난 시각·중단)을 따지라고 한다", async () => {
+  const C = await import("./core.mjs");
+  for (const w of ["예약됐지만 아직 시작 전", "이미 지난 시각", "signal을 보고 멈춰야", "허브 #668"]) assert.ok(C.IMPL_CASE_TABLE.includes(w), w);
+});
