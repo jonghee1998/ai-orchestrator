@@ -5,8 +5,9 @@ _마지막 갱신: 2026-12-18 (KST)_
 새 대화를 시작하면 PM(Claude)은 이 파일, 사용자 지침 장부 `docs/pm/rules.md`, 각 프로젝트 저장소의 `docs/PM_HANDOFF.md`를 먼저 읽는다. 사용자가 새 지침(일정·하지 마·방식)을 주면 그 자리에서 장부에 원문으로 한 줄 넣고, 주간 점검은 `docs/pm/weekly-review.md`에 남긴다.
 
 ## 현재 상태
-- 상황판 v2.106.2 (엔진 <!-- gen:engine-version -->2.108.0<!-- /gen:engine-version -->). 최근 반영 내용:
+- 상황판 v2.106.2 (엔진 <!-- gen:engine-version -->2.109.0<!-- /gen:engine-version -->). 최근 반영 내용:
   - 2.106.2 "주간 잠금 선택 칸 높이 낮춤": 사용자 12-18 "높이를 한 8%만 줄여볼래? 사실 지금은 너무높아", 44px 사진에 "좀만 더 줄여줘" → select `h-12`(48px) → `h-10`(40px), `leading-[2.5rem]`. 재발 방지: `scripts/screens/run.mjs`가 크롬 360·390·430과 WebKit 360·390에서 높이 40~42px(`CAP_MIN_H`·`CAP_MAX_H`) 밖이면 실패(얇음·너무 높음 둘 다), `scripts/screens-webkit.test.mjs`.
+  - 엔진 2.109.0: 구현·Claude 검수의 파이썬 설치를 가상 환경 보관본으로 — 작업마다 43~52초 → 몇 초. 보관은 AI 단계 전에만. 재발 방지: workflow-lint.test '2.109.0'.
   - 엔진 2.108.0: 엔진 받기 `--filter=blob:none` 뺌 — 잡마다 엔진 받기 20초 → 1초(11개 엔진 워크플로). 재발 방지: workflow-lint.test '2.108.0'.
   - 2.107.0 / 엔진 2.107.0 "경우 먼저"(사용자 "1차검수 실패 줄이는게 주요 목적", "제대로막아"): ① 구현 지시 `core.IMPL_CASE_TABLE`이 코드 전에 `.orch/CASES.md` 아홉 묶음(`core.CASE_GROUPS`) 경우 표+경우마다 테스트를 쓰게 함. ② 새 `scripts/orch/case-check.mjs` — 구현 잡 'Case check' 단계가 모자라면 같은 잡에서 Claude를 한 번 더(`retryPrompt`), `main.commitAndPush`가 결과를 SUMMARY에. ③ 검수 `core.REVIEW_CASES`(⚠️면 FAIL, '경우 표에 없던 경우:'), 수정 `core.FIX_CASES`. ④ `pm-preflight`가 PM PR도 같은 검사(`--cases <파일>`), 본문에 붙일 글을 출력. 재발 방지: case-check.test·flow.test·pm-preflight.test·core.test·tokens.test '2.107.0'.
   - 2.106.1 / 엔진 2.106.1 "올리기 전 검사 보완"(Codex #693 지적 2개, #693이 먼저 반영돼 따로 냄): ① `pm-preflight`가 커밋 안 한 변경이 있으면 ❌(검사는 작업 폴더를 읽지만 결과 줄은 HEAD를 증명). ② `pm-merge`의 경고·안내에 `PREFLIGHT_CMD`(허브 / 프로젝트 저장소에서 허브 클론 경로로 부르는 명령). 재발 방지: pm-preflight.test·pm-merge.test '2.106.0'.
