@@ -34,6 +34,7 @@ import { GitHubError, approvePlan, checkIdea, createIdea, describeGitHubError, r
 import { pickWeekReading, validCap, weeklyLockView, type WeekReading, type WeeklyLockView } from "@/lib/orch/weeklyLock";
 import type { ClaudeLiveView } from "@/lib/orch/model";
 import { clearRepoCache, readRepoCached, readWeeklyLockCached } from "@/lib/orch/repoCache";
+import { syncWeekMemo } from "@/lib/orch/weekMemoSync";
 
 export const dynamic = "force-dynamic";
 export const revalidate = 0;
@@ -67,15 +68,28 @@ function liveWeekReading(live: ClaudeLiveView | null): WeekReading | null {
   return live?.ok && s && typeof s.pct === "number" && s.resetsAt ? { pct: s.pct, resetsAt: s.resetsAt, checkedAt: live.checkedAt } : null;
 }
 
-let lastMemoWrite = "";
-/** 실시간 Claude 값(있으면)을 메모들에 더해 잠금 상태를 만든다. 실시간 값이 메모보다 새롭고 다르면 허브 메모도 고쳐 엔진이 같은 값으로 판정하게. */
+/**
+ * 유효한 실시간 값을 허브 메모에 맞출지(2.104.6). null = 유효한 실시간 값 없음.
+ * skip 없음 = 써야 함(메모 없음, 또는 실시간이 더 새롭고 값이 다름) · "same" = 메모와 값이 같음 · "newer" = 메모가 같거나 더 새롭고 값이 다름(덮지 않음).
+ * reading 은 항상 실시간 값 그대로(재시도 횟수 기준 = 실시간 checkedAt). memo = 본 메모(best): 같은 값의 더 새 메모 시각은
+ * syncWeekMemo 가 실제로 쓸 때만 반영해 메모 시각을 되돌리지 않는다(Codex 지적, run 666 수정 2회차).
+ */
+function liveMemoDecision(liveReading: WeekReading | null, readings: WeekReading[]): { reading: WeekReading; skip?: "same" | "newer"; memo?: WeekReading } | null {
+  if (!liveReading || !pickWeekReading([liveReading])) return null;
+  const best = pickWeekReading(readings);
+  if (!best) return { reading: liveReading };
+  const same = liveReading.pct === best.pct && Date.parse(liveReading.resetsAt) === Date.parse(best.resetsAt);
+  if (same) return { reading: liveReading, skip: "same", memo: best };
+  if (Date.parse(liveReading.checkedAt) > Date.parse(best.checkedAt)) return { reading: liveReading, memo: best };
+  return { reading: liveReading, skip: "newer", memo: best };
+}
+
+/** 실시간 Claude 값(있으면)을 메모들에 더해 잠금 상태를 만든다. 실시간 값이 메모보다 새롭고 다르면 허브 메모도 고쳐 엔진이 같은 값으로 판정하게(실패하면 다음 GET 에서 다시 — weekMemoSync.ts). */
 async function weeklyLockWithLive(week: { capRaw: string; readings: WeekReading[] }, live: ClaudeLiveView | null): Promise<WeeklyLockView> {
   const liveReading = liveWeekReading(live);
-  const best = pickWeekReading(week.readings);
-  if (liveReading && liveReading.checkedAt !== lastMemoWrite && pickWeekReading([liveReading]) && (!best || (liveReading.checkedAt > best.checkedAt && (liveReading.pct !== best.pct || liveReading.resetsAt !== best.resetsAt)))) {
-    lastMemoWrite = liveReading.checkedAt; // 같은 실시간 값(60초 캐시)으로 폴링마다 다시 쓰지 않게
-    await writeWeekMemo(liveReading, process.env);
-  }
+  const d = liveMemoDecision(liveReading, week.readings);
+  // skip 이 있어도 부른다: 최신 확인 시각을 등록하고, 이 프로세스가 앞서 쓴 낡은 값이 있으면 메모를 다시 맞춘다. 결과는 화면에 쓰지 않는다.
+  if (d) await syncWeekMemo(d.reading, (x) => writeWeekMemo(x, process.env), { skip: d.skip, memo: d.memo });
   return weeklyLockView(week.capRaw, liveReading ? [...week.readings, liveReading] : week.readings);
 }
 
