@@ -134,3 +134,22 @@ test("2.106.0 Codex 직접 검수 잡은 파이썬을 설치하지 않고, 구�
   assert.ok(work.length >= 2, "구현·수정 잡은 파이썬 단계가 있어야 함");
   for (const s of work) assert.doesNotMatch(s, /reviewer/, "구현·수정 잡은 검수자와 상관없이 설치");
 });
+
+test("2.108.0 엔진 받기는 부분 받기(--filter=blob:none)를 쓰지 않는다 — 파일을 하나씩 다시 받아 잡마다 약 20초", () => {
+  // 계기(12-19 시험장 #606 구현 잡): 'Engine scripts' 단계가 잡마다 20초(구현 잡 + PR 올리기 잡 = 40초).
+  // blob:none 으로 받으면 scripts/orch 를 꺼낼 때 파일 내용을 따로따로 다시 받는다(로컬 재현 32초). 한 커밋 전체를 받으면 1초 안.
+  const dir = path.join(ROOT, ".github/workflows");
+  const bad = [];
+  let fetches = 0;
+  for (const f of fs.readdirSync(dir).filter((x) => /^engine-.*\.ya?ml$/.test(x))) {
+    const src = fs.readFileSync(path.join(dir, f), "utf8");
+    for (const line of src.split("\n")) {
+      if (!/git -C "\$d" fetch .*ai-orchestrator\.git/.test(line)) continue;
+      fetches++;
+      if (/--filter=/.test(line)) bad.push(`${f}: ${line.trim().slice(0, 80)}`);
+      if (!/--depth 1/.test(line)) bad.push(`${f}: depth 1 아님`);
+    }
+  }
+  assert.ok(fetches >= 11, `엔진 받기 줄을 찾아야 함(${fetches})`);
+  assert.deepEqual(bad, []);
+});
