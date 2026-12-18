@@ -1,0 +1,153 @@
+// 2.107.0 경우 먼저(case-check) 재발 방지 테스트.
+// 12-18 1차 검수 실패 3건(허브 #668·#670·#686)은 모두 "경우의 수를 안 따짐"이었다.
+// 그 세 건의 경우 표를 그대로 넣어, 빠진 묶음은 검수 전에 잡히고 채운 표는 통과하는지 본다.
+import test from "node:test";
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { execFileSync } from "node:child_process";
+import { fileURLToPath } from "node:url";
+import * as CC from "./case-check.mjs";
+
+const ALL = CC.GROUP_LABELS;
+const naRow = (g) => `| [${g}] 이 기능에 없음 | 해당 없음 — 이 변경은 그 입력을 받지 않음 | 해당 없음 — 이유 위 |`;
+const table = (rows, skip = []) => [
+  "| 경우 | 기대 동작 | 지키는 테스트 |", "|---|---|---|",
+  ...rows,
+  ...ALL.filter((g) => !skip.includes(g) && !rows.some((r) => r.startsWith(`| [${g}]`))).map(naRow),
+].join("\n");
+const check = (md, addedTests, extra = {}) => CC.checkCases({ rows: CC.parseCases(md), changed: ["src/app/build.ts", "src/app/build.test.ts"], addedTests, ...extra });
+
+test("#686 재현: 마지막 응답 null([빈 값])을 안 따진 표는 검수 전에 잡힌다", () => {
+  const md = table(["| [순서] 새 빌드가 오면 값을 바꾼다 | seen = 새 값 | `새 빌드 응답이면 seen을 바꾼다` |"], ["빈 값"]);
+  const r = check(md, 'test("새 빌드 응답이면 seen을 바꾼다", ...)');
+  assert.equal(r.ok, false);
+  assert.ok(r.problems.some((p) => p.includes("[빈 값]")), r.problems.join("\n"));
+});
+test("#686 재현: [빈 값] 줄과 그 테스트가 있으면 통과", () => {
+  const md = table([
+    "| [순서] 새 빌드가 오면 값을 바꾼다 | seen = 새 값 | `새 빌드 응답이면 seen을 바꾼다` |",
+    "| [빈 값] 마지막 응답이 null | 옛 빌드 값을 남기지 않고 비운다 | `마지막 응답이 null이면 seen을 비운다` |",
+  ]);
+  const r = check(md, 'test("새 빌드 응답이면 seen을 바꾼다")\ntest("마지막 응답이 null이면 seen을 비운다")');
+  assert.equal(r.ok, true, r.problems.join("\n"));
+  assert.equal(r.covered, 2);
+});
+test("#670 재현: 순서 B→A([순서])를 안 따진 표는 잡히고, 적었는데 테스트가 없으면 또 잡힌다", () => {
+  const noOrder = table(["| [겹침] POST가 자기 쓰기를 기다림 | 끝난 뒤 응답 | `POST는 자기 쓰기를 기다린다` |"], ["순서"]);
+  assert.ok(check(noOrder, 'it("POST는 자기 쓰기를 기다린다")').problems.some((p) => p.includes("[순서]")));
+  const withOrder = table([
+    "| [겹침] POST가 자기 쓰기를 기다림 | 끝난 뒤 응답 | `POST는 자기 쓰기를 기다린다` |",
+    "| [순서] 줄 선 GET 쓰기(B) 다음 POST(A) | A가 B보다 먼저 보이지 않음 | `GET 쓰기가 먼저 줄 서 있으면 POST는 그것까지 기다린다` |",
+  ]);
+  const r = check(withOrder, 'it("POST는 자기 쓰기를 기다린다")');   // 순서 테스트는 안 씀
+  assert.equal(r.ok, false);
+  assert.ok(r.problems.some((p) => p.includes("테스트가 이번 변경에 없는 경우 1개")), r.problems.join("\n"));
+});
+test("#668 재현: 연속 취소([겹침]·[되풀이])를 안 따진 표는 잡힌다", () => {
+  const md = table(["| [실패] 저장 실패 | 이전 상태로 되돌림 | `저장 실패면 되돌린다` |"], ["겹침", "되풀이"]);
+  const r = check(md, 'test("저장 실패면 되돌린다")');
+  assert.equal(r.ok, false);
+  assert.ok(r.problems[0].includes("[겹침]") && r.problems[0].includes("[되풀이]"), r.problems[0]);
+});
+test("표가 없거나, 진짜 경우가 0개거나, 해당 없음에 이유가 없으면 실패", () => {
+  assert.ok(check("", "", { present: false }).problems[0].includes("없음"));
+  const allNa = table([]);
+  assert.ok(check(allNa, "").problems.some((p) => p.includes("진짜 경우가 0개")));
+  const noWhy = table(["| [빈 값] 빈 입력 | 빈 배열 | `빈 입력이면 빈 배열` |", "| [겹침] 동시 | 해당 없음 | 해당 없음 |"]);
+  assert.ok(check(noWhy, 'test("빈 입력이면 빈 배열")').problems.some((p) => p.includes("이유가 없는 줄 1개")));
+});
+test("테스트 칸에 파일 이름만 적으면 이름으로 치지 않는다", () => {
+  const md = table(["| [빈 값] 빈 입력 | 빈 배열 | `build.test.ts` |"]);
+  assert.equal(check(md, "build.test.ts 전체").ok, false);
+});
+test("문서·테스트만 바꾼 변경은 경우 표가 필요 없다", () => {
+  const r = CC.checkCases({ rows: [], changed: ["docs/a.md", "src/lib/patchnotes.ts", "tests/x.test.ts"], addedTests: "", present: false });
+  assert.equal(r.needed, false);
+  assert.equal(CC.summaryNote(r, []), "");
+});
+test("수정 회차는 아홉 묶음을 다 요구하지 않고, 지적 경우 한 줄+테스트면 된다", () => {
+  const md = "| 경우 | 기대 동작 | 지키는 테스트 |\n|---|---|---|\n| [빈 값] 마지막 응답 null | 비움 | `null이면 비운다` |";
+  assert.equal(check(md, 'test("null이면 비운다")', { mode: "fix" }).ok, true);
+  assert.equal(check(md, 'test("null이면 비운다")').ok, false);   // 구현 회차면 묶음 부족
+});
+test("실행 기록: 경우 표를 코드보다 나중에 쓰면 경고만(실패 아님)", () => {
+  const tu = (name, file_path) => ({ type: "assistant", message: { content: [{ type: "tool_use", name, input: { file_path } }] } });
+  const late = CC.writeOrder([tu("Edit", "/w/repo/src/app/build.ts"), tu("Write", "/w/repo/.orch/CASES.md")]);
+  assert.deepEqual(late, { cases: 2, code: 1 });
+  const md = table(["| [빈 값] 빈 입력 | 빈 배열 | `빈 입력이면 빈 배열` |"]);
+  const r = check(md, 'test("빈 입력이면 빈 배열")', { order: late });
+  assert.equal(r.ok, true);
+  assert.ok(r.warnings[0].includes("나중"));
+  assert.deepEqual(CC.writeOrder([tu("Write", "/w/repo/.orch/CASES.md"), tu("Edit", "/w/repo/src/app/build.ts")]), { cases: 1, code: 2 });
+});
+test("SUMMARY 글과 다시 채우기 지시에 빠진 것이 그대로 들어간다", () => {
+  const md = table(["| [빈 값] 빈 입력 | 빈 배열 | `빈 입력이면 빈 배열` |"], ["순서"]);
+  const rows = CC.parseCases(md);
+  const r = CC.checkCases({ rows, changed: ["src/a.ts"], addedTests: "" });
+  const note = CC.summaryNote(r, rows);
+  assert.ok(note.startsWith("### 경우 표 검사 (엔진 자동, 2.107.0): ⚠️"));
+  assert.ok(note.includes("[순서]") && note.includes("| [빈 값] 빈 입력 |"));
+  const p = CC.retryPrompt(r, { mode: "implement" });
+  assert.ok(p.includes("[순서]") && p.includes(".orch/CASES.md") && p.includes("src/a.ts"));
+});
+test("실행 기록 둘 이어 붙이기: 첫 실행 뒤에 두 번째, 이미 담겨 있으면 그대로", () => {
+  assert.deepEqual(CC.joinTranscripts([1, 2], [3]), [1, 2, 3]);
+  assert.deepEqual(CC.joinTranscripts([1, 2], [1, 2, 3]), [1, 2, 3]);
+  assert.deepEqual(CC.joinTranscripts([1], []), [1]);
+  assert.deepEqual(CC.joinTranscripts(null, [4]), [4]);
+});
+
+// CLI: 실제 git 저장소에서 check → GITHUB_OUTPUT retry 값.
+const here = path.dirname(fileURLToPath(import.meta.url));
+function repo() {
+  const d = fs.mkdtempSync(path.join(os.tmpdir(), "cc-"));
+  const g = (...a) => execFileSync("git", a, { cwd: d, stdio: "ignore" });
+  g("init", "-q"); g("config", "user.email", "t@t"); g("config", "user.name", "t");
+  fs.mkdirSync(path.join(d, "src"), { recursive: true });
+  fs.writeFileSync(path.join(d, "src/a.ts"), "export const a = 1;\n");
+  g("add", "."); g("commit", "-qm", "init");
+  const sha = execFileSync("git", ["rev-parse", "HEAD"], { cwd: d, encoding: "utf8" }).trim();
+  return { d, sha };
+}
+const run = (d, sha, mode = "implement") => {
+  const out = path.join(d, ".gh-out");
+  fs.writeFileSync(out, "");
+  execFileSync("node", [path.join(here, "case-check.mjs"), "check"], { cwd: d, env: { ...process.env, START_SHA: sha, MODE: mode, GITHUB_OUTPUT: out, RUNNER_TEMP: d }, stdio: "ignore" });
+  return fs.readFileSync(out, "utf8");
+};
+test("CLI: 코드만 바꾸고 표가 없으면 retry=true, 표+새 테스트 파일이 있으면 retry=false", () => {
+  const { d, sha } = repo();
+  fs.writeFileSync(path.join(d, "src/a.ts"), "export const a = (x) => x ?? 0;\n");
+  assert.match(run(d, sha), /retry<<\S+\ntrue\n/);
+  fs.mkdirSync(path.join(d, ".orch"));
+  fs.writeFileSync(path.join(d, ".orch/CASES.md"), table(["| [빈 값] x가 없음 | 0 | `x가 없으면 0` |"]));
+  fs.writeFileSync(path.join(d, "src/a.test.ts"), 'test("x가 없으면 0", () => {});\n');   // 추적 안 한 새 파일
+  assert.match(run(d, sha), /retry<<\S+\nfalse\n/);
+});
+test("CLI: 문서만 바꾸면 retry=false", () => {
+  const { d, sha } = repo();
+  fs.writeFileSync(path.join(d, "README.md"), "x\n");
+  assert.match(run(d, sha), /retry<<\S+\nfalse\n/);
+});
+
+test("#696 Codex P2: SUMMARY가 6000자에 가까워도 경우 표 검사·stat 꼬리 글은 통째로 남는다", () => {
+  const ai = "가".repeat(6000);
+  const note = "### 경우 표 검사 (엔진 자동, 2.107.0): ⚠️ 모자람 — 경우 표 파일 없음";
+  const stat = "### 바뀐 파일\n a.mjs | 3 ++-";
+  const out = CC.fitSummary(ai, [note, stat]);
+  assert.ok(out.length <= 6000);
+  assert.ok(out.endsWith(`${note}\n\n${stat}`));
+  assert.equal(CC.fitSummary("", [note]), note);
+  assert.equal(CC.fitSummary("짧음", []), "짧음");
+});
+
+test("#696 Codex P2: 기대 칸 '없음'(결과 없음)은 진짜 경우, 테스트 칸 '해당 없음'만 해당 없음", () => {
+  const rows = CC.parseCases("| 경우 | 기대 | 테스트 |\n|---|---|---|\n| [없음] 목록 비어 있음 | 없음 | `빈 목록이면 아무것도 안 돌려준다` |\n| [잘림] 긴 글 | 해당 없음 — 글 안 다룸 | 해당 없음 |");
+  assert.equal(rows[0].na, false);
+  assert.equal(rows[1].na, true);
+  const r = CC.checkCases({ rows: rows.slice(0, 1), changed: ["src/a.mjs"], addedTests: "test(\"빈 목록이면 아무것도 안 돌려준다\")", mode: "fix" });
+  assert.equal(r.ok, true, r.problems.join("; "));
+  assert.equal(r.real, 1);
+});

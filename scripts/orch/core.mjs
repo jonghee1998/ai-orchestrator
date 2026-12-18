@@ -1149,6 +1149,8 @@ export const REVIEW_SCOPE = "- 스텝 task가 검사 범위를 정했으면(\"�
  * 'SUMMARY에 git diff 검토 기록 없음'으로 FAIL(5.1분, 코드 0줄), 시험장 #557은 측정용 함수의 1e308 오버플로로 FAIL(6.1분).
  * 엔진이 SUMMARY에 `git diff --stat`을 자동으로 붙이고(diffStatNote), 이런 지적은 summary 끝 '참고:'로만 적게 한다. 재발 방지: core.test.
  */
+/** 2.107.0: 검수자는 SUMMARY의 '경우 표 검사'(엔진 자동)를 먼저 보고, 표에 없는 경우를 찾는다 — 표에 있는 경우만 맞는지 보지 않는다. */
+export const REVIEW_CASES = "- **경우 표(2.107.0)**: 커밋 메시지의 '경우 표 검사 (엔진 자동)' 절에 구현 AI가 코드보다 먼저 적은 경우와 지키는 테스트가 있다. ① ⚠️(모자람)면 빠진 경우·테스트를 FAIL 사유로 적는다. ② 표에 없는 경우 — 특히 같은 일을 동시에 두 번, 순서 A→B와 B→A, 빈 값·null·응답 없음, 읽기 실패를 성공으로 치는 것 — 를 직접 따져 본다. 그런 구멍을 찾으면 findings에 '경우 표에 없던 경우: …'로 시작해 적는다(엔진이 다음 표에 넣게 한다).";
 export const REVIEW_NOTE_ONLY = "- **참고로만 적을 것(2.105.0)**: ① 보고 형식만의 누락(SUMMARY에 어떤 확인 기록이 빠짐 등)인데 그 내용을 검수자가 직접 확인해 맞았으면 FAIL하지 않는다. ② 스텝 범위 밖이거나 실제로 들어올 수 없는 극단값(예: 측정용 함수에 1e308)은 FAIL하지 않는다. 둘 다 summary 끝에 '참고:'로 한 줄씩 적는다. SUMMARY 끝의 '바뀐 파일 (엔진 자동)' 절은 엔진이 `git diff --stat`으로 붙인 것이다.";
 
 /**
@@ -1156,7 +1158,26 @@ export const REVIEW_NOTE_ONLY = "- **참고로만 적을 것(2.105.0)**: ① 보
  * SUMMARY 자리표시자(5)였다. 검수 기준(reviewPrompt)과 같은 눈으로 보고, 새 테스트는 핵심 코드를 일부러 틀리게 해 실패하는지 확인한다.
  * 재발 방지: core.test(구현·수정 프롬프트 문구, 검수 기준과 같은 항목).
  */
-export const IMPL_CASE_TABLE = `- **경우 표(2.105.0)**: 이 스텝이 ${RISKY_CODE_KINDS} 코드를 바꾸면, SUMMARY에 '경우 표'를 적는다 — ${CASE_TABLE_CASES.join("·")} 중 해당하는 경우마다 한 줄(경우 | 기대 동작 | 지키는 테스트 이름). 경우마다 테스트를 하나씩 넣는다. ${FAIL_CLOSED}. 해당 없는 경우는 '해당 없음 — 이유'로 적는다.`;
+/** 2.107.0: 경우 표가 하나씩 따져야 하는 묶음. 표의 첫 칸은 [묶음] 이름으로 시작하고, 모든 묶음이 한 줄 이상(진짜 경우 또는 '해당 없음 — 이유') 있어야 한다. */
+export const CASE_GROUPS = [
+  ["빈 값", "빈 값·null·undefined·빈 목록·응답 없음"],
+  ["없음", "키·설정·파일·환경변수 없음"],
+  ["실패", "읽기 실패·예외·시간 초과를 성공으로 치지 않기"],
+  ["잘림", "잘리거나 페이지로 나뉜 목록·개수 상한"],
+  ["겹침", "같은 일을 동시에 두 번(겹친 실행·경합)"],
+  ["순서", "순서 A→B와 B→A 둘 다"],
+  ["되풀이", "같은 값 되풀이·연속 취소·재시도"],
+  ["경로", "이름 바꾼·지운 파일·경로"],
+  ["경계", "경계값(0·1·최대·마지막·시간대)"],
+];
+export const CASES_FIRST_CASES = CASE_GROUPS.map(([l, d]) => `[${l}] ${d}`);
+/**
+ * 2.107.0 경우 먼저(사용자 12-18 "결국 1차검수 실패 줄이는게 주요 목적" · "제대로막아"): 2.105.0은 판정·감시·동시성 코드만 SUMMARY에
+ * 경우 표를 '적으라'고 했고 아무도 확인하지 않았다. 이제 코드를 바꾸는 모든 스텝이 코드보다 먼저 .orch/CASES.md를 쓰고,
+ * 엔진(case-check.mjs)이 표·테스트 이름을 기계로 확인한다. 모자라면 검수 전에 같은 작업 안에서 한 번 더 채운다.
+ * 재발 방지: core.test·case-check.test(#668 동시 쓰기·#670 순서·#686 빈 응답 재현).
+ */
+export const IMPL_CASE_TABLE = `- **경우 먼저(2.107.0, 엔진이 기계로 확인)**: 코드 파일을 고치기 **전에** \`.orch/CASES.md\`에 경우 표를 먼저 쓴다 — \`| 경우 | 기대 동작 | 지키는 테스트 |\`. 첫 칸은 묶음 이름으로 시작한다 — ${CASES_FIRST_CASES.join(" · ")}. 아홉 묶음을 모두 따져, 묶음마다 해당하는 경우를 한 줄 이상(여러 개면 여러 줄) 적고 해당 없으면 그 묶음 한 줄에 '해당 없음 — 이유'를 적는다(${RISKY_CODE_KINDS} 코드는 특히 겹침·순서 두 방향을 빠뜨리지 않는다). '지키는 테스트' 칸에는 테스트 파일 안의 실제 테스트 이름(test("…")·it("…")·def test_… 의 글자)을 백틱으로 적고, 경우마다 그 테스트를 쓴다. 엔진이 구현 뒤 확인한다: 표가 없거나, 빠진 묶음이 있거나, 진짜 경우가 0개거나, 적은 테스트 이름이 이번 변경의 테스트에 없으면 검수 전에 다시 채우게 하고, 그래도 모자라면 SUMMARY에 ⚠️가 붙어 검수에서 FAIL될 수 있다. ${FAIL_CLOSED}.`;
 
 export const IMPL_SELF_REVIEW = "- **끝내기 전 스스로 검수(2.92.0)**: 다음 단계에서 다른 AI가 이 기준으로 검수한다 — done_when 하나하나가 코드와 테스트로 실제 확인되는지, 버그·빠진 경계 경우·보안 문제·스텝 범위 밖 변경이 없는지. 끝내기 전에 `git diff`를 처음 보는 검수자처럼 읽고 고친다. 새로 넣은 테스트마다 그 테스트가 지키는 핵심 코드 한 곳을 일부러 틀리게 바꿔 테스트가 실패하는지 한 번 확인하고 되돌린다(실패하지 않으면 테스트를 고친다). SUMMARY '완료 기준 확인'에 무엇을 틀리게 바꿔 어떤 테스트가 실패했는지 한 줄씩 적는다. 2.99.0: 스텝 지시와 저장소 규칙 파일(CLAUDE.md·AGENTS.md)에 적힌 테스트 규칙(테스트 날짜 범위, 실데이터·비밀값 금지, 고정 값 사용 등)도 하나씩 새 테스트와 대조하고, SUMMARY에 '테스트 규칙 대조: 지킴 n/n'으로 적는다(퀀트 #408 Step 1이 2030년대 날짜로 규칙을 어겨 수정 2회).\n" + IMPL_CASE_TABLE;
 
@@ -1225,6 +1246,9 @@ export function alreadyAskedFor(state, key, head) {
  */
 export const FIX_SPEC = "- 지적이 위 스텝 지시(작업 설명·완료 기준)에 적힌 값·공식·범위와 어긋나면 지시가 우선한다. 그 지적은 고치지 말고 SUMMARY에 '지시와 어긋나 따르지 않음'과 지시의 해당 문장을 적는다. 지적끼리 서로 반대면 지시에 맞는 쪽을 따른다(Codex 앱 지적은 계획을 보지 못하고 쓴 것이다). 같은 종류의 경우를 더 넣을 때도 새 테스트 값·날짜가 계획과 저장소 규칙(예: 테스트 날짜 범위)을 지키는지, 계산으로 만들어지는 값까지 확인한다.";
 
+/** 2.107.0: 검수 지적 하나하나를 경우 표의 경우로 — 같은 종류가 다음 회차에 또 나오지 않게, 지적마다 테스트를 먼저. */
+export const FIX_CASES = "- **지적을 경우로(2.107.0)**: 고치기 전에 `.orch/CASES.md`에 지적마다 경우 한 줄과 그 경우를 지키는 테스트 이름을 적고, 그 테스트를 먼저 써서 지금 코드에서 실패하는지 확인한 뒤 고친다. 같은 묶음(겹침·순서 두 방향·빈 값·읽기 실패)의 다른 경우도 같이 따져 표에 더한다.";
+
 export function fixPrompt(plan, stepId, { round, maxRetries, findings, reviewBodies, ciFailed }) {
   const step = plan.steps.find((s) => s.id === stepId);
   const f = (findings ?? []).map((x, i) => `${i + 1}. \`${x.path}${x.line ? `:${x.line}` : ""}\` — ${x.body.trim()}`);
@@ -1239,6 +1263,7 @@ export function fixPrompt(plan, stepId, { round, maxRetries, findings, reviewBod
     !f.length && !r.length && !ci.length ? "## 지적 내용\n자동 수집된 지적이 없다. 완료 기준을 다시 점검하고 누락된 부분을 보완한다." : "",
     f.length || r.length ? FIX_CLASS : "",
     f.length || r.length ? FIX_SPEC : "",
+    f.length || r.length ? FIX_CASES : "",
     ...RULES(step),
   ].filter(Boolean).join("\n\n");
 }
@@ -1775,6 +1800,7 @@ export function reviewPrompt(plan, stepId, baseRef, { reviewer = "claude", previ
     REVIEW_ALL,
     REVIEW_SCOPE,
     REVIEW_NOTE_ONLY,
+    REVIEW_CASES,
     "- `.orch/SUMMARY.md`는 커밋되지 않는다. 오케스트레이터가 그 내용을 커밋 메시지와 PR 본문으로 옮기므로 `git log -1 --format=%B`로 확인한다. 파일이 없다는 이유로 FAIL하지 않는다. 브라우저 화면 검사처럼 이 환경에서 못 돌리는 검사는 'CI 결과로 확인'이라고 적혀 있으면 PR의 CI 체크 결과를 기준으로 본다.",
     TOOL_RULE_REVIEW,
     ...reviewResult(reviewer),
