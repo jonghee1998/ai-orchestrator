@@ -3,7 +3,8 @@
 // 문장을 지우다 뒤 줄바꿈까지 지워 다음 줄이 앞 줄 끝에 붙는 실수를 찾는다.
 // 퀀트 #543(계획 #541 Step 2): '문제 정리.' 뒤 줄바꿈이 지워져 '    - 반영됨(run #200)' 목록 줄이 4번 본문에 붙었고,
 // Codex 검수가 FAIL → 고치기 1회(약 7분) + 재검수. 구현 AI의 '스스로 검수'(2.92.0)는 글 뜻을 읽어서 공백 실수를 놓쳤다.
-// 기계로 찾으면 확실하다: 지운 줄 B가 그대로(들여쓰기까지) 새 줄 끝에 붙어 있고, B는 따로 남지 않았다.
+// 기계로 찾으면 확실하다: 지운 줄 B가 그대로(들여쓰기까지) 새 줄 끝에 붙어 있고, B는 따로 남지 않았고,
+// 앞부분 A도 원래 따로 있던 줄(지운 줄 중 A와 같거나 A로 시작하는 줄)이다.
 // 붙은 B가 들여쓴 줄이거나 목록·제목·표·인용·코드 울타리 줄일 때만 센다(문단을 일부러 한 줄로 합친 것은 세지 않는다).
 //
 // 쓰임: node diff-shape.mjs [기준 커밋]          — 찾은 것을 보여 주고 있으면 종료 코드 1 (구현 AI가 끝내기 전 실행)
@@ -39,6 +40,11 @@ export function findLineJoins(patch) {
           if (!a.text.endsWith(r)) continue;
           const head = a.text.slice(0, a.text.length - r.length);
           if (!head.trim()) continue;   // 들여쓰기만 바뀐 줄
+          // 진짜 두 줄이 붙었다는 증거: 앞부분(head)도 원래 따로 있던 줄이어야 한다 — 같은 덩어리에서 지운 다른 줄이
+          // head와 같거나 head로 시작(뒤 문장을 지운 경우, 퀀트 #543). 그래야 '## 제목'→'### 제목', 주석 처리 '//    a();'처럼
+          // 한 줄 앞에 글자를 붙인 정상 수정을 둘로 쪼개지 않는다(검수 지적, 2.102.0).
+          const h = head.trimEnd();
+          if (h.trim().length < 8 || !removed.some((r2) => r2 !== r && r2.trimEnd().startsWith(h))) continue;
           out.push({ file, newLine: a.no, joined: a.text, head, tail: r });
           break;
         }

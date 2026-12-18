@@ -26,6 +26,8 @@ test("패키지가 없어서 생긴 결과면 전체 설치로 다시, 진짜 �
   assert.equal(needsFullInstall(0, "SKIPPED [1] tests/t.py:3: 휴장일이라 건너뜀\n1 passed, 1 skipped"), false);
   assert.equal(needsFullInstall(0, "42 passed in 0.4s"), false);
   assert.equal(needsFullInstall(5, "no tests ran"), false);
+  // 모듈 전체가 importorskip으로 건너뛰어져 모은 테스트 0개(종료 5)여도 패키지 없음 흔적이면 전체 설치(검수 지적 2.102.0)
+  assert.equal(needsFullInstall(5, "SKIPPED [1] tests/test_x.py:3: could not import 'torch': No module named 'torch'\n1 skipped in 0.01s"), true);
 });
 
 // 가짜 python: pip·pytest 호출을 기록하고, 시나리오대로 답한다(실제 설치·네트워크 없이 흐름만 확인).

@@ -88,6 +88,29 @@ test("일부러 한 문단으로 합친 글, 들여쓰기만 바뀐 줄, 옮긴 
   assert.equal(standaloneLine("그냥 평범한 문장입니다"), false);
 });
 
+test("한 줄 앞에 글자를 붙인 정상 수정은 쪼개지 않는다: 제목 단계 바꾸기, 주석 처리 (검수 지적 2.102.0)", () => {
+  // '## 제목' → '### 제목': 붙인 앞부분 '#'은 원래 따로 있던 줄이 아님
+  assert.deepEqual(findLineJoins(patchOf("docs/a.md", "@@ -3 +3 @@\n-## 지금 있는 제목입니다\n+### 지금 있는 제목입니다")), []);
+  // 주석 처리: 쪼개면 '//' 다음 줄에 runTask();가 다시 살아남 — 절대 안 됨
+  assert.deepEqual(findLineJoins(patchOf("src/a.ts", "@@ -9 +9 @@\n-    runTask(options);\n+//    runTask(options);")), []);
+  // 긴 주석 앞부분이라도 그 글이 원래 따로 있던 줄이 아니면 안 쪼갬
+  assert.deepEqual(findLineJoins(patchOf("src/a.py", [
+    "@@ -9,2 +9,2 @@",
+    "-    run_task(options)",
+    "-    log_done()",
+    "+# 잠시 끔(이슈 12 확인 전까지):    run_task(options)",
+    "+    log_done()",
+  ].join("\n"))), []);
+  // 여러 줄을 한꺼번에 주석 처리해도 안 쪼갬
+  assert.deepEqual(findLineJoins(patchOf("src/a.ts", [
+    "@@ -9,2 +9,2 @@",
+    "-    runTask(options);",
+    "-    logDone(result);",
+    "+//    runTask(options);",
+    "+//    logDone(result);",
+  ].join("\n"))), []);
+});
+
 test("되돌릴 줄 글이 지금 파일과 다르면 손대지 않고 못 되돌린 것으로 남긴다", () => {
   const js = findLineJoins(QUANT_543);
   const r = splitJoins(AFTER_GOOD, js);

@@ -179,6 +179,7 @@ test("envViolations(엔진 2.102.0): envDoc가 없는 impact-map이면 죽지 �
   fs.mkdirSync(path.join(root, "docs"));
   fs.writeFileSync(path.join(root, "docs/impact-map.json"), JSON.stringify({ rules: [] }));
   g("add", "-A"); g("commit", "-q", "-m", "a");
-  const out = execFileSync(process.execPath, [new URL("./doc-sync.mjs", import.meta.url).pathname, "HEAD"], { cwd: root, encoding: "utf8" });
+  const env = Object.fromEntries(Object.entries(process.env).filter(([k]) => !/^(GITHUB_|CI$)/.test(k)));   // CI의 PR 비교 설정이 이 빈 저장소에 새지 않게
+  const out = execFileSync(process.execPath, [new URL("./doc-sync.mjs", import.meta.url).pathname, "HEAD"], { cwd: root, encoding: "utf8", env });
   assert.match(out, /envDoc 없음 — 이 확인은 건너뜀/);
 });

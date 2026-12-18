@@ -30,11 +30,11 @@ export function pytestSpec(reqText = "") {
  * 그 밖의 실패(진짜 실패)는 다시 돌리지 않고 그대로 실패로 둔다.
  */
 export function needsFullInstall(code, output = "") {
+  // importorskip으로 건너뛴 흔적은 종료 코드보다 먼저 본다: 모듈 전체가 건너뛰어지면 모은 테스트 0개(종료 5)로 끝나기도 한다(검수 지적).
+  if (/SKIPPED \[\d+\][^\n]*could not import/.test(output)) return true;
   if (code === 5) return false;   // 고른 테스트가 하나도 없음 — 패키지와 무관
   const missing = /ModuleNotFoundError: No module named|ImportError while (?:loading conftest|importing test module)|cannot import name .* \(unknown location\)/.test(output);
-  if (code !== 0 && missing) return true;
-  if (/SKIPPED \[\d+\][^\n]*could not import/.test(output)) return true;
-  return false;
+  return code !== 0 && missing;
 }
 
 function run(cmd, args) {
