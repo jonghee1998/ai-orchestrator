@@ -1320,3 +1320,15 @@ test("2.112.0 #613: 테스트 본문을 서로 다르게 고쳤거나, 모듈이
   assert.equal(C.resolveTestAdds("no conflict"), null);
   assert.equal(C.resolveTestAdds(["=======", "x"].join("\n")), null, "떠도는 표시");
 });
+// 2.112.0 검수 지적(PR #701, Claude 대체 검수 FAIL): 같은 첫 줄로 시작하는 두 블록을 '앞줄 한 번만'으로 합치면 코드가 깨진다.
+test("2.112.0 검수 지적: 같은 첫 줄(describe·def·장식 줄)로 시작하는 두 블록은 섞지 않고 null(AI 몫), 통째로 같거나 빈 줄만 겹치면 합친다", () => {
+  const hunk = (o, t) => ["<<<<<<< H", ...o, "||||||| b", "=======", ...t, ">>>>>>> m"].join("\n");
+  assert.equal(C.resolveTestAdds(hunk(['describe("s", () => {', '  test("a", () => {});', "});"], ['describe("s", () => {', '  test("b", () => {});', "});"])), null, "describe 같은 첫 줄 → 닫는 줄 하나 남는 문법 오류 막기");
+  assert.equal(C.resolveTestAdds(hunk(["def test_x():", "    assert f(1) == 1"], ["def test_x():", "    assert f(2) == 2"])), null, "파이썬 같은 함수 이름 → 두 본문이 한 함수로 섞임 막기");
+  assert.equal(C.resolveTestAdds(hunk(["@pytest.fixture", "def a(): return 1"], ["@pytest.fixture", "def b(): return 2"])), null, "같은 장식 줄 → 한쪽이 장식을 잃음 막기");
+  assert.equal(C.resolveTestAdds(hunk(["test('a')"], ["test('a')"])), "test('a')", "통째로 같으면 한 번");
+  assert.equal(C.resolveTestAdds(hunk(["", "test('a')"], ["", "test('b')"])), "\ntest('a')\ntest('b')", "빈 줄만 겹치면 빈 줄 한 번 + 우리 것 + 그쪽 것");
+  // 가져오기 줄 뒤 나머지에도 같은 규칙
+  const imp = ["<<<<<<< H", "import { a, b } from './x.mjs';", "def test_x():", "    assert 1", "||||||| b", "import { a } from './x.mjs';", "=======", "import { a, c } from './x.mjs';", "def test_x():", "    assert 2", ">>>>>>> m"].join("\n");
+  assert.equal(C.resolveTestAdds(imp), null, "가져오기 뒤 나머지가 같은 첫 줄로 시작");
+});

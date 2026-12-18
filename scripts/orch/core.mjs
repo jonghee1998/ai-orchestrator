@@ -1977,9 +1977,9 @@ export function resolveTestAdds(text) {
     if (i >= lines.length || !sawBase || !sawSplit) return null;
     hunks++;
     if (!base.some((l) => l.trim())) {
-      let same = 0;
-      while (same < ours.length && same < theirs.length && ours[same] === theirs[same]) same++;
-      out.push(...ours, ...theirs.slice(same));
+      const joined = joinTestAdds(ours, theirs);
+      if (!joined) return null;
+      out.push(...joined);
       continue;
     }
     const n = base.length;
@@ -1992,12 +1992,24 @@ export function resolveTestAdds(text) {
       for (const x of [...o.names, ...t.names]) if (!names.includes(x)) names.push(x);
       out.push(o.make(names));
     }
-    const restO = ours.slice(n), restT = theirs.slice(n);
-    let same = 0;
-    while (same < restO.length && same < restT.length && restO[same] === restT[same]) same++;
-    out.push(...restO, ...restT.slice(same));
+    const joined = joinTestAdds(ours.slice(n), theirs.slice(n));
+    if (!joined) return null;
+    out.push(...joined);
   }
   return hunks ? out.join("\n") : null;
+}
+
+/**
+ * 2.112.0 검수 지적: 코드는 Markdown과 달리 '같은 앞줄 한 번만'을 쓰면 블록이 섞인다
+ * (양쪽 `describe("s", () => {` → `});` 하나 남음, 파이썬 같은 `def test_x():` 두 본문이 한 함수로, 같은 장식 줄이 한쪽에서 빠짐).
+ * 통째로 같으면 한 번, 겹치는 앞줄이 빈 줄뿐이면 빈 줄 한 번 + 우리 것 + 그쪽 것, 빈 줄 아닌 앞줄이 겹치면 null(AI 몫).
+ */
+function joinTestAdds(o, t) {
+  if (o.length === t.length && o.every((l, k) => l === t[k])) return [...o];
+  let same = 0;
+  while (same < o.length && same < t.length && o[same] === t[same]) same++;
+  if (o.slice(0, same).some((l) => l.trim())) return null;
+  return [...o, ...t.slice(same)];
 }
 
 /**
