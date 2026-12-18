@@ -60,8 +60,12 @@ function toWrite(r: WeekReading): WeekReading {
 }
 
 /** 지금 chain(이미 시작·대기 중인 모든 메모 쓰기)이 성공이든 실패든 끝날 때까지 기다린다. reject 없음. */
-export function awaitWeekMemoIdle(): Promise<void> {
-  return chain.then(() => undefined, () => undefined);
+export async function awaitWeekMemoIdle(): Promise<void> {
+  // 기다리는 동안 더 새 쓰기가 줄에 들어오면(chain 이 바뀜) 그것도 끝날 때까지 되풀이한다.
+  for (let c = chain; ; c = chain) {
+    await c.then(() => undefined, () => undefined);
+    if (c === chain) return;
+  }
 }
 
 export async function syncWeekMemo(
