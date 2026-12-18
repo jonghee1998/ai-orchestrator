@@ -176,5 +176,6 @@ test("경로 점검(12-13) K8: pm-merge run — CI 통과·Codex 지적 없는 o
   const posted = sent(r.calls, "POST", /^\/issues\/5\/comments$/);
   assert.equal(posted.length, 1);
   assert.match(posted[0].body.body, /🏁 PM PR 자동 반영 \(CI 통과 \+ Codex 지적 없음\)\./);
+  assert.match(posted[0].body.body, /pm-preflight:' 줄 없음/, "2.106.0: 검사 줄 없는 PR은 반영 댓글에 경고 한 줄(댓글을 따로 더 달지 않음)");
   assert.ok(sent(r.calls, "GET", /^\/pulls$/)[0].query.includes("base=main"));
 });

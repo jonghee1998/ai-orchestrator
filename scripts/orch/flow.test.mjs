@@ -197,6 +197,7 @@ function fakeGitHub() {
       const status = u.searchParams.get("status");
       return json(200, { workflow_runs: page > 1 ? [] : (db.reviewRuns ?? []).filter((w) => !status || w.status === status) });
     }
+    if (p === "/actions/workflows/plan-next.yml/runs") return json(200, { workflow_runs: page > 1 ? [] : db.nextRuns ?? [] });   // 2.106.0
     if (p === "/actions/workflows/claude-work.yml/runs") {
       const status = u.searchParams.get("status");
       return json(200, { workflow_runs: page > 1 ? [] : (db.workRuns ?? []).filter((w) => !status || w.status === status) });
@@ -616,6 +617,31 @@ const claudeReviewSays = (pr, headSha, verdict, findings = [], reviewer = "claud
 // Waits until the real clock has passed every comment stamp, so the next engine request comes after them.
 const later = () => db.later();
 const codexDirectSays = (pr, headSha, verdict, findings = []) => claudeReviewSays(pr, headSha, verdict, findings, "codex");
+
+test("2.106.0 the Codex app hit its usage limit but the engine's Codex review passed -> the pass line and stepInfo record the app limit (speed counts it)", async () => {
+  closeOthers();
+  const issue = db.newIssue(plan(2));
+  const n = issue.number;
+  await fire("issues", { action: "labeled", label: { name: "orch:go" }, sender: { login: "o" }, issue });
+  db.refs[C.stepBranch(n, 1)] = sha("c");
+  await publish(n, "implement", 1);
+  const pr = state(n).pr;
+  ciPass(sha("c"));
+  db.addComment(pr, "You have reached your Codex usage limits for code reviews.", CODEX);   // 허브 #671·#673 19:22~19:58
+  await later();
+  await codexDirectSays(pr, sha("c"), "PASS");
+  assert.equal(state(n).step, 2, "step 1 passed on the engine's own review");
+  const line = db.comments[n].map((c) => c.body).find((b) => /✅ Step 1 통과/.test(b));
+  assert.ok(line?.includes(`Codex 지적 없음 · ${C.CODEX_APP_LIMIT_NOTE}`), line);
+  assert.equal(state(n).stepInfo[1].appLimit, true);
+  // the next step's app review works again -> plain pass line, no flag
+  db.refs[C.stepBranch(n, 2)] = sha("d");
+  await publish(n, "implement", 2);
+  ciPass(sha("d"));
+  await codexSays(state(n).pr, sha("d"), "completed", false);
+  assert.equal(state(n).stepInfo[2].appLimit, undefined);
+  closeOthers();
+});
 
 test("direct Codex review ERROR (usage limit) -> Claude fallback review once -> FAIL -> fix -> fallback PASS -> done", async () => {
   const issue = db.newIssue(plan(1));
@@ -1722,6 +1748,49 @@ test("auto mode: idle watchdog asks plan-next; not while a run or an open [plan]
   });
 });
 
+test("2.106.0 plan-next is not dispatched twice: the patrol skips while one is queued or running; a finished run skips only a queued one", async () => {
+  // 허브 12-18: 완료 처리(10:28:44)가 부른 뒤 29초 뒤 순찰(G2)이 또 불러 두 번째가 6분 줄 섰다(50276290156·50276366939).
+  for (const it of Object.values(db.issues)) if (it.state === "open") it.state = "closed";
+  const count = () => db.nexts ?? 0;
+  await withSwitches({ ORCH_AUTO: "on" }, async () => {
+    let before = count();
+    db.nextRuns = [{ id: 1, status: "in_progress" }];
+    await fire("schedule", {});
+    assert.equal(count(), before, "patrol: one already running → no second dispatch");
+    db.nextRuns = [{ id: 2, status: "queued" }, { id: 1, status: "completed" }];
+    await fire("schedule", {});
+    assert.equal(count(), before, "patrol: one already queued → no second dispatch");
+    db.nextRuns = [{ id: 1, status: "completed" }];
+    await fire("schedule", {});
+    assert.equal(count(), before + 1, "patrol: nothing running → dispatch as before");
+    // A run that just finished: a running plan-next may have read the old state → still dispatches; a queued one is enough.
+    const runOnce = async (s) => {
+      closeOthers();
+      const issue = db.newIssue(plan(1));
+      const n = issue.number;
+      await fire("issues", { action: "labeled", label: { name: "orch:go" }, sender: { login: "o" }, issue });
+      db.refs[C.stepBranch(n, 1)] = sha(s);
+      await publish(n, "implement", 1);
+      ciPass(sha(s));
+      await codexDirectSays(state(n).pr, sha(s), "PASS");
+      const final = db.issues[state(n).finalPr];
+      ciPass(final.head.sha);
+      await ciDone(final.number);
+      assert.equal(state(n).status, "done");
+    };
+    db.nextRuns = [{ id: 3, status: "in_progress" }];
+    before = count();
+    await runOnce("c");
+    assert.equal(count(), before + 1, "finish: a running plan-next may be stale → dispatch");
+    db.nextRuns = [{ id: 4, status: "queued" }];
+    before = count();
+    await runOnce("d");
+    assert.equal(count(), before, "finish: a queued plan-next will read the new state → no second dispatch");
+  });
+  db.nextRuns = null;
+  closeOthers();
+});
+
 test("Claude usage limit with Codex development ON: Codex takes over the step, Claude reviews it after the limit", async () => {
   const issue = db.newIssue(plan(2));
   const n = issue.number;
@@ -2317,6 +2386,65 @@ test("2.93.2 final PR: waits for the app's 👀 and for its first look at a just
     await ciDone(final.number);
     assert.ok(final.merged_at, "no Codex app in this repo -> merge as before");
   }
+  closeOthers();
+});
+
+test("2.106.0 final PR: every commit is an already-reviewed step PR -> merges on CI without waiting for the app's re-review; a commit made outside the steps keeps the wait", async () => {
+  const h = (c) => c.repeat(20);
+  const ago = (min) => new Date(Date.now() - min * 60000).toISOString();
+  const runTo = async (s) => {
+    closeOthers();
+    const issue = db.newIssue(plan(1));
+    const n = issue.number;
+    await fire("issues", { action: "labeled", label: { name: "orch:go" }, sender: { login: "o" }, issue });
+    db.refs[C.stepBranch(n, 1)] = h(s);
+    await publish(n, "implement", 1);
+    const pr1 = state(n).pr;
+    ciPass(h(s));
+    await codexSays(pr1, h(s), "completed", false);   // the app reviewed this run's step PR
+    const final = db.issues[state(n).finalPr];
+    db.issues[pr1].merge_commit_sha = sha("5");
+    const stepCommit = { sha: sha("5"), commit: { committer: { name: "GitHub" }, message: `[run #${n}] Step 1: 스텝1 (#${pr1})` }, parents: [{}] };
+    return { n, final, stepCommit };
+  };
+  // Only the step's squash commit, the app shows 👀 on the final PR -> no wait, merge on CI.
+  {
+    const { n, final, stepCommit } = await runTo("b1");
+    final.head.sha = sha("7");
+    db.compareCommits = { [sha("7")]: [stepCommit] };
+    (db.reactions ??= {})[final.number] = [{ user: CODEX, content: "eyes", created_at: ago(1) }];
+    ciPass(sha("7"));
+    await ciDone(final.number);
+    assert.ok(final.merged_at, "all commits were reviewed as step PRs -> merged without the app re-review");
+    assert.equal(state(n).status, "done");
+  }
+  // The same, plus the engine's merge of main into the run branch (final-sync / conflict fix) -> wait for the app like before.
+  {
+    const { n, final, stepCommit } = await runTo("b2");
+    const syncCommit = { sha: sha("6"), commit: { committer: { name: "orch-bot" }, message: `Merge remote-tracking branch 'origin/main' into ${C.runBranch(n)}` }, parents: [{}, {}] };
+    final.head.sha = sha("6");
+    db.compareCommits = { [sha("6")]: [stepCommit, syncCommit] };
+    (db.reactions ??= {})[final.number] = [{ user: CODEX, content: "eyes", created_at: ago(1) }];
+    ciPass(sha("6"));
+    await ciDone(final.number);
+    assert.ok(!final.merged_at, "a commit outside the step reviews -> keep waiting for the app");
+    db.reactions[final.number] = [{ user: CODEX, content: "eyes", created_at: ago(16) }];
+    await ciDone(final.number);
+    assert.ok(final.merged_at, "after the bound it merges as before");
+    assert.equal(state(n).status, "done");
+  }
+  // Compare list could not be read to the end -> unknown -> wait.
+  {
+    const { final, stepCommit } = await runTo("b3");
+    final.head.sha = sha("8");
+    db.compareCommits = { [sha("8")]: [stepCommit] };
+    db.compareTotal = { [sha("8")]: 400 };
+    (db.reactions ??= {})[final.number] = [{ user: CODEX, content: "eyes", created_at: ago(1) }];
+    ciPass(sha("8"));
+    await ciDone(final.number);
+    assert.ok(!final.merged_at, "unread commits count as not covered");
+  }
+  db.compareCommits = null; db.compareTotal = null;
   closeOthers();
 });
 

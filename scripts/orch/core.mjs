@@ -233,19 +233,27 @@ export const ESCALATE_AFTER = 2;
  * Risky work (DB, auth, payment, permissions, deploy) → heavy model by default (2.89.0: judged by what the step changes).
  * Before 2.89.0 any of these words anywhere in the long task text sent the step to Opus — doc/test steps that only
  * mention 'DB', 'DEPLOY.md', 'token' or '권한' included (12-11~12: 39 of 55 project steps, 37 of them that way).
- *   1. paths (files the step will change) all docs/tests → light.
+ *   1. paths (files the step will change) all docs/tests/text data (2.106.0: src/lib/patchnotes.ts) → light.
  *   2. a path that touches DB·auth·payment·deploy code → heavy.
  *   3. otherwise the step title (not the task text) with whole words only → heavy if it names such work.
  * Hard-but-safe logic (concurrency, caching, algorithms) is the plan writer's call: step.model "opus".
  */
 const DOC_TEST_PATH_RE = /(^|\/)(docs?|tests?|__tests__|e2e)\/|(^|\/)scripts\/screens\/|\.(md|mdx|txt)$|\.(test|spec)\.[cm]?[jt]sx?$|(^|\/)test_[^/]*\.py$|_test\.py$/i;
+/**
+ * 2.106.0: 글만 담은 데이터 파일(코드 모양이지만 바뀌는 것은 문장뿐) — 문서처럼 본다. 허브 #678(패치노트+문서 +5−3)이
+ * src/lib/patchnotes.ts를 코드로 세어 제목의 '배포' 때문에 Opus로 갔다(speed-1218 낭비 항목).
+ */
+const TEXT_DATA_RE = /(^|\/)patchnotes\.[cm]?[jt]s$/i;
+/** 2.106.0: 문서·테스트·글 데이터 파일인가(riskOf가 '코드 아님'으로 보는 경로). */
+export const isDocLikePath = (p) => DOC_TEST_PATH_RE.test(String(p)) || TEXT_DATA_RE.test(String(p));
 const RISKY_PATH_RE = /(^|\/)(migrations?|schema|supabase|prisma|auth|login|session|payments?|billing|db)(\/|\.|$)|\.sql$|(^|\/)middleware\.[jt]s$|(^|\/)\.env|(^|\/)vercel\.json$|(^|\/)\.github\/workflows\//i;
 const HEAVY_TITLE_RE = /(마이그레이션|스키마|데이터베이스|인증|로그인|비밀번호|결제|권한|보안|배포|(?<![\w./-])(?:migrations?|schema|sql|database|db|auth\w*|login|session|password|oauth|payment|billing|permissions?|security|deploy\w*)(?![\w-]|\.\w))/i;
 
 /** Why a step counts as risky (heavy model), or null. @returns {string|null} */
 export function riskOf(step) {
   const paths = (Array.isArray(step?.paths) ? step.paths : []).map(String);
-  const code = paths.filter((p) => !DOC_TEST_PATH_RE.test(p));
+  const code = paths.filter((p) => !isDocLikePath(p));
+  // 제목 단어는 코드 경로가 있을 때만(paths 없는 옛 계획은 제목으로). 문서·테스트·글 데이터만이면 가벼운 일.
   if (paths.length && !code.length) return null;
   const hit = code.find((p) => RISKY_PATH_RE.test(p));
   if (hit) return `위험 경로 ${hit}`;
@@ -788,6 +796,13 @@ export function parseCodexState(body) {
 const CODEX_LIMIT_RE = /reached your Codex usage limits?|usage limits? for code reviews?/i;
 /** 2.95.5: Codex가 "사용 한도 다 씀"이라고 단 댓글인가 — 검수 판정(codexResult)과 사용량 표(usage)가 같은 판정을 쓴다. */
 export const isCodexLimitNotice = (body) => CODEX_LIMIT_RE.test(String(body ?? ""));
+
+/**
+ * 2.106.0: Codex 앱(별도 GitHub 앱)이 사용량 한도로 검수하지 못한 채 엔진 검수로 통과한 스텝의 통과 기록 문구(main.onPass).
+ * 전에는 'Codex 지적 없음'만 적혀 속도 기록(scripts/speed.mjs)이 그 시간(허브 12-18 19:22~19:58, #671·#673·#674·#675)을
+ * Codex 한도 상황으로 세지 못했다. speed.mjs SITU_RE codexOff가 이 글자를 찾는다(speed.test가 대조).
+ */
+export const CODEX_APP_LIMIT_NOTE = "Codex 앱 사용량 한도로 앱 검수 없음";
 
 export function codexVerdict(comments, headSha) {
   let best = null;
@@ -1838,6 +1853,19 @@ export function foreignCommits(commits, { stepShas = [], reviewed = [] } = {}) {
   return (commits ?? [])
     .filter((c) => !ok.has(c.sha) && !ENGINE_COMMITTERS.includes(String(c.commit?.committer?.name ?? "")))
     .map((c) => c.sha);
+}
+
+/**
+ * 2.106.0: 최종 PR(main...head)의 커밋이 모두 이미 검수를 통과한 스텝 PR의 합치기 커밋(stepShas, squash)인가.
+ * 그렇다면 최종 PR의 변경은 스텝마다 검수(CI + 엔진 검수 + Codex 앱)를 받은 것의 합이라, Codex 앱이 같은 커밋을 다시 보는 것을
+ * 기다리지 않는다(계획당 1.5~2분, speed-1218 병목 5번). 하나라도 아니면(main 합치기·충돌 풀기·final-sync·최종 수정·사람 커밋·
+ * 다 못 읽은 목록 자리표시) false → 지금처럼 앱 검수를 기다린다. 빈 목록도 모르는 것이라 false.
+ */
+export function finalCoveredBySteps(commits, { stepShas = [] } = {}) {
+  const list = commits ?? [];
+  if (!list.length) return false;
+  const ok = new Set((stepShas ?? []).filter(Boolean));
+  return list.every((c) => !!c?.sha && ok.has(c.sha));
 }
 
 /** 2.100.4: 커밋 sha 짧게(최대 3개 + 나머지 수). */
