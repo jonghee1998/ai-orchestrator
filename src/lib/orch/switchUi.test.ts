@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import type { SwitchKey, Switches } from "./model";
-import { alignResultMessage, alignSwitches, differsText, switchResultMessage, SWITCH_HINT, SWITCH_LABEL, type SwitchAllResponse } from "./switchUi";
+import { alignResultMessage, alignSwitches, differsText, switchHintLines, switchResultMessage, SWITCH_HINT, SWITCH_LABEL, type SwitchAllResponse } from "./switchUi";
 import { FLAG_KEYS } from "./model";
 
 const OK = (repo: string) => ({ repo, saved: true, woke: true });
@@ -151,4 +151,14 @@ test("2.104.0 SWITCH_HINT 의 '꺼짐' 대체 = 엔진이 실제로 하는 일(c
   const limited = { claudeLimitedUntil: new Date(now + 3600_000).toISOString() };
   assert.equal(C.pickImpl(limited, ON, now), "codex", "대체 개발 켜짐: Claude 한도면 Codex가 구현");
   assert.equal(C.pickImpl(limited, { ...ON, codexDev: false }, now), "claude", "대체 개발 꺼짐: Claude가 풀릴 때까지(멈춤)");
+});
+
+// 2.104.4 재발 방지: 화면은 켜짐 한 줄·꺼짐 한 줄(사용자 12-18). 원본 문구가 ' / ' 하나로 정확히 두 조각이어야 한다.
+test("2.104.4 switchHintLines: 모든 스위치가 정확히 두 줄(켜짐/꺼짐, 일시정지는 운영 중/멈춤)", () => {
+  for (const k of FLAG_KEYS) {
+    assert.equal(SWITCH_HINT[k].split(" / ").length, 2, k);
+    const [on, off] = switchHintLines(k);
+    assert.match(on, k === "paused" ? /^운영 중: \S/ : /^켜짐: \S/, k);
+    assert.match(off, k === "paused" ? /^멈춤: \S/ : /^꺼짐: \S/, k);
+  }
 });

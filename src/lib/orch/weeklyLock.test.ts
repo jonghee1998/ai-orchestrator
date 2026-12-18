@@ -329,10 +329,10 @@ test("2.104.0 weeklyLockLines: 현상태 문구 두 가지만, '지금:·넘으�
 test("2.104.0 weeklyLockLines: 초기화 시각은 Claude가 준 값 그대로(고정값 아님) — 값이 바뀌면 문구도 바뀜", () => {
   const a = weeklyLockLines({ locked: false, reading: { pct: 10, resetsAt: "2026-12-24T15:00:00.000Z", checkedAt: iso(-1) }, capUntil: null }).hint;
   const b = weeklyLockLines({ locked: false, reading: { pct: 10, resetsAt: "2026-12-31T06:30:00.000Z", checkedAt: iso(-1) }, capUntil: null }).hint;
-  assert.equal(a, "% 올리거나 12/25 0시 초기화 예정");
-  assert.equal(b, "% 올리거나 12/31 15시 30분 초기화 예정");
+  assert.equal(a, "한도가 찼을 경우: % 올리거나 12/25 0시 초기화 예정");
+  assert.equal(b, "한도가 찼을 경우: % 올리거나 12/31 15시 30분 초기화 예정");
   // 사용량 기록이 없으면 잠금을 저장한 주의 초기화 시각, 그것도 없으면 '확인 중'(지어내지 않음)
-  assert.equal(weeklyLockLines({ locked: false, reading: null, capUntil: "2026-12-24T15:00:00.000Z" }).hint, "% 올리거나 12/25 0시 초기화 예정");
+  assert.equal(weeklyLockLines({ locked: false, reading: null, capUntil: "2026-12-24T15:00:00.000Z" }).hint, "한도가 찼을 경우: % 올리거나 12/25 0시 초기화 예정");
   assert.match(weeklyLockLines({ locked: false, reading: null, capUntil: null }).hint, /시각 확인 중/);
   assert.equal(kstShort("bad"), null);
 });
@@ -344,4 +344,13 @@ test("2.104.0 화면 값 = 저장 값: weeklyLockView 의 cap·locked 가 두 �
   assert.equal(weeklyLockLines(v).state, "현상태: 주간 허용 한도 초과로 멈춤");
   const v2 = weeklyLockView(capRaw, [{ pct: 69, resetsAt: RESET, checkedAt: iso(-2) }], NOW);
   assert.equal(weeklyLockLines(v2).state, "현상태: 운영 중");
+});
+
+// 2.104.4 재발 방지: 초기화 안내는 운영 중·멈춤 상관없이 같은 문구로 항상 나온다(사용자 12-18).
+test("2.104.4 weeklyLockLines: '한도가 찼을 경우:' 안내는 잠김 여부와 상관없이 같다", () => {
+  const r = { pct: 10, resetsAt: "2026-12-24T15:00:00.000Z", checkedAt: new Date().toISOString() };
+  const open = weeklyLockLines({ locked: false, reading: r, capUntil: null }).hint;
+  const shut = weeklyLockLines({ locked: true, reading: r, capUntil: null }).hint;
+  assert.equal(open, "한도가 찼을 경우: % 올리거나 12/25 0시 초기화 예정");
+  assert.equal(shut, open);
 });
