@@ -614,3 +614,57 @@ test("2.123.0: 구현 지시가 호출 사이 한 박자(await Promise.resolve()
   const C = await import("./core.mjs");
   for (const w of ["await Promise.resolve()", "취소가 정해진 예약에는 합류하지 않는다", "시험장 #702"]) assert.ok(C.IMPL_CASE_TABLE.includes(w), w);
 });
+
+// 2.125.0 재발 방지: 시험장 #715(허브 #668 재현 5차, 엔진 2.124) 스텝 1(PR #717) 1차 FAIL 두 가지 — 실제 코드 줄과 실제 표 줄 그대로.
+const added717 = [
+  "let lastIssued: WeekReading | null = null; // 이 프로세스가 마지막으로 실제로 쓰기 시작한 값",
+  "  lastOk = null;",
+  "    if (!j.mustWrite && canSkipSame(j.r)) return \"skipped\";",
+  "  chain = chain.then(run, run);",
+].map((t) => added(t));
+const real717 = [
+  "| [실패] 재조회 500 | 확인 불능 → 쓰기 0회 failed, 더 새 허브 값 보존 | `재조회 500이면 쓰기 0회 failed` |",
+  "| [실패] 재조회 시간 초과(응답 없음, signal로 중단) | 제한 시간 뒤 중단, 쓰기 0회 failed | `재조회 시간 초과면 쓰기 0회 failed` |",
+  "| [겹침] 같은 값 앞 쓰기가 '예약됐지만 아직 시작 전'일 때 같은 호출 | 새 write 없이 합류, 쓰기 1회 | `예약된 같은 값 쓰기에 합류` |",
+  "| [겹침] 같은 값 앞 쓰기가 '진행 중'일 때 같은 호출 | 합류(skip=same이어도 합류), 쓰기 1회 | `진행 중 같은 값 합류` |",
+  "| [겹침] 같은 값 앞 쓰기가 '성공한 뒤' 같은 호출 | write 0회 reused | `성공 뒤 같은 값 재사용` |",
+  "| [겹침] 같은 값 앞 쓰기가 '실패한 뒤' 같은 호출 | 상한 안에서 다시 write | `실패 뒤 같은 값 다시 씀` |",
+  "| [겹침] 세 호출(A, B, A 다시)을 네 때 × 모든 순서 × 호출 사이 await 0·1·2번 | 마지막에 부른 값이 남음 | `세 호출 모든 순서 한 박자` |",
+];
+test("2.125.0 #715: 실제 쓰기 기록(lastIssued·lastOk)이 있으면 [실패]에 '쓰기 전 실패는 기록을 안 바꿈', 건너뛰기 판단이 있으면 [겹침]에 '부른 때 상태로 정함'이 있어야 한다", () => {
+  const shapes = CC.shapeSites(added717);
+  assert.ok(shapes.record.length >= 2, JSON.stringify(shapes.record));
+  assert.ok(shapes.decide.length >= 1, JSON.stringify(shapes.decide));
+  const r1 = check(table(real717), testsOf(real717), { shapes });
+  const rec = r1.problems.find((x) => x.includes("실제 쓰기 기록"));
+  const dec = r1.problems.find((x) => x.includes("건너뛰기·재사용"));
+  assert.ok(rec && rec.includes("#715"), r1.problems.join("\n"));
+  assert.ok(dec && dec.includes("부른 때"), r1.problems.join("\n"));
+  const fixed = [
+    ...real717,
+    "| [실패] 실제 쓰기 전 실패(재조회 500·토큰 없음·시간 초과) | 쓰기 0회 failed, 쓰기 기록(lastIssued·lastOk)은 바꾸지 않음 | `쓰기 전 실패는 쓰기 기록을 바꾸지 않는다` |",
+    "| [겹침] 앞 쓰기가 진행 중일 때 들어온 같은 값(확인 시각만 더 새 것) | 앞 쓰기가 나중에 성공해도 건너뛰지 않고 순서대로 씀 | `진행 중에 들어온 더 새 확인 시각은 건너뛰지 않는다` |",
+  ];
+  const r2 = check(table(fixed), testsOf(fixed), { shapes });
+  assert.equal(r2.ok, true, r2.problems.join("\n"));
+  // 다른 말투도 인정: '부른 때의 상태로 판단'
+  const alt = [...real717, fixed[real717.length], "| [겹침] 건너뛸지는 부른 때의 상태로 판단 | 진행 중이면 생략 불가 유지 | `건너뛰기는 부른 때 상태로 정한다` |"];
+  assert.equal(check(table(alt), testsOf(alt), { shapes }).ok, true);
+  // [순서]에 같은 말을 적으면 안 셈, [실패]·[겹침] 줄이 하나도 없으면 둘 다 잡음
+  const wrongGroup = [...real717, fixed[real717.length].replace("[실패]", "[순서]"), fixed[real717.length + 1].replace("[겹침]", "[순서]")];
+  const r4 = check(table(wrongGroup), testsOf(wrongGroup), { shapes });
+  assert.ok(r4.problems.some((x) => x.includes("실제 쓰기 기록")) && r4.problems.some((x) => x.includes("건너뛰기·재사용")), r4.problems.join("\n"));
+  const none = ["| [빈 값] 값 없음 | 아무것도 안 함 | `값 없으면 아무것도 안 한다` |"];
+  const r5 = check(table(none), testsOf(none), { shapes });
+  assert.ok(r5.problems.some((x) => x.includes("실제 쓰기 기록")) && r5.problems.some((x) => x.includes("건너뛰기·재사용")), r5.problems.join("\n"));
+  // 동시 실행 코드 없이 lastOk·canSkip만 있으면 요구하지 않음
+  const lone = CC.shapeSites(["  lastOk = true;", "  if (canSkipSame(r)) return;"].map((t) => added(t)));
+  assert.equal(lone.async.length, 0);
+  const rows = ["| [빈 값] 값 없음 | 아무것도 안 함 | `값 없으면 아무것도 안 한다` |"];
+  const r3 = check(table(rows), testsOf(rows), { shapes: lone });
+  assert.ok(!r3.problems.some((x) => x.includes("실제 쓰기 기록") || x.includes("건너뛰기·재사용")), r3.problems.join("\n"));
+});
+test("2.125.0: 구현 지시가 '쓰기 전 실패는 쓰기 기록을 안 바꿈'과 '건너뛸지는 부른 때의 상태로'를 말한다", async () => {
+  const C = await import("./core.mjs");
+  for (const w of ["쓰기 기록을 바꾸지 않는다", "부른 때의 상태로 정한다", "시험장 #715"]) assert.ok(C.IMPL_CASE_TABLE.includes(w), w);
+});
