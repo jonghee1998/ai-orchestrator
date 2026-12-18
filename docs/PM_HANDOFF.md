@@ -5,7 +5,8 @@ _마지막 갱신: 2026-12-18 (KST)_
 새 대화를 시작하면 PM(Claude)은 이 파일, 사용자 지침 장부 `docs/pm/rules.md`, 각 프로젝트 저장소의 `docs/PM_HANDOFF.md`를 먼저 읽는다. 사용자가 새 지침(일정·하지 마·방식)을 주면 그 자리에서 장부에 원문으로 한 줄 넣고, 주간 점검은 `docs/pm/weekly-review.md`에 남긴다.
 
 ## 현재 상태
-- 상황판 v2.104.9 (엔진 <!-- gen:engine-version -->2.104.5<!-- /gen:engine-version -->). 최근 반영 내용:
+- 상황판 v2.104.10 (엔진 <!-- gen:engine-version -->2.104.5<!-- /gen:engine-version -->). 최근 반영 내용:
+  - 2.104.10 "비교 실패·운영 주소 모름을 성공으로 처리": 원인 (1) 마지막 배포(`prod-deployed`)와 비교(git diff)를 못 하면 screen-changed가 '변경 없음'으로 끝나 배포를 건너뛸 수 있었고, (2) 운영 주소(`ORCH_PROD_URL`·저장소 Website)를 모르면 deploy 'Verify live site'가 경고만 하고 성공했다. 고침: 비교를 못 하면 화면 변경 있음(true)으로 배포하고 경고(태그 없음은 첫 배포), 운영 주소를 둘 다 모르면 실패로 끝내고 건강검진도 [deploy] Issue에 적음. 재발 방지: `scripts/deploy-workflow.test.mjs`의 '태그가 있는데 마지막 배포와 비교(git diff)가 실패하면 화면 변경 true로 배포'·'① wait: 운영 주소 모름 + 열린 Issue 없음 → 종료 코드 1…'·'② drift: 운영 주소 모름 → 종료 코드 1…'.
   - 2.104.9 "배포 지연 경고 경계값": 원인 (1) 건강검진(drift) driftAge가 최근 화면 변경이 30분 안이면 끝까지 못 봤거나 파일을 안 본(최근 100개 밖·목록 밖) 오래된 커밋을 경고하지 않았고, (2) 화면 변경 위치를 못 찾으면 listed 중 가장 오래된(무관한 문서일 수 있는) 커밋 시각을 '최소 N분째'로 적어 대기 시간을 부풀렸다. 고침: 확인 못 한 커밋 중 30분 넘은 것이 있으면 경고하고, 최소 시간은 확인된 화면 커밋 시각 또는 확인 못 한 커밋 중 가장 최근 시각만 쓰며(목록 밖만 남으면 본 커밋 중 가장 오래된 시각을 하한), 날짜 모르는 확인 못 한 커밋이 섞여 증명 못 하면 모름으로 경고. 재발 방지: `scripts/deploy-workflow.test.mjs`의 'driftAge: 확인 못 한 커밋은 증명되는 최소 시간으로 재고, 30분 넘은 게 있으면 경고'.
   - 2.104.8 "파일 300개 넘는 커밋의 화면 변경 놓침": 건강검진(drift)이 커밋별 'Get a commit' 첫 페이지(300개)만 봐서 뒤쪽 화면 파일을 놓치고 '다 배포됨'으로 닫을 수 있었다. 고침: Link 헤더 next를 커밋당 최대 10쪽·요청당 20초·전체 8분 예산 안에서 따라가고(주소는 https://api.github.com·사용자정보 없음만, 리다이렉트 금지), 3,000개 상한·페이지 상한·예산 초과·오류로 끝까지 못 본 커밋이 있으면 모름/최소 N분으로 [deploy] Issue에 남김. 재발 방지: `scripts/deploy-workflow.test.mjs`의 nextLink·isGithubApiUrl·ghPage·collectCommitFiles·driftAge(불완전 커밋) 테스트.
   - 2.104.7 "화면 파일 이동·이름 바꿈 놓침": 화면 파일을 문서 폴더로 옮기거나(한글 경로 포함) 이름을 바꾸면 화면 변경으로 안 보던 것을 옛 경로·새 경로 모두 보게 고침(경로 출력 1MiB 초과도). 재발 방지: `scripts/deploy-workflow.test.mjs` 이동·한글 경로·1MiB 테스트.
