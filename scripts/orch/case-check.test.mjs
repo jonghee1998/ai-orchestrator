@@ -407,3 +407,61 @@ test("2.114.0: 구현 지시가 세 모양(줄 세우기 네 때·지난 시각�
   const C = await import("./core.mjs");
   for (const w of ["예약됐지만 아직 시작 전", "이미 지난 시각", "signal을 보고 멈춰야", "허브 #668"]) assert.ok(C.IMPL_CASE_TABLE.includes(w), w);
 });
+
+// 2.116.0 재발 방지: 허브 #670 재현(시험장 #648 Step 2, PR #663)도 1차 검수 FAIL.
+// 코드는 "메모 쓰기가 다 끝나기를 기다린 뒤(await awaitWeekMemoIdle()) cap을 저장"인데, 기다림이 끝난 뒤 저장 전 틈에
+// 새 메모 쓰기가 끼어드는 경우를 표가 안 따졌다. 표에는 '기다리는 동안 새 쓰기가 추가됨'만 있었고, 2.114.0 모양에는 안 걸렸다.
+const added663 = [
+  { file: "replay/hub-666/src/app/api/orch/route.ts", line: 161, text: "    await awaitWeekMemoIdle();", added: true },
+  { file: "replay/hub-666/src/lib/orch/weekMemoSync.ts", line: 49, text: "    const c = chain;", added: true },
+  { file: "replay/hub-666/src/lib/orch/weekMemoSync.ts", line: 50, text: "    await c.then(() => undefined, () => undefined);", added: true },
+  { file: "replay/hub-666/src/lib/orch/weekMemoSync.ts", line: 51, text: "    if (c === chain) return;", added: true },
+];
+const rows663 = [
+  "| [겹침] POST 중 더 새 쓰기가 진행·지연(성공·실패) | 지연이 풀려 끝날 때까지 cap 저장·dispatch 0회 | `진행 중인 더 새 쓰기를 기다린 뒤 cap 저장` |",
+  "| [겹침] 기다리는 동안 새 쓰기가 추가됨 | 체인이 바뀌었는지 다시 확인하며 반복 대기 | `대기 중 사슬에 더 새 쓰기가 붙어도 기다림` |",
+];
+const testsOf = (rows) => rows.map((r) => `test("${/`([^`]+)`/.exec(r)[1]}", () => {});`).join("\n");
+test("2.116.0 #670: '다 끝나기를 기다린 뒤 이어서 하는' 코드 모양(대기 호출·사슬 찍어 두고 비교)을 바꾼 줄에서 찾는다", () => {
+  const s = CC.shapeSites(added663);
+  assert.equal(s.gap.length, 3, JSON.stringify(s.gap));
+  assert.equal(s.async.length, 0, "2.114.0 모양에는 안 걸렸던 코드");
+  const more = CC.shapeSites(["await queue.drain();", "await whenSettled(p);", "await this.flush();", "const t = tail;", "if (snap !== queue) continue;", "const running = inflight;"].map((t) => added(t)));
+  assert.equal(more.gap.length, 6, JSON.stringify(more.gap));
+  const none = CC.shapeSites(["const r = await Promise.allSettled(xs);", "const sessionId = currentSessionId;", "const p = pendingAcceptedSession;", "await sleep(10);", "const idle = isIdle();", "log(\"await waitIdle()\");", "// await drain()"].map((t) => added(t)));
+  assert.equal(none.gap.length, 0, JSON.stringify(none.gap));
+  assert.equal(CC.shapeSites([{ ...added663[0], added: false }]).gap.length, 0, "안 바꾼 둘레 줄은 안 센다");
+});
+test("2.116.0 #670: 시험장 #663 실제 표는 잡히고(대기 '동안'만 적음), '기다림이 끝난 뒤 다음 일 전' 줄을 [겹침]에 더하면 통과", () => {
+  const shapes = CC.shapeSites(added663);
+  const r1 = check(table(rows663), testsOf(rows663), { shapes });
+  assert.equal(r1.ok, false);
+  const p = r1.problems.find((x) => x.includes("대기 뒤 틈"));
+  assert.ok(p && p.includes("awaitWeekMemoIdle") && p.includes("허브 #670"), r1.problems.join("\n"));
+  const fixed = [...rows663, "| [겹침] 대기가 끝난 직후 cap 저장 전 사이에 새 쓰기 등록 | 저장 직전에 다시 확인해 그 쓰기도 기다림 | `대기 끝난 뒤 저장 전 새 쓰기도 기다림` |"];
+  const r2 = check(table(fixed), testsOf(fixed), { shapes });
+  assert.equal(r2.ok, true, r2.problems.join("\n"));
+  // 같은 말을 [겹침]이 아닌 묶음에 적으면 안 센다(겹침 경우로 따져야 테스트도 겹침으로 씀)
+  const wrongGroup = [...rows663, "| [순서] 대기가 끝난 직후 cap 저장 전 사이에 새 쓰기 등록 | 그 쓰기도 기다림 | `대기 끝난 뒤 저장 전 새 쓰기도 기다림` |"];
+  assert.ok(check(table(wrongGroup), testsOf(wrongGroup), { shapes }).problems.some((x) => x.includes("대기 뒤 틈")));
+  // 다른 말투도 된다: '틈', '재개 전', '바로 뒤 새 작업'
+  for (const c of ["| [겹침] 기다림과 저장 사이 틈에 새 쓰기 | 다시 기다림 | `틈 새 쓰기` |", "| [겹침] idle 끝나고 재개 전 새 쓰기 | 다시 기다림 | `재개 전 새 쓰기` |", "| [겹침] 대기 바로 뒤 새 작업 등록 | 다시 기다림 | `바로 뒤 새 작업` |"]) {
+    const rows = [...rows663, c];
+    assert.equal(check(table(rows), testsOf(rows), { shapes }).ok, true, c);
+  }
+});
+test("2.116.0 CLI: 바꾼 코드에 'await …Idle()'이 있고 그 틈 경우가 없으면 retry=true와 그 지시", () => {
+  const { d, sha } = repo();
+  fs.writeFileSync(path.join(d, "src/a.ts"), "import { waitIdle } from './q';\nexport async function save(v) {\n  await waitIdle();\n  return write(v);\n}\n");
+  fs.mkdirSync(path.join(d, ".orch"));
+  fs.writeFileSync(path.join(d, ".orch/CASES.md"), table(["| [겹침] 기다리는 동안 새 쓰기 | 그것도 기다림 | `기다리는 동안 새 쓰기도 기다림` |"]));
+  fs.writeFileSync(path.join(d, "src/a.test.ts"), 'test("기다리는 동안 새 쓰기도 기다림", () => {});\n');
+  fs.writeFileSync(path.join(d, "claude-execution-output.json"), JSON.stringify([{ type: "assistant", message: { content: [{ type: "tool_use", name: "Bash", input: { command: "npm test" } }] } }]));
+  const out = run(d, sha);
+  assert.match(out, /retry<<\S+\ntrue\n/);
+  assert.match(out, /기다림이 끝난 뒤 다음 일/);
+});
+test("2.116.0: 구현 지시가 '기다림이 끝난 뒤 다음 일 전' 경우를 따지라고 한다", async () => {
+  const C = await import("./core.mjs");
+  for (const w of ["기다림이 끝난 뒤 다음 일을 하기 전", "허브 #670"]) assert.ok(C.IMPL_CASE_TABLE.includes(w), w);
+});
