@@ -113,3 +113,21 @@ test("2.106.0 pm-preflight: 비교 기준이 없으면 실패(통과로 치지 �
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test("2.106.0 pm-preflight 커밋 안 한 변경이 있으면 ✅ 안 줌(결과 줄은 HEAD를 증명하므로, Codex #693)", () => {
+  const { dir, git, w } = repo();
+  try {
+    w("docs/ORCH_MANUAL.md", "# 매뉴얼\n- x\n");
+    w("src/lib/patchnotes.ts", 'export const PATCH_NOTES = [\n  { version: "2.104.12", date: "2026-12-18", title: "fix", items: ["b"] },\n  { version: "2.104.11", date: "2026-12-18", title: "t", items: ["a"] },\n];\n');
+    git("commit", "-qam", "ok");
+    assert.equal(runPreflight({ cwd: dir, base: "base", fetch: false }).ok, true);
+    // 작업 폴더만 고침(커밋 안 함) → 검사는 이 파일을 읽지만 줄은 커밋을 증명 → ❌
+    w("scripts/orch/widget.mjs", "export const x = 3;\n");
+    const r = runPreflight({ cwd: dir, base: "base", fetch: false });
+    assert.equal(r.ok, false);
+    assert.match(r.line, /❌ 커밋 안 한 변경/);
+    assert.ok(r.details.some((d) => /커밋한 뒤 다시 돌리기/.test(d)));
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});

@@ -117,7 +117,8 @@ export function runPreflight({ cwd = process.cwd(), base = "origin/main", run = 
     return { ok, line: preflightLine({ ok, parts, base, head }), details };
   }
   const dirty = (() => { try { return git("status", "--porcelain", "--untracked-files=no"); } catch { return ""; } })();
-  if (dirty) details.push("⚠️ 커밋하지 않은 변경이 있음 — 검사는 커밋한 것만 봄");
+  // 검사는 작업 폴더 파일을 읽는데 결과 줄은 HEAD 커밋을 증명함 → 커밋 안 한 변경이 있으면 ✅를 주지 않음(Codex #693)
+  if (dirty) fail("커밋 안 한 변경", "❌ 커밋하지 않은 변경이 있음 — 커밋한 뒤 다시 돌리기(검사는 작업 폴더를 읽지만 결과 줄은 커밋을 증명함)");
   if (!changed.length) fail("바뀐 파일 없음", `❌ ${base}...HEAD에 바뀐 파일이 없음`);
 
   // 1) doc-sync 그대로(엄격: main 대상처럼)
