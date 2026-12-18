@@ -198,7 +198,7 @@ test("2.88.0: 'automatically delete head branches' off is one line with the sett
   assert.deepEqual(setupProblems({ repo: "o/r", entry: null, deleteBranch: false }), [], "등록 안 된 저장소는 보지 않음");
   const src = fs.readFileSync(new URL("./setup-check.mjs", import.meta.url), "utf8");
   assert.match(src, /\?\.delete_branch_on_merge; deleteBranch = typeof v === "boolean" \? v : null/, "순찰이 저장소 정보에서 읽음");
-  assert.match(src, /setupProblems\(\{[^}]*deleteBranch \}\)/);
+  assert.match(src, /setupProblems\(\{[^}]*deleteBranch(, [^}]*)? \}\)/);
 });
 
 // 2.88.0 Codex 리뷰: 자동 삭제 값을 잠깐 못 읽었다고 '꺼짐' 경고를 닫으면, 다음 순찰에서 다시 열린다.
@@ -219,4 +219,18 @@ test("2.88.0: an open 'auto-delete off' setup Issue stays open while the setting
   const other = fakeGh({ registry, ci, rules, repoInfo: new Error("502"), openIssues: [{ number: 8, body: `${SETUP_MARK}\n- 다른 경고` }] });
   await checkSetup({ gh: other, repo: "o/t", env: {}, log: () => {} });
   assert.deepEqual(other.patched.map((x) => x.b.state), ["closed"], "자동 삭제와 상관없는 경고는 그대로 닫힘(권한 없는 저장소가 영영 못 닫는 일 없게)");
+});
+
+// 2.104.1: 허브·퀀트·개인 대시보드·ai-teaching CI가 .screens/를 올리면서 include-hidden-files가 없어 스크린샷이 하나도 안 남았다.
+test("checkSetup: CI가 숨김 폴더를 include-hidden-files 없이 올리면 알리고, 고치면 조용하다 (2.104.1)", async () => {
+  const registry = { projects: [{ repo: "o/t", requiredChecks: ["test", "screens"] }] };
+  const rules = [{ type: "deletion" }, { type: "non_fast_forward" }, { type: "required_status_checks", parameters: { required_status_checks: ["test", "screens"].map((context) => ({ context })) } }];
+  const up = (extra) => ["name: ci", "jobs:", "  test:", "    runs-on: x", "  screens:", "    steps:", "      - name: Keep screenshots", "        uses: actions/upload-artifact@v4", "        with:", "          name: screens", "          path: .screens/", ...extra, "          retention-days: 14"].join("\n");
+  const bad = await checkSetup({ gh: fakeGh({ registry, ci: up([]), rules, repoInfo: { delete_branch_on_merge: true } }), repo: "o/t", env: {}, log: () => {} });
+  assert.equal(bad.problems.length, 1);
+  assert.match(bad.problems[0], /`\.screens\/`.*include-hidden-files: true.*8번째 줄/);
+  const ok = await checkSetup({ gh: fakeGh({ registry, ci: up(["          include-hidden-files: true"]), rules, repoInfo: { delete_branch_on_merge: true } }), repo: "o/t", env: {}, log: () => {} });
+  assert.deepEqual(ok.problems, []);
+  const src = fs.readFileSync(new URL("./setup-check.mjs", import.meta.url), "utf8");
+  assert.match(src, /setupProblems\(\{[^}]*hiddenUploads \}\)/, "순찰이 실제로 넘김");
 });
