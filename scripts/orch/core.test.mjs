@@ -1386,3 +1386,19 @@ test("2.120.0 lastStepSameCode·stepCiCovers(sameCode): 스텝 여럿은 마지�
   assert.equal(C.stepCiCovers({ stepCount: 3, sameCode: true, covered: true, behindBy: 2, stepChecks: pass, finalChecks: run }).ok, false, "main 앞서감");
   assert.equal(C.stepCiCovers({ stepCount: 0, sameCode: true }).ok, false);
 });
+
+test("2.120.0 화면 검사(screens·e2e 등)는 main 대상 PR에서 범위가 넓어질 수 있어 스텝 결과로 덮지 않고 최종 결과를 기다림(스텝 1개도)", () => {
+  const pass = [{ name: "test", status: "completed", conclusion: "success" }, { name: "screens", status: "completed", conclusion: "success" }];
+  const finRun = [{ name: "test", status: "in_progress", conclusion: null }, { name: "screens", status: "in_progress", conclusion: null }];
+  const r1 = C.stepCiCovers({ stepCount: 1, covered: true, behindBy: 0, stepChecks: pass, finalChecks: finRun });
+  assert.equal(r1.ok, false);
+  assert.match(r1.why, /화면 검사\(screens\)/);
+  const finDone = [{ name: "test", status: "in_progress", conclusion: null }, { name: "screens", status: "completed", conclusion: "success" }];
+  assert.equal(C.stepCiCovers({ stepCount: 1, covered: true, behindBy: 0, stepChecks: pass, finalChecks: finDone }).ok, true, "화면 검사가 최종에서 끝났으면 나머지는 스텝 결과로");
+  for (const n of ["e2e", "playwright", "visual-diff", "browser"]) {
+    const st = [{ name: "test", status: "completed", conclusion: "success" }, { name: n, status: "completed", conclusion: "success" }];
+    const fin = [{ name: "test", status: "in_progress", conclusion: null }, { name: n, status: "queued", conclusion: null }];
+    assert.equal(C.stepCiCovers({ stepCount: 1, covered: true, behindBy: 0, stepChecks: st, finalChecks: fin }).ok, false, n);
+  }
+  assert.ok(!C.BASE_SCOPED_CHECK.test("test") && !C.BASE_SCOPED_CHECK.test("py-light"));
+});
