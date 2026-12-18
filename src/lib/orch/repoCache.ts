@@ -11,7 +11,8 @@
 //   - 일부 조회가 실패한 결과(complete=false)는 저장하지 않는다. ?fresh=1 읽기가 그렇게 끝나면 그보다 먼저 시작한
 //     저장 값도 지워, 다음 일반 폴링이 새로 읽게 한다(2.92.2).
 import type { RepoView } from "./model";
-import { readRepoDetailed } from "./github";
+import { readRepoDetailed, readWeeklyLock } from "./github";
+import type { WeekReading } from "./weeklyLock";
 
 type Env = Readonly<Record<string, string | undefined>>;
 type Read = (repo: string, env: Env) => Promise<{ view: RepoView; complete: boolean }>;
@@ -71,14 +72,39 @@ export async function readRepoCached(
   return promise;
 }
 
+/**
+ * 2.103.0 주간 잠금 기록(허브 잠금 % + 저장소별 사용량 메모)도 같은 60초 캐시. 매 폴링마다 저장소 수+1번씩 더 읽지 않게.
+ * ?fresh=1·쓰기 뒤(clearRepoCache)에는 새로 읽는다.
+ */
+type WeekLock = { capRaw: string; readings: WeekReading[] };
+let weekEntry: { at: number; gen: number; value: WeekLock } | null = null;
+export async function readWeeklyLockCached(
+  repos: readonly string[],
+  env: Env,
+  opts: { force?: boolean; nowMs?: () => number; read?: (repos: readonly string[], env: Env) => Promise<WeekLock> } = {},
+): Promise<WeekLock> {
+  const nowMs = opts.nowMs ?? Date.now;
+  const read = opts.read ?? ((r, e) => readWeeklyLock(r, e));
+  if (!opts.force && weekEntry && weekEntry.gen === gen) {
+    const age = nowMs() - weekEntry.at;
+    if (age >= 0 && age < REPO_CACHE_MS) return weekEntry.value;
+  }
+  const myGen = gen;
+  const value = await read(repos, env);
+  if (myGen === gen) weekEntry = { at: nowMs(), gen: myGen, value };
+  return value;
+}
+
 /** Called after every dashboard write on this instance. */
 export function clearRepoCache(): void {
+  weekEntry = null;
   entries = new Map();
   inflight = new Map();
   gen++;
 }
 
 export function resetRepoCacheForTest(): void {
+  weekEntry = null;
   entries = new Map();
   inflight = new Map();
   gen = 0;

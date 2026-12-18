@@ -250,6 +250,12 @@ jobs:
         if: always() && steps.fb.outputs.run == 'true'
         continue-on-error: true
         run: node "$RUNNER_TEMP/orch/tokens.mjs" plan-audit "$RUNNER_TEMP/claude-execution-output.json"
+      - name: Claude weekly usage memo (주간 잠금용, 2.103.0)
+        if: always() && steps.fb.outputs.run == 'true'
+        continue-on-error: true
+        env:
+          BOT_PAT: ${{ secrets.BOT_PAT }}
+        run: node "$RUNNER_TEMP/orch/weekly-record.mjs" "$RUNNER_TEMP/claude-execution-output.json"
       - name: Upload token record (속도 기록용, 2.90.0)
         if: always() && steps.tokens.outputs.artifact != ''
         continue-on-error: true

@@ -9,15 +9,16 @@ import { formatKst, formatKstShort, formatKstTime } from "@/lib/time/kst";
 import { refreshSucceeded, usageRefreshMessage, usageRefreshingNote } from "@/lib/orch/refresh";
 import Link from "next/link";
 import { AlertIcon, ArrowRightIcon, CheckIcon, ChevronIcon, EditIcon, KeyIcon, PauseIcon, RefreshIcon, StateIcon, StopIcon, type StateKind } from "@/components/icons";
-import { FLAG_KEYS, nowStepsLabel, approveMessage, deployLabel, latestUsage, mergedSwitches, type SwitchKey, phaseStatus, planReviewBadge, roadmapCount, type FlagKey, type OrchRun, type PendingPlan, type PlanBadgeTone, type RepoView, type RoadmapItem, type RoadmapStatus, type RunStep, type UsageWindow, type ClaudeLiveView, withClaudeLive, type CodexLiveView, withCodexLive } from "@/lib/orch/model";
+import { FLAG_KEYS, nowStepsLabel, approveMessage, deployLabel, latestUsage, mergedSwitches, type SwitchKey, phaseStatus, planReviewBadge, roadmapCount, type FlagKey, type OrchRun, type PendingPlan, type PlanBadgeTone, type RepoView, type RoadmapItem, type RoadmapStatus, type RunStep, type UsageWindow, type ClaudeLiveView, withClaudeLive, expireClaude, type CodexLiveView, withCodexLive } from "@/lib/orch/model";
 import { activeAgents, type AgentId } from "@/lib/orch/agents";
 import { WRITE_UNCONFIGURED_TEXT, alignResultMessage, alignSwitches, differsText, switchResultMessage, windowNowText, type SwitchAllResponse, type SwitchMessage } from "@/lib/orch/switchUi";
 import { readCollapsed, toggleCollapsed, writeCollapsed } from "@/lib/orch/collapse";
 import { mergeOrchRepos } from "@/lib/orch/mergeRepos";
+import { WEEKLY_CAP_STEPS, type WeeklyLockView } from "@/lib/orch/weeklyLock";
 import { LIFECYCLE, boardNeedsUser, boardRemaining, columnRemaining, itemProgress, phaseBoard, stageBoard, type BoardColumn, type BoardItem, type DonePhase, type PhaseColumn, type PhaseGroup } from "@/lib/orch/lifecycle";
 
 // readAt: 서버가 그 저장소를 읽기 시작한 시각(ms). 저장소별로 이미 보여 준 값보다 오래된 응답은 mergeOrchRepos 가 버린다.
-type OrchData = { mode?: string; generatedAt: string; canWrite: boolean; repos: (RepoView & { readAt?: number })[]; claudeLive?: ClaudeLiveView | null; codexLive?: CodexLiveView | null; canRefreshUsage?: boolean };
+type OrchData = { mode?: string; generatedAt: string; canWrite: boolean; repos: (RepoView & { readAt?: number })[]; claudeLive?: ClaudeLiveView | null; codexLive?: CodexLiveView | null; canRefreshUsage?: boolean; weeklyLock?: WeeklyLockView | null };
 
 export function useOrch() {
   return useAuthedJson<OrchData>("/api/orch", (status, body) => {
@@ -798,6 +799,44 @@ function Bar({ label, w }: { label: string; w: UsageWindow | null }) {
   );
 }
 
+/**
+ * Claude 주간 사용량 잠금(엔진 2.103.0): 이 %에 닿으면 Claude·Codex 모두 새 작업을 멈춘다(하던 작업 하나는 끝냄).
+ * 10단위만 고를 수 있고, 주간 한도가 초기화되면 엔진·화면 모두 다시 50%. 표시 값 = 저장 값(서버가 같은 규칙으로 계산).
+ */
+function WeeklyLockControl({ lock, canEdit, onSaved }: { lock: WeeklyLockView; canEdit: boolean; onSaved: () => Promise<unknown> | void }) {
+  const [busy, setBusy] = useState(false);
+  const [msg, setMsg] = useState<string | null>(null);
+  const id = useId();
+  async function save(v: number) {
+    setBusy(true); setMsg(null);
+    try {
+      const r = await fetch("/api/orch", { method: "POST", credentials: "same-origin", headers: { "content-type": "application/json", ...csrfHeaders() }, body: JSON.stringify({ action: "claude-cap", value: v }) });
+      const j = (await r.json().catch(() => null)) as { ok?: boolean; cap?: number; error?: string } | null;
+      setMsg(r.ok && j?.ok ? `잠금 ${j.cap}%로 저장했어요. 주간 초기화 때 50%로 돌아갑니다.` : j?.error === "write_unconfigured" ? WRITE_UNCONFIGURED_TEXT : `저장 실패${j?.error ? ` · ${j.error}` : ""}`);
+      await onSaved();
+    } catch { setMsg("저장 실패 · 네트워크 오류"); }
+    finally { setBusy(false); }
+  }
+  const pct = lock.reading?.pct ?? null;
+  return (
+    <div className="space-y-2 border-t border-border pt-2.5" data-testid="weekly-lock">
+      <div className="flex items-center justify-between gap-2 text-sm">
+        <label htmlFor={id} className="text-text-muted">주간 잠금</label>
+        {canEdit ? (
+          <select id={id} className={FIELD} value={lock.cap} disabled={busy} onChange={(e) => save(Number(e.target.value))} data-testid="weekly-lock-cap">
+            {WEEKLY_CAP_STEPS.map((v) => <option key={v} value={v}>{v}%</option>)}
+          </select>
+        ) : <span className="font-semibold tabular-nums" data-testid="weekly-lock-cap-text">{lock.cap}%</span>}
+      </div>
+      <p className={`text-[12px] ${lock.locked ? "text-danger" : "text-text-muted"}`} data-testid="weekly-lock-state">
+        {lock.locked ? `잠김 · 7일 ${pct}% ≥ ${lock.cap}% — 새 작업(Claude·Codex)을 멈췄어요. 하던 작업 하나는 끝냅니다.` : `안 잠김 · 7일 ${pct == null ? "기록 없음" : `${pct}%`} / 잠금 ${lock.cap}%`}
+        {lock.capUntil || lock.reading?.resetsAt ? ` · ${formatKstShort(lock.capUntil ?? lock.reading?.resetsAt, "")} 주간 초기화 때 ${lock.cap === 50 ? "풀림" : "50%로 돌아감"}` : " · 기본 50%"}
+      </p>
+      {msg && <p role="status" className={STATUS_BOX}>{msg}</p>}
+    </div>
+  );
+}
+
 /** 상황판 전용 Codex 로그인(기기 코드). 승인될 때까지 interval 마다 서버에 확인을 요청한다(최대 15분). */
 function CodexLiveLogin({ onDone }: { onDone: () => Promise<unknown> | void }) {
   const [step, setStep] = useState<{ kind: "idle" } | { kind: "code"; userCode: string; url: string } | { kind: "msg"; text: string }>({ kind: "idle" });
@@ -854,7 +893,7 @@ export function OrchUsagePanel() {
   const polled = state.data.claudeLive ?? null;
   // Only until a GET generated after the forced read arrives; from then on the poll (good or failed) wins.
   const live = forced?.ok && state.data.generatedAt < forced.checkedAt ? forced : polled;
-  const { usage: withClaude, claudeLive: isLive } = withClaudeLive(latestUsage(state.data.repos), live);
+  const { usage: withClaude, claudeLive: isLive } = withClaudeLive(expireClaude(latestUsage(state.data.repos)), live);
   const polledCodex = state.data.codexLive ?? null;
   const codexLiveView = forcedCodex?.ok && state.data.generatedAt < forcedCodex.checkedAt ? forcedCodex : polledCodex;
   const { usage: u, codexLive: isCodexLive } = withCodexLive(withClaude, codexLiveView);
@@ -888,6 +927,7 @@ export function OrchUsagePanel() {
         <Card className="space-y-3">
           <h3 className={CARD_TITLE}>Claude <span className="text-xs font-normal tracking-normal text-text-muted">구독 전체 · 직접 대화 포함</span></h3>
           {u.claude ? <><Bar label="5시간" w={u.claude.fiveHour} /><Bar label="7일" w={u.claude.sevenDay} /></> : <p className="text-sm text-text-muted">확인 불가{u.claudeError ? ` · ${u.claudeError}` : ""}</p>}
+          {state.data.weeklyLock && <WeeklyLockControl lock={state.data.weeklyLock} canEdit={session.role === "admin" && state.data.canWrite} onSaved={() => reload({ fresh: true })} />}
           <p className="border-t border-border pt-2.5 text-[11px] tabular-nums text-text-muted" data-testid="usage-claude-checked">확인 {formatKst(u.claudeCheckedAt, "없음")}{isLive ? " · 실시간" : ""}{u.claude && u.claudeError ? ` · 이번 확인: ${u.claudeError}` : ""}</p>
         </Card>
         <Card className="space-y-3">

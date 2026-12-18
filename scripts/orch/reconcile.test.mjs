@@ -246,7 +246,7 @@ test("사람 판단 대기 시간은 순찰 표의 값(core.PARK_AFTER_MIN === T
 const engineFiles = () => fs.readdirSync(path.join(HUB, "scripts/orch")).filter((f) => f.endsWith(".mjs") && !f.endsWith(".test.mjs"));
 // 잠금의 낡음 판정(lock·codex-lock)은 순찰 타이머가 아니다. pm-merge의 기다림 2개도 2.22.0부터 TIMERS에서 온다.
 const TIMER_FILES = new Set(["reconcile.mjs", "lock.mjs", "codex-lock.mjs"]);
-const BOUNDS = new Set(["MAX_LIMIT_MS", "MAX_WAIT_MS"]);   // 한도 시각이 말이 되는지 보는 상한 — 기다림이 아님
+const BOUNDS = new Set(["MAX_LIMIT_MS", "MAX_WAIT_MS", "WEEK_AHEAD_MAX_MS"]);   // 한도·주간 초기화 시각이 말이 되는지 보는 상한 — 기다림이 아님
 
 test("순찰 타이머는 reconcile.mjs 한 곳에만(분·밀리초 상수, minutesSince)", () => {
   for (const f of engineFiles()) {

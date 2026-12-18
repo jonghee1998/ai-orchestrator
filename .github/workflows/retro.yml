@@ -263,6 +263,12 @@ jobs:
         if: always() && needs.prepare.outputs.claude == 'true'
         continue-on-error: true
         run: node scripts/orch/tokens.mjs retro "$RUNNER_TEMP/claude-execution-output.json"
+      - name: Claude weekly usage memo (주간 잠금용, 2.103.0)
+        if: always() && needs.prepare.outputs.claude == 'true'
+        continue-on-error: true
+        env:
+          BOT_PAT: ${{ secrets.BOT_PAT }}
+        run: node scripts/orch/weekly-record.mjs "$RUNNER_TEMP/claude-execution-output.json"
       - name: Upload token record (속도 기록용, 2.90.0)
         if: always() && steps.tokens.outputs.artifact != ''
         continue-on-error: true

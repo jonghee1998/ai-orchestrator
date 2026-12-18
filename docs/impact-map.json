@@ -159,7 +159,7 @@
     "scripts/orch/tokens.mjs",
     "scripts/orch/tool-rules.mjs",
     "scripts/orch/tools.mjs",
-    "scripts/orch/usage.mjs",
+    "scripts/orch/usage.mjs", "scripts/orch/weekly-record.mjs",
     "scripts/*.mjs",
     "scripts/*.json",
     ".github/workflows/engine-*.yml",
