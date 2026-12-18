@@ -579,3 +579,38 @@ test("2.123.0: 구현 지시가 숫자 입력 코드의 '아주 큰 값·아주 
   const C = await import("./core.mjs");
   for (const w of ["아주 큰 값·아주 작은 값", "시험장 #706"]) assert.ok(C.IMPL_CASE_TABLE.includes(w), w);
 });
+
+// 2.123.0 재발 방지(2): 시험장 #702(허브 #668 재현 4차, 엔진 2.118) 스텝 1 1차 FAIL — 표에 '모든 순서' 줄이 생겼지만 테스트가 상태 경계만 돌아
+// '취소(stale)는 정해졌는데 finally가 진행 중 목록에서 지우기 전'인 한 박자를 안 지남 → A·B·A 셋 다 stale, 쓰기 0회.
+const added708 = [
+  "  if (cur && at < cur.at) { await awaitWeekMemoIdle(); return \"stale\"; }",
+  "    if (gen !== myGen || !isCur(r)) { undoAttempt(); return \"stale\"; }",
+  "  chain = chain.then(run, run);",
+].map((text, i) => ({ file: "replay/hub-666/src/lib/orch/weekMemoSync.ts", line: 64 + i, text, added: true }));
+test("2.123.0 #702: 동시 실행 코드에 취소·낡음(세대 비교·'stale' 돌려줌)이 있으면 [겹침]에 '취소 뒤 정리 전 한 박자' 줄이 있어야 한다", () => {
+  const shapes = CC.shapeSites(added708);
+  assert.ok(shapes.cancel.length >= 2, JSON.stringify(shapes.cancel));
+  assert.ok(shapes.async.length >= 1);
+  const base4 = [
+    "| [겹침] 앞 호출이 예약됐지만 아직 시작 전 | 합류 | `예약된 쓰기에 합류` |",
+    "| [겹침] 앞 호출이 진행 중 | 합류 | `진행 중 합류` |",
+    "| [겹침] 앞 호출이 성공한 뒤 | 재사용 | `성공 뒤 재사용` |",
+    "| [겹침] 앞 호출이 실패한 뒤 | 다시 씀 | `실패 뒤 다시 씀` |",
+    "| [겹침] 모든 순서: 호출 세 개(A·B·A 다시)를 네 때마다 | 마지막 값이 남음 | `세 호출 모든 순서` |",
+    "| [겹침] 기다림이 끝난 뒤 다음 일 전 사이에 새 쓰기 | 다시 기다림 | `대기 뒤 틈 새 쓰기` |",
+  ];
+  const r1 = check(table(base4), testsOf(base4), { shapes });
+  const p = r1.problems.find((x) => x.includes("취소·낡음"));
+  assert.ok(p && p.includes("Promise.resolve") && p.includes("#702"), r1.problems.join("\n"));
+  const fixed = [...base4, "| [겹침] 앞 A가 취소(stale)로 정해졌지만 inflight에서 지우기 전(한 박자)에 A 다시 | 취소된 예약에 합류하지 않고 새로 씀 | `취소 뒤 정리 전 같은 값은 새로 쓴다` |"];
+  assert.equal(check(table(fixed), testsOf(fixed), { shapes }).ok, true, check(table(fixed), testsOf(fixed), { shapes }).problems.join("\n"));
+  // 동시 실행 코드 없이 'stale' 이름만(배포 확인 등) 있으면 요구하지 않음
+  const lone = CC.shapeSites(["  let stale;", "  stale = mins > GRACE;"].map((t) => added(t)));
+  assert.equal(lone.async.length, 0);
+  const rows = ["| [경계] 유예 시간 딱 그 값 | 낡지 않음 | `유예 시간 경계는 낡지 않음으로 본다` |"];
+  assert.ok(!check(table(rows), testsOf(rows), { shapes: lone }).problems.some((x) => x.includes("취소·낡음")));
+});
+test("2.123.0: 구현 지시가 호출 사이 한 박자(await Promise.resolve())와 취소된 예약 합류 금지를 말한다", async () => {
+  const C = await import("./core.mjs");
+  for (const w of ["await Promise.resolve()", "취소가 정해진 예약에는 합류하지 않는다", "시험장 #702"]) assert.ok(C.IMPL_CASE_TABLE.includes(w), w);
+});

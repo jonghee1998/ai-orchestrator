@@ -222,6 +222,17 @@ export const SHAPE_RULES = {
   },
   // 2.123.0 재발 방지: 시험장 #706 스텝 1(medianOf, PR #707) 1차 FAIL — 짝수 개 가운데 두 값을 (a + b) / 2로 더해 아주 큰 값이면
   // Infinity가 됨. 표 [경계]에는 '원소 1개·홀짝·음수'만 있었다. 숫자 입력을 다루는 코드면 '아주 큰·작은 값'을 따지게 한다.
+  // 2.123.0 재발 방지: 시험장 #702(허브 #668 재현 4차, 엔진 2.118) 스텝 1 1차 FAIL — '모든 순서' 줄은 생겼지만 테스트가 상태 경계만 돌아
+  // '취소(stale)는 됐는데 finally가 inflight에서 지우기 전'인 한 박자(await Promise.resolve() 한 번)를 안 지남 → A·B·A가 취소된 Promise에 합류.
+  cancel: {
+    label: "취소·낡음 표시(stale·cancel)",
+    re: [/\b(?:stale|cancell?ed|superseded|obsolete|isStale|markStale)\b/, /\b(?:my)?[Gg]en(?:eration)?\s*!==?\s*\w|\w\s*!==?\s*(?:my)?[Gg]en(?:eration)?\b|\bepoch\s*!==?/],
+    // 글자 값으로만 나오는 결과('stale'·'cancelled'을 돌려줌)도 센다 — 다른 규칙은 글자를 지우고 보지만 이건 결과 값이 곧 모양이다.
+    rawRe: [/\breturn\b[^;]*["'`](?:stale|cancell?ed|superseded)["'`]/],
+    need: [/(취소|stale|낡|버려|무효)[^|]{0,40}(정리\s*전|지우기\s*전|제거\s*전|빼기\s*전|finally|한\s*박자|마이크로|microtask|Promise\.resolve)/i],
+    group: "겹침",
+    hint: "'취소(낡음)로 끝났지만 진행 중 목록에서 아직 안 지워진 한 박자' 사이에 같은 호출이 오는 경우를 [겹침]에 적고, 테스트는 호출 사이에 await Promise.resolve()를 0·1·2번 넣어 그 한 박자를 지나가게 할 것 — 취소가 정해진 예약에는 합류하지 않아야 한다(시험장 #702: A·B·A가 셋 다 stale, 쓰기 0회)",
+  },
   number: {
     label: "숫자 계산(아주 큰·작은 값)",
     re: [/\bNumber\.isFinite\(|(?<![\w.$])isFinite\(|\bparseFloat\(|\)\s*\/\s*2\b/],
@@ -238,14 +249,15 @@ export const SHAPE_RULES = {
 };
 const STRING_LIT = /(["'`])(?:\\.|(?!\1)[^\\])*\1/g;
 export function shapeSites(lines) {
-  const out = { async: [], expiry: [], gap: [], number: [], abort: [] };
+  const out = { async: [], expiry: [], gap: [], cancel: [], number: [], abort: [] };
   for (const l of lines ?? []) {
     if (l && l.added === false) continue;
     // 글자(따옴표·백틱 안)는 지운다 — 지시문 안의 \`chain = chain.then\` 같은 글을 코드로 세지 않게(2.114.0 PM 검사에서 잡힘)
     const t = String(l?.text ?? "").replace(STRING_LIT, '""').replace(/\/\/.*$/, "").trim();
     if (!t || /^\s*(\*|\/\*|#)/.test(t) || /^(?:import|export\s+\{)/.test(t)) continue;
+    const raw = String(l?.text ?? "").replace(/\s\/\/\s.*$/, "").trim();
     for (const [k, rule] of Object.entries(SHAPE_RULES)) {
-      if (out[k].length < 20 && rule.re.some((re) => re.test(t))) out[k].push({ file: l.file, line: l.line, text: t.slice(0, 80) });
+      if (out[k].length < 20 && (rule.re.some((re) => re.test(t)) || (rule.rawRe ?? []).some((re) => re.test(raw)))) out[k].push({ file: l.file, line: l.line, text: t.slice(0, 80) });
     }
   }
   return out;
@@ -260,11 +272,13 @@ export function shapeProblems(rows, shapes) {
     const inGroup = real.filter((r) => groupOf(r.case) === g.group).map((r) => `${r.case} ${r.expect}`);
     const lack = g.states.filter(([, re]) => !inGroup.some((x) => re.test(x))).map(([n]) => n);
     if (lack.length) out.push(`${g.label} 코드 ${a.length}곳(${at(a)})이 있는데 [겹침]에 '${lack.join("'·'")}' 때 같은 호출이 오는 경우가 없음 — 그 때마다 한 줄씩 경우와 테스트를 적을 것(허브 #668: 예약만 되고 시작 전인 쓰기에 합류 안 함)`);
-    if (!inGroup.some((x) => g.combos.some((re) => re.test(x)))) out.push(`${g.label} 코드 ${a.length}곳(${at(a)})이 있는데 [겹침]에 '모든 순서' 줄이 없음 — 호출 세 개(같은 값 A, 다른 값 B, A 다시)를 앞 호출이 시작 전·진행 중·성공·실패인 모든 순서로 돌리는 테스트 하나를 쓰고(가짜 쓰기는 끝내는 때를 테스트가 정함), 조합마다 '마지막에 부른 값이 남고 같은 값 실제 쓰기는 한 번'을 확인한 뒤 그 줄을 [겹침]에 적을 것(가짜 저장소만 쓰지 말고 실제 쓰기·다시 읽기 함수를 이어서)(허브 #668 재현 3차: A 성공 → B 진행 → A 다시가 남은 성공 표시로 바로 끝남)`);
+    if (!inGroup.some((x) => g.combos.some((re) => re.test(x)))) out.push(`${g.label} 코드 ${a.length}곳(${at(a)})이 있는데 [겹침]에 '모든 순서' 줄이 없음 — 호출 세 개(같은 값 A, 다른 값 B, A 다시)를 앞 호출이 시작 전·진행 중·성공·실패인 모든 순서로 돌리는 테스트 하나를 쓰고(가짜 쓰기는 끝내는 때를 테스트가 정함), 조합마다 '마지막에 부른 값이 남고 같은 값 실제 쓰기는 한 번'을 확인한 뒤 그 줄을 [겹침]에 적을 것(가짜 저장소만 쓰지 말고 실제 쓰기·다시 읽기 함수를 이어서, 호출 사이에 await Promise.resolve()를 0·1·2번 넣어 finally 정리 전 한 박자도 지나가게)(허브 #668 재현 3차: A 성공 → B 진행 → A 다시가 남은 성공 표시로 바로 끝남)`);
   }
-  for (const k of ["expiry", "gap", "number", "abort"]) {
+  for (const k of ["expiry", "gap", "cancel", "number", "abort"]) {
     const s = shapes?.[k] ?? [];
     if (!s.length) continue;
+    // 취소·낡음은 동시 실행 코드(줄 세우기·대기)와 함께일 때만 — 'stale' 같은 이름은 배포 확인 등 다른 뜻으로도 흔하다.
+    if (k === "cancel" && !(shapes?.async?.length || shapes?.gap?.length)) continue;
     const r = SHAPE_RULES[k];
     const pool = r.group ? real.filter((row) => groupOf(row.case) === r.group) : real;
     if (!pool.some((row) => r.need.some((re) => re.test(`${row.case} ${row.expect}`)))) out.push(`${r.label} 코드 ${s.length}곳(${at(s)})이 있는데 그 경우가 표에 없음 — ${r.hint}`);
