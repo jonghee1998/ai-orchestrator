@@ -151,3 +151,47 @@ test("#696 Codex P2: 기대 칸 '없음'(결과 없음)은 진짜 경우, 테스
   assert.equal(r.ok, true, r.problems.join("; "));
   assert.equal(r.real, 1);
 });
+
+// 2.110.0 재발 방지: 시험장 #614(배지 함수)가 경우 표 검사 오판으로 1차 검수 FAIL.
+// ① 첫 칸에 '[겹침] 해당 없음 — 이유'를 적은 줄을 '이유 없음'으로 잡음 ② 기존 테스트를 적은 경우를 '테스트 없음'으로 잡음
+// ③ 다시 채우기가 바꾸지 않은 함수의 테스트까지 더해 '범위 밖'으로 또 지적받음.
+test("2.110.0 #614: 첫 칸에 '[묶음] 해당 없음 — 이유'를 적으면 해당 없음이고 이유도 있는 것", () => {
+  const md = table(["| [빈 값] label이 비면 | '' | `badge: 빈 label이면 빈 글자` |", "| [겹침] 해당 없음 — 문자열만 돌려주는 동기 함수라 겹칠 자원이 없음 | | |", "| [경로] 해당 없음 — 파일·경로를 다루지 않음 | - | - |"]);
+  const rows = CC.parseCases(md);
+  assert.equal(rows.find((r) => r.case.startsWith("[겹침]")).na, true);
+  const r = check(md, 'test("badge: 빈 label이면 빈 글자")');
+  assert.equal(r.problems.some((p) => p.includes("이유가 없는 줄")), false, r.problems.join(" / "));
+  assert.equal(r.ok, true, r.problems.join(" / "));
+  // 이유 없이 첫 칸에 해당 없음만 적으면 여전히 잡힌다
+  const bare = table(["| [빈 값] label이 비면 | '' | `badge: 빈 label이면 빈 글자` |", "| [겹침] 해당 없음 | | |"]);
+  assert.ok(check(bare, 'test("badge: 빈 label이면 빈 글자")').problems.some((p) => p.includes("이유가 없는 줄 1개")));
+});
+test("2.110.0 #614: 이미 있는 테스트가 지키는 경우는 지킨 것으로 치고, 어디에도 없는 이름은 여전히 모자람", () => {
+  const md = table(["| [빈 값] badge label 비면 | '' | `badge: 빈 label이면 빈 글자` |", "| [빈 값] banner 제목 공백 | '' | `banner: 제목을 대괄호로 감쌈` |"]);
+  const r = check(md, 'test("badge: 빈 label이면 빈 글자")', { existingTests: 'test("banner: 제목을 대괄호로 감쌈", () => {})' });
+  assert.equal(r.ok, true, r.problems.join(" / "));
+  assert.equal(r.existing, 1);
+  assert.match(CC.summaryNote(r, CC.parseCases(md)), /기존 테스트 1개/);
+  const bad = check(md, 'test("badge: 빈 label이면 빈 글자")', { existingTests: 'test("footer: 빈 값", () => {})' });
+  assert.ok(bad.problems.some((p) => p.includes("테스트가 이번 변경에 없는 경우 1개")));
+});
+test("2.110.0 #614: 다시 채우기 지시·구현 지시는 바꾸지 않은 함수의 경우·테스트를 더하지 말라고, 검수는 형식만의 모자람을 FAIL로 치지 말라고 한다", async () => {
+  const C = await import("./core.mjs");
+  const p = CC.retryPrompt({ problems: ["x"], code: ["src/a.mjs"] });
+  assert.ok(p.includes("바꾸지 않은 함수"), p);
+  assert.ok(C.IMPL_CASE_TABLE.includes("바꾸지 않은 함수") && C.IMPL_CASE_TABLE.includes("이미 있는 테스트도 된다"));
+  assert.ok(C.REVIEW_CASES.includes("형식만의 모자람은 FAIL 사유가 아니다"));
+  assert.equal(C.REVIEW_CASES.includes("⚠️(모자람)면 빠진 경우·테스트를 FAIL 사유로 적는다"), false);
+});
+test("2.110.0 CLI: 저장소에 이미 있는 테스트 이름을 적으면 retry=false", () => {
+  const { d, sha } = repo();
+  fs.mkdirSync(path.join(d, "test"), { recursive: true });
+  fs.writeFileSync(path.join(d, "test/old.test.mjs"), 'test("기존: x가 음수면 0", () => {});\n');
+  execFileSync("git", ["add", "-A"], { cwd: d }); execFileSync("git", ["-c", "user.email=a@b", "-c", "user.name=a", "commit", "-qm", "old"], { cwd: d });
+  const base = execFileSync("git", ["rev-parse", "HEAD"], { cwd: d, encoding: "utf8" }).trim();
+  fs.writeFileSync(path.join(d, "src/a.ts"), "export const a = (x) => (x ?? 0) < 0 ? 0 : x;\n");
+  fs.mkdirSync(path.join(d, ".orch"));
+  fs.writeFileSync(path.join(d, ".orch/CASES.md"), table(["| [빈 값] x가 없음 | 0 | `x가 없으면 0` |", "| [경계] x가 음수 | 0 | `기존: x가 음수면 0` |"]));
+  fs.writeFileSync(path.join(d, "src/a.test.ts"), 'test("x가 없으면 0", () => {});\n');
+  assert.match(run(d, base), /retry<<\S+\nfalse\n/);
+});
