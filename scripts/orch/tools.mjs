@@ -17,7 +17,9 @@ export const VERIFY_PATTERNS = [
   ["eslint", /\bnpx\s+(?:--no-install\s+)?eslint\b/],
   ["vitest", /\bnpx\s+(?:--no-install\s+)?vitest\b/],
   ["jest", /\bnpx\s+(?:--no-install\s+)?jest\b/],
-  ["node --test", /\bnode\s+--test\b/],
+  // 2.114.0: `node --experimental-strip-types --test …`·`node --import x --test …`·`npx tsx --test`도 검증이다
+  // (시험장 #648: TypeScript 테스트를 이렇게 돌렸는데 검증 0번으로 잡혀 '도구 규칙 위반' FAIL).
+  ["node --test", /\b(?:node|tsx)\s+(?:--?[\w-]+(?:=\S+|\s+(?!--)[^\s-]\S*)?\s+)*--test\b/],
   ["pytest", py("pytest")],
   ["ruff", py("ruff\\s+(?:check|format\\s+--check)")],
   ["mypy", py("mypy")],
