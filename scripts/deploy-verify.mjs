@@ -90,8 +90,11 @@ export function driftAge({ changedCount, inspected, listed = [], total, filesCap
     const screenTimes = fromCommits.map((c) => Date.parse(c.date)).filter(Number.isFinite);
     const oldestScreen = screenTimes.length ? Math.min(...screenTimes) : -Infinity;
     // 같은 커밋이 S와 (a)에 동시에 있을 수 있으므로 엄격히 '더 이름'만 잘림으로 본다.
-    truncated = uUndated || uKnown.some((t) => t < oldestScreen) || beyond;
-    stale = (mins !== null && mins > DRIFT_GRACE_MIN) || uOld || beyond;
+    // 날짜를 못 읽은 화면 커밋은 30분을 넘었을 수 있다 → 날짜 있는 커밋이 있을 때 '최소 N분째'로 경고.
+    // (모두 못 읽으면 mins null → unknown 경고로 아래에서 처리, truncated는 기존 값 유지)
+    const screenUndated = screenTimes.length > 0 && screenTimes.length < fromCommits.length;
+    truncated = uUndated || uKnown.some((t) => t < oldestScreen) || beyond || screenUndated;
+    stale = (mins !== null && mins > DRIFT_GRACE_MIN) || uOld || beyond || screenUndated;
   } else if (uUndated) {
     // 날짜 모르는 확인 못 한 커밋이 더 최근일 수 있어 하한을 증명할 수 없다.
     return { mins: null, stale: true, unknown: true, truncated: true };
@@ -110,7 +113,9 @@ export function driftAge({ changedCount, inspected, listed = [], total, filesCap
     stale = true;
   }
   const unknown = mins === null;
-  return { mins, stale: unknown || stale, unknown, truncated };
+  // 파일 응답이 깨진 커밋이 있으면 최근이어도 유예하지 않고 경고한다.
+  const bad = inspected.some((c) => c.malformed === true);
+  return { mins, stale: unknown || stale || bad, unknown, truncated: truncated || bad };
 }
 
 /** GitHub 파일 항목에서 경로를 모두 뽑는다: 새 경로(filename)와 이름 바꾼 옛 경로(previous_filename). */
@@ -121,6 +126,19 @@ export function changedPaths(files) {
     if (f?.previous_filename) out.push(f.previous_filename);
   }
   return out;
+}
+
+/** GitHub 파일 항목 목록의 모양 검사. 하나라도 깨졌으면 false(모름으로 처리). */
+export function fileEntriesOk(list) {
+  if (!Array.isArray(list)) return false;
+  const str = (v) => typeof v === "string" && v !== "";
+  return list.every((f) => {
+    if (f === null || typeof f !== "object" || Array.isArray(f)) return false;
+    if (!str(f.filename)) return false;
+    if (f.previous_filename !== undefined && !str(f.previous_filename)) return false;
+    if (f.status === "renamed" && !str(f.previous_filename)) return false;
+    return true;
+  });
 }
 
 /** `git diff --name-only -z` 출력(NUL 구분)을 경로 배열로. */
@@ -187,6 +205,7 @@ export async function collectCommitFiles(fetchPage, { maxPages = COMMIT_FILE_PAG
     try { page = await fetchPage(next); } catch { return { files, complete: false }; }
     // 목록이 빠진 응답(없음·null·객체·문자열)을 빈 목록으로 뭉개 '끝까지 봄'으로 치지 않는다.
     if (!Array.isArray(page?.files)) return { files, complete: false };
+    if (!fileEntriesOk(page.files)) return { files, complete: false, malformed: true };
     const list = page.files;
     items += list.length;
     files.push(...changedPaths(list));
@@ -312,10 +331,10 @@ async function main() {
     const seen = await liveBuild(url, REQUEST_TIMEOUT_MS);
     if (!seen) { await report(repo, false, `실제 주소 ${url} 에서 빌드 표시(orch-build)를 못 읽음 — 옛 빌드이거나 사이트가 안 열림`); return; }
     const cmp = await gh(`/repos/${repo}/compare/${seen}...main`);
-    if (!cmp || typeof cmp !== "object" || !Array.isArray(cmp.files) || !Array.isArray(cmp.commits)) {
-      // 파일·커밋 목록이 빠진 응답은 '변경 없음'이 아니다 — Issue를 닫지 않고 다음 건강검진에서 다시 본다.
-      await report(repo, false, `실제 주소 ${url} 빌드 ${seen.slice(0, 7)} 와 main 비교 응답에 파일·커밋 목록이 없어 화면 변경을 확인 못 함 — 다음 건강검진에서 다시 확인`);
-      console.log("::warning::main 비교 응답에 파일·커밋 목록이 없어 화면 변경을 확인 못 함");
+    if (!cmp || typeof cmp !== "object" || !Array.isArray(cmp.files) || !Array.isArray(cmp.commits) || !fileEntriesOk(cmp.files)) {
+      // 파일·커밋 목록이 빠졌거나 항목이 깨진 응답은 '변경 없음'이 아니다 — Issue를 닫지 않고 다음 건강검진에서 다시 본다.
+      await report(repo, false, `실제 주소 ${url} 빌드 ${seen.slice(0, 7)} 와 main 비교 응답에 파일·커밋 목록이 없어서 또는 형식이 틀려 화면 변경을 확인 못 함 — 다음 건강검진에서 다시 확인`);
+      console.log("::warning::main 비교 응답에 파일·커밋 목록이 없어서 또는 형식이 틀려 화면 변경을 확인 못 함");
       return;
     }
     const cmpFiles = cmp.files;
@@ -330,8 +349,8 @@ async function main() {
       const deadline = Date.now() + DRIFT_BUDGET_MS;
       for (const c of cmp.commits.slice(-100)) {
         const date = c.commit?.committer?.date;
-        const { files, complete } = await collectCommitFiles((u) => ghPage(u ?? `/repos/${repo}/commits/${c.sha}`).then(({ json, next }) => ({ files: json?.files, next })), { deadline });
-        inspected.push({ date, files, complete });
+        const { files, complete, malformed } = await collectCommitFiles((u) => ghPage(u ?? `/repos/${repo}/commits/${c.sha}`).then(({ json, next }) => ({ files: json?.files, next })), { deadline });
+        inspected.push({ date, files, complete, malformed });
       }
     }
     if (!changed.length) changed = [...new Set(screenCommits(inspected).flatMap((c) => screenFiles(c.files)))];

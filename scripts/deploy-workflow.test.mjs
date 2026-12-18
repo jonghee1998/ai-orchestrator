@@ -3,7 +3,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync, mkdtempSync, writeFileSync, mkdirSync, copyFileSync, chmodSync, existsSync } from "node:fs";
-import { screenChangedResult, changedPaths, parseNameOnlyZ, buildFromHtml, screenFiles, screenCommits, driftMinutes, driftAge, SCREEN_PATH_RE, COMPARE_FILES_CAP, COMMIT_FILE_PAGES_CAP, COMMIT_FILES_API_CAP, DRIFT_BUDGET_MS, REQUEST_TIMEOUT_MS, nextLink, isGithubApiUrl, ghPage, collectCommitFiles, waitForLive, buildMatches } from "./deploy-verify.mjs";
+import { screenChangedResult, changedPaths, parseNameOnlyZ, buildFromHtml, screenFiles, screenCommits, driftMinutes, driftAge, SCREEN_PATH_RE, COMPARE_FILES_CAP, COMMIT_FILE_PAGES_CAP, COMMIT_FILES_API_CAP, DRIFT_BUDGET_MS, REQUEST_TIMEOUT_MS, nextLink, isGithubApiUrl, ghPage, collectCommitFiles, fileEntriesOk, waitForLive, buildMatches } from "./deploy-verify.mjs";
 import { execFileSync, spawnSync } from "node:child_process";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { tmpdir } from "node:os";
@@ -515,6 +515,28 @@ test("driftAge: 확인 못 한 커밋은 증명되는 최소 시간으로 재고
   check("M", driftAge({ changedCount: 1, listed: [{ date: ago(50) }, { date: ago(8) }], inspected: [{ date: ago(8), files: ["docs/a.md"], complete: false }], total: 4, now }), 8, true, true, false);
 });
 
+test("driftAge: 날짜 모르는 화면 커밋은 최근 화면 커밋과 섞여도 경고", () => {
+  const now = Date.parse("2026-12-18T12:00:00Z");
+  const ago = (m) => new Date(now - m * 60000).toISOString();
+  const check = (name, age, mins, stale, truncated, unknown) => {
+    assert.equal(age.mins, mins, `${name}.mins`);
+    assert.equal(age.stale, stale, `${name}.stale`);
+    assert.equal(age.truncated, truncated, `${name}.truncated`);
+    assert.equal(age.unknown, unknown, `${name}.unknown`);
+  };
+  const a = (date) => ({ date, files: ["src/a.tsx"], complete: true });
+  const b = () => ({ date: ago(0), files: ["src/b.tsx"], complete: true });
+  const run = (inspected) => driftAge({ changedCount: inspected.length, inspected, now });
+  check("N1", run([a(undefined), b()]), 0, true, true, false);
+  check("N2", run([a("not-a-date"), b()]), 0, true, true, false);
+  check("N3", run([a(""), b()]), 0, true, true, false);
+  check("N4", run([b(), a(undefined)]), 0, true, true, false);
+  check("N5", run([a(undefined)]), null, true, false, true);
+  check("N6", run([a(ago(5)), b()]), 5, false, false, false);
+  check("N7", run([a(null), b()]), 0, true, true, false);
+  check("N8", run([b(), a(null)]), 0, true, true, false);
+});
+
 // 운영 주소를 모르면 '확인 건너뜀'으로 성공 처리했다 → [deploy] Issue에 적고 실패로 끝낸다.
 // 자식 프로세스에 mock fetch 모듈을 --import로 넣는다. 정해진 주소 밖은 예외(실제 네트워크 차단).
 const FAKE_EXPECT = "0123456789abcdef0123456789abcdef01234567";
@@ -543,13 +565,27 @@ globalThis.fetch = async (input, init = {}) => {
     const ago40 = new Date(realNow() - 40 * 60000).toISOString();
     const commit = { sha: "c1", commit: { committer: { date: ago40 } } };
     const m = process.env.MOCK_COMPARE;
+    const ago5 = new Date(realNow() - 5 * 60000).toISOString();
+    const ago3 = new Date(realNow() - 3 * 60000).toISOString();
+    const c1r = { sha: "c1", commit: { committer: { date: ago5 } } };
+    const c2r = { sha: "c2", commit: { committer: { date: ago3 } } };
+    const tsx = [{ filename: "src/a.tsx" }];
     if (method === "GET" && url === API + "/compare/" + process.env.EXPECT + "...main") {
+      if (m === "badentry") return json(200, { total_commits: 1, files: [{ filename: "docs/a.md" }, {}], commits: [commit] });
+      if (m === "badrename") return json(200, { total_commits: 1, files: [{ filename: "docs/a.png", status: "renamed" }], commits: [commit] });
+      if (m === "capped-commit-badentry") return json(200, { total_commits: 1, files: Array.from({ length: 300 }, (_, i) => ({ filename: "docs/d" + i + ".md" })), commits: [commit] });
+      if (m === "recent-badonly") return json(200, { total_commits: 1, files: tsx, commits: [c1r] });
+      if (m === "recent-bad-then-good" || m === "recent-good-then-bad") return json(200, { total_commits: 2, files: tsx, commits: [c1r, c2r] });
       if (m === "nofiles") return json(200, { total_commits: 1, commits: [commit] });
       if (m === "nocommits") return json(200, { total_commits: 1, files: [{ filename: "docs/a.md" }] });
       if (m === "capped-commit-nofiles") return json(200, { total_commits: 1, files: Array.from({ length: 300 }, (_, i) => ({ filename: "docs/d" + i + ".md" })), commits: [commit] });
       if (m === "clean") return json(200, { total_commits: 1, files: [{ filename: "docs/a.md" }], commits: [commit] });
     }
     if (method === "GET" && url === API + "/commits/c1" && m === "capped-commit-nofiles") return json(200, {});
+    if (method === "GET" && url === API + "/commits/c1" && (m === "capped-commit-badentry" || m === "recent-badonly" || m === "recent-bad-then-good")) return json(200, { files: [{}] });
+    if (method === "GET" && url === API + "/commits/c1" && m === "recent-good-then-bad") return json(200, { files: [{ filename: "src/b.tsx" }] });
+    if (method === "GET" && url === API + "/commits/c2" && m === "recent-bad-then-good") return json(200, { files: [{ filename: "src/b.tsx" }] });
+    if (method === "GET" && url === API + "/commits/c2" && m === "recent-good-then-bad") return json(200, { files: [{}] });
   }
   if (method === "GET" && url.startsWith("https://prod.example.invalid/")) {
     if (process.env.MOCK_PROD === "hang") return hangUntilAbort(init.signal);
@@ -655,7 +691,7 @@ test("⑤ wait: ORCH_PROD_URL이 있으면 저장소 정보(GET /repos/o/r)를 �
   assert.ok(r.calls.some((c) => c.url.startsWith("https://prod.example.invalid/")), r.why);
 });
 
-for (const [name, expectNote] of [["nofiles", true], ["nocommits", true], ["capped-commit-nofiles", false]]) {
+for (const [name, expectNote] of [["nofiles", true], ["nocommits", true], ["capped-commit-nofiles", false], ["badentry", true], ["badrename", true], ["capped-commit-badentry", false], ["recent-badonly", false], ["recent-bad-then-good", false], ["recent-good-then-bad", false]]) {
   test(`drift: compare 응답이 ${name}이면 Issue를 닫지 않고 경고만 남긴다`, () => {
     const r = runVerify("drift", { prodUrl: "https://prod.example.invalid", openIssue: true, mockCompare: name });
     assert.equal(r.code, 0, r.why);
@@ -667,6 +703,26 @@ for (const [name, expectNote] of [["nofiles", true], ["nocommits", true], ["capp
     assert.match(r.stdout, /::warning::/, r.why);
   });
 }
+
+// 위 반복 테스트와 같은 단언을 글자 그대로의 이름으로도 둔다(경우 표가 이름으로 찾는다).
+function expectWarnOnly(name, note) {
+  const r = runVerify("drift", { prodUrl: "https://prod.example.invalid", openIssue: true, mockCompare: name });
+  assert.equal(r.code, 0, r.why);
+  assert.equal(r.count("PATCH", `${API_REPO}/issues/7`), 0, r.why);
+  const comments = r.calls.filter((c) => c.method === "POST" && c.url === `${API_REPO}/issues/7/comments`);
+  assert.equal(comments.length, 1, r.why);
+  const body = JSON.parse(comments[0].body).body;
+  assert.ok(!body.startsWith("해결:"), r.why);
+  assert.ok(!/기다림/.test(r.stdout), r.why);
+  if (note) assert.match(body, /목록이 없어/, r.why);
+  assert.match(r.stdout, /::warning::/, r.why);
+}
+test("경우표: compare files 항목이 깨지면(badentry) Issue를 닫지 않는다", () => expectWarnOnly("badentry", true));
+test("경우표: compare 이동 항목에 옛 경로가 없으면(badrename) Issue를 닫지 않는다", () => expectWarnOnly("badrename", true));
+test("경우표: 개별 커밋 응답이 깨지면(capped-commit-badentry) Issue를 닫지 않는다", () => expectWarnOnly("capped-commit-badentry", false));
+test("경우표: 최근 커밋 하나만 깨져도(recent-badonly) 유예하지 않고 경고한다", () => expectWarnOnly("recent-badonly", false));
+test("경우표: 깨진 최근 커밋 뒤에 정상 화면 커밋이 와도(recent-bad-then-good) 경고한다", () => expectWarnOnly("recent-bad-then-good", false));
+test("경우표: 정상 화면 커밋 뒤에 깨진 최근 커밋이 와도(recent-good-then-bad) 경고한다", () => expectWarnOnly("recent-good-then-bad", false));
 
 test("drift: compare가 정상이고 화면 변경이 없으면 기존처럼 '해결:' 댓글 후 Issue를 닫는다", () => {
   const r = runVerify("drift", { prodUrl: "https://prod.example.invalid", openIssue: true, mockCompare: "clean" });
@@ -689,6 +745,47 @@ test("collectCommitFiles: 목록이 빠진 응답은 complete:false (빈 배열�
   const second = await collectCommitFiles(async () => { n++; return n === 1 ? { files: [{ filename: "docs/a.md" }], next: "https://api.github.com/x?page=2" } : { next: null }; });
   assert.equal(n, 2);
   assert.deepEqual(second, { files: ["docs/a.md"], complete: false });
+});
+
+test("fileEntriesOk", () => {
+  for (const ok of [[], [{ filename: "src/a.ts" }], [{ filename: "docs/a.png", previous_filename: "public/a.png", status: "renamed" }],
+    [{ filename: "src/a.ts", status: "added" }], [{ filename: "src/a.ts", status: "modified" }], [{ filename: "src/a.ts", status: "removed" }],
+    [{ filename: "src/a.ts", status: "copied" }], [{ filename: "public/그림 a.png" }]]) assert.equal(fileEntriesOk(ok), true, JSON.stringify(ok));
+  for (const bad of [[{}], [null], ["src/a.ts"], [{ filename: "" }], [{ filename: 123 }], [{ filename: "src/a.ts", previous_filename: "" }],
+    [{ filename: "docs/a.png", status: "renamed" }], [{ filename: "src/a.ts" }, {}], [[]], null, undefined, {}, "x"]) assert.equal(fileEntriesOk(bad), false, JSON.stringify(bad));
+});
+
+test("collectCommitFiles: 깨진 항목은 complete:false+malformed", async () => {
+  const one = (page) => collectCommitFiles(async () => page);
+  assert.deepEqual(await one({ files: [{}], next: null }), { files: [], complete: false, malformed: true });
+  for (const f of [[{ filename: "src/a.ts" }, null], [{ filename: "docs/a.png", status: "renamed" }]]) {
+    const r = await one({ files: f, next: null });
+    assert.equal(r.complete, false);
+    assert.equal(r.malformed, true);
+  }
+  let n = 0;
+  const r2 = await collectCommitFiles(async () => { n++; return n === 1 ? { files: [{ filename: "docs/p1.md" }], next: "https://api.github.com/x?page=2" } : { files: [{ filename: "" }], next: "https://api.github.com/x?page=3" }; });
+  assert.equal(n, 2);
+  assert.deepEqual(r2, { files: ["docs/p1.md"], complete: false, malformed: true });
+  let m = 0;
+  const r3 = await collectCommitFiles(async () => { m++; return { files: [{}], next: "https://api.github.com/x?page=2" }; });
+  assert.equal(m, 1);
+  assert.deepEqual(r3, { files: [], complete: false, malformed: true });
+  const r4 = await one({ files: [{ filename: "src/a.ts", status: "removed" }, { filename: "docs/a.png", previous_filename: "public/a.png", status: "renamed" }], next: null });
+  assert.deepEqual(r4, { files: ["src/a.ts", "docs/a.png", "public/a.png"], complete: true });
+});
+
+test("driftAge: 파일 응답이 깨진 커밋(malformed)은 최근이어도 경고", () => {
+  const now = Date.parse("2026-12-18T12:00:00Z");
+  const ago = (m) => new Date(now - m * 60000).toISOString();
+  const bad = { date: ago(5), files: [], complete: false, malformed: true };
+  const good = { date: ago(3), files: ["src/b.tsx"], complete: true };
+  assert.equal(driftAge({ changedCount: 1, inspected: [bad], listed: [{ date: ago(5) }], total: 1, now }).stale, true);
+  assert.equal(driftAge({ changedCount: 1, inspected: [bad], listed: [{ date: ago(5) }], total: 1, now }).truncated, true);
+  const { malformed, ...plain } = bad;
+  assert.equal(driftAge({ changedCount: 1, inspected: [plain], listed: [{ date: ago(5) }], total: 1, now }).stale, false);
+  assert.equal(driftAge({ changedCount: 1, inspected: [good, bad], listed: [{ date: ago(5) }, { date: ago(3) }], total: 2, now }).stale, true);
+  assert.equal(driftAge({ changedCount: 1, inspected: [bad, good], listed: [{ date: ago(5) }, { date: ago(3) }], total: 2, now }).stale, true);
 });
 
 test("driftAge: 목록 없는 커밋(complete:false)은 stale·unknown으로 닫지 않는다", () => {
