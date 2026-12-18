@@ -1,0 +1,133 @@
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { execFileSync } from "node:child_process";
+import { cmpVersion, topPatchVersion, versionCheck, testsReferencing, isTestFile, isNodeTest, preflightLine, hasPreflightLine, runPreflight, LINE_PREFIX } from "./pm-preflight.mjs";
+
+test("2.106.0 pm-preflight 버전 비교·패치노트 맨 위 버전", () => {
+  assert.ok(cmpVersion("2.106.0", "2.104.11") > 0);
+  assert.ok(cmpVersion("2.104.2", "2.104.2") === 0);
+  assert.ok(cmpVersion("2.9.0", "2.10.0") < 0, "자리마다 숫자로");
+  assert.ok(Number.isNaN(cmpVersion("x", "1.0.0")));
+  const notes = `export type PatchNote = { version: string };\nexport const PATCH_NOTES: PatchNote[] = [\n  { version: "2.106.0", date: "2026-12-18" },\n  { version: "2.105.0" },\n];`;
+  assert.equal(topPatchVersion(notes), "2.106.0", "타입 선언의 version: string은 건너뜀");
+  assert.equal(topPatchVersion("없음"), null);
+});
+
+test("2.106.0 pm-preflight 버전 다툼: 바꿨으면 기준(main)보다 커야 함 — 허브 #664 2.104.2 중복(#663이 먼저 씀) 재현", () => {
+  assert.equal(versionCheck({ name: "패치노트", changed: true, head: "2.104.2", base: "2.104.2" }).ok, false, "같은 번호");
+  assert.equal(versionCheck({ name: "패치노트", changed: true, head: "2.104.2", base: "2.104.3" }).ok, false, "더 작은 번호");
+  assert.equal(versionCheck({ name: "패치노트", changed: true, head: "2.104.4", base: "2.104.3" }).ok, true);
+  assert.equal(versionCheck({ name: "패치노트", changed: false, head: "1.0.0", base: "2.0.0" }).skip, true, "안 바꿨으면 건너뜀");
+  assert.equal(versionCheck({ name: "패치노트", changed: true, head: null, base: "2.0.0" }).ok, false, "못 읽으면 실패");
+  assert.equal(versionCheck({ name: "패치노트", changed: true, head: "1.0.0", base: null }).ok, true, "새 파일");
+});
+
+test("2.106.0 pm-preflight 바뀐 파일을 읽는 테스트 찾기(퀀트 #538: 바꾼 ci.yml을 읽는 기존 테스트를 안 돌림)", () => {
+  const src = {
+    "scripts/ci-speed.test.mjs": 'const y = fs.readFileSync(".github/workflows/ci.yml", "utf8");',
+    "scripts/orch/core.test.mjs": 'import * as C from "./core.mjs";',
+    "src/lib/x.test.ts": 'import { a } from "./index";',
+    "tests/test_checks.py": '(ROOT / "docs" / "PM_HANDOFF.md").read_text()',
+    "scripts/other.test.mjs": "nothing here",
+  };
+  const files = [...Object.keys(src), ".github/workflows/ci.yml", "scripts/orch/core.mjs", "src/lib/index.ts", "docs/PM_HANDOFF.md"];
+  const read = (f) => src[f];
+  assert.deepEqual(testsReferencing([".github/workflows/ci.yml"], files, read), ["scripts/ci-speed.test.mjs"]);
+  assert.deepEqual(testsReferencing(["scripts/orch/core.mjs"], files, read), ["scripts/orch/core.test.mjs"], "같은 폴더 import는 이름으로");
+  assert.deepEqual(testsReferencing(["src/lib/index.ts"], files, read), [], "흔한 짧은 이름(index.ts)은 경로로만");
+  assert.deepEqual(testsReferencing(["docs/PM_HANDOFF.md"], files, read), ["tests/test_checks.py"], "PM_HANDOFF.md 이름");
+  assert.deepEqual(testsReferencing(["scripts/other.test.mjs"], files, read), ["scripts/other.test.mjs"], "바뀐 테스트 자신");
+  assert.ok(isTestFile("tests/test_a.py") && isTestFile("a/b.test.ts") && !isTestFile("scripts/orch/core.mjs"));
+  assert.ok(isNodeTest("a.test.mjs") && !isNodeTest("a.test.ts") && !isNodeTest("tests/test_a.py"));
+});
+
+test("2.106.0 pm-preflight 한 줄 결과와 본문 확인(pm-merge 경고용)", () => {
+  const line = preflightLine({ ok: true, parts: ["doc-sync 통과", "패치노트 2.106.0 > 2.104.11"], base: "origin/main", head: "abc1234" });
+  assert.equal(line, "pm-preflight: ✅ doc-sync 통과 · 패치노트 2.106.0 > 2.104.11 (기준 origin/main, 커밋 abc1234)");
+  assert.ok(hasPreflightLine(`## 요약\n\n${line}\n\n## 재발 방지`));
+  assert.ok(hasPreflightLine("- `pm-preflight: ❌ doc-sync`"), "목록·코드 표시 안도 인정");
+  assert.ok(!hasPreflightLine("## 요약\n프리플라이트는 나중에"));
+  assert.ok(!hasPreflightLine(""));
+  assert.ok(line.startsWith(LINE_PREFIX));
+});
+
+// 진짜 git 저장소로 끝까지: 영향 문서 빠짐·버전 겹침·관련 테스트 실패를 잡고, 다 맞으면 ✅
+function repo() {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "pm-preflight-"));
+  const git = (...a) => execFileSync("git", a, { cwd: dir, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] });
+  git("init", "-q", "-b", "main");
+  git("config", "user.email", "t@t"); git("config", "user.name", "t"); git("config", "commit.gpgsign", "false");
+  const w = (f, s) => { fs.mkdirSync(path.dirname(path.join(dir, f)), { recursive: true }); fs.writeFileSync(path.join(dir, f), s); };
+  w("docs/impact-map.json", JSON.stringify({ rules: [{ id: "engine", when: ["scripts/orch/**"], must: ["docs/ORCH_MANUAL.md"], why: "엔진 바꾸면 매뉴얼" }] }));
+  w("docs/ORCH_MANUAL.md", "# 매뉴얼\n");
+  w("scripts/orch/widget.mjs", "export const x = 1;\n");
+  w("scripts/orch/widget.test.mjs", 'import test from "node:test"; import assert from "node:assert"; import { x } from "./widget.mjs"; test("x", () => assert.equal(x, 1));\n');
+  w("src/lib/patchnotes.ts", 'export const PATCH_NOTES = [\n  { version: "2.104.11", date: "2026-12-18", title: "t", items: ["a"] },\n];\n');
+  git("add", "-A"); git("commit", "-qm", "base");
+  git("branch", "base");
+  git("checkout", "-qb", "work");
+  return { dir, git, w };
+}
+
+test("2.106.0 pm-preflight 실제 저장소: 영향 문서 빠짐·버전 겹침·관련 테스트 실패 → ❌, 고치면 ✅", () => {
+  const { dir, git, w } = repo();
+  try {
+    const run = () => runPreflight({ cwd: dir, base: "base", fetch: false });
+    // 엔진 코드만 고침(매뉴얼 없음) + 패치노트 번호를 main과 같게 + 테스트가 깨지게
+    w("scripts/orch/widget.mjs", "export const x = 2;\n");
+    w("src/lib/patchnotes.ts", 'export const PATCH_NOTES = [\n  { version: "2.104.11", date: "2026-12-18", title: "dup", items: ["b"] },\n  { version: "2.104.11", date: "2026-12-18", title: "t", items: ["a"] },\n];\n');
+    git("commit", "-qam", "change");
+    let r = run();
+    assert.equal(r.ok, false);
+    assert.match(r.line, /^pm-preflight: ❌ /);
+    assert.match(r.line, /❌ doc-sync/);
+    assert.match(r.line, /영향 문서 1건 빠짐/);
+    assert.match(r.line, /관련 테스트 실패/);
+    assert.match(r.line, /패치노트 2\.104\.11가 기준\(main\) 2\.104\.11보다 크지 않음/);
+    assert.ok(r.details.some((d) => /docs\/ORCH_MANUAL\.md/.test(d)), r.details.join("\n"));
+    // 다 고침
+    w("scripts/orch/widget.test.mjs", 'import test from "node:test"; import assert from "node:assert"; import { x } from "./widget.mjs"; test("x", () => assert.equal(x, 2));\n');
+    w("docs/ORCH_MANUAL.md", "# 매뉴얼\n- x는 2\n");
+    w("src/lib/patchnotes.ts", 'export const PATCH_NOTES = [\n  { version: "2.104.12", date: "2026-12-18", title: "fix", items: ["b"] },\n  { version: "2.104.11", date: "2026-12-18", title: "t", items: ["a"] },\n];\n');
+    git("commit", "-qam", "fix");
+    r = run();
+    assert.equal(r.ok, true, `${r.line}\n${r.details.join("\n")}`);
+    assert.match(r.line, /^pm-preflight: ✅ doc-sync 통과 · 영향 문서 규칙 1개 통과 · 관련 테스트 1개 파일 통과\(1개\) · 패치노트 2\.104\.12 > 2\.104\.11 \(기준 base, 커밋 [0-9a-f]+\)$/);
+    // 찾기만(--no-run)
+    assert.match(runPreflight({ cwd: dir, base: "base", fetch: false, run: false }).line, /관련 테스트 1개 찾음\(안 돌림\)/);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("2.106.0 pm-preflight: 비교 기준이 없으면 실패(통과로 치지 않음)", () => {
+  const { dir } = repo();
+  try {
+    const r = runPreflight({ cwd: dir, base: "origin/없는갈래", fetch: false });
+    assert.equal(r.ok, false);
+    assert.match(r.line, /비교 기준 없음/);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("2.106.0 pm-preflight 커밋 안 한 변경이 있으면 ✅ 안 줌(결과 줄은 HEAD를 증명하므로, Codex #693)", () => {
+  const { dir, git, w } = repo();
+  try {
+    w("docs/ORCH_MANUAL.md", "# 매뉴얼\n- x\n");
+    w("src/lib/patchnotes.ts", 'export const PATCH_NOTES = [\n  { version: "2.104.12", date: "2026-12-18", title: "fix", items: ["b"] },\n  { version: "2.104.11", date: "2026-12-18", title: "t", items: ["a"] },\n];\n');
+    git("commit", "-qam", "ok");
+    assert.equal(runPreflight({ cwd: dir, base: "base", fetch: false }).ok, true);
+    // 작업 폴더만 고침(커밋 안 함) → 검사는 이 파일을 읽지만 줄은 커밋을 증명 → ❌
+    w("scripts/orch/widget.mjs", "export const x = 3;\n");
+    const r = runPreflight({ cwd: dir, base: "base", fetch: false });
+    assert.equal(r.ok, false);
+    assert.match(r.line, /❌ 커밋 안 한 변경/);
+    assert.ok(r.details.some((d) => /커밋한 뒤 다시 돌리기/.test(d)));
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});

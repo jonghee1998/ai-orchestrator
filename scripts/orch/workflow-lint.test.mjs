@@ -122,3 +122,15 @@ test("허브 워크플로는 숨김 폴더를 빠뜨리고 올리지 않는다(�
   }
   assert.deepEqual(bad, [], "숨김 경로를 올리는 upload-artifact에는 include-hidden-files: true");
 });
+
+test("2.106.0 Codex 직접 검수 잡은 파이썬을 설치하지 않고, 구현·수정 잡과 Claude 검수는 그대로 설치한다", () => {
+  // 계기(speed-1218): 퀀트·시험장 Codex CLI 검수마다 파이썬 설치 40~53초. 검수 자체는 평균 33초, Codex는 파이썬 테스트를 돌리지 않음.
+  const steps = (f) => fs.readFileSync(path.join(ROOT, ".github/workflows", f), "utf8").split(/\n(?=      - )/);
+  const python = (f) => steps(f).filter((s) => /uses: actions\/setup-python|pip install -r requirements\.txt/.test(s));
+  const review = python("engine-claude-review.yml");
+  assert.equal(review.length, 2, "검수 잡의 파이썬 단계(설치 준비·패키지 설치) 둘을 찾아야 함");
+  for (const s of review) assert.match(s, /if: .*inputs\.reviewer != 'codex'/, `Codex 검수는 건너뛰어야 함:\n${s}`);
+  const work = python("engine-claude-work.yml");
+  assert.ok(work.length >= 2, "구현·수정 잡은 파이썬 단계가 있어야 함");
+  for (const s of work) assert.doesNotMatch(s, /reviewer/, "구현·수정 잡은 검수자와 상관없이 설치");
+});

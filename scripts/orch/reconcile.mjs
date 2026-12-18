@@ -208,6 +208,19 @@ export const isPlanIssue = (i) => !!i && !i.pull_request && String(i.title ?? ""
 export const planOpen = (issues, blocksNextPlan) => (issues ?? []).some((i) => blocksNextPlan(i));
 
 /**
+ * 2.106.0: plan-next(다음 계획 쓰기)를 또 부르지 않아도 되나. 계획이 끝나면 완료 처리(finishRun)가 plan-next를 부르고,
+ * 29초 뒤 main push로 깬 순찰(G2)이 '열린 계획 없음'을 보고 또 불러 두 번째 실행이 첫 실행 뒤에 6분 줄 섰다(허브 12-18
+ * 50276290156·50276366939). 이미 줄 선(시작 전) 실행이 있으면 그 실행이 최신 상태를 읽으니 언제나 안 부른다.
+ * 도는 중(in_progress)인 실행은 순찰처럼 '혹시 몰라' 부르는 쪽(running: true)만 안 부른다 — 계획이 막 끝난 쪽은 도는 실행이 옛 상태를
+ * 봤을 수 있어 부른다. runs는 GitHub Actions 실행 목록(workflow_runs).
+ */
+export const PLAN_NEXT_QUEUED = Object.freeze(["queued", "waiting", "requested", "pending"]);
+export function planNextBusy(runs, { running = false } = {}) {
+  const hit = (runs ?? []).find((r) => PLAN_NEXT_QUEUED.includes(r?.status) || (running && r?.status === "in_progress"));
+  return hit ? { busy: true, status: hit.status, id: hit.id ?? null } : { busy: false };
+}
+
+/**
  * G7(2.63.0): 시작 전 자동 계획이 멈췄나, 멈췄으면 무엇을 하나.
  * 2026-12-05 ai-teaching #155: 감사가 '수정 필요'를 냈는데 수정(plan-revise) 실행이 취소되어 아무도 다시 부르지 않았고,
  * 열린 [plan]이 6일 동안 plan-next를 막았다("열린 계획이 있음"). 이벤트 하나를 놓쳐도 순찰이 다시 이어 준다.
