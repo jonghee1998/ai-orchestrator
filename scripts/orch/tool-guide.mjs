@@ -1,0 +1,178 @@
+// 스텝별 도구 지정 (엔진 2.24.0). 결정적, AI 호출 없음. 모든 프로젝트 공통.
+// 구현·수정 프롬프트를 만들 때 그 저장소(작업 checkout)에 설치된 스킬·보조 에이전트를 읽어
+// "이 스텝에서 무엇을 언제 쓰나"를 프롬프트 끝에 붙인다. 설치 목록이 저장소마다 달라도 같은 규칙으로 동작한다.
+//   - 화면 스텝(step.paths가 impact-map `uiPaths`와 겹침) → impeccable 먼저(필수)
+//   - impact-map `skillPaths`({스킬: [경로 glob]})와 겹치는 스텝 → 그 스킬 먼저(필수, 프로젝트 전용 스킬용)
+//   - step.paths가 없으면 '그 파일을 바꾸게 되면 먼저'로 조건부 지정
+//   - 수정 회차에 CI가 실패했으면 build-error-resolver(React 빌드면 react-build-resolver)로 먼저 진단
+//   - 끝내기 전 verification-loop, 새 기능·버그 수정은 tdd-workflow
+//   - (2.87.0) 화면 스텝이고 저장소에 Playwright가 있으면 '화면을 직접 열어 보고 보이는 문제는 고친다'(필수, 플러그인 없이).
+//     사용자 결정 2026-12-12: 실험에서 결과가 좋아진 건 플러그인이 아니라 이 지시 덕이었음. tool-rules.mjs가 화면을 한 번도 안 열면 경고한다.
+// 같은 규칙을 tool-rules.mjs가 실행 기록으로 사후 확인한다(필수인데 안 쓰면 '도구 규칙 위반').
+import fs from "node:fs";
+import path from "node:path";
+import { globRe } from "./doc-sync.mjs";
+
+/** SKILL.md·에이전트 .md 앞머리(---)에서 name·description. 없으면 null. */
+export function frontMatter(text) {
+  const m = /^---\r?\n([\s\S]*?)\r?\n---/.exec(String(text ?? ""));
+  if (!m) return null;
+  const get = (k) => {
+    const r = new RegExp(`^${k}:\\s*(.*)$`, "m").exec(m[1]);
+    return r ? r[1].trim().replace(/^["']|["']$/g, "") : "";
+  };
+  return { name: get("name"), description: get("description") };
+}
+
+/** dir(저장소 루트)의 .claude/skills/<이름>/SKILL.md와 .claude/agents/<이름>.md. 읽기 실패는 빈 목록. */
+export function readInstalledTools(dir = ".") {
+  const skills = [], agents = [];
+  const sd = path.join(dir, ".claude/skills");
+  try {
+    for (const e of fs.readdirSync(sd, { withFileTypes: true })) {
+      if (!e.isDirectory()) continue;
+      const f = path.join(sd, e.name, "SKILL.md");
+      if (!fs.existsSync(f)) continue;
+      const fm = frontMatter(fs.readFileSync(f, "utf8"));
+      skills.push({ name: e.name, description: fm?.description ?? "" });
+    }
+  } catch { /* 스킬 없음 */ }
+  const ad = path.join(dir, ".claude/agents");
+  try {
+    for (const e of fs.readdirSync(ad, { withFileTypes: true })) {
+      if (!e.isFile() || !e.name.endsWith(".md")) continue;
+      const fm = frontMatter(fs.readFileSync(path.join(ad, e.name), "utf8"));
+      agents.push({ name: fm?.name || e.name.replace(/\.md$/, ""), description: fm?.description ?? "" });
+    }
+  } catch { /* 에이전트 없음 */ }
+  skills.sort((a, b) => a.name.localeCompare(b.name));
+  agents.sort((a, b) => a.name.localeCompare(b.name));
+  return { skills, agents };
+}
+
+/** 2.87.0: 저장소 package.json에 playwright(또는 @playwright/test)가 있나. 없으면 화면 열기 지시를 넣지 않는다. */
+export function hasPlaywright(dir = ".") {
+  try { return pkgHasPlaywright(fs.readFileSync(path.join(dir, "package.json"), "utf8")); } catch { return false; }
+}
+
+/** package.json 텍스트에 playwright(또는 @playwright/test) 의존성이 있나. tool-rules.mjs가 시작 커밋 기준으로도 쓴다. */
+export function pkgHasPlaywright(text) {
+  try {
+    const pkg = JSON.parse(text || "{}");
+    const deps = { ...(pkg.dependencies ?? {}), ...(pkg.devDependencies ?? {}) };
+    return Boolean(deps.playwright || deps["@playwright/test"]);
+  } catch { return false; }
+}
+
+/** 2.87.0: 이 스텝이 화면 스텝인가. sure=true(step.paths가 uiPaths와 겹침), false(경로 모름 → 조건부), null(화면 아님·uiPaths 없음). */
+export function screenStep({ impact, step }) {
+  const ui = (Array.isArray(impact?.uiPaths) ? impact.uiPaths : []).filter((x) => typeof x === "string" && x);
+  if (!ui.length) return null;
+  const paths = step?.paths ?? [];
+  if (!paths.length) return false;
+  return pathsHitGlobs(paths, ui) ? true : null;
+}
+
+/** 2.87.0: 화면을 직접 열어 확인하라는 한 줄. 화면 스텝이 아니거나 Playwright가 없으면 "". */
+export function screenLookLine({ impact, step, playwright }) {
+  if (!playwright) return "";
+  const s = screenStep({ impact, step });
+  if (s === null) return "";
+  const when = s ? "**필수 — 화면 직접 확인**: 이 스텝은 화면을 바꾼다." : "**조건부 필수 — 화면 직접 확인**: 화면 파일(impact-map `uiPaths`)을 바꾸게 되면";
+  return `- ${when} 구현이 끝나면 앱을 빌드해 띄우고(DB 없이 떠도 된다), 바뀐 화면을 저장소의 Playwright로 휴대폰 폭(390px)과 넓은 폭(1280px)에서 직접 열어 스크린샷을 찍고 Read로 눈으로 본다. 깨짐·넘침·겹침·읽기 어려운 글자가 보이면 고치고 다시 찍어 확인한다. 데이터가 없어 빈 화면이면 임시 가짜 데이터로 그려 보고 되돌린다. 로그인이 필요한 화면은 그 부분(컴포넌트)만 임시 페이지에 그려 보고 지운다. 스크린샷·임시 스크립트는 \`.orch/screens/\`에 둔다(엔진이 커밋 전에 \`.orch/\`를 지우므로 커밋되지 않는다). 저장소에 \`npm run screens\`가 있으면 끝에 한 번 돌린다. SUMMARY에 무엇을 열었고 무엇이 보였는지, 고친 것을 적는다.`;
+}
+
+export function readImpactMap(dir = ".") {
+  try { return JSON.parse(fs.readFileSync(path.join(dir, "docs/impact-map.json"), "utf8")); } catch { return {}; }
+}
+
+/** impact-map의 skillPaths({스킬: [glob]})를 검증된 모양으로. */
+export function skillPathsOf(impact) {
+  const out = {};
+  const sp = impact?.skillPaths;
+  if (!sp || typeof sp !== "object" || Array.isArray(sp)) return out;
+  for (const [k, v] of Object.entries(sp)) {
+    const globs = (Array.isArray(v) ? v : []).filter((x) => typeof x === "string" && x.trim());
+    if (/^[\w.-]{1,60}$/.test(k) && globs.length) out[k] = globs;
+  }
+  return out;
+}
+
+const literalPrefix = (g) => {
+  const s = String(g).trim().replace(/^\.\//, "");
+  const i = s.search(/[*?[\]{}]/);
+  const lit = i < 0 ? s : s.slice(0, i);
+  return (i < 0 ? lit : lit.slice(0, lit.lastIndexOf("/") + 1)).replace(/\/+$/, "");
+};
+
+/** 스텝 경로(접두) 목록과 glob 목록이 겹치나. glob의 고정 접두(와일드카드 앞 폴더)와 폴더 경계로 비교한다. */
+export function pathsHitGlobs(stepPaths, globs) {
+  for (const p0 of stepPaths ?? []) {
+    const p = String(p0).trim().replace(/^\.\//, "").replace(/(\/\*\*?)+$/, "").replace(/\/+$/, "");
+    if (!p) continue;
+    for (const g of globs ?? []) {
+      const pre = literalPrefix(g);
+      if (pre ? (p === pre || p.startsWith(`${pre}/`) || pre.startsWith(`${p}/`)) : globRe(g).test(p)) return true;
+    }
+  }
+  return false;
+}
+
+/** 바뀐 파일 중 glob에 걸리는 것. */
+export function filesHitGlobs(files, globs) {
+  const res = (globs ?? []).map(globRe);
+  return (files ?? []).filter((f) => res.some((r) => r.test(f)));
+}
+
+const has = (list, name) => (list ?? []).some((t) => t.name === name);
+const short = (s, n = 140) => { const t = String(s ?? "").replace(/\s+/g, " ").trim(); return t.length > n ? `${t.slice(0, n - 1)}…` : t; };
+
+/**
+ * 이 스텝의 필수 스킬: [{ skill, why, sure }]. sure=true면 step.paths로 확정, false면 '그 파일을 바꾸게 되면'.
+ * 설치되지 않은 스킬은 넣지 않는다(설치 누락은 설정 점검 G5·check-projects가 따로 알린다).
+ */
+export function requiredSkills({ tools, impact, step }) {
+  const out = [];
+  const paths = step?.paths ?? [];
+  const add = (skill, globs, label) => {
+    if (!has(tools?.skills, skill) || !globs?.length) return;
+    if (paths.length) { if (pathsHitGlobs(paths, globs)) out.push({ skill, why: label, globs, sure: true }); }
+    else out.push({ skill, why: label, globs, sure: false });
+  };
+  const ui = (Array.isArray(impact?.uiPaths) ? impact.uiPaths : []).filter((x) => typeof x === "string" && x);
+  add("impeccable", ui, "화면 파일");
+  for (const [skill, globs] of Object.entries(skillPathsOf(impact))) if (skill !== "impeccable") add(skill, globs, `${skill} 담당 경로`);
+  return out;
+}
+
+/** 프롬프트 끝에 붙일 '## 이 스텝에서 쓸 도구'. 설치된 도구가 없으면 "". */
+export function toolGuide({ tools, impact, step, mode = "implement", ciFailed = [], playwright = false }) {
+  const skills = tools?.skills ?? [], agents = tools?.agents ?? [];
+  const look = screenLookLine({ impact, step, playwright });
+  if (!skills.length && !agents.length) return look ? `## 이 스텝에서 쓸 도구 (엔진이 정함 — 실행 기록으로 확인)\n${look}` : "";
+  const lines = ["## 이 스텝에서 쓸 도구 (엔진이 저장소에 설치된 도구로 정함 — 실행 기록으로 확인)"];
+  const req = requiredSkills({ tools, impact, step });
+  const call = (s) => `Skill 도구로 \`${s}\` 실행(안 되면 \`.claude/skills/${s}/SKILL.md\`를 Read로 읽고 따름)`;
+  for (const r of req.filter((x) => x.sure)) {
+    lines.push(`- **필수 — ${r.skill === "impeccable" ? "화면 스텝" : `${r.why}`}**: 이 스텝 경로가 ${r.why}(${r.globs.slice(0, 4).map((g) => `\`${g}\``).join(", ")})에 걸린다. 코드를 고치기 전에 ${call(r.skill)}.`);
+  }
+  for (const r of req.filter((x) => !x.sure)) {
+    lines.push(`- **조건부 필수 — ${r.why}**: ${r.globs.slice(0, 4).map((g) => `\`${g}\``).join(", ")} 파일을 바꾸게 되면 바꾸기 전에 ${call(r.skill)}.`);
+  }
+  if (look) lines.push(look);
+  const failed = (ciFailed ?? []).map((x) => x?.name).filter(Boolean);
+  if (mode === "fix" && failed.length && (has(agents, "build-error-resolver") || has(agents, "react-build-resolver"))) {
+    const both = has(agents, "react-build-resolver") && has(agents, "build-error-resolver");
+    const first = has(agents, "build-error-resolver") ? "build-error-resolver" : "react-build-resolver";
+    lines.push(`- **먼저 — CI 실패(${failed.slice(0, 4).join("·")})**: 고치기 전에 Task 도구로 \`${first}\` 보조 에이전트에 원인 진단을 맡긴다${both ? "(React·Next 빌드 오류면 `react-build-resolver`)" : ""}.`);
+  }
+  if (has(skills, "tdd-workflow") && mode === "implement") lines.push(`- 새 기능·버그 수정이면 ${call("tdd-workflow")} — 실패하는 테스트를 먼저 쓴다.`);
+  if (has(skills, "verification-loop")) lines.push(`- 끝내기 전에 ${call("verification-loop")}.`);
+  const named = new Set(["impeccable", "tdd-workflow", "verification-loop", ...req.map((r) => r.skill)]);
+  const rest = skills.filter((s) => !named.has(s.name));
+  if (rest.length) lines.push(`- 그 밖에 설치된 스킬(설명에 맞는 작업이면 Skill 도구로 쓴다):\n${rest.map((s) => `  - \`${s.name}\`: ${short(s.description)}`).join("\n")}`);
+  const restA = agents.filter((a) => !(mode === "fix" && failed.length && ["build-error-resolver", "react-build-resolver"].includes(a.name)));
+  if (restA.length) lines.push(`- 보조 에이전트(Task 도구, subagent_type에 이름):\n${restA.map((a) => `  - \`${a.name}\`: ${short(a.description)}`).join("\n")}`);
+  lines.push("- 쓴 도구는 엔진이 PR에 자동 기록한다. 30일 동안 한 번도 안 쓴 도구는 주간 회고에서 '뺄 후보'로 올라간다.");
+  return lines.join("\n");
+}
