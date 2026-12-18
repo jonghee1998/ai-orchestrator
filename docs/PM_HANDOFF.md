@@ -5,7 +5,8 @@ _마지막 갱신: 2026-12-18 (KST)_
 새 대화를 시작하면 PM(Claude)은 이 파일, 사용자 지침 장부 `docs/pm/rules.md`, 각 프로젝트 저장소의 `docs/PM_HANDOFF.md`를 먼저 읽는다. 사용자가 새 지침(일정·하지 마·방식)을 주면 그 자리에서 장부에 원문으로 한 줄 넣고, 주간 점검은 `docs/pm/weekly-review.md`에 남긴다.
 
 ## 현재 상태
-- 상황판 v2.104.4 (엔진 <!-- gen:engine-version -->2.104.1<!-- /gen:engine-version -->). 최근 반영 내용:
+- 상황판 v2.104.5 (엔진 <!-- gen:engine-version -->2.104.5<!-- /gen:engine-version -->). 최근 반영 내용:
+  - 2.104.5 "새 화면이 실제 주소에 안 나감": 2.104.0 화면을 합쳤지만 deploy가 main 10개마다만 배포해서(15:27 2.103.0 뒤 3개) 실제 주소엔 옛 화면이 남았고, PM은 CI 빌드 화면만 보고 '적용됨'이라 보고했다. 고침: 사용자 승인 뒤 강제 배포, 화면 파일이 바뀌면 바로 배포, 배포 뒤 실제 주소 `orch-build` 커밋 확인(deploy 'Verify live site'), 건강검진 어긋남 알림(`[deploy]` Issue). 재발 방지: `scripts/deploy-workflow.test.mjs` 6개 추가. 앞으로 화면 적용 보고는 실제 주소 확인 뒤에만.
   - 2.104.4 "AI ON/OFF 글자 정리": 사용자 12-18 "3번그대로 두자 / 4번은 한도가 찼을 경우: 하고 공지처럼 상시로". (1) 주간 잠금 이름 세로 꺾임 → label shrink-0·nowrap, select w-full 뺌. (2) `switchUi.switchHintLines`로 켜짐/꺼짐 두 줄(원본 SWITCH_HINT 하나). (3) `weeklyLockLines.hint` = '한도가 찼을 경우: % 올리거나 {시각} 초기화 예정', 잠김 여부 무관 항상. (4) globals.css body word-break: keep-all + overflow-wrap: break-word. 재발 방지: screens/run.mjs 모든 탭·폭에서 단어 중간 줄바꿈 검사(brokenWords), 주간 잠금 이름 한 줄, 켜짐/꺼짐 <p> 두 개, switchUi.test·weeklyLock.test '2.104.4'.
   - 2.104.2 "주간 잠금 저장 보정": 저장은 유효한 이번 주 초기화 시각(실시간·기록 중 가장 새 것)을 알 때만, 모르면 503 week_unknown으로 저장 안 함(지난주 기준이 남지 않게). 화면은 "잠시 뒤 다시 골라 주세요"(`weeklyLock.weeklyCapSaveText`). 재발 방지: weeklyLock.test.
   - 2.104.1 / 엔진 2.104.1 "화면 스크린샷 안 남음": CI 화면 테스트가 스크린샷 26장을 .screens/에 찍고도 upload-artifact v4가 숨김 파일을 기본으로 빼서 아티팩트가 비었다(허브·퀀트·개인 대시보드·ai-teaching 모두). 허브 ci.yml에 `include-hidden-files: true`, 프로젝트 ci.yml은 각 저장소 PR. 재발 방지: `workflow-lint.hiddenArtifactUploads` + workflow-lint.test(허브 워크플로 전수), setup-check 6번(프로젝트 ci.yml을 순찰이 보고 [설정] Issue).

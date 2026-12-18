@@ -8,6 +8,8 @@ export const metadata: Metadata = {
   title: "AI Orchestrator",
   description:
     "ChatGPT·Codex·Claude Code·Pickle을 GitHub 중심으로 관리하는 개인 AI 오케스트레이션 대시보드",
+  // 빌드한 커밋(Vercel이 넣어 줌). deploy·health가 실제 주소가 최신인지 이 값으로 확인한다(scripts/deploy-verify.mjs).
+  other: { "orch-build": process.env.VERCEL_GIT_COMMIT_SHA ?? "local" },
 };
 
 export const viewport: Viewport = {
