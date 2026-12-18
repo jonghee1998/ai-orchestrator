@@ -1332,3 +1332,23 @@ test("2.112.0 검수 지적: 같은 첫 줄(describe·def·장식 줄)로 시작
   const imp = ["<<<<<<< H", "import { a, b } from './x.mjs';", "def test_x():", "    assert 1", "||||||| b", "import { a } from './x.mjs';", "=======", "import { a, c } from './x.mjs';", "def test_x():", "    assert 2", ">>>>>>> m"].join("\n");
   assert.equal(C.resolveTestAdds(imp), null, "가져오기 뒤 나머지가 같은 첫 줄로 시작");
 });
+
+test("2.115.0 stepCiCovers: 스텝 1개·스텝 합치기만·main 그대로·스텝 CI 통과·최종 검사 이름이 스텝과 같을 때만 true", () => {
+  const ok = [{ name: "ci / test", status: "completed", conclusion: "success" }, { name: "py-light", status: "completed", conclusion: "skipped" }];
+  const pend = [{ name: "ci / test", status: "in_progress", conclusion: null }, { name: "py-light", status: "queued", conclusion: null }];
+  const base = { stepCount: 1, covered: true, behindBy: 0, stepChecks: ok, finalChecks: pend, exclude: ["advance"] };
+  assert.equal(C.stepCiCovers(base).ok, true);
+  assert.match(C.stepCiCovers({ ...base, stepCount: 2 }).why, /스텝 2개/);
+  assert.match(C.stepCiCovers({ ...base, stepCount: undefined }).why, /스텝 \?개/);
+  assert.equal(C.stepCiCovers({ ...base, covered: false }).ok, false);
+  assert.match(C.stepCiCovers({ ...base, behindBy: 1 }).why, /main이 1커밋/);
+  assert.equal(C.stepCiCovers({ ...base, behindBy: null }).ok, false, "모르면 false");
+  assert.equal(C.stepCiCovers({ ...base, stepChecks: [] }).ok, false, "스텝 CI 없음");
+  assert.equal(C.stepCiCovers({ ...base, stepChecks: pend }).ok, false, "스텝 CI 도는 중");
+  assert.equal(C.stepCiCovers({ ...base, stepChecks: [{ name: "ci / test", status: "completed", conclusion: "failure" }] }).ok, false);
+  assert.match(C.stepCiCovers({ ...base, finalChecks: [] }).why, /아직 안 걸림/);
+  assert.match(C.stepCiCovers({ ...base, finalChecks: [...pend, { name: "e2e", status: "queued" }] }).why, /최종 PR에만 있는 검사: e2e/);
+  assert.match(C.stepCiCovers({ ...base, finalChecks: [{ name: "ci / test", status: "completed", conclusion: "failure" }] }).why, /최종 PR 검사 실패/);
+  assert.equal(C.stepCiCovers({ ...base, finalChecks: [...pend, { name: "engine / advance", status: "in_progress" }] }).ok, true, "엔진 자기 검사는 뺌");
+  assert.equal(C.stepCiCovers({}).ok, false, "빈 입력");
+});
