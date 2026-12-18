@@ -668,3 +668,18 @@ test("2.125.0: 구현 지시가 '쓰기 전 실패는 쓰기 기록을 안 바�
   const C = await import("./core.mjs");
   for (const w of ["쓰기 기록을 바꾸지 않는다", "부른 때의 상태로 정한다", "시험장 #715"]) assert.ok(C.IMPL_CASE_TABLE.includes(w), w);
 });
+// 2.126.0 재발 방지: 시험장 #715(허브 #670 재현 5차) 스텝 2(PR #723) 1차 FAIL — 표에 '기다림 뒤 틈' 줄은 있었지만 테스트가 앞 쓰기가 끝나기 전에 B를 등록해,
+// awaitWeekMemoIdle()이 마지막 확인 뒤 돌려주고 route가 await에서 돌아오기 전 한 박자에 등록된 B보다 cap 저장이 먼저 시작되는 경우를 못 지남.
+test("2.126.0 #715 스텝 2: 대기 뒤 틈 안내와 구현 지시가 '부른 쪽 await가 돌아오기 전 한 박자'와 '앞 쓰기가 끝난 뒤 새 쓰기 등록' 순서를 말한다", async () => {
+  const C = await import("./core.mjs");
+  for (const w of ["부른 쪽 await가 돌아오기 전", "앞 쓰기가 끝난 뒤 await 0·1·2번 사이에 새 쓰기를 등록", "2.126.0, 시험장 #715 스텝 2"]) {
+    assert.ok(C.IMPL_CASE_TABLE.includes(w), `지시: ${w}`);
+  }
+  assert.ok(CC.SHAPE_RULES.gap.hint.includes("부른 쪽 await가 돌아오기 전") && CC.SHAPE_RULES.gap.hint.includes("#715 스텝 2"));
+  // 표에 틈 줄이 없으면 안내가 새 문구와 함께 나온다
+  const shapes = CC.shapeSites([added("  await awaitWeekMemoIdle();"), added("  await writeWeeklyCap(pct);")]);
+  assert.ok(shapes.gap.length >= 1);
+  const rows = ["| [빈 값] 값 없음 | 아무것도 안 함 | `값 없으면 아무것도 안 한다` |"];
+  const p = check(table(rows), testsOf(rows), { shapes }).problems.find((x) => x.includes("대기 뒤 틈"));
+  assert.ok(p && p.includes("부른 쪽 await가 돌아오기 전"), String(p));
+});
