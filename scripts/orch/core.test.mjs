@@ -1332,3 +1332,73 @@ test("2.112.0 검수 지적: 같은 첫 줄(describe·def·장식 줄)로 시작
   const imp = ["<<<<<<< H", "import { a, b } from './x.mjs';", "def test_x():", "    assert 1", "||||||| b", "import { a } from './x.mjs';", "=======", "import { a, c } from './x.mjs';", "def test_x():", "    assert 2", ">>>>>>> m"].join("\n");
   assert.equal(C.resolveTestAdds(imp), null, "가져오기 뒤 나머지가 같은 첫 줄로 시작");
 });
+
+test("2.115.0 stepCiCovers: 스텝 1개·스텝 합치기만·main 그대로·스텝 CI 통과·최종 검사 이름이 스텝과 같을 때만 true", () => {
+  const ok = [{ name: "ci / test", status: "completed", conclusion: "success" }, { name: "py-light", status: "completed", conclusion: "skipped" }];
+  const pend = [{ name: "ci / test", status: "in_progress", conclusion: null }, { name: "py-light", status: "queued", conclusion: null }];
+  const base = { stepCount: 1, covered: true, behindBy: 0, stepChecks: ok, finalChecks: pend, exclude: ["advance"] };
+  assert.equal(C.stepCiCovers(base).ok, true);
+  assert.match(C.stepCiCovers({ ...base, stepCount: 2 }).why, /스텝 2개/);
+  assert.match(C.stepCiCovers({ ...base, stepCount: undefined }).why, /스텝 \?개/);
+  assert.equal(C.stepCiCovers({ ...base, covered: false }).ok, false);
+  assert.match(C.stepCiCovers({ ...base, behindBy: 1 }).why, /main이 1커밋/);
+  assert.equal(C.stepCiCovers({ ...base, behindBy: null }).ok, false, "모르면 false");
+  assert.equal(C.stepCiCovers({ ...base, stepChecks: [] }).ok, false, "스텝 CI 없음");
+  assert.equal(C.stepCiCovers({ ...base, stepChecks: pend }).ok, false, "스텝 CI 도는 중");
+  assert.equal(C.stepCiCovers({ ...base, stepChecks: [{ name: "ci / test", status: "completed", conclusion: "failure" }] }).ok, false);
+  assert.match(C.stepCiCovers({ ...base, finalChecks: [] }).why, /아직 안 걸림/);
+  assert.match(C.stepCiCovers({ ...base, finalChecks: [...pend, { name: "e2e", status: "queued" }] }).why, /최종 PR에만 있는 검사: e2e/);
+  assert.match(C.stepCiCovers({ ...base, finalChecks: [{ name: "ci / test", status: "completed", conclusion: "failure" }] }).why, /최종 PR 검사 실패/);
+  assert.equal(C.stepCiCovers({ ...base, finalChecks: [...pend, { name: "engine / advance", status: "in_progress" }] }).ok, true, "엔진 자기 검사는 뺌");
+  assert.equal(C.stepCiCovers({}).ok, false, "빈 입력");
+});
+
+test("2.117.0 infraFailure·infraRetryWaitMs: 준비 단계 연결 실패만 다시 맡김, 기다림 30초→90초", () => {
+  assert.equal(C.infraFailure({ WORK_RESULT: "failure" }), true);
+  assert.equal(C.infraFailure({ WORK_RESULT: "failure", BRANCH: "orch/run-1-step-1" }), false, "AI가 돈 뒤");
+  assert.equal(C.infraFailure({ WORK_RESULT: "failure", PREP_ERROR: "x" }), false);
+  assert.equal(C.infraFailure({ WORK_RESULT: "failure", SKIP: "true" }), false);
+  assert.equal(C.infraFailure({ WORK_RESULT: "failure", CLAUDE_AUTH: "failed" }), false);
+  assert.equal(C.infraFailure({ WORK_RESULT: "failure", CHANGED: "true" }), false);
+  assert.equal(C.infraFailure({ WORK_RESULT: "cancelled" }), false, "취소는 사람 뜻");
+  assert.equal(C.infraFailure({ WORK_RESULT: "success" }), false);
+  assert.equal(C.infraRetryWaitMs(0), 30000);
+  assert.equal(C.infraRetryWaitMs(1), 90000);
+  assert.equal(C.infraRetryWaitMs(1, "0"), 0);
+  assert.equal(C.infraRetryWaitMs(0, "abc"), 30000);
+  assert.equal(C.INFRA_RETRY_MAX, 2);
+});
+
+test("2.120.0 lastStepSameCode·stepCiCovers(sameCode): 스텝 여럿은 마지막 스텝 PR 코드가 최종 코드와 같을 때만", () => {
+  const fin = "f".repeat(40);
+  const ok = { finalHead: fin, finalCommit: { commit: { tree: { sha: "T" } } }, stepPr: { merge_commit_sha: fin }, stepCommit: { commit: { tree: { sha: "T" } } }, behindParent: 0 };
+  assert.equal(C.lastStepSameCode(ok).ok, true);
+  assert.equal(C.lastStepSameCode({ ...ok, stepPr: { merge_commit_sha: "e".repeat(40) } }).ok, false);
+  assert.equal(C.lastStepSameCode({ ...ok, stepPr: {} }).ok, false);
+  assert.equal(C.lastStepSameCode({ ...ok, stepCommit: { commit: { tree: { sha: "U" } } } }).ok, false);
+  assert.equal(C.lastStepSameCode({ ...ok, finalCommit: null }).ok, false, "못 읽으면 아님");
+  assert.equal(C.lastStepSameCode({ ...ok, behindParent: 1 }).ok, false, "나란히 돈 스텝");
+  assert.equal(C.lastStepSameCode({ ...ok, behindParent: null }).ok, false, "모르면 아님");
+  const pass = [{ name: "test", status: "completed", conclusion: "success" }];
+  const run = [{ name: "test", status: "in_progress", conclusion: null }];
+  assert.equal(C.stepCiCovers({ stepCount: 2, covered: true, behindBy: 0, stepChecks: pass, finalChecks: run }).ok, false, "sameCode 없으면 스텝 여럿은 아님");
+  assert.equal(C.stepCiCovers({ stepCount: 2, sameCode: true, covered: true, behindBy: 0, stepChecks: pass, finalChecks: run }).ok, true);
+  assert.equal(C.stepCiCovers({ stepCount: 3, sameCode: true, covered: true, behindBy: 2, stepChecks: pass, finalChecks: run }).ok, false, "main 앞서감");
+  assert.equal(C.stepCiCovers({ stepCount: 0, sameCode: true }).ok, false);
+});
+
+test("2.120.0 화면 검사(screens·e2e 등)는 main 대상 PR에서 범위가 넓어질 수 있어 스텝 결과로 덮지 않고 최종 결과를 기다림(스텝 1개도)", () => {
+  const pass = [{ name: "test", status: "completed", conclusion: "success" }, { name: "screens", status: "completed", conclusion: "success" }];
+  const finRun = [{ name: "test", status: "in_progress", conclusion: null }, { name: "screens", status: "in_progress", conclusion: null }];
+  const r1 = C.stepCiCovers({ stepCount: 1, covered: true, behindBy: 0, stepChecks: pass, finalChecks: finRun });
+  assert.equal(r1.ok, false);
+  assert.match(r1.why, /화면 검사\(screens\)/);
+  const finDone = [{ name: "test", status: "in_progress", conclusion: null }, { name: "screens", status: "completed", conclusion: "success" }];
+  assert.equal(C.stepCiCovers({ stepCount: 1, covered: true, behindBy: 0, stepChecks: pass, finalChecks: finDone }).ok, true, "화면 검사가 최종에서 끝났으면 나머지는 스텝 결과로");
+  for (const n of ["e2e", "playwright", "visual-diff", "browser"]) {
+    const st = [{ name: "test", status: "completed", conclusion: "success" }, { name: n, status: "completed", conclusion: "success" }];
+    const fin = [{ name: "test", status: "in_progress", conclusion: null }, { name: n, status: "queued", conclusion: null }];
+    assert.equal(C.stepCiCovers({ stepCount: 1, covered: true, behindBy: 0, stepChecks: st, finalChecks: fin }).ok, false, n);
+  }
+  assert.ok(!C.BASE_SCOPED_CHECK.test("test") && !C.BASE_SCOPED_CHECK.test("py-light"));
+});

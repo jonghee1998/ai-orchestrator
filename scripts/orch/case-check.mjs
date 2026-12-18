@@ -18,6 +18,7 @@ import { pathToFileURL } from "node:url";
 import { isDocLikePath, CASE_GROUPS, CASES_FIRST_CASES } from "./core.mjs";
 import { readTestSwitches } from "./test-switches.mjs";
 import { summarizeTools } from "./tools.mjs";
+import { toolRuleViolations } from "./tool-rules.mjs";
 
 export const CASES_FILE = ".orch/CASES.md";
 /** 표에 꼭 따져 볼 묶음(모든 코드 공통, core.CASE_GROUPS). 2.105.0 CASE_TABLE_CASES에 겹침·되풀이·경계를 더했다(#668·#670·#686). */
@@ -191,6 +192,10 @@ export const SHAPE_RULES = {
       ["실패한 뒤", /(실패|예외|오류|거부|reject|throw|던지)/i],
     ],
     group: "겹침",
+    // 2.118.0: 네 때를 한 줄씩 적어도 1차 FAIL(시험장 #679, 허브 #668 재현 3차) — 리뷰가 찾은 건 세 호출 조합
+    // (A 성공 → 다른 값 B 진행 → A 다시 = 앞 성공 표시가 남아 A를 바로 '재사용'으로 끝냄, 복구 쓰기에 합류 안 함).
+    // 한 줄씩 적는 표로는 조합이 끝이 없으니, 모든 순서를 도는 테스트 한 개를 요구한다.
+    combos: [/(모든|전부|가능한|모두)[^|]{0,12}(순서|조합|끼어들기|경우의\s*수)|세\s*(번|개)\s*(의\s*)?(호출|쓰기|요청)|순열|permut|exhaustive/i],
   },
   expiry: {
     label: "시각 비교(만료·기한·더 새 값)",
@@ -199,6 +204,41 @@ export const SHAPE_RULES = {
     ],
     need: [/(만료|지난|지남|지났|이미\s*지|과거|expired|past)/i],
     hint: "'이미 지난 시각'(만료된 값, 예: 초기화 시각이 지났는데 확인 시각은 더 새 것)과 '딱 그 시각'을 [경계]에 적고 테스트",
+  },
+  // 2.116.0 재발 방지: 허브 #670 재현(시험장 #648 Step 2) 1차 FAIL — "기다림이 끝난 뒤 다음 일(저장·호출)을 하기 전" 틈에
+  // 새 쓰기가 끼어드는 경우를 표가 안 따짐. 2.114.0 모양(줄 세우기·진행 중 표시)에는 안 걸리는 코드였다.
+  gap: {
+    label: "다 끝나기를 기다린 뒤 이어서 하는 일(대기 뒤 틈)",
+    re: [
+      // await waitIdle() / awaitWeekMemoIdle() / q.drain() / whenSettled() / flush() 처럼 '다 끝나기를' 기다리는 호출
+      /\bawait\s+(?![\w$.]*allSettled)[\w$.]*?(?:[Ii]dle|[Dd]rain|[Ss]ettle|[Qq]uiet|[Ff]lush|[Ww]aitFor|[Ww]aitUntil|[Ww]hen[A-Z]|[Aa]llDone)\w*\s*\(/,
+      // const c = chain; … if (c === chain) — 사슬을 찍어 두고 기다린 뒤 바뀌었는지 보는 모양
+      /\b(?:const|let|var)\s+[\w$]+\s*=\s*(?:this\.)?(?:chain|queue|tail|running|pending|inflight|inFlight|current|lastDone)(?:Write|Run|Job|Task|Promise|Op|Call|Sync|Save|Chain|Queue)?\s*;?\s*$/,
+      /\b[\w$]+\s*[!=]==?\s*(?:this\.)?(?:chain|queue|tail)\b/,
+    ],
+    need: [/(?:(?:기다림|기다린|대기|idle|비는|빈\s*상태|끝나|끝난|풀린)[^|]{0,30}(?:뒤|직후|후|다음)[^|]{0,40}(?:전에|전\s|전$|사이|틈))|틈|재개\s*전|(?:직후|바로\s*뒤)[^|]{0,30}(?:새|다른|또)/i],
+    group: "겹침",
+    hint: "'기다림이 끝난 뒤 다음 일(저장·호출)을 하기 전 사이에 새 작업이 들어오는' 경우를 [겹침]에 적고 테스트 — 다 끝났는지 한 번만 보지 말고 다음 일 직전에 다시 확인할 것(허브 #670: 메모 쓰기 대기가 끝난 뒤 cap 저장 전에 새 메모 쓰기가 끼어듦)",
+  },
+  // 2.123.0 재발 방지: 시험장 #706 스텝 1(medianOf, PR #707) 1차 FAIL — 짝수 개 가운데 두 값을 (a + b) / 2로 더해 아주 큰 값이면
+  // Infinity가 됨. 표 [경계]에는 '원소 1개·홀짝·음수'만 있었다. 숫자 입력을 다루는 코드면 '아주 큰·작은 값'을 따지게 한다.
+  // 2.123.0 재발 방지: 시험장 #702(허브 #668 재현 4차, 엔진 2.118) 스텝 1 1차 FAIL — '모든 순서' 줄은 생겼지만 테스트가 상태 경계만 돌아
+  // '취소(stale)는 됐는데 finally가 inflight에서 지우기 전'인 한 박자(await Promise.resolve() 한 번)를 안 지남 → A·B·A가 취소된 Promise에 합류.
+  cancel: {
+    label: "취소·낡음 표시(stale·cancel)",
+    re: [/\b(?:stale|cancell?ed|superseded|obsolete|isStale|markStale)\b/, /\b(?:my)?[Gg]en(?:eration)?\s*!==?\s*\w|\w\s*!==?\s*(?:my)?[Gg]en(?:eration)?\b|\bepoch\s*!==?/],
+    // 글자 값으로만 나오는 결과('stale'·'cancelled'을 돌려줌)도 센다 — 다른 규칙은 글자를 지우고 보지만 이건 결과 값이 곧 모양이다.
+    rawRe: [/\breturn\b[^;]*["'`](?:stale|cancell?ed|superseded)["'`]/],
+    need: [/(취소|stale|낡|버려|무효)[^|]{0,40}(정리\s*전|지우기\s*전|제거\s*전|빼기\s*전|finally|한\s*박자|마이크로|microtask|Promise\.resolve)/i],
+    group: "겹침",
+    hint: "'취소(낡음)로 끝났지만 진행 중 목록에서 아직 안 지워진 한 박자' 사이에 같은 호출이 오는 경우를 [겹침]에 적고, 테스트는 호출 사이에 await Promise.resolve()를 0·1·2번 넣어 그 한 박자를 지나가게 할 것 — 취소가 정해진 예약에는 합류하지 않아야 한다(시험장 #702: A·B·A가 셋 다 stale, 쓰기 0회)",
+  },
+  number: {
+    label: "숫자 계산(아주 큰·작은 값)",
+    re: [/\bNumber\.isFinite\(|(?<![\w.$])isFinite\(|\bparseFloat\(|\)\s*\/\s*2\b/],
+    need: [/(아주|매우|엄청)\s*(큰|작은)|큰\s*(값|수)|최댓값|최솟값|오버플로|넘침|overflow|MAX_VALUE|MAX_SAFE|MIN_VALUE|1e30\d|Infinity|정밀도|precision/i],
+    group: "경계",
+    hint: "'아주 큰 값·아주 작은 값'(예: 1e308 두 개의 평균, Number.MAX_VALUE, 소수 정밀도)을 [경계]에 적고 테스트 — 두 값을 더한 뒤 나누면 넘칠 수 있으니 a / 2 + b / 2처럼 계산 순서를 바꿀 것(시험장 #706: 중앙값 평균이 Infinity)",
   },
   abort: {
     label: "중단(AbortController·signal)",
@@ -209,14 +249,15 @@ export const SHAPE_RULES = {
 };
 const STRING_LIT = /(["'`])(?:\\.|(?!\1)[^\\])*\1/g;
 export function shapeSites(lines) {
-  const out = { async: [], expiry: [], abort: [] };
+  const out = { async: [], expiry: [], gap: [], cancel: [], number: [], abort: [] };
   for (const l of lines ?? []) {
     if (l && l.added === false) continue;
     // 글자(따옴표·백틱 안)는 지운다 — 지시문 안의 \`chain = chain.then\` 같은 글을 코드로 세지 않게(2.114.0 PM 검사에서 잡힘)
     const t = String(l?.text ?? "").replace(STRING_LIT, '""').replace(/\/\/.*$/, "").trim();
     if (!t || /^\s*(\*|\/\*|#)/.test(t) || /^(?:import|export\s+\{)/.test(t)) continue;
+    const raw = String(l?.text ?? "").replace(/\s\/\/\s.*$/, "").trim();
     for (const [k, rule] of Object.entries(SHAPE_RULES)) {
-      if (out[k].length < 20 && rule.re.some((re) => re.test(t))) out[k].push({ file: l.file, line: l.line, text: t.slice(0, 80) });
+      if (out[k].length < 20 && (rule.re.some((re) => re.test(t)) || (rule.rawRe ?? []).some((re) => re.test(raw)))) out[k].push({ file: l.file, line: l.line, text: t.slice(0, 80) });
     }
   }
   return out;
@@ -231,12 +272,16 @@ export function shapeProblems(rows, shapes) {
     const inGroup = real.filter((r) => groupOf(r.case) === g.group).map((r) => `${r.case} ${r.expect}`);
     const lack = g.states.filter(([, re]) => !inGroup.some((x) => re.test(x))).map(([n]) => n);
     if (lack.length) out.push(`${g.label} 코드 ${a.length}곳(${at(a)})이 있는데 [겹침]에 '${lack.join("'·'")}' 때 같은 호출이 오는 경우가 없음 — 그 때마다 한 줄씩 경우와 테스트를 적을 것(허브 #668: 예약만 되고 시작 전인 쓰기에 합류 안 함)`);
+    if (!inGroup.some((x) => g.combos.some((re) => re.test(x)))) out.push(`${g.label} 코드 ${a.length}곳(${at(a)})이 있는데 [겹침]에 '모든 순서' 줄이 없음 — 호출 세 개(같은 값 A, 다른 값 B, A 다시)를 앞 호출이 시작 전·진행 중·성공·실패인 모든 순서로 돌리는 테스트 하나를 쓰고(가짜 쓰기는 끝내는 때를 테스트가 정함), 조합마다 '마지막에 부른 값이 남고 같은 값 실제 쓰기는 한 번'을 확인한 뒤 그 줄을 [겹침]에 적을 것(가짜 저장소만 쓰지 말고 실제 쓰기·다시 읽기 함수를 이어서, 호출 사이에 await Promise.resolve()를 0·1·2번 넣어 finally 정리 전 한 박자도 지나가게)(허브 #668 재현 3차: A 성공 → B 진행 → A 다시가 남은 성공 표시로 바로 끝남)`);
   }
-  for (const k of ["expiry", "abort"]) {
+  for (const k of ["expiry", "gap", "cancel", "number", "abort"]) {
     const s = shapes?.[k] ?? [];
     if (!s.length) continue;
+    // 취소·낡음은 동시 실행 코드(줄 세우기·대기)와 함께일 때만 — 'stale' 같은 이름은 배포 확인 등 다른 뜻으로도 흔하다.
+    if (k === "cancel" && !(shapes?.async?.length || shapes?.gap?.length)) continue;
     const r = SHAPE_RULES[k];
-    if (!real.some((row) => r.need.some((re) => re.test(`${row.case} ${row.expect}`)))) out.push(`${r.label} 코드 ${s.length}곳(${at(s)})이 있는데 그 경우가 표에 없음 — ${r.hint}`);
+    const pool = r.group ? real.filter((row) => groupOf(row.case) === r.group) : real;
+    if (!pool.some((row) => r.need.some((re) => re.test(`${row.case} ${row.expect}`)))) out.push(`${r.label} 코드 ${s.length}곳(${at(s)})이 있는데 그 경우가 표에 없음 — ${r.hint}`);
   }
   return out;
 }
@@ -309,12 +354,13 @@ export function verifyPrompt({ mode } = {}) {
     "3. SUMMARY.md '완료 기준 확인'에 실행한 명령과 실제 출력 숫자(통과·실패 개수)를 적는다.",
   ].join("\n");
 }
-export function retryPrompt(res, { mode, verifyMissing = false } = {}) {
+export function retryPrompt(res, { mode, verifyMissing = false, misses = [] } = {}) {
   return [
     "# 경우 표 채우기 (엔진 2.107.0 — 검수에 넘기기 전 마지막 한 번)",
     "",
     `방금 끝낸 ${mode === "fix" ? "수정" : "구현"}을 엔진이 기계로 확인했더니 경우 표가 모자랍니다. 검수에 넘어가기 전에 이것만 고치세요.`,
     ...(verifyMissing ? ["", `- ${VERIFY_MISSING} 아래 5번에서 꼭 돌린다.`] : []),
+    ...(misses.length ? ["", "도구 규칙도 어겼습니다(2.122.0) — 그 스킬의 SKILL.md를 읽고 바꾼 파일에 적용한다:", ...misses.map((m) => `- ${m}`)] : []),
     "",
     ...res.problems.map((p) => `- ${p}`),
     "",
@@ -405,6 +451,46 @@ function noVerify(execFile, changedCount) {
   try { return noVerifyIn(JSON.parse(fs.readFileSync(execFile, "utf8")), changedCount); } catch { return false; }
 }
 
+/**
+ * 2.122.0: 검증 말고 다른 도구 규칙(화면 파일인데 impeccable 안 씀·담당 스킬 안 씀·결과를 안 기다리고 넘김)도 검수 전에 고치게 한다.
+ * 이대로 검수에 가면 '도구 규칙 위반'으로 1차 FAIL이 확정이다(개인 대시보드 #220: 화면 훅을 바꾸고 impeccable을 안 읽어 FAIL).
+ * 검증 명령 규칙은 noVerifyIn이 따로 본다. 기록이 없거나 못 읽으면 [](기록 없다고 막지 않음).
+ */
+export function ruleMissesIn({ transcript, files, impact = {}, installed = [] } = {}) {
+  const summary = summarizeTools(Array.isArray(transcript) ? transcript : []);
+  if (!summary || !Object.keys(summary.counts ?? {}).length) return [];
+  return toolRuleViolations({ summary, files, uiPaths: impact?.uiPaths ?? [], skillPaths: impact?.skillPaths ?? {}, installed })
+    .filter((v) => !v.startsWith("검증 명령"));
+}
+function ruleMisses(execFile, startSha, files) {
+  try {
+    const transcript = JSON.parse(fs.readFileSync(execFile, "utf8"));
+    const show = (spec) => { try { return execFileSync("git", ["show", spec], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }); } catch { return ""; } };
+    let impact = {};
+    try { impact = JSON.parse(show(`${startSha}:docs/impact-map.json`) || "{}"); } catch { impact = {}; }
+    let installed = [];
+    try { installed = execFileSync("git", ["ls-tree", "--name-only", `${startSha}:.claude/skills`], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }).split("\n").filter(Boolean); } catch { installed = []; }
+    return ruleMissesIn({ transcript, files, impact, installed });
+  } catch { return []; }
+}
+/** 2.122.0: 표는 맞는데 도구 규칙만 어겼을 때(검증 안 돌림 포함) 이어 갈 지시. */
+export function rulesPrompt({ mode, verifyMissing = false, misses = [] } = {}) {
+  if (!misses.length) return verifyPrompt({ mode });
+  return [
+    "# 도구 규칙 지키기 (엔진 2.122.0 — 검수에 넘기기 전)",
+    "",
+    `방금 끝낸 ${mode === "fix" ? "수정" : "구현"}을 엔진이 확인했더니 아래 규칙을 어겼습니다. 이대로 검수에 가면 '도구 규칙 위반'으로 반드시 FAIL됩니다. 검수 전에 이것만 고치세요.`,
+    "",
+    ...misses.map((m) => `- ${m}`),
+    ...(verifyMissing ? [`- ${VERIFY_MISSING}`] : []),
+    "",
+    "할 일:",
+    "1. 위에 적힌 스킬의 SKILL.md를 읽고, 이번에 바꾼 그 파일들에 그 지침을 실제로 적용한다(필요하면 고친다). 이 스텝 범위 밖 파일은 건드리지 않는다.",
+    "2. 저장소의 전체 검증 명령(`npm test` 등)을 앞에서(백그라운드 아님) 끝까지 한 번 돌려 통과를 확인한다(Bash timeout 600000).",
+    "3. SUMMARY.md 끝에 '도구 규칙 보완: 읽은 스킬·고친 것'을 한 줄 더한다.",
+  ].join("\n");
+}
+
 function setOutput(k, v) {
   const out = process.env.GITHUB_OUTPUT;
   const s = String(v ?? "");
@@ -433,11 +519,16 @@ if (import.meta.url === pathToFileURL(process.argv[1] ?? "").href) {
       console.log("시험장 시험 스위치: 경우 표 채우기 단계를 일부러 한 번 돌림");
     }
     // 2.114.0: 검증 명령을 한 번도 안 돌렸으면 검수 전에 이어서 돌리게 한다(안 그러면 도구 규칙 위반으로 1차 검수 FAIL 확정, 시험장 #648).
-    const verifyMissing = noVerify(path.join(process.env.RUNNER_TEMP ?? ".", "claude-execution-output.json"), res.code.length || collect(startSha).changed.length);
+    const execPath = path.join(process.env.RUNNER_TEMP ?? ".", "claude-execution-output.json");
+    const changedNow = collect(startSha).changed;
+    const verifyMissing = noVerify(execPath, res.code.length || changedNow.length);
     if (verifyMissing) console.log("검증 명령을 한 번도 안 돌림 — 검수 전에 이어서 돌리게 함");
-    setOutput("retry", retry || verifyMissing ? "true" : "false");
-    if (retry) setOutput("prompt", retryPrompt(res, { mode, verifyMissing }));
-    else if (verifyMissing) setOutput("prompt", verifyPrompt({ mode }));
+    // 2.122.0: 화면 파일인데 impeccable 안 씀 등 다른 도구 규칙도 검수 전에 고치게(고치기 회차 포함 — 회차마다 같은 규칙).
+    const misses = ruleMisses(execPath, startSha, changedNow);
+    for (const m of misses) console.log(`도구 규칙 위반 — 검수 전에 고치게 함: ${m}`);
+    setOutput("retry", retry || verifyMissing || misses.length ? "true" : "false");
+    if (retry) setOutput("prompt", retryPrompt(res, { mode, verifyMissing, misses }));
+    else if (verifyMissing || misses.length) setOutput("prompt", rulesPrompt({ mode, verifyMissing, misses }));
   } else if (cmd === "save-transcript" || cmd === "join-transcript") {
     // 두 번째 Claude 실행이 실행 기록 파일을 덮어쓰므로, 첫 기록을 따로 두었다가 뒤에 이어 붙인다(토큰·주간 사용량·도구 규칙이 둘 다 셈).
     const dir = process.env.RUNNER_TEMP ?? ".";

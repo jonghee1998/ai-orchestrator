@@ -1177,7 +1177,7 @@ export const CASES_FIRST_CASES = CASE_GROUPS.map(([l, d]) => `[${l}] ${d}`);
  * 엔진(case-check.mjs)이 표·테스트 이름을 기계로 확인한다. 모자라면 검수 전에 같은 작업 안에서 한 번 더 채운다.
  * 재발 방지: core.test·case-check.test(#668 동시 쓰기·#670 순서·#686 빈 응답 재현).
  */
-export const IMPL_CASE_TABLE = `- **경우 먼저(2.107.0, 엔진이 기계로 확인)**: 코드 파일을 고치기 **전에** \`.orch/CASES.md\`에 경우 표를 먼저 쓴다 — \`| 경우 | 기대 동작 | 지키는 테스트 |\`. 첫 칸은 묶음 이름으로 시작한다 — ${CASES_FIRST_CASES.join(" · ")}. 아홉 묶음을 모두 따져, 묶음마다 해당하는 경우를 한 줄 이상(여러 개면 여러 줄) 적고 해당 없으면 그 묶음 한 줄에 '해당 없음 — 이유'를 적는다(${RISKY_CODE_KINDS} 코드는 특히 겹침·순서 두 방향을 빠뜨리지 않는다). 이번 스텝에서 바꾸거나 새로 만든 함수·동작의 경우만 적고, 바꾸지 않은 함수의 경우·테스트는 적지도 더하지도 않는다(범위 밖, 2.110.0). 앞 값을 남기는 코드(\`if (x) y = x\`, \`y = x ?? y\`, \`y = x || y\`)를 쓰거나 고치면 '값이 있다가 다음(마지막) 응답이 비거나 실패하는 경우'를 [되풀이]에 적는다 — 엔진이 그런 코드를 찾으면 그 경우가 표에 있는지 본다(2.111.0, 허브 #686). 같은 일을 줄 세우거나 진행 중을 표시하는 코드(\`running\`·\`pending\`·\`inflight\`·\`chain = chain.then(…)\`)를 쓰면 [겹침]에 앞 호출이 '예약됐지만 아직 시작 전'·'진행 중'·'성공한 뒤'·'실패한 뒤'일 때 같은 호출이 오는 경우를 한 줄씩, 시각을 비교하는 코드(만료·기한·\`…At\` 비교)면 '이미 지난 시각'을, 중단(\`AbortController\`·signal) 코드면 중단되는 경우를 적는다 — 테스트의 가짜 fetch도 signal을 보고 멈춰야 중단을 증명한다(2.114.0, 허브 #668 재현 시험장 #648). '지키는 테스트' 칸에는 테스트 파일 안의 실제 테스트 이름(이미 있는 테스트도 된다)(test("…")·it("…")·def test_… 의 글자)을 백틱으로 적고, 지키는 테스트가 없는 경우는 테스트를 새로 쓴다. 엔진이 구현 뒤 확인한다: 표가 없거나, 빠진 묶음이 있거나, 진짜 경우가 0개거나, 적은 테스트 이름이 이번 변경이나 기존 테스트에 없으면 검수 전에 다시 채우게 하고, 그래도 모자라면 SUMMARY에 ⚠️가 붙어 검수에서 FAIL될 수 있다. ${FAIL_CLOSED}.`;
+export const IMPL_CASE_TABLE = `- **경우 먼저(2.107.0, 엔진이 기계로 확인)**: 코드 파일을 고치기 **전에** \`.orch/CASES.md\`에 경우 표를 먼저 쓴다 — \`| 경우 | 기대 동작 | 지키는 테스트 |\`. 첫 칸은 묶음 이름으로 시작한다 — ${CASES_FIRST_CASES.join(" · ")}. 아홉 묶음을 모두 따져, 묶음마다 해당하는 경우를 한 줄 이상(여러 개면 여러 줄) 적고 해당 없으면 그 묶음 한 줄에 '해당 없음 — 이유'를 적는다(${RISKY_CODE_KINDS} 코드는 특히 겹침·순서 두 방향을 빠뜨리지 않는다). 이번 스텝에서 바꾸거나 새로 만든 함수·동작의 경우만 적고, 바꾸지 않은 함수의 경우·테스트는 적지도 더하지도 않는다(범위 밖, 2.110.0). 앞 값을 남기는 코드(\`if (x) y = x\`, \`y = x ?? y\`, \`y = x || y\`)를 쓰거나 고치면 '값이 있다가 다음(마지막) 응답이 비거나 실패하는 경우'를 [되풀이]에 적는다 — 엔진이 그런 코드를 찾으면 그 경우가 표에 있는지 본다(2.111.0, 허브 #686). 같은 일을 줄 세우거나 진행 중을 표시하는 코드(\`running\`·\`pending\`·\`inflight\`·\`chain = chain.then(…)\`)를 쓰면 [겹침]에 앞 호출이 '예약됐지만 아직 시작 전'·'진행 중'·'성공한 뒤'·'실패한 뒤'일 때 같은 호출이 오는 경우를 한 줄씩(+ 호출 세 개(같은 값 A, 다른 값 B, A 다시)를 그 네 때의 모든 순서로 돌리며 '마지막에 부른 값이 남고 같은 값 실제 쓰기는 한 번'을 확인하는 테스트 하나와 그 '모든 순서' 줄 — 이 테스트와 동시성 테스트는 가짜 저장소만 쓰지 말고 실제 쓰기·다시 읽기 함수를 이어서 돌린다(가짜는 바깥 요청만 흉내) — 호출 사이에 await Promise.resolve()를 0·1·2번 넣어 '취소됐지만 아직 목록에서 안 지워진 한 박자'도 지나가게 하고, 취소가 정해진 예약에는 합류하지 않는다(2.123.0, 시험장 #702), 2.118.0), 시각을 비교하는 코드(만료·기한·\`…At\` 비교)면 '이미 지난 시각'을, 중단(\`AbortController\`·signal) 코드면 중단되는 경우를, 다 끝나기를 기다린 뒤 이어서 일하는 코드(\`await …Idle()\`·\`drain()\`·\`const c = chain; … if (c === chain)\`)면 [겹침]에 '기다림이 끝난 뒤 다음 일을 하기 전 사이에 새 작업이 들어오는' 경우를 적는다(2.116.0, 허브 #670), 숫자 입력을 다루는 코드(\`Number.isFinite\`·\`parseFloat\`·\`(a + b) / 2\`)면 [경계]에 '아주 큰 값·아주 작은 값'(넘침·정밀도)을 적는다(2.123.0, 시험장 #706) — 테스트의 가짜 fetch도 signal을 보고 멈춰야 중단을 증명한다(2.114.0, 허브 #668 재현 시험장 #648). 계획의 완료 기준(done_when)마다 그 기준을 지키는 줄과 테스트가 표에 있어야 한다(허브 #668 재현 3차: '첫 조회 시간 초과' 기준의 테스트가 빠져 FAIL). 글자 입력은 [빈 값]에 빈 글자와 '공백만 있는 글자'를 따로 적는다(trim하면 둘이 같아져 다르게 다뤄야 할 때 틀림). '지키는 테스트' 칸에는 테스트 파일 안의 실제 테스트 이름(이미 있는 테스트도 된다)(test("…")·it("…")·def test_… 의 글자)을 백틱으로 적고, 지키는 테스트가 없는 경우는 테스트를 새로 쓴다. 엔진이 구현 뒤 확인한다: 표가 없거나, 빠진 묶음이 있거나, 진짜 경우가 0개거나, 적은 테스트 이름이 이번 변경이나 기존 테스트에 없으면 검수 전에 다시 채우게 하고, 그래도 모자라면 SUMMARY에 ⚠️가 붙어 검수에서 FAIL될 수 있다. ${FAIL_CLOSED}.`;
 
 export const IMPL_SELF_REVIEW = "- **끝내기 전 스스로 검수(2.92.0)**: 다음 단계에서 다른 AI가 이 기준으로 검수한다 — done_when 하나하나가 코드와 테스트로 실제 확인되는지, 버그·빠진 경계 경우·보안 문제·스텝 범위 밖 변경이 없는지. 끝내기 전에 `git diff`를 처음 보는 검수자처럼 읽고 고친다. 새로 넣은 테스트마다 그 테스트가 지키는 핵심 코드 한 곳을 일부러 틀리게 바꿔 테스트가 실패하는지 한 번 확인하고 되돌린다(실패하지 않으면 테스트를 고친다). SUMMARY '완료 기준 확인'에 무엇을 틀리게 바꿔 어떤 테스트가 실패했는지 한 줄씩 적는다. 2.99.0: 스텝 지시와 저장소 규칙 파일(CLAUDE.md·AGENTS.md)에 적힌 테스트 규칙(테스트 날짜 범위, 실데이터·비밀값 금지, 고정 값 사용 등)도 하나씩 새 테스트와 대조하고, SUMMARY에 '테스트 규칙 대조: 지킴 n/n'으로 적는다(퀀트 #408 Step 1이 2030년대 날짜로 규칙을 어겨 수정 2회).\n" + IMPL_CASE_TABLE;
 
@@ -1892,6 +1892,66 @@ export function finalCoveredBySteps(commits, { stepShas = [] } = {}) {
   if (!list.length) return false;
   const ok = new Set((stepShas ?? []).filter(Boolean));
   return list.every((c) => !!c?.sha && ok.has(c.sha));
+}
+
+/**
+ * 2.115.0: 최종 PR의 자동 검사(CI)를 다시 기다리지 않고, 같은 코드를 이미 검사한 스텝 PR의 CI 통과를 그대로 써도 되는가.
+ * 스텝 1개짜리 계획은 최종 PR = 그 스텝 PR의 squash 커밋 하나라, main이 그새 안 움직였으면 최종 PR이 합칠 코드와
+ * 스텝 PR CI가 돌린 코드(스텝 PR을 통합 브랜치에 합친 모양)가 글자 하나까지 같다. 시험장 #660: 같은 검사를 두 번 4분 30초씩.
+ * 하나라도 모르면 false → 지금처럼 최종 PR CI를 기다린다:
+ *  스텝 2개 이상(앞 스텝 CI는 다른 코드를 봤고, 스텝마다 '가벼운 검사'로 끝났을 수 있음) · 커밋이 스텝 합치기 커밋만이 아님 ·
+ *  main이 앞서감 · 스텝 CI가 통과가 아님 · 최종 PR에 아직 검사가 하나도 안 걸림 · 최종 PR에만 있는 검사 이름(main 대상 PR에만 도는 검사) ·
+ *  최종 PR 검사 중 이미 실패한 것.
+ * @returns {{ ok: boolean, why: string }}
+ */
+/** 2.117.0: 작업 준비 단계 실패(AI가 일하기 전) — 저장소·엔진 내려받기가 GitHub 연결 문제로 죽으면 준비가 끝나야 나오는 branch 출력이 빈다.
+ * 준비가 스스로 알아낸 멈춤(prep_error)·건너뜀(skip)·열쇠 거절은 아님. 이때는 잠깐 기다렸다 다시 맡겨도 아무것도 두 번 하지 않는다. */
+export function infraFailure(e = {}) {
+  return e.WORK_RESULT === "failure" && !e.BRANCH && !e.PREP_ERROR && e.SKIP !== "true" && e.CLAUDE_AUTH !== "failed" && !e.BLOCKED && e.CHANGED !== "true";
+}
+export const INFRA_RETRY_MAX = 2;
+/** 기다림: 1번째 30초, 2번째 90초(잠깐 끊긴 연결이 돌아올 시간). 시험은 ORCH_INFRA_WAIT_MS로 줄인다. */
+export function infraRetryWaitMs(tries, override) {
+  if (override !== undefined && override !== "" && Number.isFinite(Number(override))) return Math.max(0, Number(override));
+  return tries <= 0 ? 30000 : 90000;
+}
+/**
+ * 2.120.0: 마지막 스텝 PR(head H)의 CI가 최종 PR 맨 끝 커밋 S(그 스텝의 squash)와 같은 코드를 검사했나.
+ * S의 부모 P(그 앞 run 갈래 끝)가 H 안에 들어 있으면(P...H behind 0) 그 PR이 열려 있던 동안 run 갈래 끝은 P뿐이었으니
+ * CI가 검사한 합친 코드 = H의 코드이고, S도 H를 P 위에 squash한 것이라 H와 같은 tree다. 둘 다 확인한다.
+ */
+export function lastStepSameCode({ finalHead, finalCommit, stepPr, stepCommit, behindParent } = {}) {
+  if (!stepPr?.merge_commit_sha || stepPr.merge_commit_sha !== finalHead) return { ok: false, why: "최종 PR 맨 끝 커밋이 스텝 합치기가 아님" };
+  const tS = finalCommit?.commit?.tree?.sha, tH = stepCommit?.commit?.tree?.sha;
+  if (!tS || !tH) return { ok: false, why: "커밋 tree를 못 읽음" };
+  if (tS !== tH) return { ok: false, why: "마지막 스텝 PR 코드와 최종 코드가 다름" };
+  if (behindParent !== 0) return { ok: false, why: `마지막 스텝 PR이 앞 스텝 합친 뒤의 갈래가 아님(${behindParent ?? "?"}커밋 뒤)` };
+  return { ok: true, why: "마지막 스텝 PR 코드 = 최종 코드" };
+}
+/** 2.120.0: 대상 갈래(base)에 따라 검사 범위가 달라질 수 있는 검사 이름(화면·브라우저 검사). */
+export const BASE_SCOPED_CHECK = /screen|e2e|playwright|visual|browser/i;
+export function stepCiCovers({ stepCount, covered, behindBy, stepChecks, finalChecks, exclude = [], sameCode = false } = {}) {
+  // 2.120.0: 스텝이 여럿이면 마지막 스텝 PR이 최종 PR과 같은 코드임을 따로 확인했을 때(sameCode)만 — 실제 계획 121개 중 106개가 2스텝 이상.
+  if (stepCount !== 1 && !(stepCount > 1 && sameCode)) return { ok: false, why: stepCount > 1 ? `스텝 ${stepCount}개: 마지막 스텝 PR이 최종 코드와 같은지 확인 못 함(나란히 돈 스텝 등)` : `스텝 ${stepCount ?? "?"}개` };
+  if (!covered) return { ok: false, why: "최종 PR에 스텝 합치기 말고 다른 커밋이 있음" };
+  if (behindBy !== 0) return { ok: false, why: `main이 ${behindBy ?? "?"}커밋 앞서감` };
+  const base = (name) => String(name ?? "").replace(/^.* \/ /, "");
+  const own = (list) => (list ?? []).filter((r) => !exclude.includes(base(r.name)));
+  const step = own(stepChecks);
+  if (ciVerdict(step).result !== "success") return { ok: false, why: "스텝 PR CI가 통과 상태가 아님" };
+  const passed = new Set(step.map((r) => base(r.name)));
+  const fin = own(finalChecks);
+  if (!fin.length) return { ok: false, why: "최종 PR에 검사가 아직 안 걸림" };
+  const extra = fin.find((r) => !passed.has(base(r.name)));
+  if (extra) return { ok: false, why: `최종 PR에만 있는 검사: ${base(extra.name)}` };
+  const done = (r) => r.status === "completed" || (!!r.conclusion && !!r.completed_at);
+  const bad = fin.find((r) => done(r) && !OK_CONCLUSIONS.has(r.conclusion));
+  if (bad) return { ok: false, why: `최종 PR 검사 실패: ${base(bad.name)}` };
+  // 2.120.0: 화면 검사는 main 대상 PR에서 범위가 넓어질 수 있다(예: ai-teaching scope.mjs — 스텝 PR은 바뀐 화면만, main 대상은 전체).
+  // 그런 검사는 스텝 결과로 덮지 않고 최종 PR에서 끝난 결과를 기다린다.
+  const scoped = fin.find((r) => BASE_SCOPED_CHECK.test(base(r.name)) && !(done(r) && OK_CONCLUSIONS.has(r.conclusion)));
+  if (scoped) return { ok: false, why: `화면 검사(${base(scoped.name)})는 main 대상 PR에서 범위가 넓어질 수 있어 최종 PR 결과를 기다림` };
+  return { ok: true, why: `같은 코드를 스텝 PR CI가 이미 통과(${[...passed].join(", ")})` };
 }
 
 /** 2.100.4: 커밋 sha 짧게(최대 3개 + 나머지 수). */

@@ -39,12 +39,13 @@ jobs:
       run: ${{ steps.gate.outputs.run }}
     steps:
       - name: Engine scripts (hub, pinned ref)
+        timeout-minutes: 4   # 2.124.0: 엔진 내려받기가 GitHub 연결 문제로 멈춰도 잡 시간(60분)까지 서 있지 않게(시험장 #706: 7분+ 멈춤)
         env:
           ENGINE_REF: ${{ inputs.engine || inputs.engine_ref || 'main' }}
         run: |
           set -euo pipefail
           d="$RUNNER_TEMP/orch-engine"; rm -rf "$d" "$RUNNER_TEMP/orch"; git init -q "$d"
-          for i in 1 2 3; do git -C "$d" fetch -q --depth 1 https://github.com/jonghee1998/ai-orchestrator.git "$ENGINE_REF" && break; [ "$i" = 3 ] && exit 1; echo "::warning::엔진 내려받기 실패 ($i/3), 잠시 뒤 다시 시도"; sleep 10; done   # 2.74.0: 잠깐 생기는 403 대비
+          for i in 1 2 3; do git -c http.lowSpeedLimit=1000 -c http.lowSpeedTime=20 -C "$d" fetch -q --depth 1 https://github.com/jonghee1998/ai-orchestrator.git "$ENGINE_REF" && break; [ "$i" = 3 ] && exit 1; echo "::warning::엔진 내려받기 실패 ($i/3), 잠시 뒤 다시 시도"; sleep 10; done   # 2.74.0: 잠깐 생기는 403 대비
           git -C "$d" checkout -q FETCH_HEAD -- scripts/orch
           mv "$d/scripts/orch" "$RUNNER_TEMP/orch"
           echo "ORCH_ENGINE_SHA=$(git -C "$d" rev-parse FETCH_HEAD)" >> "$GITHUB_ENV"
@@ -98,12 +99,13 @@ jobs:
         with:
           node-version: 22
       - name: Engine scripts (hub, pinned ref)
+        timeout-minutes: 4   # 2.124.0: 엔진 내려받기가 GitHub 연결 문제로 멈춰도 잡 시간(60분)까지 서 있지 않게(시험장 #706: 7분+ 멈춤)
         env:
           ENGINE_REF: ${{ inputs.engine || inputs.engine_ref || 'main' }}
         run: |
           set -euo pipefail
           d="$RUNNER_TEMP/orch-engine"; rm -rf "$d" "$RUNNER_TEMP/orch"; git init -q "$d"
-          for i in 1 2 3; do git -C "$d" fetch -q --depth 1 https://github.com/jonghee1998/ai-orchestrator.git "$ENGINE_REF" && break; [ "$i" = 3 ] && exit 1; echo "::warning::엔진 내려받기 실패 ($i/3), 잠시 뒤 다시 시도"; sleep 10; done   # 2.74.0: 잠깐 생기는 403 대비
+          for i in 1 2 3; do git -c http.lowSpeedLimit=1000 -c http.lowSpeedTime=20 -C "$d" fetch -q --depth 1 https://github.com/jonghee1998/ai-orchestrator.git "$ENGINE_REF" && break; [ "$i" = 3 ] && exit 1; echo "::warning::엔진 내려받기 실패 ($i/3), 잠시 뒤 다시 시도"; sleep 10; done   # 2.74.0: 잠깐 생기는 403 대비
           git -C "$d" checkout -q FETCH_HEAD -- scripts/orch
           mv "$d/scripts/orch" "$RUNNER_TEMP/orch"
           echo "ORCH_ENGINE_SHA=$(git -C "$d" rev-parse FETCH_HEAD)" >> "$GITHUB_ENV"
