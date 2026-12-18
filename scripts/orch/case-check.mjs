@@ -17,6 +17,7 @@ import { execFileSync } from "node:child_process";
 import { pathToFileURL } from "node:url";
 import { isDocLikePath, CASE_GROUPS, CASES_FIRST_CASES } from "./core.mjs";
 import { readTestSwitches } from "./test-switches.mjs";
+import { summarizeTools } from "./tools.mjs";
 
 export const CASES_FILE = ".orch/CASES.md";
 /** 표에 꼭 따져 볼 묶음(모든 코드 공통, core.CASE_GROUPS). 2.105.0 CASE_TABLE_CASES에 겹침·되풀이·경계를 더했다(#668·#670·#686). */
@@ -99,7 +100,7 @@ const FILE_ONLY = /^[\w./-]+\.(test|spec)\.[cm]?[jt]sx?$|^[\w./-]*test_[\w-]*\.p
  *   addedTests: 이번 변경에서 테스트 파일에 더한 줄 전부(이어 붙인 글자).
  * @returns {{needed: boolean, ok: boolean, problems: string[], warnings: string[], real: number, covered: number, code: string[]}}
  */
-export function checkCases({ rows, changed, addedTests, existingTests = "", sticky = [], order = null, present = true, mode = "implement" }) {
+export function checkCases({ rows, changed, addedTests, existingTests = "", sticky = [], shapes = null, order = null, present = true, mode = "implement" }) {
   const code = (changed ?? []).filter(isCodeFile);
   const res = { needed: code.length > 0, ok: true, problems: [], warnings: [], real: 0, covered: 0, existing: 0, code };
   if (!res.needed) return res;
@@ -121,6 +122,8 @@ export function checkCases({ rows, changed, addedTests, existingTests = "", stic
     const has = (rows ?? []).some((r) => !r.na && STICKY_CASE.test(`${r.case} ${r.expect}`) && STICKY_EMPTY.test(`${r.case} ${r.expect}`));
     if (!has) res.problems.push(`앞 값을 남기는 코드 ${sticky.length}곳(${sticky.slice(0, 3).map((x) => `${x.file}:${x.line} \`${x.text}\``).join(", ")})이 있는데 '값이 있다가 다음·마지막 응답이 비거나 실패하는 경우'(값→null)가 표에 없음 — [되풀이]에 그 경우와 테스트를 적을 것. 앞 값을 남기는 게 맞으면 기대 동작에 이유를 적는다`);
   }
+  // 2.114.0: 동시 실행 상태·만료 시각·중단(abort) 코드가 있으면 그 모양의 경우를 적었어야 한다(허브 #668 재현 시험장 #648).
+  if (present && shapes) for (const p of shapeProblems(rows, shapes)) res.problems.push(p);
   const hay = String(addedTests ?? "");
   // 2.110.0: 이미 있는 테스트가 지키는 경우도 지킨 것으로 친다(시험장 #614: 기존 테스트를 적었다고 '모자람' → 검수 FAIL,
   // 다시 채우기가 바꾸지 않은 함수의 테스트까지 더해 '범위 밖'으로 또 FAIL). 새 코드의 경우는 새 테스트가 지키는지 검수자가 본다.
@@ -164,6 +167,79 @@ export function stickySites(lines) {
   }
   return out;
 }
+/**
+ * 2.114.0 코드 모양별로 꼭 따질 경우(허브 #668 재현 시험장 #648: 경우 표 42줄·테스트 다 있었는데 1차 검수 FAIL).
+ * 놓친 것은 셋 다 '모양'에서 나오는 경우였다 —
+ *  ① 같은 일을 줄 세우는 코드(running·pending·chain = chain.then …)에서 '예약됐지만 아직 시작 전'인 쓰기에 같은 값 호출이 합류하지 않음
+ *  ② 만료 시각(resetsAt) 비교 코드에서 '이미 지난 시각' 경우 없음
+ *  ③ 중단(AbortController·signal) 코드인데 가짜 fetch가 signal을 무시해 테스트가 중단을 증명하지 못함
+ * 바꾸거나 새로 쓴 줄(+줄)에서만 찾는다 — 둘레 문맥 줄까지 보면 바꾸지 않은 코드의 경우까지 요구하게 된다(범위 밖, 2.110.0).
+ */
+export const SHAPE_RULES = {
+  async: {
+    label: "동시 실행 상태(줄 세우기·진행 중 표시)",
+    re: [
+      /\b([A-Za-z_$][\w$.]*)\s*=\s*\1\s*\.\s*(?:then|catch|finally)\s*\(/,
+      /\b(?:running|pending|inflight|inFlight|inProgress|busy|scheduled|queued|lastDone|current)(?:Write|Run|Job|Task|Promise|Op|Call|Sync|Save)?\s*=(?!=)/,
+      /\bawait\s+(?:this\.)?(?:running|pending|inflight|inFlight|chain|queue|lastDone)(?:Write|Run|Job|Task|Promise|Op|Call|Sync|Save)?\b/,
+    ],
+    // [겹침]에서 네 때를 다 따진다
+    states: [
+      ["예약됐지만 아직 시작 전", /(예약|시작\s*전|시작하기\s*전|아직\s*시작|대기\s*중|큐에|queued|scheduled|not\s*started)/i],
+      ["진행 중", /(진행\s*중|실행\s*중|도는\s*중|쓰는\s*중|하는\s*중|in.?flight|running)/i],
+      ["성공한 뒤", /(성공|끝난\s*뒤|완료|done|resolved)/i],
+      ["실패한 뒤", /(실패|예외|오류|거부|reject|throw|던지)/i],
+    ],
+    group: "겹침",
+  },
+  expiry: {
+    label: "시각 비교(만료·기한·더 새 값)",
+    re: [
+      /\b\w*(?:reset|expir|until|deadline|ttl|validUntil|notAfter|[a-z]At\b|Date\.parse|Date\.now|getTime)\w*\b[^;]*\s[<>]=?\s|\s[<>]=?\s[^;]*\b\w*(?:reset|expir|until|deadline|ttl|validUntil|notAfter|[a-z]At\b|Date\.parse|Date\.now|getTime)/,
+    ],
+    need: [/(만료|지난|지남|지났|이미\s*지|과거|expired|past)/i],
+    hint: "'이미 지난 시각'(만료된 값, 예: 초기화 시각이 지났는데 확인 시각은 더 새 것)과 '딱 그 시각'을 [경계]에 적고 테스트",
+  },
+  abort: {
+    label: "중단(AbortController·signal)",
+    re: [/\bAbortController\b|\.abort\s*\(|\bAbortSignal\b/],
+    need: [/(중단|abort|취소|시간\s*초과|timeout)/i],
+    hint: "중단되는 경우를 적고, 테스트의 가짜 fetch는 signal을 보고 멈추게 해 실제로 중단됐는지 확인(signal을 무시하는 가짜는 중단을 증명 못 함)",
+  },
+};
+const STRING_LIT = /(["'`])(?:\\.|(?!\1)[^\\])*\1/g;
+export function shapeSites(lines) {
+  const out = { async: [], expiry: [], abort: [] };
+  for (const l of lines ?? []) {
+    if (l && l.added === false) continue;
+    // 글자(따옴표·백틱 안)는 지운다 — 지시문 안의 \`chain = chain.then\` 같은 글을 코드로 세지 않게(2.114.0 PM 검사에서 잡힘)
+    const t = String(l?.text ?? "").replace(STRING_LIT, '""').replace(/\/\/.*$/, "").trim();
+    if (!t || /^\s*(\*|\/\*|#)/.test(t) || /^(?:import|export\s+\{)/.test(t)) continue;
+    for (const [k, rule] of Object.entries(SHAPE_RULES)) {
+      if (out[k].length < 20 && rule.re.some((re) => re.test(t))) out[k].push({ file: l.file, line: l.line, text: t.slice(0, 80) });
+    }
+  }
+  return out;
+}
+const at = (sites) => sites.slice(0, 2).map((x) => `${x.file}:${x.line} \`${x.text}\``).join(", ");
+export function shapeProblems(rows, shapes) {
+  const real = (rows ?? []).filter((r) => !r.na);
+  const out = [];
+  const a = shapes?.async ?? [];
+  if (a.length) {
+    const g = SHAPE_RULES.async;
+    const inGroup = real.filter((r) => groupOf(r.case) === g.group).map((r) => `${r.case} ${r.expect}`);
+    const lack = g.states.filter(([, re]) => !inGroup.some((x) => re.test(x))).map(([n]) => n);
+    if (lack.length) out.push(`${g.label} 코드 ${a.length}곳(${at(a)})이 있는데 [겹침]에 '${lack.join("'·'")}' 때 같은 호출이 오는 경우가 없음 — 그 때마다 한 줄씩 경우와 테스트를 적을 것(허브 #668: 예약만 되고 시작 전인 쓰기에 합류 안 함)`);
+  }
+  for (const k of ["expiry", "abort"]) {
+    const s = shapes?.[k] ?? [];
+    if (!s.length) continue;
+    const r = SHAPE_RULES[k];
+    if (!real.some((row) => r.need.some((re) => re.test(`${row.case} ${row.expect}`)))) out.push(`${r.label} 코드 ${s.length}곳(${at(s)})이 있는데 그 경우가 표에 없음 — ${r.hint}`);
+  }
+  return out;
+}
 /** 2.111.0: git diff(-U40) 글에서 새 쪽 줄(바뀐 줄 + 앞뒤 문맥)만 {file, line, text}로. 엔진 구현 검사와 pm-preflight가 같이 쓴다. */
 export function diffCodeLines(diff) {
   const out = [];
@@ -174,7 +250,7 @@ export function diffCodeLines(diff) {
     const h = /^@@ -\d+(?:,\d+)? \+(\d+)/.exec(l);
     if (h) { ln = Number(h[1]); continue; }
     if (!file || l.startsWith("-") || l.startsWith("\\")) continue;
-    if (l.startsWith("+") || l.startsWith(" ")) { out.push({ file, line: ln, text: l.slice(1) }); ln++; }
+    if (l.startsWith("+") || l.startsWith(" ")) { out.push({ file, line: ln, text: l.slice(1), added: l.startsWith("+") }); ln++; }
   }
   return out;
 }
@@ -219,11 +295,26 @@ export function summaryNote(res, rows, { mode } = {}) {
 }
 
 /** 같은 작업 안에서 구현 AI를 한 번 더 부를 때 줄 지시. */
-export function retryPrompt(res, { mode } = {}) {
+export const VERIFY_MISSING = "검증 명령(`npm test`·`pytest`·타입 검사 등 저장소에 있는 것)을 한 번도 돌리지 않았습니다 — 이대로 검수에 가면 '도구 규칙 위반'으로 반드시 FAIL됩니다(2.114.0, 시험장 #648).";
+/** 2.114.0: 표는 맞는데 검증 명령만 안 돌렸을 때 이어 갈 짧은 지시. */
+export function verifyPrompt({ mode } = {}) {
+  return [
+    "# 검증 돌리기 (엔진 2.114.0 — 검수에 넘기기 전)",
+    "",
+    `방금 끝낸 ${mode === "fix" ? "수정" : "구현"}에서 ${VERIFY_MISSING}`,
+    "",
+    "할 일:",
+    "1. 저장소의 전체 검증 명령(`npm test`, 파이썬 저장소면 `python3 -m pytest -q`)을 **앞에서(백그라운드 아님) 끝까지 한 번** 돌린다(Bash timeout 600000).",
+    "2. 실패하면 원인을 고치고 다시 돌려 통과시킨다. 이 스텝 범위 밖 파일은 건드리지 않는다.",
+    "3. SUMMARY.md '완료 기준 확인'에 실행한 명령과 실제 출력 숫자(통과·실패 개수)를 적는다.",
+  ].join("\n");
+}
+export function retryPrompt(res, { mode, verifyMissing = false } = {}) {
   return [
     "# 경우 표 채우기 (엔진 2.107.0 — 검수에 넘기기 전 마지막 한 번)",
     "",
     `방금 끝낸 ${mode === "fix" ? "수정" : "구현"}을 엔진이 기계로 확인했더니 경우 표가 모자랍니다. 검수에 넘어가기 전에 이것만 고치세요.`,
+    ...(verifyMissing ? ["", `- ${VERIFY_MISSING} 아래 5번에서 꼭 돌린다.`] : []),
     "",
     ...res.problems.map((p) => `- ${p}`),
     "",
@@ -232,7 +323,7 @@ export function retryPrompt(res, { mode } = {}) {
     "2. '지키는 테스트' 칸에는 테스트 파일 안에 실제로 있는 테스트 이름(test(\"…\")·it(\"…\")·def test_… 의 글자)을 백틱으로 적는다. 파일 이름만 적으면 안 된다.",
     "3. 테스트가 없는 경우는 테스트를 새로 쓴다. 그 테스트가 지키는 코드 한 곳을 일부러 틀리게 바꿔 실패하는지 확인하고 되돌린다. 테스트가 실패하면 코드를 고친다(경우가 버그를 찾은 것).",
     "4. 이번 스텝에서 바꾸거나 새로 만든 함수·동작의 경우만 적는다. 바꾸지 않은 함수의 경우를 표에 넣거나 그 테스트를 새로 더하지 않는다(범위 밖이라 검수에서 FAIL). 이미 있는 테스트가 지키는 경우는 그 테스트 이름을 적으면 된다.",
-    "5. 다른 파일은 건드리지 않는다. 테스트를 돌려 통과를 확인하고 SUMMARY.md 끝에 '경우 표 보완: 새 테스트 n개'를 한 줄 더한다.",
+    `5. 다른 파일은 건드리지 않는다. ${verifyMissing ? "저장소의 전체 검증 명령(`npm test` 등)을 앞에서 끝까지 한 번 돌려" : "테스트를 돌려"} 통과를 확인하고 SUMMARY.md 끝에 '경우 표 보완: 새 테스트 n개'를 한 줄 더한다.`,
   ].join("\n");
 }
 
@@ -300,7 +391,18 @@ export function runCheck({ startSha, execFile, mode = "implement" } = {}) {
   const { changed, added, existing, codeLines } = collect(startSha);
   let order = null;
   try { if (execFile && fs.existsSync(execFile)) order = writeOrder(JSON.parse(fs.readFileSync(execFile, "utf8"))); } catch { order = null; }
-  return { rows, res: checkCases({ rows, changed, addedTests: added, existingTests: existing, sticky: mode === "fix" ? [] : stickySites(codeLines), order, present, mode }) };
+  return { rows, res: checkCases({ rows, changed, addedTests: added, existingTests: existing, sticky: mode === "fix" ? [] : stickySites(codeLines), shapes: mode === "fix" ? null : shapeSites(codeLines), order, present, mode }) };
+}
+
+/** 2.114.0: 실행 기록이 있고 파일을 바꿨는데 검증 명령이 0번이면 true. 기록이 없거나 못 읽으면 false(기록 없다고 막지 않음 — tool-rules.mjs와 같은 기준). */
+export function noVerifyIn(transcript, changedCount) {
+  if (!changedCount) return false;
+  const s = summarizeTools(transcript);
+  if (!s || !Object.keys(s.counts ?? {}).length) return false;
+  return !(s.verify ?? []).length;
+}
+function noVerify(execFile, changedCount) {
+  try { return noVerifyIn(JSON.parse(fs.readFileSync(execFile, "utf8")), changedCount); } catch { return false; }
 }
 
 function setOutput(k, v) {
@@ -330,8 +432,12 @@ if (import.meta.url === pathToFileURL(process.argv[1] ?? "").href) {
       res.problems = ["시험장 시험(forceCaseRetry): 표를 한 번 더 훑어 빠진 경우만 더하세요. 다 맞으면 아무것도 바꾸지 말고 끝내세요."];
       console.log("시험장 시험 스위치: 경우 표 채우기 단계를 일부러 한 번 돌림");
     }
-    setOutput("retry", retry ? "true" : "false");
-    if (retry) setOutput("prompt", retryPrompt(res, { mode }));
+    // 2.114.0: 검증 명령을 한 번도 안 돌렸으면 검수 전에 이어서 돌리게 한다(안 그러면 도구 규칙 위반으로 1차 검수 FAIL 확정, 시험장 #648).
+    const verifyMissing = noVerify(path.join(process.env.RUNNER_TEMP ?? ".", "claude-execution-output.json"), res.code.length || collect(startSha).changed.length);
+    if (verifyMissing) console.log("검증 명령을 한 번도 안 돌림 — 검수 전에 이어서 돌리게 함");
+    setOutput("retry", retry || verifyMissing ? "true" : "false");
+    if (retry) setOutput("prompt", retryPrompt(res, { mode, verifyMissing }));
+    else if (verifyMissing) setOutput("prompt", verifyPrompt({ mode }));
   } else if (cmd === "save-transcript" || cmd === "join-transcript") {
     // 두 번째 Claude 실행이 실행 기록 파일을 덮어쓰므로, 첫 기록을 따로 두었다가 뒤에 이어 붙인다(토큰·주간 사용량·도구 규칙이 둘 다 셈).
     const dir = process.env.RUNNER_TEMP ?? ".";
