@@ -14,7 +14,7 @@ import { activeAgents, type AgentId } from "@/lib/orch/agents";
 import { WRITE_UNCONFIGURED_TEXT, alignResultMessage, alignSwitches, differsText, switchResultMessage, SWITCH_HINT, SWITCH_LABEL, type SwitchAllResponse, type SwitchMessage } from "@/lib/orch/switchUi";
 import { readCollapsed, toggleCollapsed, writeCollapsed } from "@/lib/orch/collapse";
 import { mergeOrchRepos } from "@/lib/orch/mergeRepos";
-import { WEEKLY_CAP_STEPS, weeklyLockLines, type WeeklyLockView } from "@/lib/orch/weeklyLock";
+import { WEEKLY_CAP_STEPS, weeklyCapSaveText, weeklyLockLines, type WeeklyLockView } from "@/lib/orch/weeklyLock";
 import { LIFECYCLE, boardNeedsUser, boardRemaining, columnRemaining, itemProgress, phaseBoard, stageBoard, type BoardColumn, type BoardItem, type DonePhase, type PhaseColumn, type PhaseGroup } from "@/lib/orch/lifecycle";
 
 // readAt: 서버가 그 저장소를 읽기 시작한 시각(ms). 저장소별로 이미 보여 준 값보다 오래된 응답은 mergeOrchRepos 가 버린다.
@@ -784,7 +784,7 @@ function WeeklyLockControl({ lock, canEdit, onSaved }: { lock: WeeklyLockView; c
     try {
       const r = await fetch("/api/orch", { method: "POST", credentials: "same-origin", headers: { "content-type": "application/json", ...csrfHeaders() }, body: JSON.stringify({ action: "claude-cap", value: v }) });
       const j = (await r.json().catch(() => null)) as { ok?: boolean; cap?: number; error?: string } | null;
-      setMsg(r.ok && j?.ok ? `${j.cap}%로 저장했어요` : j?.error === "write_unconfigured" ? WRITE_UNCONFIGURED_TEXT : `저장 실패${j?.error ? ` · ${j.error}` : ""}`);
+      setMsg(weeklyCapSaveText(r.ok, j, WRITE_UNCONFIGURED_TEXT));
       await onSaved();
     } catch { setMsg("저장 실패 · 네트워크 오류"); }
     finally { setBusy(false); }
