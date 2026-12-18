@@ -1915,8 +1915,22 @@ export function infraRetryWaitMs(tries, override) {
   if (override !== undefined && override !== "" && Number.isFinite(Number(override))) return Math.max(0, Number(override));
   return tries <= 0 ? 30000 : 90000;
 }
-export function stepCiCovers({ stepCount, covered, behindBy, stepChecks, finalChecks, exclude = [] } = {}) {
-  if (stepCount !== 1) return { ok: false, why: `스텝 ${stepCount ?? "?"}개(1개일 때만)` };
+/**
+ * 2.120.0: 마지막 스텝 PR(head H)의 CI가 최종 PR 맨 끝 커밋 S(그 스텝의 squash)와 같은 코드를 검사했나.
+ * S의 부모 P(그 앞 run 갈래 끝)가 H 안에 들어 있으면(P...H behind 0) 그 PR이 열려 있던 동안 run 갈래 끝은 P뿐이었으니
+ * CI가 검사한 합친 코드 = H의 코드이고, S도 H를 P 위에 squash한 것이라 H와 같은 tree다. 둘 다 확인한다.
+ */
+export function lastStepSameCode({ finalHead, finalCommit, stepPr, stepCommit, behindParent } = {}) {
+  if (!stepPr?.merge_commit_sha || stepPr.merge_commit_sha !== finalHead) return { ok: false, why: "최종 PR 맨 끝 커밋이 스텝 합치기가 아님" };
+  const tS = finalCommit?.commit?.tree?.sha, tH = stepCommit?.commit?.tree?.sha;
+  if (!tS || !tH) return { ok: false, why: "커밋 tree를 못 읽음" };
+  if (tS !== tH) return { ok: false, why: "마지막 스텝 PR 코드와 최종 코드가 다름" };
+  if (behindParent !== 0) return { ok: false, why: `마지막 스텝 PR이 앞 스텝 합친 뒤의 갈래가 아님(${behindParent ?? "?"}커밋 뒤)` };
+  return { ok: true, why: "마지막 스텝 PR 코드 = 최종 코드" };
+}
+export function stepCiCovers({ stepCount, covered, behindBy, stepChecks, finalChecks, exclude = [], sameCode = false } = {}) {
+  // 2.120.0: 스텝이 여럿이면 마지막 스텝 PR이 최종 PR과 같은 코드임을 따로 확인했을 때(sameCode)만 — 실제 계획 121개 중 106개가 2스텝 이상.
+  if (stepCount !== 1 && !(stepCount > 1 && sameCode)) return { ok: false, why: stepCount > 1 ? `스텝 ${stepCount}개: 마지막 스텝 PR이 최종 코드와 같은지 확인 못 함(나란히 돈 스텝 등)` : `스텝 ${stepCount ?? "?"}개` };
   if (!covered) return { ok: false, why: "최종 PR에 스텝 합치기 말고 다른 커밋이 있음" };
   if (behindBy !== 0) return { ok: false, why: `main이 ${behindBy ?? "?"}커밋 앞서감` };
   const base = (name) => String(name ?? "").replace(/^.* \/ /, "");

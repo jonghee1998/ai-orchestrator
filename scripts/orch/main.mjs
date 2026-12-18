@@ -1206,8 +1206,8 @@ async function afterFinal(run, final, { autoMerge, risk, auto = SW().auto }) {
       : "위험 낮음";
     await save(run, { status: "finalizing", pr: null, finalPr: final.number, risk: risk.level },
       `🎉 전체 ${plan.steps.length}개 스텝 통과. ${why} → 최종 PR #${final.number}의 CI가 통과하면 자동 반영합니다.`);
-    // 2.115.0: 스텝 1개면 같은 코드의 스텝 CI로 바로 반영할 수 있는지 지금 본다(안 되면 최종 PR CI 완료 이벤트가 다시 봄).
-    if (plan.steps.length === 1) {
+    // 2.115.0: 같은 코드의 스텝 CI로 바로 반영할 수 있는지 지금 본다(안 되면 최종 PR CI 완료 이벤트가 다시 봄). 2.120.0: 스텝 여럿도.
+    if (plan.steps.length >= 1) {
       const fresh = await gh().get(`/pulls/${final.number}`, { allow404: true });
       if (fresh?.state === "open") await evaluateFinal(fresh, run.n, { waitChecks: true });
     }
@@ -1455,14 +1455,32 @@ async function stepMergeShas(run, commits) {
  */
 async function stepCiReuse(run, pr, finalChecks, { waitChecks = false } = {}) {
   const steps = run.plan?.steps ?? [];
-  if (steps.length !== 1) return C.stepCiCovers({ stepCount: steps.length });
-  const stepPr = run.state?.passed?.[steps[0].id];
-  const p = Number.isFinite(stepPr) ? await gh().get(`/pulls/${stepPr}`, { allow404: true }) : null;
+  if (!steps.length) return C.stepCiCovers({ stepCount: 0 });
+  let p = null, sameCode = false;
+  if (steps.length === 1) {
+    const stepPr = run.state?.passed?.[steps[0].id];
+    p = Number.isFinite(stepPr) ? await gh().get(`/pulls/${stepPr}`, { allow404: true }) : null;
+  } else {
+    // 2.120.0: 스텝 여럿 — 최종 PR 맨 끝 커밋을 만든 스텝 PR을 찾아, 그 PR이 최종 코드와 같은 코드를 검사했는지 확인한다.
+    for (const n of Object.values(run.state?.passed ?? {})) {
+      if (!Number.isFinite(n)) continue;
+      const q = await gh().get(`/pulls/${n}`, { allow404: true });
+      if (q?.merge_commit_sha && q.merge_commit_sha === pr.head.sha) { p = q; break; }
+    }
+    if (!p?.head?.sha) return { ok: false, why: "최종 PR 맨 끝 커밋이 스텝 합치기가 아님" };
+    const finalCommit = await gh().get(`/commits/${pr.head.sha}`, { allow404: true });
+    const parent = finalCommit?.parents?.[0]?.sha;
+    const stepCommit = await gh().get(`/commits/${p.head.sha}`, { allow404: true });
+    const behindParent = parent ? (await gh().get(`/compare/${parent}...${encodeURIComponent(p.head.sha)}`, { allow404: true }))?.behind_by ?? null : null;
+    const same = C.lastStepSameCode({ finalHead: pr.head.sha, finalCommit, stepPr: p, stepCommit, behindParent });
+    if (!same.ok) return same;
+    sameCode = true;
+  }
   if (!p?.head?.sha) return { ok: false, why: "스텝 PR을 못 읽음" };
   const cmp = await gh().get(`/compare/main...${encodeURIComponent(pr.head.sha)}`);
   const covered = await finalStepCovered(run, pr.head.sha);
   const stepChecks = await ro().all(`/commits/${p.head.sha}/check-runs`);
-  const judge = (fin) => C.stepCiCovers({ stepCount: 1, covered, behindBy: cmp.behind_by ?? null, stepChecks, finalChecks: fin, exclude: SELF_CHECKS });
+  const judge = (fin) => C.stepCiCovers({ stepCount: steps.length, sameCode, covered, behindBy: cmp.behind_by ?? null, stepChecks, finalChecks: fin, exclude: SELF_CHECKS });
   let r = judge(finalChecks);
   // 다른 조건은 다 맞고 최종 PR 검사만 아직 안 걸렸을 때만 잠깐 기다린다.
   for (let i = 0; waitChecks && i < 4 && !r.ok && C.ciVerdict(finalChecks, SELF_CHECKS).result === "none" && r.why.startsWith("최종 PR에 검사가 아직"); i++) {

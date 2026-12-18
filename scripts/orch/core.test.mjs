@@ -1368,3 +1368,21 @@ test("2.117.0 infraFailure·infraRetryWaitMs: 준비 단계 연결 실패만 다
   assert.equal(C.infraRetryWaitMs(0, "abc"), 30000);
   assert.equal(C.INFRA_RETRY_MAX, 2);
 });
+
+test("2.120.0 lastStepSameCode·stepCiCovers(sameCode): 스텝 여럿은 마지막 스텝 PR 코드가 최종 코드와 같을 때만", () => {
+  const fin = "f".repeat(40);
+  const ok = { finalHead: fin, finalCommit: { commit: { tree: { sha: "T" } } }, stepPr: { merge_commit_sha: fin }, stepCommit: { commit: { tree: { sha: "T" } } }, behindParent: 0 };
+  assert.equal(C.lastStepSameCode(ok).ok, true);
+  assert.equal(C.lastStepSameCode({ ...ok, stepPr: { merge_commit_sha: "e".repeat(40) } }).ok, false);
+  assert.equal(C.lastStepSameCode({ ...ok, stepPr: {} }).ok, false);
+  assert.equal(C.lastStepSameCode({ ...ok, stepCommit: { commit: { tree: { sha: "U" } } } }).ok, false);
+  assert.equal(C.lastStepSameCode({ ...ok, finalCommit: null }).ok, false, "못 읽으면 아님");
+  assert.equal(C.lastStepSameCode({ ...ok, behindParent: 1 }).ok, false, "나란히 돈 스텝");
+  assert.equal(C.lastStepSameCode({ ...ok, behindParent: null }).ok, false, "모르면 아님");
+  const pass = [{ name: "test", status: "completed", conclusion: "success" }];
+  const run = [{ name: "test", status: "in_progress", conclusion: null }];
+  assert.equal(C.stepCiCovers({ stepCount: 2, covered: true, behindBy: 0, stepChecks: pass, finalChecks: run }).ok, false, "sameCode 없으면 스텝 여럿은 아님");
+  assert.equal(C.stepCiCovers({ stepCount: 2, sameCode: true, covered: true, behindBy: 0, stepChecks: pass, finalChecks: run }).ok, true);
+  assert.equal(C.stepCiCovers({ stepCount: 3, sameCode: true, covered: true, behindBy: 2, stepChecks: pass, finalChecks: run }).ok, false, "main 앞서감");
+  assert.equal(C.stepCiCovers({ stepCount: 0, sameCode: true }).ok, false);
+});
