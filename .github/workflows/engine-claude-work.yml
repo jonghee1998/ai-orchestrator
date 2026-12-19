@@ -351,6 +351,107 @@ jobs:
         env:
           BOT_PAT: ${{ secrets.BOT_PAT }}
         run: node "$RUNNER_TEMP/orch/weekly-record.mjs" "$RUNNER_TEMP/claude-execution-output.json"
+      # ---- 2.129.0 미리 검수(사람 결정 2026-12-19): 동시 실행·대기 뒤 모양을 새로 쓴 어려운 스텝만, PR을 열기 전에 다른 Claude 세션이
+      # 한 번 검수하고(코드 안 고침), 지적이 있으면 구현 대화를 이어서(--resume) 같은 작업 안에서 고친다. 정식 검수는 그대로.
+      # 재발 방지: prereview.test·cli-paths.test.
+      - name: Pre-review gate (미리 검수, 2.129.0)
+        id: prereview
+        if: steps.prep.outputs.skip != 'true' && steps.prep.outputs.impl != 'codex' && steps.prep.outputs.fake_limit != 'true'
+        continue-on-error: true
+        run: node "$RUNNER_TEMP/orch/prereview.mjs" gate
+        env:
+          MODE: ${{ inputs.mode }}
+          START_SHA: ${{ steps.prep.outputs.start_sha }}
+      - name: Claude (미리 검수, 2.129.0)
+        id: prereview_ai
+        if: steps.prereview.outputs.run == 'true'
+        continue-on-error: true
+        timeout-minutes: 12
+        uses: anthropics/claude-code-action@v1
+        with:
+          claude_code_oauth_token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
+          github_token: ${{ secrets.BOT_PAT }}
+          prompt: ${{ steps.prereview.outputs.prompt }}
+          allowed_bots: "*"
+          claude_args: >-
+            --max-turns 60
+            ${{ steps.prep.outputs.model_args }}
+            --allowedTools "Read,Write,Glob,Grep,LS,Bash(node:*),Bash(npm test:*),Bash(python3:*),Bash(ls:*),Bash(cat:*),Bash(head:*),Bash(tail:*),Bash(grep:*),Bash(wc:*),Bash(git status:*),Bash(git diff:*),Bash(git log:*),Bash(git show:*)"
+            --permission-mode acceptEdits
+            --disallowedTools "Edit,ScheduleWakeup,CronCreate,Bash(rm:*),Bash(rmdir:*),Bash(mv:*),Bash(cp:*),Bash(git add:*),Bash(git commit:*)"
+        env:
+          BASH_DEFAULT_TIMEOUT_MS: '600000'
+          BASH_MAX_TIMEOUT_MS: '900000'
+      - name: Token use (step-review, 미리 검수)
+        id: tokens_pre
+        if: always() && steps.prereview.outputs.run == 'true'
+        continue-on-error: true
+        run: node "$RUNNER_TEMP/orch/tokens.mjs" step-review "$RUNNER_TEMP/claude-execution-output.json"
+      - name: Upload token record (미리 검수)
+        if: always() && steps.tokens_pre.outputs.artifact != ''
+        continue-on-error: true
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ steps.tokens_pre.outputs.artifact }}
+          path: ${{ runner.temp }}/orch-tokens.json
+          retention-days: 30
+          if-no-files-found: ignore
+      - name: Claude weekly usage memo (미리 검수 뒤)
+        if: always() && steps.prereview.outputs.run == 'true'
+        continue-on-error: true
+        env:
+          BOT_PAT: ${{ secrets.BOT_PAT }}
+        run: node "$RUNNER_TEMP/orch/weekly-record.mjs" "$RUNNER_TEMP/claude-execution-output.json"
+      - name: Pre-review result (미리 검수 지적 → 고치기)
+        id: prereview_fix
+        if: always() && steps.prereview.outputs.run == 'true'
+        continue-on-error: true
+        run: node "$RUNNER_TEMP/orch/prereview.mjs" fix
+        env:
+          START_SHA: ${{ steps.prep.outputs.start_sha }}
+      - name: Claude (미리 검수 지적 고치기, 2.129.0)
+        if: steps.prereview_fix.outputs.retry == 'true'
+        continue-on-error: true
+        uses: anthropics/claude-code-action@v1
+        with:
+          claude_code_oauth_token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
+          github_token: ${{ secrets.BOT_PAT }}
+          prompt: ${{ steps.prereview_fix.outputs.prompt }}
+          allowed_bots: "*"
+          claude_args: >-
+            --max-turns 80
+            ${{ steps.prereview_fix.outputs.resume_args }}
+            ${{ steps.prep.outputs.model_args }}
+            --allowedTools "Edit,Write,Read,Glob,Grep,LS,Bash(npm:*),Bash(npx:*),Bash(node:*),Bash(python3:*),Bash(python:*),Bash(ls:*),Bash(cat:*),Bash(mkdir:*),Bash(echo:*),Bash(printf:*),Bash(head:*),Bash(tail:*),Bash(grep:*),Bash(wc:*),Bash(cd:*),Bash(git status:*),Bash(git diff:*),Bash(git log:*),Bash(git add:*),Bash(git rm:*),Bash(git commit:*)"
+            --permission-mode acceptEdits
+            --disallowedTools "ScheduleWakeup,CronCreate,Bash(rm:*),Bash(rmdir:*),Bash(mv:*),Bash(cp:*)"
+        env:
+          BASH_DEFAULT_TIMEOUT_MS: '600000'
+          BASH_MAX_TIMEOUT_MS: '900000'
+      - name: Token use (step-impl, 미리 검수 고치기)
+        id: tokens_pre_fix
+        if: always() && steps.prereview_fix.outputs.retry == 'true'
+        continue-on-error: true
+        run: node "$RUNNER_TEMP/orch/tokens.mjs" step-impl "$RUNNER_TEMP/claude-execution-output.json"
+      - name: Upload token record (미리 검수 고치기)
+        if: always() && steps.tokens_pre_fix.outputs.artifact != ''
+        continue-on-error: true
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ steps.tokens_pre_fix.outputs.artifact }}
+          path: ${{ runner.temp }}/orch-tokens.json
+          retention-days: 30
+          if-no-files-found: ignore
+      - name: Join transcripts (미리 검수 고치기 포함)
+        if: always() && steps.prereview_fix.outputs.retry == 'true'
+        continue-on-error: true
+        run: node "$RUNNER_TEMP/orch/prereview.mjs" join
+      - name: Claude weekly usage memo (미리 검수 고치기 뒤)
+        if: always() && steps.prereview_fix.outputs.retry == 'true'
+        continue-on-error: true
+        env:
+          BOT_PAT: ${{ secrets.BOT_PAT }}
+        run: node "$RUNNER_TEMP/orch/weekly-record.mjs" "$RUNNER_TEMP/claude-execution-output.json"
       - name: codex CLI 0.177.1 (cache)
         if: steps.prep.outputs.skip != 'true' && steps.prep.outputs.impl == 'codex'
         uses: actions/cache@v4

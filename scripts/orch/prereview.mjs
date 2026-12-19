@@ -1,0 +1,159 @@
+#!/usr/bin/env node
+// 2.129.0 미리 검수(사람 결정 2026-12-19 결정 5): 동시 실행 상태(줄 세우기·진행 중 표시)나 '다 끝나기를 기다린 뒤 이어서 하는 일'
+// 코드를 새로 쓴 어려운 스텝만, 스텝 PR을 열기 전에 다른 Claude 세션이 한 번 검수하고, 지적이 있으면 같은 작업 안에서 구현 대화를
+// 이어서 고친다. 정식 검수(Codex·Claude 대체)는 그대로 있다.
+// 왜: 1차 검수 FAIL이 남는 곳은 거의 이 모양이었다(허브 #668·#670 재현 1~6차: 경우 표 규칙을 계속 늘려도 '세 호출 조합'·'한 박자'
+// 같은 새 구멍이 나옴). 정식 검수 FAIL 한 번 = 검수 1~2분 + 고치기 2~3분 + CI 1~4분 + 재검수 1~2분. 미리 검수는 2~4분.
+// 재발 방지: prereview.test.mjs, cli-paths.test(워크플로가 부르는 명령), flow.test(SUMMARY에 미리 검수 결과가 붙음).
+//
+//   node prereview.mjs gate  (env START_SHA, MODE, RUNNER_TEMP) → GITHUB_OUTPUT run=true|false, prompt=…, why=…
+//   node prereview.mjs fix   → GITHUB_OUTPUT retry=true|false, prompt=…, resume_args=…  (구현 실행 기록을 되돌려 놓음)
+//   node prereview.mjs join  → 구현 실행 기록 + 고치기 실행 기록을 이어 붙임
+import fs from "node:fs";
+import path from "node:path";
+import { pathToFileURL } from "node:url";
+import { execFileSync } from "node:child_process";
+import { collect, shapeSites, resumeArgs, joinTranscripts } from "./case-check.mjs";
+
+export const PREREVIEW_FILE = ".orch/PREREVIEW.json";
+export const NOTE_FILE = "prereview-note.md";   // RUNNER_TEMP 안. commitAndPush가 SUMMARY 끝에 붙인다.
+
+/** 미리 검수를 할 스텝인지: 처음 구현(고치기 회차 아님)이고 새로 쓴 줄에 동시 실행·대기 뒤 모양이 있을 때만. */
+export function prereviewNeeded({ mode, shapes, blocked = false, merging = false } = {}) {
+  if (mode !== "implement" || blocked || merging) return { run: false, why: "처음 구현이 아님" };
+  const a = shapes?.async?.length ?? 0, g = shapes?.gap?.length ?? 0;
+  if (!a && !g) return { run: false, why: "동시 실행·대기 뒤 모양 없음 — 미리 검수 안 함" };
+  const where = [...(shapes.async ?? []), ...(shapes.gap ?? [])].slice(0, 2).map((s) => `${s.file}:${s.line}`).join(", ");
+  return { run: true, why: `어려운 스텝(동시 실행 ${a}곳·대기 뒤 ${g}곳: ${where}) — PR 열기 전에 미리 검수` };
+}
+
+/**
+ * 정식 검수 지시(core.reviewPrompt)를 미리 검수용으로 바꾼다: 아직 커밋 전이라 변경 범위가 작업 폴더이고,
+ * 커밋 메시지·SUMMARY·엔진 자동 절이 없으며, 결과 파일이 다르다.
+ */
+export function prereviewPrompt(reviewText, startSha) {
+  const body = String(reviewText ?? "")
+    .replace(/`git diff [^`]*\.\.\.HEAD`/g, `\`git diff ${startSha}\`(커밋 안 한 변경 포함)와 \`git status --short\`(새 파일)`)
+    .replaceAll(".orch/REVIEW.json", PREREVIEW_FILE);
+  return [
+    "## 미리 검수 (엔진 2.129.0)",
+    "구현 AI가 막 끝낸 작업을, 스텝 PR을 열기 전에 미리 검수한다. 정식 검수는 PR을 연 뒤 따로 한다. 지적은 같은 작업 안에서 구현 AI가 바로 고친다.",
+    "- 아직 커밋 전이다. 커밋 메시지·`.orch/SUMMARY.md`·'경우 표 검사 (엔진 자동)'·'도구 규칙 위반' 절이 없거나 덜 써졌어도 FAIL 사유가 아니다. 보고 형식·도구 사용은 보지 않는다.",
+    "- 경우 표는 `.orch/CASES.md`에 있다. 코드의 버그와 빠진 경우(특히 같은 일을 동시에 여러 번, 앞 일이 시작 전·진행 중·성공·실패인 때 들어오는 호출, 기다림이 끝난 뒤 다음 일 전 틈, 취소 뒤 정리 전 한 박자)만 찾는다.",
+    "- 찾은 반례는 실제로 돌려 확인하고(node -e·작은 테스트), 확인한 것만 findings에 적는다. 확인 못 한 의심은 summary 끝 '참고:'로.",
+    "- 코드는 고치지 않는다. 실험용 파일은 `.orch/` 아래에만 만든다 — 그 밖에서 바뀐 파일은 검수가 끝나면 엔진이 되돌린다.",
+    body,
+  ].join("\n\n");
+}
+
+/** 미리 검수 결과 → 고치기 지시. FAIL이고 지적이 있을 때만. */
+export function prereviewFix(parsed) {
+  const f = parsed?.verdict === "FAIL" ? (parsed.findings ?? []).filter((x) => x && String(x.body ?? "").trim()) : [];
+  if (!f.length) return null;
+  const list = f.slice(0, 10).map((x, i) => `${i + 1}. \`${x.path ?? "."}${x.line ? `:${x.line}` : ""}\` — ${String(x.body).trim().slice(0, 1200)}`);
+  return [
+    "## 미리 검수 지적 (엔진 2.129.0)",
+    "PR을 열기 전에 다른 AI가 방금 작업을 미리 검수했고 아래 지적을 냈다. 같은 작업 안에서 이어서 고친다.",
+    ...list,
+    "- 지적마다 먼저 반례를 테스트로 만들어 실패를 확인한 뒤 고친다. 그 경우를 `.orch/CASES.md`의 알맞은 묶음에 한 줄로 더하고, 지키는 테스트 이름을 적는다.",
+    "- 지적이 틀렸다고 판단하면 코드를 바꾸지 말고 `.orch/SUMMARY.md` 끝에 '미리 검수 지적 N: 안 고침 — 이유'로 적는다.",
+    "- 고친 뒤 관련 테스트를 다시 돌려 통과를 확인하고, `.orch/SUMMARY.md`의 '완료 기준 확인'을 맞게 고친다.",
+  ].join("\n\n");
+}
+
+/** SUMMARY 끝에 붙일 엔진 글(정식 검수자가 본다). */
+export function prereviewNote(parsed, { ran = true } = {}) {
+  if (!ran) return "";
+  if (!parsed) return "### 미리 검수 (엔진 자동, 2.129.0)\n- 결과 없음(검수가 끝나지 않음) — 정식 검수가 처음부터 본다.";
+  const f = parsed.verdict === "FAIL" ? (parsed.findings ?? []) : [];
+  if (!f.length) return `### 미리 검수 (엔진 자동, 2.129.0)\n- 통과: ${String(parsed.summary ?? "").replace(/\s+/g, " ").slice(0, 300)}`;
+  return ["### 미리 검수 (엔진 자동, 2.129.0)", `- 지적 ${f.length}개 → 같은 작업 안에서 고침. 정식 검수는 아래 지적이 실제로 고쳐졌는지 먼저 확인한다.`,
+    ...f.slice(0, 10).map((x, i) => `  ${i + 1}. \`${x.path ?? "."}${x.line ? `:${x.line}` : ""}\` — ${String(x.body ?? "").replace(/\s+/g, " ").slice(0, 300)}`)].join("\n");
+}
+
+
+/**
+ * 검수자가 작업 폴더를 건드려도 커밋에 섞이지 않게: 검수 전 바뀐 파일 내용을 찍어 두고(snapshot), 검수 뒤 되돌린다(restore).
+ * .orch/ 아래는 커밋 전에 지워지니 보지 않는다.
+ */
+export function snapshot(changed, readFile) {
+  const files = {};
+  for (const f of changed) { try { files[f] = readFile(f).toString("base64"); } catch { files[f] = null; } }
+  return files;
+}
+/** @returns {{restore:string[], remove:string[], checkout:string[]}} 되돌릴 일 */
+export function restorePlan(snap, changedNow, readFile, trackedAtStart) {
+  const out = { restore: [], remove: [], checkout: [] };
+  for (const [f, b64] of Object.entries(snap ?? {})) {
+    let now = null;
+    try { now = readFile(f).toString("base64"); } catch { now = null; }
+    if (now !== b64) out.restore.push(f);
+  }
+  for (const f of changedNow) {
+    if (f.startsWith(".orch/") || Object.hasOwn(snap ?? {}, f)) continue;
+    (trackedAtStart.has(f) ? out.checkout : out.remove).push(f);
+  }
+  return out;
+}
+
+function gitOut(...args) {
+  try { return execFileSync("git", args, { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"], maxBuffer: 1 << 28 }).trim(); } catch { return ""; }
+}
+function readJson(f) { try { return JSON.parse(fs.readFileSync(f, "utf8")); } catch { return null; } }
+const readArr = (f) => { const a = readJson(f); return Array.isArray(a) ? a : []; };
+function setOutput(k, v) {
+  const s = String(v ?? "");
+  if (!process.env.GITHUB_OUTPUT) { console.log(`${k}=${s.slice(0, 200)}`); return; }
+  const d = `ORCH_${Math.random().toString(36).slice(2)}`;
+  fs.appendFileSync(process.env.GITHUB_OUTPUT, s.includes("\n") ? `${k}<<${d}\n${s}\n${d}\n` : `${k}=${s}\n`);
+}
+
+if (import.meta.url === pathToFileURL(process.argv[1] ?? "").href) {
+  const cmd = process.argv[2];
+  const dir = process.env.RUNNER_TEMP ?? ".";
+  const main = path.join(dir, "claude-execution-output.json"), impl = path.join(dir, "claude-execution-output-impl.json");
+  if (cmd === "gate") {
+    const startSha = process.env.START_SHA;
+    const merging = fs.existsSync(path.join(dir, "merge-main"));
+    const shapes = startSha ? shapeSites(collect(startSha).codeLines) : null;
+    const r = startSha ? prereviewNeeded({ mode: process.env.MODE, shapes, blocked: fs.existsSync(".orch/BLOCKED.md"), merging }) : { run: false, why: "시작 커밋 모름" };
+    console.log(r.why);
+    let base = "";
+    try { base = fs.readFileSync(path.join(dir, "review-base.md"), "utf8"); } catch { /* prepare가 못 씀 */ }
+    if (r.run && !base) { console.log("검수 지시 없음 — 미리 검수 건너뜀"); r.run = false; }
+    setOutput("run", r.run ? "true" : "false");
+    if (r.run) {
+      if (fs.existsSync(main)) fs.copyFileSync(main, impl);   // 검수 실행이 실행 기록 파일을 덮어쓴다
+      fs.rmSync(PREREVIEW_FILE, { force: true });
+      fs.writeFileSync(path.join(dir, "prereview-snap.json"), JSON.stringify({ head: gitOut("rev-parse", "HEAD"), files: snapshot(collect(startSha).changed, fs.readFileSync) }));
+      setOutput("prompt", prereviewPrompt(base, startSha));
+    }
+  } else if (cmd === "fix") {
+    const parsed = readJson(PREREVIEW_FILE);
+    const snap = readJson(path.join(dir, "prereview-snap.json"));
+    if (snap?.head && process.env.START_SHA) {
+      const tracked = new Set(gitOut("ls-tree", "-r", "--name-only", snap.head).split("\n").filter(Boolean));
+      const plan = restorePlan(snap.files, collect(process.env.START_SHA).changed, fs.readFileSync, tracked);
+      for (const f of plan.restore) { const b = snap.files[f]; if (b === null) fs.rmSync(f, { force: true }); else fs.writeFileSync(f, Buffer.from(b, "base64")); }
+      for (const f of plan.remove) fs.rmSync(f, { force: true });
+      if (plan.checkout.length) gitOut("checkout", snap.head, "--", ...plan.checkout);
+      const n = plan.restore.length + plan.remove.length + plan.checkout.length;
+      if (n) console.log(`검수자가 바꾼 파일 ${n}개를 되돌림: ${[...plan.restore, ...plan.remove, ...plan.checkout].slice(0, 5).join(", ")}`);
+    }
+    const done = parsed && parsed.summary !== "검수 진행 중 중단됨" ? parsed : null;
+    fs.writeFileSync(path.join(dir, NOTE_FILE), prereviewNote(done));
+    fs.rmSync(PREREVIEW_FILE, { force: true });
+    // 구현 실행 기록을 되돌린다(한도 감지·도구 규칙·SUMMARY 확인이 구현 기록을 본다). 검수 기록은 따로 남긴다.
+    if (fs.existsSync(main)) fs.copyFileSync(main, path.join(dir, "claude-execution-output-prereview.json"));
+    if (fs.existsSync(impl)) fs.copyFileSync(impl, main);
+    const prompt = prereviewFix(done);
+    console.log(done ? `미리 검수 ${done.verdict}${prompt ? " — 같은 작업 안에서 고침" : ""}` : "미리 검수 결과 없음 — 그대로 PR");
+    setOutput("retry", prompt ? "true" : "false");
+    if (prompt) { setOutput("prompt", prompt); setOutput("resume_args", resumeArgs(readArr(main))); }
+  } else if (cmd === "join") {
+    if (fs.existsSync(impl)) { fs.writeFileSync(main, JSON.stringify(joinTranscripts(readArr(impl), readArr(main)))); console.log("구현·미리 검수 고치기 실행 기록을 이어 붙임"); }
+  } else {
+    console.error("usage: prereview.mjs gate|fix|join");
+    process.exit(2);
+  }
+}
