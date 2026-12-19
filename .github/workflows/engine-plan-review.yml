@@ -214,7 +214,7 @@ jobs:
       # ---- Claude (models.mjs plan-audit; fallback, or primary when Codex is OFF / not logged in)
       - name: Decide Claude fallback
         id: fb
-        if: steps.prep.outputs.skip == 'false'
+        if: steps.prep.outputs.skip == 'false' && steps.prep.outputs.reviewer != 'mechanical'
         env:
           REVIEWER: ${{ steps.prep.outputs.reviewer }}
           CODEX_OK: ${{ steps.codex.outputs.ok }}
@@ -279,6 +279,7 @@ jobs:
           ROUND: ${{ steps.prep.outputs.round }}
           HASH: ${{ steps.prep.outputs.hash }}
           CLAUDE_RAN: ${{ steps.fb.outputs.run == 'true' }}
+          REVIEWER: ${{ steps.prep.outputs.reviewer }}
           NOTE: ${{ steps.codex.outputs.note }}
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
 

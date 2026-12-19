@@ -70,6 +70,8 @@ export function decide({ issue, comments, env, hasCodexKey, codexLimitedUntil = 
   const sw = C.readSwitches(env);
   if (sw.paused) return { skip: true, reason: "전체 일시정지 중" };
   if (sw.lock) return { skip: true, reason: sw.lock };   // 2.103.0 주간 사용량 잠금
+  // 2.143.0 화면 시안: AI 감사 없이 자동 검사(lintPlan: 한 단계·화면 파일만)로만 판정한다 — 사진까지 빨리 가게.
+  if (parsed.plan.kind === "mockup") return { skip: false, round: prev.length + 1, reviewer: "mechanical", hash, plan: parsed.plan, previous: prev.at(-1) ?? null };
   // 2.36.0: 저장소 Codex 한도 메모가 아직 유효하면 Codex를 시도하지 않고 바로 Claude가 감사한다.
   const codexOk = sw.codex && hasCodexKey && !C.codexLimited({ codexLimitedUntil }, nowMs);
   const reviewer = codexOk ? "codex" : sw.opus ? "claude" : null;
@@ -129,8 +131,15 @@ export function parseReview(text) {
   return { verdict: j.verdict, summary: String(j.summary ?? "").slice(0, 2000), findings };
 }
 
+/** 2.143.0: 시안 계획은 AI 감사 없이 자동 검사만. */
+export const MECHANICAL_SUMMARY = "화면 시안 계획이라 AI 감사 없이 자동 검사(한 단계·화면 파일만·실행 가능한 명령)만 했습니다.";
+/** 감사하는 저장소의 docs/impact-map.json(작업 폴더 = main 체크아웃). 없거나 못 읽으면 {}. */
+export function readImpactMap(dir = ".") {
+  try { return JSON.parse(fs.readFileSync(path.join(dir, "docs/impact-map.json"), "utf8")) ?? {}; } catch { return {}; }
+}
+
 export function reviewComment({ round, hash, reviewer, review, runUrl, note = "", auto = false, cap = MAX_ROUNDS }) {
-  const who = reviewer === "codex" ? "Codex" : "Claude Opus (Codex 대신)";
+  const who = reviewer === "codex" ? "Codex" : reviewer === "mechanical" ? "자동 검사 (화면 시안)" : "Claude Opus (Codex 대신)";
   const v = review?.verdict;
   const head = v === "OK" ? "✅ OK — 승인(`orch:go`) 가능" : v === "REVISE" ? "✏️ 수정 필요" : "⚠️ 감사 실패";
   const marker = `<!-- orch-plan-review:v1 ${JSON.stringify({ round, hash, verdict: v ?? "ERROR", reviewer, findings: review?.findings ?? [] }).replace(/-->/g, "--\\u003e")} -->`;
@@ -180,6 +189,10 @@ async function prepare() {
   const memo = C.codexLimitMemo(await gh.get(`/labels/${encodeURIComponent(C.CODEX_LIMIT_LABEL)}`, { allow404: true }).catch(() => null));
   const d = decide({ issue, comments, env, hasCodexKey: C.hasCodexKey(env), codexLimitedUntil: memo });
   if (d.skip) { console.log(`[plan-review] skip #${n}: ${d.reason}`); setOutput("skip", "true"); setOutput("reason", d.reason); return; }
+  if (d.reviewer === "mechanical") {
+    for (const [k, v] of Object.entries({ skip: "false", round: d.round, reviewer: d.reviewer, hash: d.hash, prompt: "" })) setOutput(k, v);
+    return;
+  }
   const prompt = reviewPrompt({ plan: d.plan, round: d.round, previous: d.previous, reviewer: d.reviewer });
   const claudePrompt = reviewPrompt({ plan: d.plan, round: d.round, previous: d.previous, reviewer: "claude" });
   fs.writeFileSync(path.join(env.RUNNER_TEMP ?? ".", "plan-review-prompt.md"), prompt);
@@ -204,8 +217,9 @@ async function publish() {
   const claude = parseReview(read(".orch/PLAN_REVIEW.json"));
   const codex = parseReview(read(path.join(env.RUNNER_TEMP ?? ".", "codex-plan-review.json")));
   const usedClaude = env.CLAUDE_RAN === "true";
-  const review = usedClaude ? claude : codex;
-  const reviewer = usedClaude ? "claude" : "codex";
+  const mechanical = env.REVIEWER === "mechanical";   // 2.143.0 화면 시안
+  const review = mechanical ? { verdict: "OK", summary: MECHANICAL_SUMMARY, findings: [] } : usedClaude ? claude : codex;
+  const reviewer = mechanical ? "mechanical" : usedClaude ? "claude" : "codex";
   const auto = C.readSwitches(env).auto;
   // 결정적 검사(실행 불가 명령)는 감사자 판단과 상관없이 지적으로 붙이고 REVISE로 만든다.
   let plan = null;
@@ -213,7 +227,7 @@ async function publish() {
     const issue = await gh.get(`/issues/${env.ISSUE}`);
     const parsed = C.parsePlan(issue.body);
     plan = parsed.ok ? parsed.plan : null;
-    const lint = plan ? C.lintPlan(plan) : [];
+    const lint = plan ? C.lintPlan(plan, readImpactMap()) : [];
     if (lint.length) { review.findings = [...review.findings, ...lint]; review.verdict = "REVISE"; }
   }
   const cap = review && plan ? roundCap(plan, review.findings, review.verdict) : MAX_ROUNDS;

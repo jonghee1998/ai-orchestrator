@@ -51,6 +51,7 @@ test("toolRulesReport: 실행 기록 파일 + 시작 커밋 impact-map 의 uiPat
     calls.push(a.join(" "));
     if (a[0] === "diff") return "src/components/x.tsx\nREADME.md";
     if (a[0] === "show") return JSON.stringify({ uiPaths: UI });
+    if (a[0] === "ls-tree") return "impeccable\nverification-loop";   // 2.143.0: impeccable 규칙은 설치돼 있을 때만
     return "";
   };
   const r = toolRulesReport("abc123", { execFile: exec, git });
@@ -59,6 +60,9 @@ test("toolRulesReport: 실행 기록 파일 + 시작 커밋 impact-map 의 uiPat
   assert.match(r, /impeccable/);
   assert.ok(calls.includes("show abc123:docs/impact-map.json"), "화면 경로는 시작 커밋에서 읽음(구현자가 못 바꿈)");
   assert.ok(calls.includes("diff --cached --name-only abc123"));
+  const noImpeccable = toolRulesReport("abc123", { execFile: exec, git: (...a) => (a[0] === "ls-tree" ? "verification-loop" : git(...a)) });
+  assert.doesNotMatch(noImpeccable, /impeccable/, "2.143.0: 설치 안 된 impeccable은 위반 아님(시험장 #871)");
+  assert.match(noImpeccable, /검증 명령/);
   assert.equal(toolRulesReport("abc", { execFile: path.join(dir, "none.json"), git }), "", "기록 파일 없음(Codex 구현) → 판단 안 함");
   fs.writeFileSync(exec, "{not json");
   assert.equal(toolRulesReport("abc", { execFile: exec, git }), "", "깨진 기록 → 판단 안 함");
