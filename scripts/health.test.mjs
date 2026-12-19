@@ -1,0 +1,946 @@
+// 매일 건강검진(2.47.0). 2026-12 퀀트: 순찰 1~3번/일·같은 이유로 계획 10개 멈춤을 주 1회 회고 말고는 아무도 몰랐던 일의 재발 방지.
+import assert from "node:assert/strict";
+import test from "node:test";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { judgeRepo, overall, countRuns, failGroups, fixedFailIds, decideNotify, reportBody, notifyBody, checkRepo, publish, readState, nextState, isQuiet, kstDay, callerDrift, unusedEnvAt, parseClones, HEALTH_LABEL } from "./health.mjs";
+
+const NOW = Date.parse("2026-12-12T00:30:00Z");   // 09:30 KST
+
+test("judgeRepo: open alerts, low patrol (not paused, not recovering), keeper off and plans waiting on a person are red; 3+ failures are yellow; quiet repo is green", () => {
+  assert.equal(judgeRepo({ repo: "o/a", alerts: [], patrol: 70, blocked: [], fails: [] }).level, "green");
+  const q = judgeRepo({ repo: "o/q", alerts: [{ title: "[알림] 같은 이유로 또 멈춤", url: "u" }], patrol: 2, blocked: [{ number: 361, url: "b", title: "t" }], fails: [{ name: "claude-review", count: 4 }] });
+  assert.equal(q.level, "red");
+  assert.deepEqual(q.items.map((i) => i.level), ["red", "red", "red", "yellow"], "2.96.0: 사람 판단 대기 계획은 🔴");
+  assert.match(q.items[1].text, /순찰 2\/72회/);
+  assert.equal(judgeRepo({ repo: "o/a", patrol: 36 }).level, "green", "half is enough");
+  assert.equal(judgeRepo({ repo: "o/a", patrol: 35 }).level, "red");
+  assert.equal(judgeRepo({ repo: "o/a", fails: [{ name: "ci", count: 2 }] }).level, "green");
+  assert.equal(judgeRepo({ repo: "o/a", fails: [{ name: "ci", count: 2 }, { name: "x", count: 1 }] }).level, "yellow");
+  assert.equal(judgeRepo({ repo: "o/h", patrol: 72, keeper: "off" }).level, "red");
+  assert.equal(judgeRepo({ repo: "o/h", patrol: 72, keeper: "paused" }).level, "yellow");
+  assert.equal(judgeRepo({ repo: "o/a", error: "403" }).level, "yellow", "a read error is shown, not hidden as green");
+  // #510 검수: 일시정지 중 순찰 부족은 🟡(멘션 없음), 최근 6시간이 절반 이상이면 회복 중 🟡, 최근도 적으면 🔴
+  const pz = judgeRepo({ repo: "o/a", patrol: 2, patrolRecent: 0, paused: true });
+  assert.equal(pz.level, "yellow"); assert.match(pz.items[0].text, /일시정지 중이라 순찰이 적음/);
+  assert.equal(decideNotify(null, overall([pz]), NOW), null, "paused never pings the owner");
+  const rec = judgeRepo({ repo: "o/a", patrol: 20, patrolRecent: 9 });
+  assert.equal(rec.level, "yellow"); assert.match(rec.items[0].text, /최근 6시간은 9\/18회 — 회복 중/);
+  assert.equal(judgeRepo({ repo: "o/a", patrol: 20, patrolRecent: 8 }).level, "red");
+  assert.equal(overall([{ level: "green" }, { level: "yellow" }]), "yellow");
+  assert.equal(overall([{ level: "yellow" }, { level: "red" }, { level: "green" }]), "red");
+});
+
+test("countRuns: patrol = orchestrator schedule + repository_dispatch in 24h; failures by workflow; duplicates and old runs dropped", () => {
+  const t = new Date(NOW - 3600_000).toISOString();
+  const runs = [
+    { id: 1, name: "orchestrator", path: ".github/workflows/orchestrator.yml", event: "schedule", conclusion: "success", created_at: t },
+    { id: 2, name: "orchestrator", path: ".github/workflows/orchestrator.yml", event: "repository_dispatch", conclusion: "success", created_at: t },
+    { id: 2, name: "orchestrator", path: ".github/workflows/orchestrator.yml", event: "repository_dispatch", conclusion: "success", created_at: t },
+    { id: 3, name: "orchestrator", path: ".github/workflows/orchestrator.yml", event: "issues", conclusion: "failure", created_at: t },
+    { id: 4, name: "ci", path: ".github/workflows/ci.yml", event: "push", conclusion: "startup_failure", created_at: t },
+    { id: 5, name: "ci", path: ".github/workflows/ci.yml", event: "push", conclusion: "timed_out", created_at: t },
+    { id: 6, name: "ci", path: ".github/workflows/ci.yml", event: "push", conclusion: "failure", created_at: new Date(NOW - 2 * 86400_000).toISOString() },
+  ];
+  assert.deepEqual(countRuns(runs, NOW - 86400_000), { patrol: 2, fixed: 0, fails: [{ name: "ci", count: 2 }, { name: "orchestrator", count: 1 }] });
+  assert.deepEqual(countRuns(runs, NOW - 86400_000, new Set([4, 5])), { patrol: 2, fixed: 2, fails: [{ name: "orchestrator", count: 1 }] }, "already-fixed failures are counted apart");
+});
+
+test("decideNotify: new red → tell; still red → once per KST day after 08:00; back to green → recovered once; yellow never pings", () => {
+  assert.equal(decideNotify(null, "red", NOW), "red");
+  assert.equal(decideNotify({ level: "green" }, "red", NOW), "red");
+  assert.equal(decideNotify({ level: "green", notifiedDay: "2026-12-10" }, "red", Date.parse("2026-12-11T20:00:00Z")), null, "2.71.0: a new red at 05:00 KST waits for the morning (quiet hours 23–08)");
+  assert.equal(decideNotify({ level: "red", notifiedDay: kstDay(NOW) }, "red", NOW), null);
+  assert.equal(decideNotify({ level: "red", notifiedDay: "2026-12-11" }, "red", NOW), "red", "next day, after 08:00 KST");
+  assert.equal(decideNotify({ level: "red", notifiedDay: "2026-12-11" }, "red", Date.parse("2026-12-11T20:00:00Z")), null, "05:00 KST: wait until morning");
+  assert.equal(decideNotify({ level: "red" }, "green", NOW), "recovered");
+  assert.equal(decideNotify({ level: "yellow" }, "green", NOW), null);
+  assert.equal(decideNotify({ level: "green" }, "yellow", NOW), null);
+});
+
+test("report and notice: per-project rows, owner mention lists only red items, state round-trips", () => {
+  const res = [judgeRepo({ repo: "o/quant", alerts: [{ title: "a|b", url: "u" }], patrol: 2, blocked: [{ number: 1, url: "b", title: "t" }] }), judgeRepo({ repo: "o/pd", patrol: 72 })];
+  const body = reportBody(res, NOW, { level: "red", notifiedDay: "2026-12-12" });
+  assert.match(body, /\*\*전체: 🔴 고칠 것 있음\*\*/);
+  assert.match(body, /\| quant \| 🔴 \| 🔴 열린 알림: \[a／b\]\(u\)<br>🔴 지난 24시간 순찰 2\/72회/);
+  assert.match(body, /\| pd \| 🟢 \| 이상 없음 \|/);
+  assert.deepEqual(readState(body), { level: "red", notifiedDay: "2026-12-12" });
+  const n = notifyBody("jh", "red", res);
+  assert.match(n, /^@jh 건강검진에서 고칠 것이 3개/);
+  assert.match(n, /사람 판단을 기다리는 계획.*\[#1\]\(b\)/, "2.96.0: 사람 판단 대기 계획은 멘션에 들어감");
+  const y = judgeRepo({ repo: "o/y", patrol: 72, fails: [{ name: "ci", count: 3 }] });
+  assert.doesNotMatch(notifyBody("jh", "red", [...res, y]), /실행 실패/, "yellow items are not in the ping");
+  assert.match(notifyBody("jh", "recovered", res), /^@jh .*🟢/);
+});
+
+function fakeGh(db) {
+  const calls = [];
+  const gh = {
+    calls,
+    all: async (p) => { calls.push(["GET", p]); const h = Object.entries(db).find(([k]) => p.startsWith(k)); if (!h) return []; if (h[1] instanceof Error) throw h[1]; return h[1]; },
+    post: async (p, b) => { calls.push(["POST", p, b]); return { number: 77 }; },
+    patch: async (p, b) => { calls.push(["PATCH", p, b]); return {}; },
+    get: async (p) => { calls.push(["GET1", p]); const v = db[p]; if (v instanceof Error) throw v; return v ?? null; },
+  };
+  return gh;
+}
+
+test("checkRepo reads alerts, old blocked plans, patrol and failures (24h), and the keeper only on the hub", async () => {
+  const old = new Date(NOW - 2 * 86400_000).toISOString(), fresh = new Date(NOW - 3600_000).toISOString();
+  const gh = fakeGh({
+    "/repos/o/q/issues": [
+      { number: 5, title: "[알림] x", html_url: "a", labels: [{ name: "orch:alert" }], updated_at: fresh },
+      { number: 361, title: "[plan] y", html_url: "p", labels: [{ name: "orch:blocked" }], updated_at: old },
+      { number: 362, title: "[plan] z", html_url: "p2", labels: [{ name: "orch:blocked" }], updated_at: fresh },
+      { number: 9, pull_request: {}, labels: [{ name: "orch:alert" }] },
+    ],
+    "/repos/o/q/actions/workflows/orchestrator.yml/runs?event=schedule": [{ id: 1, path: ".github/workflows/orchestrator.yml", event: "schedule", created_at: fresh }],
+    "/repos/o/q/actions/workflows/orchestrator.yml/runs?event=repository_dispatch": Object.assign(new Error("nf"), { status: 404 }),
+  });
+  const r = await checkRepo(gh, "o/q", NOW);
+  assert.equal(r.level, "red");
+  assert.deepEqual(r.items.map((i) => i.text.slice(0, 12)), ["열린 알림: [[알림]", "지난 24시간 순찰 1", "사람 판단을 기다리는 "]);
+  assert.match(r.items[2].text, /#361/); assert.doesNotMatch(r.items.map((i) => i.text).join(" "), /#362/, "1시간 전 멈춤은 아직 PM 몫");
+  assert.ok(!gh.calls.some(([, p]) => p.includes("keeper.yml")), "projects don't check the keeper");
+  assert.ok(gh.calls.filter(([, p]) => p.includes("/actions/runs?status=")).length === 3);
+  assert.equal(r.items[1].level, "red", "1 patrol in 24h, 1 in 6h");
+  // 일시정지는 프로젝트 저장소의 순찰 판정에도 닿음
+  const rp = await checkRepo(gh, "o/q", NOW, { paused: true });
+  assert.ok(rp.items.some((i) => i.level === "yellow" && /일시정지 중이라 순찰이 적음/.test(i.text)), JSON.stringify(rp.items));
+  // 최근 6시간 수는 24시간 목록에서 다시 셈(오래된 순찰은 빠짐)
+  const mid = new Date(NOW - 10 * 3600_000).toISOString();
+  const recov = fakeGh({ "/repos/o/r/actions/workflows/orchestrator.yml/runs?event=schedule": [
+    ...Array.from({ length: 10 }, (_, i) => ({ id: i, path: "orchestrator.yml", event: "schedule", created_at: fresh })),
+    ...Array.from({ length: 5 }, (_, i) => ({ id: 100 + i, path: "orchestrator.yml", event: "schedule", created_at: mid })) ] });
+  const rr = await checkRepo(recov, "o/r", NOW);
+  assert.equal(rr.level, "yellow"); assert.match(rr.items[0].text, /15\/72회.*최근 6시간은 10\/18회/);
+  const hub = fakeGh({ "/repos/o/h/actions/workflows/orchestrator.yml/runs?event=schedule": Array.from({ length: 72 }, (_, i) => ({ id: i, path: "orchestrator.yml", event: "schedule", created_at: fresh })) });
+  assert.equal((await checkRepo(hub, "o/h", NOW, { hub: true })).items[0].text.startsWith("순찰 지킴이"), true);
+  // 2.95.1: 열린 Issue 조회가 실패해도 순찰은 따로 센다(여기선 순찰 기록이 없어 🔴, 읽기 실패 줄도 함께)
+  const err = await checkRepo(fakeGh({ "/repos/o/x/issues": Object.assign(new Error("x"), { status: 500 }) }), "o/x", NOW);
+  assert.equal(err.level, "red");
+  assert.match(err.items[0].text, /^읽기 실패\(500\)/);
+  assert.ok(err.items.some((i) => /순찰 0\/72회/.test(i.text)));
+});
+
+test("publish: opens one [health] issue when not green, comments to the owner on new red, closes on recovery and whenever all green (also after yellow), no issue while green", async () => {
+  const red = [judgeRepo({ repo: "o/q", patrol: 1 })];
+  const g1 = fakeGh({});
+  assert.deepEqual(await publish(g1, "o/h", red, NOW, () => {}), { level: "red", kind: "red", number: 77 });
+  assert.ok(g1.calls.some(([m, p, b]) => m === "POST" && p === "/repos/o/h/issues" && b.labels[0] === HEALTH_LABEL));
+  assert.ok(g1.calls.some(([m, p, b]) => m === "POST" && p === "/repos/o/h/issues/77/comments" && b.body.startsWith("@o ")));
+  // 2.89.1: POST 본문은 '아직 못 알림' 상태라, 알림 완료 상태는 댓글 뒤 마지막 PATCH 본문에서 읽는다.
+  const body = g1.calls.filter(([m, p]) => m === "PATCH" && p === "/repos/o/h/issues/77").at(-1)[2].body;
+  // 같은 날 다시: 본문만 고치고 알림 없음
+  const g2 = fakeGh({ "/repos/o/h/issues": [{ number: 77, state: "open", body }] });
+  assert.equal((await publish(g2, "o/h", red, NOW + 3 * 3600_000, () => {})).kind, null);
+  assert.ok(!g2.calls.some(([, p]) => p.endsWith("/comments")));
+  // 나아짐: 한 번 알리고 닫음
+  const g3 = fakeGh({ "/repos/o/h/issues": [{ number: 77, state: "open", body }] });
+  assert.equal((await publish(g3, "o/h", [judgeRepo({ repo: "o/q", patrol: 72 })], NOW, () => {})).kind, "recovered");
+  assert.ok(g3.calls.some(([m, p, b]) => m === "PATCH" && p === "/repos/o/h/issues/77" && b.state === "closed"));
+  // 🟡로 열렸던 Issue가 🟢: 알림 없이 닫음 (#510 검수)
+  const yBody = reportBody([judgeRepo({ repo: "o/q", patrol: 72, blocked: [{ number: 5, url: "u", title: "t" }] })], NOW, { level: "yellow", notifiedDay: null });
+  assert.equal(readState(yBody).level, "yellow");
+  const g5 = fakeGh({ "/repos/o/h/issues": [{ number: 78, state: "open", body: yBody }] });
+  assert.equal((await publish(g5, "o/h", [judgeRepo({ repo: "o/q", patrol: 72 })], NOW, () => {})).kind, null);
+  assert.ok(g5.calls.some(([m, p, b]) => m === "PATCH" && p === "/repos/o/h/issues/78" && b.state === "closed"), "🟡→🟢 닫힘");
+  assert.ok(!g5.calls.some(([, p]) => p.endsWith("/comments")), "🟡→🟢 멘션 없음");
+  // 아직 🟡면 열어 둠
+  const g6 = fakeGh({ "/repos/o/h/issues": [{ number: 78, state: "open", body: yBody }] });
+  await publish(g6, "o/h", [judgeRepo({ repo: "o/q", patrol: 72, fails: [{ name: "ci.yml", count: 3 }] })], NOW, () => {});
+  assert.ok(!g6.calls.some(([m, , b]) => m === "PATCH" && b?.state === "closed"), "🟡 그대로면 안 닫음");
+  // 초록이고 열린 Issue 없음: 아무것도 안 만듦
+  const g4 = fakeGh({});
+  await publish(g4, "o/h", [judgeRepo({ repo: "o/q", patrol: 72 })], NOW, () => {});
+  assert.ok(!g4.calls.some(([m]) => m !== "GET"));
+});
+
+test("workflow: hub-only, read-mostly permissions, daily morning cron backup, runs health.mjs; the keeper wakes it every 3 hours", async () => {
+  const y = fs.readFileSync(new URL("../.github/workflows/health.yml", import.meta.url), "utf8");
+  assert.match(y, /cron: "29 23 \* \* \*"/);
+  assert.match(y, /workflow_dispatch:/);
+  assert.match(y, /issues: write/);
+  assert.match(y, /actions: read/);
+  assert.doesNotMatch(y, /secrets\.BOT_PAT|contents: write|actions: write/);
+  assert.match(y, /node scripts\/health\.mjs/);
+  // 2.49.0: 안 쓰는 환경변수용 얕은 받기 — 토큰 없이 공개 주소로, 결과는 HEALTH_CLONES로 넘김
+  assert.match(y, /git clone -q --depth 1 "https:\/\/github\.com\/\$r"/);
+  assert.match(y, /HEALTH_CLONES=/);
+  assert.doesNotMatch(y, /x-access-token|github\.token[^\n]*clone/);
+  const { tickActions, RETRO_EVERY } = await import("./keeper.mjs");
+  assert.ok(tickActions(0, []).some((a) => a.file === "health.yml"));
+  assert.ok(!tickActions(1, []).some((a) => a.file === "health.yml"));
+  assert.ok(tickActions(RETRO_EVERY, []).some((a) => a.file === "health.yml"));
+});
+
+test("caller drift: a project whose engine caller differs from the hub's (or is missing) is yellow and named; the hub is not checked", async () => {
+  assert.deepEqual(callerDrift({ "a.yml": "x", "b.yml": "y", "c.yml": "z" }, { "a.yml": "x", "b.yml": "OLD" }), ["b.yml", "c.yml"]);
+  assert.equal(judgeRepo({ repo: "o/a", patrol: 72, drift: [] }).level, "green");
+  const d = judgeRepo({ repo: "o/a", patrol: 72, drift: ["orchestrator.yml"] });
+  assert.equal(d.level, "yellow");
+  assert.match(d.items[0].text, /호출 파일 1개.*orchestrator\.yml.*sync-engine/);
+  const b64 = (t) => ({ content: Buffer.from(t).toString("base64") });
+  const callers = { "orchestrator.yml": "on:\n  repository_dispatch:\n", "wait.yml": "w" };
+  const fresh = new Date(NOW - 600_000).toISOString();
+  const patrol = Array.from({ length: 72 }, (_, i) => ({ id: i, path: "orchestrator.yml", event: "schedule", created_at: fresh }));
+  const g = fakeGh({ "/repos/o/q/actions/workflows/orchestrator.yml/runs?event=schedule": patrol, "/repos/o/q/contents/.github/workflows/orchestrator.yml": b64("on:\n  schedule:\n"), "/repos/o/q/contents/.github/workflows/wait.yml": b64("w") });
+  const r = await checkRepo(g, "o/q", NOW, { callers });
+  assert.equal(r.level, "yellow");
+  assert.match(r.items.map((i) => i.text).join(), /orchestrator\.yml/);
+  assert.doesNotMatch(r.items.map((i) => i.text).join(), /wait\.yml/);
+  const h = fakeGh({ "/repos/o/h/actions/workflows/orchestrator.yml/runs?event=schedule": patrol });
+  await checkRepo(h, "o/h", NOW, { hub: true, callers });
+  assert.ok(!h.calls.some(([, p]) => p.includes("/contents/")), "hub callers are the source, not checked");
+  const src = fs.readFileSync(new URL("./health.mjs", import.meta.url), "utf8");
+  assert.match(src, /projectCaller\(fs\.readFileSync\(`\.github\/workflows\/\$\{f\}`[^)]*\), \{ hub: reg\.hub, ref: eng\.stableRef \}\)/, "main() builds the expected callers like sync-engine does");
+  assert.match(src, /checkRepo\(gh, r, now, \{[^}]*callers: ownDrift \? callers : null[,}]/, "main() passes the expected callers (지킴이 Issue가 없을 때만, 2.88.0)");
+  assert.match(src, /checkRepo\(gh, r, now, \{[^}]*envDir: clones\[r\]/, "main() passes the shallow clone");
+});
+
+// 2.88.0 사용자 결정 9: 지킴이 [설정] Issue(🔴 열린 알림)와 건강검진 🟡 줄이 같은 차이를 두 번 알렸다.
+test("caller drift is reported once: an open keeper drift issue on the hub turns off health's own per-project comparison", async () => {
+  const { keeperReportsDrift, DRIFT_MARK } = await import("./health.mjs");
+  const keeper = await import("./keeper.mjs");
+  assert.equal(keeper.DRIFT_MARK, DRIFT_MARK, "지킴이와 건강검진이 같은 표시를 씀");
+  const gh = (issues, fail = false) => ({ all: async (p) => { assert.match(p, /labels=orch%3Asetup&state=open/); if (fail) throw new Error("x"); return issues; } });
+  assert.equal(await keeperReportsDrift(gh([{ body: `${DRIFT_MARK}\n- o/a` }]), "o/hub"), true);
+  assert.equal(await keeperReportsDrift(gh([{ body: "빠진 설정" }, { pull_request: {}, body: DRIFT_MARK }]), "o/hub"), false, "다른 [설정] Issue·PR은 아님");
+  assert.equal(await keeperReportsDrift(gh([], true), "o/hub"), false, "못 읽으면 직접 비교해 빠뜨리지 않음");
+  const src = fs.readFileSync(new URL("./health.mjs", import.meta.url), "utf8");
+  assert.match(src, /const ownDrift = !\(await keeperReportsDrift\(gh, hubRepo\)\)/);
+  assert.match(src, /callers: ownDrift \? callers : null/, "지킴이 Issue가 있으면 프로젝트별 비교를 넘기지 않음");
+});
+
+test("one rejected status filter keeps the other failure counts", async () => {
+  const fresh = new Date(NOW - 600_000).toISOString();
+  const g = fakeGh({ "/repos/o/q/actions/runs?status=startup_failure": Object.assign(new Error("422"), { status: 422 }), "/repos/o/q/actions/runs?status=failure": [1, 2, 3].map((id) => ({ id, name: "ci", path: "ci.yml", event: "push", conclusion: "failure", created_at: fresh })) });
+  const r = await checkRepo(g, "o/q", NOW);
+  assert.ok(r.items.some((i) => /아직 다시 성공 못 한 3건/.test(i.text)), JSON.stringify(r.items));
+  assert.ok(!r.items.some((i) => /읽기 실패/.test(i.text)));
+});
+
+// 2.94.3: 실행 실패 상태 조회 일부 실패 — 422만 조용히, 그 밖은 읽기 실패 🟡
+const PATROL_KEY = "/repos/o/q/actions/workflows/orchestrator.yml/runs?event=schedule";
+const patrol72 = (fresh) => Array.from({ length: 72 }, (_, i) => ({ id: i, path: "orchestrator.yml", event: "schedule", created_at: fresh }));
+const failRuns = (fresh) => [1001, 1002, 1003].map((id) => ({ id, name: "ci", path: "ci.yml", event: "push", conclusion: "failure", created_at: fresh }));
+
+test("partial status-filter failure (non-422) is a 🟡 read failure; all-ok is green; all-failed stays one line", async () => {
+  const fresh = new Date(NOW - 600_000).toISOString();
+  const texts = (r) => r.items.map((i) => i.text);
+  const r1 = await checkRepo(fakeGh({ [PATROL_KEY]: patrol72(fresh), "/repos/o/q/actions/runs?status=failure": Object.assign(new Error("bad gateway"), { status: 502 }) }), "o/q", NOW);
+  assert.equal(r1.level, "yellow");
+  assert.equal(texts(r1).filter((t) => /읽기 실패\(502\)/.test(t)).length, 1, JSON.stringify(r1.items));
+  assert.equal(r1.items.length, 1, "순찰·실행 실패 줄 없음");
+  const r2 = await checkRepo(fakeGh({ [PATROL_KEY]: patrol72(fresh), "/repos/o/q/actions/runs?status=failure": failRuns(fresh), "/repos/o/q/actions/runs?status=timed_out": Object.assign(new Error("connect ECONNRESET https://api.example.test"), { code: "ECONNRESET" }) }), "o/q", NOW);
+  assert.ok(texts(r2).some((t) => /아직 다시 성공 못 한 3건/.test(t)), JSON.stringify(r2.items));
+  assert.ok(texts(r2).some((t) => /읽기 실패\(ECONNRESET\)/.test(t)), JSON.stringify(r2.items));
+  assert.ok(!texts(r2).some((t) => /api\.example\.test|connect/.test(t)));
+  const r3 = await checkRepo(fakeGh({ [PATROL_KEY]: patrol72(fresh) }), "o/q", NOW);
+  assert.equal(r3.level, "green"); assert.equal(r3.items.length, 0);
+  const e502 = () => Object.assign(new Error("bad gateway"), { status: 502 });
+  const r4 = await checkRepo(fakeGh({ [PATROL_KEY]: patrol72(fresh), "/repos/o/q/actions/runs?status=": e502() }), "o/q", NOW);
+  assert.equal(texts(r4).filter((t) => /읽기 실패\(502\)/.test(t)).length, 1, JSON.stringify(r4.items));
+});
+
+test("reportBody 기준 줄: 막힌 호출 조회 1000건 한계 문장이 한 번, 막힌 호출 세기 문장 뒤·밤 문장 앞", () => {
+  const S = "막힌 호출 조회는 하루 안에 갱신된 PR·댓글을 각각 최대 1000건까지만 읽어서, 그보다 많으면 일부가 빠질 수 있어요.";
+  const PREV = "권한에 막힌 호출 수는 스텝 PR에 적힌 줄만 세요(엔진 2.95.1부터 줄에 총수가 적혀 다 세고, 이름을 못 적은 9종째부터는 '그 밖'으로 묶어요. 그 전 줄은 많은 순 8종까지만 적혀 실제보다 적을 수 있어요).";
+  for (const res of [[], [judgeRepo({ repo: "o/a", patrol: 72 })]]) {
+    const b = reportBody(res, NOW, { level: "green", notifiedDay: null });
+    assert.equal(b, reportBody(res, NOW, { level: "green", notifiedDay: null }));
+    const bases = b.split("\n").filter((l) => l.startsWith("기준:"));
+    assert.equal(bases.length, 1);
+    const line = bases[0];
+    assert.equal(line.split(S).length - 1, 1, "기준 줄 안에 정확히 1번");
+    assert.equal(b.split(S).length - 1, 1, "보고서 전체에서도 1번");
+    assert.equal(line.split(PREV).length - 1, 1);
+    assert.ok(line.indexOf(PREV) + PREV.length <= line.indexOf(S));
+    assert.ok(line.indexOf(S) < line.indexOf("밤(23~08시 KST)"));
+    assert.ok(line.includes(PREV + " " + S + " 밤(23~08시 KST)"), "문장이 줄 안에서 바로 이어짐");
+  }
+});
+
+test("unused env (2.49.0): same rule as check-projects S2, from a shallow clone; 🟡 only, never a mention", async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "health-env-"));
+  fs.mkdirSync(path.join(root, "docs"), { recursive: true });
+  fs.mkdirSync(path.join(root, "lib"), { recursive: true });
+  fs.writeFileSync(path.join(root, "lib/a.ts"), "process.env.APP_KEY");
+  fs.writeFileSync(path.join(root, "docs/M.md"), "| `APP_KEY` | x |\n| `OLD_KEY` | x |\n| `ORCH_PAUSED` | Variable |\n");
+  fs.writeFileSync(path.join(root, ".env.example"), "APP_KEY=\nSTALE_ONE=\n");
+  fs.writeFileSync(path.join(root, "docs/impact-map.json"), JSON.stringify({ envDoc: "docs/M.md", codeDirs: ["lib"] }));
+  assert.deepEqual(unusedEnvAt(root).sort(), ["OLD_KEY", "STALE_ONE"]);
+  assert.deepEqual(unusedEnvAt(null), []);
+  assert.deepEqual(unusedEnvAt(path.join(root, "nope")), [], "missing clone is skipped, not an error");
+  fs.writeFileSync(path.join(root, "docs/impact-map.json"), JSON.stringify({ codeDirs: ["lib"] }));
+  assert.deepEqual(unusedEnvAt(root), [], "no envDoc → nothing to judge");
+  const r = judgeRepo({ repo: "o/a", unusedEnv: ["A", "B", "C", "D", "E"] });
+  assert.equal(r.level, "yellow");
+  assert.match(r.items[0].text, /안 쓰는 환경변수 5개 \(A, B, C, D 등\)/);
+  assert.equal(decideNotify(null, overall([r]), NOW), null);
+  assert.equal(judgeRepo({ repo: "o/a", unusedEnv: [] }).level, "green");
+  assert.deepEqual(parseClones(" o/a=/t/a o/b=/t/b=x "), { "o/a": "/t/a", "o/b": "/t/b=x" });
+  assert.deepEqual(parseClones(undefined), {});
+  // checkRepo가 받아 둔 폴더를 읽어 판정에 넣음(읽기 실패와 따로)
+  const gh = { all: async () => [], get: async () => null };
+  fs.writeFileSync(path.join(root, "docs/impact-map.json"), JSON.stringify({ envDoc: "docs/M.md", codeDirs: ["lib"] }));
+  const c = await checkRepo(gh, "o/a", NOW, { envDir: root });
+  assert.ok(c.items.some((i) => i.level === "yellow" && /안 쓰는 환경변수 2개/.test(i.text)), JSON.stringify(c.items));
+});
+
+test("already-fixed failures (2.54.0): a later success of the same workflow (startup_failure: anywhere; others: same branch) takes them out of the 🟡 count", async () => {
+  const at = (h) => new Date(NOW - h * 3600_000).toISOString();
+  const run = (id, wf, branch, conclusion, h) => ({ id, name: wf === 11 ? "orchestrator" : "ci", workflow_id: wf, head_branch: branch, path: "x.yml", event: "pull_request", conclusion, created_at: at(h) });
+  const runs = [
+    run(1, 11, "pm/a", "startup_failure", 20), run(2, 11, "pm/b", "startup_failure", 18),   // 워크플로 파일 문제 → 브랜치 무관 한 묶음
+    run(3, 12, "pm/c", "failure", 10), run(4, 12, "pm/c", "failure", 9),                     // 같은 브랜치 두 번 → 한 묶음, 늦은 시각 기준
+    run(5, 12, "pm/d", "timed_out", 2),
+    run(6, 12, "pm/e", "failure", 30),                                                       // 24시간 밖
+    run(7, 12, "pm/f", "success", 1),
+  ];
+  const groups = failGroups(runs, NOW - 86400_000);
+  assert.deepEqual(groups.map((g) => [g.key, g.ids, g.at]), [["12@pm/d", [5], at(2)], ["12@pm/c", [3, 4], at(9)], ["11@*", [1, 2], at(18)]]);
+  const succ = (n) => ({ total_count: n });
+  const g = fakeGh({
+    [`/repos/o/q/actions/workflows/11/runs?status=success&created=${encodeURIComponent(`>=${at(18)}`)}&per_page=1`]: succ(40),
+    [`/repos/o/q/actions/workflows/12/runs?branch=pm%2Fc&status=success&created=${encodeURIComponent(`>=${at(9)}`)}&per_page=1`]: succ(1),
+    [`/repos/o/q/actions/workflows/12/runs?branch=pm%2Fd&status=success&created=${encodeURIComponent(`>=${at(2)}`)}&per_page=1`]: succ(0),
+  });
+  assert.deepEqual([...await fixedFailIds(g, "o/q", groups)].sort(), [1, 2, 3, 4]);
+  assert.deepEqual([...await fixedFailIds(g, "o/q", groups, 1)], [], "over the cap stays failed (pm/d checked first, not fixed)");
+  const boom = { get: async () => { throw Object.assign(new Error("x"), { status: 500 }); } };
+  assert.equal((await fixedFailIds(boom, "o/q", groups)).size, 0, "a read error keeps them failed");
+  // checkRepo 전체: 고쳐진 4건은 빠지고 남은 1건뿐이라 🟢, 고쳐지지 않았으면 🟡
+  const db = { "/repos/o/q/actions/runs?status=failure": runs.filter((r) => r.conclusion === "failure"), "/repos/o/q/actions/runs?status=startup_failure": runs.filter((r) => r.conclusion === "startup_failure"), "/repos/o/q/actions/runs?status=timed_out": runs.filter((r) => r.conclusion === "timed_out"),
+    "/repos/o/q/actions/workflows/orchestrator.yml/runs?event=schedule": Array.from({ length: 72 }, (_, i) => ({ id: 1000 + i, path: "orchestrator.yml", event: "schedule", created_at: at(1) })) };
+  const ok = fakeGh({ ...db,
+    [`/repos/o/q/actions/workflows/11/runs?status=success&created=${encodeURIComponent(`>=${at(18)}`)}&per_page=1`]: succ(40),
+    [`/repos/o/q/actions/workflows/12/runs?branch=pm%2Fc&status=success&created=${encodeURIComponent(`>=${at(9)}`)}&per_page=1`]: succ(1) });
+  const r = await checkRepo(ok, "o/q", NOW);
+  assert.equal(r.level, "green", JSON.stringify(r.items));
+  const bad = await checkRepo(fakeGh(db), "o/q", NOW);
+  assert.equal(bad.level, "yellow");
+  assert.match(bad.items[0].text, /아직 다시 성공 못 한 5건/);
+  assert.match(judgeRepo({ repo: "o/q", fails: [{ name: "ci", count: 3 }], fixed: 40 }).items[0].text, /다른 40건은 그 뒤 다시 성공/);
+});
+
+test("branch-less ordinary failures (2.94.4): not grouped, never asked, stay failed; startup_failure and same-branch recovery unchanged; no cap use", async () => {
+  const at = (h) => new Date(NOW - h * 3600_000).toISOString();
+  const run = (id, wf, branch, conclusion, h) => ({ id, name: "ci", workflow_id: wf, head_branch: branch, path: "x.yml", event: "push", conclusion, created_at: at(h) });
+  const since = NOW - 86400_000;
+  const succ = (n) => ({ total_count: n });
+  const counting = (db) => { const g = fakeGh(db); const inner = g.get; g.n = 0; g.get = async (p) => { g.n++; return inner(p); }; return g; };
+  const q = (wf, h, branch) => `/repos/o/q/actions/workflows/${wf}/runs?${branch ? `branch=${encodeURIComponent(branch)}&` : ""}status=success&created=${encodeURIComponent(`>=${at(h)}`)}&per_page=1`;
+  // A
+  const a = [run(1, 12, null, "failure", 5), run(2, 12, undefined, "failure", 4), run(3, 12, "", "failure", 3)];
+  assert.deepEqual(failGroups(a, since), []);
+  const ga = counting({ [q(12, 3)]: succ(1), [q(12, 5)]: succ(1) });
+  assert.equal((await fixedFailIds(ga, "o/q", failGroups(a, since))).size, 0);
+  assert.equal(ga.n, 0);
+  const gc = counting({ "/repos/o/q/actions/runs?status=failure": a, [q(12, 3)]: succ(1), [q(12, 5)]: succ(1), [q(12, 4)]: succ(1),
+    "/repos/o/q/actions/workflows/orchestrator.yml/runs?event=schedule": Array.from({ length: 72 }, (_, i) => ({ id: 1000 + i, path: "orchestrator.yml", event: "schedule", created_at: at(1) })) });
+  const ra = await checkRepo(gc, "o/q", NOW);
+  assert.equal(ra.level, "yellow", JSON.stringify(ra.items));
+  assert.ok(ra.items.some((i) => /아직 다시 성공 못 한 3건/.test(i.text) && !/다시 성공\)/.test(i.text) && !/다른 \d+건/.test(i.text)), JSON.stringify(ra.items));
+  assert.equal(gc.n, 0);
+  // B
+  const b = [run(4, 12, "", "timed_out", 2)];
+  assert.deepEqual(failGroups(b, since), []);
+  const gb = counting({});
+  await fixedFailIds(gb, "o/q", failGroups(b, since));
+  assert.equal(gb.n, 0);
+  assert.equal(countRuns(b, since, await fixedFailIds(gb, "o/q", failGroups(b, since))).fails.reduce((x, f) => x + f.count, 0), 1);
+  // C
+  const c = [run(5, 12, null, "startup_failure", 6), run(6, 12, "pm/x", "startup_failure", 5)];
+  const cg = failGroups(c, since);
+  assert.deepEqual(cg.map((g) => g.key), ["12@*"]);
+  assert.deepEqual([...await fixedFailIds(fakeGh({ [q(12, 5)]: succ(1) }), "o/q", cg)].sort(), [5, 6]);
+  // D
+  const d = [run(7, 12, "pm/c", "failure", 4)];
+  assert.deepEqual([...await fixedFailIds(fakeGh({ [q(12, 4, "pm/c")]: succ(1) }), "o/q", failGroups(d, since))], [7]);
+  assert.equal((await fixedFailIds(fakeGh({ [q(12, 4, "pm/c")]: succ(0) }), "o/q", failGroups(d, since))).size, 0);
+  // E
+  const e = [...Array.from({ length: 41 }, (_, i) => run(100 + i, 200 + i, i % 2 ? "" : null, "failure", 1)), run(300, 12, "pm/c", "failure", 4)];
+  const eg = failGroups(e, since);
+  assert.equal(eg.length, 1);
+  const ge = counting({ [q(12, 4, "pm/c")]: succ(1) });
+  assert.deepEqual([...await fixedFailIds(ge, "o/q", eg)], [300]);
+  assert.equal(ge.n, 1);
+});
+
+test("branch-less failure id duplicated later with a branch stays failed (2.94.4 fix)", async () => {
+  const at = (h) => new Date(NOW - h * 3600_000).toISOString();
+  const run = (id, wf, branch, conclusion, h) => ({ id, name: "ci", workflow_id: wf, head_branch: branch, path: "x.yml", event: "push", conclusion, created_at: at(h) });
+  const since = NOW - 86400_000;
+  const url = `/repos/o/q/actions/workflows/12/runs?branch=pm%2Fc&status=success&created=${encodeURIComponent(`>=${at(4)}`)}&per_page=1`;
+  for (const bad of [null, undefined, "", 7, {}]) {
+    const runs = [run(1, 12, bad, "failure", 4), run(1, 12, "pm/c", "failure", 4)];
+    assert.deepEqual(failGroups(runs, since), [], `first branch=${String(bad)}`);
+    const gh = fakeGh({ [url]: { total_count: 1 } });
+    const ids = await fixedFailIds(gh, "o/q", failGroups(runs, since));
+    assert.equal(ids.size, 0);
+    assert.equal(countRuns(runs, since, ids).fails.reduce((x, f) => x + f.count, 0), 1);
+  }
+  // 반대 순서(브랜치 있는 것이 먼저)도 같은 id는 한 번만
+  const rev = [run(2, 12, "pm/c", "failure", 4), run(2, 12, "", "failure", 4)];
+  assert.deepEqual(failGroups(rev, since).map((g) => g.ids), [[2]]);
+  // startup_failure 첫 실행 뒤 같은 id 중복도 한 번만
+  const st = [run(3, 12, null, "startup_failure", 4), run(3, 12, "pm/c", "failure", 4)];
+  assert.deepEqual(failGroups(st, since).map((g) => [g.key, g.ids]), [["12@*", [3]]]);
+});
+
+test("reportBody 기준 줄: 회복 확인 40묶음 한계 문장이 한 번, 'ℹ️는 참고만.' 뒤·'권한에 막힌 호출 수는' 앞 (2.94.4)", () => {
+  const S = "실행 실패는 그 뒤 같은 워크플로가 다시 성공하면(시작 실패는 어느 브랜치든, 그 밖은 같은 브랜치) 빼는데, 이 확인은 최근 실패 묶음부터 최대 40묶음까지만 하고 조회가 실패하거나 브랜치를 모르는 실패는 그대로 세어서, 이미 고친 실패가 남아 보일 수 있어요.";
+  for (const res of [[], [judgeRepo({ repo: "o/a", patrol: 72 })]]) {
+    const b = reportBody(res, NOW, { level: "green", notifiedDay: null });
+    assert.equal(b, reportBody(res, NOW, { level: "green", notifiedDay: null }));
+    const bases = b.split("\n").filter((l) => l.startsWith("기준:"));
+    assert.equal(bases.length, 1);
+    const line = bases[0];
+    assert.equal(b.split(S).length - 1, 1);
+    assert.ok(!S.includes("|"));
+    assert.ok(line.includes("ℹ️는 참고만. " + S + " 권한에 막힌 호출 수는"), "문장이 줄 안에서 바로 이어짐");
+    assert.ok(line.indexOf("ℹ️는 참고만.") + "ℹ️는 참고만.".length <= line.indexOf(S));
+  }
+});
+
+test("quiet hours (2.71.0): no mention 23:00–07:59 KST; a red held overnight is told at the first morning check; recovery is told only for a red that was told", async () => {
+  const kst = (d, h, m = 0) => Date.parse(`2026-12-${d}T${String(h).padStart(2, "0")}:${String(m).padStart(2, "0")}:00+09:00`);
+  assert.equal(isQuiet(kst(12, 22, 59)), false); assert.equal(isQuiet(kst(12, 23)), true);
+  assert.equal(isQuiet(kst(13, 7, 59)), true); assert.equal(isQuiet(kst(13, 8)), false);
+  // 05:25 새 빨강: 멘션 없음, 상태는 '빨강·안 알림'
+  const s1 = nextState(null, "red", decideNotify(null, "red", kst(13, 5, 25)), kst(13, 5, 25));
+  assert.deepEqual(s1, { level: "red", notifiedDay: null, told: false });
+  assert.equal(nextState(s1, "red", null, kst(13, 7, 25)).told, false, "still red at 07:25, still not told");
+  // 08:29 아침 점검: 그 빨강을 알림
+  const k2 = decideNotify(s1, "red", kst(13, 8, 29));
+  assert.equal(k2, "red");
+  const s2 = nextState(s1, "red", k2, kst(13, 8, 29));
+  assert.deepEqual(s2, { level: "red", notifiedDay: "2026-12-13", told: true });
+  // 같은 날 낮: 다시 안 알림, 알린 상태 유지
+  assert.equal(decideNotify(s2, "red", kst(13, 11, 29)), null);
+  assert.equal(nextState(s2, "red", null, kst(13, 11, 29)).told, true);
+  // 알린 빨강이 낮에 나음: 한 번 알림 / 밤에 나음: 멘션 없이(닫기만)
+  assert.equal(decideNotify(s2, "green", kst(13, 14)), "recovered");
+  assert.equal(decideNotify(s2, "green", kst(13, 23, 30)), null);
+  // 밤에 생겨 안 알린 빨강이 아침 전에 나으면(07시 초록 → 10시 초록) 나아짐 멘션도 없음
+  assert.equal(decideNotify(s1, "green", kst(13, 10)), null, "never told → no recovered ping");
+  assert.equal(nextState(s1, "green", null, kst(13, 7)).told, false);
+  // 예전 상태(told 없음)의 빨강은 알린 것으로 봄
+  assert.equal(decideNotify({ level: "red", notifiedDay: "2026-12-12" }, "green", kst(13, 10)), "recovered");
+  // publish 전체: 밤 05:25엔 Issue는 열되 멘션 댓글 없음
+  const g = fakeGh({});
+  const out = await publish(g, "o/h", [judgeRepo({ repo: "o/q", patrol: 1 })], kst(13, 5, 25), () => {});
+  assert.equal(out.kind, null);
+  assert.ok(g.calls.some(([m, p]) => m === "POST" && p === "/repos/o/h/issues"));
+  assert.ok(!g.calls.some(([, p]) => p.endsWith("/comments")), "no mention at night");
+  assert.deepEqual(readState(g.calls.find(([m, p]) => m === "POST" && p === "/repos/o/h/issues")[2].body), { level: "red", notifiedDay: null, told: false });
+});
+
+// 2.89.1: 댓글이 성공한 뒤에만 알림 완료 상태를 저장한다.
+test("publish (2.89.1): comment failure keeps 'not told' state so the next check re-notifies; recovery retry survives quiet hours", async () => {
+  const kst = (d, h, m = 0) => Date.parse(`2026-12-${d}T${String(h).padStart(2, "0")}:${String(m).padStart(2, "0")}:00+09:00`);
+  const red = [judgeRepo({ repo: "o/q", patrol: 1 })], green = [judgeRepo({ repo: "o/q", patrol: 72 })];
+  const yellow = [judgeRepo({ repo: "o/q", patrol: 72, fails: [{ name: "ci.yml", count: 3 }] })];
+  // post를 감싸 '/comments' 경로만 fails번 502로 실패시킨다.
+  const mk = (body, fails = 0) => {
+    const g = fakeGh(body === undefined ? {} : { "/repos/o/h/issues": [{ number: 77, state: "open", body }] });
+    const orig = g.post; let left = fails;
+    g.post = async (p, b) => { if (p.endsWith("/comments") && left-- > 0) { g.calls.push(["POST", p, b]); throw Object.assign(new Error("bad gateway"), { status: 502 }); } return orig(p, b); };
+    return g;
+  };
+  const comments = (g) => g.calls.filter(([m, p]) => m === "POST" && p.endsWith("/comments")).length;
+  const closes = (g) => g.calls.filter(([m, , b]) => m === "PATCH" && b?.state === "closed").length;
+  const lastBody = (g) => g.calls.filter(([m, , b]) => m === "PATCH" && b?.body).at(-1)[2].body;
+  const mkBody = (results, t, s) => reportBody(results, t, s);
+
+  // (a) 새 빨강 댓글 실패
+  const a = mk(undefined, 1);
+  await assert.rejects(publish(a, "o/h", red, kst(13, 10), () => {}), { status: 502 });
+  const aBody = a.calls.find(([m, p]) => m === "POST" && p === "/repos/o/h/issues")[2].body;
+  assert.deepEqual(readState(aBody), { level: "red", notifiedDay: null, told: false });
+  assert.equal(closes(a), 0);
+  // (b) 같은 날 재점검: 다시 알림
+  const b = mk(aBody);
+  assert.equal((await publish(b, "o/h", red, kst(13, 13), () => {})).kind, "red");
+  assert.equal(comments(b), 1);
+  assert.deepEqual(readState(lastBody(b)), { level: "red", notifiedDay: "2026-12-13", told: true });
+  // (c) 성공 뒤에는 같은 날 재알림 없음
+  const c = mk(lastBody(b));
+  assert.equal((await publish(c, "o/h", red, kst(13, 16), () => {})).kind, null);
+  assert.equal(comments(c), 0);
+  // (d) 못 알린 빨강이 green: 회복 멘션 없이 닫힘
+  const d = mk(aBody);
+  assert.equal((await publish(d, "o/h", green, kst(13, 13), () => {})).kind, null);
+  assert.equal(comments(d), 0); assert.equal(closes(d), 1);
+  // (e) 알린 빨강 → green에서 회복 댓글 실패: 닫지 않고 retry 표시
+  const told = mkBody(red, kst(13, 10), { level: "red", notifiedDay: "2026-12-13", told: true });
+  const e1 = mk(told, 1);
+  await assert.rejects(publish(e1, "o/h", green, kst(13, 14), () => {}), { status: 502 });
+  assert.equal(closes(e1), 0);
+  const eBody = lastBody(e1);
+  assert.deepEqual(readState(eBody), { level: "red", notifiedDay: "2026-12-13", told: true, retry: true });
+  const e2 = mk(eBody);
+  assert.equal((await publish(e2, "o/h", green, kst(13, 15), () => {})).kind, "recovered");
+  assert.equal(comments(e2), 1); assert.equal(closes(e2), 1);
+  assert.equal(readState(lastBody(e2)).retry, undefined, "retry 표시가 사라짐");
+  // (f) 정상 경로 회귀: kind null이면 본문 PATCH 1회, 댓글 0회
+  const f = mk(told);
+  assert.equal((await publish(f, "o/h", red, kst(13, 16), () => {})).kind, null);
+  assert.deepEqual(f.calls.filter(([m]) => m !== "GET").map(([m, p]) => `${m} ${p}`), ["PATCH /repos/o/h/issues/77"]);
+  const f2 = mk(mkBody(yellow, kst(13, 10), { level: "yellow", notifiedDay: null, told: false }));
+  await publish(f2, "o/h", yellow, kst(13, 13), () => {});
+  assert.deepEqual(f2.calls.filter(([m]) => m !== "GET").map(([m, p]) => `${m} ${p}`), ["PATCH /repos/o/h/issues/77"]);
+  // (g) 🔴 알림 → 🟡 → 🔴 댓글 실패: notifiedDay 초기화로 같은 날 다시 알림
+  const g1 = mk(told);
+  await publish(g1, "o/h", yellow, kst(13, 11), () => {});
+  const g2 = mk(lastBody(g1), 1);
+  await assert.rejects(publish(g2, "o/h", red, kst(13, 12), () => {}), { status: 502 });
+  const gBody = lastBody(g2);
+  assert.deepEqual(readState(gBody), { level: "red", notifiedDay: null, told: false });
+  const g3 = mk(gBody);
+  assert.equal((await publish(g3, "o/h", red, kst(13, 15), () => {})).kind, "red");
+  assert.equal(comments(g3), 1);
+  // (h) 회복 실패 뒤 밤 🟢·🟡: 상태·열린 Issue 보존, 아침 🟢이 다시 시도
+  const h1 = mk(eBody);
+  assert.equal((await publish(h1, "o/h", green, kst(13, 23, 30), () => {})).kind, null);
+  assert.equal(comments(h1), 0); assert.equal(closes(h1), 0);
+  assert.equal(readState(lastBody(h1)).retry, true);
+  const h2 = mk(lastBody(h1));
+  assert.equal((await publish(h2, "o/h", green, kst(14, 8, 30), () => {})).kind, "recovered");
+  assert.equal(comments(h2), 1); assert.equal(closes(h2), 1);
+  const h3 = mk(eBody);
+  await publish(h3, "o/h", yellow, kst(13, 23, 30), () => {});
+  assert.equal(closes(h3), 0); assert.equal(comments(h3), 0);
+  assert.deepEqual(readState(lastBody(h3)), { level: "red", notifiedDay: "2026-12-13", told: true, retry: true });
+  // 로그에는 상태 코드만
+  const logs = []; const l = mk(undefined, 1);
+  await assert.rejects(publish(l, "o/h", red, kst(13, 10), (x) => logs.push(x)));
+  assert.ok(logs.includes("health: 알림 댓글 실패 502"));
+  // 상태 코드가 없는 오류: 주소·인증 정보·줄바꿈이 로그에 남지 않고 한 줄이다(가짜 값만 사용).
+  const bad = [
+    "fetch failed https://api.example.test/repos/o/h/issues/1/comments",
+    "Authorization: Bearer PLACEHOLDER-TOKEN-0000 rejected",
+    "line one\nline two\r\nline three",
+    "token=PLACEHOLDER0000 ghp_PLACEHOLDER0000PLACEHOLDER0000 x",
+    "http://example.test:8080/p?a=1 and www.example.test/x",
+    "\u001b[31mcolor\u001b[0m\ttab",
+  ];
+  for (const msg of bad) {
+    const out = []; const m = mk(undefined, 1);
+    const orig = m.post;
+    m.post = async (p, b) => { if (p.endsWith("/comments")) throw new Error(msg); return orig(p, b); };
+    await assert.rejects(publish(m, "o/h", red, kst(13, 10), (x) => out.push(x)), { message: msg });
+    assert.equal(out.length, 1);
+    const line = out[0];
+    assert.match(line, /^health: 알림 댓글 실패/);
+    assert.doesNotMatch(line, /[\r\n\t\u001b]/, msg);
+    assert.doesNotMatch(line, /https?:|www\.|example\.test|Bearer|PLACEHOLDER|ghp_|token=|Authorization/i, msg);
+    assert.ok(line.length <= "health: 알림 댓글 실패 ".length + 40, msg);
+  }
+  // 숫자 상태 코드가 있으면 메시지에 주소가 있어도 코드만
+  const lg = []; const s = mk(undefined, 0);
+  const so = s.post;
+  s.post = async (p, b) => { if (p.endsWith("/comments")) throw Object.assign(new Error("https://api.example.test Bearer PLACEHOLDER"), { status: 403 }); return so(p, b); };
+  await assert.rejects(publish(s, "o/h", red, kst(13, 10), (x) => lg.push(x)), { status: 403 });
+  assert.deepEqual(lg, ["health: 알림 댓글 실패 403"]);
+  // 오류가 문자열·undefined여도 로그는 안전하고 원래 값을 다시 던진다
+  for (const thrown of ["plain https://api.example.test", undefined]) {
+    const out = []; const m = mk(undefined, 0);
+    const orig = m.post;
+    m.post = async (p, b) => { if (p.endsWith("/comments")) throw thrown; return orig(p, b); };
+    await assert.rejects(publish(m, "o/h", red, kst(13, 10), (x) => out.push(x)), (e) => e === thrown);
+    assert.equal(out.length, 1);
+    assert.doesNotMatch(out[0], /https?:|example\.test/);
+  }
+});
+
+// 2.88.0: 막힌 호출 수를 매일 점검에서 센다. 2.94.0 사람 결정(12-12)으로 읽기·출력 명령 7개를 허용했고, 더 넓힐지는 사람이 정한다.
+test("denied calls: health counts 'permission-denied calls' from the last day's PR bodies and comments; info below the line, yellow at it", async () => {
+  const { deniedCount, DENIED_WARN } = await import("./health.mjs");
+  const { formatTools } = await import("./orch/tools.mjs");
+  const line = formatTools({ counts: { Bash: 9 }, skills: [], agents: [], verify: [], denied: ["Bash(cd&&node)×3", "Monitor"] });   // 스텝 PR에 실제로 적히는 줄
+  assert.match(line, /권한에 막힌 호출 4번: `Bash\(cd&&node\)×3`, `Monitor`/);
+  assert.deepEqual(deniedCount([line, "권한에 막힌 호출: `Bash(cd&&node)×2` | 끝", null, "다른 글"]), { total: 6, top: [["Bash(cd&&node)", 5], ["Monitor", 1]] });
+  assert.equal(deniedCount([]).total, 0);
+  // 2.88.0 Codex 리뷰: 파이프가 든 명령 이름(`Bash(node|tail)`)에서 세기가 끊기던 문제
+  const piped = formatTools({ counts: { Bash: 2 }, skills: [], agents: [], verify: [], denied: ["Bash(node|tail)", "Monitor"] });
+  assert.deepEqual(deniedCount([piped]), { total: 2, top: [["Bash(node|tail)", 1], ["Monitor", 1]] });
+  const few = judgeRepo({ repo: "o/a", patrol: 72, denied: { total: 3, top: [["Monitor", 3]] } });
+  assert.equal(few.level, "green", "참고 줄은 상태를 올리지 않음");
+  assert.equal(few.items[0].level, "info");
+  assert.match(few.items[0].text, /권한에 막힌 호출 3번 \(`Monitor` 3\).*허용 목록을 넓힐지는 사람이 정함/);
+  const many = judgeRepo({ repo: "o/a", patrol: 72, denied: { total: DENIED_WARN, top: [["Bash(cd&&node)", DENIED_WARN]] } });
+  assert.equal(many.level, "yellow");
+  assert.match(many.items[0].text, /PM이 넓힐지 제안/);
+  assert.match(many.items[0].text, /허용 목록을 넓힐지는 사람이 정함/);
+  for (const r of [few, many]) {
+    assert.doesNotMatch(r.items[0].text, /지켜보는 중/);
+    assert.doesNotMatch(r.items[0].text, /그대로 두고/);
+  }
+  assert.equal(judgeRepo({ repo: "o/a", patrol: 72, denied: { total: 0, top: [] } }).items.length, 0);
+  const src = fs.readFileSync(new URL("./health.mjs", import.meta.url), "utf8");
+  assert.match(src, /issues\/comments\?since=/, "checkRepo가 지난 하루 댓글을 읽음");
+  assert.match(src, /out\.denied = deniedCount\(/);
+});
+
+test("denied calls: stale 'keep watching' decision is gone from health.mjs and the manual points at 2.94.0", () => {
+  const src = fs.readFileSync(new URL("./health.mjs", import.meta.url), "utf8");
+  assert.ok(!src.includes("그대로 두고 지켜보는 중"));
+  assert.ok(!src.includes('그대로 두고 며칠 지켜보기"):'));
+  const manual = fs.readFileSync(new URL("../docs/ORCH_MANUAL.md", import.meta.url), "utf8");
+  const lines = manual.split("\n").filter((l) => l.includes("**권한에 막힌 호출(엔진 2.88.0)**"));
+  assert.equal(lines.length, 1);
+  assert.ok(lines[0].includes("2.94.0"));
+  assert.ok(!lines[0].includes('며칠 지켜보기"의 확인 방법이에요'));
+});
+
+// 2.88.1: 막힌 호출은 엔진 스텝 PR(본문 <!-- orch-run:N:S -->)의 본문과 그 PR 댓글만 센다.
+test("deniedTexts (2.88.1): only step PR bodies (opened in the window) and comments on step PRs (posted in the window)", async () => {
+  const { deniedTexts, deniedCount, STEP_PR_RE } = await import("./health.mjs");
+  const since = NOW - 86400_000;
+  const fresh = new Date(NOW - 3600_000).toISOString(), old = new Date(NOW - 2 * 86400_000).toISOString();
+  const url = (n) => `https://api.example/repos/o/q/issues/${n}`;
+  assert.match("x <!-- orch-run:12:3 --> y", STEP_PR_RE);
+  assert.doesNotMatch("<!-- orch-run:x:3 -->", STEP_PR_RE);
+  const prs = [
+    { number: 5, created_at: fresh, body: "<!-- orch-run:1:1 -->\n권한에 막힌 호출: `Bash(cd&&node)×3`" },
+    { number: 6, created_at: fresh, body: "일반 PR\n권한에 막힌 호출: `X×7`" },
+    { number: 3, created_at: old, body: "<!-- orch-run:1:2 -->\n권한에 막힌 호출: `Old×40`" },
+  ];
+  const comments = [
+    { issue_url: url(5), created_at: fresh, body: "권한에 막힌 호출: `Monitor`" },
+    { issue_url: url(5), created_at: fresh, body: "권한에 막힌 호출: `Bash(node|tail)`" },
+    { issue_url: url(9), created_at: fresh, body: "권한에 막힌 호출: `Issue×4`" },
+    { issue_url: url(6), created_at: fresh, body: "권한에 막힌 호출: `Plain×5`" },
+    { issue_url: url(3), created_at: fresh, body: "권한에 막힌 호출: `Late×2`" },
+    { issue_url: url(3), created_at: old, body: "권한에 막힌 호출: `Stale×6`" },
+  ];
+  // 최근 스텝 PR #5: 본문 3 + 댓글 2 = 5
+  assert.equal(deniedCount(deniedTexts(prs.slice(0, 2), comments.slice(0, 4), since)).total, 5);
+  // 일반 Issue #9 댓글, 표시 없는 PR #6 본문·댓글 → 0
+  assert.equal(deniedCount(deniedTexts([prs[1]], [comments[2], comments[3]], since)).total, 0);
+  // 오래된 스텝 PR #3: 본문 빠짐, 하루 안 댓글(2)만 들어감, 하루 밖 댓글 빠짐
+  const all = deniedCount(deniedTexts(prs, comments, since));
+  assert.equal(all.total, 7);
+  assert.deepEqual(all.top.map(([k]) => k).sort(), ["Bash(cd&&node)", "Bash(node|tail)", "Late", "Monitor"]);
+  // 입력 독립 처리
+  assert.equal(deniedCount(deniedTexts([prs[0]], [], since)).total, 3);
+  assert.equal(deniedCount(deniedTexts([prs[0]], null, since)).total, 3);
+  assert.deepEqual(deniedTexts(null, comments, since), [], "스텝 PR 번호 집합이 비면 댓글도 안 셈");
+  assert.deepEqual(deniedTexts(null, null, since), []);
+  assert.deepEqual(deniedTexts([], [], since), []);
+  assert.deepEqual(deniedTexts(undefined, undefined, since), []);
+});
+
+test("checkRepo denied (2.88.1): step PR bodies + their comments only; PRs by updated; read failure shows no denied line", async () => {
+  const fresh = new Date(NOW - 3600_000).toISOString(), old = new Date(NOW - 2 * 86400_000).toISOString();
+  const url = (n) => `https://api.example/repos/o/q/issues/${n}`;
+  const db = {
+    "/repos/o/q/issues/comments": [
+      { issue_url: url(1), created_at: fresh, body: "권한에 막힌 호출: `Monitor`" },
+      { issue_url: url(3), created_at: fresh, body: "권한에 막힌 호출: `Late`" },
+      { issue_url: url(9), created_at: fresh, body: "권한에 막힌 호출: `Issue×5`" },
+    ],
+    "/repos/o/q/issues": [],
+    "/repos/o/q/pulls": [
+      { number: 1, created_at: fresh, updated_at: fresh, body: "<!-- orch-run:1:1 -->\n권한에 막힌 호출: `Bash(cd&&node)×3`" },
+      { number: 3, created_at: old, updated_at: fresh, body: "<!-- orch-run:1:2 -->\n권한에 막힌 호출: `Old×40`" },
+      { number: 6, created_at: fresh, updated_at: fresh, body: "일반 PR\n권한에 막힌 호출: `Plain×7`" },
+    ],
+  };
+  const gh = fakeGh(db);
+  const r = await checkRepo(gh, "o/q", NOW);
+  const line = r.items.find((i) => /권한에 막힌 호출/.test(i.text));
+  assert.ok(line, JSON.stringify(r.items));
+  assert.match(line.text, /권한에 막힌 호출 5번 /, "본문 3 + #1 댓글 1 + #3 댓글 1");
+  assert.doesNotMatch(line.text, /Old|Plain|Issue/);
+  const pullsCall = gh.calls.find(([, p]) => p.startsWith("/repos/o/q/pulls"));
+  assert.ok(pullsCall);
+  assert.match(pullsCall[1], /sort=updated/);
+  assert.doesNotMatch(pullsCall[1], /per_page/);
+  const commentsCall = gh.calls.find(([, p]) => p.startsWith("/repos/o/q/issues/comments"));
+  assert.doesNotMatch(commentsCall[1], /per_page/);
+  // updated_at이 하루 밖인 스텝 PR은 들어오지 않음
+  const stale = fakeGh({ ...db, "/repos/o/q/pulls": [{ number: 1, created_at: old, updated_at: old, body: "<!-- orch-run:1:1 -->" }] });
+  const rs = await checkRepo(stale, "o/q", NOW);
+  assert.ok(!rs.items.some((i) => /권한에 막힌 호출/.test(i.text)), JSON.stringify(rs.items));
+  // PR 조회 실패: 읽기 실패 줄, 막힌 호출 줄 없음(0번으로 보이지 않음)
+  const fail = await checkRepo(fakeGh({ ...db, "/repos/o/q/pulls": Object.assign(new Error("boom"), { status: 502 }) }), "o/q", NOW);
+  assert.ok(fail.items.some((i) => /읽기 실패/.test(i.text)), JSON.stringify(fail.items));
+  assert.ok(!fail.items.some((i) => /권한에 막힌 호출/.test(i.text)));
+});
+
+test("denied boundary (2.88.1): 9 → info/green, 10 and 11 → yellow '하루 10번 이상'; never '번 넘음'", async () => {
+  const { DENIED_WARN } = await import("./health.mjs");
+  assert.equal(DENIED_WARN, 10);
+  const j = (total) => judgeRepo({ repo: "o/a", patrol: 72, denied: { total, top: [["Monitor", total]] } });
+  const r9 = j(9), r10 = j(10), r11 = j(11);
+  assert.equal(r9.items[0].level, "info"); assert.equal(r9.level, "green");
+  assert.equal(r10.items[0].level, "yellow"); assert.equal(r10.level, "yellow");
+  assert.match(r10.items[0].text, /하루 10번 이상/);
+  assert.equal(r11.items[0].level, "yellow"); assert.equal(r11.level, "yellow");
+  for (const r of [r9, r10, r11]) assert.doesNotMatch(r.items[0].text, /번 넘음/);
+});
+
+test("denied limit (2.95.1): step PR line carries the total, so deniedCount no longer undercounts past 8 kinds or a 900-char cut; composite Bash label counts as one kind", async () => {
+  const { deniedCount, DENIED_REST } = await import("./health.mjs");
+  const { deniedCalls, formatTools } = await import("./orch/tools.mjs");
+  const make = (denied, skills = []) => formatTools({ counts: { Bash: 1 }, skills, agents: [], verify: [], denied });
+  // A: 서로 다른 10종 → 줄에는 이름 8종 + '외 2종', 총수 10은 그대로
+  const tenKinds = deniedCalls(Array.from({ length: 10 }, (_, i) => ({ tool_name: `Tool${i}` })));
+  assert.equal(tenKinds.length, 10);
+  const a = deniedCount([make(tenKinds)]);
+  assert.equal(a.total, 10, "실제 10 → 기록 10 (2.94.x까지는 8)");
+  assert.equal(a.top.length, 9);
+  assert.deepEqual(a.top.find(([k]) => k === DENIED_REST), [DENIED_REST, 2]);
+  // B: 같은 종류 반복은 빠지지 않음
+  const mon = deniedCalls(Array.from({ length: 10 }, () => ({ tool_name: "Monitor" })));
+  assert.deepEqual(mon, ["Monitor×10"]);
+  assert.deepEqual(deniedCount([make(mon)]), { total: 10, top: [["Monitor", 10]] });
+  // C: 엔진 2.94.0 복합 표시는 한 종류
+  assert.deepEqual(deniedCount([make(["Bash(mkdir&&cat[>파일,밖 경로])×3"])]), { total: 3, top: [["Bash(mkdir&&cat[>파일,밖 경로])", 3]] });
+  // D: 빈 입력
+  assert.deepEqual(deniedCalls([]), []);
+  const d = make([]);
+  assert.ok(!d.includes("권한에 막힌 호출"));
+  assert.equal(deniedCount([d]).total, 0);
+  // E: 뒤 칸(스킬)이 길어 900자에서 잘려도 막힌 호출은 둘째 칸이라 그대로 남음
+  const e = make(["Tool0", "Tool1", "Tool2"], ["x".repeat(1000)]);
+  assert.equal(e.length, 900);
+  assert.equal(deniedCount([e]).total, 3, "실제 3 → 기록 3 (2.94.x까지는 잘려서 1 또는 0)");
+  // F: 옛 줄(총수 없음)은 적힌 것만 센다
+  assert.deepEqual(deniedCount(["권한에 막힌 호출: `Tool0`, `Monitor×2`"]), { total: 3, top: [["Monitor", 2], ["Tool0", 1]] });
+});
+
+test("checkRepo (2.88.2): a failed denied/earlier read still compares engine callers; the failure is only a read-failure line, never '0 denied'", async () => {
+  const callers = { "orchestrator.yml": "on:\n  repository_dispatch:\n" };
+  const b64 = (t) => ({ content: Buffer.from(t).toString("base64") });
+  const fresh = new Date(NOW - 600_000).toISOString();
+  const patrol = Array.from({ length: 72 }, (_, i) => ({ id: i, path: "orchestrator.yml", event: "schedule", created_at: fresh }));
+  const PATROL = "/repos/o/q/actions/workflows/orchestrator.yml/runs?event=schedule";
+  const FILE = "/repos/o/q/contents/.github/workflows/orchestrator.yml";
+  const e502 = () => Object.assign(new Error("boom"), { status: 502 });
+  const texts = (r) => r.items.map((i) => i.text);
+  const fileCalls = (g) => g.calls.filter(([m, p]) => m === "GET1" && p === FILE).length;
+  const contentsCalls = (g) => g.calls.filter(([, p]) => p.includes("/contents/")).length;
+  const expectDriftAndFailure = (g, r, label) => {
+    assert.equal(fileCalls(g), 1, label);
+    assert.ok(texts(r).some((t) => /읽기 실패\(502\)/.test(t)), `${label}: ${JSON.stringify(r.items)}`);
+    assert.ok(texts(r).some((t) => /호출 파일 1개.*orchestrator\.yml/.test(t)), `${label}: ${JSON.stringify(r.items)}`);
+    assert.ok(!texts(r).some((t) => /권한에 막힌 호출/.test(t)), label);
+    assert.equal(r.level, "yellow", label);
+  };
+  // (a) PR 조회 502, 원격 호출 파일이 다름
+  const ga = fakeGh({ [PATROL]: patrol, "/repos/o/q/pulls": e502(), [FILE]: b64("on:\n  schedule:\n") });
+  expectDriftAndFailure(ga, await checkRepo(ga, "o/q", NOW, { callers }), "(a)");
+  // (b) PR은 정상, 댓글 조회만 502 (comments 키를 issues 키보다 먼저)
+  const gb = fakeGh({ [PATROL]: patrol, "/repos/o/q/issues/comments": e502(), "/repos/o/q/issues": [], "/repos/o/q/pulls": [], [FILE]: b64("on:\n  schedule:\n") });
+  expectDriftAndFailure(gb, await checkRepo(gb, "o/q", NOW, { callers }), "(b)");
+  // (c) PR 502, 파일은 기대와 같음: 잘못된 차이 경고 없음
+  const gc = fakeGh({ [PATROL]: patrol, "/repos/o/q/pulls": e502(), [FILE]: b64(callers["orchestrator.yml"]) });
+  const rc = await checkRepo(gc, "o/q", NOW, { callers });
+  assert.ok(!texts(rc).some((t) => /호출 파일/.test(t)), JSON.stringify(rc.items));
+  assert.ok(texts(rc).some((t) => /읽기 실패/.test(t)), JSON.stringify(rc.items));
+  // (d) 허브는 호출 파일을 조회하지 않음
+  const gd = fakeGh({ "/repos/o/q/pulls": e502(), [FILE]: b64("on:\n  schedule:\n") });
+  await checkRepo(gd, "o/q", NOW, { hub: true, callers });
+  assert.equal(contentsCalls(gd), 0);
+  // (e) callers 없음(지킴이 Issue가 알림)이면 비교하지 않음
+  const ge = fakeGh({ [PATROL]: patrol, "/repos/o/q/pulls": e502(), [FILE]: b64("on:\n  schedule:\n") });
+  await checkRepo(ge, "o/q", NOW);
+  assert.equal(contentsCalls(ge), 0);
+  // (f) 앞선 열린 Issue 조회가 502여도 호출 파일 비교는 계속
+  const gf = fakeGh({ "/repos/o/q/issues/comments": [], "/repos/o/q/issues": e502(), [PATROL]: patrol, [FILE]: b64("on:\n  schedule:\n") });
+  const rf = await checkRepo(gf, "o/q", NOW, { callers });
+  assert.ok(texts(rf).some((t) => /호출 파일 1개.*orchestrator\.yml/.test(t)), JSON.stringify(rf.items));
+  assert.ok(texts(rf).some((t) => /읽기 실패\(502\)/.test(t)), JSON.stringify(rf.items));
+  // (g) 호출 파일 조회 자체가 502: 차이 줄 없이 읽기 실패, 막힌 호출 결과는 유지
+  const hour = new Date(NOW - 3600_000).toISOString();
+  const gg = fakeGh({ [PATROL]: patrol, "/repos/o/q/pulls": [{ number: 1, created_at: hour, updated_at: hour, body: "<!-- orch-run:1:1 -->\n권한에 막힌 호출: `Monitor`" }], [FILE]: e502() });
+  const rg = await checkRepo(gg, "o/q", NOW, { callers });
+  assert.ok(texts(rg).some((t) => /읽기 실패\(502\)/.test(t)), JSON.stringify(rg.items));
+  assert.ok(!texts(rg).some((t) => /호출 파일/.test(t)), JSON.stringify(rg.items));
+  assert.ok(texts(rg).some((t) => /권한에 막힌 호출/.test(t)), JSON.stringify(rg.items));
+});
+
+// Codex 지적: 오류 설명은 허용 목록(상태 코드·알려진 네트워크 오류 코드·'오류')만. 메시지 일부를 그대로 내보내는 길이 없다.
+test("safeReason: allowlist only — status, known network code or '오류'; never any part of the message", async () => {
+  const { safeReason, reportFatal } = await import("./health.mjs");
+  const msg = (m, extra = {}) => Object.assign(new Error(m), extra);
+  const cases = [
+    // 감사 반례
+    [msg("getaddrinfo ENOTFOUND api.example.test"), "ENOTFOUND"],
+    [msg("connect ETIMEDOUT 192.0.2.1:443"), "ETIMEDOUT"],
+    [msg("Authorization: token dummy"), "오류"],
+    [msg("token= dummy"), "오류"],
+    // 같은 종류: IPv6·포트·공백 있는 비밀번호·인증 방식 변형·섞인 메시지
+    [msg("connect [2001:db8::1]:443"), "오류"],
+    [msg("connect ECONNREFUSED [2001:db8::1]:443"), "ECONNREFUSED"],
+    [msg("password= sample"), "오류"],
+    [msg("password : sample value"), "오류"],
+    [msg("Authorization:Basic dummy"), "오류"],
+    [msg("authorization = Bearer  dummy"), "오류"],
+    [msg("Proxy-Authorization: Digest dummy"), "오류"],
+    [msg("x-api-key: dummy"), "오류"],
+    [msg("cookie: sid=dummy"), "오류"],
+    [msg("user:dummy@host.example.test failed"), "오류"],
+    [msg("api.example.test:8443 dummy"), "오류"],
+    [msg("10.0.0.1 refused"), "오류"],
+    [msg("request to https://api.example.test/x failed, reason: read ECONNRESET token=dummy"), "ECONNRESET"],
+    [msg("fetch failed", { cause: msg("connect ETIMEDOUT 192.0.2.1:443", { code: "ETIMEDOUT", address: "192.0.2.1", port: 443 }) }), "ETIMEDOUT"],
+    [msg("x", { code: "EAI_AGAIN", hostname: "api.example.test" }), "EAI_AGAIN"],
+    [msg("x", { code: "dummy-not-a-code" }), "오류"],
+    [msg("EDUMMY api.example.test"), "오류"],
+    [msg("x", { name: "AbortError" }), "AbortError"],
+    [msg("x", { status: 502 }), "502"],
+    [msg("x", { status: "403" }), "403"],
+    [msg("api.example.test", { status: 99 }), "오류"],
+    [msg("api.example.test", { status: "dummy" }), "오류"],
+    ["plain api.example.test", "오류"],
+    ["connect ETIMEDOUT 192.0.2.1:443", "ETIMEDOUT"],
+    [undefined, "오류"],
+    [null, "오류"],
+    [{ message: 42 }, "오류"],
+  ];
+  for (const [e, want] of cases) assert.equal(safeReason(e), want, String(e?.message ?? e));
+  // checkRepo의 읽기 실패 줄(Issue 본문에 올라감)도 같은 허용 목록
+  const leaky = await checkRepo(fakeGh({ "/repos/o/q/pulls": new Error("getaddrinfo ENOTFOUND api.example.test token= dummy") }), "o/q", NOW);
+  const failLine = leaky.items.find((i) => /읽기 실패/.test(i.text));
+  assert.ok(failLine, JSON.stringify(leaky.items));
+  assert.match(failLine.text, /읽기 실패\(ENOTFOUND\)/);
+  assert.doesNotMatch(JSON.stringify(leaky.items), /example\.test|dummy|token/);
+  // 최상위 실패 처리: 원문·스택·추가 속성을 찍지 않고 안전한 한 줄 + 종료 코드 1
+  const secretish = msg("request to https://api.example.test/repos/o/h failed: Authorization: token dummy", { code: "ETIMEDOUT", headers: { authorization: "token dummy" } });
+  const out = [];
+  assert.equal(reportFatal(secretish, (...a) => out.push(a)), 1);
+  assert.equal(out.length, 1);
+  assert.equal(out[0].length, 1, "문자열 하나만 출력(오류 객체를 넘기지 않음)");
+  assert.equal(out[0][0], "health: 실패 ETIMEDOUT");
+  const o2 = [];
+  assert.equal(reportFatal(undefined, (...a) => o2.push(a)), 1);
+  assert.deepEqual(o2, [["health: 실패 오류"]]);
+  // 진입점이 원래 오류 객체를 console.error로 찍지 않고 reportFatal 결과로 종료한다
+  const src = fs.readFileSync(new URL("./health.mjs", import.meta.url), "utf8");
+  assert.doesNotMatch(src, /console\.error\(e\)/);
+  assert.match(src, /main\(\)\.catch\(\(e\) => process\.exit\(reportFatal\(e\)\)\)/);
+});
+
+test("publish (2.89.1): comment failure logs once (no duplicate at top level), rethrows the original error, and no output carries address/auth", async () => {
+  const { reportFatal } = await import("./health.mjs");
+  const red = [{ repo: "o/q", level: "red", items: [{ level: "red", text: "x" }] }];
+  const now = Date.parse("2026-12-13T10:00:00+09:00");
+  const inputs = [
+    Object.assign(new Error("getaddrinfo ENOTFOUND api.example.test"), { code: "ENOTFOUND" }),
+    new Error("connect ETIMEDOUT 192.0.2.1:443 Authorization: token dummy"),
+    new Error("token= dummy password= sample [2001:db8::1]:443"),
+    Object.assign(new Error("https://api.example.test token dummy"), { status: 502 }),
+  ];
+  const forbidden = /example\.test|192\.0\.2|2001:db8|dummy|sample|https?:|Authorization|token/i;
+  for (const err of inputs) {
+    const g = fakeGh({ "/repos/o/h/issues": [] });
+    const orig = g.post;
+    g.post = async (p, b) => { if (p.endsWith("/comments")) throw err; return orig(p, b); };
+    const lines = [];
+    const log = (...a) => lines.push(a.map(String).join(" "));
+    let caught;
+    await publish(g, "o/h", red, now, log).catch((e) => { caught = e; });
+    assert.equal(caught, err, "원래 오류 그대로 다시 던짐");
+    assert.equal(reportFatal(caught, log), 1);
+    assert.equal(lines.length, 1, `댓글 실패는 한 번만 기록: ${JSON.stringify(lines)}`);
+    assert.match(lines[0], /^health: 알림 댓글 실패 (?:\d{3}|E[A-Z_]+|오류)$/);
+    for (const l of lines) assert.doesNotMatch(l, forbidden, l);
+  }
+});
+
+test("reportBody 기준 줄은 막힌 호출 집계 한계를 항상 알린다", () => {
+  const SENT = "권한에 막힌 호출 수는 스텝 PR에 적힌 줄만 세요(엔진 2.95.1부터 줄에 총수가 적혀 다 세고, 이름을 못 적은 9종째부터는 '그 밖'으로 묶어요. 그 전 줄은 많은 순 8종까지만 적혀 실제보다 적을 수 있어요).";
+  const state = { level: "green", notifiedDay: null };
+  const body = reportBody([judgeRepo({ repo: "o/a", patrol: 72 })], NOW, state);
+  assert.equal(body.split(SENT).length, 2, "정확히 1번");
+  const line = body.split("\n").find((l) => l.startsWith("기준:"));
+  assert.ok(line.includes(SENT));
+  assert.ok(line.indexOf("ℹ️는 참고만.") !== -1 && line.indexOf("ℹ️는 참고만.") < line.indexOf(SENT));
+  assert.ok(line.indexOf(SENT) < line.indexOf("밤(23~08시 KST)"));
+  assert.ok(!SENT.includes("|"));
+  const r9 = judgeRepo({ repo: "o/a", patrol: 72, denied: { total: 9, top: [["Monitor", 9]] } });
+  assert.equal(r9.level, "green");
+  assert.equal(r9.items[0].level, "info");
+  assert.equal(reportBody([r9], NOW, state).split(SENT).length, 2);
+  assert.equal(reportBody([], NOW, state).split(SENT).length, 2, "빈 입력");
+  assert.equal(reportBody([r9], NOW, state), reportBody([r9], NOW, state), "멱등");
+  assert.deepEqual(readState(body), state);
+});
+
+test("reportBody 기준 줄은 순찰 부족의 🟡 예외를 판정과 같게 알린다", () => {
+  const PAT = "순찰이 24시간에 36회 미만(단 일시정지 중이거나 최근 6시간 순찰이 9회 이상이면 🟡)·지킴이 꺼짐·3시간 넘게 사람 판단을 기다리는 계획(PM 자동 재개가 끝난 뒤)은 🔴";
+  const SENT = "권한에 막힌 호출 수는 스텝 PR에 적힌 줄만 세요(엔진 2.95.1부터 줄에 총수가 적혀 다 세고, 이름을 못 적은 9종째부터는 '그 밖'으로 묶어요. 그 전 줄은 많은 순 8종까지만 적혀 실제보다 적을 수 있어요).";
+  const state = { level: "green", notifiedDay: null };
+  const body = reportBody([judgeRepo({ repo: "o/a", patrol: 72 })], NOW, state);
+  const line = body.split("\n").find((l) => l.startsWith("기준:"));
+  assert.ok(line.includes(PAT));
+  assert.equal(body.split(PAT).length, 2, "정확히 1번");
+  assert.ok(line.indexOf(PAT) < line.indexOf("ℹ️는 참고만."));
+  assert.ok(line.indexOf("ℹ️는 참고만.") < line.indexOf(SENT));
+  assert.ok(line.indexOf(SENT) < line.indexOf("밤(23~08시 KST)"));
+  assert.equal(reportBody([], NOW, state).split(PAT).length, 2, "빈 입력");
+  assert.equal(reportBody([], NOW, state), reportBody([], NOW, state), "멱등");
+  assert.equal(judgeRepo({ repo: "o/a", patrol: 20, patrolRecent: 0, paused: true }).level, "yellow");
+  assert.equal(judgeRepo({ repo: "o/a", patrol: 20, patrolRecent: 9 }).level, "yellow");
+  assert.equal(judgeRepo({ repo: "o/a", patrol: 20, patrolRecent: 8 }).level, "red");
+  assert.equal(judgeRepo({ repo: "o/a", patrol: 35 }).level, "red");
+  assert.equal(judgeRepo({ repo: "o/a", patrol: 36 }).level, "green");
+  assert.ok(!PAT.includes("|"));
+});
+
+
+test("2.95.1 checkRepo: 열린 Issue 조회가 실패해도 순찰·지킴이·막힌 호출은 따로 센다", async () => {
+  const fresh = new Date(NOW - 3600_000).toISOString();
+  const gh = fakeGh({
+    "/repos/o/h/issues": Object.assign(new Error("x"), { status: 502 }),
+    "/repos/o/h/actions/workflows/orchestrator.yml/runs?event=schedule": [{ id: 1, path: ".github/workflows/orchestrator.yml", event: "schedule", created_at: fresh }],
+    "/repos/o/h/actions/workflows/orchestrator.yml/runs?event=repository_dispatch": Object.assign(new Error("nf"), { status: 404 }),
+  });
+  const r = await checkRepo(gh, "o/h", NOW, { hub: true });
+  const texts = r.items.map((i) => i.text);
+  assert.ok(texts.some((t) => /^읽기 실패\(502\)/.test(t)), JSON.stringify(texts));
+  assert.ok(texts.some((t) => /지난 24시간 순찰 1\/72회/.test(t)), "순찰이 적은 것도 보인다");
+  assert.ok(texts.some((t) => /순찰 지킴이\(keeper\.yml\)가 꺼져 있음/.test(t)), "지킴이 점검도 돈다");
+  assert.equal(r.level, "red");
+  assert.ok(gh.calls.some(([, p]) => p.includes("/pulls?state=all")), "막힌 호출 조회도 한다");
+  // 실행 조회가 실패해도 열린 알림은 보인다
+  const g2 = fakeGh({
+    "/repos/o/q/issues": [{ number: 5, title: "[알림] x", html_url: "a", labels: [{ name: "orch:alert" }], updated_at: fresh }],
+    "/repos/o/q/actions/workflows/orchestrator.yml/runs?event=schedule": Object.assign(new Error("x"), { status: 500 }),
+  });
+  const r2 = await checkRepo(g2, "o/q", NOW);
+  assert.ok(r2.items.some((i) => /^열린 알림/.test(i.text)));
+  assert.ok(!r2.items.some((i) => /순찰 0\//.test(i.text)), "못 읽은 순찰을 0회로 보이지 않는다");
+});
+
+
+test("2.96.0 사람 판단 대기 계획: 멈춘 지 3시간이면 🔴·멘션, 시각은 중단 시각(blockedAt) 기준", async () => {
+  // 재발 방지: 2026-12-06~11 퀀트 계획 10개(#361 등)가 'PM 점검 — 사람 판단 필요' 댓글만 남긴 채 4~5일 멈췄고,
+  // 건강검진은 24시간 넘어야 🟡(멘션 없음)이었다. 12-12 ai-teaching #296도 03:36Z 멈춤 → 12:05Z에야 사람이 재개(8.5시간).
+  const at = (h) => new Date(NOW - h * 3600_000).toISOString();
+  const st = (blockedAt) => `<!-- orch-state:v1 ${JSON.stringify({ v: 1, status: "blocked", blockedAt, updatedAt: blockedAt })} -->`;
+  const issue = (number, blockedAt, updated_at = at(0.1)) => ({ number, title: `[plan] ${number}`, html_url: `u${number}`, labels: [{ name: "orch:blocked" }], body: st(blockedAt), updated_at });
+  const gh = fakeGh({ "/repos/o/t/issues": [
+    issue(296, at(4)),           // 4시간 전 멈춤, 방금 댓글이 달려 updated_at은 새것 → 그래도 알림
+    issue(361, at(5 * 24)),      // 5일 멈춤 → 알림
+    issue(400, at(1)),           // 1시간 전 멈춤 → 아직 PM 자동 재개 몫
+    { ...issue(401, at(9)), labels: [] },   // 멈춤 표시 없음(취소·재개됨) → 아님
+  ] });
+  const r = await checkRepo(gh, "o/t", NOW);
+  const waits = r.items.filter((i) => /사람 판단을 기다리는 계획/.test(i.text));
+  assert.deepEqual(waits.map((i) => /#(\d+)/.exec(i.text)[1]), ["296", "361"]);
+  assert.ok(waits.every((i) => i.level === "red"));
+  assert.match(waits[0].text, /멈춘 지 4시간 넘음/); assert.match(waits[1].text, /멈춘 지 120시간 넘음/);
+  assert.match(waits[0].text, /orch:go\(재개\)나 orch:cancel\(취소\)/);
+  // 낮(09:30 KST)엔 바로 주인 멘션, 같은 날 다시는 안 함, 밤엔 아침까지 미룸
+  assert.equal(decideNotify({ level: "green" }, overall([r]), NOW), "red");
+  assert.equal(decideNotify({ level: "red", notifiedDay: kstDay(NOW) }, overall([r]), NOW), null);
+  assert.equal(decideNotify({ level: "green" }, overall([r]), Date.parse("2026-12-11T15:00:00Z")), null, "00:00 KST는 조용한 시간");
+  assert.match(notifyBody("jh", "red", [r]), /#296.*\n.*#361/s);
+});
