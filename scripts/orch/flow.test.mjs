@@ -175,8 +175,10 @@ function fakeGitHub() {
     if (p === "/pulls" && method === "GET") {
       const head = (u.searchParams.get("head") ?? "").split(":")[1];
       // 2.100.5: head 없이 부르면 열린 PR 전부(취소 때 run 갈래 PR을 모두 닫으려고)
-      return json(200, page > 1 ? [] : Object.values(db.issues).filter((i) => i.pull_request && i.state === "open" && (head === undefined || i.head?.ref === head)));
+      const st = u.searchParams.get("state") ?? "open";   // 2.141.0: G11은 state=all로 합쳐진 PR도 봄
+      return json(200, page > 1 ? [] : Object.values(db.issues).filter((i) => i.pull_request && (st === "all" || i.state === st) && (head === undefined || i.head?.ref === head)));
     }
+    if (p === "/contents/scripts/screens/run.mjs") return db.screensRun ? json(200, { sha: "screens-run", content: "" }) : json(404, {});   // 2.141.0 화면 시안
     if (p === "/contents/docs/impact-map.json") return db.impactMap ? json(200, { content: Buffer.from(JSON.stringify(db.impactMap)).toString("base64") }) : json(404, {});   // 2.120.0
     if (p === "/contents/package.json") {
       const pkg = db.pkg[u.searchParams.get("ref")];
@@ -4505,4 +4507,98 @@ test("2.139.0 순찰 G10: 소유자가 붙인 orch:go가 10분째 남은 계획�
   await fire("schedule", {});
   assert.equal(db.dispatches.length, again, "같은 계획을 두 번 시작하지 않음");
   for (const i of [stranger, fresh, missed]) i.state = "closed";
+});
+
+// 2.141.0 재발 방지: 화면 시안 먼저 — 12-19 사용자 "화면적용은 아직, 이미지로 먼저 보여줘, 반드시". 화면 파일이 바뀐 계획은
+// 자동 모드에서도 사용자가 사파리 사진을 보고 계획 Issue에 orch:screen-ok를 (마지막 커밋 뒤에, 소유자가) 붙여야 main에 반영한다.
+test("2.141.0 화면 시안 먼저: 화면 파일이 바뀐 계획은 CI가 통과해도 소유자의 orch:screen-ok 전까지 반영하지 않고, 붙이면 반영", async () => {
+  closeOthers();
+  db.screensRun = true;
+  db.impactMap = { uiPaths: ["src/**"] };
+  db.finalSha = null; db.compareCommits = null;   // 앞 시험이 남긴 최종 PR 커밋 목록을 지움
+  try {
+    const issue = db.newIssue(plan(2));
+    const n = issue.number;
+    await fire("issues", { action: "labeled", label: { name: "orch:go" }, sender: { login: "o" }, issue });
+    for (const [k, s] of [[1, "f1".repeat(20)], [2, "f2".repeat(20)]]) {
+      db.refs[C.stepBranch(n, k)] = s;
+      await publish(n, "implement", k);
+      ciPass(s);
+      await codexSays(state(n).pr, s, "completed", false);
+    }
+    const final = db.issues[state(n).finalPr];
+    assert.equal(state(n).status, "finalizing");
+    assert.equal(state(n).screenGate, true, "화면 파일(src/text.mjs) → 화면 시안 대상");
+    db.commitInfo = { ...(db.commitInfo ?? {}), [final.head.sha]: { commit: { committer: { date: "2026-12-19T10:00:00Z" } } } };
+    ciPass(final.head.sha);
+    await ciDone(final.number);
+    assert.ok(!final.merged_at, "CI 통과만으로는 반영 안 함");
+    assert.ok(db.comments[n].some((c) => /화면 시안 확인 필요/.test(c.body)), "사진 확인 부탁 댓글");
+    assert.ok(issue.labels.some((l) => l.name === "orch:screen-review") && final.labels.some((l) => l.name === "orch:screen-review"));
+    const asks = db.comments[n].filter((c) => /화면 시안 확인 필요/.test(c.body)).length;
+    await ciDone(final.number);
+    assert.equal(db.comments[n].filter((c) => /화면 시안 확인 필요/.test(c.body)).length, asks, "같은 커밋에 두 번 묻지 않음");
+    // 남이 붙이거나, 마지막 커밋보다 먼저 붙인 확인은 세지 않는다
+    (db.events ??= {})[n] = [{ event: "labeled", label: { name: "orch:screen-ok" }, actor: { login: "x" }, created_at: "2026-12-19T10:05:00Z" }];
+    await fire("issues", { action: "labeled", label: { name: "orch:screen-ok" }, sender: { login: "x" }, issue });
+    assert.ok(!final.merged_at, "소유자가 아닌 확인");
+    db.events[n] = [{ event: "labeled", label: { name: "orch:screen-ok" }, actor: { login: OWNER.login }, created_at: "2026-12-19T09:00:00Z" }];
+    await fire("issues", { action: "labeled", label: { name: "orch:screen-ok" }, sender: OWNER, issue });
+    assert.ok(!final.merged_at, "마지막 커밋보다 먼저 붙인 확인");
+    db.events[n] = [{ event: "labeled", label: { name: "orch:screen-ok" }, actor: { login: OWNER.login }, created_at: "2026-12-19T10:05:00Z" }];
+    await fire("issues", { action: "labeled", label: { name: "orch:screen-ok" }, sender: OWNER, issue });
+    assert.ok(final.merged_at, "소유자가 사진을 보고 확인 → 반영");
+  } finally {
+    db.screensRun = false; db.impactMap = null;
+  }
+});
+
+test("2.141.0 화면 밖 파일만 바뀐 계획은 화면 시안을 묻지 않고 지금처럼 반영", async () => {
+  closeOthers();
+  db.screensRun = true;
+  db.impactMap = { uiPaths: ["app/**/*.tsx"] };
+  db.finalSha = null; db.compareCommits = null;   // 앞 시험이 남긴 최종 PR 커밋 목록을 지움
+  try {
+    const issue = db.newIssue(plan(2));
+    const n = issue.number;
+    await fire("issues", { action: "labeled", label: { name: "orch:go" }, sender: { login: "o" }, issue });
+    for (const [k, s] of [[1, "f3".repeat(20)], [2, "f4".repeat(20)]]) {
+      db.refs[C.stepBranch(n, k)] = s;
+      await publish(n, "implement", k);
+      ciPass(s);
+      await codexSays(state(n).pr, s, "completed", false);
+    }
+    const final = db.issues[state(n).finalPr];
+    assert.ok(!state(n).screenGate);
+    ciPass(final.head.sha);
+    await ciDone(final.number);
+    assert.ok(final.merged_at);
+    assert.ok(!db.comments[n].some((c) => /화면 시안 확인 필요/.test(c.body)));
+  } finally {
+    db.screensRun = false; db.impactMap = null;
+  }
+});
+
+// 2.141.0 순찰 G11: 엔진 밖 PR — 12-19 퀀트 #558(갈래 pm/round21-a1, orch:pm 없음)처럼 직접 들어온 PR.
+test("2.141.0 순찰 G11: 엔진 밖 PR을 [엔진 밖 작업] Issue에 한 번씩 적고, 열린 것에는 orch:pm을 붙임", async () => {
+  closeOthers();
+  const merged = db.newIssue("직접 PR", OWNER, { title: "실험실 화면 직접 고침", pull_request: {}, state: "closed", merged_at: new Date().toISOString(), head: { ref: "pm/lab-screen" }, base: { ref: "main" } });
+  const open = db.newIssue("열린 직접 PR", OWNER, { title: "열린 직접 PR", pull_request: {}, state: "open", head: { ref: "feature/x" }, base: { ref: "main" } });
+  const engine = db.newIssue("엔진 PR", OWNER, { title: "[run #1] Step 1", pull_request: {}, state: "open", head: { ref: "orch/run-1-step-1" }, base: { ref: "main" } });
+  try {
+    await fire("schedule", {});
+    const alerts = () => Object.values(db.issues).filter((i) => !i.pull_request && i.state === "open" && i.labels.some((l) => l.name === "orch:outside"));
+    assert.equal(alerts().length, 1);
+    assert.match(alerts()[0].body, new RegExp(`- #${merged.number} `));
+    assert.match(alerts()[0].body, new RegExp(`- #${open.number} `));
+    assert.doesNotMatch(alerts()[0].body, new RegExp(`- #${engine.number} `), "엔진 PR은 안 적음");
+    assert.ok(open.labels.some((l) => l.name === "orch:pm"), "열린 엔진 밖 PR → orch:pm(pm-merge 규칙)");
+    const body = alerts()[0].body;
+    await fire("schedule", {});
+    assert.equal(alerts().length, 1);
+    assert.equal(alerts()[0].body, body, "이미 적은 PR은 다시 안 적음");
+    for (const i of alerts()) i.state = "closed";
+  } finally {
+    for (const i of [merged, open, engine]) i.state = "closed";
+  }
 });

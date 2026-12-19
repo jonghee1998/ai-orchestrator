@@ -240,6 +240,18 @@ const CASES = {
          no({ ...plan, pull_request: {} }, {}, "PR");
          no({ ...plan, updated_at: undefined }, {}, "바뀐 시각을 모르면 안 함");
        }],
+  // 2.141.0 12-19 퀀트 #557·#558·#560·#562: 계획도 orch:pm도 아닌 PR로 직접 반영 → 엔진 검수·사파리 화면 검사·화면 시안이 안 따라감.
+  G11: [() => {
+         assert.ok(rules(reconcileRepo({ watchOutside: true, hasToken: true })).includes("G11:outsideWork"), "순찰마다 봄");
+         assert.ok(rules(reconcileRepo({ watchOutside: true, hasToken: true, gated: true, auto: false })).includes("G11:outsideWork"), "일시정지·수동 모드여도 알림은 함");
+         const src = fs.readFileSync(path.join(HUB, "scripts/orch/main.mjs"), "utf8");
+         assert.match(src, /watchOutside: true/, "순찰이 G11을 켬");
+         assert.match(src, /a\.act === "outsideWork"\) await checkOutsideWork\(\)/, "G11 연결");
+       },
+       () => {
+         assert.ok(!rules(reconcileRepo({ watchOutside: true, hasToken: false })).includes("G11:outsideWork"), "Issue를 쓸 토큰이 없으면 건너뜀");
+         assert.ok(!rules(reconcileRepo({ hasToken: true })).includes("G11:outsideWork"), "켜지 않으면 안 봄(기존 호출 그대로)");
+       }],
   // 2.95.5: planOpen은 판정 함수(C.blocksNextPlan)를 받아 세기만 한다.
   G2: [() => {
          assert.equal(planOpen([{ title: "[plan] a", state: "open", labels: [], body: '<!-- orch-state:v1 {"v":1,"status":"cancelled"} -->' }], C.blocksNextPlan), false, "취소된 계획만 있으면 plan-next를 부름");
