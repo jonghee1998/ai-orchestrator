@@ -124,3 +124,13 @@ test("2.141.0 허브 자기 ci.yml도 사파리 사진 점검을 통과(webkit �
   const ci = readFileSync(new URL("../../.github/workflows/ci.yml", import.meta.url), "utf8");
   assert.deepEqual(safariGaps({ ci, hasScreens: true }), []);
 });
+
+test("2.142.0 화면 검사 기준 한 곳(SCREEN_MATRIX): 사진 확인이 이 기준을 그대로 따르고, 기준을 바꾸면 어긋난 저장소가 실패", async () => {
+  const { SCREEN_MATRIX, proofProblems: pp, matrixText } = await import("./screens-proof.mjs");
+  assert.deepEqual(SCREEN_MATRIX.map((m) => [m.browser, m.widths]), [["webkit", [390, 360]], ["chromium", [390]]]);
+  const shots = ["home-webkit-390.png", "home-webkit-360.png", "home-390.png"];
+  assert.deepEqual(pp(shots).problems, []);
+  const wider = [...SCREEN_MATRIX, { browser: "chromium", label: "크롬", widths: [360] }];
+  assert.equal(pp(shots, wider).problems.length, 1, "기준에 크롬 360을 더하면 그 사진이 없는 저장소는 실패");
+  assert.match(matrixText(), /사파리\(WebKit\) 390·360, 크롬 390/);
+});

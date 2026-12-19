@@ -15,6 +15,7 @@ import { client } from "./github.mjs";
 import { TIMERS } from "./reconcile.mjs";
 import { applyWeeklyLock } from "./weekly-lock.mjs";
 import { hasPreflightLine } from "./pm-preflight.mjs";
+import { WORDING_REVIEW } from "./wording.mjs";
 import { SCREEN_REVIEW, screenAskMark, screenGateFiles, screenApproved, screenAskText } from "./screen-gate.mjs";
 
 export const PM_LABEL = "orch:pm";
@@ -188,6 +189,7 @@ export function pmReviewPrompt(pr, codexFindings = [], previous = []) {
     // 허용 안 된 명령(npm run typecheck 등)이 거절돼 "못 돌렸다"는 군말이 판정에 섞였다(#520 검수: 거절 3번).
     `- ${CI_PASSED_LINE}`,
     "- 의심 가는 동작만 `node`로 작은 확인을 하거나 관련 테스트 파일 하나를 `node --test 파일`로 돌린다. 추측으로 FAIL하지 않는다.",
+    WORDING_REVIEW,
     "## 결과 (반드시 작성)",
     "`.orch/REVIEW.json`에 아래 JSON만 쓴다:",
     '{"verdict":"PASS"|"FAIL","summary":"판정 근거 2~4줄","findings":[{"path":"src/x.mjs","line":12,"body":"무엇이 왜 문제이고 기대 동작은 무엇인지"}]}',
