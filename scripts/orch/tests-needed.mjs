@@ -74,7 +74,7 @@ export function decide({ changed, lightPaths, dataPaths = [], event, refs = null
     if (!/\.py$/.test(t) || !SAFE.test(t)) return { full: true, why: `${f}를 ${t}가 읽음(일부만 돌릴 수 없는 테스트)` };
     tests.add(t);
   }
-  if (tests.size) return { full: false, tests: [...tests].sort(), why: `바뀐 파일 ${changed.length}개 모두 화면만 — 그 파일을 읽는 데이터 테스트 ${tests.size}개만 돌림` };
+  if (tests.size) return { full: false, tests: [...tests].sort(), why: `바뀐 파일 ${changed.length}개 모두 ${other ? "데이터 테스트와 무관하거나 테스트가 글자로 읽기만 함" : "화면만"} — 그 파일을 읽는 데이터 테스트 ${tests.size}개만 돌림` };
   if (other) return { full: false, tests: [], why: `바뀐 파일 ${changed.length}개 모두 데이터와 무관(데이터 경로 아님·데이터 테스트가 안 불러 씀) — 데이터 테스트 건너뜀` };
   return { full: false, tests: [], why: `바뀐 파일 ${changed.length}개 모두 화면만(lightTestPaths) — 데이터 테스트 건너뜀` };
 }
@@ -105,7 +105,10 @@ export function heavyDeps(files, readFile, heavyGlobs = [], pkgNames = null) {
       try { text = readFile(f); } catch { out.unknown = `${f}를 못 읽음`; continue; }
       const hit = PY_DYNAMIC.exec(text);
       if (hit) out.unknown = `파이썬 데이터 테스트 쪽 ${f}가 읽는 파일을 글자로 못 정함(${hit[0].trim().slice(0, 30)})`;
-      for (const r of textRefs(text, f, set, byName)) link(r, t);
+      else { const why = pyDynamicRead(text); if (why) out.unknown = `파이썬 데이터 테스트 쪽 ${f}: ${why}`; }
+      // 테스트 자신이 글자로 읽는 파일은 heavyRefs가 잇는다(바뀌면 그 테스트만 골라 돌림). 불러 쓰는 모듈이 읽는 파일은
+      // 어느 테스트가 쓰는지 몰라 deps에 넣어 전체로 본다(Claude 검수 지적 8).
+      if (f !== t) for (const r of textRefs(text, f, set, byName)) link(r, t);
       for (const r of pyImports(text, f, set)) if (!seen.has(r)) { seen.add(r); link(r, t); todo.push(r); }
     }
   }
@@ -169,6 +172,68 @@ export function stripJsComments(src) {
     out += c;
   }
   return out;
+}
+
+const PY_READ = /\bopen\s*\(|\.(?:read_text|read_bytes|open)\s*\(|\b(?:read_csv|read_json|read_parquet|read_excel|read_table|read_pickle|read_feather|loadtxt|genfromtxt|load)\s*\(/g;
+const PY_LIT = /^[rRbBuU]{0,2}(["'])[^"'\n]*\1$/;
+const PY_DIR = /^(?:ROOT|HERE|BASE|BASE_DIR|ROOT_DIR|REPO|DATA_DIR|Path\(__file__\)(?:\.resolve\(\))?(?:\.parent)*|Path\.cwd\(\)|__file__|os\.path\.dirname\(__file__\))$/;
+/** 파이썬 경로 식이 글자로 정해지는지: "a.json", ROOT / "a" / "b.json", os.path.join(ROOT, "a.json"), Path("a.json"). */
+export function pyStaticPath(expr) {
+  let e = String(expr ?? "").trim();
+  while (/^\(([\s\S]*)\)$/.test(e) && balanced(e.slice(1, -1))) e = e.slice(1, -1).trim();
+  if (PY_LIT.test(e)) return true;
+  let m = /^(?:pathlib\.)?Path\s*\(([\s\S]*)\)$/.exec(e);
+  if (m) return splitTop(m[1]).every((x) => PY_LIT.test(x.trim()) || PY_DIR.test(x.trim())) && splitTop(m[1]).some((x) => PY_LIT.test(x.trim()));
+  m = /^os\.path\.join\s*\(([\s\S]*)\)$/.exec(e);
+  if (m) return splitTop(m[1]).every((x) => PY_LIT.test(x.trim()) || PY_DIR.test(x.trim()));
+  const parts = splitSlash(e);
+  if (parts.length > 1) return parts.every((x) => PY_LIT.test(x) || PY_DIR.test(x) || pyStaticPath(x)) && parts.some((x) => PY_LIT.test(x));
+  return false;
+}
+function balanced(s) { let d = 0; for (const c of s) { if (c === "(") d++; else if (c === ")" && --d < 0) return false; } return d === 0; }
+/** 괄호 깊이 0의 '/'로 나눔(글자 안은 그대로). */
+function splitSlash(s) {
+  const out = []; let depth = 0, q = null, cur = "";
+  for (let i = 0; i < s.length; i++) {
+    const c = s[i];
+    if (q) { cur += c; if (c === "\\") cur += s[++i] ?? ""; else if (c === q) q = null; continue; }
+    if (c === '"' || c === "'") q = c;
+    if (c === "(" || c === "[") depth++;
+    if (c === ")" || c === "]") depth--;
+    if (c === "/" && depth === 0) { out.push(cur.trim()); cur = ""; } else cur += c;
+  }
+  out.push(cur.trim());
+  return out.filter(Boolean);
+}
+/** 메서드 호출(.read_text( 등) 바로 앞의 받는 쪽 식. 괄호 식이면 그 괄호째, 아니면 이름. */
+function receiverBefore(text, at) {
+  let i = at - 1;
+  if (text[i] === ")") {
+    let d = 0;
+    for (; i >= 0; i--) { if (text[i] === ")") d++; else if (text[i] === "(" && --d === 0) break; }
+    let j = i - 1;
+    while (j >= 0 && /[\w.]/.test(text[j])) j--;   // Path(...) 처럼 이름이 붙은 호출
+    return text.slice(j + 1, at);
+  }
+  let j = i;
+  while (j >= 0 && /[\w.]/.test(text[j])) j--;
+  return text.slice(j + 1, at);
+}
+/** 파이썬 읽기 호출 중 하나라도 대상을 글자로 못 정하면 그 이유, 다 정해지면 ''. JS의 dynamicRead와 같은 규칙(Claude 검수 지적 8). */
+function pyDynamicRead(text) {
+  for (const m of text.matchAll(PY_READ)) {
+    const name = m[0].replace(/\s*\($/, "");
+    if (name.startsWith(".")) {
+      const recv = receiverBefore(text, m.index);
+      if (!pyStaticPath(recv)) return `읽는 파일을 글자로 못 정함(${recv.slice(0, 40)}${name}())`;
+      continue;
+    }
+    const args = argsAt(text, m.index + m[0].length);
+    const first = args === null ? "" : (splitTop(args)[0] ?? "");
+    if (name === "load" && /\b(?:json|pickle|tomllib|toml|marshal)\.$/.test(text.slice(Math.max(0, m.index - 10), m.index))) continue;   // 파일 객체를 받음: 그 파일을 연 open(...)이 따로 걸린다
+    if (!pyStaticPath(first)) return `읽는 파일을 글자로 못 정함(${name}(${first.slice(0, 40)}))`;
+  }
+  return "";
 }
 
 /** 파이썬 import → 저장소 .py 파일(못 찾으면 바깥 패키지로 보고 건너뜀). 상대 import(from .x)는 그 파일 폴더 기준. */

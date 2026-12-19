@@ -325,8 +325,21 @@ test("2.127.0 (따로 띄운 점검이 찾은 구멍 1~8): 데이터만 기준 �
   // [경로] 8 파이썬 + 잇기·% 경로, 테스트 폴더 기준 상대 경로
   full(both({ "tests/test_r.py": 'json.load(open("config/" + n + ".json"))', "config/rules.json": "{}" }, ["config/rules.json"], ["tests/**/*.py"]), "+ 잇기");
   full(both({ "tests/test_r.py": 'open("config/%s.json" % n)', "config/rules.json": "{}" }, ["config/rules.json"], ["tests/**/*.py"]), "% 잇기");
-  full(both({ "tests/test_g.py": 'HERE = Path(__file__).parent\n(HERE / "golden/out.csv").read_text()', "tests/golden/out.csv": "a" }, ["tests/golden/out.csv"], ["tests/**/*.py"]), "테스트 폴더 기준");
+  const gold = both({ "tests/test_g.py": 'HERE = Path(__file__).parent\n(HERE / "golden/out.csv").read_text()', "tests/golden/out.csv": "a" }, ["tests/golden/out.csv"], ["tests/**/*.py"]);
+  assert.deepEqual([gold.data.full, gold.data.tests], [false, ["tests/test_g.py"]], "테스트 폴더 기준 → 그 테스트를 골라 돌림");
   // [빈 값] 화면 경로 파일이라도 데이터 테스트가 불러 쓰면 전체(데이터만 기준 모드)
   assert.equal(both({ "tests/p.test.mjs": 'import { c } from "../app/const.mjs";', "app/const.mjs": "" }, ["app/const.mjs"], ["tests/**"]).data.full, true, "화면 경로인데 데이터 테스트가 불러 씀(allow는 예전처럼 건너뜀)");
+  // [실패] 파이썬이 변수 경로로 읽음(open(ROOT / p)·read_csv(변수)·Path(x).read_text()) → 모름 → 전체(Claude 검수 지적 8)
+  full(both({ "tests/test_rules.py": 'm = json.load(open(ROOT / "config" / "manifest.json"))\nfor p in m["files"]: yaml.safe_load(open(ROOT / p))', "config/manifest.json": "{}", "config/rules.yaml": "" }, ["config/rules.yaml"], ["tests/**/*.py"]), "open(ROOT / p)");
+  for (const src of ["df = pd.read_csv(path_var)", "x = Path(x).read_text()", "a = np.load(path)"])
+    assert.match(heavyDeps(["tests/test_r.py"], () => src, ["tests/**/*.py"]).unknown ?? "", /글자로 못 정함/, src);
+  for (const src of ['df = pd.read_csv("data/a.csv")', 'with open("a.json") as f: d = json.load(f)', 't = (ROOT / "docs/ui-notes.md").read_text(encoding="utf-8")', 'open(os.path.join(ROOT, "a.json"))'])
+    assert.equal(heavyDeps(["tests/test_r.py"], () => src, ["tests/**/*.py"]).unknown, undefined, src);
+  // [겹침] 파이썬 테스트가 글자로 읽는 화면 경로 파일 → 데이터만 기준 모드도 그 테스트만 골라 돌림(설명대로, Claude 검수 지적 8의 2)
+  const ui = both({ "tests/test_ui.py": 'open("app/page.tsx").read()', "app/page.tsx": "" }, ["app/page.tsx"], ["tests/**/*.py"]);
+  assert.deepEqual([ui.allow, ui.data.full, ui.data.tests], [false, false, ["tests/test_ui.py"]]);
+  // 화면 경로 밖 파일을 파이썬 테스트가 글자로 읽으면 데이터만 기준 모드는 그 테스트만 골라 돌림(allow는 전체)
+  const cf = both({ "tests/test_c.py": 'open("config/a.yaml").read()', "config/a.yaml": "" }, ["config/a.yaml"], ["tests/**/*.py"]);
+  assert.deepEqual([cf.allow, cf.data.full, cf.data.tests], [true, false, ["tests/test_c.py"]]);
   assert.ok(RUNNER_CONFIG.includes("uv.lock"));
 });
