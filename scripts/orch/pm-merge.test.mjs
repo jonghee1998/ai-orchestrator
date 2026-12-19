@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import fs from "node:fs";
-import { decidePmMerge, HUMAN_ONLY_RE, RECUR_REASON, CONFLICT_REASON, conflictMark, needsNote, pmReviewPrompt, CI_PASSED_LINE, shouldDisableAutoMerge, disableAutoMerge, preflightWarning, PREFLIGHT_WARN } from "./pm-merge.mjs";
+import { SELF_CHECKS, decidePmMerge, HUMAN_ONLY_RE, RECUR_REASON, CONFLICT_REASON, conflictMark, needsNote, pmReviewPrompt, CI_PASSED_LINE, shouldDisableAutoMerge, disableAutoMerge, preflightWarning, PREFLIGHT_WARN } from "./pm-merge.mjs";
 import * as C from "./core.mjs";
 import { CODEX_BOT } from "./core.mjs";
 
@@ -228,4 +228,15 @@ test("2.119.0 Codex 앱이 이 PR에 글을 한 번도 안 남겼으면 10분 �
   assert.match(decidePmMerge(base({ comments: [fake, ask], nowMs: T + 10 * 60_000 })).reason, /no_sign/);
   // 10분 뒤 Codex 판정이 오면 그것으로 반영
   assert.equal(decidePmMerge(base({ comments: [ask, { ...codex(SHA, false)[0], created_at: "2026-12-05T03:11:00Z" }], nowMs: T + 12 * 60_000 })).action, "merge");
+});
+
+test("2.144.1: 미리 시험 검사(engine-canary)가 진행 중·실패여도 PM PR 합치기를 막지 않음", async () => {
+  for (const c of [{ status: "in_progress", conclusion: null }, { status: "completed", conclusion: "failure", completed_at: "2026-12-20T00:00:00Z" }]) {
+    const d = decidePmMerge(base({ checks: [{ name: "test", status: "completed", conclusion: "success" }, { name: "engine-canary", ...c }] }));
+    assert.equal(d.action, "merge", JSON.stringify(c));
+  }
+  assert.ok(SELF_CHECKS.includes("engine-canary"));
+  const fs = await import("node:fs");
+  const y = fs.readFileSync(new URL("../../.github/workflows/canary.yml", import.meta.url), "utf8");
+  assert.match(y, /^    name: engine-canary\b/m, "canary.yml 잡 이름과 SELF_CHECKS가 같음");
 });
