@@ -2096,6 +2096,11 @@ async function prepare() {
   const impl = env.IMPL === "codex" ? "codex" : "claude";
   setOutput("impl", impl);
   fs.writeFileSync(path.join(env.RUNNER_TEMP ?? ".", "work-prompt.md"), prompt);
+  // 2.134.0: 구현 회차는 완료 기준 목록을 남긴다 — case-check가 번호마다 '(완료 N)' 줄이 표에 있는지 본다(허브 #668 재현 3차·9차).
+  if (mode === "implement") {
+    try { fs.writeFileSync(path.join(env.RUNNER_TEMP ?? ".", "done-when.json"), JSON.stringify(run.plan.steps.find((x) => x.id === step)?.done_when ?? [])); }
+    catch (e) { log(`완료 기준 목록 못 남김(건너뜀): ${e.message}`); }
+  }
   // Same step failed review twice: Codex (read-only) diagnoses the root cause before the next fix.
   const diagnose = mode === "fix" && !st.mergeMain && !st.ciFix && (st.retries ?? 0) >= 2;
   setOutput("diagnose", diagnose ? "true" : "false");
