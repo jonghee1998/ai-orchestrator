@@ -4819,3 +4819,50 @@ test("2.143.3 새 주소 화면 시안: 사진 목록에서 줄을 지우거나 
   assert.equal(st.status, "fixing");
   assert.match(st.fixNote, /scripts\/screens\/routes\.mjs/);
 });
+
+// 2.143.3(#757 검수): 확인 라벨이 최종 CI보다 먼저 붙으면 같은 코드면 스텝 사진·CI로 합치고, 저장소 규칙(필수 검사)이 합치기를 거절하면
+// 멈추지 않고(ciReuseOff) 최종 PR 자기 CI를 기다렸다가 합친다.
+test("2.143.3 한 단계 시안: 최종 CI가 도는 중에 확인 라벨이 붙으면 같은 코드로 합치고, 합치기가 거절되면 멈추지 않고 최종 CI를 기다림", async () => {
+  for (const refuse of [false, true]) {
+    closeOthers();
+    db.screensRun = true;
+    db.impactMap = { uiPaths: ["src/ui/**"] };
+    const savedFiles = db.compareFiles, savedWait = process.env.ORCH_READ_WAIT_MS;
+    process.env.ORCH_READ_WAIT_MS = "0";
+    db.compareFiles = ["src/ui/page.mjs"];
+    db.finalSha = refuse ? H("fc2") : H("fc1"); db.compareCommits = null;
+    try {
+      const issue = db.newIssue(mockupPlan(1));
+      const n = issue.number;
+      await fire("issues", { action: "labeled", label: { name: "orch:go" }, sender: { login: "o" }, issue });
+      const s = refuse ? H("cc2") : H("cc1");
+      db.refs[C.stepBranch(n, 1)] = s;
+      await publish(n, "implement", 1);
+      const pr1 = state(n).pr;
+      db.issues[pr1].merge_commit_sha = H("5f");
+      db.compareCommits = { [db.finalSha]: [{ sha: H("5f"), commit: { committer: { name: "GitHub" }, message: `[run #${n}] Step 1: 시안1 (#${pr1})` }, parents: [{}] }] };
+      db.checks[s] = [{ name: "screens", status: "completed", conclusion: "success", html_url: "u" }];
+      await ciDone(pr1);
+      const final = db.issues[state(n).finalPr];
+      db.checks[final.head.sha] = [{ name: "screens", status: "in_progress", conclusion: null, html_url: "u" }];
+      db.commitInfo = { ...(db.commitInfo ?? {}), [final.head.sha]: { commit: { committer: { date: "2026-12-19T10:00:00Z" } } } };
+      (db.events ??= {})[n] = [{ event: "labeled", label: { name: "orch:screen-ok" }, actor: { login: OWNER.login }, created_at: "2026-12-19T10:05:00Z" }];
+      if (refuse) db.unmergeableOnce = true;
+      await fire("issues", { action: "labeled", label: { name: "orch:screen-ok" }, sender: OWNER, issue });
+      if (!refuse) {
+        assert.ok(final.merged_at, "최종 CI가 도는 중이어도 같은 코드면 합침");
+        assert.ok(db.comments[n].some((c) => /같은 코드의 스텝 CI 통과/.test(c.body)), "완료 글에 같은 코드 이유(위험 낮음·CI 통과 아님)");
+      } else {
+        assert.ok(!final.merged_at, "거절됨");
+        assert.notEqual(state(n).status, "blocked", "멈추지 않음");
+        assert.equal(state(n).ciReuseOff, final.head.sha, "이 head는 최종 CI를 기다림");
+        db.checks[final.head.sha] = [{ name: "screens", status: "completed", conclusion: "success", html_url: "u" }];
+        await ciDone(final.number);
+        assert.ok(final.merged_at, "최종 CI 통과 뒤 합침");
+      }
+    } finally {
+      db.screensRun = false; db.impactMap = null; db.compareFiles = savedFiles; db.finalSha = null; db.compareCommits = null; db.unmergeableOnce = false;
+      if (savedWait === undefined) delete process.env.ORCH_READ_WAIT_MS; else process.env.ORCH_READ_WAIT_MS = savedWait;
+    }
+  }
+});

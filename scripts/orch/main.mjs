@@ -1384,10 +1384,12 @@ async function evaluateFinal(pr, n, opts = {}) {
   // 2.115.0: 스텝 1개 계획이면 같은 코드를 이미 통과한 스텝 PR CI를 쓰고, 최종 PR CI(시험장 4분 30초)를 기다리지 않는다.
   let reused = null, photosSha = null;
   // 2.143.3 한 단계 시안: 같은 코드(트리 같음·main 그대로·스텝 합치기뿐)면 스텝 PR이 찍은 사진으로 바로 확인을 묻는다.
-  const mock = isMockup(run.plan) && (ci.result === "pending" || ci.result === "none")
+  // 재사용으로 합치다 저장소 규칙에 거절된 head(ciReuseOff)는 최종 PR 자기 CI를 기다린다(2.115.0 스텝 CI 재사용과 같은 기준, #757 검수).
+  const mock = isMockup(run.plan) && (ci.result === "pending" || ci.result === "none") && st.ciReuseOff !== pr.head.sha
     ? await mockupReuse(run, pr).catch((e) => (log(`final PR #${pr.number}: mockup photo reuse check failed: ${e.message}`), null)) : null;
   if (mock?.ok) {
     photosSha = mock.stepSha;
+    reused = { ok: true, why: mock.why };   // 합치기가 거절되면 아래 catch가 ciReuseOff를 남기고 최종 CI를 기다린다·완료 글에 이유
     log(`final PR #${pr.number}: ${mock.why} -> not waiting for the same screens again`);
   } else if (ci.result === "pending" || ci.result === "none") {
     if (mock) log(`final PR #${pr.number}: mockup photos not reused (${mock.why})`);
