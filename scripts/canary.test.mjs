@@ -160,3 +160,17 @@ test("2.144.1 canary.yml: PR로 불려도 main 코드를 돌리고, 이 저장�
   assert.doesNotMatch(y, /pull_request_target/);
   assert.doesNotMatch(y.split("run:").slice(1).join(""), /\$\{\{/, "run 줄에 ${{ }} 직접 넣지 않음");
 });
+
+test("2.144.2 canary.yml: 잡이 건너뛰어질 PR 이벤트는 따로 줄을 세워 기다리던 main 반영 실행을 밀어내지 않음, 받는 조건과 줄 조건이 같음", async () => {
+  const fs = await import("node:fs");
+  const y = fs.readFileSync(new URL("../.github/workflows/canary.yml", import.meta.url), "utf8");
+  const group = /^  group: \$\{\{ (.*) \}\}$/m.exec(y)?.[1];
+  assert.ok(group, "concurrency group이 식");
+  assert.match(group, /&& 'canary' \|\| format\('canary-skip-\{0\}', github\.run_id\)$/);
+  const cond = (s) => s.replace(/\s+/g, " ").trim();
+  const jobIf = /if: >-\n((?:      .*\n)+)/.exec(y)?.[1];
+  assert.ok(jobIf);
+  const pr = cond(jobIf).replace(/^vars\.ORCH_PAUSED != 'on' && vars\.ORCH_PAUSED != 'true' && /, "");
+  assert.equal(cond(group.replace(/ && 'canary' \|\|.*$/, "")), pr, "잡이 받는 PR 조건 = 같은 줄에 서는 조건");
+  assert.match(y, /cancel-in-progress: false/);
+});
