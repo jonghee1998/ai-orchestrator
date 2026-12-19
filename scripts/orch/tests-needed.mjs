@@ -70,7 +70,7 @@ const IMPORT = /(?:\bimport\s*(?:[\w${}\s,*]+\s*from\s*)?|\bexport\s+[\w${}\s,*]
  * @param {string[]} files 저장소 추적 파일, @param {(f:string)=>string} readFile, @param {string[]} heavyGlobs 저장소 heavyTestPaths
  */
 export function heavyDeps(files, readFile, heavyGlobs = []) {
-  const set = new Set(files), out = new Map();
+  const set = new Set(files), out = new Map(), byName = namesOf(files);
   const heavy = files.filter((f) => JS.test(f) && (isHeavyTest(f) || match(f, heavyGlobs ?? [])));
   const resolve = (from, spec) => {
     const base = path.posix.normalize(path.posix.join(path.posix.dirname(from), spec));
@@ -84,6 +84,16 @@ export function heavyDeps(files, readFile, heavyGlobs = []) {
       if (!JS.test(f)) continue;
       let text = "";
       try { text = readFile(f); } catch { out.unknown = `${f}를 못 읽음`; continue; }
+      // 글자로 읽는 파일(fs.readFileSync("config/rules.json"), new URL("../data/x.json", import.meta.url))도 잇는다.
+      // 폴더 통째 읽기나, 읽기는 하는데 무엇을 읽는지 글자로 못 찾으면 모름 → 전체. 2026-12-19 Claude 검수 지적.
+      const read = textRefs(text, f, set, byName);
+      for (const r of read) {
+        if (r === t) continue;
+        if (!out.has(r)) out.set(r, []);
+        if (!out.get(r).includes(t)) out.get(r).push(t);
+      }
+      if (DIR_READ.test(text)) out.unknown = `${f}가 폴더를 통째로 읽음`;
+      else if (FILE_READ.test(text) && !read.length) out.unknown = `${f}가 읽는 파일을 글자로 못 찾음`;
       for (const m of text.matchAll(IMPORT)) {
         const spec = m[1];
         if (/^(?:@\/|~\/|#|\/)/.test(spec)) { out.unknown = `${f}의 별칭 import ${spec}`; continue; }
@@ -107,6 +117,30 @@ const JOIN = /(?:["'][\w.\-]+["']\s*[/,]\s*)+["'][\w.\-]+\.[A-Za-z0-9]+["']/g;
 // 슬래시 없는 파일 이름 글자("README.md"). 루트 파일이거나 폴더 변수에 이어 붙인 이름(DOCS / "HANDOFF.md")이라
 // 같은 이름의 추적 파일 모두에 잇는다(더 많이 돌리는 쪽으로 틀림). 2026-12-18 Codex P2.
 const BARE = /['"`]([A-Za-z0-9_@.\-[\]]+\.[A-Za-z0-9]+)['"`]/g;
+const DIR_READ = /\b(?:readdirSync|readdir|opendirSync|opendir|globSync|glob)\s*\(/;
+const FILE_READ = /\b(?:readFileSync|readFile|createReadStream|openSync)\s*\(|\bnew\s+URL\s*\([^)]*import\.meta\.url/;
+function namesOf(files) {
+  const byName = new Map();
+  for (const f of files) {
+    const b = path.posix.basename(f);
+    if (!byName.has(b)) byName.set(b, []);
+    byName.get(b).push(f);
+  }
+  return byName;
+}
+/** 글 안의 경로 글자 → 저장소 추적 파일. 저장소 뿌리 기준과 (from이 있으면) 그 파일 폴더 기준 둘 다 본다. */
+function textRefs(text, from, set, byName) {
+  const found = [...text.matchAll(LIT)].map((m) => m[1]);
+  for (const m of text.matchAll(JOIN)) found.push(m[0].match(/["'][^"']+["']/g).map((q) => q.slice(1, -1)).join("/"));
+  const out = new Set();
+  for (const m of text.matchAll(BARE)) if (!m[1].includes("/")) for (const f of byName.get(m[1]) ?? []) out.add(f);
+  for (const r of found) {
+    const cands = [path.posix.normalize(r.replace(/^\.\//, ""))];
+    if (from) cands.push(path.posix.normalize(path.posix.join(path.posix.dirname(from), r)));
+    for (const c of cands) if (set.has(c)) out.add(c);
+  }
+  return [...out];
+}
 
 /**
  * 데이터 테스트가 글자로 읽는 저장소 파일 → 그 테스트 파일들. 'docs/a.md' 같은 글자, 파이썬 경로 잇기
@@ -116,21 +150,12 @@ const BARE = /['"`]([A-Za-z0-9_@.\-[\]]+\.[A-Za-z0-9]+)['"`]/g;
  * @returns {Map<string, string[]>}
  */
 export function heavyRefs(files, readFile) {
-  const set = new Set(files), out = new Map(), byName = new Map();
-  for (const f of files) {
-    const b = path.posix.basename(f);
-    if (!byName.has(b)) byName.set(b, []);
-    byName.get(b).push(f);
-  }
+  const set = new Set(files), out = new Map(), byName = namesOf(files);
   for (const t of files.filter(isHeavyTest)) {
     let text = "";
     try { text = readFile(t); } catch { continue; }
-    const found = [...text.matchAll(LIT)].map((m) => m[1]);
-    for (const m of text.matchAll(JOIN)) found.push(m[0].match(/["'][^"']+["']/g).map((q) => q.slice(1, -1)).join("/"));
-    for (const m of text.matchAll(BARE)) if (!m[1].includes("/")) found.push(...(byName.get(m[1]) ?? []));
-    for (const r of found) {
-      const f = path.posix.normalize(r.replace(/^\.\//, ""));
-      if (f === t || !set.has(f)) continue;
+    for (const f of textRefs(text, null, set, byName)) {
+      if (f === t) continue;
       if (!out.has(f)) out.set(f, []);
       if (!out.get(f).includes(t)) out.get(f).push(t);
     }

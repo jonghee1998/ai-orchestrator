@@ -187,6 +187,31 @@ test("2.127.0 데이터만 기준: 데이터와 무관한 코드는 건너뛰고
   assert.equal(dh(["test-data/prices.test.mjs"]).full, true);
   assert.equal(dh(["test-data/new-spread.test.mjs"]).full, true, "새로 추가한 데이터 테스트");
   assert.equal(dh(["src/text.mjs"]).full, false);
+  // [경로] 데이터 테스트(또는 그 테스트가 불러 쓰는 모듈)가 글자로 읽는 파일 → 그 테스트(2.127.0 Claude 검수 지적 2)
+  const RD = {
+    "tests/data.test.mjs": 'import { x } from "../src/lib/x.mjs";',
+    "src/lib/x.mjs": 'import fs from "node:fs";\nexport const x = JSON.parse(fs.readFileSync("config/rules.json", "utf8"));',
+    "config/rules.json": "{}",
+    "test-data/u.test.mjs": 'const t = readFileSync(new URL("../fixtures/u.csv", import.meta.url));',
+    "fixtures/u.csv": "a",
+    "src/other.mjs": "",
+  };
+  const rd = heavyDeps(Object.keys(RD), (f) => RD[f] ?? "", ["tests/**", "test-data/**"]);
+  assert.equal(rd.unknown, undefined);
+  assert.deepEqual(rd.get("config/rules.json"), ["tests/data.test.mjs"], "모듈이 저장소 뿌리 기준으로 읽는 파일");
+  assert.deepEqual(rd.get("fixtures/u.csv"), ["test-data/u.test.mjs"], "테스트 폴더 기준 상대 경로");
+  const dr = (changed) => decide({ changed, lightPaths: LIGHT, dataPaths: [], event: "pull_request", mode: "data-only", deps: rd, heavyGlobs: ["tests/**", "test-data/**"] });
+  assert.equal(dr(["config/rules.json"]).full, true);
+  assert.equal(dr(["fixtures/u.csv"]).full, true);
+  assert.equal(dr(["src/other.mjs"]).full, false);
+  // [없음] 읽기는 하는데 무엇을 읽는지 글자로 못 찾음, 또는 폴더 통째 읽기 → 모름 → 전체
+  const dyn = heavyDeps(["test-data/d.test.mjs"], () => "const t = fs.readFileSync(path.join(dir, name));", ["test-data/**"]);
+  assert.match(dyn.unknown, /글자로 못 찾음/);
+  const dir = heavyDeps(["test-data/e.test.mjs", "fixtures/a.csv"], () => 'for (const f of fs.readdirSync("fixtures")) fs.readFileSync("fixtures/a.csv");', ["test-data/**"]);
+  assert.match(dir.unknown, /폴더를 통째로/);
+  assert.equal(decide({ changed: ["src/other.mjs"], lightPaths: LIGHT, dataPaths: [], event: "pull_request", mode: "data-only", deps: dyn }).full, true);
+  // [빈 값] 아무것도 안 읽는 테스트(시험장 prices.test)는 모름이 아님
+  assert.equal(deps.unknown, undefined);
   // [잘림] 설정 파일(ALWAYS)은 모드와 상관없이 전체
   assert.equal(d(["package.json"]).full, true);
 });
