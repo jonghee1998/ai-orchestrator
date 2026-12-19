@@ -204,13 +204,14 @@ const gitOpts = (opts, ...a) => execFileSync("git", a, { encoding: "utf8", ...op
  *  쉼표로 나눈 모든 조각을 끝까지 검사한다: 조각마다 `<URL>; …` 꼴이고 rel 매개변수가 정확히 하나 있어야 하며,
  *  모든 매개변수 값은 따옴표 없는 토큰이거나 안에 따옴표·역슬래시가 없는 `"…"` 하나여야 한다
  *  (`rel="next"junk"`·`rel="next" "last"`처럼 따옴표가 섞이면 던진다). rel 값의 각 관계 이름에도 따옴표가 없어야 한다.
- *  next 조각은 URL이 비지 않고 하나뿐이어야 한다. 오류 메시지에 헤더 원문은 넣지 않는다. */
+ *  모든 조각의 URL이 비지 않아야 하고(rel 종류와 상관없이), 관계 이름(소문자 기준)은 한 조각 안에서도
+ *  헤더 전체에서도 한 번씩만 나와야 한다(next뿐 아니라 first·prev·last 등도 같다). 오류 메시지에 헤더 원문은 넣지 않는다. */
 const LINK_PARAM_RE = /^\s*([A-Za-z0-9!#$%&*+.^_`|~-]+)\s*(?:=\s*("[^"\\]*"|[A-Za-z0-9!#$%&*+.^_`|~-]*)\s*)?$/s;
 export function nextLink(header) {
   if (header === null || header === undefined || header === "") return null;
   const broken = () => new Error("깨진 Link 헤더");
   let next = null;
-  let nexts = 0;
+  const seenNames = new Set();
   for (const part of String(header).split(",")) {
     const m = /^\s*<([^<>]*)>\s*;(.*)$/s.exec(part);
     if (!m) throw broken();
@@ -227,14 +228,16 @@ export function nextLink(header) {
     }
     if (rels !== 1 || !relValue) throw broken();
     if (relValue.split(/\s+/).some((t) => /["'\\]/.test(t))) throw broken();
-    if (relValue.toLowerCase().split(/\s+/).includes("next")) {
-      const url = m[1].trim();
-      if (!url) throw broken();
-      nexts++;
-      next = url;
+    const url = m[1].trim();
+    if (!url) throw broken();
+    const names = relValue.toLowerCase().split(/\s+/);
+    if (new Set(names).size !== names.length) throw broken();
+    for (const n of names) {
+      if (seenNames.has(n)) throw broken();
+      seenNames.add(n);
     }
+    if (names.includes("next")) next = url;
   }
-  if (nexts > 1) throw broken();
   return next;
 }
 
