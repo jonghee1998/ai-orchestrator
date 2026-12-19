@@ -1106,6 +1106,37 @@ test("2.144.3 countRuns: 시각이 모두 유효한 같은 id는 처음 나온 �
   }
 });
 
+test("2.144.3 countRuns: 워크플로 이름이 Object.prototype 속성 이름이어도 실패를 숫자로 센다", () => {
+  const since = NOW - 86400_000, fresh = hAt(1);
+  const f = (id, name, created_at) => ({ id, name, path: "ci.yml", event: "push", conclusion: "failure", created_at });
+  const NAMES = ["__proto__", "constructor", "toString", "hasOwnProperty", "valueOf", "isPrototypeOf", "__defineGetter__", "propertyIsEnumerable"];
+  for (const name of NAMES) {
+    for (const t of [undefined, "nope", fresh]) {
+      const runs = [f(1, name, t), f(2, name, t), f(3, name, t)];
+      for (const fixedIds of [new Set(), new Set(t === fresh ? [] : [1, 2, 3])]) {
+        const c = countRuns(runs, since, fixedIds);
+        assert.deepEqual(c.fails, [{ name, count: 3 }], `${name} created_at=${t}`);
+        assert.equal(typeof c.fails[0].count, "number");
+        assert.equal(c.fixed, 0);
+      }
+      // 되풀이: 같은 입력을 다시 불러도 앞 회차 값이 남지 않음
+      assert.deepEqual(countRuns(runs, since).fails, [{ name, count: 3 }], "두 번째 호출");
+      // 경계: 3건이면 '아직 다시 성공 못 한 3건' 🟡
+      const j = judgeRepo({ repo: "o/q", patrol: 72, fails: countRuns(runs, since).fails });
+      assert.ok(j.items.some((i) => i.level === "yellow" && i.text.includes("아직 다시 성공 못 한 3건")), name);
+    }
+    // 겹침: 같은 이름의 시각 유효·깨진 실패가 섞여도 하나로 합침
+    assert.deepEqual(countRuns([f(1, name, fresh), f(2, name, "nope"), f(3, name, undefined)], since).fails, [{ name, count: 3 }]);
+    // 순서: 일반 이름과 섞어 두 방향
+    const mix = [f(4, name, "nope"), f(5, "ci", fresh), f(6, name, fresh)];
+    for (const runs of [mix, [...mix].reverse()]) {
+      assert.deepEqual(countRuns(runs, since).fails, [{ name, count: 2 }, { name: "ci", count: 1 }], JSON.stringify(runs));
+    }
+  }
+  // 빈 값: 이름 없음·빈 글자는 'unknown'으로 숫자 집계
+  assert.deepEqual(countRuns([f(1, undefined, "nope"), f(2, "", fresh)], since).fails, [{ name: "unknown", count: 2 }]);
+});
+
 test("2.144.3 경계: since와 딱 같은 시각·1ms 차이·표현 가능한 최대·최소 시각", async () => {
   const since = NOW - 86400_000;
   const iso = (ms) => new Date(ms).toISOString();

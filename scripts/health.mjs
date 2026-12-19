@@ -89,8 +89,9 @@ export function countRuns(runs, sinceMs, fixedIds = new Set()) {
   const byId = new Map();
   for (const r of runs ?? []) { if (!byId.has(r.id)) byId.set(r.id, []); byId.get(r.id).push(r); }
   let patrol = 0, fixed = 0;
-  const f = {};
-  const bump = (r) => { const n = r.name || "unknown"; f[n] = (f[n] ?? 0) + 1; };
+  // 워크플로 이름별 실패 수. 이름이 '__proto__'·'constructor' 같은 Object.prototype 속성이어도 깨지지 않게 Map을 쓴다.
+  const f = new Map();
+  const bump = (r) => { const n = String(r.name || "unknown"); f.set(n, (f.get(n) ?? 0) + 1); };
   const timed = (r) => Number.isFinite(Date.parse(r.created_at));
   const isPatrol = (r) => /(^|\/)orchestrator\.yml$/.test(r.path ?? "") && ["schedule", "repository_dispatch"].includes(r.event);
   for (const [id, list] of byId) {
@@ -106,7 +107,7 @@ export function countRuns(runs, sinceMs, fixedIds = new Set()) {
       bump(fail);
     }
   }
-  return { patrol, fixed, fails: Object.entries(f).map(([name, count]) => ({ name, count })).sort((a, b) => b.count - a.count) };
+  return { patrol, fixed, fails: [...f].map(([name, count]) => ({ name, count })).sort((a, b) => b.count - a.count) };
 }
 
 /**
