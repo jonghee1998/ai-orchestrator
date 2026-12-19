@@ -20,6 +20,8 @@ import { globRe } from "./doc-sync.mjs";
 
 /** 바뀌면 언제나 전체: 검사 설정·의존성 목록. */
 export const ALWAYS = [".github/workflows/ci.yml", "docs/impact-map.json", "package.json", "package-lock.json", "requirements.txt", "pyproject.toml"];
+/** '데이터만 기준' 모드에서 언제나 전체로 보는 테스트 실행 설정(어느 파일도 import하지 않지만 테스트 결과를 바꿈). */
+export const RUNNER_CONFIG = ["pytest.ini", "**/pytest.ini", "setup.cfg", "tox.ini", "**/conftest.py", "**/vitest.config.*", "**/vitest.workspace.*", "**/jest.config.*", "**/jest.setup.*", "**/vitest.setup.*", "**/.mocharc*", "**/tsconfig*.json", "**/babel.config.*", "**/.babelrc*", "yarn.lock", "pnpm-lock.yaml", "bun.lockb", ".nvmrc", ".node-version", ".npmrc"];
 /** 엔진이 언제나 데이터로 보는 경로(저장소 dataPaths와 합쳐짐). 저장소 목록이 실수로 이것을 덮어도 전체가 돈다. */
 export const DATA_GLOBS = ["**/*.sql", "**/*.py", "db/**", "**/migrations/**", "**/api/**", "requirements*.txt", "**/fixtures/**", "data/**"];
 
@@ -47,6 +49,9 @@ export function decide({ changed, lightPaths, dataPaths = [], event, refs = null
   // 화면만이 아닌 코드도, 데이터 경로가 아니고 데이터 테스트가 불러 쓰지 않으면 데이터 테스트를 건너뛴다.
   // 데이터 테스트가 불러 쓰는 파일 목록(deps)을 못 만들었으면(별칭 import 등) 예전처럼 전체.
   if (other && mode === "data-only") {
+    // 테스트 실행 설정(pytest.ini·vitest/jest 설정·tsconfig·잠금 파일 등)은 어느 테스트도 import하지 않지만 데이터 테스트 결과를 바꾼다(2.127.0 Claude 검수 지적 5).
+    const cfg = changed.find((f) => match(f, RUNNER_CONFIG));
+    if (cfg) return { full: true, why: `테스트 실행 설정 변경: ${cfg}` };
     if (!(deps instanceof Map) || deps.unknown) return { full: true, why: `데이터 테스트가 불러 쓰는 파일을 다 알 수 없음${deps?.unknown ? `(${deps.unknown})` : ""} — 전체` };
     const used = changed.find((f) => deps.has(f));
     if (used) return { full: true, why: `데이터 테스트가 불러 씀: ${used} (${deps.get(used)[0]})` };
@@ -73,6 +78,10 @@ const IMPORT = /(?:\bimport\s*(?:[\w${}\s,*]+\s*from\s*)?|\bexport\s+[\w${}\s,*]
 export function heavyDeps(files, readFile, heavyGlobs = [], pkgNames = null) {
   const set = new Set(files), out = new Map(), byName = namesOf(files);
   const heavy = files.filter((f) => JS.test(f) && (isHeavyTest(f) || match(f, heavyGlobs ?? [])));
+  // 파이썬 데이터 테스트는 읽는 파일(glob·f-string·Path 이어 붙이기)을 끝까지 못 따라간다 → 모름 → 전체(2.127.0 Claude 검수 지적 5).
+  // .py는 언제나 데이터라 파이썬 위주 저장소는 이 모드로 얻는 게 거의 없다.
+  const py = files.find((f) => /\.py$/.test(f) && (isHeavyTest(f) || match(f, heavyGlobs ?? [])));
+  if (py) out.unknown = `파이썬 데이터 테스트 ${py}가 읽는 파일을 끝까지 못 따라감`;
   const resolve = (from, spec) => {
     const base = path.posix.normalize(path.posix.join(path.posix.dirname(from), spec));
     for (const c of [base, ...[".mjs", ".js", ".ts", ".tsx", ".cjs", ".jsx", ".mts", ".json"].map((e) => base + e), ...["index.mjs", "index.js", "index.ts", "index.tsx"].map((i) => `${base}/${i}`)]) if (set.has(c)) return c;

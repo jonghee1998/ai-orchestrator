@@ -243,6 +243,14 @@ test("2.127.0 데이터만 기준: 데이터와 무관한 코드는 건너뛰고
   assert.match(heavyDeps(["test-data/p.test.mjs"], () => BARE_IMPORTS + '\nimport l from "@lib/x";', ["test-data/**"], new Set(["lodash", "@scope/pkg"])).unknown ?? "", /@lib\/x가 package\.json에 없음/);
   assert.match(heavyDeps(["test-data/p.test.mjs"], () => 'import u from "my-workspace-pkg";', ["test-data/**"], new Set()).unknown ?? "", /package\.json에 없음/, "작업 공간 저장소(이름 목록 비움)");
   assert.equal(heavyDeps(["test-data/p.test.mjs"], () => 'import u from "whatever";', ["test-data/**"]).unknown, undefined, "package.json을 못 읽으면 이름 확인 안 함(예전 동작)");
+  // [경로] 파이썬 데이터 테스트가 있으면 모름 → 전체, 테스트 실행 설정 변경 → 전체(2.127.0 Claude 검수 지적 5)
+  const pyd = heavyDeps(["tests/test_rules.py", "config/rules/a.yaml", "app/page.tsx"], () => 'for p in (ROOT/"config"/"rules").glob("*.yaml"): p.read_text()', []);
+  assert.match(pyd.unknown ?? "", /파이썬 데이터 테스트 tests\/test_rules\.py/);
+  const dp = (changed, dd = deps) => decide({ changed, lightPaths: ["app/**"], dataPaths: [], event: "pull_request", mode: "data-only", deps: dd });
+  assert.equal(dp(["config/rules/a.yaml"], pyd).full, true);
+  for (const f of ["pytest.ini", "setup.cfg", "tox.ini", "vitest.config.ts", "packages/a/jest.config.js", "tsconfig.json", "tsconfig.test.json", "yarn.lock", ".mocharc.yml"]) assert.equal(dp([f]).full, true, f);
+  assert.match(dp(["vitest.config.ts"]).why, /테스트 실행 설정 변경/);
+  assert.equal(dp(["src/text.mjs"]).full, false, "설정이 아닌 무관한 코드는 그대로 건너뜀");
   // [빈 값] 아무것도 안 읽는 테스트(시험장 prices.test)는 모름이 아님
   assert.equal(deps.unknown, undefined);
   // [잘림] 설정 파일(ALWAYS)은 모드와 상관없이 전체
