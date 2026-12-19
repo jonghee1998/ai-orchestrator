@@ -257,3 +257,18 @@ test("2.138.0 #830: '한 번에 하나만 쓰는' 구조 지시에 두 세부 �
   const hub = fs.readFileSync(path.join(HERE, "../../src/lib/orch/weekMemoSync.ts"), "utf8");
   assert.match(hub, /pumping = \(async \(\) => \{\n\s*await null;/);
 });
+
+// 2.140.0 재발 방지: 시험장 재현 16차 #847 — '대기 중 바뀌었는지 다시 확인하며 반복'을 한 번 대기로 줄여도 테스트 43개가
+// 모두 통과했다. 구현 AI의 '일부러 틀리게'는 다른 곳을 바꿨고, Claude 미리 검수도 놓쳐 정식 검수에서 FAIL.
+test("2.140.0 #847: 반복·다시 확인 장치는 한 번으로 줄여도 실패하는 테스트를 요구하고, 미리 검수가 복사본에서 줄여 돌려 본다", () => {
+  assert.match(C.IMPL_SELF_REVIEW, /2\.140\.0: 반복·다시 확인·두 번 막기 장치/);
+  assert.match(C.IMPL_SELF_REVIEW, /한 번만 하게\(반복을 빼거나 확인 하나를 빼서\) 줄여도 실패하는 테스트/);
+  assert.match(C.IMPL_SELF_REVIEW, /이미 기다리는 중\(대기 지점에 닿은 뒤\)에 새 일이 들어오는/);
+  const plan = { goal: "g", max_retries: 3, steps: [{ id: 1, title: "t", task: "x", done_when: ["대기 중 바뀌면 다시 기다림"], stop_if: [] }] };
+  for (const reviewer of ["claude", "codex"]) {
+    const p = prereviewPrompt(C.reviewPrompt(plan, 1, "abc123", { reviewer }), "abc123");
+    assert.match(p, /장치 줄여 보기\(2\.140\.0\)/, reviewer);
+    assert.match(p, /`\.orch\/` 아래 복사본에서 그 장치를 한 번만 하게/, reviewer);
+    assert.match(p, /줄여도 테스트가 모두 통과하면 그 장치를 지키는 테스트가 없는 것이니 findings/, reviewer);
+  }
+});
