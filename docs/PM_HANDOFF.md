@@ -5,9 +5,10 @@ _마지막 갱신: 2026-12-18 (KST)_
 새 대화를 시작하면 PM(Claude)은 이 파일, 사용자 지침 장부 `docs/pm/rules.md`, 각 프로젝트 저장소의 `docs/PM_HANDOFF.md`를 먼저 읽는다. 사용자가 새 지침(일정·하지 마·방식)을 주면 그 자리에서 장부에 원문으로 한 줄 넣고, 주간 점검은 `docs/pm/weekly-review.md`에 남긴다.
 
 ## 현재 상태
-- 상황판 v2.125.1 (엔진 <!-- gen:engine-version -->2.128.0<!-- /gen:engine-version -->). 최근 반영 내용:
+- 상황판 v2.125.1 (엔진 <!-- gen:engine-version -->2.129.0<!-- /gen:engine-version -->). 최근 반영 내용:
   - 2.125.1 "건강검진 drift 시간 제한·조회 실패·compare 형식 검사": 원인은 8분 예산 뒤 받은 응답을 끝까지 본 것으로 침·요청 제한 없음·조회 실패 최근 커밋을 기다림으로 넘김·깨진/중복 커밋 목록·모순된 total_commits로 Issue를 닫을 수 있음·운영 주소 조회 실패가 예외로 끝남. 고침: 요청은 남은 시간과 20초 중 짧은 쪽, 모름은 경고(Issue 안 닫음). #709도 패치노트에 보탬. 재발 방지: `scripts/deploy-workflow.test.mjs`.
   - 2.106.2 "주간 잠금 선택 칸 높이 낮춤": 사용자 12-18 "높이를 한 8%만 줄여볼래? 사실 지금은 너무높아", 44px 사진에 "좀만 더 줄여줘" → select `h-12`(48px) → `h-10`(40px), `leading-[2.5rem]`. 재발 방지: `scripts/screens/run.mjs`가 크롬 360·390·430과 WebKit 360·390에서 높이 40~42px(`CAP_MIN_H`·`CAP_MAX_H`) 밖이면 실패(얇음·너무 높음 둘 다), `scripts/screens-webkit.test.mjs`.
+  - 엔진 2.129.0: 어려운 스텝(동시 실행·대기 뒤 모양)만 PR 열기 전에 다른 Claude가 미리 검수, 지적은 같은 작업에서 고침(prereview.mjs). 사람 결정 12-19.
   - 엔진 2.128.0: impact-map screensSameForAnyBase(허브 켬, 개인 대시보드 켤 예정) — 스텝 1개·main 그대로면 화면 검사도 스텝 결과 재사용. 사람 결정 12-19.
   - 엔진 2.127.0: tests-needed '데이터만 기준' 모드(lightMode: data-only, heavyTestPaths) — 데이터와 무관한 코드는 데이터 테스트 건너뜀, 데이터 테스트가 불러 쓰면 전체. 사람 결정 12-19.
   - 엔진 2.126.0: 대기 뒤 틈 안내·지시에 '부른 쪽 await가 돌아오기 전 한 박자'와 '앞 쓰기가 끝난 뒤 새 쓰기 등록' 테스트 순서. 계기 시험장 #715 스텝 2.
