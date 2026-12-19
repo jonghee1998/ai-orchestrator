@@ -1044,6 +1044,41 @@ test("2.144.3 countRuns: 시각이 없거나 깨진 실패 실행은 실패로 �
   assert.equal(countRuns([p(9, undefined)], since).patrol, 0);
 });
 
+test("2.144.3 countRuns: 같은 id에 시각이 깨진 항목이 섞이면 순찰·실패는 입력 순서와 상관없이 센다", () => {
+  const since = NOW - 86400_000, fresh = hAt(1), old = hAt(30);
+  const total = (c) => c.fails.reduce((x, f) => x + f.count, 0);
+  const perms = (xs) => xs.length <= 1 ? [xs] : xs.flatMap((x, i) => perms([...xs.slice(0, i), ...xs.slice(i + 1)]).map((r) => [x, ...r]));
+  const P = { id: 1, name: "orchestrator", path: ".github/workflows/orchestrator.yml", event: "schedule", conclusion: "success", created_at: fresh };
+  const check = (entries, want, fixedIds = new Set()) => {
+    for (const runs of perms(entries)) {
+      const c = countRuns(runs, since, fixedIds);
+      assert.deepEqual({ patrol: c.patrol, fails: total(c), fixed: c.fixed }, want, JSON.stringify(runs));
+    }
+  };
+  // Codex 반례: 시각은 유효하지만 event·path가 빠진 항목 + 정상 순찰 + 시각이 깨진 실패 → 어떤 순서든 patrol 1·fails 1
+  const brokenFail = { ...P, conclusion: "failure", created_at: "nope" };
+  for (const missing of [{ event: undefined }, { path: undefined }, { event: "push" }, { path: ".github/workflows/ci.yml" }]) {
+    check([{ ...P, ...missing }, P, brokenFail], { patrol: 1, fails: 1, fixed: 0 });
+    check([{ ...P, ...missing }, P, { ...P, created_at: undefined }], { patrol: 1, fails: 0, fixed: 0 }); // 깨진 항목이 실패가 아니어도
+  }
+  // 조회 기간 밖(이미 지난 시각) 순찰 + 기간 안 순찰 + 깨진 항목 → 1, 기간 밖 순찰뿐이면 0
+  check([{ ...P, created_at: old }, P, brokenFail], { patrol: 1, fails: 1, fixed: 0 });
+  check([{ ...P, created_at: old }, brokenFail], { patrol: 0, fails: 1, fixed: 0 });
+  // 깨진 항목이 실패가 아닐 때 시각이 유효한 항목들의 결론: 실패가 하나라도 있으면 어떤 순서든 실패 1(fixedIds면 고침 1)
+  const W = { ...P, path: "ci.yml", event: "push", name: "ci" };
+  const mixed = [{ ...W, conclusion: null }, { ...W, conclusion: "failure" }, { ...W, conclusion: "success", created_at: "nope" }];
+  check(mixed, { patrol: 0, fails: 1, fixed: 0 });
+  check(mixed, { patrol: 0, fails: 0, fixed: 1 }, new Set([1]));
+  // 기간 밖 실패 + 기간 안 성공 + 깨진 비실패 → 실패 아님
+  check([{ ...W, conclusion: "failure", created_at: old }, W, { ...W, created_at: "nope" }], { patrol: 0, fails: 0, fixed: 0 });
+  // 같은 종류: 시각이 모두 유효해도 순서에 따라 달라지지 않는다
+  for (const missing of [{ event: undefined }, { path: undefined }]) check([{ ...P, ...missing }, P], { patrol: 1, fails: 0, fixed: 0 });
+  check([{ ...P, created_at: old }, P], { patrol: 1, fails: 0, fixed: 0 });
+  check([{ ...W, conclusion: null }, { ...W, conclusion: "failure" }], { patrol: 0, fails: 1, fixed: 0 });
+  check([{ ...W, conclusion: "success" }, { ...W, conclusion: "timed_out" }], { patrol: 0, fails: 0, fixed: 1 }, new Set([1]));
+  check([{ ...W, conclusion: "failure", created_at: old }, W], { patrol: 0, fails: 0, fixed: 0 });
+});
+
 test("2.144.3 경계: since와 딱 같은 시각·1ms 차이·표현 가능한 최대·최소 시각", async () => {
   const since = NOW - 86400_000;
   const iso = (ms) => new Date(ms).toISOString();

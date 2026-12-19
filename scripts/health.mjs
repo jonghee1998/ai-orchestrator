@@ -80,7 +80,7 @@ export function overall(results) {
 /**
  * 지난 24시간 실행 목록 → 순찰 횟수와 워크플로별 실패(중복 제거). fixedIds에 든 실패(그 뒤 다시 성공)는 fixed로 따로 센다.
  * 2.144.3: 시각이 없거나 깨진 실패 실행은 이미 created>=since로 조회된 것이라 실패로 센다(fixedIds에 있어도 고침 아님).
- * 같은 id가 여러 번 와도(순찰 조회·실패 조회 중복) 입력 순서와 상관없이 id마다 한 번만 센다. 순찰은 시각이 유효한 항목만.
+ * 같은 id가 여러 번 와도(순찰 조회·실패 조회 중복) 입력 순서와 상관없이 id마다 한 번만 센다. 순찰은 시각이 유효한 기간 안 항목 중 하나라도 순찰이면 1.
  */
 export function countRuns(runs, sinceMs, fixedIds = new Set()) {
   const byId = new Map();
@@ -89,15 +89,18 @@ export function countRuns(runs, sinceMs, fixedIds = new Set()) {
   const f = {};
   const bump = (r) => { const n = r.name || "unknown"; f[n] = (f[n] ?? 0) + 1; };
   const timed = (r) => Number.isFinite(Date.parse(r.created_at));
+  const isPatrol = (r) => /(^|\/)orchestrator\.yml$/.test(r.path ?? "") && ["schedule", "repository_dispatch"].includes(r.event);
   for (const [id, list] of byId) {
-    const base = list.find(timed);   // 시각이 유효한 첫 항목(모두 유효하면 지금처럼 처음 나온 항목)
-    const inWindow = base && Date.parse(base.created_at) >= sinceMs;
-    if (inWindow && /(^|\/)orchestrator\.yml$/.test(base.path ?? "") && ["schedule", "repository_dispatch"].includes(base.event)) patrol++;
+    // 조회 기간 안의 시각이 유효한 항목 전부를 본다(순서에 기대지 않음): 하나라도 순찰이면 순찰 1, 하나라도 실패면 실패 1.
+    // 항목이 하나뿐이거나 같은 항목이 되풀이되면 지금과 같다.
+    const view = list.filter((r) => timed(r) && Date.parse(r.created_at) >= sinceMs);
+    if (view.some(isPatrol)) patrol++;
     const untimedFail = list.find((r) => !timed(r) && FAILS.includes(r.conclusion));
     if (untimedFail) { bump(untimedFail); continue; }
-    if (inWindow && FAILS.includes(base.conclusion)) {
+    const fail = view.find((r) => FAILS.includes(r.conclusion));
+    if (fail) {
       if (fixedIds.has(id)) { fixed++; continue; }
-      bump(base);
+      bump(fail);
     }
   }
   return { patrol, fixed, fails: Object.entries(f).map(([name, count]) => ({ name, count })).sort((a, b) => b.count - a.count) };
