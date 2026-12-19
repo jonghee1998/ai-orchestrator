@@ -163,3 +163,11 @@ test("2.129.0 엔진: 워크플로가 미리 검수 단계를 부르고, 커밋 
   assert.match(m, /review-base\.md/);
   assert.match(m, /prereview-note\.md[\s\S]{0,200}fitSummary\(aiBody, \[caseNote, preNote\]/);
 });
+
+test("2.135.0 #800: 미리 검수는 '(완료 N)' 줄을 N번 완료 기준과 대조해 짝이 맞는지 보고, 완료 기준은 번호가 붙어 들어간다", () => {
+  const plan = { goal: "g", max_retries: 3, steps: [{ id: 1, title: "t", task: "x", done_when: ["첫 허브 읽기 시간 초과면 쓰기 0회", "다시 읽기 시간 초과면 failed"], stop_if: [] }] };
+  const p = prereviewPrompt(C.reviewPrompt(plan, 1, "abc123", { reviewer: "claude" }), "abc123");
+  assert.match(p, /완료 기준 짝 맞추기\(2\.135\.0\)/);
+  assert.match(p, /'첫 읽기'와 '다시 읽기'/);
+  assert.match(p, /1\. 첫 허브 읽기 시간 초과면 쓰기 0회\n2\. 다시 읽기 시간 초과면 failed/);
+});
