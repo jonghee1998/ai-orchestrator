@@ -26,6 +26,7 @@ export const TIMERS = Object.freeze({
   planIdleMin: 120,       // G7(2.63.0): 시작 전 자동 계획이 이만큼 아무 변화 없으면 감사·수정·시작을 다시 부름
   planStaleMin: 1440,     // G7: 이만큼 멈춘 자동 계획은 내용이 낡았을 수 있어 닫고 새로 씀
   planReviseFailMin: 20,  // G7(2.82.1): PM 자동 수정이 고친 계획을 쓰지 못한 계획은 다시 불러도 같은 결과 — 순찰 한 번 뒤 닫고 새로 씀
+  missedGoMin: 10,        // G10(2.139.0): orch:go가 붙은 채 이만큼 그대로면 시작 이벤트를 놓친 것 — 순찰이 대신 시작
 });
 /** G7: 멈춘 자동 계획을 다시 부르는 횟수. 넘으면 닫고 새 계획(plan-next)에 맡긴다. */
 export const PLAN_RETRY_MAX = 2;
@@ -63,6 +64,7 @@ export const RULES = Object.freeze([
   { id: "G6", status: "-", when: "허브에서만, 일시정지가 아니면(2.26.0)", then: "순찰 지킴이(keeper.yml)가 돌거나 기다리는 중이 아니면 띄움" },
   { id: "G7", status: "-", when: `자동 모드(일시정지가 아닐 때), 시작 전 자동 계획([plan])이 ${TIMERS.planIdleMin}분째 변화 없음(2.63.0)`, then: `마지막 감사대로 다시 부름(감사·수정·시작, ${PLAN_RETRY_MAX}번까지). 그래도 멈추거나 ${TIMERS.planStaleMin / 60}시간 넘으면 닫고 다음 계획 쓰기. PM 자동 수정이 고친 계획을 쓰지 못했으면 ${TIMERS.planReviseFailMin}분 뒤 바로 닫음(2.82.1)` },
   { id: "G8", status: "-", when: "열린 반복 알림(orch:alert)에 적힌 run이 모두 끝까지 통과(orch:done)(2.88.0)", then: "알림을 닫음(원인이 고쳐진 것 — 같은 이유로 또 멈추면 다시 열림)" },
+  { id: "G10", status: "-", when: `순찰마다, 일시정지·주간 잠금이 아니면: 열린 [plan]에 소유자가 붙인 orch:go가 ${TIMERS.missedGoMin}분째 그대로(2.139.0)`, then: "시작 이벤트(라벨 붙임)를 처리할 실행이 엔진 내려받기 403 등으로 실패한 것 — 순찰이 대신 시작(자동 모드와 무관, 사람이 붙인 라벨도)" },
   { id: "G9", status: "-", when: "순찰마다, BOT_PAT이 있으면: 끝난 계획(닫힘·orch:done)인데 본문 진행 표시가 '완료'가 아니거나(2.97.0) 진행 칸이 빈 채(2.98.4)", then: "본문 진행 표시를 '완료'로 맞추고 남은 진행·중단 라벨을 뗌(ai-teaching #190처럼 '중단'이 남아 상황판이 멈춘 계획으로 보이던 것)" },
 ]);
 
@@ -185,7 +187,7 @@ export function laneIdle(st) {
  * 저장소 전체 규칙(G1·G2). active: 사람 판단 대기가 아닌 진행 중 run이 있음.
  * G2(planNext)는 G1 뒤에 열린 계획을 다시 읽어 planOpen()이 false일 때만 plan-next를 부른다.
  */
-export function reconcileRepo({ auto = false, active = false, pmPrs = 0, hasToken = false, hub = false, gated = false, alertOpen = false } = {}) {
+export function reconcileRepo({ auto = false, active = false, pmPrs = 0, hasToken = false, hub = false, gated = false, alertOpen = false, goLeft = 0 } = {}) {
   const acts = auto && !active ? [{ rule: "G1", act: "startWaiting" }, { rule: "G2", act: "planNext" }] : [];
   if (pmPrs > 0) acts.push({ rule: "G3", act: "pmMerge" });
   // G9(2.97.0): 끝난 계획(닫힘·orch:done)의 본문 진행 표시를 '완료'로 맞춘다. Issue를 쓰므로 토큰이 있을 때, 자동 모드·일시정지와 무관하게.
@@ -196,7 +198,27 @@ export function reconcileRepo({ auto = false, active = false, pmPrs = 0, hasToke
   if (auto && !gated) acts.push({ rule: "G7", act: "stalePlans" });
   // G8(2.88.0): 열린 반복 알림의 원인 run이 모두 끝났으면 닫는다. 자동 모드와 무관(사람이 돌린 run이 고쳐도 닫힘).
   if (alertOpen) acts.push({ rule: "G8", act: "alertSettle" });
+  // G10(2.139.0): orch:go를 받아 시작할 실행이 실패하면 아무도 다시 부르지 않았다. 일시정지·주간 잠금이면 시작해도 멈추므로 건너뜀.
+  // goLeft = orch:go가 붙은 열린 계획 수(오래됐는지·누가 붙였는지는 missedGo가 하나씩 판단).
+  if (goLeft > 0 && !gated) acts.push({ rule: "G10", act: "missedGo" });
   return acts;
+}
+
+/**
+ * G10(2.139.0): 붙인 orch:go를 아무도 처리하지 않았나. start()는 맨 먼저 orch:go를 떼므로, 남아 있으면 시작 이벤트를 받은 실행이
+ * 시작 전에 실패한 것이다. 2026-12-19 시험장 #837: 라벨 이벤트 실행이 허브 엔진 내려받기에서 403을 세 번 받아 실패했고,
+ * 손으로 부른 순찰도 계획을 집어 가지 않아 라벨을 다시 붙일 때까지 서 있었다(밤이면 아침까지).
+ * @param issue    열린 Issue (REST, labels·updated_at 포함)
+ * @param owner    엔진 소유자 로그인
+ * @param goActor  이 Issue에 orch:go를 마지막으로 붙인 사람(이벤트 목록에서) — 소유자가 아니면 시작하지 않음(start()와 같은 기준)
+ */
+export function missedGo({ issue, owner, goActor, nowMs = Date.now() }) {
+  if (!issue || issue.pull_request || issue.state !== "open" || !isPlanIssue(issue)) return false;
+  if (!owner || issue.user?.login !== owner || goActor !== owner) return false;
+  const labels = (issue.labels ?? []).map((l) => (typeof l === "string" ? l : l.name));
+  if (!labels.includes("orch:go") || labels.includes("orch:cancel")) return false;
+  if (!issue.updated_at) return false;
+  return minutesSince(issue.updated_at, nowMs) >= TIMERS.missedGoMin;
 }
 
 /** 2.95.5: [plan] Issue인가(PR 아님) — 계획 판정은 이것만 쓴다. */

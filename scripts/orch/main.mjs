@@ -1721,7 +1721,8 @@ async function watchdog() {
   const active = issues.some((i) => C.blocksOtherRuns(i));   // 2.95.5: 판정은 core 한 곳(취소된 run은 진행 중이 아님)
   const pmPrs = (await gh().all(`/issues?labels=${encodeURIComponent("orch:pm")}&state=open`)).filter((i) => i.pull_request).length;
   const alerts = (await gh().get(`/issues?labels=${encodeURIComponent(ALERT_LABEL)}&state=open&per_page=10`).catch(() => [])).filter((i) => !i.pull_request);
-  for (const a of R.reconcileRepo({ auto: SW().auto, active, pmPrs, hasToken: !!env.BOT_PAT, hub: REPO === HUB && !SW().paused, gated: !!C.gateReason(SW()), alertOpen: alerts.length > 0 })) {
+  const goLeft = (await gh().all(`/issues?labels=${encodeURIComponent(C.LABELS.go)}&state=open`).catch(() => [])).filter(R.isPlanIssue);
+  for (const a of R.reconcileRepo({ auto: SW().auto, active, pmPrs, hasToken: !!env.BOT_PAT, hub: REPO === HUB && !SW().paused, gated: !!C.gateReason(SW()), alertOpen: alerts.length > 0, goLeft: goLeft.length })) {
     log(`patrol ${a.rule}: ${a.act}`);
     if (a.act === "startWaiting") await startWaiting(null).catch((e) => log(`startWaiting failed: ${e.message}`));
     // G2: G1이 계획을 시작했으면 그 계획이 열린 [plan]이므로 plan-next를 부르지 않는다.
@@ -1741,6 +1742,22 @@ async function watchdog() {
     if (a.act === "alertSettle") await settleAlerts(alerts).catch((e) => log(`alert settle failed: ${e.message}`));
     // G9 (2.97.0): 끝난 계획(닫힘·orch:done)의 본문 진행 표시가 '완료'가 아니면 맞춘다(ai-teaching #190처럼 '중단'이 남은 것).
     if (a.act === "doneBoards") await syncDoneBoards().catch((e) => log(`done board sync failed: ${e.message}`));
+    // G10 (2.139.0): orch:go가 붙은 채 남은 계획(시작 이벤트 실행이 실패)을 대신 시작한다.
+    if (a.act === "missedGo") await startMissedGo(goLeft).catch((e) => log(`missed go check failed: ${e.message}`));
+  }
+}
+
+/** G10: orch:go를 처리하지 못한 계획 시작(판단은 reconcile.missedGo, 여기는 읽고 실행만). */
+async function startMissedGo(list) {
+  for (const issue of list) {
+    const events = await gh().all(`/issues/${issue.number}/events`).catch(() => []);
+    const goActor = [...(events ?? [])].reverse().find((e) => e?.event === "labeled" && e.label?.name === C.LABELS.go)?.actor?.login ?? null;
+    if (!R.missedGo({ issue, owner: OWNER, goActor })) continue;
+    log(`patrol G10: #${issue.number} orch:go left unhandled — starting`);
+    const run = await loadRun(issue.number);
+    if (!run) continue;
+    await comment(issue.number, `▶️ 붙인 \`orch:go\`를 처리하지 못한 채 ${R.TIMERS.missedGoMin}분이 지나(시작 실행 실패) 순찰이 대신 시작합니다.`);
+    await start(run, OWNER);
   }
 }
 
