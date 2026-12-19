@@ -171,3 +171,36 @@ test("2.135.0 #800: 미리 검수는 '(완료 N)' 줄을 N번 완료 기준과 �
   assert.match(p, /'첫 읽기'와 '다시 읽기'/);
   assert.match(p, /1\. 첫 허브 읽기 시간 초과면 쓰기 0회\n2\. 다시 읽기 시간 초과면 failed/);
 });
+
+test("2.136.0 #810: Codex 미리 검수 — 정식 Codex 검수 지시로 만들고(커밋 전 범위), 결과는 같은 PREREVIEW 경로·모양, 못 하면 Claude가 함", () => {
+  const plan = { goal: "g", max_retries: 3, steps: [{ id: 1, title: "t", task: "저장 줄 세우기", done_when: ["같은 값 쓰기는 한 번"], stop_if: [] }] };
+  const base = C.reviewPrompt(plan, 1, "abc123", { reviewer: "codex" });
+  const p = prereviewPrompt(base, "abc123");
+  assert.doesNotMatch(p, /\.\.\.HEAD/);
+  assert.match(p, /`git diff abc123`/);
+  assert.match(p, /최종 답변\(JSON\)/);
+  assert.match(p, /완료 기준 짝 맞추기/);
+  assert.match(prereviewNote({ verdict: "PASS", summary: "ok" }, { reviewer: "codex" }), /· Codex\)/);
+  assert.match(prereviewNote({ verdict: "PASS", summary: "ok" }), /· Claude\)/);
+  const y = fs.readFileSync(path.join(HERE, "../../.github/workflows/engine-claude-work.yml"), "utf8");
+  const iCodex = y.indexOf("- name: Codex (미리 검수, 2.136.0)"), iClaude = y.indexOf("- name: Claude (미리 검수, 2.129.0)"), iGate = y.indexOf("- name: Pre-review gate");
+  assert.ok(iGate > 0 && iGate < iCodex && iCodex < iClaude, "게이트 → Codex → (못 하면) Claude 순서");
+  const claudeIf = y.slice(iClaude, y.indexOf("\n", y.indexOf("if:", iClaude)));
+  assert.match(claudeIf, /steps\.codex_pre\.outputs\.ok != 'true'/, "Codex가 결과를 내면 Claude 미리 검수는 건너뜀");
+  const codexBlock = y.slice(iCodex, iClaude);
+  assert.match(codexBlock, /codexlock_pre\.outputs\.held == 'true'/, "Codex 로그인 잠금을 잡을 때만");
+  assert.match(codexBlock, /--output-schema "\$RUNNER_TEMP\/prereview-schema\.json"/);
+  assert.match(codexBlock, /cp "\$RUNNER_TEMP\/codex-prereview\.json" \.orch\/PREREVIEW\.json/);
+  assert.match(codexBlock, /ORCH_GATE_CODEX \|\| vars\.ORCH_CODEX\) != 'off'/, "Codex 끈 저장소는 안 씀");
+  for (const name of ["Token use (step-review, 미리 검수)", "Claude weekly usage memo (미리 검수 뒤)"]) {
+    const i = y.indexOf(`- name: ${name}`);
+    assert.match(y.slice(i, y.indexOf("\n", y.indexOf("if:", i))), /prereview_ai\.outcome != 'skipped'/, `${name}: Claude가 안 돌면 구현 기록을 두 번 세지 않음`);
+  }
+  assert.match(y, /PREREVIEWER: \$\{\{ steps\.codex_pre\.outputs\.ok == 'true' && 'codex' \|\| 'claude' \}\}/);
+});
+
+test("2.136.0 #810: 구현 지시는 정해진 바깥 사용법(콜백이 true/false)을 바꾸지 말고 세 가지 구분은 안쪽에서만 쓰라고 한다", () => {
+  assert.match(C.IMPL_CASE_TABLE, /바깥 사용법/);
+  assert.match(C.IMPL_CASE_TABLE, /true\/false/);
+  assert.doesNotMatch(C.IMPL_CASE_TABLE, /쓰기 함수는 'written'·'unchanged'·'failed' 셋을 돌려주고/);
+});

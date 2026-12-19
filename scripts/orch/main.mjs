@@ -2092,6 +2092,11 @@ async function prepare() {
   if (mode === "implement") {
     try { fs.writeFileSync(path.join(env.RUNNER_TEMP ?? ".", "review-base.md"), C.reviewPrompt(run.plan, step, git("rev-parse", "HEAD"), { reviewer: "claude" })); }
     catch (e) { log(`미리 검수 지시 못 만듦(건너뜀): ${e.message}`); }
+    // 2.136.0: Codex 미리 검수용 지시와 결과 모양(정식 Codex 검수와 같은 것).
+    try {
+      fs.writeFileSync(path.join(env.RUNNER_TEMP ?? ".", "review-base-codex.md"), C.reviewPrompt(run.plan, step, git("rev-parse", "HEAD"), { reviewer: "codex" }));
+      fs.writeFileSync(path.join(env.RUNNER_TEMP ?? ".", "prereview-schema.json"), JSON.stringify(C.REVIEW_SCHEMA));
+    } catch (e) { log(`Codex 미리 검수 지시 못 만듦(건너뜀): ${e.message}`); }
   }
   const impl = env.IMPL === "codex" ? "codex" : "claude";
   setOutput("impl", impl);
