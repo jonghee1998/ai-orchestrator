@@ -21,7 +21,7 @@ import { globRe } from "./doc-sync.mjs";
 /** 바뀌면 언제나 전체: 검사 설정·의존성 목록. */
 export const ALWAYS = [".github/workflows/ci.yml", "docs/impact-map.json", "package.json", "package-lock.json", "requirements.txt", "pyproject.toml"];
 /** '데이터만 기준' 모드에서 언제나 전체로 보는 테스트 실행 설정(어느 파일도 import하지 않지만 테스트 결과를 바꿈). */
-export const RUNNER_CONFIG = ["pytest.ini", "**/pytest.ini", "setup.cfg", "tox.ini", "**/conftest.py", "**/vitest.config.*", "**/vitest.workspace.*", "**/jest.config.*", "**/jest.setup.*", "**/vitest.setup.*", "**/.mocharc*", "**/tsconfig*.json", "**/babel.config.*", "**/.babelrc*", "yarn.lock", "pnpm-lock.yaml", "bun.lockb", ".nvmrc", ".node-version", ".npmrc"];
+export const RUNNER_CONFIG = ["pytest.ini", "**/pytest.ini", "setup.cfg", "tox.ini", "**/conftest.py", "**/vitest.config.*", "**/vitest.workspace.*", "**/jest.config.*", "**/jest.setup.*", "**/vitest.setup.*", "**/.mocharc*", "**/tsconfig*.json", "**/babel.config.*", "**/.babelrc*", "yarn.lock", "pnpm-lock.yaml", "bun.lockb", ".nvmrc", ".node-version", ".npmrc", "**/.env*"];
 /** 엔진이 언제나 데이터로 보는 경로(저장소 dataPaths와 합쳐짐). 저장소 목록이 실수로 이것을 덮어도 전체가 돈다. */
 export const DATA_GLOBS = ["**/*.sql", "**/*.py", "db/**", "**/migrations/**", "**/api/**", "requirements*.txt", "**/fixtures/**", "data/**"];
 
@@ -82,6 +82,9 @@ export function heavyDeps(files, readFile, heavyGlobs = [], pkgNames = null) {
   // .py는 언제나 데이터라 파이썬 위주 저장소는 이 모드로 얻는 게 거의 없다.
   const py = files.find((f) => /\.py$/.test(f) && (isHeavyTest(f) || match(f, heavyGlobs ?? [])));
   if (py) out.unknown = `파이썬 데이터 테스트 ${py}가 읽는 파일을 끝까지 못 따라감`;
+  // JS·파이썬·SQL이 아닌 데이터 테스트(셸 스크립트 등)는 무엇을 부르는지 못 본다 → 모름(2.127.0, 스스로 찾은 구멍).
+  const other = files.find((f) => match(f, heavyGlobs ?? []) && !JS.test(f) && !/\.(py|sql|json|md|txt|snap)$/.test(f) && /\.(sh|bash|zsh|ps1|rb|go|rs|java|kt)$|(^|\/)[^./]+$/.test(f));
+  if (other) out.unknown = `JS가 아닌 데이터 테스트 ${other}`;
   const resolve = (from, spec) => {
     const base = path.posix.normalize(path.posix.join(path.posix.dirname(from), spec));
     for (const c of [base, ...[".mjs", ".js", ".ts", ".tsx", ".cjs", ".jsx", ".mts", ".json"].map((e) => base + e), ...["index.mjs", "index.js", "index.ts", "index.tsx"].map((i) => `${base}/${i}`)]) if (set.has(c)) return c;
@@ -102,7 +105,7 @@ export function heavyDeps(files, readFile, heavyGlobs = [], pkgNames = null) {
         if (!out.has(r)) out.set(r, []);
         if (!out.get(r).includes(t)) out.get(r).push(t);
       }
-      if (DIR_READ.test(text)) out.unknown = `${f}가 폴더를 통째로 읽음`;
+      if (DIR_READ.test(text)) out.unknown = `${f}가 폴더 통째·숨은 방법(glob·createRequire·dotenv)으로 읽음`;
       else if (RUNS_OTHER.test(text)) out.unknown = `${f}가 다른 파일을 따로 실행함(자식 프로세스·워커)`;
       else { const why = dynamicRead(text, f, set); if (why) out.unknown = `${f}: ${why}`; }
       for (const m of text.matchAll(IMPORT)) {
@@ -133,7 +136,7 @@ const JOIN = /(?:["'][\w.\-]+["']\s*[/,]\s*)+["'][\w.\-]+\.[A-Za-z0-9]+["']/g;
 // 슬래시 없는 파일 이름 글자("README.md"). 루트 파일이거나 폴더 변수에 이어 붙인 이름(DOCS / "HANDOFF.md")이라
 // 같은 이름의 추적 파일 모두에 잇는다(더 많이 돌리는 쪽으로 틀림). 2026-12-18 Codex P2.
 const BARE = /['"`]([A-Za-z0-9_@.\-[\]]+\.[A-Za-z0-9]+)['"`]/g;
-const DIR_READ = /\b(?:readdirSync|readdir|opendirSync|opendir|globSync|glob)\s*\(/;
+const DIR_READ = /\b(?:readdirSync|readdir|opendirSync|opendir|globSync|glob)\s*\(|\bimport\.meta\.glob\b|\bcreateRequire\b|["'`]dotenv(?:\/config)?["'`]/;
 // 자식 프로세스·워커로 다른 스크립트를 돌리면 import로 안 이어진다 → 모름(2.127.0, 스스로 찾은 구멍).
 const RUNS_OTHER = /\b(?:child_process|execFileSync|execFile|execSync|spawnSync|spawn|fork)\b\s*[("]|\bnew\s+Worker\s*\(/;
 const BUILTIN = new Set(builtinModules.map((m) => m.replace(/^node:/, "").split("/")[0]));

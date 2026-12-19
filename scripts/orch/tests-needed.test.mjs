@@ -208,7 +208,7 @@ test("2.127.0 데이터만 기준: 데이터와 무관한 코드는 건너뛰고
   const dyn = heavyDeps(["test-data/d.test.mjs"], () => "const t = fs.readFileSync(path.join(dir, name));", ["test-data/**"]);
   assert.match(dyn.unknown, /글자로 못 정함/);
   const dir = heavyDeps(["test-data/e.test.mjs", "fixtures/a.csv"], () => 'for (const f of fs.readdirSync("fixtures")) fs.readFileSync("fixtures/a.csv");', ["test-data/**"]);
-  assert.match(dir.unknown, /폴더를 통째로/);
+  assert.match(dir.unknown, /폴더 통째/);
   assert.equal(decide({ changed: ["src/other.mjs"], lightPaths: LIGHT, dataPaths: [], event: "pull_request", mode: "data-only", deps: dyn }).full, true);
   // [실패] 데이터 테스트가 읽던 파일·불러 쓰던 모듈을 지움 → 전체(2.127.0 Claude 검수 지적 3). CLI는 HEAD 목록 + 바뀐(지운) 파일을 넘긴다.
   const DEL = { "tests/data.test.mjs": 'readFileSync("config/a.json"); readFileSync("config/rules.json"); import { y } from "../src/y.mjs";', "config/a.json": "{}" };
@@ -251,6 +251,13 @@ test("2.127.0 데이터만 기준: 데이터와 무관한 코드는 건너뛰고
   for (const f of ["pytest.ini", "setup.cfg", "tox.ini", "vitest.config.ts", "packages/a/jest.config.js", "tsconfig.json", "tsconfig.test.json", "yarn.lock", ".mocharc.yml"]) assert.equal(dp([f]).full, true, f);
   assert.match(dp(["vitest.config.ts"]).why, /테스트 실행 설정 변경/);
   assert.equal(dp(["src/text.mjs"]).full, false, "설정이 아닌 무관한 코드는 그대로 건너뜀");
+  // [경로] 숨은 읽기(import.meta.glob·createRequire·dotenv), JS가 아닌 데이터 테스트(셸), .env 변경 → 전체(2.127.0 스스로 찾은 구멍)
+  for (const src of ['const m = import.meta.glob("../data/*.json");', 'const req = createRequire(import.meta.url); req("./x.json");', 'import "dotenv/config";']) {
+    assert.match(heavyDeps(["test-data/h.test.mjs"], () => src, ["test-data/**"], new Set(["dotenv"])).unknown ?? "", /숨은 방법|폴더 통째/, src);
+  }
+  assert.match(heavyDeps(["test-data/run.sh", "test-data/a.test.mjs"], (f) => (f.endsWith(".mjs") ? "" : "node scripts/x.mjs"), ["test-data/**"]).unknown ?? "", /JS가 아닌 데이터 테스트 test-data\/run\.sh/);
+  assert.equal(heavyDeps(["test-data/a.test.mjs", "test-data/fixture.json", "test-data/README.md"], () => "", ["test-data/**"]).unknown, undefined, "데이터 폴더의 json·md는 테스트가 아님");
+  assert.equal(dp([".env.test"]).full, true);
   // [빈 값] 아무것도 안 읽는 테스트(시험장 prices.test)는 모름이 아님
   assert.equal(deps.unknown, undefined);
   // [잘림] 설정 파일(ALWAYS)은 모드와 상관없이 전체
