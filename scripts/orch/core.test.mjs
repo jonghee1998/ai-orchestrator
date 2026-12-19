@@ -1426,3 +1426,11 @@ test("2.128.0 screensSameForAnyBase: 스텝 1개·main 그대로면 화면 검�
   const finFail = [{ name: "test", status: "in_progress", conclusion: null }, { name: "screens", status: "completed", conclusion: "failure" }];
   assert.equal(C.stepCiCovers({ ...base, finalChecks: finFail, screensSameBase: true }).ok, false);
 });
+
+test("2.131.0 readState: 상태에 적힌 Issue 번호가 다르면 없음(복사한 본문), 같거나 번호 없는 옛 상태는 읽음", () => {
+  const body = (st) => `계획\n${C.stateMarker(st)}\n`;
+  assert.equal(C.readState(body({ v: 1, status: "awaiting_merge", issue: 724 }), 748), null);
+  assert.equal(C.readState(body({ v: 1, status: "awaiting_merge", issue: 724 }), "724").status, "awaiting_merge");
+  assert.equal(C.readState(body({ v: 1, status: "implementing" }), 748).status, "implementing", "번호 없는 옛 상태");
+  assert.equal(C.readState(body({ v: 1, status: "implementing", issue: 724 })).status, "implementing", "번호를 안 주면 예전처럼");
+});
