@@ -233,6 +233,16 @@ test("2.127.0 데이터만 기준: 데이터와 무관한 코드는 건너뛰고
   assert.equal(staticReadPath('resolve(ROOT, "config", "rules.json")', "src/lib/m.mjs", SET), "config/rules.json");
   assert.equal(staticReadPath('new URL("./x.json", import.meta.url)', "src/lib/m.mjs", SET), "src/lib/x.json");
   for (const a of ["RULES", "`config/${x}`", '"nope.json"', 'new URL("./x.json", base)', 'path.join(dir, "x.json")']) assert.equal(staticReadPath(a, "src/lib/m.mjs", SET), null, a);
+  // [경로] 자식 프로세스·워커로 다른 스크립트를 돌림, package.json에 없는 패키지 이름(작업 공간·tsconfig 별칭) → 모름 → 전체(2.127.0 스스로 찾은 구멍)
+  const sp = heavyDeps(["test-data/s.test.mjs"], () => 'import { execFileSync } from "node:child_process";\nexecFileSync("node", ["scripts/x.mjs"]);', ["test-data/**"], new Set());
+  assert.match(sp.unknown ?? "", /따로 실행/);
+  const wk = heavyDeps(["test-data/w.test.mjs"], () => 'const w = new Worker(new URL("./w.mjs", import.meta.url));', ["test-data/**"], new Set());
+  assert.match(wk.unknown ?? "", /따로 실행/);
+  const BARE_IMPORTS = 'import { test } from "node:test";\nimport fs from "fs";\nimport fp from "lodash/fp";\nimport s from "@scope/pkg/sub";';
+  assert.equal(heavyDeps(["test-data/p.test.mjs"], () => BARE_IMPORTS, ["test-data/**"], new Set(["lodash", "@scope/pkg"])).unknown, undefined, "내장·package.json 패키지");
+  assert.match(heavyDeps(["test-data/p.test.mjs"], () => BARE_IMPORTS + '\nimport l from "@lib/x";', ["test-data/**"], new Set(["lodash", "@scope/pkg"])).unknown ?? "", /@lib\/x가 package\.json에 없음/);
+  assert.match(heavyDeps(["test-data/p.test.mjs"], () => 'import u from "my-workspace-pkg";', ["test-data/**"], new Set()).unknown ?? "", /package\.json에 없음/, "작업 공간 저장소(이름 목록 비움)");
+  assert.equal(heavyDeps(["test-data/p.test.mjs"], () => 'import u from "whatever";', ["test-data/**"]).unknown, undefined, "package.json을 못 읽으면 이름 확인 안 함(예전 동작)");
   // [빈 값] 아무것도 안 읽는 테스트(시험장 prices.test)는 모름이 아님
   assert.equal(deps.unknown, undefined);
   // [잘림] 설정 파일(ALWAYS)은 모드와 상관없이 전체

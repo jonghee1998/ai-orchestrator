@@ -15,6 +15,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { execFileSync } from "node:child_process";
 import { pathToFileURL } from "node:url";
+import { builtinModules } from "node:module";
 import { globRe } from "./doc-sync.mjs";
 
 /** 바뀌면 언제나 전체: 검사 설정·의존성 목록. */
@@ -69,7 +70,7 @@ const IMPORT = /(?:\bimport\s*(?:[\w${}\s,*]+\s*from\s*)?|\bexport\s+[\w${}\s,*]
  * 파이썬 데이터 테스트는 .py만 불러 쓸 수 있고 .py는 언제나 데이터라 따로 따라가지 않는다.
  * @param {string[]} files 저장소 추적 파일, @param {(f:string)=>string} readFile, @param {string[]} heavyGlobs 저장소 heavyTestPaths
  */
-export function heavyDeps(files, readFile, heavyGlobs = []) {
+export function heavyDeps(files, readFile, heavyGlobs = [], pkgNames = null) {
   const set = new Set(files), out = new Map(), byName = namesOf(files);
   const heavy = files.filter((f) => JS.test(f) && (isHeavyTest(f) || match(f, heavyGlobs ?? [])));
   const resolve = (from, spec) => {
@@ -93,11 +94,17 @@ export function heavyDeps(files, readFile, heavyGlobs = []) {
         if (!out.get(r).includes(t)) out.get(r).push(t);
       }
       if (DIR_READ.test(text)) out.unknown = `${f}가 폴더를 통째로 읽음`;
+      else if (RUNS_OTHER.test(text)) out.unknown = `${f}가 다른 파일을 따로 실행함(자식 프로세스·워커)`;
       else { const why = dynamicRead(text, f, set); if (why) out.unknown = `${f}: ${why}`; }
       for (const m of text.matchAll(IMPORT)) {
         const spec = m[1];
         if (/^(?:@\/|~\/|#|\/)/.test(spec)) { out.unknown = `${f}의 별칭 import ${spec}`; continue; }
-        if (!spec.startsWith(".")) continue; // 패키지·node: 내장
+        if (!spec.startsWith(".")) {
+          // 패키지·node: 내장은 건너뜀. package.json에 없는 이름(작업 공간 패키지·tsconfig 별칭일 수 있음)은 모름 → 전체.
+          const name = spec.startsWith("@") ? spec.split("/").slice(0, 2).join("/") : spec.split("/")[0];
+          if (pkgNames && !spec.startsWith("node:") && !BUILTIN.has(name) && !pkgNames.has(name)) out.unknown = `${f}의 import ${spec}가 package.json에 없음`;
+          continue;
+        }
         const r = resolve(f, spec);
         if (!r) { out.unknown = `${f}의 ${spec}를 못 찾음`; continue; }
         if (!out.has(r)) out.set(r, []);
@@ -118,6 +125,9 @@ const JOIN = /(?:["'][\w.\-]+["']\s*[/,]\s*)+["'][\w.\-]+\.[A-Za-z0-9]+["']/g;
 // 같은 이름의 추적 파일 모두에 잇는다(더 많이 돌리는 쪽으로 틀림). 2026-12-18 Codex P2.
 const BARE = /['"`]([A-Za-z0-9_@.\-[\]]+\.[A-Za-z0-9]+)['"`]/g;
 const DIR_READ = /\b(?:readdirSync|readdir|opendirSync|opendir|globSync|glob)\s*\(/;
+// 자식 프로세스·워커로 다른 스크립트를 돌리면 import로 안 이어진다 → 모름(2.127.0, 스스로 찾은 구멍).
+const RUNS_OTHER = /\b(?:child_process|execFileSync|execFile|execSync|spawnSync|spawn|fork)\b\s*[("]|\bnew\s+Worker\s*\(/;
+const BUILTIN = new Set(builtinModules.map((m) => m.replace(/^node:/, "").split("/")[0]));
 const READ_CALL = /\b(?:readFileSync|readFile|createReadStream|openSync)\s*\(/g;
 const LIT_ARG = /^(["'`])([^"'`$\\]+)\1$/;
 const DIR_TOKEN = /^(?:__dirname|import\.meta\.dirname|process\.cwd\(\)|ROOT|root)$/;
@@ -249,6 +259,15 @@ export function lightCoversData(files, lightPaths, dataPaths = []) {
   return out;
 }
 
+/** package.json의 의존 패키지 이름(못 읽으면 null → 이름 확인 안 함). 작업 공간(workspaces)이 있으면 그 이름들은 저장소 안이라 빼둔다. */
+function packageNames() {
+  try {
+    const p = JSON.parse(fs.readFileSync("package.json", "utf8"));
+    if (p.workspaces) return new Set();   // 작업 공간 저장소: 패키지 이름 import가 저장소 파일일 수 있어 모두 모름
+    return new Set(["dependencies", "devDependencies", "peerDependencies", "optionalDependencies"].flatMap((k) => Object.keys(p[k] ?? {})));
+  } catch { return null; }
+}
+
 function trackedFiles() {
   try { return execFileSync("git", ["ls-files"], { encoding: "utf8", maxBuffer: 64 << 20 }).split("\n").filter(Boolean); } catch { return []; }
 }
@@ -275,7 +294,7 @@ if (import.meta.url === pathToFileURL(process.argv[1] ?? "").href) {
   const mode = map.lightMode === "data-only" ? "data-only" : "allow";
   // 지운 파일도 넣는다(heavyRefs와 같은 이유): 데이터 테스트가 읽던 파일을 지운 PR은 그 테스트를 돌려야 한다. 지운 JS 모듈은 못 읽어 모름 → 전체.
   const deps = mode === "data-only" && Array.isArray(lightPaths) && lightPaths.length
-    ? heavyDeps([...new Set([...trackedFiles(), ...(changed ?? [])])], (f) => fs.readFileSync(f, "utf8"), map.heavyTestPaths ?? []) : null;
+    ? heavyDeps([...new Set([...trackedFiles(), ...(changed ?? [])])], (f) => fs.readFileSync(f, "utf8"), map.heavyTestPaths ?? [], packageNames()) : null;
   const r = decide({ changed, lightPaths, dataPaths: map.dataPaths ?? [], event: process.env.GITHUB_EVENT_NAME, refs, mode, deps, heavyGlobs: map.heavyTestPaths ?? [] });
   const line = `전체 테스트 ${r.full ? "실행" : "건너뜀(가벼운 검사만)"}: ${r.why}${r.tests?.length ? ` (${r.tests.join(", ")})` : ""}`;
   console.log(line);
