@@ -1,0 +1,103 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+
+process.env.ORCH_RETRY_WAITS_MS = "0,0,0";
+const { client, RETRYABLE, rateLimitWaitMs } = await import("./github.mjs");
+
+function fakeFetch(statuses) {
+  const calls = [];
+  globalThis.fetch = async (url, init) => {
+    calls.push(init.method);
+    const s = statuses.shift();
+    if (s === "net") throw new TypeError("fetch failed");
+    // { status, text, headers }: 사용량 제한 같은 응답을 그대로 흉내(2.100.7)
+    if (typeof s === "object") return new Response(s.text ?? "err", { status: s.status, headers: { "content-type": "application/json", ...(s.headers ?? {}) } });
+    return new Response(s === 200 ? JSON.stringify({ ok: true }) : "err", { status: s, headers: { "content-type": "application/json" } });
+  };
+  return calls;
+}
+
+test("idempotent calls retry on 5xx·429·network errors, up to 3 retries (2.13.0)", async () => {
+  const gh = client("t", "o/r");
+  for (const m of ["GET", "PATCH", "PUT", "DELETE"]) assert.ok(RETRYABLE.has(m));
+  let calls = fakeFetch([500, 200]);
+  assert.deepEqual(await gh.patch("/issues/1", { body: "x" }), { ok: true });
+  assert.equal(calls.length, 2);
+  calls = fakeFetch(["net", 503, 502, 200]);
+  assert.deepEqual(await gh.put("/pulls/1/merge", {}), { ok: true });
+  assert.equal(calls.length, 4);
+  calls = fakeFetch([500, 500, 500, 500]);
+  await assert.rejects(gh.get("/x"), /-> 500/);
+  assert.equal(calls.length, 4);
+});
+
+test("POST is never retried; 4xx is never retried", async () => {
+  const gh = client("t", "o/r");
+  let calls = fakeFetch([500, 200]);
+  await assert.rejects(gh.post("/issues/1/comments", { body: "x" }), /-> 500/);
+  assert.equal(calls.length, 1);
+  calls = fakeFetch(["net", 200]);
+  await assert.rejects(gh.post("/issues/1/comments", { body: "x" }), /fetch failed/);
+  assert.equal(calls.length, 1);
+  calls = fakeFetch([422, 200]);
+  await assert.rejects(gh.patch("/issues/1", {}), /-> 422/);
+  assert.equal(calls.length, 1);
+});
+
+test("retry waits are read when a call is made, not when the module is imported (2.90.1)", async () => {
+  // 허브 npm test가 ~190초 중 ~170초를 실제 2+5+10초 재시도 대기로 보냈다: 테스트 파일이 환경값을 넣기 전에
+  // core·plan-next를 통해 이 모듈을 먼저 불러 기본 대기가 굳었다. 이제 부를 때마다 읽는다.
+  const saved = process.env.ORCH_RETRY_WAITS_MS;
+  try {
+    process.env.ORCH_RETRY_WAITS_MS = "60000,60000,60000";
+    process.env.ORCH_RETRY_WAITS_MS = "0,0,0";   // changed after import, as flow.test does
+    const gh = client("t", "o/r");
+    const calls = fakeFetch(["net", 500, 502, 200]);
+    const t0 = Date.now();
+    assert.deepEqual(await gh.get("/x"), { ok: true });
+    assert.equal(calls.length, 4);
+    assert.ok(Date.now() - t0 < 1000, "no real sleeping");
+  } finally { process.env.ORCH_RETRY_WAITS_MS = saved; }
+});
+
+const SECONDARY = { status: 403, text: '{"message":"You have exceeded a secondary rate limit. Please wait a few minutes before you try again."}', headers: { "retry-after": "61" } };
+
+test("2.100.7 사용량 제한 판정: 2차 제한·1차 제한은 기다릴 시간, 권한 없음 403은 null", () => {
+  const H = (o) => new Headers(o);
+  assert.equal(rateLimitWaitMs(403, H({ "retry-after": "61" }), SECONDARY.text), 61_000);
+  assert.equal(rateLimitWaitMs(403, H({}), "You have exceeded a secondary rate limit"), 60_000, "retry-after 없으면 최소 1분");
+  assert.equal(rateLimitWaitMs(403, H({ "x-ratelimit-remaining": "0", "x-ratelimit-reset": "1030" }), "API rate limit exceeded", 1_000_000), 31_000);
+  assert.equal(rateLimitWaitMs(429, H({}), ""), 60_000, "429는 언제나 제한");
+  assert.equal(rateLimitWaitMs(403, H({ "x-ratelimit-remaining": "4999" }), '{"message":"Resource not accessible by personal access token"}'), null);
+  assert.equal(rateLimitWaitMs(404, H({}), "rate limit"), null);
+});
+
+test("2.100.7 사용량 제한이면 retry-after만큼 기다렸다 다시 — POST도(거절된 요청은 실행 안 됨), 최대 2번", async () => {
+  const slept = [];
+  const gh = client("t", "o/r", { sleepFn: async (ms) => { slept.push(ms); } });
+  let calls = fakeFetch([SECONDARY, 200]);
+  assert.deepEqual(await gh.post("/issues/1/comments", { body: "x" }), { ok: true });
+  assert.equal(calls.length, 2);
+  assert.deepEqual(slept, [61_000]);
+  slept.length = 0;
+  calls = fakeFetch([{ status: 429, text: "" }, 500, 200]);
+  assert.deepEqual(await gh.get("/x"), { ok: true }, "제한 대기와 5xx 재시도는 따로 셈");
+  assert.equal(calls.length, 3);
+  slept.length = 0;
+  calls = fakeFetch([SECONDARY, SECONDARY, SECONDARY, 200]);
+  await assert.rejects(gh.get("/x"), (e) => e.rateLimited === true && e.status === 403 && /사용량 제한/.test(e.message));
+  assert.equal(calls.length, 3);
+  assert.deepEqual(slept, [61_000, 61_000]);
+});
+
+test("2.100.7 너무 오래 기다려야 하면(기본 2분 넘게) 기다리지 않고 바로 실패, 권한 없음 403은 다시 안 함", async () => {
+  const slept = [];
+  const gh = client("t", "o/r", { sleepFn: async (ms) => { slept.push(ms); } });
+  let calls = fakeFetch([{ status: 403, text: "API rate limit exceeded", headers: { "x-ratelimit-remaining": "0", "x-ratelimit-reset": String(Math.floor(Date.now() / 1000) + 1800) } }]);
+  await assert.rejects(gh.get("/x"), (e) => e.rateLimited && e.retryAfterMs > 120_000);
+  assert.equal(calls.length, 1);
+  assert.deepEqual(slept, []);
+  calls = fakeFetch([{ status: 403, text: '{"message":"Resource not accessible"}' }]);
+  await assert.rejects(gh.post("/issues", {}), (e) => e.status === 403 && !e.rateLimited);
+  assert.equal(calls.length, 1);
+});

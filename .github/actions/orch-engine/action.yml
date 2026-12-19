@@ -1,0 +1,19 @@
+# 허브 엔진 스크립트를 $RUNNER_TEMP/orch 에 둔다 (엔진 2.16.0, docs/IMPROVE_2026-12.md PR2).
+# 프로젝트에는 scripts/orch가 없으므로, ci.yml(doc-sync·pii-scan)과 엔진 밖 AI 워크플로(gate)는 이 액션 다음에
+#   node "$RUNNER_TEMP/orch/doc-sync.mjs"   처럼 부른다.
+# 쓰는 법: - uses: jonghee1998/ai-orchestrator/.github/actions/orch-engine@engine-stable
+# GitHub은 액션을 부를 때 그 ref의 허브 저장소 전체를 받아 두므로, 액션 폴더 기준 ../../../scripts/orch가 같은 ref의 엔진이다.
+name: orch-engine
+description: 허브 엔진 스크립트(scripts/orch)를 $RUNNER_TEMP/orch 에 둔다.
+runs:
+  using: composite
+  steps:
+    - name: Engine scripts (hub)
+      shell: bash
+      run: |
+        set -euo pipefail
+        src="$GITHUB_ACTION_PATH/../../../scripts/orch"
+        test -f "$src/VERSION" || { echo "::error::허브 엔진 scripts/orch를 찾지 못함 ($src)"; exit 1; }
+        rm -rf "$RUNNER_TEMP/orch"
+        cp -R "$src" "$RUNNER_TEMP/orch"
+        echo "엔진 $(cat "$RUNNER_TEMP/orch/VERSION")"
