@@ -96,6 +96,7 @@ function fakeGitHub() {
       const c = { sha: `lock${(db.seq += 1).toString(16).padStart(36, "0")}`, message: body.message, tree: { sha: body.tree }, parents: (body.parents ?? []).map((x) => ({ sha: x })) };
       (db.commits ??= {})[c.sha] = c; return json(201, c);
     }
+    if ((m = /^\/git\/commits\/(\w+)$/.exec(p)) && db.failGitCommits) return json(403, { message: "boom" });   // 2.143.3 읽기 실패 시험
     if ((m = /^\/git\/commits\/(\w+)$/.exec(p))) return json(200, db.commits?.[m[1]] ?? { sha: m[1], message: "", tree: { sha: "t0" } });
     if (p === "/git/refs" && method === "POST") {
       const name = body.ref.replace(/^refs\/(heads\/)?/, "");
@@ -118,6 +119,7 @@ function fakeGitHub() {
       return json(200, it);
     }
     if ((m = /^\/issues\/(\d+)\/reactions$/.exec(p))) return paged(db.reactions?.[m[1]] ?? []);   // 2.93.2: Codex 앱 👀(검수 중)
+    if ((m = /^\/issues\/(\d+)\/events$/.exec(p))) return paged(db.events?.[m[1]] ?? []);   // 2.139.0 순찰 G10: orch:go를 누가 붙였나
     if ((m = /^\/issues\/(\d+)\/comments$/.exec(p))) {
       if (method === "POST" && db.failCommentPost?.test(body.body)) { db.failCommentPost = null; return json(500, { message: "Server Error" }); }
       if (method === "POST") return json(201, db.addComment(m[1], body.body));
@@ -174,8 +176,11 @@ function fakeGitHub() {
     if (p === "/pulls" && method === "GET") {
       const head = (u.searchParams.get("head") ?? "").split(":")[1];
       // 2.100.5: head 없이 부르면 열린 PR 전부(취소 때 run 갈래 PR을 모두 닫으려고)
-      return json(200, page > 1 ? [] : Object.values(db.issues).filter((i) => i.pull_request && i.state === "open" && (head === undefined || i.head?.ref === head)));
+      const st = u.searchParams.get("state") ?? "open";   // 2.141.0: G11은 state=all로 합쳐진 PR도 봄
+      return json(200, page > 1 ? [] : Object.values(db.issues).filter((i) => i.pull_request && (st === "all" || i.state === st) && (head === undefined || i.head?.ref === head)));
     }
+    if ((m = /^\/pulls\/(\d+)\/files$/.exec(p))) return json(200, page > 1 ? [] : (db.prFiles?.[m[1]] ?? db.compareFiles).map((f) => (typeof f === "string" ? { filename: f } : f)));   // 2.143.3: {filename, status, patch}도   // 2.141.0 합치기 직전 화면 파일 다시 보기
+    if (p === "/contents/scripts/screens/run.mjs") return db.screensRun ? json(200, { sha: "screens-run", content: "" }) : json(404, {});   // 2.141.0 화면 시안
     if (p === "/contents/docs/impact-map.json") return db.impactMap ? json(200, { content: Buffer.from(JSON.stringify(db.impactMap)).toString("base64") }) : json(404, {});   // 2.120.0
     if (p === "/contents/package.json") {
       const pkg = db.pkg[u.searchParams.get("ref")];
@@ -3842,6 +3847,24 @@ test("경로 점검(12-13) B8: 최종 PR 반영을 기다리는 run에 orch:go�
   assert.match(db.comments[n].at(-1).body, new RegExp(`ℹ️ 모든 스텝이 끝나 최종 PR #${finalPr} 반영\\(Merge\\)을 기다리고 있습니다\\.`));
 });
 
+test("2.131.0: 다른 계획 본문(최종 PR 반영 대기 상태 포함)을 복사해 만든 새 계획에 orch:go — 옛 상태를 무시하고 시작(시험장 #748)", async () => {
+  closeOthers();
+  const old = db.newIssue(plan(1, { auto_merge: false }));
+  await go(old);
+  db.refs[C.stepBranch(old.number, 1)] = H("c748");
+  await publish(old.number, "implement", 1);
+  ciPass(H("c748"));
+  await codexSays(state(old.number).pr, H("c748"), "completed", false);
+  assert.equal(state(old.number).status, "awaiting_merge");
+  assert.equal(state(old.number).issue, old.number, "상태에 Issue 번호가 적힘");
+  const copy = db.newIssue(db.issues[old.number].body);   // 사람이 본문을 통째로 복사
+  await go(copy);
+  assert.doesNotMatch(db.comments[copy.number].at(-1)?.body ?? "", /반영\(Merge\)을 기다리고/);
+  assert.equal(state(copy.number).issue, copy.number);
+  assert.notEqual(state(copy.number).status, "awaiting_merge");
+  assert.equal(state(old.number).status, "awaiting_merge", "원래 계획은 그대로");
+});
+
 test("경로 점검(12-13) C19: 발행이 사라진 구현 — 스텝 브랜치에 이미 열린 PR이 있으면 새 PR을 열지 않고 그 PR로 검증 단계에 이어감", async () => {
   closeOthers();
   const issue = db.newIssue(plan(1));
@@ -4099,7 +4122,7 @@ test("경로 점검(12-13) J2: Claude 한도가 풀리면 순찰(R5)이 보류�
 });
 
 // 모델 스위치가 claude-work prepare(main.mjs prepare)의 실제 모델 고르기에 닿는지 — 임시 git 저장소에서 prepare를 돌린다.
-async function prepareModel(planBody, switches) {
+async function prepareModel(planBody, switches, { before = null } = {}) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "orch-prep-"));
   const g = (cwd, ...a) => execFileSync("git", ["-c", "user.name=t", "-c", "user.email=t@t", ...a], { cwd, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] });
   g(dir, "init", "-q", "--bare", "origin.git");
@@ -4117,6 +4140,7 @@ async function prepareModel(planBody, switches) {
     await go(issue);
     assert.equal(state(n).status, "implementing");
     g(work, "push", "-q", "origin", `HEAD:refs/heads/${C.runBranch(n)}`);
+    if (before) before({ n, g, work });
     const file = path.join(dir, "out");
     const cwd = process.cwd();
     const saved = { ...process.env };
@@ -4131,8 +4155,25 @@ async function prepareModel(planBody, switches) {
     issue.state = "closed";
   });
   const val = (k) => new RegExp(`^${k}<<(\\w+)\\n([\\s\\S]*?)\\n\\1$`, "m").exec(out)?.[2];
-  return { model: val("model"), args: val("model_args"), skip: val("skip"), branch: val("branch") };
+  const heads = g(path.join(dir, "work"), "ls-remote", "--heads", "origin").split("\n").filter(Boolean).map((l) => l.split(/\s+/)[1].replace("refs/heads/", ""));
+  return { model: val("model"), args: val("model_args"), skip: val("skip"), branch: val("branch"), heads };
 }
+
+test("2.143.0 남은 스텝 갈래: 앞 시도가 남긴 같은 이름 갈래가 있으면 orch-stale/로 옮겨(내용 보존) 이름을 비움 — 퀀트 #567 Step 2 푸시 거절", async () => {
+  let stale = null;
+  const r = await prepareModel(plan(1), {}, { before: ({ n, g, work }) => {
+    g(work, "config", `url.${path.join(work, "..", "origin.git")}.insteadOf`, "https://x-access-token:pat@github.com/o/r.git");   // 엔진 푸시 주소 → 임시 저장소
+    fs.writeFileSync(path.join(work, "old.txt"), "첫 시도\n");
+    g(work, "add", "."); g(work, "commit", "-qm", "first attempt");
+    g(work, "push", "-q", "origin", `HEAD:refs/heads/${C.stepBranch(n, 1)}`);
+    stale = g(work, "rev-parse", "HEAD").trim();
+    g(work, "reset", "-q", "--hard", "HEAD~1");
+  } });
+  assert.equal(r.skip, "false");
+  assert.ok(!r.heads.includes(r.branch), `원래 이름이 비었음: ${r.heads.join(",")}`);
+  const kept = r.heads.find((h) => h.startsWith("orch-stale/"));
+  assert.ok(kept && kept.endsWith(stale.slice(0, 7)), `내용을 지우지 않고 옮김: ${r.heads.join(",")}`);
+});
 
 test("경로 점검(12-13) 모델 스위치: Opus OFF면 Opus 스텝을 prepare가 Sonnet으로 돌림('Opus OFF라 Sonnet')", async () => {
   const body = `계획\n\n\`\`\`json\n${JSON.stringify({ goal: "g", steps: [{ id: 1, title: "s1", task: "do", done_when: ["npm test 통과"], model: "opus" }] })}\n\`\`\``;
@@ -4442,9 +4483,386 @@ test("2.120.0 스텝 여럿: 마지막 스텝 PR 코드 = 최종 코드(차례�
     db.compareFiles = ["src/lib/sum.ts"];
     prep("a7");
     { const { final } = await run2("a7"); assert.ok(final.merged_at, "마지막 스텝이 전체 검사를 돌았으면 바로 반영"); }
+    // 2.130.0: lightMode를 안 적었어도(자동) 데이터 테스트 위치가 있으면 데이터만 기준으로 돌았을 수 있음 → 기다림
+    db.impactMap = { lightTestPaths: ["src/ui/**"], dataPaths: [], heavyTestPaths: ["test-data/**"] };
+    prep("a7b");
+    { const { final } = await run2("a7b"); assert.ok(!final.merged_at, "자동 모드(heavyTestPaths 있음): 일반 코드 마지막 스텝은 가볍게 돌았을 수 있어 기다림"); }
+    db.impactMap = { lightTestPaths: ["src/ui/**"], dataPaths: [], heavyTestPaths: ["test-data/**"], lightMode: "allow" };
+    prep("a7c");
+    { const { final } = await run2("a7c"); assert.ok(final.merged_at, "끈 저장소(allow)는 예전처럼 바로 반영"); }
+    // 2.127.0: '데이터만 기준' 모드면 일반 코드도 가볍게 돌았을 수 있음 → 기다림. 데이터 경로를 건드렸으면 전체를 돌았으니 바로 반영
+    db.impactMap = { lightTestPaths: ["src/ui/**"], dataPaths: ["src/data/**"], lightMode: "data-only" };
+    db.compareFiles = ["src/lib/sum.ts"];
+    prep("a8");
+    { const { final } = await run2("a8"); assert.ok(!final.merged_at, "데이터만 기준 모드: 일반 코드 마지막 스텝은 가볍게 돌았을 수 있어 기다림"); }
+    db.compareFiles = ["src/data/prices.ts"];
+    prep("a9");
+    { const { final } = await run2("a9"); assert.ok(final.merged_at, "데이터만 기준 모드: 데이터를 건드린 마지막 스텝은 전체를 돌았으니 바로 반영"); }
     db.impactMap = null; db.compareFiles = savedFiles;
   } finally {
     if (saved === undefined) delete process.env.ORCH_READ_WAIT_MS; else process.env.ORCH_READ_WAIT_MS = saved;
     db.commitInfo = {}; db.compareBehind = {};
+  }
+});
+
+// 2.139.0 재발 방지: 12-19 시험장 #837 — orch:go 라벨 이벤트를 받은 실행이 허브 엔진 내려받기 403으로 시작 전에 실패했고,
+// 순찰은 orch:go가 남은 계획을 집어 가지 않아 사람이 라벨을 다시 붙일 때까지 서 있었다.
+test("2.139.0 순찰 G10: 소유자가 붙인 orch:go가 10분째 남은 계획은 순찰이 대신 시작하고, 남이 붙였거나 막 붙인 것은 두지 않음", async () => {
+  const old = new Date(Date.now() - 11 * 60000).toISOString();
+  const mk = (actor, updated) => {
+    const issue = db.newIssue(plan(1), OWNER, { title: "[plan] 놓친 시작", labels: [{ name: "orch:go" }], updated_at: updated });
+    (db.events ??= {})[issue.number] = [{ event: "labeled", label: { name: "orch:go" }, actor: { login: actor } }];
+    return issue;
+  };
+  const stranger = mk("x", old);
+  const fresh = mk(OWNER.login, new Date().toISOString());
+  const missed = mk(OWNER.login, old);
+  const before = db.dispatches.length;
+  await fire("schedule", {});
+  assert.deepEqual(db.dispatches.slice(before), [{ issue: String(missed.number), mode: "implement", step: "1" }], "놓친 계획 하나만 시작");
+  assert.ok(!missed.labels.some((l) => l.name === "orch:go"), "start()가 orch:go를 뗌 — 다음 순찰이 또 시작하지 않음");
+  assert.ok(db.comments[missed.number].some((c) => /처리하지 못한 채 10분이 지나/.test(c.body)), "왜 시작했는지 댓글");
+  assert.ok(stranger.labels.some((l) => l.name === "orch:go") && fresh.labels.some((l) => l.name === "orch:go"), "남이 붙인 것·막 붙인 것은 그대로");
+  const again = db.dispatches.length;
+  await fire("schedule", {});
+  assert.equal(db.dispatches.length, again, "같은 계획을 두 번 시작하지 않음");
+  for (const i of [stranger, fresh, missed]) i.state = "closed";
+});
+
+// 2.141.0 재발 방지: 화면 시안 먼저 — 12-19 사용자 "화면적용은 아직, 이미지로 먼저 보여줘, 반드시". 화면 파일이 바뀐 계획은
+// 자동 모드에서도 사용자가 사파리 사진을 보고 계획 Issue에 orch:screen-ok를 (마지막 커밋 뒤에, 소유자가) 붙여야 main에 반영한다.
+test("2.141.0 화면 시안 먼저: 화면 파일이 바뀐 계획은 CI가 통과해도 소유자의 orch:screen-ok 전까지 반영하지 않고, 붙이면 반영", async () => {
+  closeOthers();
+  db.screensRun = true;
+  db.impactMap = { uiPaths: ["src/**"] };
+  db.finalSha = null; db.compareCommits = null;   // 앞 시험이 남긴 최종 PR 커밋 목록을 지움
+  try {
+    const issue = db.newIssue(plan(2));
+    const n = issue.number;
+    await fire("issues", { action: "labeled", label: { name: "orch:go" }, sender: { login: "o" }, issue });
+    for (const [k, s] of [[1, "f1".repeat(20)], [2, "f2".repeat(20)]]) {
+      db.refs[C.stepBranch(n, k)] = s;
+      await publish(n, "implement", k);
+      ciPass(s);
+      await codexSays(state(n).pr, s, "completed", false);
+    }
+    const final = db.issues[state(n).finalPr];
+    assert.equal(state(n).status, "finalizing");
+    assert.equal(state(n).screenGate, true, "화면 파일(src/text.mjs) → 화면 시안 대상");
+    db.commitInfo = { ...(db.commitInfo ?? {}), [final.head.sha]: { commit: { committer: { date: "2026-12-19T10:00:00Z" } } } };
+    ciPass(final.head.sha);
+    await ciDone(final.number);
+    assert.ok(!final.merged_at, "CI 통과만으로는 반영 안 함");
+    assert.ok(db.comments[n].some((c) => /화면 시안 확인 필요/.test(c.body)), "사진 확인 부탁 댓글");
+    assert.ok(issue.labels.some((l) => l.name === "orch:screen-review") && final.labels.some((l) => l.name === "orch:screen-review"));
+    const asks = db.comments[n].filter((c) => /화면 시안 확인 필요/.test(c.body)).length;
+    await ciDone(final.number);
+    assert.equal(db.comments[n].filter((c) => /화면 시안 확인 필요/.test(c.body)).length, asks, "같은 커밋에 두 번 묻지 않음");
+    // 남이 붙이거나, 마지막 커밋보다 먼저 붙인 확인은 세지 않는다
+    (db.events ??= {})[n] = [{ event: "labeled", label: { name: "orch:screen-ok" }, actor: { login: "x" }, created_at: "2026-12-19T10:05:00Z" }];
+    await fire("issues", { action: "labeled", label: { name: "orch:screen-ok" }, sender: { login: "x" }, issue });
+    assert.ok(!final.merged_at, "소유자가 아닌 확인");
+    db.events[n] = [{ event: "labeled", label: { name: "orch:screen-ok" }, actor: { login: OWNER.login }, created_at: "2026-12-19T09:00:00Z" }];
+    await fire("issues", { action: "labeled", label: { name: "orch:screen-ok" }, sender: OWNER, issue });
+    assert.ok(!final.merged_at, "마지막 커밋보다 먼저 붙인 확인");
+    db.events[n] = [{ event: "labeled", label: { name: "orch:screen-ok" }, actor: { login: OWNER.login }, created_at: "2026-12-19T10:05:00Z" }];
+    await fire("issues", { action: "labeled", label: { name: "orch:screen-ok" }, sender: OWNER, issue });
+    assert.ok(final.merged_at, "소유자가 사진을 보고 확인 → 반영");
+  } finally {
+    db.screensRun = false; db.impactMap = null;
+  }
+});
+
+test("2.141.0 화면 밖 파일만 바뀐 계획은 화면 시안을 묻지 않고 지금처럼 반영", async () => {
+  closeOthers();
+  db.screensRun = true;
+  db.impactMap = { uiPaths: ["app/**/*.tsx"] };
+  db.finalSha = null; db.compareCommits = null;   // 앞 시험이 남긴 최종 PR 커밋 목록을 지움
+  try {
+    const issue = db.newIssue(plan(2));
+    const n = issue.number;
+    await fire("issues", { action: "labeled", label: { name: "orch:go" }, sender: { login: "o" }, issue });
+    for (const [k, s] of [[1, "f3".repeat(20)], [2, "f4".repeat(20)]]) {
+      db.refs[C.stepBranch(n, k)] = s;
+      await publish(n, "implement", k);
+      ciPass(s);
+      await codexSays(state(n).pr, s, "completed", false);
+    }
+    const final = db.issues[state(n).finalPr];
+    assert.ok(!state(n).screenGate);
+    ciPass(final.head.sha);
+    await ciDone(final.number);
+    assert.ok(final.merged_at);
+    assert.ok(!db.comments[n].some((c) => /화면 시안 확인 필요/.test(c.body)));
+  } finally {
+    db.screensRun = false; db.impactMap = null;
+  }
+});
+
+// 2.141.0 순찰 G11: 엔진 밖 PR — 12-19 퀀트 #558(갈래 pm/round21-a1, orch:pm 없음)처럼 직접 들어온 PR.
+test("2.141.0 순찰 G11: 엔진 밖 PR을 [엔진 밖 작업] Issue에 한 번씩 적고, 열린 것에는 orch:pm을 붙임", async () => {
+  closeOthers();
+  const merged = db.newIssue("직접 PR", OWNER, { title: "실험실 화면 직접 고침", pull_request: {}, state: "closed", merged_at: new Date().toISOString(), head: { ref: "pm/lab-screen" }, base: { ref: "main" } });
+  const open = db.newIssue("열린 직접 PR", OWNER, { title: "열린 직접 PR", pull_request: {}, state: "open", head: { ref: "feature/x" }, base: { ref: "main" } });
+  const engine = db.newIssue("엔진 PR", OWNER, { title: "[run #1] Step 1", pull_request: {}, state: "open", head: { ref: "orch/run-1-step-1" }, base: { ref: "main" } });
+  try {
+    await fire("schedule", {});
+    const alerts = () => Object.values(db.issues).filter((i) => !i.pull_request && i.state === "open" && i.labels.some((l) => l.name === "orch:outside"));
+    assert.equal(alerts().length, 1);
+    assert.match(alerts()[0].body, new RegExp(`- #${merged.number} `));
+    assert.match(alerts()[0].body, new RegExp(`- #${open.number} `));
+    assert.doesNotMatch(alerts()[0].body, new RegExp(`- #${engine.number} `), "엔진 PR은 안 적음");
+    assert.ok(open.labels.some((l) => l.name === "orch:pm"), "열린 엔진 밖 PR → orch:pm(pm-merge 규칙)");
+    const body = alerts()[0].body;
+    await fire("schedule", {});
+    assert.equal(alerts().length, 1);
+    assert.equal(alerts()[0].body, body, "이미 적은 PR은 다시 안 적음");
+    for (const i of alerts()) i.state = "closed";
+  } finally {
+    for (const i of [merged, open, engine]) i.state = "closed";
+  }
+});
+
+test("2.141.0 검수 지적: 수정 커밋이 화면 파일을 처음 더한 최종 PR도 합치기 직전에 다시 보고 확인을 기다림", async () => {
+  closeOthers();
+  db.screensRun = true;
+  db.impactMap = { uiPaths: ["app/**/*.tsx"] };
+  db.finalSha = null; db.compareCommits = null;
+  try {
+    const issue = db.newIssue(plan(2));
+    const n = issue.number;
+    await fire("issues", { action: "labeled", label: { name: "orch:go" }, sender: { login: "o" }, issue });
+    for (const [k, s] of [[1, "f5".repeat(20)], [2, "f6".repeat(20)]]) {
+      db.refs[C.stepBranch(n, k)] = s;
+      await publish(n, "implement", k);
+      ciPass(s);
+      await codexSays(state(n).pr, s, "completed", false);
+    }
+    const final = db.issues[state(n).finalPr];
+    assert.ok(!state(n).screenGate, "최종 PR을 열 때는 화면 파일 없음");
+    (db.prFiles ??= {})[final.number] = ["src/text.mjs", "app/page.tsx"];   // 뒤에 붙은 수정 커밋이 화면 파일을 더함
+    ciPass(final.head.sha);
+    await ciDone(final.number);
+    assert.ok(!final.merged_at, "합치기 직전 다시 본 화면 파일 → 확인 전 반영 안 함");
+    assert.ok(db.comments[n].some((c) => /화면 시안 확인 필요/.test(c.body)));
+  } finally {
+    db.screensRun = false; db.impactMap = null; db.prFiles = null;
+  }
+});
+
+// 2.143.0 재발 방지: 화면 시안 계획(kind: "mockup") — 12-19 사용자 "지금 나오는 시안, 데이터 건드릴거 없이 금방 나와야하는거아니야?"
+// 한 단계, 검수 AI를 부르지 않고 '화면 파일만' + CI(화면 검사·사진)로 통과, 최종 반영은 여전히 orch:screen-ok 뒤.
+const mockupPlan = (steps, paths = ["src/ui/"]) => `시안\n\n\`\`\`json\n${JSON.stringify({
+  kind: "mockup", goal: "화면 시안",
+  steps: Array.from({ length: steps }, (_, i) => ({ id: i + 1, title: `시안${i + 1}`, task: "고정 글로 화면만", done_when: ["npm run typecheck 통과"], paths })),
+})}\n\`\`\``;
+
+test("2.143.0 화면 시안: 검수 AI 없이 화면 파일만 + CI 통과로 스텝 통과 → 최종 PR은 orch:screen-ok 대기", async () => {
+  closeOthers();
+  db.screensRun = true;
+  db.impactMap = { uiPaths: ["src/ui/**"], dataPaths: ["src/lib/db.mjs"] };
+  const savedFiles = db.compareFiles;
+  db.compareFiles = ["src/ui/page.mjs"];
+  db.finalSha = null; db.compareCommits = null;
+  try {
+    const issue = db.newIssue(mockupPlan(1));
+    const n = issue.number;
+    await fire("issues", { action: "labeled", label: { name: "orch:go" }, sender: { login: "o" }, issue });
+    assert.equal(state(n).status, "implementing");
+    const s = "c7e1".repeat(10);
+    db.refs[C.stepBranch(n, 1)] = s;
+    const before = db.dispatches.length;
+    await publish(n, "implement", 1);
+    const pr = state(n).pr;
+    assert.equal(state(n).status, "reviewing");
+    db.checks[s] = [{ name: "screens", status: "in_progress", conclusion: null, html_url: "u" }];
+    await ciDone(pr);
+    assert.equal(state(n).status, "reviewing", "CI 전에는 기다림");
+    ciPass(s);
+    await ciDone(pr);
+    assert.ok(!db.comments[pr]?.some((c) => /@codex review/.test(c.body)), "Codex를 부르지 않음");
+    assert.ok(!db.comments[n].some((c) => /검수를 요청했습니다/.test(c.body)), "검수 AI를 부르지 않음");
+    assert.ok(!db.dispatches.slice(before).some((d) => /review/.test(JSON.stringify(d))), "검수 워크플로 없음");
+    assert.ok(state(n).finalPr, "최종 PR 열림");
+    assert.equal(state(n).stepInfo["1"].reviewer, "screen", "검수자 기록 = 화면 시안");
+    assert.match(db.issues[state(n).finalPr].body, /없음 \(화면 시안\)/, "완공 보고서 검수자 칸");
+    assert.equal(state(n).screenGate, true, "최종 반영은 사진 확인(orch:screen-ok) 뒤");
+  } finally {
+    db.screensRun = false; db.impactMap = null; db.compareFiles = savedFiles;
+  }
+});
+
+test("2.143.0 화면 시안: 데이터 파일을 바꾸면 통과시키지 않고 이유를 고치기 지시에 넘김", async () => {
+  closeOthers();
+  db.impactMap = { uiPaths: ["src/ui/**"], dataPaths: ["src/lib/db.mjs"] };
+  const savedFiles = db.compareFiles;
+  db.compareFiles = ["src/ui/page.mjs", "src/lib/db.mjs"];
+  try {
+    const issue = db.newIssue(mockupPlan(1));
+    const n = issue.number;
+    await fire("issues", { action: "labeled", label: { name: "orch:go" }, sender: { login: "o" }, issue });
+    const s = "c7e2".repeat(10);
+    db.refs[C.stepBranch(n, 1)] = s;
+    await publish(n, "implement", 1);
+    ciPass(s);
+    await ciDone(state(n).pr);
+    assert.equal(state(n).status, "fixing", "화면 밖 파일 → 고치기");
+    assert.match(state(n).fixNote, /src\/lib\/db\.mjs/);
+    assert.ok(!state(n).finalPr);
+  } finally {
+    db.impactMap = null; db.compareFiles = savedFiles;
+  }
+});
+
+test("2.143.0 화면 시안: 두 단계이거나 데이터 경로를 적은 시안 계획은 orch:go를 붙여도 시작하지 않음", async () => {
+  closeOthers();
+  db.impactMap = { uiPaths: ["src/ui/**"], dataPaths: ["src/lib/db.mjs"] };
+  try {
+    for (const body of [mockupPlan(2), mockupPlan(1, ["src/lib/db.mjs"]), mockupPlan(1, ["tests/x.test.mjs"])]) {
+      const issue = db.newIssue(body);
+      const before = db.dispatches.length;
+      await fire("issues", { action: "labeled", label: { name: "orch:go" }, sender: { login: "o" }, issue });
+      assert.equal(state(issue.number).status, "blocked", body.slice(0, 80));
+      assert.match(state(issue.number).reason, /화면 시안 계획 규칙/);
+      assert.equal(db.dispatches.length, before, "구현을 부르지 않음");
+      issue.state = "closed";
+    }
+  } finally {
+    db.impactMap = null;
+  }
+});
+
+// 2.143.3: 한 단계 시안 — 최종 PR이 같은 코드면 스텝 PR 사진으로 바로 확인을 묻는다(최종 화면 검사 약 1분 30초를 기다리지 않음).
+// 코드가 바뀌었으면(트리 다름) 최종 PR 자기 사진을 기다린다.
+async function mockupPhotoCase(changed, { fail = false } = {}) {
+  const savedWait = process.env.ORCH_READ_WAIT_MS;
+  process.env.ORCH_READ_WAIT_MS = "0";
+  {
+    closeOthers();
+    db.screensRun = true;
+    db.impactMap = { uiPaths: ["src/ui/**"] };
+    const savedFiles = db.compareFiles;
+    db.compareFiles = ["src/ui/page.mjs"];
+    db.finalSha = fail ? H("fb3") : changed ? H("fb2") : H("fb1"); db.compareCommits = null;
+    try {
+      const issue = db.newIssue(mockupPlan(1));
+      const n = issue.number;
+      await fire("issues", { action: "labeled", label: { name: "orch:go" }, sender: { login: "o" }, issue });
+      const s = fail ? H("cb3") : changed ? H("cb2") : H("cb1");
+      db.refs[C.stepBranch(n, 1)] = s;
+      await publish(n, "implement", 1);
+      const pr1 = state(n).pr;
+      db.issues[pr1].merge_commit_sha = H("5e");
+      db.compareCommits = { [db.finalSha]: [{ sha: H("5e"), commit: { committer: { name: "GitHub" }, message: `[run #${n}] Step 1: 시안1 (#${pr1})` }, parents: [{}] }] };
+      db.checks[s] = [{ name: "test", status: "completed", conclusion: "success", html_url: "u" }, { name: "screens", status: "completed", conclusion: "success", html_url: "u" }];
+      if (changed) (db.commits ??= {})[db.finalSha] = { sha: db.finalSha, message: "x", tree: { sha: "t-changed" }, parents: [] };
+      db.failGitCommits = fail;
+      await ciDone(state(n).pr);
+      const final = db.issues[state(n).finalPr];
+      assert.ok(final, "최종 PR 열림");
+      await ciDone(final.number);
+      const ask = (db.comments[n] ?? []).find((c) => /화면 시안 확인 필요/.test(c.body));
+      if (changed || fail) {
+        assert.ok(!ask, "코드가 바뀌었으면 최종 PR 자기 사진(CI)을 기다림");
+      } else {
+        assert.ok(ask, "최종 PR CI 없이 바로 확인을 물음");
+        assert.match(ask.body, new RegExp(`스텝 PR 커밋\\(\`${s.slice(0, 7)}\``), "사진은 스텝 PR 커밋의 화면 검사");
+        assert.ok(!final.merged_at, "확인 전에는 합치지 않음");
+      }
+    } finally {
+      db.screensRun = false; db.impactMap = null; db.compareFiles = savedFiles; db.finalSha = null; db.compareCommits = null; db.failGitCommits = false;
+      if (db.commits) delete db.commits[H("fb2")];
+      if (savedWait === undefined) delete process.env.ORCH_READ_WAIT_MS; else process.env.ORCH_READ_WAIT_MS = savedWait;
+    }
+  }
+}
+test("2.143.3 한 단계 시안 사진 재사용: 같은 코드면 스텝 사진으로 바로 묻고", () => mockupPhotoCase(false));
+test("2.143.3 한 단계 시안 사진 재사용: 코드가 바뀌면 최종 PR 사진을 기다림", () => mockupPhotoCase(true));
+test("2.143.3 한 단계 시안 사진 재사용: 코드 비교를 못 읽으면(오류) 재사용하지 않고 최종 PR 사진을 기다림", () => mockupPhotoCase(false, { fail: true }));
+
+// 2.143.3 재발 방지: 새 주소 화면 시안 — 퀀트 #578이 사진 목록(scripts/screens/routes.mjs)에 주소를 못 넣어 시안 양식을 못 씀.
+// 주소 줄 더하기는 허용하고 그 주소가 목록에 있어야 통과(=사진이 찍힘). 지우기·다른 줄 고치기·줄 빠짐은 고치기로.
+async function newRouteMockup(routesFile, expectPass) {
+  closeOthers();
+  db.screensRun = true;
+  db.impactMap = { uiPaths: ["app/**"], dataPaths: ["src/lib/labDb.ts"] };
+  const savedFiles = db.compareFiles;
+  const page = { filename: "app/lab/preview/page.tsx", status: "added", patch: "+export default function P() { return null; }" };
+  db.compareFiles = routesFile ? [page, routesFile] : [page];
+  try {
+    const issue = db.newIssue(mockupPlan(1, ["app/lab/preview/", "scripts/screens/routes.mjs"]));
+    const n = issue.number;
+    await fire("issues", { action: "labeled", label: { name: "orch:go" }, sender: { login: "o" }, issue });
+    assert.equal(state(n).status, "implementing", "사진 목록 경로를 적은 시안 계획이 시작함");
+    const s = H(routesFile ? (expectPass ? "d71" : "d72") : "d73");
+    db.refs[C.stepBranch(n, 1)] = s;
+    await publish(n, "implement", 1);
+    db.checks[s] = [{ name: "screens", status: "completed", conclusion: "success", html_url: "u" }];
+    await ciDone(state(n).pr);
+    return { n, st: state(n) };
+  } finally {
+    db.screensRun = false; db.impactMap = null; db.compareFiles = savedFiles;
+  }
+}
+const ROUTE_ADD = "@@ -6,0 +7 @@\n+  { path: '/lab/preview', page: 'app/lab/preview/page.tsx', text: '실험실' },";
+test("2.143.3 새 주소 화면 시안: 사진 목록에 그 주소 한 줄을 더하면 통과(그 주소가 화면 검사 목록에 들어감)", async () => {
+  const { st } = await newRouteMockup({ filename: "scripts/screens/routes.mjs", status: "modified", patch: ROUTE_ADD }, true);
+  assert.ok(st.finalPr, `통과해 최종 PR: ${st.status} ${st.fixNote ?? ""}`);
+});
+test("2.143.3 새 주소 화면 시안: 사진 목록에 주소가 없으면 사진이 안 찍히니 통과시키지 않음", async () => {
+  const { st } = await newRouteMockup(null, false);
+  assert.equal(st.status, "fixing");
+  assert.match(st.fixNote, /\/lab\/preview.*사진 목록에 없어/);
+});
+test("2.143.3 새 주소 화면 시안: 사진 목록에서 줄을 지우거나 바꾸면 통과시키지 않음", async () => {
+  const { st } = await newRouteMockup({ filename: "scripts/screens/routes.mjs", status: "modified", patch: ROUTE_ADD + "\n-  { path: '/admin', page: 'app/admin/page.tsx', text: 'x' }," }, false);
+  assert.equal(st.status, "fixing");
+  assert.match(st.fixNote, /scripts\/screens\/routes\.mjs/);
+});
+
+// 2.143.3(#757 검수): 확인 라벨이 최종 CI보다 먼저 붙으면 같은 코드면 스텝 사진·CI로 합치고, 저장소 규칙(필수 검사)이 합치기를 거절하면
+// 멈추지 않고(ciReuseOff) 최종 PR 자기 CI를 기다렸다가 합친다.
+test("2.143.3 한 단계 시안: 최종 CI가 도는 중에 확인 라벨이 붙으면 같은 코드로 합치고, 합치기가 거절되면 멈추지 않고 최종 CI를 기다림", async () => {
+  for (const refuse of [false, true]) {
+    closeOthers();
+    db.screensRun = true;
+    db.impactMap = { uiPaths: ["src/ui/**"] };
+    const savedFiles = db.compareFiles, savedWait = process.env.ORCH_READ_WAIT_MS;
+    process.env.ORCH_READ_WAIT_MS = "0";
+    db.compareFiles = ["src/ui/page.mjs"];
+    db.finalSha = refuse ? H("fc2") : H("fc1"); db.compareCommits = null;
+    try {
+      const issue = db.newIssue(mockupPlan(1));
+      const n = issue.number;
+      await fire("issues", { action: "labeled", label: { name: "orch:go" }, sender: { login: "o" }, issue });
+      const s = refuse ? H("cc2") : H("cc1");
+      db.refs[C.stepBranch(n, 1)] = s;
+      await publish(n, "implement", 1);
+      const pr1 = state(n).pr;
+      db.issues[pr1].merge_commit_sha = H("5f");
+      db.compareCommits = { [db.finalSha]: [{ sha: H("5f"), commit: { committer: { name: "GitHub" }, message: `[run #${n}] Step 1: 시안1 (#${pr1})` }, parents: [{}] }] };
+      db.checks[s] = [{ name: "screens", status: "completed", conclusion: "success", html_url: "u" }];
+      await ciDone(pr1);
+      const final = db.issues[state(n).finalPr];
+      db.checks[final.head.sha] = [{ name: "screens", status: "in_progress", conclusion: null, html_url: "u" }];
+      db.commitInfo = { ...(db.commitInfo ?? {}), [final.head.sha]: { commit: { committer: { date: "2026-12-19T10:00:00Z" } } } };
+      (db.events ??= {})[n] = [{ event: "labeled", label: { name: "orch:screen-ok" }, actor: { login: OWNER.login }, created_at: "2026-12-19T10:05:00Z" }];
+      if (refuse) db.unmergeableOnce = true;
+      await fire("issues", { action: "labeled", label: { name: "orch:screen-ok" }, sender: OWNER, issue });
+      if (!refuse) {
+        assert.ok(final.merged_at, "최종 CI가 도는 중이어도 같은 코드면 합침");
+        assert.ok(db.comments[n].some((c) => /같은 코드의 스텝 CI 통과/.test(c.body)), "완료 글에 같은 코드 이유(위험 낮음·CI 통과 아님)");
+      } else {
+        assert.ok(!final.merged_at, "거절됨");
+        assert.notEqual(state(n).status, "blocked", "멈추지 않음");
+        assert.equal(state(n).ciReuseOff, final.head.sha, "이 head는 최종 CI를 기다림");
+        db.checks[final.head.sha] = [{ name: "screens", status: "completed", conclusion: "success", html_url: "u" }];
+        await ciDone(final.number);
+        assert.ok(final.merged_at, "최종 CI 통과 뒤 합침");
+      }
+    } finally {
+      db.screensRun = false; db.impactMap = null; db.compareFiles = savedFiles; db.finalSha = null; db.compareCommits = null; db.unmergeableOnce = false;
+      if (savedWait === undefined) delete process.env.ORCH_READ_WAIT_MS; else process.env.ORCH_READ_WAIT_MS = savedWait;
+    }
   }
 });

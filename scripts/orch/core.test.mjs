@@ -1402,3 +1402,47 @@ test("2.120.0 화면 검사(screens·e2e 등)는 main 대상 PR에서 범위가 
   }
   assert.ok(!C.BASE_SCOPED_CHECK.test("test") && !C.BASE_SCOPED_CHECK.test("py-light"));
 });
+// 2.128.0(사람 결정 2026-12-19 결정 4): 화면 검사가 바탕 갈래 이름으로 범위를 안 바꾸는 저장소(허브·개인 대시보드)는 스텝 1개 + main 그대로면 스텝 화면 검사 결과를 그대로 씀.
+test("2.128.0 screensSameForAnyBase: 스텝 1개·main 그대로면 화면 검사도 스텝 결과로, 스텝 여럿·main 움직임·스텝 화면 실패·켜지 않은 저장소는 기다림", () => {
+  const pass = [{ name: "test", status: "completed", conclusion: "success" }, { name: "screens", status: "completed", conclusion: "success" }];
+  const finRun = [{ name: "test", status: "in_progress", conclusion: null }, { name: "screens", status: "in_progress", conclusion: null }];
+  const base = { stepCount: 1, covered: true, behindBy: 0, stepChecks: pass, finalChecks: finRun };
+  // [경로] 켠 저장소 + 스텝 1개 → 바로
+  const r = C.stepCiCovers({ ...base, screensSameBase: true });
+  assert.equal(r.ok, true, r.why);
+  // [빈 값] 안 켠 저장소(ai-teaching처럼 바탕 이름으로 범위가 바뀜) → 기다림
+  assert.equal(C.stepCiCovers(base).ok, false);
+  // [겹침] 스텝 여럿(같은 코드여도) → 마지막 스텝은 앞 스텝 화면 파일을 안 봄 → 기다림
+  assert.equal(C.stepCiCovers({ ...base, stepCount: 2, sameCode: true, screensSameBase: true }).ok, false);
+  // [순서] main이 움직임 → 기다림
+  assert.equal(C.stepCiCovers({ ...base, behindBy: 1, screensSameBase: true }).ok, false);
+  // [실패] 스텝 PR 화면 검사가 실패였으면 → 재사용 안 함
+  const stepFail = [{ name: "test", status: "completed", conclusion: "success" }, { name: "screens", status: "completed", conclusion: "failure" }];
+  assert.equal(C.stepCiCovers({ ...base, stepChecks: stepFail, screensSameBase: true }).ok, false);
+  // [없음] 스텝 PR에 화면 검사가 없었는데 최종에만 있으면 → 덮지 않음
+  const stepNoScreens = [{ name: "test", status: "completed", conclusion: "success" }];
+  assert.equal(C.stepCiCovers({ ...base, stepChecks: stepNoScreens, screensSameBase: true }).ok, false);
+  // [경계] 최종 화면 검사가 이미 실패로 끝났으면 → 실패
+  const finFail = [{ name: "test", status: "in_progress", conclusion: null }, { name: "screens", status: "completed", conclusion: "failure" }];
+  assert.equal(C.stepCiCovers({ ...base, finalChecks: finFail, screensSameBase: true }).ok, false);
+});
+
+test("2.131.0 readState: 상태에 적힌 Issue 번호가 다르면 없음(복사한 본문), 같거나 번호 없는 옛 상태는 읽음", () => {
+  const body = (st) => `계획\n${C.stateMarker(st)}\n`;
+  assert.equal(C.readState(body({ v: 1, status: "awaiting_merge", issue: 724 }), 748), null);
+  assert.equal(C.readState(body({ v: 1, status: "awaiting_merge", issue: 724 }), "724").status, "awaiting_merge");
+  assert.equal(C.readState(body({ v: 1, status: "implementing" }), 748).status, "implementing", "번호 없는 옛 상태");
+  assert.equal(C.readState(body({ v: 1, status: "implementing", issue: 724 })).status, "implementing", "번호를 안 주면 예전처럼");
+});
+
+test("2.138.0 #830: 커밋 전 맨 위 '.orch…' 낙서 파일(새로 생긴 것만)을 지운다 — .orch-msg.txt가 범위 밖 파일로 정식 검수 FAIL", async () => {
+  const { strayOrchFiles } = await import("./core.mjs");
+  assert.deepEqual(strayOrchFiles([".orch-msg.txt", ".orch_notes", ".orchestra.md", "src/.orch-x", ".orch", "README.md", "replay/a.ts"]), [".orch-msg.txt", ".orch_notes"]);
+  assert.deepEqual(strayOrchFiles(undefined), []);
+  const main = fs.readFileSync(new URL("./main.mjs", import.meta.url), "utf8");
+  const i = main.indexOf('fs.rmSync(".orch", { recursive: true, force: true });');
+  const blk = main.slice(i, i + 800);
+  assert.match(blk, /ls-files", "--others", "--exclude-standard"/, "추적 안 하는 새 파일");
+  assert.match(blk, /diff", "--cached", "--name-only", "--diff-filter=A"/, "AI가 git add 해 둔 새 파일도");
+  assert.match(blk, /strayOrchFiles/);
+});

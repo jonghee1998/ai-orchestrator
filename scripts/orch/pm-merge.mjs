@@ -15,10 +15,13 @@ import { client } from "./github.mjs";
 import { TIMERS } from "./reconcile.mjs";
 import { applyWeeklyLock } from "./weekly-lock.mjs";
 import { hasPreflightLine } from "./pm-preflight.mjs";
+import { WORDING_REVIEW } from "./wording.mjs";
+import { SCREEN_REVIEW, screenAskMark, screenGateFiles, screenApproved, screenAskText } from "./screen-gate.mjs";
 
 export const PM_LABEL = "orch:pm";
-/** 엔진 자신이 만드는 체크(판정에서 뺌). main.mjs SELF_CHECKS와 같다. */
-const SELF_CHECKS = ["advance", "work", "publish", "pm-merge"];
+/** 엔진 자신이 만드는 체크(판정에서 뺌). main.mjs SELF_CHECKS와 같다.
+ * 2.144.1: engine-canary(허브 canary.yml 미리 시험, 시험장 계획을 15분까지 지켜봄)도 뺀다 — 기다리면 합치기가 늦고, 실패해도 합친 뒤 다시 시험함. */
+export const SELF_CHECKS = ["advance", "work", "publish", "pm-merge", "engine-canary"];
 /** 사람이 반영해야 하는 변경: 운영 DB 마이그레이션, 증권사 주문·매매 실행 코드. */
 export const HUMAN_ONLY_RE = /(^|\/)(db\/migrations|supabase\/migrations)\/|(^|\/)(kis|orders?|trading|broker)[^/]*\.(py|ts|tsx|mjs|js)$|(^|\/)quant\/(trade|order|kis)\//i;
 const MARK = "<!-- orch-pm-merge:v1 -->";
@@ -115,6 +118,15 @@ export function decidePmMerge({ pr, owner, labels, files, checks, comments, code
 }
 
 /** 2.93.0: GitHub 자동 병합(auto-merge)이 켜진 orch:pm PR인데 검수가 아직 통과하지 않았으면 끈다(PM 세션이 켜서 #574·#569가 검수 전에 합쳐짐). */
+/**
+ * 2.141.0 화면 시안 먼저: 합칠 차례인 PM PR이 화면 파일을 바꿨으면, 소유자가 마지막 커밋 뒤에 이 PR에 orch:screen-ok를
+ * 붙였을 때만 합친다. 아니면 기다림(사진 확인 부탁 댓글은 커밋당 한 번).
+ */
+export function screenHold(decision, { uiFiles, approved }) {
+  if (decision.action !== "merge" || !uiFiles?.length || approved) return decision;
+  return { action: "wait", reason: `화면 시안 확인 대기 — 화면 파일 ${uiFiles.length}개(사용자가 사파리 사진 확인 뒤 orch:screen-ok)`, screen: true };
+}
+
 export function shouldDisableAutoMerge(pr, labels, decision) {
   return (labels ?? []).includes(PM_LABEL) && !!pr?.auto_merge && decision?.action !== "merge";
 }
@@ -178,6 +190,7 @@ export function pmReviewPrompt(pr, codexFindings = [], previous = []) {
     // 허용 안 된 명령(npm run typecheck 등)이 거절돼 "못 돌렸다"는 군말이 판정에 섞였다(#520 검수: 거절 3번).
     `- ${CI_PASSED_LINE}`,
     "- 의심 가는 동작만 `node`로 작은 확인을 하거나 관련 테스트 파일 하나를 `node --test 파일`로 돌린다. 추측으로 FAIL하지 않는다.",
+    WORDING_REVIEW,
     "## 결과 (반드시 작성)",
     "`.orch/REVIEW.json`에 아래 JSON만 쓴다:",
     '{"verdict":"PASS"|"FAIL","summary":"판정 근거 2~4줄","findings":[{"path":"src/x.mjs","line":12,"body":"무엇이 왜 문제이고 기대 동작은 무엇인지"}]}',
@@ -216,6 +229,12 @@ async function reviewPublish() {
   console.log(`[pm-merge] review #${env.PR} ${env.SHA.slice(0, 7)}: ${verdict}`);
 }
 
+async function mainJson(ro, file) {
+  const f = await ro.get(`/contents/${file}?ref=main`, { allow404: true }).catch(() => null);
+  if (!f?.content) return null;
+  try { return JSON.parse(Buffer.from(f.content, "base64").toString("utf8")); } catch { return null; }
+}
+
 async function run() {
   const env = process.env;
   const repo = env.GITHUB_REPOSITORY;
@@ -231,7 +250,16 @@ async function run() {
     const files = (await ro.all(`/pulls/${pr.number}/files`)).map((f) => f.filename);
     const checks = await ro.all(`/commits/${pr.head.sha}/check-runs`);
     const comments = await ro.all(`/issues/${pr.number}/comments`);
-    const d = decidePmMerge({ pr, owner, labels: (pr.labels ?? []).map((l) => l.name), files, checks, comments, codexOn: sw.codex, opusOn: sw.opus, codexLimitedUntil });
+    let d = decidePmMerge({ pr, owner, labels: (pr.labels ?? []).map((l) => l.name), files, checks, comments, codexOn: sw.codex, opusOn: sw.opus, codexLimitedUntil });
+    let uiFiles = [];
+    if (d.action === "merge") {
+      uiFiles = screenGateFiles(files, await mainJson(ro, "docs/impact-map.json"), !!(await ro.get(`/contents/scripts/screens/run.mjs?ref=main`, { allow404: true }).catch(() => null))?.sha);
+      if (uiFiles.length) {
+        const c = await ro.get(`/commits/${pr.head.sha}`, { allow404: true }).catch(() => null);
+        const events = await ro.all(`/issues/${pr.number}/events`).catch(() => []);
+        d = screenHold(d, { uiFiles, approved: screenApproved({ events, owner, sinceIso: c?.commit?.committer?.date ?? null }) });
+      }
+    }
     console.log(`[pm-merge] #${pr.number} ${d.action}: ${d.reason}`);
     const pfWarn = preflightWarning(pr, (pr.labels ?? []).map((l) => l.name));
     if (pfWarn) {
@@ -266,6 +294,10 @@ async function run() {
     }
     if (d.reason === RECUR_REASON && rw && needsNote(comments, RECUR_MARK)) {
       await rw.post(`/issues/${pr.number}/comments`, { body: `${RECUR_MARK}\n${C.LOG_MARK}\n⏸️ PM PR 자동 반영 대기 — PR 본문에 \`재발 방지\` 항목(이번에 넣은 테스트·점검 규칙)이 없어요. 본문에 적으면 다음 확인 때 이어서 진행해요.` });
+    }
+    if (d.screen && rw && needsNote(comments, screenAskMark(pr.head.sha))) {
+      await rw.post(`/issues/${pr.number}/labels`, { labels: [SCREEN_REVIEW] }).catch((e) => console.log(`[pm-merge] #${pr.number} label failed: ${e.status ?? e.message}`));
+      await rw.post(`/issues/${pr.number}/comments`, { body: `${screenAskText({ sha: pr.head.sha, files: uiFiles, where: "이 PR(PR 라벨은 바로 깨우지 못해 다음 순찰 때 반영, 20분 안쪽)", repo })}\n${C.LOG_MARK}` });
     }
     if (d.action !== "merge" || !rw) continue;
     try {

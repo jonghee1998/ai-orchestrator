@@ -216,8 +216,11 @@ export function ciWall(checkRuns) {
   const s = Math.min(...runs.map((r) => t(r.started_at)));
   const e = Math.max(...runs.map((r) => t(r.completed_at)));
   const slow = runs.reduce((a, r) => (t(r.completed_at) - t(r.started_at) > t(a.completed_at) - t(a.started_at) ? r : a));
-  const sc = runs.find((r) => r.name === "screens");
-  return { wall: mins(s, e), end: e, screens: sc ? mins(t(sc.started_at), t(sc.completed_at)) : null, slowest: slow.name };
+  // 2.128.0: 화면 검사를 크기마다 나눈 저장소(ai-teaching screens-part (desktop)·(mobile) + 모으는 잡 screens)는 나눈 잡까지 한 덩어리로 잰다
+  // — 모으는 잡만 보면 몇 초로 잡혀 화면 검사가 빨라진 것처럼 보인다.
+  const scr = runs.filter((r) => r.name === "screens" || /^screens-part\b/.test(r.name ?? ""));
+  const screens = scr.length ? mins(Math.min(...scr.map((r) => t(r.started_at))), Math.max(...scr.map((r) => t(r.completed_at)))) : null;
+  return { wall: mins(s, e), end: e, screens, slowest: slow.name };
 }
 
 export function quantile(xs, q) {

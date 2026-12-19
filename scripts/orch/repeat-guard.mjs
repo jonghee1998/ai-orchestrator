@@ -38,7 +38,7 @@ export function blockRecords(issues) {
   const out = [];
   for (const i of issues ?? []) {
     if (i.pull_request) continue;
-    const st = C.readState(i.body);
+    const st = C.readState(i.body, i.number);
     if (!st) continue;
     const list = Array.isArray(st.blocks) && st.blocks.length ? st.blocks
       : st.blockedAt && st.reason ? [{ key: reasonKey(st.reason), at: st.blockedAt }] : [];

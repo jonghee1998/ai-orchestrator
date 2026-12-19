@@ -19,6 +19,8 @@ import { isDocLikePath, CASE_GROUPS, CASES_FIRST_CASES } from "./core.mjs";
 import { readTestSwitches } from "./test-switches.mjs";
 import { summarizeTools } from "./tools.mjs";
 import { toolRuleViolations } from "./tool-rules.mjs";
+import { addedLinesByFile, wordingHits, wordingMessages } from "./wording.mjs";
+import { MOCKUP_MARK } from "./mockup.mjs";   // 2.143.0 화면 시안
 
 export const CASES_FILE = ".orch/CASES.md";
 /** 표에 꼭 따져 볼 묶음(모든 코드 공통, core.CASE_GROUPS). 2.105.0 CASE_TABLE_CASES에 겹침·되풀이·경계를 더했다(#668·#670·#686). */
@@ -101,7 +103,24 @@ const FILE_ONLY = /^[\w./-]+\.(test|spec)\.[cm]?[jt]sx?$|^[\w./-]*test_[\w-]*\.p
  *   addedTests: 이번 변경에서 테스트 파일에 더한 줄 전부(이어 붙인 글자).
  * @returns {{needed: boolean, ok: boolean, problems: string[], warnings: string[], real: number, covered: number, code: string[]}}
  */
-export function checkCases({ rows, changed, addedTests, existingTests = "", sticky = [], shapes = null, order = null, present = true, mode = "implement" }) {
+/** 2.134.0: 글에서 '(완료 1)'·'(완료 1, 3)'·'(완료 2·4)' 표시의 번호를 뽑는다. 괄호 안에 있어야 한다(본문 속 '완료'라는 말과 헷갈리지 않게). */
+export function doneTags(text) {
+  const out = [];
+  for (const m of String(text ?? "").matchAll(/[(（]\s*완료\s*([0-9][0-9\s,，·와및]*)[)）]/g)) {
+    for (const n of m[1].match(/[0-9]+/g) ?? []) out.push(Number(n));
+  }
+  return out;
+}
+
+/** 2.134.0: 엔진이 prepare에서 적어 둔 이번 스텝의 완료 기준 수. 파일이 없거나 못 읽으면 0(검사 안 함 — 막지 않는다). */
+export function doneWhenCount(dir = process.env.RUNNER_TEMP ?? ".") {
+  try {
+    const v = JSON.parse(fs.readFileSync(path.join(dir, "done-when.json"), "utf8"));
+    return Array.isArray(v) ? v.length : 0;
+  } catch { return 0; }
+}
+
+export function checkCases({ rows, changed, addedTests, existingTests = "", sticky = [], shapes = null, order = null, present = true, mode = "implement", doneWhen = 0 }) {
   const code = (changed ?? []).filter(isCodeFile);
   const res = { needed: code.length > 0, ok: true, problems: [], warnings: [], real: 0, covered: 0, existing: 0, code };
   if (!res.needed) return res;
@@ -122,6 +141,13 @@ export function checkCases({ rows, changed, addedTests, existingTests = "", stic
   if (present && (sticky ?? []).length) {
     const has = (rows ?? []).some((r) => !r.na && STICKY_CASE.test(`${r.case} ${r.expect}`) && STICKY_EMPTY.test(`${r.case} ${r.expect}`));
     if (!has) res.problems.push(`앞 값을 남기는 코드 ${sticky.length}곳(${sticky.slice(0, 3).map((x) => `${x.file}:${x.line} \`${x.text}\``).join(", ")})이 있는데 '값이 있다가 다음·마지막 응답이 비거나 실패하는 경우'(값→null)가 표에 없음 — [되풀이]에 그 경우와 테스트를 적을 것. 앞 값을 남기는 게 맞으면 기대 동작에 이유를 적는다`);
+  }
+  // 2.134.0: 완료 기준(done_when)마다 '(완료 N)'을 붙인 줄이 있어야 한다(허브 #668 재현 3차·9차 두 번 같은 기준의 테스트가 빠져 1차 FAIL).
+  // 지시로만 두었더니 다시 빠졌다 — 그래서 기계로 본다. 코드로 확인할 게 없는 기준은 '해당 없음 — 이유' 줄에 붙여도 된다.
+  if (present && mode !== "fix" && doneWhen > 0) {
+    const tagged = new Set((rows ?? []).flatMap((r) => doneTags(`${r.case} ${r.expect} ${r.test}`)));
+    const lack = Array.from({ length: doneWhen }, (_, i) => i + 1).filter((n) => !tagged.has(n));
+    if (lack.length) res.problems.push(`완료 기준 ${lack.map((n) => `${n}번`).join("·")}을 지키는 줄이 표에 없음 — 그 기준을 지키는 줄의 첫 칸 끝에 '(완료 N)'을 붙이고 테스트를 적을 것(코드로 확인할 게 없으면 '해당 없음 — 이유' 줄에 붙인다)`);
   }
   // 2.114.0: 동시 실행 상태·만료 시각·중단(abort) 코드가 있으면 그 모양의 경우를 적었어야 한다(허브 #668 재현 시험장 #648).
   if (present && shapes) for (const p of shapeProblems(rows, shapes)) res.problems.push(p);
@@ -181,6 +207,7 @@ export const SHAPE_RULES = {
     label: "동시 실행 상태(줄 세우기·진행 중 표시)",
     re: [
       /\b([A-Za-z_$][\w$.]*)\s*=\s*\1\s*\.\s*(?:then|catch|finally)\s*\(/,
+      /\b(?:chain|queue|tail)\s*=\s*[\w$.]+\s*\.\s*(?:then|catch|finally)\s*\(/,   // 2.132.0: chain = run.catch(...) 도 줄 세우기
       /\b(?:running|pending|inflight|inFlight|inProgress|busy|scheduled|queued|lastDone|current)(?:Write|Run|Job|Task|Promise|Op|Call|Sync|Save)?\s*=(?!=)/,
       /\bawait\s+(?:this\.)?(?:running|pending|inflight|inFlight|chain|queue|lastDone)(?:Write|Run|Job|Task|Promise|Op|Call|Sync|Save)?\b/,
     ],
@@ -248,6 +275,17 @@ export const SHAPE_RULES = {
     re: [/\blast(?:Issued|Written|Write|Saved|Save|Ok|OK|Sent|Committed|Success|Succeeded)\w*(?:\s*:[^=;]+)?\s*=(?!=)/],
     need: [/(실제\s*쓰기\s*전|쓰기\s*전|쓰기를?\s*시작하기?\s*전|재조회|다시\s*읽기|토큰\s*없|시간\s*초과)[^|]{0,60}(쓰기\s*기록|기록|lastIssued|lastOk|last[A-Z]\w*)[^|]{0,20}(안\s*바|바꾸지|그대로|유지|남기지|안\s*남)|(쓰기\s*기록|기록|lastIssued|lastOk)[^|]{0,20}(안\s*바|바꾸지|그대로|유지)[^|]{0,60}(쓰기\s*전|재조회|다시\s*읽기|토큰|시간\s*초과|실패)/i],
     group: "실패",
+    // 2.133.0 재발 방지: 시험장 #765(허브 #668 재현 8차, 엔진 2.132 — 한 번에 하나만 쓰는 구조는 지킴) 스텝 1 Codex 1차 FAIL 두 가지가 한 뿌리:
+    // '실제 쓰기'를 쓰기 함수가 시작된 때로 셈 — ① 다시 읽어 보니 같은 메모라 PATCH 없이 written → done·lastOk 성공으로 기록(다음 복구가 reused로 막힘)
+    // ② A가 다시 읽기만 하는 중(PATCH 전)인데 '진행 중'이라 B(skip=same)를 써 버림. 시험장 #702(재현 4차 '실제로 안 썼는데 written')와 같은 뿌리라 두 번째다.
+    need2: [/(같은\s*값|변경\s*없|달라진\s*것\s*없|안\s*씀|안\s*쓴|쓰지\s*않|생략|다시\s*읽기만|재조회만|PATCH\s*(전|없이|0회)|unchanged|no.?op)[^|]{0,80}(성공|done|written|쓰기\s*기록|기록|lastOk|lastIssued)[^|]{0,30}(아님|아니|안\s*바|바꾸지|그대로|않|으로\s*치지|로\s*안\s*침|안\s*침)/i],
+    hint2: "'실제 쓰기'는 되돌릴 수 없는 바깥 호출(PATCH·POST)을 보낸 순간부터다 — 다시 읽어 보니 같은 값이라 안 쓴 것(생략)은 성공(done·written)도 쓰기 기록(lastOk 등)도 아니다(세는 법일 뿐, 같은 값 호출은 앞 작업에 붙는다 — 2.135.0). 안쪽에서 'written'·'unchanged'·'failed'를 나눠 세되 정해진 바깥 사용법(콜백이 true/false를 돌려주는 등)은 바꾸지 말고(2.136.0), 그 경우를 표에 적고 테스트할 것(시험장 #765·#702) 'unchanged'는 저장된 것이 쓸 내용 전체(시각 칸 포함)와 같을 때만이다(2.134.0).",
+    // 2.135.0 재발 방지: 시험장 #800(재현 10차) — 2.133 지시('다시 읽기만 하는 중은 진행 중인 쓰기가 아님')를 '합류하지 않음'으로 읽어,
+    // 앞 작업이 다시 읽는 중에 들어온 같은 값이 그 작업에 붙지 않고 생략(skipped)으로 끝남(앞 작업은 written). #765는 반대로 다시 씀.
+    // 둘 다 '같은 값은 시작된 앞 작업에 붙어 그 결과를 같이 받는다'를 어긴 것이라, 그 줄을 요구한다.
+    need3: [/(다시\s*읽|재조회|PATCH\s*전|쓰기\s*전|바깥\s*호출\s*전)[^|]{0,80}(같은\s*값|same|같은\s*메모)[^|]{0,120}(합류|붙|같이\s*받|같은\s*결과|결과를?\s*(같이|함께|그대로)|기다려)|(같은\s*값|same|같은\s*메모)[^|]{0,80}(다시\s*읽|재조회|PATCH\s*전|쓰기\s*전|바깥\s*호출\s*전)[^|]{0,120}(합류|붙|같이\s*받|같은\s*결과|결과를?\s*(같이|함께|그대로)|기다려)/i],
+    group3: "겹침",
+    hint3: "같은 값 호출은 그 값의 앞 작업이 시작됐으면 다시 읽는 중이든 쓰는 중이든 그 작업에 붙어 마지막 결과를 같이 받는다 — 다시 쓰지도(시험장 #765) 따로 생략으로 끝내지도(시험장 #800) 않는다. [겹침]에 '앞 작업이 다시 읽는 중에 같은 값 → 붙어서 같은 결과'를 적고 그 순서로 테스트할 것(2.135.0)",
     hint: "'실제 쓰기를 시작하기 전에 실패'(다시 읽기 실패·토큰 없음·시간 초과)와 '실제 쓰기가 실패'를 [실패]에 따로 적고, 앞의 것은 쓰기 기록(lastIssued·lastOk 등)을 바꾸지 않음을 테스트할 것 — 실제로 쓰지 않았으면 '썼다'·'쓰기 실패'로 기록하지 않는다(시험장 #702·#715)",
   },
   // (2) 건너뛰기(같은 값 생략·재사용) 판단을 부른 때가 아니라 앞 쓰기가 끝난 뒤에 함 — 앞 쓰기가 진행 중에 들어온 '확인 시각만 더 새 값'이 건너뛰어짐.
@@ -266,6 +304,8 @@ export const SHAPE_RULES = {
   },
 };
 const STRING_LIT = /(["'`])(?:\\.|(?!\1)[^\\])*\1/g;
+/** 2.132.0 손으로 줄 세운 쓰기(Promise 이어 붙이기) — scripts/write-queue-guard.test.mjs와 같은 모양. */
+export const HAND_QUEUE_RE = [/\b([A-Za-z_$][\w$.]*)\s*=\s*\1\s*\.\s*(?:then|catch|finally)\s*\(/, /\b(?:chain|queue|tail)\s*=\s*[\w$.]+\s*\.\s*(?:then|catch|finally)\s*\(/];
 export function shapeSites(lines) {
   const out = { async: [], expiry: [], gap: [], cancel: [], number: [], abort: [], record: [], decide: [] };
   for (const l of lines ?? []) {
@@ -290,6 +330,10 @@ export function shapeProblems(rows, shapes) {
     const inGroup = real.filter((r) => groupOf(r.case) === g.group).map((r) => `${r.case} ${r.expect}`);
     const lack = g.states.filter(([, re]) => !inGroup.some((x) => re.test(x))).map(([n]) => n);
     if (lack.length) out.push(`${g.label} 코드 ${a.length}곳(${at(a)})이 있는데 [겹침]에 '${lack.join("'·'")}' 때 같은 호출이 오는 경우가 없음 — 그 때마다 한 줄씩 경우와 테스트를 적을 것(허브 #668: 예약만 되고 시작 전인 쓰기에 합류 안 함)`);
+    // 2.132.0(사람 결정 "구조 바꿔"): 손으로 줄 세운 쓰기(x = x.then·chain = run.catch)는 구멍을 하나씩 막아도 다른 순서에서 또 나왔다
+    // (허브 #668 재현 1~7차 모두 1차 FAIL). 그런 줄이 새로 생기면 '한 번에 하나만 쓰는 구조'로 바꾸거나 안 바꾸는 이유를 [겹침]에 '구조:'로 적게 한다.
+    const hand = a.filter((x) => HAND_QUEUE_RE.some((re) => re.test(x.text)));
+    if (hand.length && !inGroup.some((x) => /구조\s*[:：]|일꾼\s*하나|한\s*번에\s*하나만?\s*(쓰|돌|실행)/.test(x))) out.push(`손으로 줄 세운 쓰기 ${hand.length}곳(${at(hand)})이 있는데 [겹침]에 '구조:' 줄이 없음 — 이런 코드는 겹치는 순서 문제가 끝없이 나온다(허브 #668 재현 1~7차). 쓰는 일꾼 하나 + 다음에 쓸 값 한 칸(허브 src/lib/orch/weekMemoSync.ts, 2.132.0)으로 바꾸고 '구조: 한 번에 하나만 씀'을, 못 바꾸면 그 이유를 '구조:' 줄로 적을 것`);
     if (!inGroup.some((x) => g.combos.some((re) => re.test(x)))) out.push(`${g.label} 코드 ${a.length}곳(${at(a)})이 있는데 [겹침]에 '모든 순서' 줄이 없음 — 호출 세 개(같은 값 A, 다른 값 B, A 다시)를 앞 호출이 시작 전·진행 중·성공·실패인 모든 순서로 돌리는 테스트 하나를 쓰고(가짜 쓰기는 끝내는 때를 테스트가 정함), 조합마다 '마지막에 부른 값이 남고 같은 값 실제 쓰기는 한 번'을 확인한 뒤 그 줄을 [겹침]에 적을 것(가짜 저장소만 쓰지 말고 실제 쓰기·다시 읽기 함수를 이어서, 호출 사이에 await Promise.resolve()를 0·1·2번 넣어 finally 정리 전 한 박자도 지나가게)(허브 #668 재현 3차: A 성공 → B 진행 → A 다시가 남은 성공 표시로 바로 끝남)`);
   }
   for (const k of ["expiry", "gap", "cancel", "number", "abort", "record", "decide"]) {
@@ -300,6 +344,13 @@ export function shapeProblems(rows, shapes) {
     const r = SHAPE_RULES[k];
     const pool = r.group ? real.filter((row) => groupOf(row.case) === r.group) : real;
     if (!pool.some((row) => r.need.some((re) => re.test(`${row.case} ${row.expect}`)))) out.push(`${r.label} 코드 ${s.length}곳(${at(s)})이 있는데 그 경우가 표에 없음 — ${r.hint}`);
+    // 2.133.0: 실제 쓰기 기록이 있는 코드는 '실제로 안 쓴 것(같은 값이라 생략·다시 읽기만 함)'이 성공·쓰기 기록이 아님도 따진다(묶음 상관없이).
+    if (r.need2 && !real.some((row) => r.need2.some((re) => re.test(`${row.case} ${row.expect}`)))) out.push(`${r.label} 코드 ${s.length}곳(${at(s)})이 있는데 '실제로 안 쓴 것은 성공이 아님' 경우가 표에 없음 — ${r.hint2}`);
+    // 2.135.0: 같은 값은 시작된 앞 작업(다시 읽는 중 포함)에 붙는다는 줄도 따진다(시험장 #800).
+    if (r.need3) {
+      const pool3 = r.group3 ? real.filter((row) => groupOf(row.case) === r.group3) : real;
+      if (!pool3.some((row) => r.need3.some((re) => re.test(`${row.case} ${row.expect}`)))) out.push(`${r.label} 코드 ${s.length}곳(${at(s)})이 있는데 '앞 작업이 다시 읽는 중에 같은 값 → 붙어서 같은 결과' 경우가 [${r.group3}]에 없음 — ${r.hint3}`);
+    }
   }
   return out;
 }
@@ -418,12 +469,18 @@ function git(...args) {
   try { return execFileSync("git", args, { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"], maxBuffer: 1 << 28 }).trim(); } catch { return ""; }
 }
 
+/**
+ * 2.143.0: 경우 표가 보지 않는 경로 — 엔진 작업 파일(.orch/)과 가져다 쓰는 도구(.claude/ 스킬·에이전트, 구현 AI는 못 고침).
+ * 시험장에 공통 도구를 넣는 PM PR이 impeccable 스크립트(1만 줄)를 '이 PR 코드'로 읽어 경우 표 ❌ 7개가 나왔다.
+ */
+export const notOwnCode = (f) => /^\.(orch|claude)\//.test(String(f ?? ""));
+
 /** 지금 작업 폴더(커밋 안 한 것 포함)에서 startSha 대비 바뀐 파일과 테스트 파일 추가 줄. */
 export function collect(startSha) {
   const changed = [...new Set([
     ...git("diff", "--name-only", "--no-renames", startSha).split("\n"),
     ...git("ls-files", "--others", "--exclude-standard").split("\n"),
-  ].filter(Boolean).filter((f) => !f.startsWith(".orch/")))];
+  ].filter(Boolean).filter((f) => !notOwnCode(f)))];
   const tests = changed.filter(isTestPath);
   let added = tests.length ? git("diff", "--no-renames", "-U0", startSha, "--", ...tests).split("\n").filter((l) => l.startsWith("+") && !l.startsWith("+++")).map((l) => l.slice(1)).join("\n") : "";
   for (const t of tests) {   // 새 파일(추적 안 함)은 diff에 안 나온다 → 통째로
@@ -455,7 +512,7 @@ export function runCheck({ startSha, execFile, mode = "implement" } = {}) {
   const { changed, added, existing, codeLines } = collect(startSha);
   let order = null;
   try { if (execFile && fs.existsSync(execFile)) order = writeOrder(JSON.parse(fs.readFileSync(execFile, "utf8"))); } catch { order = null; }
-  return { rows, res: checkCases({ rows, changed, addedTests: added, existingTests: existing, sticky: mode === "fix" ? [] : stickySites(codeLines), shapes: mode === "fix" ? null : shapeSites(codeLines), order, present, mode }) };
+  return { rows, res: checkCases({ rows, changed, addedTests: added, existingTests: existing, sticky: mode === "fix" ? [] : stickySites(codeLines), shapes: mode === "fix" ? null : shapeSites(codeLines), order, present, mode, doneWhen: mode === "fix" ? 0 : doneWhenCount() }) };
 }
 
 /** 2.114.0: 실행 기록이 있고 파일을 바꿨는데 검증 명령이 0번이면 true. 기록이 없거나 못 읽으면 false(기록 없다고 막지 않음 — tool-rules.mjs와 같은 기준). */
@@ -491,6 +548,24 @@ function ruleMisses(execFile, startSha, files) {
     return ruleMissesIn({ transcript, files, impact, installed });
   } catch { return []; }
 }
+/**
+ * 2.142.0: 이번 구현이 새로 쓴 화면·문서 줄의 금지 표현(wording.mjs 목록). 커밋 전이라 추적 중 파일은 git diff, 새 파일은 통째로 본다.
+ * 못 읽으면 [](막지 않음 — 검수 지시에도 같은 규칙이 있다).
+ */
+export function wordingMisses(startSha, changed = []) {
+  try {
+    const show = (spec) => { try { return execFileSync("git", ["show", spec], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }); } catch { return ""; } };
+    let impact = {};
+    try { impact = JSON.parse(show(`${startSha}:docs/impact-map.json`) || "{}"); } catch { impact = {}; }
+    const added = addedLinesByFile(git("diff", "--no-renames", "-U0", startSha));
+    for (const f of changed) {
+      if (added[f] || git("ls-files", "--", f)) continue;
+      try { added[f] = fs.readFileSync(f, "utf8").split("\n"); } catch { /* 없음 */ }
+    }
+    return wordingMessages(wordingHits(added, impact?.uiPaths ?? []));
+  } catch { return []; }
+}
+
 /** 2.122.0: 표는 맞는데 도구 규칙만 어겼을 때(검증 안 돌림 포함) 이어 갈 지시. */
 export function rulesPrompt({ mode, verifyMissing = false, misses = [] } = {}) {
   if (!misses.length) return verifyPrompt({ mode });
@@ -503,7 +578,7 @@ export function rulesPrompt({ mode, verifyMissing = false, misses = [] } = {}) {
     ...(verifyMissing ? [`- ${VERIFY_MISSING}`] : []),
     "",
     "할 일:",
-    "1. 위에 적힌 스킬의 SKILL.md를 읽고, 이번에 바꾼 그 파일들에 그 지침을 실제로 적용한다(필요하면 고친다). 이 스텝 범위 밖 파일은 건드리지 않는다.",
+    "1. 위에 적힌 스킬의 SKILL.md를 읽고, 이번에 바꾼 그 파일들에 그 지침을 실제로 적용한다(필요하면 고친다). '문구 규칙 위반' 줄은 적힌 바꿀 말(원래 용어)로 고친다. 이 스텝 범위 밖 파일은 건드리지 않는다.",
     "2. 저장소의 전체 검증 명령(`npm test` 등)을 앞에서(백그라운드 아님) 끝까지 한 번 돌려 통과를 확인한다(Bash timeout 600000).",
     "3. SUMMARY.md 끝에 '도구 규칙 보완: 읽은 스킬·고친 것'을 한 줄 더한다.",
   ].join("\n");
@@ -529,9 +604,12 @@ if (import.meta.url === pathToFileURL(process.argv[1] ?? "").href) {
     const { res } = runCheck({ startSha, mode, execFile: path.join(process.env.RUNNER_TEMP ?? ".", "claude-execution-output.json") });
     console.log(res.needed ? (res.ok ? `경우 표 ✅ ${res.covered}/${res.real}` : `경우 표 모자람: ${res.problems.join(" / ")}`) : "코드 변경 없음 — 경우 표 필요 없음");
     for (const w of res.warnings) console.log(`경고: ${w}`);
-    let retry = res.needed && !res.ok;
+    // 2.143.0 화면 시안: 경우 표를 요구하지 않는다(새 테스트도 안 만듦). 아래 검증 명령·도구 규칙·금지 문구는 그대로 본다.
+    const mockup = fs.existsSync(path.join(process.env.RUNNER_TEMP ?? ".", MOCKUP_MARK));
+    if (mockup) console.log("화면 시안 — 경우 표 검사 건너뜀");
+    let retry = !mockup && res.needed && !res.ok;
     // 2.113.0 시험장 전용: forceCaseRetry 스위치면 표가 맞아도 한 번 채우기 단계를 돌려 '이어서 채우기' 경로를 실제로 시험한다.
-    if (!retry && res.needed && mode !== "fix" && readTestSwitches(process.env)?.forceCaseRetry) {
+    if (!retry && !mockup && res.needed && mode !== "fix" && readTestSwitches(process.env)?.forceCaseRetry) {
       retry = true;
       res.problems = ["시험장 시험(forceCaseRetry): 표를 한 번 더 훑어 빠진 경우만 더하세요. 다 맞으면 아무것도 바꾸지 말고 끝내세요."];
       console.log("시험장 시험 스위치: 경우 표 채우기 단계를 일부러 한 번 돌림");
@@ -542,7 +620,7 @@ if (import.meta.url === pathToFileURL(process.argv[1] ?? "").href) {
     const verifyMissing = noVerify(execPath, res.code.length || changedNow.length);
     if (verifyMissing) console.log("검증 명령을 한 번도 안 돌림 — 검수 전에 이어서 돌리게 함");
     // 2.122.0: 화면 파일인데 impeccable 안 씀 등 다른 도구 규칙도 검수 전에 고치게(고치기 회차 포함 — 회차마다 같은 규칙).
-    const misses = ruleMisses(execPath, startSha, changedNow);
+    const misses = [...ruleMisses(execPath, startSha, changedNow), ...wordingMisses(startSha, changedNow)];   // 2.142.0 문구 규칙
     for (const m of misses) console.log(`도구 규칙 위반 — 검수 전에 고치게 함: ${m}`);
     setOutput("retry", retry || verifyMissing || misses.length ? "true" : "false");
     if (retry) setOutput("prompt", retryPrompt(res, { mode, verifyMissing, misses }));

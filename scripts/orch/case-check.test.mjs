@@ -598,6 +598,7 @@ test("2.123.0 #702: 동시 실행 코드에 취소·낡음(세대 비교·'stale
     "| [겹침] 앞 호출이 실패한 뒤 | 다시 씀 | `실패 뒤 다시 씀` |",
     "| [겹침] 모든 순서: 호출 세 개(A·B·A 다시)를 네 때마다 | 마지막 값이 남음 | `세 호출 모든 순서` |",
     "| [겹침] 기다림이 끝난 뒤 다음 일 전 사이에 새 쓰기 | 다시 기다림 | `대기 뒤 틈 새 쓰기` |",
+    "| [겹침] 구조: 시험장 재현 코드 그대로 둠(2.132.0 요구 — 이 테스트는 취소 규칙을 봄) | 그대로 | `구조 그대로` |",
   ];
   const r1 = check(table(base4), testsOf(base4), { shapes });
   const p = r1.problems.find((x) => x.includes("취소·낡음"));
@@ -630,6 +631,8 @@ const real717 = [
   "| [겹침] 같은 값 앞 쓰기가 '성공한 뒤' 같은 호출 | write 0회 reused | `성공 뒤 같은 값 재사용` |",
   "| [겹침] 같은 값 앞 쓰기가 '실패한 뒤' 같은 호출 | 상한 안에서 다시 write | `실패 뒤 같은 값 다시 씀` |",
   "| [겹침] 세 호출(A, B, A 다시)을 네 때 × 모든 순서 × 호출 사이 await 0·1·2번 | 마지막에 부른 값이 남음 | `세 호출 모든 순서 한 박자` |",
+  "| [겹침] 구조: 시험장 재현 코드 그대로 둠(2.132.0 요구 — 이 테스트는 쓰기 기록·건너뛰기 규칙을 봄) | 그대로 | `구조 그대로` |",
+  "| [실패] 다시 읽어 보니 같은 값이라 PATCH 없이 끝남(2.133.0 요구) | 성공(done)·쓰기 기록으로 치지 않음, skipped | `같은 값이면 성공 아님` |",  "| [겹침] 앞 작업이 다시 읽는 중(PATCH 전)에 같은 값이 옴(2.135.0 요구) | 합류해 앞 작업과 같은 결과 | `다시 읽는 중 같은 값 합류` |",
 ];
 test("2.125.0 #715: 실제 쓰기 기록(lastIssued·lastOk)이 있으면 [실패]에 '쓰기 전 실패는 기록을 안 바꿈', 건너뛰기 판단이 있으면 [겹침]에 '부른 때 상태로 정함'이 있어야 한다", () => {
   const shapes = CC.shapeSites(added717);
@@ -682,4 +685,117 @@ test("2.126.0 #715 스텝 2: 대기 뒤 틈 안내와 구현 지시가 '부른 �
   const rows = ["| [빈 값] 값 없음 | 아무것도 안 함 | `값 없으면 아무것도 안 한다` |"];
   const p = check(table(rows), testsOf(rows), { shapes }).problems.find((x) => x.includes("대기 뒤 틈"));
   assert.ok(p && p.includes("부른 쪽 await가 돌아오기 전"), String(p));
+});
+
+test("2.132.0 구조 바꿈: 손으로 줄 세운 쓰기(chain = chain.then·chain = run.catch)가 새로 생기면 [겹침]에 '구조:' 줄을 요구하고, 적으면 통과", () => {
+  const s = CC.shapeSites([added("chain = chain.then(() => write(x));", 10), added("chain = run.catch(() => undefined);", 11)]);
+  assert.equal(s.async.length, 2, JSON.stringify(s.async));
+  const all = [...rows679, "| [겹침] 호출 세 개(A·B·A 다시)를 네 때의 모든 순서로 | 마지막 값이 남음 | `세 호출 모든 순서` |"];
+  const r1 = check(table(all), testsOf(all), { shapes: s });
+  assert.equal(r1.ok, false);
+  assert.ok(r1.problems.some((x) => x.includes("손으로 줄 세운 쓰기") && x.includes("weekMemoSync")), r1.problems.join("\n"));
+  for (const c of ["| [겹침] 구조: 쓰는 일꾼 하나 + 다음 칸 하나로 한 번에 하나만 씀 | 겹치는 순서 없음 | `한 번에 하나만 씀` |", "| [겹침] 구조: 외부 라이브러리 큐라 못 바꿈(이유) | 그대로 | `큐 유지` |"]) {
+    const rows = [...all, c];
+    assert.equal(check(table(rows), testsOf(rows), { shapes: s }).ok, true, c);
+  }
+  // 손으로 줄 세운 쓰기가 아닌 진행 중 표시만 있으면 '구조:'는 요구하지 않는다
+  const s2 = { async: [{ file: "a.ts", line: 1, text: "inflight = p;" }], expiry: [], gap: [], abort: [] };
+  assert.ok(!check(table(all), testsOf(all), { shapes: s2 }).problems.some((x) => x.includes("손으로 줄 세운 쓰기")));
+});
+
+// 2.133.0 재발 방지: 시험장 #765(재현 8차) 스텝 1 Codex 1차 FAIL — 실제로 안 쓴 것(같은 값이라 생략·다시 읽기만 하는 중)을 성공·진행 중 쓰기로 셈.
+test("2.133.0 #765: 실제 쓰기 기록이 있는 동시 실행 코드면 '실제로 안 쓴 것(같은 값 생략·다시 읽기만)은 성공·쓰기 기록이 아님' 줄을 요구", () => {
+  const shapes = CC.shapeSites(added717);
+  const base = real717.filter((r) => !r.includes("2.133.0 요구"));
+  const withRec = [...base,
+    "| [실패] 실제 쓰기 전 실패(재조회 500·토큰 없음·시간 초과) | 쓰기 0회 failed, 쓰기 기록(lastIssued·lastOk)은 바꾸지 않음 | `쓰기 전 실패는 기록 그대로` |",
+    "| [겹침] 앞 쓰기가 진행 중일 때 들어온 같은 값(확인 시각만 더 새 것) | 건너뛸지는 부른 때 상태로 정함, 건너뛰지 않음 | `부른 때 상태로` |"];
+  const r1 = check(table(withRec), testsOf(withRec), { shapes });
+  const p = r1.problems.find((x) => x.includes("실제로 안 쓴 것은 성공이 아님"));
+  assert.ok(p && p.includes("#765") && p.includes("unchanged"), r1.problems.join("\n"));
+  for (const c of [
+    "| [실패] 다시 읽어 보니 같은 메모라 PATCH 없이 끝남 | written 아님(skipped), done·lastOk 그대로 | `같은 메모면 성공 아님` |",
+    "| [실패] 다시 읽기만 하다 끝남(같은 값이라 PATCH 0회) | written 아님, lastOk 그대로 | `다시 읽기만 하면 성공 아님` |",
+    "| [경계] 쓰기 함수가 unchanged를 돌려줌 | 성공으로 치지 않음 | `unchanged는 성공 아님` |",
+  ]) {
+    const rows = [...withRec, c];
+    const r = check(table(rows), testsOf(rows), { shapes });
+    assert.ok(!r.problems.some((x) => x.includes("실제로 안 쓴 것은 성공이 아님")), c + "\n" + r.problems.join("\n"));
+  }
+  // 동시 실행 코드 없이 lastOk만 있으면 요구하지 않음
+  const lone = CC.shapeSites(["  lastOk = true;"].map((t) => added(t)));
+  const rows = ["| [빈 값] 값 없음 | 아무것도 안 함 | `값 없으면 아무것도 안 한다` |"];
+  assert.ok(!check(table(rows), testsOf(rows), { shapes: lone }).problems.some((x) => x.includes("실제로 안 쓴 것")));
+});
+
+test("2.134.0 #792: 완료 기준마다 '(완료 N)' 줄이 있어야 한다 — 빠지면 번호를 짚고, 붙이면 통과", () => {
+  assert.deepEqual(CC.doneTags("[실패] 첫 조회 시간 초과 (완료 2)"), [2]);
+  assert.deepEqual(CC.doneTags("x (완료 1, 3) y （완료 2·4）"), [1, 3, 2, 4]);
+  assert.deepEqual(CC.doneTags("완료 2 라고만 씀"), []);
+  const rows = [
+    "| [빈 값] 값 없음 (완료 1) | 아무것도 안 함 | `값 없으면 아무것도 안 한다` |",
+    "| [실패] 첫 조회 시간 초과 | 실패로 표시 | `첫 조회 시간 초과면 실패` |",
+  ];
+  const r1 = check(table(rows), testsOf(rows), { doneWhen: 3 });
+  const p = r1.problems.find((x) => x.includes("완료 기준"));
+  assert.ok(p && p.includes("2번·3번") && !p.includes("1번"), r1.problems.join("\n"));
+  const ok = [
+    rows[0],
+    "| [실패] 첫 조회 시간 초과 (완료 2) | 실패로 표시 | `첫 조회 시간 초과면 실패` |",
+    "| [경로] 문서 갱신 (완료 3) | 해당 없음 — 코드로 확인할 것이 없는 문서 기준 | 해당 없음 — 문서 |",
+  ];
+  const r2 = check(table(ok), testsOf(ok.slice(0, 2)), { doneWhen: 3 });
+  assert.ok(!r2.problems.some((x) => x.includes("완료 기준")), r2.problems.join("\n"));
+  // 수정 회차와 완료 기준 목록이 없을 때(0)는 보지 않는다
+  assert.ok(!check(table(rows), testsOf(rows), { doneWhen: 3, mode: "fix" }).problems.some((x) => x.includes("완료 기준")));
+  assert.ok(!check(table(rows), testsOf(rows)).problems.some((x) => x.includes("완료 기준")));
+});
+
+test("2.134.0: 완료 기준 수는 RUNNER_TEMP/done-when.json에서 읽고, 없거나 깨지면 0", () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "dw-"));
+  assert.equal(CC.doneWhenCount(dir), 0);
+  fs.writeFileSync(path.join(dir, "done-when.json"), JSON.stringify(["a", "b"]));
+  assert.equal(CC.doneWhenCount(dir), 2);
+  fs.writeFileSync(path.join(dir, "done-when.json"), "{깨짐");
+  assert.equal(CC.doneWhenCount(dir), 0);
+});
+
+test("2.134.0 #792: 구현 지시가 '같은 값은 쓸 내용 전체(시각 포함)'·'같음은 따로'·'(완료 N)'을 말하고, 완료 기준에 번호가 붙는다", async () => {
+  const C = await import("./core.mjs");
+  for (const w of ["글자 하나까지", "'같음'으로 따로", "(완료 N)", "2.134.0"]) assert.ok(C.IMPL_CASE_TABLE.includes(w), w);
+  const plan = { goal: "g", steps: [{ id: 1, title: "t", task: "x", paths: ["src/a.ts"], done_when: ["첫째", "둘째"], stop_if: [] }] };
+  const p = C.implementPrompt(plan, 1);
+  assert.ok(p.includes("1. 첫째\n2. 둘째"), p.slice(0, 400));
+});
+
+test("2.135.0 #800: 같은 값은 시작된 앞 작업(다시 읽는 중 포함)에 붙는다 — 그 줄이 [겹침]에 없으면 짚고, '진행 중 아님·생략' 줄은 2.133 요구도 못 채움", () => {
+  const shapes = CC.shapeSites(added717);
+  const base = real717.filter((r) => !r.includes("2.135.0 요구"));
+  const r1 = check(table(base), testsOf(base), { shapes });
+  const p = r1.problems.find((x) => x.includes("붙어서 같은 결과"));
+  assert.ok(p && p.includes("#800") && p.includes("#765"), r1.problems.join("\n"));
+  for (const c of [
+    "| [겹침] 앞 작업이 허브를 다시 읽는 중(PATCH 전)에 같은 값이 옴 | 새로 쓰지 않고 앞 작업에 합류해 같은 결과(written·failed)를 받음 | `다시 읽는 중 같은 값은 합류` |",
+    "| [겹침] 같은 값 호출이 앞 작업 재조회 중에 들어옴 | 앞 작업이 끝날 때까지 기다려 그 결과를 그대로 돌려줌 | `재조회 중 같은 값은 기다림` |",
+  ]) {
+    const rows = [...base, c];
+    const r = check(table(rows), testsOf(rows), { shapes });
+    assert.ok(!r.problems.some((x) => x.includes("붙어서 같은 결과")), c + "\n" + r.problems.join("\n"));
+  }
+  // 10차가 쓴 잘못된 줄('진행 중인 쓰기로 치지 않음, B는 생략')은 합류 줄도 아니고, 2.133 '실제로 안 쓴 것은 성공 아님' 줄로도 안 친다
+  const wrong = "| [겹침] A가 다시 읽기만 하는 중(PATCH 전)에 B(skip=same) | 진행 중인 쓰기로 치지 않음, B는 생략 | `다시 읽기만 하는 중은 진행 중 아님` |";
+  const rows = [...base.filter((r) => !/성공\s*아님|성공으로 치지|written 아님/.test(r)), wrong];
+  const r = check(table(rows), testsOf(rows), { shapes });
+  assert.ok(r.problems.some((x) => x.includes("붙어서 같은 결과")), r.problems.join("\n"));
+  // 동시 실행 코드가 없으면 요구하지 않음
+  const lone = CC.shapeSites(["  lastOk = true;"].map((t) => added(t)));
+  const one = ["| [빈 값] 값 없음 | 아무것도 안 함 | `값 없으면 아무것도 안 한다` |"];
+  assert.ok(!check(table(one), testsOf(one), { shapes: lone }).problems.some((x) => x.includes("붙어서 같은 결과")));
+});
+
+test("2.135.0: 구현 지시는 '세는 법이지 합류 규칙이 아님'을 말하고 '다시 읽기만 하는 중은 진행 중인 쓰기가 아님'은 더 말하지 않는다", async () => {
+  const C = await import("./core.mjs");
+  for (const w of ["세는 법", "붙어", "#800", "2.135.0"]) assert.ok(C.IMPL_CASE_TABLE.includes(w), w);
+  assert.ok(!C.IMPL_CASE_TABLE.includes("다시 읽기만 하는 중인 것은"));
+  assert.ok(!CC.SHAPE_RULES.record.hint2.includes("진행 중인 쓰기도 아니다"));
 });

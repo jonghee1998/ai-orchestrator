@@ -1,10 +1,12 @@
 import { test } from "node:test";
+import { decide as decideScreens } from "./orch/screens-needed.mjs";
+import { screensReads } from "./orch/screens-reads.mjs";
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { checkProject, diffDirs, SEC_HEADERS, targetProblems } from "./check-projects.mjs";
+import { checkProject, diffDirs, SEC_HEADERS, targetProblems, lightTestProblems } from "./check-projects.mjs";
 import { projectCaller } from "./engine-callers.mjs";
 
 const HUB = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
@@ -217,7 +219,7 @@ test("A1: UI project needs an https Website (homepage) for the dashboard link; h
   assert.equal(appLinkCheck({ ...p, ui: false }, null), null);
 });
 
-test("U2: 화면 테스트가 읽는 파일이 screensSkipPaths에 걸리면 FAIL, 빼면 통과 (대시보드 #165 재발 방지)", () => {
+test("U2 (2.144.0): 화면 테스트가 읽는 파일이 screensSkipPaths에 걸려도 새 screens-needed가 돌리면 OK, 옛 사본이면 FAIL (대시보드 #165 재발 방지)", () => {
   const d = makeProject();
   fs.mkdirSync(path.join(d, "scripts/screens"), { recursive: true });
   fs.writeFileSync(path.join(d, "docs/INGEST.md"), "x");
@@ -226,12 +228,21 @@ test("U2: 화면 테스트가 읽는 파일이 screensSkipPaths에 걸리면 FAI
   const map = (skip) => fs.writeFileSync(path.join(d, "docs/impact-map.json"), JSON.stringify({ envDoc: "docs/ORCH_MANUAL.md", rules: [], screensSkipPaths: skip }));
   map(["docs/**"]);
   let r = byId(checkProject(PROJ, d, reg));
+  assert.equal(r["U2 화면 건너뛰기"].level, "OK", "screens-needed가 같은 목록을 읽어 돌림");
+  assert.match(r["U2 화면 건너뛰기"].text, /그중 1개는 목록에 걸려도/);
+  // 이 파일이 바뀐 PR은 실제로 화면 테스트를 돈다(엔진 판단으로 확인)
+  assert.equal(decideScreens({ changed: ["docs/INGEST.md"], skipPaths: ["docs/**"], event: "pull_request", mustRun: [...screensReads(d).keys()] }).run, true);
+  assert.equal(decideScreens({ changed: ["docs/OTHER.md"], skipPaths: ["docs/**"], event: "pull_request", mustRun: [...screensReads(d).keys()] }).run, false, "URL·없는 파일·안 읽는 파일은 세지 않음");
+  // 판단이 없는 옛 screens-needed 사본이 있으면 FAIL
+  fs.mkdirSync(path.join(d, "scripts/orch"), { recursive: true });
+  fs.writeFileSync(path.join(d, "scripts/orch/screens-needed.mjs"), "export function decide() {}\n");
+  r = byId(checkProject(PROJ, d, reg));
   assert.equal(r["U2 화면 건너뛰기"].level, "FAIL");
   assert.match(r["U2 화면 건너뛰기"].text, /docs\/INGEST\.md\(scripts\/screens\/api\.mjs, docs\/\*\*\)/);
   map(["docs/OTHER.md"]);
   r = byId(checkProject(PROJ, d, reg));
-  assert.equal(r["U2 화면 건너뛰기"].level, "OK", "URL·없는 파일은 세지 않음");
-  assert.match(r["U2 화면 건너뛰기"].text, /1개/);
+  assert.equal(r["U2 화면 건너뛰기"].level, "OK");
+  assert.match(r["U2 화면 건너뛰기"].text, /2개 모두/, "화면 스크립트 자신 + 읽는 파일");
 });
 
 test("U4 데이터 테스트 나누기 (2.101.0): 화면만 목록이 데이터 파일을 덮거나, 데이터 테스트가 읽는 화면 경로 파일을 ci.yml이 안 돌리면 FAIL", () => {
@@ -271,10 +282,13 @@ test("U4 데이터 테스트 나누기 (2.101.0): 화면만 목록이 데이터 
   assert.equal(r["U4 데이터 테스트 나누기"].level, "WARN");
   assert.match(r["U4 데이터 테스트 나누기"].text, /light-pytest\.mjs/);
   fs.writeFileSync(ci, ci0 + "\n# node \"$RUNNER_TEMP/orch/tests-needed.mjs\"\n# if: steps.need.outputs.full != 'false'\n# TESTS: ${{ steps.need.outputs.tests }}\n# run: node \"$RUNNER_TEMP/orch/light-pytest.mjs\"\n");
+  // 2.130.0: 데이터 테스트 위치(heavyTestPaths)를 안 적으면 데이터만 기준 모드가 못 켜짐 → WARN, 적으면 OK
+  assert.match(byId(checkProject(PROJ, d, reg))["U4 데이터 테스트 나누기"].text, /못 켜짐/);
+  fs.writeFileSync(path.join(d, "docs/impact-map.json"), JSON.stringify({ envDoc: "docs/ORCH_MANUAL.md", rules: [], lightTestPaths: ["docs/**", "components/**"], heavyTestPaths: ["tests/**/*.py"] }));
   assert.equal(byId(checkProject(PROJ, d, reg))["U4 데이터 테스트 나누기"].level, "OK");
 });
 
-test("U2: 화면 스크립트가 import하는 코드(와 그 import)도 건너뛰기에 걸리면 FAIL", () => {
+test("U2 (2.144.0): 화면 스크립트가 import하는 코드(와 그 import)도 화면 테스트 대상, 그 코드가 읽는 데이터 파일은 아님", () => {
   const d = makeProject();
   fs.mkdirSync(path.join(d, "scripts/screens"), { recursive: true });
   fs.mkdirSync(path.join(d, "lib"), { recursive: true });
@@ -283,10 +297,13 @@ test("U2: 화면 스크립트가 import하는 코드(와 그 import)도 건너�
   fs.writeFileSync(path.join(d, "lib/b.mjs"), "export const b = 1;\n");
   fs.writeFileSync(path.join(d, "docs/OTHER.md"), "x");
   fs.writeFileSync(path.join(d, "docs/impact-map.json"), JSON.stringify({ envDoc: "docs/ORCH_MANUAL.md", rules: [], screensSkipPaths: ["lib/b.mjs", "docs/**"] }));
+  const reads = [...screensReads(d).keys()];
+  assert.ok(reads.includes("lib/b.mjs") && reads.includes("lib/a.mjs"));
+  assert.ok(!reads.includes("docs/OTHER.md"), "import한 코드가 읽는 데이터 파일은 세지 않음");
+  assert.equal(decideScreens({ changed: ["lib/b.mjs"], skipPaths: ["lib/b.mjs", "docs/**"], event: "pull_request", mustRun: reads }).run, true);
   const r = byId(checkProject(PROJ, d, reg));
-  assert.equal(r["U2 화면 건너뛰기"].level, "FAIL");
-  assert.match(r["U2 화면 건너뛰기"].text, /lib\/b\.mjs\(lib\/a\.mjs, lib\/b\.mjs\)/);
-  assert.doesNotMatch(r["U2 화면 건너뛰기"].text, /OTHER/, "import한 코드가 읽는 데이터 파일은 세지 않음");
+  assert.equal(r["U2 화면 건너뛰기"].level, "OK");
+  assert.doesNotMatch(r["U2 화면 건너뛰기"].text, /OTHER/);
 });
 
 test("pull_request_target으로 깨어나는 워크플로가 있으면 E2 FAIL (공개 저장소에서 2026-12-02부터 막힘)", () => {
@@ -382,4 +399,25 @@ test("2026-12-13 시나리오 SC10: 실제 실행 — 등록부에 없는 저장
   const crosses = text.split("\n").filter((l) => l.startsWith("❌ ") && !l.startsWith("❌ FAIL")).length;
   assert.equal(crosses, total);
   assert.equal(out.status, 1);
+});
+
+test("U4 (2.130.0): 데이터만 기준 모드가 꺼졌거나 못 켜지면 WARN에 이유 — 등록된 모든 저장소에 기본으로 켜지는지 점검", () => {
+  const d = fs.mkdtempSync(path.join(os.tmpdir(), "u4-"));
+  const put = (f, s) => { fs.mkdirSync(path.dirname(path.join(d, f)), { recursive: true }); fs.writeFileSync(path.join(d, f), s); };
+  const map = (m) => put("docs/impact-map.json", JSON.stringify({ lightTestPaths: ["src/ui/**"], ...m }));
+  put("test-data/a.test.mjs", 'import "../src/data/f.mjs";');
+  put("src/data/f.mjs", "export const f = 1;");
+  const files = ["test-data/a.test.mjs", "src/data/f.mjs", "docs/impact-map.json"];
+  map({ heavyTestPaths: ["test-data/**"] });
+  assert.equal(lightTestProblems(d, files).dataOnly, "on");
+  assert.deepEqual(lightTestProblems(d, files).warn, []);
+  map({});   // 데이터 테스트 위치를 안 적음 → 못 켜짐
+  assert.equal(lightTestProblems(d, files).dataOnly, "off");
+  assert.match(lightTestProblems(d, files).warn.join(" "), /못 켜짐\(heavyTestPaths/);
+  map({ heavyTestPaths: ["test-data/**"], lightMode: "allow" });   // 끔
+  assert.match(lightTestProblems(d, files).warn.join(" "), /끔\(lightMode "allow"\)/);
+  put("tests/test_x.py", 'for f in os.listdir("config"): pass');   // 무엇을 읽는지 모름 → 못 켜짐(이유 표시)
+  map({ heavyTestPaths: ["test-data/**"] });
+  assert.match(lightTestProblems(d, [...files, "tests/test_x.py"]).warn.join(" "), /못 켜짐\(파이썬 데이터 테스트 쪽 tests\/test_x\.py/);
+  fs.rmSync(d, { recursive: true, force: true });
 });

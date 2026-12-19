@@ -14,7 +14,8 @@ import { runInterpolations } from "./orch/workflow-lint.mjs";
 import { routesOf, routeCovered, skipped, screensTextOf, screensScriptProblem, SCREENS_RUNNER } from "./orch/screen-routes.mjs";
 import { execFileSync } from "node:child_process";
 import { ciJobsOf, gateNames } from "./orch/setup-check.mjs";
-import { lightCoversData, heavyRefs } from "./orch/tests-needed.mjs";
+import { screensReads, DECIDER } from "./orch/screens-reads.mjs";
+import { lightCoversData, heavyRefs, heavyDeps, lightModeOf } from "./orch/tests-needed.mjs";
 
 const HUB_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const ENGINE_BODY = "engine-"; // 엔진 본문(재사용 워크플로) 파일 이름 앞부분 — 허브에만 있다(2.16.0)
@@ -72,39 +73,24 @@ function trackedFiles(dir) {
 const readJson = (p) => { try { return { ok: true, v: JSON.parse(read(p)) }; } catch (e) { return { ok: false, err: exists(p) ? "JSON 형식 오류" : "없음" }; } };
 
 /**
- * 화면 테스트 스크립트가 문자열로 가리키는 저장소 파일(실제로 있는 것만) 중 screensSkipPaths에 걸리는 것.
- * './x'·'../../docs/a.md'는 스크립트 위치 기준, 'docs/a.md'는 저장소 기준으로 푼다.
- * @returns {{ skip: string[], reads: number, bad: {file:string, by:string, glob:string}[] }}
+ * U2 (2.144.0): 화면 테스트가 쓰는 파일(screens-reads.mjs: 화면 스크립트가 가리키는 파일·그 import, screens 잡이 직접 돌리는 스크립트).
+ * 예전(2026-12-11, 대시보드 #165)에는 이 파일이 screensSkipPaths에 걸리면 FAIL이었지만, 2.144.0부터 screens-needed가 같은 목록을
+ * 직접 읽어 '걸려도 돈다'. 그래서 여기서는 개수만 알리고, 그 판단이 없는 옛 screens-needed 사본이 있으면 FAIL.
+ * @returns {{ skip: string[], reads: number, covered: {file:string, by:string, glob:string}[], bad: {file:string, by:string, glob:string}[] }}
  */
 export function screensSkipReads(dir, screensDir = "scripts/screens") {
   let skip = [];
   try { skip = JSON.parse(read(path.join(dir, "docs/impact-map.json"))).screensSkipPaths ?? []; } catch { /* 없음 */ }
-  if (!Array.isArray(skip) || !skip.length) return { skip: [], reads: 0, bad: [] };
-  const reads = new Map();
-  const CODE = /\.(m?[jt]s|cjs)$/;
-  // 화면 스크립트가 가리키는 파일은 모두, 그 스크립트가 import하는 코드는 import를 따라가며(그 코드가 읽는 데이터 파일은 빼고) 본다.
-  const own = listFiles(path.join(dir, screensDir)).filter((f) => CODE.test(f)).map((f) => path.posix.join(screensDir, f.split(path.sep).join("/")));
-  const queue = [...own];
-  const seen = new Set(queue);
-  const LIT = /['"`]([^'"`\s$]*\/[^'"`\s$]*\.[A-Za-z0-9]+)['"`]/g;
-  const IMP = /(?:\bfrom\s*|\bimport\s*\(\s*|\bimport\s+)['"`]([^'"`\s$]+\.[A-Za-z0-9]+)['"`]/g;
-  while (queue.length) {
-    const rel = queue.shift();
-    for (const m of read(path.join(dir, rel)).matchAll(own.includes(rel) ? LIT : IMP)) {
-      const lit = m[1];
-      if (/^[a-z]+:\/\//i.test(lit)) continue;
-      const file = lit.startsWith(".") ? path.posix.normalize(path.posix.join(path.posix.dirname(rel), lit)) : path.posix.normalize(lit);
-      if (file.startsWith("..") || !exists(path.join(dir, file)) || fs.statSync(path.join(dir, file)).isDirectory()) continue;
-      if (!reads.has(file)) reads.set(file, rel);
-      if (CODE.test(file) && !seen.has(file)) { seen.add(file); queue.push(file); }
-    }
-  }
-  const bad = [];
+  if (!Array.isArray(skip) || !skip.length) return { skip: [], reads: 0, covered: [], bad: [] };
+  const reads = screensReads(dir, { screensDir });
+  const covered = [];
   for (const [file, by] of reads) {
     const glob = skip.find((g) => globRe(g).test(file));
-    if (glob) bad.push({ file, by, glob });
+    if (glob) covered.push({ file, by, glob });
   }
-  return { skip, reads: reads.size, bad };
+  const decider = path.join(dir, DECIDER);
+  const oldDecider = exists(decider) && !/screensReads/.test(read(decider));
+  return { skip, reads: reads.size, covered, bad: oldDecider ? covered : [] };
 }
 
 /**
@@ -112,7 +98,8 @@ export function screensSkipReads(dir, screensDir = "scripts/screens") {
  * ① 목록이 데이터 경로(엔진 기본 + dataPaths)에 걸리는 추적 파일을 덮음 ② 데이터 테스트(.py)가 글자로 읽는 화면 경로 파일이 있는데
  * ci.yml이 그 테스트만 돌리는 outputs.tests를 안 씀(퀀트 test_checks.py가 docs/PM_HANDOFF.md 문구를 확인) ③ 목록만 있고 ci.yml이 판단을 안 씀.
  * ④ (2.102.0) 고른 파이썬 테스트를 돌리면서 requirements 전체를 설치(light-pytest.mjs 안 씀) → 가벼운 검사가 설치에 45~50초(퀀트 #542~#544) — warn.
- * @returns {{ light: string[], bad: string[], warn: string[], ciUses: boolean, refs: number } | null} 목록이 없으면 null
+ * ⑤ (2.130.0) 데이터만 기준 모드가 꺼졌거나 못 켜지면(목록을 못 만듦) — warn.
+ * @returns {{ light: string[], bad: string[], warn: string[], ciUses: boolean, refs: number, dataOnly: "on"|"off" } | null} 목록이 없으면 null
  */
 export function lightTestProblems(dir, files = trackedFiles(dir)) {
   let map = {};
@@ -121,7 +108,7 @@ export function lightTestProblems(dir, files = trackedFiles(dir)) {
   if (!light.length) return null;
   const bad = lightCoversData(files, light, Array.isArray(map.dataPaths) ? map.dataPaths : []).map((b) => `${b.file}(${b.glob}가 데이터 ${b.data}를 덮음)`);
   // 데이터 테스트가 읽는 화면 경로 파일: tests-needed가 그 테스트만 돌리므로 ci.yml이 outputs.tests를 써야 한다.
-  const refs = [...heavyRefs(files, (f) => read(path.join(dir, f)))].filter(([f]) => light.some((g) => globRe(g).test(f)));
+  const refs = [...heavyRefs(files, (f) => read(path.join(dir, f)), Array.isArray(map.heavyTestPaths) ? map.heavyTestPaths : [])].filter(([f]) => light.some((g) => globRe(g).test(f)));
   let ci = "";
   try { ci = read(path.join(dir, ".github/workflows/ci.yml")); } catch { /* 없음 */ }
   const ciUses = /tests-needed\.mjs/.test(ci) && /outputs\.full/.test(ci);
@@ -130,7 +117,16 @@ export function lightTestProblems(dir, files = trackedFiles(dir)) {
   const warn = [];
   if (ciUses && /outputs\.tests/.test(ci) && !/light-pytest\.mjs/.test(ci))
     warn.push("고른 파이썬 테스트(outputs.tests)를 돌리려고 requirements 전체를 설치함 — light-pytest.mjs로 pytest만 먼저 설치(엔진 2.102.0)");
-  return { light, bad, warn, ciUses, refs: refs.length };
+  // ⑤ (2.130.0) 데이터만 기준 모드가 실제로 켜지는지: 끔(lightMode "allow")이나 데이터 테스트가 불러 쓰는 목록을 못 만들면(heavyTestPaths 없음,
+  // 무엇을 읽는지 글자로 못 정하는 읽기 등) 화면 경로 기준으로만 나눈다 — 안전하지만 데이터와 무관한 코드도 전체를 돈다. 사람 지침 "개별로 놀면 안돼".
+  const mode = lightModeOf(map);
+  let dataOnly = "on";
+  if (mode === "allow") { dataOnly = "off"; warn.push('데이터만 기준 모드를 끔(lightMode "allow") — 지우면 자동으로 켜짐(엔진 2.130.0)'); }
+  else {
+    const deps = heavyDeps(files, (f) => read(path.join(dir, f)), Array.isArray(map.heavyTestPaths) ? map.heavyTestPaths : []);
+    if (deps.unknown) { dataOnly = "off"; warn.push(`데이터만 기준 모드가 못 켜짐(${deps.unknown}) — 화면 경로 기준으로만 나눔`); }
+  }
+  return { light, bad, warn, ciUses, refs: refs.length, dataOnly };
 }
 
 /**
@@ -296,8 +292,8 @@ export function checkProject(proj, dir, registry, hubRoot = HUB_ROOT) {
   const skipFiles = screensSkipReads(dir);
   if (skipFiles.skip.length) {
     add("U2 화면 건너뛰기", skipFiles.bad.length ? "FAIL" : "OK", skipFiles.bad.length
-      ? `화면 테스트가 읽는데 screensSkipPaths에 걸린 파일: ${skipFiles.bad.map((b) => `${b.file}(${b.by}, ${b.glob})`).join(", ")} — docs/impact-map.json에서 그 파일이 빠지게 고침`
-      : `화면 테스트가 읽는 파일 ${skipFiles.reads}개 모두 건너뛰지 않음`);
+      ? `화면 테스트가 읽는데 screensSkipPaths에 걸린 파일: ${skipFiles.bad.map((b) => `${b.file}(${b.by}, ${b.glob})`).join(", ")} — ${DECIDER}가 옛 사본이라 이 파일만 바뀐 PR은 화면 테스트 없이 지나감. 허브 엔진과 맞추거나 docs/impact-map.json에서 빼기`
+      : `화면 테스트가 읽는 파일 ${skipFiles.reads}개 모두 바뀌면 화면 테스트를 돎${skipFiles.covered.length ? `(그중 ${skipFiles.covered.length}개는 목록에 걸려도 screens-needed가 돌림)` : ""}`);
   }
 
   // U4 데이터 테스트 나누기 (2.101.0, 사람 결정 12-18 "데이터를 건들때를 기준으로 나눠야지"): 화면만 바꾼 스텝은 데이터 테스트를 건너뛰는데,
@@ -306,8 +302,8 @@ export function checkProject(proj, dir, registry, hubRoot = HUB_ROOT) {
   if (lt) {
     const probs = [...lt.bad, ...lt.warn, ...(lt.ciUses ? [] : ["ci.yml이 tests-needed.mjs 판단(steps.need.outputs.full)을 쓰지 않음 — 목록만 있고 나누지 않음"])];
     add("U4 데이터 테스트 나누기", lt.bad.length ? "FAIL" : probs.length ? "WARN" : "OK", probs.length
-      ? `${probs.join(", ")} — docs/impact-map.json lightTestPaths에서 그 파일이 빠지게(또는 dataPaths에 넣게) 고침`
-      : `화면만 경로 ${lt.light.length}개, 데이터 파일·데이터 테스트가 읽는 파일을 덮지 않음`);
+      ? `${probs.join(", ")}${lt.bad.length ? " — docs/impact-map.json lightTestPaths에서 그 파일이 빠지게(또는 dataPaths에 넣게) 고침" : ""}`
+      : `화면만 경로 ${lt.light.length}개, 데이터 파일·데이터 테스트가 읽는 파일을 덮지 않음, 데이터만 기준 모드 켜짐`);
   }
 
   // U3 새 화면은 화면 테스트에 (2.46.0): 화면이 있는 프로젝트는 화면 테스트(scripts/screens/run.mjs)가 있고,

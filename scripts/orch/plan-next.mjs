@@ -63,7 +63,7 @@ export function gate({ auto, issues, human, mainSha, nowMs = Date.now(), dailyCa
 
 /** 사람 판단을 기다리는 run 요약(다음 계획이 겹치지 않게). */
 export function parkedInfo(issue) {
-  const st = C.readState(issue.body) ?? {};
+  const st = C.readState(issue.body, issue.number) ?? {};
   const p = C.parsePlan(issue.body);
   return { number: issue.number, title: String(issue.title ?? "").slice(0, 120), step: st.step ?? null, reason: String(st.reason ?? "").slice(0, 300), goal: p.ok ? String(p.plan.goal ?? "").slice(0, 300) : "" };
 }

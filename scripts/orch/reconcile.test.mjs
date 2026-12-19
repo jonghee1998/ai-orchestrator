@@ -5,7 +5,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { alertBody, alertSettled, SETTLED_NOTE } from "./repeat-guard.mjs";
-import { TIMERS, RULES, CATCH_ACTS, needs, reconcile, reconcileRepo, planOpen, planNextBusy, stalePlan, cancelledState, staleRetries, STALE_PLAN_MARK, PLAN_RETRY_MAX, recoverMergedDue, finalSyncOverdue, parkedSince, laneIdle, LANE_HALTED } from "./reconcile.mjs";
+import { TIMERS, RULES, CATCH_ACTS, needs, reconcile, reconcileRepo, missedGo, planOpen, planNextBusy, stalePlan, cancelledState, staleRetries, STALE_PLAN_MARK, PLAN_RETRY_MAX, recoverMergedDue, finalSyncOverdue, parkedSince, laneIdle, LANE_HALTED } from "./reconcile.mjs";
 import * as C from "./core.mjs";
 
 const HUB = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..");
@@ -212,6 +212,46 @@ const CASES = {
          assert.equal(C.staleDoneBoard(issue("blocked", { pull_request: {} })), false, "PR은 계획이 아님");
          assert.equal(C.staleDoneBoard({ number: 8, state: "closed", labels: [{ name: C.LABELS.done }], body: "상태 블록 없음" }), false, "진행 표시가 없으면 맞출 것도 없음");
        }],
+  // 2.139.0 시험장 #837(12-19): orch:go 라벨 이벤트 실행이 허브 엔진 내려받기 403 세 번으로 실패 → 계획이 아무도 모르게 시작 안 됨.
+  G10: [() => {
+         assert.ok(rules(reconcileRepo({ goLeft: 1 })).includes("G10:missedGo"), "자동 모드와 무관(사람이 붙인 orch:go도)");
+         assert.ok(rules(reconcileRepo({ goLeft: 1, auto: true, active: true })).includes("G10:missedGo"), "run이 돌고 있어도 봄(시작은 start()가 차례를 정함)");
+         const plan = { number: 837, title: "[plan] x", state: "open", user: { login: "o" }, labels: [{ name: "orch:go" }], updated_at: ago(TIMERS.missedGoMin) };
+         assert.equal(missedGo({ issue: plan, owner: "o", goActor: "o", nowMs: NOW }), true, "소유자가 붙인 orch:go가 10분째 그대로");
+         assert.equal(missedGo({ issue: { ...plan, labels: ["orch:go", "orch:blocked", "orch:run"] }, owner: "o", goActor: "o", nowMs: NOW }), true, "멈춘 run 재개용 orch:go도");
+         const src = fs.readFileSync(path.join(HUB, "scripts/orch/main.mjs"), "utf8");
+         assert.match(src, /goLeft: goLeft\.length/, "순찰이 orch:go 계획 수를 넘김");
+         assert.match(src, /a\.act === "missedGo"\) await startMissedGo\(goLeft\)/, "G10 연결");
+         assert.match(src, /R\.missedGo\(\{ issue, owner: OWNER, goActor \}\)[\s\S]{0,400}await start\(run, OWNER\)/, "판정 뒤 start()로 시작(소유자 기준 그대로)");
+       },
+       () => {
+         assert.ok(!rules(reconcileRepo({ goLeft: 0, auto: true, hasToken: true })).includes("G10:missedGo"), "orch:go 계획이 없으면 안 봄");
+         assert.ok(!rules(reconcileRepo({ goLeft: 2, gated: true })).includes("G10:missedGo"), "일시정지·주간 잠금이면 시작해도 멈추므로 건너뜀");
+         const plan = { number: 9, title: "[plan] x", state: "open", user: { login: "o" }, labels: [{ name: "orch:go" }], updated_at: ago(TIMERS.missedGoMin) };
+         const no = (issue, extra = {}, why) => assert.equal(missedGo({ issue, owner: "o", goActor: "o", nowMs: NOW, ...extra }), false, why);
+         no({ ...plan, updated_at: ago(TIMERS.missedGoMin - 1) }, {}, "막 붙임 — 라벨 이벤트 실행이 아직 줄 서 있을 수 있음");
+         no(plan, { goActor: "x" }, "소유자가 아닌 사람이 붙인 orch:go");
+         no(plan, { goActor: null }, "누가 붙였는지 모르면 시작 안 함");
+         no({ ...plan, user: { login: "x" } }, {}, "소유자가 쓰지 않은 계획");
+         no({ ...plan, labels: [{ name: "orch:run" }] }, {}, "orch:go가 없음(start()가 이미 뗌)");
+         no({ ...plan, labels: [{ name: "orch:go" }, { name: "orch:cancel" }] }, {}, "취소 라벨이 같이 있으면 사람 몫");
+         no({ ...plan, state: "closed" }, {}, "닫힌 계획");
+         no({ ...plan, title: "버그" }, {}, "[plan]이 아님");
+         no({ ...plan, pull_request: {} }, {}, "PR");
+         no({ ...plan, updated_at: undefined }, {}, "바뀐 시각을 모르면 안 함");
+       }],
+  // 2.141.0 12-19 퀀트 #557·#558·#560·#562: 계획도 orch:pm도 아닌 PR로 직접 반영 → 엔진 검수·사파리 화면 검사·화면 시안이 안 따라감.
+  G11: [() => {
+         assert.ok(rules(reconcileRepo({ watchOutside: true, hasToken: true })).includes("G11:outsideWork"), "순찰마다 봄");
+         assert.ok(rules(reconcileRepo({ watchOutside: true, hasToken: true, gated: true, auto: false })).includes("G11:outsideWork"), "일시정지·수동 모드여도 알림은 함");
+         const src = fs.readFileSync(path.join(HUB, "scripts/orch/main.mjs"), "utf8");
+         assert.match(src, /watchOutside: true/, "순찰이 G11을 켬");
+         assert.match(src, /a\.act === "outsideWork"\) await checkOutsideWork\(\)/, "G11 연결");
+       },
+       () => {
+         assert.ok(!rules(reconcileRepo({ watchOutside: true, hasToken: false })).includes("G11:outsideWork"), "Issue를 쓸 토큰이 없으면 건너뜀");
+         assert.ok(!rules(reconcileRepo({ hasToken: true })).includes("G11:outsideWork"), "켜지 않으면 안 봄(기존 호출 그대로)");
+       }],
   // 2.95.5: planOpen은 판정 함수(C.blocksNextPlan)를 받아 세기만 한다.
   G2: [() => {
          assert.equal(planOpen([{ title: "[plan] a", state: "open", labels: [], body: '<!-- orch-state:v1 {"v":1,"status":"cancelled"} -->' }], C.blocksNextPlan), false, "취소된 계획만 있으면 plan-next를 부름");
@@ -379,4 +419,22 @@ test("2.119.0 pm-merge Codex 무소식 기다림도 순찰 타이머 표의 값"
   const pm = await import("./pm-merge.mjs");
   assert.equal(pm.CODEX_SILENT_MS, TIMERS.pmCodexSilentMin * 60_000);
   assert.ok(TIMERS.pmCodexSilentMin < TIMERS.pmCodexWaitMin);
+});
+
+// 2.139.0 시험장 #837: 순찰 G10의 안 걸리는 경우를 이름으로(경우 표가 가리키는 테스트).
+test("2.139.0 G10: orch:go 계획이 없거나 일시정지·주간 잠금이면 순찰이 보지 않음", () => {
+  assert.ok(!rules(reconcileRepo({ goLeft: 0, auto: true, hasToken: true })).includes("G10:missedGo"));
+  assert.ok(!rules(reconcileRepo({ goLeft: 2, gated: true })).includes("G10:missedGo"));
+  assert.ok(rules(reconcileRepo({ goLeft: 1 })).includes("G10:missedGo"));
+});
+test("2.139.0 G10: 누가 붙였는지 모르거나 남이 붙였거나 막 붙였거나 취소·닫힘·[plan] 아님이면 시작하지 않음", () => {
+  const plan = { number: 9, title: "[plan] x", state: "open", user: { login: "o" }, labels: [{ name: "orch:go" }], updated_at: ago(TIMERS.missedGoMin) };
+  const go = (issue, extra = {}) => missedGo({ issue, owner: "o", goActor: "o", nowMs: NOW, ...extra });
+  assert.equal(go(plan), true);
+  assert.equal(go(plan, { goActor: null }), false, "누가 붙였는지 모름");
+  assert.equal(go(plan, { goActor: "x" }), false, "남이 붙임");
+  assert.equal(go({ ...plan, updated_at: ago(TIMERS.missedGoMin - 1) }), false, "막 붙임");
+  assert.equal(go({ ...plan, labels: [{ name: "orch:go" }, { name: "orch:cancel" }] }), false, "취소 라벨과 같이");
+  assert.equal(go({ ...plan, state: "closed" }), false, "닫힘");
+  assert.equal(go({ ...plan, title: "버그" }), false, "[plan] 아님");
 });

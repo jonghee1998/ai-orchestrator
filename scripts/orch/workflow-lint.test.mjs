@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { runInterpolations, hiddenArtifactUploads } from "./workflow-lint.mjs";
+import { runInterpolations, hiddenArtifactUploads, blockIfHashes } from "./workflow-lint.mjs";
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..");
 
@@ -44,8 +44,9 @@ test("workflow-lint: 허브 워크플로에는 run 셸 안에 바로 쓴 값이 
   assert.deepEqual(bad, [], "값은 env:로 넘기고 셸에서 \"$이름\"으로 읽기");
 });
 
-test("엔진 내려받기는 실패하면 세 번까지 다시 시도한다(엔진 2.74.0 재발 방지)", () => {
+test("엔진 내려받기는 실패하면 다섯 번까지 다시 시도한다(엔진 2.74.0·2.139.0 재발 방지)", () => {
   // 계기: 2026-12-11 허브·개인 대시보드 순찰이 허브 엔진 내려받기에서 잠깐 생긴 403 한 번에 그대로 실패했다. 쉬는 시간은 고정값(변수만큼 잠자기는 2.21.0 규칙이 막음).
+  // 2.139.0: 12-19 시험장 #837 라벨 이벤트 실행은 10초 간격 세 번(20초) 모두 403 — 15초 간격 다섯 번(약 1분)으로 늘림.
   const dir = path.join(ROOT, ".github/workflows");
   const bad = [];
   let seen = 0;
@@ -53,17 +54,17 @@ test("엔진 내려받기는 실패하면 세 번까지 다시 시도한다(엔�
     fs.readFileSync(path.join(dir, f), "utf8").split("\n").forEach((l, i) => {
       if (!/git (?:-c \S+ )*-C "\$d" fetch .*ai-orchestrator\.git/.test(l)) return;
       seen++;
-      if (!/^\s*for i in 1 2 3; do git (?:-c \S+ )*-C "\$d" fetch .*&& break; \[ "\$i" = 3 \] && exit 1;.*sleep .*; done/.test(l)) bad.push(`${f}:${i + 1}`);
+      if (!/^\s*for i in 1 2 3 4 5; do git (?:-c \S+ )*-C "\$d" fetch .*&& break; \[ "\$i" = 5 \] && exit 1;.*sleep 15; done/.test(l)) bad.push(`${f}:${i + 1}`);
     });
   }
   assert.ok(seen >= 10, `엔진 내려받기 줄을 찾아야 함 (찾은 수 ${seen})`);
-  assert.deepEqual(bad, [], "엔진 내려받기는 for i in 1 2 3 … && break … sleep 으로 감싸기");
+  assert.deepEqual(bad, [], "엔진 내려받기는 for i in 1 2 3 4 5 … && break … sleep 15 로 감싸기");
 });
 
-test("다시 시도 고리는 실제로 세 번째에 성공하면 이어가고, 세 번 다 실패하면 멈춘다", async () => {
+test("다시 시도 고리는 실제로 다섯 번째에 성공하면 이어가고, 다섯 번 다 실패하면 멈춘다", async () => {
   const { execFileSync } = await import("node:child_process");
   const os = await import("node:os");
-  const line = fs.readFileSync(path.join(ROOT, ".github/workflows/engine-orchestrator.yml"), "utf8").split("\n").find((l) => /for i in 1 2 3; do git (?:-c \S+ )*-C "\$d" fetch/.test(l)).trim();
+  const line = fs.readFileSync(path.join(ROOT, ".github/workflows/engine-orchestrator.yml"), "utf8").split("\n").find((l) => /for i in 1 2 3 4 5; do git (?:-c \S+ )*-C "\$d" fetch/.test(l)).trim();
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "retry-"));
   const run = (failTimes) => {
     // 가짜 git: 앞의 failTimes번은 실패, 그 다음 성공. sleep은 바로 끝나게.
@@ -72,7 +73,8 @@ test("다시 시도 고리는 실제로 세 번째에 성공하면 이어가고,
   };
   assert.equal(run(0), "ok 1");
   assert.equal(run(2), "ok 3");
-  assert.equal(run(3), "exit 1");
+  assert.equal(run(4), "ok 5");
+  assert.equal(run(5), "exit 1");
 });
 
 test("workflow-lint: 숨김 경로(.screens/ 등)를 올리면 include-hidden-files: true가 있어야 한다", () => {
@@ -200,4 +202,36 @@ test("2.124.0 엔진 내려받기는 느린 연결에서 멈추지 않는다: gi
   }
   assert.ok(seen >= 10, `Engine scripts 단계를 찾아야 함 (${seen})`);
   assert.deepEqual(bad, []);
+});
+
+test("2.137.0 #748 검수: if 식에 접두사 없는 대문자 이름(ORCH_GATE_CODEX 등)이 없다 — env.·vars.·secrets. 없이 쓰면 워크플로 검증 오류로 잡 전체가 안 돈다", () => {
+  const bad = [];
+  for (const f of fs.readdirSync(path.join(ROOT, ".github/workflows")).filter((x) => x.endsWith(".yml"))) {
+    fs.readFileSync(path.join(ROOT, ".github/workflows", f), "utf8").split("\n").forEach((line, i) => {
+      const m = /^\s*if:\s*(.*)$/.exec(line);
+      if (!m) return;
+      const expr = m[1].replace(/'[^']*'/g, "''").replace(/\$\{\{|\}\}/g, "");
+      for (const t of expr.matchAll(/(^|[^\w.])([A-Z][A-Z0-9_]{2,})\b/g)) bad.push(`${f}:${i + 1} ${t[2]}`);
+    });
+  }
+  assert.deepEqual(bad, []);
+});
+
+test("2.141.0 검수 지적: main.mjs가 issues 라벨 이벤트로 처리하는 엔진 라벨은 모두 engine-orchestrator 잡 조건을 통과", async () => {
+  const wf = fs.readFileSync(path.join(ROOT, ".github/workflows/engine-orchestrator.yml"), "utf8");
+  const { SCREEN_OK } = await import("./screen-gate.mjs");
+  for (const label of ["orch:go", "orch:cancel", SCREEN_OK]) {
+    assert.ok(wf.includes(`github.event.label.name == '${label}'`), `${label} 라벨 이벤트가 잡 조건에서 걸러짐 — main.mjs 분기가 실제로 안 돎`);
+  }
+});
+
+test("2.141.0 검수 지적: if 블록 문자열(>- 또는 세로줄) 안에 # 주석이 없다 — 있으면 워크플로 전체가 무효", () => {
+  const bad = "jobs:\n  a:\n    if: >-\n      (x == 'a') ||   # 설명\n      y\n    runs-on: u\n";
+  assert.deepEqual(blockIfHashes(bad).map((h) => h.line), [4]);
+  const ok = "jobs:\n  a:\n    # 설명은 블록 밖에\n    if: >-\n      (x == 'a') ||\n      y\n    runs-on: u  # 블록 밖 주석은 괜찮음\n      - if: steps.a.outputs.b != 'x'   # 한 줄 if 뒤 주석도 YAML 주석\n";
+  assert.deepEqual(blockIfHashes(ok), []);
+  const dir = path.join(ROOT, ".github/workflows");
+  const found = [];
+  for (const f of fs.readdirSync(dir).filter((f) => /\.ya?ml$/.test(f))) for (const h of blockIfHashes(fs.readFileSync(path.join(dir, f), "utf8"))) found.push(`${f}:${h.line} ${h.text}`);
+  assert.deepEqual(found, []);
 });

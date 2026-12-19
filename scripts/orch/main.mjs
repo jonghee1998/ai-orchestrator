@@ -28,6 +28,10 @@ import { previousReviews, planHash, autoNext, roundCap, MAX_ROUNDS } from "./pla
 import { readTestSwitches, fakeLimitTranscript } from "./test-switches.mjs";
 import { applyWeeklyLock } from "./weekly-lock.mjs";
 import { countAutoResumes, MAX_AUTO_RESUMES } from "./pm-unblock.mjs";
+import { SCREEN_OK, SCREEN_REVIEW, screenAskMark, screenGateFiles, screenApproved, screenAskText } from "./screen-gate.mjs";
+import { isMockup, mockupProblems, mockupOutside, MOCKUP_MARK, mockupPhotoReuse, addedScreensText, SCREENS_LIST_DIR } from "./mockup.mjs";
+import { routesOf as pageRoutesOf, routeCovered, skipped as routeSkipped } from "./screen-routes.mjs";   // 2.143.0 화면 시안
+import { OUTSIDE_LABEL, OUTSIDE_MARK, PM_LABEL as OUTSIDE_PM_LABEL, outsidePrs, listedNumbers, outsideLine, outsideBody, uiOf } from "./outside-work.mjs";
 
 const env = process.env;
 const REPO = env.GITHUB_REPOSITORY;
@@ -68,6 +72,23 @@ function git(...args) {
 function pushUrl() {
   return env.BOT_PAT ? `https://x-access-token:${env.BOT_PAT}@github.com/${REPO}.git` : "origin";
 }
+/**
+ * 2.143.0: 새 구현 회차의 스텝 갈래 이름이 원격에 이미 있으면(취소 뒤 다시 시작한 계획이 앞 시도의 갈래를 남김) 푸시가 non-fast-forward로
+ * 거절돼 '작업 실행 실패'로 멈췄다(퀀트 #567 Step 2, 12-19 15:02 — 14:31 취소 전 첫 시도의 orch/run-567-step-2). 남은 갈래를
+ * orch-stale/ 아래로 옮겨 내용은 지우지 않고(정리 도구는 orch/ 갈래만 봄) 이름을 비운다. 재발 방지: flow.test '2.143.0 남은 스텝 갈래'.
+ */
+function moveStaleStepBranch(branch) {
+  const line = gitOk("ls-remote", "--heads", "origin", `refs/heads/${branch}`).trim();
+  const sha = line.split(/\s+/)[0];
+  if (!sha) return null;
+  const keep = `orch-stale/${branch.replace(/^orch\//, "")}-${sha.slice(0, 7)}`;
+  git("fetch", "origin", `refs/heads/${branch}`);
+  git("push", pushUrl(), `FETCH_HEAD:refs/heads/${keep}`);
+  git("push", pushUrl(), `:refs/heads/${branch}`);
+  log(`step branch ${branch} already existed (${sha.slice(0, 7)}, left by an earlier attempt) -> moved to ${keep}`);
+  return keep;
+}
+
 /** Same as git() but a non-zero exit (e.g. `git grep` with no match) returns "" instead of throwing. */
 function gitOk(...args) {
   try { return git(...args); } catch (e) { return String(e.stdout ?? "").trim(); }
@@ -85,7 +106,7 @@ async function loadRun(n, c = gh()) {
     issue,
     plan: parsed.ok ? parsed.plan : null,
     planError: parsed.ok ? null : parsed.error,
-    state: C.readState(issue.body),
+    state: C.readState(issue.body, n),
   };
 }
 
@@ -110,13 +131,13 @@ async function save(run, patch, logLine) {
     // 2.100.5: 취소는 다른 이벤트 줄에서 올 수 있다 — 취소 전에 읽은 상태로 덮어쓰지 않고, 그새 연 PR도 닫는다.
     if (run.state && patch?.status !== "cancelled" && run.state.status !== "cancelled") {
       const live = await gh().get(`/issues/${run.n}`).catch(() => null);
-      const fresh = live ? C.readState(live.body) : null;
+      const fresh = live ? C.readState(live.body, run.n) : null;
       if (C.cancelledUnderneath(run.state, fresh, patch)) {
         await closeRunPrs(run.n);
         throw new CancelledRace(run.n);
       }
     }
-    state = { ...(run.state ?? { v: 1 }), ...patch, v: 1, updatedAt: now() };
+    state = { ...(run.state ?? { v: 1 }), ...patch, v: 1, issue: run.n, updatedAt: now() };   // 2.131.0: 이 상태가 어느 Issue 것인지
     const body = C.composeBody(run.issue.body, run.plan, state);
     await gh().patch(`/issues/${run.n}`, { body });
     run.state = state;
@@ -220,7 +241,7 @@ async function saveShared(run, patch) {
       next.lanes = { ...next.lanes, [run.lane]: { ...next.lanes[run.lane], ...lanePatch, updatedAt: now() } };
     }
     const rev = (base.rev ?? 0) + 1;
-    next = mirrorLanes({ ...next, v: 1, rev, updatedAt: now() }, RUN_STATUSES.includes(top.status) ? run.lane : null);
+    next = mirrorLanes({ ...next, v: 1, issue: run.n, rev, updatedAt: now() }, RUN_STATUSES.includes(top.status) ? run.lane : null);
     const issue = fresh?.issue ?? run.issue;
     const body = C.composeBody(issue.body, fresh?.plan ?? run.plan, next);
     await gh().patch(`/issues/${run.n}`, { body });
@@ -806,6 +827,11 @@ async function deferStart(run, busy, verb = "시작") {
 
 
 async function freshStart(run) {
+  // 2.143.0: 시안 계획이 규칙(한 단계·화면 파일만)을 어기면 시작하지 않는다 — 계획 감사를 거치지 않고 orch:go를 붙여도.
+  if (isMockup(run.plan)) {
+    const probs = mockupProblems(run.plan, (await readMainImpactMap()) ?? {});
+    if (probs.length) return block(run, `화면 시안 계획 규칙에 맞지 않아 시작하지 않습니다: ${probs.map((p) => p.body.replace(/^\[자동 검사\]\s*/, "")).join(" / ")}`, null, "plan");
+  }
   const main = await gh().get("/git/ref/heads/main");
   try {
     await gh().post("/git/refs", { ref: `refs/heads/${C.runBranch(run.n)}`, sha: main.object.sha });
@@ -900,6 +926,8 @@ async function evaluatePR(prNumber, { reviewRunFailed = false, reviewRunAt = nul
   }
   // 2.23.0: 동시 실행 레인 PR이 먼저 합쳐진 다른 스텝과 겹치면(GitHub는 충돌 PR에 CI를 돌리지 않음) 다시 구현한다.
   if (run.lane != null && pr.mergeable === false) return redoConflict(run, pr, "run 브랜치와 충돌");
+  // 2.143.0 화면 시안: AI 검수 없이 '화면 파일만 바꿨나' + CI(화면 검사·폰 사진)로만 판정한다.
+  if (isMockup(run.plan)) return evaluateMockup(run, pr);
   const comments = await gh().all(`/issues/${pr.number}/comments`);
   const codex = C.codexVerdict(comments, pr.head.sha);
   const ci = C.ciVerdict(await ro().all(`/commits/${pr.head.sha}/check-runs`), SELF_CHECKS);
@@ -1085,9 +1113,40 @@ async function recoverClosedStepPR(pr) {
   return block(run, `검수 중인 스텝 PR #${pr.number}이 합쳐지지 않고 닫혔습니다.`, pr.html_url, "review");
 }
 
-const REVIEWER_TEXT = { codex: "Codex 지적 없음", claude: "Claude(Opus) 대체 검수 PASS" };
+const REVIEWER_TEXT = { codex: "Codex 지적 없음", claude: "Claude(Opus) 대체 검수 PASS", screen: "화면 시안: 화면 파일만 바뀜(AI 검수 없음)" };
 
-const REVIEWER_SHORT = { codex: "Codex", claude: "Claude Opus (대체)" };
+const REVIEWER_SHORT = { codex: "Codex", claude: "Claude Opus (대체)", screen: "없음 (화면 시안)" };
+
+/**
+ * 2.143.0 화면 시안 스텝 판정. 화면 밖(데이터·테스트·설정) 파일을 바꿨으면 수정 라운드, CI 진행 중이면 기다림,
+ * CI 실패면 수정 라운드, 통과면 바로 통과(검수 AI를 부르지 않음). 금지 문구는 구현 단계(case-check)가 이미 막았다.
+ */
+async function evaluateMockup(run, pr) {
+  const step = run.plan.steps.find((s) => s.id === run.state.step) ?? {};
+  const files = (await gh().all(`/pulls/${pr.number}/files?per_page=100`).catch(() => null)) ?? null;
+  if (!files) return { run, pr, codex: { result: "none" }, fallback: false };   // 못 읽으면 다음 이벤트에서 다시(통과시키지 않음)
+  const impact = (await readMainImpactMap()) ?? {};
+  const outside = mockupOutside(files, impact, step);
+  if (outside.length) {
+    const why = `화면 시안은 화면 파일만 바꿉니다 — 화면 밖 파일 ${outside.length}개(${outside.slice(0, 5).map((f) => `\`${f}\``).join(", ")})를 원래대로 되돌리고(새 파일이면 \`git rm\`) 보일 글·숫자는 화면 파일 안에 고정 글로 적으세요`;
+    return onFail(run, pr, why, { note: why });
+  }
+  // 2.143.3: 새 주소 화면(새 page 파일)은 사진 목록에 그 주소가 있어야 실제로 찍힌다 — 이번에 더한 줄이나 main의 화면 목록에서 찾는다.
+  const newRoutes = [...pageRoutesOf(files.filter((f) => f.status === "added").map((f) => f.filename)).keys()].filter((r) => !routeSkipped(r, impact.screensSkipRoutes));
+  if (newRoutes.length) {
+    const text = `${addedScreensText(files)}\n${await mainScreensText()}`;
+    const missing = newRoutes.filter((r) => !routeCovered(r, text));
+    if (missing.length) {
+      const why = `새 화면 주소 ${missing.map((r) => `\`${r}\``).join(", ")}가 사진 목록에 없어 사진이 찍히지 않습니다 — \`${SCREENS_LIST_DIR}\`의 화면 목록 파일에 그 주소 한 줄을 더하세요(다른 줄은 그대로)`;
+      return onFail(run, pr, why, { note: why });
+    }
+  }
+  const ci = C.ciVerdict(await ro().all(`/commits/${pr.head.sha}/check-runs`), SELF_CHECKS);
+  log(`PR #${pr.number} (화면 시안) head ${pr.head.sha.slice(0, 7)}: files ok, ci=${ci.result}`);
+  if (ci.result === "failure") return onFail(run, pr, `화면 검사(CI) 실패: ${ci.failed.map((x) => x.name).join(", ")}`);
+  if (ci.result !== "success") return { run, pr, codex: { result: "none" }, fallback: false };
+  return onPass(run, pr, "screen");
+}
 const reviewerCell = (info) => (info.provisional ? "Codex (임시) → Claude 재검수" : REVIEWER_SHORT[info.reviewer] ?? "-");
 
 async function onPass(run, pr, reviewer = "codex", { appLimit = false } = {}) {
@@ -1155,6 +1214,8 @@ async function openFinal(run) {
     ? C.depDiff(await readPackageJson("main"), await readPackageJson(branch))
     : [];
   const risk = C.classifyRisk(files, deps);
+  // 2.141.0 화면 시안 먼저: 화면 파일이 바뀌면 사용자가 사파리 사진을 보고 orch:screen-ok를 붙여야 반영(evaluateFinal).
+  const screenGate = screenGateFiles(files.map((f) => f.filename), await readMainImpactMap(), await hasScreensOnMain()).length > 0 || null;
   // Auto mode (ORCH_AUTO): the owner delegated final approval, so every final PR merges itself after CI.
   const auto = SW().auto;
   const autoMerge = auto || (plan.auto_merge !== false && risk.level === "low");
@@ -1191,21 +1252,21 @@ async function openFinal(run) {
       provisional.length ? `Step ${provisional.join(", ")}은 Codex가 만들고 검수한 임시 통과라` : "",
       foreign.length ? `통합 브랜치에 엔진이 만들지 않은(검수받지 않은) 커밋 ${foreign.length}개(${C.shortShas(foreign)})가 있어` : "",
     ].filter(Boolean).join(", ");
-    await save(run, { status: "rechecking", pr: final.number, finalPr: final.number, risk: risk.level, riskReasons: risk.reasons, autoMerge, recheck, retries: 0, impl: null, claudeReviewFor: null, foreignCheck: foreign.length ? true : null },
+    await save(run, { status: "rechecking", pr: final.number, finalPr: final.number, risk: risk.level, riskReasons: risk.reasons, autoMerge, recheck, retries: 0, impl: null, claudeReviewFor: null, foreignCheck: foreign.length ? true : null, screenGate },
       `🔎 전체 ${plan.steps.length}개 스텝 통과. ${why}, 최종 PR #${final.number}을 반영하기 전에 Claude(Opus)가 ${foreign.length ? "최종 PR 전체를 " : ""}다시 검수합니다.`);
     return evaluateRecheck(await loadRun(run.n), final);
   }
-  return afterFinal(run, final, { autoMerge, risk, auto });
+  return afterFinal(run, final, { autoMerge, risk, auto, screenGate });
 }
 
 /** Final PR is open and needs no more review: auto-merge path or owner approval. */
-async function afterFinal(run, final, { autoMerge, risk, auto = SW().auto }) {
+async function afterFinal(run, final, { autoMerge, risk, auto = SW().auto, screenGate = run.state?.screenGate ?? null }) {
   const plan = run.plan;
   if (autoMerge) {
     const why = auto && (risk.level !== "low" || plan.auto_merge === false)
       ? `자동 모드 → 확인 필요 항목(${risk.reasons.map((r) => r.reason).join(", ") || "auto_merge: false"})도 완공 보고서에 남기고 자동 반영`
       : "위험 낮음";
-    await save(run, { status: "finalizing", pr: null, finalPr: final.number, risk: risk.level },
+    await save(run, { status: "finalizing", pr: null, finalPr: final.number, risk: risk.level, screenGate },
       `🎉 전체 ${plan.steps.length}개 스텝 통과. ${why} → 최종 PR #${final.number}의 CI가 통과하면 자동 반영합니다.`);
     // 2.115.0: 같은 코드의 스텝 CI로 바로 반영할 수 있는지 지금 본다(안 되면 최종 PR CI 완료 이벤트가 다시 봄). 2.120.0: 스텝 여럿도.
     if (plan.steps.length >= 1) {
@@ -1215,7 +1276,7 @@ async function afterFinal(run, final, { autoMerge, risk, auto = SW().auto }) {
     return;
   }
   const why = risk.reasons.length ? risk.reasons.map((r) => r.reason).join(", ") : "auto_merge: false";
-  await save(run, { status: "awaiting_merge", pr: null, finalPr: final.number, risk: risk.level },
+  await save(run, { status: "awaiting_merge", pr: null, finalPr: final.number, risk: risk.level, screenGate },
     `🟡 전체 ${plan.steps.length}개 스텝 통과. **확인 필요** (${why}) → 최종 PR #${final.number}의 완공 보고서를 보고 반영해 주세요 (PR의 Merge 버튼).`);
 }
 
@@ -1321,8 +1382,17 @@ async function evaluateFinal(pr, n, opts = {}) {
   const ci = C.ciVerdict(finalChecks, SELF_CHECKS);
   log(`final PR #${pr.number}: ci=${ci.result} mergeable=${pr.mergeable}`);
   // 2.115.0: 스텝 1개 계획이면 같은 코드를 이미 통과한 스텝 PR CI를 쓰고, 최종 PR CI(시험장 4분 30초)를 기다리지 않는다.
-  let reused = null;
-  if (ci.result === "pending" || ci.result === "none") {
+  let reused = null, photosSha = null;
+  // 2.143.3 한 단계 시안: 같은 코드(트리 같음·main 그대로·스텝 합치기뿐)면 스텝 PR이 찍은 사진으로 바로 확인을 묻는다.
+  // 재사용으로 합치다 저장소 규칙에 거절된 head(ciReuseOff)는 최종 PR 자기 CI를 기다린다(2.115.0 스텝 CI 재사용과 같은 기준, #757 검수).
+  const mock = isMockup(run.plan) && (ci.result === "pending" || ci.result === "none") && st.ciReuseOff !== pr.head.sha
+    ? await mockupReuse(run, pr).catch((e) => (log(`final PR #${pr.number}: mockup photo reuse check failed: ${e.message}`), null)) : null;
+  if (mock?.ok) {
+    photosSha = mock.stepSha;
+    reused = { ok: true, why: mock.why };   // 합치기가 거절되면 아래 catch가 ciReuseOff를 남기고 최종 CI를 기다린다·완료 글에 이유
+    log(`final PR #${pr.number}: ${mock.why} -> not waiting for the same screens again`);
+  } else if (ci.result === "pending" || ci.result === "none") {
+    if (mock) log(`final PR #${pr.number}: mockup photos not reused (${mock.why})`);
     reused = st.ciReuseOff === pr.head.sha ? null
       : await stepCiReuse(run, pr, finalChecks, opts).catch((e) => (log(`final PR #${pr.number}: step CI reuse check failed: ${e.message}`), null));
     if (!reused?.ok) {
@@ -1384,6 +1454,9 @@ async function evaluateFinal(pr, n, opts = {}) {
     log(`final PR #${pr.number}: every commit is a step PR that already passed review -> not waiting for the Codex app re-review (${app.why})`);
   }
   if (app.ranOut) log(`final PR #${pr.number}: Codex app review not finished after ${R.TIMERS.codexAppWaitMin} min (${app.why}); merging on CI`);
+  // 2.141.0 화면 시안 먼저: 자동 모드여도 사용자가 사진을 보고 계획 Issue에 orch:screen-ok를 붙여야 반영한다.
+  // 수정 커밋(CI 고침·검수 지적 고침)이 화면 파일을 처음 더했을 수 있어, 처음 정한 값이 없으면 지금 PR 파일로 다시 본다(2.141.0 검수 지적).
+  if ((st.screenGate || (await screenGateNow(pr))) && !(await screenOkFor(run.n, pr))) return askScreen(run, pr, photosSha);
   try {
     await gh().put(`/pulls/${pr.number}/merge`, {
       merge_method: "merge",
@@ -1477,7 +1550,14 @@ async function stepCiReuse(run, pr, finalChecks, { waitChecks = false } = {}) {
     if (!same.ok) return same;
     // 마지막 스텝 PR이 데이터 테스트를 건너뛰었으면(가벼운 검사), main 대상 최종 PR은 앞 스텝 파일까지 보고 전체를 돌 수 있다 → 기다림.
     const map = await readMainImpactMap();
-    const light = map?.lightTestPaths?.length ? testsDecide({ changed: (pc?.files ?? []).map((f) => f.filename), lightPaths: map.lightTestPaths, dataPaths: map.dataPaths ?? [], event: "pull_request" }) : { full: true };
+    // 2.127.0: '데이터만 기준' 모드면 화면 경로 밖 코드도 가볍게 돌았을 수 있다(여기선 데이터 테스트가 불러 쓰는 목록을 못 만듦 → 모름).
+    // 모르면 가볍게 돌았다고 보고 최종 PR 전체 검사를 기다린다(안전한 쪽).
+    const files = (pc?.files ?? []).map((f) => f.filename);
+    const light = !map?.lightTestPaths?.length ? { full: true }
+      // 2.130.0: 안 적은 저장소(자동)도 데이터만 기준으로 돌았을 수 있음. 단 데이터 테스트 위치(heavyTestPaths)가 없으면 자동은 늘 화면 경로 기준(목록을 못 만듦)이라 예전처럼 본다 — 기다림을 늘리지 않게.
+      : (map.lightMode === "data-only" || (map.lightMode !== "allow" && map.heavyTestPaths?.length)) && files.length && !testsDecide({ changed: files, lightPaths: [...map.lightTestPaths, "**"], dataPaths: map.dataPaths ?? [], heavyGlobs: map.heavyTestPaths ?? [], event: "pull_request" }).full
+        ? { full: false, why: "데이터만 기준(또는 자동) 모드에서 데이터를 안 건드림(가볍게 돌았을 수 있음)" }
+        : testsDecide({ changed: files, lightPaths: map.lightTestPaths, dataPaths: map.dataPaths ?? [], event: "pull_request" });
     if (!light.full) return { ok: false, why: `마지막 스텝 PR은 가벼운 검사만 돎(${light.why}) — 최종 PR 전체 검사를 기다림` };
     sameCode = true;
   }
@@ -1485,7 +1565,8 @@ async function stepCiReuse(run, pr, finalChecks, { waitChecks = false } = {}) {
   const cmp = await gh().get(`/compare/main...${encodeURIComponent(pr.head.sha)}`);
   const covered = await finalStepCovered(run, pr.head.sha);
   const stepChecks = await ro().all(`/commits/${p.head.sha}/check-runs`);
-  const judge = (fin) => C.stepCiCovers({ stepCount: steps.length, sameCode, covered, behindBy: cmp.behind_by ?? null, stepChecks, finalChecks: fin, exclude: SELF_CHECKS });
+  const screensSameBase = steps.length === 1 && (await readMainImpactMap())?.screensSameForAnyBase === true;
+  const judge = (fin) => C.stepCiCovers({ stepCount: steps.length, sameCode, covered, behindBy: cmp.behind_by ?? null, stepChecks, finalChecks: fin, exclude: SELF_CHECKS, screensSameBase });
   let r = judge(finalChecks);
   // 다른 조건은 다 맞고 최종 PR 검사만 아직 안 걸렸을 때만 잠깐 기다린다.
   for (let i = 0; waitChecks && i < 4 && !r.ok && C.ciVerdict(finalChecks, SELF_CHECKS).result === "none" && r.why.startsWith("최종 PR에 검사가 아직"); i++) {
@@ -1501,6 +1582,64 @@ async function readMainImpactMap() {
   const f = await gh().get(`/contents/docs/impact-map.json?ref=main`, { allow404: true }).catch(() => null);
   if (!f?.content) return null;
   try { return JSON.parse(Buffer.from(f.content, "base64").toString("utf8")); } catch { return null; }
+}
+
+/** 2.141.0: 이 저장소 main에 화면 검사(scripts/screens/run.mjs)가 있나 — 없으면 사진을 찍을 수 없어 화면 시안 대상이 아니다. */
+async function hasScreensOnMain() {
+  const f = await gh().get(`/contents/scripts/screens/run.mjs?ref=main`, { allow404: true }).catch(() => null);
+  return !!f?.sha;
+}
+
+/** 2.141.0: 지금 최종 PR의 파일 중 화면 파일(uiPaths)이 있나(화면 검사가 있는 저장소만). */
+async function screenGateNow(pr) {
+  if (!(await hasScreensOnMain())) return false;
+  const files = (await gh().all(`/pulls/${pr.number}/files`).catch(() => [])).map((f) => f.filename);
+  return screenGateFiles(files, await readMainImpactMap(), true).length > 0;
+}
+
+/** 2.141.0: 소유자가 최종 PR 마지막 커밋 뒤에 계획 Issue에 orch:screen-ok를 붙였나. */
+async function screenOkFor(n, pr) {
+  const c = await gh().get(`/commits/${pr.head.sha}`, { allow404: true }).catch(() => null);
+  const sinceIso = c?.commit?.committer?.date ?? c?.commit?.author?.date ?? null;
+  if (!sinceIso) return false;
+  const events = await gh().all(`/issues/${n}/events`).catch(() => []);
+  return screenApproved({ events, owner: OWNER, sinceIso });
+}
+
+/** 2.141.0: 화면 시안 확인을 부탁한다(커밋당 한 번). 반영하지 않고 finalizing에 머문다 — 라벨이 붙으면 그 이벤트가 다시 판정. */
+/** 2.143.3: main의 화면 테스트 폴더(scripts/screens/) 코드 글자 전체(새 주소가 이미 목록에 있는지). 못 읽으면 "". */
+async function mainScreensText() {
+  const list = await gh().get(`/contents/${SCREENS_LIST_DIR.replace(/\/$/, "")}?ref=main`, { allow404: true }).catch(() => null);
+  const files = (Array.isArray(list) ? list : []).filter((f) => f.type === "file" && /\.(?:mjs|cjs|js|ts|json)$/.test(f.name)).slice(0, 30);
+  const texts = await Promise.all(files.map((f) => gh().get(`/contents/${f.path}?ref=main`, { allow404: true }).then((c) => (c?.content ? Buffer.from(c.content, "base64").toString("utf8") : "")).catch(() => "")));
+  return texts.join("\n");
+}
+
+/** 2.143.3: 한 단계 시안 — 스텝 PR 사진을 최종 PR에 써도 되나(mockupPhotoReuse). ok면 그 스텝 PR head(사진이 있는 커밋)도 돌려준다. */
+async function mockupReuse(run, pr) {
+  const steps = run.plan?.steps ?? [];
+  const stepPr = steps.length === 1 ? run.state?.passed?.[steps[0].id] : null;
+  const p = Number.isInteger(stepPr) ? await gh().get(`/pulls/${stepPr}`, { allow404: true }) : null;
+  if (!p?.head?.sha) return { ok: false, why: steps.length === 1 ? "스텝 PR을 못 읽음" : `스텝 ${steps.length}개` };
+  const [fc, sc, cmp, covered, stepChecks] = await Promise.all([
+    gh().get(`/git/commits/${pr.head.sha}`, { allow404: true }),
+    gh().get(`/git/commits/${p.head.sha}`, { allow404: true }),
+    gh().get(`/compare/main...${encodeURIComponent(pr.head.sha)}`),
+    finalStepCovered(run, pr.head.sha),
+    ro().all(`/commits/${p.head.sha}/check-runs`),
+  ]);
+  const r = mockupPhotoReuse({ stepCount: steps.length, covered, behindBy: cmp?.behind_by ?? null, stepTree: sc?.tree?.sha ?? null, finalTree: fc?.tree?.sha ?? null, stepChecks, exclude: SELF_CHECKS });
+  return { ...r, stepSha: p.head.sha };
+}
+
+async function askScreen(run, pr, photosSha = null) {
+  log(`final PR #${pr.number}: screen files changed -> waiting for the owner's ${SCREEN_OK} on #${run.n}`);
+  const comments = await gh().all(`/issues/${run.n}/comments`).catch(() => []);
+  if (comments.some((c) => String(c.body ?? "").includes(screenAskMark(pr.head.sha)))) return;
+  const files = (await gh().all(`/pulls/${pr.number}/files`).catch(() => [])).map((f) => f.filename);
+  const ui = screenGateFiles(files, await readMainImpactMap(), true);
+  for (const n of [run.n, pr.number]) await gh().post(`/issues/${n}/labels`, { labels: [SCREEN_REVIEW] }).catch((e) => log(`label ${SCREEN_REVIEW} on #${n} failed: ${e.message}`));
+  await comment(run.n, screenAskText({ sha: pr.head.sha, files: ui.length ? ui : files, where: `이 계획 Issue(#${run.n})`, repo: REPO, photosSha }));
 }
 
 /** 2.106.0: 최종 PR의 커밋이 모두 통과한 스텝 PR의 합치기 커밋인가(core.finalCoveredBySteps). */
@@ -1556,7 +1695,7 @@ function finalReviewFinding(comments, head) {
 async function finishRun(run, line) {
   // 2.100.8: 같은 run을 다른 실행이 이미 완료 처리했으면 두 번 하지 않는다(완료 댓글·다음 계획 호출·대기 계획 시작이 겹침).
   const live = await gh().get(`/issues/${run.n}`).catch(() => null);
-  if (live && C.readState(live.body)?.status === "done") return log(`run #${run.n} already finished by another run`);
+  if (live && C.readState(live.body, run.n)?.status === "done") return log(`run #${run.n} already finished by another run`);
   await save(run, { status: "done" }, line);
   await setLabels(run.n, [C.LABELS.done], [C.LABELS.run]);
   if (run.issue.state === "open") await gh().patch(`/issues/${run.n}`, { state: "closed", state_reason: "completed" });
@@ -1681,7 +1820,7 @@ async function dispatchNextPlan(why, { ifIdle = false } = {}) {
   }
 }
 
-async function onFail(run, pr, reason, { redesign = null } = {}) {
+async function onFail(run, pr, reason, { redesign = null, note = null } = {}) {
   const st = run.state;
   const max = run.plan.max_retries;
   if ((st.retries ?? 0) >= max) {
@@ -1692,7 +1831,7 @@ async function onFail(run, pr, reason, { redesign = null } = {}) {
     log(`#${run.n} step ${st.step}: ${redesign.why} -> PM redesign`);
     return block(run, `${C.REDESIGN_PREFIX}: ${reason} — ${redesign.why}. 같은 방식으로 세 번째 고치기 대신 PM이 방식·범위를 다시 정합니다`, pr.html_url, "work");
   }
-  await save(run, { status: "fixing", retries: (st.retries ?? 0) + 1, fixFrom: pr.head.sha, requestedAt: now() },
+  await save(run, { status: "fixing", retries: (st.retries ?? 0) + 1, fixFrom: pr.head.sha, requestedAt: now(), fixNote: note },   // 2.143.0 fixNote: 검수 댓글이 없는 실패(화면 시안)의 이유를 고치기 지시에
     `🔁 Step ${st.step} 검증 실패: ${reason}. Claude에게 수정을 맡겼습니다 (${(st.retries ?? 0) + 1}/${max}).`);
   await dispatchWork(run, "fix");
 }
@@ -1713,7 +1852,8 @@ async function watchdog() {
   const active = issues.some((i) => C.blocksOtherRuns(i));   // 2.95.5: 판정은 core 한 곳(취소된 run은 진행 중이 아님)
   const pmPrs = (await gh().all(`/issues?labels=${encodeURIComponent("orch:pm")}&state=open`)).filter((i) => i.pull_request).length;
   const alerts = (await gh().get(`/issues?labels=${encodeURIComponent(ALERT_LABEL)}&state=open&per_page=10`).catch(() => [])).filter((i) => !i.pull_request);
-  for (const a of R.reconcileRepo({ auto: SW().auto, active, pmPrs, hasToken: !!env.BOT_PAT, hub: REPO === HUB && !SW().paused, gated: !!C.gateReason(SW()), alertOpen: alerts.length > 0 })) {
+  const goLeft = (await gh().all(`/issues?labels=${encodeURIComponent(C.LABELS.go)}&state=open`).catch(() => [])).filter(R.isPlanIssue);
+  for (const a of R.reconcileRepo({ auto: SW().auto, active, pmPrs, hasToken: !!env.BOT_PAT, hub: REPO === HUB && !SW().paused, gated: !!C.gateReason(SW()), alertOpen: alerts.length > 0, goLeft: goLeft.length, watchOutside: true })) {
     log(`patrol ${a.rule}: ${a.act}`);
     if (a.act === "startWaiting") await startWaiting(null).catch((e) => log(`startWaiting failed: ${e.message}`));
     // G2: G1이 계획을 시작했으면 그 계획이 열린 [plan]이므로 plan-next를 부르지 않는다.
@@ -1733,6 +1873,45 @@ async function watchdog() {
     if (a.act === "alertSettle") await settleAlerts(alerts).catch((e) => log(`alert settle failed: ${e.message}`));
     // G9 (2.97.0): 끝난 계획(닫힘·orch:done)의 본문 진행 표시가 '완료'가 아니면 맞춘다(ai-teaching #190처럼 '중단'이 남은 것).
     if (a.act === "doneBoards") await syncDoneBoards().catch((e) => log(`done board sync failed: ${e.message}`));
+    // G10 (2.139.0): orch:go가 붙은 채 남은 계획(시작 이벤트 실행이 실패)을 대신 시작한다.
+    if (a.act === "missedGo") await startMissedGo(goLeft).catch((e) => log(`missed go check failed: ${e.message}`));
+    // G11 (2.141.0): 엔진 밖에서 들어온 PR 알림 + 열린 것은 orch:pm으로 엔진 규칙에.
+    if (a.act === "outsideWork") await checkOutsideWork().catch((e) => log(`outside work check failed: ${e.message}`));
+  }
+}
+
+/** G11: 엔진 밖 PR 찾기(판단은 outside-work.mjs, 여기는 읽고 쓰기만). */
+async function checkOutsideWork() {
+  const recent = await gh().get(`/pulls?state=all&sort=updated&direction=desc&per_page=50`).catch(() => []);
+  const found = outsidePrs(recent ?? []);
+  if (!found.length) return;
+  const open = (await gh().get(`/issues?labels=${encodeURIComponent(OUTSIDE_LABEL)}&state=open&per_page=10`).catch(() => [])).find((i) => !i.pull_request && String(i.body ?? "").includes(OUTSIDE_MARK));
+  const seen = listedNumbers(open?.body);
+  const fresh = found.filter((p) => !seen.has(p.number));
+  if (!fresh.length) return;
+  const impact = await readMainImpactMap();
+  const lines = [];
+  for (const p of fresh) {
+    const files = (await gh().all(`/pulls/${p.number}/files`).catch(() => [])).map((f) => f.filename);
+    lines.push(outsideLine(p, uiOf(files, impact)));
+    if (p.state === "open") await gh().post(`/issues/${p.number}/labels`, { labels: [OUTSIDE_PM_LABEL] }).catch((e) => log(`label orch:pm on #${p.number} failed: ${e.message}`));
+  }
+  log(`patrol G11: ${fresh.length} PR(s) outside the engine: ${fresh.map((p) => `#${p.number}`).join(", ")}`);
+  if (open) await gh().patch(`/issues/${open.number}`, { body: `${open.body}\n${lines.join("\n")}` });
+  else await gh().post("/issues", { title: "[엔진 밖 작업] 엔진을 거치지 않은 PR", body: outsideBody(lines), labels: [OUTSIDE_LABEL] });
+}
+
+/** G10: orch:go를 처리하지 못한 계획 시작(판단은 reconcile.missedGo, 여기는 읽고 실행만). */
+async function startMissedGo(list) {
+  for (const issue of list) {
+    const events = await gh().all(`/issues/${issue.number}/events`).catch(() => []);
+    const goActor = [...(events ?? [])].reverse().find((e) => e?.event === "labeled" && e.label?.name === C.LABELS.go)?.actor?.login ?? null;
+    if (!R.missedGo({ issue, owner: OWNER, goActor })) continue;
+    log(`patrol G10: #${issue.number} orch:go left unhandled — starting`);
+    const run = await loadRun(issue.number);
+    if (!run) continue;
+    await comment(issue.number, `▶️ 붙인 \`orch:go\`를 처리하지 못한 채 ${R.TIMERS.missedGoMin}분이 지나(시작 실행 실패) 순찰이 대신 시작합니다.`);
+    await start(run, OWNER);
   }
 }
 
@@ -1906,6 +2085,12 @@ async function onEvent() {
     const run = await loadRun(ev.issue.number);
     if (!run) return;
     if (ev.action === "labeled" && ev.label?.name === C.LABELS.go) return start(run, ev.sender?.login);
+    // 2.141.0: 화면 시안 확인 라벨 → 최종 PR 다시 판정(소유자가 마지막 커밋 뒤에 붙였는지는 screenOkFor가 이벤트로 본다).
+    if (ev.action === "labeled" && ev.label?.name === SCREEN_OK && run.state?.status === "finalizing" && run.state.finalPr) {
+      const fp = await gh().get(`/pulls/${run.state.finalPr}`, { allow404: true });
+      if (fp?.state === "open") return evaluateFinal(fp, run.n);
+      return;
+    }
     if (ev.action === "labeled" && ev.label?.name === C.LABELS.cancel) return cancel(run, ev.sender?.login, "orch:cancel 라벨");
     if (ev.action === "closed") {
       if (["awaiting_merge", "finalizing"].includes(run.state?.status)) return watchOne(run.n);
@@ -2016,6 +2201,7 @@ async function prepare() {
     const from = env.ORCH_RUN_CATCHUP === "off"
       ? (git("fetch", "origin", C.runBranch(n)), `origin/${C.runBranch(n)}`)
       : catchUpRunBranch({ git, runBranch: C.runBranch(n), pushUrl: pushUrl(), log }).sha;
+    moveStaleStepBranch(branch);
     git("checkout", "-B", branch, from);
     prompt = C.implementPrompt(run.plan, step, run.lane != null
       ? { passed: Object.keys(st.passed ?? {}).map(Number), concurrent: Object.keys(st.lanes ?? {}).map(Number).filter((k) => k !== step) }
@@ -2070,7 +2256,7 @@ async function prepare() {
     const { inline, reviews } = await reviewFindingsFor(pr.number, head);
     const ci = C.ciVerdict(await ro().all(`/commits/${head}/check-runs`), SELF_CHECKS);
     prompt = C.fixPrompt(run.plan, step, {
-      round: st.retries, maxRetries: run.plan.max_retries, findings: inline, reviewBodies: reviews, ciFailed: ci.failed,
+      round: st.retries, maxRetries: run.plan.max_retries, findings: inline, reviewBodies: [...reviews, ...(st.fixNote ? [st.fixNote] : [])], ciFailed: ci.failed,
     });
     prompt = withToolGuide(prompt, run.plan, step, "fix", ci.failed);
   }
@@ -2079,9 +2265,27 @@ async function prepare() {
   setOutput("skip", "false");
   setOutput("branch", branch);
   if (!st.mergeMain && !st.ciFix) setOutput("start_sha", git("rev-parse", "HEAD"));
+  // 2.129.0 미리 검수: 어려운 스텝(동시 실행·대기 뒤 모양)이면 PR 열기 전에 다른 Claude 세션이 검수한다(prereview.mjs gate가 모양을 보고 정함).
+  // 정식 검수와 같은 지시를 쓰려고 여기서 만들어 둔다. 변경 범위 기준은 이 작업의 시작 커밋.
+  // 2.143.0 화면 시안: 미리 검수(검수 지시 파일이 없으면 건너뜀)·경우 표 검사를 하지 않는다는 표시. 금지 문구·검증 명령 검사는 그대로.
+  if (isMockup(run.plan)) { try { fs.writeFileSync(path.join(env.RUNNER_TEMP ?? ".", MOCKUP_MARK), ""); } catch (e) { log(`시안 표시 못 남김: ${e.message}`); } }
+  if (mode === "implement" && !isMockup(run.plan)) {
+    try { fs.writeFileSync(path.join(env.RUNNER_TEMP ?? ".", "review-base.md"), C.reviewPrompt(run.plan, step, git("rev-parse", "HEAD"), { reviewer: "claude" })); }
+    catch (e) { log(`미리 검수 지시 못 만듦(건너뜀): ${e.message}`); }
+    // 2.136.0: Codex 미리 검수용 지시와 결과 모양(정식 Codex 검수와 같은 것).
+    try {
+      fs.writeFileSync(path.join(env.RUNNER_TEMP ?? ".", "review-base-codex.md"), C.reviewPrompt(run.plan, step, git("rev-parse", "HEAD"), { reviewer: "codex" }));
+      fs.writeFileSync(path.join(env.RUNNER_TEMP ?? ".", "prereview-schema.json"), JSON.stringify(C.REVIEW_SCHEMA));
+    } catch (e) { log(`Codex 미리 검수 지시 못 만듦(건너뜀): ${e.message}`); }
+  }
   const impl = env.IMPL === "codex" ? "codex" : "claude";
   setOutput("impl", impl);
   fs.writeFileSync(path.join(env.RUNNER_TEMP ?? ".", "work-prompt.md"), prompt);
+  // 2.134.0: 구현 회차는 완료 기준 목록을 남긴다 — case-check가 번호마다 '(완료 N)' 줄이 표에 있는지 본다(허브 #668 재현 3차·9차).
+  if (mode === "implement") {
+    try { fs.writeFileSync(path.join(env.RUNNER_TEMP ?? ".", "done-when.json"), JSON.stringify(run.plan.steps.find((x) => x.id === step)?.done_when ?? [])); }
+    catch (e) { log(`완료 기준 목록 못 남김(건너뜀): ${e.message}`); }
+  }
   // Same step failed review twice: Codex (read-only) diagnoses the root cause before the next fix.
   const diagnose = mode === "fix" && !st.mergeMain && !st.ciFix && (st.retries ?? 0) >= 2;
   setOutput("diagnose", diagnose ? "true" : "false");
@@ -2162,6 +2366,13 @@ async function commitAndPush() {
     } catch (e) { log(`경우 표 확인 실패(건너뜀): ${e.message}`); }
   }
   fs.rmSync(".orch", { recursive: true, force: true });
+  // 2.138.0: 맨 위 '.orch…' 낙서 파일(추적 안 하는 것만)도 지운다(시험장 #830: .orch-msg.txt 커밋 → 범위 밖 FAIL).
+  try {
+    const fresh = [...git("ls-files", "--others", "--exclude-standard").split("\n"), ...git("diff", "--cached", "--name-only", "--diff-filter=A").split("\n")].filter(Boolean);
+    const stray = C.strayOrchFiles([...new Set(fresh)]);
+    for (const f of stray) fs.rmSync(f, { force: true });
+    if (stray.length) log(`구현 AI가 만든 낙서 파일 지움: ${stray.join(", ")}`);
+  } catch (e) { log(`낙서 파일 확인 실패(건너뜀): ${e.message}`); }
   // 2.102.0: 문장을 지우다 줄바꿈까지 지워 다음 줄이 앞 줄 끝에 붙은 곳을 원래 두 줄로 되돌린다(퀀트 #543: 검수 FAIL → 고치기 1회 7분).
   // 구현 AI의 스스로 검수는 뜻을 읽어 공백 실수를 놓쳤다. 되돌린 것은 SUMMARY에 적어 검수자도 본다. 충돌 해결(병합)은 건드리지 않는다.
   if (!blocked && !merging0 && startSha) {
@@ -2180,7 +2391,10 @@ async function commitAndPush() {
   const wroteSummary = Boolean(summary);   // diff --stat은 AI가 SUMMARY를 썼을 때만(엔진 글만으로는 안 붙임)
   // 2.107.0: 엔진이 붙이는 글(경우 표 검사·diff --stat)은 6000자 자르기에 잘리지 않게 AI 글 쪽을 줄여 자리를 남긴다(#696 Codex P2).
   const aiBody = summary;
-  summary = fitSummary(aiBody, [caseNote]);
+  // 2.129.0: 미리 검수 결과(엔진 글) — 정식 검수자가 미리 검수 지적이 고쳐졌는지 먼저 본다.
+  let preNote = "";
+  try { preNote = fs.readFileSync(path.join(env.RUNNER_TEMP ?? ".", "prereview-note.md"), "utf8").trim(); } catch { /* 미리 검수 안 함 */ }
+  summary = fitSummary(aiBody, [caseNote, preNote].filter(Boolean));
 
   if (blocked) {
     setOutput("summary", summary.slice(0, 6000));

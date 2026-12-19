@@ -5,6 +5,7 @@
 //   2) 그 계획이 끝까지(done) 가면 engine-stable을 그 커밋으로 옮긴다 → 그때부터 모든 프로젝트가 새 엔진을 쓴다.
 //   3) 중단·취소되거나 2시간 안에 안 끝나면 허브에 "[canary] 중단" Issue를 열고, 그 커밋은 다시 시험하지 않는다(새 커밋을 기다림).
 // 기록: 허브의 orch:canary Issue 본문 표식 <!-- orch-canary:v1 {...} --> (진행 중인 시험·실패한 커밋·마지막 통과).
+import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
@@ -18,13 +19,13 @@ export const KICK_AFTER_MIN = 15;   // 계획이 시작 안 됐으면(orch:go �
 // 2.90.2: 한 번 부를 때 시험을 이만큼 지켜보며 끝나면 바로 옮긴다. 전에는 시험장 계획이 5분 만에 끝나도
 // 다음 정기 실행(:11·:31·:51, GitHub이 늦추면 더)까지 평균 11분, 길게 17분을 기다려야 모든 프로젝트에 새 엔진이 갔다.
 export const FOLLOW_MIN = 15;
-export const FOLLOW_EVERY_MS = 30_000;
+export const FOLLOW_EVERY_MS = 15_000;   // 2.144.1: 30초 → 15초(시험이 끝난 뒤 옮기기까지 평균 15초 → 7초)
 
 /** 2.90.2: 이번 차례가 끝난 뒤 다시 볼지. 다시 보면 기다릴 ms, 그만이면 null. pass 뒤에는 바로 다시 봐서 쌓인 다음 엔진 시험을 연다. */
 export function followNext(action, nowMs, untilMs) {
   if (nowMs >= untilMs) return null;
-  if (action === "pass") return 0;
-  if (action === "wait" || action === "start" || action === "kick") return FOLLOW_EVERY_MS;
+  if (action === "pass" || action === "pass-tree" || action === "pre-pass" || action === "pre-fail") return 0;
+  if (action === "wait" || action === "start" || action === "kick" || action === "pre-start") return FOLLOW_EVERY_MS;
   return null;
 }
 export const LABEL = "orch:canary";
@@ -38,16 +39,36 @@ export function readCanary(body) {
 export const canaryMarker = (st) => `<!-- orch-canary:v1 ${JSON.stringify(st).replace(/</g, "\\u003c").replace(/>/g, "\\u003e")} -->`;
 
 /**
+ * 2.144.1 미리 시험: 엔진 파일(ENGINE_PATH_RE)만으로 만든 지문. PR head에서 미리 통과한 엔진과 합친 뒤 main 엔진이 같은지 본다.
+ * @param tree GET /git/trees/{sha}?recursive=1 응답. 잘렸거나(truncated) 못 읽으면 null(미리 시험 결과를 안 씀).
+ */
+export function engineTree(tree) {
+  if (!tree || tree.truncated || !Array.isArray(tree.tree)) return null;
+  const lines = tree.tree.filter((e) => e.type === "blob" && ENGINE_PATH_RE.test(e.path)).map((e) => `${e.mode} ${e.path} ${e.sha}`).sort();
+  if (!lines.length) return null;
+  return crypto.createHash("sha256").update(lines.join("\n")).digest("hex").slice(0, 16);
+}
+export const PRE_KEEP = 5;
+
+/**
  * 이번 차례에 할 일.
  * @param st       기록(readCanary)
  * @param mainSha  허브 main 커밋
  * @param changed  engine-stable…main 사이에 바뀐 엔진 파일(없으면 []), engine-stable이 없으면 ["(engine-stable 없음)"]
  * @param sandbox  진행 중인 시험의 시험장 Issue {state, labels, open} (시험이 없으면 null)
  * @param ready    시험장 호출 파일이 @engine-canary를 쓰는지
+ * @param mainTree main 엔진 지문(engineTree), 못 읽으면 null
+ * @param candidate 2.144.1 미리 시험 후보 {sha, pr, tree} — 엔진을 바꾸는 PM PR의 head. main에 옮길 엔진이 없을 때만 연다.
  */
-export function decide({ st, mainSha, changed, sandbox, ready, nowMs }) {
+export function decide({ st, mainSha, changed, sandbox, ready, nowMs, mainTree = null, candidate = null }) {
   const t = st.trial;
   if (t) {
+    if (t.pr) {   // 미리 시험(PR head): 통과해도 engine-stable은 안 옮기고 지문만 기록 — 합친 뒤 main 엔진이 같으면 바로 옮긴다
+      const r = decide({ st: { ...st, trial: { ...t, pr: undefined } }, mainSha, changed, sandbox, ready, nowMs });
+      if (r.action === "pass") return { action: "pre-pass", reason: `미리 시험 통과(PR #${t.pr}, ${r.reason})` };
+      if (r.action === "fail") return { action: "pre-fail", reason: `미리 시험 실패(PR #${t.pr}): ${r.reason}` };
+      return r;
+    }
     const min = (nowMs - Date.parse(t.startedAt)) / 60_000;
     const status = sandbox?.state?.status;
     // 2.23.3: 동시 실행(기본 2)으로 돌지 않았으면 통과가 아니다 — 동시 실행 경로를 안 거친 엔진이 모든 프로젝트로 가지 않게.
@@ -60,8 +81,15 @@ export function decide({ st, mainSha, changed, sandbox, ready, nowMs }) {
     if (!started && min > KICK_AFTER_MIN * ((t.kicks ?? 0) + 1) && (t.kicks ?? 0) < 2) return { action: "kick", reason: "시작 신호를 놓쳐 orch:go를 다시 붙임" };
     return { action: "wait", reason: `시험 중 (#${t.issue}, ${Math.round(min)}분, ${status ?? "시작 전"})` };
   }
-  if (!changed.length) return { action: "idle", reason: "engine-stable이 main의 엔진과 같음" };
+  if (!changed.length) {
+    if (candidate?.sha && candidate.tree && candidate.tree !== mainTree && ready && !st.failed.includes(candidate.sha) && !(st.pre ?? []).some((p) => p.tree === candidate.tree)) {
+      return { action: "pre-start", reason: `PR #${candidate.pr} 엔진을 합치기 전에 미리 시험` };
+    }
+    return { action: "idle", reason: "engine-stable이 main의 엔진과 같음" };
+  }
   if (st.failed.includes(mainSha)) return { action: "idle", reason: `이 커밋(${mainSha.slice(0, 7)})은 카나리에서 실패함 — 새 커밋을 기다림` };
+  const pre = mainTree && !changed.some((c) => c.startsWith("(")) ? (st.pre ?? []).find((p) => p.tree === mainTree) : null;
+  if (pre) return { action: "pass-tree", reason: `main 엔진이 미리 시험을 통과한 PR #${pre.pr}(${pre.sha.slice(0, 7)}) 엔진과 같음 — 시험장 ${pre.issue ? `#${pre.issue}` : ""} 결과로 옮김` };
   if (!ready) return { action: "not-ready", reason: "엔진 시험장이 아직 @engine-canary 호출 파일이 아님 — 시험장 전환 PR을 먼저 반영" };
   return { action: "start", reason: `엔진 파일 ${changed.length}개 바뀜` };
 }
@@ -108,7 +136,7 @@ export function trialBody(sha, hub) {
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 
-async function tick() {
+async function tick(candidateIn = null) {
   const env = process.env;
   const reg = JSON.parse(fs.readFileSync(path.join(ROOT, "docs/projects.json"), "utf8"));
   const { stableRef, canaryRef, canaryRepo } = reg.engine;
@@ -147,15 +175,40 @@ async function tick() {
   const caller = await box.get(`/contents/.github/workflows/orchestrator.yml`, { allow404: true });
   const ready = !!caller && Buffer.from(caller.content ?? "", "base64").toString("utf8").includes(`@${canaryRef}`);
 
-  const d = decide({ st, mainSha, changed, sandbox, ready, nowMs });
+  // 2.144.1 미리 시험: 지문은 필요할 때만 읽는다(못 읽으면 null → 미리 시험 결과를 안 씀, 예전처럼 시험).
+  const treeOf = async (sha) => { try { return engineTree(await hub.get(`/git/trees/${sha}?recursive=1`)); } catch (e) { log(`엔진 지문 못 읽음(${sha.slice(0, 7)}): ${e.message}`); return null; } };
+  const mainTree = !st.trial && (changed.length || candidateIn) ? await treeOf(mainSha) : null;
+  let candidate = null;
+  if (!st.trial && !changed.length && candidateIn?.sha) {
+    const pr = await hub.get(`/pulls/${candidateIn.pr}`, { allow404: true });
+    // 아직 열려 있고 head가 그대로인 PR만(새로 올린 커밋이 있으면 그 커밋의 실행이 따로 옴)
+    if (pr?.state === "open" && pr.head?.sha === candidateIn.sha && pr.head?.repo?.full_name === reg.hub) candidate = { ...candidateIn, tree: await treeOf(candidateIn.sha) };
+  }
+  const d = decide({ st, mainSha, changed, sandbox, ready, nowMs, mainTree, candidate });
   log(`${d.action}: ${d.reason}`);
   const t = st.trial;
   const short = (s) => s.slice(0, 7);
 
-  if (d.action === "pass") {
+  if (d.action === "pass-tree") {
+    const pre = (st.pre ?? []).find((p) => p.tree === mainTree);
+    await hub.patch(`/git/refs/heads/${stableRef}`, { sha: mainSha, force: false });
+    await save({ ...st, passed: mainSha, passedAt: new Date(nowMs).toISOString() },
+      `✅ 카나리 통과 (미리 시험 ${canaryRepo}#${pre.issue}, PR #${pre.pr}와 엔진 같음) → \`${stableRef}\` = \`${short(mainSha)}\`. 이제 모든 프로젝트가 이 엔진을 씁니다.`);
+  } else if (d.action === "pre-pass") {
+    const { trial, ...rest } = st;
+    await save({ ...rest, pre: [...(st.pre ?? []), { sha: t.sha, pr: t.pr, tree: t.tree, issue: t.issue, at: new Date(nowMs).toISOString() }].slice(-PRE_KEEP) },
+      `🐤 미리 시험 통과 (${canaryRepo}#${t.issue}, PR #${t.pr} \`${short(t.sha)}\`). 합친 뒤 main 엔진이 같으면 바로 \`${stableRef}\`로 옮깁니다.`);
+  } else if (d.action === "pre-fail") {
+    if (sandbox?.open && !["done", "cancelled"].includes(sandbox.state?.status)) {
+      await box.post(`/issues/${t.issue}/labels`, { labels: ["orch:cancel"] }).catch((e) => log(`시험장 취소 실패: ${e.message}`));
+    }
+    const { trial, ...rest } = st;
+    await save({ ...rest, failed: [...st.failed, t.sha].slice(-20) }, `⚠️ ${d.reason}. 합친 뒤에는 예전처럼 다시 시험합니다(\`${stableRef}\`는 그대로).`);
+    await hub.post(`/issues/${t.pr}/comments`, { body: `<!-- orch:log -->\n⚠️ 엔진 시험장 미리 시험에서 이 PR 엔진이 끝까지 가지 못했습니다: ${d.reason}\n시험장 계획: https://github.com/${canaryRepo}/issues/${t.issue}` }).catch((e) => log(`PR 댓글 실패: ${e.message}`));
+  } else if (d.action === "pass") {
     if (stable) await hub.patch(`/git/refs/heads/${stableRef}`, { sha: t.sha, force: false });
     else await hub.post("/git/refs", { ref: `refs/heads/${stableRef}`, sha: t.sha });
-    await save({ failed: st.failed, passed: t.sha, passedAt: new Date(nowMs).toISOString() },
+    await save({ failed: st.failed, passed: t.sha, passedAt: new Date(nowMs).toISOString(), ...(st.pre ? { pre: st.pre } : {}) },
       `✅ 카나리 통과 (${canaryRepo}#${t.issue}) → \`${stableRef}\` = \`${short(t.sha)}\`. 이제 모든 프로젝트가 이 엔진을 씁니다.`);
   } else if (d.action === "fail") {
     if (sandbox?.open && !["done", "cancelled"].includes(sandbox.state?.status)) {
@@ -165,15 +218,15 @@ async function tick() {
       title: `[canary] 중단: 엔진 ${short(t.sha)}`,
       body: `엔진 시험장에서 허브 엔진 ${t.sha} 이 끝까지 가지 못했습니다. \`${stableRef}\`는 그대로라 프로젝트는 지금까지 엔진을 계속 씁니다.\n\n- 이유: ${d.reason}\n- 시험장 계획: https://github.com/${canaryRepo}/issues/${t.issue}\n- 다음: 원인을 고쳐 main에 반영하면 카나리가 새 커밋으로 다시 시험합니다.`,
     });
-    await save({ failed: [...st.failed, t.sha].slice(-20), passed: st.passed, passedAt: st.passedAt },
+    await save({ failed: [...st.failed, t.sha].slice(-20), passed: st.passed, passedAt: st.passedAt, ...(st.pre ? { pre: st.pre } : {}) },
       `❌ 카나리 중단 (${d.reason}) → #${issue.number}. \`${stableRef}\`는 그대로.`);
   } else if (d.action === "kick") {
     await box.del(`/issues/${t.issue}/labels/${encodeURIComponent("orch:go")}`).catch(() => {});
     await box.post(`/issues/${t.issue}/labels`, { labels: ["orch:go"] });
     await save({ ...st, trial: { ...t, kicks: (t.kicks ?? 0) + 1 } });
-  } else if (d.action === "start" || d.action === "not-ready") {
+  } else if (d.action === "start" || d.action === "not-ready" || d.action === "pre-start") {
     // 2.23.2: 시작 전에 허브 토큰이 시험장에 쓸 수 있는지 먼저 본다(틀린 본문 POST → 422면 권한 있음, 아무것도 안 만들어짐).
-    if (d.action === "start") {
+    if (d.action !== "not-ready") {
       const { missing } = await probeWrite(box);
       if (missing.length) {
         const hint = permissionHint({ status: 403 }, canaryRepo).replace("Issue를 쓸 수 없습니다(HTTP 403)", `${missing.join("·")}를 쓸 수 없습니다`);
@@ -185,13 +238,15 @@ async function tick() {
       }
     }
     // engine-canary는 시험장이 아직 준비 전이어도 후보 커밋에 둔다(시험장 전환 PR의 CI가 이 ref의 액션을 쓴다).
+    const target = d.action === "pre-start" ? candidate.sha : mainSha;
     const cur = await hub.get(`/git/ref/heads/${canaryRef}`, { allow404: true });
-    if (!cur) await hub.post("/git/refs", { ref: `refs/heads/${canaryRef}`, sha: mainSha });
-    else if (cur.object.sha !== mainSha) await hub.patch(`/git/refs/heads/${canaryRef}`, { sha: mainSha, force: true });
-    if (d.action === "start") {
+    if (!cur) await hub.post("/git/refs", { ref: `refs/heads/${canaryRef}`, sha: target });
+    else if (cur.object.sha !== target) await hub.patch(`/git/refs/heads/${canaryRef}`, { sha: target, force: true });
+    if (d.action !== "not-ready") {
       let is;
       try {
-        is = await box.post("/issues", { title: `[plan] 엔진 카나리 ${short(mainSha)}`, body: trialBody(mainSha, reg.hub), labels: ["orch:go"] });
+        const title = d.action === "pre-start" ? `[plan] 엔진 카나리 ${short(target)} (미리 시험 PR #${candidate.pr})` : `[plan] 엔진 카나리 ${short(target)}`;
+        is = await box.post("/issues", { title, body: trialBody(target, reg.hub), labels: ["orch:go"] });
       } catch (e) {
         const hint = permissionHint(e, canaryRepo);
         if (!hint) throw e;
@@ -203,8 +258,9 @@ async function tick() {
         return;
       }
       const { blocked, ...rest } = st;
-      await save({ ...rest, trial: { sha: mainSha, issue: is.number, startedAt: new Date(nowMs).toISOString(), kicks: 0 } },
-        `🐤 카나리 시작: 엔진 \`${short(mainSha)}\` → ${canaryRepo}#${is.number}`);
+      const pre = d.action === "pre-start" ? { pr: candidate.pr, tree: candidate.tree } : {};
+      await save({ ...rest, trial: { sha: target, issue: is.number, startedAt: new Date(nowMs).toISOString(), kicks: 0, ...pre } },
+        d.action === "pre-start" ? `🐤 미리 시험 시작: PR #${candidate.pr} 엔진 \`${short(target)}\` → ${canaryRepo}#${is.number}` : `🐤 카나리 시작: 엔진 \`${short(mainSha)}\` → ${canaryRepo}#${is.number}`);
     }
   }
   return d.action;
@@ -212,8 +268,11 @@ async function tick() {
 
 async function main() {
   const until = Date.now() + Number(process.env.CANARY_FOLLOW_MIN ?? FOLLOW_MIN) * 60_000;
+  // 2.144.1: PR 이벤트로 불리면 그 PR head가 미리 시험 후보(엔진을 바꾸는 PM PR, canary.yml이 고름)
+  const candidate = /^[0-9a-f]{40}$/.test(process.env.CANARY_PR_SHA ?? "") && /^\d+$/.test(process.env.CANARY_PR ?? "")
+    ? { sha: process.env.CANARY_PR_SHA, pr: Number(process.env.CANARY_PR) } : null;
   for (;;) {
-    const wait = followNext(await tick(), Date.now(), until);
+    const wait = followNext(await tick(candidate), Date.now(), until);
     if (wait === null) return;
     if (wait) await new Promise((r) => setTimeout(r, wait));
   }

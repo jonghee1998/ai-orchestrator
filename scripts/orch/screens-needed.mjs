@@ -10,21 +10,45 @@ import path from "node:path";
 import { execFileSync } from "node:child_process";
 import { pathToFileURL } from "node:url";
 import { globRe } from "./doc-sync.mjs";
+import { screensReads } from "./screens-reads.mjs";
 
 export const ALWAYS = [".github/workflows/ci.yml", "docs/impact-map.json"];
 
-/** @returns {{ run: boolean, why: string }} */
-export function decide({ changed, skipPaths, event }) {
+/**
+ * mustRun(2.144.0): 화면 테스트가 기대는 파일(screens-reads.mjs) — screensSkipPaths에 걸려도 바뀌면 화면 테스트를 돈다.
+ * addOnlyPaths·addedOnly(2.144.0): impact-map `screensAddOnlyPaths`에 든 파일이 줄을 더하기만 했으면(지운 줄 0) 화면과 무관으로 본다.
+ *   허브 src/lib/patchnotes.ts: 엔진 PR마다 맨 앞에 버전 한 줄을 더한다 — 형식은 test 잡(patchnotes.test·typecheck·build)이 본다.
+ * @returns {{ run: boolean, why: string }}
+ */
+export function decide({ changed, skipPaths, event, mustRun = [], addOnlyPaths = [], addedOnly = [] }) {
   if (event && event !== "pull_request") return { run: true, why: `PR이 아님(${event})` };
   if (!Array.isArray(skipPaths) || skipPaths.length === 0) return { run: true, why: "screensSkipPaths 없음" };
   if (!Array.isArray(changed)) return { run: true, why: "바뀐 파일을 알 수 없음" };
   if (changed.length === 0) return { run: true, why: "바뀐 파일 없음(비교 확인 불가로 봄)" };
   const always = changed.find((f) => ALWAYS.includes(f));
   if (always) return { run: true, why: `${always} 변경` };
+  const added = new Set(addedOnly);
+  const addRes = (Array.isArray(addOnlyPaths) ? addOnlyPaths : []).map(globRe);
+  const justAdded = (f) => added.has(f) && addRes.some((r) => r.test(f));
+  const rest = changed.filter((f) => !justAdded(f));
+  if (mustRun === null) return { run: true, why: "화면 테스트가 쓰는 파일을 알 수 없음" };
+  const must = new Set(mustRun);
+  const read = rest.find((f) => must.has(f));
+  if (read) return { run: true, why: `화면 테스트가 쓰는 파일: ${read}` };
   const res = skipPaths.map(globRe);
-  const ui = changed.find((f) => !res.some((r) => r.test(f)));
+  const ui = rest.find((f) => !res.some((r) => r.test(f)));
   if (ui) return { run: true, why: `화면에 영향 가능: ${ui}` };
   return { run: false, why: `바뀐 파일 ${changed.length}개 모두 화면과 무관(screensSkipPaths)` };
+}
+
+/** 줄을 더하기만 한 파일(지운 줄 0, 글자 파일). 실패하면 빈 목록 → 더하기만 규칙을 안 씀. */
+function addedOnlyFiles(base) {
+  try {
+    return execFileSync("git", ["diff", "--numstat", "--no-renames", `${base}...HEAD`], { encoding: "utf8" }).split("\n")
+      .map((l) => l.split("\t")).filter((c) => c.length >= 3 && /^\d+$/.test(c[0]) && c[1] === "0").map((c) => c.slice(2).join("\t"));
+  } catch {
+    return [];
+  }
 }
 
 function changedFiles(base) {
@@ -37,9 +61,15 @@ function changedFiles(base) {
 
 if (import.meta.url === pathToFileURL(process.argv[1] ?? "").href) {
   const base = process.argv[2] || "origin/main";
-  let skipPaths = null;
-  try { skipPaths = JSON.parse(fs.readFileSync(path.resolve("docs/impact-map.json"), "utf8")).screensSkipPaths ?? null; } catch { /* 없음 → 항상 실행 */ }
-  const r = decide({ changed: changedFiles(base), skipPaths, event: process.env.GITHUB_EVENT_NAME });
+  let skipPaths = null, addOnlyPaths = [];
+  try {
+    const map = JSON.parse(fs.readFileSync(path.resolve("docs/impact-map.json"), "utf8"));
+    skipPaths = map.screensSkipPaths ?? null;
+    addOnlyPaths = map.screensAddOnlyPaths ?? [];
+  } catch { /* 없음 → 항상 실행 */ }
+  let mustRun = [];
+  try { mustRun = [...screensReads(".").keys()]; } catch { mustRun = null; /* 모르면 돌린다(놓치지 않게) */ }
+  const r = decide({ changed: changedFiles(base), skipPaths, event: process.env.GITHUB_EVENT_NAME, mustRun, addOnlyPaths, addedOnly: addedOnlyFiles(base) });
   console.log(`화면 테스트 ${r.run ? "실행" : "건너뜀"}: ${r.why}`);
   if (process.env.GITHUB_OUTPUT) fs.appendFileSync(process.env.GITHUB_OUTPUT, `run=${r.run}\n`);
   if (process.env.GITHUB_STEP_SUMMARY) fs.appendFileSync(process.env.GITHUB_STEP_SUMMARY, `화면 테스트 ${r.run ? "실행" : "건너뜀"}: ${r.why}\n`);
