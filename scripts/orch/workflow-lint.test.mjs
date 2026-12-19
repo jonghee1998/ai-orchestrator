@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { runInterpolations, hiddenArtifactUploads } from "./workflow-lint.mjs";
+import { runInterpolations, hiddenArtifactUploads, blockIfHashes } from "./workflow-lint.mjs";
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..");
 
@@ -223,4 +223,15 @@ test("2.141.0 검수 지적: main.mjs가 issues 라벨 이벤트로 처리하는
   for (const label of ["orch:go", "orch:cancel", SCREEN_OK]) {
     assert.ok(wf.includes(`github.event.label.name == '${label}'`), `${label} 라벨 이벤트가 잡 조건에서 걸러짐 — main.mjs 분기가 실제로 안 돎`);
   }
+});
+
+test("2.141.0 검수 지적: if 블록 문자열(>- 또는 세로줄) 안에 # 주석이 없다 — 있으면 워크플로 전체가 무효", () => {
+  const bad = "jobs:\n  a:\n    if: >-\n      (x == 'a') ||   # 설명\n      y\n    runs-on: u\n";
+  assert.deepEqual(blockIfHashes(bad).map((h) => h.line), [4]);
+  const ok = "jobs:\n  a:\n    # 설명은 블록 밖에\n    if: >-\n      (x == 'a') ||\n      y\n    runs-on: u  # 블록 밖 주석은 괜찮음\n      - if: steps.a.outputs.b != 'x'   # 한 줄 if 뒤 주석도 YAML 주석\n";
+  assert.deepEqual(blockIfHashes(ok), []);
+  const dir = path.join(ROOT, ".github/workflows");
+  const found = [];
+  for (const f of fs.readdirSync(dir).filter((f) => /\.ya?ml$/.test(f))) for (const h of blockIfHashes(fs.readFileSync(path.join(dir, f), "utf8"))) found.push(`${f}:${h.line} ${h.text}`);
+  assert.deepEqual(found, []);
 });
