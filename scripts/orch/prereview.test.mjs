@@ -238,6 +238,10 @@ test("2.137.0 #822: Codex 미리 검수 2차 — 1차가 Codex였고 지적을 �
   assert.ok(blocks.length >= 10, `2차 단계 ${blocks.length}개`);
   for (const b of blocks) assert.match(b, /\n        continue-on-error: true\n/, `${b.split("\n")[0]}: 실패하면 커밋이 건너뛰어짐`);
   assert.match(y, /ROUND: '2'/);
+  // #748 검수: 2차도 잠금을 잡은 뒤 최신 암호화 로그인을 다시 받는다(고치는 사이 다른 작업이 갱신하면 옛 토큰은 무효)
+  const lock2 = at("Codex login lock (미리 검수 2차)"), restore2 = at("Restore encrypted Codex login (미리 검수 2차)"), run2 = at("Codex (미리 검수 2차, 2.137.0)");
+  assert.ok(lock2 < restore2 && restore2 < run2, "잠금 → 최신 로그인 받기 → Codex 2차");
+  assert.match(y.slice(restore2, run2), /codexlock_pre2\.outputs\.held == 'true'[\s\S]*key: codex-auth-latest/);
 });
 
 test("2.137.0 #822: 구현 지시 — '빈'과 '비어 있지 않은'으로 나뉘면 공백만 있는 글자는 비어 있지 않은 쪽", () => {

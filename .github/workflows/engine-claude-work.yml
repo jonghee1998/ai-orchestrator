@@ -552,6 +552,14 @@ jobs:
         env:
           BOT_PAT: ${{ secrets.BOT_PAT }}
           WAIT_MIN: '3'
+      - name: Restore encrypted Codex login (미리 검수 2차)
+        if: steps.prereview2.outputs.run == 'true' && (env.ORCH_GATE_CODEX || vars.ORCH_CODEX) != 'off' && steps.codexlock_pre2.outputs.held == 'true'
+        continue-on-error: true
+        uses: actions/cache/restore@v4
+        with:
+          path: ~/.orch/codex-auth.enc
+          key: codex-auth-latest
+          restore-keys: codex-auth-
       - name: Codex (미리 검수 2차, 2.137.0)
         id: codex_pre2
         if: steps.prereview2.outputs.run == 'true' && (ORCH_GATE_CODEX || vars.ORCH_CODEX) != 'off' && steps.codexlock_pre2.outputs.held == 'true'
