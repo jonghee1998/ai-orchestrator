@@ -29,7 +29,8 @@ import { readTestSwitches, fakeLimitTranscript } from "./test-switches.mjs";
 import { applyWeeklyLock } from "./weekly-lock.mjs";
 import { countAutoResumes, MAX_AUTO_RESUMES } from "./pm-unblock.mjs";
 import { SCREEN_OK, SCREEN_REVIEW, screenAskMark, screenGateFiles, screenApproved, screenAskText } from "./screen-gate.mjs";
-import { isMockup, mockupProblems, mockupOutside, MOCKUP_MARK, mockupPhotoReuse } from "./mockup.mjs";   // 2.143.0 화면 시안
+import { isMockup, mockupProblems, mockupOutside, MOCKUP_MARK, mockupPhotoReuse, addedScreensText, SCREENS_LIST_DIR } from "./mockup.mjs";
+import { routesOf as pageRoutesOf, routeCovered, skipped as routeSkipped } from "./screen-routes.mjs";   // 2.143.0 화면 시안
 import { OUTSIDE_LABEL, OUTSIDE_MARK, PM_LABEL as OUTSIDE_PM_LABEL, outsidePrs, listedNumbers, outsideLine, outsideBody, uiOf } from "./outside-work.mjs";
 
 const env = process.env;
@@ -1124,10 +1125,21 @@ async function evaluateMockup(run, pr) {
   const step = run.plan.steps.find((s) => s.id === run.state.step) ?? {};
   const files = (await gh().all(`/pulls/${pr.number}/files?per_page=100`).catch(() => null)) ?? null;
   if (!files) return { run, pr, codex: { result: "none" }, fallback: false };   // 못 읽으면 다음 이벤트에서 다시(통과시키지 않음)
-  const outside = mockupOutside(files.map((f) => f.filename), (await readMainImpactMap()) ?? {}, step);
+  const impact = (await readMainImpactMap()) ?? {};
+  const outside = mockupOutside(files, impact, step);
   if (outside.length) {
     const why = `화면 시안은 화면 파일만 바꿉니다 — 화면 밖 파일 ${outside.length}개(${outside.slice(0, 5).map((f) => `\`${f}\``).join(", ")})를 원래대로 되돌리고(새 파일이면 \`git rm\`) 보일 글·숫자는 화면 파일 안에 고정 글로 적으세요`;
     return onFail(run, pr, why, { note: why });
+  }
+  // 2.143.3: 새 주소 화면(새 page 파일)은 사진 목록에 그 주소가 있어야 실제로 찍힌다 — 이번에 더한 줄이나 main의 화면 목록에서 찾는다.
+  const newRoutes = [...pageRoutesOf(files.filter((f) => f.status === "added").map((f) => f.filename)).keys()].filter((r) => !routeSkipped(r, impact.screensSkipRoutes));
+  if (newRoutes.length) {
+    const text = `${addedScreensText(files)}\n${await mainScreensText()}`;
+    const missing = newRoutes.filter((r) => !routeCovered(r, text));
+    if (missing.length) {
+      const why = `새 화면 주소 ${missing.map((r) => `\`${r}\``).join(", ")}가 사진 목록에 없어 사진이 찍히지 않습니다 — \`${SCREENS_LIST_DIR}\`의 화면 목록 파일에 그 주소 한 줄을 더하세요(다른 줄은 그대로)`;
+      return onFail(run, pr, why, { note: why });
+    }
   }
   const ci = C.ciVerdict(await ro().all(`/commits/${pr.head.sha}/check-runs`), SELF_CHECKS);
   log(`PR #${pr.number} (화면 시안) head ${pr.head.sha.slice(0, 7)}: files ok, ci=${ci.result}`);
@@ -1593,11 +1605,19 @@ async function screenOkFor(n, pr) {
 }
 
 /** 2.141.0: 화면 시안 확인을 부탁한다(커밋당 한 번). 반영하지 않고 finalizing에 머문다 — 라벨이 붙으면 그 이벤트가 다시 판정. */
+/** 2.143.3: main의 화면 테스트 폴더(scripts/screens/) 코드 글자 전체(새 주소가 이미 목록에 있는지). 못 읽으면 "". */
+async function mainScreensText() {
+  const list = await gh().get(`/contents/${SCREENS_LIST_DIR.replace(/\/$/, "")}?ref=main`, { allow404: true }).catch(() => null);
+  const files = (Array.isArray(list) ? list : []).filter((f) => f.type === "file" && /\.(?:mjs|cjs|js|ts|json)$/.test(f.name)).slice(0, 30);
+  const texts = await Promise.all(files.map((f) => gh().get(`/contents/${f.path}?ref=main`, { allow404: true }).then((c) => (c?.content ? Buffer.from(c.content, "base64").toString("utf8") : "")).catch(() => "")));
+  return texts.join("\n");
+}
+
 /** 2.143.3: 한 단계 시안 — 스텝 PR 사진을 최종 PR에 써도 되나(mockupPhotoReuse). ok면 그 스텝 PR head(사진이 있는 커밋)도 돌려준다. */
 async function mockupReuse(run, pr) {
   const steps = run.plan?.steps ?? [];
   const stepPr = steps.length === 1 ? run.state?.passed?.[steps[0].id] : null;
-  const p = Number.isFinite(stepPr) ? await gh().get(`/pulls/${stepPr}`, { allow404: true }) : null;
+  const p = Number.isInteger(stepPr) ? await gh().get(`/pulls/${stepPr}`, { allow404: true }) : null;
   if (!p?.head?.sha) return { ok: false, why: steps.length === 1 ? "스텝 PR을 못 읽음" : `스텝 ${steps.length}개` };
   const [fc, sc, cmp, covered, stepChecks] = await Promise.all([
     gh().get(`/git/commits/${pr.head.sha}`, { allow404: true }),

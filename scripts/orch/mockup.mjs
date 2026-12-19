@@ -75,28 +75,56 @@ export function mockupProblems(plan, impact = {}) {
     }
     const data = s.paths.filter((p) => isDataPath(p, impact));
     if (data.length) out.push({ step: s.id, severity: "high", body: `[자동 검사] 시안은 데이터를 건드리지 않는다: ${data.slice(0, 5).map((p) => `\`${p}\``).join(", ")}는 데이터·테스트·설정 경로다. 화면에 보일 글·숫자는 화면 파일 안에 고정 글로 적는다.` });
-    const notUi = s.paths.filter((p) => !isDataPath(p, impact) && isUiPath(p, impact) === false);
+    const notUi = s.paths.filter((p) => !isScreensListPath(p) && !isDataPath(p, impact) && isUiPath(p, impact) === false);   // 2.143.3: 화면 목록은 주소 줄 더하기로 허용
     if (notUi.length) out.push({ step: s.id, severity: "high", body: `[자동 검사] 시안은 화면 파일만 바꾼다: ${notUi.slice(0, 5).map((p) => `\`${p}\``).join(", ")}는 \`docs/impact-map.json\`의 uiPaths 밖이다.` });
   }
   return out;
 }
 
+/** 2.143.3: 화면 테스트(사진) 폴더 — 새 주소 화면 시안은 여기 화면 목록에 주소 한 줄을 더해야 그 화면이 찍힌다. */
+export const SCREENS_LIST_DIR = "scripts/screens/";
+export const isScreensListPath = (p) => String(p ?? "").replace(/^\.\//, "").startsWith(SCREENS_LIST_DIR);
+
+/**
+ * 2.143.3: 화면 목록 파일 변경이 '주소 줄 더하기'뿐인가(git patch). 지운 줄이 하나라도 있거나, 더한 줄에 따옴표로 싼 '/주소'가 없으면(주석·빈 줄 빼고) 아님.
+ * 퀀트 #578: 시안 양식이 화면 파일만 허용해서 새 주소(/lab/preview)를 사진 목록(scripts/screens/routes.mjs)에 넣지 못해 일반 계획으로 돌았다.
+ */
+export function routeLinesOnly(patch) {
+  if (typeof patch !== "string" || !patch) return { ok: false, why: "바뀐 내용(patch)을 못 읽음" };
+  const lines = patch.split("\n");
+  if (lines.some((l) => l.startsWith("-") && !l.startsWith("---"))) return { ok: false, why: "지운·바꾼 줄이 있음(주소 줄 더하기만 됨)" };
+  const added = lines.filter((l) => l.startsWith("+") && !l.startsWith("+++")).map((l) => l.slice(1).trim()).filter((l) => l && !l.startsWith("//"));
+  if (!added.length) return { ok: false, why: "더한 주소 줄이 없음" };
+  const bad = added.find((l) => !/["'`]\/[^"'`\s]*["'`]/.test(l));
+  if (bad) return { ok: false, why: `주소가 아닌 줄을 더함: ${bad.slice(0, 80)}` };
+  return { ok: true, why: `주소 줄 ${added.length}개 더함` };
+}
+
 /**
  * 시안 스텝 PR이 바꾼 파일 중 허용 밖(데이터·테스트·설정이거나 화면 밖)인 것. 엔진이 자동으로 쓰는 파일은 뺀다.
- * uiPaths가 없는 저장소는 스텝 paths 밖도 허용 밖으로 본다.
+ * uiPaths가 없는 저장소는 스텝 paths 밖도 허용 밖으로 본다. files는 파일 이름 또는 GitHub PR 파일({filename, status, patch}).
+ * 2.143.3: 화면 목록 폴더(scripts/screens/)의 기존 파일은 '주소 줄 더하기'뿐이면 허용(새 파일·지우기·다른 변경은 허용 밖).
  */
 export function mockupOutside(files, impact = {}, step = {}) {
   const own = (f) => /^\.orch\//.test(f);
   const inPaths = (f) => (step?.paths ?? []).some((p) => f === p || f.startsWith(p.endsWith("/") ? p : `${p}/`) || hits(f, [p]));
-  return (files ?? []).filter(Boolean).filter((f) => !own(f)).filter((f) => {
+  return (files ?? []).filter(Boolean).map((x) => (typeof x === "string" ? { filename: x } : x)).filter((x) => x.filename && !own(x.filename)).filter((x) => {
+    const f = x.filename;
+    if (isScreensListPath(f)) return !(x.status === "modified" && routeLinesOnly(x.patch).ok);
     if (isDataPath(f, impact)) return true;
     const ui = isUiPath(f, impact);
     return ui === null ? !inPaths(f) : !ui;
-  });
+  }).map((x) => x.filename);
+}
+
+/** 2.143.3: 화면 목록 파일에서 더한 줄 글자(새 주소가 들어갔는지 볼 때). */
+export function addedScreensText(files) {
+  return (files ?? []).filter((x) => x && typeof x === "object" && isScreensListPath(x.filename) && typeof x.patch === "string")
+    .flatMap((x) => x.patch.split("\n").filter((l) => l.startsWith("+") && !l.startsWith("+++")).map((l) => l.slice(1))).join("\n");
 }
 
 /** 계획 쓰기·감사·양식이 같이 보는 한 줄. */
-export const MOCKUP_PLAN_RULE = "- **화면 시안(2.143.0)**: 사용자가 '시안'·'화면 먼저 보여 줘'를 요청하면 계획에 `\"kind\": \"mockup\"`을 넣고 **스텝 하나**로 쓴다 — 고정 글(예시 숫자·문구를 화면 파일에 직접)로 화면만 그린다. `paths`는 화면 파일(`docs/impact-map.json` uiPaths)만, 데이터·테스트·DB·설정 파일은 넣지 않는다. 시안 계획은 데이터 검사·전체 테스트·정식 검수 없이 화면 검사(사파리 390·360, 크롬 390)와 폰 사진만 돌아 빨리 나오고, 사용자가 사진을 보고 `orch:screen-ok`를 붙여야 반영된다. 데이터 연결은 시안 확인 뒤 보통 계획으로.";
+export const MOCKUP_PLAN_RULE = "- **화면 시안(2.143.0)**: 사용자가 '시안'·'화면 먼저 보여 줘'를 요청하면 계획에 `\"kind\": \"mockup\"`을 넣고 **스텝 하나**로 쓴다 — 고정 글(예시 숫자·문구를 화면 파일에 직접)로 화면만 그린다. `paths`는 화면 파일(`docs/impact-map.json` uiPaths)만, 데이터·테스트·DB·설정 파일은 넣지 않는다. 새 주소 화면이면 사진 목록(`scripts/screens/`의 화면 목록 파일)도 paths에 넣고 그 주소 한 줄만 더한다(지우기·다른 줄 고치기는 막힘). 시안 계획은 데이터 검사·전체 테스트·정식 검수 없이 화면 검사(사파리 390·360, 크롬 390)와 폰 사진만 돌아 빨리 나오고, 사용자가 사진을 보고 `orch:screen-ok`를 붙여야 반영된다. 데이터 연결은 시안 확인 뒤 보통 계획으로.";
 
 /** 시안 구현 지시(보통 구현 지시보다 짧음: 경우 표·전체 테스트·자기 검수 절차 없음). */
 export function mockupRules(step, { wording = "", shellOne = "" } = {}) {
@@ -105,6 +133,7 @@ export function mockupRules(step, { wording = "", shellOne = "" } = {}) {
     "- 이 일은 **화면 시안**이다. 사용자가 폰 사진으로 보고 모양을 고른다. 데이터·계산·API·DB 연결은 만들지 않는다.",
     "- 화면에 보일 숫자·문구는 화면 파일 안에 **고정 글**로 직접 적는다. 데이터 파일·테스트·DB·설정 파일은 읽을 필요도 바꿀 필요도 없다.",
     `- 바꿀 수 있는 파일: ${(step.paths ?? []).map((p) => `\`${p}\``).join(", ") || "(paths 없음)"} 안의 화면 파일뿐. 다른 파일이 꼭 필요하면 멈추고 \`.orch/BLOCKED.md\`에 적는다(엔진이 화면 밖 변경은 통과시키지 않는다).`,
+    "- 새 주소 화면(새 page 파일)이면 사진 목록(`scripts/screens/`의 화면 목록 파일, 예 routes.mjs)에 그 주소 한 줄만 더한다 — 지우거나 다른 줄을 고치면 엔진이 통과시키지 않고, 줄이 없으면 그 화면이 사진에 안 찍혀 통과시키지 않는다.",
     "- `.claude/skills/impeccable/SKILL.md`가 있으면 먼저 읽고 따른다(디자인 규칙).",
     "- 끝내기 전에 검증 명령 **하나만** 돌린다: 타입 검사나 빌드(`npm run typecheck`·`npm run build`·`npx tsc --noEmit` 중 저장소에 있는 것). 전체 테스트·데이터 테스트는 돌리지 않는다. 폰 사진(사파리 390·360, 크롬 390)은 CI가 찍는다.",
     "- 경우 표(`.orch/CASES.md`)·새 테스트는 만들지 않는다.",
