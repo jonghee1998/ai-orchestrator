@@ -1434,3 +1434,15 @@ test("2.131.0 readState: 상태에 적힌 Issue 번호가 다르면 없음(복�
   assert.equal(C.readState(body({ v: 1, status: "implementing" }), 748).status, "implementing", "번호 없는 옛 상태");
   assert.equal(C.readState(body({ v: 1, status: "implementing", issue: 724 })).status, "implementing", "번호를 안 주면 예전처럼");
 });
+
+test("2.138.0 #830: 커밋 전 맨 위 '.orch…' 낙서 파일(새로 생긴 것만)을 지운다 — .orch-msg.txt가 범위 밖 파일로 정식 검수 FAIL", async () => {
+  const { strayOrchFiles } = await import("./core.mjs");
+  assert.deepEqual(strayOrchFiles([".orch-msg.txt", ".orch_notes", ".orchestra.md", "src/.orch-x", ".orch", "README.md", "replay/a.ts"]), [".orch-msg.txt", ".orch_notes"]);
+  assert.deepEqual(strayOrchFiles(undefined), []);
+  const main = fs.readFileSync(new URL("./main.mjs", import.meta.url), "utf8");
+  const i = main.indexOf('fs.rmSync(".orch", { recursive: true, force: true });');
+  const blk = main.slice(i, i + 800);
+  assert.match(blk, /ls-files", "--others", "--exclude-standard"/, "추적 안 하는 새 파일");
+  assert.match(blk, /diff", "--cached", "--name-only", "--diff-filter=A"/, "AI가 git add 해 둔 새 파일도");
+  assert.match(blk, /strayOrchFiles/);
+});
