@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { decide, ALWAYS, DATA_GLOBS, lightCoversData, heavyRefs, isHeavyTest, heavyDeps } from "./tests-needed.mjs";
+import { decide, ALWAYS, DATA_GLOBS, lightCoversData, heavyRefs, isHeavyTest, heavyDeps, staticReadPath } from "./tests-needed.mjs";
 
 // 퀀트(2026-12-18)와 같은 모양의 설정
 const light = ["app/**/*.tsx", "app/**/*.css", "components/**", "public/**", "docs/**", "*.md", "tests/*.test.mjs", "scripts/screens/**"];
@@ -206,7 +206,7 @@ test("2.127.0 데이터만 기준: 데이터와 무관한 코드는 건너뛰고
   assert.equal(dr(["src/other.mjs"]).full, false);
   // [없음] 읽기는 하는데 무엇을 읽는지 글자로 못 찾음, 또는 폴더 통째 읽기 → 모름 → 전체
   const dyn = heavyDeps(["test-data/d.test.mjs"], () => "const t = fs.readFileSync(path.join(dir, name));", ["test-data/**"]);
-  assert.match(dyn.unknown, /글자로 못 찾음/);
+  assert.match(dyn.unknown, /글자로 못 정함/);
   const dir = heavyDeps(["test-data/e.test.mjs", "fixtures/a.csv"], () => 'for (const f of fs.readdirSync("fixtures")) fs.readFileSync("fixtures/a.csv");', ["test-data/**"]);
   assert.match(dir.unknown, /폴더를 통째로/);
   assert.equal(decide({ changed: ["src/other.mjs"], lightPaths: LIGHT, dataPaths: [], event: "pull_request", mode: "data-only", deps: dyn }).full, true);
@@ -217,6 +217,22 @@ test("2.127.0 데이터만 기준: 데이터와 무관한 코드는 건너뛰고
   assert.deepEqual(del.get("config/rules.json"), ["tests/data.test.mjs"], "지운 파일도 목록에 있으면 이어짐");
   assert.match(del.unknown, /src\/y\.mjs를 못 읽음/, "지운 JS 모듈은 못 읽어 모름");
   assert.equal(decide({ changed: ["config/rules.json"], lightPaths: LIGHT, dataPaths: [], event: "pull_request", mode: "data-only", deps: del }).full, true);
+  // [겹침] 상대 import가 있는 모듈이 계산한 경로로 읽음 → 모름 → 전체(import 글자를 '읽는 파일'로 세지 않음, 2.127.0 Claude 검수 지적 4)
+  const LD = {
+    "tests/data.test.mjs": 'import { load } from "../src/lib/loader.mjs";',
+    "src/lib/loader.mjs": 'import { u } from "./util.mjs";\nexport const load = (n) => fs.readFileSync(new URL(`../../config/${n}.json`, import.meta.url));',
+    "src/lib/util.mjs": "export const u = 1;", "config/rules.json": "{}",
+  };
+  const ld = heavyDeps(Object.keys(LD), (f) => LD[f] ?? "", ["tests/**/*.test.mjs"]);
+  assert.match(ld.unknown ?? "", /loader\.mjs: 읽는 파일을 글자로 못 정함/);
+  assert.equal(decide({ changed: ["config/rules.json"], lightPaths: LIGHT, dataPaths: [], event: "pull_request", mode: "data-only", deps: ld }).full, true);
+  // [경계] 읽기 인자 꼴: 글자·new URL(글자, import.meta.url)·path.join(__dirname, 글자)는 정해짐, 변수·템플릿·없는 파일은 모름
+  const SET = new Set(["config/rules.json", "src/lib/x.json"]);
+  assert.equal(staticReadPath('"config/rules.json"', "src/lib/m.mjs", SET), "config/rules.json");
+  assert.equal(staticReadPath('path.join(__dirname, "x.json")', "src/lib/m.mjs", SET), "src/lib/x.json");
+  assert.equal(staticReadPath('resolve(ROOT, "config", "rules.json")', "src/lib/m.mjs", SET), "config/rules.json");
+  assert.equal(staticReadPath('new URL("./x.json", import.meta.url)', "src/lib/m.mjs", SET), "src/lib/x.json");
+  for (const a of ["RULES", "`config/${x}`", '"nope.json"', 'new URL("./x.json", base)', 'path.join(dir, "x.json")']) assert.equal(staticReadPath(a, "src/lib/m.mjs", SET), null, a);
   // [빈 값] 아무것도 안 읽는 테스트(시험장 prices.test)는 모름이 아님
   assert.equal(deps.unknown, undefined);
   // [잘림] 설정 파일(ALWAYS)은 모드와 상관없이 전체

@@ -93,7 +93,7 @@ export function heavyDeps(files, readFile, heavyGlobs = []) {
         if (!out.get(r).includes(t)) out.get(r).push(t);
       }
       if (DIR_READ.test(text)) out.unknown = `${f}가 폴더를 통째로 읽음`;
-      else if (FILE_READ.test(text) && !read.length) out.unknown = `${f}가 읽는 파일을 글자로 못 찾음`;
+      else { const why = dynamicRead(text, f, set); if (why) out.unknown = `${f}: ${why}`; }
       for (const m of text.matchAll(IMPORT)) {
         const spec = m[1];
         if (/^(?:@\/|~\/|#|\/)/.test(spec)) { out.unknown = `${f}의 별칭 import ${spec}`; continue; }
@@ -118,7 +118,76 @@ const JOIN = /(?:["'][\w.\-]+["']\s*[/,]\s*)+["'][\w.\-]+\.[A-Za-z0-9]+["']/g;
 // 같은 이름의 추적 파일 모두에 잇는다(더 많이 돌리는 쪽으로 틀림). 2026-12-18 Codex P2.
 const BARE = /['"`]([A-Za-z0-9_@.\-[\]]+\.[A-Za-z0-9]+)['"`]/g;
 const DIR_READ = /\b(?:readdirSync|readdir|opendirSync|opendir|globSync|glob)\s*\(/;
-const FILE_READ = /\b(?:readFileSync|readFile|createReadStream|openSync)\s*\(|\bnew\s+URL\s*\([^)]*import\.meta\.url/;
+const READ_CALL = /\b(?:readFileSync|readFile|createReadStream|openSync)\s*\(/g;
+const LIT_ARG = /^(["'`])([^"'`$\\]+)\1$/;
+const DIR_TOKEN = /^(?:__dirname|import\.meta\.dirname|process\.cwd\(\)|ROOT|root)$/;
+/** 여는 괄호 바로 뒤(at)부터 맞는 닫는 괄호까지의 글. 못 찾으면 null. */
+function argsAt(text, at) {
+  let depth = 1, q = null;
+  for (let i = at; i < text.length; i++) {
+    const c = text[i];
+    if (q) { if (c === "\\") i++; else if (c === q) q = null; continue; }
+    if (c === '"' || c === "'" || c === "`") q = c;
+    else if (c === "(") depth++;
+    else if (c === ")" && --depth === 0) return text.slice(at, i);
+  }
+  return null;
+}
+/** 괄호 깊이 0의 쉼표로 나눔. */
+function splitTop(s) {
+  const out = []; let depth = 0, q = null, cur = "";
+  for (let i = 0; i < s.length; i++) {
+    const c = s[i];
+    if (q) { cur += c; if (c === "\\") { cur += s[++i] ?? ""; } else if (c === q) q = null; continue; }
+    if (c === '"' || c === "'" || c === "`") q = c;
+    if (c === "(" || c === "[" || c === "{") depth++;
+    if (c === ")" || c === "]" || c === "}") depth--;
+    if (c === "," && depth === 0) { out.push(cur.trim()); cur = ""; } else cur += c;
+  }
+  if (cur.trim()) out.push(cur.trim());
+  return out;
+}
+/**
+ * 읽기 호출의 첫 인자가 글자로 정해진 저장소 파일이면 그 경로, 아니면 null(모름).
+ * 받는 꼴: "config/a.json", new URL("../x.csv", import.meta.url), path.join(__dirname, "../x.json"), resolve(ROOT, "a", "b.json").
+ */
+export function staticReadPath(arg, from, set) {
+  const a = String(arg ?? "").trim();
+  const ok = (p) => {
+    const cands = [path.posix.normalize(p.replace(/^\.\//, "")), path.posix.normalize(path.posix.join(path.posix.dirname(from), p))];
+    return cands.find((c) => set.has(c)) ?? null;
+  };
+  let m = LIT_ARG.exec(a);
+  if (m) return ok(m[2]);
+  m = /^new\s+URL\s*\(([\s\S]*)\)$/.exec(a);
+  if (m) {
+    const [u, base] = splitTop(m[1]);
+    const lit = LIT_ARG.exec(u ?? "");
+    return lit && /^import\.meta\.url$/.test(base ?? "") ? ok(lit[2]) : null;
+  }
+  m = /^(?:path\.)?(?:join|resolve)\s*\(([\s\S]*)\)$/.exec(a);
+  if (m) {
+    const parts = splitTop(m[1]);
+    const lits = [];
+    for (const p of parts) {
+      if (DIR_TOKEN.test(p)) continue;
+      const lit = LIT_ARG.exec(p);
+      if (!lit) return null;
+      lits.push(lit[2]);
+    }
+    return lits.length ? ok(lits.join("/")) : null;
+  }
+  return null;
+}
+/** 읽기 호출 중 하나라도 대상을 글자로 못 정하면 그 이유, 다 정해지면 ''. import 글자는 세지 않는다(2.127.0 Claude 검수 지적 4). */
+function dynamicRead(text, from, set) {
+  for (const m of text.matchAll(READ_CALL)) {
+    const args = argsAt(text, m.index + m[0].length);
+    const first = args === null ? "" : splitTop(args)[0] ?? "";
+    if (!staticReadPath(first, from, set)) return `읽는 파일을 글자로 못 정함(${m[0].replace(/\s*\($/, "")}(${first.slice(0, 60)}))`;
+  }
+  return "";
+}
 function namesOf(files) {
   const byName = new Map();
   for (const f of files) {
