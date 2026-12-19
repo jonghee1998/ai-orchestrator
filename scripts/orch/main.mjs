@@ -71,6 +71,23 @@ function git(...args) {
 function pushUrl() {
   return env.BOT_PAT ? `https://x-access-token:${env.BOT_PAT}@github.com/${REPO}.git` : "origin";
 }
+/**
+ * 2.143.0: 새 구현 회차의 스텝 갈래 이름이 원격에 이미 있으면(취소 뒤 다시 시작한 계획이 앞 시도의 갈래를 남김) 푸시가 non-fast-forward로
+ * 거절돼 '작업 실행 실패'로 멈췄다(퀀트 #567 Step 2, 12-19 15:02 — 14:31 취소 전 첫 시도의 orch/run-567-step-2). 남은 갈래를
+ * orch-stale/ 아래로 옮겨 내용은 지우지 않고(정리 도구는 orch/ 갈래만 봄) 이름을 비운다. 재발 방지: flow.test '2.143.0 남은 스텝 갈래'.
+ */
+function moveStaleStepBranch(branch) {
+  const line = gitOk("ls-remote", "--heads", "origin", `refs/heads/${branch}`).trim();
+  const sha = line.split(/\s+/)[0];
+  if (!sha) return null;
+  const keep = `orch-stale/${branch.replace(/^orch\//, "")}-${sha.slice(0, 7)}`;
+  git("fetch", "origin", `refs/heads/${branch}`);
+  git("push", pushUrl(), `FETCH_HEAD:refs/heads/${keep}`);
+  git("push", pushUrl(), `:refs/heads/${branch}`);
+  log(`step branch ${branch} already existed (${sha.slice(0, 7)}, left by an earlier attempt) -> moved to ${keep}`);
+  return keep;
+}
+
 /** Same as git() but a non-zero exit (e.g. `git grep` with no match) returns "" instead of throwing. */
 function gitOk(...args) {
   try { return git(...args); } catch (e) { return String(e.stdout ?? "").trim(); }
@@ -2138,6 +2155,7 @@ async function prepare() {
     const from = env.ORCH_RUN_CATCHUP === "off"
       ? (git("fetch", "origin", C.runBranch(n)), `origin/${C.runBranch(n)}`)
       : catchUpRunBranch({ git, runBranch: C.runBranch(n), pushUrl: pushUrl(), log }).sha;
+    moveStaleStepBranch(branch);
     git("checkout", "-B", branch, from);
     prompt = C.implementPrompt(run.plan, step, run.lane != null
       ? { passed: Object.keys(st.passed ?? {}).map(Number), concurrent: Object.keys(st.lanes ?? {}).map(Number).filter((k) => k !== step) }
