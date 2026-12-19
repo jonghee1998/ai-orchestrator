@@ -47,6 +47,20 @@ export function prereviewPrompt(reviewText, startSha) {
   ].join("\n\n");
 }
 
+/**
+ * 2.137.0 Codex 미리 검수 2차: 1차 지적을 고친 뒤 같은 Codex가 한 번 더 본다 — 1차 지적이 정말 고쳐졌는지 먼저, 그다음 고치며 생긴 새 구멍.
+ * 시험장 재현 13차(#822): Codex 미리 검수 1차 지적을 고친 뒤 정식 Codex 검수에서 새 반례 2개로 FAIL(한 번 돌아오면 고치기·CI·재검수 8~10분).
+ */
+export function recheckPrompt(basePrompt, prev) {
+  const f = (prev?.findings ?? []).slice(0, 10);
+  return [
+    String(basePrompt ?? ""),
+    "## 미리 검수 2차 (엔진 2.137.0)",
+    "방금 1차 미리 검수 지적을 구현 AI가 같은 작업 안에서 고쳤다. 먼저 아래 지적이 하나씩 실제로 고쳐졌는지(테스트로) 확인하고, 그다음 고치며 새로 생긴 구멍과 1차가 놓친 반례를 찾는다. 고쳐지지 않은 지적은 다시 findings에 적는다.",
+    f.length ? f.map((x, i) => `${i + 1}. \`${x.path ?? "."}${x.line ? `:${x.line}` : ""}\` — ${String(x.body ?? "").replace(/\s+/g, " ").slice(0, 400)}`).join("\n") : "(1차 지적 없음)",
+  ].join("\n\n");
+}
+
 /** 미리 검수 결과 → 고치기 지시. FAIL이고 지적이 있을 때만. */
 export function prereviewFix(parsed) {
   const f = parsed?.verdict === "FAIL" ? (parsed.findings ?? []).filter((x) => x && String(x.body ?? "").trim()) : [];
@@ -63,9 +77,9 @@ export function prereviewFix(parsed) {
 }
 
 /** SUMMARY 끝에 붙일 엔진 글(정식 검수자가 본다). */
-export function prereviewNote(parsed, { ran = true, reviewer = "claude" } = {}) {
+export function prereviewNote(parsed, { ran = true, reviewer = "claude", round = 1 } = {}) {
   if (!ran) return "";
-  const head = `### 미리 검수 (엔진 자동, 2.129.0 · ${reviewer === "codex" ? "Codex" : "Claude"})`;
+  const head = `### 미리 검수${round > 1 ? ` ${round}차` : ""} (엔진 자동, 2.129.0 · ${reviewer === "codex" ? "Codex" : "Claude"})`;
   if (!parsed) return `${head}\n- 결과 없음(검수가 끝나지 않음) — 정식 검수가 처음부터 본다.`;
   const f = parsed.verdict === "FAIL" ? (parsed.findings ?? []) : [];
   if (!f.length) return `${head}\n- 통과: ${String(parsed.summary ?? "").replace(/\s+/g, " ").slice(0, 300)}`;
@@ -148,7 +162,11 @@ if (import.meta.url === pathToFileURL(process.argv[1] ?? "").href) {
     }
     const done = parsed && parsed.summary !== "검수 진행 중 중단됨" ? parsed : null;
     const reviewer = process.env.PREREVIEWER === "codex" ? "codex" : "claude";
-    fs.writeFileSync(path.join(dir, NOTE_FILE), prereviewNote(done, { reviewer }));
+    const round = process.env.ROUND === "2" ? 2 : 1;
+    const note = prereviewNote(done, { reviewer, round });
+    if (round === 2) fs.appendFileSync(path.join(dir, NOTE_FILE), `\n\n${note}`);
+    else fs.writeFileSync(path.join(dir, NOTE_FILE), note);
+    if (round === 1 && done) fs.writeFileSync(path.join(dir, "prereview-round1.json"), JSON.stringify(done));
     fs.rmSync(PREREVIEW_FILE, { force: true });
     // 구현 실행 기록을 되돌린다(한도 감지·도구 규칙·SUMMARY 확인이 구현 기록을 본다). 검수 기록은 따로 남긴다.
     if (reviewer === "claude" && fs.existsSync(main)) fs.copyFileSync(main, path.join(dir, "claude-execution-output-prereview.json"));
@@ -157,10 +175,25 @@ if (import.meta.url === pathToFileURL(process.argv[1] ?? "").href) {
     console.log(done ? `미리 검수 ${done.verdict}${prompt ? " — 같은 작업 안에서 고침" : ""}` : "미리 검수 결과 없음 — 그대로 PR");
     setOutput("retry", prompt ? "true" : "false");
     if (prompt) { setOutput("prompt", prompt); setOutput("resume_args", resumeArgs(readArr(main))); }
+  } else if (cmd === "recheck") {
+    // 2.137.0: 1차가 Codex였고 지적을 고쳤을 때만 2차. 지금 실행 기록(구현 + 1차 고치기)을 '구현 기록'으로 두고 다시 찍는다.
+    const startSha = process.env.START_SHA;
+    const prev = readJson(path.join(dir, "prereview-round1.json"));
+    let base = "";
+    try { base = fs.readFileSync(path.join(dir, "prereview-codex-prompt.md"), "utf8"); } catch { /* 1차 지시 없음 */ }
+    const run = process.env.PREV_RETRY === "true" && process.env.PREREVIEWER === "codex" && !!prev && !!base && !!startSha && !fs.existsSync(".orch/BLOCKED.md");
+    console.log(run ? "1차 미리 검수 지적을 고침 — Codex가 2차로 다시 본다" : "미리 검수 2차 안 함");
+    setOutput("run", run ? "true" : "false");
+    if (run) {
+      if (fs.existsSync(main)) fs.copyFileSync(main, impl);
+      fs.rmSync(PREREVIEW_FILE, { force: true });
+      fs.writeFileSync(path.join(dir, "prereview-snap.json"), JSON.stringify({ head: gitOut("rev-parse", "HEAD"), files: snapshot(collect(startSha).changed, fs.readFileSync) }));
+      fs.writeFileSync(path.join(dir, "prereview-codex-prompt2.md"), recheckPrompt(base, prev));
+    }
   } else if (cmd === "join") {
     if (fs.existsSync(impl)) { fs.writeFileSync(main, JSON.stringify(joinTranscripts(readArr(impl), readArr(main)))); console.log("구현·미리 검수 고치기 실행 기록을 이어 붙임"); }
   } else {
-    console.error("usage: prereview.mjs gate|fix|join");
+    console.error("usage: prereview.mjs gate|fix|recheck|join");
     process.exit(2);
   }
 }

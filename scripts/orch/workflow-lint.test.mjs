@@ -201,3 +201,16 @@ test("2.124.0 엔진 내려받기는 느린 연결에서 멈추지 않는다: gi
   assert.ok(seen >= 10, `Engine scripts 단계를 찾아야 함 (${seen})`);
   assert.deepEqual(bad, []);
 });
+
+test("2.137.0 #748 검수: if 식에 접두사 없는 대문자 이름(ORCH_GATE_CODEX 등)이 없다 — env.·vars.·secrets. 없이 쓰면 워크플로 검증 오류로 잡 전체가 안 돈다", () => {
+  const bad = [];
+  for (const f of fs.readdirSync(path.join(ROOT, ".github/workflows")).filter((x) => x.endsWith(".yml"))) {
+    fs.readFileSync(path.join(ROOT, ".github/workflows", f), "utf8").split("\n").forEach((line, i) => {
+      const m = /^\s*if:\s*(.*)$/.exec(line);
+      if (!m) return;
+      const expr = m[1].replace(/'[^']*'/g, "''").replace(/\$\{\{|\}\}/g, "");
+      for (const t of expr.matchAll(/(^|[^\w.])([A-Z][A-Z0-9_]{2,})\b/g)) bad.push(`${f}:${i + 1} ${t[2]}`);
+    });
+  }
+  assert.deepEqual(bad, []);
+});
