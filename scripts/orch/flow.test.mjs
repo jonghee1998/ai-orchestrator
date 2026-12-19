@@ -4442,6 +4442,14 @@ test("2.120.0 스텝 여럿: 마지막 스텝 PR 코드 = 최종 코드(차례�
     db.compareFiles = ["src/lib/sum.ts"];
     prep("a7");
     { const { final } = await run2("a7"); assert.ok(final.merged_at, "마지막 스텝이 전체 검사를 돌았으면 바로 반영"); }
+    // 2.127.0: '데이터만 기준' 모드면 일반 코드도 가볍게 돌았을 수 있음 → 기다림. 데이터 경로를 건드렸으면 전체를 돌았으니 바로 반영
+    db.impactMap = { lightTestPaths: ["src/ui/**"], dataPaths: ["src/data/**"], lightMode: "data-only" };
+    db.compareFiles = ["src/lib/sum.ts"];
+    prep("a8");
+    { const { final } = await run2("a8"); assert.ok(!final.merged_at, "데이터만 기준 모드: 일반 코드 마지막 스텝은 가볍게 돌았을 수 있어 기다림"); }
+    db.compareFiles = ["src/data/prices.ts"];
+    prep("a9");
+    { const { final } = await run2("a9"); assert.ok(final.merged_at, "데이터만 기준 모드: 데이터를 건드린 마지막 스텝은 전체를 돌았으니 바로 반영"); }
     db.impactMap = null; db.compareFiles = savedFiles;
   } finally {
     if (saved === undefined) delete process.env.ORCH_READ_WAIT_MS; else process.env.ORCH_READ_WAIT_MS = saved;

@@ -121,7 +121,7 @@ export function lightTestProblems(dir, files = trackedFiles(dir)) {
   if (!light.length) return null;
   const bad = lightCoversData(files, light, Array.isArray(map.dataPaths) ? map.dataPaths : []).map((b) => `${b.file}(${b.glob}가 데이터 ${b.data}를 덮음)`);
   // 데이터 테스트가 읽는 화면 경로 파일: tests-needed가 그 테스트만 돌리므로 ci.yml이 outputs.tests를 써야 한다.
-  const refs = [...heavyRefs(files, (f) => read(path.join(dir, f)))].filter(([f]) => light.some((g) => globRe(g).test(f)));
+  const refs = [...heavyRefs(files, (f) => read(path.join(dir, f)), Array.isArray(map.heavyTestPaths) ? map.heavyTestPaths : [])].filter(([f]) => light.some((g) => globRe(g).test(f)));
   let ci = "";
   try { ci = read(path.join(dir, ".github/workflows/ci.yml")); } catch { /* 없음 */ }
   const ciUses = /tests-needed\.mjs/.test(ci) && /outputs\.full/.test(ci);

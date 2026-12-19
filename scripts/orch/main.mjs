@@ -1477,7 +1477,13 @@ async function stepCiReuse(run, pr, finalChecks, { waitChecks = false } = {}) {
     if (!same.ok) return same;
     // 마지막 스텝 PR이 데이터 테스트를 건너뛰었으면(가벼운 검사), main 대상 최종 PR은 앞 스텝 파일까지 보고 전체를 돌 수 있다 → 기다림.
     const map = await readMainImpactMap();
-    const light = map?.lightTestPaths?.length ? testsDecide({ changed: (pc?.files ?? []).map((f) => f.filename), lightPaths: map.lightTestPaths, dataPaths: map.dataPaths ?? [], event: "pull_request" }) : { full: true };
+    // 2.127.0: '데이터만 기준' 모드면 화면 경로 밖 코드도 가볍게 돌았을 수 있다(여기선 데이터 테스트가 불러 쓰는 목록을 못 만듦 → 모름).
+    // 모르면 가볍게 돌았다고 보고 최종 PR 전체 검사를 기다린다(안전한 쪽).
+    const files = (pc?.files ?? []).map((f) => f.filename);
+    const light = !map?.lightTestPaths?.length ? { full: true }
+      : map.lightMode === "data-only" && files.length && !testsDecide({ changed: files, lightPaths: [...map.lightTestPaths, "**"], dataPaths: map.dataPaths ?? [], heavyGlobs: map.heavyTestPaths ?? [], event: "pull_request" }).full
+        ? { full: false, why: "데이터만 기준 모드에서 데이터를 안 건드림(가볍게 돌았을 수 있음)" }
+        : testsDecide({ changed: files, lightPaths: map.lightTestPaths, dataPaths: map.dataPaths ?? [], event: "pull_request" });
     if (!light.full) return { ok: false, why: `마지막 스텝 PR은 가벼운 검사만 돎(${light.why}) — 최종 PR 전체 검사를 기다림` };
     sameCode = true;
   }
