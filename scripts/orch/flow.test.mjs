@@ -96,6 +96,7 @@ function fakeGitHub() {
       const c = { sha: `lock${(db.seq += 1).toString(16).padStart(36, "0")}`, message: body.message, tree: { sha: body.tree }, parents: (body.parents ?? []).map((x) => ({ sha: x })) };
       (db.commits ??= {})[c.sha] = c; return json(201, c);
     }
+    if ((m = /^\/git\/commits\/(\w+)$/.exec(p)) && db.failGitCommits) return json(403, { message: "boom" });   // 2.143.3 읽기 실패 시험
     if ((m = /^\/git\/commits\/(\w+)$/.exec(p))) return json(200, db.commits?.[m[1]] ?? { sha: m[1], message: "", tree: { sha: "t0" } });
     if (p === "/git/refs" && method === "POST") {
       const name = body.ref.replace(/^refs\/(heads\/)?/, "");
@@ -178,7 +179,7 @@ function fakeGitHub() {
       const st = u.searchParams.get("state") ?? "open";   // 2.141.0: G11은 state=all로 합쳐진 PR도 봄
       return json(200, page > 1 ? [] : Object.values(db.issues).filter((i) => i.pull_request && (st === "all" || i.state === st) && (head === undefined || i.head?.ref === head)));
     }
-    if ((m = /^\/pulls\/(\d+)\/files$/.exec(p))) return json(200, page > 1 ? [] : (db.prFiles?.[m[1]] ?? db.compareFiles).map((filename) => ({ filename })));   // 2.141.0 합치기 직전 화면 파일 다시 보기
+    if ((m = /^\/pulls\/(\d+)\/files$/.exec(p))) return json(200, page > 1 ? [] : (db.prFiles?.[m[1]] ?? db.compareFiles).map((f) => (typeof f === "string" ? { filename: f } : f)));   // 2.143.3: {filename, status, patch}도   // 2.141.0 합치기 직전 화면 파일 다시 보기
     if (p === "/contents/scripts/screens/run.mjs") return db.screensRun ? json(200, { sha: "screens-run", content: "" }) : json(404, {});   // 2.141.0 화면 시안
     if (p === "/contents/docs/impact-map.json") return db.impactMap ? json(200, { content: Buffer.from(JSON.stringify(db.impactMap)).toString("base64") }) : json(404, {});   // 2.120.0
     if (p === "/contents/package.json") {
@@ -4728,5 +4729,140 @@ test("2.143.0 화면 시안: 두 단계이거나 데이터 경로를 적은 시�
     }
   } finally {
     db.impactMap = null;
+  }
+});
+
+// 2.143.3: 한 단계 시안 — 최종 PR이 같은 코드면 스텝 PR 사진으로 바로 확인을 묻는다(최종 화면 검사 약 1분 30초를 기다리지 않음).
+// 코드가 바뀌었으면(트리 다름) 최종 PR 자기 사진을 기다린다.
+async function mockupPhotoCase(changed, { fail = false } = {}) {
+  const savedWait = process.env.ORCH_READ_WAIT_MS;
+  process.env.ORCH_READ_WAIT_MS = "0";
+  {
+    closeOthers();
+    db.screensRun = true;
+    db.impactMap = { uiPaths: ["src/ui/**"] };
+    const savedFiles = db.compareFiles;
+    db.compareFiles = ["src/ui/page.mjs"];
+    db.finalSha = fail ? H("fb3") : changed ? H("fb2") : H("fb1"); db.compareCommits = null;
+    try {
+      const issue = db.newIssue(mockupPlan(1));
+      const n = issue.number;
+      await fire("issues", { action: "labeled", label: { name: "orch:go" }, sender: { login: "o" }, issue });
+      const s = fail ? H("cb3") : changed ? H("cb2") : H("cb1");
+      db.refs[C.stepBranch(n, 1)] = s;
+      await publish(n, "implement", 1);
+      const pr1 = state(n).pr;
+      db.issues[pr1].merge_commit_sha = H("5e");
+      db.compareCommits = { [db.finalSha]: [{ sha: H("5e"), commit: { committer: { name: "GitHub" }, message: `[run #${n}] Step 1: 시안1 (#${pr1})` }, parents: [{}] }] };
+      db.checks[s] = [{ name: "test", status: "completed", conclusion: "success", html_url: "u" }, { name: "screens", status: "completed", conclusion: "success", html_url: "u" }];
+      if (changed) (db.commits ??= {})[db.finalSha] = { sha: db.finalSha, message: "x", tree: { sha: "t-changed" }, parents: [] };
+      db.failGitCommits = fail;
+      await ciDone(state(n).pr);
+      const final = db.issues[state(n).finalPr];
+      assert.ok(final, "최종 PR 열림");
+      await ciDone(final.number);
+      const ask = (db.comments[n] ?? []).find((c) => /화면 시안 확인 필요/.test(c.body));
+      if (changed || fail) {
+        assert.ok(!ask, "코드가 바뀌었으면 최종 PR 자기 사진(CI)을 기다림");
+      } else {
+        assert.ok(ask, "최종 PR CI 없이 바로 확인을 물음");
+        assert.match(ask.body, new RegExp(`스텝 PR 커밋\\(\`${s.slice(0, 7)}\``), "사진은 스텝 PR 커밋의 화면 검사");
+        assert.ok(!final.merged_at, "확인 전에는 합치지 않음");
+      }
+    } finally {
+      db.screensRun = false; db.impactMap = null; db.compareFiles = savedFiles; db.finalSha = null; db.compareCommits = null; db.failGitCommits = false;
+      if (db.commits) delete db.commits[H("fb2")];
+      if (savedWait === undefined) delete process.env.ORCH_READ_WAIT_MS; else process.env.ORCH_READ_WAIT_MS = savedWait;
+    }
+  }
+}
+test("2.143.3 한 단계 시안 사진 재사용: 같은 코드면 스텝 사진으로 바로 묻고", () => mockupPhotoCase(false));
+test("2.143.3 한 단계 시안 사진 재사용: 코드가 바뀌면 최종 PR 사진을 기다림", () => mockupPhotoCase(true));
+test("2.143.3 한 단계 시안 사진 재사용: 코드 비교를 못 읽으면(오류) 재사용하지 않고 최종 PR 사진을 기다림", () => mockupPhotoCase(false, { fail: true }));
+
+// 2.143.3 재발 방지: 새 주소 화면 시안 — 퀀트 #578이 사진 목록(scripts/screens/routes.mjs)에 주소를 못 넣어 시안 양식을 못 씀.
+// 주소 줄 더하기는 허용하고 그 주소가 목록에 있어야 통과(=사진이 찍힘). 지우기·다른 줄 고치기·줄 빠짐은 고치기로.
+async function newRouteMockup(routesFile, expectPass) {
+  closeOthers();
+  db.screensRun = true;
+  db.impactMap = { uiPaths: ["app/**"], dataPaths: ["src/lib/labDb.ts"] };
+  const savedFiles = db.compareFiles;
+  const page = { filename: "app/lab/preview/page.tsx", status: "added", patch: "+export default function P() { return null; }" };
+  db.compareFiles = routesFile ? [page, routesFile] : [page];
+  try {
+    const issue = db.newIssue(mockupPlan(1, ["app/lab/preview/", "scripts/screens/routes.mjs"]));
+    const n = issue.number;
+    await fire("issues", { action: "labeled", label: { name: "orch:go" }, sender: { login: "o" }, issue });
+    assert.equal(state(n).status, "implementing", "사진 목록 경로를 적은 시안 계획이 시작함");
+    const s = H(routesFile ? (expectPass ? "d71" : "d72") : "d73");
+    db.refs[C.stepBranch(n, 1)] = s;
+    await publish(n, "implement", 1);
+    db.checks[s] = [{ name: "screens", status: "completed", conclusion: "success", html_url: "u" }];
+    await ciDone(state(n).pr);
+    return { n, st: state(n) };
+  } finally {
+    db.screensRun = false; db.impactMap = null; db.compareFiles = savedFiles;
+  }
+}
+const ROUTE_ADD = "@@ -6,0 +7 @@\n+  { path: '/lab/preview', page: 'app/lab/preview/page.tsx', text: '실험실' },";
+test("2.143.3 새 주소 화면 시안: 사진 목록에 그 주소 한 줄을 더하면 통과(그 주소가 화면 검사 목록에 들어감)", async () => {
+  const { st } = await newRouteMockup({ filename: "scripts/screens/routes.mjs", status: "modified", patch: ROUTE_ADD }, true);
+  assert.ok(st.finalPr, `통과해 최종 PR: ${st.status} ${st.fixNote ?? ""}`);
+});
+test("2.143.3 새 주소 화면 시안: 사진 목록에 주소가 없으면 사진이 안 찍히니 통과시키지 않음", async () => {
+  const { st } = await newRouteMockup(null, false);
+  assert.equal(st.status, "fixing");
+  assert.match(st.fixNote, /\/lab\/preview.*사진 목록에 없어/);
+});
+test("2.143.3 새 주소 화면 시안: 사진 목록에서 줄을 지우거나 바꾸면 통과시키지 않음", async () => {
+  const { st } = await newRouteMockup({ filename: "scripts/screens/routes.mjs", status: "modified", patch: ROUTE_ADD + "\n-  { path: '/admin', page: 'app/admin/page.tsx', text: 'x' }," }, false);
+  assert.equal(st.status, "fixing");
+  assert.match(st.fixNote, /scripts\/screens\/routes\.mjs/);
+});
+
+// 2.143.3(#757 검수): 확인 라벨이 최종 CI보다 먼저 붙으면 같은 코드면 스텝 사진·CI로 합치고, 저장소 규칙(필수 검사)이 합치기를 거절하면
+// 멈추지 않고(ciReuseOff) 최종 PR 자기 CI를 기다렸다가 합친다.
+test("2.143.3 한 단계 시안: 최종 CI가 도는 중에 확인 라벨이 붙으면 같은 코드로 합치고, 합치기가 거절되면 멈추지 않고 최종 CI를 기다림", async () => {
+  for (const refuse of [false, true]) {
+    closeOthers();
+    db.screensRun = true;
+    db.impactMap = { uiPaths: ["src/ui/**"] };
+    const savedFiles = db.compareFiles, savedWait = process.env.ORCH_READ_WAIT_MS;
+    process.env.ORCH_READ_WAIT_MS = "0";
+    db.compareFiles = ["src/ui/page.mjs"];
+    db.finalSha = refuse ? H("fc2") : H("fc1"); db.compareCommits = null;
+    try {
+      const issue = db.newIssue(mockupPlan(1));
+      const n = issue.number;
+      await fire("issues", { action: "labeled", label: { name: "orch:go" }, sender: { login: "o" }, issue });
+      const s = refuse ? H("cc2") : H("cc1");
+      db.refs[C.stepBranch(n, 1)] = s;
+      await publish(n, "implement", 1);
+      const pr1 = state(n).pr;
+      db.issues[pr1].merge_commit_sha = H("5f");
+      db.compareCommits = { [db.finalSha]: [{ sha: H("5f"), commit: { committer: { name: "GitHub" }, message: `[run #${n}] Step 1: 시안1 (#${pr1})` }, parents: [{}] }] };
+      db.checks[s] = [{ name: "screens", status: "completed", conclusion: "success", html_url: "u" }];
+      await ciDone(pr1);
+      const final = db.issues[state(n).finalPr];
+      db.checks[final.head.sha] = [{ name: "screens", status: "in_progress", conclusion: null, html_url: "u" }];
+      db.commitInfo = { ...(db.commitInfo ?? {}), [final.head.sha]: { commit: { committer: { date: "2026-12-19T10:00:00Z" } } } };
+      (db.events ??= {})[n] = [{ event: "labeled", label: { name: "orch:screen-ok" }, actor: { login: OWNER.login }, created_at: "2026-12-19T10:05:00Z" }];
+      if (refuse) db.unmergeableOnce = true;
+      await fire("issues", { action: "labeled", label: { name: "orch:screen-ok" }, sender: OWNER, issue });
+      if (!refuse) {
+        assert.ok(final.merged_at, "최종 CI가 도는 중이어도 같은 코드면 합침");
+        assert.ok(db.comments[n].some((c) => /같은 코드의 스텝 CI 통과/.test(c.body)), "완료 글에 같은 코드 이유(위험 낮음·CI 통과 아님)");
+      } else {
+        assert.ok(!final.merged_at, "거절됨");
+        assert.notEqual(state(n).status, "blocked", "멈추지 않음");
+        assert.equal(state(n).ciReuseOff, final.head.sha, "이 head는 최종 CI를 기다림");
+        db.checks[final.head.sha] = [{ name: "screens", status: "completed", conclusion: "success", html_url: "u" }];
+        await ciDone(final.number);
+        assert.ok(final.merged_at, "최종 CI 통과 뒤 합침");
+      }
+    } finally {
+      db.screensRun = false; db.impactMap = null; db.compareFiles = savedFiles; db.finalSha = null; db.compareCommits = null; db.unmergeableOnce = false;
+      if (savedWait === undefined) delete process.env.ORCH_READ_WAIT_MS; else process.env.ORCH_READ_WAIT_MS = savedWait;
+    }
   }
 });
