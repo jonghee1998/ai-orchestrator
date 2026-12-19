@@ -19,6 +19,7 @@ import { isDocLikePath, CASE_GROUPS, CASES_FIRST_CASES } from "./core.mjs";
 import { readTestSwitches } from "./test-switches.mjs";
 import { summarizeTools } from "./tools.mjs";
 import { toolRuleViolations } from "./tool-rules.mjs";
+import { addedLinesByFile, wordingHits, wordingMessages } from "./wording.mjs";
 
 export const CASES_FILE = ".orch/CASES.md";
 /** 표에 꼭 따져 볼 묶음(모든 코드 공통, core.CASE_GROUPS). 2.105.0 CASE_TABLE_CASES에 겹침·되풀이·경계를 더했다(#668·#670·#686). */
@@ -540,6 +541,24 @@ function ruleMisses(execFile, startSha, files) {
     return ruleMissesIn({ transcript, files, impact, installed });
   } catch { return []; }
 }
+/**
+ * 2.142.0: 이번 구현이 새로 쓴 화면·문서 줄의 금지 표현(wording.mjs 목록). 커밋 전이라 추적 중 파일은 git diff, 새 파일은 통째로 본다.
+ * 못 읽으면 [](막지 않음 — 검수 지시에도 같은 규칙이 있다).
+ */
+export function wordingMisses(startSha, changed = []) {
+  try {
+    const show = (spec) => { try { return execFileSync("git", ["show", spec], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }); } catch { return ""; } };
+    let impact = {};
+    try { impact = JSON.parse(show(`${startSha}:docs/impact-map.json`) || "{}"); } catch { impact = {}; }
+    const added = addedLinesByFile(git("diff", "--no-renames", "-U0", startSha));
+    for (const f of changed) {
+      if (added[f] || git("ls-files", "--", f)) continue;
+      try { added[f] = fs.readFileSync(f, "utf8").split("\n"); } catch { /* 없음 */ }
+    }
+    return wordingMessages(wordingHits(added, impact?.uiPaths ?? []));
+  } catch { return []; }
+}
+
 /** 2.122.0: 표는 맞는데 도구 규칙만 어겼을 때(검증 안 돌림 포함) 이어 갈 지시. */
 export function rulesPrompt({ mode, verifyMissing = false, misses = [] } = {}) {
   if (!misses.length) return verifyPrompt({ mode });
@@ -552,7 +571,7 @@ export function rulesPrompt({ mode, verifyMissing = false, misses = [] } = {}) {
     ...(verifyMissing ? [`- ${VERIFY_MISSING}`] : []),
     "",
     "할 일:",
-    "1. 위에 적힌 스킬의 SKILL.md를 읽고, 이번에 바꾼 그 파일들에 그 지침을 실제로 적용한다(필요하면 고친다). 이 스텝 범위 밖 파일은 건드리지 않는다.",
+    "1. 위에 적힌 스킬의 SKILL.md를 읽고, 이번에 바꾼 그 파일들에 그 지침을 실제로 적용한다(필요하면 고친다). '문구 규칙 위반' 줄은 적힌 바꿀 말(원래 용어)로 고친다. 이 스텝 범위 밖 파일은 건드리지 않는다.",
     "2. 저장소의 전체 검증 명령(`npm test` 등)을 앞에서(백그라운드 아님) 끝까지 한 번 돌려 통과를 확인한다(Bash timeout 600000).",
     "3. SUMMARY.md 끝에 '도구 규칙 보완: 읽은 스킬·고친 것'을 한 줄 더한다.",
   ].join("\n");
@@ -591,7 +610,7 @@ if (import.meta.url === pathToFileURL(process.argv[1] ?? "").href) {
     const verifyMissing = noVerify(execPath, res.code.length || changedNow.length);
     if (verifyMissing) console.log("검증 명령을 한 번도 안 돌림 — 검수 전에 이어서 돌리게 함");
     // 2.122.0: 화면 파일인데 impeccable 안 씀 등 다른 도구 규칙도 검수 전에 고치게(고치기 회차 포함 — 회차마다 같은 규칙).
-    const misses = ruleMisses(execPath, startSha, changedNow);
+    const misses = [...ruleMisses(execPath, startSha, changedNow), ...wordingMisses(startSha, changedNow)];   // 2.142.0 문구 규칙
     for (const m of misses) console.log(`도구 규칙 위반 — 검수 전에 고치게 함: ${m}`);
     setOutput("retry", retry || verifyMissing || misses.length ? "true" : "false");
     if (retry) setOutput("prompt", retryPrompt(res, { mode, verifyMissing, misses }));

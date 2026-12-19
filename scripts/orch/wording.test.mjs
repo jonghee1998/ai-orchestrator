@@ -1,0 +1,71 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { execFileSync } from "node:child_process";
+import { BANNED_WORDING, WORDING_IMPL, WORDING_REVIEW, wordingHits, wordingTarget, addedLinesByFile, wordingMessages } from "./wording.mjs";
+import * as C from "./core.mjs";
+import { pmReviewPrompt } from "./pm-merge.mjs";
+import { wordingMisses } from "./case-check.mjs";
+
+const UI = ["app/**/*.tsx", "components/**"];
+
+test("2.142.0 문구 규칙: 금지 표현 목록은 한 곳(wording.mjs)에 있고 최소 세 가지를 담는다", () => {
+  const bad = BANNED_WORDING.map((w) => w.bad);
+  for (const b of ["다시 배우기", "우리 기준", "이렇게 정한 이유"]) assert.ok(bad.includes(b), b);
+  assert.equal(BANNED_WORDING.find((w) => w.bad === "다시 배우기").fix, "재학습");
+});
+
+test("2.142.0 문구 규칙: 화면 파일·문서의 새 줄만 보고, 테스트·엔진 자기 파일·고친 기록은 세지 않는다", () => {
+  assert.ok(wordingTarget("app/lab/preview/page.tsx", UI));
+  assert.ok(wordingTarget("docs/LAB_PLAN.md", UI));
+  assert.ok(!wordingTarget("lib/labPlan.ts", UI), "uiPaths 밖 코드");
+  assert.ok(!wordingTarget("tests/labplan.test.mjs", UI), "없음을 확인하는 테스트");
+  assert.ok(!wordingTarget("scripts/orch/wording.mjs", UI));
+  assert.ok(!wordingTarget("docs/PM_HANDOFF.md", UI), "고친 기록은 옛 표현을 인용");
+  const hits = wordingHits({
+    "app/lab/preview/page.tsx": ["<h2>우리 기준</h2>", "<p>재학습: 1년에 한 번</p>", "<h3>이렇게 정한 이유</h3>", "다시배우기"],
+    "tests/labplan.test.mjs": ["assert.doesNotMatch(src, /다시 배우기/)"],
+  }, UI);
+  assert.deepEqual(hits.map((h) => h.bad), ["우리 기준", "이렇게 정한 이유", "다시배우기"]);
+  assert.match(wordingMessages(hits)[0], /app\/lab\/preview\/page\.tsx.*우리 기준.*검증 기준/);
+});
+
+test("2.142.0 문구 규칙: git diff에서 새로 쓴 줄만 고른다(지운 줄·머리줄은 아님)", () => {
+  const patch = "diff --git a/app/a.tsx b/app/a.tsx\n--- a/app/a.tsx\n+++ b/app/a.tsx\n@@ -1 +1 @@\n-<h2>우리 기준</h2>\n+<h2>검증 기준</h2>\n";
+  assert.deepEqual(addedLinesByFile(patch), { "app/a.tsx": ["<h2>검증 기준</h2>"] });
+  assert.deepEqual(wordingHits(addedLinesByFile(patch), UI), [], "지운 옛 표현은 세지 않음");
+});
+
+test("2.142.0 문구 규칙: 구현·스텝 검수·재검수·PM 검수 지시에 모두 들어간다", () => {
+  assert.ok(C.IMPL_SELF_REVIEW.includes(WORDING_IMPL));
+  const plan = { goal: "g", steps: [{ id: 1, title: "t", task: "x", done_when: ["d"], stop_if: [] }] };
+  assert.ok(C.reviewPrompt(plan, 1, "main").includes(WORDING_REVIEW));
+  assert.ok(C.recheckPrompt(plan, [1], "main").includes(WORDING_REVIEW));
+  assert.ok(pmReviewPrompt({ number: 1, title: "t", body: "" }).includes(WORDING_REVIEW));
+  for (const b of ["다시 배우기", "우리 기준", "이렇게 정한 이유"]) assert.ok(WORDING_IMPL.includes(b) && WORDING_REVIEW.includes(b), b);
+});
+
+test("2.142.0 문구 규칙: 구현 직후 검사(case-check)가 새로 쓴 화면 줄·새 문서 파일에서 찾아 검수 전에 고치게 한다", () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "wording-"));
+  const g = (...a) => execFileSync("git", a, { cwd: dir, encoding: "utf8" });
+  g("init", "-q"); g("config", "user.email", "t@t"); g("config", "user.name", "t");
+  fs.mkdirSync(path.join(dir, "docs")); fs.mkdirSync(path.join(dir, "app"));
+  fs.writeFileSync(path.join(dir, "docs/impact-map.json"), JSON.stringify({ uiPaths: ["app/**/*.tsx"] }));
+  fs.writeFileSync(path.join(dir, "app/page.tsx"), "<h1>실험실</h1>\n");
+  g("add", "."); g("commit", "-qm", "base");
+  const start = g("rev-parse", "HEAD").trim();
+  fs.writeFileSync(path.join(dir, "app/page.tsx"), "<h1>실험실</h1>\n<h2>우리 기준</h2>\n");
+  fs.writeFileSync(path.join(dir, "docs/NEW.md"), "# 이렇게 정한 이유\n");
+  const cwd = process.cwd();
+  try {
+    process.chdir(dir);
+    const m = wordingMisses(start, ["app/page.tsx", "docs/NEW.md"]);
+    assert.equal(m.length, 2);
+    assert.ok(m.some((x) => /우리 기준/.test(x)) && m.some((x) => /docs\/NEW\.md.*이렇게 정한 이유/.test(x)));
+    fs.writeFileSync(path.join(dir, "app/page.tsx"), "<h1>실험실</h1>\n<h2>검증 기준</h2>\n");
+    fs.writeFileSync(path.join(dir, "docs/NEW.md"), "# 근거\n");
+    assert.deepEqual(wordingMisses(start, ["app/page.tsx", "docs/NEW.md"]), []);
+  } finally { process.chdir(cwd); fs.rmSync(dir, { recursive: true, force: true }); }
+});

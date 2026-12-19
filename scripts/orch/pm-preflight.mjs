@@ -18,6 +18,7 @@ import path from "node:path";
 import { execFileSync, spawnSync } from "node:child_process";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { impactViolations, waivedFiles, ARCH_WAIVER_RE } from "./doc-sync.mjs";
+import { addedLinesByFile, wordingHits, wordingMessages } from "./wording.mjs";
 import { parseCases, checkCases, summaryNote, isTestPath, isCodeFile, diffCodeLines, stickySites, shapeSites, CASES_FILE } from "./case-check.mjs";
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
@@ -141,6 +142,11 @@ export function runPreflight({ cwd = process.cwd(), base = "origin/main", run = 
       const v = impactViolations(changed.filter((f) => !waived.has(f)), cfg.rules, waivedFiles(commits, ARCH_WAIVER_RE));
       if (v.length) fail(`영향 문서 ${v.length}건 빠짐`, v.map((x) => `❌ 영향 규칙 ${x.rule}: ${x.hit.slice(0, 3).join(", ")} → ${x.must.join(" / ")} 중 하나도 같이 고치기`));
       else parts.push(`영향 문서 규칙 ${cfg.rules?.length ?? 0}개 통과`);
+      // 2.142.0 문구 규칙: 새로 쓴 화면·문서 줄의 금지 표현(엔진 목록 wording.mjs)
+      let patch = "";
+      try { patch = git("diff", "--no-renames", "-U0", `${base}...HEAD`); } catch { /* 위에서 비교 기준을 이미 봄 */ }
+      const wh = wordingHits(addedLinesByFile(patch), cfg.uiPaths ?? []);
+      if (wh.length) fail(`문구 규칙 ${wh.length}건`, wordingMessages(wh).map((m) => `❌ ${m}`));
     }
   } else details.push("ℹ️ docs/impact-map.json 없음 — 영향 문서 확인 건너뜀");
 

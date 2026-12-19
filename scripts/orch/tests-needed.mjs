@@ -39,7 +39,35 @@ const match = (f, globs) => globs.find((g) => globRe(g).test(f)) ?? null;
  * @param {{ changed: string[]|null, lightPaths: string[]|null, dataPaths?: string[]|null, event?: string }} a
  * @returns {{ full: boolean, why: string }}
  */
-export function decide({ changed, lightPaths, dataPaths = [], event, refs = null, mode = "allow", deps = null, heavyGlobs = [] }) {
+/**
+ * 2.142.0: impact-map 변경이 '이번에 새로 만들거나 바꾼 파일을 가벼운 목록에 한 줄씩 더한 것'뿐인가.
+ * 퀀트 #567 Step 1: 새 화면 글 파일(lib/labPlan.ts)을 lightTestPaths에 더했다는 이유만으로 데이터 테스트 전체(4분 반)를 돌았다.
+ * 안전하게 좁게 본다: 다른 키는 모두 그대로, lightTestPaths·uiPaths·screensSkipPaths는 앞 목록을 하나도 지우지 않고 뒤에 더하기만,
+ * 더한 항목은 와일드카드 없는 파일 경로이고 그 파일이 이번 변경에 들어 있어야 한다(넓은 경로를 가볍게 만들어 데이터 시험을 피하는 것 막음).
+ * 그 파일이 데이터 경로인지는 decide가 그대로 본다. → { ok, why }
+ */
+export const GROW_KEYS = ["lightTestPaths", "uiPaths", "screensSkipPaths"];
+export function impactGrowthOnly({ base, head, changed = [] }) {
+  if (!base || !head || typeof base !== "object" || typeof head !== "object") return { ok: false, why: "impact-map을 읽지 못함" };
+  const keys = new Set([...Object.keys(base), ...Object.keys(head)]);
+  for (const k of keys) {
+    if (GROW_KEYS.includes(k)) continue;
+    if (JSON.stringify(base[k]) !== JSON.stringify(head[k])) return { ok: false, why: `impact-map ${k} 변경` };
+  }
+  const added = [];
+  for (const k of GROW_KEYS) {
+    const b = base[k] ?? [], h = head[k] ?? [];
+    if (!Array.isArray(b) || !Array.isArray(h)) return { ok: false, why: `impact-map ${k} 모양이 목록이 아님` };
+    if (h.length < b.length || b.some((x, i) => h[i] !== x)) return { ok: false, why: `impact-map ${k}에서 지우거나 바꾼 항목 있음` };
+    added.push(...h.slice(b.length));
+  }
+  if (!added.length) return { ok: false, why: "impact-map 변경(더한 항목 없음)" };
+  const bad = added.find((g) => typeof g !== "string" || /[*?[\]{}]/.test(g) || !changed.includes(g));
+  if (bad !== undefined) return { ok: false, why: `impact-map에 더한 '${bad}'가 이번에 바꾼 파일 경로가 아님` };
+  return { ok: true, why: `impact-map은 이번 파일 ${added.length}개를 목록에 더한 것뿐` };
+}
+
+export function decide({ changed, lightPaths, dataPaths = [], event, refs = null, mode = "allow", deps = null, heavyGlobs = [], impactGrew = false }) {
   // 2.130.0 '자동'(impact-map lightMode를 안 적은 저장소의 기본, 사람 지침 "개별로 놀면 안돼" — 모든·새 저장소에 같이):
   // 데이터 테스트가 불러 쓰는 목록을 다 만들었으면 '데이터만 기준', 못 만들었으면 예전 '화면 경로 기준'(allow)으로 판단한다.
   // 목록을 못 만든 저장소가 지금보다 느려지지 않게 하려는 것 — 점검(check-projects U4)이 '못 켜짐'과 이유를 알린다.
@@ -48,8 +76,9 @@ export function decide({ changed, lightPaths, dataPaths = [], event, refs = null
   if (!Array.isArray(lightPaths) || lightPaths.length === 0) return { full: true, why: "lightTestPaths 없음(이 저장소는 나누지 않음)" };
   if (!Array.isArray(changed)) return { full: true, why: "바뀐 파일을 알 수 없음" };
   if (changed.length === 0) return { full: true, why: "바뀐 파일 없음(비교 확인 불가로 봄)" };
-  const always = changed.find((f) => ALWAYS.includes(f));
+  const always = changed.find((f) => ALWAYS.includes(f) && !(impactGrew && f === "docs/impact-map.json"));
   if (always) return { full: true, why: `${always} 변경` };
+  if (impactGrew) changed = changed.filter((f) => f !== "docs/impact-map.json");   // 2.142.0 더하기만 한 impact-map은 판단에서 뺀다
   // 2.127.0: 데이터 테스트 파일 자체(heavyTestPaths, 새로 추가한 것 포함)를 바꾸면 그 테스트를 돌려야 하니 데이터로 본다.
   const data = [...DATA_GLOBS, ...(Array.isArray(dataPaths) ? dataPaths : []), ...(Array.isArray(heavyGlobs) ? heavyGlobs : [])];
   for (const f of changed) {
@@ -487,7 +516,16 @@ if (import.meta.url === pathToFileURL(process.argv[1] ?? "").href) {
   // 지운 파일도 넣는다(heavyRefs와 같은 이유): 데이터 테스트가 읽던 파일을 지운 PR은 그 테스트를 돌려야 한다. 지운 JS 모듈은 못 읽어 모름 → 전체.
   const deps = mode !== "allow" && Array.isArray(lightPaths) && lightPaths.length
     ? heavyDeps([...new Set([...trackedFiles(), ...(changed ?? [])])], (f) => fs.readFileSync(f, "utf8"), map.heavyTestPaths ?? [], packageNames()) : null;
-  const r = decide({ changed, lightPaths, dataPaths: map.dataPaths ?? [], event: process.env.GITHUB_EVENT_NAME, refs, mode, deps, heavyGlobs: map.heavyTestPaths ?? [] });
+  // 2.142.0: impact-map이 바뀌었으면 기준(base) 판과 비교해 '이번 파일을 목록에 더하기만'인지 본다.
+  let impactGrew = false;
+  if ((changed ?? []).includes("docs/impact-map.json")) {
+    let baseMap = null;
+    try { baseMap = JSON.parse(execFileSync("git", ["show", `${base}:docs/impact-map.json`], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] })); } catch { baseMap = null; }
+    const g = impactGrowthOnly({ base: baseMap, head: map, changed });
+    impactGrew = g.ok;
+    console.log(`impact-map 변경 판단: ${g.why}`);
+  }
+  const r = decide({ changed, lightPaths, dataPaths: map.dataPaths ?? [], event: process.env.GITHUB_EVENT_NAME, refs, mode, deps, heavyGlobs: map.heavyTestPaths ?? [], impactGrew });
   const line = `전체 테스트 ${r.full ? "실행" : "건너뜀(가벼운 검사만)"}: ${r.why}${r.tests?.length ? ` (${r.tests.join(", ")})` : ""}`;
   console.log(line);
   if (process.env.GITHUB_OUTPUT) fs.appendFileSync(process.env.GITHUB_OUTPUT, `full=${r.full}\ntests=${(r.tests ?? []).join(" ")}\n`);

@@ -395,3 +395,26 @@ test("2.130.0 (Claude 검수 지적 1): 목록 밖 읽기 함수에 계산한 �
   // 경로처럼 안 보이는 글자 잇기·형식 문자열은 모름 아님(퀀트 `t + "-01"`)
   for (const src of ['label = t + "-01"', 'print(f"{x:.2f} 완료")', 's = f"{a}-{b}"']) assert.equal(pyDynamicRead(src), "", src);
 });
+
+test("2.142.0 퀀트 #567: 이번 새 파일을 lightTestPaths에 더하기만 한 impact-map 변경은 전체 테스트를 부르지 않음", async () => {
+  const { impactGrowthOnly, decide: dec } = await import("./tests-needed.mjs");
+  const base = { lightTestPaths: ["app/**", "tests/lab*.test.mjs"], dataPaths: ["lib/db/**"], uiPaths: ["app/**/*.tsx"], rules: [{ a: 1 }] };
+  const head = { ...base, lightTestPaths: [...base.lightTestPaths, "lib/labPlan.ts"] };
+  const changed = ["docs/impact-map.json", "lib/labPlan.ts", "tests/labplan.test.mjs"];
+  const g = impactGrowthOnly({ base, head, changed });
+  assert.equal(g.ok, true);
+  const r = dec({ changed, lightPaths: head.lightTestPaths, dataPaths: base.dataPaths, event: "pull_request", impactGrew: g.ok });
+  assert.equal(r.full, false, r.why);
+  assert.equal(dec({ changed, lightPaths: head.lightTestPaths, dataPaths: base.dataPaths, event: "pull_request" }).full, true, "예전: impact-map 변경이면 전체");
+  // 좁게 본다: 넓은 경로, 이번에 안 바꾼 파일, 지운 항목, 다른 키 변경, 데이터 경로 파일은 전체
+  assert.equal(impactGrowthOnly({ base, head: { ...base, lightTestPaths: [...base.lightTestPaths, "lib/**"] }, changed }).ok, false, "와일드카드");
+  assert.equal(impactGrowthOnly({ base, head: { ...base, lightTestPaths: [...base.lightTestPaths, "lib/other.ts"] }, changed }).ok, false, "이번에 안 바꾼 파일");
+  assert.equal(impactGrowthOnly({ base, head: { ...base, lightTestPaths: ["lib/labPlan.ts"] }, changed }).ok, false, "앞 항목 지움");
+  assert.equal(impactGrowthOnly({ base, head: { ...head, dataPaths: [] }, changed }).ok, false, "dataPaths 변경");
+  assert.equal(impactGrowthOnly({ base, head: { ...head, rules: [] }, changed }).ok, false, "rules 변경");
+  assert.equal(impactGrowthOnly({ base: null, head, changed }).ok, false, "기준 판 못 읽음");
+  const dataHead = { ...base, lightTestPaths: [...base.lightTestPaths, "lib/db/x.ts"] };
+  const ch2 = ["docs/impact-map.json", "lib/db/x.ts"];
+  assert.equal(impactGrowthOnly({ base, head: dataHead, changed: ch2 }).ok, true);
+  assert.equal(dec({ changed: ch2, lightPaths: dataHead.lightTestPaths, dataPaths: base.dataPaths, event: "pull_request", impactGrew: true }).full, true, "더한 파일이 데이터 경로면 여전히 전체");
+});
