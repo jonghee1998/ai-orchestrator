@@ -14,7 +14,9 @@ import { notOwnCode } from "./case-check.mjs";
 
 const step = (id, paths) => ({ id, title: `t${id}`, task: "고정 글로 화면만", done_when: ["npm run typecheck 통과"], ...(paths ? { paths } : {}) });
 const mk = (steps, extra = {}) => C.validatePlan({ kind: "mockup", goal: "시안", steps, ...extra });
-const QUANT = { uiPaths: ["app/**", "src/components/**"], dataPaths: ["src/lib/labDb.ts"], heavyTestPaths: ["tests/**/*.py", "tests/fixtures/**"] };
+const QUANT = { uiPaths: ["app/**", "src/components/**"], dataPaths: ["src/lib/labDb.ts"], heavyTestPaths: ["tests/**/*.py", "tests/fixtures/**"], lightTestPaths: ["app/**", "src/components/**", "docs/**"] };
+// 2.143.1: 시험장 impact-map 그대로(화면 경로가 lightTestPaths에도 있음) — 2.143.0이 이걸 데이터로 세어 #879를 막음.
+const SANDBOX = { uiPaths: ["src/ui/**"], lightTestPaths: ["canary/**", "src/ui/**", "test/ui-*.test.mjs", "docs/**", "*.md"], dataPaths: ["src/data/**", "test-data/**"], heavyTestPaths: ["test-data/**"], lightMode: "data-only" };
 
 test("validatePlan: kind는 mockup만, 없는 계획의 정규화(해시)는 그대로", () => {
   assert.equal(mk([step(1, ["app/lab/"])]).plan.kind, "mockup");
@@ -128,4 +130,11 @@ test("mockup.mjs globRe = doc-sync globRe (복사본이 어긋나지 않게)", (
 test("경우 표는 가져다 쓰는 도구(.claude/)와 엔진 작업 파일(.orch/)을 이 PR 코드로 보지 않는다", () => {
   for (const f of [".claude/skills/impeccable/scripts/live-browser.js", ".claude/agents/x.md", ".orch/SUMMARY.md"]) assert.equal(notOwnCode(f), true, f);
   for (const f of ["src/ui/page.mjs", "docs/.claude-notes.md", "x/.claude/y.js", ".github/workflows/ci.yml"]) assert.equal(notOwnCode(f), false, f);
+});
+
+test("2.143.1 가벼운 검사 경로(lightTestPaths)는 데이터가 아니다 — 시험장 #879 src/ui/page.mjs가 막힌 일", () => {
+  assert.deepEqual(mockupProblems(mk([step(1, ["src/ui/page.mjs"])]).plan, SANDBOX), []);
+  assert.equal(isDataPath("src/ui/page.mjs", SANDBOX), false);
+  assert.equal(isDataPath("src/data/x.json", SANDBOX), true);
+  assert.deepEqual(mockupOutside(["src/ui/page.mjs"], SANDBOX, step(1, ["src/ui/page.mjs"])), []);
 });
