@@ -10,6 +10,14 @@ on:
       - "scripts/orch/**"
       - ".github/workflows/engine-*.yml"
       - ".github/actions/**"
+  # 2.144.1 미리 시험: 엔진을 바꾸는 PM PR(orch:pm, 이 저장소 갈래)은 검수·CI를 기다리는 동안 시험장에서 먼저 돌려 본다.
+  # 통과한 엔진과 합친 main 엔진이 같으면 합친 직후 engine-stable을 바로 옮긴다(예전: 합친 뒤 시험 약 5분).
+  pull_request:
+    types: [labeled, synchronize]
+    paths:
+      - "scripts/orch/**"
+      - ".github/workflows/engine-*.yml"
+      - ".github/actions/**"
   schedule:
     - cron: "11,31,51 * * * *"        # 시험 결과 확인(시험장 계획은 보통 30분~1시간)
   workflow_dispatch:
@@ -22,7 +30,14 @@ concurrency:
 
 jobs:
   tick:
-    if: vars.ORCH_PAUSED != 'on' && vars.ORCH_PAUSED != 'true'   # 전체 일시정지면 새 시험을 열지 않음
+    name: engine-canary   # 2.144.1: PR에 남는 검사 이름 — pm-merge가 판정에서 뺌(SELF_CHECKS)
+    # 전체 일시정지면 새 시험을 열지 않음. PR은 이 저장소 갈래 + orch:pm 라벨만(다른 라벨이 붙을 때는 안 돎).
+    if: >-
+      vars.ORCH_PAUSED != 'on' && vars.ORCH_PAUSED != 'true' &&
+      (github.event_name != 'pull_request' ||
+       (github.event.pull_request.head.repo.full_name == github.repository &&
+        contains(github.event.pull_request.labels.*.name, 'orch:pm') &&
+        (github.event.action != 'labeled' || github.event.label.name == 'orch:pm')))
     runs-on: ubuntu-latest
     timeout-minutes: 20   # 2.90.2: 시험을 15분까지 지켜보다 끝나면 바로 옮김(canary.mjs FOLLOW_MIN)
     permissions:
@@ -30,6 +45,8 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
+          ref: main   # PR에서 불려도 카나리 판단 코드는 main 것(PR 코드는 시험장에서만 돎)
+          persist-credentials: false
           sparse-checkout: |
             scripts
             docs/projects.json
@@ -39,4 +56,6 @@ jobs:
       - name: Canary tick
         env:
           BOT_PAT: ${{ secrets.BOT_PAT }}   # 허브 ref(engine-canary·engine-stable)와 시험장 Issue를 쓴다
+          CANARY_PR: ${{ github.event.pull_request.number }}
+          CANARY_PR_SHA: ${{ github.event.pull_request.head.sha }}
         run: node scripts/canary.mjs
