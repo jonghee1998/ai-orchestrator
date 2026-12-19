@@ -1389,7 +1389,8 @@ async function evaluateFinal(pr, n, opts = {}) {
   }
   if (app.ranOut) log(`final PR #${pr.number}: Codex app review not finished after ${R.TIMERS.codexAppWaitMin} min (${app.why}); merging on CI`);
   // 2.141.0 화면 시안 먼저: 자동 모드여도 사용자가 사진을 보고 계획 Issue에 orch:screen-ok를 붙여야 반영한다.
-  if (st.screenGate && !(await screenOkFor(run.n, pr))) return askScreen(run, pr);
+  // 수정 커밋(CI 고침·검수 지적 고침)이 화면 파일을 처음 더했을 수 있어, 처음 정한 값이 없으면 지금 PR 파일로 다시 본다(2.141.0 검수 지적).
+  if ((st.screenGate || (await screenGateNow(pr))) && !(await screenOkFor(run.n, pr))) return askScreen(run, pr);
   try {
     await gh().put(`/pulls/${pr.number}/merge`, {
       merge_method: "merge",
@@ -1521,6 +1522,13 @@ async function readMainImpactMap() {
 async function hasScreensOnMain() {
   const f = await gh().get(`/contents/scripts/screens/run.mjs?ref=main`, { allow404: true }).catch(() => null);
   return !!f?.sha;
+}
+
+/** 2.141.0: 지금 최종 PR의 파일 중 화면 파일(uiPaths)이 있나(화면 검사가 있는 저장소만). */
+async function screenGateNow(pr) {
+  if (!(await hasScreensOnMain())) return false;
+  const files = (await gh().all(`/pulls/${pr.number}/files`).catch(() => [])).map((f) => f.filename);
+  return screenGateFiles(files, await readMainImpactMap(), true).length > 0;
 }
 
 /** 2.141.0: 소유자가 최종 PR 마지막 커밋 뒤에 계획 Issue에 orch:screen-ok를 붙였나. */

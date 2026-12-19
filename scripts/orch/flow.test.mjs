@@ -178,6 +178,7 @@ function fakeGitHub() {
       const st = u.searchParams.get("state") ?? "open";   // 2.141.0: G11은 state=all로 합쳐진 PR도 봄
       return json(200, page > 1 ? [] : Object.values(db.issues).filter((i) => i.pull_request && (st === "all" || i.state === st) && (head === undefined || i.head?.ref === head)));
     }
+    if ((m = /^\/pulls\/(\d+)\/files$/.exec(p))) return json(200, page > 1 ? [] : (db.prFiles?.[m[1]] ?? db.compareFiles).map((filename) => ({ filename })));   // 2.141.0 합치기 직전 화면 파일 다시 보기
     if (p === "/contents/scripts/screens/run.mjs") return db.screensRun ? json(200, { sha: "screens-run", content: "" }) : json(404, {});   // 2.141.0 화면 시안
     if (p === "/contents/docs/impact-map.json") return db.impactMap ? json(200, { content: Buffer.from(JSON.stringify(db.impactMap)).toString("base64") }) : json(404, {});   // 2.120.0
     if (p === "/contents/package.json") {
@@ -4600,5 +4601,32 @@ test("2.141.0 순찰 G11: 엔진 밖 PR을 [엔진 밖 작업] Issue에 한 번�
     for (const i of alerts()) i.state = "closed";
   } finally {
     for (const i of [merged, open, engine]) i.state = "closed";
+  }
+});
+
+test("2.141.0 검수 지적: 수정 커밋이 화면 파일을 처음 더한 최종 PR도 합치기 직전에 다시 보고 확인을 기다림", async () => {
+  closeOthers();
+  db.screensRun = true;
+  db.impactMap = { uiPaths: ["app/**/*.tsx"] };
+  db.finalSha = null; db.compareCommits = null;
+  try {
+    const issue = db.newIssue(plan(2));
+    const n = issue.number;
+    await fire("issues", { action: "labeled", label: { name: "orch:go" }, sender: { login: "o" }, issue });
+    for (const [k, s] of [[1, "f5".repeat(20)], [2, "f6".repeat(20)]]) {
+      db.refs[C.stepBranch(n, k)] = s;
+      await publish(n, "implement", k);
+      ciPass(s);
+      await codexSays(state(n).pr, s, "completed", false);
+    }
+    const final = db.issues[state(n).finalPr];
+    assert.ok(!state(n).screenGate, "최종 PR을 열 때는 화면 파일 없음");
+    (db.prFiles ??= {})[final.number] = ["src/text.mjs", "app/page.tsx"];   // 뒤에 붙은 수정 커밋이 화면 파일을 더함
+    ciPass(final.head.sha);
+    await ciDone(final.number);
+    assert.ok(!final.merged_at, "합치기 직전 다시 본 화면 파일 → 확인 전 반영 안 함");
+    assert.ok(db.comments[n].some((c) => /화면 시안 확인 필요/.test(c.body)));
+  } finally {
+    db.screensRun = false; db.impactMap = null; db.prFiles = null;
   }
 });

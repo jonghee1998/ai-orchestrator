@@ -216,3 +216,11 @@ test("2.137.0 #748 검수: if 식에 접두사 없는 대문자 이름(ORCH_GATE
   }
   assert.deepEqual(bad, []);
 });
+
+test("2.141.0 검수 지적: main.mjs가 issues 라벨 이벤트로 처리하는 엔진 라벨은 모두 engine-orchestrator 잡 조건을 통과", async () => {
+  const wf = fs.readFileSync(path.join(ROOT, ".github/workflows/engine-orchestrator.yml"), "utf8");
+  const { SCREEN_OK } = await import("./screen-gate.mjs");
+  for (const label of ["orch:go", "orch:cancel", SCREEN_OK]) {
+    assert.ok(wf.includes(`github.event.label.name == '${label}'`), `${label} 라벨 이벤트가 잡 조건에서 걸러짐 — main.mjs 분기가 실제로 안 돎`);
+  }
+});
