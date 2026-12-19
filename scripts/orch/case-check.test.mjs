@@ -727,3 +727,43 @@ test("2.133.0 #765: 실제 쓰기 기록이 있는 동시 실행 코드면 '실�
   const rows = ["| [빈 값] 값 없음 | 아무것도 안 함 | `값 없으면 아무것도 안 한다` |"];
   assert.ok(!check(table(rows), testsOf(rows), { shapes: lone }).problems.some((x) => x.includes("실제로 안 쓴 것")));
 });
+
+test("2.134.0 #792: 완료 기준마다 '(완료 N)' 줄이 있어야 한다 — 빠지면 번호를 짚고, 붙이면 통과", () => {
+  assert.deepEqual(CC.doneTags("[실패] 첫 조회 시간 초과 (완료 2)"), [2]);
+  assert.deepEqual(CC.doneTags("x (완료 1, 3) y （완료 2·4）"), [1, 3, 2, 4]);
+  assert.deepEqual(CC.doneTags("완료 2 라고만 씀"), []);
+  const rows = [
+    "| [빈 값] 값 없음 (완료 1) | 아무것도 안 함 | `값 없으면 아무것도 안 한다` |",
+    "| [실패] 첫 조회 시간 초과 | 실패로 표시 | `첫 조회 시간 초과면 실패` |",
+  ];
+  const r1 = check(table(rows), testsOf(rows), { doneWhen: 3 });
+  const p = r1.problems.find((x) => x.includes("완료 기준"));
+  assert.ok(p && p.includes("2번·3번") && !p.includes("1번"), r1.problems.join("\n"));
+  const ok = [
+    rows[0],
+    "| [실패] 첫 조회 시간 초과 (완료 2) | 실패로 표시 | `첫 조회 시간 초과면 실패` |",
+    "| [경로] 문서 갱신 (완료 3) | 해당 없음 — 코드로 확인할 것이 없는 문서 기준 | 해당 없음 — 문서 |",
+  ];
+  const r2 = check(table(ok), testsOf(ok.slice(0, 2)), { doneWhen: 3 });
+  assert.ok(!r2.problems.some((x) => x.includes("완료 기준")), r2.problems.join("\n"));
+  // 수정 회차와 완료 기준 목록이 없을 때(0)는 보지 않는다
+  assert.ok(!check(table(rows), testsOf(rows), { doneWhen: 3, mode: "fix" }).problems.some((x) => x.includes("완료 기준")));
+  assert.ok(!check(table(rows), testsOf(rows)).problems.some((x) => x.includes("완료 기준")));
+});
+
+test("2.134.0: 완료 기준 수는 RUNNER_TEMP/done-when.json에서 읽고, 없거나 깨지면 0", () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "dw-"));
+  assert.equal(CC.doneWhenCount(dir), 0);
+  fs.writeFileSync(path.join(dir, "done-when.json"), JSON.stringify(["a", "b"]));
+  assert.equal(CC.doneWhenCount(dir), 2);
+  fs.writeFileSync(path.join(dir, "done-when.json"), "{깨짐");
+  assert.equal(CC.doneWhenCount(dir), 0);
+});
+
+test("2.134.0 #792: 구현 지시가 '같은 값은 쓸 내용 전체(시각 포함)'·'같음은 따로'·'(완료 N)'을 말하고, 완료 기준에 번호가 붙는다", async () => {
+  const C = await import("./core.mjs");
+  for (const w of ["글자 하나까지", "'같음'으로 따로", "(완료 N)", "2.134.0"]) assert.ok(C.IMPL_CASE_TABLE.includes(w), w);
+  const plan = { goal: "g", steps: [{ id: 1, title: "t", task: "x", paths: ["src/a.ts"], done_when: ["첫째", "둘째"], stop_if: [] }] };
+  const p = C.implementPrompt(plan, 1);
+  assert.ok(p.includes("1. 첫째\n2. 둘째"), p.slice(0, 400));
+});

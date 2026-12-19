@@ -101,7 +101,24 @@ const FILE_ONLY = /^[\w./-]+\.(test|spec)\.[cm]?[jt]sx?$|^[\w./-]*test_[\w-]*\.p
  *   addedTests: 이번 변경에서 테스트 파일에 더한 줄 전부(이어 붙인 글자).
  * @returns {{needed: boolean, ok: boolean, problems: string[], warnings: string[], real: number, covered: number, code: string[]}}
  */
-export function checkCases({ rows, changed, addedTests, existingTests = "", sticky = [], shapes = null, order = null, present = true, mode = "implement" }) {
+/** 2.134.0: 글에서 '(완료 1)'·'(완료 1, 3)'·'(완료 2·4)' 표시의 번호를 뽑는다. 괄호 안에 있어야 한다(본문 속 '완료'라는 말과 헷갈리지 않게). */
+export function doneTags(text) {
+  const out = [];
+  for (const m of String(text ?? "").matchAll(/[(（]\s*완료\s*([0-9][0-9\s,，·와및]*)[)）]/g)) {
+    for (const n of m[1].match(/[0-9]+/g) ?? []) out.push(Number(n));
+  }
+  return out;
+}
+
+/** 2.134.0: 엔진이 prepare에서 적어 둔 이번 스텝의 완료 기준 수. 파일이 없거나 못 읽으면 0(검사 안 함 — 막지 않는다). */
+export function doneWhenCount(dir = process.env.RUNNER_TEMP ?? ".") {
+  try {
+    const v = JSON.parse(fs.readFileSync(path.join(dir, "done-when.json"), "utf8"));
+    return Array.isArray(v) ? v.length : 0;
+  } catch { return 0; }
+}
+
+export function checkCases({ rows, changed, addedTests, existingTests = "", sticky = [], shapes = null, order = null, present = true, mode = "implement", doneWhen = 0 }) {
   const code = (changed ?? []).filter(isCodeFile);
   const res = { needed: code.length > 0, ok: true, problems: [], warnings: [], real: 0, covered: 0, existing: 0, code };
   if (!res.needed) return res;
@@ -122,6 +139,13 @@ export function checkCases({ rows, changed, addedTests, existingTests = "", stic
   if (present && (sticky ?? []).length) {
     const has = (rows ?? []).some((r) => !r.na && STICKY_CASE.test(`${r.case} ${r.expect}`) && STICKY_EMPTY.test(`${r.case} ${r.expect}`));
     if (!has) res.problems.push(`앞 값을 남기는 코드 ${sticky.length}곳(${sticky.slice(0, 3).map((x) => `${x.file}:${x.line} \`${x.text}\``).join(", ")})이 있는데 '값이 있다가 다음·마지막 응답이 비거나 실패하는 경우'(값→null)가 표에 없음 — [되풀이]에 그 경우와 테스트를 적을 것. 앞 값을 남기는 게 맞으면 기대 동작에 이유를 적는다`);
+  }
+  // 2.134.0: 완료 기준(done_when)마다 '(완료 N)'을 붙인 줄이 있어야 한다(허브 #668 재현 3차·9차 두 번 같은 기준의 테스트가 빠져 1차 FAIL).
+  // 지시로만 두었더니 다시 빠졌다 — 그래서 기계로 본다. 코드로 확인할 게 없는 기준은 '해당 없음 — 이유' 줄에 붙여도 된다.
+  if (present && mode !== "fix" && doneWhen > 0) {
+    const tagged = new Set((rows ?? []).flatMap((r) => doneTags(`${r.case} ${r.expect} ${r.test}`)));
+    const lack = Array.from({ length: doneWhen }, (_, i) => i + 1).filter((n) => !tagged.has(n));
+    if (lack.length) res.problems.push(`완료 기준 ${lack.map((n) => `${n}번`).join("·")}을 지키는 줄이 표에 없음 — 그 기준을 지키는 줄의 첫 칸 끝에 '(완료 N)'을 붙이고 테스트를 적을 것(코드로 확인할 게 없으면 '해당 없음 — 이유' 줄에 붙인다)`);
   }
   // 2.114.0: 동시 실행 상태·만료 시각·중단(abort) 코드가 있으면 그 모양의 경우를 적었어야 한다(허브 #668 재현 시험장 #648).
   if (present && shapes) for (const p of shapeProblems(rows, shapes)) res.problems.push(p);
@@ -253,7 +277,7 @@ export const SHAPE_RULES = {
     // '실제 쓰기'를 쓰기 함수가 시작된 때로 셈 — ① 다시 읽어 보니 같은 메모라 PATCH 없이 written → done·lastOk 성공으로 기록(다음 복구가 reused로 막힘)
     // ② A가 다시 읽기만 하는 중(PATCH 전)인데 '진행 중'이라 B(skip=same)를 써 버림. 시험장 #702(재현 4차 '실제로 안 썼는데 written')와 같은 뿌리라 두 번째다.
     need2: [/(같은\s*값|변경\s*없|달라진\s*것\s*없|안\s*씀|안\s*쓴|쓰지\s*않|생략|다시\s*읽기만|재조회만|PATCH\s*(전|없이|0회)|unchanged|no.?op)[^|]{0,80}(성공|done|written|쓰기\s*기록|기록|진행\s*중|lastOk|lastIssued)[^|]{0,30}(아님|아니|안\s*바|바꾸지|그대로|않|으로\s*치지|로\s*안\s*침|안\s*침)/i],
-    hint2: "'실제 쓰기'는 되돌릴 수 없는 바깥 호출(PATCH·POST)을 보낸 순간부터다 — 다시 읽어 보니 같은 값이라 안 썼거나(생략) 다시 읽기만 하는 중인 것은 성공(done·written)도 쓰기 기록(lastOk 등)도 진행 중인 쓰기도 아니다. 쓰기 함수는 'written'·'unchanged'·'failed' 셋을 돌려주거나 바깥 호출 직전에 알려 주게 짜고, 그 경우를 표에 적고 테스트할 것(시험장 #765·#702)",
+    hint2: "'실제 쓰기'는 되돌릴 수 없는 바깥 호출(PATCH·POST)을 보낸 순간부터다 — 다시 읽어 보니 같은 값이라 안 썼거나(생략) 다시 읽기만 하는 중인 것은 성공(done·written)도 쓰기 기록(lastOk 등)도 진행 중인 쓰기도 아니다. 쓰기 함수는 'written'·'unchanged'·'failed' 셋을 돌려주거나 바깥 호출 직전에 알려 주게 짜고, 그 경우를 표에 적고 테스트할 것(시험장 #765·#702) 'unchanged'는 저장된 것이 쓸 내용 전체(시각 칸 포함)와 같을 때만이다(2.134.0).",
     hint: "'실제 쓰기를 시작하기 전에 실패'(다시 읽기 실패·토큰 없음·시간 초과)와 '실제 쓰기가 실패'를 [실패]에 따로 적고, 앞의 것은 쓰기 기록(lastIssued·lastOk 등)을 바꾸지 않음을 테스트할 것 — 실제로 쓰지 않았으면 '썼다'·'쓰기 실패'로 기록하지 않는다(시험장 #702·#715)",
   },
   // (2) 건너뛰기(같은 값 생략·재사용) 판단을 부른 때가 아니라 앞 쓰기가 끝난 뒤에 함 — 앞 쓰기가 진행 중에 들어온 '확인 시각만 더 새 값'이 건너뛰어짐.
@@ -469,7 +493,7 @@ export function runCheck({ startSha, execFile, mode = "implement" } = {}) {
   const { changed, added, existing, codeLines } = collect(startSha);
   let order = null;
   try { if (execFile && fs.existsSync(execFile)) order = writeOrder(JSON.parse(fs.readFileSync(execFile, "utf8"))); } catch { order = null; }
-  return { rows, res: checkCases({ rows, changed, addedTests: added, existingTests: existing, sticky: mode === "fix" ? [] : stickySites(codeLines), shapes: mode === "fix" ? null : shapeSites(codeLines), order, present, mode }) };
+  return { rows, res: checkCases({ rows, changed, addedTests: added, existingTests: existing, sticky: mode === "fix" ? [] : stickySites(codeLines), shapes: mode === "fix" ? null : shapeSites(codeLines), order, present, mode, doneWhen: mode === "fix" ? 0 : doneWhenCount() }) };
 }
 
 /** 2.114.0: 실행 기록이 있고 파일을 바꿨는데 검증 명령이 0번이면 true. 기록이 없거나 못 읽으면 false(기록 없다고 막지 않음 — tool-rules.mjs와 같은 기준). */
