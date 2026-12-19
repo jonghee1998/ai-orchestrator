@@ -46,3 +46,8 @@ test("groupByMajor: newest major first, every note kept in order", () => {
   assert.deepEqual(g.flatMap((x) => x.notes), PATCH_NOTES);
   assert.deepEqual(groupByMajor([{ version: "2.0.0", date: "2026-01-01", title: "t", items: ["a"] }, { version: "1.2.0", date: "2026-01-01", title: "t", items: ["a"] }, { version: "1.0.0", date: "2026-01-01", title: "t", items: ["a"] }]).map((x) => [x.major, x.notes.length]), [[2, 1], [1, 2]]);
 });
+
+test("3.0 준비: 큰 번호 묶음은 3 → 2 순서, 3.0.0과 2.x가 섞여도 묶음이 둘", () => {
+  const g = groupByMajor([{ version: "3.0.0", date: "2026-12-20", title: "t", items: ["i"] }, { version: "2.132.0", date: "2026-12-19", title: "t", items: ["i"] }, { version: "2.131.0", date: "2026-12-19", title: "t", items: ["i"] }]);
+  assert.deepEqual(g.map((x) => [x.major, x.notes.length]), [[3, 1], [2, 2]]);
+});
