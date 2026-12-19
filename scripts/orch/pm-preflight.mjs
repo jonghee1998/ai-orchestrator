@@ -19,7 +19,7 @@ import { execFileSync, spawnSync } from "node:child_process";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { impactViolations, waivedFiles, ARCH_WAIVER_RE } from "./doc-sync.mjs";
 import { addedLinesByFile, wordingHits, wordingMessages } from "./wording.mjs";
-import { parseCases, checkCases, summaryNote, isTestPath, isCodeFile, diffCodeLines, stickySites, shapeSites, CASES_FILE } from "./case-check.mjs";
+import { parseCases, checkCases, summaryNote, isTestPath, isCodeFile, diffCodeLines, stickySites, shapeSites, CASES_FILE, notOwnCode } from "./case-check.mjs";
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 export const LINE_PREFIX = "pm-preflight:";
@@ -191,7 +191,8 @@ export function runPreflight({ cwd = process.cwd(), base = "origin/main", run = 
     const cf = casesFile ? path.resolve(cwd, casesFile) : path.join(cwd, CASES_FILE);
     let text = "", present = false;
     try { text = fs.readFileSync(cf, "utf8"); present = true; } catch { /* 없음 */ }
-    const tests = changed.filter(isTestPath);
+    const own = changed.filter((f) => !notOwnCode(f));   // 2.143.0: 가져다 쓰는 도구(.claude/)는 이 PR 코드로 안 봄(엔진 case-check.collect와 같게)
+    const tests = own.filter(isTestPath);
     let added = "";
     try { if (tests.length) added = git("diff", "--no-renames", "-U0", `${mb}...HEAD`, "--", ...tests).split("\n").filter((l) => l.startsWith("+") && !l.startsWith("+++")).map((l) => l.slice(1)).join("\n"); } catch { /* 없음 */ }
     // 2.110.0: 저장소에 이미 있는 테스트 이름도 '지킴'으로 친다(엔진 case-check.collect와 같게, #699 검수).
@@ -206,11 +207,11 @@ export function runPreflight({ cwd = process.cwd(), base = "origin/main", run = 
     // 2.114.0: 동시 실행 상태·시각 비교·중단 코드 모양도 엔진 구현 검사와 같게(허브 #668).
     let sticky = [], shapes = null;
     try {
-      const code = changed.filter(isCodeFile);
+      const code = own.filter(isCodeFile);
       if (code.length) { const lines = diffCodeLines(git("diff", "--no-renames", "-U40", `${mb}...HEAD`, "--", ...code)); sticky = stickySites(lines); shapes = shapeSites(lines); }
     } catch { /* 없음 */ }
     const rows = parseCases(text);
-    const res = checkCases({ rows, changed, addedTests: added, existingTests: existing, sticky, shapes, present, mode: "implement" });
+    const res = checkCases({ rows, changed: own, addedTests: added, existingTests: existing, sticky, shapes, present, mode: "implement" });
     if (res.needed) {
       caseNote = summaryNote(res, rows);
       if (res.ok) parts.push(`경우 표 ${res.real}개·테스트 ${res.covered}/${res.real}`);

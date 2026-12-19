@@ -189,3 +189,16 @@ test("3.0 준비(사람 결정 12-19 '3.0은 속도개선 확실히 잡은순간
   assert.equal(versionCheck({ name: "엔진 VERSION", changed: true, head: "2.133.0", base: "3.0.0" }).ok, false);
   assert.equal(topPatchVersion('export const PATCH_NOTES = [\n  { version: "3.0.0", date: "2026-12-20" },\n  { version: "2.132.0" }'), "3.0.0");
 });
+
+test("2.143.0 pm-preflight: 가져다 쓰는 도구(.claude/ 스킬 스크립트)만 넣은 PR은 경우 표를 요구하지 않음 — 시험장 공통 도구 PR", () => {
+  const { dir, git, w } = repo();
+  try {
+    w(".claude/skills/impeccable/scripts/live.js", "let current = null;\nexport function f(got) { if (got) current = got; if (Date.now() > Number(got)) return current; return current; }\n");
+    w(".claude/skills/impeccable/SKILL.md", "# impeccable\n");
+    git("add", "-A"); git("commit", "-qm", "tools");
+    const r = runPreflight({ cwd: dir, base: "base", fetch: false });
+    assert.ok(!r.details.some((d) => /경우 표|앞 값을 남기는 코드/.test(d)), r.details.join("\n"));
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});

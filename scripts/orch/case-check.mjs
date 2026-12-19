@@ -20,6 +20,7 @@ import { readTestSwitches } from "./test-switches.mjs";
 import { summarizeTools } from "./tools.mjs";
 import { toolRuleViolations } from "./tool-rules.mjs";
 import { addedLinesByFile, wordingHits, wordingMessages } from "./wording.mjs";
+import { MOCKUP_MARK } from "./mockup.mjs";   // 2.143.0 화면 시안
 
 export const CASES_FILE = ".orch/CASES.md";
 /** 표에 꼭 따져 볼 묶음(모든 코드 공통, core.CASE_GROUPS). 2.105.0 CASE_TABLE_CASES에 겹침·되풀이·경계를 더했다(#668·#670·#686). */
@@ -468,12 +469,18 @@ function git(...args) {
   try { return execFileSync("git", args, { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"], maxBuffer: 1 << 28 }).trim(); } catch { return ""; }
 }
 
+/**
+ * 2.143.0: 경우 표가 보지 않는 경로 — 엔진 작업 파일(.orch/)과 가져다 쓰는 도구(.claude/ 스킬·에이전트, 구현 AI는 못 고침).
+ * 시험장에 공통 도구를 넣는 PM PR이 impeccable 스크립트(1만 줄)를 '이 PR 코드'로 읽어 경우 표 ❌ 7개가 나왔다.
+ */
+export const notOwnCode = (f) => /^\.(orch|claude)\//.test(String(f ?? ""));
+
 /** 지금 작업 폴더(커밋 안 한 것 포함)에서 startSha 대비 바뀐 파일과 테스트 파일 추가 줄. */
 export function collect(startSha) {
   const changed = [...new Set([
     ...git("diff", "--name-only", "--no-renames", startSha).split("\n"),
     ...git("ls-files", "--others", "--exclude-standard").split("\n"),
-  ].filter(Boolean).filter((f) => !f.startsWith(".orch/")))];
+  ].filter(Boolean).filter((f) => !notOwnCode(f)))];
   const tests = changed.filter(isTestPath);
   let added = tests.length ? git("diff", "--no-renames", "-U0", startSha, "--", ...tests).split("\n").filter((l) => l.startsWith("+") && !l.startsWith("+++")).map((l) => l.slice(1)).join("\n") : "";
   for (const t of tests) {   // 새 파일(추적 안 함)은 diff에 안 나온다 → 통째로
@@ -597,9 +604,12 @@ if (import.meta.url === pathToFileURL(process.argv[1] ?? "").href) {
     const { res } = runCheck({ startSha, mode, execFile: path.join(process.env.RUNNER_TEMP ?? ".", "claude-execution-output.json") });
     console.log(res.needed ? (res.ok ? `경우 표 ✅ ${res.covered}/${res.real}` : `경우 표 모자람: ${res.problems.join(" / ")}`) : "코드 변경 없음 — 경우 표 필요 없음");
     for (const w of res.warnings) console.log(`경고: ${w}`);
-    let retry = res.needed && !res.ok;
+    // 2.143.0 화면 시안: 경우 표를 요구하지 않는다(새 테스트도 안 만듦). 아래 검증 명령·도구 규칙·금지 문구는 그대로 본다.
+    const mockup = fs.existsSync(path.join(process.env.RUNNER_TEMP ?? ".", MOCKUP_MARK));
+    if (mockup) console.log("화면 시안 — 경우 표 검사 건너뜀");
+    let retry = !mockup && res.needed && !res.ok;
     // 2.113.0 시험장 전용: forceCaseRetry 스위치면 표가 맞아도 한 번 채우기 단계를 돌려 '이어서 채우기' 경로를 실제로 시험한다.
-    if (!retry && res.needed && mode !== "fix" && readTestSwitches(process.env)?.forceCaseRetry) {
+    if (!retry && !mockup && res.needed && mode !== "fix" && readTestSwitches(process.env)?.forceCaseRetry) {
       retry = true;
       res.problems = ["시험장 시험(forceCaseRetry): 표를 한 번 더 훑어 빠진 경우만 더하세요. 다 맞으면 아무것도 바꾸지 말고 끝내세요."];
       console.log("시험장 시험 스위치: 경우 표 채우기 단계를 일부러 한 번 돌림");

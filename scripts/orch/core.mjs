@@ -7,6 +7,7 @@
 // - Verdict = trusted Codex review-state on the exact PR head SHA + CI check runs.
 
 import { WORDING_IMPL, WORDING_REVIEW } from "./wording.mjs";   // 2.142.0 문구 규칙
+import { MOCKUP_KIND, MOCKUP_PLAN_RULE, mockupProblems, mockupRules } from "./mockup.mjs";   // 2.143.0 화면 시안
 import { TIMERS, parkedSince, minutesSince, cancelledState, isPlanIssue } from "./reconcile.mjs";
 import { withTestSwitches } from "./test-switches.mjs";
 export { isPlanIssue };
@@ -112,6 +113,7 @@ export function validatePlan(p) {
   }
   if (p.auto_merge !== undefined && typeof p.auto_merge !== "boolean") return err("auto_merge는 true/false입니다.");
   if (p.try !== undefined && !(typeof p.try === "string" && p.try.length <= 2000)) return err("try는 2000자 이내 문자열입니다.");
+  if (p.kind !== undefined && p.kind !== MOCKUP_KIND) return err(`kind는 "${MOCKUP_KIND}"(화면 시안)만 쓸 수 있습니다(보통 계획은 kind를 빼세요).`);
   if (p.after !== undefined && !(Array.isArray(p.after) && p.after.length <= 10 && p.after.every((x) => Number.isInteger(x) && x > 0))) return err("after는 먼저 끝나야 하는 Issue 번호 배열(최대 10개)입니다.");
   return {
     ok: true,
@@ -124,6 +126,7 @@ export function validatePlan(p) {
       try: isStr(p.try) ? p.try.trim() : "",
       // 비어 있으면 넣지 않는다: 정규화 결과는 계획 해시(감사 통과 표시)에 쓰이므로, after 없는 기존 계획의 해시를 바꾸지 않는다.
       ...(p.after?.length ? { after: [...new Set(p.after)] } : {}),
+      ...(p.kind ? { kind: p.kind } : {}),   // 2.143.0: 시안만(없는 기존 계획의 해시는 그대로)
       steps: p.steps.map((s) => ({
         id: s.id,
         title: s.title.trim(),
@@ -1031,8 +1034,8 @@ function unwritableInText(text) {
   return null;
 }
 
-export function lintPlan(plan) {
-  const out = [];
+export function lintPlan(plan, impact = {}) {
+  const out = [...mockupProblems(plan, impact)];   // 2.143.0 화면 시안: 한 단계·화면 파일만
   for (const s of plan?.steps ?? []) {
     const hits = [
       ...(s.paths ?? []).filter((x) => IMPL_UNWRITABLE.some((re) => re.test(String(x).replace(/^\.\//, "")))).map((x) => ["paths", x]),
@@ -1085,6 +1088,7 @@ export const PLAN_AUDIT_CRITERIA = [
   "- `paths`·`needs`(병렬 실행용): 스텝 2개 이상인데 빠진 스텝이 있으면 low로 적는다(동시 실행이 안 걸림). 있으면: 같은 파일(공용 타입·설정·package.json·문서 목차 등)을 함께 바꾸는 스텝이 `needs`로 이어져 있는지, `paths`가 실제로 바뀔 파일을 다 덮는지 본다. 동시에 진행된 두 스텝이 같은 파일을 바꾸면 뒤 스텝을 다시 하게 된다.",
   "- 모델(`model`)·`auto_merge`·`max_retries` 선택이 위험도에 맞는지.",
   PLAN_CASE_TABLE,
+  MOCKUP_PLAN_RULE,
 ];
 
 /** 구현 AI가 실행할 수 없는 명령(2.91.0, lintPlan의 OFFLIST와 같은 목록에서 만든다 — 글과 검사가 어긋나지 않게). */
@@ -1235,6 +1239,10 @@ const stepBlock = (plan, step) => [
  */
 export function implementPrompt(plan, stepId, lanes = null) {
   const step = plan.steps.find((s) => s.id === stepId);
+  // 2.143.0 화면 시안: 짧은 지시(경우 표·전체 테스트·자기 검수 절차 없음). 금지 문구 규칙은 그대로.
+  if (plan.kind === MOCKUP_KIND) {
+    return ["너는 이 저장소의 개발자다. 아래 화면 시안 하나를 만든다.", ...stepBlock(plan, step), ...mockupRules(step, { wording: WORDING_IMPL, shellOne: IMPL_SHELL_ONE })].filter(Boolean).join("\n\n");
+  }
   const isDone = lanes ? (s) => (lanes.passed ?? []).includes(s.id) : (s) => s.id < stepId;
   const done = plan.steps.filter(isDone).map((s) => `- Step ${s.id}. ${s.title} (완료, 이미 코드에 반영됨)`);
   const others = lanes ? plan.steps.filter((s) => (lanes.concurrent ?? []).includes(s.id)) : [];
@@ -1280,8 +1288,8 @@ export function fixPrompt(plan, stepId, { round, maxRetries, findings, reviewBod
     !f.length && !r.length && !ci.length ? "## 지적 내용\n자동 수집된 지적이 없다. 완료 기준을 다시 점검하고 누락된 부분을 보완한다." : "",
     f.length || r.length ? FIX_CLASS : "",
     f.length || r.length ? FIX_SPEC : "",
-    f.length || r.length ? FIX_CASES : "",
-    ...RULES(step),
+    f.length || r.length ? (plan.kind === MOCKUP_KIND ? "" : FIX_CASES) : "",
+    ...(plan.kind === MOCKUP_KIND ? mockupRules(step, { wording: WORDING_IMPL, shellOne: IMPL_SHELL_ONE }) : RULES(step)),   // 2.143.0 화면 시안
   ].filter(Boolean).join("\n\n");
 }
 

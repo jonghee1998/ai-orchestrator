@@ -29,6 +29,7 @@ import { readTestSwitches, fakeLimitTranscript } from "./test-switches.mjs";
 import { applyWeeklyLock } from "./weekly-lock.mjs";
 import { countAutoResumes, MAX_AUTO_RESUMES } from "./pm-unblock.mjs";
 import { SCREEN_OK, SCREEN_REVIEW, screenAskMark, screenGateFiles, screenApproved, screenAskText } from "./screen-gate.mjs";
+import { isMockup, mockupProblems, mockupOutside, MOCKUP_MARK } from "./mockup.mjs";   // 2.143.0 화면 시안
 import { OUTSIDE_LABEL, OUTSIDE_MARK, PM_LABEL as OUTSIDE_PM_LABEL, outsidePrs, listedNumbers, outsideLine, outsideBody, uiOf } from "./outside-work.mjs";
 
 const env = process.env;
@@ -808,6 +809,11 @@ async function deferStart(run, busy, verb = "시작") {
 
 
 async function freshStart(run) {
+  // 2.143.0: 시안 계획이 규칙(한 단계·화면 파일만)을 어기면 시작하지 않는다 — 계획 감사를 거치지 않고 orch:go를 붙여도.
+  if (isMockup(run.plan)) {
+    const probs = mockupProblems(run.plan, (await readMainImpactMap()) ?? {});
+    if (probs.length) return block(run, `화면 시안 계획 규칙에 맞지 않아 시작하지 않습니다: ${probs.map((p) => p.body.replace(/^\[자동 검사\]\s*/, "")).join(" / ")}`, null, "plan");
+  }
   const main = await gh().get("/git/ref/heads/main");
   try {
     await gh().post("/git/refs", { ref: `refs/heads/${C.runBranch(run.n)}`, sha: main.object.sha });
@@ -902,6 +908,8 @@ async function evaluatePR(prNumber, { reviewRunFailed = false, reviewRunAt = nul
   }
   // 2.23.0: 동시 실행 레인 PR이 먼저 합쳐진 다른 스텝과 겹치면(GitHub는 충돌 PR에 CI를 돌리지 않음) 다시 구현한다.
   if (run.lane != null && pr.mergeable === false) return redoConflict(run, pr, "run 브랜치와 충돌");
+  // 2.143.0 화면 시안: AI 검수 없이 '화면 파일만 바꿨나' + CI(화면 검사·폰 사진)로만 판정한다.
+  if (isMockup(run.plan)) return evaluateMockup(run, pr);
   const comments = await gh().all(`/issues/${pr.number}/comments`);
   const codex = C.codexVerdict(comments, pr.head.sha);
   const ci = C.ciVerdict(await ro().all(`/commits/${pr.head.sha}/check-runs`), SELF_CHECKS);
@@ -1087,9 +1095,29 @@ async function recoverClosedStepPR(pr) {
   return block(run, `검수 중인 스텝 PR #${pr.number}이 합쳐지지 않고 닫혔습니다.`, pr.html_url, "review");
 }
 
-const REVIEWER_TEXT = { codex: "Codex 지적 없음", claude: "Claude(Opus) 대체 검수 PASS" };
+const REVIEWER_TEXT = { codex: "Codex 지적 없음", claude: "Claude(Opus) 대체 검수 PASS", screen: "화면 시안: 화면 파일만 바뀜(AI 검수 없음)" };
 
-const REVIEWER_SHORT = { codex: "Codex", claude: "Claude Opus (대체)" };
+const REVIEWER_SHORT = { codex: "Codex", claude: "Claude Opus (대체)", screen: "없음 (화면 시안)" };
+
+/**
+ * 2.143.0 화면 시안 스텝 판정. 화면 밖(데이터·테스트·설정) 파일을 바꿨으면 수정 라운드, CI 진행 중이면 기다림,
+ * CI 실패면 수정 라운드, 통과면 바로 통과(검수 AI를 부르지 않음). 금지 문구는 구현 단계(case-check)가 이미 막았다.
+ */
+async function evaluateMockup(run, pr) {
+  const step = run.plan.steps.find((s) => s.id === run.state.step) ?? {};
+  const files = (await gh().all(`/pulls/${pr.number}/files?per_page=100`).catch(() => null)) ?? null;
+  if (!files) return { run, pr, codex: { result: "none" }, fallback: false };   // 못 읽으면 다음 이벤트에서 다시(통과시키지 않음)
+  const outside = mockupOutside(files.map((f) => f.filename), (await readMainImpactMap()) ?? {}, step);
+  if (outside.length) {
+    const why = `화면 시안은 화면 파일만 바꿉니다 — 화면 밖 파일 ${outside.length}개(${outside.slice(0, 5).map((f) => `\`${f}\``).join(", ")})를 원래대로 되돌리고(새 파일이면 \`git rm\`) 보일 글·숫자는 화면 파일 안에 고정 글로 적으세요`;
+    return onFail(run, pr, why, { note: why });
+  }
+  const ci = C.ciVerdict(await ro().all(`/commits/${pr.head.sha}/check-runs`), SELF_CHECKS);
+  log(`PR #${pr.number} (화면 시안) head ${pr.head.sha.slice(0, 7)}: files ok, ci=${ci.result}`);
+  if (ci.result === "failure") return onFail(run, pr, `화면 검사(CI) 실패: ${ci.failed.map((x) => x.name).join(", ")}`);
+  if (ci.result !== "success") return { run, pr, codex: { result: "none" }, fallback: false };
+  return onPass(run, pr, "screen");
+}
 const reviewerCell = (info) => (info.provisional ? "Codex (임시) → Claude 재검수" : REVIEWER_SHORT[info.reviewer] ?? "-");
 
 async function onPass(run, pr, reviewer = "codex", { appLimit = false } = {}) {
@@ -1729,7 +1757,7 @@ async function dispatchNextPlan(why, { ifIdle = false } = {}) {
   }
 }
 
-async function onFail(run, pr, reason, { redesign = null } = {}) {
+async function onFail(run, pr, reason, { redesign = null, note = null } = {}) {
   const st = run.state;
   const max = run.plan.max_retries;
   if ((st.retries ?? 0) >= max) {
@@ -1740,7 +1768,7 @@ async function onFail(run, pr, reason, { redesign = null } = {}) {
     log(`#${run.n} step ${st.step}: ${redesign.why} -> PM redesign`);
     return block(run, `${C.REDESIGN_PREFIX}: ${reason} — ${redesign.why}. 같은 방식으로 세 번째 고치기 대신 PM이 방식·범위를 다시 정합니다`, pr.html_url, "work");
   }
-  await save(run, { status: "fixing", retries: (st.retries ?? 0) + 1, fixFrom: pr.head.sha, requestedAt: now() },
+  await save(run, { status: "fixing", retries: (st.retries ?? 0) + 1, fixFrom: pr.head.sha, requestedAt: now(), fixNote: note },   // 2.143.0 fixNote: 검수 댓글이 없는 실패(화면 시안)의 이유를 고치기 지시에
     `🔁 Step ${st.step} 검증 실패: ${reason}. Claude에게 수정을 맡겼습니다 (${(st.retries ?? 0) + 1}/${max}).`);
   await dispatchWork(run, "fix");
 }
@@ -2164,7 +2192,7 @@ async function prepare() {
     const { inline, reviews } = await reviewFindingsFor(pr.number, head);
     const ci = C.ciVerdict(await ro().all(`/commits/${head}/check-runs`), SELF_CHECKS);
     prompt = C.fixPrompt(run.plan, step, {
-      round: st.retries, maxRetries: run.plan.max_retries, findings: inline, reviewBodies: reviews, ciFailed: ci.failed,
+      round: st.retries, maxRetries: run.plan.max_retries, findings: inline, reviewBodies: [...reviews, ...(st.fixNote ? [st.fixNote] : [])], ciFailed: ci.failed,
     });
     prompt = withToolGuide(prompt, run.plan, step, "fix", ci.failed);
   }
@@ -2175,7 +2203,9 @@ async function prepare() {
   if (!st.mergeMain && !st.ciFix) setOutput("start_sha", git("rev-parse", "HEAD"));
   // 2.129.0 미리 검수: 어려운 스텝(동시 실행·대기 뒤 모양)이면 PR 열기 전에 다른 Claude 세션이 검수한다(prereview.mjs gate가 모양을 보고 정함).
   // 정식 검수와 같은 지시를 쓰려고 여기서 만들어 둔다. 변경 범위 기준은 이 작업의 시작 커밋.
-  if (mode === "implement") {
+  // 2.143.0 화면 시안: 미리 검수(검수 지시 파일이 없으면 건너뜀)·경우 표 검사를 하지 않는다는 표시. 금지 문구·검증 명령 검사는 그대로.
+  if (isMockup(run.plan)) { try { fs.writeFileSync(path.join(env.RUNNER_TEMP ?? ".", MOCKUP_MARK), ""); } catch (e) { log(`시안 표시 못 남김: ${e.message}`); } }
+  if (mode === "implement" && !isMockup(run.plan)) {
     try { fs.writeFileSync(path.join(env.RUNNER_TEMP ?? ".", "review-base.md"), C.reviewPrompt(run.plan, step, git("rev-parse", "HEAD"), { reviewer: "claude" })); }
     catch (e) { log(`미리 검수 지시 못 만듦(건너뜀): ${e.message}`); }
     // 2.136.0: Codex 미리 검수용 지시와 결과 모양(정식 Codex 검수와 같은 것).

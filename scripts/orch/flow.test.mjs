@@ -4630,3 +4630,85 @@ test("2.141.0 검수 지적: 수정 커밋이 화면 파일을 처음 더한 최
     db.screensRun = false; db.impactMap = null; db.prFiles = null;
   }
 });
+
+// 2.143.0 재발 방지: 화면 시안 계획(kind: "mockup") — 12-19 사용자 "지금 나오는 시안, 데이터 건드릴거 없이 금방 나와야하는거아니야?"
+// 한 단계, 검수 AI를 부르지 않고 '화면 파일만' + CI(화면 검사·사진)로 통과, 최종 반영은 여전히 orch:screen-ok 뒤.
+const mockupPlan = (steps, paths = ["src/ui/"]) => `시안\n\n\`\`\`json\n${JSON.stringify({
+  kind: "mockup", goal: "화면 시안",
+  steps: Array.from({ length: steps }, (_, i) => ({ id: i + 1, title: `시안${i + 1}`, task: "고정 글로 화면만", done_when: ["npm run typecheck 통과"], paths })),
+})}\n\`\`\``;
+
+test("2.143.0 화면 시안: 검수 AI 없이 화면 파일만 + CI 통과로 스텝 통과 → 최종 PR은 orch:screen-ok 대기", async () => {
+  closeOthers();
+  db.screensRun = true;
+  db.impactMap = { uiPaths: ["src/ui/**"], dataPaths: ["src/lib/db.mjs"] };
+  const savedFiles = db.compareFiles;
+  db.compareFiles = ["src/ui/page.mjs"];
+  db.finalSha = null; db.compareCommits = null;
+  try {
+    const issue = db.newIssue(mockupPlan(1));
+    const n = issue.number;
+    await fire("issues", { action: "labeled", label: { name: "orch:go" }, sender: { login: "o" }, issue });
+    assert.equal(state(n).status, "implementing");
+    const s = "c7e1".repeat(10);
+    db.refs[C.stepBranch(n, 1)] = s;
+    const before = db.dispatches.length;
+    await publish(n, "implement", 1);
+    const pr = state(n).pr;
+    assert.equal(state(n).status, "reviewing");
+    db.checks[s] = [{ name: "screens", status: "in_progress", conclusion: null, html_url: "u" }];
+    await ciDone(pr);
+    assert.equal(state(n).status, "reviewing", "CI 전에는 기다림");
+    ciPass(s);
+    await ciDone(pr);
+    assert.ok(!db.comments[pr]?.some((c) => /@codex review/.test(c.body)), "Codex를 부르지 않음");
+    assert.ok(!db.comments[n].some((c) => /검수를 요청했습니다/.test(c.body)), "검수 AI를 부르지 않음");
+    assert.ok(!db.dispatches.slice(before).some((d) => /review/.test(JSON.stringify(d))), "검수 워크플로 없음");
+    assert.ok(state(n).finalPr, "최종 PR 열림");
+    assert.equal(state(n).stepInfo["1"].reviewer, "screen", "검수자 기록 = 화면 시안");
+    assert.match(db.issues[state(n).finalPr].body, /없음 \(화면 시안\)/, "완공 보고서 검수자 칸");
+    assert.equal(state(n).screenGate, true, "최종 반영은 사진 확인(orch:screen-ok) 뒤");
+  } finally {
+    db.screensRun = false; db.impactMap = null; db.compareFiles = savedFiles;
+  }
+});
+
+test("2.143.0 화면 시안: 데이터 파일을 바꾸면 통과시키지 않고 이유를 고치기 지시에 넘김", async () => {
+  closeOthers();
+  db.impactMap = { uiPaths: ["src/ui/**"], dataPaths: ["src/lib/db.mjs"] };
+  const savedFiles = db.compareFiles;
+  db.compareFiles = ["src/ui/page.mjs", "src/lib/db.mjs"];
+  try {
+    const issue = db.newIssue(mockupPlan(1));
+    const n = issue.number;
+    await fire("issues", { action: "labeled", label: { name: "orch:go" }, sender: { login: "o" }, issue });
+    const s = "c7e2".repeat(10);
+    db.refs[C.stepBranch(n, 1)] = s;
+    await publish(n, "implement", 1);
+    ciPass(s);
+    await ciDone(state(n).pr);
+    assert.equal(state(n).status, "fixing", "화면 밖 파일 → 고치기");
+    assert.match(state(n).fixNote, /src\/lib\/db\.mjs/);
+    assert.ok(!state(n).finalPr);
+  } finally {
+    db.impactMap = null; db.compareFiles = savedFiles;
+  }
+});
+
+test("2.143.0 화면 시안: 두 단계이거나 데이터 경로를 적은 시안 계획은 orch:go를 붙여도 시작하지 않음", async () => {
+  closeOthers();
+  db.impactMap = { uiPaths: ["src/ui/**"], dataPaths: ["src/lib/db.mjs"] };
+  try {
+    for (const body of [mockupPlan(2), mockupPlan(1, ["src/lib/db.mjs"]), mockupPlan(1, ["tests/x.test.mjs"])]) {
+      const issue = db.newIssue(body);
+      const before = db.dispatches.length;
+      await fire("issues", { action: "labeled", label: { name: "orch:go" }, sender: { login: "o" }, issue });
+      assert.equal(state(issue.number).status, "blocked", body.slice(0, 80));
+      assert.match(state(issue.number).reason, /화면 시안 계획 규칙/);
+      assert.equal(db.dispatches.length, before, "구현을 부르지 않음");
+      issue.state = "closed";
+    }
+  } finally {
+    db.impactMap = null;
+  }
+});

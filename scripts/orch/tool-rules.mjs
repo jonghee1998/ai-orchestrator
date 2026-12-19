@@ -47,7 +47,9 @@ export function toolRuleViolations({ summary, files, uiPaths, skillPaths = {}, i
   if (summary.deferred) out.push("결과를 기다리지 않고 나중에 깨우기(`ScheduleWakeup` 등)로 넘겼습니다. 이 환경은 세션이 끝나면 다시 깨어나지 않으니, 테스트는 끝날 때까지 기다려 결과를 확인해야 합니다.");
   const res = (Array.isArray(uiPaths) ? uiPaths : []).filter((x) => typeof x === "string" && x).map(globRe);
   const ui = res.length ? changed.filter((f) => res.some((r) => r.test(f))) : [];
-  if (ui.length && !(summary.skills ?? []).includes("impeccable")) {
+  // 2.143.0: 다른 스킬처럼 설치돼 있을 때만(installed를 모르면 null → 예전처럼 봄). 시험장 #871: impeccable이 없는 저장소에서
+  // '안 씀'으로 1차 검수 FAIL. 설치 안 된 것은 setup-check가 [설정] 알림으로 따로 잡는다.
+  if (ui.length && !(summary.skills ?? []).includes("impeccable") && (installed == null || installed.includes("impeccable"))) {
     out.push(`화면 파일(${ui.slice(0, 3).map((f) => `\`${f}\``).join(", ")}${ui.length > 3 ? ` 외 ${ui.length - 3}개` : ""})을 바꿨는데 디자인 스킬 impeccable을 쓰지 않았습니다(\`.claude/skills/impeccable/SKILL.md\`를 읽고 따라야 합니다).`);
   }
   for (const [skill, globs] of Object.entries(skillPathsOf({ skillPaths }))) {
