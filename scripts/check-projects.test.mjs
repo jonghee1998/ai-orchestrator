@@ -4,7 +4,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { checkProject, diffDirs, SEC_HEADERS, targetProblems } from "./check-projects.mjs";
+import { checkProject, diffDirs, SEC_HEADERS, targetProblems, lightTestProblems } from "./check-projects.mjs";
 import { projectCaller } from "./engine-callers.mjs";
 
 const HUB = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
@@ -271,6 +271,9 @@ test("U4 데이터 테스트 나누기 (2.101.0): 화면만 목록이 데이터 
   assert.equal(r["U4 데이터 테스트 나누기"].level, "WARN");
   assert.match(r["U4 데이터 테스트 나누기"].text, /light-pytest\.mjs/);
   fs.writeFileSync(ci, ci0 + "\n# node \"$RUNNER_TEMP/orch/tests-needed.mjs\"\n# if: steps.need.outputs.full != 'false'\n# TESTS: ${{ steps.need.outputs.tests }}\n# run: node \"$RUNNER_TEMP/orch/light-pytest.mjs\"\n");
+  // 2.130.0: 데이터 테스트 위치(heavyTestPaths)를 안 적으면 데이터만 기준 모드가 못 켜짐 → WARN, 적으면 OK
+  assert.match(byId(checkProject(PROJ, d, reg))["U4 데이터 테스트 나누기"].text, /못 켜짐/);
+  fs.writeFileSync(path.join(d, "docs/impact-map.json"), JSON.stringify({ envDoc: "docs/ORCH_MANUAL.md", rules: [], lightTestPaths: ["docs/**", "components/**"], heavyTestPaths: ["tests/**/*.py"] }));
   assert.equal(byId(checkProject(PROJ, d, reg))["U4 데이터 테스트 나누기"].level, "OK");
 });
 
@@ -382,4 +385,25 @@ test("2026-12-13 시나리오 SC10: 실제 실행 — 등록부에 없는 저장
   const crosses = text.split("\n").filter((l) => l.startsWith("❌ ") && !l.startsWith("❌ FAIL")).length;
   assert.equal(crosses, total);
   assert.equal(out.status, 1);
+});
+
+test("U4 (2.130.0): 데이터만 기준 모드가 꺼졌거나 못 켜지면 WARN에 이유 — 등록된 모든 저장소에 기본으로 켜지는지 점검", () => {
+  const d = fs.mkdtempSync(path.join(os.tmpdir(), "u4-"));
+  const put = (f, s) => { fs.mkdirSync(path.dirname(path.join(d, f)), { recursive: true }); fs.writeFileSync(path.join(d, f), s); };
+  const map = (m) => put("docs/impact-map.json", JSON.stringify({ lightTestPaths: ["src/ui/**"], ...m }));
+  put("test-data/a.test.mjs", 'import "../src/data/f.mjs";');
+  put("src/data/f.mjs", "export const f = 1;");
+  const files = ["test-data/a.test.mjs", "src/data/f.mjs", "docs/impact-map.json"];
+  map({ heavyTestPaths: ["test-data/**"] });
+  assert.equal(lightTestProblems(d, files).dataOnly, "on");
+  assert.deepEqual(lightTestProblems(d, files).warn, []);
+  map({});   // 데이터 테스트 위치를 안 적음 → 못 켜짐
+  assert.equal(lightTestProblems(d, files).dataOnly, "off");
+  assert.match(lightTestProblems(d, files).warn.join(" "), /못 켜짐\(heavyTestPaths/);
+  map({ heavyTestPaths: ["test-data/**"], lightMode: "allow" });   // 끔
+  assert.match(lightTestProblems(d, files).warn.join(" "), /끔\(lightMode "allow"\)/);
+  put("tests/test_x.py", 'for f in os.listdir("config"): pass');   // 무엇을 읽는지 모름 → 못 켜짐(이유 표시)
+  map({ heavyTestPaths: ["test-data/**"] });
+  assert.match(lightTestProblems(d, [...files, "tests/test_x.py"]).warn.join(" "), /못 켜짐\(파이썬 데이터 테스트 쪽 tests\/test_x\.py/);
+  fs.rmSync(d, { recursive: true, force: true });
 });

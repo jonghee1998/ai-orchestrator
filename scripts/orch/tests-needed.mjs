@@ -30,6 +30,9 @@ const RUNNER_JS = ["**/vitest.config.*", "**/vitest.workspace.*", "**/vite.confi
 /** 엔진이 언제나 데이터로 보는 경로(저장소 dataPaths와 합쳐짐). 저장소 목록이 실수로 이것을 덮어도 전체가 돈다. */
 export const DATA_GLOBS = ["**/*.sql", "**/*.py", "db/**", "**/migrations/**", "**/api/**", "requirements*.txt", "**/fixtures/**", "data/**"];
 
+/** impact-map lightMode → 판단 모드. 안 적으면 '자동'(2.130.0 기본): 목록을 만들 수 있으면 데이터만 기준. "allow"를 적어야 끔. */
+export const lightModeOf = (map) => map?.lightMode === "allow" ? "allow" : map?.lightMode === "data-only" ? "data-only" : "auto";
+
 const match = (f, globs) => globs.find((g) => globRe(g).test(f)) ?? null;
 
 /**
@@ -37,6 +40,10 @@ const match = (f, globs) => globs.find((g) => globRe(g).test(f)) ?? null;
  * @returns {{ full: boolean, why: string }}
  */
 export function decide({ changed, lightPaths, dataPaths = [], event, refs = null, mode = "allow", deps = null, heavyGlobs = [] }) {
+  // 2.130.0 '자동'(impact-map lightMode를 안 적은 저장소의 기본, 사람 지침 "개별로 놀면 안돼" — 모든·새 저장소에 같이):
+  // 데이터 테스트가 불러 쓰는 목록을 다 만들었으면 '데이터만 기준', 못 만들었으면 예전 '화면 경로 기준'(allow)으로 판단한다.
+  // 목록을 못 만든 저장소가 지금보다 느려지지 않게 하려는 것 — 점검(check-projects U4)이 '못 켜짐'과 이유를 알린다.
+  if (mode === "auto") mode = deps instanceof Map && !deps.unknown ? "data-only" : "allow";
   if (event && event !== "pull_request") return { full: true, why: `PR이 아님(${event})` };
   if (!Array.isArray(lightPaths) || lightPaths.length === 0) return { full: true, why: "lightTestPaths 없음(이 저장소는 나누지 않음)" };
   if (!Array.isArray(changed)) return { full: true, why: "바뀐 파일을 알 수 없음" };
@@ -174,20 +181,27 @@ export function stripJsComments(src) {
   return out;
 }
 
-const PY_READ = /\bopen\s*\(|\.(?:read_text|read_bytes|open)\s*\(|\b(?:read_csv|read_json|read_parquet|read_excel|read_table|read_pickle|read_feather|loadtxt|genfromtxt|load|read_sql|connect)\s*\(/g;
+const PY_READ = /\bopen\s*\(|\.(?:read_text|read_bytes|open)\s*\(|\b(?:read_csv|read_json|read_parquet|read_excel|read_table|read_pickle|read_feather|loadtxt|genfromtxt|read_sql)\s*\(|\b(?:np|numpy|torch|joblib)\.load\s*\(|\b(?:sqlite3|duckdb)\.connect\s*\(/g;   // 서버 DB 연결(psycopg 등)은 저장소 파일을 안 읽음 — 파일 DB만
 const PY_LIT = /^[rRbBuU]{0,2}(["'])[^"'\n]*\1$/;
-const PY_DIR = /^(?:ROOT|HERE|BASE|BASE_DIR|ROOT_DIR|REPO|DATA_DIR|Path\(__file__\)(?:\.resolve\(\))?(?:\.parent)*|Path\.cwd\(\)|__file__|os\.path\.dirname\(__file__\))$/;
+const PY_DIR = /^(?:ROOT|HERE|BASE|BASE_DIR|ROOT_DIR|REPO|DATA_DIR|(?:pathlib\.)?Path\(__file__\)(?:\.resolve\(\)|\.absolute\(\))?(?:\.parent|\.parents\[\d\])*|Path\.cwd\(\)|__file__|os\.path\.dirname\((?:os\.path\.abspath\()?__file__\)?\))$/;
+/** 그 파일에서 `이름 = Path(__file__).resolve().parents[1]` 처럼 저장소 안 폴더로 정해진 이름들(root, here 등). */
+export function pyDirNames(text) {
+  const out = new Set();
+  for (const m of String(text).matchAll(/^[ \t]*([A-Za-z_]\w*)[ \t]*=[ \t]*([^\n#]+)/gm)) if (PY_DIR.test(m[2].trim())) out.add(m[1]);
+  return out;
+}
 /** 파이썬 경로 식이 글자로 정해지는지: "a.json", ROOT / "a" / "b.json", os.path.join(ROOT, "a.json"), Path("a.json"). */
-export function pyStaticPath(expr) {
+export function pyStaticPath(expr, dirs = new Set()) {
+  const isDir = (x) => PY_DIR.test(x) || dirs.has(x);
   let e = String(expr ?? "").trim();
   while (/^\(([\s\S]*)\)$/.test(e) && balanced(e.slice(1, -1))) e = e.slice(1, -1).trim();
   if (PY_LIT.test(e)) return true;
   let m = /^(?:pathlib\.)?Path\s*\(([\s\S]*)\)$/.exec(e);
-  if (m) return splitTop(m[1]).every((x) => PY_LIT.test(x.trim()) || PY_DIR.test(x.trim())) && splitTop(m[1]).some((x) => PY_LIT.test(x.trim()));
+  if (m) return splitTop(m[1]).every((x) => PY_LIT.test(x.trim()) || isDir(x.trim())) && splitTop(m[1]).some((x) => PY_LIT.test(x.trim()));
   m = /^os\.path\.join\s*\(([\s\S]*)\)$/.exec(e);
-  if (m) return splitTop(m[1]).every((x) => PY_LIT.test(x.trim()) || PY_DIR.test(x.trim()));
+  if (m) return splitTop(m[1]).every((x) => PY_LIT.test(x.trim()) || isDir(x.trim()));
   const parts = splitSlash(e);
-  if (parts.length > 1) return parts.every((x) => PY_LIT.test(x) || PY_DIR.test(x) || pyStaticPath(x)) && parts.some((x) => PY_LIT.test(x));
+  if (parts.length > 1) return parts.every((x) => PY_LIT.test(x) || isDir(x) || pyStaticPath(x, dirs)) && parts.some((x) => PY_LIT.test(x));
   return false;
 }
 function balanced(s) { let d = 0; for (const c of s) { if (c === "(") d++; else if (c === ")" && --d < 0) return false; } return d === 0; }
@@ -220,18 +234,20 @@ function receiverBefore(text, at) {
   return text.slice(j + 1, at);
 }
 /** 파이썬 읽기 호출 중 하나라도 대상을 글자로 못 정하면 그 이유, 다 정해지면 ''. JS의 dynamicRead와 같은 규칙(Claude 검수 지적 8). */
-function pyDynamicRead(text) {
+export function pyDynamicRead(text) {
+  const dirs = pyDirNames(text);
   for (const m of text.matchAll(PY_READ)) {
     const name = m[0].replace(/\s*\($/, "");
+    if (/\bdef\s+$/.test(text.slice(Math.max(0, m.index - 8), m.index))) continue;   // def connect(...) / def load(...) 는 함수 만들기지 읽기가 아님
     if (name.startsWith(".")) {
       const recv = receiverBefore(text, m.index);
-      if (!pyStaticPath(recv)) return `읽는 파일을 글자로 못 정함(${recv.slice(0, 40)}${name}())`;
+      if (!pyStaticPath(recv, dirs)) return `읽는 파일을 글자로 못 정함(${recv.slice(0, 40)}${name}())`;
       continue;
     }
     const args = argsAt(text, m.index + m[0].length);
     const first = args === null ? "" : (splitTop(args)[0] ?? "");
     if (name === "load" && /\b(?:json|pickle|tomllib|toml|marshal)\.$/.test(text.slice(Math.max(0, m.index - 10), m.index))) continue;   // 파일 객체를 받음: 그 파일을 연 open(...)이 따로 걸린다
-    if (!pyStaticPath(first)) return `읽는 파일을 글자로 못 정함(${name}(${first.slice(0, 40)}))`;
+    if (!pyStaticPath(first, dirs)) return `읽는 파일을 글자로 못 정함(${name}(${first.slice(0, 40)}))`;
   }
   return "";
 }
@@ -272,7 +288,9 @@ const DIR_READ = /\b(?:readdirSync|readdir|opendirSync|opendir|globSync|glob)\s*
 // 자식 프로세스·워커로 다른 스크립트를 돌리면 import로 안 이어진다 → 모름(2.127.0, 스스로 찾은 구멍).
 const RUNS_OTHER = /\b(?:child_process|execFileSync|execFile|execSync|spawnSync|spawn|fork)\b\s*[("]|\bnew\s+Worker\s*\(/;
 const BUILTIN = new Set(builtinModules.map((m) => m.replace(/^node:/, "").split("/")[0]));
-const PY_DYNAMIC = /\.r?glob\s*\(|\bglob\.i?glob\s*\(|\bos\.(?:listdir|scandir|walk)\s*\(|\.iterdir\s*\(|\b(?:subprocess|os\.system|os\.popen)\b|(?<![\w"'])[fF][rR]?["'][^"'\n]*\{|\.format\s*\(|\bimportlib\b|\b__import__\s*\(|["'][^"'\n]*["']\s*\+\s*[A-Za-z_(]|[A-Za-z_)\]]\s*\+\s*["'][^"'\n]*["']|["'][^"'\n]*%[sdrif][^"'\n]*["']\s*%/;
+// 폴더 통째 읽기·다른 프로그램 실행·동적 import만 본다. 글자 잇기·f-string·format으로 만든 경로는 그 값을 넘기는 읽기 호출에서
+// pyDynamicRead가 잡는다(읽기 인자가 글자가 아니면 모름). 모듈 아무 데나 있는 글자 잇기까지 모름으로 보면 파이썬 저장소는 늘 전체가 된다(퀀트 실측 2026-12-19).
+export const PY_DYNAMIC = /\.r?glob\s*\(|\bglob\.i?glob\s*\(|\bos\.(?:listdir|scandir|walk)\s*\(|\.iterdir\s*\(|\b(?:subprocess|os\.system|os\.popen)\b|\bimportlib\b|\b__import__\s*\(/;
 // require·import()의 인자가 글자 하나가 아님(계산한 경로) → 모름(점검 구멍 4).
 const DYN_IMPORT = /\b(?:require|import)\s*\(\s*(?!["'][^"'`$\n]*["']\s*[,)]|`[^`$]*`\s*[,)])/;
 const READ_CALL = /\b(?:readFileSync|readFile|createReadStream|openSync)\s*\(/g;
@@ -445,9 +463,9 @@ if (import.meta.url === pathToFileURL(process.argv[1] ?? "").href) {
   // 지운 파일도 넣는다: 테스트가 읽던 문서를 지운 PR은 그 테스트를 돌려야 한다(지금 HEAD 목록엔 없음 — PR #654 Codex 지적).
   const refs = Array.isArray(lightPaths) && lightPaths.length
     ? heavyRefs([...new Set([...trackedFiles(), ...(changed ?? [])])], (f) => fs.readFileSync(f, "utf8"), map.heavyTestPaths ?? []) : null;
-  const mode = map.lightMode === "data-only" ? "data-only" : "allow";
+  const mode = lightModeOf(map);
   // 지운 파일도 넣는다(heavyRefs와 같은 이유): 데이터 테스트가 읽던 파일을 지운 PR은 그 테스트를 돌려야 한다. 지운 JS 모듈은 못 읽어 모름 → 전체.
-  const deps = mode === "data-only" && Array.isArray(lightPaths) && lightPaths.length
+  const deps = mode !== "allow" && Array.isArray(lightPaths) && lightPaths.length
     ? heavyDeps([...new Set([...trackedFiles(), ...(changed ?? [])])], (f) => fs.readFileSync(f, "utf8"), map.heavyTestPaths ?? [], packageNames()) : null;
   const r = decide({ changed, lightPaths, dataPaths: map.dataPaths ?? [], event: process.env.GITHUB_EVENT_NAME, refs, mode, deps, heavyGlobs: map.heavyTestPaths ?? [] });
   const line = `전체 테스트 ${r.full ? "실행" : "건너뜀(가벼운 검사만)"}: ${r.why}${r.tests?.length ? ` (${r.tests.join(", ")})` : ""}`;

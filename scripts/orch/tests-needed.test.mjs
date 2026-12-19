@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { decide, ALWAYS, DATA_GLOBS, lightCoversData, heavyRefs, isHeavyTest, heavyDeps, staticReadPath, stripJsComments, pyImports, externalPackages, RUNNER_CONFIG } from "./tests-needed.mjs";
+import { decide, ALWAYS, DATA_GLOBS, lightCoversData, heavyRefs, isHeavyTest, heavyDeps, staticReadPath, stripJsComments, pyImports, externalPackages, RUNNER_CONFIG, lightModeOf, pyDynamicRead, pyDirNames } from "./tests-needed.mjs";
 
 // 퀀트(2026-12-18)와 같은 모양의 설정
 const light = ["app/**/*.tsx", "app/**/*.css", "components/**", "public/**", "docs/**", "*.md", "tests/*.test.mjs", "scripts/screens/**"];
@@ -246,7 +246,7 @@ test("2.127.0 데이터만 기준: 데이터와 무관한 코드는 건너뛰고
   // [경로] 파이썬 데이터 테스트가 있으면 모름 → 전체, 테스트 실행 설정 변경 → 전체(2.127.0 Claude 검수 지적 5)
   const pyd = heavyDeps(["tests/test_rules.py", "config/rules/a.yaml", "app/page.tsx"], () => 'for p in (ROOT/"config"/"rules").glob("*.yaml"): p.read_text()', []);
   assert.match(pyd.unknown ?? "", /파이썬 데이터 테스트 쪽 tests\/test_rules\.py/);
-  for (const src of ['for f in os.listdir("config"): pass', 'open(f"config/{name}.yaml")', 'p = "config/{}.yaml".format(n)', 'subprocess.run(["node", "x.mjs"])', 'for f in (ROOT / "docs").iterdir(): pass'])
+  for (const src of ['for f in os.listdir("config"): pass', 'open(f"config/{name}.yaml")', 'open("config/{}.yaml".format(n))', 'p = "config/{}.yaml".format(n)\nopen(p)', 'subprocess.run(["node", "x.mjs"])', 'for f in (ROOT / "docs").iterdir(): pass'])
     assert.match(heavyDeps(["tests/test_x.py"], () => src, []).unknown ?? "", /글자로 못 정함/, src);
   // 글자로 적힌 경로만 읽는 파이썬 테스트(시험장 test/test_docs.py 모양)는 모름이 아님 — heavyRefs가 그 테스트만 골라 돌림
   assert.equal(heavyDeps(["test/test_docs.py"], () => 'text = (ROOT / "docs/ui-notes.md").read_text(encoding="utf-8")\nassert "배너 문구" in text', ["test/**"]).unknown, undefined);
@@ -342,4 +342,41 @@ test("2.127.0 (따로 띄운 점검이 찾은 구멍 1~8): 데이터만 기준 �
   const cf = both({ "tests/test_c.py": 'open("config/a.yaml").read()', "config/a.yaml": "" }, ["config/a.yaml"], ["tests/**/*.py"]);
   assert.deepEqual([cf.allow, cf.data.full, cf.data.tests], [true, false, ["tests/test_c.py"]]);
   assert.ok(RUNNER_CONFIG.includes("uv.lock"));
+});
+
+test("2.130.0 자동(기본): 목록을 만들면 데이터만 기준, 못 만들면 화면 경로 기준(지금보다 느려지지 않음)", () => {
+  assert.equal(lightModeOf({}), "auto");
+  assert.equal(lightModeOf({ lightMode: "allow" }), "allow");
+  assert.equal(lightModeOf({ lightMode: "data-only" }), "data-only");
+  const lp = ["src/ui/**"], hg = ["test-data/**"];
+  const files = { "test-data/a.test.mjs": 'import { f } from "../src/data/f.mjs";', "src/data/f.mjs": "export const f = 1;", "src/tools/x.mjs": "export const x = 1;", "src/ui/v.tsx": "" };
+  const deps = heavyDeps(Object.keys(files), (f) => files[f], hg);
+  assert.equal(deps.unknown, undefined);
+  const run = (changed, d) => decide({ changed, lightPaths: lp, event: "pull_request", mode: "auto", deps: d, heavyGlobs: hg });
+  // 목록이 있으면: 데이터와 무관한 코드는 건너뜀(데이터만 기준), 데이터 테스트가 불러 쓰는 화면 파일은 전체
+  assert.equal(run(["src/tools/x.mjs"], deps).full, false);
+  const uiUsed = { ...files, "test-data/a.test.mjs": 'import "../src/ui/v.tsx";' };
+  assert.equal(run(["src/ui/v.tsx"], heavyDeps(Object.keys(uiUsed), (f) => uiUsed[f], hg)).full, true);
+  // 목록을 못 만들면: 화면 경로만 바뀌면 건너뜀(예전 그대로), 그 밖은 전체
+  const unk = new Map(); unk.unknown = "모름";
+  assert.equal(run(["src/ui/v.tsx"], unk).full, false);
+  assert.equal(run(["src/tools/x.mjs"], unk).full, true);
+  assert.equal(run(["src/tools/x.mjs"], null).full, true);
+  // 명시한 data-only는 그대로 엄격: 모르면 전체
+  assert.equal(decide({ changed: ["src/tools/x.mjs"], lightPaths: lp, event: "pull_request", mode: "data-only", deps: unk, heavyGlobs: hg }).full, true);
+});
+
+test("2.130.0 파이썬 읽기 판단이 덜 겁먹음(퀀트 실측): 함수 만들기·서버 DB 연결·저장소 load 함수·root 이름은 모름으로 안 봄", () => {
+  assert.equal(pyDynamicRead("def connect(url: str | None):\n    return psycopg.connect(url)\n"), "");
+  assert.equal(pyDynamicRead("def load(conn, market):\n    pass\nrows = load(conn, m)\n"), "");
+  assert.equal(pyDynamicRead("x = KI.load(store, 'etf')\n"), "");
+  assert.notEqual(pyDynamicRead("con = sqlite3.connect(path)\n"), "");
+  assert.notEqual(pyDynamicRead("a = np.load(p)\n"), "");
+  assert.notEqual(pyDynamicRead("a = open(p).read()\n"), "");
+  assert.deepEqual([...pyDirNames('root = Path(__file__).resolve().parents[1]\nhere = Path(__file__).parent\nx = foo()\n')].sort(), ["here", "root"]);
+  assert.equal(pyDynamicRead('root = Path(__file__).resolve().parents[1]\nlab = (root / "docs/LAB.md").read_text()\n'), "");
+  assert.notEqual(pyDynamicRead('lab = (other / "docs/LAB.md").read_text()\n'), "");
+  // 글자 잇기 자체는 읽기 호출 인자일 때만 모름
+  assert.equal(pyDynamicRead('label = t + "-01"\n'), "");
+  assert.notEqual(pyDynamicRead('df = pd.read_csv(t + "-01.csv")\n'), "");
 });
