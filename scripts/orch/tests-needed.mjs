@@ -204,8 +204,9 @@ if (import.meta.url === pathToFileURL(process.argv[1] ?? "").href) {
   const refs = Array.isArray(lightPaths) && lightPaths.length
     ? heavyRefs([...new Set([...trackedFiles(), ...(changed ?? [])])], (f) => fs.readFileSync(f, "utf8")) : null;
   const mode = map.lightMode === "data-only" ? "data-only" : "allow";
+  // 지운 파일도 넣는다(heavyRefs와 같은 이유): 데이터 테스트가 읽던 파일을 지운 PR은 그 테스트를 돌려야 한다. 지운 JS 모듈은 못 읽어 모름 → 전체.
   const deps = mode === "data-only" && Array.isArray(lightPaths) && lightPaths.length
-    ? heavyDeps(trackedFiles(), (f) => fs.readFileSync(f, "utf8"), map.heavyTestPaths ?? []) : null;
+    ? heavyDeps([...new Set([...trackedFiles(), ...(changed ?? [])])], (f) => fs.readFileSync(f, "utf8"), map.heavyTestPaths ?? []) : null;
   const r = decide({ changed, lightPaths, dataPaths: map.dataPaths ?? [], event: process.env.GITHUB_EVENT_NAME, refs, mode, deps, heavyGlobs: map.heavyTestPaths ?? [] });
   const line = `전체 테스트 ${r.full ? "실행" : "건너뜀(가벼운 검사만)"}: ${r.why}${r.tests?.length ? ` (${r.tests.join(", ")})` : ""}`;
   console.log(line);

@@ -210,8 +210,29 @@ test("2.127.0 데이터만 기준: 데이터와 무관한 코드는 건너뛰고
   const dir = heavyDeps(["test-data/e.test.mjs", "fixtures/a.csv"], () => 'for (const f of fs.readdirSync("fixtures")) fs.readFileSync("fixtures/a.csv");', ["test-data/**"]);
   assert.match(dir.unknown, /폴더를 통째로/);
   assert.equal(decide({ changed: ["src/other.mjs"], lightPaths: LIGHT, dataPaths: [], event: "pull_request", mode: "data-only", deps: dyn }).full, true);
+  // [실패] 데이터 테스트가 읽던 파일·불러 쓰던 모듈을 지움 → 전체(2.127.0 Claude 검수 지적 3). CLI는 HEAD 목록 + 바뀐(지운) 파일을 넘긴다.
+  const DEL = { "tests/data.test.mjs": 'readFileSync("config/a.json"); readFileSync("config/rules.json"); import { y } from "../src/y.mjs";', "config/a.json": "{}" };
+  const delRead = (f) => { if (!(f in DEL)) throw new Error("ENOENT"); return DEL[f]; };
+  const del = heavyDeps(["tests/data.test.mjs", "config/a.json", "config/rules.json", "src/y.mjs"], delRead, ["tests/**"]);
+  assert.deepEqual(del.get("config/rules.json"), ["tests/data.test.mjs"], "지운 파일도 목록에 있으면 이어짐");
+  assert.match(del.unknown, /src\/y\.mjs를 못 읽음/, "지운 JS 모듈은 못 읽어 모름");
+  assert.equal(decide({ changed: ["config/rules.json"], lightPaths: LIGHT, dataPaths: [], event: "pull_request", mode: "data-only", deps: del }).full, true);
   // [빈 값] 아무것도 안 읽는 테스트(시험장 prices.test)는 모름이 아님
   assert.equal(deps.unknown, undefined);
   // [잘림] 설정 파일(ALWAYS)은 모드와 상관없이 전체
   assert.equal(d(["package.json"]).full, true);
+});
+
+test("2.127.0 (Claude 검수 지적 3): 데이터만 기준 모드 CLI — 데이터 테스트가 읽던 파일을 지우면 전체, 무관한 코드만 바꾸면 건너뜀", () => {
+  const { d, g } = repo({
+    "tests/data.test.mjs": 'import fs from "node:fs";\nfs.readFileSync("config/a.json"); fs.readFileSync("config/rules.json");\n',
+    "config/a.json": "{}", "config/rules.json": "{}", "src/text.mjs": "export const t = 1;\n",
+  }, ["public/**"]);
+  fs.writeFileSync(path.join(d, "docs/impact-map.json"), JSON.stringify({ lightTestPaths: ["public/**"], lightMode: "data-only", heavyTestPaths: ["tests/**"] }));
+  g("commit", "-qam", "data-only"); g("checkout", "-q", "main"); g("merge", "-q", "pr"); g("checkout", "-q", "pr");
+  g("rm", "-q", "config/rules.json"); g("commit", "-qm", "rm");
+  assert.equal(cli(d).full, "true", "지운 파일을 아직 읽는 데이터 테스트");
+  g("checkout", "-q", "main"); g("checkout", "-qb", "pr2");
+  fs.writeFileSync(path.join(d, "src/text.mjs"), "export const t = 2;\n"); g("commit", "-qam", "text");
+  assert.equal(cli(d).full, "false", "데이터와 무관한 코드");
 });
