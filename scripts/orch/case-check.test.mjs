@@ -598,6 +598,7 @@ test("2.123.0 #702: 동시 실행 코드에 취소·낡음(세대 비교·'stale
     "| [겹침] 앞 호출이 실패한 뒤 | 다시 씀 | `실패 뒤 다시 씀` |",
     "| [겹침] 모든 순서: 호출 세 개(A·B·A 다시)를 네 때마다 | 마지막 값이 남음 | `세 호출 모든 순서` |",
     "| [겹침] 기다림이 끝난 뒤 다음 일 전 사이에 새 쓰기 | 다시 기다림 | `대기 뒤 틈 새 쓰기` |",
+    "| [겹침] 구조: 시험장 재현 코드 그대로 둠(2.132.0 요구 — 이 테스트는 취소 규칙을 봄) | 그대로 | `구조 그대로` |",
   ];
   const r1 = check(table(base4), testsOf(base4), { shapes });
   const p = r1.problems.find((x) => x.includes("취소·낡음"));
@@ -630,6 +631,7 @@ const real717 = [
   "| [겹침] 같은 값 앞 쓰기가 '성공한 뒤' 같은 호출 | write 0회 reused | `성공 뒤 같은 값 재사용` |",
   "| [겹침] 같은 값 앞 쓰기가 '실패한 뒤' 같은 호출 | 상한 안에서 다시 write | `실패 뒤 같은 값 다시 씀` |",
   "| [겹침] 세 호출(A, B, A 다시)을 네 때 × 모든 순서 × 호출 사이 await 0·1·2번 | 마지막에 부른 값이 남음 | `세 호출 모든 순서 한 박자` |",
+  "| [겹침] 구조: 시험장 재현 코드 그대로 둠(2.132.0 요구 — 이 테스트는 쓰기 기록·건너뛰기 규칙을 봄) | 그대로 | `구조 그대로` |",
 ];
 test("2.125.0 #715: 실제 쓰기 기록(lastIssued·lastOk)이 있으면 [실패]에 '쓰기 전 실패는 기록을 안 바꿈', 건너뛰기 판단이 있으면 [겹침]에 '부른 때 상태로 정함'이 있어야 한다", () => {
   const shapes = CC.shapeSites(added717);
@@ -682,4 +684,20 @@ test("2.126.0 #715 스텝 2: 대기 뒤 틈 안내와 구현 지시가 '부른 �
   const rows = ["| [빈 값] 값 없음 | 아무것도 안 함 | `값 없으면 아무것도 안 한다` |"];
   const p = check(table(rows), testsOf(rows), { shapes }).problems.find((x) => x.includes("대기 뒤 틈"));
   assert.ok(p && p.includes("부른 쪽 await가 돌아오기 전"), String(p));
+});
+
+test("2.132.0 구조 바꿈: 손으로 줄 세운 쓰기(chain = chain.then·chain = run.catch)가 새로 생기면 [겹침]에 '구조:' 줄을 요구하고, 적으면 통과", () => {
+  const s = CC.shapeSites([added("chain = chain.then(() => write(x));", 10), added("chain = run.catch(() => undefined);", 11)]);
+  assert.equal(s.async.length, 2, JSON.stringify(s.async));
+  const all = [...rows679, "| [겹침] 호출 세 개(A·B·A 다시)를 네 때의 모든 순서로 | 마지막 값이 남음 | `세 호출 모든 순서` |"];
+  const r1 = check(table(all), testsOf(all), { shapes: s });
+  assert.equal(r1.ok, false);
+  assert.ok(r1.problems.some((x) => x.includes("손으로 줄 세운 쓰기") && x.includes("weekMemoSync")), r1.problems.join("\n"));
+  for (const c of ["| [겹침] 구조: 쓰는 일꾼 하나 + 다음 칸 하나로 한 번에 하나만 씀 | 겹치는 순서 없음 | `한 번에 하나만 씀` |", "| [겹침] 구조: 외부 라이브러리 큐라 못 바꿈(이유) | 그대로 | `큐 유지` |"]) {
+    const rows = [...all, c];
+    assert.equal(check(table(rows), testsOf(rows), { shapes: s }).ok, true, c);
+  }
+  // 손으로 줄 세운 쓰기가 아닌 진행 중 표시만 있으면 '구조:'는 요구하지 않는다
+  const s2 = { async: [{ file: "a.ts", line: 1, text: "inflight = p;" }], expiry: [], gap: [], abort: [] };
+  assert.ok(!check(table(all), testsOf(all), { shapes: s2 }).problems.some((x) => x.includes("손으로 줄 세운 쓰기")));
 });

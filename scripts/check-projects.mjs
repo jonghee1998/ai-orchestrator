@@ -14,7 +14,7 @@ import { runInterpolations } from "./orch/workflow-lint.mjs";
 import { routesOf, routeCovered, skipped, screensTextOf, screensScriptProblem, SCREENS_RUNNER } from "./orch/screen-routes.mjs";
 import { execFileSync } from "node:child_process";
 import { ciJobsOf, gateNames } from "./orch/setup-check.mjs";
-import { lightCoversData, heavyRefs } from "./orch/tests-needed.mjs";
+import { lightCoversData, heavyRefs, heavyDeps, lightModeOf } from "./orch/tests-needed.mjs";
 
 const HUB_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const ENGINE_BODY = "engine-"; // 엔진 본문(재사용 워크플로) 파일 이름 앞부분 — 허브에만 있다(2.16.0)
@@ -112,7 +112,8 @@ export function screensSkipReads(dir, screensDir = "scripts/screens") {
  * ① 목록이 데이터 경로(엔진 기본 + dataPaths)에 걸리는 추적 파일을 덮음 ② 데이터 테스트(.py)가 글자로 읽는 화면 경로 파일이 있는데
  * ci.yml이 그 테스트만 돌리는 outputs.tests를 안 씀(퀀트 test_checks.py가 docs/PM_HANDOFF.md 문구를 확인) ③ 목록만 있고 ci.yml이 판단을 안 씀.
  * ④ (2.102.0) 고른 파이썬 테스트를 돌리면서 requirements 전체를 설치(light-pytest.mjs 안 씀) → 가벼운 검사가 설치에 45~50초(퀀트 #542~#544) — warn.
- * @returns {{ light: string[], bad: string[], warn: string[], ciUses: boolean, refs: number } | null} 목록이 없으면 null
+ * ⑤ (2.130.0) 데이터만 기준 모드가 꺼졌거나 못 켜지면(목록을 못 만듦) — warn.
+ * @returns {{ light: string[], bad: string[], warn: string[], ciUses: boolean, refs: number, dataOnly: "on"|"off" } | null} 목록이 없으면 null
  */
 export function lightTestProblems(dir, files = trackedFiles(dir)) {
   let map = {};
@@ -121,7 +122,7 @@ export function lightTestProblems(dir, files = trackedFiles(dir)) {
   if (!light.length) return null;
   const bad = lightCoversData(files, light, Array.isArray(map.dataPaths) ? map.dataPaths : []).map((b) => `${b.file}(${b.glob}가 데이터 ${b.data}를 덮음)`);
   // 데이터 테스트가 읽는 화면 경로 파일: tests-needed가 그 테스트만 돌리므로 ci.yml이 outputs.tests를 써야 한다.
-  const refs = [...heavyRefs(files, (f) => read(path.join(dir, f)))].filter(([f]) => light.some((g) => globRe(g).test(f)));
+  const refs = [...heavyRefs(files, (f) => read(path.join(dir, f)), Array.isArray(map.heavyTestPaths) ? map.heavyTestPaths : [])].filter(([f]) => light.some((g) => globRe(g).test(f)));
   let ci = "";
   try { ci = read(path.join(dir, ".github/workflows/ci.yml")); } catch { /* 없음 */ }
   const ciUses = /tests-needed\.mjs/.test(ci) && /outputs\.full/.test(ci);
@@ -130,7 +131,16 @@ export function lightTestProblems(dir, files = trackedFiles(dir)) {
   const warn = [];
   if (ciUses && /outputs\.tests/.test(ci) && !/light-pytest\.mjs/.test(ci))
     warn.push("고른 파이썬 테스트(outputs.tests)를 돌리려고 requirements 전체를 설치함 — light-pytest.mjs로 pytest만 먼저 설치(엔진 2.102.0)");
-  return { light, bad, warn, ciUses, refs: refs.length };
+  // ⑤ (2.130.0) 데이터만 기준 모드가 실제로 켜지는지: 끔(lightMode "allow")이나 데이터 테스트가 불러 쓰는 목록을 못 만들면(heavyTestPaths 없음,
+  // 무엇을 읽는지 글자로 못 정하는 읽기 등) 화면 경로 기준으로만 나눈다 — 안전하지만 데이터와 무관한 코드도 전체를 돈다. 사람 지침 "개별로 놀면 안돼".
+  const mode = lightModeOf(map);
+  let dataOnly = "on";
+  if (mode === "allow") { dataOnly = "off"; warn.push('데이터만 기준 모드를 끔(lightMode "allow") — 지우면 자동으로 켜짐(엔진 2.130.0)'); }
+  else {
+    const deps = heavyDeps(files, (f) => read(path.join(dir, f)), Array.isArray(map.heavyTestPaths) ? map.heavyTestPaths : []);
+    if (deps.unknown) { dataOnly = "off"; warn.push(`데이터만 기준 모드가 못 켜짐(${deps.unknown}) — 화면 경로 기준으로만 나눔`); }
+  }
+  return { light, bad, warn, ciUses, refs: refs.length, dataOnly };
 }
 
 /**
@@ -306,8 +316,8 @@ export function checkProject(proj, dir, registry, hubRoot = HUB_ROOT) {
   if (lt) {
     const probs = [...lt.bad, ...lt.warn, ...(lt.ciUses ? [] : ["ci.yml이 tests-needed.mjs 판단(steps.need.outputs.full)을 쓰지 않음 — 목록만 있고 나누지 않음"])];
     add("U4 데이터 테스트 나누기", lt.bad.length ? "FAIL" : probs.length ? "WARN" : "OK", probs.length
-      ? `${probs.join(", ")} — docs/impact-map.json lightTestPaths에서 그 파일이 빠지게(또는 dataPaths에 넣게) 고침`
-      : `화면만 경로 ${lt.light.length}개, 데이터 파일·데이터 테스트가 읽는 파일을 덮지 않음`);
+      ? `${probs.join(", ")}${lt.bad.length ? " — docs/impact-map.json lightTestPaths에서 그 파일이 빠지게(또는 dataPaths에 넣게) 고침" : ""}`
+      : `화면만 경로 ${lt.light.length}개, 데이터 파일·데이터 테스트가 읽는 파일을 덮지 않음, 데이터만 기준 모드 켜짐`);
   }
 
   // U3 새 화면은 화면 테스트에 (2.46.0): 화면이 있는 프로젝트는 화면 테스트(scripts/screens/run.mjs)가 있고,

@@ -1,0 +1,165 @@
+// 2.129.0 미리 검수(사람 결정 2026-12-19 결정 5) — 어려운 스텝(동시 실행·대기 뒤 모양)만 PR 열기 전에 다른 Claude 세션이 검수하고,
+// 지적이 있으면 같은 작업 안에서 구현 대화를 이어서 고친다.
+import test from "node:test";
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { execFileSync } from "node:child_process";
+import { fileURLToPath } from "node:url";
+import { prereviewNeeded, prereviewPrompt, prereviewFix, prereviewNote, restorePlan, snapshot, PREREVIEW_FILE } from "./prereview.mjs";
+import { shapeSites } from "./case-check.mjs";
+import * as C from "./core.mjs";
+
+const HERE = path.dirname(fileURLToPath(import.meta.url));
+const CLI = path.join(HERE, "prereview.mjs");
+const lines = (file, text) => text.split("\n").map((t, i) => ({ file, line: i + 1, text: t, added: true }));
+
+test("2.129.0 미리 검수: 처음 구현이고 동시 실행·대기 뒤 모양이 있을 때만", () => {
+  const conc = shapeSites(lines("src/q.mjs", "let pending = null;\nexport async function save(v) {\n  chain = chain.then(() => write(v));\n  return chain;\n}"));
+  const gap = shapeSites(lines("src/w.mjs", "await waitIdle();\nawait store.save(cap);"));
+  const plain = shapeSites(lines("src/text.mjs", "export const squash = (s) => s.replace(/\\s+/g, ' ');"));
+  // [경로] 동시 실행 모양
+  assert.equal(prereviewNeeded({ mode: "implement", shapes: conc }).run, true);
+  assert.match(prereviewNeeded({ mode: "implement", shapes: conc }).why, /src\/q\.mjs:\d/);
+  // [경로] 대기 뒤 모양
+  assert.equal(prereviewNeeded({ mode: "implement", shapes: gap }).run, true);
+  // [빈 값] 평범한 코드·모양 정보 없음
+  assert.equal(prereviewNeeded({ mode: "implement", shapes: plain }).run, false);
+  assert.equal(prereviewNeeded({ mode: "implement", shapes: null }).run, false);
+  // [순서] 고치기 회차·main 합치기·BLOCKED는 안 함(고치기 회차는 정식 검수 지적을 고치는 중)
+  assert.equal(prereviewNeeded({ mode: "fix", shapes: conc }).run, false);
+  assert.equal(prereviewNeeded({ mode: "implement", shapes: conc, merging: true }).run, false);
+  assert.equal(prereviewNeeded({ mode: "implement", shapes: conc, blocked: true }).run, false);
+});
+
+test("2.129.0 미리 검수 지시: 정식 검수 지시를 쓰되 변경 범위는 작업 폴더, 결과 파일은 PREREVIEW.json", () => {
+  const plan = { goal: "g", max_retries: 3, steps: [{ id: 1, title: "t", task: "저장 줄 세우기", done_when: ["같은 값 쓰기는 한 번"], stop_if: [] }] };
+  const base = C.reviewPrompt(plan, 1, "abc123", { reviewer: "claude" });
+  assert.match(base, /git diff abc123\.\.\.HEAD/);
+  const p = prereviewPrompt(base, "abc123");
+  assert.doesNotMatch(p, /\.\.\.HEAD/, "커밋 전이라 ...HEAD는 아무것도 안 보임");
+  assert.match(p, /`git diff abc123`\(커밋 안 한 변경 포함\)/);
+  assert.match(p, /git status --short/);
+  assert.doesNotMatch(p, /\.orch\/REVIEW\.json/);
+  assert.match(p, /\.orch\/PREREVIEW\.json/);
+  assert.match(p, /커밋 전이다/);
+  assert.match(p, /코드는 고치지 않는다/);
+  assert.match(p, /저장 줄 세우기/, "스텝 지시가 들어감");
+});
+
+test("2.129.0 미리 검수 결과 → 고치기 지시와 SUMMARY 글", () => {
+  const fail = { verdict: "FAIL", summary: "s", findings: [{ path: "src/q.mjs", line: 3, body: "예약됐지만 시작 전인 쓰기에 같은 값이 합류 안 함" }] };
+  const fx = prereviewFix(fail);
+  assert.match(fx, /src\/q\.mjs:3/);
+  assert.match(fx, /CASES\.md/);
+  assert.match(fx, /안 고침 — 이유/, "틀린 지적은 이유를 적고 안 고침");
+  // [빈 값] PASS·지적 없는 FAIL·결과 없음 → 고치기 없음
+  assert.equal(prereviewFix({ verdict: "PASS", findings: [] }), null);
+  assert.equal(prereviewFix({ verdict: "FAIL", findings: [{ path: "x", body: "  " }] }), null);
+  assert.equal(prereviewFix(null), null);
+  // [잘림] 지적이 많으면 10개까지
+  const many = { verdict: "FAIL", findings: Array.from({ length: 14 }, (_, i) => ({ path: `f${i}`, body: `b${i}` })) };
+  assert.match(prereviewFix(many), /10\. `f9`/);
+  assert.doesNotMatch(prereviewFix(many), /11\. /);
+  assert.match(prereviewNote(fail), /지적 1개 → 같은 작업 안에서 고침/);
+  assert.match(prereviewNote({ verdict: "PASS", summary: "문제 없음" }), /통과: 문제 없음/);
+  assert.match(prereviewNote(null), /결과 없음/);
+  assert.equal(prereviewNote(null, { ran: false }), "");
+});
+
+test("2.129.0 검수자가 작업 폴더를 건드려도 커밋에 안 섞임(되돌릴 목록)", () => {
+  const before = { "src/q.mjs": "impl", "test/q.test.mjs": "t" };
+  const snap = snapshot(Object.keys(before), (f) => Buffer.from(before[f]));
+  const now = { ...before, "src/q.mjs": "검수자가 덮어씀", "test/scratch.test.mjs": "x", "README.md": "덮어씀" };
+  const plan = restorePlan(snap, [...Object.keys(now), ".orch/try.mjs"], (f) => { if (!(f in now)) throw new Error("ENOENT"); return Buffer.from(now[f]); }, new Set(["README.md", "src/q.mjs"]));
+  assert.deepEqual(plan.restore, ["src/q.mjs"], "구현이 바꾼 파일은 구현 내용으로");
+  assert.deepEqual(plan.remove, ["test/scratch.test.mjs"], "검수자가 새로 만든 파일은 지움");
+  assert.deepEqual(plan.checkout, ["README.md"], "깨끗하던 추적 파일은 되돌림");
+  // [빈 값] 아무것도 안 건드림
+  assert.deepEqual(restorePlan(snap, Object.keys(before), (f) => Buffer.from(before[f]), new Set()), { restore: [], remove: [], checkout: [] });
+});
+
+function repo() {
+  const d = fs.mkdtempSync(path.join(os.tmpdir(), "pre-"));
+  const g = (...a) => execFileSync("git", a, { cwd: d, encoding: "utf8" });
+  g("init", "-q", "-b", "main"); g("config", "user.email", "t@t"); g("config", "user.name", "t");
+  fs.mkdirSync(path.join(d, "src")); fs.writeFileSync(path.join(d, "src/q.mjs"), "export const x = 1;\n"); fs.writeFileSync(path.join(d, "README.md"), "r\n");
+  g("add", "-A"); g("commit", "-qm", "base");
+  return { d, g, start: g("rev-parse", "HEAD").trim() };
+}
+function cli(d, cmd, env) {
+  const out = path.join(d, "..", `${path.basename(d)}.out`);
+  fs.writeFileSync(out, "");
+  const log = execFileSync("node", [CLI, cmd], { cwd: d, encoding: "utf8", env: { ...process.env, GITHUB_OUTPUT: out, ...env } });
+  const o = {}, t = fs.readFileSync(out, "utf8").split("\n");
+  for (let i = 0; i < t.length; i++) {
+    const m = /^(\w+)<<(\S+)$/.exec(t[i]);
+    if (m) { const end = t.indexOf(m[2], i + 1); o[m[1]] = t.slice(i + 1, end).join("\n"); i = end; }
+    else if (t[i].includes("=")) { const [k, ...v] = t[i].split("="); o[k] = v.join("="); }
+  }
+  return { o, log };
+}
+
+test("2.129.0 미리 검수 CLI(진짜 git): gate → 검수자 흉내 → fix → join", () => {
+  const { d, start } = repo();
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "pre-rt-"));
+  const env = { RUNNER_TEMP: tmp, START_SHA: start, MODE: "implement" };
+  fs.writeFileSync(path.join(tmp, "review-base.md"), "검수 지시\n- 변경 범위: `git diff abc...HEAD`\n`.orch/REVIEW.json`에 쓴다");
+  // [빈 값] 평범한 변경 → 미리 검수 안 함
+  fs.writeFileSync(path.join(d, "src/q.mjs"), "export const x = 2;\n");
+  assert.equal(cli(d, "gate", env).o.run, "false");
+  // 어려운 변경(줄 세우기)
+  const impl = "let chain = Promise.resolve();\nexport function save(v) {\n  chain = chain.then(() => write(v));\n  return chain;\n}\n";
+  fs.writeFileSync(path.join(d, "src/q.mjs"), impl);
+  const implTranscript = [{ type: "system", subtype: "init", session_id: "11111111-2222-3333-4444-555555555555" }, { type: "result" }];
+  fs.writeFileSync(path.join(tmp, "claude-execution-output.json"), JSON.stringify(implTranscript));
+  const g1 = cli(d, "gate", env);
+  assert.equal(g1.o.run, "true");
+  assert.match(g1.o.prompt, /PREREVIEW\.json/);
+  assert.match(g1.o.prompt, new RegExp(`git diff ${start}`));
+  // 검수자 흉내: 실행 기록 덮어씀, 판정 파일, 실험 파일, 깨끗하던 파일 덮어씀, 구현 파일 덮어씀
+  fs.writeFileSync(path.join(tmp, "claude-execution-output.json"), JSON.stringify([{ type: "system", subtype: "init", session_id: "99999999-2222-3333-4444-555555555555" }]));
+  fs.mkdirSync(path.join(d, ".orch"), { recursive: true });
+  fs.writeFileSync(path.join(d, PREREVIEW_FILE), JSON.stringify({ verdict: "FAIL", summary: "s", findings: [{ path: "src/q.mjs", line: 3, body: "실패한 쓰기 뒤 사슬이 끊김" }] }));
+  fs.mkdirSync(path.join(d, "test")); fs.writeFileSync(path.join(d, "test/scratch.test.mjs"), "x");
+  fs.writeFileSync(path.join(d, "README.md"), "덮어씀\n");
+  fs.writeFileSync(path.join(d, "src/q.mjs"), "망가뜨림\n");
+  const f = cli(d, "fix", env);
+  assert.equal(f.o.retry, "true");
+  assert.match(f.o.prompt, /실패한 쓰기 뒤 사슬이 끊김/);
+  assert.equal(f.o.resume_args, "--resume 11111111-2222-3333-4444-555555555555", "구현 대화를 이어서");
+  assert.equal(fs.readFileSync(path.join(d, "src/q.mjs"), "utf8"), impl, "구현 내용 그대로");
+  assert.equal(fs.readFileSync(path.join(d, "README.md"), "utf8"), "r\n");
+  assert.equal(fs.existsSync(path.join(d, "test/scratch.test.mjs")), false);
+  assert.equal(fs.existsSync(path.join(d, PREREVIEW_FILE)), false);
+  assert.deepEqual(JSON.parse(fs.readFileSync(path.join(tmp, "claude-execution-output.json"), "utf8")), implTranscript, "구현 실행 기록을 되돌림");
+  assert.match(fs.readFileSync(path.join(tmp, "prereview-note.md"), "utf8"), /지적 1개/);
+  // 고치기 실행이 기록을 덮어씀 → join이 이어 붙임
+  const fixT = [{ type: "system", subtype: "init", session_id: "11111111-2222-3333-4444-555555555555" }, { type: "result", n: 2 }];
+  fs.writeFileSync(path.join(tmp, "claude-execution-output.json"), JSON.stringify(fixT));
+  cli(d, "join", env);
+  assert.equal(JSON.parse(fs.readFileSync(path.join(tmp, "claude-execution-output.json"), "utf8")).length, 4);
+  // [실패] 검수가 끝나기 전에 멈춤(임시 판정 그대로) → 고치기 없음, 결과 없음 글
+  cli(d, "gate", env);
+  fs.writeFileSync(path.join(d, PREREVIEW_FILE), JSON.stringify({ verdict: "FAIL", summary: "검수 진행 중 중단됨", findings: [{ path: ".", body: "검수가 끝나기 전에 멈췄다" }] }));
+  const f2 = cli(d, "fix", env);
+  assert.equal(f2.o.retry, "false");
+  assert.match(fs.readFileSync(path.join(tmp, "prereview-note.md"), "utf8"), /결과 없음/);
+  // [없음] 판정 파일이 아예 없음(한도·오류) → 그대로 PR
+  cli(d, "gate", env);
+  assert.equal(cli(d, "fix", env).o.retry, "false");
+});
+
+test("2.129.0 엔진: 워크플로가 미리 검수 단계를 부르고, 커밋 때 결과를 SUMMARY에 붙임", () => {
+  const y = fs.readFileSync(path.join(HERE, "../../.github/workflows/engine-claude-work.yml"), "utf8");
+  for (const cmd of ["gate", "fix", "join"]) assert.match(y, new RegExp(`prereview\\.mjs" ${cmd}`));
+  assert.match(y, /Claude \(미리 검수, 2\.129\.0\)[\s\S]*?--disallowedTools "Edit,/, "검수자는 코드를 고치지 않음");
+  assert.match(y, /prereview_fix\.outputs\.resume_args/, "고치기는 구현 대화를 이어서");
+  // 미리 검수는 경우 표 채우기 뒤, Codex 구현 갈래 앞
+  assert.ok(y.indexOf("Join transcripts (경우 표 채우기 포함)") < y.indexOf("Pre-review gate"));
+  assert.ok(y.indexOf("Pre-review gate") < y.indexOf("      - name: Codex\n        id: codex\n"));
+  const m = fs.readFileSync(path.join(HERE, "main.mjs"), "utf8");
+  assert.match(m, /review-base\.md/);
+  assert.match(m, /prereview-note\.md[\s\S]{0,200}fitSummary\(aiBody, \[caseNote, preNote\]/);
+});

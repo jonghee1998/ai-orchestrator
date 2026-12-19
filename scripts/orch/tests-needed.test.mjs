@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { decide, ALWAYS, DATA_GLOBS, lightCoversData, heavyRefs, isHeavyTest } from "./tests-needed.mjs";
+import { decide, ALWAYS, DATA_GLOBS, lightCoversData, heavyRefs, isHeavyTest, heavyDeps, staticReadPath, stripJsComments, pyImports, externalPackages, RUNNER_CONFIG, lightModeOf, pyDynamicRead, pyDirNames } from "./tests-needed.mjs";
 
 // 퀀트(2026-12-18)와 같은 모양의 설정
 const light = ["app/**/*.tsx", "app/**/*.css", "components/**", "public/**", "docs/**", "*.md", "tests/*.test.mjs", "scripts/screens/**"];
@@ -142,4 +142,256 @@ test("2.101.0: 엔진의 '바뀐 파일' 비교(git diff --name-only 범위)는 
     }
   }
   assert.deepEqual(bad, []);
+});
+
+// 2.127.0: '데이터만 기준' 모드(lightMode: "data-only", 사람 결정 2026-12-19 결정 1) — 화면만이 아닌 코드도
+// 데이터 경로가 아니고 데이터 테스트가 불러 쓰지 않으면 데이터 테스트를 건너뛴다. 모르면 전체.
+const SBX = {
+  "test-data/prices.test.mjs": 'import { test } from "node:test";\nimport { average } from "../src/data/prices.mjs";',
+  "src/data/prices.mjs": 'import { sum } from "../sum.mjs";\nexport const average = (xs) => sum(xs) / xs.length;',
+  "src/sum.mjs": "export const sum = (xs) => xs.reduce((a, b) => a + b, 0);",
+  "src/text.mjs": "export const trim = (s) => s.trim();",
+  "src/ui/page.mjs": "export const x = 1;",
+};
+const sbxRead = (f) => { if (!(f in SBX)) throw new Error("no"); return SBX[f]; };
+const LIGHT = ["src/ui/**", "docs/**", "*.md"], DATA = ["src/data/**", "test-data/**"];
+test("2.127.0 데이터만 기준: 데이터와 무관한 코드는 건너뛰고, 데이터 테스트가 (끝까지 따라가) 불러 쓰는 파일·데이터 경로·모르는 import는 전체", () => {
+  const deps = heavyDeps(Object.keys(SBX), sbxRead, ["test-data/**"]);
+  assert.deepEqual([...deps.keys()].sort(), ["src/data/prices.mjs", "src/sum.mjs"]);
+  const d = (changed, extra = {}) => decide({ changed, lightPaths: LIGHT, dataPaths: DATA, event: "pull_request", mode: "data-only", deps, ...extra });
+  // [경로] 데이터와 무관한 코드 → 건너뜀
+  assert.equal(d(["src/text.mjs"]).full, false);
+  assert.match(d(["src/text.mjs"]).why, /데이터와 무관/);
+  // [겹침] 화면 파일과 섞여도 건너뜀
+  assert.equal(d(["src/text.mjs", "src/ui/page.mjs"]).full, false);
+  // [되풀이] 데이터 테스트가 두 단계 건너 불러 쓰는 파일(prices → sum) → 전체
+  assert.equal(d(["src/sum.mjs"]).full, true);
+  assert.match(d(["src/sum.mjs"]).why, /불러 씀: src\/sum\.mjs/);
+  // [실패] 데이터 경로 → 전체
+  assert.equal(d(["src/data/prices.mjs"]).full, true);
+  // [없음] 불러 쓰는 목록을 못 만들었으면 전체
+  assert.equal(d(["src/text.mjs"], { deps: null }).full, true);
+  // [빈 값] 모드를 안 켠 저장소는 예전처럼(화면만 아니면 전체)
+  assert.equal(d(["src/text.mjs"], { mode: "allow" }).full, true);
+  // [경계] 별칭 import(@/…)나 못 찾는 상대 경로가 있으면 모름 → 전체
+  const alias = heavyDeps(["test-data/a.test.mjs", "src/text.mjs"], (f) => (f.endsWith("a.test.mjs") ? 'import x from "@/lib/x";' : ""), ["test-data/**"]);
+  assert.ok(alias.unknown);
+  assert.equal(d(["src/text.mjs"], { deps: alias }).full, true);
+  const missing = heavyDeps(["test-data/b.test.mjs"], () => 'import y from "./nope.mjs";', ["test-data/**"]);
+  assert.ok(missing.unknown);
+  // [순서] require·동적 import·export from도 따라감
+  const forms = heavyDeps(["test-data/c.test.mjs", "src/a.mjs", "src/b.mjs", "src/c.mjs"], (f) => ({ "test-data/c.test.mjs": 'const a = require("../src/a.mjs"); await import("../src/b.mjs");', "src/a.mjs": 'export { z } from "./c.mjs";' }[f] ?? ""), ["test-data/**"]);
+  assert.deepEqual([...forms.keys()].sort(), ["src/a.mjs", "src/b.mjs", "src/c.mjs"]);
+  // [실패] 데이터 테스트 파일 자체를 고치거나 새로 추가(heavyTestPaths) → 전체(2.127.0 Claude 검수 지적)
+  const dh = (changed) => d(changed, { dataPaths: ["src/data/**"], heavyGlobs: ["test-data/**"] });
+  assert.equal(dh(["test-data/prices.test.mjs"]).full, true);
+  assert.equal(dh(["test-data/new-spread.test.mjs"]).full, true, "새로 추가한 데이터 테스트");
+  assert.equal(dh(["src/text.mjs"]).full, false);
+  // [경로] 데이터 테스트(또는 그 테스트가 불러 쓰는 모듈)가 글자로 읽는 파일 → 그 테스트(2.127.0 Claude 검수 지적 2)
+  const RD = {
+    "tests/data.test.mjs": 'import { x } from "../src/lib/x.mjs";',
+    "src/lib/x.mjs": 'import fs from "node:fs";\nexport const x = JSON.parse(fs.readFileSync("config/rules.json", "utf8"));',
+    "config/rules.json": "{}",
+    "test-data/u.test.mjs": 'const t = readFileSync(new URL("../fixtures/u.csv", import.meta.url));',
+    "fixtures/u.csv": "a",
+    "src/other.mjs": "",
+  };
+  const rd = heavyDeps(Object.keys(RD), (f) => RD[f] ?? "", ["tests/**", "test-data/**"]);
+  assert.equal(rd.unknown, undefined);
+  assert.deepEqual(rd.get("config/rules.json"), ["tests/data.test.mjs"], "모듈이 저장소 뿌리 기준으로 읽는 파일");
+  assert.deepEqual(rd.get("fixtures/u.csv"), ["test-data/u.test.mjs"], "테스트 폴더 기준 상대 경로");
+  const dr = (changed) => decide({ changed, lightPaths: LIGHT, dataPaths: [], event: "pull_request", mode: "data-only", deps: rd, heavyGlobs: ["tests/**", "test-data/**"] });
+  assert.equal(dr(["config/rules.json"]).full, true);
+  assert.equal(dr(["fixtures/u.csv"]).full, true);
+  assert.equal(dr(["src/other.mjs"]).full, false);
+  // [없음] 읽기는 하는데 무엇을 읽는지 글자로 못 찾음, 또는 폴더 통째 읽기 → 모름 → 전체
+  const dyn = heavyDeps(["test-data/d.test.mjs"], () => "const t = fs.readFileSync(path.join(dir, name));", ["test-data/**"]);
+  assert.match(dyn.unknown, /글자로 못 정함/);
+  const dir = heavyDeps(["test-data/e.test.mjs", "fixtures/a.csv"], () => 'for (const f of fs.readdirSync("fixtures")) fs.readFileSync("fixtures/a.csv");', ["test-data/**"]);
+  assert.match(dir.unknown, /폴더 통째/);
+  assert.equal(decide({ changed: ["src/other.mjs"], lightPaths: LIGHT, dataPaths: [], event: "pull_request", mode: "data-only", deps: dyn }).full, true);
+  // [실패] 데이터 테스트가 읽던 파일·불러 쓰던 모듈을 지움 → 전체(2.127.0 Claude 검수 지적 3). CLI는 HEAD 목록 + 바뀐(지운) 파일을 넘긴다.
+  const DEL = { "tests/data.test.mjs": 'readFileSync("config/a.json"); readFileSync("config/rules.json"); import { y } from "../src/y.mjs";', "config/a.json": "{}" };
+  const delRead = (f) => { if (!(f in DEL)) throw new Error("ENOENT"); return DEL[f]; };
+  const del = heavyDeps(["tests/data.test.mjs", "config/a.json", "config/rules.json", "src/y.mjs"], delRead, ["tests/**"]);
+  assert.deepEqual(del.get("config/rules.json"), ["tests/data.test.mjs"], "지운 파일도 목록에 있으면 이어짐");
+  assert.match(del.unknown, /src\/y\.mjs를 못 읽음/, "지운 JS 모듈은 못 읽어 모름");
+  assert.equal(decide({ changed: ["config/rules.json"], lightPaths: LIGHT, dataPaths: [], event: "pull_request", mode: "data-only", deps: del }).full, true);
+  // [겹침] 상대 import가 있는 모듈이 계산한 경로로 읽음 → 모름 → 전체(import 글자를 '읽는 파일'로 세지 않음, 2.127.0 Claude 검수 지적 4)
+  const LD = {
+    "tests/data.test.mjs": 'import { load } from "../src/lib/loader.mjs";',
+    "src/lib/loader.mjs": 'import { u } from "./util.mjs";\nexport const load = (n) => fs.readFileSync(new URL(`../../config/${n}.json`, import.meta.url));',
+    "src/lib/util.mjs": "export const u = 1;", "config/rules.json": "{}",
+  };
+  const ld = heavyDeps(Object.keys(LD), (f) => LD[f] ?? "", ["tests/**/*.test.mjs"]);
+  assert.match(ld.unknown ?? "", /loader\.mjs: 읽는 파일을 글자로 못 정함/);
+  assert.equal(decide({ changed: ["config/rules.json"], lightPaths: LIGHT, dataPaths: [], event: "pull_request", mode: "data-only", deps: ld }).full, true);
+  // [경계] 읽기 인자 꼴: 글자·new URL(글자, import.meta.url)·path.join(__dirname, 글자)는 정해짐, 변수·템플릿·없는 파일은 모름
+  const SET = new Set(["config/rules.json", "src/lib/x.json"]);
+  assert.equal(staticReadPath('"config/rules.json"', "src/lib/m.mjs", SET), "config/rules.json");
+  assert.equal(staticReadPath('path.join(__dirname, "x.json")', "src/lib/m.mjs", SET), "src/lib/x.json");
+  assert.equal(staticReadPath('resolve(ROOT, "config", "rules.json")', "src/lib/m.mjs", SET), "config/rules.json");
+  assert.equal(staticReadPath('new URL("./x.json", import.meta.url)', "src/lib/m.mjs", SET), "src/lib/x.json");
+  for (const a of ["RULES", "`config/${x}`", '"nope.json"', 'new URL("./x.json", base)', 'path.join(dir, "x.json")']) assert.equal(staticReadPath(a, "src/lib/m.mjs", SET), null, a);
+  // [경로] 자식 프로세스·워커로 다른 스크립트를 돌림, package.json에 없는 패키지 이름(작업 공간·tsconfig 별칭) → 모름 → 전체(2.127.0 스스로 찾은 구멍)
+  const sp = heavyDeps(["test-data/s.test.mjs"], () => 'import { execFileSync } from "node:child_process";\nexecFileSync("node", ["scripts/x.mjs"]);', ["test-data/**"], new Set());
+  assert.match(sp.unknown ?? "", /따로 실행/);
+  const wk = heavyDeps(["test-data/w.test.mjs"], () => 'const w = new Worker(new URL("./w.mjs", import.meta.url));', ["test-data/**"], new Set());
+  assert.match(wk.unknown ?? "", /따로 실행/);
+  const BARE_IMPORTS = 'import { test } from "node:test";\nimport fs from "fs";\nimport fp from "lodash/fp";\nimport s from "@scope/pkg/sub";';
+  assert.equal(heavyDeps(["test-data/p.test.mjs"], () => BARE_IMPORTS, ["test-data/**"], new Set(["lodash", "@scope/pkg"])).unknown, undefined, "내장·package.json 패키지");
+  assert.match(heavyDeps(["test-data/p.test.mjs"], () => BARE_IMPORTS + '\nimport l from "@lib/x";', ["test-data/**"], new Set(["lodash", "@scope/pkg"])).unknown ?? "", /@lib\/x가 package\.json에 없음/);
+  assert.match(heavyDeps(["test-data/p.test.mjs"], () => 'import u from "my-workspace-pkg";', ["test-data/**"], new Set()).unknown ?? "", /package\.json에 없음/, "작업 공간 저장소(이름 목록 비움)");
+  assert.equal(heavyDeps(["test-data/p.test.mjs"], () => 'import u from "whatever";', ["test-data/**"]).unknown, undefined, "package.json을 못 읽으면 이름 확인 안 함(예전 동작)");
+  // [경로] 파이썬 데이터 테스트가 있으면 모름 → 전체, 테스트 실행 설정 변경 → 전체(2.127.0 Claude 검수 지적 5)
+  const pyd = heavyDeps(["tests/test_rules.py", "config/rules/a.yaml", "app/page.tsx"], () => 'for p in (ROOT/"config"/"rules").glob("*.yaml"): p.read_text()', []);
+  assert.match(pyd.unknown ?? "", /파이썬 데이터 테스트 쪽 tests\/test_rules\.py/);
+  for (const src of ['for f in os.listdir("config"): pass', 'open(f"config/{name}.yaml")', 'open("config/{}.yaml".format(n))', 'p = "config/{}.yaml".format(n)\nopen(p)', 'subprocess.run(["node", "x.mjs"])', 'for f in (ROOT / "docs").iterdir(): pass'])
+    assert.match(heavyDeps(["tests/test_x.py"], () => src, []).unknown ?? "", /글자로 못 정함/, src);
+  // 글자로 적힌 경로만 읽는 파이썬 테스트(시험장 test/test_docs.py 모양)는 모름이 아님 — heavyRefs가 그 테스트만 골라 돌림
+  assert.equal(heavyDeps(["test/test_docs.py"], () => 'text = (ROOT / "docs/ui-notes.md").read_text(encoding="utf-8")\nassert "배너 문구" in text', ["test/**"]).unknown, undefined);
+  const dp = (changed, dd = deps) => decide({ changed, lightPaths: ["app/**"], dataPaths: [], event: "pull_request", mode: "data-only", deps: dd });
+  assert.equal(dp(["config/rules/a.yaml"], pyd).full, true);
+  for (const f of ["pytest.ini", "setup.cfg", "tox.ini", "vitest.config.ts", "packages/a/jest.config.js", "tsconfig.json", "tsconfig.test.json", "yarn.lock", ".mocharc.yml"]) assert.equal(dp([f]).full, true, f);
+  assert.match(dp(["vitest.config.ts"]).why, /테스트 실행 설정 변경/);
+  assert.equal(dp(["src/text.mjs"]).full, false, "설정이 아닌 무관한 코드는 그대로 건너뜀");
+  // [경로] 숨은 읽기(import.meta.glob·createRequire·dotenv), JS가 아닌 데이터 테스트(셸), .env 변경 → 전체(2.127.0 스스로 찾은 구멍)
+  for (const src of ['const m = import.meta.glob("../data/*.json");', 'const req = createRequire(import.meta.url); req("./x.json");', 'import "dotenv/config";']) {
+    assert.match(heavyDeps(["test-data/h.test.mjs"], () => src, ["test-data/**"], new Set(["dotenv"])).unknown ?? "", /숨은 방법|폴더 통째/, src);
+  }
+  assert.match(heavyDeps(["test-data/run.sh", "test-data/a.test.mjs"], (f) => (f.endsWith(".mjs") ? "" : "node scripts/x.mjs"), ["test-data/**"]).unknown ?? "", /JS가 아닌 데이터 테스트 test-data\/run\.sh/);
+  assert.equal(heavyDeps(["test-data/a.test.mjs", "test-data/fixture.json", "test-data/README.md"], () => "", ["test-data/**"]).unknown, undefined, "데이터 폴더의 json·md는 테스트가 아님");
+  assert.equal(dp([".env.test"]).full, true);
+  // [경로] tests/ 밖 heavyTestPaths 파이썬 데이터 테스트가 글자로 읽는 파일 → 그 테스트를 골라 돌림(2.127.0 Claude 검수 지적 6)
+  const OUT = { "checks/test_rules.py": 'open("config/rules.yaml").read()' };
+  const outRefs = heavyRefs(["checks/test_rules.py", "config/rules.yaml", "app/page.tsx"], (f) => OUT[f] ?? "", ["checks/**/*.py"]);
+  assert.deepEqual(outRefs.get("config/rules.yaml"), ["checks/test_rules.py"]);
+  assert.equal(heavyRefs(["checks/test_rules.py", "config/rules.yaml"], (f) => OUT[f] ?? "").has("config/rules.yaml"), false, "heavyTestPaths를 안 넘기면 예전처럼 tests/만");
+  const outD = decide({ changed: ["config/rules.yaml"], lightPaths: ["app/**"], dataPaths: [], event: "pull_request", mode: "data-only", deps: new Map(), refs: outRefs, heavyGlobs: ["checks/**/*.py"] });
+  assert.deepEqual([outD.full, outD.tests], [false, ["checks/test_rules.py"]]);
+  // [빈 값] 아무것도 안 읽는 테스트(시험장 prices.test)는 모름이 아님
+  assert.equal(deps.unknown, undefined);
+  // [잘림] 설정 파일(ALWAYS)은 모드와 상관없이 전체
+  assert.equal(d(["package.json"]).full, true);
+});
+
+test("2.127.0 (Claude 검수 지적 3): 데이터만 기준 모드 CLI — 데이터 테스트가 읽던 파일을 지우면 전체, 무관한 코드만 바꾸면 건너뜀", () => {
+  const { d, g } = repo({
+    "tests/data.test.mjs": 'import fs from "node:fs";\nfs.readFileSync("config/a.json"); fs.readFileSync("config/rules.json");\n',
+    "config/a.json": "{}", "config/rules.json": "{}", "src/text.mjs": "export const t = 1;\n",
+  }, ["public/**"]);
+  fs.writeFileSync(path.join(d, "docs/impact-map.json"), JSON.stringify({ lightTestPaths: ["public/**"], lightMode: "data-only", heavyTestPaths: ["tests/**"] }));
+  g("commit", "-qam", "data-only"); g("checkout", "-q", "main"); g("merge", "-q", "pr"); g("checkout", "-q", "pr");
+  g("rm", "-q", "config/rules.json"); g("commit", "-qm", "rm");
+  assert.equal(cli(d).full, "true", "지운 파일을 아직 읽는 데이터 테스트");
+  g("checkout", "-q", "main"); g("checkout", "-qb", "pr2");
+  fs.writeFileSync(path.join(d, "src/text.mjs"), "export const t = 2;\n"); g("commit", "-qam", "text");
+  assert.equal(cli(d).full, "false", "데이터와 무관한 코드");
+});
+
+test("2.127.0 (따로 띄운 점검이 찾은 구멍 1~8): 데이터만 기준 모드가 allow보다 덜 돌리는 경우가 없음", () => {
+  const L = ["app/**"];
+  const both = (F, changed, heavy, pkg = new Set()) => {
+    const files = [...new Set([...Object.keys(F), ...changed])];
+    const rd = (f) => { if (!(f in F)) throw new Error("ENOENT"); return F[f]; };
+    const base = { changed, lightPaths: L, dataPaths: [], event: "pull_request", refs: heavyRefs(files, rd, heavy), deps: heavyDeps(files, rd, heavy, pkg), heavyGlobs: heavy };
+    return { allow: decide({ ...base, mode: "allow" }).full, data: decide({ ...base, mode: "data-only" }) };
+  };
+  const full = (r, msg) => { assert.equal(r.allow, true, msg); assert.equal(r.data.full, true, `${msg}: ${r.data.why}`); };
+  // [되풀이] 1 파이썬 테스트가 불러 쓰는 저장소 .py 모듈(상대 import 포함)이 글자로 읽는 파일
+  const PY = { "tests/test_signal.py": "from quant.signal import threshold\n", "quant/signal.py": 'import json\nfrom . import util\ndef threshold(): return json.load(open("config/thresholds.json"))\n', "quant/util.py": 'X = open("config/u.json").read()\n', "quant/__init__.py": "", "config/thresholds.json": "{}", "config/u.json": "{}" };
+  full(both(PY, ["config/thresholds.json"], ["tests/**"]), "파이썬 모듈이 읽는 설정");
+  full(both(PY, ["config/u.json"], ["tests/**"]), "상대 import(from . import util)로 이어진 모듈");
+  assert.deepEqual(pyImports("from quant.signal import threshold\nimport os, json\nfrom .sub import a as b", "tests/test_x.py", new Set(["quant/signal.py", "tests/sub.py"])).sort(), ["quant/signal.py", "tests/sub.py"]);
+  // [잘림] 2 파이썬 잠금·버전 파일, 5 vite 설정, 하위 package.json, 워크플로·액션, 7 스냅샷
+  for (const f of ["uv.lock", "poetry.lock", "Pipfile.lock", ".python-version", ".tool-versions", "environment.yml", "vite.config.ts", "lib/core/package.json", ".github/actions/setup/action.yml", "tests/__snapshots__/p.test.ts.snap", "tests/__snapshots__/test_p.ambr"])
+    full(both({ "tests/p.test.mjs": "", [f]: "x" }, [f], ["tests/**/*.test.mjs"]), f);
+  // [경계] 3 import 괄호 안 주석·JSDoc, 확장자 없는 import → 끝까지 따라감
+  const CM = { "tests/p.test.mjs": 'import {\n  average, // mean\n  /** sum */ sum,\n} from "../src/stats";\n', "src/stats.ts": 'import { m } from "./math.mjs";', "src/math.mjs": "", "src/other.mjs": "" };
+  full(both(CM, ["src/math.mjs"], ["tests/**"]), "주석 든 import의 다음 단계");
+  assert.equal(both(CM, ["src/other.mjs"], ["tests/**"]).data.full, false, "무관한 파일은 그대로 건너뜀");
+  assert.equal(stripJsComments('const u = "http://x"; // c\n/* a\nb */ x'), 'const u = "http://x"; \n\n x');
+  // [실패] 4 계산한 경로의 require·import() → 모름
+  for (const src of ['const s = require(path.join(__dirname, "../src/strategy.js"));', 'const m = await import(pathToFileURL(path.resolve("src/s.mjs")).href);'])
+    full(both({ "tests/p.test.mjs": src, "src/strategy.js": "", "src/s.mjs": "" }, ["src/strategy.js"], ["tests/**"]), src);
+  assert.equal(both({ "tests/p.test.mjs": 'const a = require("../src/a.js"); const b = await import(`../src/b.mjs`);', "src/a.js": "", "src/b.mjs": "", "src/c.mjs": "" }, ["src/c.mjs"], ["tests/**"]).data.full, false, "글자 하나짜리 require·import()는 따라감");
+  // [순서] 5 vitest 설정이 적은 setupFiles는 출발점에서 이어짐
+  full(both({ "tests/a.test.ts": 'import { x } from "../src/x";', "src/x.ts": "", "vitest.config.ts": "export default { test: { setupFiles: ['./test/setup.ts'] } }", "test/setup.ts": "" }, ["test/setup.ts"], ["tests/**"]), "setupFiles");
+  // [겹침] 6 작업 공간(workspace:·file:·link:) 패키지는 바깥 패키지가 아님
+  assert.deepEqual([...externalPackages({ dependencies: { a: "1", "@acme/core": "workspace:*", b: "file:../b" }, devDependencies: { c: "link:x", d: "^2" } })].sort(), ["a", "d"]);
+  full(both({ "tests/p.test.mjs": 'import { score } from "@acme/core";', "packages/core/src/index.mjs": "" }, ["packages/core/src/index.mjs"], ["tests/**"], externalPackages({ dependencies: { "@acme/core": "workspace:*" } })), "pnpm workspace:*");
+  // [없음] 7 heavyTestPaths 없음 → 모름
+  full(both({ "tests/p.test.mjs": 'import { s } from "../src/s.mjs";', "src/s.mjs": "" }, ["src/s.mjs"], []), "heavyTestPaths 없음");
+  // [경로] 8 파이썬 + 잇기·% 경로, 테스트 폴더 기준 상대 경로
+  full(both({ "tests/test_r.py": 'json.load(open("config/" + n + ".json"))', "config/rules.json": "{}" }, ["config/rules.json"], ["tests/**/*.py"]), "+ 잇기");
+  full(both({ "tests/test_r.py": 'open("config/%s.json" % n)', "config/rules.json": "{}" }, ["config/rules.json"], ["tests/**/*.py"]), "% 잇기");
+  const gold = both({ "tests/test_g.py": 'HERE = Path(__file__).parent\n(HERE / "golden/out.csv").read_text()', "tests/golden/out.csv": "a" }, ["tests/golden/out.csv"], ["tests/**/*.py"]);
+  assert.deepEqual([gold.data.full, gold.data.tests], [false, ["tests/test_g.py"]], "테스트 폴더 기준 → 그 테스트를 골라 돌림");
+  // [빈 값] 화면 경로 파일이라도 데이터 테스트가 불러 쓰면 전체(데이터만 기준 모드)
+  assert.equal(both({ "tests/p.test.mjs": 'import { c } from "../app/const.mjs";', "app/const.mjs": "" }, ["app/const.mjs"], ["tests/**"]).data.full, true, "화면 경로인데 데이터 테스트가 불러 씀(allow는 예전처럼 건너뜀)");
+  // [실패] 파이썬이 변수 경로로 읽음(open(ROOT / p)·read_csv(변수)·Path(x).read_text()) → 모름 → 전체(Claude 검수 지적 8)
+  full(both({ "tests/test_rules.py": 'm = json.load(open(ROOT / "config" / "manifest.json"))\nfor p in m["files"]: yaml.safe_load(open(ROOT / p))', "config/manifest.json": "{}", "config/rules.yaml": "" }, ["config/rules.yaml"], ["tests/**/*.py"]), "open(ROOT / p)");
+  for (const src of ["df = pd.read_csv(path_var)", "x = Path(x).read_text()", "a = np.load(path)", "con = sqlite3.connect(db_path)", "con = duckdb.connect(DB)"])
+    assert.match(heavyDeps(["tests/test_r.py"], () => src, ["tests/**/*.py"]).unknown ?? "", /글자로 못 정함/, src);
+  for (const src of ['df = pd.read_csv("data/a.csv")', 'with open("a.json") as f: d = json.load(f)', 't = (ROOT / "docs/ui-notes.md").read_text(encoding="utf-8")', 'open(os.path.join(ROOT, "a.json"))'])
+    assert.equal(heavyDeps(["tests/test_r.py"], () => src, ["tests/**/*.py"]).unknown, undefined, src);
+  // [겹침] 파이썬 테스트가 글자로 읽는 화면 경로 파일 → 데이터만 기준 모드도 그 테스트만 골라 돌림(설명대로, Claude 검수 지적 8의 2)
+  const ui = both({ "tests/test_ui.py": 'open("app/page.tsx").read()', "app/page.tsx": "" }, ["app/page.tsx"], ["tests/**/*.py"]);
+  assert.deepEqual([ui.allow, ui.data.full, ui.data.tests], [false, false, ["tests/test_ui.py"]]);
+  // 화면 경로 밖 파일을 파이썬 테스트가 글자로 읽으면 데이터만 기준 모드는 그 테스트만 골라 돌림(allow는 전체)
+  const cf = both({ "tests/test_c.py": 'open("config/a.yaml").read()', "config/a.yaml": "" }, ["config/a.yaml"], ["tests/**/*.py"]);
+  assert.deepEqual([cf.allow, cf.data.full, cf.data.tests], [true, false, ["tests/test_c.py"]]);
+  assert.ok(RUNNER_CONFIG.includes("uv.lock"));
+});
+
+test("2.130.0 자동(기본): 목록을 만들면 데이터만 기준, 못 만들면 화면 경로 기준(지금보다 느려지지 않음)", () => {
+  assert.equal(lightModeOf({}), "auto");
+  assert.equal(lightModeOf({ lightMode: "allow" }), "allow");
+  assert.equal(lightModeOf({ lightMode: "data-only" }), "data-only");
+  const lp = ["src/ui/**"], hg = ["test-data/**"];
+  const files = { "test-data/a.test.mjs": 'import { f } from "../src/data/f.mjs";', "src/data/f.mjs": "export const f = 1;", "src/tools/x.mjs": "export const x = 1;", "src/ui/v.tsx": "" };
+  const deps = heavyDeps(Object.keys(files), (f) => files[f], hg);
+  assert.equal(deps.unknown, undefined);
+  const run = (changed, d) => decide({ changed, lightPaths: lp, event: "pull_request", mode: "auto", deps: d, heavyGlobs: hg });
+  // 목록이 있으면: 데이터와 무관한 코드는 건너뜀(데이터만 기준), 데이터 테스트가 불러 쓰는 화면 파일은 전체
+  assert.equal(run(["src/tools/x.mjs"], deps).full, false);
+  const uiUsed = { ...files, "test-data/a.test.mjs": 'import "../src/ui/v.tsx";' };
+  assert.equal(run(["src/ui/v.tsx"], heavyDeps(Object.keys(uiUsed), (f) => uiUsed[f], hg)).full, true);
+  // 목록을 못 만들면: 화면 경로만 바뀌면 건너뜀(예전 그대로), 그 밖은 전체
+  const unk = new Map(); unk.unknown = "모름";
+  assert.equal(run(["src/ui/v.tsx"], unk).full, false);
+  assert.equal(run(["src/tools/x.mjs"], unk).full, true);
+  assert.equal(run(["src/tools/x.mjs"], null).full, true);
+  // 명시한 data-only는 그대로 엄격: 모르면 전체
+  assert.equal(decide({ changed: ["src/tools/x.mjs"], lightPaths: lp, event: "pull_request", mode: "data-only", deps: unk, heavyGlobs: hg }).full, true);
+});
+
+test("2.130.0 파이썬 읽기 판단이 덜 겁먹음(퀀트 실측): 함수 만들기·서버 DB 연결·저장소 load 함수·root 이름은 모름으로 안 봄", () => {
+  assert.equal(pyDynamicRead("def connect(url: str | None):\n    return psycopg.connect(url)\n"), "");
+  assert.equal(pyDynamicRead("def load(conn, market):\n    pass\nrows = load(conn, m)\n"), "");
+  assert.equal(pyDynamicRead("x = KI.load(store, 'etf')\n"), "");
+  assert.notEqual(pyDynamicRead("con = sqlite3.connect(path)\n"), "");
+  assert.notEqual(pyDynamicRead("a = np.load(p)\n"), "");
+  assert.notEqual(pyDynamicRead("a = open(p).read()\n"), "");
+  assert.deepEqual([...pyDirNames('root = Path(__file__).resolve().parents[1]\nhere = Path(__file__).parent\nx = foo()\n')].sort(), ["here", "root"]);
+  assert.equal(pyDynamicRead('root = Path(__file__).resolve().parents[1]\nlab = (root / "docs/LAB.md").read_text()\n'), "");
+  assert.notEqual(pyDynamicRead('lab = (other / "docs/LAB.md").read_text()\n'), "");
+  // 글자 잇기 자체는 읽기 호출 인자일 때만 모름
+  assert.equal(pyDynamicRead('label = t + "-01"\n'), "");
+  assert.notEqual(pyDynamicRead('df = pd.read_csv(t + "-01.csv")\n'), "");
+});
+
+test("2.130.0 (Claude 검수 지적 1): 목록 밖 읽기 함수에 계산한 경로(경로처럼 보이는 글자)를 넘기면 모름 → 자동 모드도 전체", () => {
+  const cases = ['cfg.read(f"config/{env}.ini")', 'pl.scan_parquet(f"config/{name}.parquet")', 'load_workbook("config/" + name + ".xlsx")', 'from numpy import load\nload(f"config/{n}.npy")', 'p = "config/%s.yaml" % n', 'x = "{}.csv".format(n)',
+    // 재검수 지적: '/' 없는 긴 확장자(.parquet 7글자·.feather)도 경로로 봄
+    'pl.scan_parquet(os.path.join("store", f"{n}.parquet"))', 'pl.scan_parquet("store_" + n + ".parquet")', 'pd.read_feather_x(f"{n}.feather")'];
+  for (const src of cases) {
+    const files = { "tests/test_x.py": src, "config/a.ini": "" };
+    const deps = heavyDeps(Object.keys(files), (f) => files[f], ["tests/**"]);
+    assert.match(deps.unknown ?? "", /경로를 계산해 만듦/, src);
+    const r = decide({ changed: ["config/a.ini"], lightPaths: ["app/**"], event: "pull_request", mode: "auto", deps, heavyGlobs: ["tests/**"] });
+    assert.equal(r.full, true, src);
+  }
+  // 경로처럼 안 보이는 글자 잇기·형식 문자열은 모름 아님(퀀트 `t + "-01"`)
+  for (const src of ['label = t + "-01"', 'print(f"{x:.2f} 완료")', 's = f"{a}-{b}"']) assert.equal(pyDynamicRead(src), "", src);
 });
