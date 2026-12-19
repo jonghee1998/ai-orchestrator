@@ -118,6 +118,7 @@ function fakeGitHub() {
       return json(200, it);
     }
     if ((m = /^\/issues\/(\d+)\/reactions$/.exec(p))) return paged(db.reactions?.[m[1]] ?? []);   // 2.93.2: Codex 앱 👀(검수 중)
+    if ((m = /^\/issues\/(\d+)\/events$/.exec(p))) return paged(db.events?.[m[1]] ?? []);   // 2.139.0 순찰 G10: orch:go를 누가 붙였나
     if ((m = /^\/issues\/(\d+)\/comments$/.exec(p))) {
       if (method === "POST" && db.failCommentPost?.test(body.body)) { db.failCommentPost = null; return json(500, { message: "Server Error" }); }
       if (method === "POST") return json(201, db.addComment(m[1], body.body));
@@ -4480,4 +4481,28 @@ test("2.120.0 스텝 여럿: 마지막 스텝 PR 코드 = 최종 코드(차례�
     if (saved === undefined) delete process.env.ORCH_READ_WAIT_MS; else process.env.ORCH_READ_WAIT_MS = saved;
     db.commitInfo = {}; db.compareBehind = {};
   }
+});
+
+// 2.139.0 재발 방지: 12-19 시험장 #837 — orch:go 라벨 이벤트를 받은 실행이 허브 엔진 내려받기 403으로 시작 전에 실패했고,
+// 순찰은 orch:go가 남은 계획을 집어 가지 않아 사람이 라벨을 다시 붙일 때까지 서 있었다.
+test("2.139.0 순찰 G10: 소유자가 붙인 orch:go가 10분째 남은 계획은 순찰이 대신 시작하고, 남이 붙였거나 막 붙인 것은 두지 않음", async () => {
+  const old = new Date(Date.now() - 11 * 60000).toISOString();
+  const mk = (actor, updated) => {
+    const issue = db.newIssue(plan(1), OWNER, { title: "[plan] 놓친 시작", labels: [{ name: "orch:go" }], updated_at: updated });
+    (db.events ??= {})[issue.number] = [{ event: "labeled", label: { name: "orch:go" }, actor: { login: actor } }];
+    return issue;
+  };
+  const stranger = mk("x", old);
+  const fresh = mk(OWNER.login, new Date().toISOString());
+  const missed = mk(OWNER.login, old);
+  const before = db.dispatches.length;
+  await fire("schedule", {});
+  assert.deepEqual(db.dispatches.slice(before), [{ issue: String(missed.number), mode: "implement", step: "1" }], "놓친 계획 하나만 시작");
+  assert.ok(!missed.labels.some((l) => l.name === "orch:go"), "start()가 orch:go를 뗌 — 다음 순찰이 또 시작하지 않음");
+  assert.ok(db.comments[missed.number].some((c) => /처리하지 못한 채 10분이 지나/.test(c.body)), "왜 시작했는지 댓글");
+  assert.ok(stranger.labels.some((l) => l.name === "orch:go") && fresh.labels.some((l) => l.name === "orch:go"), "남이 붙인 것·막 붙인 것은 그대로");
+  const again = db.dispatches.length;
+  await fire("schedule", {});
+  assert.equal(db.dispatches.length, again, "같은 계획을 두 번 시작하지 않음");
+  for (const i of [stranger, fresh, missed]) i.state = "closed";
 });

@@ -44,8 +44,9 @@ test("workflow-lint: 허브 워크플로에는 run 셸 안에 바로 쓴 값이 
   assert.deepEqual(bad, [], "값은 env:로 넘기고 셸에서 \"$이름\"으로 읽기");
 });
 
-test("엔진 내려받기는 실패하면 세 번까지 다시 시도한다(엔진 2.74.0 재발 방지)", () => {
+test("엔진 내려받기는 실패하면 다섯 번까지 다시 시도한다(엔진 2.74.0·2.139.0 재발 방지)", () => {
   // 계기: 2026-12-11 허브·개인 대시보드 순찰이 허브 엔진 내려받기에서 잠깐 생긴 403 한 번에 그대로 실패했다. 쉬는 시간은 고정값(변수만큼 잠자기는 2.21.0 규칙이 막음).
+  // 2.139.0: 12-19 시험장 #837 라벨 이벤트 실행은 10초 간격 세 번(20초) 모두 403 — 15초 간격 다섯 번(약 1분)으로 늘림.
   const dir = path.join(ROOT, ".github/workflows");
   const bad = [];
   let seen = 0;
@@ -53,17 +54,17 @@ test("엔진 내려받기는 실패하면 세 번까지 다시 시도한다(엔�
     fs.readFileSync(path.join(dir, f), "utf8").split("\n").forEach((l, i) => {
       if (!/git (?:-c \S+ )*-C "\$d" fetch .*ai-orchestrator\.git/.test(l)) return;
       seen++;
-      if (!/^\s*for i in 1 2 3; do git (?:-c \S+ )*-C "\$d" fetch .*&& break; \[ "\$i" = 3 \] && exit 1;.*sleep .*; done/.test(l)) bad.push(`${f}:${i + 1}`);
+      if (!/^\s*for i in 1 2 3 4 5; do git (?:-c \S+ )*-C "\$d" fetch .*&& break; \[ "\$i" = 5 \] && exit 1;.*sleep 15; done/.test(l)) bad.push(`${f}:${i + 1}`);
     });
   }
   assert.ok(seen >= 10, `엔진 내려받기 줄을 찾아야 함 (찾은 수 ${seen})`);
-  assert.deepEqual(bad, [], "엔진 내려받기는 for i in 1 2 3 … && break … sleep 으로 감싸기");
+  assert.deepEqual(bad, [], "엔진 내려받기는 for i in 1 2 3 4 5 … && break … sleep 15 로 감싸기");
 });
 
-test("다시 시도 고리는 실제로 세 번째에 성공하면 이어가고, 세 번 다 실패하면 멈춘다", async () => {
+test("다시 시도 고리는 실제로 다섯 번째에 성공하면 이어가고, 다섯 번 다 실패하면 멈춘다", async () => {
   const { execFileSync } = await import("node:child_process");
   const os = await import("node:os");
-  const line = fs.readFileSync(path.join(ROOT, ".github/workflows/engine-orchestrator.yml"), "utf8").split("\n").find((l) => /for i in 1 2 3; do git (?:-c \S+ )*-C "\$d" fetch/.test(l)).trim();
+  const line = fs.readFileSync(path.join(ROOT, ".github/workflows/engine-orchestrator.yml"), "utf8").split("\n").find((l) => /for i in 1 2 3 4 5; do git (?:-c \S+ )*-C "\$d" fetch/.test(l)).trim();
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "retry-"));
   const run = (failTimes) => {
     // 가짜 git: 앞의 failTimes번은 실패, 그 다음 성공. sleep은 바로 끝나게.
@@ -72,7 +73,8 @@ test("다시 시도 고리는 실제로 세 번째에 성공하면 이어가고,
   };
   assert.equal(run(0), "ok 1");
   assert.equal(run(2), "ok 3");
-  assert.equal(run(3), "exit 1");
+  assert.equal(run(4), "ok 5");
+  assert.equal(run(5), "exit 1");
 });
 
 test("workflow-lint: 숨김 경로(.screens/ 등)를 올리면 include-hidden-files: true가 있어야 한다", () => {
