@@ -8,17 +8,34 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 
 export const isWebkit = (n) => /webkit/i.test(n);
-export function proofProblems(names) {
+
+/**
+ * 2.142.0: 화면 검사 기준의 한 곳. 모든 프로젝트 CI가 엔진에서 이 파일을 받아 쓰므로, 기준을 바꾸면 모든·새 프로젝트가 같이 따라간다.
+ * 각 저장소 화면 검사(run.mjs)가 찍은 사진이 이 기준과 어긋나면(브라우저·폭 하나라도 빠짐) screens 잡이 실패한다.
+ * 이름 규칙: 사파리는 `<이름>-webkit-<폭>.png`, 크롬은 webkit이 없는 `<이름>-<폭>.png`.
+ */
+export const SCREEN_MATRIX = Object.freeze([
+  { browser: "webkit", label: "사파리(WebKit)", widths: [390, 360] },
+  { browser: "chromium", label: "크롬", widths: [390] },
+]);
+
+export function proofProblems(names, matrix = SCREEN_MATRIX) {
   const png = (names ?? []).filter((n) => /\.png$/i.test(n));
-  const wk390 = png.filter((n) => isWebkit(n) && /-390\.png$/i.test(n));
-  const wk360 = png.filter((n) => isWebkit(n) && /-360\.png$/i.test(n));
-  const ch390 = png.filter((n) => !isWebkit(n) && /-390\.png$/i.test(n));
   const problems = [];
-  if (!wk390.length) problems.push("사파리(WebKit) 폭 390 사진 없음(이름에 webkit과 -390)");
-  if (!wk360.length) problems.push("사파리(WebKit) 폭 360 사진 없음(이름에 webkit과 -360)");
-  if (!ch390.length) problems.push("크롬 비교용 폭 390 사진 없음(-390.png, webkit 아님)");
-  return { problems, counts: { webkit390: wk390.length, webkit360: wk360.length, chrome390: ch390.length } };
+  const counts = {};
+  for (const { browser, label, widths } of matrix) {
+    for (const w of widths) {
+      const re = new RegExp(`-${w}\\.png$`, "i");
+      const hit = png.filter((n) => re.test(n) && (browser === "webkit" ? isWebkit(n) : !isWebkit(n)));
+      counts[`${browser === "webkit" ? "webkit" : "chrome"}${w}`] = hit.length;
+      if (!hit.length) problems.push(`${label} 폭 ${w} 사진 없음(${browser === "webkit" ? `이름에 webkit과 -${w}` : `-${w}.png, webkit 아님`})`);
+    }
+  }
+  return { problems, counts };
 }
+
+/** 사람이 읽는 기준 한 줄(설정 점검·오류 글). */
+export const matrixText = (matrix = SCREEN_MATRIX) => matrix.map((m) => `${m.label} ${m.widths.join("·")}`).join(", ");
 
 function main(argv) {
   const dir = argv[0] || ".screens";
@@ -26,10 +43,10 @@ function main(argv) {
   const { problems, counts } = proofProblems(names);
   if (problems.length) {
     console.error(`❌ SCREENS-PROOF (${path.resolve(dir)}): ${problems.join(" · ")}`);
-    console.error("화면 검사(scripts/screens/run.mjs)가 webkit.launch()로 폭 390·360 사진을, chromium으로 폭 390 사진을 남겨야 합니다(엔진 2.141.0). CI는 npx playwright install --with-deps chromium webkit.");
+    console.error(`화면 검사(scripts/screens/run.mjs)가 엔진 기준(${matrixText()})대로 사진을 남겨야 합니다(엔진 2.141.0·2.142.0). CI는 npx playwright install --with-deps chromium webkit.`);
     return 1;
   }
-  console.log(`✅ SCREENS-PROOF: 사파리 390 ${counts.webkit390}장 · 사파리 360 ${counts.webkit360}장 · 크롬 390 ${counts.chrome390}장`);
+  console.log(`✅ SCREENS-PROOF (엔진 기준 ${matrixText()}): ${Object.entries(counts).map(([k, v]) => `${k} ${v}장`).join(" · ")}`);
   return 0;
 }
 
