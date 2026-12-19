@@ -179,3 +179,13 @@ test("2.111.0 pm-preflight: 앞 값을 남기는 코드(if (got) seen = got)를 
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test("3.0 준비(사람 결정 12-19 '3.0은 속도개선 확실히 잡은순간부터'): 큰 번호가 바뀌어도 버전 비교가 맞다", () => {
+  assert.ok(cmpVersion("3.0.0", "2.132.0") > 0);
+  assert.ok(cmpVersion("2.132.0", "3.0.0") < 0);
+  assert.ok(cmpVersion("3.0.1", "3.0.0") > 0);
+  assert.ok(cmpVersion("10.0.0", "9.99.99") > 0, "글자 비교가 아니라 숫자 비교");
+  assert.equal(versionCheck({ name: "엔진 VERSION", changed: true, head: "3.0.0", base: "2.132.0" }).ok, true);
+  assert.equal(versionCheck({ name: "엔진 VERSION", changed: true, head: "2.133.0", base: "3.0.0" }).ok, false);
+  assert.equal(topPatchVersion('export const PATCH_NOTES = [\n  { version: "3.0.0", date: "2026-12-20" },\n  { version: "2.132.0" }'), "3.0.0");
+});

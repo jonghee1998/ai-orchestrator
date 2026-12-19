@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { doneByLabel, FLAG_KEYS, nowStepsLabel, STATUS_LABEL, approveMessage, deployLabel, configuredRepos, registryRepos, parseRun, planReviewBadge, sortRuns, switchChange, switchesFromVars } from "./model";
+import { parsePatchNotes, doneByLabel, FLAG_KEYS, nowStepsLabel, STATUS_LABEL, approveMessage, deployLabel, configuredRepos, registryRepos, parseRun, planReviewBadge, sortRuns, switchChange, switchesFromVars } from "./model";
 import { readRepo, writeSwitch } from "./github";
 import { readFileSync, readdirSync, statSync } from "node:fs";
 import { join } from "node:path";
@@ -359,4 +359,9 @@ test("doneByLabel: 상황판(model.ts)과 엔진(core.mjs)의 판정이 같음 (
     { state: "closed" },
   ];
   for (const c of cases) assert.equal(doneByLabel(c), core.doneByLabel(c), JSON.stringify(c));
+});
+
+test("3.0 준비: 상황판 패치노트 정렬이 3.0.0 > 2.132.0 > 2.99.0(숫자 순)", () => {
+  const n = (version: string) => ({ version, date: "2026-12-19", title: "t", items: ["i"] });
+  assert.deepEqual(parsePatchNotes(JSON.stringify([n("2.99.0"), n("3.0.0"), n("2.132.0")]))!.map((x) => x.version), ["3.0.0", "2.132.0", "2.99.0"]);
 });
