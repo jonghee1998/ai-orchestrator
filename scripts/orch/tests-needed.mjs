@@ -78,10 +78,14 @@ const IMPORT = /(?:\bimport\s*(?:[\w${}\s,*]+\s*from\s*)?|\bexport\s+[\w${}\s,*]
 export function heavyDeps(files, readFile, heavyGlobs = [], pkgNames = null) {
   const set = new Set(files), out = new Map(), byName = namesOf(files);
   const heavy = files.filter((f) => JS.test(f) && (isHeavyTest(f) || match(f, heavyGlobs ?? [])));
-  // 파이썬 데이터 테스트는 읽는 파일(glob·f-string·Path 이어 붙이기)을 끝까지 못 따라간다 → 모름 → 전체(2.127.0 Claude 검수 지적 5).
-  // .py는 언제나 데이터라 파이썬 위주 저장소는 이 모드로 얻는 게 거의 없다.
-  const py = files.find((f) => /\.py$/.test(f) && (isHeavyTest(f) || match(f, heavyGlobs ?? [])));
-  if (py) out.unknown = `파이썬 데이터 테스트 ${py}가 읽는 파일을 끝까지 못 따라감`;
+  // 파이썬 데이터 테스트: 글자로 적힌 경로는 heavyRefs가 잇고(그 테스트만 골라 돌림), 무엇을 읽는지 글자로 못 정하는 읽기
+  // (glob·listdir·walk·iterdir·f-string·format·subprocess)가 있으면 모름 → 전체(2.127.0 Claude 검수 지적 5).
+  for (const t of files.filter((f) => /\.py$/.test(f) && (isHeavyTest(f) || match(f, heavyGlobs ?? [])))) {
+    let text = "";
+    try { text = readFile(t); } catch { out.unknown = `${t}를 못 읽음`; continue; }
+    const hit = PY_DYNAMIC.exec(text);
+    if (hit) out.unknown = `파이썬 데이터 테스트 ${t}가 읽는 파일을 글자로 못 정함(${hit[0].trim().slice(0, 30)})`;
+  }
   // JS·파이썬·SQL이 아닌 데이터 테스트(셸 스크립트 등)는 무엇을 부르는지 못 본다 → 모름(2.127.0, 스스로 찾은 구멍).
   const other = files.find((f) => match(f, heavyGlobs ?? []) && !JS.test(f) && !/\.(py|sql|json|md|txt|snap)$/.test(f) && /\.(sh|bash|zsh|ps1|rb|go|rs|java|kt)$|(^|\/)[^./]+$/.test(f));
   if (other) out.unknown = `JS가 아닌 데이터 테스트 ${other}`;
@@ -140,6 +144,7 @@ const DIR_READ = /\b(?:readdirSync|readdir|opendirSync|opendir|globSync|glob)\s*
 // 자식 프로세스·워커로 다른 스크립트를 돌리면 import로 안 이어진다 → 모름(2.127.0, 스스로 찾은 구멍).
 const RUNS_OTHER = /\b(?:child_process|execFileSync|execFile|execSync|spawnSync|spawn|fork)\b\s*[("]|\bnew\s+Worker\s*\(/;
 const BUILTIN = new Set(builtinModules.map((m) => m.replace(/^node:/, "").split("/")[0]));
+const PY_DYNAMIC = /\.r?glob\s*\(|\bglob\.i?glob\s*\(|\bos\.(?:listdir|scandir|walk)\s*\(|\.iterdir\s*\(|\b(?:subprocess|os\.system|os\.popen)\b|(?<![\w"'])[fF][rR]?["'][^"'\n]*\{|\.format\s*\(|\bimportlib\b|\b__import__\s*\(/;
 const READ_CALL = /\b(?:readFileSync|readFile|createReadStream|openSync)\s*\(/g;
 const LIT_ARG = /^(["'`])([^"'`$\\]+)\1$/;
 const DIR_TOKEN = /^(?:__dirname|import\.meta\.dirname|process\.cwd\(\)|ROOT|root)$/;

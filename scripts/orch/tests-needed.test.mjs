@@ -246,6 +246,10 @@ test("2.127.0 데이터만 기준: 데이터와 무관한 코드는 건너뛰고
   // [경로] 파이썬 데이터 테스트가 있으면 모름 → 전체, 테스트 실행 설정 변경 → 전체(2.127.0 Claude 검수 지적 5)
   const pyd = heavyDeps(["tests/test_rules.py", "config/rules/a.yaml", "app/page.tsx"], () => 'for p in (ROOT/"config"/"rules").glob("*.yaml"): p.read_text()', []);
   assert.match(pyd.unknown ?? "", /파이썬 데이터 테스트 tests\/test_rules\.py/);
+  for (const src of ['for f in os.listdir("config"): pass', 'open(f"config/{name}.yaml")', 'p = "config/{}.yaml".format(n)', 'subprocess.run(["node", "x.mjs"])', 'for f in (ROOT / "docs").iterdir(): pass'])
+    assert.match(heavyDeps(["tests/test_x.py"], () => src, []).unknown ?? "", /글자로 못 정함/, src);
+  // 글자로 적힌 경로만 읽는 파이썬 테스트(시험장 test/test_docs.py 모양)는 모름이 아님 — heavyRefs가 그 테스트만 골라 돌림
+  assert.equal(heavyDeps(["test/test_docs.py"], () => 'text = (ROOT / "docs/ui-notes.md").read_text(encoding="utf-8")\nassert "배너 문구" in text', []).unknown, undefined);
   const dp = (changed, dd = deps) => decide({ changed, lightPaths: ["app/**"], dataPaths: [], event: "pull_request", mode: "data-only", deps: dd });
   assert.equal(dp(["config/rules/a.yaml"], pyd).full, true);
   for (const f of ["pytest.ini", "setup.cfg", "tox.ini", "vitest.config.ts", "packages/a/jest.config.js", "tsconfig.json", "tsconfig.test.json", "yarn.lock", ".mocharc.yml"]) assert.equal(dp([f]).full, true, f);
