@@ -367,12 +367,14 @@ jobs:
       # 예전처럼 Claude가 미리 검수한다. 재발 방지: prereview.test(지시·결과 경로)·cli-paths.test.
       - name: codex CLI 0.177.1 (cache, 미리 검수)
         if: steps.prereview.outputs.run == 'true' && (env.ORCH_GATE_CODEX || vars.ORCH_CODEX) != 'off'
+        continue-on-error: true
         uses: actions/cache@v4
         with:
           path: ~/.orch-cli/codex
           key: orch-cli-codex-0.177.1-${{ runner.os }}-${{ runner.arch }}
       - name: codex CLI 0.177.1 (install if not cached, 미리 검수)
         if: steps.prereview.outputs.run == 'true' && (env.ORCH_GATE_CODEX || vars.ORCH_CODEX) != 'off'
+        continue-on-error: true
         env:
           CLI_VERSION: 0.177.1
         run: |
@@ -381,12 +383,14 @@ jobs:
       - name: Codex login lock (미리 검수)
         id: codexlock_pre
         if: steps.prereview.outputs.run == 'true' && (env.ORCH_GATE_CODEX || vars.ORCH_CODEX) != 'off'
+        continue-on-error: true
         run: node "$RUNNER_TEMP/orch/codex-lock.mjs" acquire
         env:
           BOT_PAT: ${{ secrets.BOT_PAT }}
           WAIT_MIN: '3'
       - name: Restore encrypted Codex login (미리 검수)
         if: steps.prereview.outputs.run == 'true' && (env.ORCH_GATE_CODEX || vars.ORCH_CODEX) != 'off' && steps.codexlock_pre.outputs.held == 'true'
+        continue-on-error: true
         uses: actions/cache/restore@v4
         with:
           path: ~/.orch/codex-auth.enc
@@ -422,15 +426,18 @@ jobs:
           rm -rf ~/.codex
       - name: Remove Codex credentials from the runner (미리 검수)
         if: always() && steps.codexlock_pre.outputs.held == 'true'
+        continue-on-error: true
         run: rm -rf ~/.codex
       - name: Save refreshed encrypted login (미리 검수)
         if: steps.codex_pre.outputs.changed == 'true'
+        continue-on-error: true
         uses: actions/cache/save@v4
         with:
           path: ~/.orch/codex-auth.enc
           key: codex-auth-pre-${{ github.run_id }}
       - name: Release Codex login lock (미리 검수)
         if: always() && steps.codexlock_pre.outputs.held == 'true'
+        continue-on-error: true
         run: node "$RUNNER_TEMP/orch/codex-lock.mjs" release
         env:
           BOT_PAT: ${{ secrets.BOT_PAT }}

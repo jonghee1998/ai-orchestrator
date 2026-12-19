@@ -204,3 +204,10 @@ test("2.136.0 #810: 구현 지시는 정해진 바깥 사용법(콜백이 true/f
   assert.match(C.IMPL_CASE_TABLE, /true\/false/);
   assert.doesNotMatch(C.IMPL_CASE_TABLE, /쓰기 함수는 'written'·'unchanged'·'failed' 셋을 돌려주고/);
 });
+
+test("2.136.0 #747 검수: Codex 미리 검수에 딸린 단계는 하나도 작업을 멈추지 않는다 — 설치·잠금 실패여도 Claude 미리 검수와 커밋이 돈다", () => {
+  const y = fs.readFileSync(path.join(HERE, "../../.github/workflows/engine-claude-work.yml"), "utf8");
+  const blocks = y.split(/\n      - /).filter((b) => /^name: .*\(.*미리 검수.*\)/.test(b) && /codex|Codex|login/.test(b.split("\n")[0]));
+  assert.ok(blocks.length >= 8, `Codex 미리 검수 단계 ${blocks.length}개만 찾음`);
+  for (const b of blocks) assert.match(b, /\n        continue-on-error: true\n/, `${b.split("\n")[0]}: 실패하면 뒤의 Claude 미리 검수·커밋이 건너뛰어짐`);
+});
