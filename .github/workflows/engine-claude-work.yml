@@ -456,7 +456,7 @@ jobs:
           BASH_MAX_TIMEOUT_MS: '900000'
       - name: Token use (step-review, 미리 검수)
         id: tokens_pre
-        if: always() && steps.prereview.outputs.run == 'true' && steps.prereview_ai.outcome != 'skipped'
+        if: always() && steps.prereview.outputs.run == 'true' && steps.codex_pre.outputs.ok != 'true'
         continue-on-error: true
         run: node "$RUNNER_TEMP/orch/tokens.mjs" step-review "$RUNNER_TEMP/claude-execution-output.json"
       - name: Upload token record (미리 검수)
@@ -469,7 +469,7 @@ jobs:
           retention-days: 30
           if-no-files-found: ignore
       - name: Claude weekly usage memo (미리 검수 뒤)
-        if: always() && steps.prereview.outputs.run == 'true' && steps.prereview_ai.outcome != 'skipped'
+        if: always() && steps.prereview.outputs.run == 'true' && steps.codex_pre.outputs.ok != 'true'
         continue-on-error: true
         env:
           BOT_PAT: ${{ secrets.BOT_PAT }}

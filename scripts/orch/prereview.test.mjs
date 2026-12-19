@@ -194,7 +194,7 @@ test("2.136.0 #810: Codex 미리 검수 — 정식 Codex 검수 지시로 만들
   assert.match(codexBlock, /ORCH_GATE_CODEX \|\| vars\.ORCH_CODEX\) != 'off'/, "Codex 끈 저장소는 안 씀");
   for (const name of ["Token use (step-review, 미리 검수)", "Claude weekly usage memo (미리 검수 뒤)"]) {
     const i = y.indexOf(`- name: ${name}`);
-    assert.match(y.slice(i, y.indexOf("\n", y.indexOf("if:", i))), /prereview_ai\.outcome != 'skipped'/, `${name}: Claude가 안 돌면 구현 기록을 두 번 세지 않음`);
+    assert.match(y.slice(i, y.indexOf("\n", y.indexOf("if:", i))), /^\s*if: always\(\) && steps\.prereview\.outputs\.run == 'true' && steps\.codex_pre\.outputs\.ok != 'true'$/m, `${name}: Claude가 안 돌면 구현 기록을 두 번 세지 않음`);
   }
   assert.match(y, /PREREVIEWER: \$\{\{ steps\.codex_pre\.outputs\.ok == 'true' && 'codex' \|\| 'claude' \}\}/);
 });
