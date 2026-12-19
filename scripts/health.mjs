@@ -77,18 +77,27 @@ export function overall(results) {
   return results.reduce((l, r) => (RANK[r.level] > RANK[l] ? r.level : l), "green");
 }
 
-/** 지난 24시간 실행 목록 → 순찰 횟수와 워크플로별 실패(중복 제거). fixedIds에 든 실패(그 뒤 다시 성공)는 fixed로 따로 센다. */
+/**
+ * 지난 24시간 실행 목록 → 순찰 횟수와 워크플로별 실패(중복 제거). fixedIds에 든 실패(그 뒤 다시 성공)는 fixed로 따로 센다.
+ * 2.144.3: 시각이 없거나 깨진 실패 실행은 이미 created>=since로 조회된 것이라 실패로 센다(fixedIds에 있어도 고침 아님).
+ * 같은 id가 여러 번 와도(순찰 조회·실패 조회 중복) 입력 순서와 상관없이 id마다 한 번만 센다. 순찰은 시각이 유효한 항목만.
+ */
 export function countRuns(runs, sinceMs, fixedIds = new Set()) {
-  const seen = new Set();
+  const byId = new Map();
+  for (const r of runs ?? []) { if (!byId.has(r.id)) byId.set(r.id, []); byId.get(r.id).push(r); }
   let patrol = 0, fixed = 0;
   const f = {};
-  for (const r of runs ?? []) {
-    if (seen.has(r.id) || !(Date.parse(r.created_at) >= sinceMs)) continue;
-    seen.add(r.id);
-    if (/(^|\/)orchestrator\.yml$/.test(r.path ?? "") && ["schedule", "repository_dispatch"].includes(r.event)) patrol++;
-    if (FAILS.includes(r.conclusion)) {
-      if (fixedIds.has(r.id)) { fixed++; continue; }
-      const n = r.name || "unknown"; f[n] = (f[n] ?? 0) + 1;
+  const bump = (r) => { const n = r.name || "unknown"; f[n] = (f[n] ?? 0) + 1; };
+  const timed = (r) => Number.isFinite(Date.parse(r.created_at));
+  for (const [id, list] of byId) {
+    const base = list.find(timed);   // 시각이 유효한 첫 항목(모두 유효하면 지금처럼 처음 나온 항목)
+    const inWindow = base && Date.parse(base.created_at) >= sinceMs;
+    if (inWindow && /(^|\/)orchestrator\.yml$/.test(base.path ?? "") && ["schedule", "repository_dispatch"].includes(base.event)) patrol++;
+    const untimedFail = list.find((r) => !timed(r) && FAILS.includes(r.conclusion));
+    if (untimedFail) { bump(untimedFail); continue; }
+    if (inWindow && FAILS.includes(base.conclusion)) {
+      if (fixedIds.has(id)) { fixed++; continue; }
+      bump(base);
     }
   }
   return { patrol, fixed, fails: Object.entries(f).map(([name, count]) => ({ name, count })).sort((a, b) => b.count - a.count) };
@@ -117,7 +126,22 @@ export function failGroups(runs, sinceMs) {
   return [...g.values()].sort((a, b) => Date.parse(b.at) - Date.parse(a.at));
 }
 
-/** 묶음별로 가장 늦은 실패 뒤 성공한 실행이 있으면 그 묶음의 실패 id를 모두 '고쳐짐'으로. 읽기 실패·상한 초과 묶음은 그대로 실패. */
+/**
+ * 2.144.3: 이 묶음을 고친 성공 실행인지. 결론 success · 실패보다 엄격히 늦은 유효한 시각(같은 시각은 아님) ·
+ * 같은 워크플로 id · (브랜치 묶음이면) 같은 브랜치를 모두 만족해야 한다. 필드가 없거나 깨졌으면 인정하지 않는다.
+ */
+function recoversGroup(run, grp) {
+  if (run?.conclusion !== "success") return false;
+  const t = Date.parse(run.created_at), at = Date.parse(grp.at);
+  if (!Number.isFinite(t) || !Number.isFinite(at) || !(t > at)) return false;
+  if (run.workflow_id == null || run.workflow_id !== grp.workflowId) return false;
+  return !grp.branch || run.head_branch === grp.branch;
+}
+
+/**
+ * 묶음별로 가장 늦은 실패 뒤 성공한 실행이 조회 응답에 실제로 있으면 그 묶음의 실패 id를 모두 '고쳐짐'으로.
+ * 개수(total_count)만 있거나 실행 목록이 없거나 깨진 응답·읽기 실패·상한 초과 묶음은 그대로 실패(2.144.3).
+ */
 export async function fixedFailIds(gh, repo, groups, max = FIX_CHECK_MAX) {
   const ids = new Set();
   for (const grp of groups.slice(0, max)) {
@@ -125,7 +149,8 @@ export async function fixedFailIds(gh, repo, groups, max = FIX_CHECK_MAX) {
     if (grp.branch) q.unshift(`branch=${encodeURIComponent(grp.branch)}`);
     try {
       const res = await gh.get(`/repos/${repo}/actions/workflows/${grp.workflowId}/runs?${q.join("&")}`, { allow404: true });
-      if ((res?.total_count ?? res?.workflow_runs?.length ?? 0) > 0) for (const id of grp.ids) ids.add(id);
+      const list = res?.workflow_runs;
+      if (Array.isArray(list) && list.some((r) => recoversGroup(r, grp))) for (const id of grp.ids) ids.add(id);
     } catch { /* 모르면 아직 실패로 둔다 */ }
   }
   return ids;
@@ -163,7 +188,7 @@ export function reportBody(results, nowMs, state) {
     "", `**전체: ${ICON[lv]} ${lv === "green" ? "이상 없음" : lv === "yellow" ? "볼 것 있음" : "고칠 것 있음"}**`, "",
     "| 프로젝트 | 상태 | 내용 |", "|---|---|---|",
     ...results.map((r) => `| ${r.repo.split("/")[1]} | ${ICON[r.level]} | ${r.items.length ? r.items.map((i) => `${ICON[i.level]} ${i.text.replace(/\|/g, "／")}`).join("<br>") : "이상 없음"} |`),
-    "", `기준: 열린 알림 Issue·순찰이 24시간에 ${PATROL_PER_DAY * PATROL_LOW_RATIO}회 미만(단 일시정지 중이거나 최근 ${RECENT_H}시간 순찰이 ${RECENT_PER * PATROL_LOW_RATIO}회 이상이면 🟡)·지킴이 꺼짐·${WAIT_TELL_H}시간 넘게 사람 판단을 기다리는 계획(PM 자동 재개가 끝난 뒤)은 🔴, 그 뒤 다시 성공 못 한 실행 실패 3건 이상·권한에 막힌 호출 하루 ${DENIED_WARN}번 이상은 🟡, ℹ️는 참고만. 실행 실패는 그 뒤 같은 워크플로가 다시 성공하면(시작 실패는 어느 브랜치든, 그 밖은 같은 브랜치) 빼는데, 이 확인은 최근 실패 묶음부터 최대 ${FIX_CHECK_MAX}묶음까지만 하고 조회가 실패하거나 브랜치를 모르는 실패는 그대로 세어서, 이미 고친 실패가 남아 보일 수 있어요. 권한에 막힌 호출 수는 스텝 PR에 적힌 줄만 세요(엔진 2.95.1부터 줄에 총수가 적혀 다 세고, 이름을 못 적은 9종째부터는 '그 밖'으로 묶어요. 그 전 줄은 많은 순 8종까지만 적혀 실제보다 적을 수 있어요). 막힌 호출 조회는 하루 안에 갱신된 PR·댓글을 각각 최대 1000건까지만 읽어서, 그보다 많으면 일부가 빠질 수 있어요. 밤(23~08시 KST)엔 멘션하지 않고 아침 첫 점검이 알려요.`,
+    "", `기준: 열린 알림 Issue·순찰이 24시간에 ${PATROL_PER_DAY * PATROL_LOW_RATIO}회 미만(단 일시정지 중이거나 최근 ${RECENT_H}시간 순찰이 ${RECENT_PER * PATROL_LOW_RATIO}회 이상이면 🟡)·지킴이 꺼짐·${WAIT_TELL_H}시간 넘게 사람 판단을 기다리는 계획(PM 자동 재개가 끝난 뒤)은 🔴, 그 뒤 다시 성공 못 한 실행 실패 3건 이상·권한에 막힌 호출 하루 ${DENIED_WARN}번 이상은 🟡, ℹ️는 참고만. 실행 실패는 그 뒤 같은 워크플로가 다시 성공하면(시작 실패는 어느 브랜치든, 그 밖은 같은 브랜치) 빼는데, 이 확인은 최근 실패 묶음부터 최대 ${FIX_CHECK_MAX}묶음까지만 하고 조회가 실패하거나 브랜치를 모르는 실패는 그대로 세어서, 이미 고친 실패가 남아 보일 수 있어요. 권한에 막힌 호출 수는 스텝 PR에 적힌 줄만 세요(엔진 2.95.1부터 줄에 총수가 적혀 다 세고, 이름을 못 적은 9종째부터는 '그 밖'으로 묶어요. 그 전 줄은 많은 순 8종까지만 적혀 실제보다 적을 수 있어요). 막힌 호출 조회는 하루 안에 갱신된 PR·댓글을 각각 최대 1000건까지만 읽어서, 그보다 많으면 일부가 빠질 수 있어요. 밤(23~08시 KST)엔 멘션하지 않고 아침 첫 점검이 알려요. 회복으로 치는 것은 실패보다 늦게(같은 시각 제외) 만들어진 같은 워크플로(·같은 브랜치)의 성공 실행이 조회 응답에 실제로 있을 때뿐이고, 개수만 있거나 응답이 깨졌으면 실패로 세어요.`,
     "", mark(state),
   ];
   return lines.join("\n");
@@ -244,15 +269,19 @@ export function callerDrift(expected, actual) {
   return Object.keys(expected).filter((f) => actual[f] !== expected[f]);
 }
 
-/** 내려받은 저장소 폴더에서 안 쓰는 환경변수 이름(check-projects S2와 같은 envViolations). 폴더·impact-map·envDoc이 없으면 빈 목록. */
+/**
+ * 내려받은 저장소 폴더에서 안 쓰는 환경변수 이름(check-projects S2와 같은 envViolations). 폴더·impact-map·envDoc이 없으면 빈 목록.
+ * 2.144.3: 그 밖의 실패(깨진 JSON·impact-map 자리가 폴더·envViolations 예외)는 삼키지 않고 던진다 — checkRepo가 읽기 실패로 보인다.
+ */
 export function unusedEnvAt(dir) {
-  if (!dir) return [];
-  try {
-    const cfg = JSON.parse(fs.readFileSync(path.join(dir, "docs/impact-map.json"), "utf8"));
-    if (!cfg.envDoc) return [];
-    const ev = envViolations(dir, cfg);
-    return [...new Set([...(ev.unused ?? []), ...(ev.exampleOnly ?? []).map(([n]) => n)])].filter((n) => !n.startsWith("("));
-  } catch { return []; }
+  if (!dir || !fs.existsSync(dir)) return [];   // 받기 실패한 저장소는 건너뜀
+  let raw;
+  try { raw = fs.readFileSync(path.join(dir, "docs/impact-map.json"), "utf8"); }
+  catch (e) { if (e?.code === "ENOENT") return []; throw e; }
+  const cfg = JSON.parse(raw);
+  if (!cfg.envDoc) return [];
+  const ev = envViolations(dir, cfg);
+  return [...new Set([...(ev.unused ?? []), ...(ev.exampleOnly ?? []).map(([n]) => n)])].filter((n) => !n.startsWith("("));
 }
 /** HEALTH_CLONES="o/a=/tmp/a o/b=/tmp/b" → {"o/a": "/tmp/a", ...} */
 export function parseClones(s) {
@@ -317,7 +346,8 @@ export async function checkRepo(gh, repo, nowMs, { hub = false, paused = false, 
       out.drift = callerDrift(callers, actual);
     } catch (e) { fail(e); }
   }
-  out.unusedEnv = unusedEnvAt(envDir);
+  // 2.144.3: 환경변수 판정을 못 하면(깨진 impact-map 등) '안 쓰는 것 없음'으로 치지 않고 읽기 실패로 보인다.
+  try { out.unusedEnv = unusedEnvAt(envDir); } catch (e) { fail(e); out.unusedEnv = []; }
   return judgeRepo(out);
 }
 
