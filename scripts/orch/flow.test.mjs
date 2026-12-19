@@ -4442,6 +4442,13 @@ test("2.120.0 스텝 여럿: 마지막 스텝 PR 코드 = 최종 코드(차례�
     db.compareFiles = ["src/lib/sum.ts"];
     prep("a7");
     { const { final } = await run2("a7"); assert.ok(final.merged_at, "마지막 스텝이 전체 검사를 돌았으면 바로 반영"); }
+    // 2.130.0: lightMode를 안 적었어도(자동) 데이터 테스트 위치가 있으면 데이터만 기준으로 돌았을 수 있음 → 기다림
+    db.impactMap = { lightTestPaths: ["src/ui/**"], dataPaths: [], heavyTestPaths: ["test-data/**"] };
+    prep("a7b");
+    { const { final } = await run2("a7b"); assert.ok(!final.merged_at, "자동 모드(heavyTestPaths 있음): 일반 코드 마지막 스텝은 가볍게 돌았을 수 있어 기다림"); }
+    db.impactMap = { lightTestPaths: ["src/ui/**"], dataPaths: [], heavyTestPaths: ["test-data/**"], lightMode: "allow" };
+    prep("a7c");
+    { const { final } = await run2("a7c"); assert.ok(final.merged_at, "끈 저장소(allow)는 예전처럼 바로 반영"); }
     // 2.127.0: '데이터만 기준' 모드면 일반 코드도 가볍게 돌았을 수 있음 → 기다림. 데이터 경로를 건드렸으면 전체를 돌았으니 바로 반영
     db.impactMap = { lightTestPaths: ["src/ui/**"], dataPaths: ["src/data/**"], lightMode: "data-only" };
     db.compareFiles = ["src/lib/sum.ts"];
