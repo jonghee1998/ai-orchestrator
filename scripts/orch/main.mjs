@@ -2186,6 +2186,13 @@ async function commitAndPush() {
     } catch (e) { log(`경우 표 확인 실패(건너뜀): ${e.message}`); }
   }
   fs.rmSync(".orch", { recursive: true, force: true });
+  // 2.138.0: 맨 위 '.orch…' 낙서 파일(추적 안 하는 것만)도 지운다(시험장 #830: .orch-msg.txt 커밋 → 범위 밖 FAIL).
+  try {
+    const fresh = [...git("ls-files", "--others", "--exclude-standard").split("\n"), ...git("diff", "--cached", "--name-only", "--diff-filter=A").split("\n")].filter(Boolean);
+    const stray = C.strayOrchFiles([...new Set(fresh)]);
+    for (const f of stray) fs.rmSync(f, { force: true });
+    if (stray.length) log(`구현 AI가 만든 낙서 파일 지움: ${stray.join(", ")}`);
+  } catch (e) { log(`낙서 파일 확인 실패(건너뜀): ${e.message}`); }
   // 2.102.0: 문장을 지우다 줄바꿈까지 지워 다음 줄이 앞 줄 끝에 붙은 곳을 원래 두 줄로 되돌린다(퀀트 #543: 검수 FAIL → 고치기 1회 7분).
   // 구현 AI의 스스로 검수는 뜻을 읽어 공백 실수를 놓쳤다. 되돌린 것은 SUMMARY에 적어 검수자도 본다. 충돌 해결(병합)은 건드리지 않는다.
   if (!blocked && !merging0 && startSha) {
