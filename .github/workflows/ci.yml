@@ -65,6 +65,9 @@ jobs:
         run: npm run screens
         env:
           SCREENS_DIR: .screens
+      # 2.141.0: 사파리(WebKit) 390·360과 크롬 390 사진이 없으면 실패(모든 프로젝트 공통 엔진 검사)
+      - if: steps.need.outputs.run != 'false'
+        run: node scripts/orch/screens-proof.mjs .screens
       # 2.106.0: PM 작업 환경은 artifact 내려받기가 막혀 있어 사진을 로그에 글자로 찍는다(폭 390·WebKit, 최대 12장).
       # 되돌리기: gh api repos/<저장소>/actions/jobs/<잡 id>/logs > log.txt && node scripts/screens/log-dump.mjs in log.txt <폴더>
       - name: 사진을 로그에 찍기

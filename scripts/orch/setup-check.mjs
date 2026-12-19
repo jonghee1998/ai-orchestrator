@@ -98,7 +98,21 @@ export const DELETE_BRANCH_TEXT = "합친 뒤 작업 갈래 자동 삭제";
  * secrets: readSecretFlags 결과(null = 모름), codex: Codex 스위치, entry: 허브 목록의 이 저장소(null = 목록에 없음),
  * rules: readRules 결과(null = 못 읽음).
  */
-export function setupProblems({ repo, secrets = null, codex = true, entry = null, rules = null, missingTools = [], unlisted = [], deleteBranch = null, hiddenUploads = [] }) {
+/**
+ * 2.141.0: 화면 검사가 있는 저장소의 CI가 사파리(WebKit)로 찍고 확인하는가. 빠진 것 목록(없으면 []).
+ * 계기(12-19): 사파리 검사가 허브 CI에만 있었다. 새 프로젝트·기존 프로젝트 모두 이 점검이 [설정] Issue로 알린다.
+ */
+export function safariGaps({ ci, hasScreens }) {
+  if (!hasScreens || typeof ci !== "string") return [];
+  const out = [];
+  if (!/playwright install[^\n]*\bwebkit\b/.test(ci)) out.push("`npx playwright install --with-deps chromium webkit`(사파리 엔진 설치)");
+  if (!/screens-proof\.mjs/.test(ci)) out.push("화면 검사 뒤 `node \"$RUNNER_TEMP/orch/screens-proof.mjs\" .screens`(사파리 사진 확인)");
+  if (!/screens-log\.mjs|scripts\/screens\/log-dump\.mjs/.test(ci)) out.push(   // 허브는 자기 log-dump(같은 일)
+    "`node \"$RUNNER_TEMP/orch/screens-log.mjs\" out .screens`(사진을 잡 로그에 남겨 PM이 사용자에게 보여 줌)");
+  return out;
+}
+
+export function setupProblems({ repo, secrets = null, codex = true, entry = null, rules = null, missingTools = [], unlisted = [], deleteBranch = null, hiddenUploads = [], safari = [] }) {
   const out = [];
   const secretLink = `https://github.com/${repo}/settings/secrets/actions/new`;
   if (secrets?.claude === false) {
@@ -120,6 +134,9 @@ export function setupProblems({ repo, secrets = null, codex = true, entry = null
   }
   if (hiddenUploads.length) {
     out.push(`CI가 숨김 폴더 ${hiddenUploads.map((h) => `\`${h.path}\``).join("·")}를 결과물로 올리는데 \`include-hidden-files: true\`가 없어 아무것도 안 남습니다(화면 테스트 스크린샷 등). PM이 .github/workflows/ci.yml ${hiddenUploads.map((h) => `${h.line}번째 줄`).join("·")} 업로드에 그 줄을 넣습니다(사용자 할 일 없음): https://github.com/${repo}/blob/main/.github/workflows/ci.yml`);
+  }
+  if (safari.length) {
+    out.push(`화면 검사(scripts/screens/)가 사파리(WebKit) 기준으로 돌지 않습니다 — CI 'screens' 잡에 ${safari.join(", ")}가 없습니다. 없으면 아이폰에서만 깨지는 화면을 못 잡고, 화면이 바뀐 일의 사용자 확인 사진도 못 만듭니다(엔진 2.141.0). PM이 .github/workflows/ci.yml과 scripts/screens/run.mjs를 고칩니다(사용자 할 일 없음): https://github.com/${repo}/blob/main/.github/workflows/ci.yml`);
   }
   if (entry && deleteBranch === false) {
     out.push(`'${DELETE_BRANCH_TEXT}(Automatically delete head branches)'가 꺼져 있습니다. 끄면 합친 작업 갈래가 계속 쌓입니다(엔진은 켜진 상태로 돕니다). 고치는 곳: https://github.com/${repo}/settings 의 Pull Requests 칸에서 켜 주세요.`);
@@ -180,7 +197,7 @@ async function loadRegistry(gh) {
 export async function checkSetup({ gh, repo, codex = true, env = process.env, log = console.log }) {
   await ensureEngineLabels({ gh, log });
   const secrets = readSecretFlags(env);
-  let entry = null, rules = null, unsure = false, registry = null, missingTools = [], jobs = null, deleteBranch = null, deleteUnknown = false, hiddenUploads = [];
+  let entry = null, rules = null, unsure = false, registry = null, missingTools = [], jobs = null, deleteBranch = null, deleteUnknown = false, hiddenUploads = [], safari = [];
   try { registry = await loadRegistry(gh); entry = registryEntry(registry, repo); }
   catch (e) { unsure = true; log(`setup check: registry read failed: ${e.message}`); }
   if (entry) {
@@ -195,6 +212,8 @@ export async function checkSetup({ gh, repo, codex = true, env = process.env, lo
       const ci = f == null ? "" : Buffer.from(f.content ?? "", "base64").toString("utf8");
       jobs = ciJobsOf(ci);
       hiddenUploads = hiddenArtifactUploads(ci);   // 2.104.1
+      const run = await gh.get("/contents/scripts/screens/run.mjs", { allow404: true });
+      safari = safariGaps({ ci, hasScreens: !!run?.sha });   // 2.141.0
     } catch (e) { unsure = true; log(`setup check: ci.yml read failed: ${e.message}`); }
     try { const v = (await gh.get(`/repos/${repo}`))?.delete_branch_on_merge; deleteBranch = typeof v === "boolean" ? v : null; }
     catch (e) { log(`setup check: repo read failed: ${e.message}`); }
@@ -203,7 +222,7 @@ export async function checkSetup({ gh, repo, codex = true, env = process.env, lo
   }
   const unlisted = unlistedChecks({ entry, jobs, rules, gates: gateNames(registry) });
   // Secret 모름(예전 호출 파일)은 unsure로 치지 않는다 — 그 호출 파일로는 Secret 문제를 연 적도 없으니 닫는 데 걸림이 아니다.
-  const problems = setupProblems({ repo, secrets, codex, entry, rules, missingTools, unlisted, deleteBranch, hiddenUploads });
+  const problems = setupProblems({ repo, secrets, codex, entry, rules, missingTools, unlisted, deleteBranch, hiddenUploads, safari });
   let open;
   try { open = (await gh.get(`/issues?labels=${encodeURIComponent(SETUP_LABEL)}&state=open&per_page=10`)) ?? []; }
   catch (e) {

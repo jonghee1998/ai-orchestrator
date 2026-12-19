@@ -71,3 +71,24 @@ export function hiddenArtifactUploads(text) {
   }
   return out;
 }
+
+/**
+ * 2.141.0: `if: >-` / `if: |` 블록 문자열 안의 `#` 줄. YAML 블록 안의 #는 주석이 아니라 글자로 남고, GitHub 식 문법에는 # 주석이 없어
+ * 워크플로 파일 전체가 무효가 된다(모든 이벤트에서 안 돎). 블록은 `if:` 줄보다 더 들여 쓴 다음 줄들. → [{ line, text }]
+ */
+export function blockIfHashes(text) {
+  const lines = String(text ?? "").split("\n");
+  const out = [];
+  for (let i = 0; i < lines.length; i++) {
+    const m = /^(\s*)(-\s+)?if:\s*[>|][-+]?\s*$/.exec(lines[i]);
+    if (!m) continue;
+    const base = m[1].length + (m[2] ? m[2].length : 0);
+    for (let j = i + 1; j < lines.length; j++) {
+      const l = lines[j];
+      if (l.trim() === "") continue;
+      if (l.length - l.trimStart().length <= base) break;
+      if (l.includes("#")) out.push({ line: j + 1, text: l.trim() });
+    }
+  }
+  return out;
+}

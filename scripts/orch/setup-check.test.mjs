@@ -232,5 +232,5 @@ test("checkSetup: CI가 숨김 폴더를 include-hidden-files 없이 올리면 �
   const ok = await checkSetup({ gh: fakeGh({ registry, ci: up(["          include-hidden-files: true"]), rules, repoInfo: { delete_branch_on_merge: true } }), repo: "o/t", env: {}, log: () => {} });
   assert.deepEqual(ok.problems, []);
   const src = fs.readFileSync(new URL("./setup-check.mjs", import.meta.url), "utf8");
-  assert.match(src, /setupProblems\(\{[^}]*hiddenUploads \}\)/, "순찰이 실제로 넘김");
+  assert.match(src, /setupProblems\(\{[^}]*hiddenUploads, safari \}\)/, "순찰이 실제로 넘김(2.141.0 safari도)");
 });
