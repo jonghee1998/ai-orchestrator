@@ -4121,7 +4121,7 @@ test("경로 점검(12-13) J2: Claude 한도가 풀리면 순찰(R5)이 보류�
 });
 
 // 모델 스위치가 claude-work prepare(main.mjs prepare)의 실제 모델 고르기에 닿는지 — 임시 git 저장소에서 prepare를 돌린다.
-async function prepareModel(planBody, switches) {
+async function prepareModel(planBody, switches, { before = null } = {}) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "orch-prep-"));
   const g = (cwd, ...a) => execFileSync("git", ["-c", "user.name=t", "-c", "user.email=t@t", ...a], { cwd, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] });
   g(dir, "init", "-q", "--bare", "origin.git");
@@ -4139,6 +4139,7 @@ async function prepareModel(planBody, switches) {
     await go(issue);
     assert.equal(state(n).status, "implementing");
     g(work, "push", "-q", "origin", `HEAD:refs/heads/${C.runBranch(n)}`);
+    if (before) before({ n, g, work });
     const file = path.join(dir, "out");
     const cwd = process.cwd();
     const saved = { ...process.env };
@@ -4153,8 +4154,25 @@ async function prepareModel(planBody, switches) {
     issue.state = "closed";
   });
   const val = (k) => new RegExp(`^${k}<<(\\w+)\\n([\\s\\S]*?)\\n\\1$`, "m").exec(out)?.[2];
-  return { model: val("model"), args: val("model_args"), skip: val("skip"), branch: val("branch") };
+  const heads = g(path.join(dir, "work"), "ls-remote", "--heads", "origin").split("\n").filter(Boolean).map((l) => l.split(/\s+/)[1].replace("refs/heads/", ""));
+  return { model: val("model"), args: val("model_args"), skip: val("skip"), branch: val("branch"), heads };
 }
+
+test("2.143.0 남은 스텝 갈래: 앞 시도가 남긴 같은 이름 갈래가 있으면 orch-stale/로 옮겨(내용 보존) 이름을 비움 — 퀀트 #567 Step 2 푸시 거절", async () => {
+  let stale = null;
+  const r = await prepareModel(plan(1), {}, { before: ({ n, g, work }) => {
+    g(work, "config", `url.${path.join(work, "..", "origin.git")}.insteadOf`, "https://x-access-token:pat@github.com/o/r.git");   // 엔진 푸시 주소 → 임시 저장소
+    fs.writeFileSync(path.join(work, "old.txt"), "첫 시도\n");
+    g(work, "add", "."); g(work, "commit", "-qm", "first attempt");
+    g(work, "push", "-q", "origin", `HEAD:refs/heads/${C.stepBranch(n, 1)}`);
+    stale = g(work, "rev-parse", "HEAD").trim();
+    g(work, "reset", "-q", "--hard", "HEAD~1");
+  } });
+  assert.equal(r.skip, "false");
+  assert.ok(!r.heads.includes(r.branch), `원래 이름이 비었음: ${r.heads.join(",")}`);
+  const kept = r.heads.find((h) => h.startsWith("orch-stale/"));
+  assert.ok(kept && kept.endsWith(stale.slice(0, 7)), `내용을 지우지 않고 옮김: ${r.heads.join(",")}`);
+});
 
 test("경로 점검(12-13) 모델 스위치: Opus OFF면 Opus 스텝을 prepare가 Sonnet으로 돌림('Opus OFF라 Sonnet')", async () => {
   const body = `계획\n\n\`\`\`json\n${JSON.stringify({ goal: "g", steps: [{ id: 1, title: "s1", task: "do", done_when: ["npm test 통과"], model: "opus" }] })}\n\`\`\``;
