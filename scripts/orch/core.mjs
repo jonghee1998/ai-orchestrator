@@ -587,7 +587,7 @@ export const PARK_AFTER_MIN = TIMERS.parkMin;
 export function isParked(issue, nowMs = Date.now()) {
   const names = (issue?.labels ?? []).map((l) => (typeof l === "string" ? l : l.name));
   if (!names.includes(LABELS.blocked)) return false;
-  const st = readState(issue.body);
+  const st = readState(issue.body, issue.number);
   if (!st || st.status !== "blocked") return false;
   return parkedSince(st, nowMs);   // 2.21.0: 중단 시각(blockedAt) 기준 — 중단 뒤 다른 저장이 시계를 되돌리지 않음
 }
@@ -597,7 +597,7 @@ export function isParked(issue, nowMs = Date.now()) {
  * Issue의 updated_at만 보면 댓글 하나에 시계가 되돌아가 오래 멈춘 계획을 놓친다. 건강검진의 '사람 판단 대기' 알림이 쓴다.
  */
 export function blockedMinutes(issue, nowMs = Date.now()) {
-  const st = readState(issue?.body);
+  const st = readState(issue?.body, issue?.number);
   return minutesSince(st?.blockedAt ?? st?.updatedAt ?? issue?.updated_at, nowMs);
 }
 
@@ -636,7 +636,7 @@ export function doneByLabel(issue) {
  */
 export function staleDoneBoard(issue) {
   if (!doneByLabel(issue)) return false;
-  const st = readState(issue.body);
+  const st = readState(issue.body, issue.number);
   if (!st) return false;
   if (st.status !== "done") return true;
   // 2.98.4: '완료'인데 진행 칸이 빈 채(재실행이 통과 기록을 비운 #190). 지금 renderBoard는 완료면 모두 체크하니 한 번 맞추면 조용함
@@ -673,7 +673,13 @@ export function blocksNextPlan(issue, nowMs = Date.now()) {
   return ["running", "blocked"].includes(st) || (isPlanIssue(issue) && ["idle", "waiting"].includes(st));
 }
 
-export function readState(body) {
+/**
+ * @param {string} body Issue 본문 @param {number|string|null} issueNo 이 본문이 속한 Issue 번호
+ * 2.131.0: 상태에 적힌 Issue 번호(issue)가 이 Issue와 다르면 없는 것으로 본다 — 다른 계획 본문을 복사해 새 계획을 만들면
+ * 옛 상태(최종 PR 반영 대기 등)까지 따라와 새 계획이 시작하지 않던 일(시험장 #748이 #724 본문을 복사, 2026-12-19) 재발 방지.
+ * 번호가 없는 옛 상태는 그대로 읽는다.
+ */
+export function readState(body, issueNo = null) {
   let found = null;
   for (const m of (body ?? "").matchAll(STATE_RE)) {
     try {
@@ -681,6 +687,7 @@ export function readState(body) {
       if (s && typeof s === "object" && s.v === 1) found = s;
     } catch { /* not ours */ }
   }
+  if (found && issueNo != null && found.issue != null && Number(found.issue) !== Number(issueNo)) return null;
   return found;
 }
 

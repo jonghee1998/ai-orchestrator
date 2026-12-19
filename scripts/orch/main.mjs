@@ -85,7 +85,7 @@ async function loadRun(n, c = gh()) {
     issue,
     plan: parsed.ok ? parsed.plan : null,
     planError: parsed.ok ? null : parsed.error,
-    state: C.readState(issue.body),
+    state: C.readState(issue.body, n),
   };
 }
 
@@ -110,13 +110,13 @@ async function save(run, patch, logLine) {
     // 2.100.5: 취소는 다른 이벤트 줄에서 올 수 있다 — 취소 전에 읽은 상태로 덮어쓰지 않고, 그새 연 PR도 닫는다.
     if (run.state && patch?.status !== "cancelled" && run.state.status !== "cancelled") {
       const live = await gh().get(`/issues/${run.n}`).catch(() => null);
-      const fresh = live ? C.readState(live.body) : null;
+      const fresh = live ? C.readState(live.body, run.n) : null;
       if (C.cancelledUnderneath(run.state, fresh, patch)) {
         await closeRunPrs(run.n);
         throw new CancelledRace(run.n);
       }
     }
-    state = { ...(run.state ?? { v: 1 }), ...patch, v: 1, updatedAt: now() };
+    state = { ...(run.state ?? { v: 1 }), ...patch, v: 1, issue: run.n, updatedAt: now() };   // 2.131.0: 이 상태가 어느 Issue 것인지
     const body = C.composeBody(run.issue.body, run.plan, state);
     await gh().patch(`/issues/${run.n}`, { body });
     run.state = state;
@@ -220,7 +220,7 @@ async function saveShared(run, patch) {
       next.lanes = { ...next.lanes, [run.lane]: { ...next.lanes[run.lane], ...lanePatch, updatedAt: now() } };
     }
     const rev = (base.rev ?? 0) + 1;
-    next = mirrorLanes({ ...next, v: 1, rev, updatedAt: now() }, RUN_STATUSES.includes(top.status) ? run.lane : null);
+    next = mirrorLanes({ ...next, v: 1, issue: run.n, rev, updatedAt: now() }, RUN_STATUSES.includes(top.status) ? run.lane : null);
     const issue = fresh?.issue ?? run.issue;
     const body = C.composeBody(issue.body, fresh?.plan ?? run.plan, next);
     await gh().patch(`/issues/${run.n}`, { body });
@@ -1564,7 +1564,7 @@ function finalReviewFinding(comments, head) {
 async function finishRun(run, line) {
   // 2.100.8: 같은 run을 다른 실행이 이미 완료 처리했으면 두 번 하지 않는다(완료 댓글·다음 계획 호출·대기 계획 시작이 겹침).
   const live = await gh().get(`/issues/${run.n}`).catch(() => null);
-  if (live && C.readState(live.body)?.status === "done") return log(`run #${run.n} already finished by another run`);
+  if (live && C.readState(live.body, run.n)?.status === "done") return log(`run #${run.n} already finished by another run`);
   await save(run, { status: "done" }, line);
   await setLabels(run.n, [C.LABELS.done], [C.LABELS.run]);
   if (run.issue.state === "open") await gh().patch(`/issues/${run.n}`, { state: "closed", state_reason: "completed" });

@@ -3842,6 +3842,24 @@ test("경로 점검(12-13) B8: 최종 PR 반영을 기다리는 run에 orch:go�
   assert.match(db.comments[n].at(-1).body, new RegExp(`ℹ️ 모든 스텝이 끝나 최종 PR #${finalPr} 반영\\(Merge\\)을 기다리고 있습니다\\.`));
 });
 
+test("2.131.0: 다른 계획 본문(최종 PR 반영 대기 상태 포함)을 복사해 만든 새 계획에 orch:go — 옛 상태를 무시하고 시작(시험장 #748)", async () => {
+  closeOthers();
+  const old = db.newIssue(plan(1, { auto_merge: false }));
+  await go(old);
+  db.refs[C.stepBranch(old.number, 1)] = H("c748");
+  await publish(old.number, "implement", 1);
+  ciPass(H("c748"));
+  await codexSays(state(old.number).pr, H("c748"), "completed", false);
+  assert.equal(state(old.number).status, "awaiting_merge");
+  assert.equal(state(old.number).issue, old.number, "상태에 Issue 번호가 적힘");
+  const copy = db.newIssue(db.issues[old.number].body);   // 사람이 본문을 통째로 복사
+  await go(copy);
+  assert.doesNotMatch(db.comments[copy.number].at(-1)?.body ?? "", /반영\(Merge\)을 기다리고/);
+  assert.equal(state(copy.number).issue, copy.number);
+  assert.notEqual(state(copy.number).status, "awaiting_merge");
+  assert.equal(state(old.number).status, "awaiting_merge", "원래 계획은 그대로");
+});
+
 test("경로 점검(12-13) C19: 발행이 사라진 구현 — 스텝 브랜치에 이미 열린 PR이 있으면 새 PR을 열지 않고 그 PR로 검증 단계에 이어감", async () => {
   closeOthers();
   const issue = db.newIssue(plan(1));

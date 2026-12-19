@@ -58,7 +58,7 @@ export function decide({ issue, comments, env, hasCodexKey, codexLimitedUntil = 
   // 고치면서 'edited' 이벤트가 나고, 라벨이 모두 떨어진 뒤라 감사가 돌아 Codex를 썼다. 자동 모드였다면 OK 판정이 취소한 계획을
   // 다시 시작(orch:go)시킬 수 있었다. 다시 돌리려면 소유자가 orch:go를 붙인다(엔진이 처음 시작처럼 처리).
   if (issue.state === "closed") return { skip: true, reason: "닫힌 계획" };
-  const ran = C.readState(issue.body);
+  const ran = C.readState(issue.body, issue.number);
   if (ran?.status) return { skip: true, reason: `이미 시작했던 계획 (상태: ${ran.status})` };
   const parsed = C.parsePlan(issue.body);
   if (!parsed.ok) return { skip: true, reason: `계획 형식 오류: ${parsed.error}` };
