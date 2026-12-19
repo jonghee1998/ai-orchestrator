@@ -115,3 +115,23 @@ export function mockupRules(step, { wording = "", shellOne = "" } = {}) {
     "- 끝나면 `.orch/SUMMARY.md`에 `## 변경 요약`(2~3줄: 어떤 화면을 어떤 모양으로)과 `## 완료 기준 확인`(done_when별 ✅/❌, 돌린 검증 명령과 결과)을 쓴다.",
   ].filter(Boolean);
 }
+
+/**
+ * 2.143.3: 한 단계 시안의 최종 PR은 스텝 PR이 찍은 사진을 그대로 보여 준다 — 같은 코드를 다시 검사·촬영하던 약 1분 30초(시험장 #879)를 아낀다.
+ * 처음 검사 뒤 코드가 바뀌었으면(트리 다름·main 앞서감·스텝 밖 커밋) 쓰지 않고 최종 PR 자기 사진을 기다린다.
+ * @returns {{ok:boolean, why:string}}
+ */
+export function mockupPhotoReuse({ stepCount, covered, behindBy, stepTree, finalTree, stepChecks, exclude = [] } = {}) {
+  if (stepCount !== 1) return { ok: false, why: `스텝 ${stepCount ?? "?"}개(시안은 한 단계만 재사용)` };
+  if (!covered) return { ok: false, why: "최종 PR에 스텝 합치기 말고 다른 커밋이 있음" };
+  if (behindBy !== 0) return { ok: false, why: `main이 ${behindBy ?? "?"}커밋 앞서감` };
+  if (!stepTree || !finalTree || stepTree !== finalTree) return { ok: false, why: "스텝 PR과 최종 PR의 코드(트리)가 다름" };
+  const base = (name) => String(name ?? "").replace(/^.* \/ /, "");
+  const own = (stepChecks ?? []).filter((r) => !exclude.includes(base(r.name)));
+  if (!own.length) return { ok: false, why: "스텝 PR 검사 없음" };
+  const done = (r) => r.status === "completed" || (!!r.conclusion && !!r.completed_at);
+  const ok = (r) => done(r) && ["success", "neutral", "skipped"].includes(r.conclusion);
+  if (!own.every(ok)) return { ok: false, why: "스텝 PR 검사가 모두 통과한 상태가 아님" };
+  if (!own.some((r) => /^screens$/i.test(base(r.name)))) return { ok: false, why: "스텝 PR에 화면 검사(screens)가 없음" };
+  return { ok: true, why: "한 단계 시안: 최종 PR과 같은 코드를 스텝 PR 화면 검사가 이미 찍음" };
+}

@@ -4730,3 +4730,44 @@ test("2.143.0 화면 시안: 두 단계이거나 데이터 경로를 적은 시�
     db.impactMap = null;
   }
 });
+
+// 2.143.3: 한 단계 시안 — 최종 PR이 같은 코드면 스텝 PR 사진으로 바로 확인을 묻는다(최종 화면 검사 약 1분 30초를 기다리지 않음).
+// 코드가 바뀌었으면(트리 다름) 최종 PR 자기 사진을 기다린다.
+for (const [label, changed] of [["같은 코드면 스텝 사진으로 바로 묻고", false], ["코드가 바뀌면 최종 PR 사진을 기다림", true]]) {
+  test(`2.143.3 한 단계 시안 사진 재사용: ${label}`, async () => {
+    closeOthers();
+    db.screensRun = true;
+    db.impactMap = { uiPaths: ["src/ui/**"] };
+    const savedFiles = db.compareFiles;
+    db.compareFiles = ["src/ui/page.mjs"];
+    db.finalSha = changed ? H("fb2") : H("fb1"); db.compareCommits = null;
+    try {
+      const issue = db.newIssue(mockupPlan(1));
+      const n = issue.number;
+      await fire("issues", { action: "labeled", label: { name: "orch:go" }, sender: { login: "o" }, issue });
+      const s = changed ? H("cb2") : H("cb1");
+      db.refs[C.stepBranch(n, 1)] = s;
+      await publish(n, "implement", 1);
+      const pr1 = state(n).pr;
+      db.issues[pr1].merge_commit_sha = H("5e");
+      db.compareCommits = { [db.finalSha]: [{ sha: H("5e"), commit: { committer: { name: "GitHub" }, message: `[run #${n}] Step 1: 시안1 (#${pr1})` }, parents: [{}] }] };
+      db.checks[s] = [{ name: "test", status: "completed", conclusion: "success", html_url: "u" }, { name: "screens", status: "completed", conclusion: "success", html_url: "u" }];
+      if (changed) (db.commits ??= {})[db.finalSha] = { sha: db.finalSha, message: "x", tree: { sha: "t-changed" }, parents: [] };
+      await ciDone(state(n).pr);
+      const final = db.issues[state(n).finalPr];
+      assert.ok(final, "최종 PR 열림");
+      await ciDone(final.number);
+      const ask = (db.comments[n] ?? []).find((c) => /화면 시안 확인 필요/.test(c.body));
+      if (changed) {
+        assert.ok(!ask, "코드가 바뀌었으면 최종 PR 자기 사진(CI)을 기다림");
+      } else {
+        assert.ok(ask, "최종 PR CI 없이 바로 확인을 물음");
+        assert.match(ask.body, new RegExp(`스텝 PR 커밋\\(\`${s.slice(0, 7)}\``), "사진은 스텝 PR 커밋의 화면 검사");
+        assert.ok(!final.merged_at, "확인 전에는 합치지 않음");
+      }
+    } finally {
+      db.screensRun = false; db.impactMap = null; db.compareFiles = savedFiles; db.finalSha = null; db.compareCommits = null;
+      if (db.commits) delete db.commits[H("fb2")];
+    }
+  });
+}
