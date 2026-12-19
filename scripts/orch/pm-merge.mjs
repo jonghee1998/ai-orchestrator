@@ -19,8 +19,9 @@ import { WORDING_REVIEW } from "./wording.mjs";
 import { SCREEN_REVIEW, screenAskMark, screenGateFiles, screenApproved, screenAskText } from "./screen-gate.mjs";
 
 export const PM_LABEL = "orch:pm";
-/** 엔진 자신이 만드는 체크(판정에서 뺌). main.mjs SELF_CHECKS와 같다. */
-const SELF_CHECKS = ["advance", "work", "publish", "pm-merge"];
+/** 엔진 자신이 만드는 체크(판정에서 뺌). main.mjs SELF_CHECKS와 같다.
+ * 2.144.1: engine-canary(허브 canary.yml 미리 시험, 시험장 계획을 15분까지 지켜봄)도 뺀다 — 기다리면 합치기가 늦고, 실패해도 합친 뒤 다시 시험함. */
+export const SELF_CHECKS = ["advance", "work", "publish", "pm-merge", "engine-canary"];
 /** 사람이 반영해야 하는 변경: 운영 DB 마이그레이션, 증권사 주문·매매 실행 코드. */
 export const HUMAN_ONLY_RE = /(^|\/)(db\/migrations|supabase\/migrations)\/|(^|\/)(kis|orders?|trading|broker)[^/]*\.(py|ts|tsx|mjs|js)$|(^|\/)quant\/(trade|order|kis)\//i;
 const MARK = "<!-- orch-pm-merge:v1 -->";
