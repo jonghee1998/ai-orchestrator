@@ -632,6 +632,7 @@ const real717 = [
   "| [겹침] 같은 값 앞 쓰기가 '실패한 뒤' 같은 호출 | 상한 안에서 다시 write | `실패 뒤 같은 값 다시 씀` |",
   "| [겹침] 세 호출(A, B, A 다시)을 네 때 × 모든 순서 × 호출 사이 await 0·1·2번 | 마지막에 부른 값이 남음 | `세 호출 모든 순서 한 박자` |",
   "| [겹침] 구조: 시험장 재현 코드 그대로 둠(2.132.0 요구 — 이 테스트는 쓰기 기록·건너뛰기 규칙을 봄) | 그대로 | `구조 그대로` |",
+  "| [실패] 다시 읽어 보니 같은 값이라 PATCH 없이 끝남(2.133.0 요구) | 성공(done)·쓰기 기록으로 치지 않음, skipped | `같은 값이면 성공 아님` |",
 ];
 test("2.125.0 #715: 실제 쓰기 기록(lastIssued·lastOk)이 있으면 [실패]에 '쓰기 전 실패는 기록을 안 바꿈', 건너뛰기 판단이 있으면 [겹침]에 '부른 때 상태로 정함'이 있어야 한다", () => {
   const shapes = CC.shapeSites(added717);
@@ -700,4 +701,29 @@ test("2.132.0 구조 바꿈: 손으로 줄 세운 쓰기(chain = chain.then·cha
   // 손으로 줄 세운 쓰기가 아닌 진행 중 표시만 있으면 '구조:'는 요구하지 않는다
   const s2 = { async: [{ file: "a.ts", line: 1, text: "inflight = p;" }], expiry: [], gap: [], abort: [] };
   assert.ok(!check(table(all), testsOf(all), { shapes: s2 }).problems.some((x) => x.includes("손으로 줄 세운 쓰기")));
+});
+
+// 2.133.0 재발 방지: 시험장 #765(재현 8차) 스텝 1 Codex 1차 FAIL — 실제로 안 쓴 것(같은 값이라 생략·다시 읽기만 하는 중)을 성공·진행 중 쓰기로 셈.
+test("2.133.0 #765: 실제 쓰기 기록이 있는 동시 실행 코드면 '실제로 안 쓴 것(같은 값 생략·다시 읽기만)은 성공·쓰기 기록이 아님' 줄을 요구", () => {
+  const shapes = CC.shapeSites(added717);
+  const base = real717.filter((r) => !r.includes("2.133.0 요구"));
+  const withRec = [...base,
+    "| [실패] 실제 쓰기 전 실패(재조회 500·토큰 없음·시간 초과) | 쓰기 0회 failed, 쓰기 기록(lastIssued·lastOk)은 바꾸지 않음 | `쓰기 전 실패는 기록 그대로` |",
+    "| [겹침] 앞 쓰기가 진행 중일 때 들어온 같은 값(확인 시각만 더 새 것) | 건너뛸지는 부른 때 상태로 정함, 건너뛰지 않음 | `부른 때 상태로` |"];
+  const r1 = check(table(withRec), testsOf(withRec), { shapes });
+  const p = r1.problems.find((x) => x.includes("실제로 안 쓴 것은 성공이 아님"));
+  assert.ok(p && p.includes("#765") && p.includes("unchanged"), r1.problems.join("\n"));
+  for (const c of [
+    "| [실패] 다시 읽어 보니 같은 메모라 PATCH 없이 끝남 | written 아님(skipped), done·lastOk 그대로 | `같은 메모면 성공 아님` |",
+    "| [겹침] A가 다시 읽기만 하는 중(PATCH 전)에 B(skip=same) | 진행 중인 쓰기로 치지 않음, B는 생략 | `다시 읽기만 하는 중은 진행 중 아님` |",
+    "| [경계] 쓰기 함수가 unchanged를 돌려줌 | 성공으로 치지 않음 | `unchanged는 성공 아님` |",
+  ]) {
+    const rows = [...withRec, c];
+    const r = check(table(rows), testsOf(rows), { shapes });
+    assert.ok(!r.problems.some((x) => x.includes("실제로 안 쓴 것은 성공이 아님")), c + "\n" + r.problems.join("\n"));
+  }
+  // 동시 실행 코드 없이 lastOk만 있으면 요구하지 않음
+  const lone = CC.shapeSites(["  lastOk = true;"].map((t) => added(t)));
+  const rows = ["| [빈 값] 값 없음 | 아무것도 안 함 | `값 없으면 아무것도 안 한다` |"];
+  assert.ok(!check(table(rows), testsOf(rows), { shapes: lone }).problems.some((x) => x.includes("실제로 안 쓴 것")));
 });

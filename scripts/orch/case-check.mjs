@@ -249,6 +249,11 @@ export const SHAPE_RULES = {
     re: [/\blast(?:Issued|Written|Write|Saved|Save|Ok|OK|Sent|Committed|Success|Succeeded)\w*(?:\s*:[^=;]+)?\s*=(?!=)/],
     need: [/(실제\s*쓰기\s*전|쓰기\s*전|쓰기를?\s*시작하기?\s*전|재조회|다시\s*읽기|토큰\s*없|시간\s*초과)[^|]{0,60}(쓰기\s*기록|기록|lastIssued|lastOk|last[A-Z]\w*)[^|]{0,20}(안\s*바|바꾸지|그대로|유지|남기지|안\s*남)|(쓰기\s*기록|기록|lastIssued|lastOk)[^|]{0,20}(안\s*바|바꾸지|그대로|유지)[^|]{0,60}(쓰기\s*전|재조회|다시\s*읽기|토큰|시간\s*초과|실패)/i],
     group: "실패",
+    // 2.133.0 재발 방지: 시험장 #765(허브 #668 재현 8차, 엔진 2.132 — 한 번에 하나만 쓰는 구조는 지킴) 스텝 1 Codex 1차 FAIL 두 가지가 한 뿌리:
+    // '실제 쓰기'를 쓰기 함수가 시작된 때로 셈 — ① 다시 읽어 보니 같은 메모라 PATCH 없이 written → done·lastOk 성공으로 기록(다음 복구가 reused로 막힘)
+    // ② A가 다시 읽기만 하는 중(PATCH 전)인데 '진행 중'이라 B(skip=same)를 써 버림. 시험장 #702(재현 4차 '실제로 안 썼는데 written')와 같은 뿌리라 두 번째다.
+    need2: [/(같은\s*값|변경\s*없|달라진\s*것\s*없|안\s*씀|안\s*쓴|쓰지\s*않|생략|다시\s*읽기만|재조회만|PATCH\s*(전|없이|0회)|unchanged|no.?op)[^|]{0,80}(성공|done|written|쓰기\s*기록|기록|진행\s*중|lastOk|lastIssued)[^|]{0,30}(아님|아니|안\s*바|바꾸지|그대로|않|으로\s*치지|로\s*안\s*침|안\s*침)/i],
+    hint2: "'실제 쓰기'는 되돌릴 수 없는 바깥 호출(PATCH·POST)을 보낸 순간부터다 — 다시 읽어 보니 같은 값이라 안 썼거나(생략) 다시 읽기만 하는 중인 것은 성공(done·written)도 쓰기 기록(lastOk 등)도 진행 중인 쓰기도 아니다. 쓰기 함수는 'written'·'unchanged'·'failed' 셋을 돌려주거나 바깥 호출 직전에 알려 주게 짜고, 그 경우를 표에 적고 테스트할 것(시험장 #765·#702)",
     hint: "'실제 쓰기를 시작하기 전에 실패'(다시 읽기 실패·토큰 없음·시간 초과)와 '실제 쓰기가 실패'를 [실패]에 따로 적고, 앞의 것은 쓰기 기록(lastIssued·lastOk 등)을 바꾸지 않음을 테스트할 것 — 실제로 쓰지 않았으면 '썼다'·'쓰기 실패'로 기록하지 않는다(시험장 #702·#715)",
   },
   // (2) 건너뛰기(같은 값 생략·재사용) 판단을 부른 때가 아니라 앞 쓰기가 끝난 뒤에 함 — 앞 쓰기가 진행 중에 들어온 '확인 시각만 더 새 값'이 건너뛰어짐.
@@ -307,6 +312,8 @@ export function shapeProblems(rows, shapes) {
     const r = SHAPE_RULES[k];
     const pool = r.group ? real.filter((row) => groupOf(row.case) === r.group) : real;
     if (!pool.some((row) => r.need.some((re) => re.test(`${row.case} ${row.expect}`)))) out.push(`${r.label} 코드 ${s.length}곳(${at(s)})이 있는데 그 경우가 표에 없음 — ${r.hint}`);
+    // 2.133.0: 실제 쓰기 기록이 있는 코드는 '실제로 안 쓴 것(같은 값이라 생략·다시 읽기만 함)'이 성공·쓰기 기록이 아님도 따진다(묶음 상관없이).
+    if (r.need2 && !real.some((row) => r.need2.some((re) => re.test(`${row.case} ${row.expect}`)))) out.push(`${r.label} 코드 ${s.length}곳(${at(s)})이 있는데 '실제로 안 쓴 것은 성공이 아님' 경우가 표에 없음 — ${r.hint2}`);
   }
   return out;
 }
