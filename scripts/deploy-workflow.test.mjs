@@ -1103,6 +1103,9 @@ const LINKS = {
   "link-last-only": "<" + API + "/commits/" + SHA_C1 + '?page=1>; rel="first"',
   "link-embedded-quote": "<" + C1P2 + '>; rel="next"junk"',
   "link-two-quoted": "<" + C1P2 + '>; rel="next" "last"',
+  "link-empty-last": "<" + API + "/commits/" + SHA_C1 + '?page=1>; rel="first", <>; rel="last"',
+  "link-dup-next-token": "<" + C1P2 + '>; rel="next next"',
+  "link-dup-last": "<" + C1P2 + '>; rel="last", <' + API + "/commits/" + SHA_C1 + '?page=3>; rel="last"',
 };
 globalThis.fetch = async (input, init = {}) => {
   const url = String(input);
@@ -1360,6 +1363,10 @@ test("경우표: 커밋 Link가 정상 next 뒤 깨진 조각이면(link-next-th
 // 수정 1회차(Codex): 따옴표가 섞인 rel 값을 null(next 없음)로 읽어 Issue를 닫을 수 있었다.
 test("경우표: 커밋 Link rel에 따옴표가 섞이면(link-embedded-quote) Issue를 닫지 않는다", () => expectLinkUnknown("link-embedded-quote"));
 test("경우표: 커밋 Link rel이 따옴표 값 두 개면(link-two-quoted) Issue를 닫지 않는다", () => expectLinkUnknown("link-two-quoted"));
+// Step 2: rel 종류와 상관없이 빈 주소·겹친 관계 이름은 깨진 헤더.
+test("경우표: 커밋 Link의 last 주소가 비면(link-empty-last) Issue를 닫지 않는다", () => expectLinkUnknown("link-empty-last"));
+test("경우표: 커밋 Link rel에 next가 두 번 나오면(link-dup-next-token) Issue를 닫지 않는다", () => expectLinkUnknown("link-dup-next-token"));
+test("경우표: 커밋 Link에 last 조각이 둘이면(link-dup-last) Issue를 닫지 않는다", () => expectLinkUnknown("link-dup-last"));
 test("경우표: 커밋 Link가 first만이면(link-last-only) 기존처럼 닫는다", () => {
   const r = runVerify("drift", { prodUrl: "https://prod.example.invalid", openIssue: true, mockCompare: "link-last-only" });
   assert.equal(r.code, 0, r.why);
