@@ -63,12 +63,13 @@ export function prereviewFix(parsed) {
 }
 
 /** SUMMARY 끝에 붙일 엔진 글(정식 검수자가 본다). */
-export function prereviewNote(parsed, { ran = true } = {}) {
+export function prereviewNote(parsed, { ran = true, reviewer = "claude" } = {}) {
   if (!ran) return "";
-  if (!parsed) return "### 미리 검수 (엔진 자동, 2.129.0)\n- 결과 없음(검수가 끝나지 않음) — 정식 검수가 처음부터 본다.";
+  const head = `### 미리 검수 (엔진 자동, 2.129.0 · ${reviewer === "codex" ? "Codex" : "Claude"})`;
+  if (!parsed) return `${head}\n- 결과 없음(검수가 끝나지 않음) — 정식 검수가 처음부터 본다.`;
   const f = parsed.verdict === "FAIL" ? (parsed.findings ?? []) : [];
-  if (!f.length) return `### 미리 검수 (엔진 자동, 2.129.0)\n- 통과: ${String(parsed.summary ?? "").replace(/\s+/g, " ").slice(0, 300)}`;
-  return ["### 미리 검수 (엔진 자동, 2.129.0)", `- 지적 ${f.length}개 → 같은 작업 안에서 고침. 정식 검수는 아래 지적이 실제로 고쳐졌는지 먼저 확인한다.`,
+  if (!f.length) return `${head}\n- 통과: ${String(parsed.summary ?? "").replace(/\s+/g, " ").slice(0, 300)}`;
+  return [head, `- 지적 ${f.length}개 → 같은 작업 안에서 고침. 정식 검수는 아래 지적이 실제로 고쳐졌는지 먼저 확인한다.`,
     ...f.slice(0, 10).map((x, i) => `  ${i + 1}. \`${x.path ?? "."}${x.line ? `:${x.line}` : ""}\` — ${String(x.body ?? "").replace(/\s+/g, " ").slice(0, 300)}`)].join("\n");
 }
 
@@ -128,6 +129,10 @@ if (import.meta.url === pathToFileURL(process.argv[1] ?? "").href) {
       fs.rmSync(PREREVIEW_FILE, { force: true });
       fs.writeFileSync(path.join(dir, "prereview-snap.json"), JSON.stringify({ head: gitOut("rev-parse", "HEAD"), files: snapshot(collect(startSha).changed, fs.readFileSync) }));
       setOutput("prompt", prereviewPrompt(base, startSha));
+      // 2.136.0: 정식 검수가 Codex라 미리 검수도 Codex가 먼저 한다(못 하면 워크플로가 위 Claude 지시로 돌린다).
+      let codexBase = "";
+      try { codexBase = fs.readFileSync(path.join(dir, "review-base-codex.md"), "utf8"); } catch { /* prepare가 못 씀 */ }
+      if (codexBase) fs.writeFileSync(path.join(dir, "prereview-codex-prompt.md"), prereviewPrompt(codexBase, startSha));
     }
   } else if (cmd === "fix") {
     const parsed = readJson(PREREVIEW_FILE);
@@ -142,10 +147,11 @@ if (import.meta.url === pathToFileURL(process.argv[1] ?? "").href) {
       if (n) console.log(`검수자가 바꾼 파일 ${n}개를 되돌림: ${[...plan.restore, ...plan.remove, ...plan.checkout].slice(0, 5).join(", ")}`);
     }
     const done = parsed && parsed.summary !== "검수 진행 중 중단됨" ? parsed : null;
-    fs.writeFileSync(path.join(dir, NOTE_FILE), prereviewNote(done));
+    const reviewer = process.env.PREREVIEWER === "codex" ? "codex" : "claude";
+    fs.writeFileSync(path.join(dir, NOTE_FILE), prereviewNote(done, { reviewer }));
     fs.rmSync(PREREVIEW_FILE, { force: true });
     // 구현 실행 기록을 되돌린다(한도 감지·도구 규칙·SUMMARY 확인이 구현 기록을 본다). 검수 기록은 따로 남긴다.
-    if (fs.existsSync(main)) fs.copyFileSync(main, path.join(dir, "claude-execution-output-prereview.json"));
+    if (reviewer === "claude" && fs.existsSync(main)) fs.copyFileSync(main, path.join(dir, "claude-execution-output-prereview.json"));
     if (fs.existsSync(impl)) fs.copyFileSync(impl, main);
     const prompt = prereviewFix(done);
     console.log(done ? `미리 검수 ${done.verdict}${prompt ? " — 같은 작업 안에서 고침" : ""}` : "미리 검수 결과 없음 — 그대로 PR");
