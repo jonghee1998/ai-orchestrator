@@ -408,3 +408,21 @@ test("2.119.0 pm-merge Codex 무소식 기다림도 순찰 타이머 표의 값"
   assert.equal(pm.CODEX_SILENT_MS, TIMERS.pmCodexSilentMin * 60_000);
   assert.ok(TIMERS.pmCodexSilentMin < TIMERS.pmCodexWaitMin);
 });
+
+// 2.139.0 시험장 #837: 순찰 G10의 안 걸리는 경우를 이름으로(경우 표가 가리키는 테스트).
+test("2.139.0 G10: orch:go 계획이 없거나 일시정지·주간 잠금이면 순찰이 보지 않음", () => {
+  assert.ok(!rules(reconcileRepo({ goLeft: 0, auto: true, hasToken: true })).includes("G10:missedGo"));
+  assert.ok(!rules(reconcileRepo({ goLeft: 2, gated: true })).includes("G10:missedGo"));
+  assert.ok(rules(reconcileRepo({ goLeft: 1 })).includes("G10:missedGo"));
+});
+test("2.139.0 G10: 누가 붙였는지 모르거나 남이 붙였거나 막 붙였거나 취소·닫힘·[plan] 아님이면 시작하지 않음", () => {
+  const plan = { number: 9, title: "[plan] x", state: "open", user: { login: "o" }, labels: [{ name: "orch:go" }], updated_at: ago(TIMERS.missedGoMin) };
+  const go = (issue, extra = {}) => missedGo({ issue, owner: "o", goActor: "o", nowMs: NOW, ...extra });
+  assert.equal(go(plan), true);
+  assert.equal(go(plan, { goActor: null }), false, "누가 붙였는지 모름");
+  assert.equal(go(plan, { goActor: "x" }), false, "남이 붙임");
+  assert.equal(go({ ...plan, updated_at: ago(TIMERS.missedGoMin - 1) }), false, "막 붙임");
+  assert.equal(go({ ...plan, labels: [{ name: "orch:go" }, { name: "orch:cancel" }] }), false, "취소 라벨과 같이");
+  assert.equal(go({ ...plan, state: "closed" }), false, "닫힘");
+  assert.equal(go({ ...plan, title: "버그" }), false, "[plan] 아님");
+});
