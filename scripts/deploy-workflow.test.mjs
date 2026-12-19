@@ -442,6 +442,40 @@ test("nextLink 경우표: 따옴표 검사를 더해도 정상 변형은 그대�
   ];
   for (const [h, want] of ok) assert.equal(nextLink(h), want, h);
 });
+test("nextLink 경우표(2.126.3): 빈 주소·겹친 관계 이름은 rel 종류와 상관없이 던진다", () => {
+  const P1 = "https://api.github.com/x?page=1";
+  const P3 = "https://api.github.com/x?page=3";
+  const P6 = "https://api.github.com/x?page=6";
+  const throwing = [
+    '<>; rel="last"',
+    '<   >; rel="first"',
+    '<>; rel="prev"',
+    `<${LK2}>; rel="next", <>; rel="last"`,
+    `<>; rel="last", <${LK2}>; rel="next"`,
+    `<${P1}>; rel="first", <>; rel="last"`,
+    `<${LK2}>; rel="next next"`,
+    `<${LK2}>; rel="NEXT next"`,
+    `<${LK5}>; rel="last last"`,
+    `<${LK2}>; rel="prev next prev"`,
+    `<${LK5}>; rel="last", <${P6}>; rel="last"`,
+    `<${P1}>; rel="first", <${P1}>; rel="FIRST"`,
+    `<${LK2}>; rel="prev next", <${P3}>; rel="next"`,
+  ];
+  for (const h of throwing) {
+    assert.throws(() => nextLink(h), (e) => e instanceof Error && /깨진 Link 헤더/.test(e.message) && !e.message.includes("api.github.com"), JSON.stringify(h));
+  }
+});
+test("collectCommitFiles+ghPage(2.126.3): 빈 주소·겹친 관계 이름 Link는 failed:true, 요청 1회", async () => {
+  for (const link of ['<>; rel="last"', `<${LK2}>; rel="next next"`, `<${LK5}>; rel="last", <https://api.github.com/x?page=6>; rel="last"`]) {
+    const c = { n: 0 };
+    const fetchImpl = async () => { c.n++; return { ok: true, status: 200, headers: { get: (h) => (h.toLowerCase() === "link" ? link : null) }, json: async () => ({ files: [{ filename: "docs/a.md" }] }) }; };
+    await assert.rejects(ghPage("/repos/o/r/commits/abc", { fetchImpl, token: "test-token" }), /깨진 Link 헤더/, link);
+    c.n = 0;
+    const r = await collectCommitFiles((u, t) => ghPage(u ?? "/repos/o/r/commits/abc", { fetchImpl, token: "test-token", timeoutMs: t }).then((p) => ({ files: p.json.files, next: p.next })));
+    assert.equal(c.n, 1, link);
+    assert.deepEqual(r, { files: [], complete: false, failed: true }, link);
+  }
+});
 test("collectCommitFiles+ghPage: 따옴표 섞인 rel(Link)은 failed:true, 요청 1회", async () => {
   for (const link of [`<${LK2}>; rel="next"junk"`, `<${LK2}>; rel="next" "last"`, `<${LK2}>; rel="last"; rel="next"`]) {
     const c = { n: 0 };
@@ -1069,6 +1103,9 @@ const LINKS = {
   "link-last-only": "<" + API + "/commits/" + SHA_C1 + '?page=1>; rel="first"',
   "link-embedded-quote": "<" + C1P2 + '>; rel="next"junk"',
   "link-two-quoted": "<" + C1P2 + '>; rel="next" "last"',
+  "link-empty-last": "<" + API + "/commits/" + SHA_C1 + '?page=1>; rel="first", <>; rel="last"',
+  "link-dup-next-token": "<" + C1P2 + '>; rel="next next"',
+  "link-dup-last": "<" + C1P2 + '>; rel="last", <' + API + "/commits/" + SHA_C1 + '?page=3>; rel="last"',
 };
 globalThis.fetch = async (input, init = {}) => {
   const url = String(input);
@@ -1326,6 +1363,10 @@ test("경우표: 커밋 Link가 정상 next 뒤 깨진 조각이면(link-next-th
 // 수정 1회차(Codex): 따옴표가 섞인 rel 값을 null(next 없음)로 읽어 Issue를 닫을 수 있었다.
 test("경우표: 커밋 Link rel에 따옴표가 섞이면(link-embedded-quote) Issue를 닫지 않는다", () => expectLinkUnknown("link-embedded-quote"));
 test("경우표: 커밋 Link rel이 따옴표 값 두 개면(link-two-quoted) Issue를 닫지 않는다", () => expectLinkUnknown("link-two-quoted"));
+// Step 2: rel 종류와 상관없이 빈 주소·겹친 관계 이름은 깨진 헤더.
+test("경우표: 커밋 Link의 last 주소가 비면(link-empty-last) Issue를 닫지 않는다", () => expectLinkUnknown("link-empty-last"));
+test("경우표: 커밋 Link rel에 next가 두 번 나오면(link-dup-next-token) Issue를 닫지 않는다", () => expectLinkUnknown("link-dup-next-token"));
+test("경우표: 커밋 Link에 last 조각이 둘이면(link-dup-last) Issue를 닫지 않는다", () => expectLinkUnknown("link-dup-last"));
 test("경우표: 커밋 Link가 first만이면(link-last-only) 기존처럼 닫는다", () => {
   const r = runVerify("drift", { prodUrl: "https://prod.example.invalid", openIssue: true, mockCompare: "link-last-only" });
   assert.equal(r.code, 0, r.why);
