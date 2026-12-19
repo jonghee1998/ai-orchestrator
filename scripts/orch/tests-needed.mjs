@@ -21,7 +21,12 @@ import { globRe } from "./doc-sync.mjs";
 /** 바뀌면 언제나 전체: 검사 설정·의존성 목록. */
 export const ALWAYS = [".github/workflows/ci.yml", "docs/impact-map.json", "package.json", "package-lock.json", "requirements.txt", "pyproject.toml"];
 /** '데이터만 기준' 모드에서 언제나 전체로 보는 테스트 실행 설정(어느 파일도 import하지 않지만 테스트 결과를 바꿈). */
-export const RUNNER_CONFIG = ["pytest.ini", "**/pytest.ini", "setup.cfg", "tox.ini", "**/conftest.py", "**/vitest.config.*", "**/vitest.workspace.*", "**/jest.config.*", "**/jest.setup.*", "**/vitest.setup.*", "**/.mocharc*", "**/tsconfig*.json", "**/babel.config.*", "**/.babelrc*", "yarn.lock", "pnpm-lock.yaml", "bun.lockb", ".nvmrc", ".node-version", ".npmrc", "**/.env*"];
+export const RUNNER_CONFIG = ["pytest.ini", "**/pytest.ini", "setup.cfg", "tox.ini", "**/conftest.py", "**/vitest.config.*", "**/vitest.workspace.*", "**/jest.config.*", "**/jest.setup.*", "**/vitest.setup.*", "**/.mocharc*", "**/tsconfig*.json", "**/babel.config.*", "**/.babelrc*", "yarn.lock", "pnpm-lock.yaml", "bun.lockb", ".nvmrc", ".node-version", ".npmrc", "**/.env*",
+  // 파이썬 버전·잠금(점검 구멍 2), vite 설정(점검 구멍 5), 하위 package.json·워크플로·액션, 스냅샷(점검 구멍 7)
+  "uv.lock", "poetry.lock", "Pipfile", "Pipfile.lock", ".python-version", ".tool-versions", "environment.yml", "environment.yaml", "constraints*.txt", "**/requirements*.txt",
+  "**/vite.config.*", "**/package.json", ".github/**", "**/__snapshots__/**", "**/*.snap", "**/*.ambr", "**/*.snapshot"];
+/** RUNNER_CONFIG 중 JS 파일(heavyDeps가 출발점으로 따라감). */
+const RUNNER_JS = ["**/vitest.config.*", "**/vitest.workspace.*", "**/vite.config.*", "**/jest.config.*", "**/jest.setup.*", "**/vitest.setup.*"];
 /** 엔진이 언제나 데이터로 보는 경로(저장소 dataPaths와 합쳐짐). 저장소 목록이 실수로 이것을 덮어도 전체가 돈다. */
 export const DATA_GLOBS = ["**/*.sql", "**/*.py", "db/**", "**/migrations/**", "**/api/**", "requirements*.txt", "**/fixtures/**", "data/**"];
 
@@ -56,6 +61,13 @@ export function decide({ changed, lightPaths, dataPaths = [], event, refs = null
     const used = changed.find((f) => deps.has(f));
     if (used) return { full: true, why: `데이터 테스트가 불러 씀: ${used} (${deps.get(used)[0]})` };
   } else if (other) return { full: true, why: `화면만인 경로가 아님: ${other}` };
+  // 데이터만 기준 모드: 화면 경로 파일이라도 데이터 테스트가 불러 쓰면 전체(목록이 있으니 확인 가능).
+  if (mode === "data-only" && deps instanceof Map) {
+    const cfg = changed.find((f) => match(f, RUNNER_CONFIG));
+    if (cfg) return { full: true, why: `테스트 실행 설정 변경: ${cfg}` };
+    const used = changed.find((f) => deps.has(f));
+    if (used) return { full: true, why: `데이터 테스트가 불러 씀: ${used} (${deps.get(used)[0]})` };
+  }
   // 화면만인 파일이라도 데이터 테스트가 그 글자를 확인하면 그 테스트 파일은 돌린다.
   const tests = new Set();
   for (const f of changed) for (const t of refs?.get(f) ?? []) {
@@ -77,21 +89,35 @@ const IMPORT = /(?:\bimport\s*(?:[\w${}\s,*]+\s*from\s*)?|\bexport\s+[\w${}\s,*]
  */
 export function heavyDeps(files, readFile, heavyGlobs = [], pkgNames = null) {
   const set = new Set(files), out = new Map(), byName = namesOf(files);
-  const heavy = files.filter((f) => JS.test(f) && (isHeavyTest(f) || match(f, heavyGlobs ?? [])));
-  // 파이썬 데이터 테스트: 글자로 적힌 경로는 heavyRefs가 잇고(그 테스트만 골라 돌림), 무엇을 읽는지 글자로 못 정하는 읽기
-  // (glob·listdir·walk·iterdir·f-string·format·subprocess)가 있으면 모름 → 전체(2.127.0 Claude 검수 지적 5).
-  for (const t of files.filter((f) => /\.py$/.test(f) && (isHeavyTest(f) || match(f, heavyGlobs ?? [])))) {
-    let text = "";
-    try { text = readFile(t); } catch { out.unknown = `${t}를 못 읽음`; continue; }
-    const hit = PY_DYNAMIC.exec(text);
-    if (hit) out.unknown = `파이썬 데이터 테스트 ${t}가 읽는 파일을 글자로 못 정함(${hit[0].trim().slice(0, 30)})`;
+  const globs = heavyGlobs ?? [];
+  const link = (r, t) => { if (r === t) return; if (!out.has(r)) out.set(r, []); if (!out.get(r).includes(t)) out.get(r).push(t); };
+  // 데이터 테스트 위치를 안 적었으면(heavyTestPaths 없음) JS 데이터 테스트를 못 찾는다 → 모름(2.127.0 점검 구멍 7).
+  if (!globs.length) out.unknown = "heavyTestPaths(데이터 테스트 위치)를 안 적음";
+  // 테스트 실행 설정 중 JS 파일(vitest·vite·jest 설정)도 출발점: 그 안의 setupFiles 같은 파일을 따라간다(점검 구멍 5).
+  const heavy = files.filter((f) => JS.test(f) && (isHeavyTest(f) || match(f, globs) || match(f, RUNNER_JS)));
+  // 파이썬 데이터 테스트와 그 테스트가 불러 쓰는 저장소 .py 모듈: 글자로 적힌 경로는 잇고, 무엇을 읽는지 글자로 못 정하는 읽기
+  // (glob·listdir·walk·iterdir·f-string·format·%·+ 잇기·subprocess)가 있으면 모름 → 전체(Claude 검수 지적 5, 점검 구멍 1·8).
+  for (const t of files.filter((f) => /\.py$/.test(f) && (isHeavyTest(f) || match(f, globs)))) {
+    const seen = new Set([t]), todo = [t];
+    while (todo.length) {
+      const f = todo.pop();
+      let text = "";
+      try { text = readFile(f); } catch { out.unknown = `${f}를 못 읽음`; continue; }
+      const hit = PY_DYNAMIC.exec(text);
+      if (hit) out.unknown = `파이썬 데이터 테스트 쪽 ${f}가 읽는 파일을 글자로 못 정함(${hit[0].trim().slice(0, 30)})`;
+      for (const r of textRefs(text, f, set, byName)) link(r, t);
+      for (const r of pyImports(text, f, set)) if (!seen.has(r)) { seen.add(r); link(r, t); todo.push(r); }
+    }
   }
   // JS·파이썬·SQL이 아닌 데이터 테스트(셸 스크립트 등)는 무엇을 부르는지 못 본다 → 모름(2.127.0, 스스로 찾은 구멍).
-  const other = files.find((f) => match(f, heavyGlobs ?? []) && !JS.test(f) && !/\.(py|sql|json|md|txt|snap)$/.test(f) && /\.(sh|bash|zsh|ps1|rb|go|rs|java|kt)$|(^|\/)[^./]+$/.test(f));
+  const other = files.find((f) => match(f, globs) && !JS.test(f) && !/\.(py|sql|json|md|txt|snap)$/.test(f) && /\.(sh|bash|zsh|ps1|rb|go|rs|java|kt)$|(^|\/)[^./]+$/.test(f));
   if (other) out.unknown = `JS가 아닌 데이터 테스트 ${other}`;
   const resolve = (from, spec) => {
     const base = path.posix.normalize(path.posix.join(path.posix.dirname(from), spec));
     for (const c of [base, ...[".mjs", ".js", ".ts", ".tsx", ".cjs", ".jsx", ".mts", ".json"].map((e) => base + e), ...["index.mjs", "index.js", "index.ts", "index.tsx"].map((i) => `${base}/${i}`)]) if (set.has(c)) return c;
+    // TS ESM: "./a.js"가 a.ts를 가리킴
+    const ts = base.replace(/\.(m?)js$/, ".$1ts");
+    if (ts !== base && set.has(ts)) return ts;
     return null;
   };
   for (const t of heavy) {
@@ -99,18 +125,18 @@ export function heavyDeps(files, readFile, heavyGlobs = [], pkgNames = null) {
     while (todo.length) {
       const f = todo.pop();
       if (!JS.test(f)) continue;
-      let text = "";
-      try { text = readFile(f); } catch { out.unknown = `${f}를 못 읽음`; continue; }
+      let raw = "";
+      try { raw = readFile(f); } catch { out.unknown = `${f}를 못 읽음`; continue; }
+      const text = stripJsComments(raw);   // 주석 안 글자로 import를 놓치거나 잘못 세지 않게(점검 구멍 3)
       // 글자로 읽는 파일(fs.readFileSync("config/rules.json"), new URL("../data/x.json", import.meta.url))도 잇는다.
-      // 폴더 통째 읽기나, 읽기는 하는데 무엇을 읽는지 글자로 못 찾으면 모름 → 전체. 2026-12-19 Claude 검수 지적.
-      const read = textRefs(text, f, set, byName);
-      for (const r of read) {
-        if (r === t) continue;
-        if (!out.has(r)) out.set(r, []);
-        if (!out.get(r).includes(t)) out.get(r).push(t);
+      // 글자로 찾은 JS 파일은 끝까지 따라간다(require(path.join(...)) 같은 꼴, 점검 구멍 3·4).
+      for (const r of textRefs(text, f, set, byName)) {
+        link(r, t);
+        if (JS.test(r) && !seen.has(r)) { seen.add(r); todo.push(r); }
       }
       if (DIR_READ.test(text)) out.unknown = `${f}가 폴더 통째·숨은 방법(glob·createRequire·dotenv)으로 읽음`;
       else if (RUNS_OTHER.test(text)) out.unknown = `${f}가 다른 파일을 따로 실행함(자식 프로세스·워커)`;
+      else if (DYN_IMPORT.test(text)) out.unknown = `${f}가 계산한 경로로 require·import 함`;
       else { const why = dynamicRead(text, f, set); if (why) out.unknown = `${f}: ${why}`; }
       for (const m of text.matchAll(IMPORT)) {
         const spec = m[1];
@@ -118,18 +144,55 @@ export function heavyDeps(files, readFile, heavyGlobs = [], pkgNames = null) {
         if (!spec.startsWith(".")) {
           // 패키지·node: 내장은 건너뜀. package.json에 없는 이름(작업 공간 패키지·tsconfig 별칭일 수 있음)은 모름 → 전체.
           const name = spec.startsWith("@") ? spec.split("/").slice(0, 2).join("/") : spec.split("/")[0];
-          if (pkgNames && !spec.startsWith("node:") && !BUILTIN.has(name) && !pkgNames.has(name)) out.unknown = `${f}의 import ${spec}가 package.json에 없음`;
+          if (pkgNames && !spec.startsWith("node:") && !BUILTIN.has(name) && !pkgNames.has(name)) out.unknown = `${f}의 import ${spec}가 package.json에 없음(또는 저장소 안 패키지)`;
           continue;
         }
         const r = resolve(f, spec);
         if (!r) { out.unknown = `${f}의 ${spec}를 못 찾음`; continue; }
-        if (!out.has(r)) out.set(r, []);
-        if (!out.get(r).includes(t)) out.get(r).push(t);
+        link(r, t);
         if (!seen.has(r)) { seen.add(r); todo.push(r); }
       }
     }
   }
   return out;
+}
+
+/** JS 주석을 지운다(글자·템플릿 안은 그대로). 줄 수는 유지. */
+export function stripJsComments(src) {
+  let out = "", q = null;
+  for (let i = 0; i < src.length; i++) {
+    const c = src[i], n = src[i + 1];
+    if (q) { out += c; if (c === "\\") { out += n ?? ""; i++; } else if (c === q) q = null; continue; }
+    if (c === '"' || c === "'" || c === "`") { q = c; out += c; continue; }
+    if (c === "/" && n === "/") { while (i < src.length && src[i] !== "\n") i++; out += "\n"; continue; }
+    if (c === "/" && n === "*") { i += 2; while (i < src.length && !(src[i] === "*" && src[i + 1] === "/")) { if (src[i] === "\n") out += "\n"; i++; } i++; continue; }
+    out += c;
+  }
+  return out;
+}
+
+/** 파이썬 import → 저장소 .py 파일(못 찾으면 바깥 패키지로 보고 건너뜀). 상대 import(from .x)는 그 파일 폴더 기준. */
+export function pyImports(text, from, set) {
+  const out = [];
+  const cands = (mod, baseDir) => {
+    const rel = mod.replace(/\./g, "/");
+    const roots = baseDir !== null ? [baseDir] : ["", "src", path.posix.dirname(from)];
+    return roots.flatMap((r) => [path.posix.join(r, `${rel}.py`), path.posix.join(r, rel, "__init__.py")]).map((c) => path.posix.normalize(c));
+  };
+  for (const m of text.matchAll(/^[ \t]*(?:from[ \t]+(\.*)([\w.]*)[ \t]+import[ \t]+([\w., \t()*]+)|import[ \t]+([\w., \t]+))/gm)) {
+    const mods = [];
+    if (m[4]) mods.push(...m[4].split(",").map((x) => x.trim().split(/\s+as\s+/)[0]).filter(Boolean).map((x) => [x, null]));
+    else {
+      const dots = m[1].length, mod = m[2];
+      let base = null;
+      if (dots) { base = path.posix.dirname(from); for (let k = 1; k < dots; k++) base = path.posix.dirname(base); }
+      const names = m[3].replace(/[()]/g, "").split(",").map((x) => x.trim().split(/\s+as\s+/)[0]).filter((x) => x && x !== "*");
+      if (mod) mods.push([mod, base]);
+      for (const nm of names) mods.push([mod ? `${mod}.${nm}` : nm, base]);   // from pkg import sub(모듈일 수 있음)
+    }
+    for (const [mod, base] of mods) { const hit = cands(mod, base).find((c) => set.has(c)); if (hit && hit !== from) out.push(hit); }
+  }
+  return [...new Set(out)];
 }
 
 const SAFE = /^[\w./-]+$/;
@@ -144,7 +207,9 @@ const DIR_READ = /\b(?:readdirSync|readdir|opendirSync|opendir|globSync|glob)\s*
 // 자식 프로세스·워커로 다른 스크립트를 돌리면 import로 안 이어진다 → 모름(2.127.0, 스스로 찾은 구멍).
 const RUNS_OTHER = /\b(?:child_process|execFileSync|execFile|execSync|spawnSync|spawn|fork)\b\s*[("]|\bnew\s+Worker\s*\(/;
 const BUILTIN = new Set(builtinModules.map((m) => m.replace(/^node:/, "").split("/")[0]));
-const PY_DYNAMIC = /\.r?glob\s*\(|\bglob\.i?glob\s*\(|\bos\.(?:listdir|scandir|walk)\s*\(|\.iterdir\s*\(|\b(?:subprocess|os\.system|os\.popen)\b|(?<![\w"'])[fF][rR]?["'][^"'\n]*\{|\.format\s*\(|\bimportlib\b|\b__import__\s*\(/;
+const PY_DYNAMIC = /\.r?glob\s*\(|\bglob\.i?glob\s*\(|\bos\.(?:listdir|scandir|walk)\s*\(|\.iterdir\s*\(|\b(?:subprocess|os\.system|os\.popen)\b|(?<![\w"'])[fF][rR]?["'][^"'\n]*\{|\.format\s*\(|\bimportlib\b|\b__import__\s*\(|["'][^"'\n]*["']\s*\+\s*[A-Za-z_(]|[A-Za-z_)\]]\s*\+\s*["'][^"'\n]*["']|["'][^"'\n]*%[sdrif][^"'\n]*["']\s*%/;
+// require·import()의 인자가 글자 하나가 아님(계산한 경로) → 모름(점검 구멍 4).
+const DYN_IMPORT = /\b(?:require|import)\s*\(\s*(?!["'][^"'`$\n]*["']\s*[,)]|`[^`$]*`\s*[,)])/;
 const READ_CALL = /\b(?:readFileSync|readFile|createReadStream|openSync)\s*\(/g;
 const LIT_ARG = /^(["'`])([^"'`$\\]+)\1$/;
 const DIR_TOKEN = /^(?:__dirname|import\.meta\.dirname|process\.cwd\(\)|ROOT|root)$/;
@@ -251,7 +316,7 @@ export function heavyRefs(files, readFile, heavyGlobs = []) {
   for (const t of files.filter((f) => isHeavyTest(f) || (/\.(py|sql)$/.test(f) && match(f, heavyGlobs ?? [])))) {
     let text = "";
     try { text = readFile(t); } catch { continue; }
-    for (const f of textRefs(text, null, set, byName)) {
+    for (const f of textRefs(text, t, set, byName)) {   // 테스트 폴더 기준 상대 경로도(점검 구멍 8)
       if (f === t) continue;
       if (!out.has(f)) out.set(f, []);
       if (!out.get(f).includes(t)) out.get(f).push(t);
@@ -277,12 +342,18 @@ export function lightCoversData(files, lightPaths, dataPaths = []) {
   return out;
 }
 
+/** package.json의 바깥 패키지 이름. workspace:·file:·link:·portal: 버전은 저장소 안이라 뺀다(점검 구멍 6). */
+export function externalPackages(p) {
+  return new Set(["dependencies", "devDependencies", "peerDependencies", "optionalDependencies"]
+    .flatMap((k) => Object.entries(p?.[k] ?? {})).filter(([, v]) => !/^(?:workspace|file|link|portal):/.test(String(v))).map(([n]) => n));
+}
 /** package.json의 의존 패키지 이름(못 읽으면 null → 이름 확인 안 함). 작업 공간(workspaces)이 있으면 그 이름들은 저장소 안이라 빼둔다. */
 function packageNames() {
   try {
     const p = JSON.parse(fs.readFileSync("package.json", "utf8"));
-    if (p.workspaces) return new Set();   // 작업 공간 저장소: 패키지 이름 import가 저장소 파일일 수 있어 모두 모름
-    return new Set(["dependencies", "devDependencies", "peerDependencies", "optionalDependencies"].flatMap((k) => Object.keys(p[k] ?? {})));
+    // 작업 공간 저장소(npm·yarn workspaces, pnpm, lerna): 패키지 이름 import가 저장소 파일일 수 있어 모두 모름(점검 구멍 6)
+    if (p.workspaces || ["pnpm-workspace.yaml", "lerna.json"].some((f) => fs.existsSync(f))) return new Set();
+    return externalPackages(p);
   } catch { return null; }
 }
 
