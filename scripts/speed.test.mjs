@@ -208,3 +208,13 @@ test("2.106.0 Codex 앱 사용량 한도: 통과 기록 문구·stepInfo.appLimi
   const p3 = planTimeline({ issue: issue(), comments: [...base, c(10, "✅ Step 1 통과 (#9, Codex 지적 없음 + CI 통과) → Step 2 구현 시작"), ...done] });
   assert.deepEqual(p3.situations, ["clean"]);
 });
+
+import { ciWall } from "./speed.mjs";
+test("2.128.0 속도 기록: 화면 검사를 크기마다 나눈 저장소는 나눈 잡까지 한 덩어리로 잼", () => {
+  const r = (name, a, b) => ({ name, started_at: `2026-12-19T00:${a}Z`, completed_at: `2026-12-19T00:${b}Z`, app: { slug: "github-actions" } });
+  const split = ciWall([r("test", "25:14", "25:30"), r("screens-part (desktop)", "25:14", "30:10"), r("screens-part (mobile)", "25:12", "29:51"), r("screens", "30:23", "30:26")]);
+  assert.ok(Math.abs(split.screens - 5.2) < 0.05, String(split.screens));
+  const one = ciWall([r("test", "00:00", "01:00"), r("screens", "00:00", "06:37")]);
+  assert.ok(Math.abs(one.screens - 6.6) < 0.05, String(one.screens));
+  assert.equal(ciWall([r("test", "00:00", "01:00")]).screens, null);
+});

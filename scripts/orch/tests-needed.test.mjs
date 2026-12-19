@@ -331,7 +331,7 @@ test("2.127.0 (따로 띄운 점검이 찾은 구멍 1~8): 데이터만 기준 �
   assert.equal(both({ "tests/p.test.mjs": 'import { c } from "../app/const.mjs";', "app/const.mjs": "" }, ["app/const.mjs"], ["tests/**"]).data.full, true, "화면 경로인데 데이터 테스트가 불러 씀(allow는 예전처럼 건너뜀)");
   // [실패] 파이썬이 변수 경로로 읽음(open(ROOT / p)·read_csv(변수)·Path(x).read_text()) → 모름 → 전체(Claude 검수 지적 8)
   full(both({ "tests/test_rules.py": 'm = json.load(open(ROOT / "config" / "manifest.json"))\nfor p in m["files"]: yaml.safe_load(open(ROOT / p))', "config/manifest.json": "{}", "config/rules.yaml": "" }, ["config/rules.yaml"], ["tests/**/*.py"]), "open(ROOT / p)");
-  for (const src of ["df = pd.read_csv(path_var)", "x = Path(x).read_text()", "a = np.load(path)"])
+  for (const src of ["df = pd.read_csv(path_var)", "x = Path(x).read_text()", "a = np.load(path)", "con = sqlite3.connect(db_path)", "con = duckdb.connect(DB)"])
     assert.match(heavyDeps(["tests/test_r.py"], () => src, ["tests/**/*.py"]).unknown ?? "", /글자로 못 정함/, src);
   for (const src of ['df = pd.read_csv("data/a.csv")', 'with open("a.json") as f: d = json.load(f)', 't = (ROOT / "docs/ui-notes.md").read_text(encoding="utf-8")', 'open(os.path.join(ROOT, "a.json"))'])
     assert.equal(heavyDeps(["tests/test_r.py"], () => src, ["tests/**/*.py"]).unknown, undefined, src);
