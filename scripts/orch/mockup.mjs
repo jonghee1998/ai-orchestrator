@@ -38,12 +38,16 @@ function hits(p, globs) {
   return res.some((r) => r.test(s) || r.test(probe) || r.test(`${s}/x.tsx`));
 }
 
-/** 이 경로가 데이터·테스트·설정인가(impact-map dataPaths·heavyTestPaths·lightTestPaths + 공통 규칙). */
+/**
+ * 이 경로가 데이터·데이터 테스트·설정인가(impact-map dataPaths·heavyTestPaths + 공통 규칙).
+ * lightTestPaths는 넣지 않는다 — '가벼운 검사로 충분한 경로'(화면 포함)라 데이터의 반대다. 2.143.1: 2.143.0이 이것을 데이터로 세어
+ * 시험장 첫 시안 계획(#879, src/ui/page.mjs)을 자동 검사가 막았다(퀀트도 화면 경로가 lightTestPaths에 있어 같은 일).
+ */
 export function isDataPath(p, impact = {}) {
   const s = String(p ?? "").replace(/^\.\//, "");
   if (!s) return false;
   if (DATA_PATH_RE.test(s)) return true;
-  return hits(s, [...globsOf(impact?.dataPaths), ...globsOf(impact?.heavyTestPaths), ...globsOf(impact?.lightTestPaths)]);
+  return hits(s, [...globsOf(impact?.dataPaths), ...globsOf(impact?.heavyTestPaths)]);
 }
 
 /** 이 경로가 화면 파일인가(impact-map uiPaths). uiPaths가 없으면 모름 → null. */
