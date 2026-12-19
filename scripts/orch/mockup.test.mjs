@@ -5,7 +5,8 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import * as C from "./core.mjs";
-import { isMockup, isDataPath, isUiPath, mockupProblems, mockupOutside, MOCKUP_PLAN_RULE } from "./mockup.mjs";
+import { isMockup, isDataPath, isUiPath, mockupProblems, mockupOutside, MOCKUP_PLAN_RULE, mockupPhotoReuse, routeLinesOnly, addedScreensText } from "./mockup.mjs";
+import { screenAskText } from "./screen-gate.mjs";
 import { decide as reviewDecide, reviewComment, readImpactMap, MECHANICAL_SUMMARY, planHash } from "./plan-review.mjs";
 import { toolRuleViolations } from "./tool-rules.mjs";
 import { globRe as docGlobRe } from "./doc-sync.mjs";
@@ -137,4 +138,51 @@ test("2.143.1 가벼운 검사 경로(lightTestPaths)는 데이터가 아니다 
   assert.equal(isDataPath("src/ui/page.mjs", SANDBOX), false);
   assert.equal(isDataPath("src/data/x.json", SANDBOX), true);
   assert.deepEqual(mockupOutside(["src/ui/page.mjs"], SANDBOX, step(1, ["src/ui/page.mjs"])), []);
+});
+
+test("2.143.3 한 단계 시안 사진 재사용: 같은 코드·main 그대로·스텝 합치기뿐·스텝 화면 검사 통과일 때만", () => {
+  const ok = (name) => ({ name, status: "completed", conclusion: "success" });
+  const base = { stepCount: 1, covered: true, behindBy: 0, stepTree: "T", finalTree: "T", stepChecks: [ok("test"), ok("screens")], exclude: ["advance"] };
+  assert.equal(mockupPhotoReuse(base).ok, true);
+  const no = (patch, re) => { const r = mockupPhotoReuse({ ...base, ...patch }); assert.equal(r.ok, false, JSON.stringify(patch)); assert.match(r.why, re); };
+  no({ finalTree: "T2" }, /트리\)가 다름/);
+  no({ finalTree: null }, /트리/);
+  no({ behindBy: 1 }, /main이 1커밋/);
+  no({ behindBy: null }, /main이/);
+  no({ covered: false }, /다른 커밋/);
+  no({ stepCount: 2 }, /스텝 2개/);
+  no({ stepChecks: [ok("test")] }, /screens/);
+  no({ stepChecks: [ok("test"), { name: "screens", status: "completed", conclusion: "failure" }] }, /통과한 상태가 아님/);
+  no({ stepChecks: [ok("test"), { name: "screens", status: "in_progress", conclusion: null }] }, /통과한 상태가 아님/);
+  no({ stepChecks: [] }, /검사 없음/);
+  assert.equal(mockupPhotoReuse({ ...base, stepChecks: [ok("test"), ok("engine / screens"), ok("engine / advance")] }).ok, true, "엔진 호출 이름 꼴");
+});
+
+test("2.143.3 사진 확인 글: 재사용이면 스텝 PR 커밋을 가리키고, 아니면 최종 PR 커밋", () => {
+  const a = screenAskText({ sha: "f".repeat(40), files: ["src/ui/page.mjs"], where: "#1", repo: "o/r", photosSha: "a".repeat(40) });
+  assert.match(a, /스텝 PR 커밋\(`aaaaaaa`/);
+  assert.match(a, /orch-screen-ask:v1 f{40}/, "묻는 표시는 최종 PR 커밋(같은 커밋에 두 번 안 물음)");
+  const b = screenAskText({ sha: "f".repeat(40), files: ["src/ui/page.mjs"], where: "#1", repo: "o/r" });
+  assert.match(b, /이 커밋\(`fffffff`/);
+});
+
+test("2.143.3 사진 목록(scripts/screens/) 변경은 주소 줄 더하기만 허용 — 퀀트 #578", () => {
+  const add = "@@ -6,0 +7 @@\n+  { path: '/lab/preview', page: 'app/lab/preview/page.tsx', text: '실험실' },";
+  assert.equal(routeLinesOnly(add).ok, true);
+  assert.equal(routeLinesOnly(add + "\n+  // 새 시안 화면").ok, true, "주석 줄은 괜찮음");
+  assert.match(routeLinesOnly(add + "\n-  { path: '/admin' },").why, /지운·바꾼 줄/);
+  assert.match(routeLinesOnly("+const SKIP = true;").why, /주소가 아닌 줄/);
+  assert.match(routeLinesOnly("").why, /patch/);
+  assert.match(routeLinesOnly("@@ -1 +1 @@\n+// 주석만").why, /더한 주소 줄이 없음/);
+  const s = step(1, ["app/lab/preview/", "scripts/screens/routes.mjs"]);
+  const routes = (status, patch) => ({ filename: "scripts/screens/routes.mjs", status, patch });
+  assert.deepEqual(mockupOutside([{ filename: "app/lab/preview/page.tsx", status: "added" }, routes("modified", add)], QUANT, s), []);
+  assert.deepEqual(mockupOutside([routes("modified", add + "\n-  x")], QUANT, s), ["scripts/screens/routes.mjs"], "지우기");
+  assert.deepEqual(mockupOutside([routes("added", add)], QUANT, s), ["scripts/screens/routes.mjs"], "새 파일은 안 됨");
+  assert.deepEqual(mockupOutside([routes("removed", "")], QUANT, s), ["scripts/screens/routes.mjs"], "파일 지우기는 안 됨");
+  assert.deepEqual(mockupOutside(["scripts/screens/routes.mjs"], QUANT, s), ["scripts/screens/routes.mjs"], "내용을 모르면 허용 안 함");
+  assert.deepEqual(mockupProblems(mk([s]).plan, QUANT), [], "계획에 사진 목록 경로를 적어도 됨");
+  assert.match(addedScreensText([routes("modified", add)]), /'\/lab\/preview'/);
+  assert.match(C.implementPrompt(mk([s]).plan, 1), /사진 목록/);
+  assert.match(MOCKUP_PLAN_RULE, /사진 목록/);
 });

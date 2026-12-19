@@ -29,7 +29,8 @@ import { readTestSwitches, fakeLimitTranscript } from "./test-switches.mjs";
 import { applyWeeklyLock } from "./weekly-lock.mjs";
 import { countAutoResumes, MAX_AUTO_RESUMES } from "./pm-unblock.mjs";
 import { SCREEN_OK, SCREEN_REVIEW, screenAskMark, screenGateFiles, screenApproved, screenAskText } from "./screen-gate.mjs";
-import { isMockup, mockupProblems, mockupOutside, MOCKUP_MARK } from "./mockup.mjs";   // 2.143.0 화면 시안
+import { isMockup, mockupProblems, mockupOutside, MOCKUP_MARK, mockupPhotoReuse, addedScreensText, SCREENS_LIST_DIR } from "./mockup.mjs";
+import { routesOf as pageRoutesOf, routeCovered, skipped as routeSkipped } from "./screen-routes.mjs";   // 2.143.0 화면 시안
 import { OUTSIDE_LABEL, OUTSIDE_MARK, PM_LABEL as OUTSIDE_PM_LABEL, outsidePrs, listedNumbers, outsideLine, outsideBody, uiOf } from "./outside-work.mjs";
 
 const env = process.env;
@@ -1124,10 +1125,21 @@ async function evaluateMockup(run, pr) {
   const step = run.plan.steps.find((s) => s.id === run.state.step) ?? {};
   const files = (await gh().all(`/pulls/${pr.number}/files?per_page=100`).catch(() => null)) ?? null;
   if (!files) return { run, pr, codex: { result: "none" }, fallback: false };   // 못 읽으면 다음 이벤트에서 다시(통과시키지 않음)
-  const outside = mockupOutside(files.map((f) => f.filename), (await readMainImpactMap()) ?? {}, step);
+  const impact = (await readMainImpactMap()) ?? {};
+  const outside = mockupOutside(files, impact, step);
   if (outside.length) {
     const why = `화면 시안은 화면 파일만 바꿉니다 — 화면 밖 파일 ${outside.length}개(${outside.slice(0, 5).map((f) => `\`${f}\``).join(", ")})를 원래대로 되돌리고(새 파일이면 \`git rm\`) 보일 글·숫자는 화면 파일 안에 고정 글로 적으세요`;
     return onFail(run, pr, why, { note: why });
+  }
+  // 2.143.3: 새 주소 화면(새 page 파일)은 사진 목록에 그 주소가 있어야 실제로 찍힌다 — 이번에 더한 줄이나 main의 화면 목록에서 찾는다.
+  const newRoutes = [...pageRoutesOf(files.filter((f) => f.status === "added").map((f) => f.filename)).keys()].filter((r) => !routeSkipped(r, impact.screensSkipRoutes));
+  if (newRoutes.length) {
+    const text = `${addedScreensText(files)}\n${await mainScreensText()}`;
+    const missing = newRoutes.filter((r) => !routeCovered(r, text));
+    if (missing.length) {
+      const why = `새 화면 주소 ${missing.map((r) => `\`${r}\``).join(", ")}가 사진 목록에 없어 사진이 찍히지 않습니다 — \`${SCREENS_LIST_DIR}\`의 화면 목록 파일에 그 주소 한 줄을 더하세요(다른 줄은 그대로)`;
+      return onFail(run, pr, why, { note: why });
+    }
   }
   const ci = C.ciVerdict(await ro().all(`/commits/${pr.head.sha}/check-runs`), SELF_CHECKS);
   log(`PR #${pr.number} (화면 시안) head ${pr.head.sha.slice(0, 7)}: files ok, ci=${ci.result}`);
@@ -1370,8 +1382,17 @@ async function evaluateFinal(pr, n, opts = {}) {
   const ci = C.ciVerdict(finalChecks, SELF_CHECKS);
   log(`final PR #${pr.number}: ci=${ci.result} mergeable=${pr.mergeable}`);
   // 2.115.0: 스텝 1개 계획이면 같은 코드를 이미 통과한 스텝 PR CI를 쓰고, 최종 PR CI(시험장 4분 30초)를 기다리지 않는다.
-  let reused = null;
-  if (ci.result === "pending" || ci.result === "none") {
+  let reused = null, photosSha = null;
+  // 2.143.3 한 단계 시안: 같은 코드(트리 같음·main 그대로·스텝 합치기뿐)면 스텝 PR이 찍은 사진으로 바로 확인을 묻는다.
+  // 재사용으로 합치다 저장소 규칙에 거절된 head(ciReuseOff)는 최종 PR 자기 CI를 기다린다(2.115.0 스텝 CI 재사용과 같은 기준, #757 검수).
+  const mock = isMockup(run.plan) && (ci.result === "pending" || ci.result === "none") && st.ciReuseOff !== pr.head.sha
+    ? await mockupReuse(run, pr).catch((e) => (log(`final PR #${pr.number}: mockup photo reuse check failed: ${e.message}`), null)) : null;
+  if (mock?.ok) {
+    photosSha = mock.stepSha;
+    reused = { ok: true, why: mock.why };   // 합치기가 거절되면 아래 catch가 ciReuseOff를 남기고 최종 CI를 기다린다·완료 글에 이유
+    log(`final PR #${pr.number}: ${mock.why} -> not waiting for the same screens again`);
+  } else if (ci.result === "pending" || ci.result === "none") {
+    if (mock) log(`final PR #${pr.number}: mockup photos not reused (${mock.why})`);
     reused = st.ciReuseOff === pr.head.sha ? null
       : await stepCiReuse(run, pr, finalChecks, opts).catch((e) => (log(`final PR #${pr.number}: step CI reuse check failed: ${e.message}`), null));
     if (!reused?.ok) {
@@ -1435,7 +1456,7 @@ async function evaluateFinal(pr, n, opts = {}) {
   if (app.ranOut) log(`final PR #${pr.number}: Codex app review not finished after ${R.TIMERS.codexAppWaitMin} min (${app.why}); merging on CI`);
   // 2.141.0 화면 시안 먼저: 자동 모드여도 사용자가 사진을 보고 계획 Issue에 orch:screen-ok를 붙여야 반영한다.
   // 수정 커밋(CI 고침·검수 지적 고침)이 화면 파일을 처음 더했을 수 있어, 처음 정한 값이 없으면 지금 PR 파일로 다시 본다(2.141.0 검수 지적).
-  if ((st.screenGate || (await screenGateNow(pr))) && !(await screenOkFor(run.n, pr))) return askScreen(run, pr);
+  if ((st.screenGate || (await screenGateNow(pr))) && !(await screenOkFor(run.n, pr))) return askScreen(run, pr, photosSha);
   try {
     await gh().put(`/pulls/${pr.number}/merge`, {
       merge_method: "merge",
@@ -1586,14 +1607,39 @@ async function screenOkFor(n, pr) {
 }
 
 /** 2.141.0: 화면 시안 확인을 부탁한다(커밋당 한 번). 반영하지 않고 finalizing에 머문다 — 라벨이 붙으면 그 이벤트가 다시 판정. */
-async function askScreen(run, pr) {
+/** 2.143.3: main의 화면 테스트 폴더(scripts/screens/) 코드 글자 전체(새 주소가 이미 목록에 있는지). 못 읽으면 "". */
+async function mainScreensText() {
+  const list = await gh().get(`/contents/${SCREENS_LIST_DIR.replace(/\/$/, "")}?ref=main`, { allow404: true }).catch(() => null);
+  const files = (Array.isArray(list) ? list : []).filter((f) => f.type === "file" && /\.(?:mjs|cjs|js|ts|json)$/.test(f.name)).slice(0, 30);
+  const texts = await Promise.all(files.map((f) => gh().get(`/contents/${f.path}?ref=main`, { allow404: true }).then((c) => (c?.content ? Buffer.from(c.content, "base64").toString("utf8") : "")).catch(() => "")));
+  return texts.join("\n");
+}
+
+/** 2.143.3: 한 단계 시안 — 스텝 PR 사진을 최종 PR에 써도 되나(mockupPhotoReuse). ok면 그 스텝 PR head(사진이 있는 커밋)도 돌려준다. */
+async function mockupReuse(run, pr) {
+  const steps = run.plan?.steps ?? [];
+  const stepPr = steps.length === 1 ? run.state?.passed?.[steps[0].id] : null;
+  const p = Number.isInteger(stepPr) ? await gh().get(`/pulls/${stepPr}`, { allow404: true }) : null;
+  if (!p?.head?.sha) return { ok: false, why: steps.length === 1 ? "스텝 PR을 못 읽음" : `스텝 ${steps.length}개` };
+  const [fc, sc, cmp, covered, stepChecks] = await Promise.all([
+    gh().get(`/git/commits/${pr.head.sha}`, { allow404: true }),
+    gh().get(`/git/commits/${p.head.sha}`, { allow404: true }),
+    gh().get(`/compare/main...${encodeURIComponent(pr.head.sha)}`),
+    finalStepCovered(run, pr.head.sha),
+    ro().all(`/commits/${p.head.sha}/check-runs`),
+  ]);
+  const r = mockupPhotoReuse({ stepCount: steps.length, covered, behindBy: cmp?.behind_by ?? null, stepTree: sc?.tree?.sha ?? null, finalTree: fc?.tree?.sha ?? null, stepChecks, exclude: SELF_CHECKS });
+  return { ...r, stepSha: p.head.sha };
+}
+
+async function askScreen(run, pr, photosSha = null) {
   log(`final PR #${pr.number}: screen files changed -> waiting for the owner's ${SCREEN_OK} on #${run.n}`);
   const comments = await gh().all(`/issues/${run.n}/comments`).catch(() => []);
   if (comments.some((c) => String(c.body ?? "").includes(screenAskMark(pr.head.sha)))) return;
   const files = (await gh().all(`/pulls/${pr.number}/files`).catch(() => [])).map((f) => f.filename);
   const ui = screenGateFiles(files, await readMainImpactMap(), true);
   for (const n of [run.n, pr.number]) await gh().post(`/issues/${n}/labels`, { labels: [SCREEN_REVIEW] }).catch((e) => log(`label ${SCREEN_REVIEW} on #${n} failed: ${e.message}`));
-  await comment(run.n, screenAskText({ sha: pr.head.sha, files: ui.length ? ui : files, where: `이 계획 Issue(#${run.n})`, repo: REPO }));
+  await comment(run.n, screenAskText({ sha: pr.head.sha, files: ui.length ? ui : files, where: `이 계획 Issue(#${run.n})`, repo: REPO, photosSha }));
 }
 
 /** 2.106.0: 최종 PR의 커밋이 모두 통과한 스텝 PR의 합치기 커밋인가(core.finalCoveredBySteps). */
