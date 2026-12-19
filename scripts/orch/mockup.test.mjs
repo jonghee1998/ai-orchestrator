@@ -10,6 +10,7 @@ import { decide as reviewDecide, reviewComment, readImpactMap, MECHANICAL_SUMMAR
 import { toolRuleViolations } from "./tool-rules.mjs";
 import { globRe as docGlobRe } from "./doc-sync.mjs";
 import { globRe } from "./mockup.mjs";
+import { notOwnCode } from "./case-check.mjs";
 
 const step = (id, paths) => ({ id, title: `t${id}`, task: "고정 글로 화면만", done_when: ["npm run typecheck 통과"], ...(paths ? { paths } : {}) });
 const mk = (steps, extra = {}) => C.validatePlan({ kind: "mockup", goal: "시안", steps, ...extra });
@@ -122,4 +123,9 @@ test("mockup.mjs globRe = doc-sync globRe (복사본이 어긋나지 않게)", (
       assert.equal(globRe(g).test(f), docGlobRe(g).test(f), `${g} ~ ${f}`);
     }
   }
+});
+
+test("경우 표는 가져다 쓰는 도구(.claude/)와 엔진 작업 파일(.orch/)을 이 PR 코드로 보지 않는다", () => {
+  for (const f of [".claude/skills/impeccable/scripts/live-browser.js", ".claude/agents/x.md", ".orch/SUMMARY.md"]) assert.equal(notOwnCode(f), true, f);
+  for (const f of ["src/ui/page.mjs", "docs/.claude-notes.md", "x/.claude/y.js", ".github/workflows/ci.yml"]) assert.equal(notOwnCode(f), false, f);
 });

@@ -469,12 +469,18 @@ function git(...args) {
   try { return execFileSync("git", args, { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"], maxBuffer: 1 << 28 }).trim(); } catch { return ""; }
 }
 
+/**
+ * 2.143.0: 경우 표가 보지 않는 경로 — 엔진 작업 파일(.orch/)과 가져다 쓰는 도구(.claude/ 스킬·에이전트, 구현 AI는 못 고침).
+ * 시험장에 공통 도구를 넣는 PM PR이 impeccable 스크립트(1만 줄)를 '이 PR 코드'로 읽어 경우 표 ❌ 7개가 나왔다.
+ */
+export const notOwnCode = (f) => /^\.(orch|claude)\//.test(String(f ?? ""));
+
 /** 지금 작업 폴더(커밋 안 한 것 포함)에서 startSha 대비 바뀐 파일과 테스트 파일 추가 줄. */
 export function collect(startSha) {
   const changed = [...new Set([
     ...git("diff", "--name-only", "--no-renames", startSha).split("\n"),
     ...git("ls-files", "--others", "--exclude-standard").split("\n"),
-  ].filter(Boolean).filter((f) => !f.startsWith(".orch/")))];
+  ].filter(Boolean).filter((f) => !notOwnCode(f)))];
   const tests = changed.filter(isTestPath);
   let added = tests.length ? git("diff", "--no-renames", "-U0", startSha, "--", ...tests).split("\n").filter((l) => l.startsWith("+") && !l.startsWith("+++")).map((l) => l.slice(1)).join("\n") : "";
   for (const t of tests) {   // 새 파일(추적 안 함)은 diff에 안 나온다 → 통째로
