@@ -28,6 +28,8 @@ import { previousReviews, planHash, autoNext, roundCap, MAX_ROUNDS } from "./pla
 import { readTestSwitches, fakeLimitTranscript } from "./test-switches.mjs";
 import { applyWeeklyLock } from "./weekly-lock.mjs";
 import { countAutoResumes, MAX_AUTO_RESUMES } from "./pm-unblock.mjs";
+import { SCREEN_OK, SCREEN_REVIEW, screenAskMark, screenGateFiles, screenApproved, screenAskText } from "./screen-gate.mjs";
+import { OUTSIDE_LABEL, OUTSIDE_MARK, PM_LABEL as OUTSIDE_PM_LABEL, outsidePrs, listedNumbers, outsideLine, outsideBody, uiOf } from "./outside-work.mjs";
 
 const env = process.env;
 const REPO = env.GITHUB_REPOSITORY;
@@ -1155,6 +1157,8 @@ async function openFinal(run) {
     ? C.depDiff(await readPackageJson("main"), await readPackageJson(branch))
     : [];
   const risk = C.classifyRisk(files, deps);
+  // 2.141.0 화면 시안 먼저: 화면 파일이 바뀌면 사용자가 사파리 사진을 보고 orch:screen-ok를 붙여야 반영(evaluateFinal).
+  const screenGate = screenGateFiles(files.map((f) => f.filename), await readMainImpactMap(), await hasScreensOnMain()).length > 0 || null;
   // Auto mode (ORCH_AUTO): the owner delegated final approval, so every final PR merges itself after CI.
   const auto = SW().auto;
   const autoMerge = auto || (plan.auto_merge !== false && risk.level === "low");
@@ -1191,21 +1195,21 @@ async function openFinal(run) {
       provisional.length ? `Step ${provisional.join(", ")}은 Codex가 만들고 검수한 임시 통과라` : "",
       foreign.length ? `통합 브랜치에 엔진이 만들지 않은(검수받지 않은) 커밋 ${foreign.length}개(${C.shortShas(foreign)})가 있어` : "",
     ].filter(Boolean).join(", ");
-    await save(run, { status: "rechecking", pr: final.number, finalPr: final.number, risk: risk.level, riskReasons: risk.reasons, autoMerge, recheck, retries: 0, impl: null, claudeReviewFor: null, foreignCheck: foreign.length ? true : null },
+    await save(run, { status: "rechecking", pr: final.number, finalPr: final.number, risk: risk.level, riskReasons: risk.reasons, autoMerge, recheck, retries: 0, impl: null, claudeReviewFor: null, foreignCheck: foreign.length ? true : null, screenGate },
       `🔎 전체 ${plan.steps.length}개 스텝 통과. ${why}, 최종 PR #${final.number}을 반영하기 전에 Claude(Opus)가 ${foreign.length ? "최종 PR 전체를 " : ""}다시 검수합니다.`);
     return evaluateRecheck(await loadRun(run.n), final);
   }
-  return afterFinal(run, final, { autoMerge, risk, auto });
+  return afterFinal(run, final, { autoMerge, risk, auto, screenGate });
 }
 
 /** Final PR is open and needs no more review: auto-merge path or owner approval. */
-async function afterFinal(run, final, { autoMerge, risk, auto = SW().auto }) {
+async function afterFinal(run, final, { autoMerge, risk, auto = SW().auto, screenGate = run.state?.screenGate ?? null }) {
   const plan = run.plan;
   if (autoMerge) {
     const why = auto && (risk.level !== "low" || plan.auto_merge === false)
       ? `자동 모드 → 확인 필요 항목(${risk.reasons.map((r) => r.reason).join(", ") || "auto_merge: false"})도 완공 보고서에 남기고 자동 반영`
       : "위험 낮음";
-    await save(run, { status: "finalizing", pr: null, finalPr: final.number, risk: risk.level },
+    await save(run, { status: "finalizing", pr: null, finalPr: final.number, risk: risk.level, screenGate },
       `🎉 전체 ${plan.steps.length}개 스텝 통과. ${why} → 최종 PR #${final.number}의 CI가 통과하면 자동 반영합니다.`);
     // 2.115.0: 같은 코드의 스텝 CI로 바로 반영할 수 있는지 지금 본다(안 되면 최종 PR CI 완료 이벤트가 다시 봄). 2.120.0: 스텝 여럿도.
     if (plan.steps.length >= 1) {
@@ -1215,7 +1219,7 @@ async function afterFinal(run, final, { autoMerge, risk, auto = SW().auto }) {
     return;
   }
   const why = risk.reasons.length ? risk.reasons.map((r) => r.reason).join(", ") : "auto_merge: false";
-  await save(run, { status: "awaiting_merge", pr: null, finalPr: final.number, risk: risk.level },
+  await save(run, { status: "awaiting_merge", pr: null, finalPr: final.number, risk: risk.level, screenGate },
     `🟡 전체 ${plan.steps.length}개 스텝 통과. **확인 필요** (${why}) → 최종 PR #${final.number}의 완공 보고서를 보고 반영해 주세요 (PR의 Merge 버튼).`);
 }
 
@@ -1384,6 +1388,9 @@ async function evaluateFinal(pr, n, opts = {}) {
     log(`final PR #${pr.number}: every commit is a step PR that already passed review -> not waiting for the Codex app re-review (${app.why})`);
   }
   if (app.ranOut) log(`final PR #${pr.number}: Codex app review not finished after ${R.TIMERS.codexAppWaitMin} min (${app.why}); merging on CI`);
+  // 2.141.0 화면 시안 먼저: 자동 모드여도 사용자가 사진을 보고 계획 Issue에 orch:screen-ok를 붙여야 반영한다.
+  // 수정 커밋(CI 고침·검수 지적 고침)이 화면 파일을 처음 더했을 수 있어, 처음 정한 값이 없으면 지금 PR 파일로 다시 본다(2.141.0 검수 지적).
+  if ((st.screenGate || (await screenGateNow(pr))) && !(await screenOkFor(run.n, pr))) return askScreen(run, pr);
   try {
     await gh().put(`/pulls/${pr.number}/merge`, {
       merge_method: "merge",
@@ -1509,6 +1516,39 @@ async function readMainImpactMap() {
   const f = await gh().get(`/contents/docs/impact-map.json?ref=main`, { allow404: true }).catch(() => null);
   if (!f?.content) return null;
   try { return JSON.parse(Buffer.from(f.content, "base64").toString("utf8")); } catch { return null; }
+}
+
+/** 2.141.0: 이 저장소 main에 화면 검사(scripts/screens/run.mjs)가 있나 — 없으면 사진을 찍을 수 없어 화면 시안 대상이 아니다. */
+async function hasScreensOnMain() {
+  const f = await gh().get(`/contents/scripts/screens/run.mjs?ref=main`, { allow404: true }).catch(() => null);
+  return !!f?.sha;
+}
+
+/** 2.141.0: 지금 최종 PR의 파일 중 화면 파일(uiPaths)이 있나(화면 검사가 있는 저장소만). */
+async function screenGateNow(pr) {
+  if (!(await hasScreensOnMain())) return false;
+  const files = (await gh().all(`/pulls/${pr.number}/files`).catch(() => [])).map((f) => f.filename);
+  return screenGateFiles(files, await readMainImpactMap(), true).length > 0;
+}
+
+/** 2.141.0: 소유자가 최종 PR 마지막 커밋 뒤에 계획 Issue에 orch:screen-ok를 붙였나. */
+async function screenOkFor(n, pr) {
+  const c = await gh().get(`/commits/${pr.head.sha}`, { allow404: true }).catch(() => null);
+  const sinceIso = c?.commit?.committer?.date ?? c?.commit?.author?.date ?? null;
+  if (!sinceIso) return false;
+  const events = await gh().all(`/issues/${n}/events`).catch(() => []);
+  return screenApproved({ events, owner: OWNER, sinceIso });
+}
+
+/** 2.141.0: 화면 시안 확인을 부탁한다(커밋당 한 번). 반영하지 않고 finalizing에 머문다 — 라벨이 붙으면 그 이벤트가 다시 판정. */
+async function askScreen(run, pr) {
+  log(`final PR #${pr.number}: screen files changed -> waiting for the owner's ${SCREEN_OK} on #${run.n}`);
+  const comments = await gh().all(`/issues/${run.n}/comments`).catch(() => []);
+  if (comments.some((c) => String(c.body ?? "").includes(screenAskMark(pr.head.sha)))) return;
+  const files = (await gh().all(`/pulls/${pr.number}/files`).catch(() => [])).map((f) => f.filename);
+  const ui = screenGateFiles(files, await readMainImpactMap(), true);
+  for (const n of [run.n, pr.number]) await gh().post(`/issues/${n}/labels`, { labels: [SCREEN_REVIEW] }).catch((e) => log(`label ${SCREEN_REVIEW} on #${n} failed: ${e.message}`));
+  await comment(run.n, screenAskText({ sha: pr.head.sha, files: ui.length ? ui : files, where: `이 계획 Issue(#${run.n})`, repo: REPO }));
 }
 
 /** 2.106.0: 최종 PR의 커밋이 모두 통과한 스텝 PR의 합치기 커밋인가(core.finalCoveredBySteps). */
@@ -1722,7 +1762,7 @@ async function watchdog() {
   const pmPrs = (await gh().all(`/issues?labels=${encodeURIComponent("orch:pm")}&state=open`)).filter((i) => i.pull_request).length;
   const alerts = (await gh().get(`/issues?labels=${encodeURIComponent(ALERT_LABEL)}&state=open&per_page=10`).catch(() => [])).filter((i) => !i.pull_request);
   const goLeft = (await gh().all(`/issues?labels=${encodeURIComponent(C.LABELS.go)}&state=open`).catch(() => [])).filter(R.isPlanIssue);
-  for (const a of R.reconcileRepo({ auto: SW().auto, active, pmPrs, hasToken: !!env.BOT_PAT, hub: REPO === HUB && !SW().paused, gated: !!C.gateReason(SW()), alertOpen: alerts.length > 0, goLeft: goLeft.length })) {
+  for (const a of R.reconcileRepo({ auto: SW().auto, active, pmPrs, hasToken: !!env.BOT_PAT, hub: REPO === HUB && !SW().paused, gated: !!C.gateReason(SW()), alertOpen: alerts.length > 0, goLeft: goLeft.length, watchOutside: true })) {
     log(`patrol ${a.rule}: ${a.act}`);
     if (a.act === "startWaiting") await startWaiting(null).catch((e) => log(`startWaiting failed: ${e.message}`));
     // G2: G1이 계획을 시작했으면 그 계획이 열린 [plan]이므로 plan-next를 부르지 않는다.
@@ -1744,7 +1784,30 @@ async function watchdog() {
     if (a.act === "doneBoards") await syncDoneBoards().catch((e) => log(`done board sync failed: ${e.message}`));
     // G10 (2.139.0): orch:go가 붙은 채 남은 계획(시작 이벤트 실행이 실패)을 대신 시작한다.
     if (a.act === "missedGo") await startMissedGo(goLeft).catch((e) => log(`missed go check failed: ${e.message}`));
+    // G11 (2.141.0): 엔진 밖에서 들어온 PR 알림 + 열린 것은 orch:pm으로 엔진 규칙에.
+    if (a.act === "outsideWork") await checkOutsideWork().catch((e) => log(`outside work check failed: ${e.message}`));
   }
+}
+
+/** G11: 엔진 밖 PR 찾기(판단은 outside-work.mjs, 여기는 읽고 쓰기만). */
+async function checkOutsideWork() {
+  const recent = await gh().get(`/pulls?state=all&sort=updated&direction=desc&per_page=50`).catch(() => []);
+  const found = outsidePrs(recent ?? []);
+  if (!found.length) return;
+  const open = (await gh().get(`/issues?labels=${encodeURIComponent(OUTSIDE_LABEL)}&state=open&per_page=10`).catch(() => [])).find((i) => !i.pull_request && String(i.body ?? "").includes(OUTSIDE_MARK));
+  const seen = listedNumbers(open?.body);
+  const fresh = found.filter((p) => !seen.has(p.number));
+  if (!fresh.length) return;
+  const impact = await readMainImpactMap();
+  const lines = [];
+  for (const p of fresh) {
+    const files = (await gh().all(`/pulls/${p.number}/files`).catch(() => [])).map((f) => f.filename);
+    lines.push(outsideLine(p, uiOf(files, impact)));
+    if (p.state === "open") await gh().post(`/issues/${p.number}/labels`, { labels: [OUTSIDE_PM_LABEL] }).catch((e) => log(`label orch:pm on #${p.number} failed: ${e.message}`));
+  }
+  log(`patrol G11: ${fresh.length} PR(s) outside the engine: ${fresh.map((p) => `#${p.number}`).join(", ")}`);
+  if (open) await gh().patch(`/issues/${open.number}`, { body: `${open.body}\n${lines.join("\n")}` });
+  else await gh().post("/issues", { title: "[엔진 밖 작업] 엔진을 거치지 않은 PR", body: outsideBody(lines), labels: [OUTSIDE_LABEL] });
 }
 
 /** G10: orch:go를 처리하지 못한 계획 시작(판단은 reconcile.missedGo, 여기는 읽고 실행만). */
@@ -1931,6 +1994,12 @@ async function onEvent() {
     const run = await loadRun(ev.issue.number);
     if (!run) return;
     if (ev.action === "labeled" && ev.label?.name === C.LABELS.go) return start(run, ev.sender?.login);
+    // 2.141.0: 화면 시안 확인 라벨 → 최종 PR 다시 판정(소유자가 마지막 커밋 뒤에 붙였는지는 screenOkFor가 이벤트로 본다).
+    if (ev.action === "labeled" && ev.label?.name === SCREEN_OK && run.state?.status === "finalizing" && run.state.finalPr) {
+      const fp = await gh().get(`/pulls/${run.state.finalPr}`, { allow404: true });
+      if (fp?.state === "open") return evaluateFinal(fp, run.n);
+      return;
+    }
     if (ev.action === "labeled" && ev.label?.name === C.LABELS.cancel) return cancel(run, ev.sender?.login, "orch:cancel 라벨");
     if (ev.action === "closed") {
       if (["awaiting_merge", "finalizing"].includes(run.state?.status)) return watchOne(run.n);
