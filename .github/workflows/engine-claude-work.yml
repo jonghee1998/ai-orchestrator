@@ -532,6 +532,123 @@ jobs:
         env:
           BOT_PAT: ${{ secrets.BOT_PAT }}
         run: node "$RUNNER_TEMP/orch/weekly-record.mjs" "$RUNNER_TEMP/claude-execution-output.json"
+      # ---- 2.137.0 미리 검수 2차: 1차가 Codex였고 지적을 고쳤으면, 같은 Codex가 한 번 더 본다(1차 지적이 고쳐졌는지 + 고치며 생긴 새 구멍).
+      # 시험장 재현 13차(#822): 1차 지적을 고친 뒤 정식 Codex 검수에서 새 반례로 FAIL. 2차도 지적하면 한 번 더 고치고 PR로 간다(3차는 없음).
+      # 재발 방지: prereview.test(2차 조건·지시·순서·멈추지 않음).
+      - name: Pre-review round 2 gate (미리 검수 2차, 2.137.0)
+        id: prereview2
+        if: always() && steps.prereview_fix.outputs.retry == 'true' && steps.codex_pre.outputs.ok == 'true'
+        continue-on-error: true
+        run: node "$RUNNER_TEMP/orch/prereview.mjs" recheck
+        env:
+          PREV_RETRY: ${{ steps.prereview_fix.outputs.retry }}
+          PREREVIEWER: ${{ steps.codex_pre.outputs.ok == 'true' && 'codex' || 'claude' }}
+          START_SHA: ${{ steps.prep.outputs.start_sha }}
+      - name: Codex login lock (미리 검수 2차)
+        id: codexlock_pre2
+        if: steps.prereview2.outputs.run == 'true' && (ORCH_GATE_CODEX || vars.ORCH_CODEX) != 'off'
+        continue-on-error: true
+        run: node "$RUNNER_TEMP/orch/codex-lock.mjs" acquire
+        env:
+          BOT_PAT: ${{ secrets.BOT_PAT }}
+          WAIT_MIN: '3'
+      - name: Codex (미리 검수 2차, 2.137.0)
+        id: codex_pre2
+        if: steps.prereview2.outputs.run == 'true' && (ORCH_GATE_CODEX || vars.ORCH_CODEX) != 'off' && steps.codexlock_pre2.outputs.held == 'true'
+        continue-on-error: true
+        timeout-minutes: 12
+        env:
+          CODEX_AUTH_KEY: ${{ secrets.CODEX_AUTH_KEY }}
+        run: |
+          umask 077
+          [ -f ~/.orch/codex-auth.enc ] || exit 0
+          [ -s "$RUNNER_TEMP/prereview-codex-prompt2.md" ] || exit 0
+          mkdir -p ~/.codex
+          openssl enc -d -aes-256-cbc -pbkdf2 -iter 200000 -pass env:CODEX_AUTH_KEY -in ~/.orch/codex-auth.enc -out ~/.codex/auth.json 2>/dev/null || { rm -f ~/.codex/auth.json; exit 0; }
+          before=$(sha256sum ~/.codex/auth.json | cut -c1-64)
+          env -u CODEX_AUTH_KEY codex exec -s workspace-write --skip-git-repo-check \
+            --output-schema "$RUNNER_TEMP/prereview-schema.json" \
+            -o "$RUNNER_TEMP/codex-prereview2.json" \
+            "$(cat "$RUNNER_TEMP/prereview-codex-prompt2.md")" > "$RUNNER_TEMP/codex-prereview2.log" 2>&1 || {
+              echo "Codex 미리 검수 2차 실패(한도 또는 오류) — 2차 없이 PR"
+              env -u CODEX_AUTH_KEY timeout 60 node "$RUNNER_TEMP/orch/codex-limits.mjs" --until || true
+            }
+          if [ -s "$RUNNER_TEMP/codex-prereview2.json" ]; then mkdir -p .orch && cp "$RUNNER_TEMP/codex-prereview2.json" .orch/PREREVIEW.json && echo "ok=true" >> "$GITHUB_OUTPUT"; fi
+          after=$(sha256sum ~/.codex/auth.json 2>/dev/null | cut -c1-64)
+          if [ -n "$after" ] && [ "$before" != "$after" ]; then
+            openssl enc -aes-256-cbc -pbkdf2 -iter 200000 -salt -pass env:CODEX_AUTH_KEY -in ~/.codex/auth.json -out ~/.orch/codex-auth.enc
+            echo "changed=true" >> "$GITHUB_OUTPUT"
+          fi
+          rm -rf ~/.codex
+      - name: Remove Codex credentials from the runner (미리 검수 2차)
+        if: always() && steps.codexlock_pre2.outputs.held == 'true'
+        continue-on-error: true
+        run: rm -rf ~/.codex
+      - name: Save refreshed encrypted login (미리 검수 2차)
+        if: steps.codex_pre2.outputs.changed == 'true'
+        continue-on-error: true
+        uses: actions/cache/save@v4
+        with:
+          path: ~/.orch/codex-auth.enc
+          key: codex-auth-pre2-${{ github.run_id }}
+      - name: Release Codex login lock (미리 검수 2차)
+        if: always() && steps.codexlock_pre2.outputs.held == 'true'
+        continue-on-error: true
+        run: node "$RUNNER_TEMP/orch/codex-lock.mjs" release
+        env:
+          BOT_PAT: ${{ secrets.BOT_PAT }}
+      - name: Pre-review round 2 result (미리 검수 2차 지적 → 고치기)
+        id: prereview_fix2
+        if: always() && steps.prereview2.outputs.run == 'true'
+        continue-on-error: true
+        run: node "$RUNNER_TEMP/orch/prereview.mjs" fix
+        env:
+          ROUND: '2'
+          PREREVIEWER: codex
+          START_SHA: ${{ steps.prep.outputs.start_sha }}
+      - name: Claude (미리 검수 2차 지적 고치기, 2.137.0)
+        if: steps.prereview_fix2.outputs.retry == 'true'
+        continue-on-error: true
+        uses: anthropics/claude-code-action@v1
+        with:
+          claude_code_oauth_token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
+          github_token: ${{ secrets.BOT_PAT }}
+          prompt: ${{ steps.prereview_fix2.outputs.prompt }}
+          allowed_bots: "*"
+          claude_args: >-
+            --max-turns 80
+            ${{ steps.prereview_fix2.outputs.resume_args }}
+            ${{ steps.prep.outputs.model_args }}
+            --allowedTools "Edit,Write,Read,Glob,Grep,LS,Bash(npm:*),Bash(npx:*),Bash(node:*),Bash(python3:*),Bash(python:*),Bash(ls:*),Bash(cat:*),Bash(mkdir:*),Bash(echo:*),Bash(printf:*),Bash(head:*),Bash(tail:*),Bash(grep:*),Bash(wc:*),Bash(cd:*),Bash(git status:*),Bash(git diff:*),Bash(git log:*),Bash(git add:*),Bash(git rm:*),Bash(git commit:*)"
+            --permission-mode acceptEdits
+            --disallowedTools "ScheduleWakeup,CronCreate,Bash(rm:*),Bash(rmdir:*),Bash(mv:*),Bash(cp:*)"
+        env:
+          BASH_DEFAULT_TIMEOUT_MS: '600000'
+          BASH_MAX_TIMEOUT_MS: '900000'
+      - name: Token use (step-impl, 미리 검수 2차 고치기)
+        id: tokens_pre_fix2
+        if: always() && steps.prereview_fix2.outputs.retry == 'true'
+        continue-on-error: true
+        run: node "$RUNNER_TEMP/orch/tokens.mjs" step-impl "$RUNNER_TEMP/claude-execution-output.json"
+      - name: Upload token record (미리 검수 2차 고치기)
+        if: always() && steps.tokens_pre_fix2.outputs.artifact != ''
+        continue-on-error: true
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ steps.tokens_pre_fix2.outputs.artifact }}
+          path: ${{ runner.temp }}/orch-tokens.json
+          retention-days: 30
+          if-no-files-found: ignore
+      - name: Join transcripts (미리 검수 2차 고치기 포함)
+        if: always() && steps.prereview_fix2.outputs.retry == 'true'
+        continue-on-error: true
+        run: node "$RUNNER_TEMP/orch/prereview.mjs" join
+      - name: Claude weekly usage memo (미리 검수 2차 고치기 뒤)
+        if: always() && steps.prereview_fix2.outputs.retry == 'true'
+        continue-on-error: true
+        env:
+          BOT_PAT: ${{ secrets.BOT_PAT }}
+        run: node "$RUNNER_TEMP/orch/weekly-record.mjs" "$RUNNER_TEMP/claude-execution-output.json"
       - name: codex CLI 0.177.1 (cache)
         if: steps.prep.outputs.skip != 'true' && steps.prep.outputs.impl == 'codex'
         uses: actions/cache@v4

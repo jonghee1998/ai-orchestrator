@@ -211,3 +211,36 @@ test("2.136.0 #747 검수: Codex 미리 검수에 딸린 단계는 하나도 작
   assert.ok(blocks.length >= 8, `Codex 미리 검수 단계 ${blocks.length}개만 찾음`);
   for (const b of blocks) assert.match(b, /\n        continue-on-error: true\n/, `${b.split("\n")[0]}: 실패하면 뒤의 Claude 미리 검수·커밋이 건너뛰어짐`);
 });
+
+test("2.137.0 #822: Codex 미리 검수 2차 — 1차가 Codex였고 지적을 고쳤을 때만, 1차 지적을 먼저 다시 확인하는 지시, 순서와 멈추지 않음", async () => {
+  const { recheckPrompt } = await import("./prereview.mjs");
+  const p = recheckPrompt("BASE", { findings: [{ path: "a.ts", line: 3, body: "같은 값 합류 안 함" }] });
+  assert.match(p, /^BASE/);
+  assert.match(p, /미리 검수 2차 \(엔진 2\.137\.0\)/);
+  assert.match(p, /1\. `a\.ts:3` — 같은 값 합류 안 함/);
+  assert.match(p, /고쳐지지 않은 지적은 다시 findings/);
+  assert.match(prereviewNote({ verdict: "PASS", summary: "ok" }, { reviewer: "codex", round: 2 }), /^### 미리 검수 2차 \(엔진 자동, 2\.129\.0 · Codex\)/);
+  // CLI: 1차가 Claude였거나 고친 게 없으면 2차 안 함
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "pre2-"));
+  const out = path.join(dir, "out.txt");
+  for (const env of [{ PREV_RETRY: "false", PREREVIEWER: "codex" }, { PREV_RETRY: "true", PREREVIEWER: "claude" }, { PREV_RETRY: "true", PREREVIEWER: "codex" }]) {
+    fs.writeFileSync(out, "");
+    execFileSync("node", [path.join(HERE, "prereview.mjs"), "recheck"], { cwd: dir, env: { ...process.env, ...env, RUNNER_TEMP: dir, GITHUB_OUTPUT: out, START_SHA: "abc" } });
+    assert.match(fs.readFileSync(out, "utf8"), /run=false/, JSON.stringify(env) + " (마지막은 1차 결과 파일이 없어서)");
+  }
+  const y = fs.readFileSync(path.join(HERE, "../../.github/workflows/engine-claude-work.yml"), "utf8");
+  const at = (n) => { const i = y.indexOf(`- name: ${n}`); assert.ok(i > 0, n); return i; };
+  const order = ["Join transcripts (미리 검수 고치기 포함)", "Pre-review round 2 gate (미리 검수 2차, 2.137.0)", "Codex (미리 검수 2차, 2.137.0)", "Pre-review round 2 result (미리 검수 2차 지적 → 고치기)", "Claude (미리 검수 2차 지적 고치기, 2.137.0)", "Join transcripts (미리 검수 2차 고치기 포함)", "Commit and push"];
+  for (let i = 1; i < order.length; i++) assert.ok(at(order[i - 1]) < at(order[i]), `${order[i - 1]} → ${order[i]}`);
+  const gate = y.slice(at("Pre-review round 2 gate"), at("Codex login lock (미리 검수 2차)"));
+  assert.match(gate, /steps\.prereview_fix\.outputs\.retry == 'true' && steps\.codex_pre\.outputs\.ok == 'true'/, "1차가 Codex였고 고쳤을 때만");
+  const blocks = y.split(/\n      - /).filter((b) => /^name: .*2차/.test(b.split("\n")[0]));
+  assert.ok(blocks.length >= 10, `2차 단계 ${blocks.length}개`);
+  for (const b of blocks) assert.match(b, /\n        continue-on-error: true\n/, `${b.split("\n")[0]}: 실패하면 커밋이 건너뛰어짐`);
+  assert.match(y, /ROUND: '2'/);
+});
+
+test("2.137.0 #822: 구현 지시 — '빈'과 '비어 있지 않은'으로 나뉘면 공백만 있는 글자는 비어 있지 않은 쪽", () => {
+  assert.match(C.IMPL_CASE_TABLE, /공백만 있는 글자는 '비어 있지 않은' 쪽/);
+  assert.match(C.IMPL_CASE_TABLE, /#822/);
+});
