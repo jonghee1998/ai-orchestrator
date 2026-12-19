@@ -429,3 +429,52 @@ test("2.104.6 skip=newer (v): 엔진이 쓴 더 새 값 C(80%)는 lastIssued 가
   assert.equal(w.calls.length, 2);
   assert.deepEqual(w.store.memo, c);
 });
+
+// 2.132.0 구조 바꿈(사람 결정 "구조 바꿔") 재발 방지: 시험장 재현 1~7차에서 검수가 순서를 바꿔 가며 구멍을 찾았다(A→B→A, 쓰기 전 실패,
+// 늦은 생략 판단, 기다림 뒤 틈). 구조상 생길 수 없는지 무작위 순서 수백 가지로 돌린다(같은 씨앗이면 같은 순서 — 실패하면 그대로 재현).
+function rng(seed: number) {
+  let s = seed >>> 0;
+  return () => { s = (s * 1664525 + 1013904223) >>> 0; return s / 2 ** 32; };
+}
+test("2.132.0 모든 순서(무작위 400가지): 동시 쓰기 없음, 쓴 시각은 뒤로 가지 않음, 더 새 다른 메모를 덮지 않음, 같은 값 3번 상한, 모든 호출이 끝남", async () => {
+  for (let seed = 1; seed <= 400; seed++) {
+    resetWeekMemoSyncForTest();
+    const rand = rng(seed);
+    const pick = <T,>(xs: T[]) => xs[Math.floor(rand() * xs.length)];
+    const w = fakeWriter();
+    const pend: Deferred[] = [];
+    const violations: string[] = [];
+    const write = async (r: WeekReading) => {
+      // 쓰기를 시작하는 순간까지 본 메모 중 가장 새 것이 이 값과 다르고 시각이 같거나 더 새면 '더 새 메모를 덮음'.
+      const newest = seen.reduce<WeekReading | null>((a, m) => (!a || Date.parse(m.checkedAt) > Date.parse(a.checkedAt) ? m : a), null);
+      if (newest && Date.parse(newest.checkedAt) >= Date.parse(r.checkedAt) && newest.pct !== r.pct) violations.push(`${r.pct}@${r.checkedAt} < ${newest.pct}@${newest.checkedAt}`);
+      const k = rand();
+      w.plan.push(k < 0.15 ? false : k < 0.22 ? "throw" : k < 0.45 ? (() => { const d = deferred(); pend.push(d); return d; })() : true);
+      return w.write(r);
+    };
+    const seen: WeekReading[] = [];
+    const outs: Promise<WeekMemoSyncOutcome>[] = [];
+    const submitted = new Set<number>();
+    for (let i = 0; i < 9; i++) {
+      const r = R(pick([60, 61, 80]), pick([0, 1, 2, 3, 4]));
+      const memo = rand() < 0.4 ? R(pick([60, 80]), pick([1, 3, 5])) : undefined;
+      if (memo) seen.push(memo);
+      submitted.add(Date.parse(r.checkedAt));
+      outs.push(syncWeekMemo(r, write, { skip: pick([undefined, undefined, "same", "newer"] as const), memo }));
+      for (let k = Math.floor(rand() * 3); k > 0; k--) await Promise.resolve();
+      if (rand() < 0.3) await tick();
+      if (pend.length && rand() < 0.5) pend.shift()!.resolve(rand() < 0.7);
+    }
+    while (pend.length || !(await Promise.race([awaitWeekMemoIdle().then(() => true), tick().then(() => false)]))) {
+      pend.shift()?.resolve(true);
+      await tick();
+    }
+    const results = await Promise.all(outs);
+    assert.ok(results.every((x) => ["written", "reused", "failed", "stale", "skipped"].includes(x)), `씨앗 ${seed}: 끝나지 않은 호출`);
+    assert.ok(w.maxRunning() <= 1, `씨앗 ${seed}: 동시 쓰기 ${w.maxRunning()}개`);
+    const times = w.calls.map((c) => Date.parse(c.checkedAt));
+    assert.ok(times.every((t, i) => i === 0 || t >= times[i - 1]), `씨앗 ${seed}: 쓴 시각이 뒤로 감 ${w.calls.map((c) => c.checkedAt).join(",")}`);
+    assert.deepEqual(violations, [], `씨앗 ${seed}: 본 적 있는 더 새 다른 메모를 덮음`);
+    assert.ok(w.calls.length <= WEEK_MEMO_MAX_ATTEMPTS * submitted.size, `씨앗 ${seed}: 쓰기 ${w.calls.length}번이 상한을 넘음`);
+  }
+});

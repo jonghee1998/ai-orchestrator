@@ -181,6 +181,7 @@ export const SHAPE_RULES = {
     label: "동시 실행 상태(줄 세우기·진행 중 표시)",
     re: [
       /\b([A-Za-z_$][\w$.]*)\s*=\s*\1\s*\.\s*(?:then|catch|finally)\s*\(/,
+      /\b(?:chain|queue|tail)\s*=\s*[\w$.]+\s*\.\s*(?:then|catch|finally)\s*\(/,   // 2.132.0: chain = run.catch(...) 도 줄 세우기
       /\b(?:running|pending|inflight|inFlight|inProgress|busy|scheduled|queued|lastDone|current)(?:Write|Run|Job|Task|Promise|Op|Call|Sync|Save)?\s*=(?!=)/,
       /\bawait\s+(?:this\.)?(?:running|pending|inflight|inFlight|chain|queue|lastDone)(?:Write|Run|Job|Task|Promise|Op|Call|Sync|Save)?\b/,
     ],
@@ -266,6 +267,8 @@ export const SHAPE_RULES = {
   },
 };
 const STRING_LIT = /(["'`])(?:\\.|(?!\1)[^\\])*\1/g;
+/** 2.132.0 손으로 줄 세운 쓰기(Promise 이어 붙이기) — scripts/write-queue-guard.test.mjs와 같은 모양. */
+export const HAND_QUEUE_RE = [/\b([A-Za-z_$][\w$.]*)\s*=\s*\1\s*\.\s*(?:then|catch|finally)\s*\(/, /\b(?:chain|queue|tail)\s*=\s*[\w$.]+\s*\.\s*(?:then|catch|finally)\s*\(/];
 export function shapeSites(lines) {
   const out = { async: [], expiry: [], gap: [], cancel: [], number: [], abort: [], record: [], decide: [] };
   for (const l of lines ?? []) {
@@ -290,6 +293,10 @@ export function shapeProblems(rows, shapes) {
     const inGroup = real.filter((r) => groupOf(r.case) === g.group).map((r) => `${r.case} ${r.expect}`);
     const lack = g.states.filter(([, re]) => !inGroup.some((x) => re.test(x))).map(([n]) => n);
     if (lack.length) out.push(`${g.label} 코드 ${a.length}곳(${at(a)})이 있는데 [겹침]에 '${lack.join("'·'")}' 때 같은 호출이 오는 경우가 없음 — 그 때마다 한 줄씩 경우와 테스트를 적을 것(허브 #668: 예약만 되고 시작 전인 쓰기에 합류 안 함)`);
+    // 2.132.0(사람 결정 "구조 바꿔"): 손으로 줄 세운 쓰기(x = x.then·chain = run.catch)는 구멍을 하나씩 막아도 다른 순서에서 또 나왔다
+    // (허브 #668 재현 1~7차 모두 1차 FAIL). 그런 줄이 새로 생기면 '한 번에 하나만 쓰는 구조'로 바꾸거나 안 바꾸는 이유를 [겹침]에 '구조:'로 적게 한다.
+    const hand = a.filter((x) => HAND_QUEUE_RE.some((re) => re.test(x.text)));
+    if (hand.length && !inGroup.some((x) => /구조\s*[:：]|일꾼\s*하나|한\s*번에\s*하나만?\s*(쓰|돌|실행)/.test(x))) out.push(`손으로 줄 세운 쓰기 ${hand.length}곳(${at(hand)})이 있는데 [겹침]에 '구조:' 줄이 없음 — 이런 코드는 겹치는 순서 문제가 끝없이 나온다(허브 #668 재현 1~7차). 쓰는 일꾼 하나 + 다음에 쓸 값 한 칸(허브 src/lib/orch/weekMemoSync.ts, 2.132.0)으로 바꾸고 '구조: 한 번에 하나만 씀'을, 못 바꾸면 그 이유를 '구조:' 줄로 적을 것`);
     if (!inGroup.some((x) => g.combos.some((re) => re.test(x)))) out.push(`${g.label} 코드 ${a.length}곳(${at(a)})이 있는데 [겹침]에 '모든 순서' 줄이 없음 — 호출 세 개(같은 값 A, 다른 값 B, A 다시)를 앞 호출이 시작 전·진행 중·성공·실패인 모든 순서로 돌리는 테스트 하나를 쓰고(가짜 쓰기는 끝내는 때를 테스트가 정함), 조합마다 '마지막에 부른 값이 남고 같은 값 실제 쓰기는 한 번'을 확인한 뒤 그 줄을 [겹침]에 적을 것(가짜 저장소만 쓰지 말고 실제 쓰기·다시 읽기 함수를 이어서, 호출 사이에 await Promise.resolve()를 0·1·2번 넣어 finally 정리 전 한 박자도 지나가게)(허브 #668 재현 3차: A 성공 → B 진행 → A 다시가 남은 성공 표시로 바로 끝남)`);
   }
   for (const k of ["expiry", "gap", "cancel", "number", "abort", "record", "decide"]) {
