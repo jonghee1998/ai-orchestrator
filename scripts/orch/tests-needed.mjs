@@ -103,7 +103,7 @@ export function heavyDeps(files, readFile, heavyGlobs = [], pkgNames = null) {
   // 테스트 실행 설정 중 JS 파일(vitest·vite·jest 설정)도 출발점: 그 안의 setupFiles 같은 파일을 따라간다(점검 구멍 5).
   const heavy = files.filter((f) => JS.test(f) && (isHeavyTest(f) || match(f, globs) || match(f, RUNNER_JS)));
   // 파이썬 데이터 테스트와 그 테스트가 불러 쓰는 저장소 .py 모듈: 글자로 적힌 경로는 잇고, 무엇을 읽는지 글자로 못 정하는 읽기
-  // (glob·listdir·walk·iterdir·f-string·format·%·+ 잇기·subprocess)가 있으면 모름 → 전체(Claude 검수 지적 5, 점검 구멍 1·8).
+  // (glob·listdir·walk·iterdir·subprocess, 경로처럼 보이는 글자를 f-string·format·%·+ 잇기로 계산, 읽기 호출에 글자 아닌 경로)가 있으면 모름 → 전체(Claude 검수 지적 5, 점검 구멍 1·8).
   for (const t of files.filter((f) => /\.py$/.test(f) && (isHeavyTest(f) || match(f, globs)))) {
     const seen = new Set([t]), todo = [t];
     while (todo.length) {
@@ -234,7 +234,27 @@ function receiverBefore(text, at) {
   return text.slice(j + 1, at);
 }
 /** 파이썬 읽기 호출 중 하나라도 대상을 글자로 못 정하면 그 이유, 다 정해지면 ''. JS의 dynamicRead와 같은 규칙(Claude 검수 지적 8). */
+/**
+ * 2.130.0 (Claude 검수 지적 1): 경로처럼 보이는 글자('/'나 확장자 포함)를 f-string·format·%·+ 잇기로 계산하면 모름.
+ * PY_READ는 아는 읽기 함수만 모은 목록이라, 목록 밖 읽기(configparser .read, polars scan_*, openpyxl, h5py 등)에 계산한 경로를
+ * 넘기는 것을 이것으로 막는다. 경로처럼 안 보이는 글자 잇기(퀀트 `t + "-01"`)는 모름으로 안 본다.
+ */
+const PATHISH = (c) => /\//.test(c) || /\.[A-Za-z][A-Za-z0-9]{0,5}(?=$|[\s{}'"])/.test(c);
+export function pyComputedPath(text) {
+  const t = String(text);
+  for (const m of t.matchAll(/([rRbBuUfF]{0,2})(["'])((?:\\.|(?!\2)[^\\\n])*)\2/g)) {
+    const [lit, pre, , body] = m;
+    if (!PATHISH(body.replace(/\{[^{}]*\}/g, (x) => /\.[A-Za-z]/.test(x) ? "" : x))) continue;
+    const before = t.slice(0, m.index).replace(/\s+$/, ""), after = t.slice(m.index + lit.length);
+    const fstr = /f/i.test(pre) && /\{[^{}]+\}/.test(body);
+    if (fstr || /^\s*\.format\s*\(/.test(after) || /^\s*%/.test(after) || /^\s*\+/.test(after) || before.endsWith("+"))
+      return `읽는 파일을 글자로 못 정함(경로를 계산해 만듦: ${lit.slice(0, 40)})`;
+  }
+  return "";
+}
 export function pyDynamicRead(text) {
+  const computed = pyComputedPath(text);
+  if (computed) return computed;
   const dirs = pyDirNames(text);
   for (const m of text.matchAll(PY_READ)) {
     const name = m[0].replace(/\s*\($/, "");

@@ -380,3 +380,16 @@ test("2.130.0 파이썬 읽기 판단이 덜 겁먹음(퀀트 실측): 함수 �
   assert.equal(pyDynamicRead('label = t + "-01"\n'), "");
   assert.notEqual(pyDynamicRead('df = pd.read_csv(t + "-01.csv")\n'), "");
 });
+
+test("2.130.0 (Claude 검수 지적 1): 목록 밖 읽기 함수에 계산한 경로(경로처럼 보이는 글자)를 넘기면 모름 → 자동 모드도 전체", () => {
+  const cases = ['cfg.read(f"config/{env}.ini")', 'pl.scan_parquet(f"config/{name}.parquet")', 'load_workbook("config/" + name + ".xlsx")', 'from numpy import load\nload(f"config/{n}.npy")', 'p = "config/%s.yaml" % n', 'x = "{}.csv".format(n)'];
+  for (const src of cases) {
+    const files = { "tests/test_x.py": src, "config/a.ini": "" };
+    const deps = heavyDeps(Object.keys(files), (f) => files[f], ["tests/**"]);
+    assert.match(deps.unknown ?? "", /경로를 계산해 만듦/, src);
+    const r = decide({ changed: ["config/a.ini"], lightPaths: ["app/**"], event: "pull_request", mode: "auto", deps, heavyGlobs: ["tests/**"] });
+    assert.equal(r.full, true, src);
+  }
+  // 경로처럼 안 보이는 글자 잇기·형식 문자열은 모름 아님(퀀트 `t + "-01"`)
+  for (const src of ['label = t + "-01"', 'print(f"{x:.2f} 완료")', 's = f"{a}-{b}"']) assert.equal(pyDynamicRead(src), "", src);
+});
