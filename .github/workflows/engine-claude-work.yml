@@ -546,7 +546,7 @@ jobs:
           START_SHA: ${{ steps.prep.outputs.start_sha }}
       - name: Codex login lock (미리 검수 2차)
         id: codexlock_pre2
-        if: steps.prereview2.outputs.run == 'true' && (ORCH_GATE_CODEX || vars.ORCH_CODEX) != 'off'
+        if: steps.prereview2.outputs.run == 'true' && (env.ORCH_GATE_CODEX || vars.ORCH_CODEX) != 'off'
         continue-on-error: true
         run: node "$RUNNER_TEMP/orch/codex-lock.mjs" acquire
         env:
@@ -562,7 +562,7 @@ jobs:
           restore-keys: codex-auth-
       - name: Codex (미리 검수 2차, 2.137.0)
         id: codex_pre2
-        if: steps.prereview2.outputs.run == 'true' && (ORCH_GATE_CODEX || vars.ORCH_CODEX) != 'off' && steps.codexlock_pre2.outputs.held == 'true'
+        if: steps.prereview2.outputs.run == 'true' && (env.ORCH_GATE_CODEX || vars.ORCH_CODEX) != 'off' && steps.codexlock_pre2.outputs.held == 'true'
         continue-on-error: true
         timeout-minutes: 12
         env:
