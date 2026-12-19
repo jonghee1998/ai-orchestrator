@@ -174,7 +174,7 @@ export function stripJsComments(src) {
   return out;
 }
 
-const PY_READ = /\bopen\s*\(|\.(?:read_text|read_bytes|open)\s*\(|\b(?:read_csv|read_json|read_parquet|read_excel|read_table|read_pickle|read_feather|loadtxt|genfromtxt|load)\s*\(/g;
+const PY_READ = /\bopen\s*\(|\.(?:read_text|read_bytes|open)\s*\(|\b(?:read_csv|read_json|read_parquet|read_excel|read_table|read_pickle|read_feather|loadtxt|genfromtxt|load|read_sql|connect)\s*\(/g;
 const PY_LIT = /^[rRbBuU]{0,2}(["'])[^"'\n]*\1$/;
 const PY_DIR = /^(?:ROOT|HERE|BASE|BASE_DIR|ROOT_DIR|REPO|DATA_DIR|Path\(__file__\)(?:\.resolve\(\))?(?:\.parent)*|Path\.cwd\(\)|__file__|os\.path\.dirname\(__file__\))$/;
 /** 파이썬 경로 식이 글자로 정해지는지: "a.json", ROOT / "a" / "b.json", os.path.join(ROOT, "a.json"), Path("a.json"). */
