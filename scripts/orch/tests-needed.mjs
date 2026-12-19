@@ -239,7 +239,7 @@ function receiverBefore(text, at) {
  * PY_READ는 아는 읽기 함수만 모은 목록이라, 목록 밖 읽기(configparser .read, polars scan_*, openpyxl, h5py 등)에 계산한 경로를
  * 넘기는 것을 이것으로 막는다. 경로처럼 안 보이는 글자 잇기(퀀트 `t + "-01"`)는 모름으로 안 본다.
  */
-const PATHISH = (c) => /\//.test(c) || /\.[A-Za-z][A-Za-z0-9]{0,5}(?=$|[\s{}'"])/.test(c);
+const PATHISH = (c) => /\//.test(c) || /\.[A-Za-z][A-Za-z0-9_]{0,15}(?=$|[\s{}'"])/.test(c);
 export function pyComputedPath(text) {
   const t = String(text);
   for (const m of t.matchAll(/([rRbBuUfF]{0,2})(["'])((?:\\.|(?!\2)[^\\\n])*)\2/g)) {

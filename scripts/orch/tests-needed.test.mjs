@@ -382,7 +382,9 @@ test("2.130.0 파이썬 읽기 판단이 덜 겁먹음(퀀트 실측): 함수 �
 });
 
 test("2.130.0 (Claude 검수 지적 1): 목록 밖 읽기 함수에 계산한 경로(경로처럼 보이는 글자)를 넘기면 모름 → 자동 모드도 전체", () => {
-  const cases = ['cfg.read(f"config/{env}.ini")', 'pl.scan_parquet(f"config/{name}.parquet")', 'load_workbook("config/" + name + ".xlsx")', 'from numpy import load\nload(f"config/{n}.npy")', 'p = "config/%s.yaml" % n', 'x = "{}.csv".format(n)'];
+  const cases = ['cfg.read(f"config/{env}.ini")', 'pl.scan_parquet(f"config/{name}.parquet")', 'load_workbook("config/" + name + ".xlsx")', 'from numpy import load\nload(f"config/{n}.npy")', 'p = "config/%s.yaml" % n', 'x = "{}.csv".format(n)',
+    // 재검수 지적: '/' 없는 긴 확장자(.parquet 7글자·.feather)도 경로로 봄
+    'pl.scan_parquet(os.path.join("store", f"{n}.parquet"))', 'pl.scan_parquet("store_" + n + ".parquet")', 'pd.read_feather_x(f"{n}.feather")'];
   for (const src of cases) {
     const files = { "tests/test_x.py": src, "config/a.ini": "" };
     const deps = heavyDeps(Object.keys(files), (f) => files[f], ["tests/**"]);
