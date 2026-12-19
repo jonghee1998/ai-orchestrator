@@ -248,3 +248,12 @@ test("2.137.0 #822: 구현 지시 — '빈'과 '비어 있지 않은'으로 나�
   assert.match(C.IMPL_CASE_TABLE, /공백만 있는 글자는 '비어 있지 않은' 쪽/);
   assert.match(C.IMPL_CASE_TABLE, /#822/);
 });
+
+test("2.138.0 #830: '한 번에 하나만 쓰는' 구조 지시에 두 세부 — 첫 일도 다음 박자에 시작, 기다리기는 지시 범위(부른 때 있던 일까지만이면 그만큼)", () => {
+  assert.match(C.IMPL_CASE_TABLE, /첫 일도 같은 박자에 바로 돌리지 말고 다음 박자\(await null 뒤\)에 시작/);
+  assert.match(C.IMPL_CASE_TABLE, /부른 때의 일만 기다린다/);
+  assert.match(C.IMPL_CASE_TABLE, /#830/);
+  // 허브 상황판의 본보기 코드도 첫 일을 다음 박자에 시작한다(지시와 본보기가 어긋나지 않게)
+  const hub = fs.readFileSync(path.join(HERE, "../../src/lib/orch/weekMemoSync.ts"), "utf8");
+  assert.match(hub, /pumping = \(async \(\) => \{\n\s*await null;/);
+});
