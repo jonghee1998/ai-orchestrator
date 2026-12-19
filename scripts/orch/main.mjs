@@ -2086,6 +2086,12 @@ async function prepare() {
   setOutput("skip", "false");
   setOutput("branch", branch);
   if (!st.mergeMain && !st.ciFix) setOutput("start_sha", git("rev-parse", "HEAD"));
+  // 2.129.0 미리 검수: 어려운 스텝(동시 실행·대기 뒤 모양)이면 PR 열기 전에 다른 Claude 세션이 검수한다(prereview.mjs gate가 모양을 보고 정함).
+  // 정식 검수와 같은 지시를 쓰려고 여기서 만들어 둔다. 변경 범위 기준은 이 작업의 시작 커밋.
+  if (mode === "implement") {
+    try { fs.writeFileSync(path.join(env.RUNNER_TEMP ?? ".", "review-base.md"), C.reviewPrompt(run.plan, step, git("rev-parse", "HEAD"), { reviewer: "claude" })); }
+    catch (e) { log(`미리 검수 지시 못 만듦(건너뜀): ${e.message}`); }
+  }
   const impl = env.IMPL === "codex" ? "codex" : "claude";
   setOutput("impl", impl);
   fs.writeFileSync(path.join(env.RUNNER_TEMP ?? ".", "work-prompt.md"), prompt);
@@ -2187,7 +2193,10 @@ async function commitAndPush() {
   const wroteSummary = Boolean(summary);   // diff --stat은 AI가 SUMMARY를 썼을 때만(엔진 글만으로는 안 붙임)
   // 2.107.0: 엔진이 붙이는 글(경우 표 검사·diff --stat)은 6000자 자르기에 잘리지 않게 AI 글 쪽을 줄여 자리를 남긴다(#696 Codex P2).
   const aiBody = summary;
-  summary = fitSummary(aiBody, [caseNote]);
+  // 2.129.0: 미리 검수 결과(엔진 글) — 정식 검수자가 미리 검수 지적이 고쳐졌는지 먼저 본다.
+  let preNote = "";
+  try { preNote = fs.readFileSync(path.join(env.RUNNER_TEMP ?? ".", "prereview-note.md"), "utf8").trim(); } catch { /* 미리 검수 안 함 */ }
+  summary = fitSummary(aiBody, [caseNote, preNote].filter(Boolean));
 
   if (blocked) {
     setOutput("summary", summary.slice(0, 6000));
