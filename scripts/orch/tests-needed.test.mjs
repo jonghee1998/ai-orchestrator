@@ -262,6 +262,13 @@ test("2.127.0 데이터만 기준: 데이터와 무관한 코드는 건너뛰고
   assert.match(heavyDeps(["test-data/run.sh", "test-data/a.test.mjs"], (f) => (f.endsWith(".mjs") ? "" : "node scripts/x.mjs"), ["test-data/**"]).unknown ?? "", /JS가 아닌 데이터 테스트 test-data\/run\.sh/);
   assert.equal(heavyDeps(["test-data/a.test.mjs", "test-data/fixture.json", "test-data/README.md"], () => "", ["test-data/**"]).unknown, undefined, "데이터 폴더의 json·md는 테스트가 아님");
   assert.equal(dp([".env.test"]).full, true);
+  // [경로] tests/ 밖 heavyTestPaths 파이썬 데이터 테스트가 글자로 읽는 파일 → 그 테스트를 골라 돌림(2.127.0 Claude 검수 지적 6)
+  const OUT = { "checks/test_rules.py": 'open("config/rules.yaml").read()' };
+  const outRefs = heavyRefs(["checks/test_rules.py", "config/rules.yaml", "app/page.tsx"], (f) => OUT[f] ?? "", ["checks/**/*.py"]);
+  assert.deepEqual(outRefs.get("config/rules.yaml"), ["checks/test_rules.py"]);
+  assert.equal(heavyRefs(["checks/test_rules.py", "config/rules.yaml"], (f) => OUT[f] ?? "").has("config/rules.yaml"), false, "heavyTestPaths를 안 넘기면 예전처럼 tests/만");
+  const outD = decide({ changed: ["config/rules.yaml"], lightPaths: ["app/**"], dataPaths: [], event: "pull_request", mode: "data-only", deps: new Map(), refs: outRefs, heavyGlobs: ["checks/**/*.py"] });
+  assert.deepEqual([outD.full, outD.tests], [false, ["checks/test_rules.py"]]);
   // [빈 값] 아무것도 안 읽는 테스트(시험장 prices.test)는 모름이 아님
   assert.equal(deps.unknown, undefined);
   // [잘림] 설정 파일(ALWAYS)은 모드와 상관없이 전체

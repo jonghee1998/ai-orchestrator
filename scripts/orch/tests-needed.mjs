@@ -245,9 +245,10 @@ function textRefs(text, from, set, byName) {
  * @param {string[]} files 저장소 추적 파일, @param {(f:string)=>string} readFile
  * @returns {Map<string, string[]>}
  */
-export function heavyRefs(files, readFile) {
+export function heavyRefs(files, readFile, heavyGlobs = []) {
   const set = new Set(files), out = new Map(), byName = namesOf(files);
-  for (const t of files.filter(isHeavyTest)) {
+  // 2.127.0: heavyTestPaths로 정한 파이썬·SQL 데이터 테스트(tests/ 밖)도 훑는다(Claude 검수 지적 6).
+  for (const t of files.filter((f) => isHeavyTest(f) || (/\.(py|sql)$/.test(f) && match(f, heavyGlobs ?? [])))) {
     let text = "";
     try { text = readFile(t); } catch { continue; }
     for (const f of textRefs(text, null, set, byName)) {
@@ -307,7 +308,7 @@ if (import.meta.url === pathToFileURL(process.argv[1] ?? "").href) {
   const changed = changedFiles(base);
   // 지운 파일도 넣는다: 테스트가 읽던 문서를 지운 PR은 그 테스트를 돌려야 한다(지금 HEAD 목록엔 없음 — PR #654 Codex 지적).
   const refs = Array.isArray(lightPaths) && lightPaths.length
-    ? heavyRefs([...new Set([...trackedFiles(), ...(changed ?? [])])], (f) => fs.readFileSync(f, "utf8")) : null;
+    ? heavyRefs([...new Set([...trackedFiles(), ...(changed ?? [])])], (f) => fs.readFileSync(f, "utf8"), map.heavyTestPaths ?? []) : null;
   const mode = map.lightMode === "data-only" ? "data-only" : "allow";
   // 지운 파일도 넣는다(heavyRefs와 같은 이유): 데이터 테스트가 읽던 파일을 지운 PR은 그 테스트를 돌려야 한다. 지운 JS 모듈은 못 읽어 모름 → 전체.
   const deps = mode === "data-only" && Array.isArray(lightPaths) && lightPaths.length
