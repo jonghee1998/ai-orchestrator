@@ -301,10 +301,11 @@ test("already-fixed failures (2.54.0): a later success of the same workflow (sta
   ];
   const groups = failGroups(runs, NOW - 86400_000);
   assert.deepEqual(groups.map((g) => [g.key, g.ids, g.at]), [["12@pm/d", [5], at(2)], ["12@pm/c", [3, 4], at(9)], ["11@*", [1, 2], at(18)]]);
-  const succ = (n) => ({ total_count: n });
+  // 2.144.3: 개수만이 아니라 실제 성공 실행 목록(같은 워크플로·브랜치, 실패보다 늦은 시각)으로 회복을 본다.
+  const succ = (n, wf, branch, h) => ({ total_count: n, workflow_runs: n ? [{ id: 9000 + wf, workflow_id: wf, head_branch: branch, conclusion: "success", created_at: at(h) }] : [] });
   const g = fakeGh({
-    [`/repos/o/q/actions/workflows/11/runs?status=success&created=${encodeURIComponent(`>=${at(18)}`)}&per_page=1`]: succ(40),
-    [`/repos/o/q/actions/workflows/12/runs?branch=pm%2Fc&status=success&created=${encodeURIComponent(`>=${at(9)}`)}&per_page=1`]: succ(1),
+    [`/repos/o/q/actions/workflows/11/runs?status=success&created=${encodeURIComponent(`>=${at(18)}`)}&per_page=1`]: succ(40, 11, "main", 17),
+    [`/repos/o/q/actions/workflows/12/runs?branch=pm%2Fc&status=success&created=${encodeURIComponent(`>=${at(9)}`)}&per_page=1`]: succ(1, 12, "pm/c", 8),
     [`/repos/o/q/actions/workflows/12/runs?branch=pm%2Fd&status=success&created=${encodeURIComponent(`>=${at(2)}`)}&per_page=1`]: succ(0),
   });
   assert.deepEqual([...await fixedFailIds(g, "o/q", groups)].sort(), [1, 2, 3, 4]);
@@ -315,8 +316,8 @@ test("already-fixed failures (2.54.0): a later success of the same workflow (sta
   const db = { "/repos/o/q/actions/runs?status=failure": runs.filter((r) => r.conclusion === "failure"), "/repos/o/q/actions/runs?status=startup_failure": runs.filter((r) => r.conclusion === "startup_failure"), "/repos/o/q/actions/runs?status=timed_out": runs.filter((r) => r.conclusion === "timed_out"),
     "/repos/o/q/actions/workflows/orchestrator.yml/runs?event=schedule": Array.from({ length: 72 }, (_, i) => ({ id: 1000 + i, path: "orchestrator.yml", event: "schedule", created_at: at(1) })) };
   const ok = fakeGh({ ...db,
-    [`/repos/o/q/actions/workflows/11/runs?status=success&created=${encodeURIComponent(`>=${at(18)}`)}&per_page=1`]: succ(40),
-    [`/repos/o/q/actions/workflows/12/runs?branch=pm%2Fc&status=success&created=${encodeURIComponent(`>=${at(9)}`)}&per_page=1`]: succ(1) });
+    [`/repos/o/q/actions/workflows/11/runs?status=success&created=${encodeURIComponent(`>=${at(18)}`)}&per_page=1`]: succ(40, 11, "main", 17),
+    [`/repos/o/q/actions/workflows/12/runs?branch=pm%2Fc&status=success&created=${encodeURIComponent(`>=${at(9)}`)}&per_page=1`]: succ(1, 12, "pm/c", 8) });
   const r = await checkRepo(ok, "o/q", NOW);
   assert.equal(r.level, "green", JSON.stringify(r.items));
   const bad = await checkRepo(fakeGh(db), "o/q", NOW);
@@ -329,7 +330,8 @@ test("branch-less ordinary failures (2.94.4): not grouped, never asked, stay fai
   const at = (h) => new Date(NOW - h * 3600_000).toISOString();
   const run = (id, wf, branch, conclusion, h) => ({ id, name: "ci", workflow_id: wf, head_branch: branch, path: "x.yml", event: "push", conclusion, created_at: at(h) });
   const since = NOW - 86400_000;
-  const succ = (n) => ({ total_count: n });
+  // 2.144.3: 실제 성공 실행 목록. h = 성공 시각(묶음 at보다 늦게), branch = 성공한 브랜치
+  const succ = (n, wf = 12, branch = "pm/c", h = 0.5) => ({ total_count: n, workflow_runs: n ? [{ id: 9000 + wf, workflow_id: wf, head_branch: branch, conclusion: "success", created_at: at(h) }] : [] });
   const counting = (db) => { const g = fakeGh(db); const inner = g.get; g.n = 0; g.get = async (p) => { g.n++; return inner(p); }; return g; };
   const q = (wf, h, branch) => `/repos/o/q/actions/workflows/${wf}/runs?${branch ? `branch=${encodeURIComponent(branch)}&` : ""}status=success&created=${encodeURIComponent(`>=${at(h)}`)}&per_page=1`;
   // A
@@ -355,16 +357,16 @@ test("branch-less ordinary failures (2.94.4): not grouped, never asked, stay fai
   const c = [run(5, 12, null, "startup_failure", 6), run(6, 12, "pm/x", "startup_failure", 5)];
   const cg = failGroups(c, since);
   assert.deepEqual(cg.map((g) => g.key), ["12@*"]);
-  assert.deepEqual([...await fixedFailIds(fakeGh({ [q(12, 5)]: succ(1) }), "o/q", cg)].sort(), [5, 6]);
+  assert.deepEqual([...await fixedFailIds(fakeGh({ [q(12, 5)]: succ(1, 12, "main", 4) }), "o/q", cg)].sort(), [5, 6]);
   // D
   const d = [run(7, 12, "pm/c", "failure", 4)];
-  assert.deepEqual([...await fixedFailIds(fakeGh({ [q(12, 4, "pm/c")]: succ(1) }), "o/q", failGroups(d, since))], [7]);
+  assert.deepEqual([...await fixedFailIds(fakeGh({ [q(12, 4, "pm/c")]: succ(1, 12, "pm/c", 3) }), "o/q", failGroups(d, since))], [7]);
   assert.equal((await fixedFailIds(fakeGh({ [q(12, 4, "pm/c")]: succ(0) }), "o/q", failGroups(d, since))).size, 0);
   // E
   const e = [...Array.from({ length: 41 }, (_, i) => run(100 + i, 200 + i, i % 2 ? "" : null, "failure", 1)), run(300, 12, "pm/c", "failure", 4)];
   const eg = failGroups(e, since);
   assert.equal(eg.length, 1);
-  const ge = counting({ [q(12, 4, "pm/c")]: succ(1) });
+  const ge = counting({ [q(12, 4, "pm/c")]: succ(1, 12, "pm/c", 3) });
   assert.deepEqual([...await fixedFailIds(ge, "o/q", eg)], [300]);
   assert.equal(ge.n, 1);
 });
@@ -377,7 +379,8 @@ test("branch-less failure id duplicated later with a branch stays failed (2.94.4
   for (const bad of [null, undefined, "", 7, {}]) {
     const runs = [run(1, 12, bad, "failure", 4), run(1, 12, "pm/c", "failure", 4)];
     assert.deepEqual(failGroups(runs, since), [], `first branch=${String(bad)}`);
-    const gh = fakeGh({ [url]: { total_count: 1 } });
+    // 2.144.3: 유효한 성공 실행 응답이어도 묶이지 않은 id는 고침에 들어가지 않는다
+    const gh = fakeGh({ [url]: { total_count: 1, workflow_runs: [{ id: 9012, workflow_id: 12, head_branch: "pm/c", conclusion: "success", created_at: at(3) }] } });
     const ids = await fixedFailIds(gh, "o/q", failGroups(runs, since));
     assert.equal(ids.size, 0);
     assert.equal(countRuns(runs, since, ids).fails.reduce((x, f) => x + f.count, 0), 1);
@@ -943,4 +946,288 @@ test("2.96.0 사람 판단 대기 계획: 멈춘 지 3시간이면 🔴·멘션,
   assert.equal(decideNotify({ level: "red", notifiedDay: kstDay(NOW) }, overall([r]), NOW), null);
   assert.equal(decideNotify({ level: "green" }, overall([r]), Date.parse("2026-12-11T15:00:00Z")), null, "00:00 KST는 조용한 시간");
   assert.match(notifyBody("jh", "red", [r]), /#296.*\n.*#361/s);
+});
+
+// 2.144.3: 회복 판정·실패 집계·환경변수 판정에서 '모름'(같은 시각 성공·개수만 있는 응답·시각 없는 실패·깨진 impact-map)을 회복이나 '문제 없음'으로 치지 않는다.
+const hAt = (h) => new Date(NOW - h * 3600_000).toISOString();
+const hRun = (id, wf, branch, conclusion, h) => ({ id, name: "ci", workflow_id: wf, head_branch: branch, path: "x.yml", event: "push", conclusion, created_at: hAt(h) });
+const hUrl = (wf, h, branch) => `/repos/o/q/actions/workflows/${wf}/runs?${branch ? `branch=${encodeURIComponent(branch)}&` : ""}status=success&created=${encodeURIComponent(`>=${hAt(h)}`)}&per_page=1`;
+const okRun = (over = {}) => ({ id: 9001, workflow_id: 12, head_branch: "pm/c", conclusion: "success", created_at: hAt(3), ...over });
+const throwingGh = (db) => { const g = fakeGh({}); g.get = async (p) => { g.calls.push(["GET1", p]); const v = db[p]; if (typeof v === "function") return v(); return v ?? null; }; return g; };
+const hTotal = (c) => c.fails.reduce((x, f) => x + f.count, 0);
+const perms = (xs) => xs.length <= 1 ? [xs] : xs.flatMap((x, i) => perms([...xs.slice(0, i), ...xs.slice(i + 1)]).map((r) => [x, ...r]));
+
+test("2.144.3 fixedFailIds: 회복은 같은 워크플로·브랜치의 실패보다 늦은 성공 실행이 응답에 실제로 있을 때만", async () => {
+  const since = NOW - 86400_000;
+  const ord = failGroups([hRun(1, 12, "pm/c", "failure", 4)], since);       // 12@pm/c, at = 4시간 전
+  const st = failGroups([hRun(2, 11, "pm/x", "startup_failure", 4)], since); // 11@*, at = 4시간 전
+  assert.deepEqual(ord.map((g) => g.key), ["12@pm/c"]); assert.deepEqual(st.map((g) => g.key), ["11@*"]);
+  const U = hUrl(12, 4, "pm/c"), US = hUrl(11, 4);
+  const ids = async (res, groups = ord, url = U) => [...await fixedFailIds(fakeGh({ [url]: res }), "o/q", groups)];
+  // 고침
+  assert.deepEqual(await ids({ total_count: 1, workflow_runs: [okRun()] }), [1], "늦은 성공(같은 브랜치)");
+  assert.deepEqual(await ids({ total_count: 1, workflow_runs: [okRun({ workflow_id: 11, head_branch: "main" })] }, st, US), [2], "startup_failure 묶음에 다른 브랜치의 늦은 성공");
+  // 실패 유지
+  const keep = [
+    ["같은 초 성공", { total_count: 1, workflow_runs: [okRun({ created_at: hAt(4) })] }],
+    ["실패보다 이른 성공", { total_count: 1, workflow_runs: [okRun({ created_at: hAt(5) })] }],
+    ["total_count 5에 같은 시각 성공 한 건", { total_count: 5, workflow_runs: [okRun({ created_at: hAt(4) })] }],
+    ["total_count 5, workflow_runs 없음", { total_count: 5 }],
+    ["total_count 5, workflow_runs []", { total_count: 5, workflow_runs: [] }],
+    ["total_count 5, workflow_runs 문자열", { total_count: 5, workflow_runs: "x" }],
+    ["conclusion failure만", { total_count: 1, workflow_runs: [okRun({ conclusion: "failure" })] }],
+    ["일반 실패 묶음에 다른 브랜치 성공", { total_count: 1, workflow_runs: [okRun({ head_branch: "main" })] }],
+    ["created_at 없음", { total_count: 1, workflow_runs: [okRun({ created_at: undefined })] }],
+    ["created_at 'nope'", { total_count: 1, workflow_runs: [okRun({ created_at: "nope" })] }],
+    ["workflow_id 다름", { total_count: 1, workflow_runs: [okRun({ workflow_id: 99 })] }],
+    ["workflow_id 없음", { total_count: 1, workflow_runs: [okRun({ workflow_id: undefined })] }],
+    ["null 응답(404)", null],
+  ];
+  for (const [label, res] of keep) assert.equal((await fixedFailIds(fakeGh({ [U]: res }), "o/q", ord)).size, 0, label);
+  assert.equal((await fixedFailIds(fakeGh({ [US]: { total_count: 1, workflow_runs: [okRun({ workflow_id: 11, created_at: hAt(4) })] } }), "o/q", st)).size, 0, "startup 묶음도 같은 초는 아님");
+  for (const err of [new Error("x"), Object.assign(new Error("a"), { name: "AbortError" }), Object.assign(new Error("t"), { name: "TimeoutError" })]) {
+    const g = throwingGh({ [U]: () => { throw err; } });
+    assert.equal((await fixedFailIds(g, "o/q", ord)).size, 0, err.name);
+    assert.equal(g.calls.length, 1, "요청 URL은 그대로");
+  }
+  // 완료 8: total_count만으로 판정하는 코드가 없다
+  const src = fs.readFileSync(new URL("./health.mjs", import.meta.url), "utf8");
+  assert.ok(!/total_count\s*\?\?/.test(src));
+});
+
+test("2.144.3 fixedFailIds: 정상 묶음과 깨진 묶음은 순서와 상관없이 정상 묶음 id만 고침", async () => {
+  const since = NOW - 86400_000;
+  const [gA] = failGroups([hRun(1, 12, "pm/c", "failure", 4)], since);
+  const [gB] = failGroups([hRun(2, 13, "pm/d", "failure", 4)], since);
+  const UA = hUrl(12, 4, "pm/c"), UB = hUrl(13, 4, "pm/d");
+  const good = () => ({ total_count: 1, workflow_runs: [okRun()] });
+  const broken = [
+    ["null", () => null],
+    ["예외", () => { throw Object.assign(new Error("t"), { name: "TimeoutError" }); }],
+    ["개수만", () => ({ total_count: 5 })],
+    ["문자열", () => ({ total_count: 5, workflow_runs: "x" })],
+    ["같은 초", () => ({ total_count: 5, workflow_runs: [okRun({ workflow_id: 13, head_branch: "pm/d", created_at: hAt(4) })] })],
+  ];
+  for (const [label, bad] of broken) {
+    for (const order of [[gA, gB], [gB, gA]]) {
+      const g = throwingGh({ [UA]: good, [UB]: bad });
+      assert.deepEqual([...await fixedFailIds(g, "o/q", order)], [1], `${label} ${order.map((x) => x.key).join("→")}`);
+      assert.equal(g.calls.length, 2, "두 묶음 다 물음");
+    }
+  }
+});
+
+test("2.144.3 countRuns: 시각이 없거나 깨진 실패 실행은 실패로 한 번 센다(입력 순서 무관)", () => {
+  const since = NOW - 86400_000, fresh = hAt(1);
+  const f = (id, created_at) => ({ id, name: "ci", path: "ci.yml", event: "push", conclusion: "failure", created_at });
+  const p = (id, created_at) => ({ id, name: "orchestrator", path: ".github/workflows/orchestrator.yml", event: "schedule", conclusion: "success", created_at });
+  for (const broken of [undefined, "nope"]) {
+    const runs = [f(1, broken), f(2, fresh)];
+    assert.equal(hTotal(countRuns(runs, since)), 2, `created_at=${broken}`);
+    const fx = countRuns(runs, since, new Set([1]));
+    assert.equal(hTotal(fx), 2, "fixedIds에 있어도 시각 없는 실패는 고침 아님"); assert.equal(fx.fixed, 0);
+    assert.equal(hTotal(countRuns([f(1, broken), f(1, broken), f(2, fresh)], since)), 2, "같은 id 두 번 → 한 번");
+    assert.equal(hTotal(countRuns([{ ...f(3, broken), conclusion: "startup_failure" }, { ...f(4, broken), conclusion: "timed_out" }], since)), 2, "FAILS 결론 모두");
+  }
+  // 시각이 유효한데 since보다 이르면 지금처럼 뺀다
+  assert.equal(hTotal(countRuns([f(5, hAt(30))], since)), 0);
+  // 같은 id의 정상·깨짐 시각 항목: 두 순서 모두 fails 1·fixed 0
+  for (const runs of [[f(7, fresh), f(7, "nope")], [f(7, "nope"), f(7, fresh)]]) {
+    for (const fixedIds of [new Set(), new Set([7])]) {
+      const c = countRuns(runs, since, fixedIds);
+      assert.equal(hTotal(c), 1, JSON.stringify(runs)); assert.equal(c.fixed, 0);
+    }
+  }
+  // 순찰: 같은 id의 정상·깨짐 순찰 두 순서 모두 1, 깨진 순찰 단독은 0
+  assert.equal(countRuns([p(8, fresh), p(8, "nope")], since).patrol, 1);
+  assert.equal(countRuns([p(8, "nope"), p(8, fresh)], since).patrol, 1);
+  assert.equal(countRuns([p(9, "nope")], since).patrol, 0);
+  assert.equal(countRuns([p(9, undefined)], since).patrol, 0);
+});
+
+test("2.144.3 countRuns: 같은 id에 시각이 깨진 항목이 섞이면 순찰·실패는 입력 순서와 상관없이 센다", () => {
+  const since = NOW - 86400_000, fresh = hAt(1), old = hAt(30);
+  const P = { id: 1, name: "orchestrator", path: ".github/workflows/orchestrator.yml", event: "schedule", conclusion: "success", created_at: fresh };
+  const check = (entries, want, fixedIds = new Set()) => {
+    for (const runs of perms(entries)) {
+      const c = countRuns(runs, since, fixedIds);
+      assert.deepEqual({ patrol: c.patrol, fails: hTotal(c), fixed: c.fixed }, want, JSON.stringify(runs));
+    }
+  };
+  // 표 ②: event 또는 path 누락·다름 + 정상 순찰 + 시각이 깨진 실패 → 어떤 순서든, fixedIds와 무관하게 patrol 1·fails 1·fixed 0
+  const brokenFail = { ...P, conclusion: "failure", created_at: "nope" };
+  for (const missing of [{ event: undefined }, { path: undefined }, { event: "push" }, { path: ".github/workflows/ci.yml" }]) {
+    for (const fixedIds of [new Set(), new Set([1])]) check([{ ...P, ...missing }, P, brokenFail], { patrol: 1, fails: 1, fixed: 0 }, fixedIds);
+    check([{ ...P, ...missing }, P, { ...P, created_at: undefined }], { patrol: 1, fails: 0, fixed: 0 }); // 깨진 항목이 실패가 아니어도
+  }
+  // 깨진 순찰 단독은 0
+  check([{ ...P, created_at: "nope" }], { patrol: 0, fails: 0, fixed: 0 });
+  // 조회 기간 밖(이미 지난 시각) 순찰 + 기간 안 순찰 + 깨진 항목 → 1, 기간 밖 순찰뿐이면 0
+  check([{ ...P, created_at: old }, P, brokenFail], { patrol: 1, fails: 1, fixed: 0 });
+  check([{ ...P, created_at: old }, brokenFail], { patrol: 0, fails: 1, fixed: 0 });
+  // 표 ③: 깨진 비실패 + 기간 안 비실패·실패 → 어떤 순서든 fails 1·fixed 0, fixedIds 포함 시 fails 0·fixed 1
+  const W = { ...P, path: "ci.yml", event: "push", name: "ci" };
+  const mixed = [{ ...W, conclusion: null }, { ...W, conclusion: "failure" }, { ...W, conclusion: "success", created_at: "nope" }];
+  check(mixed, { patrol: 0, fails: 1, fixed: 0 });
+  check(mixed, { patrol: 0, fails: 0, fixed: 1 }, new Set([1]));
+  // 기간 밖 실패만 있으면(나머지는 기간 안 성공·깨진 비실패) 둘 다 0
+  for (const fixedIds of [new Set(), new Set([1])]) {
+    check([{ ...W, conclusion: "failure", created_at: old }, W, { ...W, created_at: "nope" }], { patrol: 0, fails: 0, fixed: 0 }, fixedIds);
+    check([{ ...W, conclusion: "failure", created_at: old }, { ...W, created_at: "nope" }], { patrol: 0, fails: 0, fixed: 0 }, fixedIds);
+  }
+});
+
+test("2.144.3 countRuns: 시각이 모두 유효한 같은 id는 처음 나온 기간 안 항목 하나로 센다(기존 동작)", () => {
+  const since = NOW - 86400_000, fresh = hAt(1), old = hAt(30);
+  const P = { id: 1, name: "orchestrator", path: ".github/workflows/orchestrator.yml", event: "schedule", conclusion: "success", created_at: fresh };
+  const W = { ...P, path: "ci.yml", event: "push", name: "ci" };
+  const got = (runs, fixedIds = new Set()) => { const c = countRuns(runs, since, fixedIds); return { patrol: c.patrol, fails: hTotal(c), fixed: c.fixed }; };
+  const S = { ...W, conclusion: "success" }, F = { ...W, conclusion: "failure" };
+  // 성공→실패 / 실패→성공: fails 0 / 1
+  assert.deepEqual(got([S, F]), { patrol: 0, fails: 0, fixed: 0 });
+  assert.deepEqual(got([F, S]), { patrol: 0, fails: 1, fixed: 0 });
+  // fixedIds 포함: fixed 0 / 1, fails 둘 다 0
+  assert.deepEqual(got([S, F], new Set([1])), { patrol: 0, fails: 0, fixed: 0 });
+  assert.deepEqual(got([F, S], new Set([1])), { patrol: 0, fails: 0, fixed: 1 });
+  // 일반 또는 event·path 누락→순찰 / 역순: patrol 0 / 1
+  for (const other of [W, { ...P, event: undefined }, { ...P, path: undefined }]) {
+    assert.equal(got([other, P]).patrol, 0, JSON.stringify(other));
+    assert.equal(got([P, other]).patrol, 1, JSON.stringify(other));
+  }
+  // 기간 밖→기간 안 및 역순: 기간 안 항목만 반영
+  for (const [outside, inside, want] of [
+    [{ ...F, created_at: old }, S, { patrol: 0, fails: 0, fixed: 0 }],
+    [{ ...S, created_at: old }, F, { patrol: 0, fails: 1, fixed: 0 }],
+    [{ ...P, created_at: old }, W, { patrol: 0, fails: 0, fixed: 0 }],
+    [{ ...W, created_at: old }, P, { patrol: 1, fails: 0, fixed: 0 }],
+  ]) {
+    assert.deepEqual(got([outside, inside]), want, "기간 밖→기간 안");
+    assert.deepEqual(got([inside, outside]), want, "기간 안→기간 밖");
+  }
+});
+
+test("2.144.3 countRuns: 워크플로 이름이 Object.prototype 속성 이름이어도 실패를 숫자로 센다", () => {
+  const since = NOW - 86400_000, fresh = hAt(1);
+  const f = (id, name, created_at) => ({ id, name, path: "ci.yml", event: "push", conclusion: "failure", created_at });
+  const NAMES = ["__proto__", "constructor", "toString", "hasOwnProperty", "valueOf", "isPrototypeOf", "__defineGetter__", "propertyIsEnumerable"];
+  for (const name of NAMES) {
+    for (const t of [undefined, "nope", fresh]) {
+      const runs = [f(1, name, t), f(2, name, t), f(3, name, t)];
+      for (const fixedIds of [new Set(), new Set(t === fresh ? [] : [1, 2, 3])]) {
+        const c = countRuns(runs, since, fixedIds);
+        assert.deepEqual(c.fails, [{ name, count: 3 }], `${name} created_at=${t}`);
+        assert.equal(typeof c.fails[0].count, "number");
+        assert.equal(c.fixed, 0);
+      }
+      // 되풀이: 같은 입력을 다시 불러도 앞 회차 값이 남지 않음
+      assert.deepEqual(countRuns(runs, since).fails, [{ name, count: 3 }], "두 번째 호출");
+      // 경계: 3건이면 '아직 다시 성공 못 한 3건' 🟡
+      const j = judgeRepo({ repo: "o/q", patrol: 72, fails: countRuns(runs, since).fails });
+      assert.ok(j.items.some((i) => i.level === "yellow" && i.text.includes("아직 다시 성공 못 한 3건")), name);
+    }
+    // 겹침: 같은 이름의 시각 유효·깨진 실패가 섞여도 하나로 합침
+    assert.deepEqual(countRuns([f(1, name, fresh), f(2, name, "nope"), f(3, name, undefined)], since).fails, [{ name, count: 3 }]);
+    // 순서: 일반 이름과 섞어 두 방향
+    const mix = [f(4, name, "nope"), f(5, "ci", fresh), f(6, name, fresh)];
+    for (const runs of [mix, [...mix].reverse()]) {
+      assert.deepEqual(countRuns(runs, since).fails, [{ name, count: 2 }, { name: "ci", count: 1 }], JSON.stringify(runs));
+    }
+  }
+  // 빈 값: 이름 없음·빈 글자는 'unknown'으로 숫자 집계
+  assert.deepEqual(countRuns([f(1, undefined, "nope"), f(2, "", fresh)], since).fails, [{ name: "unknown", count: 2 }]);
+});
+
+test("2.144.3 경계: since와 딱 같은 시각·1ms 차이·표현 가능한 최대·최소 시각", async () => {
+  const since = NOW - 86400_000;
+  const iso = (ms) => new Date(ms).toISOString();
+  const MAX = "+275760-09-13T00:00:00.000Z", OVER = "+275760-09-13T00:00:00.001Z", MIN = "-271821-04-20T00:00:00.000Z";
+  assert.ok(Number.isFinite(Date.parse(MAX)) && Number.isFinite(Date.parse(MIN)) && Number.isNaN(Date.parse(OVER)));
+  const f = (id, created_at) => ({ id, name: "ci", path: "ci.yml", event: "push", conclusion: "failure", created_at });
+  const p = (id, created_at) => ({ id, name: "orchestrator", path: "orchestrator.yml", event: "schedule", conclusion: "success", created_at });
+  // countRuns: 딱 since는 포함, 1ms 이르면(이미 지난 시각) 뺌
+  assert.equal(hTotal(countRuns([f(1, iso(since))], since)), 1, "딱 그 시각");
+  assert.equal(hTotal(countRuns([f(1, iso(since - 1))], since)), 0, "1ms 이미 지남");
+  assert.equal(countRuns([p(2, iso(since))], since).patrol, 1);
+  assert.equal(countRuns([p(2, iso(since - 1))], since).patrol, 0);
+  // 아주 큰·작은 시각: 표현 가능한 최대는 유효(창 안), 최소는 이미 지남, 최대를 넘으면 깨진 시각 → 실패로 셈·순찰 아님
+  assert.equal(hTotal(countRuns([f(3, MAX)], since)), 1);
+  assert.equal(hTotal(countRuns([f(3, MIN)], since)), 0);
+  assert.equal(hTotal(countRuns([f(3, OVER)], since, new Set([3]))), 1, "넘친 시각은 고침 아님");
+  assert.equal(countRuns([p(4, OVER)], since).patrol, 0);
+  // fixedFailIds: 1ms 늦은 성공은 회복, 같은 ms는 아님, 최대 시각은 회복, 최대를 넘는 시각은 아님
+  const grp = failGroups([hRun(1, 12, "pm/c", "failure", 4)], since);
+  const U = hUrl(12, 4, "pm/c"), at = Date.parse(hAt(4));
+  const ids = async (created_at) => [...await fixedFailIds(fakeGh({ [U]: { total_count: 1, workflow_runs: [okRun({ created_at })] } }), "o/q", grp)];
+  assert.deepEqual(await ids(iso(at + 1)), [1], "1ms 늦음");
+  assert.deepEqual(await ids(iso(at)), [], "딱 같은 ms");
+  assert.deepEqual(await ids(iso(at - 1)), [], "1ms 이름");
+  assert.deepEqual(await ids(MAX), [1]);
+  assert.deepEqual(await ids(OVER), []);
+  assert.deepEqual(await ids(MIN), []);
+});
+
+test("2.144.3 reportBody 기준 줄: 회복 판정 설명 문장이 한 번, 기준 줄 맨 끝", () => {
+  const S = "회복으로 치는 것은 실패보다 늦게(같은 시각 제외) 만들어진 같은 워크플로(·같은 브랜치)의 성공 실행이 조회 응답에 실제로 있을 때뿐이고, 개수만 있거나 응답이 깨졌으면 실패로 세어요.";
+  const NIGHT = "밤(23~08시 KST)엔 멘션하지 않고 아침 첫 점검이 알려요.";
+  for (const res of [[], [judgeRepo({ repo: "o/a", patrol: 72 })], [judgeRepo({ repo: "o/q", fails: [{ name: "ci", count: 3 }] })]]) {
+    const b = reportBody(res, NOW, { level: "green", notifiedDay: null });
+    assert.equal(b.split(S).length - 1, 1, "보고서 전체에서 정확히 한 번");
+    const bases = b.split("\n").filter((l) => l.startsWith("기준:"));
+    assert.equal(bases.length, 1);
+    assert.ok(bases[0].endsWith(NIGHT + " " + S), "밤 문장 바로 뒤, 기준 줄 맨 끝");
+  }
+});
+
+test("2.144.3 unusedEnvAt: 깨진 impact-map·EISDIR·envDoc 폴더는 예외, 없음은 []", () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "health-env-2.144.3-"));
+  try {
+    const mk = (name) => { const d = path.join(root, name); fs.mkdirSync(path.join(d, "docs"), { recursive: true }); return d; };
+    const broken = mk("broken");
+    fs.writeFileSync(path.join(broken, "docs/impact-map.json"), "{ nope");
+    assert.throws(() => unusedEnvAt(broken), SyntaxError);
+    const isdir = mk("isdir");
+    fs.mkdirSync(path.join(isdir, "docs/impact-map.json"));
+    assert.throws(() => unusedEnvAt(isdir), (e) => e?.code === "EISDIR");
+    const envDir = mk("envdir");
+    fs.mkdirSync(path.join(envDir, "docs/M.md"));
+    fs.writeFileSync(path.join(envDir, "docs/impact-map.json"), JSON.stringify({ envDoc: "docs/M.md", codeDirs: [] }));
+    assert.throws(() => unusedEnvAt(envDir), (e) => e?.code !== "ENOENT", "envViolations 예외는 []로 삼키지 않음");
+    assert.deepEqual(unusedEnvAt(mk("nomap")), [], "impact-map 파일 없음");
+    assert.deepEqual(unusedEnvAt(path.join(root, "missing")), [], "폴더 없음");
+    const noEnv = mk("noenv");
+    fs.writeFileSync(path.join(noEnv, "docs/impact-map.json"), JSON.stringify({ codeDirs: ["lib"] }));
+    assert.deepEqual(unusedEnvAt(noEnv), [], "envDoc 없음");
+    assert.deepEqual(unusedEnvAt(null), []);
+    assert.deepEqual(unusedEnvAt(""), []);
+  } finally { fs.rmSync(root, { recursive: true, force: true }); }
+});
+
+test("2.144.3 checkRepo: 환경변수 판정 읽기 실패는 🟡 읽기 실패 줄, 기존 실패 경고는 유지", async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "health-chk-2.144.3-"));
+  try {
+    const brokenMap = path.join(root, "a"); fs.mkdirSync(path.join(brokenMap, "docs"), { recursive: true });
+    fs.writeFileSync(path.join(brokenMap, "docs/impact-map.json"), "{ nope");
+    const envFolder = path.join(root, "b"); fs.mkdirSync(path.join(envFolder, "docs/M.md"), { recursive: true });
+    fs.writeFileSync(path.join(envFolder, "docs/impact-map.json"), JSON.stringify({ envDoc: "docs/M.md", codeDirs: [] }));
+    const fresh = new Date(NOW - 600_000).toISOString();
+    const readFail = (r) => r.items.filter((i) => i.text.startsWith("읽기 실패("));
+    for (const envDir of [brokenMap, envFolder]) {
+      // ① 정상 순찰(72회, 실패 0건)
+      const r = await checkRepo(fakeGh({ [PATROL_KEY]: patrol72(fresh) }), "o/q", NOW, { envDir });
+      assert.equal(readFail(r).length, 1, JSON.stringify(r.items));
+      assert.equal(readFail(r)[0].level, "yellow");
+      assert.equal(r.level, "yellow");
+      assert.ok(!r.items.some((i) => i.text.includes("다시 성공 못 한")), "실패 3건 미만이면 실행 실패 줄 없음");
+      assert.ok(!r.items.some((i) => !i.text.startsWith("읽기 실패(") && ["yellow", "red"].includes(i.level)), JSON.stringify(r.items));
+      // ② 미회복 실패 3건(같은 워크플로·브랜치, 성공 조회는 빈 workflow_runs)
+      const fails = [1001, 1002, 1003].map((id) => ({ id, name: "ci", workflow_id: 12, head_branch: "pm/c", path: "ci.yml", event: "push", conclusion: "failure", created_at: fresh }));
+      const succUrl = `/repos/o/q/actions/workflows/12/runs?branch=pm%2Fc&status=success&created=${encodeURIComponent(`>=${fresh}`)}&per_page=1`;
+      const g2 = fakeGh({ [PATROL_KEY]: patrol72(fresh), "/repos/o/q/actions/runs?status=failure": fails, [succUrl]: { total_count: 0, workflow_runs: [] } });
+      const r2 = await checkRepo(g2, "o/q", NOW, { envDir });
+      assert.ok(g2.calls.some(([m, p]) => m === "GET1" && p === succUrl), "성공 조회를 했음");
+      assert.equal(readFail(r2).length, 1, JSON.stringify(r2.items)); assert.equal(readFail(r2)[0].level, "yellow");
+      assert.ok(r2.items.some((i) => i.level === "yellow" && i.text.includes("아직 다시 성공 못 한 3건")), JSON.stringify(r2.items));
+      assert.equal(r2.level, "yellow");
+    }
+  } finally { fs.rmSync(root, { recursive: true, force: true }); }
 });
