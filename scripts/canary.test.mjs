@@ -309,7 +309,7 @@ test("canary 원문: 검증 안 된 번호·Date.parse를 쓰지 않음", async 
 
 // ---- tick 모의
 const REG = { hub: "o/hub", engine: { stableRef: "engine-stable", canaryRef: "engine-canary", canaryRepo: "o/box" } };
-function mocks(st, { hubRoutes = {}, boxGet = () => { throw new Error("box.get 불림"); } } = {}) {
+function mocks(st, { hubRoutes = {}, boxGet = () => { throw new Error("box.get 불림"); }, readLock = async () => ({ lock: "" }) } = {}) {
   const hr = [], br = [];
   const rec = { number: 1, body: `기록\n\n${canaryMarker(st)}` };
   const routes = { "/git/ref/heads/main": { object: { sha: A } }, "/git/ref/heads/engine-stable": { object: { sha: A } }, ...hubRoutes };
@@ -328,7 +328,7 @@ function mocks(st, { hubRoutes = {}, boxGet = () => { throw new Error("box.get �
     all: async (p) => { br.push({ m: "all", p }); return []; },
   };
   const saved = () => hr.filter((r) => r.m === "patch" && r.p === "/issues/1").map((r) => readCanary(r.body.body));
-  const run = () => tick(null, { reg: REG, nowMs: NOW, hub, box });
+  const run = () => tick(null, { reg: REG, nowMs: NOW, hub, box, readLock });
   return { hr, br, run, saved };
 }
 const stOf = (trial, failed = [B]) => ({ failed, trial });
@@ -469,4 +469,53 @@ test("canary tick: pass-tree 끝까지", async () => {
     assert.ok(cm[0].body.body.includes(want), cm[0].body.body);
     assert.doesNotMatch(cm[0].body.body, /undefined|\[object/);
   }
+});
+
+// ---- 2.146.0 주간 잠금 중 카나리. 12-20 11:04 KST: 7일 사용량 60% = 잠금 60% → 시험장 계획도 '대기'로 멈춤.
+// 전에는 그래도 시험을 열어 2시간 뒤 '[canary] 중단'(엔진 탓처럼 보이는 알림)으로 끝났다.
+const LOCK = "Claude 주간 사용량 잠금(지금 60% ≥ 잠금 60%) — 상황판에서 잠금 %를 올리거나 12/25 00:00(한국시간) 주간 초기화 때 풀림";
+
+test("주간 잠금 카나리(2.146.0): 잠금 중엔 새 시험·미리 시험을 열지 않고 미룸, 안 잠기면 그대로", () => {
+  const base = { st: { failed: [] }, mainSha: A, changed: ["scripts/orch/main.mjs"], ready: true, nowMs: NOW };
+  assert.equal(decide(base).action, "start");
+  const d = decide({ ...base, locked: LOCK });
+  assert.equal(d.action, "lock-wait");
+  assert.equal(d.sha, A);
+  assert.match(d.reason, /주간 사용량 잠금/);
+  const cand = { sha: B, pr: 777, tree: "t-pr" };
+  assert.equal(decide({ ...base, changed: [], candidate: cand, mainTree: "t-main" }).action, "pre-start");
+  assert.deepEqual(decide({ ...base, changed: [], candidate: cand, mainTree: "t-main", locked: LOCK }).action, "lock-wait");
+  assert.equal(decide({ ...base, changed: [], locked: LOCK }).action, "idle", "옮길 엔진이 없으면 잠금과 무관");
+  assert.equal(decide({ ...base, ready: false, locked: LOCK }).action, "not-ready", "시험장 준비 전 안내가 먼저");
+  assert.equal(followNext("lock-wait", NOW, NOW + 60_000), null, "잠금 중엔 15초마다 지켜보지 않음");
+});
+
+test("주간 잠금 카나리(2.146.0): 진행 중 시험장 계획이 주간 잠금으로 대기면 2시간 제한으로 실패 처리하지 않음", () => {
+  const held = (reason) => ({ state: { status: "implementing", held: { mode: "implement", reason } }, labels: ["orch:run"], open: true });
+  const st = stOf(okTrial({ startedAt: ago(TIMEOUT_MIN + 30) }));
+  assert.equal(decide({ st, mainSha: A, changed: [], sandbox: held(LOCK), ready: true, nowMs: NOW }).action, "wait");
+  assert.equal(decide({ st, mainSha: A, changed: [], sandbox: held("Opus OFF"), ready: true, nowMs: NOW }).action, "fail", "다른 이유의 대기는 예전처럼 2시간 뒤 실패");
+  const pre = stOf(okTrial({ startedAt: ago(TIMEOUT_MIN + 30), pr: 760, tree: "t" }));
+  assert.equal(decide({ st: pre, mainSha: A, changed: [], sandbox: held(LOCK), ready: true, nowMs: NOW }).action, "wait", "미리 시험도 같음");
+});
+
+test("주간 잠금 카나리(2.146.0): tick이 잠금을 읽어 시험장에 계획을 열지 않고 기록에 한 번만 알림, 읽기 실패면 예전처럼 시작", async () => {
+  const routes = { "/git/ref/heads/engine-stable": { object: { sha: B } }, [`/compare/${B}...${A}`]: { status: "ahead", files: [{ filename: "scripts/orch/main.mjs" }] },
+    [`/git/trees/${A}?recursive=1`]: { truncated: false, tree: [] }, "/git/ref/heads/engine-canary": { object: { sha: B } } };
+  const boxGet = (p) => (p === "/contents/.github/workflows/orchestrator.yml" ? { content: Buffer.from("uses: x@engine-canary").toString("base64") } : null);
+  let m = mocks({ failed: [] }, { hubRoutes: routes, boxGet, readLock: async () => ({ lock: LOCK }) });
+  assert.equal(await m.run(), "lock-wait");
+  assert.equal(m.br.filter((r) => r.m === "post" && r.p === "/issues").length, 0, "시험장 계획 안 엶");
+  assert.equal(m.hr.filter((r) => r.p.startsWith("/git/refs/heads/engine-canary")).length, 0, "engine-canary도 안 옮김");
+  let [s] = m.saved();
+  assert.equal(s.lockWait, A);
+  assert.equal(m.hr.filter((r) => r.m === "post" && r.p === "/issues/1/comments").length, 1);
+  m = mocks({ failed: [], lockWait: A }, { hubRoutes: routes, boxGet, readLock: async () => ({ lock: LOCK }) });
+  assert.equal(await m.run(), "lock-wait");
+  assert.equal(m.hr.filter((r) => r.m === "post" && r.p === "/issues/1/comments").length, 0, "같은 커밋은 다시 안 알림");
+  m = mocks({ failed: [], lockWait: A }, { hubRoutes: routes, boxGet, readLock: async () => { throw new Error("502"); } });
+  assert.equal(await m.run(), "start", "읽기 실패는 안 잠김(엔진과 같음)");
+  [s] = m.saved();
+  assert.ok(!("lockWait" in s), "시작하면 미룸 표시를 지움");
+  assert.equal(s.trial.sha, A);
 });
