@@ -392,6 +392,18 @@ async function rememberCodexLimit(until, why = "limit") {
   catch { await gh().post("/labels", { name: C.CODEX_LIMIT_LABEL, color: "ededed", ...body }).catch((e) => log(`codex limit memo: ${e.message}`)); }
 }
 
+/** 2.145.0: Claude 한도 메모(저장소 라벨). 허브 지킴이가 읽고 풀리는 시각에 순찰을 바로 깨운다. 실패해도 대기는 그대로(다음 정기 깨우기가 이어감). */
+async function rememberClaudeLimit(until) {
+  if (!C.validLimitUntil(until)) return;
+  const label = await gh().get(`/labels/${encodeURIComponent(C.CLAUDE_LIMIT_LABEL)}`, { allow404: true }).catch(() => null);
+  if (!C.memoNeedsUpdate(C.validLimitUntil(C.limitMemoAt(label)), until)) return;
+  const body = { description: C.claudeLimitDesc(until) };
+  try {
+    if (label) await gh().patch(`/labels/${encodeURIComponent(C.CLAUDE_LIMIT_LABEL)}`, body);
+    else await gh().post("/labels", { name: C.CLAUDE_LIMIT_LABEL, color: "ededed", ...body });
+  } catch (e) { log(`claude limit memo: ${e.message}`); }
+}
+
 /** Hold new work while switches forbid it. Logs once per distinct reason. */
 async function holdWork(run, mode, reason) {
   const prev = run.state?.held;
@@ -410,7 +422,8 @@ async function holdUntilLimit(run, mode, until) {
     return;
   }
   await save(run, { claudeLimitedUntil: until, held: { mode, reason: "Claude 사용량 한도", since: now(), until } },
-    `⏸️ 대기 (Step ${run.state?.step ?? "-"}): Claude 사용량 한도. ${C.kst(until)}에 한도가 풀리면 다음 순찰이 이어갑니다.`);
+    `⏸️ 대기 (Step ${run.state?.step ?? "-"}): Claude 사용량 한도. ${C.kst(until)}에 한도가 풀리면 바로 이어갑니다.`);
+  await rememberClaudeLimit(until);
 }
 
 async function releaseHold(run) {
@@ -1308,7 +1321,8 @@ async function evaluateRecheck(run, pr, { reviewRunFailed = false, reviewRunAt =
   if (C.claudeLimited(st)) {
     if (!st.held?.until) {
       await save(run, { held: { mode: "recheck", reason: "Claude 사용량 한도", since: now(), until: st.claudeLimitedUntil } },
-        `⏸️ Claude 재검수 대기: ${C.kst(st.claudeLimitedUntil)}에 Claude 한도가 풀리면 다음 순찰이 재검수합니다.`);
+        `⏸️ Claude 재검수 대기: ${C.kst(st.claudeLimitedUntil)}에 Claude 한도가 풀리면 바로 재검수합니다.`);
+      await rememberClaudeLimit(st.claudeLimitedUntil);
     }
     return;
   }

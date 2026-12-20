@@ -71,12 +71,14 @@ function fakeGitHub() {
     if (p === "/branches/main") return json(200, db.mainBranch ?? { name: "main", protected: false });
     if (p === "/labels" && method === "GET") return paged([...db.labels].map((name) => ({ name })));
     if (p === "/labels" && method === "POST") {
+      if (db.failLabelWrites) return json(500, { message: "down" });
       if (db.labels.has(body.name)) return json(422, { message: "exists" });
       db.labels.add(body.name); db.labelDesc[body.name] = body.description ?? ""; return json(201, {});
     }
     if ((m = /^\/labels\/([^/]+)$/.exec(p))) {
       const name = decodeURIComponent(m[1]);
       if (!db.labels.has(name)) return json(404, {});
+      if (method === "PATCH" && db.failLabelWrites) return json(500, { message: "down" });
       if (method === "PATCH") db.labelDesc[name] = body.description ?? db.labelDesc[name];
       return json(200, { name, description: db.labelDesc[name] ?? "" });
     }
@@ -1654,6 +1656,22 @@ test("usage limit: failed work with a reset time waits (no block) and resumes on
   try { await usageWaitScenario(); } finally { delete process.env.ORCH_CODEX_DEV; }
 });
 
+test("2.145.0 [실패]: 한도 메모 쓰기가 실패해도 대기는 남고(다음 정기 깨우기가 이어 감) 중단되지 않음", async () => {
+  process.env.ORCH_CODEX_DEV = "off";
+  try {
+    const issue = db.newIssue(plan(1));
+    const n = issue.number;
+    await fire("issues", { action: "labeled", label: { name: "orch:go" }, sender: { login: "o" }, issue });
+    db.failLabelWrites = true;   // 메모 라벨 쓰기만 실패
+    const until = new Date(Date.now() + 2 * 3600 * 1000).toISOString();
+    await publish(n, "implement", 1, { WORK_RESULT: "failure", LIMIT_UNTIL: until });
+    assert.equal(state(n).status, "implementing", "not blocked");
+    assert.equal(state(n).held.until, until, "the hold is saved first");
+    assert.notEqual(C.limitMemoAt({ description: db.labelDesc[C.CLAUDE_LIMIT_LABEL] }), until, "memo write failed");
+    assert.ok(!labels(n).includes("orch:blocked"));
+  } finally { delete process.env.ORCH_CODEX_DEV; db.failLabelWrites = false; }
+});
+
 async function usageWaitScenario() {
   const issue = db.newIssue(plan(1));
   const n = issue.number;
@@ -1666,7 +1684,10 @@ async function usageWaitScenario() {
   assert.match(state(n).held.reason, /사용량 한도/);
   assert.ok(!labels(n).includes("orch:blocked"));
   assert.equal(db.waits, undefined, "no sleeping wait.yml job — the patrol resumes it (R5, 2.21.0)");
-  assert.ok(db.comments[n].some((c) => /한도가 풀리면 다음 순찰이 이어갑니다/.test(c.body)));
+  assert.ok(db.comments[n].some((c) => /한도가 풀리면 바로 이어갑니다/.test(c.body)));
+  // 2.145.0: 허브 지킴이가 풀리는 시각에 순찰을 바로 깨우도록 저장소 메모에 그 시각을 적는다.
+  assert.ok(db.labels.has(C.CLAUDE_LIMIT_LABEL), "claude limit memo label made");
+  assert.equal(C.limitMemoAt({ description: db.labelDesc[C.CLAUDE_LIMIT_LABEL] }), until, "memo holds the lift time");
   await fire("schedule", {});
   assert.equal(db.dispatches.length, before, "watchdog before the reset does not dispatch");
   // reset time passes
@@ -1810,6 +1831,7 @@ test("Claude usage limit with Codex development ON: Codex takes over the step, C
   assert.equal(state(n).status, "implementing");
   assert.equal(state(n).held, null, "no wait");
   assert.equal(state(n).claudeLimitedUntil, until);
+  assert.notEqual(C.limitMemoAt({ description: db.labelDesc[C.CLAUDE_LIMIT_LABEL] }), until, "2.145.0: Codex took over — nothing waits, so no wake memo");
   assert.deepEqual(db.dispatches.at(-1), { issue: String(n), mode: "implement", step: "1", impl: "codex" });
   assert.ok(db.comments[n].some((c) => /Codex가 이어서 구현/.test(c.body)));
   // Codex finishes the step
@@ -1865,6 +1887,7 @@ test("Codex built + Codex reviewed while Claude limited → provisional; Claude 
   assert.equal(db.reviews.length, reviews0, "Claude still limited → no review yet");
   assert.equal(st.held.until, until);
   assert.equal(db.waits, undefined, "no sleeping wait.yml job — the patrol re-checks after the reset (2.21.0)");
+  assert.equal(C.limitMemoAt({ description: db.labelDesc[C.CLAUDE_LIMIT_LABEL] }), until, "2.145.0: re-check wait also leaves the wake memo");
   const final = db.issues[st.finalPr];
   assert.match(final.body, /Codex \(임시\) → Claude 재검수/);
   assert.equal(final.merged_at ?? null, null);
