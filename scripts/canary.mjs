@@ -107,6 +107,12 @@ export function failEffects(st) {
   };
 }
 
+export const PARALLEL_MAX = 4;   // scripts/orch/core.mjs parallelCap의 상한과 같음
+/** 2.147.0: 시험장 state.parallel이 통과할 값인지 — 정수 2~4만(문자열·소수·범위 밖·NaN은 아님). */
+export function parallelOk(p) {
+  return Number.isInteger(p) && p >= 2 && p <= PARALLEL_MAX;
+}
+
 /**
  * 이번 차례에 할 일.
  * @param st       기록(readCanary)
@@ -132,7 +138,11 @@ export function decide({ st, mainSha, changed, sandbox, ready, nowMs, mainTree =
     const kicks = t.kicks === undefined ? 0 : Number.isInteger(t.kicks) && t.kicks >= 0 ? t.kicks : null;   // 깨진 kicks면 더 붙이지 않음
     const status = sandbox?.state?.status;
     // 2.23.3: 동시 실행(기본 2)으로 돌지 않았으면 통과가 아니다 — 동시 실행 경로를 안 거친 엔진이 모든 프로젝트로 가지 않게.
-    if (status === "done" && !(sandbox.state.parallel >= 2)) return { action: "fail", reason: `시험장 #${t.issue}이 스텝 동시 실행 없이 끝남(시험장 ORCH_PARALLEL이 1이거나 엔진이 동시 실행을 고르지 않음)` };
+    if (status === "done" && !parallelOk(sandbox.state.parallel)) {
+      const p = sandbox.state.parallel;
+      if (p === 1 || p === null || p === undefined) return { action: "fail", reason: `시험장 #${t.issue}이 스텝 동시 실행 없이 끝남(시험장 ORCH_PARALLEL이 1이거나 엔진이 동시 실행을 고르지 않음)` };
+      return { action: "fail", reason: `시험장 #${t.issue}의 동시 실행 값이 정수 2~${PARALLEL_MAX}가 아님(${String(JSON.stringify(p)).slice(0, 40)})` };
+    }
     if (status === "done") return { action: "pass", reason: `시험장 #${t.issue} 완료(동시 실행 ${sandbox.state.parallel})` };
     if (status === "blocked" || status === "cancelled") return { action: "fail", reason: `시험장 #${t.issue} ${status === "blocked" ? "중단" : "취소"}${sandbox.state.reason ? `: ${String(sandbox.state.reason).slice(0, 200)}` : ""}` };
     if (sandbox && !sandbox.open) return { action: "fail", reason: `시험장 #${t.issue}이 끝나지 않고 닫힘` };
