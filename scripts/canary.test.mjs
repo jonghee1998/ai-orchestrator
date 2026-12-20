@@ -556,7 +556,8 @@ test("canary parallelOk: 원문 — parallel >= 2 비교가 없음", async () =>
   assert.ok(src.includes("parallelOk(sandbox.state.parallel)"));
 });
 
-const parTick = (parallel, trial = okTrial({ startedAt: ago(40) })) => mocks(stOf(trial), {
+const OLD_PASSED = "c".repeat(40);
+const parTick = (parallel, trial = okTrial({ startedAt: ago(40) }), passed) => mocks(passed ? { ...stOf(trial), passed } : stOf(trial), {
   boxGet: (p) => p === `/issues/${trial.issue}` ? { state: "closed", labels: [], body: `계획\n${stateMarker({ v: 1, status: "done", parallel })}` }
     : p === "/contents/.github/workflows/orchestrator.yml" ? { content: Buffer.from("uses: x@engine-canary").toString("base64") } : null,
 });
@@ -585,6 +586,21 @@ test("canary parallelOk: tick — 문자열 값은 fail, 2는 pass", async () =>
   assert.equal(await m.run(), "pass");
   assert.equal(stablePatch(m.hr).length, 1);
   assert.equal(failIssues(m.hr).length, 0);
+});
+
+test("canary parallelOk: tick — 실패해도 이전 passed 보존", async () => {
+  for (const v of ["2", [2], {}, true, NaN, 2.5, 5, 0, null]) {
+    const m = parTick(v, undefined, OLD_PASSED);
+    assert.equal(await m.run(), "fail", JSON.stringify(v));
+    const s = m.saved().at(-1);
+    assert.equal(s.passed, OLD_PASSED, `일반 ${JSON.stringify(v)}`);
+    assert.equal(s.failed.at(-1), A);
+  }
+  const m = parTick(5, okTrial({ sha: PRSHA, startedAt: ago(40), pr: 760, tree: "t-pr" }), OLD_PASSED);
+  assert.equal(await m.run(), "pre-fail");
+  const s = m.saved().at(-1);
+  assert.equal(s.passed, OLD_PASSED, "미리 시험");
+  assert.ok(!(s.pre ?? []).some((p) => p.sha === PRSHA));
 });
 
 test("canary parallelOk: tick — 미리 시험 parallel 5는 pre-fail", async () => {
