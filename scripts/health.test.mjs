@@ -1313,7 +1313,8 @@ test("2.144.6 checkRepo 깨진 updated_at: 스텝 PR이 목록에서 버려지�
   assert.match(line(rk)?.text ?? "", /권한에 막힌 호출 5번 /, "updated_at 키 누락");
   const edge = await checkRepo(fakeGh(mk({ ...prBase, updated_at: new Date(NOW - 86400_000).toISOString() })), "o/q", NOW);
   assert.match(line(edge)?.text ?? "", /권한에 막힌 호출 5번 /, "딱 하루 전은 포함");
-  const gOut = fakeGh({ ...mk({ ...prBase, created_at: old, updated_at: new Date(NOW - 86400_001).toISOString() }), "/repos/o/q/issues/comments": [] });
+  // 같은 PR의 최신 댓글을 남겨 둔다: PR 필터가 이 PR을 잘못 포함하면 댓글이 집계돼 줄이 생긴다.
+  const gOut = fakeGh(mk({ ...prBase, created_at: old, updated_at: new Date(NOW - 86400_001).toISOString() }));
   const out = await checkRepo(gOut, "o/q", NOW);
   assert.ok(!line(out), JSON.stringify(out.items));
   const gh = fakeGh(mk({ ...prBase, updated_at: 0 }));
