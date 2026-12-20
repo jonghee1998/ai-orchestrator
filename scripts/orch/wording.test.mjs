@@ -69,3 +69,12 @@ test("2.142.0 문구 규칙: 구현 직후 검사(case-check)가 새로 쓴 화�
     assert.deepEqual(wordingMisses(start, ["app/page.tsx", "docs/NEW.md"]), []);
   } finally { process.chdir(cwd); fs.rmSync(dir, { recursive: true, force: true }); }
 });
+
+test("2.144.4 문구 규칙: PM 지침 장부(docs/pm/rules.md)는 사용자 원문을 그대로 적으므로 보지 않고, 다른 PM 문서는 그대로 봄", () => {
+  assert.equal(wordingTarget("docs/pm/rules.md"), false);
+  assert.equal(wordingTarget("docs/pm/weekly-review.md"), true);
+  assert.equal(wordingTarget("docs/pm/speed.md"), true);
+  assert.equal(wordingTarget("other/docs/pm/rules.md.bak"), false, "md가 아니면 문서 아님");
+  assert.deepEqual(wordingHits({ "docs/pm/rules.md": ['| R27 | 방식 | "워딩좀..다시배우기->재학습" |'] }), []);
+  assert.equal(wordingHits({ "docs/pm/weekly-review.md": ["다시 배우기 화면"] }).length, 1);
+});
