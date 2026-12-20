@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { decide, permissionHint, readCanary, canaryMarker, trialBody, ENGINE_PATH_RE, TIMEOUT_MIN, followNext, FOLLOW_MIN, FOLLOW_EVERY_MS, engineTree, PRE_KEEP, FUTURE_SKEW_MIN, trialProblem, sandboxIssue, failEffects, tick } from "./canary.mjs";
+import { decide, permissionHint, readCanary, canaryMarker, trialBody, ENGINE_PATH_RE, TIMEOUT_MIN, followNext, FOLLOW_MIN, FOLLOW_EVERY_MS, engineTree, PRE_KEEP, FUTURE_SKEW_MIN, trialProblem, sandboxIssue, failEffects, tick, PARALLEL_MAX, parallelOk } from "./canary.mjs";
 import { parsePlan, parallelPlan, parallelCap } from "./orch/core.mjs";
 import { stateMarker } from "./orch/core.mjs";
 
@@ -518,4 +518,80 @@ test("주간 잠금 카나리(2.146.0): tick이 잠금을 읽어 시험장에 �
   [s] = m.saved();
   assert.ok(!("lockWait" in s), "시작하면 미룸 표시를 지움");
   assert.equal(s.trial.sha, A);
+});
+
+// ---- 2.147.0 동시 실행 값은 정수 2~4만 통과
+const NOKEY = { state: { status: "done" }, labels: [], open: false };
+const PAR_OK = [2, 3, 4];
+const PAR_BAD = ["2", "3", [2], 2.5, 5, 100, 0, 1, -2, null, NaN, Infinity, true, {}];
+const preDec = (sandbox) => decide({ st: stOf(okTrial({ pr: 760, tree: "t" })), mainSha: B, changed: [], sandbox, ready: true, nowMs: NOW }).action;
+
+test("canary parallelOk: decide 표 — 정수 2~4만 통과", () => {
+  assert.equal(PARALLEL_MAX, 4);
+  for (const v of PAR_OK) {
+    assert.equal(parallelOk(v), true, String(v));
+    assert.equal(dec(okTrial(), done(v)).action, "pass", String(v));
+    assert.equal(preDec(done(v)), "pre-pass", `pre ${v}`);
+  }
+  for (const v of PAR_BAD) {
+    assert.equal(parallelOk(v), false, String(v));
+    assert.equal(dec(okTrial(), done(v)).action, "fail", String(v));
+    assert.equal(preDec(done(v)), "pre-fail", `pre ${String(v)}`);
+  }
+  assert.equal(parallelOk(undefined), false);
+  assert.equal(dec(okTrial(), NOKEY).action, "fail", "키 없음");
+  assert.match(dec(okTrial(), NOKEY).reason, /동시 실행 없이/);
+  assert.equal(preDec(NOKEY), "pre-fail", "키 없음 미리 시험");
+  assert.match(dec(okTrial(), done(1)).reason, /동시 실행 없이/);
+  assert.match(dec(okTrial(), done(null)).reason, /동시 실행 없이/);
+  assert.match(dec(okTrial(), done("2")).reason, /동시 실행 값이 정수 2~4가 아님\("2"\)/);
+  assert.match(dec(okTrial(), done(5)).reason, /#7의 동시 실행 값이 정수 2~4가 아님\(5\)/);
+  assert.ok(dec(okTrial(), done("x".repeat(100))).reason.length < 120);
+});
+
+test("canary parallelOk: 원문 — parallel >= 2 비교가 없음", async () => {
+  const fs = await import("node:fs");
+  const src = fs.readFileSync(new URL("./canary.mjs", import.meta.url), "utf8");
+  assert.equal(src.split("parallel >= 2").length - 1, 0);
+  assert.ok(src.includes("parallelOk(sandbox.state.parallel)"));
+});
+
+const parTick = (parallel, trial = okTrial({ startedAt: ago(40) })) => mocks(stOf(trial), {
+  boxGet: (p) => p === `/issues/${trial.issue}` ? { state: "closed", labels: [], body: `계획\n${stateMarker({ v: 1, status: "done", parallel })}` }
+    : p === "/contents/.github/workflows/orchestrator.yml" ? { content: Buffer.from("uses: x@engine-canary").toString("base64") } : null,
+});
+const stablePatch = (hr) => hr.filter((r) => r.m === "patch" && r.p === "/git/refs/heads/engine-stable");
+
+test("canary parallelOk: tick — 형식 틀린 값(배열·객체·참거짓·NaN)도 fail, 옮기지 않음", async () => {
+  for (const v of [[2], {}, true, NaN, 2.5, 5, 0]) {
+    const m = parTick(v);
+    assert.equal(await m.run(), "fail", JSON.stringify(v));
+    assert.equal(stablePatch(m.hr).length, 0, JSON.stringify(v));
+    assert.equal(failIssues(m.hr).length, 1, JSON.stringify(v));
+    assert.equal(m.saved()[0].failed.at(-1), A);
+  }
+});
+
+test("canary parallelOk: tick — 문자열 값은 fail, 2는 pass", async () => {
+  let m = parTick("2");
+  assert.equal(await m.run(), "fail");
+  assert.equal(stablePatch(m.hr).length, 0);
+  assert.equal(m.hr.filter((r) => r.m === "post" && r.p === "/git/refs").length, 0);
+  assert.equal(failIssues(m.hr).length, 1);
+  const [s] = m.saved();
+  assert.equal(s.failed.at(-1), A);
+  assert.notEqual(s.passed, A);
+  m = parTick(2);
+  assert.equal(await m.run(), "pass");
+  assert.equal(stablePatch(m.hr).length, 1);
+  assert.equal(failIssues(m.hr).length, 0);
+});
+
+test("canary parallelOk: tick — 미리 시험 parallel 5는 pre-fail", async () => {
+  const m = parTick(5, okTrial({ sha: PRSHA, startedAt: ago(40), pr: 760, tree: "t-pr" }));
+  assert.equal(await m.run(), "pre-fail");
+  assert.equal(stablePatch(m.hr).length, 0);
+  const [s] = m.saved();
+  assert.ok(!(s.pre ?? []).some((p) => p.sha === PRSHA));
+  assert.equal(s.failed.at(-1), PRSHA);
 });
