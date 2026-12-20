@@ -796,8 +796,11 @@ test("canary tick 2.147.0: 못 믿을 목록 — 지문 다르면 start, 같으�
   m = uMocks({ treeB: TREE_A });
   assert.equal(await m.run(), "idle");
   assert.equal(refWrites(m.hr), 0);
+  assert.equal(stablePatch(m.hr).length, 0);
   assert.equal(planPosts(m.br), 0);
   assert.equal(m.saved().length, 0);
+  assert.equal(treesReq(m.hr, B), 1);
+  assert.equal(treesReq(m.hr, A), 1);
 });
 
 test("canary tick 2.147.0: 300개 상한은 지문 대조, 299개는 믿고 트리 요청 없음", async () => {
@@ -806,9 +809,15 @@ test("canary tick 2.147.0: 300개 상한은 지문 대조, 299개는 믿고 트�
   assert.equal(await m.run(), "start");
   assert.equal(stablePatch(m.hr).length, 0);
   assert.equal(refsPost(m.hr), 1);
+  assert.equal(planPosts(m.br), 1);
+  assert.equal(treesReq(m.hr, B), 1);
+  assert.equal(treesReq(m.hr, A), 1);
   // 300개 + 지문 같음은 idle(믿을 수 없어도 엔진이 같음을 확인)
   m = uMocks({ cmp: { status: "ahead", files: many(300) }, treeB: TREE_A });
   assert.equal(await m.run(), "idle");
+  assert.equal(refWrites(m.hr), 0);
+  assert.equal(treesReq(m.hr, B), 1);
+  assert.equal(treesReq(m.hr, A), 1);
   // (d) 299개(엔진 아닌 파일만) — 믿을 수 있는 목록, 트리 요청 0
   m = uMocks({ cmp: { status: "ahead", files: many(299) } });
   assert.equal(await m.run(), "idle");
@@ -823,11 +832,16 @@ test("canary tick 2.147.0: rename·삭제로 직접 감지하면 stable 지문�
   assert.equal(treesReq(m.hr, B), 0);
   assert.equal(treesReq(m.hr, A), 1, "기존 mainTree 계산 1회");
   assert.equal(stablePatch(m.hr).length, 0);
+  assert.equal(refsPost(m.hr), 1);
+  assert.equal(planPosts(m.br), 1);
   // (k) 삭제된 엔진 파일만
   m = uMocks({ cmp: { status: "ahead", files: [{ filename: ".github/actions/x/action.yml", status: "removed" }] } });
   assert.equal(await m.run(), "start");
   assert.equal(treesReq(m.hr, B), 0);
+  assert.equal(treesReq(m.hr, A), 1, "기존 mainTree 계산 1회");
   assert.equal(stablePatch(m.hr).length, 0);
+  assert.equal(refsPost(m.hr), 1);
+  assert.equal(planPosts(m.br), 1);
 });
 
 test("canary tick 2.147.0: 지문 하나를 못 읽어도 start, 같은 트리는 한 번만 요청", async () => {
@@ -841,7 +855,9 @@ test("canary tick 2.147.0: 지문 하나를 못 읽어도 start, 같은 트리�
   m = uMocks({ treeA: NOROUTE });
   assert.equal(await m.run(), "start");
   assert.equal(treesReq(m.hr, A), 1);
+  assert.equal(treesReq(m.hr, B), 1);
   assert.equal(stablePatch(m.hr).length, 0);
+  assert.equal(refsPost(m.hr), 1);
   // 둘 다 못 읽음(null === null)도 같음이 아님
   m = uMocks({ treeA: NOROUTE, treeB: NOROUTE });
   assert.equal(await m.run(), "start");
@@ -873,6 +889,8 @@ test("canary tick 2.147.0: 양쪽이 같은 방식으로 깨진 응답은 같음
     assert.equal(await m.run(), "start", name);
     assert.equal(stablePatch(m.hr).length, 0, name);
     assert.equal(treesReq(m.hr, A), 1, name);
+    assert.equal(treesReq(m.hr, B), 1, name);
+    assert.equal(refsPost(m.hr), 1, name);
   }
 });
 
@@ -889,6 +907,36 @@ test("canary tick 2.147.0: 일부 항목이 지문에서 조용히 빠지는 응
     const m = uMocks({ treeB: tb, treeA: ta });
     assert.equal(await m.run(), "start", name);
     assert.equal(stablePatch(m.hr).length, 0, name);
+    assert.equal(refsPost(m.hr), 1, name);
+    assert.equal(treesReq(m.hr, B), 1, name);
+    assert.equal(treesReq(m.hr, A), 1, name);
+  }
+});
+
+test("canary tick 2.147.0: 깨진 항목이 든 트리 응답도 예외 없이 start, 트리 요청 1회", async () => {
+  // Codex 지적: main 트리에 깨진 항목이 있으면 엄격 지문은 null인데 mainTree(engineTree) 계산이 예외를 던지던 회귀
+  const bad = (o) => ({ ...eBlob("2"), ...o });
+  const weird = { toString: null };
+  const cases = [
+    ["null 항목", tOf(eBlob("2"), null)],
+    ["문자열 항목", tOf(eBlob("2"), "x")],
+    ["숫자 항목", tOf(eBlob("2"), 42)],
+    ["mode {toString:null}", tOf(bad({ mode: weird }))],
+    ["sha {toString:null}", tOf(bad({ sha: weird }))],
+    ["path {toString:null}", tOf(bad({ path: weird }))],
+  ];
+  for (const [name, t] of cases) {
+    // main(A)쪽만 깨짐, 양쪽 똑같이 깨짐, stable(B)쪽만 깨짐
+    for (const [side, treeB, treeA] of [["A만", TREE_B, t], ["양쪽", t, t], ["B만", t, TREE_A]]) {
+      const label = `${name} — ${side}`;
+      const m = uMocks({ treeB, treeA });
+      assert.equal(await m.run(), "start", label);
+      assert.equal(stablePatch(m.hr).length, 0, label);
+      assert.equal(refsPost(m.hr), 1, label);
+      assert.equal(planPosts(m.br), 1, label);
+      assert.equal(treesReq(m.hr, B), 1, label);
+      assert.equal(treesReq(m.hr, A), 1, label);
+    }
   }
 });
 
@@ -898,17 +946,24 @@ test("canary tick 2.147.0: 못 믿을 목록은 pass-tree·실패 이력·준비
   let m = uMocks({ st: { failed: [], pre: [{ sha: PRSHA, pr: 760, tree: mainT, issue: 900 }] } });
   assert.equal(await m.run(), "start");
   assert.equal(stablePatch(m.hr).length, 0);
+  assert.equal(refsPost(m.hr), 1);
+  assert.equal(treesReq(m.hr, B), 1);
+  assert.equal(treesReq(m.hr, A), 1);
   // (m) 실패 이력
   m = uMocks({ st: { failed: [A], pre: [] } });
   assert.equal(await m.run(), "idle");
   assert.equal(refWrites(m.hr), 0);
   assert.equal(planPosts(m.br), 0);
+  assert.equal(treesReq(m.hr, B), 1);
+  assert.equal(treesReq(m.hr, A), 1);
   // (m) 준비 전 — engine-canary는 두고 시험 계획은 안 엶
   m = uMocks({ ready: false });
   assert.equal(await m.run(), "not-ready");
   assert.equal(refsPost(m.hr), 1);
   assert.equal(planPosts(m.br), 0);
   assert.equal(stablePatch(m.hr).length, 0);
+  assert.equal(treesReq(m.hr, B), 1);
+  assert.equal(treesReq(m.hr, A), 1);
 });
 
 test("canary tick 2.147.0: 주간 잠금 — 못 믿을 목록·지문 다름이면 lock-wait, 지문 같으면 잠금 안 읽음", async () => {
@@ -920,15 +975,24 @@ test("canary tick 2.147.0: 주간 잠금 — 못 믿을 목록·지문 다름이
   assert.equal(refWrites(m.hr), 0);
   assert.equal(planPosts(m.br), 0);
   assert.equal(m.saved().at(-1).lockWait, A);
+  assert.equal(treesReq(m.hr, B), 1);
+  assert.equal(treesReq(m.hr, A), 1);
   // 읽기 예외는 안 잠김
   m = uMocks({ readLock: async () => { throw new Error("502"); } });
   assert.equal(await m.run(), "start");
   assert.equal(planPosts(m.br), 1);
+  assert.equal(refsPost(m.hr), 1);
+  assert.equal(stablePatch(m.hr).length, 0);
+  assert.equal(treesReq(m.hr, B), 1);
+  assert.equal(treesReq(m.hr, A), 1);
   // 지문 같음 + 잠금 중 → 잠금을 읽지 않고 idle
   calls = 0;
   m = uMocks({ treeB: TREE_A, readLock: async () => { calls++; return { lock: LOCK }; } });
   assert.equal(await m.run(), "idle");
   assert.equal(calls, 0);
+  assert.equal(refWrites(m.hr), 0);
+  assert.equal(treesReq(m.hr, B), 1);
+  assert.equal(treesReq(m.hr, A), 1);
   // 실패 이력으로 idle + 잠금 중 → 잠금을 읽지 않음
   m = uMocks({ st: { failed: [A], pre: [] }, readLock: async () => { calls++; return { lock: LOCK }; } });
   assert.equal(await m.run(), "idle");

@@ -312,7 +312,11 @@ export async function tick(candidateIn = null, io = {}) {
   }
 
   // 2.144.1 미리 시험: 지문은 필요할 때만 읽는다(못 읽으면 null → 미리 시험 결과를 안 씀, 예전처럼 시험).
-  const treeOf = async (sha) => engineTree(await rawTree(sha));
+  // 원본은 rawTree 기억을 쓰고, 지문 계산 예외(깨진 항목)도 예전처럼 null로 한다(시험은 그대로 진행).
+  const treeOf = async (sha) => {
+    const raw = await rawTree(sha);
+    try { return engineTree(raw); } catch (e) { log(`엔진 지문 못 구함(${sha.slice(0, 7)}): ${e.message}`); return null; }
+  };
   const mainTree = !st.trial && (changed.length || candidateIn) ? await treeOf(mainSha) : null;
   let candidate = null;
   if (!st.trial && !changed.length && candidateIn?.sha) {
