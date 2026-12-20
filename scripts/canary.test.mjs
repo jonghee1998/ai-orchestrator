@@ -1169,6 +1169,26 @@ test("canary tick 2.146.4: 구·신 항목 공존 — v:2 항목만 쓰고 통�
   assert.equal(await m.run(), "pre-start", "구버전만 있으면 다시 미리 시험");
 });
 
+test("canary tick 2.146.4: v:2 기록이 여럿이면 마지막 기록으로 안내", async () => {
+  const f1 = { sha: A, pr: 222, tree: TNFP, issue: 802, v: 2 };
+  const f2 = { sha: B, pr: 333, tree: TNFP, issue: 913, v: 2 };
+  const old = { sha: A, pr: 111, tree: TNFP, issue: 801 };
+  for (const [name, pre] of [["신1,신2", [f1, f2]], ["신2,신1", [f2, f1]], ["구,신1,신2", [old, f1, f2]], ["신1,구,신2", [f1, old, f2]]]) {
+    const last = pre.filter((p) => p.v === 2).at(-1);
+    const m = mainCase({ pre });
+    assert.equal(await m.run(), "pass-tree", name);
+    assert.equal(stablePatch(m.hr).length, 1, name);
+    const cm = commentsOf(m.hr);
+    assert.equal(cm.length, 1, name);
+    assert.match(cm[0], new RegExp(`PR #${last.pr}\\b`), name);
+    assert.match(cm[0], new RegExp(`#${last.issue}\\b`), name);
+    const other = last === f1 ? f2 : f1;
+    assert.doesNotMatch(cm[0], new RegExp(`PR #${other.pr}\\b`), name);
+    assert.doesNotMatch(cm[0], new RegExp(`#${other.issue}\\b`), name);
+    assert.doesNotMatch(cm[0], /PR #111|#801/, name);
+  }
+});
+
 test("canary tick 2.146.4: 후보 PR 지문 — 정상이면 pre-start(trial.tree 엄격 지문·v:2), 믿을 수 없으면 idle", async () => {
   // (j)
   let m = candCase();

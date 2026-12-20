@@ -346,7 +346,7 @@ export async function tick(candidateIn = null, io = {}) {
   const short = (s) => s.slice(0, 7);
 
   if (d.action === "pass-tree") {
-    const pre = freshPre(st.pre, mainTree)[0];   // 구버전(v 없음) 항목이 앞에 있어도 v:2 항목의 PR·시험장을 안내
+    const pre = freshPre(st.pre, mainTree).at(-1);   // v:2 항목만, 그중 마지막(가장 최근) 항목의 PR·시험장을 안내
     await hub.patch(`/git/refs/heads/${stableRef}`, { sha: mainSha, force: false });
     await save({ ...st, passed: mainSha, passedAt: new Date(nowMs).toISOString() },
       `✅ 카나리 통과 (미리 시험 ${pre.issue ? `${canaryRepo}#${pre.issue}` : "시험장 번호 없음"}, PR #${pre.pr}와 엔진 같음) → \`${stableRef}\` = \`${short(mainSha)}\`. 이제 모든 프로젝트가 이 엔진을 씁니다.`);
