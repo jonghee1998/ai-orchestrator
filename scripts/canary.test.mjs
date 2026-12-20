@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { decide, permissionHint, readCanary, canaryMarker, trialBody, ENGINE_PATH_RE, TIMEOUT_MIN, followNext, FOLLOW_MIN, FOLLOW_EVERY_MS, engineTree, PRE_KEEP, FUTURE_SKEW_MIN, trialProblem, sandboxIssue, failEffects, tick, PARALLEL_MAX, parallelOk } from "./canary.mjs";
+import { decide, permissionHint, readCanary, canaryMarker, trialBody, ENGINE_PATH_RE, TIMEOUT_MIN, followNext, FOLLOW_MIN, FOLLOW_EVERY_MS, engineTree, PRE_KEEP, FUTURE_SKEW_MIN, trialProblem, sandboxIssue, failEffects, tick, PARALLEL_MAX, parallelOk, compareEngineChange, engineTreeStrict } from "./canary.mjs";
 import { parsePlan, parallelPlan, parallelCap } from "./orch/core.mjs";
 import { stateMarker } from "./orch/core.mjs";
 
@@ -601,6 +601,152 @@ test("canary parallelOk: tick — 실패해도 이전 passed 보존", async () =
   const s = m.saved().at(-1);
   assert.equal(s.passed, OLD_PASSED, "미리 시험");
   assert.ok(!(s.pre ?? []).some((p) => p.sha === PRSHA));
+});
+
+// ---- 2.147.0 Step 2: compare 목록을 믿을 수 있을 때만 '엔진 변경'을 센다 + 대체 판정용 엄격 지문
+const ENG = "scripts/orch/main.mjs";
+const many = (n) => Array.from({ length: n }, (_, i) => ({ filename: `docs/f${i}.md`, status: "modified" }));
+
+test("canary compareEngineChange: 경우 표 1)~7)", () => {
+  const un = (reason) => ({ trusted: false, reason });
+  const ok = (changed) => ({ trusted: true, changed });
+  const cases = [
+    // 1) 객체 아님
+    ["null", null, un("응답 형식")],
+    ["배열", [], un("응답 형식")],
+    ["문자열", "ahead", un("응답 형식")],
+    // 2) diverged·behind — 목록 검사보다 먼저(files가 깨져 있어도)
+    ["diverged", { status: "diverged", files: [null] }, ok(["(engine-stable가 main 뒤가 아님: diverged)"])],
+    ["behind", { status: "behind" }, ok(["(engine-stable가 main 뒤가 아님: behind)"])],
+    // 3) 그 밖의 상태
+    ["상태 키 없음", { files: [] }, un("비교 상태")],
+    ["상태 빈 값", { status: "", files: [] }, un("비교 상태")],
+    ["상태 숫자", { status: 1, files: [] }, un("비교 상태")],
+    ["상태 weird", { status: "weird", files: [] }, un("비교 상태")],
+    // 4) files 없음·배열 아님
+    ["files 없음", { status: "ahead" }, un("파일 목록 없음")],
+    ["files 객체", { status: "ahead", files: { filename: ENG } }, un("파일 목록 없음")],
+    ["files null", { status: "identical", files: null }, un("파일 목록 없음")],
+    // 5) 깨진 항목
+    ["null 항목", { status: "ahead", files: [{ filename: ENG }, null] }, un("파일 항목 깨짐")],
+    ["filename 없음", { status: "ahead", files: [{ status: "modified" }] }, un("파일 항목 깨짐")],
+    ["filename 빈 값", { status: "ahead", files: [{ filename: "" }] }, un("파일 항목 깨짐")],
+    ["filename 숫자", { status: "ahead", files: [{ filename: 5 }] }, un("파일 항목 깨짐")],
+    ["renamed인데 previous 없음", { status: "ahead", files: [{ filename: "scripts/x.mjs", status: "renamed" }] }, un("파일 항목 깨짐")],
+    // 6) 상한
+    ["300개", { status: "ahead", files: many(300) }, un("파일 목록 300개 상한 — 잘렸을 수 있음")],
+    ["301개", { status: "ahead", files: many(301) }, un("파일 목록 300개 상한 — 잘렸을 수 있음")],
+    ["299개", { status: "ahead", files: many(299) }, ok([])],
+    ["299개 + 엔진", { status: "ahead", files: [...many(298), { filename: ENG }] }, ok([ENG])],
+    // 7) 정상
+    ["엔진 수정", { status: "ahead", files: [{ filename: ENG, status: "modified" }, { filename: "src/a.ts" }] }, ok([ENG])],
+    ["삭제된 엔진 파일", { status: "ahead", files: [{ filename: ".github/actions/x/action.yml", status: "removed" }] }, ok([".github/actions/x/action.yml"])],
+    ["rename 옛 경로만 엔진", { status: "ahead", files: [{ filename: "scripts/x.mjs", previous_filename: "scripts/orch/x.mjs", status: "renamed" }] }, ok(["scripts/orch/x.mjs"])],
+    ["rename 새 경로만 엔진", { status: "ahead", files: [{ filename: "scripts/orch/x.mjs", previous_filename: "scripts/x.mjs", status: "renamed" }] }, ok(["scripts/orch/x.mjs"])],
+    ["중복 제거", { status: "ahead", files: [{ filename: ENG, previous_filename: ENG, status: "renamed" }, { filename: ENG }] }, ok([ENG])],
+    ["엔진 아닌 파일만", { status: "ahead", files: [{ filename: "src/a.ts" }, { filename: "docs/b.md", status: "removed" }] }, ok([])],
+    ["빈 배열", { status: "identical", files: [] }, ok([])],
+  ];
+  for (const [name, cmp, want] of cases) assert.deepEqual(compareEngineChange(cmp), want, name);
+  assert.deepEqual(compareEngineChange({ status: "behind" }, "stable-x"), ok(["(stable-x가 main 뒤가 아님: behind)"]), "stableRef 인자");
+});
+
+test("canary compareEngineChange: 원문 — deploy-verify 함수를 쓰고 cmp.files ?? []가 없음", async () => {
+  const fs = await import("node:fs");
+  const src = fs.readFileSync(new URL("./canary.mjs", import.meta.url), "utf8");
+  assert.match(src, /import \{[^}]*\bchangedPaths\b[^}]*\} from "\.\/deploy-verify\.mjs"/);
+  assert.match(src, /import \{[^}]*\bfileEntriesOk\b[^}]*\} from "\.\/deploy-verify\.mjs"/);
+  assert.match(src, /import \{[^}]*\bCOMPARE_FILES_CAP\b[^}]*\} from "\.\/deploy-verify\.mjs"/);
+  assert.equal(src.split("cmp.files ?? []").length - 1, 0);
+  assert.ok(src.split("compareEngineChange(cmp").length - 1 >= 1, "tick이 compareEngineChange를 씀");
+});
+
+test("canary compareEngineChange: tick — 못 믿을 목록은 변경 없음이 아님", async () => {
+  const run = async (cmp) => {
+    const m = mocks({ failed: [] }, {
+      hubRoutes: {
+        "/git/ref/heads/engine-stable": { object: { sha: B } },
+        [`/compare/${B}...${A}`]: cmp,
+        "/git/ref/heads/engine-canary": { object: { sha: A } },
+      },
+      boxGet: () => null,   // 시험장 호출 파일 없음 → not-ready(시험장에 쓰지 않음)
+    });
+    const action = await m.run();
+    assert.equal(m.hr.filter((r) => r.m === "patch" && r.p === "/git/refs/heads/engine-stable").length, 0);
+    return action;
+  };
+  assert.equal(await run({ status: "ahead" }), "not-ready", "files 없음");
+  assert.equal(await run({ status: "ahead", files: many(300) }), "not-ready", "300개 상한");
+  assert.equal(await run({ status: "ahead", files: [null] }), "not-ready", "깨진 항목");
+  assert.equal(await run({ status: "weird", files: [] }), "not-ready", "이상한 상태");
+  assert.equal(await run({ status: "ahead", files: [{ filename: "src/a.ts" }] }), "idle", "믿을 수 있고 엔진 변경 없음");
+});
+
+test("canary engineTreeStrict: 깨진 응답은 null", () => {
+  const blob = (path, o = {}) => ({ type: "blob", mode: "100644", path, sha: "1".repeat(40), ...o });
+  const good = { truncated: false, tree: [blob(ENG), blob("README.md", { sha: "2".repeat(40) })] };
+  assert.match(engineTreeStrict(good), /^[0-9a-f]{16}$/);
+  assert.equal(engineTreeStrict(good), engineTree(good));
+  const { truncated, ...noTrunc } = good;
+  const cases = [
+    ["tree null", null],
+    ["tree 배열", [blob(ENG)]],
+    ["truncated 키 없음", noTrunc],
+    ["truncated true", { ...good, truncated: true }],
+    ["truncated 문자열", { ...good, truncated: "false" }],
+    ["tree.tree 배열 아님", { truncated: false, tree: { 0: blob(ENG) } }],
+    ["tree.tree 없음", { truncated: false }],
+    ["null 항목", { truncated: false, tree: [blob(ENG), null] }],
+    ["배열 항목", { truncated: false, tree: [blob(ENG), []] }],
+    ["path 빈 값", { truncated: false, tree: [blob(ENG), blob("")] }],
+    ["path 숫자", { truncated: false, tree: [blob(ENG), blob(5)] }],
+    ["엔진 mode 없음", { truncated: false, tree: [blob(ENG, { mode: undefined })] }],
+    ["엔진 sha 없음", { truncated: false, tree: [blob(ENG, { sha: undefined })] }],
+    ["엔진 파일 0개", { truncated: false, tree: [blob("README.md"), { type: "tree", path: "scripts/orch", mode: "040000", sha: "3".repeat(40) }] }],
+    ["빈 목록", { truncated: false, tree: [] }],
+  ];
+  for (const [name, t] of cases) assert.equal(engineTreeStrict(t), null, name);
+  // 같은 엔진 항목이 양쪽 모두 mode(sha)가 빠짐 → 둘 다 null이라 '같음'으로 못 씀(engineTree는 같은 값을 냄)
+  for (const k of ["mode", "sha"]) {
+    const x = { truncated: false, tree: [blob(ENG, { [k]: undefined }), blob("README.md")] };
+    const y = { truncated: false, tree: [blob(ENG, { [k]: undefined }), blob("docs/a.md")] };
+    assert.equal(engineTree(x), engineTree(y), `engineTree는 ${k} 빠진 두 응답을 같다고 봄`);
+    assert.equal(engineTreeStrict(x), null, k);
+    assert.equal(engineTreeStrict(y), null, k);
+  }
+});
+
+test("canary engineTreeStrict: type·mode·sha 형식이 틀리면 전체 null", () => {
+  const blob = (path, o = {}) => ({ type: "blob", mode: "100644", path, sha: "1".repeat(40), ...o });
+  // (i) 엔진 경로인데 type 'blbo' — engineTree는 조용히 빼고 값을 내지만 엄격판은 null
+  const typo = { truncated: false, tree: [blob(ENG), blob("scripts/orch/core.mjs", { type: "blbo" })] };
+  assert.match(engineTree(typo), /^[0-9a-f]{16}$/, "engineTree는 값을 냄");
+  assert.equal(engineTree(typo), engineTree({ truncated: false, tree: [blob(ENG)] }), "engineTree는 틀린 항목을 빼서 지문이 같아짐");
+  assert.equal(engineTreeStrict(typo), null, "엄격판만 null");
+  // (ii) 엔진 아닌 경로에 'blbo'
+  assert.equal(engineTreeStrict({ truncated: false, tree: [blob(ENG), blob("README.md", { type: "blbo" })] }), null, "비엔진 blbo");
+  // (iii) type이 숫자·null·배열·빈 값·대문자
+  for (const type of [1, null, ["blob"], "", "Blob", undefined]) {
+    assert.equal(engineTreeStrict({ truncated: false, tree: [blob(ENG), blob("README.md", { type })] }), null, `type ${JSON.stringify(type)}`);
+  }
+  // (iv) 엔진 blob의 mode·sha 형식
+  const bad = [
+    ["mode 배열", { mode: ["100644"] }], ["mode 숫자", { mode: 100644 }], ["mode 5자", { mode: "10064" }], ["mode 8 포함", { mode: "100648" }],
+    ["sha 배열", { sha: ["1".repeat(40)] }], ["sha 숫자", { sha: 1111111111 }], ["sha 대문자", { sha: "A".repeat(40) }], ["sha 39자", { sha: "1".repeat(39) }],
+  ];
+  for (const [name, o] of bad) assert.equal(engineTreeStrict({ truncated: false, tree: [blob(ENG, o)] }), null, name);
+  // 엔진 아닌 blob의 mode·sha는 지문에 안 들어가므로 따지지 않음
+  const plain = { truncated: false, tree: [blob(ENG), blob("README.md", { mode: 1, sha: "x" })] };
+  assert.equal(engineTreeStrict(plain), engineTree(plain));
+  // (v) type 'tree'·'commit'이 섞인 정상 응답은 통과, 순서 무관
+  const mixed = { truncated: false, tree: [
+    { type: "tree", path: "scripts/orch", mode: "040000", sha: "3".repeat(40) },
+    blob(ENG), blob(".github/workflows/engine-x.yml", { sha: "4".repeat(40) }),
+    { type: "commit", path: "vendor/sub", mode: "160000", sha: "5".repeat(40) },
+  ] };
+  assert.match(engineTreeStrict(mixed), /^[0-9a-f]{16}$/);
+  assert.equal(engineTreeStrict(mixed), engineTree(mixed));
+  assert.equal(engineTreeStrict({ ...mixed, tree: [...mixed.tree].reverse() }), engineTreeStrict(mixed), "순서 무관");
 });
 
 test("canary parallelOk: tick — 미리 시험 parallel 5는 pre-fail", async () => {
