@@ -356,3 +356,16 @@ test("주간 잠금 깨우기(2.146.0): 초기화 1분 뒤, 잠금 % 올림은 �
   const across = await run((now) => now < T0 + 25 * 60000, 2);
   assert.deepEqual(across.map((s) => s[1]), [T0 + 26 * 60000, T0 + 26 * 60000], "다음 창으로 앞 읽기가 이어져 풀림을 놓치지 않음");
 });
+
+test("주간 잠금 깨우기(2.146.1): 시험장 시험 스위치가 끝나 시험장 묶음이 사라져도, 프로젝트 묶음이 안 잠겼으면 시험장을 깨움 — 시험장 #925", async () => {
+  const SB = { lock: "Claude 주간 사용량 잠금(지금 80% ≥ 잠금 70%)", resetsAt: at(13), read: true, repos: ["o/sb"] };
+  assert.deepEqual(lockLifts({ projects: OPEN(), sandbox: SB }, { projects: OPEN() }, T0 + 14 * 60000).lifted, ["sandbox"]);
+  assert.deepEqual(lockLifts({ projects: OPEN(), sandbox: SB }, { projects: LOCKED(60) }, T0 + 14 * 60000).lifted, [], "프로젝트 묶음이 잠겼으면 그대로 대기");
+  assert.deepEqual(lockLifts({ projects: OPEN(), sandbox: SB }, { projects: OPEN(false) }, T0 + 5 * 60000).lifted, [], "못 읽었고 초기화 전이면 안 깨움");
+  let clock = T0; const sent = []; const locks = {};
+  const bot = { get: async () => null, post: async (p) => { sent.push([p, clock]); } };
+  const readLocks = async (now) => (now < T0 + 13 * 60000 ? { projects: OPEN(), sandbox: SB } : { projects: OPEN() });
+  await waitForTick({ registry: { hub: "o/hub", projects: [{ repo: "o/a" }] }, bot, tickAt: T0 + TICK_MIN * 60000, woken: new Map(), readLocks, locks, log: () => {},
+    now: () => clock, sleep: async (ms) => { clock += ms; } });
+  assert.deepEqual(sent, [["/repos/o/sb/dispatches", T0 + 14 * 60000]], "사라진 묶음의 저장소(시험장)만, 초기화 1분 뒤");
+});
