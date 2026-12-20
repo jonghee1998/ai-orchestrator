@@ -268,14 +268,35 @@ export async function tick(candidateIn = null, io = {}) {
     if (line) await hub.post(`/issues/${rec.number}/comments`, { body: line });
   };
 
+  // 2.147.0: /git/trees 원본 응답은 sha별로 tick 안에서 한 번만 읽는다(실패도 null로 기억해 다시 요청하지 않음).
+  const rawTrees = new Map();
+  const rawTree = (sha) => {
+    if (!rawTrees.has(sha)) {
+      rawTrees.set(sha, Promise.resolve().then(() => hub.get(`/git/trees/${sha}?recursive=1`)).catch((e) => { log(`엔진 지문 못 읽음(${sha.slice(0, 7)}): ${e.message}`); return null; }));
+    }
+    return rawTrees.get(sha);
+  };
+
   const mainSha = (await hub.get("/git/ref/heads/main")).object.sha;
   const stable = await hub.get(`/git/ref/heads/${stableRef}`, { allow404: true });
   let changed = [];
   if (!stable) changed = [`(${stableRef} 없음)`];
   else if (stable.object.sha !== mainSha) {
-    const cmp = await hub.get(`/compare/${stable.object.sha}...${mainSha}`);
+    const cmp = await hub.get(`/compare/${stable.object.sha}...${mainSha}`);   // 요청 예외는 잡지 않음(실패로 끝냄)
     const c = compareEngineChange(cmp, stableRef);
-    changed = c.trusted ? c.changed : [`(비교 목록을 믿을 수 없음: ${c.reason})`];
+    if (c.trusted) changed = c.changed;
+    else {
+      // 목록을 못 믿으면 두 커밋의 엔진 엄격 지문을 대조한다. 둘 다 읽혔고 같을 때만 '변경 없음', 모르면 시험한다.
+      const fromTree = engineTreeStrict(await rawTree(stable.object.sha));
+      const toTree = engineTreeStrict(await rawTree(mainSha));
+      if (fromTree !== null && toTree !== null && fromTree === toTree) {
+        changed = [];
+        log(`비교 목록을 믿을 수 없어(${c.reason}) 엔진 지문으로 확인: 같음`);
+      } else {
+        changed = [`(비교 목록을 믿을 수 없음: ${c.reason})`];
+        log(`비교 목록을 믿을 수 없어(${c.reason}) 엔진 지문으로 확인: ${fromTree === null || toTree === null ? "지문을 못 구함" : "다름"}`);
+      }
+    }
   }
   let sandbox = null;
   let ready = false;
@@ -291,7 +312,11 @@ export async function tick(candidateIn = null, io = {}) {
   }
 
   // 2.144.1 미리 시험: 지문은 필요할 때만 읽는다(못 읽으면 null → 미리 시험 결과를 안 씀, 예전처럼 시험).
-  const treeOf = async (sha) => { try { return engineTree(await hub.get(`/git/trees/${sha}?recursive=1`)); } catch (e) { log(`엔진 지문 못 읽음(${sha.slice(0, 7)}): ${e.message}`); return null; } };
+  // 원본은 rawTree 기억을 쓰고, 지문 계산 예외(깨진 항목)도 예전처럼 null로 한다(시험은 그대로 진행).
+  const treeOf = async (sha) => {
+    const raw = await rawTree(sha);
+    try { return engineTree(raw); } catch (e) { log(`엔진 지문 못 구함(${sha.slice(0, 7)}): ${e.message}`); return null; }
+  };
   const mainTree = !st.trial && (changed.length || candidateIn) ? await treeOf(mainSha) : null;
   let candidate = null;
   if (!st.trial && !changed.length && candidateIn?.sha) {
