@@ -100,7 +100,11 @@ export async function readLimitMemos(bot, repos) {
 export function lockLifts(prev, cur, nowMs) {
   const lifted = [];
   let nextAt = null;
-  for (const [g, c] of Object.entries(cur ?? {})) {
+  // 2.146.1: 앞에 있던 묶음이 이번에 없으면(시험장 시험 스위치가 끝나 프로젝트 묶음으로 합쳐짐) 프로젝트 묶음의 읽기로 판단한다.
+  // 2.146.0은 사라진 묶음을 버려, 시험장 #925의 가짜 주간 잠금이 11:40에 풀렸는데 깨우지 않았다.
+  const groups = [...new Set([...Object.keys(cur ?? {}), ...Object.keys(prev ?? {})])];
+  for (const g of groups) {
+    const c = cur?.[g] ?? cur?.projects;
     const p = prev?.[g];
     if (c?.lock) {
       const t = Date.parse(c.resetsAt ?? "");
@@ -158,8 +162,7 @@ export async function waitForTick({ registry, bot, tickAt, woken, readLocks = nu
       const cur = await readLocks(now());
       const r = lockLifts(locks.prev, cur, now());
       lockAt = r.nextAt;
-      for (const g of r.lifted) for (const repo of cur[g]?.repos ?? []) await wake(repo, { weekly: g }, "주간 잠금 풀림");
-      // 다음 비교는 이번에 실제로 읽은 묶음만 바꾼다(묶음이 사라지면 — 시험 스위치가 끝남 — 그 잠금도 버림).
+      for (const g of r.lifted) for (const repo of (cur[g] ?? locks.prev?.[g])?.repos ?? []) await wake(repo, { weekly: g }, "주간 잠금 풀림");
       locks.prev = cur;
     }
     await sleep(sleepMs(now(), tickAt, Math.min(nextAt ?? Infinity, lockAt ?? Infinity)));
