@@ -140,7 +140,7 @@ export function trialProblem(t, nowMs) {
 /**
  * 진행 중 trial의 실행 시간(정수 ms)과 잠금 대기 기록 패치. trialProblem을 통과한 trial만 넣는다.
  * 잠금은 카나리가 '본' 차례 사이에서만 잰다 — 두 차례 사이에서 시작·끝나 못 본 잠금은 빼지 않는다(실행 시간에 포함, 실패 쪽).
- * @returns {{ runMs, pausedMs, locked, patch }} patch: 잠금 중 첫 차례면 { lockSince }, 해제 차례면 { lockSince: undefined, pausedMin }, 아니면 null
+ * @returns {{ runMs, pausedMs, locked, patch }} patch: 잠금 중 첫 차례면 { lockSince }(끝난 합계가 겹치면 잘린 pausedMin도), 해제 차례면 { lockSince: undefined, pausedMin }, 아니면 null
  */
 export function trialClock(t, sandbox, nowMs) {
   const startedMs = isoTime(t.startedAt);
@@ -153,9 +153,16 @@ export function trialClock(t, sandbox, nowMs) {
   if (locked) {
     if (lockMs === null) {
       const sinceMs = isoTime(held.since);
-      // 깨짐·미래·끝난 대기 합계 구간 안쪽(겹침)이면 held.since를 믿지 않고 지금. 시작 시각보다 이르게 두지 않는다.
-      const trust = !Number.isNaN(sinceMs) && sinceMs <= nowMs && (pausedMs === 0 || sinceMs >= startedMs + pausedMs);
-      patch = { lockSince: new Date(Math.max(trust ? sinceMs : nowMs, startedMs)).toISOString() };
+      // 규칙 (3): held.since가 읽히고 지금 이하면 그 값, 아니면(깨짐·미래) 지금. 시작 시각보다 이르게 두지 않는다.
+      const lockSinceMs = Math.max(!Number.isNaN(sinceMs) && sinceMs <= nowMs ? sinceMs : nowMs, startedMs);
+      patch = { lockSince: new Date(lockSinceMs).toISOString() };
+      // 규칙 (3)·(5) 충돌 해결: 끝난 대기 합계가 이번 잠금 시작 전 경과(lockSince−startedAt)보다 크면 겹친 것이다.
+      // 겹친 부분은 이번 잠금 구간이 해제 때 다시 더하므로 합계를 그 상한으로 잘라 함께 저장한다(다음 차례 규칙 (5) 통과).
+      const capMs = lockSinceMs - startedMs;
+      if (pausedMs > capMs) {
+        pausedMs = capMs;
+        patch.pausedMin = capMs / 60_000;
+      }
     }
   } else if (lockMs !== null) {
     // 해제: 이번 대기를 더하되 합계는 시작부터 지금까지 경과를 넘기지 않는다(저장값이 다음 차례 검증을 통과하게).
@@ -232,9 +239,9 @@ export function decide({ st, mainSha, changed, sandbox, ready, nowMs, mainTree =
     // 잠금 대기 시간은 실행 시간(2시간 제한·kick)에서 뺀다. 모든 비교는 정수 ms(분끼리 빼면 부동소수 오차).
     const clock = trialClock(t, sandbox, nowMs);
     const mins = (ms) => Math.round(ms / 60_000);
-    if (clock.locked) return { action: "wait", reason: `시험장 #${t.issue}이 주간 잠금으로 대기 중 — 풀리면 이어서 시험(${mins(nowMs - isoTime(t.startedAt))}분)`, ...(clock.patch ? { trialPatch: clock.patch } : {}) };
     const ex = clock.pausedMs > 0 ? ` (주간 잠금 대기 ${mins(clock.pausedMs)}분 제외)` : "";
     const patch = clock.patch ? { trialPatch: clock.patch } : {};
+    if (clock.locked) return { action: "wait", reason: `시험장 #${t.issue}이 주간 잠금으로 대기 중 — 풀리면 이어서 시험(${mins(nowMs - isoTime(t.startedAt))}분)${ex}`, ...patch };
     if (clock.runMs > TIMEOUT_MIN * 60_000) return { action: "fail", reason: `${TIMEOUT_MIN / 60}시간 안에 안 끝남 (상태 ${status ?? "시작 전"})${ex}` };
     const started = status || (sandbox?.labels ?? []).some((l) => l === "orch:run" || l === "orch:wait");
     if (!started && kicks !== null && clock.runMs > KICK_AFTER_MIN * (kicks + 1) * 60_000 && kicks < 2) return { action: "kick", reason: `시작 신호를 놓쳐 orch:go를 다시 붙임${ex}`, ...patch };

@@ -1268,12 +1268,76 @@ test("주간 잠금 대기 제외: 잠금 첫 차례 lockSince 기록", () => {
   assert.equal(d.action, "pass");
   assert.equal(d.trialPatch, undefined);
   assert.equal(dAt(t, { state: { status: "blocked", held: { reason: LOCK } }, labels: [], open: true }).action, "fail");
-  // 끝난 대기 합계 구간 안쪽의 held.since(겹침)는 믿지 않고 지금으로 — 다음 차례 검증과 양립
+  // 끝난 대기 합계가 있어도 held.since는 규칙 (3) 그대로(겹친 합계는 lockSince 전까지로 잘림 — 아래 test)
   const tp = okTrial({ startedAt: ago(150), pausedMin: 100 });
   d = dAt(tp, lockBox(ago(100)));
-  assert.equal(d.trialPatch.lockSince, at(NOW));
+  assert.equal(d.trialPatch.lockSince, ago(100));
   assert.equal(trialProblem(applyPatch(tp, d.trialPatch), NOW + MIN), null);
   assert.equal(dAt(tp, lockBox(ago(50))).trialPatch.lockSince, ago(50), "합계 구간 끝과 같으면 그대로");
+});
+
+test("주간 잠금 대기 제외: 다시 잠김 — held.since 규칙 (3) 그대로, 끝난 합계는 lockSince 전까지로 잘림", () => {
+  const tp = okTrial({ startedAt: ago(150), pausedMin: 100 });
+  // [held.since, 기대 lockSince, 기대 patch.pausedMin(undefined = 키 없음)]
+  const cases = [
+    [ago(100), ago(100), 50],          // 겹침: 상한 lockSince−startedAt = 50분으로 잘림
+    [ago(151), tp.startedAt, 0],       // 시작보다 이름: lockSince = startedAt, 상한 0
+    [ago(150), tp.startedAt, 0],       // 시작과 같음
+    [ago(51), ago(51), 99],            // 1분 겹침: 상한 99분
+    [at(NOW - 50 * MIN - 1), at(NOW - 50 * MIN - 1), (100 * MIN - 1) / MIN],   // 1ms 겹침도 정수 ms로 잘림
+    [ago(50), ago(50), undefined],     // 상한과 정확히 같음 → 자르지 않음
+    [ago(10), ago(10), undefined],     // 겹침 없음
+    ["x", at(NOW), undefined],         // 깨짐 → 지금(상한 = 경과 ≥ 합계)
+    [undefined, at(NOW), undefined],
+    [at(NOW + MIN), at(NOW), undefined],
+  ];
+  for (const [since, wantLock, wantPaused] of cases) {
+    for (const extra of [{}, LP]) {
+      const t = { ...tp, ...extra };
+      const d = dAt(t, lockBox(since));
+      const tag = `${String(since)} ${extra.pr ? "pre" : ""}`;
+      assert.equal(d.action, "wait", tag);
+      assert.equal(d.trialPatch.lockSince, wantLock, tag);
+      if (wantPaused === undefined) assert.ok(!("pausedMin" in d.trialPatch), tag);
+      else assert.equal(d.trialPatch.pausedMin, wantPaused, tag);
+      const n = applyPatch(t, d.trialPatch);
+      assert.equal(trialProblem(n, NOW), null, tag);
+      assert.equal(trialProblem(n, NOW + MIN), null, tag);
+      // 그대로 잠긴 다음 차례 → 패치 없음
+      const d2 = dAt(n, lockBox(since), NOW + MIN);
+      assert.equal(d2.action, "wait", tag);
+      assert.equal(d2.trialPatch, undefined, tag);
+      // 해제 차례: 잘린 합계 + (지금 − lockSince), 경과를 넘지 않음
+      const d3 = dAt(n, freeBox(), NOW + 10 * MIN);
+      assert.equal(d3.action, "wait", tag);
+      const want = Math.min(Math.round(n.pausedMin * MIN) + (NOW + 10 * MIN - Date.parse(wantLock)), 160 * MIN) / MIN;
+      assert.equal(d3.trialPatch.pausedMin, want, tag);
+      assert.equal(trialProblem(applyPatch(n, d3.trialPatch), NOW + 11 * MIN), null, tag);
+    }
+  }
+});
+
+test("주간 잠금 대기 제외: 잠금 중 wait 이유에도 끝난 대기 제외 표시", () => {
+  for (const extra of [{}, LP]) {
+    const tag = extra.pr ? "pre" : "plain";
+    // 첫 차례(lockSince 없음)·lockSince 있는 차례 모두
+    let d = dAt(okTrial({ startedAt: ago(150), pausedMin: 100, ...extra }), lockBox(ago(10)));
+    assert.equal(d.action, "wait", tag);
+    assert.ok(d.reason.includes("(주간 잠금 대기 100분 제외)"), d.reason);
+    assert.ok(d.reason.includes("주간 잠금으로 대기 중"), d.reason);
+    d = dAt(okTrial({ startedAt: ago(150), pausedMin: 100, lockSince: ago(10), ...extra }), lockBox(ago(10)));
+    assert.equal(d.action, "wait", tag);
+    assert.ok(d.reason.includes("(주간 잠금 대기 100분 제외)"), d.reason);
+    // 잘린 경우는 잘린 값
+    d = dAt(okTrial({ startedAt: ago(150), pausedMin: 100, ...extra }), lockBox(ago(100)));
+    assert.ok(d.reason.includes("(주간 잠금 대기 50분 제외)"), d.reason);
+    // 끝난 대기가 없으면(없음·0) 제외 문구 없음
+    for (const pm of [{}, { pausedMin: 0 }]) {
+      d = dAt(okTrial({ startedAt: ago(150), ...pm, ...extra }), lockBox(ago(10)));
+      assert.equal(d.action, "wait", tag);
+      assert.ok(!d.reason.includes("주간 잠금 대기"), d.reason);
+    }
+  }
 });
 
 test("주간 잠금 대기 제외: 해제 차례 합산·통과·실패·반복 잠금", () => {
@@ -1395,8 +1459,8 @@ test("주간 잠금 대기 제외: 해제→저장→다음 차례 연속", () =
     [NOW + 40 * MIN, freeBox(), { pausedMin: 40 }],
     [NOW + 50 * MIN, lockBox(at(NOW + 45 * MIN)), { lockSince: at(NOW + 45 * MIN), pausedMin: 40 }],
     [NOW + 70 * MIN, freeBox(), { pausedMin: 65 }],
-    [NOW + 80 * MIN, lockBox(at(NOW)), { lockSince: at(NOW + 80 * MIN), pausedMin: 65 }],   // 끝난 합계 구간 안쪽 since → 지금
-    [NOW + 90 * MIN, freeBox(), { pausedMin: 75 }],
+    [NOW + 80 * MIN, lockBox(at(NOW)), { lockSince: at(NOW), pausedMin: 30 }],   // 겹친 since는 그대로(규칙 3), 끝난 합계는 lockSince−startedAt=30분으로 잘림
+    [NOW + 90 * MIN, freeBox(), { pausedMin: 120 }],   // 30 + 90, 경과 120분 이하
   ];
   for (const [now, box, want] of rounds) {
     assert.equal(trialProblem(t, now), null, `전 ${at(now)}`);
@@ -1502,6 +1566,14 @@ test("주간 잠금 대기 제외: tick 저장", async () => {
   assert.equal(s.trial.sha, A);
   assert.equal(s.trial.kicks, 0);
   assert.deepEqual(s.failed, [B]);
+  assert.equal(recComments(m).length, 0);
+  // 끝난 합계가 겹치는 다시 잠김 → lockSince(held.since 그대로)와 잘린 pausedMin을 PATCH 1회로 함께 저장
+  m = mocks(stOf(okTrial({ startedAt: ago(150), pausedMin: 100 })), { boxGet: boxWith(locked) });
+  assert.equal(await m.run(), "wait");
+  assert.equal(recPatches(m).length, 1);
+  s = m.saved().at(-1);
+  assert.equal(s.trial.lockSince, ago(100));
+  assert.equal(s.trial.pausedMin, 50);
   assert.equal(recComments(m).length, 0);
   // 같은 lockSince가 이미 있는 잠금 차례 → PATCH 0회
   m = mocks(stOf(okTrial({ startedAt: ago(150), lockSince: ago(100) })), { boxGet: boxWith(locked) });
