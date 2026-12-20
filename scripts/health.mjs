@@ -9,6 +9,7 @@
 //   - 프로젝트 엔진 호출 파일이 허브 것(sync-engine이 쓸 글자)과 다르면 노랑 — 새 트리거·권한이 그 저장소에 안 닿음
 // 결과는 허브의 [health] Issue 하나(라벨 orch:health)에 쓰고, 빨강이 새로 생기거나 빨강인 채 하루가 지나면
 // 그 Issue에 주인 멘션 댓글을 단다(GITHUB_TOKEN이라 알림이 감). 초록이 되면 그렇게 적고 Issue를 닫는다.
+// 시각(실행·PR·댓글)은 isoTime 한 함수로만 읽는다(2.144.6): 시간대가 붙은 ISO 8601 문자열이고 실제 있는 날짜일 때만 유효, 그 밖은 깨진 시각.
 //   node scripts/health.mjs
 import fs from "node:fs";
 import path from "node:path";
@@ -40,6 +41,24 @@ const ICON = { info: "ℹ️", green: "🟢", yellow: "🟡", red: "🔴" };
 export const DENIED_WARN = 10;
 /** 2.96.0: 멈춘 계획을 사람에게 알리는 시각(시간). PM 자동 재개는 멈춘 뒤 30분 안(parkMin)에 끝나므로 그 뒤는 사람 몫. 점검 간격(3시간)과 같게. */
 export const WAIT_TELL_H = 3;
+const ISO_RE = /^(\d{4}|[+-]\d{6})-(\d{2})-(\d{2})T(\d{2}):(\d{2}):(\d{2})(\.\d{1,9})?(Z|[+-](\d{2}):(\d{2}))$/;
+const daysInMonth = (y, m) => (m === 2 ? ((y % 4 === 0 && y % 100 !== 0) || y % 400 === 0 ? 29 : 28) : [4, 6, 9, 11].includes(m) ? 30 : 31);
+
+/**
+ * 2.144.6: 시각 읽기는 이 함수 하나. 시간대(Z 또는 ±hh:mm)가 붙은 ISO 8601 문자열이고 실제 있는 날짜일 때만 밀리초를 돌려주고,
+ * 그 밖(문자열 아님·형식 다름·없는 날짜·범위 밖 시·분·초·오프셋·표현 못 하는 시각)은 NaN(= 깨진 시각). 미래 시각도 유효.
+ */
+export function isoTime(value) {
+  if (typeof value !== "string") return NaN;
+  const m = ISO_RE.exec(value);
+  if (!m) return NaN;
+  const [y, mo, d, h, mi, s] = m.slice(1, 7).map(Number);
+  if (mo < 1 || mo > 12 || d < 1 || d > daysInMonth(y, mo) || h > 23 || mi > 59 || s > 59) return NaN;
+  if (m[8] !== "Z" && (Number(m[9]) > 23 || Number(m[10]) > 59)) return NaN;
+  const t = Date.parse(value);
+  return Number.isFinite(t) ? t : NaN;
+}
+
 export const kstDay = (ms) => new Date(ms + KST).toISOString().slice(0, 10);
 
 /** 한 저장소의 읽은 값 → { level, items[] }. 숫자만 보고 정한다. */
@@ -79,7 +98,7 @@ export function overall(results) {
 
 /**
  * 지난 24시간 실행 목록 → 순찰 횟수와 워크플로별 실패(중복 제거). fixedIds에 든 실패(그 뒤 다시 성공)는 fixed로 따로 센다.
- * 2.144.3: id마다 한 번만 센다. 집계 후보는 시각이 유효하고 since 이상인 항목(입력 순):
+ * 2.144.3: id마다 한 번만 센다. '깨진 시각'은 isoTime이 NaN인 것(숫자·배열·null·없는 날짜·시간대 없음 등, 2.144.6). 집계 후보는 시각이 유효하고 since 이상인 항목(입력 순):
  *  - 그 id의 항목 시각이 모두 유효하면 지금과 같이 기간 안 첫 항목 하나만 후보(기간 밖 항목은 건너뜀).
  *  - 시각이 없거나 깨진 항목이 하나라도 있으면 기간 안 항목 전부가 후보(입력 순서와 상관없이 같은 결과).
  * 후보에서 순찰과 실패를 따로 각각 최대 1건 센다. 시각이 깨진 실패(FAILS)가 있으면 이미 created>=since로 조회된 것이라
@@ -92,11 +111,11 @@ export function countRuns(runs, sinceMs, fixedIds = new Set()) {
   // 워크플로 이름별 실패 수. 이름이 '__proto__'·'constructor' 같은 Object.prototype 속성이어도 깨지지 않게 Map을 쓴다.
   const f = new Map();
   const bump = (r) => { const n = String(r.name || "unknown"); f.set(n, (f.get(n) ?? 0) + 1); };
-  const timed = (r) => Number.isFinite(Date.parse(r.created_at));
+  const timed = (r) => Number.isFinite(isoTime(r.created_at));
   const isPatrol = (r) => /(^|\/)orchestrator\.yml$/.test(r.path ?? "") && ["schedule", "repository_dispatch"].includes(r.event);
   for (const [id, list] of byId) {
     const hasBroken = list.some((r) => !timed(r));                       // 원본에서 깨진 시각 유무를 먼저 본다
-    const inWindow = list.filter((r) => timed(r) && Date.parse(r.created_at) >= sinceMs);
+    const inWindow = list.filter((r) => timed(r) && isoTime(r.created_at) >= sinceMs);
     const cand = hasBroken ? inWindow : inWindow.slice(0, 1);
     if (cand.some(isPatrol)) patrol++;
     const brokenFail = list.find((r) => !timed(r) && FAILS.includes(r.conclusion));
@@ -113,33 +132,33 @@ export function countRuns(runs, sinceMs, fixedIds = new Set()) {
 /**
  * 2.54.0: 실패 실행 → '다시 성공했나'를 물을 묶음. 시작조차 못 한 실패(startup_failure)는 워크플로 파일 자체 문제라
  * 같은 워크플로가 어디서든 다시 성공하면 고쳐진 것 → 워크플로 단위. 그 밖의 실패는 같은 워크플로·같은 브랜치 단위.
- * 묶음마다 가장 늦은 실패 시각(at)부터 성공을 찾는다. 최근 실패 묶음이 앞.
+ * 시각이 깨진 실패(isoTime NaN)는 묶음에 넣지 않는다(countRuns가 깨진 실패로 센다). 묶음마다 가장 늦은 실패 시각(at)부터 성공을 찾는다. 최근 실패 묶음이 앞.
  * 브랜치를 모르는 일반 실패는 묶지 않아 실패로 남김(상황판 2.94.4).
  */
 export function failGroups(runs, sinceMs) {
   const g = new Map(), seen = new Set();
   for (const r of runs ?? []) {
-    if (seen.has(r.id) || !FAILS.includes(r.conclusion) || !(Date.parse(r.created_at) >= sinceMs) || r.workflow_id == null) continue;
+    if (seen.has(r.id) || !FAILS.includes(r.conclusion) || !(isoTime(r.created_at) >= sinceMs) || r.workflow_id == null) continue;
     const startup = r.conclusion === "startup_failure";
     seen.add(r.id); // 브랜치를 몰라 빠지는 실행도 id를 기록해 같은 id의 뒤 중복이 묶음에 들어가지 않게 한다
     if (!startup && (typeof r.head_branch !== "string" || r.head_branch === "")) continue;
     const branch = startup ? null : r.head_branch;
     const key = `${r.workflow_id}@${branch ?? "*"}`;
     const cur = g.get(key) ?? { key, workflowId: r.workflow_id, branch, at: r.created_at, ids: [] };
-    if (Date.parse(r.created_at) > Date.parse(cur.at)) cur.at = r.created_at;
+    if (isoTime(r.created_at) > isoTime(cur.at)) cur.at = r.created_at;
     cur.ids.push(r.id);
     g.set(key, cur);
   }
-  return [...g.values()].sort((a, b) => Date.parse(b.at) - Date.parse(a.at));
+  return [...g.values()].sort((a, b) => isoTime(b.at) - isoTime(a.at));
 }
 
 /**
  * 2.144.3: 이 묶음을 고친 성공 실행인지. 결론 success · 실패보다 엄격히 늦은 유효한 시각(같은 시각은 아님) ·
- * 같은 워크플로 id · (브랜치 묶음이면) 같은 브랜치를 모두 만족해야 한다. 필드가 없거나 깨졌으면 인정하지 않는다.
+ * 같은 워크플로 id · (브랜치 묶음이면) 같은 브랜치를 모두 만족해야 한다. 필드가 없거나 시각이 isoTime으로 NaN이면(run·묶음 어느 쪽이든) 인정하지 않는다(2.144.6).
  */
 function recoversGroup(run, grp) {
   if (run?.conclusion !== "success") return false;
-  const t = Date.parse(run.created_at), at = Date.parse(grp.at);
+  const t = isoTime(run.created_at), at = isoTime(grp.at);
   if (!Number.isFinite(t) || !Number.isFinite(at) || !(t > at)) return false;
   if (run.workflow_id == null || run.workflow_id !== grp.workflowId) return false;
   return !grp.branch || run.head_branch === grp.branch;
@@ -255,12 +274,14 @@ export const STEP_PR_RE = /<!-- orch-run:\d+:\d+ -->/;
 /**
  * 2.88.1: 막힌 호출을 셀 글만 고른다. 스텝 PR(본문이 STEP_PR_RE에 맞음) 중 sinceMs 뒤에 열린 것의 본문 +
  * 스텝 PR에 sinceMs 뒤 달린 댓글(issue_url 끝 번호로 판단, PR이 오래전에 열렸어도 넣음). 그 밖의 Issue·PR 글은 뺀다.
+ * 2.144.6: created_at이 깨진(isoTime NaN) 스텝 PR 본문·댓글은 기간 안으로 보고 센다(댓글은 API가 since로 이미 걸렀고, 많이 세는 쪽이 경고 쪽).
  * @returns {string[]}
  */
 export function deniedTexts(prs, comments, sinceMs) {
   const p = Array.isArray(prs) ? prs : [];
   const c = Array.isArray(comments) ? comments : [];
-  const after = (x) => Date.parse(x?.created_at) >= sinceMs;
+  const t = (x) => isoTime(x?.created_at);
+  const after = (x) => !Number.isFinite(t(x)) || t(x) >= sinceMs;   // 깨진 시각은 기간 안으로 보고 센다(많이 세는 쪽이 경고 쪽)
   const steps = p.filter((x) => STEP_PR_RE.test(String(x?.body ?? "")));
   const nums = new Set(steps.map((x) => Number(x.number)));
   const out = steps.filter(after).map((x) => String(x.body));
@@ -336,7 +357,7 @@ export async function checkRepo(gh, repo, nowMs, { hub = false, paused = false, 
   // 조회 한계: gh.all은 최대 10페이지(1000건)까지만 읽어서, 하루 안에 갱신된 PR이나 댓글이 1000건을 넘으면 일부 기록이 빠질 수 있다.
   // 2.88.2: 막힌 호출 조회 실패는 여기서 받아 읽기 실패로만 남긴다(denied 없음 = 0번으로 보이지 않음).
   try {
-    const prs = (await gh.all(`/repos/${repo}/pulls?state=all&sort=updated&direction=desc`)).filter((p) => Date.parse(p.updated_at) >= nowMs - DAY);
+    const prs = (await gh.all(`/repos/${repo}/pulls?state=all&sort=updated&direction=desc`)).filter((p) => { const u = isoTime(p?.updated_at); return !Number.isFinite(u) || u >= nowMs - DAY; });
     const comments = await gh.all(`/repos/${repo}/issues/comments?since=${encodeURIComponent(since)}`);
     out.denied = deniedCount(deniedTexts(prs, comments, nowMs - DAY));
   } catch (e) { fail(e); }
