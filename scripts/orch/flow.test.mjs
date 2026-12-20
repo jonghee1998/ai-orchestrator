@@ -157,6 +157,7 @@ function fakeGitHub() {
       if (db.unmergeable?.has(pr.number)) return json(405, { message: "Pull Request is not mergeable" });
       if (db.unmergeableOnce && pr.base?.ref === "main") { db.unmergeableOnce = false; return json(405, { message: "Required status check \"test\" is expected." }); }
       if (db.mergeBusy?.has(pr.number)) return json(405, { message: "Merge already in progress" });
+      if (db.baseModified?.[pr.number] > 0) { db.baseModified[pr.number]--; pr.mergeable = null; return json(405, { message: "Base branch was modified. Review and try the merge again." }); }   // 2.144.5
       if (body.sha !== pr.head.sha) return json(409, { message: "Head branch was modified" });
       pr.state = "closed"; pr.merged_at = ts(); db.merges.push({ pr: pr.number, ...body });
       return json(200, { merged: true });
@@ -226,7 +227,7 @@ Object.assign(process.env, {
 });
 delete process.env.GITHUB_OUTPUT;
 process.env.GITHUB_REPOSITORY = "o/r";
-const { commands } = await import("./main.mjs");
+const { commands, LANE_MERGE_RETRIES } = await import("./main.mjs");
 // The fake repo owner is "o"; make the fake owner login match.
 OWNER.login = "o";
 
@@ -4865,4 +4866,50 @@ test("2.143.3 한 단계 시안: 최종 CI가 도는 중에 확인 라벨이 붙
       if (savedWait === undefined) delete process.env.ORCH_READ_WAIT_MS; else process.env.ORCH_READ_WAIT_MS = savedWait;
     }
   }
+});
+
+test("2.144.5: 동시 스텝 합치기가 405(통합 브랜치가 막 바뀜)면 같은 커밋으로 다시 합쳐 통과하고, 처음부터 다시 구현하지 않음 — 카나리 미리 시험 #906", async () => {
+  await withSwitches({ ORCH_PARALLEL: "2" }, async () => {
+    const issue = db.newIssue(lanePlan());
+    const n = issue.number;
+    await go(issue);
+    db.refs[C.stepBranch(n, 1)] = hx("5a").slice(0, 40); db.refs[C.stepBranch(n, 2)] = hx("5b").slice(0, 40);
+    await publish(n, "implement", 1);
+    await publish(n, "implement", 2);
+    const pr1 = laneOf(n, 1).pr, pr2 = laneOf(n, 2).pr;
+    ciPass(hx("5a").slice(0, 40)); ciPass(hx("5b").slice(0, 40));
+    await codexSays(pr1, hx("5a").slice(0, 40), "completed", false);
+    db.baseModified = { [pr2]: 2 };   // 두 번 거절된 뒤 세 번째에 들어감
+    const before = workDispatches(n).length;
+    await codexSays(pr2, hx("5b").slice(0, 40), "completed", false);
+    assert.ok(db.issues[pr2].merged_at, "다시 합쳐서 들어감");
+    assert.ok(!saidOn(n, /겹칩니다/), "다시 구현 안내 없음");
+    assert.equal(workDispatches(n).slice(before).filter((d) => d === "implement:2").length, 0, "다시 구현 작업을 부르지 않음");
+    assert.notEqual(state(n).status, "blocked");
+    db.baseModified = null;
+    db.issues[n].state = "closed";
+  });
+});
+
+test("2.144.5: 다시 합쳐도 계속 405면(LANE_MERGE_RETRIES번) 예전처럼 통합 브랜치 최신에서 다시 구현", async () => {
+  await withSwitches({ ORCH_PARALLEL: "2" }, async () => {
+    const issue = db.newIssue(lanePlan());
+    const n = issue.number;
+    await go(issue);
+    db.refs[C.stepBranch(n, 1)] = hx("5c").slice(0, 40); db.refs[C.stepBranch(n, 2)] = hx("5d").slice(0, 40);
+    await publish(n, "implement", 1);
+    await publish(n, "implement", 2);
+    const pr1 = laneOf(n, 1).pr, pr2 = laneOf(n, 2).pr;
+    ciPass(hx("5c").slice(0, 40)); ciPass(hx("5d").slice(0, 40));
+    await codexSays(pr1, hx("5c").slice(0, 40), "completed", false);
+    db.baseModified = { [pr2]: 99 };
+    await codexSays(pr2, hx("5d").slice(0, 40), "completed", false);
+    assert.ok(!db.issues[pr2].merged_at);
+    assert.equal(db.issues[pr2].state, "closed", "겹친 PR은 닫고");
+    assert.equal(laneOf(n, 2).attempt, 2, "다시 구현");
+    assert.deepEqual(workDispatches(n).at(-1), "implement:2");
+    assert.ok(db.baseModified[pr2] >= 99 - 1 - LANE_MERGE_RETRIES, "다시 합치기는 정해진 횟수만");
+    db.baseModified = null;
+    db.issues[n].state = "closed";
+  });
 });
