@@ -285,6 +285,10 @@ test("주간 잠금 깨우기(2.146.0): 잠겨 있다가 풀리면 그 묶음을
   assert.deepEqual(lockLifts({ projects: LOCKED(12) }, { projects: OPEN(false) }, T0 + 12 * 60000).lifted, ["projects"], "초기화 시각이 지나 기록이 버려짐 → 풀림");
   assert.deepEqual(lockLifts({ projects: LOCKED(60 * 24 * 9) }, { projects: LOCKED(60 * 24 * 9) }, T0).nextAt, null, "9일 뒤 같은 먼 초기화는 기다리지 않음");
   assert.deepEqual(lockLifts({ projects: LOCKED(12) }, { projects: { ...LOCKED(12), resetsAt: "x" } }, T0).nextAt, null, "이상한 초기화 시각");
+  const MAXD = "+275760-09-13T00:00:00.000Z";   // JS가 다루는 가장 먼 날짜
+  assert.deepEqual(lockLifts({ projects: LOCKED(12) }, { projects: { ...LOCKED(12), resetsAt: MAXD } }, T0).nextAt, null, "가장 먼 날짜도 넘치지 않고 무시");
+  assert.deepEqual(lockLifts({ projects: { ...LOCKED(12), resetsAt: "1970-01-01T00:00:00Z" } }, { projects: OPEN(false) }, T0).lifted, ["projects"], "아주 옛 초기화 시각은 지난 것");
+  assert.deepEqual(lockLifts({ projects: { ...LOCKED(12), resetsAt: MAXD } }, { projects: OPEN(false) }, T0).lifted, [], "가장 먼 초기화 전 + 못 읽음 → 안 깨움");
   assert.deepEqual(lockLifts({ projects: LOCKED(12), sandbox: LOCKED(5) }, { projects: LOCKED(12), sandbox: OPEN() }, T0).lifted, ["sandbox"], "묶음마다 따로");
 });
 
