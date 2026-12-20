@@ -4,7 +4,7 @@ import test from "node:test";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { judgeRepo, overall, countRuns, failGroups, fixedFailIds, decideNotify, reportBody, notifyBody, checkRepo, publish, readState, nextState, isQuiet, kstDay, callerDrift, unusedEnvAt, parseClones, HEALTH_LABEL } from "./health.mjs";
+import { isoTime, deniedTexts, judgeRepo, overall, countRuns, failGroups, fixedFailIds, decideNotify, reportBody, notifyBody, checkRepo, publish, readState, nextState, isQuiet, kstDay, callerDrift, unusedEnvAt, parseClones, HEALTH_LABEL } from "./health.mjs";
 
 const NOW = Date.parse("2026-12-12T00:30:00Z");   // 09:30 KST
 
@@ -1230,4 +1230,94 @@ test("2.144.3 checkRepo: 환경변수 판정 읽기 실패는 🟡 읽기 실패
       assert.equal(r2.level, "yellow");
     }
   } finally { fs.rmSync(root, { recursive: true, force: true }); }
+});
+
+// 2.144.6: 시각은 isoTime 하나로만 읽는다. 시간대 있는 ISO 문자열이고 실제 있는 날짜일 때만 유효, 그 밖은 깨진 시각.
+test("2.144.6 isoTime 경우 표", () => {
+  const Z = Date.parse("2026-12-20T00:00:00Z");
+  assert.equal(isoTime("2026-12-20T00:00:00Z"), Z);
+  assert.equal(isoTime("2026-12-20T00:00:00.123Z"), Z + 123);
+  assert.equal(isoTime("2026-12-20T09:00:00+09:00"), Z);
+  assert.equal(isoTime("2024-02-29T00:00:00Z"), Date.parse("2024-02-29T00:00:00Z"));
+  assert.equal(isoTime("+275760-09-13T00:00:00.000Z"), 8.64e15);
+  assert.equal(isoTime("-271821-04-20T00:00:00.000Z"), -8.64e15);
+  const bad = [0, 1766188800000, null, undefined, true, ["2026-12-20T00:00:00Z"], {}, new Date(), "", "  ", "2026", "2026-12-20", "2026-12-20T00:00:00",
+    "2026-12-20t00:00:00z", "2026-12-20 00:00:00Z", "2026-02-30T00:00:00Z", "2025-02-29T00:00:00Z", "2026-13-01T00:00:00Z", "2026-12-20T24:00:00Z",
+    "2026-12-20T00:60:00Z", "2026-12-20T00:00:00+24:00", "+275760-09-13T00:00:00.001Z"];
+  for (const v of bad) assert.ok(Number.isNaN(isoTime(v)), `NaN이어야 함: ${String(JSON.stringify(v))}`);
+});
+
+test("2.144.6 countRuns 깨진 시각: 0·배열·없는 날짜 실패는 실패 1건(고침 아님), 순찰은 0, 섞여도 두 순서 모두 1건", () => {
+  const since = NOW - 86400_000;
+  const fresh = hAt(1);
+  const f = (id, created_at) => ({ id, name: "ci", path: "ci.yml", event: "push", conclusion: "failure", created_at });
+  const p = (id, created_at) => ({ id, name: "orchestrator", path: "orchestrator.yml", event: "schedule", conclusion: "success", created_at });
+  for (const bad of [0, ["2026-12-20T00:00:00Z"], "2026-02-30T00:00:00Z"]) {
+    assert.equal(hTotal(countRuns([f(1, bad)], since)), 1, JSON.stringify(bad));
+    const c = countRuns([f(1, bad)], since, new Set([1]));
+    assert.equal(hTotal(c), 1); assert.equal(c.fixed, 0);
+    assert.equal(countRuns([p(2, bad)], since).patrol, 0);
+    for (const runs of [[f(3, fresh), f(3, bad)], [f(3, bad), f(3, fresh)]]) assert.equal(hTotal(countRuns(runs, since)), 1, JSON.stringify(runs));
+  }
+});
+
+test("2.144.6 failGroups 깨진 시각: 0·배열 실패는 묶음에 없고 유효 실패만 묶음", () => {
+  const since = NOW - 86400_000;
+  const r = (id, created_at) => ({ ...hRun(id, 12, "pm/c", "failure", 1), created_at });
+  const g = failGroups([r(1, 0), r(2, ["2026-12-20T00:00:00Z"]), r(3, "2026-02-30T00:00:00Z"), r(4, hAt(2))], since);
+  assert.equal(g.length, 1);
+  assert.deepEqual(g[0].ids, [4]);
+  assert.deepEqual(failGroups([r(1, 0), r(2, [])], since), []);
+});
+
+test("2.144.6 fixedFailIds 깨진 시각: 배열·숫자·없는 날짜 성공은 회복 아님, 같은 시각을 문자열로 주면 회복", async () => {
+  const since = NOW - 86400_000;
+  const grp = failGroups([hRun(1, 12, "pm/c", "failure", 4)], since);
+  const U = hUrl(12, 4, "pm/c");
+  const ids = async (created_at) => [...await fixedFailIds(fakeGh({ [U]: { total_count: 1, workflow_runs: [okRun({ created_at })] } }), "o/q", grp)];
+  assert.deepEqual(await ids([hAt(3)]), []);
+  assert.deepEqual(await ids(Date.parse(hAt(4)) + 3600_000), []);
+  assert.deepEqual(await ids("2026-02-30T00:00:00Z"), []);
+  assert.deepEqual(await ids(hAt(3)), [1]);
+});
+
+test("2.144.6 deniedTexts 깨진 시각: 0·배열 created_at은 센다, 유효하지만 since보다 이르면 뺀다", () => {
+  const since = NOW - 86400_000;
+  const url = "https://api.example/repos/o/q/issues/1";
+  const prs = (created_at) => [{ number: 1, created_at, body: "<!-- orch-run:1:1 -->\nPR본문" }];
+  const cm = (created_at) => [{ issue_url: url, created_at, body: "댓글" }];
+  for (const bad of [0, ["x"], "2026-02-30T00:00:00Z"]) {
+    assert.deepEqual(deniedTexts(prs(bad), [], since).length, 1, JSON.stringify(bad));
+    assert.deepEqual(deniedTexts(prs(hAt(1)), cm(bad), since), [prs(0)[0].body, "댓글"], JSON.stringify(bad));
+  }
+  const early = new Date(since - 1).toISOString();
+  assert.deepEqual(deniedTexts(prs(early), cm(early), since), []);
+});
+
+test("2.144.6 checkRepo 깨진 updated_at: 스텝 PR이 목록에서 버려지지 않고 본문 n번+댓글 1번 집계, 하루 경계 포함/제외", async () => {
+  const fresh = new Date(NOW - 3600_000).toISOString(), old = new Date(NOW - 2 * 86400_000).toISOString();
+  const url = "https://api.example/repos/o/q/issues/1";
+  const mk = (pr) => ({
+    "/repos/o/q/issues/comments": [{ issue_url: url, created_at: fresh, body: "권한에 막힌 호출: `Monitor`" }],
+    "/repos/o/q/issues": [],
+    "/repos/o/q/pulls": [pr],
+  });
+  const prBase = { number: 1, created_at: fresh, body: "<!-- orch-run:1:1 -->\n권한에 막힌 호출: `X×4`" };
+  const line = (r) => r.items.find((i) => /권한에 막힌 호출/.test(i.text));
+  const cases = [["0", 0], ["배열", ["x"]], ["없는 날짜", "2026-02-30T00:00:00Z"], ["null", null]];
+  for (const [name, updated_at] of cases) {
+    const r = await checkRepo(fakeGh(mk({ ...prBase, updated_at })), "o/q", NOW);
+    assert.match(line(r)?.text ?? "", /권한에 막힌 호출 5번 /, `updated_at ${name}: ${JSON.stringify(r.items)}`);
+  }
+  const rk = await checkRepo(fakeGh(mk({ ...prBase })), "o/q", NOW);
+  assert.match(line(rk)?.text ?? "", /권한에 막힌 호출 5번 /, "updated_at 키 누락");
+  const edge = await checkRepo(fakeGh(mk({ ...prBase, updated_at: new Date(NOW - 86400_000).toISOString() })), "o/q", NOW);
+  assert.match(line(edge)?.text ?? "", /권한에 막힌 호출 5번 /, "딱 하루 전은 포함");
+  // 같은 PR의 최신 댓글을 남겨 둔다: PR 필터가 이 PR을 잘못 포함하면 댓글이 집계돼 줄이 생긴다.
+  const gOut = fakeGh(mk({ ...prBase, created_at: old, updated_at: new Date(NOW - 86400_001).toISOString() }));
+  const out = await checkRepo(gOut, "o/q", NOW);
+  assert.ok(!line(out), JSON.stringify(out.items));
+  const gh = fakeGh(mk({ ...prBase, updated_at: 0 }));
+  await checkRepo(gh, "o/q", NOW);
+  assert.equal(gh.calls.filter(([, p]) => p.startsWith("/repos/o/q/pulls")).length, 1, "호출 수 늘지 않음");
 });
