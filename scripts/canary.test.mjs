@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { decide, permissionHint, readCanary, canaryMarker, trialBody, ENGINE_PATH_RE, TIMEOUT_MIN, followNext, FOLLOW_MIN, FOLLOW_EVERY_MS, engineTree, PRE_KEEP, FUTURE_SKEW_MIN, trialProblem, sandboxIssue, failEffects, tick } from "./canary.mjs";
+import { decide, permissionHint, readCanary, canaryMarker, trialBody, ENGINE_PATH_RE, TIMEOUT_MIN, followNext, FOLLOW_MIN, FOLLOW_EVERY_MS, engineTree, PRE_KEEP, FUTURE_SKEW_MIN, trialProblem, sandboxIssue, failEffects, tick, PARALLEL_MAX, parallelOk, compareEngineChange, engineTreeStrict } from "./canary.mjs";
 import { parsePlan, parallelPlan, parallelCap } from "./orch/core.mjs";
 import { stateMarker } from "./orch/core.mjs";
 
@@ -518,4 +518,509 @@ test("주간 잠금 카나리(2.146.0): tick이 잠금을 읽어 시험장에 �
   [s] = m.saved();
   assert.ok(!("lockWait" in s), "시작하면 미룸 표시를 지움");
   assert.equal(s.trial.sha, A);
+});
+
+// ---- 2.147.0 동시 실행 값은 정수 2~4만 통과
+const NOKEY = { state: { status: "done" }, labels: [], open: false };
+const PAR_OK = [2, 3, 4];
+const PAR_BAD = ["2", "3", [2], 2.5, 5, 100, 0, 1, -2, null, NaN, Infinity, true, {}];
+const preDec = (sandbox) => decide({ st: stOf(okTrial({ pr: 760, tree: "t" })), mainSha: B, changed: [], sandbox, ready: true, nowMs: NOW }).action;
+
+test("canary parallelOk: decide 표 — 정수 2~4만 통과", () => {
+  assert.equal(PARALLEL_MAX, 4);
+  for (const v of PAR_OK) {
+    assert.equal(parallelOk(v), true, String(v));
+    assert.equal(dec(okTrial(), done(v)).action, "pass", String(v));
+    assert.equal(preDec(done(v)), "pre-pass", `pre ${v}`);
+  }
+  for (const v of PAR_BAD) {
+    assert.equal(parallelOk(v), false, String(v));
+    assert.equal(dec(okTrial(), done(v)).action, "fail", String(v));
+    assert.equal(preDec(done(v)), "pre-fail", `pre ${String(v)}`);
+  }
+  assert.equal(parallelOk(undefined), false);
+  assert.equal(dec(okTrial(), NOKEY).action, "fail", "키 없음");
+  assert.match(dec(okTrial(), NOKEY).reason, /동시 실행 없이/);
+  assert.equal(preDec(NOKEY), "pre-fail", "키 없음 미리 시험");
+  assert.match(dec(okTrial(), done(1)).reason, /동시 실행 없이/);
+  assert.match(dec(okTrial(), done(null)).reason, /동시 실행 없이/);
+  assert.match(dec(okTrial(), done("2")).reason, /동시 실행 값이 정수 2~4가 아님\("2"\)/);
+  assert.match(dec(okTrial(), done(5)).reason, /#7의 동시 실행 값이 정수 2~4가 아님\(5\)/);
+  assert.ok(dec(okTrial(), done("x".repeat(100))).reason.length < 120);
+});
+
+test("canary parallelOk: 원문 — parallel >= 2 비교가 없음", async () => {
+  const fs = await import("node:fs");
+  const src = fs.readFileSync(new URL("./canary.mjs", import.meta.url), "utf8");
+  assert.equal(src.split("parallel >= 2").length - 1, 0);
+  assert.ok(src.includes("parallelOk(sandbox.state.parallel)"));
+});
+
+const OLD_PASSED = "c".repeat(40);
+const parTick = (parallel, trial = okTrial({ startedAt: ago(40) }), passed) => mocks(passed ? { ...stOf(trial), passed } : stOf(trial), {
+  boxGet: (p) => p === `/issues/${trial.issue}` ? { state: "closed", labels: [], body: `계획\n${stateMarker({ v: 1, status: "done", parallel })}` }
+    : p === "/contents/.github/workflows/orchestrator.yml" ? { content: Buffer.from("uses: x@engine-canary").toString("base64") } : null,
+});
+const stablePatch = (hr) => hr.filter((r) => r.m === "patch" && r.p === "/git/refs/heads/engine-stable");
+
+test("canary parallelOk: tick — 형식 틀린 값(배열·객체·참거짓·NaN)도 fail, 옮기지 않음", async () => {
+  for (const v of [[2], {}, true, NaN, 2.5, 5, 0]) {
+    const m = parTick(v);
+    assert.equal(await m.run(), "fail", JSON.stringify(v));
+    assert.equal(stablePatch(m.hr).length, 0, JSON.stringify(v));
+    assert.equal(failIssues(m.hr).length, 1, JSON.stringify(v));
+    assert.equal(m.saved()[0].failed.at(-1), A);
+  }
+});
+
+test("canary parallelOk: tick — 문자열 값은 fail, 2는 pass", async () => {
+  let m = parTick("2");
+  assert.equal(await m.run(), "fail");
+  assert.equal(stablePatch(m.hr).length, 0);
+  assert.equal(m.hr.filter((r) => r.m === "post" && r.p === "/git/refs").length, 0);
+  assert.equal(failIssues(m.hr).length, 1);
+  const [s] = m.saved();
+  assert.equal(s.failed.at(-1), A);
+  assert.notEqual(s.passed, A);
+  m = parTick(2);
+  assert.equal(await m.run(), "pass");
+  assert.equal(stablePatch(m.hr).length, 1);
+  assert.equal(failIssues(m.hr).length, 0);
+});
+
+test("canary parallelOk: tick — 실패해도 이전 passed 보존", async () => {
+  for (const v of ["2", [2], {}, true, NaN, 2.5, 5, 0, null]) {
+    const m = parTick(v, undefined, OLD_PASSED);
+    assert.equal(await m.run(), "fail", JSON.stringify(v));
+    const s = m.saved().at(-1);
+    assert.equal(s.passed, OLD_PASSED, `일반 ${JSON.stringify(v)}`);
+    assert.equal(s.failed.at(-1), A);
+  }
+  const m = parTick(5, okTrial({ sha: PRSHA, startedAt: ago(40), pr: 760, tree: "t-pr" }), OLD_PASSED);
+  assert.equal(await m.run(), "pre-fail");
+  const s = m.saved().at(-1);
+  assert.equal(s.passed, OLD_PASSED, "미리 시험");
+  assert.ok(!(s.pre ?? []).some((p) => p.sha === PRSHA));
+});
+
+// ---- 2.147.0 Step 2: compare 목록을 믿을 수 있을 때만 '엔진 변경'을 센다 + 대체 판정용 엄격 지문
+const ENG = "scripts/orch/main.mjs";
+const many = (n) => Array.from({ length: n }, (_, i) => ({ filename: `docs/f${i}.md`, status: "modified" }));
+
+test("canary compareEngineChange: 경우 표 1)~7)", () => {
+  const un = (reason) => ({ trusted: false, reason });
+  const ok = (changed) => ({ trusted: true, changed });
+  const cases = [
+    // 1) 객체 아님
+    ["null", null, un("응답 형식")],
+    ["배열", [], un("응답 형식")],
+    ["문자열", "ahead", un("응답 형식")],
+    // 2) diverged·behind — 목록 검사보다 먼저(files가 깨져 있어도)
+    ["diverged", { status: "diverged", files: [null] }, ok(["(engine-stable가 main 뒤가 아님: diverged)"])],
+    ["behind", { status: "behind" }, ok(["(engine-stable가 main 뒤가 아님: behind)"])],
+    // 3) 그 밖의 상태
+    ["상태 키 없음", { files: [] }, un("비교 상태")],
+    ["상태 빈 값", { status: "", files: [] }, un("비교 상태")],
+    ["상태 숫자", { status: 1, files: [] }, un("비교 상태")],
+    ["상태 weird", { status: "weird", files: [] }, un("비교 상태")],
+    // 4) files 없음·배열 아님
+    ["files 없음", { status: "ahead" }, un("파일 목록 없음")],
+    ["files 객체", { status: "ahead", files: { filename: ENG } }, un("파일 목록 없음")],
+    ["files null", { status: "identical", files: null }, un("파일 목록 없음")],
+    // 5) 깨진 항목
+    ["null 항목", { status: "ahead", files: [{ filename: ENG }, null] }, un("파일 항목 깨짐")],
+    ["filename 없음", { status: "ahead", files: [{ status: "modified" }] }, un("파일 항목 깨짐")],
+    ["filename 빈 값", { status: "ahead", files: [{ filename: "" }] }, un("파일 항목 깨짐")],
+    ["filename 숫자", { status: "ahead", files: [{ filename: 5 }] }, un("파일 항목 깨짐")],
+    ["renamed인데 previous 없음", { status: "ahead", files: [{ filename: "scripts/x.mjs", status: "renamed" }] }, un("파일 항목 깨짐")],
+    // 6) 상한
+    ["300개", { status: "ahead", files: many(300) }, un("파일 목록 300개 상한 — 잘렸을 수 있음")],
+    ["301개", { status: "ahead", files: many(301) }, un("파일 목록 300개 상한 — 잘렸을 수 있음")],
+    ["299개", { status: "ahead", files: many(299) }, ok([])],
+    ["299개 + 엔진", { status: "ahead", files: [...many(298), { filename: ENG }] }, ok([ENG])],
+    // 7) 정상
+    ["엔진 수정", { status: "ahead", files: [{ filename: ENG, status: "modified" }, { filename: "src/a.ts" }] }, ok([ENG])],
+    ["삭제된 엔진 파일", { status: "ahead", files: [{ filename: ".github/actions/x/action.yml", status: "removed" }] }, ok([".github/actions/x/action.yml"])],
+    ["rename 옛 경로만 엔진", { status: "ahead", files: [{ filename: "scripts/x.mjs", previous_filename: "scripts/orch/x.mjs", status: "renamed" }] }, ok(["scripts/orch/x.mjs"])],
+    ["rename 새 경로만 엔진", { status: "ahead", files: [{ filename: "scripts/orch/x.mjs", previous_filename: "scripts/x.mjs", status: "renamed" }] }, ok(["scripts/orch/x.mjs"])],
+    ["중복 제거", { status: "ahead", files: [{ filename: ENG, previous_filename: ENG, status: "renamed" }, { filename: ENG }] }, ok([ENG])],
+    ["엔진 아닌 파일만", { status: "ahead", files: [{ filename: "src/a.ts" }, { filename: "docs/b.md", status: "removed" }] }, ok([])],
+    ["빈 배열", { status: "identical", files: [] }, ok([])],
+  ];
+  for (const [name, cmp, want] of cases) assert.deepEqual(compareEngineChange(cmp), want, name);
+  assert.deepEqual(compareEngineChange({ status: "behind" }, "stable-x"), ok(["(stable-x가 main 뒤가 아님: behind)"]), "stableRef 인자");
+});
+
+test("canary compareEngineChange: 원문 — deploy-verify 함수를 쓰고 cmp.files ?? []가 없음", async () => {
+  const fs = await import("node:fs");
+  const src = fs.readFileSync(new URL("./canary.mjs", import.meta.url), "utf8");
+  assert.match(src, /import \{[^}]*\bchangedPaths\b[^}]*\} from "\.\/deploy-verify\.mjs"/);
+  assert.match(src, /import \{[^}]*\bfileEntriesOk\b[^}]*\} from "\.\/deploy-verify\.mjs"/);
+  assert.match(src, /import \{[^}]*\bCOMPARE_FILES_CAP\b[^}]*\} from "\.\/deploy-verify\.mjs"/);
+  assert.equal(src.split("cmp.files ?? []").length - 1, 0);
+  assert.ok(src.split("compareEngineChange(cmp").length - 1 >= 1, "tick이 compareEngineChange를 씀");
+});
+
+test("canary compareEngineChange: tick — 못 믿을 목록은 변경 없음이 아님", async () => {
+  const run = async (cmp) => {
+    const m = mocks({ failed: [] }, {
+      hubRoutes: {
+        "/git/ref/heads/engine-stable": { object: { sha: B } },
+        [`/compare/${B}...${A}`]: cmp,
+        "/git/ref/heads/engine-canary": { object: { sha: A } },
+      },
+      boxGet: () => null,   // 시험장 호출 파일 없음 → not-ready(시험장에 쓰지 않음)
+    });
+    const action = await m.run();
+    assert.equal(m.hr.filter((r) => r.m === "patch" && r.p === "/git/refs/heads/engine-stable").length, 0);
+    return action;
+  };
+  assert.equal(await run({ status: "ahead" }), "not-ready", "files 없음");
+  assert.equal(await run({ status: "ahead", files: many(300) }), "not-ready", "300개 상한");
+  assert.equal(await run({ status: "ahead", files: [null] }), "not-ready", "깨진 항목");
+  assert.equal(await run({ status: "weird", files: [] }), "not-ready", "이상한 상태");
+  assert.equal(await run({ status: "ahead", files: [{ filename: "src/a.ts" }] }), "idle", "믿을 수 있고 엔진 변경 없음");
+});
+
+test("canary engineTreeStrict: 깨진 응답은 null", () => {
+  const blob = (path, o = {}) => ({ type: "blob", mode: "100644", path, sha: "1".repeat(40), ...o });
+  const good = { truncated: false, tree: [blob(ENG), blob("README.md", { sha: "2".repeat(40) })] };
+  assert.match(engineTreeStrict(good), /^[0-9a-f]{16}$/);
+  assert.equal(engineTreeStrict(good), engineTree(good));
+  const { truncated, ...noTrunc } = good;
+  const cases = [
+    ["tree null", null],
+    ["tree 배열", [blob(ENG)]],
+    ["truncated 키 없음", noTrunc],
+    ["truncated true", { ...good, truncated: true }],
+    ["truncated 문자열", { ...good, truncated: "false" }],
+    ["tree.tree 배열 아님", { truncated: false, tree: { 0: blob(ENG) } }],
+    ["tree.tree 없음", { truncated: false }],
+    ["null 항목", { truncated: false, tree: [blob(ENG), null] }],
+    ["배열 항목", { truncated: false, tree: [blob(ENG), []] }],
+    ["path 빈 값", { truncated: false, tree: [blob(ENG), blob("")] }],
+    ["path 숫자", { truncated: false, tree: [blob(ENG), blob(5)] }],
+    ["엔진 mode 없음", { truncated: false, tree: [blob(ENG, { mode: undefined })] }],
+    ["엔진 sha 없음", { truncated: false, tree: [blob(ENG, { sha: undefined })] }],
+    ["엔진 파일 0개", { truncated: false, tree: [blob("README.md"), { type: "tree", path: "scripts/orch", mode: "040000", sha: "3".repeat(40) }] }],
+    ["빈 목록", { truncated: false, tree: [] }],
+  ];
+  for (const [name, t] of cases) assert.equal(engineTreeStrict(t), null, name);
+  // 같은 엔진 항목이 양쪽 모두 mode(sha)가 빠짐 → 둘 다 null이라 '같음'으로 못 씀(engineTree는 같은 값을 냄)
+  for (const k of ["mode", "sha"]) {
+    const x = { truncated: false, tree: [blob(ENG, { [k]: undefined }), blob("README.md")] };
+    const y = { truncated: false, tree: [blob(ENG, { [k]: undefined }), blob("docs/a.md")] };
+    assert.equal(engineTree(x), engineTree(y), `engineTree는 ${k} 빠진 두 응답을 같다고 봄`);
+    assert.equal(engineTreeStrict(x), null, k);
+    assert.equal(engineTreeStrict(y), null, k);
+  }
+});
+
+test("canary engineTreeStrict: type·mode·sha 형식이 틀리면 전체 null", () => {
+  const blob = (path, o = {}) => ({ type: "blob", mode: "100644", path, sha: "1".repeat(40), ...o });
+  // (i) 엔진 경로인데 type 'blbo' — engineTree는 조용히 빼고 값을 내지만 엄격판은 null
+  const typo = { truncated: false, tree: [blob(ENG), blob("scripts/orch/core.mjs", { type: "blbo" })] };
+  assert.match(engineTree(typo), /^[0-9a-f]{16}$/, "engineTree는 값을 냄");
+  assert.equal(engineTree(typo), engineTree({ truncated: false, tree: [blob(ENG)] }), "engineTree는 틀린 항목을 빼서 지문이 같아짐");
+  assert.equal(engineTreeStrict(typo), null, "엄격판만 null");
+  // (ii) 엔진 아닌 경로에 'blbo'
+  assert.equal(engineTreeStrict({ truncated: false, tree: [blob(ENG), blob("README.md", { type: "blbo" })] }), null, "비엔진 blbo");
+  // (iii) type이 숫자·null·배열·빈 값·대문자
+  for (const type of [1, null, ["blob"], "", "Blob", undefined]) {
+    assert.equal(engineTreeStrict({ truncated: false, tree: [blob(ENG), blob("README.md", { type })] }), null, `type ${JSON.stringify(type)}`);
+  }
+  // (iv) 엔진 blob의 mode·sha 형식
+  const bad = [
+    ["mode 배열", { mode: ["100644"] }], ["mode 숫자", { mode: 100644 }], ["mode 5자", { mode: "10064" }], ["mode 8 포함", { mode: "100648" }],
+    ["sha 배열", { sha: ["1".repeat(40)] }], ["sha 숫자", { sha: 1111111111 }], ["sha 대문자", { sha: "A".repeat(40) }], ["sha 39자", { sha: "1".repeat(39) }],
+  ];
+  for (const [name, o] of bad) assert.equal(engineTreeStrict({ truncated: false, tree: [blob(ENG, o)] }), null, name);
+  // 엔진 아닌 blob의 mode·sha는 지문에 안 들어가므로 따지지 않음
+  const plain = { truncated: false, tree: [blob(ENG), blob("README.md", { mode: 1, sha: "x" })] };
+  assert.equal(engineTreeStrict(plain), engineTree(plain));
+  // (v) type 'tree'·'commit'이 섞인 정상 응답은 통과, 순서 무관
+  const mixed = { truncated: false, tree: [
+    { type: "tree", path: "scripts/orch", mode: "040000", sha: "3".repeat(40) },
+    blob(ENG), blob(".github/workflows/engine-x.yml", { sha: "4".repeat(40) }),
+    { type: "commit", path: "vendor/sub", mode: "160000", sha: "5".repeat(40) },
+  ] };
+  assert.match(engineTreeStrict(mixed), /^[0-9a-f]{16}$/);
+  assert.equal(engineTreeStrict(mixed), engineTree(mixed));
+  assert.equal(engineTreeStrict({ ...mixed, tree: [...mixed.tree].reverse() }), engineTreeStrict(mixed), "순서 무관");
+});
+
+test("canary parallelOk: tick — 미리 시험 parallel 5는 pre-fail", async () => {
+  const m = parTick(5, okTrial({ sha: PRSHA, startedAt: ago(40), pr: 760, tree: "t-pr" }));
+  assert.equal(await m.run(), "pre-fail");
+  assert.equal(stablePatch(m.hr).length, 0);
+  const [s] = m.saved();
+  assert.ok(!(s.pre ?? []).some((p) => p.sha === PRSHA));
+  assert.equal(s.failed.at(-1), PRSHA);
+});
+
+// ---- 2.147.0 Step 3: tick — 믿을 수 없는 compare 목록은 엔진 지문(engineTreeStrict) 대조, 모르면 시험 시작
+const NOROUTE = Symbol("라우트 없음");
+const eBlob = (ch, o = {}) => ({ type: "blob", mode: "100644", path: ENG, sha: ch.repeat(40), ...o });
+const tOf = (...entries) => ({ truncated: false, tree: entries });
+const TREE_B = tOf(eBlob("1")), TREE_A = tOf(eBlob("2"));
+const CALLER = "/contents/.github/workflows/orchestrator.yml";
+const boxCaller = (ready) => (p) => {
+  if (p !== CALLER) throw new Error(`box 허용 안 됨: ${p}`);
+  return { content: Buffer.from(ready ? "uses: x@engine-canary" : "uses: x@engine-stable").toString("base64") };
+};
+/** 시작(start) 경로가 부르는 것을 모두 채운 모의. cmp·treeB·treeA가 NOROUTE면 그 라우트를 빼서 hub.get이 예외를 던진다. */
+function uMocks({ cmp = { status: "ahead" }, treeB = TREE_B, treeA = TREE_A, st = { failed: [], pre: [] }, ready = true, readLock } = {}) {
+  const hubRoutes = { "/git/ref/heads/engine-stable": { object: { sha: B } }, "/git/ref/heads/engine-canary": null };
+  if (cmp !== NOROUTE) hubRoutes[`/compare/${B}...${A}`] = cmp;
+  if (treeB !== NOROUTE) hubRoutes[`/git/trees/${B}?recursive=1`] = treeB;
+  if (treeA !== NOROUTE) hubRoutes[`/git/trees/${A}?recursive=1`] = treeA;
+  return mocks(st, { hubRoutes, boxGet: boxCaller(ready), ...(readLock ? { readLock } : {}) });
+}
+const treesReq = (hr, sha) => hr.filter((r) => r.m === "get" && r.p === `/git/trees/${sha}?recursive=1`).length;
+const anyTreesReq = (hr) => hr.filter((r) => r.m === "get" && r.p.startsWith("/git/trees/")).length;
+const refsPost = (hr) => hr.filter((r) => r.m === "post" && r.p === "/git/refs").length;
+const refWrites = (hr) => hr.filter((r) => (r.m === "post" && r.p === "/git/refs") || (r.m === "patch" && r.p.startsWith("/git/refs/"))).length;
+/** 잠금 중으로 답하며 호출 횟수를 세는 readLock. */
+const lockCounter = () => { const c = { n: 0 }; c.fn = async () => { c.n++; return { lock: LOCK }; }; return c; };
+const planPosts = (br) =>br.filter((r) => r.m === "post" && r.p === "/issues" && String(r.body?.title ?? "").startsWith("[plan] 엔진 카나리")).length;
+
+test("canary tick 2.147.0: 못 믿을 목록 — 지문 다르면 start, 같으면 idle", async () => {
+  // (a) files 키 없음 + 지문 다름 + 준비됨
+  let m = uMocks();
+  assert.equal(await m.run(), "start");
+  assert.equal(refsPost(m.hr), 1);
+  assert.equal(stablePatch(m.hr).length, 0);
+  assert.equal(planPosts(m.br), 1);
+  assert.equal(treesReq(m.hr, B), 1);
+  assert.equal(treesReq(m.hr, A), 1, "A 트리는 대체 판정·mainTree가 같이 써도 1회");
+  assert.equal(m.saved().at(-1).trial.sha, A);
+  // (b) files 키 없음 + 지문 같음 (잠금 중이어도 잠금을 읽지 않음)
+  const lk = lockCounter();
+  m = uMocks({ treeB: TREE_A, readLock: lk.fn });
+  assert.equal(await m.run(), "idle");
+  assert.equal(lk.n, 0);
+  assert.equal(refWrites(m.hr), 0);
+  assert.equal(stablePatch(m.hr).length, 0);
+  assert.equal(planPosts(m.br), 0);
+  assert.equal(m.saved().length, 0);
+  assert.equal(treesReq(m.hr, B), 1);
+  assert.equal(treesReq(m.hr, A), 1);
+});
+
+test("canary tick 2.147.0: 300개 상한은 지문 대조, 299개는 믿고 트리 요청 없음", async () => {
+  // (c) 300개(엔진 아닌 파일만) + 지문 다름
+  let m = uMocks({ cmp: { status: "ahead", files: many(300) } });
+  assert.equal(await m.run(), "start");
+  assert.equal(stablePatch(m.hr).length, 0);
+  assert.equal(refsPost(m.hr), 1);
+  assert.equal(planPosts(m.br), 1);
+  assert.equal(treesReq(m.hr, B), 1);
+  assert.equal(treesReq(m.hr, A), 1);
+  // 300개 + 지문 같음은 idle(믿을 수 없어도 엔진이 같음을 확인)
+  m = uMocks({ cmp: { status: "ahead", files: many(300) }, treeB: TREE_A });
+  assert.equal(await m.run(), "idle");
+  assert.equal(refWrites(m.hr), 0);
+  assert.equal(planPosts(m.br), 0);
+  assert.equal(treesReq(m.hr, B), 1);
+  assert.equal(treesReq(m.hr, A), 1);
+  // (d) 299개(엔진 아닌 파일만) — 믿을 수 있는 목록, 트리 요청 0
+  const lk = lockCounter();
+  m = uMocks({ cmp: { status: "ahead", files: many(299) }, readLock: lk.fn });
+  assert.equal(await m.run(), "idle");
+  assert.equal(anyTreesReq(m.hr), 0);
+  assert.equal(refWrites(m.hr), 0);
+  assert.equal(planPosts(m.br), 0);
+  assert.equal(lk.n, 0);
+});
+
+test("canary tick 2.147.0: rename·삭제로 직접 감지하면 stable 지문을 읽지 않음", async () => {
+  // (e) rename 옛 경로가 엔진
+  let m = uMocks({ cmp: { status: "ahead", files: [{ filename: "scripts/x.mjs", previous_filename: "scripts/orch/x.mjs", status: "renamed" }] } });
+  assert.equal(await m.run(), "start");
+  assert.equal(treesReq(m.hr, B), 0);
+  assert.equal(treesReq(m.hr, A), 1, "기존 mainTree 계산 1회");
+  assert.equal(stablePatch(m.hr).length, 0);
+  assert.equal(refsPost(m.hr), 1);
+  assert.equal(planPosts(m.br), 1);
+  // (k) 삭제된 엔진 파일만
+  m = uMocks({ cmp: { status: "ahead", files: [{ filename: ".github/actions/x/action.yml", status: "removed" }] } });
+  assert.equal(await m.run(), "start");
+  assert.equal(treesReq(m.hr, B), 0);
+  assert.equal(treesReq(m.hr, A), 1, "기존 mainTree 계산 1회");
+  assert.equal(stablePatch(m.hr).length, 0);
+  assert.equal(refsPost(m.hr), 1);
+  assert.equal(planPosts(m.br), 1);
+});
+
+test("canary tick 2.147.0: 지문 하나를 못 읽어도 start, 같은 트리는 한 번만 요청", async () => {
+  // (f) B 지문 라우트 없음
+  let m = uMocks({ treeB: NOROUTE });
+  assert.equal(await m.run(), "start");
+  assert.equal(treesReq(m.hr, A), 1);
+  assert.equal(treesReq(m.hr, B), 1);
+  assert.equal(stablePatch(m.hr).length, 0);
+  assert.equal(refsPost(m.hr), 1);
+  assert.equal(planPosts(m.br), 1);
+  // (f2) A 지문 라우트 없음 — 실패한 main 지문을 mainTree 계산에서 다시 읽지 않음
+  m = uMocks({ treeA: NOROUTE });
+  assert.equal(await m.run(), "start");
+  assert.equal(treesReq(m.hr, A), 1);
+  assert.equal(treesReq(m.hr, B), 1);
+  assert.equal(stablePatch(m.hr).length, 0);
+  assert.equal(refsPost(m.hr), 1);
+  assert.equal(planPosts(m.br), 1);
+  // 둘 다 못 읽음(null === null)도 같음이 아님
+  m = uMocks({ treeA: NOROUTE, treeB: NOROUTE });
+  assert.equal(await m.run(), "start");
+  assert.equal(treesReq(m.hr, A), 1);
+  assert.equal(treesReq(m.hr, B), 1);
+  assert.equal(stablePatch(m.hr).length, 0);
+  assert.equal(refsPost(m.hr), 1);
+  assert.equal(planPosts(m.br), 1);
+});
+
+test("canary tick 2.147.0: compare 예외는 잡지 않고 실패(ref·기록 쓰기 0)", async () => {
+  // (g)
+  const m = uMocks({ cmp: NOROUTE });
+  await assert.rejects(m.run(), /hub 모의에 없음: \/compare\//);
+  assert.equal(refWrites(m.hr), 0);
+  assert.equal(stablePatch(m.hr).length, 0);
+  assert.equal(m.hr.filter((r) => r.p.startsWith("/git/refs")).length, 0);
+  assert.equal(m.saved().length, 0);
+  assert.equal(planPosts(m.br), 0);
+  assert.equal(anyTreesReq(m.hr), 0, "compare 전·예외 뒤 트리 조회 없음");
+  assert.equal(treesReq(m.hr, B), 0);
+  assert.equal(treesReq(m.hr, A), 0);
+});
+
+test("canary tick 2.147.0: 양쪽이 같은 방식으로 깨진 응답은 같음으로 치지 않음", async () => {
+  // (i) 양쪽에 똑같은 응답 — 옛 비교(engineTree)였으면 대부분 같은 지문
+  const { truncated, ...noTrunc } = tOf(eBlob("1"));
+  const broken = [
+    ["엔진 mode 없음", tOf(eBlob("1", { mode: undefined }))],
+    ["엔진 sha 없음", tOf(eBlob("1", { sha: undefined }))],
+    ["truncated 키 없음", noTrunc],
+    ["truncated true", { ...tOf(eBlob("1")), truncated: true }],
+    ["엔진 파일 0개", tOf({ type: "blob", mode: "100644", path: "README.md", sha: "1".repeat(40) })],
+  ];
+  for (const [name, t] of broken) {
+    const m = uMocks({ treeB: t, treeA: t });
+    assert.equal(await m.run(), "start", name);
+    assert.equal(stablePatch(m.hr).length, 0, name);
+    assert.equal(treesReq(m.hr, A), 1, name);
+    assert.equal(treesReq(m.hr, B), 1, name);
+    assert.equal(refsPost(m.hr), 1, name);
+    assert.equal(planPosts(m.br), 1, name);
+  }
+});
+
+test("canary tick 2.147.0: 일부 항목이 지문에서 조용히 빠지는 응답도 start", async () => {
+  // (i2) 정상 엔진 blob 하나 + 엔진 경로 항목 type 'blbo' — engineTree는 그 항목을 빼서 두 지문이 같아짐
+  const typo = (ch) => tOf(eBlob("1"), { type: "blbo", mode: "100644", path: "scripts/orch/core.mjs", sha: ch.repeat(40) });
+  assert.equal(engineTree(typo("3")), engineTree(typo("4")), "옛 engineTree였다면 같음(idle)");
+  for (const [name, tb, ta] of [
+    ["blbo sha 다름", typo("3"), typo("4")],
+    ["blbo sha 같음", typo("3"), typo("3")],
+    ["mode 배열", tOf(eBlob("1", { mode: ["100644"] })), tOf(eBlob("1", { mode: ["100644"] }))],
+    ["sha 배열", tOf(eBlob("1", { sha: ["1".repeat(40)] })), tOf(eBlob("1", { sha: ["1".repeat(40)] }))],
+  ]) {
+    const m = uMocks({ treeB: tb, treeA: ta });
+    assert.equal(await m.run(), "start", name);
+    assert.equal(stablePatch(m.hr).length, 0, name);
+    assert.equal(refsPost(m.hr), 1, name);
+    assert.equal(planPosts(m.br), 1, name);
+    assert.equal(treesReq(m.hr, B), 1, name);
+    assert.equal(treesReq(m.hr, A), 1, name);
+  }
+});
+
+test("canary tick 2.147.0: 깨진 항목이 든 트리 응답도 예외 없이 start, 트리 요청 1회", async () => {
+  // Codex 지적: main 트리에 깨진 항목이 있으면 엄격 지문은 null인데 mainTree(engineTree) 계산이 예외를 던지던 회귀
+  const bad = (o) => ({ ...eBlob("2"), ...o });
+  const weird = { toString: null };
+  const cases = [
+    ["null 항목", tOf(eBlob("2"), null)],
+    ["문자열 항목", tOf(eBlob("2"), "x")],
+    ["숫자 항목", tOf(eBlob("2"), 42)],
+    ["mode {toString:null}", tOf(bad({ mode: weird }))],
+    ["sha {toString:null}", tOf(bad({ sha: weird }))],
+    ["path {toString:null}", tOf(bad({ path: weird }))],
+  ];
+  for (const [name, t] of cases) {
+    // main(A)쪽만 깨짐, 양쪽 똑같이 깨짐, stable(B)쪽만 깨짐
+    for (const [side, treeB, treeA] of [["A만", TREE_B, t], ["양쪽", t, t], ["B만", t, TREE_A]]) {
+      const label = `${name} — ${side}`;
+      const m = uMocks({ treeB, treeA });
+      assert.equal(await m.run(), "start", label);
+      assert.equal(stablePatch(m.hr).length, 0, label);
+      assert.equal(refsPost(m.hr), 1, label);
+      assert.equal(planPosts(m.br), 1, label);
+      assert.equal(treesReq(m.hr, B), 1, label);
+      assert.equal(treesReq(m.hr, A), 1, label);
+    }
+  }
+});
+
+test("canary tick 2.147.0: 못 믿을 목록은 pass-tree·실패 이력·준비 전 규칙을 따름", async () => {
+  // (l) st.pre에 main 지문(engineTree)과 같은 항목이 있어도 '('로 시작하므로 pass-tree 아님
+  const mainT = engineTree(TREE_A);
+  let m = uMocks({ st: { failed: [], pre: [{ sha: PRSHA, pr: 760, tree: mainT, issue: 900 }] } });
+  assert.equal(await m.run(), "start");
+  assert.equal(stablePatch(m.hr).length, 0);
+  assert.equal(refsPost(m.hr), 1);
+  assert.equal(planPosts(m.br), 1);
+  assert.equal(treesReq(m.hr, B), 1);
+  assert.equal(treesReq(m.hr, A), 1);
+  // (m) 실패 이력 — 잠금 중이어도 잠금을 읽지 않음
+  let lk = lockCounter();
+  m = uMocks({ st: { failed: [A], pre: [] }, readLock: lk.fn });
+  assert.equal(await m.run(), "idle");
+  assert.equal(lk.n, 0);
+  assert.equal(refWrites(m.hr), 0);
+  assert.equal(planPosts(m.br), 0);
+  assert.equal(treesReq(m.hr, B), 1);
+  assert.equal(treesReq(m.hr, A), 1);
+  // (m) 준비 전 — engine-canary는 두고 시험 계획은 안 엶(시험을 새로 열 차례가 아니므로 잠금도 안 읽음)
+  lk = lockCounter();
+  m = uMocks({ ready: false, readLock: lk.fn });
+  assert.equal(await m.run(), "not-ready");
+  assert.equal(lk.n, 0);
+  assert.equal(refsPost(m.hr), 1);
+  assert.equal(planPosts(m.br), 0);
+  assert.equal(stablePatch(m.hr).length, 0);
+  assert.equal(treesReq(m.hr, B), 1);
+  assert.equal(treesReq(m.hr, A), 1);
+});
+
+test("canary tick 2.147.0: 주간 잠금 — 못 믿을 목록·지문 다름이면 lock-wait, 지문 같으면 잠금 안 읽음", async () => {
+  // (n)
+  let calls = 0;
+  let m = uMocks({ readLock: async () => { calls++; return { lock: LOCK }; } });
+  assert.equal(await m.run(), "lock-wait");
+  assert.equal(calls, 1);
+  assert.equal(refWrites(m.hr), 0);
+  assert.equal(planPosts(m.br), 0);
+  assert.equal(m.saved().at(-1).lockWait, A);
+  assert.equal(treesReq(m.hr, B), 1);
+  assert.equal(treesReq(m.hr, A), 1);
+  // 읽기 예외는 안 잠김
+  m = uMocks({ readLock: async () => { throw new Error("502"); } });
+  assert.equal(await m.run(), "start");
+  assert.equal(planPosts(m.br), 1);
+  assert.equal(refsPost(m.hr), 1);
+  assert.equal(stablePatch(m.hr).length, 0);
+  assert.equal(treesReq(m.hr, B), 1);
+  assert.equal(treesReq(m.hr, A), 1);
+  // 지문 같음 + 잠금 중 → 잠금을 읽지 않고 idle
+  calls = 0;
+  m = uMocks({ treeB: TREE_A, readLock: async () => { calls++; return { lock: LOCK }; } });
+  assert.equal(await m.run(), "idle");
+  assert.equal(calls, 0);
+  assert.equal(refWrites(m.hr), 0);
+  assert.equal(treesReq(m.hr, B), 1);
+  assert.equal(treesReq(m.hr, A), 1);
+  // 실패 이력으로 idle + 잠금 중 → 잠금을 읽지 않음
+  m = uMocks({ st: { failed: [A], pre: [] }, readLock: async () => { calls++; return { lock: LOCK }; } });
+  assert.equal(await m.run(), "idle");
+  assert.equal(calls, 0);
 });

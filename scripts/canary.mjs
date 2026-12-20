@@ -16,6 +16,7 @@ import { isoTime } from "./health.mjs";
 import { readWeeklyLock } from "./orch/weekly-lock.mjs";
 import { isWeeklyLock } from "./orch/core.mjs";
 import { TEST_FILE } from "./orch/test-switches.mjs";
+import { changedPaths, fileEntriesOk, COMPARE_FILES_CAP } from "./deploy-verify.mjs";
 
 export const ENGINE_PATH_RE = /^(scripts\/orch\/|\.github\/workflows\/engine-|\.github\/actions\/)/;
 export const TIMEOUT_MIN = 120;
@@ -73,6 +74,39 @@ export function engineTree(tree) {
 }
 export const PRE_KEEP = 5;
 
+const TREE_TYPES = new Set(["blob", "tree", "commit"]);
+/**
+ * 2.147.0 엄격 지문: compare 목록을 못 믿을 때 두 커밋의 엔진을 대조하는 데만 쓴다(engineTree는 그대로).
+ * engineTree는 type이 'blob'이 아닌 항목을 조용히 빼서 깨진 응답끼리 지문이 같아질 수 있다 — 여기서는 항목 하나라도
+ * 형식이 틀리면(엔진 경로 아닌 것 포함) 전체를 null로 한다. 잘림(truncated가 정확히 false가 아님)·엔진 blob 0개도 null.
+ */
+export function engineTreeStrict(tree) {
+  if (!isObj(tree) || tree.truncated !== false || !Array.isArray(tree.tree)) return null;
+  let engineBlobs = 0;
+  for (const e of tree.tree) {
+    if (!isObj(e) || typeof e.path !== "string" || e.path === "" || typeof e.type !== "string" || !TREE_TYPES.has(e.type)) return null;
+    if (e.type !== "blob" || !ENGINE_PATH_RE.test(e.path)) continue;
+    if (typeof e.mode !== "string" || !/^[0-7]{6}$/.test(e.mode)) return null;
+    if (typeof e.sha !== "string" || !HEX40.test(e.sha)) return null;
+    engineBlobs++;
+  }
+  return engineBlobs ? engineTree(tree) : null;
+}
+
+/**
+ * 2.147.0: engine-stable…main compare 응답에서 바뀐 엔진 파일. 목록을 믿을 수 없으면(형식·상태·잘림·깨진 항목)
+ * '변경 없음'으로 치지 않고 { trusted: false, reason }을 돌려준다. diverged·behind는 목록 검사보다 먼저 본다.
+ */
+export function compareEngineChange(cmp, stableRef = "engine-stable") {
+  if (!isObj(cmp)) return { trusted: false, reason: "응답 형식" };
+  if (cmp.status === "diverged" || cmp.status === "behind") return { trusted: true, changed: [`(${stableRef}가 main 뒤가 아님: ${cmp.status})`] };
+  if (cmp.status !== "ahead" && cmp.status !== "identical") return { trusted: false, reason: "비교 상태" };
+  if (!Array.isArray(cmp.files)) return { trusted: false, reason: "파일 목록 없음" };
+  if (!fileEntriesOk(cmp.files)) return { trusted: false, reason: "파일 항목 깨짐" };
+  if (cmp.files.length >= COMPARE_FILES_CAP) return { trusted: false, reason: `파일 목록 ${COMPARE_FILES_CAP}개 상한 — 잘렸을 수 있음` };
+  return { trusted: true, changed: [...new Set(changedPaths(cmp.files).filter((f) => ENGINE_PATH_RE.test(f)))] };
+}
+
 /** 진행 중 시험 기록이 멀쩡하면 null, 깨졌으면 { reason, pre }(pre: 미리 시험으로 보고 pre-fail로 끝낼지). decide와 tick이 같이 쓴다. */
 export function trialProblem(t, nowMs) {
   const pre = isObj(t) && posInt(t.pr);
@@ -107,6 +141,12 @@ export function failEffects(st) {
   };
 }
 
+export const PARALLEL_MAX = 4;   // scripts/orch/core.mjs parallelCap의 상한과 같음
+/** 2.147.0: 시험장 state.parallel이 통과할 값인지 — 정수 2~4만(문자열·소수·범위 밖·NaN은 아님). */
+export function parallelOk(p) {
+  return Number.isInteger(p) && p >= 2 && p <= PARALLEL_MAX;
+}
+
 /**
  * 이번 차례에 할 일.
  * @param st       기록(readCanary)
@@ -132,7 +172,11 @@ export function decide({ st, mainSha, changed, sandbox, ready, nowMs, mainTree =
     const kicks = t.kicks === undefined ? 0 : Number.isInteger(t.kicks) && t.kicks >= 0 ? t.kicks : null;   // 깨진 kicks면 더 붙이지 않음
     const status = sandbox?.state?.status;
     // 2.23.3: 동시 실행(기본 2)으로 돌지 않았으면 통과가 아니다 — 동시 실행 경로를 안 거친 엔진이 모든 프로젝트로 가지 않게.
-    if (status === "done" && !(sandbox.state.parallel >= 2)) return { action: "fail", reason: `시험장 #${t.issue}이 스텝 동시 실행 없이 끝남(시험장 ORCH_PARALLEL이 1이거나 엔진이 동시 실행을 고르지 않음)` };
+    if (status === "done" && !parallelOk(sandbox.state.parallel)) {
+      const p = sandbox.state.parallel;
+      if (p === 1 || p === null || p === undefined) return { action: "fail", reason: `시험장 #${t.issue}이 스텝 동시 실행 없이 끝남(시험장 ORCH_PARALLEL이 1이거나 엔진이 동시 실행을 고르지 않음)` };
+      return { action: "fail", reason: `시험장 #${t.issue}의 동시 실행 값이 정수 2~${PARALLEL_MAX}가 아님(${String(JSON.stringify(p)).slice(0, 40)})` };
+    }
     if (status === "done") return { action: "pass", reason: `시험장 #${t.issue} 완료(동시 실행 ${sandbox.state.parallel})` };
     if (status === "blocked" || status === "cancelled") return { action: "fail", reason: `시험장 #${t.issue} ${status === "blocked" ? "중단" : "취소"}${sandbox.state.reason ? `: ${String(sandbox.state.reason).slice(0, 200)}` : ""}` };
     if (sandbox && !sandbox.open) return { action: "fail", reason: `시험장 #${t.issue}이 끝나지 않고 닫힘` };
@@ -224,14 +268,35 @@ export async function tick(candidateIn = null, io = {}) {
     if (line) await hub.post(`/issues/${rec.number}/comments`, { body: line });
   };
 
+  // 2.147.0: /git/trees 원본 응답은 sha별로 tick 안에서 한 번만 읽는다(실패도 null로 기억해 다시 요청하지 않음).
+  const rawTrees = new Map();
+  const rawTree = (sha) => {
+    if (!rawTrees.has(sha)) {
+      rawTrees.set(sha, Promise.resolve().then(() => hub.get(`/git/trees/${sha}?recursive=1`)).catch((e) => { log(`엔진 지문 못 읽음(${sha.slice(0, 7)}): ${e.message}`); return null; }));
+    }
+    return rawTrees.get(sha);
+  };
+
   const mainSha = (await hub.get("/git/ref/heads/main")).object.sha;
   const stable = await hub.get(`/git/ref/heads/${stableRef}`, { allow404: true });
   let changed = [];
   if (!stable) changed = [`(${stableRef} 없음)`];
   else if (stable.object.sha !== mainSha) {
-    const cmp = await hub.get(`/compare/${stable.object.sha}...${mainSha}`);
-    changed = (cmp.files ?? []).map((f) => f.filename).filter((f) => ENGINE_PATH_RE.test(f));
-    if (cmp.status === "diverged" || cmp.status === "behind") changed = [`(${stableRef}가 main 뒤가 아님: ${cmp.status})`];
+    const cmp = await hub.get(`/compare/${stable.object.sha}...${mainSha}`);   // 요청 예외는 잡지 않음(실패로 끝냄)
+    const c = compareEngineChange(cmp, stableRef);
+    if (c.trusted) changed = c.changed;
+    else {
+      // 목록을 못 믿으면 두 커밋의 엔진 엄격 지문을 대조한다. 둘 다 읽혔고 같을 때만 '변경 없음', 모르면 시험한다.
+      const fromTree = engineTreeStrict(await rawTree(stable.object.sha));
+      const toTree = engineTreeStrict(await rawTree(mainSha));
+      if (fromTree !== null && toTree !== null && fromTree === toTree) {
+        changed = [];
+        log(`비교 목록을 믿을 수 없어(${c.reason}) 엔진 지문으로 확인: 같음`);
+      } else {
+        changed = [`(비교 목록을 믿을 수 없음: ${c.reason})`];
+        log(`비교 목록을 믿을 수 없어(${c.reason}) 엔진 지문으로 확인: ${fromTree === null || toTree === null ? "지문을 못 구함" : "다름"}`);
+      }
+    }
   }
   let sandbox = null;
   let ready = false;
@@ -247,7 +312,11 @@ export async function tick(candidateIn = null, io = {}) {
   }
 
   // 2.144.1 미리 시험: 지문은 필요할 때만 읽는다(못 읽으면 null → 미리 시험 결과를 안 씀, 예전처럼 시험).
-  const treeOf = async (sha) => { try { return engineTree(await hub.get(`/git/trees/${sha}?recursive=1`)); } catch (e) { log(`엔진 지문 못 읽음(${sha.slice(0, 7)}): ${e.message}`); return null; } };
+  // 원본은 rawTree 기억을 쓰고, 지문 계산 예외(깨진 항목)도 예전처럼 null로 한다(시험은 그대로 진행).
+  const treeOf = async (sha) => {
+    const raw = await rawTree(sha);
+    try { return engineTree(raw); } catch (e) { log(`엔진 지문 못 구함(${sha.slice(0, 7)}): ${e.message}`); return null; }
+  };
   const mainTree = !st.trial && (changed.length || candidateIn) ? await treeOf(mainSha) : null;
   let candidate = null;
   if (!st.trial && !changed.length && candidateIn?.sha) {
