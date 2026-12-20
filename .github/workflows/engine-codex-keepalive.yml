@@ -1,0 +1,75 @@
+# Codex 로그인 지킴이 (엔진 2.16.0, docs/IMPROVE_2026-12.md PR2 4번).
+# 암호화된 Codex 로그인 캐시(codex-login.yml이 저장)를 꺼내 보고 풀리는지만 확인한다. GitHub은 7일 동안 안 쓴 캐시를 지우는데,
+# 꺼내 보는 것만으로 '쓴 것'이 되어 로그인이 사라지지 않는다. 없거나 안 풀리면 사람 할 일(orch:human)에 다시 로그인 줄을 넣고,
+# 살아나면 지운다(scripts/orch/keepalive.mjs). Codex를 실행하지 않고 사용량도 쓰지 않는다.
+# 엔진 본문(재사용 워크플로). 저장소마다 있는 얇은 호출 파일 codex-keepalive.yml이 부른다 — 트리거는 호출 파일에.
+name: engine-codex-keepalive
+
+on:
+  workflow_call:
+    inputs:
+      engine_ref: { required: false, type: string, default: '' }   # 허브 브랜치·SHA (프로젝트: engine-stable, 카나리: engine-canary, 허브: main)
+    secrets:
+      CODEX_AUTH_KEY: { required: false }
+
+permissions: {}
+
+jobs:
+  keepalive:
+    if: vars.ORCH_CODEX != 'off'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      issues: write     # 사람 할 일 줄 (캐시 꺼내기는 러너 자체 권한이라 actions 권한 필요 없음, 2.48.0)
+    steps:
+      - name: Engine scripts (hub, pinned ref)
+        timeout-minutes: 4   # 2.124.0: 엔진 내려받기가 GitHub 연결 문제로 멈춰도 잡 시간(60분)까지 서 있지 않게(시험장 #706: 7분+ 멈춤)
+        env:
+          ENGINE_REF: ${{ inputs.engine_ref || 'main' }}
+        run: |
+          set -euo pipefail
+          d="$RUNNER_TEMP/orch-engine"; rm -rf "$d" "$RUNNER_TEMP/orch"; git init -q "$d"
+          for i in 1 2 3 4 5; do git -c http.lowSpeedLimit=1000 -c http.lowSpeedTime=20 -C "$d" fetch -q --depth 1 https://github.com/jonghee1998/ai-orchestrator.git "$ENGINE_REF" && break; [ "$i" = 5 ] && exit 1; echo "::warning::엔진 내려받기 실패 ($i/5), 잠시 뒤 다시 시도"; sleep 15; done   # 2.74.0·2.139.0: 잠깐 생기는 403 대비(다섯 번, 약 1분)
+          git -C "$d" checkout -q FETCH_HEAD -- scripts/orch
+          mv "$d/scripts/orch" "$RUNNER_TEMP/orch"
+          rm -rf "$d"
+      - name: Sandbox test switches (orch-sandbox only, 2.100.0)
+        # 시험장 main의 .github/orch-test-switches.json 을 ORCH_TEST_SWITCHES 로 넘긴다(scripts/orch/test-switches.mjs). 다른 저장소는 건너뜀.
+        if: github.repository == 'jonghee1998/orch-sandbox'
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ORCH_CODEX: ${{ vars.ORCH_CODEX }}
+          ORCH_CODEX_DEV: ${{ vars.ORCH_CODEX_DEV }}
+        run: |
+          j=$(curl -fsSL --max-time 20 -H "Authorization: Bearer $GH_TOKEN" -H "Accept: application/vnd.github.raw" "https://api.github.com/repos/$GITHUB_REPOSITORY/contents/.github/orch-test-switches.json" || true)
+          if [ -n "$j" ]; then { echo "ORCH_TEST_SWITCHES<<ORCH_TS_EOF"; printf '%s\n' "$j" | head -c 4000; echo; echo "ORCH_TS_EOF"; } >> "$GITHUB_ENV"; echo "시험 스위치 파일 있음"; ORCH_TEST_SWITCHES="$j" node "$RUNNER_TEMP/orch/test-switches.mjs" gate || true; fi
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Restore encrypted Codex login
+        id: cache
+        uses: actions/cache/restore@v4
+        with:
+          path: ~/.orch/codex-auth.enc
+          key: codex-auth-latest
+          restore-keys: codex-auth-
+      - name: Check that it unlocks
+        id: check
+        env:
+          CODEX_AUTH_KEY: ${{ secrets.CODEX_AUTH_KEY }}
+          MATCHED: ${{ steps.cache.outputs.cache-matched-key }}
+        run: |
+          umask 077
+          if [ -z "$MATCHED" ] || [ ! -f ~/.orch/codex-auth.enc ]; then echo "status=missing" >> "$GITHUB_OUTPUT"; exit 0; fi
+          if [ -n "$CODEX_AUTH_KEY" ] && openssl enc -d -aes-256-cbc -pbkdf2 -iter 200000 -pass env:CODEX_AUTH_KEY -in ~/.orch/codex-auth.enc 2>/dev/null | node -e 'JSON.parse(require("fs").readFileSync(0,"utf8"))' 2>/dev/null; then
+            echo "status=ok" >> "$GITHUB_OUTPUT"
+          else
+            echo "status=bad" >> "$GITHUB_OUTPUT"
+          fi
+          echo "캐시 키: $MATCHED"
+      - name: Human to-do
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          STATUS: ${{ steps.check.outputs.status }}
+        run: node "$RUNNER_TEMP/orch/keepalive.mjs"
