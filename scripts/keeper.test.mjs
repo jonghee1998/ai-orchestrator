@@ -2,7 +2,10 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";
-import { patrolRepos, tickActions, tick, isMorningTick, shouldYield, callerDrift, reportDrift, DRIFT_MARK, TICK_MIN, RUN_FOR_MIN, RETRO_EVERY, PATROL_EVENT } from "./keeper.mjs";
+import { execFileSync } from "node:child_process";
+import { patrolRepos, tickActions, tick, isMorningTick, shouldYield, callerDrift, reportDrift, DRIFT_MARK, TICK_MIN, RUN_FOR_MIN, RETRO_EVERY, PATROL_EVENT,
+  limitRepos, limitWakes, sleepMs, waitForTick, readLimitMemos, blobSha, keeperChanged, LIMIT_POLL_MIN, LIMIT_MARGIN_SEC } from "./keeper.mjs";
+import { CLAUDE_LIMIT_LABEL, claudeLimitDesc, limitMemoAt } from "./orch/core.mjs";
 import { projectCaller } from "./engine-callers.mjs";
 
 const REG = JSON.parse(fs.readFileSync(new URL("../docs/projects.json", import.meta.url), "utf8"));
@@ -145,4 +148,103 @@ test("아침 첫 깨우기(2.80.0): 조용한 시간이 끝난 08:00~08:19 KST �
   const src = fs.readFileSync(new URL("./keeper.mjs", import.meta.url), "utf8");
   assert.match(src, /await tick\(\{ n, registry, bot, hub, nowMs \}\)/);
   assert.match(src, /fails\.length === tickActions\(n, patrolRepos\(registry\), nowMs\)\.length/);
+});
+
+// ---- 2.145.0 한도 풀림 깨우기. 2026-12-20 퀀트 #579: 02:10 KST에 한도가 풀렸는데 다음 정기 깨우기까지 기다려 02:24에 이어짐.
+const T0 = Date.parse("2026-12-20T01:00:00Z");
+const at = (min) => new Date(T0 + min * 60000).toISOString();
+
+test("한도 깨우기(2.145.0): 메모는 엔진이 쓴 글을 그대로 읽고, 정기 깨우기 대상 + 시험장을 봄", () => {
+  const u = at(30);
+  assert.equal(limitMemoAt({ description: claudeLimitDesc(u) }), u);
+  assert.ok(claudeLimitDesc(u).length <= 100, "GitHub 라벨 설명 100자 제한");
+  assert.equal(limitMemoAt({ description: "아무 글" }), null);
+  assert.equal(limitMemoAt(null), null);
+  const repos = limitRepos(REG);
+  assert.ok(repos.includes(REG.engine.canaryRepo), "시험장도 한도 깨우기는 받음");
+  assert.deepEqual(repos.filter((r) => r !== REG.engine.canaryRepo), patrolRepos(REG), "나머지는 정기 깨우기 대상 그대로");
+});
+
+test("한도 깨우기(2.145.0): 풀린 시각 1분 뒤에 한 번만, 오래된 메모·먼 시각·이상한 글은 안 깨움", () => {
+  assert.equal(LIMIT_MARGIN_SEC, 60);
+  const memos = { "o/a": at(10), "o/b": at(-5), "o/c": at(-30), "o/d": null, "o/e": "x", "o/f": at(60 * 24 * 9) };
+  const woken = new Map();
+  let r = limitWakes(memos, woken, T0);
+  assert.deepEqual(r.due, [{ repo: "o/b", until: at(-5) }], "5분 전에 풀린 것만 지금(30분 전 것은 정기 깨우기가 이미 돌았음)");
+  assert.equal(r.nextAt, T0 + 11 * 60000, "다음은 o/a가 풀리고 1분 뒤");
+  woken.set("o/b", at(-5));
+  assert.deepEqual(limitWakes(memos, woken, T0).due, [], "같은 메모로 두 번 깨우지 않음");
+  assert.deepEqual(limitWakes(memos, woken, T0 + 10 * 60000 + 59_000).due, [], "풀리고 59초 뒤는 아직");
+  assert.deepEqual(limitWakes(memos, woken, T0 + 11 * 60000).due, [{ repo: "o/a", until: at(10) }]);
+  woken.set("o/b", "옛 시각");
+  assert.deepEqual(limitWakes({ "o/b": at(-5) }, woken, T0).due.map((d) => d.repo), ["o/b"], "새 메모면 다시 깨움");
+});
+
+test("한도 깨우기(2.145.0): 정기 깨우기·메모 읽기·한도 풀림 중 가장 이른 때 깸", () => {
+  assert.equal(LIMIT_POLL_MIN, 2);
+  assert.equal(sleepMs(T0, T0 + 20 * 60000, null), LIMIT_POLL_MIN * 60000);
+  assert.equal(sleepMs(T0, T0 + 20 * 60000, T0 + 45_000), 45_000, "풀리는 시각에 딱 맞춰 깸");
+  assert.equal(sleepMs(T0, T0 + 30_000, T0 + 45_000), 30_000);
+  assert.equal(sleepMs(T0, T0 - 5, null), 1000, "음수로 자지 않음");
+});
+
+/** 가짜 시계로 깨우기 사이 20분을 돌린다. memoAt(nowMs) → {repo: ISO}. */
+async function runWait(memoAt, tickAt = T0 + TICK_MIN * 60000) {
+  let clock = T0;
+  const sent = [], gets = [];
+  const bot = {
+    get: async (p) => { gets.push(p); const repo = /^\/repos\/([^/]+\/[^/]+)\/labels\//.exec(p)[1]; const u = memoAt(clock)[repo]; return u ? { description: claudeLimitDesc(u) } : null; },
+    post: async (p, b) => { sent.push({ at: clock, p, ...b }); },
+  };
+  await waitForTick({ registry: { hub: "o/hub", engine: { canaryRepo: "o/sb" }, projects: [{ repo: "o/hub" }, { repo: "o/a" }, { repo: "o/sb" }] },
+    bot, tickAt, woken: new Map(), log: () => {}, now: () => clock, sleep: async (ms) => { clock += ms; } });
+  return { sent, gets, end: clock };
+}
+
+test("한도 깨우기(2.145.0): 깨우기 사이에 한도가 풀리면 정기 깨우기(20분)를 기다리지 않고 1분 뒤 그 저장소 순찰을 깨움", async () => {
+  // 퀀트 #579처럼: 깨우기 직후(0분)에는 메모가 없고, 3분에 계획이 한도로 멈추며 12분에 풀린다고 적음.
+  const { sent, gets, end } = await runWait((now) => (now >= T0 + 3 * 60000 ? { "o/a": at(12) } : {}));
+  assert.deepEqual(sent, [{ at: T0 + 13 * 60000, p: "/repos/o/a/dispatches", event_type: PATROL_EVENT, client_payload: { limit: at(12) } }],
+    "12분에 풀림 → 13분에 깨움 (전에는 다음 정기 깨우기인 20분)");
+  assert.equal(end, T0 + TICK_MIN * 60000, "정기 깨우기 시각에 돌아감");
+  assert.ok(gets.length <= (TICK_MIN / LIMIT_POLL_MIN + 2) * 3, `메모 읽기는 2분마다 저장소 3개 (${gets.length}번)`);
+  assert.ok(gets.every((p) => p.includes(encodeURIComponent(CLAUDE_LIMIT_LABEL))));
+});
+
+test("한도 깨우기(2.145.0): 시험장도 깨우고, 깨우기 실패는 다음 일을 막지 않음", async () => {
+  const { sent } = await runWait(() => ({ "o/sb": at(4), "o/hub": at(-2) }));
+  assert.deepEqual(sent.map((s) => [s.p, s.at]), [["/repos/o/hub/dispatches", T0], ["/repos/o/sb/dispatches", T0 + 5 * 60000]]);
+  let clock = T0; const tries = [];
+  const bot = { get: async (p) => ({ description: claudeLimitDesc(at(-1)) }), post: async (p) => { tries.push(p); if (p.includes("o/hub")) throw new Error("403"); } };
+  await waitForTick({ registry: { hub: "o/hub", projects: [{ repo: "o/hub" }, { repo: "o/a" }] }, bot, tickAt: T0 + 60000, woken: new Map(), log: () => {},
+    now: () => clock, sleep: async (ms) => { clock += ms; } });
+  assert.deepEqual(tries, ["/repos/o/hub/dispatches", "/repos/o/a/dispatches"], "한 저장소 실패에도 나머지는 깨움, 실패한 것도 같은 메모로 되풀이 안 함");
+  const memos = await readLimitMemos({ get: async () => { throw new Error("502"); } }, ["o/a"]);
+  assert.deepEqual(memos, { "o/a": null }, "못 읽으면 null(다음 읽기에 다시)");
+});
+
+test("지킴이 코드가 바뀌면 다음 깨우기에서 새 지킴이에게 넘김(2.145.0)", async () => {
+  const text = "console.log('지킴이');\n";
+  const git = execFileSync("git", ["hash-object", "--stdin"], { input: text, encoding: "utf8" }).trim();
+  assert.equal(blobSha(text), git, "GitHub contents API의 sha와 같은 계산");
+  assert.equal(await keeperChanged({ get: async () => ({ sha: git }) }, text), false);
+  assert.equal(await keeperChanged({ get: async () => ({ sha: "0".repeat(40) }) }, text), true);
+  assert.equal(await keeperChanged({ get: async () => { throw new Error("502"); } }, text), false, "못 읽으면 그대로 돎");
+  const src = fs.readFileSync(new URL("./keeper.mjs", import.meta.url), "utf8");
+  assert.match(src, /await keeperChanged\(hub, myText\)\) \{[^}]*break; \}/, "바뀌면 루프를 나와 다음 지킴이를 부름");
+  assert.match(src, /await waitForTick\(\{ registry, bot, tickAt: nowMs \+ TICK_MIN \* 60000, woken \}\)/, "깨우기 사이는 한도 깨우기를 하며 기다림");
+  assert.doesNotMatch(src, /setTimeout\(r, TICK_MIN \* 60000\)/, "20분을 통째로 자지 않음(한도 풀림을 놓침)");
+});
+
+test("호출 파일 어긋남(2.145.0): 시험장은 engine-canary 판(정기 실행 없음)과 비교", async () => {
+  const reg = { ...DREG, engine: { ...DREG.engine, canaryRef: "engine-canary" } };
+  const hubRefs = [];
+  const sbWant = (f) => projectCaller(HUBW[f], { hub: "o/hub", ref: "engine-canary", noSchedule: true });
+  const proj = { "o/a": { "orchestrator.yml": want("orchestrator.yml"), "pm-merge.yml": want("pm-merge.yml") }, "o/b": { "orchestrator.yml": want("orchestrator.yml"), "pm-merge.yml": want("pm-merge.yml") },
+    "o/sb": { "orchestrator.yml": sbWant("orchestrator.yml").replace(/  repository_dispatch:\n    types: \[orch-patrol\]\n/, ""), "pm-merge.yml": sbWant("pm-merge.yml") } };
+  const r = await callerDrift({ registry: reg, hubAt: async (f, ref) => { hubRefs.push(ref); return HUBW[f]; }, projectAt: async (repo, f) => proj[repo][f] });
+  assert.deepEqual(r.drift, [{ repo: "o/sb", file: "orchestrator.yml", why: "다름" }], "2026-12-20: 시험장에 지킴이 깨우기가 빠진 것을 잡음");
+  assert.ok(hubRefs.includes("engine-canary") && hubRefs.includes("engine-stable"));
+  proj["o/sb"]["orchestrator.yml"] = sbWant("orchestrator.yml");
+  assert.deepEqual((await callerDrift({ registry: reg, hubAt: async (f) => HUBW[f], projectAt: async (repo, f) => proj[repo][f] })).drift, []);
 });

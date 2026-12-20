@@ -482,6 +482,20 @@ export const codexMemoWhy = (label) => (/^Codex 로그인/.test(String(label?.de
  * 엔진은 이것도 한도처럼 TIMERS.codexNoLoginMin 동안 기억해 바로 Claude로 가고, 그 뒤 다시 Codex를 시도한다.
  */
 export const codexLoginMissing = (summary) => /Codex 로그인 (?:없음|복호화 실패)/.test(String(summary ?? ""));
+/**
+ * 2.145.0 Claude 한도 메모: 계획이 Claude 사용량 한도로 멈추면(구현·수정·재검수 대기) 저장소 라벨 `orch:claude-limit`의
+ * 설명에 풀리는 시각을 적는다. 허브 지킴이(scripts/keeper.mjs)가 이 메모를 2분마다 읽고, 풀리는 시각 1분 뒤에 그 저장소
+ * 순찰을 바로 깨운다. 전에는 다음 정기 깨우기(20분마다)까지 기다려 퀀트 #579가 한도가 풀리고 14분 뒤에 이어졌다(12-20).
+ */
+export const CLAUDE_LIMIT_LABEL = "orch:claude-limit";
+/** 라벨 설명(GitHub 100자 제한 안). */
+export const claudeLimitDesc = (until) => `Claude 사용량 한도 ${until}까지 (엔진 자동 관리, 풀리면 지킴이가 순찰을 깨움)`;
+/** 라벨 설명에 적힌 시각 그대로(지났어도) — 지킴이가 '방금 풀렸나'를 보려고 쓴다. 없거나 이상하면 null. */
+export const limitMemoAt = (label) => {
+  const m = /\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?Z/.exec(String(label?.description ?? ""))?.[0];
+  const t = m ? Date.parse(m) : NaN;
+  return Number.isFinite(t) ? new Date(t).toISOString() : null;
+};
 /** run 상태에 저장소 메모를 합친 것: run에 아직 안 지난 한도가 있으면 그대로, 없으면 메모 시각. */
 // Two plans can hit the limit around the same time: only a later lift time replaces the memo (never shortens it).
 export const memoNeedsUpdate = (known, until) => !!until && !(known && Date.parse(known) >= Date.parse(until));
