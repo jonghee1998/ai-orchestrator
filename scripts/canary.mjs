@@ -16,6 +16,7 @@ import { isoTime } from "./health.mjs";
 import { readWeeklyLock } from "./orch/weekly-lock.mjs";
 import { isWeeklyLock } from "./orch/core.mjs";
 import { TEST_FILE } from "./orch/test-switches.mjs";
+import { changedPaths, fileEntriesOk, COMPARE_FILES_CAP } from "./deploy-verify.mjs";
 
 export const ENGINE_PATH_RE = /^(scripts\/orch\/|\.github\/workflows\/engine-|\.github\/actions\/)/;
 export const TIMEOUT_MIN = 120;
@@ -72,6 +73,39 @@ export function engineTree(tree) {
   return crypto.createHash("sha256").update(lines.join("\n")).digest("hex").slice(0, 16);
 }
 export const PRE_KEEP = 5;
+
+const TREE_TYPES = new Set(["blob", "tree", "commit"]);
+/**
+ * 2.147.0 엄격 지문: compare 목록을 못 믿을 때 두 커밋의 엔진을 대조하는 데만 쓴다(engineTree는 그대로).
+ * engineTree는 type이 'blob'이 아닌 항목을 조용히 빼서 깨진 응답끼리 지문이 같아질 수 있다 — 여기서는 항목 하나라도
+ * 형식이 틀리면(엔진 경로 아닌 것 포함) 전체를 null로 한다. 잘림(truncated가 정확히 false가 아님)·엔진 blob 0개도 null.
+ */
+export function engineTreeStrict(tree) {
+  if (!isObj(tree) || tree.truncated !== false || !Array.isArray(tree.tree)) return null;
+  let engineBlobs = 0;
+  for (const e of tree.tree) {
+    if (!isObj(e) || typeof e.path !== "string" || e.path === "" || typeof e.type !== "string" || !TREE_TYPES.has(e.type)) return null;
+    if (e.type !== "blob" || !ENGINE_PATH_RE.test(e.path)) continue;
+    if (typeof e.mode !== "string" || !/^[0-7]{6}$/.test(e.mode)) return null;
+    if (typeof e.sha !== "string" || !HEX40.test(e.sha)) return null;
+    engineBlobs++;
+  }
+  return engineBlobs ? engineTree(tree) : null;
+}
+
+/**
+ * 2.147.0: engine-stable…main compare 응답에서 바뀐 엔진 파일. 목록을 믿을 수 없으면(형식·상태·잘림·깨진 항목)
+ * '변경 없음'으로 치지 않고 { trusted: false, reason }을 돌려준다. diverged·behind는 목록 검사보다 먼저 본다.
+ */
+export function compareEngineChange(cmp, stableRef = "engine-stable") {
+  if (!isObj(cmp)) return { trusted: false, reason: "응답 형식" };
+  if (cmp.status === "diverged" || cmp.status === "behind") return { trusted: true, changed: [`(${stableRef}가 main 뒤가 아님: ${cmp.status})`] };
+  if (cmp.status !== "ahead" && cmp.status !== "identical") return { trusted: false, reason: "비교 상태" };
+  if (!Array.isArray(cmp.files)) return { trusted: false, reason: "파일 목록 없음" };
+  if (!fileEntriesOk(cmp.files)) return { trusted: false, reason: "파일 항목 깨짐" };
+  if (cmp.files.length >= COMPARE_FILES_CAP) return { trusted: false, reason: `파일 목록 ${COMPARE_FILES_CAP}개 상한 — 잘렸을 수 있음` };
+  return { trusted: true, changed: [...new Set(changedPaths(cmp.files).filter((f) => ENGINE_PATH_RE.test(f)))] };
+}
 
 /** 진행 중 시험 기록이 멀쩡하면 null, 깨졌으면 { reason, pre }(pre: 미리 시험으로 보고 pre-fail로 끝낼지). decide와 tick이 같이 쓴다. */
 export function trialProblem(t, nowMs) {
@@ -240,8 +274,8 @@ export async function tick(candidateIn = null, io = {}) {
   if (!stable) changed = [`(${stableRef} 없음)`];
   else if (stable.object.sha !== mainSha) {
     const cmp = await hub.get(`/compare/${stable.object.sha}...${mainSha}`);
-    changed = (cmp.files ?? []).map((f) => f.filename).filter((f) => ENGINE_PATH_RE.test(f));
-    if (cmp.status === "diverged" || cmp.status === "behind") changed = [`(${stableRef}가 main 뒤가 아님: ${cmp.status})`];
+    const c = compareEngineChange(cmp, stableRef);
+    changed = c.trusted ? c.changed : [`(비교 목록을 믿을 수 없음: ${c.reason})`];
   }
   let sandbox = null;
   let ready = false;
