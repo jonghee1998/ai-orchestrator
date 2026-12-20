@@ -132,8 +132,9 @@ export function countRuns(runs, sinceMs, fixedIds = new Set()) {
 /**
  * 2.54.0: 실패 실행 → '다시 성공했나'를 물을 묶음. 시작조차 못 한 실패(startup_failure)는 워크플로 파일 자체 문제라
  * 같은 워크플로가 어디서든 다시 성공하면 고쳐진 것 → 워크플로 단위. 그 밖의 실패는 같은 워크플로·같은 브랜치 단위.
- * 시각이 깨진 실패(isoTime NaN)는 묶음에 넣지 않는다(countRuns가 깨진 실패로 센다). 묶음마다 가장 늦은 실패 시각(at)부터 성공을 찾는다. 최근 실패 묶음이 앞.
+ * 시각이 깨진 실패(isoTime NaN)는 묶음에 넣지 않는다(countRuns가 깨진 실패로 센다). 최근 실패 묶음(at = 가장 늦은 실패 시각)이 앞.
  * 브랜치를 모르는 일반 실패는 묶지 않아 실패로 남김(상황판 2.94.4).
+ * 2.146.6: 묶음에 first(가장 이른 실패 시각 — 성공 조회 시작점)와 fails(입력 순서 [{ id, at }] — 실패마다 회복 판정)를 더한다.
  */
 export function failGroups(runs, sinceMs) {
   const g = new Map(), seen = new Set();
@@ -144,39 +145,44 @@ export function failGroups(runs, sinceMs) {
     if (!startup && (typeof r.head_branch !== "string" || r.head_branch === "")) continue;
     const branch = startup ? null : r.head_branch;
     const key = `${r.workflow_id}@${branch ?? "*"}`;
-    const cur = g.get(key) ?? { key, workflowId: r.workflow_id, branch, at: r.created_at, ids: [] };
+    const cur = g.get(key) ?? { key, workflowId: r.workflow_id, branch, at: r.created_at, first: r.created_at, ids: [], fails: [] };
     if (isoTime(r.created_at) > isoTime(cur.at)) cur.at = r.created_at;
+    if (isoTime(r.created_at) < isoTime(cur.first)) cur.first = r.created_at;
     cur.ids.push(r.id);
+    cur.fails.push({ id: r.id, at: r.created_at });
     g.set(key, cur);
   }
   return [...g.values()].sort((a, b) => isoTime(b.at) - isoTime(a.at));
 }
 
 /**
- * 2.144.3: 이 묶음을 고친 성공 실행인지. 결론 success · 실패보다 엄격히 늦은 유효한 시각(같은 시각은 아님) ·
- * 같은 워크플로 id · (브랜치 묶음이면) 같은 브랜치를 모두 만족해야 한다. 필드가 없거나 시각이 isoTime으로 NaN이면(run·묶음 어느 쪽이든) 인정하지 않는다(2.144.6).
+ * 2.144.3: 이 묶음을 고칠 수 있는 성공 실행인지. 결론 success · 유효한 시각 · 같은 워크플로 id · (브랜치 묶음이면) 같은 브랜치를
+ * 모두 만족해야 한다. 필드가 없거나 시각이 isoTime으로 NaN이면 인정하지 않는다(2.144.6). 실패보다 늦은지는 2.146.6부터 fixedFailIds가 실패마다 본다.
  */
 function recoversGroup(run, grp) {
   if (run?.conclusion !== "success") return false;
-  const t = isoTime(run.created_at), at = isoTime(grp.at);
-  if (!Number.isFinite(t) || !Number.isFinite(at) || !(t > at)) return false;
+  if (!Number.isFinite(isoTime(run.created_at))) return false;
   if (run.workflow_id == null || run.workflow_id !== grp.workflowId) return false;
   return !grp.branch || run.head_branch === grp.branch;
 }
 
 /**
- * 묶음별로 가장 늦은 실패 뒤 성공한 실행이 조회 응답에 실제로 있으면 그 묶음의 실패 id를 모두 '고쳐짐'으로.
- * 개수(total_count)만 있거나 실행 목록이 없거나 깨진 응답·읽기 실패·상한 초과 묶음은 그대로 실패(2.144.3).
+ * 2.146.6: 묶음마다 가장 이른 실패(first)부터 성공을 한 번 묻고, 응답의 유효한 성공 전부 중 가장 늦은 시각 S를 구해
+ * 실패마다 S보다 엄격히 이른(같은 ms는 아님) 실패 id만 '고쳐짐'으로. 응답 순서에 기대지 않는다(최댓값).
+ * 개수(total_count)만 있거나 실행 목록이 없거나 깨진 응답·유효한 성공 없음·읽기 실패·상한 초과 묶음은 그대로 실패(2.144.3).
  */
 export async function fixedFailIds(gh, repo, groups, max = FIX_CHECK_MAX) {
   const ids = new Set();
   for (const grp of groups.slice(0, max)) {
-    const q = [`status=success`, `created=${encodeURIComponent(`>=${grp.at}`)}`, `per_page=1`];
+    const q = [`status=success`, `created=${encodeURIComponent(`>=${grp.first}`)}`, `per_page=1`];
     if (grp.branch) q.unshift(`branch=${encodeURIComponent(grp.branch)}`);
     try {
       const res = await gh.get(`/repos/${repo}/actions/workflows/${grp.workflowId}/runs?${q.join("&")}`, { allow404: true });
       const list = res?.workflow_runs;
-      if (Array.isArray(list) && list.some((r) => recoversGroup(r, grp))) for (const id of grp.ids) ids.add(id);
+      if (!Array.isArray(list)) continue;
+      let s = -Infinity;
+      for (const r of list) if (recoversGroup(r, grp)) s = Math.max(s, isoTime(r.created_at));
+      for (const f of grp.fails) if (isoTime(f.at) < s) ids.add(f.id);
     } catch { /* 모르면 아직 실패로 둔다 */ }
   }
   return ids;
