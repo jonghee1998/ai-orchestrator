@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { decide, permissionHint, readCanary, canaryMarker, trialBody, ENGINE_PATH_RE, TIMEOUT_MIN, followNext, FOLLOW_MIN, FOLLOW_EVERY_MS, engineTree, PRE_KEEP, FUTURE_SKEW_MIN, trialProblem, sandboxIssue, failEffects, tick, PARALLEL_MAX, parallelOk, compareEngineChange, engineTreeStrict, PRE_FP_V } from "./canary.mjs";
+import { decide, permissionHint, readCanary, canaryMarker, trialBody, ENGINE_PATH_RE, TIMEOUT_MIN, followNext, FOLLOW_MIN, FOLLOW_EVERY_MS, engineTree, PRE_KEEP, FUTURE_SKEW_MIN, trialProblem, sandboxIssue, failEffects, tick, PARALLEL_MAX, parallelOk, compareEngineChange, engineTreeStrict, PRE_FP_V, KICK_AFTER_MIN } from "./canary.mjs";
 import { parsePlan, parallelPlan, parallelCap } from "./orch/core.mjs";
 import { stateMarker } from "./orch/core.mjs";
 
@@ -1230,4 +1230,313 @@ test("canary tick 2.146.4: 원문 — treeOf는 엄격 지문", async () => {
   assert.ok(def.includes("engineTreeStrict(raw)"));
   assert.ok(!def.includes("engineTree(raw)"));
   assert.equal(PRE_FP_V, 2);
+});
+
+// ---- 주간 잠금 대기 시간을 실행 시간에서 뺌. 잠금이 풀린 직후 시간 초과로 fail·pre-fail 하지 않고 실제 실행 시간이 2시간을 넘을 때만 중단.
+// trial.lockSince = 잠금 대기를 처음 본 시각, trial.pausedMin = 이미 끝난 잠금 대기 합계(분). 잠금은 카나리가 '본' 차례 사이에서만 잰다.
+const MIN = 60_000;
+const lockBox = (since, status = "implementing", labels = ["orch:run"]) => ({ state: { status, held: { mode: "implement", reason: LOCK, ...(since === undefined ? {} : { since }) } }, labels, open: true });
+const freeBox = (status = "implementing", labels = ["orch:run"]) => ({ state: { status }, labels, open: true });
+const dAt = (trial, sandbox, nowMs = NOW) => decide({ st: stOf(trial), mainSha: A, changed: [], sandbox, ready: true, nowMs });
+const applyPatch = (t, p) => { const o = { ...t, ...p }; for (const k of Object.keys(o)) if (o[k] === undefined) delete o[k]; return o; };
+const LP = { pr: 760, tree: "t" };
+
+test("주간 잠금 대기 제외: 잠금 첫 차례 lockSince 기록", () => {
+  const t = okTrial({ startedAt: ago(150) });
+  // (a) held.since가 정상이면 그 시각
+  let d = dAt(t, lockBox(ago(100)));
+  assert.equal(d.action, "wait");
+  assert.equal(d.trialPatch.lockSince, ago(100));
+  assert.deepEqual(Object.keys(d.trialPatch), ["lockSince"]);
+  assert.equal(dAt(t, lockBox(at(NOW))).trialPatch.lockSince, at(NOW), "정확히 지금은 그대로");
+  // (b) 깨짐·미래면 지금, 시작보다 이르면 시작 시각
+  for (const since of ["x", at(NOW + 1), at(NOW + 60 * MIN), 5, null, undefined]) {
+    d = dAt(t, lockBox(since));
+    assert.equal(d.action, "wait", String(since));
+    assert.equal(d.trialPatch.lockSince, new Date(NOW).toISOString(), String(since));
+  }
+  assert.equal(dAt(t, lockBox(ago(200))).trialPatch.lockSince, t.startedAt);
+  // (c) 이미 lockSince가 있으면 같은 값 반복 저장 없음
+  for (const since of [ago(100), ago(5), undefined]) {
+    d = dAt(okTrial({ startedAt: ago(150), lockSince: ago(100) }), lockBox(since));
+    assert.equal(d.action, "wait");
+    assert.equal(d.trialPatch, undefined);
+  }
+  // 잠금 중이어도 완료·중단 판정이 먼저
+  const doneLocked = { state: { status: "done", parallel: 2, held: { reason: LOCK } }, labels: [], open: false };
+  d = dAt(t, doneLocked);
+  assert.equal(d.action, "pass");
+  assert.equal(d.trialPatch, undefined);
+  assert.equal(dAt(t, { state: { status: "blocked", held: { reason: LOCK } }, labels: [], open: true }).action, "fail");
+  // 끝난 대기 합계 구간 안쪽의 held.since(겹침)는 믿지 않고 지금으로 — 다음 차례 검증과 양립
+  const tp = okTrial({ startedAt: ago(150), pausedMin: 100 });
+  d = dAt(tp, lockBox(ago(100)));
+  assert.equal(d.trialPatch.lockSince, at(NOW));
+  assert.equal(trialProblem(applyPatch(tp, d.trialPatch), NOW + MIN), null);
+  assert.equal(dAt(tp, lockBox(ago(50))).trialPatch.lockSince, ago(50), "합계 구간 끝과 같으면 그대로");
+});
+
+test("주간 잠금 대기 제외: 해제 차례 합산·통과·실패·반복 잠금", () => {
+  // (d) 잠금 풀림 → 2시간 넘었어도 대기 100분을 빼면 실행 50분
+  const t = okTrial({ startedAt: ago(150), lockSince: ago(100) });
+  let d = dAt(t, freeBox());
+  assert.equal(d.action, "wait");
+  assert.equal(d.trialPatch.pausedMin, 100);
+  assert.ok("lockSince" in d.trialPatch);
+  assert.equal(d.trialPatch.lockSince, undefined);
+  assert.match(d.reason, /50분/);
+  assert.match(d.reason, /주간 잠금 대기 100분 제외/);
+  // 다른 이유의 held('Opus OFF')는 주간 잠금이 아님 → 잠금 해제로 침
+  d = dAt(t, { state: { status: "implementing", held: { mode: "implement", reason: "Opus OFF", since: ago(1) } }, labels: ["orch:run"], open: true });
+  assert.equal(d.action, "wait");
+  assert.equal(d.trialPatch.pausedMin, 100);
+  // (e) 같은 상태에서 완료면 통과
+  d = dAt(t, done(2));
+  assert.equal(d.action, "pass");
+  assert.equal(d.trialPatch, undefined);
+  assert.equal(dAt(t, { state: { status: "cancelled" }, labels: [], open: true }).action, "fail");
+  // (f) 끝난 대기 100분을 빼도 실행 150분 > 120 → fail
+  d = dAt(okTrial({ startedAt: ago(250), pausedMin: 100 }), freeBox());
+  assert.equal(d.action, "fail");
+  assert.match(d.reason, /2시간/);
+  assert.ok(d.reason.includes("주간 잠금 대기 100분 제외"), d.reason);
+  assert.equal(d.trialPatch, undefined);
+  // (g) 반복 잠금: 60 + 30 = 90, 실행 110분
+  d = dAt(okTrial({ startedAt: ago(200), pausedMin: 60, lockSince: ago(30) }), freeBox());
+  assert.equal(d.action, "wait");
+  assert.equal(d.trialPatch.pausedMin, 90);
+  assert.match(d.reason, /110분/);
+  // (i) 대기 제외 후 실행이 KICK_AFTER_MIN 이하이면 시작 전이어도 kick 아님
+  assert.equal(KICK_AFTER_MIN, 15);
+  for (const tr of [okTrial({ startedAt: ago(110), pausedMin: 100 }), okTrial({ startedAt: ago(110), lockSince: ago(100) }), okTrial({ startedAt: ago(115), pausedMin: 100 })]) {
+    d = dAt(tr, notStarted);
+    assert.notEqual(d.action, "kick", JSON.stringify(tr));
+    assert.equal(d.action, "wait");
+  }
+  // (8) 한 번도 못 본 잠금은 빼지 않음(실행 시간에 포함, 실패 쪽)
+  assert.equal(dAt(okTrial({ startedAt: ago(121) }), freeBox()).action, "fail");
+  assert.equal(dAt(okTrial({ startedAt: ago(16) }), notStarted).action, "kick");
+});
+
+test("주간 잠금 대기 제외: 미리 시험도 같은 패치·pre-pass·pre-fail", () => {
+  const plain = okTrial({ startedAt: ago(150), lockSince: ago(100) });
+  const pre = { ...plain, ...LP };
+  const w = dAt(pre, freeBox());
+  assert.equal(w.action, "wait");
+  assert.deepEqual(w.trialPatch, dAt(plain, freeBox()).trialPatch);
+  assert.equal(w.trialPatch.pausedMin, 100);
+  assert.ok("lockSince" in w.trialPatch && w.trialPatch.lockSince === undefined);
+  assert.equal(dAt(pre, done(2)).action, "pre-pass");
+  const f = dAt(okTrial({ startedAt: ago(250), pausedMin: 100, ...LP }), freeBox());
+  assert.equal(f.action, "pre-fail");
+  assert.ok(f.reason.includes("주간 잠금 대기 100분 제외"), f.reason);
+  // 잠금 첫 차례·해제 kick도 안쪽 trialPatch를 그대로
+  assert.equal(dAt(okTrial({ startedAt: ago(150), ...LP }), lockBox(ago(100))).trialPatch.lockSince, ago(100));
+  assert.equal(dAt(okTrial({ startedAt: ago(150), lockSince: ago(100), ...LP }), lockBox(ago(100))).trialPatch, undefined);
+  const k = dAt(okTrial({ startedAt: ago(116), lockSince: ago(100), ...LP }), notStarted);
+  assert.equal(k.action, "kick");
+  assert.equal(k.trialPatch.pausedMin, 100);
+});
+
+test("주간 잠금 대기 제외: 정수 ms 경계", () => {
+  const X = 480016;
+  const pm = X / 60_000;   // 소수 분 — 분끼리 빼면 정확히 120분이 120.00000000000001이 된다
+  assert.equal(Math.round(pm * 60_000), X);
+  assert.equal(dAt(okTrial({ startedAt: at(NOW - 7_200_000 - X), pausedMin: pm }), freeBox()).action, "wait", "정확히 120분");
+  assert.equal(dAt(okTrial({ startedAt: at(NOW - 7_200_000 - X - 1), pausedMin: pm }), freeBox()).action, "fail", "120분+1ms");
+  assert.equal(dAt(okTrial({ startedAt: at(NOW - 900_000 - X), pausedMin: pm }), notStarted).action, "wait", "kicks 0 정확히 15분");
+  assert.equal(dAt(okTrial({ startedAt: at(NOW - 900_000 - X - 1), pausedMin: pm }), notStarted).action, "kick", "kicks 0 15분+1ms");
+  assert.equal(dAt(okTrial({ startedAt: at(NOW - 1_800_000 - X), pausedMin: pm, kicks: 1 }), notStarted).action, "wait", "kicks 1 정확히 30분");
+  assert.equal(dAt(okTrial({ startedAt: at(NOW - 1_800_000 - X - 1), pausedMin: pm, kicks: 1 }), notStarted).action, "kick", "kicks 1 30분+1ms");
+  // 정수 분
+  assert.equal(dAt(okTrial({ startedAt: ago(220), pausedMin: 100 }), freeBox()).action, "wait");
+  assert.equal(dAt(okTrial({ startedAt: ago(221), pausedMin: 100 }), freeBox()).action, "fail");
+  assert.equal(dAt(okTrial({ startedAt: ago(115), pausedMin: 100 }), notStarted).action, "wait");
+  assert.equal(dAt(okTrial({ startedAt: ago(116), pausedMin: 100 }), notStarted).action, "kick");
+  // 잠금 해제 직후 kick이면 합계·lockSince 삭제도 함께
+  const k = dAt(okTrial({ startedAt: ago(116), lockSince: ago(100) }), notStarted);
+  assert.equal(k.action, "kick");
+  assert.equal(k.trialPatch.pausedMin, 100);
+  assert.ok("lockSince" in k.trialPatch && k.trialPatch.lockSince === undefined);
+  // 저장한 소수 분을 다시 읽어도 같은 정수 ms → 같은 경계 결과(Math.round 왕복)
+  const rel = okTrial({ startedAt: at(NOW - 7_200_000 - X), lockSince: at(NOW - X) });
+  const w = dAt(rel, freeBox());
+  assert.equal(w.action, "wait");
+  assert.equal(w.trialPatch.pausedMin, X / 60_000);
+  assert.equal(Math.round(w.trialPatch.pausedMin * 60_000), X);
+  const back = readCanary(canaryMarker(stOf(applyPatch(rel, w.trialPatch)))).trial;   // 기록 표식 JSON 왕복
+  assert.ok(!("lockSince" in back));
+  assert.equal(dAt(back, freeBox()).action, "wait");
+  assert.equal(dAt({ ...back, startedAt: at(NOW - 7_200_000 - X - 1) }, freeBox()).action, "fail");
+});
+
+test("주간 잠금 대기 제외: 해제→저장→다음 차례 연속", () => {
+  // (1) lockSince가 미래(+5분)인 채 해제: 더할 대기 0, 합계는 경과(100분)로 잘림
+  const t1 = okTrial({ startedAt: ago(100), lockSince: at(NOW + 5 * MIN), pausedMin: 105 });
+  assert.equal(trialProblem(t1, NOW), null);
+  let d = dAt(t1, freeBox());
+  assert.equal(d.action, "wait");
+  assert.equal(d.trialPatch.pausedMin, 100);
+  const n1 = applyPatch(t1, d.trialPatch);
+  assert.ok(!("lockSince" in n1));
+  assert.equal(trialProblem(n1, NOW + 3 * MIN), null);
+  assert.equal(dAt(n1, freeBox(), NOW + 3 * MIN).action, "wait");
+  // (2) (d)의 패치를 펼쳐 넣은 trial(lockSince: undefined 키가 남음)로 1분 뒤 → wait, 패치 없음
+  const t2 = okTrial({ startedAt: ago(150), lockSince: ago(100) });
+  const n2 = { ...t2, ...dAt(t2, freeBox()).trialPatch };
+  assert.equal(trialProblem(n2, NOW + MIN), null);
+  d = dAt(n2, freeBox(), NOW + MIN);
+  assert.equal(d.action, "wait");
+  assert.equal(d.trialPatch, undefined);
+  // (3) 잠금 → 해제 → 다시 잠금 → 해제 (+ 겹친 held.since로 다시 잠금 → 해제)
+  let t = okTrial({ startedAt: ago(30) });
+  const rounds = [
+    [NOW, lockBox(at(NOW)), { lockSince: at(NOW) }],
+    [NOW + 40 * MIN, freeBox(), { pausedMin: 40 }],
+    [NOW + 50 * MIN, lockBox(at(NOW + 45 * MIN)), { lockSince: at(NOW + 45 * MIN), pausedMin: 40 }],
+    [NOW + 70 * MIN, freeBox(), { pausedMin: 65 }],
+    [NOW + 80 * MIN, lockBox(at(NOW)), { lockSince: at(NOW + 80 * MIN), pausedMin: 65 }],   // 끝난 합계 구간 안쪽 since → 지금
+    [NOW + 90 * MIN, freeBox(), { pausedMin: 75 }],
+  ];
+  for (const [now, box, want] of rounds) {
+    assert.equal(trialProblem(t, now), null, `전 ${at(now)}`);
+    d = dAt(t, box, now);
+    assert.equal(d.action, "wait", at(now));
+    t = applyPatch(t, d.trialPatch);
+    assert.equal(t.lockSince, want.lockSince, at(now));
+    assert.equal(t.pausedMin, want.pausedMin, at(now));
+    assert.equal(trialProblem(t, now), null, `후 ${at(now)}`);
+    assert.equal(trialProblem(t, now + MIN), null, `다음 ${at(now)}`);
+  }
+});
+
+test("주간 잠금 대기 제외: 시각 오차 규칙", () => {
+  // lockSince가 지금+5분인 채 해제 → 기존 합계 그대로(음수·경과 초과 아님)
+  let d = dAt(okTrial({ startedAt: ago(30), lockSince: at(NOW + 5 * MIN), pausedMin: 10 }), freeBox());
+  assert.equal(d.action, "wait");
+  assert.equal(d.trialPatch.pausedMin, 10);
+  assert.ok(d.trialPatch.pausedMin >= 0 && d.trialPatch.pausedMin <= 30);
+  d = dAt(okTrial({ startedAt: ago(30), lockSince: at(NOW + 5 * MIN) }), freeBox());
+  assert.equal(d.trialPatch.pausedMin, 0);
+  // 정확히 +10분은 통과, 10분+1초는 깨짐
+  const t10 = okTrial({ startedAt: ago(30), lockSince: at(NOW + 10 * MIN) });
+  assert.equal(trialProblem(t10, NOW), null);
+  assert.equal(dAt(t10, lockBox(ago(1))).action, "wait");
+  assert.equal(dAt(t10, freeBox()).action, "wait");
+  const t11 = okTrial({ startedAt: ago(30), lockSince: at(NOW + 10 * MIN + 1000) });
+  for (const box of [freeBox(), lockBox(ago(1))]) {
+    d = dAt(t11, box);
+    assert.equal(d.action, "fail");
+    assert.match(d.reason, /잠금 시작 시각/);
+  }
+  // startedAt이 5분 미래, held.since 없음·잠금 중 → lockSince = startedAt, 다음 차례 통과
+  const fut = okTrial({ startedAt: at(NOW + 5 * MIN) });
+  d = dAt(fut, lockBox(undefined));
+  assert.equal(d.action, "wait");
+  assert.equal(d.trialPatch.lockSince, fut.startedAt);
+  const nf = applyPatch(fut, d.trialPatch);
+  assert.equal(trialProblem(nf, NOW), null);
+  assert.equal(trialProblem(nf, NOW + 15_000), null);
+  d = dAt(nf, freeBox(), NOW + 15_000);
+  assert.equal(d.action, "wait");
+  assert.equal(d.trialPatch.pausedMin, 0);
+  // lockSince === startedAt은 통과, 1초 이르면 깨짐
+  assert.equal(trialProblem(okTrial({ startedAt: ago(30), lockSince: ago(30) }), NOW), null);
+  d = dAt(okTrial({ startedAt: ago(30), lockSince: at(NOW - 30 * MIN - 1000) }), freeBox());
+  assert.equal(d.action, "fail");
+  assert.match(d.reason, /잠금 시작 시각/);
+});
+
+test("주간 잠금 대기 제외: 깨진 lockSince·pausedMin은 fail·pre-fail", () => {
+  const base = { startedAt: ago(150) };
+  const boxes = [freeBox(), lockBox(ago(5)), done(2)];
+  for (const lockSince of [1, "2026-02-30T00:00:00Z", "2026-12-11T11:00:00", ago(151), at(NOW + 20 * MIN), null, ""]) {
+    assert.deepEqual(trialProblem(okTrial({ ...base, lockSince }), NOW), { reason: "잠금 시작 시각", pre: false }, String(lockSince));
+    for (const box of boxes) {
+      const d = dAt(okTrial({ ...base, lockSince }), box);
+      assert.equal(d.action, "fail", `${String(lockSince)} ${box.state.status}`);
+      assert.match(d.reason, /잠금 시작 시각/);
+      assert.equal(dAt(okTrial({ ...base, lockSince, ...LP }), box).action, "pre-fail");
+    }
+  }
+  for (const pausedMin of ["10", -1, NaN, Infinity, -Infinity, 150 + 1 / 60_000, 1e12, null, true]) {
+    assert.deepEqual(trialProblem(okTrial({ ...base, pausedMin }), NOW), { reason: "잠금 대기 시간", pre: false }, String(pausedMin));
+    for (const box of boxes) {
+      const d = dAt(okTrial({ ...base, pausedMin }), box);
+      assert.equal(d.action, "fail", `${String(pausedMin)} ${box.state.status}`);
+      assert.match(d.reason, /잠금 대기 시간/);
+      assert.equal(dAt(okTrial({ ...base, pausedMin, ...LP }), box).action, "pre-fail");
+    }
+  }
+  assert.equal(trialProblem(okTrial({ ...base, pausedMin: 150 }), NOW), null, "경과와 정확히 같으면 통과");
+  assert.equal(trialProblem(okTrial({ ...base, pausedMin: 0 }), NOW), null);
+  // 중복 대기: 상한 = lockSince - startedAt = 50분
+  const dup = okTrial({ ...base, pausedMin: 100, lockSince: ago(100) });
+  for (const box of [freeBox(), lockBox(ago(100))]) {
+    const d = dAt(dup, box);
+    assert.equal(d.action, "fail");
+    assert.match(d.reason, /잠금 대기 시간/);
+    assert.equal(dAt({ ...dup, ...LP }, box).action, "pre-fail");
+  }
+  assert.equal(trialProblem(okTrial({ ...base, pausedMin: 50, lockSince: ago(100) }), NOW), null, "상한과 정확히 같음");
+  assert.deepEqual(trialProblem(okTrial({ ...base, pausedMin: (50 * MIN + 1) / 60_000, lockSince: ago(100) }), NOW), { reason: "잠금 대기 시간", pre: false }, "50분+1ms");
+  // 두 필드가 없는 기존 trial은 기존 판정 그대로
+  assert.equal(trialProblem(okTrial(base), NOW), null);
+  assert.equal(dAt(okTrial({ startedAt: ago(119) }), freeBox()).action, "wait");
+  assert.equal(dAt(okTrial({ startedAt: ago(121) }), freeBox()).action, "fail");
+  assert.equal(dAt(okTrial({ startedAt: ago(121) }), lockBox(ago(5))).action, "wait");
+});
+
+test("주간 잠금 대기 제외: tick 저장", async () => {
+  const boxWith = (state, labels = ["orch:run"]) => (p) => p === "/issues/7" ? { state: "open", labels: labels.map((name) => ({ name })), body: `계획\n${stateMarker({ v: 1, ...state })}` }
+    : p === "/contents/.github/workflows/orchestrator.yml" ? { content: Buffer.from("uses: x@engine-canary").toString("base64") } : null;
+  const recPatches = (m) => m.hr.filter((r) => r.m === "patch" && r.p === "/issues/1");
+  const recComments = (m) => m.hr.filter((r) => r.m === "post" && r.p === "/issues/1/comments");
+  const locked = { status: "implementing", held: { mode: "implement", reason: LOCK, since: ago(100) } };
+  // 잠금 중 첫 차례 → lockSince 저장, 댓글 없음
+  let m = mocks(stOf(okTrial({ startedAt: ago(150) })), { boxGet: boxWith(locked) });
+  assert.equal(await m.run(), "wait");
+  assert.equal(recPatches(m).length, 1);
+  let s = m.saved().at(-1);
+  assert.equal(s.trial.lockSince, ago(100));
+  assert.equal(s.trial.sha, A);
+  assert.equal(s.trial.kicks, 0);
+  assert.deepEqual(s.failed, [B]);
+  assert.equal(recComments(m).length, 0);
+  // 같은 lockSince가 이미 있는 잠금 차례 → PATCH 0회
+  m = mocks(stOf(okTrial({ startedAt: ago(150), lockSince: ago(100) })), { boxGet: boxWith(locked) });
+  assert.equal(await m.run(), "wait");
+  assert.equal(recPatches(m).length, 0);
+  assert.equal(recComments(m).length, 0);
+  // 잠금 풀린 차례 → lockSince 키 없음, pausedMin 숫자, 중단 Issue 없음
+  m = mocks(stOf(okTrial({ startedAt: ago(150), lockSince: ago(100) })), { boxGet: boxWith({ status: "implementing" }) });
+  assert.equal(await m.run(), "wait");
+  assert.equal(recPatches(m).length, 1);
+  assert.ok(!recPatches(m)[0].body.body.includes("lockSince"));
+  s = m.saved().at(-1);
+  assert.ok(!("lockSince" in s.trial));
+  assert.equal(typeof s.trial.pausedMin, "number");
+  assert.equal(s.trial.pausedMin, 100);
+  assert.equal(failIssues(m.hr).length, 0);
+  assert.equal(recComments(m).length, 0);
+  // 잠금 해제 후 kick 차례 → orch:go 삭제 1·재부착 1, 기록 PATCH 정확히 1(kicks+1, 합산, lockSince 키 없음)
+  m = mocks(stOf(okTrial({ startedAt: ago(121), lockSince: ago(100), pausedMin: 5 })), { boxGet: boxWith({}, []) });
+  assert.equal(await m.run(), "kick");
+  assert.equal(m.br.filter((r) => r.m === "del" && r.p === `/issues/7/labels/${encodeURIComponent("orch:go")}`).length, 1);
+  const re = m.br.filter((r) => r.m === "post" && r.p === "/issues/7/labels");
+  assert.equal(re.length, 1);
+  assert.deepEqual(re[0].body, { labels: ["orch:go"] });
+  assert.equal(recPatches(m).length, 1);
+  s = m.saved().at(-1);
+  assert.equal(s.trial.kicks, 1);
+  assert.equal(s.trial.pausedMin, 105);
+  assert.ok(!("lockSince" in s.trial));
+  assert.equal(failIssues(m.hr).length, 0);
+  // 깨진 lockSince는 시험장을 부르지 않고 중단(trial 지움)
+  m = mocks(stOf(okTrial({ startedAt: ago(150), lockSince: "x" })), { boxGet: boxWith(locked) });
+  assert.equal(await m.run(), "fail");
+  assert.equal(m.br.length, 0);
+  s = m.saved().at(-1);
+  assert.ok(!("trial" in s));
+  assert.equal(failIssues(m.hr).length, 1);
 });

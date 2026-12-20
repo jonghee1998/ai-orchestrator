@@ -3,7 +3,7 @@
 // 프로젝트는 엔진을 허브의 engine-stable에서 가져다 쓴다. main의 엔진이 바뀌면 바로 프로젝트로 가지 않고:
 //   1) engine-canary를 그 커밋에 두고, 엔진 시험장(orch-sandbox, 호출 파일이 @engine-canary)에 1스텝 계획을 연다.
 //   2) 그 계획이 끝까지(done) 가면 engine-stable을 그 커밋으로 옮긴다 → 그때부터 모든 프로젝트가 새 엔진을 쓴다.
-//   3) 중단·취소되거나 2시간 안에 안 끝나면 허브에 "[canary] 중단" Issue를 열고, 그 커밋은 다시 시험하지 않는다(새 커밋을 기다림).
+//   3) 중단·취소되거나 2시간(본 주간 잠금 대기 시간 제외) 안에 안 끝나면 허브에 "[canary] 중단" Issue를 열고, 그 커밋은 다시 시험하지 않는다(새 커밋을 기다림).
 // 기록: 허브의 orch:canary Issue 본문 표식 <!-- orch-canary:v1 {...} --> (진행 중인 시험·실패한 커밋·마지막 통과).
 import crypto from "node:crypto";
 import fs from "node:fs";
@@ -124,7 +124,52 @@ export function trialProblem(t, nowMs) {
   const started = isoTime(t.startedAt);
   if (Number.isNaN(started)) return bad("시작 시각");
   if (started > nowMs + FUTURE_SKEW_MIN * 60_000) return bad("시작 시각이 미래");
+  // 주간 잠금 대기: lockSince(잠금 대기를 처음 본 시각)·pausedMin(끝난 대기 합계, 분). 키가 없거나 값이 undefined면 '잠금 중 아님'·0.
+  const lockMs = t.lockSince === undefined ? null : isoTime(t.lockSince);
+  if (lockMs !== null && (Number.isNaN(lockMs) || lockMs < started || lockMs > nowMs + FUTURE_SKEW_MIN * 60_000)) return bad("잠금 시작 시각");
+  if (t.pausedMin !== undefined) {
+    // Number.isFinite는 문자열·null·true·NaN·Infinity도 거른다.
+    if (!Number.isFinite(t.pausedMin) || t.pausedMin < 0) return bad("잠금 대기 시간");
+    // 중복 대기 방지: 끝난 대기는 지금 잠금 시작 전(없으면 지금까지)의 경과를 넘을 수 없다(정수 ms, 오차 허용 없음).
+    const capMs = Math.max(0, (lockMs ?? nowMs) - started);
+    if (Math.round(t.pausedMin * 60_000) > capMs) return bad("잠금 대기 시간");
+  }
   return null;
+}
+
+/**
+ * 진행 중 trial의 실행 시간(정수 ms)과 잠금 대기 기록 패치. trialProblem을 통과한 trial만 넣는다.
+ * 잠금은 카나리가 '본' 차례 사이에서만 잰다 — 두 차례 사이에서 시작·끝나 못 본 잠금은 빼지 않는다(실행 시간에 포함, 실패 쪽).
+ * @returns {{ runMs, pausedMs, locked, patch }} patch: 잠금 중 첫 차례면 { lockSince }, 해제 차례면 { lockSince: undefined, pausedMin }, 아니면 null
+ */
+export function trialClock(t, sandbox, nowMs) {
+  const startedMs = isoTime(t.startedAt);
+  const elapsedMs = nowMs - startedMs;
+  let pausedMs = t.pausedMin === undefined ? 0 : Math.round(t.pausedMin * 60_000);
+  const lockMs = t.lockSince === undefined ? null : isoTime(t.lockSince);
+  const held = sandbox?.state?.held;
+  const locked = isWeeklyLock(held?.reason);
+  let patch = null;
+  if (locked) {
+    if (lockMs === null) {
+      const sinceMs = isoTime(held.since);
+      // 깨짐·미래·끝난 대기 합계 구간 안쪽(겹침)이면 held.since를 믿지 않고 지금. 시작 시각보다 이르게 두지 않는다.
+      const trust = !Number.isNaN(sinceMs) && sinceMs <= nowMs && (pausedMs === 0 || sinceMs >= startedMs + pausedMs);
+      patch = { lockSince: new Date(Math.max(trust ? sinceMs : nowMs, startedMs)).toISOString() };
+    }
+  } else if (lockMs !== null) {
+    // 해제: 이번 대기를 더하되 합계는 시작부터 지금까지 경과를 넘기지 않는다(저장값이 다음 차례 검증을 통과하게).
+    pausedMs = Math.min(pausedMs + Math.max(0, nowMs - lockMs), Math.max(0, elapsedMs));
+    patch = { lockSince: undefined, pausedMin: pausedMs / 60_000 };
+  }
+  return { runMs: Math.max(0, elapsedMs - pausedMs), pausedMs, locked, patch };
+}
+
+/** trial에 trialPatch를 적용한다. 값이 undefined인 키는 지워 기록 JSON에 남지 않게 한다. */
+export function patchTrial(t, patch) {
+  const out = { ...t, ...(patch ?? {}) };
+  for (const k of Object.keys(out)) if (out[k] === undefined) delete out[k];
+  return out;
 }
 
 /** 시험장 Issue 번호: 진행 중 시험이 객체이고 issue가 양의 정수일 때만, 아니면 null. */
@@ -170,9 +215,8 @@ export function decide({ st, mainSha, changed, sandbox, ready, nowMs, mainTree =
       const r = decide({ st: { ...st, trial: { ...t, pr: undefined } }, mainSha, changed, sandbox, ready, nowMs, locked });
       if (r.action === "pass") return { action: "pre-pass", reason: `미리 시험 통과(PR #${t.pr}, ${r.reason})` };
       if (r.action === "fail") return { action: "pre-fail", reason: `미리 시험 실패(PR #${t.pr}): ${r.reason}` };
-      return r;
+      return r;   // wait·kick은 안쪽 trialPatch(잠금 대기 기록)를 그대로 전달
     }
-    const min = (nowMs - isoTime(t.startedAt)) / 60_000;
     const kicks = t.kicks === undefined ? 0 : Number.isInteger(t.kicks) && t.kicks >= 0 ? t.kicks : null;   // 깨진 kicks면 더 붙이지 않음
     const status = sandbox?.state?.status;
     // 2.23.3: 동시 실행(기본 2)으로 돌지 않았으면 통과가 아니다 — 동시 실행 경로를 안 거친 엔진이 모든 프로젝트로 가지 않게.
@@ -185,11 +229,16 @@ export function decide({ st, mainSha, changed, sandbox, ready, nowMs, mainTree =
     if (status === "blocked" || status === "cancelled") return { action: "fail", reason: `시험장 #${t.issue} ${status === "blocked" ? "중단" : "취소"}${sandbox.state.reason ? `: ${String(sandbox.state.reason).slice(0, 200)}` : ""}` };
     if (sandbox && !sandbox.open) return { action: "fail", reason: `시험장 #${t.issue}이 끝나지 않고 닫힘` };
     // 2.146.0: 시험장 계획이 주간 사용량 잠금으로 대기 중이면 엔진 탓이 아니다 — 2시간 제한으로 실패 처리하지 않고 잠금이 풀리기를 기다린다.
-    if (isWeeklyLock(sandbox?.state?.held?.reason)) return { action: "wait", reason: `시험장 #${t.issue}이 주간 잠금으로 대기 중 — 풀리면 이어서 시험(${Math.round(min)}분)` };
-    if (min > TIMEOUT_MIN) return { action: "fail", reason: `${TIMEOUT_MIN / 60}시간 안에 안 끝남 (상태 ${status ?? "시작 전"})` };
+    // 잠금 대기 시간은 실행 시간(2시간 제한·kick)에서 뺀다. 모든 비교는 정수 ms(분끼리 빼면 부동소수 오차).
+    const clock = trialClock(t, sandbox, nowMs);
+    const mins = (ms) => Math.round(ms / 60_000);
+    if (clock.locked) return { action: "wait", reason: `시험장 #${t.issue}이 주간 잠금으로 대기 중 — 풀리면 이어서 시험(${mins(nowMs - isoTime(t.startedAt))}분)`, ...(clock.patch ? { trialPatch: clock.patch } : {}) };
+    const ex = clock.pausedMs > 0 ? ` (주간 잠금 대기 ${mins(clock.pausedMs)}분 제외)` : "";
+    const patch = clock.patch ? { trialPatch: clock.patch } : {};
+    if (clock.runMs > TIMEOUT_MIN * 60_000) return { action: "fail", reason: `${TIMEOUT_MIN / 60}시간 안에 안 끝남 (상태 ${status ?? "시작 전"})${ex}` };
     const started = status || (sandbox?.labels ?? []).some((l) => l === "orch:run" || l === "orch:wait");
-    if (!started && kicks !== null && min > KICK_AFTER_MIN * (kicks + 1) && kicks < 2) return { action: "kick", reason: "시작 신호를 놓쳐 orch:go를 다시 붙임" };
-    return { action: "wait", reason: `시험 중 (#${t.issue}, ${Math.round(min)}분, ${status ?? "시작 전"})` };
+    if (!started && kicks !== null && clock.runMs > KICK_AFTER_MIN * (kicks + 1) * 60_000 && kicks < 2) return { action: "kick", reason: `시작 신호를 놓쳐 orch:go를 다시 붙임${ex}`, ...patch };
+    return { action: "wait", reason: `시험 중 (#${t.issue}, ${mins(clock.runMs)}분, ${status ?? "시작 전"})${ex}`, ...patch };
   }
   if (!changed.length) {
     if (candidate?.sha && candidate.tree && candidate.tree !== mainTree && ready && !st.failed.includes(candidate.sha) && !freshPre(st.pre, candidate.tree).length) {
@@ -391,7 +440,10 @@ export async function tick(candidateIn = null, io = {}) {
   } else if (d.action === "kick") {
     await box.del(`/issues/${t.issue}/labels/${encodeURIComponent("orch:go")}`).catch(() => {});
     await box.post(`/issues/${t.issue}/labels`, { labels: ["orch:go"] });
-    await save({ ...st, trial: { ...t, kicks: (t.kicks ?? 0) + 1 } });
+    await save({ ...st, trial: patchTrial({ ...t, kicks: (t.kicks ?? 0) + 1 }, d.trialPatch) });
+  } else if (d.action === "wait" && d.trialPatch) {
+    // 주간 잠금 대기 기록(lockSince·pausedMin)만 고친다 — 댓글 없음.
+    await save({ ...st, trial: patchTrial(t, d.trialPatch) });
   } else if (d.action === "start" || d.action === "not-ready" || d.action === "pre-start") {
     // 2.23.2: 시작 전에 허브 토큰이 시험장에 쓸 수 있는지 먼저 본다(틀린 본문 POST → 422면 권한 있음, 아무것도 안 만들어짐).
     if (d.action !== "not-ready") {
