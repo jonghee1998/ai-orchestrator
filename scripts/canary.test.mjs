@@ -1,7 +1,8 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { decide, permissionHint, readCanary, canaryMarker, trialBody, ENGINE_PATH_RE, TIMEOUT_MIN, followNext, FOLLOW_MIN, FOLLOW_EVERY_MS, engineTree, PRE_KEEP } from "./canary.mjs";
+import { decide, permissionHint, readCanary, canaryMarker, trialBody, ENGINE_PATH_RE, TIMEOUT_MIN, followNext, FOLLOW_MIN, FOLLOW_EVERY_MS, engineTree, PRE_KEEP, FUTURE_SKEW_MIN, trialProblem, sandboxIssue, failEffects, tick } from "./canary.mjs";
 import { parsePlan, parallelPlan, parallelCap } from "./orch/core.mjs";
+import { stateMarker } from "./orch/core.mjs";
 
 const NOW = Date.parse("2026-12-11T12:00:00Z");
 const ago = (min) => new Date(NOW - min * 60_000).toISOString();
@@ -173,4 +174,299 @@ test("2.144.2 canary.yml: 잡이 건너뛰어질 PR 이벤트는 따로 줄을 �
   const pr = cond(jobIf).replace(/^vars\.ORCH_PAUSED != 'on' && vars\.ORCH_PAUSED != 'true' && /, "");
   assert.equal(cond(group.replace(/ && 'canary' \|\|.*$/, "")), pr, "잡이 받는 PR 조건 = 같은 줄에 서는 조건");
   assert.match(y, /cancel-in-progress: false/);
+});
+
+// ---------------------------------------------------------------- 2.144.7 깨진 기록은 진행 중이 아니라 중단·제외
+const okTrial = (o = {}) => ({ sha: A, issue: 7, startedAt: ago(10), kicks: 0, ...o });
+const rv = (status = "reviewing") => ({ state: { status }, labels: [], open: true });
+const notStarted = { state: null, labels: [], open: true };
+const dec = (trial, sandbox = rv()) => decide({ st: { failed: [], trial }, mainSha: B, changed: [], sandbox, ready: true, nowMs: NOW });
+const PRX = { pr: 760, tree: "t-pr" };
+const at = (ms) => new Date(ms).toISOString();
+
+test("canary 깨진 기록: 시작 시각이 깨지면 시험장 상태와 무관하게 fail·pre-fail", () => {
+  const noKey = okTrial(); delete noKey.startedAt;
+  const bad = [null, 0, 1734660000000, ["2026-12-11T11:00:00Z"], undefined, "", "2026-12-11T11:00:00", "2026-02-30T00:00:00Z", "2026-12-11T25:00:00Z", "어제"];
+  for (const startedAt of bad) {
+    const r = dec(okTrial({ startedAt }));
+    assert.equal(r.action, "fail", String(startedAt));
+    assert.match(r.reason, /시작 시각/);
+    assert.equal(dec(okTrial({ startedAt, ...PRX })).action, "pre-fail", `pre ${String(startedAt)}`);
+    // 시험장이 끝났어도(done, 동시 실행 2) 완료로 승격하지 않음
+    assert.equal(dec(okTrial({ startedAt }), done(2)).action, "fail", `done ${String(startedAt)}`);
+  }
+  assert.match(dec(noKey).reason, /시작 시각/);
+  assert.equal(dec(noKey).action, "fail");
+  assert.equal(dec({ ...noKey, ...PRX }).action, "pre-fail");
+});
+
+test("canary 깨진 기록: 시작 시각 미래 경계", () => {
+  assert.equal(FUTURE_SKEW_MIN, 10);
+  const m = FUTURE_SKEW_MIN * 60_000;
+  assert.equal(dec(okTrial({ startedAt: at(NOW + m) })).action, "wait", "정확히 10분은 깨진 게 아님");
+  const r = dec(okTrial({ startedAt: at(NOW + m + 1) }));
+  assert.equal(r.action, "fail");
+  assert.match(r.reason, /미래/);
+  assert.equal(dec(okTrial({ startedAt: at(NOW + 5 * 60_000) })).action, "wait");
+  assert.equal(dec(okTrial({ startedAt: at(NOW + 11 * 60_000) })).action, "fail");
+  assert.equal(dec(okTrial({ startedAt: at(NOW + m), ...PRX })).action, "wait");
+  assert.equal(dec(okTrial({ startedAt: at(NOW + m + 1), ...PRX })).action, "pre-fail");
+});
+
+test("canary 깨진 기록: 커밋·번호·형식", () => {
+  for (const sha of ["abc", null]) assert.equal(dec(okTrial({ sha })).action, "fail", `sha ${sha}`);
+  for (const issue of ["5", 0, -1, 1.5, null]) assert.equal(dec(okTrial({ issue })).action, "fail", `issue ${issue}`);
+  const noIssue = okTrial(); delete noIssue.issue;
+  assert.equal(dec(noIssue).action, "fail");
+  for (const t of ["x", []]) assert.equal(dec(t).action, "fail", JSON.stringify(t));
+  assert.equal(dec(okTrial({ pr: "760", tree: "t-pr" })).action, "fail");
+  assert.deepEqual(trialProblem(okTrial(), NOW), null);
+  assert.deepEqual(trialProblem(okTrial({ ...PRX, issue: 0 }), NOW), { reason: "시험장 번호", pre: true });
+  assert.deepEqual(trialProblem(okTrial({ pr: "760" }), NOW), { reason: "PR 번호", pre: false });
+});
+
+test("canary 깨진 기록: pr 유실·지문 깨짐", () => {
+  const lost = okTrial({ tree: "t-pr" });   // pr 키 없음
+  const r = dec(lost, done(2));
+  assert.equal(r.action, "fail");
+  assert.match(r.reason, /PR 번호/);
+  assert.equal(dec(lost, rv()).action, "fail");
+  assert.equal(dec(okTrial({ tree: "t-pr", pr: undefined }), done(2)).action, "pass", "pr 키는 있고 값만 undefined(재귀 모양)");
+  for (const tree of [undefined, "", 5]) {
+    const t = okTrial({ pr: 760, tree });
+    const x = dec(t);
+    assert.equal(x.action, "pre-fail", String(tree));
+    assert.match(x.reason, /지문/);
+  }
+  const noTree = okTrial({ pr: 760 });
+  assert.equal(dec(noTree).action, "pre-fail");
+});
+
+test("canary 깨진 기록: kicks 경계", () => {
+  for (const kicks of ["1", -1, 1.5, null]) {
+    assert.equal(dec(okTrial({ kicks, startedAt: ago(16) }), notStarted).action, "wait", `kicks ${kicks}`);
+    const f = dec(okTrial({ kicks, startedAt: ago(121) }), notStarted);
+    assert.equal(f.action, "fail", `kicks ${kicks} 121분`);
+    assert.match(f.reason, /2시간/);
+    assert.equal(dec(okTrial({ kicks, startedAt: ago(121), ...PRX }), notStarted).action, "pre-fail");
+  }
+  const old = okTrial({ startedAt: ago(16) }); delete old.kicks;
+  assert.equal(dec(old, notStarted).action, "kick", "kicks 키 없음 = 옛 기록");
+});
+
+test("canary sandboxIssue·failEffects", () => {
+  assert.equal(sandboxIssue({ trial: okTrial() }), 7);
+  for (const issue of ["5", 0, -1, 1.5, null]) assert.equal(sandboxIssue({ trial: okTrial({ issue }) }), null, String(issue));
+  const noIssue = okTrial(); delete noIssue.issue;
+  assert.equal(sandboxIssue({ trial: noIssue }), null);
+  for (const trial of [undefined, "x", []]) assert.equal(sandboxIssue({ trial }), null);
+  assert.equal(sandboxIssue({}), null);
+
+  const e = failEffects({ failed: [B], trial: okTrial({ pr: 760 }) });
+  assert.deepEqual(e, { sha7: "aaaaaaa", cancelIssue: 7, prComment: 760, failed: [B, A] });
+  const full = Array.from({ length: 20 }, (_, i) => String(i).padStart(40, "0"));
+  const f20 = failEffects({ failed: full, trial: okTrial() }).failed;
+  assert.equal(f20.length, 20);
+  assert.equal(f20.at(-1), A);
+  assert.equal(f20[0], full[1], "가장 오래된 것이 빠짐");
+  const broken = failEffects({ failed: [B], trial: { sha: "abc", issue: "5", startedAt: ago(1) } });
+  assert.deepEqual(broken, { sha7: "(기록 깨짐)", cancelIssue: null, prComment: null, failed: [B] });
+  assert.deepEqual(failEffects({ failed: [B], trial: okTrial({ issue: "5", pr: 760 }) }), { sha7: "aaaaaaa", cancelIssue: null, prComment: 760, failed: [B, A] });
+});
+
+test("canary readCanary: 깨진 failed·pre는 걸러 읽음", () => {
+  const rd = (o) => readCanary(canaryMarker(o));
+  for (const failed of [null, "x", {}, 5]) assert.deepEqual(rd({ failed }).failed, [], JSON.stringify(failed));
+  assert.deepEqual(rd({ passed: A }).failed, []);
+  assert.deepEqual(rd({ failed: [A, "xyz", 5, B] }).failed, [A, B]);
+  for (const pre of [{}, "x"]) assert.ok(!("pre" in rd({ failed: [], pre })), JSON.stringify(pre));
+  assert.ok(!("pre" in rd({ failed: [] })));
+  const good = { sha: PRSHA, pr: 760, tree: "t-pr", issue: 900 };
+  const mix = [good, { pr: 760, tree: "t" }, { sha: PRSHA, pr: "760", tree: "t" }, { sha: PRSHA, pr: 760, tree: "" }, null, []];
+  assert.deepEqual(rd({ failed: [], pre: mix }).pre, [good]);
+  const weird = rd({ failed: [], pre: [{ ...good, issue: { toString: null }, at: 5 }] });
+  assert.deepEqual(weird.pre, [{ sha: PRSHA, pr: 760, tree: "t-pr" }]);
+  const d = decide({ st: weird, mainSha: A, changed: ["scripts/orch/main.mjs"], sandbox: null, ready: true, nowMs: NOW, mainTree: "t-pr" });
+  assert.equal(d.action, "pass-tree");
+  assert.doesNotMatch(d.reason, /undefined|\[object/);
+  assert.equal(decide({ st: rd({ failed: null }), mainSha: A, changed: ["scripts/orch/main.mjs"], sandbox: null, ready: true, nowMs: NOW }).action, "start");
+  // 정상 pre 왕복
+  const st = { failed: [A], pre: [{ ...good, at: "2026-12-20T03:00:00.000Z" }], passed: B, passedAt: "x", blocked: { sha: A } };
+  assert.deepEqual(rd(st), st);
+});
+
+test("canary 원문: 검증 안 된 번호·Date.parse를 쓰지 않음", async () => {
+  const fs = await import("node:fs");
+  const src = fs.readFileSync(new URL("./canary.mjs", import.meta.url), "utf8");
+  const n = (s) => src.split(s).length - 1;
+  assert.equal(n("/issues/${st.trial.issue}"), 0);
+  assert.ok(n("sandboxIssue(") >= 2);
+  assert.ok(n("trialProblem(") >= 3);
+  assert.equal(n("Date.parse("), 0);
+  assert.ok(n("isoTime(") >= 1);
+  assert.ok(n("failEffects(") >= 3);
+});
+
+// ---- tick 모의
+const REG = { hub: "o/hub", engine: { stableRef: "engine-stable", canaryRef: "engine-canary", canaryRepo: "o/box" } };
+function mocks(st, { hubRoutes = {}, boxGet = () => { throw new Error("box.get 불림"); } } = {}) {
+  const hr = [], br = [];
+  const rec = { number: 1, body: `기록\n\n${canaryMarker(st)}` };
+  const routes = { "/git/ref/heads/main": { object: { sha: A } }, "/git/ref/heads/engine-stable": { object: { sha: A } }, ...hubRoutes };
+  const hub = {
+    all: async (p) => { hr.push({ m: "all", p }); return [rec]; },
+    get: async (p) => { hr.push({ m: "get", p }); if (!(p in routes)) throw new Error(`hub 모의에 없음: ${p}`); return routes[p]; },
+    post: async (p, body) => { hr.push({ m: "post", p, body }); return { number: 99 }; },
+    patch: async (p, body) => { hr.push({ m: "patch", p, body }); return {}; },
+    del: async (p) => { hr.push({ m: "del", p }); return null; },
+  };
+  const box = {
+    get: async (p) => { br.push({ m: "get", p }); return boxGet(p); },
+    post: async (p, body) => { br.push({ m: "post", p, body }); return { number: 5 }; },
+    patch: async (p, body) => { br.push({ m: "patch", p, body }); return {}; },
+    del: async (p) => { br.push({ m: "del", p }); return null; },
+    all: async (p) => { br.push({ m: "all", p }); return []; },
+  };
+  const saved = () => hr.filter((r) => r.m === "patch" && r.p === "/issues/1").map((r) => readCanary(r.body.body));
+  const run = () => tick(null, { reg: REG, nowMs: NOW, hub, box });
+  return { hr, br, run, saved };
+}
+const stOf = (trial, failed = [B]) => ({ failed, trial });
+const failIssues = (hr) => hr.filter((r) => r.m === "post" && r.p === "/issues");
+
+test("canary tick: 깨진 진행 중 시험은 시험장을 부르지 않고 중단", async () => {
+  // (a) 시험장 번호 깨짐
+  let m = mocks(stOf(okTrial({ issue: "5" })));
+  assert.equal(await m.run(), "fail");
+  assert.equal(m.br.length, 0);
+  let [s] = m.saved();
+  assert.ok(!("trial" in s));
+  assert.deepEqual(s.failed, [B, A]);
+  assert.equal(failIssues(m.hr).length, 1);
+  assert.match(failIssues(m.hr)[0].body.title, /aaaaaaa/);
+  assert.match(failIssues(m.hr)[0].body.body, /\(기록 깨짐\)/);
+  // (b) 번호는 정상, 시각만 깨짐 — 시험장 Issue·호출 파일 조회·취소 라벨 모두 없음
+  m = mocks(stOf(okTrial({ startedAt: null })));
+  assert.equal(await m.run(), "fail");
+  assert.equal(m.br.length, 0);
+  [s] = m.saved();
+  assert.ok(!("trial" in s));
+  assert.deepEqual(s.failed, [B, A]);
+  // (c) sha 깨짐
+  m = mocks(stOf(okTrial({ sha: "abc" })));
+  assert.equal(await m.run(), "fail");
+  assert.equal(m.br.length, 0);
+  [s] = m.saved();
+  assert.ok(!("trial" in s));
+  assert.deepEqual(s.failed, [B]);
+  assert.match(failIssues(m.hr)[0].body.title, /\(기록 깨짐\)/);
+  // (d) 미리 시험, 시험장 번호 0
+  m = mocks(stOf(okTrial({ sha: PRSHA, issue: 0, ...PRX })));
+  assert.equal(await m.run(), "pre-fail");
+  assert.equal(m.br.length, 0);
+  [s] = m.saved();
+  assert.ok(!("trial" in s));
+  assert.deepEqual(s.failed, [B, PRSHA]);
+  const c = m.hr.filter((r) => r.p === "/issues/760/comments");
+  assert.equal(c.length, 1);
+  assert.match(c[0].body.body, /\(기록 깨짐\)/);
+  // (e) PR 번호가 문자열
+  m = mocks(stOf(okTrial({ pr: "760", tree: "t-pr" })));
+  assert.equal(await m.run(), "fail");
+  assert.equal(m.br.length, 0);
+  assert.equal(m.hr.filter((r) => /^\/issues\/760/.test(r.p ?? "")).length, 0);
+  [s] = m.saved();
+  assert.ok(!("trial" in s));
+  assert.deepEqual(s.failed, [B, A]);
+  // pr 760인데 tree 없음
+  m = mocks(stOf(okTrial({ pr: 760 })));
+  assert.equal(await m.run(), "pre-fail");
+  assert.equal(m.br.length, 0);
+  assert.equal(m.hr.filter((r) => r.p === "/issues/760/comments").length, 1);
+  [s] = m.saved();
+  assert.ok(!("trial" in s));
+  assert.deepEqual(s.failed, [B, A]);
+  // pr 760인데 tree가 숫자·빈 문자열 (같은 종류)
+  for (const tree of ["", 5]) {
+    m = mocks(stOf(okTrial({ pr: 760, tree })));
+    assert.equal(await m.run(), "pre-fail", String(tree));
+    assert.equal(m.br.length, 0);
+    assert.equal(m.hr.filter((r) => r.p === "/issues/760/comments").length, 1);
+    [s] = m.saved();
+    assert.ok(!("trial" in s));
+    assert.deepEqual(s.failed, [B, A]);
+  }
+  // pr 키만 유실(tree만 남음)
+  m = mocks(stOf(okTrial({ tree: "t-pr" })));
+  assert.equal(await m.run(), "fail");
+  assert.equal(m.br.length, 0);
+  [s] = m.saved();
+  assert.ok(!("trial" in s));
+  assert.deepEqual(s.failed, [B, A]);
+  // (g) 시험장 조회가 던져도 깨진 시각이면 던지지 않고, 시험장 요청 0회, 저장까지 끝남
+  const boom = () => { throw Object.assign(new Error("HTTP 500"), { status: 500 }); };
+  m = mocks(stOf(okTrial({ startedAt: "어제" })), { boxGet: boom });
+  assert.equal(await m.run(), "fail");
+  assert.equal(m.br.length, 0);
+  [s] = m.saved();
+  assert.ok(!("trial" in s));
+  assert.deepEqual(s.failed, [B, A]);
+  // (g) 같은 종류: 미리 시험의 깨진 시각, 깨진 번호
+  m = mocks(stOf(okTrial({ startedAt: null, ...PRX })), { boxGet: boom });
+  assert.equal(await m.run(), "pre-fail");
+  assert.equal(m.br.length, 0);
+  [s] = m.saved();
+  assert.ok(!("trial" in s));
+  assert.deepEqual(s.failed, [B, A]);
+  m = mocks(stOf(okTrial({ issue: 0 })), { boxGet: boom });
+  assert.equal(await m.run(), "fail");
+  assert.equal(m.br.length, 0);
+  [s] = m.saved();
+  assert.ok(!("trial" in s));
+  assert.deepEqual(s.failed, [B, A]);
+});
+
+test("canary tick: 멀쩡한 시험은 시험장을 조회", async () => {
+  const body = `계획\n${stateMarker({ v: 1, status: "reviewing" })}`;
+  const m = mocks(stOf(okTrial({ startedAt: ago(40) })), {
+    boxGet: (p) => p === "/issues/7" ? { state: "open", labels: [], body }
+      : p === "/contents/.github/workflows/orchestrator.yml" ? { content: Buffer.from("uses: x@engine-canary").toString("base64") } : null,
+  });
+  assert.equal(await m.run(), "wait");
+  assert.equal(m.br.filter((r) => r.p === "/issues/7").length, 1);
+  assert.equal(m.br.filter((r) => r.p === "/contents/.github/workflows/orchestrator.yml").length, 1);
+});
+
+test("canary tick: pass-tree 끝까지", async () => {
+  const trees = { truncated: false, tree: [
+    { type: "blob", mode: "100644", path: "scripts/orch/main.mjs", sha: "1".repeat(40) },
+    { type: "blob", mode: "100644", path: "README.md", sha: "2".repeat(40) },
+  ] };
+  const T = engineTree(trees);
+  assert.match(T, /^[0-9a-f]{16}$/);
+  for (const [issue, want] of [[{ toString: null }, "시험장 번호 없음"], [900, "o/box#900"]]) {
+    const m = mocks({ failed: [], pre: [{ sha: PRSHA, pr: 760, tree: T, issue }] }, {
+      hubRoutes: {
+        "/git/ref/heads/engine-stable": { object: { sha: B } },
+        [`/compare/${B}...${A}`]: { status: "ahead", files: [{ filename: "scripts/orch/main.mjs" }] },
+        [`/git/trees/${A}?recursive=1`]: trees,
+      },
+      boxGet: (p) => {
+        if (p !== "/contents/.github/workflows/orchestrator.yml") throw new Error(`box 허용 안 됨: ${p}`);
+        return { content: Buffer.from("uses: x@engine-canary").toString("base64") };
+      },
+    });
+    assert.equal(await m.run(), "pass-tree");
+    assert.equal(m.br.length, 1);
+    const p = m.hr.filter((r) => r.m === "patch" && r.p === "/git/refs/heads/engine-stable");
+    assert.equal(p.length, 1);
+    assert.deepEqual(p[0].body, { sha: A, force: false });
+    const [s] = m.saved();
+    assert.equal(s.passed, A);
+    assert.equal(s.pre.length, 1);
+    const cm = m.hr.filter((r) => r.m === "post" && r.p === "/issues/1/comments");
+    assert.equal(cm.length, 1);
+    assert.ok(cm[0].body.body.includes(want), cm[0].body.body);
+    assert.doesNotMatch(cm[0].body.body, /undefined|\[object/);
+  }
 });
