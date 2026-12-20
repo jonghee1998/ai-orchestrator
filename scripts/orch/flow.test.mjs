@@ -71,12 +71,14 @@ function fakeGitHub() {
     if (p === "/branches/main") return json(200, db.mainBranch ?? { name: "main", protected: false });
     if (p === "/labels" && method === "GET") return paged([...db.labels].map((name) => ({ name })));
     if (p === "/labels" && method === "POST") {
+      if (db.failLabelWrites) return json(500, { message: "down" });
       if (db.labels.has(body.name)) return json(422, { message: "exists" });
       db.labels.add(body.name); db.labelDesc[body.name] = body.description ?? ""; return json(201, {});
     }
     if ((m = /^\/labels\/([^/]+)$/.exec(p))) {
       const name = decodeURIComponent(m[1]);
       if (!db.labels.has(name)) return json(404, {});
+      if (method === "PATCH" && db.failLabelWrites) return json(500, { message: "down" });
       if (method === "PATCH") db.labelDesc[name] = body.description ?? db.labelDesc[name];
       return json(200, { name, description: db.labelDesc[name] ?? "" });
     }
@@ -1652,6 +1654,22 @@ test("auto mode (2.81.1): orch:go on a final block that is not a conflict goes s
 test("usage limit: failed work with a reset time waits (no block) and resumes only after the reset", async () => {
   process.env.ORCH_CODEX_DEV = "off";   // Codex not allowed to develop → wait for Claude
   try { await usageWaitScenario(); } finally { delete process.env.ORCH_CODEX_DEV; }
+});
+
+test("2.145.0 [실패]: 한도 메모 쓰기가 실패해도 대기는 남고(다음 정기 깨우기가 이어 감) 중단되지 않음", async () => {
+  process.env.ORCH_CODEX_DEV = "off";
+  try {
+    const issue = db.newIssue(plan(1));
+    const n = issue.number;
+    await fire("issues", { action: "labeled", label: { name: "orch:go" }, sender: { login: "o" }, issue });
+    db.failLabelWrites = true;   // 메모 라벨 쓰기만 실패
+    const until = new Date(Date.now() + 2 * 3600 * 1000).toISOString();
+    await publish(n, "implement", 1, { WORK_RESULT: "failure", LIMIT_UNTIL: until });
+    assert.equal(state(n).status, "implementing", "not blocked");
+    assert.equal(state(n).held.until, until, "the hold is saved first");
+    assert.notEqual(C.limitMemoAt({ description: db.labelDesc[C.CLAUDE_LIMIT_LABEL] }), until, "memo write failed");
+    assert.ok(!labels(n).includes("orch:blocked"));
+  } finally { delete process.env.ORCH_CODEX_DEV; db.failLabelWrites = false; }
 });
 
 async function usageWaitScenario() {

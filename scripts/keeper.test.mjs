@@ -248,3 +248,23 @@ test("호출 파일 어긋남(2.145.0): 시험장은 engine-canary 판(정기 �
   proj["o/sb"]["orchestrator.yml"] = sbWant("orchestrator.yml");
   assert.deepEqual((await callerDrift({ registry: reg, hubAt: async (f) => HUBW[f], projectAt: async (repo, f) => proj[repo][f] })).drift, []);
 });
+
+test("한도 깨우기 경계(2.145.0): 딱 그 시각·아주 먼 시각·아주 옛 시각·창 끝에 걸친 풀림", async () => {
+  const woken = new Map();
+  assert.deepEqual(limitWakes({ "o/a": at(0) }, woken, T0 + LIMIT_MARGIN_SEC * 1000).due.length, 1, "풀리고 딱 1분 뒤에 깨움");
+  assert.deepEqual(limitWakes({ "o/a": at(0) }, woken, T0 + LIMIT_MARGIN_SEC * 1000 - 1).due.length, 0, "1ms 전은 아직");
+  assert.deepEqual(limitWakes({ "o/a": at(-TICK_MIN - 1) }, woken, T0 + LIMIT_MARGIN_SEC * 1000), { due: [], nextAt: null }, "풀린 지 20분 넘으면 안 깨움");
+  assert.deepEqual(limitWakes({ "o/a": "9999-12-31T23:59:59Z" }, woken, T0), { due: [], nextAt: null }, "아주 먼 시각은 기다리지 않음");
+  assert.deepEqual(limitWakes({ "o/a": "1970-01-01T00:00:00Z" }, woken, T0), { due: [], nextAt: null }, "아주 옛 시각은 안 깨움");
+  assert.equal(limitMemoAt({ description: "Claude 사용량 한도 2026-13-45T99:99:99Z까지" }), null, "없는 날짜는 메모로 안 읽음");
+  assert.equal(sleepMs(T0, T0 + 60000, Number.MAX_VALUE), 60000);
+  // 창 끝에 걸친 풀림: 20분 창이 끝나기 30초 전에 풀리면(깨울 때는 창 끝 30초 뒤) 이번 창에서는 안 깨우고, 다음 창 시작 30초 뒤에 깨움.
+  let clock = T0; const sent = []; const woken2 = new Map();
+  const reg = { hub: "o/hub", projects: [{ repo: "o/a" }] };
+  const bot = { get: async () => ({ description: claudeLimitDesc(new Date(T0 + TICK_MIN * 60000 - 30_000).toISOString()) }), post: async (p) => { sent.push([p, clock]); } };
+  const env = { bot, woken: woken2, log: () => {}, now: () => clock, sleep: async (ms) => { clock += ms; } };
+  await waitForTick({ registry: reg, tickAt: T0 + TICK_MIN * 60000, ...env });
+  assert.deepEqual(sent, [], "이번 창에서는 아직");
+  await waitForTick({ registry: reg, tickAt: clock + TICK_MIN * 60000, ...env });
+  assert.deepEqual(sent, [["/repos/o/a/dispatches", T0 + TICK_MIN * 60000 + 30_000]], "다음 창으로 이어서, 한 번만");
+});
