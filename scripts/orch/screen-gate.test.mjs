@@ -1,0 +1,136 @@
+// 엔진 2.141.0 재발 방지: 화면 시안 먼저(사파리 사진 + 사용자 확인 전 반영 안 함), 사파리 사진 확인, 엔진 밖 PR 찾기.
+// 계기(12-19): 퀀트 채널이 엔진 밖에서 화면 시안을 크롬으로 찍고 계획·orch:pm 없이 PR을 직접 반영했다. 사파리 검사는 허브 CI에만 있었다.
+import test from "node:test";
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { execFileSync } from "node:child_process";
+import { fileURLToPath } from "node:url";
+import { SCREEN_OK, screenGateFiles, screenApproved, screenAskText, screenAskMark } from "./screen-gate.mjs";
+import { proofProblems } from "./screens-proof.mjs";
+import { pickShots, encode, decode } from "./screens-log.mjs";
+import { isEnginePr, outsidePrs, listedNumbers, outsideLine } from "./outside-work.mjs";
+import { screenHold } from "./pm-merge.mjs";
+import { safariGaps, setupProblems } from "./setup-check.mjs";
+
+const HERE = path.dirname(fileURLToPath(import.meta.url));
+const IMPACT = { uiPaths: ["app/**/*.tsx", "app/**/*.css", "components/**"] };
+
+test("2.141.0 화면 시안 대상: 화면 검사가 있고 uiPaths에 걸리는 파일만", () => {
+  assert.deepEqual(screenGateFiles(["app/lab/page.tsx", "lib/a.ts"], IMPACT, true), ["app/lab/page.tsx"]);
+  assert.deepEqual(screenGateFiles(["components/x/Y.tsx"], IMPACT, true), ["components/x/Y.tsx"]);
+  assert.deepEqual(screenGateFiles(["lib/a.ts", "docs/x.md"], IMPACT, true), [], "화면 밖 파일");
+  assert.deepEqual(screenGateFiles(["app/lab/page.tsx"], IMPACT, false), [], "화면 검사가 없으면 사진을 못 찍어 대상 아님");
+  assert.deepEqual(screenGateFiles(["app/lab/page.tsx"], {}, true), [], "uiPaths 없음");
+  assert.deepEqual(screenGateFiles(["app/lab/page.tsx"], null, true), []);
+});
+
+test("2.141.0 사용자 확인: 소유자가 마지막 커밋 뒤에 orch:screen-ok를 붙였을 때만(남이 붙임·옛 확인·뗌은 아님)", () => {
+  const ev = (event, login, at, name = SCREEN_OK) => ({ event, actor: { login }, created_at: at, label: { name } });
+  const since = "2026-12-19T10:00:00Z";
+  assert.equal(screenApproved({ events: [ev("labeled", "o", "2026-12-19T10:05:00Z")], owner: "o", sinceIso: since }), true);
+  assert.equal(screenApproved({ events: [ev("labeled", "x", "2026-12-19T10:05:00Z")], owner: "o", sinceIso: since }), false, "소유자가 아님");
+  assert.equal(screenApproved({ events: [ev("labeled", "o", "2026-12-19T09:59:00Z")], owner: "o", sinceIso: since }), false, "커밋 전에 붙인 확인(사진이 바뀜)");
+  assert.equal(screenApproved({ events: [ev("labeled", "o", "2026-12-19T10:05:00Z"), ev("unlabeled", "o", "2026-12-19T10:06:00Z")], owner: "o", sinceIso: since }), false, "뗌");
+  assert.equal(screenApproved({ events: [ev("labeled", "o", "2026-12-19T10:05:00Z", "orch:go")], owner: "o", sinceIso: since }), false, "다른 라벨");
+  assert.equal(screenApproved({ events: [], owner: "o", sinceIso: since }), false);
+  assert.equal(screenApproved({ events: [ev("labeled", "o", "2026-12-19T10:05:00Z")], owner: null, sinceIso: since }), false, "소유자를 모르면 아님");
+  const t = screenAskText({ sha: "abcdef1234", files: ["app/a.tsx"], where: "이 PR", repo: "o/r" });
+  assert.ok(t.startsWith(screenAskMark("abcdef1234")), "커밋당 한 번 표시");
+  assert.match(t, /사파리\(WebKit\) 폭 390·360과 크롬 390/);
+  assert.match(t, /orch:screen-ok/);
+});
+
+test("2.141.0 사파리 사진 확인: 사파리 390·360과 크롬 390이 모두 있어야 통과", () => {
+  assert.deepEqual(proofProblems(["home-webkit-390.png", "home-webkit-360.png", "home-390.png"]).problems, []);
+  assert.equal(proofProblems(["home-390.png", "home-360.png"]).problems.length, 2, "크롬만(지금까지의 세 프로젝트)");
+  assert.equal(proofProblems(["home-webkit-390.png", "home-webkit-360.png"]).problems.length, 1, "크롬 비교 없음");
+  assert.equal(proofProblems([]).problems.length, 3, "사진 없음");
+  assert.deepEqual(proofProblems(["agents-webkit-390.png", "agents-webkit-360.png", "projects-390.png"]).counts, { webkit390: 1, webkit360: 1, chrome390: 1 }, "허브 이름 규칙도 통과");
+  // 실제 명령: 사진 없는 폴더면 실패(exit 1), 있으면 통과
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "proof-"));
+  const run = () => { try { execFileSync(process.execPath, [path.join(HERE, "screens-proof.mjs"), dir], { stdio: "pipe" }); return 0; } catch (e) { return e.status; } };
+  assert.equal(run(), 1);
+  for (const n of ["a-webkit-390.png", "a-webkit-360.png", "a-390.png"]) fs.writeFileSync(path.join(dir, n), "x");
+  assert.equal(run(), 0);
+});
+
+test("2.141.0 사진을 잡 로그로: 사파리 사진이 먼저 골라지고 되돌리기가 맞음", () => {
+  const picked = pickShots(["z-390.png", "a-webkit-360.png", "a-webkit-390.png", "a-expanded-390.png", "a-430.png", "notes.txt"]);
+  assert.deepEqual(picked, ["a-webkit-390.png", "a-webkit-360.png", "z-390.png", "a-expanded-390.png"]);
+  const png = Buffer.concat([Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]), Buffer.from("body")]);
+  const back = decode(encode([{ name: "a-webkit-390.png", data: png }]));
+  assert.ok(back.get("a-webkit-390.png").equals(png));
+});
+
+test("2.141.0 PM PR 화면 시안: 화면 파일을 바꾼 PR은 확인 전 합치지 않음(다른 결정은 그대로)", () => {
+  const merge = { action: "merge", reason: "CI 통과" };
+  assert.equal(screenHold(merge, { uiFiles: ["app/a.tsx"], approved: false }).action, "wait");
+  assert.equal(screenHold(merge, { uiFiles: ["app/a.tsx"], approved: false }).screen, true);
+  assert.equal(screenHold(merge, { uiFiles: ["app/a.tsx"], approved: true }), merge, "확인됨 → 합침");
+  assert.equal(screenHold(merge, { uiFiles: [], approved: false }), merge, "화면 밖 PR은 그대로");
+  const wait = { action: "wait", reason: "CI 대기" };
+  assert.equal(screenHold(wait, { uiFiles: ["app/a.tsx"], approved: false }), wait, "아직 합칠 차례가 아니면 그대로");
+  const src = fs.readFileSync(path.join(HERE, "pm-merge.mjs"), "utf8");
+  assert.match(src, /d = screenHold\(d, \{ uiFiles, approved: screenApproved\(/, "실제 반영 경로에 연결");
+});
+
+test("2.141.0 계획 최종 PR 화면 시안: 자동 모드여도 합치기 바로 앞에서 확인을 봄", () => {
+  const src = fs.readFileSync(path.join(HERE, "main.mjs"), "utf8");
+  const gate = src.indexOf("if ((st.screenGate || (await screenGateNow(pr))) && !(await screenOkFor(run.n, pr))) return askScreen(run, pr, photosSha);");   // 2.143.3: 시안 사진 커밋을 같이 넘김
+  const merge = src.indexOf("await gh().put(`/pulls/${pr.number}/merge`", gate);
+  assert.ok(gate > 0 && merge > gate && merge - gate < 400, "합치기 바로 앞");
+  assert.match(src, /const screenGate = screenGateFiles\(files\.map\(\(f\) => f\.filename\), await readMainImpactMap\(\), await hasScreensOnMain\(\)\)/);
+  assert.match(src, /ev\.label\?\.name === SCREEN_OK && run\.state\?\.status === "finalizing"/, "라벨이 붙으면 다시 판정");
+});
+
+test("2.141.0 설정 점검: 화면 검사가 있는데 CI가 사파리를 설치·확인·기록하지 않으면 [설정] 알림", () => {
+  const chromeOnly = "run: npx playwright install --with-deps chromium\nrun: npm run screens\n";
+  assert.equal(safariGaps({ ci: chromeOnly, hasScreens: true }).length, 3);
+  const good = 'run: npx playwright install --with-deps chromium webkit\nrun: node "$RUNNER_TEMP/orch/screens-proof.mjs" .screens\nrun: node "$RUNNER_TEMP/orch/screens-log.mjs" out .screens\n';
+  assert.deepEqual(safariGaps({ ci: good, hasScreens: true }), []);
+  assert.deepEqual(safariGaps({ ci: chromeOnly, hasScreens: false }), [], "화면 검사가 없는 저장소는 대상 아님");
+  const p = setupProblems({ repo: "o/r", safari: safariGaps({ ci: chromeOnly, hasScreens: true }) });
+  assert.equal(p.length, 1);
+  assert.match(p[0], /사파리\(WebKit\)/);
+  assert.match(p[0], /https:\/\/github\.com\/o\/r\/blob\/main\/\.github\/workflows\/ci\.yml/);
+});
+
+test("2.141.0 엔진 밖 PR: orch/ 갈래·orch:pm·봇은 엔진, 나머지 열린 것과 하루 안에 반영된 것만", () => {
+  const now = Date.parse("2026-12-19T14:00:00Z");
+  const pr = (n, ref, extra = {}) => ({ number: n, head: { ref }, labels: [], user: { login: "o", type: "User" }, state: "closed", merged_at: "2026-12-19T12:00:00Z", title: `t${n}`, ...extra });
+  assert.equal(isEnginePr(pr(1, "orch/run-5-step-1")), true);
+  assert.equal(isEnginePr(pr(2, "claude/x", { labels: [{ name: "orch:pm" }] })), true);
+  assert.equal(isEnginePr(pr(3, "dependabot/npm", { user: { login: "dependabot[bot]", type: "Bot" } })), true);
+  assert.equal(isEnginePr(pr(4, "pm/round21-a1")), false, "퀀트 #558 모양");
+  const found = outsidePrs([
+    pr(4, "pm/round21-a1"),
+    pr(5, "pm/old", { merged_at: "2026-12-17T12:00:00Z" }),
+    pr(6, "feature/x", { state: "open", merged_at: null }),
+    pr(7, "fix/closed", { merged_at: null }),
+    pr(8, "orch/run-9"),
+  ], { nowMs: now });
+  assert.deepEqual(found.map((p) => p.number), [4, 6], "하루 지난 것·닫히기만 한 것·엔진 PR은 뺌");
+  const line = outsideLine(found[1], ["app/a.tsx"]);
+  assert.match(line, /^- #6 /);
+  assert.match(line, /orch:pm을 붙여/);
+  assert.match(line, /화면 파일 1개/);
+  assert.deepEqual([...listedNumbers(`x\n${line}\n- #4 t4 — …`)].sort(), [4, 6], "이미 적은 PR은 다시 안 적음");
+});
+
+test("2.141.0 허브 자기 ci.yml도 사파리 사진 점검을 통과(webkit 설치·screens-proof·사진 로그)", async () => {
+  const { readFileSync } = await import("node:fs");
+  const ci = readFileSync(new URL("../../.github/workflows/ci.yml", import.meta.url), "utf8");
+  assert.deepEqual(safariGaps({ ci, hasScreens: true }), []);
+});
+
+test("2.142.0 화면 검사 기준 한 곳(SCREEN_MATRIX): 사진 확인이 이 기준을 그대로 따르고, 기준을 바꾸면 어긋난 저장소가 실패", async () => {
+  const { SCREEN_MATRIX, proofProblems: pp, matrixText } = await import("./screens-proof.mjs");
+  assert.deepEqual(SCREEN_MATRIX.map((m) => [m.browser, m.widths]), [["webkit", [390, 360]], ["chromium", [390]]]);
+  const shots = ["home-webkit-390.png", "home-webkit-360.png", "home-390.png"];
+  assert.deepEqual(pp(shots).problems, []);
+  const wider = [...SCREEN_MATRIX, { browser: "chromium", label: "크롬", widths: [360] }];
+  assert.equal(pp(shots, wider).problems.length, 1, "기준에 크롬 360을 더하면 그 사진이 없는 저장소는 실패");
+  assert.match(matrixText(), /사파리\(WebKit\) 390·360, 크롬 390/);
+});
