@@ -12,6 +12,10 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 import { client } from "./orch/github.mjs";
 import { readState } from "./orch/core.mjs";
 import { probeWrite } from "./orch/token-check.mjs";
+import { isoTime } from "./health.mjs";
+import { readWeeklyLock } from "./orch/weekly-lock.mjs";
+import { isWeeklyLock } from "./orch/core.mjs";
+import { TEST_FILE } from "./orch/test-switches.mjs";
 
 export const ENGINE_PATH_RE = /^(scripts\/orch\/|\.github\/workflows\/engine-|\.github\/actions\/)/;
 export const TIMEOUT_MIN = 120;
@@ -31,10 +35,29 @@ export function followNext(action, nowMs, untilMs) {
 export const LABEL = "orch:canary";
 const MARK_RE = /<!-- orch-canary:v1 (\{[^<>\n]*\}) -->/;
 
+export const FUTURE_SKEW_MIN = 10;   // 시작 시각이 지금보다 이 분 '넘게' 미래면 깨진 기록(정확히 이 분은 아님)
+const HEX40 = /^[0-9a-f]{40}$/;
+const posInt = (x) => Number.isInteger(x) && x > 0;
+const isObj = (x) => x !== null && typeof x === "object" && !Array.isArray(x);
+
+/** 기록 읽기: 깨진 항목은 버리고 유효한 것만 남긴다(표식 없음·JSON 깨짐은 { failed: [] }). */
 export function readCanary(body) {
   const m = MARK_RE.exec(body ?? "");
   if (!m) return { failed: [] };
-  try { const s = JSON.parse(m[1]); return { failed: [], ...s }; } catch { return { failed: [] }; }
+  let s;
+  try { s = JSON.parse(m[1]); } catch { return { failed: [] }; }
+  if (!isObj(s)) return { failed: [] };
+  const out = { ...s, failed: Array.isArray(s.failed) ? s.failed.filter((x) => typeof x === "string" && HEX40.test(x)) : [] };
+  if ("pre" in s) {
+    if (!Array.isArray(s.pre)) delete out.pre;
+    else {
+      out.pre = s.pre.filter((p) => isObj(p) && typeof p.sha === "string" && HEX40.test(p.sha) && typeof p.tree === "string" && p.tree !== "" && posInt(p.pr)).map((p) => {
+        const { issue, at, ...rest } = p;
+        return { ...rest, ...(posInt(issue) ? { issue } : {}), ...(typeof at === "string" ? { at } : {}) };
+      });
+    }
+  }
+  return out;
 }
 export const canaryMarker = (st) => `<!-- orch-canary:v1 ${JSON.stringify(st).replace(/</g, "\\u003c").replace(/>/g, "\\u003e")} -->`;
 
@@ -50,6 +73,40 @@ export function engineTree(tree) {
 }
 export const PRE_KEEP = 5;
 
+/** 진행 중 시험 기록이 멀쩡하면 null, 깨졌으면 { reason, pre }(pre: 미리 시험으로 보고 pre-fail로 끝낼지). decide와 tick이 같이 쓴다. */
+export function trialProblem(t, nowMs) {
+  const pre = isObj(t) && posInt(t.pr);
+  const bad = (reason, forcePre = pre) => ({ reason, pre: forcePre });
+  if (!isObj(t)) return bad("형식", false);
+  if (typeof t.sha !== "string" || !HEX40.test(t.sha)) return bad("커밋");
+  if (!posInt(t.issue)) return bad("시험장 번호");
+  if (t.pr !== undefined && !posInt(t.pr)) return bad("PR 번호", false);
+  if (t.tree !== undefined && !("pr" in t)) return bad("PR 번호(지문만 남음)", false);
+  if (posInt(t.pr) && !(typeof t.tree === "string" && t.tree !== "")) return bad("미리 시험 지문", true);
+  const started = isoTime(t.startedAt);
+  if (Number.isNaN(started)) return bad("시작 시각");
+  if (started > nowMs + FUTURE_SKEW_MIN * 60_000) return bad("시작 시각이 미래");
+  return null;
+}
+
+/** 시험장 Issue 번호: 진행 중 시험이 객체이고 issue가 양의 정수일 때만, 아니면 null. */
+export function sandboxIssue(st) {
+  const t = st?.trial;
+  return isObj(t) && posInt(t.issue) ? t.issue : null;
+}
+
+/** fail·pre-fail 분기가 깨진 trial에서도 예외 없이 쓰는 값(부작용 없음). */
+export function failEffects(st) {
+  const t = st.trial;
+  const okSha = isObj(t) && typeof t.sha === "string" && HEX40.test(t.sha);
+  return {
+    sha7: okSha ? t.sha.slice(0, 7) : "(기록 깨짐)",
+    cancelIssue: sandboxIssue(st),
+    prComment: isObj(t) && posInt(t.pr) ? t.pr : null,
+    failed: okSha ? [...st.failed, t.sha].slice(-20) : st.failed,
+  };
+}
+
 /**
  * 이번 차례에 할 일.
  * @param st       기록(readCanary)
@@ -60,29 +117,35 @@ export const PRE_KEEP = 5;
  * @param mainTree main 엔진 지문(engineTree), 못 읽으면 null
  * @param candidate 2.144.1 미리 시험 후보 {sha, pr, tree} — 엔진을 바꾸는 PM PR의 head. main에 옮길 엔진이 없을 때만 연다.
  */
-export function decide({ st, mainSha, changed, sandbox, ready, nowMs, mainTree = null, candidate = null }) {
+export function decide({ st, mainSha, changed, sandbox, ready, nowMs, mainTree = null, candidate = null, locked = "" }) {
   const t = st.trial;
   if (t) {
+    const bad = trialProblem(t, nowMs);
+    if (bad) return { action: bad.pre ? "pre-fail" : "fail", reason: `진행 중 시험 기록이 깨짐(${bad.reason})` };
     if (t.pr) {   // 미리 시험(PR head): 통과해도 engine-stable은 안 옮기고 지문만 기록 — 합친 뒤 main 엔진이 같으면 바로 옮긴다
-      const r = decide({ st: { ...st, trial: { ...t, pr: undefined } }, mainSha, changed, sandbox, ready, nowMs });
+      const r = decide({ st: { ...st, trial: { ...t, pr: undefined } }, mainSha, changed, sandbox, ready, nowMs, locked });
       if (r.action === "pass") return { action: "pre-pass", reason: `미리 시험 통과(PR #${t.pr}, ${r.reason})` };
       if (r.action === "fail") return { action: "pre-fail", reason: `미리 시험 실패(PR #${t.pr}): ${r.reason}` };
       return r;
     }
-    const min = (nowMs - Date.parse(t.startedAt)) / 60_000;
+    const min = (nowMs - isoTime(t.startedAt)) / 60_000;
+    const kicks = t.kicks === undefined ? 0 : Number.isInteger(t.kicks) && t.kicks >= 0 ? t.kicks : null;   // 깨진 kicks면 더 붙이지 않음
     const status = sandbox?.state?.status;
     // 2.23.3: 동시 실행(기본 2)으로 돌지 않았으면 통과가 아니다 — 동시 실행 경로를 안 거친 엔진이 모든 프로젝트로 가지 않게.
     if (status === "done" && !(sandbox.state.parallel >= 2)) return { action: "fail", reason: `시험장 #${t.issue}이 스텝 동시 실행 없이 끝남(시험장 ORCH_PARALLEL이 1이거나 엔진이 동시 실행을 고르지 않음)` };
     if (status === "done") return { action: "pass", reason: `시험장 #${t.issue} 완료(동시 실행 ${sandbox.state.parallel})` };
     if (status === "blocked" || status === "cancelled") return { action: "fail", reason: `시험장 #${t.issue} ${status === "blocked" ? "중단" : "취소"}${sandbox.state.reason ? `: ${String(sandbox.state.reason).slice(0, 200)}` : ""}` };
     if (sandbox && !sandbox.open) return { action: "fail", reason: `시험장 #${t.issue}이 끝나지 않고 닫힘` };
+    // 2.146.0: 시험장 계획이 주간 사용량 잠금으로 대기 중이면 엔진 탓이 아니다 — 2시간 제한으로 실패 처리하지 않고 잠금이 풀리기를 기다린다.
+    if (isWeeklyLock(sandbox?.state?.held?.reason)) return { action: "wait", reason: `시험장 #${t.issue}이 주간 잠금으로 대기 중 — 풀리면 이어서 시험(${Math.round(min)}분)` };
     if (min > TIMEOUT_MIN) return { action: "fail", reason: `${TIMEOUT_MIN / 60}시간 안에 안 끝남 (상태 ${status ?? "시작 전"})` };
     const started = status || (sandbox?.labels ?? []).some((l) => l === "orch:run" || l === "orch:wait");
-    if (!started && min > KICK_AFTER_MIN * ((t.kicks ?? 0) + 1) && (t.kicks ?? 0) < 2) return { action: "kick", reason: "시작 신호를 놓쳐 orch:go를 다시 붙임" };
+    if (!started && kicks !== null && min > KICK_AFTER_MIN * (kicks + 1) && kicks < 2) return { action: "kick", reason: "시작 신호를 놓쳐 orch:go를 다시 붙임" };
     return { action: "wait", reason: `시험 중 (#${t.issue}, ${Math.round(min)}분, ${status ?? "시작 전"})` };
   }
   if (!changed.length) {
     if (candidate?.sha && candidate.tree && candidate.tree !== mainTree && ready && !st.failed.includes(candidate.sha) && !(st.pre ?? []).some((p) => p.tree === candidate.tree)) {
+      if (locked) return { action: "lock-wait", reason: `PR #${candidate.pr} 미리 시험을 미룸 — ${locked}`, sha: candidate.sha };
       return { action: "pre-start", reason: `PR #${candidate.pr} 엔진을 합치기 전에 미리 시험` };
     }
     return { action: "idle", reason: "engine-stable이 main의 엔진과 같음" };
@@ -91,6 +154,8 @@ export function decide({ st, mainSha, changed, sandbox, ready, nowMs, mainTree =
   const pre = mainTree && !changed.some((c) => c.startsWith("(")) ? (st.pre ?? []).find((p) => p.tree === mainTree) : null;
   if (pre) return { action: "pass-tree", reason: `main 엔진이 미리 시험을 통과한 PR #${pre.pr}(${pre.sha.slice(0, 7)}) 엔진과 같음 — 시험장 ${pre.issue ? `#${pre.issue}` : ""} 결과로 옮김` };
   if (!ready) return { action: "not-ready", reason: "엔진 시험장이 아직 @engine-canary 호출 파일이 아님 — 시험장 전환 PR을 먼저 반영" };
+  // 2.146.0: 주간 잠금 중에는 시험장 계획도 멈추므로 열지 않는다(열면 2시간 뒤 '[canary] 중단'으로 끝나 엔진 탓으로 보였다). 잠금이 풀린 뒤 차례에 시작.
+  if (locked) return { action: "lock-wait", reason: `카나리 시험을 미룸 — ${locked}`, sha: mainSha };
   return { action: "start", reason: `엔진 파일 ${changed.length}개 바뀜` };
 }
 
@@ -136,13 +201,14 @@ export function trialBody(sha, hub) {
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 
-async function tick(candidateIn = null) {
+/** io(시험용): reg·hub·box·nowMs가 있으면 그것을 쓰고, 없으면 docs/projects.json·BOT_PAT·현재 시각으로 만든다. */
+export async function tick(candidateIn = null, io = {}) {
   const env = process.env;
-  const reg = JSON.parse(fs.readFileSync(path.join(ROOT, "docs/projects.json"), "utf8"));
+  const reg = io.reg ?? JSON.parse(fs.readFileSync(path.join(ROOT, "docs/projects.json"), "utf8"));
   const { stableRef, canaryRef, canaryRepo } = reg.engine;
-  const hub = client(env.BOT_PAT, reg.hub);
-  const box = client(env.BOT_PAT, canaryRepo);
-  const nowMs = Date.now();
+  const hub = io.hub ?? client(env.BOT_PAT, reg.hub);
+  const box = io.box ?? client(env.BOT_PAT, canaryRepo);
+  const nowMs = io.nowMs ?? Date.now();
   const log = (s) => console.log(`[canary] ${s}`);
 
   // 기록 Issue
@@ -168,12 +234,17 @@ async function tick(candidateIn = null) {
     if (cmp.status === "diverged" || cmp.status === "behind") changed = [`(${stableRef}가 main 뒤가 아님: ${cmp.status})`];
   }
   let sandbox = null;
-  if (st.trial) {
-    const is = await box.get(`/issues/${st.trial.issue}`, { allow404: true });
-    sandbox = is ? { state: readState(is.body), labels: (is.labels ?? []).map((l) => l.name ?? l), open: is.state === "open" } : { state: null, labels: [], open: false };
+  let ready = false;
+  // 깨진 진행 중 시험 기록은 시험장을 부르지 않는다(decide가 같은 검사로 바로 fail·pre-fail을 냄).
+  const bad = st.trial ? trialProblem(st.trial, nowMs) : null;
+  if (!bad) {
+    if (st.trial) {
+      const is = await box.get(`/issues/${sandboxIssue(st)}`, { allow404: true });
+      sandbox = is ? { state: readState(is.body), labels: (is.labels ?? []).map((l) => l.name ?? l), open: is.state === "open" } : { state: null, labels: [], open: false };
+    }
+    const caller = await box.get(`/contents/.github/workflows/orchestrator.yml`, { allow404: true });
+    ready = !!caller && Buffer.from(caller.content ?? "", "base64").toString("utf8").includes(`@${canaryRef}`);
   }
-  const caller = await box.get(`/contents/.github/workflows/orchestrator.yml`, { allow404: true });
-  const ready = !!caller && Buffer.from(caller.content ?? "", "base64").toString("utf8").includes(`@${canaryRef}`);
 
   // 2.144.1 미리 시험: 지문은 필요할 때만 읽는다(못 읽으면 null → 미리 시험 결과를 안 씀, 예전처럼 시험).
   const treeOf = async (sha) => { try { return engineTree(await hub.get(`/git/trees/${sha}?recursive=1`)); } catch (e) { log(`엔진 지문 못 읽음(${sha.slice(0, 7)}): ${e.message}`); return null; } };
@@ -184,7 +255,16 @@ async function tick(candidateIn = null) {
     // 아직 열려 있고 head가 그대로인 PR만(새로 올린 커밋이 있으면 그 커밋의 실행이 따로 옴)
     if (pr?.state === "open" && pr.head?.sha === candidateIn.sha && pr.head?.repo?.full_name === reg.hub) candidate = { ...candidateIn, tree: await treeOf(candidateIn.sha) };
   }
-  const d = decide({ st, mainSha, changed, sandbox, ready, nowMs, mainTree, candidate });
+  let d = decide({ st, mainSha, changed, sandbox, ready, nowMs, mainTree, candidate });
+  // 2.146.0: 시험을 새로 열 차례일 때만 시험장의 주간 잠금을 읽는다(엔진과 같은 판단, 시험장 시험 스위치 포함). 읽기 실패는 안 잠김.
+  if (d.action === "start" || d.action === "pre-start") {
+    const lockRead = io.readLock ?? (async () => {
+      const f = await box.get(`/contents/${TEST_FILE}?ref=main`, { allow404: true }).catch(() => null);
+      return readWeeklyLock({ READ_TOKEN: env.BOT_PAT, GITHUB_REPOSITORY: canaryRepo, ORCH_TEST_SWITCHES: f?.content ? Buffer.from(f.content, "base64").toString("utf8") : "" });
+    });
+    const locked = (await lockRead().catch(() => ({ lock: "" })))?.lock || "";
+    if (locked) d = decide({ st, mainSha, changed, sandbox, ready, nowMs, mainTree, candidate, locked });
+  }
   log(`${d.action}: ${d.reason}`);
   const t = st.trial;
   const short = (s) => s.slice(0, 7);
@@ -193,33 +273,43 @@ async function tick(candidateIn = null) {
     const pre = (st.pre ?? []).find((p) => p.tree === mainTree);
     await hub.patch(`/git/refs/heads/${stableRef}`, { sha: mainSha, force: false });
     await save({ ...st, passed: mainSha, passedAt: new Date(nowMs).toISOString() },
-      `✅ 카나리 통과 (미리 시험 ${canaryRepo}#${pre.issue}, PR #${pre.pr}와 엔진 같음) → \`${stableRef}\` = \`${short(mainSha)}\`. 이제 모든 프로젝트가 이 엔진을 씁니다.`);
+      `✅ 카나리 통과 (미리 시험 ${pre.issue ? `${canaryRepo}#${pre.issue}` : "시험장 번호 없음"}, PR #${pre.pr}와 엔진 같음) → \`${stableRef}\` = \`${short(mainSha)}\`. 이제 모든 프로젝트가 이 엔진을 씁니다.`);
   } else if (d.action === "pre-pass") {
     const { trial, ...rest } = st;
     await save({ ...rest, pre: [...(st.pre ?? []), { sha: t.sha, pr: t.pr, tree: t.tree, issue: t.issue, at: new Date(nowMs).toISOString() }].slice(-PRE_KEEP) },
       `🐤 미리 시험 통과 (${canaryRepo}#${t.issue}, PR #${t.pr} \`${short(t.sha)}\`). 합친 뒤 main 엔진이 같으면 바로 \`${stableRef}\`로 옮깁니다.`);
   } else if (d.action === "pre-fail") {
-    if (sandbox?.open && !["done", "cancelled"].includes(sandbox.state?.status)) {
-      await box.post(`/issues/${t.issue}/labels`, { labels: ["orch:cancel"] }).catch((e) => log(`시험장 취소 실패: ${e.message}`));
+    const fx = failEffects(st);
+    if (fx.cancelIssue !== null && sandbox?.open && !["done", "cancelled"].includes(sandbox.state?.status)) {
+      await box.post(`/issues/${fx.cancelIssue}/labels`, { labels: ["orch:cancel"] }).catch((e) => log(`시험장 취소 실패: ${e.message}`));
     }
     const { trial, ...rest } = st;
-    await save({ ...rest, failed: [...st.failed, t.sha].slice(-20) }, `⚠️ ${d.reason}. 합친 뒤에는 예전처럼 다시 시험합니다(\`${stableRef}\`는 그대로).`);
-    await hub.post(`/issues/${t.pr}/comments`, { body: `<!-- orch:log -->\n⚠️ 엔진 시험장 미리 시험에서 이 PR 엔진이 끝까지 가지 못했습니다: ${d.reason}\n시험장 계획: https://github.com/${canaryRepo}/issues/${t.issue}` }).catch((e) => log(`PR 댓글 실패: ${e.message}`));
+    await save({ ...rest, failed: fx.failed }, `⚠️ ${d.reason}. 합친 뒤에는 예전처럼 다시 시험합니다(\`${stableRef}\`는 그대로).`);
+    if (fx.prComment !== null) {
+      const link = fx.cancelIssue === null ? "(기록 깨짐)" : `https://github.com/${canaryRepo}/issues/${fx.cancelIssue}`;
+      await hub.post(`/issues/${fx.prComment}/comments`, { body: `<!-- orch:log -->\n⚠️ 엔진 시험장 미리 시험에서 이 PR 엔진이 끝까지 가지 못했습니다: ${d.reason}\n시험장 계획: ${link}` }).catch((e) => log(`PR 댓글 실패: ${e.message}`));
+    }
   } else if (d.action === "pass") {
     if (stable) await hub.patch(`/git/refs/heads/${stableRef}`, { sha: t.sha, force: false });
     else await hub.post("/git/refs", { ref: `refs/heads/${stableRef}`, sha: t.sha });
     await save({ failed: st.failed, passed: t.sha, passedAt: new Date(nowMs).toISOString(), ...(st.pre ? { pre: st.pre } : {}) },
       `✅ 카나리 통과 (${canaryRepo}#${t.issue}) → \`${stableRef}\` = \`${short(t.sha)}\`. 이제 모든 프로젝트가 이 엔진을 씁니다.`);
   } else if (d.action === "fail") {
-    if (sandbox?.open && !["done", "cancelled"].includes(sandbox.state?.status)) {
-      await box.post(`/issues/${t.issue}/labels`, { labels: ["orch:cancel"] }).catch((e) => log(`시험장 취소 실패: ${e.message}`));
+    const fx = failEffects(st);
+    if (fx.cancelIssue !== null && sandbox?.open && !["done", "cancelled"].includes(sandbox.state?.status)) {
+      await box.post(`/issues/${fx.cancelIssue}/labels`, { labels: ["orch:cancel"] }).catch((e) => log(`시험장 취소 실패: ${e.message}`));
     }
+    const shaFull = fx.sha7 === "(기록 깨짐)" ? fx.sha7 : t.sha;
+    const link = fx.cancelIssue === null ? "(기록 깨짐)" : `https://github.com/${canaryRepo}/issues/${fx.cancelIssue}`;
     const issue = await hub.post("/issues", {
-      title: `[canary] 중단: 엔진 ${short(t.sha)}`,
-      body: `엔진 시험장에서 허브 엔진 ${t.sha} 이 끝까지 가지 못했습니다. \`${stableRef}\`는 그대로라 프로젝트는 지금까지 엔진을 계속 씁니다.\n\n- 이유: ${d.reason}\n- 시험장 계획: https://github.com/${canaryRepo}/issues/${t.issue}\n- 다음: 원인을 고쳐 main에 반영하면 카나리가 새 커밋으로 다시 시험합니다.`,
+      title: `[canary] 중단: 엔진 ${fx.sha7}`,
+      body: `엔진 시험장에서 허브 엔진 ${shaFull} 이 끝까지 가지 못했습니다. \`${stableRef}\`는 그대로라 프로젝트는 지금까지 엔진을 계속 씁니다.\n\n- 이유: ${d.reason}\n- 시험장 계획: ${link}\n- 다음: 원인을 고쳐 main에 반영하면 카나리가 새 커밋으로 다시 시험합니다.`,
     });
-    await save({ failed: [...st.failed, t.sha].slice(-20), passed: st.passed, passedAt: st.passedAt, ...(st.pre ? { pre: st.pre } : {}) },
+    await save({ failed: fx.failed, passed: st.passed, passedAt: st.passedAt, ...(st.pre ? { pre: st.pre } : {}) },
       `❌ 카나리 중단 (${d.reason}) → #${issue.number}. \`${stableRef}\`는 그대로.`);
+  } else if (d.action === "lock-wait") {
+    // 같은 커밋은 한 번만 알린다(20분마다 같은 댓글이 쌓이지 않게).
+    if (st.lockWait !== d.sha) await save({ ...st, lockWait: d.sha }, `⏸️ ${d.reason}. 상황판에서 잠금 %를 올리거나 주간 초기화 뒤 다음 카나리 차례에 이어서 시험합니다(\`${stableRef}\`는 그대로).`);
   } else if (d.action === "kick") {
     await box.del(`/issues/${t.issue}/labels/${encodeURIComponent("orch:go")}`).catch(() => {});
     await box.post(`/issues/${t.issue}/labels`, { labels: ["orch:go"] });
@@ -257,7 +347,7 @@ async function tick(candidateIn = null) {
         }
         return;
       }
-      const { blocked, ...rest } = st;
+      const { blocked, lockWait, ...rest } = st;
       const pre = d.action === "pre-start" ? { pr: candidate.pr, tree: candidate.tree } : {};
       await save({ ...rest, trial: { sha: target, issue: is.number, startedAt: new Date(nowMs).toISOString(), kicks: 0, ...pre } },
         d.action === "pre-start" ? `🐤 미리 시험 시작: PR #${candidate.pr} 엔진 \`${short(target)}\` → ${canaryRepo}#${is.number}` : `🐤 카나리 시작: 엔진 \`${short(mainSha)}\` → ${canaryRepo}#${is.number}`);
