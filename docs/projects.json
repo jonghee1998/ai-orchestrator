@@ -1,0 +1,117 @@
+{
+  "version": 1,
+  "hub": "jonghee1998/ai-orchestrator",
+  "note": "상황판 서버 변수 ORCH_REPOS 와 같은 목록이어야 한다. 점검: node scripts/check-projects.mjs (docs/ORCH_MANUAL.md 0장).",
+  "engine": {
+    "dir": "scripts/orch",
+    "stableRef": "engine-stable",
+    "canaryRef": "engine-canary",
+    "canaryRepo": "jonghee1998/orch-sandbox",
+    "action": ".github/actions/orch-engine",
+    "note": "2.16.0: 프로젝트에는 scripts/orch를 두지 않는다. workflows는 얇은 호출 파일이고 본문은 허브의 engine-<이름>.yml(허브에만 있음). 호출 파일은 scripts/engine-callers.mjs가 허브 것을 바꿔 쓴다.",
+    "workflows": [
+      "claude-review.yml",
+      "claude-work.yml",
+      "cleanup-branches.yml",
+      "codex-login.yml",
+      "final-sync.yml",
+      "orchestrator.yml",
+      "plan-next.yml",
+      "plan-review.yml",
+      "plan-revise.yml",
+      "pm-unblock.yml",
+      "wait.yml",
+      "pm-merge.yml",
+      "codex-keepalive.yml"
+    ],
+    "hubOnlyWorkflows": [
+      "usage.yml",
+      "idea-review.yml",
+      "retro.yml",
+      "canary.yml",
+      "keeper.yml",
+      "health.yml"
+    ],
+    "optionalWorkflows": [
+      "deploy.yml"
+    ],
+    "designSkill": ".claude/skills/impeccable",
+    "commonTools": [
+      ".claude/skills/verification-loop",
+      ".claude/skills/tdd-workflow",
+      ".claude/agents/build-error-resolver.md",
+      ".claude/agents/react-build-resolver.md"
+    ],
+    "commonToolsNote": "2.24.0: 모든 프로젝트 공통 도구(ecc/ecc.lock.json). sync-engine이 복사, check-projects T1·설정 점검 G5가 빠짐을 알림. 프로젝트 전용 스킬은 각 저장소 .claude/skills와 impact-map skillPaths로."
+  },
+  "projects": [
+    {
+      "repo": "jonghee1998/ai-orchestrator",
+      "role": "hub",
+      "public": true,
+      "ui": true,
+      "requiredChecks": [
+        "test",
+        "screens"
+      ],
+      "connection": {
+        "run": "#317 등 완료 28건",
+        "control": null
+      }
+    },
+    {
+      "repo": "jonghee1998/Personal-dashboard",
+      "role": "project",
+      "public": true,
+      "ui": true,
+      "requiredChecks": [
+        "test",
+        "screens",
+        "db",
+        "pii"
+      ],
+      "connection": {
+        "run": "완료 21건",
+        "control": null
+      }
+    },
+    {
+      "repo": "jonghee1998/Quant-Auto-Trade",
+      "role": "project",
+      "public": true,
+      "ui": true,
+      "requiredChecks": [
+        "test",
+        "pii",
+        "screens",
+        "db"
+      ],
+      "connection": {
+        "run": "#186 → #193 반영 (2026-12-01)",
+        "control": null
+      }
+    },
+    {
+      "repo": "jonghee1998/ai-teaching",
+      "role": "project",
+      "public": true,
+      "ui": true,
+      "requiredChecks": [
+        "test",
+        "pii",
+        "screens",
+        "db"
+      ],
+      "connection": {
+        "run": "#15 → PR #17 반영 (2026-12-04)",
+        "control": null
+      }
+    }
+  ],
+  "excluded": [
+    {
+      "repo": "jonghee1998/orch-sandbox",
+      "why": "엔진 시험장 — 상황판에 표시하지 않음(2026-11 결정)"
+    }
+  ]
+}
