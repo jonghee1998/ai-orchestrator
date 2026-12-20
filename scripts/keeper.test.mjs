@@ -4,7 +4,9 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import { execFileSync } from "node:child_process";
 import { patrolRepos, tickActions, tick, isMorningTick, shouldYield, callerDrift, reportDrift, DRIFT_MARK, TICK_MIN, RUN_FOR_MIN, RETRO_EVERY, PATROL_EVENT,
-  limitRepos, limitWakes, sleepMs, waitForTick, readLimitMemos, blobSha, keeperChanged, LIMIT_POLL_MIN, LIMIT_MARGIN_SEC } from "./keeper.mjs";
+  limitRepos, limitWakes, sleepMs, waitForTick, readLimitMemos, blobSha, keeperChanged, LIMIT_POLL_MIN, LIMIT_MARGIN_SEC, lockLifts, lockReader } from "./keeper.mjs";
+import { readWeeklyLock } from "./orch/weekly-lock.mjs";
+import { weekMemo, WEEKLY_MEMO_LABEL, WEEKLY_CAP_LABEL } from "./orch/core.mjs";
 import { CLAUDE_LIMIT_LABEL, claudeLimitDesc, limitMemoAt } from "./orch/core.mjs";
 import { projectCaller } from "./engine-callers.mjs";
 
@@ -232,7 +234,7 @@ test("지킴이 코드가 바뀌면 다음 깨우기에서 새 지킴이에게 �
   assert.equal(await keeperChanged({ get: async () => { throw new Error("502"); } }, text), false, "못 읽으면 그대로 돎");
   const src = fs.readFileSync(new URL("./keeper.mjs", import.meta.url), "utf8");
   assert.match(src, /await keeperChanged\(hub, myText\)\) \{[^}]*break; \}/, "바뀌면 루프를 나와 다음 지킴이를 부름");
-  assert.match(src, /await waitForTick\(\{ registry, bot, tickAt: nowMs \+ TICK_MIN \* 60000, woken \}\)/, "깨우기 사이는 한도 깨우기를 하며 기다림");
+  assert.match(src, /await waitForTick\(\{ registry, bot, tickAt: nowMs \+ TICK_MIN \* 60000, woken, readLocks, locks \}\)/, "깨우기 사이는 한도 깨우기를 하며 기다림");
   assert.doesNotMatch(src, /setTimeout\(r, TICK_MIN \* 60000\)/, "20분을 통째로 자지 않음(한도 풀림을 놓침)");
 });
 
@@ -267,4 +269,90 @@ test("한도 깨우기 경계(2.145.0): 딱 그 시각·아주 먼 시각·아�
   assert.deepEqual(sent, [], "이번 창에서는 아직");
   await waitForTick({ registry: reg, tickAt: clock + TICK_MIN * 60000, ...env });
   assert.deepEqual(sent, [["/repos/o/a/dispatches", T0 + TICK_MIN * 60000 + 30_000]], "다음 창으로 이어서, 한 번만");
+});
+
+// ---- 2.146.0 주간 잠금 풀림 깨우기. 2026-12-20 11:04 KST: Claude 7일 사용량 60% = 잠금 60%로 모든 프로젝트가 멈춤 —
+// 풀려도(초기화·잠금 % 올림) 한도 때처럼 20분 정기 깨우기를 기다렸다.
+const LOCKED = (resetMin) => ({ lock: "Claude 주간 사용량 잠금(지금 60% ≥ 잠금 60%)", resetsAt: at(resetMin), read: true, repos: ["o/a", "o/b"] });
+const OPEN = (read = true) => ({ lock: "", resetsAt: read ? at(60 * 24) : null, read, repos: ["o/a", "o/b"] });
+
+test("주간 잠금 깨우기(2.146.0): 잠겨 있다가 풀리면 그 묶음을 깨우고, 잠긴 동안은 초기화 1분 뒤에 맞춰 깸", () => {
+  assert.deepEqual(lockLifts({ projects: LOCKED(12) }, { projects: OPEN() }, T0).lifted, ["projects"], "잠금 % 올림 → 풀림");
+  assert.deepEqual(lockLifts({ projects: LOCKED(12) }, { projects: LOCKED(12) }, T0), { lifted: [], nextAt: T0 + 13 * 60000 }, "잠긴 동안은 초기화 1분 뒤에 깸");
+  assert.deepEqual(lockLifts({}, { projects: OPEN() }, T0).lifted, [], "앞 읽기가 없으면(지킴이 막 시작) 안 깨움");
+  assert.deepEqual(lockLifts({ projects: OPEN() }, { projects: OPEN() }, T0).lifted, [], "원래 안 잠겼으면 안 깨움");
+  assert.deepEqual(lockLifts({ projects: LOCKED(12) }, { projects: OPEN(false) }, T0).lifted, [], "초기화 전인데 기록을 못 읽음(실패) → 풀렸다고 안 봄");
+  assert.deepEqual(lockLifts({ projects: LOCKED(12) }, { projects: OPEN(false) }, T0 + 12 * 60000).lifted, ["projects"], "초기화 시각이 지나 기록이 버려짐 → 풀림");
+  assert.deepEqual(lockLifts({ projects: LOCKED(60 * 24 * 9) }, { projects: LOCKED(60 * 24 * 9) }, T0).nextAt, null, "9일 뒤 같은 먼 초기화는 기다리지 않음");
+  assert.deepEqual(lockLifts({ projects: LOCKED(12) }, { projects: { ...LOCKED(12), resetsAt: "x" } }, T0).nextAt, null, "이상한 초기화 시각");
+  const MAXD = "+275760-09-13T00:00:00.000Z";   // JS가 다루는 가장 먼 날짜
+  assert.deepEqual(lockLifts({ projects: LOCKED(12) }, { projects: { ...LOCKED(12), resetsAt: MAXD } }, T0).nextAt, null, "가장 먼 날짜도 넘치지 않고 무시");
+  assert.deepEqual(lockLifts({ projects: { ...LOCKED(12), resetsAt: "1970-01-01T00:00:00Z" } }, { projects: OPEN(false) }, T0).lifted, ["projects"], "아주 옛 초기화 시각은 지난 것");
+  assert.deepEqual(lockLifts({ projects: { ...LOCKED(12), resetsAt: MAXD } }, { projects: OPEN(false) }, T0).lifted, [], "가장 먼 초기화 전 + 못 읽음 → 안 깨움");
+  assert.deepEqual(lockLifts({ projects: LOCKED(12), sandbox: LOCKED(5) }, { projects: LOCKED(12), sandbox: OPEN() }, T0).lifted, ["sandbox"], "묶음마다 따로");
+});
+
+/** 가짜 GitHub(엔진의 진짜 readWeeklyLock이 읽음): 저장소마다 사용량 메모, 허브 잠금 %. */
+function fakeFetch(state) {
+  return async (url) => {
+    const u = new URL(url);
+    const m = /^\/repos\/([^/]+\/[^/]+)\/(labels\/(.+)|contents\/docs\/projects\.json)$/.exec(u.pathname);
+    const body = (() => {
+      if (!m) return null;
+      if (m[2].startsWith("contents")) return { content: Buffer.from(JSON.stringify({ projects: state.repos.map((repo) => ({ repo })) })).toString("base64") };
+      const label = decodeURIComponent(m[3]);
+      if (label === WEEKLY_MEMO_LABEL) return state.week[m[1]] ? { description: weekMemo(state.week[m[1]]) } : null;
+      if (label === WEEKLY_CAP_LABEL) return state.cap ? { description: state.cap } : null;
+      return null;
+    })();
+    return { ok: !!body, json: async () => body };
+  };
+}
+
+test("주간 잠금 깨우기(2.146.0): 엔진과 같은 판단으로 읽음 — 잠금 % 올리면 풀림, 시험장은 시험 스위치가 있을 때만 따로", async () => {
+  const reset = new Date(Date.now() + 3 * 24 * 3600_000).toISOString();
+  const checked = new Date(Date.now() - 60_000).toISOString();
+  const state = { repos: ["jonghee1998/ai-orchestrator", "o/a"], week: { "o/a": { pct: 60, resetsAt: reset, checkedAt: checked } }, cap: `60@${reset}` };
+  const registry = { hub: "jonghee1998/ai-orchestrator", engine: { canaryRepo: "jonghee1998/orch-sandbox" }, projects: [{ repo: "jonghee1998/ai-orchestrator" }, { repo: "o/a" }, { repo: "jonghee1998/orch-sandbox" }] };
+  const envs = [];
+  const read = (env) => { envs.push(env); return readWeeklyLock(env, { fetchFn: fakeFetch(state) }); };
+  let switches = null;
+  const r = lockReader({ registry, token: "t", getSwitches: async () => switches, read });
+  let cur = await r();
+  assert.deepEqual(Object.keys(cur), ["projects"], "시험 스위치 없으면 시험장도 같은 묶음");
+  assert.match(cur.projects.lock, /주간 사용량 잠금/);
+  assert.deepEqual(cur.projects.repos, ["jonghee1998/ai-orchestrator", "o/a", "jonghee1998/orch-sandbox"]);
+  assert.equal(cur.projects.resetsAt, reset);
+  state.cap = `70@${reset}`;   // 상황판에서 잠금 % 올림
+  const next = await r();
+  assert.deepEqual(lockLifts(cur, next, Date.now()).lifted, ["projects"]);
+  switches = JSON.stringify({ until: new Date(Date.now() + 3600_000).toISOString(), claudeCap: "50" });
+  cur = await r();
+  assert.deepEqual(Object.keys(cur), ["projects", "sandbox"]);
+  assert.equal(cur.projects.lock, "", "프로젝트는 70%라 안 잠김");
+  assert.match(cur.sandbox.lock, /잠금 50%/, "시험장은 시험 스위치 잠금 %로 따로");
+  assert.deepEqual(cur.sandbox.repos, ["jonghee1998/orch-sandbox"]);
+  assert.equal(envs.at(-1).GITHUB_REPOSITORY, "jonghee1998/orch-sandbox");
+  const failing = lockReader({ registry, token: "t", read: async () => { throw new Error("502"); } });
+  assert.deepEqual((await failing()).projects, { lock: "", resetsAt: null, read: false, repos: registry.projects.map((p) => p.repo) }, "읽기 실패는 안 잠김·못 읽음");
+});
+
+test("주간 잠금 깨우기(2.146.0): 초기화 1분 뒤, 잠금 % 올림은 다음 읽기(2분 안)에 모든 저장소를 한 번 깨움, 창을 넘어 이어짐", async () => {
+  async function run(isLocked, windows = 1, resetMin = 12) {
+    let clock = T0; const sent = []; const locks = {};
+    const bot = { get: async () => null, post: async (p, b) => { sent.push([p, clock, b.client_payload]); } };
+    const readLocks = async (now) => ({ projects: isLocked(now) ? LOCKED(resetMin) : OPEN() });
+    for (let w = 0; w < windows; w++) await waitForTick({ registry: { hub: "o/hub", projects: [{ repo: "o/a" }, { repo: "o/b" }] }, bot, tickAt: clock + TICK_MIN * 60000,
+      woken: new Map(), readLocks, locks, log: () => {}, now: () => clock, sleep: async (ms) => { clock += ms; } });
+    return sent;
+  }
+  const W = T0 + 13.9 * 60000;
+  assert.deepEqual(await run((now) => now < T0 + 12.9 * 60000, 1, 12.9), [["/repos/o/a/dispatches", W, { weekly: "projects" }], ["/repos/o/b/dispatches", W, { weekly: "projects" }]],
+    "12분 54초 초기화 → 2분 읽기(14분)를 기다리지 않고 1분 뒤(13분 54초)에 깨움(전에는 20분 정기 깨우기)");
+  const raised = await run((now) => now < T0 + 5 * 60000);
+  assert.equal(raised.length, 2);
+  assert.ok(raised[0][1] - (T0 + 5 * 60000) <= LIMIT_POLL_MIN * 60000, "잠금 % 올림은 2분 안에 봄");
+  assert.deepEqual(await run(() => true, 2), [], "계속 잠겨 있으면 안 깨움");
+  const across = await run((now) => now < T0 + 25 * 60000, 2);
+  assert.deepEqual(across.map((s) => s[1]), [T0 + 26 * 60000, T0 + 26 * 60000], "다음 창으로 앞 읽기가 이어져 풀림을 놓치지 않음");
 });

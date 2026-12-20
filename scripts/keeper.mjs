@@ -15,6 +15,8 @@ import crypto from "node:crypto";
 import { pathToFileURL } from "node:url";
 import { client } from "./orch/github.mjs";
 import { CLAUDE_LIMIT_LABEL, limitMemoAt } from "./orch/core.mjs";
+import { readWeeklyLock } from "./orch/weekly-lock.mjs";
+import { readTestSwitches, SANDBOX_REPO, TEST_FILE } from "./orch/test-switches.mjs";
 import { projectCaller } from "./engine-callers.mjs";
 import { QUIET_UNTIL, DRIFT_MARK } from "./health.mjs";
 
@@ -86,20 +88,81 @@ export async function readLimitMemos(bot, repos) {
   return out;
 }
 
-/** 깨우기 사이를 기다리며 한도 풀림을 깨운다. tickAt이 되면 돌아간다. */
-export async function waitForTick({ registry, bot, tickAt, woken, log = console.log, now = () => Date.now(), sleep = (ms) => new Promise((r) => setTimeout(r, ms)) }) {
+/**
+ * 2.146.0 주간 잠금 풀림 깨우기. 주간 잠금(core.weeklyLockReason — Claude 7일 사용량 ≥ 잠금 %)이 걸리면 계획이 '대기'로 멈추고,
+ * 풀려도 순찰(R5)이 와야 이어 갔다(한도와 같은 20분 기다림, 12-20 11:04 KST부터 모든 프로젝트가 60% 잠금). 지킴이가
+ * LIMIT_POLL_MIN분마다 엔진과 같은 판단(weekly-lock.mjs readWeeklyLock)으로 잠금을 읽고, 잠겨 있다가 풀리면 그 묶음 저장소를 바로 깨운다.
+ *   - 주간 초기화: 잠긴 동안 초기화 시각 LIMIT_MARGIN_SEC초 뒤에 맞춰 깨어 읽음(1분 안).
+ *   - 상황판에서 잠금 %를 올림: 다음 읽기(2분 안)에 풀림을 봄.
+ * 묶음: 등록된 저장소는 같은 잠금. 시험장은 시험 스위치(fakeClaudeWeek·claudeCap)가 있을 때만 따로 읽는다(없으면 같은 묶음).
+ * 읽기가 실패해 기록이 없을 때는 초기화 시각 전이면 풀렸다고 보지 않는다(엔진은 읽기 실패면 안 잠그지만, 깨우기는 헛걸음이 됨).
+ */
+export function lockLifts(prev, cur, nowMs) {
+  const lifted = [];
+  let nextAt = null;
+  for (const [g, c] of Object.entries(cur ?? {})) {
+    const p = prev?.[g];
+    if (c?.lock) {
+      const t = Date.parse(c.resetsAt ?? "");
+      if (Number.isFinite(t)) { const at = t + LIMIT_MARGIN_SEC * 1000; if (at > nowMs && at - nowMs <= LIMIT_AHEAD_MS) nextAt = nextAt == null ? at : Math.min(nextAt, at); }
+      continue;
+    }
+    if (!p?.lock) continue;
+    const reset = Date.parse(p.resetsAt ?? "");
+    if (c?.read || (Number.isFinite(reset) && nowMs >= reset)) lifted.push(g);
+  }
+  return { lifted, nextAt };
+}
+
+/** 묶음별 잠금 읽기. @returns {{[group]: {lock, resetsAt, read, repos}}} — read: 사용량 기록을 실제로 읽었나. */
+export function lockReader({ registry, token, getSwitches, read = readWeeklyLock }) {
+  const one = async (env, repos) => {
+    const r = await read(env).catch(() => ({ lock: "", reading: null }));
+    return { lock: r.lock || "", resetsAt: r.reading?.resetsAt ?? null, read: !!r.reading, repos };
+  };
+  return async (nowMs = Date.now()) => {
+    const projects = patrolRepos(registry);
+    const canary = registry?.engine?.canaryRepo;
+    const base = { READ_TOKEN: token, GITHUB_REPOSITORY: registry.hub };
+    const out = {};
+    let sw = null;
+    if (canary === SANDBOX_REPO && getSwitches) {
+      const raw = await getSwitches().catch(() => null);
+      const t = raw ? readTestSwitches({ GITHUB_REPOSITORY: SANDBOX_REPO, ORCH_TEST_SWITCHES: raw }, nowMs) : null;
+      if (t?.fakeClaudeWeek || t?.claudeCap) sw = raw;
+    }
+    out.projects = await one(base, sw || !canary ? projects : [...projects, canary]);
+    if (sw) out.sandbox = await one({ READ_TOKEN: token, GITHUB_REPOSITORY: SANDBOX_REPO, ORCH_TEST_SWITCHES: sw }, [canary]);
+    return out;
+  };
+}
+
+/** 깨우기 사이를 기다리며 한도 풀림·주간 잠금 풀림을 깨운다. tickAt이 되면 돌아간다. */
+export async function waitForTick({ registry, bot, tickAt, woken, readLocks = null, locks = {}, log = console.log, now = () => Date.now(), sleep = (ms) => new Promise((r) => setTimeout(r, ms)) }) {
   const repos = limitRepos(registry);
+  const wake = async (repo, payload, why) => {
+    try {
+      await bot.post(`/repos/${repo}/dispatches`, { event_type: PATROL_EVENT, client_payload: payload });
+      log(`keeper: ${why} → patrol ${repo} ok`);
+    } catch (e) { console.log(`::warning::지킴이: ${repo} ${why} 깨우기 실패 — ${e.message}`); }
+  };
   while (now() < tickAt) {
     const memos = await readLimitMemos(bot, repos);
     const { due, nextAt } = limitWakes(memos, woken, now());
     for (const { repo, until } of due) {
       woken.set(repo, until);
-      try {
-        await bot.post(`/repos/${repo}/dispatches`, { event_type: PATROL_EVENT, client_payload: { limit: until } });
-        log(`keeper: Claude 한도 풀림(${until}) → patrol ${repo} ok`);
-      } catch (e) { console.log(`::warning::지킴이: ${repo} 한도 풀림 깨우기 실패 — ${e.message}`); }
+      await wake(repo, { limit: until }, `Claude 한도 풀림(${until})`);
     }
-    await sleep(sleepMs(now(), tickAt, nextAt));
+    let lockAt = null;
+    if (readLocks) {
+      const cur = await readLocks(now());
+      const r = lockLifts(locks.prev, cur, now());
+      lockAt = r.nextAt;
+      for (const g of r.lifted) for (const repo of cur[g]?.repos ?? []) await wake(repo, { weekly: g }, "주간 잠금 풀림");
+      // 다음 비교는 이번에 실제로 읽은 묶음만 바꾼다(묶음이 사라지면 — 시험 스위치가 끝남 — 그 잠금도 버림).
+      locks.prev = cur;
+    }
+    await sleep(sleepMs(now(), tickAt, Math.min(nextAt ?? Infinity, lockAt ?? Infinity)));
   }
 }
 
@@ -239,6 +302,7 @@ async function main() {
   if (!once && shouldYield(await othersRunning(hub), selfId, env.KEEPER_AFTER)) { console.log("keeper: 이미 도는 지킴이가 있어 물러남"); return; }
   const myText = fs.readFileSync(new URL(import.meta.url), "utf8");
   const woken = new Map();
+  const locks = {};   // 2.146.0: 주간 잠금 앞 읽기(깨우기 창을 넘어 이어짐)
   for (let n = 0; ; n++) {
     const registry = JSON.parse(fs.readFileSync("docs/projects.json", "utf8"));
     const nowMs = Date.now();
@@ -250,7 +314,9 @@ async function main() {
     if (once) return;
     if ((Date.now() - started) / 60000 + TICK_MIN > RUN_FOR_MIN) break;
     if (n > 0 && await keeperChanged(hub, myText)) { console.log("keeper: 허브 main의 지킴이 코드가 바뀌어 새 지킴이에게 넘김"); break; }
-    await waitForTick({ registry, bot, tickAt: nowMs + TICK_MIN * 60000, woken });
+    const readLocks = lockReader({ registry, token: env.BOT_PAT,
+      getSwitches: async () => b64(await bot.get(`/repos/${SANDBOX_REPO}/contents/${TEST_FILE}?ref=main`, { allow404: true })) });
+    await waitForTick({ registry, bot, tickAt: nowMs + TICK_MIN * 60000, woken, readLocks, locks });
   }
   // 다음 지킴이. 나는 곧 끝나므로 다음 지킴이가 나를 보고 물러나지 않게 내 번호를 넘긴다.
   await hub.post("/actions/workflows/keeper.yml/dispatches", { ref: "main", inputs: { after: String(selfId) } });
