@@ -286,6 +286,9 @@ async function schedule(run0) {
  * 동시 실행 레인은 먼저 합쳐진 다른 스텝과 겹칠 때(2.23.0), 한 스텝씩 도는 계획은 그사이 사람이 통합 브랜치를 직접 고쳤을 때
  * (2.100.10, 시험장 SC12 #524 — 전에는 '스텝 PR 합치기 실패 (405): PUT … {json}' 원문으로 바로 멈춤).
  */
+/** 2.144.5: 레인 스텝 PR 합치기가 405(통합 브랜치가 막 바뀜)면 같은 커밋으로 다시 합쳐 볼 횟수. 그래도 안 되면 예전처럼 다시 구현. */
+export const LANE_MERGE_RETRIES = 3;
+
 async function redoConflict(run, pr, why) {
   const by = run.lane != null ? "동시에 진행한 다른 스텝" : "그사이 들어온 다른 변경(사람이 직접 고친 것 등)";
   // 2.100.11: 두 이벤트(검수 결과·CI 등)가 같은 겹친 PR을 동시에 평가하면 다시 구현이 두 번 돌았다(시험장 #537: 🔀 두 번, 구현 작업 두 개).
@@ -1161,16 +1164,31 @@ async function onPass(run, pr, reviewer = "codex", { appLimit = false } = {}) {
       commit_title: `[run #${run.n}] Step ${step.id}: ${step.title} (#${pr.number})`,
     });
   } catch (e) {
-    const again = await gh().get(`/pulls/${pr.number}`);
-    const fresh = (await loadRun(run.n)).state;
+    let again = await gh().get(`/pulls/${pr.number}`);
+    // 2.144.5: 동시에 진행한 다른 스텝이 막 통합 브랜치에 들어오면 GitHub이 405("Base branch was modified")를 준다.
+    // 파일이 안 겹치면 잠깐 뒤 같은 커밋으로 다시 합치면 들어간다 — 전에는 곧바로 처음부터 다시 구현해 3분 20초를 날렸다(카나리 미리 시험 #906).
+    if (run.lane != null && e.status === 405 && !again.merged_at && again.mergeable !== false && !/already in progress/i.test(String(e.message ?? ""))) {
+      for (let i = 0; i < LANE_MERGE_RETRIES && !again.merged_at && again.mergeable !== false; i++) {
+        await new Promise((r) => setTimeout(r, Number(env.ORCH_READ_WAIT_MS ?? 3000)));
+        try {
+          await gh().put(`/pulls/${pr.number}/merge`, { merge_method: "squash", sha: pr.head.sha, commit_title: `[run #${run.n}] Step ${step.id}: ${step.title} (#${pr.number})` });
+          again = { ...again, merged_at: new Date().toISOString(), retried: true };
+          log(`PR #${pr.number} merged on retry ${i + 1} after 405`);
+        } catch (e2) {
+          again = await gh().get(`/pulls/${pr.number}`);
+          if (e2.status !== 405) break;
+        }
+      }
+    }
+    const fresh = again.retried ? null : (await loadRun(run.n)).state;
     const handled = run.lane != null ? !fresh?.lanes?.[run.lane] : fresh?.step !== st.step;
-    if (again.merged_at && handled) return log(`PR #${pr.number} already merged and handled`);
+    if (again.merged_at && !again.retried && handled) return log(`PR #${pr.number} already merged and handled`);
     if (!again.merged_at) {
       // 2.23.0·2.100.10: 통합 브랜치의 새 변경과 겹치면(mergeable=false) 한 번 다시 구현한다 — 레인이든 한 스텝씩이든.
       if (again.mergeable === false || (run.lane != null && e.status === 405)) return redoConflict(run, pr, `합치기 거절 ${e.status}`);
       return block(run, `스텝 PR #${pr.number}을 통합 브랜치에 합치지 못했습니다 (GitHub 응답 ${e.status}: ${C.oneLine(apiErrorText(e), 160)}).`, pr.html_url, "work");
     }
-    log(`PR #${pr.number} merged by a concurrent run; continuing`);
+    if (!again.retried) log(`PR #${pr.number} merged by a concurrent run; continuing`);
   }
   const passed = { ...(st.passed ?? {}), [step.id]: pr.number };
   // Codex built it and Codex reviewed it (Claude was limited): pass provisionally; Claude re-checks before main.
