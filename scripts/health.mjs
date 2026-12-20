@@ -335,28 +335,42 @@ export async function checkRepo(gh, repo, nowMs, { hub = false, paused = false, 
     out.blocked = open.filter((i) => ["blocked", "parked"].includes(runState(i, nowMs)) && blockedMinutes(i, nowMs) >= WAIT_TELL_H * 60)
       .map((i) => ({ number: i.number, url: i.html_url, title: String(i.title ?? "").slice(0, 60), hours: Math.floor(blockedMinutes(i, nowMs) / 60) }));
   } catch (e) { fail(e); }
+  // 상황판 2.146.7: 순찰·실행 실패 조회를 서로 독립시킨다. 한 조회가 실패해도 이미 읽은 것은 버리지 않고,
+  // 일부만 읽힌 값은 '문제 없음'·'순찰 적음'으로 단정하지 않는다(판정 줄 없이 읽기 실패 🟡만).
   try {
     const created = encodeURIComponent(`>=${since}`);
     const runs = [];
+    let patrolOk = true;
     for (const ev of ["schedule", "repository_dispatch"]) {
       try { runs.push(...await gh.all(`/repos/${repo}/actions/workflows/orchestrator.yml/runs?event=${ev}&created=${created}`)); }
-      catch (e) { if (e.status !== 404) throw e; }
+      catch (e) { if (e?.status !== 404) { fail(e); patrolOk = false; } }   // 404는 빈 목록
     }
-    let bad = 0;   // 상태 조회가 일부만 실패해도 나머지는 센다. 전부 실패면 읽기 실패, 422(상태 필터 거절)만 조용히, 그 밖은 읽기 실패 🟡(상황판 2.94.3)
+    let bad = 0, last = null;   // 상태 조회가 일부만 실패해도 나머지는 센다. 전부 실패면 읽기 실패, 422(상태 필터 거절)만 조용히, 그 밖은 읽기 실패 🟡(상황판 2.94.3)
     for (const st of FAILS) {
       try { runs.push(...await gh.all(`/repos/${repo}/actions/runs?status=${st}&created=${created}`)); }
-      catch (e) { if (++bad === FAILS.length) throw e; if (e?.status !== 422) fail(e); }
+      catch (e) { bad++; last = e; if (e?.status !== 422) fail(e); }
     }
-    const c = countRuns(runs, nowMs - DAY, await fixedFailIds(gh, repo, failGroups(runs, nowMs - DAY)));
-    out.patrol = c.patrol; out.fails = c.fails; out.fixed = c.fixed;
-    out.patrolRecent = countRuns(runs, nowMs - RECENT_H * 3600_000).patrol;
+    const failsOk = bad < FAILS.length;
+    if (!failsOk) fail(last);   // 2.146.7: 전부 실패해도 묶음을 멈추지 않고 읽기 실패로만 남긴다(순찰 판정은 따로)
+    // 실행 실패를 못 읽었으면 회복 확인(성공 조회)도 하지 않는다.
+    const fixed = failsOk ? await fixedFailIds(gh, repo, failGroups(runs, nowMs - DAY)) : new Set();
+    const c = countRuns(runs, nowMs - DAY, fixed);
+    // 순찰을 일부만 읽었으면 읽은 수만으로 이미 기준 이상일 때만 넣는다(그보다 적으면 '적음'인지 모름 → 순찰 줄 없음).
+    if (patrolOk || c.patrol >= PATROL_PER_DAY * PATROL_LOW_RATIO) {
+      out.patrol = c.patrol;
+      out.patrolRecent = countRuns(runs, nowMs - RECENT_H * 3600_000).patrol;
+    }
+    if (failsOk) { out.fails = c.fails; out.fixed = c.fixed; }
   } catch (e) { fail(e); }
   if (hub) {
-    try {
-      let on = false;
-      for (const st of ["in_progress", "queued"]) if ((await gh.all(`/repos/${repo}/actions/workflows/keeper.yml/runs?status=${st}`)).length) on = true;
-      out.keeper = on ? "on" : paused ? "paused" : "off";
-    } catch (e) { fail(e); }
+    // 2.146.7: in_progress·queued를 따로 묻는다. 하나라도 돌거나 기다리면 'on'. 'on'이 아닌데 못 읽은 것이 있으면 판정하지 않는다.
+    let on = false, err = false;
+    for (const st of ["in_progress", "queued"]) {
+      try { if ((await gh.all(`/repos/${repo}/actions/workflows/keeper.yml/runs?status=${st}`)).length) on = true; }
+      catch (e) { fail(e); err = true; }
+    }
+    if (on) out.keeper = "on";
+    else if (!err) out.keeper = paused ? "paused" : "off";
   }
   // 2.88.0: 막힌 호출. 스텝 PR(orch-run 표시) 본문과 그 PR 댓글만, 2.88.1 — 오래전에 열린 스텝 PR의 최근 댓글도 잡도록 갱신순으로 읽고
   // 하루 안에 갱신된 PR만 남긴다(본문은 deniedTexts가 하루 안에 열린 것만 넣음). per_page·page는 gh.all이 붙인다.
@@ -368,15 +382,17 @@ export async function checkRepo(gh, repo, nowMs, { hub = false, paused = false, 
     out.denied = deniedCount(deniedTexts(prs, comments, nowMs - DAY));
   } catch (e) { fail(e); }
   // 2.88.2: 앞선 조회가 실패해도 엔진 호출 파일 차이는 따로 비교해 보여 준다.
+  // 2.146.7: 파일마다 따로 묻는다. 조회에 성공한 파일(404로 null이면 '없는 파일'로 차이에 듦)만 비교하고, 오류인 파일은 차이로 세지 않는다.
   if (callers && !hub) {
-    try {
-      const actual = {};
-      for (const f of Object.keys(callers)) {
+    const expected = {}, actual = {};
+    for (const f of Object.keys(callers)) {
+      try {
         const c = await gh.get(`/repos/${repo}/contents/.github/workflows/${f}`, { allow404: true });
         if (c?.content) actual[f] = Buffer.from(c.content, "base64").toString("utf8");
-      }
-      out.drift = callerDrift(callers, actual);
-    } catch (e) { fail(e); }
+        expected[f] = callers[f];
+      } catch (e) { fail(e); }
+    }
+    out.drift = callerDrift(expected, actual);
   }
   // 2.144.3: 환경변수 판정을 못 하면(깨진 impact-map 등) '안 쓰는 것 없음'으로 치지 않고 읽기 실패로 보인다.
   try { out.unusedEnv = unusedEnvAt(envDir); } catch (e) { fail(e); out.unusedEnv = []; }
