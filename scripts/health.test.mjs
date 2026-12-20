@@ -301,11 +301,13 @@ test("already-fixed failures (2.54.0): a later success of the same workflow (sta
   ];
   const groups = failGroups(runs, NOW - 86400_000);
   assert.deepEqual(groups.map((g) => [g.key, g.ids, g.at]), [["12@pm/d", [5], at(2)], ["12@pm/c", [3, 4], at(9)], ["11@*", [1, 2], at(18)]]);
+  // 2.146.6: 묶음마다 가장 이른 실패 시각(first)부터 성공을 묻는다
+  assert.deepEqual(groups.map((g) => [g.key, g.first]), [["12@pm/d", at(2)], ["12@pm/c", at(10)], ["11@*", at(20)]]);
   // 2.144.3: 개수만이 아니라 실제 성공 실행 목록(같은 워크플로·브랜치, 실패보다 늦은 시각)으로 회복을 본다.
   const succ = (n, wf, branch, h) => ({ total_count: n, workflow_runs: n ? [{ id: 9000 + wf, workflow_id: wf, head_branch: branch, conclusion: "success", created_at: at(h) }] : [] });
   const g = fakeGh({
-    [`/repos/o/q/actions/workflows/11/runs?status=success&created=${encodeURIComponent(`>=${at(18)}`)}&per_page=1`]: succ(40, 11, "main", 17),
-    [`/repos/o/q/actions/workflows/12/runs?branch=pm%2Fc&status=success&created=${encodeURIComponent(`>=${at(9)}`)}&per_page=1`]: succ(1, 12, "pm/c", 8),
+    [`/repos/o/q/actions/workflows/11/runs?status=success&created=${encodeURIComponent(`>=${at(20)}`)}&per_page=1`]: succ(40, 11, "main", 17),
+    [`/repos/o/q/actions/workflows/12/runs?branch=pm%2Fc&status=success&created=${encodeURIComponent(`>=${at(10)}`)}&per_page=1`]: succ(1, 12, "pm/c", 8),
     [`/repos/o/q/actions/workflows/12/runs?branch=pm%2Fd&status=success&created=${encodeURIComponent(`>=${at(2)}`)}&per_page=1`]: succ(0),
   });
   assert.deepEqual([...await fixedFailIds(g, "o/q", groups)].sort(), [1, 2, 3, 4]);
@@ -316,8 +318,8 @@ test("already-fixed failures (2.54.0): a later success of the same workflow (sta
   const db = { "/repos/o/q/actions/runs?status=failure": runs.filter((r) => r.conclusion === "failure"), "/repos/o/q/actions/runs?status=startup_failure": runs.filter((r) => r.conclusion === "startup_failure"), "/repos/o/q/actions/runs?status=timed_out": runs.filter((r) => r.conclusion === "timed_out"),
     "/repos/o/q/actions/workflows/orchestrator.yml/runs?event=schedule": Array.from({ length: 72 }, (_, i) => ({ id: 1000 + i, path: "orchestrator.yml", event: "schedule", created_at: at(1) })) };
   const ok = fakeGh({ ...db,
-    [`/repos/o/q/actions/workflows/11/runs?status=success&created=${encodeURIComponent(`>=${at(18)}`)}&per_page=1`]: succ(40, 11, "main", 17),
-    [`/repos/o/q/actions/workflows/12/runs?branch=pm%2Fc&status=success&created=${encodeURIComponent(`>=${at(9)}`)}&per_page=1`]: succ(1, 12, "pm/c", 8) });
+    [`/repos/o/q/actions/workflows/11/runs?status=success&created=${encodeURIComponent(`>=${at(20)}`)}&per_page=1`]: succ(40, 11, "main", 17),
+    [`/repos/o/q/actions/workflows/12/runs?branch=pm%2Fc&status=success&created=${encodeURIComponent(`>=${at(10)}`)}&per_page=1`]: succ(1, 12, "pm/c", 8) });
   const r = await checkRepo(ok, "o/q", NOW);
   assert.equal(r.level, "green", JSON.stringify(r.items));
   const bad = await checkRepo(fakeGh(db), "o/q", NOW);
@@ -357,7 +359,8 @@ test("branch-less ordinary failures (2.94.4): not grouped, never asked, stay fai
   const c = [run(5, 12, null, "startup_failure", 6), run(6, 12, "pm/x", "startup_failure", 5)];
   const cg = failGroups(c, since);
   assert.deepEqual(cg.map((g) => g.key), ["12@*"]);
-  assert.deepEqual([...await fixedFailIds(fakeGh({ [q(12, 5)]: succ(1, 12, "main", 4) }), "o/q", cg)].sort(), [5, 6]);
+  // 2.146.6: 조회는 가장 이른 실패(6h)부터
+  assert.deepEqual([...await fixedFailIds(fakeGh({ [q(12, 6)]: succ(1, 12, "main", 4) }), "o/q", cg)].sort(), [5, 6]);
   // D
   const d = [run(7, 12, "pm/c", "failure", 4)];
   assert.deepEqual([...await fixedFailIds(fakeGh({ [q(12, 4, "pm/c")]: succ(1, 12, "pm/c", 3) }), "o/q", failGroups(d, since))], [7]);
@@ -1279,6 +1282,119 @@ test("2.144.6 fixedFailIds 깨진 시각: 배열·숫자·없는 날짜 성공�
   assert.deepEqual(await ids(Date.parse(hAt(4)) + 3600_000), []);
   assert.deepEqual(await ids("2026-02-30T00:00:00Z"), []);
   assert.deepEqual(await ids(hAt(3)), [1]);
+});
+
+// 2.146.6: 회복은 묶음 단위가 아니라 실패마다 — 그 실패보다 늦은 같은 워크플로(·같은 브랜치) 유효한 성공이 응답에 있을 때만.
+// 조회는 묶음의 가장 이른 실패(first)부터, S = 응답 속 유효한 성공 전부의 최댓값(응답 순서에 기대지 않음), isoTime(실패) < S인 실패만 고침.
+test("2.146.6 fixedFailIds: 실패마다 그 뒤 성공을 본다", async () => {
+  const since = NOW - 86400_000;
+  const fix = async (db, groups, max) => [...await fixedFailIds(throwingGh(db), "o/q", groups, max)].sort((a, b) => a - b);
+  const res = (...runs) => ({ total_count: runs.length, workflow_runs: runs });
+
+  // A) 실패(4h) → 성공(3h) → 실패(2h) → 실패(1h): 중간 성공 앞의 실패만 회복
+  const a = [hRun(1, 12, "pm/c", "failure", 4), hRun(99, 12, "pm/c", "success", 3), hRun(2, 12, "pm/c", "failure", 2), hRun(3, 12, "pm/c", "failure", 1)];
+  const ag = failGroups(a, since);
+  assert.deepEqual(ag.map((g) => [g.key, g.first, g.at, g.ids]), [["12@pm/c", hAt(4), hAt(1), [1, 2, 3]]]);
+  const ga = throwingGh({ [hUrl(12, 4, "pm/c")]: () => res(okRun({ created_at: hAt(3) })) });
+  const aIds = await fixedFailIds(ga, "o/q", ag);
+  assert.deepEqual(ga.calls.map(([, p]) => p), [hUrl(12, 4, "pm/c")], "A: 조회는 가장 이른 실패부터");
+  assert.deepEqual([...aIds], [1], "A: 3h 성공보다 이른 실패만");
+  const ac = countRuns(a, since, aIds);
+  assert.equal(ac.fixed, 1); assert.equal(hTotal(ac), 2);
+  const aFails = a.filter((r) => r.conclusion === "failure");
+  const aDb = { "/repos/o/q/actions/runs?status=failure": aFails,
+    "/repos/o/q/actions/workflows/orchestrator.yml/runs?event=schedule": Array.from({ length: 72 }, (_, i) => ({ id: 1000 + i, path: "orchestrator.yml", event: "schedule", created_at: hAt(1) })),
+    [hUrl(12, 4, "pm/c")]: res(okRun({ created_at: hAt(3) })) };
+  const ar = await checkRepo(fakeGh(aDb), "o/q", NOW);
+  assert.ok(!ar.items.some((i) => i.level === "yellow" && /아직 다시 성공 못 한/.test(i.text)), JSON.stringify(ar.items));
+
+  // B) startup_failure 묶음: 실패(pm/a 20h) → 성공(main 19h) → 실패(pm/b 18h)
+  const bg = failGroups([hRun(10, 11, "pm/a", "startup_failure", 20), hRun(11, 11, "pm/b", "startup_failure", 18)], since);
+  assert.deepEqual(bg.map((g) => [g.key, g.first]), [["11@*", hAt(20)]]);
+  const gb = throwingGh({ [hUrl(11, 20)]: () => res(okRun({ workflow_id: 11, head_branch: "main", created_at: hAt(19) })) });
+  assert.deepEqual([...await fixedFailIds(gb, "o/q", bg)], [10], "B");
+  assert.deepEqual(gb.calls.map(([, p]) => p), [hUrl(11, 20)]);
+
+  // C·D·F) 실패 5h·4h
+  const cg = failGroups([hRun(20, 12, "pm/c", "failure", 5), hRun(21, 12, "pm/c", "failure", 4)], since);
+  const U5 = hUrl(12, 5, "pm/c");
+  assert.deepEqual(await fix({ [U5]: () => res(okRun({ created_at: hAt(4) })) }, cg), [20], "C: 같은 시각 실패는 회복 아님");
+  assert.deepEqual(await fix({ [U5]: () => res(okRun({ created_at: hAt(3) })) }, cg), [20, 21], "D: 모든 실패보다 늦은 성공");
+  assert.deepEqual(await fix({ [U5]: () => res(okRun({ created_at: hAt(6) })) }, cg), [], "F: 모든 실패보다 이른 성공");
+
+  // E) 유효한 성공(4h) + 유효하지 않은 늦은 실행(2h) — 순서 두 방향 모두 S=4h
+  const eg = failGroups([hRun(1, 12, "pm/c", "failure", 5), hRun(2, 12, "pm/c", "failure", 3)], since);
+  const good4 = okRun({ id: 9101, created_at: hAt(4) });
+  for (const [label, bad] of [["다른 브랜치", okRun({ id: 9102, head_branch: "main", created_at: hAt(2) })], ["깨진 시각", okRun({ id: 9102, created_at: "nope" })], ["failure 결론", okRun({ id: 9102, conclusion: "failure", created_at: hAt(2) })]]) {
+    for (const order of perms([good4, bad])) assert.deepEqual(await fix({ [U5]: () => res(...order) }, eg), [1], `E ${label} ${order.map((r) => r.id).join(",")}`);
+  }
+
+  // E2) 유효한 성공 여러 건: 실패 5h·3h·1h, 성공 4h·2h → S=2h, 두 순서 모두 [1, 2]
+  const e2 = failGroups([hRun(1, 12, "pm/c", "failure", 5), hRun(2, 12, "pm/c", "failure", 3), hRun(3, 12, "pm/c", "failure", 1)], since);
+  const s4 = okRun({ id: 9201, created_at: hAt(4) }), s2 = okRun({ id: 9202, created_at: hAt(2) });
+  const e2Orders = perms([s4, s2]);
+  assert.equal(e2Orders.length, 2);
+  for (const order of e2Orders) {
+    const g = throwingGh({ [U5]: () => res(...order) });
+    assert.deepEqual([...await fixedFailIds(g, "o/q", e2)].sort((x, y) => x - y), [1, 2], `E2 ${order.map((r) => r.id).join(",")}`);
+    assert.deepEqual(g.calls.map(([, p]) => p), [U5], "E2: 조회는 5h부터");
+  }
+  assert.deepEqual(await fix({ [U5]: () => res(s4, s2) }, e2), [1, 2], "E2 [4h,2h]");
+  assert.deepEqual(await fix({ [U5]: () => res(s2, s4) }, e2), [1, 2], "E2 [2h,4h]");
+  const other = okRun({ id: 9203, head_branch: "main", created_at: hAt(0.5) });
+  for (const order of perms([s4, s2, other])) assert.deepEqual(await fix({ [U5]: () => res(...order) }, e2), [1, 2], `E2 + 다른 브랜치 ${order.map((r) => r.id).join(",")}`);
+
+  // G) 여러 묶음, 모름은 전부 0건
+  const gg = failGroups([hRun(1, 12, "pm/c", "failure", 4), hRun(2, 12, "pm/c", "failure", 2), hRun(3, 13, "pm/d", "failure", 3)], since);
+  assert.equal(gg.length, 2);
+  const UA = hUrl(12, 4, "pm/c"), UB = hUrl(13, 3, "pm/d");
+  const unknown = [
+    ["null", () => () => null],
+    ["TimeoutError", () => () => { throw Object.assign(new Error("t"), { name: "TimeoutError" }); }],
+    ["개수만", () => () => ({ total_count: 5 })],
+    ["빈 목록", () => () => ({ total_count: 5, workflow_runs: [] })],
+    ["다른 브랜치 성공", (wf) => () => res(okRun({ workflow_id: wf, head_branch: "main", created_at: hAt(0.5) }))],
+    ["created_at 'nope'", (wf, br) => () => res(okRun({ workflow_id: wf, head_branch: br, created_at: "nope" }))],
+  ];
+  for (const [label, mk] of unknown) {
+    const g = throwingGh({ [UA]: mk(12, "pm/c"), [UB]: mk(13, "pm/d") });
+    assert.equal((await fixedFailIds(g, "o/q", gg)).size, 0, `G ${label}`);
+    assert.equal(g.calls.length, 2, `G ${label}: 두 묶음 다 물음`);
+  }
+
+  // H) failGroups 입력 순서를 뒤집어도 first·at·ids 집합이 같다(같은 id는 한 번)
+  const h = [hRun(1, 12, "pm/c", "failure", 5), hRun(2, 12, "pm/c", "failure", 3), hRun(1, 12, "pm/c", "failure", 5), hRun(3, 12, "pm/c", "failure", 1),
+    hRun(4, 11, "pm/a", "startup_failure", 6), hRun(5, 11, "pm/b", "startup_failure", 2)];
+  const shape = (gs) => gs.map((g) => [g.key, g.first, g.at, [...g.ids].sort(), g.fails.map((f) => [f.id, f.at]).sort((x, y) => x[0] - y[0])]);
+  const want = [["12@pm/c", hAt(5), hAt(1), [1, 2, 3], [[1, hAt(5)], [2, hAt(3)], [3, hAt(1)]]], ["11@*", hAt(6), hAt(2), [4, 5], [[4, hAt(6)], [5, hAt(2)]]]];
+  assert.deepEqual(shape(failGroups(h, since)), want);
+  assert.deepEqual(shape(failGroups([...h].reverse(), since)), want);
+  assert.deepEqual(failGroups(h, since)[0].fails, [{ id: 1, at: hAt(5) }, { id: 2, at: hAt(3) }, { id: 3, at: hAt(1) }], "fails는 입력 순서");
+
+  // I) 요청 수 = 묶음 수, 상한 1이면 최근 묶음(12@pm/c, 가장 늦은 실패 2h) 하나만
+  const gi = throwingGh({ [UA]: () => res(okRun({ created_at: hAt(3) })), [UB]: () => null });
+  await fixedFailIds(gi, "o/q", gg);
+  assert.equal(gi.calls.length, 2);
+  const gi1 = throwingGh({ [UA]: () => res(okRun({ created_at: hAt(3) })), [UB]: () => null });
+  assert.deepEqual([...await fixedFailIds(gi1, "o/q", gg, 1)], [1]);
+  assert.deepEqual(gi1.calls.map(([, p]) => p), [UA]);
+});
+
+// 2.146.6: S는 더하거나 나누지 않고 최댓값만 구한다 — 표현 가능한 최대·최소 시각, 최대를 넘는 깨진 시각, 1ms 차이에서도 실패마다 맞게 판정.
+test("2.146.6 fixedFailIds 경계: 아주 큰·작은 시각과 1ms 차이로 S를 정한다", async () => {
+  const since = NOW - 86400_000;
+  const MAX = "+275760-09-13T00:00:00.000Z", OVER = "+275760-09-13T00:00:00.001Z", MIN = "-271821-04-20T00:00:00.000Z";
+  const grp = failGroups([hRun(1, 12, "pm/c", "failure", 5), hRun(2, 12, "pm/c", "failure", 3)], since);
+  const U = hUrl(12, 5, "pm/c");
+  const fix = async (...times) => [...await fixedFailIds(fakeGh({ [U]: { total_count: times.length, workflow_runs: times.map((created_at, i) => okRun({ id: 9300 + i, created_at })) } }), "o/q", grp)].sort((a, b) => a - b);
+  for (const order of perms([MAX, OVER])) assert.deepEqual(await fix(...order), [1, 2], `최대 시각은 유효, 넘친 시각은 무시 ${order.join(",")}`);
+  assert.deepEqual(await fix(OVER), [], "넘친 시각만 있으면 회복 아님");
+  assert.deepEqual(await fix(MIN), [], "최소 시각은 유효하지만 모든 실패보다 이름");
+  for (const order of perms([MIN, hAt(4)])) assert.deepEqual(await fix(...order), [1], `최소 시각이 S를 끌어내리지 않음 ${order.join(",")}`);
+  const t3 = Date.parse(hAt(3));
+  assert.deepEqual(await fix(new Date(t3 + 1).toISOString()), [1, 2], "3h 실패보다 1ms 늦음");
+  assert.deepEqual(await fix(hAt(3)), [1], "3h 실패와 같은 ms");
+  assert.deepEqual(await fix(new Date(t3 - 1).toISOString()), [1], "3h 실패보다 1ms 이름");
 });
 
 test("2.144.6 deniedTexts 깨진 시각: 0·배열 created_at은 센다, 유효하지만 since보다 이르면 뺀다", () => {
