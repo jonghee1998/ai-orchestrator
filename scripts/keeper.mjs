@@ -11,8 +11,10 @@
 //   node scripts/keeper.mjs          → 루프
 //   KEEPER_ONCE=1 node scripts/keeper.mjs → 한 번만(수동 점검)
 import fs from "node:fs";
+import crypto from "node:crypto";
 import { pathToFileURL } from "node:url";
 import { client } from "./orch/github.mjs";
+import { CLAUDE_LIMIT_LABEL, limitMemoAt } from "./orch/core.mjs";
 import { projectCaller } from "./engine-callers.mjs";
 import { QUIET_UNTIL, DRIFT_MARK } from "./health.mjs";
 
@@ -29,6 +31,86 @@ export function patrolRepos(registry) {
   const out = [];
   for (const p of registry?.projects ?? []) if (p?.repo && p.repo !== canary && !out.includes(p.repo)) out.push(p.repo);
   return out;
+}
+
+/**
+ * 2.145.0 한도 풀림 깨우기. 계획이 Claude 사용량 한도로 멈추면 엔진이 저장소 라벨 orch:claude-limit에 풀리는 시각을 적는다
+ * (core.mjs claudeLimitDesc). 지킴이는 깨우기 사이에 LIMIT_POLL_MIN분마다 그 메모를 읽고, 풀리는 시각 LIMIT_MARGIN_SEC초 뒤에
+ * 그 저장소 순찰을 바로 깨운다(순찰 R5가 대기를 풀고 다시 맡김). 2026-12-20 퀀트 #579: 02:10 KST에 풀렸는데 다음 깨우기를
+ * 기다려 02:24에 이어짐(20분마다 깨우기라 평균 10분·최대 20분 늦음). 시험장도 한도 깨우기는 받는다(정기 깨우기는 안 함).
+ */
+export const LIMIT_POLL_MIN = 2;
+export const LIMIT_MARGIN_SEC = 60;
+const LIMIT_AHEAD_MS = 8 * 24 * 3600 * 1000;   // 가장 긴 한도 창은 7일 — 그보다 먼 시각은 무시
+
+/** 한도 메모를 볼 저장소: 정기 깨우기 대상 + 시험장. */
+export function limitRepos(registry) {
+  const out = patrolRepos(registry);
+  const canary = registry?.engine?.canaryRepo;
+  if (canary && !out.includes(canary)) out.push(canary);
+  return out;
+}
+
+/**
+ * 지금 깨울 저장소와 다음 깨울 시각.
+ * @param memos {[repo]: ISO|null} 라벨에 적힌 풀리는 시각(지났어도 그대로)
+ * @param woken Map repo → 이미 깨운 시각(같은 메모로 두 번 깨우지 않음)
+ * 풀린 지 TICK_MIN분이 넘은 메모는 깨우지 않는다(그사이 정기 깨우기가 이미 돌았음 — 지킴이가 새로 떠도 옛 메모로 깨우지 않게).
+ */
+export function limitWakes(memos, woken, nowMs) {
+  const due = [];
+  let nextAt = null;
+  for (const [repo, until] of Object.entries(memos ?? {})) {
+    const t = Date.parse(until ?? "");
+    if (!Number.isFinite(t) || woken?.get(repo) === until) continue;
+    const at = t + LIMIT_MARGIN_SEC * 1000;
+    if (at <= nowMs) { if (nowMs - at <= TICK_MIN * 60000) due.push({ repo, until }); }
+    else if (at - nowMs <= LIMIT_AHEAD_MS) nextAt = nextAt == null ? at : Math.min(nextAt, at);
+  }
+  return { due, nextAt };
+}
+
+/** 다음에 깰 때까지 잘 시간(ms): 다음 정기 깨우기·다음 메모 읽기·다음 한도 풀림 중 가장 이른 것. */
+export function sleepMs(nowMs, tickAt, nextAt) {
+  const at = Math.min(tickAt, nowMs + LIMIT_POLL_MIN * 60000, nextAt ?? Infinity);
+  return Math.max(1000, at - nowMs);
+}
+
+/** 저장소마다 한도 메모를 읽는다. 못 읽으면 그 저장소는 null(다음 읽기에 다시). */
+export async function readLimitMemos(bot, repos) {
+  const out = {};
+  for (const repo of repos) {
+    const l = await bot.get(`/repos/${repo}/labels/${encodeURIComponent(CLAUDE_LIMIT_LABEL)}`, { allow404: true }).catch(() => null);
+    out[repo] = limitMemoAt(l);
+  }
+  return out;
+}
+
+/** 깨우기 사이를 기다리며 한도 풀림을 깨운다. tickAt이 되면 돌아간다. */
+export async function waitForTick({ registry, bot, tickAt, woken, log = console.log, now = () => Date.now(), sleep = (ms) => new Promise((r) => setTimeout(r, ms)) }) {
+  const repos = limitRepos(registry);
+  while (now() < tickAt) {
+    const memos = await readLimitMemos(bot, repos);
+    const { due, nextAt } = limitWakes(memos, woken, now());
+    for (const { repo, until } of due) {
+      woken.set(repo, until);
+      try {
+        await bot.post(`/repos/${repo}/dispatches`, { event_type: PATROL_EVENT, client_payload: { limit: until } });
+        log(`keeper: Claude 한도 풀림(${until}) → patrol ${repo} ok`);
+      } catch (e) { console.log(`::warning::지킴이: ${repo} 한도 풀림 깨우기 실패 — ${e.message}`); }
+    }
+    await sleep(sleepMs(now(), tickAt, nextAt));
+  }
+}
+
+/**
+ * 2.145.0: 지킴이는 340분 동안 시작할 때의 코드로 돈다. 허브 main의 scripts/keeper.mjs가 바뀌면 다음 깨우기에서
+ * 새 지킴이를 부르고 물러난다(전에는 지킴이 코드를 고쳐도 최대 6시간 옛 코드가 돌았음).
+ */
+export const blobSha = (text) => crypto.createHash("sha1").update(`blob ${Buffer.byteLength(text)}\0`).update(text).digest("hex");
+export async function keeperChanged(hub, localText) {
+  const f = await hub.get(`/contents/scripts/keeper.mjs?ref=main`).catch(() => null);
+  return !!(f?.sha && f.sha !== blobSha(localText));
 }
 
 /**
@@ -76,18 +158,24 @@ export async function callerDrift({ registry, hubAt, projectAt }) {
   const eng = registry?.engine ?? {};
   const drift = [];
   let unsure = false;
-  const want = {};
-  for (const f of eng.workflows ?? []) {
-    const t = await hubAt(f).catch(() => null);
-    if (t == null) { unsure = true; continue; }
-    want[f] = projectCaller(t, { hub: registry.hub, ref: eng.stableRef });
-  }
-  for (const repo of patrolRepos(registry).filter((r) => r !== registry.hub)) {
-    for (const [f, w] of Object.entries(want)) {
-      const got = await projectAt(repo, f).catch(() => null);
-      if (got == null) { unsure = true; continue; }
-      if (got === "") drift.push({ repo, file: f, why: "없음" });
-      else if (got !== w) drift.push({ repo, file: f, why: "다름" });
+  // 2.145.0: 시험장도 본다 — 허브 engine-canary 판을 @engine-canary·정기 실행 없이 바꾼 글자(sync-engine --canary와 같음).
+  // 2026-12-20: 시험장 orchestrator.yml에 지킴이 깨우기(repository_dispatch)가 2.26.0부터 빠져 있었는데 아무도 몰랐다.
+  const targets = [{ ref: eng.stableRef, noSchedule: false, repos: patrolRepos(registry).filter((r) => r !== registry.hub) }];
+  if (eng.canaryRepo && eng.canaryRef) targets.push({ ref: eng.canaryRef, noSchedule: true, repos: [eng.canaryRepo] });
+  for (const { ref, noSchedule, repos } of targets) {
+    const want = {};
+    for (const f of eng.workflows ?? []) {
+      const t = await hubAt(f, ref).catch(() => null);
+      if (t == null) { unsure = true; continue; }
+      want[f] = projectCaller(t, { hub: registry.hub, ref, noSchedule });
+    }
+    for (const repo of repos) {
+      for (const [f, w] of Object.entries(want)) {
+        const got = await projectAt(repo, f).catch(() => null);
+        if (got == null) { unsure = true; continue; }
+        if (got === "") drift.push({ repo, file: f, why: "없음" });
+        else if (got !== w) drift.push({ repo, file: f, why: "다름" });
+      }
     }
   }
   return { drift, unsure };
@@ -100,7 +188,7 @@ export async function reportDrift({ registry, hub, read, log = console.log }) {
   const ref = registry.engine.stableRef;
   const { drift, unsure } = await callerDrift({
     registry,
-    hubAt: async (f) => b64(await read.get(`/repos/${registry.hub}/contents/.github/workflows/${f}?ref=${encodeURIComponent(ref)}`)),
+    hubAt: async (f, at = ref) => b64(await read.get(`/repos/${registry.hub}/contents/.github/workflows/${f}?ref=${encodeURIComponent(at)}`)),
     projectAt: async (repo, f) => { const r = await read.get(`/repos/${repo}/contents/.github/workflows/${f}?ref=main`, { allow404: true }); return r === null ? "" : b64(r); },
   });
   const open = (await hub.get(`/issues?labels=${encodeURIComponent(DRIFT_LABEL)}&state=open&per_page=20`).catch(() => null)) ?? null;
@@ -114,7 +202,7 @@ export async function reportDrift({ registry, hub, read, log = console.log }) {
   const repos = [...new Set(drift.map((d) => d.repo))];
   const body = `${DRIFT_MARK}\n지킴이가 프로젝트 호출 파일을 엔진(@${ref})과 비교했습니다. 다르면 새 엔진 기능(예: 순찰 깨우기)이 그 저장소에서 안 돕니다.\n\n`
     + drift.map((d) => `- ${d.repo} \`${d.file}\`: ${d.why}`).join("\n")
-    + `\n\n고치기: 허브에서 \`node scripts/sync-engine.mjs <프로젝트 경로>\` → 그 저장소에 PR(라벨 orch:pm). 맞춰지면 다음 확인(3시간마다)에서 이 Issue가 닫힙니다.\n저장소: ${repos.join(", ")}`;
+    + `\n\n고치기: 허브에서 \`node scripts/sync-engine.mjs <프로젝트 경로>\`(시험장은 \`--canary\`) → 그 저장소에 PR(라벨 orch:pm). 맞춰지면 다음 확인(3시간마다)에서 이 Issue가 닫힙니다.\n저장소: ${repos.join(", ")}`;
   try {
     if (mine) { if (mine.body !== body) await hub.patch(`/issues/${mine.number}`, { body }); }
     else {
@@ -149,6 +237,8 @@ async function main() {
   const once = env.KEEPER_ONCE === "1";
   const selfId = Number(env.GITHUB_RUN_ID);
   if (!once && shouldYield(await othersRunning(hub), selfId, env.KEEPER_AFTER)) { console.log("keeper: 이미 도는 지킴이가 있어 물러남"); return; }
+  const myText = fs.readFileSync(new URL(import.meta.url), "utf8");
+  const woken = new Map();
   for (let n = 0; ; n++) {
     const registry = JSON.parse(fs.readFileSync("docs/projects.json", "utf8"));
     const nowMs = Date.now();
@@ -159,7 +249,8 @@ async function main() {
     if (fails.length && fails.length === tickActions(n, patrolRepos(registry), nowMs).length) throw new Error(`모든 깨우기 실패: ${fails.join(" / ")}`);
     if (once) return;
     if ((Date.now() - started) / 60000 + TICK_MIN > RUN_FOR_MIN) break;
-    await new Promise((r) => setTimeout(r, TICK_MIN * 60000));
+    if (n > 0 && await keeperChanged(hub, myText)) { console.log("keeper: 허브 main의 지킴이 코드가 바뀌어 새 지킴이에게 넘김"); break; }
+    await waitForTick({ registry, bot, tickAt: nowMs + TICK_MIN * 60000, woken });
   }
   // 다음 지킴이. 나는 곧 끝나므로 다음 지킴이가 나를 보고 물러나지 않게 내 번호를 넘긴다.
   await hub.post("/actions/workflows/keeper.yml/dispatches", { ref: "main", inputs: { after: String(selfId) } });
