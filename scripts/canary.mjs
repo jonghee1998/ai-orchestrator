@@ -73,10 +73,14 @@ export function engineTree(tree) {
   return crypto.createHash("sha256").update(lines.join("\n")).digest("hex").slice(0, 16);
 }
 export const PRE_KEEP = 5;
+/** 2.146.4: 엄격 지문(engineTreeStrict)으로 만든 st.pre·trial 기록의 표식. 표식 없는 옛 기록은 재사용·중복 판단에 쓰지 않는다. */
+export const PRE_FP_V = 2;
+/** 지문이 tree이고 엄격 지문 표식(v)이 있는 미리 통과 기록만(비어 있는 tree는 빈 배열). 마지막 항목이 가장 새 기록. */
+export const freshPre = (pre, tree) => (tree ? (Array.isArray(pre) ? pre : []).filter((p) => p?.v === PRE_FP_V && p.tree === tree) : []);
 
 const TREE_TYPES = new Set(["blob", "tree", "commit"]);
 /**
- * 2.147.0 엄격 지문: compare 목록을 못 믿을 때 두 커밋의 엔진을 대조하는 데만 쓴다(engineTree는 그대로).
+ * 2.147.0 엄격 지문(engineTree는 그대로). 2.146.4부터 compare 대체 대조 + pass-tree 재사용(main 지문) + 미리 시험 시작(후보 PR 지문)에 쓴다.
  * engineTree는 type이 'blob'이 아닌 항목을 조용히 빼서 깨진 응답끼리 지문이 같아질 수 있다 — 여기서는 항목 하나라도
  * 형식이 틀리면(엔진 경로 아닌 것 포함) 전체를 null로 한다. 잘림(truncated가 정확히 false가 아님)·엔진 blob 0개도 null.
  */
@@ -154,7 +158,7 @@ export function parallelOk(p) {
  * @param changed  engine-stable…main 사이에 바뀐 엔진 파일(없으면 []), engine-stable이 없으면 ["(engine-stable 없음)"]
  * @param sandbox  진행 중인 시험의 시험장 Issue {state, labels, open} (시험이 없으면 null)
  * @param ready    시험장 호출 파일이 @engine-canary를 쓰는지
- * @param mainTree main 엔진 지문(engineTree), 못 읽으면 null
+ * @param mainTree main 엔진 엄격 지문(engineTreeStrict), 못 믿으면 null
  * @param candidate 2.144.1 미리 시험 후보 {sha, pr, tree} — 엔진을 바꾸는 PM PR의 head. main에 옮길 엔진이 없을 때만 연다.
  */
 export function decide({ st, mainSha, changed, sandbox, ready, nowMs, mainTree = null, candidate = null, locked = "" }) {
@@ -188,14 +192,14 @@ export function decide({ st, mainSha, changed, sandbox, ready, nowMs, mainTree =
     return { action: "wait", reason: `시험 중 (#${t.issue}, ${Math.round(min)}분, ${status ?? "시작 전"})` };
   }
   if (!changed.length) {
-    if (candidate?.sha && candidate.tree && candidate.tree !== mainTree && ready && !st.failed.includes(candidate.sha) && !(st.pre ?? []).some((p) => p.tree === candidate.tree)) {
+    if (candidate?.sha && candidate.tree && candidate.tree !== mainTree && ready && !st.failed.includes(candidate.sha) && !freshPre(st.pre, candidate.tree).length) {
       if (locked) return { action: "lock-wait", reason: `PR #${candidate.pr} 미리 시험을 미룸 — ${locked}`, sha: candidate.sha };
       return { action: "pre-start", reason: `PR #${candidate.pr} 엔진을 합치기 전에 미리 시험` };
     }
     return { action: "idle", reason: "engine-stable이 main의 엔진과 같음" };
   }
   if (st.failed.includes(mainSha)) return { action: "idle", reason: `이 커밋(${mainSha.slice(0, 7)})은 카나리에서 실패함 — 새 커밋을 기다림` };
-  const pre = mainTree && !changed.some((c) => c.startsWith("(")) ? (st.pre ?? []).find((p) => p.tree === mainTree) : null;
+  const pre = mainTree && !changed.some((c) => c.startsWith("(")) ? freshPre(st.pre, mainTree).at(-1) : null;
   if (pre) return { action: "pass-tree", reason: `main 엔진이 미리 시험을 통과한 PR #${pre.pr}(${pre.sha.slice(0, 7)}) 엔진과 같음 — 시험장 ${pre.issue ? `#${pre.issue}` : ""} 결과로 옮김` };
   if (!ready) return { action: "not-ready", reason: "엔진 시험장이 아직 @engine-canary 호출 파일이 아님 — 시험장 전환 PR을 먼저 반영" };
   // 2.146.0: 주간 잠금 중에는 시험장 계획도 멈추므로 열지 않는다(열면 2시간 뒤 '[canary] 중단'으로 끝나 엔진 탓으로 보였다). 잠금이 풀린 뒤 차례에 시작.
@@ -312,10 +316,13 @@ export async function tick(candidateIn = null, io = {}) {
   }
 
   // 2.144.1 미리 시험: 지문은 필요할 때만 읽는다(못 읽으면 null → 미리 시험 결과를 안 씀, 예전처럼 시험).
-  // 원본은 rawTree 기억을 쓰고, 지문 계산 예외(깨진 항목)도 예전처럼 null로 한다(시험은 그대로 진행).
+  // 2.146.4: main·후보 PR 지문 모두 엄격 지문 — 잘림 모름·깨진 항목이 있으면 null(pass-tree·미리 시험을 하지 않고 예전처럼 시험/쉼).
   const treeOf = async (sha) => {
     const raw = await rawTree(sha);
-    try { return engineTree(raw); } catch (e) { log(`엔진 지문 못 구함(${sha.slice(0, 7)}): ${e.message}`); return null; }
+    let fp = null;
+    try { fp = engineTreeStrict(raw); } catch (e) { log(`엔진 지문 못 구함(${sha.slice(0, 7)}): ${e.message}`); }
+    if (fp === null) log(`엔진 지문을 믿을 수 없음(${sha.slice(0, 7)})`);
+    return fp;
   };
   const mainTree = !st.trial && (changed.length || candidateIn) ? await treeOf(mainSha) : null;
   let candidate = null;
@@ -339,14 +346,16 @@ export async function tick(candidateIn = null, io = {}) {
   const short = (s) => s.slice(0, 7);
 
   if (d.action === "pass-tree") {
-    const pre = (st.pre ?? []).find((p) => p.tree === mainTree);
+    const pre = freshPre(st.pre, mainTree)[0];   // 구버전(v 없음) 항목이 앞에 있어도 v:2 항목의 PR·시험장을 안내
     await hub.patch(`/git/refs/heads/${stableRef}`, { sha: mainSha, force: false });
     await save({ ...st, passed: mainSha, passedAt: new Date(nowMs).toISOString() },
       `✅ 카나리 통과 (미리 시험 ${pre.issue ? `${canaryRepo}#${pre.issue}` : "시험장 번호 없음"}, PR #${pre.pr}와 엔진 같음) → \`${stableRef}\` = \`${short(mainSha)}\`. 이제 모든 프로젝트가 이 엔진을 씁니다.`);
   } else if (d.action === "pre-pass") {
     const { trial, ...rest } = st;
-    await save({ ...rest, pre: [...(st.pre ?? []), { sha: t.sha, pr: t.pr, tree: t.tree, issue: t.issue, at: new Date(nowMs).toISOString() }].slice(-PRE_KEEP) },
-      `🐤 미리 시험 통과 (${canaryRepo}#${t.issue}, PR #${t.pr} \`${short(t.sha)}\`). 합친 뒤 main 엔진이 같으면 바로 \`${stableRef}\`로 옮깁니다.`);
+    const fresh = t.v === PRE_FP_V;   // 옛 진행 중 trial은 v가 없어 v 없는 pre로 남고 재사용되지 않는다
+    await save({ ...rest, pre: [...(st.pre ?? []), { sha: t.sha, pr: t.pr, tree: t.tree, issue: t.issue, at: new Date(nowMs).toISOString(), ...(fresh ? { v: PRE_FP_V } : {}) }].slice(-PRE_KEEP) },
+      fresh ? `🐤 미리 시험 통과 (${canaryRepo}#${t.issue}, PR #${t.pr} \`${short(t.sha)}\`). 합친 뒤 main 엔진이 같으면 바로 \`${stableRef}\`로 옮깁니다.`
+        : `🐤 미리 시험 통과 (${canaryRepo}#${t.issue}, PR #${t.pr} \`${short(t.sha)}\`). 옛 방식 지문이라 합친 뒤에도 재사용하지 않고 다시 시험합니다.`);
   } else if (d.action === "pre-fail") {
     const fx = failEffects(st);
     if (fx.cancelIssue !== null && sandbox?.open && !["done", "cancelled"].includes(sandbox.state?.status)) {
@@ -417,7 +426,7 @@ export async function tick(candidateIn = null, io = {}) {
         return;
       }
       const { blocked, lockWait, ...rest } = st;
-      const pre = d.action === "pre-start" ? { pr: candidate.pr, tree: candidate.tree } : {};
+      const pre = d.action === "pre-start" ? { pr: candidate.pr, tree: candidate.tree, v: PRE_FP_V } : {};
       await save({ ...rest, trial: { sha: target, issue: is.number, startedAt: new Date(nowMs).toISOString(), kicks: 0, ...pre } },
         d.action === "pre-start" ? `🐤 미리 시험 시작: PR #${candidate.pr} 엔진 \`${short(target)}\` → ${canaryRepo}#${is.number}` : `🐤 카나리 시작: 엔진 \`${short(mainSha)}\` → ${canaryRepo}#${is.number}`);
     }

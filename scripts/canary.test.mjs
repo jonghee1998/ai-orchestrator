@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { decide, permissionHint, readCanary, canaryMarker, trialBody, ENGINE_PATH_RE, TIMEOUT_MIN, followNext, FOLLOW_MIN, FOLLOW_EVERY_MS, engineTree, PRE_KEEP, FUTURE_SKEW_MIN, trialProblem, sandboxIssue, failEffects, tick, PARALLEL_MAX, parallelOk, compareEngineChange, engineTreeStrict } from "./canary.mjs";
+import { decide, permissionHint, readCanary, canaryMarker, trialBody, ENGINE_PATH_RE, TIMEOUT_MIN, followNext, FOLLOW_MIN, FOLLOW_EVERY_MS, engineTree, PRE_KEEP, FUTURE_SKEW_MIN, trialProblem, sandboxIssue, failEffects, tick, PARALLEL_MAX, parallelOk, compareEngineChange, engineTreeStrict, PRE_FP_V } from "./canary.mjs";
 import { parsePlan, parallelPlan, parallelCap } from "./orch/core.mjs";
 import { stateMarker } from "./orch/core.mjs";
 
@@ -97,7 +97,7 @@ test("2.144.1 미리 시험: main에 옮길 엔진이 없고 PR 엔진이 새것
   assert.equal(decide({ ...base, candidate: { ...cand, tree: "t-main" } }).action, "idle", "PR 엔진이 main과 같으면 시험할 것 없음");
   assert.equal(decide({ ...base, candidate: { ...cand, tree: null } }).action, "idle", "지문을 못 읽으면 미리 시험 안 함");
   assert.equal(decide({ ...base, st: { failed: [PRSHA] }, candidate: cand }).action, "idle", "이미 실패한 커밋");
-  assert.equal(decide({ ...base, st: { failed: [], pre: [{ sha: PRSHA, pr: 760, tree: "t-pr" }] }, candidate: cand }).action, "idle", "이미 통과한 엔진");
+  assert.equal(decide({ ...base, st: { failed: [], pre: [{ sha: PRSHA, pr: 760, tree: "t-pr", v: 2 }] }, candidate: cand }).action, "idle", "이미 통과한 엔진");
   assert.equal(decide({ ...base, ready: false, candidate: cand }).action, "idle", "시험장 준비 전");
 });
 
@@ -118,7 +118,7 @@ test("2.144.1 미리 시험 결과: 통과하면 지문만 기록(engine-stable 
 });
 
 test("2.144.1 합친 뒤: main 엔진 지문이 미리 통과한 것과 같으면 시험 없이 바로 옮기고, 다르거나 모르면 예전처럼 시험", () => {
-  const st = { failed: [], pre: [{ sha: PRSHA, pr: 760, tree: "t-pr", issue: 900 }] };
+  const st = { failed: [], pre: [{ sha: PRSHA, pr: 760, tree: "t-pr", issue: 900, v: 2 }] };
   const at = (o) => decide({ st, mainSha: MAIN1, changed: ["scripts/orch/main.mjs"], sandbox: null, ready: true, nowMs: T0, ...o }).action;
   assert.equal(at({ mainTree: "t-pr" }), "pass-tree");
   assert.equal(at({ mainTree: "t-other" }), "start", "사이에 다른 엔진 PR이 합쳐짐");
@@ -281,11 +281,11 @@ test("canary readCanary: 깨진 failed·pre는 걸러 읽음", () => {
   assert.deepEqual(rd({ failed: [A, "xyz", 5, B] }).failed, [A, B]);
   for (const pre of [{}, "x"]) assert.ok(!("pre" in rd({ failed: [], pre })), JSON.stringify(pre));
   assert.ok(!("pre" in rd({ failed: [] })));
-  const good = { sha: PRSHA, pr: 760, tree: "t-pr", issue: 900 };
+  const good = { sha: PRSHA, pr: 760, tree: "t-pr", issue: 900, v: 2 };
   const mix = [good, { pr: 760, tree: "t" }, { sha: PRSHA, pr: "760", tree: "t" }, { sha: PRSHA, pr: 760, tree: "" }, null, []];
   assert.deepEqual(rd({ failed: [], pre: mix }).pre, [good]);
   const weird = rd({ failed: [], pre: [{ ...good, issue: { toString: null }, at: 5 }] });
-  assert.deepEqual(weird.pre, [{ sha: PRSHA, pr: 760, tree: "t-pr" }]);
+  assert.deepEqual(weird.pre, [{ sha: PRSHA, pr: 760, tree: "t-pr", v: 2 }]);
   const d = decide({ st: weird, mainSha: A, changed: ["scripts/orch/main.mjs"], sandbox: null, ready: true, nowMs: NOW, mainTree: "t-pr" });
   assert.equal(d.action, "pass-tree");
   assert.doesNotMatch(d.reason, /undefined|\[object/);
@@ -309,7 +309,7 @@ test("canary 원문: 검증 안 된 번호·Date.parse를 쓰지 않음", async 
 
 // ---- tick 모의
 const REG = { hub: "o/hub", engine: { stableRef: "engine-stable", canaryRef: "engine-canary", canaryRepo: "o/box" } };
-function mocks(st, { hubRoutes = {}, boxGet = () => { throw new Error("box.get 불림"); }, readLock = async () => ({ lock: "" }) } = {}) {
+function mocks(st, { hubRoutes = {}, boxGet = () => { throw new Error("box.get 불림"); }, readLock = async () => ({ lock: "" }), candidate = null } = {}) {
   const hr = [], br = [];
   const rec = { number: 1, body: `기록\n\n${canaryMarker(st)}` };
   const routes = { "/git/ref/heads/main": { object: { sha: A } }, "/git/ref/heads/engine-stable": { object: { sha: A } }, ...hubRoutes };
@@ -328,7 +328,7 @@ function mocks(st, { hubRoutes = {}, boxGet = () => { throw new Error("box.get �
     all: async (p) => { br.push({ m: "all", p }); return []; },
   };
   const saved = () => hr.filter((r) => r.m === "patch" && r.p === "/issues/1").map((r) => readCanary(r.body.body));
-  const run = () => tick(null, { reg: REG, nowMs: NOW, hub, box, readLock });
+  const run = () => tick(candidate, { reg: REG, nowMs: NOW, hub, box, readLock });
   return { hr, br, run, saved };
 }
 const stOf = (trial, failed = [B]) => ({ failed, trial });
@@ -445,7 +445,7 @@ test("canary tick: pass-tree 끝까지", async () => {
   const T = engineTree(trees);
   assert.match(T, /^[0-9a-f]{16}$/);
   for (const [issue, want] of [[{ toString: null }, "시험장 번호 없음"], [900, "o/box#900"]]) {
-    const m = mocks({ failed: [], pre: [{ sha: PRSHA, pr: 760, tree: T, issue }] }, {
+    const m = mocks({ failed: [], pre: [{ sha: PRSHA, pr: 760, tree: T, issue, v: 2 }] }, {
       hubRoutes: {
         "/git/ref/heads/engine-stable": { object: { sha: B } },
         [`/compare/${B}...${A}`]: { status: "ahead", files: [{ filename: "scripts/orch/main.mjs" }] },
@@ -964,7 +964,7 @@ test("canary tick 2.147.0: 깨진 항목이 든 트리 응답도 예외 없이 s
 test("canary tick 2.147.0: 못 믿을 목록은 pass-tree·실패 이력·준비 전 규칙을 따름", async () => {
   // (l) st.pre에 main 지문(engineTree)과 같은 항목이 있어도 '('로 시작하므로 pass-tree 아님
   const mainT = engineTree(TREE_A);
-  let m = uMocks({ st: { failed: [], pre: [{ sha: PRSHA, pr: 760, tree: mainT, issue: 900 }] } });
+  let m = uMocks({ st: { failed: [], pre: [{ sha: PRSHA, pr: 760, tree: mainT, issue: 900, v: 2 }] } });
   assert.equal(await m.run(), "start");
   assert.equal(stablePatch(m.hr).length, 0);
   assert.equal(refsPost(m.hr), 1);
@@ -1023,4 +1023,191 @@ test("canary tick 2.147.0: 주간 잠금 — 못 믿을 목록·지문 다름이
   m = uMocks({ st: { failed: [A], pre: [] }, readLock: async () => { calls++; return { lock: LOCK }; } });
   assert.equal(await m.run(), "idle");
   assert.equal(calls, 0);
+});
+
+// ---- 2.146.4 Step 1: treeOf는 엄격 지문, 옛 기록(v 없음)은 재사용하지 않음
+const e4 = (path, ch, o = {}) => ({ type: "blob", mode: "100644", path, sha: ch.repeat(40), ...o });
+const TN = { truncated: false, tree: [e4("scripts/orch/main.mjs", "1"), e4(".github/workflows/engine-x.yml", "3"), e4("README.md", "4")] };
+const TNM = { truncated: false, tree: [e4("scripts/orch/main.mjs", "2"), e4(".github/workflows/engine-x.yml", "3"), e4("README.md", "4")] };
+const TNFP = engineTree(TN);
+const typoItem = { path: "scripts/orch/extra.mjs", type: "blbo", mode: "100644", sha: "5".repeat(40) };
+const preV2 = (o = {}) => ({ sha: PRSHA, pr: 760, tree: TNFP, issue: 900, v: 2, ...o });
+const noV = (p) => { const { v, ...r } = p; return r; };
+const without = (t, k) => { const { [k]: _x, ...r } = t; return r; };
+const commentsOf = (hr) => hr.filter((r) => r.m === "post" && r.p === "/issues/1/comments").map((r) => r.body.body);
+
+/** main 지문 경우: stable=B, compare는 믿을 수 있는 목록, main(A) 트리만 바꿔 끼움. */
+const mainCase = ({ treeA = TN, pre = [preV2()], ready = true, trial } = {}) => mocks(trial ? { failed: [], trial } : { failed: [], pre }, {
+  hubRoutes: {
+    "/git/ref/heads/engine-stable": { object: { sha: B } },
+    [`/compare/${B}...${A}`]: { status: "ahead", files: [{ filename: "scripts/orch/main.mjs" }] },
+    ...(treeA === NOROUTE ? {} : { [`/git/trees/${A}?recursive=1`]: treeA }),
+    "/git/ref/heads/engine-canary": null,
+  },
+  boxGet: (p) => p === "/issues/900" ? { state: "closed", labels: [], body: `계획\n${stateMarker({ v: 1, status: "done", parallel: 2 })}` } : boxCaller(ready)(p),
+});
+/** 후보 PR 경우: stable=main(A)이라 옮길 엔진 없음, 후보 head(PRSHA)와 main 트리를 바꿔 끼움. */
+const candCase = ({ treeMain = TNM, treeCand = TN, st = { failed: [], pre: [] }, ready = true } = {}) => mocks(st, {
+  candidate: { sha: PRSHA, pr: 760 },
+  hubRoutes: {
+    "/pulls/760": { state: "open", head: { sha: PRSHA, repo: { full_name: REG.hub } } },
+    ...(treeMain === NOROUTE ? {} : { [`/git/trees/${A}?recursive=1`]: treeMain }),
+    ...(treeCand === NOROUTE ? {} : { [`/git/trees/${PRSHA}?recursive=1`]: treeCand }),
+    "/git/ref/heads/engine-canary": null,
+  },
+  boxGet: boxCaller(ready),
+});
+
+test("canary tick 2.146.4: main 지문 경우 표 — 정상만 pass-tree, 믿을 수 없는 트리는 start", async () => {
+  // (a)
+  let m = mainCase();
+  assert.equal(await m.run(), "pass-tree");
+  assert.equal(stablePatch(m.hr).length, 1);
+  assert.equal(treesReq(m.hr, A), 1);
+  // (d) 전제: 옛 engineTree는 오타 항목을 빼서 정상과 같은 지문(옛 코드면 pass-tree였음)
+  const typoTree = { ...TN, tree: [...TN.tree, typoItem] };
+  const noType = { ...TN, tree: [...TN.tree, without(typoItem, "type")] };
+  assert.equal(engineTree(typoTree), engineTree(TN));
+  assert.equal(engineTree(noType), engineTree(TN));
+  const cases = [
+    ["(b) truncated 키 없음", without(TN, "truncated")],
+    ["(c) truncated true", { ...TN, truncated: true }],
+    ["(d) type 오타", typoTree],
+    ["(d) type 없음", noType],
+    ["(e) mode abc", { ...TN, tree: [e4("scripts/orch/main.mjs", "1", { mode: "abc" }), ...TN.tree.slice(1)] }],
+    ["(e) sha 깨짐", { ...TN, tree: [e4("scripts/orch/main.mjs", "1", { sha: "zz" }), ...TN.tree.slice(1)] }],
+    ["(f) null 항목", { ...TN, tree: [...TN.tree, null] }],
+    ["(g) 요청 예외", NOROUTE],
+  ];
+  for (const [name, treeA] of cases) {
+    m = mainCase({ treeA });
+    assert.equal(await m.run(), "start", name);
+    assert.equal(stablePatch(m.hr).length, 0, name);
+    assert.equal(planPosts(m.br), 1, name);
+    assert.equal(treesReq(m.hr, A), 1, `${name} (h)`);   // (h)
+  }
+  // (i) 깨진 트리 + 시험장 준비 전
+  m = mainCase({ treeA: without(TN, "truncated"), ready: false });
+  assert.equal(await m.run(), "not-ready");
+  assert.equal(stablePatch(m.hr).length, 0);
+  assert.equal(planPosts(m.br), 0);
+});
+
+test("canary tick 2.146.4: 옛 기록은 재사용하지 않음 — v 없는 pre, 옛 오타 지문", async () => {
+  // (m)
+  let m = mainCase({ pre: [noV(preV2())] });
+  assert.equal(await m.run(), "start");
+  assert.equal(stablePatch(m.hr).length, 0);
+  assert.equal(planPosts(m.br), 1);
+  // (n) 오타 항목이 든 옛 트리의 engineTree가 정상 main의 엄격 지문과 우연히 같음
+  const TX = { ...TN, tree: [...TN.tree, typoItem] };
+  assert.equal(engineTree(TX), engineTreeStrict(TN));
+  m = mainCase({ pre: [{ sha: PRSHA, pr: 760, tree: engineTree(TX), issue: 900 }] });
+  assert.equal(await m.run(), "start");
+  assert.equal(stablePatch(m.hr).length, 0);
+  assert.equal(planPosts(m.br), 1);
+});
+
+test("canary tick 2.146.4: 진행 중 trial 지문 버전 — 옛 trial은 v 없는 pre·다시 시험 문구, v:2는 바로 옮김 문구", async () => {
+  const trial = (o = {}) => ({ sha: PRSHA, issue: 900, startedAt: ago(10), kicks: 0, pr: 760, tree: TNFP, ...o });
+  // (o) 옛 trial(v 없음)
+  let m = mainCase({ trial: trial() });
+  assert.equal(await m.run(), "pre-pass");
+  let [s] = m.saved();
+  assert.equal(s.pre.length, 1);
+  assert.ok(!("v" in s.pre[0]));
+  let cm = commentsOf(m.hr);
+  assert.equal(cm.length, 1);
+  assert.match(cm[0], /다시 시험합니다/);
+  assert.doesNotMatch(cm[0], /바로/);
+  m = mainCase({ pre: s.pre });
+  assert.equal(await m.run(), "start");
+  assert.equal(stablePatch(m.hr).length, 0);
+  // (p) v:2 trial
+  m = mainCase({ trial: trial({ v: 2 }) });
+  assert.equal(await m.run(), "pre-pass");
+  [s] = m.saved();
+  assert.equal(s.pre[0].v, 2);
+  cm = commentsOf(m.hr);
+  assert.match(cm[0], /합친 뒤 main 엔진이 같으면 바로/);
+  assert.doesNotMatch(cm[0], /다시 시험합니다/);
+  m = mainCase({ pre: s.pre });
+  assert.equal(await m.run(), "pass-tree");
+  assert.equal(stablePatch(m.hr).length, 1);
+});
+
+test("canary tick 2.146.4: decide·readCanary 지문 버전 — v 없는 pre는 다시 미리 시험, v:2는 idle, readCanary는 v를 보존", () => {
+  const base = { st: { failed: [] }, mainSha: MAIN1, changed: [], sandbox: null, ready: true, nowMs: T0, mainTree: "t-main", candidate: cand };
+  const p = { sha: PRSHA, pr: 760, tree: "t-pr" };
+  assert.equal(decide({ ...base, st: { failed: [], pre: [p] } }).action, "pre-start");   // (q)
+  assert.equal(decide({ ...base, st: { failed: [], pre: [{ ...p, v: 2 }] } }).action, "idle");
+  const rd = readCanary(canaryMarker({ failed: [], pre: [{ ...p, v: 2 }, p] }));   // (r)
+  assert.equal(rd.pre[0].v, 2);
+  assert.ok(!("v" in rd.pre[1]));
+});
+
+test("canary tick 2.146.4: 구·신 항목 공존 — v:2 항목만 쓰고 통과 안내도 신버전에서", async () => {
+  const old = { sha: A, pr: 111, tree: TNFP, issue: 801 };
+  const fresh = { sha: B, pr: 222, tree: TNFP, issue: 802, v: 2 };
+  for (const [name, pre] of [["구,신", [old, fresh]], ["신,구", [fresh, old]]]) {
+    // (s)
+    let m = mainCase({ pre });
+    assert.equal(await m.run(), "pass-tree", name);
+    assert.equal(stablePatch(m.hr).length, 1, name);
+    const cm = commentsOf(m.hr);
+    assert.equal(cm.length, 1, name);
+    assert.match(cm[0], /PR #222/, name);
+    assert.match(cm[0], /#802/, name);
+    assert.doesNotMatch(cm[0], /PR #111/, name);
+    assert.doesNotMatch(cm[0], /#801/, name);
+    // (t) 후보 지문이 같은 엔진 → 신버전 때문에 다시 미리 시험하지 않음
+    m = candCase({ st: { failed: [], pre } });
+    assert.equal(await m.run(), "idle", name);
+    assert.equal(planPosts(m.br), 0, name);
+  }
+  const m = candCase({ st: { failed: [], pre: [{ sha: A, pr: 111, tree: TNFP, issue: 801 }] } });
+  assert.equal(await m.run(), "pre-start", "구버전만 있으면 다시 미리 시험");
+});
+
+test("canary tick 2.146.4: 후보 PR 지문 — 정상이면 pre-start(trial.tree 엄격 지문·v:2), 믿을 수 없으면 idle", async () => {
+  // (j)
+  let m = candCase();
+  assert.equal(await m.run(), "pre-start");
+  const t = m.saved().at(-1).trial;
+  assert.equal(t.tree, engineTreeStrict(TN));
+  assert.match(t.tree, /^[0-9a-f]{16}$/);
+  assert.equal(t.v, 2);
+  assert.equal(t.pr, 760);
+  // (k)
+  const bad = [
+    ["truncated 키 없음", without(TN, "truncated")],
+    ["type 오타", { ...TN, tree: [...TN.tree, typoItem] }],
+    ["sha 깨짐", { ...TN, tree: [e4("scripts/orch/main.mjs", "1", { sha: "zz" }), ...TN.tree.slice(1)] }],
+    ["요청 예외", NOROUTE],
+  ];
+  for (const [name, treeCand] of bad) {
+    m = candCase({ treeCand });
+    assert.equal(await m.run(), "idle", name);
+    assert.equal(planPosts(m.br), 0, name);
+    assert.equal(refWrites(m.hr), 0, name);
+    assert.equal(m.saved().length, 0, name);
+  }
+  // (l) 순서: main만 깨짐 → 후보 지문이 있으면 pre-start, 후보만 깨짐 → idle
+  m = candCase({ treeMain: without(TNM, "truncated") });
+  assert.equal(await m.run(), "pre-start");
+  m = candCase({ treeMain: NOROUTE });
+  assert.equal(await m.run(), "pre-start");
+  m = candCase({ treeCand: without(TN, "truncated") });
+  assert.equal(await m.run(), "idle");
+});
+
+test("canary tick 2.146.4: 원문 — treeOf는 엄격 지문", async () => {
+  const fs = await import("node:fs");
+  const src = fs.readFileSync(new URL("./canary.mjs", import.meta.url), "utf8");
+  const i = src.indexOf("const treeOf = async");
+  assert.ok(i > 0);
+  const def = src.slice(i, src.indexOf("\n  };", i));
+  assert.ok(def.includes("engineTreeStrict(raw)"));
+  assert.ok(!def.includes("engineTree(raw)"));
+  assert.equal(PRE_FP_V, 2);
 });
