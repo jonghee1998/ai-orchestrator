@@ -5,7 +5,8 @@ _마지막 갱신: 2026-12-18 (KST)_
 새 대화를 시작하면 PM(Claude)은 이 파일, 사용자 지침 장부 `docs/pm/rules.md`, 각 프로젝트 저장소의 `docs/PM_HANDOFF.md`를 먼저 읽는다. 사용자가 새 지침(일정·하지 마·방식)을 주면 그 자리에서 장부에 원문으로 한 줄 넣고, 주간 점검은 `docs/pm/weekly-review.md`에 남긴다.
 
 ## 현재 상태
-- 상황판 v2.146.3 (엔진 <!-- gen:engine-version -->2.146.2<!-- /gen:engine-version -->). 최근 반영 내용:
+- 상황판 v2.146.4 (엔진 <!-- gen:engine-version -->2.146.2<!-- /gen:engine-version -->). 최근 반영 내용:
+  - 상황판 2.146.4: 엔진 카나리가 미리 시험 결과 재사용(pass-tree)과 미리 시험 시작에 쓰는 엔진 지문도 엄격 지문(engineTreeStrict)으로 구함 — 잘렸는지 모르거나 형식이 깨진 트리 응답이면 옮기지 않고 시험, 지문 버전 표식(v: 2)이 없는 옛 기록은 재사용 안 함. 재발 방지: `scripts/canary.test.mjs`.
   - 상황판 2.146.3: 엔진 카나리가 동시 실행 값이 정수 2~4가 아니면 통과로 치지 않고, 믿을 수 없는 compare 파일 목록(비객체·목록 없음·깨진 항목·300개 상한·ahead·identical이 아닌 상태)은 두 커밋의 엔진 지문을 대조해 같을 때만 변경 없음으로 봄(단 diverged·behind는 목록·지문을 보기 전에 바로 변경)(다르거나 모르면 시험 시작 — 실패 커밋 idle·준비 전 not-ready·주간 잠금 lock-wait 예외). 재발 방지: `scripts/canary.test.mjs`.
   - 2.125.1 "건강검진 drift 시간 제한·조회 실패·compare 형식 검사": 원인은 8분 예산 뒤 받은 응답을 끝까지 본 것으로 침·요청 제한 없음·조회 실패 최근 커밋을 기다림으로 넘김·깨진/중복 커밋 목록·모순된 total_commits로 Issue를 닫을 수 있음·운영 주소 조회 실패가 예외로 끝남. 고침: 요청은 남은 시간과 20초 중 짧은 쪽, 모름은 경고(Issue 안 닫음). #709도 패치노트에 보탬. 재발 방지: `scripts/deploy-workflow.test.mjs`.
   - 2.106.2 "주간 잠금 선택 칸 높이 낮춤": 사용자 12-18 "높이를 한 8%만 줄여볼래? 사실 지금은 너무높아", 44px 사진에 "좀만 더 줄여줘" → select `h-12`(48px) → `h-10`(40px), `leading-[2.5rem]`. 재발 방지: `scripts/screens/run.mjs`가 크롬 360·390·430과 WebKit 360·390에서 높이 40~42px(`CAP_MIN_H`·`CAP_MAX_H`) 밖이면 실패(얇음·너무 높음 둘 다), `scripts/screens-webkit.test.mjs`.
