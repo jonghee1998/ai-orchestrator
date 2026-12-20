@@ -1437,3 +1437,121 @@ test("2.144.6 checkRepo 깨진 updated_at: 스텝 PR이 목록에서 버려지�
   await checkRepo(gh, "o/q", NOW);
   assert.equal(gh.calls.filter(([, p]) => p.startsWith("/repos/o/q/pulls")).length, 1, "호출 수 늘지 않음");
 });
+
+// 2.146.7: 순찰·실행 실패·지킴이·호출 파일 조회를 서로 독립시킨다. 조회 하나가 실패해도 이미 읽은 결과는 버리지 않고,
+// 일부만 읽힌 값은 '문제 없음'·'순찰 적음'으로 단정하지 않고 판정 없이 읽기 실패 🟡로만 보인다.
+test("2.146.7 checkRepo 부분 실패: 순찰·실행 실패·지킴이·호출 파일 조회를 서로 독립, 모르면 판정 없이 읽기 실패", async () => {
+  const fresh = new Date(NOW - 600_000).toISOString();
+  const older = new Date(NOW - 10 * 3600_000).toISOString();   // 하루 안, 최근 6시간 밖(회복 중 🟡이 아니라 🔴가 되게)
+  const RD_KEY = PATROL_KEY.replace("event=schedule", "event=repository_dispatch");
+  const ST = (s) => `/repos/o/q/actions/runs?status=${s}`;
+  const KEEP = (s) => `/repos/o/q/actions/workflows/keeper.yml/runs?status=${s}`;
+  const FILE = (f) => `/repos/o/q/contents/.github/workflows/${f}`;
+  const e502 = () => Object.assign(new Error("bad gateway"), { status: 502 });
+  const leak = () => Object.assign(new Error("connect ECONNRESET https://api.example.test"), { code: "ECONNRESET" });
+  const b64 = (t) => ({ content: Buffer.from(t).toString("base64") });
+  const texts = (r) => r.items.map((i) => i.text);
+  const count = (r, re) => texts(r).filter((t) => re.test(t)).length;
+  const show = (r) => JSON.stringify(r.items);
+  const noPatrol = (r, label) => assert.ok(!texts(r).some((t) => /순찰/.test(t)), `${label}: ${show(r)}`);
+  const patrolN = (n, event, at = fresh) => Array.from({ length: n }, (_, i) => ({ id: 5000 + i, path: "orchestrator.yml", event, created_at: at }));
+
+  // 1. 순찰 조회 502여도 실행 실패는 센다. 순찰 줄은 없음
+  const r1 = await checkRepo(fakeGh({ [PATROL_KEY]: e502(), [ST("failure")]: failRuns(fresh) }), "o/q", NOW);
+  assert.equal(count(r1, /읽기 실패\(502\)/), 1, show(r1));
+  assert.ok(texts(r1).some((t) => /아직 다시 성공 못 한 3건/.test(t)), show(r1));
+  noPatrol(r1, "1");
+  assert.equal(r1.level, "yellow");
+
+  // 2. 순찰 한 이벤트만 읽힘(10건 < 36) → 순찰 줄 없음(🔴·회복 중 아님). 두 순서 모두. 경계 35도 같음
+  for (const [label, db] of [
+    ["2a", { [PATROL_KEY]: patrolN(10, "schedule"), [RD_KEY]: e502() }],
+    ["2b", { [PATROL_KEY]: e502(), [RD_KEY]: patrolN(10, "repository_dispatch") }],
+    ["2c 경계 35", { [PATROL_KEY]: patrolN(35, "schedule", older), [RD_KEY]: e502() }],
+    ["2d 경계 36", { [PATROL_KEY]: patrolN(36, "schedule", older), [RD_KEY]: e502() }],
+  ]) {
+    const r = await checkRepo(fakeGh(db), "o/q", NOW);
+    noPatrol(r, label);
+    assert.equal(count(r, /읽기 실패\(502\)/), 1, `${label}: ${show(r)}`);
+    assert.equal(r.level, "yellow", label);
+  }
+
+  // 3. 읽은 것만으로 이미 기준 이상(72 ≥ 36) → 순찰 줄 없음, 읽기 실패만
+  const r3 = await checkRepo(fakeGh({ [PATROL_KEY]: patrol72(fresh), [RD_KEY]: e502() }), "o/q", NOW);
+  noPatrol(r3, "3");
+  assert.equal(r3.items.length, 1, show(r3));
+  assert.equal(r3.level, "yellow");
+
+  // 4. 실행 실패 세 종류 모두 502 → 순찰은 그대로 판정(🔴), 실행 실패 줄 없음, 성공 조회(회복 확인)를 하지 않음
+  const p4 = patrolN(10, "schedule", older);
+  p4[0] = { ...p4[0], conclusion: "failure", workflow_id: 12, head_branch: "main" };   // 회복 조회 대상이 되는 실패 순찰
+  const succCalls = (g) => g.calls.filter(([, p]) => p.includes("/workflows/12/runs") || p.includes("status=success")).length;
+  const g4 = fakeGh({ [PATROL_KEY]: p4, [ST("")]: e502() });
+  const r4 = await checkRepo(g4, "o/q", NOW);
+  assert.ok(r4.items.some((i) => i.level === "red" && /순찰 10\/72회/.test(i.text)), show(r4));
+  assert.equal(r4.level, "red");
+  assert.equal(count(r4, /읽기 실패\(502\)/), 1, show(r4));
+  assert.equal(count(r4, /읽기 실패/), 1, show(r4));
+  assert.ok(!texts(r4).some((t) => /실행 실패|다시 성공 못 한/.test(t)), show(r4));
+  assert.equal(succCalls(g4), 0, JSON.stringify(g4.calls));
+  // 대조: 세 상태 중 하나만 502면 성공 조회를 한다(위 0번 단언이 가드 유무를 가름)
+  for (const st of ["failure", "startup_failure", "timed_out"]) {
+    const gc = fakeGh({ [PATROL_KEY]: p4, [ST(st)]: e502() });
+    const rc = await checkRepo(gc, "o/q", NOW);
+    assert.ok(succCalls(gc) >= 1, `${st}: ${JSON.stringify(gc.calls)}`);
+    assert.ok(rc.items.some((i) => i.level === "red" && /순찰 10\/72회/.test(i.text)), `${st}: ${show(rc)}`);
+  }
+  // 4c. 순찰 목록에 실패 3건이 있어도 실행 실패 조회를 전부 못 읽으면 실행 실패 줄을 만들지 않는다(일부만 본 수로 판정하지 않음)
+  const p4c = patrolN(40, "schedule").map((r, i) => (i < 3 ? { ...r, name: "orchestrator", conclusion: "failure" } : r));
+  const r4c = await checkRepo(fakeGh({ [PATROL_KEY]: p4c, [ST("")]: e502() }), "o/q", NOW);
+  assert.ok(!texts(r4c).some((t) => /다시 성공 못 한/.test(t)), show(r4c));
+  assert.equal(r4c.items.length, 1, show(r4c));
+
+  // 5. 순찰·실행 실패 모두 502 → 읽기 실패 한 줄뿐
+  const r5 = await checkRepo(fakeGh({ [PATROL_KEY]: e502(), [ST("")]: e502() }), "o/q", NOW);
+  assert.equal(r5.items.length, 1, show(r5));
+  assert.match(r5.items[0].text, /^읽기 실패\(502\)/);
+  assert.equal(r5.level, "yellow");
+  // 5b. 세 상태가 모두 422(조용히 넘기는 상태)여도 전부 실패면 마지막 오류를 읽기 실패로 남긴다(지금과 같음)
+  const r5b = await checkRepo(fakeGh({ [PATROL_KEY]: patrol72(fresh), [ST("")]: Object.assign(new Error("422"), { status: 422 }) }), "o/q", NOW);
+  assert.equal(r5b.items.length, 1, show(r5b));
+  assert.match(r5b.items[0].text, /^읽기 실패\(422\)/);
+
+  // 6. 지킴이: in_progress·queued 각각. 'on'이 아닌데 오류가 있으면 판정 없음
+  const r6a = await checkRepo(fakeGh({ [PATROL_KEY]: patrol72(fresh), [KEEP("in_progress")]: e502(), [KEEP("queued")]: [{ id: 1 }] }), "o/q", NOW, { hub: true });
+  assert.ok(!texts(r6a).some((t) => /순찰 지킴이/.test(t)), show(r6a));
+  assert.equal(count(r6a, /읽기 실패\(502\)/), 1, show(r6a));
+  const r6b = await checkRepo(fakeGh({ [PATROL_KEY]: patrol72(fresh), [KEEP("in_progress")]: [], [KEEP("queued")]: e502() }), "o/q", NOW, { hub: true });
+  assert.ok(!texts(r6b).some((t) => /순찰 지킴이/.test(t)), show(r6b));
+  assert.equal(r6b.level, "yellow");
+  const r6c = await checkRepo(fakeGh({ [PATROL_KEY]: patrol72(fresh), [KEEP("in_progress")]: e502(), [KEEP("queued")]: e502() }), "o/q", NOW, { hub: true });
+  assert.equal(r6c.items.length, 1, show(r6c));
+  assert.match(r6c.items[0].text, /^읽기 실패\(502\)/);
+  const r6d = await checkRepo(fakeGh({ [PATROL_KEY]: patrol72(fresh), [KEEP("in_progress")]: [], [KEEP("queued")]: [] }), "o/q", NOW, { hub: true });
+  assert.match(r6d.items[0].text, /^순찰 지킴이/);
+  assert.equal(r6d.level, "red");
+
+  // 7. 호출 파일: 파일마다 따로. 오류인 파일은 차이로 세지 않음. 두 순서 모두
+  const callers = { "a.yml": "A", "b.yml": "B" };
+  const r7a = await checkRepo(fakeGh({ [PATROL_KEY]: patrol72(fresh), [FILE("a.yml")]: e502(), [FILE("b.yml")]: b64("B-old") }), "o/q", NOW, { callers });
+  assert.ok(texts(r7a).some((t) => /엔진 호출 파일 1개가 허브와 다름 \(b\.yml\)/.test(t)), show(r7a));
+  assert.equal(count(r7a, /읽기 실패\(502\)/), 1, show(r7a));
+  const r7b = await checkRepo(fakeGh({ [PATROL_KEY]: patrol72(fresh), [FILE("a.yml")]: b64("A-old"), [FILE("b.yml")]: e502() }), "o/q", NOW, { callers });
+  assert.ok(texts(r7b).some((t) => /엔진 호출 파일 1개.*\(a\.yml\)/.test(t)), show(r7b));
+  assert.equal(count(r7b, /읽기 실패\(502\)/), 1, show(r7b));
+  const r7c = await checkRepo(fakeGh({ [PATROL_KEY]: patrol72(fresh), [FILE("a.yml")]: e502(), [FILE("b.yml")]: e502() }), "o/q", NOW, { callers });
+  assert.ok(!texts(r7c).some((t) => /엔진 호출 파일/.test(t)), show(r7c));
+  assert.equal(r7c.items.length, 1, show(r7c));
+  assert.match(r7c.items[0].text, /^읽기 실패\(502\)/);
+
+  // 8. 주소가 든 오류: 새 fail 경로 두 곳(ⓐ repository_dispatch 순찰 조회, ⓑ 호출 파일 조회) 모두 주소를 숨긴다
+  const r8a = await checkRepo(fakeGh({ [PATROL_KEY]: patrolN(10, "schedule"), [RD_KEY]: leak() }), "o/q", NOW);
+  const r8b = await checkRepo(fakeGh({ [PATROL_KEY]: patrol72(fresh), [FILE("a.yml")]: b64("A"), [FILE("b.yml")]: leak() }), "o/q", NOW, { callers });
+  for (const [label, r] of [["8a", r8a], ["8b", r8b]]) {
+    assert.ok(!JSON.stringify(r.items).includes("api.example.test"), `${label}: ${show(r)}`);
+    assert.ok(!JSON.stringify(r).includes("api.example.test"), label);
+    assert.equal(count(r, /읽기 실패\(ECONNRESET\)/), 1, `${label}: ${show(r)}`);
+  }
+  noPatrol(r8a, "8a");
+  assert.ok(!texts(r8b).some((t) => /엔진 호출 파일/.test(t)), show(r8b));
+});
