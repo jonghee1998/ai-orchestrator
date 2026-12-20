@@ -375,14 +375,55 @@ test("canary tick: 깨진 진행 중 시험은 시험장을 부르지 않고 중
   assert.equal(await m.run(), "fail");
   assert.equal(m.br.length, 0);
   assert.equal(m.hr.filter((r) => /^\/issues\/760/.test(r.p ?? "")).length, 0);
+  [s] = m.saved();
+  assert.ok(!("trial" in s));
+  assert.deepEqual(s.failed, [B, A]);
   // pr 760인데 tree 없음
   m = mocks(stOf(okTrial({ pr: 760 })));
   assert.equal(await m.run(), "pre-fail");
   assert.equal(m.br.length, 0);
   assert.equal(m.hr.filter((r) => r.p === "/issues/760/comments").length, 1);
-  // (g) 시험장 조회가 던져도 깨진 시각이면 던지지 않음
-  m = mocks(stOf(okTrial({ startedAt: "어제" })), { boxGet: () => { throw Object.assign(new Error("HTTP 500"), { status: 500 }); } });
+  [s] = m.saved();
+  assert.ok(!("trial" in s));
+  assert.deepEqual(s.failed, [B, A]);
+  // pr 760인데 tree가 숫자·빈 문자열 (같은 종류)
+  for (const tree of ["", 5]) {
+    m = mocks(stOf(okTrial({ pr: 760, tree })));
+    assert.equal(await m.run(), "pre-fail", String(tree));
+    assert.equal(m.br.length, 0);
+    assert.equal(m.hr.filter((r) => r.p === "/issues/760/comments").length, 1);
+    [s] = m.saved();
+    assert.ok(!("trial" in s));
+    assert.deepEqual(s.failed, [B, A]);
+  }
+  // pr 키만 유실(tree만 남음)
+  m = mocks(stOf(okTrial({ tree: "t-pr" })));
   assert.equal(await m.run(), "fail");
+  assert.equal(m.br.length, 0);
+  [s] = m.saved();
+  assert.ok(!("trial" in s));
+  assert.deepEqual(s.failed, [B, A]);
+  // (g) 시험장 조회가 던져도 깨진 시각이면 던지지 않고, 시험장 요청 0회, 저장까지 끝남
+  const boom = () => { throw Object.assign(new Error("HTTP 500"), { status: 500 }); };
+  m = mocks(stOf(okTrial({ startedAt: "어제" })), { boxGet: boom });
+  assert.equal(await m.run(), "fail");
+  assert.equal(m.br.length, 0);
+  [s] = m.saved();
+  assert.ok(!("trial" in s));
+  assert.deepEqual(s.failed, [B, A]);
+  // (g) 같은 종류: 미리 시험의 깨진 시각, 깨진 번호
+  m = mocks(stOf(okTrial({ startedAt: null, ...PRX })), { boxGet: boom });
+  assert.equal(await m.run(), "pre-fail");
+  assert.equal(m.br.length, 0);
+  [s] = m.saved();
+  assert.ok(!("trial" in s));
+  assert.deepEqual(s.failed, [B, A]);
+  m = mocks(stOf(okTrial({ issue: 0 })), { boxGet: boom });
+  assert.equal(await m.run(), "fail");
+  assert.equal(m.br.length, 0);
+  [s] = m.saved();
+  assert.ok(!("trial" in s));
+  assert.deepEqual(s.failed, [B, A]);
 });
 
 test("canary tick: 멀쩡한 시험은 시험장을 조회", async () => {
