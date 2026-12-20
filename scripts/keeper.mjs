@@ -284,6 +284,21 @@ export function shouldYield(runs, selfId, after) {
   return (runs ?? []).some((r) => r.id !== selfId && String(r.id) !== String(after ?? "") && r.id < selfId);
 }
 
+/**
+ * 2.146.2: 먼저 돌던 지킴이가 나와 다른 지킴이 코드(scripts/keeper.mjs)로 돌면 물러나지 않는다.
+ * 12-20 11:32: 2.145.0 지킴이가 새 코드로 넘겼는데, 그보다 먼저 떠 있던 옛 코드 지킴이 때문에 새 지킴이가 바로 물러나
+ * 한도·주간 잠금 깨우기가 옛 지킴이가 끝날 때(최대 6시간)까지 안 돌 뻔했다. 옛 지킴이는 끝날 때 부르는 다음 지킴이가 나를 보고 물러난다.
+ * @param codeOf (run) → 그 실행 커밋의 keeper.mjs blob sha(못 읽으면 null — 그때는 예전처럼 물러남)
+ */
+export async function yieldTo(runs, selfId, after, myBlob, codeOf) {
+  for (const r of runs ?? []) {
+    if (!shouldYield([r], selfId, after)) continue;
+    const blob = myBlob && codeOf ? await codeOf(r).catch(() => null) : null;
+    if (!blob || blob === myBlob) return r;
+  }
+  return null;
+}
+
 async function othersRunning(hub) {
   const out = [];
   for (const status of ["in_progress", "queued"]) {
@@ -302,7 +317,9 @@ async function main() {
   const started = Date.now();
   const once = env.KEEPER_ONCE === "1";
   const selfId = Number(env.GITHUB_RUN_ID);
-  if (!once && shouldYield(await othersRunning(hub), selfId, env.KEEPER_AFTER)) { console.log("keeper: 이미 도는 지킴이가 있어 물러남"); return; }
+  const myBlob = blobSha(fs.readFileSync(new URL(import.meta.url), "utf8"));
+  const codeOf = async (r) => (await hub.get(`/contents/scripts/keeper.mjs?ref=${r.head_sha}`))?.sha ?? null;
+  if (!once && await yieldTo(await othersRunning(hub), selfId, env.KEEPER_AFTER, myBlob, codeOf)) { console.log("keeper: 이미 도는 지킴이가 있어 물러남"); return; }
   const myText = fs.readFileSync(new URL(import.meta.url), "utf8");
   const woken = new Map();
   const locks = {};   // 2.146.0: 주간 잠금 앞 읽기(깨우기 창을 넘어 이어짐)

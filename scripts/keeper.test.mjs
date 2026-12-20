@@ -3,7 +3,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import { execFileSync } from "node:child_process";
-import { patrolRepos, tickActions, tick, isMorningTick, shouldYield, callerDrift, reportDrift, DRIFT_MARK, TICK_MIN, RUN_FOR_MIN, RETRO_EVERY, PATROL_EVENT,
+import { patrolRepos, tickActions, tick, isMorningTick, shouldYield, yieldTo, callerDrift, reportDrift, DRIFT_MARK, TICK_MIN, RUN_FOR_MIN, RETRO_EVERY, PATROL_EVENT,
   limitRepos, limitWakes, sleepMs, waitForTick, readLimitMemos, blobSha, keeperChanged, LIMIT_POLL_MIN, LIMIT_MARGIN_SEC, lockLifts, lockReader } from "./keeper.mjs";
 import { readWeeklyLock } from "./orch/weekly-lock.mjs";
 import { weekMemo, WEEKLY_MEMO_LABEL, WEEKLY_CAP_LABEL } from "./orch/core.mjs";
@@ -368,4 +368,18 @@ test("주간 잠금 깨우기(2.146.1): 시험장 시험 스위치가 끝나 시
   await waitForTick({ registry: { hub: "o/hub", projects: [{ repo: "o/a" }] }, bot, tickAt: T0 + TICK_MIN * 60000, woken: new Map(), readLocks, locks, log: () => {},
     now: () => clock, sleep: async (ms) => { clock += ms; } });
   assert.deepEqual(sent, [["/repos/o/sb/dispatches", T0 + 14 * 60000]], "사라진 묶음의 저장소(시험장)만, 초기화 1분 뒤");
+});
+
+test("지킴이 겹침(2.146.2): 먼저 돌던 지킴이가 다른 코드면 물러나지 않음, 같은 코드·못 읽음이면 예전처럼 물러남 — 12-20 11:32", async () => {
+  const code = { a: "new", b: "old", c: null };
+  const codeOf = async (r) => { if (code[r.head_sha] === undefined) throw new Error("404"); return code[r.head_sha]; };
+  assert.equal(await yieldTo([{ id: 5, head_sha: "b" }], 9, "", "new", codeOf), null, "옛 코드 지킴이에게는 안 물러남");
+  assert.deepEqual(await yieldTo([{ id: 5, head_sha: "a" }], 9, "", "new", codeOf), { id: 5, head_sha: "a" }, "같은 코드면 물러남");
+  assert.ok(await yieldTo([{ id: 5, head_sha: "c" }], 9, "", "new", codeOf), "코드를 못 읽으면 예전처럼 물러남");
+  assert.ok(await yieldTo([{ id: 5, head_sha: "zz" }], 9, "", "new", codeOf), "읽기 오류도 물러남");
+  assert.equal(await yieldTo([{ id: 5, head_sha: "a" }], 9, "5", "new", codeOf), null, "나를 부른 앞 지킴이는 무시");
+  assert.equal(await yieldTo([{ id: 12, head_sha: "a" }], 9, "", "new", codeOf), null, "내가 먼저면 안 물러남");
+  assert.ok(await yieldTo([{ id: 4, head_sha: "b" }, { id: 5, head_sha: "a" }], 9, "", "new", codeOf), "옛 코드와 같은 코드가 함께 있으면 같은 코드에 물러남");
+  const src = fs.readFileSync(new URL("./keeper.mjs", import.meta.url), "utf8");
+  assert.match(src, /await yieldTo\(await othersRunning\(hub\), selfId, env\.KEEPER_AFTER, myBlob, codeOf\)/);
 });
