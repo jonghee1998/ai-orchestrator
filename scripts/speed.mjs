@@ -17,6 +17,9 @@ import fs from "node:fs";
 import { pathToFileURL } from "node:url";
 import { client } from "./orch/github.mjs";
 import { deniedCount } from "./health.mjs";
+import { engineLogComments, LOG_MARK } from "./orch/core.mjs";   // 2.157.0 믿는 작성자 기록만(주간 회고와 같은 거름)
+import { isCiFailText, VERIFY_FAIL_LINE_RE } from "./orch/log-kinds.mjs";   // 2.157.0 진행 기록 문구 한 장부
+import { previousReviews } from "./orch/plan-review.mjs";   // 2.157.0 감사 판정과 같은 기준(Actions 봇 감사 기록만)
 
 export const SPEED_LABEL = "orch:speed";
 export const SPEED_MARK = "<!-- orch-speed:v1 ";
@@ -31,11 +34,13 @@ export function readPlanState(body) {
   try { return last ? JSON.parse(last) : null; } catch { return null; }
 }
 
-/** 진행 기록 댓글(<!-- orch:log -->)을 시간순 사건으로. */
-export function logEvents(comments) {
-  return (comments ?? [])
-    .filter((c) => String(c.body ?? "").includes("<!-- orch:log -->"))
-    .map((c) => ({ at: t(c.created_at), text: String(c.body).replace("<!-- orch:log -->", "").trim() }))
+/**
+ * 진행 기록 댓글(<!-- orch:log -->로 시작)을 시간순 사건으로. 2.157.0: 믿는 작성자(저장소 소유자 owner·Actions 봇·Codex 봇)가 쓴 것만
+ * (core.engineLogComments — 주간 회고와 같은 거름). 전에는 표식이 글 어디에 있든, 누가 썼든 셌다.
+ */
+export function logEvents(comments, owner = "") {
+  return engineLogComments(comments, owner)
+    .map((c) => ({ at: t(c.created_at), text: String(c.body).slice(LOG_MARK.length).trim() }))
     .sort((a, b) => a.at - b.at);
 }
 
@@ -53,11 +58,11 @@ export const SITUATIONS = [
   ["codexError", "Codex 실행 실패 → Claude 대체 검수", "기록에 'Codex 직접 검수가 판정을 내지 못'(결과 파일 없음·형식 오류·실행 실패)"],
   ["claudeOff", "Claude 못 씀 → Codex 구현", "스텝 구현자(stepInfo.impl)가 codex, 또는 기록에 'Claude 사용량 한도'"],
   ["fixRounds", "검수 지적 → 고치기 반복", "기록에 '🔁 Step N 검증 실패'가 1번 이상"],
-  ["ciFail", "CI(자동 검사) 실패 → 다시", "기록에 'CI 실패'(스텝 또는 최종 PR)"],
+  ["ciFail", "CI(자동 검사) 실패 → 다시", "기록에 'CI 실패'·'CI가 실패'·'화면 검사(CI) 실패'(스텝·화면 시안·최종 PR). 'CI 결과를 기다리지 않고'는 검수 실패라 안 셈"],
   ["conflict", "main과 부딪힘(충돌) 풀기", "기록에 '충돌'(🔀 최종 PR 충돌, 🤝 충돌 풀기) 또는 '먼저 합쳐진 다른 스텝과 겹침'"],
   ["blocked", "멈춤(⛔) → 재개 대기", "기록에 '⛔ 중단'이 1번 이상"],
   ["queued", "앞 계획 차례 기다림", "기록에 '⏸'(진행 중인 계획이 끝나면 시작)"],
-  ["auditRounds", "계획 감사 2라운드 이상", "계획 Issue에 감사 판정 댓글(orch-plan-review)이 2개 이상"],
+  ["auditRounds", "계획 감사 2라운드 이상", "계획 Issue에 Actions 봇이 쓴 감사 판정 댓글(orch-plan-review)이 2개 이상"],
   ["missedEvent", "이벤트 놓침 → 순찰이 이어 감", "기록에 '🩺 순찰 보충'"],
   ["denied", "AI가 권한에 막힘", "스텝 PR 본문에 '권한에 막힌 호출'이 1번 이상"],
 ];
@@ -65,8 +70,8 @@ const SITU_RE = [
   ["codexOff", /Codex (?:앱 )?사용량 한도|usage_limit/],   // 2.106.0: 'Codex 앱 사용량 한도'(core.CODEX_APP_LIMIT_NOTE)
   ["codexError", /Codex 직접 검수가 판정을 내지 못/],
   ["claudeOff", /Claude 사용량 한도|Codex에게 (구현|수정)/],
-  ["fixRounds", /^🔁 Step \d+ 검증 실패/],
-  ["ciFail", /CI 실패|CI가 실패/],
+  ["fixRounds", VERIFY_FAIL_LINE_RE],
+  ["ciFail", { test: isCiFailText }],   // 2.157.0 log-kinds 판별 — '화면 검사(CI) 실패'도 CI 실패(전에는 빠짐)
   ["conflict", /충돌|먼저 합쳐진 다른 스텝과 겹/],
 ];
 function stepRowsDenied(steps, passed, ci) {
@@ -77,7 +82,7 @@ function stepRowsDenied(steps, passed, ci) {
 
 /** 한 계획의 사건 → 단계 시간. ci: { [prNumber]: { wall, end, screens } } (통과한 스텝 PR·최종 PR의 마지막 커밋). */
 export function planTimeline({ issue, comments, planRunStart = null, prevDone = null, ci = {}, reviews = 0 }) {
-  const ev = logEvents(comments);
+  const ev = logEvents(comments, String(issue.repo ?? "").split("/")[0]);
   const created = t(issue.created_at);
   const first = (re, from = -Infinity) => ev.find((e) => e.at >= from && re.test(e.text))?.at ?? null;
   const start = first(/^🚀 시작/);
@@ -96,7 +101,7 @@ export function planTimeline({ issue, comments, planRunStart = null, prevDone = 
     if ((m = /Step ([\d·]+)(?:을 새로)? 구현/.exec(e.text))) for (const n of stepNums(m[1])) step(n).dispatch ??= e.at;
     if ((m = /^📝 Step (\d+) PR #(\d+)/.exec(e.text))) { const s = step(+m[1]); s.pr ??= e.at; }
     if ((m = /^✅ Step (\d+) (?:임시 )?통과 \(#(\d+)/.exec(e.text))) { const s = step(+m[1]); s.pass ??= e.at; s.prNum = +m[2]; }
-    if ((m = /^🔁 Step (\d+) 검증 실패/.exec(e.text))) { const s = step(+m[1]); s.fixes++; s.firstFail ??= e.at; }
+    if ((m = VERIFY_FAIL_LINE_RE.exec(e.text))) { const s = step(+m[1]); s.fixes++; s.firstFail ??= e.at; }
     if ((m = /^🔀 Step (\d+)/.exec(e.text))) { const s = step(+m[1]); s.firstFail ??= e.at; }
     if ((m = /^⛔ \*\*중단\*\*(?: \(Step (\d+)\))?/.exec(e.text))) {
       blocks++; blockedAt ??= e.at;
@@ -457,7 +462,7 @@ export async function collectRepo(gh, repo, sinceMs, untilMs) {
       .sort((a, b) => t(b.run_started_at ?? b.created_at) - t(a.run_started_at ?? a.created_at))[0];
     const runStart = run ? t(run.run_started_at ?? run.created_at) : null;
     const prevDone = runStart != null ? closedSorted.filter((x) => x <= runStart).at(-1) ?? null : null;
-    const reviews = comments.filter((c) => String(c.body ?? "").includes("<!-- orch-plan-review:v1")).length;
+    const reviews = previousReviews(comments).length;   // 2.157.0 Actions 봇 감사 기록만(판정과 같은 기준)
     out.push(planTimeline({ issue: { ...issue, repo }, comments, planRunStart: runStart, prevDone, ci, reviews }));
   }
   return out;

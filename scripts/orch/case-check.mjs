@@ -22,6 +22,7 @@ import { toolRuleViolations } from "./tool-rules.mjs";
 import { addedLinesByFile, wordingHits, wordingMessages } from "./wording.mjs";
 import { MOCKUP_MARK } from "./mockup.mjs";   // 2.143.0 화면 시안
 import { outputWriter } from "./gh-output.mjs";
+import { isTestPath } from "./test-files.mjs";
 
 export const CASES_FILE = ".orch/CASES.md";
 /** 표에 꼭 따져 볼 묶음(모든 코드 공통, core.CASE_GROUPS). 2.105.0 CASE_TABLE_CASES에 겹침·되풀이·경계를 더했다(#668·#670·#686). */
@@ -39,8 +40,8 @@ export const isCodeFile = (f) => {
   const s = String(f ?? "");
   return !s.startsWith(".orch/") && CODE_EXT.test(s) && !isDocLikePath(s);
 };
-const TEST_FILE = /(^|\/)(tests?|__tests__|e2e)\/.*\.(m?[jt]sx?|cjs|py)$|\.(test|spec)\.(m?[jt]sx?|cjs)$|(^|\/)test_[^/]*\.py$|_test\.py$/i;
-export const isTestPath = (f) => TEST_FILE.test(String(f ?? ""));
+// 2.157.0: 테스트 파일 판정은 test-files.mjs 한 규칙(부르는 곳이 예전처럼 여기서 가져갈 수 있게 다시 내보냄).
+export { isTestPath };
 
 const NA = /^(해당\s*없음|없음|n\/?a|-|—)(?=$|[\s—\-:,(])/i;
 const NA_EXPECT = /^(해당\s*없음|n\/a)(?=$|[\s—\-:,(])/i;

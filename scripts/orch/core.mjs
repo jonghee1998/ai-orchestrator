@@ -10,6 +10,8 @@ import { WORDING_IMPL, WORDING_REVIEW } from "./wording.mjs";   // 2.142.0 문�
 import { MOCKUP_KIND, MOCKUP_PLAN_RULE, mockupProblems, mockupRules } from "./mockup.mjs";   // 2.143.0 화면 시안
 import { TIMERS, parkedSince, minutesSince, cancelledState, isPlanIssue } from "./reconcile.mjs";
 import { withTestSwitches } from "./test-switches.mjs";
+import { LOG_MARK, FAIL, reviewFailReason, ciFailReason } from "./log-kinds.mjs";   // 2.157.0 진행 기록 문구 한 장부
+import { isTestPath, inTestDir } from "./test-files.mjs";   // 2.157.0 테스트 파일 판정 한 규칙
 export { isPlanIssue };
 
 export const CODEX_BOT = Object.freeze({ login: "chatgpt-codex-connector[bot]", id: 199175422, type: "Bot" });
@@ -23,7 +25,7 @@ export const LABELS = Object.freeze({
   wait: "orch:wait",      // set by orchestrator: plan.after issues not finished yet (starts automatically later)
 });
 
-export const LOG_MARK = "<!-- orch:log -->";
+export { LOG_MARK };
 export const PROTECTED_PATHS = [/^\.github\//, /^scripts\/orch\//];
 export const MAX_STEPS = 10;
 export const DEFAULT_MAX_RETRIES = 3;
@@ -254,14 +256,14 @@ export const ESCALATE_AFTER = 2;
  *   3. otherwise the step title (not the task text) with whole words only → heavy if it names such work.
  * Hard-but-safe logic (concurrency, caching, algorithms) is the plan writer's call: step.model "opus".
  */
-const DOC_TEST_PATH_RE = /(^|\/)(docs?|tests?|__tests__|e2e)\/|(^|\/)scripts\/screens\/|\.(md|mdx|txt)$|\.(test|spec)\.[cm]?[jt]sx?$|(^|\/)test_[^/]*\.py$|_test\.py$/i;
+const DOC_PATH_RE = /(^|\/)docs?\/|(^|\/)scripts\/screens\/|\.(md|mdx|txt)$/i;   // 2.157.0: 테스트 부분은 test-files.mjs 한 규칙(inTestDir·isTestPath)
 /**
  * 2.106.0: 글만 담은 데이터 파일(코드 모양이지만 바뀌는 것은 문장뿐) — 문서처럼 본다. 허브 #678(패치노트+문서 +5−3)이
  * src/lib/patchnotes.ts를 코드로 세어 제목의 '배포' 때문에 Opus로 갔다(speed-1218 낭비 항목).
  */
 const TEXT_DATA_RE = /(^|\/)patchnotes\.[cm]?[jt]s$/i;
 /** 2.106.0: 문서·테스트·글 데이터 파일인가(riskOf가 '코드 아님'으로 보는 경로). */
-export const isDocLikePath = (p) => DOC_TEST_PATH_RE.test(String(p)) || TEXT_DATA_RE.test(String(p));
+export const isDocLikePath = (p) => DOC_PATH_RE.test(String(p)) || inTestDir(p) || isTestPath(p) || TEXT_DATA_RE.test(String(p));
 const RISKY_PATH_RE = /(^|\/)(migrations?|schema|supabase|prisma|auth|login|session|payments?|billing|db)(\/|\.|$)|\.sql$|(^|\/)middleware\.[jt]s$|(^|\/)\.env|(^|\/)vercel\.json$|(^|\/)\.github\/workflows\//i;
 const HEAVY_TITLE_RE = /(마이그레이션|스키마|데이터베이스|인증|로그인|비밀번호|결제|권한|보안|배포|(?<![\w./-])(?:migrations?|schema|sql|database|db|auth\w*|login|session|password|oauth|payment|billing|permissions?|security|deploy\w*)(?![\w-]|\.\w))/i;
 
@@ -972,14 +974,14 @@ export function decide(codex, ci, { requireCi = true } = {}) {
   // 2.99.0: 검수가 이미 FAIL이면 CI 결과를 기다리지 않고 바로 수정 라운드로 보낸다(어차피 새 커밋에서 CI가 다시 돈다).
   // 전에는 Quant CI(8~16분)를 기다렸다가 수정을 시작해 19번·약 82분을 잃었다(병목 조사 12-13, 원인 8).
   if (codex.result === "fail" && (ci.result === "pending" || ci.result === "none")) {
-    return { action: "fail", reason: `${codex.source === "claude" ? "Claude 대체 검수 FAIL" : codex.direct ? "Codex 검수 FAIL" : "Codex 미해결 지적 있음"} (CI 결과를 기다리지 않고 바로 수정)`, ciPending: true };
+    return { action: "fail", reason: `${reviewFailReason(codex)} ${FAIL.ciNoWait}`, ciPending: true };
   }
   if (ci.result === "pending") return { action: "wait", reason: "CI 대기" };
   // Codex can finish before CI has even registered its check runs: "none" means "not yet", not "no CI".
   if (ci.result === "none" && requireCi) return { action: "wait", reason: "CI 시작 대기" };
   const reasons = [];
-  if (codex.result === "fail") reasons.push(codex.source === "claude" ? "Claude 대체 검수 FAIL" : codex.direct ? "Codex 검수 FAIL" : "Codex 미해결 지적 있음");
-  if (ci.result === "failure") reasons.push(`CI 실패: ${ci.failed.map((f) => f.name).join(", ")}`);
+  if (codex.result === "fail") reasons.push(reviewFailReason(codex));
+  if (ci.result === "failure") reasons.push(ciFailReason(ci.failed));
   return reasons.length ? { action: "fail", reason: reasons.join(" / ") } : { action: "pass" };
 }
 
@@ -1712,6 +1714,12 @@ export function isTrustedActionsBot(user) {
 }
 
 /**
+ * 2.157.0 Actions 봇 글인가(id·종류로 봄, 로그인은 안 봄 — 계획 감사·아이디어 검수·최종 동기화 판정이 예전부터 쓰던 기준).
+ * 판정과 통계(주간 회고·속도 기록)가 이 한 함수를 쓴다. 전에는 판정 세 곳이 봇 id를 따로 적었고, 통계는 작성자를 안 봤다.
+ */
+export const isActionsBot = (user) => !!user && Number(user.id) === ACTIONS_BOT.id && user.type === ACTIONS_BOT.type;
+
+/**
  * 엔진이 믿는 댓글 작성자(엔진 2.30.0): 저장소 소유자(엔진의 소유자 토큰 포함), Actions 봇, Codex 봇.
  * 저장소가 공개라 누구나 댓글을 달 수 있다. 그 글이 AI 프롬프트에 들어가거나 '이미 처리함'·횟수 표시로 쓰이면
  * 남이 자동 진행을 조종하거나 멈출 수 있으므로, 판단에 쓰는 댓글은 이 함수로 거른다.
@@ -1722,6 +1730,12 @@ export function isTrustedAuthor(user, owner) {
   return isTrustedActionsBot(user) || isTrustedCodex(user);
 }
 export const trustedOnly = (comments, owner) => (comments ?? []).filter((c) => isTrustedAuthor(c?.user, owner));
+/**
+ * 2.157.0 엔진 진행 기록 댓글(LOG_MARK로 시작)만, 믿는 작성자(소유자·Actions 봇·Codex 봇)가 쓴 것만. 기록은 엔진이 소유자 토큰으로 쓴다.
+ * 주간 회고·속도 기록이 이 함수로 거른다(남이 표식을 흉내 낸 댓글이 통계에 들어가지 않게).
+ */
+export const engineLogComments = (comments, owner) => (comments ?? [])
+  .filter((c) => String(c?.body ?? "").startsWith(LOG_MARK) && isTrustedAuthor(c?.user, owner));
 
 const CLAUDE_REVIEW_RE = /<!-- orch-claude-review:v1 ([\s\S]*?) -->/;
 const VERDICTS = new Set(["PASS", "FAIL", "ERROR"]);
@@ -2037,7 +2051,6 @@ export function claudeReviewComment({ sha, verdict, summary, findings, runUrl, t
 // ---------------------------------------------------------------- final PR sync (final-sync.yml)
 
 const SYNC_RE = /<!-- orch-final-sync:v1 (\{[^<>\n]*\}) -->/;
-const ACTIONS_BOT_ID = 41898282;
 
 export function finalSyncMarker(r) {
   return `<!-- orch-final-sync:v1 ${JSON.stringify(r).replace(/</g, "\\u003c").replace(/>/g, "\\u003e")} -->`;
@@ -2155,7 +2168,7 @@ export function stepMergePr(commit, n, passedPrs) {
 export function finalSyncResult(comments, head) {
   let found = null;
   for (const c of comments ?? []) {
-    if (c?.user?.id !== ACTIONS_BOT_ID || c?.user?.type !== "Bot") continue;
+    if (!isActionsBot(c?.user)) continue;
     const m = SYNC_RE.exec(c.body ?? "");
     if (!m) continue;
     try { const j = JSON.parse(m[1]); if (j.head === head) found = j; } catch { /* ignore */ }
@@ -2169,9 +2182,8 @@ export const AUTO_RESOLVE_FILES = ["src/lib/patchnotes.ts"];
 /** 2.81.0: Markdown files go through resolveMarkdownAdds (both sides only added text at the same place). */
 export const isMarkdownFile = (f) => /\.md$/i.test(String(f ?? ""));
 
-/** 테스트 파일 경로(경우 표 검사 case-check.mjs와 같은 규칙). */
-const TEST_FILE_RE = /(^|\/)(tests?|__tests__|e2e)\/.*\.(m?[jt]sx?|cjs|py)$|\.(test|spec)\.(m?[jt]sx?|cjs)$|(^|\/)test_[^/]*\.py$|_test\.py$/i;
-export const isTestFilePath = (f) => TEST_FILE_RE.test(String(f ?? ""));
+/** 테스트 파일 경로 — 2.157.0 한 규칙(test-files.mjs isTestPath). */
+export const isTestFilePath = isTestPath;
 
 /** Pick the resolver for one conflicted file, or null when final-sync must leave it to the AI. */
 export function autoResolver(f) {
