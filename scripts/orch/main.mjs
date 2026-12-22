@@ -25,7 +25,7 @@ import { noteBlock, nextBlocks, reasonKey, openAlert, ALERT_LABEL, alertSettled,
 import { PLAN_MARK as AUTO_PLAN_MARK } from "./plan-next.mjs";
 import { catchUpRunBranch } from "./run-catchup.mjs";
 import { previousReviews, planHash, autoNext, roundCap, MAX_ROUNDS } from "./plan-review.mjs";
-import { readTestSwitches, fakeLimitTranscript } from "./test-switches.mjs";
+import { readTestSwitches, fakeLimitTranscript, swapModelArgs, swapModel } from "./test-switches.mjs";
 import { applyWeeklyLock } from "./weekly-lock.mjs";
 import { countAutoResumes, MAX_AUTO_RESUMES } from "./pm-unblock.mjs";
 import { SCREEN_OK, SCREEN_REVIEW, screenAskMark, screenGateFiles, screenApproved, screenAskText } from "./screen-gate.mjs";
@@ -2342,8 +2342,12 @@ async function prepare() {
   const pick = resolved.hold ? picked : resolved;
   log(`model: ${pick.model} (${pick.why})`);
   // Fable may be unavailable/overloaded: the CLI falls back to Opus instead of failing the step.
-  setOutput("model_args", pick.model === C.MODEL_FABLE ? `--model ${pick.model} --fallback-model ${C.MODEL_HEAVY}` : `--model ${pick.model}`);
-  setOutput("model", `${pick.model} (${pick.why})`);
+  // 2.147.0: 시험장 모델 바꿔 시험(test-switches.mjs models) — 다른 저장소는 그대로.
+  const modelArgs = swapModelArgs(pick.model === C.MODEL_FABLE ? `--model ${pick.model} --fallback-model ${C.MODEL_HEAVY}` : `--model ${pick.model}`, env);
+  const shown = swapModel(pick.model, env);
+  if (shown !== pick.model) log(`시험장 시험: 모델 ${pick.model} → ${shown}`);
+  setOutput("model_args", modelArgs);
+  setOutput("model", `${shown} (${pick.why})`);
   setOutput("prompt", prompt);
 }
 

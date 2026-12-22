@@ -7,6 +7,8 @@
 //   until 이 지났거나 6시간보다 멀면 통째로 무시(잊고 둔 파일이 시험장을 계속 바꾸지 않게).
 //   2.103.0: "fakeClaudeWeek":{"pct":63,"resetsAt":"<ISO, 8일 안>"} 가짜 Claude 7일 사용량, "claudeCap":"30" 잠금 %(10단위) — 주간 잠금 시험(weekly-lock.mjs).
 //   2.113.0: "forceCaseRetry":true 구현 뒤 경우 표가 맞아도 '경우 표 채우기'(구현 대화 이어서)를 한 번 돌림.
+//   2.147.0: "models":{"opus":"claude-opus-5-6","sonnet":"claude-sonnet-5-6"} 엔진이 부르는 Claude 모델을 시험장에서만 바꿔 새 모델을 같은 계획으로 비교.
+//     열쇠는 opus·sonnet·fable, 값은 같은 계열의 정식 이름(claude-<계열>-<숫자>[-<숫자>])만. 다른 저장소·기한 지남이면 아무것도 안 바뀐다.
 //   fakeClaudeLimitUntil: 그때까지 Claude 구현·수정이 '사용량 한도'로 끝난 것처럼 한다(진짜 한도 판정 코드 limit.mjs 를 그대로 탐).
 
 export const SANDBOX_REPO = "jonghee1998/orch-sandbox";
@@ -17,6 +19,9 @@ export const SWITCH_ENV = {
   paused: "ORCH_PAUSED", auto: "ORCH_AUTO", parallel: "ORCH_PARALLEL",   // 2.104.0: 작업 시간대(window) 없앰
 };
 const VALUE_RE = /^[\w:.\- ]{0,20}$/;
+// 2.147.0: 모델 바꿔 시험 — 엔진이 쓰는 이름(core.mjs MODEL_LIGHT/HEAVY/FABLE)에서 계열로.
+export const MODEL_KEYS = { sonnet: "sonnet", opus: "opus", fable: "claude-fable-5-2" };
+const MODEL_ID_RE = /^claude-(opus|sonnet|fable)-\d{1,2}(-\d{1,2})?$/;
 
 const within = (iso, nowMs) => {
   const t = Date.parse(iso ?? "");
@@ -42,13 +47,30 @@ export function readTestSwitches(env = {}, nowMs = Date.now()) {
     ? { pct: Number(wk.pct), resetsAt: new Date(wkReset).toISOString(), checkedAt: new Date(nowMs).toISOString() } : null;
   const claudeCap = /^(10|20|30|40|50|60|70|80|90|100)$/.test(String(j.claudeCap ?? "")) ? String(j.claudeCap) : null;
   const forceCaseRetry = j.forceCaseRetry === true;   // 2.113.0: 경우 표 채우기(이어서) 경로 시험
-  return { until: new Date(Date.parse(j.until)).toISOString(), switches, fakeClaudeLimitUntil: fake, fakeClaudeWeek, claudeCap, forceCaseRetry };
+  const models = {};   // 2.147.0: 엔진 이름 → 시험할 정식 이름. 계열이 다르면(opus 자리에 sonnet 이름 등) 버림.
+  for (const [k, v] of Object.entries(j.models && typeof j.models === "object" ? j.models : {})) {
+    const m = MODEL_ID_RE.exec(String(v));
+    if (MODEL_KEYS[k] && m && m[1] === k) models[MODEL_KEYS[k]] = String(v);
+  }
+  return { until: new Date(Date.parse(j.until)).toISOString(), switches, fakeClaudeLimitUntil: fake, fakeClaudeWeek, claudeCap, forceCaseRetry, models };
 }
 
 /** 저장소 변수(env) 위에 시험 스위치를 덮은 env. 시험 스위치가 없으면 env 그대로. */
 export function withTestSwitches(env = {}, nowMs = Date.now()) {
   const t = readTestSwitches(env, nowMs);
   return t && Object.keys(t.switches).length ? { ...env, ...t.switches } : env;
+}
+
+/** 2.147.0: 모델 이름 하나를 시험 스위치 models 대로 바꾼다(시험장·기한 안일 때만). */
+export function swapModel(model, env = {}, nowMs = Date.now()) {
+  return readTestSwitches(env, nowMs)?.models?.[model] ?? model;
+}
+
+/** 2.147.0: claude_args 조각의 --model·--fallback-model 값을 시험 스위치 models 대로 바꾼다. 나머지 글자는 그대로. */
+export function swapModelArgs(args, env = {}, nowMs = Date.now()) {
+  const map = readTestSwitches(env, nowMs)?.models;
+  if (!map || !Object.keys(map).length || !args) return args;
+  return String(args).replace(/(--(?:fallback-)?model )(\S+)/g, (all, flag, m) => flag + (map[m] ?? m));
 }
 
 /** 가짜 Claude 한도의 대본(claude-execution-output.json) — limit.mjs 가 진짜 한도 이벤트처럼 읽는다. */
