@@ -82,8 +82,16 @@ export function screenLookLine({ impact, step, playwright }) {
   return `- ${when} 구현이 끝나면 앱을 빌드해 띄우고(DB 없이 떠도 된다), 바뀐 화면을 저장소의 Playwright로 휴대폰 폭(390px)과 넓은 폭(1280px)에서 직접 열어 스크린샷을 찍고 Read로 눈으로 본다. 깨짐·넘침·겹침·읽기 어려운 글자가 보이면 고치고 다시 찍어 확인한다. 데이터가 없어 빈 화면이면 임시 가짜 데이터로 그려 보고 되돌린다. 로그인이 필요한 화면은 그 부분(컴포넌트)만 임시 페이지에 그려 보고 지운다. 스크린샷·임시 스크립트는 \`.orch/screens/\`에 둔다(엔진이 커밋 전에 \`.orch/\`를 지우므로 커밋되지 않는다). 저장소에 \`npm run screens\`가 있으면 끝에 한 번 돌린다. SUMMARY에 무엇을 열었고 무엇이 보였는지, 고친 것을 적는다.`;
 }
 
+/**
+ * 저장소의 docs/impact-map.json. 없거나 못 읽거나 객체가 아니면(null·배열·숫자) {}.
+ * 2.160.0: 읽기는 이것 한 곳 — plan-review에 따로 있던 사본(`?? {}`)은 이것을 다시 내보낸다. 전에는 파일이 `null`이면 여기는 null을
+ * 돌려줘 호출하는 쪽의 `impact.uiPaths`가 예외를 냈다.
+ */
 export function readImpactMap(dir = ".") {
-  try { return JSON.parse(fs.readFileSync(path.join(dir, "docs/impact-map.json"), "utf8")); } catch { return {}; }
+  try {
+    const j = JSON.parse(fs.readFileSync(path.join(dir, "docs/impact-map.json"), "utf8"));
+    return j && typeof j === "object" && !Array.isArray(j) ? j : {};
+  } catch { return {}; }
 }
 
 /** impact-map의 skillPaths({스킬: [glob]})를 검증된 모양으로. */

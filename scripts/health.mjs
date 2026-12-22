@@ -17,7 +17,7 @@ import { pathToFileURL } from "node:url";
 import { client } from "./orch/github.mjs";
 import { projectCaller } from "./engine-callers.mjs";
 import { envViolations } from "./orch/doc-sync.mjs";
-import { runState, blockedMinutes } from "./orch/core.mjs";
+import { runState, blockedMinutes, labelNames } from "./orch/core.mjs";
 import { isoTime, kstDay, kstHour, kst, KST_DAY_START_HOUR } from "./orch/iso-time.mjs";
 import { writeMarker, readMarker } from "./orch/markers.mjs";   // 2.159.0 표식 한 곳
 
@@ -313,8 +313,7 @@ export async function checkRepo(gh, repo, nowMs, { hub = false, paused = false, 
   // 전에는 열린 Issue 조회 하나가 실패하면 순찰·지킴이 점검까지 함께 건너뛰어, 순찰이 멈춘 날에도 '읽기 실패' 🟡만 보였다.
   try {
     const open = (await gh.all(`/repos/${repo}/issues?state=open&per_page=100`)).filter((i) => !i.pull_request);
-    const names = (i) => (i.labels ?? []).map((l) => (typeof l === "string" ? l : l.name));
-    out.alerts = open.filter((i) => names(i).some((n) => ALERT_LABELS.includes(n))).map((i) => ({ title: String(i.title ?? "").slice(0, 80), url: i.html_url }));
+    out.alerts = open.filter((i) => labelNames(i).some((n) => ALERT_LABELS.includes(n))).map((i) => ({ title: String(i.title ?? "").slice(0, 80), url: i.html_url }));
     // 2.95.5: 멈춤 판정은 core.runState 한 곳 — 취소된 계획(#616처럼 멈춤 표시가 남은 것)은 멈춘 계획으로 세지 않는다.
     // 2.96.0: 멈춘 시각은 core.blockedMinutes 한 곳(중단 시각 기준 — 댓글 하나로 시계가 되돌아가지 않음).
     out.blocked = open.filter((i) => ["blocked", "parked"].includes(runState(i, nowMs)) && blockedMinutes(i, nowMs) >= WAIT_TELL_H * 60)

@@ -310,8 +310,8 @@ test("resolvePatchNotes: keeps both sides newest-first; refuses same version or 
   assert.equal(C.resolvePatchNotes(file(["<<<<<<< HEAD", e("1.13.0"), "=======", e("1.13.0").replace("t1", "u1"), ">>>>>>> m"])), null);
   assert.equal(C.resolvePatchNotes(file(["<<<<<<< HEAD", "const x = 1;", "=======", e("1.13.0"), ">>>>>>> m"])), null);
   assert.equal(C.resolvePatchNotes(file(["<<<<<<< HEAD", e("1.13.0")])), null, "unterminated");
-  assert.equal(C.finalSyncResult([{ user: { id: 41898282, type: "Bot" }, body: C.finalSyncMarker({ head: "h", ok: false, files: [] }) }], "h").ok, false);
-  assert.equal(C.finalSyncResult([{ user: { id: 41898282, type: "Bot" }, body: C.finalSyncMarker({ head: "h", ok: false, files: [] }) }], "other"), null);
+  assert.equal(C.finalSyncResult([{ user: { login: "github-actions[bot]", id: 41898282, type: "Bot" }, body: C.finalSyncMarker({ head: "h", ok: false, files: [] }) }], "h").ok, false);
+  assert.equal(C.finalSyncResult([{ user: { login: "github-actions[bot]", id: 41898282, type: "Bot" }, body: C.finalSyncMarker({ head: "h", ok: false, files: [] }) }], "other"), null);
 });
 
 test("resolvePatchNotes: same entry on both sides, one with the PR number filled in → keep that one (run #254)", () => {
