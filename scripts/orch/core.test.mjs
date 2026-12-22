@@ -1471,21 +1471,42 @@ test("2.164.0 [실패] infraRerun: 코드 실패가 섞임·같은 커밋 두 �
 });
 
 // 2.165.0: 실패한 검사 기록의 마지막 부분 고르기(core.ciLogExcerpt·ciLogBlock).
-test("2.165.0 [잘림] ciLogExcerpt: 마지막 오류 줄 근처까지 maxLines줄, 너무 길면 앞을 자르고 표시", () => {
-  const many = Array.from({ length: 300 }, (_, i) => `line ${i}`).join("\n") + "\nnot ok 9 - 진짜 실패\n  at x\n##[error]Process completed with exit code 1.\n" + Array.from({ length: 50 }, (_, i) => `tail ${i}`).join("\n");
-  const ex = C.ciLogExcerpt(many, { maxLines: 20 });
-  assert.match(ex, /not ok 9 - 진짜 실패/);
-  assert.ok(ex.split("\n").length <= 20);
-  assert.doesNotMatch(ex, /line 200\b/);
-  const long = C.ciLogExcerpt("x".repeat(30000) + "\nError: boom", { maxChars: 500 });
-  assert.ok(long.startsWith("…(앞부분 잘림)"));
+test("2.165.0 [잘림] ciLogExcerpt: node TAP — 첫 실패 뒤에 통과 100개·집계가 와도 실패 이름과 ERR_ASSERTION이 남음(#837 검수 지적)", () => {
+  const tap = ["TAP version 13", "# Subtest: 평균", "not ok 1 - average 넘침", "  ---", "  error: |-", "    null !== Infinity", "  code: 'ERR_ASSERTION'", "  ...",
+    ...Array.from({ length: 100 }, (_, i) => `ok ${i + 2} - returns error on bad input ${i} failed safely`),
+    "1..101", "# tests 101", "# pass 100", "# fail 1", "##[error]Process completed with exit code 1."].map((l) => `2026-12-22T14:00:00.0000000Z ${l}`).join("\n");
+  const ex = C.ciLogExcerpt(tap, { maxLines: 20 });
+  assert.match(ex, /not ok 1 - average 넘침/);
+  assert.match(ex, /ERR_ASSERTION/);
+  assert.match(ex, /null !== Infinity/);
+  assert.doesNotMatch(ex, /^ok \d+/m, "통과 줄은 뺌");
+  assert.doesNotMatch(ex, /# fail 1|Process completed/, "집계·끝 줄은 뺌");
+  // 실패가 여러 개면 창 밖 실패 이름을 덧붙임
+  const many = ["not ok 1 - 첫째", ...Array.from({ length: 40 }, (_, i) => `  detail ${i}`), "not ok 2 - 둘째", "not ok 3 - 셋째"].join("\n");
+  const ex2 = C.ciLogExcerpt(many, { maxLines: 10 });
+  assert.match(ex2, /not ok 1 - 첫째/);
+  assert.match(ex2, /…\(다른 실패\)\nnot ok 2 - 둘째\nnot ok 3 - 셋째/);
+  // 글자 수 한도: 뒤를 자르고 표시
+  const long = C.ciLogExcerpt("not ok 1 - x\n" + "y".repeat(30000), { maxChars: 500 });
+  assert.ok(long.endsWith("…(뒷부분 잘림)"));
   assert.ok(long.length <= 500 + 20);
-  assert.match(long, /Error: boom/);
+});
+
+test("2.165.0 [경로] ciLogExcerpt: pytest — 실패 단락(FAILURES·E 줄)부터, 끝 요약의 FAILED 이름도", () => {
+  const py = ["....F..........", "=================================== FAILURES ===================================", "___________________________ test_average_overflow ___________________________",
+    "    def test_average_overflow():", ">       assert average([1e308, 1e308]) is None", "E       AssertionError: assert inf is None", "tests/test_prices.py:12: AssertionError",
+    ...Array.from({ length: 80 }, (_, i) => `noise ${i}`),
+    "=========================== short test summary info ============================", "FAILED tests/test_prices.py::test_average_overflow - AssertionError", "FAILED tests/test_more.py::test_b - KeyError: 'x'", "1 failed, 2447 passed in 443.57s"].join("\n");
+  const ex = C.ciLogExcerpt(py, { maxLines: 15 });
+  assert.match(ex, /= FAILURES =/);
+  assert.match(ex, /E {7}AssertionError: assert inf is None/);
+  assert.match(ex, /FAILED tests\/test_more\.py::test_b/, "창 밖 실패 이름");
 });
 
 test("2.165.0 [빈 값] ciLogExcerpt: 빈 글·null·숫자·접기 표시만이면 빈 글, 오류 줄이 없으면 끝 부분", () => {
   for (const t of ["", null, undefined, 42, "##[group]a\n##[endgroup]\n   \n"]) assert.equal(C.ciLogExcerpt(t), "", String(t));
-  assert.equal(C.ciLogExcerpt("a\nb\nc", { maxLines: 2 }), "b\nc");
+  assert.equal(C.ciLogExcerpt("a\nb\nc", { maxLines: 2 }), "b\nc", "실패 표시가 없으면 끝 부분");
+  assert.equal(C.ciLogExcerpt("# fail 1\nok 1 - error case\nℹ fail 1", { maxLines: 5 }).includes("…"), false, "집계·통과 줄만이면 실패 표시로 치지 않음");
   // 이상한 한도 값은 기본값으로
   for (const v of [0, -1, 1.5, NaN, Infinity, 1e308]) assert.equal(typeof C.ciLogExcerpt("a\nError: x", { maxLines: v, maxChars: v }), "string");
 });

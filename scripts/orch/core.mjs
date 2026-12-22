@@ -981,21 +981,36 @@ export function infraRerun(checkRuns, excludeNames = [], { head = null, rerunFor
 /**
  * 2.165.0: 실패한 검사 기록(Actions 잡 로그 글)에서 고치는 AI에게 줄 마지막 부분만 고른다.
  * 계기: 12-22 시험장 시안 #1062 — 고치는 AI가 `gh run view`를 쓸 수 없어 검사 기록을 못 열고 "원인을 알 수 없음"으로 멈췄다.
- * 시각 머리·색 글자·접기 표시를 떼고, 마지막 오류 줄(끝의 'Process completed with exit code'는 빼고)까지 maxLines줄. 오류 줄이 없으면 끝 maxLines줄.
+ * 시각 머리·색 글자·접기 표시를 떼고, 첫 실패 표시(not ok·✖·AssertionError·Traceback·pytest E 줄·FAILED 등) 앞 5줄부터 maxLines줄,
+ * 창 밖의 다른 실패 이름 10개까지. 집계·통과 줄은 실패 표시로 치지 않는다. 표시가 없으면 끝 maxLines줄.
  */
-const LOG_ERR_RE = /##\[error\]|\berror\b|Error:|\bFAIL(ED)?\b|^not ok\b|✖|AssertionError|Traceback|\bfailed\b|❌/i;
+// 실패를 가리키는 줄(강한 표시). 집계 줄(# fail 1·ℹ fail 1)·통과 줄(ok 12 - returns error)·끝의 'Process completed'는 고르지 않는다(#837 검수 지적).
+const LOG_FAIL_RE = /^not ok\b|^\s*✖|AssertionError|ERR_ASSERTION|Traceback \(most recent call last\)|^E {2,}|^={3,} FAILURES ={3,}|^FAILED\b|^\s*(?:[\w.]*Error|Error): |##\[error\]/;
+const LOG_SKIP_RE = /^#\s*(?:tests|suites|pass|fail|cancelled|skipped|todo|duration_ms)\b|^ℹ\s|^ok\b|Process completed with exit code/i;
+const LOG_NAME_RE = /^not ok\b|^\s*✖|^FAILED\b/;
 export function ciLogExcerpt(text, { maxLines = 60, maxChars = 4000 } = {}) {
   const lines = (typeof text === "string" ? text : "").split(/\r?\n/)
     .map((l) => l.replace(/^\uFEFF?\d{4}-\d\d-\d\dT[\d:.]+Z ?/, "").replace(/\x1b\[[0-9;]*[A-Za-z]/g, "").replace(/\s+$/, ""))
     .filter((l) => l.trim() && !/^##\[(group|endgroup)\]/.test(l));
   if (!lines.length) return "";
-  let last = -1;
-  for (let i = lines.length - 1; i >= 0; i--) if (LOG_ERR_RE.test(lines[i]) && !/Process completed with exit code/.test(lines[i])) { last = i; break; }
-  const end = last >= 0 ? Math.min(lines.length, last + 8) : lines.length;
   const lim = Math.max(1, Math.min(500, Number.isSafeInteger(maxLines) ? maxLines : 60));
-  let s = lines.slice(Math.max(0, end - lim), end).join("\n");
+  const strong = (l) => LOG_FAIL_RE.test(l) && !LOG_SKIP_RE.test(l);
+  // 첫 실패 표시부터(대개 원인) — 그 앞 몇 줄과 뒤로 maxLines줄. 표시가 없으면 끝 부분.
+  const first = lines.findIndex(strong);
+  let picked;
+  if (first >= 0) {
+    // 통과·집계 줄은 빼서 자리를 아낀다.
+    const rest = lines.slice(Math.max(0, first - 5)).filter((l) => !LOG_SKIP_RE.test(l));
+    picked = rest.slice(0, lim);
+    // 창 밖의 다른 실패 이름(최대 10개)을 덧붙인다 — 실패가 여러 개면 어디를 봐야 하는지.
+    const more = rest.slice(lim).filter((l) => LOG_NAME_RE.test(l)).slice(0, 10);
+    if (more.length) picked.push("…(다른 실패)", ...more);
+  } else {
+    picked = lines.filter((l) => !/Process completed with exit code/.test(l)).slice(-lim);
+  }
+  let s = picked.join("\n");
   const cap = Math.max(200, Math.min(20000, Number.isSafeInteger(maxChars) ? maxChars : 4000));
-  if (s.length > cap) s = `…(앞부분 잘림)\n${s.slice(s.length - cap)}`;
+  if (s.length > cap) s = `${s.slice(0, cap)}\n…(뒷부분 잘림)`;
   return s;
 }
 /**
