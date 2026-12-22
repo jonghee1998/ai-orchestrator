@@ -19,6 +19,7 @@ import { pathToFileURL } from "node:url";
 import { builtinModules } from "node:module";
 import { globRe } from "./doc-sync.mjs";
 import { dataFileReason } from "./data-files.mjs";   // 2.151.0 데이터 파일 판단은 이 한 규칙만
+import { writeOutputs } from "./gh-output.mjs";   // 2.152.0 GitHub 출력 쓰기는 한 곳
 
 /** 바뀌면 언제나 전체: 검사 설정·의존성 목록. */
 export const ALWAYS = [".github/workflows/ci.yml", "docs/impact-map.json", "package.json", "package-lock.json", "requirements.txt", "pyproject.toml"];
@@ -531,6 +532,6 @@ if (import.meta.url === pathToFileURL(process.argv[1] ?? "").href) {
   const r = decide({ changed, lightPaths, dataPaths: map.dataPaths ?? [], event: process.env.GITHUB_EVENT_NAME, refs, mode, deps, heavyGlobs: map.heavyTestPaths ?? [], impactGrew });
   const line = `전체 테스트 ${r.full ? "실행" : "건너뜀(가벼운 검사만)"}: ${r.why}${r.tests?.length ? ` (${r.tests.join(", ")})` : ""}`;
   console.log(line);
-  if (process.env.GITHUB_OUTPUT) fs.appendFileSync(process.env.GITHUB_OUTPUT, `full=${r.full}\ntests=${(r.tests ?? []).join(" ")}\n`);
+  writeOutputs({ full: r.full, tests: (r.tests ?? []).join(" ") });
   if (process.env.GITHUB_STEP_SUMMARY) fs.appendFileSync(process.env.GITHUB_STEP_SUMMARY, `${line}\n`);
 }

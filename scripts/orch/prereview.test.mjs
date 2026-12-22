@@ -220,13 +220,13 @@ test("2.137.0 #822: Codex 미리 검수 2차 — 1차가 Codex였고 지적을 �
   assert.match(p, /1\. `a\.ts:3` — 같은 값 합류 안 함/);
   assert.match(p, /고쳐지지 않은 지적은 다시 findings/);
   assert.match(prereviewNote({ verdict: "PASS", summary: "ok" }, { reviewer: "codex", round: 2 }), /^### 미리 검수 2차 \(엔진 자동, 2\.129\.0 · Codex\)/);
-  // CLI: 1차가 Claude였거나 고친 게 없으면 2차 안 함
+  // CLI: 1차가 Claude였거나 고친 게 없으면 2차 안 함 (2.152.0: 출력은 늘 여러 줄 형식 — gh-output.mjs)
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "pre2-"));
   const out = path.join(dir, "out.txt");
   for (const env of [{ PREV_RETRY: "false", PREREVIEWER: "codex" }, { PREV_RETRY: "true", PREREVIEWER: "claude" }, { PREV_RETRY: "true", PREREVIEWER: "codex" }]) {
     fs.writeFileSync(out, "");
     execFileSync("node", [path.join(HERE, "prereview.mjs"), "recheck"], { cwd: dir, env: { ...process.env, ...env, RUNNER_TEMP: dir, GITHUB_OUTPUT: out, START_SHA: "abc" } });
-    assert.match(fs.readFileSync(out, "utf8"), /run=false/, JSON.stringify(env) + " (마지막은 1차 결과 파일이 없어서)");
+    assert.match(fs.readFileSync(out, "utf8"), /^run<<(\w+)\nfalse\n\1$/m, JSON.stringify(env) + " (마지막은 1차 결과 파일이 없어서)");
   }
   const y = fs.readFileSync(path.join(HERE, "../../.github/workflows/engine-claude-work.yml"), "utf8");
   const at = (n) => { const i = y.indexOf(`- name: ${n}`); assert.ok(i > 0, n); return i; };
@@ -323,7 +323,7 @@ test("2.149.0 gate 명령이 실제 git 작업 폴더에서 새 코드 줄을 �
     return fs.readFileSync(out, "utf8");
   };
   const code = (n) => Array.from({ length: n }, (_, i) => `x_${i} = ${i}`).join("\n") + "\n";
-  assert.match(run({ "quant/lab/track/run.py": code(120) }), /^run=true$/m);
-  assert.match(run({ "quant/lab/track/run.py": code(40) }), /^run=false$/m);
-  assert.match(run({ "tests/test_run.py": code(300), "docs/LAB.md": code(300), "quant/x.py": code(10) }), /^run=false$/m, "테스트·문서 줄은 안 셈");
+  assert.match(run({ "quant/lab/track/run.py": code(120) }), /^run<<(\w+)\ntrue\n\1$/m);
+  assert.match(run({ "quant/lab/track/run.py": code(40) }), /^run<<(\w+)\nfalse\n\1$/m);
+  assert.match(run({ "tests/test_run.py": code(300), "docs/LAB.md": code(300), "quant/x.py": code(10) }), /^run<<(\w+)\nfalse\n\1$/m, "테스트·문서 줄은 안 셈");
 });

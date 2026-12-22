@@ -14,6 +14,7 @@ import path from "node:path";
 import { pathToFileURL } from "node:url";
 import { execFileSync } from "node:child_process";
 import { collect, shapeSites, resumeArgs, joinTranscripts } from "./case-check.mjs";
+import { outputWriter } from "./gh-output.mjs";
 
 export const PREREVIEW_FILE = ".orch/PREREVIEW.json";
 export const NOTE_FILE = "prereview-note.md";   // RUNNER_TEMP 안. commitAndPush가 SUMMARY 끝에 붙인다.
@@ -138,12 +139,7 @@ function gitOut(...args) {
 }
 function readJson(f) { try { return JSON.parse(fs.readFileSync(f, "utf8")); } catch { return null; } }
 const readArr = (f) => { const a = readJson(f); return Array.isArray(a) ? a : []; };
-function setOutput(k, v) {
-  const s = String(v ?? "");
-  if (!process.env.GITHUB_OUTPUT) { console.log(`${k}=${s.slice(0, 200)}`); return; }
-  const d = `ORCH_${Math.random().toString(36).slice(2)}`;
-  fs.appendFileSync(process.env.GITHUB_OUTPUT, s.includes("\n") ? `${k}<<${d}\n${s}\n${d}\n` : `${k}=${s}\n`);
-}
+const setOutput = outputWriter("");   // 2.152.0: GitHub 출력 쓰기는 gh-output.mjs 한 곳
 
 if (import.meta.url === pathToFileURL(process.argv[1] ?? "").href) {
   const cmd = process.argv[2];

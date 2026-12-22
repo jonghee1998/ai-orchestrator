@@ -21,6 +21,7 @@ import { summarizeTools } from "./tools.mjs";
 import { toolRuleViolations } from "./tool-rules.mjs";
 import { addedLinesByFile, wordingHits, wordingMessages } from "./wording.mjs";
 import { MOCKUP_MARK } from "./mockup.mjs";   // 2.143.0 화면 시안
+import { outputWriter } from "./gh-output.mjs";
 
 export const CASES_FILE = ".orch/CASES.md";
 /** 표에 꼭 따져 볼 묶음(모든 코드 공통, core.CASE_GROUPS). 2.105.0 CASE_TABLE_CASES에 겹침·되풀이·경계를 더했다(#668·#670·#686). */
@@ -584,13 +585,7 @@ export function rulesPrompt({ mode, verifyMissing = false, misses = [] } = {}) {
   ].join("\n");
 }
 
-function setOutput(k, v) {
-  const out = process.env.GITHUB_OUTPUT;
-  const s = String(v ?? "");
-  if (!out) { console.log(`${k}=${s.slice(0, 200)}`); return; }
-  const tag = `EOF_${Math.random().toString(36).slice(2)}`;
-  fs.appendFileSync(out, `${k}<<${tag}\n${s}\n${tag}\n`);
-}
+const setOutput = outputWriter("");   // 2.152.0: GitHub 출력 쓰기는 gh-output.mjs 한 곳
 
 if (import.meta.url === pathToFileURL(process.argv[1] ?? "").href) {
   const cmd = process.argv[2];

@@ -9,6 +9,7 @@ import { fileURLToPath } from "node:url";
 import * as C from "./core.mjs";
 import { client } from "./github.mjs";
 import { applyWeeklyLock } from "./weekly-lock.mjs";
+import { outputWriter } from "./gh-output.mjs";
 
 const MARK_RE = /<!-- orch-idea:v1 (\{[^<>\n]*\}) -->/;
 const ACTIONS_BOT_ID = 41898282;
@@ -139,12 +140,7 @@ export function reviewComment({ hash, claude, codex, summary, codexPending, runU
 
 // ---------------------------------------------------------------- CLI
 const env = process.env;
-function setOutput(key, value) {
-  const v = String(value ?? "");
-  if (!env.GITHUB_OUTPUT) return console.log(`[idea] ${key}=${v.slice(0, 200)}`);
-  const delim = `IDEA_${crypto.randomBytes(6).toString("hex")}`;
-  fs.appendFileSync(env.GITHUB_OUTPUT, `${key}<<${delim}\n${v}\n${delim}\n`);
-}
+const setOutput = outputWriter("idea");   // 2.152.0: GitHub 출력 쓰기는 gh-output.mjs 한 곳
 
 async function prepare() {
   const gh = client(env.GITHUB_TOKEN, env.GITHUB_REPOSITORY);

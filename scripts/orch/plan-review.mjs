@@ -11,6 +11,7 @@ import { fileURLToPath } from "node:url";
 import * as C from "./core.mjs";
 import { client } from "./github.mjs";
 import { applyWeeklyLock } from "./weekly-lock.mjs";
+import { outputWriter } from "./gh-output.mjs";
 
 export const MAX_ROUNDS = 3;
 const MARK_RE = /<!-- orch-plan-review:v1 ([\s\S]*?) -->/;
@@ -173,12 +174,7 @@ export function autoNext({ review, round, auto, plan = null }) {
 // ---------------------------------------------------------------- CLI (GitHub Actions)
 
 const env = process.env;
-function setOutput(key, value) {
-  const v = String(value ?? "");
-  if (!env.GITHUB_OUTPUT) return console.log(`[plan-review] ${key}=${v.slice(0, 200)}`);
-  const delim = `PR_${crypto.randomBytes(6).toString("hex")}`;
-  fs.appendFileSync(env.GITHUB_OUTPUT, `${key}<<${delim}\n${v}\n${delim}\n`);
-}
+const setOutput = outputWriter("plan-review");   // 2.152.0: GitHub 출력 쓰기는 gh-output.mjs 한 곳
 
 async function prepare() {
   const gh = client(env.GITHUB_TOKEN, env.GITHUB_REPOSITORY);
