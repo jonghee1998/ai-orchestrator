@@ -2,7 +2,7 @@
 // 구현 Claude의 실행 기록(tools.mjs summarizeTools)과 이번 실행에서 바뀐 파일로 규칙 위반을 찾는다.
 // 위반은 커밋 메시지·스텝 PR에 '## 도구 규칙 위반 (자동 확인)'으로 남고, 검수자는 이 절이 있으면 FAIL한다(core.mjs reviewPrompt).
 //   1) 검증 명령(npm test·typecheck·build·lint, tsc, node --test, pytest·ruff·mypy 등 — tools.mjs VERIFY_PATTERNS)을 한 번도 실행하지 않음
-//   2) 화면 파일(docs/impact-map.json `uiPaths`)을 바꿨는데 impeccable 스킬을 쓰지 않음(Skill 도구 또는 .claude/skills/impeccable 읽기)
+//   2) 화면 파일(docs/impact-map.json `uiPaths`, 2.161.0부터 React 훅 파일은 뺌 — designFiles)을 바꿨는데 impeccable 스킬을 쓰지 않음(Skill 도구 또는 .claude/skills/impeccable 읽기)
 //   3) (2.24.0) impact-map `skillPaths`({스킬: [glob]})에 걸리는 파일을 바꿨는데 그 스킬을 쓰지 않음 — 그 스킬이 저장소에 설치돼 있을 때만.
 //      프롬프트의 '이 스텝에서 쓸 도구'(tool-guide.mjs)와 같은 규칙이다. 오류로 끝난 호출은 사용으로 세지 않는다(tools.mjs).
 //   4) (2.61.0) 결과를 기다리지 않고 나중에 깨우기(ScheduleWakeup·CronCreate)로 넘김 — CI는 세션이 끝나면 다시 깨어나지 않으므로 검증 결과를 버린 것.
@@ -32,6 +32,20 @@ export function formatScreenWarnings(list) {
   return list.length ? `${SCREEN_HEADING}\n${list.map((x) => `- ${x}`).join("\n")}` : "";
 }
 
+/**
+ * 2.161.0: 디자인 스킬(impeccable)을 요구하는 화면 파일 — uiPaths에 걸리는 파일 중 React 훅 파일(이름이 use로 시작하는
+ * .ts·.js·.mjs·.cjs, 예: `use-dashboard-data.ts`·`useAuthedJson.ts`)은 뺀다. 훅은 화면 모양 없이 데이터만 다룬다.
+ * 계기: 개인 대시보드 uiPaths `components/**`에 든 `components/dashboard/use-dashboard-data.ts`를 고칠 때마다 '디자인 스킬
+ * 안 씀'으로 검수 FAIL → 고치기 라운드 3번(12-15~22, 라운드당 약 13.5분). 확장자로 거르지 않는 이유: 시험장 `src/ui/page.mjs`,
+ * ai-teaching `components/*View.ts`는 .mjs·.ts인데 화면을 그린다. 화면 확인 경고(screenWarnings)는 그대로 넓게 본다 — 훅도 보이는 값을 바꿀 수 있어서.
+ */
+export const HOOK_FILE = /(^|\/)use(?:[A-Z][^/]*|-[^/]+)\.[cm]?[jt]s$/;
+export function designFiles(files, uiPaths) {
+  const res = (Array.isArray(uiPaths) ? uiPaths : []).filter((x) => typeof x === "string" && x).map(globRe);
+  if (!res.length) return [];
+  return (files ?? []).filter((f) => f && res.some((r) => r.test(f)) && !HOOK_FILE.test(String(f).replace(/\\/g, "/")));
+}
+
 /** @returns {string[]} 위반 문장들(없으면 빈 배열) */
 export function toolRuleViolations({ summary, files, uiPaths, skillPaths = {}, installed = null }) {
   if (!summary || !Object.keys(summary.counts ?? {}).length) return [];
@@ -45,8 +59,7 @@ export function toolRuleViolations({ summary, files, uiPaths, skillPaths = {}, i
       : "검증 명령(`npm test`·`pytest`·타입 검사·빌드 등)을 한 번도 실행하지 않았습니다. 끝내기 전에 검증해야 합니다(`verification-loop` 스킬 권장).");
   }
   if (summary.deferred) out.push("결과를 기다리지 않고 나중에 깨우기(`ScheduleWakeup` 등)로 넘겼습니다. 이 환경은 세션이 끝나면 다시 깨어나지 않으니, 테스트는 끝날 때까지 기다려 결과를 확인해야 합니다.");
-  const res = (Array.isArray(uiPaths) ? uiPaths : []).filter((x) => typeof x === "string" && x).map(globRe);
-  const ui = res.length ? changed.filter((f) => res.some((r) => r.test(f))) : [];
+  const ui = designFiles(changed, uiPaths);
   // 2.143.0: 다른 스킬처럼 설치돼 있을 때만(installed를 모르면 null → 예전처럼 봄). 시험장 #871: impeccable이 없는 저장소에서
   // '안 씀'으로 1차 검수 FAIL. 설치 안 된 것은 setup-check가 [설정] 알림으로 따로 잡는다.
   if (ui.length && !(summary.skills ?? []).includes("impeccable") && (installed == null || installed.includes("impeccable"))) {

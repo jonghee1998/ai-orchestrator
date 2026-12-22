@@ -511,10 +511,12 @@ const bashT = (command) => ({ type: "assistant", message: { content: [{ type: "t
 const readT = (fp) => ({ type: "assistant", message: { content: [{ type: "tool_use", name: "Read", input: { file_path: fp } }] } });
 test("2.122.0 ruleMissesIn: 화면 파일을 바꿨는데 impeccable을 안 쓰면 위반, 읽었으면 없음, 검증 규칙은 따로(noVerifyIn)", () => {
   const impact = { uiPaths: ["components/**"] };
-  const files = ["components/dashboard/use-dashboard-data.ts"];
-  const miss = CC.ruleMissesIn({ transcript: [editT("/w/components/dashboard/use-dashboard-data.ts"), bashT("npm test")], files, impact, installed: ["impeccable"] });
+  // 2.161.0: 계기였던 데이터 훅(use-dashboard-data.ts)은 화면 모양이 없어 이제 규칙 밖 — 화면을 그리는 파일로 확인한다.
+  const files = ["components/dashboard/summary-card.tsx"];
+  const miss = CC.ruleMissesIn({ transcript: [editT("/w/components/dashboard/summary-card.tsx"), bashT("npm test")], files, impact, installed: ["impeccable"] });
   assert.equal(miss.length, 1);
   assert.match(miss[0], /impeccable/);
+  assert.deepEqual(CC.ruleMissesIn({ transcript: [editT("/w/components/dashboard/use-dashboard-data.ts"), bashT("npm test")], files: ["components/dashboard/use-dashboard-data.ts"], impact, installed: ["impeccable"] }), [], "2.161.0 훅 파일은 디자인 스킬 규칙 밖");
   assert.deepEqual(CC.ruleMissesIn({ transcript: [readT("/w/.claude/skills/impeccable/SKILL.md"), editT("/w/components/a.tsx"), bashT("npm test")], files, impact, installed: ["impeccable"] }), []);
   assert.deepEqual(CC.ruleMissesIn({ transcript: [editT("/w/components/a.tsx")], files, impact: {}, installed: [] }), [], "화면 경로 목록이 없으면 규칙 없음, 검증 안 돌림은 여기서 안 셈");
   assert.deepEqual(CC.ruleMissesIn({ transcript: [], files, impact, installed: ["impeccable"] }), [], "실행 기록이 없으면(Codex 구현 등) 막지 않음");
