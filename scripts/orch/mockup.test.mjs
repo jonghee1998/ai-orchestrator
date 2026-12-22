@@ -1,3 +1,4 @@
+import "./test-env.mjs";   // 2.186.0: node --test로 이 파일만 돌려도 바깥 ORCH_* 값(엔진 러너가 넣음)을 지우고 시작 — npm test의 --import와 같음
 // 2.143.0 화면 시안 계획(kind: "mockup") 재발 방지. 12-19 사용자: "지금 나오는 시안, 데이터 건드릴거 없이 금방 나와야하는거아니야?"
 import { test } from "node:test";
 import assert from "node:assert/strict";

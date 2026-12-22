@@ -1,3 +1,4 @@
+import "./orch/test-env.mjs";   // 2.186.0: node --test로 이 파일만 돌려도 바깥 ORCH_* 값(엔진 러너가 넣음)을 지우고 시작 — npm test의 --import와 같음
 // 2.78.0: 허브 구조 탭 그림·표에 적힌 숫자와 이름이 실제 코드와 맞는지 확인한다.
 // 다른 프로젝트는 doc-sync '구조 지도'(2.33.0)가 architecture.json을 지키지만, 허브는 구조 그림을 화면 코드에 직접
 // 넣어(archDiagrams.ts·ArchitectureScreen.tsx) 아무도 지키지 않았다. 엔진 숫자(감사·수정 횟수, 하루 계획 수, 스텝 수,

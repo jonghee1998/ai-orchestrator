@@ -1,3 +1,4 @@
+import "./test-env.mjs";   // 2.186.0: node --test로 이 파일만 돌려도 바깥 ORCH_* 값(엔진 러너가 넣음)을 지우고 시작 — npm test의 --import와 같음
 // 2.100.0 시험장 시험 스위치: 시험장에서만, 기한 안에서만, 정해진 스위치만 덮고, 가짜 한도는 진짜 한도 코드가 읽는다.
 import test from "node:test";
 import assert from "node:assert/strict";
