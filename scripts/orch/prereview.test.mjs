@@ -274,22 +274,23 @@ test("2.140.0 #847: 반복·다시 확인 장치는 한 번으로 줄여도 실�
 });
 
 // 2.149.0: 코드가 큰 스텝도 미리 검수(사용자 12-22 "1번 미리 검수"). 계기: 퀀트 #627 5단계 모두 1차 FAIL, 미리 검수 0번.
-test("2.149.0 큰 스텝(새 코드 100줄 이상)은 모양이 없어도 미리 검수, 작은 스텝은 그대로 건너뜀", async () => {
+test("2.149.0 큰 스텝(새 코드 60줄 이상, 2.149.1)은 모양이 없어도 미리 검수, 작은 스텝은 그대로 건너뜀", async () => {
   const { BIG_STEP_LINES, addedCodeLines } = await import("./prereview.mjs");
   const plain = shapeSites(lines("src/text.mjs", "export const squash = (s) => s;"));
-  assert.equal(BIG_STEP_LINES, 100);
-  // [경계] 99줄은 안 함, 100줄부터 함
-  assert.equal(prereviewNeeded({ mode: "implement", shapes: plain, addedLines: 99 }).run, false);
-  assert.match(prereviewNeeded({ mode: "implement", shapes: plain, addedLines: 99 }).why, /99줄/);
-  assert.equal(prereviewNeeded({ mode: "implement", shapes: plain, addedLines: 100 }).run, true);
+  assert.equal(BIG_STEP_LINES, 60);   // 2.149.1: 100 → 60
+  // [경계] 59줄은 안 함, 60줄부터 함(2.149.1)
+  assert.equal(prereviewNeeded({ mode: "implement", shapes: plain, addedLines: 59 }).run, false);
+  assert.match(prereviewNeeded({ mode: "implement", shapes: plain, addedLines: 59 }).why, /59줄/);
+  assert.equal(prereviewNeeded({ mode: "implement", shapes: plain, addedLines: 60 }).run, true);
+  assert.equal(prereviewNeeded({ mode: "implement", shapes: plain, addedLines: 90 }).run, true, "시험장 #969·#976 같은 90줄 단계");
   assert.match(prereviewNeeded({ mode: "implement", shapes: plain, addedLines: 642 }).why, /큰 스텝\(새 코드 642줄/);
   // [빈 값] 줄 수를 모름·숫자 아님·음수 → 0줄로 봄(안 함)
   for (const v of [undefined, null, NaN, -5, "abc"]) assert.equal(prereviewNeeded({ mode: "implement", shapes: plain, addedLines: v }).run, false, String(v));
   assert.equal(prereviewNeeded({ mode: "implement", shapes: null, addedLines: 150 }).run, true, "모양 정보가 없어도 큰 스텝이면 함");
-  // [경계] 아주 큰 값·소수: Number.MAX_VALUE는 함, 99.9는 99줄로 내려 안 함, Infinity는 숫자로 못 믿어 0줄(안 함)
+  // [경계] 아주 큰 값·소수: Number.MAX_VALUE는 함, 59.9는 59줄로 내려 안 함, Infinity는 숫자로 못 믿어 0줄(안 함)
   assert.equal(prereviewNeeded({ mode: "implement", shapes: plain, addedLines: Number.MAX_VALUE }).run, true);
-  assert.equal(prereviewNeeded({ mode: "implement", shapes: plain, addedLines: 99.9 }).run, false);
-  assert.equal(prereviewNeeded({ mode: "implement", shapes: plain, addedLines: 100.5 }).run, true);
+  assert.equal(prereviewNeeded({ mode: "implement", shapes: plain, addedLines: 59.9 }).run, false);
+  assert.equal(prereviewNeeded({ mode: "implement", shapes: plain, addedLines: 60.5 }).run, true);
   assert.equal(prereviewNeeded({ mode: "implement", shapes: plain, addedLines: Infinity }).run, false);
   // [순서] 고치기 회차·main 합치기·BLOCKED는 크더라도 안 함
   assert.equal(prereviewNeeded({ mode: "fix", shapes: plain, addedLines: 500 }).run, false);
