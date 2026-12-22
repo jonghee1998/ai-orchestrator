@@ -194,6 +194,7 @@ function fakeGitHub() {
     if ((m = /^\/commits\/([a-f0-9]+)$/.exec(p))) return db.commitInfo?.[m[1]] ? json(200, db.commitInfo[m[1]]) : json(404, {});   // 2.120.0: 커밋 부모·tree
     if ((m = /^\/commits\/([a-f0-9]+)\/check-runs$/.exec(p))) return json(200, { check_runs: page > 1 ? [] : db.checks[m[1]] ?? [] });
     if ((m = /^\/check-runs\/(\d+)\/annotations$/.exec(p))) return json(200, page > 1 ? [] : db.annotations?.[m[1]] ?? []);   // 2.162.0 tests-needed 판단 알림
+    if ((m = /^\/actions\/runs\/(\d+)$/.exec(p)) && db.runInfo?.[m[1]]) return json(200, db.runInfo[m[1]]);   // 2.166.0 작업 실행이 만들어진 때
     if ((m = /^\/actions\/jobs\/(\d+)\/logs$/.exec(p))) {   // 2.165.0 실패한 검사 기록
       const t = db.jobLogs?.[m[1]];
       return t == null ? json(404, { message: "Not Found" }) : new Response(t, { status: 200, headers: { "content-type": "text/plain" } });
@@ -215,7 +216,7 @@ function fakeGitHub() {
     if (p === "/actions/workflows/pm-unblock.yml/dispatches") { (db.unblocks ??= []).push(body.inputs); return json(204); }
     if (p === "/actions/workflows/pm-merge.yml/dispatches") { db.pmMerges = (db.pmMerges ?? 0) + 1; return json(204); }
     if ((m = /^\/actions\/runs\/(\d+)$/.exec(p))) return db.runs?.[m[1]] ? json(200, db.runs[m[1]]) : json(404, {});
-    if ((m = /^\/actions\/runs\/(\d+)\/cancel$/.exec(p)) && method === "POST") { (db.cancelledRuns ??= []).push(Number(m[1])); return json(202, {}); }
+    if ((m = /^\/actions\/runs\/(\d+)\/cancel$/.exec(p)) && method === "POST") { if (db.failCancel) return json(409, { message: "Cannot cancel" }); (db.cancelledRuns ??= []).push(Number(m[1])); if (db.onCancel) await db.onCancel(Number(m[1])); return json(202, {}); }   // 2.166.0 failCancel·onCancel
     if (p === "/actions/workflows/claude-review.yml/runs") {
       const status = u.searchParams.get("status");
       return json(200, { workflow_runs: page > 1 ? [] : (db.reviewRuns ?? []).filter((w) => !status || w.status === status) });
@@ -5519,4 +5520,165 @@ test("2.165.0 [경로] 자동 모드 최종 PR 검사 실패: 최종 PR 댓글�
       db.jobLogs = null;
     }
   });
+});
+
+// 2.166.0 재발 방지: 지금 요청보다 먼저 맡긴 낡은 작업 실행의 결과는 올리지 않는다.
+// 계기: 12-22 퀀트 #634 Step 3 — 앞 실행의 60분 취소 결과가 새로 맡긴 실행이 도는 run을 두 번 멈춰, 같은 구현이 세 번 겹쳐 돌았다.
+async function withWorkRun(id, createdAt, fn) {
+  db.runInfo = { [id]: { id, created_at: createdAt } };
+  const saved = process.env.GITHUB_RUN_ID;
+  process.env.GITHUB_RUN_ID = String(id);
+  try { return await fn(); } finally { db.runInfo = null; if (saved === undefined) delete process.env.GITHUB_RUN_ID; else process.env.GITHUB_RUN_ID = saved; }
+}
+const setDispatchedAt = (n, iso) => { const st = state(n); db.issues[n].body = db.issues[n].body.replace(C.stateMarker(st), C.stateMarker({ ...st, rev: (st.rev ?? 0) + 1, dispatchedAt: iso })); };
+
+test("2.166.0 [순서] 다시 맡긴 뒤 앞 실행이 취소로 끝나도 run을 멈추지 않고, 새 실행 결과는 그대로 올림", async () => {
+  closeOthers();
+  const issue = db.newIssue(plan(1));
+  const n = issue.number;
+  await goAgain(issue);
+  const now = Date.now();
+  setDispatchedAt(n, new Date(now - 60_000).toISOString());   // 08:06에 다시 맡김
+  await withWorkRun(5101, new Date(now - 30 * 60_000).toISOString(), () => publish(n, "implement", 1, { WORK_RESULT: "cancelled", LIMIT_UNTIL: "", CLAUDE_AUTH: "" }));   // 07:58 실행의 취소(앞 시험이 남긴 한도·열쇠 값 지움)
+  assert.equal(state(n).status, "implementing", "낡은 실행의 취소로 멈추지 않음");
+  assert.ok(!labels(n).includes("orch:blocked"));
+  db.refs[C.stepBranch(n, 1)] = "d1".repeat(20);
+  await withWorkRun(5102, new Date(now - 50_000).toISOString(), () => publish(n, "implement", 1));   // 지금 요청의 실행
+  assert.equal(state(n).status, "reviewing", "새 실행 결과로 PR");
+  assert.ok(state(n).pr);
+});
+
+test("2.166.0 [경계] 낡은 실행이 성공으로 끝나도 올리지 않음, 1분 안쪽 차이는 같은 요청으로 봄", async () => {
+  closeOthers();
+  const issue = db.newIssue(plan(1));
+  const n = issue.number;
+  await goAgain(issue);
+  const now = Date.now();
+  setDispatchedAt(n, new Date(now).toISOString());
+  db.refs[C.stepBranch(n, 1)] = "d2".repeat(20);
+  await withWorkRun(5201, new Date(now - 61_000).toISOString(), () => publish(n, "implement", 1));
+  assert.equal(state(n).status, "implementing", "61초 앞선 실행은 낡음");
+  await withWorkRun(5202, new Date(now - 59_000).toISOString(), () => publish(n, "implement", 1));
+  assert.equal(state(n).status, "reviewing", "59초 앞선 실행은 같은 요청(저장 직후 맡기는 사이)");
+});
+
+test("2.166.0 [실패] 실행이 만들어진 때를 못 읽으면 예전처럼 결과를 올림(취소면 멈춤)", async () => {
+  closeOthers();
+  const issue = db.newIssue(plan(1));
+  const n = issue.number;
+  await goAgain(issue);
+  setDispatchedAt(n, new Date(Date.now()).toISOString());
+  const saved = process.env.GITHUB_RUN_ID;
+  process.env.GITHUB_RUN_ID = "5301";   // 가짜 저장소에 없는 실행 → 404
+  try { await publish(n, "implement", 1, { WORK_RESULT: "cancelled", LIMIT_UNTIL: "", CLAUDE_AUTH: "" }); } finally { if (saved === undefined) delete process.env.GITHUB_RUN_ID; else process.env.GITHUB_RUN_ID = saved; }
+  assert.equal(state(n).status, "blocked");
+});
+
+test("2.166.0 [경계] 구현 잡 시간 제한은 90분 이상(구현 40분 + 미리 검수·지적 고치기가 60분을 넘음)", () => {
+  const yml = fs.readFileSync(new URL("../../.github/workflows/engine-claude-work.yml", import.meta.url), "utf8");
+  const m = /\n  work:\n(?:[^\n]*\n){0,4}?\s+timeout-minutes: (\d+)/.exec(yml);
+  assert.ok(m, "work 잡의 timeout-minutes");
+  assert.ok(Number(m[1]) >= 90, `지금 ${m?.[1]}분`);
+});
+
+// 2.166.0 재발 방지: 같은 스텝을 다시 맡길 때 아직 도는 낡은 작업 실행을 멈춘다(퀀트 #634 Step 3 세 번 겹침).
+test("2.166.0 [겹침] 멈춘 스텝을 다시 맡길 때 같은 스텝의 낡은 실행은 멈추고, 다른 스텝·다른 계획·새 실행은 그대로", async () => {
+  closeOthers();
+  db.cancelledRuns = [];
+  const issue = db.newIssue(plan(1));
+  const n = issue.number;
+  await goAgain(issue);
+  for (let i = 0; i < 3; i++) await publish(n, "implement", 1, { WORK_RESULT: "failure", LIMIT_UNTIL: "", CLAUDE_AUTH: "" });
+  assert.equal(state(n).status, "blocked");
+  const old = new Date(Date.now() - 30 * 60_000).toISOString();
+  db.workRuns = [
+    { id: 7001, status: "in_progress", display_title: `claude-work #${n} implement step 1`, created_at: old },
+    { id: 7002, status: "queued", display_title: `claude-work #${n} fix step 1`, created_at: old },
+    { id: 7003, status: "in_progress", display_title: `claude-work #${n} implement step 2`, created_at: old },
+    { id: 7004, status: "in_progress", display_title: `claude-work #${n + 1000} implement step 1`, created_at: old },
+    { id: 7005, status: "in_progress", display_title: `claude-work #${n} implement step 1`, created_at: new Date(Date.now() + 5_000).toISOString() },
+  ];
+  try {
+    await goAgain(db.issues[n]);
+    assert.deepEqual(db.cancelledRuns.sort(), [7001, 7002], "같은 계획·같은 스텝의 낡은 실행만");
+    assert.ok(db.comments[n].some((c) => /이전 작업 실행 2개를 멈췄습니다/.test(c.body)));
+    assert.equal(state(n).status, "implementing", "다시 맡김");
+  } finally {
+    db.workRuns = []; db.cancelledRuns = [];
+  }
+});
+
+test("2.166.0 [실패] 실행 목록을 못 읽거나 멈추기가 거절돼도 다시 맡기기는 그대로", async () => {
+  closeOthers();
+  const issue = db.newIssue(plan(1));
+  const n = issue.number;
+  await goAgain(issue);
+  for (let i = 0; i < 3; i++) await publish(n, "implement", 1, { WORK_RESULT: "failure", LIMIT_UNTIL: "", CLAUDE_AUTH: "" });
+  db.workRuns = [{ id: 7101, status: "in_progress", display_title: `claude-work #${n} implement step 1`, created_at: new Date(Date.now() - 30 * 60_000).toISOString() }];
+  db.failCancel = true;
+  const before = db.dispatches.length;
+  try {
+    await goAgain(db.issues[n]);
+    assert.equal(state(n).status, "implementing");
+    assert.equal(db.dispatches.length, before + 1, "다시 맡김");
+    assert.ok(!db.comments[n].some((c) => /이전 작업 실행 \d+개를 멈췄습니다/.test(c.body)), "못 멈췄으면 멈췄다고 안 씀");
+  } finally {
+    db.workRuns = []; db.failCancel = false;
+  }
+});
+
+test("2.166.0 [순서] 계획이 깨져 멈췄다 재개하며 도는 실행을 기다릴 때(새로 맡기지 않음), 그 실행 결과는 낡지 않음(#839 검수 지적)", async () => {
+  closeOthers();
+  await withSwitches({ ORCH_PARALLEL: "1" }, async () => {
+    const issue = db.newIssue(plan(2));
+    const n = issue.number;
+    await go(issue);
+    const dispatched = state(n).dispatchedAt;
+    assert.ok(dispatched, "맡길 때 시각을 남김");
+    db.issues[n].body = db.issues[n].body.replace("```json\n{", "```json\n{,");
+    db.workRuns = [{ id: 912, status: "in_progress", display_title: `claude-work #${n} implement step 1`, created_at: new Date(Date.parse(dispatched) + 2000).toISOString() }];
+    try {
+      await fire("schedule", {});
+      assert.equal(state(n).status, "blocked");
+      db.issues[n].body = db.issues[n].body.replace("```json\n{,", "```json\n{");
+      await fire("issues", { action: "labeled", label: { name: "orch:go" }, sender: { login: "o" }, issue: db.issues[n] });
+      assert.equal(state(n).status, "implementing");
+      assert.equal(state(n).dispatchedAt, dispatched, "기다릴 때는 맡긴 시각이 그대로");
+      assert.deepEqual(db.cancelledRuns ?? [], [], "기다리는 실행은 멈추지 않음");
+    } finally { db.workRuns = []; }
+    // 재개보다 2분 앞서 만들어진 실행이라도(맡긴 시각 뒤) 결과를 올림
+    const st = state(n);
+    db.issues[n].body = db.issues[n].body.replace(C.stateMarker(st), C.stateMarker({ ...st, rev: (st.rev ?? 0) + 1, requestedAt: new Date(Date.now() + 120_000).toISOString() }));
+    db.refs[C.stepBranch(n, 1)] = H("d9");
+    await withWorkRun(912, new Date(Date.parse(dispatched) + 2000).toISOString(), () => publish(n, "implement", 1));
+    assert.equal(state(n).status, "reviewing");
+    db.issues[n].state = "closed";
+  });
+  closeOthers();
+});
+
+test("2.166.0 [순서] 다시 맡길 때 맡긴 시각을 먼저 저장한 뒤 앞 실행을 멈춤 — 멈춘 실행의 결과가 맡기기 전에 와도 run을 멈추지 않음(#840 검수 지적)", async () => {
+  closeOthers();
+  const issue = db.newIssue(plan(1));
+  const n = issue.number;
+  await goAgain(issue);
+  for (let i = 0; i < 3; i++) await publish(n, "implement", 1, { WORK_RESULT: "failure", LIMIT_UNTIL: "", CLAUDE_AUTH: "" });
+  assert.equal(state(n).status, "blocked");
+  setDispatchedAt(n, new Date(Date.now() - 30 * 60_000).toISOString());   // 앞서 맡긴 시각
+  const oldAt = new Date(Date.now() - 29 * 60_000).toISOString();   // 그 맡김으로 만들어진(당시엔 지금 것이던) 실행
+  db.workRuns = [{ id: 7201, status: "in_progress", display_title: `claude-work #${n} implement step 1`, created_at: oldAt }];
+  db.cancelledRuns = [];
+  // 멈추기 요청이 오면 그 자리에서(맡기기 전) 멈춘 실행의 결과가 올라온다
+  db.onCancel = async () => { await withWorkRun(7201, oldAt, () => publish(n, "implement", 1, { WORK_RESULT: "cancelled", LIMIT_UNTIL: "", CLAUDE_AUTH: "" })); };
+  const before = (db.comments[n] ?? []).length;
+  try {
+    await goAgain(db.issues[n]);
+    assert.deepEqual(db.cancelledRuns, [7201]);
+    // 옛 코드는 '⛔ 중단'을 남긴 뒤 뒤늦은 저장이 상태를 덮어써 겉으로만 implementing이었다 — 중단 글 자체가 없어야 한다
+    assert.ok(!(db.comments[n] ?? []).slice(before).some((c) => String(c.body).includes("⛔ **중단**")), "멈춘 실행의 취소 결과로 중단 글을 남기지 않음");
+    assert.equal(state(n).status, "implementing", "멈춘 실행의 취소 결과로 멈추지 않음");
+    assert.ok(!labels(n).includes("orch:blocked"));
+  } finally {
+    db.onCancel = null; db.workRuns = []; db.cancelledRuns = [];
+  }
 });
