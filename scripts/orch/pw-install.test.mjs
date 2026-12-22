@@ -26,7 +26,7 @@ function run(args, { npxPlan = ["ok"], apt = "none", env = {} } = {}) {
   const w = (name, body) => { const f = path.join(dir, name); fs.writeFileSync(f, `#!/usr/bin/env bash\n${body}\n`); fs.chmodSync(f, 0o755); };
   w("npx", `c=$(( $(cat '${n}') + 1 )); echo $c > '${n}'; echo "npx $*" >> '${log}'; set -- ${plan}; shift $(( c - 1 )); case "\${1:-fail}" in ok) exit 0;; hang) sleep 30;; *) exit 1;; esac`);
   const node = process.execPath;
-  w("sudo", `echo "sudo $*" >> '${log}'; '${node}' -e 'const fs=require("fs");const s=JSON.parse(fs.readFileSync(process.argv[1]));const a=process.argv.slice(2).join(" ");if(a.includes("-TERM"))s.term=true;if(a.includes("-KILL"))s.kill=true;fs.writeFileSync(process.argv[1],JSON.stringify(s))' '${st}' "$@"; exit 0`);
+  w("sudo", `echo "sudo $*" >> '${log}'; [ -n "\${FAKE_DPKG_HANG:-}" ] && [ "$1" = dpkg ] && exec /bin/sleep 30; '${node}' -e 'const fs=require("fs");const s=JSON.parse(fs.readFileSync(process.argv[1]));const a=process.argv.slice(2).join(" ");if(a.includes("-TERM"))s.term=true;if(a.includes("-KILL"))s.kill=true;fs.writeFileSync(process.argv[1],JSON.stringify(s))' '${st}' "$@"; exit 0`);
   w("pgrep", `echo "pgrep $*" >> '${log}'; exec '${node}' -e 'const fs=require("fs");const s=JSON.parse(fs.readFileSync(process.argv[1]));s.calls++;let busy=false;if(s.mode==="finishes")busy=s.calls<=s.num;else if(s.mode==="term"){if(!s.term)busy=true;else{s.after++;busy=s.after<=s.num;}}else if(s.mode==="kill")busy=!s.kill;fs.writeFileSync(process.argv[1],JSON.stringify(s));process.exit(busy?0:1)' '${st}'`);
   w("sleep", `[ "$1" = 30 ] && exec /bin/sleep 30; exit 0`);
   const r = spawnSync("bash", [script, ...args], { encoding: "utf8", timeout: 20000, env: { ...process.env, PATH: `${dir}:${process.env.PATH}`, PW_TRY_SEC: "1", ...env } });
@@ -83,6 +83,14 @@ test("2.170.0 [경계] 아무것도 끝나지 않아도 기다림은 상한까�
   assert.equal(r.lines.at(-1), "npx playwright install --with-deps chromium");
 });
 
+test("2.170.0 [실패] 잠금 정리(dpkg --configure -a)가 멈추면 PW_FIX_SEC에서 끊고 두 번째 설치로(#851 검수 지적)", () => {
+  const t0 = Date.now();
+  const r = run(["chromium", "webkit"], { npxPlan: ["fail", "ok"], env: { PW_FIX_SEC: "1", FAKE_DPKG_HANG: "1" } });
+  assert.equal(r.code, 0, r.err);
+  assert.ok(Date.now() - t0 < 15000, "정리가 30초 멈춰도 기다리지 않음");
+  assert.deepEqual(r.lines.slice(-2), ["sudo dpkg --configure -a", NPX]);
+});
+
 test("2.170.0 [실패] 두 번째도 안 되면 실패로 끝남(부르는 쪽이 예전처럼 처리), 세 번째는 없음", () => {
   const r = run(["chromium", "webkit"], { npxPlan: ["fail", "fail", "ok"] });
   assert.notEqual(r.code, 0);
@@ -106,7 +114,7 @@ test("2.170.0 [경로] 허브 CI·구현 잡이 이 스크립트를 쓰고, 단�
     const at = y.search(/run: bash \S*pw-install\.sh/);
     const step = y.slice(y.lastIndexOf("- name:", at), at);
     const min = Number(/timeout-minutes: (\d+)/.exec(step)?.[1]);
-    assert.ok(min * 60 >= 2 * (360 + 10) + 24 * 5 + 2 * 15, `${name} 단계 ${min}분`);
+    assert.ok(min * 60 >= 2 * (360 + 10) + 24 * 5 + 2 * 15 + (60 + 10), `${name} 단계 ${min}분`);
   }
   assert.doesNotMatch(ci, /npx playwright install/, "허브 CI에 따로 된 설치 명령이 남지 않음");
 });
