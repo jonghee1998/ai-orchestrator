@@ -170,6 +170,8 @@ if (import.meta.url === pathToFileURL(process.argv[1] ?? "").href) {
       let codexBase = "";
       try { codexBase = fs.readFileSync(path.join(dir, "review-base-codex.md"), "utf8"); } catch { /* prepare가 못 씀 */ }
       if (codexBase) fs.writeFileSync(path.join(dir, "prereview-codex-prompt.md"), prereviewPrompt(codexBase, startSha));
+      // 2.150.0: Codex 지시가 없으면(prepare가 core.codexUsable로 '지금 Codex 못 씀'을 봄) 워크플로가 Codex 단계(잠금 대기 포함)를 건너뛴다.
+      setOutput("codex", codexBase ? "true" : "false");
     }
   } else if (cmd === "fix") {
     const parsed = readJson(PREREVIEW_FILE);

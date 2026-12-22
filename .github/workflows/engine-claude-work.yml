@@ -99,6 +99,7 @@ jobs:
           ORCH_OPUS: ${{ (env.ORCH_GATE_OPUS || vars.ORCH_OPUS) }}
           ORCH_FABLE: ${{ (env.ORCH_GATE_FABLE || vars.ORCH_FABLE) }}
           ORCH_CODEX: ${{ (env.ORCH_GATE_CODEX || vars.ORCH_CODEX) }}
+          ORCH_HAS_CODEX_KEY: ${{ secrets.CODEX_AUTH_KEY != '' && 'yes' || 'no' }}   # 2.150.0: Codex 미리 검수를 할지(core.codexUsable) — 값 대신 있다/없다만
           ORCH_PAUSED: ${{ (env.ORCH_GATE_PAUSED || vars.ORCH_PAUSED) }}
           ORCH_AUTO: ${{ (env.ORCH_GATE_AUTO || vars.ORCH_AUTO) }}
       - name: Install dependencies
@@ -366,14 +367,14 @@ jobs:
       # (시험장 재현 8~11차 1단계 모두 Claude 미리 검수 통과 → Codex 1차 FAIL → 고치기·재검수 9~15분). Codex를 못 쓰면(한도·잠금·로그인 없음)
       # 예전처럼 Claude가 미리 검수한다. 재발 방지: prereview.test(지시·결과 경로)·cli-paths.test.
       - name: codex CLI 0.177.1 (cache, 미리 검수)
-        if: steps.prereview.outputs.run == 'true' && (env.ORCH_GATE_CODEX || vars.ORCH_CODEX) != 'off'
+        if: steps.prereview.outputs.run == 'true' && steps.prereview.outputs.codex == 'true' && (env.ORCH_GATE_CODEX || vars.ORCH_CODEX) != 'off'
         continue-on-error: true
         uses: actions/cache@v4
         with:
           path: ~/.orch-cli/codex
           key: orch-cli-codex-0.177.1-${{ runner.os }}-${{ runner.arch }}
       - name: codex CLI 0.177.1 (install if not cached, 미리 검수)
-        if: steps.prereview.outputs.run == 'true' && (env.ORCH_GATE_CODEX || vars.ORCH_CODEX) != 'off'
+        if: steps.prereview.outputs.run == 'true' && steps.prereview.outputs.codex == 'true' && (env.ORCH_GATE_CODEX || vars.ORCH_CODEX) != 'off'
         continue-on-error: true
         env:
           CLI_VERSION: 0.177.1
@@ -382,14 +383,14 @@ jobs:
           echo "$HOME/.orch-cli/codex/bin" >> "$GITHUB_PATH"
       - name: Codex login lock (미리 검수)
         id: codexlock_pre
-        if: steps.prereview.outputs.run == 'true' && (env.ORCH_GATE_CODEX || vars.ORCH_CODEX) != 'off'
+        if: steps.prereview.outputs.run == 'true' && steps.prereview.outputs.codex == 'true' && (env.ORCH_GATE_CODEX || vars.ORCH_CODEX) != 'off'
         continue-on-error: true
         run: node "$RUNNER_TEMP/orch/codex-lock.mjs" acquire
         env:
           BOT_PAT: ${{ secrets.BOT_PAT }}
           WAIT_MIN: '3'
       - name: Restore encrypted Codex login (미리 검수)
-        if: steps.prereview.outputs.run == 'true' && (env.ORCH_GATE_CODEX || vars.ORCH_CODEX) != 'off' && steps.codexlock_pre.outputs.held == 'true'
+        if: steps.prereview.outputs.run == 'true' && steps.prereview.outputs.codex == 'true' && (env.ORCH_GATE_CODEX || vars.ORCH_CODEX) != 'off' && steps.codexlock_pre.outputs.held == 'true'
         continue-on-error: true
         uses: actions/cache/restore@v4
         with:
@@ -398,7 +399,7 @@ jobs:
           restore-keys: codex-auth-
       - name: Codex (미리 검수, 2.136.0)
         id: codex_pre
-        if: steps.prereview.outputs.run == 'true' && (env.ORCH_GATE_CODEX || vars.ORCH_CODEX) != 'off' && steps.codexlock_pre.outputs.held == 'true'
+        if: steps.prereview.outputs.run == 'true' && steps.prereview.outputs.codex == 'true' && (env.ORCH_GATE_CODEX || vars.ORCH_CODEX) != 'off' && steps.codexlock_pre.outputs.held == 'true'
         continue-on-error: true
         timeout-minutes: 12
         env:
