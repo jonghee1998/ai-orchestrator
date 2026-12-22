@@ -118,3 +118,75 @@ test("2.170.0 [경로] 허브 CI·구현 잡이 이 스크립트를 쓰고, 단�
   }
   assert.doesNotMatch(ci, /npx playwright install/, "허브 CI에 따로 된 설치 명령이 남지 않음");
 });
+
+// 2.178.0: 시스템 패키지(.deb) 보관 — 12-23 퀀트 #671: 우분투 미러가 약 100KB/s라 webkit용 140MB를 두 번 다 6분 안에 못 받아 화면 검사 실패.
+function cacheDirs(cached = [], downloaded = []) {
+  const d = fs.mkdtempSync(path.join(os.tmpdir(), "pw-cache-"));
+  const cache = path.join(d, "cache"), arch = path.join(d, "arch");
+  fs.mkdirSync(cache); fs.mkdirSync(arch);
+  for (const f of cached) fs.writeFileSync(path.join(cache, f), "c");
+  for (const f of downloaded) fs.writeFileSync(path.join(arch, f), "d");
+  return { d, cache, arch, env: { PW_APT_CACHE: cache, PW_APT_ARCHIVES: arch } };
+}
+
+test("2.178.0 [경로] 보관한 .deb가 있으면 설치 전에 apt 받기 폴더로 꺼내고, 설치가 되면 받은 .deb를 보관 폴더에 모은다", () => {
+  const c = cacheDirs(["a.deb", "b.deb"], ["b.deb", "new.deb"]);
+  const r = run(["chromium", "webkit"], { env: c.env });
+  assert.equal(r.code, 0, r.err);
+  const cp = r.lines.findIndex((l) => l.startsWith("sudo cp -n "));
+  assert.ok(cp >= 0 && cp < r.lines.indexOf(NPX), "꺼내기가 설치보다 먼저");
+  assert.match(r.lines[cp], new RegExp(`a\\.deb .*b\\.deb ${c.arch.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}/$`));
+  assert.ok(r.lines.some((l) => l === "sudo tee /etc/apt/apt.conf.d/99orch-keep-debs"), "apt-get이 받은 .deb를 지우지 않게");
+  assert.match(r.out, /보관한 시스템 패키지 2개를 꺼냄/);
+  assert.deepEqual(fs.readdirSync(c.cache).sort(), ["a.deb", "b.deb", "new.deb"], "받은 것 모음(있던 것은 그대로)");
+  assert.equal(fs.readFileSync(path.join(c.cache, "b.deb"), "utf8"), "c", "있던 파일은 덮지 않음(-n)");
+  fs.rmSync(c.d, { recursive: true, force: true });
+});
+
+test("2.178.0 [없음] 보관한 .deb가 없으면 꺼내기 없이 설치하고 받은 것을 모은다, PW_APT_CACHE가 없으면 예전과 같다", () => {
+  const c = cacheDirs([], ["x.deb"]);
+  const r = run(["chromium"], { env: c.env });
+  assert.equal(r.code, 0, r.err);
+  assert.ok(!r.lines.some((l) => l.startsWith("sudo cp")), "꺼낼 것 없음");
+  assert.match(r.out, /보관한 시스템 패키지 없음/);
+  assert.deepEqual(fs.readdirSync(c.cache), ["x.deb"]);
+  fs.rmSync(c.d, { recursive: true, force: true });
+  const plain = run(["chromium"]);
+  assert.deepEqual(plain.lines, ["npx playwright install --with-deps chromium"], "보관 폴더를 안 주면 sudo·cp 없음");
+});
+
+test("2.178.0 [실패] 두 번 다 설치가 안 되면 보관 폴더에 모으지 않는다(덜 받은 .deb를 보관하지 않음), 두 번째에 되면 모은다", () => {
+  const bad = cacheDirs([], ["half.deb"]);
+  const r = run(["chromium"], { npxPlan: ["fail", "fail"], env: { ...bad.env, PW_WAIT_ROUNDS: "1" } });
+  assert.notEqual(r.code, 0);
+  assert.deepEqual(fs.readdirSync(bad.cache), [], "실패면 안 모음");
+  fs.rmSync(bad.d, { recursive: true, force: true });
+  const ok2 = cacheDirs([], ["full.deb"]);
+  const r2 = run(["chromium"], { npxPlan: ["fail", "ok"], env: { ...ok2.env, PW_WAIT_ROUNDS: "1" } });
+  assert.equal(r2.code, 0, r2.err);
+  assert.deepEqual(fs.readdirSync(ok2.cache), ["full.deb"]);
+  fs.rmSync(ok2.d, { recursive: true, force: true });
+});
+
+test("2.178.0 [경로] 워크플로 env의 '~/…'(펼쳐지지 않은 글자)는 집 폴더로 바꿔 쓴다 — actions/cache가 보관하는 곳과 같게", () => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), "pw-home-"));
+  const arch = path.join(home, "arch"); fs.mkdirSync(arch); fs.writeFileSync(path.join(arch, "z.deb"), "d");
+  const r = run(["chromium"], { env: { HOME: home, PW_APT_CACHE: "~/.orch-apt", PW_APT_ARCHIVES: arch } });
+  assert.equal(r.code, 0, r.err);
+  assert.deepEqual(fs.readdirSync(path.join(home, ".orch-apt")), ["z.deb"], "집 폴더 아래에 모음('~'라는 폴더를 만들지 않음)");
+  fs.rmSync(home, { recursive: true, force: true });
+});
+
+test("2.178.0 [순서] 허브 CI·구현 잡은 설치 앞에서 시스템 패키지 보관함을 열고(실패해도 계속) 설치에 PW_APT_CACHE를 넘긴다", () => {
+  for (const [f, browsers, tag] of [[".github/workflows/ci.yml", "chromium webkit", "wk"], [".github/workflows/engine-claude-work.yml", "chromium", "c"]]) {
+    const y = fs.readFileSync(path.join(root, f), "utf8");
+    const iKey = y.indexOf("id: aptkey"), iCache = y.indexOf("path: ~/.orch-apt"), iInstall = y.indexOf(`pw-install.sh" ${browsers}`) >= 0 ? y.indexOf(`pw-install.sh" ${browsers}`) : y.indexOf(`pw-install.sh ${browsers}`);
+    assert.ok(iKey > 0 && iKey < iCache && iCache < iInstall, `${f}: 열쇠 → 보관함 → 설치`);
+    const cacheStep = y.slice(y.lastIndexOf("- name:", iCache), iCache);
+    assert.match(cacheStep, /continue-on-error: true/, `${f}: 보관함 실패해도 계속`);
+    assert.match(y.slice(iCache, iCache + 200), new RegExp(`key: \\$\\{\\{ steps\\.aptkey\\.outputs\\.key \\}\\}-${tag}-`));
+    assert.match(y.slice(iCache, iCache + 300), /restore-keys: \$\{\{ steps\.aptkey\.outputs\.key \}\}-/);
+    const installStep = y.slice(y.lastIndexOf("- name:", iInstall), iInstall);
+    assert.match(installStep, /PW_APT_CACHE: ~\/\.orch-apt/, `${f}: 설치에 보관 폴더를 넘김`);
+  }
+});

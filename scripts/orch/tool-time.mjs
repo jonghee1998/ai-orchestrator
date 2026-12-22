@@ -41,7 +41,13 @@ function subcommand(first, toks) {
   }
   if (first === "npx") return NAME.test(a ?? "") && !a.startsWith("-") ? [a] : [];
   if (first === "node") return a === "--test" ? [a] : [];
-  if (first === "python3" || first === "python") return a === "-m" && /^[a-z_][\w.]{0,30}$/i.test(b ?? "") ? [a, b] : [];
+  if (first === "python3" || first === "python") {
+    if (a === "-m" && /^[a-z_][\w.]{0,30}$/i.test(b ?? "")) return [a, b];
+    // 2.178.0: 그 자리에서 쓴 코드인지만 남긴다(코드 내용은 안 남김) — 퀀트 #666 2단계에서 `python3` 한 번이 5분 36초였는데 무엇인지 몰랐다
+    if (a === "-c") return ["-c(한 줄 코드)"];
+    if (a === "-" || a === "HEREDOC") return ["-(붙여 넣은 코드)"];
+    return [];
+  }
   if (first === "git") return GIT_VERBS.has(a) ? [a] : [];
   return [];
 }
@@ -50,7 +56,7 @@ function subcommand(first, toks) {
  * 파일·폴더를 지정했으면 '(일부)'. 여러 명령을 이으면 '&&'로. 값·경로·글은 남기지 않는다.
  */
 export function timeShape(command) {
-  const cmd = String(command ?? "").replace(/\\\r?\n/g, " ").replace(/<<-?\s*['"]?\w+['"]?[\s\S]*$/, "").replace(/'[^']*'|"(?:\\.|[^"\\])*"/g, "S").trim();
+  const cmd = String(command ?? "").replace(/\\\r?\n/g, " ").replace(/^(\s*python3?)(\s+)<<-?\s*['"]?\w+['"]?[\s\S]*$/, "$1 HEREDOC").replace(/<<-?\s*['"]?\w+['"]?[\s\S]*$/, "").replace(/'[^']*'|"(?:\\.|[^"\\])*"/g, "S").trim();
   if (!cmd) return "?";
   if (/^\w+=/.test(cmd)) return "환경변수 앞붙임";
   const parts = cmd.split(/\s*(?:&&|\|\||;|\n)\s*/).filter(Boolean).slice(0, 4);
