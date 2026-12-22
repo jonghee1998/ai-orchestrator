@@ -1,0 +1,115 @@
+// 2.160.0: '이미 시작된 계획' 라벨 목록 한 곳 — JS 판정(감사·지적 반영·G7)과 워크플로 gate 목록이 같은지 지킨다.
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import * as C from "./core.mjs";
+import * as R from "./reconcile.mjs";
+import { decide } from "./plan-review.mjs";
+import { decideRevise } from "./plan-revise.mjs";
+
+const BOT = { login: "github-actions[bot]", id: 41898282, type: "Bot" };
+const PLAN = "[plan] x";
+const body = "```json\n" + JSON.stringify({ goal: "g", steps: [{ title: "a", detail: "b" }] }) + "\n```";
+const issue = (labels) => ({ number: 7, title: PLAN, state: "open", user: { login: "o" }, body, labels });
+
+test("2.160.0 [겹침] 워크플로 gate의 '시작된 계획' 목록 = PLAN_STOP_LABELS (orch:wait 포함)", () => {
+  const yml = fs.readFileSync(new URL("../../.github/workflows/engine-plan-review.yml", import.meta.url), "utf8");
+  const gate = yml.slice(yml.indexOf("gate:"), yml.indexOf("runs-on:", yml.indexOf("gate:")));
+  const listed = [...gate.matchAll(/!contains\(github\.event\.issue\.labels\.\*\.name, '([^']+)'\)/g)].map((m) => m[1]);
+  assert.deepEqual([...listed].sort(), [...C.PLAN_STOP_LABELS].sort());
+  assert.ok(listed.includes(C.LABELS.wait));
+});
+
+test("2.160.0 [경로] core·reconcile가 같은 목록·같은 함수를 내보냄(사본 없음)", () => {
+  assert.equal(C.PLAN_STOP_LABELS, R.PLAN_STOP_LABELS);
+  assert.equal(C.labelNames, R.labelNames);
+  assert.deepEqual([...C.PLAN_STOP_LABELS].sort(), [C.LABELS.go, C.LABELS.wait, C.LABELS.run, C.LABELS.done, C.LABELS.blocked, C.LABELS.cancel].sort());
+  for (const f of ["plan-review.mjs", "plan-revise.mjs", "idea-review.mjs"]) {
+    const src = fs.readFileSync(new URL(`./${f}`, import.meta.url), "utf8");
+    assert.ok(!/STOP_LABELS\s*=\s*\[/.test(src), `${f}: 라벨 목록 사본`);
+    assert.ok(!/ACTIONS_BOT_ID\s*=/.test(src), `${f}: Actions 봇 id 사본`);
+  }
+  assert.ok(!/ACTIONS_BOT_ID\s*=/.test(fs.readFileSync(new URL("./core.mjs", import.meta.url), "utf8")));
+});
+
+test("2.160.0 [빈 값] labelNames: 문자열·객체 섞임, 이름 없는 라벨·라벨 없음", () => {
+  assert.deepEqual(C.labelNames({ labels: ["a", { name: "b" }, {}, { name: "" }, null] }), ["a", "b"]);
+  assert.deepEqual(C.labelNames({}), []);
+  assert.deepEqual(C.labelNames(null), []);
+  assert.equal(C.planStopLabel({ labels: [] }), null);
+  assert.equal(C.planStopLabel({ labels: [{ name: "orch:wait" }] }), "orch:wait");
+  assert.equal(C.hasLabel({ labels: ["orch:go"] }, "orch:go"), true);
+  assert.equal(C.hasLabel({ labels: [{}] }, undefined), false);
+});
+
+test("2.160.0 [없음] orch:wait만 붙은 계획: 감사·지적 반영 둘 다 건너뜀 (전에는 사본에 wait가 없었음)", () => {
+  const d = decide({ issue: issue([{ name: "orch:wait" }]), comments: [], env: {}, hasCodexKey: true });
+  assert.equal(d.skip, true);
+  assert.match(d.reason, /orch:wait/);
+  const r = decideRevise({ issue: issue([{ name: "orch:wait" }]), comments: [], owner: "o", auto: true });
+  assert.equal(r.skip, true);
+  assert.match(r.reason, /orch:wait/);
+});
+
+test("2.160.0 [실패] Actions 봇 흉내(봇 이름, 다른 id·사람 종류)는 감사·아이디어·동기화 기록으로 안 셈", async () => {
+  const { previousReviews } = await import("./plan-review.mjs");
+  const { latestReview } = await import("./idea-review.mjs");
+  const fakes = [{ login: "github-actions[bot]", id: 1, type: "Bot" }, { login: "github-actions[bot]", id: 41898282, type: "User" }];
+  const mark = '<!-- orch-plan-review:v1 {"round":1,"hash":"h","verdict":"OK","findings":[]} -->';
+  for (const fake of fakes) assert.equal(previousReviews([{ user: fake, body: mark }]).length, 0);
+  assert.equal(previousReviews([{ user: BOT, body: mark }]).length, 1);
+  const idea = '<!-- orch-idea:v1 {"verdict":"OK"} -->';
+  for (const fake of fakes) assert.equal(latestReview([{ user: fake, body: idea }]), null);
+  assert.ok(latestReview([{ user: BOT, body: idea }]));
+  const sync = C.finalSyncMarker({ head: "h", ok: true, files: [] });
+  for (const fake of fakes) assert.equal(C.finalSyncResult([{ user: fake, body: sync }], "h"), null);
+  assert.equal(C.finalSyncResult([{ user: BOT, body: sync }], "h").ok, true);
+});
+
+test("2.160.0 [경계] Codex 리뷰 스레드 작성자: 로그인 전체가 같아야 (앞부분만 같은 이름은 아님)", () => {
+  assert.equal(C.isCodexThreadAuthor({ login: "chatgpt-codex-connector" }), true);
+  assert.equal(C.isCodexThreadAuthor({ login: "chatgpt-codex-connector-evil" }), false);
+  assert.equal(C.isCodexThreadAuthor({ login: "chatgpt-codex-connector[bot]x" }), false);
+  assert.equal(C.isCodexThreadAuthor(null), false);
+  assert.equal(C.isCodexThreadAuthor({}), false);
+});
+
+test("2.160.0 [되풀이] planBlockRe: g 플래그를 여러 번 써도 lastIndex가 새지 않음, 사본 없음", async () => {
+  const body = "a\n```json\n{\"x\":1}\n```\nb\n```json\n{\"y\":2}\n```";
+  assert.equal([...body.matchAll(C.planBlockRe("g"))].length, 2);
+  assert.equal([...body.matchAll(C.planBlockRe("g"))].length, 2);
+  assert.equal(C.planBlockRe().exec(body)[1].trim(), '{"x":1}');
+  const { replacePlan } = await import("./plan-revise.mjs");
+  assert.equal(replacePlan("no block", { a: 1 }), null);
+  assert.match(replacePlan(body, { z: 3 }), /"z": 3[\s\S]*"y":2/);
+  for (const f of ["plan-next.mjs", "plan-revise.mjs"]) {
+    const src = fs.readFileSync(new URL(`./${f}`, import.meta.url), "utf8");
+    assert.ok(!src.includes("/```json"), `${f}: 계획 블록 정규식 사본`);
+  }
+});
+
+test("2.160.0 [잘림] readImpactMap: 없는 파일·깨진 JSON·null·배열이면 {} (한 곳)", async () => {
+  const os = await import("node:os");
+  const path = await import("node:path");
+  const TG = await import("./tool-guide.mjs");
+  const PR = await import("./plan-review.mjs");
+  assert.equal(PR.readImpactMap, TG.readImpactMap);
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "impact-"));
+  assert.deepEqual(TG.readImpactMap(dir), {});
+  fs.mkdirSync(path.join(dir, "docs"));
+  for (const bad of ["null", "[1,2]", "{\"a\":", "7"]) {
+    fs.writeFileSync(path.join(dir, "docs/impact-map.json"), bad);
+    assert.deepEqual(TG.readImpactMap(dir), {}, bad);
+  }
+  fs.writeFileSync(path.join(dir, "docs/impact-map.json"), '{"uiPaths":["app/**"]}');
+  assert.deepEqual(TG.readImpactMap(dir), { uiPaths: ["app/**"] });
+});
+
+test("2.160.0 [순서] 사용량 읽기: 줄마다 JSON·JSON 배열 둘 다 마지막 rate_limit_event", async () => {
+  const { claudeFromStream } = await import("./usage.mjs");
+  const ev = (u) => ({ type: "rate_limit_event", rate_limit_info: { status: "allowed", unifiedWindows: { seven_day: { utilization: u, resetsAt: 1766000000, status: "allowed" } } } });
+  const lines = [JSON.stringify(ev(0.1)), "{broken", JSON.stringify(ev(0.42))].join("\n");
+  assert.equal(claudeFromStream(lines).sevenDay.pct, 42);
+  assert.equal(claudeFromStream(JSON.stringify([ev(0.2), { type: "x" }, ev(0.55)])).sevenDay.pct, 55);
+  assert.equal(claudeFromStream(""), null);
+});

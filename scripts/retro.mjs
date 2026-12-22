@@ -7,7 +7,6 @@
 //   node scripts/retro.mjs publish      → Issue 본문 갱신, 필요하면 [idea] 등록·다시 실행 예약
 import fs from "node:fs";
 import path from "node:path";
-import crypto from "node:crypto";
 import { fileURLToPath } from "node:url";
 import * as C from "./orch/core.mjs";
 import { client } from "./orch/github.mjs";
@@ -17,11 +16,16 @@ import { readUsage } from "./orch/usage.mjs";
 import { loadToolUsage, unusedSection } from "./orch/tool-usage.mjs";
 import { patrolRepos } from "./keeper.mjs";
 import { loadPmLedger, ledgerSection } from "./pm-ledger.mjs";
+import { outputWriter } from "./orch/gh-output.mjs";
+import { verifyFailKind, VERIFY_FAIL } from "./orch/log-kinds.mjs";   // 2.157.0 진행 기록 문구 한 장부(속도 기록과 같은 판별)
+import { previousReviews } from "./orch/plan-review.mjs";   // 2.157.0 감사 판정과 같은 작성자 확인(Actions 봇만)
+import { latestReview as latestIdeaReview } from "./orch/idea-review.mjs";
+import { writeMarker, readMarker, replaceMarker } from "./orch/markers.mjs";   // 2.159.0 표식 한 곳
+import { kst, KST_OFFSET } from "./orch/iso-time.mjs";   // 2.159.0 한국 시각 한 곳
 
 export const RETRO_LABEL = "orch:retro";
-const MARK_RE = /<!-- orch-retro:v1 (\{[^<>\n]*\}) -->/;
 const DAY = 24 * 3600 * 1000;
-const KST = 9 * 3600 * 1000;
+const KST = KST_OFFSET;
 /** 이보다 적은 run(시작+완료)만 있으면 '데이터 부족': 개선안은 쓰되 [idea]로 올리지 않는다. */
 export const MIN_RUNS = 3;
 /** Codex 의견을 이 시간까지 기다린 뒤에는 Claude 의견만으로 확정한다. */
@@ -66,7 +70,9 @@ export function classify(body) {
   else if (/^🔀 최종 PR .*충돌/m.test(b)) out.push("conflict");
   if (/^⏸️.*(한도|limit)/m.test(b)) out.push("limit_hold");
   else if (/^⏸️/m.test(b)) out.push("hold");
-  if (/검증 실패:/.test(b)) out.push(/CI/.test(b) ? "verify_fail_ci" : "verify_fail_review");
+  // 2.157.0: 'CI' 글자만 보던 것을 log-kinds 판별로('Codex 검수 FAIL (CI 결과를 기다리지 않고 …)'은 검수 지적).
+  const vf = verifyFailKind(b);
+  if (vf) out.push(vf === "ci" ? "verify_fail_ci" : "verify_fail_review");
   // 엔진 main.mjs 수정 로그 4종(일반·재검수·CI 실패·최종 PR 검수 지적)
   if (/\*\*(?:재검수 |CI 실패 |최종 PR 검수 지적 )?수정 \d+회차 반영\*\*/.test(b)) out.push("fix_round");
   if (/대체 검수를 요청/.test(b)) out.push("fallback_review");   // 요청 때 한 번만(뒤따르는 'PASS' 로그는 세지 않음)
@@ -80,21 +86,22 @@ export function classify(body) {
 }
 
 const modelOf = (b) => /구현 모델: ([\w.-]+)/.exec(String(b ?? ""))?.[1] ?? null;
-const reasonOf = (b) => /(?:중단\*\* \(Step \d+\):|검증 실패:)\s*([^\n]{0,140})/.exec(String(b ?? ""))?.[1]?.trim() ?? null;
+const REASON_RE = new RegExp(`(?:중단\\*\\* \\(Step \\d+\\):|${VERIFY_FAIL})\\s*([^\\n]{0,140})`);   // 2.157.0 문구는 log-kinds
+const reasonOf = (b) => REASON_RE.exec(String(b ?? ""))?.[1]?.trim() ?? null;
 
 /** 한 저장소의 Issue·PR + 댓글 → 지표. 날짜 범위 밖 댓글은 버린다. 원문 로그·개인정보는 담지 않는다(이유는 140자 요약만). */
 export function summarizeRepo(repo, items, since, until) {
   const inRange = (t) => t && t >= since && t < until;
   const m = { repo, runsStarted: 0, runsDone: 0, planAuditRounds: 0, plansAudited: 0, events: {}, fixModels: {}, reasons: [], links: {} };
   const add = (k, url) => { m.events[k] = (m.events[k] ?? 0) + 1; if (url && (m.links[k] ??= []).length < 5) m.links[k].push(url); };
+  const owner = String(repo ?? "").split("/")[0];
   for (const it of items) {
     const isPlan = !it.pull_request && /^\[plan\]/i.test(it.title ?? "");
-    let audits = 0;
-    for (const c of it.comments ?? []) {
-      if (!inRange(c.created_at)) continue;
+    const inWeek = (it.comments ?? []).filter((c) => inRange(c.created_at));
+    // 2.157.0: 감사 라운드는 판정(plan-review previousReviews)과 같은 기준(Actions 봇이 쓴 감사 기록)으로만, 진행 기록은 믿는 작성자 것만.
+    const audits = isPlan ? previousReviews(inWeek).length : 0;
+    for (const c of C.engineLogComments(inWeek, owner)) {
       const body = c.body ?? "";
-      if (isPlan && body.includes("<!-- orch-plan-review:v1")) audits++;
-      if (!body.startsWith(C.LOG_MARK)) continue;
       for (const k of classify(body)) {
         add(k, it.html_url);
         if (k === "done" && isPlan) m.runsDone++;
@@ -207,7 +214,7 @@ export function summarizePatrol(repo, runs, since, until) {
   return p;
 }
 
-const kstMD = (iso) => { const d = new Date(Date.parse(iso) + KST); return `${d.getUTCMonth() + 1}/${d.getUTCDate()}`; };
+const kstMD = (iso) => kst(iso, "md");
 const cell = (v) => String(v ?? "").replace(/[|<>\n]/g, " ");
 
 /** 회고 본문의 순찰 표. 예전 저장 데이터(patrol 없음)나 빈 배열이면 생략한다. */
@@ -232,12 +239,8 @@ export function patrolSection(patrol) {
 
 // ---------------------------------------------------------------- state
 
-export function readState(body) {
-  const m = MARK_RE.exec(body ?? "");
-  if (!m) return null;
-  try { return JSON.parse(m[1]); } catch { return null; }
-}
-const stateMark = (s) => `<!-- orch-retro:v1 ${JSON.stringify(s).replace(/</g, "\\u003c").replace(/>/g, "\\u003e")} -->`;
+export const readState = (body) => readMarker(body, "retro");
+const stateMark = (s) => writeMarker("retro", s);
 
 /** Snapshot(orch:usage)에서 한도 해제 시각: 5h/7d 중 100% 이상인 창의 가장 늦은 리셋. 없으면 null. */
 export function limitFromUsage(u, which, nowMs) {
@@ -257,7 +260,7 @@ export function plan({ state, env, usage, nowMs, weekUntil }) {
   const og = decideGate("retro", env, nowMs);   // 모델은 scripts/orch/models.mjs POLICY (2.19.0)
   const codexLimit = limitFromUsage(usage, "codex", nowMs);
   const claudeLimit = limitFromUsage(usage, "claude", nowMs);
-  const codexOk = cg.run && C.hasCodexKey(env) && !codexLimit;
+  const codexOk = C.codexUsable({ sw: { codex: cg.run }, hasKey: C.hasCodexKey(env), memoUntil: codexLimit, nowMs }).ok;   // 2.150.0: 한 곳 판단
   const graceOver = nowMs - Date.parse(weekUntil) > CODEX_GRACE_MS;
   const codex = st.codex !== "done" && codexOk;
   // Claude: 아직 종합 전이거나, 지난 종합 뒤에 Codex 의견이 생길 이번 실행. Codex를 기다리는 중이면(유예 안) Codex가 먼저.
@@ -330,7 +333,7 @@ export function claudePrompt(data, codex, prev) {
   ].filter(Boolean).join("\n\n");
 }
 
-const parseJsonText = (t) => { try { return JSON.parse(String(t ?? "").trim().replace(/^```(?:json)?\s*/i, "").replace(/```\s*$/, "")); } catch { return null; } };
+const parseJsonText = (t) => C.parseAiJson(t);   // 2.152.0: AI 답 다듬기·읽기는 core.mjs 한 곳(다른 다섯 곳과 같음)
 const ROLES = ["PM", "구현", "검수", "운영"];
 const s = (v, n) => String(v ?? "").replace(/\s+/g, " ").trim().slice(0, n);
 
@@ -505,7 +508,8 @@ export async function loadRepo(token, repo, since, until, mk = client) {
   for (const it of items) {
     if ((it.comments ?? 0) === 0) { it.comments = []; continue; }
     const cs = await gh.all(`/issues/${it.number}/comments?since=${encodeURIComponent(since)}&per_page=100`);
-    it.comments = cs.filter((c) => c.created_at < until).map((c) => ({ created_at: c.created_at, body: c.body }));
+    // 2.157.0: 작성자(user)도 남긴다 — 통계는 믿는 작성자 기록만 세므로(core.engineLogComments·previousReviews), 버리면 모든 기록이 빠진다.
+    it.comments = cs.filter((c) => c.created_at < until).map((c) => ({ created_at: c.created_at, body: c.body, user: c.user ? { login: c.user.login, id: c.user.id, type: c.user.type } : null }));
   }
   const m = summarizeRepo(repo, items, since, until);
   if (items.length >= 1000) m.partial = true;
@@ -576,12 +580,7 @@ export async function loadActions(gh, since, until) {
 
 const env = process.env;
 const tmp = () => env.RUNNER_TEMP ?? ".";
-function setOutput(key, value) {
-  const v = String(value ?? "");
-  if (!env.GITHUB_OUTPUT) return console.log(`[retro] ${key}=${v.slice(0, 200)}`);
-  const delim = `RETRO_${crypto.randomBytes(6).toString("hex")}`;
-  fs.appendFileSync(env.GITHUB_OUTPUT, `${key}<<${delim}\n${v}\n${delim}\n`);
-}
+const setOutput = outputWriter("retro");   // 2.152.0: GitHub 출력 쓰기는 gh-output.mjs 한 곳
 
 async function findIssue(gh, week) {
   const list = await gh.all(`/issues?labels=${encodeURIComponent(RETRO_LABEL)}&state=all&per_page=30`);
@@ -610,7 +609,7 @@ async function prepare() {
     if (want.length) await fileInto(s, want, issue.html_url);
     if ((s.ideas ?? []).length > before) delete s.notified;   // 늦게 올라간 [idea]도 결정 요청에 들어가게 다시 한 번
     await afterIdeas(gh, issue.number, s, env.GITHUB_REPOSITORY.split("/")[0], null);
-    let body = String(issue.body).replace(MARK_RE, stateMark(s));
+    let body = replaceMarker(issue.body, "retro", s);
     if (s.ideas?.length) body = body.replace(/\n아이디어함 등록: [^\n]*/, "").replace("\n### 지표 (전체)", `\n아이디어함 등록: ${s.ideas.map((n) => `#${n}`).join(", ")}\n\n### 지표 (전체)`);
     await gh.patch(`/issues/${issue.number}`, { body });
     setOutput("skip", "true"); setOutput("wake", "");
@@ -623,7 +622,7 @@ async function prepare() {
     if (!p.done) {
       // 이번 주 회고를 못 쓰는 이유와 다시 실행할 시각을 Issue에 남긴다(같은 시각 예약을 3시간마다 반복하지 않도록).
       const s = { ...(state ?? { week: w.week, claude: "pending", codex: "pending" }), wake: p.wake ?? state?.wake ?? null, claudeNote: p.why || state?.claudeNote, codexNote: p.why || state?.codexNote };
-      if (issue) await gh.patch(`/issues/${issue.number}`, { body: String(issue.body).replace(MARK_RE, stateMark(s)) });
+      if (issue) await gh.patch(`/issues/${issue.number}`, { body: replaceMarker(issue.body, "retro", s) });
       else {
         await ensureLabel(gh);
         await gh.post("/issues", { title: `[retro] ${w.week} 주간 회고`, body: `주간 회고 대기 중입니다: ${p.why || "실행 조건 대기"}${p.wake ? ` · 다시 실행 ${C.kst(p.wake)}` : " · 3시간마다 다시 확인"}\n\n${stateMark(s)}`, labels: [RETRO_LABEL] });
@@ -667,6 +666,8 @@ async function prepare() {
 export function ideaToNudge(ideas, nowMs) {
   return ideas.find((i) => !i.reviewed && i.state === "open" && nowMs - Date.parse(i.created_at) > 20 * 60_000)?.number ?? null;
 }
+/** 2.157.0: [idea]에 의견이 달렸나 — 아이디어 검수 판정(idea-review latestReview)과 같은 기준(Actions 봇이 쓴 검수 기록만). */
+export const ideaReviewed = (comments) => latestIdeaReview(comments) !== null;
 async function nudgeIdeaReviews(gh, retroIssues, nowMs) {
   try {
     const nums = retroIssues.flatMap((i) => readState(i.body)?.ideas ?? []).slice(0, 15);
@@ -674,7 +675,7 @@ async function nudgeIdeaReviews(gh, retroIssues, nowMs) {
     for (const n of nums) {
       const i = await gh.get(`/issues/${n}`);
       const cs = i.comments ? await gh.all(`/issues/${n}/comments?per_page=100`) : [];
-      ideas.push({ number: n, state: i.state, created_at: i.created_at, reviewed: cs.some((c) => String(c.body ?? "").includes("<!-- orch-idea:v1")) });
+      ideas.push({ number: n, state: i.state, created_at: i.created_at, reviewed: ideaReviewed(cs) });
     }
     const n = ideaToNudge(ideas, nowMs);
     if (n) { await gh.post("/actions/workflows/idea-review.yml/dispatches", { ref: "main", inputs: { issue: String(n) } }); console.log(`[retro] idea-review 다시 요청: #${n}`); }
@@ -804,13 +805,9 @@ async function publish() {
 }
 
 // 이전 실행에서 쓴 결과를 본문에서 다시 읽는다(Codex만 새로 채울 때 Claude 종합을 유지하기 위해 JSON 사본을 숨겨 둔다).
-const SAVE_RE = /<!-- orch-retro-save:v1 (\{[^\n]*\}) -->/;
-export function parseClaudeFromBody(body) { try { const j = JSON.parse(SAVE_RE.exec(body ?? "")?.[1] ?? "null"); return j?.claude ?? null; } catch { return null; } }
-export function parseCodexFromBody(body) { try { const j = JSON.parse(SAVE_RE.exec(body ?? "")?.[1] ?? "null"); return j?.codex ?? null; } catch { return null; } }
-function saveMark(claude, codex) {
-  const save = JSON.stringify({ claude: claude ?? null, codex: codex ?? null }).replace(/</g, "\\u003c").replace(/>/g, "\\u003e").replace(/--/g, "-\\u002d");
-  return `<!-- orch-retro-save:v1 ${save} -->`;
-}
+export const parseClaudeFromBody = (body) => readMarker(body, "retro-save")?.claude ?? null;
+export const parseCodexFromBody = (body) => readMarker(body, "retro-save")?.codex ?? null;
+const saveMark = (claude, codex) => writeMarker("retro-save", { claude: claude ?? null, codex: codex ?? null });
 
 if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
   const cmd = { prepare, "claude-prompt": claudePromptCmd, publish }[process.argv[2]];

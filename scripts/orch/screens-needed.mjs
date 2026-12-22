@@ -11,6 +11,7 @@ import { execFileSync } from "node:child_process";
 import { pathToFileURL } from "node:url";
 import { globRe } from "./doc-sync.mjs";
 import { screensReads } from "./screens-reads.mjs";
+import { writeOutput } from "./gh-output.mjs";   // 2.152.0: GitHub 출력 쓰기 한 곳
 
 export const ALWAYS = [".github/workflows/ci.yml", "docs/impact-map.json"];
 
@@ -71,6 +72,6 @@ if (import.meta.url === pathToFileURL(process.argv[1] ?? "").href) {
   try { mustRun = [...screensReads(".").keys()]; } catch { mustRun = null; /* 모르면 돌린다(놓치지 않게) */ }
   const r = decide({ changed: changedFiles(base), skipPaths, event: process.env.GITHUB_EVENT_NAME, mustRun, addOnlyPaths, addedOnly: addedOnlyFiles(base) });
   console.log(`화면 테스트 ${r.run ? "실행" : "건너뜀"}: ${r.why}`);
-  if (process.env.GITHUB_OUTPUT) fs.appendFileSync(process.env.GITHUB_OUTPUT, `run=${r.run}\n`);
+  writeOutput("run", r.run);
   if (process.env.GITHUB_STEP_SUMMARY) fs.appendFileSync(process.env.GITHUB_STEP_SUMMARY, `화면 테스트 ${r.run ? "실행" : "건너뜀"}: ${r.why}\n`);
 }

@@ -78,7 +78,7 @@ test("2.141.0 PM PR 화면 시안: 화면 파일을 바꾼 PR은 확인 전 합�
 
 test("2.141.0 계획 최종 PR 화면 시안: 자동 모드여도 합치기 바로 앞에서 확인을 봄", () => {
   const src = fs.readFileSync(path.join(HERE, "main.mjs"), "utf8");
-  const gate = src.indexOf("if ((st.screenGate || (await screenGateNow(pr))) && !(await screenOkFor(run.n, pr))) return askScreen(run, pr, photosSha);");   // 2.143.3: 시안 사진 커밋을 같이 넘김
+  const gate = src.indexOf("if ((st.screenGate || (await screenGateNow(pr))) && !(await screenOkFor(run.n, pr))) return askScreen(run, pr, photosSha, photosPr);");   // 2.143.3: 시안 사진 커밋을 같이 넘김(2.153.0: 사진을 찍은 스텝 PR 번호도)
   const merge = src.indexOf("await gh().put(`/pulls/${pr.number}/merge`", gate);
   assert.ok(gate > 0 && merge > gate && merge - gate < 400, "합치기 바로 앞");
   assert.match(src, /const screenGate = screenGateFiles\(files\.map\(\(f\) => f\.filename\), await readMainImpactMap\(\), await hasScreensOnMain\(\)\)/);
@@ -90,6 +90,9 @@ test("2.141.0 설정 점검: 화면 검사가 있는데 CI가 사파리를 설�
   assert.equal(safariGaps({ ci: chromeOnly, hasScreens: true }).length, 3);
   const good = 'run: npx playwright install --with-deps chromium webkit\nrun: node "$RUNNER_TEMP/orch/screens-proof.mjs" .screens\nrun: node "$RUNNER_TEMP/orch/screens-log.mjs" out .screens\n';
   assert.deepEqual(safariGaps({ ci: good, hasScreens: true }), []);
+  // 2.170.0: 엔진 공통 설치 스크립트로 깔아도 사파리 설치로 셈, 크롬만 깔면 그대로 알림
+  assert.deepEqual(safariGaps({ ci: good.replace("npx playwright install --with-deps chromium webkit", 'bash "$RUNNER_TEMP/orch/pw-install.sh" chromium webkit'), hasScreens: true }), []);
+  assert.equal(safariGaps({ ci: good.replace("npx playwright install --with-deps chromium webkit", 'bash "$RUNNER_TEMP/orch/pw-install.sh" chromium'), hasScreens: true }).length, 1);
   assert.deepEqual(safariGaps({ ci: chromeOnly, hasScreens: false }), [], "화면 검사가 없는 저장소는 대상 아님");
   const p = setupProblems({ repo: "o/r", safari: safariGaps({ ci: chromeOnly, hasScreens: true }) });
   assert.equal(p.length, 1);

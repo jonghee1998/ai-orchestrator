@@ -19,7 +19,8 @@ import { execFileSync, spawnSync } from "node:child_process";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { impactViolations, waivedFiles, ARCH_WAIVER_RE } from "./doc-sync.mjs";
 import { addedLinesByFile, wordingHits, wordingMessages } from "./wording.mjs";
-import { parseCases, checkCases, summaryNote, isTestPath, isCodeFile, diffCodeLines, stickySites, shapeSites, CASES_FILE, notOwnCode } from "./case-check.mjs";
+import { isTestPath, isNodeTest } from "./test-files.mjs";
+import { parseCases, checkCases, summaryNote, isCodeFile, diffCodeLines, stickySites, shapeSites, CASES_FILE, notOwnCode } from "./case-check.mjs";
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 export const LINE_PREFIX = "pm-preflight:";
@@ -57,10 +58,10 @@ export function versionCheck({ name, changed, head, base }) {
   return { ok: true, msg: `${name} ${head} > ${base}` };
 }
 
-const TEST_RE = /(^|\/)(tests?|__tests__)\/.*\.(m?[jt]sx?|py)$|\.(test|spec)\.(m?[jt]sx?)$|(^|\/)test_[^/]*\.py$|_test\.py$/;
-export const isTestFile = (f) => TEST_RE.test(String(f));
-/** node --test로 빌드 없이 바로 도는 테스트. */
-export const isNodeTest = (f) => /\.(test|spec)\.(mjs|cjs|js)$/.test(String(f));
+// 2.157.0: 테스트 파일 판정은 test-files.mjs 한 규칙(전에는 이 파일만 e2e/·.cjs를 모르고 대소문자를 가렸고, 아래 경우 표 검사는 다른 규칙을 썼다).
+export const isTestFile = isTestPath;
+/** node --test로 빌드 없이 바로 도는 테스트 — 2.157.0 test-files.mjs. */
+export { isNodeTest };
 
 /**
  * 바뀐 파일을 읽는(이름·경로가 글자로 있는) 기존 테스트 파일. 바뀐 테스트 파일 자신도 넣는다.
@@ -131,6 +132,14 @@ export function runPreflight({ cwd = process.cwd(), base = "origin/main", run = 
   if (ds.status === 0) parts.push("doc-sync 통과");
   else fail("doc-sync", dsOut.split("\n").filter((l) => /^❌/.test(l)).slice(0, 12));
   log(dsOut.trim());
+
+  // 1-1) 2.167.0: 문서 생성 구간(엔진 버전 등)이 최신인지 — 허브만 있는 scripts/gen-docs.mjs. CI의 docs V 시험은 빌드가 필요해
+  // 이 검사가 돌리지 못했고, 엔진 버전만 손으로 고쳐 CI에서야 잡혔다(#842).
+  if (fs.existsSync(path.join(cwd, "scripts/gen-docs.mjs"))) {
+    const gd = spawnSync(process.execPath, [path.join(cwd, "scripts/gen-docs.mjs"), "--check"], { cwd, encoding: "utf8", maxBuffer: 4 * 1024 * 1024 });
+    if (gd.status === 0) parts.push("생성 구간 최신");
+    else fail("생성 구간 낡음", [...`${gd.stdout ?? ""}${gd.stderr ?? ""}`.split("\n").filter(Boolean).slice(0, 8).map((l) => `❌ ${l}`), "❌ node scripts/gen-docs.mjs 를 돌려 생성 구간을 고친 뒤 커밋"]);
+  }
 
   // 2) impact-map 필수 문서(doc-sync가 이미 보지만, 고칠 문서를 따로 한 줄씩)
   const cfgPath = path.join(cwd, "docs/impact-map.json");

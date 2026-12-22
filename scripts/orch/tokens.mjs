@@ -7,6 +7,7 @@
 // 실패해도 워크플로를 멈추지 않는다(기록용). 프롬프트·응답 내용은 담지 않고 숫자만 쓴다.
 import fs from "node:fs";
 import { pathToFileURL } from "node:url";
+import { writeOutput } from "./gh-output.mjs";   // 2.152.0: GitHub 출력 쓰기 한 곳
 
 const num = (v) => (Number.isFinite(v) && v >= 0 ? Math.round(v) : 0);
 
@@ -71,11 +72,11 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
     console.log(`[orch-tokens] ${JSON.stringify(s)}`);
     const line = formatTokens(s);
     if (process.env.GITHUB_STEP_SUMMARY) fs.appendFileSync(process.env.GITHUB_STEP_SUMMARY, `\n${line}\n`);
-    if (process.env.GITHUB_OUTPUT) fs.appendFileSync(process.env.GITHUB_OUTPUT, `tokens=${line}\n`);
+    writeOutput("tokens", line);
     // 2.90.0: 매일 속도 기록이 모으는 작은 아티팩트(숫자는 이름에, 파일엔 같은 한 줄). 올리기는 워크플로의 다음 단계.
     if (process.env.GITHUB_OUTPUT && process.env.RUNNER_TEMP) {
       fs.writeFileSync(`${process.env.RUNNER_TEMP}/orch-tokens.json`, JSON.stringify(s));
-      fs.appendFileSync(process.env.GITHUB_OUTPUT, `artifact=${artifactName(s, process.env)}\n`);
+      writeOutput("artifact", artifactName(s, process.env));
     }
   }
 }

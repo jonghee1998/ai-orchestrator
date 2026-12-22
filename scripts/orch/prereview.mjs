@@ -14,6 +14,7 @@ import path from "node:path";
 import { pathToFileURL } from "node:url";
 import { execFileSync } from "node:child_process";
 import { collect, shapeSites, resumeArgs, joinTranscripts } from "./case-check.mjs";
+import { outputWriter } from "./gh-output.mjs";
 
 export const PREREVIEW_FILE = ".orch/PREREVIEW.json";
 export const NOTE_FILE = "prereview-note.md";   // RUNNER_TEMP 안. commitAndPush가 SUMMARY 끝에 붙인다.
@@ -25,19 +26,33 @@ export const NOTE_FILE = "prereview-note.md";   // RUNNER_TEMP 안. commitAndPus
  * 같은 작업 안의 미리 검수(2~6분)가 싸다. 작은 기능(작은 스텝, 기준 2의 5분 목표)은 그대로 건너뛴다.
  * 새로 쓴 코드 줄(문서·테스트·.orch 빼고, 추가된 줄만) 수로 판단한다.
  */
-export const BIG_STEP_LINES = 100;
+// 2.149.1: 100 → 60. 시험장 같은 계획(영업일 계산기, 새 코드 90줄)을 바꾸기 전·후로 돌렸더니 두 번 다 미리 검수 없이
+// 1차 정식 검수에서 같은 버그(-0 반환)로 되돌아갔다(#969 8분50초, #976 8분30초). 작은 기능(10~30줄)은 계속 건너뛴다.
+export const BIG_STEP_LINES = 60;
 
 /** 미리 검수를 할 스텝인지: 처음 구현(고치기 회차 아님)이고 새로 쓴 줄에 동시 실행·대기 뒤 모양이 있거나(2.129.0) 새로 쓴 코드가 BIG_STEP_LINES줄 이상일 때(2.149.0). */
-export function prereviewNeeded({ mode, shapes, blocked = false, merging = false, addedLines = 0 } = {}) {
+/**
+ * 2.168.0: 제품 코드는 안 바꾸고 테스트 파일만 새로 쓴 스텝(검사 도구·린트 테스트처럼 테스트가 곧 결과물)도 테스트 줄로 크기를 잰다.
+ * 계기: 퀀트 12-22 새 코드 0줄로 미리 검수를 건너뛴 스텝 4개 중 3개가 1차 정식 검수 FAIL(#634 2단계 tests/public-log.test.mjs
+ * +183·+173 두 번, #658 2단계 같은 파일). 테스트와 함께 제품 코드도 바꾼 스텝은 예전처럼 제품 코드 줄만 센다(#639 33줄+테스트 290줄은 1차 통과).
+ */
+const finiteLines = (v) => (Number.isFinite(v) && v > 0 ? Math.floor(v) : 0);
+export function prereviewNeeded({ mode, shapes, blocked = false, merging = false, addedLines = 0, testLines = 0 } = {}) {
   if (mode !== "implement" || blocked || merging) return { run: false, why: "처음 구현이 아님" };
   const a = shapes?.async?.length ?? 0, g = shapes?.gap?.length ?? 0;
-  const n = Number.isFinite(addedLines) && addedLines > 0 ? Math.floor(addedLines) : 0;
+  const n = finiteLines(addedLines), t = finiteLines(testLines);
   if (!a && !g) {
     if (n >= BIG_STEP_LINES) return { run: true, why: `큰 스텝(새 코드 ${n}줄 ≥ ${BIG_STEP_LINES}) — PR 열기 전에 미리 검수` };
+    if (n === 0 && t >= BIG_STEP_LINES) return { run: true, why: `테스트만 쓴 큰 스텝(테스트 ${t}줄 ≥ ${BIG_STEP_LINES}, 제품 코드 0줄 — 테스트가 결과물) — PR 열기 전에 미리 검수` };
     return { run: false, why: `동시 실행·대기 뒤 모양 없음, 새 코드 ${n}줄(< ${BIG_STEP_LINES}) — 미리 검수 안 함` };
   }
   const where = [...(shapes.async ?? []), ...(shapes.gap ?? [])].slice(0, 2).map((s) => `${s.file}:${s.line}`).join(", ");
   return { run: true, why: `어려운 스텝(동시 실행 ${a}곳·대기 뒤 ${g}곳: ${where}) — PR 열기 전에 미리 검수` };
+}
+
+/** 2.168.0: collect().added(테스트 파일에 새로 쓴 글) 중 빈 줄이 아닌 줄 수. */
+export function addedTestLines(added) {
+  return typeof added === "string" ? added.split("\n").filter((l) => l.trim()).length : 0;
 }
 
 /** 2.149.0: collect().codeLines 중 새로 쓴(추가된) 줄 수. 앞뒤 문맥 줄(added false)은 빼고, 빈 줄도 뺀다. 새 파일은 통째로 추가로 셈. */
@@ -136,12 +151,7 @@ function gitOut(...args) {
 }
 function readJson(f) { try { return JSON.parse(fs.readFileSync(f, "utf8")); } catch { return null; } }
 const readArr = (f) => { const a = readJson(f); return Array.isArray(a) ? a : []; };
-function setOutput(k, v) {
-  const s = String(v ?? "");
-  if (!process.env.GITHUB_OUTPUT) { console.log(`${k}=${s.slice(0, 200)}`); return; }
-  const d = `ORCH_${Math.random().toString(36).slice(2)}`;
-  fs.appendFileSync(process.env.GITHUB_OUTPUT, s.includes("\n") ? `${k}<<${d}\n${s}\n${d}\n` : `${k}=${s}\n`);
-}
+const setOutput = outputWriter("");   // 2.152.0: GitHub 출력 쓰기는 gh-output.mjs 한 곳
 
 if (import.meta.url === pathToFileURL(process.argv[1] ?? "").href) {
   const cmd = process.argv[2];
@@ -153,7 +163,8 @@ if (import.meta.url === pathToFileURL(process.argv[1] ?? "").href) {
     const got = startSha ? collect(startSha) : null;
     const shapes = got ? shapeSites(got.codeLines) : null;
     const addedLines = got ? addedCodeLines(got.codeLines) : 0;   // 2.149.0 큰 스텝
-    const r = startSha ? prereviewNeeded({ mode: process.env.MODE, shapes, blocked: fs.existsSync(".orch/BLOCKED.md"), merging, addedLines }) : { run: false, why: "시작 커밋 모름" };
+    const testLines = got ? addedTestLines(got.added) : 0;   // 2.168.0 테스트만 쓴 스텝
+    const r = startSha ? prereviewNeeded({ mode: process.env.MODE, shapes, blocked: fs.existsSync(".orch/BLOCKED.md"), merging, addedLines, testLines }) : { run: false, why: "시작 커밋 모름" };
     console.log(r.why);
     let base = "";
     try { base = fs.readFileSync(path.join(dir, "review-base.md"), "utf8"); } catch { /* prepare가 못 씀 */ }
@@ -168,6 +179,8 @@ if (import.meta.url === pathToFileURL(process.argv[1] ?? "").href) {
       let codexBase = "";
       try { codexBase = fs.readFileSync(path.join(dir, "review-base-codex.md"), "utf8"); } catch { /* prepare가 못 씀 */ }
       if (codexBase) fs.writeFileSync(path.join(dir, "prereview-codex-prompt.md"), prereviewPrompt(codexBase, startSha));
+      // 2.150.0: Codex 지시가 없으면(prepare가 core.codexUsable로 '지금 Codex 못 씀'을 봄) 워크플로가 Codex 단계(잠금 대기 포함)를 건너뛴다.
+      setOutput("codex", codexBase ? "true" : "false");
     }
   } else if (cmd === "fix") {
     const parsed = readJson(PREREVIEW_FILE);

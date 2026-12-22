@@ -17,7 +17,9 @@ import { pathToFileURL } from "node:url";
 import { client } from "./orch/github.mjs";
 import { projectCaller } from "./engine-callers.mjs";
 import { envViolations } from "./orch/doc-sync.mjs";
-import { runState, blockedMinutes } from "./orch/core.mjs";
+import { runState, blockedMinutes, labelNames } from "./orch/core.mjs";
+import { isoTime, kstDay, kstHour, kst, KST_DAY_START_HOUR } from "./orch/iso-time.mjs";
+import { writeMarker, readMarker } from "./orch/markers.mjs";   // 2.159.0 표식 한 곳
 
 export const HEALTH_LABEL = "orch:health";
 export const ALERT_LABELS = ["orch:alert", "orch:setup", "orch:token"];
@@ -30,8 +32,6 @@ const RECENT_PER = (PATROL_PER_DAY * RECENT_H) / 24;
 export const FAIL_WARN = 3;
 export const FIX_CHECK_MAX = 40;   // 2.54.0: 실패 묶음마다 '그 뒤 다시 성공했나'를 묻는 최대 횟수(넘는 묶음은 아직 실패로 셈)
 const DAY = 24 * 3600 * 1000;
-const KST = 9 * 3600 * 1000;
-const MARK_RE = /<!-- orch-health:v1 (\{[^<>\n]*\}) -->/;
 const FAILS = ["failure", "startup_failure", "timed_out"];
 // 2.88.0: info는 상태를 올리지 않는 참고 줄(아이콘만 다름).
 const RANK = { info: 0, green: 0, yellow: 1, red: 2 };
@@ -41,25 +41,10 @@ const ICON = { info: "ℹ️", green: "🟢", yellow: "🟡", red: "🔴" };
 export const DENIED_WARN = 10;
 /** 2.96.0: 멈춘 계획을 사람에게 알리는 시각(시간). PM 자동 재개는 멈춘 뒤 30분 안(parkMin)에 끝나므로 그 뒤는 사람 몫. 점검 간격(3시간)과 같게. */
 export const WAIT_TELL_H = 3;
-const ISO_RE = /^(\d{4}|[+-]\d{6})-(\d{2})-(\d{2})T(\d{2}):(\d{2}):(\d{2})(\.\d{1,9})?(Z|[+-](\d{2}):(\d{2}))$/;
-const daysInMonth = (y, m) => (m === 2 ? ((y % 4 === 0 && y % 100 !== 0) || y % 400 === 0 ? 29 : 28) : [4, 6, 9, 11].includes(m) ? 30 : 31);
+// 2.152.0: 시각 읽기는 scripts/orch/iso-time.mjs 한 곳(deploy-verify.mjs도 같은 함수). canary·health.test가 여기서 가져가므로 그대로 내보낸다.
+export { isoTime };
 
-/**
- * 2.144.6: 시각 읽기는 이 함수 하나. 시간대(Z 또는 ±hh:mm)가 붙은 ISO 8601 문자열이고 실제 있는 날짜일 때만 밀리초를 돌려주고,
- * 그 밖(문자열 아님·형식 다름·없는 날짜·범위 밖 시·분·초·오프셋·표현 못 하는 시각)은 NaN(= 깨진 시각). 미래 시각도 유효.
- */
-export function isoTime(value) {
-  if (typeof value !== "string") return NaN;
-  const m = ISO_RE.exec(value);
-  if (!m) return NaN;
-  const [y, mo, d, h, mi, s] = m.slice(1, 7).map(Number);
-  if (mo < 1 || mo > 12 || d < 1 || d > daysInMonth(y, mo) || h > 23 || mi > 59 || s > 59) return NaN;
-  if (m[8] !== "Z" && (Number(m[9]) > 23 || Number(m[10]) > 59)) return NaN;
-  const t = Date.parse(value);
-  return Number.isFinite(t) ? t : NaN;
-}
-
-export const kstDay = (ms) => new Date(ms + KST).toISOString().slice(0, 10);
+export { kstDay };   // 2.159.0: 한국 날짜는 iso-time.mjs 한 곳(health.test가 여기서 가져감)
 
 /** 한 저장소의 읽은 값 → { level, items[] }. 숫자만 보고 정한다. */
 export function judgeRepo({ repo, alerts = [], patrol = null, patrolRecent = null, paused = false, blocked = [], fails = [], fixed = 0, keeper = null, drift = [], unusedEnv = [], denied = null, error = null }) {
@@ -188,13 +173,13 @@ export async function fixedFailIds(gh, repo, groups, max = FIX_CHECK_MAX) {
   return ids;
 }
 
-export function readState(body) { try { return JSON.parse(MARK_RE.exec(body ?? "")?.[1] ?? "null"); } catch { return null; } }
-const mark = (s) => `<!-- orch-health:v1 ${JSON.stringify(s).replace(/</g, "\\u003c").replace(/>/g, "\\u003e")} -->`;
+export const readState = (body) => readMarker(body, "health");
+const mark = (s) => writeMarker("health", s);
 
 // 2.71.0: 사용자의 조용한 시간(KST 23시~08시, 앱 설정과 같음). 이때는 멘션하지 않고, 아침 첫 점검이 아래 규칙으로 알린다.
 export const QUIET_FROM = 23;
-export const QUIET_UNTIL = 8;
-export const isQuiet = (nowMs) => { const h = new Date(nowMs + KST).getUTCHours(); return h >= QUIET_FROM || h < QUIET_UNTIL; };
+export const QUIET_UNTIL = KST_DAY_START_HOUR;
+export const isQuiet = (nowMs) => { const h = kstHour(nowMs); return h >= QUIET_FROM || h < QUIET_UNTIL; };
 
 /**
  * 알릴지: 조용한 시간이면 안 알림. 그 밖엔 빨강이 새로 생김 · 빨강인데 오늘(KST) 아직 안 알림이면 '빨강'.
@@ -216,7 +201,7 @@ export function nextState(prev, level, kind, nowMs) {
 export function reportBody(results, nowMs, state) {
   const lv = overall(results);
   const lines = [
-    `등록된 모든 프로젝트의 짧은 건강검진입니다(읽기만, 3시간마다). 마지막 점검: ${new Date(nowMs + KST).toISOString().slice(0, 16).replace("T", " ")} KST. 직접 고치지 마세요.`,
+    `등록된 모든 프로젝트의 짧은 건강검진입니다(읽기만, 3시간마다). 마지막 점검: ${kst(nowMs, "ymdhm")} KST. 직접 고치지 마세요.`,
     "", `**전체: ${ICON[lv]} ${lv === "green" ? "이상 없음" : lv === "yellow" ? "볼 것 있음" : "고칠 것 있음"}**`, "",
     "| 프로젝트 | 상태 | 내용 |", "|---|---|---|",
     ...results.map((r) => `| ${r.repo.split("/")[1]} | ${ICON[r.level]} | ${r.items.length ? r.items.map((i) => `${ICON[i.level]} ${i.text.replace(/\|/g, "／")}`).join("<br>") : "이상 없음"} |`),
@@ -328,8 +313,7 @@ export async function checkRepo(gh, repo, nowMs, { hub = false, paused = false, 
   // 전에는 열린 Issue 조회 하나가 실패하면 순찰·지킴이 점검까지 함께 건너뛰어, 순찰이 멈춘 날에도 '읽기 실패' 🟡만 보였다.
   try {
     const open = (await gh.all(`/repos/${repo}/issues?state=open&per_page=100`)).filter((i) => !i.pull_request);
-    const names = (i) => (i.labels ?? []).map((l) => (typeof l === "string" ? l : l.name));
-    out.alerts = open.filter((i) => names(i).some((n) => ALERT_LABELS.includes(n))).map((i) => ({ title: String(i.title ?? "").slice(0, 80), url: i.html_url }));
+    out.alerts = open.filter((i) => labelNames(i).some((n) => ALERT_LABELS.includes(n))).map((i) => ({ title: String(i.title ?? "").slice(0, 80), url: i.html_url }));
     // 2.95.5: 멈춤 판정은 core.runState 한 곳 — 취소된 계획(#616처럼 멈춤 표시가 남은 것)은 멈춘 계획으로 세지 않는다.
     // 2.96.0: 멈춘 시각은 core.blockedMinutes 한 곳(중단 시각 기준 — 댓글 하나로 시계가 되돌아가지 않음).
     out.blocked = open.filter((i) => ["blocked", "parked"].includes(runState(i, nowMs)) && blockedMinutes(i, nowMs) >= WAIT_TELL_H * 60)

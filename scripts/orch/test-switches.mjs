@@ -9,6 +9,8 @@
 //   2.113.0: "forceCaseRetry":true 구현 뒤 경우 표가 맞아도 '경우 표 채우기'(구현 대화 이어서)를 한 번 돌림.
 //   2.147.0: "models":{"opus":"claude-opus-5-6","sonnet":"claude-sonnet-5-6"} 엔진이 부르는 Claude 모델을 시험장에서만 바꿔 새 모델을 같은 계획으로 비교.
 //     열쇠는 opus·sonnet·fable, 값은 같은 계열의 정식 이름(claude-<계열>-<숫자>[-<숫자>])만. 다른 저장소·기한 지남이면 아무것도 안 바뀐다.
+//   2.154.0: "handoff":true 단계 사이 인수인계 글(.orch/SUMMARY.md)을 handoff 양식(한 일·정한 것과 이유·안 한 것·다음 단계가 알 것·확인 방법)으로
+//     쓰게 하고, 다음 스텝·고치는 AI에게 앞 글의 해당 절을 그대로 넘긴다(core.mjs handoffPrompt). true(불리언)만 켜짐. 다른 저장소·기한 지남이면 그대로.
 //   fakeClaudeLimitUntil: 그때까지 Claude 구현·수정이 '사용량 한도'로 끝난 것처럼 한다(진짜 한도 판정 코드 limit.mjs 를 그대로 탐).
 
 export const SANDBOX_REPO = "jonghee1998/orch-sandbox";
@@ -52,7 +54,8 @@ export function readTestSwitches(env = {}, nowMs = Date.now()) {
     const m = MODEL_ID_RE.exec(String(v));
     if (MODEL_KEYS[k] && m && m[1] === k) models[MODEL_KEYS[k]] = String(v);
   }
-  return { until: new Date(Date.parse(j.until)).toISOString(), switches, fakeClaudeLimitUntil: fake, fakeClaudeWeek, claudeCap, forceCaseRetry, models };
+  const handoff = j.handoff === true;   // 2.154.0: 인수인계 글 handoff 양식 시험("true" 글자·1은 꺼짐)
+  return { until: new Date(Date.parse(j.until)).toISOString(), switches, fakeClaudeLimitUntil: fake, fakeClaudeWeek, claudeCap, forceCaseRetry, models, handoff };
 }
 
 /** 저장소 변수(env) 위에 시험 스위치를 덮은 env. 시험 스위치가 없으면 env 그대로. */
@@ -71,6 +74,11 @@ export function swapModelArgs(args, env = {}, nowMs = Date.now()) {
   const map = readTestSwitches(env, nowMs)?.models;
   if (!map || !Object.keys(map).length || !args) return args;
   return String(args).replace(/(--(?:fallback-)?model )(\S+)/g, (all, flag, m) => flag + (map[m] ?? m));
+}
+
+/** 2.154.0: 인수인계 글 handoff 양식 시험이 켜졌는지(시험장·기한 안·"handoff":true 일 때만). */
+export function handoffOn(env = {}, nowMs = Date.now()) {
+  return readTestSwitches(env, nowMs)?.handoff === true;
 }
 
 /** 가짜 Claude 한도의 대본(claude-execution-output.json) — limit.mjs 가 진짜 한도 이벤트처럼 읽는다. */

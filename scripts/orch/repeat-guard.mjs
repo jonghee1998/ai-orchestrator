@@ -11,10 +11,11 @@
 // 이유 비교는 reasonKey로: 주소·#번호·숫자·커밋 해시를 지운 문장. 창 길이는 reconcile.mjs TIMERS.repeatWindowMin.
 import * as C from "./core.mjs";
 import { TIMERS } from "./reconcile.mjs";
+import { writeMarker, readMarker } from "./markers.mjs";   // 2.159.0 표식 한 곳(멈춘 이유에 -->가 있어도 읽힘)
 
 export const ALERT_LABEL = "orch:alert";
 export const ALERT_MARK = "<!-- orch-repeat-alert -->";
-const DATA_RE = /<!-- orch-repeat-alert-data (\{[^\n]*?\}) -->/;
+const DATA_KIND = "orch-repeat-alert-data";   // 옛 이름(:v1 없음) 그대로
 const KEEP = 5;   // run마다 남기는 최근 중단 기록 수
 
 /** 중단 이유 → 비교용 열쇠. 같은 원인이면 PR·스텝 번호나 주소가 달라도 같은 열쇠. */
@@ -58,8 +59,8 @@ export const openAlert = (issues) => (issues ?? []).find((i) => !i.pull_request 
   && (i.labels ?? []).some((l) => (typeof l === "string" ? l : l.name) === ALERT_LABEL)) ?? null;
 
 export function readAlertData(body) {
-  const m = DATA_RE.exec(body ?? "");
-  try { const d = m ? JSON.parse(m[1]) : null; return d && Array.isArray(d.items) ? d : { items: [] }; } catch { return { items: [] }; }
+  const d = readMarker(body, DATA_KIND);
+  return d && Array.isArray(d.items) ? d : { items: [] };
 }
 
 /** 알림 본문. items: [{key, reason, runs:[n], first, last}] */
@@ -68,7 +69,7 @@ export function alertBody({ owner, repo, items, windowMin = TIMERS.repeatWindowM
   const lines = items.map((it) => `- **${it.reason}** — ${it.runs.map((n) => `#${n}`).join(", ")} (마지막 ${it.last.slice(0, 16).replace("T", " ")} UTC)`);
   return [
     ALERT_MARK,
-    `<!-- orch-repeat-alert-data ${JSON.stringify({ items })} -->`,
+    writeMarker(DATA_KIND, { items }),
     `${owner ? `@${owner} ` : ""}같은 이유로 ${hours}시간 안에 두 번 이상 멈췄습니다. 그냥 두면 다음 계획도 같은 곳에서 멈출 가능성이 큽니다.`,
     "",
     ...lines,
