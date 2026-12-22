@@ -32,7 +32,7 @@ jobs:
   # GitHub API는 가짜 서버(scripts/screens/fixtures.mjs)라 비밀값이 필요 없다.
   screens:
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 25
     steps:
       - uses: actions/checkout@v4
         with:
@@ -57,18 +57,12 @@ jobs:
         with:
           path: ~/.cache/ms-playwright
           key: playwright-wk-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('package-lock.json') }}
-      # 2.158.0: 설치는 보통 1분 안(중간값 0.4·최대 1.1분)인데 드물게 11.2분(허브 PR)·19.8분(퀀트) 멈췄다 → 6분에 끊고 한 번 더.
-      # 두 번째도 실패하면 예전 설치 실패와 똑같이 잡이 실패한다(사파리 사진 검사는 그대로 — 건너뛰지 않음). 재발 방지: workflow-lint.test.
+      # 2.170.0: 설치는 엔진 공통 scripts/orch/pw-install.sh 한 곳(6분에 끊고, 남은 apt-get·dpkg 정리 뒤 한 번 더 — #847 두 번째가 잠금에 걸려 exit 100).
+      # 두 번째도 실패하면 예전 설치 실패와 똑같이 잡이 실패한다(사파리 사진 검사는 그대로 — 건너뛰지 않음). 재발 방지: pw-install.test·case-fill.test.
       - name: Playwright 브라우저 설치
-        id: pw
         if: steps.need.outputs.run != 'false'
-        continue-on-error: true
-        timeout-minutes: 6
-        run: npx playwright install --with-deps chromium webkit
-      - name: Playwright 브라우저 설치 (멈췄거나 실패 → 한 번 더)
-        if: steps.need.outputs.run != 'false' && steps.pw.outcome == 'failure'
-        timeout-minutes: 6
-        run: npx playwright install --with-deps chromium webkit
+        timeout-minutes: 17
+        run: bash scripts/orch/pw-install.sh chromium webkit
       - if: steps.need.outputs.run != 'false'
         run: npm run build
       - if: steps.need.outputs.run != 'false'

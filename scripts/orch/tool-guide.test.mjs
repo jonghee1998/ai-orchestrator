@@ -82,7 +82,7 @@ test("main.mjs prepare adds the guide to both implement and fix prompts, from th
   // 2.87.0: 화면 스텝이면 브라우저 설치 신호(screen)를 내보내고, 워크플로가 그 신호로 Playwright 브라우저를 깐다
   assert.match(src, /setOutput\("screen", playwright && screenStep\(\{ impact, step \}\) !== null/);
   const wf = fs.readFileSync(path.join(HUB, ".github/workflows/engine-claude-work.yml"), "utf8");
-  assert.match(wf, /steps\.prep\.outputs\.screen == 'true'[\s\S]*npx playwright install --with-deps chromium/);
+  assert.match(wf, /steps\.prep\.outputs\.screen == 'true'[\s\S]*pw-install\.sh" chromium/);
   // 프롬프트 파일·출력은 가이드를 붙인 뒤에 쓴다
   const at = (re) => src.search(re);
   assert.ok(at(/if \(mode === "implement"\) prompt = withToolGuide/) < at(/fs\.writeFileSync\(path\.join\(env\.RUNNER_TEMP \?\? "\.", "work-prompt\.md"\), prompt\)/));

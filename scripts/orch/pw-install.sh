@@ -1,0 +1,35 @@
+#!/usr/bin/env bash
+# 화면 검사용 Playwright 브라우저 설치 (엔진 2.170.0). 허브 CI·구현 잡·모든 프로젝트 CI가 같은 이 파일을 쓴다.
+#   쓰는 법: bash "$RUNNER_TEMP/orch/pw-install.sh" chromium webkit
+# 설치는 보통 1분 안인데 드물게 Ubuntu 패키지 받기에서 11~20분 멈춘다(2.158.0). 그래서
+#   1) PW_TRY_SEC(기본 360초)에서 끊고
+#   2) 끊긴 설치 안의 apt-get은 sudo로 따로 살아 남아 dpkg 잠금을 쥐므로(#847: 두 번째 설치가 바로 exit 100),
+#      남은 apt-get·dpkg가 끝나길 최대 PW_WAIT_ROUNDS×5초(기본 2분) 기다리고, 그래도 남으면 끄라고 알린 뒤 실제로 끝날 때까지
+#      (최대 15초, 안 끝나면 강제로 끄고 15초 더) 기다렸다가 잠금을 정리하고(최대 60초) 
+#   3) 한 번 더 깐다. 두 번째도 안 되면 실패로 끝난다(부르는 쪽이 예전처럼 처리 — CI는 잡 실패, 구현 잡은 계속).
+# 재발 방지: pw-install.test.mjs(가짜 npx·sudo·pgrep로 실제 실행).
+set -u
+if [ "$#" -eq 0 ]; then echo "쓰는 법: pw-install.sh chromium [webkit]" >&2; exit 2; fi
+for b in "$@"; do
+  case "$b" in chromium|webkit|firefox) ;; *) echo "모르는 브라우저: $b" >&2; exit 2 ;; esac
+done
+try() { timeout --kill-after=10 "${PW_TRY_SEC:-360}" npx playwright install --with-deps "$@"; }
+if try "$@"; then exit 0; fi
+echo "::warning::Playwright 설치 첫 시도가 실패하거나 멈춤 — 남은 apt-get·dpkg를 정리하고 한 번 더 깝니다"
+for _ in $(seq 1 "${PW_WAIT_ROUNDS:-24}"); do
+  pgrep -x 'apt-get|apt|dpkg' >/dev/null || break
+  sleep "${PW_WAIT_SEC:-5}"
+done
+if pgrep -x 'apt-get|apt|dpkg' >/dev/null; then
+  # 끄라고 알리기만 하면 끝나기 전에 잠금 정리·설치가 먼저 돌아 같은 잠금에 걸린다(#850 검수 지적) →
+  # 끝날 때까지 최대 PW_KILL_ROUNDS×1초 기다리고, 그래도 남으면 강제로 끈 뒤 한 번 더 기다린다.
+  sudo pkill -TERM -x 'apt-get|apt|dpkg' || true
+  for _ in $(seq 1 "${PW_KILL_ROUNDS:-15}"); do pgrep -x 'apt-get|apt|dpkg' >/dev/null || break; sleep 1; done
+  if pgrep -x 'apt-get|apt|dpkg' >/dev/null; then
+    sudo pkill -KILL -x 'apt-get|apt|dpkg' || true
+    for _ in $(seq 1 "${PW_KILL_ROUNDS:-15}"); do pgrep -x 'apt-get|apt|dpkg' >/dev/null || break; sleep 1; done
+  fi
+fi
+# 잠금만 푸는 게 아니라 끊긴 패키지 설정을 마저 하므로 이것도 멈출 수 있다 → PW_FIX_SEC(기본 60초)에서 끊고 두 번째 설치로(#851 검수 지적).
+timeout --kill-after=10 "${PW_FIX_SEC:-60}" sudo dpkg --configure -a || true
+try "$@"
