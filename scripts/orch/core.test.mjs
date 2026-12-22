@@ -1535,3 +1535,52 @@ test("2.165.0 [경로] fixPrompt: 실패한 CI가 있을 때만 검사 기록 �
   assert.match(C.fixPrompt(plan, 1, { round: 1, maxRetries: 2, findings: [], reviewBodies: [], ciFailed: [{ name: "test", url: "u" }], ciLog: log }), /not ok 1 - 깨짐/);
   assert.doesNotMatch(C.fixPrompt(plan, 1, { round: 1, maxRetries: 2, findings: [], reviewBodies: ["지적"], ciFailed: [], ciLog: log }), /not ok 1 - 깨짐/);
 });
+
+// 2.166.0: 낡은 작업 실행인가(core.staleWork).
+test("2.166.0 [경계] staleWork: 요청보다 1분 넘게 먼저 만들어진 실행만 낡음", () => {
+  const r = "2026-12-22T09:08:53Z";
+  assert.equal(C.staleWork({ runCreatedAt: "2026-12-22T08:06:23Z", requestedAt: r }), true, "08:06 실행, 09:08 요청");
+  assert.equal(C.staleWork({ runCreatedAt: "2026-12-22T09:07:52Z", requestedAt: r }), true, "61초 앞");
+  assert.equal(C.staleWork({ runCreatedAt: "2026-12-22T09:07:54Z", requestedAt: r }), false, "59초 앞은 같은 요청");
+  assert.equal(C.staleWork({ runCreatedAt: "2026-12-22T09:08:56Z", requestedAt: r }), false, "요청 뒤 실행");
+});
+
+test("2.166.0 [빈 값] staleWork: 시각을 모르거나 이상하면 낡았다고 보지 않음", () => {
+  for (const [c, r] of [[null, "2026-12-22T09:00:00Z"], ["2026-12-22T09:00:00Z", null], ["", ""], ["abc", "2026-12-22T09:00:00Z"], [undefined, undefined]]) assert.equal(C.staleWork({ runCreatedAt: c, requestedAt: r }), false, `${c} ${r}`);
+  assert.equal(C.staleWork(), false);
+});
+
+test("2.166.0 [경계] staleWork: 아주 먼 과거·미래, 같은 시각, 밀리초 차이", () => {
+  const r = "2026-12-22T09:00:00.000Z";
+  assert.equal(C.staleWork({ runCreatedAt: "1970-01-01T00:00:00Z", requestedAt: r }), true, "아주 먼 과거");
+  assert.equal(C.staleWork({ runCreatedAt: "+275760-09-13T00:00:00.000Z", requestedAt: r }), false, "아주 먼 미래(Date 한계)");
+  assert.equal(C.staleWork({ runCreatedAt: "+275760-09-13T00:00:00.001Z", requestedAt: r }), false, "Date 한계를 넘으면 모름");
+  assert.equal(C.staleWork({ runCreatedAt: r, requestedAt: r }), false, "같은 시각");
+  assert.equal(C.staleWork({ runCreatedAt: "2026-12-22T08:59:00.000Z", requestedAt: r }), false, "딱 60초는 같은 요청");
+  assert.equal(C.staleWork({ runCreatedAt: "2026-12-22T08:58:59.999Z", requestedAt: r }), true, "60초 1밀리초는 낡음");
+});
+
+// 2.166.0: 멈출 낡은 작업 실행(core.supersededWorkRuns).
+test("2.166.0 [경계] supersededWorkRuns: 같은 계획·스텝, 도는 중, 요청보다 1분 넘게 앞선 것만, 자기 실행은 뺌", () => {
+  const r = "2026-12-22T09:08:53Z";
+  const run = (id, title, status, created) => ({ id, display_title: title, status, created_at: created });
+  const runs = [
+    run(1, "claude-work #634 implement step 3", "in_progress", "2026-12-22T08:06:23Z"),
+    run(2, "claude-work #634 fix step 3", "queued", "2026-12-22T09:01:07Z"),
+    run(3, "claude-work #634 implement step 3", "completed", "2026-12-22T07:58:00Z"),
+    run(4, "claude-work #634 implement step 2", "in_progress", "2026-12-22T08:06:21Z"),
+    run(5, "claude-work #6340 implement step 3", "in_progress", "2026-12-22T08:00:00Z"),
+    run(6, "claude-work #634 implement step 31", "in_progress", "2026-12-22T08:00:00Z"),
+    run(7, "claude-work #634 implement step 3", "in_progress", "2026-12-22T09:08:00Z"),
+    run(8, "claude-work #634 implement step 3", "in_progress", "2026-12-22T08:00:00Z"),
+  ];
+  assert.deepEqual(C.supersededWorkRuns(runs, { issue: 634, step: 3, requestedAt: r, selfId: "8" }), [1, 2]);
+});
+
+test("2.166.0 [빈 값] supersededWorkRuns: 목록 없음·제목 없음·요청 시각 모름·이상한 번호면 아무것도 멈추지 않음", () => {
+  const run = { id: 1, display_title: "claude-work #1 implement step 1", status: "in_progress", created_at: "2026-12-22T08:00:00Z" };
+  assert.deepEqual(C.supersededWorkRuns(null, { issue: 1, step: 1, requestedAt: "2026-12-22T09:00:00Z" }), []);
+  assert.deepEqual(C.supersededWorkRuns([{ ...run, display_title: "" }], { issue: 1, step: 1, requestedAt: "2026-12-22T09:00:00Z" }), []);
+  assert.deepEqual(C.supersededWorkRuns([run], { issue: 1, step: 1, requestedAt: null }), [], "요청 시각을 모르면 낡았다고 보지 않음");
+  for (const id of [0, -1, 1.5, "1", NaN, Infinity, null]) assert.deepEqual(C.supersededWorkRuns([{ ...run, id }], { issue: 1, step: 1, requestedAt: "2026-12-22T09:00:00Z" }), [], String(id));
+});

@@ -158,7 +158,8 @@ const LANE_KEYS = ["status", "attempt", "retries", "pr", "requestedAt", "redispa
   "codexFallbackFor", "claudeReviewFor", "reviewRequestedAt", "claudeRetried", "fixFrom", "conflictRedo", "appAskedFor",
   // 2.164.0 ciRerunFor: 시간 초과·취소 검사 다시 돌리기 표시는 스텝(레인)마다 — 동시 실행 레인끼리 덮어쓰면 같은 커밋을 끝없이 다시 돌림
   // 2.165.0 fixNote: 검사 기록·시안 이유도 레인마다 — 다른 레인의 기록이 고치기 지시에 섞이지 않게
-  "ciRerunFor", "fixNote"];
+  // 2.166.0 dispatchedAt: 이 스텝 작업을 마지막으로 새로 맡긴 시각 — 이보다 먼저 만들어진 실행의 결과는 낡음
+  "ciRerunFor", "fixNote", "dispatchedAt"];
 /** run 단위 상태: 레인 상태보다 우선한다. */
 const RUN_STATUSES = R.LANE_HALTED;   // run 전체 상태: 레인 상태보다 앞섬(reconcile L1과 같은 목록)
 
@@ -168,6 +169,7 @@ const newLane = (attempt = 1) => ({
   status: "implementing", attempt, retries: 0, pr: null, requestedAt: now(), redispatchedAt: null, impl: null, held: null, nudged: [],
   codexReviewFor: null, codexFallbackFor: null, claudeReviewFor: null, reviewRequestedAt: null, claudeRetried: [], fixFrom: null, conflictRedo: 0, appAskedFor: null,
   fixNote: null,
+  dispatchedAt: null,
   ciRerunFor: null,   // 2.164.0: 없으면 laneState가 run 상위에 비친 다른 레인 값을 읽음
 });
 
@@ -449,6 +451,20 @@ async function workDecision(run, mode) {
   return { impl, limitWait, hold };
 }
 
+/** 2.166.0: 같은 스텝의 아직 도는 낡은 작업 실행을 멈춘다(core.supersededWorkRuns). 못 읽거나 못 멈춰도 다시 맡기기는 그대로. */
+async function cancelSupersededWork(run, at) {
+  try {
+    const runs = [];
+    for (const status of ["in_progress", "queued"]) runs.push(...((await ro().get(`/actions/workflows/claude-work.yml/runs?status=${status}&per_page=50`))?.workflow_runs ?? []));
+    const ids = C.supersededWorkRuns(runs, { issue: run.n, step: run.state?.step, requestedAt: at, selfId: env.GITHUB_RUN_ID ?? null });
+    const done = [];
+    for (const id of ids) { try { await ro().post(`/actions/runs/${id}/cancel`, {}); done.push(id); } catch (e) { log(`cancel work run ${id} failed: ${e.message}`); } }
+    if (done.length) await comment(run.n, `🧹 Step ${run.state.step}을 다시 맡기기 전에, 아직 돌던 이전 작업 실행 ${done.length}개를 멈췄습니다(같은 구현이 겹쳐 돌지 않게).`);
+  } catch (e) {
+    log(`superseded work check failed: ${e.message}`);
+  }
+}
+
 async function dispatchWork(run, mode) {
   const { impl, limitWait, hold } = await workDecision(run, mode);
   if (limitWait) return false;
@@ -457,6 +473,8 @@ async function dispatchWork(run, mode) {
     return false;
   }
   await releaseHold(run);
+  const at = now();
+  await cancelSupersededWork(run, at);   // 2.166.0
   await ro().post("/actions/workflows/claude-work.yml/dispatches", {
     ref: "main",
     inputs: {
@@ -467,6 +485,9 @@ async function dispatchWork(run, mode) {
       ...pinInputs(run),
     },
   });
+  // 2.166.0: 새로 맡긴 시각. 결과를 올릴 때 이보다 1분 넘게 먼저 만들어진 실행은 낡은 실행(core.staleWork).
+  // 재개가 도는 실행을 그대로 기다릴 때(continueAt)는 맡기지 않으므로 바뀌지 않는다(#839 검수 지적: requestedAt은 그때도 바뀜).
+  await save(run, { dispatchedAt: at }).catch((e) => log(`dispatchedAt save failed: ${e.message}`));
   return true;
 }
 
@@ -2744,7 +2765,11 @@ async function publish() {
   if (!run?.plan || !st || st.status !== expectedStatus(mode) || st.step !== step) {
     return log(`state moved on (${st?.status}); not publishing`);
   }
-  if (env.WORK_RESULT !== "success" && env.PREP_KIND === "plan") {
+  // 2.166.0: 지금 요청보다 먼저 맡긴 낡은 실행의 결과(특히 취소·실패)는 새 실행이 돌고 있는 run을 멈추지 않게 버린다.
+  const workCreatedAt = env.GITHUB_RUN_ID ? (await ro().get(`/actions/runs/${env.GITHUB_RUN_ID}`).catch(() => null))?.created_at ?? null : null;
+  if (C.staleWork({ runCreatedAt: workCreatedAt, requestedAt: st.dispatchedAt })) {
+    return log(`work run ${env.GITHUB_RUN_ID} (created ${workCreatedAt}) is older than the latest dispatch (${st.dispatchedAt}); not publishing its ${env.WORK_RESULT} result`);
+  }  if (env.WORK_RESULT !== "success" && env.PREP_KIND === "plan") {
     // 2.100.9: 준비 때는 계획이 깨져 있었지만 지금은 읽힌다(그사이 사람이 고침) — 낡은 준비 오류로 멈추지 않고 다시 맡긴다.
     // 최종 PR 수정(충돌·CI·검수 지적) 실패 처리보다 먼저 봐야 그 표시(ciFix 등)와 원래 작업이 남는다(PR #649 검수).
     await save(run, { requestedAt: now(), redispatchedAt: null }, `▶️ 계획이 다시 읽혀 Step ${step} 작업을 다시 맡깁니다.`);
