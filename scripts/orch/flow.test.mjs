@@ -5937,9 +5937,36 @@ test("2.185.0 [구조] 재개: 스텝 PR을 합친 직후 다른 줄이 멈춘 r
   await fire("issues", { action: "labeled", label: { name: "orch:go" }, sender: { login: "o" }, issue: db.issues[n] });
   assert.equal(state(n).passed?.["1"], pr, "합쳐진 스텝 1을 통과로 기록");
   assert.equal(state(n).stepInfo?.["1"]?.reviewer, "merged");
+  assert.equal(state(n).stepInfo?.["1"]?.provisional, true, "검수·CI 판정을 확인 안 한 통과라 임시 통과(검수 #877)");
   assert.equal(state(n).step, 2, "다음 스텝으로");
   assert.equal(state(n).status, "implementing");
   assert.equal(db.dispatches.filter((d) => d.issue === String(n) && d.step === "1" && d.mode === "implement").length, step1Before, "스텝 1을 다시 구현하지 않음");
   assert.ok(db.dispatches.some((d) => d.issue === String(n) && d.step === "2" && d.mode === "implement"), "스텝 2를 맡김");
-  assert.ok(db.comments[n].some((c) => /이미 합쳐져 통과로 기록/.test(c.body)));
+  assert.ok(db.comments[n].some((c) => /이미 합쳐져 다시 구현하지 않고 임시 통과/.test(c.body)));
+});
+
+// 2.185.0 검수 #877: 재개로 기록한 통과는 검수·CI 판정을 확인하지 않았으니(Codex 구현·검수였거나 사람이 손으로 합쳤을 수 있음)
+// 최종 PR에서 Claude가 다시 검수해야 한다 — 검수 없이 main에 들어가면 안 됨.
+test("2.185.0 [구조] 재개로 기록한 합친 스텝은 임시 통과 → 최종 PR CI 뒤 Claude 재검수(rechecking), 검수 없이 반영 안 함", async () => {
+  await withSwitches({ ORCH_AUTO: "on" }, async () => {
+    closeOthers();
+    const issue = db.newIssue(plan(1));
+    const n = issue.number;
+    await go(issue);
+    db.refs[C.stepBranch(n, 1)] = H("da");
+    await publish(n, "implement", 1);
+    const pr = state(n).pr;
+    ciPass(H("da"));
+    raceOnMerge(pr, n, (st) => ({ ...st, status: "blocked", reason: "다른 줄이 멈춤" }));
+    await codexSays(pr, H("da"), "completed", false).catch((e) => assert.equal(e.name, "HaltedRace", e.message));
+    if (!labels(n).includes("orch:blocked")) db.issues[n].labels.push({ name: "orch:blocked" });
+    await fire("issues", { action: "labeled", label: { name: "orch:go" }, sender: { login: "o" }, issue: db.issues[n] });
+    assert.equal(state(n).stepInfo?.["1"]?.provisional, true);
+    const final = db.issues[state(n).finalPr];
+    assert.ok(final, "최종 PR 열림");
+    ciPass(final.head.sha);
+    await ciDone(final.number);
+    assert.ok(!final.merged_at, "Claude 재검수 없이 반영하지 않음");
+    assert.equal(state(n).status, "rechecking", "최종 PR Claude 재검수로");
+  });
 });
