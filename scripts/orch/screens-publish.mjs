@@ -24,12 +24,12 @@ import { execFileSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 
 export const BRANCH = "orch-screens";
-export const MAX_TOTAL = 8 * 1024 * 1024;        // 한 번에 올리는 사진 합계
-export const MAX_FILE = 3 * 1024 * 1024;         // 사진 한 장
+export const MAX_TOTAL = 24 * 1024 * 1024;       // 한 번에 올리는 사진 합계 (2.155.0: 8→24MB)
+export const MAX_FILE = 10 * 1024 * 1024;        // 사진 한 장 (2.155.0: 3→10MB — 세로로 긴 패치노트 화면이 3MB를 넘어 빠졌다, #819)
 export const MAX_FILES = 60;                     // 한 번에 올리는 장 수
 export const KEEP_DAYS = 14;                     // 이보다 오래된 묶음은 지움(딱 14일은 남김)
 export const KEEP_PER_PR = 2;                    // PR마다 최근 묶음 수
-export const BRANCH_CAP = 150 * 1024 * 1024;     // 갈래 전체 사진 합계
+export const BRANCH_CAP = 400 * 1024 * 1024;     // 갈래 전체 사진 합계 (2.155.0: 150→400MB, 묶음 한도를 올린 만큼)
 export const PHONE_WIDTHS = Object.freeze([390, 360, 430]);   // 고르는 순서도 이 순서
 const PNG_MAGIC = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
 const DAY = 86_400_000;
