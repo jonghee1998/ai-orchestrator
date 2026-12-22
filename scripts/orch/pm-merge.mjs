@@ -298,7 +298,7 @@ async function run() {
     }
     if (d.screen && rw && needsNote(comments, screenAskMark(pr.head.sha))) {
       await rw.post(`/issues/${pr.number}/labels`, { labels: [SCREEN_REVIEW] }).catch((e) => console.log(`[pm-merge] #${pr.number} label failed: ${e.status ?? e.message}`));
-      await rw.post(`/issues/${pr.number}/comments`, { body: `${screenAskText({ sha: pr.head.sha, files: uiFiles, where: "이 PR(PR 라벨은 바로 깨우지 못해 다음 순찰 때 반영, 20분 안쪽)", repo })}\n${C.LOG_MARK}` });
+      await rw.post(`/issues/${pr.number}/comments`, { body: `${screenAskText({ sha: pr.head.sha, files: uiFiles, where: "이 PR(PR 라벨은 바로 깨우지 못해 다음 순찰 때 반영, 20분 안쪽)", repo, pr: pr.number })}\n${C.LOG_MARK}` });
     }
     if (d.action !== "merge" || !rw) continue;
     try {
