@@ -5351,3 +5351,57 @@ test("2.164.0 [실패] 다시 돌리기 요청이 거절되면(권한 없음) �
     db.failRerun = false;
   }
 });
+
+test("2.164.0 [겹침] 동시 실행 두 레인의 검사가 번갈아 취소돼도 레인마다 같은 커밋은 한 번만 다시 돌리고 두 번째는 고치기", async () => {
+  await withSwitches({ ORCH_PARALLEL: "2" }, async () => {
+    closeOthers();
+    db.reruns = [];
+    const issue = db.newIssue(lanePlan());
+    const n = issue.number;
+    await go(issue);
+    const a = hx("1a").slice(0, 40), b = hx("1b").slice(0, 40);
+    db.refs[C.stepBranch(n, 1)] = a; db.refs[C.stepBranch(n, 2)] = b;
+    await publish(n, "implement", 1);
+    await publish(n, "implement", 2);
+    const pr1 = laneOf(n, 1).pr, pr2 = laneOf(n, 2).pr;
+    let id = 9400;
+    const cancel = async (prN, head) => { db.checks[head] = [infraCheck("cancelled", ++id, "test")]; await codexSays(prN, head, "completed", false); };
+    await cancel(pr1, a);
+    await cancel(pr2, b);
+    assert.equal(db.reruns.length, 2, "레인마다 한 번씩 다시 돌림");
+    assert.equal(laneOf(n, 1).ciRerunFor, a);
+    assert.equal(laneOf(n, 2).ciRerunFor, b, "레인 2가 레인 1 표시를 덮어쓰지 않음");
+    await cancel(pr1, a);
+    await cancel(pr2, b);
+    assert.equal(db.reruns.length, 2, "같은 커밋 두 번째는 다시 돌리지 않음");
+    assert.equal(laneOf(n, 1).status, "fixing");
+    assert.equal(laneOf(n, 2).status, "fixing");
+    db.issues[n].state = "closed";
+    db.reruns = [];
+  });
+});
+
+test("2.164.0 [경로] 최종 PR: 검사가 취소로만 끝나면 그 검사만 한 번 다시 돌리고 최종 단계 유지, 같은 커밋 두 번째는 기존 최종 CI 실패 처리", async () => {
+  closeOthers();
+  db.reruns = [];
+  const issue = db.newIssue(plan(1));
+  const n = issue.number;
+  await fire("issues", { action: "labeled", label: { name: "orch:go" }, sender: { login: "o" }, issue });
+  db.refs[C.stepBranch(n, 1)] = sha("9");
+  await publish(n, "implement", 1);
+  ciPass(sha("9"));
+  await codexSays(state(n).pr, sha("9"), "completed", false);
+  const final = db.issues[state(n).finalPr];
+  db.checks[final.head.sha] = [{ name: "test", status: "completed", conclusion: "success", html_url: "u" }, infraCheck("timed_out", 9501, "screens")];
+  await ciDone(final.number);
+  assert.deepEqual(db.reruns, [9501], "최종 PR의 시간 초과 검사만 다시 돌림");
+  assert.equal(state(n).status, "finalizing", "최종 단계 유지");
+  assert.equal(state(n).ciRerunFor, final.head.sha);
+  assert.equal(final.merged_at, undefined);
+  db.checks[final.head.sha] = [{ name: "test", status: "completed", conclusion: "success", html_url: "u" }, infraCheck("cancelled", 9502, "screens")];
+  await ciDone(final.number);
+  assert.deepEqual(db.reruns, [9501], "같은 커밋은 한 번만");
+  assert.equal(state(n).status, "blocked", "기존 최종 CI 실패 처리(수동 모드: 최종 중단)");
+  assert.equal(state(n).blockKind, "final");
+  db.reruns = [];
+});
