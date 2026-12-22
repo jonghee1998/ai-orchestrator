@@ -327,3 +327,51 @@ test("2.149.0 gate 명령이 실제 git 작업 폴더에서 새 코드 줄을 �
   assert.match(run({ "quant/lab/track/run.py": code(40) }), /^run<<(\w+)\nfalse\n\1$/m);
   assert.match(run({ "tests/test_run.py": code(300), "docs/LAB.md": code(300), "quant/x.py": code(10) }), /^run<<(\w+)\nfalse\n\1$/m, "테스트·문서 줄은 안 셈");
 });
+
+test("2.168.0 테스트만 쓴 큰 스텝(제품 코드 0줄, 테스트 60줄 이상)도 미리 검수 — 퀀트 #634·#658 공개 로그 검사 스텝이 1차 검수 FAIL", async () => {
+  const { addedTestLines } = await import("./prereview.mjs");
+  const plain = shapeSites(lines("src/text.mjs", "export const squash = (s) => s;"));
+  // [경계] 테스트 59줄은 안 함, 60줄부터 함
+  assert.equal(prereviewNeeded({ mode: "implement", shapes: plain, addedLines: 0, testLines: 59 }).run, false);
+  const r = prereviewNeeded({ mode: "implement", shapes: plain, addedLines: 0, testLines: 183 });
+  assert.equal(r.run, true);
+  assert.match(r.why, /테스트만 쓴 큰 스텝\(테스트 183줄/);
+  // [겹침] 제품 코드도 바꿨으면 예전처럼 제품 코드 줄만 셈(#639: 코드 33줄 + 테스트 290줄은 1차 통과)
+  assert.equal(prereviewNeeded({ mode: "implement", shapes: plain, addedLines: 33, testLines: 290 }).run, false);
+  assert.equal(prereviewNeeded({ mode: "implement", shapes: plain, addedLines: 60, testLines: 0 }).run, true);
+  // [빈 값]·[경계] 이상한 값은 0줄
+  for (const v of [undefined, null, NaN, -5, "abc", Infinity]) assert.equal(prereviewNeeded({ mode: "implement", shapes: plain, addedLines: 0, testLines: v }).run, false, String(v));
+  assert.equal(prereviewNeeded({ mode: "implement", shapes: plain, addedLines: 0, testLines: Number.MAX_VALUE }).run, true);
+  // [순서] 고치기 회차·합치기·BLOCKED는 그대로 안 함
+  assert.equal(prereviewNeeded({ mode: "fix", shapes: plain, testLines: 500 }).run, false);
+  assert.equal(prereviewNeeded({ mode: "implement", shapes: plain, testLines: 500, merging: true }).run, false);
+  // addedTestLines: 빈 줄 빼고 셈, 글자가 아니면 0
+  assert.equal(addedTestLines("a\n\n  \nb\nc"), 3);
+  assert.equal(addedTestLines(null), 0);
+  assert.equal(addedTestLines(42), 0);
+});
+
+test("2.168.0 gate 명령(진짜 git): 테스트 파일만 새로 쓴 스텝은 미리 검수, 문서만이면 안 함, 제품 코드 조금+테스트 많이면 예전처럼 안 함", async () => {
+  const { execFileSync } = await import("node:child_process");
+  const os = await import("node:os");
+  const path = await import("node:path");
+  const script = new URL("./prereview.mjs", import.meta.url).pathname;
+  const run = (files) => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "prerev-"));
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "prerev-run-"));
+    const g = (...a) => execFileSync("git", a, { cwd: dir, stdio: "pipe" }).toString().trim();
+    g("init", "-q"); g("config", "user.email", "t@t"); g("config", "user.name", "t");
+    fs.writeFileSync(path.join(dir, "README.md"), "x\n"); g("add", "."); g("commit", "-qm", "init");
+    const start = g("rev-parse", "HEAD");
+    for (const [f, body] of Object.entries(files)) { fs.mkdirSync(path.dirname(path.join(dir, f)), { recursive: true }); fs.writeFileSync(path.join(dir, f), body); }
+    fs.writeFileSync(path.join(tmp, "review-base.md"), "검수 지시");
+    const out = path.join(tmp, "out.txt");
+    execFileSync(process.execPath, [script, "gate"], { cwd: dir, env: { ...process.env, START_SHA: start, MODE: "implement", RUNNER_TEMP: tmp, GITHUB_OUTPUT: out }, stdio: "pipe" });
+    return fs.readFileSync(out, "utf8");
+  };
+  const body = (n) => Array.from({ length: n }, (_, i) => `test("t${i}", () => {});`).join("\n") + "\n";
+  assert.match(run({ "tests/public-log.test.mjs": body(183) }), /^run<<(\w+)\ntrue\n\1$/m, "#634·#658 공개 로그 검사 같은 스텝");
+  assert.match(run({ "tests/public-log.test.mjs": body(40) }), /^run<<(\w+)\nfalse\n\1$/m);
+  assert.match(run({ "docs/LAB.md": body(300) }), /^run<<(\w+)\nfalse\n\1$/m, "문서만은 안 함");
+  assert.match(run({ "tests/test_run.py": body(300), "quant/x.py": body(10) }), /^run<<(\w+)\nfalse\n\1$/m, "제품 코드 조금+테스트 많이는 예전처럼");
+});
