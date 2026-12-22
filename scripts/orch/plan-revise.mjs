@@ -87,7 +87,7 @@ export function normalizeModels(plan) {
  */
 export function checkRevised(text, oldPlan, { final = true } = {}) {
   let raw;
-  try { raw = JSON.parse(String(text ?? "").trim().replace(/^```(?:json)?\s*/i, "").replace(/```\s*$/, "")); } catch (e) { return { ok: false, error: `JSON 파싱 실패: ${e.message}` }; }
+  try { raw = JSON.parse(C.aiJsonText(text)); } catch (e) { return { ok: false, error: `JSON 파싱 실패: ${e.message}` }; }
   normalizeModels(raw);
   const v = C.validatePlan(raw);
   if (!v.ok) return v;

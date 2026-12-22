@@ -78,7 +78,7 @@ export function unblockPrompt({ repo, plan, state, logs, review }) {
 /** Apply the decision to the plan. Returns {ok, plan, error}. Notes are appended to existing steps only. */
 export function applyDecision(plan, raw) {
   let d;
-  try { d = JSON.parse(String(raw ?? "").trim().replace(/^```(?:json)?\s*/i, "").replace(/```\s*$/, "")); } catch (e) { return { ok: false, error: `결정 파일 파싱 실패: ${e.message}` }; }
+  try { d = JSON.parse(C.aiJsonText(raw)); } catch (e) { return { ok: false, error: `결정 파일 파싱 실패: ${e.message}` }; }
   if (!d || !["resume", "human"].includes(d.action)) return { ok: false, error: "action 은 resume 또는 human" };
   const cause = C.oneLine(String(d.cause ?? ""), 1200);
   if (d.action === "human") return { ok: true, action: "human", cause, plan };

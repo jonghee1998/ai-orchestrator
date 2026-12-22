@@ -231,6 +231,18 @@ export const MODEL_LIGHT = "sonnet";
 export const MODEL_HEAVY = "opus";
 /** "fable" in a plan → this model id (analysis·hypothesis·model-design steps). ORCH_FABLE off → Opus. */
 export const MODEL_FABLE = "claude-fable-5-2";
+/**
+ * 2.148.0: 엔진 안 이름 → 실제로 부를 모델 이름. 사용자 12-22 "Opus만 5.6" — 시험장 비교(5.5 대 5.6, 계획 50분27초 대 52분51초,
+ * Opus 단계 8% 빠르고 11% 쌈)와 5.6 바뀐 점 확인 뒤. 별칭 "opus"는 아직 5.5를 가리켜 정식 이름으로 바꿔 넘긴다.
+ * Sonnet은 별칭 그대로(5.5 — 5.6은 생각하기가 늘 켜져 15~76% 더 들었음). 엔진 안 판단(MODEL_HEAVY·계획의 "opus")은 그대로 두고
+ * CLI에 넘기는 --model·--fallback-model 값만 바꾼다(main.mjs 구현 준비·models.mjs·gate.mjs 세 곳, test-switches 다음).
+ */
+export const OPUS_ID = "claude-opus-5-6";
+export const MODEL_IDS = Object.freeze({ opus: OPUS_ID });
+/** 모델 이름 하나를 실제로 부를 이름으로. */
+export const modelId = (m) => MODEL_IDS[m] ?? m;
+/** claude_args 조각의 --model·--fallback-model 값을 modelId로. 나머지 글자는 그대로. */
+export const modelIdArgs = (args) => (args ? String(args).replace(/(--(?:fallback-)?model )(\S+)/g, (_all, flag, m) => flag + modelId(m)) : args);
 /** After this many failed reviews on one step, a light model is escalated to the heavy one. */
 export const ESCALATE_AFTER = 2;
 /**
@@ -780,6 +792,16 @@ export function renderBoard(plan, state, now = new Date()) {
     `_마지막 갱신: ${kst(st.updatedAt ?? now.toISOString())}_`,
   ].join("\n");
 }
+
+/**
+ * 2.147.1: AI가 결과 파일에 쓴 JSON 글자를 읽기 전에 다듬는 곳 하나. 앞뒤 공백·BOM과, 통째로 감싼 \`\`\`json 코드 블록 하나만 벗긴다.
+ * 앞뒤 설명 글·뒤 쉼표·잘린 글은 그대로 두어 JSON.parse가 실패하게 한다(깨진 답을 통과로 치지 않음).
+ * 계기: 5.6부터 API 양식 보장이 빠짐(12-21 변경 기록). 엔진은 양식 강제를 안 쓰지만, 검수 판정(REVIEW.json)만 코드 블록을 못 읽어
+ * 같은 커밋을 한 번 더 검수하고 나머지 네 곳(계획 감사·계획 고치기·PM 막힘 풀기·아이디어 의견)은 각자 같은 정규식을 복사해 두었다.
+ */
+export const aiJsonText = (t) => String(t ?? "").trim().replace(/^```(?:json)?\s*/i, "").replace(/```\s*$/, "");
+/** aiJsonText 뒤 JSON.parse. 실패하면 null. */
+export function parseAiJson(t) { try { return JSON.parse(aiJsonText(t)); } catch { return null; } }
 
 export const oneLine = (s, n = 200) => String(s ?? "").replace(/\s+/g, " ").trim().slice(0, n);
 
@@ -1724,8 +1746,7 @@ export function diffStatNote(stat, base) {
 
 /** Validate the reviewer's .orch/REVIEW.json. Returns null if malformed (treated as ERROR). */
 export function parseReviewFile(text) {
-  let j;
-  try { j = JSON.parse(text); } catch { return null; }
+  const j = parseAiJson(text);   // 2.147.1: 코드 블록으로 감싸도 읽음(전에는 ERROR → 같은 커밋 재검수)
   if (!j || !["PASS", "FAIL"].includes(j.verdict)) return null;
   const findings = Array.isArray(j.findings) ? j.findings : [];
   if (j.verdict === "FAIL" && findings.length === 0) return null; // a FAIL must say what to fix

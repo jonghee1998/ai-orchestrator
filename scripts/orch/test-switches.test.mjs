@@ -104,3 +104,49 @@ test("2.100.0 스위치 계약: 엔진 워크플로는 스위치를 (env.ORCH_GA
     }
   }
 });
+
+// 2.147.0: 새 모델(Opus 5.6·Sonnet 5.6)을 시험장에서만 같은 계획으로 비교 — 사용자 12-22 "엔진 5.6으로 시험해".
+test("2.147.0 모델 바꿔 시험: 시험장·기한 안에서만, 같은 계열 정식 이름만", async () => {
+  const { swapModel, swapModelArgs } = await import("./test-switches.mjs");
+  const models = { opus: "claude-opus-5-6", sonnet: "claude-sonnet-5-6" };
+  const e = box({ until: iso(60), models });
+  assert.deepEqual(readTestSwitches(e, NOW).models, { opus: "claude-opus-5-6", sonnet: "claude-sonnet-5-6" });
+  assert.equal(swapModel("opus", e, NOW), "claude-opus-5-6");
+  assert.equal(swapModel("sonnet", e, NOW), "claude-sonnet-5-6");
+  assert.equal(swapModel(C.MODEL_FABLE, e, NOW), C.MODEL_FABLE, "안 적은 모델은 그대로");
+  assert.equal(swapModelArgs("--model opus", e, NOW), "--model claude-opus-5-6");
+  assert.equal(swapModelArgs(`--model ${C.MODEL_FABLE} --fallback-model opus`, e, NOW), `--model ${C.MODEL_FABLE} --fallback-model claude-opus-5-6`);
+  // 다른 저장소·기한 지남·파일 없음 → 아무것도 안 바뀜(전 프로젝트에 새 모델이 새어 나가지 않게)
+  const other = { ...e, GITHUB_REPOSITORY: "jonghee1998/Quant-Auto-Trade" };
+  assert.equal(swapModelArgs("--model opus", other, NOW), "--model opus");
+  assert.equal(swapModel("opus", other, NOW), "opus");
+  assert.equal(swapModelArgs("--model opus", box({ until: iso(-1), models }), NOW), "--model opus");
+  assert.equal(swapModelArgs("--model sonnet", { GITHUB_REPOSITORY: SANDBOX_REPO }, NOW), "--model sonnet");
+  // 계열이 다르거나 이상한 글자는 버림
+  const bad = readTestSwitches(box({ until: iso(60), models: { opus: "claude-sonnet-5-6", sonnet: "sonnet; rm -rf /", fable: "claude-fable-9", haiku: "claude-haiku-5-5", x: "claude-opus-5-6" } }), NOW);
+  assert.deepEqual(bad.models, { "claude-fable-5-2": "claude-fable-9" });
+  assert.deepEqual(readTestSwitches(box({ until: iso(60), models: "claude-opus-5-6" }), NOW).models, {});
+  assert.equal(swapModelArgs("", e, NOW), "");
+});
+
+test("2.147.0 모델 바꿔 시험이 엔진의 모델 출력 세 곳(구현 준비·역할별 모델·AI 단계 관문)에 다 걸림", async () => {
+  const { modelFor } = await import("./models.mjs");
+  const { decideGate } = await import("./gate.mjs");
+  const live = { GITHUB_REPOSITORY: SANDBOX_REPO, ORCH_TEST_SWITCHES: JSON.stringify({ until: new Date(Date.now() + 3600_000).toISOString(), models: { opus: "claude-opus-5-6", sonnet: "claude-sonnet-5-6" } }) };
+  assert.equal(modelFor("plan-write", live).args, "--model claude-opus-5-6");
+  assert.equal(modelFor("step-review", live).args, `--model ${/opus/.test(modelFor("step-review", {}).model) ? "claude-opus-5-6" : "claude-sonnet-5-6"}`);
+  assert.equal(modelFor("plan-write", {}).args, "--model claude-opus-5-6", "시험장 밖은 기본(2.148.0 Opus 5.6)");
+  const g = decideGate("opus", live);
+  assert.equal(g.args, "--model claude-opus-5-6");
+  assert.equal(decideGate("sonnet", live).args, "--model claude-sonnet-5-6");
+  assert.equal(decideGate("opus", {}).args, "--model claude-opus-5-6");
+  // 구현 준비(main.mjs)는 claude_args 를 만들 때 swapModelArgs 를 지난다 — 코드에서 빠지면 5.6 시험이 구현만 5.5로 도는 일이 생김.
+  const main = fs.readFileSync(new URL("./main.mjs", import.meta.url), "utf8");
+  assert.match(main, /setOutput\("model_args", modelArgs\)/);
+  assert.match(main, /const modelArgs = C\.modelIdArgs\(swapModelArgs\(/);
+  // 엔진 안에서 --model 을 만드는 곳은 이 세 곳뿐이어야 한다(새로 생기면 바꿔 시험에서 빠짐).
+  const dir = new URL("./", import.meta.url);
+  const makers = fs.readdirSync(dir).filter((f) => f.endsWith(".mjs") && !f.endsWith(".test.mjs"))
+    .filter((f) => /`--model \$\{/.test(fs.readFileSync(new URL(f, dir), "utf8")));
+  assert.deepEqual(makers.sort(), ["gate.mjs", "main.mjs", "models.mjs"]);
+});

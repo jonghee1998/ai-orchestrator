@@ -6,7 +6,8 @@
 // 스텝 구현·수정 모델은 계획·스텝 지정과 위험 작업 판단이 있어 core.mjs pickModel 이 정한다(여기 표와 별개).
 import fs from "node:fs";
 import { pathToFileURL } from "node:url";
-import { readSwitches, resolveModel, gateReason, MODEL_HEAVY, MODEL_LIGHT } from "./core.mjs";
+import { readSwitches, resolveModel, gateReason, MODEL_HEAVY, MODEL_LIGHT, modelId } from "./core.mjs";
+import { swapModel } from "./test-switches.mjs";
 
 /** 역할 → 모델과 이유. 바꿀 때는 이 표만 고치고 매뉴얼 4장 표를 맞춘다(docs 테스트가 확인). */
 export const POLICY = {
@@ -25,7 +26,7 @@ export function modelFor(role, env = {}) {
   const p = POLICY[role];
   if (!p) throw new Error(`알 수 없는 역할: ${role} (scripts/orch/models.mjs POLICY)`);
   const r = resolveModel({ model: p.model, why: "" }, readSwitches(env));
-  const model = r.hold ? p.model : r.model;
+  const model = modelId(swapModel(r.hold ? p.model : r.model, env));   // 2.147.0: 시험장 모델 바꿔 시험 · 2.148.0: 정식 이름(Opus 5.6)
   return { model, args: `--model ${model}`, why: r.hold ? "" : r.why.replace(/^ → /, "") };
 }
 
