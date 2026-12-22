@@ -5,7 +5,15 @@ _마지막 갱신: 2026-12-18 (KST)_
 새 대화를 시작하면 PM(Claude)은 이 파일, 사용자 지침 장부 `docs/pm/rules.md`, 각 프로젝트 저장소의 `docs/PM_HANDOFF.md`를 먼저 읽는다. 사용자가 새 지침(일정·하지 마·방식)을 주면 그 자리에서 장부에 원문으로 한 줄 넣고, 주간 점검은 `docs/pm/weekly-review.md`에 남긴다.
 
 ## 현재 상태
-- 상황판 v2.146.7 (엔진 <!-- gen:engine-version -->2.174.0<!-- /gen:engine-version -->). 최근 반영 내용:
+- 상황판 v2.146.7 (엔진 <!-- gen:engine-version -->2.182.0<!-- /gen:engine-version -->). 최근 반영 내용:
+  - 엔진 2.182.0: engine-claude-work `Model (step-review, 미리 검수)` — Claude 미리 검수가 `models.mjs step-review` 모델(Opus)로, 못 고르면 구현 모델. 계기 퀀트 12-22 Sonnet 미리 검수 6번 지적 0개·그중 #666 1·4단계 정식 검수 FAIL. 재발 방지: `prereview.test` "2.182.0" 1개.
+  - 엔진 2.181.0: `png-crop.mjs`(`cropTop`·`fitTop` — 압축 푼 PNG의 위 N줄을 그대로 두고 높이만 바꿔 다시 압축, 8비트·비월 없음만), `screens-publish.shrinkLong`(한 장 10MB 넘는 사진은 윗부분을 잘라 올리고 index에 `cropped`), `screens-log`·`log-dump` encode도 한도를 넘으면 윗부분만. 허브 #803 패치노트 사진 360·390·430이 모두 빠졌던 것. `pw-install.sh` `mirror_switch`(첫 시도가 끊기면 /etc/apt/apt-mirrors.txt의 azure 줄을 뒤로, priority 다시 매김 — 퀀트 #678 azure 미러 90KB/s). 재발 방지: `png-crop.test` 5개(npm test 목록에 추가 — #865가 빠뜨려 test-list.test FAIL), `log-dump.test` "2.181.0" 1개, `pw-install.test` "2.181.0" 3개.
+  - 엔진 2.180.0: `speed.prevTokenTotals`가 실행 0번·합 0인 날을 하루 경고의 '평소'에서 뺌(12-22 거짓 '190배' 경고), `core.IMPL_SHELL_ONE`에 여러 줄 코드를 실행기에 바로 넘기면(`python3 - <<EOF` 등) 거부된다는 안내. 재발 방지: `speed.test` "2.180.0" 1개, `core.test` "2.180.0" 1개.
+  - 엔진 2.179.0: `setup-check.aptCacheGap`(프로젝트 CI 화면 설치에 `PW_APT_CACHE`·`~/.orch-apt` 보관함 없으면 [설정] 알림), `pm-preflight.orchWorkFiles`(`.orch/` 작업 파일이 커밋에 들어가면 ❌), 최종 PR main 합치기(`final-sync.yml` 부르기)에 run 고정 엔진을 안 넘김(지금 안정 엔진). 재발 방지: `screen-gate.test` "2.179.0" 2개, `pm-preflight.test` "2.179.0" 2개, `flow.test` "2.179.0" 1개.
+  - 엔진 2.178.0: `pw-install.sh` `PW_APT_CACHE`(.deb 보관, 설치 성공 때만 모음, `~` 펼침) + 허브 CI·구현 잡에 `~/.orch-apt` 보관함(열쇠 ImageOS·ImageVersion). `tool-time` 파이썬 `-c`·붙여넣기 구분. 재발 방지: `pw-install.test` "2.178.0" 5개, `tool-time.test` "2.178.0" 1개. 프로젝트 CI는 orch:pm PR로 따로.
+  - 엔진 2.177.0: `core.mergeGenLine` — 문서 충돌 바탕 한 줄을 한쪽 생성 구간 값·다른 쪽 글자로 고쳤으면 합침(`resolveMarkdownAdds`), 허브 #803 PM_HANDOFF 첫 줄 되풀이 충돌. 재발 방지: `core.test` "2.177.0" 2개.
+  - 엔진 2.176.0: 최종 PR 합치기 405 중 `core.requiredChecksPending`(필수 검사 아직)은 중단 대신 기다림(다음 CI 이벤트·R10). 재발 방지: `flow.test` "2.176.0" 2개.
+  - 엔진 2.175.0: `core.limitLiftedEarly`(대기 뒤 잰 주간 사용량 < 100%, 주간 대기만) → `main.clearLiftedLimit`이 `workDecision`·`evaluateRecheck` 앞에서 `claudeLimitedUntil`·`held` 지움. 대기 걸 때 `claudeLimitedAt` 남김. 재발 방지: `weekly-lock.test` "2.175.0" 5개.
   - 엔진 2.174.0: `tool-time.summarize` 끝나지 않은 호출 = 그 뒤 1초(`OPEN_GRACE_MS`) 넘어 첫 기록까지, 없으면 끝 시각까지(예전엔 늘 끝 시각까지). 재발 방지: `tool-time.test` "2.174.0 [버그]".
   - 엔진 2.173.0: `core.mergePrompt`의 테스트 줄을 상수 `MERGE_TESTS`로, `testsRule`(fullInCi)이 `MERGE_TESTS_CI`(타입 검사 + 충돌 푼 파일·양쪽이 바꾼 파일 관련 테스트, 전체 안 돌림)로 바꿈. 재발 방지: `ci-shape.test` "2.173.0 [경로]".
   - 엔진 2.172.0: `engine-claude-review.yml`에 "Tool timing hooks (step-review)"(Claude 검수 앞, `tool-time.mjs settings`) + Claude 검수 `--settings` + "Tool time (step-review)"(요약, Post verdict 앞). Codex 검수는 건너뜀, 실패해도 계속. 재발 방지: `tool-time.test` "2.172.0 [경로]".

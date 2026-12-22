@@ -11,6 +11,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { fitTop } from "../orch/png-crop.mjs";
 
 export const BEGIN = "=====SHOT-BEGIN ";
 export const END = "=====SHOT-END ";
@@ -18,6 +19,9 @@ export const LINE = 8000;
 // 로그가 너무 커지지 않게: 사진 한 장 약 160~190KB → 글자로 약 250KB. 12장이면 약 3MB.
 export const MAX_FILES = 12;
 export const MAX_BYTES = 4 * 1024 * 1024;
+// 2.181.0: 한도를 넘는 사진은 남은 자리가 CROP_FLOOR_BYTES 이상이면 윗부분만(최대 CROP_CAP_BYTES) 찍는다 — 뒤의 사진 자리도 남게.
+export const CROP_FLOOR_BYTES = 200 * 1024;
+export const CROP_CAP_BYTES = 1536 * 1024;
 
 // 고르는 순서(12-18 #693 실제 실행에서 이름순으로 찍다 크기 한도에 걸려 가장 중요한 '프로젝트' 탭이 빠짐):
 //  1) 탭마다 기본 폰 폭 390 사진  2) 사파리 엔진(WebKit) 사진  3) 펼침·접힘 같은 추가 390 사진. 360·430은 artifact에만.
@@ -36,9 +40,17 @@ export function encode(entries) {
   let total = 0;
   for (const { name, data } of entries) {
     if (!/^[\w.-]+\.png$/.test(name)) continue;
-    if (total + data.length > MAX_BYTES) { out.push(`(사진 크기 한도 ${MAX_BYTES}바이트를 넘어 ${name}은 뺌 — artifact에는 있음)`); continue; }
-    total += data.length;
-    const b64 = data.toString("base64");
+    let shot = data;
+    if (total + data.length > MAX_BYTES) {
+      // 2.181.0 [버그]: 긴 사진(허브 #803 패치노트, 확인할 바로 그 화면)은 통째로 빼지 말고 남은 자리(최대 CROP_CAP_BYTES)에 맞게 윗부분을 잘라 찍는다.
+      const room = Math.min(MAX_BYTES - total, CROP_CAP_BYTES);
+      const fit = room >= CROP_FLOOR_BYTES ? fitTop(data, room) : null;
+      if (!fit || fit.rows >= fit.height) { out.push(`(사진 크기 한도 ${MAX_BYTES}바이트를 넘어 ${name}은 뺌 — artifact에는 있음)`); continue; }
+      shot = fit.data;
+      out.push(`(${name}은 길어서 위 ${fit.rows}/${fit.height}줄만 찍음 — 전체는 artifact에 있음)`);
+    }
+    total += shot.length;
+    const b64 = shot.toString("base64");
     out.push(BEGIN + name);
     for (let i = 0; i < b64.length; i += LINE) out.push(b64.slice(i, i + LINE));
     out.push(END + name);

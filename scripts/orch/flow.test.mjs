@@ -2875,6 +2875,32 @@ test("engine pin: a run keeps the engine SHA it started with for work and review
   }
 });
 
+test("2.179.0 [버그] 엔진이 고정된 run도 최종 PR main 합치기(final-sync)는 지금 안정 엔진으로 부른다(엔진 입력 없음) — 허브 #803", async () => {
+  const A = "a".repeat(40);
+  const saved = process.env.ORCH_ENGINE_SHA;
+  try {
+    process.env.ORCH_ENGINE_SHA = A;
+    const issue = db.newIssue(plan(1));
+    const n = issue.number;
+    await fire("issues", { action: "labeled", label: { name: "orch:go" }, sender: { login: "o" }, issue });
+    assert.equal(state(n).engineSha, A, "run은 고정됨(전제)");
+    db.refs[C.stepBranch(n, 1)] = sha("8");
+    await publish(n, "implement", 1);
+    ciPass(sha("8"));
+    await codexSays(state(n).pr, sha("8"), "completed", false);
+    assert.equal(state(n).status, "finalizing");
+    const final = db.issues[state(n).finalPr];
+    final.mergeable = false;
+    ciPass(final.head.sha);
+    await ciDone(final.number);
+    assert.equal(db.syncs.at(-1).pr, String(final.number));
+    assert.equal(db.syncs.at(-1).engine, undefined, "고정 엔진을 넘기지 않음 → 새 충돌 정리 규칙을 씀");
+    assert.equal(state(n).engineSha, A, "run 고정은 그대로(구현·검수는 계속 같은 엔진)");
+  } finally {
+    if (saved === undefined) delete process.env.ORCH_ENGINE_SHA; else process.env.ORCH_ENGINE_SHA = saved;
+  }
+});
+
 test("2.100.6 통합 브랜치 없음: 준비 단계 이유로 'branch' 중단, PM 진단·순찰 R15를 부르지 않음", async () => {
   const issue = db.newIssue(plan(1));
   const n = issue.number;
@@ -4064,6 +4090,40 @@ test("경로 점검(12-13) G17: 최종 PR 자동 반영이 거절되면(405 'not
   assert.equal(state(n).blockKind, "final");
   assert.match(state(n).reason, /^최종 PR 자동 반영 실패 \(405\): /);
   assert.notEqual(db.issues[n].state, "closed");
+});
+
+test("2.176.0 [버그] 최종 PR CI가 통과했는데 저장소 규칙이 '필수 검사 아직'(405)으로 합치기를 막으면 중단하지 않고 다음 CI 이벤트에 합친다", async () => {
+  // 12-23 ai-teaching #317: 보이는 검사가 다 통과한 9초 뒤 합치기 → '필수 검사 4개 중 1개 expected' 405 → ⛔ 중단(사람이 orch:go 붙일 때까지)
+  closeOthers();
+  const issue = db.newIssue(plan(1));
+  const n = issue.number;
+  await go(issue);
+  db.refs[C.stepBranch(n, 1)] = H("f76");
+  await publish(n, "implement", 1);
+  ciPass(H("f76"));
+  await codexSays(state(n).pr, H("f76"), "completed", false);
+  assert.equal(state(n).status, "finalizing");
+  const final = db.issues[state(n).finalPr];
+  try {
+    db.unmergeableOnce = true;
+    ciPass(final.head.sha);
+    await ciDone(final.number);
+    assert.equal(final.merged_at, undefined, "거절됨");
+    assert.equal(state(n).status, "finalizing", "⛔ 중단이 아님");
+    assert.ok(!db.comments[n].some((c) => /⛔/.test(c.body) && /자동 반영 실패/.test(c.body)), "중단 글 없음");
+    await ciDone(final.number);   // 남은 필수 검사가 끝난 이벤트
+    assert.ok(final.merged_at, "다음 CI 이벤트에 합침");
+    assert.equal(state(n).status, "done");
+  } finally { db.unmergeableOnce = false; }
+});
+
+test("2.176.0 [경계] requiredChecksPending: 405 + 'required status check'만 기다림, 다른 거절은 그대로 중단", () => {
+  assert.equal(C.requiredChecksPending({ status: 405, message: "Repository rule violations found\n\n4 of 4 required status checks have not succeeded: 1 expected." }), true);
+  assert.equal(C.requiredChecksPending({ status: 405, message: 'Required status check "test" is expected.' }), true);
+  assert.equal(C.requiredChecksPending({ status: 405, message: "Pull Request is not mergeable" }), false);
+  assert.equal(C.requiredChecksPending({ status: 422, message: "required status check" }), false);
+  assert.equal(C.requiredChecksPending({ status: 405 }), false);
+  assert.equal(C.requiredChecksPending(null), false);
 });
 
 test("경로 점검(12-13) H7: run Issue가 닫히면(최종 단계 아님) 취소하고 진행 중 라벨을 뗌", async () => {

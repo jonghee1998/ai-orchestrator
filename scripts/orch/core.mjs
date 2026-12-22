@@ -429,6 +429,28 @@ export function pickWeekReading(readings, nowMs = Date.now()) {
 }
 
 
+/**
+ * 2.175.0 [버그]: Claude 한도 대기(풀리는 시각 until)가 남아 있어도, 대기를 건 뒤(since 이후)에 새로 잰 주간 사용량이 100% 미만이면
+ * 한도가 일찍 풀린 것이다(주간 사용량이 되돌려지거나 초기화가 앞당겨짐). 12-23 퀀트 #666: 02:53 주간 100%로 12/25 00:00까지 대기를 걸었는데
+ * 05:16 실제 호출은 주간 1%였고, 엔진은 저장된 시각만 보고 이틀 가까이 멈춰 있을 뻔했다.
+ * 주간 한도로 건 대기만 푼다: 대기가 5시간보다 길거나(5시간 한도일 수 없음), 풀리는 시각이 그 주 초기화 시각과 1시간 안쪽으로 같을 때.
+ * 5시간 한도는 이 기록(7일 값만 있음)으로 알 수 없으니 그대로 둔다. 틀려도 다시 맡긴 작업이 한도에 닿으면 새 시각으로 다시 대기한다.
+ */
+export function limitLiftedEarly({ until, since } = {}, reading, nowMs = Date.now()) {
+  const u = isoOk(until), s = isoOk(since);
+  if (u == null || s == null || u <= nowMs) return false;
+  const r = pickWeekReading(reading ? [reading] : [], nowMs);
+  if (!r || isoOk(r.checkedAt) <= s) return false;
+  const fiveHours = 5 * 3600_000;
+  const weekly = u - s > fiveHours + 30 * 60_000 || Math.abs(isoOk(r.resetsAt) - u) <= 3600_000;
+  return weekly && Number(r.pct) < 100;
+}
+
+/** 2.176.0: 합치기 거절이 '저장소 규칙의 필수 검사가 아직 통과 안 함'(405 Repository rule violations … required status checks)인가. */
+export function requiredChecksPending(e) {
+  return Number(e?.status) === 405 && /required status checks?/i.test(String(e?.message ?? ""));
+}
+
 export const WEEKLY_LOCK_PREFIX = "Claude 주간 사용량 잠금";
 export const isWeeklyLock = (reason) => String(reason ?? "").startsWith(WEEKLY_LOCK_PREFIX);
 
@@ -1332,7 +1354,7 @@ export function testsRule(prompt, { fullInCi = false } = {}) {
  */
 export const IMPL_PERMISSION_MODE = "acceptEdits";
 export const IMPL_BASH_DENIED = ["rm", "rmdir", "mv", "cp"];
-export const IMPL_SHELL_ONE = `- 셸 명령은 허용 목록(${IMPL_BASH_ALLOWED_TEXT})으로만 실행된다. \`&&\`·\`;\`·파이프(\`|\`)로 이으면 조각 하나라도 목록 밖(\`cp\`·\`rm\`·\`mv\`·\`find\`·\`git checkout\` 등)이면 앞 명령이 허용돼도 통째로 거부된다. 되도록 저장소 맨 위에서 경로를 붙여 실행하고(\`npm --prefix web test\`, \`node web/x.js\`), 파일 보기는 Read, 찾기는 Grep·Glob, 복사는 Read 뒤 Write 도구를 쓴다. 파일 만들기·고치기는 Write·Edit 도구가 기본이다. 셸에서 \`>\`·\`>>\`(예: \`printf '...' > 파일\`)로 내보내는 것은 작업 폴더(저장소) 안 경로일 때만 된다 — \`/tmp\`·\`~\`·\`../\` 같은 작업 폴더 밖 경로는 거부된다. 여러 줄 묶음(heredoc, \`cat <<EOF > 파일\`)으로 내보내기는 쓸 곳을 미리 확인할 수 없어 작업 폴더 안이어도 거부되니, 여러 줄 내용은 Write 도구로 쓴다. 지우기·옮기기·복사(\`rm\`·\`rmdir\`·\`mv\`·\`cp\`)는 작업 폴더 안이어도 거부된다. 출력이 길면 자르지 말고 그대로 읽는다.`;
+export const IMPL_SHELL_ONE = `- 셸 명령은 허용 목록(${IMPL_BASH_ALLOWED_TEXT})으로만 실행된다. \`&&\`·\`;\`·파이프(\`|\`)로 이으면 조각 하나라도 목록 밖(\`cp\`·\`rm\`·\`mv\`·\`find\`·\`git checkout\` 등)이면 앞 명령이 허용돼도 통째로 거부된다. 되도록 저장소 맨 위에서 경로를 붙여 실행하고(\`npm --prefix web test\`, \`node web/x.js\`), 파일 보기는 Read, 찾기는 Grep·Glob, 복사는 Read 뒤 Write 도구를 쓴다. 파일 만들기·고치기는 Write·Edit 도구가 기본이다. 셸에서 \`>\`·\`>>\`(예: \`printf '...' > 파일\`)로 내보내는 것은 작업 폴더(저장소) 안 경로일 때만 된다 — \`/tmp\`·\`~\`·\`../\` 같은 작업 폴더 밖 경로는 거부된다. 여러 줄 묶음(heredoc, \`cat <<EOF > 파일\`)으로 내보내기는 쓸 곳을 미리 확인할 수 없어 작업 폴더 안이어도 거부되니, 여러 줄 내용은 Write 도구로 쓴다. 여러 줄 코드를 실행기에 바로 넘기는 것(\`python3 - <<EOF\`, \`node <<EOF\`, 줄바꿈이 든 \`python3 -c "…"\`)도 줄마다 따로 검사돼 거부된다 — 한 줄짜리 \`python3 -c\`·\`node -e\`로 줄이거나, 확인하고 싶은 것을 테스트로 쓰고 테스트 명령으로 돌린다(2.180.0: 지난 24시간 퀀트 계획 7개 중 6개에서 이런 거부가 스텝마다 1~3번). 지우기·옮기기·복사(\`rm\`·\`rmdir\`·\`mv\`·\`cp\`)는 작업 폴더 안이어도 거부된다. 출력이 길면 자르지 말고 그대로 읽는다.`;
 
 /**
  * 2.79.0: 한 회차에 반례 하나씩. ai-teaching #287 Step 1은 수정 3회 x 2번(#288·#290) 모두 검수가 같은 종류(문서 파싱의 코드 블록 예시)의
@@ -2389,6 +2411,41 @@ function joinTestAdds(o, t) {
  * (a line one side changed or deleted), a missing base section, or an unterminated hunk → null (the AI decides).
  * Quant 2026-12-11: 2 of 4 final conflicts (#471, #473) were this shape and waited ~10 min for an AI run.
  */
+const GEN_SPAN = /<!-- gen:([\w-]+) -->([\s\S]*?)<!-- \/gen:\1 -->/g;
+const genValues = (l) => [...String(l).matchAll(GEN_SPAN)].map((m) => [m[1], m[2]]);
+const genStripped = (l) => String(l).replace(GEN_SPAN, (_, k) => `<!-- gen:${k} --><!-- /gen:${k} -->`);
+const withGen = (l, vals) => String(l).replace(GEN_SPAN, (all, k) => { const v = vals.find(([kk]) => kk === k); return v ? `<!-- gen:${k} -->${v[1]}<!-- /gen:${k} -->` : all; });
+const sameGen = (a, b) => JSON.stringify(genValues(a)) === JSON.stringify(genValues(b));
+
+/**
+ * 2.177.0: 한 줄 세 판(바탕·우리·그쪽)을 합친다. 한쪽이 생성 구간 값만 바꾸고 다른 쪽이 생성 구간 밖 글자만 바꿨을 때만:
+ * 글자를 바꾼 쪽 줄에 생성 구간 값을 바꾼 쪽 값을 넣는다. 한쪽만 바뀌었으면 그쪽, 둘이 같으면 그 줄. 그 밖(둘 다 같은 부분을 바꿈)은 null.
+ * 생성 구간 값은 합친 뒤 CI의 gen-docs --check가 다시 맞는지 본다.
+ */
+/**
+ * 2.177.0(#859 검수 지적 반영): 생성 구간 한 줄 합치기를 해도 되는 덩어리인가. 바탕 줄에 생성 구간이 있고, 양쪽 첫 줄도 같은 생성 구간을 갖고,
+ * 두 첫 줄이 서로 다르며, 한쪽 첫 줄은 바탕에서 생성 값만 바뀐 줄이어야 한다. 그래야 양쪽 첫 줄이 모두 그 바탕 줄을 고친 것이다.
+ * (양쪽이 같은 새 줄을 앞에 더하고 바탕 줄을 서로 다르게 고친 덩어리는 여기서 걸러 AI에게 — 그대로 합치면 두 고침이 다 남았다.)
+ */
+export function genLineHunk(base, ours, theirs) {
+  if (ours == null || theirs == null || ours === theirs) return false;
+  const keys = (l) => genValues(l).map(([k]) => k).join(",");
+  const kb = keys(base);
+  if (!kb || keys(ours) !== kb || keys(theirs) !== kb) return false;
+  const sb = genStripped(base);
+  return genStripped(ours) === sb || genStripped(theirs) === sb;
+}
+
+export function mergeGenLine(base, ours, theirs) {
+  if (ours === theirs) return ours;
+  if (ours === base) return theirs;
+  if (theirs === base) return ours;
+  const sb = genStripped(base), so = genStripped(ours), st = genStripped(theirs);
+  if (st === sb && sameGen(ours, base)) return withGen(ours, genValues(theirs));   // 그쪽은 생성 값만, 우리는 글자만
+  if (so === sb && sameGen(theirs, base)) return withGen(theirs, genValues(ours));  // 우리는 생성 값만, 그쪽은 글자만
+  return null;
+}
+
 export function resolveMarkdownAdds(text) {
   const lines = String(text ?? "").split("\n");
   const out = [];
@@ -2408,6 +2465,19 @@ export function resolveMarkdownAdds(text) {
       side.push(lines[i]);
     }
     if (i >= lines.length || !sawBase || !sawSplit) return null;
+    // 2.177.0: 바탕이 한 줄이고 한쪽은 그 줄의 생성 구간(<!-- gen:… -->값<!-- /gen:… -->) 값만, 다른 쪽은 그 밖 글자를 고쳤으면
+    // 두 고침을 한 줄로 합치고, 그 아래 더한 줄은 평소처럼 우리 것 → 그쪽 것. 허브 #803: 최종 PR이 PM_HANDOFF 첫 줄의 상황판 판(v2.146.8)을,
+    // main은 같은 줄의 엔진 판(생성 구간)을 고쳐 PM PR이 합쳐질 때마다 충돌 → AI 풀기 → 또 충돌이 4시간 넘게 되풀이됐다.
+    if (base.length === 1 && genLineHunk(base[0], ours[0], theirs[0])) {
+      const head = mergeGenLine(base[0], ours[0], theirs[0]);
+      if (head == null) return null;
+      hunks++;
+      const restO = ours.slice(1), restT = theirs.slice(1);
+      let same = 0;
+      while (same < restO.length && same < restT.length && restO[same] === restT[same]) same++;
+      out.push(head, ...restO, ...restT.slice(same));
+      continue;
+    }
     if (base.some((l) => l.trim())) return null;
     hunks++;
     // 2.100.4: 양쪽이 같은 줄로 시작하면(예: 둘 다 새로 만든 문서의 같은 제목 '# 시험 S8d') 그 공통 앞부분은 한 번만 남긴다.

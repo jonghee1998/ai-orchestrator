@@ -73,6 +73,23 @@ test("매일 댓글: 토큰 합이 기계용 JSON에 들어가 다음 날 비교
   assert.match(dailyComment(summarize([]), [], { since: "a", until: "b" }, [], null), /토큰: 읽지 못함/);
 });
 
+test("2.180.0 [버그] 하루 경고의 '평소'에서 기록 없던 날(실행 0번·합 0)은 뺀다", () => {
+  const day = (total, runs) => ({ body: `<!-- orch-speed:v1 ${JSON.stringify({ v: 3, tokens: { total, runs, implOpusShare: null, rows: [] } })} -->\n### ⏱` });
+  // 12-22 실제 기록 모양: 일시정지 5일(0) + 3번뿐인 날 + 보통 날들
+  const comments = [day(0.66, 3), day(32.26, 89), day(13.64, 39), day(0, 0), day(0, 0), day(0, 0), day(0, 0), day(84.54, 178), day(54.16, 143), day(38.46, 75), day(0, 0), { body: "그냥 댓글" }];
+  const prev = prevTokenTotals(comments);
+  assert.deepEqual(prev, [0.66, 32.26, 13.64, 84.54, 54.16, 38.46]);
+  const w = dayWarning(132.98, prev);
+  assert.ok(w, "많이 쓴 날은 여전히 경고");
+  assert.doesNotMatch(w, /190/);
+  assert.match(w, /평소\(앞 기록 중간값 \$35\.4\)/);
+  // 앞 기록이 모두 0이면 비교할 '평소'가 없음 → 경고 없음
+  assert.equal(dayWarning(50, prevTokenTotals([day(0, 0), day(0, 0)])), null);
+  // runs 칸이 없는 옛 기록도 합이 0보다 크면 센다
+  const old = { body: `<!-- orch-speed:v1 ${JSON.stringify({ v: 2, tokens: { total: 5 } })} -->` };
+  assert.deepEqual(prevTokenTotals([old]), [5]);
+});
+
 test("토큰 모으기: 아티팩트 목록을 새것부터 읽다 기간보다 오래되면 멈춤", async () => {
   const calls = [];
   const now = Date.parse("2026-12-12T00:00:00Z");

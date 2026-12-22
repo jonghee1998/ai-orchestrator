@@ -616,6 +616,14 @@ test("2.79.0 구현 AI 프롬프트는 셸 명령을 하나씩 실행하라고 �
   for (const w of ["`cd`", "`&&`", "파이프", "`tail`", "Read", "Grep", "Write", "--prefix"]) assert.ok(C.IMPL_SHELL_ONE.includes(w), w);
 });
 
+test("2.180.0 [시간 절약] 구현·수정 프롬프트가 여러 줄 코드를 실행기에 바로 넘기면 거부된다고 알린다", () => {
+  const plan = { goal: "g", steps: [{ id: 1, title: "t", task: "x", done_when: ["npm test 통과"], stop_if: [] }] };
+  for (const w of ["`python3 - <<EOF`", "`node <<EOF`", "`python3 -c`", "`node -e`", "테스트로"]) assert.ok(C.IMPL_SHELL_ONE.includes(w), w);
+  for (const p of [C.implementPrompt(plan, 1), C.fixPrompt(plan, 1, { round: 1, maxRetries: 2, findings: [], reviewBodies: [], ciFailed: [] })]) {
+    assert.ok(p.includes("`python3 - <<EOF`"));
+  }
+});
+
 test("2.79.0 반례 하나씩 회차 줄이기: 수정 프롬프트는 같은 종류를 함께, 검수 프롬프트는 찾은 것을 모두", () => {
   const plan = { goal: "g", steps: [{ id: 1, title: "t", task: "x", done_when: ["npm test 통과"], stop_if: [], paths: [], needs: [] }] };
   const withFinding = C.fixPrompt(plan, 1, { round: 1, maxRetries: 3, findings: [{ path: "a.ts", line: 3, body: "코드 블록 안 예시를 주장으로 센다" }], reviewBodies: [], ciFailed: [] });
@@ -764,6 +772,39 @@ test("resolveMarkdownAdds (2.81.0): both sides only added at the same spot → k
   assert.equal(C.resolveMarkdownAdds(doc(["<<<<<<< HEAD", "a", "||||||| b", "=======", "c"])), null, "unterminated");
   assert.equal(C.resolveMarkdownAdds(doc(["=======", "c"])), null, "stray marker");
   assert.equal(C.resolveMarkdownAdds(doc([])), null, "no conflict → nothing to resolve");
+});
+
+test("2.177.0 [버그] resolveMarkdownAdds: 한 줄을 한쪽은 생성 구간 값만, 다른 쪽은 그 밖 글자만 고치면 합치고 아래 더한 줄은 둘 다 남긴다(허브 #803)", () => {
+  const g = (v) => `<!-- gen:engine-version -->${v}<!-- /gen:engine-version -->`;
+  // 허브 #803 실제 모양: 최종 PR은 상황판 판 + 항목, main은 엔진 판(생성 구간) + 항목
+  const hunk = ["<<<<<<< HEAD", `- 상황판 v2.146.8 (엔진 ${g("2.174.0")}). 최근:`, "  - 상황판 2.146.8: 줄바꿈", "||||||| 4ad38e0",
+    `- 상황판 v2.146.7 (엔진 ${g("2.174.0")}). 최근:`, "=======", `- 상황판 v2.146.7 (엔진 ${g("2.175.0")}). 최근:`, "  - 엔진 2.175.0: 한도", ">>>>>>> origin/main"].join("\n");
+  assert.equal(C.resolveMarkdownAdds(`앞\n${hunk}\n  - 엔진 2.174.0: 옛 항목`),
+    [`앞`, `- 상황판 v2.146.8 (엔진 ${g("2.175.0")}). 최근:`, "  - 상황판 2.146.8: 줄바꿈", "  - 엔진 2.175.0: 한도", "  - 엔진 2.174.0: 옛 항목"].join("\n"));
+  // 반대쪽(우리가 생성 값만)도
+  assert.equal(C.mergeGenLine(`a ${g("1")} b`, `a ${g("2")} b`, `A ${g("1")} b`), `A ${g("2")} b`);
+});
+
+test("2.177.0 [경계] mergeGenLine: 같은 부분을 둘 다 고치면 null(AI가 풂), 한쪽만 바뀌면 그쪽, 같으면 그 줄", () => {
+  const g = (v) => `<!-- gen:x -->${v}<!-- /gen:x -->`;
+  assert.equal(C.mergeGenLine(`a ${g("1")}`, `a ${g("2")}`, `a ${g("3")}`), null, "둘 다 생성 값을 다르게");
+  assert.equal(C.mergeGenLine(`a ${g("1")}`, `b ${g("2")}`, `c ${g("1")}`), null, "한쪽이 글자와 값을 둘 다, 다른 쪽도 글자");
+  assert.equal(C.mergeGenLine("_갱신: 12-05_", "_갱신: 12-11 A_", "_갱신: 12-11 B_"), null, "생성 구간 없는 같은 줄 고침");
+  assert.equal(C.mergeGenLine("a", "a", "b"), "b");
+  assert.equal(C.mergeGenLine("a", "b", "a"), "b");
+  assert.equal(C.mergeGenLine("a", "c", "c"), "c");
+  assert.equal(C.mergeGenLine(`a ${g("1")}`, `a ${g("2")}`, `a ${g("2")}`), `a ${g("2")}`);
+  // 바탕 두 줄 이상이 바뀐 덩어리는 예전처럼 AI
+  assert.equal(C.resolveMarkdownAdds(["<<<<<<< HEAD", "x1", "y1", "||||||| b", "x", "y", "=======", "x2", "y2", ">>>>>>> m"].join("\n")), null);
+  // 바탕 한 줄인데 합칠 수 없으면 null
+  assert.equal(C.resolveMarkdownAdds(["<<<<<<< HEAD", "A", "||||||| b", "a", "=======", "B", ">>>>>>> m"].join("\n")), null);
+  // #859 검수 지적: 양쪽이 같은 새 줄을 앞에 더하고 바탕 줄을 서로 다르게 고침 → 두 고침이 다 남으면 안 됨(AI에게)
+  assert.equal(C.resolveMarkdownAdds(["<<<<<<< HEAD", "## Policy", "Policy: ours", "||||||| b", "Policy: old", "=======", "## Policy", "Policy: theirs", ">>>>>>> m"].join("\n")), null);
+  const gl = `x ${g("1")}`;
+  assert.equal(C.resolveMarkdownAdds(["<<<<<<< HEAD", "## 새 줄", `x ${g("2")}`, "||||||| b", gl, "=======", "## 새 줄", `y ${g("1")}`, ">>>>>>> m"].join("\n")), null, "생성 구간 줄이어도 같은 새 줄을 앞에 더하면 AI");
+  assert.equal(C.genLineHunk(gl, "새 줄", `x ${g("2")}`), false, "한쪽 첫 줄에 생성 구간이 없으면 바탕 줄을 고친 게 아님");
+  assert.equal(C.genLineHunk("a", "b", "c"), false, "생성 구간 없는 줄");
+  assert.equal(C.genLineHunk(gl, `X ${g("1")}`, `x ${g("2")}`), true);
 });
 
 test("resolveMarkdownAdds (2.100.4): add/add with the same opening lines keeps the shared heading once (sandbox S8d)", () => {
