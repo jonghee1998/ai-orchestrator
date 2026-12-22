@@ -5,7 +5,7 @@ _마지막 갱신: 2026-12-18 (KST)_
 새 대화를 시작하면 PM(Claude)은 이 파일, 사용자 지침 장부 `docs/pm/rules.md`, 각 프로젝트 저장소의 `docs/PM_HANDOFF.md`를 먼저 읽는다. 사용자가 새 지침(일정·하지 마·방식)을 주면 그 자리에서 장부에 원문으로 한 줄 넣고, 주간 점검은 `docs/pm/weekly-review.md`에 남긴다.
 
 ## 현재 상태
-- 상황판 v2.146.7 (엔진 <!-- gen:engine-version -->2.155.0<!-- /gen:engine-version -->). 최근 반영 내용:
+- 상황판 v2.146.7 (엔진 <!-- gen:engine-version -->2.156.0<!-- /gen:engine-version -->). 최근 반영 내용:
   - 상황판 2.146.7: 건강검진 checkRepo가 순찰·실행 실패·지킴이·호출 파일 조회 하나의 실패로 이미 읽은 결과를 버리던 것을 고침(일부만 읽힌 순찰은 36회 이상일 때만 판정, 실행 실패를 못 읽어도 순찰은 판정). 재발 방지: `scripts/health.test.mjs`.
   - 상황판 2.146.6: 건강검진이 같은 묶음에서 실패→성공→실패일 때 앞 실패를 미회복으로 세던 것을 실패마다 판정하도록 고침. 재발 방지: `scripts/health.test.mjs`.
   - 상황판 2.146.5: 엔진 카나리가 시험장 주간 잠금 대기 시간을 2시간 제한·다시 붙이기 판단에서 뺌(잠금이 풀린 직후 fail 하던 것), 대기 기록이 깨지면 바로 중단. 재발 방지: `scripts/canary.test.mjs`.
@@ -15,6 +15,7 @@ _마지막 갱신: 2026-12-18 (KST)_
   - 2.106.2 "주간 잠금 선택 칸 높이 낮춤": 사용자 12-18 "높이를 한 8%만 줄여볼래? 사실 지금은 너무높아", 44px 사진에 "좀만 더 줄여줘" → select `h-12`(48px) → `h-10`(40px), `leading-[2.5rem]`. 재발 방지: `scripts/screens/run.mjs`가 크롬 360·390·430과 WebKit 360·390에서 높이 40~42px(`CAP_MIN_H`·`CAP_MAX_H`) 밖이면 실패(얇음·너무 높음 둘 다), `scripts/screens-webkit.test.mjs`.
   - 지킴이 2.146.2: 먼저 돌던 지킴이가 다른 지킴이 코드면 새 지킴이가 물러나지 않음(11:32 새 코드로 넘겼는데 옛 지킴이 때문에 물러난 일).
   - 지킴이 2.146.1: 시험장 시험 스위치(주간 잠금 흉내)가 끝나 시험장 묶음이 사라져도 프로젝트 묶음 잠금으로 판단해 깨움(시험장 #925에서 못 깨운 것).
+  - 엔진 2.156.0: 순찰 G7이 마지막 감사·수정 실행(plan-review·plan-revise, run-name "… #N")이 실패·취소·건너뜀(잠금 등)이면 120분 대신 15분(`TIMERS.planRunFailMin`) 뒤 다시 부름(허브 #710·#778 각 약 2시간 멈춤). 잠금·일시정지 중엔 안 부르고, 하루 3번(`PLAN_QUICK_MAX`, 표시 `orch-plan-quick`은 G7 횟수와 따로) 뒤 한 번 알리고 120분 규칙. 최종 PR은 지금 head 검수 FAIL이면 CI를 기다리지 않고 바로 고침(스텝의 2.99.0 규칙과 같음, 퀀트 #633 7.7분·#612 4.3분). 재발 방지: reconcile.test "G7 빠른 다시 부르기", flow.test "G7 빠른 다시 부르기" 2개·"2.156.0 final PR" 2개.
   - 엔진 2.155.0: 화면 사진 갈래 한도를 한 장 3→10MB·한 번 8→24MB·갈래 150→400MB로 올림(#819에서 세로로 긴 패치노트 사진 3장이 3MB를 넘어 빠짐). 재발 방지: screens-publish.test "세로로 긴 화면"(4.5MB·9MB 올라감, 10MB+1 빠짐, 한도 사이 관계).
   - 엔진 2.153.0: 화면 사진을 저장소 갈래 `orch-screens`(`pr-<번호>/<커밋 7자>/`, PNG + index.json, 맨 위 manifest.json)에 올림 — 엔진 본문 engine-orchestrator.yml의 `screens-publish` 잡이 ci가 끝나면(workflow_run, 같은 저장소 PR만) 그 실행의 screens artifact를 받아 `scripts/orch/screens-publish.mjs`가 폰 폭(사파리·크롬 390·360·430)만 골라 올림(한 장 10MB·한 번 24MB·60장(2.155.0), 14일·PR당 최근 2묶음·갈래 400MB 넘으면 지움, 부모 없는 커밋 하나로 강제 갱신). GITHUB_TOKEN은 읽기만, 쓰기는 BOT_PAT을 그 한 단계에만, 실패해도 continue-on-error. PM은 `node scripts/orch/fetch-screens.mjs <owner/repo> <PR> [폴더] [--sha 커밋]`(contents·git blobs API만). 사진 확인 글에도 위치·명령 줄. 계기: PM 환경이 artifact blob 주소를 못 열어 사진을 못 봄. 재발 방지: screens-publish.test·fetch-screens.test.
   - 엔진 2.154.0: 시험장 전용 시험 스위치 `"handoff":true`(`.github/orch-test-switches.json`, `test-switches.mjs` `handoffOn`). 켜지면 구현·수정·충돌 해결·최종 수정 지시의 인수인계 글(.orch/SUMMARY.md) 양식이 handoff 다섯 절(`## 변경 요약`=한 일, `## 정한 것과 이유`, `## 안 한 것·남은 것`, `## 다음 단계가 알아야 할 것`, `## 완료 기준 확인`=확인 방법, 40줄·3000자 안)로 바뀌고, 구현 회차는 통과한 앞 스텝 PR(본문·PR 연 계정의 엔진 댓글 중 최신)의 남은 것·알아야 할 것을, 일반 스텝 수정은 이 스텝 PR의 세 절을 '## 작업 규칙' 앞에 그대로 붙임(글 하나 1500자·전체 4000자, `core.handoffPrompt`). 실행 기록에 '시험 스위치 handoff: 인수인계 글 handoff 양식 …' 한 줄. 꺼짐·시험장 밖·기한 지남이면 지시가 전과 같음. 전 프로젝트 적용은 시험장 전후 비교 뒤 사용자 결정. 재발 방지: `handoff-switch.test` 14개.
