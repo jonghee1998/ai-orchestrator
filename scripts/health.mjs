@@ -18,6 +18,7 @@ import { client } from "./orch/github.mjs";
 import { projectCaller } from "./engine-callers.mjs";
 import { envViolations } from "./orch/doc-sync.mjs";
 import { runState, blockedMinutes } from "./orch/core.mjs";
+import { isoTime } from "./orch/iso-time.mjs";
 
 export const HEALTH_LABEL = "orch:health";
 export const ALERT_LABELS = ["orch:alert", "orch:setup", "orch:token"];
@@ -41,23 +42,8 @@ const ICON = { info: "ℹ️", green: "🟢", yellow: "🟡", red: "🔴" };
 export const DENIED_WARN = 10;
 /** 2.96.0: 멈춘 계획을 사람에게 알리는 시각(시간). PM 자동 재개는 멈춘 뒤 30분 안(parkMin)에 끝나므로 그 뒤는 사람 몫. 점검 간격(3시간)과 같게. */
 export const WAIT_TELL_H = 3;
-const ISO_RE = /^(\d{4}|[+-]\d{6})-(\d{2})-(\d{2})T(\d{2}):(\d{2}):(\d{2})(\.\d{1,9})?(Z|[+-](\d{2}):(\d{2}))$/;
-const daysInMonth = (y, m) => (m === 2 ? ((y % 4 === 0 && y % 100 !== 0) || y % 400 === 0 ? 29 : 28) : [4, 6, 9, 11].includes(m) ? 30 : 31);
-
-/**
- * 2.144.6: 시각 읽기는 이 함수 하나. 시간대(Z 또는 ±hh:mm)가 붙은 ISO 8601 문자열이고 실제 있는 날짜일 때만 밀리초를 돌려주고,
- * 그 밖(문자열 아님·형식 다름·없는 날짜·범위 밖 시·분·초·오프셋·표현 못 하는 시각)은 NaN(= 깨진 시각). 미래 시각도 유효.
- */
-export function isoTime(value) {
-  if (typeof value !== "string") return NaN;
-  const m = ISO_RE.exec(value);
-  if (!m) return NaN;
-  const [y, mo, d, h, mi, s] = m.slice(1, 7).map(Number);
-  if (mo < 1 || mo > 12 || d < 1 || d > daysInMonth(y, mo) || h > 23 || mi > 59 || s > 59) return NaN;
-  if (m[8] !== "Z" && (Number(m[9]) > 23 || Number(m[10]) > 59)) return NaN;
-  const t = Date.parse(value);
-  return Number.isFinite(t) ? t : NaN;
-}
+// 2.152.0: 시각 읽기는 scripts/orch/iso-time.mjs 한 곳(deploy-verify.mjs도 같은 함수). canary·health.test가 여기서 가져가므로 그대로 내보낸다.
+export { isoTime };
 
 export const kstDay = (ms) => new Date(ms + KST).toISOString().slice(0, 10);
 

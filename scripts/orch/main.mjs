@@ -32,6 +32,7 @@ import { SCREEN_OK, SCREEN_REVIEW, screenAskMark, screenGateFiles, screenApprove
 import { isMockup, mockupProblems, mockupOutside, MOCKUP_MARK, mockupPhotoReuse, addedScreensText, SCREENS_LIST_DIR } from "./mockup.mjs";
 import { routesOf as pageRoutesOf, routeCovered, skipped as routeSkipped } from "./screen-routes.mjs";   // 2.143.0 화면 시안
 import { OUTSIDE_LABEL, OUTSIDE_MARK, PM_LABEL as OUTSIDE_PM_LABEL, outsidePrs, listedNumbers, outsideLine, outsideBody, uiOf } from "./outside-work.mjs";
+import { outputWriter } from "./gh-output.mjs";
 
 const env = process.env;
 const REPO = env.GITHUB_REPOSITORY;
@@ -55,12 +56,7 @@ const now = () => new Date().toISOString();
 const SW = () => C.readSwitches(env);
 const log = (...a) => console.log("[orch]", ...a);
 
-function setOutput(key, value) {
-  const v = String(value ?? "");
-  if (!env.GITHUB_OUTPUT) return log(`output ${key}=${v.slice(0, 200)}`);
-  const delim = `ORCH_${Math.random().toString(36).slice(2)}`;
-  fs.appendFileSync(env.GITHUB_OUTPUT, `${key}<<${delim}\n${v}\n${delim}\n`);
-}
+const setOutput = outputWriter("orch");   // 2.152.0: GitHub 출력 쓰기는 gh-output.mjs 한 곳
 
 function git(...args) {
   return execFileSync("git", args, { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }).trim();

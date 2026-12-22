@@ -17,6 +17,7 @@ import { applyWeeklyLock } from "./weekly-lock.mjs";
 import { hasPreflightLine } from "./pm-preflight.mjs";
 import { WORDING_REVIEW } from "./wording.mjs";
 import { SCREEN_REVIEW, screenAskMark, screenGateFiles, screenApproved, screenAskText } from "./screen-gate.mjs";
+import { outputWriter } from "./gh-output.mjs";
 
 export const PM_LABEL = "orch:pm";
 /** 엔진 자신이 만드는 체크(판정에서 뺌). main.mjs SELF_CHECKS와 같다.
@@ -203,12 +204,7 @@ export function pmReviewPrompt(pr, codexFindings = [], previous = []) {
   ].join("\n\n");
 }
 
-function setOutput(key, value) {
-  const v = String(value ?? "");
-  if (!process.env.GITHUB_OUTPUT) return console.log(`[pm-merge] ${key}=${v.slice(0, 200)}`);
-  const delim = `PMM_${Math.random().toString(36).slice(2)}`;
-  fs.appendFileSync(process.env.GITHUB_OUTPUT, `${key}<<${delim}\n${v}\n${delim}\n`);
-}
+const setOutput = outputWriter("pm-merge");   // 2.152.0: GitHub 출력 쓰기는 gh-output.mjs 한 곳
 
 async function reviewPrepare() {
   const env = process.env;

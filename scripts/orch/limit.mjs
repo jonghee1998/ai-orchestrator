@@ -10,6 +10,7 @@
 
 import fs from "node:fs";
 import { pathToFileURL } from "node:url";
+import { writeOutput } from "./gh-output.mjs";   // 2.152.0: GitHub 출력 쓰기 한 곳
 
 const OK_STATUS = new Set(["allowed", "allowed_warning"]);
 const MAX_WAIT_MS = 8 * 24 * 3600 * 1000;   // longest window is 7 days; anything later is nonsense
@@ -72,9 +73,9 @@ if (import.meta.url === pathToFileURL(process.argv[1] ?? "").href) {
   try { text = fs.readFileSync(process.argv[2], "utf8"); } catch { /* no transcript */ }
   const until = limitUntil(text);
   console.log(`[limit] ${until ? `usage limit until ${until}` : "no usage limit"}`);
-  if (until && process.env.GITHUB_OUTPUT) fs.appendFileSync(process.env.GITHUB_OUTPUT, `until=${until}\n`);
+  if (until) writeOutput("until", until);
   if (!until && authFailed(text)) {
     console.log("[limit] Claude 로그인 열쇠가 거절됨");
-    if (process.env.GITHUB_OUTPUT) fs.appendFileSync(process.env.GITHUB_OUTPUT, "auth=failed\n");
+    writeOutput("auth", "failed");
   }
 }

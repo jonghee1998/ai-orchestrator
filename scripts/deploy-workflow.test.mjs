@@ -69,6 +69,9 @@ function runCount({ tag, commitsAfterTag = 0, every = "10", force = "false", fil
   }
   mkdirSync(join(dir, "scripts"), { recursive: true });
   copyFileSync(new URL("./deploy-verify.mjs", import.meta.url), join(dir, "scripts", "deploy-verify.mjs"));
+  // 2.152.0: deploy-verify.mjs는 시각 읽기를 scripts/orch/iso-time.mjs에서 가져온다(deploy.yml은 저장소 전체를 받음).
+  mkdirSync(join(dir, "scripts", "orch"), { recursive: true });
+  copyFileSync(new URL("./orch/iso-time.mjs", import.meta.url), join(dir, "scripts", "orch", "iso-time.mjs"));
   const out = join(dir, "out"), sum = join(dir, "sum");
   writeFileSync(out, ""); writeFileSync(sum, "");
   execFileSync("bash", ["-e", "-c", countScript()], {

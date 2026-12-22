@@ -13,6 +13,7 @@ import { readSwitches, gateReason, resolveModel, MODEL_FABLE, MODEL_HEAVY, MODEL
 import { POLICY } from "./models.mjs";
 import { applyWeeklyLock } from "./weekly-lock.mjs";
 import { swapModelArgs, swapModel } from "./test-switches.mjs";
+import { writeOutputs } from "./gh-output.mjs";   // 2.152.0: GitHub 출력 쓰기 한 곳
 
 export const KINDS = ["sonnet", "opus", "fable", "codex"];
 
@@ -37,7 +38,7 @@ export function decideGate(kind, env = {}, nowMs = Date.now()) {
 function main() {
   const d = decideGate(process.argv[2], process.env);
   const out = [`run=${d.run}`, `args=${d.args}`, `model=${d.model}`, `reason=${d.reason}`].join("\n") + "\n";
-  if (process.env.GITHUB_OUTPUT) fs.appendFileSync(process.env.GITHUB_OUTPUT, out);
+  writeOutputs({ run: d.run, args: d.args, model: d.model, reason: d.reason });
   process.stdout.write(out);
   if (!d.run && process.env.GITHUB_STEP_SUMMARY) fs.appendFileSync(process.env.GITHUB_STEP_SUMMARY, `⏸️ AI 단계 건너뜀: ${d.reason}\n`);
 }

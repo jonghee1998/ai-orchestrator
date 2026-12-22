@@ -92,7 +92,14 @@ function cli(d) {
   const out = path.join(d, ".out");
   fs.writeFileSync(out, "");
   run("node", [CLI, "main"], { cwd: d, encoding: "utf8", env: { ...process.env, GITHUB_EVENT_NAME: "pull_request", GITHUB_OUTPUT: out, GITHUB_STEP_SUMMARY: "" } });
-  return Object.fromEntries(fs.readFileSync(out, "utf8").trim().split("\n").map((l) => l.split(/=(.*)/s).slice(0, 2)));
+  // 2.152.0: 출력은 gh-output.mjs의 여러 줄 형식(key<<구분자 / 값 / 구분자). 옛 key=value 줄도 읽는다.
+  const lines = fs.readFileSync(out, "utf8").split("\n"), o = {};
+  for (let i = 0; i < lines.length; i++) {
+    const m = /^([\w-]+)<<(.+)$/.exec(lines[i]);
+    if (m) { const v = []; for (i++; i < lines.length && lines[i] !== m[2]; i++) v.push(lines[i]); o[m[1]] = v.join("\n"); continue; }
+    const kv = /^([\w-]+)=(.*)$/.exec(lines[i]); if (kv) o[kv[1]] = kv[2];
+  }
+  return o;
 }
 
 test("2.101.0 (PR #654 지적): 데이터 파일을 화면 경로로 옮겨도(이름 바꾸기) 전체 테스트", () => {
