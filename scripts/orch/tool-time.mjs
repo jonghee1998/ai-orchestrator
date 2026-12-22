@@ -83,7 +83,9 @@ export function hookRecord(input, nowMs = Date.now()) {
 
 /**
  * 기록 줄들 → 모양별 합계. 앞뒤를 tool_use_id로 짝짓는다(없으면 같은 모양의 가장 오래된 열린 앞 기록).
- * 짝이 없는 앞 기록(작업이 그 도구에서 끝남)은 마지막 기록 시각까지로 세고 '끝나지 않음'으로 표시한다.
+ * 짝이 없는 앞 기록은 '끝나지 않음'으로 표시하고, 그 뒤 1초 넘어 처음 온 기록(다음 도구 호출)까지만 센다. 그 뒤 기록이 없으면
+ * (작업이 그 도구에서 끝남) 마지막 시각까지. 2.174.0: 권한에 막힌 명령은 PermissionDenied 훅도 안 오는 경우가 있어(퀀트 #666 검수 —
+ * `mkdir && …` 하나가 1분 05초로 찍힘) 작업 끝까지 세면 부풀었다. 1초는 한 번에 같이 부른 호출(같은 순간의 앞 기록)을 건너뛰려는 여유.
  * @returns {{total:number, calls:number, rows:{shape:string, ms:number, n:number, open:number, fail:number}[]}}
  */
 export function summarize(lines, { endMs = null } = {}) {
@@ -108,7 +110,9 @@ export function summarize(lines, { endMs = null } = {}) {
     if (pre) add(pre.shape, r.t - pre.t, false, r.fail === true);
   }
   const last = Number.isSafeInteger(endMs) && endMs >= 0 ? endMs : recs.at(-1)?.t ?? 0;
-  for (const q of open.values()) for (const pre of q) add(pre.shape, last - pre.t, true);
+  const OPEN_GRACE_MS = 1_000;
+  const nextAfter = (t) => recs.find((x) => x.t > t + OPEN_GRACE_MS)?.t ?? null;
+  for (const q of open.values()) for (const pre of q) { const next = nextAfter(pre.t); add(pre.shape, (next != null && next < last ? next : last) - pre.t, true); }
   const list = [...rows.values()].sort((a, b) => b.ms - a.ms);
   return { total: list.reduce((s, r) => s + r.ms, 0), calls: list.reduce((s, r) => s + r.n, 0), rows: list };
 }
