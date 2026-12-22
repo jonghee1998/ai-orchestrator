@@ -115,10 +115,25 @@ jobs:
           key: playwright-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('package-lock.json') }}
       # 2.158.0: 설치는 보통 1분 안(중간값 0.4·최대 1.1분)인데 드물게 11~20분 멈췄다. continue-on-error라 끝내 실패해도 설치 실패와 같이 작업은 계속.
       # 2.170.0: 엔진 공통 pw-install.sh — 6분에 끊고 남은 apt-get·dpkg 정리 뒤 한 번 더(#847, 전엔 한 번 끊기면 화면 확인 없이 진행).
+      # 2.178.0: 시스템 패키지(.deb) 보관(프로젝트 CI와 같은 열쇠 앞부분 — webkit 보관본도 꺼내 씀). 못 꺼내도 설치는 그대로.
+      - name: Playwright browser (system package cache key)
+        id: aptkey
+        if: steps.prep.outputs.skip != 'true' && steps.prep.outputs.screen == 'true'
+        run: echo "key=orch-apt-${ImageOS:-x}-${ImageVersion:-x}-$(uname -m)" >> "$GITHUB_OUTPUT"
+      - name: Playwright browser (system package cache)
+        if: steps.prep.outputs.skip != 'true' && steps.prep.outputs.screen == 'true'
+        continue-on-error: true
+        uses: actions/cache@v4
+        with:
+          path: ~/.orch-apt
+          key: ${{ steps.aptkey.outputs.key }}-c-${{ hashFiles('package-lock.json') }}
+          restore-keys: ${{ steps.aptkey.outputs.key }}-
       - name: Playwright browser (screen check)
         if: steps.prep.outputs.skip != 'true' && steps.prep.outputs.screen == 'true'
         continue-on-error: true
         timeout-minutes: 17
+        env:
+          PW_APT_CACHE: ~/.orch-apt
         run: bash "$RUNNER_TEMP/orch/pw-install.sh" chromium
       - name: Set up Python (repos with requirements.txt)
         id: py
