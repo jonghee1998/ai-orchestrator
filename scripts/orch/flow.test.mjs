@@ -5847,3 +5847,42 @@ test("2.184.0 [구조] 저장 경합: 처리 중에 다른 줄이 다른 값만 
   assert.ok(state(n).finalPr, "검수 통과로 최종 PR이 열림(내 변경)");
   assert.equal(state(n).probe2184, "다른 줄이 쓴 값", "다른 줄이 바꾼 값을 되돌리지 않음");
 });
+
+// 2.184.0 검수 #874: 최종 단계(finalizing)에서 최종 PR CI 실패를 처리하는 중(check-runs를 읽은 뒤) 다른 줄이 run을 멈추거나 끝내면,
+// 처음 판은 늦은 저장이 fixing으로 덮어쓰고 고치기 작업까지 새로 맡겼다. 이제 이벤트를 버려 상태가 그대로이고 고치기도 안 맡긴다.
+test("2.184.0 [구조] 저장 경합(최종 단계): finalizing 처리 중 다른 줄이 blocked·done으로 바꾸면 fixing으로 덮어쓰지 않고 고치기도 안 맡김(자동 모드 CI 고치기 경로)", async () => {
+  await withSwitches({ ORCH_AUTO: "on" }, async () => {
+  for (const to of ["blocked", "done"]) {
+    closeOthers();
+    const issue = db.newIssue(plan(1));
+    const n = issue.number;
+    await go(issue);
+    const h = to === "blocked" ? "d6" : "d7";
+    db.refs[C.stepBranch(n, 1)] = H(h);
+    await publish(n, "implement", 1);
+    ciPass(H(h));
+    await codexSays(state(n).pr, H(h), "completed", false);
+    assert.equal(state(n).status, "finalizing");
+    const final = db.issues[state(n).finalPr];
+    const fail = [{ name: "test", status: "completed", conclusion: "failure", html_url: "u" }];
+    let flipped = false;
+    Object.defineProperty(db.checks, final.head.sha, {
+      configurable: true, enumerable: true,
+      get() {
+        if (!flipped) {
+          flipped = true;
+          const st = { ...state(n), status: to, reason: `다른 줄이 ${to}`, updatedAt: new Date(Date.now() + 60_000).toISOString() };
+          db.issues[n].body = C.composeBody(db.issues[n].body, C.parsePlan(db.issues[n].body).plan, st);
+        }
+        return fail;
+      },
+    });
+    const before = db.dispatches.length;
+    await ciDone(final.number).catch((e) => assert.equal(e.name, "HaltedRace", e.message));
+    assert.equal(state(n).status, to, `${to}를 fixing으로 덮어쓰지 않음`);
+    assert.equal(state(n).reason, `다른 줄이 ${to}`);
+    assert.equal(db.dispatches.length, before, "고치기 작업을 새로 맡기지 않음");
+    delete db.checks[final.head.sha];
+  }
+  });
+});
