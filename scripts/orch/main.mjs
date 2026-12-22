@@ -473,8 +473,11 @@ async function dispatchWork(run, mode) {
     return false;
   }
   await releaseHold(run);
+  // 2.166.0: 맡긴 시각(dispatchedAt)을 먼저 저장하고 나서 앞 실행을 멈추고 맡긴다 — 멈춘 실행의 결과가 저장 전에 와서
+  // 옛 시각으로 판정되면 run을 멈출 수 있다(#840 검수 지적). 저장이 실패하면 멈추지 않고 예전처럼 맡기기만.
   const at = now();
-  await cancelSupersededWork(run, at);   // 2.166.0
+  const fenced = await save(run, { dispatchedAt: at }).then(() => true, (e) => (log(`dispatchedAt save failed: ${e.message}`), false));
+  if (fenced) await cancelSupersededWork(run, at);
   await ro().post("/actions/workflows/claude-work.yml/dispatches", {
     ref: "main",
     inputs: {
@@ -485,9 +488,8 @@ async function dispatchWork(run, mode) {
       ...pinInputs(run),
     },
   });
-  // 2.166.0: 새로 맡긴 시각. 결과를 올릴 때 이보다 1분 넘게 먼저 만들어진 실행은 낡은 실행(core.staleWork).
+  // 결과를 올릴 때 dispatchedAt보다 1분 넘게 먼저 만들어진 실행은 낡은 실행(core.staleWork).
   // 재개가 도는 실행을 그대로 기다릴 때(continueAt)는 맡기지 않으므로 바뀌지 않는다(#839 검수 지적: requestedAt은 그때도 바뀜).
-  await save(run, { dispatchedAt: at }).catch((e) => log(`dispatchedAt save failed: ${e.message}`));
   return true;
 }
 
@@ -2769,7 +2771,8 @@ async function publish() {
   const workCreatedAt = env.GITHUB_RUN_ID ? (await ro().get(`/actions/runs/${env.GITHUB_RUN_ID}`).catch(() => null))?.created_at ?? null : null;
   if (C.staleWork({ runCreatedAt: workCreatedAt, requestedAt: st.dispatchedAt })) {
     return log(`work run ${env.GITHUB_RUN_ID} (created ${workCreatedAt}) is older than the latest dispatch (${st.dispatchedAt}); not publishing its ${env.WORK_RESULT} result`);
-  }  if (env.WORK_RESULT !== "success" && env.PREP_KIND === "plan") {
+  }
+  if (env.WORK_RESULT !== "success" && env.PREP_KIND === "plan") {
     // 2.100.9: 준비 때는 계획이 깨져 있었지만 지금은 읽힌다(그사이 사람이 고침) — 낡은 준비 오류로 멈추지 않고 다시 맡긴다.
     // 최종 PR 수정(충돌·CI·검수 지적) 실패 처리보다 먼저 봐야 그 표시(ciFix 등)와 원래 작업이 남는다(PR #649 검수).
     await save(run, { requestedAt: now(), redispatchedAt: null }, `▶️ 계획이 다시 읽혀 Step ${step} 작업을 다시 맡깁니다.`);

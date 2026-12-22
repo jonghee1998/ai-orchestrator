@@ -216,7 +216,7 @@ function fakeGitHub() {
     if (p === "/actions/workflows/pm-unblock.yml/dispatches") { (db.unblocks ??= []).push(body.inputs); return json(204); }
     if (p === "/actions/workflows/pm-merge.yml/dispatches") { db.pmMerges = (db.pmMerges ?? 0) + 1; return json(204); }
     if ((m = /^\/actions\/runs\/(\d+)$/.exec(p))) return db.runs?.[m[1]] ? json(200, db.runs[m[1]]) : json(404, {});
-    if ((m = /^\/actions\/runs\/(\d+)\/cancel$/.exec(p)) && method === "POST") { if (db.failCancel) return json(409, { message: "Cannot cancel" }); (db.cancelledRuns ??= []).push(Number(m[1])); return json(202, {}); }   // 2.166.0 failCancel
+    if ((m = /^\/actions\/runs\/(\d+)\/cancel$/.exec(p)) && method === "POST") { if (db.failCancel) return json(409, { message: "Cannot cancel" }); (db.cancelledRuns ??= []).push(Number(m[1])); if (db.onCancel) await db.onCancel(Number(m[1])); return json(202, {}); }   // 2.166.0 failCancel·onCancel
     if (p === "/actions/workflows/claude-review.yml/runs") {
       const status = u.searchParams.get("status");
       return json(200, { workflow_runs: page > 1 ? [] : (db.reviewRuns ?? []).filter((w) => !status || w.status === status) });
@@ -5655,4 +5655,30 @@ test("2.166.0 [순서] 계획이 깨져 멈췄다 재개하며 도는 실행을 
     db.issues[n].state = "closed";
   });
   closeOthers();
+});
+
+test("2.166.0 [순서] 다시 맡길 때 맡긴 시각을 먼저 저장한 뒤 앞 실행을 멈춤 — 멈춘 실행의 결과가 맡기기 전에 와도 run을 멈추지 않음(#840 검수 지적)", async () => {
+  closeOthers();
+  const issue = db.newIssue(plan(1));
+  const n = issue.number;
+  await goAgain(issue);
+  for (let i = 0; i < 3; i++) await publish(n, "implement", 1, { WORK_RESULT: "failure", LIMIT_UNTIL: "", CLAUDE_AUTH: "" });
+  assert.equal(state(n).status, "blocked");
+  setDispatchedAt(n, new Date(Date.now() - 30 * 60_000).toISOString());   // 앞서 맡긴 시각
+  const oldAt = new Date(Date.now() - 29 * 60_000).toISOString();   // 그 맡김으로 만들어진(당시엔 지금 것이던) 실행
+  db.workRuns = [{ id: 7201, status: "in_progress", display_title: `claude-work #${n} implement step 1`, created_at: oldAt }];
+  db.cancelledRuns = [];
+  // 멈추기 요청이 오면 그 자리에서(맡기기 전) 멈춘 실행의 결과가 올라온다
+  db.onCancel = async () => { await withWorkRun(7201, oldAt, () => publish(n, "implement", 1, { WORK_RESULT: "cancelled", LIMIT_UNTIL: "", CLAUDE_AUTH: "" })); };
+  const before = (db.comments[n] ?? []).length;
+  try {
+    await goAgain(db.issues[n]);
+    assert.deepEqual(db.cancelledRuns, [7201]);
+    // 옛 코드는 '⛔ 중단'을 남긴 뒤 뒤늦은 저장이 상태를 덮어써 겉으로만 implementing이었다 — 중단 글 자체가 없어야 한다
+    assert.ok(!(db.comments[n] ?? []).slice(before).some((c) => String(c.body).includes("⛔ **중단**")), "멈춘 실행의 취소 결과로 중단 글을 남기지 않음");
+    assert.equal(state(n).status, "implementing", "멈춘 실행의 취소 결과로 멈추지 않음");
+    assert.ok(!labels(n).includes("orch:blocked"));
+  } finally {
+    db.onCancel = null; db.workRuns = []; db.cancelledRuns = [];
+  }
 });
