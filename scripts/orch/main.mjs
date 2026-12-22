@@ -25,7 +25,7 @@ import { noteBlock, nextBlocks, reasonKey, openAlert, ALERT_LABEL, alertSettled,
 import { PLAN_MARK as AUTO_PLAN_MARK } from "./plan-next.mjs";
 import { catchUpRunBranch } from "./run-catchup.mjs";
 import { previousReviews, planHash, autoNext, roundCap, MAX_ROUNDS } from "./plan-review.mjs";
-import { readTestSwitches, fakeLimitTranscript, swapModelArgs, swapModel } from "./test-switches.mjs";
+import { readTestSwitches, fakeLimitTranscript, swapModelArgs, swapModel, handoffOn } from "./test-switches.mjs";
 import { applyWeeklyLock } from "./weekly-lock.mjs";
 import { countAutoResumes, MAX_AUTO_RESUMES } from "./pm-unblock.mjs";
 import { SCREEN_OK, SCREEN_REVIEW, screenAskMark, screenGateFiles, screenApproved, screenAskText } from "./screen-gate.mjs";
@@ -2210,7 +2210,7 @@ async function prepare() {
     return;
   }
 
-  let branch, prompt;
+  let branch, prompt, ownPr = null;   // ownPr: 2.154.0 handoff 시험 — 고치는 회차의 이 스텝 PR
   if (mode === "implement") {
     branch = C.stepBranch(n, step, st.attempt ?? 1);
     // 2.100.6: 통합 브랜치가 지워졌으면 git fetch가 죽어 'Claude 작업 실행이 실패'로만 멈추고 PM 진단이 세 번 같은 실패를 되풀이했다
@@ -2279,6 +2279,7 @@ async function prepare() {
     prompt = withToolGuide(C.finalReviewFixPrompt(run.plan, { findings: inline, reviewBodies: reviews, round: st.retries ?? 1, maxRetries: run.plan.max_retries }), run.plan, step, "fix", []);
   } else {
     const pr = await gh().get(`/pulls/${st.pr}`);
+    ownPr = pr;
     branch = pr.head.ref;
     git("fetch", "origin", branch);
     git("checkout", "-B", branch, `origin/${branch}`);
@@ -2313,6 +2314,12 @@ async function prepare() {
       if (cu.ok) fs.writeFileSync(path.join(env.RUNNER_TEMP ?? ".", "review-base-codex.md"), C.reviewPrompt(run.plan, step, git("rev-parse", "HEAD"), { reviewer: "codex" }));
       else log(`Codex 미리 검수 안 함(${cu.why}${cu.until ? ` ~${cu.until}` : ""}) — 미리 검수는 Claude가 함`);
     } catch (e) { log(`Codex 미리 검수 지시 못 만듦(건너뜀): ${e.message}`); }
+  }
+  // 2.154.0 시험장 전용 handoff 시험(test-switches.mjs "handoff":true): 인수인계 글 양식을 handoff 다섯 절로 바꾸고 앞 글을 그대로 넘긴다.
+  // 스위치가 꺼졌거나 다른 저장소면 이 블록을 건너뛰어 지시가 전과 글자 하나까지 같다(test-switches.test 'handoff 꺼짐').
+  if (handoffOn(env) && !isMockup(run.plan)) {
+    try { prompt = await applyHandoff(prompt, run, st, step, mode, ownPr); }
+    catch (e) { log(`시험 스위치 handoff: 적용 못 함(전 양식 그대로): ${e.message}`); }
   }
   const impl = env.IMPL === "codex" ? "codex" : "claude";
   setOutput("impl", impl);
@@ -2382,6 +2389,35 @@ function withToolGuide(prompt, plan, stepId, mode, ciFailed) {
     log(`tool guide skipped: ${e.message}`);
     return prompt;
   }
+}
+
+/**
+ * 2.154.0 시험장 handoff 시험: 구현 회차는 통과한 앞 스텝 PR(본문·엔진 댓글)의 '안 한 것·남은 것'·'다음 단계가 알아야 할 것'을,
+ * 고치는 회차(일반 스텝 수정)는 이 스텝 PR의 '정한 것과 이유'까지 그대로 넘긴다. 읽기 실패한 PR은 건너뛴다(글 없이 양식만 바뀜).
+ */
+async function applyHandoff(prompt, run, st, step, mode, ownPr) {
+  const prev = [];
+  let own = "";
+  const readPr = async (num, names) => {
+    const pr = await gh().get(`/pulls/${num}`, { allow404: true });
+    if (!pr) return "";
+    const comments = await gh().all(`/issues/${num}/comments`).catch(() => []);
+    return C.latestHandoff(pr.body, comments, pr.user?.login ?? "", names);
+  };
+  if (mode === "implement") {
+    for (const s of C.handoffPrevSteps(run.plan, st.passed, step, run.lane != null)) {
+      const note = await readPr(s.pr, C.HANDOFF_NEXT).catch(() => "");
+      if (note) prev.push({ ...s, note });
+    }
+  } else if (ownPr) {
+    const comments = await gh().all(`/issues/${ownPr.number}/comments`).catch(() => []);
+    own = C.latestHandoff(ownPr.body, comments, ownPr.user?.login ?? "", C.HANDOFF_OWN);
+  }
+  const r = C.handoffPrompt(prompt, { prev, own });
+  log(r.applied
+    ? `시험 스위치 handoff: 인수인계 글 handoff 양식 (앞 스텝 글 ${prev.length}개${own ? "·지난 회차 글 1개" : ""})`
+    : "시험 스위치 handoff: 이 지시엔 인수인계 양식 줄이 없어 그대로");
+  return r.prompt;
 }
 
 function readNote(file) {
