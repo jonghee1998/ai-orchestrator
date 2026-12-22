@@ -9,10 +9,12 @@
 import fs from "node:fs";
 import { pathToFileURL } from "node:url";
 import { client } from "./github.mjs";
+import { writeMarker, readMarker } from "./markers.mjs";   // 2.159.0 표식 한 곳(오류 글에 -->가 있어도 읽힘)
+import { kst as kstText } from "./iso-time.mjs";   // 2.159.0 한국 시각 한 곳
+import { events } from "./limit.mjs";
 import { CODEX_BOT, isCodexLimitNotice, codexLimitUntil, codexLimitMemo, codexMemoWhy, CODEX_LIMIT_LABEL, quotaExhausted, fullWithoutReset } from "./core.mjs";
 
 export const USAGE_LABEL = "orch:usage";
-const MARK_RE = /<!-- orch-usage:v1 ([\s\S]*?) -->/;
 
 // rate_limit_event utilization is a 0–1 fraction (same as the anthropic-ratelimit-unified-* headers).
 const pct = (v) => (typeof v === "number" && Number.isFinite(v) && v >= 0 ? Math.round(v * 1000) / 10 : null);
@@ -20,14 +22,9 @@ const iso = (sec) => (typeof sec === "number" && sec > 0 ? new Date(sec * 1000).
 
 /** Last rate_limit_event in a Claude Code stream-json transcript → {fiveHour, sevenDay, status} or null. */
 export function claudeFromStream(text) {
+  // 2.160.0: 실행 기록 읽기는 limit.events 한 곳(JSON 배열·줄마다 JSON 둘 다) — 전에는 여기만 줄 단위로 따로 읽었다.
   let info = null;
-  for (const line of String(text ?? "").split("\n")) {
-    if (!line.includes("rate_limit_event")) continue;
-    try {
-      const j = JSON.parse(line);
-      if (j?.type === "rate_limit_event" && j.rate_limit_info) info = j.rate_limit_info;
-    } catch { /* ignore partial lines */ }
-  }
+  for (const j of events(text)) if (j?.type === "rate_limit_event" && j.rate_limit_info) info = j.rate_limit_info;
   if (!info) return null;
   const w = info.unifiedWindows ?? {};
   const win = (x) => (x ? { pct: pct(x.utilization), resetsAt: iso(x.resetsAt), status: String(x.status ?? "") || null } : null);
@@ -73,19 +70,9 @@ export function codexStatus({ memoLabel = null, quota = null, nowMs = Date.now()
   return { limited, limitedUntil, limitWhy };
 }
 
-export function readUsage(body) {
-  const m = MARK_RE.exec(body ?? "");
-  if (!m) return null;
-  try { return JSON.parse(m[1]); } catch { return null; }
-}
+export const readUsage = (body) => readMarker(body, "usage");
 
-const WD = ["일", "월", "화", "수", "목", "금", "토"];
-const kst = (isoStr) => {
-  if (!isoStr) return "-";
-  const d = new Date(Date.parse(isoStr) + 9 * 3600 * 1000);
-  const t = d.toISOString();
-  return `${t.slice(5, 10)}(${WD[d.getUTCDay()]}) ${t.slice(11, 16)}`;           // "11-21(토) 14:00"
-};
+const kst = (isoStr) => kstText(isoStr, "short");           // "11-21(토) 14:00"
 
 export function usageBody(u) {
   const c = u.claude;
@@ -106,7 +93,7 @@ export function usageBody(u) {
     `- 상태: ${u.codex.limited ? `⚠️ ${u.codex.limitWhy === "login" ? "로그인 없음" : "한도 소진"} — Opus가 대체 검수 중${u.codex.limitedUntil ? ` (${kst(u.codex.limitedUntil)}에 풀림)` : ""}` : "정상"}`,
     `- 마지막 리뷰 완료: ${kst(u.codex.lastReviewAt)} · 마지막 한도 응답: ${kst(u.codex.lastLimitAt)}`,
     "",
-    `<!-- orch-usage:v1 ${JSON.stringify(u)} -->`,
+    writeMarker("usage", u),
   ].join("\n");
 }
 

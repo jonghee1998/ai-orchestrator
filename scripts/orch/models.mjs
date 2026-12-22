@@ -4,9 +4,10 @@
 // 역할 → 모델 종류(opus·sonnet)를 정하고, 상황판 스위치(ORCH_OPUS·ORCH_SONNET·ORCH_FABLE)는 core.mjs resolveModel 로 적용한다.
 // 둘 다 OFF면 정책 모델을 그대로 낸다 — 실행할지 말지는 각 워크플로의 관문(prepare·gate)이 이미 정한다.
 // 스텝 구현·수정 모델은 계획·스텝 지정과 위험 작업 판단이 있어 core.mjs pickModel 이 정한다(여기 표와 별개).
-import fs from "node:fs";
 import { pathToFileURL } from "node:url";
-import { readSwitches, resolveModel, gateReason, MODEL_HEAVY, MODEL_LIGHT } from "./core.mjs";
+import { readSwitches, resolveModel, gateReason, MODEL_HEAVY, MODEL_LIGHT, modelId } from "./core.mjs";
+import { swapModel } from "./test-switches.mjs";
+import { writeOutputs } from "./gh-output.mjs";   // 2.152.0: GitHub 출력 쓰기 한 곳
 
 /** 역할 → 모델과 이유. 바꿀 때는 이 표만 고치고 매뉴얼 4장 표를 맞춘다(docs 테스트가 확인). */
 export const POLICY = {
@@ -25,7 +26,7 @@ export function modelFor(role, env = {}) {
   const p = POLICY[role];
   if (!p) throw new Error(`알 수 없는 역할: ${role} (scripts/orch/models.mjs POLICY)`);
   const r = resolveModel({ model: p.model, why: "" }, readSwitches(env));
-  const model = r.hold ? p.model : r.model;
+  const model = modelId(swapModel(r.hold ? p.model : r.model, env));   // 2.147.0: 시험장 모델 바꿔 시험 · 2.148.0: 정식 이름(Opus 5.6)
   return { model, args: `--model ${model}`, why: r.hold ? "" : r.why.replace(/^ → /, "") };
 }
 
@@ -51,6 +52,6 @@ export function writerGate(role, sw, nowMs = Date.now()) {
 if (import.meta.url === pathToFileURL(process.argv[1] ?? "").href) {
   const m = modelFor(process.argv[2], process.env);
   const out = `model=${m.model}\nargs=${m.args}\nwhy=${m.why}\n`;
-  if (process.env.GITHUB_OUTPUT) fs.appendFileSync(process.env.GITHUB_OUTPUT, out);
+  writeOutputs({ model: m.model, args: m.args, why: m.why });
   process.stdout.write(out);
 }

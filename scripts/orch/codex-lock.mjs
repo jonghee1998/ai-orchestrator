@@ -15,6 +15,7 @@ import path from "node:path";
 import { pathToFileURL } from "node:url";
 import { client } from "./github.mjs";
 import { createLock } from "./lock.mjs";
+import { outputWriter } from "./gh-output.mjs";
 
 export const STALE_MIN = 2;
 export const POLL_MS = 30_000;
@@ -32,10 +33,7 @@ export function makeOwnerDone(gh) {
   };
 }
 
-function setOutput(k, v) {
-  if (process.env.GITHUB_OUTPUT) fs.appendFileSync(process.env.GITHUB_OUTPUT, `${k}=${v}\n`);
-  else console.log(`${k}=${v}`);
-}
+const setOutput = outputWriter("");   // 2.152.0: GitHub 출력 쓰기는 gh-output.mjs 한 곳
 
 function shaFile() {
   return path.join(process.env.RUNNER_TEMP ?? ".", "codex-lock.sha");

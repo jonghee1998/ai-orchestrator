@@ -99,6 +99,7 @@ jobs:
           ORCH_OPUS: ${{ (env.ORCH_GATE_OPUS || vars.ORCH_OPUS) }}
           ORCH_FABLE: ${{ (env.ORCH_GATE_FABLE || vars.ORCH_FABLE) }}
           ORCH_CODEX: ${{ (env.ORCH_GATE_CODEX || vars.ORCH_CODEX) }}
+          ORCH_HAS_CODEX_KEY: ${{ secrets.CODEX_AUTH_KEY != '' && 'yes' || 'no' }}   # 2.150.0: Codex 미리 검수를 할지(core.codexUsable) — 값 대신 있다/없다만
           ORCH_PAUSED: ${{ (env.ORCH_GATE_PAUSED || vars.ORCH_PAUSED) }}
           ORCH_AUTO: ${{ (env.ORCH_GATE_AUTO || vars.ORCH_AUTO) }}
       - name: Install dependencies
@@ -112,9 +113,11 @@ jobs:
         with:
           path: ~/.cache/ms-playwright
           key: playwright-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('package-lock.json') }}
+      # 2.158.0: 설치는 보통 1분 안(중간값 0.4·최대 1.1분)인데 드물게 11~20분 멈췄다 → 6분에 끊는다. continue-on-error라 끊겨도 설치 실패와 같이 작업은 계속.
       - name: Playwright browser (screen check)
         if: steps.prep.outputs.skip != 'true' && steps.prep.outputs.screen == 'true'
         continue-on-error: true
+        timeout-minutes: 6
         run: npx playwright install --with-deps chromium
       - name: Set up Python (repos with requirements.txt)
         id: py
@@ -267,10 +270,13 @@ jobs:
         continue-on-error: true
         run: node "$RUNNER_TEMP/orch/case-check.mjs" save-transcript
       # 2.113.0: 새 대화 대신 방금 끝난 구현 대화를 이어서(--resume) 채운다 — 저장소·지시를 다시 읽는 몇 분을 아낌(시험장 #612: 새 대화 6분).
+      # 2.158.0: 빠진 것만 채우는 지시(case-check retryPrompt)라 턴·시간을 줄임 — 표·테스트만 30턴·8분, 전체 테스트가 필요하면 40턴·15분
+      # (case-check fillBudget). 예전 60턴·시간 제한 없음에서 고치기 회차가 9.9분까지 걸림(퀀트 #627). 재발 방지: case-fill.test.
       - name: Claude (경우 표 채우기, 2.107.0)
         id: cases_ai
         if: steps.cases.outputs.retry == 'true'
         continue-on-error: true
+        timeout-minutes: ${{ fromJSON(steps.cases.outputs.fill_minutes || '15') }}
         uses: anthropics/claude-code-action@v1
         with:
           claude_code_oauth_token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
@@ -278,7 +284,7 @@ jobs:
           prompt: ${{ steps.cases.outputs.prompt }}
           allowed_bots: "*"
           claude_args: >-
-            --max-turns 60
+            --max-turns ${{ steps.cases.outputs.fill_turns || 30 }}
             ${{ steps.keep.outputs.resume_args }}
             ${{ steps.prep.outputs.model_args }}
             --allowedTools "Edit,Write,Read,Glob,Grep,LS,Bash(npm:*),Bash(npx:*),Bash(node:*),Bash(python3:*),Bash(python:*),Bash(ls:*),Bash(cat:*),Bash(mkdir:*),Bash(echo:*),Bash(printf:*),Bash(head:*),Bash(tail:*),Bash(grep:*),Bash(wc:*),Bash(cd:*),Bash(git status:*),Bash(git diff:*),Bash(git log:*),Bash(git add:*),Bash(git rm:*),Bash(git commit:*)"
@@ -301,10 +307,19 @@ jobs:
           path: ${{ runner.temp }}/orch-tokens.json
           retention-days: 30
           if-no-files-found: ignore
+      # 2.158.0: 이어서 채우기가 시간·턴 제한에 걸려 멈춘 것도 outcome이 failure라, 아래 새 대화 갈래가 같은 일을 또 했다 → 제한이면 건너뜀.
+      - name: Case fill outcome (제한에 걸렸는지, 2.158.0)
+        id: cases_fill
+        if: always() && steps.cases.outputs.retry == 'true' && steps.cases_ai.outcome == 'failure'
+        continue-on-error: true
+        run: node "$RUNNER_TEMP/orch/case-check.mjs" fill-outcome
+        env:
+          FILL_MINUTES: ${{ steps.cases.outputs.fill_minutes || '15' }}
       # 2.113.0: 이어가기가 실패하면(대화 파일 없음 등) 전처럼 새 대화로 한 번.
       - name: Claude (경우 표 채우기, 이어가기 실패 → 새 대화)
-        if: steps.cases.outputs.retry == 'true' && steps.keep.outputs.resume_args != '' && steps.cases_ai.outcome == 'failure'
+        if: steps.cases.outputs.retry == 'true' && steps.keep.outputs.resume_args != '' && steps.cases_ai.outcome == 'failure' && steps.cases_fill.outputs.capped != 'true'
         continue-on-error: true
+        timeout-minutes: ${{ fromJSON(steps.cases.outputs.fill_minutes || '15') }}
         uses: anthropics/claude-code-action@v1
         with:
           claude_code_oauth_token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
@@ -312,7 +327,7 @@ jobs:
           prompt: ${{ steps.cases.outputs.prompt }}
           allowed_bots: "*"
           claude_args: >-
-            --max-turns 60
+            --max-turns ${{ steps.cases.outputs.fill_turns || 30 }}
             ${{ steps.prep.outputs.model_args }}
             --allowedTools "Edit,Write,Read,Glob,Grep,LS,Bash(npm:*),Bash(npx:*),Bash(node:*),Bash(python3:*),Bash(python:*),Bash(ls:*),Bash(cat:*),Bash(mkdir:*),Bash(echo:*),Bash(printf:*),Bash(head:*),Bash(tail:*),Bash(grep:*),Bash(wc:*),Bash(cd:*),Bash(git status:*),Bash(git diff:*),Bash(git log:*),Bash(git add:*),Bash(git rm:*),Bash(git commit:*)"
             --permission-mode acceptEdits
@@ -322,7 +337,7 @@ jobs:
           BASH_MAX_TIMEOUT_MS: '900000'
       - name: Token use (step-impl, 경우 표 채우기 새 대화)
         id: tokens_cases_fb
-        if: always() && steps.cases.outputs.retry == 'true' && steps.keep.outputs.resume_args != '' && steps.cases_ai.outcome == 'failure'
+        if: always() && steps.cases.outputs.retry == 'true' && steps.keep.outputs.resume_args != '' && steps.cases_ai.outcome == 'failure' && steps.cases_fill.outputs.capped != 'true'
         continue-on-error: true
         run: node "$RUNNER_TEMP/orch/tokens.mjs" step-impl "$RUNNER_TEMP/claude-execution-output.json"
       - name: Upload token record (경우 표 채우기 새 대화)
@@ -335,7 +350,7 @@ jobs:
           retention-days: 30
           if-no-files-found: ignore
       - name: Claude weekly usage memo (경우 표 채우기 새 대화 뒤)
-        if: always() && steps.cases.outputs.retry == 'true' && steps.keep.outputs.resume_args != '' && steps.cases_ai.outcome == 'failure'
+        if: always() && steps.cases.outputs.retry == 'true' && steps.keep.outputs.resume_args != '' && steps.cases_ai.outcome == 'failure' && steps.cases_fill.outputs.capped != 'true'
         continue-on-error: true
         env:
           BOT_PAT: ${{ secrets.BOT_PAT }}
@@ -366,14 +381,14 @@ jobs:
       # (시험장 재현 8~11차 1단계 모두 Claude 미리 검수 통과 → Codex 1차 FAIL → 고치기·재검수 9~15분). Codex를 못 쓰면(한도·잠금·로그인 없음)
       # 예전처럼 Claude가 미리 검수한다. 재발 방지: prereview.test(지시·결과 경로)·cli-paths.test.
       - name: codex CLI 0.177.1 (cache, 미리 검수)
-        if: steps.prereview.outputs.run == 'true' && (env.ORCH_GATE_CODEX || vars.ORCH_CODEX) != 'off'
+        if: steps.prereview.outputs.run == 'true' && steps.prereview.outputs.codex == 'true' && (env.ORCH_GATE_CODEX || vars.ORCH_CODEX) != 'off'
         continue-on-error: true
         uses: actions/cache@v4
         with:
           path: ~/.orch-cli/codex
           key: orch-cli-codex-0.177.1-${{ runner.os }}-${{ runner.arch }}
       - name: codex CLI 0.177.1 (install if not cached, 미리 검수)
-        if: steps.prereview.outputs.run == 'true' && (env.ORCH_GATE_CODEX || vars.ORCH_CODEX) != 'off'
+        if: steps.prereview.outputs.run == 'true' && steps.prereview.outputs.codex == 'true' && (env.ORCH_GATE_CODEX || vars.ORCH_CODEX) != 'off'
         continue-on-error: true
         env:
           CLI_VERSION: 0.177.1
@@ -382,14 +397,14 @@ jobs:
           echo "$HOME/.orch-cli/codex/bin" >> "$GITHUB_PATH"
       - name: Codex login lock (미리 검수)
         id: codexlock_pre
-        if: steps.prereview.outputs.run == 'true' && (env.ORCH_GATE_CODEX || vars.ORCH_CODEX) != 'off'
+        if: steps.prereview.outputs.run == 'true' && steps.prereview.outputs.codex == 'true' && (env.ORCH_GATE_CODEX || vars.ORCH_CODEX) != 'off'
         continue-on-error: true
         run: node "$RUNNER_TEMP/orch/codex-lock.mjs" acquire
         env:
           BOT_PAT: ${{ secrets.BOT_PAT }}
           WAIT_MIN: '3'
       - name: Restore encrypted Codex login (미리 검수)
-        if: steps.prereview.outputs.run == 'true' && (env.ORCH_GATE_CODEX || vars.ORCH_CODEX) != 'off' && steps.codexlock_pre.outputs.held == 'true'
+        if: steps.prereview.outputs.run == 'true' && steps.prereview.outputs.codex == 'true' && (env.ORCH_GATE_CODEX || vars.ORCH_CODEX) != 'off' && steps.codexlock_pre.outputs.held == 'true'
         continue-on-error: true
         uses: actions/cache/restore@v4
         with:
@@ -398,7 +413,7 @@ jobs:
           restore-keys: codex-auth-
       - name: Codex (미리 검수, 2.136.0)
         id: codex_pre
-        if: steps.prereview.outputs.run == 'true' && (env.ORCH_GATE_CODEX || vars.ORCH_CODEX) != 'off' && steps.codexlock_pre.outputs.held == 'true'
+        if: steps.prereview.outputs.run == 'true' && steps.prereview.outputs.codex == 'true' && (env.ORCH_GATE_CODEX || vars.ORCH_CODEX) != 'off' && steps.codexlock_pre.outputs.held == 'true'
         continue-on-error: true
         timeout-minutes: 12
         env:

@@ -9,9 +9,9 @@ import { fileURLToPath } from "node:url";
 import * as C from "./core.mjs";
 import { client } from "./github.mjs";
 import { applyWeeklyLock } from "./weekly-lock.mjs";
+import { outputWriter } from "./gh-output.mjs";
+import { writeMarker, lastMarker } from "./markers.mjs";   // 2.159.0 표식 한 곳
 
-const MARK_RE = /<!-- orch-idea:v1 (\{[^<>\n]*\}) -->/;
-const ACTIONS_BOT_ID = 41898282;
 export const IDEA_PREFIX = "[idea]";
 
 export const ideaHash = (title, body) => crypto.createHash("sha256").update(`${title}\n${body ?? ""}`).digest("hex").slice(0, 16);
@@ -19,24 +19,20 @@ export const ideaTitle = (title) => String(title ?? "").replace(/^\[idea\]\s*/i,
 
 /** Latest idea review written by the Actions bot (a person cannot fake one). */
 export function latestReview(comments) {
-  let found = null;
-  for (const c of comments ?? []) {
-    if (c?.user?.id !== ACTIONS_BOT_ID || c?.user?.type !== "Bot") continue;
-    const m = MARK_RE.exec(c.body ?? "");
-    if (!m) continue;
-    try { found = { ...JSON.parse(m[1]), at: c.created_at ?? null }; } catch { /* ignore */ }
-  }
-  return found;
+  const r = lastMarker(comments, "idea", { trust: C.isActionsBot });   // 2.157.0 봇 판정 한 곳 + 2.159.0 표식 한 곳
+  return r ? { ...r.data, at: r.comment.created_at ?? null } : null;
 }
 
-export function decide({ issue, comments, env, hasCodexKey, force = false }) {
+export function decide({ issue, comments, env, hasCodexKey, codexLimitedUntil = null, force = false, nowMs = Date.now() }) {
   if (issue.pull_request) return { skip: true, reason: "PR" };
   if (!String(issue.title ?? "").toLowerCase().startsWith(IDEA_PREFIX)) return { skip: true, reason: "아이디어 Issue 아님" };
   if (issue.state !== "open") return { skip: true, reason: "닫힌 아이디어" };
   const hash = ideaHash(issue.title, issue.body);
   const prev = latestReview(comments);
   const sw = C.readSwitches(env);
-  const codex = sw.codex && hasCodexKey;
+  // 2.150.0: Codex 한도 메모(라벨 orch:codex-limit)도 본다 — 전에는 스위치·열쇠만 봐서 한도 중에도 Codex를 불러 실패했다.
+  // "지금 Codex를 쓸 수 있나"는 core.codexUsable 한 곳 판단(계획 감사·스텝 검수·PM PR 반영과 같음).
+  const codex = C.codexUsable({ sw, hasKey: !!hasCodexKey, memoUntil: codexLimitedUntil, nowMs }).ok;
   // Same text already reviewed: only re-run when Codex was missing then and is available now (or forced).
   if (prev?.hash === hash && !force && !(prev.codexPending && codex)) return { skip: true, reason: "이미 의견을 냄 (본문 변경 없음)" };
   if (sw.paused) return { skip: true, reason: "전체 일시정지 중" };
@@ -94,7 +90,7 @@ const clean = (o) => o && typeof o === "object" ? {
   recommend: pick(o.recommend, ["now", "later", "hold"], "later"),
   reasons: String(o.reasons ?? "").slice(0, 1500),
 } : null;
-const parseJsonText = (t) => { try { return JSON.parse(String(t ?? "").trim().replace(/^```(?:json)?\s*/i, "").replace(/```\s*$/, "")); } catch { return null; } };
+const parseJsonText = (t) => C.parseAiJson(t);   // 2.147.1: 다듬기는 core.mjs 한 곳
 
 export const parseOpinion = (text) => { const j = parseJsonText(text); return j && j.reasons ? clean(j) : null; };
 export function parseClaude(text) {
@@ -117,9 +113,8 @@ const line = (who, o) => o ? `| ${who} | ${VAL[o.value]} | ${o.effort}${o.steps 
 
 export function reviewComment({ hash, claude, codex, summary, codexPending, runUrl }) {
   const marker = { hash, recommend: summary?.recommend ?? null, summary: summary?.text ?? null, agree: summary?.agree ?? "", disagree: summary?.disagree ?? "", claude, codex, codexPending: Boolean(codexPending) };
-  const json = JSON.stringify(marker).replace(/</g, "\\u003c").replace(/>/g, "\\u003e").replace(/\n/g, "\\n");
   return [
-    `<!-- orch-idea:v1 ${json} -->`,
+    writeMarker("idea", marker),
     summary ? `### 💡 종합 의견: ${REC[summary.recommend]}` : "### 💡 의견을 만들지 못했습니다",
     "",
     summary?.text ?? "",
@@ -137,12 +132,7 @@ export function reviewComment({ hash, claude, codex, summary, codexPending, runU
 
 // ---------------------------------------------------------------- CLI
 const env = process.env;
-function setOutput(key, value) {
-  const v = String(value ?? "");
-  if (!env.GITHUB_OUTPUT) return console.log(`[idea] ${key}=${v.slice(0, 200)}`);
-  const delim = `IDEA_${crypto.randomBytes(6).toString("hex")}`;
-  fs.appendFileSync(env.GITHUB_OUTPUT, `${key}<<${delim}\n${v}\n${delim}\n`);
-}
+const setOutput = outputWriter("idea");   // 2.152.0: GitHub 출력 쓰기는 gh-output.mjs 한 곳
 
 async function prepare() {
   const gh = client(env.GITHUB_TOKEN, env.GITHUB_REPOSITORY);
@@ -151,7 +141,8 @@ async function prepare() {
   const owner = env.GITHUB_REPOSITORY.split("/")[0];
   if (issue.user?.login !== owner) { setOutput("skip", "true"); setOutput("reason", "소유자가 쓴 아이디어만 받음"); return; }
   const comments = await gh.all(`/issues/${n}/comments?per_page=100`);
-  const d = decide({ issue, comments, env, hasCodexKey: C.hasCodexKey(env), force: env.FORCE === "true" });
+  const memo = C.codexLimitMemo(await gh.get(`/labels/${encodeURIComponent(C.CODEX_LIMIT_LABEL)}`, { allow404: true }).catch(() => null));   // 2.150.0: plan-review와 같게
+  const d = decide({ issue, comments, env, hasCodexKey: C.hasCodexKey(env), codexLimitedUntil: memo, force: env.FORCE === "true" });
   if (d.skip) { console.log(`[idea] skip #${n}: ${d.reason}`); setOutput("skip", "true"); setOutput("reason", d.reason); return; }
   const tmp = env.RUNNER_TEMP ?? ".";
   fs.writeFileSync(path.join(tmp, "idea-codex-prompt.md"), codexPrompt(d));

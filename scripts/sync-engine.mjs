@@ -14,6 +14,7 @@ import { execFileSync } from "node:child_process";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { projectCaller } from "./engine-callers.mjs";
+import { kstDate } from "./orch/iso-time.mjs";   // 2.159.0 한국 날짜 한 곳
 
 const HUB = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const reg = JSON.parse(fs.readFileSync(path.join(HUB, "docs/projects.json"), "utf8"));
@@ -65,7 +66,7 @@ try {
   const changed = execFileSync("git", ["-C", dest, "status", "--porcelain", "--", ".github/workflows", ".claude", eng.dir], { encoding: "utf8" }).split("\n").filter(Boolean);
   const hp = path.join(dest, "docs/PM_HANDOFF.md");
   if (changed.length && fs.existsSync(hp)) {
-    const day = new Date(Date.now() + 9 * 3600e3).toISOString().slice(0, 10);
+    const day = kstDate(Date.now());
     const mark = `엔진 ${ver} 호출 파일·공통 도구 맞춤`;
     const text = fs.readFileSync(hp, "utf8");
     if (!text.includes(`${day}: ${mark}`)) {

@@ -21,7 +21,8 @@ test("waits for CI, Codex, findings, conflicts; Codex OFF needs CI only", () => 
   assert.equal(decidePmMerge(base({ comments: codex(SHA, true) })).action, "review", "Codex 지적 → Claude 재판정 요청");
   assert.equal(decidePmMerge(base({ comments: codex(SHA, true), opusOn: false })).reason, "Codex 지적 미해결, Opus OFF");
   assert.equal(decidePmMerge(base({ comments: codex("c".repeat(40), false) })).action, "ask-codex");   // review of an older head does not count
-  assert.equal(decidePmMerge(base({ comments: codex(SHA, false, "running") })).action, "wait");
+  // 2.150.0: 진행 중은 TIMERS.codexAppWaitMin(15분)까지만 기다린다(그 뒤는 아래 '멈춘 Codex 검수' 테스트) — 진행 중 표식 10분 뒤 시각으로 고정.
+  assert.equal(decidePmMerge(base({ comments: codex(SHA, false, "running"), nowMs: Date.parse("2026-12-05T00:10:00Z") })).action, "wait");
   assert.equal(decidePmMerge(base({ pr: pr({ mergeable: false }) })).action, "wait");
   assert.equal(decidePmMerge(base({ comments: [], codexOn: false })).action, "review");   // Codex OFF → Claude 대체 검수
   assert.equal(decidePmMerge(base({ checks: [] })).reason, "CI 기록 없음");

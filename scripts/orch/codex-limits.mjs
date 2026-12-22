@@ -34,6 +34,7 @@ export function normalizeLimits(result) {
 // 2.98.1: exhaustedUntil는 core.mjs로 옮김(엔진 검수 길과 상황판 표시가 같은 판단을 쓰도록). 여기선 그대로 내보낸다.
 export { exhaustedUntil } from "./core.mjs";
 import { exhaustedUntil } from "./core.mjs";
+import { writeOutput } from "./gh-output.mjs";   // 2.152.0: GitHub 출력 쓰기 한 곳
 
 export function readLimits({ bin = "codex", timeoutMs = 45000 } = {}) {
   return new Promise((resolve, reject) => {
@@ -68,7 +69,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href &
     .then((v) => {
       const until = exhaustedUntil(v);
       console.log(`[codex] ${until ? `usage limit until ${until}` : "no used-up limit"}`);
-      if (until && process.env.GITHUB_OUTPUT) fs.appendFileSync(process.env.GITHUB_OUTPUT, `limit_until=${until}\n`);
+      if (until) writeOutput("limit_until", until);
     })
     .catch(() => console.log("[codex] limit read failed"));
 } else if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {

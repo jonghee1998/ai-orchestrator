@@ -10,6 +10,8 @@ import { artifactName } from "./orch/tokens.mjs";
 import { CODEX_APP_LIMIT_NOTE } from "./orch/core.mjs";
 
 const rules = fs.readFileSync("docs/pm/rules.md", "utf8");
+// 2.157.0: 진행 기록은 믿는 작성자(저장소 소유자 — 엔진이 소유자 토큰으로 씀) 것만 센다.
+const OWNER = { login: "o", id: 1, type: "User" };
 
 test("상황 기준: speed.mjs SITUATIONS = 지침 장부 '속도 상황 기준' 표(키·순서)", () => {
   const sec = rules.split("## 속도 상황 기준")[1]?.split("\n## ")[0] ?? "";
@@ -85,9 +87,9 @@ test("토큰 모으기: 아티팩트 목록을 새것부터 읽다 기간보다 
 
 test("상황 판별: 고치기·차례 기다림이 있는 계획", () => {
   const at = (m) => new Date(Date.parse("2026-12-12T00:00:00Z") + m * 60_000).toISOString();
-  const c = (m, text) => ({ created_at: at(m), body: `<!-- orch:log -->\n${text}` });
+  const c = (m, text) => ({ user: OWNER, created_at: at(m), body: `<!-- orch:log -->\n${text}` });
   const p = planTimeline({
-    issue: { number: 1, title: "[plan] x", created_at: at(0), closed_at: at(60), state: "closed", body: "" },
+    issue: { repo: "o/r", number: 1, title: "[plan] x", created_at: at(0), closed_at: at(60), state: "closed", body: "" },
     comments: [c(5, "⏸ 차례"), c(10, "🚀 시작 — Step 1 구현을 Claude에게 맡겼습니다"), c(20, "📝 Step 1 PR #9"), c(25, "🔁 Step 1 검증 실패"), c(40, "🎉 모든 스텝 통과"), c(55, "🏁 반영")],
   });
   assert.deepEqual(p.situations, ["fixRounds", "queued"]);
@@ -97,9 +99,9 @@ test("상황 판별: 고치기·차례 기다림이 있는 계획", () => {
 
 test("2.90.3 차례 기다림: 시작 뒤 '⏸️ 대기 (Step N)'는 차례로 안 셈", () => {
   const at = (m) => new Date(Date.parse("2026-12-12T00:00:00Z") + m * 60_000).toISOString();
-  const c = (m, text) => ({ created_at: at(m), body: `<!-- orch:log -->\n${text}` });
+  const c = (m, text) => ({ user: OWNER, created_at: at(m), body: `<!-- orch:log -->\n${text}` });
   const p = planTimeline({
-    issue: { number: 2, title: "[plan] y", created_at: at(0), closed_at: at(60), state: "closed", body: "" },
+    issue: { repo: "o/r", number: 2, title: "[plan] y", created_at: at(0), closed_at: at(60), state: "closed", body: "" },
     comments: [c(10, "🚀 시작 — Step 1 구현을 Claude에게 맡겼습니다"), c(20, "⏸️ 대기 (Step 1): Claude 사용량 한도."), c(30, "📝 Step 1 PR #9"), c(40, "🎉 전체 1개 스텝 통과. 자동 반영"), c(55, "🏁 반영")],
   });
   assert.ok(!p.situations.includes("queued"));
@@ -109,9 +111,9 @@ test("2.90.3 차례 기다림: 시작 뒤 '⏸️ 대기 (Step N)'는 차례로 
 
 test("2.90.3 확인 필요 반영(🟡 전체 N개 스텝 통과)도 스텝 끝으로 셈", () => {
   const at = (m) => new Date(Date.parse("2026-12-12T00:00:00Z") + m * 60_000).toISOString();
-  const c = (m, text) => ({ created_at: at(m), body: `<!-- orch:log -->\n${text}` });
+  const c = (m, text) => ({ user: OWNER, created_at: at(m), body: `<!-- orch:log -->\n${text}` });
   const p = planTimeline({
-    issue: { number: 3, title: "[plan] z", created_at: at(0), closed_at: at(90), state: "closed", body: "" },
+    issue: { repo: "o/r", number: 3, title: "[plan] z", created_at: at(0), closed_at: at(90), state: "closed", body: "" },
     comments: [c(5, "🚀 시작 — Step 1 구현을 Claude에게 맡겼습니다"), c(20, "📝 Step 1 PR #9"), c(40, "🟡 전체 1개 스텝 통과. **확인 필요** (x) → 최종 PR #10"), c(80, "🏁 반영")],
   });
   assert.equal(p.work, 35);
@@ -193,8 +195,8 @@ test("하루 보고에 '병목 목록' 칸이 있음", () => {
 
 test("2.106.0 Codex 앱 사용량 한도: 통과 기록 문구·stepInfo.appLimit을 codexOff로 셈(예전 'Codex 지적 없음'만이면 깔끔)", () => {
   const at = (m) => new Date(Date.parse("2026-12-18T10:00:00Z") + m * 60_000).toISOString();
-  const c = (m, text) => ({ created_at: at(m), body: `<!-- orch:log -->\n${text}` });
-  const issue = (body = "") => ({ number: 671, title: "[plan] x", created_at: at(0), closed_at: at(30), state: "closed", body });
+  const c = (m, text) => ({ user: OWNER, created_at: at(m), body: `<!-- orch:log -->\n${text}` });
+  const issue = (body = "") => ({ repo: "o/r", number: 671, title: "[plan] x", created_at: at(0), closed_at: at(30), state: "closed", body });
   const base = [c(1, "🚀 시작 — Step 1 구현을 Claude에게 맡겼습니다"), c(5, "📝 Step 1 PR #9")];
   const done = [c(20, "🎉 전체 2개 스텝 통과. 자동 반영"), c(25, "🏁 반영")];
   // 엔진이 남기는 그대로의 문구(core.CODEX_APP_LIMIT_NOTE)

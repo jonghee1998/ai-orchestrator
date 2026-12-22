@@ -19,7 +19,8 @@ import { execFileSync, spawnSync } from "node:child_process";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { impactViolations, waivedFiles, ARCH_WAIVER_RE } from "./doc-sync.mjs";
 import { addedLinesByFile, wordingHits, wordingMessages } from "./wording.mjs";
-import { parseCases, checkCases, summaryNote, isTestPath, isCodeFile, diffCodeLines, stickySites, shapeSites, CASES_FILE, notOwnCode } from "./case-check.mjs";
+import { isTestPath, isNodeTest } from "./test-files.mjs";
+import { parseCases, checkCases, summaryNote, isCodeFile, diffCodeLines, stickySites, shapeSites, CASES_FILE, notOwnCode } from "./case-check.mjs";
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 export const LINE_PREFIX = "pm-preflight:";
@@ -57,10 +58,10 @@ export function versionCheck({ name, changed, head, base }) {
   return { ok: true, msg: `${name} ${head} > ${base}` };
 }
 
-const TEST_RE = /(^|\/)(tests?|__tests__)\/.*\.(m?[jt]sx?|py)$|\.(test|spec)\.(m?[jt]sx?)$|(^|\/)test_[^/]*\.py$|_test\.py$/;
-export const isTestFile = (f) => TEST_RE.test(String(f));
-/** node --test로 빌드 없이 바로 도는 테스트. */
-export const isNodeTest = (f) => /\.(test|spec)\.(mjs|cjs|js)$/.test(String(f));
+// 2.157.0: 테스트 파일 판정은 test-files.mjs 한 규칙(전에는 이 파일만 e2e/·.cjs를 모르고 대소문자를 가렸고, 아래 경우 표 검사는 다른 규칙을 썼다).
+export const isTestFile = isTestPath;
+/** node --test로 빌드 없이 바로 도는 테스트 — 2.157.0 test-files.mjs. */
+export { isNodeTest };
 
 /**
  * 바뀐 파일을 읽는(이름·경로가 글자로 있는) 기존 테스트 파일. 바뀐 테스트 파일 자신도 넣는다.
