@@ -412,11 +412,15 @@ export function tokenTable(ts, warn = null) {
   return `${lines.join("\n")}\n\n${head}\n${rows.join("\n")}`;
 }
 
-/** 앞 댓글의 기계용 JSON에서 토큰 합(tokens.total)만. */
+/**
+ * 앞 댓글의 기계용 JSON에서 토큰 합(tokens.total)만.
+ * 2.180.0 [버그]: 기록이 하나도 없던 날(실행 0번·합 0 — 엔진 일시정지·기록 못 읽음)은 '평소'가 아니라 빼고 센다.
+ * 전에는 0인 날이 중간값을 끌어내려(12-14~18 일시정지 5일) 12-22에 '평소($0.7)의 190배' 같은 거짓 경고가 떴다.
+ */
 export function prevTokenTotals(comments) {
-  return (comments ?? []).map((c) => {
-    return readMarker(c.body, "speed")?.tokens?.total ?? null;
-  }).filter((x) => x != null);
+  return (comments ?? []).map((c) => readMarker(c.body, "speed")?.tokens ?? null)
+    .filter((tk) => tk != null && typeof tk.total === "number" && tk.total > 0 && !(tk.runs === 0))
+    .map((tk) => tk.total);
 }
 
 /** 날마다 쌓는 댓글: 표 + 기계용 한 줄(다음에 같은 방법으로 비교). */
