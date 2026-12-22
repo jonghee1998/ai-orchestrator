@@ -5,18 +5,39 @@
 import fs from "node:fs";
 import path from "node:path";
 
-/** 워크플로 글 하나에 matrix 아래 shard 키가 있는지(블록 모양·한 줄 모양 둘 다). */
+/**
+ * YAML에서 구조가 아닌 글을 지운다: 줄 전체 주석, 블록 글자(`run: |` 아래 더 들여쓴 줄), 따옴표 안 글, 줄 끝 주석.
+ * 의존성 없이(엔진 스크립트는 설치 없이 돈다) shard 판단이 주석·명령 글에 속지 않게 하는 정도(2.169.0 검수 지적:
+ * `# matrix: { shard: [1, 2] }`·run 명령 속 같은 글을 shard로 읽음).
+ */
+export function yamlStructure(text) {
+  const out = [];
+  let blockAt = -1;   // 블록 글자를 연 줄의 들여쓰기(-1이면 블록 밖)
+  for (const raw of String(text ?? "").split("\n")) {
+    const ind = raw.length - raw.trimStart().length;
+    if (blockAt >= 0) {
+      if (!raw.trim() || ind > blockAt) continue;   // 블록 글자 안
+      blockAt = -1;
+    }
+    if (!raw.trim() || raw.trimStart().startsWith("#")) continue;
+    const line = raw.replace(/'[^']*'|"(?:\\.|[^"\\])*"/g, "S").replace(/\s+#.*$/, "");
+    if (/:\s*[|>][-+0-9]*\s*$/.test(line)) blockAt = ind;
+    out.push(line);
+  }
+  return out.join("\n");
+}
+
+/** 워크플로 글 하나에 matrix 아래 shard 키가 있는지(블록 모양·한 줄 모양 둘 다). 주석·블록 글자·따옴표 안은 보지 않는다. */
 export function hasShardMatrix(text) {
-  const t = String(text ?? "");
-  if (/matrix\s*:\s*\{[^}\n]*\bshard\s*:/.test(t)) return true;   // matrix: { shard: [1, 2, 3] }
+  const t = yamlStructure(text);
+  if (/^\s*(?:-\s+)?matrix\s*:\s*\{[^}\n]*\bshard\s*:/m.test(t)) return true;   // matrix: { shard: [1, 2, 3] }
   const lines = t.split("\n");
   for (let i = 0; i < lines.length; i++) {
-    const m = /^(\s*)matrix\s*:\s*(#.*)?$/.exec(lines[i]);
+    const m = /^(\s*)(?:-\s+)?matrix\s*:\s*$/.exec(lines[i]);
     if (!m) continue;
     const ind = m[1].length;
     for (let j = i + 1; j < lines.length; j++) {
       const l = lines[j];
-      if (!l.trim() || /^\s*#/.test(l)) continue;
       const li = l.length - l.trimStart().length;
       if (li <= ind) break;   // matrix 블록 끝
       if (/^\s*shard\s*:/.test(l)) return true;

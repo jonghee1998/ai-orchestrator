@@ -52,3 +52,12 @@ test("2.169.0 [경로]·[되풀이] core.testsRule: fullInCi면 테스트 규칙
   const { plan } = C.parsePlan("```json\n" + JSON.stringify({ goal: "g", steps: [{ id: 1, title: "t", task: "x", done_when: ["d"] }] }) + "\n```");
   assert.ok(C.testsRule(C.implementPrompt(plan, 1), { fullInCi: true }).includes(C.IMPL_TESTS_CI));
 });
+
+test("2.169.0 [없음] hasShardMatrix: 주석 처리한 한 줄 matrix·run 명령 글·블록 글자 속 matrix는 shard가 아님(검수 지적)", () => {
+  assert.equal(hasShardMatrix("    strategy:\n      # matrix: { shard: [1, 2] }\n      fail-fast: false\n"), false, "주석 처리한 한 줄 matrix");
+  assert.equal(hasShardMatrix("      - run: echo matrix: { shard: [1, 2] }\n"), false, "따옴표 없는 run 명령 글");
+  assert.equal(hasShardMatrix("      - run: \"echo 'matrix: { shard: [1] }'\"\n"), false, "따옴표 안");
+  assert.equal(hasShardMatrix("      - run: |\n          cat <<'Y'\n          matrix: { shard: [1, 2] }\n          matrix:\n            shard: [1]\n          Y\n      - run: echo\n"), false, "블록 글자 안");
+  assert.equal(hasShardMatrix("      - run: |\n          echo hi\n    strategy:\n      matrix:\n        shard: [1, 2]\n"), true, "블록 글자가 끝난 뒤의 진짜 matrix");
+  assert.equal(hasShardMatrix("    strategy:\n      matrix: { node: [22], shard: [1, 2] }   # 나눠 돌림\n"), true, "줄 끝 주석이 있는 한 줄 matrix");
+});
