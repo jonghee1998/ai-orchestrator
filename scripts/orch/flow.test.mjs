@@ -139,7 +139,7 @@ function fakeGitHub() {
       const it = db.issues[m[1]];
       const name = decodeURIComponent(m[2]);
       if (!it.labels.some((l) => l.name === name)) return json(404, {});
-      it.labels = it.labels.filter((l) => l.name !== name); return json(200, []);
+      it.labels = it.labels.filter((l) => l.name !== name); db.afterLabelRemove?.(it, name); return json(200, []);   // 2.188.0 경합 시험 고리
     }
     if (p === "/pulls" && method === "POST") {
       // 2.187.0: 실제 GitHub처럼 같은 head·base로 열린 PR이 있으면 422(전에는 두 개를 받아 줘서 최종 PR 중복을 놓침)
@@ -6098,9 +6098,154 @@ test("2.187.0 [버그] 자동 모드 재개가 저장 전에 실패하면 멈춤
     await fire("issues", { action: "labeled", label: { name: "orch:go" }, sender: { login: "o" }, issue: db.issues[n] }).catch(() => {});
     assert.equal(state(n).status, "blocked", "저장 실패 → 멈춤 그대로");
     assert.ok(labels(n).includes("orch:blocked"), "멈춤 라벨을 되돌림");
+    assert.ok(labels(n).includes("orch:run"), "2.188.0 검수 #880: orch:run은 그대로(순찰·상황판이 계속 봄)");
     await fire("issues", { action: "labeled", label: { name: "orch:go" }, sender: { login: "o" }, issue: db.issues[n] });
     assert.equal(state(n).step, 2, "다시 재개하면 이어짐");
     assert.equal(state(n).stepInfo?.["1"]?.provisional, true);
     assert.ok(!labels(n).includes("orch:blocked"));
   });
 });
+
+// 2.188.0 [구조] 순찰(R14)이 '검수 중인데 이미 합쳐진' 스텝 PR을 마무리할 때, 그 head에 엔진 검수 PASS가 없으면(사람이 손으로 합침)
+// 임시 통과로 적어 최종 PR에서 Claude가 다시 검수 — 전에는 무조건 'Codex 지적 없음'으로 적혀 검수 없이 main까지 갔다(검수 #877의 순찰 경로).
+test("2.188.0 [구조] 순찰: 검수 판정 없이 손으로 합친 스텝 PR은 임시 통과(merged)", async () => {
+  closeOthers();
+  const issue = db.newIssue(plan(2));
+  const n = issue.number;
+  await go(issue);
+  db.refs[C.stepBranch(n, 1)] = H("e1");
+  await publish(n, "implement", 1);
+  const pr = state(n).pr;
+  ciPass(H("e1"));
+  db.issues[pr].state = "closed";
+  db.issues[pr].merged_at = new Date(Date.now() - 3600_000).toISOString();   // 사람이 1시간 전에 합침(검수 판정 없음)
+  await fire("schedule", {}).catch(() => {});
+  const info = state(n).stepInfo?.["1"];
+  assert.equal(info?.reviewer, "merged", JSON.stringify(info));
+  assert.equal(info?.provisional, true);
+  assert.equal(state(n).step, 2, "다음 스텝으로 이어짐");
+});
+
+// 순찰 R14 공통: 스텝 PR이 검수 중(CI 아직)인 채 사람이 손으로 합침 → CI 통과 → 순찰. verdicts는 합치기 전에 남긴 판정 글.
+async function r14HandMerge(hex, verdicts) {
+  closeOthers();
+  const issue = db.newIssue(plan(2));
+  const n = issue.number;
+  await go(issue);
+  db.refs[C.stepBranch(n, 1)] = H(hex);
+  await publish(n, "implement", 1);
+  const pr = state(n).pr;
+  verdicts(pr, H(hex));   // 이벤트 없이 글만(엔진이 판정 전에 사람이 합친 모양)
+  db.issues[pr].state = "closed";
+  db.issues[pr].merged_at = new Date(Date.now() - 3600_000).toISOString();
+  ciPass(H(hex));
+  assert.equal(state(n).status, "reviewing", "순찰 전: 검수 중 그대로(R14가 처리)");
+  await fire("schedule", {}).catch(() => {});
+  return { n, info: state(n).stepInfo?.["1"] };
+}
+const directVerdict = (pr, sha, verdict) => db.addComment(pr, C.claudeReviewComment({ sha, verdict, summary: verdict, findings: verdict === "FAIL" ? [{ path: "a", line: 1, body: "x" }] : [], runUrl: "u", reviewer: "codex" }),
+  { login: "github-actions[bot]", id: 41898282, type: "Bot" });
+const appVerdict = (pr, sha, unresolved) => db.addComment(pr, `<!-- codex-review-state:v1 {"code_review":{"commit_sha":"${sha}","has_unresolved_findings":${unresolved},"status":"completed"}} -->`, CODEX);
+
+test("2.188.0 [구조] 순찰: Codex PASS·CI 통과 뒤 손으로 합친 스텝 PR은 예전처럼 정상 통과(codex)", async () => {
+  const { n, info } = await r14HandMerge("e2", (pr, sha) => { directVerdict(pr, sha, "PASS"); appVerdict(pr, sha, false); });
+  assert.equal(info?.reviewer, "codex", JSON.stringify(info));
+  assert.ok(!info?.provisional);
+  assert.equal(state(n).step, 2);
+});
+
+test("2.188.0 [구조] 순찰: 직접 Codex FAIL 위로 손으로 합친 스텝 PR은 앱 PASS가 있어도 임시 통과(merged)", async () => {
+  const { info } = await r14HandMerge("e6", (pr, sha) => { directVerdict(pr, sha, "FAIL"); appVerdict(pr, sha, false); });
+  assert.equal(info?.reviewer, "merged", JSON.stringify(info));
+  assert.equal(info?.provisional, true);
+});
+
+test("2.188.0 [구조] 순찰: Codex 앱 지적이 남은 채 손으로 합친 스텝 PR은 직접 PASS가 있어도 임시 통과(merged)", async () => {
+  const { info } = await r14HandMerge("e7", (pr, sha) => { directVerdict(pr, sha, "PASS"); appVerdict(pr, sha, true); });
+  assert.equal(info?.reviewer, "merged", JSON.stringify(info));
+});
+
+test("2.188.0 [구조] 순찰: 화면 시안 스텝을 CI 통과 뒤 손으로 합치면 screen(Claude 재검수로 보내지 않음)", async () => {
+  closeOthers();
+  db.screensRun = true;
+  db.impactMap = { uiPaths: ["src/ui/**"], dataPaths: ["src/lib/db.mjs"] };
+  const savedFiles = db.compareFiles;
+  db.compareFiles = ["src/ui/page.mjs"];
+  db.finalSha = null; db.compareCommits = null;
+  try {
+    const issue = db.newIssue(mockupPlan(1));
+    const n = issue.number;
+    await fire("issues", { action: "labeled", label: { name: "orch:go" }, sender: { login: "o" }, issue });
+    const s = "e8e8".repeat(10);
+    db.refs[C.stepBranch(n, 1)] = s;
+    db.checks[s] = [{ name: "screens", status: "in_progress", conclusion: null, html_url: "u" }];   // CI 진행 중(엔진은 기다림)
+    await publish(n, "implement", 1);
+    const pr = state(n).pr;
+    assert.ok(pr, `스텝 PR 열림: ${JSON.stringify(state(n))} ${labels(n)}`);
+    db.issues[pr].state = "closed";
+    db.issues[pr].merged_at = new Date(Date.now() - 3600_000).toISOString();
+    ciPass(s);
+    await fire("schedule", {}).catch(() => {});
+    assert.equal(state(n).stepInfo?.["1"]?.reviewer, "screen", JSON.stringify(state(n).stepInfo));
+    assert.notEqual(state(n).status, "rechecking", "화면 시안은 Claude 재검수 없음");
+  } finally {
+    db.screensRun = false; db.impactMap = null; db.compareFiles = savedFiles;
+  }
+});
+
+// 2.188.0 [버그] 합친 스텝 재개가 경합(그새 취소)으로 저장을 멈추면 멈춤 라벨을 되돌리지 않는다 — 취소된 Issue에 orch:blocked가 붙었다.
+test("2.188.0 [버그] 자동 모드 재개 중 그새 취소되면 멈춤 라벨을 되돌리지 않음", async () => {
+  await withSwitches({ ORCH_AUTO: "on" }, async () => {
+    closeOthers();
+    const issue = db.newIssue(plan(2));
+    const n = issue.number;
+    await go(issue);
+    db.refs[C.stepBranch(n, 1)] = H("e3");
+    await publish(n, "implement", 1);
+    const pr = state(n).pr;
+    ciPass(H("e3"));
+    raceOnMerge(pr, n, (st) => ({ ...st, status: "blocked", reason: "다른 줄이 멈춤" }));
+    await codexSays(pr, H("e3"), "completed", false).catch((e) => assert.equal(e.name, "HaltedRace", e.message));
+    if (!labels(n).includes("orch:blocked")) db.issues[n].labels.push({ name: "orch:blocked" });
+    db.afterLabelRemove = (it, name) => {   // 재개가 멈춤 라벨을 떼는 순간 사람이 취소
+      if (String(it.number) !== String(n) || name !== "orch:blocked") return;
+      db.afterLabelRemove = null;
+      const st = { ...state(n), status: "cancelled", reason: "orch:cancel 라벨", updatedAt: new Date(Date.now() + 60_000).toISOString() };
+      it.body = C.composeBody(it.body, C.parsePlan(it.body).plan, st);
+      it.labels.push({ name: "orch:cancel" });
+    };
+    await fire("issues", { action: "labeled", label: { name: "orch:go" }, sender: { login: "o" }, issue: db.issues[n] }).catch(() => {});
+    db.afterLabelRemove = null;
+    assert.equal(state(n).status, "cancelled");
+    assert.ok(!labels(n).includes("orch:blocked"), `취소된 Issue에 멈춤 라벨 없음: ${labels(n)}`);
+  });
+});
+
+// 2.188.0 검수 #880: 라벨 되돌리기가 합친 스텝 재개에만 있었고 orch:run까지 뗐다. 이제 재개 분기 전체를 한 곳(restoreBlockedLabel)에서
+// 감싸, 어느 재개 경로든 저장 전에 실패하면 orch:blocked만 되돌리고 orch:run은 둔다.
+async function resumeReimplFails(auto) {
+    await withSwitches({ ORCH_AUTO: auto }, async () => {
+      closeOthers();
+      const issue = db.newIssue(plan(2));
+      const n = issue.number;
+      await go(issue);
+      db.refs[C.stepBranch(n, 1)] = H(auto === "on" ? "e4" : "e5");
+      await publish(n, "implement", 1);
+      const pr = state(n).pr;
+      db.issues[pr].state = "closed";   // 스텝 PR이 합쳐지지 않고 닫힘 → 재개는 다시 구현
+      const st = state(n);
+      db.issues[n].body = C.composeBody(db.issues[n].body, C.parsePlan(db.issues[n].body).plan, { ...st, status: "blocked", blockKind: "review", reason: "멈춤", updatedAt: new Date(Date.now() + 1000).toISOString() });
+      if (!labels(n).includes("orch:blocked")) db.issues[n].labels.push({ name: "orch:blocked" });
+      if (!labels(n).includes("orch:run")) db.issues[n].labels.push({ name: "orch:run" });
+      db.failIssuePatch = 4;   // 재개의 상태 저장이 500(다시 시도까지 모두)
+      await fire("issues", { action: "labeled", label: { name: "orch:go" }, sender: { login: "o" }, issue: db.issues[n] }).catch(() => {});
+      db.failIssuePatch = 0;
+      assert.equal(state(n).status, "blocked", "저장 실패 → 멈춤 그대로");
+      assert.ok(labels(n).includes("orch:blocked") && labels(n).includes("orch:run"), `두 라벨 모두: ${labels(n)}`);
+      await fire("issues", { action: "labeled", label: { name: "orch:go" }, sender: { login: "o" }, issue: db.issues[n] });
+      assert.equal(state(n).status, "implementing", "다시 재개하면 새로 구현");
+      assert.ok(!labels(n).includes("orch:blocked"));
+    });
+}
+test("2.188.0 [버그] 재개(다시 구현 경로)가 저장 전에 실패해도 멈춤·진행 라벨 둘 다 남고 다시 orch:go로 이어짐 (자동 모드 on)", () => resumeReimplFails("on"));
+test("2.188.0 [버그] 재개(다시 구현 경로)가 저장 전에 실패해도 멈춤·진행 라벨 둘 다 남고 다시 orch:go로 이어짐 (자동 모드 off)", () => resumeReimplFails("off"));

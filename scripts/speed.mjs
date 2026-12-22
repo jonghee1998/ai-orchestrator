@@ -140,7 +140,7 @@ export function planTimeline({ issue, comments, planRunStart = null, prevDone = 
   }).sort((a, b) => a.step - b.step);
   const fin = st.finalPr ? ci[st.finalPr] : null;
   const engineSha = st.engineSha ?? null;
-  if (!seen.has("codexError") && Object.values(st.stepInfo ?? {}).some((i) => i.reviewer && i.reviewer !== "codex")) seen.add("codexOff");
+  if (!seen.has("codexError") && Object.values(st.stepInfo ?? {}).some((i) => i.reviewer === "claude")) seen.add("codexOff");   // 2.188.0: 화면 시안(screen)·재개 기록(merged)은 Codex 한도가 아님
   if (Object.values(st.stepInfo ?? {}).some((i) => i.appLimit)) seen.add("codexOff");   // 2.106.0: 마지막 스텝은 ✅ 줄 없이 🎉로 가서 기록 글자로 못 셈
   if (Object.values(st.stepInfo ?? {}).some((i) => i.impl === "codex")) seen.add("claudeOff");
   if (queued != null) seen.add("queued");
@@ -286,7 +286,9 @@ export function reportTable(sum, { since, until }) {
 
 export const STEP_KINDS = [
   ["normal", "평소: Codex 검수, 고치기 없음", (s) => s.reviewer === "codex" && !s.fixes && !s.blocks && s.implBy !== "codex"],
-  ["claudeReview", "Claude 대체 검수, 고치기 없음", (s) => s.reviewer && s.reviewer !== "codex" && !s.fixes && !s.blocks && s.implBy !== "codex"],
+  ["claudeReview", "Claude 대체 검수, 고치기 없음", (s) => s.reviewer === "claude" && !s.fixes && !s.blocks && s.implBy !== "codex"],
+  ["screenStep", "화면 시안(AI 검수 없음)", (s) => s.reviewer === "screen" && !s.fixes && !s.blocks],
+  ["resumedMerged", "합친 직후 멈춰 재개 때 기록(최종 재검수)", (s) => s.reviewer === "merged"],
   ["codexImpl", "Codex가 구현(Claude 못 씀)", (s) => s.implBy === "codex"],
   ["fix1", "고치기 1번", (s) => s.fixes === 1 && !s.blocks],
   ["fix2", "고치기 2번 이상", (s) => s.fixes >= 2 && !s.blocks],

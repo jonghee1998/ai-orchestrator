@@ -5,7 +5,8 @@ _마지막 갱신: 2026-12-18 (KST)_
 새 대화를 시작하면 PM(Claude)은 이 파일, 사용자 지침 장부 `docs/pm/rules.md`, 각 프로젝트 저장소의 `docs/PM_HANDOFF.md`를 먼저 읽는다. 사용자가 새 지침(일정·하지 마·방식)을 주면 그 자리에서 장부에 원문으로 한 줄 넣고, 주간 점검은 `docs/pm/weekly-review.md`에 남긴다.
 
 ## 현재 상태
-- 상황판 v2.146.8 (엔진 <!-- gen:engine-version -->2.187.0<!-- /gen:engine-version -->). 최근 반영 내용:
+- 상황판 v2.146.8 (엔진 <!-- gen:engine-version -->2.188.0<!-- /gen:engine-version -->). 최근 반영 내용:
+  - 엔진 2.188.0: start를 startRun 감싸기로 바꿔 멈춘 run 재개가 어느 경로든 실패하면 restoreBlockedLabel(다시 읽은 상태가 blocked·열림·라벨 없음일 때만 orch:blocked 추가, orch:run 유지, CancelledRace·HaltedRace면 건너뜀 — #880 Claude 검수 FAIL 두 지적). 순찰 R14 recoverClosedStepPR(mergedReviewer)은 CI 통과 + (화면 시안이면 screen, 아니면 판정에 FAIL 없고 PASS 있음)일 때만 정상 통과, 아니면 merged 임시 통과(손으로 합친 PR). speed.mjs는 claude만 codexOff, screen·merged는 따로 셈. 재발 방지: `flow.test`·`speed.test` "2.188.0".
   - 엔진 2.187.0: openFinal이 이 run 갈래의 열린 최종 PR이 있으면 PATCH로 본문만 새로 씀(마지막 스텝 HaltedRace 뒤 재개 → POST 422로 run이 멈춘 채 남던 것), flow.test 가짜 POST /pulls가 같은 head·base 열린 PR이면 422. resumeLanes도 합쳐졌는데 통과 기록 없는 레인을 stepInfo reviewer merged·provisional로. 합친 스텝 재개가 저장 전에 실패하면 멈춤 라벨 되돌림(자동 모드 잠금 구간이 먼저 뗌, 검수 #879). 재발 방지: `flow.test` "2.187.0" 3개.
   - 엔진 2.186.0: 2.185.0 재개 경로가 'reviewing' 중간 저장 없이 onPass로 한 번에(검수 #878: 중간 저장 뒤 실패 → 순찰 R14가 정상 통과로 기록), reviewerCell·openFinal 재검수 글·recheckPrompt가 `C.provisionalReason`으로 merged와 Codex 임시를 구분. ORCH_ 값을 쓰는 시험 파일(25개)은 맨 앞에서 `test-env.mjs`를 불러 `node --test 파일`로 따로 돌려도 바깥 ORCH_*(엔진 러너가 GITHUB_ENV에 넣음)를 지움 — #876 Claude 검수가 flow.test 전체를 못 돌렸던 원인. 재발 방지: `test-list.test` "2.186.0" 2개. (같은 검수의 screens-publish 실제 올리기 시험이 bare 저장소를 못 연 원인은 아직 모름.)
   - 엔진 2.185.0: 레인 없는 run 재개에서 멈춘 스텝 PR이 이미 합쳐졌고 통과 기록이 없으면(2.184.0 HaltedRace로 통과 저장을 버린 경우) `onPass(…, "merged")`로 임시 통과(provisional, 최종 PR Claude 재검수 — 검수 #877) 기록 후 다음 스텝 — resumeLanes와 같은 규칙. 재발 방지: `flow.test` "2.185.0".
