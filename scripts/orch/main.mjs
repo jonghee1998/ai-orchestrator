@@ -1462,7 +1462,10 @@ async function handleFinalConflict(run, pr) {
   if (st.syncFor !== head) {
     await save(run, { syncFor: head, syncAt: now() },
       `🔀 최종 PR #${pr.number}이 main과 충돌합니다 (그사이 다른 작업이 반영됨). main을 합쳐 자동 정리를 시도합니다.`);
-    await ro().post(`/actions/workflows/final-sync.yml/dispatches`, { ref: "main", inputs: { issue: String(run.n), pr: String(pr.number), ...pinInputs(run) } });
+    // 2.179.0: main 합치기(기계 충돌 정리)는 run에 고정된 엔진이 아니라 지금 안정 엔진으로 돈다(엔진 입력을 안 넘김 → 부르는 쪽 기본값).
+    // 결과는 최종 PR CI가 다시 보므로 계획의 일관성(2.16.0 고정의 이유)과 무관하고, 새 충돌 정리(2.112.0 테스트 더하기·2.177.0 생성 구간 한 줄)를
+    // 오래 도는 run도 쓴다. 허브 #803(엔진 2.146.2에 고정)은 2.177.0이 나온 뒤에도 PM_HANDOFF 첫 줄 충돌을 못 풀어 AI 풀기를 되풀이했다.
+    await ro().post(`/actions/workflows/final-sync.yml/dispatches`, { ref: "main", inputs: { issue: String(run.n), pr: String(pr.number) } });
     return true;
   }
   const comments = await ro().all(`/issues/${pr.number}/comments?per_page=100`);
