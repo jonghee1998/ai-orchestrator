@@ -361,3 +361,41 @@ test("2.155.0 [경계] 한 장 딱 10MB는 올리고, 아주 큰 값·NaN·Infin
   assert.deepEqual(r.files.map((f) => f.name), ["edge-390.png"]);
   assert.deepEqual(r.skipped.map((x) => x.name).sort(), ["inf-390.png", "max-390.png", "nan-390.png", "neg-390.png", "zero-390.png"]);
 });
+
+// 2.184.0 [버그] 찍힌 사진이 전부 빠지면(크기 한도 등) 묶음을 아예 안 올려, 확인 부탁 글이 '사진 올리는 중'으로 끝없이 남았다(#873 검수 참고).
+// 찍힌 PNG가 있으면 0장 묶음(index.json과 빠진 이유)을 올려 '사진 실패(0장)'로 보이게 한다. 폴더가 비었으면(검사 건너뜀) 그대로 안 올림.
+test("2.184.0 [버그] zeroIndexNeeded: 찍힌 PNG가 하나라도 있으면 0장이어도 묶음을 올림, 비었거나 PNG가 없으면 안 올림", () => {
+  assert.equal(P.zeroIndexNeeded([{ name: "patch-notes-390.png", bytes: 20e6, png: true }]), true);
+  assert.equal(P.zeroIndexNeeded([{ name: "home-1280.png", bytes: 1, png: true }]), true, "넓은 폭만 있어도 찍힌 것");
+  assert.equal(P.zeroIndexNeeded([]), false);
+  assert.equal(P.zeroIndexNeeded(null), false);
+  assert.equal(P.zeroIndexNeeded(undefined), false);
+  assert.equal(P.zeroIndexNeeded([{ name: "notes.txt" }, null, { name: 3 }]), false);
+});
+
+test("2.184.0 [버그] 스크립트 전체: 사진이 전부 한도로 빠져도 '올릴 사진 없음'으로 끝내지 않고 올리기로 감(BOT_PAT 없음 단계까지)", () => {
+  const d = fs.mkdtempSync(path.join(os.tmpdir(), "pubzero-"));
+  const run = (env) => execFileSync("node", [path.join(ROOT, "scripts/orch/screens-publish.mjs"), d], { encoding: "utf8", env: { PATH: process.env.PATH, ...env } });
+  try {
+    fs.writeFileSync(path.join(d, "home-1280.png"), png());   // 폰 폭이 아니라 빠짐
+    const out = run({ GITHUB_REPOSITORY: "o/r", SCREENS_SHA: SHA, SCREENS_PR: "3" });
+    assert.doesNotMatch(out, /올릴 폰 폭 사진 없음/);
+    assert.match(out, /BOT_PAT 없음/);
+  } finally { fs.rmSync(d, { recursive: true, force: true }); }
+});
+
+test("2.184.0 실제 올리기: 0장 묶음은 index.json(빠진 이유)만 올라가고, 엔진 확인 글은 '사진 실패(0장)'로 읽음", async () => {
+  const r = repo();
+  try {
+    const t = Date.parse("2026-12-23T00:00:00Z");
+    const index = P.buildIndex({ repo: "o/r", pr: 9, sha: "c".repeat(40), publishedAt: new Date(t).toISOString(), files: [], skipped: [{ name: "patch-notes-390.png", reason: "한 장 크기 한도 넘음" }] });
+    const a = P.publish({ remote: r.remote, files: [], index, now: t, sleep: () => {}, extraConfig: FILE_OK });
+    assert.equal(a.ok, true, a.error);
+    const tree = r.g("ls-tree", "-r", "--name-only", "orch-screens").split("\n");
+    assert.ok(tree.includes("pr-9/ccccccc/index.json"));
+    assert.ok(!tree.some((p) => p.startsWith("pr-9/ccccccc/") && p.endsWith(".png")));
+    const got = JSON.parse(r.g("show", "orch-screens:pr-9/ccccccc/index.json"));
+    const { photoStatus } = await import("./screen-gate.mjs");
+    assert.match(photoStatus(got).line, /사진 실패\(0장\)[\s\S]*빠짐 1장/);
+  } finally { r.done(); }
+});

@@ -94,6 +94,11 @@ export function shotDir(pr, sha) {
   return `pr-${pr}/${sha.slice(0, 7).toLowerCase()}`;
 }
 
+/** 2.184.0: 올릴 사진이 0장이어도 묶음(index.json)을 올려야 하나 — 폴더에 찍힌 PNG가 하나라도 있으면(전부 빠진 것) 올린다. */
+export function zeroIndexNeeded(entries) {
+  return Array.isArray(entries) && entries.some((e) => e && typeof e.name === "string" && /\.png$/i.test(e.name));
+}
+
 /** 묶음 index.json 내용(schema 1). fetch-screens.mjs가 읽는다. */
 export function buildIndex({ repo, pr, sha, runId = null, publishedAt, files, skipped = [] }) {
   const dir = shotDir(pr, sha);
@@ -322,7 +327,9 @@ async function main(argv) {
   // 같은 이름이 두 폴더에 있으면 어느 쪽인지 모르니 둘 다 뺀다.
   const dup = new Set(entries.map((e) => e.name).filter((n, i, a) => a.indexOf(n) !== i));
   const pick = files.filter((f) => !dup.has(f.name)).map((f) => ({ ...f, file: entries.find((e) => e.name === f.name).file }));
-  if (!pick.length) {
+  // 2.184.0 [버그] 사진은 찍혔는데 전부 빠지면(크기 한도 등) 전에는 묶음을 아예 안 올려, 확인 부탁 글이 '사진 올리는 중'으로 끝없이 남았다
+  // (#873 검수 참고). 찍힌 사진이 있으면 0장 묶음(index.json만, 빠진 이유 포함)을 올려 '사진 실패(0장)'로 보이게 한다.
+  if (!pick.length && !zeroIndexNeeded(entries)) {
     console.log(`화면 사진 올리기: 올릴 폰 폭 사진 없음(폴더 안 PNG ${entries.length}장${skipped.length ? `, 뺀 것 ${skipped.length}장` : ""}) — 화면 검사를 건너뛴 PR이면 정상`);
     return 0;
   }
@@ -337,6 +344,7 @@ async function main(argv) {
     return 1;
   }
   const line = whereLine(repo, pr, sha);
+  if (!pick.length) console.log(`::warning::화면 사진이 모두 빠져 0장 묶음(빠진 이유만)을 올림 — 확인 부탁 글은 '사진 실패(0장)'로 보임: ${skipped.slice(0, 6).map((s) => `${s.name}(${s.reason})`).join(", ")}`);
   console.log(`✅ 화면 사진 ${pick.length}장(${total}바이트) 올림 — ${line}${r.mode === "append" ? " (강제 푸시가 막혀 이어 쓰기)" : ""}${r.dropped.length ? ` · 정리 ${r.dropped.length}묶음` : ""}${skipped.length ? ` · 뺀 사진 ${skipped.length}장` : ""}${pick.some((f) => f.cropped) ? ` · 길어서 윗부분만: ${pick.filter((f) => f.cropped).map((f) => `${f.name}(${f.cropped.rows}/${f.cropped.height}줄)`).join(", ")}` : ""}`);
   summary([`### 화면 사진 (폰 폭 ${pick.length}장)`, "", `- ${line}`, ...(skipped.length ? [`- 뺀 사진: ${skipped.slice(0, 10).map((s) => `${s.name}(${s.reason})`).join(", ")}`] : [])]);
   return 0;

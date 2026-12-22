@@ -255,3 +255,19 @@ test("2.179.0 [경계] orchWorkFiles: .orch/ 아래·맨 위 .orch… 파일만,
   assert.deepEqual(orchWorkFiles([]), []);
   assert.deepEqual(orchWorkFiles(undefined), []);
 });
+
+test("2.183.1 [버그] pm-preflight: 패치노트 새 줄에 공백 없이 '·'로 이은 30자 넘는 덩어리가 있으면 ❌, 쉼표로 고치면 통과 — #869는 CI patchnotes.test에서야 잡힘", () => {
+  const { dir, git, w } = repo();
+  try {
+    const note = (t) => w("src/lib/patchnotes.ts", `export const PATCH_NOTES = [\n  { version: "2.104.12", date: "2026-12-23", title: "t", items: ["${t}"] },\n  { version: "2.104.11", date: "2026-12-18", title: "t", items: ["a"] },\n];\n`);
+    note("라벨 둘(orch:screen-ok·orch:screen-review)을 만듦"); git("add", "-A"); git("commit", "-qm", "note");
+    const r = runPreflight({ cwd: dir, base: "base", fetch: false, run: false });
+    assert.match(r.line, /❌ 패치노트 긴 '·' 덩어리 1건/);
+    assert.ok(r.details.some((d) => /orch:screen-ok·orch:screen-review/.test(d)));
+    note("라벨 둘(orch:screen-ok, orch:screen-review)을 만듦"); git("add", "-A"); git("commit", "-qm", "fix");
+    const r2 = runPreflight({ cwd: dir, base: "base", fetch: false, run: false });
+    assert.doesNotMatch(r2.line, /'·' 덩어리/);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});

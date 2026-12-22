@@ -18,7 +18,7 @@ import path from "node:path";
 import { execFileSync, spawnSync } from "node:child_process";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { impactViolations, waivedFiles, ARCH_WAIVER_RE } from "./doc-sync.mjs";
-import { addedLinesByFile, wordingHits, wordingMessages } from "./wording.mjs";
+import { addedLinesByFile, wordingHits, wordingMessages, longDotChunks } from "./wording.mjs";
 import { isTestPath, isNodeTest } from "./test-files.mjs";
 import { parseCases, checkCases, summaryNote, isCodeFile, diffCodeLines, stickySites, shapeSites, CASES_FILE, notOwnCode } from "./case-check.mjs";
 
@@ -165,6 +165,9 @@ export function runPreflight({ cwd = process.cwd(), base = "origin/main", run = 
       try { patch = git("diff", "--no-renames", "-U0", `${base}...HEAD`); } catch { /* 위에서 비교 기준을 이미 봄 */ }
       const wh = wordingHits(addedLinesByFile(patch), cfg.uiPaths ?? []);
       if (wh.length) fail(`문구 규칙 ${wh.length}건`, wordingMessages(wh).map((m) => `❌ ${m}`));
+      // 2.183.1 패치노트 '·' 덩어리(patchnotes.test.ts 규칙 — 빌드 필요해 아래 관련 테스트에서 안 돎)
+      const dc = longDotChunks(addedLinesByFile(patch)[PATCH_NOTES_FILE]);
+      if (dc.length) fail(`패치노트 긴 '·' 덩어리 ${dc.length}건`, dc.slice(0, 5).map((c) => `❌ 공백 없이 '·'로 이은 30자 넘는 덩어리(폰에서 단어 중간 끊김): ${c} — '·' 대신 쉼표·띄어쓰기`));
     }
   } else details.push("ℹ️ docs/impact-map.json 없음 — 영향 문서 확인 건너뜀");
 
