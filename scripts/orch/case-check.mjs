@@ -124,7 +124,7 @@ export function doneWhenCount(dir = process.env.RUNNER_TEMP ?? ".") {
 
 export function checkCases({ rows, changed, addedTests, existingTests = "", sticky = [], shapes = null, order = null, present = true, mode = "implement", doneWhen = 0 }) {
   const code = (changed ?? []).filter(isCodeFile);
-  const res = { needed: code.length > 0, ok: true, problems: [], warnings: [], real: 0, covered: 0, existing: 0, code };
+  const res = { needed: code.length > 0, ok: true, problems: [], warnings: [], real: 0, covered: 0, existing: 0, code, present, lackingGroups: [], missingTests: [] };
   if (!res.needed) return res;
   const real = (rows ?? []).filter((r) => !r.na);
   res.real = real.length;
@@ -134,6 +134,7 @@ export function checkCases({ rows, changed, addedTests, existingTests = "", stic
   if (present && mode !== "fix") {
     const seen = new Set((rows ?? []).map((r) => groupOf(r.case)).filter(Boolean));
     const lacking = GROUP_LABELS.filter((g) => !seen.has(g));
+    res.lackingGroups = lacking;   // 2.158.0: 다시 채우기 지시에 빠진 묶음만 그대로 준다
     if (lacking.length) res.problems.push(`따지지 않은 묶음 ${lacking.length}개: ${lacking.map((g) => `[${g}]`).join(" ")} — 묶음마다 경우 한 줄 또는 '해당 없음 — 이유'`);
     const why = (x) => /[—\-:]\s*\S.*\S/.test(String(x ?? "").replace(/^\s*\[[^\]]+\]\s*/, "").replace(/^(해당\s*없음|없음|n\/?a)/i, ""));
     const naNoWhy = (rows ?? []).filter((r) => r.na && !why(r.test) && !why(r.expect) && !why(r.case));
@@ -164,9 +165,13 @@ export function checkCases({ rows, changed, addedTests, existingTests = "", stic
     else if (needles.length && needles.some((n) => old.includes(n))) { res.covered++; res.existing++; }
     else missing.push(r);
   }
+  res.missingTests = missing.map((r) => ({ case: r.case, test: r.test }));   // 2.158.0: 잘리지 않은 전체 목록(지시는 fillList가 자름)
   if (missing.length) {
     res.problems.push(`테스트가 이번 변경에 없는 경우 ${missing.length}개: ${missing.slice(0, 8).map((r) => `'${r.case}'${r.test ? `(적은 테스트: ${r.test.slice(0, 60)})` : "(테스트 칸 비어 있음)"}`).join(", ")}${missing.length > 8 ? " …" : ""}`);
   }
+  // 2.158.0: 위 두 목록(묶음·테스트) 말고 남은 지적 — 다시 채우기 지시에 따로 그대로 준다.
+  const listed = new Set(res.problems.filter((p) => p.startsWith("따지지 않은 묶음 ") || p.startsWith("테스트가 이번 변경에 없는 경우 ")));
+  res.otherProblems = res.problems.filter((p) => !listed.has(p));
   if (order && order.code >= 0 && (order.cases < 0 || order.cases > order.code)) {
     res.warnings.push(order.cases < 0 ? "경우 표를 쓰는 기록이 실행 기록에 없음(다른 방법으로 썼을 수 있음)" : "경우 표를 코드보다 나중에 씀 — 다음부터 코드 전에 먼저");
   }
@@ -425,22 +430,69 @@ export function verifyPrompt({ mode } = {}) {
     "3. SUMMARY.md '완료 기준 확인'에 실행한 명령과 실제 출력 숫자(통과·실패 개수)를 적는다.",
   ].join("\n");
 }
+/**
+ * 2.158.0 경우 표 채우기를 '빠진 것만'으로 좁힘. 계기(속도 조사 12-22): 이 단계가 30번 47분(퀀트 실행의 32%), 중간값 0.6분인데
+ * 고치기 회차 셋이 6.0·8.2·9.9분(퀀트 #627 스텝 4 수정은 그 작업 22분의 절반) — 지시가 '아홉 묶음을 모두 따지고 테스트를 돌려라'라
+ * 이미 있는 표·코드를 다시 훑고 전체 테스트(퀀트 pytest 5.5분, 최대 11.9분)를 또 돌렸다. 이제 case-check가 찾은 빠진 목록
+ * (묶음·테스트 없는 경우·그 밖의 지적)만 그대로 주고, 검증 명령을 안 돌렸을 때만 전체 테스트를 돌리게 한다(나머지는 새로 쓴 테스트 파일만 — 전체는 PR CI).
+ * 확인하는 것은 그대로다: 채운 뒤 main.mjs가 같은 checkCases로 다시 보고, 모자라면 SUMMARY ⚠️로 검수자가 본다.
+ * 재발 방지: case-fill.test.mjs(목록만·자름·빈 목록·유니코드·제한값)·case-check.test.mjs.
+ */
+export const FILL_LIST_MAX = 20;   // 지시에 그대로 적는 항목 수(넘으면 '… 외 n개')
+export const FILL_TEXT_MAX = 120;  // 항목 한 줄 글자 수(유니코드 글자 단위)
+/** 글자(유니코드 코드 포인트) 단위로 자르기 — 이모지·한글이 반쪽으로 깨지지 않게. 줄바꿈·백틱 겹침은 한 칸 띄움으로. */
+export function clipText(s, max = FILL_TEXT_MAX) {
+  const a = Array.from(String(s ?? "").replace(/\s+/g, " ").trim());
+  return a.length > max ? `${a.slice(0, Math.max(1, max - 1)).join("")}…` : a.join("");
+}
+/** 목록을 max개까지 '- ' 줄로, 넘으면 마지막에 '… 외 n개' 한 줄. */
+export function fillList(items, max = FILL_LIST_MAX) {
+  const a = (items ?? []).map((x) => `- ${clipText(x)}`);
+  return a.length > max ? [...a.slice(0, max), `- … 외 ${a.length - max}개 — ${CASES_FILE}에서 같은 방식으로 모두 채운다`] : a;
+}
+/** case-check 결과에서 다시 채우기가 채울 목록. 표가 없거나 진짜 경우가 0이면 whole=true(표를 새로 써야 함). */
+export function fillItems(res = {}) {
+  const groups = (res.lackingGroups ?? []).map((g) => CASE_PROMPTS.find((p) => p.startsWith(`[${g}]`)) ?? `[${g}]`);
+  const tests = (res.missingTests ?? []).map((r) => `'${clipText(r.case, 80)}' — ${r.test ? `적은 테스트: ${clipText(r.test, 60)}` : "테스트 칸 비어 있음"}`);
+  const other = res.otherProblems ?? (res.lackingGroups || res.missingTests ? [] : res.problems ?? []);
+  const whole = res.present === false || (res.needed !== false && res.real === 0);
+  return { whole, groups, tests, other };
+}
+/**
+ * 2.158.0: 다시 채우기 한 번에 주는 턴·시간. 검증 명령을 안 돌렸거나 도구 규칙을 어겼으면 전체 테스트를 한 번 돌려야 하므로
+ * 퀀트 전체 테스트 최대 11.9분 + 여유로 15분·40턴. 표·테스트만이면 8분·30턴(지난 기록 29번 성공의 95%가 8.2분 안, 넓힌 지시 기준).
+ * 예전: 60턴, 시간 제한 없음(잡 60분까지).
+ */
+export const FILL_BUDGET = { cases: { turns: 30, minutes: 8 }, full: { turns: 40, minutes: 15 } };
+export function fillBudget({ verifyMissing = false, misses = [] } = {}) {
+  return verifyMissing || (misses ?? []).length ? FILL_BUDGET.full : FILL_BUDGET.cases;
+}
 export function retryPrompt(res, { mode, verifyMissing = false, misses = [] } = {}) {
+  const { whole, groups, tests, other } = fillItems(res);
+  const code = (res.code ?? []).slice(0, 6).map((f) => clipText(f, 100));
+  const step1 = whole
+    ? `1. \`${CASES_FILE}\`에 표를 새로 쓴다(표가 없거나 진짜 경우가 0개): \`| 경우 | 기대 동작 | 지키는 테스트 |\`. 바꾼 코드(${code.join(", ")})에 대해 첫 칸을 묶음 이름으로 시작해 ${mode === "fix" ? "이번 수정의 지적마다 경우 한 줄 이상" : `아홉 묶음을 모두 따진다: ${CASE_PROMPTS.join(" · ")}. 묶음마다 한 줄 이상, 해당 없으면 \`해당 없음 — 이유\``}. 진짜 경우가 적어도 하나는 있어야 한다.`
+    : `1. \`${CASES_FILE}\`에 위 '빠진 것'만 더하거나 고친다(\`| 경우 | 기대 동작 | 지키는 테스트 |\`, 첫 칸은 [묶음]). 바꾼 코드: ${code.join(", ")}. 표에 이미 있는 다른 줄은 그대로 둔다.`;
   return [
-    "# 경우 표 채우기 (엔진 2.107.0 — 검수에 넘기기 전 마지막 한 번)",
+    "# 경우 표 채우기 (엔진 2.158.0 — 검수에 넘기기 전, 빠진 것만)",
     "",
-    `방금 끝낸 ${mode === "fix" ? "수정" : "구현"}을 엔진이 기계로 확인했더니 경우 표가 모자랍니다. 검수에 넘어가기 전에 이것만 고치세요.`,
+    `방금 끝낸 ${mode === "fix" ? "수정" : "구현"}을 엔진이 기계로 확인했더니 경우 표에 아래 것이 빠졌습니다. 이 목록만 채우세요.`,
+    "저장소 전체를 다시 읽거나 이미 쓴 코드를 다시 쓰지 않습니다(필요한 것은 이 대화에 이미 있음). 목록에 없는 파일은 건드리지 않습니다.",
     ...(verifyMissing ? ["", `- ${VERIFY_MISSING} 아래 5번에서 꼭 돌린다.`] : []),
-    ...(misses.length ? ["", "도구 규칙도 어겼습니다(2.122.0) — 그 스킬의 SKILL.md를 읽고 바꾼 파일에 적용한다:", ...misses.map((m) => `- ${m}`)] : []),
+    ...(misses.length ? ["", "도구 규칙도 어겼습니다(2.122.0) — 그 스킬의 SKILL.md를 읽고 바꾼 파일에 적용한다:", ...fillList(misses)] : []),
     "",
-    ...res.problems.map((p) => `- ${p}`),
+    "## 빠진 것",
+    ...(groups.length ? ["", `따지지 않은 묶음 ${groups.length}개 — 묶음마다 한 줄: 진짜 경우 또는 \`해당 없음 — 이유\``, ...fillList(groups)] : []),
+    ...(tests.length ? ["", `테스트가 이번 변경에 없는 경우 ${tests.length}개`, ...fillList(tests)] : []),
+    ...(other.length ? ["", "그 밖의 지적", ...fillList(other)] : []),
+    ...(whole && !groups.length && !tests.length && !other.length ? ["", "- 경우 표 전체"] : []),
     "",
     "할 일:",
-    `1. \`${CASES_FILE}\`에 표를 채운다: \`| 경우 | 기대 동작 | 지키는 테스트 |\`. 바꾼 코드(${res.code.slice(0, 6).join(", ")})에 대해 첫 칸을 묶음 이름으로 시작해 아홉 묶음을 모두 따진다: ${CASE_PROMPTS.join(" · ")}. 묶음마다 해당하는 경우를 한 줄 이상, 해당 없으면 그 묶음 한 줄에 \`해당 없음 — 이유\`. 진짜 경우가 적어도 하나는 있어야 한다.`,
-    "2. '지키는 테스트' 칸에는 테스트 파일 안에 실제로 있는 테스트 이름(test(\"…\")·it(\"…\")·def test_… 의 글자)을 백틱으로 적는다. 파일 이름만 적으면 안 된다.",
-    "3. 테스트가 없는 경우는 테스트를 새로 쓴다. 그 테스트가 지키는 코드 한 곳을 일부러 틀리게 바꿔 실패하는지 확인하고 되돌린다. 테스트가 실패하면 코드를 고친다(경우가 버그를 찾은 것).",
+    step1,
+    "2. '지키는 테스트' 칸에는 테스트 파일 안에 실제로 있는 테스트 이름(test(\"…\")·it(\"…\")·def test_… 의 글자)을 백틱으로 적는다. 파일 이름만 적으면 안 된다. 먼저 grep으로 그 이름의 테스트가 이미 있는지 찾는다 — 있으면 표의 이름만 맞춘다.",
+    "3. 그 경우를 지키는 테스트가 정말 없을 때만 새로 쓴다. 그 테스트가 지키는 코드 한 곳을 일부러 틀리게 바꿔 실패하는지 확인하고 되돌린다. 테스트가 실패하면 그때만 코드를 고친다(경우가 버그를 찾은 것).",
     "4. 이번 스텝에서 바꾸거나 새로 만든 함수·동작의 경우만 적는다. 바꾸지 않은 함수의 경우를 표에 넣거나 그 테스트를 새로 더하지 않는다(범위 밖이라 검수에서 FAIL). 이미 있는 테스트가 지키는 경우는 그 테스트 이름을 적으면 된다.",
-    `5. 다른 파일은 건드리지 않는다. ${verifyMissing ? "저장소의 전체 검증 명령(`npm test` 등)을 앞에서 끝까지 한 번 돌려" : "테스트를 돌려"} 통과를 확인하고 SUMMARY.md 끝에 '경우 표 보완: 새 테스트 n개'를 한 줄 더한다.`,
+    `5. ${verifyMissing ? "저장소의 전체 검증 명령(`npm test`, 파이썬이면 `python3 -m pytest -q`)을 앞에서(백그라운드 아님) 끝까지 한 번 돌려(Bash timeout 600000)" : "새로 쓰거나 고친 테스트 파일만 돌려(코드를 고쳤으면 그 코드의 테스트 파일도 함께, 전체 테스트는 PR의 CI가 다시 돌린다)"} 통과를 확인하고 SUMMARY.md 끝에 '경우 표 보완: 새 테스트 n개'를 한 줄 더한다.`,
   ].join("\n");
 }
 
@@ -586,6 +638,20 @@ export function rulesPrompt({ mode, verifyMissing = false, misses = [] } = {}) {
   ].join("\n");
 }
 
+/**
+ * 2.158.0: 다시 채우기가 턴·시간 제한에 걸려 멈췄는지. 걸렸으면 '이어가기 실패 → 새 대화' 갈래를 돌리지 않는다 —
+ * 그 갈래는 대화 파일이 없어 이어가기가 곧바로 실패한 경우용인데, 제한에 걸린 것도 같은 '실패'로 보여 같은 일을 새 대화로 또 했다.
+ * transcript: 이번 채우기의 실행 기록(fresh=false면 이 단계가 새로 쓰지 않은 앞 기록 → 마지막 결과를 보지 않음).
+ */
+export function fillCapped({ startMs, nowMs, minutes, transcript = [], fresh = true } = {}) {
+  const limit = Number(minutes) * 60_000;
+  if (Number.isFinite(startMs) && Number.isFinite(nowMs) && limit > 0 && nowMs - startMs >= limit - 20_000) return "time";
+  if (!fresh || !Array.isArray(transcript)) return "";
+  const last = [...transcript].reverse().find((e) => e && e.type === "result");
+  return last?.subtype === "error_max_turns" ? "turns" : "";
+}
+export const FILL_START_FILE = "cases-fill-start";
+
 const setOutput = outputWriter("");   // 2.152.0: GitHub 출력 쓰기는 gh-output.mjs 한 곳
 
 if (import.meta.url === pathToFileURL(process.argv[1] ?? "").href) {
@@ -608,6 +674,7 @@ if (import.meta.url === pathToFileURL(process.argv[1] ?? "").href) {
     if (!retry && !mockup && res.needed && mode !== "fix" && readTestSwitches(process.env)?.forceCaseRetry) {
       retry = true;
       res.problems = ["시험장 시험(forceCaseRetry): 표를 한 번 더 훑어 빠진 경우만 더하세요. 다 맞으면 아무것도 바꾸지 말고 끝내세요."];
+      res.otherProblems = res.problems;   // 2.158.0: 지시의 '그 밖의 지적'으로 들어감
       console.log("시험장 시험 스위치: 경우 표 채우기 단계를 일부러 한 번 돌림");
     }
     // 2.114.0: 검증 명령을 한 번도 안 돌렸으면 검수 전에 이어서 돌리게 한다(안 그러면 도구 규칙 위반으로 1차 검수 FAIL 확정, 시험장 #648).
@@ -621,6 +688,22 @@ if (import.meta.url === pathToFileURL(process.argv[1] ?? "").href) {
     setOutput("retry", retry || verifyMissing || misses.length ? "true" : "false");
     if (retry) setOutput("prompt", retryPrompt(res, { mode, verifyMissing, misses }));
     else if (verifyMissing || misses.length) setOutput("prompt", rulesPrompt({ mode, verifyMissing, misses }));
+    // 2.158.0: 다시 채우기 한 번의 턴·시간(워크플로가 --max-turns·timeout-minutes로 씀).
+    if (retry || verifyMissing || misses.length) {
+      const b = fillBudget({ verifyMissing, misses });
+      setOutput("fill_turns", String(b.turns));
+      setOutput("fill_minutes", String(b.minutes));
+    }
+  } else if (cmd === "fill-outcome") {
+    // 2.158.0: 이어서 채우기가 제한(시간·턴)에 걸렸는지 → capped=true면 새 대화 갈래를 건너뜀.
+    const dir = process.env.RUNNER_TEMP ?? ".";
+    const main = path.join(dir, "claude-execution-output.json");
+    let startMs = NaN, transcript = [], fresh = false;
+    try { startMs = Number(fs.readFileSync(path.join(dir, FILL_START_FILE), "utf8").trim()); } catch { /* 없음 */ }
+    try { fresh = Number.isFinite(startMs) && fs.statSync(main).mtimeMs >= startMs; transcript = JSON.parse(fs.readFileSync(main, "utf8")); } catch { transcript = []; }
+    const why = fillCapped({ startMs, nowMs: Date.now(), minutes: Number(process.env.FILL_MINUTES), transcript, fresh });
+    setOutput("capped", why ? "true" : "false");
+    console.log(why ? `경우 표 채우기가 ${why === "time" ? "시간" : "턴"} 제한에 걸림 — 새 대화로 다시 하지 않음(남은 모자람은 SUMMARY ⚠️로 검수자가 봄)` : "제한에 걸리지 않음");
   } else if (cmd === "save-transcript" || cmd === "join-transcript") {
     // 두 번째 Claude 실행이 실행 기록 파일을 덮어쓰므로, 첫 기록을 따로 두었다가 뒤에 이어 붙인다(토큰·주간 사용량·도구 규칙이 둘 다 셈).
     const dir = process.env.RUNNER_TEMP ?? ".";
@@ -628,13 +711,14 @@ if (import.meta.url === pathToFileURL(process.argv[1] ?? "").href) {
     const read = (f) => { try { const a = JSON.parse(fs.readFileSync(f, "utf8")); return Array.isArray(a) ? a : []; } catch { return []; } };
     if (cmd === "save-transcript") {
       if (fs.existsSync(main)) fs.copyFileSync(main, first);
+      try { fs.writeFileSync(path.join(dir, FILL_START_FILE), String(Date.now())); } catch { /* 못 쓰면 시간 제한 판단만 빠짐 */ }
       const args = resumeArgs(read(main));   // 2.113.0: 이어서 할 대화
       setOutput("resume_args", args);
       console.log(args ? `구현 대화를 이어서 경우 표를 채움 (${args})` : "대화 번호 없음 — 새 대화로 채움");
     }
     else if (fs.existsSync(first)) { fs.writeFileSync(main, JSON.stringify(joinTranscripts(read(first), read(main)))); console.log("실행 기록 둘을 이어 붙임"); }
   } else {
-    console.error("usage: case-check.mjs check|save-transcript|join-transcript");
+    console.error("usage: case-check.mjs check|save-transcript|fill-outcome|join-transcript");
     process.exit(2);
   }
 }
