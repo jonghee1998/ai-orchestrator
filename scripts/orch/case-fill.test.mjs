@@ -178,12 +178,23 @@ test("워크플로: Playwright 설치는 6분에 끊기고, 끊겨도 예전 실
   assert.match(first, /npx playwright install --with-deps chromium webkit/);
   const again = stepOf(ci, "Playwright 브라우저 설치 (멈췄거나 실패 → 한 번 더)");
   assert.match(again, /steps\.pw\.outcome == 'failure'/);
-  assert.match(again, /timeout-minutes: 6/);
+  const againMin = Number(/timeout-minutes: (\d+)/.exec(again)?.[1]);
+  assert.ok(againMin >= 6 + 2, `한 번 더는 남은 설치 기다림(최대 2분) + 설치 6분: ${againMin}분`);
   assert.doesNotMatch(again, /continue-on-error/, "두 번째도 안 되면 잡 실패(예전 설치 실패와 같음, 사파리 검사 안 건너뜀)");
   assert.match(again, /npx playwright install --with-deps chromium webkit/);
   // 두 번 다 끊겨도 잡 시간 안
   const job = Number(/screens:\n\s+runs-on: [^\n]+\n\s+timeout-minutes: (\d+)/.exec(ci)?.[1]);
-  assert.ok(job >= 6 + 6 + 5, `screens 잡 ${job}분`);
+  assert.ok(job >= 6 + againMin + 5, `screens 잡 ${job}분`);
+});
+test("2.169.1 [버그] 한 번 더 설치는 첫 설치가 남긴 apt-get·dpkg를 먼저 정리한다(#847: dpkg 잠금으로 exit 100)", () => {
+  const ci = fs.readFileSync(path.join(root, ".github/workflows/ci.yml"), "utf8");
+  const again = stepOf(ci, "Playwright 브라우저 설치 (멈췄거나 실패 → 한 번 더)");
+  const wait = again.search(/pgrep -x 'apt-get\|apt\|dpkg'/);
+  const kill = again.search(/sudo pkill -x 'apt-get\|apt\|dpkg' \|\| true/);
+  const fix = again.search(/sudo dpkg --configure -a \|\| true/);
+  const install = again.search(/npx playwright install --with-deps chromium webkit/);
+  assert.ok(wait > 0 && kill > wait && fix > kill && install > fix, "기다림 → 끄기 → 잠금 정리 → 설치 순서");
+  assert.match(again, /seq 1 24\); do pgrep [^\n]*\|\| break; sleep 5; done/, "최대 2분(24×5초)만 기다림");
   // 화면 검사 단계는 그대로
   assert.match(ci, /run: npm run screens/);
   assert.match(ci, /screens-proof\.mjs \.screens/);
