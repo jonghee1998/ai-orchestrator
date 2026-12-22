@@ -2,14 +2,14 @@
 // Issue #116 / T2 — live read-only mobile tabs on WorkspaceModel v1. No mutation controls; demo simulation stays separate.
 import Link from "next/link";
 import { Card, PageTitle } from "@/components/ui";
-import { PATCH_NOTES, groupByMajor, type PatchNote } from "@/lib/patchnotes";
+import { PATCH_NOTES, groupByMajor, softBreakParts, type PatchNote } from "@/lib/patchnotes";
 import { formatKstDate } from "@/lib/time/kst";
 import { BackIcon, ChevronIcon } from "@/components/icons";
 import { Account } from "./Account";
 import { OrchIdeasPanel } from "@/components/orch/IdeasPanel";
 import { OrchAgentsNowPanel, OrchDecisionsPanel, OrchPlansPanel, OrchRetroPanel, OrchRunsPanel, OrchSwitchesPanel, OrchUsagePanel, useOrch } from "@/components/orch/OrchPanels";
 import { SELF_REPO } from "@/lib/orch/model";
-import { useState } from "react";
+import { Fragment, useState } from "react";
 
 export function LiveProjectsScreen({ projectId }: { projectId?: string; taskId?: string }) {
   if (projectId) return <div className="space-y-4"><Link href="/projects" className="inline-flex min-h-11 items-center gap-1 text-accent"><BackIcon />프로젝트</Link><Card><p>프로젝트 상세는 자동 진행 작업으로 통합되었습니다</p></Card><Account /></div>;
@@ -23,6 +23,10 @@ export function LiveAgentsScreen({ agentId }: { agentId?: string }) {
 export function LiveBriefingScreen() {
   return <div className="space-y-4"><PageTitle title="PM 브리핑" subtitle="결정·승인·사건·다음 단계" /><OrchPlansPanel /><OrchRetroPanel /><OrchIdeasPanel /><OrchDecisionsPanel /></div>;
 }
+/** '·' '/' ',' 뒤에 줄바꿈 자리(<wbr />)를 넣어 그린다. 보이는 글자는 그대로. */
+function Breakable({ text }: { text: string }) {
+  return <>{softBreakParts(text).map((p, i) => <Fragment key={i}>{i > 0 && <wbr />}{p}</Fragment>)}</>;
+}
 function NoteItem({ n, first, repo }: { n: PatchNote; first: boolean; repo: string }) {
   return (
     <li className={`py-3.5 ${first ? "" : "border-t border-border"}`}>
@@ -33,9 +37,9 @@ function NoteItem({ n, first, repo }: { n: PatchNote; first: boolean; repo: stri
           <a href={`https://github.com/${repo}/pull/${n.pr}`} target="_blank" rel="noreferrer" className="-my-3 ml-auto inline-flex min-h-11 items-center font-semibold text-accent">PR #{n.pr}</a>
         )}
       </div>
-      <p className="mt-1 break-words text-[15px] font-bold tracking-[-0.02em]">{n.title}</p>
+      <p className="mt-1 break-words text-[15px] font-bold tracking-[-0.02em]"><Breakable text={n.title} /></p>
       <ul className="mt-1.5 list-disc space-y-1 pl-5 text-[13px] text-text-muted marker:text-text-faint">
-        {n.items.map((it) => <li key={it} className="break-words">{it}</li>)}
+        {n.items.map((it) => <li key={it} className="break-words"><Breakable text={it} /></li>)}
       </ul>
     </li>
   );

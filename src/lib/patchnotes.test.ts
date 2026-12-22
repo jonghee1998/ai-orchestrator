@@ -1,6 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { CURRENT_VERSION, PATCH_NOTES, groupByMajor } from "./patchnotes";
+import { readFileSync } from "node:fs";
+import { CURRENT_VERSION, PATCH_NOTES, groupByMajor, softBreakParts } from "./patchnotes";
 
 const parse = (v: string) => v.split(".").map(Number);
 function cmp(a: string, b: string) {
@@ -50,4 +51,127 @@ test("groupByMajor: newest major first, every note kept in order", () => {
 test("3.0 준비: 큰 번호 묶음은 3 → 2 순서, 3.0.0과 2.x가 섞여도 묶음이 둘", () => {
   const g = groupByMajor([{ version: "3.0.0", date: "2026-12-20", title: "t", items: ["i"] }, { version: "2.132.0", date: "2026-12-19", title: "t", items: ["i"] }, { version: "2.131.0", date: "2026-12-19", title: "t", items: ["i"] }]);
   assert.deepEqual(g.map((x) => [x.major, x.notes.length]), [[3, 1], [2, 2]]);
+});
+
+// ── 줄바꿈 자리(softBreakParts)와 폭 넘는 덩어리 데이터 검사 (상황판 2.146.8) ──
+function checkParts(text: string, expected: string[]) {
+  const parts = softBreakParts(text);
+  assert.deepEqual(parts, expected);
+  assert.equal(parts.join(""), text);
+}
+
+test("softBreakParts: 경우 표 (1) '·'로 이어 붙인 영문", () => {
+  checkParts("countRuns·failGroups·fixedFailIds·deniedTexts·checkRepo 테스트.", ["countRuns·", "failGroups·", "fixedFailIds·", "deniedTexts·", "checkRepo 테스트."]);
+});
+test("softBreakParts: 경우 표 (2)(3) '/'와 ','", () => {
+  checkParts("scripts/screens/run.mjs", ["scripts/", "screens/", "run.mjs"]);
+  checkParts("a,b", ["a,", "b"]);
+});
+test("softBreakParts: 경우 표 (4) 나눌 문자 없는 글", () => {
+  checkParts("건강검진 고침", ["건강검진 고침"]);
+});
+test("softBreakParts: 경우 표 (5) 빈 글", () => {
+  checkParts("", [""]);
+});
+test("softBreakParts: 경우 표 (6) 끝이 나눌 문자", () => {
+  checkParts("a·", ["a·"]);
+});
+test("softBreakParts: 경우 표 (7) 연속", () => {
+  checkParts("a··b", ["a·", "·", "b"]);
+});
+test("softBreakParts: 경우 표 (8) 주소는 '/'에서만 나눈다", () => {
+  checkParts("https://x.y/a", ["https:/", "/", "x.y/", "a"]);
+});
+test("softBreakParts: 지원하지 않는 자리는 나누지 않는다", () => {
+  for (const t of ["a~b", "a(b)c", "a+b", "a=b", "a-b", "a_b", "a.b", "a:b", "a b", "  ", "checkRepo가", "a".repeat(40), "ai-orchestrator-beryl-five.vercel.app"]) checkParts(t, [t]);
+});
+
+// 검사 helper (화면 코드에 넣지 않는다)
+function naturalBreak(chunk: string): string[] {
+  return chunk.split(/(?<=[\p{L}\p{N}]-)(?=\p{L})/u);
+}
+function estWidth(piece: string, fontPx: number): number {
+  let w = 0;
+  for (const ch of piece) {
+    const c = ch.codePointAt(0)!;
+    const wide = (c >= 0x1100 && c <= 0x11ff) || (c >= 0x3000 && c <= 0x303f) || (c >= 0x3130 && c <= 0x318f) || (c >= 0x4e00 && c <= 0x9fff) || (c >= 0xac00 && c <= 0xd7af);
+    w += wide ? fontPx : fontPx * 0.62;
+  }
+  return w;
+}
+function hasRiskyRun(piece: string): boolean {
+  for (const m of piece.matchAll(/[\p{L}\p{N}]+/gu)) if (m[0].length >= 2 && m[0].length <= 15) return true;
+  return false;
+}
+/** 글 하나를 공백 → softBreakParts → naturalBreak로 나눠, 한도를 넘는 위험 덩어리를 돌려준다. */
+function overwide(text: string, fontPx: number, limit: number): string[] {
+  const out: string[] = [];
+  for (const word of text.split(/\s+/)) {
+    for (const part of softBreakParts(word)) {
+      for (const chunk of naturalBreak(part)) {
+        if (hasRiskyRun(chunk) && estWidth(chunk, fontPx) > limit) out.push(chunk);
+      }
+    }
+  }
+  return out;
+}
+
+test("hasRiskyRun 경계", () => {
+  assert.equal(hasRiskyRun("a"), false);
+  assert.equal(hasRiskyRun("ab"), true);
+  assert.equal(hasRiskyRun("a".repeat(15)), true);
+  assert.equal(hasRiskyRun("a".repeat(16)), false);
+  assert.equal(hasRiskyRun("a".repeat(40)), false);
+  assert.equal(hasRiskyRun("a-b"), false);
+});
+
+test("naturalBreak", () => {
+  assert.deepEqual(naturalBreak("ai-orchestrator-beryl-five.vercel.app)를"), ["ai-", "orchestrator-", "beryl-", "five.vercel.app)를"]);
+  assert.deepEqual(naturalBreak("5-2"), ["5-2"]);
+  assert.deepEqual(naturalBreak("a-"), ["a-"]);
+  assert.deepEqual(naturalBreak("-a"), ["-a"]);
+});
+
+test("폭 검사 함수 경계", () => {
+  const limit = 270;
+  const fit = "a".repeat(Math.floor(limit / (13 * 0.62)));
+  assert.ok(estWidth(fit, 13) <= limit);
+  assert.deepEqual(overwide(fit, 13, limit), []); // 한도 이하 = 통과
+  assert.deepEqual(overwide(fit, 13, estWidth(fit, 13)), []); // 한도와 같은 폭 = 통과
+  assert.deepEqual(overwide("가나다라마바사아자차카타파하", 13, 150), ["가나다라마바사아자차카타파하"]); // 한도 초과 + 위험 연속 = 실패
+  assert.deepEqual(overwide("a".repeat(40), 13, 100), []); // 한도 초과 + 해시뿐 = 통과
+  assert.deepEqual(overwide("a=b=c=d=e=f=g=h=i=j=k=l=m=n=o=p=q=r=s=t=u=v=w=x=y=z", 13, 100), []); // 한도 초과 + 길이 1 연속뿐 = 통과
+});
+
+test("패치노트 데이터: 폭 넘는 덩어리가 없다", () => {
+  const bad: string[] = [];
+  for (const n of PATCH_NOTES) {
+    for (const c of overwide(n.title, 15, 290)) bad.push(`v${n.version} 제목: ${c}`);
+    for (const it of n.items) for (const c of overwide(it, 13, 270)) bad.push(`v${n.version} 항목: ${c}`);
+  }
+  assert.deepEqual(bad, []);
+});
+
+test("회귀 증명: softBreakParts·naturalBreak 없이는 검사가 실패한다", () => {
+  const key = "countRuns·failGroups·fixedFailIds·deniedTexts·checkRepo";
+  const item = PATCH_NOTES.find((n) => n.version === "2.144.6")?.items.find((it) => it.includes("checkRepo"));
+  assert.ok(item);
+  const chunk = item.split(/\s+/).find((w) => w.includes(key));
+  assert.ok(chunk);
+  assert.ok(estWidth(chunk, 13) > 270);
+  assert.ok(hasRiskyRun(chunk));
+  for (const p of softBreakParts(chunk)) assert.ok(estWidth(p, 13) <= 270, p);
+
+  const dom = PATCH_NOTES.find((n) => n.version === "2.104.13")?.items.flatMap((it) => it.split(/\s+/)).find((w) => w.includes("ai-orchestrator-beryl-five.vercel.app"));
+  assert.ok(dom);
+  assert.ok(estWidth(dom, 13) > 270);
+  for (const c of naturalBreak(dom)) assert.ok(estWidth(c, 13) <= 270, c);
+});
+
+test("NoteItem이 softBreakParts와 wbr를 쓴다", () => {
+  const src = readFileSync("src/components/workspace/LiveScreens.tsx", "utf8");
+  assert.match(src, /softBreakParts/);
+  assert.match(src, /<wbr \/>/);
+  assert.match(src, /<Breakable text=\{n\.title\} \/>/);
+  assert.match(src, /<Breakable text=\{it\} \/>/);
 });
