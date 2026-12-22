@@ -46,18 +46,20 @@ export function timeShape(command) {
 /** 훅 입력 하나 → 기록 한 줄(없으면 null). */
 export function hookRecord(input, nowMs = Date.now()) {
   if (!input || typeof input !== "object") return null;
-  const e = input.hook_event_name === "PreToolUse" ? "pre" : input.hook_event_name === "PostToolUse" ? "post" : null;
+  const ev = input.hook_event_name;
+  // 실패한 호출(예: 테스트가 0이 아닌 값으로 끝남)은 PostToolUse 대신 PostToolUseFailure로 온다 — 이것도 끝으로 세고 실패 표시
+  const e = ev === "PreToolUse" ? "pre" : ev === "PostToolUse" || ev === "PostToolUseFailure" ? "post" : null;
   const tool = typeof input.tool_name === "string" ? input.tool_name.slice(0, 40) : null;
   if (!e || !tool) return null;
   const id = typeof input.tool_use_id === "string" ? input.tool_use_id.slice(0, 80) : null;
   const shape = tool === "Bash" ? timeShape(input.tool_input?.command) : tool;
-  return { t: nowMs, e, id, tool, shape };
+  return { t: nowMs, e, id, tool, shape, ...(ev === "PostToolUseFailure" ? { fail: true } : {}) };
 }
 
 /**
  * 기록 줄들 → 모양별 합계. 앞뒤를 tool_use_id로 짝짓는다(없으면 같은 모양의 가장 오래된 열린 앞 기록).
  * 짝이 없는 앞 기록(작업이 그 도구에서 끝남)은 마지막 기록 시각까지로 세고 '끝나지 않음'으로 표시한다.
- * @returns {{total:number, calls:number, rows:{shape:string, ms:number, n:number, open:number}[]}}
+ * @returns {{total:number, calls:number, rows:{shape:string, ms:number, n:number, open:number, fail:number}[]}}
  */
 export function summarize(lines, { endMs = null } = {}) {
   const recs = [];
@@ -67,9 +69,9 @@ export function summarize(lines, { endMs = null } = {}) {
   recs.sort((a, b) => a.t - b.t);
   const open = new Map();   // id 또는 "shape:<모양>" → [pre…]
   const rows = new Map();
-  const add = (shape, ms, isOpen = false) => {
-    const r = rows.get(shape) ?? { shape, ms: 0, n: 0, open: 0 };
-    r.ms += Math.max(0, ms); r.n += 1; if (isOpen) r.open += 1;
+  const add = (shape, ms, isOpen = false, failed = false) => {
+    const r = rows.get(shape) ?? { shape, ms: 0, n: 0, open: 0, fail: 0 };
+    r.ms += Math.max(0, ms); r.n += 1; if (isOpen) r.open += 1; if (failed) r.fail += 1;
     rows.set(shape, r);
   };
   for (const r of recs) {
@@ -78,7 +80,7 @@ export function summarize(lines, { endMs = null } = {}) {
     const q = open.get(key) ?? [];
     const pre = q.shift();
     if (q.length) open.set(key, q); else open.delete(key);
-    if (pre) add(pre.shape, r.t - pre.t);
+    if (pre) add(pre.shape, r.t - pre.t, false, r.fail === true);
   }
   const last = Number.isSafeInteger(endMs) && endMs >= 0 ? endMs : recs.at(-1)?.t ?? 0;
   for (const q of open.values()) for (const pre of q) add(pre.shape, last - pre.t, true);
@@ -92,7 +94,7 @@ export function formatSummary(sum, { top = 8 } = {}) {
   if (!sum?.calls) return ["도구 시간 기록 없음"];
   return [
     `도구 호출 ${sum.calls}번, 도구 안에서 쓴 시간 ${mmss(sum.total)}`,
-    ...sum.rows.slice(0, top).map((r) => `- \`${r.shape}\` ${r.n}번 ${mmss(r.ms)}${r.open ? ` (끝나지 않은 호출 ${r.open})` : ""}`),
+    ...sum.rows.slice(0, top).map((r) => `- \`${r.shape}\` ${r.n}번 ${mmss(r.ms)}${r.fail ? ` (실패 ${r.fail})` : ""}${r.open ? ` (끝나지 않은 호출 ${r.open})` : ""}`),
   ];
 }
 
@@ -101,7 +103,7 @@ const shq = (v) => `'${String(v).replace(/'/g, `'\\''`)}'`;
 export function settingsJson(scriptPath, logFile = null) {
   const cmd = `node ${shq(scriptPath)} hook${logFile ? ` ${shq(logFile)}` : ""}`;
   const hook = [{ matcher: "*", hooks: [{ type: "command", command: cmd, timeout: 5 }] }];
-  return { hooks: { PreToolUse: hook, PostToolUse: hook } };
+  return { hooks: { PreToolUse: hook, PostToolUse: hook, PostToolUseFailure: hook } };
 }
 
 async function readStdin() {

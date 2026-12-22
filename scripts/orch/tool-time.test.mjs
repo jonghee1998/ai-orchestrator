@@ -54,7 +54,7 @@ test("2.167.0 [순서] summarize: id가 없으면 같은 모양의 가장 오래
     { t: 0, e: "pre", shape: "npm test" }, { t: 10, e: "pre", shape: "npm test" },
     { t: 100, e: "post", shape: "npm test" }, { t: 200, e: "post", shape: "npm test" }, { t: 300, e: "post", shape: "Read" },
   ]);
-  assert.deepEqual(s.rows, [{ shape: "npm test", ms: 100 + 190, n: 2, open: 0 }]);
+  assert.deepEqual(s.rows, [{ shape: "npm test", ms: 100 + 190, n: 2, open: 0, fail: 0 }]);
 });
 
 test("2.167.0 [경계] formatSummary: 분·초, 위에서 top개만, 기록 없으면 한 줄", () => {
@@ -78,7 +78,7 @@ test("2.167.0 [실패] hook 모드: 깨진 입력·쓸 수 없는 기록 자리�
 
 test("2.167.0 [경로] settings·report: 훅 설정은 앞뒤 둘 다 이 스크립트, report는 합계를 찍음", () => {
   const j = settingsJson("/x/tool-time.mjs");
-  for (const k of ["PreToolUse", "PostToolUse"]) assert.equal(j.hooks[k][0].hooks[0].command, "node '/x/tool-time.mjs' hook");
+  for (const k of ["PreToolUse", "PostToolUse", "PostToolUseFailure"]) assert.equal(j.hooks[k][0].hooks[0].command, "node '/x/tool-time.mjs' hook");
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "tt-"));
   const log = path.join(dir, "t.jsonl");
   fs.writeFileSync(log, [{ t: 0, e: "pre", id: "a", shape: "npm test" }, { t: 65_000, e: "post", id: "a", shape: "npm test" }].map((x) => JSON.stringify(x)).join("\n"));
@@ -112,7 +112,7 @@ test("2.167.0 [경계] summarize: 아주 큰·작은 시각(1e308·Infinity·NaN
   const ok = [{ t: 1_000, e: "pre", id: "a", shape: "npm test" }, { t: 61_000, e: "post", id: "a", shape: "npm test" }];
   const bad = [1e308, Number.MAX_VALUE, 2 ** 53, Infinity, -Infinity, NaN, -5, 1.5, "1000", null].map((t) => ({ t, e: "post", id: "a", shape: "npm test" }));
   const sum = summarize([...ok, ...bad, { t: 1e308, e: "pre", id: "b", shape: "git diff" }]);
-  assert.deepEqual(sum.rows, [{ shape: "npm test", ms: 60_000, n: 1, open: 0 }]);
+  assert.deepEqual(sum.rows, [{ shape: "npm test", ms: 60_000, n: 1, open: 0, fail: 0 }]);
   const openOne = summarize([{ t: 1_000, e: "pre", id: "c", shape: "npm test" }, { t: 5_000, e: "post", id: "z", shape: "ls" }], { endMs: 1e308 });
   assert.equal(openOne.rows.find((r) => r.shape === "npm test").ms, 4_000, "끝 시각이 이상하면 마지막 기록 시각까지");
 });
@@ -121,7 +121,7 @@ test("2.167.0 [되풀이] summarize: 같은 명령을 200번 돌리면 한 줄�
   const lines = [];
   for (let i = 0; i < 200; i++) lines.push({ t: i * 10_000, e: "pre", id: `x${i}`, shape: "npm test" }, { t: i * 10_000 + 3_000, e: "post", id: `x${i}`, shape: "npm test" });
   const sum = summarize(lines.map((l) => JSON.stringify(l)));
-  assert.deepEqual(sum.rows, [{ shape: "npm test", ms: 600_000, n: 200, open: 0 }]);
+  assert.deepEqual(sum.rows, [{ shape: "npm test", ms: 600_000, n: 200, open: 0, fail: 0 }]);
   assert.equal(sum.calls, 200);
 });
 
@@ -133,4 +133,15 @@ test("2.167.0 [잘림] hook 모드: 큰 파일을 쓰는 도구 입력(3MB)도 �
   const line = fs.readFileSync(log, "utf8").trim();
   assert.match(line, /"shape":"Write"/);
   assert.ok(line.length < 300, "기록 줄은 짧음(내용 안 남김)");
+});
+
+test("2.167.0 [실패] 실패한 도구 호출(PostToolUseFailure)도 끝으로 세고 실패 횟수를 따로 보여 줌 — 안 세면 끝나지 않은 호출로 시간이 부풀음", () => {
+  const pre = hookRecord({ hook_event_name: "PreToolUse", tool_name: "Bash", tool_use_id: "f", tool_input: { command: "npm test" } }, 0);
+  const bad = hookRecord({ hook_event_name: "PostToolUseFailure", tool_name: "Bash", tool_use_id: "f", tool_input: { command: "npm test" }, error: "exit 1" }, 90_000);
+  assert.equal(bad.e, "post"); assert.equal(bad.fail, true);
+  const pre2 = { t: 100_000, e: "pre", id: "g", shape: "npm test" }, ok2 = { t: 160_000, e: "post", id: "g", shape: "npm test" };
+  const sum = summarize([pre, bad, pre2, ok2, { t: 600_000, e: "post", id: "z", shape: "ls" }]);
+  assert.deepEqual(sum.rows.find((r) => r.shape === "npm test"), { shape: "npm test", ms: 150_000, n: 2, open: 0, fail: 1 });
+  assert.match(formatSummary(sum).join("\n"), /`npm test` 2번 2분 30초 \(실패 1\)/);
+  assert.equal(hookRecord({ hook_event_name: "Stop", tool_name: "Bash" }), null, "다른 이벤트는 기록 안 함");
 });
