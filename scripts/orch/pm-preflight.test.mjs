@@ -202,3 +202,34 @@ test("2.143.0 pm-preflight: 가져다 쓰는 도구(.claude/ 스킬 스크립트
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test("2.167.0 pm-preflight: 문서 생성 구간이 낡으면(gen-docs --check 실패) ❌, 고치면 그 줄이 ✅ — #842 엔진 버전을 손으로만 고쳐 CI에서야 잡힘", () => {
+  const { dir, git, w } = repo();
+  try {
+    w("scripts/gen-docs.mjs", 'import fs from "node:fs"; const t = fs.readFileSync("docs/ORCH_MANUAL.md", "utf8"); if (process.argv.includes("--check") && !t.includes("v2")) { console.log("docs/ORCH_MANUAL.md: engine-version"); process.exit(1); }\n');
+    w("docs/ORCH_MANUAL.md", "# 매뉴얼 v1\n");
+    git("add", "-A"); git("commit", "-qm", "gen");
+    let r = runPreflight({ cwd: dir, base: "base", fetch: false, run: false });
+    assert.match(r.line, /❌ 생성 구간 낡음/);
+    assert.ok(r.details.some((d) => /docs\/ORCH_MANUAL\.md: engine-version/.test(d)), r.details.join("\n"));
+    assert.ok(r.details.some((d) => /gen-docs\.mjs 를 돌려/.test(d)));
+    w("docs/ORCH_MANUAL.md", "# 매뉴얼 v2\n");
+    git("commit", "-qam", "regen");
+    r = runPreflight({ cwd: dir, base: "base", fetch: false, run: false });
+    assert.match(r.line, /생성 구간 최신/);
+    assert.doesNotMatch(r.line, /생성 구간 낡음/);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("2.167.0 pm-preflight: gen-docs가 없는 저장소(프로젝트)는 생성 구간 검사를 건너뜀", () => {
+  const { dir, git, w } = repo();
+  try {
+    w("docs/ORCH_MANUAL.md", "# 매뉴얼\n- 한 줄\n"); git("commit", "-qam", "doc");
+    const r = runPreflight({ cwd: dir, base: "base", fetch: false, run: false });
+    assert.doesNotMatch(r.line, /생성 구간/);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});

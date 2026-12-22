@@ -14,9 +14,28 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 export const LOG_NAME = "orch-tool-times.jsonl";
 const logPath = (env = process.env) => env.ORCH_TOOL_TIME_LOG || path.join(env.RUNNER_TEMP || ".", LOG_NAME);
 
-const PLAIN = /^[a-z][\w:-]{0,19}$/i;
-/** 하위 명령을 붙이는 도구와 낱말 수(첫 낱말 포함). */
-const SUB_TOOLS = { npm: 3, npx: 2, pnpm: 3, yarn: 3, node: 2, python3: 3, python: 3, pytest: 1, git: 2 };
+/** 하위 명령·(일부)를 보는 도구. */
+const SUB_TOOLS = new Set(["npm", "npx", "pnpm", "yarn", "node", "python3", "python", "pytest", "git"]);
+const NAME = /^[a-z@][\w:./@-]{0,30}$/i;   // 스크립트·모듈·패키지 이름(정해진 자리에서만)
+const NPM_VERBS = new Set(["test", "t", "run", "run-script", "exec", "ci", "install", "i", "build", "start", "x"]);
+const GIT_VERBS = new Set(["status", "diff", "log", "add", "rm", "mv", "commit", "show", "push", "pull", "fetch", "checkout", "switch", "restore",
+  "branch", "stash", "rev-parse", "ls-files", "grep", "blame", "merge", "rebase", "reset", "tag", "cherry-pick", "worktree", "remote", "config", "init", "clone"]);
+/**
+ * 하위 명령은 정해진 자리의 정해진 낱말만 남긴다(2.167.0 검수 지적: 낱말 수만 채우면 `npm test -- --token 값`의 값이 남아
+ * 공개 실행 기록에 찍힐 수 있음). 옵션·그 값·자리 밖 낱말은 버린다.
+ */
+function subcommand(first, toks) {
+  const [a, b] = toks;
+  if (["npm", "pnpm", "yarn"].includes(first)) {
+    if (!NPM_VERBS.has(a)) return [];
+    return ["run", "run-script", "exec", "x"].includes(a) && NAME.test(b ?? "") ? [a, b] : [a];
+  }
+  if (first === "npx") return NAME.test(a ?? "") && !a.startsWith("-") ? [a] : [];
+  if (first === "node") return a === "--test" ? [a] : [];
+  if (first === "python3" || first === "python") return a === "-m" && /^[a-z_][\w.]{0,30}$/i.test(b ?? "") ? [a, b] : [];
+  if (first === "git") return GIT_VERBS.has(a) ? [a] : [];
+  return [];
+}
 /**
  * 명령 모양: 첫 낱말 + 하위 명령(npm test·npm run typecheck·python3 -m pytest·node --test·npx tsc).
  * 파일·폴더를 지정했으면 '(일부)'. 여러 명령을 이으면 '&&'로. 값·경로·글은 남기지 않는다.
@@ -30,16 +49,10 @@ export function timeShape(command) {
     // 파이프(|) 뒤는 출력 다듬기(tail·head·grep)라 시간 모양에서 뺀다 — `npm test 2>&1 | tail`은 `npm test`(2.167.1, 시험장에서 `npm test tail`로 찍힘)
     const toks = p.split(/\s*\|\s*/)[0].split(/\s+/);
     const first = (toks[0].match(/^[\w.-]{1,20}/) ?? ["?"])[0];
-    // 하위 명령은 아는 도구에서만 붙인다(grep 같은 명령의 낱말 인자는 찾는 값일 수 있어 남기지 않음).
-    const sub = SUB_TOOLS[first];
-    const out = [first];
-    let partial = false;
-    if (sub) {
-      for (const t of toks.slice(1)) {
-        if (out.length < sub && (PLAIN.test(t) || ["-m", "--test", "run", "exec"].includes(t)) && !/\.(py|[cm]?[jt]s|json|md)$/.test(t)) { out.push(t); continue; }
-        if (/\/|\.(py|[cm]?[jt]s)$|::/.test(t) && !t.startsWith("-")) partial = true;
-      }
-    }
+    // 하위 명령은 아는 도구의 정해진 자리에서만 붙인다(grep 같은 명령의 낱말 인자는 찾는 값일 수 있어 남기지 않음).
+    const out = [first, ...subcommand(first, toks.slice(1))];
+    // 파일·폴더를 지정했는지만 본다(값은 안 남김).
+    const partial = SUB_TOOLS.has(first) && toks.slice(1).some((t) => /\/|\.(py|[cm]?[jt]s)$|::/.test(t) && !t.startsWith("-"));
     return `${out.join(" ")}${partial ? " (일부)" : ""}`;
   }).join(" && ");
 }

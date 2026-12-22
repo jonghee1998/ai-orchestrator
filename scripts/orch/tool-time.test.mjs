@@ -146,9 +146,22 @@ test("2.167.0 [실패] 실패한 도구 호출(PostToolUseFailure)도 끝으로 
   assert.equal(hookRecord({ hook_event_name: "Stop", tool_name: "Bash" }), null, "다른 이벤트는 기록 안 함");
 });
 
-test("2.167.1 [경로] timeShape: 파이프 뒤(tail·head·grep)는 빼서 `npm test 2>&1 | tail -30`도 `npm test` — 시험장에서 `npm test tail`로 찍힘", () => {
+test("2.167.0 [경로] timeShape: 파이프 뒤(tail·head·grep)는 빼서 `npm test 2>&1 | tail -30`도 `npm test` — 시험장에서 `npm test tail`로 찍힘", () => {
   assert.equal(timeShape("npm test 2>&1 | tail -30"), "npm test");
   assert.equal(timeShape("python3 -m pytest -q tests/test_x.py | tail -5 && git status"), "python3 -m pytest (일부) && git status");
   assert.equal(timeShape("npm test || echo failed"), "npm test && echo", "|| 는 이어진 명령으로 그대로");
   assert.equal(timeShape("| tail"), "?", "파이프로 시작하면 모양 모름");
+});
+
+test("2.167.0 [경로] timeShape: 정해진 자리의 정해진 낱말만 — 옵션 값·자리 밖 낱말(비밀값일 수 있음)은 안 남김(검수 지적)", () => {
+  const secret = "FakeToken123";
+  for (const c of [`npm test -- --token ${secret}`, `npm run build ${secret}`, `node --test ${secret}`, `node ${secret}`, `git commit -m ${secret}`,
+    `python3 -m pytest ${secret}`, `python3 ${secret}`, `npx --yes ${secret}`, `npm ${secret}`, `git ${secret}`, `pytest -k ${secret}`]) {
+    assert.ok(!timeShape(c).includes(secret), `${c} → ${timeShape(c)}`);
+  }
+  assert.equal(timeShape(`npm test -- --token ${secret}`), "npm test");
+  assert.equal(timeShape("npm run typecheck"), "npm run typecheck");
+  assert.equal(timeShape("npx tsc --noEmit"), "npx tsc");
+  assert.equal(timeShape("git commit -m S"), "git commit");
+  assert.equal(timeShape(`node ${secret}`), "node");
 });
