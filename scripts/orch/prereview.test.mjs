@@ -272,3 +272,52 @@ test("2.140.0 #847: 반복·다시 확인 장치는 한 번으로 줄여도 실�
     assert.match(p, /줄여도 테스트가 모두 통과하면 그 장치를 지키는 테스트가 없는 것이니 findings/, reviewer);
   }
 });
+
+// 2.149.0: 코드가 큰 스텝도 미리 검수(사용자 12-22 "1번 미리 검수"). 계기: 퀀트 #627 5단계 모두 1차 FAIL, 미리 검수 0번.
+test("2.149.0 큰 스텝(새 코드 100줄 이상)은 모양이 없어도 미리 검수, 작은 스텝은 그대로 건너뜀", async () => {
+  const { BIG_STEP_LINES, addedCodeLines } = await import("./prereview.mjs");
+  const plain = shapeSites(lines("src/text.mjs", "export const squash = (s) => s;"));
+  assert.equal(BIG_STEP_LINES, 100);
+  // [경계] 99줄은 안 함, 100줄부터 함
+  assert.equal(prereviewNeeded({ mode: "implement", shapes: plain, addedLines: 99 }).run, false);
+  assert.match(prereviewNeeded({ mode: "implement", shapes: plain, addedLines: 99 }).why, /99줄/);
+  assert.equal(prereviewNeeded({ mode: "implement", shapes: plain, addedLines: 100 }).run, true);
+  assert.match(prereviewNeeded({ mode: "implement", shapes: plain, addedLines: 642 }).why, /큰 스텝\(새 코드 642줄/);
+  // [빈 값] 줄 수를 모름·숫자 아님·음수 → 0줄로 봄(안 함)
+  for (const v of [undefined, null, NaN, -5, "abc"]) assert.equal(prereviewNeeded({ mode: "implement", shapes: plain, addedLines: v }).run, false, String(v));
+  assert.equal(prereviewNeeded({ mode: "implement", shapes: null, addedLines: 150 }).run, true, "모양 정보가 없어도 큰 스텝이면 함");
+  // [순서] 고치기 회차·main 합치기·BLOCKED는 크더라도 안 함
+  assert.equal(prereviewNeeded({ mode: "fix", shapes: plain, addedLines: 500 }).run, false);
+  assert.equal(prereviewNeeded({ mode: "implement", shapes: plain, addedLines: 500, merging: true }).run, false);
+  assert.equal(prereviewNeeded({ mode: "implement", shapes: plain, addedLines: 500, blocked: true }).run, false);
+  // [겹침] 동시 실행 모양이 있으면 작은 스텝이어도 예전처럼 함(이유는 모양)
+  const conc = shapeSites(lines("src/q.mjs", "chain = chain.then(() => write(x));"));
+  assert.match(prereviewNeeded({ mode: "implement", shapes: conc, addedLines: 3 }).why, /어려운 스텝/);
+  // addedCodeLines: 앞뒤 문맥 줄(added false)·빈 줄은 빼고, 새 파일 줄(added 없음)은 셈
+  assert.equal(addedCodeLines([{ text: "a", added: true }, { text: "b", added: false }, { text: "   ", added: true }, { text: "c" }]), 2);
+  assert.equal(addedCodeLines(null), 0);
+});
+
+test("2.149.0 gate 명령이 실제 git 작업 폴더에서 새 코드 줄을 세어 큰 스텝을 미리 검수로 보냄(테스트·문서 줄은 안 셈)", async () => {
+  const { execFileSync } = await import("node:child_process");
+  const os = await import("node:os");
+  const path = await import("node:path");
+  const script = new URL("./prereview.mjs", import.meta.url).pathname;
+  const run = (files) => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "prerev-"));
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "prerev-run-"));
+    const g = (...a) => execFileSync("git", a, { cwd: dir, stdio: "pipe" }).toString().trim();
+    g("init", "-q"); g("config", "user.email", "t@t"); g("config", "user.name", "t");
+    fs.writeFileSync(path.join(dir, "README.md"), "x\n"); g("add", "."); g("commit", "-qm", "init");
+    const start = g("rev-parse", "HEAD");
+    for (const [f, body] of Object.entries(files)) { fs.mkdirSync(path.dirname(path.join(dir, f)), { recursive: true }); fs.writeFileSync(path.join(dir, f), body); }
+    fs.writeFileSync(path.join(tmp, "review-base.md"), "검수 지시");
+    const out = path.join(tmp, "out.txt");
+    execFileSync(process.execPath, [script, "gate"], { cwd: dir, env: { ...process.env, START_SHA: start, MODE: "implement", RUNNER_TEMP: tmp, GITHUB_OUTPUT: out }, stdio: "pipe" });
+    return fs.readFileSync(out, "utf8");
+  };
+  const code = (n) => Array.from({ length: n }, (_, i) => `x_${i} = ${i}`).join("\n") + "\n";
+  assert.match(run({ "quant/lab/track/run.py": code(120) }), /^run=true$/m);
+  assert.match(run({ "quant/lab/track/run.py": code(40) }), /^run=false$/m);
+  assert.match(run({ "tests/test_run.py": code(300), "docs/LAB.md": code(300), "quant/x.py": code(10) }), /^run=false$/m, "테스트·문서 줄은 안 셈");
+});

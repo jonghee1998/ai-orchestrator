@@ -18,13 +18,31 @@ import { collect, shapeSites, resumeArgs, joinTranscripts } from "./case-check.m
 export const PREREVIEW_FILE = ".orch/PREREVIEW.json";
 export const NOTE_FILE = "prereview-note.md";   // RUNNER_TEMP 안. commitAndPush가 SUMMARY 끝에 붙인다.
 
-/** 미리 검수를 할 스텝인지: 처음 구현(고치기 회차 아님)이고 새로 쓴 줄에 동시 실행·대기 뒤 모양이 있을 때만. */
-export function prereviewNeeded({ mode, shapes, blocked = false, merging = false } = {}) {
+/**
+ * 2.149.0: 코드가 큰 스텝도 미리 검수한다(사용자 12-22 "1번 미리 검수"). 퀀트 #627(실험실 새 기준 테스트 14개 등록, 5단계)은
+ * 동시 실행 모양이 없어 미리 검수가 한 번도 안 돌았고 5단계 모두 1차 정식 검수에서 진짜 버그로 되돌아갔다(테스트끼리 이름·키 어긋남,
+ * 공개 전 자료 사용 등). 되돌아간 단계마다 고치기·CI·재검수로 20분 넘게(4단계 중 118분) 들었다. 정식 검수 FAIL 한 번보다
+ * 같은 작업 안의 미리 검수(2~6분)가 싸다. 작은 기능(작은 스텝, 기준 2의 5분 목표)은 그대로 건너뛴다.
+ * 새로 쓴 코드 줄(문서·테스트·.orch 빼고, 추가된 줄만) 수로 판단한다.
+ */
+export const BIG_STEP_LINES = 100;
+
+/** 미리 검수를 할 스텝인지: 처음 구현(고치기 회차 아님)이고 새로 쓴 줄에 동시 실행·대기 뒤 모양이 있거나(2.129.0) 새로 쓴 코드가 BIG_STEP_LINES줄 이상일 때(2.149.0). */
+export function prereviewNeeded({ mode, shapes, blocked = false, merging = false, addedLines = 0 } = {}) {
   if (mode !== "implement" || blocked || merging) return { run: false, why: "처음 구현이 아님" };
   const a = shapes?.async?.length ?? 0, g = shapes?.gap?.length ?? 0;
-  if (!a && !g) return { run: false, why: "동시 실행·대기 뒤 모양 없음 — 미리 검수 안 함" };
+  const n = Number.isFinite(addedLines) && addedLines > 0 ? Math.floor(addedLines) : 0;
+  if (!a && !g) {
+    if (n >= BIG_STEP_LINES) return { run: true, why: `큰 스텝(새 코드 ${n}줄 ≥ ${BIG_STEP_LINES}) — PR 열기 전에 미리 검수` };
+    return { run: false, why: `동시 실행·대기 뒤 모양 없음, 새 코드 ${n}줄(< ${BIG_STEP_LINES}) — 미리 검수 안 함` };
+  }
   const where = [...(shapes.async ?? []), ...(shapes.gap ?? [])].slice(0, 2).map((s) => `${s.file}:${s.line}`).join(", ");
   return { run: true, why: `어려운 스텝(동시 실행 ${a}곳·대기 뒤 ${g}곳: ${where}) — PR 열기 전에 미리 검수` };
+}
+
+/** 2.149.0: collect().codeLines 중 새로 쓴(추가된) 줄 수. 앞뒤 문맥 줄(added false)은 빼고, 빈 줄도 뺀다. 새 파일은 통째로 추가로 셈. */
+export function addedCodeLines(lines) {
+  return (Array.isArray(lines) ? lines : []).filter((l) => l && l.added !== false && String(l.text ?? "").trim()).length;
 }
 
 /**
@@ -132,8 +150,10 @@ if (import.meta.url === pathToFileURL(process.argv[1] ?? "").href) {
   if (cmd === "gate") {
     const startSha = process.env.START_SHA;
     const merging = fs.existsSync(path.join(dir, "merge-main"));
-    const shapes = startSha ? shapeSites(collect(startSha).codeLines) : null;
-    const r = startSha ? prereviewNeeded({ mode: process.env.MODE, shapes, blocked: fs.existsSync(".orch/BLOCKED.md"), merging }) : { run: false, why: "시작 커밋 모름" };
+    const got = startSha ? collect(startSha) : null;
+    const shapes = got ? shapeSites(got.codeLines) : null;
+    const addedLines = got ? addedCodeLines(got.codeLines) : 0;   // 2.149.0 큰 스텝
+    const r = startSha ? prereviewNeeded({ mode: process.env.MODE, shapes, blocked: fs.existsSync(".orch/BLOCKED.md"), merging, addedLines }) : { run: false, why: "시작 커밋 모름" };
     console.log(r.why);
     let base = "";
     try { base = fs.readFileSync(path.join(dir, "review-base.md"), "utf8"); } catch { /* prepare가 못 씀 */ }
