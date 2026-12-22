@@ -197,8 +197,11 @@ export function laneIdle(st) {
  * 저장소 전체 규칙(G1·G2). active: 사람 판단 대기가 아닌 진행 중 run이 있음.
  * G2(planNext)는 G1 뒤에 열린 계획을 다시 읽어 planOpen()이 false일 때만 plan-next를 부른다.
  */
-export function reconcileRepo({ auto = false, active = false, pmPrs = 0, hasToken = false, hub = false, gated = false, alertOpen = false, goLeft = 0, watchOutside = false } = {}) {
+export function reconcileRepo({ auto = false, active = false, pmPrs = 0, hasToken = false, hub = false, gated = false, alertOpen = false, goLeft = 0, watchOutside = false, mockupWaiting = 0 } = {}) {
   const acts = auto && !active ? [{ rule: "G1", act: "startWaiting" }, { rule: "G2", act: "planNext" }] : [];
+  // 2.163.0: 화면 시안은 차례에 끼지 않으므로, 다른 run이 돌고 있어도 기다리는 시안(2.163.0 전 엔진이 줄 세운 것)이 있으면 시작한다.
+  // startWaiting이 시안만 시작하고 코드 계획은 계속 기다리게 한다.
+  if (auto && active && mockupWaiting > 0) acts.push({ rule: "G1", act: "startWaiting" });
   if (pmPrs > 0) acts.push({ rule: "G3", act: "pmMerge" });
   // G9(2.97.0): 끝난 계획(닫힘·orch:done)의 본문 진행 표시를 '완료'로 맞춘다. Issue를 쓰므로 토큰이 있을 때, 자동 모드·일시정지와 무관하게.
   if (hasToken) acts.push({ rule: "G4", act: "tokenCheck" }, { rule: "G5", act: "setupCheck" }, { rule: "G9", act: "doneBoards" });

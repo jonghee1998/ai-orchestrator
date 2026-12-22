@@ -94,6 +94,10 @@ const CASES = {
   G1: [() => assert.deepEqual(rules(reconcileRepo({ auto: true, active: false })), ["G1:startWaiting", "G2:planNext", "G7:stalePlans"]),
        () => {
          assert.deepEqual(rules(reconcileRepo({ auto: true, active: true })), ["G7:stalePlans"], "진행 중이면 G1·G2는 안 함");
+         // 2.163.0: 다른 run이 돌고 있어도 기다리는 화면 시안이 있으면 G1(시안만 시작). 수동 모드나 시안이 없으면 안 함.
+         assert.deepEqual(rules(reconcileRepo({ auto: true, active: true, mockupWaiting: 1 })), ["G1:startWaiting", "G7:stalePlans"], "2.163.0 기다리는 시안");
+         assert.deepEqual(rules(reconcileRepo({ auto: false, active: true, mockupWaiting: 1 })), [], "2.163.0 수동 모드는 안 함");
+         assert.deepEqual(rules(reconcileRepo({ auto: true, active: false, mockupWaiting: 2 })), ["G1:startWaiting", "G2:planNext", "G7:stalePlans"], "2.163.0 G1 두 번 넣지 않음");
          assert.deepEqual(reconcileRepo({ auto: false, active: false }), []);
        }],
   R15: [() => {
