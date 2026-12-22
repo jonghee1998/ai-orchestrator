@@ -429,6 +429,23 @@ export function pickWeekReading(readings, nowMs = Date.now()) {
 }
 
 
+/**
+ * 2.175.0 [버그]: Claude 한도 대기(풀리는 시각 until)가 남아 있어도, 대기를 건 뒤(since 이후)에 새로 잰 주간 사용량이 100% 미만이면
+ * 한도가 일찍 풀린 것이다(주간 사용량이 되돌려지거나 초기화가 앞당겨짐). 12-23 퀀트 #666: 02:53 주간 100%로 12/25 00:00까지 대기를 걸었는데
+ * 05:16 실제 호출은 주간 1%였고, 엔진은 저장된 시각만 보고 이틀 가까이 멈춰 있을 뻔했다.
+ * 주간 한도로 건 대기만 푼다: 대기가 5시간보다 길거나(5시간 한도일 수 없음), 풀리는 시각이 그 주 초기화 시각과 1시간 안쪽으로 같을 때.
+ * 5시간 한도는 이 기록(7일 값만 있음)으로 알 수 없으니 그대로 둔다. 틀려도 다시 맡긴 작업이 한도에 닿으면 새 시각으로 다시 대기한다.
+ */
+export function limitLiftedEarly({ until, since } = {}, reading, nowMs = Date.now()) {
+  const u = isoOk(until), s = isoOk(since);
+  if (u == null || s == null || u <= nowMs) return false;
+  const r = pickWeekReading(reading ? [reading] : [], nowMs);
+  if (!r || isoOk(r.checkedAt) <= s) return false;
+  const fiveHours = 5 * 3600_000;
+  const weekly = u - s > fiveHours + 30 * 60_000 || Math.abs(isoOk(r.resetsAt) - u) <= 3600_000;
+  return weekly && Number(r.pct) < 100;
+}
+
 export const WEEKLY_LOCK_PREFIX = "Claude 주간 사용량 잠금";
 export const isWeeklyLock = (reason) => String(reason ?? "").startsWith(WEEKLY_LOCK_PREFIX);
 

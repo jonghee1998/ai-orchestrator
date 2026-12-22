@@ -422,14 +422,32 @@ async function holdWork(run, mode, reason) {
 async function holdUntilLimit(run, mode, until) {
   // Codex can develop while Claude is limited: hand the same step over instead of waiting.
   if (C.pickImpl(C.withRepoLimit({ ...run.state, claudeLimitedUntil: until }, await repoCodexLimit()), SW()) === "codex") {
-    await save(run, { claudeLimitedUntil: until, held: null, requestedAt: now() },
+    await save(run, { claudeLimitedUntil: until, claudeLimitedAt: now(), held: null, requestedAt: now() },
       `🔀 Step ${run.state?.step ?? "-"}: Claude 사용량 한도(${C.kst(until)}까지) → Codex가 이어서 ${mode === "fix" ? "수정" : "구현"}합니다.`);
     await dispatchWork(run, mode);
     return;
   }
-  await save(run, { claudeLimitedUntil: until, held: { mode, reason: "Claude 사용량 한도", since: now(), until } },
+  await save(run, { claudeLimitedUntil: until, claudeLimitedAt: now(), held: { mode, reason: "Claude 사용량 한도", since: now(), until } },
     `⏸️ 대기 (Step ${run.state?.step ?? "-"}): Claude 사용량 한도. ${C.kst(until)}에 한도가 풀리면 바로 이어갑니다.`);
   await rememberClaudeLimit(until);
+}
+
+/** 2.175.0: 엔진 시작 때 읽은 가장 최근 주간 사용량 기록(weekly-lock). 한도 대기를 일찍 풀지 판단한다. */
+let WEEK_READING = null;
+
+/**
+ * 2.175.0 [버그]: Claude 한도 대기 중인데 그 뒤에 잰 주간 사용량이 100% 미만이면(core.limitLiftedEarly) 한도 기록을 지우고 이어 간다.
+ * 그동안은 저장된 풀리는 시각(until)까지 순찰이 매번 '아직 대기'로 넘겼다. 못 읽으면 그대로 대기(지금과 같음).
+ */
+async function clearLiftedLimit(run) {
+  const st = run.state ?? {};
+  const until = st.held?.until ?? st.claudeLimitedUntil;
+  const since = st.held?.since ?? st.claudeLimitedAt;
+  if (!until || !C.limitLiftedEarly({ until, since }, WEEK_READING)) return false;
+  const patch = { claudeLimitedUntil: null, claudeLimitedAt: null, requestedAt: now() };
+  if (st.held?.until) patch.held = null;
+  await save(run, patch, `▶️ Claude 한도가 일찍 풀렸습니다(${C.kst(WEEK_READING.checkedAt)} 확인 주간 ${WEEK_READING.pct}%, 원래 ${C.kst(until)}까지 대기) → 바로 이어갑니다.`);
+  return true;
 }
 
 async function releaseHold(run) {
@@ -441,6 +459,7 @@ async function releaseHold(run) {
 /** Dispatch implement/fix work unless the ON/OFF switches hold it. Returns true if dispatched. */
 /** 2.100.2: 구현을 누가 맡을지·지금 멈출지 — dispatchWork와 시작 안내 줄이 같은 판단을 쓴다(시작 줄이 '맡겼습니다'라 쓰고 바로 멈추던 것 고침). */
 async function workDecision(run, mode) {
+  await clearLiftedLimit(run);   // 2.175.0
   const sw = SW();
   const impl = C.pickImpl(C.withRepoLimit(run.state, await repoCodexLimit()), sw);
   // Waiting for a Claude usage limit to lift: keep the hold until its reset time (the next patrol resumes it — R5),
@@ -1377,6 +1396,7 @@ async function afterFinal(run, final, { autoMerge, risk, auto = SW().auto, scree
  * usage-limited; FAIL goes through the normal fix loop on the run branch (max_retries), PASS continues to merge.
  */
 async function evaluateRecheck(run, pr, { reviewRunFailed = false, reviewRunAt = null } = {}) {
+  await clearLiftedLimit(run);   // 2.175.0
   const st = run.state;
   const sw = SW();
   if (C.claudeLimited(st)) {
@@ -2929,7 +2949,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
     console.error(`usage: main.mjs ${Object.keys(commands).join("|")}`);
     process.exit(2);
   }
-  applyWeeklyLock(process.env).then(() => commands[cmd]()).catch(async (e) => {   // 2.103.0: 주간 사용량 잠금을 먼저 읽음
+  applyWeeklyLock(process.env).then((r) => { WEEK_READING = r?.reading ?? null; return commands[cmd](); }).catch(async (e) => {   // 2.103.0: 주간 사용량 잠금을 먼저 읽음 · 2.175.0: 그 기록으로 한도 대기를 일찍 푼다
     if (e?.name === "CancelledRace") return log(e.message);   // 2.100.5: 그새 취소된 run — 정상 종료
     console.error(e);
     process.exit(1);

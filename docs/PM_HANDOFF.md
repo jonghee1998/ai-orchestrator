@@ -5,7 +5,8 @@ _마지막 갱신: 2026-12-18 (KST)_
 새 대화를 시작하면 PM(Claude)은 이 파일, 사용자 지침 장부 `docs/pm/rules.md`, 각 프로젝트 저장소의 `docs/PM_HANDOFF.md`를 먼저 읽는다. 사용자가 새 지침(일정·하지 마·방식)을 주면 그 자리에서 장부에 원문으로 한 줄 넣고, 주간 점검은 `docs/pm/weekly-review.md`에 남긴다.
 
 ## 현재 상태
-- 상황판 v2.146.7 (엔진 <!-- gen:engine-version -->2.174.0<!-- /gen:engine-version -->). 최근 반영 내용:
+- 상황판 v2.146.7 (엔진 <!-- gen:engine-version -->2.175.0<!-- /gen:engine-version -->). 최근 반영 내용:
+  - 엔진 2.175.0: `core.limitLiftedEarly`(대기 뒤 잰 주간 사용량 < 100%, 주간 대기만) → `main.clearLiftedLimit`이 `workDecision`·`evaluateRecheck` 앞에서 `claudeLimitedUntil`·`held` 지움. 대기 걸 때 `claudeLimitedAt` 남김. 재발 방지: `weekly-lock.test` "2.175.0" 5개.
   - 엔진 2.174.0: `tool-time.summarize` 끝나지 않은 호출 = 그 뒤 1초(`OPEN_GRACE_MS`) 넘어 첫 기록까지, 없으면 끝 시각까지(예전엔 늘 끝 시각까지). 재발 방지: `tool-time.test` "2.174.0 [버그]".
   - 엔진 2.173.0: `core.mergePrompt`의 테스트 줄을 상수 `MERGE_TESTS`로, `testsRule`(fullInCi)이 `MERGE_TESTS_CI`(타입 검사 + 충돌 푼 파일·양쪽이 바꾼 파일 관련 테스트, 전체 안 돌림)로 바꿈. 재발 방지: `ci-shape.test` "2.173.0 [경로]".
   - 엔진 2.172.0: `engine-claude-review.yml`에 "Tool timing hooks (step-review)"(Claude 검수 앞, `tool-time.mjs settings`) + Claude 검수 `--settings` + "Tool time (step-review)"(요약, Post verdict 앞). Codex 검수는 건너뜀, 실패해도 계속. 재발 방지: `tool-time.test` "2.172.0 [경로]".
