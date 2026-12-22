@@ -5,7 +5,8 @@ _마지막 갱신: 2026-12-18 (KST)_
 새 대화를 시작하면 PM(Claude)은 이 파일, 사용자 지침 장부 `docs/pm/rules.md`, 각 프로젝트 저장소의 `docs/PM_HANDOFF.md`를 먼저 읽는다. 사용자가 새 지침(일정·하지 마·방식)을 주면 그 자리에서 장부에 원문으로 한 줄 넣고, 주간 점검은 `docs/pm/weekly-review.md`에 남긴다.
 
 ## 현재 상태
-- 상황판 v2.146.8 (엔진 <!-- gen:engine-version -->2.168.0<!-- /gen:engine-version -->). 최근 반영 내용:
+- 상황판 v2.146.8 (엔진 <!-- gen:engine-version -->2.169.0<!-- /gen:engine-version -->). 최근 반영 내용:
+  - 엔진 2.169.0: 새 `scripts/orch/ci-shape.mjs`(`hasShardMatrix`·`shardedFullTests`). prepare가 저장소 CI에 shard matrix가 있으면 `core.testsRule`로 지시의 `IMPL_TESTS`를 `IMPL_TESTS_CI`(끝내기 전 전체 테스트 안 돌림, 타입 검사·관련 테스트만)로 바꿈. tool-time 훅에 `PermissionDenied` 추가. 계기: 퀀트 #658 `npm test` 10분 제한에 끊김(Claude 15분 30초 중 10분).
   - 엔진 2.168.0: `prereview.prereviewNeeded`에 `testLines`(collect().added의 빈 줄 아닌 줄, `addedTestLines`) — 제품 코드 0줄이고 테스트 60줄 이상이면 미리 검수. 계기: 퀀트 #634·#658 공개 로그 검사 스텝(테스트만) 4개 중 3개 1차 검수 FAIL.
   - 엔진 2.167.0: `scripts/orch/tool-time.mjs`(settings·hook·report). engine-claude-work.yml이 Claude 단계 앞에서 훅 설정을 만들고 `claude_args --settings`로 넘김, 끝나면 report가 모양별 도구 시간을 `[tool-time]`·실행 요약에 찍음. 실패해도 Claude 단계는 계속. 다음: 퀀트 구현 잡 로그의 `[tool-time]`으로 40분 중 어디를 줄일지 정함.
   - 엔진 2.166.0: dispatchWork가 새로 맡길 때 `dispatchedAt`(LANE_KEYS·newLane)을 먼저 저장(#840 검수: 멈추기보다 늦으면 멈춘 실행 결과가 옛 시각으로 판정) 한 뒤, 맡기기 직전 `core.supersededWorkRuns`(같은 계획·스텝, 도는 중, 맡긴 시각보다 1분 넘게 앞섬, 자기 실행 뺌)를 `POST /actions/runs/{id}/cancel`. publish는 `GET /actions/runs/{GITHUB_RUN_ID}` created_at으로 `core.staleWork({runCreatedAt, requestedAt: st.dispatchedAt})` → 낡으면 결과 버림(로그만). continueAt이 도는 실행을 기다릴 땐 dispatchedAt 그대로(#839 검수: requestedAt 기준이면 그 정상 실행을 버림). work 잡 timeout 60 → 90분. 계기: 퀀트 #634 Step 3 낡은 취소 결과가 두 번 멈춤, 같은 구현 세 번 겹침.

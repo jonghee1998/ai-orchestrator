@@ -1294,6 +1294,19 @@ export function planSelfCheckBlock() {
 export const IMPL_TESTS = "- 테스트: 작업 중에는 바꾼 코드와 관련된 테스트 파일만 돌린다(예: `node --test tests/x.test.mjs`, `python3 -m pytest -q tests/test_x.py`). 끝내기 전에 전체(`npm test`)를 **한 번, 앞에서(백그라운드 아님) 끝까지** 돌려 통과시킨다. 전체는 몇 분 걸릴 수 있으니 Bash 도구 timeout을 600000(10분)으로 준다. 백그라운드로 돌려 두고 끝내거나 나중에 깨우기(ScheduleWakeup)로 넘기지 않는다 — 이 환경은 세션이 끝나면 다시 깨어나지 않아 결과를 못 본다. 새 기능에는 테스트를 추가한다.";
 
 /**
+ * 2.169.0: CI가 전체 테스트를 여러 갈래로 나눠 돌리는 저장소(ci-shape.shardedFullTests)는 구현 AI가 끝내기 전에 전체를 다시 돌리지 않는다.
+ * 퀀트에서 한 러너의 전체 `npm test`가 10분 Bash 제한에 걸려 끝까지 못 갔고(#658 2단계, Claude 단계 15분 30초 중 10분),
+ * CI는 같은 커밋을 3갈래로 약 4분 48초에 돌린다. 실패하면 엔진이 실패 기록(2.165.0)과 함께 고치기를 맡긴다.
+ */
+export const IMPL_TESTS_CI = "- 테스트: 작업 중에는 바꾼 코드와 관련된 테스트 파일만 돌린다(예: `node --test tests/x.test.mjs`, `python3 -m pytest -q tests/test_x.py`). 이 저장소는 전체 테스트가 길어 CI가 여러 갈래로 나눠 같은 커밋에서 돌리고 엔진이 결과를 확인한다(실패하면 실패한 검사 기록과 함께 고치기가 온다). 그러니 끝내기 전에 전체(`npm test`)는 돌리지 않는다. 대신 끝내기 전에 타입 검사(있으면)와, 바꾼 파일을 이름·경로로 읽는 기존 테스트 파일까지 포함한 관련 테스트를 **앞에서(백그라운드 아님) 끝까지** 돌려 통과시킨다. 새 기능에는 테스트를 추가한다.";
+
+/** 2.169.0: 지시 속 테스트 규칙 줄을 저장소 CI 모양에 맞게 바꾼다. fullInCi가 아니거나 규칙 줄이 없으면 그대로. */
+export function testsRule(prompt, { fullInCi = false } = {}) {
+  const p = String(prompt ?? "");
+  return fullInCi && p.includes(IMPL_TESTS) ? p.split(IMPL_TESTS).join(IMPL_TESTS_CI) : p;
+}
+
+/**
  * 2.79.0: 허용 명령도 허용 밖 명령과 이어 붙이면 통째로 거부된다(`cd web && npm test`, `node x | tail`, `mkdir -p a && cp …`).
  * 2026-12-11 스텝 PR 10개에서 15건, 거부마다 AI가 한 턴을 버리고 다시 시도했다. 재발 방지: core.test(규칙 문구), tools.test(막힌 모양 기록).
  */
