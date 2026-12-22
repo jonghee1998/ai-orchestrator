@@ -2192,18 +2192,24 @@ export function reviewPrompt(plan, stepId, baseRef, { reviewer = "claude", previ
 }
 
 /** Claude re-checks steps that Codex both implemented and reviewed (while Claude was limited) on the whole run diff. */
-export function recheckPrompt(plan, stepIds, baseRef, { finalReview = null } = {}) {
+/** 2.186.0: 임시 통과 이유(재검수 글·지시 공용) — 재개 때 합쳐진 것(merged)과 Codex 구현·검수를 구분. */
+export function provisionalReason(info) {
+  if (!info?.provisional) return null;
+  return info.reviewer === "merged" ? "멈추기 전에 이미 합쳐져 재개 때 기록 — 검수·CI 판정을 확인하지 못함" : "Claude 사용량 한도 동안 Codex가 구현하고 Codex가 검수";
+}
+
+export function recheckPrompt(plan, stepIds, baseRef, { finalReview = null, reasons = {} } = {}) {
   const steps = plan.steps.filter((s) => stepIds.includes(s.id));
   // 2.93.0: 최종 PR 검수 지적을 run 브랜치에서 고친 뒤의 재검수 — 고친 지적을 먼저 확인한다(임시 통과 재검수와 앞머리만 다름).
   const fixed = (finalReview ?? []).map((f, i) => `${i + 1}. \`${f.path}${f.line ? `:${f.line}` : ""}\` — ${String(f.body ?? "").trim()}`);
   return [
     finalReview
       ? "너는 이 저장소의 독립 검수자다. 아래 스텝들로 만든 최종 PR(run 전체)에 검수 지적이 있어, run 브랜치에서 고쳤다."
-      : "너는 이 저장소의 독립 검수자다. 아래 스텝들은 Claude 사용량 한도 동안 Codex가 구현하고 Codex가 검수해 '임시 통과'한 것이다.",
+      : "너는 이 저장소의 독립 검수자다. 아래 스텝들은 '임시 통과'한 것이다 — 스텝마다 적힌 이유(Claude 사용량 한도 동안 Codex가 구현·검수함, 또는 2.185.0 재개 때 이미 합쳐져 있어 검수·CI 판정을 확인하지 못함)를 보고 그 빈 곳을 채우듯 검수한다.",
     "main에 반영하기 전에, 만든 AI와 다른 AI로서 다시 검수한다. 코드는 수정하지 않는다. 판정 파일 하나만 작성한다.",
     ...(finalReview ? [`## 고친 최종 PR 지적 (먼저 확인)\n${fixed.join("\n") || "- (지적 목록을 읽지 못함: 최종 PR 검수 댓글을 확인)"}\n- 지적마다 지금 코드에서 고쳐졌는지 확인해 summary에 '지적 N개 중 고쳐짐 a·안 고쳐짐 b'로 적고, 안 고쳐진 것은 findings에 다시 적는다. 그다음 새 문제를 찾는다.`] : []),
     `## 전체 목표\n${plan.goal}`,
-    ...steps.map((s) => `## 재검수 대상: Step ${s.id}. ${s.title}\n${s.task}\n\n완료 기준 (done_when):\n${s.done_when.map((x) => `- ${x}`).join("\n")}`),
+    ...steps.map((s) => `## 재검수 대상: Step ${s.id}. ${s.title}\n${reasons[s.id] ? `임시 통과 이유: ${reasons[s.id]}\n` : ""}${s.task}\n\n완료 기준 (done_when):\n${s.done_when.map((x) => `- ${x}`).join("\n")}`),
     "## 검수 방법",
     `- 변경 범위: \`git diff ${baseRef}...HEAD\` (run 전체). 위 스텝이 바꾼 부분을 중심으로 보되, 다른 스텝과의 충돌도 본다.`,
     REVIEW_TESTS,

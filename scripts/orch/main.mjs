@@ -857,10 +857,14 @@ async function start(run, sender) {
       // 2.185.0 [구조] 스텝 PR을 합친 직후 다른 줄이 run을 멈추면(2.184.0 HaltedRace로 늦은 통과 저장을 버림) 통과 기록 없이 멈춘다.
       // 전에는 재개가 이 스텝을 처음부터 다시 구현했다(이미 합친 코드를 또 만듦, 2.184.0 검수 참고). 레인 재개(resumeLanes)처럼
       // 합쳐진 PR은 통과로 기록하고 다음 스텝(또는 최종)으로 간다 — onPass가 이미 합쳐진 PR을 그대로 받는다.
-      await save(run, { status: "reviewing", reason: null, ...pinNow() },
-        `▶️ 재개: Step ${st.step}의 PR #${pr.number}은 멈추기 전에 이미 합쳐져 다시 구현하지 않고 임시 통과로 기록합니다(최종 반영 전 Claude 재검수).`);
+      // 2.186.0 검수 #878: 'reviewing' 중간 저장을 하지 않는다 — 그 뒤 실패하면 순찰(R14 recoverClosedStepPR)이 같은 PR을
+      // 'Codex 지적 없음 + CI 통과'로 정상 통과 기록해 임시 표시가 사라졌다. onPass가 통과·임시·다음 상태를 한 번에 저장한다.
+      // 멈춤 이유·고정 값은 메모리에만 고쳐 두고 onPass 저장에 함께 싣는다(2.184.0 localDelta). onPass가 저장 전에 실패하면 run은
+      // 멈춤 그대로라 다시 재개하면 된다. 라벨은 저장 뒤에(다른 재개 경로와 같은 순서).
+      run.state = { ...run.state, status: "reviewing", reason: null, ...pinNow() };
+      await onPass(run, pr, "merged");
       await setLabels(run.n, [C.LABELS.run], [C.LABELS.blocked]);
-      return onPass(await loadRun(run.n), pr, "merged");
+      return;
     } else {
       if (pr?.state === "open") {
         await gh().post(`/issues/${pr.number}/comments`, { body: `${C.LOG_MARK}\n재개로 이 스텝을 처음부터 다시 구현하므로 PR을 닫습니다.` });
@@ -1243,7 +1247,7 @@ async function evaluateMockup(run, pr) {
   if (ci.result !== "success") return { run, pr, codex: { result: "none" }, fallback: false };
   return onPass(run, pr, "screen");
 }
-const reviewerCell = (info) => (info.provisional ? "Codex (임시) → Claude 재검수" : REVIEWER_SHORT[info.reviewer] ?? "-");
+const reviewerCell = (info) => (info.reviewer === "merged" ? REVIEWER_SHORT.merged : info.provisional ? "Codex (임시) → Claude 재검수" : REVIEWER_SHORT[info.reviewer] ?? "-");   // 2.186.0: 재개 때 기록한 스텝은 Codex라 적지 않음
 
 async function onPass(run, pr, reviewer = "codex", { appLimit = false } = {}) {
   const reviewNote = `${REVIEWER_TEXT[reviewer]}${appLimit ? ` · ${C.CODEX_APP_LIMIT_NOTE}` : ""}`;
@@ -1368,7 +1372,8 @@ async function openFinal(run) {
   const recheck = foreign.length ? plan.steps.map((s) => s.id) : provisional;
   if (recheck.length) {
     const why = [
-      provisional.length ? `Step ${provisional.join(", ")}은 Codex가 만들고 검수한 임시 통과라` : "",
+      // 2.186.0: 임시 통과 이유를 스텝마다(재개 때 합쳐진 것은 Codex가 만든 게 아님)
+      ...provisional.map((id) => `Step ${id}은 임시 통과(${C.provisionalReason(st.stepInfo?.[id])})라`),
       foreign.length ? `통합 브랜치에 엔진이 만들지 않은(검수받지 않은) 커밋 ${foreign.length}개(${C.shortShas(foreign)})가 있어` : "",
     ].filter(Boolean).join(", ");
     await save(run, { status: "rechecking", pr: final.number, finalPr: final.number, risk: risk.level, riskReasons: risk.reasons, autoMerge, recheck, retries: 0, impl: null, claudeReviewFor: null, foreignCheck: foreign.length ? true : null, screenGate },
@@ -2956,7 +2961,8 @@ async function reviewPrepare() {
   }
   // 2.93.0: 최종 PR 검수 지적 수정 뒤 재검수는 고친 지적(그 커밋의 Codex 앱 인라인 지적 + 앞 커밋 엔진 FAIL 지적)을 먼저 확인한다.
   const finalReview = recheck && st.finalReviewFix ? await finalReviewFindings(prNumber, st.fixFrom, sha).catch((e) => (log(`final review findings read failed: ${e.message}`), [])) : null;
-  setOutput("prompt", recheck ? C.recheckPrompt(run.plan, st.recheck ?? [], `origin/${pr.base.ref}`, { finalReview }) : C.reviewPrompt(run.plan, st.step, `origin/${pr.base.ref}`, { previous }));
+  const reasons = Object.fromEntries((st.recheck ?? []).map((id) => [id, C.provisionalReason(st.stepInfo?.[id])]).filter(([, r]) => r));
+  setOutput("prompt", recheck ? C.recheckPrompt(run.plan, st.recheck ?? [], `origin/${pr.base.ref}`, { finalReview, reasons }) : C.reviewPrompt(run.plan, st.step, `origin/${pr.base.ref}`, { previous }));
 }
 
 async function finalReviewFindings(prNumber, fixFrom, head) {

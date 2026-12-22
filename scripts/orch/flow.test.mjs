@@ -5943,7 +5943,63 @@ test("2.185.0 [구조] 재개: 스텝 PR을 합친 직후 다른 줄이 멈춘 r
   assert.equal(state(n).status, "implementing");
   assert.equal(db.dispatches.filter((d) => d.issue === String(n) && d.step === "1" && d.mode === "implement").length, step1Before, "스텝 1을 다시 구현하지 않음");
   assert.ok(db.dispatches.some((d) => d.issue === String(n) && d.step === "2" && d.mode === "implement"), "스텝 2를 맡김");
-  assert.ok(db.comments[n].some((c) => /이미 합쳐져 다시 구현하지 않고 임시 통과/.test(c.body)));
+  assert.ok(db.comments[n].some((c) => /Step 1 임시 통과 \(#\d+, 이미 합쳐진 스텝 — 재개 때 기록.*검수·CI 판정을 확인하지 않아/.test(c.body)), "통과 글에 'CI 통과'·'Codex'라 적지 않음");
+  assert.equal(state(n).reason, null, "멈춤 이유 지움");
+  assert.ok(!labels(n).includes("orch:blocked"));
+});
+
+// 2.186.0 검수 #878: 재개가 'reviewing'을 먼저 저장한 뒤 실패하면 순찰(R14)이 같은 PR을 정상 통과로 기록해 임시 표시가 사라졌다.
+// 이제 중간 저장이 없어, 재개 글이 실패해도 run은 멈춤 그대로이거나(다시 재개) 임시 통과로 한 번에 저장된다.
+test("2.186.0 [구조] 재개 중 GitHub 500 뒤 순찰이 돌아도 합친 스텝이 정상 통과(Codex)로 바뀌지 않고 임시 통과", async () => {
+  closeOthers();
+  const issue = db.newIssue(plan(2));
+  const n = issue.number;
+  await go(issue);
+  db.refs[C.stepBranch(n, 1)] = H("db");
+  await publish(n, "implement", 1);
+  const pr = state(n).pr;
+  ciPass(H("db"));
+  raceOnMerge(pr, n, (st) => ({ ...st, status: "blocked", reason: "다른 줄이 멈춤" }));
+  await codexSays(pr, H("db"), "completed", false).catch((e) => assert.equal(e.name, "HaltedRace", e.message));
+  db.issues[pr]._m = new Date(Date.now() - 3600_000).toISOString();   // 합친 지 1시간(R14 조건)
+  if (!labels(n).includes("orch:blocked")) db.issues[n].labels.push({ name: "orch:blocked" });
+  db.failCommentPost = /재개|임시 통과/;   // 재개의 첫 글이 500(검수 #878 재현 — 옛 코드는 그 전에 'reviewing'을 저장함)
+  await fire("issues", { action: "labeled", label: { name: "orch:go" }, sender: { login: "o" }, issue: db.issues[n] }).catch(() => {});
+  assert.notEqual(state(n).status, "reviewing", "검수 중으로 중간 저장하지 않음");
+  await fire("schedule", {}).catch(() => {});
+  const info = state(n).stepInfo?.["1"];
+  if (info) {
+    assert.equal(info.reviewer, "merged", `순찰이 정상 통과로 바꾸지 않음: ${JSON.stringify(info)}`);
+    assert.equal(info.provisional, true);
+  } else {
+    assert.equal(state(n).status, "blocked", "저장 전에 실패하면 멈춤 그대로(다시 재개)");
+  }
+});
+
+test("2.186.0 [구조] 재개로 기록한 스텝: 최종 PR 표·재검수 글·재검수 지시가 'Codex'가 아니라 '확인 못 함(합친 뒤 멈춤)'으로 적음", async () => {
+  await withSwitches({ ORCH_AUTO: "on" }, async () => {
+    closeOthers();
+    const issue = db.newIssue(plan(1));
+    const n = issue.number;
+    await go(issue);
+    db.refs[C.stepBranch(n, 1)] = H("dc");
+    await publish(n, "implement", 1);
+    const pr = state(n).pr;
+    ciPass(H("dc"));
+    raceOnMerge(pr, n, (st) => ({ ...st, status: "blocked", reason: "다른 줄이 멈춤" }));
+    await codexSays(pr, H("dc"), "completed", false).catch((e) => assert.equal(e.name, "HaltedRace", e.message));
+    if (!labels(n).includes("orch:blocked")) db.issues[n].labels.push({ name: "orch:blocked" });
+    await fire("issues", { action: "labeled", label: { name: "orch:go" }, sender: { login: "o" }, issue: db.issues[n] });
+    const final = db.issues[state(n).finalPr];
+    assert.match(final.body, /확인 못 함 \(합친 뒤 멈춤/, "최종 PR 표");
+    assert.doesNotMatch(final.body, /Codex \(임시\)/);
+    ciPass(final.head.sha);
+    await ciDone(final.number);
+    assert.equal(state(n).status, "rechecking");
+    const why = db.comments[n].find((c) => /다시 검수합니다/.test(c.body))?.body ?? "";
+    assert.match(why, /Step 1은 임시 통과\(멈추기 전에 이미 합쳐져 재개 때 기록/);
+    assert.doesNotMatch(why, /Codex가 만들고 검수한/);
+  });
 });
 
 // 2.185.0 검수 #877: 재개로 기록한 통과는 검수·CI 판정을 확인하지 않았으니(Codex 구현·검수였거나 사람이 손으로 합쳤을 수 있음)
