@@ -446,6 +446,11 @@ export function limitLiftedEarly({ until, since } = {}, reading, nowMs = Date.no
   return weekly && Number(r.pct) < 100;
 }
 
+/** 2.176.0: 합치기 거절이 '저장소 규칙의 필수 검사가 아직 통과 안 함'(405 Repository rule violations … required status checks)인가. */
+export function requiredChecksPending(e) {
+  return Number(e?.status) === 405 && /required status checks?/i.test(String(e?.message ?? ""));
+}
+
 export const WEEKLY_LOCK_PREFIX = "Claude 주간 사용량 잠금";
 export const isWeeklyLock = (reason) => String(reason ?? "").startsWith(WEEKLY_LOCK_PREFIX);
 

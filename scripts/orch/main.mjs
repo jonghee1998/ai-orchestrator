@@ -1599,6 +1599,10 @@ async function evaluateFinal(pr, n, opts = {}) {
     }
     if (!again.merged_at) {
       if (busy) { log(`final PR #${pr.number}: merge already in progress elsewhere — not blocking, next event re-checks`); return; }
+      // 2.176.0 [버그]: 저장소 규칙의 필수 검사가 아직 안 끝났다는 거절(core.requiredChecksPending)은 멈추지 않고 기다린다.
+      // 그 검사가 끝나면 CI 이벤트가, 놓치면 순찰 R10이 다시 합친다. 12-23 ai-teaching #317: 보이는 검사가 다 통과한 9초 뒤 합치려다
+      // '필수 검사 4개 중 1개 아직(expected)'으로 405 → 중단. 몇 분 뒤 PR은 깨끗했는데 사람이 orch:go를 붙일 때까지 멈춰 있었다.
+      if (C.requiredChecksPending(e)) { log(`final PR #${pr.number}: required checks not finished yet (${e.status}) — not blocking, next CI event re-checks`); return; }
       return block(run, `최종 PR 자동 반영 실패 (${e.status}): ${C.oneLine(e.message, 200)}`, pr.html_url, "final");
     }
     // 2.100.8: 다른 실행(순찰·같은 PR 이벤트, 서로 다른 concurrency 그룹)이 먼저 합쳤다. 그 실행이 곧 완료 처리하니 잠깐 기다려
