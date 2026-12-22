@@ -173,11 +173,8 @@ test("패치노트 데이터: 폭 넘는 덩어리가 없다", () => {
 });
 
 test("회귀 증명: softBreakParts·naturalBreak 없이는 검사가 실패한다", () => {
-  const key = "countRuns·failGroups·fixedFailIds·deniedTexts·checkRepo";
-  const item = PATCH_NOTES.find((n) => n.version === "2.144.6")?.items.find((it) => it.includes("checkRepo"));
-  assert.ok(item);
-  const chunk = item.split(/\s+/).find((w) => w.includes(key));
-  assert.ok(chunk);
+  // 2.147.1에서 main이 패치노트 원문의 '·' 덩어리를 고쳐 쓰므로, 데이터가 아니라 고정 글자로 증명한다.
+  const chunk = "countRuns·failGroups·fixedFailIds·deniedTexts·checkRepo·parseRuns·readGuards·loadPatrols·scanCalls";
   assert.ok(estWidth(chunk, 13) > 270);
   assert.ok(hasRiskyRun(chunk));
   for (const p of softBreakParts(chunk)) assert.ok(estWidth(p, 13) <= 270, p);
@@ -194,4 +191,16 @@ test("NoteItem이 softBreakParts와 wbr를 쓴다", () => {
   assert.match(src, /<wbr \/>/);
   assert.match(src, /<Breakable text=\{n\.title\} \/>/);
   assert.match(src, /<Breakable text=\{it\} \/>/);
+});
+
+// 2.147.1: '·'로 붙인 영문 이름 줄(예: countRuns·failGroups·…·checkRepo)은 줄바꿈 자리가 없어 폰 폭(390px)에서
+// 단어 중간에서 끊겼다(화면 검사 'checkRepo', main CI 12-20부터 실패). 패치노트 글에 공백 없이 '·'로 이은 30자 넘는 덩어리 금지.
+test("2.147.1 patch notes have no long '·'-joined chunk without spaces (breaks mid-word at 390px)", () => {
+  const bad: string[] = [];
+  for (const n of PATCH_NOTES) {
+    for (const t of [n.title, ...n.items]) {
+      for (const chunk of t.match(/[^\s\u3131-\uD7A3]+/g) ?? []) if (chunk.includes("·") && chunk.length > 30) bad.push(`${n.version}: ${chunk}`);
+    }
+  }
+  assert.deepEqual(bad, []);
 });
