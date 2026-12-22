@@ -1535,3 +1535,27 @@ test("2.165.0 [경로] fixPrompt: 실패한 CI가 있을 때만 검사 기록 �
   assert.match(C.fixPrompt(plan, 1, { round: 1, maxRetries: 2, findings: [], reviewBodies: [], ciFailed: [{ name: "test", url: "u" }], ciLog: log }), /not ok 1 - 깨짐/);
   assert.doesNotMatch(C.fixPrompt(plan, 1, { round: 1, maxRetries: 2, findings: [], reviewBodies: ["지적"], ciFailed: [], ciLog: log }), /not ok 1 - 깨짐/);
 });
+
+// 2.166.0: 낡은 작업 실행인가(core.staleWork).
+test("2.166.0 [경계] staleWork: 요청보다 1분 넘게 먼저 만들어진 실행만 낡음", () => {
+  const r = "2026-12-22T09:08:53Z";
+  assert.equal(C.staleWork({ runCreatedAt: "2026-12-22T08:06:23Z", requestedAt: r }), true, "08:06 실행, 09:08 요청");
+  assert.equal(C.staleWork({ runCreatedAt: "2026-12-22T09:07:52Z", requestedAt: r }), true, "61초 앞");
+  assert.equal(C.staleWork({ runCreatedAt: "2026-12-22T09:07:54Z", requestedAt: r }), false, "59초 앞은 같은 요청");
+  assert.equal(C.staleWork({ runCreatedAt: "2026-12-22T09:08:56Z", requestedAt: r }), false, "요청 뒤 실행");
+});
+
+test("2.166.0 [빈 값] staleWork: 시각을 모르거나 이상하면 낡았다고 보지 않음", () => {
+  for (const [c, r] of [[null, "2026-12-22T09:00:00Z"], ["2026-12-22T09:00:00Z", null], ["", ""], ["abc", "2026-12-22T09:00:00Z"], [undefined, undefined]]) assert.equal(C.staleWork({ runCreatedAt: c, requestedAt: r }), false, `${c} ${r}`);
+  assert.equal(C.staleWork(), false);
+});
+
+test("2.166.0 [경계] staleWork: 아주 먼 과거·미래, 같은 시각, 밀리초 차이", () => {
+  const r = "2026-12-22T09:00:00.000Z";
+  assert.equal(C.staleWork({ runCreatedAt: "1970-01-01T00:00:00Z", requestedAt: r }), true, "아주 먼 과거");
+  assert.equal(C.staleWork({ runCreatedAt: "+275760-09-13T00:00:00.000Z", requestedAt: r }), false, "아주 먼 미래(Date 한계)");
+  assert.equal(C.staleWork({ runCreatedAt: "+275760-09-13T00:00:00.001Z", requestedAt: r }), false, "Date 한계를 넘으면 모름");
+  assert.equal(C.staleWork({ runCreatedAt: r, requestedAt: r }), false, "같은 시각");
+  assert.equal(C.staleWork({ runCreatedAt: "2026-12-22T08:59:00.000Z", requestedAt: r }), false, "딱 60초는 같은 요청");
+  assert.equal(C.staleWork({ runCreatedAt: "2026-12-22T08:58:59.999Z", requestedAt: r }), true, "60초 1밀리초는 낡음");
+});

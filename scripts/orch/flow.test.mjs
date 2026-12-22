@@ -194,6 +194,7 @@ function fakeGitHub() {
     if ((m = /^\/commits\/([a-f0-9]+)$/.exec(p))) return db.commitInfo?.[m[1]] ? json(200, db.commitInfo[m[1]]) : json(404, {});   // 2.120.0: 커밋 부모·tree
     if ((m = /^\/commits\/([a-f0-9]+)\/check-runs$/.exec(p))) return json(200, { check_runs: page > 1 ? [] : db.checks[m[1]] ?? [] });
     if ((m = /^\/check-runs\/(\d+)\/annotations$/.exec(p))) return json(200, page > 1 ? [] : db.annotations?.[m[1]] ?? []);   // 2.162.0 tests-needed 판단 알림
+    if ((m = /^\/actions\/runs\/(\d+)$/.exec(p)) && db.workRuns?.[m[1]]) return json(200, db.workRuns[m[1]]);   // 2.166.0 작업 실행이 만들어진 때
     if ((m = /^\/actions\/jobs\/(\d+)\/logs$/.exec(p))) {   // 2.165.0 실패한 검사 기록
       const t = db.jobLogs?.[m[1]];
       return t == null ? json(404, { message: "Not Found" }) : new Response(t, { status: 200, headers: { "content-type": "text/plain" } });
@@ -5519,4 +5520,63 @@ test("2.165.0 [경로] 자동 모드 최종 PR 검사 실패: 최종 PR 댓글�
       db.jobLogs = null;
     }
   });
+});
+
+// 2.166.0 재발 방지: 지금 요청보다 먼저 맡긴 낡은 작업 실행의 결과는 올리지 않는다.
+// 계기: 12-22 퀀트 #634 Step 3 — 앞 실행의 60분 취소 결과가 새로 맡긴 실행이 도는 run을 두 번 멈춰, 같은 구현이 세 번 겹쳐 돌았다.
+async function withWorkRun(id, createdAt, fn) {
+  db.workRuns = { [id]: { id, created_at: createdAt } };
+  const saved = process.env.GITHUB_RUN_ID;
+  process.env.GITHUB_RUN_ID = String(id);
+  try { return await fn(); } finally { db.workRuns = null; if (saved === undefined) delete process.env.GITHUB_RUN_ID; else process.env.GITHUB_RUN_ID = saved; }
+}
+const setRequestedAt = (n, iso) => { const st = state(n); db.issues[n].body = db.issues[n].body.replace(C.stateMarker(st), C.stateMarker({ ...st, rev: (st.rev ?? 0) + 1, requestedAt: iso })); };
+
+test("2.166.0 [순서] 다시 맡긴 뒤 앞 실행이 취소로 끝나도 run을 멈추지 않고, 새 실행 결과는 그대로 올림", async () => {
+  closeOthers();
+  const issue = db.newIssue(plan(1));
+  const n = issue.number;
+  await goAgain(issue);
+  const now = Date.now();
+  setRequestedAt(n, new Date(now - 60_000).toISOString());   // 08:06에 다시 맡김
+  await withWorkRun(5101, new Date(now - 30 * 60_000).toISOString(), () => publish(n, "implement", 1, { WORK_RESULT: "cancelled", LIMIT_UNTIL: "", CLAUDE_AUTH: "" }));   // 07:58 실행의 취소(앞 시험이 남긴 한도·열쇠 값 지움)
+  assert.equal(state(n).status, "implementing", "낡은 실행의 취소로 멈추지 않음");
+  assert.ok(!labels(n).includes("orch:blocked"));
+  db.refs[C.stepBranch(n, 1)] = "d1".repeat(20);
+  await withWorkRun(5102, new Date(now - 50_000).toISOString(), () => publish(n, "implement", 1));   // 지금 요청의 실행
+  assert.equal(state(n).status, "reviewing", "새 실행 결과로 PR");
+  assert.ok(state(n).pr);
+});
+
+test("2.166.0 [경계] 낡은 실행이 성공으로 끝나도 올리지 않음, 1분 안쪽 차이는 같은 요청으로 봄", async () => {
+  closeOthers();
+  const issue = db.newIssue(plan(1));
+  const n = issue.number;
+  await goAgain(issue);
+  const now = Date.now();
+  setRequestedAt(n, new Date(now).toISOString());
+  db.refs[C.stepBranch(n, 1)] = "d2".repeat(20);
+  await withWorkRun(5201, new Date(now - 61_000).toISOString(), () => publish(n, "implement", 1));
+  assert.equal(state(n).status, "implementing", "61초 앞선 실행은 낡음");
+  await withWorkRun(5202, new Date(now - 59_000).toISOString(), () => publish(n, "implement", 1));
+  assert.equal(state(n).status, "reviewing", "59초 앞선 실행은 같은 요청(저장 직후 맡기는 사이)");
+});
+
+test("2.166.0 [실패] 실행이 만들어진 때를 못 읽으면 예전처럼 결과를 올림(취소면 멈춤)", async () => {
+  closeOthers();
+  const issue = db.newIssue(plan(1));
+  const n = issue.number;
+  await goAgain(issue);
+  setRequestedAt(n, new Date(Date.now()).toISOString());
+  const saved = process.env.GITHUB_RUN_ID;
+  process.env.GITHUB_RUN_ID = "5301";   // 가짜 저장소에 없는 실행 → 404
+  try { await publish(n, "implement", 1, { WORK_RESULT: "cancelled", LIMIT_UNTIL: "", CLAUDE_AUTH: "" }); } finally { if (saved === undefined) delete process.env.GITHUB_RUN_ID; else process.env.GITHUB_RUN_ID = saved; }
+  assert.equal(state(n).status, "blocked");
+});
+
+test("2.166.0 [경계] 구현 잡 시간 제한은 90분 이상(구현 40분 + 미리 검수·지적 고치기가 60분을 넘음)", () => {
+  const yml = fs.readFileSync(new URL("../../.github/workflows/engine-claude-work.yml", import.meta.url), "utf8");
+  const m = /\n  work:\n(?:[^\n]*\n){0,4}?\s+timeout-minutes: (\d+)/.exec(yml);
+  assert.ok(m, "work 잡의 timeout-minutes");
+  assert.ok(Number(m[1]) >= 90, `지금 ${m?.[1]}분`);
 });

@@ -24,7 +24,7 @@ permissions: {}
 jobs:
   work:
     runs-on: ubuntu-latest
-    timeout-minutes: 60
+    timeout-minutes: 90   # 2.166.0: 큰 스텝은 구현 40분 + 미리 검수·지적 고치기 15~20분이라 60분에 잘렸다(12-22 퀀트 #634 Step 3)
     # 2.17.0: no shared concurrency group. The Codex steps (implementer or diagnosis) take the codex-lock.mjs lock around
     # the shared encrypted login, so plain Claude work never waits behind Codex and nothing is cancelled from a pending slot.
     permissions:

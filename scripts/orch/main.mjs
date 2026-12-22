@@ -2744,7 +2744,11 @@ async function publish() {
   if (!run?.plan || !st || st.status !== expectedStatus(mode) || st.step !== step) {
     return log(`state moved on (${st?.status}); not publishing`);
   }
-  if (env.WORK_RESULT !== "success" && env.PREP_KIND === "plan") {
+  // 2.166.0: 지금 요청보다 먼저 맡긴 낡은 실행의 결과(특히 취소·실패)는 새 실행이 돌고 있는 run을 멈추지 않게 버린다.
+  const workCreatedAt = env.GITHUB_RUN_ID ? (await ro().get(`/actions/runs/${env.GITHUB_RUN_ID}`).catch(() => null))?.created_at ?? null : null;
+  if (C.staleWork({ runCreatedAt: workCreatedAt, requestedAt: st.requestedAt })) {
+    return log(`work run ${env.GITHUB_RUN_ID} (created ${workCreatedAt}) is older than the current request (${st.requestedAt}); not publishing its ${env.WORK_RESULT} result`);
+  }  if (env.WORK_RESULT !== "success" && env.PREP_KIND === "plan") {
     // 2.100.9: 준비 때는 계획이 깨져 있었지만 지금은 읽힌다(그사이 사람이 고침) — 낡은 준비 오류로 멈추지 않고 다시 맡긴다.
     // 최종 PR 수정(충돌·CI·검수 지적) 실패 처리보다 먼저 봐야 그 표시(ciFix 등)와 원래 작업이 남는다(PR #649 검수).
     await save(run, { requestedAt: now(), redispatchedAt: null }, `▶️ 계획이 다시 읽혀 Step ${step} 작업을 다시 맡깁니다.`);
