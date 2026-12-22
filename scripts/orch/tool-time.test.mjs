@@ -235,3 +235,17 @@ test("2.169.0 [실패] 권한에 막힌 호출(PermissionDenied)도 끝으로 �
   assert.deepEqual(sum.rows.find((r) => r.shape === "cp"), { shape: "cp", ms: 200, n: 1, open: 0, fail: 1 });
   assert.equal(sum.rows.find((r) => r.shape === "cp").open, 0);
 });
+
+test("2.178.0 [경로] 그 자리에서 쓴 파이썬 코드(-c·붙여 넣기)는 그렇다는 것만 남기고 코드 내용은 남기지 않는다", () => {
+  // 퀀트 #666 2단계: `python3` 한 번이 5분 36초였는데 한 줄 코드인지 붙여 넣은 코드인지조차 몰랐다
+  assert.equal(timeShape('python3 -c "import secrets; print(secrets.token_hex())"'), "python3 -c(한 줄 코드)");
+  assert.equal(timeShape("python3 - <<'EOF'\nimport os\nprint(os.environ['TOKEN'])\nEOF"), "python3 -(붙여 넣은 코드)");
+  assert.equal(timeShape("python3 <<EOF\nprint(1)\nEOF"), "python3 -(붙여 넣은 코드)");
+  assert.equal(timeShape("cd x && python3 - <<EOF\nprint(1)\nEOF"), "cd && python3 -(붙여 넣은 코드)");
+  assert.equal(timeShape("python -c 'x' && git status"), "python -c(한 줄 코드) && git status");
+  // 예전 모양은 그대로
+  assert.equal(timeShape("python3 -m pytest -q tests/test_a.py"), "python3 -m pytest (일부)");
+  assert.equal(timeShape("python3 scripts/run.py --token abc"), "python3 (일부)");
+  assert.equal(timeShape("python3 --version"), "python3");
+  for (const s of [timeShape('python3 -c "TOKEN=abc123"'), timeShape("python3 - <<EOF\nabc123\nEOF")]) assert.ok(!/abc123|TOKEN/.test(s), s);
+});

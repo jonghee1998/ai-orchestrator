@@ -14,7 +14,27 @@ for b in "$@"; do
   case "$b" in chromium|webkit|firefox) ;; *) echo "모르는 브라우저: $b" >&2; exit 2 ;; esac
 done
 try() { timeout --kill-after=10 "${PW_TRY_SEC:-360}" npx playwright install --with-deps "$@"; }
-if try "$@"; then exit 0; fi
+# 2.178.0: 시스템 패키지(.deb) 보관 — PW_APT_CACHE(부르는 워크플로가 actions/cache로 보관하는 폴더)가 있으면
+# 설치 전에 보관한 .deb를 apt 받기 폴더에 넣고, 설치가 되면 받은 .deb를 그 폴더에 모은다. 우분투 미러가 느릴 때(12-23 퀀트 #671:
+# 약 100KB/s, webkit용 140MB를 두 번 다 6분 안에 못 받아 화면 검사 실패) 받기를 건너뛴다. 보관이 없거나 실패해도 설치는 예전 그대로.
+ARCH_DIR="${PW_APT_ARCHIVES:-/var/cache/apt/archives}"
+# 워크플로 env의 '~/…'는 펼쳐지지 않고 글자 그대로 온다 → 여기서 집 폴더로 바꾼다(actions/cache는 ~를 펼쳐 같은 곳을 보관).
+[ -n "${PW_APT_CACHE:-}" ] && PW_APT_CACHE="${PW_APT_CACHE/#\~/$HOME}"
+cache_in() {
+  [ -n "${PW_APT_CACHE:-}" ] || return 0
+  mkdir -p "$PW_APT_CACHE" 2>/dev/null || return 0
+  echo 'Binary::apt-get::APT::Keep-Downloaded-Packages "true";' | sudo tee /etc/apt/apt.conf.d/99orch-keep-debs >/dev/null 2>&1 || true
+  set -- "$PW_APT_CACHE"/*.deb
+  [ -e "$1" ] || { echo "[pw-install] 보관한 시스템 패키지 없음 — 이번에 받아 보관"; return 0; }
+  sudo cp -n "$@" "$ARCH_DIR"/ 2>/dev/null || true
+  echo "[pw-install] 보관한 시스템 패키지 $#개를 꺼냄"
+}
+cache_out() {
+  [ -n "${PW_APT_CACHE:-}" ] || return 0
+  cp -n "$ARCH_DIR"/*.deb "$PW_APT_CACHE"/ 2>/dev/null || true
+}
+cache_in
+if try "$@"; then cache_out; exit 0; fi
 echo "::warning::Playwright 설치 첫 시도가 실패하거나 멈춤 — 남은 apt-get·dpkg를 정리하고 한 번 더 깝니다"
 for _ in $(seq 1 "${PW_WAIT_ROUNDS:-24}"); do
   pgrep -x 'apt-get|apt|dpkg' >/dev/null || break
@@ -32,4 +52,6 @@ if pgrep -x 'apt-get|apt|dpkg' >/dev/null; then
 fi
 # 잠금만 푸는 게 아니라 끊긴 패키지 설정을 마저 하므로 이것도 멈출 수 있다 → PW_FIX_SEC(기본 60초)에서 끊고 두 번째 설치로(#851 검수 지적).
 timeout --kill-after=10 "${PW_FIX_SEC:-60}" sudo dpkg --configure -a || true
-try "$@"
+try "$@"; rc=$?
+[ "$rc" -eq 0 ] && cache_out
+exit "$rc"
