@@ -73,9 +73,14 @@ export function decidePmMerge({ pr, owner, labels, files, checks, comments, code
   if (ci.result === "none") return { action: "wait", reason: "CI 기록 없음" };
   if (ci.result === "pending") return { action: "wait", reason: "CI 대기" };
   if (ci.result === "failure") return { action: "wait", reason: `CI 실패: ${ci.failed.map((f) => f.name).join(", ")}` };
-  let cx = codexOn ? C.codexVerdict(comments, pr.head.sha) : { result: "error", status: "off" };
+  // 2.150.0: "지금 Codex를 쓸 수 있나"는 core.codexUsable 한 곳 판단(PM PR은 Codex 앱 검수라 열쇠는 안 봄).
+  const cu = C.codexUsable({ sw: { codex: codexOn }, memoUntil: codexLimitedUntil, nowMs });
+  let cx = cu.why !== "off" ? C.codexVerdict(comments, pr.head.sha) : { result: "error", status: "off" };
   // 2.36.0: 저장소 Codex 한도 메모가 유효하면 @codex를 부르거나 30분 기다리지 않고 바로 Claude 대체 검수.
-  if (cx.result === "none" && C.codexLimited({ codexLimitedUntil }, nowMs)) cx = { result: "error", status: "usage_limit" };
+  if (cx.result === "none" && !cu.ok) cx = { result: "error", status: "usage_limit" };
+  // 2.150.0: Codex 앱 검수가 '진행 중'에서 멈추면 전에는 끝없이 'Codex 검수 대기'였다. 스텝 검수와 같은 규칙(core.codexAppRunning:
+  // 진행 중 표식 시각부터 TIMERS.codexAppWaitMin)이 지나면 멈춘 것으로 보고 Claude 대체 검수로 넘긴다.
+  if (cx.result === "pending" && !C.codexAppRunning({ comments, head: pr.head.sha, nowMs }).wait) cx = { result: "error", status: "stalled" };
   if (cx.result === "none") {
     const asked = reqTimes(comments, CODEX_REQ_RE, pr.head.sha);
     if (!asked.length) return { action: "ask-codex", reason: "이 커밋에 Codex 검수 없음 → @codex review 요청" };
