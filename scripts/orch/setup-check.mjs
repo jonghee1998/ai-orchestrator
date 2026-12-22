@@ -112,7 +112,16 @@ export function safariGaps({ ci, hasScreens }) {
   return out;
 }
 
-export function setupProblems({ repo, secrets = null, codex = true, entry = null, rules = null, missingTools = [], unlisted = [], deleteBranch = null, hiddenUploads = [], safari = [] }) {
+/**
+ * 2.179.0: 화면 검사 설치(pw-install.sh)가 시스템 패키지(.deb) 보관을 쓰는가. 안 쓰면 true(알림).
+ * 계기(12-23): 우분투 미러가 느리면 webkit용 140MB를 두 번 다 못 받아 화면 검사 실패(퀀트 #671). 엔진 2.178.0이 보관을 넣었고 프로젝트 CI는 이 줄로 맞춘다.
+ */
+export function aptCacheGap({ ci, hasScreens }) {
+  if (!hasScreens || typeof ci !== "string" || !/pw-install\.sh/.test(ci)) return false;
+  return !(/PW_APT_CACHE:\s*~\/\.orch-apt/.test(ci) && /path:\s*~\/\.orch-apt/.test(ci));
+}
+
+export function setupProblems({ repo, secrets = null, codex = true, entry = null, rules = null, missingTools = [], unlisted = [], deleteBranch = null, hiddenUploads = [], safari = [], aptCache = false }) {
   const out = [];
   const secretLink = `https://github.com/${repo}/settings/secrets/actions/new`;
   if (secrets?.claude === false) {
@@ -134,6 +143,9 @@ export function setupProblems({ repo, secrets = null, codex = true, entry = null
   }
   if (hiddenUploads.length) {
     out.push(`CI가 숨김 폴더 ${hiddenUploads.map((h) => `\`${h.path}\``).join("·")}를 결과물로 올리는데 \`include-hidden-files: true\`가 없어 아무것도 안 남습니다(화면 테스트 스크린샷 등). PM이 .github/workflows/ci.yml ${hiddenUploads.map((h) => `${h.line}번째 줄`).join("·")} 업로드에 그 줄을 넣습니다(사용자 할 일 없음): https://github.com/${repo}/blob/main/.github/workflows/ci.yml`);
+  }
+  if (aptCache) {
+    out.push(`화면 검사 설치가 시스템 패키지(.deb)를 보관하지 않습니다 — CI 'screens' 잡의 설치 단계에 \`env: PW_APT_CACHE: ~/.orch-apt\`와 그 앞 \`actions/cache\`(path \`~/.orch-apt\`)가 없습니다. 없으면 우분투 미러가 느릴 때 브라우저용 패키지를 못 받아 화면 검사가 실패합니다(엔진 2.178.0, 퀀트 #671). PM이 허브 ci.yml screens 잡과 같게 고칩니다(사용자 할 일 없음): https://github.com/${repo}/blob/main/.github/workflows/ci.yml`);
   }
   if (safari.length) {
     out.push(`화면 검사(scripts/screens/)가 사파리(WebKit) 기준으로 돌지 않습니다 — CI 'screens' 잡에 ${safari.join(", ")}가 없습니다. 없으면 아이폰에서만 깨지는 화면을 못 잡고, 화면이 바뀐 일의 사용자 확인 사진도 못 만듭니다(엔진 2.141.0). PM이 .github/workflows/ci.yml과 scripts/screens/run.mjs를 고칩니다(사용자 할 일 없음): https://github.com/${repo}/blob/main/.github/workflows/ci.yml`);
@@ -197,7 +209,7 @@ async function loadRegistry(gh) {
 export async function checkSetup({ gh, repo, codex = true, env = process.env, log = console.log }) {
   await ensureEngineLabels({ gh, log });
   const secrets = readSecretFlags(env);
-  let entry = null, rules = null, unsure = false, registry = null, missingTools = [], jobs = null, deleteBranch = null, deleteUnknown = false, hiddenUploads = [], safari = [];
+  let entry = null, rules = null, unsure = false, registry = null, missingTools = [], jobs = null, deleteBranch = null, deleteUnknown = false, hiddenUploads = [], safari = [], aptCache = false;
   try { registry = await loadRegistry(gh); entry = registryEntry(registry, repo); }
   catch (e) { unsure = true; log(`setup check: registry read failed: ${e.message}`); }
   if (entry) {
@@ -214,6 +226,7 @@ export async function checkSetup({ gh, repo, codex = true, env = process.env, lo
       hiddenUploads = hiddenArtifactUploads(ci);   // 2.104.1
       const run = await gh.get("/contents/scripts/screens/run.mjs", { allow404: true });
       safari = safariGaps({ ci, hasScreens: !!run?.sha });   // 2.141.0
+      aptCache = aptCacheGap({ ci, hasScreens: !!run?.sha });   // 2.179.0
     } catch (e) { unsure = true; log(`setup check: ci.yml read failed: ${e.message}`); }
     try { const v = (await gh.get(`/repos/${repo}`))?.delete_branch_on_merge; deleteBranch = typeof v === "boolean" ? v : null; }
     catch (e) { log(`setup check: repo read failed: ${e.message}`); }
@@ -222,7 +235,7 @@ export async function checkSetup({ gh, repo, codex = true, env = process.env, lo
   }
   const unlisted = unlistedChecks({ entry, jobs, rules, gates: gateNames(registry) });
   // Secret 모름(예전 호출 파일)은 unsure로 치지 않는다 — 그 호출 파일로는 Secret 문제를 연 적도 없으니 닫는 데 걸림이 아니다.
-  const problems = setupProblems({ repo, secrets, codex, entry, rules, missingTools, unlisted, deleteBranch, hiddenUploads, safari });
+  const problems = setupProblems({ repo, secrets, codex, entry, rules, missingTools, unlisted, deleteBranch, hiddenUploads, safari, aptCache });
   let open;
   try { open = (await gh.get(`/issues?labels=${encodeURIComponent(SETUP_LABEL)}&state=open&per_page=10`)) ?? []; }
   catch (e) {
