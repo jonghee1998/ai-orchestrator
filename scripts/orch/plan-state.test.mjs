@@ -74,3 +74,29 @@ test("2.95.5 Codex 한도 알림 판정도 한 곳(core.isCodexLimitNotice) — 
   assert.match(usage, /isCodexLimitNotice\(/);
   assert.doesNotMatch(usage, /usage limits\?\/i/, "사용량 표가 따로 정규식을 두지 않음");
 });
+
+// 2.163.0: 화면 시안은 돌고 있어도(사진 확인 대기 포함) 다른 계획을 막지 않는다(위 표의 시안 모양도 같은 판정).
+test("2.163.0 [경계] 돌고 있는·막 멈춘 시안은 막지 않고, 시작 전 시안 계획은 다음 자동 계획만 막음", () => {
+  const running = iss({ labels: lab("orch:run"), body: MOCK + st("running") });
+  const blocked = iss({ labels: lab("orch:blocked"), body: MOCK + st("blocked", "2026-11-25T02:55:00Z") });
+  const idle = iss({ body: MOCK });
+  for (const i of [running, blocked]) {
+    assert.equal(C.isMockupIssue(i), true);
+    assert.equal(C.blocksOtherRuns(i, NOW), false);
+    assert.equal(C.blocksNextPlan(i, NOW), false);
+  }
+  assert.equal(C.blocksOtherRuns(idle, NOW), false);
+  assert.equal(C.blocksNextPlan(idle, NOW), true);
+  // 시안이 아닌 같은 모양은 그대로 막음
+  assert.equal(C.blocksOtherRuns(iss({ labels: lab("orch:run"), body: st("running") }), NOW), true);
+});
+
+test("2.163.0 [실패] 계획 블록이 깨졌거나 없으면 시안인지 모르니 막는 run으로 셈", () => {
+  for (const body of ['```json\n{"kind":"mockup",\n```', "", "```json\n[]\n```", '```json\n{"kind":"MOCKUP","goal":"g","steps":[]}\n```']) {
+    const i = iss({ labels: lab("orch:run"), body: body + st("running") });
+    assert.equal(C.isMockupIssue(i), false, body);
+    assert.equal(C.blocksOtherRuns(i, NOW), true, body);
+  }
+  assert.equal(C.isMockupIssue(null), false);
+  assert.equal(C.isMockupIssue({}), false);
+});

@@ -521,3 +521,11 @@ test("G7 빠른 다시 부르기 (2.156.0): 실패·건너뜀 실행 뒤 15분, 
     assert.match(fs.readFileSync(path.join(HUB, ".github/workflows", f), "utf8"), new RegExp(`run-name: "${f.replace(".yml", "")} #\\$\\{\\{ inputs\\.issue`), `${f} run-name이 'plan-… #N' (planRunMissed가 찾는 이름)`);
   }
 });
+
+test("2.163.0 [빈 값] 수동 모드이거나 기다리는 시안이 0개면 다른 run이 돌 때 G1을 넣지 않음", () => {
+  const rules = (acts) => acts.map((a) => `${a.rule}:${a.act}`);
+  assert.deepEqual(rules(reconcileRepo({ auto: true, active: true, mockupWaiting: 0 })), ["G7:stalePlans"]);
+  assert.deepEqual(rules(reconcileRepo({ auto: true, active: true })), ["G7:stalePlans"], "값 없음 = 0");
+  assert.deepEqual(rules(reconcileRepo({ auto: false, active: true, mockupWaiting: 3 })), []);
+  assert.deepEqual(rules(reconcileRepo({ auto: true, active: true, mockupWaiting: 1 })), ["G1:startWaiting", "G7:stalePlans"]);
+});
