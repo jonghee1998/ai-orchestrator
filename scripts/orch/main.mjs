@@ -353,16 +353,17 @@ async function resumeLanes(run0) {
   return withRunLock(run0.n, async () => {
     const run = await loadShared(run0.n);
     const st = run.state;
-    const lanes = {}, passed = { ...(st.passed ?? {}) }, close = [], merged = [];
+    const lanes = {}, passed = { ...(st.passed ?? {}) }, stepInfo = { ...(st.stepInfo ?? {}) }, close = [], merged = [];
     for (const [k, l] of Object.entries(st.lanes ?? {})) {
       const pr = l.pr ? await gh().get(`/pulls/${l.pr}`, { allow404: true }) : null;
-      if (pr?.merged_at) { passed[k] = pr.number; merged.push(k); continue; }   // 합쳐졌는데 통과 기록 전에 멈춘 레인
+      // 합쳐졌는데 통과 기록 전에 멈춘 레인 — 2.187.0: 검수·CI 판정을 확인하지 않은 통과라 임시 통과(최종 PR Claude 재검수, 레인 없는 run 재개와 같음)
+      if (pr?.merged_at) { passed[k] = pr.number; stepInfo[k] = { ...(stepInfo[k] ?? {}), reviewer: "merged", provisional: true, retries: l.retries ?? 0 }; merged.push(k); continue; }
       if (pr?.state === "open") close.push(pr.number);
       lanes[k] = newLane((l.attempt ?? 1) + 1);
     }
     const redo = Object.keys(lanes);
-    await save(run, { status: "implementing", reason: null, lanes, passed, ...pinNow() },
-      `▶️ 재개: ${redo.length ? `Step ${redo.join("·")}을 새로 구현합니다` : "남은 스텝을 이어 갑니다"}${merged.length ? ` (Step ${merged.join("·")}은 이미 합쳐져 통과로 기록)` : ""}.`);
+    await save(run, { status: "implementing", reason: null, lanes, passed, stepInfo, ...pinNow() },
+      `▶️ 재개: ${redo.length ? `Step ${redo.join("·")}을 새로 구현합니다` : "남은 스텝을 이어 갑니다"}${merged.length ? ` (Step ${merged.join("·")}은 이미 합쳐져 임시 통과로 기록 — 최종 반영 전 Claude 재검수)` : ""}.`);
     for (const p of close) {
       await gh().post(`/issues/${p}/comments`, { body: `${C.LOG_MARK}\n재개로 이 스텝을 처음부터 다시 구현하므로 PR을 닫습니다.` }).catch(() => {});
       await gh().patch(`/pulls/${p}`, { state: "closed" }).catch((e) => log(`close PR #${p} failed: ${e.message}`));
@@ -859,10 +860,17 @@ async function start(run, sender) {
       // 합쳐진 PR은 통과로 기록하고 다음 스텝(또는 최종)으로 간다 — onPass가 이미 합쳐진 PR을 그대로 받는다.
       // 2.186.0 검수 #878: 'reviewing' 중간 저장을 하지 않는다 — 그 뒤 실패하면 순찰(R14 recoverClosedStepPR)이 같은 PR을
       // 'Codex 지적 없음 + CI 통과'로 정상 통과 기록해 임시 표시가 사라졌다. onPass가 통과·임시·다음 상태를 한 번에 저장한다.
-      // 멈춤 이유·고정 값은 메모리에만 고쳐 두고 onPass 저장에 함께 싣는다(2.184.0 localDelta). onPass가 저장 전에 실패하면 run은
-      // 멈춤 그대로라 다시 재개하면 된다. 라벨은 저장 뒤에(다른 재개 경로와 같은 순서).
+      // 멈춤 이유·고정 값은 메모리에만 고쳐 두고 onPass 저장에 함께 싣는다(2.184.0 localDelta). onPass가 저장 전에 실패하면 상태는
+      // 멈춤 그대로이고 멈춤 라벨을 되돌린다(아래). 라벨은 저장 뒤에.
       run.state = { ...run.state, status: "reviewing", reason: null, ...pinNow() };
-      await onPass(run, pr, "merged");
+      try {
+        await onPass(run, pr, "merged");
+      } catch (e) {
+        // 2.187.0 검수 #879: 자동 모드 재개는 위 잠금 구간에서 멈춤 라벨을 먼저 뗀다. 저장 전에 실패하면(최종 PR 만들기 실패 등) 상태는
+        // 멈춤인데 라벨이 없어, 다시 orch:go를 붙여도 'already resumed'로 건너뛰었다 → 저장 전 실패면 멈춤 라벨을 되돌려 다시 재개되게.
+        if (run.persisted?.status === "blocked") await setLabels(run.n, [C.LABELS.blocked], [C.LABELS.run]).catch((e2) => log(`restore ${C.LABELS.blocked} on #${run.n} failed: ${e2.message}`));
+        throw e;
+      }
       await setLabels(run.n, [C.LABELS.run], [C.LABELS.blocked]);
       return;
     } else {
@@ -1359,12 +1367,16 @@ async function openFinal(run) {
   // 2.162.0: 마지막 스텝 PR 검사가 같은 코드로 전체 테스트를 통과했으면 본문에 표식 — 최종 PR 검사가 전체 테스트를 다시 돌리지 않는다(ci-reuse.mjs).
   const reuse = await finalCiReuse(run, cmp).catch((e) => (log(`run #${run.n}: final CI reuse check failed: ${e.message}`), null));
   if (reuse) log(`run #${run.n}: final CI reuse ${reuse.marker ? "on" : "off"} — ${reuse.why}`);
-  const final = await gh().post("/pulls", {
-    title: `[orch] ${plan.goal}`,
-    head: branch,
-    base: "main",
-    body: [C.finalReport({ n: run.n, plan, steps, risk, autoMerge, auto }), reuse?.marker ?? ""].filter(Boolean).join("\n\n"),
-  });
+  const finalBody = [C.finalReport({ n: run.n, plan, steps, risk, autoMerge, auto }), reuse?.marker ?? ""].filter(Boolean).join("\n\n");
+  // 2.187.0 [버그] 이 run 갈래의 최종 PR이 이미 열려 있으면 다시 만들지 않고 본문만 새로 쓴다. 마지막 스텝 통과 저장이 경합으로 버려진 뒤
+  // (2.184.0 HaltedRace — PR은 이미 열림) 재개가 openFinal을 다시 부르면, GitHub은 같은 갈래 PR 만들기를 422로 거절해 run이 멈춘 채로
+  // 남았다(재개할 때마다 같은 실패). 2.186.0 검수 전 자체 점검에서 찾음.
+  const open = (await gh().all(`/pulls?state=open&base=main&head=${encodeURIComponent(`${OWNER}:${branch}`)}`).catch(() => []))
+    .find((p) => p.head?.ref === branch && p.base?.ref === "main");
+  const final = open
+    ? await gh().patch(`/pulls/${open.number}`, { title: `[orch] ${plan.goal}`, body: finalBody })
+    : await gh().post("/pulls", { title: `[orch] ${plan.goal}`, head: branch, base: "main", body: finalBody });
+  if (open) log(`run #${run.n}: final PR #${open.number} already open — reused (body refreshed)`);
 
   const provisional = plan.steps.filter((s) => st.stepInfo?.[s.id]?.provisional).map((s) => s.id);
   // 2.100.4: 스텝 PR 밖에서 통합 브랜치에 들어온 커밋이 있으면 최종 PR 전체를 Claude가 다시 검수한 뒤에만 반영한다.
