@@ -72,3 +72,19 @@ test("한 장이 크기 한도를 넘으면 그 장만 빼고 뒤의 작은 사�
   const shots = decode(encode([{ name: "a-390.png", data: huge }, { name: "b-390.png", data: PNG }]));
   assert.deepEqual([...shots.keys()], ["b-390.png"]);
 });
+
+test("2.181.0 [버그] 허브 로그 찍기도 한도를 넘는 긴 사진(패치노트)은 윗부분만 찍는다", async () => {
+  const zlib = await import("node:zlib");
+  const crypto = await import("node:crypto");
+  const { pngChunk, readPng } = await import("../orch/png-crop.mjs");
+  const { encode, decode, MAX_BYTES } = await import("./log-dump.mjs");
+  const w = 400, h = 3000, stride = w * 4 + 1;
+  const raw = crypto.randomBytes(stride * h);
+  for (let y = 0; y < h; y++) raw[y * stride] = 0;
+  const ihdr = Buffer.alloc(13); ihdr.writeUInt32BE(w, 0); ihdr.writeUInt32BE(h, 4); ihdr[8] = 8; ihdr[9] = 6;
+  const big = Buffer.concat([Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]), pngChunk("IHDR", ihdr), pngChunk("IDAT", zlib.deflateSync(raw)), pngChunk("IEND", Buffer.alloc(0))]);
+  assert.ok(big.length > MAX_BYTES);
+  const text = encode([{ name: "patch-notes-390.png", data: big }]);
+  assert.match(text, /patch-notes-390\.png은 길어서 위 \d+\/3000줄만 찍음/);
+  assert.ok(readPng(decode(text).get("patch-notes-390.png")).height < 3000);
+});

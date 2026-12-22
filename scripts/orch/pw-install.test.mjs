@@ -14,8 +14,10 @@ const root = path.join(here, "..", "..");
 // npxPlan: 시도마다 "ok" | "fail" | "hang".
 // apt: 남은 apt-get·dpkg 흉내 — "none"(없음) | "finishes:N"(pgrep N번 동안 남았다가 스스로 끝남)
 //      | "term:K"(끄라는 신호를 받은 뒤에도 pgrep K번 동안 남음) | "kill"(끄라는 신호는 무시, 강제로만 끝남)
-function run(args, { npxPlan = ["ok"], apt = "none", env = {} } = {}) {
+function run(args, { npxPlan = ["ok"], apt = "none", env = {}, mirrors = null } = {}) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "pw-install-"));
+  const mfile = path.join(dir, "apt-mirrors.txt");
+  if (mirrors != null) fs.writeFileSync(mfile, mirrors);
   const log = path.join(dir, "log");
   const n = path.join(dir, "npx-count");
   const st = path.join(dir, "state");
@@ -26,13 +28,14 @@ function run(args, { npxPlan = ["ok"], apt = "none", env = {} } = {}) {
   const w = (name, body) => { const f = path.join(dir, name); fs.writeFileSync(f, `#!/usr/bin/env bash\n${body}\n`); fs.chmodSync(f, 0o755); };
   w("npx", `c=$(( $(cat '${n}') + 1 )); echo $c > '${n}'; echo "npx $*" >> '${log}'; set -- ${plan}; shift $(( c - 1 )); case "\${1:-fail}" in ok) exit 0;; hang) sleep 30;; *) exit 1;; esac`);
   const node = process.execPath;
-  w("sudo", `echo "sudo $*" >> '${log}'; [ -n "\${FAKE_DPKG_HANG:-}" ] && [ "$1" = dpkg ] && exec /bin/sleep 30; '${node}' -e 'const fs=require("fs");const s=JSON.parse(fs.readFileSync(process.argv[1]));const a=process.argv.slice(2).join(" ");if(a.includes("-TERM"))s.term=true;if(a.includes("-KILL"))s.kill=true;fs.writeFileSync(process.argv[1],JSON.stringify(s))' '${st}' "$@"; exit 0`);
+  w("sudo", `echo "sudo $*" >> '${log}'; if [ "$1" = tee ]; then case "$2" in '${dir}'/*) cat > "$2";; *) cat > /dev/null;; esac; exit 0; fi; [ -n "\${FAKE_DPKG_HANG:-}" ] && [ "$1" = dpkg ] && exec /bin/sleep 30; '${node}' -e 'const fs=require("fs");const s=JSON.parse(fs.readFileSync(process.argv[1]));const a=process.argv.slice(2).join(" ");if(a.includes("-TERM"))s.term=true;if(a.includes("-KILL"))s.kill=true;fs.writeFileSync(process.argv[1],JSON.stringify(s))' '${st}' "$@"; exit 0`);
   w("pgrep", `echo "pgrep $*" >> '${log}'; exec '${node}' -e 'const fs=require("fs");const s=JSON.parse(fs.readFileSync(process.argv[1]));s.calls++;let busy=false;if(s.mode==="finishes")busy=s.calls<=s.num;else if(s.mode==="term"){if(!s.term)busy=true;else{s.after++;busy=s.after<=s.num;}}else if(s.mode==="kill")busy=!s.kill;fs.writeFileSync(process.argv[1],JSON.stringify(s));process.exit(busy?0:1)' '${st}'`);
   w("sleep", `[ "$1" = 30 ] && exec /bin/sleep 30; exit 0`);
-  const r = spawnSync("bash", [script, ...args], { encoding: "utf8", timeout: 20000, env: { ...process.env, PATH: `${dir}:${process.env.PATH}`, PW_TRY_SEC: "1", ...env } });
+  const r = spawnSync("bash", [script, ...args], { encoding: "utf8", timeout: 20000, env: { ...process.env, PATH: `${dir}:${process.env.PATH}`, PW_TRY_SEC: "1", PW_APT_MIRRORS: mfile, ...env } });
   const lines = fs.existsSync(log) ? fs.readFileSync(log, "utf8").trim().split("\n").filter(Boolean) : [];
+  const mirrorsAfter = fs.existsSync(mfile) ? fs.readFileSync(mfile, "utf8") : null;
   fs.rmSync(dir, { recursive: true, force: true });
-  return { code: r.status, lines, err: r.stderr, out: r.stdout };
+  return { code: r.status, lines, err: r.stderr, out: r.stdout, mirrorsAfter };
 }
 const NPX = "npx playwright install --with-deps chromium webkit";
 const PG = "pgrep -x apt-get|apt|dpkg";
@@ -189,4 +192,35 @@ test("2.178.0 [순서] 허브 CI·구현 잡은 설치 앞에서 시스템 패�
     const installStep = y.slice(y.lastIndexOf("- name:", iInstall), iInstall);
     assert.match(installStep, /PW_APT_CACHE: ~\/\.orch-apt/, `${f}: 설치에 보관 폴더를 넘김`);
   }
+});
+
+const RUNNER_MIRRORS = "http://azure.archive.ubuntu.com/ubuntu/\tpriority:1\nhttps://archive.ubuntu.com/ubuntu/\tpriority:2\nhttps://security.ubuntu.com/ubuntu/\tpriority:3\n";
+
+test("2.181.0 [버그] 첫 설치가 끊기면(퀀트 #678: azure 미러 약 90KB/s) 두 번째 시도 전에 미러 순서를 바꿔 archive.ubuntu.com 먼저", () => {
+  const r = run(["chromium", "webkit"], { npxPlan: ["hang", "ok"], mirrors: RUNNER_MIRRORS });
+  assert.equal(r.code, 0, r.err);
+  assert.equal(r.mirrorsAfter, "https://archive.ubuntu.com/ubuntu/\tpriority:1\nhttps://security.ubuntu.com/ubuntu/\tpriority:2\nhttps://azure.archive.ubuntu.com/ubuntu/\tpriority:3\n".replace("https://azure", "http://azure"));
+  const tee = r.lines.findIndex((l) => l.startsWith("sudo tee ") && l.endsWith("apt-mirrors.txt"));
+  assert.ok(tee > r.lines.indexOf("sudo dpkg --configure -a") && tee < r.lines.lastIndexOf(NPX), "잠금 정리 뒤·두 번째 설치 전에 바꿈");
+  assert.match(r.out, /archive\.ubuntu\.com\) 먼저/);
+});
+
+test("2.181.0 [경로·없음·되풀이] 첫 설치가 되면 미러를 안 건드리고, 파일이 없거나 이미 azure가 맨 앞이 아니면 그대로", () => {
+  const ok = run(["chromium"], { mirrors: RUNNER_MIRRORS });
+  assert.equal(ok.mirrorsAfter, RUNNER_MIRRORS);
+  assert.ok(!ok.lines.some((l) => l.startsWith("sudo tee ")));
+  const none = run(["chromium"], { npxPlan: ["fail", "ok"] });
+  assert.equal(none.code, 0);
+  assert.equal(none.mirrorsAfter, null);
+  assert.ok(!none.lines.some((l) => l.startsWith("sudo tee ")));
+  const already = "https://archive.ubuntu.com/ubuntu/\tpriority:1\nhttp://azure.archive.ubuntu.com/ubuntu/\tpriority:2\n";
+  const again = run(["chromium"], { npxPlan: ["fail", "ok"], mirrors: already });
+  assert.equal(again.mirrorsAfter, already);
+  const noAzure = "http://mirror.example/ubuntu/\n";
+  assert.equal(run(["chromium"], { npxPlan: ["fail", "fail"], mirrors: noAzure }).mirrorsAfter, noAzure);
+});
+
+test("2.181.0 [경계] priority 칸 없는 목록도 순서만 바꾼다", () => {
+  const r = run(["webkit"], { npxPlan: ["fail", "ok"], mirrors: "http://azure.archive.ubuntu.com/ubuntu/\nhttp://archive.ubuntu.com/ubuntu/\n" });
+  assert.equal(r.mirrorsAfter, "http://archive.ubuntu.com/ubuntu/\nhttp://azure.archive.ubuntu.com/ubuntu/\n");
 });

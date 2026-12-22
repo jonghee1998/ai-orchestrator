@@ -22,6 +22,7 @@ import os from "node:os";
 import path from "node:path";
 import { execFileSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
+import { fitTop } from "./png-crop.mjs";
 
 export const BRANCH = "orch-screens";
 export const MAX_TOTAL = 24 * 1024 * 1024;       // 한 번에 올리는 사진 합계 (2.155.0: 8→24MB)
@@ -72,7 +73,7 @@ export function selectShots(entries, { maxTotal = MAX_TOTAL, maxFile = MAX_FILE,
     const bytes = Number(e.bytes);
     if (!Number.isFinite(bytes) || bytes <= 0) { skipped.push({ name, reason: "빈 파일" }); continue; }
     if (bytes > maxFile) { skipped.push({ name, reason: `한 장 크기 한도(${maxFile}바이트) 넘음` }); continue; }
-    cands.push({ ...s, bytes });
+    cands.push({ ...s, bytes, ...(e.cropped ? { cropped: e.cropped } : {}) });
   }
   cands.sort((a, b) => rank(a) - rank(b) || (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
   const files = [];
@@ -104,7 +105,7 @@ export function buildIndex({ repo, pr, sha, runId = null, publishedAt, files, sk
     dir,
     runId: runId == null || runId === "" ? null : String(runId),
     publishedAt,
-    files: files.map((f) => ({ name: f.name, path: `${dir}/${f.name}`, browser: f.browser, width: f.width, route: f.route, bytes: f.bytes })),
+    files: files.map((f) => ({ name: f.name, path: `${dir}/${f.name}`, browser: f.browser, width: f.width, route: f.route, bytes: f.bytes, ...(f.cropped ? { cropped: f.cropped } : {}) })),
     skipped: skipped.slice(0, 100),
   };
 }
@@ -150,6 +151,24 @@ export function planPrune({ entries = [], add, dirs = [], now = Date.now(), keep
 }
 
 /** 사진 폴더 → [{ name, bytes, png, file }]. 하위 폴더는 3단계까지, 일반 파일만(링크·장치 파일은 안 봄). 같은 이름이 두 곳에 있으면 둘 다 넘김(고르기에서 뺌). */
+/**
+ * 2.181.0 [버그] 한 장 크기 한도(maxFile)를 넘는 긴 사진은 빼지 않고 윗부분을 잘라 tmpDir에 써서 올린다.
+ * 허브 #803: 확인할 바로 그 화면(패치노트, 세로로 아주 긴 한 장)이 10MB를 넘어 360·390·430 셋 다 빠졌다.
+ * 자른 사진은 entry에 cropped: { rows, height }(남긴 줄 / 원래 높이)를 달고, index.json에도 남겨 '일부만'임을 알린다.
+ * 자를 수 없는 PNG(16비트·비월 등)·읽기 실패는 그대로 둔다 → selectShots가 예전처럼 '한 장 크기 한도'로 뺀다.
+ */
+export function shrinkLong(entries, { maxFile = MAX_FILE, tmpDir } = {}) {
+  return (entries ?? []).map((e) => {
+    if (!e?.png || !(Number(e.bytes) > maxFile) || !tmpDir || !safeName(e.name)) return e;
+    let fit = null;
+    try { fit = fitTop(fs.readFileSync(e.file), maxFile); } catch { return e; }
+    if (!fit || fit.rows >= fit.height) return e;
+    const file = path.join(tmpDir, e.name);
+    try { fs.mkdirSync(tmpDir, { recursive: true }); fs.writeFileSync(file, fit.data); } catch { return e; }
+    return { ...e, file, bytes: fit.data.length, cropped: { rows: fit.rows, height: fit.height } };
+  });
+}
+
 export function collect(dir, depth = 0) {
   const out = [];
   let list = [];
@@ -298,7 +317,7 @@ async function main(argv) {
     console.log(`::warning::화면 사진 올리기 건너뜀 — 입력 부족(폴더 ${dir || "없음"}, 저장소 ${repo || "없음"}, 커밋 ${sha || "없음"})`);
     return 0;
   }
-  const entries = collect(dir);
+  const entries = shrinkLong(collect(dir), { tmpDir: fs.mkdtempSync(path.join(os.tmpdir(), "orch-shots-")) });   // 2.181.0 긴 사진은 윗부분만
   const { files, skipped, total } = selectShots(entries);
   // 같은 이름이 두 폴더에 있으면 어느 쪽인지 모르니 둘 다 뺀다.
   const dup = new Set(entries.map((e) => e.name).filter((n, i, a) => a.indexOf(n) !== i));
@@ -318,7 +337,7 @@ async function main(argv) {
     return 1;
   }
   const line = whereLine(repo, pr, sha);
-  console.log(`✅ 화면 사진 ${pick.length}장(${total}바이트) 올림 — ${line}${r.mode === "append" ? " (강제 푸시가 막혀 이어 쓰기)" : ""}${r.dropped.length ? ` · 정리 ${r.dropped.length}묶음` : ""}${skipped.length ? ` · 뺀 사진 ${skipped.length}장` : ""}`);
+  console.log(`✅ 화면 사진 ${pick.length}장(${total}바이트) 올림 — ${line}${r.mode === "append" ? " (강제 푸시가 막혀 이어 쓰기)" : ""}${r.dropped.length ? ` · 정리 ${r.dropped.length}묶음` : ""}${skipped.length ? ` · 뺀 사진 ${skipped.length}장` : ""}${pick.some((f) => f.cropped) ? ` · 길어서 윗부분만: ${pick.filter((f) => f.cropped).map((f) => `${f.name}(${f.cropped.rows}/${f.cropped.height}줄)`).join(", ")}` : ""}`);
   summary([`### 화면 사진 (폰 폭 ${pick.length}장)`, "", `- ${line}`, ...(skipped.length ? [`- 뺀 사진: ${skipped.slice(0, 10).map((s) => `${s.name}(${s.reason})`).join(", ")}`] : [])]);
   return 0;
 }

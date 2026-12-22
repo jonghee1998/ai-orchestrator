@@ -168,7 +168,8 @@ test("모델 정책 한 곳(2.19.0, 개선 6번): 워크플로는 모델 이름�
     }
     // claude-code-action 단계의 claude_args 에는 정책(steps.model·gate·prep)에서 온 모델 조각이 있어야 함
     for (const blk of y.split(/\n      - /).filter((s) => s.includes("anthropics/claude-code-action"))) {
-      assert.match(blk, /claude_args:[\s\S]*\$\{\{ (?:steps\.(?:model|gate|og|prep)\.outputs\.(?:args|model_args)|needs\.\w+\.outputs\.claude_args) \}\}/, `${f}: Claude 단계 모델이 정책에서 오지 않음`);
+      // 2.182.0: 미리 검수는 정책 역할(step-review)을 고르는 prereview_model 단계 — 못 고르면 prep(구현 모델)로
+      assert.match(blk, /claude_args:[\s\S]*\$\{\{ (?:steps\.(?:model|gate|og|prep|prereview_model)\.outputs\.(?:args|model_args)(?: \|\| steps\.prep\.outputs\.model_args)?|needs\.\w+\.outputs\.claude_args) \}\}/, `${f}: Claude 단계 모델이 정책에서 오지 않음`);
     }
   }
   for (const r of Object.keys(POLICY).filter((r) => r !== "retro")) assert.ok(used.has(r), `정책 역할 ${r}을 쓰는 워크플로가 없음(죽은 항목)`);
