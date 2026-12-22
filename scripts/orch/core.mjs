@@ -2411,6 +2411,41 @@ function joinTestAdds(o, t) {
  * (a line one side changed or deleted), a missing base section, or an unterminated hunk → null (the AI decides).
  * Quant 2026-12-11: 2 of 4 final conflicts (#471, #473) were this shape and waited ~10 min for an AI run.
  */
+const GEN_SPAN = /<!-- gen:([\w-]+) -->([\s\S]*?)<!-- \/gen:\1 -->/g;
+const genValues = (l) => [...String(l).matchAll(GEN_SPAN)].map((m) => [m[1], m[2]]);
+const genStripped = (l) => String(l).replace(GEN_SPAN, (_, k) => `<!-- gen:${k} --><!-- /gen:${k} -->`);
+const withGen = (l, vals) => String(l).replace(GEN_SPAN, (all, k) => { const v = vals.find(([kk]) => kk === k); return v ? `<!-- gen:${k} -->${v[1]}<!-- /gen:${k} -->` : all; });
+const sameGen = (a, b) => JSON.stringify(genValues(a)) === JSON.stringify(genValues(b));
+
+/**
+ * 2.177.0: 한 줄 세 판(바탕·우리·그쪽)을 합친다. 한쪽이 생성 구간 값만 바꾸고 다른 쪽이 생성 구간 밖 글자만 바꿨을 때만:
+ * 글자를 바꾼 쪽 줄에 생성 구간 값을 바꾼 쪽 값을 넣는다. 한쪽만 바뀌었으면 그쪽, 둘이 같으면 그 줄. 그 밖(둘 다 같은 부분을 바꿈)은 null.
+ * 생성 구간 값은 합친 뒤 CI의 gen-docs --check가 다시 맞는지 본다.
+ */
+/**
+ * 2.177.0(#859 검수 지적 반영): 생성 구간 한 줄 합치기를 해도 되는 덩어리인가. 바탕 줄에 생성 구간이 있고, 양쪽 첫 줄도 같은 생성 구간을 갖고,
+ * 두 첫 줄이 서로 다르며, 한쪽 첫 줄은 바탕에서 생성 값만 바뀐 줄이어야 한다. 그래야 양쪽 첫 줄이 모두 그 바탕 줄을 고친 것이다.
+ * (양쪽이 같은 새 줄을 앞에 더하고 바탕 줄을 서로 다르게 고친 덩어리는 여기서 걸러 AI에게 — 그대로 합치면 두 고침이 다 남았다.)
+ */
+export function genLineHunk(base, ours, theirs) {
+  if (ours == null || theirs == null || ours === theirs) return false;
+  const keys = (l) => genValues(l).map(([k]) => k).join(",");
+  const kb = keys(base);
+  if (!kb || keys(ours) !== kb || keys(theirs) !== kb) return false;
+  const sb = genStripped(base);
+  return genStripped(ours) === sb || genStripped(theirs) === sb;
+}
+
+export function mergeGenLine(base, ours, theirs) {
+  if (ours === theirs) return ours;
+  if (ours === base) return theirs;
+  if (theirs === base) return ours;
+  const sb = genStripped(base), so = genStripped(ours), st = genStripped(theirs);
+  if (st === sb && sameGen(ours, base)) return withGen(ours, genValues(theirs));   // 그쪽은 생성 값만, 우리는 글자만
+  if (so === sb && sameGen(theirs, base)) return withGen(theirs, genValues(ours));  // 우리는 생성 값만, 그쪽은 글자만
+  return null;
+}
+
 export function resolveMarkdownAdds(text) {
   const lines = String(text ?? "").split("\n");
   const out = [];
@@ -2430,6 +2465,19 @@ export function resolveMarkdownAdds(text) {
       side.push(lines[i]);
     }
     if (i >= lines.length || !sawBase || !sawSplit) return null;
+    // 2.177.0: 바탕이 한 줄이고 한쪽은 그 줄의 생성 구간(<!-- gen:… -->값<!-- /gen:… -->) 값만, 다른 쪽은 그 밖 글자를 고쳤으면
+    // 두 고침을 한 줄로 합치고, 그 아래 더한 줄은 평소처럼 우리 것 → 그쪽 것. 허브 #803: 최종 PR이 PM_HANDOFF 첫 줄의 상황판 판(v2.146.8)을,
+    // main은 같은 줄의 엔진 판(생성 구간)을 고쳐 PM PR이 합쳐질 때마다 충돌 → AI 풀기 → 또 충돌이 4시간 넘게 되풀이됐다.
+    if (base.length === 1 && genLineHunk(base[0], ours[0], theirs[0])) {
+      const head = mergeGenLine(base[0], ours[0], theirs[0]);
+      if (head == null) return null;
+      hunks++;
+      const restO = ours.slice(1), restT = theirs.slice(1);
+      let same = 0;
+      while (same < restO.length && same < restT.length && restO[same] === restT[same]) same++;
+      out.push(head, ...restO, ...restT.slice(same));
+      continue;
+    }
     if (base.some((l) => l.trim())) return null;
     hunks++;
     // 2.100.4: 양쪽이 같은 줄로 시작하면(예: 둘 다 새로 만든 문서의 같은 제목 '# 시험 S8d') 그 공통 앞부분은 한 번만 남긴다.
