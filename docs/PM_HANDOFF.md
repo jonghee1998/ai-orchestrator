@@ -5,7 +5,8 @@ _마지막 갱신: 2026-12-18 (KST)_
 새 대화를 시작하면 PM(Claude)은 이 파일, 사용자 지침 장부 `docs/pm/rules.md`, 각 프로젝트 저장소의 `docs/PM_HANDOFF.md`를 먼저 읽는다. 사용자가 새 지침(일정·하지 마·방식)을 주면 그 자리에서 장부에 원문으로 한 줄 넣고, 주간 점검은 `docs/pm/weekly-review.md`에 남긴다.
 
 ## 현재 상태
-- 상황판 v2.146.7 (엔진 <!-- gen:engine-version -->2.178.0<!-- /gen:engine-version -->). 최근 반영 내용:
+- 상황판 v2.146.7 (엔진 <!-- gen:engine-version -->2.179.0<!-- /gen:engine-version -->). 최근 반영 내용:
+  - 엔진 2.179.0: `setup-check.aptCacheGap`(프로젝트 CI 화면 설치에 `PW_APT_CACHE`·`~/.orch-apt` 보관함 없으면 [설정] 알림), `pm-preflight.orchWorkFiles`(`.orch/` 작업 파일이 커밋에 들어가면 ❌), 최종 PR main 합치기(`final-sync.yml` 부르기)에 run 고정 엔진을 안 넘김(지금 안정 엔진). 재발 방지: `screen-gate.test` "2.179.0" 2개, `pm-preflight.test` "2.179.0" 2개, `flow.test` "2.179.0" 1개.
   - 엔진 2.178.0: `pw-install.sh` `PW_APT_CACHE`(.deb 보관, 설치 성공 때만 모음, `~` 펼침) + 허브 CI·구현 잡에 `~/.orch-apt` 보관함(열쇠 ImageOS·ImageVersion). `tool-time` 파이썬 `-c`·붙여넣기 구분. 재발 방지: `pw-install.test` "2.178.0" 5개, `tool-time.test` "2.178.0" 1개. 프로젝트 CI는 orch:pm PR로 따로.
   - 엔진 2.177.0: `core.mergeGenLine` — 문서 충돌 바탕 한 줄을 한쪽 생성 구간 값·다른 쪽 글자로 고쳤으면 합침(`resolveMarkdownAdds`), 허브 #803 PM_HANDOFF 첫 줄 되풀이 충돌. 재발 방지: `core.test` "2.177.0" 2개.
   - 엔진 2.176.0: 최종 PR 합치기 405 중 `core.requiredChecksPending`(필수 검사 아직)은 중단 대신 기다림(다음 CI 이벤트·R10). 재발 방지: `flow.test` "2.176.0" 2개.

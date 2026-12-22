@@ -2875,6 +2875,32 @@ test("engine pin: a run keeps the engine SHA it started with for work and review
   }
 });
 
+test("2.179.0 [버그] 엔진이 고정된 run도 최종 PR main 합치기(final-sync)는 지금 안정 엔진으로 부른다(엔진 입력 없음) — 허브 #803", async () => {
+  const A = "a".repeat(40);
+  const saved = process.env.ORCH_ENGINE_SHA;
+  try {
+    process.env.ORCH_ENGINE_SHA = A;
+    const issue = db.newIssue(plan(1));
+    const n = issue.number;
+    await fire("issues", { action: "labeled", label: { name: "orch:go" }, sender: { login: "o" }, issue });
+    assert.equal(state(n).engineSha, A, "run은 고정됨(전제)");
+    db.refs[C.stepBranch(n, 1)] = sha("8");
+    await publish(n, "implement", 1);
+    ciPass(sha("8"));
+    await codexSays(state(n).pr, sha("8"), "completed", false);
+    assert.equal(state(n).status, "finalizing");
+    const final = db.issues[state(n).finalPr];
+    final.mergeable = false;
+    ciPass(final.head.sha);
+    await ciDone(final.number);
+    assert.equal(db.syncs.at(-1).pr, String(final.number));
+    assert.equal(db.syncs.at(-1).engine, undefined, "고정 엔진을 넘기지 않음 → 새 충돌 정리 규칙을 씀");
+    assert.equal(state(n).engineSha, A, "run 고정은 그대로(구현·검수는 계속 같은 엔진)");
+  } finally {
+    if (saved === undefined) delete process.env.ORCH_ENGINE_SHA; else process.env.ORCH_ENGINE_SHA = saved;
+  }
+});
+
 test("2.100.6 통합 브랜치 없음: 준비 단계 이유로 'branch' 중단, PM 진단·순찰 R15를 부르지 않음", async () => {
   const issue = db.newIssue(plan(1));
   const n = issue.number;

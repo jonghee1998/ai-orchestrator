@@ -82,6 +82,11 @@ export function testsReferencing(changed, files, read) {
 }
 
 /** 결과들 → PR 본문에 붙일 한 줄. */
+/** 2.179.0: 바뀐 파일 중 엔진·PM 작업 파일(.orch/ 아래, 맨 위 .orch… 파일). 지운 것도 포함(커밋 차이에 있으면). */
+export function orchWorkFiles(changed) {
+  return (changed ?? []).filter((f) => /^\.orch(\/|[-.]|$)/.test(String(f)));
+}
+
 export function preflightLine({ ok, parts, base, head }) {
   return `${LINE_PREFIX} ${ok ? "✅" : "❌"} ${parts.join(" · ")} (기준 ${base}${head ? `, 커밋 ${head}` : ""})`;
 }
@@ -123,6 +128,10 @@ export function runPreflight({ cwd = process.cwd(), base = "origin/main", run = 
   // 검사는 작업 폴더 파일을 읽는데 결과 줄은 HEAD 커밋을 증명함 → 커밋 안 한 변경이 있으면 ✅를 주지 않음(Codex #693)
   if (dirty) fail("커밋 안 한 변경", "❌ 커밋하지 않은 변경이 있음 — 커밋한 뒤 다시 돌리기(검사는 작업 폴더를 읽지만 결과 줄은 커밋을 증명함)");
   if (!changed.length) fail("바뀐 파일 없음", `❌ ${base}...HEAD에 바뀐 파일이 없음`);
+  // 2.179.0: 작업 파일(.orch/ — 경우 표 등)이 커밋에 들어가면 막는다. 12-23 퀀트 #671이 .gitignore에 .orch/가 없는 저장소에서
+  // \`git add -A\`로 .orch/CASES.md를 main에 넣었고, 다음 구현 스텝이 그 파일을 지우는 변경까지 같이 커밋했다.
+  const orchFiles = orchWorkFiles(changed);
+  if (orchFiles.length) fail(`작업 파일 커밋 ${orchFiles.length}개`, [`❌ 작업 파일이 커밋에 들어감: ${orchFiles.slice(0, 5).join(", ")} — \`git rm --cached\`로 빼고 .gitignore에 \`.orch/\`를 넣기`]);
 
   // 1) doc-sync 그대로(엄격: main 대상처럼)
   const ds = spawnSync(process.execPath, [path.join(HERE, "doc-sync.mjs"), base], {
