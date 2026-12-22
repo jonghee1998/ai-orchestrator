@@ -185,6 +185,13 @@ function fakeGitHub() {
       return json(200, page > 1 ? [] : Object.values(db.issues).filter((i) => i.pull_request && (st === "all" || i.state === st) && (head === undefined || i.head?.ref === head)));
     }
     if ((m = /^\/pulls\/(\d+)\/files$/.exec(p))) return json(200, page > 1 ? [] : (db.prFiles?.[m[1]] ?? db.compareFiles).map((f) => (typeof f === "string" ? { filename: f } : f)));   // 2.143.3: {filename, status, patch}도   // 2.141.0 합치기 직전 화면 파일 다시 보기
+    if ((m = /^\/contents\/(pr-\d+\/[0-9a-f]{7})\/index\.json$/.exec(p)) && u.searchParams.get("ref") === "orch-screens") return db.shotIndex?.[m[1]] ? json(200, { content: Buffer.from(JSON.stringify(db.shotIndex[m[1]])).toString("base64") }) : json(404, {});   // 2.183.1 사진 묶음
+    if ((m = /^\/issues\/comments\/(\d+)$/.exec(p)) && method === "PATCH") {   // 2.183.1 확인 글 사진 줄 고치기
+      const c = Object.values(db.comments).flat().find((x) => String(x.id) === m[1]);
+      if (!c) return json(404, {});
+      c.body = body.body; c.updated_at = ts();
+      return json(200, c);
+    }
     if (p === "/contents/scripts/screens/run.mjs") return db.screensRun ? json(200, { sha: "screens-run", content: "" }) : json(404, {});   // 2.141.0 화면 시안
     if (p === "/contents/docs/impact-map.json") return db.impactMap ? json(200, { content: Buffer.from(JSON.stringify(db.impactMap)).toString("base64") }) : json(404, {});   // 2.120.0
     if (p === "/contents/package.json") {
@@ -5759,4 +5766,41 @@ test("2.169.0 [경로] prepare: CI가 전체 테스트를 shard로 나눠 돌리
   const plainRepo = await prepareModel(plan(1), {});
   assert.ok(plainRepo.prompt.includes(C.IMPL_TESTS));
   assert.ok(!plainRepo.prompt.includes(C.IMPL_TESTS_CI));
+});
+
+// 2.183.1 [버그] 검수 #872: 확인 부탁을 쓸 때 사진 묶음이 아직 없으면(사진 올리기 잡이 같은 때 돎) '올리는 중'으로 쓰고,
+// 다시 평가할 때 묶음이 생겼으면 그 글의 사진 줄을 실제 결과(#803 모양: 빠진 사진 3장 이름)로 고친다. 같은 커밋에 새 글은 안 씀.
+test("2.183.1 화면 확인 글: 처음엔 '사진 올리는 중', 묶음이 올라온 뒤 다시 평가하면 그 글의 사진 줄이 빠진 사진 이름으로 바뀜", async () => {
+  closeOthers();
+  db.screensRun = true;
+  db.impactMap = { uiPaths: ["src/**"] };
+  db.finalSha = null; db.compareCommits = null;
+  try {
+    const issue = db.newIssue(plan(2));
+    const n = issue.number;
+    await fire("issues", { action: "labeled", label: { name: "orch:go" }, sender: { login: "o" }, issue });
+    for (const [k, s] of [[1, "e1".repeat(20)], [2, "e2".repeat(20)]]) {
+      db.refs[C.stepBranch(n, k)] = s;
+      await publish(n, "implement", k);
+      ciPass(s);
+      await codexSays(state(n).pr, s, "completed", false);
+    }
+    const final = db.issues[state(n).finalPr];
+    db.commitInfo = { ...(db.commitInfo ?? {}), [final.head.sha]: { commit: { committer: { date: "2026-12-19T10:00:00Z" } } } };
+    ciPass(final.head.sha);
+    await ciDone(final.number);
+    const asks = () => db.comments[n].filter((c) => /화면 시안 확인 필요/.test(c.body));
+    assert.equal(asks().length, 1);
+    assert.match(asks()[0].body, /사진 올리는 중/);
+    assert.doesNotMatch(asks()[0].body, /사진 실패/, "아직 없음은 실패가 아님");
+    // 사진 올리기 잡이 끝나 묶음이 생김(#803 모양)
+    (db.shotIndex ??= {})[`pr-${final.number}/${final.head.sha.slice(0, 7)}`] = { files: [{ name: "agents-390.png" }], skipped: ["360", "390", "430"].map((w) => ({ name: `patch-notes-${w}.png`, reason: "한 장 크기 한도 넘음" })) };
+    await ciDone(final.number);
+    assert.equal(asks().length, 1, "같은 커밋에 새 글을 쓰지 않고");
+    assert.match(asks()[0].body, /사진 실패\(빠진 사진 3장\)[\s\S]*`patch-notes-390\.png`/, "그 글의 사진 줄을 고침");
+    assert.doesNotMatch(asks()[0].body, /사진 올리는 중/);
+    assert.ok(!final.merged_at);
+  } finally {
+    db.screensRun = false; db.impactMap = null; db.shotIndex = null;
+  }
 });

@@ -29,8 +29,7 @@ import { previousReviews, planHash, autoNext, roundCap, MAX_ROUNDS } from "./pla
 import { readTestSwitches, fakeLimitTranscript, swapModelArgs, swapModel, handoffOn } from "./test-switches.mjs";
 import { applyWeeklyLock } from "./weekly-lock.mjs";
 import { countAutoResumes, MAX_AUTO_RESUMES } from "./pm-unblock.mjs";
-import { SCREEN_OK, SCREEN_REVIEW, screenAskMark, screenGateFiles, screenApproved, screenAskText, photoStatus } from "./screen-gate.mjs";
-import { BRANCH as SCREENS_BRANCH, shotDir } from "./screens-publish.mjs";
+import { SCREEN_OK, SCREEN_REVIEW, screenAskMark, screenGateFiles, screenApproved, screenAskText, photoStatus, screenAskStep, readShotIndex } from "./screen-gate.mjs";
 import { isMockup, mockupProblems, mockupOutside, MOCKUP_MARK, mockupPhotoReuse, addedScreensText, SCREENS_LIST_DIR } from "./mockup.mjs";
 import { routesOf as pageRoutesOf, routeCovered, skipped as routeSkipped } from "./screen-routes.mjs";   // 2.143.0 화면 시안
 import { OUTSIDE_LABEL, OUTSIDE_MARK, PM_LABEL as OUTSIDE_PM_LABEL, outsidePrs, listedNumbers, outsideLine, outsideBody, uiOf } from "./outside-work.mjs";
@@ -1773,20 +1772,18 @@ async function mockupReuse(run, pr) {
 async function askScreen(run, pr, photosSha = null, photosPr = null) {
   log(`final PR #${pr.number}: screen files changed -> waiting for the owner's ${SCREEN_OK} on #${run.n}`);
   const comments = await gh().all(`/issues/${run.n}/comments`).catch(() => []);
-  if (comments.some((c) => String(c.body ?? "").includes(screenAskMark(pr.head.sha)))) return;
+  // 2.183.1: 사진 묶음은 확인 부탁과 같은 때(또는 늦게) 올라온다 — 다시 평가할 때마다 읽어 pending 줄을 실제 결과로 고친다(검수 #872).
+  const photos = photoStatus(await readShotIndex((p, o) => ro().get(p, o), photosSha ? photosPr : pr.number, photosSha ?? pr.head.sha));
+  const step = screenAskStep({ comments, sha: pr.head.sha, photos, text: () => null });
+  if (!step) return;
+  if (step.patch) {
+    await gh().patch(`/issues/comments/${step.patch.id}`, { body: step.patch.body }).catch((e) => log(`photo line update on #${run.n} failed: ${e.message}`));
+    return;
+  }
   const files = (await gh().all(`/pulls/${pr.number}/files`).catch(() => [])).map((f) => f.filename);
   const ui = screenGateFiles(files, await readMainImpactMap(), true);
   for (const n of [run.n, pr.number]) await gh().post(`/issues/${n}/labels`, { labels: [SCREEN_REVIEW] }).catch((e) => log(`label ${SCREEN_REVIEW} on #${n} failed: ${e.message}`));
-  await comment(run.n, screenAskText({ sha: pr.head.sha, files: ui.length ? ui : files, where: `이 계획 Issue(#${run.n})`, repo: REPO, photosSha, pr: pr.number, photosPr, photos: photoStatus(await readShotIndex(photosSha ? photosPr : pr.number, photosSha ?? pr.head.sha)) }));
-}
-
-/** 2.183.0: 갈래 orch-screens의 그 커밋 사진 묶음 index.json — 없거나 못 읽으면 null(→ '사진 실패(아직 없음)'). */
-async function readShotIndex(prNum, sha) {
-  try {
-    const f = await ro().get(`/contents/${shotDir(prNum, sha)}/index.json?ref=${SCREENS_BRANCH}`, { allow404: true });
-    if (!f?.content) return null;
-    return JSON.parse(Buffer.from(f.content, "base64").toString("utf8"));
-  } catch { return null; }
+  await comment(run.n, screenAskText({ sha: pr.head.sha, files: ui.length ? ui : files, where: `이 계획 Issue(#${run.n})`, repo: REPO, photosSha, pr: pr.number, photosPr, photos }));
 }
 
 /** 2.106.0: 최종 PR의 커밋이 모두 통과한 스텝 PR의 합치기 커밋인가(core.finalCoveredBySteps). */
