@@ -5,7 +5,9 @@
 // - 화면 검사가 있는 저장소(scripts/screens/run.mjs)에서 impact-map uiPaths에 걸리는 파일이 바뀐 일 = 화면 시안 대상.
 // - 최종 PR(계획)·PM PR 모두, 소유자가 `orch:screen-ok`를 마지막 커밋보다 뒤에 붙여야 반영한다(계획은 계획 Issue에, PM PR은 그 PR에).
 // - 사진은 CI 'screens' 잡이 찍고(사파리 390·360 + 크롬 390, screens-proof.mjs가 확인) 잡 로그에 글자로 남긴다(screens-log.mjs).
+// - 2.153.0: 사진은 엔진 screens-publish 잡이 갈래 orch-screens(pr-<번호>/<커밋 7자>/)에도 올린다 — PM은 fetch-screens.mjs로 contents API만 써서 받는다.
 import { filesHitGlobs } from "./tool-guide.mjs";
+import { whereLine } from "./screens-publish.mjs";
 
 export const SCREEN_OK = "orch:screen-ok";
 export const SCREEN_REVIEW = "orch:screen-review";
@@ -36,13 +38,20 @@ export function screenApproved({ events, owner, sinceIso }) {
   return ok;
 }
 
+/** 2.153.0: 사진 갈래 줄(PR 번호를 모르면 없음 — 예전 글 그대로). */
+function photoBranchLine({ repo, pr, sha }) {
+  if (!Number.isSafeInteger(pr) || pr < 1 || !/^[0-9a-f]{7,40}$/i.test(String(sha ?? ""))) return [];
+  return [`- 사진 파일(엔진 2.153.0): ${whereLine(repo, pr, sha)} — 잡 로그를 못 읽어도 받을 수 있음. PM은 받아서 직접 본 뒤에 보고합니다.`];
+}
+
 /** 사용자 확인을 부탁하는 댓글(커밋당 한 번 — 표시로 가림). where: 확인 라벨을 붙일 곳. */
-export function screenAskText({ sha, files, where, repo, photosSha = null }) {
+export function screenAskText({ sha, files, where, repo, photosSha = null, pr = null, photosPr = null }) {
   const list = files.slice(0, 8).map((f) => `\`${f}\``).join(", ") + (files.length > 8 ? ` 외 ${files.length - 8}개` : "");
   return [
     screenAskMark(sha),
     `🖼 **화면 시안 확인 필요 (엔진 2.141.0)** — 화면 파일(${list})이 바뀌어, 사용자가 사진을 보고 확인하기 전에는 main에 반영하지 않습니다.`,
     `- 사진: ${photosSha ? `같은 코드를 먼저 검사한 스텝 PR 커밋(\`${String(photosSha).slice(0, 7)}\`, 화면 시안 2.143.3)` : `이 커밋(\`${String(sha).slice(0, 7)}\`)`}의 CI \`screens\` 잡이 사파리(WebKit) 폭 390·360과 크롬 390으로 찍어 잡 로그에 남김. PM은 \`gh api repos/${repo}/actions/jobs/<잡 id>/logs > log.txt\` 뒤 \`node <엔진>/screens-log.mjs in log.txt <폴더>\`로 사진을 꺼내 사용자에게 보여 줍니다.`,
+    ...photoBranchLine({ repo, pr: photosSha ? photosPr : pr, sha: photosSha ?? sha }),
     `- 확인되면 ${where}에 \`${SCREEN_OK}\` 라벨(소유자)을 붙이면 반영합니다. 커밋이 더 생기면 다시 확인이 필요합니다.`,
   ].join("\n");
 }

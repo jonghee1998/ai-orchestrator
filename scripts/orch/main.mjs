@@ -1411,13 +1411,14 @@ async function evaluateFinal(pr, n, opts = {}) {
   const ci = C.ciVerdict(finalChecks, SELF_CHECKS);
   log(`final PR #${pr.number}: ci=${ci.result} mergeable=${pr.mergeable}`);
   // 2.115.0: 스텝 1개 계획이면 같은 코드를 이미 통과한 스텝 PR CI를 쓰고, 최종 PR CI(시험장 4분 30초)를 기다리지 않는다.
-  let reused = null, photosSha = null;
+  let reused = null, photosSha = null, photosPr = null;
   // 2.143.3 한 단계 시안: 같은 코드(트리 같음·main 그대로·스텝 합치기뿐)면 스텝 PR이 찍은 사진으로 바로 확인을 묻는다.
   // 재사용으로 합치다 저장소 규칙에 거절된 head(ciReuseOff)는 최종 PR 자기 CI를 기다린다(2.115.0 스텝 CI 재사용과 같은 기준, #757 검수).
   const mock = isMockup(run.plan) && (ci.result === "pending" || ci.result === "none") && st.ciReuseOff !== pr.head.sha
     ? await mockupReuse(run, pr).catch((e) => (log(`final PR #${pr.number}: mockup photo reuse check failed: ${e.message}`), null)) : null;
   if (mock?.ok) {
     photosSha = mock.stepSha;
+    photosPr = mock.stepPr ?? null;   // 2.153.0: 사진 갈래(orch-screens) 위치는 사진을 찍은 스텝 PR 번호
     reused = { ok: true, why: mock.why };   // 합치기가 거절되면 아래 catch가 ciReuseOff를 남기고 최종 CI를 기다린다·완료 글에 이유
     log(`final PR #${pr.number}: ${mock.why} -> not waiting for the same screens again`);
   } else if (ci.result === "pending" || ci.result === "none") {
@@ -1485,7 +1486,7 @@ async function evaluateFinal(pr, n, opts = {}) {
   if (app.ranOut) log(`final PR #${pr.number}: Codex app review not finished after ${R.TIMERS.codexAppWaitMin} min (${app.why}); merging on CI`);
   // 2.141.0 화면 시안 먼저: 자동 모드여도 사용자가 사진을 보고 계획 Issue에 orch:screen-ok를 붙여야 반영한다.
   // 수정 커밋(CI 고침·검수 지적 고침)이 화면 파일을 처음 더했을 수 있어, 처음 정한 값이 없으면 지금 PR 파일로 다시 본다(2.141.0 검수 지적).
-  if ((st.screenGate || (await screenGateNow(pr))) && !(await screenOkFor(run.n, pr))) return askScreen(run, pr, photosSha);
+  if ((st.screenGate || (await screenGateNow(pr))) && !(await screenOkFor(run.n, pr))) return askScreen(run, pr, photosSha, photosPr);
   try {
     await gh().put(`/pulls/${pr.number}/merge`, {
       merge_method: "merge",
@@ -1658,17 +1659,17 @@ async function mockupReuse(run, pr) {
     ro().all(`/commits/${p.head.sha}/check-runs`),
   ]);
   const r = mockupPhotoReuse({ stepCount: steps.length, covered, behindBy: cmp?.behind_by ?? null, stepTree: sc?.tree?.sha ?? null, finalTree: fc?.tree?.sha ?? null, stepChecks, exclude: SELF_CHECKS });
-  return { ...r, stepSha: p.head.sha };
+  return { ...r, stepSha: p.head.sha, stepPr: p.number };
 }
 
-async function askScreen(run, pr, photosSha = null) {
+async function askScreen(run, pr, photosSha = null, photosPr = null) {
   log(`final PR #${pr.number}: screen files changed -> waiting for the owner's ${SCREEN_OK} on #${run.n}`);
   const comments = await gh().all(`/issues/${run.n}/comments`).catch(() => []);
   if (comments.some((c) => String(c.body ?? "").includes(screenAskMark(pr.head.sha)))) return;
   const files = (await gh().all(`/pulls/${pr.number}/files`).catch(() => [])).map((f) => f.filename);
   const ui = screenGateFiles(files, await readMainImpactMap(), true);
   for (const n of [run.n, pr.number]) await gh().post(`/issues/${n}/labels`, { labels: [SCREEN_REVIEW] }).catch((e) => log(`label ${SCREEN_REVIEW} on #${n} failed: ${e.message}`));
-  await comment(run.n, screenAskText({ sha: pr.head.sha, files: ui.length ? ui : files, where: `이 계획 Issue(#${run.n})`, repo: REPO, photosSha }));
+  await comment(run.n, screenAskText({ sha: pr.head.sha, files: ui.length ? ui : files, where: `이 계획 Issue(#${run.n})`, repo: REPO, photosSha, pr: pr.number, photosPr }));
 }
 
 /** 2.106.0: 최종 PR의 커밋이 모두 통과한 스텝 PR의 합치기 커밋인가(core.finalCoveredBySteps). */
