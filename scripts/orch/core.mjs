@@ -12,6 +12,8 @@ import { TIMERS, parkedSince, minutesSince, cancelledState, isPlanIssue } from "
 import { withTestSwitches } from "./test-switches.mjs";
 import { LOG_MARK, FAIL, reviewFailReason, ciFailReason } from "./log-kinds.mjs";   // 2.157.0 진행 기록 문구 한 장부
 import { isTestPath, inTestDir } from "./test-files.mjs";   // 2.157.0 테스트 파일 판정 한 규칙
+import { writeMarker, readMarker, lastMarker, stripMarkers, planState } from "./markers.mjs";   // 2.159.0 표식 한 곳
+import { kst as kstText } from "./iso-time.mjs";   // 2.159.0 한국 시각 표시 한 곳
 export { isPlanIssue };
 
 export const CODEX_BOT = Object.freeze({ login: "chatgpt-codex-connector[bot]", id: 199175422, type: "Bot" });
@@ -419,11 +421,6 @@ export function pickWeekReading(readings, nowMs = Date.now()) {
   return best;
 }
 
-const kstText = (iso) => {
-  const d = new Date(isoOk(iso) + 9 * 3600_000);
-  const p = (n) => String(n).padStart(2, "0");
-  return `${d.getUTCMonth() + 1}/${d.getUTCDate()} ${p(d.getUTCHours())}:${p(d.getUTCMinutes())}`;
-};
 
 export const WEEKLY_LOCK_PREFIX = "Claude 주간 사용량 잠금";
 export const isWeeklyLock = (reason) => String(reason ?? "").startsWith(WEEKLY_LOCK_PREFIX);
@@ -434,7 +431,7 @@ export function weeklyLockReason(reading, cap, nowMs = Date.now()) {
   if (!r) return null;
   const c = validCap(cap) ?? WEEKLY_CAP_DEFAULT;
   if (Number(r.pct) < c) return null;
-  return `${WEEKLY_LOCK_PREFIX}(지금 ${r.pct}% ≥ 잠금 ${c}%) — 상황판에서 잠금 %를 올리거나 ${kstText(r.resetsAt)}(한국시간) 주간 초기화 때 풀림`;
+  return `${WEEKLY_LOCK_PREFIX}(지금 ${r.pct}% ≥ 잠금 ${c}%) — 상황판에서 잠금 %를 올리거나 ${kstText(r.resetsAt, "mdhm")}(한국시간) 주간 초기화 때 풀림`;
 }
 
 const isFable = (model) => /fable/i.test(model);
@@ -629,10 +626,8 @@ export function reviewRoute(sw, codexUnavailable) {
 
 // ---------------------------------------------------------------- state marker + board
 
-// The marker JSON is one line with < and > escaped (stateMarker), so it can never span text the PM wrote.
-// A plan that merely mentions the marker (e.g. "<!-- orch-state:v1 --> 마커") does not match; the engine's own
-// marker is appended last, so the last valid match wins.
-const STATE_RE = /<!-- orch-state:v1 (\{[^<>\n]*\}) -->/g;
+// 2.159.0: 표식 쓰기·읽기는 markers.mjs 한 곳(writeMarker·planState). A plan that merely mentions the marker
+// (e.g. "<!-- orch-state:v1 --> 마커") does not match; the engine's own marker is appended last, so the last valid match wins.
 const BOARD_RE = /\n*<!-- orch-board:start -->[\s\S]*?<!-- orch-board:end -->\n*/;
 
 /** 사람 판단을 기다리는 run이 다른 일을 막지 않게 되기까지의 시간(그동안 Codex PM 자동 재개를 시도한다). 값은 reconcile.mjs TIMERS.parkMin(P). */
@@ -734,26 +729,12 @@ export function blocksNextPlan(issue, nowMs = Date.now()) {
  * 옛 상태(최종 PR 반영 대기 등)까지 따라와 새 계획이 시작하지 않던 일(시험장 #748이 #724 본문을 복사, 2026-12-19) 재발 방지.
  * 번호가 없는 옛 상태는 그대로 읽는다.
  */
-export function readState(body, issueNo = null) {
-  let found = null;
-  for (const m of (body ?? "").matchAll(STATE_RE)) {
-    try {
-      const s = JSON.parse(m[1]);
-      if (s && typeof s === "object" && s.v === 1) found = s;
-    } catch { /* not ours */ }
-  }
-  if (found && issueNo != null && found.issue != null && Number(found.issue) !== Number(issueNo)) return null;
-  return found;
-}
+export const readState = planState;
 
-export function stateMarker(state) {
-  // Escape < and > so the JSON can never close the HTML comment early.
-  const json = JSON.stringify(state).replace(/</g, "\\u003c").replace(/>/g, "\\u003e");
-  return `<!-- orch-state:v1 ${json} -->`;
-}
+export const stateMarker = (state) => writeMarker("state", state);
 
 export function stripManaged(body) {
-  return (body ?? "").replace(BOARD_RE, "\n").replace(STATE_RE, "").trimEnd();
+  return stripMarkers((body ?? "").replace(BOARD_RE, "\n"), "state").trimEnd();
 }
 
 export function composeBody(original, plan, state, now = new Date()) {
@@ -763,12 +744,8 @@ export function composeBody(original, plan, state, now = new Date()) {
 
 export const WEEKDAY_KO = ["일", "월", "화", "수", "목", "금", "토"];
 
-/** "2026-11-21(토) 08:00 KST" — the weekday avoids date mix-ups on a phone. */
-export function kst(iso) {
-  const d = new Date(new Date(iso).getTime() + 9 * 3600 * 1000);
-  const t = d.toISOString();
-  return `${t.slice(0, 10)}(${WEEKDAY_KO[d.getUTCDay()]}) ${t.slice(11, 16)} KST`;
-}
+/** "2026-11-21(토) 08:00 KST" — the weekday avoids date mix-ups on a phone. 2.159.0: iso-time.mjs 한 곳, 값이 없거나 깨지면 "-"(전에는 예외). */
+export const kst = (iso) => kstText(iso);
 
 const STATUS_TEXT = {
   implementing: "🔄 구현 중 (Claude)",
@@ -1737,19 +1714,12 @@ export const trustedOnly = (comments, owner) => (comments ?? []).filter((c) => i
 export const engineLogComments = (comments, owner) => (comments ?? [])
   .filter((c) => String(c?.body ?? "").startsWith(LOG_MARK) && isTrustedAuthor(c?.user, owner));
 
-const CLAUDE_REVIEW_RE = /<!-- orch-claude-review:v1 ([\s\S]*?) -->/;
 const VERDICTS = new Set(["PASS", "FAIL", "ERROR"]);
 
-export function claudeReviewMarker(data) {
-  const json = JSON.stringify(data).replace(/</g, "\\u003c").replace(/>/g, "\\u003e");
-  return `<!-- orch-claude-review:v1 ${json} -->`;
-}
+export const claudeReviewMarker = (data) => writeMarker("claude-review", data);
 
 export function parseClaudeReview(body) {
-  const m = CLAUDE_REVIEW_RE.exec(body ?? "");
-  if (!m) return null;
-  let j;
-  try { j = JSON.parse(m[1]); } catch { return null; }
+  const j = readMarker(body, "claude-review");
   if (!j || typeof j.commit_sha !== "string" || !/^[a-f0-9]{40}$/.test(j.commit_sha)) return null;
   if (!VERDICTS.has(j.verdict)) return null;
   const reviewer = j.reviewer === "codex" ? "codex" : "claude";
@@ -2050,11 +2020,8 @@ export function claudeReviewComment({ sha, verdict, summary, findings, runUrl, t
 
 // ---------------------------------------------------------------- final PR sync (final-sync.yml)
 
-const SYNC_RE = /<!-- orch-final-sync:v1 (\{[^<>\n]*\}) -->/;
 
-export function finalSyncMarker(r) {
-  return `<!-- orch-final-sync:v1 ${JSON.stringify(r).replace(/</g, "\\u003c").replace(/>/g, "\\u003e")} -->`;
-}
+export const finalSyncMarker = (r) => writeMarker("final-sync", r);
 
 /** Latest final-sync result for this head, written by the Actions bot only. */
 /** 2.100.4: 엔진이 run 브랜치에 직접 커밋할 때 쓰는 이름(final-sync·main 따라잡기·claude-work 수정·충돌 해결). */
@@ -2166,14 +2133,7 @@ export function stepMergePr(commit, n, passedPrs) {
 }
 
 export function finalSyncResult(comments, head) {
-  let found = null;
-  for (const c of comments ?? []) {
-    if (!isActionsBot(c?.user)) continue;
-    const m = SYNC_RE.exec(c.body ?? "");
-    if (!m) continue;
-    try { const j = JSON.parse(m[1]); if (j.head === head) found = j; } catch { /* ignore */ }
-  }
-  return found;
+  return lastMarker(comments, "final-sync", { trust: isActionsBot, accept: (j) => j.head === head })?.data ?? null;
 }
 
 /** Files whose conflicts final-sync may resolve on its own. Anything else needs a person. */

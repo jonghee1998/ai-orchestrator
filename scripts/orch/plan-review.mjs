@@ -12,9 +12,9 @@ import * as C from "./core.mjs";
 import { client } from "./github.mjs";
 import { applyWeeklyLock } from "./weekly-lock.mjs";
 import { outputWriter } from "./gh-output.mjs";
+import { writeMarker, commentMarkers } from "./markers.mjs";   // 2.159.0 표식 한 곳
 
 export const MAX_ROUNDS = 3;
-const MARK_RE = /<!-- orch-plan-review:v1 ([\s\S]*?) -->/;
 const STOP_LABELS = ["orch:go", "orch:run", "orch:done", "orch:blocked", "orch:cancel"];
 
 /**
@@ -32,17 +32,9 @@ export const planHash = (plan) => crypto.createHash("sha256").update(JSON.string
 
 /** Earlier rounds, oldest first. Only comments by the Actions bot count (a person cannot forge a round). */
 export function previousReviews(comments) {
-  const out = [];
-  for (const c of comments ?? []) {
-    if (!C.isActionsBot(c?.user)) continue;   // 2.157.0 봇 판정 한 곳(core.isActionsBot) — 통계도 같은 함수
-    const m = MARK_RE.exec(c.body ?? "");
-    if (!m) continue;
-    try {
-      const j = JSON.parse(m[1]);
-      if (Number.isInteger(j.round) && typeof j.hash === "string") out.push({ round: j.round, hash: j.hash, verdict: j.verdict, reviewer: j.reviewer, findings: Array.isArray(j.findings) ? j.findings : [] });
-    } catch { /* ignore */ }
-  }
-  return out.sort((a, b) => a.round - b.round);
+  return commentMarkers(comments, "plan-review", { trust: C.isActionsBot, accept: (j) => Number.isInteger(j.round) && typeof j.hash === "string" })
+    .map(({ data: j }) => ({ round: j.round, hash: j.hash, verdict: j.verdict, reviewer: j.reviewer, findings: Array.isArray(j.findings) ? j.findings : [] }))
+    .sort((a, b) => a.round - b.round);
 }
 
 /**
@@ -141,7 +133,7 @@ export function reviewComment({ round, hash, reviewer, review, runUrl, note = ""
   const who = reviewer === "codex" ? "Codex" : reviewer === "mechanical" ? "자동 검사 (화면 시안)" : "Claude Opus (Codex 대신)";
   const v = review?.verdict;
   const head = v === "OK" ? "✅ OK — 승인(`orch:go`) 가능" : v === "REVISE" ? "✏️ 수정 필요" : "⚠️ 감사 실패";
-  const marker = `<!-- orch-plan-review:v1 ${JSON.stringify({ round, hash, verdict: v ?? "ERROR", reviewer, findings: review?.findings ?? [] }).replace(/-->/g, "--\\u003e")} -->`;
+  const marker = writeMarker("plan-review", { round, hash, verdict: v ?? "ERROR", reviewer, findings: review?.findings ?? [] });
   const list = (review?.findings ?? []).map((f, i) => `${i + 1}. **${f.severity}**${f.step ? ` · Step ${f.step}` : ""} — ${f.body}`);
   return [
     marker,

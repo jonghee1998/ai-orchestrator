@@ -10,8 +10,8 @@ import * as C from "./core.mjs";
 import { client } from "./github.mjs";
 import { applyWeeklyLock } from "./weekly-lock.mjs";
 import { outputWriter } from "./gh-output.mjs";
+import { writeMarker, lastMarker } from "./markers.mjs";   // 2.159.0 표식 한 곳
 
-const MARK_RE = /<!-- orch-idea:v1 (\{[^<>\n]*\}) -->/;
 export const IDEA_PREFIX = "[idea]";
 
 export const ideaHash = (title, body) => crypto.createHash("sha256").update(`${title}\n${body ?? ""}`).digest("hex").slice(0, 16);
@@ -19,14 +19,8 @@ export const ideaTitle = (title) => String(title ?? "").replace(/^\[idea\]\s*/i,
 
 /** Latest idea review written by the Actions bot (a person cannot fake one). */
 export function latestReview(comments) {
-  let found = null;
-  for (const c of comments ?? []) {
-    if (!C.isActionsBot(c?.user)) continue;   // 2.157.0 봇 판정 한 곳(core.isActionsBot) — 통계도 같은 함수
-    const m = MARK_RE.exec(c.body ?? "");
-    if (!m) continue;
-    try { found = { ...JSON.parse(m[1]), at: c.created_at ?? null }; } catch { /* ignore */ }
-  }
-  return found;
+  const r = lastMarker(comments, "idea", { trust: C.isActionsBot });   // 2.157.0 봇 판정 한 곳 + 2.159.0 표식 한 곳
+  return r ? { ...r.data, at: r.comment.created_at ?? null } : null;
 }
 
 export function decide({ issue, comments, env, hasCodexKey, codexLimitedUntil = null, force = false, nowMs = Date.now() }) {
@@ -119,9 +113,8 @@ const line = (who, o) => o ? `| ${who} | ${VAL[o.value]} | ${o.effort}${o.steps 
 
 export function reviewComment({ hash, claude, codex, summary, codexPending, runUrl }) {
   const marker = { hash, recommend: summary?.recommend ?? null, summary: summary?.text ?? null, agree: summary?.agree ?? "", disagree: summary?.disagree ?? "", claude, codex, codexPending: Boolean(codexPending) };
-  const json = JSON.stringify(marker).replace(/</g, "\\u003c").replace(/>/g, "\\u003e").replace(/\n/g, "\\n");
   return [
-    `<!-- orch-idea:v1 ${json} -->`,
+    writeMarker("idea", marker),
     summary ? `### 💡 종합 의견: ${REC[summary.recommend]}` : "### 💡 의견을 만들지 못했습니다",
     "",
     summary?.text ?? "",
