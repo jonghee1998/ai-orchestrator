@@ -25,7 +25,9 @@ export const NOTE_FILE = "prereview-note.md";   // RUNNER_TEMP 안. commitAndPus
  * 같은 작업 안의 미리 검수(2~6분)가 싸다. 작은 기능(작은 스텝, 기준 2의 5분 목표)은 그대로 건너뛴다.
  * 새로 쓴 코드 줄(문서·테스트·.orch 빼고, 추가된 줄만) 수로 판단한다.
  */
-export const BIG_STEP_LINES = 100;
+// 2.149.1: 100 → 60. 시험장 같은 계획(영업일 계산기, 새 코드 90줄)을 바꾸기 전·후로 돌렸더니 두 번 다 미리 검수 없이
+// 1차 정식 검수에서 같은 버그(-0 반환)로 되돌아갔다(#969 8분50초, #976 8분30초). 작은 기능(10~30줄)은 계속 건너뛴다.
+export const BIG_STEP_LINES = 60;
 
 /** 미리 검수를 할 스텝인지: 처음 구현(고치기 회차 아님)이고 새로 쓴 줄에 동시 실행·대기 뒤 모양이 있거나(2.129.0) 새로 쓴 코드가 BIG_STEP_LINES줄 이상일 때(2.149.0). */
 export function prereviewNeeded({ mode, shapes, blocked = false, merging = false, addedLines = 0 } = {}) {
