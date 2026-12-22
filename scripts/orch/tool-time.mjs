@@ -16,7 +16,9 @@ const logPath = (env = process.env) => env.ORCH_TOOL_TIME_LOG || path.join(env.R
 
 /** 하위 명령·(일부)를 보는 도구. */
 const SUB_TOOLS = new Set(["npm", "npx", "pnpm", "yarn", "node", "python3", "python", "pytest", "git"]);
-const NAME = /^[a-z@][\w:./@-]{0,30}$/i;   // 스크립트·모듈·패키지 이름(정해진 자리에서만)
+// 스크립트·도구 이름(정해진 자리에서만). 글자로 시작하고 영문·숫자·_·.·-만, 콜론은 test:node 같은 이름 사이에만 —
+// 주소·경로·사용자 정보(/·@·://)는 받지 않는다(검수 지적: `npx https://u:비밀@host/pkg`가 그대로 찍힘).
+const NAME = /^(?=.{1,30}$)[a-z][\w.-]*(?::[\w.-]+)*$/i;
 const NPM_VERBS = new Set(["test", "t", "run", "run-script", "exec", "ci", "install", "i", "build", "start", "x"]);
 const GIT_VERBS = new Set(["status", "diff", "log", "add", "rm", "mv", "commit", "show", "push", "pull", "fetch", "checkout", "switch", "restore",
   "branch", "stash", "rev-parse", "ls-files", "grep", "blame", "merge", "rebase", "reset", "tag", "cherry-pick", "worktree", "remote", "config", "init", "clone"]);

@@ -165,3 +165,13 @@ test("2.167.0 [경로] timeShape: 정해진 자리의 정해진 낱말만 — �
   assert.equal(timeShape("git commit -m S"), "git commit");
   assert.equal(timeShape(`node ${secret}`), "node");
 });
+
+test("2.167.0 [경로] timeShape: 주소·경로·사용자 정보가 든 낱말(npx https://u:비밀@host/pkg 등)은 이름으로 받지 않음(검수 지적)", () => {
+  const secret = "s3cretPW";
+  for (const c of [`npx https://u:${secret}@host/pkg`, `npm exec https://u:${secret}@host/pkg`, `npm run //${secret}`, `npx @scope/${secret}`,
+    `npx ./${secret}`, `npx git+ssh://${secret}@h/x`, `npm run a:b@${secret}`, `npx ${"a".repeat(31)}${secret}`]) {
+    assert.ok(!timeShape(c).includes(secret), `${c} → ${timeShape(c)}`);
+  }
+  assert.equal(timeShape("npm run test:node"), "npm run test:node", "콜론 든 스크립트 이름은 그대로");
+  assert.equal(timeShape("npx playwright test"), "npx playwright");
+});
