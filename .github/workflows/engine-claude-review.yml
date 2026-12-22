@@ -215,6 +215,12 @@ jobs:
           ORCH_SONNET: ${{ (env.ORCH_GATE_SONNET || vars.ORCH_SONNET) }}
           ORCH_OPUS: ${{ (env.ORCH_GATE_OPUS || vars.ORCH_OPUS) }}
           ORCH_FABLE: ${{ (env.ORCH_GATE_FABLE || vars.ORCH_FABLE) }}
+      - name: Tool timing hooks (step-review, 도구 시간 재기, 2.172.0)
+        if: steps.prep.outputs.skip != 'true' && inputs.reviewer != 'codex'
+        continue-on-error: true
+        # 2.172.0: 검수 Claude가 도구(테스트 등)마다 쓴 시간도 잰다(퀀트 검수 단계 약 7.7분 — 어디에 쓰는지 몰랐음). 구현 잡과 같은 tool-time.mjs.
+        # 실패해도 빈 설정을 둬서 검수는 그대로 돈다.
+        run: node "$RUNNER_TEMP/orch/tool-time.mjs" settings "$RUNNER_TEMP/orch-tool-time-settings.json" || echo '{}' > "$RUNNER_TEMP/orch-tool-time-settings.json"
       - name: Claude review
         id: claude
         if: steps.prep.outputs.skip != 'true' && inputs.reviewer != 'codex'
@@ -227,6 +233,7 @@ jobs:
           prompt: ${{ steps.prep.outputs.prompt }}
           claude_args: >-
             --max-turns 40
+            --settings ${{ runner.temp }}/orch-tool-time-settings.json
             ${{ steps.model.outputs.args }}
             --allowedTools "Read,Glob,Grep,Write,Task,Agent,Bash(git diff:*),Bash(git log:*),Bash(git show:*),Bash(npm test:*),Bash(npm run:*),Bash(npx tsc:*),Bash(node:*),Bash(pytest:*),Bash(python -m pytest:*),Bash(python3:*),Bash(ls:*),Bash(mkdir:*)"
       - name: Token use (step-review, 실행 요약)
@@ -254,6 +261,10 @@ jobs:
         if: always() && steps.prep.outputs.skip != 'true' && inputs.reviewer != 'codex'
         continue-on-error: true
         run: node "$RUNNER_TEMP/orch/tools.mjs" "$RUNNER_TEMP/claude-execution-output.json"
+      - name: Tool time (step-review, 도구 시간 요약, 2.172.0)
+        if: always() && steps.prep.outputs.skip != 'true' && inputs.reviewer != 'codex'
+        continue-on-error: true
+        run: node "$RUNNER_TEMP/orch/tool-time.mjs" report
       - name: Post verdict
         if: always() && steps.prep.outputs.skip != 'true'
         run: node "$RUNNER_TEMP/orch/main.mjs" review-publish

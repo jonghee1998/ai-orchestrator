@@ -5,7 +5,8 @@ _마지막 갱신: 2026-12-18 (KST)_
 새 대화를 시작하면 PM(Claude)은 이 파일, 사용자 지침 장부 `docs/pm/rules.md`, 각 프로젝트 저장소의 `docs/PM_HANDOFF.md`를 먼저 읽는다. 사용자가 새 지침(일정·하지 마·방식)을 주면 그 자리에서 장부에 원문으로 한 줄 넣고, 주간 점검은 `docs/pm/weekly-review.md`에 남긴다.
 
 ## 현재 상태
-- 상황판 v2.146.7 (엔진 <!-- gen:engine-version -->2.171.0<!-- /gen:engine-version -->). 최근 반영 내용:
+- 상황판 v2.146.7 (엔진 <!-- gen:engine-version -->2.172.0<!-- /gen:engine-version -->). 최근 반영 내용:
+  - 엔진 2.172.0: `engine-claude-review.yml`에 "Tool timing hooks (step-review)"(Claude 검수 앞, `tool-time.mjs settings`) + Claude 검수 `--settings` + "Tool time (step-review)"(요약, Post verdict 앞). Codex 검수는 건너뜀, 실패해도 계속. 재발 방지: `tool-time.test` "2.172.0 [경로]".
   - 엔진 2.171.0: `core.testsRule`이 `IMPL_TESTS`에 더해 고치기 지시의 CI 실패 줄 `FIX_CI_LOCAL`("로컬에서 같은 명령(npm test 등)")도 `FIX_CI_LOCAL_CI`(실패 기록의 테스트만, 전체 안 돌림, 기록 없으면 체크 이름·바꾼 파일로 관련 테스트)로 바꿈. shard 저장소만. 재발 방지: `ci-shape.test` "2.171.0 [버그]".
   - 엔진 2.169.0: 새 `scripts/orch/ci-shape.mjs`(`hasShardMatrix`·`shardedFullTests`). prepare가 저장소 CI에 shard matrix가 있으면 `core.testsRule`로 지시의 `IMPL_TESTS`를 `IMPL_TESTS_CI`(끝내기 전 전체 테스트 안 돌림, 타입 검사·관련 테스트만)로 바꿈. tool-time 훅에 `PermissionDenied` 추가. 계기: 퀀트 #658 `npm test` 10분 제한에 끊김(Claude 15분 30초 중 10분).
   - 엔진 2.168.0: `prereview.prereviewNeeded`에 `testLines`(collect().added의 빈 줄 아닌 줄, `addedTestLines`) — 제품 코드 0줄이고 테스트 60줄 이상이면 미리 검수. 계기: 퀀트 #634·#658 공개 로그 검사 스텝(테스트만) 4개 중 3개 1차 검수 FAIL.
