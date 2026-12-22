@@ -4197,7 +4197,9 @@ async function prepareModel(planBody, switches, { before = null } = {}) {
   });
   const val = (k) => new RegExp(`^${k}<<(\\w+)\\n([\\s\\S]*?)\\n\\1$`, "m").exec(out)?.[2];
   const heads = g(path.join(dir, "work"), "ls-remote", "--heads", "origin").split("\n").filter(Boolean).map((l) => l.split(/\s+/)[1].replace("refs/heads/", ""));
-  return { model: val("model"), args: val("model_args"), skip: val("skip"), branch: val("branch"), heads };
+  let prompt = null;
+  try { prompt = fs.readFileSync(path.join(dir, "work-prompt.md"), "utf8"); } catch { /* 건너뜀이면 없음 */ }
+  return { model: val("model"), args: val("model_args"), skip: val("skip"), branch: val("branch"), heads, prompt };
 }
 
 test("2.143.0 남은 스텝 갈래: 앞 시도가 남긴 같은 이름 갈래가 있으면 orch-stale/로 옮겨(내용 보존) 이름을 비움 — 퀀트 #567 Step 2 푸시 거절", async () => {
@@ -5681,4 +5683,20 @@ test("2.166.0 [순서] 다시 맡길 때 맡긴 시각을 먼저 저장한 뒤 �
   } finally {
     db.onCancel = null; db.workRuns = []; db.cancelledRuns = [];
   }
+});
+
+test("2.169.0 [경로] prepare: CI가 전체 테스트를 shard로 나눠 돌리는 저장소면 구현 지시가 '끝내기 전 전체 테스트는 CI에 맡김' — 퀀트 #658 npm test 10분 제한에 끊김", async () => {
+  const sharded = await prepareModel(plan(1), {}, { before: ({ n, g, work }) => {
+    fs.mkdirSync(path.join(work, ".github/workflows"), { recursive: true });
+    fs.writeFileSync(path.join(work, ".github/workflows/ci.yml"), "jobs:\n  pytest:\n    strategy:\n      fail-fast: false\n      matrix:\n        shard: [1, 2, 3]\n    steps:\n      - run: echo\n");
+    g(work, "add", "."); g(work, "commit", "-qm", "ci shards");
+    g(work, "push", "-q", "origin", `HEAD:refs/heads/${C.runBranch(n)}`, "HEAD:refs/heads/main");
+  } });
+  assert.equal(sharded.skip, "false");
+  assert.ok(sharded.prompt.includes(C.IMPL_TESTS_CI), "CI에 전체를 맡기는 규칙");
+  assert.ok(!sharded.prompt.includes(C.IMPL_TESTS), "예전 '전체 한 번' 규칙은 없음");
+  // [없음] shard가 없는 저장소는 예전 규칙 그대로
+  const plainRepo = await prepareModel(plan(1), {});
+  assert.ok(plainRepo.prompt.includes(C.IMPL_TESTS));
+  assert.ok(!plainRepo.prompt.includes(C.IMPL_TESTS_CI));
 });
