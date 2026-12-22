@@ -375,3 +375,23 @@ test("2.168.0 gate 명령(진짜 git): 테스트 파일만 새로 쓴 스텝은 
   assert.match(run({ "docs/LAB.md": body(300) }), /^run<<(\w+)\nfalse\n\1$/m, "문서만은 안 함");
   assert.match(run({ "tests/test_run.py": body(300), "quant/x.py": body(10) }), /^run<<(\w+)\nfalse\n\1$/m, "제품 코드 조금+테스트 많이는 예전처럼");
 });
+
+test("2.182.0 [시간 절약] Claude 미리 검수는 정식 검수와 같은 모델(models.mjs step-review)로 돈다 — 구현 모델(Sonnet)을 쓰지 않음", () => {
+  const y = fs.readFileSync(path.join(HERE, "../../.github/workflows/engine-claude-work.yml"), "utf8");
+  const model = y.indexOf("- name: Model (step-review, 미리 검수, 2.182.0)");
+  const ai = y.indexOf("- name: Claude (미리 검수, 2.129.0)");
+  assert.ok(model > 0 && model < ai, "모델 고르기가 미리 검수 바로 앞");
+  const modelStep = y.slice(model, ai);
+  assert.match(modelStep, /models\.mjs" step-review/);
+  assert.match(modelStep, /if: steps\.prereview\.outputs\.run == 'true' && steps\.codex_pre\.outputs\.ok != 'true'/, "미리 검수와 같은 조건");
+  for (const k of ["ORCH_SONNET", "ORCH_OPUS", "ORCH_FABLE"]) assert.match(modelStep, new RegExp(`${k}: \\$\\{\\{ \\(env\\.ORCH_GATE_${k.slice(5)} \\|\\| vars\\.${k}\\) \\}\\}`), `${k} 스위치를 따름`);
+  const aiStep = y.slice(ai, y.indexOf("- name: Token use (step-review, 미리 검수)"));
+  assert.match(aiStep, /\$\{\{ steps\.prereview_model\.outputs\.args \|\| steps\.prep\.outputs\.model_args \}\}/, "모델을 못 고르면 예전처럼 구현 모델");
+  // 정식 Claude 대체 검수와 같은 역할 이름
+  const rv = fs.readFileSync(path.join(HERE, "../../.github/workflows/engine-claude-review.yml"), "utf8");
+  assert.match(rv, /models\.mjs" step-review/);
+  // 미리 검수 지적 고치기는 구현 대화를 이어 가므로 구현 모델 그대로
+  const fix = y.slice(y.indexOf("- name: Claude (미리 검수 지적 고치기, 2.129.0)"), y.indexOf("- name: Token use (step-impl, 미리 검수 고치기)"));
+  assert.match(fix, /steps\.prep\.outputs\.model_args/);
+  assert.doesNotMatch(fix, /prereview_model/);
+});

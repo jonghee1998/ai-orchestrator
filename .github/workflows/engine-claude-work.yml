@@ -482,6 +482,18 @@ jobs:
         run: node "$RUNNER_TEMP/orch/codex-lock.mjs" release
         env:
           BOT_PAT: ${{ secrets.BOT_PAT }}
+      # 2.182.0 [시간 절약] 미리 검수 모델 = 정식 검수 모델(models.mjs step-review). 전엔 구현 모델(일반 작업은 Sonnet)을 그대로 써서
+      # 퀀트 12-22 미리 검수 6번이 모두 지적 0개(4~25턴)였는데, 그중 4턴·9턴짜리 두 스텝(#666 1·4단계)이 바로 다음 정식 검수(Opus)에서
+      # 진짜 버그로 FAIL → 고치기·CI·재검수 한 바퀴씩. 미리 검수는 정식 검수가 잡을 것을 먼저 잡는 단계라 같은 모델이어야 한다.
+      - name: Model (step-review, 미리 검수, 2.182.0)
+        id: prereview_model
+        if: steps.prereview.outputs.run == 'true' && steps.codex_pre.outputs.ok != 'true'
+        continue-on-error: true
+        run: node "$RUNNER_TEMP/orch/models.mjs" step-review
+        env:
+          ORCH_SONNET: ${{ (env.ORCH_GATE_SONNET || vars.ORCH_SONNET) }}
+          ORCH_OPUS: ${{ (env.ORCH_GATE_OPUS || vars.ORCH_OPUS) }}
+          ORCH_FABLE: ${{ (env.ORCH_GATE_FABLE || vars.ORCH_FABLE) }}
       - name: Claude (미리 검수, 2.129.0)
         id: prereview_ai
         if: steps.prereview.outputs.run == 'true' && steps.codex_pre.outputs.ok != 'true'
@@ -495,7 +507,7 @@ jobs:
           allowed_bots: "*"
           claude_args: >-
             --max-turns 60
-            ${{ steps.prep.outputs.model_args }}
+            ${{ steps.prereview_model.outputs.args || steps.prep.outputs.model_args }}
             --allowedTools "Read,Write,Glob,Grep,LS,Bash(node:*),Bash(npm test:*),Bash(python3:*),Bash(ls:*),Bash(cat:*),Bash(head:*),Bash(tail:*),Bash(grep:*),Bash(wc:*),Bash(git status:*),Bash(git diff:*),Bash(git log:*),Bash(git show:*)"
             --permission-mode acceptEdits
             --disallowedTools "Edit,ScheduleWakeup,CronCreate,Bash(rm:*),Bash(rmdir:*),Bash(mv:*),Bash(cp:*),Bash(git add:*),Bash(git commit:*)"

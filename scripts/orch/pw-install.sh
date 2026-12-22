@@ -33,6 +33,24 @@ cache_out() {
   [ -n "${PW_APT_CACHE:-}" ] || return 0
   cp -n "$ARCH_DIR"/*.deb "$PW_APT_CACHE"/ 2>/dev/null || true
 }
+# 2.181.0: 두 번째 시도는 미러 순서를 바꿔 받는다. 러너의 apt는 /etc/apt/apt-mirrors.txt 순서(azure 먼저 → archive → security)로 받고
+# 앞 미러가 '느리기만' 하면 다음으로 넘어가지 않는다. 12-23 퀀트 #678: azure 미러가 약 90KB/s라 두 시도 모두 6분 안에 못 받아 화면 검사 실패
+# (보관함은 성공해야 저장돼서 첫 PR은 보관함도 비어 있음). azure 줄을 맨 뒤로 보내고 priority 번호를 새로 매긴다. 파일이 없거나 azure 줄이 없으면 그대로.
+MIRRORS="${PW_APT_MIRRORS:-/etc/apt/apt-mirrors.txt}"
+mirror_order() {   # 표준 입력의 미러 목록 → azure 줄을 뒤로, priority:N을 1부터 다시
+  awk '{ if ($1 ~ /azure\.archive\.ubuntu\.com/) az[++a] = $0; else ot[++o] = $0 }
+       END { n = 0; for (i = 1; i <= o; i++) { l = ot[i]; if (l ~ /priority:[0-9]+/) sub(/priority:[0-9]+/, "priority:" (++n), l); print l }
+             for (i = 1; i <= a; i++) { l = az[i]; if (l ~ /priority:[0-9]+/) sub(/priority:[0-9]+/, "priority:" (++n), l); print l } }'
+}
+mirror_switch() {
+  [ -f "$MIRRORS" ] || return 0
+  grep -q 'azure\.archive\.ubuntu\.com' "$MIRRORS" 2>/dev/null || return 0
+  head -n 1 "$MIRRORS" | grep -q 'azure\.archive\.ubuntu\.com' || return 0
+  local fresh; fresh=$(mirror_order < "$MIRRORS") || return 0   # 다 읽은 뒤에 쓴다(읽으며 같은 파일에 쓰면 비워질 수 있음)
+  [ -n "$fresh" ] || return 0
+  printf '%s\n' "$fresh" | sudo tee "$MIRRORS" >/dev/null 2>&1 || return 0
+  echo "[pw-install] 두 번째 시도는 우분투 기본 미러(archive.ubuntu.com) 먼저 받습니다(azure 미러가 느렸을 수 있음)"
+}
 cache_in
 if try "$@"; then cache_out; exit 0; fi
 echo "::warning::Playwright 설치 첫 시도가 실패하거나 멈춤 — 남은 apt-get·dpkg를 정리하고 한 번 더 깝니다"
@@ -52,6 +70,7 @@ if pgrep -x 'apt-get|apt|dpkg' >/dev/null; then
 fi
 # 잠금만 푸는 게 아니라 끊긴 패키지 설정을 마저 하므로 이것도 멈출 수 있다 → PW_FIX_SEC(기본 60초)에서 끊고 두 번째 설치로(#851 검수 지적).
 timeout --kill-after=10 "${PW_FIX_SEC:-60}" sudo dpkg --configure -a || true
+mirror_switch
 try "$@"; rc=$?
 [ "$rc" -eq 0 ] && cache_out
 exit "$rc"
