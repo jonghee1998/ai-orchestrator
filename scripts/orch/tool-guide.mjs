@@ -126,6 +126,20 @@ export function pathsHitGlobs(stepPaths, globs) {
   return false;
 }
 
+/**
+ * 2.161.0: 디자인 스킬(impeccable)을 요구하는 화면 파일 — uiPaths에 걸리는 파일 중 React 훅 파일(이름이 use로 시작하는
+ * .ts·.js·.mjs·.cjs, 예: `use-dashboard-data.ts`·`useAuthedJson.ts`)은 뺀다. 훅은 화면 모양 없이 데이터만 다룬다.
+ * 계기: 개인 대시보드 uiPaths `components/**`에 든 `components/dashboard/use-dashboard-data.ts`를 고칠 때마다 '디자인 스킬
+ * 안 씀'으로 검수 FAIL → 고치기 라운드 3번(12-15~22, 라운드당 약 13.5분). 확장자로 거르지 않는 이유: 시험장 `src/ui/page.mjs`,
+ * ai-teaching `components/*View.ts`는 .mjs·.ts인데 화면을 그린다. 화면 확인 경고(screenWarnings)는 그대로 넓게 본다 — 훅도 보이는 값을 바꿀 수 있어서.
+ */
+export const HOOK_FILE = /(^|\/)use(?:[A-Z][^/]*|-[^/]+)\.[cm]?[jt]s$/;
+export function designFiles(files, uiPaths) {
+  const res = (Array.isArray(uiPaths) ? uiPaths : []).filter((x) => typeof x === "string" && x).map(globRe);
+  if (!res.length) return [];
+  return (files ?? []).filter((f) => f && res.some((r) => r.test(f)) && !HOOK_FILE.test(String(f).replace(/\\/g, "/")));
+}
+
 /** 바뀐 파일 중 glob에 걸리는 것. */
 export function filesHitGlobs(files, globs) {
   const res = (globs ?? []).map(globRe);
@@ -148,7 +162,15 @@ export function requiredSkills({ tools, impact, step }) {
     else out.push({ skill, why: label, globs, sure: false });
   };
   const ui = (Array.isArray(impact?.uiPaths) ? impact.uiPaths : []).filter((x) => typeof x === "string" && x);
-  add("impeccable", ui, "화면 파일");
+  // 2.161.1: 디자인 스킬은 React 훅 파일(HOOK_FILE)만 바꾸는 스텝엔 요구하지 않는다 — 검사(tool-rules designFiles)와 같은 답.
+  // 전에는 검사는 훅을 빼는데 지시는 '필수 — 화면 스텝'으로 impeccable을 읽게 해, 훅만 고치는 스텝이 디자인 스킬을 읽느라 시간을 썼다.
+  const uiStepPaths = paths.filter((p) => !HOOK_FILE.test(String(p).trim().replace(/^\.\//, "")));
+  if (!paths.length || uiStepPaths.length) {
+    if (has(tools?.skills, "impeccable") && ui.length) {
+      if (paths.length) { if (pathsHitGlobs(uiStepPaths, ui)) out.push({ skill: "impeccable", why: "화면 파일", globs: ui, sure: true }); }
+      else out.push({ skill: "impeccable", why: "화면 파일", globs: ui, sure: false });
+    }
+  }
   for (const [skill, globs] of Object.entries(skillPathsOf(impact))) if (skill !== "impeccable") add(skill, globs, `${skill} 담당 경로`);
   return out;
 }

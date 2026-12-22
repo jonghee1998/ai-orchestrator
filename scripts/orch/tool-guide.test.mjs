@@ -114,3 +114,27 @@ test("2.87.0 Playwright 있는지: dependencies·devDependencies의 playwright·
   assert.equal(hasPlaywright(HUB), true);
   assert.equal(hasPlaywright(fs.mkdtempSync(path.join(os.tmpdir(), "pw-"))), false);
 });
+
+// 2.161.1: 디자인 스킬 지시도 검사(tool-rules designFiles)와 같은 답 — React 훅 파일만 바꾸는 스텝엔 impeccable을 요구하지 않음.
+test("2.161.1 [겹침] requiredSkills: 훅 파일만 바꾸는 스텝은 impeccable 필수 아님, 훅+화면 파일이면 필수, 경로 모르면 조건부", async () => {
+  const G = await import("./tool-guide.mjs");
+  const R = await import("./tool-rules.mjs");
+  assert.equal(R.designFiles, G.designFiles, "판정 함수 한 곳");
+  assert.equal(R.HOOK_FILE, G.HOOK_FILE);
+  const tools = { skills: [{ name: "impeccable" }] };
+  const impact = { uiPaths: ["components/**"] };
+  const sure = (paths) => G.requiredSkills({ tools, impact, step: { paths } }).filter((r) => r.skill === "impeccable").map((r) => r.sure);
+  assert.deepEqual(sure(["components/dashboard/use-dashboard-data.ts"]), []);
+  assert.deepEqual(sure(["./components/live/useAuthedJson.ts"]), []);
+  assert.deepEqual(sure(["components/use-a.ts", "components/B.tsx"]), [true]);
+  assert.deepEqual(sure(["components/AdminView.ts"]), [true], "화면을 그리는 .ts는 그대로");
+  assert.deepEqual(sure([]), [false], "경로 모르면 조건부");
+  assert.deepEqual(sure(["lib/x.ts"]), []);
+  // 검사와 지시가 같은 답
+  for (const p of ["components/use-a.ts", "components/B.tsx", "components/useful.ts"]) {
+    assert.equal(sure([p]).length === 1, G.designFiles([p], impact.uiPaths).length === 1, p);
+  }
+  // impeccable이 설치 안 됐거나 uiPaths가 없으면 없음
+  assert.deepEqual(G.requiredSkills({ tools: { skills: [] }, impact, step: { paths: ["components/B.tsx"] } }), []);
+  assert.deepEqual(G.requiredSkills({ tools, impact: {}, step: { paths: ["components/B.tsx"] } }), []);
+});
