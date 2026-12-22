@@ -72,12 +72,13 @@ export function hookRecord(input, nowMs = Date.now()) {
   if (!input || typeof input !== "object") return null;
   const ev = input.hook_event_name;
   // 실패한 호출(예: 테스트가 0이 아닌 값으로 끝남)은 PostToolUse 대신 PostToolUseFailure로 온다 — 이것도 끝으로 세고 실패 표시
-  const e = ev === "PreToolUse" ? "pre" : ev === "PostToolUse" || ev === "PostToolUseFailure" ? "post" : null;
+  // 2.169.0: 권한에 막힌 호출은 PermissionDenied로만 온다(PostToolUse 없음) — 끝으로 안 세면 '끝나지 않은 호출'로 작업 끝까지 시간이 부풀었다(퀀트 #658: 막힌 cp 한 번이 10분 33초).
+  const e = ev === "PreToolUse" ? "pre" : ev === "PostToolUse" || ev === "PostToolUseFailure" || ev === "PermissionDenied" ? "post" : null;
   const tool = typeof input.tool_name === "string" ? input.tool_name.slice(0, 40) : null;
   if (!e || !tool) return null;
   const id = typeof input.tool_use_id === "string" ? input.tool_use_id.slice(0, 80) : null;
   const shape = tool === "Bash" ? timeShape(input.tool_input?.command) : tool;
-  return { t: nowMs, e, id, tool, shape, ...(ev === "PostToolUseFailure" ? { fail: true } : {}) };
+  return { t: nowMs, e, id, tool, shape, ...(ev === "PostToolUseFailure" || ev === "PermissionDenied" ? { fail: true } : {}) };
 }
 
 /**
@@ -127,7 +128,7 @@ const shq = (v) => `'${String(v).replace(/'/g, `'\\''`)}'`;
 export function settingsJson(scriptPath, logFile = null) {
   const cmd = `node ${shq(scriptPath)} hook${logFile ? ` ${shq(logFile)}` : ""}`;
   const hook = [{ matcher: "*", hooks: [{ type: "command", command: cmd, timeout: 5 }] }];
-  return { hooks: { PreToolUse: hook, PostToolUse: hook, PostToolUseFailure: hook } };
+  return { hooks: { PreToolUse: hook, PostToolUse: hook, PostToolUseFailure: hook, PermissionDenied: hook } };
 }
 
 async function readStdin() {

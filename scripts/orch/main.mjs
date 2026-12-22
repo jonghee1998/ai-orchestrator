@@ -4,6 +4,7 @@
 //   node scripts/orch/main.mjs commit   -> claude-work.yml / work job, after Claude
 //   node scripts/orch/main.mjs publish  -> claude-work.yml / publish job (open PR / request review / block)
 
+import { shardedFullTests } from "./ci-shape.mjs";
 import fs from "node:fs";
 import path from "node:path";
 import { execFileSync } from "node:child_process";
@@ -2470,6 +2471,9 @@ async function prepare() {
     try { prompt = await applyHandoff(prompt, run, st, step, mode, ownPr); }
     catch (e) { log(`시험 스위치 handoff: 적용 못 함(전 양식 그대로): ${e.message}`); }
   }
+  // 2.169.0: CI가 전체 테스트를 여러 갈래로 나눠 돌리는 저장소는 구현 AI가 끝내기 전에 전체를 다시 돌리지 않게(ci-shape·core.testsRule).
+  const shardFile = shardedFullTests(".");
+  if (shardFile) { prompt = C.testsRule(prompt, { fullInCi: true }); log(`CI가 전체 테스트를 나눠 돌림(${shardFile}) — 구현 지시: 끝내기 전 전체 테스트는 CI에 맡김`); }
   const impl = env.IMPL === "codex" ? "codex" : "claude";
   setOutput("impl", impl);
   fs.writeFileSync(path.join(env.RUNNER_TEMP ?? ".", "work-prompt.md"), prompt);

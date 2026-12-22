@@ -78,7 +78,7 @@ test("2.167.0 [실패] hook 모드: 깨진 입력·쓸 수 없는 기록 자리�
 
 test("2.167.0 [경로] settings·report: 훅 설정은 앞뒤 둘 다 이 스크립트, report는 합계를 찍음", () => {
   const j = settingsJson("/x/tool-time.mjs");
-  for (const k of ["PreToolUse", "PostToolUse", "PostToolUseFailure"]) assert.equal(j.hooks[k][0].hooks[0].command, "node '/x/tool-time.mjs' hook");
+  for (const k of ["PreToolUse", "PostToolUse", "PostToolUseFailure", "PermissionDenied"]) assert.equal(j.hooks[k][0].hooks[0].command, "node '/x/tool-time.mjs' hook");
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "tt-"));
   const log = path.join(dir, "t.jsonl");
   fs.writeFileSync(log, [{ t: 0, e: "pre", id: "a", shape: "npm test" }, { t: 65_000, e: "post", id: "a", shape: "npm test" }].map((x) => JSON.stringify(x)).join("\n"));
@@ -184,4 +184,13 @@ test("2.167.0 [경로] timeShape: 줄 이음(\\ 줄바꿈)·모르는 첫 낱말
   assert.equal(timeShape(`${secret}`), "기타");
   assert.equal(timeShape("cd app && npm test"), "cd && npm test");
   for (const c of [`node x.mjs --token \\\n${secret}`, `${secret} && npm test`, `echo ok; ${secret}`]) assert.ok(!timeShape(c).includes(secret), `${c} → ${timeShape(c)}`);
+});
+
+test("2.169.0 [실패] 권한에 막힌 호출(PermissionDenied)도 끝으로 셈 — 안 세면 막힌 cp 한 번이 작업 끝까지 '끝나지 않은 호출'로 부풀음(퀀트 #658 10분 33초)", () => {
+  const pre = hookRecord({ hook_event_name: "PreToolUse", tool_name: "Bash", tool_use_id: "d", tool_input: { command: "cp a b" } }, 1_000);
+  const den = hookRecord({ hook_event_name: "PermissionDenied", tool_name: "Bash", tool_use_id: "d", tool_input: { command: "cp a b" } }, 1_200);
+  assert.equal(den.e, "post"); assert.equal(den.fail, true);
+  const sum = summarize([pre, den, { t: 600_000, e: "pre", id: "t", shape: "npm test" }, { t: 1_200_000, e: "post", id: "t", shape: "npm test" }]);
+  assert.deepEqual(sum.rows.find((r) => r.shape === "cp"), { shape: "cp", ms: 200, n: 1, open: 0, fail: 1 });
+  assert.equal(sum.rows.find((r) => r.shape === "cp").open, 0);
 });
