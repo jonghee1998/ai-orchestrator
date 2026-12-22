@@ -7,17 +7,9 @@
 //  - 판정: 화면 파일만 바꿨고 CI(화면 검사·사진)가 통과하면 바로 통과(main.mjs evaluateMockup). 최종 반영은 여전히 orch:screen-ok 뒤.
 // 재발 방지: mockup.test.mjs, flow.test.mjs(시안 계획 끝까지).
 // core.mjs가 불러 쓰므로 무거운 모듈(doc-sync 등)을 끌어오지 않는다 — 화면 테스트 의존 목록이 넓어지지 않게(허브 점검 U2).
-/** doc-sync.mjs globRe와 같은 규칙(** = 여러 폴더, * = 한 폴더 안). 재발 방지: mockup.test가 둘이 같은 답을 내는지 본다. */
-export function globRe(g) {
-  let s = "";
-  for (let i = 0; i < g.length; i++) {
-    const c = g[i];
-    if (c === "*" && g[i + 1] === "*") { s += ".*"; i++; if (g[i + 1] === "/") i++; }
-    else if (c === "*") s += "[^/]*";
-    else s += c.replace(/[.+?^${}()|[\]\\]/g, "\\$&");
-  }
-  return new RegExp(`^${s}$`);
-}
+// 2.151.0: '데이터 파일인가'는 data-files.mjs 한 규칙(테스트 고르기와 같은 답). globRe도 거기로 옮기고 여기선 다시 내보낸다.
+import { globRe, isDataFile, normPath, pathHit } from "./data-files.mjs";
+export { globRe };
 
 export const MOCKUP_KIND = "mockup";
 /** RUNNER_TEMP 안 표시 파일: 이번 구현 잡이 화면 시안이다(case-check가 경우 표를 요구하지 않음, prereview는 검수 지시가 없어 건너뜀). */
@@ -26,29 +18,21 @@ export const MOCKUP_MARK = "orch-mockup";
 /** 화면 시안 계획인가. */
 export const isMockup = (plan) => plan?.kind === MOCKUP_KIND;
 
-/** 어느 저장소에서나 데이터·로직으로 보는 경로(impact-map에 적지 않았어도). */
-const DATA_PATH_RE = /(^|\/)(data|datasets?|db|database|migrations?|supabase|fixtures?|tests?|__tests__|spec)(\/|$)|(^|\/)scripts\/(?!screens\/)|\.(py|ipynb|sql|csv|tsv|parquet|feather|db|sqlite3?|pkl|h5)$|(^|\/)(package(-lock)?\.json|requirements[^/]*\.txt|pyproject\.toml|\.env[^/]*)$|\.test\.|\.spec\./i;
+/**
+ * 2.151.0 화면 시안만의 추가 규칙: 데이터 파일은 아니지만 **화면 파일도 아닌 것**(데이터라서 막는 게 아님).
+ * 테스트(tests/·__tests__/·spec/ 폴더, .test.·.spec. 파일), 의존성·설정(package.json·package-lock.json·pyproject.toml·.env*),
+ * scripts/ 아래 코드(화면 목록 scripts/screens/ 빼고). 2.143.0~2.149.x에는 이것들이 시안의 예전 데이터 목록 안에 섞여 있었다.
+ * 데이터 파일 판단은 isDataFile(data-files.mjs)만 쓴다 — 여기에 데이터 규칙을 다시 적지 않는다(data-files.test 원본 검사).
+ */
+const NOT_SCREEN_RE = /(^|\/)(tests?|__tests__|spec)(\/|$)|(^|\/)scripts\/(?!screens\/)|(^|\/)(package(-lock)?\.json|pyproject\.toml|\.env[^/]*)$|\.test\.|\.spec\./i;
+export const isNotScreenFile = (p) => { const s = normPath(p); return !!s && NOT_SCREEN_RE.test(s); };
+
+/** 시안이 바꾸면 안 되는 경로인가: 데이터 파일(공통 규칙) 또는 화면 파일이 아님(시안 규칙). */
+export const mockupForbidden = (p, impact = {}) => isDataFile(p, impact) || isNotScreenFile(p);
 
 const globsOf = (v) => (Array.isArray(v) ? v.filter((x) => typeof x === "string" && x) : []);
-/** 경로(파일 또는 'src/ui/' 같은 폴더 접두)가 glob 목록에 걸리는가. */
-function hits(p, globs) {
-  const res = globsOf(globs).map(globRe);
-  const s = String(p).replace(/^\.\//, "");
-  const probe = s.endsWith("/") ? `${s}x.tsx` : s;
-  return res.some((r) => r.test(s) || r.test(probe) || r.test(`${s}/x.tsx`));
-}
-
-/**
- * 이 경로가 데이터·데이터 테스트·설정인가(impact-map dataPaths·heavyTestPaths + 공통 규칙).
- * lightTestPaths는 넣지 않는다 — '가벼운 검사로 충분한 경로'(화면 포함)라 데이터의 반대다. 2.143.1: 2.143.0이 이것을 데이터로 세어
- * 시험장 첫 시안 계획(#879, src/ui/page.mjs)을 자동 검사가 막았다(퀀트도 화면 경로가 lightTestPaths에 있어 같은 일).
- */
-export function isDataPath(p, impact = {}) {
-  const s = String(p ?? "").replace(/^\.\//, "");
-  if (!s) return false;
-  if (DATA_PATH_RE.test(s)) return true;
-  return hits(s, [...globsOf(impact?.dataPaths), ...globsOf(impact?.heavyTestPaths)]);
-}
+/** 경로(파일 또는 'src/ui/' 같은 폴더 접두)가 glob 목록에 걸리는가(data-files.mjs pathHit과 같은 맞추기). */
+const hits = (p, globs) => pathHit(p, globs) !== null;
 
 /** 이 경로가 화면 파일인가(impact-map uiPaths). uiPaths가 없으면 모름 → null. */
 export function isUiPath(p, impact = {}) {
@@ -73,9 +57,11 @@ export function mockupProblems(plan, impact = {}) {
       out.push({ step: s.id, severity: "high", body: "[자동 검사] 시안 스텝은 paths에 바꿀 화면 파일(또는 화면 폴더)만 적는다. 엔진이 이 밖의 파일 변경을 막는다." });
       continue;
     }
-    const data = s.paths.filter((p) => isDataPath(p, impact));
-    if (data.length) out.push({ step: s.id, severity: "high", body: `[자동 검사] 시안은 데이터를 건드리지 않는다: ${data.slice(0, 5).map((p) => `\`${p}\``).join(", ")}는 데이터·테스트·설정 경로다. 화면에 보일 글·숫자는 화면 파일 안에 고정 글로 적는다.` });
-    const notUi = s.paths.filter((p) => !isScreensListPath(p) && !isDataPath(p, impact) && isUiPath(p, impact) === false);   // 2.143.3: 화면 목록은 주소 줄 더하기로 허용
+    const data = s.paths.filter((p) => isDataFile(p, impact));
+    if (data.length) out.push({ step: s.id, severity: "high", body: `[자동 검사] 시안은 데이터를 건드리지 않는다: ${data.slice(0, 5).map((p) => `\`${p}\``).join(", ")}는 데이터 파일이다(DB·API·데이터 폴더·데이터 테스트·dataPaths). 화면에 보일 글·숫자는 화면 파일 안에 고정 글로 적는다.` });
+    const notScreen = s.paths.filter((p) => !isDataFile(p, impact) && isNotScreenFile(p));
+    if (notScreen.length) out.push({ step: s.id, severity: "high", body: `[자동 검사] 시안은 화면 파일만 바꾼다: ${notScreen.slice(0, 5).map((p) => `\`${p}\``).join(", ")}는 테스트·설정·스크립트 파일이라 화면 파일이 아니다.` });
+    const notUi = s.paths.filter((p) => !isScreensListPath(p) && !mockupForbidden(p, impact) && isUiPath(p, impact) === false);   // 2.143.3: 화면 목록은 주소 줄 더하기로 허용
     if (notUi.length) out.push({ step: s.id, severity: "high", body: `[자동 검사] 시안은 화면 파일만 바꾼다: ${notUi.slice(0, 5).map((p) => `\`${p}\``).join(", ")}는 \`docs/impact-map.json\`의 uiPaths 밖이다.` });
   }
   return out;
@@ -111,7 +97,7 @@ export function mockupOutside(files, impact = {}, step = {}) {
   return (files ?? []).filter(Boolean).map((x) => (typeof x === "string" ? { filename: x } : x)).filter((x) => x.filename && !own(x.filename)).filter((x) => {
     const f = x.filename;
     if (isScreensListPath(f)) return !(x.status === "modified" && routeLinesOnly(x.patch).ok);
-    if (isDataPath(f, impact)) return true;
+    if (mockupForbidden(f, impact)) return true;
     const ui = isUiPath(f, impact);
     return ui === null ? !inPaths(f) : !ui;
   }).map((x) => x.filename);
