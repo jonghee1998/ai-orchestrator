@@ -1309,11 +1309,16 @@ export const FIX_CI_LOCAL = "로컬에서 같은 명령(npm test 등)을 실행�
  */
 export const FIX_CI_LOCAL_CI = "아래 실패 기록에 나온 테스트 파일·검사만 로컬에서 다시 돌려 원인을 찾아 고친다. 이 저장소는 전체 테스트가 길어 CI가 같은 커밋에서 여러 갈래로 나눠 돌리므로 전체(`npm test`)는 다시 돌리지 않는다. 실패 기록이 없거나 어느 테스트인지 모르면, 실패한 체크 이름과 바꾼 파일로 관련 테스트를 골라 돌린다.";
 
-/** 2.169.0: 지시 속 테스트 규칙 줄을 저장소 CI 모양에 맞게 바꾼다. fullInCi가 아니거나 규칙 줄이 없으면 그대로. 2.171.0: CI 실패 고치기 줄도. */
+/** main 충돌 풀기 지시의 테스트 줄(기본 — 저장소 검사 전체). */
+export const MERGE_TESTS = "- 테스트(`npm test` 등 이 저장소의 검사)를 실행해 통과시킨다.";
+/** 2.173.0: 전체 테스트를 CI가 나눠 돌리는 저장소는 충돌 풀기도 전체를 다시 돌리지 않는다(2.169.0·2.171.0과 같은 판단). */
+export const MERGE_TESTS_CI = "- 테스트: 타입 검사(있으면)와, 충돌을 푼 파일·양쪽이 바꾼 파일을 이름·경로로 읽는 테스트 파일을 **앞에서(백그라운드 아님) 끝까지** 돌려 통과시킨다. 이 저장소는 전체 테스트가 길어 CI가 같은 커밋에서 여러 갈래로 나눠 돌리므로 전체(`npm test`)는 다시 돌리지 않는다(실패하면 실패 기록과 함께 고치기가 온다).";
+
+/** 2.169.0: 지시 속 테스트 규칙 줄을 저장소 CI 모양에 맞게 바꾼다. fullInCi가 아니거나 규칙 줄이 없으면 그대로. 2.171.0: CI 실패 고치기 줄도. 2.173.0: 충돌 풀기 테스트 줄도. */
 export function testsRule(prompt, { fullInCi = false } = {}) {
   const p = String(prompt ?? "");
   if (!fullInCi) return p;
-  return p.split(IMPL_TESTS).join(IMPL_TESTS_CI).split(FIX_CI_LOCAL).join(FIX_CI_LOCAL_CI);
+  return p.split(IMPL_TESTS).join(IMPL_TESTS_CI).split(FIX_CI_LOCAL).join(FIX_CI_LOCAL_CI).split(MERGE_TESTS).join(MERGE_TESTS_CI);
 }
 
 /**
@@ -1646,7 +1651,7 @@ export function mergePrompt(plan, stepId, files) {
     "- `git diff`와 `git log origin/main`으로 양쪽이 무엇을 바꿨는지 읽는다.",
     "- 충돌 표시를 모두 없애고 **양쪽 변경을 다 살린다**. 같은 줄을 서로 다르게 바꿨으면 main의 최신 결정(문구·일정·구조)을 따르되 이 run의 목표가 빠지지 않게 합친다. 검사 목록·테스트·문서 표처럼 양쪽이 항목을 더한 곳은 둘 다 남긴다.",
     "- 한쪽이 바꾼 동작 때문에 다른 쪽 테스트·검사 기대값이 어긋나면, 지금 코드의 실제 동작에 맞게 기대값을 고친다(검사를 약하게 만들지 않는다).",
-    "- 테스트(`npm test` 등 이 저장소의 검사)를 실행해 통과시킨다.",
+    MERGE_TESTS,
     "- 병합 커밋은 오케스트레이터가 만든다. `git merge`·`git commit --amend`·`git reset`을 하지 않는다.",
     "## 작업 규칙", ...RULES(step).slice(2),
   ].join("\n\n");

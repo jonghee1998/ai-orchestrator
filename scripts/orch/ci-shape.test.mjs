@@ -81,3 +81,19 @@ test("2.171.0 [버그] core.testsRule: CI 실패 고치기 지시의 '같은 명
   assert.ok(!review.includes(C.FIX_CI_LOCAL));
   assert.ok(!C.testsRule(review, { fullInCi: true }).includes(C.FIX_CI_LOCAL_CI));
 });
+
+test("2.173.0 [경로] core.testsRule: main 충돌 풀기 지시의 '테스트(npm test 등 이 저장소의 검사)를 실행해'도 CI용으로 — 작업 규칙 줄도 같이", () => {
+  const plan = { goal: "목표", steps: [{ id: 1, title: "t", task: "x" }] };
+  const merge = C.mergePrompt(plan, 1, ["a.mjs"]);
+  assert.ok(merge.includes(C.MERGE_TESTS), "기본 지시는 예전 그대로");
+  const out = C.testsRule(merge, { fullInCi: true });
+  assert.ok(!out.includes(C.MERGE_TESTS));
+  assert.ok(out.includes(C.MERGE_TESTS_CI));
+  assert.ok(out.includes(C.IMPL_TESTS_CI) && !out.includes(C.IMPL_TESTS), "작업 규칙 줄도 바뀜");
+  assert.match(C.MERGE_TESTS_CI, /전체\(`npm test`\)는 다시 돌리지 않는다/);
+  assert.match(C.MERGE_TESTS_CI, /충돌을 푼 파일/);
+  assert.equal(C.testsRule(merge, { fullInCi: false }), merge, "나눠 돌리지 않는 저장소는 글자 하나까지 그대로");
+  // 다른 지시에는 이 줄이 없어 바뀌지 않음
+  const { plan: full } = C.parsePlan("```json\n" + JSON.stringify({ goal: "g", steps: [{ id: 1, title: "t", task: "x", done_when: ["d"] }] }) + "\n```");
+  assert.ok(!C.testsRule(C.implementPrompt(full, 1), { fullInCi: true }).includes(C.MERGE_TESTS_CI));
+});
