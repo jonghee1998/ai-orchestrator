@@ -113,12 +113,13 @@ jobs:
         with:
           path: ~/.cache/ms-playwright
           key: playwright-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('package-lock.json') }}
-      # 2.158.0: 설치는 보통 1분 안(중간값 0.4·최대 1.1분)인데 드물게 11~20분 멈췄다 → 6분에 끊는다. continue-on-error라 끊겨도 설치 실패와 같이 작업은 계속.
+      # 2.158.0: 설치는 보통 1분 안(중간값 0.4·최대 1.1분)인데 드물게 11~20분 멈췄다. continue-on-error라 끝내 실패해도 설치 실패와 같이 작업은 계속.
+      # 2.170.0: 엔진 공통 pw-install.sh — 6분에 끊고 남은 apt-get·dpkg 정리 뒤 한 번 더(#847, 전엔 한 번 끊기면 화면 확인 없이 진행).
       - name: Playwright browser (screen check)
         if: steps.prep.outputs.skip != 'true' && steps.prep.outputs.screen == 'true'
         continue-on-error: true
-        timeout-minutes: 6
-        run: npx playwright install --with-deps chromium
+        timeout-minutes: 15
+        run: bash "$RUNNER_TEMP/orch/pw-install.sh" chromium
       - name: Set up Python (repos with requirements.txt)
         id: py
         if: steps.prep.outputs.skip != 'true' && hashFiles('requirements.txt') != ''

@@ -165,25 +165,20 @@ test("워크플로: 제한에 걸린 이어서 채우기는 새 대화로 다시
   // 시작 시각은 바로 앞 save-transcript가 남긴다
   assert.match(stepOf(wf, "Keep first transcript (경우 표 채우기 전)"), /case-check\.mjs" save-transcript/);
 });
-test("워크플로: Playwright 설치는 6분에 끊기고, 끊겨도 예전 실패와 같은 길(작업 쪽은 계속, CI 쪽은 한 번 더 뒤 실패)", () => {
+test("워크플로: Playwright 설치는 엔진 pw-install.sh(6분에 끊고 정리 뒤 한 번 더), 끝내 실패하면 예전과 같은 길(작업 쪽은 계속, CI 쪽은 실패)", () => {
   const work = stepOf(wf, "Playwright browser (screen check)");
-  assert.match(work, /timeout-minutes: 6/);
-  assert.match(work, /continue-on-error: true/, "끊겨도 작업은 계속(설치 실패와 같음)");
-  assert.match(work, /npx playwright install --with-deps chromium/);
+  assert.match(work, /continue-on-error: true/, "끝내 실패해도 작업은 계속(설치 실패와 같음)");
+  assert.match(work, /bash "\$RUNNER_TEMP\/orch\/pw-install\.sh" chromium/);
   const ci = fs.readFileSync(path.join(root, ".github/workflows/ci.yml"), "utf8");
-  const first = stepOf(ci, "Playwright 브라우저 설치");
-  assert.match(first, /id: pw/);
-  assert.match(first, /timeout-minutes: 6/);
-  assert.match(first, /continue-on-error: true/);
-  assert.match(first, /npx playwright install --with-deps chromium webkit/);
-  const again = stepOf(ci, "Playwright 브라우저 설치 (멈췄거나 실패 → 한 번 더)");
-  assert.match(again, /steps\.pw\.outcome == 'failure'/);
-  assert.match(again, /timeout-minutes: 6/);
-  assert.doesNotMatch(again, /continue-on-error/, "두 번째도 안 되면 잡 실패(예전 설치 실패와 같음, 사파리 검사 안 건너뜀)");
-  assert.match(again, /npx playwright install --with-deps chromium webkit/);
+  const step = stepOf(ci, "Playwright 브라우저 설치");
+  assert.doesNotMatch(step, /continue-on-error/, "두 번 다 안 되면 잡 실패(예전 설치 실패와 같음, 사파리 검사 안 건너뜀)");
+  assert.match(step, /bash scripts\/orch\/pw-install\.sh chromium webkit/);
+  const stepMin = Number(/timeout-minutes: (\d+)/.exec(step)?.[1]);
+  const sh = fs.readFileSync(path.join(root, "scripts/orch/pw-install.sh"), "utf8");
+  assert.match(sh, /PW_TRY_SEC:-360/, "한 번에 6분");
   // 두 번 다 끊겨도 잡 시간 안
   const job = Number(/screens:\n\s+runs-on: [^\n]+\n\s+timeout-minutes: (\d+)/.exec(ci)?.[1]);
-  assert.ok(job >= 6 + 6 + 5, `screens 잡 ${job}분`);
+  assert.ok(job >= stepMin + 5, `screens 잡 ${job}분, 설치 ${stepMin}분`);
   // 화면 검사 단계는 그대로
   assert.match(ci, /run: npm run screens/);
   assert.match(ci, /screens-proof\.mjs \.screens/);

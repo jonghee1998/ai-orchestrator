@@ -90,6 +90,9 @@ test("2.141.0 설정 점검: 화면 검사가 있는데 CI가 사파리를 설�
   assert.equal(safariGaps({ ci: chromeOnly, hasScreens: true }).length, 3);
   const good = 'run: npx playwright install --with-deps chromium webkit\nrun: node "$RUNNER_TEMP/orch/screens-proof.mjs" .screens\nrun: node "$RUNNER_TEMP/orch/screens-log.mjs" out .screens\n';
   assert.deepEqual(safariGaps({ ci: good, hasScreens: true }), []);
+  // 2.170.0: 엔진 공통 설치 스크립트로 깔아도 사파리 설치로 셈, 크롬만 깔면 그대로 알림
+  assert.deepEqual(safariGaps({ ci: good.replace("npx playwright install --with-deps chromium webkit", 'bash "$RUNNER_TEMP/orch/pw-install.sh" chromium webkit'), hasScreens: true }), []);
+  assert.equal(safariGaps({ ci: good.replace("npx playwright install --with-deps chromium webkit", 'bash "$RUNNER_TEMP/orch/pw-install.sh" chromium'), hasScreens: true }).length, 1);
   assert.deepEqual(safariGaps({ ci: chromeOnly, hasScreens: false }), [], "화면 검사가 없는 저장소는 대상 아님");
   const p = setupProblems({ repo: "o/r", safari: safariGaps({ ci: chromeOnly, hasScreens: true }) });
   assert.equal(p.length, 1);

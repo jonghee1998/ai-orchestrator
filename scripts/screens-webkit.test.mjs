@@ -33,6 +33,6 @@ test("화면 테스트가 선택 칸 높이를 위아래 둘 다 잼 (40~42px, 2
 
 test("CI 화면 잡이 WebKit을 설치하고 캐시 키가 WebKit 포함판", () => {
   const ci = read(".github/workflows/ci.yml");
-  assert.match(ci, /npx playwright install --with-deps chromium webkit/);
+  assert.match(ci, /pw-install\.sh chromium webkit/);
   assert.match(ci, /key: playwright-wk-/);
 });
