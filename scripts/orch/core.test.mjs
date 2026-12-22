@@ -766,6 +766,32 @@ test("resolveMarkdownAdds (2.81.0): both sides only added at the same spot → k
   assert.equal(C.resolveMarkdownAdds(doc([])), null, "no conflict → nothing to resolve");
 });
 
+test("2.177.0 [버그] resolveMarkdownAdds: 한 줄을 한쪽은 생성 구간 값만, 다른 쪽은 그 밖 글자만 고치면 합치고 아래 더한 줄은 둘 다 남긴다(허브 #803)", () => {
+  const g = (v) => `<!-- gen:engine-version -->${v}<!-- /gen:engine-version -->`;
+  // 허브 #803 실제 모양: 최종 PR은 상황판 판 + 항목, main은 엔진 판(생성 구간) + 항목
+  const hunk = ["<<<<<<< HEAD", `- 상황판 v2.146.8 (엔진 ${g("2.174.0")}). 최근:`, "  - 상황판 2.146.8: 줄바꿈", "||||||| 4ad38e0",
+    `- 상황판 v2.146.7 (엔진 ${g("2.174.0")}). 최근:`, "=======", `- 상황판 v2.146.7 (엔진 ${g("2.175.0")}). 최근:`, "  - 엔진 2.175.0: 한도", ">>>>>>> origin/main"].join("\n");
+  assert.equal(C.resolveMarkdownAdds(`앞\n${hunk}\n  - 엔진 2.174.0: 옛 항목`),
+    [`앞`, `- 상황판 v2.146.8 (엔진 ${g("2.175.0")}). 최근:`, "  - 상황판 2.146.8: 줄바꿈", "  - 엔진 2.175.0: 한도", "  - 엔진 2.174.0: 옛 항목"].join("\n"));
+  // 반대쪽(우리가 생성 값만)도
+  assert.equal(C.mergeGenLine(`a ${g("1")} b`, `a ${g("2")} b`, `A ${g("1")} b`), `A ${g("2")} b`);
+});
+
+test("2.177.0 [경계] mergeGenLine: 같은 부분을 둘 다 고치면 null(AI가 풂), 한쪽만 바뀌면 그쪽, 같으면 그 줄", () => {
+  const g = (v) => `<!-- gen:x -->${v}<!-- /gen:x -->`;
+  assert.equal(C.mergeGenLine(`a ${g("1")}`, `a ${g("2")}`, `a ${g("3")}`), null, "둘 다 생성 값을 다르게");
+  assert.equal(C.mergeGenLine(`a ${g("1")}`, `b ${g("2")}`, `c ${g("1")}`), null, "한쪽이 글자와 값을 둘 다, 다른 쪽도 글자");
+  assert.equal(C.mergeGenLine("_갱신: 12-05_", "_갱신: 12-11 A_", "_갱신: 12-11 B_"), null, "생성 구간 없는 같은 줄 고침");
+  assert.equal(C.mergeGenLine("a", "a", "b"), "b");
+  assert.equal(C.mergeGenLine("a", "b", "a"), "b");
+  assert.equal(C.mergeGenLine("a", "c", "c"), "c");
+  assert.equal(C.mergeGenLine(`a ${g("1")}`, `a ${g("2")}`, `a ${g("2")}`), `a ${g("2")}`);
+  // 바탕 두 줄 이상이 바뀐 덩어리는 예전처럼 AI
+  assert.equal(C.resolveMarkdownAdds(["<<<<<<< HEAD", "x1", "y1", "||||||| b", "x", "y", "=======", "x2", "y2", ">>>>>>> m"].join("\n")), null);
+  // 바탕 한 줄인데 합칠 수 없으면 null
+  assert.equal(C.resolveMarkdownAdds(["<<<<<<< HEAD", "A", "||||||| b", "a", "=======", "B", ">>>>>>> m"].join("\n")), null);
+});
+
 test("resolveMarkdownAdds (2.100.4): add/add with the same opening lines keeps the shared heading once (sandbox S8d)", () => {
   const addAdd = ["<<<<<<< HEAD", "# 시험 S8d", "", "- 우리 줄", "||||||| 0d122f3", "=======", "# 시험 S8d", "", "- 그쪽 줄", ">>>>>>> origin/main"].join("\n");
   assert.equal(C.resolveMarkdownAdds(addAdd), ["# 시험 S8d", "", "- 우리 줄", "- 그쪽 줄"].join("\n"));
