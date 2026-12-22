@@ -27,7 +27,8 @@ export function timeShape(command) {
   if (/^\w+=/.test(cmd)) return "환경변수 앞붙임";
   const parts = cmd.split(/\s*(?:&&|\|\||;|\n)\s*/).filter(Boolean).slice(0, 4);
   return parts.map((p) => {
-    const toks = p.split(/\s+/);
+    // 파이프(|) 뒤는 출력 다듬기(tail·head·grep)라 시간 모양에서 뺀다 — `npm test 2>&1 | tail`은 `npm test`(2.167.1, 시험장에서 `npm test tail`로 찍힘)
+    const toks = p.split(/\s*\|\s*/)[0].split(/\s+/);
     const first = (toks[0].match(/^[\w.-]{1,20}/) ?? ["?"])[0];
     // 하위 명령은 아는 도구에서만 붙인다(grep 같은 명령의 낱말 인자는 찾는 값일 수 있어 남기지 않음).
     const sub = SUB_TOOLS[first];
