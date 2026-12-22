@@ -1411,6 +1411,13 @@ async function evaluateFinal(pr, n, opts = {}) {
   const ci = C.ciVerdict(finalChecks, SELF_CHECKS);
   log(`final PR #${pr.number}: ci=${ci.result} mergeable=${pr.mergeable}`);
   // 2.115.0: 스텝 1개 계획이면 같은 코드를 이미 통과한 스텝 PR CI를 쓰고, 최종 PR CI(시험장 4분 30초)를 기다리지 않는다.
+  // 2.156.0: 검수 지적(지금 head의 FAIL)은 CI 결과를 기다리지 않고 바로 고친다 — 스텝 PR이 2.99.0부터 하던 것(core.decide)과 같은 규칙.
+  // 어차피 수정 커밋에서 CI가 다시 돈다. 퀀트 #633: 지적 06:09:51 → CI 끝 06:17:17까지 7.7분, #612 4.3분을 그냥 기다렸다.
+  // 자동 수정 1번을 이미 썼거나 엔진 밖 커밋이 있으면(전체 재검수 차례) 지금처럼 CI를 기다린 뒤 아래 순서대로 본다. 검수 PASS면 CI를 기다린다.
+  if ((ci.result === "pending" || ci.result === "none") && (st.finalReviewFixes ?? 0) < 1) {
+    const early = finalReviewFinding(await gh().all(`/issues/${pr.number}/comments`), pr.head.sha);
+    if (early && !(await foreignOnFinal(run, pr.head.sha)).length) return startFinalReviewFix(run, pr, early, { ciPending: true });
+  }
   let reused = null, photosSha = null, photosPr = null;
   // 2.143.3 한 단계 시안: 같은 코드(트리 같음·main 그대로·스텝 합치기뿐)면 스텝 PR이 찍은 사진으로 바로 확인을 묻는다.
   // 재사용으로 합치다 저장소 규칙에 거절된 head(ciReuseOff)는 최종 PR 자기 CI를 기다린다(2.115.0 스텝 CI 재사용과 같은 기준, #757 검수).
@@ -1462,11 +1469,7 @@ async function evaluateFinal(pr, n, opts = {}) {
     if ((st.finalReviewFixes ?? 0) >= 1) {
       return block(run, `최종 PR에 검수 지적이 남아 자동 반영하지 않았습니다 (${finding.who}, 자동 수정 1번 뒤). 지적을 보고 고친 뒤 orch:go를 다시 붙이거나 직접 반영해 주세요.`, finding.url ?? pr.html_url, "final");
     }
-    // 지적은 앞 스텝 코드일 수 있어 run 전체를 범위로 고치고(finalReviewFix → prepare의 전용 지시), 재검수도 모든 스텝을 본다.
-    await save(run, { status: "fixing", pr: pr.number, finalPr: pr.number, finalReviewFix: true, recheck: run.plan.steps.map((x) => x.id), retries: 1, fixFrom: pr.head.sha, requestedAt: now(), claudeReviewFor: null, finalReviewFixes: 1 },
-      `🔧 최종 PR #${pr.number}에 ${finding.who}이 있어 CI가 통과했지만 반영하지 않았습니다. run 브랜치에서 Claude에게 수정을 맡겼습니다 (1/1). 고친 뒤 Claude가 다시 검수하고, 통과해야 반영합니다.`);
-    await dispatchWork(await loadRun(n), "fix");
-    return;
+    return startFinalReviewFix(run, pr, finding);
   }
   // 2.93.2: Codex 앱이 최종 head를 아직 검수하는 중이면 그 판정을 기다린다(상한 TIMERS.codexAppWaitMin, 지나면 로그를 남기고 반영).
   // 시험장 #222: 앱 검수가 도는 중(10:42:02 표식)에 CI가 먼저 통과해 10:42:27에 합쳐졌고, 앱의 P2는 10:43:30에 왔다.
@@ -1523,6 +1526,17 @@ async function evaluateFinal(pr, n, opts = {}) {
   const ciWord = reused ? "같은 코드의 스텝 CI 통과" : "CI 통과";
   const how = st.risk && st.risk !== "low" ? `자동 모드, ${ciWord}` : `위험 낮음, ${ciWord}`;
   await finishRun(run, `🏁 최종 PR #${pr.number}을 main에 자동 반영했습니다 (${how}). 완료!`);
+}
+
+/**
+ * 2.93.0: 최종 PR 검수 지적을 run 브랜치에서 한 번 고친다. 지적은 앞 스텝 코드일 수 있어 run 전체를 범위로 고치고
+ * (finalReviewFix → prepare의 전용 지시), 재검수도 모든 스텝을 본다. 2.156.0: ciPending이면 CI가 끝나기 전에 바로(evaluateFinal).
+ */
+async function startFinalReviewFix(run, pr, finding, { ciPending = false } = {}) {
+  const why = ciPending ? "CI 결과를 기다리지 않고 바로 고칩니다" : "CI가 통과했지만 반영하지 않았습니다";
+  await save(run, { status: "fixing", pr: pr.number, finalPr: pr.number, finalReviewFix: true, recheck: run.plan.steps.map((x) => x.id), retries: 1, fixFrom: pr.head.sha, requestedAt: now(), claudeReviewFor: null, finalReviewFixes: 1 },
+    `🔧 최종 PR #${pr.number}에 ${finding.who}이 있어 ${why}. run 브랜치에서 Claude에게 수정을 맡겼습니다 (1/1). 고친 뒤 Claude가 다시 검수하고, 통과해야 반영합니다.`);
+  await dispatchWork(await loadRun(run.n), "fix");
 }
 
 /**
@@ -1805,6 +1819,9 @@ async function stalePlans() {
     const last = reviews.at(-1);
     const parsed = C.parsePlan(issue.body);
     const plan = parsed.ok ? parsed.plan : null;
+    // 2.156.0: 120분 전이면 마지막 감사·수정 실행이 실패·건너뜀인지 실행 목록에서 본다(그때만 읽음). 못 읽으면 120분 규칙대로.
+    const runs = R.minutesSince(issue.updated_at) < R.TIMERS.planIdleMin
+      ? await planRuns(issue).catch((e) => (log(`G7 #${issue.number}: plan run list read failed: ${e.message}`), [])) : [];
     const a = R.stalePlan({
       auto: SW().auto, issue, owner: OWNER, autoMark: AUTO_PLAN_MARK, reviews,
       retries: R.staleRetries(comments, OWNER),   // G7 댓글은 소유자 토큰(gh())으로 단다
@@ -1812,10 +1829,16 @@ async function stalePlans() {
       next: last && ["OK", "REVISE"].includes(last.verdict) ? autoNext({ review: last, round: last.round, auto: true, plan }) : null,   // 실패한 감사(ERROR)는 판정이 아님 — plan-review 실행처럼 next 없음
       roundsLeft: reviews.length < MAX_ROUNDS && !(last && plan && reviews.length >= roundCap(plan, last.findings, last.verdict)),
       reviseFailed: !!last && R.reviseNoted(comments, OWNER, last.round),
+      runs, quick: R.quickRetries(comments, OWNER), quickCapNoted: R.quickRetries(comments, OWNER, Date.now(), R.PLAN_QUICK_CAP_MARK) > 0,
+      gated: !!C.gateReason(SW()),
     });
     if (!a) continue;
     const n = issue.number;
-    log(`patrol G7: #${n} ${a.act} — ${a.reason}`);
+    log(`patrol G7: #${n} ${a.act}${a.quick ? ` (quick ${a.quick}/${R.PLAN_QUICK_MAX})` : ""} — ${a.reason}`);
+    if (a.act === "quickCap") {
+      await gh().post(`/issues/${n}/comments`, { body: `${R.PLAN_QUICK_CAP_MARK}\n⏸️ 순찰(G7): ${a.reason}. 같은 원인이 되풀이되는지 확인해 주세요(실행 기록: Actions의 plan-review·plan-revise).` });
+      continue;
+    }
     if (a.act === "close") {
       await gh().post(`/issues/${n}/comments`, { body: `${R.STALE_PLAN_MARK}\n🧹 순찰(G7): 이 자동 계획을 닫습니다 — ${a.reason}. 다음 계획을 새로 씁니다(지금 코드 기준).` });
       await gh().patch(`/issues/${n}`, { state: "closed", state_reason: "not_planned" });
@@ -1823,11 +1846,23 @@ async function stalePlans() {
       continue;
     }
     const what = { review: "감사를 다시 부릅니다", revise: "수정(plan-revise)을 다시 부릅니다", go: "시작(`orch:go`)을 붙입니다" }[a.act];
-    await gh().post(`/issues/${n}/comments`, { body: `${R.STALE_PLAN_MARK}\n🔁 순찰(G7): ${a.reason} — ${what}.` });
+    // 2.156.0: 빠른 다시 부르기는 따로 표시(G7 횟수 PLAN_RETRY_MAX에 넣지 않음, 하루 PLAN_QUICK_MAX번까지).
+    await gh().post(`/issues/${n}/comments`, { body: a.quick
+      ? `${R.PLAN_QUICK_MARK}\n🔁 순찰(G7): ${a.reason} — ${R.TIMERS.planIdleMin}분을 기다리지 않고 ${what} (빠른 다시 부르기 ${a.quick}/${R.PLAN_QUICK_MAX}).`
+      : `${R.STALE_PLAN_MARK}\n🔁 순찰(G7): ${a.reason} — ${what}.` });
     if (a.act === "review") await ro().post("/actions/workflows/plan-review.yml/dispatches", { ref: "main", inputs: { issue: String(n) } });
     if (a.act === "revise") await ro().post("/actions/workflows/plan-revise.yml/dispatches", { ref: "main", inputs: { issue: String(n), final: a.final ? "true" : "false" } });
     if (a.act === "go") await gh().post(`/issues/${n}/labels`, { labels: [C.LABELS.go] });   // 소유자 토큰: 엔진은 소유자 라벨로만 시작
   }
+}
+
+/** G7(2.156.0): 이 계획의 감사·수정 실행 목록(run-name "plan-review #N"·"plan-revise #N"), 계획이 바뀐 때 조금 앞부터. 판정은 R.planRunMissed. */
+async function planRuns(issue) {
+  const since = R.planRunsSince(issue.updated_at);
+  const q = since ? `?created=${encodeURIComponent(`>=${since}`)}` : "";
+  const out = [];
+  for (const wf of ["plan-review.yml", "plan-revise.yml"]) out.push(...(await ro().all(`/actions/workflows/${wf}/runs${q}`)));
+  return out;
 }
 
 /**

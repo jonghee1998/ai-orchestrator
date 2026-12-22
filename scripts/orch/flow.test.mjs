@@ -8,6 +8,8 @@ import { execFileSync } from "node:child_process";
 import * as C from "./core.mjs";
 import { planHash } from "./plan-review.mjs";
 import { PLAN_MARK as AUTO_PLAN } from "./plan-next.mjs";
+import * as R from "./reconcile.mjs";
+const { TIMERS } = R;
 
 const OWNER = { login: "owner", id: 1, type: "User" };
 const CODEX = { login: C.CODEX_BOT.login, id: C.CODEX_BOT.id, type: "Bot" };
@@ -210,6 +212,11 @@ function fakeGitHub() {
       return json(200, { workflow_runs: page > 1 ? [] : (db.reviewRuns ?? []).filter((w) => !status || w.status === status) });
     }
     if (p === "/actions/workflows/plan-next.yml/runs") return json(200, { workflow_runs: page > 1 ? [] : db.nextRuns ?? [] });   // 2.106.0
+    if ((m = /^\/actions\/workflows\/(plan-review|plan-revise)\.yml\/runs$/.exec(p))) {   // 2.156.0: G7 빠른 다시 부르기
+      if (db.planRunsFail) return json(500, { message: "Server Error" });
+      (db.planRunQueries ??= []).push(u.searchParams.get("created"));
+      return json(200, { workflow_runs: page > 1 ? [] : (db.planRuns ?? []).filter((r) => r.display_title.startsWith(`${m[1]} `)) });
+    }
     if (p === "/actions/workflows/claude-work.yml/runs") {
       const status = u.searchParams.get("status");
       return json(200, { workflow_runs: page > 1 ? [] : (db.workRuns ?? []).filter((w) => !status || w.status === status) });
@@ -4935,4 +4942,160 @@ test("2.144.5: 다시 합쳐도 계속 405면(LANE_MERGE_RETRIES번) 예전처�
     db.baseModified = null;
     db.issues[n].state = "closed";
   });
+});
+
+// 2.156.0 허브 #710(plan-revise 실행이 엔진 내려받기 실패로 통째 실패)·#778(plan-review가 주간 잠금으로 건너뜀): 아무도 다시 부르지 않아
+// 순찰 G7(120분)까지 약 2시간씩 멈췄다. 이제 마지막 감사·수정 실행이 실패·건너뜀이면 15분 뒤 다시 부르고, 하루 3번까지.
+test("G7 빠른 다시 부르기 (2.156.0): 수정 실행 실패 15분 뒤 다시 부름, 잠금 중엔 쉬고 풀리면 부름, 하루 3번 뒤 한 번 알리고 120분 규칙", async () => {
+  await withSwitches({ ORCH_AUTO: "on" }, async () => {
+    closeOthers();
+    const BOT = { login: "github-actions[bot]", id: 41898282, type: "Bot" };
+    const mins = (m) => new Date(Date.now() - m * 60000).toISOString();
+    const body = `${AUTO_PLAN}\n${plan(3)}`;
+    const issue = db.newIssue(body, OWNER, { title: "[plan] 수정 실행이 실패한 계획", updated_at: mins(TIMERS.planRunFailMin + 1) });
+    const n = issue.number;
+    db.addComment(n, `<!-- orch-plan-review:v1 ${JSON.stringify({ round: 1, hash: planHash(C.parsePlan(body).plan), verdict: "REVISE", reviewer: "claude", findings: [{ step: 1, severity: "medium", body: "x" }] })} -->`, BOT);
+    db.planRuns = [{ display_title: `plan-revise #${n}`, status: "completed", conclusion: "failure", created_at: mins(TIMERS.planRunFailMin + 1) }];
+    db.planRunQueries = [];
+    const before = db.planRevises?.length ?? 0;
+    // 주간 잠금 중: 다시 불러도 또 건너뛰므로 아무것도 안 함
+    await withSwitches({ ORCH_CLAUDE_LOCK: "Claude 주간 사용량 60% — 잠금" }, () => fire("schedule", {}));
+    assert.equal(db.planRevises?.length ?? 0, before, "잠금 중에는 부르지 않음");
+    // 잠금이 풀린 첫 순찰에서 바로(120분을 기다리지 않음)
+    await fire("schedule", {});
+    assert.deepEqual(db.planRevises.at(-1), { issue: String(n), final: "false" }, "수정을 다시 부름");
+    assert.equal(db.planRevises.length, before + 1);
+    assert.ok(db.comments[n].at(-1).body.startsWith(R.PLAN_QUICK_MARK));
+    assert.match(db.comments[n].at(-1).body, /마지막 plan-revise 실행이 실패\(failure\).*120분을 기다리지 않고 수정\(plan-revise\)을 다시 부릅니다 \(빠른 다시 부르기 1\/3\)/);
+    assert.ok(db.planRunQueries.every((q) => /^>=\d{4}-/.test(q ?? "")), "계획이 바뀐 때 조금 앞부터만 읽음");
+    // 방금 다시 불렀으면(바뀐 시각이 새로움) 기다림
+    issue.updated_at = mins(1);
+    await fire("schedule", {});
+    assert.equal(db.planRevises.length, before + 1, "15분 전엔 다시 부르지 않음");
+    // 다시 실패 → 2번째, 3번째
+    for (const k of [2, 3]) {
+      issue.updated_at = mins(TIMERS.planRunFailMin);
+      await fire("schedule", {});
+      assert.equal(db.planRevises.length, before + k, `${k}번째`);
+    }
+    // 하루 3번 다 씀 → 한 번만 알리고 더 부르지 않음
+    issue.updated_at = mins(TIMERS.planRunFailMin);
+    await fire("schedule", {});
+    assert.equal(db.planRevises.length, before + 3, "상한");
+    assert.ok(db.comments[n].at(-1).body.startsWith(R.PLAN_QUICK_CAP_MARK));
+    assert.match(db.comments[n].at(-1).body, /빠른 다시 부르기를 하루 3번 다 써서 120분 규칙으로 봄/);
+    const said = db.comments[n].length;
+    await fire("schedule", {});
+    assert.equal(db.comments[n].length, said, "상한 알림은 한 번");
+    assert.equal(db.planRevises.length, before + 3);
+    // 120분 규칙은 그대로(G7 보통 다시 부르기 — 빠른 표시는 G7 횟수에 안 들어감)
+    issue.updated_at = mins(TIMERS.planIdleMin);
+    await fire("schedule", {});
+    assert.equal(db.planRevises.length, before + 4);
+    assert.ok(db.comments[n].at(-1).body.startsWith(R.STALE_PLAN_MARK));
+    assert.equal(db.issues[n].state, "open", "빠른 다시 부르기 3번이 G7 다시 부르기 2번을 쓰지 않음(닫지 않음)");
+    issue.state = "closed";
+    db.planRuns = [];
+  });
+});
+
+test("G7 빠른 다시 부르기 (2.156.0): 감사가 건너뜀(성공으로 끝남)이면 다시 감사, 실행 목록을 못 읽거나 보통 멈춤이면 120분 규칙", async () => {
+  await withSwitches({ ORCH_AUTO: "on" }, async () => {
+    closeOthers();
+    const mins = (m) => new Date(Date.now() - m * 60000).toISOString();
+    const issue = db.newIssue(`${AUTO_PLAN}\n${plan(3)}`, OWNER, { title: "[plan] 감사가 건너뛴 계획", updated_at: mins(30) });
+    const n = issue.number;
+    db.planRuns = [{ display_title: `plan-review #${n}`, status: "completed", conclusion: "success", created_at: mins(31) }];
+    const before = db.planReviews?.length ?? 0;
+    db.planRunsFail = true;   // 실행 목록을 못 읽으면 지금처럼(120분)
+    await fire("schedule", {});
+    assert.equal(db.planReviews?.length ?? 0, before, "못 읽으면 앞당기지 않음");
+    db.planRunsFail = false;
+    await fire("schedule", {});
+    assert.deepEqual(db.planReviews.at(-1), { issue: String(n) }, "감사를 다시 부름");
+    // 보통 멈춤(실행이 도는 중) — 앞당기지 않음
+    issue.updated_at = mins(30);
+    db.planRuns = [{ display_title: `plan-review #${n}`, status: "in_progress", conclusion: null, created_at: mins(1) }];
+    await fire("schedule", {});
+    assert.equal(db.planReviews.length, before + 1, "도는 중이면 기다림");
+    issue.state = "closed";
+    db.planRuns = [];
+  });
+});
+
+// 2.156.0 퀀트 #633(지적 06:09:51 → CI 끝 06:17:17, 7.7분)·#612(4.3분): 최종 PR CI가 도는 중이면 검수 FAIL을 보지 않고 기다렸다.
+// 스텝 PR은 2.99.0부터 CI를 기다리지 않고 바로 고친다(core.decide) — 최종 PR도 같은 규칙. 검수 PASS면 지금처럼 CI를 기다린다.
+async function finalizingRun(c) {
+  const h = (x) => `${c}${x}`.repeat(20);
+  closeOthers();
+  const issue = db.newIssue(plan(2));   // 스텝 2개: 스텝 CI 재사용 없이 최종 PR 자기 CI를 기다리는 모양
+  const n = issue.number;
+  await fire("issues", { action: "labeled", label: { name: "orch:go" }, sender: { login: "o" }, issue });
+  db.refs[C.stepBranch(n, 1)] = h("1");
+  await publish(n, "implement", 1);
+  ciPass(h("1"));
+  await codexSays(state(n).pr, h("1"), "completed", false);
+  db.refs[C.stepBranch(n, 2)] = h("2");
+  await publish(n, "implement", 2);
+  ciPass(h("2"));
+  await codexSays(state(n).pr, h("2"), "completed", false);
+  assert.equal(state(n).status, "finalizing");
+  const final = db.issues[state(n).finalPr];
+  db.checks[final.head.sha] = [{ name: "test", status: "in_progress", conclusion: null, html_url: "u" }];   // CI 도는 중
+  return { n, final };
+}
+
+test("2.156.0 final PR: a review FAIL on the head while CI is still running starts the fix right away; PASS keeps waiting for CI; an old head's FAIL is ignored", async () => {
+  const { n, final } = await finalizingRun("a");
+  const dispatches = db.dispatches.length;
+  // 검수 PASS + CI 도는 중 → 기다림(합치지도, 고치지도 않음)
+  await codexSays(final.number, final.head.sha, "completed", false);
+  assert.equal(state(n).status, "finalizing", "PASS: waits for CI as before");
+  assert.ok(!final.merged_at);
+  assert.equal(db.dispatches.length, dispatches);
+  // 옛 head에 대한 FAIL은 지금 head의 판정이 아님
+  await codexSays(final.number, "deadbeef".repeat(5), "completed", true);
+  assert.equal(state(n).status, "finalizing", "a FAIL for another head is not this head's verdict");
+  assert.equal(db.dispatches.length, dispatches);
+  // 지금 head에 Codex 지적 + CI 아직 도는 중 → 바로 수정(예전엔 CI 끝날 때까지 기다림)
+  await codexSays(final.number, final.head.sha, "completed", true, { direct: false });
+  assert.equal(state(n).status, "fixing", "fix starts without waiting for CI");
+  assert.equal(state(n).finalReviewFix, true);
+  assert.deepEqual(state(n).recheck, [1, 2], "the re-check still covers every step");
+  assert.equal(state(n).finalReviewFixes, 1, "same one automatic round as before");
+  assert.deepEqual(db.dispatches.at(-1), { issue: String(n), mode: "fix", step: "2" });
+  assert.match(db.comments[n].at(-1).body, /최종 PR #\d+에 Codex 지적이 있어 CI 결과를 기다리지 않고 바로 고칩니다/);
+  assert.ok(!final.merged_at);
+  // CI가 나중에 끝나도 다시 고치지 않음(이미 수정 중)
+  ciPass(final.head.sha);
+  await ciDone(final.number);
+  assert.equal(db.dispatches.length, dispatches + 1);
+  assert.equal(state(n).status, "fixing");
+});
+
+test("2.156.0 final PR: CI pending + review FAIL waits as before when the one fix round is used up or foreign commits need a whole-PR re-check first", async () => {
+  // 자동 수정 1번을 이미 씀 → 지금처럼 CI를 기다린 뒤 판단(중단)
+  {
+    const { n, final } = await finalizingRun("b");
+    db.issues[n].body += `\n${C.stateMarker({ ...state(n), finalReviewFixes: 1 })}`;
+    const dispatches = db.dispatches.length;
+    await codexSays(final.number, final.head.sha, "completed", true, { direct: false });
+    assert.equal(state(n).status, "finalizing", "no second round, no early block — waits for CI");
+    assert.equal(db.dispatches.length, dispatches);
+    ciPass(final.head.sha);
+    await ciDone(final.number);
+    assert.equal(state(n).status, "blocked", "after CI the finding still blocks as 'final' (unchanged)");
+    assert.equal(state(n).blockKind, "final");
+  }
+  // 엔진 밖 커밋이 있음 → 지적 수정을 앞당기지 않음(CI 뒤 전체 재검수가 먼저, 2.100.4 순서 그대로)
+  {
+    const { n, final } = await finalizingRun("c");
+    const human = { sha: final.head.sha, commit: { committer: { name: "Someone" }, message: "직접 푸시" }, parents: [{}] };
+    db.compareCommits = { [final.head.sha]: [human] };
+    const dispatches = db.dispatches.length;
+    await codexSays(final.number, final.head.sha, "completed", true, { direct: false });
+    assert.equal(state(n).status, "finalizing");
+    assert.equal(db.dispatches.length, dispatches);
+    db.compareCommits = null;
+  }
 });
