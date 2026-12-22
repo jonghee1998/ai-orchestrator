@@ -30,7 +30,7 @@ test("2.167.0 [빈 값] timeShape·hookRecord: 빈 명령·이상한 입력은 '
   assert.deepEqual(hookRecord({ hook_event_name: "PreToolUse", tool_name: "Read", tool_use_id: "a", tool_input: { file_path: "/secret/x" } }, 5), { t: 5, e: "pre", id: "a", tool: "Read", shape: "Read" }, "파일 경로는 안 남김");
 });
 
-test("2.167.0 [겹침] summarize: 앞뒤를 tool_use_id로 짝짓고, 동시에 돈 호출도 따로 세며, 끝나지 않은 호출은 마지막 시각까지", () => {
+test("2.167.0 [겹침] summarize: 앞뒤를 tool_use_id로 짝짓고, 동시에 돈 호출도 따로 세며, 끝나지 않은 호출은 다음 호출까지(2.174.0)", () => {
   const L = [
     { t: 0, e: "pre", id: "a", shape: "npm test" },
     { t: 100, e: "pre", id: "b", shape: "Read" },
@@ -44,7 +44,7 @@ test("2.167.0 [겹침] summarize: 앞뒤를 tool_use_id로 짝짓고, 동시에 
   const npm = s.rows.find((r) => r.shape === "npm test");
   assert.equal(npm.n, 2);
   assert.equal(npm.open, 1, "c는 끝나지 않음");
-  assert.equal(npm.ms, 420_000 + (500_010 - 430_000));
+  assert.equal(npm.ms, 420_000 + (500_000 - 430_000), "c는 다음 호출 d가 시작한 때까지");
   assert.equal(s.rows[0].shape, "npm test", "오래 걸린 순");
   assert.equal(s.calls, 4);
 });
@@ -152,6 +152,28 @@ test("2.167.0 [잘림] hook 모드: 큰 파일을 쓰는 도구 입력(3MB)도 �
   const line = fs.readFileSync(log, "utf8").trim();
   assert.match(line, /"shape":"Write"/);
   assert.ok(line.length < 300, "기록 줄은 짧음(내용 안 남김)");
+});
+
+test("2.174.0 [버그] 끝나지 않은 호출(권한에 막혀 뒤 기록이 없음)은 다음 호출까지만 세고, 뒤에 아무것도 없을 때만 끝까지 — 퀀트 #666 검수 `mkdir && …` 1분 05초", () => {
+  const L = [
+    { t: 0, e: "pre", id: "x", shape: "mkdir && echo" },          // 막힘: 뒤 기록 없음
+    { t: 3_000, e: "pre", id: "y", shape: "git diff" },
+    { t: 4_000, e: "post", id: "y", shape: "git diff" },
+    { t: 65_000, e: "pre", id: "z", shape: "Write" },
+    { t: 65_010, e: "post", id: "z", shape: "Write" },
+  ];
+  const s = summarize(L);
+  const blocked = s.rows.find((r) => r.shape === "mkdir && echo");
+  assert.deepEqual(blocked, { shape: "mkdir && echo", ms: 3_000, n: 1, open: 1, fail: 0 }, "예전엔 65초 10ms로 셈");
+  // [경계] 같이 부른 호출(1초 안의 앞 기록)은 건너뛰고 그다음 기록까지 — 1초 딱이면 건너뜀, 넘으면 끝
+  const batch = summarize([{ t: 0, e: "pre", id: "a", shape: "A" }, { t: 1_000, e: "pre", id: "b", shape: "B" }, { t: 1_001, e: "post", id: "b", shape: "B" }, { t: 9_000, e: "pre", id: "c", shape: "C" }, { t: 9_001, e: "post", id: "c", shape: "C" }]);
+  assert.equal(batch.rows.find((r) => r.shape === "A").ms, 1_001);
+  // [경로] 정말 끝까지 걸린 호출(뒤에 아무 기록 없음)은 끝 시각까지 그대로
+  const hang = summarize([{ t: 0, e: "post", id: "q", shape: "ls" }, { t: 10_000, e: "pre", id: "n", shape: "npm test" }], { endMs: 610_000 });
+  assert.equal(hang.rows.find((r) => r.shape === "npm test").ms, 600_000);
+  // 다음 기록이 끝 시각보다 뒤면(이상한 끝 시각) 끝 시각까지
+  const early = summarize([{ t: 0, e: "pre", id: "a", shape: "A" }, { t: 50_000, e: "post", id: "z", shape: "Z" }], { endMs: 20_000 });
+  assert.equal(early.rows.find((r) => r.shape === "A").ms, 20_000);
 });
 
 test("2.167.0 [실패] 실패한 도구 호출(PostToolUseFailure)도 끝으로 세고 실패 횟수를 따로 보여 줌 — 안 세면 끝나지 않은 호출로 시간이 부풀음", () => {
