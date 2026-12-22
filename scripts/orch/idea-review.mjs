@@ -29,14 +29,16 @@ export function latestReview(comments) {
   return found;
 }
 
-export function decide({ issue, comments, env, hasCodexKey, force = false }) {
+export function decide({ issue, comments, env, hasCodexKey, codexLimitedUntil = null, force = false, nowMs = Date.now() }) {
   if (issue.pull_request) return { skip: true, reason: "PR" };
   if (!String(issue.title ?? "").toLowerCase().startsWith(IDEA_PREFIX)) return { skip: true, reason: "아이디어 Issue 아님" };
   if (issue.state !== "open") return { skip: true, reason: "닫힌 아이디어" };
   const hash = ideaHash(issue.title, issue.body);
   const prev = latestReview(comments);
   const sw = C.readSwitches(env);
-  const codex = sw.codex && hasCodexKey;
+  // 2.150.0: Codex 한도 메모(라벨 orch:codex-limit)도 본다 — 전에는 스위치·열쇠만 봐서 한도 중에도 Codex를 불러 실패했다.
+  // "지금 Codex를 쓸 수 있나"는 core.codexUsable 한 곳 판단(계획 감사·스텝 검수·PM PR 반영과 같음).
+  const codex = C.codexUsable({ sw, hasKey: !!hasCodexKey, memoUntil: codexLimitedUntil, nowMs }).ok;
   // Same text already reviewed: only re-run when Codex was missing then and is available now (or forced).
   if (prev?.hash === hash && !force && !(prev.codexPending && codex)) return { skip: true, reason: "이미 의견을 냄 (본문 변경 없음)" };
   if (sw.paused) return { skip: true, reason: "전체 일시정지 중" };
@@ -151,7 +153,8 @@ async function prepare() {
   const owner = env.GITHUB_REPOSITORY.split("/")[0];
   if (issue.user?.login !== owner) { setOutput("skip", "true"); setOutput("reason", "소유자가 쓴 아이디어만 받음"); return; }
   const comments = await gh.all(`/issues/${n}/comments?per_page=100`);
-  const d = decide({ issue, comments, env, hasCodexKey: C.hasCodexKey(env), force: env.FORCE === "true" });
+  const memo = C.codexLimitMemo(await gh.get(`/labels/${encodeURIComponent(C.CODEX_LIMIT_LABEL)}`, { allow404: true }).catch(() => null));   // 2.150.0: plan-review와 같게
+  const d = decide({ issue, comments, env, hasCodexKey: C.hasCodexKey(env), codexLimitedUntil: memo, force: env.FORCE === "true" });
   if (d.skip) { console.log(`[idea] skip #${n}: ${d.reason}`); setOutput("skip", "true"); setOutput("reason", d.reason); return; }
   const tmp = env.RUNNER_TEMP ?? ".";
   fs.writeFileSync(path.join(tmp, "idea-codex-prompt.md"), codexPrompt(d));

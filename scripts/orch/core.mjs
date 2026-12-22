@@ -461,7 +461,7 @@ export function resolveModel(pick, sw) {
  */
 export function pickImpl(st, sw, nowMs = Date.now()) {
   const until = st?.claudeLimitedUntil ? Date.parse(st.claudeLimitedUntil) : NaN;
-  return sw.codex && sw.codexDev && until > nowMs && !codexLimited(st, nowMs) ? "codex" : "claude";
+  return sw.codexDev && until > nowMs && codexUsable({ sw, st, nowMs }).ok ? "codex" : "claude";   // 2.150.0: Codex를 쓸 수 있나는 codexUsable 한 곳
 }
 
 /** Claude is usage-limited right now (per the run state). */
@@ -576,6 +576,29 @@ export function fullWithoutReset(limits) {
 export function codexLimitUntil({ memoLabel = null, quota = null, nowMs = Date.now() } = {}) {
   const ts = [codexLimitMemo(memoLabel, nowMs), quota ? exhaustedUntil(quota, nowMs) : null].filter(Boolean);
   return ts.length ? ts.sort().at(-1) : null;
+}
+
+/**
+ * 2.150.0 한 곳 판단 — "지금 Codex로 검수할 수 있나?"
+ * 전에는 스텝 검수(main)·계획 감사(plan-review)·PM PR 반영(pm-merge)·아이디어함(idea-review)·주간 회고(retro)·Codex 구현 넘김(pickImpl)·
+ * Codex 미리 검수(main prepare)가 이 판단을 따로 해서, 아이디어함만 한도 메모를 안 보고 한도 중에도 Codex를 불렀다.
+ * 이제 모두 이 함수 하나를 부른다. 부르는 쪽은 자기 입력(스위치·열쇠·run 상태·메모)만 넣는다.
+ *  - sw: 스위치(readSwitches). sw.codex가 OFF거나 sw가 없으면 "off".
+ *  - st: run 상태. codexLimitedUntil이 아직 안 지났으면 한도(codexLimitWhy "login"이면 로그인 없음). 없으면 null.
+ *  - memoLabel: 저장소 라벨 orch:codex-limit 그대로(설명의 시각, 8일 넘게 먼 것은 무시 — codexLimitMemo).
+ *  - memoUntil/memoWhy: 라벨 대신 이미 읽어 둔 메모 시각·이유(지금보다 뒤일 때만 한도).
+ *  - hasKey: 직접 Codex 실행 로그인 열쇠가 있나. false일 때만 "no_key"(모름 = 있다고 봄). Codex 앱만 쓰는 곳은 안 넣는다.
+ * 순서: OFF → 한도·로그인(run 상태 → 라벨 → 읽어 둔 시각) → 열쇠 없음. 시각이 이상하거나(NaN·잘못된 글) nowMs가 숫자가 아니면 한도로 보지 않는다.
+ * @returns {{ok: boolean, why: "off"|"limit"|"login"|"no_key"|null, until: string|null}}
+ */
+export function codexUsable({ sw = null, hasKey = true, st = null, memoLabel = null, memoUntil = null, memoWhy = null, nowMs = Date.now() } = {}) {
+  if (!sw?.codex) return { ok: false, why: "off", until: null };
+  if (codexLimited(st, nowMs)) return { ok: false, why: st.codexLimitWhy === "login" ? "login" : "limit", until: String(st.codexLimitedUntil) };
+  const fromLabel = memoLabel ? codexLimitMemo(memoLabel, nowMs) : null;
+  if (fromLabel) return { ok: false, why: codexMemoWhy(memoLabel), until: fromLabel };
+  if (memoUntil && codexLimited({ codexLimitedUntil: memoUntil }, nowMs)) return { ok: false, why: memoWhy === "login" ? "login" : "limit", until: String(memoUntil) };
+  if (hasKey === false) return { ok: false, why: "no_key", until: null };
+  return { ok: true, why: null, until: null };
 }
 
 /** Codex root-cause prompt for a step that failed review twice (read-only; the fixer gets its answer). */

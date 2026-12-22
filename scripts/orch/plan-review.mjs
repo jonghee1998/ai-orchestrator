@@ -73,7 +73,8 @@ export function decide({ issue, comments, env, hasCodexKey, codexLimitedUntil = 
   // 2.143.0 화면 시안: AI 감사 없이 자동 검사(lintPlan: 한 단계·화면 파일만)로만 판정한다 — 사진까지 빨리 가게.
   if (parsed.plan.kind === "mockup") return { skip: false, round: prev.length + 1, reviewer: "mechanical", hash, plan: parsed.plan, previous: prev.at(-1) ?? null };
   // 2.36.0: 저장소 Codex 한도 메모가 아직 유효하면 Codex를 시도하지 않고 바로 Claude가 감사한다.
-  const codexOk = sw.codex && hasCodexKey && !C.codexLimited({ codexLimitedUntil }, nowMs);
+  // 2.150.0: "지금 Codex를 쓸 수 있나"는 core.codexUsable 한 곳 판단.
+  const codexOk = C.codexUsable({ sw, hasKey: !!hasCodexKey, memoUntil: codexLimitedUntil, nowMs }).ok;
   const reviewer = codexOk ? "codex" : sw.opus ? "claude" : null;
   if (!reviewer) return { skip: true, reason: "감사할 모델이 없음 (Codex·Opus 모두 사용 불가)" };
   return { skip: false, round: prev.length + 1, reviewer, hash, plan: parsed.plan, previous: prev.at(-1) ?? null };
