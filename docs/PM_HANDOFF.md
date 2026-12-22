@@ -5,7 +5,7 @@ _마지막 갱신: 2026-12-18 (KST)_
 새 대화를 시작하면 PM(Claude)은 이 파일, 사용자 지침 장부 `docs/pm/rules.md`, 각 프로젝트 저장소의 `docs/PM_HANDOFF.md`를 먼저 읽는다. 사용자가 새 지침(일정·하지 마·방식)을 주면 그 자리에서 장부에 원문으로 한 줄 넣고, 주간 점검은 `docs/pm/weekly-review.md`에 남긴다.
 
 ## 현재 상태
-- 상황판 v2.146.7 (엔진 <!-- gen:engine-version -->2.151.0<!-- /gen:engine-version -->). 최근 반영 내용:
+- 상황판 v2.146.7 (엔진 <!-- gen:engine-version -->2.152.0<!-- /gen:engine-version -->). 최근 반영 내용:
   - 상황판 2.146.7: 건강검진 checkRepo가 순찰·실행 실패·지킴이·호출 파일 조회 하나의 실패로 이미 읽은 결과를 버리던 것을 고침(일부만 읽힌 순찰은 36회 이상일 때만 판정, 실행 실패를 못 읽어도 순찰은 판정). 재발 방지: `scripts/health.test.mjs`.
   - 상황판 2.146.6: 건강검진이 같은 묶음에서 실패→성공→실패일 때 앞 실패를 미회복으로 세던 것을 실패마다 판정하도록 고침. 재발 방지: `scripts/health.test.mjs`.
   - 상황판 2.146.5: 엔진 카나리가 시험장 주간 잠금 대기 시간을 2시간 제한·다시 붙이기 판단에서 뺌(잠금이 풀린 직후 fail 하던 것), 대기 기록이 깨지면 바로 중단. 재발 방지: `scripts/canary.test.mjs`.
@@ -15,6 +15,7 @@ _마지막 갱신: 2026-12-18 (KST)_
   - 2.106.2 "주간 잠금 선택 칸 높이 낮춤": 사용자 12-18 "높이를 한 8%만 줄여볼래? 사실 지금은 너무높아", 44px 사진에 "좀만 더 줄여줘" → select `h-12`(48px) → `h-10`(40px), `leading-[2.5rem]`. 재발 방지: `scripts/screens/run.mjs`가 크롬 360·390·430과 WebKit 360·390에서 높이 40~42px(`CAP_MIN_H`·`CAP_MAX_H`) 밖이면 실패(얇음·너무 높음 둘 다), `scripts/screens-webkit.test.mjs`.
   - 지킴이 2.146.2: 먼저 돌던 지킴이가 다른 지킴이 코드면 새 지킴이가 물러나지 않음(11:32 새 코드로 넘겼는데 옛 지킴이 때문에 물러난 일).
   - 지킴이 2.146.1: 시험장 시험 스위치(주간 잠금 흉내)가 끝나 시험장 묶음이 사라져도 프로젝트 묶음 잠금으로 판단해 깨움(시험장 #925에서 못 깨운 것).
+  - 엔진 2.152.0: 여러 파일에 복사돼 있던 작은 코드 셋을 한 곳으로(주간 플러그인 점검 구조 점검 추천, 사용자 승인). GitHub 출력 쓰기 → `scripts/orch/gh-output.mjs`(setOutput 11벌 + 한 줄 쓰기 7곳 + diag 1곳, 늘 여러 줄 형식·crypto 구분자·값과 겹치면 다시 뽑기·이름 검사), 시각 읽기 → `scripts/orch/iso-time.mjs`(health isoTime·deploy-verify commitTime), 주간 회고 AI 답 읽기 → core.parseAiJson. 재발 방지: `shared-helpers.test` 10개(경우 표·폴더 복사 CLI·다시 만들면 실패하는 소스 검사).
   - 엔진 2.151.0: '데이터 파일인가'를 `scripts/orch/data-files.mjs` `isDataFile`·`dataFileReason` 한 규칙으로(화면 시안 검사·데이터 테스트 고르기·설정 점검 U4·최종 검사 기다림이 같은 답). 데이터 = db·database·migration(s)·supabase·fixture(s)·api 폴더(어느 깊이든), 맨 위·src/의 data·dataset(s) 폴더, .py·.ipynb·.sql·.csv 등 데이터 형식, requirements*.txt, 저장소 dataPaths·heavyTestPaths. 시안은 package.json·테스트·scripts/를 '화면 파일이 아님'(`isNotScreenFile`)으로 따로 막음. 계기: 12-22 주간 점검(두 목록 어긋남). 재발 방지: data-files.test(이상한 경로·세 곳 같은 답·자기 목록 다시 만들면 실패).
   - 엔진 2.150.0: "지금 Codex로 검수할 수 있나" 판단을 core.codexUsable 한 곳으로(스텝 검수·계획 감사·PM PR 반영·아이디어함·회고·Codex 구현 넘김·Codex 미리 검수). 아이디어함이 한도 메모(orch:codex-limit)를 안 보던 것, PM PR이 Codex 앱 검수 '진행 중' 멈춤을 끝없이 기다리던 것(이제 codexAppWaitMin 15분 뒤 Claude 대체 검수, 스텝과 같은 규칙) 고침. 재발 방지: codex-usable.test(경우·경계·부르는 곳이 따로 판단하면 실패).
   - 엔진 2.149.1: 큰 스텝 미리 검수 기준 100 → 60줄(시험장 90줄 단계가 바꾸기 전·후 모두 미리 검수 없이 1차 FAIL, #969·#976). 재발 방지: prereview.test 경계 59·60·90줄.

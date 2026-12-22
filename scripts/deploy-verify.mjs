@@ -5,6 +5,7 @@
 //   drift           — 실제 주소 빌드 커밋과 main 사이에 화면 변경이 30분 넘게 남아 있으면 알림 (health.yml)
 // 실패·어긋남은 허브의 [deploy] Issue(라벨 orch:deploy) 하나에 적고, 맞으면 그 Issue를 닫는다.
 import { execFileSync } from "node:child_process";
+import { isoTime } from "./orch/iso-time.mjs";
 
 /** 화면(상황판 앱) 빌드에 들어가는 파일. 엔진(scripts/·.github/)·문서만 바뀐 건 10개마다 배포 그대로. 한 곳에서만 정한다.
  *  docs/projects.json은 src/lib/orch/registry.ts가 빌드 때 묶어 상황판 프로젝트 목록을 만드므로 화면 파일이다
@@ -46,20 +47,11 @@ export const screenCommits = (commits) => commits.filter((c) => screenFiles(c.fi
 
 /** 커밋 시각이 now보다 이만큼(5분)까지 앞서면 시계 오차로 보고 now로 친다. 더 앞서면 믿을 수 없는 시각. */
 export const DRIFT_FUTURE_SKEW_MS = 300000;
-const COMMIT_TIME_RE = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2}):(\d{2})(\.\d{1,9})?(Z|[+-](\d{2}):(\d{2}))$/;
-const daysInMonth = (y, m) => (m === 2 ? ((y % 4 === 0 && y % 100 !== 0) || y % 400 === 0 ? 29 : 28) : [4, 6, 9, 11].includes(m) ? 30 : 31);
-
 /** 커밋 시각(밀리초). 시간대 있는 ISO 8601 문자열이고 실제 있는 날짜일 때만 읽는다. 그 밖(문자열 아님·형식 다름·없는 날짜)과
  *  now+5분 넘는 미래는 NaN(= 날짜 모름 → 경고 쪽). 5분 이내 미래는 now. now가 유한한 숫자가 아니면 NaN. */
 export function commitTime(value, now) {
   if (typeof now !== "number" || !Number.isFinite(now)) return NaN;
-  if (typeof value !== "string") return NaN;
-  const m = COMMIT_TIME_RE.exec(value);
-  if (!m) return NaN;
-  const [y, mo, d, h, mi, s] = m.slice(1, 7).map(Number);
-  if (mo < 1 || mo > 12 || d < 1 || d > daysInMonth(y, mo) || h > 23 || mi > 59 || s > 59) return NaN;
-  if (m[8] !== "Z" && (Number(m[9]) > 23 || Number(m[10]) > 59)) return NaN;
-  const t = Date.parse(value);
+  const t = isoTime(value);   // 2.152.0: 형식·날짜 검사는 scripts/orch/iso-time.mjs 한 곳(건강검진과 같은 함수)
   if (!Number.isFinite(t)) return NaN;
   if (t > now + DRIFT_FUTURE_SKEW_MS) return NaN;
   return t > now ? now : t;

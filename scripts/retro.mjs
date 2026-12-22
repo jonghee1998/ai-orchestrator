@@ -7,7 +7,6 @@
 //   node scripts/retro.mjs publish      → Issue 본문 갱신, 필요하면 [idea] 등록·다시 실행 예약
 import fs from "node:fs";
 import path from "node:path";
-import crypto from "node:crypto";
 import { fileURLToPath } from "node:url";
 import * as C from "./orch/core.mjs";
 import { client } from "./orch/github.mjs";
@@ -17,6 +16,7 @@ import { readUsage } from "./orch/usage.mjs";
 import { loadToolUsage, unusedSection } from "./orch/tool-usage.mjs";
 import { patrolRepos } from "./keeper.mjs";
 import { loadPmLedger, ledgerSection } from "./pm-ledger.mjs";
+import { outputWriter } from "./orch/gh-output.mjs";
 
 export const RETRO_LABEL = "orch:retro";
 const MARK_RE = /<!-- orch-retro:v1 (\{[^<>\n]*\}) -->/;
@@ -330,7 +330,7 @@ export function claudePrompt(data, codex, prev) {
   ].filter(Boolean).join("\n\n");
 }
 
-const parseJsonText = (t) => { try { return JSON.parse(String(t ?? "").trim().replace(/^```(?:json)?\s*/i, "").replace(/```\s*$/, "")); } catch { return null; } };
+const parseJsonText = (t) => C.parseAiJson(t);   // 2.152.0: AI 답 다듬기·읽기는 core.mjs 한 곳(다른 다섯 곳과 같음)
 const ROLES = ["PM", "구현", "검수", "운영"];
 const s = (v, n) => String(v ?? "").replace(/\s+/g, " ").trim().slice(0, n);
 
@@ -576,12 +576,7 @@ export async function loadActions(gh, since, until) {
 
 const env = process.env;
 const tmp = () => env.RUNNER_TEMP ?? ".";
-function setOutput(key, value) {
-  const v = String(value ?? "");
-  if (!env.GITHUB_OUTPUT) return console.log(`[retro] ${key}=${v.slice(0, 200)}`);
-  const delim = `RETRO_${crypto.randomBytes(6).toString("hex")}`;
-  fs.appendFileSync(env.GITHUB_OUTPUT, `${key}<<${delim}\n${v}\n${delim}\n`);
-}
+const setOutput = outputWriter("retro");   // 2.152.0: GitHub 출력 쓰기는 gh-output.mjs 한 곳
 
 async function findIssue(gh, week) {
   const list = await gh.all(`/issues?labels=${encodeURIComponent(RETRO_LABEL)}&state=all&per_page=30`);
