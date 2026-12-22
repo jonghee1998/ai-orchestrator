@@ -511,7 +511,8 @@ export async function loadRepo(token, repo, since, until, mk = client) {
   for (const it of items) {
     if ((it.comments ?? 0) === 0) { it.comments = []; continue; }
     const cs = await gh.all(`/issues/${it.number}/comments?since=${encodeURIComponent(since)}&per_page=100`);
-    it.comments = cs.filter((c) => c.created_at < until).map((c) => ({ created_at: c.created_at, body: c.body }));
+    // 2.157.0: 작성자(user)도 남긴다 — 통계는 믿는 작성자 기록만 세므로(core.engineLogComments·previousReviews), 버리면 모든 기록이 빠진다.
+    it.comments = cs.filter((c) => c.created_at < until).map((c) => ({ created_at: c.created_at, body: c.body, user: c.user ? { login: c.user.login, id: c.user.id, type: c.user.type } : null }));
   }
   const m = summarizeRepo(repo, items, since, until);
   if (items.length >= 1000) m.partial = true;

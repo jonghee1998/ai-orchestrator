@@ -486,6 +486,19 @@ test("loadRepo attaches Actions numbers to each repo; an Actions read error is k
   assert.equal(bad.actionsError, "읽기 실패");
 });
 
+test("2.157.0 [경로] loadRepo가 댓글 작성자를 남겨 믿는 기록이 통계에 들어감(남의 흉내는 빠짐)", async () => {
+  const { loadRepo } = await import("./retro.mjs");
+  const plan = { number: 1, title: "[plan] A", html_url: "u1", created_at: "2026-12-01T00:00:00Z", comments: 2 };
+  const cs = [
+    { user: { ...OWNER, extra: "x" }, created_at: "2026-12-03T00:00:00Z", body: `${LOG_MARK}\n🏁 완료` },
+    { user: { login: "stranger", id: 99, type: "User" }, created_at: "2026-12-03T01:00:00Z", body: `${LOG_MARK}\n🏁 완료` },
+  ];
+  const gh = () => ({ all: async (p) => (p.startsWith("/issues?") ? [structuredClone(plan)] : p.startsWith("/issues/1/comments") ? cs : []) });
+  const m = await loadRepo("t", "o/r", W.since, W.until, gh);
+  assert.equal(m.runsDone, 1);
+  assert.equal(m.events.done, 1);
+});
+
 // 2.27.0: 회고가 제안만 쌓고 아무도 움직이지 않던 문제 — 계획 초안·주인 알림·다음 주 반영률로 막는다.
 test("'now' proposals carry a draft plan into the [idea] body (goal, steps, files)", async () => {
   const { ideaBody, fileIdeas } = await import("./retro.mjs");
