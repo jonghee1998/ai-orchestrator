@@ -193,6 +193,7 @@ function fakeGitHub() {
     }
     if ((m = /^\/commits\/([a-f0-9]+)$/.exec(p))) return db.commitInfo?.[m[1]] ? json(200, db.commitInfo[m[1]]) : json(404, {});   // 2.120.0: 커밋 부모·tree
     if ((m = /^\/commits\/([a-f0-9]+)\/check-runs$/.exec(p))) return json(200, { check_runs: page > 1 ? [] : db.checks[m[1]] ?? [] });
+    if ((m = /^\/check-runs\/(\d+)\/annotations$/.exec(p))) return json(200, page > 1 ? [] : db.annotations?.[m[1]] ?? []);   // 2.162.0 tests-needed 판단 알림
     if (p === "/actions/workflows/claude-work.yml/dispatches") { db.dispatches.push(body.inputs); return json(204); }
     if (p === "/actions/workflows/claude-review.yml/dispatches") {
       if (db.failReviewDispatch > 0) { db.failReviewDispatch--; return json(500, { message: "Server Error" }); }
@@ -4369,6 +4370,42 @@ test("2.115.0 스텝 1개 계획: 최종 PR이 같은 코드(스텝 squash 하�
     }
   } finally {
     db.finalSha = null; db.compareCommits = null; db.behindBy = 0; db.unmergeableOnce = false;
+    if (saved === undefined) delete process.env.ORCH_READ_WAIT_MS; else process.env.ORCH_READ_WAIT_MS = saved;
+  }
+});
+
+test("2.162.0 [경로] 최종 PR 본문: 마지막 스텝 PR 검사가 같은 tree로 전체 테스트를 통과했으면 재사용 표식, 아니면 없음", async () => {
+  const saved = process.env.ORCH_READ_WAIT_MS;
+  process.env.ORCH_READ_WAIT_MS = "0";
+  const TREE = "e".repeat(40);
+  const open = async (s, notice, { conclusion = "success", tree = TREE } = {}) => {
+    closeOthers();
+    const issue = db.newIssue(plan(1));
+    const n = issue.number;
+    await fire("issues", { action: "labeled", label: { name: "orch:go" }, sender: { login: "o" }, issue });
+    db.refs[C.stepBranch(n, 1)] = s;
+    await publish(n, "implement", 1);
+    const pr1 = state(n).pr;
+    const squash = sha("5");
+    db.issues[pr1].merge_commit_sha = squash;
+    db.compareCommits = { [C.runBranch(n)]: [{ sha: squash, commit: { committer: { name: "GitHub" }, message: `[run #${n}] Step 1: 스텝1 (#${pr1})` }, parents: [{}] }] };
+    (db.commitInfo ??= {})[squash] = { sha: squash, commit: { tree: { sha: tree } }, parents: [{ sha: sha("4") }] };
+    db.checks[s] = [{ id: 7700 + n, name: "test", status: "completed", conclusion, html_url: "u", app: { slug: "github-actions" }, output: { annotations_count: notice ? 1 : 0 }, started_at: "2026-12-22T00:00:00Z" }];
+    (db.annotations ??= {})[7700 + n] = notice ? [{ title: "orch-tests-needed", message: JSON.stringify({ v: 1, ...notice }) }] : [];
+    await codexSays(pr1, s, "completed", false);
+    return db.issues[state(n).finalPr];
+  };
+  try {
+    const on = await open("a1".repeat(20), { full: true, tree: TREE });
+    assert.match(on.body, /<!-- orch-ci-reuse:v1 \{"head":"5{40}","tree":"e{40}","pr":\d+\} -->/);
+    const light = await open("a2".repeat(20), { full: false, tree: TREE });
+    assert.doesNotMatch(light.body, /orch-ci-reuse/, "스텝은 가벼운 검사만 돎");
+    const other = await open("a3".repeat(20), { full: true, tree: TREE }, { tree: "f".repeat(40) });
+    assert.doesNotMatch(other.body, /orch-ci-reuse/, "코드가 다름");
+    const none = await open("a4".repeat(20), null);
+    assert.doesNotMatch(none.body, /orch-ci-reuse/, "옛 엔진 검사(알림 없음)");
+  } finally {
+    db.compareCommits = null;
     if (saved === undefined) delete process.env.ORCH_READ_WAIT_MS; else process.env.ORCH_READ_WAIT_MS = saved;
   }
 });

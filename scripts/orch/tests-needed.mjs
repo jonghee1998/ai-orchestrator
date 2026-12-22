@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// 전체(무거운) 테스트가 필요한지 판단 (엔진 2.101.0). 결정적, AI 호출 없음.
+// 전체(무거운) 테스트가 필요한지 판단 (엔진 2.101.0). 결정적, AI 호출 없음. 2.162.0: 최종 PR은 스텝 PR이 같은 코드로 전체 테스트를 통과했으면 건너뜀(ci-reuse.mjs).
 //   node tests-needed.mjs [base-ref]   → GITHUB_OUTPUT full=true|false, 이유는 표준 출력·실행 요약
 // 기준은 '데이터를 건드렸나'(사람 결정 2026-12-18 "매매 로직이라기보단 데이터를 건들때를 기준으로 나눠야지").
 // 퀀트는 무엇을 바꾸든 스텝마다 파이썬 테스트 1,844개(4~7.5분)를 다 돌렸다. 화면만 바꾼 스텝엔 그 테스트가 볼 것이 없다.
@@ -20,6 +20,7 @@ import { builtinModules } from "node:module";
 import { globRe } from "./doc-sync.mjs";
 import { dataFileReason } from "./data-files.mjs";   // 2.151.0 데이터 파일 판단은 이 한 규칙만
 import { writeOutputs } from "./gh-output.mjs";   // 2.152.0 GitHub 출력 쓰기는 한 곳
+import { noticeLine, reuseFromEvent } from "./ci-reuse.mjs";   // 2.162.0 최종 PR 검사 재사용
 
 /** 바뀌면 언제나 전체: 검사 설정·의존성 목록. */
 export const ALWAYS = [".github/workflows/ci.yml", "docs/impact-map.json", "package.json", "package-lock.json", "requirements.txt", "pyproject.toml"];
@@ -507,6 +508,15 @@ function changedFiles(base) {
   }
 }
 
+/** 2.162.0: 지금 체크아웃된 코드의 tree sha(PR 검사면 합친 모양). 못 읽으면 null. */
+function gitTree() {
+  try { return execFileSync("git", ["rev-parse", "HEAD^{tree}"], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }).trim() || null; } catch { return null; }
+}
+/** 2.162.0: GitHub 이벤트 내용(GITHUB_EVENT_PATH). 없거나 못 읽으면 null. */
+function readEvent() {
+  try { return process.env.GITHUB_EVENT_PATH ? JSON.parse(fs.readFileSync(process.env.GITHUB_EVENT_PATH, "utf8")) : null; } catch { return null; }
+}
+
 if (import.meta.url === pathToFileURL(process.argv[1] ?? "").href) {
   const base = process.argv[2] || "origin/main";
   let map = {};
@@ -529,9 +539,18 @@ if (import.meta.url === pathToFileURL(process.argv[1] ?? "").href) {
     impactGrew = g.ok;
     console.log(`impact-map 변경 판단: ${g.why}`);
   }
-  const r = decide({ changed, lightPaths, dataPaths: map.dataPaths ?? [], event: process.env.GITHUB_EVENT_NAME, refs, mode, deps, heavyGlobs: map.heavyTestPaths ?? [], impactGrew });
+  let r = decide({ changed, lightPaths, dataPaths: map.dataPaths ?? [], event: process.env.GITHUB_EVENT_NAME, refs, mode, deps, heavyGlobs: map.heavyTestPaths ?? [], impactGrew });
+  // 2.162.0: 지금 검사하는 코드의 tree. 최종 PR이면 스텝 PR이 같은 tree로 전체 테스트를 이미 통과했는지(엔진이 PR 본문에 남긴 표식) 본다.
+  const tree = gitTree();
+  if (r.full) {
+    const reuse = reuseFromEvent({ event: readEvent(), tree, repo: process.env.GITHUB_REPOSITORY, owner: process.env.GITHUB_REPOSITORY_OWNER });
+    if (reuse.ok) r = { full: false, tests: [], why: `${reuse.why} — 전체 테스트는 다시 돌리지 않음(가벼운 검사·빌드는 그대로)` };
+    else console.log(`최종 PR 검사 재사용 안 함: ${reuse.why}`);
+  }
   const line = `전체 테스트 ${r.full ? "실행" : "건너뜀(가벼운 검사만)"}: ${r.why}${r.tests?.length ? ` (${r.tests.join(", ")})` : ""}`;
   console.log(line);
+  // 2.162.0: 판단과 tree를 알림으로 남긴다 → 이 검사의 annotation. 엔진이 최종 PR을 열 때 읽는다(ci-reuse.mjs).
+  console.log(noticeLine({ full: r.full, tree }));
   writeOutputs({ full: r.full, tests: (r.tests ?? []).join(" ") });
   if (process.env.GITHUB_STEP_SUMMARY) fs.appendFileSync(process.env.GITHUB_STEP_SUMMARY, `${line}\n`);
 }

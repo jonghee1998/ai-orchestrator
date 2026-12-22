@@ -34,6 +34,7 @@ import { routesOf as pageRoutesOf, routeCovered, skipped as routeSkipped } from 
 import { OUTSIDE_LABEL, OUTSIDE_MARK, PM_LABEL as OUTSIDE_PM_LABEL, outsidePrs, listedNumbers, outsideLine, outsideBody, uiOf } from "./outside-work.mjs";
 import { outputWriter } from "./gh-output.mjs";
 import { screenCiFailReason, verifyFailText } from "./log-kinds.mjs";   // 2.157.0 진행 기록 문구 한 장부
+import { noticeFrom, stepCoversFinal, reuseMarker } from "./ci-reuse.mjs";   // 2.162.0 최종 PR 검사 재사용
 
 const env = process.env;
 const REPO = env.GITHUB_REPOSITORY;
@@ -1265,11 +1266,14 @@ async function openFinal(run) {
     steps.push({ id: s.id, title: s.title, pr: prNum, summary, unmet, model: usedModel, ecc: C.eccCell(prObj?.body), reviewer: reviewerCell(info), retries: info.retries ?? 0 });
   }
 
+  // 2.162.0: 마지막 스텝 PR 검사가 같은 코드로 전체 테스트를 통과했으면 본문에 표식 — 최종 PR 검사가 전체 테스트를 다시 돌리지 않는다(ci-reuse.mjs).
+  const reuse = await finalCiReuse(run, cmp).catch((e) => (log(`run #${run.n}: final CI reuse check failed: ${e.message}`), null));
+  if (reuse) log(`run #${run.n}: final CI reuse ${reuse.marker ? "on" : "off"} — ${reuse.why}`);
   const final = await gh().post("/pulls", {
     title: `[orch] ${plan.goal}`,
     head: branch,
     base: "main",
-    body: C.finalReport({ n: run.n, plan, steps, risk, autoMerge, auto }),
+    body: [C.finalReport({ n: run.n, plan, steps, risk, autoMerge, auto }), reuse?.marker ?? ""].filter(Boolean).join("\n\n"),
   });
 
   const provisional = plan.steps.filter((s) => st.stepInfo?.[s.id]?.provisional).map((s) => s.id);
@@ -1286,6 +1290,31 @@ async function openFinal(run) {
     return evaluateRecheck(await loadRun(run.n), final);
   }
   return afterFinal(run, final, { autoMerge, risk, auto, screenGate });
+}
+
+/**
+ * 2.162.0: 최종 PR 머리 커밋(main...통합 갈래의 끝)이 통과한 스텝 PR의 합치기 커밋이면, 그 스텝 PR 검사의 판단 알림(orch-tests-needed)을
+ * 읽어 전체 테스트를 같은 tree로 통과했는지 본다 → { marker, why }. 하나라도 모르면 marker "" (최종 PR 검사가 예전처럼 다 돎).
+ */
+async function finalCiReuse(run, cmp) {
+  const head = cmp?.commits?.at(-1)?.sha;
+  if (!head) return { marker: "", why: "최종 머리 커밋을 모름" };
+  let stepPr = null;
+  for (const n of Object.values(run.state?.passed ?? {})) {
+    if (!Number.isFinite(n)) continue;
+    const q = await gh().get(`/pulls/${n}`, { allow404: true });
+    if (q?.merge_commit_sha === head) { stepPr = q; break; }
+  }
+  if (!stepPr?.head?.sha) return { marker: "", why: "최종 머리 커밋이 스텝 합치기가 아님" };
+  const finalTree = (await gh().get(`/commits/${head}`, { allow404: true }))?.commit?.tree?.sha ?? null;
+  const runs = (await ro().all(`/commits/${stepPr.head.sha}/check-runs`)).filter((r) => (r.output?.annotations_count ?? 0) > 0 && r.app?.slug === "github-actions");
+  let best = null;
+  for (const r of runs) {
+    const notice = noticeFrom(await ro().all(`/check-runs/${r.id}/annotations`).catch(() => []));
+    if (notice && (!best || String(r.started_at ?? "") > String(best.run.started_at ?? ""))) best = { run: r, notice };
+  }
+  const v = stepCoversFinal({ notice: best?.notice ?? null, conclusion: best?.run?.conclusion ?? null, finalTree });
+  return { marker: v.ok ? reuseMarker({ head, tree: finalTree, pr: stepPr.number }) : "", why: v.ok ? `${v.why} (#${stepPr.number})` : v.why };
 }
 
 /** Final PR is open and needs no more review: auto-merge path or owner approval. */
