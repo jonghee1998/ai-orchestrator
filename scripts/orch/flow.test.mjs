@@ -5915,3 +5915,31 @@ test("2.184.0 [구조] 저장 경합(맡기기): 스텝 1 통과 뒤 다음 스�
   assert.equal(state(n).status, "blocked");
   assert.equal(db.dispatches.filter((d) => d.issue === String(n) && d.step === "2").length, before, "스텝 2 작업을 맡기지 않음");
 });
+
+// 2.185.0 [구조] 2.184.0 검수 참고: 스텝 PR을 합친 직후 다른 줄이 run을 멈추면 늦은 통과 저장을 버려 통과 기록 없이 멈춘다.
+// 전에는 재개가 그 스텝을 처음부터 다시 구현했다. 이제 합쳐진 PR은 통과로 기록하고 다음 스텝으로 간다.
+test("2.185.0 [구조] 재개: 스텝 PR을 합친 직후 다른 줄이 멈춘 run은 그 스텝을 다시 구현하지 않고 통과로 기록해 다음 스텝으로", async () => {
+  closeOthers();
+  const issue = db.newIssue(plan(2));
+  const n = issue.number;
+  await go(issue);
+  db.refs[C.stepBranch(n, 1)] = H("d9");
+  await publish(n, "implement", 1);
+  const pr = state(n).pr;
+  ciPass(H("d9"));
+  raceOnMerge(pr, n, (st) => ({ ...st, status: "blocked", reason: "다른 줄이 멈춤" }));
+  await codexSays(pr, H("d9"), "completed", false).catch((e) => assert.equal(e.name, "HaltedRace", e.message));
+  assert.ok(db.issues[pr].merged_at, "스텝 1 PR은 합쳐짐");
+  assert.equal(state(n).status, "blocked");
+  assert.equal(state(n).passed?.["1"], undefined, "통과 기록 없이 멈춤(경합)");
+  if (!labels(n).includes("orch:blocked")) db.issues[n].labels.push({ name: "orch:blocked" });
+  const step1Before = db.dispatches.filter((d) => d.issue === String(n) && d.step === "1" && d.mode === "implement").length;
+  await fire("issues", { action: "labeled", label: { name: "orch:go" }, sender: { login: "o" }, issue: db.issues[n] });
+  assert.equal(state(n).passed?.["1"], pr, "합쳐진 스텝 1을 통과로 기록");
+  assert.equal(state(n).stepInfo?.["1"]?.reviewer, "merged");
+  assert.equal(state(n).step, 2, "다음 스텝으로");
+  assert.equal(state(n).status, "implementing");
+  assert.equal(db.dispatches.filter((d) => d.issue === String(n) && d.step === "1" && d.mode === "implement").length, step1Before, "스텝 1을 다시 구현하지 않음");
+  assert.ok(db.dispatches.some((d) => d.issue === String(n) && d.step === "2" && d.mode === "implement"), "스텝 2를 맡김");
+  assert.ok(db.comments[n].some((c) => /이미 합쳐져 통과로 기록/.test(c.body)));
+});

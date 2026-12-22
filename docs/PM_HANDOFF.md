@@ -5,7 +5,8 @@ _마지막 갱신: 2026-12-18 (KST)_
 새 대화를 시작하면 PM(Claude)은 이 파일, 사용자 지침 장부 `docs/pm/rules.md`, 각 프로젝트 저장소의 `docs/PM_HANDOFF.md`를 먼저 읽는다. 사용자가 새 지침(일정·하지 마·방식)을 주면 그 자리에서 장부에 원문으로 한 줄 넣고, 주간 점검은 `docs/pm/weekly-review.md`에 남긴다.
 
 ## 현재 상태
-- 상황판 v2.146.8 (엔진 <!-- gen:engine-version -->2.184.0<!-- /gen:engine-version -->). 최근 반영 내용:
+- 상황판 v2.146.8 (엔진 <!-- gen:engine-version -->2.185.0<!-- /gen:engine-version -->). 최근 반영 내용:
+  - 엔진 2.185.0: 레인 없는 run 재개에서 멈춘 스텝 PR이 이미 합쳐졌고 통과 기록이 없으면(2.184.0 HaltedRace로 통과 저장을 버린 경우) `onPass(…, "merged")`로 통과 기록 후 다음 스텝 — resumeLanes와 같은 규칙. 재발 방지: `flow.test` "2.185.0".
   - 엔진 2.184.0: [구조] 레인 없는 run 저장(main `save`)이 다시 읽은 상태가 더 새것이면 그 위에 patch(`core.saveBase`), 그사이 멈춤·끝(`C.RUN_STOPPED`, 최종 단계에서 출발해도) 또는 최종 단계(R.LANE_HALTED)로 갔으면 `HaltedRace`로 이 이벤트를 버림(검수 #874: 처음 판은 finalizing에서 출발하면 못 막음). 메모리에서만 바꾼 값은 `run.persisted`(loadRun·save가 둠)와 `C.localDelta`로 골라 얹고, dispatchWork는 Race면 맡기지 않음(검수 #875) — 이벤트 줄(concurrency orch-<번호>)이 Issue·PR·순찰마다 따로라 덮어쓰기가 가능했음(취소만 막았음). `screens-publish.zeroIndexNeeded`: 찍힌 사진이 전부 빠지면 0장 묶음(index.json)을 올려 확인 글이 '사진 실패(0장)'로 보이게. 재발 방지: `core.test`·`flow.test`·`screens-publish.test` "2.184.0".
   - 엔진 2.183.1: 확인 부탁 사진 줄은 묶음이 없으면 pending('올리는 중')·다시 평가 때 `refreshPhotoLine`으로 고침, PM PR(pm-merge)도 `screenAskStep`·`readShotIndex` 공용(검수 #872). `wording.longDotChunks`(패치노트 2.147.1 규칙을 .mjs로) — pm-preflight가 패치노트 새 줄에 먼저 건다(그 TS 테스트는 빌드가 필요해 preflight가 안 돌림, #869 CI에서야 잡힘). 재발 방지: `wording.test`·`pm-preflight.test` "2.183.1".
   - 엔진 2.183.0: `screen-gate.photoStatus`(확인 부탁 글에 갈래 index.json 기준 사진 수·빠진 사진·윗부분만, 없거나 빠지면 '사진 실패'), main.mjs `readShotIndex`·askScreen이 붙임. `setup-check.ENGINE_LABELS`에 `orch:screen-ok`·`orch:screen-review`(허브·티칭·대시보드에 screen-ok가 없었음 — 12-23 PM이 손으로 만듦). 재발 방지: `screen-gate.test` "2.183.0", `setup-check.test` "2.183.0".

@@ -853,6 +853,14 @@ async function start(run, sender) {
       await setLabels(run.n, [C.LABELS.run], [C.LABELS.blocked]);
       await evaluatePR(pr.number);
       return;
+    } else if (pr?.merged_at && st.pr === pr.number && !(st.passed ?? {})[st.step]) {
+      // 2.185.0 [구조] 스텝 PR을 합친 직후 다른 줄이 run을 멈추면(2.184.0 HaltedRace로 늦은 통과 저장을 버림) 통과 기록 없이 멈춘다.
+      // 전에는 재개가 이 스텝을 처음부터 다시 구현했다(이미 합친 코드를 또 만듦, 2.184.0 검수 참고). 레인 재개(resumeLanes)처럼
+      // 합쳐진 PR은 통과로 기록하고 다음 스텝(또는 최종)으로 간다 — onPass가 이미 합쳐진 PR을 그대로 받는다.
+      await save(run, { status: "reviewing", reason: null, ...pinNow() },
+        `▶️ 재개: Step ${st.step}의 PR #${pr.number}은 멈추기 전에 이미 합쳐져 통과로 기록하고 이어 갑니다.`);
+      await setLabels(run.n, [C.LABELS.run], [C.LABELS.blocked]);
+      return onPass(await loadRun(run.n), pr, "merged");
     } else {
       if (pr?.state === "open") {
         await gh().post(`/issues/${pr.number}/comments`, { body: `${C.LOG_MARK}\n재개로 이 스텝을 처음부터 다시 구현하므로 PR을 닫습니다.` });
@@ -1199,9 +1207,9 @@ async function recoverClosedStepPR(pr) {
   return block(run, `검수 중인 스텝 PR #${pr.number}이 합쳐지지 않고 닫혔습니다.`, pr.html_url, "review");
 }
 
-const REVIEWER_TEXT = { codex: "Codex 지적 없음", claude: "Claude(Opus) 대체 검수 PASS", screen: "화면 시안: 화면 파일만 바뀜(AI 검수 없음)" };
+const REVIEWER_TEXT = { codex: "Codex 지적 없음", claude: "Claude(Opus) 대체 검수 PASS", screen: "화면 시안: 화면 파일만 바뀜(AI 검수 없음)", merged: "이미 합쳐진 스텝 — 재개 때 통과로 기록(2.185.0)" };
 
-const REVIEWER_SHORT = { codex: "Codex", claude: "Claude Opus (대체)", screen: "없음 (화면 시안)" };
+const REVIEWER_SHORT = { codex: "Codex", claude: "Claude Opus (대체)", screen: "없음 (화면 시안)", merged: "합친 뒤 멈춤 (재개 때 기록)" };
 
 /**
  * 2.143.0 화면 시안 스텝 판정. 화면 밖(데이터·테스트·설정) 파일을 바꿨으면 수정 라운드, CI 진행 중이면 기다림,
