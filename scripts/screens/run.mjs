@@ -995,6 +995,20 @@ try {
           await wp.screenshot({ path: file, fullPage: true });
           shots.push(path.relative(ROOT, file));
         }
+        // [임시 사진] 패치노트 v2.144.6 항목('checkRepo')만 사파리 엔진으로 폭 360·390에서 찍기 — 허브 #803 확인용, 합치지 않음
+        try {
+          await wp.goto(`${base}/patch-notes`);
+          const li = wp.locator("li", { hasText: "checkRepo" }).first();
+          await li.waitFor({ timeout: 15000 });
+          for (const w of [360, 390]) {
+            await wp.setViewportSize({ width: w, height: 844 });
+            await wp.waitForTimeout(300);
+            await li.scrollIntoViewIfNeeded();
+            const file = path.join(OUT, `patchnote-focus-webkit-${w}.png`);
+            await li.screenshot({ path: file });
+            shots.push(path.relative(ROOT, file));
+          }
+        } catch (e) { console.warn(`[focus] ${String(e?.message ?? e).split("\n")[0]}`); }
       } catch (e) {
         problems.push(`[webkit] AI 팀 화면 확인 실패: ${String(e?.message ?? e).split("\n")[0]}`);
       } finally {
