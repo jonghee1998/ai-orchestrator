@@ -344,3 +344,20 @@ test("2.153.0 사진 확인 글: PR 번호를 알면 갈래 위치와 받는 명
   assert.doesNotMatch(screenAskText({ sha: SHA, files: ["a"], where: "#1", repo: "o/r" }), /orch-screens/);
   assert.doesNotMatch(screenAskText({ sha: SHA, files: ["a"], where: "#1", repo: "o/r", pr: 30, photosSha: "a".repeat(40) }), /orch-screens/, "재사용인데 스텝 PR 번호를 모르면 줄 없음(틀린 위치를 적지 않음)");
 });
+
+test("2.155.0 세로로 긴 화면(패치노트 4MB대)도 올라감 — #819에서 3MB 한도로 빠졌던 것", () => {
+  const e = (name, bytes) => ({ name, bytes, png: true });
+  const r = P.selectShots([e("patch-notes-390.png", 4_500_000), e("patch-notes-webkit-390.png", 9_000_000), e("huge-390.png", P.MAX_FILE + 1)]);
+  assert.deepEqual(r.files.map((f) => f.name).sort(), ["patch-notes-390.png", "patch-notes-webkit-390.png"]);
+  assert.deepEqual(r.skipped.map((x) => x.name), ["huge-390.png"]);
+  assert.equal(P.MAX_FILE, 10 * 1024 * 1024);
+  assert.ok(P.MAX_TOTAL >= 2 * P.MAX_FILE, "한 묶음에 큰 사진 두 장은 들어가야 함");
+  assert.ok(P.BRANCH_CAP >= 8 * P.MAX_TOTAL, "갈래가 묶음 여러 개를 담아야 함");
+});
+
+test("2.155.0 [경계] 한 장 딱 10MB는 올리고, 아주 큰 값·NaN·Infinity·0·음수 크기는 올리지 않음", () => {
+  const e = (name, bytes) => ({ name, bytes, png: true });
+  const r = P.selectShots([e("edge-390.png", P.MAX_FILE), e("max-390.png", Number.MAX_VALUE), e("nan-390.png", NaN), e("inf-390.png", Infinity), e("zero-390.png", 0), e("neg-390.png", -5)]);
+  assert.deepEqual(r.files.map((f) => f.name), ["edge-390.png"]);
+  assert.deepEqual(r.skipped.map((x) => x.name).sort(), ["inf-390.png", "max-390.png", "nan-390.png", "neg-390.png", "zero-390.png"]);
+});
