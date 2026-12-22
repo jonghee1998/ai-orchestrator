@@ -10,11 +10,11 @@
 import fs from "node:fs";
 import { DRIFT_MARK } from "./health.mjs";
 import { SCREEN_HEADING } from "./orch/tool-rules.mjs";
+import { kstDate } from "./orch/iso-time.mjs";   // 2.159.0 한국 날짜 한 곳
 
 export const RULES_FILE = "docs/pm/rules.md";
 export const REVIEW_FILE = "docs/pm/weekly-review.md";
-const KST = 9 * 3600 * 1000;
-export const kstDate = (ms) => new Date(ms + KST).toISOString().slice(0, 10);
+export { kstDate };
 
 /** 장부 표 → [{id, kind, said, date, until, how, check}]. 머리줄·구분줄·형식이 틀린 줄은 건너뛴다. */
 export function parseRules(text) {

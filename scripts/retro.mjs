@@ -20,11 +20,12 @@ import { outputWriter } from "./orch/gh-output.mjs";
 import { verifyFailKind, VERIFY_FAIL } from "./orch/log-kinds.mjs";   // 2.157.0 진행 기록 문구 한 장부(속도 기록과 같은 판별)
 import { previousReviews } from "./orch/plan-review.mjs";   // 2.157.0 감사 판정과 같은 작성자 확인(Actions 봇만)
 import { latestReview as latestIdeaReview } from "./orch/idea-review.mjs";
+import { writeMarker, readMarker, replaceMarker } from "./orch/markers.mjs";   // 2.159.0 표식 한 곳
+import { kst, KST_OFFSET } from "./orch/iso-time.mjs";   // 2.159.0 한국 시각 한 곳
 
 export const RETRO_LABEL = "orch:retro";
-const MARK_RE = /<!-- orch-retro:v1 (\{[^<>\n]*\}) -->/;
 const DAY = 24 * 3600 * 1000;
-const KST = 9 * 3600 * 1000;
+const KST = KST_OFFSET;
 /** 이보다 적은 run(시작+완료)만 있으면 '데이터 부족': 개선안은 쓰되 [idea]로 올리지 않는다. */
 export const MIN_RUNS = 3;
 /** Codex 의견을 이 시간까지 기다린 뒤에는 Claude 의견만으로 확정한다. */
@@ -213,7 +214,7 @@ export function summarizePatrol(repo, runs, since, until) {
   return p;
 }
 
-const kstMD = (iso) => { const d = new Date(Date.parse(iso) + KST); return `${d.getUTCMonth() + 1}/${d.getUTCDate()}`; };
+const kstMD = (iso) => kst(iso, "md");
 const cell = (v) => String(v ?? "").replace(/[|<>\n]/g, " ");
 
 /** 회고 본문의 순찰 표. 예전 저장 데이터(patrol 없음)나 빈 배열이면 생략한다. */
@@ -238,12 +239,8 @@ export function patrolSection(patrol) {
 
 // ---------------------------------------------------------------- state
 
-export function readState(body) {
-  const m = MARK_RE.exec(body ?? "");
-  if (!m) return null;
-  try { return JSON.parse(m[1]); } catch { return null; }
-}
-const stateMark = (s) => `<!-- orch-retro:v1 ${JSON.stringify(s).replace(/</g, "\\u003c").replace(/>/g, "\\u003e")} -->`;
+export const readState = (body) => readMarker(body, "retro");
+const stateMark = (s) => writeMarker("retro", s);
 
 /** Snapshot(orch:usage)에서 한도 해제 시각: 5h/7d 중 100% 이상인 창의 가장 늦은 리셋. 없으면 null. */
 export function limitFromUsage(u, which, nowMs) {
@@ -612,7 +609,7 @@ async function prepare() {
     if (want.length) await fileInto(s, want, issue.html_url);
     if ((s.ideas ?? []).length > before) delete s.notified;   // 늦게 올라간 [idea]도 결정 요청에 들어가게 다시 한 번
     await afterIdeas(gh, issue.number, s, env.GITHUB_REPOSITORY.split("/")[0], null);
-    let body = String(issue.body).replace(MARK_RE, stateMark(s));
+    let body = replaceMarker(issue.body, "retro", s);
     if (s.ideas?.length) body = body.replace(/\n아이디어함 등록: [^\n]*/, "").replace("\n### 지표 (전체)", `\n아이디어함 등록: ${s.ideas.map((n) => `#${n}`).join(", ")}\n\n### 지표 (전체)`);
     await gh.patch(`/issues/${issue.number}`, { body });
     setOutput("skip", "true"); setOutput("wake", "");
@@ -625,7 +622,7 @@ async function prepare() {
     if (!p.done) {
       // 이번 주 회고를 못 쓰는 이유와 다시 실행할 시각을 Issue에 남긴다(같은 시각 예약을 3시간마다 반복하지 않도록).
       const s = { ...(state ?? { week: w.week, claude: "pending", codex: "pending" }), wake: p.wake ?? state?.wake ?? null, claudeNote: p.why || state?.claudeNote, codexNote: p.why || state?.codexNote };
-      if (issue) await gh.patch(`/issues/${issue.number}`, { body: String(issue.body).replace(MARK_RE, stateMark(s)) });
+      if (issue) await gh.patch(`/issues/${issue.number}`, { body: replaceMarker(issue.body, "retro", s) });
       else {
         await ensureLabel(gh);
         await gh.post("/issues", { title: `[retro] ${w.week} 주간 회고`, body: `주간 회고 대기 중입니다: ${p.why || "실행 조건 대기"}${p.wake ? ` · 다시 실행 ${C.kst(p.wake)}` : " · 3시간마다 다시 확인"}\n\n${stateMark(s)}`, labels: [RETRO_LABEL] });
@@ -808,13 +805,9 @@ async function publish() {
 }
 
 // 이전 실행에서 쓴 결과를 본문에서 다시 읽는다(Codex만 새로 채울 때 Claude 종합을 유지하기 위해 JSON 사본을 숨겨 둔다).
-const SAVE_RE = /<!-- orch-retro-save:v1 (\{[^\n]*\}) -->/;
-export function parseClaudeFromBody(body) { try { const j = JSON.parse(SAVE_RE.exec(body ?? "")?.[1] ?? "null"); return j?.claude ?? null; } catch { return null; } }
-export function parseCodexFromBody(body) { try { const j = JSON.parse(SAVE_RE.exec(body ?? "")?.[1] ?? "null"); return j?.codex ?? null; } catch { return null; } }
-function saveMark(claude, codex) {
-  const save = JSON.stringify({ claude: claude ?? null, codex: codex ?? null }).replace(/</g, "\\u003c").replace(/>/g, "\\u003e").replace(/--/g, "-\\u002d");
-  return `<!-- orch-retro-save:v1 ${save} -->`;
-}
+export const parseClaudeFromBody = (body) => readMarker(body, "retro-save")?.claude ?? null;
+export const parseCodexFromBody = (body) => readMarker(body, "retro-save")?.codex ?? null;
+const saveMark = (claude, codex) => writeMarker("retro-save", { claude: claude ?? null, codex: codex ?? null });
 
 if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
   const cmd = { prepare, "claude-prompt": claudePromptCmd, publish }[process.argv[2]];

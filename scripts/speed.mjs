@@ -20,19 +20,17 @@ import { deniedCount } from "./health.mjs";
 import { engineLogComments, LOG_MARK } from "./orch/core.mjs";   // 2.157.0 믿는 작성자 기록만(주간 회고와 같은 거름)
 import { isCiFailText, VERIFY_FAIL_LINE_RE } from "./orch/log-kinds.mjs";   // 2.157.0 진행 기록 문구 한 장부
 import { previousReviews } from "./orch/plan-review.mjs";   // 2.157.0 감사 판정과 같은 기준(Actions 봇 감사 기록만)
+import { writeMarker, readMarker, planState } from "./orch/markers.mjs";   // 2.159.0 표식 한 곳
+import { kstDay, kstHour, KST_DAY_START_HOUR } from "./orch/iso-time.mjs";   // 2.159.0 한국 날짜 한 곳
 
 export const SPEED_LABEL = "orch:speed";
 export const SPEED_MARK = "<!-- orch-speed:v1 ";
 const MIN = 60_000;
 const t = (s) => (s ? Date.parse(s) : null);
 const mins = (a, b) => (a != null && b != null && b >= a ? Math.round(((b - a) / MIN) * 10) / 10 : null);
-const STATE_RE = /<!-- orch-state:v1 (\{[^<>\n]*\}) -->/g;
 
-export function readPlanState(body) {
-  let last = null;
-  for (const m of String(body ?? "").matchAll(STATE_RE)) last = m[1];
-  try { return last ? JSON.parse(last) : null; } catch { return null; }
-}
+/** 2.159.0: core.readState와 같은 읽기(마지막이 깨지면 앞의 정상값 — 전에는 null). */
+export const readPlanState = (body) => planState(body);
 
 /**
  * 진행 기록 댓글(<!-- orch:log -->로 시작)을 시간순 사건으로. 2.157.0: 믿는 작성자(저장소 소유자 owner·Actions 봇·Codex 봇)가 쓴 것만
@@ -417,10 +415,7 @@ export function tokenTable(ts, warn = null) {
 /** 앞 댓글의 기계용 JSON에서 토큰 합(tokens.total)만. */
 export function prevTokenTotals(comments) {
   return (comments ?? []).map((c) => {
-    const i = String(c.body ?? "").indexOf(SPEED_MARK);
-    if (i < 0) return null;
-    const j = c.body.indexOf(" -->", i);
-    try { return JSON.parse(c.body.slice(i + SPEED_MARK.length, j)).tokens?.total ?? null; } catch { return null; }
+    return readMarker(c.body, "speed")?.tokens?.total ?? null;
   }).filter((x) => x != null);
 }
 
@@ -429,7 +424,7 @@ export function dailyComment(sum, plans, range, canary = [], tokens = null, warn
   const sit = situationSummary(plans);
   const data = { v: 3, tokens: tokens ? { total: tokens.total, runs: tokens.runs, implOpusShare: tokens.implOpusShare, rows: tokens.rows.map((r) => [r.repo, r.role, r.fam, r.n, r.cost]) } : null, situations: Object.fromEntries(Object.entries(sit.plan).map(([k, by]) => [k, Object.fromEntries(Object.entries(by).map(([r, c]) => [short(r), [c.n, c.med, c.max]]))])), stepKinds: Object.fromEntries(Object.entries(sit.step).map(([k, by]) => [k, Object.fromEntries(Object.entries(by).map(([r, c]) => [short(r), [c.n, c.med, c.max]]))])), since: range.since, until: range.until, repos: Object.fromEntries(Object.entries(sum).map(([r, s]) => [r, { n: s.n, steps: s.steps, fixes: s.fixes, blocks: s.blocks, lostSum: s.lostSum, cols: Object.fromEntries(Object.entries(s.cols).map(([k, c]) => [k, [c.med, c.max, c.n]])) }])) };
   const list = plans.map((p) => `- ${short(p.repo)} #${p.number}: 전체 ${f(p.total)}분 (계획쓰기 ${f(p.write)} · 감사 ${f(p.audit)}${p.queue ? ` · 차례 ${f(p.queue)}` : ""} · 스텝 ${f(p.work)} · 마무리 ${f(p.final)}${p.lost ? ` · 날림 ${f(p.lost)}` : ""}) [${p.situations.join(", ")}]`).join("\n");
-  return `${SPEED_MARK}${JSON.stringify(data)} -->\n### ⏱ 단계별 시간 ${speedTitleDay(range.until)}\n\n${reportTable(sum, range)}\n\n#### 상황별 (기준: docs/pm/rules.md '속도 상황 기준')\n\n${situationTable(sit)}\n\n${canaryLine(canary)}\n\n#### 토큰 (기준: docs/pm/rules.md '토큰 효율')\n\n${tokens ? tokenTable(tokens, warn) : "- 토큰: 읽지 못함"}\n\n#### 병목 목록 (기준을 넘은 곳 모두, 긴 순서)\n\n${bottleneckList(bottleneckRows(plans))}\n\n<details><summary>계획별</summary>\n\n${list || "- 이 기간에 끝난 계획 없음"}\n</details>`;
+  return `${writeMarker("speed", data)}\n### ⏱ 단계별 시간 ${speedTitleDay(range.until)}\n\n${reportTable(sum, range)}\n\n#### 상황별 (기준: docs/pm/rules.md '속도 상황 기준')\n\n${situationTable(sit)}\n\n${canaryLine(canary)}\n\n#### 토큰 (기준: docs/pm/rules.md '토큰 효율')\n\n${tokens ? tokenTable(tokens, warn) : "- 토큰: 읽지 못함"}\n\n#### 병목 목록 (기준을 넘은 곳 모두, 긴 순서)\n\n${bottleneckList(bottleneckRows(plans))}\n\n<details><summary>계획별</summary>\n\n${list || "- 이 기간에 끝난 계획 없음"}\n</details>`;
 }
 
 /** 한 저장소의 기간 안 끝난 계획을 읽어 단계 시간으로. gh: client 같은 꼴({ all, get }). */
@@ -511,14 +506,13 @@ export async function previousComments(gh, hubRepo) {
   return issue ? (await gh.all(`/repos/${hubRepo}/issues/${issue.number}/comments`)).slice(-30) : [];
 }
 
-const KST_MS = 9 * 3600_000;
-export const kstDay = (ms) => new Date(ms + KST_MS).toISOString().slice(0, 10);
+export { kstDay };   // 2.159.0: iso-time.mjs 것을 예전 이름 그대로 내보냄
 /** 2.98.0 기록 제목 날짜 = 한국 날짜. range.until은 UTC "YYYY-MM-DDTHH:MM"이라 08시 기록이 전날로 찍혔다(12-13 기록이 "12-12"). */
 export const speedTitleDay = (untilUtc) => kstDay(Date.parse(`${String(untilUtc).slice(0, 16)}:00Z`));
 
 /** 하루 한 번만: 건강검진은 매일 cron 말고도 keeper가 3시간마다 부른다. KST 08시 전이거나 오늘(KST) 기록이 이미 있으면 건너뜀. */
 export function shouldPublish(comments, nowMs) {
-  if (new Date(nowMs + KST_MS).getUTCHours() < 8) return false;
+  if (kstHour(nowMs) < KST_DAY_START_HOUR) return false;
   const today = kstDay(nowMs);
   return !comments.some((c) => (c.body ?? "").startsWith(SPEED_MARK) && kstDay(t(c.created_at)) === today);
 }

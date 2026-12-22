@@ -259,3 +259,34 @@ test("2.152.0 소스 검사: AI JSON 답 다듬기는 core.mjs aiJsonText 한 �
   assert.deepEqual(hits, [], "core.mjs의 aiJsonText·parseAiJson을 쓴다");
   assert.match(fs.readFileSync(path.join(SCRIPTS, "retro.mjs"), "utf8"), /parseJsonText = \(t\) => C\.parseAiJson\(t\)/);
 });
+
+test("2.159.0 소스 검사: 표식 <!-- orch-…:v1 {json} --> 쓰기·읽기는 markers.mjs 한 곳", () => {
+  const hits = [];
+  for (const { rel, src } of sources()) {
+    if (rel === "scripts/orch/markers.mjs") continue;
+    src.split("\n").forEach((line, i) => {
+      const code = line.replace(/^\s*(\/\/|\*).*$/, "");
+      // 쓰기: 표식 안에 JSON을 직접 넣음(JSON.stringify 또는 미리 만든 json 변수)
+      if (/<!-- orch-[\w-]+/.test(code) && /JSON\.stringify/.test(code)) hits.push(`${rel}:${i + 1} 표식 JSON 직접 쓰기`);
+      if (/<!-- orch-[\w-]+(?::v\d+)? \$\{(?:json|save|data|marker)\b/.test(code)) hits.push(`${rel}:${i + 1} 표식 JSON 직접 쓰기`);
+      if (/\$\{JSON\.stringify\(.*\)\} -->/.test(code)) hits.push(`${rel}:${i + 1} 표식 JSON 직접 쓰기(앞부분 상수 + JSON)`);
+      // 읽기: 표식 뒤 JSON을 정규식으로 잡음 — (\{…}) 또는 ([\s\S]*?) 꼴. sha 표식([a-f0-9]{40})은 JSON이 아니라 해당 없음.
+      if (/orch-[\w-]+(?::v\d+)? \((?:\\\{|\[\\s\\S\])/.test(code)) hits.push(`${rel}:${i + 1} 표식 JSON 직접 읽기`);
+    });
+  }
+  assert.deepEqual(hits, [], "markers.mjs의 writeMarker·readMarker(s)·lastMarker·planState를 쓴다");
+});
+
+test("2.159.0 소스 검사: 한국 시각(UTC+9) 계산은 iso-time.mjs 한 곳", () => {
+  const hits = [];
+  for (const { rel, src } of sources()) {
+    if (rel === "scripts/orch/iso-time.mjs") continue;
+    src.split("\n").forEach((line, i) => {
+      const code = line.replace(/^\s*(\/\/|\*).*$/, "");
+      if (/\b9\s*\*\s*(?:3_?600(?:_?000|e3)?|60\s*\*\s*60)\b/.test(code)) hits.push(`${rel}:${i + 1} 9시간 직접 계산`);
+      if (/\b32_?400(?:_?000)?\b/.test(code)) hits.push(`${rel}:${i + 1} 9시간(초·밀리초) 숫자`);
+      if (/Asia\/Seoul/.test(code)) hits.push(`${rel}:${i + 1} 시간대 이름 직접 쓰기`);
+    });
+  }
+  assert.deepEqual(hits, [], "iso-time.mjs의 kst·kstDay·kstDate·kstHour·kstWall·KST_OFFSET을 쓴다");
+});

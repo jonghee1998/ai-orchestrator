@@ -20,3 +20,57 @@ export function isoTime(value) {
   const t = Date.parse(value);
   return Number.isFinite(t) ? t : NaN;
 }
+
+// ---------------------------------------------------------------- 한국 날짜·시각 (2.159.0)
+// 전에는 한국 날짜 계산이 5벌(plan-next·health·speed·pm-ledger·sync-engine, + keeper 직접 계산), 표시 함수가 4벌
+// (core.kst — 값이 없으면 RangeError 예외, core.kstText, usage.kst, retro.kstMD)이었다. 한국은 서머타임이 없어 늘 UTC+9.
+
+/** 한국 시각 = UTC + 9시간(밀리초). */
+export const KST_OFFSET = 9 * 3600_000;
+/** 사용자의 하루가 시작하는 한국 시각(시). 조용한 시간(23~08시)이 끝나는 때 — health QUIET_UNTIL·speed 하루 한 번 기록이 같이 쓴다. */
+export const KST_DAY_START_HOUR = 8;
+
+const WD_KO = ["일", "월", "화", "수", "목", "금", "토"];
+const toMs = (v) => (typeof v === "number" ? v : v instanceof Date ? v.getTime() : typeof v === "string" && v !== "" ? Date.parse(v) : NaN);
+/** ms를 한국 벽시계로 옮긴 Date(getUTC*로 한국 시·분·요일을 읽는다). 숫자가 아니거나 표현 못 하면 null. */
+export function kstWall(ms) {
+  if (typeof ms !== "number" || !Number.isFinite(ms)) return null;
+  const d = new Date(ms + KST_OFFSET);
+  return Number.isNaN(d.getTime()) ? null : d;
+}
+/** 한국 시(0~23). 깨진 값이면 NaN. */
+export const kstHour = (ms) => kstWall(ms)?.getUTCHours() ?? NaN;
+
+/**
+ * 한국 날짜 "YYYY-MM-DD". dayStartHour를 주면 그 시각에 날이 바뀐다(예: 8이면 07:59까지는 전날).
+ * 숫자가 아니거나 표현 못 하는 값이면 ""(전에는 RangeError 예외).
+ */
+export function kstDay(ms, { dayStartHour = 0 } = {}) {
+  const d = kstWall(typeof ms === "number" ? ms - dayStartHour * 3600_000 : NaN);
+  return d ? d.toISOString().slice(0, 10) : "";
+}
+/** 한국 달력 날짜 "YYYY-MM-DD"(= kstDay 기본). */
+export const kstDate = (ms) => kstDay(ms);
+
+/**
+ * 한국 시각 표시. ts = ISO 문자열·밀리초·Date. 값이 없거나 깨지면 "-"(전에는 core.kst가 예외, usage.kst만 "-").
+ *   full  "2026-11-21(토) 08:00 KST"   (core.kst — 상태판·진행 기록)
+ *   short "11-21(토) 14:00"            (usage.mjs 사용량 표)
+ *   mdhm  "11/21 14:00"                (core 주간 잠금 이유)
+ *   md    "11/21"                      (retro 부족한 날)
+ *   ymdhm "2026-11-21 14:00"           (health 마지막 점검)
+ */
+export function kst(ts, style = "full") {
+  const d = kstWall(toMs(ts));
+  if (!d) return "-";
+  const t = d.toISOString();
+  const wd = WD_KO[d.getUTCDay()];
+  const p = (n) => String(n).padStart(2, "0");
+  switch (style) {
+    case "short": return `${t.slice(5, 10)}(${wd}) ${t.slice(11, 16)}`;
+    case "mdhm": return `${d.getUTCMonth() + 1}/${d.getUTCDate()} ${p(d.getUTCHours())}:${p(d.getUTCMinutes())}`;
+    case "md": return `${d.getUTCMonth() + 1}/${d.getUTCDate()}`;
+    case "ymdhm": return t.slice(0, 16).replace("T", " ");
+    default: return `${t.slice(0, 10)}(${wd}) ${t.slice(11, 16)} KST`;
+  }
+}
