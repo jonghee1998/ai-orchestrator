@@ -4,6 +4,7 @@
 // GitHub calls, no clock reads — so each rule has a test that makes it fire and one that keeps it quiet.
 // main.mjs gathers only the facts `needs()` names, then runs the returned actions through its existing handlers.
 // Events still do the real work; the patrol only catches what an event missed.
+import { planState } from "./markers.mjs";   // 2.159.0 표식 한 곳(의존 없는 잎 모듈이라 core와 순환 없음)
 
 /** 2.100.6: PM 진단(pm-unblock·순찰 R15)을 부르지 않고 사람이 판단하는 중단 종류 — 세 곳(block·R15·decideUnblock)이 이 한 목록만 본다. */
 export const HUMAN_BLOCK_KINDS = ["final", "branch", "plan"];   // 2.100.9: plan — 사람이 고친 계획 형식이 깨짐
@@ -226,7 +227,7 @@ export function reconcileRepo({ auto = false, active = false, pmPrs = 0, hasToke
 export function missedGo({ issue, owner, goActor, nowMs = Date.now() }) {
   if (!issue || issue.pull_request || issue.state !== "open" || !isPlanIssue(issue)) return false;
   if (!owner || issue.user?.login !== owner || goActor !== owner) return false;
-  const labels = (issue.labels ?? []).map((l) => (typeof l === "string" ? l : l.name));
+  const labels = labelNames(issue);
   if (!labels.includes("orch:go") || labels.includes("orch:cancel")) return false;
   if (!issue.updated_at) return false;
   return minutesSince(issue.updated_at, nowMs) >= TIMERS.missedGoMin;
@@ -267,26 +268,35 @@ export function planNextBusy(runs, { running = false } = {}) {
  * @returns null(손대지 않음) | { act: "review"|"revise"|"go"|"close", final?, reason }
  */
 // orch:wait — start()가 orch:go를 떼고 '선행 계획·진행 중 run·경보' 때문에 미뤄 둔 계획. G1이 이어 주므로 G7은 손대지 않는다.
-export const PLAN_STOP_LABELS = ["orch:go", "orch:wait", "orch:run", "orch:done", "orch:blocked", "orch:cancel"];
+/**
+ * 2.160.0: '이미 시작된 계획' 라벨 목록은 여기 한 곳 — 붙어 있으면 계획 감사·감사 지적 반영·G7이 손대지 않는다.
+ * 전에는 plan-review·plan-revise·engine-plan-review.yml에 orch:wait 없는 사본이 따로 있었다. core.LABELS와 같은 이름이고
+ * (core가 이 파일을 가져오므로 여기서는 글자로 적음), 워크플로 gate 목록과 함께 workflow-labels.test가 지킨다.
+ */
+export const PLAN_STOP_LABELS = Object.freeze(["orch:go", "orch:wait", "orch:run", "orch:done", "orch:blocked", "orch:cancel"]);
+
+/** 2.160.0: Issue·PR 라벨 이름 목록(문자열·객체 라벨 둘 다, 이름 없는 라벨은 뺌) — 사본 람다 대신 이것만 쓴다. */
+export function labelNames(issue) {
+  return (issue?.labels ?? []).map((l) => (typeof l === "string" ? l : l?.name)).filter((n) => typeof n === "string" && n !== "");
+}
+
+/** 2.160.0: 시작된 계획이면 그 라벨 이름, 아니면 null. */
+export function planStopLabel(issue) {
+  return labelNames(issue).find((l) => PLAN_STOP_LABELS.includes(l)) ?? null;
+}
 /** G7 표시 댓글 수 — 순찰 자신(소유자 토큰)이 단 것만 센다. 남이 표시를 흉내 내 다시 부르기를 다 쓴 것처럼 만들지 못하게. */
 export function staleRetries(comments, trusted) {
   if (!trusted) return PLAN_RETRY_MAX;   // 누가 믿을 만한지 모르면 더 부르지 않는다
   return (comments ?? []).filter((c) => c?.user?.login === trusted && String(c.body ?? "").includes(STALE_PLAN_MARK)).length;
 }
-/** 2.95.3: 본문의 마지막 run 상태가 cancelled인가(core.readState와 같은 표시 — core가 이 파일을 불러 순환을 피하려 여기 둔다). */
-export function cancelledState(body) {
-  let last = null;
-  for (const m of String(body ?? "").matchAll(/<!-- orch-state:v1 (\{[^<>\n]*\}) -->/g)) {
-    try { const s = JSON.parse(m[1]); if (s && typeof s === "object" && s.v === 1) last = s; } catch { /* not ours */ }
-  }
-  return last?.status === "cancelled";
-}
+/** 2.95.3: 본문의 마지막 run 상태가 cancelled인가. 2.159.0: core.readState와 같은 markers.mjs planState(전에는 순환을 피하려 복사). */
+export const cancelledState = (body) => planState(body)?.status === "cancelled";
 /** G7 공통 거름: 자동·소유자·자동 계획 표시·시작 전·바뀐 시각이 있으면 멈춘 시간(분), 아니면 null. */
 function planIdle({ auto, issue, owner, autoMark, nowMs }) {
   if (!auto || !issue || issue.pull_request || issue.state !== "open") return null;
   if (!owner || issue.user?.login !== owner) return null;   // 공개 저장소: 소유자가 아닌 사람이 표시를 흉내 낸 Issue는 다시 잇지 않는다
   if (!isPlanIssue(issue) || !String(issue.body ?? "").includes(autoMark)) return null;   // 사람이 쓴 계획은 사람 몫
-  const labels = (issue.labels ?? []).map((l) => (typeof l === "string" ? l : l.name));
+  const labels = labelNames(issue);
   if (labels.some((l) => PLAN_STOP_LABELS.includes(l))) return null;   // 이미 시작됨 — run 규칙(R·P)이 맡음
   if (cancelledState(issue.body)) return null;   // 2.95.3: 소유자가 취소한 계획은 되살리지 않는다(감사·시작 다시 부르기 금지)
   if (!issue.updated_at) return null;   // 언제 바뀌었는지 모르면 멈췄다고 보지 않는다

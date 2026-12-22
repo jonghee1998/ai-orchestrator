@@ -2577,7 +2577,7 @@ async function resolveCodexThreads(prNumber) {
     { owner, name, pr: prNumber },
   );
   const threads = data.repository.pullRequest.reviewThreads.nodes.filter(
-    (t) => !t.isResolved && (t.comments.nodes[0]?.author?.login ?? "").startsWith("chatgpt-codex-connector"),
+    (t) => !t.isResolved && C.isCodexThreadAuthor(t.comments.nodes[0]?.author),   // 2.160.0: 로그인 전체 비교(앞부분만 보면 비슷한 이름도 통과)
   );
   for (const t of threads) {
     await gh().graphql(`mutation($id:ID!){resolveReviewThread(input:{threadId:$id}){thread{id}}}`, { id: t.id });

@@ -17,6 +17,7 @@ import { readWeeklyLock } from "./orch/weekly-lock.mjs";
 import { isWeeklyLock } from "./orch/core.mjs";
 import { TEST_FILE } from "./orch/test-switches.mjs";
 import { changedPaths, fileEntriesOk, COMPARE_FILES_CAP } from "./deploy-verify.mjs";
+import { writeMarker, readMarker, stripMarkers } from "./orch/markers.mjs";   // 2.159.0 표식 한 곳
 
 export const ENGINE_PATH_RE = /^(scripts\/orch\/|\.github\/workflows\/engine-|\.github\/actions\/)/;
 export const TIMEOUT_MIN = 120;
@@ -34,7 +35,6 @@ export function followNext(action, nowMs, untilMs) {
   return null;
 }
 export const LABEL = "orch:canary";
-const MARK_RE = /<!-- orch-canary:v1 (\{[^<>\n]*\}) -->/;
 
 export const FUTURE_SKEW_MIN = 10;   // 시작 시각이 지금보다 이 분 '넘게' 미래면 깨진 기록(정확히 이 분은 아님)
 const HEX40 = /^[0-9a-f]{40}$/;
@@ -43,10 +43,7 @@ const isObj = (x) => x !== null && typeof x === "object" && !Array.isArray(x);
 
 /** 기록 읽기: 깨진 항목은 버리고 유효한 것만 남긴다(표식 없음·JSON 깨짐은 { failed: [] }). */
 export function readCanary(body) {
-  const m = MARK_RE.exec(body ?? "");
-  if (!m) return { failed: [] };
-  let s;
-  try { s = JSON.parse(m[1]); } catch { return { failed: [] }; }
+  const s = readMarker(body, "canary");
   if (!isObj(s)) return { failed: [] };
   const out = { ...s, failed: Array.isArray(s.failed) ? s.failed.filter((x) => typeof x === "string" && HEX40.test(x)) : [] };
   if ("pre" in s) {
@@ -60,7 +57,7 @@ export function readCanary(body) {
   }
   return out;
 }
-export const canaryMarker = (st) => `<!-- orch-canary:v1 ${JSON.stringify(st).replace(/</g, "\\u003c").replace(/>/g, "\\u003e")} -->`;
+export const canaryMarker = (st) => writeMarker("canary", st);
 
 /**
  * 2.144.1 미리 시험: 엔진 파일(ENGINE_PATH_RE)만으로 만든 지문. PR head에서 미리 통과한 엔진과 합친 뒤 main 엔진이 같은지 본다.
@@ -323,7 +320,7 @@ export async function tick(candidateIn = null, io = {}) {
   }
   const st = readCanary(rec.body);
   const save = async (next, line) => {
-    const body = `${rec.body.replace(MARK_RE, "").trimEnd()}\n\n${canaryMarker(next)}`;
+    const body = `${stripMarkers(rec.body, "canary").trimEnd()}\n\n${canaryMarker(next)}`;
     await hub.patch(`/issues/${rec.number}`, { body });
     if (line) await hub.post(`/issues/${rec.number}/comments`, { body: line });
   };

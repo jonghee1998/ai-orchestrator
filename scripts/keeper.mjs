@@ -19,6 +19,7 @@ import { readWeeklyLock } from "./orch/weekly-lock.mjs";
 import { readTestSwitches, SANDBOX_REPO, TEST_FILE } from "./orch/test-switches.mjs";
 import { projectCaller } from "./engine-callers.mjs";
 import { QUIET_UNTIL, DRIFT_MARK } from "./health.mjs";
+import { kstWall } from "./orch/iso-time.mjs";   // 2.159.0 한국 시각 한 곳
 
 export const TICK_MIN = 20;          // 순찰 깨우기 간격
 export const RUN_FOR_MIN = 340;      // 잡 시간 한도(6시간) 안에서 다음 지킴이에게 넘기는 시각
@@ -184,7 +185,7 @@ export async function keeperChanged(hub, localText) {
  * 아침 첫 점검이 10시대로 밀렸다(2026-12-12: 19:50Z 시작 → 07:50 KST는 아직 조용한 시간, 다음은 10:50).
  * 08:29 cron은 GitHub이 자주 건너뛴다. 그래서 이 깨우기에 건강검진을 한 번 더 부른다(같은 날 두 번 알리지 않음은 decideNotify가 지킴).
  */
-export const isMorningTick = (nowMs) => { const d = new Date(nowMs + 9 * 3600 * 1000); return d.getUTCHours() === QUIET_UNTIL && d.getUTCMinutes() < TICK_MIN; };
+export const isMorningTick = (nowMs) => { const d = kstWall(nowMs); return !!d && d.getUTCHours() === QUIET_UNTIL && d.getUTCMinutes() < TICK_MIN; };
 
 /** n번째(0부터) 깨우기에서 할 일. */
 export function tickActions(n, repos, nowMs = null) {

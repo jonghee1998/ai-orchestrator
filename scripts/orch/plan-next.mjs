@@ -16,13 +16,13 @@ import { client } from "./github.mjs";
 import { openAlert } from "./repeat-guard.mjs";
 import { applyWeeklyLock } from "./weekly-lock.mjs";
 import { outputWriter } from "./gh-output.mjs";
+import { writeMarker, readMarker, stripMarkers } from "./markers.mjs";   // 2.159.0 표식 한 곳
+import { kstDay } from "./iso-time.mjs";   // 2.159.0 한국 날짜 한 곳
 
 export const HUMAN_LABEL = "orch:human";
-export const NEXT_MARK_RE = /<!-- orch-next:v1 (\{[^\n]*?\}) -->/;
 export const PLAN_MARK = "<!-- orch:auto-plan -->";
 export const DEFAULT_DAILY_CAP = 8;
 
-const kstDay = (ms) => new Date(ms + 9 * 3600 * 1000).toISOString().slice(0, 10);
 
 /**
  * Should plan-next run now?
@@ -102,11 +102,7 @@ export function openPrSection(prs) {
   ].join("\n");
 }
 
-export function readNextState(body) {
-  const m = NEXT_MARK_RE.exec(body ?? "");
-  if (!m) return null;
-  try { return JSON.parse(m[1]); } catch { return null; }
-}
+export const readNextState = (body) => readMarker(body, "next");
 
 const CONTEXT_FILES = "`docs/roadmap.json`(진행 단계·상태), `docs/PM_HANDOFF.md`(현재 상태·결정·다음 할 일·계획 작성 체크리스트), `docs/DIAGNOSIS.md`·`docs/ORCH_MANUAL.md`·`CLAUDE.md`(있으면), 최근 닫힌 `[plan]` Issue 와 머지된 PR";
 
@@ -217,10 +213,10 @@ export function parseNextPlan(text) {
   if (!p.ok) {
     // The body may quote other JSON (an API payload, a sample) before the plan. Use the block that is a valid plan and
     // turn the other ```json fences into ```text so the engine (which reads the first ```json block) finds the plan.
-    const blocks = [...body.matchAll(/```json[^\n]*\n[\s\S]*?```/g)];
+    const blocks = [...body.matchAll(C.planBlockRe("g"))];
     const hit = blocks.find((m) => C.parsePlan(m[0]).ok);
     if (hit) {
-      body = body.replace(/```json[^\n]*\n[\s\S]*?```/g, (blk, at) => (at === hit.index ? blk : blk.replace(/^```json[^\n]*/, "```text")));
+      body = body.replace(C.planBlockRe("g"), (blk, _inner, at) => (at === hit.index ? blk : blk.replace(/^```json[^\n]*/, "```text")));
       p = C.parsePlan(body);
     }
   }
@@ -278,7 +274,7 @@ export function parseHumanDone(md, todos) {
 /** Merge new human to-do lines into the orch:human Issue body (dedupe, keep done ones), and set the state marker.
  *  2.95.0: 링크·기호만 다른 같은 줄도 겹침으로 보고, 새 줄은 접힌 옛 항목(<details>) 앞에 넣고, done 항목은 체크한다. */
 export function humanBody(prevBody, { todos = [], state, done = [] }) {
-  let lines = String(prevBody ?? "").replace(NEXT_MARK_RE, "").split("\n");
+  let lines = stripMarkers(prevBody, "next").split("\n");
   const doneBy = new Map(done.map((d) => [d.text, d.why]));
   if (doneBy.size) lines = lines.map((l) => (/^- \[ \] /.test(l) && doneBy.has(itemText(l)) ? `- [x] ${itemText(l)} — 자동 확인: ${doneBy.get(itemText(l))}` : l));
   const have = new Set(lines.map((l) => todoKey(itemText(l))).filter(Boolean));
@@ -300,7 +296,7 @@ export function humanBody(prevBody, { todos = [], state, done = [] }) {
     merged = [...head, ...before, ...add, "", ...body.slice(at)];
   }
   const out = merged.join("\n").trim();
-  return `${out}\n\n<!-- orch-next:v1 ${JSON.stringify(state)} -->`;
+  return `${out}\n\n${writeMarker("next", state)}`;
 }
 
 // ---------------------------------------------------------------- CLI

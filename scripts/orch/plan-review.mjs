@@ -12,10 +12,10 @@ import * as C from "./core.mjs";
 import { client } from "./github.mjs";
 import { applyWeeklyLock } from "./weekly-lock.mjs";
 import { outputWriter } from "./gh-output.mjs";
+import { writeMarker, commentMarkers } from "./markers.mjs";   // 2.159.0 표식 한 곳
+import { readImpactMap } from "./tool-guide.mjs";
 
 export const MAX_ROUNDS = 3;
-const MARK_RE = /<!-- orch-plan-review:v1 ([\s\S]*?) -->/;
-const STOP_LABELS = ["orch:go", "orch:run", "orch:done", "orch:blocked", "orch:cancel"];
 
 /**
  * S6 (2.15.0): a plan of 1~2 steps whose audit found nothing high gets one round; bigger or riskier plans keep MAX_ROUNDS.
@@ -32,17 +32,9 @@ export const planHash = (plan) => crypto.createHash("sha256").update(JSON.string
 
 /** Earlier rounds, oldest first. Only comments by the Actions bot count (a person cannot forge a round). */
 export function previousReviews(comments) {
-  const out = [];
-  for (const c of comments ?? []) {
-    if (!C.isActionsBot(c?.user)) continue;   // 2.157.0 봇 판정 한 곳(core.isActionsBot) — 통계도 같은 함수
-    const m = MARK_RE.exec(c.body ?? "");
-    if (!m) continue;
-    try {
-      const j = JSON.parse(m[1]);
-      if (Number.isInteger(j.round) && typeof j.hash === "string") out.push({ round: j.round, hash: j.hash, verdict: j.verdict, reviewer: j.reviewer, findings: Array.isArray(j.findings) ? j.findings : [] });
-    } catch { /* ignore */ }
-  }
-  return out.sort((a, b) => a.round - b.round);
+  return commentMarkers(comments, "plan-review", { trust: C.isActionsBot, accept: (j) => Number.isInteger(j.round) && typeof j.hash === "string" })
+    .map(({ data: j }) => ({ round: j.round, hash: j.hash, verdict: j.verdict, reviewer: j.reviewer, findings: Array.isArray(j.findings) ? j.findings : [] }))
+    .sort((a, b) => a.round - b.round);
 }
 
 /**
@@ -50,8 +42,7 @@ export function previousReviews(comments) {
  * @returns {{skip:true, reason:string} | {skip:false, round:number, reviewer:"codex"|"claude", hash:string, plan:object, previous:object|null}}
  */
 export function decide({ issue, comments, env, hasCodexKey, codexLimitedUntil = null, nowMs = Date.now() }) {
-  const labels = (issue.labels ?? []).map((l) => (typeof l === "string" ? l : l.name));
-  const stop = labels.find((l) => STOP_LABELS.includes(l));
+  const stop = C.planStopLabel(issue);   // 2.160.0: 목록은 core 한 곳(orch:wait 포함)
   if (stop) return { skip: true, reason: `이미 승인/진행된 계획 (${stop})` };
   if (issue.pull_request) return { skip: true, reason: "PR" };
   // 2.100.3: 한 번 시작했던 계획(엔진 상태가 본문에 있음)이나 닫힌 계획은 감사하지 않는다. 시험장 S8b(#361): 취소가 본문의 상태를
@@ -132,16 +123,14 @@ export function parseReview(text) {
 
 /** 2.143.0: 시안 계획은 AI 감사 없이 자동 검사만. */
 export const MECHANICAL_SUMMARY = "화면 시안 계획이라 AI 감사 없이 자동 검사(한 단계·화면 파일만·실행 가능한 명령)만 했습니다.";
-/** 감사하는 저장소의 docs/impact-map.json(작업 폴더 = main 체크아웃). 없거나 못 읽으면 {}. */
-export function readImpactMap(dir = ".") {
-  try { return JSON.parse(fs.readFileSync(path.join(dir, "docs/impact-map.json"), "utf8")) ?? {}; } catch { return {}; }
-}
+/** 감사하는 저장소의 docs/impact-map.json(작업 폴더 = main 체크아웃) — 2.160.0: 읽기는 tool-guide 한 곳. */
+export { readImpactMap };
 
 export function reviewComment({ round, hash, reviewer, review, runUrl, note = "", auto = false, cap = MAX_ROUNDS }) {
   const who = reviewer === "codex" ? "Codex" : reviewer === "mechanical" ? "자동 검사 (화면 시안)" : "Claude Opus (Codex 대신)";
   const v = review?.verdict;
   const head = v === "OK" ? "✅ OK — 승인(`orch:go`) 가능" : v === "REVISE" ? "✏️ 수정 필요" : "⚠️ 감사 실패";
-  const marker = `<!-- orch-plan-review:v1 ${JSON.stringify({ round, hash, verdict: v ?? "ERROR", reviewer, findings: review?.findings ?? [] }).replace(/-->/g, "--\\u003e")} -->`;
+  const marker = writeMarker("plan-review", { round, hash, verdict: v ?? "ERROR", reviewer, findings: review?.findings ?? [] });
   const list = (review?.findings ?? []).map((f, i) => `${i + 1}. **${f.severity}**${f.step ? ` · Step ${f.step}` : ""} — ${f.body}`);
   return [
     marker,

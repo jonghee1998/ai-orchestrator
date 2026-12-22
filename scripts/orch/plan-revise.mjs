@@ -14,8 +14,6 @@ import { applyWeeklyLock } from "./weekly-lock.mjs";
 import { outputWriter } from "./gh-output.mjs";
 
 export const NOTE_MARK = "<!-- orch:pm-auto -->";
-const STOP_LABELS = ["orch:go", "orch:run", "orch:done", "orch:blocked", "orch:cancel"];
-const PLAN_BLOCK_RE = /```json[^\n]*\n[\s\S]*?```/;
 
 /** Should we revise now? Needs auto mode, an open [plan] issue not yet started, and a REVISE as the latest round. */
 export function decideRevise({ issue, comments, owner, auto }) {
@@ -23,8 +21,7 @@ export function decideRevise({ issue, comments, owner, auto }) {
   if (!auto) return { skip: true, reason: "자동 모드 꺼짐" };
   if (issue.state !== "open" || issue.pull_request) return { skip: true, reason: "열린 계획 Issue 아님" };
   if (!C.isPlanIssue(issue)) return { skip: true, reason: "[plan] Issue 아님" };
-  const labels = (issue.labels ?? []).map((l) => (typeof l === "string" ? l : l.name));
-  const stop = labels.find((l) => STOP_LABELS.includes(l));
+  const stop = C.planStopLabel(issue);   // 2.160.0: 목록은 core 한 곳(orch:wait 포함)
   if (stop) return { skip: true, reason: `이미 시작됨 (${stop})` };
   const parsed = C.parsePlan(issue.body);
   if (!parsed.ok) return { skip: true, reason: `계획 형식 오류: ${parsed.error}` };
@@ -62,9 +59,9 @@ export function revisePrompt({ plan, review, final }) {
 
 /** Replace the first ```json block of the Issue body with the revised plan. Returns null if the body has no block. */
 export function replacePlan(body, plan) {
-  if (!PLAN_BLOCK_RE.test(body ?? "")) return null;
+  if (!C.planBlockRe().test(body ?? "")) return null;   // 2.160.0: 계획 블록 정규식은 core 한 곳
   const block = "```json\n" + JSON.stringify(plan, null, 2) + "\n```";
-  return body.replace(PLAN_BLOCK_RE, () => block);
+  return body.replace(C.planBlockRe(), () => block);
 }
 
 /** A model the engine cannot read ("Opus", "claude opus", null) falls back to automatic choice instead of stopping the plan. */
