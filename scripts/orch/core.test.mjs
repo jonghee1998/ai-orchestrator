@@ -1509,7 +1509,7 @@ test("2.165.0 [경계] ciLogFrom: 믿는 작성자(소유자·Actions 봇)의 �
 });
 
 test("2.165.0 [경로] fixPrompt: 실패한 CI가 있을 때만 검사 기록 덩이를 넣음", () => {
-  const plan = { goal: "g", steps: [{ id: 1, title: "t", task: "x", done_when: ["npm test 통과"], paths: ["src/"] }] };
+  const plan = C.parsePlan("```json\n" + JSON.stringify({ goal: "g", steps: [{ id: 1, title: "t", task: "x", done_when: ["npm test 통과"], paths: ["src/"] }] }) + "\n```").plan;
   const log = C.ciLogBlock("test", "not ok 1 - 깨짐");
   assert.match(C.fixPrompt(plan, 1, { round: 1, maxRetries: 2, findings: [], reviewBodies: [], ciFailed: [{ name: "test", url: "u" }], ciLog: log }), /not ok 1 - 깨짐/);
   assert.doesNotMatch(C.fixPrompt(plan, 1, { round: 1, maxRetries: 2, findings: [], reviewBodies: ["지적"], ciFailed: [], ciLog: log }), /not ok 1 - 깨짐/);
