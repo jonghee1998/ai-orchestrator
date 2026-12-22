@@ -155,7 +155,8 @@ async function save(run, patch, logLine) {
 
 /** 레인에 두는 스텝 단위 값. 이 밖의 값(passed·stepInfo·reason·한도·engineSha·finalPr…)은 run 단위. */
 const LANE_KEYS = ["status", "attempt", "retries", "pr", "requestedAt", "redispatchedAt", "impl", "held", "nudged", "codexReviewFor",
-  "codexFallbackFor", "claudeReviewFor", "reviewRequestedAt", "claudeRetried", "fixFrom", "conflictRedo", "appAskedFor"];
+  "codexFallbackFor", "claudeReviewFor", "reviewRequestedAt", "claudeRetried", "fixFrom", "conflictRedo", "appAskedFor",
+  "ciRerunFor"];   // 2.164.0: 시간 초과·취소 검사 다시 돌리기 표시는 스텝(레인)마다 — 동시 실행 레인끼리 덮어쓰면 같은 커밋을 끝없이 다시 돌림
 /** run 단위 상태: 레인 상태보다 우선한다. */
 const RUN_STATUSES = R.LANE_HALTED;   // run 전체 상태: 레인 상태보다 앞섬(reconcile L1과 같은 목록)
 
@@ -164,6 +165,7 @@ const isLaneRun = (st) => !!(st?.lanes && typeof st.lanes === "object");
 const newLane = (attempt = 1) => ({
   status: "implementing", attempt, retries: 0, pr: null, requestedAt: now(), redispatchedAt: null, impl: null, held: null, nudged: [],
   codexReviewFor: null, codexFallbackFor: null, claudeReviewFor: null, reviewRequestedAt: null, claudeRetried: [], fixFrom: null, conflictRedo: 0, appAskedFor: null,
+  ciRerunFor: null,   // 2.164.0: 없으면 laneState가 run 상위에 비친 다른 레인 값을 읽음
 });
 
 /** 스텝 k의 보기: run 값 위에 레인 값. 레인이 없으면 'stale', run이 중단·취소·최종 단계면 그 상태. */
@@ -944,7 +946,8 @@ async function evaluatePR(prNumber, { reviewRunFailed = false, reviewRunAt = nul
   if (isMockup(run.plan)) return evaluateMockup(run, pr);
   const comments = await gh().all(`/issues/${pr.number}/comments`);
   const codex = C.codexVerdict(comments, pr.head.sha);
-  const ci = C.ciVerdict(await ro().all(`/commits/${pr.head.sha}/check-runs`), SELF_CHECKS);
+  const stepChecks = await ro().all(`/commits/${pr.head.sha}/check-runs`);
+  const ci = C.ciVerdict(stepChecks, SELF_CHECKS);
 
   // Codex OFF, or the direct Codex review gave no verdict for this head -> independent Claude (Opus) review.
   // 2.17.0: the Codex app's own failure (e.g. its code-review usage limit) no longer forces Claude: the engine runs
@@ -1102,6 +1105,8 @@ async function evaluatePR(prNumber, { reviewRunFailed = false, reviewRunAt = nul
   if (d.action === "block") return block(run, d.reason, codex.url ?? pr.html_url, "review");
   // 2.106.0: Codex 앱이 사용량 한도로 이 head를 검수하지 못했으면(codexVerdict status usage_limit) 통과 기록에 따로 남긴다.
   if (d.action === "pass") return onPass(run, pr, review.source === "claude" ? "claude" : "codex", { appLimit: codex.status === "usage_limit" });
+  // 2.164.0: 검수는 통과·대기인데 검사가 시간 초과·취소로만 끝났으면 고치지 않고 한 번 다시 돌린다(검수 FAIL이면 어차피 고침).
+  if (review.result !== "fail" && ci.result === "failure" && (await rerunInfraChecks(run, pr, stepChecks, "스텝"))) return { run, pr, codex: review.source === "codex" ? review : codex, fallback: review.source === "claude" };
   // 2.105.0: 2번째 FAIL이 새 반례면(지난 지적은 고쳐짐 + 지적이 모두 다름) 세 번째로 그냥 고치지 않고 PM 재설계로 보낸다.
   const redesign = C.newCounterexampleFail({ retries: st.retries ?? 0, review, previous: C.previousFailFindings(comments, pr.head.sha), ciFailed: ci.result === "failure" });
   return onFail(run, pr, d.reason, { redesign });
@@ -1156,8 +1161,10 @@ async function evaluateMockup(run, pr) {
       return onFail(run, pr, why, { note: why });
     }
   }
-  const ci = C.ciVerdict(await ro().all(`/commits/${pr.head.sha}/check-runs`), SELF_CHECKS);
+  const mockChecks = await ro().all(`/commits/${pr.head.sha}/check-runs`);
+  const ci = C.ciVerdict(mockChecks, SELF_CHECKS);
   log(`PR #${pr.number} (화면 시안) head ${pr.head.sha.slice(0, 7)}: files ok, ci=${ci.result}`);
+  if (ci.result === "failure" && (await rerunInfraChecks(run, pr, mockChecks, "시안"))) return { run, pr, codex: { result: "none" }, fallback: false };   // 2.164.0
   if (ci.result === "failure") return onFail(run, pr, screenCiFailReason(ci.failed));
   if (ci.result !== "success") return { run, pr, codex: { result: "none" }, fallback: false };
   return onPass(run, pr, "screen");
@@ -1467,6 +1474,7 @@ async function evaluateFinal(pr, n, opts = {}) {
     }
     log(`final PR #${pr.number}: ${reused.why} -> not waiting for the same tests again`);
   }
+  if (ci.result === "failure" && (await rerunInfraChecks(run, pr, finalChecks, "최종"))) return;   // 2.164.0 시간 초과·취소만이면 한 번 다시
   if (ci.result === "failure") {
     const names = ci.failed.map((f) => f.name).join(", ");
     // 2.70.0: 자동 모드면 사람 대신 Claude가 run 브랜치에서 고치고(main을 먼저 합침), Claude 재검수를 거쳐야 반영한다.
@@ -1914,6 +1922,22 @@ async function dispatchNextPlan(why, { ifIdle = false } = {}) {
   } catch (e) {
     log(`plan-next dispatch failed: ${e.message}`);
   }
+}
+
+/**
+ * 2.164.0: 검사가 시간 초과·취소로만 끝났으면(core.infraRerun) 그 검사만 한 번 다시 돌리고 기다린다. 다시 돌렸으면 true.
+ * 다시 돌리기 요청이 하나도 안 되면 false — 부른 쪽이 지금처럼 고치기로 간다.
+ */
+async function rerunInfraChecks(run, pr, checkRuns, where) {
+  const r = C.infraRerun(checkRuns, SELF_CHECKS, { head: pr.head.sha, rerunFor: run.state?.ciRerunFor ?? null });
+  if (!r.ok) return false;
+  const done = [];
+  for (const [i, id] of r.ids.entries()) {
+    try { await ro().post(`/actions/jobs/${id}/rerun`, {}); done.push(r.names[i]); } catch (e) { log(`PR #${pr.number}: rerun of check ${id} failed: ${e.message}`); }
+  }
+  if (!done.length) return false;
+  await save(run, { ciRerunFor: pr.head.sha }, `↻ ${where} PR #${pr.number}의 검사(${done.join(", ")})가 코드 실패가 아니라 시간 초과·취소로 끝나 한 번 다시 돌립니다. 또 끝나지 않으면 고치기로 넘깁니다.`);
+  return true;
 }
 
 async function onFail(run, pr, reason, { redesign = null, note = null } = {}) {
