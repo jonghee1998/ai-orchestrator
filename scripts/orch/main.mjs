@@ -29,7 +29,7 @@ import { previousReviews, planHash, autoNext, roundCap, MAX_ROUNDS } from "./pla
 import { readTestSwitches, fakeLimitTranscript, swapModelArgs, swapModel, handoffOn } from "./test-switches.mjs";
 import { applyWeeklyLock } from "./weekly-lock.mjs";
 import { countAutoResumes, MAX_AUTO_RESUMES } from "./pm-unblock.mjs";
-import { SCREEN_OK, SCREEN_REVIEW, screenAskMark, screenGateFiles, screenApproved, screenAskText } from "./screen-gate.mjs";
+import { SCREEN_OK, SCREEN_REVIEW, screenAskMark, screenGateFiles, screenApproved, screenAskText, photoStatus, screenAskStep, readShotIndex } from "./screen-gate.mjs";
 import { isMockup, mockupProblems, mockupOutside, MOCKUP_MARK, mockupPhotoReuse, addedScreensText, SCREENS_LIST_DIR } from "./mockup.mjs";
 import { routesOf as pageRoutesOf, routeCovered, skipped as routeSkipped } from "./screen-routes.mjs";   // 2.143.0 화면 시안
 import { OUTSIDE_LABEL, OUTSIDE_MARK, PM_LABEL as OUTSIDE_PM_LABEL, outsidePrs, listedNumbers, outsideLine, outsideBody, uiOf } from "./outside-work.mjs";
@@ -113,6 +113,10 @@ async function loadRun(n, c = gh()) {
 class CancelledRace extends Error {
   constructor(n) { super(`run #${n} was cancelled meanwhile; dropping this event`); this.name = "CancelledRace"; }
 }
+/** 2.184.0: 그사이 다른 이벤트가 run을 멈춤·끝 단계로 바꿈 — 낡은 상태로 되돌리지 않고 이 이벤트를 버린다(로그만, 순찰이 이어 감). */
+class HaltedRace extends Error {
+  constructor(n, status) { super(`run #${n} moved to ${status} meanwhile; dropping this event`); this.name = "HaltedRace"; }
+}
 
 /** 2.100.5: 이 run 갈래에서 열린 PR(스텝·최종)을 모두 닫는다. 저장된 상태가 아니라 지금 열린 PR 목록을 본다. */
 async function closeRunPrs(n) {
@@ -128,6 +132,9 @@ async function save(run, patch, logLine) {
   if (run.lane != null || isLaneRun(run.state)) state = await saveShared(run, patch);
   else {
     // 2.100.5: 취소는 다른 이벤트 줄에서 올 수 있다 — 취소 전에 읽은 상태로 덮어쓰지 않고, 그새 연 PR도 닫는다.
+    // 2.184.0: 취소만이 아니다 — 다시 읽은 상태가 더 새것이면 그 위에 patch를 얹고(다른 이벤트가 바꾼 값을 살림), 그사이 멈춤·끝
+    // 단계로 갔으면 이 이벤트를 버린다(core.saveBase). 본문도 다시 읽은 것을 써서 그사이 고친 계획 글을 되돌리지 않는다.
+    let base = run.state, issueBody = run.issue.body;
     if (run.state && patch?.status !== "cancelled" && run.state.status !== "cancelled") {
       const live = await gh().get(`/issues/${run.n}`).catch(() => null);
       const fresh = live ? C.readState(live.body, run.n) : null;
@@ -135,9 +142,12 @@ async function save(run, patch, logLine) {
         await closeRunPrs(run.n);
         throw new CancelledRace(run.n);
       }
+      const pick = C.saveBase(run.state, fresh, patch, R.LANE_HALTED);
+      if (pick.race) throw new HaltedRace(run.n, pick.race);
+      if (pick.base !== run.state) { base = pick.base; issueBody = live.body; }
     }
-    state = { ...(run.state ?? { v: 1 }), ...patch, v: 1, issue: run.n, updatedAt: now() };   // 2.131.0: 이 상태가 어느 Issue 것인지
-    const body = C.composeBody(run.issue.body, run.plan, state);
+    state = { ...(base ?? { v: 1 }), ...patch, v: 1, issue: run.n, updatedAt: now() };   // 2.131.0: 이 상태가 어느 Issue 것인지
+    const body = C.composeBody(issueBody, run.plan, state);
     await gh().patch(`/issues/${run.n}`, { body });
     run.state = state;
     run.issue.body = body;
@@ -1772,11 +1782,18 @@ async function mockupReuse(run, pr) {
 async function askScreen(run, pr, photosSha = null, photosPr = null) {
   log(`final PR #${pr.number}: screen files changed -> waiting for the owner's ${SCREEN_OK} on #${run.n}`);
   const comments = await gh().all(`/issues/${run.n}/comments`).catch(() => []);
-  if (comments.some((c) => String(c.body ?? "").includes(screenAskMark(pr.head.sha)))) return;
+  // 2.183.1: 사진 묶음은 확인 부탁과 같은 때(또는 늦게) 올라온다 — 다시 평가할 때마다 읽어 pending 줄을 실제 결과로 고친다(검수 #872).
+  const photos = photoStatus(await readShotIndex((p, o) => ro().get(p, o), photosSha ? photosPr : pr.number, photosSha ?? pr.head.sha));
+  const step = screenAskStep({ comments, sha: pr.head.sha, photos, text: () => null });
+  if (!step) return;
+  if (step.patch) {
+    await gh().patch(`/issues/comments/${step.patch.id}`, { body: step.patch.body }).catch((e) => log(`photo line update on #${run.n} failed: ${e.message}`));
+    return;
+  }
   const files = (await gh().all(`/pulls/${pr.number}/files`).catch(() => [])).map((f) => f.filename);
   const ui = screenGateFiles(files, await readMainImpactMap(), true);
   for (const n of [run.n, pr.number]) await gh().post(`/issues/${n}/labels`, { labels: [SCREEN_REVIEW] }).catch((e) => log(`label ${SCREEN_REVIEW} on #${n} failed: ${e.message}`));
-  await comment(run.n, screenAskText({ sha: pr.head.sha, files: ui.length ? ui : files, where: `이 계획 Issue(#${run.n})`, repo: REPO, photosSha, pr: pr.number, photosPr }));
+  await comment(run.n, screenAskText({ sha: pr.head.sha, files: ui.length ? ui : files, where: `이 계획 Issue(#${run.n})`, repo: REPO, photosSha, pr: pr.number, photosPr, photos }));
 }
 
 /** 2.106.0: 최종 PR의 커밋이 모두 통과한 스텝 PR의 합치기 커밋인가(core.finalCoveredBySteps). */
@@ -2957,7 +2974,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
     process.exit(2);
   }
   applyWeeklyLock(process.env).then((r) => { WEEK_READING = r?.reading ?? null; return commands[cmd](); }).catch(async (e) => {   // 2.103.0: 주간 사용량 잠금을 먼저 읽음 · 2.175.0: 그 기록으로 한도 대기를 일찍 푼다
-    if (e?.name === "CancelledRace") return log(e.message);   // 2.100.5: 그새 취소된 run — 정상 종료
+    if (e?.name === "CancelledRace" || e?.name === "HaltedRace") return log(e.message);   // 2.100.5: 그새 취소된 run, 2.184.0: 그새 멈춘·끝난 run — 정상 종료
     console.error(e);
     process.exit(1);
   });

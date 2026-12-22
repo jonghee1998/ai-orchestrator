@@ -67,6 +67,26 @@ export function cancelledUnderneath(loaded, fresh, patch) {
   return fresh?.status === "cancelled";
 }
 
+/**
+ * 2.184.0 [구조] 레인 없는 run 저장의 기준 상태 고르기. 엔진 이벤트는 Issue·PR·순찰마다 따로 줄을 서서(concurrency orch-<번호>)
+ * 한 run에 동시에 온다. 전에는 저장할 때 이 이벤트가 처음 읽은 상태(loaded)에 patch를 얹어 통째로 써서, 그사이 다른 이벤트가 바꾼
+ * 값(멈춤·합침 등)을 되돌릴 수 있었다(2.166.0 #840: 멈춘 뒤 늦은 저장이 implementing으로 덮어씀 — 그때는 그 경로만 고침).
+ * - fresh가 loaded보다 새것이 아니면(읽기 지연·같은 것) loaded 그대로 — 내 앞 저장을 낡은 본문으로 되돌리지 않게.
+ * - 새것이고, 그사이 run이 멈춤·끝 단계(halted)로 갔으면 'race' — 이 이벤트를 버린다. 이 patch가 다음 단계(예: finalizing)로 가더라도
+ *   다른 줄의 멈춤이 이긴다(같은 상태로 두 번 가는 것만 race 아님).
+ * - 그 밖에는 fresh 위에 patch(다른 이벤트가 바꾼 값을 살림).
+ * @returns {{ base: object|null, race: string|null }}
+ */
+export function saveBase(loaded, fresh, patch, halted = []) {
+  if (!fresh || !loaded) return { base: loaded ?? fresh ?? null, race: null };
+  const lt = Date.parse(loaded.updatedAt ?? ""), ft = Date.parse(fresh.updatedAt ?? "");
+  if (!Number.isFinite(ft) || (Number.isFinite(lt) && ft <= lt)) return { base: loaded, race: null };
+  if (fresh.status !== loaded.status && halted.includes(fresh.status) && !halted.includes(loaded.status) && patch?.status !== fresh.status) {
+    return { base: fresh, race: fresh.status };
+  }
+  return { base: fresh, race: null };
+}
+
 // ---------------------------------------------------------------- plan
 
 /**

@@ -7,7 +7,7 @@
 // - 사진은 CI 'screens' 잡이 찍고(사파리 390·360 + 크롬 390, screens-proof.mjs가 확인) 잡 로그에 글자로 남긴다(screens-log.mjs).
 // - 2.153.0: 사진은 엔진 screens-publish 잡이 갈래 orch-screens(pr-<번호>/<커밋 7자>/)에도 올린다 — PM은 fetch-screens.mjs로 contents API만 써서 받는다.
 import { filesHitGlobs } from "./tool-guide.mjs";
-import { whereLine } from "./screens-publish.mjs";
+import { whereLine, shotDir, BRANCH as SCREENS_BRANCH } from "./screens-publish.mjs";
 
 export const SCREEN_OK = "orch:screen-ok";
 export const SCREEN_REVIEW = "orch:screen-review";
@@ -44,14 +44,65 @@ function photoBranchLine({ repo, pr, sha }) {
   return [`- 사진 파일(엔진 2.153.0): ${whereLine(repo, pr, sha)} — 잡 로그를 못 읽어도 받을 수 있음. PM은 받아서 직접 본 뒤에 보고합니다.`];
 }
 
-/** 사용자 확인을 부탁하는 댓글(커밋당 한 번 — 표시로 가림). where: 확인 라벨을 붙일 곳. */
-export function screenAskText({ sha, files, where, repo, photosSha = null, pr = null, photosPr = null }) {
+/**
+ * 2.183.0 [버그] 사진이 실제로 올라갔는지(갈래 orch-screens의 index.json) 확인 줄. 허브 #803: 확인할 패치노트 사진 셋이 모두 빠졌는데도
+ * "사진을 보고 확인" 댓글이 그대로 나가, 사용자가 들어가 봤더니 사진이 없었다(12-23 "없는데").
+ * index: 그 커밋 묶음의 index.json(없으면 null) — files·skipped.
+ * state: pending(아직 갈래에 없음 — 사진 올리기 잡이 확인 부탁과 같은 때 돌아 늦게 올라올 수 있음, 실패 아님) / fail(0장·빠진 사진) / ok.
+ * pending 줄은 묶음이 올라오면 refreshPhotoLine으로 실제 결과로 고친다(검수 #872: 한 번만 읽으면 정상 계획에도 거짓 실패가 남음).
+ * @returns {{ line: string, ok: boolean, state: "pending"|"fail"|"ok" }}
+ */
+export function photoStatus(index) {
+  if (!index || !Array.isArray(index.files)) return { ok: false, state: "pending", line: "- ⏳ **사진 올리는 중**: 이 커밋의 사진 묶음이 아직 갈래에 없습니다. 올라가면 엔진이 이 줄을 사진 수(또는 빠진 사진)로 고칩니다. PM은 사진 파일을 직접 받아 보기 전에는 확인을 부탁하지 않습니다." };
+  const skipped = (Array.isArray(index.skipped) ? index.skipped : []).filter((s) => s && typeof s.name === "string");
+  const cropped = index.files.filter((f) => f && f.cropped && typeof f.name === "string");
+  const crop = cropped.length ? ` 길어서 윗부분만: ${cropped.slice(0, 4).map((f) => `\`${f.name}\`(${f.cropped.rows}/${f.cropped.height}줄)`).join(", ")}.` : "";
+  if (!index.files.length) return { ok: false, state: "fail", line: `- ⚠️ **사진 실패(0장)**: 사진 묶음에 올라간 사진이 없습니다${skipped.length ? `(빠짐 ${skipped.length}장)` : ""}. PM이 다시 찍기 전에는 확인을 부탁하지 않습니다.` };
+  if (skipped.length) return { ok: false, state: "fail", line: `- ⚠️ **사진 실패(빠진 사진 ${skipped.length}장)**: ${skipped.slice(0, 6).map((x) => `\`${x.name}\`(${String(x.reason ?? "이유 모름").slice(0, 40)})`).join(", ")}${skipped.length > 6 ? ` 외 ${skipped.length - 6}장` : ""}. 바뀐 화면이 이 안에 있으면 사진으로 확인할 수 없으니 PM이 다시 찍습니다. 올라간 사진 ${index.files.length}장.${crop}` };
+  return { ok: true, state: "ok", line: `- 사진 ${index.files.length}장 올라감(엔진이 갈래에서 확인).${crop}` };
+}
+
+/** 2.183.1: 사진 줄 표시(줄 맨 앞, 안 보임) — 다시 평가할 때 pending 줄만 찾아 고친다. */
+export const photoMark = (state) => `<!-- orch-screen-photos:v1 ${state} -->`;
+const PHOTO_LINE_RE = /<!-- orch-screen-photos:v1 (\w+) -->[^\n]*/;
+
+/** 2.183.1: 확인 부탁 글의 사진 줄이 pending이고 새 결과가 pending이 아니면 바꾼 본문, 아니면 null(그대로). */
+export function refreshPhotoLine(body, photos) {
+  const m = PHOTO_LINE_RE.exec(String(body ?? ""));
+  if (!m || m[1] !== "pending" || !photos?.state || photos.state === "pending") return null;
+  return String(body).replace(PHOTO_LINE_RE, () => `${photoMark(photos.state)}${photos.line}`);
+}
+
+/** 2.183.1: 그 커밋 사진 묶음 index.json(갈래 orch-screens) — 엔진·pm-merge 공용. get: 저장소 클라이언트의 get. 없거나 못 읽으면 null. */
+export async function readShotIndex(get, prNum, sha) {
+  try {
+    const f = await get(`/contents/${shotDir(prNum, sha)}/index.json?ref=${SCREENS_BRANCH}`, { allow404: true });
+    if (!f?.content) return null;
+    const j = JSON.parse(Buffer.from(f.content, "base64").toString("utf8"));
+    return j && typeof j === "object" ? j : null;
+  } catch { return null; }
+}
+
+/**
+ * 2.183.1: 확인 부탁 글을 새로 쓸지(post), 사진 줄만 고칠지(patch), 그대로 둘지(null) — 엔진(계획 Issue)·pm-merge(PM PR) 공용.
+ * comments: 글을 쓸 곳의 댓글들. 같은 커밋 글이 있으면 새로 쓰지 않고, 그 글의 사진 줄이 pending이면 photos로 고친다.
+ */
+export function screenAskStep({ comments, sha, photos, text }) {
+  const mine = (comments ?? []).find((c) => String(c?.body ?? "").includes(screenAskMark(sha)));
+  if (!mine) return { post: text() };
+  const body = refreshPhotoLine(mine.body, photos);
+  return body ? { patch: { id: mine.id, body } } : null;
+}
+
+/** 사용자 확인을 부탁하는 댓글(커밋당 한 번 — 표시로 가림). where: 확인 라벨을 붙일 곳. photos: photoStatus 결과(2.183.0, 없으면 줄 없음). */
+export function screenAskText({ sha, files, where, repo, photosSha = null, pr = null, photosPr = null, photos = null }) {
   const list = files.slice(0, 8).map((f) => `\`${f}\``).join(", ") + (files.length > 8 ? ` 외 ${files.length - 8}개` : "");
   return [
     screenAskMark(sha),
     `🖼 **화면 시안 확인 필요 (엔진 2.141.0)** — 화면 파일(${list})이 바뀌어, 사용자가 사진을 보고 확인하기 전에는 main에 반영하지 않습니다.`,
     `- 사진: ${photosSha ? `같은 코드를 먼저 검사한 스텝 PR 커밋(\`${String(photosSha).slice(0, 7)}\`, 화면 시안 2.143.3)` : `이 커밋(\`${String(sha).slice(0, 7)}\`)`}의 CI \`screens\` 잡이 사파리(WebKit) 폭 390·360과 크롬 390으로 찍어 잡 로그에 남김. PM은 \`gh api repos/${repo}/actions/jobs/<잡 id>/logs > log.txt\` 뒤 \`node <엔진>/screens-log.mjs in log.txt <폴더>\`로 사진을 꺼내 사용자에게 보여 줍니다.`,
     ...photoBranchLine({ repo, pr: photosSha ? photosPr : pr, sha: photosSha ?? sha }),
+    ...(photos?.line ? [`${photoMark(photos.state ?? (photos.ok ? "ok" : "fail"))}${photos.line}`] : []),
     `- 확인되면 ${where}에 \`${SCREEN_OK}\` 라벨(소유자)을 붙이면 반영합니다. 커밋이 더 생기면 다시 확인이 필요합니다.`,
   ].join("\n");
 }

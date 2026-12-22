@@ -185,6 +185,13 @@ function fakeGitHub() {
       return json(200, page > 1 ? [] : Object.values(db.issues).filter((i) => i.pull_request && (st === "all" || i.state === st) && (head === undefined || i.head?.ref === head)));
     }
     if ((m = /^\/pulls\/(\d+)\/files$/.exec(p))) return json(200, page > 1 ? [] : (db.prFiles?.[m[1]] ?? db.compareFiles).map((f) => (typeof f === "string" ? { filename: f } : f)));   // 2.143.3: {filename, status, patch}도   // 2.141.0 합치기 직전 화면 파일 다시 보기
+    if ((m = /^\/contents\/(pr-\d+\/[0-9a-f]{7})\/index\.json$/.exec(p)) && u.searchParams.get("ref") === "orch-screens") return db.shotIndex?.[m[1]] ? json(200, { content: Buffer.from(JSON.stringify(db.shotIndex[m[1]])).toString("base64") }) : json(404, {});   // 2.183.1 사진 묶음
+    if ((m = /^\/issues\/comments\/(\d+)$/.exec(p)) && method === "PATCH") {   // 2.183.1 확인 글 사진 줄 고치기
+      const c = Object.values(db.comments).flat().find((x) => String(x.id) === m[1]);
+      if (!c) return json(404, {});
+      c.body = body.body; c.updated_at = ts();
+      return json(200, c);
+    }
     if (p === "/contents/scripts/screens/run.mjs") return db.screensRun ? json(200, { sha: "screens-run", content: "" }) : json(404, {});   // 2.141.0 화면 시안
     if (p === "/contents/docs/impact-map.json") return db.impactMap ? json(200, { content: Buffer.from(JSON.stringify(db.impactMap)).toString("base64") }) : json(404, {});   // 2.120.0
     if (p === "/contents/package.json") {
@@ -5759,4 +5766,84 @@ test("2.169.0 [경로] prepare: CI가 전체 테스트를 shard로 나눠 돌리
   const plainRepo = await prepareModel(plan(1), {});
   assert.ok(plainRepo.prompt.includes(C.IMPL_TESTS));
   assert.ok(!plainRepo.prompt.includes(C.IMPL_TESTS_CI));
+});
+
+// 2.183.1 [버그] 검수 #872: 확인 부탁을 쓸 때 사진 묶음이 아직 없으면(사진 올리기 잡이 같은 때 돎) '올리는 중'으로 쓰고,
+// 다시 평가할 때 묶음이 생겼으면 그 글의 사진 줄을 실제 결과(#803 모양: 빠진 사진 3장 이름)로 고친다. 같은 커밋에 새 글은 안 씀.
+test("2.183.1 화면 확인 글: 처음엔 '사진 올리는 중', 묶음이 올라온 뒤 다시 평가하면 그 글의 사진 줄이 빠진 사진 이름으로 바뀜", async () => {
+  closeOthers();
+  db.screensRun = true;
+  db.impactMap = { uiPaths: ["src/**"] };
+  db.finalSha = null; db.compareCommits = null;
+  try {
+    const issue = db.newIssue(plan(2));
+    const n = issue.number;
+    await fire("issues", { action: "labeled", label: { name: "orch:go" }, sender: { login: "o" }, issue });
+    for (const [k, s] of [[1, "e1".repeat(20)], [2, "e2".repeat(20)]]) {
+      db.refs[C.stepBranch(n, k)] = s;
+      await publish(n, "implement", k);
+      ciPass(s);
+      await codexSays(state(n).pr, s, "completed", false);
+    }
+    const final = db.issues[state(n).finalPr];
+    db.commitInfo = { ...(db.commitInfo ?? {}), [final.head.sha]: { commit: { committer: { date: "2026-12-19T10:00:00Z" } } } };
+    ciPass(final.head.sha);
+    await ciDone(final.number);
+    const asks = () => db.comments[n].filter((c) => /화면 시안 확인 필요/.test(c.body));
+    assert.equal(asks().length, 1);
+    assert.match(asks()[0].body, /사진 올리는 중/);
+    assert.doesNotMatch(asks()[0].body, /사진 실패/, "아직 없음은 실패가 아님");
+    // 사진 올리기 잡이 끝나 묶음이 생김(#803 모양)
+    (db.shotIndex ??= {})[`pr-${final.number}/${final.head.sha.slice(0, 7)}`] = { files: [{ name: "agents-390.png" }], skipped: ["360", "390", "430"].map((w) => ({ name: `patch-notes-${w}.png`, reason: "한 장 크기 한도 넘음" })) };
+    await ciDone(final.number);
+    assert.equal(asks().length, 1, "같은 커밋에 새 글을 쓰지 않고");
+    assert.match(asks()[0].body, /사진 실패\(빠진 사진 3장\)[\s\S]*`patch-notes-390\.png`/, "그 글의 사진 줄을 고침");
+    assert.doesNotMatch(asks()[0].body, /사진 올리는 중/);
+    assert.ok(!final.merged_at);
+  } finally {
+    db.screensRun = false; db.impactMap = null; db.shotIndex = null;
+  }
+});
+
+// 2.184.0 [구조] 레인 없는 run 저장: 이벤트는 Issue·PR·순찰마다 따로 줄을 서서 한 run에 동시에 온다. 전에는 처음 읽은 상태에 patch를
+// 얹어 통째로 써서, 그사이 다른 줄이 바꾼 값(멈춤·다른 값)을 되돌릴 수 있었다(취소만 막았음). 이제 다시 읽은 상태가 더 새것이면 그 위에 쓰고,
+// 그사이 멈춤·끝 단계로 갔으면 이 이벤트를 버린다.
+function raceOnMerge(pr, n, mutate) {
+  const real = db.issues[pr];
+  let done = false;
+  Object.defineProperty(real, "merged_at", {
+    configurable: true, enumerable: true,
+    get() { return this._m; },
+    set(v) { this._m = v; if (v && !done) { done = true; const st = mutate({ ...state(n) }); st.updatedAt = new Date(Date.now() + 60_000).toISOString(); db.issues[n].body = C.composeBody(db.issues[n].body, C.parsePlan(db.issues[n].body).plan, st); } },
+  });
+}
+
+test("2.184.0 [구조] 저장 경합: 처리 중에 다른 줄이 run을 멈춤(blocked)으로 바꾸면 낡은 상태로 덮어쓰지 않고 이 이벤트를 버림", async () => {
+  closeOthers();
+  const issue = db.newIssue(plan(1));
+  const n = issue.number;
+  await go(issue);
+  db.refs[C.stepBranch(n, 1)] = H("d4");
+  await publish(n, "implement", 1);
+  const pr = state(n).pr;
+  ciPass(H("d4"));
+  raceOnMerge(pr, n, (st) => ({ ...st, status: "blocked", reason: "다른 줄이 멈춤" }));
+  await assert.rejects(codexSays(pr, H("d4"), "completed", false), { name: "HaltedRace" }, "이 이벤트 처리는 멈춤(명령줄에서는 정상 종료)");
+  assert.equal(state(n).status, "blocked", "멈춤을 덮어쓰지 않음");
+  assert.equal(state(n).reason, "다른 줄이 멈춤");
+});
+
+test("2.184.0 [구조] 저장 경합: 처리 중에 다른 줄이 다른 값만 바꾸면(멈춤 아님) 그 값을 살리고 내 변경을 얹음", async () => {
+  closeOthers();
+  const issue = db.newIssue(plan(1));
+  const n = issue.number;
+  await go(issue);
+  db.refs[C.stepBranch(n, 1)] = H("d5");
+  await publish(n, "implement", 1);
+  const pr = state(n).pr;
+  ciPass(H("d5"));
+  raceOnMerge(pr, n, (st) => ({ ...st, probe2184: "다른 줄이 쓴 값" }));
+  await codexSays(pr, H("d5"), "completed", false);
+  assert.ok(state(n).finalPr, "검수 통과로 최종 PR이 열림(내 변경)");
+  assert.equal(state(n).probe2184, "다른 줄이 쓴 값", "다른 줄이 바꾼 값을 되돌리지 않음");
 });
