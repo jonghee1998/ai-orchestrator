@@ -231,6 +231,18 @@ export const MODEL_LIGHT = "sonnet";
 export const MODEL_HEAVY = "opus";
 /** "fable" in a plan → this model id (analysis·hypothesis·model-design steps). ORCH_FABLE off → Opus. */
 export const MODEL_FABLE = "claude-fable-5-2";
+/**
+ * 2.148.0: 엔진 안 이름 → 실제로 부를 모델 이름. 사용자 12-22 "Opus만 5.6" — 시험장 비교(5.5 대 5.6, 계획 50분27초 대 52분51초,
+ * Opus 단계 8% 빠르고 11% 쌈)와 5.6 바뀐 점 확인 뒤. 별칭 "opus"는 아직 5.5를 가리켜 정식 이름으로 바꿔 넘긴다.
+ * Sonnet은 별칭 그대로(5.5 — 5.6은 생각하기가 늘 켜져 15~76% 더 들었음). 엔진 안 판단(MODEL_HEAVY·계획의 "opus")은 그대로 두고
+ * CLI에 넘기는 --model·--fallback-model 값만 바꾼다(main.mjs 구현 준비·models.mjs·gate.mjs 세 곳, test-switches 다음).
+ */
+export const OPUS_ID = "claude-opus-5-6";
+export const MODEL_IDS = Object.freeze({ opus: OPUS_ID });
+/** 모델 이름 하나를 실제로 부를 이름으로. */
+export const modelId = (m) => MODEL_IDS[m] ?? m;
+/** claude_args 조각의 --model·--fallback-model 값을 modelId로. 나머지 글자는 그대로. */
+export const modelIdArgs = (args) => (args ? String(args).replace(/(--(?:fallback-)?model )(\S+)/g, (_all, flag, m) => flag + modelId(m)) : args);
 /** After this many failed reviews on one step, a light model is escalated to the heavy one. */
 export const ESCALATE_AFTER = 2;
 /**

@@ -2343,9 +2343,11 @@ async function prepare() {
   log(`model: ${pick.model} (${pick.why})`);
   // Fable may be unavailable/overloaded: the CLI falls back to Opus instead of failing the step.
   // 2.147.0: 시험장 모델 바꿔 시험(test-switches.mjs models) — 다른 저장소는 그대로.
-  const modelArgs = swapModelArgs(pick.model === C.MODEL_FABLE ? `--model ${pick.model} --fallback-model ${C.MODEL_HEAVY}` : `--model ${pick.model}`, env);
-  const shown = swapModel(pick.model, env);
-  if (shown !== pick.model) log(`시험장 시험: 모델 ${pick.model} → ${shown}`);
+  const swapped = swapModel(pick.model, env);
+  if (swapped !== pick.model) log(`시험장 시험: 모델 ${pick.model} → ${swapped}`);
+  // 2.148.0: 실제로 부를 이름으로(opus → claude-opus-5-6, core.mjs MODEL_IDS) — 시험장 바꿔 시험 다음.
+  const modelArgs = C.modelIdArgs(swapModelArgs(pick.model === C.MODEL_FABLE ? `--model ${pick.model} --fallback-model ${C.MODEL_HEAVY}` : `--model ${pick.model}`, env));
+  const shown = C.modelId(swapped);
   setOutput("model_args", modelArgs);
   setOutput("model", `${shown} (${pick.why})`);
   setOutput("prompt", prompt);
