@@ -616,6 +616,14 @@ test("2.79.0 구현 AI 프롬프트는 셸 명령을 하나씩 실행하라고 �
   for (const w of ["`cd`", "`&&`", "파이프", "`tail`", "Read", "Grep", "Write", "--prefix"]) assert.ok(C.IMPL_SHELL_ONE.includes(w), w);
 });
 
+test("2.180.0 [시간 절약] 구현·수정 프롬프트가 여러 줄 코드를 실행기에 바로 넘기면 거부된다고 알린다", () => {
+  const plan = { goal: "g", steps: [{ id: 1, title: "t", task: "x", done_when: ["npm test 통과"], stop_if: [] }] };
+  for (const w of ["`python3 - <<EOF`", "`node <<EOF`", "`python3 -c`", "`node -e`", "테스트로"]) assert.ok(C.IMPL_SHELL_ONE.includes(w), w);
+  for (const p of [C.implementPrompt(plan, 1), C.fixPrompt(plan, 1, { round: 1, maxRetries: 2, findings: [], reviewBodies: [], ciFailed: [] })]) {
+    assert.ok(p.includes("`python3 - <<EOF`"));
+  }
+});
+
 test("2.79.0 반례 하나씩 회차 줄이기: 수정 프롬프트는 같은 종류를 함께, 검수 프롬프트는 찾은 것을 모두", () => {
   const plan = { goal: "g", steps: [{ id: 1, title: "t", task: "x", done_when: ["npm test 통과"], stop_if: [], paths: [], needs: [] }] };
   const withFinding = C.fixPrompt(plan, 1, { round: 1, maxRetries: 3, findings: [{ path: "a.ts", line: 3, body: "코드 블록 안 예시를 주장으로 센다" }], reviewBodies: [], ciFailed: [] });
