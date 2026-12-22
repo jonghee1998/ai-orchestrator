@@ -781,6 +781,16 @@ export function renderBoard(plan, state, now = new Date()) {
   ].join("\n");
 }
 
+/**
+ * 2.147.1: AI가 결과 파일에 쓴 JSON 글자를 읽기 전에 다듬는 곳 하나. 앞뒤 공백·BOM과, 통째로 감싼 \`\`\`json 코드 블록 하나만 벗긴다.
+ * 앞뒤 설명 글·뒤 쉼표·잘린 글은 그대로 두어 JSON.parse가 실패하게 한다(깨진 답을 통과로 치지 않음).
+ * 계기: 5.6부터 API 양식 보장이 빠짐(12-21 변경 기록). 엔진은 양식 강제를 안 쓰지만, 검수 판정(REVIEW.json)만 코드 블록을 못 읽어
+ * 같은 커밋을 한 번 더 검수하고 나머지 네 곳(계획 감사·계획 고치기·PM 막힘 풀기·아이디어 의견)은 각자 같은 정규식을 복사해 두었다.
+ */
+export const aiJsonText = (t) => String(t ?? "").trim().replace(/^```(?:json)?\s*/i, "").replace(/```\s*$/, "");
+/** aiJsonText 뒤 JSON.parse. 실패하면 null. */
+export function parseAiJson(t) { try { return JSON.parse(aiJsonText(t)); } catch { return null; } }
+
 export const oneLine = (s, n = 200) => String(s ?? "").replace(/\s+/g, " ").trim().slice(0, n);
 
 // ---------------------------------------------------------------- PR linkage
@@ -1724,8 +1734,7 @@ export function diffStatNote(stat, base) {
 
 /** Validate the reviewer's .orch/REVIEW.json. Returns null if malformed (treated as ERROR). */
 export function parseReviewFile(text) {
-  let j;
-  try { j = JSON.parse(text); } catch { return null; }
+  const j = parseAiJson(text);   // 2.147.1: 코드 블록으로 감싸도 읽음(전에는 ERROR → 같은 커밋 재검수)
   if (!j || !["PASS", "FAIL"].includes(j.verdict)) return null;
   const findings = Array.isArray(j.findings) ? j.findings : [];
   if (j.verdict === "FAIL" && findings.length === 0) return null; // a FAIL must say what to fix

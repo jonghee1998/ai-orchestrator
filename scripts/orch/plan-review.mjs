@@ -118,9 +118,7 @@ export function reviewPrompt({ plan, round, previous, reviewer }) {
 /** Validate reviewer output. Returns null when unusable (→ fallback / ERROR). */
 export function parseReview(text) {
   if (!text) return null;
-  const raw = String(text).trim().replace(/^```(?:json)?\s*/i, "").replace(/```\s*$/, "");
-  let j;
-  try { j = JSON.parse(raw); } catch { return null; }
+  const j = C.parseAiJson(text);   // 2.147.1: 다듬기는 core.mjs 한 곳
   if (!j || !["OK", "REVISE"].includes(j.verdict)) return null;
   const findings = (Array.isArray(j.findings) ? j.findings : []).slice(0, 20).map((f) => ({
     step: Number.isInteger(f?.step) ? f.step : null,

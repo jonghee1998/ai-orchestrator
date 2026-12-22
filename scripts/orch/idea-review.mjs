@@ -94,7 +94,7 @@ const clean = (o) => o && typeof o === "object" ? {
   recommend: pick(o.recommend, ["now", "later", "hold"], "later"),
   reasons: String(o.reasons ?? "").slice(0, 1500),
 } : null;
-const parseJsonText = (t) => { try { return JSON.parse(String(t ?? "").trim().replace(/^```(?:json)?\s*/i, "").replace(/```\s*$/, "")); } catch { return null; } };
+const parseJsonText = (t) => C.parseAiJson(t);   // 2.147.1: 다듬기는 core.mjs 한 곳
 
 export const parseOpinion = (text) => { const j = parseJsonText(text); return j && j.reasons ? clean(j) : null; };
 export function parseClaude(text) {
