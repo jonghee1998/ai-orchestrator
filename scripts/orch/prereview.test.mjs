@@ -286,6 +286,11 @@ test("2.149.0 큰 스텝(새 코드 100줄 이상)은 모양이 없어도 미리
   // [빈 값] 줄 수를 모름·숫자 아님·음수 → 0줄로 봄(안 함)
   for (const v of [undefined, null, NaN, -5, "abc"]) assert.equal(prereviewNeeded({ mode: "implement", shapes: plain, addedLines: v }).run, false, String(v));
   assert.equal(prereviewNeeded({ mode: "implement", shapes: null, addedLines: 150 }).run, true, "모양 정보가 없어도 큰 스텝이면 함");
+  // [경계] 아주 큰 값·소수: Number.MAX_VALUE는 함, 99.9는 99줄로 내려 안 함, Infinity는 숫자로 못 믿어 0줄(안 함)
+  assert.equal(prereviewNeeded({ mode: "implement", shapes: plain, addedLines: Number.MAX_VALUE }).run, true);
+  assert.equal(prereviewNeeded({ mode: "implement", shapes: plain, addedLines: 99.9 }).run, false);
+  assert.equal(prereviewNeeded({ mode: "implement", shapes: plain, addedLines: 100.5 }).run, true);
+  assert.equal(prereviewNeeded({ mode: "implement", shapes: plain, addedLines: Infinity }).run, false);
   // [순서] 고치기 회차·main 합치기·BLOCKED는 크더라도 안 함
   assert.equal(prereviewNeeded({ mode: "fix", shapes: plain, addedLines: 500 }).run, false);
   assert.equal(prereviewNeeded({ mode: "implement", shapes: plain, addedLines: 500, merging: true }).run, false);
