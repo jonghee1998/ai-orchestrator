@@ -12,7 +12,7 @@ import { proofProblems } from "./screens-proof.mjs";
 import { pickShots, encode, decode } from "./screens-log.mjs";
 import { isEnginePr, outsidePrs, listedNumbers, outsideLine } from "./outside-work.mjs";
 import { screenHold } from "./pm-merge.mjs";
-import { safariGaps, setupProblems } from "./setup-check.mjs";
+import { safariGaps, setupProblems, aptCacheGap } from "./setup-check.mjs";
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const IMPACT = { uiPaths: ["app/**/*.tsx", "app/**/*.css", "components/**"] };
@@ -136,4 +136,25 @@ test("2.142.0 화면 검사 기준 한 곳(SCREEN_MATRIX): 사진 확인이 이 
   const wider = [...SCREEN_MATRIX, { browser: "chromium", label: "크롬", widths: [360] }];
   assert.equal(pp(shots, wider).problems.length, 1, "기준에 크롬 360을 더하면 그 사진이 없는 저장소는 실패");
   assert.match(matrixText(), /사파리\(WebKit\) 390·360, 크롬 390/);
+});
+
+test("2.179.0 [경로] 설정 점검: 화면 검사 설치(pw-install.sh)가 시스템 패키지 보관을 안 쓰면 [설정] 알림(퀀트 #671 미러 느림)", () => {
+  const without = 'run: bash "$RUNNER_TEMP/orch/pw-install.sh" chromium webkit\n';
+  const withCache = '      - uses: actions/cache@v4\n        with:\n          path: ~/.orch-apt\n      - env:\n          PW_APT_CACHE: ~/.orch-apt\n        run: bash "$RUNNER_TEMP/orch/pw-install.sh" chromium webkit\n';
+  assert.equal(aptCacheGap({ ci: without, hasScreens: true }), true);
+  assert.equal(aptCacheGap({ ci: withCache, hasScreens: true }), false);
+  assert.equal(aptCacheGap({ ci: withCache.replace("path: ~/.orch-apt", "path: ~/.x"), hasScreens: true }), true, "보관함 단계 없이 env만이면 알림");
+  assert.equal(aptCacheGap({ ci: without, hasScreens: false }), false, "화면 검사 없는 저장소는 대상 아님");
+  assert.equal(aptCacheGap({ ci: "run: npx playwright install --with-deps chromium webkit\n", hasScreens: true }), false, "pw-install.sh 전 설치는 사파리 점검이 맡음");
+  assert.equal(aptCacheGap({ ci: null, hasScreens: true }), false);
+  const p = setupProblems({ repo: "o/r", aptCache: true });
+  assert.equal(p.length, 1);
+  assert.match(p[0], /PW_APT_CACHE: ~\/\.orch-apt/);
+  assert.match(p[0], /https:\/\/github\.com\/o\/r\/blob\/main\/\.github\/workflows\/ci\.yml/);
+  assert.deepEqual(setupProblems({ repo: "o/r" }), [], "기본값은 알림 없음");
+});
+
+test("2.179.0 [경로] 허브 자기 ci.yml은 시스템 패키지 보관 점검을 통과한다(점검과 허브 설정이 어긋나지 않게)", () => {
+  const ci = fs.readFileSync(path.join(HERE, "..", "..", ".github", "workflows", "ci.yml"), "utf8");
+  assert.equal(aptCacheGap({ ci, hasScreens: true }), false);
 });

@@ -4,7 +4,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { execFileSync } from "node:child_process";
-import { cmpVersion, topPatchVersion, versionCheck, testsReferencing, isTestFile, isNodeTest, preflightLine, hasPreflightLine, runPreflight, LINE_PREFIX } from "./pm-preflight.mjs";
+import { cmpVersion, topPatchVersion, versionCheck, testsReferencing, isTestFile, isNodeTest, preflightLine, hasPreflightLine, runPreflight, LINE_PREFIX, orchWorkFiles } from "./pm-preflight.mjs";
 
 test("2.106.0 pm-preflight 버전 비교·패치노트 맨 위 버전", () => {
   assert.ok(cmpVersion("2.106.0", "2.104.11") > 0);
@@ -232,4 +232,26 @@ test("2.167.0 pm-preflight: gen-docs가 없는 저장소(프로젝트)는 생성
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }
+});
+
+test("2.179.0 [버그] pm-preflight: 작업 파일(.orch/)이 커밋에 들어가면 ❌ — 퀀트 #671이 .orch/CASES.md를 main에 넣음", () => {
+  const { dir, git, w } = repo();
+  try {
+    w("docs/ORCH_MANUAL.md", "# 매뉴얼\n- 한 줄\n"); w(".orch/CASES.md", "| 경우 |\n"); git("add", "-A"); git("commit", "-qm", "doc+cases");
+    const r = runPreflight({ cwd: dir, base: "base", fetch: false, run: false });
+    assert.equal(r.ok, false);
+    assert.match(r.line, /❌ 작업 파일 커밋 1개/);
+    assert.ok(r.details.some((d) => /\.orch\/CASES\.md.*git rm --cached/.test(d)));
+    git("rm", "-q", "--cached", ".orch/CASES.md"); fs.writeFileSync(path.join(dir, ".gitignore"), ".orch/\n"); git("add", "-A"); git("commit", "-qm", "untrack");
+    const r2 = runPreflight({ cwd: dir, base: "base", fetch: false, run: false });
+    assert.doesNotMatch(r2.line, /작업 파일 커밋/, "빼면 통과(그 파일은 base와 차이 없음)");
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("2.179.0 [경계] orchWorkFiles: .orch/ 아래·맨 위 .orch… 파일만, 비슷한 이름은 아님", () => {
+  assert.deepEqual(orchWorkFiles([".orch/CASES.md", ".orch-msg.txt", ".orch", "docs/.orch/x", "orch/a.md", ".orchestra.md", "src/a.ts"]), [".orch/CASES.md", ".orch-msg.txt", ".orch"]);
+  assert.deepEqual(orchWorkFiles([]), []);
+  assert.deepEqual(orchWorkFiles(undefined), []);
 });
