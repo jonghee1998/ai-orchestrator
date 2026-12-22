@@ -5200,3 +5200,56 @@ test("2.163.0 [되풀이] 순찰: 차례를 기다리던 화면 시안은 코드
     db.impactMap = null;
   }
 });
+
+test("2.163.0 [겹침] 모든 순서: 시안 orch:go(A)·코드 계획 orch:go(B)·시안 orch:go 다시(A)를 앞 호출이 시작 전·진행 중·성공한 뒤인 모든 순서로 돌려도 시안 구현 요청은 한 번", async () => {
+  db.impactMap = { uiPaths: ["src/ui/**"], dataPaths: ["src/lib/db.mjs"] };
+  try {
+    await withSwitches({ ORCH_AUTO: "on" }, async () => {
+      for (const order of [["A", "A", "B"], ["A", "B", "A"], ["B", "A", "A"]]) {
+        for (const gap of [0, 1, 2, "done"]) {   // 0: 같은 순간(앞 호출 시작 전) · 1·2: 앞 호출 진행 중 · done: 앞 호출이 끝난 뒤
+          closeOthers();
+          const r = db.newIssue(plan(1));   // 이미 돌고 있는 코드 계획
+          await fire("issues", { action: "labeled", label: { name: "orch:go" }, sender: { login: "o" }, issue: r });
+          const m = db.newIssue(mockupPlan(1));
+          const b = db.newIssue(plan(1));
+          const before = db.dispatches.length;
+          const go = (x) => fire("issues", { action: "labeled", label: { name: "orch:go" }, sender: { login: "o" }, issue: db.issues[x.number] });
+          const ps = [];
+          for (const k of order) {
+            const p = go(k === "A" ? m : b);
+            if (gap === "done") await p; else { ps.push(p); for (let i = 0; i < gap; i++) await Promise.resolve(); }
+          }
+          await Promise.all(ps);
+          const tag = `${order.join("")} gap=${gap}`;
+          assert.equal(state(m.number)?.status, "implementing", `${tag}: 시안 시작`);
+          assert.ok(!labels(m.number).includes("orch:wait"), `${tag}: 시안은 줄 서지 않음`);
+          assert.equal(db.dispatches.slice(before).filter((d) => Number(d.issue) === m.number && d.mode === "implement").length, 1, `${tag}: 시안 구현 요청은 한 번`);
+          assert.ok(labels(b.number).includes("orch:wait"), `${tag}: 코드 계획은 돌고 있는 코드 계획 뒤에서 기다림`);
+          assert.equal(db.dispatches.slice(before).filter((d) => Number(d.issue) === b.number).length, 0, `${tag}: 코드 계획 구현 요청 없음`);
+        }
+      }
+    });
+  } finally {
+    db.impactMap = null;
+  }
+});
+
+test("2.163.0 [겹침] 실패한 뒤: 규칙에 맞지 않아 멈춘 시안을 고쳐 orch:go를 다시 붙이면, 코드 계획이 돌고 있어도 바로 시작", async () => {
+  db.impactMap = { uiPaths: ["src/ui/**"], dataPaths: ["src/lib/db.mjs"] };
+  try {
+    await withSwitches({ ORCH_AUTO: "on" }, async () => {
+      closeOthers();
+      const r = db.newIssue(plan(1));
+      await fire("issues", { action: "labeled", label: { name: "orch:go" }, sender: { login: "o" }, issue: r });
+      const m = db.newIssue(mockupPlan(2));
+      await fire("issues", { action: "labeled", label: { name: "orch:go" }, sender: { login: "o" }, issue: m });
+      assert.equal(state(m.number).status, "blocked", "두 단계 시안은 시작 안 함");
+      db.issues[m.number].body = mockupPlan(1) + "\n" + String(db.issues[m.number].body).split("\n").filter((l) => l.startsWith("<!-- orch-")).join("\n");
+      await fire("issues", { action: "labeled", label: { name: "orch:go" }, sender: { login: "o" }, issue: db.issues[m.number] });
+      assert.notEqual(state(m.number).status, "blocked", "고친 시안은 코드 계획을 기다리지 않고 이어감");
+      assert.ok(!labels(m.number).includes("orch:wait"));
+    });
+  } finally {
+    db.impactMap = null;
+  }
+});
