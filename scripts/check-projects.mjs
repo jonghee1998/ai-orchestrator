@@ -95,7 +95,7 @@ export function screensSkipReads(dir, screensDir = "scripts/screens") {
 
 /**
  * U4 데이터 테스트 나누기 (엔진 2.101.0): lightTestPaths(화면만, 데이터 테스트 건너뜀)가 데이터를 덮지 않는지.
- * ① 목록이 데이터 경로(엔진 기본 + dataPaths)에 걸리는 추적 파일을 덮음 ② 데이터 테스트(.py)가 글자로 읽는 화면 경로 파일이 있는데
+ * ① 목록이 데이터 파일(data-files.mjs 한 규칙: 엔진 기본 + dataPaths + heavyTestPaths, 2.151.0)에 걸리는 추적 파일을 덮음 ② 데이터 테스트(.py)가 글자로 읽는 화면 경로 파일이 있는데
  * ci.yml이 그 테스트만 돌리는 outputs.tests를 안 씀(퀀트 test_checks.py가 docs/PM_HANDOFF.md 문구를 확인) ③ 목록만 있고 ci.yml이 판단을 안 씀.
  * ④ (2.102.0) 고른 파이썬 테스트를 돌리면서 requirements 전체를 설치(light-pytest.mjs 안 씀) → 가벼운 검사가 설치에 45~50초(퀀트 #542~#544) — warn.
  * ⑤ (2.130.0) 데이터만 기준 모드가 꺼졌거나 못 켜지면(목록을 못 만듦) — warn.
@@ -106,7 +106,7 @@ export function lightTestProblems(dir, files = trackedFiles(dir)) {
   try { map = JSON.parse(read(path.join(dir, "docs/impact-map.json"))); } catch { return null; }
   const light = Array.isArray(map.lightTestPaths) ? map.lightTestPaths : [];
   if (!light.length) return null;
-  const bad = lightCoversData(files, light, Array.isArray(map.dataPaths) ? map.dataPaths : []).map((b) => `${b.file}(${b.glob}가 데이터 ${b.data}를 덮음)`);
+  const bad = lightCoversData(files, light, Array.isArray(map.dataPaths) ? map.dataPaths : [], Array.isArray(map.heavyTestPaths) ? map.heavyTestPaths : []).map((b) => `${b.file}(${b.glob}가 데이터 ${b.data}를 덮음)`);
   // 데이터 테스트가 읽는 화면 경로 파일: tests-needed가 그 테스트만 돌리므로 ci.yml이 outputs.tests를 써야 한다.
   const refs = [...heavyRefs(files, (f) => read(path.join(dir, f)), Array.isArray(map.heavyTestPaths) ? map.heavyTestPaths : [])].filter(([f]) => light.some((g) => globRe(g).test(f)));
   let ci = "";

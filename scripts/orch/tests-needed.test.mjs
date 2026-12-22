@@ -3,7 +3,8 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { decide, ALWAYS, DATA_GLOBS, lightCoversData, heavyRefs, isHeavyTest, heavyDeps, staticReadPath, stripJsComments, pyImports, externalPackages, RUNNER_CONFIG, lightModeOf, pyDynamicRead, pyDirNames } from "./tests-needed.mjs";
+import { ENGINE_DATA_RULES } from "./data-files.mjs";
+import { decide, ALWAYS, lightCoversData, heavyRefs, isHeavyTest, heavyDeps, staticReadPath, stripJsComments, pyImports, externalPackages, RUNNER_CONFIG, lightModeOf, pyDynamicRead, pyDirNames } from "./tests-needed.mjs";
 
 // 퀀트(2026-12-18)와 같은 모양의 설정
 const light = ["app/**/*.tsx", "app/**/*.css", "components/**", "public/**", "docs/**", "*.md", "tests/*.test.mjs", "scripts/screens/**"];
@@ -28,7 +29,7 @@ test("2.101.0 재발 방지: 저장소 lightTestPaths가 데이터 경로를 실
   const careless = ["**"];   // 모든 것을 '화면만'이라고 적은 잘못된 설정
   for (const f of ["quant/x.py", "db/a.sql", "app/api/me/route.ts", "x/migrations/1.sql", "tests/fixtures/a.json", "data/prices.csv"])
     assert.equal(decide({ changed: [f], lightPaths: careless, dataPaths: [], event: "pull_request" }).full, true, f);
-  for (const g of DATA_GLOBS) assert.ok(typeof g === "string" && g.length);
+  for (const r of ENGINE_DATA_RULES) assert.ok(r.re instanceof RegExp && r.label.length);
 });
 
 test("2.101.0 목록 밖의 새 경로, 설정·의존성 변경, main push, 비교 실패, 목록 없음 → 언제나 전체", () => {
@@ -325,8 +326,11 @@ test("2.127.0 (따로 띄운 점검이 찾은 구멍 1~8): 데이터만 기준 �
   // [경로] 8 파이썬 + 잇기·% 경로, 테스트 폴더 기준 상대 경로
   full(both({ "tests/test_r.py": 'json.load(open("config/" + n + ".json"))', "config/rules.json": "{}" }, ["config/rules.json"], ["tests/**/*.py"]), "+ 잇기");
   full(both({ "tests/test_r.py": 'open("config/%s.json" % n)', "config/rules.json": "{}" }, ["config/rules.json"], ["tests/**/*.py"]), "% 잇기");
-  const gold = both({ "tests/test_g.py": 'HERE = Path(__file__).parent\n(HERE / "golden/out.csv").read_text()', "tests/golden/out.csv": "a" }, ["tests/golden/out.csv"], ["tests/**/*.py"]);
+  const gold = both({ "tests/test_g.py": 'HERE = Path(__file__).parent\n(HERE / "golden/out.json").read_text()', "tests/golden/out.json": "a" }, ["tests/golden/out.json"], ["tests/**/*.py"]);
   assert.deepEqual([gold.data.full, gold.data.tests], [false, ["tests/test_g.py"]], "테스트 폴더 기준 → 그 테스트를 골라 돌림");
+  // 2.151.0: .csv는 데이터 파일(화면 시안 검사와 같은 한 규칙) → 고른 테스트가 아니라 전체
+  const goldCsv = both({ "tests/test_g.py": 'HERE = Path(__file__).parent\n(HERE / "golden/out.csv").read_text()', "tests/golden/out.csv": "a" }, ["tests/golden/out.csv"], ["tests/**/*.py"]);
+  assert.equal(goldCsv.data.full, true, "2.151.0 .csv는 데이터 파일 → 전체");
   // [빈 값] 화면 경로 파일이라도 데이터 테스트가 불러 쓰면 전체(데이터만 기준 모드)
   assert.equal(both({ "tests/p.test.mjs": 'import { c } from "../app/const.mjs";', "app/const.mjs": "" }, ["app/const.mjs"], ["tests/**"]).data.full, true, "화면 경로인데 데이터 테스트가 불러 씀(allow는 예전처럼 건너뜀)");
   // [실패] 파이썬이 변수 경로로 읽음(open(ROOT / p)·read_csv(변수)·Path(x).read_text()) → 모름 → 전체(Claude 검수 지적 8)
