@@ -52,6 +52,11 @@ export function stepCoversFinal({ notice, conclusion, finalTree }) {
   return { ok: true, why: "마지막 스텝 PR 검사가 같은 코드로 전체 테스트를 통과" };
 }
 
+/** 2) 상태의 통과 기록({스텝: PR 번호}) → 실제 PR 번호만(양의 정수, 안전한 크기). 이상한 값(null·NaN·Infinity·1e308·글자·음수)은 뺀다. */
+export function passedPrNumbers(passed) {
+  return Object.values(passed && typeof passed === "object" ? passed : {}).filter((n) => Number.isSafeInteger(n) && n > 0);
+}
+
 /** 2) 최종 PR 본문에 넣을 표식. */
 export function reuseMarker({ head, tree, pr }) {
   if (!SHA_RE.test(String(head ?? "")) || !SHA_RE.test(String(tree ?? "")) || !Number.isInteger(pr)) return "";

@@ -6,7 +6,7 @@ import os from "node:os";
 import path from "node:path";
 import { execFileSync as run } from "node:child_process";
 import { fileURLToPath } from "node:url";
-import { noticeLine, noticeFrom, stepCoversFinal, reuseMarker, reuseFromEvent, NOTICE_TITLE } from "./ci-reuse.mjs";
+import { noticeLine, noticeFrom, stepCoversFinal, reuseMarker, reuseFromEvent, passedPrNumbers, NOTICE_TITLE } from "./ci-reuse.mjs";
 
 const T = "a".repeat(40), T2 = "b".repeat(40), H = "c".repeat(40);
 const msgOf = (line) => line.replace(`::notice title=${NOTICE_TITLE}::`, "").replace(/%0A/g, "\n").replace(/%0D/g, "\r").replace(/%25/g, "%");
@@ -123,4 +123,11 @@ test("2.162.0 [경로] tests-needed: 같은 tree 표식이면 전체 테스트 �
   const diff = cli(d, event(T2));
   assert.equal(diff.o.full, "true");
   assert.match(diff.stdout, /재사용 안 함: 검사하는 코드가 스텝 PR이 통과한 코드와 다름/);
+});
+
+test("2.162.0 [경계] 통과 기록의 PR 번호: 아주 큰 값(1e308·MAX_VALUE·안전 범위 밖)·Infinity·NaN·소수·글자·음수·0은 뺌", () => {
+  assert.deepEqual(passedPrNumbers({ 1: 12, 2: 1e308, 3: Number.MAX_VALUE, 4: Infinity, 5: NaN, 6: 2 ** 53, 7: 1.5, 8: "9", 9: -3, 10: 0, 11: null, 12: Number.MAX_SAFE_INTEGER }), [12, Number.MAX_SAFE_INTEGER]);
+  assert.deepEqual(passedPrNumbers(null), []);
+  assert.deepEqual(passedPrNumbers(undefined), []);
+  assert.deepEqual(passedPrNumbers("12"), []);
 });

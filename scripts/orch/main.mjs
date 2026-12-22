@@ -34,7 +34,7 @@ import { routesOf as pageRoutesOf, routeCovered, skipped as routeSkipped } from 
 import { OUTSIDE_LABEL, OUTSIDE_MARK, PM_LABEL as OUTSIDE_PM_LABEL, outsidePrs, listedNumbers, outsideLine, outsideBody, uiOf } from "./outside-work.mjs";
 import { outputWriter } from "./gh-output.mjs";
 import { screenCiFailReason, verifyFailText } from "./log-kinds.mjs";   // 2.157.0 진행 기록 문구 한 장부
-import { noticeFrom, stepCoversFinal, reuseMarker } from "./ci-reuse.mjs";   // 2.162.0 최종 PR 검사 재사용
+import { noticeFrom, stepCoversFinal, reuseMarker, passedPrNumbers } from "./ci-reuse.mjs";   // 2.162.0 최종 PR 검사 재사용
 
 const env = process.env;
 const REPO = env.GITHUB_REPOSITORY;
@@ -1300,8 +1300,7 @@ async function finalCiReuse(run, cmp) {
   const head = cmp?.commits?.at(-1)?.sha;
   if (!head) return { marker: "", why: "최종 머리 커밋을 모름" };
   let stepPr = null;
-  for (const n of Object.values(run.state?.passed ?? {})) {
-    if (!Number.isFinite(n)) continue;
+  for (const n of passedPrNumbers(run.state?.passed)) {
     const q = await gh().get(`/pulls/${n}`, { allow404: true });
     if (q?.merge_commit_sha === head) { stepPr = q; break; }
   }
