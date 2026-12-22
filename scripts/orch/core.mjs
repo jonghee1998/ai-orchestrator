@@ -67,6 +67,23 @@ export function cancelledUnderneath(loaded, fresh, patch) {
   return fresh?.status === "cancelled";
 }
 
+/**
+ * 2.184.0 검수 #875: 이 이벤트가 메모리에서만 바꾼(아직 저장 안 한) 값 — 저장 기준을 다시 읽은 상태로 바꿔도 잃지 않게 얹는다.
+ * 예: 한 스텝씩 도는 run의 onPass는 마지막 스텝 통과 기록(passed·stepInfo)을 run.state에만 넣고 openFinal 저장 patch에는 안 넣음.
+ * current·persisted: 지금 메모리 상태와 마지막으로 읽거나 저장한 상태. 키마다 JSON으로 비교해 다른 키만 돌려준다(지운 키는 null).
+ */
+export function localDelta(current, persisted) {
+  if (!current || typeof current !== "object" || current === persisted) return {};
+  if (!persisted || typeof persisted !== "object") return {};
+  const out = {};
+  const j = (v) => { try { return JSON.stringify(v); } catch { return String(v); } };
+  for (const k of new Set([...Object.keys(current), ...Object.keys(persisted)])) {
+    if (k === "updatedAt" || k === "v" || k === "issue") continue;
+    if (j(current[k]) !== j(persisted[k])) out[k] = k in current ? current[k] : null;
+  }
+  return out;
+}
+
 /** 2.184.0: run이 정말 멈췄거나 끝난 상태 — 최종 진행 단계(finalizing·rechecking·awaiting_merge)와 달리 늦게 온 이벤트가 되돌리면 안 됨. */
 export const RUN_STOPPED = ["blocked", "cancelled", "done"];
 

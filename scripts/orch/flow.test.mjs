@@ -117,7 +117,7 @@ function fakeGitHub() {
       const it = db.issues[m[1]];
       if (!it) return json(404, {});
       if (method === "PATCH" && db.failIssuePatch > 0) { db.failIssuePatch--; return json(500, { message: "Server Error" }); }
-      if (method === "PATCH") Object.assign(it, body);
+      if (method === "PATCH") { Object.assign(it, body); db.afterIssuePatch?.(it); }   // 2.184.0 저장 경합 시험 고리
       const stale = db.staleReads?.[m[1]];   // 2.23.1: GitHub이 방금 쓴 본문 대신 예전 본문을 돌려주는 경우
       if (method === "GET" && stale?.left > 0) { stale.left--; return json(200, { ...it, body: stale.body }); }
       return json(200, it);
@@ -5846,6 +5846,9 @@ test("2.184.0 [구조] 저장 경합: 처리 중에 다른 줄이 다른 값만 
   await codexSays(pr, H("d5"), "completed", false);
   assert.ok(state(n).finalPr, "검수 통과로 최종 PR이 열림(내 변경)");
   assert.equal(state(n).probe2184, "다른 줄이 쓴 값", "다른 줄이 바꾼 값을 되돌리지 않음");
+  // 검수 #875: 메모리에서만 넣은 마지막 스텝 통과 기록(passed·stepInfo)도 경합 때 잃지 않음
+  assert.ok(Number.isFinite(state(n).passed?.["1"]), `passed[1] 남음: ${JSON.stringify(state(n).passed)}`);
+  assert.ok(state(n).stepInfo?.["1"], `stepInfo[1] 남음: ${JSON.stringify(state(n).stepInfo)}`);
 });
 
 // 2.184.0 검수 #874: 최종 단계(finalizing)에서 최종 PR CI 실패를 처리하는 중(check-runs를 읽은 뒤) 다른 줄이 run을 멈추거나 끝내면,
@@ -5885,4 +5888,30 @@ test("2.184.0 [구조] 저장 경합(최종 단계): finalizing 처리 중 다�
     delete db.checks[final.head.sha];
   }
   });
+});
+
+// 2.184.0 검수 #875: 다음 스텝을 맡기기 직전(dispatchedAt 저장) 다른 줄이 run을 멈추면, 그 저장 실패를 일반 실패로 삼켜 작업을 맡겼다.
+test("2.184.0 [구조] 저장 경합(맡기기): 스텝 1 통과 뒤 다음 스텝을 맡기기 직전에 다른 줄이 멈추면 스텝 2 작업을 맡기지 않음", async () => {
+  closeOthers();
+  const issue = db.newIssue(plan(2));
+  const n = issue.number;
+  await go(issue);
+  db.refs[C.stepBranch(n, 1)] = H("d8");
+  await publish(n, "implement", 1);
+  const pr = state(n).pr;
+  ciPass(H("d8"));
+  let flipped = false;
+  db.afterIssuePatch = (it) => {
+    const st = C.readState(it.body, n);
+    if (flipped || Number(it.number) !== n || st?.step !== 2 || st?.status !== "implementing") return;
+    flipped = true;
+    it.body = C.composeBody(it.body, C.parsePlan(it.body).plan, { ...st, status: "blocked", reason: "다른 줄이 멈춤", updatedAt: new Date(Date.now() + 60_000).toISOString() });
+  };
+  const before = db.dispatches.filter((d) => d.issue === String(n) && d.step === "2").length;
+  try {
+    await codexSays(pr, H("d8"), "completed", false).catch((e) => assert.equal(e.name, "HaltedRace", e.message));
+  } finally { db.afterIssuePatch = null; }
+  assert.ok(flipped, "스텝 2로 넘어간 저장 뒤 멈춤");
+  assert.equal(state(n).status, "blocked");
+  assert.equal(db.dispatches.filter((d) => d.issue === String(n) && d.step === "2").length, before, "스텝 2 작업을 맡기지 않음");
 });

@@ -1666,3 +1666,15 @@ test("2.184.0 [구조] saveBase: 다시 읽은 상태가 더 새것이면 그 �
   assert.equal(C.saveBase(L, { ...F, status: "blocked" }, {}).race, "blocked");
   assert.equal(C.saveBase(L, { ...F, status: "finalizing" }, {}).race, null);
 });
+
+test("2.184.0 검수 #875 localDelta: 메모리에서만 바꾼 값만 고름(같은 것·updatedAt·v·issue 제외, 지운 키는 null, 빈 값)", () => {
+  const p = { v: 1, issue: 3, status: "reviewing", passed: {}, updatedAt: "a" };
+  assert.deepEqual(C.localDelta({ ...p, passed: { 1: 15 }, stepInfo: { 1: { by: "codex" } }, updatedAt: "b" }, p), { passed: { 1: 15 }, stepInfo: { 1: { by: "codex" } } });
+  assert.deepEqual(C.localDelta(p, p), {});
+  assert.deepEqual(C.localDelta({ ...p }, p), {}, "내용이 같으면 없음");
+  const { passed: _x, ...noPassed } = p;
+  assert.deepEqual(C.localDelta(noPassed, p), { passed: null }, "지운 키는 null");
+  assert.deepEqual(C.localDelta(null, p), {});
+  assert.deepEqual(C.localDelta(p, null), {});
+  assert.deepEqual(C.localDelta(undefined, undefined), {});
+});

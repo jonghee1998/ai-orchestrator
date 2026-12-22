@@ -100,12 +100,14 @@ async function loadRun(n, c = gh()) {
   const issue = await c.get(`/issues/${n}`, { allow404: true });
   if (!issue || issue.pull_request) return null;
   const parsed = C.parsePlan(issue.body);
+  const state = C.readState(issue.body, n);
   return {
     n: Number(n),
     issue,
     plan: parsed.ok ? parsed.plan : null,
     planError: parsed.ok ? null : parsed.error,
-    state: C.readState(issue.body, n),
+    state,
+    persisted: state,   // 2.184.0: 마지막으로 읽거나 저장한 상태(save가 메모리에서만 바꾼 값을 골라 다시 읽은 상태 위에 얹을 때 비교)
   };
 }
 
@@ -144,12 +146,15 @@ async function save(run, patch, logLine) {
       }
       const pick = C.saveBase(run.state, fresh, patch, R.LANE_HALTED);
       if (pick.race) throw new HaltedRace(run.n, pick.race);
-      if (pick.base !== run.state) { base = pick.base; issueBody = live.body; }
+      // 2.184.0 검수 #875: 다시 읽은 상태 위에 쓸 때도 이 이벤트가 메모리에서만 바꾼 값(예: 마지막 스텝 passed·stepInfo)은 살린다.
+      // persisted를 모르는 run(직접 만든 보기)은 메모리 값을 고를 수 없으니 예전처럼 처음 읽은 상태 위에 쓴다.
+      if (pick.base !== run.state && run.persisted) { base = { ...pick.base, ...C.localDelta(run.state, run.persisted) }; issueBody = live.body; }
     }
     state = { ...(base ?? { v: 1 }), ...patch, v: 1, issue: run.n, updatedAt: now() };   // 2.131.0: 이 상태가 어느 Issue 것인지
     const body = C.composeBody(issueBody, run.plan, state);
     await gh().patch(`/issues/${run.n}`, { body });
     run.state = state;
+    run.persisted = state;
     run.issue.body = body;
   }
   if (logLine) await comment(run.n, logLine);
@@ -506,7 +511,11 @@ async function dispatchWork(run, mode) {
   // 2.166.0: 맡긴 시각(dispatchedAt)을 먼저 저장하고 나서 앞 실행을 멈추고 맡긴다 — 멈춘 실행의 결과가 저장 전에 와서
   // 옛 시각으로 판정되면 run을 멈출 수 있다(#840 검수 지적). 저장이 실패하면 멈추지 않고 예전처럼 맡기기만.
   const at = now();
-  const fenced = await save(run, { dispatchedAt: at }).then(() => true, (e) => (log(`dispatchedAt save failed: ${e.message}`), false));
+  // 2.184.0 검수 #875: 그새 취소·멈춤·끝난 run(CancelledRace·HaltedRace)이면 맡기지 않고 그대로 던진다 — 일반 저장 실패만 이어 감.
+  const fenced = await save(run, { dispatchedAt: at }).then(() => true, (e) => {
+    if (e?.name === "CancelledRace" || e?.name === "HaltedRace") throw e;
+    return (log(`dispatchedAt save failed: ${e.message}`), false);
+  });
   if (fenced) await cancelSupersededWork(run, at);
   await ro().post("/actions/workflows/claude-work.yml/dispatches", {
     ref: "main",
