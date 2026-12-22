@@ -14,7 +14,7 @@
 import fs from "node:fs";
 import { globRe } from "./doc-sync.mjs";
 import { summarizeTools } from "./tools.mjs";
-import { skillPathsOf, filesHitGlobs, pkgHasPlaywright } from "./tool-guide.mjs";
+import { skillPathsOf, filesHitGlobs, pkgHasPlaywright, HOOK_FILE, designFiles } from "./tool-guide.mjs";
 
 export const RULES_HEADING = "## 도구 규칙 위반 (자동 확인)";
 export const SCREEN_HEADING = "## 화면 확인 경고 (자동 확인)";
@@ -32,19 +32,8 @@ export function formatScreenWarnings(list) {
   return list.length ? `${SCREEN_HEADING}\n${list.map((x) => `- ${x}`).join("\n")}` : "";
 }
 
-/**
- * 2.161.0: 디자인 스킬(impeccable)을 요구하는 화면 파일 — uiPaths에 걸리는 파일 중 React 훅 파일(이름이 use로 시작하는
- * .ts·.js·.mjs·.cjs, 예: `use-dashboard-data.ts`·`useAuthedJson.ts`)은 뺀다. 훅은 화면 모양 없이 데이터만 다룬다.
- * 계기: 개인 대시보드 uiPaths `components/**`에 든 `components/dashboard/use-dashboard-data.ts`를 고칠 때마다 '디자인 스킬
- * 안 씀'으로 검수 FAIL → 고치기 라운드 3번(12-15~22, 라운드당 약 13.5분). 확장자로 거르지 않는 이유: 시험장 `src/ui/page.mjs`,
- * ai-teaching `components/*View.ts`는 .mjs·.ts인데 화면을 그린다. 화면 확인 경고(screenWarnings)는 그대로 넓게 본다 — 훅도 보이는 값을 바꿀 수 있어서.
- */
-export const HOOK_FILE = /(^|\/)use(?:[A-Z][^/]*|-[^/]+)\.[cm]?[jt]s$/;
-export function designFiles(files, uiPaths) {
-  const res = (Array.isArray(uiPaths) ? uiPaths : []).filter((x) => typeof x === "string" && x).map(globRe);
-  if (!res.length) return [];
-  return (files ?? []).filter((f) => f && res.some((r) => r.test(f)) && !HOOK_FILE.test(String(f).replace(/\\/g, "/")));
-}
+// 2.161.0 디자인 스킬 대상 판정(HOOK_FILE·designFiles)은 tool-guide 한 곳 — 스텝 지시(requiredSkills)와 검사(여기)가 같은 답을 내게(2.161.1).
+export { HOOK_FILE, designFiles };
 
 /** @returns {string[]} 위반 문장들(없으면 빈 배열) */
 export function toolRuleViolations({ summary, files, uiPaths, skillPaths = {}, installed = null }) {
