@@ -1,0 +1,187 @@
+// 2.167.0 구현 AI 도구 시간 재기(tool-time.mjs) 재발 방지.
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { execFileSync } from "node:child_process";
+import { timeShape, hookRecord, summarize, formatSummary, settingsJson } from "./tool-time.mjs";
+
+const SCRIPT = new URL("./tool-time.mjs", import.meta.url).pathname;
+
+test("2.167.0 [경로] timeShape: 하위 명령까지(npm test·npm run typecheck·python3 -m pytest·node --test), 파일을 지정하면 (일부), 값·경로는 안 남김", () => {
+  assert.equal(timeShape("npm test"), "npm test");
+  assert.equal(timeShape("npm run typecheck"), "npm run typecheck");
+  assert.equal(timeShape("python3 -m pytest -q -n auto tests"), "python3 -m pytest");
+  assert.equal(timeShape("python3 -m pytest -q tests/test_prices.py::test_a"), "python3 -m pytest (일부)");
+  assert.equal(timeShape("node --test tests/x.test.mjs"), "node --test (일부)");
+  assert.equal(timeShape("npx tsc --noEmit"), "npx tsc");
+  assert.equal(timeShape("cd web && npm test"), "cd && npm test", "cd 폴더 이름은 안 남김");
+  assert.equal(timeShape("grep -rn secretValue src"), "grep", "아는 도구가 아니면 첫 낱말만(찾는 값 안 남김)");
+  assert.equal(timeShape("git diff --stat"), "git diff");
+  const s = timeShape("grep -rn 'secretValue' src/lib/a.ts");
+  assert.doesNotMatch(s, /secretValue|src\/lib/);
+  assert.equal(timeShape("FOO=1 npm test"), "환경변수 앞붙임");
+});
+
+test("2.167.0 [빈 값] timeShape·hookRecord: 빈 명령·이상한 입력은 '?' 또는 기록 안 함", () => {
+  for (const c of ["", null, undefined, "   "]) assert.equal(timeShape(c), "?");
+  for (const x of [null, 1, "x", {}, { hook_event_name: "Stop", tool_name: "Bash" }, { hook_event_name: "PreToolUse" }]) assert.equal(hookRecord(x), null);
+  assert.deepEqual(hookRecord({ hook_event_name: "PreToolUse", tool_name: "Read", tool_use_id: "a", tool_input: { file_path: "/secret/x" } }, 5), { t: 5, e: "pre", id: "a", tool: "Read", shape: "Read" }, "파일 경로는 안 남김");
+});
+
+test("2.167.0 [겹침] summarize: 앞뒤를 tool_use_id로 짝짓고, 동시에 돈 호출도 따로 세며, 끝나지 않은 호출은 마지막 시각까지", () => {
+  const L = [
+    { t: 0, e: "pre", id: "a", shape: "npm test" },
+    { t: 100, e: "pre", id: "b", shape: "Read" },
+    { t: 150, e: "post", id: "b", shape: "Read" },
+    { t: 420_000, e: "post", id: "a", shape: "npm test" },
+    { t: 430_000, e: "pre", id: "c", shape: "npm test" },
+    { t: 500_000, e: "pre", id: "d", shape: "Edit" },
+    { t: 500_010, e: "post", id: "d", shape: "Edit" },
+  ].map((x) => JSON.stringify(x));
+  const s = summarize([...L, "{깨진 줄", "", JSON.stringify({ t: "x", e: "pre", shape: "a" })]);
+  const npm = s.rows.find((r) => r.shape === "npm test");
+  assert.equal(npm.n, 2);
+  assert.equal(npm.open, 1, "c는 끝나지 않음");
+  assert.equal(npm.ms, 420_000 + (500_010 - 430_000));
+  assert.equal(s.rows[0].shape, "npm test", "오래 걸린 순");
+  assert.equal(s.calls, 4);
+});
+
+test("2.167.0 [순서] summarize: id가 없으면 같은 모양의 가장 오래된 열린 호출과 짝짓기, 앞 없는 뒤 기록은 무시", () => {
+  const s = summarize([
+    { t: 0, e: "pre", shape: "npm test" }, { t: 10, e: "pre", shape: "npm test" },
+    { t: 100, e: "post", shape: "npm test" }, { t: 200, e: "post", shape: "npm test" }, { t: 300, e: "post", shape: "Read" },
+  ]);
+  assert.deepEqual(s.rows, [{ shape: "npm test", ms: 100 + 190, n: 2, open: 0, fail: 0 }]);
+});
+
+test("2.167.0 [경계] formatSummary: 분·초, 위에서 top개만, 기록 없으면 한 줄", () => {
+  assert.deepEqual(formatSummary({ calls: 0, rows: [], total: 0 }), ["도구 시간 기록 없음"]);
+  const rows = Array.from({ length: 12 }, (_, i) => ({ shape: `s${i}`, ms: (12 - i) * 61_000, n: 1, open: 0 }));
+  const out = formatSummary({ calls: 12, total: rows.reduce((a, r) => a + r.ms, 0), rows }, { top: 3 });
+  assert.equal(out.length, 4);
+  assert.match(out[1], /`s0` 1번 12분 12초/);
+  assert.match(out[0], /도구 호출 12번/);
+});
+
+test("2.167.0 [실패] hook 모드: 깨진 입력·쓸 수 없는 기록 자리에도 0으로 끝나고 아무것도 안 찍음(Claude 작업을 막지 않음)", () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "tt-"));
+  const log = path.join(dir, "t.jsonl");
+  const run = (input, env = {}) => execFileSync(process.execPath, [SCRIPT, "hook"], { input, env: { ...process.env, ORCH_TOOL_TIME_LOG: log, ...env }, encoding: "utf8" });
+  assert.equal(run("{깨짐"), "");
+  assert.equal(run(JSON.stringify({ hook_event_name: "PreToolUse", tool_name: "Bash", tool_use_id: "x", tool_input: { command: "npm test" } })), "");
+  assert.match(fs.readFileSync(log, "utf8"), /"shape":"npm test"/);
+  assert.equal(run(JSON.stringify({ hook_event_name: "PreToolUse", tool_name: "Bash" }), { ORCH_TOOL_TIME_LOG: path.join(dir, "없는폴더", "t.jsonl") }), "");
+});
+
+test("2.167.0 [경로] settings·report: 훅 설정은 앞뒤 둘 다 이 스크립트, report는 합계를 찍음", () => {
+  const j = settingsJson("/x/tool-time.mjs");
+  for (const k of ["PreToolUse", "PostToolUse", "PostToolUseFailure"]) assert.equal(j.hooks[k][0].hooks[0].command, "node '/x/tool-time.mjs' hook");
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "tt-"));
+  const log = path.join(dir, "t.jsonl");
+  fs.writeFileSync(log, [{ t: 0, e: "pre", id: "a", shape: "npm test" }, { t: 65_000, e: "post", id: "a", shape: "npm test" }].map((x) => JSON.stringify(x)).join("\n"));
+  const out = execFileSync(process.execPath, [SCRIPT, "report", log], { env: { ...process.env, GITHUB_STEP_SUMMARY: "" }, encoding: "utf8" });
+  assert.match(out, /\[tool-time\] 도구 호출 1번, 도구 안에서 쓴 시간 1분 05초/);
+  assert.match(out, /`npm test` 1번 1분 05초/);
+});
+
+test("2.167.0 [경로] 구현 잡: 훅 설정을 Claude 단계 앞에서 만들고 --settings로 넘기며, 끝나면 요약을 찍음(실패해도 계속)", () => {
+  const yml = fs.readFileSync(new URL("../../.github/workflows/engine-claude-work.yml", import.meta.url), "utf8");
+  assert.match(yml, /tool-time\.mjs" settings "\$RUNNER_TEMP\/orch-tool-time-settings\.json" \|\| echo '\{\}' > "\$RUNNER_TEMP\/orch-tool-time-settings\.json"/);
+  assert.match(yml, /--max-turns 150\n\s+--settings \$\{\{ runner\.temp \}\}\/orch-tool-time-settings\.json/);
+  assert.match(yml, /tool-time\.mjs" report/);
+  const i = yml.indexOf("Tool timing hooks"), j = yml.indexOf("      - name: Claude\n");
+  assert.ok(i > 0 && i < j, "설정 단계가 Claude 단계 앞");
+});
+
+test("2.167.0 [경로] settings가 만든 훅 명령을 셸로 그대로 돌리면 환경 변수 없이도 정한 기록 파일에 씀(빈칸·따옴표·$ 든 경로)", () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "tt it's $HOME `x` "));
+  const settings = path.join(dir, "s.json");
+  const log = path.join(dir, "기록.jsonl");
+  execFileSync(process.execPath, [SCRIPT, "settings", settings], { env: { ...process.env, ORCH_TOOL_TIME_LOG: log }, encoding: "utf8" });
+  assert.equal(fs.readFileSync(log, "utf8"), "", "settings가 기록 파일을 비워 둠");
+  const cmd = JSON.parse(fs.readFileSync(settings, "utf8")).hooks.PreToolUse[0].hooks[0].command;
+  const env = { ...process.env }; delete env.ORCH_TOOL_TIME_LOG; delete env.RUNNER_TEMP;
+  execFileSync("sh", ["-c", cmd], { input: JSON.stringify({ hook_event_name: "PreToolUse", tool_name: "Bash", tool_use_id: "a", tool_input: { command: "npm test" } }), env, encoding: "utf8" });
+  assert.match(fs.readFileSync(log, "utf8"), /"shape":"npm test"/);
+});
+
+test("2.167.0 [경계] summarize: 아주 큰·작은 시각(1e308·Infinity·NaN·음수·소수·글자·안전 범위 밖)은 건너뛰고, 이상한 끝 시각은 마지막 기록으로", () => {
+  const ok = [{ t: 1_000, e: "pre", id: "a", shape: "npm test" }, { t: 61_000, e: "post", id: "a", shape: "npm test" }];
+  const bad = [1e308, Number.MAX_VALUE, 2 ** 53, Infinity, -Infinity, NaN, -5, 1.5, "1000", null].map((t) => ({ t, e: "post", id: "a", shape: "npm test" }));
+  const sum = summarize([...ok, ...bad, { t: 1e308, e: "pre", id: "b", shape: "git diff" }]);
+  assert.deepEqual(sum.rows, [{ shape: "npm test", ms: 60_000, n: 1, open: 0, fail: 0 }]);
+  const openOne = summarize([{ t: 1_000, e: "pre", id: "c", shape: "npm test" }, { t: 5_000, e: "post", id: "z", shape: "ls" }], { endMs: 1e308 });
+  assert.equal(openOne.rows.find((r) => r.shape === "npm test").ms, 4_000, "끝 시각이 이상하면 마지막 기록 시각까지");
+});
+
+test("2.167.0 [되풀이] summarize: 같은 명령을 200번 돌리면 한 줄로 모아 횟수와 합계", () => {
+  const lines = [];
+  for (let i = 0; i < 200; i++) lines.push({ t: i * 10_000, e: "pre", id: `x${i}`, shape: "npm test" }, { t: i * 10_000 + 3_000, e: "post", id: `x${i}`, shape: "npm test" });
+  const sum = summarize(lines.map((l) => JSON.stringify(l)));
+  assert.deepEqual(sum.rows, [{ shape: "npm test", ms: 600_000, n: 200, open: 0, fail: 0 }]);
+  assert.equal(sum.calls, 200);
+});
+
+test("2.167.0 [잘림] hook 모드: 큰 파일을 쓰는 도구 입력(3MB)도 잘리지 않고 기록되며, 기록 줄엔 내용이 안 들어감", () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "tt-"));
+  const log = path.join(dir, "t.jsonl");
+  const input = JSON.stringify({ hook_event_name: "PreToolUse", tool_name: "Write", tool_use_id: "w", tool_input: { file_path: "/r/big.json", content: "x".repeat(3_000_000) } });
+  execFileSync(process.execPath, [SCRIPT, "hook", log], { input, encoding: "utf8" });
+  const line = fs.readFileSync(log, "utf8").trim();
+  assert.match(line, /"shape":"Write"/);
+  assert.ok(line.length < 300, "기록 줄은 짧음(내용 안 남김)");
+});
+
+test("2.167.0 [실패] 실패한 도구 호출(PostToolUseFailure)도 끝으로 세고 실패 횟수를 따로 보여 줌 — 안 세면 끝나지 않은 호출로 시간이 부풀음", () => {
+  const pre = hookRecord({ hook_event_name: "PreToolUse", tool_name: "Bash", tool_use_id: "f", tool_input: { command: "npm test" } }, 0);
+  const bad = hookRecord({ hook_event_name: "PostToolUseFailure", tool_name: "Bash", tool_use_id: "f", tool_input: { command: "npm test" }, error: "exit 1" }, 90_000);
+  assert.equal(bad.e, "post"); assert.equal(bad.fail, true);
+  const pre2 = { t: 100_000, e: "pre", id: "g", shape: "npm test" }, ok2 = { t: 160_000, e: "post", id: "g", shape: "npm test" };
+  const sum = summarize([pre, bad, pre2, ok2, { t: 600_000, e: "post", id: "z", shape: "ls" }]);
+  assert.deepEqual(sum.rows.find((r) => r.shape === "npm test"), { shape: "npm test", ms: 150_000, n: 2, open: 0, fail: 1 });
+  assert.match(formatSummary(sum).join("\n"), /`npm test` 2번 2분 30초 \(실패 1\)/);
+  assert.equal(hookRecord({ hook_event_name: "Stop", tool_name: "Bash" }), null, "다른 이벤트는 기록 안 함");
+});
+
+test("2.167.0 [경로] timeShape: 파이프 뒤(tail·head·grep)는 빼서 `npm test 2>&1 | tail -30`도 `npm test` — 시험장에서 `npm test tail`로 찍힘", () => {
+  assert.equal(timeShape("npm test 2>&1 | tail -30"), "npm test");
+  assert.equal(timeShape("python3 -m pytest -q tests/test_x.py | tail -5 && git status"), "python3 -m pytest (일부) && git status");
+  assert.equal(timeShape("npm test || echo failed"), "npm test && echo", "|| 는 이어진 명령으로 그대로");
+  assert.equal(timeShape("| tail"), "?", "파이프로 시작하면 모양 모름");
+});
+
+test("2.167.0 [경로] timeShape: 정해진 자리의 정해진 낱말만 — 옵션 값·자리 밖 낱말(비밀값일 수 있음)은 안 남김(검수 지적)", () => {
+  const secret = "FakeToken123";
+  for (const c of [`npm test -- --token ${secret}`, `npm run build ${secret}`, `node --test ${secret}`, `node ${secret}`, `git commit -m ${secret}`,
+    `python3 -m pytest ${secret}`, `python3 ${secret}`, `npx --yes ${secret}`, `npm ${secret}`, `git ${secret}`, `pytest -k ${secret}`]) {
+    assert.ok(!timeShape(c).includes(secret), `${c} → ${timeShape(c)}`);
+  }
+  assert.equal(timeShape(`npm test -- --token ${secret}`), "npm test");
+  assert.equal(timeShape("npm run typecheck"), "npm run typecheck");
+  assert.equal(timeShape("npx tsc --noEmit"), "npx tsc");
+  assert.equal(timeShape("git commit -m S"), "git commit");
+  assert.equal(timeShape(`node ${secret}`), "node");
+});
+
+test("2.167.0 [경로] timeShape: 주소·경로·사용자 정보가 든 낱말(npx https://u:비밀@host/pkg 등)은 이름으로 받지 않음(검수 지적)", () => {
+  const secret = "s3cretPW";
+  for (const c of [`npx https://u:${secret}@host/pkg`, `npm exec https://u:${secret}@host/pkg`, `npm run //${secret}`, `npx @scope/${secret}`,
+    `npx ./${secret}`, `npx git+ssh://${secret}@h/x`, `npm run a:b@${secret}`, `npx ${"a".repeat(31)}${secret}`]) {
+    assert.ok(!timeShape(c).includes(secret), `${c} → ${timeShape(c)}`);
+  }
+  assert.equal(timeShape("npm run test:node"), "npm run test:node", "콜론 든 스크립트 이름은 그대로");
+  assert.equal(timeShape("npx playwright test"), "npx playwright");
+});
+
+test("2.167.0 [경로] timeShape: 줄 이음(\\ 줄바꿈)·모르는 첫 낱말 — 인자 값이 명령 자리에 와도 안 남고 '기타'(검수 지적)", () => {
+  const secret = "FakeToken123";
+  assert.equal(timeShape(`node script.mjs --token \\\n${secret}`), "node (일부)");
+  assert.equal(timeShape(`npm test \\\r\n  -- --x ${secret}`), "npm test");
+  assert.equal(timeShape(`node a.mjs\n${secret} --flag`), "node (일부) && 기타", "줄 이음 없이 새 줄이면 명령 자리지만 모르는 이름은 '기타'");
+  assert.equal(timeShape(`${secret}`), "기타");
+  assert.equal(timeShape("cd app && npm test"), "cd && npm test");
+  for (const c of [`node x.mjs --token \\\n${secret}`, `${secret} && npm test`, `echo ok; ${secret}`]) assert.ok(!timeShape(c).includes(secret), `${c} → ${timeShape(c)}`);
+});
