@@ -9,6 +9,7 @@
 // core.mjs가 불러 쓰므로 무거운 모듈(doc-sync 등)을 끌어오지 않는다 — 화면 테스트 의존 목록이 넓어지지 않게(허브 점검 U2).
 // 2.151.0: '데이터 파일인가'는 data-files.mjs 한 규칙(테스트 고르기와 같은 답). globRe도 거기로 옮기고 여기선 다시 내보낸다.
 import { globRe, isDataFile, normPath, pathHit } from "./data-files.mjs";
+import { isTestPath, inTestDir } from "./test-files.mjs";   // 2.157.0 테스트 판정 한 규칙
 export { globRe };
 
 export const MOCKUP_KIND = "mockup";
@@ -20,12 +21,13 @@ export const isMockup = (plan) => plan?.kind === MOCKUP_KIND;
 
 /**
  * 2.151.0 화면 시안만의 추가 규칙: 데이터 파일은 아니지만 **화면 파일도 아닌 것**(데이터라서 막는 게 아님).
- * 테스트(tests/·__tests__/·spec/ 폴더, .test.·.spec. 파일), 의존성·설정(package.json·package-lock.json·pyproject.toml·.env*),
+ * 테스트(test-files.mjs 규칙: test/·tests/·__tests__/·spec/·e2e/ 폴더, .test.·.spec. 파일), 의존성·설정(package.json·package-lock.json·pyproject.toml·.env*),
  * scripts/ 아래 코드(화면 목록 scripts/screens/ 빼고). 2.143.0~2.149.x에는 이것들이 시안의 예전 데이터 목록 안에 섞여 있었다.
  * 데이터 파일 판단은 isDataFile(data-files.mjs)만 쓴다 — 여기에 데이터 규칙을 다시 적지 않는다(data-files.test 원본 검사).
  */
-const NOT_SCREEN_RE = /(^|\/)(tests?|__tests__|spec)(\/|$)|(^|\/)scripts\/(?!screens\/)|(^|\/)(package(-lock)?\.json|pyproject\.toml|\.env[^/]*)$|\.test\.|\.spec\./i;
-export const isNotScreenFile = (p) => { const s = normPath(p); return !!s && NOT_SCREEN_RE.test(s); };
+// 2.157.0: 테스트 부분은 test-files.mjs 한 규칙(테스트 폴더 — 폴더 경로 'tests'·'src/__tests__' 자체 포함 — 또는 테스트 파일). e2e/도 테스트로 막는다.
+const NOT_SCREEN_RE = /(^|\/)scripts\/(?!screens\/)|(^|\/)(package(-lock)?\.json|pyproject\.toml|\.env[^/]*)$|\.test\.|\.spec\./i;
+export const isNotScreenFile = (p) => { const s = normPath(p); return !!s && (inTestDir(`${s}/`) || isTestPath(s) || NOT_SCREEN_RE.test(s)); };
 
 /** 시안이 바꾸면 안 되는 경로인가: 데이터 파일(공통 규칙) 또는 화면 파일이 아님(시안 규칙). */
 export const mockupForbidden = (p, impact = {}) => isDataFile(p, impact) || isNotScreenFile(p);

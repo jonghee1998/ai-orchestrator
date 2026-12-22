@@ -15,7 +15,6 @@ import { outputWriter } from "./gh-output.mjs";
 
 export const MAX_ROUNDS = 3;
 const MARK_RE = /<!-- orch-plan-review:v1 ([\s\S]*?) -->/;
-const ACTIONS_BOT_ID = 41898282;
 const STOP_LABELS = ["orch:go", "orch:run", "orch:done", "orch:blocked", "orch:cancel"];
 
 /**
@@ -35,7 +34,7 @@ export const planHash = (plan) => crypto.createHash("sha256").update(JSON.string
 export function previousReviews(comments) {
   const out = [];
   for (const c of comments ?? []) {
-    if (c?.user?.id !== ACTIONS_BOT_ID || c?.user?.type !== "Bot") continue;
+    if (!C.isActionsBot(c?.user)) continue;   // 2.157.0 봇 판정 한 곳(core.isActionsBot) — 통계도 같은 함수
     const m = MARK_RE.exec(c.body ?? "");
     if (!m) continue;
     try {

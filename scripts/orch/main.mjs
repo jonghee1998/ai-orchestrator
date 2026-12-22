@@ -33,6 +33,7 @@ import { isMockup, mockupProblems, mockupOutside, MOCKUP_MARK, mockupPhotoReuse,
 import { routesOf as pageRoutesOf, routeCovered, skipped as routeSkipped } from "./screen-routes.mjs";   // 2.143.0 화면 시안
 import { OUTSIDE_LABEL, OUTSIDE_MARK, PM_LABEL as OUTSIDE_PM_LABEL, outsidePrs, listedNumbers, outsideLine, outsideBody, uiOf } from "./outside-work.mjs";
 import { outputWriter } from "./gh-output.mjs";
+import { screenCiFailReason, verifyFailText } from "./log-kinds.mjs";   // 2.157.0 진행 기록 문구 한 장부
 
 const env = process.env;
 const REPO = env.GITHUB_REPOSITORY;
@@ -1156,7 +1157,7 @@ async function evaluateMockup(run, pr) {
   }
   const ci = C.ciVerdict(await ro().all(`/commits/${pr.head.sha}/check-runs`), SELF_CHECKS);
   log(`PR #${pr.number} (화면 시안) head ${pr.head.sha.slice(0, 7)}: files ok, ci=${ci.result}`);
-  if (ci.result === "failure") return onFail(run, pr, `화면 검사(CI) 실패: ${ci.failed.map((x) => x.name).join(", ")}`);
+  if (ci.result === "failure") return onFail(run, pr, screenCiFailReason(ci.failed));
   if (ci.result !== "success") return { run, pr, codex: { result: "none" }, fallback: false };
   return onPass(run, pr, "screen");
 }
@@ -1897,7 +1898,7 @@ async function onFail(run, pr, reason, { redesign = null, note = null } = {}) {
     return block(run, `${C.REDESIGN_PREFIX}: ${reason} — ${redesign.why}. 같은 방식으로 세 번째 고치기 대신 PM이 방식·범위를 다시 정합니다`, pr.html_url, "work");
   }
   await save(run, { status: "fixing", retries: (st.retries ?? 0) + 1, fixFrom: pr.head.sha, requestedAt: now(), fixNote: note },   // 2.143.0 fixNote: 검수 댓글이 없는 실패(화면 시안)의 이유를 고치기 지시에
-    `🔁 Step ${st.step} 검증 실패: ${reason}. Claude에게 수정을 맡겼습니다 (${(st.retries ?? 0) + 1}/${max}).`);
+    `${verifyFailText(st.step, reason)}. Claude에게 수정을 맡겼습니다 (${(st.retries ?? 0) + 1}/${max}).`);
   await dispatchWork(run, "fix");
 }
 

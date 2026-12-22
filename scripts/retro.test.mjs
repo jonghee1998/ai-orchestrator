@@ -54,7 +54,10 @@ test("2.95.5 classify: 엔진 수정 로그 4종", () => {
 });
 
 const W = { since: "2026-11-28T16:00:00.000Z", until: "2026-12-05T16:00:00.000Z" };
-const log = (at, text) => ({ created_at: at, body: `${LOG_MARK}\n${text}` });
+// 2.157.0: 진행 기록은 믿는 작성자(저장소 소유자) 것만, 감사 기록은 Actions 봇이 쓴 판정 기록(round·hash)만 센다.
+const OWNER = { login: "o", id: 1, type: "User" };
+const BOT = { login: "github-actions[bot]", id: 41898282, type: "Bot" };
+const log = (at, text) => ({ user: OWNER, created_at: at, body: `${LOG_MARK}\n${text}` });
 test("2.95.5 summarizeRepo: CI·최종 PR 수정도 모델별로", () => {
   const items = [{ number: 7, title: "[run #2] Step 1", pull_request: {}, html_url: "u7", created_at: "2026-12-01T00:00:00Z", comments: [
     log("2026-12-01T01:00:00Z", "**재검수 수정 1회차 반영** · 구현 모델: claude-opus-x"),
@@ -70,8 +73,8 @@ test("2.95.5 summarizeRepo: CI·최종 PR 수정도 모델별로", () => {
 test("summarizeRepo: only comments inside the week, plan audits, fix models, reasons", () => {
   const items = [
     { number: 1, title: "[plan] A", html_url: "u1", created_at: "2026-12-01T00:00:00Z", comments: [
-      { created_at: "2026-12-01T01:00:00Z", body: "<!-- orch-plan-review:v1 {} -->" },
-      { created_at: "2026-12-01T02:00:00Z", body: "<!-- orch-plan-review:v1 {} -->" },
+      { user: BOT, created_at: "2026-12-01T01:00:00Z", body: '<!-- orch-plan-review:v1 {"round":1,"hash":"h1","verdict":"REVISE"} -->' },
+      { user: BOT, created_at: "2026-12-01T02:00:00Z", body: '<!-- orch-plan-review:v1 {"round":2,"hash":"h2","verdict":"OK"} -->' },
       log("2026-12-01T03:00:00Z", "🚀 시작: 3개 스텝"),
       log("2026-12-02T00:00:00Z", "⛔ **중단** (Step 1): 테스트가 계속 실패"),
       log("2026-12-03T00:00:00Z", "🏁 완료"),
