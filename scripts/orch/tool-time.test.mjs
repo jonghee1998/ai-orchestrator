@@ -96,6 +96,25 @@ test("2.167.0 [경로] 구현 잡: 훅 설정을 Claude 단계 앞에서 만들�
   assert.ok(i > 0 && i < j, "설정 단계가 Claude 단계 앞");
 });
 
+test("2.172.0 [경로] 검수 잡(Claude 검수)도 훅 설정을 앞에서 만들고 --settings로 넘기며 요약을 찍음 — Codex 검수는 건너뜀", () => {
+  const yml = fs.readFileSync(new URL("../../.github/workflows/engine-claude-review.yml", import.meta.url), "utf8");
+  const step = (name) => { const i = yml.indexOf(`      - name: ${name}`); assert.ok(i > 0, name); const j = yml.indexOf("\n      - name:", i + 1); return yml.slice(i, j < 0 ? undefined : j); };
+  const hooks = step("Tool timing hooks (step-review");
+  assert.match(hooks, /tool-time\.mjs" settings "\$RUNNER_TEMP\/orch-tool-time-settings\.json" \|\| echo '\{\}' > "\$RUNNER_TEMP\/orch-tool-time-settings\.json"/);
+  assert.match(hooks, /continue-on-error: true/);
+  assert.match(hooks, /inputs\.reviewer != 'codex'/);
+  const claude = step("Claude review");
+  assert.match(claude, /--max-turns 40\n\s+--settings \$\{\{ runner\.temp \}\}\/orch-tool-time-settings\.json/);
+  const report = step("Tool time (step-review");
+  assert.match(report, /tool-time\.mjs" report/);
+  assert.match(report, /continue-on-error: true/);
+  assert.match(report, /if: always\(\)/);
+  const at = (n) => yml.indexOf(`      - name: ${n}`);
+  assert.ok(at("Tool timing hooks (step-review") < at("Claude review"), "설정이 검수 앞");
+  assert.ok(at("Token use (step-review") === yml.indexOf("\n      - name:", at("Claude review") + 1) + 1, "토큰 기록은 검수 바로 뒤 그대로");
+  assert.ok(at("Tool time (step-review") < at("Post verdict"), "요약은 판정 올리기 앞");
+});
+
 test("2.167.0 [경로] settings가 만든 훅 명령을 셸로 그대로 돌리면 환경 변수 없이도 정한 기록 파일에 씀(빈칸·따옴표·$ 든 경로)", () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "tt it's $HOME `x` "));
   const settings = path.join(dir, "s.json");
