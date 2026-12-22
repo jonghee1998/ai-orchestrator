@@ -24,7 +24,7 @@ permissions: {}
 jobs:
   work:
     runs-on: ubuntu-latest
-    timeout-minutes: 60
+    timeout-minutes: 90   # 2.166.0: 큰 스텝은 구현 40분 + 미리 검수·지적 고치기 15~20분이라 60분에 잘렸다(12-22 퀀트 #634 Step 3)
     # 2.17.0: no shared concurrency group. The Codex steps (implementer or diagnosis) take the codex-lock.mjs lock around
     # the shared encrypted login, so plain Claude work never waits behind Codex and nothing is cancelled from a pending slot.
     permissions:
@@ -213,6 +213,11 @@ jobs:
         id: final
         if: steps.prep.outputs.skip != 'true'
         run: node "$RUNNER_TEMP/orch/diag.mjs"
+      - name: Tool timing hooks (도구 시간 재기, 2.167.0)
+        if: steps.prep.outputs.skip != 'true' && steps.prep.outputs.impl != 'codex' && steps.prep.outputs.fake_limit != 'true'
+        continue-on-error: true
+        # 구현 AI가 도구(테스트·파일 읽기 등)마다 쓴 시간을 훅으로 잰다. 실패해도 빈 설정을 둬서 Claude 단계는 그대로 돈다.
+        run: node "$RUNNER_TEMP/orch/tool-time.mjs" settings "$RUNNER_TEMP/orch-tool-time-settings.json" || echo '{}' > "$RUNNER_TEMP/orch-tool-time-settings.json"
       - name: Claude
         if: steps.prep.outputs.skip != 'true' && steps.prep.outputs.impl != 'codex' && steps.prep.outputs.fake_limit != 'true'
         uses: anthropics/claude-code-action@v1
@@ -223,6 +228,7 @@ jobs:
           allowed_bots: "*"   # dispatched by the orchestrator (github-actions[bot]); workflow_dispatch needs write access anyway
           claude_args: >-
             --max-turns 150
+            --settings ${{ runner.temp }}/orch-tool-time-settings.json
             ${{ steps.prep.outputs.model_args }}
             --allowedTools "Edit,Write,Read,Glob,Grep,LS,Skill,Task,Agent,Bash(npm:*),Bash(npx:*),Bash(node:*),Bash(python3:*),Bash(python:*),Bash(ls:*),Bash(cat:*),Bash(mkdir:*),Bash(echo:*),Bash(printf:*),Bash(head:*),Bash(tail:*),Bash(grep:*),Bash(wc:*),Bash(cd:*),Bash(git status:*),Bash(git diff:*),Bash(git log:*),Bash(git add:*),Bash(git rm:*),Bash(git commit:*)"
             --permission-mode acceptEdits
@@ -244,6 +250,10 @@ jobs:
         env:
           BOT_PAT: ${{ secrets.BOT_PAT }}
         run: node "$RUNNER_TEMP/orch/weekly-record.mjs" "$RUNNER_TEMP/claude-execution-output.json"
+      - name: Tool time (step-impl, 도구 시간 요약, 2.167.0)
+        if: always() && steps.prep.outputs.skip != 'true' && steps.prep.outputs.impl != 'codex' && steps.prep.outputs.fake_limit != 'true'
+        continue-on-error: true
+        run: node "$RUNNER_TEMP/orch/tool-time.mjs" report
       - name: Upload token record (속도 기록용, 2.90.0)
         if: always() && steps.tokens.outputs.artifact != ''
         continue-on-error: true

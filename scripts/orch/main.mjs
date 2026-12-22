@@ -156,7 +156,10 @@ async function save(run, patch, logLine) {
 /** 레인에 두는 스텝 단위 값. 이 밖의 값(passed·stepInfo·reason·한도·engineSha·finalPr…)은 run 단위. */
 const LANE_KEYS = ["status", "attempt", "retries", "pr", "requestedAt", "redispatchedAt", "impl", "held", "nudged", "codexReviewFor",
   "codexFallbackFor", "claudeReviewFor", "reviewRequestedAt", "claudeRetried", "fixFrom", "conflictRedo", "appAskedFor",
-  "ciRerunFor"];   // 2.164.0: 시간 초과·취소 검사 다시 돌리기 표시는 스텝(레인)마다 — 동시 실행 레인끼리 덮어쓰면 같은 커밋을 끝없이 다시 돌림
+  // 2.164.0 ciRerunFor: 시간 초과·취소 검사 다시 돌리기 표시는 스텝(레인)마다 — 동시 실행 레인끼리 덮어쓰면 같은 커밋을 끝없이 다시 돌림
+  // 2.165.0 fixNote: 검사 기록·시안 이유도 레인마다 — 다른 레인의 기록이 고치기 지시에 섞이지 않게
+  // 2.166.0 dispatchedAt: 이 스텝 작업을 마지막으로 새로 맡긴 시각 — 이보다 먼저 만들어진 실행의 결과는 낡음
+  "ciRerunFor", "fixNote", "dispatchedAt"];
 /** run 단위 상태: 레인 상태보다 우선한다. */
 const RUN_STATUSES = R.LANE_HALTED;   // run 전체 상태: 레인 상태보다 앞섬(reconcile L1과 같은 목록)
 
@@ -165,6 +168,8 @@ const isLaneRun = (st) => !!(st?.lanes && typeof st.lanes === "object");
 const newLane = (attempt = 1) => ({
   status: "implementing", attempt, retries: 0, pr: null, requestedAt: now(), redispatchedAt: null, impl: null, held: null, nudged: [],
   codexReviewFor: null, codexFallbackFor: null, claudeReviewFor: null, reviewRequestedAt: null, claudeRetried: [], fixFrom: null, conflictRedo: 0, appAskedFor: null,
+  fixNote: null,
+  dispatchedAt: null,
   ciRerunFor: null,   // 2.164.0: 없으면 laneState가 run 상위에 비친 다른 레인 값을 읽음
 });
 
@@ -446,6 +451,20 @@ async function workDecision(run, mode) {
   return { impl, limitWait, hold };
 }
 
+/** 2.166.0: 같은 스텝의 아직 도는 낡은 작업 실행을 멈춘다(core.supersededWorkRuns). 못 읽거나 못 멈춰도 다시 맡기기는 그대로. */
+async function cancelSupersededWork(run, at) {
+  try {
+    const runs = [];
+    for (const status of ["in_progress", "queued"]) runs.push(...((await ro().get(`/actions/workflows/claude-work.yml/runs?status=${status}&per_page=50`))?.workflow_runs ?? []));
+    const ids = C.supersededWorkRuns(runs, { issue: run.n, step: run.state?.step, requestedAt: at, selfId: env.GITHUB_RUN_ID ?? null });
+    const done = [];
+    for (const id of ids) { try { await ro().post(`/actions/runs/${id}/cancel`, {}); done.push(id); } catch (e) { log(`cancel work run ${id} failed: ${e.message}`); } }
+    if (done.length) await comment(run.n, `🧹 Step ${run.state.step}을 다시 맡기기 전에, 아직 돌던 이전 작업 실행 ${done.length}개를 멈췄습니다(같은 구현이 겹쳐 돌지 않게).`);
+  } catch (e) {
+    log(`superseded work check failed: ${e.message}`);
+  }
+}
+
 async function dispatchWork(run, mode) {
   const { impl, limitWait, hold } = await workDecision(run, mode);
   if (limitWait) return false;
@@ -454,6 +473,11 @@ async function dispatchWork(run, mode) {
     return false;
   }
   await releaseHold(run);
+  // 2.166.0: 맡긴 시각(dispatchedAt)을 먼저 저장하고 나서 앞 실행을 멈추고 맡긴다 — 멈춘 실행의 결과가 저장 전에 와서
+  // 옛 시각으로 판정되면 run을 멈출 수 있다(#840 검수 지적). 저장이 실패하면 멈추지 않고 예전처럼 맡기기만.
+  const at = now();
+  const fenced = await save(run, { dispatchedAt: at }).then(() => true, (e) => (log(`dispatchedAt save failed: ${e.message}`), false));
+  if (fenced) await cancelSupersededWork(run, at);
   await ro().post("/actions/workflows/claude-work.yml/dispatches", {
     ref: "main",
     inputs: {
@@ -464,6 +488,8 @@ async function dispatchWork(run, mode) {
       ...pinInputs(run),
     },
   });
+  // 결과를 올릴 때 dispatchedAt보다 1분 넘게 먼저 만들어진 실행은 낡은 실행(core.staleWork).
+  // 재개가 도는 실행을 그대로 기다릴 때(continueAt)는 맡기지 않으므로 바뀌지 않는다(#839 검수 지적: requestedAt은 그때도 바뀜).
   return true;
 }
 
@@ -1109,6 +1135,7 @@ async function evaluatePR(prNumber, { reviewRunFailed = false, reviewRunAt = nul
   if (review.result !== "fail" && ci.result === "failure" && (await rerunInfraChecks(run, pr, stepChecks, "스텝"))) return { run, pr, codex: review.source === "codex" ? review : codex, fallback: review.source === "claude" };
   // 2.105.0: 2번째 FAIL이 새 반례면(지난 지적은 고쳐짐 + 지적이 모두 다름) 세 번째로 그냥 고치지 않고 PM 재설계로 보낸다.
   const redesign = C.newCounterexampleFail({ retries: st.retries ?? 0, review, previous: C.previousFailFindings(comments, pr.head.sha), ciFailed: ci.result === "failure" });
+  if (ci.result === "failure") await postCiLog(pr.number, pr.head.sha, stepChecks);   // 2.165.0 검사 기록(PR 댓글)
   return onFail(run, pr, d.reason, { redesign });
 }
 
@@ -1165,7 +1192,7 @@ async function evaluateMockup(run, pr) {
   const ci = C.ciVerdict(mockChecks, SELF_CHECKS);
   log(`PR #${pr.number} (화면 시안) head ${pr.head.sha.slice(0, 7)}: files ok, ci=${ci.result}`);
   if (ci.result === "failure" && (await rerunInfraChecks(run, pr, mockChecks, "시안"))) return { run, pr, codex: { result: "none" }, fallback: false };   // 2.164.0
-  if (ci.result === "failure") return onFail(run, pr, screenCiFailReason(ci.failed));
+  if (ci.result === "failure") { await postCiLog(pr.number, pr.head.sha, mockChecks); return onFail(run, pr, screenCiFailReason(ci.failed)); }   // 2.165.0 검사 기록(PR 댓글)
   if (ci.result !== "success") return { run, pr, codex: { result: "none" }, fallback: false };
   return onPass(run, pr, "screen");
 }
@@ -1481,6 +1508,7 @@ async function evaluateFinal(pr, n, opts = {}) {
     // 전에는 바로 'final' 중단이라 PM AI도 건너뛰어 사람이 올 때까지 멈췄다(Quant #363, 문서 한 줄 빠짐, 5일).
     if (C.finalCiFixable({ auto: SW().auto, state: st, head: pr.head.sha, failed: ci.failed })) {
       const k = (st.ciFixes ?? 0) + 1;
+      await postCiLog(pr.number, pr.head.sha, finalChecks);   // 2.165.0 검사 기록(PR 댓글)
       await save(run, { status: "fixing", pr: pr.number, finalPr: pr.number, ciFix: true, ciFixFor: pr.head.sha, ciFixes: k, recheck: [run.plan.steps.at(-1).id], fixFrom: pr.head.sha, requestedAt: now(), claudeReviewFor: null },
         `🔧 최종 PR #${pr.number}의 CI가 실패했습니다(${names}). main을 합쳐 Claude에게 원인 수정을 맡겼습니다 (${k}/${C.FINAL_CI_FIX_MAX}). 고친 뒤 Claude가 다시 검수하고, 통과해야 반영합니다.`);
       await dispatchWork(await loadRun(n), "fix");
@@ -1940,6 +1968,34 @@ async function rerunInfraChecks(run, pr, checkRuns, where) {
   return true;
 }
 
+/**
+ * 2.165.0: 실패한(failure) Actions 검사 기록의 마지막 부분을 가져와 고치기 지시용 글로 만든다. 못 가져오면 null(고치기는 그대로).
+ * 엔진 잡(actions: write)이 읽는다 — 고치는 AI의 잡에는 Actions 읽기 권한을 주지 않는다.
+ */
+async function ciLogNote(checkRuns) {
+  const base = (name) => String(name ?? "").replace(/^.* \/ /, "");
+  const failed = (checkRuns ?? []).filter((r) => r.conclusion === "failure" && r.app?.slug === "github-actions" && Number.isSafeInteger(r.id) && r.id > 0 && !SELF_CHECKS.includes(base(r.name))).slice(0, 3);
+  const parts = [];
+  for (const r of failed) {
+    const text = await ro().get(`/actions/jobs/${r.id}/logs`).catch((e) => (log(`check ${r.id} log read failed: ${e.message}`), null));
+    const ex = C.ciLogExcerpt(typeof text === "string" ? text : "");
+    if (ex) parts.push(C.ciLogBlock(base(r.name), ex));
+  }
+  return parts.length ? parts.join("\n\n") : null;
+}
+
+/** 2.165.0: 실패한 검사 기록을 PR 댓글 하나로 남긴다(커밋마다 한 번, 못 가져오면 안 남김). 고치기 준비가 읽는다. */
+async function postCiLog(prNumber, head, checkRuns) {
+  try {
+    const comments = await gh().all(`/issues/${prNumber}/comments`);
+    if (C.ciLogFrom(comments, head, OWNER)) return;
+    const note = await ciLogNote(checkRuns);
+    if (note) await comment(prNumber, `${C.ciLogMarker(head)}\n🧾 실패한 검사 기록 (엔진이 가져와 고치기 지시에 넣습니다)\n\n${note}`);
+  } catch (e) {
+    log(`PR #${prNumber}: CI log comment failed: ${e.message}`);
+  }
+}
+
 async function onFail(run, pr, reason, { redesign = null, note = null } = {}) {
   const st = run.state;
   const max = run.plan.max_retries;
@@ -2360,7 +2416,7 @@ async function prepare() {
       gitOk("merge", "--abort");
     }
     const ci = C.ciVerdict(await ro().all(`/commits/${pr.head.sha}/check-runs`), SELF_CHECKS);
-    prompt = withToolGuide(C.finalCiFixPrompt(run.plan, ci.failed), run.plan, step, "fix", ci.failed);
+    prompt = withToolGuide(C.finalCiFixPrompt(run.plan, ci.failed, C.ciLogFrom(await gh().all(`/issues/${pr.number}/comments`), pr.head.sha, OWNER)), run.plan, step, "fix", ci.failed);
   } else if (st.finalReviewFix) {
     // 2.93.0: 최종 PR 검수 지적 수정 — run 전체가 범위(앞 스텝 코드 지적도 고침). 'Step N만' 규칙이 붙은 스텝 지시를 쓰지 않는다.
     const pr = await gh().get(`/pulls/${st.pr}`);
@@ -2380,6 +2436,7 @@ async function prepare() {
     const ci = C.ciVerdict(await ro().all(`/commits/${head}/check-runs`), SELF_CHECKS);
     prompt = C.fixPrompt(run.plan, step, {
       round: st.retries, maxRetries: run.plan.max_retries, findings: inline, reviewBodies: [...reviews, ...(st.fixNote ? [st.fixNote] : [])], ciFailed: ci.failed,
+      ciLog: ci.failed.length ? C.ciLogFrom(await gh().all(`/issues/${pr.number}/comments`), head, OWNER) : null,   // 2.165.0
     });
     prompt = withToolGuide(prompt, run.plan, step, "fix", ci.failed);
   }
@@ -2709,6 +2766,11 @@ async function publish() {
   if (st?.status === expectedStatus(mode) && st.step === step && await haltBrokenPlan(run, env.WORK_RESULT === "success" && env.IMPL ? { impl: env.IMPL } : {})) return;
   if (!run?.plan || !st || st.status !== expectedStatus(mode) || st.step !== step) {
     return log(`state moved on (${st?.status}); not publishing`);
+  }
+  // 2.166.0: 지금 요청보다 먼저 맡긴 낡은 실행의 결과(특히 취소·실패)는 새 실행이 돌고 있는 run을 멈추지 않게 버린다.
+  const workCreatedAt = env.GITHUB_RUN_ID ? (await ro().get(`/actions/runs/${env.GITHUB_RUN_ID}`).catch(() => null))?.created_at ?? null : null;
+  if (C.staleWork({ runCreatedAt: workCreatedAt, requestedAt: st.dispatchedAt })) {
+    return log(`work run ${env.GITHUB_RUN_ID} (created ${workCreatedAt}) is older than the latest dispatch (${st.dispatchedAt}); not publishing its ${env.WORK_RESULT} result`);
   }
   if (env.WORK_RESULT !== "success" && env.PREP_KIND === "plan") {
     // 2.100.9: 준비 때는 계획이 깨져 있었지만 지금은 읽힌다(그사이 사람이 고침) — 낡은 준비 오류로 멈추지 않고 다시 맡긴다.

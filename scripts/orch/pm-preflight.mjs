@@ -133,6 +133,14 @@ export function runPreflight({ cwd = process.cwd(), base = "origin/main", run = 
   else fail("doc-sync", dsOut.split("\n").filter((l) => /^❌/.test(l)).slice(0, 12));
   log(dsOut.trim());
 
+  // 1-1) 2.167.0: 문서 생성 구간(엔진 버전 등)이 최신인지 — 허브만 있는 scripts/gen-docs.mjs. CI의 docs V 시험은 빌드가 필요해
+  // 이 검사가 돌리지 못했고, 엔진 버전만 손으로 고쳐 CI에서야 잡혔다(#842).
+  if (fs.existsSync(path.join(cwd, "scripts/gen-docs.mjs"))) {
+    const gd = spawnSync(process.execPath, [path.join(cwd, "scripts/gen-docs.mjs"), "--check"], { cwd, encoding: "utf8", maxBuffer: 4 * 1024 * 1024 });
+    if (gd.status === 0) parts.push("생성 구간 최신");
+    else fail("생성 구간 낡음", [...`${gd.stdout ?? ""}${gd.stderr ?? ""}`.split("\n").filter(Boolean).slice(0, 8).map((l) => `❌ ${l}`), "❌ node scripts/gen-docs.mjs 를 돌려 생성 구간을 고친 뒤 커밋"]);
+  }
+
   // 2) impact-map 필수 문서(doc-sync가 이미 보지만, 고칠 문서를 따로 한 줄씩)
   const cfgPath = path.join(cwd, "docs/impact-map.json");
   if (fs.existsSync(cfgPath)) {
