@@ -177,7 +177,9 @@ test("2.153.0 실제 올리기: 서버·git이 내용 없이 받기를 못 하�
   try {
     const t = Date.parse("2026-12-22T00:00:00Z");
     assert.equal(P.publish({ remote: r.remote, files: r.files, index: idx(5, "a".repeat(40), t), now: t, sleep: () => {} }).ok, true);
-    const b = P.publish({ remote: r.remote, files: r.files, index: idx(6, "b".repeat(40), t + 1), now: t + 1, sleep: () => {} });   // file 주소 허용 없음 → manifest를 못 받음
+    // 내용 없이 받기를 강제로 실패시킨다(존재하지 않는 거름 이름). 예전엔 'file 주소 허용 없음'에 기댔는데, GitHub 실행기의 git은
+    // file 주소에서도 거름을 허용해 filtered가 true가 됐다(PR #817 CI) — 환경에 기대지 않게 실패를 직접 만든다.
+    const b = P.publish({ remote: r.remote, files: r.files, index: idx(6, "b".repeat(40), t + 1), now: t + 1, sleep: () => {}, extraConfig: FILE_OK, filterSpec: "no-such-filter:x" });
     assert.equal(b.ok, true, b.error);
     assert.equal(b.filtered, false);
     assert.ok(r.g("ls-tree", "-r", "--name-only", "orch-screens").split("\n").includes("pr-5/aaaaaaa/home-390.png"));

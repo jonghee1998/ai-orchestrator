@@ -190,11 +190,11 @@ function makeGit(cwd, env) {
 /**
  * 갈래에 한 묶음을 올린다(다시 시도 포함). remote: 저장소 주소(시험에서는 로컬 bare 저장소), token: 없으면 인증 없이.
  * 갈래 끝 커밋은 사진 내용 없이(--filter=blob:none) 받고 manifest만 따로 받는다 — 갈래가 커져도 받는 양이 작게. 그게 안 되면(서버·git이
- * 거름을 못 함) 거름 없이 다시 받는다. extraConfig: git 설정 추가([키, 값] 목록 — 시험에서 file 주소 허용 등).
+ * 거름을 못 함) 거름 없이 다시 받는다. extraConfig: git 설정 추가([키, 값] 목록 — 시험에서 file 주소 허용 등). filterSpec: 시험에서 거름 실패를 만들 때만 바꿈.
  * beforePush: 올리기 직전에 부름(시험에서 다른 올리기가 끼어드는 것을 흉내).
  * → { ok, commit, mode: "replace"|"append", attempts, dropped, filtered } 또는 { ok: false, error, attempts }
  */
-export function publish({ remote, token = "", files, index, now = Date.now(), attempts = 5, sleep = (ms) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms), branch = BRANCH, extraConfig = [], beforePush = () => {} }) {
+export function publish({ remote, token = "", files, index, now = Date.now(), attempts = 5, sleep = (ms) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms), branch = BRANCH, extraConfig = [], beforePush = () => {}, filterSpec = "blob:none" }) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "orch-screens-"));
   const cfg = [...(token ? [["http.https://github.com/.extraheader", `AUTHORIZATION: basic ${Buffer.from(`x-access-token:${token}`).toString("base64")}`]] : []), ...extraConfig];
   const baseEnv = { ...process.env, GIT_TERMINAL_PROMPT: "0", GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_COUNT: String(cfg.length) };
@@ -215,7 +215,7 @@ export function publish({ remote, token = "", files, index, now = Date.now(), at
     const tip = ls ? ls.split(/\s+/)[0] : "";
     let entries = [], dirs = [], treeLines = [];
     if (tip) {
-      const fetchArgs = ["fetch", "-q", "--no-tags", "--depth", "1", ...(filter ? ["--filter=blob:none"] : []), "origin", `+${ref}:refs/remotes/origin/${branch}`];
+      const fetchArgs = ["fetch", "-q", "--no-tags", "--depth", "1", ...(filter ? [`--filter=${filterSpec}`] : []), "origin", `+${ref}:refs/remotes/origin/${branch}`];
       if (git(fetchArgs, { allowFail: filter }) == null) return "nofilter";
       treeLines = git(["ls-tree", "-r", "-z", "--full-tree", tip]).split("\0").filter(Boolean);
       const paths = treeLines.map((l) => l.split("\t")[1]);
