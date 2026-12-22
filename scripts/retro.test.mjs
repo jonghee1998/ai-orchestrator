@@ -499,6 +499,19 @@ test("2.157.0 [경로] loadRepo가 댓글 작성자를 남겨 믿는 기록이 �
   assert.equal(m.events.done, 1);
 });
 
+test("2.157.0 [경계] loadRepo 기간 끝: 딱 끝 시각(until) 댓글은 빼고, 1초 전 댓글은 셈(이미 지난 시각은 다음 주 몫)", async () => {
+  const { loadRepo } = await import("./retro.mjs");
+  const plan = { number: 1, title: "[plan] A", html_url: "u1", created_at: "2026-12-01T00:00:00Z", comments: 2 };
+  const before = new Date(Date.parse(W.until) - 1000).toISOString();
+  const cs = [
+    { user: OWNER, created_at: before, body: `${LOG_MARK}\n🏁 완료` },
+    { user: OWNER, created_at: W.until, body: `${LOG_MARK}\n🏁 완료` },
+  ];
+  const gh = () => ({ all: async (p) => (p.startsWith("/issues?") ? [structuredClone(plan)] : p.startsWith("/issues/1/comments") ? cs : []) });
+  const m = await loadRepo("t", "o/r", W.since, W.until, gh);
+  assert.equal(m.events.done, 1);
+});
+
 // 2.27.0: 회고가 제안만 쌓고 아무도 움직이지 않던 문제 — 계획 초안·주인 알림·다음 주 반영률로 막는다.
 test("'now' proposals carry a draft plan into the [idea] body (goal, steps, files)", async () => {
   const { ideaBody, fileIdeas } = await import("./retro.mjs");
