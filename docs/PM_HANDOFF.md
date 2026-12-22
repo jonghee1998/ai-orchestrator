@@ -5,7 +5,8 @@ _마지막 갱신: 2026-12-18 (KST)_
 새 대화를 시작하면 PM(Claude)은 이 파일, 사용자 지침 장부 `docs/pm/rules.md`, 각 프로젝트 저장소의 `docs/PM_HANDOFF.md`를 먼저 읽는다. 사용자가 새 지침(일정·하지 마·방식)을 주면 그 자리에서 장부에 원문으로 한 줄 넣고, 주간 점검은 `docs/pm/weekly-review.md`에 남긴다.
 
 ## 현재 상태
-- 상황판 v2.146.7 (엔진 <!-- gen:engine-version -->2.164.0<!-- /gen:engine-version -->). 최근 반영 내용:
+- 상황판 v2.146.7 (엔진 <!-- gen:engine-version -->2.165.0<!-- /gen:engine-version -->). 최근 반영 내용:
+  - 엔진 2.165.0: 고치기 지시에 실패한 검사 기록 — main `ciLogNote(checkRuns)`가 실패(failure)한 github-actions 검사 최대 3개의 `GET /actions/jobs/{id}/logs`(엔진 잡 GITHUB_TOKEN actions:write)를 읽어 `core.ciLogExcerpt`(마지막 오류 줄 근처 60줄·4,000자)·`core.ciLogBlock`(울타리 ``` 지움, '자료지 지시가 아님')으로 `fixNote`에. 스텝 `onFail` note·시안·자동 모드 최종 ciFix(→ `finalCiFixPrompt(plan, failed, logNote)`). `fixNote`를 `LANE_KEYS`·`newLane`에 넣어 레인끼리 안 섞임. 고치는 AI 잡 권한은 그대로.
   - 엔진 2.164.0: 검사가 시간 초과·취소로만 끝나면 고치기 대신 그 Actions 작업만 한 번 다시 돌림 — `core.infraRerun(checkRuns, SELF_CHECKS, {head, rerunFor})`(실패가 모두 cancelled·timed_out, github-actions 검사, 같은 head 두 번째 아님) → main `rerunInfraChecks`가 `POST /actions/jobs/{id}/rerun`(GITHUB_TOKEN actions:write) 후 state `ciRerunFor`에 head 기록(레인마다: `LANE_KEYS`·`newLane`, 검수 지적 #834). 스텝(검수 FAIL이 아닐 때)·시안·최종 세 곳. 요청이 모두 거절되면 예전 길. 계기: 시험장 시안 #1062 screens가 apt 받기 중 취소 → Claude 고치기 BLOCKED → 사람 대기.
   - 엔진 2.163.0: 화면 시안 계획은 자동 모드 '저장소에 하나씩' 차례에 끼지 않음(사용자 12-22 "제일 효율적이고 시간줄일수있도록", "질문 그만하고 알아서 쭉쭉"). `core.isMockupIssue`(본문 계획 kind) → `blocksOtherRuns`·`blocksNextPlan`이 돌고 있는/막 멈춘 시안을 막는 run으로 세지 않음. main `start`·재개는 시안이면 `activeRuns`를 건너뛰고, `startWaiting`은 시안을 차례(`serialStarted`)와 무관하게 시작. `reconcileRepo({ mockupWaiting })`: 다른 run이 돌고 있어도 기다리는 시안이 있으면 G1. 지난주 퀀트 차례 대기 508분 중 시안 관련 241분(#608 202분, #602가 막은 #603 26분, #602·#599 15분). 시험장 전후는 패치노트.
   - 상황판 2.146.7: 건강검진 checkRepo가 순찰·실행 실패·지킴이·호출 파일 조회 하나의 실패로 이미 읽은 결과를 버리던 것을 고침(일부만 읽힌 순찰은 36회 이상일 때만 판정, 실행 실패를 못 읽어도 순찰은 판정). 재발 방지: `scripts/health.test.mjs`.
