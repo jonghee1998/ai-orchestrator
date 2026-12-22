@@ -158,3 +158,32 @@ test("2.179.0 [경로] 허브 자기 ci.yml은 시스템 패키지 보관 점검
   const ci = fs.readFileSync(path.join(HERE, "..", "..", ".github", "workflows", "ci.yml"), "utf8");
   assert.equal(aptCacheGap({ ci, hasScreens: true }), false);
 });
+
+test("2.183.0 [버그] 화면 확인 댓글: 사진이 실제로 올라갔는지 적고, 빠지면 '사진 실패'(허브 #803 패치노트 사진 셋이 빠졌는데 확인 부탁이 나감)", async () => {
+  const { photoStatus, screenAskText } = await import("./screen-gate.mjs");
+  // [빈 값] 묶음 없음·모양 이상
+  for (const idx of [null, undefined, {}, { files: "x" }]) {
+    const r = photoStatus(idx);
+    assert.equal(r.ok, false);
+    assert.match(r.line, /사진 실패\(아직 없음\)/);
+  }
+  // [실패] 0장
+  assert.match(photoStatus({ files: [], skipped: [{ name: "a-390.png", reason: "PNG 아님" }] }).line, /사진 실패\(0장\)[\s\S]*빠짐 1장/);
+  // [버그] #803 실제 모양: 패치노트 셋이 한 장 한도로 빠짐
+  const r803 = photoStatus({ files: [{ name: "agents-390.png" }], skipped: ["360", "390", "430"].map((w) => ({ name: `patch-notes-${w}.png`, reason: "한 장 크기 한도(10485760바이트) 넘음" })) });
+  assert.equal(r803.ok, false);
+  assert.match(r803.line, /사진 실패\(빠진 사진 3장\)[\s\S]*`patch-notes-390\.png`\(한 장 크기 한도/);
+  // [경계] 다 올라감 + 윗부분만 자른 사진(2.181.0)
+  const ok = photoStatus({ files: [{ name: "agents-390.png" }, { name: "patch-notes-390.png", cropped: { rows: 4000, height: 30000 } }], skipped: [] });
+  assert.equal(ok.ok, true);
+  assert.match(ok.line, /사진 2장 올라감[\s\S]*윗부분만: `patch-notes-390\.png`\(4000\/30000줄\)/);
+  // [잘림] 빠진 사진이 많으면 6장까지 적고 나머지 수
+  const many = photoStatus({ files: [{ name: "a-390.png" }], skipped: Array.from({ length: 9 }, (_, i) => ({ name: `s${i}-390.png` })) });
+  assert.match(many.line, /외 3장/);
+  assert.match(many.line, /이유 모름/);
+  // 댓글에 그 줄이 들어가고, 안 넘기면 예전 모양 그대로
+  const t = screenAskText({ sha: "0e9ce3e2a9fc9525ce9042d8d6c57b708dcea067", files: ["src/x.tsx"], where: "#803", repo: "o/r", pr: 805, photos: r803 });
+  assert.match(t, /사진 실패\(빠진 사진 3장\)/);
+  assert.ok(t.indexOf("사진 실패") < t.indexOf("orch:screen-ok"), "확인 라벨 안내보다 먼저");
+  assert.doesNotMatch(screenAskText({ sha: "0e9ce3e2a9fc9525ce9042d8d6c57b708dcea067", files: ["src/x.tsx"], where: "#803", repo: "o/r", pr: 805 }), /사진 실패|올라감/);
+});
