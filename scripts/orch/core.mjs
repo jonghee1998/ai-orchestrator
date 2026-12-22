@@ -1261,6 +1261,102 @@ export const IMPL_CASE_TABLE = `- **경우 먼저(2.107.0, 엔진이 기계로 �
 
 export const IMPL_SELF_REVIEW = "- **끝내기 전 스스로 검수(2.92.0)**: 다음 단계에서 다른 AI가 이 기준으로 검수한다 — done_when 하나하나가 코드와 테스트로 실제 확인되는지, 버그·빠진 경계 경우·보안 문제·스텝 범위 밖 변경이 없는지. 끝내기 전에 `git diff`를 처음 보는 검수자처럼 읽고 고친다. 새로 넣은 테스트마다 그 테스트가 지키는 핵심 코드 한 곳을 일부러 틀리게 바꿔 테스트가 실패하는지 한 번 확인하고 되돌린다(실패하지 않으면 테스트를 고친다). 2.140.0: 반복·다시 확인·두 번 막기 장치(예: 기다린 뒤 다시 확인하며 도는 \`do { await …Idle() } while (…)\`, 꺼낼 때와 쓰기 직전 두 번 확인)를 넣었으면 그 장치를 한 번만 하게(반복을 빼거나 확인 하나를 빼서) 줄여도 실패하는 테스트가 있어야 한다 — 그런 테스트는 보통 '이미 기다리는 중(대기 지점에 닿은 뒤)에 새 일이 들어오는' 순서로 짠다. 줄여 본 결과도 SUMMARY에 적는다(시험장 #847: '대기 중 바뀌었는지 다시 확인하며 반복'을 한 번 대기로 줄여도 테스트 43개가 모두 통과해 정식 검수 FAIL). SUMMARY '완료 기준 확인'에 무엇을 틀리게 바꿔 어떤 테스트가 실패했는지 한 줄씩 적는다. 2.99.0: 스텝 지시와 저장소 규칙 파일(CLAUDE.md·AGENTS.md)에 적힌 테스트 규칙(테스트 날짜 범위, 실데이터·비밀값 금지, 고정 값 사용 등)도 하나씩 새 테스트와 대조하고, SUMMARY에 '테스트 규칙 대조: 지킴 n/n'으로 적는다(퀀트 #408 Step 1이 2030년대 날짜로 규칙을 어겨 수정 2회).\n" + IMPL_CASE_TABLE + "\n" + WORDING_IMPL;
 
+/** 인수인계 글(.orch/SUMMARY.md) 양식 두 줄. 2.154.0부터 이름을 붙임 — 시험장 handoff 시험이 이 두 줄을 통째로 바꾼다(handoffPrompt). 글자는 전과 같다. */
+export const SUMMARY_FMT = [
+  "  - `## 변경 요약` 3~5줄",
+  "  - `## 완료 기준 확인` done_when 항목별 ✅/❌와 근거(실행한 명령과 실제 출력 숫자)",
+];
+
+/**
+ * 2.154.0 시험장 전용 handoff 시험(test-switches.mjs "handoff":true): 일이 다음 AI(검수자·고치는 AI·다음 스텝)로 넘어갈 때 쓰는
+ * 인수인계 글을 '한 일·정한 것과 이유·안 한 것·남은 것·다음 단계가 알 것·확인 방법' 다섯 절로 쓰게 한다. 지금은 다음 스텝 지시에
+ * 앞 스텝 제목만 들어가고, 고치는 AI는 자기 지난 회차 글을 못 본다. 첫 절·끝 절 이름은 그대로 둬서 완공 보고서(extractSummary)·
+ * 경우 표 보완 지시('완료 기준 확인')가 그대로 읽는다. 스위치가 꺼지면 이 함수를 부르지 않아 지시가 글자 하나까지 같다.
+ */
+export const HANDOFF_FMT = [
+  "  - (시험장 handoff 양식, 2.154.0) 다음 AI(검수자·고치는 AI·다음 스텝)가 이 글만 읽고 이어받을 수 있게 아래 다섯 절을 이 순서로 쓴다. 절마다 `- `로 시작하는 짧은 줄로, 전체 40줄·3000자 안.",
+  "  - `## 변경 요약` 한 일 — 무엇을 어디에(파일 경로·함수 이름) 3~5줄",
+  "  - `## 정한 것과 이유` 지시에 없던 선택(값·구조·이름·예외 처리)과 그 이유. 없으면 `- 없음`",
+  "  - `## 안 한 것·남은 것` 일부러 안 한 것·못 한 것·다음 스텝 몫. 없으면 `- 없음`",
+  "  - `## 다음 단계가 알아야 할 것` 함정·경계 경우·지키는 테스트 위치(파일과 테스트 이름). 없으면 `- 없음`",
+  "  - `## 완료 기준 확인` 확인 방법 — done_when 항목별 ✅/❌와 근거(실행한 명령과 실제 출력 숫자)",
+];
+/** 다음 스텝에 넘길 절과 같은 스텝의 고치는 AI에게 넘길 절. */
+export const HANDOFF_NEXT = ["안 한 것·남은 것", "다음 단계가 알아야 할 것"];
+export const HANDOFF_OWN = ["정한 것과 이유", "안 한 것·남은 것", "다음 단계가 알아야 할 것"];
+export const HANDOFF_NOTE_MAX = 1500;   // 글 하나(스텝 하나) 상한
+export const HANDOFF_TOTAL_MAX = 4000;  // 지시에 붙는 인수인계 전체 상한
+const cut = (t, max) => (t.length > max ? `${t.slice(0, max)}\n…(${t.length - max}자 잘림)` : t);
+
+/** 인수인계 글에서 names 절만 그대로(제목 포함) 뽑는다. 절이 없거나 내용이 비면 "". */
+export function handoffSections(text, names = HANDOFF_OWN, max = HANDOFF_NOTE_MAX) {
+  const body = String(text ?? "").replace(/\r\n/g, "\n").split(/\n---\n/)[0];
+  const out = [];
+  for (const name of names) {
+    const esc = name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+    const m = new RegExp(`(?:^|\\n)##[ \\t]*${esc}[ \\t]*\\n([\\s\\S]*?)(?=\\n#{1,3}\\s|$)`).exec(body);
+    const v = (m?.[1] ?? "").trim();
+    if (v) out.push(`## ${name}\n${v}`);
+  }
+  return cut(out.join("\n\n"), Math.max(0, max));
+}
+
+/**
+ * 스텝 PR 본문과 엔진 댓글(수정 n회차 반영 등) 가운데 handoff 절이 있는 가장 새 글. 댓글은 엔진 표시(LOG_MARK)로 시작하고
+ * PR을 연 계정이 쓴 것만 본다(다른 사람이 흉내 낸 댓글은 무시).
+ */
+export function latestHandoff(prBody, comments = [], author = "", names = HANDOFF_OWN) {
+  const texts = [String(prBody ?? "")];
+  for (const c of comments ?? []) {
+    const b = String(c?.body ?? "");
+    if (b.startsWith(LOG_MARK) && author && c?.user?.login === author) texts.push(b.slice(LOG_MARK.length));
+  }
+  for (let i = texts.length - 1; i >= 0; i--) {
+    const t = handoffSections(texts[i], names);
+    if (t) return t;
+  }
+  return "";
+}
+
+/**
+ * 다음 스텝에 글을 넘길 앞 스텝과 그 PR 번호. 동시 실행(lanes)이면 통과한 스텝 모두, 아니면 지금보다 앞 번호만
+ * (implementPrompt '이전 스텝'과 같은 기준). PR 번호는 양의 안전한 정수만(깨진 상태 값·아주 큰 수는 건너뜀).
+ */
+export function handoffPrevSteps(plan, passed, stepId, lanes = false) {
+  return (plan?.steps ?? [])
+    .filter((s) => s.id !== stepId && (lanes || s.id < stepId))
+    .map((s) => ({ id: s.id, title: s.title, pr: passed?.[s.id] }))
+    .filter((x) => Number.isSafeInteger(x.pr) && x.pr > 0);
+}
+
+/**
+ * 지시 글(prompt)의 인수인계 양식을 handoff 양식으로 바꾸고, 앞 스텝 글(prev: [{id,title,pr,note}])·이 스텝 지난 회차 글(own)을
+ * '## 작업 규칙' 바로 앞에(없으면 끝에) 그대로 붙인다. 양식 줄이 없는 지시(화면 시안 등)는 바꾸지 않는다(applied:false).
+ */
+export function handoffPrompt(prompt, { prev = [], own = "" } = {}) {
+  const p = String(prompt ?? "");
+  const from = SUMMARY_FMT.join("\n\n");
+  if (!p.includes(from)) return { prompt: p, applied: false, notes: 0 };
+  let next = p.replace(from, HANDOFF_FMT.join("\n\n"));
+  let room = HANDOFF_TOTAL_MAX;
+  const take = (t) => { const v = cut(String(t ?? "").trim(), Math.max(0, room)); room -= v.length; return v; };
+  const parts = [];
+  const ownNote = own && String(own).trim() ? take(own) : "";
+  if (ownNote) parts.push(`## 이 스텝 지난 회차 인수인계 (그대로 옮김)\n${ownNote}`);
+  const prevNotes = [];
+  for (const s of prev ?? []) {
+    if (!s?.note || !String(s.note).trim() || room <= 0) continue;
+    prevNotes.push(`### Step ${s.id}. ${s.title ?? ""}${s.pr ? ` (#${s.pr})` : ""}\n${take(s.note)}`);
+  }
+  if (prevNotes.length) parts.push(`## 앞 스텝 인수인계 (그대로 옮김)\n${prevNotes.join("\n\n")}`);
+  if (parts.length) {
+    const block = parts.join("\n\n");
+    const at = next.indexOf("\n\n## 작업 규칙");
+    next = at >= 0 ? `${next.slice(0, at)}\n\n${block}${next.slice(at)}` : `${next}\n\n${block}`;
+  }
+  return { prompt: next, applied: true, notes: prevNotes.length + (ownNote ? 1 : 0) };
+}
+
 const RULES = (step) => [
   "## 작업 규칙",
   `- 이 지시의 Step ${step.id}만 구현한다. 다음 스텝을 미리 하지 않는다.`,
@@ -1276,8 +1372,7 @@ const RULES = (step) => [
   "- **구조 지도(2.33.0)**: `docs/impact-map.json`의 `structureRoots`에 걸리는 새 폴더(모듈)를 만들면 `docs/architecture.json`의 '코드 지도' 표(경로 | 하는 일)에 그 경로를 한 줄 넣는다(상황판 구조 탭이 바로 보여 줌). 빠지면 CI 문서 검사(doc-sync)가 최종 반영을 막는다. (2.90.1) `docs/impact-map.json` 규칙의 must에 `docs/architecture.json`이 있는 파일(DB·인증·배포 설정 등)을 바꾸면 인수인계 문서만이 아니라 구조 그림(`docs/architecture.json`)도 꼭 같이 고친다(구조와 무관하면 커밋에 `Arch-Impact: none - 이유`).",
   "- **새 화면은 화면 테스트에(2.46.0)**: 새 화면(`app/**/page.tsx` 같은 페이지 파일)을 만들면 `scripts/screens/`의 화면 테스트가 그 경로(예 `'/news'`)를 열도록 한 줄 넣는다. 일부러 뺄 화면이면 커밋 메시지에 `Screens-Impact: none - 이유`를 쓴다. 빠지면 CI 문서 검사(doc-sync)가 최종 반영을 막는다.",
   "- 작업을 시작하면 먼저 `.orch/SUMMARY.md`를 만들어 두고(제목·바꿀 파일), 끝나면 다음 형식으로 채운다:",
-  "  - `## 변경 요약` 3~5줄",
-  "  - `## 완료 기준 확인` done_when 항목별 ✅/❌와 근거(실행한 명령과 실제 출력 숫자)",
+  ...SUMMARY_FMT,
   "  - 이 환경에서 실행할 수 없는 검사(예: 브라우저 화면 검사)는 `- ⏭ <검사 이름>: 이 환경에서 실행 불가 — PR의 CI 결과로 확인`처럼 사실대로 적는다. `SCREENS_LINE` 같은 자리표시자를 남기지 않는다.",
   "  - SUMMARY.md는 커밋되지 않고 오케스트레이터가 커밋 메시지·PR 본문으로 옮긴다. 검수 지적이 SUMMARY 내용뿐이면 SUMMARY만 고쳐도 된다(오케스트레이터가 빈 커밋으로 반영한다).",
   "- 중단 조건에 해당하거나 범위 밖 변경 없이는 완료할 수 없으면, 구현을 멈추고",
