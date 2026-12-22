@@ -213,10 +213,10 @@ export function parseNextPlan(text) {
   if (!p.ok) {
     // The body may quote other JSON (an API payload, a sample) before the plan. Use the block that is a valid plan and
     // turn the other ```json fences into ```text so the engine (which reads the first ```json block) finds the plan.
-    const blocks = [...body.matchAll(/```json[^\n]*\n[\s\S]*?```/g)];
+    const blocks = [...body.matchAll(C.planBlockRe("g"))];
     const hit = blocks.find((m) => C.parsePlan(m[0]).ok);
     if (hit) {
-      body = body.replace(/```json[^\n]*\n[\s\S]*?```/g, (blk, at) => (at === hit.index ? blk : blk.replace(/^```json[^\n]*/, "```text")));
+      body = body.replace(C.planBlockRe("g"), (blk, _inner, at) => (at === hit.index ? blk : blk.replace(/^```json[^\n]*/, "```text")));
       p = C.parsePlan(body);
     }
   }

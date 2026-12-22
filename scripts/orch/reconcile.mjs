@@ -227,7 +227,7 @@ export function reconcileRepo({ auto = false, active = false, pmPrs = 0, hasToke
 export function missedGo({ issue, owner, goActor, nowMs = Date.now() }) {
   if (!issue || issue.pull_request || issue.state !== "open" || !isPlanIssue(issue)) return false;
   if (!owner || issue.user?.login !== owner || goActor !== owner) return false;
-  const labels = (issue.labels ?? []).map((l) => (typeof l === "string" ? l : l.name));
+  const labels = labelNames(issue);
   if (!labels.includes("orch:go") || labels.includes("orch:cancel")) return false;
   if (!issue.updated_at) return false;
   return minutesSince(issue.updated_at, nowMs) >= TIMERS.missedGoMin;
@@ -268,7 +268,22 @@ export function planNextBusy(runs, { running = false } = {}) {
  * @returns null(손대지 않음) | { act: "review"|"revise"|"go"|"close", final?, reason }
  */
 // orch:wait — start()가 orch:go를 떼고 '선행 계획·진행 중 run·경보' 때문에 미뤄 둔 계획. G1이 이어 주므로 G7은 손대지 않는다.
-export const PLAN_STOP_LABELS = ["orch:go", "orch:wait", "orch:run", "orch:done", "orch:blocked", "orch:cancel"];
+/**
+ * 2.160.0: '이미 시작된 계획' 라벨 목록은 여기 한 곳 — 붙어 있으면 계획 감사·감사 지적 반영·G7이 손대지 않는다.
+ * 전에는 plan-review·plan-revise·engine-plan-review.yml에 orch:wait 없는 사본이 따로 있었다. core.LABELS와 같은 이름이고
+ * (core가 이 파일을 가져오므로 여기서는 글자로 적음), 워크플로 gate 목록과 함께 workflow-labels.test가 지킨다.
+ */
+export const PLAN_STOP_LABELS = Object.freeze(["orch:go", "orch:wait", "orch:run", "orch:done", "orch:blocked", "orch:cancel"]);
+
+/** 2.160.0: Issue·PR 라벨 이름 목록(문자열·객체 라벨 둘 다, 이름 없는 라벨은 뺌) — 사본 람다 대신 이것만 쓴다. */
+export function labelNames(issue) {
+  return (issue?.labels ?? []).map((l) => (typeof l === "string" ? l : l?.name)).filter((n) => typeof n === "string" && n !== "");
+}
+
+/** 2.160.0: 시작된 계획이면 그 라벨 이름, 아니면 null. */
+export function planStopLabel(issue) {
+  return labelNames(issue).find((l) => PLAN_STOP_LABELS.includes(l)) ?? null;
+}
 /** G7 표시 댓글 수 — 순찰 자신(소유자 토큰)이 단 것만 센다. 남이 표시를 흉내 내 다시 부르기를 다 쓴 것처럼 만들지 못하게. */
 export function staleRetries(comments, trusted) {
   if (!trusted) return PLAN_RETRY_MAX;   // 누가 믿을 만한지 모르면 더 부르지 않는다
@@ -281,7 +296,7 @@ function planIdle({ auto, issue, owner, autoMark, nowMs }) {
   if (!auto || !issue || issue.pull_request || issue.state !== "open") return null;
   if (!owner || issue.user?.login !== owner) return null;   // 공개 저장소: 소유자가 아닌 사람이 표시를 흉내 낸 Issue는 다시 잇지 않는다
   if (!isPlanIssue(issue) || !String(issue.body ?? "").includes(autoMark)) return null;   // 사람이 쓴 계획은 사람 몫
-  const labels = (issue.labels ?? []).map((l) => (typeof l === "string" ? l : l.name));
+  const labels = labelNames(issue);
   if (labels.some((l) => PLAN_STOP_LABELS.includes(l))) return null;   // 이미 시작됨 — run 규칙(R·P)이 맡음
   if (cancelledState(issue.body)) return null;   // 2.95.3: 소유자가 취소한 계획은 되살리지 않는다(감사·시작 다시 부르기 금지)
   if (!issue.updated_at) return null;   // 언제 바뀌었는지 모르면 멈췄다고 보지 않는다

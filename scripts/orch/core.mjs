@@ -8,7 +8,7 @@
 
 import { WORDING_IMPL, WORDING_REVIEW } from "./wording.mjs";   // 2.142.0 문구 규칙
 import { MOCKUP_KIND, MOCKUP_PLAN_RULE, mockupProblems, mockupRules } from "./mockup.mjs";   // 2.143.0 화면 시안
-import { TIMERS, parkedSince, minutesSince, cancelledState, isPlanIssue } from "./reconcile.mjs";
+import { TIMERS, parkedSince, minutesSince, cancelledState, isPlanIssue, PLAN_STOP_LABELS, labelNames, planStopLabel } from "./reconcile.mjs";
 import { withTestSwitches } from "./test-switches.mjs";
 import { LOG_MARK, FAIL, reviewFailReason, ciFailReason } from "./log-kinds.mjs";   // 2.157.0 진행 기록 문구 한 장부
 import { isTestPath, inTestDir } from "./test-files.mjs";   // 2.157.0 테스트 파일 판정 한 규칙
@@ -28,6 +28,8 @@ export const LABELS = Object.freeze({
 });
 
 export { LOG_MARK };
+// 2.160.0: '이미 시작된 계획' 라벨 목록·라벨 이름 꺼내기는 reconcile.mjs 한 곳(core가 reconcile을 가져오므로 거기에 둔다).
+export { PLAN_STOP_LABELS, labelNames, planStopLabel };
 export const PROTECTED_PATHS = [/^\.github\//, /^scripts\/orch\//];
 export const MAX_STEPS = 10;
 export const DEFAULT_MAX_RETRIES = 3;
@@ -67,7 +69,12 @@ export function cancelledUnderneath(loaded, fresh, patch) {
 
 // ---------------------------------------------------------------- plan
 
-const PLAN_RE = /```json[^\n]*\n([\s\S]*?)```/;
+/**
+ * 2.160.0: 계획 JSON 블록(```json … ```) 찾기는 이것 한 곳 — 첫 묶음이 블록 안 글. 전에는 plan-next·plan-revise에 같은 글자 사본이
+ * 따로 있었다. 매번 새 정규식을 주므로 g 플래그의 lastIndex가 다른 호출로 새지 않는다.
+ */
+export const planBlockRe = (flags = "") => new RegExp("```json[^\\n]*\\n([\\s\\S]*?)```", flags);
+const PLAN_RE = planBlockRe();
 
 export function parsePlan(body) {
   const m = PLAN_RE.exec(body ?? "");
@@ -635,7 +642,7 @@ export const PARK_AFTER_MIN = TIMERS.parkMin;
 
 /** 중단(blocked)된 뒤 PARK_AFTER_MIN이 지난 run: 사람 판단 대기 — 다음 계획·순찰은 이 run과 겹치지 않는 일을 이어 간다. */
 export function isParked(issue, nowMs = Date.now()) {
-  const names = (issue?.labels ?? []).map((l) => (typeof l === "string" ? l : l.name));
+  const names = labelNames(issue);
   if (!names.includes(LABELS.blocked)) return false;
   const st = readState(issue.body, issue.number);
   if (!st || st.status !== "blocked") return false;
@@ -663,14 +670,14 @@ export function closeOnCancel(body, autoMark) {
 
 /** 2.95.3: 취소된 채 놓인 run/계획인가 — 다음 자동 계획을 막지 않는다. 다시 시작하려고 orch:go·wait·run을 붙였으면 아님. */
 export function isCancelled(issue) {
-  const names = (issue?.labels ?? []).map((l) => (typeof l === "string" ? l : l.name));
+  const names = labelNames(issue);
   if (names.some((l) => [LABELS.go, LABELS.wait, LABELS.run].includes(l))) return false;
   return cancelledState(issue?.body);
 }
 
 /** 2.95.5: Issue에 라벨이 있나(문자열·객체 라벨 둘 다). */
 export function hasLabel(issue, name) {
-  return (issue?.labels ?? []).some((l) => (typeof l === "string" ? l : l?.name) === name);
+  return labelNames(issue).includes(name);
 }
 
 /** 2.97.0: 닫혔고 orch:done 라벨이 있는 계획 Issue — 본문 상태와 상관없이 끝난 것(상황판 model.ts doneByLabel과 같은 판정). */
@@ -816,6 +823,11 @@ export function parsePrMarker(body) {
 }
 
 // ---------------------------------------------------------------- Codex verdict
+
+/** 2.160.0: GraphQL 리뷰 스레드 작성자(봇은 '[bot]' 없이 옴)가 Codex 봇인가 — 전에는 로그인 앞부분만 비교했다. */
+export function isCodexThreadAuthor(author) {
+  return !!author && author.login === CODEX_BOT.login.replace(/\[bot\]$/, "");
+}
 
 export function isTrustedCodex(user) {
   return !!user && user.login === CODEX_BOT.login && Number(user.id) === CODEX_BOT.id && user.type === CODEX_BOT.type;

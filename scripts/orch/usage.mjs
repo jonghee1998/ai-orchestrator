@@ -11,6 +11,7 @@ import { pathToFileURL } from "node:url";
 import { client } from "./github.mjs";
 import { writeMarker, readMarker } from "./markers.mjs";   // 2.159.0 표식 한 곳(오류 글에 -->가 있어도 읽힘)
 import { kst as kstText } from "./iso-time.mjs";   // 2.159.0 한국 시각 한 곳
+import { events } from "./limit.mjs";
 import { CODEX_BOT, isCodexLimitNotice, codexLimitUntil, codexLimitMemo, codexMemoWhy, CODEX_LIMIT_LABEL, quotaExhausted, fullWithoutReset } from "./core.mjs";
 
 export const USAGE_LABEL = "orch:usage";
@@ -21,14 +22,9 @@ const iso = (sec) => (typeof sec === "number" && sec > 0 ? new Date(sec * 1000).
 
 /** Last rate_limit_event in a Claude Code stream-json transcript → {fiveHour, sevenDay, status} or null. */
 export function claudeFromStream(text) {
+  // 2.160.0: 실행 기록 읽기는 limit.events 한 곳(JSON 배열·줄마다 JSON 둘 다) — 전에는 여기만 줄 단위로 따로 읽었다.
   let info = null;
-  for (const line of String(text ?? "").split("\n")) {
-    if (!line.includes("rate_limit_event")) continue;
-    try {
-      const j = JSON.parse(line);
-      if (j?.type === "rate_limit_event" && j.rate_limit_info) info = j.rate_limit_info;
-    } catch { /* ignore partial lines */ }
-  }
+  for (const j of events(text)) if (j?.type === "rate_limit_event" && j.rate_limit_info) info = j.rate_limit_info;
   if (!info) return null;
   const w = info.unifiedWindows ?? {};
   const win = (x) => (x ? { pct: pct(x.utilization), resetsAt: iso(x.resetsAt), status: String(x.status ?? "") || null } : null);
