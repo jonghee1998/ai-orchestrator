@@ -9,6 +9,7 @@ import { planOpen } from "./reconcile.mjs";
 
 const NOW = Date.parse("2026-11-25T03:00:00Z");
 const st = (status, blockedAt) => `<!-- orch-state:v1 ${JSON.stringify({ v: 1, status, step: 1, ...(blockedAt ? { blockedAt } : {}) })} -->`;
+const MOCK = `시안\n\n\`\`\`json\n${JSON.stringify({ kind: "mockup", goal: "화면 시안", steps: [{ id: 1, title: "시안", task: "고정 글로 화면만", done_when: ["화면 사진"], paths: ["src/ui/"] }] })}\n\`\`\`\n`;
 const lab = (...n) => n.map((name) => ({ name }));
 const iss = (o) => ({ number: 7, state: "open", title: "[plan] 계획", labels: [], body: "", created_at: "2026-11-20T00:00:00Z", ...o });
 const SHAPES = {
@@ -22,6 +23,11 @@ const SHAPES = {
   "닫힌 계획": [iss({ state: "closed" }), "closed", false, false],
   "PR": [iss({ pull_request: {} }), "none", false, false],
   "계획 아닌 Issue": [iss({ title: "메모" }), "idle", false, false],
+  // 2.163.0: 화면 시안은 돌고 있어도(사진 확인 대기 포함) 다른 계획을 막지 않는다. 시작 전 시안 계획은 열린 계획이라 다음 자동 계획만 막음.
+  "돌고 있는 화면 시안": [iss({ labels: lab("orch:run"), body: MOCK + st("running") }), "running", false, false],
+  "막 멈춘 화면 시안": [iss({ labels: lab("orch:blocked"), body: MOCK + st("blocked", "2026-11-25T02:55:00Z") }), "blocked", false, false],
+  "시작 전 화면 시안": [iss({ body: MOCK }), "idle", true, false],
+  "계획 블록이 깨진 run(시안인지 모름)": [iss({ labels: lab("orch:run"), body: '```json\n{"kind":"mockup",\n```' + st("running") }), "running", true, true],
 };
 const RUN_REASONS = /열린 계획|중단된 run|진행 중인 run/;
 
@@ -67,4 +73,30 @@ test("2.95.5 Codex 한도 알림 판정도 한 곳(core.isCodexLimitNotice) — 
   const usage = fs.readFileSync(new URL("./usage.mjs", import.meta.url), "utf8");
   assert.match(usage, /isCodexLimitNotice\(/);
   assert.doesNotMatch(usage, /usage limits\?\/i/, "사용량 표가 따로 정규식을 두지 않음");
+});
+
+// 2.163.0: 화면 시안은 돌고 있어도(사진 확인 대기 포함) 다른 계획을 막지 않는다(위 표의 시안 모양도 같은 판정).
+test("2.163.0 [경계] 돌고 있는·막 멈춘 시안은 막지 않고, 시작 전 시안 계획은 다음 자동 계획만 막음", () => {
+  const running = iss({ labels: lab("orch:run"), body: MOCK + st("running") });
+  const blocked = iss({ labels: lab("orch:blocked"), body: MOCK + st("blocked", "2026-11-25T02:55:00Z") });
+  const idle = iss({ body: MOCK });
+  for (const i of [running, blocked]) {
+    assert.equal(C.isMockupIssue(i), true);
+    assert.equal(C.blocksOtherRuns(i, NOW), false);
+    assert.equal(C.blocksNextPlan(i, NOW), false);
+  }
+  assert.equal(C.blocksOtherRuns(idle, NOW), false);
+  assert.equal(C.blocksNextPlan(idle, NOW), true);
+  // 시안이 아닌 같은 모양은 그대로 막음
+  assert.equal(C.blocksOtherRuns(iss({ labels: lab("orch:run"), body: st("running") }), NOW), true);
+});
+
+test("2.163.0 [실패] 계획 블록이 깨졌거나 없으면 시안인지 모르니 막는 run으로 셈", () => {
+  for (const body of ['```json\n{"kind":"mockup",\n```', "", "```json\n[]\n```", '```json\n{"kind":"MOCKUP","goal":"g","steps":[]}\n```']) {
+    const i = iss({ labels: lab("orch:run"), body: body + st("running") });
+    assert.equal(C.isMockupIssue(i), false, body);
+    assert.equal(C.blocksOtherRuns(i, NOW), true, body);
+  }
+  assert.equal(C.isMockupIssue(null), false);
+  assert.equal(C.isMockupIssue({}), false);
 });

@@ -5,8 +5,9 @@ _마지막 갱신: 2026-12-18 (KST)_
 새 대화를 시작하면 PM(Claude)은 이 파일, 사용자 지침 장부 `docs/pm/rules.md`, 각 프로젝트 저장소의 `docs/PM_HANDOFF.md`를 먼저 읽는다. 사용자가 새 지침(일정·하지 마·방식)을 주면 그 자리에서 장부에 원문으로 한 줄 넣고, 주간 점검은 `docs/pm/weekly-review.md`에 남긴다.
 
 ## 현재 상태
-- 상황판 v2.146.8 (엔진 <!-- gen:engine-version -->2.162.0<!-- /gen:engine-version -->). 최근 반영 내용:
+- 상황판 v2.146.8 (엔진 <!-- gen:engine-version -->2.163.0<!-- /gen:engine-version -->). 최근 반영 내용:
   - 상황판 2.146.8: 패치노트 화면에서 '·'·'/'·','로 이어 붙인 영문 덩어리가 폰에서 단어 중간에 끊기던 것을 줄바꿈 자리(`softBreakParts`+`<wbr />`)로 고침(원문 그대로). 재발 방지: `src/lib/patchnotes.test.ts` 폭 검사.
+  - 엔진 2.163.0: 화면 시안 계획은 자동 모드 '저장소에 하나씩' 차례에 끼지 않음(사용자 12-22 "제일 효율적이고 시간줄일수있도록", "질문 그만하고 알아서 쭉쭉"). `core.isMockupIssue`(본문 계획 kind) → `blocksOtherRuns`·`blocksNextPlan`이 돌고 있는/막 멈춘 시안을 막는 run으로 세지 않음. main `start`·재개는 시안이면 `activeRuns`를 건너뛰고, `startWaiting`은 시안을 차례(`serialStarted`)와 무관하게 시작. `reconcileRepo({ mockupWaiting })`: 다른 run이 돌고 있어도 기다리는 시안이 있으면 G1. 지난주 퀀트 차례 대기 508분 중 시안 관련 241분(#608 202분, #602가 막은 #603 26분, #602·#599 15분). 시험장 전후는 패치노트.
   - 상황판 2.146.7: 건강검진 checkRepo가 순찰·실행 실패·지킴이·호출 파일 조회 하나의 실패로 이미 읽은 결과를 버리던 것을 고침(일부만 읽힌 순찰은 36회 이상일 때만 판정, 실행 실패를 못 읽어도 순찰은 판정). 재발 방지: `scripts/health.test.mjs`.
   - 상황판 2.146.6: 건강검진이 같은 묶음에서 실패→성공→실패일 때 앞 실패를 미회복으로 세던 것을 실패마다 판정하도록 고침. 재발 방지: `scripts/health.test.mjs`.
   - 상황판 2.146.5: 엔진 카나리가 시험장 주간 잠금 대기 시간을 2시간 제한·다시 붙이기 판단에서 뺌(잠금이 풀린 직후 fail 하던 것), 대기 기록이 깨지면 바로 중단. 재발 방지: `scripts/canary.test.mjs`.

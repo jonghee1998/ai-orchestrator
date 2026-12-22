@@ -742,7 +742,7 @@ async function start(run, sender) {
       }
       run = fresh;
       st = liveState(fresh.state);
-      const busy = await activeRuns(run.n);
+      const busy = isMockup(run.plan) ? [] : await activeRuns(run.n);   // 2.163.0: 화면 시안은 차례를 기다리지 않음
       if (busy.length) return await deferStart(run, busy, "재개");
       await setLabels(run.n, [C.LABELS.run], [C.LABELS.blocked, C.LABELS.wait]);
     } finally {
@@ -812,7 +812,7 @@ async function start(run, sender) {
         log(`start #${run.n}: skipped — already started or closed by another run`);
         return;
       }
-      const busy = await activeRuns(run.n);
+      const busy = isMockup(fresh.plan) ? [] : await activeRuns(run.n);   // 2.163.0: 화면 시안은 차례를 기다리지 않음(화면 파일만 바꾸는 한 단계)
       if (busy.length) return await deferStart(fresh, busy);
       return await freshStart(fresh);
     } finally {
@@ -1814,8 +1814,10 @@ async function startWaiting(doneN) {
       continue;
     }
     // 2.15.0: 자동 모드에서 '하나씩' 규칙으로 기다리던 계획은 가장 오래된 것 하나만, 진행 중인 run이 없을 때 시작한다.
-    if (!SW().auto || serialStarted || (await activeRuns(w.n)).length) continue;
-    serialStarted = true;
+    // 2.163.0: 화면 시안은 '하나씩' 차례에 끼지 않는다 — 진행 중인 run이 있어도 시작하고, 다음 대기 계획의 차례도 쓰지 않는다.
+    const mock = isMockup(w.plan);
+    if (!SW().auto || (!mock && (serialStarted || (await activeRuns(w.n)).length))) continue;
+    if (!mock) serialStarted = true;
     const verb = ls ? "재개" : "시작";
     await comment(w.n, doneN ? `▶️ 진행 중이던 계획 #${doneN}이 끝나 ${verb}합니다.` : `▶️ 진행 중인 계획이 없어 ${verb}합니다.`);
     await start(w, OWNER);
@@ -1947,7 +1949,9 @@ async function watchdog() {
   const pmPrs = (await gh().all(`/issues?labels=${encodeURIComponent("orch:pm")}&state=open`)).filter((i) => i.pull_request).length;
   const alerts = (await gh().get(`/issues?labels=${encodeURIComponent(ALERT_LABEL)}&state=open&per_page=10`).catch(() => [])).filter((i) => !i.pull_request);
   const goLeft = (await gh().all(`/issues?labels=${encodeURIComponent(C.LABELS.go)}&state=open`).catch(() => [])).filter(R.isPlanIssue);
-  for (const a of R.reconcileRepo({ auto: SW().auto, active, pmPrs, hasToken: !!env.BOT_PAT, hub: REPO === HUB && !SW().paused, gated: !!C.gateReason(SW()), alertOpen: alerts.length > 0, goLeft: goLeft.length, watchOutside: true })) {
+  // 2.163.0: 다른 run이 돌고 있을 때만 읽는다(안 돌면 G1이 어차피 기다리는 계획을 모두 본다).
+  const mockupWaiting = active ? (await gh().get(`/issues?labels=${encodeURIComponent(C.LABELS.wait)}&state=open&per_page=50`).catch(() => [])).filter((i) => !i.pull_request && C.isMockupIssue(i)).length : 0;
+  for (const a of R.reconcileRepo({ auto: SW().auto, active, pmPrs, hasToken: !!env.BOT_PAT, hub: REPO === HUB && !SW().paused, gated: !!C.gateReason(SW()), alertOpen: alerts.length > 0, goLeft: goLeft.length, watchOutside: true, mockupWaiting })) {
     log(`patrol ${a.rule}: ${a.act}`);
     if (a.act === "startWaiting") await startWaiting(null).catch((e) => log(`startWaiting failed: ${e.message}`));
     // G2: G1이 계획을 시작했으면 그 계획이 열린 [plan]이므로 plan-next를 부르지 않는다.
