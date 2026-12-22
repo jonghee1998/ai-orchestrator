@@ -721,13 +721,20 @@ export function runState(issue, nowMs = Date.now()) {
   return "idle";
 }
 
-/** 2.95.5: 다른 run 시작을 막나 — 진행 중이거나 막 멈춘(사람 판단 대기 전) run. 취소·대기·사람 판단 대기는 안 막음. */
-export const blocksOtherRuns = (issue, nowMs = Date.now()) => ["running", "blocked"].includes(runState(issue, nowMs));
+/**
+ * 2.163.0: 화면 시안 계획 Issue인가(본문 계획의 kind). 시안은 화면 파일만 바꾸는 한 단계(mockup.mjs 규칙)라 다른 계획과 같이 돌아도 된다.
+ * 계기: 12-20 퀀트 시안 #608이 3단계 코드 계획 #603 뒤에서 202분 차례를 기다렸고, 반대로 시안 #602가 #603을 26분 막았다.
+ */
+export const isMockupIssue = (issue) => { const p = parsePlan(issue?.body); return p.ok && p.plan?.kind === MOCKUP_KIND; };
+
+/** 2.95.5: 다른 run 시작을 막나 — 진행 중이거나 막 멈춘(사람 판단 대기 전) run. 취소·대기·사람 판단 대기는 안 막음. 2.163.0: 화면 시안 run도 안 막음. */
+export const blocksOtherRuns = (issue, nowMs = Date.now()) => ["running", "blocked"].includes(runState(issue, nowMs)) && !isMockupIssue(issue);
 
 /** 2.95.5: 다음 자동 계획을 막나 — 다른 run을 막는 run, 또는 시작 전·차례 기다리는 [plan]. 순찰 G2와 plan-next가 같이 쓴다. */
 export function blocksNextPlan(issue, nowMs = Date.now()) {
   const st = runState(issue, nowMs);
-  return ["running", "blocked"].includes(st) || (isPlanIssue(issue) && ["idle", "waiting"].includes(st));
+  if (["running", "blocked"].includes(st)) return !isMockupIssue(issue);   // 2.163.0: 돌고 있는 화면 시안(사진 확인 대기 포함)은 다음 계획을 막지 않음
+  return isPlanIssue(issue) && ["idle", "waiting"].includes(st);
 }
 
 /**

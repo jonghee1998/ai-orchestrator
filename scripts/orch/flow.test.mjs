@@ -5136,3 +5136,120 @@ test("2.156.0 final PR: CI pending + review FAIL waits as before when the one fi
     db.compareCommits = null;
   }
 });
+
+// 2.163.0 재발 방지: 화면 시안은 '한 저장소 하나씩' 차례에 끼지 않는다.
+// 계기: 12-20 퀀트 시안 #608이 3단계 코드 계획 #603 뒤에서 202분 기다림, 시안 #602가 #603을 26분 막음.
+test("2.163.0 [겹침] 자동 모드: 코드 계획이 돌고 있어도 화면 시안은 바로 시작하고, 다음 코드 계획은 시안이 아니라 코드 계획만 기다림", async () => {
+  db.impactMap = { uiPaths: ["src/ui/**"], dataPaths: ["src/lib/db.mjs"] };
+  try {
+    await withSwitches({ ORCH_AUTO: "on" }, async () => {
+      closeOthers();
+      const a = db.newIssue(plan(1));
+      await fire("issues", { action: "labeled", label: { name: "orch:go" }, sender: { login: "o" }, issue: a });
+      assert.equal(state(a.number).status, "implementing");
+      const m = db.newIssue(mockupPlan(1));
+      await fire("issues", { action: "labeled", label: { name: "orch:go" }, sender: { login: "o" }, issue: m });
+      assert.equal(state(m.number).status, "implementing", "시안은 코드 계획을 기다리지 않음");
+      assert.ok(!labels(m.number).includes("orch:wait"));
+      assert.ok(!(db.comments[m.number] ?? []).some((c) => c.body.includes("⏸")), "차례 대기 글 없음");
+      const b = db.newIssue(plan(1));
+      await fire("issues", { action: "labeled", label: { name: "orch:go" }, sender: { login: "o" }, issue: b });
+      assert.deepEqual(labels(b.number), ["orch:wait"], "코드 계획끼리는 여전히 하나씩");
+      const wait = db.comments[b.number].find((c) => c.body.includes("⏸"));
+      assert.ok(wait.body.includes(`#${a.number}`) && !wait.body.includes(`#${m.number}`), "돌고 있는 시안은 막는 계획으로 세지 않음");
+    });
+  } finally {
+    db.impactMap = null;
+  }
+});
+
+test("2.163.0 [순서] 자동 모드: 화면 시안이 돌고 있을 때(사진 확인 대기 포함) 코드 계획은 기다리지 않고 시작", async () => {
+  db.impactMap = { uiPaths: ["src/ui/**"], dataPaths: ["src/lib/db.mjs"] };
+  try {
+    await withSwitches({ ORCH_AUTO: "on" }, async () => {
+      closeOthers();
+      const m = db.newIssue(mockupPlan(1));
+      await fire("issues", { action: "labeled", label: { name: "orch:go" }, sender: { login: "o" }, issue: m });
+      assert.equal(state(m.number).status, "implementing");
+      const b = db.newIssue(plan(1));
+      await fire("issues", { action: "labeled", label: { name: "orch:go" }, sender: { login: "o" }, issue: b });
+      assert.equal(state(b.number).status, "implementing", "시안이 코드 계획을 막지 않음");
+    });
+  } finally {
+    db.impactMap = null;
+  }
+});
+
+test("2.163.0 [되풀이] 순찰: 차례를 기다리던 화면 시안은 코드 계획이 돌고 있어도 시작하고, 기다리던 코드 계획은 계속 기다림", async () => {
+  db.impactMap = { uiPaths: ["src/ui/**"], dataPaths: ["src/lib/db.mjs"] };
+  try {
+    await withSwitches({ ORCH_AUTO: "on" }, async () => {
+      closeOthers();
+      const a = db.newIssue(plan(1));
+      await fire("issues", { action: "labeled", label: { name: "orch:go" }, sender: { login: "o" }, issue: a });
+      const w = db.newIssue(plan(1));
+      db.issues[w.number].labels = [{ name: "orch:wait" }];
+      const m = db.newIssue(mockupPlan(1));   // 2.163.0 전 엔진이 줄 세워 둔 시안
+      db.issues[m.number].labels = [{ name: "orch:wait" }];
+      await fire("schedule", {});
+      assert.equal(state(m.number)?.status, "implementing", "기다리던 시안 시작");
+      assert.ok(labels(w.number).includes("orch:wait"), "코드 계획은 a 뒤에서 계속 기다림");
+      assert.ok(!state(w.number) || state(w.number).status !== "implementing");
+    });
+  } finally {
+    db.impactMap = null;
+  }
+});
+
+test("2.163.0 [겹침] 모든 순서: 시안 orch:go(A)·코드 계획 orch:go(B)·시안 orch:go 다시(A)를 앞 호출이 시작 전·진행 중·성공한 뒤인 모든 순서로 돌려도 시안 구현 요청은 한 번", async () => {
+  db.impactMap = { uiPaths: ["src/ui/**"], dataPaths: ["src/lib/db.mjs"] };
+  try {
+    await withSwitches({ ORCH_AUTO: "on" }, async () => {
+      for (const order of [["A", "A", "B"], ["A", "B", "A"], ["B", "A", "A"]]) {
+        for (const gap of [0, 1, 2, "done"]) {   // 0: 같은 순간(앞 호출 시작 전) · 1·2: 앞 호출 진행 중 · done: 앞 호출이 끝난 뒤
+          closeOthers();
+          const r = db.newIssue(plan(1));   // 이미 돌고 있는 코드 계획
+          await fire("issues", { action: "labeled", label: { name: "orch:go" }, sender: { login: "o" }, issue: r });
+          const m = db.newIssue(mockupPlan(1));
+          const b = db.newIssue(plan(1));
+          const before = db.dispatches.length;
+          const go = (x) => fire("issues", { action: "labeled", label: { name: "orch:go" }, sender: { login: "o" }, issue: db.issues[x.number] });
+          const ps = [];
+          for (const k of order) {
+            const p = go(k === "A" ? m : b);
+            if (gap === "done") await p; else { ps.push(p); for (let i = 0; i < gap; i++) await Promise.resolve(); }
+          }
+          await Promise.all(ps);
+          const tag = `${order.join("")} gap=${gap}`;
+          assert.equal(state(m.number)?.status, "implementing", `${tag}: 시안 시작`);
+          assert.ok(!labels(m.number).includes("orch:wait"), `${tag}: 시안은 줄 서지 않음`);
+          assert.equal(db.dispatches.slice(before).filter((d) => Number(d.issue) === m.number && d.mode === "implement").length, 1, `${tag}: 시안 구현 요청은 한 번`);
+          assert.ok(labels(b.number).includes("orch:wait"), `${tag}: 코드 계획은 돌고 있는 코드 계획 뒤에서 기다림`);
+          assert.equal(db.dispatches.slice(before).filter((d) => Number(d.issue) === b.number).length, 0, `${tag}: 코드 계획 구현 요청 없음`);
+        }
+      }
+    });
+  } finally {
+    db.impactMap = null;
+  }
+});
+
+test("2.163.0 [겹침] 실패한 뒤: 규칙에 맞지 않아 멈춘 시안을 고쳐 orch:go를 다시 붙이면, 코드 계획이 돌고 있어도 바로 시작", async () => {
+  db.impactMap = { uiPaths: ["src/ui/**"], dataPaths: ["src/lib/db.mjs"] };
+  try {
+    await withSwitches({ ORCH_AUTO: "on" }, async () => {
+      closeOthers();
+      const r = db.newIssue(plan(1));
+      await fire("issues", { action: "labeled", label: { name: "orch:go" }, sender: { login: "o" }, issue: r });
+      const m = db.newIssue(mockupPlan(2));
+      await fire("issues", { action: "labeled", label: { name: "orch:go" }, sender: { login: "o" }, issue: m });
+      assert.equal(state(m.number).status, "blocked", "두 단계 시안은 시작 안 함");
+      db.issues[m.number].body = mockupPlan(1) + "\n" + String(db.issues[m.number].body).split("\n").filter((l) => l.startsWith("<!-- orch-")).join("\n");
+      await fire("issues", { action: "labeled", label: { name: "orch:go" }, sender: { login: "o" }, issue: db.issues[m.number] });
+      assert.notEqual(state(m.number).status, "blocked", "고친 시안은 코드 계획을 기다리지 않고 이어감");
+      assert.ok(!labels(m.number).includes("orch:wait"));
+    });
+  } finally {
+    db.impactMap = null;
+  }
+});
