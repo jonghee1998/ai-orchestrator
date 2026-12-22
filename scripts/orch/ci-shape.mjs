@@ -12,16 +12,16 @@ import path from "node:path";
  */
 export function yamlStructure(text) {
   const out = [];
-  let blockAt = -1;   // 블록 글자를 연 줄의 들여쓰기(-1이면 블록 밖)
+  let blockIndent = -1;   // 블록 글자를 연 줄의 들여쓰기(-1이면 블록 밖)
   for (const raw of String(text ?? "").split("\n")) {
     const ind = raw.length - raw.trimStart().length;
-    if (blockAt >= 0) {
-      if (!raw.trim() || ind > blockAt) continue;   // 블록 글자 안
-      blockAt = -1;
+    if (blockIndent >= 0) {
+      if (!raw.trim() || ind > blockIndent) continue;   // 블록 글자 안
+      blockIndent = -1;
     }
     if (!raw.trim() || raw.trimStart().startsWith("#")) continue;
     const line = raw.replace(/'[^']*'|"(?:\\.|[^"\\])*"/g, "S").replace(/\s+#.*$/, "");
-    if (/:\s*[|>][-+0-9]*\s*$/.test(line)) blockAt = ind;
+    if (/:\s*[|>][-+0-9]*\s*$/.test(line)) blockIndent = ind;
     out.push(line);
   }
   return out.join("\n");
