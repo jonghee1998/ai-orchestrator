@@ -152,3 +152,32 @@ test("2.87.0 toolRulesReport: 화면 경고는 시작 커밋 package.json에 Pla
   assert.ok(!r.includes(RULES_HEADING), "검수자가 FAIL하는 제목은 붙지 않는다");
   assert.equal(toolRulesReport("abc", { execFile: exec, git: mk({ dependencies: {} }) }), "", "Playwright 없는 저장소는 경고 안 함");
 });
+
+// 2.161.0: React 훅 파일은 디자인 스킬을 요구하지 않음(개인 대시보드 use-dashboard-data.ts로 고치기 라운드 3번).
+test("2.161.0 [경로] 디자인 스킬: uiPaths 안 React 훅(use-*.ts·useX.ts)은 빼고, 화면을 그리는 .ts·.mjs·.tsx는 그대로", () => {
+  const ui = ["components/**", "src/ui/**", "app/**/*.tsx"];
+  const noSkill = summarizeTools(rec(use("Bash", { command: "npm test" })));
+  for (const f of ["components/dashboard/use-dashboard-data.ts", "components/live/useAuthedJson.ts", "components/x/useThing.mjs", "components/x/use-y.cjs"]) {
+    assert.deepEqual(toolRuleViolations({ summary: noSkill, files: [f], uiPaths: ui }), [], f);
+  }
+  for (const f of ["components/AdminView.ts", "src/ui/page.mjs", "components/user-card.tsx", "components/useful.ts", "components/users.ts", "components/useX.tsx", "components/use.ts", "app/use-x/page.tsx"]) {
+    const v = toolRuleViolations({ summary: noSkill, files: [f], uiPaths: ui });
+    assert.equal(v.length, 1, f);
+    assert.match(v[0], /impeccable/);
+  }
+  // 훅과 화면 파일이 섞이면 화면 파일만 적힘
+  const v = toolRuleViolations({ summary: noSkill, files: ["components/use-a.ts", "components/Card.tsx"], uiPaths: ui });
+  assert.match(v[0], /Card\.tsx/);
+  assert.doesNotMatch(v[0], /use-a\.ts/);
+});
+
+test("2.161.0 [빈 값]·[겹침] designFiles: uiPaths 없음·빈 값·이상한 값, 화면 확인 경고는 훅도 그대로 셈", async () => {
+  const { designFiles } = await import("./tool-rules.mjs");
+  assert.deepEqual(designFiles(["components/use-a.ts"], undefined), []);
+  assert.deepEqual(designFiles(["components/A.tsx"], []), []);
+  assert.deepEqual(designFiles(["components/A.tsx"], ["", null, 3, "components/**"]), ["components/A.tsx"]);
+  assert.deepEqual(designFiles([null, "", "components/A.tsx"], ["components/**"]), ["components/A.tsx"]);
+  assert.deepEqual(designFiles(null, ["components/**"]), []);
+  const blind = summarizeTools(rec(use("Bash", { command: "npm test" }), use("Edit", { file_path: "components/use-a.ts" })));
+  assert.equal(screenWarnings({ summary: blind, files: ["components/use-a.ts"], uiPaths: ["components/**"], playwright: true }).length, 1, "훅도 보이는 값을 바꿀 수 있어 경고는 그대로");
+});
