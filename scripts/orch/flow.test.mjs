@@ -194,6 +194,10 @@ function fakeGitHub() {
     if ((m = /^\/commits\/([a-f0-9]+)$/.exec(p))) return db.commitInfo?.[m[1]] ? json(200, db.commitInfo[m[1]]) : json(404, {});   // 2.120.0: 커밋 부모·tree
     if ((m = /^\/commits\/([a-f0-9]+)\/check-runs$/.exec(p))) return json(200, { check_runs: page > 1 ? [] : db.checks[m[1]] ?? [] });
     if ((m = /^\/check-runs\/(\d+)\/annotations$/.exec(p))) return json(200, page > 1 ? [] : db.annotations?.[m[1]] ?? []);   // 2.162.0 tests-needed 판단 알림
+    if ((m = /^\/actions\/jobs\/(\d+)\/rerun$/.exec(p))) {   // 2.164.0 시간 초과·취소 검사 다시 돌리기
+      if (db.failRerun) return json(403, { message: "Resource not accessible by integration" });
+      (db.reruns ??= []).push(Number(m[1])); return json(201, {});
+    }
     if (p === "/actions/workflows/claude-work.yml/dispatches") { db.dispatches.push(body.inputs); return json(204); }
     if (p === "/actions/workflows/claude-review.yml/dispatches") {
       if (db.failReviewDispatch > 0) { db.failReviewDispatch--; return json(500, { message: "Server Error" }); }
@@ -5251,5 +5255,99 @@ test("2.163.0 [겹침] 실패한 뒤: 규칙에 맞지 않아 멈춘 시안을 �
     });
   } finally {
     db.impactMap = null;
+  }
+});
+
+// 2.164.0 재발 방지: 검사가 코드 탓이 아니라 시간 초과·취소로 끝나면 고치기 대신 그 검사만 한 번 다시 돌린다.
+// 계기: 12-22 시험장 시안 #1062 — screens가 Playwright용 Ubuntu 패키지를 받다 취소, 고치는 AI는 고칠 게 없어 멈춤(사람 판단 대기).
+const infraCheck = (conclusion, id = 9001, name = "screens") => ({ id, name, status: "completed", conclusion, html_url: "u", app: { slug: "github-actions" } });
+
+test("2.164.0 [실패] 화면 시안: screens가 취소로 끝나면 고치지 않고 그 검사만 한 번 다시 돌림, 같은 커밋이 또 취소되면 고치기", async () => {
+  closeOthers();
+  db.impactMap = { uiPaths: ["src/ui/**"], dataPaths: ["src/lib/db.mjs"] };
+  const savedFiles = db.compareFiles;
+  db.compareFiles = ["src/ui/page.mjs"];
+  db.reruns = [];
+  try {
+    const issue = db.newIssue(mockupPlan(1));
+    const n = issue.number;
+    await fire("issues", { action: "labeled", label: { name: "orch:go" }, sender: { login: "o" }, issue });
+    const s = "c8e1".repeat(10);
+    db.refs[C.stepBranch(n, 1)] = s;
+    await publish(n, "implement", 1);
+    const pr = state(n).pr;
+    const before = db.dispatches.length;
+    db.checks[s] = [{ name: "test", status: "completed", conclusion: "success", html_url: "u" }, infraCheck("cancelled", 9001)];
+    await ciDone(pr);
+    assert.deepEqual(db.reruns, [9001], "취소된 screens만 다시 돌림");
+    assert.equal(state(n).status, "reviewing", "고치기로 가지 않음");
+    assert.equal(state(n).ciRerunFor, s);
+    assert.equal(db.dispatches.length, before, "Claude 고치기 요청 없음");
+    assert.ok(db.comments[n].some((c) => /↻ 시안 PR #\d+의 검사\(screens\)가 코드 실패가 아니라 시간 초과·취소로 끝나/.test(c.body)));
+    // 다시 돈 검사도 시간 초과면 → 이제는 고치기(무한 반복 안 함)
+    db.checks[s] = [{ name: "test", status: "completed", conclusion: "success", html_url: "u" }, infraCheck("timed_out", 9002)];
+    await ciDone(pr);
+    assert.deepEqual(db.reruns, [9001], "같은 커밋은 한 번만");
+    assert.equal(state(n).status, "fixing");
+  } finally {
+    db.impactMap = null; db.compareFiles = savedFiles; db.reruns = [];
+  }
+});
+
+test("2.164.0 [겹침] 스텝: 검수 통과 + 검사 시간 초과면 다시 돌리고, 다시 돈 검사가 통과하면 스텝 통과", async () => {
+  closeOthers();
+  db.reruns = [];
+  const issue = db.newIssue(plan(1));
+  const n = issue.number;
+  await goAgain(issue);
+  const s = "c8e2".repeat(10);
+  db.refs[C.stepBranch(n, 1)] = s;
+  await publish(n, "implement", 1);
+  const pr = state(n).pr;
+  db.checks[s] = [infraCheck("timed_out", 9101, "test")];
+  await codexSays(pr, s, "completed", false);
+  assert.deepEqual(db.reruns, [9101]);
+  assert.notEqual(state(n).status, "fixing", "고치기로 가지 않음");
+  ciPass(s);
+  await ciDone(pr);
+  assert.ok(state(n).passed?.["1"], "다시 돈 검사가 통과하면 스텝 통과");
+  db.reruns = [];
+});
+
+test("2.164.0 [실패] 스텝: 코드 실패(failure)가 하나라도 섞이거나 검수가 FAIL이면 다시 돌리지 않고 지금처럼 고침", async () => {
+  closeOthers();
+  db.reruns = [];
+  for (const [checks, fail] of [[[infraCheck("cancelled", 9201), { name: "test", status: "completed", conclusion: "failure", html_url: "u" }], false], [[infraCheck("cancelled", 9202)], true]]) {
+    const issue = db.newIssue(plan(1));
+    const n = issue.number;
+    await goAgain(issue);
+    const s = (fail ? "c8e4" : "c8e3").repeat(10);
+    db.refs[C.stepBranch(n, 1)] = s;
+    await publish(n, "implement", 1);
+    db.checks[s] = checks;
+    await codexSays(state(n).pr, s, "completed", fail);
+    assert.deepEqual(db.reruns, [], fail ? "검수 FAIL" : "코드 실패 섞임");
+    assert.equal(state(n).status, "fixing");
+    issue.state = "closed";
+  }
+});
+
+test("2.164.0 [실패] 다시 돌리기 요청이 거절되면(권한 없음) 지금처럼 고치기로 감", async () => {
+  closeOthers();
+  db.reruns = [];
+  db.failRerun = true;
+  try {
+    const issue = db.newIssue(plan(1));
+    const n = issue.number;
+    await goAgain(issue);
+    const s = "c8e5".repeat(10);
+    db.refs[C.stepBranch(n, 1)] = s;
+    await publish(n, "implement", 1);
+    db.checks[s] = [infraCheck("cancelled", 9301, "test")];
+    await codexSays(state(n).pr, s, "completed", false);
+    assert.equal(state(n).status, "fixing");
+    assert.ok(!state(n).ciRerunFor, "다시 돌렸다고 적지 않음");
+  } finally {
+    db.failRerun = false;
   }
 });

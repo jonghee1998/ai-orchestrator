@@ -1446,3 +1446,26 @@ test("2.138.0 #830: 커밋 전 맨 위 '.orch…' 낙서 파일(새로 생긴 �
   assert.match(blk, /diff", "--cached", "--name-only", "--diff-filter=A"/, "AI가 git add 해 둔 새 파일도");
   assert.match(blk, /strayOrchFiles/);
 });
+
+// 2.164.0: 시간 초과·취소로만 끝난 검사는 한 번 다시 돌린다(core.infraRerun).
+test("2.164.0 [경계] infraRerun: 취소·시간 초과만이면 다시 돌릴 검사 번호, 통과·건너뜀은 무시", () => {
+  const ck = (conclusion, id, name = "screens", extra = {}) => ({ id, name, status: "completed", conclusion, app: { slug: "github-actions" }, ...extra });
+  const r = C.infraRerun([ck("success", 1, "test"), ck("skipped", 2, "py-light"), ck("cancelled", 3), ck("timed_out", 4, "db")], [], { head: "h1" });
+  assert.deepEqual(r, { ok: true, ids: [3, 4], names: ["screens", "db"] });
+  // 엔진 자기 검사(이름 'engine / advance' 꼴)는 빼고 본다
+  assert.equal(C.infraRerun([ck("success", 1, "test"), ck("cancelled", 5, "engine / advance")], ["advance"], { head: "h1" }).ok, false);
+});
+
+test("2.164.0 [실패] infraRerun: 코드 실패가 섞임·같은 커밋 두 번째·도는 중·검사 없음·Actions 밖 검사·이상한 번호면 다시 돌리지 않음", () => {
+  const ck = (conclusion, id, extra = {}) => ({ id, name: `c${id}`, status: "completed", conclusion, app: { slug: "github-actions" }, ...extra });
+  const no = (runs, o = { head: "h1" }) => C.infraRerun(runs, [], o).ok;
+  assert.equal(no([ck("cancelled", 1), ck("failure", 2)]), false, "failure 섞임");
+  assert.equal(no([ck("action_required", 1)]), false, "취소·시간 초과가 아닌 실패");
+  assert.equal(no([ck("cancelled", 1)], { head: "h1", rerunFor: "h1" }), false, "같은 커밋은 한 번만");
+  assert.equal(no([ck("cancelled", 1)], { head: "h2", rerunFor: "h1" }), true, "새 커밋은 다시 한 번");
+  assert.equal(no([ck("cancelled", 1)], { head: null }), false, "커밋 모름");
+  assert.equal(no([ck("cancelled", 1), { id: 2, name: "x", status: "in_progress", conclusion: null }]), false, "도는 중");
+  assert.equal(no([]), false); assert.equal(no(null), false);
+  assert.equal(no([ck("cancelled", 1, { app: { slug: "vercel" } })]), false, "Actions 검사가 아님");
+  for (const id of [0, -1, 1.5, Number.MAX_SAFE_INTEGER + 2, NaN, Infinity, "7", null]) assert.equal(no([ck("cancelled", id)]), false, `번호 ${id}`);
+});
