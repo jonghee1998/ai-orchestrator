@@ -132,15 +132,35 @@ test("naturalBreak", () => {
   assert.deepEqual(naturalBreak("-a"), ["-a"]);
 });
 
-test("폭 검사 함수 경계", () => {
-  const limit = 270;
-  const fit = "a".repeat(Math.floor(limit / (13 * 0.62)));
-  assert.ok(estWidth(fit, 13) <= limit);
-  assert.deepEqual(overwide(fit, 13, limit), []); // 한도 이하 = 통과
-  assert.deepEqual(overwide(fit, 13, estWidth(fit, 13)), []); // 한도와 같은 폭 = 통과
+test("폭 검사 함수 경계: 위험 연속 한도 같음·이하·초과", () => {
+  // 위험 연속(길이 2~15)이 든 입력으로 비교 조건(>)을 직접 확인한다.
+  const kr = "가나다"; // 13px → 39
+  assert.equal(estWidth(kr, 13), 39);
+  assert.deepEqual(overwide(kr, 13, 39), []); // 한도와 같은 폭 = 통과
+  assert.deepEqual(overwide(kr, 13, 100), []); // 한도 이하 = 통과
+  assert.deepEqual(overwide(kr, 13, 38), [kr]); // 한도 -1 = 실패
+  const en = "ab";
+  assert.deepEqual(overwide(en, 13, estWidth(en, 13)), []);
+  assert.deepEqual(overwide(en, 13, estWidth(en, 13) - 0.01), [en]);
+  assert.deepEqual(overwide(en, 15, estWidth(en, 15)), []);
+  assert.deepEqual(overwide(en, 15, estWidth(en, 15) - 0.01), [en]);
   assert.deepEqual(overwide("가나다라마바사아자차카타파하", 13, 150), ["가나다라마바사아자차카타파하"]); // 한도 초과 + 위험 연속 = 실패
   assert.deepEqual(overwide("a".repeat(40), 13, 100), []); // 한도 초과 + 해시뿐 = 통과
   assert.deepEqual(overwide("a=b=c=d=e=f=g=h=i=j=k=l=m=n=o=p=q=r=s=t=u=v=w=x=y=z", 13, 100), []); // 한도 초과 + 길이 1 연속뿐 = 통과
+});
+
+test("폭 검사 함수: 빈 글·공백만", () => {
+  assert.deepEqual(overwide("", 13, 0), []);
+  assert.deepEqual(overwide("   ", 13, 0), []);
+});
+
+test("폭 검사 함수: 초과 덩어리 위치", () => {
+  const long = "가나다라마바사아자차카타파하"; // 182px
+  assert.deepEqual(overwide(`${long} 가나`, 13, 100), [long]);
+  assert.deepEqual(overwide(`가나 ${long}`, 13, 100), [long]);
+  assert.deepEqual(overwide(`${long} 가나 ${long}`, 13, 100), [long, long]);
+  assert.deepEqual(overwide(long, 13, 182), []); // 한도와 같음 = 통과
+  assert.deepEqual(overwide(long, 13, 181), [long]);
 });
 
 test("패치노트 데이터: 폭 넘는 덩어리가 없다", () => {
