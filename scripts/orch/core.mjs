@@ -1300,10 +1300,20 @@ export const IMPL_TESTS = "- 테스트: 작업 중에는 바꾼 코드와 관련
  */
 export const IMPL_TESTS_CI = "- 테스트: 작업 중에는 바꾼 코드와 관련된 테스트 파일만 돌린다(예: `node --test tests/x.test.mjs`, `python3 -m pytest -q tests/test_x.py`). 이 저장소는 전체 테스트가 길어 CI가 여러 갈래로 나눠 같은 커밋에서 돌리고 엔진이 결과를 확인한다(실패하면 실패한 검사 기록과 함께 고치기가 온다). 그러니 끝내기 전에 전체(`npm test`)는 돌리지 않는다. 대신 끝내기 전에 타입 검사(있으면)와, 바꾼 파일을 이름·경로로 읽는 기존 테스트 파일까지 포함한 관련 테스트를 **앞에서(백그라운드 아님) 끝까지** 돌려 통과시킨다. 새 기능에는 테스트를 추가한다.";
 
-/** 2.169.0: 지시 속 테스트 규칙 줄을 저장소 CI 모양에 맞게 바꾼다. fullInCi가 아니거나 규칙 줄이 없으면 그대로. */
+/** 고치기 지시: CI가 실패했을 때 원인 찾기(기본 — 같은 명령을 로컬에서). */
+export const FIX_CI_LOCAL = "로컬에서 같은 명령(npm test 등)을 실행해 원인을 찾아 고친다.";
+/**
+ * 2.171.0: 전체 테스트를 CI가 나눠 돌리는 저장소의 CI 실패 고치기는 전체를 다시 돌리지 않는다.
+ * 2.169.0은 작업 규칙 줄만 바꿔서, CI 실패 고치기 지시의 '같은 명령(npm test 등)을 로컬에서'가 남아 그 경로만 전체를 다시 돌린다
+ * (퀀트에서 전체 `npm test` 한 번은 9분 39초~10분 — #658 2단계 구현·고치기 잡의 도구 시간 기록).
+ */
+export const FIX_CI_LOCAL_CI = "아래 실패 기록에 나온 테스트 파일·검사만 로컬에서 다시 돌려 원인을 찾아 고친다. 이 저장소는 전체 테스트가 길어 CI가 같은 커밋에서 여러 갈래로 나눠 돌리므로 전체(`npm test`)는 다시 돌리지 않는다. 실패 기록이 없거나 어느 테스트인지 모르면, 실패한 체크 이름과 바꾼 파일로 관련 테스트를 골라 돌린다.";
+
+/** 2.169.0: 지시 속 테스트 규칙 줄을 저장소 CI 모양에 맞게 바꾼다. fullInCi가 아니거나 규칙 줄이 없으면 그대로. 2.171.0: CI 실패 고치기 줄도. */
 export function testsRule(prompt, { fullInCi = false } = {}) {
   const p = String(prompt ?? "");
-  return fullInCi && p.includes(IMPL_TESTS) ? p.split(IMPL_TESTS).join(IMPL_TESTS_CI) : p;
+  if (!fullInCi) return p;
+  return p.split(IMPL_TESTS).join(IMPL_TESTS_CI).split(FIX_CI_LOCAL).join(FIX_CI_LOCAL_CI);
 }
 
 /**
@@ -1556,7 +1566,7 @@ export function fixPrompt(plan, stepId, { round, maxRetries, findings, reviewBod
     ...stepBlock(plan, step),
     f.length ? `## Codex 지적 (현재 커밋 기준)\n${f.join("\n")}` : "",
     r.length ? `## Codex 리뷰 본문\n${r.join("\n\n")}` : "",
-    ci.length ? `## 실패한 CI 체크\n${ci.join("\n")}\n로컬에서 같은 명령(npm test 등)을 실행해 원인을 찾아 고친다.` : "",
+    ci.length ? `## 실패한 CI 체크\n${ci.join("\n")}\n${FIX_CI_LOCAL}` : "",
     ci.length && ciLog ? String(ciLog) : "",   // 2.165.0 실패한 검사 기록(엔진이 가져와 PR 댓글로 둔 것)
     !f.length && !r.length && !ci.length ? "## 지적 내용\n자동 수집된 지적이 없다. 완료 기준을 다시 점검하고 누락된 부분을 보완한다." : "",
     f.length || r.length ? FIX_CLASS : "",
