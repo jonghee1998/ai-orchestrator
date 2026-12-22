@@ -1625,3 +1625,56 @@ test("2.166.0 [빈 값] supersededWorkRuns: 목록 없음·제목 없음·요청
   assert.deepEqual(C.supersededWorkRuns([run], { issue: 1, step: 1, requestedAt: null }), [], "요청 시각을 모르면 낡았다고 보지 않음");
   for (const id of [0, -1, 1.5, "1", NaN, Infinity, null]) assert.deepEqual(C.supersededWorkRuns([{ ...run, id }], { issue: 1, step: 1, requestedAt: "2026-12-22T09:00:00Z" }), [], String(id));
 });
+
+// 2.184.0 [구조] 레인 없는 run 저장의 기준 상태(saveBase) — 덮어쓰기·읽기 지연·멈춤 경합. 실제 목록(R.LANE_HALTED·C.RUN_STOPPED)으로 본다.
+test("2.184.0 [구조] saveBase: 다시 읽은 상태가 더 새것이면 그 위에, 낡거나 같으면 처음 읽은 것, 그사이 멈춤·끝 단계면 race", async () => {
+  const { LANE_HALTED: H } = await import("./reconcile.mjs");
+  assert.deepEqual(C.RUN_STOPPED, ["blocked", "cancelled", "done"]);
+  for (const s of C.RUN_STOPPED) assert.ok(H.includes(s), `${s}는 LANE_HALTED에도 있음`);
+  const L = { status: "reviewing", updatedAt: "2026-12-23T00:00:00Z", a: 1 };
+  // [빈 값] 없으면 있는 쪽
+  assert.deepEqual(C.saveBase(null, null, {}, H), { base: null, race: null });
+  assert.deepEqual(C.saveBase(L, null, {}, H), { base: L, race: null });
+  assert.deepEqual(C.saveBase(null, L, {}, H), { base: L, race: null });
+  // [순서] 읽기 지연으로 더 낡은(또는 같은) 본문 → 처음 읽은 것(내 앞 저장을 되돌리지 않음)
+  assert.equal(C.saveBase(L, { ...L, status: "implementing", updatedAt: "2026-12-22T23:59:59Z" }, {}, H).base, L);
+  assert.equal(C.saveBase(L, { ...L }, {}, H).base, L);
+  // [실패] updatedAt이 깨졌으면 처음 읽은 것
+  assert.equal(C.saveBase(L, { ...L, updatedAt: "깨짐" }, {}, H).base, L);
+  // [겹침] 더 새것 + 멈춤 아님 → 그 위에(다른 줄 값 살림)
+  const F = { ...L, updatedAt: "2026-12-23T00:00:05Z", b: 2 };
+  assert.deepEqual(C.saveBase(L, F, { a: 3 }, H), { base: F, race: null });
+  // [경로] 진행 중에서 멈춤·끝·최종 단계로 → race. 내 patch가 다음 단계로 가도 다른 줄의 멈춤이 이김
+  for (const s of H) assert.equal(C.saveBase(L, { ...F, status: s }, { a: 3 }, H).race, s, s);
+  assert.equal(C.saveBase(L, { ...F, status: "blocked" }, { status: "finalizing" }, H).race, "blocked");
+  // [경로] 검수 #874: 최종 진행 단계(finalizing·rechecking·awaiting_merge)에서 출발해도 그사이 blocked·done·cancelled면 race
+  for (const from of ["finalizing", "rechecking", "awaiting_merge"]) for (const to of C.RUN_STOPPED) {
+    assert.equal(C.saveBase({ ...L, status: from }, { ...F, status: to }, { status: "fixing" }, H).race, to, `${from} → ${to}`);
+  }
+  // 최종 단계끼리 옮겨 간 것(finalizing → rechecking)은 진행이라 race 아님(살림)
+  assert.equal(C.saveBase({ ...L, status: "finalizing" }, { ...F, status: "rechecking" }, { ciFix: null }, H).race, null);
+  // [되풀이] 같은 상태로 두 번 가는 것·실제로 합친 뒤 done 저장·처음부터 멈춤이었으면 race 아님
+  assert.equal(C.saveBase(L, { ...F, status: "finalizing" }, { status: "finalizing" }, H).race, null);
+  assert.equal(C.saveBase({ ...L, status: "finalizing" }, { ...F, status: "blocked" }, { status: "done" }, H).race, null, "합친 뒤 done은 살림");
+  assert.equal(C.saveBase({ ...L, status: "blocked" }, { ...F, status: "done" }, {}, H).race, null);
+  // [경계] 아주 작은 값·아주 큰 값의 시각, 1밀리초 차이, 처음 시각이 깨졌으면 다시 읽은 것
+  assert.equal(C.saveBase(L, { ...L, updatedAt: "2026-12-23T00:00:00.001Z", b: 2 }, {}, H).base.b, 2);
+  assert.equal(C.saveBase(L, { ...L, updatedAt: "9999-12-31T23:59:59Z", b: 9 }, {}, H).base.b, 9);
+  assert.equal(C.saveBase({ ...L, updatedAt: "1970-01-01T00:00:00Z" }, { ...L, updatedAt: "1970-01-01T00:00:00.001Z", b: 1 }, {}, H).base.b, 1, "아주 작은 값(0초)도 숫자로 비교");
+  assert.equal(C.saveBase({ ...L, updatedAt: "깨짐" }, F, {}, H).base, F, "처음 시각이 깨졌으면 다시 읽은 것");
+  // halted 목록을 안 줘도 진짜 멈춤·끝은 막음
+  assert.equal(C.saveBase(L, { ...F, status: "blocked" }, {}).race, "blocked");
+  assert.equal(C.saveBase(L, { ...F, status: "finalizing" }, {}).race, null);
+});
+
+test("2.184.0 검수 #875 localDelta: 메모리에서만 바꾼 값만 고름(같은 것·updatedAt·v·issue 제외, 지운 키는 null, 빈 값)", () => {
+  const p = { v: 1, issue: 3, status: "reviewing", passed: {}, updatedAt: "a" };
+  assert.deepEqual(C.localDelta({ ...p, passed: { 1: 15 }, stepInfo: { 1: { by: "codex" } }, updatedAt: "b" }, p), { passed: { 1: 15 }, stepInfo: { 1: { by: "codex" } } });
+  assert.deepEqual(C.localDelta(p, p), {});
+  assert.deepEqual(C.localDelta({ ...p }, p), {}, "내용이 같으면 없음");
+  const { passed: _x, ...noPassed } = p;
+  assert.deepEqual(C.localDelta(noPassed, p), { passed: null }, "지운 키는 null");
+  assert.deepEqual(C.localDelta(null, p), {});
+  assert.deepEqual(C.localDelta(p, null), {});
+  assert.deepEqual(C.localDelta(undefined, undefined), {});
+});

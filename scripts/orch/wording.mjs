@@ -81,6 +81,16 @@ export function addedLinesByFile(patch) {
   return out;
 }
 
+/**
+ * 2.183.1: 패치노트 줄에서 공백 없이 ·로 이은 30자 넘는 덩어리(한글 제외) — 폰 폭(390px)에서 단어 중간 끊김.
+ * patchnotes.test.ts(2.147.1)와 같은 규칙. 그 테스트는 빌드가 필요해 pm-preflight가 안 돌려서(#869 CI 실패) 여기서 먼저 본다.
+ */
+export function longDotChunks(lines = []) {
+  const bad = [];
+  for (const l of lines ?? []) for (const c of String(l ?? "").match(/[^\s\u3131-\uD7A3]+/g) ?? []) if (c.includes("·") && c.length > 30) bad.push(c);
+  return bad;
+}
+
 /** 검수 전에 고치게 할 문장(case-check misses·pm-preflight). */
 export function wordingMessages(hits = []) {
   return hits.map((h) => `문구 규칙 위반(2.142.0): \`${h.file}\`의 '${h.bad}' → ${h.fix}로 바꾼다 (줄: ${h.line})`);

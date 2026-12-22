@@ -67,6 +67,49 @@ export function cancelledUnderneath(loaded, fresh, patch) {
   return fresh?.status === "cancelled";
 }
 
+/**
+ * 2.184.0 검수 #875: 이 이벤트가 메모리에서만 바꾼(아직 저장 안 한) 값 — 저장 기준을 다시 읽은 상태로 바꿔도 잃지 않게 얹는다.
+ * 예: 한 스텝씩 도는 run의 onPass는 마지막 스텝 통과 기록(passed·stepInfo)을 run.state에만 넣고 openFinal 저장 patch에는 안 넣음.
+ * current·persisted: 지금 메모리 상태와 마지막으로 읽거나 저장한 상태. 키마다 JSON으로 비교해 다른 키만 돌려준다(지운 키는 null).
+ */
+export function localDelta(current, persisted) {
+  if (!current || typeof current !== "object" || current === persisted) return {};
+  if (!persisted || typeof persisted !== "object") return {};
+  const out = {};
+  const j = (v) => { try { return JSON.stringify(v); } catch { return String(v); } };
+  for (const k of new Set([...Object.keys(current), ...Object.keys(persisted)])) {
+    if (k === "updatedAt" || k === "v" || k === "issue") continue;
+    if (j(current[k]) !== j(persisted[k])) out[k] = k in current ? current[k] : null;
+  }
+  return out;
+}
+
+/** 2.184.0: run이 정말 멈췄거나 끝난 상태 — 최종 진행 단계(finalizing·rechecking·awaiting_merge)와 달리 늦게 온 이벤트가 되돌리면 안 됨. */
+export const RUN_STOPPED = ["blocked", "cancelled", "done"];
+
+/**
+ * 2.184.0 [구조] 레인 없는 run 저장의 기준 상태 고르기. 엔진 이벤트는 Issue·PR·순찰마다 따로 줄을 서서(concurrency orch-<번호>)
+ * 한 run에 동시에 온다. 전에는 저장할 때 이 이벤트가 처음 읽은 상태(loaded)에 patch를 얹어 통째로 써서, 그사이 다른 이벤트가 바꾼
+ * 값(멈춤·합침 등)을 되돌릴 수 있었다(2.166.0 #840: 멈춘 뒤 늦은 저장이 implementing으로 덮어씀 — 그때는 그 경로만 고침).
+ * - fresh가 loaded보다 새것이 아니면(읽기 지연·같은 것) loaded 그대로 — 내 앞 저장을 낡은 본문으로 되돌리지 않게.
+ * - 새것이고 그사이 상태가 바뀌었는데,
+ *   · 멈춤·끝(stopped: blocked·cancelled·done)으로 갔으면 — loaded가 최종 진행 단계(finalizing 등)였어도 — race(이 이벤트를 버림).
+ *   · 그 밖의 halted(최종 진행 단계)로 갔고 loaded가 halted 밖이었으면 race.
+ *   · 단, patch가 같은 상태로 가는 것(두 번 간 것)과 done(실제로 합친 뒤의 끝 저장)은 살린다.
+ * - 그 밖에는 fresh 위에 patch(다른 이벤트가 바꾼 값을 살림).
+ * 검수 #874: 처음 판은 loaded가 halted면 race를 아예 안 봐서, finalizing 처리 중 다른 줄이 blocked·done으로 바꿔도 fixing으로 덮어씀.
+ * @returns {{ base: object|null, race: string|null }}
+ */
+export function saveBase(loaded, fresh, patch, halted = [], stopped = RUN_STOPPED) {
+  if (!fresh || !loaded) return { base: loaded ?? fresh ?? null, race: null };
+  const lt = Date.parse(loaded.updatedAt ?? ""), ft = Date.parse(fresh.updatedAt ?? "");
+  if (!Number.isFinite(ft) || (Number.isFinite(lt) && ft <= lt)) return { base: loaded, race: null };
+  const moved = fresh.status !== loaded.status && patch?.status !== fresh.status && patch?.status !== "done";
+  if (moved && stopped.includes(fresh.status) && !stopped.includes(loaded.status)) return { base: fresh, race: fresh.status };
+  if (moved && halted.includes(fresh.status) && !halted.includes(loaded.status)) return { base: fresh, race: fresh.status };
+  return { base: fresh, race: null };
+}
+
 // ---------------------------------------------------------------- plan
 
 /**

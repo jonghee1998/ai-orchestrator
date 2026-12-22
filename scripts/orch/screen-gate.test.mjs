@@ -158,3 +158,77 @@ test("2.179.0 [경로] 허브 자기 ci.yml은 시스템 패키지 보관 점검
   const ci = fs.readFileSync(path.join(HERE, "..", "..", ".github", "workflows", "ci.yml"), "utf8");
   assert.equal(aptCacheGap({ ci, hasScreens: true }), false);
 });
+
+test("2.183.0 [버그] 화면 확인 댓글: 사진이 실제로 올라갔는지 적고, 빠지면 '사진 실패'(허브 #803 패치노트 사진 셋이 빠졌는데 확인 부탁이 나감)", async () => {
+  const { photoStatus, screenAskText } = await import("./screen-gate.mjs");
+  // [빈 값] 묶음 없음·모양 이상
+  for (const idx of [null, undefined, {}, { files: "x" }]) {
+    const r = photoStatus(idx);
+    assert.equal(r.ok, false);
+    assert.equal(r.state, "pending", "2.183.1: 아직 없음은 실패가 아니라 올리는 중");
+    assert.match(r.line, /사진 올리는 중/);
+    assert.doesNotMatch(r.line, /사진 실패/);
+  }
+  // [실패] 0장
+  assert.match(photoStatus({ files: [], skipped: [{ name: "a-390.png", reason: "PNG 아님" }] }).line, /사진 실패\(0장\)[\s\S]*빠짐 1장/);
+  // [버그] #803 실제 모양: 패치노트 셋이 한 장 한도로 빠짐
+  const r803 = photoStatus({ files: [{ name: "agents-390.png" }], skipped: ["360", "390", "430"].map((w) => ({ name: `patch-notes-${w}.png`, reason: "한 장 크기 한도(10485760바이트) 넘음" })) });
+  assert.equal(r803.ok, false);
+  assert.match(r803.line, /사진 실패\(빠진 사진 3장\)[\s\S]*`patch-notes-390\.png`\(한 장 크기 한도/);
+  // [경계] 다 올라감 + 윗부분만 자른 사진(2.181.0)
+  const ok = photoStatus({ files: [{ name: "agents-390.png" }, { name: "patch-notes-390.png", cropped: { rows: 4000, height: 30000 } }], skipped: [] });
+  assert.equal(ok.ok, true);
+  assert.match(ok.line, /사진 2장 올라감[\s\S]*윗부분만: `patch-notes-390\.png`\(4000\/30000줄\)/);
+  // [잘림] 빠진 사진이 많으면 6장까지 적고 나머지 수
+  const many = photoStatus({ files: [{ name: "a-390.png" }], skipped: Array.from({ length: 9 }, (_, i) => ({ name: `s${i}-390.png` })) });
+  assert.match(many.line, /외 3장/);
+  assert.match(many.line, /이유 모름/);
+  // 댓글에 그 줄이 들어가고, 안 넘기면 예전 모양 그대로
+  const t = screenAskText({ sha: "0e9ce3e2a9fc9525ce9042d8d6c57b708dcea067", files: ["src/x.tsx"], where: "#803", repo: "o/r", pr: 805, photos: r803 });
+  assert.match(t, /사진 실패\(빠진 사진 3장\)/);
+  assert.ok(t.indexOf("사진 실패") < t.indexOf("orch:screen-ok"), "확인 라벨 안내보다 먼저");
+  assert.doesNotMatch(screenAskText({ sha: "0e9ce3e2a9fc9525ce9042d8d6c57b708dcea067", files: ["src/x.tsx"], where: "#803", repo: "o/r", pr: 805 }), /사진 실패|올라감/);
+});
+
+// 2.183.1 [버그] 검수 #872: 사진 묶음은 확인 부탁과 같은 때(또는 늦게) 올라오는데 한 번만 읽어, 정상 계획에도 '사진 실패(아직 없음)'이
+// 남고 #803처럼 늦게 올라온 묶음의 빠진 사진 이름이 안 나왔다. 아직 없으면 '올리는 중'으로 쓰고, 다시 평가할 때 그 줄만 실제 결과로 고친다.
+test("2.183.1 [버그] 화면 확인 글: 사진 줄이 '올리는 중'이면 다시 평가할 때 실제 결과로 고치고, 이미 결과면 그대로", async () => {
+  const { photoStatus, screenAskText, refreshPhotoLine, screenAskStep, photoMark, screenAskMark } = await import("./screen-gate.mjs");
+  const sha = "0e9ce3e2a9fc9525ce9042d8d6c57b708dcea067";
+  const pending = photoStatus(null);
+  const text = screenAskText({ sha, files: ["src/x.tsx"], where: "#803", repo: "o/r", pr: 805, photos: pending });
+  assert.ok(text.includes(photoMark("pending")), "줄 맨 앞 표시");
+  const r803 = photoStatus({ files: [{ name: "agents-390.png" }], skipped: ["360", "390", "430"].map((w) => ({ name: `patch-notes-${w}.png`, reason: "한 장 크기 한도 넘음" })) });
+  // [순서] 처음: 글 없음 → 새로 씀
+  assert.deepEqual(screenAskStep({ comments: [], sha, photos: pending, text: () => text }), { post: text });
+  // [되풀이] 아직도 없음 → 그대로(같은 커밋에 두 번 안 씀)
+  assert.equal(screenAskStep({ comments: [{ id: 7, body: text }], sha, photos: pending, text: () => "x" }), null);
+  // [경로] 묶음이 올라옴(#803 모양) → 사진 줄만 고침, 나머지 그대로
+  const st = screenAskStep({ comments: [{ id: 7, body: text }], sha, photos: r803, text: () => "x" });
+  assert.equal(st.patch.id, 7);
+  assert.match(st.patch.body, /사진 실패\(빠진 사진 3장\)[\s\S]*`patch-notes-390\.png`/);
+  assert.doesNotMatch(st.patch.body, /사진 올리는 중/);
+  assert.equal(st.patch.body.replace(/<!-- orch-screen-photos[^\n]*/, ""), text.replace(/<!-- orch-screen-photos[^\n]*/, ""), "다른 줄은 그대로");
+  // [겹침] 이미 결과(fail·ok)인 글은 새 결과가 와도 고치지 않음(사용자가 본 글이 바뀌지 않게)
+  assert.equal(refreshPhotoLine(st.patch.body, photoStatus({ files: [{ name: "a.png" }], skipped: [] })), null);
+  // [없음] 예전 글(표시 없음)·빈 값은 그대로
+  assert.equal(refreshPhotoLine(`${screenAskMark(sha)}\n옛 글`, r803), null);
+  assert.equal(refreshPhotoLine(null, r803), null);
+  assert.equal(refreshPhotoLine(text, null), null);
+  // 다른 커밋 글은 내 글로 안 봄 → 새로 씀
+  assert.ok(screenAskStep({ comments: [{ id: 7, body: text }], sha: "1".repeat(40), photos: pending, text: () => "new" }).post === "new");
+});
+
+test("2.183.1 readShotIndex: 갈래 orch-screens의 pr-<n>/<sha7>/index.json을 읽고, 없거나(404)·깨졌거나·오류면 null", async () => {
+  const { readShotIndex } = await import("./screen-gate.mjs");
+  const calls = [];
+  const enc = (o) => ({ content: Buffer.from(JSON.stringify(o)).toString("base64") });
+  const idx = { files: [{ name: "a.png" }], skipped: [] };
+  assert.deepEqual(await readShotIndex(async (p, o) => (calls.push([p, o]), enc(idx)), 805, "a4fc2d8aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"), idx);
+  assert.match(calls[0][0], /^\/contents\/pr-805\/a4fc2d8\/index\.json\?ref=orch-screens$/);
+  assert.deepEqual(calls[0][1], { allow404: true });
+  assert.equal(await readShotIndex(async () => null, 805, "a4fc2d8"), null);
+  assert.equal(await readShotIndex(async () => ({ content: Buffer.from("{깨짐").toString("base64") }), 805, "a4fc2d8"), null);
+  assert.equal(await readShotIndex(async () => { throw new Error("500"); }, 805, "a4fc2d8"), null);
+  assert.equal(await readShotIndex(async () => enc(null), 805, "a4fc2d8"), null);
+});
