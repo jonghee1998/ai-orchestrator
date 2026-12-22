@@ -18,6 +18,7 @@ import { hasPreflightLine } from "./pm-preflight.mjs";
 import { WORDING_REVIEW } from "./wording.mjs";
 import { SCREEN_REVIEW, screenAskMark, screenGateFiles, screenApproved, screenAskText } from "./screen-gate.mjs";
 import { outputWriter } from "./gh-output.mjs";
+import { ciFailReason } from "./log-kinds.mjs";
 
 export const PM_LABEL = "orch:pm";
 /** 엔진 자신이 만드는 체크(판정에서 뺌). main.mjs SELF_CHECKS와 같다.
@@ -73,7 +74,7 @@ export function decidePmMerge({ pr, owner, labels, files, checks, comments, code
   const ci = C.ciVerdict(checks, SELF_CHECKS);
   if (ci.result === "none") return { action: "wait", reason: "CI 기록 없음" };
   if (ci.result === "pending") return { action: "wait", reason: "CI 대기" };
-  if (ci.result === "failure") return { action: "wait", reason: `CI 실패: ${ci.failed.map((f) => f.name).join(", ")}` };
+  if (ci.result === "failure") return { action: "wait", reason: ciFailReason(ci.failed) };   // 2.157.0 문구는 log-kinds
   // 2.150.0: "지금 Codex를 쓸 수 있나"는 core.codexUsable 한 곳 판단(PM PR은 Codex 앱 검수라 열쇠는 안 봄).
   const cu = C.codexUsable({ sw: { codex: codexOn }, memoUntil: codexLimitedUntil, nowMs });
   let cx = cu.why !== "off" ? C.codexVerdict(comments, pr.head.sha) : { result: "error", status: "off" };

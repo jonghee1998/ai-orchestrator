@@ -53,11 +53,11 @@
 | codexError | Codex 실행 실패 → Claude 대체 검수 | 기록에 'Codex 직접 검수가 판정을 내지 못'(결과 파일 없음·형식 오류·실행 실패) |
 | claudeOff | Claude 못 씀 → Codex 구현 | 스텝 구현자(stepInfo.impl)가 codex, 또는 기록에 'Claude 사용량 한도' |
 | fixRounds | 검수 지적 → 고치기 반복 | 기록에 '🔁 Step N 검증 실패'가 1번 이상 |
-| ciFail | CI(자동 검사) 실패 → 다시 | 기록에 'CI 실패'(스텝 또는 최종 PR) |
+| ciFail | CI(자동 검사) 실패 → 다시 | 기록에 'CI 실패'·'CI가 실패'·'화면 검사(CI) 실패'(스텝·화면 시안·최종 PR). 'CI 결과를 기다리지 않고'는 검수 실패라 안 셈 |
 | conflict | main과 부딪힘(충돌) 풀기 | 기록에 '충돌'(🔀 최종 PR 충돌, 🤝 충돌 풀기) 또는 '먼저 합쳐진 다른 스텝과 겹침' |
 | blocked | 멈춤(⛔) → 재개 대기 | 기록에 '⛔ 중단'이 1번 이상 |
 | queued | 앞 계획 차례 기다림 | 기록에 '⏸'(진행 중인 계획이 끝나면 시작) |
-| auditRounds | 계획 감사 2라운드 이상 | 계획 Issue에 감사 판정 댓글(orch-plan-review)이 2개 이상 |
+| auditRounds | 계획 감사 2라운드 이상 | 계획 Issue에 Actions 봇이 쓴 감사 판정 댓글(orch-plan-review)이 2개 이상 |
 | missedEvent | 이벤트 놓침 → 순찰이 이어 감 | 기록에 '🩺 순찰 보충' |
 | denied | AI가 권한에 막힘 | 스텝 PR 본문에 '권한에 막힌 호출'이 1번 이상 |
 

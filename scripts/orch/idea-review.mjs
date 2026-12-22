@@ -12,7 +12,6 @@ import { applyWeeklyLock } from "./weekly-lock.mjs";
 import { outputWriter } from "./gh-output.mjs";
 
 const MARK_RE = /<!-- orch-idea:v1 (\{[^<>\n]*\}) -->/;
-const ACTIONS_BOT_ID = 41898282;
 export const IDEA_PREFIX = "[idea]";
 
 export const ideaHash = (title, body) => crypto.createHash("sha256").update(`${title}\n${body ?? ""}`).digest("hex").slice(0, 16);
@@ -22,7 +21,7 @@ export const ideaTitle = (title) => String(title ?? "").replace(/^\[idea\]\s*/i,
 export function latestReview(comments) {
   let found = null;
   for (const c of comments ?? []) {
-    if (c?.user?.id !== ACTIONS_BOT_ID || c?.user?.type !== "Bot") continue;
+    if (!C.isActionsBot(c?.user)) continue;   // 2.157.0 봇 판정 한 곳(core.isActionsBot) — 통계도 같은 함수
     const m = MARK_RE.exec(c.body ?? "");
     if (!m) continue;
     try { found = { ...JSON.parse(m[1]), at: c.created_at ?? null }; } catch { /* ignore */ }
