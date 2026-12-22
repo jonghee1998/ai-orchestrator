@@ -4,7 +4,8 @@
 # 설치는 보통 1분 안인데 드물게 Ubuntu 패키지 받기에서 11~20분 멈춘다(2.158.0). 그래서
 #   1) PW_TRY_SEC(기본 360초)에서 끊고
 #   2) 끊긴 설치 안의 apt-get은 sudo로 따로 살아 남아 dpkg 잠금을 쥐므로(#847: 두 번째 설치가 바로 exit 100),
-#      남은 apt-get·dpkg가 끝나길 최대 PW_WAIT_ROUNDS×5초(기본 2분) 기다리고, 그래도 남으면 끄고 잠금을 정리한 뒤
+#      남은 apt-get·dpkg가 끝나길 최대 PW_WAIT_ROUNDS×5초(기본 2분) 기다리고, 그래도 남으면 끄라고 알린 뒤 실제로 끝날 때까지
+#      (최대 15초, 안 끝나면 강제로 끄고 15초 더) 기다렸다가 잠금을 정리한 뒤
 #   3) 한 번 더 깐다. 두 번째도 안 되면 실패로 끝난다(부르는 쪽이 예전처럼 처리 — CI는 잡 실패, 구현 잡은 계속).
 # 재발 방지: pw-install.test.mjs(가짜 npx·sudo·pgrep로 실제 실행).
 set -u
@@ -19,6 +20,15 @@ for _ in $(seq 1 "${PW_WAIT_ROUNDS:-24}"); do
   pgrep -x 'apt-get|apt|dpkg' >/dev/null || break
   sleep "${PW_WAIT_SEC:-5}"
 done
-sudo pkill -x 'apt-get|apt|dpkg' || true
+if pgrep -x 'apt-get|apt|dpkg' >/dev/null; then
+  # 끄라고 알리기만 하면 끝나기 전에 잠금 정리·설치가 먼저 돌아 같은 잠금에 걸린다(#850 검수 지적) →
+  # 끝날 때까지 최대 PW_KILL_ROUNDS×1초 기다리고, 그래도 남으면 강제로 끈 뒤 한 번 더 기다린다.
+  sudo pkill -TERM -x 'apt-get|apt|dpkg' || true
+  for _ in $(seq 1 "${PW_KILL_ROUNDS:-15}"); do pgrep -x 'apt-get|apt|dpkg' >/dev/null || break; sleep 1; done
+  if pgrep -x 'apt-get|apt|dpkg' >/dev/null; then
+    sudo pkill -KILL -x 'apt-get|apt|dpkg' || true
+    for _ in $(seq 1 "${PW_KILL_ROUNDS:-15}"); do pgrep -x 'apt-get|apt|dpkg' >/dev/null || break; sleep 1; done
+  fi
+fi
 sudo dpkg --configure -a || true
 try "$@"

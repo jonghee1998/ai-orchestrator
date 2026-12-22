@@ -118,7 +118,7 @@ jobs:
       - name: Playwright browser (screen check)
         if: steps.prep.outputs.skip != 'true' && steps.prep.outputs.screen == 'true'
         continue-on-error: true
-        timeout-minutes: 15
+        timeout-minutes: 16
         run: bash "$RUNNER_TEMP/orch/pw-install.sh" chromium
       - name: Set up Python (repos with requirements.txt)
         id: py
