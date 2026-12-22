@@ -245,6 +245,8 @@ GitHub 저장소 **Settings → Secrets and variables → Actions → Variables*
 3. Sonnet으로 검수에 **2번** 떨어진 스텝은 다음 수정부터 Opus로 올립니다.
 4. ON/OFF 스위치가 마지막에 적용됩니다 (4장).
 
+**실제로 부르는 모델 이름(엔진 2.148.0):** 엔진 안에서는 `opus`·`sonnet`·`fable`로 판단하고, CLI에 넘길 때 `core.mjs`의 `MODEL_IDS`로 바꿉니다. 지금 Opus 자리는 `claude-opus-5-6`(사용자 12-22 "Opus만 5.6", 시험장 비교에서 Opus 단계 8% 빠르고 11% 쌈), Sonnet은 별칭 `sonnet`(5.5, 5.6은 생각하기가 늘 켜져 Sonnet 단계가 15~76% 더 듦), Fable은 `claude-fable-5-2`입니다. 구현 준비(`main.mjs`)·역할별 모델(`models.mjs`)·AI 단계 관문(`gate.mjs`) 세 곳 모두 시험장 모델 바꿔 시험(2.147.0) 다음에 이 이름으로 바꿔 `--model`·`--fallback-model`에 넣습니다. 계획이 `"model": "opus"`라고 적어도 Opus 5.6이 돕니다. 재발 방지: `model-id.test` '2.148.0'.
+
 **구현 외 역할의 모델(엔진 2.19.0, `scripts/orch/models.mjs`):** 계획 작성·감사·검수 같은 다른 Claude 일의 모델은 정책 표 한 곳에서 정합니다. 워크플로는 모델 이름을 직접 쓰지 않고 역할 이름으로 받습니다(`models.mjs <역할>` 또는 `gate.mjs <역할>`). 바꿀 때는 이 표와 `POLICY`만 함께 고치면 되고, 4장 스위치는 여기에도 그대로 적용됩니다(Opus OFF면 Sonnet, Sonnet OFF면 Opus).
 
 | 역할 | 모델 | 이유 |

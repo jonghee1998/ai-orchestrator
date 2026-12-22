@@ -134,16 +134,16 @@ test("2.147.0 모델 바꿔 시험이 엔진의 모델 출력 세 곳(구현 준
   const { decideGate } = await import("./gate.mjs");
   const live = { GITHUB_REPOSITORY: SANDBOX_REPO, ORCH_TEST_SWITCHES: JSON.stringify({ until: new Date(Date.now() + 3600_000).toISOString(), models: { opus: "claude-opus-5-6", sonnet: "claude-sonnet-5-6" } }) };
   assert.equal(modelFor("plan-write", live).args, "--model claude-opus-5-6");
-  assert.equal(modelFor("step-review", live).args, `--model ${modelFor("step-review", {}).model === "opus" ? "claude-opus-5-6" : "claude-sonnet-5-6"}`);
-  assert.equal(modelFor("plan-write", {}).args, "--model opus", "시험장 밖은 그대로");
+  assert.equal(modelFor("step-review", live).args, `--model ${/opus/.test(modelFor("step-review", {}).model) ? "claude-opus-5-6" : "claude-sonnet-5-6"}`);
+  assert.equal(modelFor("plan-write", {}).args, "--model claude-opus-5-6", "시험장 밖은 기본(2.148.0 Opus 5.6)");
   const g = decideGate("opus", live);
   assert.equal(g.args, "--model claude-opus-5-6");
   assert.equal(decideGate("sonnet", live).args, "--model claude-sonnet-5-6");
-  assert.equal(decideGate("opus", {}).args, "--model opus");
+  assert.equal(decideGate("opus", {}).args, "--model claude-opus-5-6");
   // 구현 준비(main.mjs)는 claude_args 를 만들 때 swapModelArgs 를 지난다 — 코드에서 빠지면 5.6 시험이 구현만 5.5로 도는 일이 생김.
   const main = fs.readFileSync(new URL("./main.mjs", import.meta.url), "utf8");
   assert.match(main, /setOutput\("model_args", modelArgs\)/);
-  assert.match(main, /const modelArgs = swapModelArgs\(/);
+  assert.match(main, /const modelArgs = C\.modelIdArgs\(swapModelArgs\(/);
   // 엔진 안에서 --model 을 만드는 곳은 이 세 곳뿐이어야 한다(새로 생기면 바꿔 시험에서 빠짐).
   const dir = new URL("./", import.meta.url);
   const makers = fs.readdirSync(dir).filter((f) => f.endsWith(".mjs") && !f.endsWith(".test.mjs"))

@@ -4211,8 +4211,8 @@ test("경로 점검(12-13) 모델 스위치: Opus OFF면 Opus 스텝을 prepare�
 test("경로 점검(12-13) 모델 스위치: Sonnet OFF면 일반 스텝을 prepare가 Opus로 돌림('Sonnet OFF라 Opus')", async () => {
   const r = await prepareModel(plan(1), { ORCH_SONNET: "off" });
   assert.equal(r.skip, "false");
-  assert.equal(r.model, "opus (자동(일반 작업) → Sonnet OFF라 Opus)");
-  assert.equal(r.args, "--model opus");
+  assert.equal(r.model, "claude-opus-5-6 (자동(일반 작업) → Sonnet OFF라 Opus)");   // 2.148.0 정식 이름
+  assert.equal(r.args, "--model claude-opus-5-6");
 });
 
 // 2.105.0: 커밋 단계가 SUMMARY 끝에 스텝 전체의 `git diff --stat`(기준 = run 브랜치와 갈린 곳)을 붙인다 — 검수가 'diff 확인 기록 없음'으로 FAIL하지 않게(허브 #683).
