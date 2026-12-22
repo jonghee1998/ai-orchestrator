@@ -14,6 +14,13 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 export const LOG_NAME = "orch-tool-times.jsonl";
 const logPath = (env = process.env) => env.ORCH_TOOL_TIME_LOG || path.join(env.RUNNER_TEMP || ".", LOG_NAME);
 
+/**
+ * 명령 이름으로 남겨도 되는 낱말(아는 도구만). 이 밖의 첫 낱말은 '기타'로 — 자리를 잘못 읽어(줄 이음·셸 문법) 인자 값이
+ * 명령 자리에 와도 공개 기록에 찍히지 않게 하는 마지막 울타리(2.167.0 검수 지적 3번: `\` 줄 이음 뒤 값이 명령으로 찍힘).
+ */
+const KNOWN_CMDS = new Set(["npm", "npx", "pnpm", "yarn", "node", "python3", "python", "pytest", "git", "tsc", "bash", "sh", "make",
+  "ls", "cat", "head", "tail", "grep", "rg", "wc", "mkdir", "echo", "printf", "cd", "find", "sed", "awk", "jq", "cp", "mv", "rm", "touch",
+  "diff", "sort", "uniq", "xargs", "curl", "pwd", "test", "true", "sleep", "env", "which", "tee", "cut", "tr", "du", "df", "chmod"]);
 /** 하위 명령·(일부)를 보는 도구. */
 const SUB_TOOLS = new Set(["npm", "npx", "pnpm", "yarn", "node", "python3", "python", "pytest", "git"]);
 // 스크립트·도구 이름(정해진 자리에서만). 글자로 시작하고 영문·숫자·_·.·-만, 콜론은 test:node 같은 이름 사이에만 —
@@ -43,14 +50,15 @@ function subcommand(first, toks) {
  * 파일·폴더를 지정했으면 '(일부)'. 여러 명령을 이으면 '&&'로. 값·경로·글은 남기지 않는다.
  */
 export function timeShape(command) {
-  const cmd = String(command ?? "").replace(/<<-?\s*['"]?\w+['"]?[\s\S]*$/, "").replace(/'[^']*'|"(?:\\.|[^"\\])*"/g, "S").trim();
+  const cmd = String(command ?? "").replace(/\\\r?\n/g, " ").replace(/<<-?\s*['"]?\w+['"]?[\s\S]*$/, "").replace(/'[^']*'|"(?:\\.|[^"\\])*"/g, "S").trim();
   if (!cmd) return "?";
   if (/^\w+=/.test(cmd)) return "환경변수 앞붙임";
   const parts = cmd.split(/\s*(?:&&|\|\||;|\n)\s*/).filter(Boolean).slice(0, 4);
   return parts.map((p) => {
     // 파이프(|) 뒤는 출력 다듬기(tail·head·grep)라 시간 모양에서 뺀다 — `npm test 2>&1 | tail`은 `npm test`(2.167.1, 시험장에서 `npm test tail`로 찍힘)
     const toks = p.split(/\s*\|\s*/)[0].split(/\s+/);
-    const first = (toks[0].match(/^[\w.-]{1,20}/) ?? ["?"])[0];
+    const word = (toks[0].match(/^[\w.-]{1,20}/) ?? ["?"])[0];
+    const first = KNOWN_CMDS.has(word) ? word : word === "?" ? "?" : "기타";
     // 하위 명령은 아는 도구의 정해진 자리에서만 붙인다(grep 같은 명령의 낱말 인자는 찾는 값일 수 있어 남기지 않음).
     const out = [first, ...subcommand(first, toks.slice(1))];
     // 파일·폴더를 지정했는지만 본다(값은 안 남김).

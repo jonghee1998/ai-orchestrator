@@ -175,3 +175,13 @@ test("2.167.0 [경로] timeShape: 주소·경로·사용자 정보가 든 낱말
   assert.equal(timeShape("npm run test:node"), "npm run test:node", "콜론 든 스크립트 이름은 그대로");
   assert.equal(timeShape("npx playwright test"), "npx playwright");
 });
+
+test("2.167.0 [경로] timeShape: 줄 이음(\\ 줄바꿈)·모르는 첫 낱말 — 인자 값이 명령 자리에 와도 안 남고 '기타'(검수 지적)", () => {
+  const secret = "FakeToken123";
+  assert.equal(timeShape(`node script.mjs --token \\\n${secret}`), "node (일부)");
+  assert.equal(timeShape(`npm test \\\r\n  -- --x ${secret}`), "npm test");
+  assert.equal(timeShape(`node a.mjs\n${secret} --flag`), "node (일부) && 기타", "줄 이음 없이 새 줄이면 명령 자리지만 모르는 이름은 '기타'");
+  assert.equal(timeShape(`${secret}`), "기타");
+  assert.equal(timeShape("cd app && npm test"), "cd && npm test");
+  for (const c of [`node x.mjs --token \\\n${secret}`, `${secret} && npm test`, `echo ok; ${secret}`]) assert.ok(!timeShape(c).includes(secret), `${c} → ${timeShape(c)}`);
+});
