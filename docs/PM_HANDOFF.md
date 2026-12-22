@@ -5,7 +5,8 @@ _마지막 갱신: 2026-12-18 (KST)_
 새 대화를 시작하면 PM(Claude)은 이 파일, 사용자 지침 장부 `docs/pm/rules.md`, 각 프로젝트 저장소의 `docs/PM_HANDOFF.md`를 먼저 읽는다. 사용자가 새 지침(일정·하지 마·방식)을 주면 그 자리에서 장부에 원문으로 한 줄 넣고, 주간 점검은 `docs/pm/weekly-review.md`에 남긴다.
 
 ## 현재 상태
-- 상황판 v2.146.7 (엔진 <!-- gen:engine-version -->2.183.0<!-- /gen:engine-version -->). 최근 반영 내용:
+- 상황판 v2.146.7 (엔진 <!-- gen:engine-version -->2.183.1<!-- /gen:engine-version -->). 최근 반영 내용:
+  - 엔진 2.183.1: `wording.longDotChunks`(패치노트 2.147.1 규칙을 .mjs로) — pm-preflight가 패치노트 새 줄에 먼저 건다(그 TS 테스트는 빌드가 필요해 preflight가 안 돌림, #869 CI에서야 잡힘). 재발 방지: `wording.test`·`pm-preflight.test` "2.183.1".
   - 엔진 2.183.0: `screen-gate.photoStatus`(확인 부탁 글에 갈래 index.json 기준 사진 수·빠진 사진·윗부분만, 없거나 빠지면 '사진 실패'), main.mjs `readShotIndex`·askScreen이 붙임. `setup-check.ENGINE_LABELS`에 `orch:screen-ok`·`orch:screen-review`(허브·티칭·대시보드에 screen-ok가 없었음 — 12-23 PM이 손으로 만듦). 재발 방지: `screen-gate.test` "2.183.0", `setup-check.test` "2.183.0".
   - 엔진 2.182.0: engine-claude-work `Model (step-review, 미리 검수)` — Claude 미리 검수가 `models.mjs step-review` 모델(Opus)로, 못 고르면 구현 모델. 계기 퀀트 12-22 Sonnet 미리 검수 6번 지적 0개·그중 #666 1·4단계 정식 검수 FAIL. 재발 방지: `prereview.test` "2.182.0" 1개.
   - 엔진 2.181.0: `png-crop.mjs`(`cropTop`·`fitTop` — 압축 푼 PNG의 위 N줄을 그대로 두고 높이만 바꿔 다시 압축, 8비트·비월 없음만), `screens-publish.shrinkLong`(한 장 10MB 넘는 사진은 윗부분을 잘라 올리고 index에 `cropped`), `screens-log`·`log-dump` encode도 한도를 넘으면 윗부분만. 허브 #803 패치노트 사진 360·390·430이 모두 빠졌던 것. `pw-install.sh` `mirror_switch`(첫 시도가 끊기면 /etc/apt/apt-mirrors.txt의 azure 줄을 뒤로, priority 다시 매김 — 퀀트 #678 azure 미러 90KB/s). 재발 방지: `png-crop.test` 5개(npm test 목록에 추가 — #865가 빠뜨려 test-list.test FAIL), `log-dump.test` "2.181.0" 1개, `pw-install.test` "2.181.0" 3개.
