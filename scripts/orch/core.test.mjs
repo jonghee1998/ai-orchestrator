@@ -1536,6 +1536,17 @@ test("2.207.0 [경계·빈 값] setupStepFailed: 첫 실패가 설치·내려받
   assert.equal(C.infraRerun([ck("failure", 1), ck("failure", 2)], [], { head: "h", setupFailed: [1] }).ok, false, "코드 실패가 하나라도 섞임");
 });
 
+test("2.220.0 [경계·없음] collectorFailed: 저장소를 안 내려받고 원인 검사가 모두 끝난 뒤 시작한 같은 실행의 잡만", () => {
+  const job = (...names) => ({ steps: names.map((name, i) => ({ name, number: i + 1, conclusion: "success" })) });
+  const ck = (id, from, to, run = 7) => ({ id, started_at: from, completed_at: to, details_url: run && `https://github.com/o/r/actions/runs/${run}/job/${id}` });
+  const a = ck(1, "2026-12-23T01:00:00Z", "2026-12-23T01:05:00Z"), me = ck(2, "2026-12-23T01:05:00Z", "2026-12-23T01:05:04Z"), ok = job("Set up job", "결과 모으기");
+  assert.equal(C.collectorFailed(me, ok, [a]), true, "끝난 바로 그때 시작");
+  assert.equal(C.collectorFailed(ck(2, "2026-12-23T01:04:59Z", "2026-12-23T01:06:00Z"), ok, [a]), false, "원인보다 먼저 시작");
+  assert.equal(C.collectorFailed(me, job("Run actions/checkout@v4", "결과 모으기"), [a]), false, "코드를 내려받음");
+  assert.equal(C.collectorFailed(me, ok, [ck(1, "2026-12-23T01:00:00Z", "2026-12-23T01:05:00Z", 8)]), false, "다른 실행");
+  for (const [c, j, cs] of [[me, ok, []], [me, ok, null], [me, null, [a]], [me, { steps: [] }, [a]], [ck(2, me.started_at, me.completed_at, null), ok, [ck(1, a.started_at, a.completed_at, null)]], [{ ...me, started_at: null }, ok, [a]], [me, ok, [{ ...a, completed_at: null }]], [null, ok, [a]]]) assert.equal(C.collectorFailed(c, j, cs), false);
+});
+
 // 2.165.0: 실패한 검사 기록의 마지막 부분 고르기(core.ciLogExcerpt·ciLogBlock).
 test("2.165.0 [잘림] ciLogExcerpt: node TAP — 첫 실패 뒤에 통과 100개·집계가 와도 실패 이름과 ERR_ASSERTION이 남음(#837 검수 지적)", () => {
   const tap = ["TAP version 13", "# Subtest: 평균", "not ok 1 - average 넘침", "  ---", "  error: |-", "    null !== Infinity", "  code: 'ERR_ASSERTION'", "  ...",
@@ -1848,7 +1859,7 @@ test("2.191.0 plansDisjoint: 두 계획 모든 스텝에 경로가 있고 하나
 
 test("2.191.0 [경로] plansDisjoint: 자동으로 못 합치는 공용 파일(엔진·워크플로·의존성 목록)을 건드리는 계획은 같이 돌리지 않음", () => {
   const P = (...paths) => ({ steps: paths.map((p, i) => ({ id: i + 1, paths: p })) });
-  assert.equal(C.plansDisjoint(P(["scripts/orch/main.mjs"]), P(["scripts/orch/reconcile.mjs"])), false, "허브 엔진 계획 둘(둘 다 VERSION을 올림)");
+  assert.equal(C.plansDisjoint(P(["scripts/orch/main.mjs"]), P(["scripts/orch/reconcile.mjs"])), false, "허브 엔진 계획 둘(둘 다 2.220.0ION을 올림)");
   assert.equal(C.plansDisjoint(P(["src/a", "package.json"]), P(["src/b"])), false, "의존성 목록");
   assert.equal(C.plansDisjoint(P(["src/a"]), P([".github/workflows/ci.yml"])), false, "워크플로");
   assert.equal(C.plansDisjoint(P(["scripts"]), P(["src/b"])), false, "부모 폴더도 걸림");
