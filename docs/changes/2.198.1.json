@@ -1,0 +1,11 @@
+{
+  "version": "2.198.1",
+  "date": "2026-12-23",
+  "engine": false,
+  "title": "상황판이 GitHub 읽기 실패를 '확인 불가'로 보이게 (상황판 2.193.1 기록 이어받기)",
+  "items": [
+    "상황판 2.193.1(AI 팀 '지금 일하는 AI'가 동시에 도는 스텝마다 맡은 AI를 보이고, GitHub 읽기 실패를 '쉬는 중'·'없음'이 아니라 '확인 불가'와 오류로 보여 주는 변경)의 PM 인수인계 기록을 새 변경 기록 방식으로 옮겼어요."
+  ],
+  "dev": "상황판 2.193.1: AI 팀 '지금 일하는 AI'가 동시에 도는 스텝(레인)마다 맡은 AI를 보임, GitHub 읽기 오류 필드 셋(새로 더한 `aiJobsError`·`usageError`·`retroError`) 등 '모름'을 오류로 남김, 프로젝트 카드는 기존 `runsError`·`plansError`·`ideasError`로 읽기 실패를 '확인 불가'·'?'로 표시(`src/lib/orch/readNotes.ts`: `columnUnknown`·`remainingHeadText`·`phaseHeadText`·`phaseUpcomingText`), 재발 방지 테스트 `src/lib/orch/readNotes.test.ts`·`lanes.test.ts`·`agents.lanes.test.ts`·`github.test.ts`. 화면 패치노트 본문은 `src/lib/patchnotes.ts`의 2.193.1 항목. 이 파일은 main 병합 때 PM_HANDOFF의 '최근 반영 내용' 줄(main이 변경 파일 방식으로 바꿈)을 옮긴 기록.",
+  "docs": "none - 이미 반영된 2.193.1 기록을 새 방식으로 옮긴 것"
+}
