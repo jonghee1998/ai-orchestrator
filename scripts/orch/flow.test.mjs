@@ -76,8 +76,9 @@ function fakeGitHub() {
     // 2.84.0 허브 목록 낡음 점검: db.ciYml = 저장소 ci.yml 글(없으면 404 = CI 없음, 잡 없음)
     if (p === "/contents/.github/workflows/ci.yml") return db.ciYml != null ? json(200, { content: Buffer.from(db.ciYml).toString("base64") }) : json(404, {});
     if (p === "/branches/main") return json(200, db.mainBranch ?? { name: "main", protected: false });
-    if (p === "/labels" && method === "GET") return paged([...db.labels].map((name) => ({ name })));
+    if (p === "/labels" && method === "GET") return db.failLabelList ? json(404, {}) : paged([...db.labels].map((name) => ({ name })));
     if (p === "/labels" && method === "POST") {
+      (db.labelPosts ??= []).push(body.name);
       if (db.failLabelWrites) return json(500, { message: "down" });
       if (db.labels.has(body.name)) return json(422, { message: "exists" });
       db.labels.add(body.name); db.labelDesc[body.name] = body.description ?? ""; return json(201, {});
@@ -389,6 +390,19 @@ test("happy path with one fix round: start -> PR -> FAIL -> fix -> PASS -> next 
   assert.equal(state(n).status, "done");
   assert.equal(db.issues[n].state, "closed");
   assert.deepEqual(labels(n), ["orch:done"]);
+});
+
+test("2.234.0 [실패] 검수가 통과라고 해도 같은 커밋의 CI가 실패했으면 스텝을 합치지 않는다(검수가 다시 돌지 않는 테스트는 CI가 막음)", async () => {
+  closeOthers();
+  const issue = db.newIssue(plan(1)), n = issue.number, s = "c7".repeat(20);
+  await fire("issues", { action: "labeled", label: { name: "orch:go" }, sender: { login: "o" }, issue });
+  db.refs[C.stepBranch(n, 1)] = s;
+  await publish(n, "implement", 1);
+  const pr = state(n).pr;
+  ciFail(s);
+  await codexSays(pr, s, "completed", false);
+  assert.ok(!db.issues[pr].merged && !state(n).passed?.[1], "합치지 않음");
+  assert.equal(state(n).finalPr ?? null, null);
 });
 
 test("2.101.0: 검수가 '다시 고쳐'(FAIL)라면 아직 도는 자동 검사(CI)를 기다리지 않고 바로 수정을 맡김", async () => {
@@ -5193,6 +5207,27 @@ test("2.162.0 [경로] 최종 PR 본문: 마지막 스텝 PR 검사가 같은 tr
     db.compareCommits = null;
     if (saved === undefined) delete process.env.ORCH_READ_WAIT_MS; else process.env.ORCH_READ_WAIT_MS = saved;
   }
+});
+
+test("2.233.0 [경로]·[실패] 계획 시작: 없는 라벨만 만들고, 목록을 못 읽으면 전처럼 모두 만들어 본다", async () => {
+  const start = async () => {
+    closeOthers();
+    const issue = db.newIssue(plan(1));
+    db.labelPosts = [];
+    await fire("issues", { action: "labeled", label: { name: "orch:go" }, sender: { login: "o" }, issue });
+    assert.ok(state(issue.number), "시작됨");
+    return db.labelPosts;
+  };
+  try {
+    await start();
+    assert.deepEqual(await start(), [], "모두 있으면 만들어 보지 않음");
+    db.labels.delete("orch:done");
+    assert.deepEqual(await start(), ["orch:done"]);
+    assert.ok(db.labels.has("orch:done"));
+    db.failLabelList = true;
+    const all = await start();
+    assert.ok(all.includes("orch:run") && all.includes("orch:screen-ok") && all.length >= 8, all.join());
+  } finally { delete db.failLabelList; delete db.labelPosts; }
 });
 
 test("2.115.0 스텝 2개 이상 계획은 스텝 CI를 쓰지 않고 최종 PR CI를 기다린다(앞 스텝 CI는 다른 코드·가벼운 검사였을 수 있음)", async () => {
