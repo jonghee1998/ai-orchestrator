@@ -2,8 +2,8 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
-import { PLAN_STOP_LABELS, parsePendingPlan, parsePlan, planHash, validatePlan, type PlanComment, type PlanIssue } from "./plans";
-import { readRepo } from "./github";
+import { PLAN_STOP_LABELS, isPlanCandidate, parsePendingPlan, parsePlan, planHash, validatePlan, type PlanComment, type PlanIssue } from "./plans";
+import { approvePlan, readPendingPlans, readRepo } from "./github";
 
 const REPO = "o/r";
 const BOT = { id: 41898282, type: "Bot", login: "github-actions[bot]" };
@@ -166,6 +166,59 @@ test("plans: PLAN_STOP_LABELS가 엔진과 같고 orch:wait 계획은 승인 대
   assert.deepEqual([...PLAN_STOP_LABELS].sort(), [...rec.PLAN_STOP_LABELS].sort());
   assert.equal(parsePendingPlan(REPO, issue({ labels: [{ name: "orch:wait" }] }), []), null);
   assert.equal(parsePendingPlan(REPO, issue({ labels: ["orch:wait"] }), []), null);
+});
+
+// ---- 취소된 계획: 엔진은 취소하면 orch:* 라벨을 모두 떼고 본문 상태만 cancelled로 남긴다(퀀트 #622)
+const st = (o: object) => `\n<!-- orch-state:v1 ${JSON.stringify({ v: 1, ...o })} -->`;
+const BROKEN = '\n<!-- orch-state:v1 {"v":1,"status":} -->';
+
+test("plans: 취소된 계획은 라벨이 없고 열려 있어도 승인 대기가 아니다", async () => {
+  const { planState } = (await load("scripts/orch/markers.mjs")) as unknown as { planState: (b: string, no: number) => { status?: string } | null };
+  const cases: [string, string, boolean][] = [
+    ["(a) cancelled, issue가 이 번호", st({ status: "cancelled", issue: 7 }), false],
+    ["(a) cancelled, issue가 이 번호(글자)", st({ status: "cancelled", issue: "7" }), false],
+    ["(b) cancelled, issue 칸 없음", st({ status: "cancelled" }), false],
+    ["(c) cancelled, issue가 다른 번호(복사한 본문)", st({ status: "cancelled", issue: 8 }), true],
+    ["(d) cancelled 뒤에 깨진 표식", st({ status: "cancelled", issue: 7 }) + BROKEN, false],
+    ["(e) cancelled 뒤에 running", st({ status: "cancelled", issue: 7 }) + st({ status: "running", issue: 7 }), true],
+    ["running 뒤에 cancelled", st({ status: "running", issue: 7 }) + st({ status: "cancelled", issue: 7 }), false],
+    ["이 번호의 cancelled 뒤에 다른 번호의 cancelled", st({ status: "cancelled", issue: 7 }) + st({ status: "cancelled", issue: 8 }), true],
+    ["(f) 상태 표식 없음", "", true],
+    ["(g) 깨진 표식뿐", BROKEN, true],
+  ];
+  for (const [name, state, pending] of cases) {
+    const i = issue({ body: body() + state });
+    assert.deepEqual(i.labels, [], name);
+    assert.equal(isPlanCandidate(REPO, i), pending, name);
+    assert.equal(parsePendingPlan(REPO, i, []) !== null, pending, name);
+    assert.equal(planState(i.body!, i.number)?.status !== "cancelled", pending, `${name}: 엔진 planState와 같은 판단`);
+  }
+});
+
+test("plans: 본문이 null·빈 글자·공백뿐이면 상태 없음으로 본다", () => {
+  for (const b of [null, undefined, "", "  \n "]) {
+    assert.equal(isPlanCandidate(REPO, issue({ body: b })), true, JSON.stringify(b));
+    assert.equal(parsePendingPlan(REPO, issue({ body: b }), []), null, JSON.stringify(b));
+  }
+});
+
+test("plans: 취소된 계획은 목록에 없고 승인해도 라벨을 붙이지 않는다", async () => {
+  const live = issue({ number: 7 });
+  const cancelled = issue({ number: 8, body: body() + st({ status: "cancelled", issue: 8 }) });
+  const posts: string[] = [];
+  const f = (async (url: string, init?: RequestInit) => {
+    const u = new URL(url);
+    const json = (b: unknown) => new Response(JSON.stringify(b), { status: 200 });
+    if ((init?.method ?? "GET") !== "GET") { posts.push(u.pathname); return json([]); }
+    if (u.pathname.endsWith("/comments")) return json([]);
+    if (u.pathname.endsWith("/issues")) return json([cancelled, live]);
+    return json(u.pathname.endsWith("/8") ? cancelled : live);
+  }) as typeof fetch;
+  assert.deepEqual((await readPendingPlans(f, "t", REPO)).map((p) => p.number), [7]);
+  assert.deepEqual(await approvePlan(REPO, 8, H, { ORCH_GITHUB_TOKEN: "t" }, f), { ok: false, error: "not_pending" });
+  assert.deepEqual(posts, [], "취소된 계획에는 라벨을 붙이지 않음");
+  assert.deepEqual(await approvePlan(REPO, 7, H, { ORCH_GITHUB_TOKEN: "t" }, f), { ok: true, issue: 7 });
+  assert.deepEqual(posts, [`/repos/${REPO}/issues/7/labels`]);
 });
 
 test("readRepo: plans + plansError alongside runs/switches/usage; plan failure leaves the rest intact", async () => {

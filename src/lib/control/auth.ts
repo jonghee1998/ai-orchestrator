@@ -33,14 +33,3 @@ export function checkRead(header: string | null, env: Env = process.env): AdminA
   if (!got) return { ok: false, status: 401, reason: "token_missing" };
   return toks.some((t) => same(got, t)) ? { ok: true } : { ok: false, status: 401, reason: "mismatch" };
 }
-
-/** Cron/scheduler auth for GET /api/reconcile: `Authorization: Bearer <CRON_SECRET>` (Vercel Cron format) or the admin token. */
-export function checkCron(authorization: string | null, adminHeader: string | null, env: Env = process.env): AdminAuth {
-  const cronRaw = normalizeToken(env.CRON_SECRET);
-  const cron = cronRaw.length >= 16 ? cronRaw : undefined;
-  const admin = checkAdmin(adminHeader, env);
-  if (!cron && !admin.ok && admin.status === 503) return { ok: false, status: 503 };
-  const bearer = authorization?.startsWith("Bearer ") ? normalizeToken(authorization.slice(7)) : null;
-  if (cron && bearer && same(bearer, cron)) return { ok: true };
-  return admin.ok ? { ok: true } : { ok: false, status: 401 };
-}

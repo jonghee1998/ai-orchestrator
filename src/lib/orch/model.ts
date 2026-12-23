@@ -118,6 +118,15 @@ const lastState = (body: string) => {
   for (const m of body.matchAll(STATE_RE)) { const j = parseJson(m[1]); if (j && j.v === 1) found = j; }
   return found;
 };
+/**
+ * 이 Issue의 엔진 상태(없으면 null) — 엔진 markers.mjs planState와 같은 판단: 마지막 유효 표식을 고른 뒤 issue 번호를 비교한다.
+ * 번호가 다르면(다른 Issue에서 복사한 본문) 앞 표식으로 돌아가지 않고 상태 없음, issue 칸이 없으면 그대로 쓴다.
+ * parseRun(진행 중 계획)과 plans.ts isPlanCandidate(승인 대기 계획)가 같이 쓴다.
+ */
+export function stateForIssue(body: string | null | undefined, issueNumber: number): Record<string, unknown> | null {
+  const found = lastState(body ?? "");
+  return found && found.issue != null && Number(found.issue) !== Number(issueNumber) ? null : found;
+}
 const PLAN_RE = /```json[^\n]*\n([\s\S]*?)```/;
 const STATUSES = new Set<string>(Object.keys(STATUS_LABEL));
 
@@ -184,10 +193,8 @@ export function parseRun(repo: string, issue: IssueLike): OrchRun | null {
   const plan = parseJson(PLAN_RE.exec(body)?.[1]);
   const steps = Array.isArray(plan?.steps) ? (plan!.steps as unknown[]) : null;
   if (!plan || !steps || !str(plan.goal)) return null;
-  // 엔진 markers.mjs planState: 마지막 유효 표식을 고른 뒤 issue 번호를 비교한다(다르면 앞 표식으로 돌아가지 않고 상태 없음).
-  const found = lastState(body);
-  const written = found && found.issue != null && Number(found.issue) !== Number(issue.number) ? null : found;
-  const raw = written && written.v === 1 ? str(written.status) : null;
+  const written = stateForIssue(body, issue.number);
+  const raw = written ? str(written.status) : null;
   const shown: OrchStatus = doneByLabel(issue) ? "done" : raw && STATUSES.has(raw) ? (raw as OrchStatus) : "waiting";
   // 엔진 main.mjs liveState: orch:wait(앞 계획·알림을 기다리는 중)인 열린 Issue에서 상태가 없음·취소·완료면 아직 시작 전이다.
   const notStarted = issue.state === "open" && !issue.pull_request && (issue.labels ?? []).some((l) => l?.name === "orch:wait")
