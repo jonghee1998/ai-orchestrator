@@ -930,7 +930,7 @@ export function closeOnCancel(body, autoMark) {
 /** 2.95.3: 취소된 채 놓인 run/계획인가 — 다음 자동 계획을 막지 않는다. 다시 시작하려고 orch:go·wait·run을 붙였으면 아님. */
 export function isCancelled(issue) {
   const names = labelNames(issue);
-  if (names.some((l) => [LABELS.go, LABELS.wait, LABELS.run].includes(l))) return false;
+  if (names.some((l) => [LABELS.go, LABELS.starting, LABELS.wait, LABELS.run].includes(l))) return false;
   return cancelledState(issue?.body);
 }
 
