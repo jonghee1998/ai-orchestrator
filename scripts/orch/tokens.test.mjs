@@ -60,6 +60,12 @@ test("2.195.0 1시간 보관으로 쓴 몫을 따로 적음(기록에 구분이 
   assert.equal(w({ ephemeral_5m_input_tokens: 45000, ephemeral_1h_input_tokens: 0 }), 0);
   assert.equal(w({ ephemeral_1h_input_tokens: 45000 }), 45000);
   assert.equal(w({ ephemeral_1h_input_tokens: 99000 }), 45000);
+  // 아주 큰 값·아주 작은 값: 더하지 않고 비교만 해 넘침 없음
+  assert.equal(w({ ephemeral_1h_input_tokens: 1e308 }), 45000);
+  assert.equal(w({ ephemeral_1h_input_tokens: Number.MAX_VALUE }), 45000);
+  assert.equal(w({ ephemeral_1h_input_tokens: 1e-300 }), 0);
+  assert.equal(w({ ephemeral_1h_input_tokens: -1 }), 0);
+  assert.equal(w({ ephemeral_1h_input_tokens: Infinity }), undefined);
   for (const bad of [undefined, null, {}, { ephemeral_1h_input_tokens: "9" }]) assert.equal(w(bad), undefined);
 });
 
