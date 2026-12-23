@@ -24,6 +24,7 @@ import { kstDay } from "./iso-time.mjs";   // 2.159.0 한국 날짜 한 곳
 import { bashRule, PLAN_BASH } from "./bash-rule.mjs";
 import { PLAN_MARK, nearlyDone, lookAt, baseNote, baseLost, withAfter } from "./prewrite.mjs";
 import { PM_LABEL } from "./outside-work.mjs";
+import { SCREEN_ONLY_MARK } from "./screen-gate.mjs";
 
 export const HUMAN_LABEL = "orch:human";
 export { PLAN_MARK };
@@ -210,7 +211,7 @@ export function openFailures(issues) {
     .filter((i) => i && !i.pull_request && i.state !== "closed")
     .filter((i) => (i.labels ?? []).some((l) => FAILURE_LABELS.includes(name(l))) || (FAILURE_TITLE_RE.test(String(i.title ?? "")) && insider(i)))
     // 2.198.0: 사진 확인 대기만으로 빨강인 건강검진은 고칠 실패가 아니라 사람 확인 대기 — 실패 알림으로 넘기지 않는다(health SCREEN_ONLY_MARK).
-    .filter((i) => !String(i.body ?? "").includes("<!-- orch-health:screen-only -->"));
+    .filter((i) => !String(i.body ?? "").includes(SCREEN_ONLY_MARK));
 }
 /**
  * 2.210.0 [토큰]: 최근 끝난 계획과 합친 PM PR의 제목 — '이미 된 일'을 고르지 않게. 이미 받아 둔 Issue 목록에서 만들어 호출이 늘지 않는다.

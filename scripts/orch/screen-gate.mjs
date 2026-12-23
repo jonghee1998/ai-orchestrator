@@ -13,6 +13,8 @@ import { filesHitGlobs } from "./tool-guide.mjs";
 import { whereLine, shotDir, BRANCH as SCREENS_BRANCH } from "./screens-publish.mjs";
 import { SHA_PART_RE, HEX64_RE } from "./ci-reuse.mjs";
 
+/** 사진 확인만 기다려서 빨강인 건강검진 알림의 표시(health.mjs가 붙이고 plan-next가 봄). */
+export const SCREEN_ONLY_MARK = "<!-- orch-health:screen-only -->";
 export const SCREEN_OK = "orch:screen-ok";
 export const SCREEN_REVIEW = "orch:screen-review";
 export const screenAskMark = (sha) => `<!-- orch-screen-ask:v1 ${sha} -->`;

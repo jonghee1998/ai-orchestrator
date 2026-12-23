@@ -121,12 +121,12 @@ test("2.160.0 [순서] 사용량 읽기: 줄마다 JSON·JSON 배열 둘 다 마
  */
 function sameValues(src) {
   const seen = new Map(), put = (k, f) => seen.set(k, (seen.get(k) ?? new Set()).add(f));
-  for (const [f, text] of Object.entries(src)) for (const raw of text.split("\n")) {
+  for (const [f, text] of Object.entries(src)) for (const raw of text.replace(/'([^'"\\\n]*)'/g, '"$1"').split("\n")) {
     if (/^\s*(\/\/|\/?\*)/.test(raw)) continue;
     const line = raw.replace(/\s\/\/ .*$/, "");
     for (const m of line.matchAll(/(?:\b(?:const|let)|,) ([A-Za-z][\w$]*) = ("[^"]{5,}")/g)) if (/^[A-Z][A-Z0-9_]+$/.test(m[1]) || /[^\w ]/.test(m[2].slice(1, -1))) put(m[2], f);   // 소문자 이름에 넣은 낱말("claude" 등)은 값이 아니라 고른 결과
-    for (const m of line.matchAll(/(?<=[=(,:!&|?[{;]\s*|\breturn )\/(?![/*])(?:[^/\\\n[]|\\.|\[(?:[^\]\\]|\\.)*\])+\/[a-z]*/g)) if (m[0].length >= 16) put(m[0], f);
-    for (const m of line.matchAll(/\[((?:"[^"]*"|0x[0-9a-f]{2})(?:, ?(?:"[^"]*"|0x[0-9a-f]{2}))+)\]/g)) if (m[1].length >= 16) put(`[${m[1].replace(/, ?/g, ", ")}]`, f);
+    for (const m of line.matchAll(/(?<=(?:^|[=(,:!&|?[{;>)])\s*|\b(?:return|typeof) )\/(?![/*])(?:[^/\\\n[]|\\.|\[(?:[^\]\\]|\\.)*\])+\/[a-z]*/g)) if (m[0].length >= 16) put(m[0], f);
+    for (const m of line.matchAll(/\[\s*((?:"[^"]*"|0x[0-9a-f]{2})(?:,\s*(?:"[^"]*"|0x[0-9a-f]{2}))+),?\s*\]/g)) if (m[1].length >= 16) put(`[${m[1].replace(/,\s*/g, ", ")}]`, f);
   }
   return [...seen].filter(([, fs]) => fs.size > 1).map(([k, fs]) => `${[...fs].join(" · ")}: ${k}`);
 }
@@ -138,8 +138,8 @@ test("2.242.0 [겹침] 같은 값(글자·정규식·목록)을 두 파일에 �
   assert.deepEqual(sameValues(src).filter((l) => !OK.some((o) => l.endsWith(`: ${o}`))), []);
   // 모아 둔 값의 사본을 어떤 모양으로 다시 적어도 잡음
   const Q = String.raw`/'[^']*'|"(?:\\.|[^"\\])*"/g`, H = String.raw`/<<-?\s*['"]?\w+['"]?[\s\S]*$/`, E = String.raw`/[.*+?^${"$"}{}()|[\]\\]/g`, HEX = "/^[0-9a-f]{40}$/", FAIL = '["failure", "startup_failure", "timed_out"]';
-  for (const v of [Q, H, E, HEX]) for (const copy of [`const Q_RE = ${v};`, `const q = 1, qRe = ${v};`, `x.replace(${v}, "S")`, `if (${v}.test(x)) y();`, `return ${v}.exec(x);`, `a && !${v}.test(x)`]) assert.equal(sameValues({ ...src, "새.mjs": copy }).filter((l) => l.includes("새.mjs")).length, 1, copy);
-  for (const copy of [`const F = ${FAIL};`, `new Set(${FAIL})`, `${FAIL}.includes(x)`, `f(${FAIL.replaceAll(", ", ",")})`, 'const api = "https://api.github.com";', 'const a = 1, hub = "jonghee1998/ai-orchestrator";', "Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a])"]) assert.equal(sameValues({ ...src, "새.mjs": copy }).filter((l) => l.includes("새.mjs")).length, 1, copy);
+  for (const v of [Q, H, E, HEX]) for (const copy of [`const Q_RE = ${v};`, `const q = 1, qRe = ${v};`, `x.replace(${v}, "S")`, `if (${v}.test(x)) y();`, `return ${v}.exec(x);`, `a && !${v}.test(x)`, `const f = (x) => ${v}.test(x);`, `  ${v}.test(x) && y();`, `  ${v},`, `if (x) ${v}.test(y);`, `typeof ${v}`]) assert.equal(sameValues({ ...src, "새.mjs": copy }).filter((l) => l.includes("새.mjs")).length, 1, copy);
+  for (const copy of [`const F = ${FAIL};`, `new Set(${FAIL})`, `${FAIL}.includes(x)`, `f(${FAIL.replaceAll(", ", ",")})`, FAIL.replaceAll('"', "'"), FAIL.replace("[", "[ ").replace("]", " ]"), FAIL.replace("]", ",]"), "const hub = 'jonghee1998/ai-orchestrator';", 'const api = "https://api.github.com";', 'const a = 1, hub = "jonghee1998/ai-orchestrator";', "Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a])"]) assert.equal(sameValues({ ...src, "새.mjs": copy }).filter((l) => l.includes("새.mjs")).length, 1, copy);
   for (const none of [{}, { a: "" }, { a: 'const A_B = "orch:pm";\nconst C_D = "orch:pm";' }, { a: "const N_A = 60_000;", b: "const N_B = 60_000;" }, { a: '// const A_B = "orch:pm";', b: 'const A_B = "orch:pm";' }, { a: "const p = a / b.length / total;", b: "const p = a / b.length / total;" }]) assert.deepEqual(sameValues(none), []);
 });
 test("2.242.0 [경계·되풀이] 한도가 풀리는 시각: 상태(core)·기록(limit)·지킴이(keeper)가 같은 상한 8일 — 이미 지난 시각·딱 그 시각·아주 먼 값은 안 믿고, 뒤에 '허용'이 오면 앞 한도는 지움", async () => {

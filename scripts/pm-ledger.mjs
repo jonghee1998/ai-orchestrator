@@ -10,10 +10,11 @@
 import fs from "node:fs";
 import { DRIFT_MARK, STEP_PR_RE } from "./health.mjs";
 import { SCREEN_HEADING } from "./orch/tool-rules.mjs";
-import { kstDate } from "./orch/iso-time.mjs";   // 2.159.0 한국 날짜 한 곳
+import { kstDate, DAY_RE } from "./orch/iso-time.mjs";   // 2.159.0 한국 날짜 한 곳
 import { escRe } from "./orch/data-files.mjs";
 import { SETUP_LABEL } from "./orch/setup-check.mjs";
 import { PM_LABEL } from "./orch/outside-work.mjs";
+import { SPEED_MARK } from "./speed.mjs";
 
 export const RULES_FILE = "docs/pm/rules.md";
 export const REVIEW_FILE = "docs/pm/weekly-review.md";
@@ -26,7 +27,7 @@ export function parseRules(text) {
     const cells = line.trim().replace(/^\||\|$/g, "").split("|").map((c) => c.trim());
     if (cells.length < 7 || !/^R\d+$/.test(cells[0])) continue;
     const [id, kind, said, date, until, how, check] = cells;
-    out.push({ id, kind, said, date, until: /^\d{4}-\d{2}-\d{2}$/.test(until) ? until : null, how, check });
+    out.push({ id, kind, said, date, until: DAY_RE.test(until) ? until : null, how, check });
   }
   return out;
 }
@@ -298,7 +299,7 @@ export async function loadPmLedger({ gh, ghFor, registry, sinceMs, untilMs, chec
   try {
     const issue = (await gh.all(`/issues?labels=${encodeURIComponent("orch:speed")}&state=open`)).find((i) => !i.pull_request);
     const cs = issue ? await gh.all(`/issues/${issue.number}/comments?since=${encodeURIComponent(new Date(sinceMs).toISOString())}`) : [];
-    facts.speed = cs.filter((c) => String(c.body ?? "").includes("<!-- orch-speed:v1 ") && Date.parse(c.created_at) <= untilMs)
+    facts.speed = cs.filter((c) => String(c.body ?? "").includes(SPEED_MARK) && Date.parse(c.created_at) <= untilMs)
       .map((c) => ({ at: c.created_at, tokens: /"tokens":\{/.test(c.body) }));
   } catch (e) { log(`[pm-ledger] speed: ${e.status ?? e.message}`); }
   // 2.93.1 R17: 허브와 등록 프로젝트(허브 포함 목록)의 .claude/settings.json 플러그인 설정과 워크플로의 플러그인 설치 줄.

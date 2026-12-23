@@ -237,7 +237,7 @@ export function isGithubApiUrl(u) {
 
 /** GitHub API 요청 공통부(헤더·오류 처리). label은 오류 메시지에 쓴다. */
 async function ghRequest(url, label, init = {}, { fetchImpl = fetch, token = process.env.GITHUB_TOKEN } = {}) {
-  const res = countApi(await fetchImpl(url, {
+  const res = countApi(token, await fetchImpl(url, {
     ...init,
     headers: { authorization: `Bearer ${token}`, accept: "application/vnd.github+json", "content-type": "application/json", ...(init.headers ?? {}) },
   }));

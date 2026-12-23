@@ -26,7 +26,7 @@ import { projectCaller } from "./engine-callers.mjs";
 import { envViolations } from "./orch/doc-sync.mjs";
 import { runState, blockedMinutes, labelNames, readState as runStateOf, HUMAN_BLOCK_KINDS, isWaitingRun, LABELS, waitingScreenOnly, pmWaiting, readSwitches } from "./orch/core.mjs";
 import { humanReason, MAX_AUTO_RESUMES } from "./orch/pm-unblock.mjs";
-import { SCREEN_OK, SCREEN_REVIEW } from "./orch/screen-gate.mjs";
+import { SCREEN_OK, SCREEN_REVIEW, SCREEN_ONLY_MARK } from "./orch/screen-gate.mjs";
 import { isoTime, kstDay, kstHour, kst, KST_DAY_START_HOUR } from "./orch/iso-time.mjs";
 import { pauseSpans, patrolLow, inPause } from "./orch/pause-log.mjs";
 import { writeMarker, readMarker } from "./orch/markers.mjs";   // 2.159.0 표식 한 곳
@@ -280,7 +280,7 @@ export const unknownRepos = (results) => results.filter((r) => r.error).map((r) 
 export const newKeys = (prev, keys) => (keys ?? []).filter((k) => !(prev?.toldKeys ?? []).includes(k));
 
 /** 2.198.0: 빨강 줄이 모두 사진 확인 대기(열쇠 screen:)뿐인가 — 허브 자동 계획이 이 Issue를 '실패 알림'으로 보지 않게 본문에 표식(plan-next failureIssueInfo). */
-export const SCREEN_ONLY_MARK = "<!-- orch-health:screen-only -->";
+export { SCREEN_ONLY_MARK };
 export function onlyScreenReds(results) {
   const reds = (results ?? []).flatMap((r) => r.items ?? []).filter((i) => i.level === "red");
   return reds.length > 0 && reds.every((i) => String(i.key ?? "").startsWith("screen:"));

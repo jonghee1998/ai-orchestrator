@@ -72,7 +72,7 @@ export function tokenProblems({ repo, missing = [], unknown = [], expiry = null,
  */
 export async function checkOwnToken({ gh, repo, log = console.log, nowMs = Date.now() }) {
   const { missing, unknown } = await probeWrite(gh);
-  if (!gh.expiry) await gh.get("/labels?per_page=1").catch(() => null);   // 만료 헤더를 한 번 읽어 둔다
+  if (!gh.expiry) await gh.get("/labels?per_page=1", { own: true }).catch(() => null);   // 만료 헤더를 한 번 읽어 둔다
   const problems = tokenProblems({ repo, missing, unknown, expiry: gh.expiry, nowMs });
   if (unknown.length) log(`token check: 확인 못 함 ${unknown.join(", ")}`);
   // 기존 경고 Issue를 못 읽으면 "없음"으로 치지 않는다 — 열려 있는 것을 모른 채 하나 더 열지 않게(Codex #484).
