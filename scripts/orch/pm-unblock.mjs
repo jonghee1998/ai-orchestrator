@@ -9,6 +9,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { codexOpen } from "./codex-memo.mjs";
 import * as C from "./core.mjs";
 import { client } from "./github.mjs";
 import { replacePlan } from "./plan-revise.mjs";
@@ -198,6 +199,7 @@ async function prepare() {
   // Claude fallback reads the same task from the workspace (its Read tool stays inside the checkout).
   fs.mkdirSync(".orch", { recursive: true });
   fs.writeFileSync(path.join(".orch", "pm-unblock-prompt.md"), prompt);
+  setOutput("codex", String(await codexOpen(gh, C.readSwitches(env), env)));   // 2.213.0: 한도·로그인 열쇠까지 보고 Codex를 부름(아니면 바로 Opus)
   setOutput("skip", "false");
 }
 
