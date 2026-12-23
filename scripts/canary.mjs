@@ -570,15 +570,7 @@ async function main() {
 export async function follow(candidate, until, { tickFn = tick, now = Date.now, sleep = (ms) => new Promise((r) => setTimeout(r, ms)) } = {}) {
   const woke = { done: false };
   for (;;) {
-    let action;
-    try { action = await tickFn(candidate, { woke }); }
-    catch (e) {
-      // 2.235.0: 몫이 다 찬 것은 시험 실패가 아니다 — 빨간 표시 대신 끝내고 다음 정기 차례(20분 안)에 이어서 본다.
-      if (!e?.rateLimited) throw e;
-      console.log(`::warning::[canary] GitHub 시간당 몫이 다 차 이번 차례를 건너뜀 — 다음 정기 차례에 이어서 봄`);
-      return;
-    }
-    const wait = followNext(action, now(), until);
+    const wait = followNext(await tickFn(candidate, { woke }), now(), until);
     if (wait === null) return;
     if (wait) await sleep(wait);
   }

@@ -1775,9 +1775,3 @@ test("2.235.0 [경로]·[되풀이] tick: 몫이 모자라면 시험장 계획�
   assert.equal(action, "start");
   assert.equal(m.saved().at(-1).trial.sha, A);
 });
-
-test("2.235.0 [실패]·[순서] 보는 도중 몫이 다 차면 실패가 아니라 이번 차례만 끝내고, 다른 오류는 그대로 실패", async () => {
-  const run = (errs) => { let n = 0; return follow(null, 100_000, { now: () => 0, sleep: async () => {}, tickFn: async () => { const e = errs[n++]; if (e) throw e; return "wait"; } }).then(() => n); };
-  assert.equal(await run([null, null, Object.assign(new Error("403"), { status: 403, rateLimited: true })]), 3);
-  await assert.rejects(run([Object.assign(new Error("권한 없음"), { status: 403 })]), /권한 없음/);
-});
