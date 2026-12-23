@@ -36,7 +36,14 @@ export interface RunStep {
 }
 
 /** One side-by-side step (engine lanes entry). */
-export interface RunLane { step: number; status: "implementing" | "reviewing" | "fixing"; retries: number; held: string | null }
+export interface RunLane { step: number; status: "implementing" | "reviewing" | "fixing"; retries: number; held: string | null; mark?: WorkMark }
+/**
+ * 스텝 단위로 엔진이 적어 둔 표식(커밋 번호 글자는 화면으로 보내지 않고 true·false로만).
+ * codexReviewFor·claudeReviewFor·codexFallbackFor → *Asked·codexFailed, impl, dispatchedAt(시각으로 읽히는 글자만).
+ */
+export interface WorkMark { codexAsked: boolean; claudeAsked: boolean; codexFailed: boolean; impl: "codex" | "claude" | null; dispatchedAt: string | null }
+/** run 단위 Claude·Codex 한도(엔진은 한도를 레인이 아니라 run에 적는다). 시각으로 못 읽으면 null. */
+export interface RunLimits { claudeUntil: string | null; claudeAt: string | null; codexUntil: string | null }
 const LANE_STATUSES = ["implementing", "reviewing", "fixing"];
 export const LANES_ERROR = "동시 진행 스텝을 읽지 못함";
 
@@ -71,6 +78,12 @@ export interface OrchRun {
    * 엔진이 라벨을 떼지 않아 "labeled"가 앞 부탁 때 붙은 것인지 이번 확인인지는 알 수 없다 — 그래서 "labeled"도 확인 끝으로 치지 않는다.
    */
   screenWait?: "ask" | "labeled" | null;
+  /** run 단위 스텝 표식(레인이 없을 때 쓴다). 다섯 값이 모두 비면 키가 없다. */
+  mark?: WorkMark;
+  /** run 단위 한도. 셋 다 null이면 키가 없다. */
+  limits?: RunLimits;
+  /** 계획 kind가 'mockup'(엔진 mockup.mjs isMockup)일 때만 true, 아니면 키가 없다. */
+  mockup?: true;
   reason: string | null;
   updatedAt: string | null;
   needsUser: boolean;
@@ -112,6 +125,28 @@ type Json = Record<string, unknown>;
 const obj = (v: unknown): Json | null => (v && typeof v === "object" && !Array.isArray(v) ? (v as Json) : null);
 const num = (v: unknown): number | null => (typeof v === "number" && Number.isFinite(v) ? v : null);
 const str = (v: unknown): string | null => (typeof v === "string" && v.trim() ? v.trim() : null);
+
+/** 시각으로 읽히는 글자만(아니면 null). */
+const timeStr = (v: unknown): string | null => { const s = str(v); return s !== null && Number.isFinite(Date.parse(s)) ? s : null; };
+
+/** 상태 객체(run 또는 레인)에서 스텝 표식을 읽는다. 다섯 값이 모두 비면 undefined. */
+function markOf(o: Json | null): WorkMark | undefined {
+  if (!o) return undefined;
+  const m: WorkMark = {
+    codexAsked: str(o.codexReviewFor) !== null,
+    claudeAsked: str(o.claudeReviewFor) !== null,
+    codexFailed: str(o.codexFallbackFor) !== null,
+    impl: o.impl === "codex" || o.impl === "claude" ? o.impl : null,
+    dispatchedAt: timeStr(o.dispatchedAt),
+  };
+  return m.codexAsked || m.claudeAsked || m.codexFailed || m.impl || m.dispatchedAt ? m : undefined;
+}
+
+function limitsOf(o: Json | null): RunLimits | undefined {
+  if (!o) return undefined;
+  const l: RunLimits = { claudeUntil: timeStr(o.claudeLimitedUntil), claudeAt: timeStr(o.claudeLimitedAt), codexUntil: timeStr(o.codexLimitedUntil) };
+  return l.claudeUntil || l.claudeAt || l.codexUntil ? l : undefined;
+}
 
 /** Plan JSON top-level "phase": a string or integer (-> string), 1~10 chars after trim; anything else -> null. */
 export function phaseOf(v: unknown): string | null {
@@ -194,7 +229,8 @@ export function parseRun(repo: string, issue: IssueLike): OrchRun | null {
         const v = obj(value);
         const ls = v ? str(v.status) : null;
         if (id === null || !runSteps.some((s) => s.id === id) || !v || !ls || !LANE_STATUSES.includes(ls)) { list.length = 0; break; }
-        list.push({ step: id, status: ls as RunLane["status"], retries: num(v.retries) ?? 0, held: str(obj(v.held)?.reason) });
+        const laneMark = markOf(v);
+        list.push({ step: id, status: ls as RunLane["status"], retries: num(v.retries) ?? 0, held: str(obj(v.held)?.reason), ...(laneMark ? { mark: laneMark } : {}) });
       }
       if (list.length === Object.keys(raw).length) {
         runLanes = list.sort((a, b) => a.step - b.step);
@@ -208,6 +244,8 @@ export function parseRun(repo: string, issue: IssueLike): OrchRun | null {
   // 사진 확인 대기 = 엔진 core.waitingScreenOnly(finalizing + screenAskFp 참). 라벨은 issue.labels만 읽는다(API 호출 없음).
   const screenWait: "ask" | "labeled" | null = status === "finalizing" && st?.screenAskFp
     ? ((issue.labels ?? []).some((l) => l?.name === "orch:screen-ok") ? "labeled" : "ask") : null;
+  const runMark = markOf(st);
+  const runLimits = limitsOf(st);
   const reason = status === "blocked" ? str(st?.reason) : null;
   const finalPr = num(st?.finalPr);
   const pr = num(st?.pr);
@@ -243,6 +281,9 @@ export function parseRun(repo: string, issue: IssueLike): OrchRun | null {
     planModel: str(plan.model),
     held,
     screenWait,
+    ...(runMark ? { mark: runMark } : {}),
+    ...(runLimits ? { limits: runLimits } : {}),
+    ...(plan.kind === "mockup" ? { mockup: true as const } : {}),
     lanes: runLanes,
     lanesError,
     reason,

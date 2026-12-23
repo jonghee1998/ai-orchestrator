@@ -1,4 +1,4 @@
-import type { AiJob, OrchRun, Switches } from "./model";
+import type { AiJob, OrchRun, RunLimits, Switches, WorkMark } from "./model";
 
 // Which AI is working on what right now. Pure: no I/O.
 // The engine does not store "the model in use", so it is recomputed here with a copy of
@@ -10,8 +10,23 @@ import type { AiJob, OrchRun, Switches } from "./model";
 //    left out. Exception: a run with screenWait (photo check pending) is shown on the user row even if held remains. A run or lane WITHOUT held is recomputed with the
 //    switches as they are NOW, so if the owner flipped a switch after the engine assigned the model, the shown model
 //    can differ from the one actually running.
-//  - review: the engine falls back to Opus when Codex is on but unusable (quota, login, limit); we only see the
-//    switch, so we show Codex. If codex and opus are both off nobody can review, so the run is left out.
+//  - review: reviewerOf reads the engine's own marks (codexReviewFor / claudeReviewFor / codexFallbackFor, cleared by the
+//    engine at every new review round) and the recorded Codex limit, so Opus standing in for Codex shows as Opus.
+//    A review already asked is shown as asked, whatever the switches say now. If nobody can review, the run is left out.
+//    A mockup run (OrchRun.mockup) waits only for the file check and CI, so its review is on no AI row.
+//  - implement/fix: codexBuilds recomputes the engine's pickImpl from the recorded Claude limit at the time the step was
+//    dispatched (dispatchedAt). The engine does not store who was given the work (impl is saved only when the result is
+//    posted), so this is an approximation. Remaining limits:
+//    * a Codex limit recorded after the dispatch can make the implementer wrong;
+//    * a Codex limit written only on the repo label is unknown until a review is asked; and when the label memo says
+//      "no limit" or an earlier time, the engine hands the work to Codex (limitByMemo) while state.codexLimitedUntil stays
+//      as is, so the implementer can look like Claude for the whole step;
+//    * a repo with no direct Codex login that only waits for the GitHub Codex app is not told apart;
+//    * 알려진 한계: two lanes hitting the Claude limit one after another make the engine (holdUntilLimit) overwrite the run's
+//      claudeLimitedAt with the later time, so a lane handed to Codex earlier can show as Sonnet/Opus;
+//    * 알려진 한계: another lane's clearLiftedLimit clears the run's claudeLimitedUntil / claudeLimitedAt, so a lane Codex
+//      was already working on can show as Claude (codexBuilds is then always false);
+//    These three implementer limits are pinned by tests at their current (false) value.
 
 export type AgentId = "sonnet" | "opus" | "fable" | "codex" | "user";
 export interface AgentItem { repo: string; number: number; url: string; goal: string; step: number | null; total: number; activity: string; label?: string }
@@ -66,8 +81,32 @@ export function resolveModel(model: string, sw: Pick<Switches, "sonnet" | "opus"
   return null;
 }
 
+const laterThan = (iso: string | null | undefined, ms: number): boolean => !!iso && Date.parse(iso) > ms;
+
+/** Who reviews the step now: the first rule that matches (engine: dispatchReviewOnce / evaluatePR). Missing mark/limits = empty. */
+export function reviewerOf(mark: WorkMark | undefined, limits: RunLimits | undefined, sw: Pick<Switches, "codex" | "opus">, nowMs: number = Date.now()): "codex" | "opus" | null {
+  if (mark?.claudeAsked) return "opus";
+  if (mark?.codexFailed) return sw.opus ? "opus" : null;
+  if (mark?.codexAsked) return "codex";
+  if (mark?.impl === "codex" && sw.opus && !laterThan(limits?.claudeUntil, nowMs)) return "opus";
+  if (sw.codex && !laterThan(limits?.codexUntil, nowMs)) return "codex";
+  return sw.opus ? "opus" : null;
+}
+
+/** Did Codex take the implement/fix work? Approximation of engine pickImpl at dispatch time (see Known limits). */
+export function codexBuilds(mark: WorkMark | undefined, limits: RunLimits | undefined, sw: Pick<Switches, "codex" | "codexDev">, nowMs: number = Date.now()): boolean {
+  const d = mark?.dispatchedAt ? Date.parse(mark.dispatchedAt) : NaN;
+  const at = Number.isFinite(d) ? d : nowMs;
+  if (!sw.codexDev || !sw.codex) return false;
+  if (!laterThan(limits?.claudeUntil, at)) return false;
+  if (laterThan(limits?.codexUntil, at)) return false;
+  const claudeAt = limits?.claudeAt ? Date.parse(limits.claudeAt) : NaN;
+  if (Number.isFinite(d) && Number.isFinite(claudeAt) && d < claudeAt) return false;
+  return true;
+}
+
 export function activeAgents(runs: OrchRun[], switchesByRepo: Record<string, Switches | null>,
-  jobs: (AiJob & { repo: string })[] = []): AgentRow[] {
+  jobs: (AiJob & { repo: string })[] = [], nowMs: number = Date.now()): AgentRow[] {
   const rows: AgentRow[] = AGENT_ORDER.map((agent) => ({ agent, off: false, items: [] }));
   const byId = (id: AgentId) => rows.find((r) => r.agent === id)!;
 
@@ -79,13 +118,17 @@ export function activeAgents(runs: OrchRun[], switchesByRepo: Record<string, Swi
     const sw = switchesByRepo[r.repo] ?? DEFAULT_SWITCHES;
     if (r.status === "implementing" || r.status === "fixing" || r.status === "reviewing") {
       // 동시에 도는 run은 레인마다 한 항목(대기 중인 레인 제외), 아니면 run 값 한 항목.
-      const units: { step: number | null; status: "implementing" | "reviewing" | "fixing"; retries: number }[] = r.lanes?.length
+      const units: { step: number | null; status: "implementing" | "reviewing" | "fixing"; retries: number; mark?: WorkMark }[] = r.lanes?.length
         ? r.lanes.filter((l) => !l.held)
-        : [{ step: r.step, status: r.status, retries: r.retries }];
+        : [{ step: r.step, status: r.status, retries: r.retries, mark: r.mark }];
       for (const u of units) {
         if (u.status === "reviewing") {
-          const who: AgentId | null = sw.codex ? "codex" : sw.opus ? "opus" : null;
+          if (r.mockup) continue;   // 시안은 파일 검사와 CI만 기다린다(엔진 evaluatePR은 AI 검수를 부르지 않음)
+   // 시안은 파일 검사와 CI만 기다린다(엔진 evaluatePR은 AI 검수를 부르지 않음)
+          const who = reviewerOf(u.mark, r.limits, sw, nowMs);
           if (who) byId(who).items.push({ ...base, step: u.step, activity: "검수 중" });
+        } else if (codexBuilds(u.mark, r.limits, sw, nowMs)) {
+          byId("codex").items.push({ ...base, step: u.step, activity: u.status === "implementing" ? "구현 중" : "수정 중" });
         } else {
           const m = resolveModel(pickModel(r, u.step, u.retries), sw);
           if (m === null) continue;
