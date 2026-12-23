@@ -234,7 +234,8 @@ test("2.238.0 [순서] 감사하는 사이 취소된 계획은 감사 OK·수정
   try {
     assert.deepEqual([await next("OK"), await next("REVISE")], ["go", "revise"]);
     live = issue({ body: C.composeBody(body(), C.parsePlan(body()).plan, { v: 1, issue: 7, status: "cancelled" }) });
-    assert.deepEqual([await next("OK"), await next("REVISE")], ["none", "none"]); assert.equal(posts.length, 4, "감사 글은 남김"); assert.doesNotMatch(posts[2], /자동 모드/); assert.match(posts[3], /취소된 계획이라 이어 가지 않습니다/); assert.doesNotMatch(posts[3], /다음 라운드 감사가 자동으로/);
+    assert.deepEqual([await next("OK"), await next("REVISE")], ["none", "none"]); assert.equal(posts.length, 4, "감사 글은 남김"); assert.doesNotMatch(posts[2], /자동 모드/); assert.match(posts[3], /취소됐거나 닫힌 계획이라 이어 가지 않습니다/); assert.doesNotMatch(posts[3], /다음 라운드 감사가 자동으로/);
+    live = { ...live, state: "closed" }; assert.deepEqual([await next("OK"), await next("REVISE")], ["none", "none"], "자동 계획은 취소하면 Issue가 닫힘"); assert.match(posts.at(-1), /취소됐거나 닫힌 계획/); live = issue({ state: "closed" }); assert.deepEqual([await next("OK"), await next("REVISE")], ["none", "none"], "그냥 닫힌 계획도");
     // 취소 라벨만 붙고 아직 상태를 못 적은 때 · 취소된 다른 계획(#3)의 본문을 복사해 만든 새 계획
     live = issue({ labels: [{ name: "orch:cancel" }] }); assert.deepEqual([await next("OK"), await next("REVISE")], ["none", "none"]);
     live = issue({ body: C.composeBody(body(), C.parsePlan(body()).plan, { v: 1, issue: 3, status: "cancelled" }) }); assert.deepEqual([await next("OK"), await next("REVISE")], ["go", "revise"], "복사한 옛 상태는 이 계획의 취소가 아님");
