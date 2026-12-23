@@ -3337,6 +3337,9 @@ async function reviewPublish() {
   log(`${reviewer} review ${verdict} for ${sha.slice(0, 7)}`);
 }
 
+/** 시험용(2.205.0): 주간 사용량 기록을 넣는다 — 흐름 시험이 일찍 풀린 한도 메모를 다루려고. 엔진은 시작 때 applyWeeklyLock으로만 채운다. */
+export const setWeekReadingForTest = (r) => { WEEK_READING = r ?? null; };
+
 export const commands = { event: onEvent, prepare, commit: commitAndPush, publish, watchdog, "review-prepare": reviewPrepare, "review-publish": reviewPublish };
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
