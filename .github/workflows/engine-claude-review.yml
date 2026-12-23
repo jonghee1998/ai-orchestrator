@@ -269,6 +269,12 @@ jobs:
         if: always() && steps.prep.outputs.skip != 'true' && inputs.reviewer != 'codex'
         continue-on-error: true
         run: node "$RUNNER_TEMP/orch/tool-time.mjs" report
+      - name: Detect Claude usage limit (reset time, 2.201.0)
+        # 구현 잡과 같은 판단(limit.mjs): 검수 Claude가 사용량 한도로 바로 끝났으면 풀리는 시각을 판정 댓글에 남겨, 엔진이 멈추지 않고 그때까지 기다린다.
+        id: limit
+        if: always() && steps.prep.outputs.skip != 'true' && inputs.reviewer != 'codex'
+        continue-on-error: true
+        run: node "$RUNNER_TEMP/orch/limit.mjs" "$RUNNER_TEMP/claude-execution-output.json"
       - name: Post verdict
         if: always() && steps.prep.outputs.skip != 'true'
         run: node "$RUNNER_TEMP/orch/main.mjs" review-publish
@@ -281,6 +287,7 @@ jobs:
           CODEX_OK: ${{ steps.codex.outputs.ok }}
           CODEX_NOTE: ${{ steps.codex.outputs.note }}
           CODEX_LIMIT_UNTIL: ${{ steps.codex.outputs.limit_until }}
+          CLAUDE_LIMIT_UNTIL: ${{ steps.limit.outputs.until }}
           TOOLS: ${{ steps.tools.outputs.tools }}
       - name: Wake the orchestrator for this PR
         if: always() && steps.prep.outputs.skip != 'true'

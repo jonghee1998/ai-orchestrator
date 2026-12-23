@@ -7036,3 +7036,45 @@ test("2.198.0 [버그] 대기 안내에는 진행 중인 계획 중 실제로 �
   assert.match(C.stillWaitingText(1, [2], "시작", 2, "cap"), /#2이 동시 상한\(2\)을 채우고 있어/);
   assert.match(C.stillWaitingText(1, [2, 3], "시작", 2), /#2, #3과 바꾸는 경로가 겹쳐 .*그 계획들이 끝나면 시작/);
 });
+
+test("2.201.0 [시간] Claude 대체 검수가 사용량 한도로 판정 없이 끝나면 다시 시도·중단하지 않고 풀리는 시각까지 기다렸다 새로 검수(퀀트 #714)", async () => {
+  // 재발 방지: 12-23 퀀트 #714 — 5시간 한도에 걸린 검수가 0.3초 만에 끝났는데 '판정 없음'으로 한 번 더 시도한 뒤 멈춰 사람이 다시 붙여야 했다.
+  closeOthers();
+  const issue = db.newIssue(plan(1));
+  const n = issue.number;
+  await fire("issues", { action: "labeled", label: { name: "orch:go" }, sender: { login: "o" }, issue });
+  db.refs[C.stepBranch(n, 1)] = sha("9");
+  await publish(n, "implement", 1);
+  const pr = state(n).pr;
+  ciPass(sha("9"));
+  await codexDirectSays(pr, sha("9"), "ERROR");
+  const before = db.reviews.length;
+  const until = new Date(Date.now() + 3600e3).toISOString();
+  db.addComment(pr, C.claudeReviewComment({ sha: sha("9"), verdict: "ERROR", summary: "s", findings: [], runUrl: "u", reviewer: "claude", limitUntil: until }), ACTIONS);
+  await fire("workflow_run", { workflow: { name: "claude-review" }, workflow_run: { name: `claude-review #0 pr ${pr}`, display_title: `claude-review #0 pr ${pr}`, conclusion: "success" } });
+  assert.equal(state(n).status, "reviewing", "멈추지 않음");
+  assert.equal(state(n).held?.reason, "Claude 사용량 한도");
+  assert.equal(state(n).claudeLimitedUntil, until);
+  assert.equal(state(n).claudeReviewFor, null, "요청을 잊어 풀린 뒤 새로 검수");
+  assert.equal(db.reviews.length, before, "한도 중에는 다시 시도하지 않음");
+  assert.match(db.comments[n].at(-1).body, /사용량 한도에 걸렸습니다.*다시 검수/);
+  // 한도 중 순찰·이벤트가 다시 봐도 검수를 부르지 않고, 순찰 R5(구현·수정 대기 이어 가기)가 구현을 다시 맡기지 않음
+  const work = db.dispatches.length;
+  await fire("schedule", {}).catch(() => {});
+  assert.equal(db.dispatches.length, work, "검수 대기는 구현을 다시 돌리지 않음");
+  await ciDone(pr);
+  assert.equal(db.reviews.length, before);
+  assert.equal(state(n).status, "reviewing");
+  // 한도가 풀리면 새 Claude 검수를 부르고, 옛 ERROR는 읽지 않음
+  const st = state(n);
+  db.issues[n].body = db.issues[n].body.replace(C.stateMarker(st), C.stateMarker({ ...st, claudeLimitedUntil: new Date(Date.now() - 1000).toISOString(), held: { ...st.held, until: new Date(Date.now() - 1000).toISOString() } }));
+  await later();
+  await ciDone(pr);
+  assert.equal(db.reviews.length, before + 1, "풀린 뒤 새 검수 한 번");
+  assert.notEqual(db.reviews.at(-1).reviewer, "codex", "Claude 검수(Codex는 한도)");
+  assert.equal(state(n).held ?? null, null, "대기 해제");
+  await claudeReviewSays(pr, sha("9"), "PASS");
+  assert.equal(state(n).status, "finalizing");
+  // 한도 시각이 없는 ERROR는 예전처럼(다시 시도 → 중단): 위 'fallback review ERROR' 테스트가 지킴
+  assert.match(C.claudeReviewComment({ sha: "a".repeat(40), verdict: "ERROR", summary: "s", findings: [], runUrl: "u", limitUntil: until }), /Claude 사용량 한도:.*다시 검수/);
+});
