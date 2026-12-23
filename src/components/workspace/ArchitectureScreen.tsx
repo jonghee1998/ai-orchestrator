@@ -60,7 +60,7 @@ const PROCESS: Stage[] = [
   { name: "감사 · 시작", owner: "Codex → PM", out: "감사 의견 · 자동 orch:go", control: "최대 3회, 지적은 PM이 반영 · 자동 모드면 OK·고칠 것 없음 판단·마지막 라운드(반영 결과와 상관없이) 때 재감사 없이 시작 · OFF면 사용자 승인" },
   { name: "스텝 실행", owner: "엔진 → 구현 AI", out: "스텝 PR", control: "구현 모델은 스텝이 바꿀 파일로 고름 · 독립 검수 + CI, 실패 시 최대 3회 자동 수정 · 2회 실패 시 Opus 승격" },
   { name: "통합", owner: "엔진", out: "최종 PR + 완공 보고서", control: "충돌 자동 정리(패치노트) · 위험 판정" },
-  { name: "반영 · 배포", owner: "엔진 → deploy 워크플로", out: "main 반영 → (10건마다) Vercel", control: "엔진은 main 반영까지(임시 통과는 Claude 재검수 · 자동 모드면 자동 반영(화면이 바뀐 계획은 사진 확인 뒤)) · 운영 배포는 deploy 워크플로가 main 10건마다(수동 즉시 가능)" },
+  { name: "반영 · 배포", owner: "엔진 → deploy 워크플로", out: "main 반영 → (10건마다 · 화면 변경은 바로) Vercel", control: "엔진은 main 반영까지(임시 통과는 Claude 재검수 · 자동 모드면 자동 반영(화면이 바뀐 계획은 사진 확인 뒤)) · 운영 배포는 deploy 워크플로가 main 10건마다(화면 변경은 바로, 수동 즉시 가능)" },
   { name: "단계 넘기기", owner: "Codex → PM", out: "단계 통합 검수", control: "빠진 것이 있으면 그것부터 계획, 없을 때만 다음 단계" },
 ];
 
@@ -83,7 +83,7 @@ const CONTROLS: [string, string][] = [
   ["재시도 · 승격", "스텝마다 최대 3회 자동 수정, 2회 실패하면 Opus로 올림. 그래도 안 되면 멈추고 PM이 원인 보고."],
   ["보호 파일", "구현 AI는 .github · scripts/orch(엔진)를 고칠 수 없음. 고치면 푸시가 거부됨."],
   ["스위치", "Sonnet · Opus · Fable · Codex · Codex 개발 대체 · 자동 모드 ON/OFF, 일시정지. 끄면 새로 맡기는 일만 막고, 계획 다음 단계·새 계획 쓰기도 다시 켤 때까지 기다림."],
-  ["자동 계획 상한", "하루 8개, 열린 계획 · 진행 · 중단된 run이 있으면 새 계획을 쓰지 않음."],
+  ["자동 계획 상한", "하루 8개, 열린 계획 · 진행 · 중단된 run(자동 재개 시도 중)이 있으면 새 계획을 쓰지 않음. 단 끝나는 중인 계획 하나뿐이면 다음 계획을 미리 쓰고, 사람 판단 대기 run은 막지 않음."],
   ["비밀 정보", "토큰 · 비밀번호는 GitHub · Vercel 비밀 설정에만. 코드 · 로그 · 테스트에 넣지 않음."],
   ["작업 한도", "구현 1회당 150동작. 무한 반복을 막는 안전장치."],
 ];
@@ -91,10 +91,10 @@ const CONTROLS: [string, string][] = [
 const ROUTINES: [string, string][] = [
   ["이벤트 즉시", "PR · 검수 · CI · 머지 결과가 나오면 엔진이 바로 다음 단계로, run이 끝나면 다음 계획"],
   ["매시 7·27·47분", "엔진 순찰: 멈춘 작업 재시도 · 최종 PR 충돌 확인 · 할 일 없으면 다음 계획 요청 (GitHub이 건너뛰면 허브 지킴이가 대신 깨움)"],
-  ["멈추면 바로", "자동 모드·Codex 켜짐일 때 Codex PM 이 바로 원인 진단 → 자동으로 풀 수 있으면 계획에 [PM 지시]를 붙여 재개(run당 3회), 아니면 Issue 에 사람 판단 요청. 최종 PR 문제·3회 소진·모드 꺼짐은 사람 판단"],
+  ["멈추면 바로", "자동 모드일 때 Codex PM 이 바로 원인 진단(Codex를 못 쓰면 Opus가 대신) → 자동으로 풀 수 있으면 계획에 [PM 지시]를 붙여 재개(run당 3회), 아니면 Issue 에 사람 판단 요청. 최종 PR 문제·3회 소진·모드 꺼짐은 사람 판단"],
   ["한도 해제 시각", "허브 지킴이(scripts/keeper.mjs)가 한도가 풀리는 시각에 순찰을 깨워 이어감 (재검수 · Codex 대체 OFF일 때)"],
   ["사용량", "Claude · Codex 남은 사용량 자동 확인, 상황판에서 즉시 확인 가능"],
-  ["10건마다", "main에 10건 쌓이면 Vercel 운영 배포 (수동 즉시 배포도 가능)"],
+  ["10건마다", "main에 10건 쌓이면 Vercel 운영 배포 (화면 변경은 바로, 수동 즉시 배포도 가능)"],
   ["매일 08:29", "건강검진: 지킴이가 3시간마다 부르고 매일 08:29 cron은 받침. 모든 프로젝트의 열린 알림 · 엔진 호출 파일 · 오래 멈춘 계획을 [health] Issue에, 지난 하루 상황별 속도·토큰 사용을 [speed] Issue에"],
   ["월·목 12:17", "Codex 로그인 유지: 7일 안 쓰면 지워지는 로그인 캐시를 미리 씀"],
 ];
@@ -105,7 +105,7 @@ const REPO_SETTINGS: [string, string][] = [
   ["필수 검사", "ai-orchestrator: test · screens / Personal-dashboard: test · screens · db · pii / Quant-Auto-Trade: test · pii · screens · db / ai-teaching: test · pii · screens · db"],
   ["main 규칙", "자동 머지 허용 · 필수 검사 통과해야 반영 · 브랜치 삭제 금지 · 강제 push 금지"],
   ["Codex 앱", "저장소 Code review 켜짐. Actions의 Codex는 로그인을 캐시에 암호화해 씀"],
-  ["멈춤 해제", "pm-unblock 워크플로: 중단되면 바로 Codex 가 PM 대리로 진단, 풀 수 있으면 재개 (자동 모드·Codex 켜짐, 최종 PR 문제 제외)"],
+  ["멈춤 해제", "pm-unblock 워크플로: 중단되면 바로 Codex 가 PM 대리로 진단(Codex를 못 쓰면 Opus가 대신), 풀 수 있으면 재개 (자동 모드, 최종 PR 문제 제외)"],
 ];
 type Tool = { name: string; role: string; where: string; how: string[]; files: string };
 const TOOLS: Tool[] = [
@@ -116,7 +116,7 @@ const TOOLS: Tool[] = [
     how: [
       "[plan] Issue가 열리거나 계획이 바뀌면 자동 감사 (plan-review)",
       "코드 일치 · 스텝 분할 · 완료 기준 · 위험 · 모델 선택 점검 → Issue 댓글",
-      "최대 3라운드, 승인하면 멈춤. Codex를 못 쓰면 Opus + planner · architect가 대신",
+      "최대 3라운드, 승인하면 멈춤. Codex를 못 쓰면 Opus가 대신",
     ],
     files: ".github/workflows/plan-review.yml · scripts/orch/plan-review.mjs",
   },
@@ -133,15 +133,14 @@ const TOOLS: Tool[] = [
   },
   {
     name: "ECC (Everything Claude Code)",
-    role: "구현 · 검수 보조",
-    where: "구현 · 검수 · 계획",
+    role: "구현 보조",
+    where: "구현",
     how: [
       "구현: verification-loop로 끝내기 전 타입 · 테스트 · 빌드 자체 검증, tdd-workflow로 테스트 먼저",
       "빌드 오류: build-error-resolver · react-build-resolver",
-      "검수(Opus 대체 시): code · security · typescript · react-reviewer",
-      "계획: planner · architect (PM 전용) · 쓴 도구는 PR과 완공 보고서에 기록",
+      "쓴 도구는 PR과 완공 보고서에 기록",
     ],
-    files: ".claude/skills · .claude/agents · ecc/ecc.lock.json (2.2.3, 10개)",
+    files: ".claude/skills · .claude/agents · ecc/ecc.lock.json (2.2.3, 4개)",
   },
   {
     name: "Impeccable",

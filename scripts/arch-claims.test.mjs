@@ -186,10 +186,9 @@ test("구조 탭 스위치 줄: 이름 = readSwitches 키에서 lock을 뺀 7개
   const row = controlRow("스위치");
   assert.ok(row, "'스위치' 줄이 있음");
   const names = row.split(". ")[0];   // 첫 문장: 이름 나열 (뒤는 '끄면 …' 설명)
-  for (const label of Object.values(SWITCH_LABEL)) assert.ok(names.includes(label), `스위치 줄에 '${label}'`);
   const listed = names.split(/\s*[·,]\s*/).map((x) => x.replace(/ ON\/OFF$/, "").trim()).filter(Boolean);
-  const allowed = new Set(Object.values(SWITCH_LABEL));
-  for (const x of listed) assert.ok(allowed.has(x), `스위치 줄에 표에 없는 이름 '${x}'`);
+  // 2.243.2: includes로 보면 'Codex'가 'Codex 개발 대체'의 일부로 맞았다 — 이름 하나하나를 정렬해 표와 통째로 비교(빠짐·중복·모르는 이름 모두 실패)
+  assert.deepEqual([...listed].sort(), Object.values(SWITCH_LABEL).sort(), "스위치 줄 이름 7개 = SWITCH_LABEL 값(빠짐·중복·모르는 이름 없음)");
   assert.ok(!screen.includes("시간대"), "작업 시간대는 엔진 2.104.0에서 없앰");
 });
 
@@ -229,6 +228,63 @@ test("구조 탭: 화면 변경 계획의 사진 확인(orch:screen-ok) 문장�
   assert.ok(row.includes("사진이 전과 똑같으면 생략"), "전후 사진이 같으면 생략(엔진 2.217.0)");
   assert.equal([...screen.matchAll(/화면이 바뀐 계획은 사진 확인/g)].length, 3, "KPI·반영 단계·자동 모드 줄");
   assert.ok(svg("LAYER3_SVG").includes("화면 변경은 사진 확인"), "3층 그림");
+});
+
+// 2.243.2: 구조 탭의 나머지 문장도 엔진과 대조(독립 검수 지적 — 없어진 보조 에이전트·배포·PM 대리·계획 미리 쓰기).
+const eccFiles = () => JSON.parse(read("ecc/ecc.lock.json")).files;
+const toolRow = (name) => new RegExp(`name: "${name}"[\\s\\S]*?files: "([^"]*)"`).exec(screen)?.[0] ?? "";
+
+test("구조 탭 ECC 카드: 개수 = ecc.lock.json files, 없어진 에이전트 이름 금지", () => {
+  const card = toolRow("ECC \\(Everything Claude Code\\)");
+  assert.ok(card, "ECC 카드가 있음");
+  assert.ok(card.includes(`(2.2.3, ${eccFiles().length}개)`), `ecc.lock.json files ${eccFiles().length}개`);
+  const agents = eccFiles().filter((f) => f.dest.startsWith(".claude/agents/")).map((f) => path.basename(f.dest, ".md")).sort();
+  assert.deepEqual(fs.readdirSync(path.join(root, ".claude/agents")).map((f) => f.replace(/\.md$/, "")).sort(), agents, "남은 에이전트 = lock의 에이전트");
+  for (const gone of ["code-reviewer", "security-reviewer", "typescript-reviewer", "react-reviewer", "planner", "architect", "code · security"]) {
+    const re = new RegExp(`(?<![\\w-])${gone}(?![\\w-])`);   // 'architect'가 'ArchitectureScreen'에 걸리지 않게
+    assert.ok(!re.test(screen), `화면에 없어진 에이전트 '${gone}'`);
+    assert.ok(!re.test(diagrams), `그림에 없어진 에이전트 '${gone}'`);
+  }
+  for (const a of agents) assert.ok(card.includes(a), `남은 에이전트 '${a}'가 카드에`);
+  assert.ok(card.includes("쓴 도구는 PR과 완공 보고서에 기록"));
+  assert.match(read("scripts/orch/plan-review.mjs"), /planner·architect 보조 에이전트 안내 제거/, "엔진이 제거를 적고 있음");
+  assert.match(screen, /최대 3라운드, 승인하면 멈춤\. Codex를 못 쓰면 Opus가 대신"/);
+});
+
+test("구조 탭 운영 배포: 화면 변경은 바로 (deploy.yml screen-changed)", () => {
+  assert.match(read(".github/workflows/deploy.yml"), /\[ "\$screen" = "true" \]/, "deploy.yml이 화면 변경이면 바로 배포");
+  assert.match(/\["10건마다", "([^"]*)"\]/.exec(screen)?.[1] ?? "", /화면 변경은 바로/);
+  const stage = /name: "반영 · 배포"[^\n]*/.exec(screen)?.[0] ?? "";
+  assert.equal([...stage.matchAll(/화면 변경은 바로/g)].length, 2, "반영·배포 줄: 산출물·통제");
+  assert.ok(svg("LAYER3_SVG").includes("화면 변경은 바로"), "3층 그림");
+  assert.ok(svg("DEPLOY_SVG").includes("화면 변경은 바로"), "배포 그림");
+});
+
+test("구조 탭 멈춤 진단: Codex를 못 쓰면 Opus가 같은 자리 (pm-unblock)", () => {
+  assert.match(read("scripts/orch/pm-unblock.mjs"), /if \(!codex && !opus\) return \{ skip: true/, "Codex·Opus 모두 꺼졌을 때만 건너뜀");
+  assert.match(read(".github/workflows/engine-pm-unblock.yml"), /Claude \(Opus\) takes the same PM seat/);
+  for (const row of [/\["멈추면 바로", "([^"]*)"\]/, /\["멈춤 해제", "([^"]*)"\]/]) {
+    const t = row.exec(screen)?.[1] ?? "";
+    assert.ok(t.includes("Codex를 못 쓰면 Opus가 대신"), `${row} 줄에 Opus 대신`);
+    assert.ok(!t.includes("Codex 켜짐"), "2.14.0 이전 조건 'Codex 켜짐' 금지");
+  }
+});
+
+test("구조 탭 자동 계획 상한: 미리 쓰기·사람 판단 대기 예외 (plan-next)", () => {
+  const planNext = read("scripts/orch/plan-next.mjs");
+  assert.match(planNext, /nearlyDone/, "끝나는 중인 계획 하나면 미리 씀");
+  assert.match(planNext, /state\(i\) === "parked"/, "사람 판단 대기 run은 막지 않음");
+  const t = /\["자동 계획 상한", "([^"]*)"\]/.exec(screen)?.[1] ?? "";
+  assert.ok(t.includes(`하루 ${DEFAULT_DAILY_CAP}개`));
+  assert.ok(/끝나는 중인 계획 하나뿐이면 다음 계획을 미리 쓰/.test(t), "미리 쓰기 예외");
+  assert.ok(t.includes("사람 판단 대기 run은 막지 않음"), "사람 판단 대기 예외");
+});
+
+test("구조 탭: 화면 테스트(run.mjs) 기대 문구가 화면 소스에 있음", () => {
+  const line = read("scripts/screens/run.mjs").split("\n").find((l) => l.includes('"자동으로 풀 수 있으면"')) ?? "";
+  const texts = [...line.matchAll(/"([^"]+)"/g)].map((m) => m[1]).filter((x) => x !== "getByText");
+  assert.ok(texts.length >= 10, line);
+  for (const x of texts) assert.ok(screen.includes(x) || diagrams.includes(x), `run.mjs가 기다리는 '${x}'가 구조 탭 소스에 없음`);
 });
 
 test("ui.tsx에 안 쓰는 배지 컴포넌트가 없음", () => {
