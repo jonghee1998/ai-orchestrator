@@ -33,7 +33,7 @@ test("허브와 같은 외부 디자인 스킬(.claude/skills/impeccable)은 건
   assert.equal(scan([{ file: ".claude/skills/other/SKILL.md", line: 1, text: phone }]).length, 1);
 });
 
-test("2.203.0 [경계] 붙여 쓴 16자리는 검산이 맞는 것만 카드번호: 앞에 0을 채운 값·시각·검산이 틀린 값은 통과, 시험용으로 공개된 카드번호는 잡음(ai-teaching #322 오탐)", () => {
+test("2.204.0 [경계] 붙여 쓴 16자리는 검산이 맞는 것만 카드번호: 앞에 0을 채운 값·시각·검산이 틀린 값은 통과, 시험용으로 공개된 카드번호는 잡음(ai-teaching #322 오탐)", () => {
   // 값은 이 파일에 그대로 적지 않고 이어 붙인다(카드 회사가 공개한 시험 번호).
   for (const v of [["4111", "1111", "1111", "1111"], ["5555", "5555", "5555", "4444"]].map((p) => p.join(""))) {
     assert.equal(looksLikeCard(v), true);

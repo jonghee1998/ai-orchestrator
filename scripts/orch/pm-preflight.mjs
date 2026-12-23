@@ -10,7 +10,7 @@
 //   1) doc-sync.mjs를 base 기준으로 그대로 돌린다(main 대상처럼 엄격: 영향 규칙·구조 지도·새 화면·환경변수).
 //   2) impact-map 영향 규칙 위반을 따로 뽑아 '어느 문서를 같이 고쳐야 하는지' 한 줄씩 보여 준다(doc-sync.impactViolations 그대로).
 //   3) 바뀐 파일을 이름·경로로 읽는 기존 테스트 파일을 찾는다. node로 바로 도는 것(.test.mjs/.test.js)은 돌리고,
-//      .test.ts는 tsconfig.test.json이 있으면 임시 폴더에 빌드해 같이 돌린다(2.203.0). 파이썬(test_*.py)은 이름만 알린다(CI가 돌림).
+//      .test.ts는 tsconfig.test.json이 있으면 임시 폴더에 빌드해 같이 돌린다(2.204.0). 파이썬(test_*.py)은 이름만 알린다(CI가 돌림).
 //   4) 변경 기록(docs/changes/<번호>.json, 있는 저장소만): 새 기록의 형식·번호·같이 고친 문서(changes.changeErrors, CI doc-sync와 같은 함수).
 //      옛 패치노트 배열(src/lib/patchnotes.ts)에는 더 쓰지 않는다(2.196.0).
 // 이 파일은 scripts/orch/ 에 있어 모든 프로젝트에 같은 내용으로 설치된다(없는 파일·설정은 건너뜀).
@@ -26,7 +26,7 @@ import { changeErrors, cmpVersion, isChangePath, maxVersion, takenVersions, CHAN
 import { parseCases, checkCases, summaryNote, isCodeFile, diffCodeLines, stickySites, shapeSites, CASES_FILE, notOwnCode } from "./case-check.mjs";
 
 /**
- * 2.203.0: PR을 열기 전에 새 AI에게 줄 검수 지시 — 합치기 전 검수(pm-merge.pmReviewPrompt)와 같은 글. 비교 기준만 base로 바꾸고, CI는 아직 안 돌았으므로 그렇게 적는다.
+ * 2.204.0: PR을 열기 전에 새 AI에게 줄 검수 지시 — 합치기 전 검수(pm-merge.pmReviewPrompt)와 같은 글. 비교 기준만 base로 바꾸고, CI는 아직 안 돌았으므로 그렇게 적는다.
  * 12-23 허브 엔진 PR은 되돌아올 때마다 고치고 CI와 검수를 다시 돌리는 데 10분쯤 썼다(#918 네 번 이상). 같은 지시로 먼저 보면 그 지적이 PR 밖에서 나온다.
  */
 export function selfReviewPrompt({ base = "origin/main", title = "", records = [], cases = "", line = "" } = {}) {
@@ -60,11 +60,11 @@ export function testsReferencing(changed, files, read) {
   return [...out].sort();
 }
 
-/** 2.203.0: 빌드가 필요한 테스트(.test.ts)를 만들어 두는 임시 폴더(.orch/는 커밋되지 않음). node_modules를 찾을 수 있게 저장소 안에 둔다. */
+/** 2.204.0: 빌드가 필요한 테스트(.test.ts)를 만들어 두는 임시 폴더(.orch/는 커밋되지 않음). node_modules를 찾을 수 있게 저장소 안에 둔다. */
 export const TS_BUILD_DIR = ".orch/preflight-build";
 
 /**
- * 2.203.0: 관련 .test.ts를 빌드해 돌릴 수 있게 만든다. 전에는 '빌드가 필요해 안 돌림'으로 넘겨, 패치노트·문서 테스트가 합친 뒤 main에서야
+ * 2.204.0: 관련 .test.ts를 빌드해 돌릴 수 있게 만든다. 전에는 '빌드가 필요해 안 돌림'으로 넘겨, 패치노트·문서 테스트가 합친 뒤 main에서야
  * 실패했다(12-20~22 main CI 실패 13번). tsconfig.test.json과 tsc가 있는 저장소만. 이 폴더 설정이 안 넣는 테스트는 left로 돌려준다.
  * @returns {{ built: string[], left: string[], error: string|null }} built: node --test로 돌릴 .js(저장소 기준 경로)
  */
@@ -82,7 +82,7 @@ export function buildTsTests(cwd, tests) {
 }
 
 /**
- * 2.203.0: 문서·코드에 새로 적은 '엔진 2.x.y'가 기록에 없는 새 번호면 그 번호들. 번호를 다시 받으며 한 곳을 안 고친 것(#914 검수: 매뉴얼에 없는 2.195.0).
+ * 2.204.0: 문서·코드에 새로 적은 '엔진 2.x.y'가 기록에 없는 새 번호면 그 번호들. 번호를 다시 받으며 한 곳을 안 고친 것(#914 검수: 매뉴얼에 없는 2.195.0).
  * known: 지금 있는 번호 전부, own: 이번에 더한 기록 번호. 변경마다 기록 파일을 쓰기 시작한 뒤(RECORDS_FROM)의 번호와 이미 쓴 가장 큰 번호보다 큰 것을 본다
  * (그 전 옛 번호는 그대로). 큰 번호가 다르면(계획만 말하는 3.0 등) 보지 않는다.
  */

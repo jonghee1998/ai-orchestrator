@@ -1613,7 +1613,7 @@ test("주간 잠금 대기 제외: tick 저장", async () => {
   assert.equal(failIssues(m.hr).length, 1);
 });
 
-test("2.203.0 [없음·실패·되풀이] 엔진이 통과하면 앞선 중단 알림만 닫음: 다른 Issue·PR은 그대로, 읽기·닫기가 실패해도 통과 처리는 그대로", async () => {
+test("2.204.0 [없음·실패·되풀이] 엔진이 통과하면 앞선 중단 알림만 닫음: 다른 Issue·PR은 그대로, 읽기·닫기가 실패해도 통과 처리는 그대로", async () => {
   const fs = await import("node:fs");
   const { closeStops, STOP_TITLE } = await import("./canary.mjs");
   const calls = [];

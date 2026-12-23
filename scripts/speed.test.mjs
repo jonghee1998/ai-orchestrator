@@ -278,7 +278,7 @@ test("2.188.0 화면 시안(screen)·재개 기록(merged) 스텝은 'Codex 한�
 });
 
 // 재발 방지: 12-20 08:07, 12-21 11:26, 12-22 09:57에 돈 기록 셋의 창이 3시간 19분 비고 1시간 29분 겹쳤다('도는 때부터 24시간 앞').
-test("2.203.0 [순서·겹침·되풀이] 속도 기록의 하루는 한국 시간 08시로 고정: 언제 돌아도 창이 이어지고, 놓친 날은 따로 채우고, 이미 쓴 날은 다시 안 씀", () => {
+test("2.204.0 [순서·겹침·되풀이] 속도 기록의 하루는 한국 시간 08시로 고정: 언제 돌아도 창이 이어지고, 놓친 날은 따로 채우고, 이미 쓴 날은 다시 안 씀", () => {
   const kst = (s) => Date.parse(`${s}+09:00`);
   const rec = (day, created) => ({ body: `${SPEED_MARK}{} -->\n### ⏱ 단계별 시간 ${day}\n`, created_at: created });
   const iso = (w) => w.map((x) => [x.day, new Date(x.since).toISOString(), new Date(x.until).toISOString()]);
@@ -298,7 +298,7 @@ test("2.203.0 [순서·겹침·되풀이] 속도 기록의 하루는 한국 시�
   assert.deepEqual(dueWindows([{ body, created_at: "2026-12-25T00:00:00Z" }], kst("2026-12-23T09:00:00")), []);
 });
 
-test("2.203.0 [실패·경로] 속도 기록: 남이 단 같은 모양의 댓글과 앞날 기록은 무시하고, 못 읽은 저장소가 있는 날의 토큰 합은 평소 값에서 뺌", async () => {
+test("2.204.0 [실패·경로] 속도 기록: 남이 단 같은 모양의 댓글과 앞날 기록은 무시하고, 못 읽은 저장소가 있는 날의 토큰 합은 평소 값에서 뺌", async () => {
   const { previousComments, prevTokenTotals: totals } = await import("./speed.mjs");
   const kst = (s) => Date.parse(`${s}+09:00`), bot = { login: "github-actions[bot]", id: 41898282, type: "Bot" };
   const rec = (day, user, data = {}) => ({ user, body: `${SPEED_MARK}${JSON.stringify(data)} -->\n### ⏱ 단계별 시간 ${day}\n`, created_at: "2026-12-22T00:00:00Z" });

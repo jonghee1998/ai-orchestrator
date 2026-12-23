@@ -335,7 +335,7 @@ test("branch-less ordinary failures (2.94.4): not grouped, never asked, stay fai
   const since = NOW - 86400_000;
   // 2.144.3: 실제 성공 실행 목록. h = 성공 시각(묶음 at보다 늦게), branch = 성공한 브랜치
   const succ = (n, wf = 12, branch = "pm/c", h = 0.5) => ({ total_count: n, workflow_runs: n ? [{ id: 9000 + wf, workflow_id: wf, head_branch: branch, conclusion: "success", created_at: at(h) }] : [] });
-  const counting = (db) => { const g = fakeGh(db); const inner = g.get; g.n = 0; g.get = async (p) => { if (!p.includes("/workflows/ci.yml/runs")) g.n++; return inner(p); }; return g; };   // main 마지막 검사(2.203.0)는 회복 확인이 아님
+  const counting = (db) => { const g = fakeGh(db); const inner = g.get; g.n = 0; g.get = async (p) => { if (!p.includes("/workflows/ci.yml/runs")) g.n++; return inner(p); }; return g; };   // main 마지막 검사(2.204.0)는 회복 확인이 아님
   const q = (wf, h, branch) => `/repos/o/q/actions/workflows/${wf}/runs?${branch ? `branch=${encodeURIComponent(branch)}&` : ""}status=success&created=${encodeURIComponent(`>=${at(h)}`)}&per_page=1`;
   // A
   const a = [run(1, 12, null, "failure", 5), run(2, 12, undefined, "failure", 4), run(3, 12, "", "failure", 3)];
@@ -1781,8 +1781,8 @@ test("2.193.0 [실패] 유일한 빨강(멈춘 계획)이 읽기 실패로 노�
   assert.equal(decideNotify({ level: "yellow", notifiedDay: kstDay(day), toldKeys: ["blocked:o/q#693@t1"] }, "red", day + 86400_000, ["blocked:o/q#693@t1"]), "red");
 });
 
-// 2.203.0: 일시정지를 막 풀면 저장소 넷이 모두 '순찰 4/72회 — 절반도 못 돎'으로 주인을 불렀다(2026-12-18 09:36, 12-22 09:57 KST).
-test("2.203.0 [순서·실패] 막 풀린 일시정지는 멈춘 시간을 빼고 셈: 12-22 실제 기록이면 조용, 풀린 뒤에도 안 돌면 빨강, 기록을 못 읽으면 예전 기준", async () => {
+// 2.204.0: 일시정지를 막 풀면 저장소 넷이 모두 '순찰 4/72회 — 절반도 못 돎'으로 주인을 불렀다(2026-12-18 09:36, 12-22 09:57 KST).
+test("2.204.0 [순서·실패] 막 풀린 일시정지는 멈춘 시간을 빼고 셈: 12-22 실제 기록이면 조용, 풀린 뒤에도 안 돌면 빨강, 기록을 못 읽으면 예전 기준", async () => {
   const { readPauses } = await import("./health.mjs");
   const { patrolLow } = await import("./orch/pause-log.mjs");
   const now = Date.parse("2026-12-22T00:57:12Z");
@@ -1800,8 +1800,8 @@ test("2.203.0 [순서·실패] 막 풀린 일시정지는 멈춘 시간을 빼�
   assert.equal(judgeRepo({ repo: "o/a", patrol: 4 }).level, "red", "기록이 없으면 고장으로 봄");
 });
 
-// 2.203.0: 12-20~22 허브 main 검사가 13번 실패하는 동안 알림이 없었고, 12-23 ai-teaching main은 8시간 넘게 빨간 채였다.
-test("2.203.0 [실패·경계·없음] main 자동 검사가 실패한 채면 3시간 전엔 노랑, 딱 3시간부터 빨강 — 처음 실패한 때부터 세고, 성공하면 사라짐, ci.yml이 없으면 조용", async () => {
+// 2.204.0: 12-20~22 허브 main 검사가 13번 실패하는 동안 알림이 없었고, 12-23 ai-teaching main은 8시간 넘게 빨간 채였다.
+test("2.204.0 [실패·경계·없음] main 자동 검사가 실패한 채면 3시간 전엔 노랑, 딱 3시간부터 빨강 — 처음 실패한 때부터 세고, 성공하면 사라짐, ci.yml이 없으면 조용", async () => {
   const { mainCiFailure } = await import("./health.mjs");
   const now = Date.parse("2026-12-23T06:00:00Z");
   const run = (id, created_at, conclusion) => ({ id, created_at, conclusion, html_url: `u${id}`, display_title: "[orch] a|b" });

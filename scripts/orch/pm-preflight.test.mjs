@@ -268,7 +268,7 @@ test("2.183.1 [버그] pm-preflight: 패치노트 새 줄에 공백 없이 '·'�
 });
 
 // 재발 방지: 12-20~22 허브 main 검사 13번 실패 — 패치노트·문서 테스트(.test.ts)를 '빌드가 필요해 안 돌림'으로 넘겨 합친 뒤에야 드러남.
-test("2.203.0 [실패·없음·경로] pm-preflight: 관련 .test.ts도 빌드해 돌림 — 깨지면 ❌, 빌드가 안 되면 ❌, tsc나 설정이 없는 저장소는 예전처럼 이름만", () => {
+test("2.204.0 [실패·없음·경로] pm-preflight: 관련 .test.ts도 빌드해 돌림 — 깨지면 ❌, 빌드가 안 되면 ❌, tsc나 설정이 없는 저장소는 예전처럼 이름만", () => {
   const { dir, git, w } = repo();
   try {
     const go = () => { git("add", "-A"); git("commit", "-qm", "c"); return runPreflight({ cwd: dir, base: "base", fetch: false }); };
@@ -293,7 +293,7 @@ test("2.203.0 [실패·없음·경로] pm-preflight: 관련 .test.ts도 빌드�
   } finally { fs.rmSync(dir, { recursive: true, force: true }); }
 });
 
-test("2.203.0 [경로·빈 값] 올리기 전 검수 지시: 합치기 전 검수와 같은 규칙이고, 비교 기준과 'CI는 아직'만 다름 — 실제 명령이 파일로 씀", async () => {
+test("2.204.0 [경로·빈 값] 올리기 전 검수 지시: 합치기 전 검수와 같은 규칙이고, 비교 기준과 'CI는 아직'만 다름 — 실제 명령이 파일로 씀", async () => {
   const { pmReviewPrompt, CI_PASSED_LINE, PM_REVIEW_SWEEP, PM_REVIEW_PROBES } = await import("./pm-merge.mjs");
   const p = selfReviewPrompt({ base: "struct/a", title: "제목", records: ["docs/changes/2.1.0.json"], line: "pm-preflight: ✅", cases: "### 경우 표 검사" });
   for (const r of [PM_REVIEW_PROBES, PM_REVIEW_SWEEP.replaceAll("origin/main", "struct/a"), "제목", "docs/changes/2.1.0.json", "### 경우 표 검사", "git diff struct/a...HEAD"]) assert.ok(p.includes(r), r.slice(0, 40));
@@ -313,7 +313,7 @@ test("2.203.0 [경로·빈 값] 올리기 전 검수 지시: 합치기 전 검�
     assert.ok(!fs.readdirSync(dir).some((f) => f.startsWith("--")));
   } finally { fs.rmSync(dir, { recursive: true, force: true }); }
 });
-test("2.203.0 [겹침] strayVersions: 번호를 다시 받으며 안 고친 옛 새 번호를 잡고, 옛 번호·이번 번호·이미 있는 번호는 통과(#914 매뉴얼 2.195.0)", () => {
+test("2.204.0 [겹침] strayVersions: 번호를 다시 받으며 안 고친 옛 새 번호를 잡고, 옛 번호·이번 번호·이미 있는 번호는 통과(#914 매뉴얼 2.195.0)", () => {
   const known = ["2.193.0", "2.194.0", "2.196.0"], own = ["2.196.0"];
   assert.deepEqual(strayVersions(["변경 기록(엔진 2.195.0)", "엔진 2.196.0부터", "엔진 2.90.2 때", "상황판 v2.201.1"], known, own), ["2.195.0", "2.201.1"]);
   assert.deepEqual(strayVersions(["엔진 2.194.0", "node 22.19.0", "엔진 2.196.0.1", "2.300.0"], known, own), []);

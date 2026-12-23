@@ -35,7 +35,7 @@ export function listedNumbers(body) {
 }
 
 /**
- * 2.203.0: 이제 닫아도 되는 알림인가 — 적힌 PR이 모두 닫혔고(합쳐졌거나 버려짐) 마지막으로 적은 지 outsideCloseMin이 지남.
+ * 2.204.0: 이제 닫아도 되는 알림인가 — 적힌 PR이 모두 닫혔고(합쳐졌거나 버려짐) 마지막으로 적은 지 outsideCloseMin이 지남.
  * 막 닫힌 PR이 있으면 더 기다린다: 순찰이 보는 창(outsideWindowMin) 안이면 알림을 닫자마자 같은 PR을 새 알림으로 또 적는다.
  * 전에는 아무도 안 닫아 확인할 것이 없는 알림이 계속 열려 있었다(퀀트 #572 12-19부터, 허브 #831).
  * @param {{body?: string, updated_at?: string}|null} issue
