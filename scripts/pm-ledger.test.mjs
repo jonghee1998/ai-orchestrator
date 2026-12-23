@@ -118,6 +118,12 @@ test("ruleChecks: 일요일 지침 준수 점검(R14) — 판정 칸이 없거�
   const miss = ruleChecks({ rules, sections: parseReview(all("R9")), sinceMs: since, untilMs: until, facts });
   assert.deepEqual(miss.violations.map((v) => v.id), ["R14"]);
   assert.match(miss.violations[0].why, /R9/);
+  // 2.232.0 [경계]: 판정한 날(12-12)이나 그 뒤에 받은 지침은 빠져도 되고, 하루 앞에 받은 것은 판정해야 함
+  const plus = (date) => ruleChecks({ rules: parseRules(RULES + "| R14 | 일정 | 매주 지침 준수 점검 | 2026-12-11 | - | 판정 | 자동:준수-점검 |\n" + `| R99 | 방식 | 새 지침 | ${date} | - | - | 수동 |\n`), sections: parseReview(all("")), sinceMs: since, untilMs: until, facts }).violations;
+  assert.deepEqual(plus("2026-12-13"), []); assert.deepEqual(plus("2026-12-12"), []); assert.match(plus("2026-12-11")[0].why, /R99/);
+  const real = (f) => fs.readFileSync(new URL(`../docs/pm/${f}`, import.meta.url), "utf8"), wk = { sinceMs: Date.parse("2026-12-19T16:00:00Z"), untilMs: Date.parse("2026-12-26T16:00:00Z") };
+  const r29 = ruleChecks({ rules: parseRules(real("rules.md")).filter((r) => r.date <= "2026-12-22"), sections: parseReview(real("weekly-review.md")).filter((s) => s.date <= "2026-12-22"), ...wk, facts }).violations.find((v) => v.id === "R14");
+  assert.doesNotMatch(r29?.why ?? "", /R29/, "실제 기록: 12-22 판정 뒤에 받은 R29");
   // 기한 지난 일정(R2)은 판정에서 빠져도 됨
   const later = ruleChecks({ rules, sections: parseReview(all("R2").replace("2026-12-12", "2026-12-19")), sinceMs: since + 7 * DAY, untilMs: until + 7 * DAY, facts });
   assert.deepEqual(later.violations, []);
