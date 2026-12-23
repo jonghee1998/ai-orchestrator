@@ -1,0 +1,36 @@
+{
+  "name": "ai-orchestrator",
+  "version": "0.1.0",
+  "private": true,
+  "description": "개인 AI 오케스트레이션 대시보드 — Claude(PM·구현)·Codex(검수)를 GitHub 중심으로 관리",
+  "scripts": {
+    "dev": "next dev",
+    "build": "next build",
+    "start": "next start",
+    "lint": "next lint",
+    "typecheck": "tsc --noEmit",
+    "test": "rm -rf .test-build && tsc -p tsconfig.test.json && node --test --test-timeout=120000 --import ./scripts/orch/test-env.mjs $(find .test-build -name \"*.test.js\") $(find scripts -name \"*.test.mjs\" ! -name login-smoke.test.mjs | sort); result=$?; rm -rf .test-build; exit $result",
+    "screens": "node scripts/screens/run.mjs",
+    "screens:ok": "SCREENS_SWITCH=ok node scripts/screens/run.mjs",
+    "screens:partial": "SCREENS_SWITCH=partial node scripts/screens/run.mjs"
+  },
+  "dependencies": {
+    "next": "15.5.29",
+    "pretendard": "^1.3.9",
+    "react": "19.0.0",
+    "react-dom": "19.0.0"
+  },
+  "devDependencies": {
+    "@types/node": "22.10.7",
+    "@types/react": "19.0.7",
+    "@types/react-dom": "19.0.3",
+    "autoprefixer": "10.4.20",
+    "playwright": "^1.65.1",
+    "postcss": "8.5.33",
+    "tailwindcss": "3.4.17",
+    "typescript": "5.7.3"
+  },
+  "overrides": {
+    "postcss": "$postcss"
+  }
+}

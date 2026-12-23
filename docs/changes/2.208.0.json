@@ -1,0 +1,17 @@
+{
+  "version": "2.208.0",
+  "date": "2026-12-23",
+  "engine": true,
+  "title": "오래 도는 명령 하나 때문에 미리 검수가 통째로 버려지지 않게 (엔진 2.208.0)",
+  "items": [
+    "계기: 퀀트에서 PR을 열기 전 미리 검수 25번 중 6번이 10분을 넘겼어요(보통 2~4분). 3번은 12분 제한에 끊겼고, 그중 2번은 찾은 것이 하나도 남지 않았어요.",
+    "명령 하나의 제한이 10분이라 검수 전체 제한(12분)과 거의 같았고, 제한을 넘겨도 멈추지 않고 뒤에서 계속 돌았어요. 이제 명령 하나는 3분에 정말 멈추고, AI는 시험을 좁혀서 돌려요.",
+    "검수가 끊겨도 그때까지 찾은 문제는 버리지 않고 같은 작업 안에서 고쳐요. 정식 검수는 그대로 처음부터 다시 봐요.",
+    "미리 검수가 어느 명령에 시간을 썼는지 작업 기록에 남겨요.",
+    "재발 방지: 명령 제한이 검수 제한의 3분의 1을 넘지 않는지, 끊긴 검수의 지적이 고치기로 넘어가는지 보는 테스트를 넣었어요."
+  ],
+  "dev": "engine-claude-work.yml 미리 검수: BASH_DEFAULT_TIMEOUT_MS 180000·MAX 240000·CLAUDE_CODE_DISABLE_BACKGROUND_TASKS(시험장 #1430: 켜면 제한에서 143으로 끝남, 안 켜면 뒤에서 계속 돎), 자기 훅 설정(orch-prereview-settings.json, 시간 재기 + 전체 테스트 막기). prereview.mjs PREREVIEW_TIME_RULE(Claude 미리 검수에만)·prereviewResult(끊긴 판정에서 진짜 지적만), core.REVIEW_UNFINISHED_BODY. tool-time.mjs report [기록] [이름] [결과]: 결과가 success가 아니면 끊긴 마지막 명령을 지금까지로 셈.",
+  "docs": [
+    "docs/ORCH_MANUAL.md"
+  ]
+}
