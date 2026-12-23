@@ -33,7 +33,7 @@ export const DEFAULT_DAILY_CAP = 8;
  * @param issues   open + recently closed issues (REST /issues objects; PRs are ignored)
  * @param human    the orch:human Issue or null
  * @param mainSha  current main HEAD
- * @param codex    Claude가 못 쓰면 Codex가 대신 쓸 수 있나(codexCanWrite)
+ * @param codex Codex가 지금 대신 쓸 수 있나(codex-memo.codexOpen과 스위치 codexDev를 함께 본 값)
  */
 export function gate({ auto, issues, human, mainSha, nowMs = Date.now(), dailyCap = DEFAULT_DAILY_CAP, switches = null, source = null, codex = false }) {
   if (!auto) return { skip: true, reason: "자동 모드 꺼짐" };

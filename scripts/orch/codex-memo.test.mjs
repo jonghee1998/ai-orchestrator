@@ -123,21 +123,31 @@ test("2.213.0 [경로·실패] codexOpen: 스위치가 꺼졌거나 한도 메�
   assert.equal(await open(gh(memo("2026-12-23T11:00:00.000Z"))), true, "지난 메모");
 });
 
-test("2.213.0 [경로] 어느 워크플로도 Codex를 스위치 값만 보고 부르지 않는다 — 한도까지 본 스크립트의 답이 조건에 있어야 함", () => {
-  const dir = new URL("../../.github/workflows/", import.meta.url), bad = [];
-  let runs = 0;
-  for (const f of fs.readdirSync(dir).filter((x) => x.endsWith(".yml"))) {
-    const text = fs.readFileSync(new URL(f, dir), "utf8");
-    if (!text.includes("codex exec")) continue;   // 로그인만 새로 받는 engine-codex-keepalive.yml은 한도와 상관없음
-    runs += text.split("codex exec").length - 1;
-    text.split("\n").forEach((l, i) => { if (/^\s*(- )?if:/.test(l) && /ORCH_CODEX\b/.test(l) && !/steps\.(prereview\.outputs\.codex|prereview2\.outputs\.run|prep\.outputs\.diagnose) == 'true'/.test(l)) bad.push(`${f}:${i + 1}`); });
+/** 한도까지 본 스크립트가 낸 답. codex exec이 든 단계는 그 단계나 잡의 if에 이 가운데 하나가 있어야 한다. */
+const CODEX_OK = ["steps.prep.outputs.codex == 'true'", "steps.prep.outputs.reviewer == 'codex'", "steps.prep.outputs.impl == 'codex'", "steps.prep.outputs.diagnose == 'true'", "steps.prereview.outputs.codex == 'true'", "steps.prereview2.outputs.run == 'true'", "needs.prepare.outputs.codex == 'true'",
+  "inputs.reviewer == 'codex'"];   // claude-review는 부르는 쪽(main·plan-review)이 codexUsable로 정해 넘긴다
+/** 한도를 안 보고 Codex를 부르는 단계("파일:단계 이름"). */
+function blindCodexSteps(file, text) {
+  const bad = [], ok = (block) => (/^\s*(?:- )?if:(?: >-?\n(?:\s+.*\n)+| .*)/m.exec(block)?.[0] ?? "").split(/\|\|(?![^(]*\))/).every((part) => CODEX_OK.some((x) => part.includes(x)));
+  for (const job of text.split(/\n(?=  [\w-]+:\n)/)) {
+    const [head, ...steps] = job.split(/\n(?=      - )/);
+    if (ok(head)) continue;
+    for (const s of steps) if (/^\s*(?!#).*\bcodex exec\b/m.test(s) && !ok(s)) bad.push(`${file}:${/name: (.*)/.exec(s)?.[1]}`);
   }
+  return bad;
+}
+test("2.213.0 [경로] 어느 워크플로도 Codex를 스위치 값만 보고 부르지 않는다 — 한도까지 본 스크립트의 답이 조건에 있어야 함", () => {
+  const dir = new URL("../../.github/workflows/", import.meta.url), bad = []; let runs = 0;
+  for (const f of fs.readdirSync(dir).filter((x) => x.endsWith(".yml"))) { const text = fs.readFileSync(new URL(f, dir), "utf8"); runs += text.split("codex exec").length - 1; bad.push(...blindCodexSteps(f, text)); }
   assert.ok(runs >= 8, `codex exec ${runs}`); assert.deepEqual(bad, []);
-  for (const [f, cmd] of [["engine-plan-next.yml", "plan-next.mjs"], ["engine-plan-revise.yml", "plan-revise.mjs"]]) {
-    const yml = fs.readFileSync(new URL(f, dir), "utf8"); assert.match(yml, /steps\.prep\.outputs\.codex == 'true'/);
+  // 검사 자체: 스위치만 보거나, 조건이 없거나, '또는'으로 빠져나가는 단계는 잡는다
+  const wf = (cond) => `jobs:\n  a:\n    runs-on: x\n    steps:\n      - name: S\n${cond ? `        if: ${cond}\n` : ""}        run: |\n          codex exec -s read-only x\n`;
+  for (const cond of ["", "steps.prep.outputs.skip == 'false'", "(env.ORCH_GATE_CODEX_DEV || vars.ORCH_CODEX_DEV) != 'off'", "steps.who.outputs.codex == 'true'", "steps.prep.outputs.codex == 'true' || always()"]) assert.equal(blindCodexSteps("t.yml", wf(cond)).length, 1, cond);
+  assert.deepEqual(blindCodexSteps("t.yml", wf("steps.prep.outputs.codex == 'true' && (env.A || vars.A) != 'off'")), []);
+  for (const [f, cmd] of [["engine-plan-next.yml", "plan-next.mjs"], ["engine-plan-revise.yml", "plan-revise.mjs"], ["engine-pm-unblock.yml", "pm-unblock.mjs"]]) {
+    const yml = fs.readFileSync(new URL(f, dir), "utf8"), code = fs.readFileSync(new URL(cmd, import.meta.url), "utf8");
     // 그 답을 내는 단계마다 로그인 열쇠가 있는지(yes/no)를 넘긴다
     for (const step of yml.split(/\n      - /).filter((x) => new RegExp(`${cmd}" (prepare|publish)`).test(x) && x.includes("ORCH_CODEX: "))) assert.match(step, /ORCH_HAS_CODEX_KEY: /, f);
-    assert.match(yml, /ORCH_HAS_CODEX_KEY: /);
-    const code = fs.readFileSync(new URL(cmd, import.meta.url), "utf8"); assert.match(code, /setOutput\("codex", String\(/); assert.match(code, /codexOpen\(gh, sw, env\)/);
+    assert.match(yml, /ORCH_HAS_CODEX_KEY: /); assert.match(code, /setOutput\("codex", String\(/); assert.match(code, /codexOpen\(gh, /);
   }
 });
