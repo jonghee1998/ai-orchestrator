@@ -178,7 +178,9 @@ const LANE_KEYS = ["status", "attempt", "retries", "pr", "requestedAt", "redispa
   // 2.164.0 ciRerunFor: 시간 초과·취소 검사 다시 돌리기 표시는 스텝(레인)마다 — 동시 실행 레인끼리 덮어쓰면 같은 커밋을 끝없이 다시 돌림
   // 2.165.0 fixNote: 검사 기록·시안 이유도 레인마다 — 다른 레인의 기록이 고치기 지시에 섞이지 않게
   // 2.166.0 dispatchedAt: 이 스텝 작업을 마지막으로 새로 맡긴 시각 — 이보다 먼저 만들어진 실행의 결과는 낡음
-  "ciRerunFor", "fixNote", "dispatchedAt"];
+  "ciRerunFor", "fixNote", "dispatchedAt",
+  // 2.205.0 codexFallbackWhy·codexRetryFor: Claude로 넘긴 까닭과 'Codex가 먼저 풀려 다시 부름' 표시도 커밋(레인)마다 — 덮어쓰면 레인끼리 번갈아 되풀이
+  "codexFallbackWhy", "codexRetryFor"];
 /** run 단위 상태: 레인 상태보다 우선한다. */
 const RUN_STATUSES = R.LANE_HALTED;   // run 전체 상태: 레인 상태보다 앞섬(reconcile L1과 같은 목록)
 
@@ -186,10 +188,11 @@ const isLaneRun = (st) => !!(st?.lanes && typeof st.lanes === "object");
 
 const newLane = (attempt = 1) => ({
   status: "implementing", attempt, retries: 0, pr: null, requestedAt: now(), redispatchedAt: null, impl: null, held: null, nudged: [],
-  codexReviewFor: null, codexFallbackFor: null, claudeReviewFor: null, reviewRequestedAt: null, claudeRetried: [], fixFrom: null, conflictRedo: 0, appAskedFor: null,
+  codexReviewFor: null, codexFallbackFor: null, codexFallbackWhy: null, claudeReviewFor: null, reviewRequestedAt: null, claudeRetried: [], fixFrom: null, conflictRedo: 0, appAskedFor: null,
   fixNote: null,
   dispatchedAt: null,
   ciRerunFor: null,   // 2.164.0: 없으면 laneState가 run 상위에 비친 다른 레인 값을 읽음
+  codexFallbackWhy: null, codexRetryFor: null,   // 2.205.0
 });
 
 /** 스텝 k의 보기: run 값 위에 레인 값. 레인이 없으면 'stale', run이 중단·취소·최종 단계면 그 상태. */
@@ -763,7 +766,7 @@ async function continueAt(view) {
           await save(view, { status: "rechecking", reviewRequestedAt: now(), ciFix: null }, `🔍 멈추기 전에 올라온 수정 커밋으로 최종 PR을 다시 검수합니다 (PR #${pr.number}).`);
           return evaluateRecheck(await loadRun(view.n), pr);
         }
-        await save(view, { status: "reviewing", reviewRequestedAt: now(), nudged: [], codexReviewFor: null, codexFallbackFor: null, claudeReviewFor: null },
+        await save(view, { status: "reviewing", reviewRequestedAt: now(), nudged: [], codexReviewFor: null, codexFallbackFor: null, codexFallbackWhy: null, claudeReviewFor: null },
           `🔍 Step ${st.step}: 멈추기 전에 올라온 수정 커밋으로 재검증합니다 (PR #${pr.number}).`);
         return evaluatePR(pr.number);
       }
@@ -803,7 +806,10 @@ async function pmSeatWait(st) {
   // #919 검수: '로그인 없음' 메모는 다시 시도할 시각(180분)이 지나도 로그인이 생겼다는 뜻이 아니다 — 진단 자리를 셀 때는 라벨이 '로그인 없음'으로
   // 남아 있으면 Codex를 빼고 Claude 풀림까지 기다린다(한 번뿐인 진단을 한도 중에 써 버리지 않게). Codex 한도 메모로 바뀌면 다시 센다.
   const codexLabel = sw.codex ? await gh().get(`/labels/${encodeURIComponent(C.CODEX_LIMIT_LABEL)}`, { allow404: true }).catch(() => null) : null;
-  const codexDown = env.ORCH_HAS_CODEX_KEY === "no" || memoC.why === "login" || (!!codexLabel && C.codexMemoWhy(codexLabel) === "login");
+  // 지난 메모를 끝없이 세지는 않는다: 다시 시도할 시각이 지난 뒤 한 번 더 시도할 만큼(codexNoLoginMin) 안쪽만 — 엔진은 라벨을 지우지 않는다(3차 검수)
+  const loginAt = codexLabel && C.codexMemoWhy(codexLabel) === "login" ? Date.parse(C.limitMemoAt(codexLabel) ?? "") : NaN;
+  const loginRecent = Number.isFinite(loginAt) && loginAt > Date.now() - R.TIMERS.codexNoLoginMin * 60000;
+  const codexDown = env.ORCH_HAS_CODEX_KEY === "no" || memoC.why === "login" || loginRecent;
   return C.pmLimitWait({ sw, codexUntil: memoC.why === "login" ? null : memoC.until, claudeUntil, codexDown });
 }
 /** 2.105.0: PM 자동 재개 횟수가 남았는지(pm-unblock MAX_AUTO_RESUMES). 읽기 실패는 '모름' → 앞당기지 않음(false). */
@@ -953,7 +959,7 @@ async function startRun(run, sender) {
       await setLabels(run.n, [C.LABELS.run], [C.LABELS.blocked]);
       return evaluateRecheck(await loadRun(run.n), pr);
     } else if (st.blockKind === "review" && pr?.state === "open") {
-      await save(run, { status: "reviewing", reason: null, reviewRequestedAt: now(), nudged: [], claudeReviewFor: null, codexReviewFor: null, codexFallbackFor: null, claudeRetried: [], ...pinNow() },
+      await save(run, { status: "reviewing", reason: null, reviewRequestedAt: now(), nudged: [], claudeReviewFor: null, codexReviewFor: null, codexFallbackFor: null, codexFallbackWhy: null, claudeRetried: [], ...pinNow() },
         `▶️ 재개: PR #${pr.number} 재검증을 요청했습니다.`);
       await setLabels(run.n, [C.LABELS.run], [C.LABELS.blocked]);
       await evaluatePR(pr.number);
@@ -1229,7 +1235,7 @@ async function evaluatePR(prNumber, { reviewRunFailed = false, reviewRunAt = nul
       const lim = limit ?? (noLogin ? new Date(Date.now() + R.TIMERS.codexNoLoginMin * 60000).toISOString() : null);
       const why = noLogin ? "login" : "limit";
       await rememberCodexLimit(lim, why);
-      await save(run, { codexFallbackFor: head, ...(lim ? { codexLimitedUntil: lim, codexLimitWhy: noLogin ? "login" : null } : {}) },
+      await save(run, { codexFallbackFor: head, codexFallbackWhy: lim ? why : "error", ...(lim ? { codexLimitedUntil: lim, codexLimitWhy: noLogin ? "login" : null } : {}) },
         `⚠️ Codex 직접 검수가 판정을 내지 못했습니다(${dv.summary ? C.oneLine(dv.summary, 160) : "실행 실패"}). Claude(Opus) 검수로 넘깁니다.`
         + (lim ? (noLogin ? ` Codex 로그인이 없어 ${C.kst(lim)}까지 이 저장소의 검수는 Codex를 건너뛰고 바로 Claude가 합니다(그 뒤 다시 Codex를 시도).`
           : ` Codex 사용량 한도라 ${C.kst(lim)}까지 이 저장소의 검수는 Codex를 건너뛰고 바로 Claude가 합니다.`) : ""));
@@ -1287,8 +1293,8 @@ async function evaluatePR(prNumber, { reviewRunFailed = false, reviewRunAt = nul
         if (C.claudeLimited(st)) {
           // #919 검수: Codex 한도 때문에 Claude로 넘어온 커밋인데 Codex 한도가 먼저 풀렸으면 Claude 풀림까지 묶지 않고 직접 Codex 검수를 다시 부른다.
           // 커밋마다 한 번만(codexRetryFor) — 실행 오류로 다시 넘어오면 되풀이하지 않고 Claude를 기다린다. '로그인 없음'으로 넘어온 것은 그대로.
-          if (sw.codex && cu.ok && st.codexFallbackFor === pr.head.sha && st.codexLimitedUntil && st.codexLimitWhy !== "login" && st.codexRetryFor !== pr.head.sha) {
-            await save(run, { codexFallbackFor: null, codexReviewFor: null, codexRetryFor: pr.head.sha, held: null },
+          if (sw.codex && cu.ok && st.codexFallbackFor === pr.head.sha && st.codexFallbackWhy === "limit" && st.codexLimitedUntil && st.codexRetryFor !== pr.head.sha) {
+            await save(run, { codexFallbackFor: null, codexFallbackWhy: null, codexReviewFor: null, codexRetryFor: pr.head.sha, held: null },
               `🔁 Codex 사용량 한도가 Claude보다 먼저 풀려(${C.kst(st.codexLimitedUntil)}) Claude 풀림(${C.kst(st.claudeLimitedUntil)})을 기다리지 않고 직접 Codex 검수를 다시 부릅니다 (PR #${pr.number}).`);
             return evaluatePR(prNumber);
           }
@@ -3143,7 +3149,7 @@ async function openStepPR(run, branch, summary, note = "", tools = env.TOOLS ?? 
     base: C.runBranch(run.n),
     body: C.prBody(run.n, run.plan, step, summary, tools, env.MODEL ?? ""),
   });
-  const patch = { status: "reviewing", pr: pr.number, reviewRequestedAt: now(), nudged: [], codexReviewFor: null, codexFallbackFor: null, claudeReviewFor: null };
+  const patch = { status: "reviewing", pr: pr.number, reviewRequestedAt: now(), nudged: [], codexReviewFor: null, codexFallbackFor: null, codexFallbackWhy: null, claudeReviewFor: null };
   await save(run, patch, `📝 Step ${step} PR #${pr.number}을 열었습니다${note}. 검수와 CI를 기다립니다.`);
   if (run.lane != null) await confirmLaneRecord(run, step, pr.number, patch);
   // 2.17.0 (S5): ask for the review now, not when CI or the next patrol wakes the engine.
@@ -3179,7 +3185,7 @@ async function recoverPushedWork(run) {
   const [owner] = REPO.split("/");
   const open = await gh().get(`/pulls?state=open&head=${encodeURIComponent(`${owner}:${branch}`)}`);
   if (open.length) {
-    await save(run, { status: "reviewing", pr: open[0].number, reviewRequestedAt: now(), nudged: [], codexReviewFor: null, codexFallbackFor: null, claudeReviewFor: null },
+    await save(run, { status: "reviewing", pr: open[0].number, reviewRequestedAt: now(), nudged: [], codexReviewFor: null, codexFallbackFor: null, codexFallbackWhy: null, claudeReviewFor: null },
       `♻️ Step ${st.step} PR #${open[0].number}을 찾아 검증 단계로 이어갑니다.`);
     await evaluatePR(open[0].number).catch((e) => log(`review request failed (patrol retries): ${e.message}`));
     return true;
@@ -3282,7 +3288,7 @@ async function publish() {
   }
   const resolved = await resolveCodexThreads(st.pr).catch((e) => (log("resolve threads failed", e.message), 0));
   if (env.SUMMARY || env.TOOLS || env.MODEL || env.TOOL_RULES) await gh().post(`/issues/${st.pr}/comments`, { body: `${C.LOG_MARK}\n**수정 ${st.retries}회차 반영**${env.MODEL ? ` · 구현 모델: ${env.MODEL}` : ""}\n\n${withRules(env.SUMMARY)}${env.TOOLS ? `\n\n### 도구 사용 (자동 기록)\n${env.TOOLS}` : ""}` });
-  await save(run, { status: "reviewing", reviewRequestedAt: now(), nudged: [], codexReviewFor: null, codexFallbackFor: null, claudeReviewFor: null },
+  await save(run, { status: "reviewing", reviewRequestedAt: now(), nudged: [], codexReviewFor: null, codexFallbackFor: null, codexFallbackWhy: null, claudeReviewFor: null },
     `🔍 Step ${step} 수정 커밋을 푸시하고 재검증을 요청했습니다 (PR #${st.pr}, 기존 Codex 스레드 ${resolved}건 resolve).`);
   // 2.17.0 (S5): request the review on the new head right away.
   await evaluatePR(st.pr).catch((e) => log(`review request after fix failed (patrol retries): ${e.message}`));

@@ -3372,6 +3372,15 @@ test("2.205.0 [경계] '로그인 없음' 메모의 다시 시도 시각이 지�
       assert.equal((db.unblocks ?? []).filter((x) => x.issue === String(i2.number)).length, 0, "로그인 없는 Codex는 메모 시각이 지나도 진단 자리로 안 셈(옛 코드는 바로 부름)");
       db.issues[i2.number].state = "closed";
     });
+    // [경계] 열흘 지난 '로그인 없음' 메모는 세지 않음(엔진은 라벨을 지우지 않음) — 한쪽만 한도면 바로 부름
+    db.labelDesc[C.CODEX_LIMIT_LABEL] = C.codexLimitDesc(new Date(Date.now() - 10 * 86400e3).toISOString(), "login");
+    await withSwitches({ ORCH_AUTO: "on" }, async () => {
+      const i3 = db.newIssue(plan(1));
+      await fire("issues", { action: "labeled", label: { name: "orch:go" }, sender: { login: "o" }, issue: i3 });
+      await publish(i3.number, "implement", 1, { WORK_RESULT: "failure" });
+      assert.equal((db.unblocks ?? []).filter((x) => x.issue === String(i3.number)).length, 1, "오래된 로그인 없음 메모는 무시하고 바로 진단");
+      db.issues[i3.number].state = "closed";
+    });
   } finally {
     db.labels.delete(C.CODEX_LIMIT_LABEL); db.labels.delete(C.CLAUDE_LIMIT_LABEL);
     if (saved === undefined) delete process.env.ORCH_HAS_CODEX_KEY; else process.env.ORCH_HAS_CODEX_KEY = saved;
@@ -3412,7 +3421,35 @@ test("2.205.0 [순서] Codex 한도로 Claude에 넘긴 커밋의 Claude 검수�
   assert.equal(db.reviews.length, r0 + 1, "커밋당 한 번만");
   assert.equal(state(n).held?.until, ul);
   db.issues[n].state = "closed";
+  // [실패] 실행 오류로 넘긴 커밋(풀림 시각 없음) + 앞 스텝이 남긴 지난 Codex 한도 → 'Codex가 먼저 풀림'으로 다시 부르지 않음(3차 검수)
+  const i2 = db.newIssue(plan(1));
+  await fire("issues", { action: "labeled", label: { name: "orch:go" }, sender: { login: "o" }, issue: i2 });
+  db.issues[i2.number].body = db.issues[i2.number].body.replace(C.stateMarker(state(i2.number)), C.stateMarker({ ...state(i2.number), codexLimitedUntil: new Date(Date.now() - 86400e3).toISOString() }));
+  const h2 = "e6".repeat(20);
+  db.refs[C.stepBranch(i2.number, 1)] = h2;
+  await publish(i2.number, "implement", 1);
+  const pr2 = state(i2.number).pr;
+  ciPass(h2);
+  await codexDirectSays(pr2, h2, "ERROR");
+  assert.equal(state(i2.number).codexFallbackWhy, "error");
+  db.addComment(pr2, C.claudeReviewComment({ sha: h2, verdict: "ERROR", summary: "s", findings: [], runUrl: "u", reviewer: "claude", limitUntil: ul }), ACTIONS);
+  await fire("workflow_run", { workflow: { name: "claude-review" }, workflow_run: { name: `claude-review #${i2.number} pr ${pr2}`, display_title: `claude-review #${i2.number} pr ${pr2}`, conclusion: "success" } });
+  const r1 = db.reviews.length;
+  await fire("schedule", {});
+  assert.equal(db.reviews.length, r1, "실행 오류로 넘긴 커밋은 Codex를 다시 부르지 않음");
+  assert.equal(state(i2.number).held?.until, ul);
+  db.issues[i2.number].state = "closed";
   db.labels.delete(C.CODEX_LIMIT_LABEL); db.labels.delete(C.CLAUDE_LIMIT_LABEL);
+});
+
+test("2.205.0 [겹침] Claude로 넘긴 까닭·Codex 다시 부름 표시는 레인마다(동시 실행 레인끼리 덮어쓰지 않게, #919 3차 검수)", () => {
+  const src = fs.readFileSync(path.join(path.dirname(new URL(import.meta.url).pathname), "main.mjs"), "utf8");
+  const keys = src.slice(src.indexOf("const LANE_KEYS = ["), src.indexOf("];", src.indexOf("const LANE_KEYS = [")));
+  const lane = src.slice(src.indexOf("const newLane = "), src.indexOf("});", src.indexOf("const newLane = ")));
+  for (const k of ["codexFallbackWhy", "codexRetryFor"]) {
+    assert.ok(keys.includes(`"${k}"`), `LANE_KEYS에 ${k}`);
+    assert.match(lane, new RegExp(`${k}: null`), `newLane에 ${k}`);
+  }
 });
 
 test("2.205.0 [경로] Claude 한도로 Codex가 이어 구현한 스텝의 Codex 검수가 판정 없이 끝나면 대기를 기록하고 지킴이 메모를 남김(#919 검수)", async () => {
