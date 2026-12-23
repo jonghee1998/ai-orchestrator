@@ -224,24 +224,33 @@ export function takenVersions(root = ".") {
   return [...names.map((n) => changeVersionOf(`${CHANGES_DIR}/${n}`)), old].filter(Boolean);
 }
 
-/** 열린 PR들이 쓴 번호 [{ pr, branch, version }](gh가 있을 때만). 못 읽으면 null — 부르는 쪽이 알린다. */
+/** 열린 PR들이 쓴 번호 [{ pr, branch, sha, version }](gh가 있을 때만). 못 읽으면 null — 부르는 쪽이 알린다. */
 export function openPrVersions(cwd = ".") {
   try {
     const gh = (p, q) => execFileSync("gh", ["api", p, "--jq", q], { cwd, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"], timeout: 30_000 }).split("\n").filter(Boolean);
     const repo = execFileSync("git", ["config", "--get", "remote.origin.url"], { cwd, encoding: "utf8" }).trim().replace(/\.git$/, "").split(/[/:]/).slice(-2).join("/");
-    return gh(`repos/${repo}/pulls?state=open&per_page=100`, '.[] | "\\(.number) \\(.head.ref)"').map((l) => l.split(" "))
-      .flatMap(([n, branch]) => gh(`repos/${repo}/pulls/${n}/files?per_page=100`, '.[] | select(.status == "added") | .filename')
-        .map((f) => ({ pr: Number(n), branch, version: changeVersionOf(f) })).filter((x) => x.version));
+    return gh(`repos/${repo}/pulls?state=open&per_page=100`, '.[] | "\\(.number) \\(.head.ref) \\(.head.sha)"').map((l) => l.split(" "))
+      .flatMap(([n, branch, sha]) => gh(`repos/${repo}/pulls/${n}/files?per_page=100`, '.[] | select(.status == "added") | .filename')
+        .map((f) => ({ pr: Number(n), branch, sha, version: changeVersionOf(f) })).filter((x) => x.version));
   } catch { return null; }
 }
 
 /**
  * 2.232.0: 이번에 더한 번호 중 먼저 열린 다른 PR이 이미 쓴 것. 12-24 새벽 한 시간에 세 번, 같은 번호의 다른 PR이 먼저 합쳐져 검수를 통과한 PR이
- * 충돌로 다시 검수받았다. 내 PR이 더 먼저 열렸으면 번호를 지킨다(나중 PR이 바꿈). 이 갈래의 PR과 이 갈래로 들어가는 스텝 PR은 뺀다.
+ * 충돌로 다시 검수받았다. 내 PR이 더 먼저 열렸으면 번호를 지킨다(나중 PR이 바꿈). 이 갈래의 PR과 이 갈래로 들어가는 스텝 PR은 뺀다(갈래 이름은 ownPrBranch로 찾는다).
  */
 export function versionClashes(own, open, branch) {
   const mine = (open ?? []).find((x) => x.branch === branch)?.pr ?? Infinity;
   return (open ?? []).filter((x) => x.branch !== branch && !x.branch.startsWith(`${branch}-step-`) && x.pr < mine && (own ?? []).includes(x.version));
+}
+
+/** 2.232.0: 지금 폴더의 PR 갈래 이름. 로컬 이름이 다르거나(git switch로 다른 이름) 갈래 없이 꺼냈을 때도 찾게, 이름 → 이어진 원격 갈래 → PR 머리 커밋이 내 커밋에 들어 있나 순서. 못 찾으면 로컬 이름("" = 모름). */
+export function ownPrBranch(git, open) {
+  const ask = (...a) => { try { return git(...a).trim(); } catch { return null; } };
+  const local = ask("branch", "--show-current") ?? "", list = open ?? [];
+  const up = ask("rev-parse", "--abbrev-ref", "--symbolic-full-name", "@{u}")?.replace(/^[^/]+\//, "");
+  return (list.find((x) => x.branch === local) ?? (up && list.find((x) => x.branch === up))
+    ?? list.find((x) => x.sha && ask("merge-base", "--is-ancestor", x.sha, "HEAD") != null))?.branch ?? local;
 }
 
 function main([cmd, arg]) {

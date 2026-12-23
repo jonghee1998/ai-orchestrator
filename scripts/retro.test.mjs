@@ -715,6 +715,18 @@ test("2.232.0 [실패·없음·경계] 회고 실행 실패: 그 뒤 다시 성�
   assert.equal(a.runsDone, 1); assert.match(opsWarnings([a]).join("\n"), /PR을 하나도 못 읽음/);
   const c = await loadRepo("t", "o/r", W.since, W.until, mk(true, [done, { number: 2, title: "p", comments: 0, pull_request: {} }])); assert.equal(c.noPrs, undefined);
   const wf = fs.readFileSync(new URL("../.github/workflows/retro.yml", import.meta.url), "utf8"); assert.match(wf.slice(0, wf.indexOf("outputs:")), /pull-requests: read/);
+  // PR을 못 읽은 것은 Actions까지 못 읽어도 말하고, 표도 0 대신 모름. 시작만 한 계획도 같음
+  const { totals, metricsTable } = await import("./retro.mjs");
+  assert.match(opsWarnings([{ repo: "o/r", noPrs: true, actionsError: "403", events: {}, runsStarted: 1, runsDone: 0 }]).join("\n"), /PR을 하나도 못 읽음/);
+  assert.match(metricsTable(totals([a]), null), /구현 수정 회차 \/ 검증 실패\(CI·검수\) \| 모름\(PR 못 읽음: r\)/);
+  assert.doesNotMatch(metricsTable(totals([c]), null), /모름\(PR/); assert.match(metricsTable(totals([{ ...c, events: { fix_round: 4 } }, { ...a, events: {} }]), null), /모름\(PR 못 읽음: r\), 나머지 4/);
+  // 시작도 못 한 실행: 다시 성공한 것은 빼고 센다
+  const boot = async (hours) => { const l = hours.map((h, i) => run(i + 1, h, { conclusion: "startup_failure" })); return opsWarnings([await loadRepo("t", "o/r", W.since, W.until, () => ({ ...mk(true)(), all: async (p) => p.includes("status=startup_failure") ? l : [] }))]).join("\n"); };
+  assert.match(await boot([1, 11, 12, 13]), /실행 실패 3건\(그 뒤 다시 성공한 1건 뺌\).*시작도 못 함 3/); assert.doesNotMatch(await boot([1, 2, 3, 4]), /시작도 못 함/);
+  // 물을 수 있는 묶음(300)을 넘으면 못 물은 수를 말함
+  const wide = Array.from({ length: 302 }, (_, i) => run(i + 1, 1, { head_branch: `b${i}` }));
+  const d = await loadRepo("t", "o/r", W.since, W.until, () => ({ ...mk(true)(), all: async (p) => p.includes("status=failure") ? wide : [] }));
+  assert.equal(d.actions.unasked, 2); assert.match(opsWarnings([d]).join("\n"), /실패 묶음 2개는 다시 성공했는지 확인하지 못해/);
 });
 
 test("review fix: a status or patrol query that hits the 1000-run cap is flagged '일부만 집계'", async () => {

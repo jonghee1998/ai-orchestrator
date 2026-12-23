@@ -335,7 +335,22 @@ test("2.232.0 [겹침·순서·없음] 먼저 열린 다른 PR이 쓴 번호면 
   assert.deepEqual(hit(["2.1.0"], open, "me"), [5], "먼저 열린 것만 — 나중에 열린 쪽이 바꿈"); assert.deepEqual(hit(["2.1.0"], open, "a"), []);
   assert.deepEqual(hit(["2.1.0"], open, "new"), [5, 9, 10, 7], "아직 안 올린 갈래는 모두에게 양보"); assert.deepEqual(hit(["2.2.0"], open, "me"), []);
   for (const none of [null, undefined, []]) assert.deepEqual(hit(["2.1.0"], none, "me"), []);
-  const src = fs.readFileSync(new URL("./pm-preflight.mjs", import.meta.url), "utf8"); assert.match(src, /versionClashes\(names, open/);
+});
+test("2.232.0 [실패·없음] 올리기 전 점검이 번호 겹침을 실제로 막고, 내 PR은 이름이 달라도 알아보며, 못 읽거나 내 PR을 모르면 막지 않고 알림만", () => {
+  const { dir, git, w } = repo();
+  const run = (openVersions) => { const r = runPreflight({ cwd: dir, base: "base", fetch: false, run: false, openVersions }); return { bad: /변경 기록 1건/.test(r.line), text: r.details.join("\n") }; };
+  try {
+    w("docs/changes/2.300.0.json", chg("2.300.0")); git("add", "-A"); git("commit", "-qm", "기록");
+    const sha = git("rev-parse", "HEAD").trim(), row = (pr, branch, x) => ({ pr, branch, sha: x, version: "2.300.0" });
+    const other = row(5, "other", "0".repeat(40)), mine = row(9, "work", sha);
+    let r = run(() => [other]); assert.ok(r.bad); assert.match(r.text, /❌ 열린 PR #5도 번호 2\.300\.0/);
+    r = run(() => [mine, row(12, "later", "1".repeat(40)), row(3, "work-step-1", "2".repeat(40))]); assert.ok(!r.bad); assert.doesNotMatch(r.text, /열린 PR #/);
+    r = run(() => null); assert.ok(!r.bad); assert.match(r.text, /⚠️ 열린 PR을 못 읽어/);
+    git("branch", "-m", "local-name"); w("a.txt", "x"); git("add", "-A"); git("commit", "-qm", "더");
+    assert.ok(!run(() => [mine]).bad, "로컬 이름이 달라도 PR 머리 커밋이 내 커밋에 있으면 내 PR");
+    git("checkout", "-q", "--detach"); assert.ok(!run(() => [mine]).bad);
+    r = run(() => [other]); assert.ok(!r.bad); assert.match(r.text, /⚠️ 이 폴더의 PR이 어느 것인지 몰라 확인만: 열린 PR #5/);
+  } finally { fs.rmSync(dir, { recursive: true, force: true }); }
 });
 
 test("2.204.0 [겹침] strayVersions: 번호를 다시 받으며 안 고친 옛 새 번호를 잡고, 옛 번호·이번 번호·이미 있는 번호는 통과(#914 매뉴얼 2.195.0)", () => {

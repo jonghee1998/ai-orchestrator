@@ -3,7 +3,7 @@
 // 주간 회고(scripts/retro.mjs)에 두 숫자를 넣는다:
 //   1) 지난 PM 제안 반영률 — 가장 최근 점검 섹션의 `### 추천`·`### 제안` 줄 상태([대기]·[진행]·[반영]·[접음])
 //   2) 지침 어김 — `확인`이 `자동:`인 지침은 기록으로 세고, `수동`인 지침은 그 주 섹션 `### 지침 어김`에 PM이 적은 줄을 센다.
-//      일요일 지침 준수 점검(R14)은 `### 지침 준수`에 장부의 모든 지침을 지킴/어김/확인 못 함으로 판정하고, 빠진 지침이 있으면 어김.
+//      일요일 지침 준수 점검(R14)은 `### 지침 준수`에 장부의 모든 지침을 지킴/어김/확인 못 함으로 판정하고, 빠진 지침이 있으면 어김(판정한 날이나 그 뒤에 받은 지침은 빼고).
 //   3) (2.93.1) 플러그인·도구 후보 보고 양식(R16: 후보마다 뭘 봤나·왜 봤나·왜 채택/별로), 플러그인 없이 화면 확인(R17: 허브·프로젝트에
 //      플러그인 설정·설치가 없는지 + 그 주 스텝 PR의 '화면 확인 경고' 수). 보고가 없던 주는 '해당 없음', 수동 지침은 '수동 확인'으로 보고서에 적는다.
 // 값·비밀은 읽지도 쓰지도 않는다(파일 이름·라벨·PR 본문의 '재발 방지' 글자, 설정의 플러그인 이름만 본다).
@@ -163,9 +163,9 @@ export function ruleChecks({ rules, sections, sinceMs, untilMs, facts = {} }) {
       const judged = week.filter((s) => s.heads.has("지침 준수"));
       if (!judged.length) { bad("이번 주 지침 준수 판정(weekly-review.md `### 지침 준수`)이 없음"); continue; }
       const seen = new Set(judged.flatMap((s) => s.verdicts.map((v) => v.id)));
-      // 2.232.0: 판정한 날보다 늦게 받은 지침은 그 판정에 있을 수 없다(12-20 판정에 12-22 지침 R29가 빠졌다고 셈)
+      // 2.232.0: 판정한 날이나 그 뒤에 받은 지침은 그 판정에 있을 수 없다 — 받은 다음 날 판정부터(아래 보고-이유와 같은 기준. 12-22 16:34 판정 뒤 16:38에 받은 R29를 빠졌다고 셈)
       const judgedOn = judged.map((s) => s.date).sort().at(-1);
-      const miss = (rules ?? []).filter((x) => !(x.until && x.until < since) && !(x.date > judgedOn) && !seen.has(x.id)).map((x) => x.id);
+      const miss = (rules ?? []).filter((x) => !(x.until && x.until < since) && !(x.date >= judgedOn) && !seen.has(x.id)).map((x) => x.id);
       if (miss.length) bad(`지침 준수 판정에서 빠진 지침: ${miss.join(", ")}`);
     }
     else if (kind === "점검-양식") {
