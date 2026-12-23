@@ -29,39 +29,50 @@ const read = (p) => fs.readFileSync(p, "utf8");
 const sha = (p) => crypto.createHash("sha256").update(fs.readFileSync(p)).digest("hex");
 
 /**
- * E5(2.209.0): 엔진 밖 워크플로가 Claude를 직접 부를 때 빠진 사용량 설정. 엔진 단계는 engine-callers.test가 지키지만 프로젝트가 직접 부르는 곳은
- * 아무도 안 봐서 Quant의 brief·lab이 하루 $17~21을 쓰면서도 기록에 한 줄도 없었다.
- * ① 읽은 내용 5분 보관 ② claude_args의 --tools는 Claude 단계 안에 줄 단위로 적은 것만 인정한다(잡·파일 env나 한 줄 묶음은 덮어쓰기·모양이 여러 가지라 받지 않음).
- * ③ 사용량 기록과 ④ 그 파일 올리기는 파일 전체에서 Claude 단계 수만큼.
+ * E5(2.209.0): 엔진 밖 워크플로가 Claude를 직접 부를 때 토큰 절약 설정과 사용량 기록이 있나. 엔진 단계는 engine-callers.test가 지키지만 프로젝트가 직접
+ * 부르는 곳은 아무도 안 봐서 Quant의 brief·lab이 하루 $17~21을 쓰면서도 기록에 한 줄도 없었다.
+ * YAML은 같은 뜻을 여러 모양으로 적을 수 있어 하나씩 받아 주지 않는다: NEW_PROJECT.md 1장에 적은 모양 하나와 글자 그대로 비교하고, 다르게 적은
+ * Claude 단계는 '정해진 모양이 아님'으로 알린다. 허브는 아티팩트 '이름'만 읽으므로(speed.mjs parseTokenArtifact) 올리기 단계의 name까지 본다.
  */
-export function aiCostGaps(text) {
-  const lines = String(text ?? "").split(/\r?\n/).map((l) => l.replace(/(^|\s)#.*$/, ""));
-  const indent = (l) => l.length - l.trimStart().length;
-  // lines[from]에서 시작한 묶음: 같은 깊이거나 덜 들여 쓴 다음 줄 앞까지.
-  const block = (from) => {
-    let end = from + 1;
-    while (end < lines.length && !(lines[end].trim() && indent(lines[end]) <= indent(lines[from]))) end++;
-    return end;
-  };
-  let steps = 0, keep = 0, tools = 0;
-  lines.forEach((l, i) => {
-    if (!/^\s*(?:-\s+)?uses:\s*["']?anthropics\/claude-code-action\b/.test(l)) return;
-    steps++;
-    let a = i;
-    while (a > 0 && !(/^\s*-\s/.test(lines[a]) && indent(lines[a]) <= indent(l))) a--;
-    const b = block(a);
-    if (!lines.slice(a, b).some((x) => /^\s*CLAUDE_CODE_PROMPT_CACHE_TTL:\s*["']?5m\b/.test(x))) keep++;
-    const args = lines.findIndex((x, k) => k > a && k < b && /^\s*claude_args:/.test(x));
-    if (args < 0 || !lines.slice(args, block(args)).some((x) => /(?:^|[\s"'])--tools[\s=]/.test(x))) tools++;
-  });
-  const count = (re) => lines.filter((l) => re.test(l)).length;
-  const records = count(/orch\/tokens\.mjs/), uploads = count(/^\s*path:.*orch-tokens\.json/);
-  return [
-    ...(keep ? [`5분 보관 설정(CLAUDE_CODE_PROMPT_CACHE_TTL: 5m) 없음 ${keep}/${steps}`] : []),
-    ...(tools ? [`쓰는 도구만 싣기(--tools) 없음 ${tools}/${steps}`] : []),
-    ...(records < steps ? [`사용량 기록(tokens.mjs) ${records}/${steps}`] : []),
-    ...(uploads < steps ? [`기록 올리기(orch-tokens.json) ${uploads}/${steps}`] : []),
-  ];
+export const AI_ENV = `        env:
+          CLAUDE_CODE_PROMPT_CACHE_TTL: 5m
+          CLAUDE_CODE_DISABLE_BUNDLED_SKILLS: '1'
+        with:
+`;
+export const aiRecordSteps = (role, cond = "") => `      - name: AI 사용량 기록 (${role})
+        id: tokens
+        if: always()${cond ? ` && ${cond}` : ""}
+        continue-on-error: true
+        run: node "$RUNNER_TEMP/orch/tokens.mjs" ${role} "$RUNNER_TEMP/claude-execution-output.json"
+      - name: AI 사용량 올리기
+        if: always() && steps.tokens.outputs.artifact != ''
+        continue-on-error: true
+        uses: actions/upload-artifact@v4
+        with:
+          name: \${{ steps.tokens.outputs.artifact }}
+          path: \${{ runner.temp }}/orch-tokens.json
+          retention-days: 30
+          if-no-files-found: ignore
+`;
+export function aiCostGaps(yml) {
+  // 줄 전체 주석은 빼고, 줄 끝 주석은 설정 줄에서만 뺀다(지시문 속 #은 그대로).
+  const text = `${String(yml ?? "").split(/\r?\n/).filter((l) => !/^\s*#/.test(l)).map((l) => (/^\s*(?:-\s+)?[\w-]+:/.test(l) ? l.replace(/\s+#.*$/, "") : l)).join("\n")}\n`;
+  const gaps = new Map(), add = (why) => gaps.set(why, (gaps.get(why) ?? 0) + 1);
+  let steps = 0;
+  for (const job of text.split(/^(?=  [\w-]+:\s*$)/m)) {
+    const parts = job.split(/^(?=      - )/m);
+    parts.forEach((step, i) => {
+      if (!step.startsWith("      - uses: anthropics/claude-code-action@v1\n")) return;
+      steps++;
+      if (!step.includes(AI_ENV)) add("env의 토큰 절약 설정");
+      const args = /^          claude_args: >-\n((?:            .*\n)+)/m.exec(step)?.[1] ?? "";
+      if (!/^            --tools "[A-Z][^"]*"$/m.test(args)) add("claude_args의 --tools");
+      const next = `${parts[i + 1] ?? ""}${parts[i + 2] ?? ""}`, role = /^      - name: AI 사용량 기록 \(([a-z][a-z-]*)\)$/m.exec(next)?.[1];
+      if (!role || !next.startsWith(aiRecordSteps(role, /^        if: (.*)$/m.exec(step)?.[1]))) add("바로 다음의 사용량 기록·올리기 단계");
+    });
+  }
+  const other = (text.match(/uses:.*claude-code-(?:base-)?action/g)?.length ?? 0) - steps;
+  return [...[...gaps].map(([why, n]) => `${why} 없음 ${n}/${steps}`), ...(other > 0 ? [`정해진 모양이 아닌 Claude 단계 ${other}개`] : [])];
 }
 
 /** dir 아래 파일 목록(상대 경로, 정렬). */
@@ -242,7 +253,7 @@ export function checkProject(proj, dir, registry, hubRoot = HUB_ROOT) {
     if (gates === 0 || gates < ai) unguarded.push(`${f}(AI 단계 ${ai}·관문 ${gates})`);
   }
   add("E4 스위치", unguarded.length ? "FAIL" : "OK", unguarded.length ? `상황판 스위치를 안 따르는 AI 워크플로: ${unguarded.join(", ")}` : "엔진 밖 AI 워크플로 모두 관문(gate.mjs) 사용");
-  add("E5 AI 사용량", costly.length ? "FAIL" : "OK", costly.length ? `사용량 설정이 빠진 AI 워크플로: ${costly.join(", ")}` : "엔진 밖 Claude 단계 모두 5분 보관·쓰는 도구만·사용량 기록과 올리기");
+  add("E5 AI 사용량", costly.length ? "FAIL" : "OK", costly.length ? `토큰 절약 설정·사용량 기록이 빠진 AI 워크플로(모양은 NEW_PROJECT.md 1장): ${costly.join(", ")}` : "엔진 밖 Claude 단계 모두 토큰 절약 설정과 사용량 기록 있음");
 
   // D1 필수 문서
   const docs = ["CLAUDE.md", "AGENTS.md", "docs/ORCH_MANUAL.md", "docs/PM_HANDOFF.md", "docs/roadmap.json", "docs/impact-map.json"];
