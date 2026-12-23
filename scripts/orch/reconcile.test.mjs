@@ -287,7 +287,7 @@ function cut(over = {}, { labels = [], at = 11, idle = 11, user = "o", actor = "
   return { owner: "o", nowMs: NOW, comments: [], events: [{ event: "labeled", label: { name: "orch:starting" }, actor: { login: actor }, created_at: ago(at) }],
     issue: { number: 1, title: "[plan] x", state: "open", user: { login: user }, labels: ["orch:starting", ...labels], updated_at: ago(idle) }, ...over };
 }
-test("2.226.0 [경계·없음·순서] 시작하다 끊긴 계획(G13): 10분 전·모르는 시각은 기다리고, 저장됐거나 남이 붙인 표시는 떼기만, 취소가 있으면 취소, 하루 3번 뒤엔 멈춤", () => {
+test("2.226.0 [경계·없음·순서] 시작하다 끊긴 계획(G13): 10분 전·모르는 시각은 기다리고, 저장됐거나 남이 붙였거나 취소·닫기가 뒤에 온 것은 표시만 떼고, 하루 3번 뒤엔 멈춤", () => {
   const is = (want, ...a) => assert.equal(cutStart(cut(...a)), want, JSON.stringify(a));
   is("again"); is("again", {}, { idle: TIMERS.missedGoMin }); is(null, {}, { idle: TIMERS.missedGoMin - 1 });
   const plain = cut(); is(null, { issue: { ...plain.issue, updated_at: undefined } }); is(null, { issue: { ...plain.issue, state: "closed" } }); is(null, { issue: { ...plain.issue, labels: [] } });
@@ -295,8 +295,7 @@ test("2.226.0 [경계·없음·순서] 시작하다 끊긴 계획(G13): 10분 �
   for (const status of ["implementing", "rechecking", "awaiting_merge"]) is("clear", st(status, ago(500)));
   for (const status of ["blocked", "cancelled", "done"]) { is("clear", st(status, ago(11))); is("clear", st(status, ago(5))); is("again", st(status, ago(12))); }
   is("again", { state: { status: "blocked", updatedAt: ago(5), blockedAt: ago(500) } }); is("again", { state: { status: "blocked", updatedAt: ago(5) } });   // 멈춘 채 순찰이 다른 값을 저장한 것은 시작이 아님
-  const seq = (...names) => names.map((name) => ({ event: "labeled", label: { name }, actor: { login: "o" }, created_at: ago(11) })), c = "orch:cancel", s = "orch:starting", g = "orch:go", L = { labels: [c] };
-  is("cancel", { events: seq(g, s, c) }, L); is("cancel", { events: seq(s, c) }, L); is("cancel", { events: seq(g, c, s) }, L); is("again", { events: seq(c, g, s) }, L); is("again", { events: seq(c, s) }, L);
+  is("clear", {}, { labels: ["orch:cancel"] }); const closed = cut(); is("clear", { events: [...closed.events, { event: "closed" }] }); is("again", { events: [{ event: "closed" }, ...closed.events] });
   is("clear", {}, { labels: ["orch:go"] }); is("clear", {}, { labels: ["orch:wait"] });
   is("clear", {}, { user: "x" }); is("clear", {}, { actor: "x" });
   const told = (mins) => mins.map((m) => ({ body: CUT_START_MARK, created_at: ago(m) }));

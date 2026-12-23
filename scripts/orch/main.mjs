@@ -916,6 +916,7 @@ async function startRun(run, sender) {
   }
   // 2.15.1: 취소·완료된 상태는 새 시작과 같다(다시 orch:go를 붙인 계획). 선행 계획 확인·대기열도 처음처럼 거친다.
   let st = liveState(run.state);
+  if (st?.status === "blocked" && st.step == null) st = null;   // 2.226.0: 첫 단계를 정하기 전에 멈춘 계획(시안 규칙 어김·G13 상한)은 처음부터 — 전에는 단계 번호 없이 구현을 맡겼다
   // 먼저 끝나야 하는 계획(plan.after)이 아직 열려 있으면 기다린다. 그 계획이 끝나면(finishRun·cancel) 자동으로 시작한다.
   if (!st && run.plan.after?.length) {
     if (run.plan.after.includes(run.n)) {
@@ -1133,16 +1134,14 @@ async function freshStart(run) {
   await dispatchWork(run, "implement");
 }
 
-async function cancel(run, sender, why, cutStart = false) {   // cutStart: 시작하다 끊긴 계획(순찰 G13만)
+async function cancel(run, sender, why) {
   if (sender && sender !== OWNER) return;
   const st = run.state;
   // 선행 계획을 기다리던(orch:wait, 진행 중인 run 상태 없음) 계획도 취소되게 한다(2.14.1 — 전에는 아무 일도 안 일어남).
   // 2.15.1: 취소 상태를 남기고 기다리던 다른 계획을 깨운다. 상태가 없으면 pendingDeps()가 이 계획을 계속 '안 끝남'으로 봐
   // after로 이 계획을 기다리던 계획이 영영 시작하지 않았다.
-  // 2.226.0: 시작 전 계획(상태 없음)도 취소된다 — 전에는 아무 일도 안 일어나 다음 자동 계획을 계속 막았다. 시작하는 중이면 순찰 G13이 맡는다.
-  const unstarted = !st && !!run.plan && run.issue.state === "open" && !C.hasLabel(run.issue, C.LABELS.starting);
-  if (!liveState(st) && (cutStart || unstarted || C.isWaitingRun(run.issue))) {
-    await save(run, { status: "cancelled", reason: why }, `🚫 취소: ${why} (${cutStart ? "시작하다 끊긴 계획이에요" : C.isWaitingRun(run.issue) ? "선행 계획을 기다리던 중이라 시작하지 않았어요" : "시작 전이에요"})`);
+  if (!liveState(st) && C.isWaitingRun(run.issue)) {
+    await save(run, { status: "cancelled", reason: why }, `🚫 취소: ${why} (선행 계획을 기다리던 중이라 시작하지 않았어요)`);
     await setLabels(run.n, [], [C.LABELS.wait, C.LABELS.go, C.LABELS.starting, C.LABELS.cancel]);
     await closeCancelledAutoPlan(run);
     await startWaiting(run.n).catch((e) => log(`startWaiting failed: ${e.message}`));
@@ -2680,20 +2679,21 @@ async function startMissedGo(list) {
 /** G13: 시작하다 끊긴 계획 잇기(판단은 reconcile.cutStart, 여기는 읽고 실행만). 다시 시작은 orch:go를 다시 붙여 보통 시작 길로 보낸다. */
 async function settleCutStarts(list) {
   for (const { number: n } of list) {
-    const run = await loadRun(n);   // 목록은 늦을 수 있어 방금 것으로 판단
-    const events = await gh().all(`/issues/${n}/events`).catch(() => null);
-    const comments = await gh().all(`/issues/${n}/comments`).catch(() => null);
-    if (!run || !events || !comments) continue;   // 못 읽으면 다음 순찰
-    const act = R.cutStart({ issue: run.issue, state: run.state, events, comments: C.trustedOnly(comments, OWNER), owner: OWNER });
-    if (!act) continue;
-    log(`patrol G13: #${n} ${C.LABELS.starting} left -> ${act}`);
-    if (act === "cancel") { await cancel(run, OWNER, "orch:cancel 라벨", true); continue; }
-    if (act === "again") {
-      await tell(n, `${R.CUT_START_MARK}\n▶️ 시작하다 끊긴 계획이라 순찰이 다시 시작합니다.`);
-      await setLabels(n, [C.LABELS.go, ...(run.state?.status === "blocked" ? [C.LABELS.blocked] : [])], []);
-    }
-    if (act === "stop") await tell(n, `⚠️ 하루 동안 ${R.CUT_START_MAX}번 다시 시작했지만 매번 끊겨 멈췄습니다. Actions의 실패 기록을 보고 원인을 고친 뒤 \`orch:go\`를 다시 붙여 주세요.`);
-    await setLabels(n, [], [C.LABELS.starting, ...(act === "again" ? [C.LABELS.cancel] : [])]);   // 새 시작보다 먼저 붙었던 옛 취소도 뗌
+    try {
+      const run = await loadRun(n);   // 목록은 늦을 수 있어 방금 것으로 판단
+      if (!run) continue;
+      const events = await gh().all(`/issues/${n}/events`), comments = C.trustedOnly(await gh().all(`/issues/${n}/comments`), OWNER);
+      const act = R.cutStart({ issue: run.issue, state: run.state, events, comments, owner: OWNER });
+      if (!act) continue;
+      log(`patrol G13: #${n} ${C.LABELS.starting} left -> ${act}`);
+      if (act === "again") {
+        await setLabels(n, [C.LABELS.go, ...(run.state?.status === "blocked" ? [C.LABELS.blocked] : [])], []);
+        await tell(n, `${R.CUT_START_MARK}\n▶️ 시작하다 끊긴 계획이라 순찰이 다시 시작합니다.`);   // 붙인 뒤에 적는다 — 못 붙인 것은 세지 않게
+      }
+      const tired = `하루 동안 ${R.CUT_START_MAX}번 다시 시작했지만 매번 끊겼습니다(Actions의 실패 기록 확인).`;
+      if (act === "stop") await (liveState(run.state) ? tell(n, `⚠️ ${tired} 원인을 고친 뒤 \`orch:go\`를 다시 붙여 주세요.`) : block(run, tired));
+      await setLabels(n, [], [C.LABELS.starting]);
+    } catch (e) { log(`patrol G13: #${n} failed: ${e.message}`); }   // 다음 순찰이 다시
   }
 }
 
