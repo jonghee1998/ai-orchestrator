@@ -641,8 +641,8 @@ async function reviewRunCreatedAt(id) {
  * '판정 없음'으로 한 번 더 시도한 뒤 멈춰 사람이 다시 붙여야 했다.
  */
 async function holdReviewForLimit(run, cr, kind) {
-  const until = C.validLimitUntil(cr?.limitUntil);
-  if (!until || cr?.reviewer === "codex") return false;
+  const until = C.validLimitUntil(cr?.claudeLimitUntil);
+  if (!until) return false;
   const what = kind === "recheck" ? "재검수" : "대체 검수";
   await save(run, { claudeReviewFor: null, claudeLimitedUntil: until, claudeLimitedAt: now(), held: { mode: kind === "recheck" ? "recheck" : "review", reason: "Claude 사용량 한도", since: now(), until } },
     `⏸️ 대기 (Step ${run.state?.step ?? "-"}): Claude ${what}가 사용량 한도에 걸렸습니다. ${C.kst(until)}에 한도가 풀리면 같은 커밋을 다시 검수합니다.`);

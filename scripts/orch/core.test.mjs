@@ -482,6 +482,9 @@ test("Codex usage limit (2.18.1): ERROR verdict carries limit_until only for cod
   assert.equal(C.claudeReviewVerdict([{ user: bot, body, created_at: new Date(now).toISOString() }], sha, { reviewer: "codex" }).limitUntil, until);
   const claudeBody = C.claudeReviewComment({ sha, verdict: "ERROR", summary: "", findings: [], runUrl: "u", reviewer: "claude", limitUntil: until });
   assert.equal(C.parseClaudeReview(claudeBody).limitUntil, undefined, "a Claude verdict never sets the Codex limit");
+  assert.equal(C.parseClaudeReview(claudeBody).claudeLimitUntil, until, "2.196.0: Claude 한도는 따로(claudeLimitUntil)");
+  assert.equal(C.claudeReviewVerdict([{ user: bot, body: claudeBody, created_at: new Date(now).toISOString() }], sha, { reviewer: "claude" }).claudeLimitUntil, until);
+  assert.equal(C.parseClaudeReview(body).claudeLimitUntil, undefined, "Codex 한도는 Claude 한도가 아님");
   assert.equal(C.codexLimited({ codexLimitedUntil: until }), true);
   assert.equal(C.codexLimited({ codexLimitedUntil: new Date(now - 1000).toISOString() }), false);
   assert.equal(C.codexLimited({}), false);

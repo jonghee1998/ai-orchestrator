@@ -2083,8 +2083,11 @@ export function parseClaudeReview(body) {
   if (!j || typeof j.commit_sha !== "string" || !/^[a-f0-9]{40}$/.test(j.commit_sha)) return null;
   if (!VERDICTS.has(j.verdict)) return null;
   const reviewer = j.reviewer === "codex" ? "codex" : "claude";
-  const limitUntil = typeof j.limit_until === "string" ? j.limit_until : null;   // 2.196.0: Claude 검수도 사용량 한도 시각을 남김
-  return { sha: j.commit_sha, verdict: j.verdict, findings: Array.isArray(j.findings) ? j.findings : [], summary: String(j.summary ?? ""), reviewer, ...(limitUntil ? { limitUntil } : {}) };
+  // 2.196.0: Claude 검수도 사용량 한도 시각을 남긴다 — Codex 한도(limitUntil)와 섞이지 않게 claudeLimitUntil로 따로.
+  const lim = typeof j.limit_until === "string" ? j.limit_until : null;
+  const limitUntil = reviewer === "codex" ? lim : null;
+  const claudeLimitUntil = reviewer === "codex" ? null : lim;
+  return { sha: j.commit_sha, verdict: j.verdict, findings: Array.isArray(j.findings) ? j.findings : [], summary: String(j.summary ?? ""), reviewer, ...(limitUntil ? { limitUntil } : {}), ...(claudeLimitUntil ? { claudeLimitUntil } : {}) };
 }
 
 /** @returns {{result: "none"|"pass"|"fail"|"error", findings?: object[], summary?: string, url?: string, source: "claude"}} */
@@ -2114,6 +2117,7 @@ export function claudeReviewVerdict(comments, headSha, { since = null, reviewer 
     result, findings: best.findings, summary: best.summary, url: best.url, status: `${best.reviewer}:${best.verdict}`,
     source: src(best.reviewer), reviewer: best.reviewer, ...(best.reviewer === "codex" ? { direct: true } : {}), at: best.at,
     ...(best.limitUntil ? { limitUntil: best.limitUntil } : {}),
+    ...(best.claudeLimitUntil ? { claudeLimitUntil: best.claudeLimitUntil } : {}),
   };
 }
 
