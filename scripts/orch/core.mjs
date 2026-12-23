@@ -858,6 +858,7 @@ export function reviewRoute(sw, codexUnavailable) {
  *      "login": 메모(다시 시도할 시각)가 지나도 이 커밋에서는 로그인이 없는 것으로 본다. "error"(실행 오류)·까닭 없음: 이 커밋은 끝까지 Claude.
  *  - 이미 부른 검수(st.claudeReviewFor·codexReviewFor === head)가 있으면 그 자리에 머문다: 도는 중에 다른 레인·계획이 한도를 적어도 판정을 기다려 쓰고,
  *    같은 커밋을 다른 AI에게 겹쳐 맡기지 않는다. 판정 없이 끝나면 부른 쪽이 표시를 지우거나(한도) 넘긴 까닭을 적은 뒤 여기로 다시 온다.
+ *    요청 표시는 늘 하나다(main.mjs dispatchReviewOnce가 새로 부를 때 다른 쪽을 지움).
  *    단 Codex가 만든 스텝은 Claude가 할 수 있게 되면 Claude로(독립 검수). 스위치를 끈 AI에는 머물지 않는다.
  *  - appOnly: 직접 Codex는 로그인·열쇠가 없어 못 돌고 Claude도 못 함 → Codex 앱 판정만 쓴다(route는 "codex").
  *  - waitUntil: 이 자리가 Claude 사용량 한도가 풀리기를 기다리는 시각(없으면 null). 이 값이 있는 동안의 검수 대기는 풀지 않는다.
@@ -867,8 +868,9 @@ export function reviewSeat({ sw, hasKey = true, st, memo = null, head, nowMs = D
   const cu = codexUsable({ sw, hasKey, st: limitByMemo(st, memo, nowMs), memoUntil: memo?.until ?? null, memoWhy: memo?.why ?? null, nowMs });
   const limited = claudeLimited(st, nowMs), claudeCan = !!sw?.opus && !limited;
   const why = st?.codexFallbackFor === head ? st.codexFallbackWhy ?? "error" : null;
-  if (st?.claudeReviewFor === head && sw?.opus) return { route: "claude", appOnly: false, waitUntil: null, cu };
-  if (st?.codexReviewFor === head && !why && sw?.codex && !(st.impl === "codex" && claudeCan)) return { route: "codex", appOnly: false, waitUntil: null, cu };
+  const both = st?.claudeReviewFor === head && st?.codexReviewFor === head && !why;   // 예전 엔진이 남긴 상태: 어느 쪽이 나중인지 모르므로 머물지 않음
+  if (st?.claudeReviewFor === head && sw?.opus && !both) return { route: "claude", appOnly: false, waitUntil: null, cu };
+  if (st?.codexReviewFor === head && !why && !both && sw?.codex && !(st.impl === "codex" && claudeCan)) return { route: "codex", appOnly: false, waitUntil: null, cu };
   const fell = !!why && !(why === "limit" && cu.ok && !claudeCan);
   const codexDown = hasKey === false || cu.why === "login" || why === "login";
   const appOnly = !!sw?.codex && codexDown && !claudeCan && st?.impl !== "codex";

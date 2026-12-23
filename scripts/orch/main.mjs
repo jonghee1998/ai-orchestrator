@@ -420,7 +420,9 @@ async function rememberCodexLimit(until, why = "limit") {
 }
 
 /** 2.209.0: 직접 Codex가 판정을 냈으면 남은 '로그인 없음' 메모를 '한도 없음'으로 바꾼다 — 안 그러면 codexNoLogin이 Claude 한도 대기 내내 Codex에게 구현을 안 넘긴다. */
-async function codexLoginWorks() {
+async function codexLoginWorks(label, at) {
+  const wrote = Date.parse(C.limitMemoAt(label) ?? "") - R.TIMERS.codexNoLoginMin * 60000;   // 메모를 적은 시각
+  if (!(Date.parse(at ?? "") > wrote)) return;   // 판정 뒤에 로그인이 없어졌으면 메모가 맞다
   await gh().patch(`/labels/${encodeURIComponent(C.CODEX_LIMIT_LABEL)}`, { description: C.CODEX_FREE_DESC }).catch((e) => log(`codex login memo: ${e.message}`));
 }
 
@@ -630,14 +632,16 @@ function apiErrorText(e) {
 
 async function dispatchReviewOnce(run, pr, { asked, patch, undo, line, inputs = {} }) {
   const head = pr.head.sha;
-  let before = run.state?.reviewRequestedAt ?? null;
+  const marks = (s) => ({ reviewRequestedAt: s?.reviewRequestedAt ?? null, claudeReviewFor: s?.claudeReviewFor ?? null, codexReviewFor: s?.codexReviewFor ?? null });
+  let before = marks(run.state);
   const claimed = await withRunLock(run.n, async () => {
     const fresh = await loadShared(run.n).catch(() => null);
     const view = fresh && run.lane != null ? stepView(fresh, run.lane) : fresh;
     if (view?.state && asked(view.state, head)) return false;
-    if (view?.state) before = view.state.reviewRequestedAt ?? null;
+    if (view?.state) before = marks(view.state);
     // 자리 잡기(상태 저장)와 알림 글은 따로: 글 올리기가 실패해도 요청은 나가야 한다(PR #651 검수 1 — 전에는 자리만 잡고 못 보내 멈춤).
-    await save(run, { ...patch, reviewRequestedAt: now() });
+    // 2.209.0(#919 검수): 요청 표시는 늘 하나 — 새로 부르면 다른 AI의 옛 표시를 지운다. 둘이 남으면 새 요청 시각보다 앞선 판정을 기다리다 120분 뒤 멈췄다.
+    await save(run, { claudeReviewFor: null, codexReviewFor: null, ...patch, reviewRequestedAt: now() });
     return true;
   });
   if (!claimed) {
@@ -650,7 +654,7 @@ async function dispatchReviewOnce(run, pr, { asked, patch, undo, line, inputs = 
     });
   } catch (e) {
     // 요청 시각도 되돌린다(PR #651 검수 2 — 남겨 두면 그보다 먼저 온 ERROR 판정을 못 봐 재시도도 새 요청도 없이 멈춤).
-    await save(run, { ...undo, reviewRequestedAt: before }).catch((e2) => log(`review claim undo failed: ${e2.message}`));
+    await save(run, { ...before, ...undo }).catch((e2) => log(`review claim undo failed: ${e2.message}`));
     throw e;
   }
   if (line) await comment(run.n, line).catch((e) => log(`review log comment for #${run.n} failed: ${e.message}`));
@@ -1201,7 +1205,10 @@ async function evaluatePR(prNumber, { reviewRunFailed = false, reviewRunAt = nul
   if (C.claudeLimited(st) && (await clearLiftedLimit(run))) st = run.state;
   await noteClaudeReviewLimit(run, comments, head0);
   // 직접 Codex가 판정을 냈으면 로그인이 있다 — 남은 '로그인 없음' 메모를 지운다
-  if (memo.label && C.codexMemoWhy(memo.label) === "login" && ["pass", "fail"].includes(codexDirectFor(st, comments, head0).result)) await codexLoginWorks();
+  if (memo.label && C.codexMemoWhy(memo.label) === "login") {
+    const judged = codexDirectFor(st, comments, head0);
+    if (["pass", "fail"].includes(judged.result)) await codexLoginWorks(memo.label, judged.at);
+  }
   st = run.state;
   const { route, appOnly, waitUntil, cu } = C.reviewSeat({ sw, hasKey: hasCodexKey(), st, memo, head: head0 });   // 2.209.0: 한 곳 판단
   if (!route) {

@@ -15,7 +15,7 @@ const AXES = {
   codex: [true, false], opus: [true, false], hasKey: [true, false], impl: [null, "codex"],
   claude: [null, -1, 4],                        // Claude 한도: 없음·지남·4시간 남음
   memo: [null, "limit", "login", "free"],       // 저장소 메모(살아 있는 것·한도 없음)
-  asked: [null, "claude", "codex"],             // 이 커밋에 이미 부른 검수(판정을 기다리거나 이미 나옴)
+  asked: [null, "claude", "codex", "both"],     // 이 커밋에 이미 부른 검수(판정을 기다리거나 이미 나옴). both = 예전 엔진이 둘 다 남긴 상태
   fell: [null, "limit", "login", "error", undefined, "old"],   // 이 커밋을 Claude로 넘긴 까닭(undefined = 예전 상태, old = 다른 커밋)
 };
 function* combos(keys = Object.keys(AXES), cur = {}) {
@@ -23,7 +23,7 @@ function* combos(keys = Object.keys(AXES), cur = {}) {
   for (const v of AXES[keys[0]]) yield* combos(keys.slice(1), { ...cur, [keys[0]]: v });
 }
 const run = (c) => {
-  const st = { impl: c.impl, claudeLimitedUntil: c.claude == null ? null : at(c.claude), codexFallbackFor: c.fell === null ? null : c.fell === "old" ? OLD : HEAD, claudeReviewFor: c.asked === "claude" ? HEAD : OLD, codexReviewFor: c.asked === "codex" ? HEAD : OLD, codexFallbackWhy: c.fell === "old" ? "error" : c.fell ?? null };
+  const st = { impl: c.impl, claudeLimitedUntil: c.claude == null ? null : at(c.claude), codexFallbackFor: c.fell === null ? null : c.fell === "old" ? OLD : HEAD, claudeReviewFor: ["claude", "both"].includes(c.asked) ? HEAD : OLD, codexReviewFor: ["codex", "both"].includes(c.asked) ? HEAD : OLD, codexFallbackWhy: c.fell === "old" ? "error" : c.fell ?? null };
   const memo = c.memo === "free" ? { until: null, why: null, free: true } : c.memo ? { until: at(2), why: c.memo, free: false } : { until: null, why: null, free: false };
   return C.reviewSeat({ sw: { codex: c.codex, opus: c.opus }, hasKey: c.hasKey, st, memo, head: HEAD, nowMs: NOW });
 };
@@ -36,8 +36,8 @@ test("2.209.0 reviewSeat 전수: 모든 상태 조합에서 자리·대기 규�
     const claudeCan = c.opus && !(c.claude > 0);
     // 이미 부른 검수가 있으면 한도·메모가 어떻게 바뀌든 그 자리에 머문다(넘긴 Codex·Codex가 만든 스텝은 빼고)
     const fellHere = c.fell !== null && c.fell !== "old";
-    if ((c.asked === "claude" && c.opus) || (c.asked === "codex" && c.codex && !fellHere && !(c.impl === "codex" && claudeCan))) {
-      assert.deepEqual([r.route, r.appOnly, r.waitUntil], [c.asked, false, null], why);
+    if (((c.asked === "claude" || (c.asked === "both" && fellHere)) && c.opus) || (c.asked === "codex" && c.codex && !fellHere && !(c.impl === "codex" && claudeCan))) {
+      assert.deepEqual([r.route, r.appOnly, r.waitUntil], [c.asked === "both" ? "claude" : c.asked, false, null], why);
       continue;
     }
     const noLogin = !c.hasKey || c.memo === "login" || c.fell === "login";
@@ -56,7 +56,7 @@ test("2.209.0 reviewSeat 전수: 모든 상태 조합에서 자리·대기 규�
     // 아무도 못 하는 null은 정말 아무도 없을 때만
     if (r.route === null) assert.ok(!c.opus && !(codexCan && ![undefined, "error"].includes(c.fell)), why);
   }
-  assert.equal(n, 2 * 2 * 2 * 2 * 3 * 4 * 3 * 6);
+  assert.equal(n, 2 * 2 * 2 * 2 * 3 * 4 * 4 * 6);
 });
 
 test("2.209.0 codexNoLogin: '로그인 없음' 메모는 기다림이 시작된 시각과 짝지어 본다 — 지난 지 몇 시간이든 유지, 훨씬 전 메모는 무시(#919)", () => {

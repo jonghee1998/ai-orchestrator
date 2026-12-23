@@ -3664,6 +3664,61 @@ test("2.209.0 [되풀이] 직접 Codex가 판정을 내면 남은 '로그인 없
   assert.equal(db.dispatches.at(-1).impl, "codex", "Claude 한도 동안 Codex가 이어 구현");
 }));
 
+test("2.209.0 [순서] 검수 요청 표시는 늘 하나: 스위치·한도가 바뀌어 다른 AI를 부르면 옛 표시를 지우고 새 판정대로 감(#919 검수 daaf480)", () => lim.scope(async () => {
+  let k = 0;
+  // (1) Claude 검수를 부른 뒤 Opus를 끔 → Codex를 부름 → Opus를 다시 켬 → Codex 판정대로
+  for (const verdict of ["PASS", "FAIL"]) {
+    const n = await lim.start("yes", plan(1)), h = (0xfc330000 + ++k).toString(16).padStart(40, "5");
+    lim.memo(C.CODEX_LIMIT_LABEL, C.codexLimitDesc(lim.iso(1)));
+    db.refs[C.stepBranch(n, 1)] = h;
+    await publish(n, "implement", 1);
+    const pr = state(n).pr;
+    ciPass(h);
+    await ciDone(pr);
+    assert.equal(state(n).claudeReviewFor, h);
+    db.labels.delete(C.CODEX_LIMIT_LABEL);
+    await withSwitches({ ORCH_OPUS: "off" }, () => fire("schedule", {}));
+    assert.deepEqual([state(n).codexReviewFor, state(n).claudeReviewFor], [h, null], "표시는 하나");
+    await later();
+    await codexDirectSays(pr, h, verdict, verdict === "FAIL" ? [{ path: "a", line: 1, body: "x" }] : []);
+    if (verdict === "PASS") assert.ok(db.issues[pr].merged_at); else assert.equal(state(n).status, "fixing");
+    db.issues[n].state = "closed";
+  }
+  // (2) Codex가 만든 스텝: Codex 검수 → Claude가 풀려 Claude 검수 → Claude 다시 한도 → 바로 Codex를 다시 부름
+  {
+    const n = await lim.start("yes", plan(1)), h = (0xfc330000 + ++k).toString(16).padStart(40, "5");
+    db.refs[C.stepBranch(n, 1)] = h;
+    lim.edit(n, { claudeLimitedUntil: lim.iso(2), claudeLimitedAt: lim.iso(-1), impl: "codex" });
+    await publish(n, "implement", 1);
+    const pr = state(n).pr;
+    ciPass(h);
+    lim.edit(n, { impl: "codex" });
+    await ciDone(pr);
+    assert.equal(state(n).codexReviewFor, h);
+    lim.edit(n, { claudeLimitedUntil: lim.iso(-0.1) });
+    await later();
+    await fire("schedule", {});
+    assert.deepEqual([state(n).claudeReviewFor, state(n).codexReviewFor], [h, null], "표시는 하나");
+    const r0 = db.reviews.length;
+    await later();
+    await lim.error(n, pr, h, { reviewer: "claude", limitUntil: lim.iso(3) });
+    assert.deepEqual([db.reviews.length, db.reviews.at(-1).reviewer], [r0 + 1, "codex"], "40분 기다리지 않고 바로 Codex");
+  }
+}));
+
+test("2.209.0 [순서] Codex 판정이 나온 뒤에 적힌 '로그인 없음' 메모는 옛 판정으로 지우지 않음(#919 검수 daaf480)", () => lim.scope(async () => {
+  const n = await lim.start("yes", plan(1)), h = "5e".repeat(20);
+  db.refs[C.stepBranch(n, 1)] = h;
+  await publish(n, "implement", 1);
+  const pr = state(n).pr;
+  await codexDirectSays(pr, h, "PASS");
+  assert.ok(!db.issues[pr].merged_at, "CI를 기다림");
+  const desc = C.codexLimitDesc(lim.iso(3.1), "login");   // 판정 뒤 다른 계획이 적음(3시간 창)
+  lim.memo(C.CODEX_LIMIT_LABEL, desc);
+  await fire("schedule", {});
+  assert.equal(db.labelDesc[C.CODEX_LIMIT_LABEL], desc, "새 메모를 지킴");
+}));
+
 test("2.209.0 [순서] 검수 대기 중 멈춘 계획을 한도 중에 재개하면 구현 대기로 바꿔 적고 언제 이어지는지 한 번 알림(#919 검수 1107470)", () => lim.scope(async () => {
   const n = await lim.start("no", plan(1)), h = "5d".repeat(20), until = lim.iso(48);
   db.refs[C.stepBranch(n, 1)] = h;
