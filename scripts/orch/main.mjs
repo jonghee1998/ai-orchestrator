@@ -2758,6 +2758,8 @@ async function prepare() {
   // 정식 검수와 같은 지시를 쓰려고 여기서 만들어 둔다. 변경 범위 기준은 이 작업의 시작 커밋.
   // 2.143.0 화면 시안: 미리 검수(검수 지시 파일이 없으면 건너뜀)·경우 표 검사를 하지 않는다는 표시. 금지 문구·검증 명령 검사는 그대로.
   if (isMockup(run.plan)) { try { fs.writeFileSync(path.join(env.RUNNER_TEMP ?? ".", MOCKUP_MARK), ""); } catch (e) { log(`시안 표시 못 남김: ${e.message}`); } }
+  // 2.201.0: 다른 스텝이 맡지 않은 문서를 빠뜨렸는지 구현 직후에 보도록(case-check.docMisses) 아직 안 끝난 스텝의 경로를 남긴다.
+  else try { fs.writeFileSync(path.join(env.RUNNER_TEMP ?? ".", C.LATER_PATHS_FILE), JSON.stringify(C.laterPaths(run.plan, step, run.state?.passed ?? st.passed))); } catch (e) { log(`남은 스텝 경로 못 남김: ${e.message}`); }
   if (mode === "implement" && !isMockup(run.plan)) {
     try { fs.writeFileSync(path.join(env.RUNNER_TEMP ?? ".", "review-base.md"), C.reviewPrompt(run.plan, step, git("rev-parse", "HEAD"), { reviewer: "claude" })); }
     catch (e) { log(`미리 검수 지시 못 만듦(건너뜀): ${e.message}`); }

@@ -2,14 +2,15 @@
   "version": "2.201.0",
   "date": "2026-12-23",
   "engine": true,
-  "title": "계획을 고치는 AI가 빈손으로 끝나 계획이 멈추지 않게 (엔진 2.201.0)",
+  "title": "계획을 고치는 AI가 빈손으로 끝나 계획이 멈추지 않게, 빠진 문서는 만든 직후에 고치기 (엔진 2.201.0)",
   "items": [
     "계기: 12월 23일 Quant 계획 하나가 감사 지적을 반영하는 단계에서 멈췄어요. AI가 긴 계획을 통째로 다시 쓰는 대신 막힌 명령만 되풀이하고 결과 없이 끝났어요.",
     "이제 AI는 고친 자리만 적고, 엔진이 지금 계획에 그대로 적용해요. 쓰는 글이 줄고, 지적과 상관없는 부분이 바뀌지 않아요.",
     "결과가 없거나 읽을 수 없으면 같은 대화를 이어 한 번 더 쓰게 해요. 전에는 20분 뒤 계획을 닫고 처음부터 다시 썼어요.",
+    "코드와 같이 고쳐야 할 문서가 빠졌으면 만든 직후에 알려 주고 바로 고치게 해요. 전에는 마지막에 합칠 때에야 드러나 고치고 다시 검수하느라 11분씩 걸렸어요.",
     "재발 방지: 결과 없이 끝난 경우와 적힌 자리를 못 찾은 경우를 실제로 돌려 보는 시험을 넣었어요. AI가 쓸 수 있는 명령은 늘리지 않았어요."
   ],
-  "dev": "plan-revise: applyEdits·readRevision(PLAN_EDITS.json 먼저, PLAN_REVISED.json 다음)·retryPrompt, 명령 check·usable. engine-plan-revise.yml: Check the result → 이어서 한 번(--resume, 15턴·8분) → 토큰 기록, Codex 대체는 usable이 실패할 때만.",
+  "dev": "plan-revise: applyEdits·readRevision(PLAN_EDITS.json 먼저, PLAN_REVISED.json 다음)·retryPrompt, 명령 check·usable. engine-plan-revise.yml: Check the result → 이어서 한 번(--resume, 15턴·8분) → 토큰 기록, Codex 대체는 usable이 실패할 때만. core.laterPaths·LATER_PATHS_FILE(main prepare가 남김), doc-sync.docsLeft, case-check.docMisses·docsPrompt.",
   "docs": [
     "docs/ORCH_MANUAL.md"
   ]

@@ -25,6 +25,7 @@ import path from "node:path";
 import { execFileSync } from "node:child_process";
 import { pathToFileURL } from "node:url";
 import { changeErrors, CHANGES_DIR } from "./changes.mjs";
+import { pathsOverlap } from "./core.mjs";
 import { screenRoutesCheck, screensTextOf, screensScriptProblem, SCREENS_WAIVER_RE } from "./screen-routes.mjs";
 
 /** 아주 작은 glob: ** = 아무 경로, * = / 제외 아무 글자. */
@@ -72,6 +73,16 @@ export function impactViolations(changed, rules, archWaived = new Set()) {
     if ((r.must ?? []).includes(ARCH_DOC) && archHit.length && !changed.includes(ARCH_DOC)) out.push({ rule: r.id, hit: archHit, must: [ARCH_DOC], why: r.why, arch: true });
   }
   return out;
+}
+
+/**
+ * 2.201.0: 이번 스텝이 바꾼 파일 때문에 마지막 반영 검사가 실패할 규칙 → impactViolations와 같은 모양. 스텝 CI는 경고만 하므로 마지막 PR에서야
+ * 드러나 고치고 다시 검수하느라 11분씩 걸렸다(퀀트 #363·#694). later: 아직 안 끝난 다른 스텝의 경로 — 그 스텝이 문서를 맡았으면 뺀다.
+ * null이면(경로를 모르는 스텝이 있음) 맡았을 수 있으므로 말하지 않는다.
+ */
+export function docsLeft({ changed, mine, rules, later }) {
+  if (!Array.isArray(later)) return [];
+  return impactViolations(changed, rules).filter((v) => v.hit.some((f) => mine.includes(f)) && !v.must.some((m) => pathsOverlap([m], later)));
 }
 
 /**

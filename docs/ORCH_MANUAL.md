@@ -437,6 +437,10 @@ GitHub 저장소 **Settings → Secrets and variables → Actions → Variables*
 - Codex 무소식(엔진 2.119.0): pm-merge가 @codex review를 불렀는데 그 PR에 Codex 글이 하나도 없으면 `TIMERS.pmCodexSilentMin`(10분) 뒤 Claude 대체 검수(`no_sign`). Codex 글이 있던 PR은 `pmCodexWaitMin`(30분) 그대로. 계기: 허브 #711(GitHub 장애로 Codex가 PR 못 봄). 재발 방지: pm-merge.test·reconcile.test '2.119.0'.
 - 스텝 여럿 CI 다시 쓰기(엔진 2.120.0): 스텝 2개 이상이면 최종 PR 맨 끝 커밋을 만든 스텝 PR을 찾아, 그 커밋의 부모가 스텝 head 안에 있고(compare behind 0) 두 tree가 같으면(`core.lastStepSameCode`) 2.115.0과 같은 조건으로 스텝 CI 통과를 최종 PR에 씀. 나란히 돈 스텝은 해당 없음. 재발 방지: core.test·flow.test '2.120.0'.
 - 범위가 달라지는 검사(엔진 2.121.0): 스텝 CI 다시 쓰기에서 화면·브라우저 검사(`core.BASE_SCOPED_CHECK`: screen·e2e·playwright·visual·browser)는 최종 PR에서 끝난 결과를 기다림(main 대상이면 전체를 찍는 저장소가 있음). 스텝 여럿에서 마지막 스텝이 tests-needed로 가벼운 검사였으면(main의 impact-map 기준) 기다림. 재발 방지: core.test·flow.test '2.120.0'.
+- 빠진 문서 검수 전 고치기(엔진 2.201.0): 구현·수정 직후 `case-check.docMisses`가 영향 규칙(`docs/impact-map.json`)을 마지막 반영 검사와 같은 기준으로 본다.
+  - 이번에 바꾼 파일 때문에 실패할 문서인데 아직 안 끝난 다른 스텝도 맡지 않았으면(`core.laterPaths`), 같은 대화를 이어 그 문서만 고치게 한다(30턴·8분, 전체 테스트는 다시 안 돌림).
+  - 경로를 안 적은 스텝이 남았거나 기준을 못 읽으면 말하지 않고, 예전처럼 마지막 PR의 검사가 본다.
+  - 계기: 스텝 CI는 경고만 해 마지막 PR에서야 드러났고, 고치고 다시 검수하느라 11분씩 걸렸다(퀀트 #363·#694). 지난 계획 100개·스텝 231개에 대 보니 6번 걸린다.
 - 도구 규칙 검수 전 고치기(엔진 2.122.0): 구현·수정 직후 case-check가 `tool-rules.toolRuleViolations` 중 검증 말고 다른 위반(화면 파일인데 impeccable 안 씀·담당 스킬 안 씀·결과 안 기다림)을 찾으면 검수 전에 같은 대화를 이어서 고치게 함(`ruleMissesIn`·`rulesPrompt`). 계기: 개인 대시보드 PR #220 1차 FAIL. 재발 방지: case-check.test '2.122.0'.
 - 숫자 계산 경계(엔진 2.123.0): 바꾼 줄에 `Number.isFinite`·`isFinite`·`parseFloat`·`(…) / 2`가 있으면 [경계]에 '아주 큰·작은 값'(넘침·정밀도) 줄을 요구(`SHAPE_RULES.number`). 계기: 시험장 #706 스텝 1(medianOf) 1차 FAIL. 재발 방지: `case-check.test` '2.123.0'.
 - 취소 한 박자(엔진 2.123.0): 동시 실행 코드(async·gap 모양)와 함께 취소·낡음 표시(`stale`·`cancelled`·세대 비교 `gen !== myGen`·'stale'을 돌려줌)가 있으면 [겹침]에 '취소로 정해졌지만 목록에서 지우기 전 한 박자' 줄을 요구(`SHAPE_RULES.cancel`, 글자 값은 `rawRe`). 모든 순서 테스트는 호출 사이에 `await Promise.resolve()` 0·1·2번. 계기: 시험장 #702. 재발 방지: `case-check.test` '2.123.0'.

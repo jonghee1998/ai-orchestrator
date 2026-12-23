@@ -244,6 +244,13 @@ export function pathsOverlap(a, b) {
   return false;
 }
 
+export const LATER_PATHS_FILE = "orch-later-paths.json";
+/** 2.201.0: 이 스텝 말고 아직 통과하지 않은 스텝들의 경로. 경로를 안 적은 스텝이 있으면 null(모름). */
+export function laterPaths(plan, stepId, passed = {}) {
+  const left = (plan?.steps ?? []).filter((s) => s.id !== Number(stepId) && !passed?.[s.id]);
+  return left.some((s) => !s.paths?.length) ? null : left.flatMap((s) => s.paths);
+}
+
 /**
  * 2.191.0 [시간]: 두 계획을 한 저장소에서 같이 돌려도 되나 — 두 계획 모두 모든 스텝에 paths가 있고, 두 계획의 경로가 하나도 겹치지 않을 때만.
  * 자동 모드는 한 저장소에 계획을 하나씩 돌려(2.15.0, ai-teaching 동시 진행 충돌) 뒤 계획이 22~33분씩 기다렸다(퀀트 #634·#693, 12-21~23 14개 계획 중
