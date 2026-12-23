@@ -170,6 +170,15 @@ function fakeGh({ registry, ci, rules, ciFails = false, repoInfo, openIssues = [
   };
 }
 
+test("2.223.0 [없음][빈 값] checkSetup: 등록 안 한 저장소는 '문제 0개'가 아니라 등록부에 없다고 알리고, 일부러 뺀 곳·빈 등록부·등록된 곳은 조용함", async () => {
+  const registry = { projects: [{ repo: "o/q", requiredChecks: [] }], excluded: [{ repo: "O/Sandbox" }] };
+  const go = async (reg, repo) => (await checkSetup({ gh: fakeGh({ registry: reg, ci: null, rules: [] }), repo, env: {}, log: () => {} })).problems.filter((p) => /등록부/.test(p)).length;
+  assert.equal(await go(registry, "o/new"), 1);
+  assert.equal(await go(registry, "o/sandbox"), 0, "시험장처럼 일부러 뺀 곳");
+  assert.equal(await go(registry, "O/Q"), 0, "대소문자만 다른 등록된 곳");
+  assert.equal(await go({ projects: [] }, "o/new"), 0, "등록부가 비어 보이면 판단하지 않음");
+});
+
 test("checkSetup opens a setup Issue when CI has a check the hub list lacks, and stays unsure when ci.yml can't be read", async () => {
   const registry = { projects: [{ repo: "o/q", requiredChecks: ["test", "pii", "screens", "db"] }, { repo: "o/t", requiredChecks: ["test", "pii"] }] };
   const rules = [{ type: "deletion" }, { type: "non_fast_forward" }, { type: "required_status_checks", parameters: { required_status_checks: ["test", "pii"].map((context) => ({ context })) } }];
