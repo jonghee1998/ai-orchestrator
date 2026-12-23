@@ -74,8 +74,8 @@ export const aiRecordSteps = (role, cond = "", id = "tokens") => `      - name: 
           if-no-files-found: ignore
 `;
 export function aiCostGaps(yml) {
-  // 줄 전체 주석은 빼고, 줄 끝 주석은 설정 줄에서만 뺀다(지시문 속 #은 그대로).
-  const text = `${String(yml ?? "").split(/\r?\n/).filter((l) => !/^\s*#/.test(l)).map((l) => (/^\s*(?:-\s+)?[\w-]+:/.test(l) ? l.replace(/\s+#.*$/, "") : l)).join("\n")}\n`;
+  // 빈 줄과 줄 전체 주석은 빼고, 줄 끝 주석은 설정 줄에서만 뺀다(지시문 속 #은 그대로).
+  const text = `${String(yml ?? "").split(/\r?\n/).filter((l) => l.trim() && !/^\s*#/.test(l)).map((l) => (/^\s*(?:-\s+)?[\w-]+:/.test(l) ? l.replace(/\s+#.*$/, "") : l)).join("\n")}\n`;
   const gaps = new Map(), add = (why) => gaps.set(why, (gaps.get(why) ?? 0) + 1);
   let steps = 0;
   for (const job of text.split(/^(?=  \S.*:\s*$)/m)) {
@@ -84,11 +84,13 @@ export function aiCostGaps(yml) {
       if (!step.startsWith("      - uses: anthropics/claude-code-action@v1\n")) return;
       steps++;
       if (!step.includes(AI_ENV)) add("env의 토큰 절약 설정");
-      if (!parts.slice(0, i).some((s) => /^      - uses: jonghee1998\/ai-orchestrator\/\.github\/actions\/orch-engine@engine-stable$/m.test(s) && !/^        if:/m.test(s))) add("같은 작업에서 먼저(조건 없이) 받는 엔진 액션(tokens.mjs)");
+      if (!parts.slice(0, i).some((s) => /^      (?:- |  )uses: jonghee1998\/ai-orchestrator\/\.github\/actions\/orch-engine@engine-stable$/m.test(s) && !/^        if:/m.test(s))) add("같은 작업에서 먼저(조건 없이) 받는 엔진 액션(tokens.mjs)");
       const args = /^          claude_args: >-\n((?:            .*\n)+)/m.exec(step)?.[1] ?? "";
       if (!/^            --tools "[A-Z][^"]*"$/m.test(args)) add("claude_args의 --tools");
+      const cond = /^        if: (.*)$/m.exec(step)?.[1] ?? "";
       const next = `${parts[i + 1] ?? ""}${parts[i + 2] ?? ""}`, [, role, id] = /^      - name: AI 사용량 기록 \(([a-z][a-z-]*)\)\n        id: (tokens(?:_[a-z0-9_-]+)?)\n/.exec(next) ?? [];
-      if (!role || !next.startsWith(aiRecordSteps(role, /^        if: (.*)$/m.exec(step)?.[1], id))) add("바로 다음의 사용량 기록·올리기 단계");
+      if (/["`]|\$\{\{/.test(cond)) add("큰따옴표와 ${{ }} 없이 적은 if 조건");
+      else if (!role || !next.startsWith(aiRecordSteps(role, cond, id))) add("바로 다음의 사용량 기록·올리기 단계");
       else if (ids.has(id)) add(`한 작업 안에서 겹치지 않는 기록 단계 id(${id})`);
       ids.add(id);
     });
@@ -270,12 +272,14 @@ export function checkProject(proj, dir, registry, hubRoot = HUB_ROOT) {
     if (y.search(CLAUDE_ACTION_RE) < 0 && !CODEX_RE.test(y)) continue;
     const gaps = aiCostGaps(y);
     if (gaps.length) costly.push(`${f}(${gaps.join("·")})`);
-    const ai = (y.match(CLAUDE_ACTION_RE)?.length ?? 0) + (y.match(/\bcodex exec\b/g)?.length ?? 0);
+    // 2.209.0: 예전 셈(이름이 적힌 수)은 그대로 두고, 그 식이 못 보던 base-action·대문자 Claude 단계만 더 본다.
+    const named = y.match(/anthropics\/claude-code-action|@openai\/codex|\bcodex exec\b/g) ?? [], codex = named.filter((m) => m === "codex exec").length;
+    const ai = Math.max(named.filter((m) => m !== "@openai/codex").length, claudeLines(y) + codex);
     const gates = (y.match(/orch\/gate\.mjs/g) ?? []).length;
     if (gates === 0 || gates < ai) unguarded.push(`${f}(AI 단계 ${ai}·관문 ${gates})`);
   }
   add("E4 스위치", unguarded.length ? "FAIL" : "OK", unguarded.length ? `상황판 스위치를 안 따르는 AI 워크플로: ${unguarded.join(", ")}` : "엔진 밖 AI 워크플로 모두 관문(gate.mjs) 사용");
-  add("E5 AI 사용량", costly.length ? "FAIL" : "OK", costly.length ? `토큰 절약 설정·사용량 기록이 빠진 AI 워크플로(모양은 NEW_PROJECT.md 1장): ${costly.join(", ")}` : "엔진 밖 Claude 단계 모두 토큰 절약 설정과 사용량 기록 있음");
+  add("E5 AI 사용량", costly.length ? "FAIL" : "OK", costly.length ? `토큰 절약 설정·사용량 기록이 빠진 AI 워크플로(모양은 NEW_PROJECT.md 1장): ${costly.join(", ")}` : "엔진 밖 Claude 액션 단계 모두 토큰 절약 설정과 사용량 기록 있음");
 
   // D1 필수 문서
   const docs = ["CLAUDE.md", "AGENTS.md", "docs/ORCH_MANUAL.md", "docs/PM_HANDOFF.md", "docs/roadmap.json", "docs/impact-map.json"];

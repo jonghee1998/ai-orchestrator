@@ -193,6 +193,11 @@ test("2.209.0 엔진 밖 Claude 단계가 정해진 모양(토큰 절약 설정�
   assert.match(aiCostGaps(`${ok}  other:\n    steps:\n${doc.replace("brief-write", "x")}`).join(), /엔진 액션/, "다른 작업의 엔진 액션으로는 안 됨");
   bad(engine, `${engine}        if: false\n`, /엔진 액션/);
   assert.match(aiCostGaps(`jobs:\n  w:\n    steps:\n${doc}${engine}`).join(), /엔진 액션/, "뒤에 받음");
+  for (const e of ["      - name: 엔진 받기\n        uses: X\n", "      - id: orch\n        uses: X\n"]) assert.deepEqual(aiCostGaps(ok.replace(engine, e.replace("X", engine.trim().slice(8)))), [], "이름 붙인 엔진 받기");
+  assert.deepEqual(aiCostGaps(ok.replaceAll("      - name:", "\n      - name:").replace("        with:\n          prompt", "\n        with:\n          prompt")), [], "사이의 빈 줄은 상관없음");
+  const cond = (c) => aiCostGaps(ok.replaceAll("steps.gate.outputs.run == 'true'", c)).join();
+  assert.equal(cond("!cancelled() && x"), "");
+  for (const c of ['"!cancelled() && x"', "${{ x }}"]) assert.match(cond(c), /if 조건/, c);
   // 들여쓰기·따옴표가 달라도 Claude 단계는 놓치지 않는다
   const more = (l) => `${ok}  more:\n    steps:\n${l}\n        with:\n          prompt: hi\n`;
   for (const l of ["    - uses: anthropics/claude-code-action@v1", "    - name: x\n      uses: anthropics/claude-code-action@v1", "        - uses: anthropics/claude-code-action@v1", "      -  uses: anthropics/claude-code-action@v1", '      - "uses": anthropics/claude-code-action@v1', "      - uses : anthropics/claude-code-action@v1", "      - uses: 'anthropics/claude-code-action@v1'", "      - uses: Anthropics/Claude-Code-Action@v1", "      - uses: anthropics/claude-code-action/base-action@v1", "      - name: x\n        uses: anthropics/claude-code-action/base-action@beta", '      - "uses": anthropics/claude-code-action@v1 # v1', "      - uses : anthropics/claude-code-action@v1 # v1", "      - { uses: anthropics/claude-code-action@v1 # c\n        }", "      - uses: >-\n          anthropics/claude-code-action@v1", "      - uses: &c anthropics/claude-code-action@v1", "      - &c { uses: anthropics/claude-code-action@v1 }", "      - uses: anthropics/claude-code-action@feature+x"]) assert.deepEqual(aiCostGaps(more(l)), ["정해진 모양이 아닌 Claude 단계 1개"], l);
@@ -212,6 +217,10 @@ test("2.209.0 엔진 밖 Claude 단계가 정해진 모양(토큰 절약 설정�
   }
   fs.writeFileSync(wf, 'jobs:\n  w:\n    steps:\n      - run: node "$RUNNER_TEMP/orch/gate.mjs" codex\n      - name: Codex exec 실행   # Codex exec로 돌린다\n        run: codex exec -s read-only "hi"\n');
   assert.equal(byId(checkProject(PROJ, d, reg))["E4 스위치"].level, "OK", "이름·주석의 'Codex exec'는 AI 단계가 아님");
+  for (const x of ["# anthropics/claude-code-base-action은 쓰지 않는다", "# Anthropics/Claude-Code-Action", "- run: |\n          npx @openai/codex exec a\n          npx @openai/codex exec b"]) {
+    fs.writeFileSync(wf, `jobs:\n  w:\n    steps:\n      - run: node "$RUNNER_TEMP/orch/gate.mjs" codex\n      ${x}\n      - run: codex exec y\n`);
+    assert.equal(byId(checkProject(PROJ, d, reg))["E4 스위치"].level, "OK", `예전과 같은 셈: ${x}`);
+  }
   fs.writeFileSync(wf, ok.replace("claude-code-action@v1", "claude-code-base-action@beta"));
   assert.equal(byId(checkProject(PROJ, d, reg))["E5 AI 사용량"].level, "FAIL", "base-action만 쓰는 파일도 봄");
   assert.equal(byId(checkProject(PROJ, d, reg))["E4 스위치"].level, "FAIL", "관문 없는 base-action도 봄");
