@@ -29,6 +29,35 @@ export function idleText(agent: AgentId, repos: R[]): string {
   return "쉬는 중";
 }
 
+type E = Partial<Pick<RepoView, "runsError" | "plansError" | "ideasError">>;
+
+/** 프로젝트 카드 칸 n(1 검토·2 계획·3 개발·4 통합)이 읽지 못한 데이터에 기대는지. 시작 전 작업도 계획 칸에 들어가 2는 plansError도 본다. */
+export function columnUnknown(v: E, n: number): boolean {
+  if (n === 1) return !!v.ideasError;
+  if (n === 2) return !!(v.runsError || v.plansError);
+  if (n === 3 || n === 4) return !!v.runsError;
+  return false;
+}
+
+/** 카드 머리 '남은 할 일' 글. left=null은 '항목 없음'이라, 읽지 못했으면 '없음'이라 하지 않는다. */
+export function remainingHeadText(left: number | null, v: E): string {
+  const unknown = !!(v.runsError || v.plansError);
+  if (left === null) return unknown ? "남은 할 일 확인 불가" : "남은 할 일 없음";
+  return unknown ? `남은 할 일 ${left}과정 · 일부 확인 불가` : `남은 할 일 ${left}과정`;
+}
+
+/** 카드 머리 '단계 a/b 완료 · ' 글. 단계는 작업(run) 연결로 세므로 runsError일 때만 믿을 수 없다. */
+export function phaseHeadText(phaseCount: { done: number; total: number }, hasPhases: boolean, v: E): string {
+  if (!hasPhases) return "";
+  if (v.runsError) return "단계 확인 불가 · ";
+  return `단계 ${phaseCount.done}/${phaseCount.total} 완료 · `;
+}
+
+/** 단계 묶음의 '예정' 표시 글. 작업을 못 읽었으면 예정인지 모른다. */
+export function phaseUpcomingText(v: E): string {
+  return v.runsError ? UNKNOWN : "예정";
+}
+
 export function runsReadLines(repos: R[]): string[] {
   return repos.filter((v) => v.runsError).map((v) => `${short(v.repo)} 작업 불러오기 실패 · ${v.runsError}`);
 }
