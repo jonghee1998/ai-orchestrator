@@ -15,6 +15,7 @@ import { outputWriter } from "./gh-output.mjs";
 import { writeMarker, commentMarkers } from "./markers.mjs";   // 2.159.0 표식 한 곳
 import { readImpactMap } from "./tool-guide.mjs";
 import { reviseNote } from "./reconcile.mjs";
+import { bashRule, PLAN_BASH } from "./bash-rule.mjs";
 
 export const MAX_ROUNDS = 3;
 
@@ -144,6 +145,7 @@ export function reviewPrompt({ plan, round, previous, reviewer }) {
     "## 감사 기준",
     ...C.PLAN_AUDIT_CRITERIA,   // 2.91.0: 계획 쓰기·고치기와 같은 목록(core.mjs)
     "- 취향·문체만으로 REVISE 하지 않는다. high/medium 지적이 하나라도 있으면 REVISE, 아니면 OK.",
+    reviewer === "claude" ? bashRule(PLAN_BASH) : "",   // 2.210.0: Codex는 권한 방식이 달라 받지 않는다
     reviewer === "claude"
       ? "## 결과 (반드시 작성)\n`.orch/PLAN_REVIEW.json`에 아래 형식의 JSON만 쓴다."
       : "## 결과\n최종 응답은 아래 형식의 JSON 하나만 출력한다.",
