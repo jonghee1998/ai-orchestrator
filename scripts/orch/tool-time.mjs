@@ -10,7 +10,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
-import { shardedFullTests, fullSuiteCommand, FULL_SUITE_BLOCK } from "./ci-shape.mjs";
+import { shardedFullTests, fullSuiteCommand, FULL_SUITE_BLOCK, splitsPytest } from "./ci-shape.mjs";
 
 export const LOG_NAME = "orch-tool-times.jsonl";
 const logPath = (env = process.env) => env.ORCH_TOOL_TIME_LOG || path.join(env.RUNNER_TEMP || ".", LOG_NAME);
@@ -157,12 +157,13 @@ export function guardSettingsJson(scriptPath, guard, logFile = null) {
 
 /**
  * 2.192.0 [시간] 전체 테스트 막기 훅의 판단: 훅 입력(JSON) → 막으면 {block:true, reason}, 아니면 {block:false}.
+ * dir: 저장소 맨 위 폴더(2.223.0) — pytest를 나눠 돌리는 저장소면 막는 글의 예도 그 모양. 막을 때만 읽는다.
  * 입력이 깨졌거나 Bash가 아니면 막지 않는다(훅이 작업을 망치지 않게). 막을 때 Claude Code는 종료 코드 2의 stderr를 AI에게 보여 준다.
  */
-export function guardDecision(input, shardFile) {
+export function guardDecision(input, shardFile, dir = null) {
   if (!input || typeof input !== "object" || input.tool_name !== "Bash") return { block: false };
   const hit = fullSuiteCommand(input.tool_input?.command);
-  return hit ? { block: true, hit, reason: FULL_SUITE_BLOCK(shardFile) } : { block: false };
+  return hit ? { block: true, hit, reason: FULL_SUITE_BLOCK(shardFile, dir != null && splitsPytest(dir)) } : { block: false };
 }
 
 async function readStdin() {
@@ -183,7 +184,7 @@ async function main(argv) {
   }
   if (mode === "guard") {
     let d = { block: false }, input = null;
-    try { input = JSON.parse(await readStdin()); d = guardDecision(input, arg); } catch { /* 깨진 입력은 막지 않는다 */ }
+    try { input = JSON.parse(await readStdin()); d = guardDecision(input, arg, process.env.CLAUDE_PROJECT_DIR || input?.cwd || "."); } catch { /* 깨진 입력은 막지 않는다 */ }
     if (!d.block) return 0;
     // 시간 기록 파일을 받았으면(구현 잡) 막았다는 표시를 남긴다 — summarize가 이 호출을 0초 실패로 센다
     const log = argv[2];

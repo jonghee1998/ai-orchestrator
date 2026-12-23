@@ -25,7 +25,7 @@ import { addedLinesByFile, wordingHits, wordingMessages } from "./wording.mjs";
 import { MOCKUP_MARK } from "./mockup.mjs";   // 2.143.0 화면 시안
 import { outputWriter } from "./gh-output.mjs";
 import { isTestPath } from "./test-files.mjs";
-import { shardedFullTests } from "./ci-shape.mjs";   // 2.192.0
+import { shardedFullTests, splitsPytest, pytestRule } from "./ci-shape.mjs";   // 2.192.0
 
 export const CASES_FILE = ".orch/CASES.md";
 /** 표에 꼭 따져 볼 묶음(모든 코드 공통, core.CASE_GROUPS). 2.105.0 CASE_TABLE_CASES에 겹침·되풀이·경계를 더했다(#668·#670·#686). */
@@ -768,10 +768,11 @@ if (import.meta.url === pathToFileURL(process.argv[1] ?? "").href) {
     // 2.192.0: CI가 전체 테스트를 나눠 도는 저장소는 이어 가기 지시도 관련 테스트만(ciVerifyRule)
     let fullInCi = false;
     try { fullInCi = !!shardedFullTests("."); } catch { /* 못 읽으면 예전 지시 */ }
+    const split = splitsPytest(".");   // 2.223.0: pytest를 나눠 돌리는 저장소면 이어 가기 지시도 -n auto
     const also = docs.length ? docsAlso(docs) : "";
-    if (retry) setOutput("prompt", ciVerifyRule(retryPrompt(res, { mode, verifyMissing, misses }), { fullInCi }) + also);
+    if (retry) setOutput("prompt", pytestRule(ciVerifyRule(retryPrompt(res, { mode, verifyMissing, misses }), { fullInCi }), split) + also);
     else if (docsOnly) setOutput("prompt", docsPrompt(docs));
-    else if (verifyMissing || misses.length) setOutput("prompt", ciVerifyRule(rulesPrompt({ mode, verifyMissing, misses }), { fullInCi }) + also);
+    else if (verifyMissing || misses.length) setOutput("prompt", pytestRule(ciVerifyRule(rulesPrompt({ mode, verifyMissing, misses }), { fullInCi }), split) + also);
     // 2.158.0: 다시 채우기 한 번의 턴·시간(워크플로가 --max-turns·timeout-minutes로 씀).
     if (retry || verifyMissing || misses.length || docs.length) {
       const b = docsOnly ? FILL_BUDGET.cases : fillBudget({ verifyMissing, misses: [...misses, ...docs] });

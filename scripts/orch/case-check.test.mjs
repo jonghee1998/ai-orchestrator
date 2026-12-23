@@ -127,6 +127,28 @@ test("CLI: 코드만 바꾸고 표가 없으면 retry=true, 표+새 테스트 �
   fs.writeFileSync(path.join(d, "src/a.test.ts"), 'test("x가 없으면 0", () => {});\n');   // 추적 안 한 새 파일
   assert.match(run(d, sha), /retry<<\S+\nfalse\n/);
 });
+test("2.223.0 CLI: 파이썬 테스트를 나눠 돌리는 저장소면 이어 가기 지시 두 갈래(경우 표·검증만)의 예가 모두 -n auto, 아니면 그대로", () => {
+  const prompt = (out) => /prompt<<(\S+)\n([\s\S]*?)\n\1/.exec(out)[2];
+  for (const [split, shard] of [[true, true], [true, false], [false, true]]) {
+    const { d, sha } = repo();
+    fs.writeFileSync(path.join(d, "package.json"), JSON.stringify({ scripts: { test: `python3 -m pytest -q ${split ? "-n auto " : ""}tests` } }));
+    fs.mkdirSync(path.join(d, ".github/workflows"), { recursive: true });
+    fs.writeFileSync(path.join(d, ".github/workflows/ci.yml"), `jobs:\n  t:\n${shard ? "    strategy:\n      matrix:\n        shard: [1, 2]\n" : ""}    steps:\n      - run: npm test\n`);
+    fs.writeFileSync(path.join(d, "src/a.ts"), "export const a = (x) => x ?? 0;\n");
+    fs.writeFileSync(path.join(d, "claude-execution-output.json"), JSON.stringify([{ type: "assistant", message: { content: [{ type: "tool_use", name: "Bash", input: { command: "ls" } }] } }]));   // 검증을 한 번도 안 돌림
+    const cases = prompt(run(d, sha));
+    fs.mkdirSync(path.join(d, ".orch"));
+    fs.writeFileSync(path.join(d, ".orch/CASES.md"), table(["| [빈 값] x가 없음 | 0 | `x가 없으면 0` |"]));
+    fs.writeFileSync(path.join(d, "src/a.test.ts"), 'test("x가 없으면 0", () => {});\n');
+    const verify = prompt(run(d, sha));
+    assert.notEqual(cases, verify, "두 갈래가 다름");
+    for (const p of [cases, verify]) {
+      assert.equal(/pytest -q -n auto/.test(p), split, p.slice(0, 200));
+      assert.equal(/pytest -q(?: tests\/|`)/.test(p), !split);
+      assert.equal(p.split("파이썬 테스트 나눠 돌리기").length - 1, split ? 1 : 0);
+    }
+  }
+});
 test("CLI: 문서만 바꾸면 retry=false", () => {
   const { d, sha } = repo();
   fs.writeFileSync(path.join(d, "README.md"), "x\n");
@@ -941,6 +963,6 @@ test("2.206.0 [빈 값·겹침] laterPaths: 이 스텝과 통과한 스텝은 �
   assert.deepEqual(ask({ commits: [{ msg: "x\n\nArch-Impact: none - 문구", files: ["lab/a"] }] }).map((v) => [v.must, v.arch]), [[["docs/HANDOFF.md", "docs/architecture.json"], undefined]]);
   // 다른 규칙이라도 같은 문서가 필요하면 그 스텝과 충돌할 수 있음
   assert.equal(docsLeft({ changed: ["lab/a"], mine: ["lab/a"], rules: [...arch, { id: "t", when: ["ml/**"], must: ["docs/architecture.json"], why: "w" }], later: ["ml/x.py"] }).length, 0);
-  const cc = fs.readFileSync(path.join(here, "case-check.mjs"), "utf8"); assert.equal(cc.match(/\{ fullInCi \}\) \+ also\)/g).length, 2);
+  const cc = fs.readFileSync(path.join(here, "case-check.mjs"), "utf8"); assert.equal(cc.match(/\{ fullInCi \}\), split\) \+ also\)/g).length, 2);
   assert.match(fs.readFileSync(path.join(here, "main.mjs"), "utf8"), /C\.LATER_PATHS_FILE\), JSON\.stringify\(C\.laterPaths\(run\.plan, step, /, "준비 단계가 실제로 남김");
 });

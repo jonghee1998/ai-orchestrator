@@ -337,3 +337,39 @@ test("2.223.0 pytestRule: 나눠 도는 저장소의 지시는 예를 모두 -n 
   assert.ok(fullSuiteCommand("python3 -m pytest -q -n auto"));
   assert.ok(fullSuiteCommand("python3 -m pytest -q -n auto tests"));
 });
+
+test("2.223.0 전체 테스트 막기 글: 훅을 실제로 돌리면 나눠 도는 저장소는 예가 -n auto, 아니면 전과 글자가 같음", () => {
+  const script = fileURLToPathSafe(new URL("./tool-time.mjs", import.meta.url));
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "blk-")), sub = path.join(dir, "sub");
+  fs.mkdirSync(sub);
+  const say = (test, { cwd = dir, env = {}, input = {} } = {}) => {
+    fs.writeFileSync(path.join(dir, "package.json"), JSON.stringify({ scripts: { test } }));
+    const { CLAUDE_PROJECT_DIR: _, ...rest } = process.env;
+    const r = spawnSync(process.execPath, [script, "guard", "ci.yml"], { cwd, env: { ...rest, ...env }, input: JSON.stringify({ tool_name: "Bash", tool_input: { command: "python3 -m pytest -q -n auto tests" }, ...input }), encoding: "utf8" });
+    assert.equal(r.status, 2);
+    return r.stderr;
+  };
+  const split = "node --test && python3 -m pytest -q -n auto tests";
+  try {
+    for (const o of [{}, { cwd: sub, env: { CLAUDE_PROJECT_DIR: dir } }, { cwd: sub, input: { cwd: dir } }]) {
+      const s = say(split, o);
+      assert.match(s, /예: `python3 -m pytest -q -n auto tests\/test_x\.py`, `node --test/);
+      assert.doesNotMatch(s, /pytest -q tests\//);
+    }
+    const one = say("python3 -m pytest -q tests");
+    assert.ok(one.startsWith(`${FULL_SUITE_BLOCK("ci.yml")}\n`));
+    assert.match(one, /예: `python3 -m pytest -q tests\/test_x\.py`, `node --test/);
+  } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+});
+
+test("2.223.0 이어 가기 지시(검증·경우 표·도구 규칙 보완): 나눠 도는 저장소면 관련 파일·전체 예가 모두 -n auto, 규칙은 한 번", () => {
+  for (const p of [CC.verifyPrompt({ mode: "implement" }), CC.retryPrompt({ code: ["a.py"], groups: [] }, { verifyMissing: true }), CC.rulesPrompt({ misses: ["스킬 x"], verifyMissing: true })]) {
+    for (const fullInCi of [true, false]) {
+      const now = CC.ciVerifyRule(p, { fullInCi }), out = pytestRule(now, true);
+      assert.doesNotMatch(out, /pytest -q(?: tests\/|`)/, "하나씩 돌리는 예가 남지 않음");
+      assert.ok(out.includes(fullInCi ? "`python3 -m pytest -q -n auto tests/test_x.py`" : "`python3 -m pytest -q -n auto`"));
+      assert.equal(out.split(PYTEST_SPLIT_RULE).length, 2);
+      assert.equal(pytestRule(now, false), now);
+    }
+  }
+});
