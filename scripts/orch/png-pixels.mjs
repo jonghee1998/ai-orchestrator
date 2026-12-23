@@ -5,14 +5,14 @@
 import zlib from "node:zlib";
 import crypto from "node:crypto";
 
-const MAGIC = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+export const PNG_MAGIC = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
 const CHANNELS = { 0: 1, 2: 3, 4: 2, 6: 4 };
 const MAX_PIXELS = 60_000_000;   // 세로로 긴 화면도 넉넉히(390×20000 = 780만). 이상한 크기는 풀지 않는다.
 
 /** PNG 버퍼 → { width, height, hash }(필터를 푼 픽셀 줄의 sha256) 또는 null(형식 밖·깨짐). */
 export function pixelDigest(buf) {
   try {
-    if (!Buffer.isBuffer(buf) || buf.length < 33 || !buf.subarray(0, 8).equals(MAGIC)) return null;
+    if (!Buffer.isBuffer(buf) || buf.length < 33 || !buf.subarray(0, 8).equals(PNG_MAGIC)) return null;
     let i = 8, ihdr = null;
     const idat = [];
     while (i + 12 <= buf.length) {

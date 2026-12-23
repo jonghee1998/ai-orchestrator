@@ -13,6 +13,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { fitTop } from "./png-crop.mjs";
+import { PNG_MAGIC } from "./png-pixels.mjs";
 
 export const BEGIN = "=====SHOT-BEGIN ";
 export const END = "=====SHOT-END ";
@@ -75,7 +76,7 @@ export function decode(text) {
       if (name === cur && /^[\w.-]+\.png$/.test(name)) {
         const data = Buffer.from(buf.join(""), "base64");
         // 잘린 사진(로그 잘림)은 PNG 머리글로 걸러서 '있다'고 보지 않는다.
-        if (data.length > 8 && data.subarray(0, 8).equals(Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]))) shots.set(name, data);
+        if (data.length > 8 && data.subarray(0, 8).equals(PNG_MAGIC)) shots.set(name, data);
       }
       cur = null; buf = [];
       continue;

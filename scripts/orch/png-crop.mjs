@@ -5,8 +5,8 @@
 // 방법: PNG의 줄은 바로 윗줄만 보고 풀리므로(필터), 압축을 푼 데이터의 앞 N줄을 그대로 두고 높이만 N으로 바꿔 다시 압축하면 윗부분 사진이 된다.
 //   점 값을 다시 계산하지 않으니 색이 바뀌지 않는다. 8비트 회색·RGB·회색+투명·RGBA, 비월(interlace) 없음만 다루고, 그 밖은 null(→ 예전처럼 뺌).
 import zlib from "node:zlib";
+import { PNG_MAGIC as SIG } from "./png-pixels.mjs";
 
-const SIG = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
 const CRC = (() => {
   const t = new Uint32Array(256);
   for (let n = 0; n < 256; n++) { let c = n; for (let k = 0; k < 8; k++) c = c & 1 ? 0xedb88320 ^ (c >>> 1) : c >>> 1; t[n] = c >>> 0; }

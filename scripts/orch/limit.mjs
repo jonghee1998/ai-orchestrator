@@ -13,7 +13,8 @@ import { pathToFileURL } from "node:url";
 import { writeOutput } from "./gh-output.mjs";   // 2.152.0: GitHub 출력 쓰기 한 곳
 
 const OK_STATUS = new Set(["allowed", "allowed_warning"]);
-const MAX_WAIT_MS = 8 * 24 * 3600 * 1000;   // longest window is 7 days; anything later is nonsense
+/** 가장 긴 한도 창은 7일 — 이보다 먼 해제 시각은 잘못 읽은 값이라 무시한다(core·keeper도 이 값). */
+export const LIMIT_MAX_MS = 8 * 24 * 3600 * 1000;
 
 /** Parse a transcript (JSON array or JSON lines) into events. Bad lines are skipped. */
 export function events(text) {
@@ -51,7 +52,7 @@ export function limitUntil(text, nowMs = Date.now()) {
       if (m) until = Number(m[1]) * 1000;
     }
   }
-  if (!until || until <= nowMs || until - nowMs > MAX_WAIT_MS) return null;
+  if (!until || until <= nowMs || until - nowMs > LIMIT_MAX_MS) return null;
   return new Date(until).toISOString();
 }
 

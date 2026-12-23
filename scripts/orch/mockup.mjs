@@ -8,8 +8,9 @@
 // 재발 방지: mockup.test.mjs, flow.test.mjs(시안 계획 끝까지).
 // core.mjs가 불러 쓰므로 무거운 모듈(doc-sync 등)을 끌어오지 않는다 — 화면 테스트 의존 목록이 넓어지지 않게(허브 점검 U2).
 // 2.151.0: '데이터 파일인가'는 data-files.mjs 한 규칙(테스트 고르기와 같은 답). globRe도 거기로 옮기고 여기선 다시 내보낸다.
-import { globRe, isDataFile, normPath, pathHit } from "./data-files.mjs";
+import { globRe, globsOf, isDataFile, normPath, pathHit } from "./data-files.mjs";
 import { isTestPath, inTestDir } from "./test-files.mjs";   // 2.157.0 테스트 판정 한 규칙
+import { SCREENS_DIR as SCREENS_LIST_DIR } from "./screen-routes.mjs"; export { SCREENS_LIST_DIR };
 export { globRe };
 
 export const MOCKUP_KIND = "mockup";
@@ -32,7 +33,6 @@ export const isNotScreenFile = (p) => { const s = normPath(p); return !!s && (in
 /** 시안이 바꾸면 안 되는 경로인가: 데이터 파일(공통 규칙) 또는 화면 파일이 아님(시안 규칙). */
 export const mockupForbidden = (p, impact = {}) => isDataFile(p, impact) || isNotScreenFile(p);
 
-const globsOf = (v) => (Array.isArray(v) ? v.filter((x) => typeof x === "string" && x) : []);
 /** 경로(파일 또는 'src/ui/' 같은 폴더 접두)가 glob 목록에 걸리는가(data-files.mjs pathHit과 같은 맞추기). */
 const hits = (p, globs) => pathHit(p, globs) !== null;
 
@@ -70,7 +70,6 @@ export function mockupProblems(plan, impact = {}) {
 }
 
 /** 2.143.3: 화면 테스트(사진) 폴더 — 새 주소 화면 시안은 여기 화면 목록에 주소 한 줄을 더해야 그 화면이 찍힌다. */
-export const SCREENS_LIST_DIR = "scripts/screens/";
 export const isScreensListPath = (p) => String(p ?? "").replace(/^\.\//, "").startsWith(SCREENS_LIST_DIR);
 
 /**

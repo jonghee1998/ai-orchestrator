@@ -93,7 +93,7 @@ export const REVIEW_SCHEMA = {
         type: "object",
         additionalProperties: false,
         required: ["step", "severity", "body"],
-        properties: { step: { type: ["integer", "null"] }, severity: { type: "string", enum: ["high", "medium", "low"] }, body: { type: "string" } },
+        properties: { step: { type: ["integer", "null"] }, severity: { type: "string", enum: C.LEVELS }, body: { type: "string" } },
       },
     },
   },
@@ -162,7 +162,7 @@ export function parseReview(text) {
   if (!j || !["OK", "REVISE"].includes(j.verdict)) return null;
   const findings = (Array.isArray(j.findings) ? j.findings : []).slice(0, 20).map((f) => ({
     step: Number.isInteger(f?.step) ? f.step : null,
-    severity: ["high", "medium", "low"].includes(f?.severity) ? f.severity : "low",
+    severity: C.LEVELS.includes(f?.severity) ? f.severity : "low",
     body: String(f?.body ?? "").slice(0, 1500),
   })).filter((f) => f.body);
   if (j.verdict === "REVISE" && !findings.some((f) => f.severity !== "low")) return null; // REVISE must say what blocks

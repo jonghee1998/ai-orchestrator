@@ -21,8 +21,8 @@ import { outputWriter } from "./gh-output.mjs";
 import { ciFailReason } from "./log-kinds.mjs";
 import { limitUntil } from "./limit.mjs";
 import { bashRule, PM_REVIEW_BASH } from "./bash-rule.mjs";
+import { PM_LABEL } from "./outside-work.mjs"; export { PM_LABEL };
 
-export const PM_LABEL = "orch:pm";
 /** 엔진 자신이 만드는 체크(판정에서 뺌). main.mjs SELF_CHECKS와 같다.
  * 2.144.1: engine-canary(허브 canary.yml 미리 시험, 시험장 계획을 15분까지 지켜봄)도 뺀다 — 기다리면 합치기가 늦고, 실패해도 합친 뒤 다시 시험함. */
 export const SELF_CHECKS = ["advance", "work", "publish", "pm-merge", "engine-canary"];

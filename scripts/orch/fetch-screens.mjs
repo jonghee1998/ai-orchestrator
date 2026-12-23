@@ -11,9 +11,11 @@ import path from "node:path";
 import { execFileSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { BRANCH, safeName } from "./screens-publish.mjs";
+import { PNG_MAGIC } from "./png-pixels.mjs";
+import { REPO_RE } from "./github.mjs";
+import { SHA_PART_RE } from "./ci-reuse.mjs";
 
 export const DEFAULT_ROOT = "/mnt/project-files/screens";
-const PNG_MAGIC = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
 
 /** 인자 읽기 → { repo, pr, out, sha } 또는 { error }. */
 export function parseArgs(argv, { root = DEFAULT_ROOT } = {}) {
@@ -29,9 +31,9 @@ export function parseArgs(argv, { root = DEFAULT_ROOT } = {}) {
   const [repo, prText, out] = pos;
   if (!repo || !prText) return { error: "쓰는 법: fetch-screens.mjs <owner/repo> <PR 번호> [저장 폴더] [--sha <커밋>]" };
   if (pos.length > 3) return { error: `인자가 너무 많음: ${pos.slice(3).join(" ")}` };
-  if (!/^[\w.-]+\/[\w.-]+$/.test(repo) || repo.split("/").some((x) => x === "." || x === "..")) return { error: `저장소 형식 아님(owner/repo): ${repo}` };
+  if (!REPO_RE.test(repo) || repo.split("/").some((x) => x === "." || x === "..")) return { error: `저장소 형식 아님(owner/repo): ${repo}` };
   if (!/^\d{1,9}$/.test(prText) || Number(prText) < 1) return { error: `PR 번호 형식 아님: ${prText}` };
-  if (sha != null && !/^[0-9a-f]{7,40}$/i.test(sha)) return { error: `--sha 형식 아님(16진수 7~40자): ${sha}` };
+  if (sha != null && !SHA_PART_RE.test(sha)) return { error: `--sha 형식 아님(16진수 7~40자): ${sha}` };
   const pr = Number(prText);
   return { repo, pr, out: out || path.join(root, `${repo.split("/")[1]}-${pr}`), sha: sha ? sha.toLowerCase() : null };
 }

@@ -4,6 +4,7 @@
 // 줄 끝에 `pii-allow` 주석이 있으면 그 줄은 건너뛴다(가짜 데이터임을 사람이 확인한 경우만).
 // 이 파일은 scripts/orch/ 에 있어 구현 AI가 바꿀 수 없다.
 import { execFileSync } from "node:child_process";
+import { HUNK_RE } from "./diff-shape.mjs";
 
 /**
  * 2.204.0: 16자리 숫자가 카드번호일 수 있나 — 0·1로 시작하지 않고(0은 채움 글자, 1은 밀리초·마이크로초 시각) 끝자리 검산(룬)이 맞음.
@@ -34,7 +35,7 @@ export function addedLines(diff) {
   const out = []; let file = null, ln = 0;
   for (const raw of diff.split("\n")) {
     if (raw.startsWith("+++ ")) { file = raw.slice(4).replace(/^b\//, ""); continue; }
-    const h = /^@@ -\d+(?:,\d+)? \+(\d+)/.exec(raw);
+    const h = HUNK_RE.exec(raw);
     if (h) { ln = Number(h[1]); continue; }
     if (!file || file === "/dev/null") continue;
     if (raw.startsWith("+")) { out.push({ file, line: ln, text: raw.slice(1) }); ln++; }

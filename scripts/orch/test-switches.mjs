@@ -14,6 +14,8 @@
 //   fakeClaudeLimitUntil: 그때까지 Claude 구현·수정이 '사용량 한도'로 끝난 것처럼 한다(진짜 한도 판정 코드 limit.mjs 를 그대로 탐).
 
 export const SANDBOX_REPO = "jonghee1998/orch-sandbox";
+/** 2.193.0: 허브 저장소(건강검진 health.yml이 사는 곳). 엔진 워크플로가 엔진을 받아 오는 주소와 같아야 한다(pm-unblock.test가 확인). */
+export const HUB_REPO = "jonghee1998/ai-orchestrator";
 export const TEST_FILE = ".github/orch-test-switches.json";
 export const MAX_HOURS = 6;
 export const SWITCH_ENV = {
@@ -45,7 +47,7 @@ export function readTestSwitches(env = {}, nowMs = Date.now()) {
   const fake = within(j.fakeClaudeLimitUntil, nowMs) ? new Date(Date.parse(j.fakeClaudeLimitUntil)).toISOString() : null;
   const wk = j.fakeClaudeWeek;
   const wkReset = Date.parse(wk?.resetsAt ?? "");
-  const fakeClaudeWeek = wk && Number(wk.pct) >= 0 && Number(wk.pct) <= 100 && Number.isFinite(wkReset) && wkReset > nowMs && wkReset - nowMs <= 8 * 24 * 3600_000
+  const fakeClaudeWeek = wk && Number(wk.pct) >= 0 && Number(wk.pct) <= 100 && Number.isFinite(wkReset) && wkReset > nowMs && wkReset - nowMs <= LIMIT_MAX_MS
     ? { pct: Number(wk.pct), resetsAt: new Date(wkReset).toISOString(), checkedAt: new Date(nowMs).toISOString() } : null;
   const claudeCap = /^(10|20|30|40|50|60|70|80|90|100)$/.test(String(j.claudeCap ?? "")) ? String(j.claudeCap) : null;
   const forceCaseRetry = j.forceCaseRetry === true;   // 2.113.0: 경우 표 채우기(이어서) 경로 시험
@@ -73,8 +75,10 @@ export function swapModel(model, env = {}, nowMs = Date.now()) {
 export function swapModelArgs(args, env = {}, nowMs = Date.now()) {
   const map = readTestSwitches(env, nowMs)?.models;
   if (!map || !Object.keys(map).length || !args) return args;
-  return String(args).replace(/(--(?:fallback-)?model )(\S+)/g, (all, flag, m) => flag + (map[m] ?? m));
+  return mapModelArgs(args, (m) => map[m] ?? m);
 }
+/** claude_args 조각의 --model·--fallback-model 값만 바꾼다(여기와 core.modelIdArgs가 함께 씀). */
+export const mapModelArgs = (args, to) => String(args).replace(/(--(?:fallback-)?model )(\S+)/g, (_all, flag, m) => flag + to(m));
 
 /** 2.154.0: 인수인계 글 handoff 양식 시험이 켜졌는지(시험장·기한 안·"handoff":true 일 때만). */
 export function handoffOn(env = {}, nowMs = Date.now()) {
@@ -102,6 +106,7 @@ export function gateLines(env = {}, nowMs = Date.now()) {
 
 import { fileURLToPath } from "node:url";
 import { appendFileSync } from "node:fs";
+import { LIMIT_MAX_MS } from "./limit.mjs";
 if (process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1] && process.argv[2] === "gate") {
   const lines = gateLines(process.env);
   if (lines.length && process.env.GITHUB_ENV) appendFileSync(process.env.GITHUB_ENV, lines.join("\n") + "\n");

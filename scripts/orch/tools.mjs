@@ -4,7 +4,9 @@
 import fs from "node:fs";
 import { pathToFileURL } from "node:url";
 import { writeOutput } from "./gh-output.mjs";   // 2.152.0: GitHub 출력 쓰기 한 곳
+import { QUOTED_RE, HEREDOC_RE } from "./ci-shape.mjs";
 import { KNOWN_CMDS, GIT_VERBS } from "./tool-time.mjs";   // 2.197.0 로그에 남겨도 되는 명령 이름 한 곳
+import { escRe } from "./data-files.mjs";
 
 // 검증 명령 인식(2.24.1: Python 도구 추가 — pytest만 돌린 Quant 스텝이 '검증 안 함' 위반으로 잘못 걸리던 것 막음).
 // [이름, 정규식] 순서대로 보고 맞은 것 모두 기록한다. 이름은 PR 본문 '검증' 줄에 그대로 보인다.
@@ -152,9 +154,9 @@ export function deniedCalls(denials) {
  */
 export function bashShape(command) {
   let cmd = String(command ?? "").trim();
-  cmd = cmd.replace(/<<-?\s*['"]?\w+['"]?[\s\S]*$/, "");
+  cmd = cmd.replace(HEREDOC_RE, "");
   const subst = /\$\(|`/.test(cmd.replace(/'[^']*'/g, ""));   // 작은따옴표 안은 실행 안 됨
-  cmd = cmd.replace(/'[^']*'|"(?:\\.|[^"\\])*"/g, "S");
+  cmd = cmd.replace(QUOTED_RE, "S");
   const marks = bashMarks(cmd, subst);
   if (/^\w+=/.test(cmd)) return "환경변수 앞붙임";
   const tokens = cmd.split(/(\|\||&&|;|\||\n)/).map((x, i) => (i % 2 ? x : x.trim()));
@@ -268,10 +270,10 @@ export function screenBash(cmd, scripts) {
   // `node -e "…"`·`node -p '…'`처럼 실행할 코드를 따옴표로 넘긴 것은 실행
   const joined = kept.join("\n");
   for (const m of joined.matchAll(/\bnode\s+(?:--\S+\s+)*-[ep]\s+('[^']*'|"(?:\\.|[^"\\])*")/g)) if (SCREEN_SRC.test(m[1])) ran = true;
-  const bare = joined.replace(/'[^']*'|"(?:\\.|[^"\\])*"/g, '""');   // 그 밖의 따옴표 안 글자는 실행이 아님(echo "playwright" 등)
+  const bare = joined.replace(QUOTED_RE, '""');   // 그 밖의 따옴표 안 글자는 실행이 아님(echo "playwright" 등)
   if (bare.split(/\n|&&|\|\||[;|]/).some((seg) => SCREEN_CMD.test(seg))) ran = true;
   for (const f of scripts) {
-    if (f && new RegExp(String.raw`${RUNNER.source}[^\n;&|]*${f.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}`).test(bare)) ran = true;
+    if (f && new RegExp(String.raw`${RUNNER.source}[^\n;&|]*${escRe(f)}`).test(bare)) ran = true;
   }
   return ran;
 }

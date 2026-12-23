@@ -10,7 +10,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
-import { shardedFullTests, fullSuiteCommand, FULL_SUITE_BLOCK, splitsPytest } from "./ci-shape.mjs";
+import { QUOTED_RE, HEREDOC_RE, shardedFullTests, fullSuiteCommand, FULL_SUITE_BLOCK, splitsPytest } from "./ci-shape.mjs";
 
 export const LOG_NAME = "orch-tool-times.jsonl";
 const logPath = (env = process.env) => env.ORCH_TOOL_TIME_LOG || path.join(env.RUNNER_TEMP || ".", LOG_NAME);
@@ -58,7 +58,7 @@ function subcommand(first, toks) {
  * 파일·폴더를 지정했으면 '(일부)'. 여러 명령을 이으면 '&&'로. 값·경로·글은 남기지 않는다.
  */
 export function timeShape(command) {
-  const cmd = String(command ?? "").replace(/\\\r?\n/g, " ").replace(/^(\s*python3?)(\s+)<<-?\s*['"]?\w+['"]?[\s\S]*$/, "$1 HEREDOC").replace(/<<-?\s*['"]?\w+['"]?[\s\S]*$/, "").replace(/'[^']*'|"(?:\\.|[^"\\])*"/g, "S").trim();
+  const cmd = String(command ?? "").replace(/\\\r?\n/g, " ").replace(/^(\s*python3?)(\s+)<<-?\s*['"]?\w+['"]?[\s\S]*$/, "$1 HEREDOC").replace(HEREDOC_RE, "").replace(QUOTED_RE, "S").trim();
   if (!cmd) return "?";
   if (/^\w+=/.test(cmd)) return "환경변수 앞붙임";
   const parts = cmd.split(/\s*(?:&&|\|\||;|\n)\s*/).filter(Boolean).slice(0, 4);

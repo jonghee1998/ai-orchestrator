@@ -19,10 +19,10 @@
 // 문제가 있으면 orch:setup Issue 하나를 열거나 고치고, 다 고쳐지면 닫는다. 확인을 못 한 항목은 알리지도, 닫지도 않는다.
 
 import { hiddenArtifactUploads } from "./workflow-lint.mjs";
+import { HUB_REPO as HUB } from "./test-switches.mjs"; export { HUB };
 
 export const SETUP_LABEL = "orch:setup";
 export const SETUP_MARK = "<!-- orch-setup-check -->";
-export const HUB = "jonghee1998/ai-orchestrator";
 
 /** 엔진이 쓰는 라벨과 색. ensureLabels(시작)와 이 점검(순찰)이 같은 목록을 쓴다. */
 export const ENGINE_LABELS = {

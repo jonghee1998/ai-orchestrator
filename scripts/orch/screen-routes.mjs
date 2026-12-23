@@ -8,6 +8,8 @@
 //     또는 그 page 파일을 만든 커밋에 `Screens-Impact: none - <이유>`(검수가 이유를 봄).
 // 화면 테스트가 없는 저장소는 이 검사를 하지 않는다(check-projects U3가 "화면 테스트 없음"으로 알림).
 
+import { escRe } from "./data-files.mjs";
+
 export const SCREENS_WAIVER_RE = /^Screens-Impact:\s*none\s*-\s*\S/im;
 export const SCREENS_RUNNER = "scripts/screens/run.mjs";
 export const SCREENS_DIR = "scripts/screens/";
@@ -51,7 +53,6 @@ export function screensTextOf(files, read) {
     .map((f) => { try { return read(f) ?? ""; } catch { return ""; } }).join("\n");
 }
 
-const esc = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 
 /**
  * 화면 테스트 코드가 이 경로를 여나. 따옴표·백틱 바로 뒤에 경로가 오는 글자로 본다
@@ -63,7 +64,7 @@ export function routeCovered(route, text) {
   for (const s of segs) { if (s.startsWith("[")) break; fixed.push(s); }
   const dynamic = fixed.length < segs.length;
   if (!fixed.length) return dynamic ? /["'`]\//.test(text) : /["'`]\/(?=["'`?#])/.test(text);
-  const p = esc("/" + fixed.join("/"));
+  const p = escRe("/" + fixed.join("/"));
   return new RegExp(dynamic ? `["'\`]${p}/` : `["'\`]${p}(?=["'\`?#/])`).test(text);
 }
 
