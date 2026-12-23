@@ -382,7 +382,7 @@ async function resumeLanes(run0) {
       await gh().post(`/issues/${p}/comments`, { body: `${C.LOG_MARK}\n재개로 이 스텝을 처음부터 다시 구현하므로 PR을 닫습니다.` }).catch(() => {});
       await gh().patch(`/pulls/${p}`, { state: "closed" }).catch((e) => log(`close PR #${p} failed: ${e.message}`));
     }
-    await setLabels(run.n, [C.LABELS.run], [C.LABELS.blocked]);
+    await markRunning(run);
     for (const k of redo) await dispatchWork(laneView(run, k), "implement");
     return schedule(run);
   });
@@ -832,7 +832,7 @@ async function resumePlanBlock(run) {
   const lanes = isLaneRun(st) && !RUN_STATUSES.includes(from);
   await save(run, { status: from, planFrom: null, reason: null, ...pinNow() },
     `▶️ 재개: 계획을 다시 읽었습니다. ${lanes ? "레인마다 멈춘 곳부터" : `멈춘 곳(${from})부터`} 이어 갑니다.`);
-  await setLabels(run.n, [C.LABELS.run], [C.LABELS.blocked]);
+  await markRunning(run);
   const fresh = await loadRun(run.n);
   if (!lanes) {
     if (["implementing", "fixing", "reviewing"].includes(from)) return continueAt(fresh);
@@ -979,7 +979,7 @@ async function startRun(run, sender) {
       const { block: busy, alongside } = isMockup(run.plan) ? { block: [], alongside: [] } : await blockingRuns(run.plan, run.n);   // 2.163.0: 화면 시안은 차례를 기다리지 않음. 2.191.0: 경로가 안 겹치면 같이 재개
       if (busy.length) return await deferStart(run, busy, "재개");
       if (alongside.length) await tell(run.n, alongsideText(alongside, "재개"));
-      await setLabels(run.n, [C.LABELS.run], [C.LABELS.blocked, C.LABELS.wait]);
+      await markRunning(run, [C.LABELS.blocked, C.LABELS.wait]);
     } finally {
       await lock.release();
     }
@@ -997,7 +997,7 @@ async function startRun(run, sender) {
       auto ? (conflict ? `▶️ 충돌이 풀려 자동 반영 경로로 돌아갑니다. 최종 PR #${st.finalPr}의 CI가 통과하면 반영합니다.`
         : `▶️ 자동 모드라 자동 반영 경로로 돌아갑니다. 최종 PR #${st.finalPr}의 CI가 통과하면 반영합니다.`)
         : `▶️ 자동 반영을 멈추고 사용자 반영 대기로 바꿨습니다. 최종 PR #${st.finalPr}을 확인해 주세요.`);
-    await setLabels(run.n, [C.LABELS.run], [C.LABELS.blocked]);
+    await markRunning(run);
     if (auto) await watchOne(run.n);
     return;
   }
@@ -1013,12 +1013,12 @@ async function startRun(run, sender) {
       // Claude 한도 관문을 거쳐, 허용될 때만 새 재검수를 요청한다.
       await save(run, { status: "rechecking", reason: null, claudeReviewFor: null, claudeRetried: [], ...pinNow() },
         `▶️ 재개: 최종 PR #${pr.number}의 Claude 재검수를 다시 진행합니다.`);
-      await setLabels(run.n, [C.LABELS.run], [C.LABELS.blocked]);
+      await markRunning(run);
       return evaluateRecheck(await loadRun(run.n), pr);
     } else if (st.blockKind === "review" && pr?.state === "open") {
       await save(run, { status: "reviewing", reason: null, reviewRequestedAt: now(), nudged: [], claudeReviewFor: null, codexReviewFor: null, codexFallbackFor: null, codexFallbackWhy: null, claudeRetried: [], ...pinNow() },
         `▶️ 재개: PR #${pr.number} 재검증을 요청했습니다.`);
-      await setLabels(run.n, [C.LABELS.run], [C.LABELS.blocked]);
+      await markRunning(run);
       await evaluatePR(pr.number);
       return;
     } else if (pr?.merged_at && st.pr === pr.number && !(st.passed ?? {})[st.step]) {
@@ -1031,7 +1031,7 @@ async function startRun(run, sender) {
       // 멈춤 그대로이고 멈춤 라벨을 되돌린다(start → restoreBlockedLabel). 라벨은 저장 뒤에.
       run.state = { ...run.state, status: "reviewing", reason: null, ...pinNow() };
       await onPass(run, pr, "merged");   // 저장 전에 실패하면 start가 멈춤 라벨을 되돌린다(2.188.0 restoreBlockedLabel)
-      await setLabels(run.n, [C.LABELS.run], [C.LABELS.blocked]);
+      await markRunning(run);
       return;
     } else {
       if (pr?.state === "open") {
@@ -1040,9 +1040,9 @@ async function startRun(run, sender) {
       }
       await save(run, { status: "implementing", attempt: (st.attempt ?? 1) + 1, retries: 0, pr: null, reason: null, requestedAt: now(), redispatchedAt: null, ...pinNow() },
         `▶️ 재개: Step ${st.step}을 새로 구현합니다 (시도 ${(st.attempt ?? 1) + 1}).`);
+      await markRunning(run);   // 2.238.0: 맡기기 전에(freshStart와 같은 순서) — 맡기는 사이 취소돼도 그 뒤에 orch:run을 붙이지 않게
       await dispatchWork(run, "implement");
     }
-    await setLabels(run.n, [C.LABELS.run], [C.LABELS.blocked]);
     return;
   }
 
@@ -1121,6 +1121,11 @@ async function notCancelled(run) {
   const seen = (await loadRun(run.n))?.state;
   if (seen?.status === "cancelled" && seen.updatedAt !== run.state?.updatedAt) throw new CancelledRace(run.n);
 }
+/** 2.238.0: 상태를 저장한 뒤 orch:run을 붙이는 한 곳 — 그 사이 취소가 라벨을 다 뗐으면 다시 붙은 orch:run을 start()가 떼게 한다(남으면 다른 계획을 막음). */
+async function markRunning(run, remove = [C.LABELS.blocked]) {
+  await setLabels(run.n, [C.LABELS.run], remove);
+  await notCancelled(run);
+}
 /** 2.238.0: 순찰이 목록·댓글을 읽는 사이 그만둔 계획인가(취소·닫힘, 취소 라벨만 붙은 때도) — 계획을 다시 부르거나 시작시키기 직전에 본다. */
 const calledOff = async (n) => C.isCalledOff(await gh().get(`/issues/${n}`));
 /** 시작하지 않고 차례를 기다리게 한다(orch:wait를 붙이는 한 곳). */
@@ -1156,14 +1161,14 @@ async function freshStart(run) {
       ? `🚀 시작: ${run.plan.steps.length}개 스텝, 통합 브랜치 \`${C.runBranch(run.n)}\`. 경로가 겹치지 않는 스텝은 최대 ${cap}개까지 동시에 진행합니다.`
       : `🚀 시작: ${run.plan.steps.length}개 스텝, 통합 브랜치 \`${C.runBranch(run.n)}\`. ${C.startWhoLine(first)}${C.parallelWhyNot(run.plan, cap) ? `\n\n↪ 동시 실행 안 됨: ${C.parallelWhyNot(run.plan, cap)}.` : ""}`,
   );
-  await setLabels(run.n, [C.LABELS.run], [C.LABELS.blocked, C.LABELS.done, C.LABELS.starting]);   // 상태가 저장됐으니 '시작 중'은 끝(2.226.0)
+  await markRunning(run, [C.LABELS.blocked, C.LABELS.done, C.LABELS.starting]);   // 상태가 저장됐으니 '시작 중'은 끝(2.226.0)
   if (parallel) return withRunLock(run.n, () => schedule(run));
   await dispatchWork(run, "implement");
 }
 
 async function cancel(run, sender, why, byLabel = false) {
   if (sender && sender !== OWNER) return;
-  const st = run.state;
+  let st = run.state;
   // 선행 계획을 기다리던(orch:wait, 진행 중인 run 상태 없음) 계획도 취소되게 한다(2.14.1 — 전에는 아무 일도 안 일어남).
   // 2.15.1: 취소 상태를 남기고 기다리던 다른 계획을 깨운다. 상태가 없으면 pendingDeps()가 이 계획을 계속 '안 끝남'으로 봐
   // after로 이 계획을 기다리던 계획이 영영 시작하지 않았다.
@@ -1177,14 +1182,19 @@ async function cancel(run, sender, why, byLabel = false) {
     await tell(run.n, `ℹ️ 계획을 읽을 수 없어 취소 표시를 남기지 못했어요(${run.planError}). 그만두려면 Issue를 닫아 주세요.`);
     return;
   }
-  if (waiting || unstarted) {
+  if (!waiting && !unstarted && (!st || R.ENDED.includes(st.status))) return;
+  // 2.238.0: 기다림·시작 라벨은 취소 상태를 저장하기 전에 뗀다 — 'cancelled + orch:wait'가 잠깐이라도 보이면 그 사이 순찰이 '취소 뒤 다시 orch:go'로 읽고 시작한다.
+  // 뗀 뒤 다시 읽는다: 떼기 전에 순찰이 이미 시작했으면 진행 중인 run으로 취소한다.
+  await setLabels(run.n, [], [C.LABELS.wait, C.LABELS.go, C.LABELS.starting]);
+  run = (await loadRun(run.n)) ?? run;
+  st = run.state;
+  if ((waiting || unstarted) && !liveState(st)) {
     await save(run, { status: "cancelled", reason: why }, waiting ? `🚫 취소: ${why} (선행 계획을 기다리던 중이라 시작하지 않았어요)` : `🚫 취소: ${why} (시작 전이라 되돌릴 것은 없어요. 다시 하려면 ${C.closeOnCancel(run.issue.body, AUTO_PLAN_MARK) ? "Issue를 다시 열고 " : ""}\`orch:go\`를 붙여 주세요)`);
-    await setLabels(run.n, [], [C.LABELS.wait, C.LABELS.go, C.LABELS.starting, C.LABELS.cancel]);
+    await setLabels(run.n, [], [C.LABELS.cancel]);
     await closeCancelledAutoPlan(run);
     await startWaiting(run.n).catch((e) => log(`startWaiting failed: ${e.message}`));
     return;
   }
-  if (!st || R.ENDED.includes(st.status)) return;
   // 동시 실행 run은 모든 레인 PR을 닫는다(2.23.0).
   const prs = isLaneRun(st) ? Object.values(st.lanes).map((l) => l.pr).filter(Boolean) : st.pr ? [st.pr] : [];
   for (const num of prs) {

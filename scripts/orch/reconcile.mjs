@@ -252,7 +252,8 @@ export function cutStart({ issue, state = null, events, comments, owner, nowMs =
   // 시작은 됐고 표시만 못 뗌. 멈춘 계획은 멈춘 시각으로 — 순찰이 멈춘 채 저장하는 값(unblockAt 등)도 updatedAt을 바꾼다
   const saved = state?.status === "blocked" ? state.blockedAt : state?.updatedAt;
   if (RUNNING.includes(state?.status) || state?.status === "awaiting_merge" || Date.parse(saved) >= Date.parse(ev?.created_at)) return "clear";
-  if (["orch:go", "orch:wait", "orch:cancel"].some((l) => labels.includes(l))) return "clear";   // 이미 다시 시작될 차례이거나 취소를 붙인 계획 — 그쪽이 정함
+  if (["orch:go", "orch:wait"].some((l) => labels.includes(l))) return "clear";   // 이미 다시 시작될 차례 — 그쪽이 정함
+  if (labels.includes("orch:cancel")) return null;   // 2.238.0: 취소 실행이 이 표시를 보고 시작을 취소한다 — 먼저 떼면 끝난 계획의 취소가 말없이 버려진다
   if (ev && events.slice(at).some((e) => e?.event === "closed")) return "clear";   // 닫았다 다시 연 계획은 orch:go를 새로 받아야 시작
   const tries = (comments ?? []).filter((c) => String(c?.body ?? "").includes(CUT_START_MARK) && minutesSince(c.created_at, nowMs) < 24 * 60).length;
   return tries >= CUT_START_MAX ? "stop" : "again";
