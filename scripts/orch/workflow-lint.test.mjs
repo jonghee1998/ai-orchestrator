@@ -1,3 +1,4 @@
+import "./test-env.mjs";   // 2.186.0: 이 파일도 ORCH_ 값을 글로 다룸
 import test from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";

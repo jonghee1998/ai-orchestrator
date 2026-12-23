@@ -3245,6 +3245,8 @@ test("2.100.9 (PR #649 검수): 준비 때 계획이 깨졌다가 결과를 올�
 // ---------------------------------------------------------------- 2.22.0 순찰 보강 (S5)
 
 test("R15: blocked while paused -> no PM diagnosis; patrol calls pm-unblock once after the pause lifts", async () => {
+  // 2.205.0: 앞 시험이 남긴 한도·로그인 없음 메모가 PM 진단 대기(pmSeatWait)를 바꾸지 않게 비우고 시작
+  db.labels.delete(C.CLAUDE_LIMIT_LABEL); db.labels.delete(C.CODEX_LIMIT_LABEL);
   const issue = db.newIssue(plan(1));
   const n = issue.number;
   await fire("issues", { action: "labeled", label: { name: "orch:go" }, sender: { login: "o" }, issue });
