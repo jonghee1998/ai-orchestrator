@@ -1,3 +1,4 @@
+import fs from "node:fs";
 import test from "node:test";
 import assert from "node:assert/strict";
 import * as C from "./core.mjs";
@@ -94,4 +95,46 @@ test("2.105.0 countAutoResumes: 엔진과 PM이 같은 셈(자동 재개 댓글�
   assert.equal(countAutoResumes([c(`${RESUME_MARK}\n### 🤖 Codex PM 자동 재개`), c(`${RESUME_MARK}\n사람 판단`), c("PM 자동 재개"), c(`${RESUME_MARK}\nClaude PM 자동 재개`)]), 2);
   assert.equal(countAutoResumes(undefined), 0);
   assert.equal(MAX_AUTO_RESUMES, 3);
+});
+
+test("2.193.0 pmSaysHuman·tellHub: 이번 중단의 '사람 판단 필요' 결론만 참, 허브 건강검진 호출(실패해도 false만), 허브 주소는 엔진을 받아 오는 주소와 같음", async () => {
+  const { pmSaysHuman, tellHub, HUB_REPO, unblockTag, HUMAN_MARK, humanReason, HEALTH_EVENT, RESUME_MARK } = await import("./pm-unblock.mjs");
+  const at = "2026-12-23T01:33:33.536Z";
+  const c = (body, login = "o") => ({ user: { login }, body });
+  const ok = `${HUMAN_MARK}\n${unblockTag(at)}\n### 🤖 Codex PM 점검 — 사람 판단 필요\n이유`;
+  assert.equal(pmSaysHuman([c(ok)], at, "o"), true);
+  assert.equal(pmSaysHuman([c(ok)], "2026-12-22T00:00:00Z", "o"), false, "다른 중단");
+  assert.equal(pmSaysHuman([c(ok, "x")], at, "o"), false, "믿을 수 없는 작성자");
+  assert.equal(pmSaysHuman([c(`<!-- orch:pm-resume -->\n${unblockTag(at)}\n### PM 자동 재개`)], at, "o"), false, "자동 재개");
+  for (const v of [null, undefined, []]) assert.equal(pmSaysHuman(v, at, "o"), false);
+  assert.equal(pmSaysHuman([c(ok)], "", "o"), false, "중단 시각 모름");
+  const calls = [];
+  const mk = (token, repo) => ({ post: async (p, b) => { calls.push([token, repo, p, b]); } });
+  assert.equal(await tellHub("t", () => {}, { mk }), true);
+  // repository_dispatch(BOT_PAT의 Contents 쓰기) — workflow_dispatch는 Actions 쓰기가 필요한데 BOT_PAT에는 없다(docs/BOT_PAT.md)
+  assert.equal(calls.length, 1);
+  assert.deepEqual(calls[0].slice(0, 3), ["t", HUB_REPO, "/dispatches"]);
+  assert.equal(calls[0][3].event_type, HEALTH_EVENT);
+  assert.equal(await tellHub("", () => {}, { mk }), false);
+  assert.equal(calls.length, 1, "토큰 없으면 부르지 않음");
+  const logs = [];
+  assert.equal(await tellHub("t", (m) => logs.push(m), { mk: () => ({ post: async () => { throw Object.assign(new Error("no"), { status: 403 }); } }) }), false);
+  assert.match(logs[0], /실패\(다음 정기 점검이 알림\): 403/);
+  const wf = fs.readFileSync(new URL("../../.github/workflows/engine-pm-unblock.yml", import.meta.url), "utf8");
+  assert.ok(wf.includes(`https://github.com/${HUB_REPO}.git`));
+  const health = fs.readFileSync(new URL("../../.github/workflows/health.yml", import.meta.url), "utf8");
+  assert.match(health, new RegExp(`repository_dispatch:\\n\\s+types: \\[${HEALTH_EVENT}\\]`), "허브 건강검진이 그 이름의 repository_dispatch를 받음");
+  assert.ok(!/\/actions\/workflows\/health\.yml\/dispatches/.test(fs.readFileSync(new URL("./pm-unblock.mjs", import.meta.url), "utf8")), "Actions 쓰기가 필요한 호출로 돌아가지 않음");
+  // humanReason: PM 결론, 또는 PM 자동 재개를 다 써서 사람만 남음(decideUnblock이 댓글 없이 건너뛰는 경우)
+  const resume = c(`${RESUME_MARK}\n<!-- pm-unblock:x -->\n### 🤖 Codex PM 자동 재개\n원인`);
+  assert.equal(humanReason([c(ok)], at, "o"), "PM이 사람 판단 필요로 결론");
+  assert.equal(humanReason([resume, resume, resume], at, "o"), "PM 자동 재개 3번을 다 씀");
+  assert.equal(humanReason([resume, resume], at, "o"), null);
+  assert.equal(humanReason([resume, resume, c(resume.body, "x")], at, "o"), null, "남이 단 재개 표시는 안 셈");
+  // #903 검수: 이번 중단(at)에 대한 자동 재개 댓글이 이미 있으면 재개 진행 중(orch:go 붙인 뒤 시작 전) → 사람 몫 아님. 앞 중단들에서 3번 다 쓴 뒤 새로 멈춘 경우만 사람 몫
+  const resumeNow = c(`${RESUME_MARK}\n${unblockTag(at)}\n### 🤖 Codex PM 자동 재개\n원인`);
+  assert.equal(humanReason([resume, resume, resumeNow], at, "o"), null, "3번째 재개가 바로 이번 중단 것 — 재개 중");
+  assert.equal(humanReason([resume, resume, resume, resumeNow], at, "o"), null, "이번 중단을 재개했으면 앞에서 몇 번 썼든 재개 중");
+  assert.equal(humanReason([resume, resume, c(resumeNow.body, "x")], at, "o"), null, "남이 단 이번 중단 재개 표시로는 판단을 바꾸지 않음(2번뿐이라 아직 아님)");
+  assert.equal(humanReason([resume, resume, resume, c(resumeNow.body, "x")], at, "o"), "PM 자동 재개 3번을 다 씀", "남이 흉내 낸 이번 중단 재개 댓글로 알림을 숨길 수 없음");
 });

@@ -1,9 +1,12 @@
-// 매일 건강검진 (허브 전용, 상황판 2.47.0). health.yml이 부른다(지킴이가 3시간마다·아침 08시 첫 깨우기(2.80.0), 매일 08:29 KST cron이 받침).
+// 매일 건강검진 (허브 전용, 상황판 2.47.0). health.yml이 부른다(지킴이가 3시간마다·아침 08시 첫 깨우기(2.80.0), 매일 08:29 KST cron이 받침, 2.193.0 PM '사람 판단 필요' 결론 직후 repository_dispatch orch-health).
 // 2026-12-11 진단: 순찰이 하루 1~3번만 돌고 계획 10개가 같은 이유로 멈췄는데, 주 1회 회고 말고는 아무도 몰랐다.
 // 그래서 등록된 모든 저장소를 짧게 본다(읽기만, AI 안 씀):
 //   - 열린 알림 Issue(orch:alert 같은 이유 반복 멈춤 · orch:setup 빠진 설정 · orch:token 토큰 문제) → 빨강
 //   - 지난 24시간 순찰 횟수(orchestrator.yml의 정기 실행·지킴이 호출) — 기대 72회, 절반 미만이면 빨강
-//   - 3시간 넘게 사람 판단을 기다리는 계획(orch:blocked) → 빨강(주인 멘션, 2.96.0 — 전엔 24시간 넘어야 노랑, 멘션 없음)
+//   - 3시간 넘게 사람 판단을 기다리는 계획(orch:blocked) → 빨강(주인 멘션, 2.96.0 — 전엔 24시간 넘어야 노랑, 멘션 없음).
+//     2.193.0: PM이 '사람 판단 필요'로 결론 냈거나·PM 자동 재개 3번을 다 썼거나·처음부터 사람 몫인 중단(최종 PR·지워진 통합 브랜치·계획 형식 문제)은
+//     3시간을 기다리지 않고 빨강. 사람이 이미 재개한 계획(orch:wait 차례 대기·orch:go를 붙였는데 아직 시작 전)과 PM이 이번 중단을 막 자동 재개한 계획은 빼고.
+//     pm-unblock은 '사람 판단 필요' 결론 직후 repository_dispatch orch-health로 이 점검을 부름(그 밖의 경우는 다음 정기 점검이 알림)
 //   - 지난 24시간 실행 실패(failure·startup_failure·timed_out) 3건 이상 → 노랑
 //   - 허브: 순찰 지킴이(keeper.yml)가 돌거나 기다리는 중이 아니면 빨강(일시정지 중이면 노랑)
 //   - 프로젝트 엔진 호출 파일이 허브 것(sync-engine이 쓸 글자)과 다르면 노랑 — 새 트리거·권한이 그 저장소에 안 닿음
@@ -17,7 +20,8 @@ import { pathToFileURL } from "node:url";
 import { client } from "./orch/github.mjs";
 import { projectCaller } from "./engine-callers.mjs";
 import { envViolations } from "./orch/doc-sync.mjs";
-import { runState, blockedMinutes, labelNames } from "./orch/core.mjs";
+import { runState, blockedMinutes, labelNames, readState as runStateOf, HUMAN_BLOCK_KINDS, isWaitingRun, LABELS } from "./orch/core.mjs";
+import { humanReason, MAX_AUTO_RESUMES } from "./orch/pm-unblock.mjs";
 import { isoTime, kstDay, kstHour, kst, KST_DAY_START_HOUR } from "./orch/iso-time.mjs";
 import { writeMarker, readMarker } from "./orch/markers.mjs";   // 2.159.0 표식 한 곳
 
@@ -41,6 +45,13 @@ const ICON = { info: "ℹ️", green: "🟢", yellow: "🟡", red: "🔴" };
 export const DENIED_WARN = 10;
 /** 2.96.0: 멈춘 계획을 사람에게 알리는 시각(시간). PM 자동 재개는 멈춘 뒤 30분 안(parkMin)에 끝나므로 그 뒤는 사람 몫. 점검 간격(3시간)과 같게. */
 export const WAIT_TELL_H = 3;
+/** 2.193.0: 사람 몫인 중단 종류(reconcile HUMAN_BLOCK_KINDS)마다 알림에 적는 이유. 새 종류가 생기면 여기에도 넣는다(health.test가 목록과 맞는지 확인). */
+export const HUMAN_KIND_WHY = { final: "최종 PR 문제(사람 판단)", branch: "지워진 통합 브랜치(사람 판단)", plan: "계획 형식 문제(사람 판단)" };
+/** 2.193.0: 사람 몫이 처음부터 분명한 중단 종류(최종 PR 문제·지워진 통합 브랜치·계획 형식 문제)면 그 이유, 아니면 null. PM 결론은 댓글을 읽어야 해 checkRepo가 본다. */
+export function humanNow(issue) {
+  const st = runStateOf(issue?.body, issue?.number);
+  return st && HUMAN_BLOCK_KINDS.includes(st.blockKind) ? (HUMAN_KIND_WHY[st.blockKind] ?? "사람 판단") : null;
+}
 // 2.152.0: 시각 읽기는 scripts/orch/iso-time.mjs 한 곳(deploy-verify.mjs도 같은 함수). canary·health.test가 여기서 가져가므로 그대로 내보낸다.
 export { isoTime };
 
@@ -49,9 +60,9 @@ export { kstDay };   // 2.159.0: 한국 날짜는 iso-time.mjs 한 곳(health.te
 /** 한 저장소의 읽은 값 → { level, items[] }. 숫자만 보고 정한다. */
 export function judgeRepo({ repo, alerts = [], patrol = null, patrolRecent = null, paused = false, blocked = [], fails = [], fixed = 0, keeper = null, drift = [], unusedEnv = [], denied = null, error = null }) {
   const items = [];
-  const add = (level, text) => items.push({ level, text });
+  const add = (level, text, key) => items.push({ level, text, ...(key ? { key } : {}) });
   if (error) add("yellow", `읽기 실패(${error}) — 다음 점검 때 다시 봄`);
-  for (const a of alerts) add("red", `열린 알림: [${a.title}](${a.url})`);
+  for (const a of alerts) add("red", `열린 알림: [${a.title}](${a.url})`, `alert:${repo}:${a.url}`);
   if (patrol != null && patrol < PATROL_PER_DAY * PATROL_LOW_RATIO) {
     // 일시정지 중엔 지킴이가 쉬어 순찰이 적은 게 정상 → 🟡(멘션 없음). 최근 6시간이 절반 이상 돌면 회복 중(일시정지 해제 직후·지나간 장애) → 🟡.
     if (paused) add("yellow", `일시정지 중이라 순찰이 적음 (지난 24시간 ${patrol}/${PATROL_PER_DAY}회)`);
@@ -60,7 +71,9 @@ export function judgeRepo({ repo, alerts = [], patrol = null, patrolRecent = nul
   }
   // 2.96.0: 멈춘 지 WAIT_TELL_H시간이 지난 계획은 PM 자동 재개가 끝난 뒤라 사람 몫 — 🔴(주인 멘션). 2026-12-06~11 퀀트 계획 10개가
   // '사람 판단 필요' 댓글만 남긴 채 4~5일 멈췄고(멘션 없음), 12-12 ai-teaching #296도 8.5시간 뒤에야 사람이 알았다.
-  for (const b of blocked) add("red", `사람 판단을 기다리는 계획(멈춘 지 ${b.hours ?? WAIT_TELL_H}시간 넘음): [#${b.number}](${b.url}) ${b.title} — 이유를 읽고 orch:go(재개)나 orch:cancel(취소)`);
+  for (const b of blocked) add("red", b.why
+    ? `사람 판단을 기다리는 계획(${b.why}, 멈춘 지 ${b.hours ?? 0}시간): [#${b.number}](${b.url}) ${b.title} — 이유를 읽고 orch:go(재개)나 orch:cancel(취소)`
+    : `사람 판단을 기다리는 계획(멈춘 지 ${b.hours ?? WAIT_TELL_H}시간 넘음): [#${b.number}](${b.url}) ${b.title} — 이유를 읽고 orch:go(재개)나 orch:cancel(취소)`, `blocked:${repo}#${b.number}@${b.at ?? ""}`);
   const nf = fails.reduce((x, f) => x + f.count, 0);
   // 2.54.0: 그 뒤 같은 워크플로가 다시 성공한 실패(이미 고친 것)는 빼고 센다. 뺀 수는 괄호로만 알림.
   if (nf >= FAIL_WARN) add("yellow", `지난 24시간 실행 실패 중 아직 다시 성공 못 한 ${nf}건 (${fails.slice(0, 3).map((f) => `${f.name} ${f.count}`).join(", ")})${fixed ? ` — 다른 ${fixed}건은 그 뒤 다시 성공` : ""}`);
@@ -74,7 +87,7 @@ export function judgeRepo({ repo, alerts = [], patrol = null, patrolRecent = nul
     add(denied.total >= DENIED_WARN ? "yellow" : "info", `지난 24시간 권한에 막힌 호출 ${denied.total}번 (${top}) — 허용 목록을 넓힐지는 사람이 정함${denied.total >= DENIED_WARN ? `, 하루 ${DENIED_WARN}번 이상: PM이 넓힐지 제안` : ""}`);
   }
   const level = items.reduce((l, i) => (RANK[i.level] > RANK[l] ? i.level : l), "green");
-  return { repo, level, items };
+  return { repo, level, items, ...(error ? { error } : {}) };
 }
 
 export function overall(results) {
@@ -185,18 +198,39 @@ export const isQuiet = (nowMs) => { const h = kstHour(nowMs); return h >= QUIET_
  * 알릴지: 조용한 시간이면 안 알림. 그 밖엔 빨강이 새로 생김 · 빨강인데 오늘(KST) 아직 안 알림이면 '빨강'.
  * 초록으로 돌아오면 그 빨강을 알렸을 때만(told) '나아짐'을 한 번. (밤에 생겼다 밤에 나은 빨강은 아침에 조용히 닫힌 채로 남음)
  */
-export function decideNotify(prev, level, nowMs) {
+export function decideNotify(prev, level, nowMs, keys = [], unkeyedRed = 0) {
   if (isQuiet(nowMs)) return null;
+  // 2.193.0(#903 검수): 읽기 실패로 잠깐 노랑이 됐다가 돌아온 같은 날, 빨강이 모두 이미 알린 이름 붙은 줄뿐이면 다시 알리지 않는다.
+  // (노랑 동안 남긴 toldKeys는 읽기 실패한 저장소의 앞 열쇠뿐 — 초록·노랑으로 정말 나았다면 비어 있어 예전처럼 알림)
+  const sameDayBack = prev?.level !== "red" && prev?.notifiedDay === kstDay(nowMs) && unkeyedRed === 0 && keys.length > 0 && newKeys(prev, keys).length === 0;
+  if (level === "red" && sameDayBack) return null;
   if (level === "red" && (prev?.level !== "red" || prev?.notifiedDay !== kstDay(nowMs))) return "red";
+  // 2.193.0: 오늘 이미 알린 빨강이어도, 이름 붙은 빨강 줄(멈춘 계획·열린 알림)이 새로 생기면 다시 알린다 — 같은 날 두 번째로 멈춘 계획이 내일까지 묻히지 않게.
+  if (level === "red" && newKeys(prev, keys).length) return "red";
   if (level === "green" && prev?.level === "red" && prev?.told !== false) return "recovered";
   return null;
 }
 
 /** 다음 점검이 읽을 상태. told = 지금 이어지는 빨강을 주인에게 알렸는지(밤에 미뤄진 빨강은 false). */
-export function nextState(prev, level, kind, nowMs) {
-  const told = kind === "red" ? true : level === "red" && prev?.level === "red" ? prev.told ?? true : false;
-  return { level, notifiedDay: kind === "red" ? kstDay(nowMs) : prev?.notifiedDay ?? null, told };
+export function nextState(prev, level, kind, nowMs, keys = [], unknown = []) {
+  const told = kind === "red" ? true : level === "red" ? (prev?.level === "red" ? prev.told ?? true : (prev?.toldKeys ?? []).length > 0) : false;
+  // toldKeys: 알린 이름 붙은 빨강 줄. 알리면 지금 것 전부, 아니면 앞에 알린 것 중 아직 남은 것(사라졌다 다시 생기면 새로 알림).
+  // 읽기 실패한 저장소(unknown)의 앞 열쇠는 '모름'이라 사라진 것으로 치지 않고 남긴다 — 다음 점검이 같은 줄을 🆕로 다시 알리지 않게(#900 검수).
+  const keep = (k) => keys.includes(k) || unknown.some((r) => k.startsWith(`blocked:${r}#`) || k.startsWith(`alert:${r}:`));
+  const carried = (prev?.toldKeys ?? []).filter(keep);
+  // 노랑·초록이어도 읽기 실패한 저장소의 앞 열쇠는 남긴다(#903 검수: 유일한 빨강이 읽기 실패로 노랑이 되면 비워져 다음 점검이 같은 멈춤을 다시 알림).
+  const toldKeys = kind === "red" ? [...new Set([...keys, ...carried])] : carried;
+  return { level, notifiedDay: kind === "red" ? kstDay(nowMs) : prev?.notifiedDay ?? null, told, toldKeys };
 }
+
+/** 2.193.0: 결과에서 이름 붙은 빨강 줄의 열쇠들(멈춘 계획·열린 알림). 숫자가 바뀌는 다른 빨강 줄은 열쇠가 없어 '새 줄' 판단에 안 씀. */
+export const redKeys = (results) => results.flatMap((r) => (r.items ?? []).filter((i) => i.level === "red" && i.key).map((i) => i.key));
+/** 2.193.0: 열쇠 없는 빨강 줄 수(순찰 적음 등 숫자가 바뀌는 줄) — 이런 줄이 있으면 같은 날 되돌아온 빨강도 예전처럼 알린다. */
+export const unkeyedRed = (results) => results.reduce((n, r) => n + (r.items ?? []).filter((i) => i.level === "red" && !i.key).length, 0);
+/** 2.193.0: 이번에 일부를 못 읽은 저장소(결과에 읽기 실패가 있음) — 그 저장소의 앞 열쇠는 남긴다. */
+export const unknownRepos = (results) => results.filter((r) => r.error).map((r) => r.repo);
+/** 앞 상태가 알리지 않은 열쇠. 2.193.0 전 상태(toldKeys 없음)는 빈 목록으로 본다(배포 뒤 첫 빨강 점검에서 한 번 더 알릴 수 있음). */
+export const newKeys = (prev, keys) => (keys ?? []).filter((k) => !(prev?.toldKeys ?? []).includes(k));
 
 export function reportBody(results, nowMs, state) {
   const lv = overall(results);
@@ -205,16 +239,16 @@ export function reportBody(results, nowMs, state) {
     "", `**전체: ${ICON[lv]} ${lv === "green" ? "이상 없음" : lv === "yellow" ? "볼 것 있음" : "고칠 것 있음"}**`, "",
     "| 프로젝트 | 상태 | 내용 |", "|---|---|---|",
     ...results.map((r) => `| ${r.repo.split("/")[1]} | ${ICON[r.level]} | ${r.items.length ? r.items.map((i) => `${ICON[i.level]} ${i.text.replace(/\|/g, "／")}`).join("<br>") : "이상 없음"} |`),
-    "", `기준: 열린 알림 Issue·순찰이 24시간에 ${PATROL_PER_DAY * PATROL_LOW_RATIO}회 미만(단 일시정지 중이거나 최근 ${RECENT_H}시간 순찰이 ${RECENT_PER * PATROL_LOW_RATIO}회 이상이면 🟡)·지킴이 꺼짐·${WAIT_TELL_H}시간 넘게 사람 판단을 기다리는 계획(PM 자동 재개가 끝난 뒤)은 🔴, 그 뒤 다시 성공 못 한 실행 실패 3건 이상·권한에 막힌 호출 하루 ${DENIED_WARN}번 이상은 🟡, ℹ️는 참고만. 실행 실패는 그 뒤 같은 워크플로가 다시 성공하면(시작 실패는 어느 브랜치든, 그 밖은 같은 브랜치) 빼는데, 이 확인은 최근 실패 묶음부터 최대 ${FIX_CHECK_MAX}묶음까지만 하고 조회가 실패하거나 브랜치를 모르는 실패는 그대로 세어서, 이미 고친 실패가 남아 보일 수 있어요. 권한에 막힌 호출 수는 스텝 PR에 적힌 줄만 세요(엔진 2.95.1부터 줄에 총수가 적혀 다 세고, 이름을 못 적은 9종째부터는 '그 밖'으로 묶어요. 그 전 줄은 많은 순 8종까지만 적혀 실제보다 적을 수 있어요). 막힌 호출 조회는 하루 안에 갱신된 PR·댓글을 각각 최대 1000건까지만 읽어서, 그보다 많으면 일부가 빠질 수 있어요. 밤(23~08시 KST)엔 멘션하지 않고 아침 첫 점검이 알려요. 회복으로 치는 것은 실패보다 늦게(같은 시각 제외) 만들어진 같은 워크플로(·같은 브랜치)의 성공 실행이 조회 응답에 실제로 있을 때뿐이고, 개수만 있거나 응답이 깨졌으면 실패로 세어요.`,
+    "", `기준: 열린 알림 Issue·순찰이 24시간에 ${PATROL_PER_DAY * PATROL_LOW_RATIO}회 미만(단 일시정지 중이거나 최근 ${RECENT_H}시간 순찰이 ${RECENT_PER * PATROL_LOW_RATIO}회 이상이면 🟡)·지킴이 꺼짐·${WAIT_TELL_H}시간 넘게 사람 판단을 기다리는 계획(PM 자동 재개가 끝난 뒤)은 🔴(사람 몫이 분명한 멈춤 — PM의 '사람 판단 필요' 결론·PM 자동 재개 ${MAX_AUTO_RESUMES}번 다 씀·최종 PR 문제·지워진 통합 브랜치·계획 형식 문제 — 은 ${WAIT_TELL_H}시간을 기다리지 않고 바로 🔴, 이미 재개해 차례를 기다리는(orch:wait) 계획과 PM이 막 재개한 계획은 ${WAIT_TELL_H}시간 규칙, 같은 날 이미 알렸어도 멈춘 계획·열린 알림 줄이 새로 생기면 🆕로 다시 멘션), 그 뒤 다시 성공 못 한 실행 실패 3건 이상·권한에 막힌 호출 하루 ${DENIED_WARN}번 이상은 🟡, ℹ️는 참고만. 실행 실패는 그 뒤 같은 워크플로가 다시 성공하면(시작 실패는 어느 브랜치든, 그 밖은 같은 브랜치) 빼는데, 이 확인은 최근 실패 묶음부터 최대 ${FIX_CHECK_MAX}묶음까지만 하고 조회가 실패하거나 브랜치를 모르는 실패는 그대로 세어서, 이미 고친 실패가 남아 보일 수 있어요. 권한에 막힌 호출 수는 스텝 PR에 적힌 줄만 세요(엔진 2.95.1부터 줄에 총수가 적혀 다 세고, 이름을 못 적은 9종째부터는 '그 밖'으로 묶어요. 그 전 줄은 많은 순 8종까지만 적혀 실제보다 적을 수 있어요). 막힌 호출 조회는 하루 안에 갱신된 PR·댓글을 각각 최대 1000건까지만 읽어서, 그보다 많으면 일부가 빠질 수 있어요. 밤(23~08시 KST)엔 멘션하지 않고 아침 첫 점검이 알려요. 회복으로 치는 것은 실패보다 늦게(같은 시각 제외) 만들어진 같은 워크플로(·같은 브랜치)의 성공 실행이 조회 응답에 실제로 있을 때뿐이고, 개수만 있거나 응답이 깨졌으면 실패로 세어요.`,
     "", mark(state),
   ];
   return lines.join("\n");
 }
 
-export function notifyBody(owner, kind, results) {
+export function notifyBody(owner, kind, results, fresh = []) {
   if (kind === "recovered") return `@${owner} 건강검진이 다시 🟢 이상 없음이에요. 이 Issue는 닫을게요.`;
-  const reds = results.flatMap((r) => r.items.filter((i) => i.level === "red").map((i) => `- ${r.repo.split("/")[1]}: ${i.text}`));
-  return [`@${owner} 건강검진에서 고칠 것이 ${reds.length}개 나왔어요.`, ...reds].join("\n");
+  const reds = results.flatMap((r) => r.items.filter((i) => i.level === "red").map((i) => `- ${r.repo.split("/")[1]}: ${i.key && fresh.includes(i.key) ? "🆕 " : ""}${i.text}`));
+  return [`@${owner} 건강검진에서 고칠 것이 ${reds.length}개 나왔어요.${fresh.length ? ` 새로 생긴 것 ${fresh.length}개(🆕).` : ""}`, ...reds].join("\n");
 }
 
 // ---------------------------------------------------------------- GitHub I/O
@@ -316,8 +350,24 @@ export async function checkRepo(gh, repo, nowMs, { hub = false, paused = false, 
     out.alerts = open.filter((i) => labelNames(i).some((n) => ALERT_LABELS.includes(n))).map((i) => ({ title: String(i.title ?? "").slice(0, 80), url: i.html_url }));
     // 2.95.5: 멈춤 판정은 core.runState 한 곳 — 취소된 계획(#616처럼 멈춤 표시가 남은 것)은 멈춘 계획으로 세지 않는다.
     // 2.96.0: 멈춘 시각은 core.blockedMinutes 한 곳(중단 시각 기준 — 댓글 하나로 시계가 되돌아가지 않음).
-    out.blocked = open.filter((i) => ["blocked", "parked"].includes(runState(i, nowMs)) && blockedMinutes(i, nowMs) >= WAIT_TELL_H * 60)
-      .map((i) => ({ number: i.number, url: i.html_url, title: String(i.title ?? "").slice(0, 60), hours: Math.floor(blockedMinutes(i, nowMs) / 60) }));
+    // 2.193.0: 사람 몫이 이미 분명한 중단(PM이 '사람 판단 필요'로 결론, 최종 PR·지워진 통합 브랜치·계획 형식 문제)은 3시간을 기다리지 않는다.
+    const owner = String(repo).split("/")[0];
+    out.blocked = [];
+    for (const i of open.filter((x) => ["blocked", "parked"].includes(runState(x, nowMs)))) {
+      const mins = blockedMinutes(i, nowMs);
+      // 사람이 이미 재개한 계획(orch:wait 차례 대기 — deferStart가 멈춤 표시를 남김, 또는 orch:go를 붙였는데 아직 시작 전)은 바로 알리지 않는다. 3시간 규칙은 그대로.
+      if (mins < WAIT_TELL_H * 60 && (isWaitingRun(i) || labelNames(i).includes(LABELS.go))) continue;   // orch:go를 붙였는데 엔진이 아직 시작 전인 계획도(#903 스스로 검수)
+      let human = mins >= WAIT_TELL_H * 60 ? null : humanNow(i);
+      if (mins < WAIT_TELL_H * 60 && !human) {
+        const st = runStateOf(i.body, i.number);
+        const at = st?.blockedAt ?? st?.updatedAt ?? "";
+        try { if (at) human = humanReason(await gh.all(`/repos/${repo}/issues/${i.number}/comments`), at, owner); }
+        catch (e) { fail(e); }   // 못 읽으면 바로 알림으로 치지 않고 읽기 실패로(이유는 safeReason 허용 목록만)
+      }
+      if (mins < WAIT_TELL_H * 60 && !human) continue;
+      const st0 = runStateOf(i.body, i.number);
+      out.blocked.push({ number: i.number, url: i.html_url, title: String(i.title ?? "").slice(0, 60), hours: Math.floor(mins / 60), at: st0?.blockedAt ?? st0?.updatedAt ?? "", ...(human ? { why: human } : {}) });
+    }
   } catch (e) { fail(e); }
   // 상황판 2.146.7: 순찰·실행 실패 조회를 서로 독립시킨다. 한 조회가 실패해도 이미 읽은 것은 버리지 않고,
   // 일부만 읽힌 값은 '문제 없음'·'순찰 적음'으로 단정하지 않는다(판정 줄 없이 읽기 실패 🟡만).
@@ -427,14 +477,16 @@ export async function publish(gh, hubRepo, results, nowMs, log = console.log) {
   let issue = list.find((i) => i.state === "open") ?? null;
   const prev = readState(issue?.body);
   const level = overall(results);
-  const kind = decideNotify(prev, level, nowMs);
+  const keys = redKeys(results);
+  const fresh = newKeys(prev, keys);
+  const kind = decideNotify(prev, level, nowMs, keys, unkeyedRed(results));
   const hold = prev?.retry === true && !kind && level !== "red";
-  const done = hold ? prev : nextState(prev, level, kind, nowMs);
+  const done = hold ? prev : nextState(prev, level, kind, nowMs, keys, unknownRepos(results));
   if (!issue && level === "green") { log("health: 🟢 이상 없음 (Issue 없음)"); return { level, kind: null }; }
   let pending = done;
   if (kind === "red") {
     const wasRed = prev?.level === "red";
-    pending = { level: "red", notifiedDay: wasRed ? prev.notifiedDay ?? null : null, told: wasRed ? prev.told ?? true : false };
+    pending = { level: "red", notifiedDay: wasRed ? prev.notifiedDay ?? null : null, told: wasRed ? prev.told ?? true : false, toldKeys: wasRed ? prev.toldKeys ?? [] : [] };
   } else if (kind === "recovered") pending = { ...prev, retry: true };
   const body = reportBody(results, nowMs, pending);
   if (!issue) {
@@ -442,7 +494,7 @@ export async function publish(gh, hubRepo, results, nowMs, log = console.log) {
     issue = await gh.post(`/repos/${hubRepo}/issues`, { title: "[health] 매일 건강검진", body, labels: [HEALTH_LABEL] });
   } else await gh.patch(`/repos/${hubRepo}/issues/${issue.number}`, { body });
   if (kind) {
-    try { await gh.post(`/repos/${hubRepo}/issues/${issue.number}/comments`, { body: notifyBody(hubRepo.split("/")[0], kind, results) }); }
+    try { await gh.post(`/repos/${hubRepo}/issues/${issue.number}/comments`, { body: notifyBody(hubRepo.split("/")[0], kind, results, fresh) }); }
     catch (e) { log(`health: 알림 댓글 실패 ${safeReason(e)}`); if (e && typeof e === "object") REPORTED.add(e); throw e; }
     await gh.patch(`/repos/${hubRepo}/issues/${issue.number}`, { body: reportBody(results, nowMs, done) });
   }

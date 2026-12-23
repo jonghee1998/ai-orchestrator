@@ -1,12 +1,15 @@
 # 매일 건강검진 (허브 전용, 상황판 2.47.0, 안 쓰는 환경변수 2.49.0). 등록된 모든 프로젝트의 열린 알림·지난 24시간 순찰 횟수·오래 멈춘 계획·실행 실패·
 # 순찰 지킴이를 읽기만 해서 [health] Issue 하나에 적고, 고칠 것이 생기면 주인에게 알린다. 본문: scripts/health.mjs.
 # 지킴이(keeper.yml)가 3시간마다 부르고, 매일 08:29 KST cron이 받친다(GitHub이 cron을 건너뛸 수 있어서).
+# 엔진 2.193.0: 프로젝트 PM이 멈춘 계획을 '사람 판단 필요'로 결론 내면 repository_dispatch orch-health로 바로 부른다(pm-unblock.tellHub).
 name: health
 
 on:
   schedule:
     - cron: "29 23 * * *"             # 매일 08:29 KST
   workflow_dispatch:
+  repository_dispatch:
+    types: [orch-health]   # 2.193.0: 프로젝트 PM 점검이 '사람 판단 필요'로 결론 내면 바로 부름(pm-unblock.tellHub, BOT_PAT의 Contents 쓰기)
 
 permissions: {}
 
