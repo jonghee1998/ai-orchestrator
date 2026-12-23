@@ -327,7 +327,7 @@ async function publish() {
     return console.log(`[plan-revise] #${n}: ${r.error} → 계획 전체를 쓰는 방식으로 다시 부름`);
   }
   const transcript = read(path.join(env.RUNNER_TEMP ?? ".", "claude-execution-output.json")), until = limitUntil(transcript);
-  // 2.213.0: 한도로 못 고친 것은 '못 고침' 댓글을 달지 않는다 — 달면 순찰이 계획을 닫고, 마지막 라운드면 안 고친 채 시작했다. 아무것도 안 남기면 순찰 G7이 다시 부른다(5시간 한도는 풀린 뒤 이어 감. 7시간쯤까지 안 풀리면 G7의 다시 부르기 횟수가 다 차 닫고 새로 쓴다).
+  // 2.213.0: 한도로 못 고친 것은 '못 고침' 댓글을 달지 않는다 — 달면 순찰이 계획을 닫고, 마지막 라운드면 안 고친 채 시작했다. 아무것도 안 남기면 순찰 G7이 다시 부른다(5시간 한도는 보통 풀린 뒤 이어 감. 다시 부르기 횟수가 다 차면 — 처음이면 7시간쯤, G7이 앞서 부른 적이 있으면 2시간~5시간 20분 — 닫고 새로 쓴다).
   if (!r.ok && until) return console.log(`[plan-revise] #${n}: Claude 사용량 한도(${until}까지)로 고치지 못함 — 순찰이 다시 부름`);
   if (emptyRun({ text: read(".orch/PLAN_REVISED.json"), transcript, mode: env.REVISE_MODE }) && (await again(n, AGAIN))) {
     return console.log(`[plan-revise] #${n}: 결과 파일 없이 끝남 → 한 번 더 부름`);

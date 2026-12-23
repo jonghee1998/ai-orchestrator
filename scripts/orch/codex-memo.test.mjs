@@ -123,12 +123,14 @@ test("2.213.0 [경로·실패] codexOpen: 스위치가 꺼졌거나 한도 메�
   assert.equal(await open(gh(memo("2026-12-23T11:00:00.000Z"))), true, "지난 메모");
 });
 
-/** 한도까지 본 스크립트가 낸 답. codex exec이 든 단계는 그 단계나 잡의 if에 이 가운데 하나가 있어야 한다. */
+/** 한도까지 본 스크립트가 낸 답. codex exec이 든 단계는 그 단계나 잡의 한 줄짜리 if가 `A && B && …`이고 그 조각 하나가 이 글과 똑같아야 한다. */
 const CODEX_OK = ["steps.prep.outputs.codex == 'true'", "steps.prep.outputs.reviewer == 'codex'", "steps.prep.outputs.impl == 'codex'", "steps.prep.outputs.diagnose == 'true'", "steps.prereview.outputs.codex == 'true'", "steps.prereview2.outputs.run == 'true'", "needs.prepare.outputs.codex == 'true'",
   "inputs.reviewer == 'codex'"];   // claude-review는 부르는 쪽(main·plan-review)이 codexUsable로 정해 넘긴다
 /** 한도를 안 보고 Codex를 부르는 단계("파일:단계 이름"). */
 function blindCodexSteps(file, text) {
-  const bad = [], ok = (block) => (/^\s*(?:- )?if:(?: >-?\n(?:\s+.*\n)+| .*)/m.exec(block)?.[0] ?? "").split(/\|\|(?![^(]*\))/).every((part) => CODEX_OK.some((x) => part.includes(x)));
+  // 맨 바깥 &&로만 나눈다. 괄호로 묶은 것·부정은 똑같지 않아서, 맨 바깥 '또는'이 있으면 통째로 불합격
+  const parts = (cond) => { let depth = 0; const out = [""]; for (const t of cond.split(/(\(|\)|&&|\|\|)/)) { depth += (t === "(") - (t === ")"); if (!depth && t === "||") return []; if (!depth && t === "&&") out.push(""); else out[out.length - 1] += t; } return out.map((x) => x.trim()); };
+  const bad = [], ok = (block) => parts(/^\s*(?:- )?if: (.*?)(?:\s+#.*)?$/m.exec(block)?.[1] ?? "").some((x) => CODEX_OK.includes(x));
   for (const job of text.split(/\n(?=  [\w-]+:\n)/)) {
     const [head, ...steps] = job.split(/\n(?=      - )/);
     if (ok(head)) continue;
@@ -142,7 +144,8 @@ test("2.213.0 [경로] 어느 워크플로도 Codex를 스위치 값만 보고 �
   assert.ok(runs >= 8, `codex exec ${runs}`); assert.deepEqual(bad, []);
   // 검사 자체: 스위치만 보거나, 조건이 없거나, '또는'으로 빠져나가는 단계는 잡는다
   const wf = (cond) => `jobs:\n  a:\n    runs-on: x\n    steps:\n      - name: S\n${cond ? `        if: ${cond}\n` : ""}        run: |\n          codex exec -s read-only x\n`;
-  for (const cond of ["", "steps.prep.outputs.skip == 'false'", "(env.ORCH_GATE_CODEX_DEV || vars.ORCH_CODEX_DEV) != 'off'", "steps.who.outputs.codex == 'true'", "steps.prep.outputs.codex == 'true' || always()"]) assert.equal(blindCodexSteps("t.yml", wf(cond)).length, 1, cond);
+  for (const cond of ["", "steps.prep.outputs.skip == 'false'", "(env.ORCH_GATE_CODEX_DEV || vars.ORCH_CODEX_DEV) != 'off'", "steps.who.outputs.codex == 'true'", "steps.prep.outputs.codex == 'true' || always()",
+    "steps.prep.outputs.skip == 'false' && (steps.prep.outputs.codex == 'true' || vars.ORCH_CODEX != 'off')", "(vars.ORCH_CODEX != 'off' || steps.prep.outputs.codex == 'true') && steps.prep.outputs.skip == 'false'", "(steps.prep.outputs.codex == 'true' || vars.X == 'y')", "!(steps.prep.outputs.codex == 'true')", ">-"]) assert.equal(blindCodexSteps("t.yml", wf(cond)).length, 1, cond);
   assert.deepEqual(blindCodexSteps("t.yml", wf("steps.prep.outputs.codex == 'true' && (env.A || vars.A) != 'off'")), []);
   for (const [f, cmd] of [["engine-plan-next.yml", "plan-next.mjs"], ["engine-plan-revise.yml", "plan-revise.mjs"], ["engine-pm-unblock.yml", "pm-unblock.mjs"]]) {
     const yml = fs.readFileSync(new URL(f, dir), "utf8"), code = fs.readFileSync(new URL(cmd, import.meta.url), "utf8");

@@ -4332,7 +4332,7 @@ async function prepareModel(planBody, switches, { before = null, mode = "impleme
   const heads = g(path.join(dir, "work"), "ls-remote", "--heads", "origin").split("\n").filter(Boolean).map((l) => l.split(/\s+/)[1].replace("refs/heads/", ""));
   let prompt = null;
   try { prompt = fs.readFileSync(path.join(dir, "work-prompt.md"), "utf8"); } catch { /* 건너뜀이면 없음 */ }
-  return { model: val("model"), args: val("model_args"), skip: val("skip"), branch: val("branch"), heads, prompt };
+  return { model: val("model"), args: val("model_args"), skip: val("skip"), diagnose: val("diagnose"), branch: val("branch"), heads, prompt };
 }
 
 test("2.143.0 남은 스텝 갈래: 앞 시도가 남긴 같은 이름 갈래가 있으면 orch-stale/로 옮겨(내용 보존) 이름을 비움 — 퀀트 #567 Step 2 푸시 거절", async () => {
@@ -7096,4 +7096,26 @@ test("2.198.0 [버그] 대기 안내에는 진행 중인 계획 중 실제로 �
   });
   assert.match(C.stillWaitingText(1, [2], "시작", 2, "cap"), /#2이 동시 상한\(2\)을 채우고 있어/);
   assert.match(C.stillWaitingText(1, [2, 3], "시작", 2), /#2, #3과 바꾸는 경로가 겹쳐 .*그 계획들이 끝나면 시작/);
+});
+
+test("2.213.0 [경로·실패] prepare: 두 번 떨어진 수정의 원인 분석은 Codex를 지금 쓸 수 있을 때만 — 한도 메모·로그인 열쇠 없음·스위치 꺼짐이면 부르지 않음", async () => {
+  const had = db.labels.has(C.CODEX_LIMIT_LABEL), desc = db.labelDesc?.[C.CODEX_LIMIT_LABEL], key = process.env.ORCH_HAS_CODEX_KEY;
+  const run = async (memo, hasKey, switches = {}, retries = 2) => {
+    process.env.ORCH_HAS_CODEX_KEY = hasKey;
+    if (memo) { db.labels.add(C.CODEX_LIMIT_LABEL); (db.labelDesc ??= {})[C.CODEX_LIMIT_LABEL] = C.codexLimitDesc(new Date(Date.now() + 3600_000).toISOString()); } else { db.labels.delete(C.CODEX_LIMIT_LABEL); delete db.labelDesc?.[C.CODEX_LIMIT_LABEL]; }
+    const out = await prepareModel(plan(1), switches, { mode: "fix", before: ({ n, g, work }) => {
+      g(work, "push", "-q", "origin", `HEAD:refs/heads/${C.stepBranch(n, 1)}`);
+      const pr = db.newIssue("pr", OWNER, { pull_request: {}, title: "s1", head: { ref: C.stepBranch(n, 1), sha: g(work, "rev-parse", "HEAD").trim() }, base: { ref: C.runBranch(n) } });
+      setState(n, { status: "fixing", pr: pr.number, retries });
+    } });
+    assert.equal(out.skip, "false"); return out.diagnose;
+  };
+  try {
+    assert.equal(await run(false, "yes"), "true");
+    assert.equal(await run(false, "yes", {}, 1), "false", "한 번 떨어진 것은 아직");
+    assert.equal(await run(true, "yes"), "false", "한도 메모"); assert.equal(await run(false, "no"), "false", "로그인 열쇠 없음"); assert.equal(await run(false, "yes", { ORCH_CODEX: "off" }), "false", "스위치 꺼짐");
+  } finally {
+    if (had) { db.labels.add(C.CODEX_LIMIT_LABEL); db.labelDesc[C.CODEX_LIMIT_LABEL] = desc; } else { db.labels.delete(C.CODEX_LIMIT_LABEL); delete db.labelDesc?.[C.CODEX_LIMIT_LABEL]; }
+    if (key === undefined) delete process.env.ORCH_HAS_CODEX_KEY; else process.env.ORCH_HAS_CODEX_KEY = key;
+  }
 });
