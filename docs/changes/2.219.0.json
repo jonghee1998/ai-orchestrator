@@ -11,7 +11,7 @@
     "속도 기록에서 못 읽은 저장소가 있으면 빠졌다고 적어요. 새 프로젝트는 등록하면 다음 순찰부터 돌아요(전에는 최대 5시간 40분 뒤).",
     "재발 방지: 다섯 가지 모두 실패하는 경우를 실제로 돌려 보는 시험을 넣었어요."
   ],
-  "dev": "keeper.tickActions에 usage.yml(RETRO_EVERY), freshRegistry. codex-memo.memoRepos(+canaryRepo). health.readCodexLogin·addCodexLogin(usage 표식 codex.needsLogin → 허브 줄 빨강, 열쇠 codex-login). pm-merge.mergeNow(403·405·422면 orch-pm-merge-refused 표식 댓글, 커밋마다 한 번, 이미 합쳐졌으면 안 적음). speed.recordWindow missed.",
+  "dev": "keeper.tickActions에 usage.yml(RETRO_EVERY), freshRegistry. codex-memo.memoRepos(+canaryRepo). health.readCodexLogin·addCodexLogin(usage 표식 codex.needsLogin — usage.codexQuota는 읽기 성공 때만 지움 → 허브 줄 빨강, 열쇠 codex-login). pm-merge.mergeNow(403·405·422면 orch-pm-merge-refused 표식 댓글, 커밋마다 한 번, 이미 합쳐졌으면 안 적음). speed.recordWindow missed.",
   "docs": [
     "docs/ORCH_MANUAL.md"
   ]

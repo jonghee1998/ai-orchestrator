@@ -10,6 +10,7 @@
 //     pm-unblock은 '사람 판단 필요' 결론 직후 repository_dispatch orch-health로 이 점검을 부름.
 //     2.196.0: 처음부터 사람 몫인 중단은 멈추는 순간(main.mjs block), 자동 재개를 다 쓴 중단은 pm-unblock이 건너뛰면서 부름(호출이 실패하면 다음 정기 점검이 알림)
 //   - 2.204.0: main의 마지막 자동 검사(ci.yml)가 실패한 채 3시간 넘음 → 빨강(그 전엔 노랑)
+//   - 2.219.0: Codex 로그인이 풀림(사용량 기록이 본 것) → 빨강, 그 기록을 못 읽으면 노랑. ORCH_CODEX를 끈 동안은 안 봄
 //   - 지난 24시간 실행 실패(failure·startup_failure·timed_out) 3건 이상 → 노랑
 //   - 허브: 순찰 지킴이(keeper.yml)가 돌거나 기다리는 중이 아니면 빨강(일시정지 중이면 노랑)
 //   - 프로젝트 엔진 호출 파일이 허브 것(sync-engine이 쓸 글자)과 다르면 노랑 — 새 트리거·권한이 그 저장소에 안 닿음
@@ -605,7 +606,7 @@ export async function readCodexLogin(gh, hubRepo) {
   try {
     const issue = ((await gh.get(`/repos/${hubRepo}/issues?labels=${encodeURIComponent("orch:usage")}&state=open&per_page=5`)) ?? []).find((i) => !i.pull_request);
     return readMarker(issue?.body ?? "", "usage")?.codex?.needsLogin === true;
-  } catch (e) { console.log(`[health] 사용량 기록 읽기 실패: ${e?.status ?? e?.message}`); return null; }
+  } catch (e) { console.log(`[health] 사용량 기록 읽기 실패: ${safeReason(e)}`); return null; }
 }
 /**
  * Codex 로그인이 풀리면 검수마다 Codex를 먼저 불러 실패하는데 상황판에만 작게 나왔다. 사람만 할 수 있으므로 허브 줄에 빨강으로 넣어 주인을 부른다.

@@ -1943,5 +1943,9 @@ test("2.219.0 [경로·없음·되풀이] Codex 로그인이 풀리면 허브 �
   await check(null, 4); assert.equal(told.length, 1); assert.equal(issue.state, "open"); await check(true, 5); assert.equal(told.length, 1, "알린 빨강 → 못 읽음 → 다시 빨강");
   const other = { repo: "o/b", level: "red", items: [{ level: "red", key: "blocked:o/b#1", text: "멈춤" }] };
   await check(null, 6, [other]); assert.equal(told.length, 2, "새 빨강만 알림"); await check(true, 7, [other]); assert.equal(told.length, 2);
-  assert.match(issue.body, /기준: 열린 알림 Issue·Codex 로그인이 풀림/); await check(false, 8); assert.equal(told.length, 3); assert.match(told[2], /다시 🟢/); assert.equal(issue.state, "closed");
+  assert.match(issue.body, /기준: 열린 알림 Issue·Codex 로그인이 풀림/); // 사용량 읽기가 로그인과 상관없이 실패해도 기록이 '정상'으로 바뀌지 않음(기록 → 읽기 → 알림까지 이어서)
+  const { codexQuota } = await import("./orch/usage.mjs"); let rec = codexQuota({ ok: false, needsLogin: true, error: "로그인 필요" }, null, "T1");
+  for (const [k, read] of [{ ok: false, needsLogin: false, error: "조회 실패" }, null, { ok: false, needsLogin: true }].entries()) { rec = codexQuota(read, rec, "T2"); await check(await readCodexLogin(gh(mark(rec)), "o/h"), 7 + (k + 1) / 10, [other]); }
+  assert.equal(told.length, 2, "풀림 → 조회 실패 → 건너뜀 → 풀림"); assert.equal(codexQuota({ ok: true }, rec, "T3").needsLogin, false, "읽기에 성공하면 지움");
+  await check(false, 8); assert.equal(told.length, 3); assert.match(told[2], /다시 🟢/); assert.equal(issue.state, "closed");
 });
