@@ -43,12 +43,12 @@ export function aiCostGaps(text) {
     steps++;
     let a = i;
     while (a > 0 && !(/^\s*-\s/.test(lines[a]) && indent(lines[a]) <= indent(l))) a--;
-    const at = indent(lines[a]);
+    const col = indent(lines[a]);
     let b = a + 1;
-    while (b < lines.length && !(lines[b].trim() && indent(lines[b]) <= at)) b++;
+    while (b < lines.length && !(lines[b].trim() && indent(lines[b]) <= col)) b++;
     const step = lines.slice(a, b);
     // 단계에 없으면 잡·파일 맨 위 env(단계보다 덜 들여 씀)도 인정한다.
-    if (!step.some((x) => KEEP5M.test(x)) && !lines.slice(0, a).some((x) => KEEP5M.test(x) && indent(x) < at)) ttl++;
+    if (!step.some((x) => KEEP5M.test(x)) && !lines.slice(0, a).some((x) => KEEP5M.test(x) && indent(x) < col)) ttl++;
     if (!step.some((x) => /(?:^|\s)--tools[\s=]/.test(x))) tools++;
   });
   const records = lines.filter((l) => /orch\/tokens\.mjs/.test(l)).length;
