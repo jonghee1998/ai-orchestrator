@@ -1780,3 +1780,22 @@ test("2.193.0 [실패] 유일한 빨강(멈춘 계획)이 읽기 실패로 노�
   // 다음 날 아침은 같은 줄이어도 하루 한 번 알림 그대로
   assert.equal(decideNotify({ level: "yellow", notifiedDay: kstDay(day), toldKeys: ["blocked:o/q#693@t1"] }, "red", day + 86400_000, ["blocked:o/q#693@t1"]), "red");
 });
+
+// 2.198.0: 일시정지를 막 풀면 저장소 넷이 모두 '순찰 4/72회 — 절반도 못 돎'으로 주인을 불렀다(2026-12-18 09:36, 12-22 09:57 KST).
+test("2.198.0 [순서·실패] 막 풀린 일시정지는 멈춘 시간을 빼고 셈: 12-22 실제 기록이면 조용, 풀린 뒤에도 안 돌면 빨강, 기록을 못 읽으면 예전 기준", async () => {
+  const { readPauses } = await import("./health.mjs");
+  const { patrolLow } = await import("./orch/pause-log.mjs");
+  const now = Date.parse("2026-12-22T00:57:12Z");
+  const keeper = [["2026-12-20T18:00:00Z", "success"], ["2026-12-21T01:47:59Z", "skipped"], ["2026-12-21T08:22:04Z", "skipped"], ["2026-12-21T18:36:21Z", "skipped"], ["2026-12-22T00:56:21Z", null]]
+    .map(([created_at, conclusion]) => ({ created_at, updated_at: created_at, conclusion }));
+  const paths = [];
+  const spans = await readPauses({ all: async (p) => { paths.push(p); return keeper; } }, "o/hub", "2026-12-20T00:57:12Z");
+  assert.match(paths[0], /^\/repos\/o\/hub\/actions\/workflows\/keeper\.yml\/runs\?created=/);
+  const judge = (n, to = now) => judgeRepo({ repo: "o/a", patrol: n, patrolRecent: 0, patrolPause: patrolLow({ n, spans, from: to - 24 * 3600_000, to, perDay: 72, ratio: 0.5 }) });
+  assert.equal(judge(4).level, "green");
+  const later = judge(1, now + 6 * 3600_000);
+  assert.equal(later.level, "red"); assert.match(later.items[0].text, /일시정지를 뺀 6시간 순찰 1\/18회/);
+  assert.equal(judgeRepo({ repo: "o/a", patrol: 4, paused: true, patrolPause: { paused: true, low: false } }).level, "yellow", "지금 일시정지 중이면 그대로 알려 줌");
+  assert.deepEqual(await readPauses({ all: async () => { throw Object.assign(new Error("x"), { status: 500 }); } }, "o/hub", "x"), []);
+  assert.equal(judgeRepo({ repo: "o/a", patrol: 4 }).level, "red", "기록이 없으면 고장으로 봄");
+});
