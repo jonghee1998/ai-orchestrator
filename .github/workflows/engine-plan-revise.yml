@@ -147,6 +147,12 @@ jobs:
         if: always() && steps.check.outputs.retry == 'true'
         continue-on-error: true
         run: node "$RUNNER_TEMP/orch/tokens.mjs" plan-revise "$RUNNER_TEMP/claude-execution-output.json"
+      - name: Claude weekly usage memo (결과 다시 쓰기)
+        if: always() && steps.check.outputs.retry == 'true'
+        continue-on-error: true
+        env:
+          BOT_PAT: ${{ secrets.BOT_PAT }}
+        run: node "$RUNNER_TEMP/orch/weekly-record.mjs" "$RUNNER_TEMP/claude-execution-output.json"
       - name: Upload token record (결과 다시 쓰기)
         if: always() && steps.tokens_again.outputs.artifact != ''
         continue-on-error: true
