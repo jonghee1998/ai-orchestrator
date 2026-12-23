@@ -24,6 +24,9 @@
     "ORCH_CLAUDE_TOKEN",
     "CODEX_LIVE_AUTH"
   ],
+  "envIgnore": [
+    "CHANGE_NOTES"
+  ],
   "rules": [
     {
       "id": "엔진 버전",
@@ -42,9 +45,10 @@
         "scripts/orch/*.test.mjs"
       ],
       "must": [
-        "scripts/orch/VERSION"
+        "docs/changes/*.json"
       ],
-      "why": "공통 엔진 변경 → 버전을 올려 프로젝트별 적용 여부를 추적"
+      "why": "공통 엔진 변경 → 변경 기록 파일 하나(번호가 엔진 버전)",
+      "engine": true
     },
     {
       "id": "엔진·워크플로 문서",
@@ -59,9 +63,10 @@
       "must": [
         "docs/ORCH_MANUAL.md",
         "docs/NEW_PROJECT.md",
-        "docs/PM_HANDOFF.md"
+        "docs/PM_HANDOFF.md",
+        "docs/changes/*.json"
       ],
-      "why": "운영 매뉴얼·온보딩 표준·인수인계"
+      "why": "운영 매뉴얼·온보딩 표준·인수인계, 또는 변경 기록의 docs(같이 고친 문서나 none - 이유)"
     },
     {
       "id": "인증·환경변수·배포 설정",
@@ -107,9 +112,10 @@
         "**/*.test.tsx"
       ],
       "must": [
+        "docs/changes/*.json",
         "src/lib/patchnotes.ts"
       ],
-      "why": "상황판 패치노트에 변경 기록"
+      "why": "상황판 패치노트(docs/changes)에 변경 기록"
     },
     {
       "id": "로드맵·구조 형식",

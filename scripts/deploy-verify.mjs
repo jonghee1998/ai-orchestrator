@@ -9,8 +9,9 @@ import { isoTime } from "./orch/iso-time.mjs";
 
 /** 화면(상황판 앱) 빌드에 들어가는 파일. 엔진(scripts/·.github/)·문서만 바뀐 건 10개마다 배포 그대로. 한 곳에서만 정한다.
  *  docs/projects.json은 src/lib/orch/registry.ts가 빌드 때 묶어 상황판 프로젝트 목록을 만드므로 화면 파일이다
+ *  docs/changes/*.json(패치노트)과 그것을 읽는 scripts/orch/changes.mjs는 next.config.mjs가 빌드 때 넣는다(2.195.0).
  *  (src/ 밖에서 빌드에 들어가는 파일이 새로 생기면 여기와 deploy-workflow.test의 '빌드 입력 전수' 검사가 같이 잡는다). */
-export const SCREEN_PATH_RE = /^(src\/|public\/|docs\/projects\.json$|next\.config\.mjs$|tailwind\.config\.ts$|postcss\.config\.mjs$|package(-lock)?\.json$|tsconfig\.json$)/;
+export const SCREEN_PATH_RE = /^(src\/|public\/|docs\/projects\.json$|docs\/changes\/.*\.json$|scripts\/orch\/changes\.mjs$|next\.config\.mjs$|tailwind\.config\.ts$|postcss\.config\.mjs$|package(-lock)?\.json$|tsconfig\.json$)/;
 /** GitHub compare API가 돌려주는 바뀐 파일 수 상한. 이만큼 왔으면 목록이 잘렸을 수 있다. */
 export const COMPARE_FILES_CAP = 300;
 export const DEPLOY_LABEL = "orch:deploy";

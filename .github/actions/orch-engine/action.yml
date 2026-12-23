@@ -13,7 +13,9 @@ runs:
       run: |
         set -euo pipefail
         src="$GITHUB_ACTION_PATH/../../../scripts/orch"
-        test -f "$src/VERSION" || { echo "::error::허브 엔진 scripts/orch를 찾지 못함 ($src)"; exit 1; }
+        test -f "$src/core.mjs" || { echo "::error::허브 엔진 scripts/orch를 찾지 못함 ($src)"; exit 1; }
         rm -rf "$RUNNER_TEMP/orch"
         cp -R "$src" "$RUNNER_TEMP/orch"
+        # 2.195.0: 엔진 버전은 VERSION 파일이 아니라 docs/changes의 기록에서 나온다(동시 PR이 같은 줄에서 부딪히지 않게). 못 읽어도 엔진은 그대로 쓴다.
+        node "$src/changes.mjs" version "$GITHUB_ACTION_PATH/../../.." > "$RUNNER_TEMP/orch/VERSION" || echo "모름" > "$RUNNER_TEMP/orch/VERSION"
         echo "엔진 $(cat "$RUNNER_TEMP/orch/VERSION")"

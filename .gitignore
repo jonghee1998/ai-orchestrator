@@ -46,3 +46,6 @@ credentials.json
 
 # 경우 표·SUMMARY 등 엔진 작업 파일(커밋하지 않음, 2.107.0)
 .orch/
+
+# npm test가 만드는 빌드 결과(2.195.0)
+/.test-build/

@@ -1,7 +1,12 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
-import { CURRENT_VERSION, PATCH_NOTES, groupByMajor, softBreakParts } from "./patchnotes";
+import { readFileSync, readdirSync } from "node:fs";
+import { OLD_NOTES, groupByMajor, mergeNotes, softBreakParts, type PatchNote } from "./patchnotes";
+
+// 2.195.0: docs/changes(형식은 changes.test가 봄) + 옛 배열
+const fresh = readdirSync("docs/changes").filter((f) => f.endsWith(".json")).map((f) => JSON.parse(readFileSync(`docs/changes/${f}`, "utf8")) as PatchNote);
+const PATCH_NOTES = mergeNotes(JSON.stringify(fresh), OLD_NOTES);
+const CURRENT_VERSION = PATCH_NOTES[0].version;
 
 const parse = (v: string) => v.split(".").map(Number);
 function cmp(a: string, b: string) {
@@ -27,10 +32,24 @@ test("patch notes are strictly descending by version", () => {
 });
 
 test("current version and first/last entries", () => {
-  assert.equal(CURRENT_VERSION, PATCH_NOTES[0].version);
   assert.equal(PATCH_NOTES[PATCH_NOTES.length - 1].version, "1.0.0");
   // 항목 수는 고정하지 않는다: 새 릴리스마다 맨 앞에 추가된다.
   assert.ok(PATCH_NOTES.length >= 11);
+});
+
+// 2.195.0: 새 항목은 docs/changes에만. 옛 배열에 또 쓰면 동시 PR이 다시 같은 줄에서 부딪힌다.
+test("2.195.0 [구조] 옛 패치노트 배열에는 2.195.0 이상이 없고, 새 기록은 모두 2.195.0 이상, 번호가 겹치지 않음", () => {
+  assert.deepEqual(OLD_NOTES.filter((n) => cmp(n.version, "2.195.0") >= 0).map((n) => n.version), [], "docs/changes/<번호>.json으로");
+  assert.ok(fresh.length >= 1);
+  assert.deepEqual(fresh.filter((n) => cmp(n.version, "2.195.0") < 0).map((n) => n.version), []);
+  assert.equal(new Set(PATCH_NOTES.map((n) => n.version)).size, PATCH_NOTES.length);
+});
+
+test("2.195.0 [빈 값·순서] mergeNotes: 넣은 값이 없으면 옛 목록 그대로, 있으면 숫자 순서로 합침", () => {
+  assert.deepEqual(mergeNotes(undefined, OLD_NOTES), OLD_NOTES);
+  assert.deepEqual(mergeNotes("", OLD_NOTES), OLD_NOTES);
+  const n = (version: string): PatchNote => ({ version, date: "2026-12-24", title: "t", items: ["i"] });
+  assert.deepEqual(mergeNotes(JSON.stringify([n("2.9.0"), n("2.1000.0"), n("3.0.0")]), [n("2.10.0")]).map((x) => x.version), ["3.0.0", "2.1000.0", "2.10.0", "2.9.0"]);
 });
 
 test("2.9.1 entry (#416) is kept right before 2.9.0", () => {

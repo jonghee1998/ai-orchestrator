@@ -17,11 +17,14 @@
 // 5) (2.105.0) 문서 속 테스트 개수: docs/ORCH_MANUAL.md·docs/PM_HANDOFF.md에 "`weeklyLock.test` 17개"처럼 (백틱 이름 바로 뒤) 쓴 개수가
 //    그 테스트 파일의 실제 test(·it( 수와 맞는지 본다. 이번 변경에서 바뀐 줄이 틀리면 실패, 원래부터 틀린 줄은 안내만(옛 기록은 그때 숫자라서).
 //    이번에 더한 수는 "N개 추가"로 쓰면 세지 않는다. 파일을 못 찾거나 여러 개면 건너뛴다. 근거: 허브 #662 — 매뉴얼에 5개라 썼는데 실제 17개(검수 FAIL 5.2분).
+// 6) (2.195.0) 변경 기록: docs/changes가 있는 저장소(허브)는 바뀐 기록 파일의 형식·번호·같이 고친 문서를 확인하고, 공통 엔진(규칙의 engine: true)이
+//    바뀌었으면 새 기록(engine: true)이 있어야 한다. 형식 오류는 스텝 PR도 실패, 기록이 빠진 것은 영향 규칙처럼 main 대상만 실패.
 // 이 파일은 scripts/orch/ 에 있어 구현 AI가 바꿀 수 없고, 모든 프로젝트에 같은 내용으로 설치된다.
 import fs from "node:fs";
 import path from "node:path";
 import { execFileSync } from "node:child_process";
 import { pathToFileURL } from "node:url";
+import { changeErrors, CHANGES_DIR } from "./changes.mjs";
 import { screenRoutesCheck, screensTextOf, screensScriptProblem, SCREENS_WAIVER_RE } from "./screen-routes.mjs";
 
 /** 아주 작은 glob: ** = 아무 경로, * = / 제외 아무 글자. */
@@ -315,6 +318,18 @@ function main() {
     if (strict) { failed = true; console.log(`❌ ${msg}`); } else console.log(`⚠️ ${msg} — 스텝 PR이라 경고만, 최종 반영 전까지 갱신`);
   }
   if (!v.length) console.log(`✅ 영향 규칙 ${cfg.rules?.length ?? 0}개: 바뀐 파일 ${changed.length}개, 누락 없음`);
+
+  // 6) 변경 기록 (2.195.0)
+  if (fs.existsSync(path.join(root, CHANGES_DIR)) && changed.length) {
+    const base = diffBase(baseRef);
+    const at = (f) => { try { return git(["show", `${base}:${f}`]); } catch { return null; } };
+    const now = (f) => { try { return fs.readFileSync(path.join(root, f), "utf8"); } catch { return null; } };
+    const live = changed.filter((f) => !waived.has(f));
+    const engineChanged = (cfg.rules ?? []).some((r) => r.engine === true && live.some((f) => matchAny(f, r.when) && !matchAny(f, r.except ?? [])));
+    const cr = changeErrors({ changed, head: now, base: at, engineChanged: engineChanged && strict, whole: strict });
+    for (const m of cr.errors) { failed = true; console.log(`❌ 변경 기록: ${m}`); }
+    if (!cr.errors.length) console.log(`✅ 변경 기록: 새 기록 ${cr.added.length}개${cr.added.length ? ` (${cr.added.map((c) => c.version).join(", ")})` : ""}`);
+  }
 
   // 3)·4)가 쓰는 지금/기준 파일 목록(한 번만 읽음)
   let trees = null;

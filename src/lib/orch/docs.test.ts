@@ -3,11 +3,12 @@ import test from "node:test";
 import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
-import { PATCH_NOTES } from "../patchnotes";
+import { OLD_NOTES, mergeNotes } from "../patchnotes";
 import { AGENT_ORDER, type AgentId } from "./agents";
 import { FLAG_KEYS, type FlagKey, configuredRepos } from "./model";
 
 const ROOT = process.cwd();
+const PATCH_NOTES = mergeNotes(JSON.stringify(fs.readdirSync(path.join(ROOT, "docs/changes")).filter((f) => f.endsWith(".json")).map((f) => JSON.parse(fs.readFileSync(path.join(ROOT, "docs/changes", f), "utf8")))), OLD_NOTES);
 const read = (p: string): string => fs.readFileSync(path.join(ROOT, p), "utf8");
 const lines = (s: string): string[] => s.split("\n");
 
@@ -125,17 +126,13 @@ test("docs G: ORCH_MANUAL 운영 배포 절은 first-parent 기준·단계별 �
   for (const k of ["Vercel", "Deployments"]) assert.ok(build.includes(k), `빌드 확인 줄에 ${k} 없음`);
 });
 
-test("docs H: PM_HANDOFF 현재 상태의 상황판 버전은 PATCH_NOTES 에 있고 2.8.4 이상", () => {
+test("docs H [2.195.0]: 엔진 버전·최근 반영 내용은 공용 문서에 적지 않고 docs/changes를 가리킴(동시 PR이 같은 줄에서 부딪힘)", () => {
   const sec = section(read("docs/PM_HANDOFF.md"), "## 현재 상태", "## ");
   assert.ok(sec, "'## 현재 상태' 절을 찾지 못함");
-  const m = sec.match(/상황판 v(\d+\.\d+\.\d+)/);
-  assert.ok(m, "현재 상태에 '상황판 vX.Y.Z' 가 없음");
-  const v = m[1];
-  assert.ok(PATCH_NOTES.some((n) => n.version === v), `PATCH_NOTES 에 ${v} 가 없음`);
-  const num = (s: string): number[] => s.split(".").map(Number);
-  const [a, b] = [num(v), num("2.8.4")];
-  const cmp = a[0] - b[0] || a[1] - b[1] || a[2] - b[2];
-  assert.ok(cmp >= 0, `${v} 는 2.8.4 보다 낮음`);
+  assert.ok(sec.includes("docs/changes/<번호>.json") && sec.includes("scripts/orch/changes.mjs list"), "현재 상태에 docs/changes 안내 없음");
+  assert.deepEqual(lines(sec).filter((l) => /^\s*- (?:상황판|엔진) (?:v)?\d+\.\d+\.\d+/.test(l)), [], "버전별 기록은 docs/changes/<번호>.json에");
+  for (const f of ["docs/PM_HANDOFF.md", "docs/NEW_PROJECT.md", "docs/ENGINE_QUEUE_PLAN.md"]) assert.ok(!read(f).includes("gen:engine-version"), `${f}: 엔진 버전 생성 구간을 다시 넣지 않음`);
+  assert.ok(!fs.existsSync(path.join(ROOT, "scripts/orch/VERSION")), "scripts/orch/VERSION은 없앤 파일(엔진 버전은 docs/changes에서)");
 });
 
 test("docs I: ORCH_MANUAL 10장 프로젝트 행은 지금 카드 화면 기준", () => {
@@ -376,29 +373,6 @@ test("docs O: 엔진 대기열 PR-A~C는 2.17.0 Codex 잠금으로 대체 완료
     assert.ok(!l.includes("남은 과제"), "Codex 잠금 줄에 '남은 과제'가 남아 있음");
     assert.ok(l.includes("종료된 설계 기록") && l.includes("ENGINE_QUEUE_PLAN.md"), "Codex 잠금 줄에 종료된 설계 기록 링크 없음");
   }
-});
-
-const GEN_ENGINE = "<!-- gen:engine-version -->";
-
-// 값이 scripts/orch/VERSION 과 같은지는 docs V(gen-docs --check)가 본다. 여기서는 필수 구간이 있는지만 본다.
-test("docs P: 엔진 버전 생성 구간이 PM_HANDOFF·설계 문서 (F)절·NEW_PROJECT 엔진 설치 줄에 있음", () => {
-  const cur0 = section(read("docs/PM_HANDOFF.md"), "## 현재 상태", "## ");
-  assert.ok(cur0, "PM_HANDOFF '## 현재 상태' 절 없음");
-  const hits = lines(cur0).filter((l) => l.startsWith("- 상황판 v"));
-  assert.equal(hits.length, 1, "현재 상태에 '- 상황판 v' 줄이 정확히 하나여야 함");
-  assert.ok(hits[0].includes(GEN_ENGINE), "PM_HANDOFF '- 상황판 v' 줄에 엔진 버전 생성 구간 없음");
-
-  const f = section(read("docs/ENGINE_QUEUE_PLAN.md"), "## (F)", "## ");
-  assert.ok(f, "ENGINE_QUEUE_PLAN '## (F)' 절 없음");
-  const cur = section(f, "### 현재 상태", "### ");
-  assert.ok(cur, "(F)절 '### 현재 상태' 없음");
-  const vs = lines(cur).filter((l) => l.startsWith("- `scripts/orch/VERSION` = "));
-  assert.equal(vs.length, 1, "(F)절 현재 상태에 VERSION 줄이 정확히 하나여야 함");
-  assert.ok(vs[0].includes(GEN_ENGINE), "ENGINE_QUEUE_PLAN (F)절 VERSION 줄에 엔진 버전 생성 구간 없음");
-
-  const np = lines(NEW_PROJECT()).filter((l) => l.startsWith("2. **엔진 설치**"));
-  assert.equal(np.length, 1, "NEW_PROJECT '2. **엔진 설치**' 줄이 정확히 하나여야 함");
-  assert.ok(np[0].includes(GEN_ENGINE), "NEW_PROJECT 엔진 설치 줄에 엔진 버전 생성 구간 없음");
 });
 
 /**
@@ -807,7 +781,7 @@ test("docs T5: health 알림 재시도 주석·테스트 이름 버전 = 패치�
   }
   one(tst, "댓글이 성공한 뒤에만 알림 완료 상태를 저장한다", `// ${v}:`);
   one(tst, "POST 본문은 '아직 못 알림'", `// ${v}:`);
-  assert.ok(read("docs/PM_HANDOFF.md").includes(`publish (${v}): comment failure keeps 'not told' state`));
+  assert.ok(read("docs/pm/handoff-archive.md").includes(`publish (${v}): comment failure keeps 'not told' state`));
 });
 
 test("docs T6: health safeReason 버전 표기 = 패치노트", () => {

@@ -1,12 +1,12 @@
 // 문서의 생성 구간(<!-- gen:이름 -->값<!-- /gen:이름 -->)을 계산해 써 넣는 허브 전용 스크립트 (IMPROVE_2026-12 PR5 10번).
 // 사용: node scripts/gen-docs.mjs [--check] [--root <폴더>]
+// 2.195.0: 엔진 버전은 문서에 적지 않는다(엔진 PR마다 같은 세 줄이 부딪힘) — `node scripts/orch/changes.mjs version`.
 // 오류 메시지에는 파일 경로·필드 경로·줄 번호·고정 사유만 쓴다(입력 값·하위 예외 message·표식 이름은 쓰지 않는다).
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
 export const GEN_FILES = ["docs/PM_HANDOFF.md", "docs/NEW_PROJECT.md", "docs/ENGINE_QUEUE_PLAN.md"];
-const VERSION_FILE = "scripts/orch/VERSION";
 const REG_FILE = "docs/projects.json";
 const REPO_RE = /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/;
 
@@ -14,9 +14,7 @@ const isObj = (x) => x !== null && typeof x === "object" && !Array.isArray(x);
 const okField = (x) => x === undefined || x === null || typeof x === "string";
 const truthy = (x) => typeof x === "string" && x.length > 0;
 
-export function computeValues({ version, registry }) {
-  const ver = typeof version === "string" ? version.trim() : "";
-  if (!/^\d+\.\d+\.\d+$/.test(ver)) throw new Error(`${VERSION_FILE}: x.y.z 형식 아님`);
+export function computeValues({ registry }) {
   const projects = isObj(registry) ? registry.projects : undefined;
   if (!Array.isArray(projects)) throw new Error(`${REG_FILE}: projects 배열 아님`);
   if (projects.length === 0) throw new Error(`${REG_FILE}: projects 배열이 비었음`);
@@ -40,7 +38,6 @@ export function computeValues({ version, registry }) {
   }
   const m = { OK: "✅", WARN: "⚠️", FAIL: "❌" }[worst];
   return {
-    "engine-version": ver,
     projects: projects.map((p) => `\`${p.repo}\``).join(", "),
     connection: `연결 판정(check-projects C1): 실행 기록 ${R}/${T}곳, 제어 기록 ${C}/${T}곳, 제어 미확인 ${T - C}곳, C1 ${m}`,
   };
@@ -106,7 +103,6 @@ function main(argv) {
       return null;
     }
   };
-  const version = read(VERSION_FILE);
   const regText = read(REG_FILE);
   const docs = GEN_FILES.map((f) => [f, read(f)]);
   let registry = null;
@@ -118,9 +114,9 @@ function main(argv) {
     }
   }
   let values = null;
-  if (version !== null && registry !== null) {
+  if (registry !== null) {
     try {
-      values = computeValues({ version, registry });
+      values = computeValues({ registry });
     } catch (e) {
       // computeValues 의 메시지는 파일·필드 경로와 고정 사유뿐이다.
       errs.push(e instanceof Error ? e.message : "검증 실패");
