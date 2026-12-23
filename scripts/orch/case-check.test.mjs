@@ -127,7 +127,7 @@ test("CLI: 코드만 바꾸고 표가 없으면 retry=true, 표+새 테스트 �
   fs.writeFileSync(path.join(d, "src/a.test.ts"), 'test("x가 없으면 0", () => {});\n');   // 추적 안 한 새 파일
   assert.match(run(d, sha), /retry<<\S+\nfalse\n/);
 });
-test("2.223.0 CLI: 파이썬 테스트를 나눠 돌리는 저장소면 이어 가기 지시 두 갈래(경우 표·검증만)의 예가 모두 -n auto, 아니면 그대로", () => {
+test("2.223.0 CLI: 파이썬 테스트를 나눠 돌리는 저장소면 이어 가기 지시 세 갈래(경우 표·검증만·경우 표만)가 모두 -n auto, 아니면 그대로", () => {
   const prompt = (out) => /prompt<<(\S+)\n([\s\S]*?)\n\1/.exec(out)[2];
   for (const [split, shard] of [[true, true], [true, false], [false, true]]) {
     const { d, sha } = repo();
@@ -142,6 +142,12 @@ test("2.223.0 CLI: 파이썬 테스트를 나눠 돌리는 저장소면 이어 �
     fs.writeFileSync(path.join(d, "src/a.test.ts"), 'test("x가 없으면 0", () => {});\n');
     const verify = prompt(run(d, sha));
     assert.notEqual(cases, verify, "두 갈래가 다름");
+    // 검증은 돌렸고 경우 표만 모자람: 예는 없지만 테스트를 돌리라고 시키므로 규칙이 한 번 붙는다
+    fs.rmSync(path.join(d, ".orch"), { recursive: true });
+    fs.writeFileSync(path.join(d, "claude-execution-output.json"), JSON.stringify([{ type: "assistant", message: { content: [{ type: "tool_use", name: "Bash", input: { command: "python3 -m pytest -q tests/test_a.py" } }] } }]));
+    const fill = prompt(run(d, sha));
+    assert.ok(fill.includes(CC.FILL_TESTS) && !fill.includes(CC.VERIFY_MISSING));
+    assert.equal(fill.split("파이썬 테스트 나눠 돌리기").length - 1, split ? 1 : 0);
     for (const p of [cases, verify]) {
       assert.equal(/pytest -q -n auto/.test(p), split, p.slice(0, 200));
       assert.equal(/pytest -q(?: tests\/|`)/.test(p), !split);

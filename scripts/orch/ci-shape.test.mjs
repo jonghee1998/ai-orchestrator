@@ -333,7 +333,7 @@ test("2.223.0 pytestRule: 나눠 도는 저장소의 지시는 예를 모두 -n 
   assert.equal(pytestRule("파이썬 이야기 없음", true, C.PYTEST_TEXTS), "파이썬 이야기 없음");
   assert.equal(pytestRule(null, true, C.PYTEST_TEXTS), "");
   // 규칙이 시키는 명령은 '전체 테스트 막기'에 걸리지 않고, 파일 없이 나눠 돌리면 전체로 막음
-  assert.equal(fullSuiteCommand("python3 -m pytest -q -n auto tests/test_x.py tests/test_y.py"), null);
+  assert.equal(fullSuiteCommand("python3 -m pytest -q -n auto tests/test_x.py"), null);
   assert.ok(fullSuiteCommand("python3 -m pytest -q -n auto"));
   assert.ok(fullSuiteCommand("python3 -m pytest -q -n auto tests"));
 });
@@ -396,4 +396,12 @@ test("2.223.0 [재발 방지] 파이썬 테스트 예가 든 엔진 문장은 �
     assert.ok(has.length);
     for (const [k, v] of has) assert.ok(M.PYTEST_TEXTS.includes(v), k);
   }
+});
+
+test("2.223.0 미리 검수의 마지막 지시: 나눠 돌리되 '한 명령에 몰아넣지 않는다'(2.208.0)와 어긋나는 말이 없다", async () => {
+  const { prereviewPrompt, PREREVIEW_TIME_RULE } = await import("./prereview.mjs");
+  const plan = { goal: "g", steps: [{ id: 1, title: "t", task: "do", done_when: ["x"], stop_if: [], paths: ["a.py"] }] };
+  const text = prereviewPrompt(pytestRule(C.reviewPrompt(plan, 1, "HEAD", { pre: true }), true, C.PYTEST_TEXTS), "HEAD", { timed: true });
+  assert.ok(text.includes(PREREVIEW_TIME_RULE) && text.includes(PYTEST_SPLIT_RULE));
+  assert.doesNotMatch(text, /한 명령에 함께|test_x\.py tests\//);
 });

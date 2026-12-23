@@ -433,8 +433,10 @@ export const VERIFY_MISSING = "검증 명령(`npm test`·`pytest`·타입 검사
 export const FULL_VERIFY = "저장소의 전체 검증 명령(`npm test`, 파이썬 저장소면 `python3 -m pytest -q`)";
 /** 2.192.0 [시간]: 이어 가기 지시도 전체를 다시 돌리지 않게(구현 지시 core.IMPL_TESTS_CI와 같은 판단, 전체 명령은 엔진 훅이 막음). */
 export const FULL_VERIFY_CI = "타입 검사(있으면)와 이번에 바꾼 코드·테스트의 관련 테스트 파일을 이름으로 돌리는 검증 명령(예 `python3 -m pytest -q tests/test_x.py`·`node --test tests/x.test.mjs` — 이 저장소는 전체 테스트를 CI가 나눠 돌리고 엔진이 전체 명령을 막는다)";
-/** 2.223.0: 파이썬 테스트 예가 든 이 파일의 엔진 문장(core.PYTEST_TEXTS와 같은 뜻). */
-export const PYTEST_TEXTS = [FULL_VERIFY, FULL_VERIFY_CI];
+/** 경우 표만 모자랄 때(검증은 이미 돌림) 돌릴 테스트. */
+export const FILL_TESTS = "새로 쓰거나 고친 테스트 파일만 돌려(코드를 고쳤으면 그 코드의 테스트 파일도 함께, 전체 테스트는 PR의 CI가 다시 돌린다)";
+/** 2.223.0: 테스트를 돌리라고 시키는 이 파일의 엔진 문장(core.PYTEST_TEXTS와 같은 뜻). */
+export const PYTEST_TEXTS = [FULL_VERIFY, FULL_VERIFY_CI, FILL_TESTS];
 /** 2.192.0: fullInCi면 이어 가기 지시의 '전체 검증' 말을 CI용으로. 아니면 그대로. */
 export function ciVerifyRule(prompt, { fullInCi = false } = {}) {
   const p = String(prompt ?? "");
@@ -516,7 +518,7 @@ export function retryPrompt(res, { mode, verifyMissing = false, misses = [] } = 
     "2. '지키는 테스트' 칸에는 테스트 파일 안에 실제로 있는 테스트 이름(test(\"…\")·it(\"…\")·def test_… 의 글자)을 백틱으로 적는다. 파일 이름만 적으면 안 된다. 먼저 grep으로 그 이름의 테스트가 이미 있는지 찾는다 — 있으면 표의 이름만 맞춘다.",
     "3. 그 경우를 지키는 테스트가 정말 없을 때만 새로 쓴다. 그 테스트가 지키는 코드 한 곳을 일부러 틀리게 바꿔 실패하는지 확인하고 되돌린다. 테스트가 실패하면 그때만 코드를 고친다(경우가 버그를 찾은 것).",
     "4. 이번 스텝에서 바꾸거나 새로 만든 함수·동작의 경우만 적는다. 바꾸지 않은 함수의 경우를 표에 넣거나 그 테스트를 새로 더하지 않는다(범위 밖이라 검수에서 FAIL). 이미 있는 테스트가 지키는 경우는 그 테스트 이름을 적으면 된다.",
-    `5. ${verifyMissing ? `${FULL_VERIFY}을 앞에서(백그라운드 아님) 끝까지 한 번 돌려(Bash timeout 600000)` : "새로 쓰거나 고친 테스트 파일만 돌려(코드를 고쳤으면 그 코드의 테스트 파일도 함께, 전체 테스트는 PR의 CI가 다시 돌린다)"} 통과를 확인하고 SUMMARY.md 끝에 '경우 표 보완: 새 테스트 n개'를 한 줄 더한다.`,
+    `5. ${verifyMissing ? `${FULL_VERIFY}을 앞에서(백그라운드 아님) 끝까지 한 번 돌려(Bash timeout 600000)` : FILL_TESTS} 통과를 확인하고 SUMMARY.md 끝에 '경우 표 보완: 새 테스트 n개'를 한 줄 더한다.`,
   ].join("\n");
 }
 
