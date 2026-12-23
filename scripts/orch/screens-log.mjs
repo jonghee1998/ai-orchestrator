@@ -4,11 +4,11 @@
 // 왜: PM 작업 환경은 GitHub artifact(zip) 내려받기가 막혀 있어서, 화면 변경 사진을 보려면
 // 따로 8~10분짜리 임시 실행을 돌려야 했다(12-18 주간 잠금 선택 칸: 요청 → 첫 사진 22분).
 // 이제 PR의 screens 잡이 사진을 로그에 찍고, PM은 잡 로그(gh api .../actions/jobs/{id}/logs)만 받아
-// `node scripts/screens/log-dump.mjs in <로그> <폴더>`로 되돌린다. 푸시 뒤 약 2분이면 사진을 본다.
+// `node scripts/orch/screens-log.mjs in <로그> <폴더>`로 되돌린다. 푸시 뒤 약 2분이면 사진을 본다.
 //
 // 쓰는 법:
-//   node scripts/screens/log-dump.mjs out [폴더=.screens]   → 고른 사진을 표준 출력에 찍음
-//   node scripts/screens/log-dump.mjs in <로그 파일> <폴더>  → 로그 속 사진을 폴더에 PNG로 저장
+//   node scripts/orch/screens-log.mjs out [폴더=.screens]   → 고른 사진을 표준 출력에 찍음
+//   node scripts/orch/screens-log.mjs in <로그 파일> <폴더>  → 로그 속 사진을 폴더에 PNG로 저장
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -105,7 +105,7 @@ function main(argv) {
     console.log(`사진 ${shots.size}장 저장: ${[...shots.keys()].join(", ") || "(없음)"}`);
     return shots.size ? 0 : 1;
   }
-  console.error("쓰는 법: log-dump.mjs out [폴더] | log-dump.mjs in <로그> <폴더>");
+  console.error("쓰는 법: screens-log.mjs out [폴더] | screens-log.mjs in <로그> <폴더>");
   return 2;
 }
 

@@ -89,10 +89,10 @@ jobs:
       - if: steps.need.outputs.run != 'false'
         run: node scripts/orch/screens-proof.mjs .screens
       # 2.106.0: PM 작업 환경은 artifact 내려받기가 막혀 있어 사진을 로그에 글자로 찍는다(폭 390·WebKit, 최대 12장).
-      # 되돌리기: gh api repos/<저장소>/actions/jobs/<잡 id>/logs > log.txt && node scripts/screens/log-dump.mjs in log.txt <폴더>
+      # 되돌리기: gh api repos/<저장소>/actions/jobs/<잡 id>/logs > log.txt && node scripts/orch/screens-log.mjs in log.txt <폴더>
       - name: 사진을 로그에 찍기
         if: always() && steps.need.outputs.run != 'false' && github.event_name == 'pull_request'
-        run: node scripts/screens/log-dump.mjs out .screens
+        run: node scripts/orch/screens-log.mjs out .screens
       - name: Keep screenshots
         if: always() && steps.need.outputs.run != 'false'
         uses: actions/upload-artifact@v4

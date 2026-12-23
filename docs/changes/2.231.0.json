@@ -1,0 +1,16 @@
+{
+  "version": "2.231.0",
+  "date": "2026-12-24",
+  "engine": true,
+  "title": "죽은 문서 규칙을 찾아 알리고, 겹친 도구를 한 벌로 (엔진 2.231.0)",
+  "items": [
+    "폴더를 옮기거나 이름을 바꿔 아무 파일도 안 보게 된 문서 규칙을 점검이 알려요. ai-teaching에서 규칙 세 개가 그렇게 죽어 있었어요.",
+    "새 시험을 파일 맨 끝에 붙이면 올리기 전 검사가 알려요. 엔진 변경끼리 같은 자리에서 자꾸 부딪혀 다시 검수하던 것을 줄여요.",
+    "화면 사진을 기록에 남기는 도구가 허브와 엔진에 따로 있어 고르는 순서가 달랐는데 하나로 합쳤어요.",
+    "설명서가 프로젝트에서는 안 되는 명령을 알려 주던 두 곳을 고쳤어요."
+  ],
+  "dev": "check-projects D5 deadRules. pm-preflight.appendsAtEnd(⚠️만). scripts/screens/log-dump.mjs 삭제 → scripts/orch/screens-log.mjs(허브 CI도), 시험은 screens-log.test. 안 쓰는 plan-next.retryAt 삭제.",
+  "docs": [
+    "docs/ORCH_MANUAL.md"
+  ]
+}
