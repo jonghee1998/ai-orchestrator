@@ -236,7 +236,7 @@ const CASES = {
          const src = fs.readFileSync(path.join(HUB, "scripts/orch/main.mjs"), "utf8");
          assert.match(src, /goLeft: goLeft\.length/, "순찰이 orch:go 계획 수를 넘김");
          assert.match(src, /a\.act === "missedGo"\) await startMissedGo\(goLeft\)/, "G10 연결");
-         assert.match(src, /R\.missedGo\(\{ issue, owner: OWNER, goActor \}\)[\s\S]{0,400}await startOne\(run\)/, "판정 뒤 start()로 시작(소유자 기준 그대로)");
+         assert.match(src, /R\.missedGo\(\{ issue, owner: OWNER, goActor \}\)[\s\S]{0,400}await start\(run, OWNER\)/, "판정 뒤 start()로 시작(소유자 기준 그대로)");
        },
        () => {
          assert.ok(!rules(reconcileRepo({ goLeft: 0, auto: true, hasToken: true })).includes("G10:missedGo"), "orch:go 계획이 없으면 안 봄");
