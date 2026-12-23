@@ -34,6 +34,7 @@ export const TIMERS = Object.freeze({
   planQuickWindowMin: 1440, // G7(2.156.0): 빠른 다시 부르기 횟수를 세는 창(하루)
   missedGoMin: 10,        // G10(2.139.0): orch:go가 붙은 채 이만큼 그대로면 시작 이벤트를 놓친 것 — 순찰이 대신 시작
   outsideWindowMin: 1440, // G11(2.141.0): 엔진 밖 PR은 순찰마다 지난 하루를 본다(순찰이 몇 시간 빠져도 놓치지 않게)
+  mergeRefusedMin: 30,    // pm-merge(2.219.0): 필수 검사가 '아직'이라 합치기를 거절당한 PR을 이만큼은 말없이 기다림
   outsideCloseMin: 4320,  // G11(2.204.0): 적힌 PR이 모두 끝나고 3일 동안 새로 적힌 것이 없으면 알림을 닫음
   patrolJudgeMin: 120,    // 2.204.0: 일시정지가 풀린 지 이만큼 안 됐으면 순찰이 적다고 말하지 않음(건강검진·주간 회고, pause-log.mjs)
   screenPhotoWaitMin: 45, // 2.189.0: 화면 확인 부탁 뒤 사진 묶음이 이만큼 안 올라오면(올리는 중 그대로) 확인 대기로 main 합치기를 미루지 않음

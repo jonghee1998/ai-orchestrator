@@ -499,7 +499,6 @@ async function run() {
 
 /** GitHub 응답의 이유 한 줄("… -> 405: {\"message\":\"…\"}"). 표식·멘션·링크로 읽히지 않게 글자만. */
 const refusedWhy = (e) => { const m = /"message":\s*"((?:[^"\\]|\\.){1,160})/.exec(String(e?.message ?? ""))?.[1]; return m ? ` — ${m.replace(/\\u([0-9a-f]{4})/gi, (_, x) => String.fromCharCode(parseInt(x, 16))).replace(/\\[nrtbf]/g, " ").replace(/[^\p{L}\p{N} .,'-]/gu, " ").replace(/\s+/g, " ").trim()}` : ""; };
-const REFUSED_WAIT_MS = 30 * 60_000;
 export const mergeRefusedMark = (sha) => `<!-- orch-pm-merge-refused:v1 ${sha} -->`;
 /** 반영한다. 2.219.0: GitHub이 거절하면(보호 규칙·권한·합칠 수 없음) 커밋마다 한 번 PR에 적는다 — 전에는 실행 기록에만 남아 PR이 왜 안 합쳐지는지 아무도 몰랐다. */
 export async function mergeNow(rw, pr, comments, note) {
@@ -513,7 +512,7 @@ export async function mergeNow(rw, pr, comments, note) {
     // 사용량 제한·다른 실행이 합치는 중·main이 막 바뀜은 거절이 아니다. 적으면 커밋마다 한 번뿐인 글 자리를 써 버려 진짜 이유가 안 적힌다
     // 필수 검사가 '아직'인 것(core.requiredChecksPending)도 기다리되, 글·커밋이 30분째 없는데도 그러면 영영 안 오는 검사일 수 있어 적는다
     const passing = e.rateLimited || /already in progress|Base branch was modified/i.test(String(e.message ?? ""))
-      || (C.requiredChecksPending(e) && Date.now() - Date.parse(pr.updated_at ?? "") < REFUSED_WAIT_MS);
+      || (C.requiredChecksPending(e) && minutesSince(pr.updated_at) < TIMERS.mergeRefusedMin);
     if (!live || passing || ![403, 405, 422].includes(e.status) || !needsNote(comments, mergeRefusedMark(pr.head.sha))) return false;   // 409(그사이 새 커밋)·5xx는 다음 확인이 다시
     await rw.post(`/issues/${pr.number}/comments`, { body: `${mergeRefusedMark(pr.head.sha)}\n${C.LOG_MARK}\n⚠️ 통과했지만 GitHub이 반영을 거절했어요(${e.status}${refusedWhy(e)}). 다음 확인 때 다시 해요. 계속되면 main 보호 규칙이나 토큰 권한을 봐야 해요.` }).catch((e2) => console.log(`[pm-merge] #${pr.number} note failed: ${e2.status ?? e2.message}`));
     return false;
