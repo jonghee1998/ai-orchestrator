@@ -13,6 +13,7 @@ import { setTimeout as sleep } from "node:timers/promises";
 import { previousReviews, capAfter, MAX_ROUNDS, planHash } from "./plan-review.mjs";
 import { applyWeeklyLock } from "./weekly-lock.mjs";
 import { outputWriter } from "./gh-output.mjs";
+import { limitUntil } from "./limit.mjs";
 
 export const NOTE_MARK = "<!-- orch:pm-auto -->";
 
@@ -53,7 +54,7 @@ export const WHOLE_RULE = "1. `.orch/PLAN_REVISED.json`: 고친 계획 JSON 전�
 
 export function revisePrompt({ plan, review, final, whole = false }) {
   return [
-    "너는 이 저장소의 PM(Claude)이다. 자동 모드라 사람 없이 계획 감사 지적을 반영해 계획을 고친다. 저장소 코드는 바꾸지 않는다(.orch/ 결과 파일 두 개만 쓴다).",
+    "너는 이 저장소의 PM(Claude)이다. 자동 모드라 사람 없이 계획 감사 지적을 반영해 계획을 고친다. 저장소 코드는 바꾸지 않는다(.orch/ 결과 파일 두 개만 쓴다). 결과 파일은 파일 쓰기 도구로 바로 쓴다. 스크립트(python3·node·`cat >`)로 만들려고 하면 막혀서 아무것도 남지 않는다.",
     `감사 ${review.round}/${MAX_ROUNDS}라운드 결과: 수정 필요.${final ? " 마지막 라운드라 고친 뒤 다시 감사하지 않고 바로 시작된다. 그러니 지적을 빠짐없이, 실제 코드로 확인해서 반영한다." : " 고치면 다음 라운드 감사가 자동으로 돈다."}`,
     "## 지금 계획 (JSON)",
     "```json\n" + JSON.stringify(plan, null, 2) + "\n```",
@@ -268,6 +269,15 @@ const seenOf = (d) => JSON.stringify([d.review.round, planHash(d.plan)]);
 const seenFile = () => path.join(env.RUNNER_TEMP ?? ".", "plan-revise-seen");
 /** 이 워크플로를 다시 부른다. BOT_PAT에는 Actions 권한이 없어 워크플로 토큰으로. mode는 final 입력으로 넘기고 REVISE_MODE로 받는다. */
 const WHOLE = "whole";
+/** 2.213.0: 결과 파일 없이 끝나 한 번 더 부른 실행(고친 곳만 적는 방식은 그대로). 이 실행도 결과가 없으면 멈춘다. */
+const AGAIN = "again";
+/**
+ * AI가 결과 파일을 하나도 안 쓰고 끝났나 — 한 번 더 부를 만한가. 12-23 퀀트 #728(약 2만 자)은 계획을 스크립트로 고치려다 막힌 명령만 되풀이하고
+ * 결과 없이 끝나 계획이 멈췄다. 사용량 한도로 끝났거나 AI가 아예 안 돌았으면(기록 없음) 다시 불러도 같으므로 부르지 않는다.
+ */
+export function emptyRun({ text, transcript, mode }) {
+  return !String(text ?? "").trim() && ![WHOLE, AGAIN].includes(mode) && !!String(transcript ?? "").trim() && !limitUntil(transcript);
+}
 async function again(n, mode) {
   for (let i = 1; ; i++) {
     try { await client(env.GITHUB_TOKEN, env.GITHUB_REPOSITORY).post("/actions/workflows/plan-revise.yml/dispatches", { ref: "main", inputs: { issue: String(n), final: mode } }); return true; }
@@ -310,6 +320,9 @@ async function publish() {
   const r = checkRevised(read(".orch/PLAN_REVISED.json"), d.plan, { final: d.final, whole: env.REVISE_MODE === WHOLE });
   if (r.retryWhole && (await again(n, WHOLE))) {   // 한 번만: 다시 부른 실행은 계획 전체를 쓴다. 다시 부르지 못하면 아래로 내려가 예전처럼 알린다
     return console.log(`[plan-revise] #${n}: ${r.error} → 계획 전체를 쓰는 방식으로 다시 부름`);
+  }
+  if (emptyRun({ text: read(".orch/PLAN_REVISED.json"), transcript: read(path.join(env.RUNNER_TEMP ?? ".", "claude-execution-output.json")), mode: env.REVISE_MODE }) && (await again(n, AGAIN))) {
+    return console.log(`[plan-revise] #${n}: 결과 파일 없이 끝남 → 한 번 더 부름`);
   }
   let changed = false;
   if (r.ok && !samePlan(r.plan, d.plan)) {

@@ -1,5 +1,5 @@
 # Auto mode (ORCH_AUTO): PM(Claude) applies the latest plan-audit findings to the plan Issue without a person.
-# Dispatched by plan-review, the patrol (reconcile G7), and by itself (plan-revise.mjs publish, 2.203.0): when a person changed the plan meanwhile, or when the partial edit did not fit (final: whole). The edit is made with the owner PAT, so it opens the next audit round;
+# Dispatched by plan-review, the patrol (reconcile G7), and by itself (plan-revise.mjs publish, 2.203.0): when a person changed the plan meanwhile, when the partial edit did not fit (final: whole), or when Claude ended with no result file (final: again). The edit is made with the owner PAT, so it opens the next audit round;
 # on the last round it adds orch:go instead. Claude only reads the code and writes two files under .orch/.
 # 엔진 본문(재사용 워크플로, 2.16.0). 저장소마다 있는 얇은 호출 파일 plan-revise.yml이 부른다 — 트리거·동시 실행 그룹은 호출 파일에.
 name: engine-plan-revise
@@ -61,7 +61,7 @@ jobs:
         id: prep
         run: node "$RUNNER_TEMP/orch/plan-revise.mjs" prepare
         env:
-          REVISE_MODE: ${{ inputs.final }}   # 'whole'이면 계획 전체를 쓰게 함(2.203.0). true/false는 부르는 쪽의 참고 값 — 마지막 라운드인지는 plan-revise.mjs가 다시 판단
+          REVISE_MODE: ${{ inputs.final }}   # 'whole'이면 계획 전체를 쓰게 함(2.203.0), 'again'은 결과 없이 끝나 한 번 더 부른 것(2.213.0). true/false는 부르는 쪽의 참고 값 — 마지막 라운드인지는 plan-revise.mjs가 다시 판단
           BOT_PAT: ${{ secrets.BOT_PAT }}
           ISSUE: ${{ inputs.issue }}
           ORCH_AUTO: ${{ (env.ORCH_GATE_AUTO || vars.ORCH_AUTO) }}

@@ -1,7 +1,13 @@
 import "./test-env.mjs";   // 2.186.0: node --test로 이 파일만 돌려도 바깥 ORCH_* 값(엔진 러너가 넣음)을 지우고 시작 — npm test의 --import와 같음
 import test from "node:test";
 import assert from "node:assert/strict";
-import { decideRevise, replacePlan, checkRevised, noteComment, revisePrompt, NOTE_MARK, alreadyDoneComment, samePlan, applyChanges, CHANGES_RULE, WHOLE_RULE } from "./plan-revise.mjs";
+import { fileURLToPath } from "node:url";
+import { execFile } from "node:child_process";
+import http from "node:http";
+import path from "node:path";
+import os from "node:os";
+import fs from "node:fs";
+import { emptyRun, decideRevise, replacePlan, checkRevised, noteComment, revisePrompt, NOTE_MARK, alreadyDoneComment, samePlan, applyChanges, CHANGES_RULE, WHOLE_RULE } from "./plan-revise.mjs";
 import * as C from "./core.mjs";
 import { autoNext, MAX_ROUNDS } from "./plan-review.mjs";
 
@@ -262,4 +268,37 @@ test("2.203.0 지시문: 보통은 고친 곳만 적게 하고, 다시 부른 �
   assert.equal(applyChanges(old, sample).ok, true);
   assert.match(CHANGES_RULE, /`\{"partial":true\}`만/);
   assert.match(CHANGES_RULE, /"partial":false/);
+});
+
+test("2.213.0 [없음·실패·되풀이] 결과 파일 없이 끝난 계획 고치기는 한 번 더 부르고, 한도로 끝났거나 AI가 안 돌았거나 두 번째면 부르지 않음", () => {
+  const ran = JSON.stringify([{ type: "result", subtype: "success", is_error: false }]), limited = JSON.stringify([{ type: "rate_limit_event", rate_limit_info: { status: "rejected", resetsAt: Math.floor(Date.now() / 1000) + 3600 } }]);
+  for (const text of ["", null, " \n"]) assert.equal(emptyRun({ text, transcript: ran, mode: "false" }), true, JSON.stringify(text));
+  assert.equal(emptyRun({ text: "{", transcript: ran, mode: "" }), false, "적은 것이 있으면 checkRevised가 정함");
+  assert.equal(emptyRun({ text: "", transcript: limited, mode: "" }), false, "한도");
+  for (const transcript of ["", null, undefined]) assert.equal(emptyRun({ text: "", transcript, mode: "" }), false, "AI가 안 돎");
+  for (const mode of ["again", "whole"]) assert.equal(emptyRun({ text: "", transcript: ran, mode }), false, mode);
+  assert.match(revisePrompt({ plan: PLAN, review: { round: 1, findings: [] }, final: false }), /스크립트\(python3·node·`cat >`\)로 만들려고 하면 막혀서/);
+});
+
+test("2.213.0 [경로·순서] publish 실제 실행: 결과가 없으면 again으로 다시 부르고 댓글을 달지 않음, 그 실행도 없으면 멈췄다고 알림, 다시 부르기가 거절되면 예전처럼 알림", async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "rev-empty-")), calls = [];
+  const it = { ...issue(), number: 7, user: { login: "o" }, labels: [] };
+  const server = http.createServer((q, res) => { let b = ""; q.on("data", (x) => (b += x)); q.on("end", () => {
+    calls.push([q.method, q.url.replace(/\?.*/, ""), b]);
+    const send = (code, v) => { res.writeHead(code, { "content-type": "application/json" }); res.end(v === undefined ? "" : JSON.stringify(v)); };
+    if (/dispatches$/.test(q.url)) return send(server.refuse ? 422 : 204, server.refuse ? {} : undefined);
+    if (q.method === "GET") return send(200, /comments/.test(q.url) ? (/page=1/.test(q.url) ? [review(1, "REVISE")] : []) : it);
+    return send(200, {}); }); });
+  await new Promise((r) => server.listen(0, "127.0.0.1", r));
+  const hook = path.join(dir, "hook.mjs"); fs.writeFileSync(hook, `const real = globalThis.fetch; globalThis.fetch = (u, o) => real(String(u).replace("https://api.github.com", "http://127.0.0.1:${server.address().port}"), o);`);
+  fs.writeFileSync(path.join(dir, "claude-execution-output.json"), JSON.stringify([{ type: "result", subtype: "success" }]));
+  const run = (mode) => new Promise((ok) => { calls.length = 0; execFile(process.execPath, ["--import", hook, fileURLToPath(new URL("./plan-revise.mjs", import.meta.url)), "publish"], { cwd: dir, encoding: "utf8",
+    env: { ...process.env, RUNNER_TEMP: dir, BOT_PAT: "p", GITHUB_TOKEN: "t", GITHUB_REPOSITORY: "o/r", ISSUE: "7", ORCH_AUTO: "on", REVISE_MODE: mode, ORCH_REDISPATCH_WAIT_MS: "0" } }, (e, out, err) => ok({ out: out + err, sent: calls.filter((c) => /dispatches$/.test(c[1])).map((c) => JSON.parse(c[2]).inputs), notes: calls.filter((c) => c[0] === "POST" && /comments$/.test(c[1])).map((c) => c[2]) })); });
+  try {
+    const first = await run("false"); assert.deepEqual(first.sent, [{ issue: "7", final: "again" }], first.out); assert.deepEqual(first.notes, []);
+    const second = await run("again"); assert.deepEqual(second.sent, []); assert.equal(second.notes.length, 1); assert.match(second.notes[0], /쓰지 못해 멈췄습니다/);
+    server.refuse = true; const refused = await run("false"); assert.equal(refused.sent.length, 3); assert.equal(refused.notes.length, 1);
+    fs.mkdirSync(path.join(dir, ".orch")); fs.writeFileSync(path.join(dir, ".orch/PLAN_REVISED.json"), "{"); server.refuse = false;
+    assert.deepEqual((await run("again")).sent, [{ issue: "7", final: "whole" }], "다시 부른 실행이 적은 것이 맞지 않으면 계획 전체를 쓰게 한 번");
+  } finally { server.close(); fs.rmSync(dir, { recursive: true, force: true }); }
 });
