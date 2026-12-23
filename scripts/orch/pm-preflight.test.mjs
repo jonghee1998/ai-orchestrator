@@ -6,7 +6,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { execFileSync, spawnSync } from "node:child_process";
 import { cmpVersion, topPatchVersion } from "./changes.mjs";
-import { appendsAtEnd, shownLines, testsReferencing, isTestFile, isNodeTest, preflightLine, hasPreflightLine, runPreflight, LINE_PREFIX, orchWorkFiles, TS_BUILD_DIR, strayVersions, selfReviewPrompt } from "./pm-preflight.mjs";
+import { appendsAtEnd, shownLines, testsReferencing, isTestFile, isNodeTest, preflightLine, hasPreflightLine, preflightPassed, runPreflight, LINE_PREFIX, orchWorkFiles, TS_BUILD_DIR, strayVersions, selfReviewPrompt } from "./pm-preflight.mjs";
 
 test("2.106.0 pm-preflight 버전 비교·패치노트 맨 위 버전", () => {
   assert.ok(cmpVersion("2.106.0", "2.104.11") > 0);
@@ -44,6 +44,8 @@ test("2.106.0 pm-preflight 한 줄 결과와 본문 확인(pm-merge 경고용)",
   assert.ok(hasPreflightLine("- `pm-preflight: ❌ doc-sync`"), "목록·코드 표시 안도 인정");
   assert.ok(!hasPreflightLine("## 요약\n프리플라이트는 나중에"));
   assert.ok(!hasPreflightLine(""));
+  // 2.238.0: 통과한 줄만 — CI를 안 기다리고 검수를 시작하는 조건
+  for (const [b, w] of [["pm-preflight: ✅ doc-sync", true], ["- `pm-preflight: ✅ x`", true], ["pm-preflight: ❌ doc-sync ✅", false], ["글 속 pm-preflight: ✅", false], ["", false], [null, false]]) assert.equal(preflightPassed(b), w, String(b));
   assert.ok(line.startsWith(LINE_PREFIX));
 });
 

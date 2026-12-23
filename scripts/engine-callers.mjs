@@ -1,8 +1,9 @@
 // 엔진 호출 파일 만들기 (엔진 2.16.0, docs/IMPROVE_2026-12.md PR2).
 // 허브의 .github/workflows/<이름>.yml 은 같은 저장소의 engine-<이름>.yml 을 부르는 얇은 호출 파일이다.
-// 프로젝트에 넣는 호출 파일은 그 글자를 그대로 두고 두 군데만 바꾼다:
+// 프로젝트에 넣는 호출 파일은 그 글자를 그대로 두고 세 군데만 바꾼다:
 //   uses: ./.github/workflows/engine-x.yml  →  uses: <허브>/.github/workflows/engine-x.yml@<ref>
 //   engine_ref: main                        →  engine_ref: <ref>
+//   types: [requested, completed]           →  types: [completed]   (2.238.0: PM PR 검수를 CI와 같이 여는 것은 PM PR이 몰리는 허브만)
 // ref: 프로젝트 = engine-stable, 엔진 시험장(카나리) = engine-canary. 시험장은 정기 실행(schedule)도 뺀다.
 // sync-engine.mjs(쓰기)와 check-projects.mjs(E2 비교)가 같은 함수를 써서, 쓴 것과 점검하는 것이 어긋나지 않는다.
 
@@ -12,7 +13,8 @@ export function projectCaller(text, { hub, ref, noSchedule = false }) {
   if (!/^[\w./-]+$/.test(ref)) throw new Error(`엔진 ref 형식 아님: ${ref}`);
   let out = text
     .replace(/^(\s*uses: )\.\/\.github\/workflows\/(engine-[\w-]+\.ya?ml)\s*$/gm, `$1${hub}/.github/workflows/$2@${ref}`)
-    .replace(/^(\s*engine_ref: )main\s*$/gm, `$1${ref}`);
+    .replace(/^(\s*engine_ref: )main\s*$/gm, `$1${ref}`)
+    .replace(/^(\s*types: )\[requested, completed\].*$/gm, "$1[completed]");
   if (noSchedule) out = dropSchedule(out);
   return out;
 }

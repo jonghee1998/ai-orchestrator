@@ -120,6 +120,8 @@ export function preflightLine({ ok, parts, base, head }) {
 
 /** PR 본문에 pm-preflight 줄이 있나(pm-merge 경고용). */
 export const hasPreflightLine = (body) => new RegExp(`^\\s*[-*>]?\\s*\`?${LINE_PREFIX}`, "m").test(String(body ?? ""));
+/** 2.238.0: 그 줄이 통과(✅)인가 — pm-merge가 CI를 안 기다리고 검수를 시작해도 되는지 볼 때 쓴다. */
+export const preflightPassed = (body) => new RegExp(`^\\s*[-*>]?\\s*\`?${LINE_PREFIX}\\s*✅`, "m").test(String(body ?? ""));
 
 function sh(cwd, cmd, args, opts = {}) {
   return execFileSync(cmd, args, { cwd, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"], maxBuffer: 64 * 1024 * 1024, ...opts }).trim();

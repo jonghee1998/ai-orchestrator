@@ -20,10 +20,13 @@ permissions: {}
 jobs:
   merge:
     # 댓글 이벤트는 PR 댓글이고 Codex 봇이 쓴 것만(그 밖의 댓글로 매번 돌지 않게). review 요청 실행에서는 돌지 않음.
+    # CI 시작(requested, 2.238.0)은 PR이고 계획 갈래(orch/)가 아닐 때만 — PM PR의 Claude 대체 검수를 CI와 같이 연다.
     if: >-
       (github.event_name != 'workflow_dispatch' || inputs.review_pr == '') &&
       (github.event_name != 'issue_comment' ||
-       (github.event.issue.pull_request && github.event.comment.user.login == 'chatgpt-codex-connector[bot]'))
+       (github.event.issue.pull_request && github.event.comment.user.login == 'chatgpt-codex-connector[bot]')) &&
+      (github.event_name != 'workflow_run' || github.event.action != 'requested' ||
+       (github.event.workflow_run.event == 'pull_request' && !startsWith(github.event.workflow_run.head_branch, 'orch/')))
     concurrency:
       group: pm-merge
       cancel-in-progress: false
