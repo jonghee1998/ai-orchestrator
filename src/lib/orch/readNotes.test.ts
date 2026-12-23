@@ -158,17 +158,16 @@ test("readNotes: 문서 버전 — 뒤의 버전 올림에 깨지지 않음", ()
   for (const later of ["2.193.1", "2.194.0", "2.200.0", "3.0.0"]) assert.ok(handoffOk(later, "2.193.1"), later);
   for (const earlier of ["2.193.0", "2.9.0", "1.999.9"]) assert.ok(!handoffOk(earlier, "2.193.1"), earlier);
   const read = (p: string) => fs.readFileSync(path.join(process.cwd(), p), "utf8");
-  const handoff = read("docs/PM_HANDOFF.md").match(/^- 상황판 v(\d+\.\d+\.\d+)/m);
-  assert.ok(handoff, "PM_HANDOFF에 '- 상황판 v' 줄이 없음");
+  // 2.196.0: PM_HANDOFF에는 버전을 안 적고 docs/changes/<번호>.json이 원본이다.
   const note = PATCH_NOTES.find((n) => n.items.some((t) => t.includes("고친 것 4(화면): 프로젝트 카드")));
   assert.ok(note, "이번 패치노트 항목이 없음");
-  assert.ok(handoffOk(handoff[1], note.version), `핸드오프 ${handoff[1]} < 이번 항목 ${note.version}`);
-  assert.ok(PATCH_NOTES.some((n) => n.version === handoff[1]), `PATCH_NOTES에 ${handoff[1]} 없음`);
+  const rec = JSON.parse(read("docs/changes/2.198.1.json")) as { dev: string };
+  assert.ok(rec.dev.includes(`상황판 ${note.version}:`), `변경 기록에 상황판 ${note.version} 줄이 없음`);
 });
 
 test("readNotes: PM_HANDOFF 줄의 오류 필드·테스트 파일", () => {
-  const line = fs.readFileSync(path.join(process.cwd(), "docs/PM_HANDOFF.md"), "utf8").split("\n").find((l) => l.includes("상황판 2.193.1:"));
-  assert.ok(line, "이번 항목 줄이 없음");
+  const line = (JSON.parse(fs.readFileSync(path.join(process.cwd(), "docs/changes/2.198.1.json"), "utf8")) as { dev: string }).dev;
+  assert.ok(line.includes("상황판 2.193.1:"), "이번 항목 줄이 없음");
   for (const f of ["aiJobsError", "usageError", "retroError"]) assert.ok(line.includes(f), f);
   // 기존부터 있던 필드를 '새로 더한 셋'으로 적지 않는다(셋 묶음 괄호 안에 없음)
   assert.ok(!/오류 필드 셋\([^)]*(runsError|plansError|ideasError)/.test(line), "기존 필드를 새 셋으로 적음");

@@ -139,6 +139,19 @@ test("2.193.0 pmSaysHuman·tellHub: 이번 중단의 '사람 판단 필요' 결�
   assert.equal(humanReason([resume, resume, resume, c(resumeNow.body, "x")], at, "o"), "PM 자동 재개 3번을 다 씀", "남이 흉내 낸 이번 중단 재개 댓글로 알림을 숨길 수 없음");
 });
 
+test("2.196.0 [되풀이] 자동 재개 3번을 다 쓴 뒤 새로 멈추면 decideUnblock이 human: true(바로 알림), 이번 중단을 막 재개했으면 false, 다른 건너뜀에는 표시 없음", () => {
+  const at = "2026-12-23T01:33:33.536Z";
+  const issue = { body: body({ status: "blocked", step: 1, reason: "r", blockedAt: at, updatedAt: at }) };
+  const r = (tag) => ({ user: OWN, body: `${RESUME_MARK}\n${tag}\n### 🤖 Codex PM 자동 재개\n원인`, created_at: "2026-12-22T00:00:00Z" });
+  const used = [r("<!-- pm-unblock:a -->"), r("<!-- pm-unblock:b -->"), r("<!-- pm-unblock:c -->")];
+  const go = (comments, extra = {}) => decideUnblock({ issue, comments, owner: "o", auto: true, codex: true, ...extra });
+  const d = go(used);
+  assert.equal(d.skip, true); assert.equal(d.human, true);
+  assert.equal(go([...used, r(`<!-- pm-unblock:${at} -->`)]).human, false, "이번 중단을 막 재개함 — 재개 중");
+  assert.equal(go(used.slice(0, 2)).skip, false);
+  assert.ok(!go(used, { auto: false }).human, "자동 모드가 꺼져 건너뛴 것은 여기서 부르지 않음");
+});
+
 test("2.194.0 [겹침] 이번 중단 뒤 사람·PM 세션이 이미 답했으면 자동 PM은 끼어들지 않음 — 같은 중단에 결정은 하나(퀀트 #595)", () => {
   // 재발 방지: 12-20 퀀트 #595 — PM 세션이 01:48:41에 선택지 ①로 정하고 계획 본문도 고쳤는데, 2초 뒤 자동 PM이 ②로 정해 [PM 지시]를 붙이고 재개했다.
   const at = "2026-12-20T01:47:28.596Z";

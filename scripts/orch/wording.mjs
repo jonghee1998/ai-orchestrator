@@ -45,7 +45,7 @@ function globToRe(g) {
 export function wordingTarget(file, uiPaths = []) {
   const f = String(file ?? "");
   if (!f || isTestPath(f) || inTestDir(f) || /wording/i.test(f)) return false;   // 2.157.0 테스트 판정 한 규칙(e2e/ 테스트도 뺌)
-  if (/(^|\/)(CHANGELOG|PM_HANDOFF|ORCH_MANUAL)\.md$/i.test(f) || /(^|\/)patchnotes\.ts$/.test(f)) return false;   // 고친 기록·엔진 설명은 옛 표현을 인용할 수 있음
+  if (/(^|\/)(CHANGELOG|PM_HANDOFF|ORCH_MANUAL)\.md$/i.test(f) || /(^|\/)patchnotes\.ts$|^docs\/changes\/|^docs\/pm\/handoff-archive\.md$/.test(f)) return false;   // 고친 기록·엔진 설명은 옛 표현을 인용할 수 있음
   if (/(^|\/)docs\/pm\/rules\.md$/.test(f)) return false;   // 2.144.4: PM 지침 장부는 사용자 말을 원문 그대로 적는다(R27 원문에 금지 표현이 들어 있음)
   if (DOC_RE.test(f)) return true;
   return UI_EXT.test(f) && (uiPaths ?? []).some((g) => globToRe(g).test(f));

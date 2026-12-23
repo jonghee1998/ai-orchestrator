@@ -28,7 +28,7 @@ import { catchUpRunBranch } from "./run-catchup.mjs";
 import { previousReviews, planHash, autoNext, roundCap, MAX_ROUNDS } from "./plan-review.mjs";
 import { readTestSwitches, fakeLimitTranscript, swapModelArgs, swapModel, handoffOn } from "./test-switches.mjs";
 import { applyWeeklyLock } from "./weekly-lock.mjs";
-import { countAutoResumes, MAX_AUTO_RESUMES } from "./pm-unblock.mjs";
+import { countAutoResumes, MAX_AUTO_RESUMES, tellHub } from "./pm-unblock.mjs";
 import { SCREEN_OK, SCREEN_REVIEW, screenAskMark, screenGateFiles, screenApproved, screenAskText, photoStatus, screenAskStep, readShotIndex, screenFingerprint, screenApprovalSince, refreshPhotoLine, askPhotoMark } from "./screen-gate.mjs";
 import { isMockup, mockupProblems, mockupOutside, MOCKUP_MARK, mockupPhotoReuse, addedScreensText, SCREENS_LIST_DIR } from "./mockup.mjs";
 import { routesOf as pageRoutesOf, routeCovered, skipped as routeSkipped } from "./screen-routes.mjs";   // 2.143.0 화면 시안
@@ -653,12 +653,13 @@ async function retryClaudeReview(run, pr, kind) {
   return true;
 }
 
-async function block(run, reason, url, kind = "work") {
+/** extra: 멈춤 기록과 한 번에 저장할 값 — 따로 저장하면 그 사이 끊길 때 빠진다. */
+async function block(run, reason, url, kind = "work", extra = {}) {
   const at = now();
   const blocks = nextBlocks(run.state, reasonKey(reason), at);
   await save(
     run,
-    { status: "blocked", reason, blockKind: kind, blockedAt: at, unblockAt: null, blocks },
+    { status: "blocked", reason, blockKind: kind, blockedAt: at, unblockAt: null, blocks, ...extra },
     `⛔ **중단** (Step ${run.state?.step ?? "-"}): ${reason}${url ? `\n${url}` : ""}\n\n` +
       "원인을 해결한 뒤 `orch:go` 라벨을 다시 붙이면 재개합니다. 취소하려면 `orch:cancel` 라벨을 붙이세요.",
   );
@@ -675,6 +676,9 @@ async function block(run, reason, url, kind = "work") {
       log(`pm-unblock dispatch failed: ${e.message}`);
     }
   }
+  // 2.196.0: 처음부터 사람 몫인 중단(최종 PR·지워진 통합 브랜치·계획 형식)은 PM 진단을 거치지 않으므로 여기서 바로 허브 건강검진을 불러 주인에게 알린다.
+  // 전에는 PM이 '사람 판단 필요'로 결론 낸 중단만 바로 불렀고(2.193.0), 이 종류는 다음 정기 점검까지 최대 3시간을 기다렸다. 실패해도 정기 점검이 알림.
+  if (C.HUMAN_BLOCK_KINDS.includes(kind)) await tellHub(env.BOT_PAT, log);
 }
 
 /** 2.100.9: 진행 중 계획 JSON이 깨졌으면 'plan'으로 멈추고(사람 판단) true. 멈추기 전 상태를 남겨 재개 때 그 자리로 돌아간다. */
@@ -682,8 +686,7 @@ async function haltBrokenPlan(run, keep = {}) {
   const why = C.brokenPlanReason(run?.state, run?.plan, run?.planError);
   if (!why) return false;
   const from = run.state.status;
-  await block(run, why, run.issue.html_url, "plan");
-  await save(run, { planFrom: from, ...keep });
+  await block(run, why, run.issue.html_url, "plan", { planFrom: from, ...keep });   // 2.196.0: 한 번에 저장(허브 호출이 늦거나 잡이 끊겨도 돌아갈 자리가 남음)
   return true;
 }
 
