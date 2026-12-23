@@ -68,7 +68,7 @@ export function runPosition(run: OrchRun): LifecyclePosition | null {
     case "rechecking":
       return pos("4.3", "Claude 재검수 중");
     case "finalizing":
-      return pos("4.3", "통합 검사 중");
+      return run.screenWait ? pos("4.7", "사진 확인 대기") : pos("4.3", "통합 검사 중");
     case "awaiting_merge":
       return pos("4.7", "반영 승인 대기");
     case "done":
