@@ -1,4 +1,4 @@
-// 2.211.0 재발 방지: 사진이 main과 같은지 볼 때 파일 바이트가 아니라 픽셀로 본다(같은 화면도 찍을 때마다 압축 바이트가 다름).
+// 2.215.0 재발 방지: 사진이 main과 같은지 볼 때 파일 바이트가 아니라 픽셀로 본다(같은 화면도 찍을 때마다 압축 바이트가 다름).
 import test from "node:test";
 import assert from "node:assert/strict";
 import zlib from "node:zlib";
@@ -22,7 +22,7 @@ function png(rows, { filter = 0, color = 6, depth = 8, interlace = 0, level = 9,
 }
 const rowsOf = (w, h, f = (x, y) => [x * 9, y * 7, (x + y) * 3, 255]) => Array.from({ length: h }, (_, y) => Uint8Array.from(Array.from({ length: w }, (_, x) => f(x, y)).flat()));
 
-test("2.211.0 같은 픽셀이면 필터·압축·메타 청크가 달라도 같은 지문, 한 점만 달라도 다른 지문", () => {
+test("2.215.0 같은 픽셀이면 필터·압축·메타 청크가 달라도 같은 지문, 한 점만 달라도 다른 지문", () => {
   const rows = rowsOf(7, 5);
   const a = pixelDigest(png(rows));
   assert.ok(a && /^[0-9a-f]{64}$/.test(a.hash));
@@ -34,7 +34,7 @@ test("2.211.0 같은 픽셀이면 필터·압축·메타 청크가 달라도 같
   assert.notEqual(pixelDigest(png(rowsOf(5, 7))).hash, a.hash, "크기가 다르면 다름");
 });
 
-test("2.211.0 형식 밖·깨진 사진은 null(같다고 보지 않음)", () => {
+test("2.215.0 형식 밖·깨진 사진은 null(같다고 보지 않음)", () => {
   const rows = rowsOf(3, 3);
   assert.equal(pixelDigest(Buffer.from("not a png")), null);
   assert.equal(pixelDigest(png(rows, { depth: 16 })), null, "16비트");

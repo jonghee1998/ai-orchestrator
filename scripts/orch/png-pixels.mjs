@@ -1,4 +1,4 @@
-// 엔진 2.211.0: PNG 사진의 '보이는 픽셀'만으로 지문을 만든다 — 같은 화면을 다른 때 찍으면 파일 바이트(압축·메타 정보)는 달라도
+// 엔진 2.215.0: PNG 사진의 '보이는 픽셀'만으로 지문을 만든다 — 같은 화면을 다른 때 찍으면 파일 바이트(압축·메타 정보)는 달라도
 // 픽셀은 같다(12-23 ai-teaching #333 대 #329: 9장 모두 파일 해시는 다르고 픽셀은 같음). '사진이 main과 같으면 확인 없이 넘어감'이 쓴다.
 // 외부 패키지 없이 node:zlib만. 지원: 8비트 회색·RGB·회색+알파·RGBA, 인터레이스 없음(Playwright·WebKit 스크린샷 모양).
 // 그 밖이면 null(같다고 보지 않음 — 비교하는 쪽이 사람에게 묻는다).
@@ -54,7 +54,10 @@ export function pixelDigest(buf) {
     const h = crypto.createHash("sha256");
     h.update(`${width}x${height}:${color}\n`);
     h.update(out);
-    return { width, height, hash: h.digest("hex") };
+    // 한 색뿐인 사진 = 아직 안 그려진 빈 화면. 빈 화면끼리 같다고 넘어가지 않게 알린다.
+    let flat = true;
+    for (let i = bpp; flat && i < out.length; i++) if (out[i] !== out[i - bpp]) flat = false;
+    return { width, height, hash: h.digest("hex"), flat };
   } catch {
     return null;
   }

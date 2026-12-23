@@ -18,7 +18,7 @@
 //   node screens-publish.mjs <사진 폴더>
 //   env: GITHUB_REPOSITORY, SCREENS_PR(비면 커밋으로 PR을 찾음), SCREENS_SHA, SCREENS_RUN, BOT_PAT, READ_TOKEN(PR 찾기)
 import { coversIn } from "./screen-covers.mjs";
-import { pixelDigest } from "./png-pixels.mjs";   // 2.211.0 사진 픽셀 지문(사진이 main과 같으면 확인 없이 넘어감)
+import { pixelDigest } from "./png-pixels.mjs";   // 2.215.0 사진 픽셀 지문(사진이 main과 같으면 확인 없이 넘어감)
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -32,11 +32,12 @@ export const MAX_FILE = 10 * 1024 * 1024;        // 사진 한 장 (2.155.0: 3�
 export const MAX_FILES = 60;                     // 한 번에 올리는 장 수
 export const KEEP_DAYS = 14;                     // 이보다 오래된 묶음은 지움(딱 14일은 남김)
 export const KEEP_PER_PR = 2;                    // PR마다 최근 묶음 수
-export const KEEP_MAIN = 30;                     // 2.211.0: main 묶음(pr 0) 최근 수 — 사진 파일 없이 index.json(픽셀 지문)만 올려 작다. 최종 PR이 고치기 전 사진과 비교할 때 읽는다
+export const KEEP_MAIN = 30;                     // 2.215.0: main 묶음(pr 0) 최근 수 — 사진 파일 없이 index.json(픽셀 지문)만 올려 작다. 최종 PR이 고치기 전 사진과 비교할 때 읽는다
 export const BRANCH_CAP = 400 * 1024 * 1024;     // 갈래 전체 사진 합계 (2.155.0: 150→400MB, 묶음 한도를 올린 만큼)
 export const PHONE_WIDTHS = Object.freeze([390, 360, 430]);   // 고르는 순서도 이 순서
 const PNG_MAGIC = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
 const DAY = 86_400_000;
+const HEX64 = /^[0-9a-f]{64}$/;
 
 /** 올려도 되는 사진 이름: 영문·숫자·. _ - 만, 점 두 개 없음, 길이 제한. 공백·한글·경로(`/`, `..`)는 거부. */
 export const safeName = (n) => typeof n === "string" && /^[A-Za-z0-9][A-Za-z0-9._-]{0,120}\.png$/.test(n) && !n.includes("..");
@@ -90,7 +91,7 @@ export function selectShots(entries, { maxTotal = MAX_TOTAL, maxFile = MAX_FILE,
   return { files, skipped, total };
 }
 
-/** 묶음 폴더 이름. pr: 1 이상 정수(PR 묶음) 또는 0(2.211.0 main 묶음 `main/<커밋 7자>`), sha: 16진수 7~40자. 어긋나면 던짐(경로를 만들지 않음). */
+/** 묶음 폴더 이름. pr: 1 이상 정수(PR 묶음) 또는 0(2.215.0 main 묶음 `main/<커밋 7자>`), sha: 16진수 7~40자. 어긋나면 던짐(경로를 만들지 않음). */
 export function shotDir(pr, sha) {
   if (!Number.isSafeInteger(pr) || pr < 0) throw new Error(`PR 번호 형식 아님: ${pr}`);
   if (typeof sha !== "string" || !/^[0-9a-f]{7,40}$/i.test(sha)) throw new Error(`커밋 형식 아님: ${sha}`);
@@ -114,8 +115,8 @@ export function buildIndex({ repo, pr, sha, runId = null, publishedAt, files, sk
     dir,
     runId: runId == null || runId === "" ? null : String(runId),
     publishedAt,
-    files: files.map((f) => ({ name: f.name, path: `${dir}/${f.name}`, browser: f.browser, width: f.width, route: f.route, bytes: f.bytes, ...(f.cropped ? { cropped: f.cropped } : {}), ...(typeof f.pixels === "string" && /^[0-9a-f]{64}$/.test(f.pixels) ? { pixels: f.pixels } : {}) })),
-    skipped: skipped.slice(0, 100),
+    files: files.map((f) => ({ name: f.name, path: `${dir}/${f.name}`, browser: f.browser, width: f.width, route: f.route, bytes: f.bytes, ...(f.cropped ? { cropped: f.cropped } : {}), ...(typeof f.pixels === "string" && HEX64.test(f.pixels) ? { pixels: f.pixels } : {}) })),
+    skipped: skipped.slice(0, 100).map((x) => { const { pixels, ...rest } = x; return typeof pixels === "string" && HEX64.test(pixels) ? { ...rest, pixels } : rest; }),
   };
 }
 
@@ -178,8 +179,17 @@ export function shrinkLong(entries, { maxFile = MAX_FILE, tmpDir } = {}) {
   });
 }
 
-/** 2.211.0 픽셀 지문을 붙인다 — shrinkLong보다 먼저: 자른 뒤에 셈하면 잘린 아래쪽이 바뀌어도 같다고 나온다. 못 풀면 null(비교하는 쪽이 같다고 보지 않음). */
-export const withPixels = (e) => ({ ...e, pixels: e.png ? pixelDigest(readOrNull(e.file))?.hash ?? null : null });
+/** 2.215.0 픽셀 지문을 붙인다 — shrinkLong보다 먼저: 자른 뒤에 셈하면 잘린 아래쪽이 바뀌어도 같다고 나온다. 못 풀거나 빈 화면이면 null(비교하는 쪽이 같다고 보지 않음). */
+export const withPixels = (e) => {
+  const d = e.png ? pixelDigest(readOrNull(e.file)) : null;
+  return { ...e, pixels: d && !d.flat ? d.hash : null, ...(d?.flat ? { flat: true } : {}) };   // 빈 화면(한 색)은 지문 없이 — 비교하는 쪽이 묻는다
+};
+
+/** 2.215.0 크기·장 수 한도로 올리지 못한 사진도 비교는 지문만 있으면 된다 — 빠진 까닭 옆에 지문을 남긴다(허브 긴 패치노트 사진이 늘 빠져 비교를 못 하던 것). */
+export const withSkippedPixels = (skipped, entries) => skipped.map((x) => {
+  const e = /한도/.test(x.reason ?? "") ? entries.find((y) => y.name === x.name) : null;
+  return e?.pixels ? { ...x, pixels: e.pixels } : x;
+});
 
 export function collect(dir, depth = 0) {
   const out = [];
@@ -215,7 +225,7 @@ function gitEnv(token, extraConfig = []) {
   return env;
 }
 
-/** 2.211.0: 커밋 하나를 얕게 받아 screen-covers로 '사진에 나오는 파일' 목록을 만든다. 코드는 읽기만 하고 실행하지 않는다. 실패하면 []. */
+/** 2.215.0: 커밋 하나를 얕게 받아 screen-covers로 '사진에 나오는 파일' 목록을 만든다. 코드는 읽기만 하고 실행하지 않는다. 실패하면 []. */
 export function coversAt({ remote, token = "", sha, routes, extraConfig = [] }) {
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "orch-covers-"));
   try {
@@ -345,7 +355,7 @@ function summary(lines) {
   if (f) try { fs.appendFileSync(f, lines.join("\n") + "\n"); } catch { /* 요약은 덤 */ }
 }
 
-/** 2.211.0: 이 CI가 기본 갈래(main)에 반영된 커밋의 push 실행인가. SCREENS_EVENT=push이고 SCREENS_BRANCH가 기본 갈래 이름일 때만. */
+/** 2.215.0: 이 CI가 기본 갈래(main)에 반영된 커밋의 push 실행인가. SCREENS_EVENT=push이고 SCREENS_BRANCH가 기본 갈래 이름일 때만. */
 export const mainPush = (env) => env.SCREENS_EVENT === "push" && !!env.SCREENS_BRANCH && env.SCREENS_BRANCH === (env.SCREENS_DEFAULT_BRANCH || "main");
 
 async function main(argv) {
@@ -367,13 +377,13 @@ async function main(argv) {
     console.log(`화면 사진 올리기: 올릴 폰 폭 사진 없음(폴더 안 PNG ${entries.length}장${skipped.length ? `, 뺀 것 ${skipped.length}장` : ""}) — 화면 검사를 건너뛴 PR이면 정상`);
     return 0;
   }
-  // 2.211.0: main에 반영된 커밋의 CI 사진은 main 묶음(pr 0, main/<커밋 7자>)으로 — 최종 PR이 고치기 전 사진으로 쓴다.
+  // 2.215.0: main에 반영된 커밋의 CI 사진은 main 묶음(pr 0, main/<커밋 7자>)으로 — 최종 PR이 고치기 전 사진으로 쓴다.
   const onMain = mainPush(process.env);
   const pr = onMain ? 0 : await resolvePr({ prText: process.env.SCREENS_PR, sha, repo, token: process.env.READ_TOKEN, api: process.env.GITHUB_API_URL || "https://api.github.com" });
   if (!onMain && !pr) { console.log(`::warning::화면 사진 올리기 건너뜀 — 커밋 ${sha.slice(0, 7)}의 열린 PR을 못 찾음`); return 0; }
   if (!process.env.BOT_PAT) { console.log("::warning::화면 사진 올리기 건너뜀 — BOT_PAT 없음(엔진 호출 파일이 BOT_PAT을 넘기는지 확인)"); return 0; }
-  const index = buildIndex({ repo, pr, sha, runId: process.env.SCREENS_RUN, publishedAt: new Date().toISOString(), files: pick, skipped: [...skipped, ...[...dup].map((name) => ({ name, reason: "같은 이름이 여러 폴더에 있음" }))] });
-  // 2.211.0: 이 사진들에 실제로 나오는 파일 목록(고친 뒤 묶음에만) — 바뀐 화면이 사진에 없으면 같아도 묻는다. 실패하면 빈 목록(= 묻는다).
+  const index = buildIndex({ repo, pr, sha, runId: process.env.SCREENS_RUN, publishedAt: new Date().toISOString(), files: pick, skipped: [...withSkippedPixels(skipped, entries.filter((e) => !dup.has(e.name))), ...[...dup].map((name) => ({ name, reason: "같은 이름이 여러 폴더에 있음" }))] });
+  // 2.215.0: 이 사진들에 실제로 나오는 파일 목록(고친 뒤 묶음에만) — 바뀐 화면이 사진에 없으면 같아도 묻는다. 실패하면 빈 목록(= 묻는다).
   if (!onMain) index.covers = coversAt({ remote: `https://github.com/${repo}.git`, token: process.env.BOT_PAT, sha, routes: pick.map((f) => f.route) });
   const r = publish({ remote: `https://github.com/${repo}.git`, token: process.env.BOT_PAT, files: onMain ? [] : pick, index });   // main은 지문만(사진까지 올리면 허브처럼 큰 저장소는 PR 사진을 밀어냄)
   if (!r.ok) {

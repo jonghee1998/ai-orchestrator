@@ -1743,7 +1743,11 @@ async function evaluateFinal(pr, n, opts = {}) {
   if (app.ranOut) log(`final PR #${pr.number}: Codex app review not finished after ${R.TIMERS.codexAppWaitMin} min (${app.why}); merging on CI`);
   // 2.141.0 화면 시안 먼저: 자동 모드여도 사용자가 사진을 보고 계획 Issue에 orch:screen-ok를 붙여야 반영한다.
   // 수정 커밋(CI 고침·검수 지적 고침)이 화면 파일을 처음 더했을 수 있어, 처음 정한 값이 없으면 지금 PR 파일로 다시 본다(2.141.0 검수 지적).
-  if ((st.screenGate || (await screenGateNow(pr))) && !(await screenOkFor(run.n, pr, st)) && !(await samePhotosPass(run, pr, photosSha, photosPr))) return askScreen(run, pr, photosSha, photosPr);
+  if ((st.screenGate || (await screenGateNow(pr))) && !(await screenOkFor(run.n, pr, st))) {
+    const same = await samePhotosPass(run, pr, photosSha, photosPr);
+    if (same === "wait") return;
+    if (!same) return askScreen(run, pr, photosSha, photosPr);
+  }
   try {
     await gh().put(`/pulls/${pr.number}/merge`, {
       merge_method: "merge",
@@ -2036,7 +2040,7 @@ async function askScreen(run, pr, photosSha = null, photosPr = null) {
 }
 
 /**
- * 2.211.0 사진이 main과 같으면 확인 없이 넘어감(사용자 12-23 "똑같으면 넘어가"): 최종 PR 사진 묶음과 고치기 전 main(합치는 기준 커밋)의
+ * 2.215.0 사진이 main과 같으면 확인 없이 넘어감(사용자 12-23 "똑같으면 넘어가"): 최종 PR 사진 묶음과 고치기 전 main(합치는 기준 커밋)의
  * 사진 묶음(main/<커밋>, 엔진 screens-publish가 main push CI에서 올림)을 samePhotosVerdict로 비교해 같으면 true와 기록 댓글.
  * orch:screen-ok는 붙이지 않는다(사용자만). 하나라도 못 읽거나 다르면 false — 지금처럼 묻는다. 실패는 기록만 하고 false.
  */
@@ -2052,14 +2056,21 @@ async function samePhotosPass(run, pr, photosSha = null, photosPr = null) {
     const get = (p, o) => ro().get(p, o);
     const head = await readShotIndex(get, photosSha ? photosPr : pr.number, photosSha ?? pr.head.sha);
     const base = await readShotIndex(get, 0, baseSha);
+    // 사진 묶음은 이 판정과 같은 CI 완료로 올라오기 시작해 몇십 초 늦다. 비교할 main 묶음이 있으면 부탁부터 보내지 않고 잠깐 기다린다 —
+    // screens-publish가 올린 뒤 이 PR을 다시 깨우고, 못 깨우면 순찰이 본다. samePhotosWaitMin이 지나도 없으면 지금처럼 묻는다.
+    if (!head && base && !photosSha) {
+      const w = run.state?.screenWait;
+      if (w?.sha !== pr.head.sha) { await save(run, { screenWait: { sha: pr.head.sha, at: now() } }); log(`final PR #${pr.number}: waiting for the photo bundle`); return "wait"; }
+      if (R.minutesSince(w.at) < R.TIMERS.samePhotosWaitMin) return "wait";
+    }
     const v = samePhotosVerdict({ head, base, headSha: photosSha ?? pr.head.sha, baseSha, files: list, impact });
     if (!v.ok) { log(`final PR #${pr.number}: photos not skipped (${v.why})`); return false; }
     const sha = photosSha ?? pr.head.sha;
     const comments = await gh().all(`/issues/${run.n}/comments`).catch(() => []);
     if (!comments.some((c) => String(c.body ?? "").includes(samePhotosMark(sha)))) {
       const ui = screenGateFiles(files, impact, true);
-      await comment(run.n, samePhotosText({ sha, baseSha, count: head.files.length, files: ui.length ? ui : files }));
-      await save(run, { screenSame: { sha, base: baseSha, at: now(), count: head.files.length } });
+      await comment(run.n, samePhotosText({ sha, baseSha, count: v.count, files: ui.length ? ui : files }));
+      await save(run, { screenSame: { sha, base: baseSha, at: now(), count: v.count } });
     }
     // 앞서 사진을 기다리며 확인을 부탁했으면(사진이 늦게 올라옴) 확인 부탁 라벨을 거둬 건강검진이 더 알리지 않게 한다.
     for (const n of [run.n, pr.number]) await gh().del(`/issues/${n}/labels/${encodeURIComponent(SCREEN_REVIEW)}`).catch(() => {});

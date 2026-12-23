@@ -1,10 +1,12 @@
-// 엔진 2.211.0: 찍힌 사진에 '실제로 나오는' 화면 파일 목록(covers). '사진이 고치기 전과 같으면 확인 없이 넘어감'이 쓴다 —
+// 엔진 2.215.0: 찍힌 사진에 '실제로 나오는' 화면 파일 목록(covers). '사진이 고치기 전과 같으면 확인 없이 넘어감'이 쓴다 —
 // 바뀐 컴포넌트가 찍힌 화면 어디에도 없으면 사진이 같아도 아무것도 말해 주지 않으므로 사람에게 묻는다.
 // 사진 이름(route)과 정확히 맞는 page 파일에서 시작해 import를 따라간다. 결정적, AI 호출 없음. 애매하면 언제나 목록에서 뺀다(빼면 묻게 될 뿐):
 //  - 사진 이름이 화면 경로와 딱 같을 때만(admin-users 사진은 /admin이 아님). 동적 칸([id])은 글자 하나 이상, 단 그 이름이 다른 고정 화면의 상태
 //    사진일 수 있으면(고정 화면 slug + '-') 뺀다. 이름이 다르게 지어진 사진은 impact-map screensPhotoPages { "사진 이름": "page 파일" }로 잇는다.
 //  - `export … from`(모아 다시 내보내는 파일)과 `import type`은 따라가지 않는다 — 안 쓰는 컴포넌트까지 '나온다'고 세지 않게.
 //  - layout·template은 넣지 않는다(찍지 않은 화면에도 걸림).
+//  - 폰 폭에서 숨기는 부분이 든 파일은 뺀다(phoneHiddenClasses·hidesOnPhone) — 사진이 폰 폭이라 그 부분을 바꿔도 사진은 늘 같다.
+// 여러 화면이 함께 쓰는 부품은 찍힌 화면 하나에 나오면 '나온다'고 본다(공통 머리글처럼 모든 화면에 걸린 부품까지 모두 찍으라고 하면 늘 묻게 됨).
 import fs from "node:fs";
 import path from "node:path";
 import { routeOf, SCREENS_DIR } from "./screen-routes.mjs";
@@ -36,7 +38,11 @@ export function photoPages(routes, files, map = null) {
 export function importsOf(text) {
   const code = String(text ?? "").replace(/\/\*[^]*?\*\//g, "").replace(/^\s*\/\/.*$/gm, "");
   const out = [];
-  for (const m of code.matchAll(/(?:^|[;\n])\s*import\s+(?!type\b)(?:[^'";]*?\bfrom\s*)?['"]([^'"\n]+)['"]/g)) out.push(m[1]);
+  for (const m of code.matchAll(/(?:^|[;\n])\s*import\s+(?!type\b)([^'";]*?\bfrom\s*)?['"]([^'"\n]+)['"]/g)) {
+    const names = /^\s*\{([^}]*)\}\s*from\s*$/.exec(m[1] ?? "")?.[1].split(",").map((x) => x.trim()).filter(Boolean);
+    if (names?.length && names.every((x) => /^type\s/.test(x))) continue;   // import { type A, type B } — 모두 타입
+    out.push(m[2]);
+  }
   for (const m of code.matchAll(/\bimport\(\s*['"]([^'"\n]+)['"]\s*\)/g)) out.push(m[1]);
   return out;
 }
@@ -58,10 +64,50 @@ export function reachable(pages, files, read) {
   return [...seen].sort();
 }
 
+const noComments = (t) => String(t ?? "").replace(/\/\*[^]*?\*\//g, " ");
+/** css 글자들에서 '좁은 화면이면 숨기는' 클래스 이름: @media (max-width…) 안의 display:none, 또는 보통은 none인데 @media (min-width…)에서 보이는 것. */
+export function phoneHiddenClasses(cssTexts) {
+  const small = new Set(), base = new Set(), wide = new Set();
+  for (const text of cssTexts ?? []) {
+    const stack = [];
+    let buf = "";
+    for (const ch of noComments(text)) {
+      if (ch === "{") { stack.push(buf.trim()); buf = ""; continue; }
+      if (ch === "}") {
+        const sel = stack.pop() ?? "", show = /(?:^|[;\s])display\s*:\s*([\w-]+)/i.exec(buf)?.[1]?.toLowerCase();
+        buf = "";
+        if (!show || sel.startsWith("@")) continue;
+        const at = stack.filter((x) => /^@(?:media|container)/i.test(x)).join(" ");
+        const classes = sel.split(",").flatMap((x) => [...(x.trim().split(/[\s>+~]+/).pop() ?? "").matchAll(/\.([\w-]+)/g)].map((m) => m[1]));
+        for (const c of classes) {
+          if (show === "none") { if (/max-width|width\s*<|<=?\s*width/i.test(at)) small.add(c); else if (!at) base.add(c); }
+          else if (/min-width|width\s*>|>=?\s*width/i.test(at)) wide.add(c);
+        }
+        continue;
+      }
+      if (ch === ";" && !stack.length) { buf = ""; continue; }
+      buf += ch;
+    }
+  }
+  for (const c of base) if (wide.has(c)) small.add(c);
+  return small;
+}
+
+/** 이 코드에 폰 폭에서 숨기는 부분이 있나: 위 클래스를 쓰거나, 같은 글자 묶음에 `hidden`과 `md:block` 꼴(또는 `max-md:hidden`)이 있음. */
+export function hidesOnPhone(text, hidden = new Set()) {
+  for (const m of noComments(text).replace(/^\s*\/\/.*$/gm, "").matchAll(/"([^"\n]*)"|'([^'\n]*)'|`([^`]*)`/g)) {
+    const t = (m[1] ?? m[2] ?? m[3] ?? "").split(/\s+/);
+    if (t.some((x) => hidden.has(x) || /^max-(?:\w+|\[[^\]]+\]):!?hidden$/.test(x))) return true;
+    if (t.includes("hidden") && t.some((x) => /^(?:sm|md|lg|xl|2xl|min-\w+|min-\[[^\]]+\]):!?(?:block|inline|flex|grid|contents|table)/.test(x))) return true;
+  }
+  return false;
+}
+
 /** 받아 둔 저장소 폴더와 사진 이름들 → covers. 못 읽으면 빈 목록(= 묻는다). */
 export function coversIn(dir, files, routes) {
   const read = (f) => { try { return fs.readFileSync(path.join(dir, f), "utf8"); } catch { return null; } };
   let map = null;
   try { map = JSON.parse(read("docs/impact-map.json") ?? "{}").screensPhotoPages ?? null; } catch { /* 없음 */ }
-  return reachable(photoPages(routes, files, map), files, read);
+  const hidden = phoneHiddenClasses(files.filter((f) => /\.(?:css|scss|sass|less)$/.test(f) && !/(?:^|\/)node_modules\//.test(f)).map(read));
+  return reachable(photoPages(routes, files, map), files, read).filter((f) => !/\.(?:tsx|ts|jsx|js|mjs)$/.test(f) || !hidesOnPhone(read(f), hidden));
 }

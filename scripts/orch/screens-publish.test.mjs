@@ -70,7 +70,7 @@ test("2.153.0 이름: 공백·한글·경로(../, /, \\)·숨김·아주 긴 이
 test("2.153.0 폴더·index.json 형식(schema 1): pr-<번호>/<커밋 7자>, 파일마다 경로·브라우저·폭·화면·크기", () => {
   assert.equal(P.shotDir(12, SHA), "pr-12/0123456");
   assert.equal(P.shotDir(1, "ABCDEF1"), "pr-1/abcdef1");
-  assert.equal(P.shotDir(0, SHA), "main/0123456", "2.211.0: pr 0은 main 묶음");
+  assert.equal(P.shotDir(0, SHA), "main/0123456", "2.215.0: pr 0은 main 묶음");
   for (const [pr, sha] of [[-1, SHA], [1.5, SHA], ["3", SHA], [Number.MAX_SAFE_INTEGER + 2, SHA], [1, "abc"], [1, "../../x"], [1, "g".repeat(40)], [1, null]])
     assert.throws(() => P.shotDir(pr, sha), undefined, `${pr} ${sha}`);
   const { files } = P.selectShots([e("home-webkit-390.png", 10), e("home-390.png", 20)]);
@@ -402,8 +402,8 @@ test("2.184.0 실제 올리기: 0장 묶음은 index.json(빠진 이유)만 올�
   } finally { r.done(); }
 });
 
-// 2.211.0 재발 방지: main push CI 사진도 main 묶음으로 올려 최종 PR이 고치기 전 사진과 픽셀로 비교한다(사진이 같으면 확인 없이 넘어감).
-test("2.211.0 main 묶음: push·기본 갈래일 때만, 정리는 main 최근 KEEP_MAIN개, index에 픽셀 지문(64자만)", () => {
+// 2.215.0 재발 방지: main push CI 사진도 main 묶음으로 올려 최종 PR이 고치기 전 사진과 픽셀로 비교한다(사진이 같으면 확인 없이 넘어감).
+test("2.215.0 main 묶음: push·기본 갈래일 때만, 정리는 main 최근 KEEP_MAIN개, index에 픽셀 지문(64자만)", () => {
   assert.equal(P.mainPush({ SCREENS_EVENT: "push", SCREENS_BRANCH: "main" }), true);
   assert.equal(P.mainPush({ SCREENS_EVENT: "push", SCREENS_BRANCH: "trunk", SCREENS_DEFAULT_BRANCH: "trunk" }), true);
   assert.equal(P.mainPush({ SCREENS_EVENT: "push", SCREENS_BRANCH: "orch/run-1" }), false, "다른 갈래 push");
@@ -429,7 +429,7 @@ test("2.211.0 main 묶음: push·기본 갈래일 때만, 정리는 main 최근 
   assert.ok(!("pixels" in idx.files[1]), "형식 밖 지문은 넣지 않음(비교하는 쪽이 같다고 보지 않음)");
 });
 
-test("2.211.0 [잘림] 픽셀 지문은 자르기 전 원본으로 — 잘린 아래쪽만 달라도 다른 지문", () => {
+test("2.215.0 [잘림] 픽셀 지문은 자르기 전 원본으로 — 잘린 아래쪽만 달라도 다른 지문", () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "px-"));
   const crcT = Array.from({ length: 256 }, (_, n) => { let c = n; for (let k = 0; k < 8; k++) c = c & 1 ? 0xedb88320 ^ (c >>> 1) : c >>> 1; return c >>> 0; });
   const chunk = (type, data) => { const td = Buffer.concat([Buffer.from(type, "latin1"), data]); let c = 0xffffffff; for (const x of td) c = crcT[(c ^ x) & 0xff] ^ (c >>> 8); const len = Buffer.alloc(4), end = Buffer.alloc(4); len.writeUInt32BE(data.length); end.writeUInt32BE((c ^ 0xffffffff) >>> 0); return Buffer.concat([len, td, end]); };
@@ -451,7 +451,7 @@ test("2.211.0 [잘림] 픽셀 지문은 자르기 전 원본으로 — 잘린 �
   fs.rmSync(dir, { recursive: true, force: true });
 });
 
-test("2.211.0 [경계] main 묶음 정리: 기한이 딱 된 것·지난 것, 이상한 번호(아주 큰 값·음수·소수)와 번호가 어긋난 폴더는 남기지 않음", () => {
+test("2.215.0 [경계] main 묶음 정리: 기한이 딱 된 것·지난 것, 이상한 번호(아주 큰 값·음수·소수)와 번호가 어긋난 폴더는 남기지 않음", () => {
   const now = Date.parse("2026-12-23T12:00:00Z"), DAY = 86400e3;
   const e = (pr, dir, ageMs) => ({ pr, dir, sha: "a".repeat(40), publishedAt: new Date(now - ageMs).toISOString(), bytes: 1, files: 1 });
   const add = e(0, "main/aaaaaaa", 0);

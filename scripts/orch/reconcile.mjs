@@ -13,6 +13,7 @@ export const HUMAN_BLOCK_KINDS = ["final", "branch", "plan"];   // 2.100.9: plan
 export const TIMERS = Object.freeze({
   codexSilentMin: 40,     // R3: Codex 직접 검수를 요청했는데 결과가 없음 → 한 번 더 요청
   codexAppWaitMin: 15,    // 2.93.2: Codex 앱 검수가 도는 중(진행 중 표식·👀·막 열린 최종 PR)이면 Claude PASS·최종 PR 반영을 이만큼까지 기다림
+  samePhotosWaitMin: 5,   // 2.215.0: 최종 PR 사진 묶음이 올라오기를 이만큼 기다린 뒤 사진 확인을 부탁(main 사진이 있을 때만)
   codexNoLoginMin: 180,   // 2.93.2: 직접 Codex 검수가 '로그인 없음'이면 이만큼 Codex를 건너뛰고 바로 Claude, 지나면 다시 Codex 시도
   reviewIdleMin: 120,     // R2·R4: 검수 중인데 판정이 없음 → 중단
   recoverMergedMin: 10,   // R14: 스텝 PR이 합쳐졌는데 상태가 '검수 중' → 저장이 빠진 것, 통과 마무리
