@@ -2827,7 +2827,7 @@ async function prepare() {
   // 2.206.0: 다른 스텝이 맡지 않은 문서를 빠뜨렸는지 구현 직후에 보도록(case-check.docMisses) 아직 안 끝난 스텝의 경로를 남긴다.
   else try { fs.writeFileSync(path.join(env.RUNNER_TEMP ?? ".", C.LATER_PATHS_FILE), JSON.stringify(C.laterPaths(run.plan, step, run.state?.passed ?? st.passed))); } catch (e) { log(`남은 스텝 경로 못 남김: ${e.message}`); }
   if (mode === "implement" && !isMockup(run.plan)) {
-    try { fs.writeFileSync(path.join(env.RUNNER_TEMP ?? ".", "review-base.md"), C.reviewPrompt(run.plan, step, git("rev-parse", "HEAD"), { reviewer: "claude" })); }
+    try { fs.writeFileSync(path.join(env.RUNNER_TEMP ?? ".", "review-base.md"), C.reviewPrompt(run.plan, step, git("rev-parse", "HEAD"), { reviewer: "claude", pre: true })); }
     catch (e) { log(`미리 검수 지시 못 만듦(건너뜀): ${e.message}`); }
     // 2.136.0: Codex 미리 검수용 지시와 결과 모양(정식 Codex 검수와 같은 것).
     // 2.150.0: Codex를 지금 쓸 수 없으면(OFF·한도 메모·로그인 없음·열쇠 없음 — core.codexUsable 한 곳 판단) Codex 지시를 만들지 않는다.
