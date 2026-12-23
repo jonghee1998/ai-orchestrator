@@ -1728,12 +1728,13 @@ test("2.193.0 [경로] 사람 몫 중단 종류마다 맞는 이유(final·branc
   const w1 = at(40 / 60), w2 = at(1), w3 = at(4);   // 30분~3시간(parked) 구간이어야 새 줄을 시험함
   const gh = fakeGh({
     "/repos/o/t/issues/11/comments": [], "/repos/o/t/issues/12/comments": [], "/repos/o/t/issues/13/comments": [],
-    "/repos/o/t/issues/21/comments": [human(w1)], "/repos/o/t/issues/22/comments": [],
+    "/repos/o/t/issues/21/comments": [human(w1)], "/repos/o/t/issues/22/comments": [], "/repos/o/t/issues/24/comments": [human(w1)],
     "/repos/o/t/issues": [
       issue(11, at(0.2), { blockKind: "final" }), issue(12, at(0.2), { blockKind: "branch" }), issue(13, at(0.2), { blockKind: "plan" }),
       issue(21, w1, {}, ["orch:blocked", "orch:wait"]),                        // PM 결론이 있어도 이미 재개해 기다리는 중 → 아직 안 알림
       issue(22, w2, { blockKind: "final" }, ["orch:blocked", "orch:wait"]),    // 처음부터 사람 몫 종류라도 재개해 기다리면 안 알림
       issue(23, w3, {}, ["orch:blocked", "orch:wait"]),                        // 3시간 넘은 기다림은 예전 규칙 그대로 알림
+      issue(24, w1, { blockKind: "final" }, ["orch:blocked", "orch:go"]),     // orch:go를 붙였는데 엔진이 아직 시작 전 — 재개한 것이라 바로 안 알림
     ],
   });
   const r = await checkRepo(gh, "o/t", NOW);
@@ -1744,7 +1745,7 @@ test("2.193.0 [경로] 사람 몫 중단 종류마다 맞는 이유(final·branc
   assert.match(why(12), /지워진 통합 브랜치\(사람 판단\)/);
   assert.match(why(13), /계획 형식 문제\(사람 판단\)/);
   assert.ok(!/통합 브랜치/.test(why(13)), "계획 형식 문제를 브랜치 문제로 적지 않음");
-  assert.ok(!gh.calls.some(([, p]) => /\/issues\/2[12]\/comments/.test(p)), "재개해 기다리는 계획은 댓글도 읽지 않음");
+  assert.ok(!gh.calls.some(([, p]) => /\/issues\/2[124]\/comments/.test(p)), "재개해 기다리는 계획은 댓글도 읽지 않음");
 });
 
 test("2.193.0 [실패] 유일한 빨강(멈춘 계획)이 읽기 실패로 노랑이 됐다 돌아와도 같은 날 다시 멘션하지 않음 — 실제 publish 잇달아, 열쇠 없는 빨강·정말 나은 뒤는 예전처럼(#903 검수)", async () => {

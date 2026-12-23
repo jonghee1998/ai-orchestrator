@@ -1,10 +1,12 @@
-// 매일 건강검진 (허브 전용, 상황판 2.47.0). health.yml이 부른다(지킴이가 3시간마다·아침 08시 첫 깨우기(2.80.0), 매일 08:29 KST cron이 받침).
+// 매일 건강검진 (허브 전용, 상황판 2.47.0). health.yml이 부른다(지킴이가 3시간마다·아침 08시 첫 깨우기(2.80.0), 매일 08:29 KST cron이 받침, 2.193.0 PM '사람 판단 필요' 결론 직후 repository_dispatch orch-health).
 // 2026-12-11 진단: 순찰이 하루 1~3번만 돌고 계획 10개가 같은 이유로 멈췄는데, 주 1회 회고 말고는 아무도 몰랐다.
 // 그래서 등록된 모든 저장소를 짧게 본다(읽기만, AI 안 씀):
 //   - 열린 알림 Issue(orch:alert 같은 이유 반복 멈춤 · orch:setup 빠진 설정 · orch:token 토큰 문제) → 빨강
 //   - 지난 24시간 순찰 횟수(orchestrator.yml의 정기 실행·지킴이 호출) — 기대 72회, 절반 미만이면 빨강
 //   - 3시간 넘게 사람 판단을 기다리는 계획(orch:blocked) → 빨강(주인 멘션, 2.96.0 — 전엔 24시간 넘어야 노랑, 멘션 없음).
-//     2.193.0: PM이 '사람 판단 필요'로 결론 냈거나 처음부터 사람 몫인 중단(최종 PR·지워진 통합 브랜치·계획 형식 문제)은 바로 빨강(이미 orch:go로 재개해 차례를 기다리는 계획은 빼고), pm-unblock이 결론 직후 이 점검을 부름
+//     2.193.0: PM이 '사람 판단 필요'로 결론 냈거나·PM 자동 재개 3번을 다 썼거나·처음부터 사람 몫인 중단(최종 PR·지워진 통합 브랜치·계획 형식 문제)은
+//     3시간을 기다리지 않고 빨강. 사람이 이미 재개한 계획(orch:wait 차례 대기·orch:go를 붙였는데 아직 시작 전)과 PM이 이번 중단을 막 자동 재개한 계획은 빼고.
+//     pm-unblock은 '사람 판단 필요' 결론 직후 repository_dispatch orch-health로 이 점검을 부름(그 밖의 경우는 다음 정기 점검이 알림)
 //   - 지난 24시간 실행 실패(failure·startup_failure·timed_out) 3건 이상 → 노랑
 //   - 허브: 순찰 지킴이(keeper.yml)가 돌거나 기다리는 중이 아니면 빨강(일시정지 중이면 노랑)
 //   - 프로젝트 엔진 호출 파일이 허브 것(sync-engine이 쓸 글자)과 다르면 노랑 — 새 트리거·권한이 그 저장소에 안 닿음
@@ -18,7 +20,7 @@ import { pathToFileURL } from "node:url";
 import { client } from "./orch/github.mjs";
 import { projectCaller } from "./engine-callers.mjs";
 import { envViolations } from "./orch/doc-sync.mjs";
-import { runState, blockedMinutes, labelNames, readState as runStateOf, HUMAN_BLOCK_KINDS, isWaitingRun } from "./orch/core.mjs";
+import { runState, blockedMinutes, labelNames, readState as runStateOf, HUMAN_BLOCK_KINDS, isWaitingRun, LABELS } from "./orch/core.mjs";
 import { humanReason, MAX_AUTO_RESUMES } from "./orch/pm-unblock.mjs";
 import { isoTime, kstDay, kstHour, kst, KST_DAY_START_HOUR } from "./orch/iso-time.mjs";
 import { writeMarker, readMarker } from "./orch/markers.mjs";   // 2.159.0 표식 한 곳
@@ -353,8 +355,8 @@ export async function checkRepo(gh, repo, nowMs, { hub = false, paused = false, 
     out.blocked = [];
     for (const i of open.filter((x) => ["blocked", "parked"].includes(runState(x, nowMs)))) {
       const mins = blockedMinutes(i, nowMs);
-      // 사람이 이미 orch:go로 재개해 차례를 기다리는 계획(orch:wait — deferStart가 멈춤 표시를 남김)은 바로 알리지 않는다. 3시간 규칙은 그대로.
-      if (mins < WAIT_TELL_H * 60 && isWaitingRun(i)) continue;
+      // 사람이 이미 재개한 계획(orch:wait 차례 대기 — deferStart가 멈춤 표시를 남김, 또는 orch:go를 붙였는데 아직 시작 전)은 바로 알리지 않는다. 3시간 규칙은 그대로.
+      if (mins < WAIT_TELL_H * 60 && (isWaitingRun(i) || labelNames(i).includes(LABELS.go))) continue;   // orch:go를 붙였는데 엔진이 아직 시작 전인 계획도(#903 스스로 검수)
       let human = mins >= WAIT_TELL_H * 60 ? null : humanNow(i);
       if (mins < WAIT_TELL_H * 60 && !human) {
         const st = runStateOf(i.body, i.number);
