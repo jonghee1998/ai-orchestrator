@@ -41,7 +41,7 @@ export const RATE_LIMIT_RETRIES = 2;
  * 몫은 토큰 종류마다 따로라 한도 크기와 종류(core·graphql)로 나누고, 저장소 GITHUB_TOKEN으로 부른 것은 (저장소)를 붙인다
  * (2.240.0 — 둘 다 한도가 5000이라 한 줄에 섞여 어느 몫이 줄었는지 알 수 없었다). 어느 토큰인지는 tokenWho 한 곳이 토큰 앞 글자로 정한다.
  */
-export const tokenWho = (token) => (/^ghs_/.test(String(token ?? "")) ? "저장소" : null);   // ghs_ = 앱 설치 토큰(워크플로의 GITHUB_TOKEN)
+export const tokenWho = (token) => (!token ? "토큰 없음" : /^ghs_/.test(String(token)) ? "저장소" : null);   // ghs_ = 앱 설치 토큰(워크플로의 GITHUB_TOKEN)
 export function apiCounter() {
   const rows = new Map(), kinds = new Map();
   let same = 0;   // 2.224.0: 304(바뀐 것 없음) — 부른 횟수에는 세지만 몫은 쓰지 않음

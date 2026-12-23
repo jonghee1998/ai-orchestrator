@@ -401,8 +401,8 @@ test("2.240.0 호출 수 기록은 client와 직접 부르는 곳(주간 잠금 
   await client("ghp_b", "o/r", { counter }).patch("/issues/1", {});
   await client("ghs_a", "o/r", { counter }).get("/issues/1");   // 저장소 토큰만 쓰는 실행(계획 감사·건강검진 등)
   for (const tok of ["ghs_a", "ghs_a", "ghp_b", null]) countApi(tok, await fetch("x", { headers: { Authorization: `Bearer ${tok}` } }), counter);
-  assert.match(counter.line(), /6번 — core\/5000: 3번, 남은 몫 12 · core\/5000\(저장소\): 3번, 남은 몫 4900$/);
-  assert.deepEqual(["ghs_x", "ghp_x", "github_pat_x", "", null, undefined].map(tokenWho), ["저장소", null, null, null, null, null]);
+  assert.match(counter.line(), /6번 — core\/5000: 2번, 남은 몫 12 · core\/5000\(저장소\): 3번, 남은 몫 4900 · core\/5000\(토큰 없음\): 1번, 남은 몫 12$/);
+  assert.deepEqual(["ghs_x", "ghp_x", "github_pat_x", "", null, undefined].map(tokenWho), ["저장소", null, null, "토큰 없음", "토큰 없음", "토큰 없음"]);
 });
 
 test("2.240.0 [빈 값]·[되풀이] 저장소 토큰이 없거나 같으면 전과 같고, 토큰마다 앞의 값을 따로 둔다(304)", async () => {
@@ -422,14 +422,14 @@ test("2.240.0 엔진 상태 기계(main.mjs)의 쓰기 client가 저장소 토�
   assert.match(src, /const gh = \(\) => client\(env\.BOT_PAT, REPO, \{ readToken: env\.READ_TOKEN \}\);/);
   const seen = [], bare = [], dir = new URL("../../.github/workflows/", import.meta.url);
   // 시작할 때 주간 잠금을 읽는 스크립트(applyWeeklyLock, 부를 때마다 GET 8번)도 같이 본다: 저장소 토큰을 안 주면 그 읽기가 모두 BOT_PAT 몫이 된다
-  const locks = fs.readdirSync(new URL("./", import.meta.url)).filter((x) => x.endsWith(".mjs") && !x.endsWith(".test.mjs") && /^\s*applyWeeklyLock\(process\.env\)/m.test(fs.readFileSync(new URL(x, import.meta.url), "utf8"))).map((x) => x.slice(0, -4));
-  assert.ok(locks.includes("main") && locks.length >= 6, locks.join());
+  const locks = fs.readdirSync(new URL("./", import.meta.url)).filter((x) => x.endsWith(".mjs") && !x.endsWith(".test.mjs") && /^(?!\s*(?:\/\/|\*)).*\bapplyWeeklyLock\(process\.env\)/m.test(fs.readFileSync(new URL(x, import.meta.url), "utf8"))).map((x) => x.slice(0, -4));
+  assert.ok(locks.includes("main") && locks.includes("gate") && locks.length >= 7, locks.join());
   for (const f of fs.readdirSync(dir).filter((x) => x.endsWith(".yml"))) {
     for (const s of fs.readFileSync(new URL(f, dir), "utf8").split(/^      - /m)) {
-      const [, script, cmd] = /orch\/([\w-]+)\.mjs"? ([\w-]+)/.exec(s.replace(/^\s*#.*$/gm, "")) ?? [];
+      const [, script, cmd] = /^\s*(?:- )?(?:run: )?node \S*orch\/([\w-]+)\.mjs"? ([\w-]+)/m.exec(s.replace(/^\s*#.*$/gm, "")) ?? [];
       if (!locks.includes(script)) continue;
       if (script === "main") seen.push(cmd);
-      if (/^\s+BOT_PAT:/m.test(s) && !/^\s+(READ_TOKEN|GITHUB_TOKEN): \$\{\{ github\.token \}\}/m.test(s)) bare.push(`${f} ${script} ${cmd}`);
+      if (!/^\s+(READ_TOKEN|GITHUB_TOKEN): \$\{\{ github\.token \}\}/m.test(s)) bare.push(`${f} ${script} ${cmd}`);
       if (script === "main") assert.match(s, /READ_TOKEN: \$\{\{ github\.token \}\}/, `${f} ${cmd}`);
     }
   }

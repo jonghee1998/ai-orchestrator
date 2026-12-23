@@ -149,6 +149,8 @@ jobs:
         id: pm
         if: steps.prep.outputs.skip == 'false'
         run: node "$RUNNER_TEMP/orch/plan-next.mjs" claude
+        env:
+          READ_TOKEN: ${{ github.token }}   # 2.240.0: 주간 잠금 읽기는 저장소 몫으로
       - name: Model (plan-write, 모델 정책 models.mjs)
         id: model
         if: steps.prep.outputs.skip == 'false' && steps.prep.outputs.claude != 'false'
