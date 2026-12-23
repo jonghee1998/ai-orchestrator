@@ -46,12 +46,21 @@ const describe = (e: unknown) =>
     ? e.status === 401 ? "토큰 인증 실패" : e.status === 403 || e.status === 404 ? "권한 없음 또는 저장소 없음" : `GitHub 오류 ${e.status}`
     : "네트워크 오류";
 
+/** orch:wait 목록 한 쪽 크기. 이만큼 꽉 차면 다음 쪽이 있을 수 있어 오류로 본다. */
+const WAIT_PER_PAGE = 100;
+
 async function readRuns(f: Fetch, token: string, repo: string): Promise<OrchRun[]> {
-  const [open, done] = await Promise.all([
+  const [open, done, wait] = await Promise.all([
     call(f, token, "GET", `/repos/${repo}/issues?labels=orch:run&state=open&per_page=30`),
     call(f, token, "GET", `/repos/${repo}/issues?labels=orch:done&state=closed&per_page=20&sort=updated`),
+    call(f, token, "GET", `/repos/${repo}/issues?labels=orch:wait&state=open&per_page=${WAIT_PER_PAGE}`),
   ]);
-  const issues = [...(open as never[]), ...(done as never[])].filter((i: { pull_request?: unknown }) => !i.pull_request);
+  // orch:wait 계획은 승인 대기 목록에서도 빠지므로 여기서 놓치면 어디에도 안 보인다: 잘리거나 형식이 다르면 조용히 넘기지 않는다.
+  if (!Array.isArray(wait)) throw new GitHubError(500, "orch:wait: 목록이 배열이 아님");
+  if (wait.length >= WAIT_PER_PAGE) throw new GitHubError(500, "orch:wait: 목록이 꽉 차 다음 쪽이 있을 수 있음");
+  const seen = new Set((open as { number?: number }[]).map((i) => i.number));
+  const waiting = (wait as { number?: number }[]).filter((i) => !seen.has(i.number));
+  const issues = [...(open as never[]), ...waiting as never[], ...(done as never[])].filter((i: { pull_request?: unknown }) => !i.pull_request);
   return sortRuns(issues.map((i) => parseRun(repo, i)).filter((r): r is OrchRun => r !== null));
 }
 
