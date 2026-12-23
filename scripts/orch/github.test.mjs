@@ -3,7 +3,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 
 process.env.ORCH_RETRY_WAITS_MS = "0,0,0";
-const { client, RETRYABLE, rateLimitWaitMs, apiCounter } = await import("./github.mjs");
+const { client, RETRYABLE, rateLimitWaitMs, apiCounter, etagStore, ETAG_MAX_CHARS } = await import("./github.mjs");
 
 function fakeFetch(statuses) {
   const calls = [];
@@ -210,4 +210,68 @@ test("2.218.0 [재발 방지] GitHub API를 직접 fetch하는 곳은 호출마�
   }
   assert.deepEqual(missed, []);
   assert.ok(counted >= 6, `찾는 방법이 깨지지 않았는지(${counted})`);
+});
+
+/** 주소마다 { body, etag }를 주는 GitHub: 묻는 etag가 지금 것과 같으면 304(본문 없음). */
+function etagGitHub(db) {
+  const calls = [];
+  globalThis.fetch = async (url, init) => {
+    const p = new URL(url).pathname, ask = init.headers["If-None-Match"] ?? null, now = db[p];
+    calls.push({ p, method: init.method, ask, auth: init.headers.Authorization });
+    if (typeof now === "function") return now(ask);
+    if (!now) return new Response("{}", { status: 404, headers: { "content-type": "application/json" } });
+    const headers = { "content-type": now.type ?? "application/json", ...(now.etag ? { etag: now.etag } : {}), "x-ratelimit-limit": "5000", "x-ratelimit-remaining": "9", "x-ratelimit-resource": "core" };
+    return init.method === "GET" && ask && ask === now.etag ? new Response(null, { status: 304, headers }) : new Response(now.body, { status: 200, headers });
+  };
+  return calls;
+}
+
+test("2.224.0 같은 주소를 다시 읽으면 바뀌었는지만 물어 그대로면 앞의 값, 바뀌었으면 새 값 — 매번 GitHub에 묻는다", async () => {
+  const db = { "/repos/o/r/issues/1": { body: '{"n":1,"labels":["a"]}', etag: 'W/"1"' } }, calls = etagGitHub(db), counter = apiCounter(), etags = etagStore();
+  const gh = () => client("t", "o/r", { counter, etags });   // 엔진은 부를 때마다 새 client를 만든다
+  const first = await gh().get("/issues/1");
+  first.labels.push("고침");
+  assert.deepEqual(await gh().get("/issues/1"), { n: 1, labels: ["a"] }, "부른 쪽이 고친 값이 섞이지 않음");
+  db["/repos/o/r/issues/1"] = { body: '{"n":2}', etag: 'W/"2"' };
+  assert.deepEqual(await gh().get("/issues/1"), { n: 2 });
+  assert.deepEqual(await gh().get("/issues/1"), { n: 2 });
+  assert.deepEqual(calls.map((c) => c.ask), [null, 'W/"1"', 'W/"1"', 'W/"2"']);
+  assert.equal(counter.line(), "[github] API 호출 4번(2번은 그대로라 몫을 안 씀) — core/5000: 4번, 남은 몫 9");
+  // 목록(all)·글(json 아님)도 같음
+  db["/repos/o/r/x"] = { body: "[1,2]", etag: '"l"' };
+  assert.deepEqual([await gh().all("/x"), await gh().all("/x")], [[1, 2], [1, 2]]);
+  db["/repos/o/r/raw"] = { body: "글", etag: '"g"', type: "text/plain" };
+  assert.deepEqual([await gh().get("/raw"), await gh().get("/raw")], ["글", "글"]);
+});
+
+test("2.224.0 토큰이 다르거나 쓰기거나 etag가 없으면 전과 같고, 지워졌거나(404) 오류면 앞의 값을 쓰지 않는다", async () => {
+  const db = { "/repos/o/r/a": { body: "{}", etag: '"a"' }, "/repos/o/r/b": { body: "{}" } }, calls = etagGitHub(db), etags = etagStore(), c = (t) => client(t, "o/r", { etags, sleepFn: async () => {} });
+  await c("t1").get("/a"); await c("t2").get("/a"); await c("t1").patch("/a", { x: 1 }); await c("t1").get("/b"); await c("t1").get("/b");
+  assert.ok(calls.every((x) => x.ask === null), "다른 토큰·쓰기·etag 없음은 묻지 않음");
+  delete db["/repos/o/r/a"];
+  assert.equal(await c("t1").get("/a", { allow404: true }), null);
+  await assert.rejects(c("t1").get("/a"), /404/);
+  db["/repos/o/r/a"] = () => new Response("no", { status: 500 });
+  await assert.rejects(c("t1").get("/a"), /500/);
+  // 묻지 않았는데 304가 오면(이상한 응답) 값이 없으므로 실패
+  db["/repos/o/r/c"] = () => new Response(null, { status: 304 });
+  await assert.rejects(c("t1").get("/c"), /304/);
+  // 5xx 뒤 다시 시도에서도 바뀌었는지 묻고 앞의 값을 돌려준다
+  let n = 0;
+  db["/repos/o/r/d"] = (ask) => (n++ === 1 ? new Response("x", { status: 502 }) : ask === '"d"' ? new Response(null, { status: 304 }) : new Response('{"d":1}', { status: 200, headers: { "content-type": "application/json", etag: '"d"' } }));
+  assert.deepEqual([await c("t1").get("/d"), await c("t1").get("/d")], [{ d: 1 }, { d: 1 }]);
+  assert.equal(n, 3);
+});
+
+test("2.224.0 저장은 주소 300개·글 100만 자까지 — 넘으면 오래된 것부터 지우고, 큰 글은 저장하지 않는다", async () => {
+  const s = etagStore(2);
+  s.put("a", 1); s.put("b", 2); s.put("a", 3); s.put("c", 4);
+  assert.deepEqual([s.get("a"), s.get("b"), s.get("c"), s.size], [3, null, 4, 2]);
+  const big = JSON.stringify("가".repeat(ETAG_MAX_CHARS)), db = { "/repos/o/r/big": { body: '"작음"', etag: '"1"' } }, calls = etagGitHub(db), etags = etagStore(), gh = client("t", "o/r", { etags });
+  await gh.get("/big");
+  db["/repos/o/r/big"] = { body: big, etag: '"2"' };
+  assert.equal((await gh.get("/big")).length, ETAG_MAX_CHARS);
+  assert.equal(etags.size, 0, "앞에 저장한 작은 값도 지움");
+  await gh.get("/big");
+  assert.deepEqual(calls.map((c) => c.ask), [null, '"1"', null]);
 });
