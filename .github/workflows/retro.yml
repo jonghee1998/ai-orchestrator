@@ -26,6 +26,7 @@ jobs:
     permissions:
       contents: read
       issues: write
+      pull-requests: read   # 고치기 회차·모델은 PR 댓글에 있음 — 없으면 Issue 목록에서 PR이 빠져 늘 0으로 셈(2.232.0)
       actions: write   # 의견이 안 붙은 [idea]에 idea-review.yml 다시 걸기, 지킴이 기록 읽기
     outputs:
       skip: ${{ steps.prep.outputs.skip }}
