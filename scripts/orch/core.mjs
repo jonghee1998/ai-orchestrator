@@ -1589,7 +1589,7 @@ const stepBlock = (plan, step) => [
  * lanes (2.23.0, 동시 실행 run): { passed: 통과한 스텝 id, concurrent: 같은 run에서 동시에 진행 중인 다른 스텝 id }.
  * 동시 실행이면 '이전 스텝'은 id 순서가 아니라 실제로 통과해 run 브랜치에 들어간 스텝이다.
  */
-export function implementPrompt(plan, stepId, lanes = null) {
+export function implementPrompt(plan, stepId, lanes = null, { prior = [] } = {}) {
   const step = plan.steps.find((s) => s.id === stepId);
   // 2.143.0 화면 시안: 짧은 지시(경우 표·전체 테스트·자기 검수 절차 없음). 금지 문구 규칙은 그대로.
   if (plan.kind === MOCKUP_KIND) {
@@ -1607,8 +1607,76 @@ export function implementPrompt(plan, stepId, lanes = null) {
     ...stepBlock(plan, step),
     done.length ? `## 이전 스텝\n${done.join("\n")}` : "",
     parallel,
+    priorFindingsBlock(prior, { redo: true }),   // 2.190.0
     ...RULES(step),
   ].filter(Boolean).join("\n\n");
+}
+
+/**
+ * 2.190.0 [시간]: 앞 회차(지금 head가 아닌 커밋)와 앞 시도(다시 만들기 전 PR)의 검수 지적 — Codex 앱 인라인 지적과 엔진 검수 FAIL.
+ * 계기(퀀트 12-22 고치기 20번 분석): 고치기가 앞 회차에 고친 것을 다시 깨뜨린 2번(#634·#658 각각 PM 멈춤·다시 만들기), 다시 만든
+ * PR에 같은 지적이 되풀이된 2번(#660 → #662·#663). 고치기·다시 만들기 지시가 지금 커밋 지적만 받아 앞 지적을 몰랐다.
+ * sources: [{ prComments, comments, head? }] (PR마다, head가 있으면 그 커밋 지적은 뺌 — 지금 지적 절에 이미 있음).
+ * 같은 파일·줄·글 앞부분은 하나로, 많아도 PRIOR_MAX개. 믿을 수 있는 작성자 글만.
+ */
+export const PRIOR_MAX = 15;
+/** 2.190.0 검수 #888: Codex 앱 인라인 지적의 등급 배지 머리글(`**<sub><sub>![P2 Badge](…)</sub></sub> `)을 `[P2] `로 줄인다 — 머리글만 80자가 넘어 글 비교·300자 제한을 다 써 버렸다. */
+const stripBadge = (t) => String(t ?? "").replace(/^\s*\*\*<sub><sub>!\[(P\d) Badge\]\([^)]*\)<\/sub><\/sub>\s*/, (m, p) => `[${p}] `);
+export function priorFindings(sources, head = null) {
+  // 출처(PR) 순서 = 앞 시도 → 지금 PR, PR 안은 시각 순. 같은 지적(파일·줄·배지 뗀 글 전체)은 한 번. 많으면 가장 최근 PRIOR_MAX개(검수 #888: 오래된 쪽을 남기면
+  // 직전 회차 지적이 빠졌다). 잘린 수는 omitted로.
+  const all = [], seen = new Map();
+  for (const src of sources ?? []) {
+    const h = src?.head ?? head;
+    const items = [];
+    for (const c of src?.prComments ?? []) {
+      if (!isTrustedCodex(c?.user) || (h && (c.commit_id === h || c.original_commit_id === h))) continue;
+      items.push({ at: c.created_at ?? "", path: c.path, line: c.line ?? c.original_line, body: c.body, who: "Codex 앱" });
+    }
+    for (const c of src?.comments ?? []) {
+      if (!isTrustedActionsBot(c?.user)) continue;
+      const r = parseClaudeReview(c.body);
+      if (!r || r.verdict !== "FAIL" || (h && r.sha === h)) continue;
+      for (const f of r.findings ?? []) items.push({ at: c.created_at ?? "", path: f.path, line: f.line, body: f.body, who: r.reviewer === "codex" ? "Codex 검수" : "Claude 검수" });
+    }
+    items.sort((a, b) => (a.at < b.at ? -1 : a.at > b.at ? 1 : 0));   // 시각 모르면 ""로 앞에(정렬은 안정)
+    for (const f of items) {
+      const full = stripBadge(f.body).trim().replace(/\s+/g, " ");
+      if (!full) continue;
+      const key = `${f.path ?? ""}:${f.line ?? ""}:${full}`;
+      if (seen.has(key)) continue;
+      seen.set(key, true);
+      all.push({ path: f.path ?? null, line: f.line ?? null, body: full.slice(0, 300), who: f.who });
+    }
+  }
+  const out = all.slice(-PRIOR_MAX);
+  if (all.length > out.length) out.omitted = all.length - out.length;
+  return out;
+}
+
+/**
+ * 2.190.0: 앞 시도 PR로 쓸 PR인가 — 같은 갈래(ref), 이 저장소(repo, 모르면 통과), 이 run 시작(since) 뒤에 만든 것.
+ * 취소 뒤 다시 시작한 계획은 같은 갈래 이름을 다시 쓰므로 시작 전에 만든 옛 계획 PR(다른 지시로 받은 지적)은 뺀다.
+ * 시작 시각이나 PR 만든 시각을 모르면(깨진 값) 빼지 않는다(지금까지처럼 덤을 넣는 쪽). 딱 시작 시각에 만든 PR은 이 run 것.
+ */
+export function priorAttemptPr(p, { ref, repo = null, since = null } = {}) {
+  if (!p || p.head?.ref !== ref) return false;
+  if (repo && p.head?.repo?.full_name && p.head.repo.full_name !== repo) return false;
+  const s = Date.parse(since ?? ""), c = Date.parse(p.created_at ?? "");
+  return !(Number.isFinite(s) && Number.isFinite(c) && c < s);
+}
+
+/** 2.190.0: 앞 지적 목록을 고치기·다시 만들기 지시의 한 절로. 없으면 "". */
+export function priorFindingsBlock(prior, { redo = false } = {}) {
+  if (!prior?.length) return "";
+  const list = prior.map((x, i) => `${i + 1}. ${x.path ? `\`${x.path}${x.line ? `:${x.line}` : ""}\` — ` : ""}${x.body} (${x.who})`);
+  if (prior.omitted > 0) list.push(`(더 오래된 지적 ${prior.omitted}개는 줄여 뺐다 — 위는 가장 최근 ${prior.length}개)`);
+  return [
+    redo ? "## 앞 시도에서 받은 검수 지적(다시 만들기 전 PR — 같은 실수를 되풀이하지 말 것)" : "## 앞 회차 지적(앞 커밋에서 받은 것 — 이번 고치기로 다시 깨뜨리지 말 것)",
+    list.join("\n"),
+    "- 끝내기 전에 위 지적 하나하나가 지금 코드에서도 고쳐져 있는지 확인한다. 그 지적을 지키는 테스트가 아직 없으면 하나씩 더한다(고친 것이 다음 회차에 다시 깨지지 않게).",
+    "- 단, 스텝 지시(작업 설명·완료 기준)와 어긋나는 지적(앞 회차에 '지시와 어긋나 따르지 않음'으로 남긴 것 포함)은 따르지 않고 테스트도 더하지 않는다. 지시가 우선한다.",
+  ].join("\n");
 }
 
 /** 2.98.3: 같은 head에 검수 요청이 이미 기록돼 있는지(다른 잡이 먼저 보냄). key: codexReviewFor·claudeReviewFor. */
@@ -1626,7 +1694,7 @@ export const FIX_SPEC = "- 지적이 위 스텝 지시(작업 설명·완료 기
 /** 2.107.0: 검수 지적 하나하나를 경우 표의 경우로 — 같은 종류가 다음 회차에 또 나오지 않게, 지적마다 테스트를 먼저. */
 export const FIX_CASES = "- **지적을 경우로(2.107.0)**: 고치기 전에 `.orch/CASES.md`에 지적마다 경우 한 줄과 그 경우를 지키는 테스트 이름을 적고, 그 테스트를 먼저 써서 지금 코드에서 실패하는지 확인한 뒤 고친다. 같은 묶음(겹침·순서 두 방향·빈 값·읽기 실패)의 다른 경우도 같이 따져 표에 더한다.";
 
-export function fixPrompt(plan, stepId, { round, maxRetries, findings, reviewBodies, ciFailed, ciLog = null }) {
+export function fixPrompt(plan, stepId, { round, maxRetries, findings, reviewBodies, ciFailed, ciLog = null, prior = [] }) {
   const step = plan.steps.find((s) => s.id === stepId);
   const f = (findings ?? []).map((x, i) => `${i + 1}. \`${x.path}${x.line ? `:${x.line}` : ""}\` — ${x.body.trim()}`);
   const r = (reviewBodies ?? []).map((b) => b.trim()).filter(Boolean);
@@ -1639,6 +1707,7 @@ export function fixPrompt(plan, stepId, { round, maxRetries, findings, reviewBod
     ci.length ? `## 실패한 CI 체크\n${ci.join("\n")}\n${FIX_CI_LOCAL}` : "",
     ci.length && ciLog ? String(ciLog) : "",   // 2.165.0 실패한 검사 기록(엔진이 가져와 PR 댓글로 둔 것)
     !f.length && !r.length && !ci.length ? "## 지적 내용\n자동 수집된 지적이 없다. 완료 기준을 다시 점검하고 누락된 부분을 보완한다." : "",
+    priorFindingsBlock(prior),   // 2.190.0
     f.length || r.length ? FIX_CLASS : "",
     f.length || r.length ? FIX_SPEC : "",
     f.length || r.length ? (plan.kind === MOCKUP_KIND ? "" : FIX_CASES) : "",
