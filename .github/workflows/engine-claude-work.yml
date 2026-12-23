@@ -543,15 +543,15 @@ jobs:
           # 2.208.0: 명령 하나 3분, 길게 줘도 4분. 전에는 10분·15분이라 단계 제한(12분)보다 길어, 오래 도는 명령 하나가 검수를 통째로 버리게 했다
           BASH_DEFAULT_TIMEOUT_MS: '180000'
           BASH_MAX_TIMEOUT_MS: '240000'
-      - name: Tool time (미리 검수, 2.208.0)
-        if: always() && steps.prereview.outputs.run == 'true' && steps.codex_pre.outputs.ok != 'true'
-        continue-on-error: true
-        run: node "$RUNNER_TEMP/orch/tool-time.mjs" report "$RUNNER_TEMP/orch-tool-times-prereview.jsonl" "미리 검수"
       - name: Token use (step-review, 미리 검수)
         id: tokens_pre
         if: always() && steps.prereview.outputs.run == 'true' && steps.codex_pre.outputs.ok != 'true'
         continue-on-error: true
         run: node "$RUNNER_TEMP/orch/tokens.mjs" step-review "$RUNNER_TEMP/claude-execution-output.json"
+      - name: Tool time (미리 검수, 2.208.0)
+        if: always() && steps.prereview.outputs.run == 'true' && steps.codex_pre.outputs.ok != 'true'
+        continue-on-error: true
+        run: node "$RUNNER_TEMP/orch/tool-time.mjs" report "$RUNNER_TEMP/orch-tool-times-prereview.jsonl" "미리 검수"
       - name: Upload token record (미리 검수)
         if: always() && steps.tokens_pre.outputs.artifact != ''
         continue-on-error: true
