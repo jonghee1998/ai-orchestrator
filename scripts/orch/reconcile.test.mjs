@@ -5,7 +5,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { alertBody, alertSettled, SETTLED_NOTE } from "./repeat-guard.mjs";
-import { TIMERS, RULES, CATCH_ACTS, needs, reconcile, reconcileRepo, missedGo, planOpen, planNextBusy, stalePlan, cancelledState, staleRetries, STALE_PLAN_MARK, PLAN_RETRY_MAX, recoverMergedDue, finalSyncOverdue, parkedSince, laneIdle, LANE_HALTED } from "./reconcile.mjs";
+import { labelRepair, TIMERS, RULES, CATCH_ACTS, needs, reconcile, reconcileRepo, missedGo, planOpen, planNextBusy, stalePlan, cancelledState, staleRetries, STALE_PLAN_MARK, PLAN_RETRY_MAX, recoverMergedDue, finalSyncOverdue, parkedSince, laneIdle, LANE_HALTED } from "./reconcile.mjs";
 import * as C from "./core.mjs";
 
 const HUB = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..");
@@ -48,22 +48,22 @@ const CASES = {
   R6: [() => assert.deepEqual(run({ status: "implementing", requestedAt: ago(TIMERS.workPushedMin + 1) }, { workBusy: false, workEnded: false }), ["R6:recoverPushed"]),
        () => {
          assert.deepEqual(run({ status: "implementing", requestedAt: ago(TIMERS.workPushedMin + 1) }, { workBusy: true }), [], "실행 중이면 기다림");
-         assert.deepEqual(run({ status: "fixing", requestedAt: ago(TIMERS.workPushedMin + 1) }, { workBusy: false }), [], "수정은 R8만");
+         assert.deepEqual(run({ status: "fixing", requestedAt: ago(TIMERS.workPushedMin - 1) }, { workBusy: false }), []);
        }],
-  R7: [() => assert.deepEqual(run({ status: "implementing", requestedAt: ago(TIMERS.workPushedMin + 1) }, { workBusy: false, workEnded: true }), ["R6:recoverPushed", "R7:redispatch"]),
+  R7: [() => assert.deepEqual(run({ status: "implementing", requestedAt: ago(TIMERS.workPushedMin + 1) }, { workBusy: false, workEnded: true }), ["R6:recoverPushed", "R7:redispatch"]) ?? assert.deepEqual(run({ status: "fixing", requestedAt: ago(TIMERS.workPushedMin + 1) }, { workBusy: false, workEnded: true }), ["R6:recoverPushed", "R7:redispatch"], "수정도(2.210.0)"),
        () => {
          const st = { status: "implementing", requestedAt: ago(TIMERS.workPushedMin + 1), redispatchedAt: ago(1) };
          assert.deepEqual(run(st, { workBusy: false, workEnded: true }), ["R6:recoverPushed"], "한 번만");
          assert.deepEqual(needs(st, NOW), ["workBusy"], "다시 맡긴 뒤엔 끝난 실행을 읽지 않음");
        }],
   R8: [() => {
-         assert.deepEqual(run({ status: "fixing", requestedAt: ago(TIMERS.workIdleMin + 1) }, { workBusy: false }), ["R8:recoverPushed", "R8:block"]);
+         assert.deepEqual(run({ status: "fixing", requestedAt: ago(TIMERS.workIdleMin + 1) }, { workBusy: false }), ["R6:recoverPushed", "R8:block"]);
          assert.deepEqual(run({ status: "implementing", requestedAt: ago(TIMERS.workIdleMin + 1), redispatchedAt: ago(30) }, { workBusy: false }),
            ["R6:recoverPushed", "R8:block"], "회수는 한 번만 시도");
        },
        () => {
          assert.deepEqual(run({ status: "fixing", requestedAt: ago(TIMERS.workIdleMin + 1) }, { workBusy: true }), []);
-         assert.deepEqual(needs({ status: "fixing", requestedAt: ago(TIMERS.workIdleMin - 1) }, NOW), [], "75분 전엔 실행 목록도 읽지 않음");
+         assert.deepEqual(needs({ status: "fixing", requestedAt: ago(TIMERS.workPushedMin - 1) }, NOW), [], "10분 전엔 실행 목록도 읽지 않음");
        }],
   R9: [() => assert.deepEqual(run({ status: "awaiting_merge", finalPr: 9 }, { finalPr: { open: true, merged: false } }, { auto: true }), ["R9:autoFinal"]),
        () => assert.deepEqual(run({ status: "awaiting_merge", finalPr: 9 }, { finalPr: { open: true, merged: false } }, { auto: false }), ["R11:finalConflict"])],
@@ -248,6 +248,20 @@ const CASES = {
          no({ ...plan, updated_at: undefined }, {}, "바뀐 시각을 모르면 안 함");
        }],
   // 2.141.0 12-19 퀀트 #557·#558·#560·#562: 계획도 orch:pm도 아닌 PR로 직접 반영 → 엔진 검수·사파리 화면 검사·화면 시안이 안 따라감.
+  G12: [() => {
+         const is = (status, labels, extra = {}) => ({ number: 7, state: "open", user: { login: "o" }, labels, updated_at: ago(TIMERS.labelRepairMin), body: C.stateMarker({ v: 1, issue: 7, status }), ...extra }), fix = (...a) => labelRepair(is(...a), "o", NOW);
+         assert.deepEqual(fix("blocked", ["orch:run"]).add, ["orch:blocked"]);
+         for (const st of ["implementing", "fixing", "reviewing", "awaiting_merge", "finalizing", "rechecking"]) { assert.deepEqual(fix(st, []).add, ["orch:run"], st); assert.deepEqual(fix(st, ["orch:run", "orch:blocked"]).remove, ["orch:blocked"], st); }
+         assert.equal(fix("done", ["orch:run", "orch:done"]).act, "finish");
+       },
+       () => {
+         const is = (status, labels, extra = {}) => ({ number: 7, state: "open", user: { login: "o" }, labels, updated_at: ago(TIMERS.labelRepairMin), body: C.stateMarker({ v: 1, issue: 7, status }), ...extra }), fix = (...a) => labelRepair(is(...a), "o", NOW);
+         assert.equal(fix("implementing", ["orch:run"]), null); assert.equal(fix("blocked", ["orch:run", "orch:blocked"]), null); assert.equal(fix("cancelled", ["orch:run"]), null); assert.equal(fix("done", ["orch:done"]), null);
+         for (const l of ["orch:go", "orch:wait", "orch:cancel"]) assert.equal(fix("blocked", [l]), null, l);
+         for (const updated_at of [ago(TIMERS.labelRepairMin - 1), "", null, "어제"]) assert.equal(fix("blocked", ["orch:run"], { updated_at }), null, String(updated_at));
+         assert.equal(fix("blocked", [], { user: { login: "x" } }), null, "남의 글"); assert.equal(fix("blocked", [], { state: "closed" }), null); assert.equal(fix("blocked", [], { pull_request: {} }), null);
+         assert.equal(fix("blocked", [], { body: "상태 없음" }), null); assert.equal(fix("blocked", [], { number: 8 }), null, "다른 계획 본문을 복사한 글"); assert.equal(labelRepair(null, "o"), null); assert.equal(labelRepair(is("blocked", []), ""), null);
+       }],
   G11: [() => {
          assert.ok(rules(reconcileRepo({ watchOutside: true, hasToken: true })).includes("G11:outsideWork"), "순찰마다 봄");
          assert.ok(rules(reconcileRepo({ watchOutside: true, hasToken: true, gated: true, auto: false })).includes("G11:outsideWork"), "일시정지·수동 모드여도 알림은 함");
