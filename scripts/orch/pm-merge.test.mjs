@@ -304,7 +304,7 @@ test("2.199.0 [되풀이] PM PR 검수 지시: 첫 검수부터 끝 파일까지
 test("2.202.0 [되풀이] PM PR 검수 지시: 함수마다 넣어 본 것을 적고 찾은 문제의 옆자리도 해 보게 — 첫 검수와 수정 회차 모두, 끝 파일 규칙 바로 뒤", () => {
   const pr = { number: 5, title: "t", body: "b" };
   for (const p of [pmReviewPrompt(pr), pmReviewPrompt(pr, [{ path: "a", line: 1, body: "x" }], [{ sha: "ccccccc", path: "a.mjs", line: 1, body: "x" }])]) {
-    assert.ok(p.indexOf(PM_REVIEW_PROBES) > p.indexOf(PM_REVIEW_SWEEP));
+    assert.ok(p.includes(`${PM_REVIEW_SWEEP}\n\n${PM_REVIEW_PROBES}\n\n`));
     const shape = JSON.parse(/^\{"verdict".*$/m.exec(p)[0].replace('"PASS"|"FAIL"', '"PASS"'));
     assert.equal(probeNote(JSON.stringify(shape)), "함수별 확인 1곳.", "결과 틀에 적은 probes 모양을 엔진이 그대로 읽음");
   }

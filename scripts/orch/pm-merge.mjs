@@ -223,7 +223,7 @@ export const PM_REVIEW_PROBES = [
   "  4. 새 테스트는 이름이 말하는 일을 단언이 정말로 확인하는지 본다(이름과 반대로 동작해도 통과하면 지적).",
   "- **찾은 문제의 옆자리**: 지적을 하나 적을 때마다 같은 함수의 다른 길·다른 칸·반대쪽 조건에 같은 문제를 넣어 보고, 나오면 같이 적는다.",
 ].join("\n");
-/** 판정 파일의 probes → 검수 댓글에 붙일 한 줄. 표가 없으면 그렇다고 적는다(판정은 바꾸지 않음) — 놓친 수를 셀 때 지시를 따랐는지 가른다. */
+/** 판정 파일의 probes → 검수 댓글의 요약 끝에 붙일 한 줄. 표가 없으면 그렇다고 적는다(판정은 바꾸지 않음) — 놓친 수를 셀 때 지시를 따랐는지 가른다. */
 export function probeNote(text) {
   const list = C.parseAiJson(text)?.probes;
   const done = new Set((Array.isArray(list) ? list : []).filter((p) => Array.isArray(p?.tried) && p.tried.some((t) => String(t ?? "").trim())).map((p) => String(p.at ?? "").trim()).filter(Boolean));

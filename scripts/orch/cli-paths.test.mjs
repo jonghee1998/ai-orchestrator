@@ -181,7 +181,7 @@ test("경로 점검(12-13) K8: pm-merge run — CI 통과·Codex 지적 없는 o
   assert.ok(sent(r.calls, "GET", /^\/pulls$/)[0].query.includes("base=main"));
 });
 
-test("2.202.0 [경로·실패·없음·잘림] pm-merge review-publish 실제 실행: 확인한 함수 수를 댓글 끝에 적고, 표가 없어도 판정은 그대로, 못 읽는 판정은 예전처럼 ERROR", () => {
+test("2.202.0 [경로·실패·없음·잘림] pm-merge review-publish 실제 실행: 확인한 함수 수를 요약 끝에 적고, 표가 없어도 판정은 그대로, 못 읽는 판정은 예전처럼 ERROR", () => {
   const sha = "c".repeat(40), f = [{ path: "a.mjs", line: 1, body: "틀림" }];
   const run = (file) => {
     const r = runCli("pm-merge.mjs", ["review-publish"], [{ method: "POST", path: "^/issues/5/comments$", status: 201, body: {} }], { files: file == null ? {} : { ".orch/REVIEW.json": file }, env: { PR: "5", SHA: sha, READ_TOKEN: "t", RUN_URL: "u", GITHUB_REPOSITORY: "o/r" } });
