@@ -71,7 +71,7 @@ test("approvePlan: a pending plan with the same hash gets exactly one orch:go la
 });
 
 test("approvePlan: an Issue already running (orch:run) is not_pending and gets no label", async () => {
-  for (const l of ["orch:run", "orch:go", "orch:done"]) {
+  for (const l of ["orch:run", "orch:go", "orch:done", "orch:wait"]) {
     const g = fakeGitHub(issue({ labels: [{ name: l }] }));
     assert.deepEqual(await approvePlan(REPO, 7, H, ENV, g.f), { ok: false, error: "not_pending" }, l);
     assert.equal(g.writes().length, 0, l);
@@ -98,6 +98,59 @@ test("approvePlan: no write token → GitHubError 503 and no GitHub request; lab
   assert.equal(g.calls.length, 0);
   const bad = fakeGitHub(issue(), [], { labelStatus: 403 });
   await assert.rejects(approvePlan(REPO, 7, H, ENV, bad.f), (e) => e instanceof GitHubError && e.status === 403);
+});
+
+// ---------------------------------------------------------------- readRepo: orch:wait 계획 (2.191.1)
+
+const waitIssue = (n: number, extra: object = {}) => ({ ...issue({ number: n, labels: [{ name: "orch:wait" }] }), ...extra });
+/** orch:run / orch:wait 목록만 정해 주는 가짜 GitHub. 나머지 조회는 빈 목록·404. */
+function fakeLists(run: unknown, wait: { status?: number; body: unknown }) {
+  const calls: string[] = [];
+  const f = (async (url: string | URL) => {
+    const u = new URL(String(url));
+    calls.push(u.pathname + u.search);
+    const json = (s: number, b: unknown) => new Response(JSON.stringify(b), { status: s });
+    if (u.pathname === `/repos/${REPO}/issues` && u.searchParams.get("labels") === "orch:run") return json(200, run);
+    if (u.pathname === `/repos/${REPO}/issues` && u.searchParams.get("labels") === "orch:wait") return json(wait.status ?? 200, wait.body);
+    if (u.pathname === `/repos/${REPO}/issues`) return json(200, []);
+    // 다른 읽기는 모두 성공(또는 정상 '없음' 404)이라, complete가 false면 orch:wait 때문임.
+    if (u.pathname === `/repos/${REPO}/actions/variables`) return json(200, { total_count: 0, variables: [] });
+    if (u.pathname === `/repos/${REPO}/actions/runs`) return json(200, { workflow_runs: [] });
+    if (u.pathname === `/repos/${REPO}`) return json(200, {});
+    return json(404, {});
+  }) as typeof fetch;
+  return { f, calls };
+}
+
+test("readRepo: orch:wait 계획을 작업으로 읽는다(시작 대기, 한 번만, PR 제외, 빈 목록이면 전과 같음)", async () => {
+  const running = { ...issue({ number: 5, labels: [{ name: "orch:run" }, { name: "orch:wait" }] }) };
+  const g = fakeLists([running], { body: [waitIssue(7), waitIssue(5), waitIssue(9, { pull_request: {} })] });
+  const v = await readRepo(REPO, ENV, g.f);
+  assert.equal(v.runsError, null);
+  assert.deepEqual(v.runs.map((r) => [r.number, r.status]).sort(), [[5, "waiting"], [7, "waiting"]], "orch:wait만 있는 7이 한 번, 5는 한 번만, PR 9는 뺌");
+  assert.deepEqual(v.plans, [], "orch:wait는 승인 대기 목록에 없음");
+  assert.ok(g.calls.includes(`/repos/${REPO}/issues?labels=orch:wait&state=open&per_page=100`));
+  const none = await readRepo(REPO, ENV, fakeLists([running], { body: [] }).f);
+  assert.deepEqual(none.runs.map((r) => r.number), [5]);
+  assert.equal(none.runsError, null);
+});
+
+test("readRepo: orch:wait 조회 실패·배열 아님·꽉 참은 runsError로 드러난다", async () => {
+  const wait100 = Array.from({ length: 100 }, (_, i) => waitIssue(1000 + i));
+  assert.equal((await readRepoDetailed(REPO, ENV, fakeLists([], { body: [] }).f)).complete, true, "기준: 다른 읽기는 모두 성공");
+  for (const [name, w] of [["500", { status: 500, body: {} }], ["객체", { body: { message: "x" } }], ["100개", { body: wait100 }]] as const) {
+    resetRepoCacheForTest();
+    const d = await readRepoDetailed(REPO, ENV, fakeLists([], w).f);
+    assert.notEqual(d.view.runsError, null, name);
+    assert.equal(d.complete, false, name);
+    assert.deepEqual(d.view.runs, [], `${name}: 읽은 만큼만 보여 주지 않음`);
+  }
+});
+
+test("readRepo: orch:wait 99개는 오류 없이 모두 나온다", async () => {
+  const d = await readRepoDetailed(REPO, ENV, fakeLists([], { body: Array.from({ length: 99 }, (_, i) => waitIssue(1000 + i)) }).f);
+  assert.equal(d.view.runsError, null);
+  assert.equal(d.view.runs.length, 99);
 });
 
 // ---------------------------------------------------------------- createIdea

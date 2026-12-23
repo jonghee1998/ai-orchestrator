@@ -117,9 +117,16 @@ export function parseRun(repo: string, issue: IssueLike): OrchRun | null {
   const plan = parseJson(PLAN_RE.exec(body)?.[1]);
   const steps = Array.isArray(plan?.steps) ? (plan!.steps as unknown[]) : null;
   if (!plan || !steps || !str(plan.goal)) return null;
-  const st = lastState(body);
-  const raw = st && st.v === 1 ? str(st.status) : null;
-  const status: OrchStatus = doneByLabel(issue) ? "done" : raw && STATUSES.has(raw) ? (raw as OrchStatus) : "waiting";
+  // 엔진 markers.mjs planState: 마지막 유효 표식을 고른 뒤 issue 번호를 비교한다(다르면 앞 표식으로 돌아가지 않고 상태 없음).
+  const found = lastState(body);
+  const written = found && found.issue != null && Number(found.issue) !== Number(issue.number) ? null : found;
+  const raw = written && written.v === 1 ? str(written.status) : null;
+  const shown: OrchStatus = doneByLabel(issue) ? "done" : raw && STATUSES.has(raw) ? (raw as OrchStatus) : "waiting";
+  // 엔진 main.mjs liveState: orch:wait(앞 계획·알림을 기다리는 중)인 열린 Issue에서 상태가 없음·취소·완료면 아직 시작 전이다.
+  const notStarted = issue.state === "open" && !issue.pull_request && (issue.labels ?? []).some((l) => l?.name === "orch:wait")
+    && (shown === "waiting" || shown === "cancelled" || shown === "done");
+  const status: OrchStatus = notStarted ? "waiting" : shown;
+  const st = notStarted ? null : written;
   const passedMap = obj(st?.passed) ?? {};
   const curStep = num(st?.step);
   // 2.23.0: 병렬 run은 st.lanes의 키가 지금 진행 중인 스텝들이다.
@@ -147,7 +154,8 @@ export function parseRun(repo: string, issue: IssueLike): OrchRun | null {
   const pr = num(st?.pr);
   const needsUser = status === "blocked" || status === "awaiting_merge";
   const next =
-    status === "waiting" ? "계획 확인 후 orch:go 라벨을 붙이면 시작"
+    status === "waiting" && notStarted ? "앞 계획이나 알림이 정리되면 자동으로 시작 (이유는 계획 Issue 댓글)"
+    : status === "waiting" ? "계획 확인 후 orch:go 라벨을 붙이면 시작"
     : status === "blocked" ? "사유 확인 후 orch:go(재개) 또는 orch:cancel"
     : status === "awaiting_merge" ? `완공 보고서 확인 후 반영 (최종 PR #${finalPr ?? "?"})`
     : held ? "스위치가 켜지면 자동으로 이어감"
