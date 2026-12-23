@@ -163,7 +163,9 @@ export function ruleChecks({ rules, sections, sinceMs, untilMs, facts = {} }) {
       const judged = week.filter((s) => s.heads.has("지침 준수"));
       if (!judged.length) { bad("이번 주 지침 준수 판정(weekly-review.md `### 지침 준수`)이 없음"); continue; }
       const seen = new Set(judged.flatMap((s) => s.verdicts.map((v) => v.id)));
-      const miss = (rules ?? []).filter((x) => !(x.until && x.until < since) && !seen.has(x.id)).map((x) => x.id);
+      // 2.232.0: 판정한 날보다 늦게 받은 지침은 그 판정에 있을 수 없다(12-20 판정에 12-22 지침 R29가 빠졌다고 셈)
+      const judgedOn = judged.map((s) => s.date).sort().at(-1);
+      const miss = (rules ?? []).filter((x) => !(x.until && x.until < since) && !(x.date > judgedOn) && !seen.has(x.id)).map((x) => x.id);
       if (miss.length) bad(`지침 준수 판정에서 빠진 지침: ${miss.join(", ")}`);
     }
     else if (kind === "점검-양식") {

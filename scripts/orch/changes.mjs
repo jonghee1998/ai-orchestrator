@@ -224,14 +224,24 @@ export function takenVersions(root = ".") {
   return [...names.map((n) => changeVersionOf(`${CHANGES_DIR}/${n}`)), old].filter(Boolean);
 }
 
-/** 열린 PR들이 쓴 번호(gh가 있을 때만). 못 읽으면 null — 부르는 쪽이 알린다. */
-function openPrVersions() {
+/** 열린 PR들이 쓴 번호 [{ pr, branch, version }](gh가 있을 때만). 못 읽으면 null — 부르는 쪽이 알린다. */
+export function openPrVersions(cwd = ".") {
   try {
-    const gh = (p, q) => execFileSync("gh", ["api", p, "--jq", q], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"], timeout: 30_000 }).split("\n").filter(Boolean);
-    const repo = execFileSync("git", ["config", "--get", "remote.origin.url"], { encoding: "utf8" }).trim().replace(/\.git$/, "").split(/[/:]/).slice(-2).join("/");
-    return gh(`repos/${repo}/pulls?state=open&per_page=100`, ".[].number")
-      .flatMap((n) => gh(`repos/${repo}/pulls/${n}/files?per_page=100`, ".[].filename")).map(changeVersionOf).filter(Boolean);
+    const gh = (p, q) => execFileSync("gh", ["api", p, "--jq", q], { cwd, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"], timeout: 30_000 }).split("\n").filter(Boolean);
+    const repo = execFileSync("git", ["config", "--get", "remote.origin.url"], { cwd, encoding: "utf8" }).trim().replace(/\.git$/, "").split(/[/:]/).slice(-2).join("/");
+    return gh(`repos/${repo}/pulls?state=open&per_page=100`, '.[] | "\\(.number) \\(.head.ref)"').map((l) => l.split(" "))
+      .flatMap(([n, branch]) => gh(`repos/${repo}/pulls/${n}/files?per_page=100`, '.[] | select(.status == "added") | .filename')
+        .map((f) => ({ pr: Number(n), branch, version: changeVersionOf(f) })).filter((x) => x.version));
   } catch { return null; }
+}
+
+/**
+ * 2.232.0: 이번에 더한 번호 중 먼저 열린 다른 PR이 이미 쓴 것. 12-24 새벽 한 시간에 세 번, 같은 번호의 다른 PR이 먼저 합쳐져 검수를 통과한 PR이
+ * 충돌로 다시 검수받았다. 내 PR이 더 먼저 열렸으면 번호를 지킨다(나중 PR이 바꿈). 이 갈래의 PR과 이 갈래로 들어가는 스텝 PR은 뺀다.
+ */
+export function versionClashes(own, open, branch) {
+  const mine = (open ?? []).find((x) => x.branch === branch)?.pr ?? Infinity;
+  return (open ?? []).filter((x) => x.branch !== branch && !x.branch.startsWith(`${branch}-step-`) && x.pr < mine && (own ?? []).includes(x.version));
 }
 
 function main([cmd, arg]) {
@@ -242,7 +252,7 @@ function main([cmd, arg]) {
     try { mainNames = execFileSync("git", ["ls-tree", "--name-only", "origin/main", `${CHANGES_DIR}/`], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }).split("\n").map(changeVersionOf).filter(Boolean); } catch { /* 저장소 밖 */ }
     const open = openPrVersions();
     if (open == null) console.error("⚠️ 열린 PR을 못 읽어 main과 지금 폴더의 번호만 봤음");
-    return console.log(nextVersion([...takenVersions("."), ...mainNames, ...(open ?? [])], arg));
+    return console.log(nextVersion([...takenVersions("."), ...mainNames, ...(open ?? []).map((x) => x.version)], arg));
   }
   if (cmd === "list") {
     const { changes, errors } = readChanges(".");

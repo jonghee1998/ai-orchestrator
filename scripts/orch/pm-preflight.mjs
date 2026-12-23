@@ -22,7 +22,7 @@ import { impactViolations, partialDocs, waivedFiles, ARCH_WAIVER_RE } from "./do
 import { addedLinesByFile, wordingHits, wordingMessages, longDotChunks } from "./wording.mjs";
 import { isTestPath, isNodeTest } from "./test-files.mjs";
 import { CI_PASSED_LINE, pmReviewPrompt } from "./pm-merge.mjs";
-import { changeErrors, cmpVersion, isChangePath, maxVersion, takenVersions, CHANGES_DIR, PATCH_NOTES_FILE } from "./changes.mjs";
+import { changeErrors, cmpVersion, isChangePath, maxVersion, takenVersions, openPrVersions, versionClashes, CHANGES_DIR, PATCH_NOTES_FILE } from "./changes.mjs";
 import { parseCases, checkCases, summaryNote, isCodeFile, diffCodeLines, stickySites, shapeSites, CASES_FILE, notOwnCode } from "./case-check.mjs";
 
 /**
@@ -119,7 +119,7 @@ function sh(cwd, cmd, args, opts = {}) {
  * 검사 전부. 돌려주는 값: {ok, line, details[]}. details는 사람이 읽는 줄(실패 이유 포함).
  * cwd: 저장소 뿌리, base: 비교 기준, run: 테스트를 실제로 돌리나.
  */
-export function runPreflight({ cwd = process.cwd(), base = "origin/main", run = true, fetch = true, log = () => {}, casesFile = null } = {}) {
+export function runPreflight({ cwd = process.cwd(), base = "origin/main", run = true, fetch = true, log = () => {}, casesFile = null, openVersions = openPrVersions } = {}) {
   const git = (...a) => sh(cwd, "git", a);
   const details = [];
   const parts = [];
@@ -229,6 +229,12 @@ export function runPreflight({ cwd = process.cwd(), base = "origin/main", run = 
     const lines = Object.entries(addedLinesByFile(git("diff", "-U0", `${mb}...HEAD`, "--", "*.md", "*.mjs", "*.yml", "*.ts", "*.tsx"))).filter(([f]) => !isTestFile(f)).flatMap(([, l]) => l);
     const stray = strayVersions(lines, takenVersions(cwd), cr.added.map((c) => c.version));
     if (stray.length) cr.errors.push(`기록에 없는 새 번호를 적음: ${stray.join(", ")} — 이번 변경 번호(${cr.added.map((c) => c.version).join(", ") || "없음"})로 고치기`);
+    if (cr.added.length && fetch) {   // 2.232.0
+      const open = openVersions(cwd), names = cr.added.map((c) => c.version);
+      if (open == null) details.push("⚠️ 열린 PR을 못 읽어 같은 번호를 쓰는 PR이 있는지 확인하지 못함");
+      for (const x of versionClashes(names, open, (() => { try { return git("branch", "--show-current"); } catch { return ""; } })()))
+        cr.errors.push(`열린 PR #${x.pr}도 번호 ${x.version}을 씀(먼저 합쳐지면 충돌해 다시 검수) — \`node scripts/orch/changes.mjs next\`로 새 번호를 받아 파일 이름과 version을 바꾸기`);
+    }
     if (cr.errors.length) fail(`변경 기록 ${cr.errors.length}건`, cr.errors.map((m) => `❌ ${m}`));
     else parts.push(cr.added.length ? `변경 기록 ${cr.added.map((c) => c.version).join(", ")}` : "변경 기록 없음");
   }

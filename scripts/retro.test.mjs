@@ -471,7 +471,7 @@ test("loadActions asks per status (avoids the 1000-run cap) plus patrol events; 
   const asked = [];
   const gh = { all: async (p) => { asked.push(p); if (p.includes("event=repository_dispatch")) throw Object.assign(new Error("nf"), { status: 404 }); return p.includes("status=failure") ? [{ id: 1, name: "ci", path: "x/ci.yml", event: "push", conclusion: "failure", created_at: W.since, html_url: "u", extra: "dropped" }] : []; } };
   const runs = await loadActions(gh, W.since, W.until);
-  assert.deepEqual([...runs], [{ id: 1, name: "ci", path: "x/ci.yml", event: "push", conclusion: "failure", created_at: W.since, html_url: "u" }]);
+  assert.deepEqual([...runs], [{ id: 1, name: "ci", path: "x/ci.yml", event: "push", conclusion: "failure", created_at: W.since, html_url: "u", workflow_id: undefined, head_branch: undefined }]);
   assert.deepEqual(runs.missing, [], "nothing unread");
   assert.equal(asked.filter((p) => p.startsWith("/actions/runs?status=")).length, 4);
   assert.ok(asked.every((p) => p.includes(`created=${encodeURIComponent(`${W.since}..${W.until}`)}`)));
@@ -696,6 +696,25 @@ test("review fix: an unreadable idea stays in the total as '못 읽음' and the 
   assert.equal(st.adoption.zeroWeeks, 1, "saved state keeps the streak");
   // 읽은 것 중 반영이 있으면 못 읽은 게 있어도 연속은 끊긴다
   assert.equal(adoptionOf("w", [{ number: 1, state: "closed", state_reason: "completed" }, { number: 2, unknown: true }], { zeroWeeks: 3 }).zeroWeeks, 0);
+});
+
+test("2.232.0 [실패·없음·경계] 회고 실행 실패: 그 뒤 다시 성공한 것은 경고에서 빼고(순찰 수는 그대로), 회복을 못 물으면 실패로 남김, PR을 하나도 못 읽으면 0이 아니라 '모름'", async () => {
+  const { loadRepo } = await import("./retro.mjs");
+  const at = (h) => new Date(Date.parse(W.since) + h * 3600000).toISOString();
+  const run = (id, h, extra = {}) => ({ id, name: "ci", path: ".github/workflows/ci.yml", event: "push", conclusion: "failure", created_at: at(h), html_url: `u${id}`, workflow_id: 7, head_branch: "main", ...extra });
+  const fails = [run(1, 1), run(2, 2), run(3, 3), run(4, 10), run(5, 11), run(6, 12, { name: "orchestrator", path: ".github/workflows/orchestrator.yml", event: "schedule" })];
+  const done = { number: 1, title: "[plan] x", comments: 1, html_url: "i1" }, by = { login: "o", id: 1, type: "User" };
+  const mk = (ok, items = [done]) => () => ({
+    all: async (p) => p.includes("status=failure") ? fails : p.startsWith("/issues?") ? items.map((i) => ({ ...i })) : p.includes("/comments") ? [{ created_at: W.since, body: "<!-- orch:log -->\n🏁 끝", user: by }] : [],
+    get: async () => { if (!ok) throw Object.assign(new Error("x"), { status: 500 }); return { workflow_runs: [{ workflow_id: 7, head_branch: "main", conclusion: "success", created_at: at(10) }] }; },
+  });
+  const a = await loadRepo("t", "o/r", W.since, W.until, mk(true));
+  assert.deepEqual([a.actions.fixed, a.actions.open, a.actions.patrol.runs, a.actions.failed.ci], [3, { ci: 2, orchestrator: 1 }, 1, 5], "같은 시각의 성공(4번)은 회복으로 안 침");
+  assert.match(opsWarnings([a]).join("\n"), /실행 실패 3건\(그 뒤 다시 성공한 3건 뺌\) \(ci 2, orchestrator 1/);
+  const b = await loadRepo("t", "o/r", W.since, W.until, mk(false)); assert.equal(b.actions.fixed, 0); assert.match(opsWarnings([b]).join("\n"), /실행 실패 6건 \(/);
+  assert.equal(a.runsDone, 1); assert.match(opsWarnings([a]).join("\n"), /PR을 하나도 못 읽음/);
+  const c = await loadRepo("t", "o/r", W.since, W.until, mk(true, [done, { number: 2, title: "p", comments: 0, pull_request: {} }])); assert.equal(c.noPrs, undefined);
+  const wf = fs.readFileSync(new URL("../.github/workflows/retro.yml", import.meta.url), "utf8"); assert.match(wf.slice(0, wf.indexOf("outputs:")), /pull-requests: read/);
 });
 
 test("review fix: a status or patrol query that hits the 1000-run cap is flagged '일부만 집계'", async () => {

@@ -118,6 +118,9 @@ test("ruleChecks: 일요일 지침 준수 점검(R14) — 판정 칸이 없거�
   const miss = ruleChecks({ rules, sections: parseReview(all("R9")), sinceMs: since, untilMs: until, facts });
   assert.deepEqual(miss.violations.map((v) => v.id), ["R14"]);
   assert.match(miss.violations[0].why, /R9/);
+  // 2.232.0 [경계]: 판정한 날보다 늦게 받은 지침은 빠져도 되고, 같은 날 받은 것은 판정해야 함
+  const plus = (date) => ruleChecks({ rules: parseRules(RULES + "| R14 | 일정 | 매주 지침 준수 점검 | 2026-12-11 | - | 판정 | 자동:준수-점검 |\n" + `| R99 | 방식 | 새 지침 | ${date} | - | - | 수동 |\n`), sections: parseReview(all("")), sinceMs: since, untilMs: until, facts }).violations;
+  assert.deepEqual(plus("2026-12-13"), []); assert.match(plus("2026-12-12")[0].why, /R99/);
   // 기한 지난 일정(R2)은 판정에서 빠져도 됨
   const later = ruleChecks({ rules, sections: parseReview(all("R2").replace("2026-12-12", "2026-12-19")), sinceMs: since + 7 * DAY, untilMs: until + 7 * DAY, facts });
   assert.deepEqual(later.violations, []);

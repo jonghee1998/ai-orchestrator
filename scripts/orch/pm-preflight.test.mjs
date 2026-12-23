@@ -5,7 +5,7 @@ import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { execFileSync, spawnSync } from "node:child_process";
-import { cmpVersion, topPatchVersion } from "./changes.mjs";
+import { cmpVersion, topPatchVersion, versionClashes } from "./changes.mjs";
 import { shownLines, testsReferencing, isTestFile, isNodeTest, preflightLine, hasPreflightLine, runPreflight, LINE_PREFIX, orchWorkFiles, TS_BUILD_DIR, strayVersions, selfReviewPrompt } from "./pm-preflight.mjs";
 
 test("2.106.0 pm-preflight 버전 비교·패치노트 맨 위 버전", () => {
@@ -313,6 +313,15 @@ test("2.204.0 [경로·빈 값] 올리기 전 검수 지시: 합치기 전 검�
     assert.ok(!fs.readdirSync(dir).some((f) => f.startsWith("--")));
   } finally { fs.rmSync(dir, { recursive: true, force: true }); }
 });
+test("2.232.0 [겹침·순서·없음] 먼저 열린 다른 PR이 쓴 번호면 알려 주고, 내가 먼저 열었거나 내 갈래의 스텝 PR이면 조용함", () => {
+  const open = [{ pr: 5, branch: "a", version: "2.1.0" }, { pr: 9, branch: "me", version: "2.1.0" }, { pr: 10, branch: "b", version: "2.1.0" }, { pr: 7, branch: "me-step-1", version: "2.1.0" }];
+  const hit = (own, list, branch) => versionClashes(own, list, branch).map((x) => x.pr);
+  assert.deepEqual(hit(["2.1.0"], open, "me"), [5], "먼저 열린 것만 — 나중에 열린 쪽이 바꿈"); assert.deepEqual(hit(["2.1.0"], open, "a"), []);
+  assert.deepEqual(hit(["2.1.0"], open, "new"), [5, 9, 10, 7], "아직 안 올린 갈래는 모두에게 양보"); assert.deepEqual(hit(["2.2.0"], open, "me"), []);
+  for (const none of [null, undefined, []]) assert.deepEqual(hit(["2.1.0"], none, "me"), []);
+  const src = fs.readFileSync(new URL("./pm-preflight.mjs", import.meta.url), "utf8"); assert.match(src, /versionClashes\(names, open/);
+});
+
 test("2.204.0 [겹침] strayVersions: 번호를 다시 받으며 안 고친 옛 새 번호를 잡고, 옛 번호·이번 번호·이미 있는 번호는 통과(#914 매뉴얼 2.195.0)", () => {
   const known = ["2.193.0", "2.194.0", "2.196.0"], own = ["2.196.0"];
   assert.deepEqual(strayVersions(["변경 기록(엔진 2.195.0)", "엔진 2.196.0부터", "엔진 2.90.2 때", "상황판 v2.201.1"], known, own), ["2.195.0", "2.201.1"]);
