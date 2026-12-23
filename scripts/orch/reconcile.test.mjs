@@ -43,7 +43,7 @@ const CASES = {
          assert.deepEqual(reconcile({ status: "fixing", held: { mode: "fix" } }, {}, { nowMs: NOW }), [{ rule: "R5", act: "dispatch", mode: "fix" }]);
          assert.deepEqual(reconcile({ status: "implementing", held: { mode: "implement" } }, {}, { nowMs: NOW }), [{ rule: "R5", act: "dispatch", mode: "implement" }]);
          assert.deepEqual(needs({ status: "implementing", held: { mode: "implement" }, requestedAt: ago(999) }, NOW), [], "보류 중엔 실행 목록을 읽지 않음");
-         // 2.205.0: Claude 검수 한도 대기(reviewing + held.mode review·recheck)는 R5로 구현·수정을 다시 맡기지 않음
+         // 2.208.0: Claude 검수 한도 대기(reviewing + held.mode review·recheck)는 R5로 구현·수정을 다시 맡기지 않음
          for (const status of ["reviewing", "rechecking"]) for (const mode of ["review", "recheck"])
            assert.ok(!reconcile({ status, pr: 5, held: { mode, reason: "Claude 사용량 한도", until: new Date(NOW + 3600e3).toISOString() } }, { review: { ...H, held: true } }, { nowMs: NOW }).some((a) => a.rule === "R5"), `${status}/${mode}`);
        },

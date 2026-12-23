@@ -179,7 +179,7 @@ const LANE_KEYS = ["status", "attempt", "retries", "pr", "requestedAt", "redispa
   // 2.165.0 fixNote: 검사 기록·시안 이유도 레인마다 — 다른 레인의 기록이 고치기 지시에 섞이지 않게
   // 2.166.0 dispatchedAt: 이 스텝 작업을 마지막으로 새로 맡긴 시각 — 이보다 먼저 만들어진 실행의 결과는 낡음
   "ciRerunFor", "fixNote", "dispatchedAt",
-  // 2.205.0 codexFallbackWhy·codexRetryFor: Claude로 넘긴 까닭과 'Codex가 먼저 풀려 다시 부름' 표시도 커밋(레인)마다 — 덮어쓰면 레인끼리 번갈아 되풀이
+  // 2.208.0 codexFallbackWhy·codexRetryFor: Claude로 넘긴 까닭과 'Codex가 먼저 풀려 다시 부름' 표시도 커밋(레인)마다 — 덮어쓰면 레인끼리 번갈아 되풀이
   "codexFallbackWhy", "codexRetryFor"];
 /** run 단위 상태: 레인 상태보다 우선한다. */
 const RUN_STATUSES = R.LANE_HALTED;   // run 전체 상태: 레인 상태보다 앞섬(reconcile L1과 같은 목록)
@@ -192,7 +192,7 @@ const newLane = (attempt = 1) => ({
   fixNote: null,
   dispatchedAt: null,
   ciRerunFor: null,   // 2.164.0: 없으면 laneState가 run 상위에 비친 다른 레인 값을 읽음
-  codexFallbackWhy: null, codexRetryFor: null,   // 2.205.0
+  codexFallbackWhy: null, codexRetryFor: null,   // 2.208.0
 });
 
 /** 스텝 k의 보기: run 값 위에 레인 값. 레인이 없으면 'stale', run이 중단·취소·최종 단계면 그 상태. */
@@ -424,8 +424,8 @@ async function rememberCodexLimit(until, why = "limit") {
 async function rememberClaudeLimit(until, since = null) {
   if (!C.validLimitUntil(until)) return;
   const label = await gh().get(`/labels/${encodeURIComponent(C.CLAUDE_LIMIT_LABEL)}`, { allow404: true }).catch(() => null);
-  if (!C.claudeMemoNeedsUpdate(label, until, WEEK_READING)) return;   // 2.205.0: 일찍 풀린 옛 메모는 더 이른 새 한도로도 바꿈
-  const body = { description: C.claudeLimitDesc(until, since) };   // 2.205.0: 걸린 시각도(메모만으로 주간 한도 일찍 풀림 판단)
+  if (!C.claudeMemoNeedsUpdate(label, until, WEEK_READING)) return;   // 2.208.0: 일찍 풀린 옛 메모는 더 이른 새 한도로도 바꿈
+  const body = { description: C.claudeLimitDesc(until, since) };   // 2.208.0: 걸린 시각도(메모만으로 주간 한도 일찍 풀림 판단)
   try {
     if (label) await gh().patch(`/labels/${encodeURIComponent(C.CLAUDE_LIMIT_LABEL)}`, body);
     else await gh().post("/labels", { name: C.CLAUDE_LIMIT_LABEL, color: "ededed", ...body });
@@ -464,7 +464,7 @@ let WEEK_READING = null;
  */
 async function clearLiftedLimit(run) {
   const st = run.state ?? {};
-  const { until, since } = C.limitPair(st);   // 2.205.0(#919 검수): 다른 이유의 대기 since를 한도에 붙이지 않음
+  const { until, since } = C.limitPair(st);   // 2.208.0(#919 검수): 다른 이유의 대기 since를 한도에 붙이지 않음
   if (!until || !C.limitLiftedEarly({ until, since }, WEEK_READING)) return false;
   const patch = { claudeLimitedUntil: null, claudeLimitedAt: null, requestedAt: now() };
   if (st.held?.until) patch.held = null;
@@ -473,7 +473,7 @@ async function clearLiftedLimit(run) {
   return true;
 }
 
-/** 2.205.0: 일찍 풀린 한도의 저장소 메모(orch:claude-limit)를 당긴다 — 멈춘 계획의 PM 진단(pmSeatWait)이 옛 시각까지 기다리지 않게.
+/** 2.208.0: 일찍 풀린 한도의 저장소 메모(orch:claude-limit)를 당긴다 — 멈춘 계획의 PM 진단(pmSeatWait)이 옛 시각까지 기다리지 않게.
  * 메모가 이 한도보다 늦으면(다른 계획이 더 늦게 걸린 한도) 그대로 둔다. 메모는 가장 늦은 시각 하나만 적으므로(memoNeedsUpdate), 당길 때
  * 열린 다른 계획에 아직 걸려 있는 한도(일찍 풀리지 않은 것)가 있으면 그중 가장 늦은 시각으로, 없으면 지금 시각으로 바꾼다(#919 검수 —
  * 다른 계획의 5시간 한도가 메모에 안 적혀 있다가 같이 지워지던 것). 지금 시각이 되면 지킴이가 '방금 풀림'으로 보고 순찰을 깨운다. */
@@ -659,7 +659,7 @@ async function reviewRunCreatedAt(id) {
   return r?.created_at ?? null;
 }
 
-/** 2.205.0(#919 검수): 이미 기록된 Claude 한도(st.claudeLimitedUntil) 동안 검수를 기다린다는 기록·안내를 한 번 남긴다(evaluateRecheck와 같은 모양) — 지킴이가 풀리는 시각에 깨우게 메모도. */
+/** 2.208.0(#919 검수): 이미 기록된 Claude 한도(st.claudeLimitedUntil) 동안 검수를 기다린다는 기록·안내를 한 번 남긴다(evaluateRecheck와 같은 모양) — 지킴이가 풀리는 시각에 깨우게 메모도. */
 async function noteReviewLimitHold(run, what) {
   const st = run.state;
   if (st?.held?.until || !C.claudeLimited(st)) return;
@@ -670,7 +670,7 @@ async function noteReviewLimitHold(run, what) {
 }
 
 /**
- * 2.205.0 [시간]: Claude 검수가 사용량 한도로 판정 없이 끝났으면(판정 댓글에 풀리는 시각) 다시 시도하거나 멈추지 않고 그 시각까지 기다린다.
+ * 2.208.0 [시간]: Claude 검수가 사용량 한도로 판정 없이 끝났으면(판정 댓글에 풀리는 시각) 다시 시도하거나 멈추지 않고 그 시각까지 기다린다.
  * 요청을 잊어(claudeReviewFor null) 한도가 풀린 뒤 보통 길로 새 검수를 부른다. 구현·수정 한도 대기(holdUntilLimit)와 같은 기록이라
  * 지킴이가 풀리는 시각에 순찰을 깨운다(rememberClaudeLimit). 계기: 12-23 퀀트 #714 — 5시간 한도에 걸린 검수가 0.3초 만에 끝났는데
  * '판정 없음'으로 한 번 더 시도한 뒤 멈춰 사람이 다시 붙여야 했다.
@@ -720,7 +720,7 @@ async function block(run, reason, url, kind = "work", extra = {}) {
   await noteBlock({ gh: gh(), repo: REPO, owner: OWNER, n: run.n, reason, blocks, nowMs: Date.parse(at), log }).catch((e) => log(`repeat guard failed: ${e.message}`));
   // Auto mode: a PM AI looks at it right away (pm-unblock.yml: Codex, or Claude Opus when Codex is OFF/limited — 2.14.0).
   // 관문이 닫혀 있거나 디스패치가 실패하면 unblockAt이 없어 순찰 R15가 관문이 열린 뒤 한 번 부른다(2.22.0).
-  // 2.205.0: 켜진 PM 자리(Codex·Claude)가 모두 사용량 한도면 지금 부르지 않는다 — 같은 한도로 결정을 못 쓰고 '사람 판단 필요'로 끝나기 때문(퀀트 #714).
+  // 2.208.0: 켜진 PM 자리(Codex·Claude)가 모두 사용량 한도면 지금 부르지 않는다 — 같은 한도로 결정을 못 쓰고 '사람 판단 필요'로 끝나기 때문(퀀트 #714).
   // unblockAt이 비어 있으니 한도가 풀린 뒤 순찰 R15가 한 번 부른다(Claude 한도는 지킴이가 풀리는 시각에 순찰을 깨움).
   const pmWait = !C.HUMAN_BLOCK_KINDS.includes(kind) && unblockOpen(SW()) ? await pmSeatWait(run.state).catch(() => null) : null;
   if (pmWait) await save(run, {}, `⏸️ PM 진단 대기: 진단할 AI가 모두 사용량 한도라 ${C.kst(pmWait)}에 한도가 풀리면 원인 진단(PM)을 부릅니다.`);
@@ -796,7 +796,7 @@ async function resumePlanBlock(run) {
 
 /** PM 진단(pm-unblock)을 지금 부를 수 있나: 자동 모드, Codex나 Opus가 켜짐, 일시정지·주간 잠금이 아님. */
 const unblockOpen = (sw) => !!(sw.auto && (sw.codex || sw.opus) && !C.gateReason(sw));
-/** 2.205.0: PM 진단을 부를 AI가 모두 한도면 풀리는 시각(C.pmLimitWait). 저장소 메모 라벨 둘(Codex·Claude)과 run 상태를 본다. */
+/** 2.208.0: PM 진단을 부를 AI가 모두 한도면 풀리는 시각(C.pmLimitWait). 저장소 메모 라벨 둘(Codex·Claude)과 run 상태를 본다. */
 async function pmSeatWait(st) {
   const sw = SW();
   const label = sw.opus ? await gh().get(`/labels/${encodeURIComponent(C.CLAUDE_LIMIT_LABEL)}`, { allow404: true }).catch(() => null) : null;
@@ -1179,7 +1179,7 @@ async function evaluatePR(prNumber, { reviewRunFailed = false, reviewRunAt = nul
   //    (PR #585 지적: 전에는 route가 null이 되어 앱 PASS·FAIL을 두고 '검수할 AI 없음'으로 멈췄다).
   // 2.150.0: "지금 Codex로 검수할 수 있나"는 core.codexUsable 한 곳(스위치·run 상태 한도·저장소 메모·열쇠). 빈 값(모름)은 열쇠 있다고 봄.
   const head0 = pr.head.sha;
-  // 2.205.0(#919 검수): 주간 한도가 일찍 풀렸는지는 검수할 자리(claudeCan·appOnly·route)를 정하기 전에 본다 — 앱만 쓰는 길에서도 알아보게.
+  // 2.208.0(#919 검수): 주간 한도가 일찍 풀렸는지는 검수할 자리(claudeCan·appOnly·route)를 정하기 전에 본다 — 앱만 쓰는 길에서도 알아보게.
   if (C.claudeLimited(st) && (await clearLiftedLimit(run))) st = run.state;
   const noCodexKey = env.ORCH_HAS_CODEX_KEY === "no";
   const cu = C.codexUsable({ sw, hasKey: !noCodexKey, st: C.limitByMemo(st, memo), memoUntil: memo.until, memoWhy: memo.why });
@@ -1195,7 +1195,7 @@ async function evaluatePR(prNumber, { reviewRunFailed = false, reviewRunAt = nul
     return { run, pr, codex, fallback: true, held: true };
   }
   // Release a review hold once a reviewer is available and nothing new needs dispatching.
-  // 2.205.0(#919 검수): Claude 한도로 앱 판정만 기다리는 대기(풀림 시각 전)는 풀지 않는다 — 순찰마다 '대기 해제'·'대기'를 되풀이하던 것.
+  // 2.208.0(#919 검수): Claude 한도로 앱 판정만 기다리는 대기(풀림 시각 전)는 풀지 않는다 — 순찰마다 '대기 해제'·'대기'를 되풀이하던 것.
   const appLimitWait = appOnly && C.claudeLimited(st) && !!st.held?.until && Date.parse(st.held.until) > Date.now();
   if (st.held?.mode === "review" && !appLimitWait && (route === "codex" ? st.codexReviewFor === pr.head.sha : st.claudeReviewFor === pr.head.sha)) await releaseHold(run);
   let review = codex;
@@ -1213,14 +1213,14 @@ async function evaluatePR(prNumber, { reviewRunFailed = false, reviewRunAt = nul
       await gh().post(`/issues/${pr.number}/comments`, { body: `@codex review\n\n<!-- orch-app-review-req:v1 ${head0} -->` });
       await save(run, { appAskedFor: head0 }, `🔍 직접 Codex 검수는 로그인이 없어 돌 수 없고 Claude도 검수할 수 없어, Codex 앱에 검수를 요청했습니다 (PR #${pr.number}).`);
     }
-    // 2.205.0(#919 검수): Claude 한도 때문에 앱 판정만 기다리는 동안에는 대기로 돌려준다 — 순찰 R4가 120분 뒤 멈추지 않게.
+    // 2.208.0(#919 검수): Claude 한도 때문에 앱 판정만 기다리는 동안에는 대기로 돌려준다 — 순찰 R4가 120분 뒤 멈추지 않게.
     // 앱 판정이 오면 아래 decide가 쓰고, 한도가 풀리면 claudeCan이 참이 되어 Claude가 검수한다(지킴이가 그 시각에 순찰을 깨움).
     if (sw.opus && C.claudeLimited(st) && codex.result !== "pass" && codex.result !== "fail") {   // Opus가 꺼졌으면 풀려도 Claude가 안 보므로 예전처럼(R4)
       await noteReviewLimitHold(run, "직접 Codex는 로그인이 없고 Claude는 사용량 한도라 Codex 앱 판정을 기다립니다. 앱 판정이 없으면");
       log(`PR #${pr.number}: app verdict only while Claude is limited -> held until ${st.claudeLimitedUntil}`);
       return { run, pr, codex, fallback: false, held: true };
     }
-    // 2.205.0(#919 검수): 앱 판정이 왔으면 한도 대기를 지운다 — 끝난 계획에 '대기 중'이 남아 상황판이 결정 필요로 보이던 것.
+    // 2.208.0(#919 검수): 앱 판정이 왔으면 한도 대기를 지운다 — 끝난 계획에 '대기 중'이 남아 상황판이 결정 필요로 보이던 것.
     if (st.held?.mode === "review") await releaseHold(run);
     log(`PR #${pr.number}: direct Codex unavailable and Claude cannot review -> Codex app verdict only (${codex.result})`);
   } else if (route === "codex" && codex.result !== "pass" && codex.result !== "fail") {
@@ -1291,7 +1291,7 @@ async function evaluatePR(prNumber, { reviewRunFailed = false, reviewRunAt = nul
         return block(run, "Claude 대체 검수 워크플로가 판정 없이 실패했습니다.", pr.html_url, "review");
       }
       if (st.claudeReviewFor !== pr.head.sha) {
-        // 2.205.0: 한도가 풀릴 때까지 대기를 기록하고 돌아간다(지킴이가 그 시각에 순찰을 깨움). 주간 한도가 일찍 풀렸는지는 evaluatePR 맨 앞에서 이미 봤다.
+        // 2.208.0: 한도가 풀릴 때까지 대기를 기록하고 돌아간다(지킴이가 그 시각에 순찰을 깨움). 주간 한도가 일찍 풀렸는지는 evaluatePR 맨 앞에서 이미 봤다.
         if (C.claudeLimited(st)) {
           // #919 검수: Codex 한도 때문에 Claude로 넘어온 커밋인데 Codex 한도가 먼저 풀렸으면 Claude 풀림까지 묶지 않고 직접 Codex 검수를 다시 부른다.
           // 커밋마다 한 번만(codexRetryFor) — 실행 오류로 다시 넘어오면 되풀이하지 않고 Claude를 기다린다. '로그인 없음'으로 넘어온 것은 그대로.
@@ -2601,7 +2601,7 @@ async function watchRun(start, reload) {
   }
   const st = run.state;
   const sw = SW();
-  // 2.205.0: 멈춘 계획의 PM 진단(R15)도 진단할 AI가 모두 한도면 풀릴 때까지 기다린다(관문이 닫힌 것과 같이).
+  // 2.208.0: 멈춘 계획의 PM 진단(R15)도 진단할 AI가 모두 한도면 풀릴 때까지 기다린다(관문이 닫힌 것과 같이).
   let pmOpen = unblockOpen(sw);
   if (pmOpen && st.status === "blocked" && st.blockedAt && !st.unblockAt && !C.HUMAN_BLOCK_KINDS.includes(st.blockKind)) pmOpen = !(await pmSeatWait(st).catch(() => null));
   for (const a of R.reconcile(st, facts, { auto: sw.auto, unblockOpen: pmOpen })) {
@@ -3361,7 +3361,7 @@ async function reviewPublish() {
   log(`${reviewer} review ${verdict} for ${sha.slice(0, 7)}`);
 }
 
-/** 시험용(2.205.0): 주간 사용량 기록을 넣는다 — 흐름 시험이 일찍 풀린 한도 메모를 다루려고. 엔진은 시작 때 applyWeeklyLock으로만 채운다. */
+/** 시험용(2.208.0): 주간 사용량 기록을 넣는다 — 흐름 시험이 일찍 풀린 한도 메모를 다루려고. 엔진은 시작 때 applyWeeklyLock으로만 채운다. */
 export const setWeekReadingForTest = (r) => { WEEK_READING = r ?? null; };
 
 export const commands = { event: onEvent, prepare, commit: commitAndPush, publish, watchdog, "review-prepare": reviewPrepare, "review-publish": reviewPublish };
