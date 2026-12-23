@@ -1725,7 +1725,7 @@ test("2.193.0 [경로] 사람 몫 중단 종류마다 맞는 이유(final·branc
   const st = (blockedAt, extra = {}) => `<!-- orch-state:v1 ${JSON.stringify({ v: 1, status: "blocked", blockedAt, updatedAt: blockedAt, ...extra })} -->`;
   const issue = (number, blockedAt, extra, labels = ["orch:blocked"]) => ({ number, title: `[plan] ${number}`, html_url: `u${number}`, labels: labels.map((name) => ({ name })), body: st(blockedAt, extra), updated_at: at(0.1) });
   const human = (blockedAt) => ({ user: { login: "o" }, body: `<!-- orch:pm -->\n<!-- pm-unblock:${blockedAt} -->\n### 🤖 PM 점검 — 사람 판단 필요` });
-  const w1 = at(40 / 60), w2 = at(10 / 60), w3 = at(4);
+  const w1 = at(40 / 60), w2 = at(1), w3 = at(4);   // 30분~3시간(parked) 구간이어야 새 줄을 시험함
   const gh = fakeGh({
     "/repos/o/t/issues/11/comments": [], "/repos/o/t/issues/12/comments": [], "/repos/o/t/issues/13/comments": [],
     "/repos/o/t/issues/21/comments": [human(w1)], "/repos/o/t/issues/22/comments": [],
