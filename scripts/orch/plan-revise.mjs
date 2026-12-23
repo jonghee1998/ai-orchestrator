@@ -16,6 +16,7 @@ import { outputWriter } from "./gh-output.mjs";
 import { authFailed, limitUntil } from "./limit.mjs";
 import { codexOpen } from "./codex-memo.mjs";
 import { bashRule, PLAN_BASH } from "./bash-rule.mjs";
+import { planBase, baseNote, prewritten } from "./prewrite.mjs";
 
 export const NOTE_MARK = "<!-- orch:pm-auto -->";
 
@@ -54,7 +55,7 @@ export const CHANGES_RULE = [
 ].join("\n");
 export const WHOLE_RULE = "1. `.orch/PLAN_REVISED.json`: 고친 계획 JSON 전체(코드 블록 없이 JSON만).";
 
-export function revisePrompt({ plan, review, final, whole = false, codex = false }) {
+export function revisePrompt({ plan, review, final, whole = false, codex = false, base = null }) {
   return [
     "너는 이 저장소의 PM(Claude)이다. 자동 모드라 사람 없이 계획 감사 지적을 반영해 계획을 고친다. 저장소 코드는 바꾸지 않는다(.orch/ 결과 파일 두 개만 쓴다).",
     `감사 ${review.round}/${MAX_ROUNDS}라운드 결과: 수정 필요.${final ? " 마지막 라운드라 고친 뒤 다시 감사하지 않고 바로 시작된다. 그러니 지적을 빠짐없이, 실제 코드로 확인해서 반영한다." : " 고치면 다음 라운드 감사가 자동으로 돈다."}`,
@@ -62,6 +63,7 @@ export function revisePrompt({ plan, review, final, whole = false, codex = false
     "```json\n" + JSON.stringify(plan, null, 2) + "\n```",
     "## 감사 지적",
     review.findings.map((f, i) => `${i + 1}. [${f.severity}] ${f.step ? `Step ${f.step}: ` : ""}${f.body}`).join("\n") || "(없음)",
+    ...(base ? [baseNote(base)] : []),
     "## 규칙",
     "- 지적마다 저장소 코드(`CLAUDE.md`, `docs/ORCH_MANUAL.md`, `docs/PM_HANDOFF.md`의 '계획 작성 체크리스트', 관련 소스·테스트)를 직접 읽고 확인한 뒤 반영한다. 파일·함수·줄 번호는 실제로 열어 본 것만 쓴다.",
     final
@@ -289,7 +291,7 @@ async function again(n, mode) {
 }
 
 async function prepare() {
-  const { gh, n, d } = await load();
+  const { gh, n, issue, d } = await load();
   if (d.skip) { console.log(`[plan-revise] skip #${n}: ${d.reason}`); setOutput("skip", "true"); return; }
   fs.writeFileSync(seenFile(), seenOf(d));
   // 2.98.0: 일시정지·모델 스위치(엔진 스텝과 같은 규칙). 건너뛰면 순찰 G7이 나중에 다시 부른다.
@@ -298,7 +300,9 @@ async function prepare() {
   if (w.skip) { console.log(`[plan-revise] skip #${n}: ${w.reason}`); setOutput("skip", "true"); return; }
   setOutput("claude", w.claude ? "true" : "false");
   setOutput("codex", String(codex));   // 2.213.0: Codex 대체 단계는 이 값만 본다
-  const input = { ...d, whole: env.REVISE_MODE === WHOLE };
+  const base = await planBase(gh, issue, d.plan);   // 2.220.0: 미리 쓴 계획이면 앞 계획의 결과가 든 갈래를 보고 고친다
+  setOutput("base_ref", base?.ref ?? "");
+  const input = { ...d, whole: env.REVISE_MODE === WHOLE, base };
   fs.writeFileSync(path.join(env.RUNNER_TEMP ?? ".", "plan-revise-prompt.md"), revisePrompt({ ...input, codex: true }));   // Codex fallback: 셸 명령 규칙만 뺀 같은 지시
   setOutput("skip", "false");
   setOutput("prompt", revisePrompt(input));
@@ -332,6 +336,8 @@ async function publish() {
   if (emptyRun({ text: read(".orch/PLAN_REVISED.json"), transcript, mode: env.REVISE_MODE }) && (await again(n, AGAIN))) {
     return console.log(`[plan-revise] #${n}: 결과 파일 없이 끝남 → 한 번 더 부름`);
   }
+  // 2.220.0: 미리 쓴 계획의 after는 AI가 빠뜨려도 지킨다 — 빠지면 앞 계획이 끝나기 전에 그 코드 없이 시작한다
+  if (r.ok && prewritten(issue, d.plan)) r.plan.after = [...new Set([...d.plan.after, ...(r.plan.after ?? [])])];
   let changed = false;
   if (r.ok && !samePlan(r.plan, d.plan)) {
     const body = replacePlan(issue.body, r.plan);

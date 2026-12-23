@@ -135,6 +135,12 @@ jobs:
           ORCH_CODEX: ${{ (env.ORCH_GATE_CODEX || vars.ORCH_CODEX) }}
           ORCH_PAUSED: ${{ (env.ORCH_GATE_PAUSED || vars.ORCH_PAUSED) }}
           ORCH_AUTO: ${{ (env.ORCH_GATE_AUTO || vars.ORCH_AUTO) }}
+      - name: Look at the branch of the plan that is finishing (2.220.0, prewrite.mjs)
+        if: steps.prep.outputs.base_ref != ''
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ steps.prep.outputs.base_ref }}
+          persist-credentials: false
 
       # ---- Codex (read-only sandbox)
       - name: codex CLI 0.177.1 (cache)

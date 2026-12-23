@@ -7958,3 +7958,71 @@ test("2.214.0 [시간] Claude 대체 검수가 사용량 한도로 판정 없이
   // 한도 시각이 없는 ERROR는 예전처럼(다시 시도 → 중단): 위 'fallback review ERROR' 테스트가 지킴
   assert.match(C.claudeReviewComment({ sha: "a".repeat(40), verdict: "ERROR", summary: "s", findings: [], runUrl: "u", limitUntil: until }), /Claude 사용량 한도:.*다시 검수/);
 });
+
+test("2.220.0 다음 계획 미리 쓰기: 마지막 스텝 PR이 열리면 부르고, 써 둔 계획은 앞 계획이 끝나야 시작한다", async (t) => {
+  closeOthers();
+  const files = db.compareFiles;
+  t.after(() => { db.compareFiles = files; });
+  db.compareFiles = ["scripts/text.mjs"];   // 화면이 아닌 파일만(앞 시험이 화면 지도를 남김)
+  await withSwitches({ ORCH_AUTO: "on" }, async () => {
+    const go = (i) => fire("issues", { action: "labeled", label: { name: "orch:go" }, sender: { login: "o" }, issue: i });
+    const a = db.newIssue(plan(2)), n = a.number;
+    await go(a);
+    let before = db.nexts ?? 0;
+    db.refs[C.stepBranch(n, 1)] = sha("c");
+    await publish(n, "implement", 1);
+    assert.equal(db.nexts ?? 0, before, "뒤에 스텝이 남았으면 아직");
+    ciPass(sha("c"));
+    await codexSays(state(n).pr, sha("c"), "completed", false);
+    db.refs[C.stepBranch(n, 2)] = sha("d");
+    await publish(n, "implement", 2);
+    assert.equal(db.nexts ?? 0, before + 1, "마지막 스텝 PR이 열리면 한 번");
+
+    // 미리 쓴 계획이 감사를 통과해 orch:go를 받아도 앞 계획을 기다린다
+    const b = db.newIssue(`${AUTO_PLAN}\n${plan(1, { after: [n] })}`);
+    b.title = "[plan] 다음";
+    await go(b);
+    assert.deepEqual(labels(b.number), ["orch:wait"]);
+    before = db.nexts ?? 0;
+    ciPass(sha("d"));
+    await codexSays(state(n).pr, sha("d"), "completed", false);
+    assert.equal(state(n).status, "finalizing");
+    assert.equal(db.nexts ?? 0, before, "써 둔 계획이 있으면 더 부르지 않음");
+    assert.equal(db.issues[b.number].state, "open", "앞 계획이 도는 동안 닫지 않음");
+    const final = db.issues[state(n).finalPr];
+    ciPass(final.head.sha);
+    await ciDone(final.number);
+    assert.equal(state(n).status, "done");
+    assert.equal(state(b.number).status, "implementing", "앞 계획이 끝나자마자 시작");
+  });
+});
+
+test("2.220.0 미리 쓴 계획: 앞 계획이 취소되거나 멈춰 있으면 닫고 새로 쓴다, 사람이 쓴 계획은 예전대로", async () => {
+  closeOthers();
+  await withSwitches({ ORCH_AUTO: "on" }, async () => {
+    const label = (i, name) => fire("issues", { action: "labeled", label: { name }, sender: { login: "o" }, issue: i });
+    const a = db.newIssue(plan(1));
+    await label(a, "orch:go");
+    const b = db.newIssue(`${AUTO_PLAN}\n${plan(1, { after: [a.number] })}`), c = db.newIssue(plan(1, { after: [a.number] }));
+    await label(b, "orch:go");
+    await label(c, "orch:go");
+    let before = db.nexts ?? 0;
+    await label(db.issues[a.number], "orch:cancel");
+    assert.equal(db.issues[b.number].state, "closed");
+    assert.equal(state(b.number), null, "시작한 적 없음");
+    assert.ok((db.nexts ?? 0) > before, "새로 쓰게 함");
+    assert.equal(state(c.number).status, "implementing", "사람이 쓴 after는 취소돼도 시작");
+
+    closeOthers();
+    const d = db.newIssue(plan(1));
+    await label(d, "orch:go");
+    const e = db.newIssue(`${AUTO_PLAN}\n${plan(1, { after: [d.number] })}`);
+    await label(e, "orch:go");
+    db.issues[d.number].labels = [{ name: "orch:blocked" }];
+    db.issues[d.number].body = db.issues[d.number].body.replace(/<!-- orch-state:v1 .* -->/, C.stateMarker({ ...state(d.number), status: "blocked", reason: "x", blockedAt: new Date(Date.now() - 31 * 60000).toISOString(), updatedAt: new Date(Date.now() - 31 * 60000).toISOString() }));
+    before = db.nexts ?? 0;
+    await fire("schedule", {});
+    assert.equal(db.issues[e.number].state, "closed", "사람 판단 대기로 멈춘 앞 계획을 끝없이 기다리지 않음");
+    assert.ok((db.nexts ?? 0) > before);
+  });
+});

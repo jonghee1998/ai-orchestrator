@@ -73,6 +73,12 @@ jobs:
           ORCH_CODEX_DEV: ${{ (env.ORCH_GATE_CODEX_DEV || vars.ORCH_CODEX_DEV) }}
           ORCH_HAS_CODEX_KEY: ${{ secrets.CODEX_AUTH_KEY != '' && 'yes' || 'no' }}   # 값 대신 있다/없다만(codex-memo.codexOpen)
           ORCH_PAUSED: ${{ (env.ORCH_GATE_PAUSED || vars.ORCH_PAUSED) }}
+      - name: Look at the branch of the plan that is finishing (2.220.0, prewrite.mjs)
+        if: steps.prep.outputs.base_ref != ''
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ steps.prep.outputs.base_ref }}
+          persist-credentials: false
       - name: Model (plan-revise, 모델 정책 models.mjs)
         id: model
         if: steps.prep.outputs.skip == 'false' && steps.prep.outputs.claude != 'false'
