@@ -167,6 +167,7 @@ jobs:
     if: >-
       github.event.workflow_run.event == 'pull_request' &&
       startsWith(github.event.workflow_run.head_branch, 'orch/run-') &&
+      !contains(github.event.workflow_run.head_branch, '-step-') &&
       github.event.workflow_run.pull_requests[0].number
     runs-on: ubuntu-latest
     timeout-minutes: 3

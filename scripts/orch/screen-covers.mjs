@@ -6,6 +6,7 @@
 //  - `export … from`(모아 다시 내보내는 파일)과 `import type`은 따라가지 않는다 — 안 쓰는 컴포넌트까지 '나온다'고 세지 않게.
 //  - layout·template은 넣지 않는다(찍지 않은 화면에도 걸림).
 //  - 폰 폭에서 숨기는 부분이 든 파일은 뺀다(phoneHiddenClasses·hidesOnPhone) — 사진이 폰 폭이라 그 부분을 바꿔도 사진은 늘 같다.
+//    숨기는 모양이 부모 컴포넌트에만 있으면 알 수 없다(그런 파일은 impact-map screensSameNeedLook에 적는다).
 // 여러 화면이 함께 쓰는 부품은 찍힌 화면 하나에 나오면 '나온다'고 본다(공통 머리글처럼 모든 화면에 걸린 부품까지 모두 찍으라고 하면 늘 묻게 됨).
 import fs from "node:fs";
 import path from "node:path";
@@ -47,6 +48,12 @@ export function importsOf(text) {
   return out;
 }
 
+/** import 경로 → 저장소 파일(없으면 undefined). has: 저장소 파일 Set. */
+function resolveImport(from, spec, has) {
+  const bases = spec.startsWith("@/") ? [spec.slice(2), `src/${spec.slice(2)}`] : spec.startsWith(".") ? [path.posix.normalize(path.posix.join(path.posix.dirname(from), spec))] : [];
+  return bases.flatMap((b) => EXTS.map((e) => b + e)).find((x) => has.has(x));
+}
+
 /** page 파일들에서 import로 닿는 저장소 파일 목록(page 포함). read(파일) → 글자 또는 null. */
 export function reachable(pages, files, read) {
   const has = new Set(files ?? []), seen = new Set(), todo = [...(pages ?? [])];
@@ -55,11 +62,7 @@ export function reachable(pages, files, read) {
     if (seen.has(f) || !has.has(f)) continue;
     seen.add(f);
     if (!CODE.test(f)) continue;
-    for (const spec of importsOf(read(f))) {
-      const bases = spec.startsWith("@/") ? [spec.slice(2), `src/${spec.slice(2)}`] : spec.startsWith(".") ? [path.posix.normalize(path.posix.join(path.posix.dirname(f), spec))] : [];
-      const hit = bases.flatMap((b) => EXTS.map((e) => b + e)).find((x) => has.has(x));
-      if (hit) todo.push(hit);
-    }
+    for (const spec of importsOf(read(f))) { const hit = resolveImport(f, spec, has); if (hit) todo.push(hit); }
   }
   return [...seen].sort();
 }
@@ -109,5 +112,8 @@ export function coversIn(dir, files, routes) {
   let map = null;
   try { map = JSON.parse(read("docs/impact-map.json") ?? "{}").screensPhotoPages ?? null; } catch { /* 없음 */ }
   const hidden = phoneHiddenClasses(files.filter((f) => /\.(?:css|scss|sass|less)$/.test(f) && !/(?:^|\/)node_modules\//.test(f)).map(read));
-  return reachable(photoPages(routes, files, map), files, read).filter((f) => !/\.(?:tsx|ts|jsx|js|mjs)$/.test(f) || !hidesOnPhone(read(f), hidden));
+  const has = new Set(files), hide1 = (f) => hidesOnPhone(read(f), hidden);
+  // 클래스 이름만 모아 둔 .ts 모듈(컴포넌트가 아닌 것)을 가져다 쓰면 그 숨김도 이 파일의 것으로 본다(ai-teaching MyAiControl ← AiPill.ts)
+  const hides = (f) => hide1(f) || importsOf(read(f)).some((x) => { const g = resolveImport(f, x, has); return !!g && /\.(?:ts|js|mjs)$/.test(g) && hide1(g); });
+  return reachable(photoPages(routes, files, map), files, read).filter((f) => !CODE.test(f) || !hides(f));
 }

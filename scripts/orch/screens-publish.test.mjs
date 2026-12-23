@@ -473,7 +473,8 @@ test("2.215.0 크기 한도로 못 올린 사진은 지문을 남기고(비교�
 test("2.215.0 워크플로: 사진을 올린 뒤 최종 PR만 다시 판정 — 쓰기 권한은 사진을 만지지 않는 따로 둔 잡에만", () => {
   const j = job("screens-wake");
   assert.match(j, /needs: screens-publish/);
-  assert.match(j, /startsWith\(github\.event\.workflow_run\.head_branch, 'orch\/run-'\)/, "스텝 PR·다른 PR은 깨우지 않음");
+  assert.match(j, /startsWith\(github\.event\.workflow_run\.head_branch, 'orch\/run-'\)/, "다른 PR은 깨우지 않음");
+  assert.match(j, /!contains\(github\.event\.workflow_run\.head_branch, '-step-'\)/, "스텝 PR(orch/run-N-step-M)은 깨우지 않음");
   assert.match(j, /pull_requests\[0\]\.number/, "번호가 없으면 전체 순찰을 부르지 않음");
   assert.match(j, /gh workflow run orchestrator\.yml/);
   assert.doesNotMatch(j, /BOT_PAT|download-artifact|node /);

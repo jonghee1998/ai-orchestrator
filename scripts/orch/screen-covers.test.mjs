@@ -61,7 +61,7 @@ test("2.215.0 폰에서 숨기는 부분이 든 파일은 뺌: css의 max-width 
   for (const t of ['<a className="pill big">', "const c = 'pill';", '<div className="hidden md:block">', "`hidden lg:flex`", '<i className="max-md:hidden">', '<i className="hidden min-[900px]:grid">']) assert.equal(hidesOnPhone(t, h), true, t);
   for (const t of ['<a className="pillow">', "// 'pill'", '<div className="md:block">', '<div className="hidden">', '<div className="md:hidden">', "", null]) assert.equal(hidesOnPhone(t, h), false, String(t));
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "cov-"));
-  const files = { "app/page.tsx": "import { P } from './P'; import { Q } from './Q'; import './g.css';", "app/P.tsx": "<a className='pill'>", "app/Q.tsx": "<a className='q'>", "app/g.css": "@media (max-width:900px){.pill{display:none}}" };
+  const files = { "app/page.tsx": "import { P } from './P'; import { Q } from './Q'; import { R } from './R'; import './g.css';", "app/R.tsx": "import { cls } from './names'; <a className={cls}>", "app/names.ts": "export const cls = 'pill big';", "app/P.tsx": "<a className='pill'>", "app/Q.tsx": "<a className='q'>", "app/g.css": "@media (max-width:900px){.pill{display:none}}" };
   for (const [f, t] of Object.entries(files)) { fs.mkdirSync(path.dirname(path.join(dir, f)), { recursive: true }); fs.writeFileSync(path.join(dir, f), t); }
   assert.deepEqual(coversIn(dir, Object.keys(files), ["home"]), ["app/Q.tsx", "app/g.css", "app/page.tsx"]);
   fs.rmSync(dir, { recursive: true, force: true });

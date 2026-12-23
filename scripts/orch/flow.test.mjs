@@ -4887,6 +4887,22 @@ test("2.215.0 [순서] 확인을 부탁한 뒤 사진이 늦게 올라와 같다
   }
 });
 
+test("2.215.0 [겹침] 검수가 도는 중에 review_run 없이 깨우면(사진 올린 뒤 screens-wake·final-sync) 도는 검수를 실패로 보지 않음", async () => {
+  closeOthers();
+  const issue = db.newIssue(plan(1)), n = issue.number, s = "c9".repeat(20);
+  await fire("issues", { action: "labeled", label: { name: "orch:go" }, sender: { login: "o" }, issue });
+  db.refs[C.stepBranch(n, 1)] = s;
+  await publish(n, "implement", 1);
+  const pr = state(n).pr;
+  ciPass(s); await ciDone(pr);
+  const r0 = db.reviews.length, before = [state(n).codexReviewFor, state(n).claudeReviewFor];
+  assert.ok(before.includes(s), "검수가 도는 중");
+  const poke = async (run) => { process.env.INPUT_PR = String(pr); if (run) process.env.INPUT_REVIEW_RUN = run; try { await fire("workflow_dispatch", {}); } finally { delete process.env.INPUT_PR; delete process.env.INPUT_REVIEW_RUN; } };
+  await poke(); await poke();
+  assert.deepEqual([db.reviews.length, state(n).codexReviewFor, state(n).claudeReviewFor, state(n).status], [r0, ...before, "reviewing"]);
+  db.issues[n].state = "closed";
+});
+
 test("2.215.0 [순서] 고치기 전 사진은 있는데 이 PR 사진이 아직 안 올라왔으면 부탁부터 보내지 않고 기다렸다가, 올라오면 바로 넘어가고 5분이 지나면 지금처럼 물음", async () => {
   closeOthers();
   db.screensRun = true;

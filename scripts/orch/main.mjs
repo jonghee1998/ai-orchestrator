@@ -2689,7 +2689,9 @@ async function onEvent() {
 
   if (name === "workflow_dispatch" && /^\d+$/.test(env.INPUT_PR ?? "")) {
     // Sent by claude-review's always-run wake step; review_run names that run so a stale failure is recognised.
-    return evaluatePR(Number(env.INPUT_PR), { reviewRunFailed: true, reviewRunAt: await reviewRunCreatedAt(env.INPUT_REVIEW_RUN) });
+    // 2.215.0: review_run이 없으면(사진 올린 뒤 screens-wake, final-sync) 검수가 끝난 것이 아니다 — 도는 검수를 '판정 없이 끝남'으로 보지 않는다.
+    const ofReview = /^\d+$/.test(env.INPUT_REVIEW_RUN ?? "");
+    return evaluatePR(Number(env.INPUT_PR), ofReview ? { reviewRunFailed: true, reviewRunAt: await reviewRunCreatedAt(env.INPUT_REVIEW_RUN) } : {});
   }
   // A closed orch/* PR (owner merge or close): run the watchdog now instead of waiting for the schedule,
   // which GitHub delays or drops for hours. watchOne() re-reads live state, so a duplicate is a no-op.
