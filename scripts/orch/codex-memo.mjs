@@ -13,10 +13,9 @@ import { client } from "./github.mjs";
  */
 export function quotaUntil(quota, nowMs = Date.now()) {
   if (quota?.ok !== true) return null;
-  const q = C.codexMainLimits(quota);
-  if (C.fullWithoutReset(q) || ![q.fiveHour, q.weekly].some((w) => Number.isFinite(w?.pct))) return null;
-  const until = C.exhaustedUntil(q, nowMs);
-  return !until && C.quotaExhausted(q, nowMs) ? null : { until };
+  if (C.fullWithoutReset(quota) || ![quota.fiveHour, quota.weekly].some((w) => Number.isFinite(w?.pct))) return null;
+  const until = C.exhaustedUntil(quota, nowMs);
+  return !until && C.quotaExhausted(quota, nowMs) ? null : { until };
 }
 
 /**
