@@ -1,5 +1,5 @@
 # Auto mode (ORCH_AUTO): PM(Claude) applies the latest plan-audit findings to the plan Issue without a person.
-# Dispatched by plan-review only. The edit is made with the owner PAT, so it opens the next audit round;
+# Dispatched by plan-review, the patrol (reconcile G7), and by itself: when a person changed the plan while the AI was revising it (plan-revise.mjs publish, 2.203.0). The edit is made with the owner PAT, so it opens the next audit round;
 # on the last round it adds orch:go instead. Claude only reads the code and writes two files under .orch/.
 # 엔진 본문(재사용 워크플로, 2.16.0). 저장소마다 있는 얇은 호출 파일 plan-revise.yml이 부른다 — 트리거·동시 실행 그룹은 호출 파일에.
 name: engine-plan-revise
@@ -24,7 +24,7 @@ jobs:
     timeout-minutes: 40
     permissions:
       contents: read
-      actions: write    # prune old encrypted-login cache entries
+      actions: write    # prune old encrypted-login cache entries; plan-revise.mjs publish re-dispatches this workflow (2.203.0)
       id-token: write   # claude-code-action
     steps:
       - uses: actions/checkout@v4

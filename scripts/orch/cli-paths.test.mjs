@@ -165,15 +165,15 @@ test("2.203.0 plan-revise: AI가 고치는 사이 사람이 계획을 바꿨으�
   const { reviewComment } = await import("./plan-review.mjs");
   const mk = (n) => ({ goal: "g", steps: Array.from({ length: n }, (_, i) => ({ id: i + 1, title: "t", task: `일 ${i + 1}`, done_when: ["d"] })) });
   const it = (plan, note = "") => ({ number: 5, state: "open", title: "[plan] x", labels: [], user: { login: "o" }, body: `${note}\n\`\`\`json\n${JSON.stringify(plan)}\n\`\`\`` });
-  const audit = (round) => ({ user: { id: 41898282, type: "Bot", login: "github-actions[bot]" }, created_at: "2026-12-23T00:00:00Z", body: reviewComment({ round, hash: "h", reviewer: "claude", review: { verdict: "REVISE", summary: "s", findings: [{ step: 1, severity: "high", body: "지적" }] } }) });
-  const go = (round, before, after, out = { ...mk(3), context: "고침" }) => {
+  const audit = (round, hash) => ({ user: { id: 41898282, type: "Bot", login: "github-actions[bot]" }, created_at: "2026-12-23T00:00:00Z", body: reviewComment({ round, hash, reviewer: "claude", review: { verdict: "REVISE", summary: "s", findings: [{ step: 1, severity: "high", body: "지적" }] } }) });
+  const go = (round, before, after, out = { ...mk(3), context: "고침" }, hash = "h") => {
     const temp = fs.mkdtempSync(path.join(tmp, "revise-")), env = { ISSUE: "5", ORCH_AUTO: "on", RUNNER_TEMP: temp, GITHUB_TOKEN: "wf" };
-    const routes = (issue) => [{ method: "GET", path: "^/issues/5$", body: issue }, { method: "GET", path: "^/issues/5/comments$", body: [audit(round)] }, { method: "PATCH", path: "^/issues/5$", body: {} }, { method: "POST", path: "^/(issues/5/(comments|labels)|actions/workflows/plan-revise.yml/dispatches)$", status: 201, body: {} }];
+    const routes = (issue) => [{ method: "GET", path: "^/issues/5$", body: issue }, { method: "GET", path: "^/issues/5/comments$", body: [audit(round, hash)] }, { method: "PATCH", path: "^/issues/5$", body: {} }, { method: "POST", path: "^/(issues/5/(comments|labels)|actions/workflows/plan-revise.yml/dispatches)$", status: 201, body: {} }];
     const prep = runCli("plan-revise.mjs", ["prepare"], routes(before), { env });
     assert.match(prep.out, /skip=false/, prep.out);
     const r = runCli("plan-revise.mjs", ["publish"], routes(after), { files: { ".orch/PLAN_REVISED.json": JSON.stringify(out), ".orch/PLAN_REVISE_NOTES.md": "- 고침" }, env });
     assert.equal(r.status, 0, r.out);
-    return { out: r.out, patch: sent(r.calls, "PATCH", /^\/issues\/5$/).length, body: sent(r.calls, "PATCH", /^\/issues\/5$/)[0]?.body.body, posts: sent(r.calls, "POST", /./).map((c) => c.path), auth: sent(r.calls, "POST", /dispatches$/)[0]?.auth };
+    return { out: r.out, patch: sent(r.calls, "PATCH", /^\/issues\/5$/).length, body: sent(r.calls, "PATCH", /^\/issues\/5$/)[0]?.body.body, posts: sent(r.calls, "POST", /./).map((c) => c.path), auth: sent(r.calls, "POST", /dispatches$/)[0]?.auth, final: sent(r.calls, "POST", /dispatches$/)[0]?.body.inputs.final, note: sent(r.calls, "POST", /comments$/)[0]?.body.body };
   };
   const cut = go(1, it(mk(3)), it(mk(2)));
   assert.deepEqual([cut.patch, cut.posts], [0, []], "바뀐 본문이 다음 감사를 연다");
@@ -183,11 +183,16 @@ test("2.203.0 plan-revise: AI가 고치는 사이 사람이 계획을 바꿨으�
   const wf = fs.readFileSync(path.join(HERE, "../../.github/workflows/engine-plan-revise.yml"), "utf8");
   assert.match(wf.slice(wf.indexOf("plan-revise.mjs\" publish")), /GITHUB_TOKEN: \$\{\{ github\.token \}\}/);
   assert.equal(go(1, it(mk(3)), it(mk(3), "사람이 앞글만 고침")).patch, 1, "계획이 그대로면 반영");
-  // 로드맵 단계(phase)는 감사가 보지 않는 칸: 사람이 단계만 바꿨으면 고침은 넣고 바뀐 단계는 지킨다. AI가 단계만 바꿨으면 적고 시작한다
+  // 사람이 감사받은 계획으로 되돌리면 plan-review가 '이미 감사함'으로 건너뛰므로, 라운드가 남았어도 다시 부른다
+  const { planHash } = await import("./plan-review.mjs");
+  const audited = C.parsePlan(it(mk(2)).body).plan, back = go(1, it(mk(3)), it(mk(2)), undefined, planHash(audited));
+  assert.deepEqual([back.patch, back.posts, back.final], [0, ["/actions/workflows/plan-revise.yml/dispatches"], "false"]);
+  // 로드맵 단계(phase)는 사람 몫: 그 사이 사람이 바꿨으면 고침은 넣고 바뀐 단계를 지킨다(AI가 새 값을 적었으면 알림)
   const p = (phase) => ({ phase, ...mk(3) }), phaseOf = (x) => JSON.parse(/```json\n([\s\S]*?)\n```/.exec(x.body)[1]).phase;
-  assert.equal(phaseOf(go(1, it(p("1")), it(p("2")), { ...p("1"), context: "고침" })), "2");
-  const only = go(1, it(p("1")), it(p("1")), { partial: true, phase: "2" });
-  assert.deepEqual([phaseOf(only), only.posts], ["2", ["/issues/5/comments", "/issues/5/labels"]]);
+  const kept = go(1, it(p("1")), it(p("2")), { ...p("1"), context: "고침" }), asked = go(1, it(p("1")), it(p("2")), { ...p("3"), context: "고침" });
+  assert.deepEqual([phaseOf(kept), phaseOf(asked)], ["2", "2"]);
+  assert.doesNotMatch(kept.note, /⚠️/);
+  assert.match(asked.note, /phase: 로드맵 단계는/);
   // 글 속 코드 블록 표시 때문에 다시 읽히지 않는 본문은 올리지 않는다
   assert.equal(go(1, it(mk(3)), it(mk(3)), { partial: true, context: "앞\n```json\n{}\n```\n뒤" }).patch, 0);
 });

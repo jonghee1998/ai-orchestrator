@@ -107,7 +107,7 @@ test("2.88.0 목표 고치기: 마지막 라운드가 아니면 받고(다음 �
   assert.match(revisePrompt({ plan: PLAN, review: { round: 1, findings: [] }, final: false }), /목표 바꿈: 전 → 후, 이유/);
   assert.match(revisePrompt({ plan: PLAN, review: { round: 3, findings: [] }, final: true }), /목표\(goal\) 문장은 한 글자도 바꾸지 않는다/);
   const src = fs.readFileSync(new URL("./plan-revise.mjs", import.meta.url), "utf8");
-  assert.match(src, /checkRevised\(read\("\.orch\/PLAN_REVISED\.json"\), d\.plan, \{ final: d\.final \}\)/, "publish가 마지막 라운드인지 넘김");
+  assert.match(src, /checkRevised\(read\("\.orch\/PLAN_REVISED\.json"\), d\.plan, \{ final: d\.final, seenPhase: seen\?\.phase \}\)/, "publish가 마지막 라운드인지 넘김");
 });
 
 // 2.95.2 — 이미 된 일을 '확인만 하고 닫기' 계획으로 바꾸지 않고 닫는다(12-12 허브 #616: 코드 없는 스텝이 엔진에서 멈춰 사람을 부름).
@@ -222,7 +222,7 @@ test("2.203.0 고친 곳만: 비워 둔 칸은 '안 바꿈'이라 계획의 맥�
   const st = { goal: "g", steps: [{ id: 1, title: "a", task: "일", done_when: ["d"], stop_if: ["멈춤"], paths: ["src/a"], needs: [] }, { id: 2, title: "b", task: "둘", done_when: ["d"], needs: [1] }] };
   const r = checkRevised(JSON.stringify({ partial: true, steps: [{ id: 1, title: "  ", task: "새 일", done_when: [], stop_if: null, paths: [], needs: null, model: null }, { id: "2", paths: null, needs: [] }] }), st, { final: false });
   assert.equal(r.ok, true, r.error);
-  assert.deepEqual(r.problems, ["stop_if", "paths", "needs"].map((k) => `Step 1 ${k}: 비워 적어 안 바꿈`), "뺄 수도 있던 칸은 알림");
+  assert.deepEqual(r.problems, ["stop_if", "paths"].map((k) => `Step 1 ${k}: 비워 적어 안 바꿈`), "뺄 수도 있던 칸은 알림");
   assert.deepEqual(r.plan.steps, [{ ...st.steps[0], task: "새 일" }, { ...st.steps[1], needs: [] }], "needs: []는 뜻이 있어 바꿈");
   assert.deepEqual(checkRevised(JSON.stringify({ partial: true, steps: [{ id: 1, stop_if: [] }] }), st, { final: false }).plan.steps[0].stop_if, [], "stop_if: []도 뜻이 있음");
 });
@@ -242,8 +242,7 @@ test("2.203.0 고친 곳만: model을 비우면 지워 자동 선택으로 돌�
   assert.match(revisePrompt({ plan: PLAN, review: { round: 1, findings: [] }, final: false }), /`model`은 null이면 지워서[^\n]*`stop_if: \[\]`/);
 });
 
-test("2.203.0 고친 곳만: 못 읽는 모델 이름·어느 스텝인지 없는 edits·partial 표시 빠짐을 조용히 넘기지 않는다", async () => {
-  const { problemNote } = await import("./plan-revise.mjs");
+test("2.203.0 고친 곳만: 못 읽는 모델 이름·어느 스텝인지 없는 edits·partial 표시 빠짐을 조용히 넘기지 않는다", () => {
   const old = { goal: "g", model: "opus", try: "눌러", steps: [1, 2, 3].map((id) => ({ id, title: "t", task: `일 ${id}`, done_when: ["d"], ...(id < 3 ? { model: "opus" } : { needs: [1] }) })) };
   const run = (part) => checkRevised(JSON.stringify(part), old, { final: false });
   const lost = (part, re) => { const x = run({ partial: true, ...part }); assert.equal(x.ok, false, JSON.stringify(part)); assert.match(x.error, re); };
@@ -259,13 +258,53 @@ test("2.203.0 고친 곳만: 못 읽는 모델 이름·어느 스텝인지 없�
   assert.match(more.problems[0], /모르는 칸 done_when/);
   for (const partial of ["true", undefined, false]) {
     const x = run({ ...old, partial, edits: [{ step: 2, field: "task", find: "일 2", replace: "새 둘" }] });
-    assert.deepEqual([x.ok, x.plan.steps[1].task, x.problems.length], [true, "새 둘", partial ? 0 : 1], String(partial));
+    assert.deepEqual([x.ok, x.plan.steps[1].task, x.problems.length], [true, "새 둘", 0], String(partial));
   }
-  // 알림이 많으면 몇 개가 더 있는지 밝힌다
-  const note = problemNote(Array.from({ length: 40 }, (_, i) => `Step ${i} task: ${"가".repeat(60)}`)), shown = note.split("\n- Step").length - 1;
-  assert.match(note, new RegExp(`고침 40개[\\s\\S]*- 외 ${40 - shown}개$`));
-  assert.ok(note.length < 1200);
+  // 표시 없이 계획 전체를 적었으면 그것이 고친 계획(함께 적은 remove는 이미 뺀 뒤라 쓰지 않음), 계획이 온전하지 않으면 고친 곳만 적은 것
+  const whole = run({ goal: "g", steps: [old.steps[0], { ...old.steps[2], id: 2, needs: [1] }], remove: [2] });
+  assert.deepEqual([whole.plan.steps.map((s) => s.task), whole.problems.length], [["일 1", "일 3"], 1]);
+  const part = run({ edits: [{ step: 2, field: "task", find: "일 2", replace: "새 둘" }] });
+  assert.deepEqual([part.plan.steps.length, part.plan.steps[1].task, part.problems.length], [3, "새 둘", 1]);
+  // 뺀 번호를 스스로 당겨 다시 적으면 같은 스텝이 두 번 들어가지 않게 넣지 않고 알린다
+  const pulled = run({ partial: true, remove: [2], steps: [{ id: 2, title: "t3", task: "일 3", done_when: ["d"] }] });
+  assert.deepEqual([pulled.plan.steps.map((s) => s.task), pulled.problems.length], [["일 1", "일 3"], 1]);
+  assert.match(pulled.problems[0], /Step 2: 이번에 뺀 번호.*'t3'/);
+  // 이미 빈 목록을 null로 적은 것은 바꾼 것도 못 넣은 것도 아님
+  const empty = { goal: "g", steps: [{ id: 1, title: "t", task: "일", done_when: ["d"], stop_if: [], needs: [] }] };
+  const none = checkRevised(JSON.stringify({ partial: true, steps: [{ id: 1, stop_if: null, needs: null }] }), empty, { final: false });
+  assert.deepEqual([none.ok, none.problems, none.plan.steps[0].needs], [true, [], []]);
+});
+
+test("2.203.0 로드맵 단계(phase)는 고치기가 바꾸지 않고, 적은 값이 있으면 알린다", () => {
+  const old = { phase: "2", goal: "g", steps: [{ id: 1, title: "t", task: "일", done_when: ["d"] }] };
+  const run = (part, seenPhase) => checkRevised(JSON.stringify(part), old, { final: false, ...(seenPhase ? { seenPhase } : {}) });
+  const fix = { edits: [{ step: 1, field: "task", find: "일", replace: "새 일" }] };
+  for (const part of [{ partial: true, phase: "3", ...fix }, { partial: true, edits: [...fix.edits, { step: null, field: "phase", find: "2", replace: "3" }] }, { ...old, phase: "3", goal: "새 목표" }]) {
+    const x = run(part);
+    assert.deepEqual([x.ok, x.plan.phase, x.problems.length], [true, "2", 1], JSON.stringify(part));
+    assert.match(x.problems[0], /^phase: /);
+  }
+  assert.deepEqual(run({ ...old, phase: "1", goal: "새 목표" }, "1").problems, [], "AI가 본 옛 값을 그대로 옮긴 것");
+  assert.equal(run({ ...old, phase: "1", goal: "새 목표" }, "1").plan.phase, "2", "그 사이 사람이 바꾼 값을 지킴");
+  assert.match(run({ partial: true, phase: "3", edits: [{ step: 1, field: "task", find: "없는 글", replace: "x" }] }).error, /없는 글[\s\S]*phase:/);
+  assert.ok(!("phase" in checkRevised(JSON.stringify({ partial: true, phase: "3" }), { goal: "g", steps: old.steps }, { final: false }).plan));
+});
+
+test("2.203.0 못 넣은 고침이 많고 노트가 길어도, 댓글에 알림과 남은 개수가 잘리지 않는다", async () => {
+  const { problemNote } = await import("./plan-revise.mjs");
+  const many = Array.from({ length: 40 }, (_, i) => `Step ${i} task: ${"가".repeat(60)}`);
+  for (const n of [0, 4900, 5000, 9000]) {
+    const c = noteComment({ round: 1, final: false, notes: "나".repeat(n), warn: problemNote(many), changed: true, start: false });
+    assert.match(c, /고침 40개/);
+    assert.match(c, /\n- 외 \d+개\n/, String(n));
+    assert.ok(c.length < 6400);
+  }
   assert.equal(problemNote([]), "");
+  const old = { goal: "g", steps: [{ id: 1, title: "t", task: "일", done_when: ["d"] }] };
+  const bad = checkRevised(JSON.stringify({ partial: true, edits: many.map((find) => ({ step: 1, field: "task", find, replace: "x" })) }), old, { final: false });
+  assert.equal(bad.ok, false);
+  assert.match(bad.error, /- 외 \d+개$/);
+  assert.ok(bad.error.length < 1200);
 });
 
 test("2.203.0 고친 곳만: 새 스텝 둘이 같은 번호를 쓰면 뒤의 스텝 칸이 앞 스텝에 섞이지 않고, 한 스텝의 다른 칸을 나눠 적으면 합친다", () => {
