@@ -227,6 +227,18 @@ test("2.200.0 고친 곳만: 비워 둔 칸은 '안 바꿈'이라 계획의 맥�
   assert.deepEqual(checkRevised(JSON.stringify({ partial: true, steps: [{ id: 1, stop_if: [] }] }), st, { final: false }).plan.steps[0].stop_if, [], "stop_if: []도 뜻이 있음");
 });
 
+test("2.200.0 고친 곳만: 새 스텝 둘이 같은 번호를 쓰면 뒤의 스텝 칸이 앞 스텝에 섞이지 않고, 한 스텝의 다른 칸을 나눠 적으면 합친다", () => {
+  const old = { goal: "g", steps: [1, 2].map((id) => ({ id, title: `t${id}`, task: "일", done_when: ["d"] })) };
+  const one = (steps) => checkRevised(JSON.stringify({ partial: true, steps }), old);
+  const r = one([{ id: 3, title: "A", task: "에이", done_when: ["a"] }, { id: 3, title: "B", task: "비", done_when: ["b"], paths: ["src/b"], needs: [1], stop_if: ["B 전용"], model: "opus" }]);
+  const a = r.plan.steps[2];
+  assert.deepEqual([r.ok, r.plan.steps.length, a.title, a.task], [true, 3, "A", "에이"]);
+  assert.doesNotMatch(JSON.stringify(a), /src\/b|B 전용|opus|needs":\[1\]/);
+  assert.match(r.problems.join(), /Step 3: .*\('B'\)은 통째로 넣지 않음/);
+  const split = one([{ id: 1, title: "새 제목" }, { id: 1, stop_if: ["멈춤"] }]);
+  assert.deepEqual([split.plan.steps[0].title, split.plan.steps[0].stop_if, split.problems ?? []], ["새 제목", ["멈춤"], []]);
+});
+
 test("2.200.0 마지막 라운드에는 계획 전체를 적게 한다(못 넣은 고침을 봐 줄 다음 감사가 없음)", async () => {
   const { PARTIAL_RULE, WHOLE_RULE } = await import("./plan-revise.mjs");
   const ask = (final) => revisePrompt({ plan: PLAN, review: { round: 1, findings: [] }, final });
@@ -244,7 +256,7 @@ test("2.200.0 고친 곳만: 칸 하나의 모양이 틀려도 나머지 고침�
   const bad = [[{ steps: [{ id: 1, done_when: "글" }] }, /Step 1 done_when: 형식/], [{ steps: [{ id: 1, paths: ["/etc"] }] }, /Step 1 paths: 형식/], [{ steps: [{ id: 2, needs: 1 }] }, /Step 2 needs: 형식/], [{ steps: [{ id: 1, needs: [2] }] }, /Step 1: needs에 없거나 뒤에 있는/],
     [{ steps: [{ id: 3, title: "새것" }] }, /새 스텝 3: 제목·할 일·완료 기준/], [{ max_retries: 9 }, /max_retries: 형식/], [{ goal: ["x"] }, /^goal: /], [{ context: ["x"] }, /context: 형식/], [{ steps: [{ id: 0, title: "a", task: "b", done_when: ["c"] }] }, /id 없는 스텝/], [{ edits: [{ step: 1, field: "done_when", find: "d", replace: "" }] }, /칸이 비어/],
     [{ edits: [{ step: 1, field: "paths", find: "src/1", replace: "/abs" }] }, /Step 1 paths: 고친 값의 형식/], [{ edits: [{ step: 1, field: "paths", find: "src/1", replace: "src/../x" }] }, /Step 1 paths: 고친 값의 형식/], [{ edits: [{ step: null, field: "try", find: "눌러", replace: "글".repeat(2001) }] }, /계획 try: 고친 값의 형식/],
-    [{ steps: [3, 3].map((id, i) => ({ id, title: `새${i}`, task: "일", done_when: ["d"] })) }, /Step 3: 같은 칸\(title·task·done_when\)을 두 번 적어 뒤의 것\('새1'\)/], [{ steps: [{ id: 1, title: "첫째" }, { id: 1, title: "둘째", stop_if: ["s"] }] }, /Step 1: 같은 칸\(title\)/]];
+    [{ steps: [3, 3].map((id, i) => ({ id, title: `새${i}`, task: "일", done_when: ["d"] })) }, /Step 3: 같은 칸\(title·task·done_when\)을 두 번 적어 뒤에 적은 것\('새1'\)은 통째로/], [{ steps: [{ id: 1, title: "첫째" }, { id: 1, title: "둘째", stop_if: ["s"] }] }, /Step 1: 같은 칸\(title\)/]];
   for (const [part, re] of bad) for (const final of [true, false]) {
     const edits = [...(part.edits ?? []), { step: 2, field: "task", find: "일 2", replace: "고친 둘" }];
     const r = checkRevised(JSON.stringify({ partial: true, ...part, edits }), old, { final });

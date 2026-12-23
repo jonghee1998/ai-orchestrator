@@ -623,6 +623,7 @@ test("2.200.0 [토큰] 구현·수정·시안 프롬프트에 셸 명령 규칙�
   for (const p of [C.implementPrompt(plan, 1), C.fixPrompt(plan, 1, { round: 1, maxRetries: 2, findings: [], reviewBodies: [], ciFailed: [] }), C.implementPrompt({ ...plan, kind: "mockup" }, 1)]) {
     assert.equal(p.split("- 셸 명령은").length - 1, 1);
     assert.ok(p.includes("`FOO=1 npm …`") && p.includes("`bash -c`"), "환경변수 앞붙임 안내는 남음");
+    assert.equal(p.includes("`package.json` scripts에 넣고"), !p.includes("시안 규칙"), "시안은 package.json을 바꿀 수 없으니 그 안내가 없음");
   }
 });
 

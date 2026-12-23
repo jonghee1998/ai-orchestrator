@@ -197,7 +197,7 @@ test("2.200.0 [토큰] 지난 감사 뒤 바뀐 스텝을 엔진이 알려 주�
   };
   assert.ok(ask(3, "medium").includes(AUDIT_CHANGED) && !ask(3, "medium").includes(AUDIT_AGAIN));
   assert.match(ask(3, "medium"), /바뀌거나 새로 생긴 스텝: 2\n그대로인 스텝: 1, 3/);
-  for (const [why, p] of [["큰 지적이 있었음", ask(3, "high")], ["두 번째 라운드", ask(2, "medium")], ["어디가 바뀌었는지 모름", ask(3, "medium", null)], ["스텝을 뺌", ask(3, "medium", planParts(old), { plan: mk(["가", "다"]) })], ["앞 두 라운드 중 하나가 실패", ask(3, "medium", planParts(old), { twice: false })]]) assert.ok(p.includes(AUDIT_AGAIN) && !p.includes(AUDIT_CHANGED), why);
+  for (const [why, p] of [["큰 지적이 있었음", ask(3, "high")], ["두 번째 라운드", ask(2, "medium")], ["어디가 바뀌었는지 모름", ask(3, "medium", null)], ["스텝을 뺌", ask(3, "medium", planParts(old), { plan: mk(["가", "다"]) })], ["목표만 바뀜", ask(3, "medium", planParts(old), { plan: { ...old, goal: "다른 목표" } })], ["맥락만 바뀜(모든 스텝의 지시문에 들어감)", ask(3, "medium", planParts(old), { plan: { ...old, context: "모든 스텝은 B 방식" } })], ["앞 두 라운드 중 하나가 실패", ask(3, "medium", planParts(old), { twice: false })]]) assert.ok(p.includes(AUDIT_AGAIN) && !p.includes(AUDIT_CHANGED), why);
   assert.match(AUDIT_CHANGED, /medium까지 빠짐없이/);
   assert.match(ask(3, "medium", planParts(old), { plan: mk(["가", "다"]) }), /스텝을 빼거나 순서를 바꿈/);
   // 앞 두 라운드가 모두 제대로 된 감사였는지는 decide가 댓글에서 센다

@@ -140,7 +140,7 @@ export function reviewPrompt({ plan, round, previous, reviewer }) {
     previous ? `## 이전 라운드 지적 (PM이 반영했는지 확인)\n${previous.findings.map((f, i) => `${i + 1}. [${f.severity}] ${f.step ? `Step ${f.step}: ` : ""}${f.body}`).join("\n") || "(없음)"}` : "",
     previous?.notes ? `## PM이 지난 지적을 반영한 기록 (PM의 말일 뿐이니 계획 본문으로 확인한다)\n${previous.notes.slice(0, 6500)}` : "",
     changed ? changedText(changed) : "",
-    !again ? "" : changed && !changed.moved && previous.twice && round >= MAX_ROUNDS && previous.verdict === "REVISE" && !previous.findings.some((f) => f.severity === "high") ? AUDIT_CHANGED : AUDIT_AGAIN,
+    !again ? "" : changed && !changed.moved && !changed.top && previous.twice && round >= MAX_ROUNDS && previous.verdict === "REVISE" && !previous.findings.some((f) => f.severity === "high") ? AUDIT_CHANGED : AUDIT_AGAIN,
     "## 감사 기준",
     ...C.PLAN_AUDIT_CRITERIA,   // 2.91.0: 계획 쓰기·고치기와 같은 목록(core.mjs)
     "- 취향·문체만으로 REVISE 하지 않는다. high/medium 지적이 하나라도 있으면 REVISE, 아니면 OK.",

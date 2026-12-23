@@ -139,8 +139,7 @@ export function mergePartial(oldPlan, part) {
     const cur = at(id);
     if (!cur && !["title", "task", "done_when"].every((k) => k in s)) { problems.push(`새 스텝 ${id}: 제목·할 일·완료 기준이 다 있어야 함`); continue; }
     const mine = wrote.get(id) ?? new Set(), twice = Object.keys(s).filter((k) => mine.has(k));
-    if (twice.length) problems.push(`Step ${id}: 같은 칸(${twice.join("·")})을 두 번 적어 뒤의 것${s.title ? `('${C.oneLine(s.title, 60)}')` : ""}은 넣지 않음`);
-    for (const k of twice) delete s[k];
+    if (twice.length) { problems.push(`Step ${id}: 같은 칸(${twice.join("·")})을 두 번 적어 뒤에 적은 것${s.title ? `('${C.oneLine(s.title, 60)}')` : ""}은 통째로 넣지 않음`); continue; }   // 다른 스텝일 수 있어 나머지 칸도 섞지 않는다
     for (const k of Object.keys(s)) if (k !== "id") mine.add(k);
     wrote.set(id, mine);
     if (cur) Object.assign(cur, s); else plan.steps.push(s);
