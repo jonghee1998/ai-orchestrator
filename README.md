@@ -11,7 +11,7 @@ PM은 Claude, 구현은 Claude Sonnet/Opus, 독립 검수는 Codex(안 되면 Cl
 | `src/app/` | 상황판 하단 5탭: 프로젝트·AI 팀·PM 브리핑·패치노트·구조, `/api/orch`, `/api/session` |
 | `src/lib/orch/`, `src/components/orch/` | 상황판 데이터(GitHub 읽기)와 화면 |
 | `src/lib/session/` | 관리자 1명 로그인 (비밀번호 해시, 세션·CSRF) |
-| `src/lib/patchnotes.ts`, `docs/roadmap.json` | 패치노트·로드맵 데이터 |
+| `docs/changes/`, `docs/roadmap.json` | 변경 기록(엔진 버전·패치노트)·로드맵 데이터 |
 | `scripts/screens/` | 화면 테스트 스크린샷 |
 | `.claude/`, `ecc/` | 보조 도구 (ECC·Impeccable) |
 
