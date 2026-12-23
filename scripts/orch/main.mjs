@@ -421,7 +421,7 @@ async function rememberCodexLimit(until, why = "limit") {
 async function rememberClaudeLimit(until, since = null) {
   if (!C.validLimitUntil(until)) return;
   const label = await gh().get(`/labels/${encodeURIComponent(C.CLAUDE_LIMIT_LABEL)}`, { allow404: true }).catch(() => null);
-  if (!C.memoNeedsUpdate(C.validLimitUntil(C.limitMemoAt(label)), until)) return;
+  if (!C.claudeMemoNeedsUpdate(label, until, WEEK_READING)) return;   // 2.205.0: 일찍 풀린 옛 메모는 더 이른 새 한도로도 바꿈
   const body = { description: C.claudeLimitDesc(until, since) };   // 2.205.0: 걸린 시각도(메모만으로 주간 한도 일찍 풀림 판단)
   try {
     if (label) await gh().patch(`/labels/${encodeURIComponent(C.CLAUDE_LIMIT_LABEL)}`, body);
@@ -1631,7 +1631,7 @@ async function evaluateRecheck(run, pr, { reviewRunFailed = false, reviewRunAt =
   const sw = SW();
   if (C.claudeLimited(st)) {
     if (!st.held?.until) {
-      await save(run, { held: { mode: "recheck", reason: "Claude 사용량 한도", since: now(), until: st.claudeLimitedUntil } },
+      await save(run, { held: { mode: "recheck", reason: "Claude 사용량 한도", since: st.claudeLimitedAt ?? now(), until: st.claudeLimitedUntil } },
         `⏸️ Claude 재검수 대기: ${C.kst(st.claudeLimitedUntil)}에 Claude 한도가 풀리면 바로 재검수합니다.`);
       await rememberClaudeLimit(st.claudeLimitedUntil, st.claudeLimitedAt);
     }

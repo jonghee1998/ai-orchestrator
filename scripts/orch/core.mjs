@@ -694,6 +694,16 @@ export const limitMemoAt = (label) => {
 /** run 상태에 저장소 메모를 합친 것: run에 아직 안 지난 한도가 있으면 그대로, 없으면 메모 시각. */
 // Two plans can hit the limit around the same time: only a later lift time replaces the memo (never shortens it).
 export const memoNeedsUpdate = (known, until) => !!until && !(known && Date.parse(known) >= Date.parse(until));
+/**
+ * 2.205.0(#919 2차 검수): Claude 한도 메모를 새 시각으로 바꿀까 — 더 늦은 시각만 바꾸되(memoNeedsUpdate), 지금 메모가 자신의 걸린 시각으로 보아
+ * 주간 한도가 일찍 풀린 것이면(닫힌 계획이 남긴 메모) 더 이른 새 한도로도 바꾼다. 안 그러면 새 5시간 한도가 묻혀 PM 진단이 한도 중에 불린다.
+ */
+export function claudeMemoNeedsUpdate(label, until, reading = null, nowMs = Date.now()) {
+  if (!validLimitUntil(until, nowMs)) return false;
+  const known = validLimitUntil(limitMemoAt(label), nowMs), since = limitMemoSince(label);
+  if (known && since && limitLiftedEarly({ until: known, since }, reading, nowMs)) return Date.parse(known) !== Date.parse(until);
+  return memoNeedsUpdate(known, until);
+}
 export const withRepoLimit = (st, memo, nowMs = Date.now(), why = null) =>
   (memo && !codexLimited(st, nowMs) ? { ...(st ?? {}), codexLimitedUntil: memo, ...(why === "login" ? { codexLimitWhy: "login" } : {}) } : st);
 

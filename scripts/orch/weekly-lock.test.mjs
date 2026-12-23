@@ -364,3 +364,22 @@ test("2.205.0 [겹침] 한도 짝·메모 걸린 시각·다른 계획의 남은
   assert.equal(C.liveLimitAmong([states[0], states[2]], reading, now), null, "남은 한도 없음 → 지금으로");
   assert.equal(C.liveLimitAmong([], reading, now), null);
 });
+
+test("2.205.0 [순서] 닫힌 계획이 남긴 일찍 풀린 주간 메모는 새 5시간 한도로 바꾸고, PM 진단은 그 한도까지 기다림(#919 2차 검수)", () => {
+  const now = Date.parse("2026-12-23T08:00:00Z");
+  const iso = (h) => new Date(now + h * 3600e3).toISOString();
+  const reading = { pct: 3, checkedAt: iso(-0.5), resetsAt: iso(48) };
+  const oldMemo = { description: C.claudeLimitDesc(iso(48), iso(-30)) };   // 계획 A(닫힘)가 남긴 주간 메모 — 일찍 풀림
+  assert.equal(C.claudeMemoNeedsUpdate(oldMemo, iso(4), reading, now), true, "더 이른 새 한도로도 바꿈(옛 판단은 안 바꿔 묻힘)");
+  const newMemo = { description: C.claudeLimitDesc(iso(4), iso(0)) };
+  assert.equal(C.pmClaudeWait({ memo: C.limitMemoAt(newMemo), memoSince: C.limitMemoSince(newMemo), mine: null, reading, nowMs: now }), iso(4), "계획 C의 진단은 B의 한도까지");
+  // 아직 걸린 주간 메모(100%)는 더 이른 시각으로 줄이지 않음 — 예전 규칙 그대로
+  assert.equal(C.claudeMemoNeedsUpdate(oldMemo, iso(4), { ...reading, pct: 100 }, now), false);
+  // 걸린 시각 없는 옛 메모·메모 없음·더 늦은 시각·같은 시각·이상한 시각
+  assert.equal(C.claudeMemoNeedsUpdate({ description: C.claudeLimitDesc(iso(48)) }, iso(4), reading, now), false);
+  assert.equal(C.claudeMemoNeedsUpdate(null, iso(4), reading, now), true);
+  assert.equal(C.claudeMemoNeedsUpdate(newMemo, iso(6), reading, now), true);
+  assert.equal(C.claudeMemoNeedsUpdate(newMemo, iso(4), reading, now), false);
+  assert.equal(C.claudeMemoNeedsUpdate(oldMemo, iso(48), reading, now), false, "같은 시각이면 다시 안 씀");
+  assert.equal(C.claudeMemoNeedsUpdate(oldMemo, "nope", reading, now), false);
+});
