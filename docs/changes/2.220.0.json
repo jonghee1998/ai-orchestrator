@@ -1,0 +1,15 @@
+{
+  "version": "2.220.0",
+  "date": "2026-12-24",
+  "engine": true,
+  "title": "나눠 도는 검사의 설치 실패를 코드 실패로 보지 않게 (엔진 2.220.0)",
+  "items": [
+    "검사를 여러 개로 나눠 돌리는 저장소(퀀트·티칭)에서 설치만 실패했으면 고치기를 맡기지 않고 그 검사만 다시 돌려요. 전에는 결과를 모으는 검사가 따라 실패해 코드 실패로 읽혔고, 고칠 것이 없는 AI가 한 번 헛돌았어요.",
+    "나눠 돈 검사가 둘 이상 넘어지면 한 번에 다시 돌려요. 전에는 하나만 다시 돌고 나머지는 '이미 도는 중'이라며 거절될 수 있었어요.",
+    "재발 방지: 모으는 검사가 있는 모양을 실제 순서대로 돌려 보는 시험을 넣었어요."
+  ],
+  "dev": "core.collectorFailed(oneStepJob: 하는 일이 단계 하나뿐 + 같은 실행의 원인 검사가 모두 끝난 뒤 시작) → infraRerun({ collected }). infraRerun이 calls를 돌려줌(한 실행에 하나면 jobs/{id}/rerun, 둘 이상이면 runs/{id}/rerun-failed-jobs). main.rerunInfraChecks가 그대로 부름.",
+  "docs": [
+    "docs/ORCH_MANUAL.md"
+  ]
+}

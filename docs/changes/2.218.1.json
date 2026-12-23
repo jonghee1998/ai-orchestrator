@@ -1,0 +1,13 @@
+{
+  "version": "2.218.1",
+  "date": "2026-12-23",
+  "engine": false,
+  "title": "상황판 AI 팀 탭이 계획 쓰기·감사 같은 엔진 AI 작업도 '일하는 중'으로 보여 줍니다",
+  "items": [
+    "계기: 다음 계획 쓰기·계획 감사·계획 고치기·멈춤 진단·PM PR 검수·아이디어 검토가 도는 동안에도 AI 팀 탭에는 '쉬는 중'으로 보였습니다.",
+    "이제 이 여섯 작업이 돌 때 지금 단계를 읽어 일하는 Claude(Opus·Sonnet)나 Codex 줄에 나타납니다. 읽지 못하면 '쉬는 중' 대신 '확인 불가'로 보입니다.",
+    "재발 방지: 상황판 테스트가 단계 이름 분류, 모델 종류, 읽기 실패와 잘림 처리를 지킵니다."
+  ],
+  "dev": "model.ts PLANNER_JOBS·plannerRuns·plannerStepAgent·plannerAgentOf, github.ts readAiJobs(AI_RUN_DETAIL_MAX=10), agents.ts activeAgents engine 작업, readNotes.ts idleText. 테스트: 'plannerAgentOf: ...', 'readRepo: planner 실행 ...', 'activeAgents: planner 실행 줄이 models.mjs modelFor와 같다'. Step 2(사용량 초기화 시각)는 별도.",
+  "docs": "none - 상황판 표시 코드만 바뀌고 매뉴얼의 지금 문장은 이 변경 뒤에도 틀리지 않음"
+}

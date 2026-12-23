@@ -1152,7 +1152,7 @@ test("2.98.3 같은 head 검수는 한 번만 요청: 보내기 직전 상태를
   const main = fs.readFileSync(new URL("./main.mjs", import.meta.url), "utf8");
   assert.equal(main.split("claude-review.yml/dispatches").length - 1, 1, "검수 요청을 보내는 곳은 한 곳");
   const fn = main.slice(main.indexOf("async function dispatchReviewOnce("));
-  const lock = fn.indexOf("withRunLock("), read = fn.indexOf("loadShared("), claim = fn.indexOf("await save(run, { ...patch"), send = fn.indexOf("claude-review.yml/dispatches");
+  const lock = fn.indexOf("withRunLock("), read = fn.indexOf("loadShared("), claim = fn.indexOf("await save(run, { claudeReviewFor: null, codexReviewFor: null, ...patch"), send = fn.indexOf("claude-review.yml/dispatches");
   assert.ok(lock > 0 && lock < read && read < claim && claim < send, "잠금 → 다시 읽기 → 자리 잡기 → 보내기 순서");
 });
 
@@ -1503,7 +1503,11 @@ test("2.138.0 #830: 커밋 전 맨 위 '.orch…' 낙서 파일(새로 생긴 �
 test("2.164.0 [경계] infraRerun: 취소·시간 초과만이면 다시 돌릴 검사 번호, 통과·건너뜀은 무시", () => {
   const ck = (conclusion, id, name = "screens", extra = {}) => ({ id, name, status: "completed", conclusion, app: { slug: "github-actions" }, ...extra });
   const r = C.infraRerun([ck("success", 1, "test"), ck("skipped", 2, "py-light"), ck("cancelled", 3), ck("timed_out", 4, "db")], [], { head: "h1" });
-  assert.deepEqual(r, { ok: true, ids: [3, 4], names: ["screens", "db"] });
+  assert.deepEqual([r.ok, r.ids, r.names], [true, [3, 4], ["screens", "db"]]);
+  assert.deepEqual(r.calls.map((c) => c.path), ["/actions/jobs/3/rerun", "/actions/jobs/4/rerun"], "실행 번호를 모르면 잡마다");
+  const at = (run) => ({ details_url: `https://github.com/o/r/actions/runs/${run}/job/1` });
+  assert.deepEqual(C.infraRerun([ck("cancelled", 3, "a", at(7)), ck("cancelled", 4, "b", at(7)), ck("cancelled", 5, "c", at(8))], [], { head: "h1" }).calls.map((c) => [c.path, c.ids]), [["/actions/runs/7/rerun-failed-jobs", [3, 4]], ["/actions/jobs/5/rerun", [5]]], "같은 실행 둘은 한 번에");
+  assert.equal(C.infraRerun([ck("failure", 3)], [], { head: "h1", collected: [3] }).ok, false, "모으는 검사만 실패하고 원인을 모름");
   // 엔진 자기 검사(이름 'engine / advance' 꼴)는 빼고 본다
   assert.equal(C.infraRerun([ck("success", 1, "test"), ck("cancelled", 5, "engine / advance")], ["advance"], { head: "h1" }).ok, false);
 });
@@ -1534,6 +1538,21 @@ test("2.207.0 [경계·빈 값] setupStepFailed: 첫 실패가 설치·내려받
   const ck = (conclusion, id) => ({ id, name: `c${id}`, status: "completed", conclusion, app: { slug: "github-actions" } });
   assert.equal(C.infraRerun([ck("failure", 1), ck("cancelled", 2)], [], { head: "h", setupFailed: [1] }).ok, true);
   assert.equal(C.infraRerun([ck("failure", 1), ck("failure", 2)], [], { head: "h", setupFailed: [1] }).ok, false, "코드 실패가 하나라도 섞임");
+});
+
+test("2.220.0 [경계·없음] collectorFailed: 하는 일이 단계 하나뿐이고 원인 검사가 모두 끝난 뒤 시작한 같은 실행의 잡만", () => {
+  const job = (...names) => ({ steps: names.map((name, i) => ({ name, number: i + 1, conclusion: /^(?:Set up|Complete) job$/.test(name) ? "success" : "failure" })) });
+  const ck = (id, from, to, run = 7) => ({ id, started_at: from, completed_at: to, details_url: run && `https://github.com/o/r/actions/runs/${run}/job/${id}` });
+  const a = ck(1, "2026-12-23T01:00:00Z", "2026-12-23T01:05:00Z"), me = ck(2, "2026-12-23T01:05:00Z", "2026-12-23T01:05:04Z"), ok = job("Set up job", "결과 모으기", "Complete job");
+  const late = ck(3, "2026-12-23T01:00:00Z", "2026-12-23T01:05:01Z");
+  assert.equal(C.collectorFailed(me, ok, [a]), true, "끝난 바로 그때 시작");
+  assert.equal(C.collectorFailed(ck(2, "2026-12-23T01:04:59Z", "2026-12-23T01:06:00Z"), ok, [a]), false, "원인보다 먼저 시작");
+  assert.equal(C.collectorFailed(me, ok, [a, late]), false, "원인 둘 가운데 하나가 아직 안 끝남");
+  assert.equal(C.collectorFailed(me, ok, [a, { ...late, details_url: late.details_url.replace("/7/", "/8/") }]), true, "늦게 끝난 것이 다른 실행이면 상관없음");
+  // 내려받는 단계는 이름이 무엇이든 단계가 여럿이라 아님
+  for (const get of ["Run actions/checkout@v4", "Check out repository code", "Clone repository", "코드 받기", "PR commit under review (no credentials)"]) assert.equal(C.collectorFailed(me, { steps: [{ name: "Set up job", conclusion: "success" }, { name: get, conclusion: "success" }, { name: "Run npm test", conclusion: "failure" }] }, [a]), false, get);
+  assert.equal(C.collectorFailed(me, ok, [ck(1, "2026-12-23T01:00:00Z", "2026-12-23T01:05:00Z", 8)]), false, "다른 실행");
+  for (const [c, j, cs] of [[me, ok, []], [me, ok, null], [me, null, [a]], [me, { steps: [] }, [a]], [me, { steps: [null] }, [a]], [me, { steps: [{ conclusion: "failure" }] }, [a]], [ck(2, me.started_at, me.completed_at, null), ok, [ck(1, a.started_at, a.completed_at, null)]], [{ ...me, started_at: null }, ok, [a]], [me, ok, [{ ...a, completed_at: null }]], [null, ok, [a]]]) assert.equal(C.collectorFailed(c, j, cs), false);
 });
 
 // 2.165.0: 실패한 검사 기록의 마지막 부분 고르기(core.ciLogExcerpt·ciLogBlock).
@@ -1901,4 +1920,34 @@ test("2.193.0 [경로] pathsOverlap·isGlobPath: Next.js 동적 경로 조각([i
   const P = (paths) => ({ goal: "g", steps: [{ id: 1, title: "t", task: "x", done_when: ["d"], paths }] });
   assert.equal(C.plansDisjoint(P(["app/stock/[code]/page.tsx", "lib/detail.ts"]), P(["quant/forecast/ledger10.py", "docs/LAB.md"])), true);
   assert.equal(C.plansDisjoint(P(["app/stock/[code]/page.tsx"]), P(["app/stock"])), false);
+});
+
+test("2.214.0 pmLimitWait: PM 진단할 AI가 모두 한도일 때만 가장 이른 풀림 시각", () => {
+  const now = Date.parse("2026-12-23T06:00:00Z");
+  const in1h = "2026-12-23T07:00:00.000Z", in2h = "2026-12-23T08:00:00.000Z", past = "2026-12-23T05:59:59.000Z";
+  // [없음] 한도 없음 → 지금 부름
+  assert.equal(C.pmLimitWait({ sw: { codex: true, opus: true }, nowMs: now }), null);
+  // [겹침] 둘 다 한도 → 더 이른 쪽
+  assert.equal(C.pmLimitWait({ sw: { codex: true, opus: true }, codexUntil: in2h, claudeUntil: in1h, nowMs: now }), in1h);
+  // 한쪽만 한도면 다른 자리가 진단 → null
+  assert.equal(C.pmLimitWait({ sw: { codex: true, opus: true }, claudeUntil: in1h, nowMs: now }), null);
+  assert.equal(C.pmLimitWait({ sw: { codex: true, opus: true }, codexUntil: in1h, nowMs: now }), null);
+  // 꺼진 자리의 한도는 세지 않음: Codex 꺼짐 + Claude 한도 → Claude 풀림 시각
+  assert.equal(C.pmLimitWait({ sw: { codex: false, opus: true }, codexUntil: in2h, claudeUntil: in1h, nowMs: now }), in1h);
+  assert.equal(C.pmLimitWait({ sw: { codex: true, opus: false }, codexUntil: in2h, claudeUntil: in1h, nowMs: now }), in2h);
+  // [경계] 지난 시각·이상한 값·8일 넘는 값은 한도가 아님
+  assert.equal(C.pmLimitWait({ sw: { codex: false, opus: true }, claudeUntil: past, nowMs: now }), null);
+  assert.equal(C.pmLimitWait({ sw: { codex: false, opus: true }, claudeUntil: "nope", nowMs: now }), null);
+  assert.equal(C.pmLimitWait({ sw: { codex: false, opus: true }, claudeUntil: "2027-01-05T00:00:00Z", nowMs: now }), null);
+  // [빈 값] 둘 다 꺼짐(관문이 따로 막음)·sw 없음 → null
+  assert.equal(C.pmLimitWait({ sw: { codex: false, opus: false }, claudeUntil: in1h, nowMs: now }), null);
+  assert.equal(C.pmLimitWait({ sw: undefined, nowMs: now }), null);
+});
+
+test("2.214.0 pmLimitWait: 직접 Codex가 못 도는 자리(열쇠 없음·로그인 없음)는 빼고 Claude 풀림까지(#919 검수)", () => {
+  const now = Date.parse("2026-12-23T06:00:00Z");
+  const in1h = "2026-12-23T07:00:00.000Z";
+  assert.equal(C.pmLimitWait({ sw: { codex: true, opus: true }, claudeUntil: in1h, codexDown: true, nowMs: now }), in1h, "Codex 켜짐이어도 못 돌면 Claude 풀림까지 기다림");
+  assert.equal(C.pmLimitWait({ sw: { codex: true, opus: true }, codexDown: true, nowMs: now }), null, "Claude가 한도 아니면 지금");
+  assert.equal(C.pmLimitWait({ sw: { codex: true, opus: false }, claudeUntil: in1h, codexDown: true, nowMs: now }), null, "자리가 아예 없으면 예전처럼(관문이 다룸)");
 });

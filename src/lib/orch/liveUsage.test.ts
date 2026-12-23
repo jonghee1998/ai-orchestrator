@@ -138,3 +138,24 @@ test("withClaudeLive: newer live replaces Claude only; older or failed live keep
   assert.equal(d.usage?.claude?.sevenDay?.pct, 50);
   assert.equal(d.usage?.codex.fiveHour, null);
 });
+
+test("withClaudeLive: 네 갈래 모두 초기화 지난 sevenDay는 확인 불가, 실패 오류 글은 그대로", () => {
+  const NOW_MS = Date.parse("2026-12-20T00:00:00Z");
+  const past = "2026-12-19T23:00:00Z", future = "2026-12-20T02:00:00Z";
+  const old = (checkedAt: string | null): UsageView => ({ ...snap(checkedAt), claude: { fiveHour: { pct: 10, resetsAt: future }, sevenDay: { pct: 100, resetsAt: past } } });
+  const liveOld = { ...live, checkedAt: "2026-12-20T00:00:00.000Z", fiveHour: { pct: 40, resetsAt: future }, sevenDay: { pct: 100, resetsAt: past } };
+  const gone = { pct: null, resetsAt: null };
+  const nul = withClaudeLive(old(null), null, NOW_MS);
+  assert.deepEqual(nul.usage?.claude?.sevenDay, gone);
+  assert.deepEqual(nul.usage?.claude?.fiveHour, { pct: 10, resetsAt: future });
+  const fail = withClaudeLive(old("2026-12-19T22:00:00Z"), { ok: false, error: "실시간 토큰 거부" }, NOW_MS);
+  assert.deepEqual(fail.usage?.claude?.sevenDay, gone);
+  assert.equal(fail.usage?.claudeError, "실시간 토큰 거부");
+  const newer = withClaudeLive(old("2026-12-20T04:00:00Z"), liveOld, NOW_MS);
+  assert.equal(newer.claudeLive, false);
+  assert.deepEqual(newer.usage?.claude?.sevenDay, gone);
+  const ok = withClaudeLive(old("2026-12-19T22:00:00Z"), liveOld, NOW_MS);
+  assert.equal(ok.claudeLive, true);
+  assert.deepEqual(ok.usage?.claude?.sevenDay, gone);
+  assert.deepEqual(ok.usage?.claude?.fiveHour, { pct: 40, resetsAt: future });
+});

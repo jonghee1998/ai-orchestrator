@@ -70,27 +70,17 @@ jobs:
           ISSUE: ${{ inputs.issue }}
           ORCH_AUTO: ${{ (env.ORCH_GATE_AUTO || vars.ORCH_AUTO) }}
           ORCH_CODEX: ${{ (env.ORCH_GATE_CODEX || vars.ORCH_CODEX) }}
+          ORCH_HAS_CODEX_KEY: ${{ secrets.CODEX_AUTH_KEY != '' && 'yes' || 'no' }}   # 값 대신 있다/없다만(codex-memo.codexOpen)
           ORCH_OPUS: ${{ (env.ORCH_GATE_OPUS || vars.ORCH_OPUS) }}
           ORCH_PAUSED: ${{ (env.ORCH_GATE_PAUSED || vars.ORCH_PAUSED) }}
-      - name: Which PM AIs are ON
-        id: who
-        if: steps.prep.outputs.skip == 'false'
-        env:
-          ORCH_CODEX: ${{ (env.ORCH_GATE_CODEX || vars.ORCH_CODEX) }}
-          ORCH_OPUS: ${{ (env.ORCH_GATE_OPUS || vars.ORCH_OPUS) }}
-          ORCH_PAUSED: ${{ (env.ORCH_GATE_PAUSED || vars.ORCH_PAUSED) }}
-        run: |
-          off() { echo "$1" | tr '[:upper:]' '[:lower:]' | xargs | grep -Eq '^(off|false|0|no|disabled?)$'; }
-          off "$ORCH_CODEX" && echo "codex=false" >> "$GITHUB_OUTPUT" || echo "codex=true" >> "$GITHUB_OUTPUT"
-          off "$ORCH_OPUS" && echo "opus=false" >> "$GITHUB_OUTPUT" || echo "opus=true" >> "$GITHUB_OUTPUT"
       - name: codex CLI 0.177.1 (cache)
-        if: steps.prep.outputs.skip == 'false' && steps.who.outputs.codex == 'true'
+        if: steps.prep.outputs.skip == 'false' && steps.prep.outputs.codex == 'true'
         uses: actions/cache@v4
         with:
           path: ~/.orch-cli/codex
           key: orch-cli-codex-0.177.1-${{ runner.os }}-${{ runner.arch }}
       - name: codex CLI 0.177.1 (install if not cached)
-        if: steps.prep.outputs.skip == 'false' && steps.who.outputs.codex == 'true'
+        if: steps.prep.outputs.skip == 'false' && steps.prep.outputs.codex == 'true'
         env:
           CLI_VERSION: '0.177.1'
         run: |
@@ -98,20 +88,20 @@ jobs:
           echo "$HOME/.orch-cli/codex/bin" >> "$GITHUB_PATH"
       - name: Codex login lock
         id: codexlock
-        if: steps.prep.outputs.skip == 'false' && steps.who.outputs.codex == 'true'
+        if: steps.prep.outputs.skip == 'false' && steps.prep.outputs.codex == 'true'
         run: node "$RUNNER_TEMP/orch/codex-lock.mjs" acquire
         env:
           BOT_PAT: ${{ secrets.BOT_PAT }}
           WAIT_MIN: '10'
       - name: Restore encrypted Codex login
-        if: steps.prep.outputs.skip == 'false' && steps.who.outputs.codex == 'true' && steps.codexlock.outputs.held == 'true'
+        if: steps.prep.outputs.skip == 'false' && steps.prep.outputs.codex == 'true' && steps.codexlock.outputs.held == 'true'
         uses: actions/cache/restore@v4
         with:
           path: ~/.orch/codex-auth.enc
           key: codex-auth-latest
           restore-keys: codex-auth-
       - name: Codex PM decides
-        if: steps.prep.outputs.skip == 'false' && steps.who.outputs.codex == 'true'
+        if: steps.prep.outputs.skip == 'false' && steps.prep.outputs.codex == 'true'
         continue-on-error: true
         env:
           CODEX_AUTH_KEY: ${{ secrets.CODEX_AUTH_KEY }}

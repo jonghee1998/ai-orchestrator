@@ -30,6 +30,9 @@ export function memoFix(label, until, nowMs = Date.now()) {
   return now && Math.abs(Date.parse(now) - Date.parse(until)) < 60_000 ? null : C.codexLimitDesc(until);
 }
 
+/** 메모를 맞출 저장소: 허브·프로젝트·시험장(2.219.0 — 시험장만 이틀 이른 옛 시각을 갖고 있었다). */
+export const memoRepos = (reg) => [...new Set([reg?.hub, ...(reg?.projects ?? []).map((p) => p.repo), reg?.engine?.canaryRepo].filter(Boolean))];
+
 /** 저장소마다 메모를 맞춘다. 한 곳이 실패해도 나머지는 계속(그 저장소는 예전처럼 스스로 부딪혀 알게 됨). */
 export async function syncMemos({ gh, repos, quota, nowMs = Date.now(), log = console.log }) {
   const read = quotaUntil(quota, nowMs), done = [];
@@ -54,6 +57,16 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
   let quota = null;
   try { quota = JSON.parse(fs.readFileSync(process.argv[2], "utf8")); } catch { /* 못 잼 */ }
   const reg = JSON.parse(fs.readFileSync("docs/projects.json", "utf8"));
-  const repos = [...new Set([reg.hub, ...(reg.projects ?? []).map((p) => p.repo)].filter(Boolean))];
-  await syncMemos({ gh: client(process.env.BOT_PAT, reg.hub), repos, quota });
+  await syncMemos({ gh: client(process.env.BOT_PAT, reg.hub), repos: memoRepos(reg), quota });
+}
+
+/**
+ * 2.213.0: 지금 이 저장소에서 Codex를 불러도 되나 — 스위치·로그인 열쇠·한도 메모(core.codexUsable)를 함께 본다. 워크플로의 Codex 단계는 준비 스크립트가
+ * 이 답으로 낸 출력만 본다. 전에는 yml이 스위치만 봐서, 한도 메모가 12-26까지인데 12-22 밤부터 계획 쓰기 24번이 모두 Codex를 불러 실패했다.
+ * 메모를 못 읽으면 부른다(예전과 같음 — 실패해도 Claude가 이어 함).
+ */
+export async function codexOpen(gh, sw, env = process.env, nowMs = Date.now()) {
+  if (!sw?.codex || !C.hasCodexKey(env)) return false;   // 열쇠가 없는 저장소는 부를 수 없음(값 대신 ORCH_HAS_CODEX_KEY=yes|no)
+  const label = await gh.get(`/labels/${encodeURIComponent(C.CODEX_LIMIT_LABEL)}`, { allow404: true }).catch(() => null);
+  return C.codexUsable({ sw, hasKey: true, memoLabel: label, nowMs }).ok;
 }

@@ -1,0 +1,16 @@
+{
+  "version": "2.222.0",
+  "date": "2026-12-23",
+  "engine": true,
+  "title": "새 엔진 시험이 Claude 한도로 쉬면 풀린 때부터 다시 세기 (엔진 2.222.0)",
+  "items": [
+    "계기: 새 엔진 시험은 2시간 안에 안 끝나면 실패예요. 12-23에 #943의 시험이 시작 1분 뒤 Claude 한도로 쉬다가 2시간을 넘겨 실패했고, 처음부터 다시 돌려야 했어요.",
+    "이제 시험이 Claude 한도에 걸리면 풀리는 시각을 적어 두고, 그때부터 2시간을 다시 세요. 풀린 뒤에도 이어 가지 못하는 엔진은 2시간 뒤 실패예요.",
+    "6시간보다 먼 시각은 기다리지 않아요. 새 엔진 반영이 며칠씩 막히지 않게요. 프로젝트에서 도는 엔진 동작은 바뀌지 않아요.",
+    "재발 방지: 한 단계만 쉴 때, 풀린 뒤에도 안 이어 갈 때, 못 본 사이 다시 한도에 걸릴 때, 깨진 값을 시험해요."
+  ],
+  "dev": "canary.mjs limitEnd(state.held·lanes[*].held 중 주간 잠금이 아니고 until이 지금~6시간 안인 것의 가장 늦은 값) → trial.resumeAt. decide의 runMs = min(trialClock.runMs, 지금-resumeAt). resumeAt이 있는 시험의 주간 잠금이 풀리는 차례에는 resumeAt을 지금으로 올림. trialProblem이 resumeAt 하한(시작)·상한(6시간+시계 오차) 검사. trialClock은 그대로. #945에서 뺀 usageHold·lockUntil 방식 대신.",
+  "docs": [
+    "docs/ORCH_MANUAL.md"
+  ]
+}

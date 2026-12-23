@@ -70,7 +70,7 @@ test("2.100.0 스위치를 읽는 엔진 워크플로마다 시험장 시험 스
   assert.ok(lim > 0 && fail > lim && commit > fail, "가짜 한도 끝내기 단계는 한도 판정 뒤, 커밋 앞");
 });
 
-// 2.100.0 검수 지적(2번): 단계 조건(if:)뿐 아니라 셸에서 AI를 고르는 단계(pm-unblock "Which PM AIs are ON",
+// 2.100.0 검수 지적(2번): 단계 조건(if:)뿐 아니라 셸에서 AI를 고르는 단계(예전 pm-unblock "Which PM AIs are ON",
 // plan-review "Decide Claude fallback" 등)도 vars.ORCH_* 를 직접 봐서 시험 스위치가 안 먹었다 → 9개 스위치 모두 ORCH_GATE_*.
 test("2.100.0 단계용 값: 시험 스위치가 덮는 스위치만 ORCH_GATE_* 줄을 낸다(8개 모두, 2.104.0 작업 시간대 삭제)", () => {
   assert.deepEqual(gateLines(box({ until: iso(60), switches: { codex: "off", codexDev: "on", fable: "off" } }), NOW).sort(),

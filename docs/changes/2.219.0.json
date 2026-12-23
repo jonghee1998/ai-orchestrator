@@ -1,0 +1,19 @@
+{
+  "version": "2.219.0",
+  "date": "2026-12-23",
+  "engine": true,
+  "title": "조용히 빠지던 것 다섯 가지를 드러내기 (엔진 2.219.0)",
+  "items": [
+    "Codex 한도를 3시간마다 꼭 읽어요. 전에는 GitHub이 예약을 빠뜨려 12월 20일부터 23일까지 29번 중 11번만 읽었어요. 이제 순찰 지킴이가 깨워요.",
+    "Codex 로그인이 풀리면 다음 건강검진이 불러요(3시간마다, 밤이면 아침). 전에는 검수마다 헛부르는데도 상황판에 작게만 나왔어요.",
+    "시험장도 다른 저장소와 같은 한도 시각을 써요. 이틀 이른 옛 시각을 갖고 있었어요.",
+    "통과한 변경을 GitHub이 합쳐 주지 않으면 그 이유를 PR에 적어요. 전에는 실행 기록에만 남았어요.",
+    "속도 기록에서 못 읽은 저장소가 있으면 빠졌다고 적어요. 새 프로젝트는 등록하면 다음 순찰부터 돌아요(전에는 최대 5시간 40분 뒤).",
+    "재발 방지: 다섯 가지 모두 실패하는 경우를 실제로 돌려 보는 시험을 넣었어요."
+  ],
+  "dev": "keeper.tickActions에 usage.yml(RETRO_EVERY), freshRegistry. codex-memo.memoRepos(+canaryRepo). health.readCodexLogin·addCodexLogin(usage 표식 codex.needsLogin — usage.codexQuota는 읽기 성공 때만 지움 → 허브 줄 빨강, 열쇠 codex-login). pm-merge.mergeNow(403·405·422면 orch-pm-merge-refused 표식 댓글, 커밋마다 한 번, 이미 합쳐졌으면 안 적음). speed.recordWindow missed.",
+  "docs": [
+    "docs/ORCH_MANUAL.md",
+    "docs/BOT_PAT.md"
+  ]
+}

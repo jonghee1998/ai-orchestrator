@@ -448,15 +448,30 @@ export function latestUsage(views: { usage?: UsageView | null }[]): UsageView | 
  * 2.103.0: 예비 기록(orch:usage)의 Claude 창 중 초기화 시각이 지난 것은 지난 주 값이라 보여 주지 않는다.
  * (12-15부터 일시정지로 확인이 멈춘 기록이 '7일 100%'로 남아 실시간 조회가 실패하면 그대로 보일 뻔했다.)
  */
+const EXPIRED_NOTE = "지난 기록은 초기화 시각이 지나 표시하지 않음";
+/** 초기화 시각이 시각으로 읽히고 nowMs 이하인 창만 지운다. 시각을 모르는 창은 그대로(언제 초기화되는지 모름). */
+function expireWindow(w: UsageWindow | null, nowMs: number): { w: UsageWindow | null; expired: boolean } {
+  if (w?.resetsAt && Date.parse(w.resetsAt) <= nowMs) return { w: { pct: null, resetsAt: null }, expired: true };
+  return { w, expired: false };
+}
+
 export function expireClaude(u: UsageView | null, nowMs = Date.now()): UsageView | null {
   if (!u?.claude) return u;
-  let expired = false;
-  const ex = (w: UsageWindow | null): UsageWindow | null => {
-    if (w?.resetsAt && Date.parse(w.resetsAt) <= nowMs) { expired = true; return { pct: null, resetsAt: null }; }
-    return w;
-  };
-  const claude = { fiveHour: ex(u.claude.fiveHour), sevenDay: ex(u.claude.sevenDay) };
-  return expired ? { ...u, claude, claudeError: u.claudeError ?? "지난 기록은 초기화 시각이 지나 표시하지 않음" } : u;
+  const a = expireWindow(u.claude.fiveHour, nowMs), b = expireWindow(u.claude.sevenDay, nowMs);
+  const claude = { fiveHour: a.w, sevenDay: b.w };
+  return a.expired || b.expired ? { ...u, claude, claudeError: u.claudeError ?? EXPIRED_NOTE } : u;
+}
+
+/**
+ * Codex 판: 초기화 시각이 지난 fiveHour·weekly 창은 '확인 불가'(pct null)로 바꾼다. scripts/orch/usage.mjs 는 Codex 조회가 실패하면
+ * 지난 값을 그대로 남기므로, 실시간 조회도 안 될 때 '100% 사용'이 지금 값처럼 보이지 않게 한다. 바꾼 창이 없으면 받은 객체 그대로.
+ * 한도 걸림(limited·limitedUntil 등)과 Claude 값은 건드리지 않는다.
+ */
+export function expireCodex(u: UsageView | null, nowMs = Date.now()): UsageView | null {
+  if (!u) return u;
+  const a = expireWindow(u.codex.fiveHour, nowMs), b = expireWindow(u.codex.weekly, nowMs);
+  if (!a.expired && !b.expired) return u;
+  return { ...u, codex: { ...u.codex, fiveHour: a.w, weekly: b.w, error: u.codex.error || EXPIRED_NOTE } };
 }
 
 /** Live Claude read from the dashboard server (liveUsage.ts), as sent to the browser. */
@@ -468,15 +483,15 @@ export type ClaudeLiveView =
  * Claude card = live read when it worked and is newer than the snapshot; otherwise the snapshot,
  * with the live failure shown as this check's note. live = null (not configured) → snapshot unchanged.
  */
-export function withClaudeLive(u: UsageView | null, live: ClaudeLiveView | null | undefined): { usage: UsageView | null; claudeLive: boolean } {
-  if (!live) return { usage: u, claudeLive: false };
+export function withClaudeLive(u: UsageView | null, live: ClaudeLiveView | null | undefined, nowMs = Date.now()): { usage: UsageView | null; claudeLive: boolean } {
+  if (!live) return { usage: expireClaude(u, nowMs), claudeLive: false };
   if (live.ok) {
-    if (u?.claudeCheckedAt && u.claudeCheckedAt > live.checkedAt) return { usage: u, claudeLive: false };
+    if (u?.claudeCheckedAt && u.claudeCheckedAt > live.checkedAt) return { usage: expireClaude(u, nowMs), claudeLive: false };
     const claude = { fiveHour: live.fiveHour, sevenDay: live.sevenDay };
     const base: UsageView = u ?? { updatedAt: null, claude: null, claudeCheckedAt: null, claudeError: null, codex: { fiveHour: null, weekly: null, checkedAt: null, error: null, needsLogin: false, limited: false, limitedUntil: null, limitWhy: null, lastReviewAt: null } };
-    return { usage: { ...base, claude, claudeCheckedAt: live.checkedAt, claudeError: null }, claudeLive: true };
+    return { usage: expireClaude({ ...base, claude, claudeCheckedAt: live.checkedAt, claudeError: null }, nowMs), claudeLive: true };
   }
-  return { usage: u ? { ...u, claudeError: live.error } : u, claudeLive: false };
+  return { usage: expireClaude(u ? { ...u, claudeError: live.error } : u, nowMs), claudeLive: false };
 }
 
 /** Live Codex read with the dashboard's own Codex login (codexLive.ts), as sent to the browser. */
@@ -499,8 +514,8 @@ export function liveExhaustedUntil(live: Pick<Extract<CodexLiveView, { ok: true 
   return Number.isFinite(t) && t - nowMs <= 8 * 24 * 3600 * 1000 ? new Date(t).toISOString() : null;
 }
 export function withCodexLive(u: UsageView | null, live: CodexLiveView | null | undefined, nowMs = Date.now()): { usage: UsageView | null; codexLive: boolean } {
-  if (!live?.ok) return { usage: u, codexLive: false };
-  if (u?.codex.checkedAt && u.codex.checkedAt > live.checkedAt) return { usage: u, codexLive: false };
+  if (!live?.ok) return { usage: expireCodex(u, nowMs), codexLive: false };
+  if (u?.codex.checkedAt && u.codex.checkedAt > live.checkedAt) return { usage: expireCodex(u, nowMs), codexLive: false };
   const base: UsageView = u ?? { updatedAt: null, claude: null, claudeCheckedAt: null, claudeError: null, codex: { fiveHour: null, weekly: null, checkedAt: null, error: null, needsLogin: false, limited: false, limitedUntil: null, limitWhy: null, lastReviewAt: null } };
   // 엔진 core.quotaExhausted와 같은 판단: 100 %인데 리셋 시각이 없거나 아직 안 왔으면 다 쓴 것.
   const full = (w: UsageWindow | null | undefined) => (w?.pct ?? 0) >= 100 && !(Date.parse(w?.resetsAt ?? "") <= nowMs);
@@ -516,7 +531,7 @@ export function withCodexLive(u: UsageView | null, live: CodexLiveView | null | 
   const unknown = (fromSnapshot && !base.codex.limitedUntil) || (exhausted && !liveExhaustedUntil(live, nowMs));
   const limitedUntil = limited && !unknown && times.length ? new Date(Math.max(...times)).toISOString() : null;
   return {
-    usage: { ...base, codex: { ...base.codex, fiveHour: live.fiveHour, weekly: live.weekly, checkedAt: live.checkedAt, error: null, needsLogin: base.codex.needsLogin, limited, limitedUntil, limitWhy: limited ? (fromSnapshot ? base.codex.limitWhy : "limit") : null } },
+    usage: expireCodex({ ...base, codex: { ...base.codex, fiveHour: live.fiveHour, weekly: live.weekly, checkedAt: live.checkedAt, error: null, needsLogin: base.codex.needsLogin, limited, limitedUntil, limitWhy: limited ? (fromSnapshot ? base.codex.limitWhy : "limit") : null } }, nowMs),
     codexLive: true,
   };
 }
@@ -660,7 +675,63 @@ export function deployLabel(mode: DeployMode, pending: number | null): string {
 }
 
 /** 오케스트레이터 계획 밖에서 AI가 도는 GitHub Actions 작업(실험실 설계·판정, 아이디어 검토, AI 브리프). */
-export interface AiJob { workflow: string; title: string; url: string; agent: "fable" | "opus"; activity: string; startedAt: string }
+export interface AiJob { workflow: string; title: string; url: string; agent: "fable" | "opus" | "sonnet" | "codex"; activity: string; startedAt: string; /** planner 실행(엔진 AI 작업)에만 붙음 */ engine?: true }
+
+/** planner 실행: 워크플로 파일 이름 → Claude 모델 종류·활동 글. claude 값은 scripts/orch/models.mjs POLICY와 같다(agents.test.ts가 비교). */
+export const PLANNER_JOBS: Record<string, { claude: "opus" | "sonnet"; activity: string }> = {
+  "plan-next.yml": { claude: "opus", activity: "다음 계획 쓰는 중" },
+  "plan-review.yml": { claude: "opus", activity: "계획 감사 중" },
+  "plan-revise.yml": { claude: "sonnet", activity: "계획 고치는 중" },
+  "pm-unblock.yml": { claude: "opus", activity: "멈춘 계획 살펴보는 중" },
+  "pm-merge.yml": { claude: "opus", activity: "PM PR 검수 중" },
+  "idea-review.yml": { claude: "sonnet", activity: "아이디어 검토 중" },
+};
+
+/** 실행 목록 응답에서 진행 중(in_progress)인 planner 실행만. queued는 아직 일하는 AI가 없어 넣지 않는다. */
+export function plannerRuns(json: unknown): { id: number | null; workflow: string; title: string; url: string; startedAt: string }[] {
+  const runs = (json as { workflow_runs?: unknown[] } | null)?.workflow_runs;
+  if (!Array.isArray(runs)) return [];
+  const out: { id: number | null; workflow: string; title: string; url: string; startedAt: string }[] = [];
+  for (const r of runs as ({ id?: unknown; path?: string; display_title?: string; name?: string; html_url?: string; run_started_at?: string; status?: string } | null)[]) {
+    if (!r || typeof r !== "object" || r.status !== "in_progress") continue;
+    const file = (r.path ?? "").split("/").pop() ?? "";
+    if (!Object.prototype.hasOwnProperty.call(PLANNER_JOBS, file)) continue;
+    const id = typeof r.id === "number" && Number.isSafeInteger(r.id) && r.id > 0 ? r.id : null;
+    out.push({ id, workflow: file, title: (r.display_title ?? r.name ?? file).slice(0, 80), url: r.html_url ?? "", startedAt: r.run_started_at ?? "" });
+  }
+  return out;
+}
+
+/** 워크플로 단계 이름 → 그 단계가 도는 동안 일하는 AI. 대소문자를 구분한다. 준비·정리·메모 단계는 null. */
+export function plannerStepAgent(name: unknown): "claude" | "codex" | null {
+  if (typeof name !== "string") return null;
+  if (name.startsWith("Claude ") && !name.startsWith("Claude weekly usage memo")) return "claude";
+  if (name.startsWith("Codex ") && !name.startsWith("Codex login") && !name.startsWith("Codex limit")) return "codex";
+  return null;
+}
+
+/** GET /actions/runs/{id}/jobs 응답 → 지금 일하는 AI. 읽을 수 없거나 잘린 응답은 ok:false(모름). */
+export function plannerAgentOf(json: unknown): { ok: true; agent: "claude" | "codex" | null } | { ok: false } {
+  const j = json as { jobs?: unknown; total_count?: unknown } | null;
+  const jobs = j?.jobs;
+  if (!Array.isArray(jobs)) return { ok: false };
+  const total = j?.total_count;
+  if (typeof total === "number" && Number.isFinite(total) && total > jobs.length) return { ok: false };
+  let agent: "claude" | "codex" | null = null;
+  for (const job of jobs) {
+    if (!job || typeof job !== "object") return { ok: false };
+    const o = job as { status?: unknown; steps?: unknown };
+    if (o.status !== "in_progress") continue;
+    if (!Array.isArray(o.steps)) return { ok: false };
+    for (const s of o.steps) {
+      if (!s || typeof s !== "object") return { ok: false };
+      if (agent !== null) continue;
+      const st = s as { status?: unknown; name?: unknown };
+      if (st.status === "in_progress") agent = plannerStepAgent(st.name);
+    }
+  }
+  return { ok: true, agent };
+}
 
 /** 진행 중인 Actions 실행 → AI 작업. 알려진 AI 워크플로만(코드만 도는 실험 실행 lab-forecast 등은 뺀다). */
 export function parseAiJobs(json: unknown): AiJob[] {

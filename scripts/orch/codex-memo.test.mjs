@@ -1,8 +1,9 @@
+import "./test-env.mjs";
 import test from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import * as C from "./core.mjs";
-import { memoFix, quotaUntil, syncMemos } from "./codex-memo.mjs";
+import { codexOpen, memoFix, memoRepos, quotaUntil, syncMemos } from "./codex-memo.mjs";
 const { CODEX_FREE_DESC } = C;
 
 const NOW = Date.parse("2026-12-20T00:00:00Z"), OLD = "2026-12-25T01:11:57.000Z", NEW = "2026-12-26T22:17:40.000Z";
@@ -80,7 +81,7 @@ test("2.206.0 [순서·없음] limitByMemo: 도는 계획의 한도 시각보다
   assert.equal(C.codexMemoFree(gone, at), true); assert.equal(C.codexMemoFree(gone, Date.parse("2026-12-20T05:00:00Z") - 1), false);
   assert.equal(C.codexUsable({ sw, st: C.limitByMemo(st, { until: null, free: C.codexMemoFree(gone, at) }, at), nowMs: at }).ok, true);
   const src = fs.readFileSync(new URL("./main.mjs", import.meta.url), "utf8");
-  assert.equal(src.match(/C\.limitByMemo\(/g).length, 4); assert.equal(/codexUsable\(\{(?:[^}]*,)? ?st,/.test(src), false, "run 상태를 그대로 넘기는 곳이 없음");
+  assert.equal(src.match(/C\.limitByMemo\(/g).length, 2, "구현 맡기기(implNow)·미리 검수 준비"); assert.match(src, /C\.reviewSeat\(\{[^}]*memo/, "검수 자리(core.reviewSeat 안에서 limitByMemo, 2.214.0)"); assert.equal(/codexUsable\(\{(?:[^}]*,)? ?st,/.test(src), false, "run 상태를 그대로 넘기는 곳이 없음");
 });
 
 // 예약이 정각을 넘겨 시작되면 '3으로 나눠지는 시각'이 아니라며 한도를 안 읽었다(11-28~12-23 예약 60번 중 18번만 읽음).
@@ -107,4 +108,54 @@ test("2.206.0 [겹침] 다른 모델만의 한도가 찼을 때 메모와 상황
   assert.deepEqual(quotaUntil(quota("other_model"), NOW), { until: null }); assert.equal(codexStatus({ quota: quota("other_model"), nowMs: NOW }).limited, false);
   assert.ok(quotaUntil(quota("codex"), NOW).until); assert.equal(codexStatus({ quota: quota("codex"), nowMs: NOW }).limited, true);
   assert.equal(codexStatus({ quota: null, nowMs: NOW }).limited, false);
+});
+
+test("2.219.0 [빈 값·겹침] memoRepos: 허브·프로젝트에 시험장도 넣고, 겹치거나 빈 것은 뺌", () => {
+  assert.deepEqual(memoRepos({ hub: "o/h", projects: [{ repo: "o/h" }, { repo: "o/a" }, {}], engine: { canaryRepo: "o/s" } }), ["o/h", "o/a", "o/s"]);
+  assert.deepEqual(memoRepos({ projects: [{ repo: "o/a" }] }), ["o/a"]); assert.deepEqual(memoRepos(null), []);
+});
+
+test("2.213.0 [경로·실패] codexOpen: 스위치가 꺼졌거나 한도 메모가 남아 있으면 부르지 않고, 메모가 없거나 못 읽으면 부른다", async () => {
+  const now = Date.parse("2026-12-23T12:00:00Z"), read = [];
+  const gh = (label) => ({ get: async (p) => { read.push(p); if (label instanceof Error) throw label; return label; } });
+  const memo = (iso) => label(`Codex 한도 ${iso}`);
+  const open = (g, sw = { codex: true }, env = { ORCH_HAS_CODEX_KEY: "yes" }) => codexOpen(g, sw, env, now);
+  assert.equal(await open(gh(null), { codex: false }), false); assert.equal(read.length, 0, "꺼졌으면 읽지도 않음");
+  for (const env of [{ ORCH_HAS_CODEX_KEY: "no" }, {}]) assert.equal(await open(gh(null), { codex: true }, env), false, "로그인 열쇠가 없는 저장소");
+  assert.equal(await open(gh(null)), true);
+  assert.equal(await open(gh(new Error("502"))), true);
+  assert.equal(await open(gh(memo("2026-12-26T22:17:00.000Z"))), false);
+  assert.equal(await open(gh(memo("2026-12-23T11:00:00.000Z"))), true, "지난 메모");
+});
+
+/** 한도까지 본 스크립트가 낸 답. codex exec이 든 단계는 그 단계나 잡의 한 줄짜리 if가 `A && B && …`이고 그 조각 하나가 이 글과 똑같아야 한다. */
+const CODEX_OK = ["steps.prep.outputs.codex == 'true'", "steps.prep.outputs.reviewer == 'codex'", "steps.prep.outputs.impl == 'codex'", "steps.prep.outputs.diagnose == 'true'", "steps.prereview.outputs.codex == 'true'", "steps.prereview2.outputs.run == 'true'", "needs.prepare.outputs.codex == 'true'",
+  "inputs.reviewer == 'codex'"];   // claude-review는 부르는 쪽(main·plan-review)이 codexUsable로 정해 넘긴다
+/** 한도를 안 보고 Codex를 부르는 단계("파일:단계 이름"). */
+function blindCodexSteps(file, text) {
+  // 맨 바깥 &&로만 나눈다. 괄호로 묶은 것·부정은 똑같지 않아서, 맨 바깥 '또는'이 있으면 통째로 불합격
+  const parts = (cond) => { let depth = 0; const out = [""]; for (const t of cond.split(/(\(|\)|&&|\|\|)/)) { depth += (t === "(") - (t === ")"); if (!depth && t === "||") return []; if (!depth && t === "&&") out.push(""); else out[out.length - 1] += t; } return out.map((x) => x.trim()); };
+  const bad = [], ok = (block) => parts(/^\s*(?:- )?if: (.*?)(?:\s+#.*)?$/m.exec(block)?.[1] ?? "").some((x) => CODEX_OK.includes(x));
+  for (const job of text.split(/\n(?=  [\w-]+:\n)/)) {
+    const [head, ...steps] = job.split(/\n(?=      - )/);
+    if (ok(head)) continue;
+    for (const s of steps) if (/^\s*(?!#).*\bcodex exec\b/m.test(s) && !ok(s)) bad.push(`${file}:${/name: (.*)/.exec(s)?.[1]}`);
+  }
+  return bad;
+}
+test("2.213.0 [경로] 어느 워크플로도 Codex를 스위치 값만 보고 부르지 않는다 — 한도까지 본 스크립트의 답이 조건에 있어야 함", () => {
+  const dir = new URL("../../.github/workflows/", import.meta.url), bad = []; let runs = 0;
+  for (const f of fs.readdirSync(dir).filter((x) => x.endsWith(".yml"))) { const text = fs.readFileSync(new URL(f, dir), "utf8"); runs += text.split("codex exec").length - 1; bad.push(...blindCodexSteps(f, text)); }
+  assert.ok(runs >= 8, `codex exec ${runs}`); assert.deepEqual(bad, []);
+  // 검사 자체: 스위치만 보거나, 조건이 없거나, '또는'으로 빠져나가는 단계는 잡는다
+  const wf = (cond) => `jobs:\n  a:\n    runs-on: x\n    steps:\n      - name: S\n${cond ? `        if: ${cond}\n` : ""}        run: |\n          codex exec -s read-only x\n`;
+  for (const cond of ["", "steps.prep.outputs.skip == 'false'", "(env.ORCH_GATE_CODEX_DEV || vars.ORCH_CODEX_DEV) != 'off'", "steps.who.outputs.codex == 'true'", "steps.prep.outputs.codex == 'true' || always()",
+    "steps.prep.outputs.skip == 'false' && (steps.prep.outputs.codex == 'true' || vars.ORCH_CODEX != 'off')", "(vars.ORCH_CODEX != 'off' || steps.prep.outputs.codex == 'true') && steps.prep.outputs.skip == 'false'", "(steps.prep.outputs.codex == 'true' || vars.X == 'y')", "!(steps.prep.outputs.codex == 'true')", ">-"]) assert.equal(blindCodexSteps("t.yml", wf(cond)).length, 1, cond);
+  assert.deepEqual(blindCodexSteps("t.yml", wf("steps.prep.outputs.codex == 'true' && (env.A || vars.A) != 'off'")), []);
+  for (const [f, cmd] of [["engine-plan-next.yml", "plan-next.mjs"], ["engine-plan-revise.yml", "plan-revise.mjs"], ["engine-pm-unblock.yml", "pm-unblock.mjs"]]) {
+    const yml = fs.readFileSync(new URL(f, dir), "utf8"), code = fs.readFileSync(new URL(cmd, import.meta.url), "utf8");
+    // 그 답을 내는 단계마다 로그인 열쇠가 있는지(yes/no)를 넘긴다
+    for (const step of yml.split(/\n      - /).filter((x) => new RegExp(`${cmd}" (prepare${cmd === "plan-next.mjs" ? "|publish" : ""})`).test(x) && x.includes("ORCH_CODEX: "))) assert.match(step, /ORCH_HAS_CODEX_KEY: /, f);
+    assert.match(yml, /ORCH_HAS_CODEX_KEY: /); assert.match(code, /setOutput\("codex", String\(/); assert.match(code, /codexOpen\(gh, /);
+  }
 });

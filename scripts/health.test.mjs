@@ -1,3 +1,4 @@
+import "./orch/test-env.mjs";   // 바깥 ORCH_* 값에 흔들리지 않게(맨 앞)
 // 매일 건강검진(2.47.0). 2026-12 퀀트: 순찰 1~3번/일·같은 이유로 계획 10개 멈춤을 주 1회 회고 말고는 아무도 몰랐던 일의 재발 방지.
 import assert from "node:assert/strict";
 import test from "node:test";
@@ -926,6 +927,20 @@ test("2.95.1 checkRepo: 열린 Issue 조회가 실패해도 순찰·지킴이·�
   assert.ok(!r2.items.some((i) => /순찰 0\//.test(i.text)), "못 읽은 순찰을 0회로 보이지 않는다");
 });
 
+
+test("2.214.0 PM 진단이 AI 한도가 풀리기를 기다리는 계획은 3시간이 넘어도 사람 몫으로 알리지 않음(#919)", async () => {
+  const at = (h) => new Date(NOW - h * 3600_000).toISOString();
+  const issue = (number, extra) => ({ number, title: `[plan] ${number}`, html_url: `u${number}`, labels: [{ name: "orch:blocked" }], updated_at: at(0.1),
+    body: `<!-- orch-state:v1 ${JSON.stringify({ v: 1, status: "blocked", blockedAt: at(5), updatedAt: at(5), ...extra })} -->` });
+  const gh = fakeGh({ "/repos/o/t/issues": [
+    issue(1, { pmWaitUntil: at(-2) }),                       // 2시간 뒤 풀림 → 기다리는 중
+    issue(2, { pmWaitUntil: at(1) }),                        // 한 시간 전에 풀렸는데 진단이 안 옴 → 알림
+    issue(3, { pmWaitUntil: at(-2), unblockAt: at(4) }),     // 이미 진단함 → 알림
+    issue(4, {}),
+  ] });
+  const r = await checkRepo(gh, "o/t", NOW);
+  assert.deepEqual(r.items.filter((i) => /사람 판단을 기다리는 계획/.test(i.text)).map((i) => /#(\d+)/.exec(i.text)[1]), ["2", "3", "4"]);
+});
 
 test("2.96.0 사람 판단 대기 계획: 멈춘 지 3시간이면 🔴·멘션, 시각은 중단 시각(blockedAt) 기준", async () => {
   // 재발 방지: 2026-12-06~11 퀀트 계획 10개(#361 등)가 'PM 점검 — 사람 판단 필요' 댓글만 남긴 채 4~5일 멈췄고,
@@ -1906,4 +1921,31 @@ test("2.198.0 [시간] 사진 확인만 기다리는 계획은 바로 빨강(부
   const q1 = nextState(null, "red", "red", day, [...k, ...o], [], 0);
   const q2 = nextState(q1, "red", decideNotify(q1, "red", day + 1800e3, o, 0), day + 1800e3, o, ["o/q"], 0);
   assert.equal(decideNotify(q2, "red", day + 3600e3, [...k, ...o], 0), null);
+});
+
+test("2.219.0 [경로·없음·되풀이] Codex 로그인이 풀리면 허브 줄이 빨강이 되어 주인을 한 번 부르고, 못 읽거나 정상이면 그대로", async () => {
+  const { readCodexLogin, addCodexLogin } = await import("./health.mjs"), { writeMarker } = await import("./orch/markers.mjs");
+  const gh = (body) => ({ get: async () => { if (body instanceof Error) throw body; return body == null ? [] : [{ number: 1, body }]; } });
+  const mark = (codex) => `글\n${writeMarker("usage", { codex })}`;
+  assert.equal(await readCodexLogin(gh(mark({ needsLogin: true })), "o/h"), true); assert.equal(await readCodexLogin(gh(mark({ needsLogin: false })), "o/h"), false);
+  for (const x of ["표식 없음", null]) assert.equal(await readCodexLogin(gh(x), "o/h"), false, "기록이 아직 없음"); assert.equal(await readCodexLogin(gh(new Error("502")), "o/h"), null, "못 읽음은 모름");
+  const now = Date.parse("2026-12-23T03:00:00Z"), res = () => [judgeRepo({ repo: "o/h", patrol: 72, patrolRecent: 18 }), judgeRepo({ repo: "o/a", patrol: 72, patrolRecent: 18 })];
+  assert.deepEqual(addCodexLogin(res(), false, "o/h"), res());
+  assert.deepEqual(addCodexLogin([res()[1]], true, "o/h"), [res()[1]], "허브 줄이 없으면 그대로");
+  const hub = addCodexLogin(res(), true, "o/h")[0]; assert.equal(hub.level, "red"); assert.match(hub.items.at(-1).text, /actions\/workflows\/codex-login\.yml/);
+  const src = fs.readFileSync(new URL("../.github/workflows/health.yml", import.meta.url), "utf8"); assert.match(src, /ORCH_CODEX: \$\{\{ vars\.ORCH_CODEX \}\}\n\s+run: node scripts\/health\.mjs/, "끈 스위치를 건강검진이 앎");
+  let issue = null; const told = [];
+  const w = { all: async () => (issue ? [issue] : []), post: async (p, b) => { if (/comments$/.test(p)) told.push(b.body); if (/issues$/.test(p)) return (issue = { number: 1, state: "open", ...b }); return {}; }, patch: async (p, b) => Object.assign(issue, b) };
+  const check = (login, h, more = []) => publish(w, "o/h", addCodexLogin([...res(), ...more], login, "o/h"), now + h * 3600_000, () => {});
+  for (const t of [0, 3]) await check(true, t);
+  assert.equal(told.length, 1, "같은 날 되풀이하지 않음"); assert.match(told[0], /Codex 로그인이 풀림/);
+  // 못 읽은 점검은 나은 것이 아니다: 회복 알림도, 다음 점검의 재알림도, 닫기도 없음 — 다른 빨강이 함께 있어도
+  await check(null, 4); assert.equal(told.length, 1); assert.equal(issue.state, "open"); await check(true, 5); assert.equal(told.length, 1, "알린 빨강 → 못 읽음 → 다시 빨강");
+  const other = { repo: "o/b", level: "red", items: [{ level: "red", key: "blocked:o/b#1", text: "멈춤" }] };
+  await check(null, 6, [other]); assert.equal(told.length, 2, "새 빨강만 알림"); await check(true, 7, [other]); assert.equal(told.length, 2);
+  assert.match(issue.body, /기준: 열린 알림 Issue·Codex 로그인이 풀림/); // 사용량 읽기가 로그인과 상관없이 실패해도 기록이 '정상'으로 바뀌지 않음(기록 → 읽기 → 알림까지 이어서)
+  const { codexQuota } = await import("./orch/usage.mjs"); let rec = codexQuota({ ok: false, needsLogin: true, error: "로그인 필요" }, null, "T1");
+  for (const [k, read] of [{ ok: false, needsLogin: false, error: "조회 실패" }, null, { ok: false, needsLogin: true }].entries()) { rec = codexQuota(read, rec, "T2"); await check(await readCodexLogin(gh(mark(rec)), "o/h"), 7 + (k + 1) / 10, [other]); }
+  assert.equal(told.length, 2, "풀림 → 조회 실패 → 건너뜀 → 풀림"); assert.equal(codexQuota({ ok: true }, rec, "T3").needsLogin, false, "읽기에 성공하면 지움");
+  await check(false, 8); assert.equal(told.length, 3); assert.match(told[2], /다시 🟢/); assert.equal(issue.state, "closed");
 });
