@@ -2878,7 +2878,7 @@ test("2.238.0 [경로·순서·겹침] 아직 시작하지 않은 계획(감사 
   closeAll(); a.state = "open"; a.labels = [{ name: "orch:go" }]; await goOn(a); assert.equal(state(n).status, "implementing", "다시 붙이면 처음부터");
   closeAll(); const auto = outagePlan(); auto.body += "\n<!-- orch:auto-plan -->"; await cancelIt(auto); assert.equal(auto.state, "closed", "자동 계획은 닫음"); assert.match(db.comments[auto.number].at(-1).body, /다시 하려면 Issue를 다시 열고 `orch:go`/);
   closeAll(); const mid = outagePlan(1, { labels: [{ name: "orch:starting" }] }); await cancelIt(mid); assert.equal(state(mid.number).status, "cancelled", "시작하는 중(끊긴 것 포함)이어도 취소"); assert.deepEqual(labels(mid.number), []);
-  closeAll(); const bad = db.newIssue("계획 없음", OWNER, { title: "[plan] 못 읽음" }); await cancelIt(bad); assert.deepEqual(labels(bad.number), []); assert.match(db.comments[bad.number].at(-1).body, /계획을 읽을 수 없어 취소 표시를 남기지 못했어요/);
+  closeAll(); const bad = db.newIssue("계획 없음", OWNER, { title: "[plan] 못 읽음" }); await cancelIt(bad); assert.deepEqual(labels(bad.number), []); const cut = db.newIssue("계획 없음", OWNER, { title: "[plan] 못 읽음", labels: [{ name: "orch:starting" }, { name: "orch:go" }] }); await cancelIt(cut); assert.deepEqual(labels(cut.number), [], "순찰이 다시 시작하지 않게"); assert.match(db.comments[bad.number].at(-1).body, /계획을 읽을 수 없어 취소 표시를 남기지 못했어요/);
   // 닫은 것(취소 라벨 아님)·남이 붙인 라벨·계획이 아닌 Issue는 그대로
   const shut = outagePlan(); shut.state = "closed"; await fire("issues", { action: "closed", sender: { login: OWNER.login }, issue: shut }); assert.equal(state(shut.number), null);
   const back = outagePlan(); await fire("issues", { action: "closed", sender: { login: OWNER.login }, issue: back }); assert.equal(state(back.number), null, "닫았다가 바로 다시 연 계획은 취소가 아님"); assert.equal((db.comments[back.number] ?? []).length, 0);
@@ -2900,8 +2900,37 @@ test("2.238.0 [겹침·실패] 시작을 준비하는 사이 취소되면 상태
     cutPlan(m, ["orch:go", "orch:starting", "orch:cancel"]); await fire("schedule", {}); assert.equal(state(m).status, "cancelled", k); assert.deepEqual(labels(m), [], k);
     await goOn(c); assert.equal(state(m).status, "implementing", "그 뒤 orch:go면 시작");
   }
+  // 다시 시작하려고 붙인 orch:go가 처리 안 된 채 남은 계획
+  for (const k of ["cancelled", "done"]) { closeAll(); const i = outagePlan(); await prior[k](i); i.labels = [{ name: "orch:go" }]; await label(i, "orch:cancel"); assert.equal(state(i.number).status, "cancelled", k); assert.deepEqual(labels(i.number), [], k); }
   // 옛 취소 라벨이 남은 채 다시 연 계획
   closeAll(); const old = outagePlan(1, { labels: [{ name: "orch:cancel" }] }); await goOn(old); assert.equal(state(old.number).status, "implementing"); closeAll();
+}));
+
+test("2.238.0 [겹침·순서] 시작 준비의 어느 순간에 취소돼도(바로 시작·앞 계획 기다림·차례 기다림·반복 알림·멈춘 계획 재개·규칙 어긴 시안) 취소가 남고 대기·진행 라벨이 안 붙음", () => withAuto(async () => {
+  const cancelNow = (i) => { i.body = C.composeBody(i.body, C.parsePlan(i.body).plan, { ...(state(i.number) ?? { v: 1, issue: i.number }), status: "cancelled", reason: "orch:cancel 라벨", updatedAt: new Date(Date.now() + 1).toISOString() }); i.labels = []; };
+  const kinds = {
+    fresh: () => outagePlan(),
+    after: () => db.newIssue(plan(1, { after: [outagePlan().number] }), OWNER, { title: "[plan] 뒤" }),
+    turn: async () => { const b = outagePlan(); await goOn(b); assert.equal(state(b.number).status, "implementing"); return outagePlan(); },
+    resume: async () => { const i = outagePlan(); await goOn(i); i.body = C.composeBody(i.body, C.parsePlan(i.body).plan, { ...state(i.number), status: "blocked", reason: "r", blockKind: "work", blockedAt: "2026-01-01T00:00:00Z" }); i.labels = [{ name: "orch:blocked" }]; return i; },
+    resumeTurn: async () => { const i = await kinds.resume(); await goOn(outagePlan()); return i; },
+    mockup: () => db.newIssue(plan(2, { kind: "mockup" }), OWNER, { title: "[plan] 시안" }),
+    alert: () => { db.newIssue("알림", OWNER, { title: "반복", labels: [{ name: "orch:alert" }] }); const i = outagePlan(); i.body += "\n<!-- orch:auto-plan -->"; return i; },
+  };
+  const ended = {};
+  for (const [k, make] of Object.entries(kinds)) for (let at = 1; ; at++) {
+    closeAll(); const i = await make(), n = i.number; let seen = 0, hit = null; i.labels.push({ name: "orch:go" });
+    const live = JSON.stringify(state(n)?.updatedAt ?? null);
+    db.outage = { left: 1e9, hit: (method, p) => {
+      // 시작이 상태를 저장하거나 대기로 빠진 뒤의 취소는 보통 취소 길. 확인과 저장 사이(바로 그 쓰기 요청)는 좁힐 수 없어 뺀다
+      if (hit || !labels(n).includes("orch:starting") || ++seen < at || JSON.stringify(state(n)?.updatedAt ?? null) !== live || labels(n).includes("orch:wait") || (method !== "GET" && p.startsWith(`/issues/${n}`) && !/orch%3A(go|wait)$/.test(p))) return false;
+      hit = `${method} ${p}`; cancelNow(i); return false;
+    } };
+    await fire("issues", { action: "labeled", label: { name: "orch:go" }, sender: { login: OWNER.login }, issue: i }); db.outage = null;
+    if (!hit) { ended[k] = at; break; }
+    assert.equal(state(n).status, "cancelled", `${k} ${at} ${hit}`); assert.deepEqual(labels(n).filter((l) => l !== "orch:go"), [], `${k} ${at} ${hit}`);
+  }
+  for (const [k, at] of Object.entries(ended)) assert.ok(at > 3, `${k}: 준비 단계를 다 지나 봄(${at})`); closeAll();
 }));
 
 test("after 대기 중인 B를 취소하면 B를 기다리던 C가 시작 (2.15.1)", async () => {
