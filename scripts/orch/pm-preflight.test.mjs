@@ -5,7 +5,7 @@ import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { execFileSync, spawnSync } from "node:child_process";
-import { cmpVersion, topPatchVersion } from "./changes.mjs";
+import { cmpVersion, topPatchVersion, versionClashes } from "./changes.mjs";
 import { appendsAtEnd, shownLines, testsReferencing, isTestFile, isNodeTest, preflightLine, hasPreflightLine, preflightPassed, runPreflight, LINE_PREFIX, orchWorkFiles, TS_BUILD_DIR, strayVersions, selfReviewPrompt } from "./pm-preflight.mjs";
 
 test("2.106.0 pm-preflight 버전 비교·패치노트 맨 위 버전", () => {
@@ -331,6 +331,40 @@ test("2.204.0 [경로·빈 값] 올리기 전 검수 지시: 합치기 전 검�
     assert.ok(!fs.readdirSync(dir).some((f) => f.startsWith("--")));
   } finally { fs.rmSync(dir, { recursive: true, force: true }); }
 });
+test("2.232.0 [겹침·순서·없음] 먼저 열린 다른 PR이 쓴 번호면 알려 주고, 내가 먼저 열었거나 내 갈래의 스텝 PR이면 조용함", () => {
+  const open = [{ pr: 5, branch: "a", version: "2.1.0" }, { pr: 9, branch: "me", version: "2.1.0" }, { pr: 10, branch: "b", version: "2.1.0" }, { pr: 7, branch: "me-step-1", version: "2.1.0" }];
+  const hit = (own, list, branch) => versionClashes(own, list, branch).map((x) => x.pr);
+  assert.deepEqual(hit(["2.1.0"], open, "me"), [5], "먼저 열린 것만 — 나중에 열린 쪽이 바꿈"); assert.deepEqual(hit(["2.1.0"], open, "a"), []);
+  assert.deepEqual(hit(["2.1.0"], open, "new"), [5, 9, 10, 7], "아직 안 올린 갈래는 모두에게 양보"); assert.deepEqual(hit(["2.2.0"], open, "me"), []);
+  for (const none of [null, undefined, []]) assert.deepEqual(hit(["2.1.0"], none, "me"), []);
+});
+test("2.232.0 [실패·없음] 올리기 전 점검이 번호 겹침을 실제로 막고, 내 PR은 이름이 달라도 알아보며, 못 읽거나 내 PR을 모르면 막지 않고 알림만", () => {
+  const { dir, git, w } = repo(), V = (v) => `docs/changes/${v}.json`, sha = (r = "HEAD") => git("rev-parse", r).trim();
+  const run = (rows) => { const r = runPreflight({ cwd: dir, base: "base", fetch: false, run: false, openVersions: () => rows }), text = r.details.join("\n"); return { bad: /변경 기록 1건/.test(r.line), text, quiet: !/열린 PR #/.test(text) }; };
+  const add = (v, more = "") => { w(V(v), chg(v) + more); git("add", "-A"); git("commit", "-qm", `기록 ${v}${more}`); }, row = (pr, branch, version, at) => ({ pr, branch, version, sha: at });
+  const GONE = "0".repeat(40);
+  try {
+    git("checkout", "-qb", "other", "base"); add("2.300.0", " "); add("2.301.0", " "); const other = sha();   // 같은 번호를 따로 더한 다른 PR
+    git("checkout", "-q", "work"); add("2.300.0"); const mine = row(9, "work", "2.300.0", sha());
+    let r = run([row(5, "other", "2.300.0", other)]); assert.ok(r.bad); assert.match(r.text, /❌ 열린 PR #5도 번호 2\.300\.0/);
+    assert.ok(run([mine, row(12, "later", "2.300.0", other), row(3, "work-step-1", "2.300.0", other)]).quiet, "내가 먼저 열었거나 내 스텝 PR");
+    r = run(null); assert.ok(!r.bad); assert.match(r.text, /⚠️ 열린 PR을 못 읽어/);
+    r = run([row(5, "other", "2.300.0", GONE)]); assert.ok(!r.bad, "커밋을 못 받아 보면 막지 않음"); assert.match(r.text, /⚠️ 확실하지 않아 알리기만 함: 열린 PR #5/);
+    git("branch", "-m", "local-name"); w("a.txt", "x"); git("add", "-A"); git("commit", "-qm", "더"); assert.ok(run([mine, row(12, "later", "2.300.0", other)]).quiet, "로컬 이름이 달라도 내 기록을 처음 더한 커밋이 있는 PR이 내 PR");
+    // 아래 PR(#4) 위에 쌓은 갈래: 아래 PR의 기록은 겹침이 아니고(그 뒤 글을 고쳐 올려도), 내 새 번호는 계속 비교 — 이어진 원격 갈래가 아래 PR이어도
+    const low = sha(); git("checkout", "-qb", "stacked"); add("2.301.0"); const top = sha();
+    git("checkout", "-q", "local-name"); w(V("2.300.0"), `${chg("2.300.0")}\n`); git("commit", "-qam", "아래 PR 글 고침"); const moved = sha(); git("reset", "-q", "--hard", low); git("checkout", "-q", "stacked");
+    for (const up of [false, true]) {
+      if (up) { git("config", "remote.origin.url", path.join(dir, "none")); git("config", "remote.origin.fetch", "+refs/heads/*:refs/remotes/origin/*"); git("update-ref", "refs/remotes/origin/low", low); git("branch", "-q", "--set-upstream-to=origin/low"); }
+      for (const at of [low, moved]) { assert.ok(run([row(4, "low", "2.300.0", at)]).quiet, `${up}`); r = run([row(4, "low", "2.300.0", at), row(7, "other", "2.301.0", other)]); assert.ok(r.bad); assert.match(r.text, /❌ 열린 PR #7/); assert.doesNotMatch(r.text, /#4/); }
+      assert.ok(run([row(4, "low", "2.300.0", moved), row(9, "stacked", "2.300.0", top), row(9, "stacked", "2.301.0", top)]).quiet, "위 갈래의 PR을 연 뒤에도");
+    }
+    // 이어진 원격 갈래의 PR이 같은 번호를 따로 더했으면 조용히 넘기지 않고 알림
+    git("update-ref", "refs/remotes/origin/other", other); git("branch", "-q", "--set-upstream-to=origin/other"); r = run([row(5, "other", "2.301.0", other)]); assert.ok(!r.bad); assert.match(r.text, /⚠️ 확실하지 않아 알리기만 함: 열린 PR #5/);
+    git("checkout", "-q", "--detach"); r = run([row(5, "x", "2.301.0", other)]); assert.ok(!r.bad); assert.match(r.text, /⚠️ 확실하지 않아 알리기만 함: 열린 PR #5/);
+  } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+});
+
 test("2.204.0 [겹침] strayVersions: 번호를 다시 받으며 안 고친 옛 새 번호를 잡고, 옛 번호·이번 번호·이미 있는 번호는 통과(#914 매뉴얼 2.195.0)", () => {
   const known = ["2.193.0", "2.194.0", "2.196.0"], own = ["2.196.0"];
   assert.deepEqual(strayVersions(["변경 기록(엔진 2.195.0)", "엔진 2.196.0부터", "엔진 2.90.2 때", "상황판 v2.201.1"], known, own), ["2.195.0", "2.201.1"]);
