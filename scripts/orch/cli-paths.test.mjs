@@ -24,7 +24,7 @@ globalThis.fetch = async (url, init = {}) => {
   const method = init.method ?? "GET";
   const p = u.pathname.replace(/^\\/repos\\/o\\/r/, "");
   fs.appendFileSync(process.env.STUB_LOG, JSON.stringify({ method, path: p, query: u.search, body: init.body ? JSON.parse(init.body) : null }) + "\\n");
-  const r = routes.find((x) => x.method === method && new RegExp(x.path).test(p));
+  const r = routes.find((x) => x.method === method && new RegExp(x.path).test(p) && (!x.query || u.search.includes(x.query)));
   const status = r ? r.status ?? 200 : 404;
   let body = r ? r.body ?? {} : { message: "Not Found" };
   if (Array.isArray(body) && Number(u.searchParams.get("page") ?? 1) > 1) body = [];
@@ -99,6 +99,11 @@ test("2.200.0 [토큰] plan-next: '할 일 없음'을 남길 때 AI가 본 때�
   const cut = docs("h1");
   cut.body.truncated = true;
   assert.match(runCli("plan-next.mjs", ["prepare"], [cut, ...later], { env }).out, /skip=false/, "잘린 목록은 못 읽은 것으로 봄");
+  // 최근 100개 밖의 오래된 실패 알림도 라벨로 읽어 비교하고, 그 읽기가 실패하면 쉬지 않는다
+  const alarm = (status, body) => ({ method: "GET", path: "^/issues$", query: "labels=orch%3Ahealth", status, body });
+  const before = runCli("plan-next.mjs", ["prepare"], [docs("h1"), alarm(200, [{ number: 2, title: "[health] x", state: "open", labels: [], body: "🔴 배포 실패" }]), ...later], { env });
+  assert.match(before.out, /skip=false/, "목록 밖 알림에 새 실패");
+  assert.match(runCli("plan-next.mjs", ["prepare"], [docs("h1"), alarm(404, {}), ...later], { env }).out, /실패 알림\(orch:health\) 읽기 실패[\s\S]*skip=false/);
 });
 
 test("2.200.0 plan-next: AI가 쓰는 사이 고를 자리가 바뀌거나 사람이 할 일을 체크하면 다음 차례에 다시 보고, main만 바뀌었으면 쉰다", () => {

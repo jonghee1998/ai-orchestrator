@@ -380,6 +380,26 @@ test("2.200.0 [토큰] 할 일 없음 뒤 고를 자리가 그대로면 main이 
   assert.equal(run({ reason: "PR #12가 고치는 중" }, { issues: [pr({ state: "open", closed_at: null })] }).skip, true);
 });
 
+test("2.200.0 [토큰] 이미 열린 실패 알림에 다른 실패가 더해지면 다시 보고, 시각·횟수만 바뀐 것은 그대로로 본다", () => {
+  const docs = [{ path: "PM_HANDOFF.md", sha: "h1" }];
+  const health = (red, at = "16:31", min = 18) => ({ number: 653, title: "[health] 매일 건강검진", state: "open", labels: [{ name: "orch:health" }], body: `마지막 점검: 2026-12-23 ${at} KST\n**전체: 🔴 고칠 것 있음**\n| 허브 | ${red.map((x) => `🔴 ${x}(${min}분째)`).join("<br>")}<br>🟡 막힌 호출 ${min}번 |` });
+  const key = (...list) => sourceKey(docs, [], list);
+  const one = key(health(["순찰 멈춤 #12 "]));
+  assert.equal(key(health(["순찰 멈춤 #12 "], "19:31", 198)), one, "점검 시각·분·횟수만 바뀜");
+  assert.notEqual(key(health(["순찰 멈춤 #12 ", "배포 실패 "])), one, "다른 실패가 더해짐");
+  assert.notEqual(key(health(["순찰 멈춤 #13 "])), one, "가리키는 번호가 바뀜");
+  const canary = (failed, passed) => ({ number: 473, title: "엔진 카나리 기록", state: "open", labels: [{ name: "orch:canary" }], body: `기록\n<!-- orch-canary:v1 {"failed":${JSON.stringify(failed)},"passed":"${passed}"} -->` });
+  assert.equal(key(canary(["a1"], "p1")), key(canary(["a1"], "p2")), "통과 기록만 바뀜");
+  assert.notEqual(key(canary(["a1"], "p1")), key(canary(["a1", "b2"], "p1")), "새 커밋이 실패");
+  const deploy = (body) => ({ number: 667, title: "[deploy] x", state: "open", labels: [], body });
+  assert.notEqual(key(deploy("빌드 확인 안 됨")), key(deploy("로그인 화면 오류")));
+  // 다섯 개가 넘어도 모두 보고, 목록 순서는 상관없음. 못 읽었으면 모름
+  const many = [1, 2, 3, 4, 5, 6].map((n) => ({ ...deploy("x"), number: n }));
+  assert.notEqual(key(...many), key(...many.slice(0, 5)));
+  assert.equal(key(...many), key(...[...many].reverse()));
+  assert.equal(sourceKey(docs, [], null), null);
+});
+
 test("2.200.0 할 일 없음 뒤 사람이 할 일을 체크하면 바로 다시 보고, 새로 늘거나 로그인 알림이 오가는 것은 상관없음", () => {
   const source = "k", st = { none: true, at: new Date(NOW - 3600_000).toISOString(), mainSha: "old", reason: "끝", source, todos: todoMarks("- [ ] 가\n- [ ] 나\n- [ ] Codex 로그인 필요 (o/r)") };
   const run = (lines) => gate({ auto: true, issues: [], mainSha: "new", nowMs: NOW, source, human: { body: `${lines.join("\n")}\n\n${humanBody("", { state: st })}` } }).skip;

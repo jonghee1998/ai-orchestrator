@@ -68,15 +68,16 @@ export function gate({ auto, issues, human, mainSha, nowMs = Date.now(), dailyCa
  * 2.200.0 [토큰]: 다음 계획을 고를 자리의 지문 — 로드맵·인수인계 파일, 끝난 계획, 열린 실패 알림. 모르면 null(쉬지 않음).
  * 전에는 '할 일 없음' 뒤에도 main이 한 번 바뀔 때마다 처음부터 다시 읽었다: 12-23 허브는 엔진 PR이 합쳐질 때마다 5시간에 6번(한 번 약 $1.5) 돌아 매번 같은 답이었다.
  * @param docs GET /git/trees/{main}:docs 의 tree 배열
+ * @param failures 열린 실패 알림 Issue 원본(readFailures). 알림 하나가 오래 열려 있으며 본문만 바뀌므로(건강검진 #653) 번호와 함께 무엇이 실패인지도 본다.
  */
 export const SOURCE_DOCS = ["PM_HANDOFF.md", "roadmap.json"];
-export function sourceKey(docs, issues) {
-  if (!Array.isArray(docs) || !Array.isArray(issues)) return null;
+export function sourceKey(docs, issues, failures = issues) {
+  if (!Array.isArray(docs) || !Array.isArray(issues) || !Array.isArray(failures)) return null;
   const files = SOURCE_DOCS.map((f) => `${f}:${docs.find((e) => e?.path === f)?.sha ?? "-"}`);
   if (files.every((x) => x.endsWith(":-"))) return null;
   const real = issues.filter((i) => i && !i.pull_request);
   const closed = real.filter((i) => i.state === "closed" && /^\[plan\]/.test(String(i.title ?? ""))).map((i) => String(i.closed_at ?? "")).sort().at(-1) ?? "";
-  const fails = failureIssueInfo(real).map((i) => i.number).sort((a, b) => a - b);
+  const fails = openFailures(failures).map((i) => `${i.number}:${failureMark(i.body)}`).sort();
   return crypto.createHash("sha256").update(JSON.stringify([files, closed, fails])).digest("hex").slice(0, 16);
 }
 /** '할 일 없음' 뒤 고를 자리가 그대로면 MINOR_REST_H 시간 쉰다. 다른 run·PR과 겹쳐서 없던 것이거나 사람이 할 일을 체크했으면 쉬지 않는다. */
@@ -166,15 +167,25 @@ export const FAILURE_FIRST_RULE = "- **실패 알림 먼저(2.105.0)**: 아래 '
 /** 열린 실패 알림 Issue(라벨 orch:deploy·orch:health·orch:canary 또는 제목 [deploy]·[health]·[canary]). PR·닫힌 것 제외, 최대 5개. */
 export const FAILURE_LABELS = ["orch:deploy", "orch:health", "orch:canary"];
 const FAILURE_TITLE_RE = /^\[(deploy|health|canary)\]/i;
+/** 알림 본문에서 '무엇이 실패인가'만. 점검 때마다 바뀌는 시각·횟수·분은 뺀다: 🔴 항목이 있으면 그것만, 카나리 기록이면 실패한 커밋만, 아니면 본문 글. */
+export function failureMark(body) {
+  const text = String(body ?? ""), red = text.split(/\n|<br\s*\/?>/).filter((x) => x.includes("🔴"));
+  const failed = /"failed":\[[^\]]*\]/.exec(text)?.[0];
+  return red.length ? red.join("\n").replace(/(?<![#\d])\d+/g, "") : failed ?? text.replace(/(?<![#\d])\d+/g, "");
+}
 export function failureIssueInfo(issues) {
+  return openFailures(issues)
+    .slice(0, 5)
+    .map((i) => ({ number: i.number, title: String(i.title ?? "").replace(/\s+/g, " ").slice(0, 120), body: String(i.body ?? "").replace(/\s+/g, " ").slice(0, 400) }));
+}
+/** 고칠 실패를 말하는 열린 알림 Issue 원본. */
+export function openFailures(issues) {
   const name = (l) => (typeof l === "string" ? l : l?.name);
   return (Array.isArray(issues) ? issues : [])
     .filter((i) => i && !i.pull_request && i.state !== "closed")
     .filter((i) => (i.labels ?? []).some((l) => FAILURE_LABELS.includes(name(l))) || FAILURE_TITLE_RE.test(String(i.title ?? "")))
     // 2.198.0: 사진 확인 대기만으로 빨강인 건강검진은 고칠 실패가 아니라 사람 확인 대기 — 실패 알림으로 넘기지 않는다(health SCREEN_ONLY_MARK).
-    .filter((i) => !String(i.body ?? "").includes("<!-- orch-health:screen-only -->"))
-    .slice(0, 5)
-    .map((i) => ({ number: i.number, title: String(i.title ?? "").replace(/\s+/g, " ").slice(0, 120), body: String(i.body ?? "").replace(/\s+/g, " ").slice(0, 400) }));
+    .filter((i) => !String(i.body ?? "").includes("<!-- orch-health:screen-only -->"));
 }
 export function failureSection(failures) {
   if (!failures?.length) return "";
@@ -363,16 +374,26 @@ const setOutput = outputWriter("plan-next");   // 2.152.0: GitHub 출력 쓰기�
 async function context() {
   const gh = client(env.BOT_PAT, env.GITHUB_REPOSITORY);
   const issues = await gh.get("/issues?state=all&sort=created&direction=desc&per_page=100");
+  const { failures, ok } = await readFailures(gh, issues);
   const human = (await gh.all(`/issues?labels=${encodeURIComponent(HUMAN_LABEL)}&state=open`)).find((i) => !i.pull_request) ?? null;
   const main = await gh.get("/git/ref/heads/main");
   const mainSha = main.object.sha;
   let source = null;   // 못 읽으면 null → 예전처럼 main이 바뀌면 다시 본다
-  try { const docs = await gh.get(`/git/trees/${mainSha}:docs`); source = docs?.truncated ? null : sourceKey(docs?.tree, issues); } catch (e) { console.log(`[plan-next] docs 목록 읽기 실패 (${e?.status ?? "오류"})`); }
-  return { gh, issues, human, mainSha, source };
+  try { const docs = await gh.get(`/git/trees/${mainSha}:docs`); source = docs?.truncated || !ok ? null : sourceKey(docs?.tree, issues, failures); } catch (e) { console.log(`[plan-next] docs 목록 읽기 실패 (${e?.status ?? "오류"})`); }
+  return { gh, issues, human, mainSha, source, failures };
+}
+/** 2.105.0: 열린 실패 알림 — 최근 100개 목록 밖의 오래된 알림도 놓치지 않게 라벨로도 읽는다(읽기 실패는 최근 목록만으로, 로그에 남김. ok:false면 쉬지 않음). */
+async function readFailures(gh, issues) {
+  const labeled = [], seen = new Set();
+  let ok = true;
+  for (const l of FAILURE_LABELS) {
+    try { labeled.push(...(await gh.all(`/issues?state=open&labels=${encodeURIComponent(l)}`))); } catch (e) { ok = false; console.log(`[plan-next] 실패 알림(${l}) 읽기 실패 — 최근 목록만 씀 (${e?.status ?? "오류"})`); }
+  }
+  return { ok, failures: [...labeled, ...issues].filter((i) => !seen.has(i?.number) && seen.add(i?.number)) };
 }
 
 async function prepare() {
-  const { gh, issues, human, mainSha, source } = await context();
+  const { gh, issues, human, mainSha, source, failures } = await context();
   const sw = C.readSwitches(env);
   const g = gate({ auto: sw.auto, issues, human, mainSha, dailyCap: Number(env.ORCH_DAILY_PLANS) || DEFAULT_DAILY_CAP, switches: sw, source });
   if (g.skip) { console.log(`[plan-next] skip: ${g.reason}`); setOutput("skip", "true"); setOutput("reason", g.reason); return; }
@@ -390,14 +411,7 @@ async function prepare() {
     prs = open;
   } catch (e) { console.log(`[plan-next] 열린 PR 읽기 실패 — 목록 없이 진행 (${e?.status ?? "오류"})`); }
   fs.writeFileSync(path.join(env.RUNNER_TEMP ?? ".", "plan-next-prs.json"), JSON.stringify(prs));
-  // 2.105.0: 열린 실패 알림 — 최근 100개 목록 밖의 오래된 알림도 놓치지 않게 라벨로도 읽는다(읽기 실패는 최근 목록만으로, 로그에 남김).
-  const labeled = [];
-  for (const l of FAILURE_LABELS) {
-    try { labeled.push(...(await gh.all(`/issues?state=open&labels=${encodeURIComponent(l)}`))); } catch (e) { console.log(`[plan-next] 실패 알림(${l}) 읽기 실패 — 최근 목록만 씀 (${e?.status ?? "오류"})`); }
-  }
-  const seen = new Set();
-  const failures = failureIssueInfo([...labeled, ...issues].filter((i) => !seen.has(i?.number) && seen.add(i?.number)));
-  fs.writeFileSync(path.join(env.RUNNER_TEMP ?? ".", "plan-next-failures.json"), JSON.stringify(failures));
+  fs.writeFileSync(path.join(env.RUNNER_TEMP ?? ".", "plan-next-failures.json"), JSON.stringify(failureIssueInfo(failures)));
   if (g.parked?.length) console.log(`[plan-next] 사람 판단 대기 run 을 피해 계획: ${g.parked.map((r) => `#${r.number}`).join(", ")}`);
   setOutput("skip", "false");
 }
