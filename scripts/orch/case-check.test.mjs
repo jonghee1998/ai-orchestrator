@@ -152,6 +152,9 @@ test("2.207.0 [잘림] fitSummary: 긴 요약 끝의 면제 줄이 잘리지 않
   }
   const short = `짧음\n\n${w[0]}`; assert.equal(CC.fitSummary(short, []), short, "안 잘리면 그대로");
   assert.equal(CC.fitSummary(short, ["꼬리"]).match(/Docs-Impact/g).length, 1);
+  assert.doesNotMatch(CC.fitSummary(`보기:\n    Docs-Impact: none - 예시\n${"가".repeat(6500)}`, ["꼬리"]), /^Docs-Impact/m, "들여 쓴 보기는 면제가 아님");
+  const many = Array.from({ length: 12 }, (_, i) => `Docs-Skip: docs/${i}.md - ${"이유".repeat(60)}`), tail = `${"표".repeat(3500)}끝`, out2 = CC.fitSummary(`${"가".repeat(6500)}\n${many.join("\n")}`, [tail]);
+  assert.ok(out2.length <= 6000 && out2.endsWith(tail), "엔진 꼬리는 통째로"); assert.ok(many.filter((l) => out2.includes(l)).length >= 12);
   const edge = `${w[0]}\n${"나".repeat(7000)}`; assert.ok(CC.fitSummary(edge, ["꼬리"]).endsWith(`${w[0]}\n\n꼬리`));
   assert.doesNotMatch(CC.fitSummary(`${"가".repeat(6500)}\nDocs-Impact: none`, []), /Docs-Impact/, "이유가 없는 줄은 면제가 아님");
 });
@@ -170,6 +173,10 @@ test("2.207.0 [경로] 변경 기록 실수를 구현 직후에 말함: 형식�
     w("docs/A.md", "2\n"); later([]); assert.match(run(d, sha), /retry<<\S+\nfalse/);
     rec({ version: "9.9.8" }); later(["src/"]); assert.match(run(d, sha), /retry<<\S+\ntrue/, "번호가 파일 이름과 다르면 바로");
     later(null); assert.match(run(d, sha), /retry<<\S+\nfalse/, "남은 스텝을 모르면 예전처럼");
+    // 앞 스텝이 쓴 기록의 빠진 문서는 마지막 스텝이 말하고, 고치는 법도 기록에 맞게(면제 줄은 소용없음)
+    rec({}); g("checkout", "-q", "--", "docs/A.md"); g("add", "-A"); g("commit", "-qm", "앞 스텝"); const two = g("rev-parse", "HEAD"); w("docs/B.md", "1\n");
+    later([]); const o2 = run(d, two); assert.match(o2, /retry<<\S+\ntrue/); assert.match(o2, /docs에 적은 문서가 이번 변경에 없음: docs\/A\.md/); assert.match(o2, /목록에서 뺀다\(면제 줄은 소용없음\)/);
+    later(["src/"]); assert.match(run(d, two), /retry<<\S+\nfalse/);
   } finally { fs.rmSync(d, { recursive: true, force: true }); }
 });
 
@@ -900,7 +907,7 @@ test("2.206.0 [빈 값·겹침] laterPaths: 이 스텝과 통과한 스텝은 �
   for (const p of ["src/lib/", "src/B.tsx", "src/**"]) assert.equal(left([p]), 0, p);
   assert.equal(left([], { mine: ["src/A.test.tsx"] }), 1, "마지막 스텝이 테스트만 바꿔도 앞 스텝이 빠뜨린 문서를 말함");
   // 다른 보완과 같이 나와도 문서는 문서로 말하고, 고칠 것이 없을 때의 이유 줄을 알려 줌
-  for (const t of [CC.docsAlso(["문서 맞춤: x"]), CC.docsPrompt(["문서 맞춤: x"])]) { assert.match(t, /문서 맞춤: x/); assert.match(t, /Docs-Impact: none - 이유/); assert.doesNotMatch(t, /SKILL\.md/); }
+  for (const t of [CC.docsAlso(["문서 맞춤: x"]), CC.docsPrompt(["문서 맞춤: x"])]) { assert.doesNotMatch(t, /변경 기록의 잘못/); assert.match(t, /문서 맞춤: x/); assert.match(t, /Docs-Impact: none - 이유/); assert.doesNotMatch(t, /SKILL\.md/); }
   // 구조 그림이 꼭 필요한 규칙: 다른 문서만 맡은 스텝이 있어도 말하고, 구조 그림을 콕 집어 말함. 구조 무관 이유가 있으면 나머지 중 하나
   const arch = [{ id: "s", when: ["lab/**"], must: ["docs/HANDOFF.md", "docs/architecture.json"], why: "w" }], ask = (o) => docsLeft({ changed: ["lab/a"], mine: ["lab/a"], rules: arch, later: [], ...o });
   assert.deepEqual(ask({}).map((v) => [v.must, v.arch, v.also]), [[["docs/architecture.json"], true, ["docs/HANDOFF.md"]]]);

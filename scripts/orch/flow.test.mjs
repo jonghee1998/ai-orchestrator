@@ -5499,7 +5499,7 @@ test("2.207.0 [실패·되풀이] 설치 단계에서 실패한 검사는 고치
       db.refs[C.stepBranch(n, 1)] = s;
       await publish(n, "implement", 1);
       const pr = state(n).pr;
-      db.checks[s] = [infraCheck("success", 9400, "test"), infraCheck("failure", 9400 + i)];
+      db.checks[s] = [infraCheck("success", 9400, "test"), infraCheck("failure", 9400 + i), ...(i === 1 ? [infraCheck("failure", 9499, "engine / work")] : [])];   // 엔진 자기 검사 실패는 안 셈
       await codexSays(pr, s, "completed", false);
       assert.deepEqual(db.reruns, rerun ? [9400 + i] : []);
       assert.equal(state(n).status, rerun ? "reviewing" : "fixing");

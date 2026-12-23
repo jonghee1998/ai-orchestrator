@@ -2261,7 +2261,7 @@ async function dispatchNextPlan(why, { ifIdle = false } = {}) {
 async function rerunInfraChecks(run, pr, checkRuns, where) {
   const opt = { head: pr.head.sha, rerunFor: run.state?.ciRerunFor ?? null };
   // 2.207.0: 실패한 검사가 설치 단계에서 실패했는지 — 다시 돌릴 수 있을 때만 읽는다(모두 준비 실패라고 쳐도 안 되면 읽지 않음)
-  const bad = (checkRuns ?? []).filter((c) => c.conclusion === "failure").map((c) => c.id), setupFailed = [];
+  const bad = (checkRuns ?? []).filter((c) => c.conclusion === "failure" && !SELF_CHECKS.includes(String(c.name ?? "").replace(/^.* \/ /, ""))).map((c) => c.id), setupFailed = [];
   if (bad.length <= 10 && C.infraRerun(checkRuns, SELF_CHECKS, { ...opt, setupFailed: bad }).ok) {
     for (const id of bad) {
       const job = await ro().get(`/actions/jobs/${id}`).catch((e) => { log(`PR #${pr.number}: job ${id} read failed: ${e.message}`); return null; });
@@ -2433,7 +2433,7 @@ async function syncDoneBoards() {
   }
 }
 
-/** G8: 열린 반복 알림마다 적힌 run을 읽어 모두 orch:done이면 설명 댓글을 달고 닫는다. 못 읽은 run이 있으면 그대로 둔다. */
+/** G8: 열린 반복 알림마다 적힌 run을 읽어 모두 orch:done이면(취소가 섞였으면 그 뒤 다른 run 2개가 통과하고 같은 이유로 멈춘 run이 없으면, 2.207.0) 설명 댓글을 달고 닫는다. 못 읽었으면 그대로 둔다. */
 async function settleAlerts(alerts) {
   for (const al of alerts) {
     const runsOf = {};
@@ -2441,7 +2441,8 @@ async function settleAlerts(alerts) {
     let s = alertSettled(al, runsOf);
     if (!s.close && s.ended) {
       const later = await gh().get(`/issues?state=closed&labels=${encodeURIComponent(C.LABELS.done)}&since=${encodeURIComponent(s.last)}&per_page=50`).catch(() => null);
-      s = alertSettled(al, runsOf, later);
+      const stuck = await gh().get(`/issues?state=open&labels=${encodeURIComponent(C.LABELS.blocked)}&per_page=100`).catch(() => null);
+      s = alertSettled(al, runsOf, later, stuck);
     }
     if (!s.close) continue;
     await gh().post(`/issues/${al.number}/comments`, { body: SETTLED_NOTE(s.runs, s.proof) });

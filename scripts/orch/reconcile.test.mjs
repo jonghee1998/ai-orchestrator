@@ -549,11 +549,16 @@ test("2.189.0 화면 확인 부탁 뒤 사진 기다림 한도: 딱 그 시각·
 test("2.207.0 [경계·빈 값] alertSettled: 마지막 반복 시각이 없거나 깨졌거나 아주 큰 값이면 안 닫고, 같은 시각에 시작한 계획은 안 셈", () => {
   const T = "2026-12-20T00:00:00.000Z", al = (last) => ({ body: alertBody({ owner: "o", repo: "r", items: [{ key: "k", reason: "x", runs: [1], first: T, last }] }) });
   const done = (number, created_at, o = {}) => ({ number, state: "closed", labels: [{ name: C.LABELS.done }], created_at, ...o }), later = "2026-12-20T00:00:01Z";
-  const ask = (last, list) => alertSettled(al(last), { 1: { state: "closed", labels: [] } }, list).close;
+  const ask = (last, list) => alertSettled(al(last), { 1: { state: "closed", labels: [] } }, list, []).close;
   assert.equal(ask(T, [done(2, later), done(3, later)]), true);
   assert.equal(ask(T, [done(2, later), done(3, T)]), false, "딱 같은 시각");
   assert.equal(ask(T, [done(2, later), done(1, later)]), false, "알림에 적힌 계획 자신은 안 셈");
   assert.equal(ask(T, [done(2, later), done(3, later, { pull_request: {} })]), false, "PR은 안 셈");
   assert.equal(ask(T, [done(2, later), done(3, null)]), false); assert.equal(ask(T, null), false); assert.equal(ask(T, []), false);
+  const two = [done(2, later), done(3, later)];
+  const st = (reason) => [{ number: 9, state: "open", body: C.stateMarker({ v: 1, status: "blocked", blocks: [{ key: reason, at: later }] }) }];
+  const one = { 1: { state: "closed", labels: [] } };
+  assert.equal(alertSettled(al(T), one, two, st("k")).close, false, "같은 이유로 멈춘 run이 열려 있음(24시간 넘은 뒤 한 번)");
+  assert.equal(alertSettled(al(T), one, two, st("다른 이유")).close, true); assert.equal(alertSettled(al(T), one, two, null).close, false, "멈춘 목록을 못 읽음");
   for (const last of ["", "어제", "999999-01-01T00:00:00Z", "+275760-09-13T00:00:00.000Z"]) assert.equal(ask(last, [done(2, later), done(3, later)]), false, last);
 });

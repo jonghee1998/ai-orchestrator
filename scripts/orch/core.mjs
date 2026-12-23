@@ -1110,8 +1110,11 @@ export function ciVerdict(checkRuns, excludeNames = []) {
  * @returns {{ok:true, ids:number[], names:string[]} | {ok:false, why:string}}
  */
 export const INFRA_CONCLUSIONS = new Set(["cancelled", "timed_out"]);
-/** 2.207.0: 이 이름의 단계에서 실패했으면 코드 검사는 시작도 안 했다(설치·내려받기·준비). `npm ci && npm test`처럼 검사를 같이 돌리는 단계는 아니다. */
-export const SETUP_STEP_RE = /(?:설치|내려받기)(?:\s*\([^)]*\))?$|^Set up |^(?:Run |Post )*(?:actions\/(?:checkout|setup-[\w-]+|cache(?:\/\w+)?)@\S+|npm (?:ci|install)(?:\s+-\S+)*|(?:python3? -m )?pip install [^&|;]*)$/i;
+/**
+ * 2.207.0: 이 이름의 단계에서 실패했으면 코드 검사는 시작도 안 했다(설치·내려받기·준비). `npm ci && npm test`처럼 검사를 같이 돌리는 단계는 아니다.
+ * 이름 없는 여러 줄 단계는 GitHub이 첫 줄만 이름으로 보여 가르지 못한다(그러면 검사를 한 번 더 돌릴 뿐, 또 실패하면 고치기로 간다).
+ */
+export const SETUP_STEP_RE = /(?:설치|내려받기)(?:\s*\([^)]*\))?$|^Set up job$|^Install (?:[\w.-]+ )*(?:dependencies|deps|packages|browsers?|playwright)$|^(?:Run |Post )*(?:actions\/(?:checkout|setup-[\w-]+|cache(?:\/\w+)?)@\S+|(?:npm (?:ci|install)|(?:pnpm|yarn|bun) install|npx playwright install)(?:\s+-\S+)*|(?:python3? -m )?pip install [^&|;]*)$/i;
 /** Actions 잡(REST)의 첫 실패 단계가 준비 단계인가. 실패한 단계를 모르면 false(지금처럼 고치기). */
 export function setupStepFailed(job) {
   const bad = (job?.steps ?? []).filter((s) => ["failure", "timed_out", "cancelled"].includes(s?.conclusion)).sort((a, b) => a.number - b.number)[0];

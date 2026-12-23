@@ -128,14 +128,15 @@ export async function noteBlock({ gh, repo, owner, n, reason, blocks, nowMs = Da
  * 하나라도 아직 열려 있거나(멈춤·진행 중), 끝나지 않고 닫혔거나(취소), 읽지 못했으면 닫지 않는다.
  * 2.207.0: 취소된 run은 고쳐졌다는 증거가 아니지만, 그것 때문에 알림이 영영 안 닫혀 자동 계획이 멈춰 있었다(시험장 #686, 12-18부터 5일).
  * 적힌 run이 모두 닫혔고(ended), 마지막 반복(last) 뒤에 다른 run이 PROOF개 넘게 끝까지 통과했으면(proof) 같은 원인이 없어진 것으로 보고 닫는다.
- * 같은 이유로 또 멈추면 noteBlock이 last를 새로 적으므로 다시 센다.
+ * 같은 이유로 또 멈추면 다시 센다: 24시간 안이면 noteBlock이 last를 새로 적고, 그보다 뒤에 한 번 멈춘 것은 stuck(지금 멈춰 있는 run)에서 본다.
  * @param alert   열린 알림 Issue(REST)
  * @param runsOf  run 번호 → Issue(REST) 또는 null(못 읽음)
  * @param later   last 뒤에 고쳐진 orch:done Issue 목록(REST). 안 읽었거나 못 읽었으면 null
+ * @param stuck   지금 멈춰 있는 run 목록(REST, orch:blocked). 못 읽었으면 null → 닫지 않는다
  * @returns {{close: boolean, runs: number[], ended: boolean, last: string|null, proof: number[]|null}}
  */
 export const PROOF = 2;
-export function alertSettled(alert, runsOf, later = null) {
+export function alertSettled(alert, runsOf, later = null, stuck = null) {
   const items = readAlertData(alert?.body).items;
   const runs = [...new Set(items.flatMap((x) => Array.isArray(x.runs) ? x.runs : []))].filter(Number.isInteger);
   const last = items.map((x) => x.last).filter((t) => Number.isFinite(Date.parse(t))).sort((a, b) => Date.parse(a) - Date.parse(b)).at(-1) ?? null;
@@ -144,7 +145,9 @@ export function alertSettled(alert, runsOf, later = null) {
   if (runs.every((n) => isDone(runsOf[n]))) return { close: true, runs, ended: true, last, proof: null };
   const ended = !!last && runs.every((n) => runsOf[n]?.state === "closed");
   const passed = ended ? (later ?? []).filter((i) => isDone(i) && !runs.includes(i.number) && Date.parse(i.created_at) > Date.parse(last)).map((i) => i.number) : [];
-  return { close: passed.length >= PROOF, runs, ended, last, proof: passed.length >= PROOF ? passed.slice(0, 5) : null };
+  const keys = new Set(items.map((x) => x.key)), again = !Array.isArray(stuck) || blockRecords(stuck).some((r) => keys.has(r.key));
+  const close = passed.length >= PROOF && !again;
+  return { close, runs, ended, last, proof: close ? passed.slice(0, 5) : null };
 }
 
 export const SETTLED_NOTE = (runs, proof = null) => proof
