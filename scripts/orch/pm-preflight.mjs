@@ -212,32 +212,7 @@ export function runPreflight({ cwd = process.cwd(), base = "origin/main", run = 
     }
   } else details.push("ℹ️ docs/impact-map.json 없음 — 영향 문서 확인 건너뜀");
 
-  // 3) 바뀐 파일을 읽는 기존 테스트
-  let files = [];
-  try { files = git("ls-files").split("\n").filter(Boolean); } catch { /* none */ }
-  const tests = testsReferencing(changed, files, (f) => fs.readFileSync(path.join(cwd, f), "utf8"));
-  const ts = run ? buildTsTests(cwd, tests) : { built: [], left: [], error: null };
-  const nodeTests = [...tests.filter(isNodeTest), ...ts.built];
-  const other = run ? [...tests.filter((t) => !isNodeTest(t) && !/\.test\.tsx?$/.test(t)), ...ts.left] : tests.filter((t) => !isNodeTest(t));
-  if (ts.error) fail("테스트 빌드", ts.error.split("\n").map((l) => `❌ ${l}`));
-  if (!tests.length) parts.push("관련 테스트 없음");
-  else if (!run || !nodeTests.length) {
-    parts.push(`관련 테스트 ${tests.length}개 찾음(안 돌림)`);
-    details.push(`ℹ️ 바뀐 파일을 읽는 테스트: ${tests.join(", ")}`);
-  } else {
-    const env = path.join(cwd, "scripts/orch/test-env.mjs");
-    const args = ["--test", "--test-timeout=120000", ...(fs.existsSync(env) ? ["--import", pathToFileURL(env).href] : []), ...nodeTests];
-    // NODE_TEST_CONTEXT: 이 검사 자체가 node --test 안에서 돌 때(우리 테스트) 자식 실행이 결과를 부모 형식으로 보내 늘 0으로 끝나는 것을 막음
-    const { NODE_TEST_CONTEXT: _ctx, ...childEnv } = process.env;
-    const r = spawnSync(process.execPath, args, { cwd, encoding: "utf8", env: childEnv, maxBuffer: 64 * 1024 * 1024, timeout: 15 * 60_000 });
-    const out = `${r.stdout ?? ""}${r.stderr ?? ""}`;
-    const num = (k) => Number(new RegExp(`^# ${k} (\\d+)`, "m").exec(out)?.[1] ?? NaN);
-    if (r.status === 0) parts.push(`관련 테스트 ${nodeTests.length}개 파일 통과(${num("pass")}개)`);
-    else fail(`관련 테스트 실패 ${Number.isNaN(num("fail")) ? "" : `${num("fail")}개`}`.trim(), [`❌ 실패한 테스트 파일 중: ${nodeTests.join(", ")}`, ...out.split("\n").filter((l) => /^not ok /.test(l)).slice(0, 10)]);
-    if (other.length) details.push(`ℹ️ 여기서 못 돌린 관련 테스트(CI가 돌림): ${other.join(", ")}`);
-  }
-
-  fs.rmSync(path.join(cwd, TS_BUILD_DIR), { recursive: true, force: true });
+  const testsAt = parts.length;   // 관련 테스트 결과를 적을 자리(줄의 차례는 전과 같게)
 
   // 4) 변경 기록(2.196.0): 번호가 이미 main에 있으면 git 충돌이거나 '고친 기록'으로 보이므로, 새 기록 수도 적는다.
   const atBase = (f) => { try { return sh(cwd, "git", ["show", `${base}:${f}`]); } catch { return null; } };
@@ -293,6 +268,36 @@ export function runPreflight({ cwd = process.cwd(), base = "origin/main", run = 
       else fail("경우 표 모자람", res.problems.map((p) => `❌ ${p}`).concat(`ℹ️ ${path.relative(cwd, cf) || cf}에 \`| 경우 | 기대 동작 | 지키는 테스트 |\` 표를 쓰고(커밋하지 않음) 다시 돌리기`));
     }
   }
+  // 3) 바뀐 파일을 읽는 기존 테스트 — 2.243.0: 몇 초면 끝나는 위·아래 검사(문서·번호·경우 표)를 모두 본 뒤 맨 나중에 돈다. 하나라도 ❌면 어차피 고쳐서
+  // 다시 돌려야 하므로 테스트(1~2분)는 돌리지 않는다. 전에는 테스트가 먼저라 번호 겹침·경우 표 모자람을 1~2분 뒤에야 알았다(12-24 #977 두 번·#979 한 번).
+  // ✅ 줄은 테스트까지 다 통과해야만 나온다.
+  const quickOk = ok, willRun = run && quickOk, after = parts.splice(testsAt);
+  let files = [];
+  try { files = git("ls-files").split("\n").filter(Boolean); } catch { /* none */ }
+  const tests = testsReferencing(changed, files, (f) => fs.readFileSync(path.join(cwd, f), "utf8"));
+  const ts = willRun ? buildTsTests(cwd, tests) : { built: [], left: [], error: null };
+  const nodeTests = [...tests.filter(isNodeTest), ...ts.built];
+  const other = willRun ? [...tests.filter((t) => !isNodeTest(t) && !/\.test\.tsx?$/.test(t)), ...ts.left] : tests.filter((t) => !isNodeTest(t));
+  if (ts.error) fail("테스트 빌드", ts.error.split("\n").map((l) => `❌ ${l}`));
+  if (!tests.length) parts.push("관련 테스트 없음");
+  else if (!willRun || !nodeTests.length) {
+    parts.push(`관련 테스트 ${tests.length}개 찾음(${run && !quickOk ? "다른 ❌부터 고치도록 안 돌림" : "안 돌림"})`);
+    details.push(`ℹ️ 바뀐 파일을 읽는 테스트: ${tests.join(", ")}`);
+  } else {
+    const env = path.join(cwd, "scripts/orch/test-env.mjs");
+    const args = ["--test", "--test-timeout=120000", ...(fs.existsSync(env) ? ["--import", pathToFileURL(env).href] : []), ...nodeTests];
+    // NODE_TEST_CONTEXT: 이 검사 자체가 node --test 안에서 돌 때(우리 테스트) 자식 실행이 결과를 부모 형식으로 보내 늘 0으로 끝나는 것을 막음
+    const { NODE_TEST_CONTEXT: _ctx, ...childEnv } = process.env;
+    const r = spawnSync(process.execPath, args, { cwd, encoding: "utf8", env: childEnv, maxBuffer: 64 * 1024 * 1024, timeout: 15 * 60_000 });
+    const out = `${r.stdout ?? ""}${r.stderr ?? ""}`;
+    const num = (k) => Number(new RegExp(`^# ${k} (\\d+)`, "m").exec(out)?.[1] ?? NaN);
+    if (r.status === 0) parts.push(`관련 테스트 ${nodeTests.length}개 파일 통과(${num("pass")}개)`);
+    else fail(`관련 테스트 실패 ${Number.isNaN(num("fail")) ? "" : `${num("fail")}개`}`.trim(), [`❌ 실패한 테스트 파일 중: ${nodeTests.join(", ")}`, ...out.split("\n").filter((l) => /^not ok /.test(l)).slice(0, 10)]);
+    if (other.length) details.push(`ℹ️ 여기서 못 돌린 관련 테스트(CI가 돌림): ${other.join(", ")}`);
+  }
+
+  fs.rmSync(path.join(cwd, TS_BUILD_DIR), { recursive: true, force: true });
+  parts.push(...after);
   return { ok, line: preflightLine({ ok, parts, base, head }), details, caseNote };
 }
 

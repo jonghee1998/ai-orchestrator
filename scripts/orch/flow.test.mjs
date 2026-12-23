@@ -2955,7 +2955,7 @@ test("engine pin: a run keeps the engine SHA it started with for work and review
   }
 });
 
-test("2.242.0 [순서]·[경로] 다음 스텝을 시작할 때 그때의 안정 엔진으로 다시 고정하고, 한 스텝 안(구현·검수·고치기)은 같은 엔진", async () => {
+test("2.243.0 [순서]·[경로] 다음 스텝을 시작할 때 그때의 안정 엔진으로 다시 고정하고, 한 스텝 안(구현·검수·고치기)은 같은 엔진", async () => {
   const A = "a".repeat(40), B = "b".repeat(40), D = "d".repeat(40), saved = process.env.ORCH_ENGINE_SHA;
   try {
     process.env.ORCH_ENGINE_SHA = A;
@@ -2988,7 +2988,7 @@ test("2.242.0 [순서]·[경로] 다음 스텝을 시작할 때 그때의 안정
   }
 });
 
-test("2.242.0 [겹침] 동시 실행: 다른 단계가 도는 동안 여는 단계는 엔진을 바꾸지 않고, 모두 끝난 뒤 여는 단계부터 바꿈", async () => {
+test("2.243.0 [겹침] 동시 실행: 다른 단계가 도는 동안 여는 단계는 엔진을 바꾸지 않고, 모두 끝난 뒤 여는 단계부터 바꿈", async () => {
   const A = "a".repeat(40), B = "b".repeat(40), saved = process.env.ORCH_ENGINE_SHA, lanes = `계획\n\n\`\`\`json\n${JSON.stringify({ goal: "동시 실행", steps: [
     { id: 1, title: "A", task: "do", done_when: ["npm test 통과"], paths: ["src/a/"], needs: [] }, { id: 2, title: "B", task: "do", done_when: ["npm test 통과"], paths: ["src/b/"], needs: [] },
     { id: 3, title: "C", task: "do", done_when: ["npm test 통과"], paths: ["src/c/"], needs: [1] }, { id: 4, title: "D", task: "do", done_when: ["npm test 통과"], needs: [2, 3] }] })}\n\`\`\``;

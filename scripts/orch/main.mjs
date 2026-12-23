@@ -52,7 +52,7 @@ const ro = () => client(env.READ_TOKEN || env.BOT_PAT, REPO);
 const SELF_CHECKS = ["advance", "work", "publish"];
 
 // 2.16.0: 엔진 고정 — 재사용 워크플로가 받은 허브 엔진 SHA(ORCH_ENGINE_SHA)를 run 시작·재개 때 저장하고, 구현·검수·충돌 정리
-// 요청에 같은 SHA를 넘겨 한 스텝이 같은 엔진으로 끝까지 돈다. 2.242.0: 다음 스텝을 시작할 때는 그때의 안정 엔진으로 다시 고정한다 — 전에는
+// 요청에 같은 SHA를 넘겨 한 스텝이 같은 엔진으로 끝까지 돈다. 2.243.0: 다음 스텝을 시작할 때는 그때의 안정 엔진으로 다시 고정한다 — 전에는
 // 계획이 끝날 때까지 시작 때 엔진이라, 12-24 퀀트 #748은 02:51에 시작해 06:20 검수까지 04:16에 넣은 검수 줄이기를 못 받았다. 상태 기계(orchestrator)는 여러 run을 함께 보므로 늘 안정 엔진으로 돈다.
 const engineSha = () => (/^[0-9a-f]{40}$/.test(env.ORCH_ENGINE_SHA ?? "") ? env.ORCH_ENGINE_SHA : null);
 const pinNow = () => (engineSha() ? { engineSha: engineSha() } : {});
