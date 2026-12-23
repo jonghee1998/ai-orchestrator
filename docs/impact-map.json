@@ -168,5 +168,6 @@
     "src/app/globals.css",
     "tailwind.config.ts"
   ],
+  "screensSameNeedLook": ["src/components/LoginCard.tsx"],
   "screensSameForAnyBase": true
 }

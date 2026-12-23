@@ -157,7 +157,7 @@ test("readRepo: orch:wait 99개는 오류 없이 모두 나온다", async () => 
 // ---------------------------------------------------------------- readRepo: 모르는 값을 오류 필드로 (Step 2)
 
 type Ans = { status?: number; body?: unknown } | "throw";
-type Over = { inProgress?: Ans | Ans[]; queued?: Ans | Ans[]; usage?: Ans; retro?: Ans; run?: Ans; done?: Ans; vars?: Ans };
+type Over = { inProgress?: Ans | Ans[]; queued?: Ans | Ans[]; usage?: Ans; retro?: Ans; run?: Ans; done?: Ans; vars?: Ans; jobs?: Record<number, Ans> };
 /** 정상 기본값 위에 칸마다 응답을 바꿔 끼우는 가짜 GitHub. 나머지는 모두 정상(또는 정상 '없음')이라 complete가 false면 바꾼 칸 때문임. */
 function fakeRepoReads(over: Over = {}) {
   const calls: string[] = [];
@@ -185,6 +185,9 @@ function fakeRepoReads(over: Over = {}) {
       if (pick === undefined && (Array.isArray(mine) || page > 1)) return answer(undefined, { workflow_runs: [] });
       return answer(pick, { workflow_runs: [] });
     }
+    // 실행 하나의 단계 목록(jobs[id]로 정함, 안 정하면 일하는 AI 없는 정상 응답).
+    const jm = /^\/repos\/[^/]+\/[^/]+\/actions\/runs\/(\d+)\/jobs$/.exec(u.pathname);
+    if (jm) return answer(over.jobs?.[Number(jm[1])], { total_count: 0, jobs: [] });
     if (u.pathname === `/repos/${REPO}`) return answer(undefined, {});
     return new Response("{}", { status: 404 });
   }) as typeof fetch;
@@ -465,6 +468,137 @@ test("readRepo: aiJobs 1쪽이 total_count 5에 빈 목록이면 모름으로 �
   assert.deepEqual(both.view.aiJobs, []);
   assert.notEqual(both.view.aiJobsError, null);
   assert.equal(both.complete, false);
+});
+
+// ---------------------------------------------------------------- readRepo: planner 실행(계획 쓰기·감사 등)
+
+const pRun = (id: number | undefined, file = "plan-next.yml", status = "in_progress") => ({ id, ...aiRun(id ?? 0, file), status });
+const jobsAt = (stepName: string): Ans => ({ body: { total_count: 1, jobs: [{ status: "in_progress", steps: [{ name: "Set up job", status: "completed" }, { name: stepName, status: "in_progress" }] }] } });
+const jobCalls = (calls: string[]) => calls.filter((c) => /\/actions\/runs\/\d+\/jobs/.test(c));
+
+test("readRepo: planner 실행의 지금 단계에 따라 aiJobs가 정해진다", async () => {
+  const read = async (stepName: string) => {
+    resetRepoCacheForTest();
+    const g = fakeRepoReads({ inProgress: { body: { total_count: 1, workflow_runs: [pRun(101)] } }, jobs: { 101: jobsAt(stepName) } });
+    const d = await readRepoDetailed(REPO, ENV, g.f);
+    assert.equal(d.view.aiJobsError, null, stepName);
+    assert.equal(d.complete, true, stepName);
+    assert.deepEqual(jobCalls(g.calls), [`/repos/${REPO}/actions/runs/101/jobs?per_page=100`]);
+    return d.view.aiJobs ?? [];
+  };
+  const claude = await read("Claude writes the next plan");
+  assert.equal(claude.length, 1);
+  assert.deepEqual([claude[0].agent, claude[0].engine, claude[0].activity, claude[0].workflow], ["opus", true, "다음 계획 쓰는 중", "plan-next.yml"]);
+  assert.equal((await read("Codex pre-analysis"))[0].agent, "codex");
+  assert.deepEqual(await read("Codex login lock"), []);
+  // sonnet 워크플로
+  resetRepoCacheForTest();
+  const rev = await readRepoDetailed(REPO, ENV, fakeRepoReads({ inProgress: { body: { workflow_runs: [pRun(102, "plan-revise.yml")] } }, jobs: { 102: jobsAt("Claude revises the plan") } }).f);
+  assert.deepEqual(rev.view.aiJobs?.map((j) => [j.agent, j.activity]), [["sonnet", "계획 고치는 중"]]);
+});
+
+test("readRepo: planner 실행 하나의 jobs 조회 실패는 그 실행만 빼고 오류·complete false", async () => {
+  const brief = aiRun(1);
+  const good = jobsAt("Claude writes the next plan");
+  const bads: [string, Ans | "idless"][] = [["500", { status: 500, body: {} }], ["네트워크 예외", "throw"], ["jobs 배열 아님", { body: { jobs: {} } }], ["id 없음", "idless"]];
+  for (const [name, bad] of bads) {
+    for (const badFirst of [true, false]) {
+      resetRepoCacheForTest();
+      const first = pRun(bad === "idless" && badFirst ? undefined : 101);
+      const second = pRun(bad === "idless" && !badFirst ? undefined : 102, "plan-review.yml");
+      const jobs: Record<number, Ans> = { 101: badFirst && bad !== "idless" ? (bad as Ans) : good, 102: !badFirst && bad !== "idless" ? (bad as Ans) : jobsAt("Claude plan audit") };
+      const d = await readRepoDetailed(REPO, ENV, fakeRepoReads({ inProgress: { body: { workflow_runs: [brief, first, second] } }, jobs }).f);
+      const label = `${name} ${badFirst ? "첫째" : "둘째"}`;
+      assert.notEqual(d.view.aiJobsError, null, label);
+      assert.equal(d.complete, false, label);
+      const kept = d.view.aiJobs?.map((j) => j.workflow);
+      assert.deepEqual(kept, ["brief.yml", badFirst ? "plan-review.yml" : "plan-next.yml"], label);
+      if (name === "500") assert.equal(d.view.aiJobsError, "GitHub 오류 500", label);
+      if (name === "id 없음" || name === "jobs 배열 아님") assert.equal(d.view.aiJobsError, "GitHub 오류 500", label);
+    }
+  }
+});
+
+test("readRepo: planner 실행 개수와 /jobs 요청 수", async () => {
+  const many = (n: number) => Array.from({ length: n }, (_, k) => pRun(200 + k));
+  const jobs = (n: number) => Object.fromEntries(Array.from({ length: n }, (_, k) => [200 + k, jobsAt("Claude writes the next plan")]));
+  resetRepoCacheForTest();
+  const ten = fakeRepoReads({ inProgress: { body: { workflow_runs: many(10) } }, jobs: jobs(10) });
+  const d10 = await readRepoDetailed(REPO, ENV, ten.f);
+  assert.equal(jobCalls(ten.calls).length, 10);
+  assert.equal(d10.view.aiJobsError, null);
+  assert.equal(d10.complete, true);
+  assert.equal(d10.view.aiJobs?.length, 10);
+  resetRepoCacheForTest();
+  const eleven = fakeRepoReads({ inProgress: { body: { workflow_runs: many(11) } }, jobs: jobs(11) });
+  const d11 = await readRepoDetailed(REPO, ENV, eleven.f);
+  assert.equal(jobCalls(eleven.calls).length, 10, "앞 10개만 읽음");
+  assert.equal(d11.view.aiJobsError, "목록이 잘려 일부만 읽음");
+  assert.equal(d11.complete, false);
+  assert.equal(d11.view.aiJobs?.length, 10);
+  assert.ok(!jobCalls(eleven.calls).some((c) => c.includes("/runs/210/")), "11번째는 읽지 않음");
+  // queued planner와 planner가 아닌 실행만: 요청 0번
+  resetRepoCacheForTest();
+  const none = fakeRepoReads({ inProgress: { body: { workflow_runs: [aiRun(1), aiRun(2, "retro.yml")] } }, queued: { body: { workflow_runs: [pRun(300, "plan-next.yml", "queued")] } } });
+  const dn = await readRepoDetailed(REPO, ENV, none.f);
+  assert.equal(jobCalls(none.calls).length, 0);
+  assert.equal(dn.view.aiJobsError, null);
+  assert.equal(dn.complete, true);
+  // 같은 id가 두 목록에 모두 오면 한 번
+  resetRepoCacheForTest();
+  const dup = fakeRepoReads({ inProgress: { body: { workflow_runs: [pRun(400)] } }, queued: { body: { workflow_runs: [pRun(400)] } }, jobs: { 400: jobsAt("Claude writes the next plan") } });
+  const dd = await readRepoDetailed(REPO, ENV, dup.f);
+  assert.equal(jobCalls(dup.calls).length, 1);
+  assert.equal(dd.view.aiJobs?.length, 1);
+});
+
+test("readRepo: aiJobs 오류 문구 우선순위", async () => {
+  const many = Array.from({ length: 11 }, (_, k) => pRun(500 + k));
+  // 실행 하나 조회 실패가 잘림보다 앞
+  resetRepoCacheForTest();
+  const a = await readRepoDetailed(REPO, ENV, fakeRepoReads({ inProgress: { body: { workflow_runs: many } }, jobs: { 500: { status: 502, body: {} } } }).f);
+  assert.equal(a.view.aiJobsError, "GitHub 오류 502");
+  // 목록 읽기 실패(2쪽)가 실행 하나 조회 실패보다 앞
+  resetRepoCacheForTest();
+  const b = await readRepoDetailed(REPO, ENV, fakeRepoReads({ inProgress: [{ body: { total_count: 101, workflow_runs: [...many.slice(0, 1), ...aiRuns(900, 99)] } }, { status: 503, body: {} }], jobs: { 500: { status: 502, body: {} } } }).f);
+  assert.equal(b.view.aiJobsError, "GitHub 오류 503");
+});
+
+test("readRepo: 댓글 조회와 jobs 조회는 같은 동시 제한(4)을 나눠 쓴다", async () => {
+  resetRepoCacheForTest();
+  const ideas = Array.from({ length: 12 }, (_, k) => ({
+    number: 700 + k, title: "[idea] 아이디어", body: "b", html_url: `https://github.com/${REPO}/issues/${700 + k}`, state: "open", labels: [], user: { login: "o" }, comments: 1,
+  }));
+  const g = fakeRepoReads({ inProgress: { body: { workflow_runs: Array.from({ length: 10 }, (_, k) => pRun(800 + k)) } } });
+  let active = 0, peak = 0;
+  const f = (async (url: string | URL, init?: RequestInit) => {
+    const u = new URL(String(url));
+    if (u.pathname === `/repos/${REPO}/issues` && u.searchParams.get("state") === "open" && !u.searchParams.has("labels")) return new Response(JSON.stringify(ideas), { status: 200 });
+    const gated = /\/comments$/.test(u.pathname) || /\/jobs$/.test(u.pathname);
+    if (!gated) return g.f(url, init);
+    active++; peak = Math.max(peak, active);
+    await new Promise((r) => setTimeout(r, 5));
+    active--;
+    return /\/comments$/.test(u.pathname) ? new Response("[]", { status: 200 }) : g.f(url, init);
+  }) as typeof fetch;
+  await readRepoDetailed(REPO, ENV, f);
+  assert.equal(peak, 4, "댓글·jobs를 합쳐 한 번에 4개까지");
+});
+
+test("readRepo: planner 실행 둘 다 실패하면 온 순서의 첫 오류를 쓴다(응답 순서와 무관)", async () => {
+  const runs = [pRun(601), pRun(602, "plan-review.yml")];
+  for (const [a, b, want] of [[502, 503, "GitHub 오류 502"], [503, 502, "GitHub 오류 503"]] as const) {
+    resetRepoCacheForTest();
+    const g = fakeRepoReads({ inProgress: { body: { workflow_runs: runs } }, jobs: { 601: { status: a, body: {} }, 602: { status: b, body: {} } } });
+    // 첫째 실행의 응답을 둘째보다 늦게 보낸다.
+    const f = (async (url: string | URL, init?: RequestInit) => {
+      if (new URL(String(url)).pathname.endsWith("/runs/601/jobs")) await new Promise((r) => setTimeout(r, 30));
+      return g.f(url, init);
+    }) as typeof fetch;
+    const d = await readRepoDetailed(REPO, ENV, f);
+    assert.equal(d.view.aiJobsError, want, `${a}/${b}`);
+    assert.equal(d.complete, false);
+  }
 });
 
 test("readRepo: 변수 2쪽이 비었거나 variables가 없으면 1쪽만으로 기본값을 채우지 않는다", async () => {

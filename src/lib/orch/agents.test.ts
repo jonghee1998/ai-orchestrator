@@ -370,3 +370,45 @@ test("activeAgents: 한도로 Codex가 구현 중이면 codex 행, 아니면 지
   assert.equal(row(plain, "sonnet").items.length, 1);
   assert.equal(row(plain, "codex").items.length, 0);
 });
+
+// ---- planner 실행(계획 쓰기·감사 등) 줄
+test("PLANNER_JOBS: 모델 종류가 models.mjs POLICY와 같다", async () => {
+  const { PLANNER_JOBS } = await import("./model");
+  const { pathToFileURL } = await import("node:url");
+  const path = await import("node:path");
+  const models = await (new Function("p", "return import(p)") as (p: string) => Promise<{ POLICY: Record<string, { model: string }> }>)(pathToFileURL(path.resolve("scripts/orch/models.mjs")).href);
+  const roles: Record<string, string> = { "plan-next.yml": "plan-write", "plan-review.yml": "plan-audit", "plan-revise.yml": "plan-revise", "pm-unblock.yml": "pm-unblock", "pm-merge.yml": "pm-merge", "idea-review.yml": "idea-review" };
+  assert.deepEqual(Object.keys(PLANNER_JOBS).sort(), Object.keys(roles).sort());
+  for (const [file, role] of Object.entries(roles)) assert.equal(PLANNER_JOBS[file].claude, kind(models.POLICY[role].model), file);
+});
+
+test("activeAgents: planner 실행 줄이 models.mjs modelFor와 같다", async () => {
+  const { PLANNER_JOBS } = await import("./model");
+  const { pathToFileURL } = await import("node:url");
+  const path = await import("node:path");
+  const models = await (new Function("p", "return import(p)") as (p: string) => Promise<{ modelFor: (role: string, env: Record<string, string>) => { model: string } }>)(pathToFileURL(path.resolve("scripts/orch/models.mjs")).href);
+  const roles: Record<string, string> = { "plan-next.yml": "plan-write", "plan-review.yml": "plan-audit", "plan-revise.yml": "plan-revise", "pm-unblock.yml": "pm-unblock", "pm-merge.yml": "pm-merge", "idea-review.yml": "idea-review" };
+  const combos: [boolean, boolean][] = [[true, true], [false, true], [true, false], [false, false]]; // [sonnet, opus]
+  for (const [s, o] of combos) {
+    const env = { ORCH_SONNET: s ? "on" : "off", ORCH_OPUS: o ? "on" : "off" };
+    for (const [file, role] of Object.entries(roles)) {
+      const spec = PLANNER_JOBS[file];
+      const job = { repo: "o/a", workflow: file, title: "t", url: `u-${file}`, agent: spec.claude, activity: spec.activity, startedAt: "", engine: true as const };
+      const rows = activeAgents([], { "o/a": sw({ sonnet: s, opus: o }) }, [job]);
+      const where = (["sonnet", "opus", "fable", "codex"] as const).filter((a) => row(rows, a).items.length > 0);
+      assert.deepEqual(where, [kind(models.modelFor(role, env).model)], `sonnet ${s} opus ${o} ${file}`);
+      const item = rows.flatMap((r) => r.items)[0];
+      assert.deepEqual([item.label, item.number, item.step, item.activity], ["Actions", 0, null, spec.activity]);
+    }
+  }
+});
+
+test("activeAgents: planner 실행이 codex면 codex 줄, engine 없는 opus 작업은 지금처럼", () => {
+  const base = { repo: "o/a", workflow: "plan-next.yml", title: "t", url: "u", activity: "다음 계획 쓰는 중", startedAt: "" };
+  const rows = activeAgents([], { "o/a": sw({ codex: false }) }, [{ ...base, agent: "codex", engine: true }]);
+  assert.equal(row(rows, "codex").items.length, 1, "스위치와 상관없이 codex 줄");
+  const legacy = activeAgents([], { "o/a": sw({ opus: false }) }, [{ ...base, agent: "opus" }]);
+  assert.equal(row(legacy, "opus").items.length, 1, "engine 없으면 옛 규칙(스위치 무시)");
+  const unread = activeAgents([], {}, [{ ...base, agent: "sonnet", engine: true }]);
+  assert.equal(row(unread, "sonnet").items.length, 1, "스위치를 못 읽으면 모두 ON으로 계산");
+});

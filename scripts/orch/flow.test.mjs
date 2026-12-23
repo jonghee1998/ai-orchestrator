@@ -177,9 +177,9 @@ function fakeGitHub() {
       // 2.100.4: 시험이 정한 최종 PR 커밋 목록(엔진 밖 커밋 확인용)
       if (db.compareCommits?.[head]) {
         const all = db.compareCommits[head], per = Number(u.searchParams.get("per_page") ?? 250), pg = Number(u.searchParams.get("page") ?? 1);
-        return json(200, { ahead_by: all.length, behind_by: db.compareBehind?.[head] ?? db.behindBy ?? 0, total_commits: (db.compareTotal ?? {})[head] ?? all.length, files: db.compareFiles.map((filename) => ({ filename })), commits: all.slice((pg - 1) * per, pg * per) });
+        return json(200, { merge_base_commit: { sha: db.mergeBase ?? "ba5e".repeat(10) }, ahead_by: all.length, behind_by: db.compareBehind?.[head] ?? db.behindBy ?? 0, total_commits: (db.compareTotal ?? {})[head] ?? all.length, files: db.compareFiles.map((filename) => ({ filename })), commits: all.slice((pg - 1) * per, pg * per) });
       }
-      return json(200, { ahead_by: db.refs[head] ? 1 : 0, behind_by: db.compareBehind?.[head] ?? db.behindBy ?? 0, files: db.compareFiles.map((filename) => ({ filename })),
+      return json(200, { merge_base_commit: { sha: db.mergeBase ?? "ba5e".repeat(10) }, ahead_by: db.refs[head] ? 1 : 0, behind_by: db.compareBehind?.[head] ?? db.behindBy ?? 0, files: db.compareFiles.map((filename) => ({ filename })),
         commits: db.refs[head] ? [{ commit: { message: "Run #1 step 1: implement\n\n## 변경 요약\n- 복구된 요약" } }] : [] });
     }
     if (p === "/pulls" && method === "GET") {
@@ -190,7 +190,7 @@ function fakeGitHub() {
       return json(200, page > 1 ? [] : Object.values(db.issues).filter((i) => i.pull_request && (st === "all" || i.state === st) && (head === undefined || i.head?.ref === head)));
     }
     if ((m = /^\/pulls\/(\d+)\/files$/.exec(p))) return json(200, page > 1 ? [] : (db.prFiles?.[m[1]] ?? db.compareFiles).map((f) => (typeof f === "string" ? { filename: f } : f)));   // 2.143.3: {filename, status, patch}도   // 2.141.0 합치기 직전 화면 파일 다시 보기
-    if ((m = /^\/contents\/(pr-\d+\/[0-9a-f]{7})\/index\.json$/.exec(p)) && u.searchParams.get("ref") === "orch-screens") return db.shotIndex?.[m[1]] ? json(200, { content: Buffer.from(JSON.stringify(db.shotIndex[m[1]])).toString("base64") }) : json(404, {});   // 2.183.1 사진 묶음
+    if ((m = /^\/contents\/((?:pr-\d+|main)\/[0-9a-f]{7})\/index\.json$/.exec(p)) && u.searchParams.get("ref") === "orch-screens") return db.shotIndex?.[m[1]] ? json(200, { content: Buffer.from(JSON.stringify(db.shotIndex[m[1]])).toString("base64") }) : json(404, {});   // 2.183.1 사진 묶음
     if ((m = /^\/issues\/comments\/(\d+)$/.exec(p)) && method === "PATCH") {   // 2.183.1 확인 글 사진 줄 고치기
       const c = Object.values(db.comments).flat().find((x) => String(x.id) === m[1]);
       if (!c) return json(404, {});
@@ -198,6 +198,7 @@ function fakeGitHub() {
       return json(200, c);
     }
     if (p === "/contents/scripts/screens/run.mjs") return db.screensRun ? json(200, { sha: "screens-run", content: "" }) : json(404, {});   // 2.141.0 화면 시안
+    if (p === "/contents/docs/impact-map.json" && db.impactFail) return json(500, {});
     if (p === "/contents/docs/impact-map.json") return db.impactMap ? json(200, { content: Buffer.from(JSON.stringify(db.impactMap)).toString("base64") }) : json(404, {});   // 2.120.0
     if (p === "/contents/package.json") {
       const pkg = db.pkg[u.searchParams.get("ref")];
@@ -4954,7 +4955,7 @@ async function prepareModel(planBody, switches, { before = null, mode = "impleme
   const heads = g(path.join(dir, "work"), "ls-remote", "--heads", "origin").split("\n").filter(Boolean).map((l) => l.split(/\s+/)[1].replace("refs/heads/", ""));
   let prompt = null;
   try { prompt = fs.readFileSync(path.join(dir, "work-prompt.md"), "utf8"); } catch { /* 건너뜀이면 없음 */ }
-  return { model: val("model"), args: val("model_args"), skip: val("skip"), branch: val("branch"), heads, prompt };
+  return { model: val("model"), args: val("model_args"), skip: val("skip"), diagnose: val("diagnose"), branch: val("branch"), heads, prompt };
 }
 
 test("2.143.0 남은 스텝 갈래: 앞 시도가 남긴 같은 이름 갈래가 있으면 orch-stale/로 옮겨(내용 보존) 이름을 비움 — 퀀트 #567 Step 2 푸시 거절", async () => {
@@ -5404,6 +5405,180 @@ test("2.141.0 화면 시안 먼저: 화면 파일이 바뀐 계획은 CI가 통�
     assert.ok(final.merged_at, "소유자가 사진을 보고 확인 → 반영");
   } finally {
     db.screensRun = false; db.impactMap = null; db.shotIndex = null;
+  }
+});
+
+// 2.217.0 재발 방지: 사용자 12-23 "똑같으면 넘어가" — 고치기 전(main) 사진과 고친 뒤 사진이 모든 화면·너비에서 픽셀까지 같으면 사진 확인 없이 반영.
+// 12-23 ai-teaching #330은 사진 9장이 고치기 전과 픽셀까지 같았는데 확인을 51분 기다렸다. 하나라도 다르거나 앞 사진이 없으면 지금처럼 묻는다.
+test("2.217.0 [시간] 사진이 고치기 전 main과 픽셀까지 같으면 사진 확인 없이 반영하고 기록, 한 장이라도 다르거나 앞 사진이 없으면 지금처럼 물음", async () => {
+  closeOthers();
+  db.screensRun = true;
+  db.impactMap = { uiPaths: ["src/**"] };
+  db.finalSha = null; db.compareCommits = null;
+  const px = (c) => c.repeat(64);
+  const mod = (filename) => ({ filename, status: "modified", patch: "@@ -1 +1 @@\n-a\n+b" });
+  let changed = [mod("src/text.mjs")];
+  const idx = (pixels, sha) => ({ schema: 1, sha, covers: ["src/text.mjs", "src/a.tsx"], files: [["home-390.png", "home"], ["home-webkit-360.png", "home"]].map(([name, route]) => ({ name, route })), shots: ["home-390.png", "home-webkit-360.png"].map((name, i) => ({ name, pixels: pixels[i] })), skipped: [] });
+  const go = async (tag) => {
+    const issue = db.newIssue(plan(1));
+    const n = issue.number;
+    await fire("issues", { action: "labeled", label: { name: "orch:go" }, sender: { login: "o" }, issue });
+    const s = tag.repeat(40 / tag.length);
+    db.refs[C.stepBranch(n, 1)] = s;
+    await publish(n, "implement", 1);
+    ciPass(s);
+    await codexSays(state(n).pr, s, "completed", false);
+    const final = db.issues[state(n).finalPr];
+    assert.equal(state(n).screenGate, true);
+    return { issue, n, final };
+  };
+  const finish = async (final) => { (db.prFiles ??= {})[final.number] = changed; ciPass(final.head.sha); await ciDone(final.number); };
+  try {
+    db.mergeBase = "ba5e".repeat(10);
+    // 같음 → 반영, 기록 댓글, 확인 부탁·라벨 없음, orch:screen-ok는 붙이지 않음
+    let { issue, n, final } = await go("c1");
+    (db.shotIndex ??= {})[`pr-${final.number}/${final.head.sha.slice(0, 7)}`] = idx([px("a"), px("b")], final.head.sha);
+    db.shotIndex[`main/${db.mergeBase.slice(0, 7)}`] = idx([px("a"), px("b")], db.mergeBase);
+    await finish(final);
+    assert.ok(final.merged_at, "사진이 같으면 확인 없이 반영");
+    assert.ok(db.comments[n].some((c) => /사진이 고치기 전과 같아 확인 없이 넘어갑니다/.test(c.body)), "넘어간 것을 기록");
+    assert.ok(!db.comments[n].some((c) => /화면 시안 확인 필요/.test(c.body)), "확인을 부탁하지 않음");
+    assert.ok(!issue.labels.some((l) => l.name === "orch:screen-ok"), "확인 라벨은 사용자만 붙임");
+    assert.equal(state(n).screenSame?.base, db.mergeBase);
+    // [경계] 한 장의 픽셀 하나라도 다름 → 지금처럼 묻고 반영하지 않음
+    ({ issue, n, final } = await go("c2"));
+    db.shotIndex[`pr-${final.number}/${final.head.sha.slice(0, 7)}`] = idx([px("a"), px("c")], final.head.sha);
+    await finish(final);
+    assert.ok(!final.merged_at, "다르면 반영 안 함");
+    assert.ok(db.comments[n].some((c) => /화면 시안 확인 필요/.test(c.body)), "다르면 확인 부탁");
+    // [없음] 고치기 전 사진이 없음 → 물음
+    ({ issue, n, final } = await go("c3"));
+    db.shotIndex[`pr-${final.number}/${final.head.sha.slice(0, 7)}`] = idx([px("a"), px("b")], final.head.sha);
+    db.mergeBase = "0bad".repeat(10);
+    await finish(final);
+    assert.ok(!final.merged_at, "앞 사진이 없으면 반영 안 함");
+    assert.ok(db.comments[n].some((c) => /화면 시안 확인 필요/.test(c.body)));
+    // [경로] 자료가 있어야 보이는 화면이 있는 저장소(dataPaths, 퀀트처럼 사진이 '데이터 연결 중')는 같아도 물음
+    db.mergeBase = "ba5e".repeat(10);
+    db.impactMap = { uiPaths: ["src/**"], dataPaths: ["lib/db/**"] };
+    ({ issue, n, final } = await go("c4"));
+    db.shotIndex[`pr-${final.number}/${final.head.sha.slice(0, 7)}`] = idx([px("a"), px("b")], final.head.sha);
+    await finish(final);
+    assert.ok(!final.merged_at, "자료 저장소는 같아도 반영 안 함");
+    assert.ok(db.comments[n].some((c) => /화면 시안 확인 필요/.test(c.body)));
+    // [경로] 바뀐 화면 파일이 찍힌 화면 어디에도 안 나오면(covers에 없음) 사진이 같아도 물음
+    db.impactMap = { uiPaths: ["src/**"] };
+    changed = [mod("src/text.mjs"), mod("src/hidden.tsx")];
+    ({ issue, n, final } = await go("c5"));
+    db.shotIndex[`pr-${final.number}/${final.head.sha.slice(0, 7)}`] = idx([px("a"), px("b")], final.head.sha);
+    await finish(final);
+    assert.ok(!final.merged_at, "사진에 없는 화면이 바뀌면 반영 안 함");
+    assert.ok(db.comments[n].some((c) => /화면 시안 확인 필요/.test(c.body)));
+    // [실패] 최종 판정 때 화면 설정을 못 읽음(GitHub 500) → 사진이 같아도 물음(규칙을 건너뛴 채 넘어가지 않음)
+    changed = [mod("src/text.mjs")];
+    ({ issue, n, final } = await go("ca"));
+    db.shotIndex[`pr-${final.number}/${final.head.sha.slice(0, 7)}`] = idx([px("a"), px("b")], final.head.sha);
+    db.impactFail = true;
+    await finish(final);
+    assert.ok(!final.merged_at, "화면 설정을 못 읽으면 반영 안 함");
+    db.impactFail = false;
+    // [순서] 사진이 없어도 묻는다가 정해진 저장소(dataPaths)는 main 묶음만 있어도 기다리지 않고 바로 부탁
+    db.impactMap = { uiPaths: ["src/**"], dataPaths: ["lib/db/**"] };
+    ({ issue, n, final } = await go("cb"));
+    await finish(final);
+    assert.ok(!final.merged_at);
+    assert.ok(db.comments[n].some((c) => /화면 시안 확인 필요/.test(c.body)), "기다리지 않고 바로 부탁");
+    assert.ok(!state(n).screenWait, "사진을 기다린 기록 없음");
+  } finally {
+    db.screensRun = false; db.impactMap = null; db.shotIndex = null; db.impactFail = false; db.mergeBase = null; db.prFiles = null;
+  }
+});
+
+test("2.217.0 [순서] 확인을 부탁한 뒤 사진이 늦게 올라와 같다고 밝혀지면 다음 평가에서 넘어가고, 같은 기록을 두 번 쓰지 않음", async () => {
+  closeOthers();
+  db.screensRun = true;
+  db.impactMap = { uiPaths: ["src/**"] };
+  db.finalSha = null; db.compareCommits = null; db.shotIndex = {}; db.mergeBase = "ba5e".repeat(10);
+  const idx = (sha) => ({ schema: 1, sha, covers: ["src/text.mjs"], files: [{ name: "home-390.png", route: "home" }], shots: [{ name: "home-390.png", pixels: "a".repeat(64) }], skipped: [] });
+  try {
+    const issue = db.newIssue(plan(1)), n = issue.number, s = "c6".repeat(20);
+    await fire("issues", { action: "labeled", label: { name: "orch:go" }, sender: { login: "o" }, issue });
+    db.refs[C.stepBranch(n, 1)] = s;
+    await publish(n, "implement", 1);
+    ciPass(s);
+    await codexSays(state(n).pr, s, "completed", false);
+    const final = db.issues[state(n).finalPr];
+    db.prFiles = { [final.number]: [{ filename: "src/text.mjs", status: "modified", patch: "@@ -1 +1 @@\n-a\n+b" }] };
+    ciPass(final.head.sha);
+    await ciDone(final.number);
+    assert.ok(!final.merged_at, "사진이 아직 없으면 확인을 부탁하고 기다림");
+    db.shotIndex[`main/${db.mergeBase.slice(0, 7)}`] = idx(db.mergeBase);
+    db.shotIndex[`pr-${final.number}/${final.head.sha.slice(0, 7)}`] = idx(final.head.sha);
+    await fire("schedule", {});
+    await ciDone(final.number);
+    assert.ok(final.merged_at, "올라온 사진이 같으면 넘어감");
+    assert.equal(db.comments[n].filter((c) => /사진이 고치기 전과 같아/.test(c.body)).length, 1, "기록은 한 번");
+    assert.ok(!issue.labels.some((l) => l.name === "orch:screen-review"), "확인 부탁 라벨을 거둠");
+    assert.ok(!issue.labels.some((l) => l.name === "orch:screen-ok"));
+  } finally {
+    db.screensRun = false; db.impactMap = null; db.shotIndex = null; db.mergeBase = null; db.prFiles = null;
+  }
+});
+
+test("2.217.0 [겹침] 검수가 도는 중에 review_run 없이 깨우면(사진 올린 뒤 screens-wake·final-sync) 도는 검수를 실패로 보지 않음", async () => {
+  closeOthers();
+  const issue = db.newIssue(plan(1)), n = issue.number, s = "c9".repeat(20);
+  await fire("issues", { action: "labeled", label: { name: "orch:go" }, sender: { login: "o" }, issue });
+  db.refs[C.stepBranch(n, 1)] = s;
+  await publish(n, "implement", 1);
+  const pr = state(n).pr;
+  ciPass(s); await ciDone(pr);
+  const r0 = db.reviews.length, before = [state(n).codexReviewFor, state(n).claudeReviewFor];
+  assert.ok(before.includes(s), "검수가 도는 중");
+  const poke = async (run) => { process.env.INPUT_PR = String(pr); if (run) process.env.INPUT_REVIEW_RUN = run; try { await fire("workflow_dispatch", {}); } finally { delete process.env.INPUT_PR; delete process.env.INPUT_REVIEW_RUN; } };
+  await poke(); await poke();
+  assert.deepEqual([db.reviews.length, state(n).codexReviewFor, state(n).claudeReviewFor, state(n).status], [r0, ...before, "reviewing"]);
+  db.issues[n].state = "closed";
+});
+
+test("2.217.0 [순서] 고치기 전 사진은 있는데 이 PR 사진이 아직 안 올라왔으면 부탁부터 보내지 않고 기다렸다가, 올라오면 바로 넘어가고 5분이 지나면 지금처럼 물음", async () => {
+  closeOthers();
+  db.screensRun = true;
+  db.impactMap = { uiPaths: ["src/**"] };
+  db.finalSha = null; db.compareCommits = null; db.mergeBase = "ba5e".repeat(10);
+  const idx = (sha) => ({ schema: 1, sha, covers: ["src/text.mjs"], files: [{ name: "home-390.png", route: "home" }], shots: [{ name: "home-390.png", pixels: "a".repeat(64) }], skipped: [] });
+  db.shotIndex = { [`main/${db.mergeBase.slice(0, 7)}`]: idx(db.mergeBase) };
+  const asks = (n) => db.comments[n].filter((c) => /화면 시안 확인 필요/.test(c.body)).length;
+  try {
+    for (const [tag, comes] of [["c7", true], ["c8", false]]) {
+      const issue = db.newIssue(plan(1)), n = issue.number, s = tag.repeat(20);
+      await fire("issues", { action: "labeled", label: { name: "orch:go" }, sender: { login: "o" }, issue });
+      db.refs[C.stepBranch(n, 1)] = s;
+      await publish(n, "implement", 1);
+      ciPass(s);
+      await codexSays(state(n).pr, s, "completed", false);
+      const final = db.issues[state(n).finalPr];
+      db.prFiles = { [final.number]: [{ filename: "src/text.mjs", status: "modified", patch: "@@ -1 +1 @@\n-a\n+b" }] };
+      ciPass(final.head.sha);
+      await ciDone(final.number);
+      await ciDone(final.number);
+      assert.ok(!final.merged_at);
+      assert.equal(asks(n), 0, "부탁부터 보내지 않음");
+      assert.equal(state(n).screenWait?.sha, final.head.sha);
+      if (comes) {
+        db.shotIndex[`pr-${final.number}/${final.head.sha.slice(0, 7)}`] = idx(final.head.sha);
+        await ciDone(final.number);
+        assert.ok(final.merged_at, "올라오면 바로 넘어감");
+        assert.equal(asks(n), 0);
+      } else {
+        db.issues[n].body = db.issues[n].body.replace(C.stateMarker(state(n)), C.stateMarker({ ...state(n), screenWait: { sha: final.head.sha, at: new Date(Date.now() - 6 * 60000).toISOString() } }));
+        await ciDone(final.number);
+        assert.ok(!final.merged_at);
+        assert.equal(asks(n), 1, "사진이 끝내 없으면 지금처럼 물음");
+      }
+    }
+  } finally {
+    db.screensRun = false; db.impactMap = null; db.shotIndex = null; db.mergeBase = null; db.prFiles = null;
   }
 });
 
@@ -7718,6 +7893,28 @@ test("2.198.0 [버그] 대기 안내에는 진행 중인 계획 중 실제로 �
   });
   assert.match(C.stillWaitingText(1, [2], "시작", 2, "cap"), /#2이 동시 상한\(2\)을 채우고 있어/);
   assert.match(C.stillWaitingText(1, [2, 3], "시작", 2), /#2, #3과 바꾸는 경로가 겹쳐 .*그 계획들이 끝나면 시작/);
+});
+
+test("2.213.0 [경로·실패] prepare: 두 번 떨어진 수정의 원인 분석은 Codex를 지금 쓸 수 있을 때만 — 한도 메모·로그인 열쇠 없음·스위치 꺼짐이면 부르지 않음", async () => {
+  const had = db.labels.has(C.CODEX_LIMIT_LABEL), desc = db.labelDesc?.[C.CODEX_LIMIT_LABEL], key = process.env.ORCH_HAS_CODEX_KEY;
+  const run = async (memo, hasKey, switches = {}, retries = 2) => {
+    process.env.ORCH_HAS_CODEX_KEY = hasKey;
+    if (memo) { db.labels.add(C.CODEX_LIMIT_LABEL); (db.labelDesc ??= {})[C.CODEX_LIMIT_LABEL] = C.codexLimitDesc(new Date(Date.now() + 3600_000).toISOString()); } else { db.labels.delete(C.CODEX_LIMIT_LABEL); delete db.labelDesc?.[C.CODEX_LIMIT_LABEL]; }
+    const out = await prepareModel(plan(1), switches, { mode: "fix", before: ({ n, g, work }) => {
+      g(work, "push", "-q", "origin", `HEAD:refs/heads/${C.stepBranch(n, 1)}`);
+      const pr = db.newIssue("pr", OWNER, { pull_request: {}, title: "s1", head: { ref: C.stepBranch(n, 1), sha: g(work, "rev-parse", "HEAD").trim() }, base: { ref: C.runBranch(n) } });
+      setState(n, { status: "fixing", pr: pr.number, retries });
+    } });
+    assert.equal(out.skip, "false"); return out.diagnose;
+  };
+  try {
+    assert.equal(await run(false, "yes"), "true");
+    assert.equal(await run(false, "yes", {}, 1), "false", "한 번 떨어진 것은 아직");
+    assert.equal(await run(true, "yes"), "false", "한도 메모"); assert.equal(await run(false, "no"), "false", "로그인 열쇠 없음"); assert.equal(await run(false, "yes", { ORCH_CODEX: "off" }), "false", "스위치 꺼짐");
+  } finally {
+    if (had) { db.labels.add(C.CODEX_LIMIT_LABEL); db.labelDesc[C.CODEX_LIMIT_LABEL] = desc; } else { db.labels.delete(C.CODEX_LIMIT_LABEL); delete db.labelDesc?.[C.CODEX_LIMIT_LABEL]; }
+    if (key === undefined) delete process.env.ORCH_HAS_CODEX_KEY; else process.env.ORCH_HAS_CODEX_KEY = key;
+  }
 });
 
 test("2.214.0 [시간] Claude 대체 검수가 사용량 한도로 판정 없이 끝나면 다시 시도·중단하지 않고 풀리는 시각까지 기다렸다 새로 검수(퀀트 #714)", async () => {

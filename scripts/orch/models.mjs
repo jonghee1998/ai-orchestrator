@@ -36,16 +36,19 @@ export function modelFor(role, env = {}) {
  *   전체 일시정지·주간 사용량 잠금 → 건너뜀(gateReason)
  *   이 역할의 Claude 모델이 꺼짐(대체 모델도 꺼짐) → Codex 개발 대체(ORCH_CODEX·ORCH_CODEX_DEV)가 켜져 있으면 Codex만 씀, 아니면 건너뜀
  * 전엔 이 두 단계가 자동 모드만 보고, 일시정지 중에도 계획을 쓰고 Claude가 모두 꺼져도 Opus로 썼다(12-13 스위치 점검).
+ * 2.213.0: Codex가 지금 되는지(한도·로그인·열쇠, codex-memo.codexOpen)를 codex로 넘기면 그 답을 쓴다 — 안 되면 쓸 AI가 없으므로 건너뜀.
+ *   전엔 스위치만 봐서, 아무 AI도 돌지 않은 채 '실패'로 세거나 못 고친 계획을 그대로 시작할 수 있었다(#938 검수 지적).
  * @returns {{skip: boolean, reason?: string, claude?: boolean}}
  */
-export function writerGate(role, sw, nowMs = Date.now()) {
+export function writerGate(role, sw, nowMs = Date.now(), codex = true) {
   const closed = gateReason(sw, nowMs);
   if (closed) return { skip: true, reason: closed };
   const p = POLICY[role];
   if (!p) throw new Error(`알 수 없는 역할: ${role} (scripts/orch/models.mjs POLICY)`);
   const hold = resolveModel({ model: p.model, why: "" }, sw).hold;
   if (!hold) return { skip: false, claude: true };
-  if (sw.codex && sw.codexDev) return { skip: false, claude: false };
+  if (sw.codex && sw.codexDev && codex) return { skip: false, claude: false };
+  if (sw.codex && sw.codexDev) return { skip: true, reason: `${hold} · Codex도 지금 못 씀(한도·로그인)` };
   return { skip: true, reason: `${hold} · Codex 개발 대체도 꺼짐` };
 }
 
