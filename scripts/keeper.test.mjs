@@ -395,7 +395,7 @@ test("2.219.0 [경로·실패·빈 값] freshRegistry: 깨울 때마다 허브 m
   assert.ok(loop.indexOf("freshRegistry(") < loop.indexOf("await tick("), "깨우기 전에 다시 읽음");
 });
 
-// ---- 2.236.0 GitHub 시간당 몫이 풀리면 바로 깨움
+// ---- 2.235.0 GitHub 시간당 몫이 풀리면 바로 깨움
 async function runQuota(quotaAt, { windows = 1, fail = () => false } = {}) {
   let clock = T0;
   const sent = [], bot = { quota: quotaAt(T0), get: async () => { bot.quota = quotaAt(clock); return null; }, post: async (p, b) => { if (fail(p, clock)) throw new Error("502"); sent.push([(clock - T0) / 60000, p.split("/")[3], b.client_payload]); } };
@@ -407,18 +407,18 @@ async function runQuota(quotaAt, { windows = 1, fail = () => false } = {}) {
 }
 const min = (n) => T0 + n * 60000, both = (m) => [[m, "hub", { quota: true }], [m, "a", { quota: true }]];
 
-test("2.236.0 [경로]·[되풀이] 몫이 다 찼다가 풀리면 2분 안에 등록된 저장소 순찰을 한 번씩 깨운다(시험장 빼고), 다시 차면 다시", async () => {
+test("2.235.0 [경로]·[되풀이] 몫이 다 찼다가 풀리면 2분 안에 등록된 저장소 순찰을 한 번씩 깨운다(시험장 빼고), 다시 차면 다시", async () => {
   assert.deepEqual(await runQuota((t) => (t >= min(3) && t < min(9) ? 0 : 4000)), both(10), "4분에 다 찬 것을 보고 10분에 깨움(전에는 20분)");
   assert.deepEqual(await runQuota((t) => ((t >= min(3) && t < min(5)) || (t >= min(11) && t < min(13)) ? 0 : 4000)), [...both(6), ...both(14)]);
 });
 
-test("2.236.0 [순서]·[경계] 정기 깨우기가 몫이 없어 실패했으면 풀린 뒤 깨우고, 정기 깨우기 전에 풀렸으면 또 깨우지 않는다", async () => {
+test("2.235.0 [순서]·[경계] 정기 깨우기가 몫이 없어 실패했으면 풀린 뒤 깨우고, 정기 깨우기 전에 풀렸으면 또 깨우지 않는다", async () => {
   assert.deepEqual(await runQuota((t) => (t < min(1) ? 0 : 5000)), both(2), "시작할 때(정기 깨우기 직후) 이미 0");
   assert.deepEqual(await runQuota((t) => (t >= min(19) && t < min(20) ? 0 : 5000), { windows: 2 }), [], "못 본 사이 찼다 풀림 — 정기 깨우기가 이미 깨움");
   assert.deepEqual(await runQuota((t) => (t >= min(17) && t < min(23) ? 0 : 5000), { windows: 2 }), both(24), "창을 넘어 이어짐");
 });
 
-test("2.236.0 [빈 값]·[실패] 몫을 모르거나 아직 남았으면 깨우지 않고, 한 저장소 깨우기가 실패해도 다음 저장소는 깨운다", async () => {
+test("2.235.0 [빈 값]·[실패] 몫을 모르거나 아직 남았으면 깨우지 않고, 한 저장소 깨우기가 실패해도 다음 저장소는 깨운다", async () => {
   for (const q of [null, undefined, 1, 5000]) assert.deepEqual(await runQuota(() => q), [], String(q));
   assert.deepEqual(await runQuota((t) => (t < min(3) ? 0 : null)), [], "다 찬 뒤 모름이면 기다림");
   assert.deepEqual(await runQuota((t) => (t < min(3) ? 0 : 9), { fail: (p) => p.includes("o/hub") }), [both(4)[1]]);

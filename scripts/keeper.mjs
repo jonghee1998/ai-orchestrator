@@ -151,7 +151,7 @@ export async function waitForTick({ registry, bot, tickAt, woken, readLocks = nu
       log(`keeper: ${why} → patrol ${repo} ok`);
     } catch (e) { console.log(`::warning::지킴이: ${repo} ${why} 깨우기 실패 — ${e.message}`); }
   };
-  // 2.236.0: 엔진 토큰의 GitHub 시간당 몫이 다 차면 그사이 끝난 검수·CI의 신호가 모두 실패로 사라지고, 정기 깨우기도 같은 이유로 실패한다.
+  // 2.235.0: 엔진 토큰의 GitHub 시간당 몫이 다 차면 그사이 끝난 검수·CI의 신호가 모두 실패로 사라지고, 정기 깨우기도 같은 이유로 실패한다.
   // 12-24 퀀트 #748은 04:00에 검수를 통과하고 04:19:28에야 이어졌다 — 정기 깨우기가 몫이 풀린 직후에 온 것은 운이고, 몇 초만 일렀으면 20분을 더 기다렸다.
   // 몫이 다 찬 것을 보았으면(정기 깨우기 때나 메모를 읽을 때) 다시 생긴 것을 보자마자 모든 저장소의 순찰을 깨운다.
   let dry = bot.quota === 0;

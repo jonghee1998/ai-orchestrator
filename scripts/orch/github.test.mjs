@@ -302,6 +302,14 @@ test("2.235.0 client.quota: 마지막으로 알려 준 core 남은 몫, graphql�
   const seen = [];
   for (const f of [() => gh.get("/a"), () => gh.graphql("q", {}), () => gh.get("/b"), () => gh.get("/c"), () => gh.get("/d", { allow404: true })]) { await f(); seen.push(gh.quota); }
   assert.deepEqual(seen, [90, 90, 90, 90, 0]);
+  // 304(바뀐 것 없음)의 머리글도 읽는다 — 카나리는 같은 주소를 되풀이해 읽어 304가 흔하다
+  const again = client("t", "o/r", { counter: apiCounter(), etags: etagStore(), sleepFn: async () => {} });
+  const replies = [new Response('{"a":1}', { status: 200, headers: { ...h(700), "content-type": "application/json", etag: 'W/"1"' } }), new Response(null, { status: 304, headers: h(20) })];
+  globalThis.fetch = async () => replies.shift();
+  await again.get("/e");
+  assert.equal(again.quota, 700);
+  assert.deepEqual(await again.get("/e"), { a: 1 });
+  assert.equal(again.quota, 20);
 });
 
 test("2.235.0 [경로]·[경계] 많이 부른 주소는 여섯 번째부터 적히고, client가 부른 주소를 넘긴다(#966 검수)", async () => {
