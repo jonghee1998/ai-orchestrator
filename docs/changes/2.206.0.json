@@ -9,7 +9,7 @@
     "코드와 같이 고쳐야 할 문서가 빠졌으면 만든 직후에 알려 주고 바로 고치게 해요. 전에는 마지막에 합칠 때에야 드러나 고치고 다시 검수하느라 11분씩 걸렸어요.",
     "재발 방지: 한도가 일찍 풀린 경우와 문서가 빠진 경우를 실제로 돌려 보는 시험을 넣었어요. AI가 쓸 수 있는 명령은 늘리지 않았어요."
   ],
-  "dev": "새 scripts/orch/codex-memo.mjs(quotaUntil·memoFix·syncMemos), usage.yml 단계 'Codex limit memo'(sparse-checkout에 docs), 시각 조건 삭제. core.limitByMemo·codexMemoFree·CODEX_FREE_DESC. core.laterPaths·LATER_PATHS_FILE(main prepare가 남김), doc-sync.docsLeft·mayWrite, case-check.docMisses·docsPrompt·docsAlso. pm-preflight.strayVersions가 '~' 범위와 굵은 글씨도 봄.",
+  "dev": "새 scripts/orch/codex-memo.mjs(quotaUntil·memoFix·syncMemos), usage.yml 단계 'Codex limit memo'(sparse-checkout에 docs), 시각 조건 삭제. core.limitByMemo·codexMemoFree·CODEX_FREE_DESC. core의 한도 판단은 codexWindows(5시간·주간·id codex)만 봄. core.laterPaths·LATER_PATHS_FILE(main prepare가 남김), doc-sync.docsLeft·mayWrite, case-check.docMisses·docsPrompt·docsAlso. pm-preflight.strayVersions가 '~' 범위와 굵은 글씨도 봄.",
   "docs": [
     "docs/ORCH_MANUAL.md"
   ]

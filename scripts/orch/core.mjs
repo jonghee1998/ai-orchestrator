@@ -653,8 +653,6 @@ export const limitMemoAt = (label) => {
 };
 /** run 상태에 저장소 메모를 합친 것: run에 아직 안 지난 한도가 있으면 그대로, 없으면 메모 시각. */
 // Two plans can hit the limit around the same time: only a later lift time replaces the memo. Only the hub measurement (codex-memo.mjs, 2.206.0) shortens it.
-/** 검수가 쓰는 Codex 한도만(5시간·주간 창, id가 codex인 묶음). 다른 모델만의 한도가 차도 검수는 돈다. 메모(codex-memo)와 상황판 표시(usage)가 같이 쓴다. */
-export const codexMainLimits = (q) => (q ? { ...q, byLimit: (Array.isArray(q.byLimit) ? q.byLimit : []).filter((b) => b?.id === "codex") } : q);
 export const memoNeedsUpdate = (known, until) => !!until && !(known && Date.parse(known) >= Date.parse(until));
 export const withRepoLimit = (st, memo, nowMs = Date.now(), why = null) =>
   (memo && !codexLimited(st, nowMs) ? { ...(st ?? {}), codexLimitedUntil: memo, ...(why === "login" ? { codexLimitWhy: "login" } : {}) } : st);
@@ -667,13 +665,19 @@ export function validLimitUntil(v, nowMs = Date.now()) {
 }
 
 /**
+ * 검수가 쓰는 Codex 한도 창만(5시간·주간, id가 codex인 묶음, 2.206.0). 다른 모델만의 한도가 차도 검수는 돈다. 한도 판단(exhaustedUntil·quotaExhausted·
+ * fullWithoutReset)이 모두 이것만 봐서, 메모(codex-memo)·검수 실패 뒤 읽기(codex-limits --until)·상황판 표시(usage)가 같게 판단한다.
+ */
+const codexWindows = (q) => [q.fiveHour, q.weekly, ...(Array.isArray(q.byLimit) ? q.byLimit : []).filter((b) => b?.id === "codex").flatMap((b) => [b.primary, b.secondary])].filter(Boolean);
+
+/**
  * When a used-up Codex limit lifts (2.18.1), from normalizeLimits() output: the latest resetsAt among the windows at
  * 100 % (or every window when the account says ordinary usage is not allowed). Null when nothing is used up, or the
  * time is missing, past or more than 8 days ahead.
  */
 export function exhaustedUntil(limits, nowMs = Date.now()) {
   if (!limits || typeof limits !== "object") return null;
-  const wins = [limits.fiveHour, limits.weekly, ...(limits.byLimit ?? []).flatMap((b) => [b?.primary, b?.secondary])].filter(Boolean);
+  const wins = codexWindows(limits);
   const reset = (w) => Date.parse(w?.resetsAt ?? "");
   const future = (ws) => ws.map(reset).filter((t) => Number.isFinite(t) && t > nowMs);
   // Every used-up window must reset before Codex works again → the latest. Not allowed but no window at 100 %
@@ -693,7 +697,7 @@ export function exhaustedUntil(limits, nowMs = Date.now()) {
 export function quotaExhausted(limits, nowMs = Date.now()) {
   if (!limits || typeof limits !== "object") return false;
   if (limits.allowed === false) return true;
-  const wins = [limits.fiveHour, limits.weekly, ...(limits.byLimit ?? []).flatMap((b) => [b?.primary, b?.secondary])].filter(Boolean);
+  const wins = codexWindows(limits);
   return wins.some((w) => {
     if (typeof w.pct !== "number" || w.pct < 100) return false;
     const t = Date.parse(w.resetsAt ?? "");
@@ -707,7 +711,7 @@ export function quotaExhausted(limits, nowMs = Date.now()) {
  */
 export function fullWithoutReset(limits) {
   if (!limits || typeof limits !== "object") return false;
-  const wins = [limits.fiveHour, limits.weekly, ...(limits.byLimit ?? []).flatMap((b) => [b?.primary, b?.secondary])].filter(Boolean);
+  const wins = codexWindows(limits);
   return wins.some((w) => typeof w.pct === "number" && w.pct >= 100 && !Number.isFinite(Date.parse(w.resetsAt ?? "")));
 }
 

@@ -861,7 +861,8 @@ test("2.206.0 [경로·순서·없음] 빠진 문서: 남은 스텝이 맡지 �
     fs.rmSync(path.join(d, "docs/LAB2.md")); g("checkout", "-q", "--", "lab"); w("docs/LAB.md", "2\n"); sha = save("앞 스텝: 문서");
     w("lab/a.txt", "3\n"); assert.match(run(d, sha), /retry<<\S+\nfalse/, "앞 스텝이 이미 고침");
     g("checkout", "-q", "-B", "x", "origin/main"); w("lab/a.txt", "4\n"); sha = save("앞 스텝: 코드만"); w("src/b.txt", "1\n");
-    assert.match(run(d, sha), /retry<<\S+\nfalse/, "이번에 바꾼 파일 때문이 아니면 말하지 않음");
+    assert.match(run(d, sha), /retry<<\S+\ntrue/, "마지막 스텝은 앞 스텝이 바꾼 파일 때문이어도 말함");
+    later(["test/"]); assert.match(run(d, sha), /retry<<\S+\nfalse/, "남은 스텝이 있으면 이번에 바꾼 파일 때문일 때만"); later([]);
     // [면제] 마지막 검사가 받아 주는 이유 줄은 여기서도 받음: 이번 것은 SUMMARY, 앞 스텝 것은 커밋 글. 면제 없는 커밋도 바꿨으면 면제 아님
     g("checkout", "-q", "-B", "y", "origin/main"); w("lab/a.txt", "6\n"); w(".orch/SUMMARY.md", "요약\n\nDocs-Impact: none - 주석 한 줄\n");
     assert.match(run(d, g("rev-parse", "HEAD")), /retry<<\S+\nfalse/, "SUMMARY에 이유를 적음");
@@ -888,10 +889,16 @@ test("2.206.0 [빈 값·겹침] laterPaths: 이 스텝과 통과한 스텝은 �
   for (const [p, m, want] of [["README.md", "docs/changes/*.json", false], ["src/**/*.test.ts", "DESIGN.md", false], ["docs/changes/2.1.0.json", "docs/changes/*.json", true], ["docs/", "docs/changes/*.json", true], ["docs/changes", "docs/changes/*.json", true],
     ["docs/**", "docs/A.md", true], ["docs/*.md", "docs/changes/*.json", true], ["src/**", "docs/changes/*.json", false], ["**/*.md", "docs/changes/*.json", true], ["docs/A.md", "docs/A.md", true], ["docs/A.md", "docs/B.md", false], ["app/stock/[code]/page.tsx", "docs/A.md", false],
     ["./docs/**", "docs/A.md", true], ["docs/{A,B}.md", "docs/A.md", true], ["docs/?.md", "docs/A.md", true], ["docs//changes", "docs/changes/*.json", true], [".", "docs/changes/*.json", true], ["src/{a,b}.ts", "docs/A.md", false],
-    ["lab/x", "lab/**/*.py", true], ["lab/*.py", "lab/**", true], ["docs/A.md", "docs/**/*.json", false], ["lab", "lab/**", true]]) assert.equal(mayWrite(p, m), want, `${p} · ${m}`);
+    ["lab/x", "lab/**/*.py", true], ["lab/*.py", "lab/**", true], ["docs/A.md", "docs/**/*.json", false], ["lab", "lab/**", true],
+    ["src/a", "src/*/x", true], ["lab/alpha", "lab/*/config.py", true], ["docs/pm", "docs/*/A.md", true], ["lab/v1.2", "lab/**/*.py", true], ["app/stock/**", "app/*/page.tsx", true], ["app/stock/", "app/*/page.tsx", true], ["app/x/y/page.tsx", "app/*/page.tsx", false], ["src/ax.ts", "src/**/x.ts", false], ["src/b.ts", "src/**", true], ["src/*/", "src/a/b.ts", true], ["scripts/orch/*.mjs", "scripts/orch/sub/x.mjs", false]]) assert.equal(mayWrite(p, m), want, `${p} · ${m}`);
   const rules = [{ id: "r", when: ["lab/**"], must: ["docs/changes/*.json"], why: "w" }];
   assert.equal(docsLeft({ changed: ["lab/a"], mine: ["lab/a"], rules, later: ["README.md"] }).length, 1);
   assert.equal(docsLeft({ changed: ["lab/a"], mine: ["lab/a"], rules, later: ["docs/changes/"] }).length, 0);
+  // 규칙의 except: 문서가 필요 없는 파일(테스트)만 맡은 남은 스텝은 세지 않음. 그 폴더 전체를 맡았으면 셈
+  const ex = [{ id: "u", when: ["src/**/*.ts", "src/**/*.tsx"], except: ["**/*.test.ts", "**/*.test.tsx", "src/test/**"], must: ["docs/A.md"], why: "w" }], left = (later, o = {}) => docsLeft({ changed: ["src/A.tsx"], mine: ["src/A.tsx"], rules: ex, later, ...o }).length;
+  for (const p of ["src/A.test.tsx", "src/lib/a.test.ts", "src/**/*.test.ts", "src/test/", "e2e/x.py"]) assert.equal(left([p]), 1, p);
+  for (const p of ["src/lib/", "src/B.tsx", "src/**"]) assert.equal(left([p]), 0, p);
+  assert.equal(left([], { mine: ["src/A.test.tsx"] }), 1, "마지막 스텝이 테스트만 바꿔도 앞 스텝이 빠뜨린 문서를 말함");
   // 다른 보완과 같이 나와도 문서는 문서로 말하고, 고칠 것이 없을 때의 이유 줄을 알려 줌
   for (const t of [CC.docsAlso(["문서 맞춤: x"]), CC.docsPrompt(["문서 맞춤: x"])]) { assert.match(t, /문서 맞춤: x/); assert.match(t, /Docs-Impact: none - 이유/); assert.doesNotMatch(t, /SKILL\.md/); }
   // 구조 그림이 꼭 필요한 규칙: 다른 문서만 맡은 스텝이 있어도 말하고, 구조 그림을 콕 집어 말함. 구조 무관 이유가 있으면 나머지 중 하나
