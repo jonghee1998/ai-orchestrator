@@ -453,11 +453,12 @@ test("2.235.0 [경계]·[겹침] 짧게 찬 것도 놓치지 않는다: client�
 
 test("2.235.0 [순서] 정기 깨우기가 몫이 없어 실패했으면 풀린 뒤 깨우고, 정기 깨우기가 풀린 뒤 모두 깨웠으면 또 깨우지 않는다", async () => {
   assert.deepEqual(await runQuota(dryFrom(-9, 5, 5000)), both(5), "정기 깨우기 때 이미 0");
-  assert.deepEqual(await runQuota(dryFrom(17, 19.9, 5000), { windows: 2 }), [], "정기 깨우기가 풀린 뒤 이미 깨움");
+  const lowThen = (t) => (t < min(17) ? 5000 : t < min(19) ? 250 : 5000);   // 18분에 250을 보고, 20분 정기 깨우기 전에 풀림
+  assert.deepEqual(await runQuota(lowThen, { windows: 2 }), [], "정기 깨우기가 풀린 뒤 이미 깨움");
   assert.equal((await runQuota(dryFrom(17, 26, 5000), { windows: 2 })).length, 2, "창을 넘어 이어짐");
   // 풀렸지만 정기 깨우기가 다른 이유로 한 저장소를 못 깨웠으면 다시 깨운다
   let n = 0;
-  assert.deepEqual(await runQuota(dryFrom(17, 19.9, 5000), { windows: 2, fail: (u, c) => c >= min(20) && u.includes("o/a/") && n++ === 0 }), both(20));
+  assert.deepEqual(await runQuota(lowThen, { windows: 2, fail: (u, c) => c >= min(20) && u.includes("o/a/") && n++ === 0 }), both(20));
 });
 
 test("2.235.0 [빈 값]·[실패]·[경계] 몫을 모르거나 넉넉하면 깨우지 않고, 한 저장소 깨우기가 실패해도 다음 저장소는 깨운다", async () => {
