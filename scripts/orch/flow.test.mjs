@@ -247,7 +247,7 @@ function fakeGitHub() {
     if ((m = /^\/actions\/workflows\/(plan-review|plan-revise)\.yml\/runs$/.exec(p))) {   // 2.156.0: G7 빠른 다시 부르기
       if (db.planRunsFail) return json(500, { message: "Server Error" });
       (db.planRunQueries ??= []).push(u.searchParams.get("created"));
-      return json(200, { workflow_runs: page > 1 ? [] : (db.planRuns ?? []).filter((r) => r.display_title.startsWith(`${m[1]} `)) });
+      return json(200, { workflow_runs: page > 1 ? [] : (db.planRuns ?? []).filter((r) => r.display_title.startsWith(`${m[1]} `) && !(Date.parse(r.created_at) < Date.parse(String(u.searchParams.get("created")).replace(/^>=/, "")))) });
     }
     if (p === "/actions/workflows/claude-work.yml/runs") {
       const status = u.searchParams.get("status");
@@ -6118,11 +6118,14 @@ test("2.237.0 [경로] 사람이 쓴 계획의 수정 실행이 두 시간도 �
     closeOthers();
     const at = new Date(Date.now() - (TIMERS.planIdleMin + 30) * 60000).toISOString(), body = plan(3), issue = db.newIssue(body, OWNER, { title: "[plan] 대화에서 올린 계획", updated_at: at }), n = issue.number;
     db.addComment(n, `<!-- orch-plan-review:v1 ${JSON.stringify({ round: 1, hash: planHash(C.parsePlan(body).plan), verdict: "REVISE", reviewer: "claude", findings: [{ step: 1, severity: "medium", body: "x" }] })} -->`, { login: "github-actions[bot]", id: 41898282, type: "Bot" });
-    db.planRuns = [{ display_title: `plan-revise #${n}`, status: "completed", conclusion: "failure", created_at: at }]; issue.updated_at = at;
+    db.planRuns = [{ display_title: `plan-revise #${n}`, status: "completed", conclusion: "failure", created_at: at }]; issue.updated_at = issue.created_at = db.comments[n].at(-1).created_at = at;
     const before = db.planRevises?.length ?? 0; await fire("schedule", {});
     assert.equal(db.planRevises.length, before + 1); assert.equal(db.planRevises.at(-1).issue, String(n)); assert.ok(db.comments[n].at(-1).body.startsWith(R.PLAN_QUICK_MARK)); assert.match(db.comments[n].at(-1).body, /실패\(failure\)\) — 수정\(plan-revise\)을 다시 부릅니다 \(빠른 다시 부르기 1\/3\)/); assert.equal(issue.state, "open");
-    // 수정까지 끝나고 시작 라벨만 못 붙은 계획: 순찰이 orch:go를 붙임
-    const t = new Date(Date.now() - 20 * 60000).toISOString(); db.comments[n] = db.comments[n].slice(0, 1); db.addComment(n, `${R.PM_REVISE_MARK} round:1\n\n_마지막 라운드라 다시 감사하지 않고 바로 시작합니다(\`orch:go\`)._`, OWNER); db.comments[n].at(-1).created_at = t; issue.updated_at = t;
+    // 순찰이 댓글을 단 뒤에도(바뀐 시각이 새로워짐) 실패한 실행을 계속 찾음 — 3번 부르고 한 번 알린 뒤 조용함
+    const t = new Date(Date.now() - 20 * 60000).toISOString(), quiet = () => { issue.updated_at = t; return fire("schedule", {}); };
+    await quiet(); await quiet(); assert.equal(db.planRevises.length, before + 3); await quiet(); assert.ok(db.comments[n].at(-1).body.startsWith(R.PLAN_QUICK_CAP_MARK)); const said = db.comments[n].length; await quiet(); assert.equal(db.comments[n].length, said);
+    // 수정까지 끝나고 시작 라벨만 못 붙은 계획: 그 뒤 보통 댓글이 달려도 순찰이 orch:go를 붙임
+    db.comments[n] = db.comments[n].slice(0, 1); db.addComment(n, `${R.PM_REVISE_MARK} round:1\n\n_마지막 라운드라 다시 감사하지 않고 바로 시작합니다(\`orch:go\`)._\n${R.startHashMark(planHash(C.parsePlan(body).plan))}`, OWNER); db.addComment(n, "왜 안 시작하지?", OWNER); issue.updated_at = t;
     await fire("schedule", {}); assert.ok(labels(n).includes("orch:go") || labels(n).includes("orch:run"), labels(n).join());
     issue.state = "closed"; db.planRuns = [];
   });

@@ -2414,7 +2414,7 @@ async function stalePlans() {
     const plan = parsed.ok ? parsed.plan : null;
     // 2.156.0: 120분 전이면 마지막 감사·수정 실행이 실패·건너뜀인지 실행 목록에서 본다(그때만 읽음). 못 읽으면 120분 규칙대로. 사람 계획은 120분 규칙이 없어 늘 읽는다(못 읽으면 부르지 않음).
     const runs = R.minutesSince(issue.updated_at) < R.TIMERS.planIdleMin || !R.engineWritten(issue, AUTO_PLAN_MARK)
-      ? await planRuns(issue).catch((e) => (log(`G7 #${issue.number}: plan run list read failed: ${e.message}`), [])) : [];
+      ? await planRuns(issue, comments).catch((e) => (log(`G7 #${issue.number}: plan run list read failed: ${e.message}`), [])) : [];
     const quick = (mark) => (R.engineWritten(issue, AUTO_PLAN_MARK) ? R.quickRetries(comments, OWNER, Date.now(), mark) : R.quickSinceReview(comments, OWNER, mark));
     const a = R.stalePlan({
       auto: SW().auto, issue, owner: OWNER, autoMark: AUTO_PLAN_MARK, reviews,
@@ -2422,7 +2422,7 @@ async function stalePlans() {
       hash: plan ? planHash(plan) : null,
       next: last && ["OK", "REVISE"].includes(last.verdict) ? autoNext({ review: last, round: last.round, auto: true, plan }) : null,   // 실패한 감사(ERROR)는 판정이 아님 — plan-review 실행처럼 next 없음
       roundsLeft: reviews.length < MAX_ROUNDS && !(last && plan && reviews.length >= capAfter(plan, last)),
-      reviseFailed: !!last && R.reviseNoted(comments, OWNER, last.round), reviseStart: !!last && R.startPending(comments, OWNER, last.round, issue.updated_at),
+      reviseFailed: !!last && R.reviseNoted(comments, OWNER, last.round), reviseStart: !!last && !!plan && R.startPending(comments, OWNER, last.round, planHash(plan)),
       runs, quick: quick(R.PLAN_QUICK_MARK), quickCapNoted: quick(R.PLAN_QUICK_CAP_MARK) > 0,
       gated: !!C.gateReason(SW()),
     });
@@ -2450,10 +2450,9 @@ async function stalePlans() {
   }
 }
 
-/** G7(2.156.0): 이 계획의 감사·수정 실행 목록(run-name "plan-review #N"·"plan-revise #N"), 계획이 바뀐 때 조금 앞부터. 판정은 R.planRunMissed. */
-async function planRuns(issue) {
-  const since = R.planRunsSince(issue.updated_at);
-  const q = since ? `?created=${encodeURIComponent(`>=${since}`)}` : "";
+/** G7(2.156.0): 이 계획의 감사·수정 실행 목록(run-name "plan-review #N"·"plan-revise #N"), 마지막 감사 조금 앞부터. 판정은 R.planRunMissed. */
+async function planRuns(issue, comments) {
+  const q = `?created=${encodeURIComponent(`>=${R.stalePlanRunsSince(issue, comments)}`)}`;
   const out = [];
   for (const wf of ["plan-review.yml", "plan-revise.yml"]) out.push(...(await ro().all(`/actions/workflows/${wf}/runs${q}`)));
   return out;
