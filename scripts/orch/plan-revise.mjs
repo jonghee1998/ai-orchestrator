@@ -9,7 +9,7 @@ import { fileURLToPath } from "node:url";
 import * as C from "./core.mjs";
 import { writerGate } from "./models.mjs";
 import { client } from "./github.mjs";
-import { previousReviews, roundCap, MAX_ROUNDS } from "./plan-review.mjs";
+import { previousReviews, capAfter, MAX_ROUNDS, planHash } from "./plan-review.mjs";
 import { applyWeeklyLock } from "./weekly-lock.mjs";
 import { outputWriter } from "./gh-output.mjs";
 
@@ -29,7 +29,12 @@ export function decideRevise({ issue, comments, owner, auto }) {
   if (!last || last.verdict !== "REVISE") return { skip: true, reason: "최근 감사가 수정 필요가 아님" };
   const done = comments.some((c) => (c.body ?? "").startsWith(NOTE_MARK) && (c.body ?? "").includes(`round:${last.round}`));
   if (done) return { skip: true, reason: `감사 ${last.round}라운드 지적은 이미 반영함` };
-  return { skip: false, plan: parsed.plan, review: last, final: last.round >= roundCap(parsed.plan, last.findings, last.verdict) };
+  const phase = rawPhase(issue.body);
+  return { skip: false, plan: { ...parsed.plan, ...(phase !== undefined ? { phase } : {}) }, review: last, final: last.round >= capAfter(parsed.plan, last) };   // 감사·순찰과 같은 판단(capAfter)
+}
+/** 계획 본문의 phase(로드맵 단계). parsePlan은 엔진이 쓰는 칸만 남기므로 따로 읽는다 — 상황판이 이 값으로 단계를 묶는다(#918 검수 지적: 고치면 사라졌음). */
+function rawPhase(body) {
+  try { return JSON.parse(C.planBlockRe().exec(body ?? "")?.[1] ?? "null")?.phase ?? undefined; } catch { return undefined; }
 }
 
 export function revisePrompt({ plan, review, final }) {
@@ -77,6 +82,12 @@ export function normalizeModels(plan) {
   return plan;
 }
 
+/** 정규화한 계획이 같은가. 글자로 비교하면 엔진이 채운 빈 칸(model: null)만으로 '바뀜'이 되어, 고칠 것이 없는데 다음 감사를 기다리며 멈췄다(2.200.0). */
+export const samePlan = (a, b) => {
+  const x = C.validatePlan(normalizeModels(structuredClone(a))), y = C.validatePlan(normalizeModels(structuredClone(b)));
+  return x.ok && y.ok && planHash(x.plan) === planHash(y.plan);
+};
+
 /**
  * Validate Claude's output against the old plan.
  * 2.88.0(사용자 결정 2026-12-12 "추천대로" 4번): 마지막 라운드가 아니면 목표(goal) 문장을 고쳐도 받는다 — 다음 라운드 감사가
@@ -86,6 +97,7 @@ export function normalizeModels(plan) {
 export function checkRevised(text, oldPlan, { final = true } = {}) {
   let raw;
   try { raw = JSON.parse(C.aiJsonText(text)); } catch (e) { return { ok: false, error: `JSON 파싱 실패: ${e.message}` }; }
+  if (raw && typeof raw === "object" && raw.phase === undefined && oldPlan.phase !== undefined) raw.phase = oldPlan.phase;   // AI가 빠뜨려도 단계를 이어받음
   normalizeModels(raw);
   const v = C.validatePlan(raw);
   if (!v.ok) return v;
@@ -164,7 +176,7 @@ async function publish() {
   const notes = read(".orch/PLAN_REVISE_NOTES.md");
   const r = checkRevised(read(".orch/PLAN_REVISED.json"), d.plan, { final: d.final });
   let changed = false;
-  if (r.ok && JSON.stringify(r.plan) !== JSON.stringify(d.plan)) {
+  if (r.ok && !samePlan(r.plan, d.plan)) {
     const body = replacePlan(issue.body, r.plan);
     if (body) { await gh.patch(`/issues/${n}`, { body }); changed = true; }   // owner PAT → issues.edited → next audit round
   }

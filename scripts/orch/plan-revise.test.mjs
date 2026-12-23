@@ -1,6 +1,8 @@
+import "./test-env.mjs";   // 2.186.0: node --test로 이 파일만 돌려도 바깥 ORCH_* 값(엔진 러너가 넣음)을 지우고 시작 — npm test의 --import와 같음
 import test from "node:test";
 import assert from "node:assert/strict";
-import { decideRevise, replacePlan, checkRevised, noteComment, revisePrompt, NOTE_MARK, alreadyDoneComment } from "./plan-revise.mjs";
+import { decideRevise, replacePlan, checkRevised, noteComment, revisePrompt, NOTE_MARK, alreadyDoneComment, samePlan } from "./plan-revise.mjs";
+import * as C from "./core.mjs";
 import { autoNext, MAX_ROUNDS } from "./plan-review.mjs";
 
 const PLAN = { goal: "목표", steps: [{ id: 1, title: "스텝", task: "do", done_when: ["npm test 통과"] }] };
@@ -129,4 +131,39 @@ test("2.95.2 engine-plan-revise.yml: Claude가 '이미 됨'을 쓰면 Codex 대�
   const fs = await import("node:fs");
   const y = fs.readFileSync(new URL("../../.github/workflows/engine-plan-revise.yml", import.meta.url), "utf8");
   assert.match(y, /\[ -f \.orch\/PLAN_REVISED\.json \] \|\| \[ -f \.orch\/PLAN_ALREADY_DONE\.md \]/);
+});
+
+test("2.200.0 고쳐도 계획의 phase(로드맵 단계)가 본문에 남는다(상황판이 단계를 묶는 값)", async () => {
+  const { decideRevise, replacePlan } = await import("./plan-revise.mjs");
+  const { reviewComment, planParts, decide, autoNext } = await import("./plan-review.mjs");
+  const BOT = { id: 41898282, type: "Bot", login: "github-actions[bot]" };
+  const mk = (n, phase) => ({ ...(phase ? { phase } : {}), goal: "g", steps: Array.from({ length: n }, (_, i) => ({ id: i + 1, title: "t", task: `일 ${i + 1}`, done_when: ["d"] })) });
+  const bodyOf = (p) => "앞글\n\n```json\n" + JSON.stringify(p) + "\n```\n뒷글";
+  const review = { verdict: "REVISE", summary: "s", findings: [{ step: 1, severity: "medium", body: "지적" }] };
+  const comments = [{ user: BOT, body: reviewComment({ round: 1, hash: "h", reviewer: "claude", review, parts: planParts(C.parsePlan(bodyOf(mk(3))).plan) }) }];
+  const it = (p) => ({ number: 1, state: "open", title: "[plan] x", labels: [], user: { login: "me" }, body: bodyOf(p) });
+  const d = decideRevise({ issue: it(mk(3, "9")), comments, owner: "me", auto: true });
+  assert.equal(d.plan.phase, "9", d.reason);
+  for (const out of [{ ...mk(3), goal: "새 목표" }, mk(4)]) {
+    const r = checkRevised(JSON.stringify(out), d.plan, { final: false });
+    assert.equal(JSON.parse(C.planBlockRe().exec(replacePlan(it(mk(3, "9")).body, r.plan))[1]).phase, "9");
+  }
+  assert.ok(!("phase" in decideRevise({ issue: it(mk(3)), comments, owner: "me", auto: true }).plan));
+  // 감사 뒤 누가 스텝을 빼 2개가 돼도 '마지막 라운드' 판단이 감사(decide)·순찰(autoNext)과 같다(#918 검수 지적)
+  const small = it(mk(2)), plan = C.parsePlan(small.body).plan;
+  assert.equal(decideRevise({ issue: small, comments, owner: "me", auto: true }).final, false);
+  assert.equal(decide({ issue: small, comments, env: { GITHUB_REPOSITORY: "me/r", ORCH_OPUS: "true" }, hasCodexKey: false }).round, 2);
+  assert.equal(autoNext({ review: { ...review, parts: planParts(C.parsePlan(bodyOf(mk(3))).plan) }, round: 1, auto: true, plan }).final, false);
+});
+
+test("2.200.0 고칠 것이 없으면 '바뀜'으로 세지 않는다(엔진이 채운 빈 칸 model:null 때문에 다음 감사를 기다리며 멈추던 것)", () => {
+  const plan = C.parsePlan("```json\n" + JSON.stringify(PLAN) + "\n```").plan;
+  assert.ok("model" in plan && plan.model === null, "이슈에서 읽은 계획에는 빈 칸이 있음");
+  for (const out of [PLAN, plan]) {
+    const r = checkRevised(JSON.stringify(out), plan, { final: false });
+    assert.equal(r.ok, true, r.error);
+    assert.equal(samePlan(r.plan, plan), true);
+  }
+  const r = checkRevised(JSON.stringify({ ...PLAN, steps: PLAN.steps.map((s) => (s.id === 1 ? { ...s, title: "새 제목" } : s)) }), plan, { final: false });
+  assert.equal(samePlan(r.plan, plan), false);
 });
