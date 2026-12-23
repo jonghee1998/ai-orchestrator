@@ -9,8 +9,9 @@ import { formatKst, formatKstShort, formatKstTime } from "@/lib/time/kst";
 import { refreshSucceeded, usageRefreshMessage, usageRefreshingNote } from "@/lib/orch/refresh";
 import Link from "next/link";
 import { AlertIcon, ArrowRightIcon, CheckIcon, ChevronIcon, EditIcon, KeyIcon, PauseIcon, RefreshIcon, StateIcon, StopIcon, type StateKind } from "@/components/icons";
-import { FLAG_KEYS, nowStepsLabel, approveMessage, deployLabel, latestUsage, mergedSwitches, type SwitchKey, phaseStatus, planReviewBadge, roadmapCount, type OrchRun, type PendingPlan, type PlanBadgeTone, type RepoView, type RoadmapItem, type RoadmapStatus, type RunStep, type UsageWindow, type ClaudeLiveView, withClaudeLive, expireClaude, type CodexLiveView, withCodexLive } from "@/lib/orch/model";
+import { FLAG_KEYS, heldLaneText, nowStepsLabel, approveMessage, deployLabel, latestUsage, mergedSwitches, type SwitchKey, phaseStatus, planReviewBadge, roadmapCount, type OrchRun, type PendingPlan, type PlanBadgeTone, type RepoView, type RoadmapItem, type RoadmapStatus, type RunStep, type UsageWindow, type ClaudeLiveView, withClaudeLive, expireClaude, type CodexLiveView, withCodexLive } from "@/lib/orch/model";
 import { activeAgents, type AgentId } from "@/lib/orch/agents";
+import { agentsReadLines, decisionsCountText, decisionsEmptyText, idleText, retroEmptyText, runsReadLines, usageEmptyText, usageReadLines } from "@/lib/orch/readNotes";
 import { WRITE_UNCONFIGURED_TEXT, alignResultMessage, alignSwitches, differsText, switchHintLines, switchResultMessage, SWITCH_LABEL, type SwitchAllResponse, type SwitchMessage } from "@/lib/orch/switchUi";
 import { readCollapsed, toggleCollapsed, writeCollapsed } from "@/lib/orch/collapse";
 import { mergeOrchRepos } from "@/lib/orch/mergeRepos";
@@ -49,6 +50,7 @@ function StateNote({ kind }: { kind: string }) {
 
 function RunCard({ r }: { r: OrchRun }) {
   const now = nowStepsLabel(r);
+  const heldLane = heldLaneText(r);
   const stepText = r.status === "waiting" ? `${r.total}개 스텝` : `스텝 ${r.passed}/${r.total} 통과${now ? ` · 지금 ${now}` : ""}`;
   return (
     <a href={r.url} target="_blank" rel="noreferrer" className={`block ${ROW} text-sm`} data-testid={`orch-run-${short(r.repo)}-${r.number}`}>
@@ -58,6 +60,7 @@ function RunCard({ r }: { r: OrchRun }) {
       </div>
       <p className="mt-[3px] text-xs tabular-nums text-text-muted">{short(r.repo)} #{r.number} · {stepText}{r.retries ? ` · 수정 ${r.retries}회` : ""}</p>
       {r.held && <p className="mt-1 text-xs text-warn"><PauseIcon className="mr-1 h-3.5 w-3.5 align-text-bottom" />{r.held}</p>}
+      {heldLane && <p className="mt-1 text-xs text-warn"><PauseIcon className="mr-1 h-3.5 w-3.5 align-text-bottom" />{heldLane}</p>}
       {r.reason && <p className="mt-1 break-words text-xs text-danger"><StopIcon className="mr-1 h-3.5 w-3.5 align-text-bottom" />{r.reason}</p>}
       <p className="mt-1 text-xs">다음 · {r.next}</p>
       {r.updatedAt && <p className="mt-1 text-[11px] text-text-muted">갱신 {formatKst(r.updatedAt)}</p>}
@@ -93,6 +96,7 @@ function StepDetails({ s, blocked }: { s: RunStep; blocked: boolean }) {
 /** Run details (item card '스텝 보기'): status, step progress, next action, steps → checks. */
 function RunDetails({ r }: { r: OrchRun }) {
   const now = nowStepsLabel(r);
+  const heldLane = heldLaneText(r);
   const stepText = r.status === "waiting" ? `${r.total}개 스텝` : `스텝 ${r.passed}/${r.total} 통과${now ? ` · 지금 ${now}` : ""}`;
   const pct = r.total ? Math.round((r.passed / r.total) * 100) : 0;
   return (
@@ -106,6 +110,7 @@ function RunDetails({ r }: { r: OrchRun }) {
       </span>
       <p className="text-xs"><a href={r.url} target="_blank" rel="noreferrer" className="inline-flex min-h-11 items-center underline">#{r.number} 열기</a>{r.finalPr ? ` · 최종 PR #${r.finalPr}` : ""}</p>
       {r.held && <p className="text-xs text-warn"><PauseIcon className="mr-1 h-3.5 w-3.5 align-text-bottom" />{r.held}</p>}
+      {heldLane && <p className="text-xs text-warn"><PauseIcon className="mr-1 h-3.5 w-3.5 align-text-bottom" />{heldLane}</p>}
       {r.reason && <p className="break-words text-xs text-danger"><StopIcon className="mr-1 h-3.5 w-3.5 align-text-bottom" />{r.reason}</p>}
       <p className="text-xs">다음 · {r.next}</p>
       {r.updatedAt && <p className="text-[11px] text-text-muted">갱신 {formatKst(r.updatedAt)}</p>}
@@ -475,17 +480,18 @@ function ActiveAgentsCard({ repos }: { repos: RepoView[] }) {
   return (
     <Card>
       <h2 className={CARD_TITLE}>지금 일하는 AI</h2>
+      {agentsReadLines(repos).map((t) => <p key={t} className="mt-1 text-xs text-danger">{t}</p>)}
       <ul className="mt-2 text-sm" data-testid="orch-agents">
         {rows.map((row) => (
           <li key={row.agent} className={`${ROW} first:border-t-0`} data-testid={`orch-agent-${row.agent}`}>
             <div className="flex items-baseline justify-between gap-3">
               <span className="shrink-0 font-semibold">{AGENT_NAME[row.agent]}</span>
               {row.off ? <span className="text-text-muted">OFF</span>
-                : !row.items.length && <span className="text-text-muted">쉬는 중</span>}
+                : !row.items.length && <span className="text-text-muted">{idleText(row.agent, repos)}</span>}
             </div>
             {row.agent === "fable" && <p className="text-xs text-text-muted">실험실 설계·판정 · 깊은 분석(계획이 지정할 때)</p>}
             {!row.off && row.items.map((it) => (
-              <p key={`${it.repo}#${it.number}#${it.url}`} className={`flex min-w-0 items-center gap-1 text-[13px] ${row.agent === "user" ? "text-warn" : "text-text-muted"}`}>
+              <p key={`${it.repo}#${it.number}#${it.url}#${it.step}`} className={`flex min-w-0 items-center gap-1 text-[13px] ${row.agent === "user" ? "text-warn" : "text-text-muted"}`}>
                 <span className="shrink-0">{short(it.repo)} ·</span>
                 <a href={it.url} target="_blank" rel="noreferrer" className="inline-flex min-h-11 min-w-0 items-center gap-1 underline">
                   <span className="shrink-0">{it.label ?? `#${it.number}`}</span><span className="truncate">{it.goal}</span>
@@ -611,7 +617,7 @@ export function OrchPlansPanel() {
 
   const status = msg && <p role="status" className={STATUS_BOX}>{msg}</p>;
   const errorLines = errors.map((v) => <p key={v.repo} className="text-xs text-danger">{short(v.repo)} 계획 불러오기 실패 · {v.plansError}</p>);
-  if (!plans.length) return <Card><div className="space-y-2" data-testid="orch-plans">{status}{errorLines}<p className="text-sm text-text-muted">승인 대기 계획 없음</p></div></Card>;
+  if (!plans.length) return <Card><div className="space-y-2" data-testid="orch-plans">{status}{errorLines}{!errors.length && <p className="text-sm text-text-muted">승인 대기 계획 없음</p>}</div></Card>;
   return (
     <Card>
       <section aria-label="승인 대기 계획" className="space-y-2" data-testid="orch-plans">
@@ -637,13 +643,15 @@ const SECTION_TITLE = "px-1 text-lg font-[750] tracking-[-0.02em]";
 export function OrchDecisionsPanel() {
   const { state } = useOrch();
   if (state.kind !== "ok") return <Card><section aria-label="엔진 결정 필요" className="space-y-2"><h2 className={CARD_TITLE}>엔진 · 결정 필요</h2><StateNote kind={state.kind} /></section></Card>;
-  const runs = state.data.repos.flatMap((v) => v.runs).filter((r) => r.needsUser || r.held);
+  const repos = state.data.repos;
+  const runs = repos.flatMap((v) => v.runs).filter((r) => r.needsUser || r.held || heldLaneText(r));
   return (
     <Card>
       <section aria-label="엔진 결정 필요" data-testid="orch-decisions">
-        <h2 className={CARD_TITLE}>엔진 · 결정 필요 <span className="font-medium tabular-nums text-text-muted">· {runs.filter((r) => r.needsUser).length}</span></h2>
+        <h2 className={CARD_TITLE}>엔진 · 결정 필요 <span className="font-medium tabular-nums text-text-muted">· {decisionsCountText(runs.filter((r) => r.needsUser).length, repos)}</span></h2>
+        {runsReadLines(repos).map((t) => <p key={t} className="mt-2 text-xs text-danger">{t}</p>)}
         {runs.length > 0 && <div className="mt-2 -mb-3">{runs.map((r) => <RunCard key={`${r.repo}#${r.number}`} r={r} />)}</div>}
-        {!runs.length && <p className="mt-2 text-sm text-text-muted">없음 — 모든 작업이 자동으로 진행 중입니다.</p>}
+        {!runs.length && <p className="mt-2 text-sm text-text-muted">{decisionsEmptyText(repos)}</p>}
       </section>
     </Card>
   );
@@ -654,6 +662,8 @@ export function OrchRetroPanel() {
   const { state } = useOrch();
   if (state.kind !== "ok") return null;
   const r = state.data.repos.map((v) => v.retro).find((x) => x) ?? null;
+  const emptyText = retroEmptyText(state.data.repos);
+  const retroFailed = state.data.repos.some((v) => v.retroError);
   return (
     <Card>
       <section aria-label="주간 회고" data-testid="orch-retro">
@@ -661,7 +671,7 @@ export function OrchRetroPanel() {
           <h2 className={CARD_TITLE}>주간 회고{r ? <span className="font-medium tabular-nums text-text-muted"> · {r.week}</span> : null}</h2>
           {r?.url && <a href={r.url} target="_blank" rel="noreferrer" className="shrink-0 text-xs font-medium text-accent">원문 보기</a>}
         </div>
-        {!r ? <p className="mt-2 text-sm text-text-muted">아직 회고가 없습니다. 매주 일요일 01:00에 지난 7일을 돌아봅니다.</p> : <>
+        {!r ? <p className={`mt-2 text-sm ${retroFailed ? "text-danger" : "text-text-muted"}`}>{emptyText}</p> : <>
           {r.pending && <p className="mt-2 text-sm text-text-muted">작성 대기 중 (한도·일시정지가 풀리면 자동으로 씁니다)</p>}
           {r.summary && <p className="mt-2 whitespace-pre-line text-sm">{r.summary}</p>}
           {!r.dataEnough && <p className="mt-1.5 text-xs text-text-muted">데이터 부족 — 개선안은 참고만 합니다</p>}
@@ -896,8 +906,9 @@ export function OrchUsagePanel() {
         {canRefresh && <button type="button" onClick={refresh} disabled={busy} data-testid="usage-refresh" className={BUTTON}>{busy ? "요청 중…" : <><RefreshIcon className="h-4 w-4" />지금 확인</>}</button>}
       </div>
       {msg && <p role="status" className={STATUS_BOX}>{msg}</p>}
+      {usageReadLines(state.data.repos).map((t) => <p key={t} className="px-1 text-xs text-danger">{t}</p>)}
       {u && refreshingNote && <p className="px-1 text-[11px] text-text-muted" data-testid="usage-refreshing">{refreshingNote}</p>}
-      {!u ? <Card className="space-y-3"><p className="text-sm text-text-muted">아직 사용량 기록이 없습니다. 엔진의 usage 작업이 처음 돌면 표시됩니다.</p>{canCodexLogin && codexNeedsLiveLogin && <CodexLiveLogin onDone={() => reload({ fresh: true })} />}</Card> : <>
+      {!u ? <Card className="space-y-3"><p className="text-sm text-text-muted">{usageEmptyText(state.data.repos)}</p>{canCodexLogin && codexNeedsLiveLogin && <CodexLiveLogin onDone={() => reload({ fresh: true })} />}</Card> : <>
         <Card className="space-y-3">
           <h3 className={CARD_TITLE}>Claude <span className="text-xs font-normal tracking-normal text-text-muted">구독 전체 · 직접 대화 포함</span></h3>
           {u.claude ? <><Bar label="5시간" w={u.claude.fiveHour} /><Bar label="7일" w={u.claude.sevenDay} /></> : <p className="text-sm text-text-muted">확인 불가{u.claudeError ? ` · ${u.claudeError}` : ""}</p>}
