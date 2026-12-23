@@ -1860,3 +1860,21 @@ test("2.191.1 [경로] pathsOverlap: 겹친 /·중간 ./·앞 /를 줄이고 '.'
   const P = (...a) => ({ steps: a.map((p, i) => ({ id: i + 1, paths: p })) });
   assert.equal(C.plansDisjoint(P(["."]), P(["src/b"])), false);
 });
+
+test("2.194.0 [경로] pathsOverlap·isGlobPath: Next.js 동적 경로 조각([id]·[...slug]·[[...slug]])은 진짜 폴더 이름 — 다른 경로와 안 겹침, 같은 경로·하위는 겹침, 그 밖의 [ ]는 glob", () => {
+  // 재발 방지: 퀀트 #710의 app/stock/[code]/page.tsx가 glob으로 읽혀, 경로가 하나도 안 겹치는 #693(장부)이 같이 돌지 못하고 기다렸다(12-23).
+  assert.equal(C.pathsOverlap(["app/stock/[code]/page.tsx"], ["quant/kr/ledger.py"]), false);
+  assert.equal(C.pathsOverlap(["app/docs/[...slug]/page.tsx", "app/[[...opt]]/page.tsx"], ["lib/x.ts"]), false);
+  assert.equal(C.pathsOverlap(["app/stock/[code]/page.tsx"], ["app/stock/[code]/page.tsx"]), true, "같은 파일");
+  assert.equal(C.pathsOverlap(["app/stock/[code]"], ["app/stock/[code]/page.tsx"]), true, "폴더와 그 안 파일");
+  assert.equal(C.pathsOverlap(["app/stock/[code]/page.tsx"], ["app/stock/[id]/page.tsx"]), false, "다른 동적 폴더");
+  for (const g of ["src/[ab].ts", "src/x[0-9].ts", "src/[a b]/x", "app/[code/page.tsx", "app/code]/page.tsx", "src/*.ts", "src/a?.ts", "src/{a,b}.ts"]) {
+    assert.equal(C.isGlobPath(g), true, g);
+    assert.equal(C.pathsOverlap([g], ["docs/x"]), true, `${g}는 판단 못 해 겹친다고 봄`);
+  }
+  for (const p of ["app/stock/[code]/page.tsx", "app/[...slug]/page.tsx", "app/[[...slug]]/page.tsx", "src/a.ts", ""]) assert.equal(C.isGlobPath(p), false, p);
+  // 실제 두 계획 모양: 모든 스텝에 경로가 있고 동적 경로만 '겹침'으로 읽혔던 것 → 이제 같이 진행
+  const P = (paths) => ({ goal: "g", steps: [{ id: 1, title: "t", task: "x", done_when: ["d"], paths }] });
+  assert.equal(C.plansDisjoint(P(["app/stock/[code]/page.tsx", "lib/detail.ts"]), P(["quant/forecast/ledger10.py", "docs/LAB.md"])), true);
+  assert.equal(C.plansDisjoint(P(["app/stock/[code]/page.tsx"]), P(["app/stock"])), false);
+});

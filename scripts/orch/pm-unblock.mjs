@@ -18,10 +18,32 @@ import { outputWriter } from "./gh-output.mjs";
 export const RESUME_MARK = "<!-- orch:pm-resume -->";
 export const HUMAN_MARK = "<!-- orch:pm -->";
 export const MAX_AUTO_RESUMES = 3;
-/** PM 자동 재개 댓글 수(엔진 2.105.0: 고치기 2번째 새 반례를 PM 재설계로 앞당길 때 엔진도 같은 셈을 쓴다). 믿을 수 있는 댓글만 넘긴다. */
-export const countAutoResumes = (comments) => (comments ?? []).filter((c) => (c.body ?? "").startsWith(RESUME_MARK) && /PM 자동 재개/.test(c.body ?? "")).length;
 
-/** Should Codex try to unblock this run now? */
+export const countAutoResumes = (comments) => (comments ?? []).filter((c) => (c.body ?? "").startsWith(RESUME_MARK) && /PM 자동 재개/.test(c.body ?? "")).length;
+/** 2.193.0: 허브 저장소(건강검진 health.yml이 사는 곳). 엔진 워크플로가 엔진을 받아 오는 주소와 같아야 한다(pm-unblock.test가 확인). */
+export const HUB_REPO = "jonghee1998/ai-orchestrator";
+/** 이번 중단을 PM이 처리했다는 표시(중단 시각으로 묶음). */
+export const unblockTag = (blockedAt) => `<!-- pm-unblock:${blockedAt} -->`;
+
+/**
+ * 2.193.0: 이번 중단(blockedAt)에 PM이 '사람 판단 필요'로 결론 낸 댓글이 있나 — 믿을 수 있는 작성자(소유자·봇) 것만.
+ * 건강검진이 이런 계획은 3시간을 기다리지 않고 바로 알린다(퀀트 #693: 01:35 결론, 3시간 규칙이면 04:33 넘어 알림).
+ */
+export function pmSaysHuman(comments, blockedAt, owner) {
+  if (!blockedAt) return false;
+  return C.trustedOnly(comments ?? [], owner).some((c) => {
+    const b = String(c.body ?? "");
+    return b.startsWith(HUMAN_MARK) && b.includes(unblockTag(blockedAt)) && b.includes("사람 판단 필요");
+  });
+}
+
+/** 2.193.0: 댓글로 본 '사람 몫' 이유 — PM 결론, 또는 PM 자동 재개를 다 써서(decideUnblock이 댓글 없이 건너뜀) 사람만 남음. 아니면 null. */
+export function humanReason(comments, blockedAt, owner) {
+  if (pmSaysHuman(comments, blockedAt, owner)) return "PM이 사람 판단 필요로 결론";
+  const n = countAutoResumes(C.trustedOnly(comments ?? [], owner));
+  return n >= MAX_AUTO_RESUMES ? `PM 자동 재개 ${n}번을 다 씀` : null;
+}
+
 export function decideUnblock({ issue, comments, owner, auto, codex, opus = false, gate = null }) {
   comments = C.trustedOnly(comments, owner);   // 2.30.0: 남이 단 '처리함'·'재개' 표시로 멈추게 할 수 없게
   if (!auto) return { skip: true, reason: "자동 모드 꺼짐" };
@@ -103,6 +125,21 @@ export function applyDecision(plan, raw) {
   return { ok: true, action: "resume", cause, plan: next, applied };
 }
 
+/** 2.193.0: 허브 health.yml이 받는 repository_dispatch 이름. */
+export const HEALTH_EVENT = "orch-health";
+/**
+ * 2.193.0: 허브 health.yml을 한 번 돌린다. 실패는 기록만(알림은 다음 정기 점검이 함). @returns {Promise<boolean>}
+ * workflow_dispatch(Actions 쓰기 필요)가 아니라 repository_dispatch(Contents 쓰기)로 — BOT_PAT에는 Actions 쓰기가 없다(docs/BOT_PAT.md, 지킴이도 같은 방식).
+ */
+export async function tellHub(token, log = () => {}, { mk = client } = {}) {
+  if (!token) { log("허브 건강검진 호출 건너뜀(토큰 없음)"); return false; }
+  try {
+    await mk(token, HUB_REPO).post("/dispatches", { event_type: HEALTH_EVENT, client_payload: { from: String(process.env.GITHUB_REPOSITORY ?? "").slice(0, 100) } });
+    log("허브 건강검진을 바로 돌려 주인에게 알림");
+    return true;
+  } catch (e) { log(`허브 건강검진 호출 실패(다음 정기 점검이 알림): ${e?.status ?? e?.message ?? e}`); return false; }
+}
+
 // ---------------------------------------------------------------- CLI
 
 const env = process.env;
@@ -147,7 +184,7 @@ async function publish() {
   try { raw = fs.readFileSync(".orch/PM_DECISION.json", "utf8"); } catch { /* none */ }
   const who = env.PM_BY === "claude" ? "Claude(Opus)" : "Codex";
   const r = raw ? applyDecision(d.plan, raw) : { ok: false, error: "Codex·Claude 모두 결정 파일을 쓰지 못함(한도·오류)" };
-  const tag = `<!-- pm-unblock:${d.blockedAt} -->`;
+  const tag = unblockTag(d.blockedAt);
   if (r.ok && r.action === "resume") {
     const body = replacePlan(issue.body, r.plan);
     if (body) await gh.patch(`/issues/${n}`, { body });
@@ -158,6 +195,8 @@ async function publish() {
   const why = r.ok ? r.cause : `자동으로 풀지 못함: ${r.error}`;
   await gh.post(`/issues/${n}/comments`, { body: `${HUMAN_MARK}\n${tag}\n### 🤖 ${who} PM 점검 — 사람 판단 필요\n${why}` });
   console.log(`[pm-unblock] #${n} needs a person: ${why}`);
+  // 2.193.0: 허브 건강검진을 바로 돌려 주인에게 알린다(점검은 3시간마다라 기다리면 최대 3시간+ 늦음). 실패해도 다음 정기 점검이 알림.
+  await tellHub(env.BOT_PAT, (m) => console.log(`[pm-unblock] ${m}`));
 }
 
 if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {

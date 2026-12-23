@@ -220,12 +220,24 @@ export const stepNeeds = (step) => step.needs ?? (step.id > 1 ? [step.id - 1] : 
 // 2.191.1(#892 검수 참고): 겹친 /·중간 ./를 줄이고, '.'·'./'(저장소 전체)는 빈 값으로 — 빈 값은 겹친다고 본다(계획 사이 판단에도 쓰여 안전한 쪽).
 const normPath = (p) => String(p).trim().replace(/\/{2,}/g, "/").replace(/(^|\/)\.(?=\/|$)/g, "$1").replace(/\/{2,}/g, "/").replace(/^\/+/, "").replace(/(\/\*\*?)+$/, "").replace(/\/+$/, "");
 
-/** 두 경로 목록이 겹치나. 접두(폴더 경계) 비교, glob 문자가 중간에 있거나 빈 경로면 판단하지 않고 겹친다고 본다. */
+/**
+ * 2.194.0: 경로가 glob인가. `*`·`?`·`{}`는 glob. `[`·`]`는 경로 조각 하나 전체가 Next.js 동적 경로 모양
+ * (`[id]`·`[...slug]`·`[[...slug]]`)이면 진짜 폴더 이름이라 glob이 아니다 — 퀀트 #710의 `app/stock/[code]/page.tsx`가 glob으로 읽혀
+ * 모든 계획과 '겹침'이 되어, 경로가 하나도 안 겹치는 #693이 같이 돌지 못하고 기다렸다(2.191.0 같이 진행이 Next.js 저장소에서 안 먹음).
+ */
+export const DYNAMIC_SEGMENT = /^\[\[?(?:\.\.\.)?[A-Za-z0-9_-]+\]\]?$/;
+export function isGlobPath(p) {
+  const s = String(p ?? "");
+  if (/[*?{}]/.test(s)) return true;
+  if (!/[[\]]/.test(s)) return false;
+  return s.split("/").some((seg) => /[[\]]/.test(seg) && !DYNAMIC_SEGMENT.test(seg));
+}
+/** 두 경로 목록이 겹치나. 접두(폴더 경계) 비교, glob(isGlobPath)이 있거나 빈 경로면 판단하지 않고 겹친다고 본다. */
 export function pathsOverlap(a, b) {
   for (const x0 of a ?? []) {
     for (const y0 of b ?? []) {
       const x = normPath(x0), y = normPath(y0);
-      if (/[*?[\]{}]/.test(x + y) || !x || !y) return true;
+      if (isGlobPath(x) || isGlobPath(y) || !x || !y) return true;
       if (x === y || x.startsWith(`${y}/`) || y.startsWith(`${x}/`)) return true;
     }
   }
