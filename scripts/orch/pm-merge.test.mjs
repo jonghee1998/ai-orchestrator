@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import fs from "node:fs";
-import { SELF_CHECKS, decidePmMerge, HUMAN_ONLY_RE, RECUR_REASON, CONFLICT_REASON, conflictMark, needsNote, pmReviewPrompt, CI_PASSED_LINE, shouldDisableAutoMerge, disableAutoMerge, preflightWarning, PREFLIGHT_WARN, PM_REVIEW_SWEEP, PM_FAIL_NEXT, pmReviewNext, replacedCandidates, replacedComments, decideWithCarried, reviewPrevious } from "./pm-merge.mjs";
+import { SELF_CHECKS, decidePmMerge, HUMAN_ONLY_RE, RECUR_REASON, CONFLICT_REASON, conflictMark, needsNote, pmReviewPrompt, CI_PASSED_LINE, shouldDisableAutoMerge, disableAutoMerge, preflightWarning, PREFLIGHT_WARN, PM_REVIEW_SWEEP, PM_FAIL_NEXT, pmReviewNext, replacedCandidates, replacedComments, decideWithCarried, reviewPrevious, insteadOf } from "./pm-merge.mjs";
 import * as C from "./core.mjs";
 import { CODEX_BOT } from "./core.mjs";
 
@@ -359,6 +359,8 @@ test("2.199.0 [되풀이] 고치지 않고 같은 커밋으로 새로 열어도 
   assert.deepEqual(reviewPrevious([], [failOf(head)], head).map((f) => f.body), ["앞 지적"]);
   const own = failOf("c".repeat(40), "이 PR 지적");
   assert.deepEqual(reviewPrevious([own, failOf(head, "이 커밋 지적")], [failOf(head), failOf("d".repeat(40), "이 PR 지적")], head).map((f) => f.body), ["이 PR 지적", "앞 지적"], "이 PR 것 먼저, 같은 글은 한 번, 이 PR의 지금 커밋 판정은 뺌");
+  const lots = { user: BOT, created_at: ago(1), body: C.claudeReviewComment({ sha: "e".repeat(40), verdict: "FAIL", summary: "s", findings: Array.from({ length: 12 }, (_, i) => ({ path: "q", line: 1, body: `이 PR ${i}` })), runUrl: "u" }) };
+  assert.ok(reviewPrevious([lots], [failOf(head)], head).some((f) => f.body === "앞 지적"), "이 PR 지적이 많아도 앞 PR 지적이 밀려나지 않음");
 });
 
 test("2.199.0 [실패] 합치기 직전에 닫힌 PR 목록·앞 PR·앞 PR 댓글을 못 읽으면 합치지 않고 기다림, Claude가 이 커밋을 통과시켰으면 더 읽지 않음", async () => {
@@ -389,6 +391,33 @@ test("2.199.0 [순서] 이어받은 PR이 또 다른 PR을 이어받았으면 �
   const closed = [old(12, "y", { body: "#11 대신" }), old(11, "z", { body: "#12 대신" }), old(10, "w")];
   assert.equal((await decideWithCarried(roOf({ 12: [], 11: [failOf("a".repeat(40))], 10: [failOf("a".repeat(40), "무관")] }, closed), replacing())).action, "review");
   assert.equal((await decideWithCarried(roOf({ 12: [], 11: [], 10: [failOf("a".repeat(40), "무관")] }, closed), replacing())).action, "merge", "이어받지 않은 PR은 세지 않음");
+});
+
+// #917 두 번째 검수: 앞 PR이 둘 이상일 때.
+test("2.199.0 [겹침·순서] 앞 PR 둘 중 하나만 FAIL이면 다른 앞 PR의 PASS가 앞이든 뒤든 가리지 않고, 같은 앞 PR에서 뒤에 PASS가 나왔어도 이 커밋을 다시 봄", async () => {
+  const at = (h, verdict) => ({ user: BOT, created_at: ago(h), body: C.claudeReviewComment({ sha: "a".repeat(40), verdict, summary: "s", findings: verdict === "FAIL" ? [{ path: "p", line: 1, body: "b" }] : [], runUrl: "u" }) });
+  const args = replacing({ body: `${replacing().pr.body}, #11 대신` }), closed = [old(12, "y"), old(11, "z")];
+  const act = async (c12, c11) => (await decideWithCarried(roOf({ 12: c12, 11: c11 }, closed), args)).action;
+  assert.equal(await act([at(2, "PASS")], [at(5, "FAIL")]), "review");
+  assert.equal(await act([at(5, "PASS")], [at(2, "FAIL")]), "review");
+  assert.equal(await act([], [at(5, "FAIL"), at(2, "PASS")]), "review");
+  assert.equal(await act([at(5, "PASS")], [at(2, "PASS")]), "merge");
+  const stranger = { ...at(2, "FAIL"), user: { login: "x", type: "User" } };
+  assert.equal(await act([], [stranger]), "merge", "남이 흉내 낸 판정은 세지 않음");
+});
+
+test("2.199.0 [경계·잘림] 앞 번호를 나열하거나 범위로 적어도 모두 이어받은 것으로 읽고, 그냥 언급·다른 저장소·다른 줄·뒤 번호는 뺌", async () => {
+  const read = (body, number = 900) => insteadOf({ number, body });
+  for (const t of ["#11, #12 대신", "#11·#12 대신", "#11 #12 대신", "#11과 #12를 대신", "#11번, #12번 대신", "PR #11 및 PR #12 대신", "#11 PR과 #12 PR을 대신 올림", "#11 / #12대신"]) assert.deepEqual(read(`x\n${t}`), [11, 12], t);
+  assert.deepEqual(read("#877~#884 대신"), [877, 878, 879, 880, 881, 882, 883, 884]);
+  assert.deepEqual(read("#884 대신. #877 – #879, #881 대신"), [877, 878, 879, 881, 884]);
+  assert.deepEqual(read("#1~#500 대신"), [1, 500], "너무 넓은 범위는 양 끝만");
+  assert.deepEqual(read("계기: #878\n#883 대신"), [883]);
+  assert.deepEqual(read("#878은 무관, o/r#877 대신, o/r#5, #12 대신, #950 대신"), [12]);
+  assert.deepEqual(read("#11, 다른 말 #12 대신"), [12]);
+  for (const v of ["", null, undefined, "대신", "#대신", `#1${" ".repeat(60000)}`]) assert.deepEqual(read(v), []);
+  const d = await decideWithCarried(roOf({ 12: [], 11: [failOf("a".repeat(40))] }, [old(12, "y"), old(11, "z")]), replacing({ body: replacing().pr.body.replace("#12 대신", "#11·#12 대신") }));
+  assert.equal(d.action, "review");
 });
 
 test("2.199.0 [경로] 검수 FAIL 댓글에 '같은 PR에서 고치기' 안내가 붙어도 판정 표시는 그대로 읽힘", () => {

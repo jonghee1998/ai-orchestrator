@@ -98,7 +98,7 @@ export function decidePmMerge({ pr, owner, labels, files, checks, comments, carr
   if (cx.result === "pass") {
     // 2.93.0: 앞 커밋에서 Claude가 FAIL했으면 Codex PASS만으로 합치지 않는다 — Claude가 자기 지적이 고쳐졌는지 이 커밋에서 다시 본다.
     // carried(2.199.0): 닫고 새로 연 PR이면 앞 PR의 FAIL도 같은 뜻이다 — 새로 열어서 이 확인을 건너뛰지 못하게.
-    if (!priorClaudeFail(comments, pr.head.sha, carried)) return { action: "merge", reason: "CI 통과 + Codex 지적 없음" };
+    if (!priorClaudeFail(comments, pr.head.sha) && !carriedFail(carried)) return { action: "merge", reason: "CI 통과 + Codex 지적 없음" };
     const cl = C.claudeReviewVerdict(comments, pr.head.sha, { reviewer: "claude" });
     if (cl.result === "pass") return { action: "merge", reason: "CI 통과 + Codex 지적 없음 + 앞 커밋 Claude 지적을 이 커밋에서 다시 확인: PASS" };
     if (cl.result === "fail") return { action: "wait", reason: "Claude 지적 미해결(이 커밋에서도 FAIL) — 수정 필요" };
@@ -153,21 +153,26 @@ export async function disableAutoMerge(rw, pr, comments, log = console.log) {
   }
 }
 
-/**
- * 2.93.0: 이 PR의 앞 커밋(지금 head가 아닌)들에 대한 Claude 판정 중 가장 최근 것이 FAIL인가(Actions 표시만 믿음).
- * carried(2.199.0): 이 PR이 이어받은 앞 PR의 판정. 이 PR에서는 아직 확인한 적이 없으므로 지금 head와 같은 커밋이어도 앞 판정으로 센다.
- */
-export function priorClaudeFail(comments, headSha, carried = []) {
+/** 2.93.0: 이 PR의 앞 커밋(지금 head가 아닌)들에 대한 Claude 판정 중 가장 최근 것이 FAIL인가(Actions 표시만 믿음). */
+export function priorClaudeFail(comments, headSha) {
   let best = null;
-  for (const c of [...(comments ?? []), ...carried]) {
+  for (const c of comments ?? []) {
     if (!C.isTrustedActionsBot(c.user)) continue;
     const r = C.parseClaudeReview(c.body);
-    if (!r || r.reviewer !== "claude" || r.verdict === "ERROR" || (r.sha === headSha && !carried.includes(c))) continue;
+    if (!r || r.reviewer !== "claude" || r.sha === headSha || r.verdict === "ERROR") continue;
     const at = c.created_at ?? "";
     if (!best || at > best.at) best = { at, verdict: r.verdict };
   }
   return best?.verdict === "FAIL";
 }
+/**
+ * 2.199.0: 이어받은 앞 PR들에 Claude FAIL이 하나라도 있었나. 뒤에 나온 PASS·다른 앞 PR의 PASS·같은 커밋인지는 따지지 않는다 —
+ * 그 PASS가 이 지적을 보고 낸 것인지 알 수 없고(#917 검수), 틀려도 이 커밋을 Claude가 한 번 더 볼 뿐이다.
+ */
+export const carriedFail = (carried) => (carried ?? []).some((c) => {
+  const r = C.isTrustedActionsBot(c.user) ? C.parseClaudeReview(c.body) : null;
+  return r?.reviewer === "claude" && r.verdict === "FAIL";
+});
 
 /** 이유를 모르는 ERROR를 다시 부르기까지 기다림(분): 바로 → 1시간 → 5시간(가장 긴 짧은 한도 창). 다 쓰면 PM(형식 오류가 되풀이되면 토큰만 씀). */
 export const REVIEW_ERROR_WAITS = [0, 60, 300];
@@ -213,9 +218,24 @@ export const PM_FAIL_NEXT = "**다음**: 이 PR의 갈래에 고친 커밋을 �
 const REPLACED_MS = TIMERS.replacedPrMin * 60_000;
 /** 글에 `#n 대신`·`#n로 다시 올림`처럼 이어받았다고 적었나. 그냥 언급한 번호·다른 저장소 번호(owner/repo#n)는 아니다. */
 const says = (text, n, word) => new RegExp(`(?<![\\w/])#${n}(?!\\d)\\s*${word}`).test(String(text ?? ""));
-const INSTEAD = "(?:을|를|번)?\\s*대신";
-/** 본문에 `#n 대신`이라고 적은 번호들(이 PR보다 앞 번호만). */
-const insteadOf = (pr) => [...new Set([...String(pr.body ?? "").matchAll(/#(\d{1,9})/g)].map((m) => Number(m[1])))].filter((n) => n < pr.number && says(pr.body, n, INSTEAD));
+// '#11 대신', '#11, #12 대신', '#11·#12번을 대신', '#11과 #12 대신', '#877~#884 대신'. 줄이 바뀌면 이어진 것으로 보지 않는다.
+const AND = "(?:번)?(?: ?PR)?(?:와|과|이랑|랑|하고)?[ ,·、/&+~∼〜–-]*(?:와|과|및|그리고)? ?(?:PR ?)?";
+const INSTEAD_RE = new RegExp(`(?<![\\w/])#\\d{1,9}(?:${AND}#\\d{1,9})*(?!\\d)(?:번)?(?: ?PR)?(?:을|를)? ?대신`, "g");
+/** 본문에 `#n 대신`이라고 적은 번호들(이 PR보다 앞 번호만). 나열한 번호는 모두, `~`로 이은 것은 그 사이 번호까지(50개 안). */
+export function insteadOf(pr) {
+  const out = new Set();
+  for (const line of String(pr.body ?? "").split(/[\r\n]+/)) {
+    for (const [hit] of line.replace(/\s+/g, " ").matchAll(INSTEAD_RE)) {
+      const nums = [...hit.matchAll(/#(\d+)/g)].map((m) => ({ n: Number(m[1]), range: /[~∼〜–-]\s*(?:PR ?)?$/.test(hit.slice(0, m.index)) }));
+      nums.forEach(({ n, range }, i) => {
+        out.add(n);
+        const from = nums[i - 1]?.n;
+        if (range && n > from && n - from <= 50) for (let k = from + 1; k < n; k++) out.add(k);
+      });
+    }
+  }
+  return [...out].filter((n) => n < pr.number).sort((a, b) => a - b);
+}
 /**
  * 새로 연 PR이 이어받았을 수 있는, 합치지 않은 PM PR(orch:pm) 번호들. sure: 본문에 `#앞번호 대신`이 있거나 갈래 이름이 끝의 한두 자리 번호만 다름.
  * 본문에 적은 것은 언제 닫았든, 나머지는 하루 안에 닫은 것만. 확실한 것 먼저, 그다음 최근 번호부터.
@@ -325,7 +345,7 @@ export async function replacedComments(ro, pr, owner, nowMs = Date.now(), { stri
 /** 검수에 넘길 지난 지적: 이 PR의 앞 커밋 것 먼저, 그다음 이어받은 앞 PR 것(앞 PR 것은 지금과 같은 커밋이어도 넣음). */
 export function reviewPrevious(own, carried, sha) {
   const mine = C.previousFailFindings(own, sha), has = new Set(mine.map((f) => `${f.path}|${f.body}`));
-  return [...mine, ...C.previousFailFindings(carried, "").filter((f) => !has.has(`${f.path}|${f.body}`))].slice(0, 12);
+  return [...mine, ...C.previousFailFindings(carried, "", 24).filter((f) => !has.has(`${f.path}|${f.body}`))];
 }
 
 async function reviewPrepare() {
