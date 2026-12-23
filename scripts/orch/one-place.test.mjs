@@ -134,3 +134,12 @@ test("2.240.0 [겹침] 같은 값(글자·정규식·목록)을 두 파일에 �
   assert.equal(sameValues({ a: 'const PM_LABEL = "orch:pm";', b: 'export const OTHER = "orch:pm";' }).length, 1); assert.equal(sameValues({ a: "x.replace(/[.*+?^${}()|[\\]\\\\]/g, 1)", b: "y.replace(/[.*+?^${}()|[\\]\\\\]/g, 2)" }).length, 1);
   for (const none of [{}, { a: "" }, { a: 'const A_B = "orch:pm";\nconst C_D = "orch:pm";' }, { a: "const N_A = 60_000;", b: "const N_B = 60_000;" }, { a: '// const A_B = "orch:pm";', b: 'const A_B = "orch:pm";' }]) assert.deepEqual(sameValues(none), []);
 });
+test("2.240.0 [경계·되풀이] 한도가 풀리는 시각: 상태(core)·기록(limit)·지킴이(keeper)가 같은 상한 8일 — 이미 지난 시각·딱 그 시각·아주 먼 값은 안 믿고, 뒤에 '허용'이 오면 앞 한도는 지움", async () => {
+  const { limitUntil, LIMIT_MAX_MS } = await import("./limit.mjs"), { limitWakes, LIMIT_MARGIN_SEC } = await import("../keeper.mjs"), now = Date.parse("2026-12-24T00:00:00Z"), M = LIMIT_MARGIN_SEC * 1000;
+  const ev = (ms, status = "rejected") => JSON.stringify({ type: "rate_limit_event", rate_limit_info: { status, resetsAt: ms / 1000 } }), iso = (ms) => new Date(ms).toISOString();
+  for (const [at, ok] of [[-1000, false], [0, false], [1000, true], [LIMIT_MAX_MS, true], [LIMIT_MAX_MS + 1000, false], [8e15 - now, false]]) {
+    assert.equal(limitUntil(ev(now + at), now), ok ? iso(now + at) : null, `기록 ${at}`); assert.equal(C.validLimitUntil(iso(now + at), now), ok ? iso(now + at) : null, `상태 ${at}`);
+    assert.equal(limitWakes({ a: iso(now + at - M) }, null, now).nextAt, ok ? now + at : null, `지킴이 ${at}`);
+  }
+  assert.equal(limitUntil(ev(1e300), now), null); assert.equal(limitUntil(`${ev(now + 1000)}\n${ev(0, "allowed")}`, now), null, "뒤에 온 허용"); assert.equal(limitUntil("", now), null);
+});
