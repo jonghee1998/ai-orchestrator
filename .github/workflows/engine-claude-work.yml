@@ -229,11 +229,17 @@ jobs:
         id: final
         if: steps.prep.outputs.skip != 'true'
         run: node "$RUNNER_TEMP/orch/diag.mjs"
-      - name: Tool timing hooks (도구 시간 재기, 2.167.0)
+      - name: Tool timing hooks (도구 시간 재기, 2.167.0 · 전체 테스트 막기 2.192.0)
         if: steps.prep.outputs.skip != 'true' && steps.prep.outputs.impl != 'codex' && steps.prep.outputs.fake_limit != 'true'
         continue-on-error: true
         # 구현 AI가 도구(테스트·파일 읽기 등)마다 쓴 시간을 훅으로 잰다. 실패해도 빈 설정을 둬서 Claude 단계는 그대로 돈다.
         run: node "$RUNNER_TEMP/orch/tool-time.mjs" settings "$RUNNER_TEMP/orch-tool-time-settings.json" || echo '{}' > "$RUNNER_TEMP/orch-tool-time-settings.json"
+      - name: Full-test guard hook (전체 테스트 막기, 2.192.0)
+        if: steps.prep.outputs.skip != 'true'
+        continue-on-error: true
+        # CI가 전체 테스트를 나눠 도는 저장소는 구현 뒤 이어 가는 Claude(경우 표 채우기·미리 검수·지적 고치기)도 전체를 다시 돌리지 않게.
+        # 구현 Claude는 위 시간 재기 설정에 같은 훅이 들어 있다. 실패해도 빈 설정이라 각 단계는 그대로 돈다(퀀트 #686 Step 1 미리 검수 12분 시간 초과).
+        run: node "$RUNNER_TEMP/orch/tool-time.mjs" guard-settings "$RUNNER_TEMP/orch-guard-settings.json" || echo '{}' > "$RUNNER_TEMP/orch-guard-settings.json"
       - name: Claude
         if: steps.prep.outputs.skip != 'true' && steps.prep.outputs.impl != 'codex' && steps.prep.outputs.fake_limit != 'true'
         uses: anthropics/claude-code-action@v1
@@ -311,6 +317,7 @@ jobs:
           allowed_bots: "*"
           claude_args: >-
             --max-turns ${{ steps.cases.outputs.fill_turns || 30 }}
+            --settings ${{ runner.temp }}/orch-guard-settings.json
             ${{ steps.keep.outputs.resume_args }}
             ${{ steps.prep.outputs.model_args }}
             --allowedTools "Edit,Write,Read,Glob,Grep,LS,Bash(npm:*),Bash(npx:*),Bash(node:*),Bash(python3:*),Bash(python:*),Bash(ls:*),Bash(cat:*),Bash(mkdir:*),Bash(echo:*),Bash(printf:*),Bash(head:*),Bash(tail:*),Bash(grep:*),Bash(wc:*),Bash(cd:*),Bash(git status:*),Bash(git diff:*),Bash(git log:*),Bash(git add:*),Bash(git rm:*),Bash(git commit:*)"
@@ -354,6 +361,7 @@ jobs:
           allowed_bots: "*"
           claude_args: >-
             --max-turns ${{ steps.cases.outputs.fill_turns || 30 }}
+            --settings ${{ runner.temp }}/orch-guard-settings.json
             ${{ steps.prep.outputs.model_args }}
             --allowedTools "Edit,Write,Read,Glob,Grep,LS,Bash(npm:*),Bash(npx:*),Bash(node:*),Bash(python3:*),Bash(python:*),Bash(ls:*),Bash(cat:*),Bash(mkdir:*),Bash(echo:*),Bash(printf:*),Bash(head:*),Bash(tail:*),Bash(grep:*),Bash(wc:*),Bash(cd:*),Bash(git status:*),Bash(git diff:*),Bash(git log:*),Bash(git add:*),Bash(git rm:*),Bash(git commit:*)"
             --permission-mode acceptEdits
@@ -507,6 +515,7 @@ jobs:
           allowed_bots: "*"
           claude_args: >-
             --max-turns 60
+            --settings ${{ runner.temp }}/orch-guard-settings.json
             ${{ steps.prereview_model.outputs.args || steps.prep.outputs.model_args }}
             --allowedTools "Read,Write,Glob,Grep,LS,Bash(node:*),Bash(npm test:*),Bash(python3:*),Bash(ls:*),Bash(cat:*),Bash(head:*),Bash(tail:*),Bash(grep:*),Bash(wc:*),Bash(git status:*),Bash(git diff:*),Bash(git log:*),Bash(git show:*)"
             --permission-mode acceptEdits
@@ -553,6 +562,7 @@ jobs:
           allowed_bots: "*"
           claude_args: >-
             --max-turns 80
+            --settings ${{ runner.temp }}/orch-guard-settings.json
             ${{ steps.prereview_fix.outputs.resume_args }}
             ${{ steps.prep.outputs.model_args }}
             --allowedTools "Edit,Write,Read,Glob,Grep,LS,Bash(npm:*),Bash(npx:*),Bash(node:*),Bash(python3:*),Bash(python:*),Bash(ls:*),Bash(cat:*),Bash(mkdir:*),Bash(echo:*),Bash(printf:*),Bash(head:*),Bash(tail:*),Bash(grep:*),Bash(wc:*),Bash(cd:*),Bash(git status:*),Bash(git diff:*),Bash(git log:*),Bash(git add:*),Bash(git rm:*),Bash(git commit:*)"
@@ -678,6 +688,7 @@ jobs:
           allowed_bots: "*"
           claude_args: >-
             --max-turns 80
+            --settings ${{ runner.temp }}/orch-guard-settings.json
             ${{ steps.prereview_fix2.outputs.resume_args }}
             ${{ steps.prep.outputs.model_args }}
             --allowedTools "Edit,Write,Read,Glob,Grep,LS,Bash(npm:*),Bash(npx:*),Bash(node:*),Bash(python3:*),Bash(python:*),Bash(ls:*),Bash(cat:*),Bash(mkdir:*),Bash(echo:*),Bash(printf:*),Bash(head:*),Bash(tail:*),Bash(grep:*),Bash(wc:*),Bash(cd:*),Bash(git status:*),Bash(git diff:*),Bash(git log:*),Bash(git add:*),Bash(git rm:*),Bash(git commit:*)"
