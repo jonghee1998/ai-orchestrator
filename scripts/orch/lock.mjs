@@ -46,14 +46,20 @@ export function createLock(gh, name, { owner, staleMin = 5, ownerDone = null, no
   // held: 앞 스텝에서 잡은 잠금 커밋 SHA(2.17.0 codex-lock.mjs가 잡기·풀기를 다른 스텝에서 한다).
   let mine = held;
 
+  // 2.233.0: 잠금 커밋의 파일 묶음(tree)은 아무 뜻이 없고 있기만 하면 된다 → 한 번 알아낸 것(main 또는 앞 잠금 커밋의 것)을 계속 쓴다.
+  // 전에는 잠금 커밋을 만들 때마다 main을 두 번 읽었다.
+  let tree = null;
+
   // 2.23.1: 해제 때 남긴 메모(note)를 다음에 잡는 쪽이 읽는다(run 잠금: 마지막으로 쓴 상태 번호 rev).
   let prevNote = null;
   async function newCommit(parents = [], { free = false, note = null } = {}) {
-    const main = await gh.get("/git/ref/heads/main");
-    const base = await gh.get(`/git/commits/${main.object.sha}`);
+    if (!tree) {
+      const main = await gh.get("/git/ref/heads/main");
+      tree = (await gh.get(`/git/commits/${main.object.sha}`)).tree.sha;
+    }
     const at = new Date(now()).toISOString();
     const message = free ? `${FREE}${JSON.stringify({ by: String(owner), at, ...(note != null ? { note } : {}) })}` : lockMessage(owner, at);
-    const made = await gh.post("/git/commits", { message, tree: base.tree.sha, parents });
+    const made = await gh.post("/git/commits", { message, tree, parents });
     return made.sha;
   }
   /** Move the ref from `from` to a new commit on top of it. Fails (422) if the ref no longer points at `from`. */
@@ -75,6 +81,7 @@ export function createLock(gh, name, { owner, staleMin = 5, ownerDone = null, no
     const sha = await current();
     if (!sha) return null;
     const c = await gh.get(`/git/commits/${sha}`, { allow404: true });
+    if (typeof c?.tree?.sha === "string" && c.tree.sha) tree ??= c.tree.sha;
     if (String(c?.message ?? "").startsWith(FREE)) return { sha, free: true, note: parseFreeNote(c.message) };
     return { sha, ...(parseLockMessage(c?.message) ?? {}) };
   }
@@ -107,11 +114,16 @@ export function createLock(gh, name, { owner, staleMin = 5, ownerDone = null, no
 
   /** One attempt. Reclaims a stale lock whose owner is known to be finished. */
   async function tryAcquire() {
-    const sha = await newCommit();
     prevNote = null;
-    if (await create(sha)) return true;
-    const h = await holder();
-    if (!h) return create(sha); // deleted in between
+    // 2.233.0: 먼저 읽는다. 잠금 ref는 처음 한 번 만든 뒤 지우지 않으므로 거의 언제나 있다 — 전에는 매번 새 커밋과 ref를 만들어 보고
+    // 거절(422)된 다음에야 읽어, 잡고 푸는 데 GitHub를 15번 불렀다(지금 7번). ref 만들기는 여전히 원자적이라 없을 때 동시에 만들어도 하나만 잡는다.
+    let h = await holder();
+    if (!h) {
+      const sha = await newCommit();
+      if (await create(sha)) return true;
+      h = await holder();   // 읽은 뒤에 남이 만듦
+      if (!h) return create(sha); // deleted in between
+    }
     if (h.free) { // released: take it over atomically
       const took = await swap(h.sha);
       if (!took || !(await confirm(took, h.sha, h.note ?? null))) return false;

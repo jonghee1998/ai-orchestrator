@@ -3,7 +3,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 
 process.env.ORCH_RETRY_WAITS_MS = "0,0,0";
-const { client, RETRYABLE, rateLimitWaitMs, apiCounter, etagStore, ETAG_MAX_CHARS } = await import("./github.mjs");
+const { client, RETRYABLE, rateLimitWaitMs, apiCounter, apiKind, etagStore, ETAG_MAX_CHARS } = await import("./github.mjs");
 
 function fakeFetch(statuses) {
   const calls = [];
@@ -274,4 +274,22 @@ test("2.224.0 저장은 주소 300개·글 100만 자까지 — 넘으면 오래
   assert.equal(etags.size, 0, "앞에 저장한 작은 값도 지움");
   await gh.get("/big");
   assert.deepEqual(calls.map((c) => c.ask), [null, '"1"', null]);
+});
+
+test("2.233.0 [경로]·[경계] 많이 부른 주소 모양: 다섯 번 넘게 몫을 쓴 것만 네 가지까지, 바뀐 것 없음(304)은 빼고", () => {
+  const c = apiCounter(), add = (n, what, status = 200) => { for (let i = 0; i < n; i++) c.add(null, status, what); };
+  add(5, "GET /a"); add(9, "GET /same", 304);
+  assert.doesNotMatch(c.line(), /많이 부른/);
+  add(1, "GET /a"); add(9, "POST /b"); add(8, "GET /c"); add(7, "GET /d"); add(20, "GET /e"); add(3, null);
+  assert.match(c.line(), / — 많이 부른 것: GET \/e 20번, POST \/b 9번, GET \/c 8번, GET \/d 7번$/);
+});
+
+test("2.233.0 [빈 값] 주소 모양에는 아는 낱말만: 저장소·이름·커밋·갈래·파일은 남기지 않음", () => {
+  const R = "https://api.github.com/repos/owner/secret-repo", S = "a".repeat(40);
+  for (const [url, want] of [
+    [`${R}/issues/12/comments?per_page=100`, "GET /issues/N/comments"], [`${R}/git/ref/orch-lock/run-12`, "GET /git/ref/orch-lock/*"], [`${R}/contents/src/private.ts?ref=main`, "GET /contents/*/*"],
+    [`${R}/commits/${S}/check-runs`, "GET /commits/*/check-runs"], [`${R}/labels/orch%3Ago`, "GET /labels/*"], ["https://api.github.com/graphql", "GET /graphql"], [R, "GET /"], ["", "GET /"], [undefined, "GET /*"],
+    [`${R}/${"x/".repeat(50)}`, "GET /*/*/*/*/*"],
+  ]) assert.equal(apiKind("GET", url), want);
+  assert.equal(apiKind("이상함", R), "? /");
 });
