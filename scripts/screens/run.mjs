@@ -14,7 +14,7 @@ import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { chromium, webkit } from "playwright";
-import { githubFixtures, REPO, REPO2, REPO3, REPO4 } from "./fixtures.mjs";
+import { githubFixtures, usageIssuesWithCodex, REPO, REPO2, REPO3, REPO4 } from "./fixtures.mjs";
 import { maxVersion, takenVersions } from "../orch/changes.mjs";
 import { buildFailures, writeFailures } from "./failures.mjs";
 
@@ -71,6 +71,8 @@ const varOverrides = new Map();
 const setVar = (repo, name, value) => { const m = varOverrides.get(repo) ?? {}; m[name] = value; varOverrides.set(repo, m); };
 /** 시나리오 전용 GET 응답 덮어쓰기: pathname → { status, body }. projects 의 캐시·새로고침 검사가 잠깐 쓰고 지운다. */
 const ghOverrides = new Map();
+/** Codex 한도 배지 검사 전용: 저장소 → labels=orch:usage 조회 응답(이슈 목록). 검사 뒤 finally 에서 비운다. */
+const usageOverrides = new Map();
 function fakeWrite(method, p, body) {
   const v = /^\/repos\/([^/]+\/[^/]+)\/actions\/variables\/([A-Z_]+)$/.exec(p);
   if (method === "PATCH" && v) {
@@ -98,6 +100,9 @@ const ghServer = http.createServer((req, res) => {
       hit = { status: 200, body: { total_count: list.length, variables: list } };
     }
     if (req.method === "GET" && ghOverrides.has(url.pathname)) hit = ghOverrides.get(url.pathname);
+    // 사용량 조회(labels=orch:usage)만 덮어쓴다 — 같은 경로의 orch:run·orch:done·아이디어 조회는 그대로 둔다.
+    const um = /^\/repos\/([^/]+\/[^/]+)\/issues$/.exec(url.pathname);
+    if (req.method === "GET" && um && url.searchParams.get("labels") === "orch:usage" && usageOverrides.has(um[1])) hit = { status: 200, body: usageOverrides.get(um[1]) };
     if (hit?.status === 204) { res.writeHead(204); res.end(); return; }
     res.writeHead(hit ? hit.status : 404, { "content-type": "application/json" });
     res.end(hit?.body === undefined ? JSON.stringify({ message: "Not Found" }) : JSON.stringify(hit.body));
@@ -962,6 +967,67 @@ try {
       shots.push(path.relative(ROOT, file));
     }
   }
+  // Codex 사용량 카드 머리: 긴 배지는 제목 아래로, 짧은 배지는 제목 오른쪽 같은 줄. 크롬·WebKit 360·390 에서 같은 함수로 본다.
+  // limitedUntil 은 늘 now 뒤·월일 두 자리인 '다음 해 12/26 22:17 UTC(= 12/27 07:17 KST)'.
+  const codexUntil = () => new Date(Date.UTC(new Date().getUTCFullYear() + 1, 11, 26, 22, 17)).toISOString();
+  const CODEX_KINDS = { long: () => ({ limited: true, limitWhy: "limit", limitedUntil: codexUntil() }), short: () => ({ limited: true, limitWhy: "login", limitedUntil: null }) };
+  const refreshOrchCache = async (pg) => { const r = await pg.request.get(`${base}/api/orch?fresh=1`); if (!r.ok()) problems.push(`[agents-codex-badge] GET /api/orch?fresh=1 실패 (${r.status()})`); };
+  /** 덮어쓰기를 걸고(저장소 두 곳 모두) 캐시를 새로 채운 뒤 fn 을 돌리고, 끝나면 반드시 지우고 다시 채운다. */
+  const withCodexUsage = async (pg, kind, fn) => {
+    const now = new Date();
+    try {
+      for (const r of [REPO, REPO2]) usageOverrides.set(r, usageIssuesWithCodex(r, now, CODEX_KINDS[kind]()));
+      await refreshOrchCache(pg);
+      await fn();
+    } finally {
+      usageOverrides.clear();
+      await refreshOrchCache(pg);
+    }
+  };
+  const checkCodexBadge = async (pg, w, kind, engine) => {
+    const P = `[agents-codex-badge] ${engine} ${w}px ${kind}`;
+    await pg.setViewportSize({ width: w, height: 844 });
+    await pg.goto(`${base}/agents`);
+    try { await pg.getByTestId("codex-limited-badge").waitFor({ state: "visible", timeout: 15000 }); }
+    catch { problems.push(`${P}: 배지(codex-limited-badge)가 보이지 않음`); return; }
+    await pg.waitForTimeout(150);
+    const m = await pg.evaluate(() => {
+      const t = document.querySelector('[data-testid="codex-title"]'), b = document.querySelector('[data-testid="codex-limited-badge"]');
+      if (!t || !b) return null;
+      const card = t.parentElement?.parentElement;
+      const tr = t.getBoundingClientRect(), br = b.getBoundingClientRect(), cr = card.getBoundingClientRect(), cs = getComputedStyle(t);
+      const lh = parseFloat(cs.lineHeight);
+      return { text: t.textContent, badge: (b.textContent ?? "").trim(), th: tr.height, lh: Number.isFinite(lh) ? lh : parseFloat(cs.fontSize) * 1.2,
+        tTop: tr.top, tBottom: tr.bottom, tRight: tr.right, bTop: br.top, bBottom: br.bottom, bLeft: br.left, bRight: br.right, cRight: cr.right };
+    });
+    if (!m) { problems.push(`${P}: 제목·배지 요소를 찾지 못함`); return; }
+    const eps = 0.5;
+    if (kind === "long") {
+      if (m.text !== "Codex") problems.push(`${P}: 제목 글자가 '${m.text}' (Codex 이어야 함)`);
+      if (!(m.th < m.lh * 1.5)) problems.push(`${P}: 제목 높이 ${m.th.toFixed(1)}px 가 줄 높이 ${m.lh}px × 1.5 이상 (제목이 줄바꿈됨)`);
+      if (!(m.bTop >= m.tBottom - eps)) problems.push(`${P}: 배지가 제목 아래로 내려가지 않음 (배지 top ${m.bTop.toFixed(1)} < 제목 bottom ${m.tBottom.toFixed(1)})`);
+      if (!(m.bRight <= m.cRight + eps)) problems.push(`${P}: 배지가 카드 밖으로 넘침 (배지 right ${m.bRight.toFixed(1)} > 카드 right ${m.cRight.toFixed(1)})`);
+      if (!m.badge.includes("한도 소진") || !m.badge.includes("12/27")) problems.push(`${P}: 배지 문구가 예상과 다름 ('${m.badge}')`);
+    } else {
+      if (m.text !== "Codex") problems.push(`${P}: 제목 글자가 '${m.text}' (Codex 이어야 함)`);
+      if (!(m.bTop < m.tBottom && m.bBottom > m.tTop)) problems.push(`${P}: 배지와 제목이 같은 줄이 아님 (세로 범위가 안 겹침)`);
+      if (!(m.bLeft >= m.tRight - eps)) problems.push(`${P}: 배지가 제목 오른쪽이 아님 (배지 left ${m.bLeft.toFixed(1)} < 제목 right ${m.tRight.toFixed(1)})`);
+      if (m.badge !== "로그인 없음 · Opus 대체 검수") problems.push(`${P}: 배지 문구가 '${m.badge}'`);
+    }
+    if (kind === "long" && w === 390 && engine === "chrome") {
+      fs.mkdirSync(OUT, { recursive: true });
+      const file = path.join(OUT, "agents-codex-limited-390.png");
+      await pg.screenshot({ path: file, fullPage: true });
+      shots.push(path.relative(ROOT, file));
+    }
+  };
+  if (!SWITCH) {
+    for (const kind of ["long", "short"]) {
+      try { await withCodexUsage(page, kind, async () => { for (const w of [360, 390]) await checkCodexBadge(page, w, kind, "chrome"); }); }
+      catch (e) { problems.push(`[agents-codex-badge] chrome ${kind} 확인 실패: ${String(e?.message ?? e).split("\n")[0]}`); }
+    }
+    await page.setViewportSize({ width: 390, height: 844 });
+  }
   // 2.104.14 재발 방지: 크롬 사진은 괜찮았는데 아이폰 사파리에서 주간 잠금 선택 칸이 얇게 나왔음(사파리가 기본 select 모양으로 높이를 무시).
   // 사파리와 같은 엔진(WebKit)으로도 AI 팀 화면을 열어 선택 칸 높이를 재고 사진을 남긴다. CI는 WebKit을 설치하므로 못 띄우면 실패, 로컬은 경고만.
   if (!SWITCH) {
@@ -996,6 +1062,7 @@ try {
           await wp.screenshot({ path: file, fullPage: true });
           shots.push(path.relative(ROOT, file));
         }
+        for (const kind of ["long", "short"]) await withCodexUsage(wp, kind, async () => { for (const w of [360, 390]) await checkCodexBadge(wp, w, kind, "webkit"); });
       } catch (e) {
         problems.push(`[webkit] AI 팀 화면 확인 실패: ${String(e?.message ?? e).split("\n")[0]}`);
       } finally {

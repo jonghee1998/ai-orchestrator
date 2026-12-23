@@ -411,7 +411,7 @@ async function repoCodexLimit() {
 async function repoCodexMemo() {
   const label = await gh().get(`/labels/${encodeURIComponent(C.CODEX_LIMIT_LABEL)}`, { allow404: true }).catch(() => null);
   const until = C.codexLimitMemo(label);
-  return { until, why: until ? C.codexMemoWhy(label) : null };
+  return { until, why: until ? C.codexMemoWhy(label) : null, free: C.codexMemoFree(label) };
 }
 async function rememberCodexLimit(until, why = "limit") {
   if (!until || !C.memoNeedsUpdate(await repoCodexLimit(), until)) return;
@@ -443,7 +443,8 @@ async function holdWork(run, mode, reason) {
 /** Claude hit the subscription usage limit: wait until it resets, then resume automatically (no block). */
 async function holdUntilLimit(run, mode, until) {
   // Codex can develop while Claude is limited: hand the same step over instead of waiting.
-  if (C.pickImpl(C.withRepoLimit({ ...run.state, claudeLimitedUntil: until }, await repoCodexLimit()), SW()) === "codex") {
+  const memo = await repoCodexMemo();
+  if (C.pickImpl(C.withRepoLimit(C.limitByMemo({ ...run.state, claudeLimitedUntil: until }, memo), memo.until), SW()) === "codex") {
     await save(run, { claudeLimitedUntil: until, claudeLimitedAt: now(), held: null, requestedAt: now() },
       `🔀 Step ${run.state?.step ?? "-"}: Claude 사용량 한도(${C.kst(until)}까지) → Codex가 이어서 ${mode === "fix" ? "수정" : "구현"}합니다.`);
     await dispatchWork(run, mode);
@@ -504,7 +505,8 @@ async function releaseHold(run) {
 async function workDecision(run, mode) {
   await clearLiftedLimit(run);   // 2.175.0
   const sw = SW();
-  const impl = C.pickImpl(C.withRepoLimit(run.state, await repoCodexLimit()), sw);
+  const memo = await repoCodexMemo();
+  const impl = C.pickImpl(C.withRepoLimit(C.limitByMemo(run.state, memo), memo.until), sw);
   // Waiting for a Claude usage limit to lift: keep the hold until its reset time (the next patrol resumes it — R5),
   // unless Codex can take the work now.
   const until = run.state?.held?.until;
@@ -1180,7 +1182,7 @@ async function evaluatePR(prNumber, { reviewRunFailed = false, reviewRunAt = nul
   // 2.205.0(#919 검수): 주간 한도가 일찍 풀렸는지는 검수할 자리(claudeCan·appOnly·route)를 정하기 전에 본다 — 앱만 쓰는 길에서도 알아보게.
   if (C.claudeLimited(st) && (await clearLiftedLimit(run))) st = run.state;
   const noCodexKey = env.ORCH_HAS_CODEX_KEY === "no";
-  const cu = C.codexUsable({ sw, hasKey: !noCodexKey, st, memoUntil: memo.until, memoWhy: memo.why });
+  const cu = C.codexUsable({ sw, hasKey: !noCodexKey, st: C.limitByMemo(st, memo), memoUntil: memo.until, memoWhy: memo.why });
   const codexDown = noCodexKey || cu.why === "login";
   const claudeCan = sw.opus && !C.claudeLimited(st);
   const appOnly = sw.codex && codexDown && !claudeCan && st.impl !== "codex";
@@ -2860,6 +2862,8 @@ async function prepare() {
   // 정식 검수와 같은 지시를 쓰려고 여기서 만들어 둔다. 변경 범위 기준은 이 작업의 시작 커밋.
   // 2.143.0 화면 시안: 미리 검수(검수 지시 파일이 없으면 건너뜀)·경우 표 검사를 하지 않는다는 표시. 금지 문구·검증 명령 검사는 그대로.
   if (isMockup(run.plan)) { try { fs.writeFileSync(path.join(env.RUNNER_TEMP ?? ".", MOCKUP_MARK), ""); } catch (e) { log(`시안 표시 못 남김: ${e.message}`); } }
+  // 2.206.0: 다른 스텝이 맡지 않은 문서를 빠뜨렸는지 구현 직후에 보도록(case-check.docMisses) 아직 안 끝난 스텝의 경로를 남긴다.
+  else try { fs.writeFileSync(path.join(env.RUNNER_TEMP ?? ".", C.LATER_PATHS_FILE), JSON.stringify(C.laterPaths(run.plan, step, run.state?.passed ?? st.passed))); } catch (e) { log(`남은 스텝 경로 못 남김: ${e.message}`); }
   if (mode === "implement" && !isMockup(run.plan)) {
     try { fs.writeFileSync(path.join(env.RUNNER_TEMP ?? ".", "review-base.md"), C.reviewPrompt(run.plan, step, git("rev-parse", "HEAD"), { reviewer: "claude" })); }
     catch (e) { log(`미리 검수 지시 못 만듦(건너뜀): ${e.message}`); }
@@ -2870,7 +2874,7 @@ async function prepare() {
     try {
       fs.writeFileSync(path.join(env.RUNNER_TEMP ?? ".", "prereview-schema.json"), JSON.stringify(C.REVIEW_SCHEMA));
       const memo = await repoCodexMemo();
-      const cu = C.codexUsable({ sw: SW(), hasKey: env.ORCH_HAS_CODEX_KEY !== "no", st, memoUntil: memo.until, memoWhy: memo.why });
+      const cu = C.codexUsable({ sw: SW(), hasKey: env.ORCH_HAS_CODEX_KEY !== "no", st: C.limitByMemo(st, memo), memoUntil: memo.until, memoWhy: memo.why });
       if (cu.ok) fs.writeFileSync(path.join(env.RUNNER_TEMP ?? ".", "review-base-codex.md"), C.reviewPrompt(run.plan, step, git("rev-parse", "HEAD"), { reviewer: "codex" }));
       else log(`Codex 미리 검수 안 함(${cu.why}${cu.until ? ` ~${cu.until}` : ""}) — 미리 검수는 Claude가 함`);
     } catch (e) { log(`Codex 미리 검수 지시 못 만듦(건너뜀): ${e.message}`); }

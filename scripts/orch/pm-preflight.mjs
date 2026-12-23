@@ -89,7 +89,7 @@ export function buildTsTests(cwd, tests) {
 export const RECORDS_FROM = "2.196.0";
 export function strayVersions(lines, known, own) {
   const set = new Set(known), before = maxVersion([...set].filter((v) => !(own ?? []).includes(v))) ?? "0.0.0";
-  const found = (lines ?? []).flatMap((l) => [...String(l).matchAll(/(?:엔진|상황판)(?:\s*버전)?\s*[(`]*(v?\d+\.\d+\.\d+(?:\s*[·,]\s*v?\d+\.\d+\.\d+)*)(?!\.?\d)/g)].flatMap((m) => m[1].match(/\d+\.\d+\.\d+/g)));
+  const found = (lines ?? []).flatMap((l) => [...String(l).matchAll(/(?:엔진|상황판)(?:\s*버전)?\s*[(`*]*(v?\d+\.\d+\.\d+(?:[`*]*\s*[·,~–-]\s*[`*]*v?\d+\.\d+\.\d+)*)(?!\.?\d)/g)].flatMap((m) => m[1].match(/\d+\.\d+\.\d+/g)));
   return [...new Set(found)].filter((v) => !set.has(v) && (cmpVersion(v, before) > 0 || cmpVersion(v, RECORDS_FROM) >= 0) && (before === "0.0.0" || v.split(".")[0] === before.split(".")[0])).sort(cmpVersion);
 }
 
@@ -184,7 +184,7 @@ export function runPreflight({ cwd = process.cwd(), base = "origin/main", run = 
       try { patch = git("diff", "--no-renames", "-U0", `${base}...HEAD`); } catch { /* 위에서 비교 기준을 이미 봄 */ }
       const wh = wordingHits(addedLinesByFile(patch), cfg.uiPaths ?? []);
       if (wh.length) fail(`문구 규칙 ${wh.length}건`, wordingMessages(wh).map((m) => `❌ ${m}`));
-      // 2.183.1 패치노트 '·' 덩어리(patchnotes.test.ts 규칙 — 빌드 필요해 아래 관련 테스트에서 안 돎)
+      // 2.183.1 패치노트 '·' 덩어리(patchnotes.test.ts 규칙 — 빌드 전에 바로 알려 줌)
       const added = addedLinesByFile(patch);
       const dc = Object.keys(added).filter((f) => f === PATCH_NOTES_FILE || isChangePath(f)).flatMap((f) => longDotChunks(shownLines(f, added[f])));
       if (dc.length) fail(`패치노트 긴 '·' 덩어리 ${dc.length}건`, dc.slice(0, 5).map((c) => `❌ 공백 없이 '·'로 이은 30자 넘는 덩어리(폰에서 단어 중간 끊김): ${c} — '·' 대신 쉼표·띄어쓰기`));

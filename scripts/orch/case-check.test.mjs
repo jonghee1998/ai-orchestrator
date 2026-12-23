@@ -802,3 +802,83 @@ test("2.135.0: 구현 지시는 '세는 법이지 합류 규칙이 아님'을 �
   assert.ok(!C.IMPL_CASE_TABLE.includes("다시 읽기만 하는 중인 것은"));
   assert.ok(!CC.SHAPE_RULES.record.hint2.includes("진행 중인 쓰기도 아니다"));
 });
+
+// 2.206.0 — 스텝 CI는 빠진 문서를 경고만 해 마지막 PR에서야 드러났다(퀀트 #363·#694, 매번 약 11분). 구현 직후에 같은 규칙으로 본다.
+test("2.206.0 [경로·순서·없음] 빠진 문서: 남은 스텝이 맡지 않았을 때만 구현 직후에 고치게 하고, 앞 스텝이 이미 고쳤거나 모르면 조용", () => {
+  const d = fs.mkdtempSync(path.join(os.tmpdir(), "docs-")), g = (...a) => execFileSync("git", a, { cwd: d, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }).trim();
+  const w = (f, t) => { fs.mkdirSync(path.dirname(path.join(d, f)), { recursive: true }); fs.writeFileSync(path.join(d, f), t); };
+  const save = (m) => { g("add", "-A"); g("commit", "-qm", m); return g("rev-parse", "HEAD"); };
+  try {
+    g("init", "-q"); g("config", "user.email", "t@t"); g("config", "user.name", "t");
+    w(".gitignore", ".gh-out\norch-*.json\n");
+    w("docs/impact-map.json", JSON.stringify({ rules: [{ id: "실험실 규칙", when: ["lab/**"], must: ["docs/LAB.md", "docs/LAB2.md"], why: "실험 설계" }] }));
+    w("lab/a.txt", "1\n"); w("docs/LAB.md", "1\n");
+    let sha = save("init"); g("update-ref", "refs/remotes/origin/main", sha);
+    const later = (v) => w("orch-later-paths.json", JSON.stringify(v));
+    w("lab/a.txt", "2\n");
+    assert.match(run(d, sha), /retry<<\S+\nfalse/, "표시 파일이 없으면 예전처럼");
+    later([]);
+    const out = run(d, sha);
+    assert.match(out, /retry<<\S+\ntrue/); assert.match(out, /lab\/a\.txt 변경 → docs\/LAB\.md \/ docs\/LAB2\.md 중 하나는 꼭 같이/); assert.match(out, /빠진 문서 채우기/); assert.match(out, /fill_turns<<\S+\n30/);
+    later(["docs/"]); assert.match(run(d, sha), /retry<<\S+\nfalse/, "남은 스텝이 그 문서를 맡음");
+    later(["src/"]); assert.match(run(d, sha), /retry<<\S+\ntrue/);
+    later(["lab/b/"]); assert.match(run(d, sha), /retry<<\S+\nfalse/, "같은 문서가 필요한 스텝이 남았거나 같이 돌면 둘 다 고쳐 충돌하지 않게 조용히");
+    // 다른 보완과 같이 나온 두 갈래(경우 표, 검증 안 돌림)에도 문서 지시가 붙음
+    later([]); w("src/c.mjs", "export const a = 1;\n"); const two = run(d, sha); assert.match(two, /경우 표 채우기/); assert.match(two, /다른 파일을 건드리지 말라고 적혀 있어도 여기 적힌 문서는 고친다/); fs.rmSync(path.join(d, "src"), { recursive: true });
+    w("claude-execution-output.json", JSON.stringify([{ type: "assistant", message: { content: [{ type: "tool_use", name: "Bash", input: { command: "ls" } }] } }])); const three = run(d, sha);
+    assert.match(three, /검증 돌리기/); assert.match(three, /다른 파일을 건드리지 말라고 적혀 있어도 여기 적힌 문서는 고친다/); fs.rmSync(path.join(d, "claude-execution-output.json"));
+    later(null); assert.match(run(d, sha), /retry<<\S+\nfalse/, "경로를 모르는 스텝이 있으면 말하지 않음");
+    later([]); w("docs/LAB2.md", "x\n"); assert.match(run(d, sha), /retry<<\S+\nfalse/, "문서를 새로 만들어도 됨");
+    fs.rmSync(path.join(d, "docs/LAB2.md")); g("checkout", "-q", "--", "lab"); w("docs/LAB.md", "2\n"); sha = save("앞 스텝: 문서");
+    w("lab/a.txt", "3\n"); assert.match(run(d, sha), /retry<<\S+\nfalse/, "앞 스텝이 이미 고침");
+    g("checkout", "-q", "-B", "x", "origin/main"); w("lab/a.txt", "4\n"); sha = save("앞 스텝: 코드만"); w("src/b.txt", "1\n");
+    assert.match(run(d, sha), /retry<<\S+\ntrue/, "마지막 스텝은 앞 스텝이 바꾼 파일 때문이어도 말함");
+    later(["test/"]); assert.match(run(d, sha), /retry<<\S+\nfalse/, "남은 스텝이 있으면 이번에 바꾼 파일 때문일 때만"); later([]);
+    // [면제] 마지막 검사가 받아 주는 이유 줄은 여기서도 받음: 이번 것은 SUMMARY, 앞 스텝 것은 커밋 글. 면제 없는 커밋도 바꿨으면 면제 아님
+    g("checkout", "-q", "-B", "y", "origin/main"); w("lab/a.txt", "6\n"); w(".orch/SUMMARY.md", "요약\n\nDocs-Impact: none - 주석 한 줄\n");
+    assert.match(run(d, g("rev-parse", "HEAD")), /retry<<\S+\nfalse/, "SUMMARY에 이유를 적음");
+    fs.rmSync(path.join(d, ".orch/SUMMARY.md")); sha = save("앞 스텝\n\nDocs-Impact: none - 주석 한 줄"); w("lab/b.txt", "1\n");
+    assert.match(run(d, sha), /retry<<\S+\ntrue/); assert.doesNotMatch(run(d, sha), /lab\/a\.txt/, "앞 스텝이 면제한 파일은 빼고 말함");
+    fs.rmSync(path.join(d, "lab/b.txt")); w("lab/a.txt", "7\n"); assert.match(run(d, sha), /lab\/a\.txt 변경/, "면제 없이 또 바꿈");
+    g("update-ref", "-d", "refs/remotes/origin/main"); w("lab/a.txt", "5\n");
+    assert.match(run(d, sha), /retry<<\S+\nfalse/, "기준 갈래를 못 읽으면 막지 않음");
+  } finally { fs.rmSync(d, { recursive: true, force: true }); }
+});
+test("2.206.0 [빈 값·겹침] laterPaths: 이 스텝과 통과한 스텝은 빼고, 같이 도는 스텝은 넣고, 경로를 안 적은 스텝이 있으면 모름", async () => {
+  const { laterPaths } = await import("./core.mjs");
+  const plan = { steps: [{ id: 1, paths: ["a/"] }, { id: 2, paths: ["b/", "docs/x.md"] }, { id: 3, paths: ["c/"] }] };
+  assert.deepEqual(laterPaths(plan, 1, { 3: 30 }), ["b/", "docs/x.md"]);
+  assert.deepEqual(laterPaths(plan, "3", { 1: 10, 2: 20 }), []);
+  assert.deepEqual(laterPaths(plan, 1), ["b/", "docs/x.md", "c/"]);
+  assert.equal(laterPaths({ steps: [{ id: 1, paths: ["a"] }, { id: 2 }] }, 1), null);
+  assert.deepEqual(laterPaths({ steps: [{ id: 1 }, { id: 2 }] }, 1, { 2: 5 }), []);
+  for (const v of [null, undefined, {}]) assert.deepEqual(laterPaths(v, 1, null), []);
+  const { docsLeft } = await import("./doc-sync.mjs");
+  assert.deepEqual(docsLeft({ changed: ["lab/a"], mine: ["lab/a"], rules: undefined, later: [] }), []);
+  // 글롭: '겹칠지 모름'이 아니라 실제로 맡을 수 있는지. 전에는 글롭이 하나라도 있으면 모두 맡은 것으로 봐 빠진 문서를 숨겼다(올리기 전 검수 지적)
+  const { mayWrite } = await import("./doc-sync.mjs");
+  for (const [p, m, want] of [["README.md", "docs/changes/*.json", false], ["src/**/*.test.ts", "DESIGN.md", false], ["docs/changes/2.1.0.json", "docs/changes/*.json", true], ["docs/", "docs/changes/*.json", true], ["docs/changes", "docs/changes/*.json", true],
+    ["docs/**", "docs/A.md", true], ["docs/*.md", "docs/changes/*.json", true], ["src/**", "docs/changes/*.json", false], ["**/*.md", "docs/changes/*.json", true], ["docs/A.md", "docs/A.md", true], ["docs/A.md", "docs/B.md", false], ["app/stock/[code]/page.tsx", "docs/A.md", false],
+    ["./docs/**", "docs/A.md", true], ["docs/{A,B}.md", "docs/A.md", true], ["docs/?.md", "docs/A.md", true], ["docs//changes", "docs/changes/*.json", true], [".", "docs/changes/*.json", true], ["src/{a,b}.ts", "docs/A.md", false],
+    ["lab/x", "lab/**/*.py", true], ["lab/*.py", "lab/**", true], ["docs/A.md", "docs/**/*.json", false], ["lab", "lab/**", true],
+    ["src/a", "src/*/x", true], ["lab/alpha", "lab/*/config.py", true], ["docs/pm", "docs/*/A.md", true], ["lab/v1.2", "lab/**/*.py", true], ["app/stock/**", "app/*/page.tsx", true], ["app/stock/", "app/*/page.tsx", true], ["app/x/y/page.tsx", "app/*/page.tsx", false], ["src/ax.ts", "src/**/x.ts", false], ["src/b.ts", "src/**", true], ["src/*/", "src/a/b.ts", true], ["scripts/orch/*.mjs", "scripts/orch/sub/x.mjs", false]]) assert.equal(mayWrite(p, m), want, `${p} · ${m}`);
+  const rules = [{ id: "r", when: ["lab/**"], must: ["docs/changes/*.json"], why: "w" }];
+  assert.equal(docsLeft({ changed: ["lab/a"], mine: ["lab/a"], rules, later: ["README.md"] }).length, 1);
+  assert.equal(docsLeft({ changed: ["lab/a"], mine: ["lab/a"], rules, later: ["docs/changes/"] }).length, 0);
+  // 규칙의 except: 문서가 필요 없는 파일(테스트)만 맡은 남은 스텝은 세지 않음. 그 폴더 전체를 맡았으면 셈
+  const ex = [{ id: "u", when: ["src/**/*.ts", "src/**/*.tsx"], except: ["**/*.test.ts", "**/*.test.tsx", "src/test/**"], must: ["docs/A.md"], why: "w" }], left = (later, o = {}) => docsLeft({ changed: ["src/A.tsx"], mine: ["src/A.tsx"], rules: ex, later, ...o }).length;
+  for (const p of ["src/A.test.tsx", "src/lib/a.test.ts", "src/**/*.test.ts", "src/test/", "e2e/x.py"]) assert.equal(left([p]), 1, p);
+  for (const p of ["src/lib/", "src/B.tsx", "src/**"]) assert.equal(left([p]), 0, p);
+  assert.equal(left([], { mine: ["src/A.test.tsx"] }), 1, "마지막 스텝이 테스트만 바꿔도 앞 스텝이 빠뜨린 문서를 말함");
+  // 다른 보완과 같이 나와도 문서는 문서로 말하고, 고칠 것이 없을 때의 이유 줄을 알려 줌
+  for (const t of [CC.docsAlso(["문서 맞춤: x"]), CC.docsPrompt(["문서 맞춤: x"])]) { assert.match(t, /문서 맞춤: x/); assert.match(t, /Docs-Impact: none - 이유/); assert.doesNotMatch(t, /SKILL\.md/); }
+  // 구조 그림이 꼭 필요한 규칙: 다른 문서만 맡은 스텝이 있어도 말하고, 구조 그림을 콕 집어 말함. 구조 무관 이유가 있으면 나머지 중 하나
+  const arch = [{ id: "s", when: ["lab/**"], must: ["docs/HANDOFF.md", "docs/architecture.json"], why: "w" }], ask = (o) => docsLeft({ changed: ["lab/a"], mine: ["lab/a"], rules: arch, later: [], ...o });
+  assert.deepEqual(ask({}).map((v) => [v.must, v.arch, v.also]), [[["docs/architecture.json"], true, ["docs/HANDOFF.md"]]]);
+  assert.equal(ask({ later: ["docs/HANDOFF.md"] }).length, 1); assert.equal(ask({ later: ["docs/architecture.json"] }).length, 0);
+  assert.deepEqual(ask({ commits: [{ msg: "x\n\nArch-Impact: none - 문구", files: ["lab/a"] }] }).map((v) => [v.must, v.arch]), [[["docs/HANDOFF.md", "docs/architecture.json"], undefined]]);
+  // 다른 규칙이라도 같은 문서가 필요하면 그 스텝과 충돌할 수 있음
+  assert.equal(docsLeft({ changed: ["lab/a"], mine: ["lab/a"], rules: [...arch, { id: "t", when: ["ml/**"], must: ["docs/architecture.json"], why: "w" }], later: ["ml/x.py"] }).length, 0);
+  const cc = fs.readFileSync(path.join(here, "case-check.mjs"), "utf8"); assert.equal(cc.match(/\{ fullInCi \}\) \+ also\)/g).length, 2);
+  assert.match(fs.readFileSync(path.join(here, "main.mjs"), "utf8"), /C\.LATER_PATHS_FILE\), JSON\.stringify\(C\.laterPaths\(run\.plan, step, /, "준비 단계가 실제로 남김");
+});
