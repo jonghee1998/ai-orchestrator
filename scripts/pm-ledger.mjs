@@ -11,6 +11,7 @@ import fs from "node:fs";
 import { DRIFT_MARK } from "./health.mjs";
 import { SCREEN_HEADING } from "./orch/tool-rules.mjs";
 import { kstDate } from "./orch/iso-time.mjs";   // 2.159.0 한국 날짜 한 곳
+import { escRe } from "./orch/data-files.mjs";
 
 export const RULES_FILE = "docs/pm/rules.md";
 export const REVIEW_FILE = "docs/pm/weekly-review.md";
@@ -88,7 +89,7 @@ export const missingWhy = (text) => WHY_LABELS.filter(([, re]) => !re.test(Strin
  * 2.93.1 R17: 엔진 스텝 PR(본문 `<!-- orch-run:N:S -->` 표시, core.mjs prMarker)이고 '화면 확인 경고' 제목이 줄 하나로 있는 본문인가.
  * 글 속에 제목을 인용만 한 PM·문서 PR은 세지 않는다(검수 지적: 이 PR 본문 자체가 1건으로 셈).
  */
-const SCREEN_LINE = new RegExp(`^${SCREEN_HEADING.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}\\s*$`, "m");
+const SCREEN_LINE = new RegExp(`^${escRe(SCREEN_HEADING)}\\s*$`, "m");
 export const screenWarnedStepPr = (body) => /<!-- orch-run:\d+:\d+ -->/.test(String(body ?? "")) && SCREEN_LINE.test(String(body ?? ""));
 
 /** 2.93.1 R17: `.claude/settings.json` 에서 플러그인을 켜거나 마켓을 더한 설정 → ["enabledPlugins: a@m", "extraKnownMarketplaces: m"]. */

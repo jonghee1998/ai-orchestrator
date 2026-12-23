@@ -121,7 +121,7 @@ function sameValues(src) {
   for (const [f, text] of Object.entries(src)) for (const line of text.split("\n")) {
     if (/^\s*(\/\/|\*)/.test(line)) continue;
     const c = /^\s*(?:export )?const [A-Z][A-Z0-9_]+ = (?:Object\.freeze\()?((?:"[^"]{5,}"|\/.{12,}\/[a-z]*|\[[^\]]{12,}\]|Buffer\.from\([^)]{12,}\)))\)?;/.exec(line); if (c) put(c[1], f);
-    for (const r of line.matchAll(/\.(?:replace|test|exec|match|matchAll|split)\((\/(?:[^/\\\n[]|\\.|\[(?:[^\]\\]|\\.)*\])+\/[a-z]*)/g)) if (r[1].length >= 22) put(r[1], f);
+    for (const r of line.matchAll(/\.(?:replace|test|exec|match|matchAll|split)\((\/(?:[^/\\\n[]|\\.|\[(?:[^\]\\]|\\.)*\])+\/[a-z]*)/g)) if (r[1].length >= 20) put(r[1], f);
   }
   return [...seen].filter(([, fs]) => fs.size > 1).map(([k, fs]) => `${[...fs].join(" · ")}: ${k}`);
 }
