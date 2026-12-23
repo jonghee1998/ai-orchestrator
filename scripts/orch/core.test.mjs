@@ -664,6 +664,16 @@ test("2.93.3 검수자는 스텝 task가 정한 검사 범위를 지킨다 (퀀�
   assert.match(C.REVIEW_SCOPE, /FAIL/);
 });
 
+test("2.234.0 [경로]·[경계] 검수 지시 네 가지에 '묶음도 CI가 확인' 규칙이 한 번씩 있고, 구현·고치기 지시에는 없다", () => {
+  const plan = { goal: "g", steps: [{ id: 1, title: "t", task: "do", done_when: ["`python3 -m pytest -q tests -k 'track or lab'` 통과"], stop_if: [], paths: ["a.py"], needs: [] }] };
+  const RULE = "여러 테스트 파일을 한꺼번에 고르는 명령이 적혀 있어도 같다", count = (t) => t.split(RULE).length - 1;
+  for (const t of [C.reviewPrompt(plan, 1, "origin/x"), C.reviewPrompt(plan, 1, "origin/x", { reviewer: "codex" }), C.reviewPrompt(plan, 1, "origin/x", { pre: true }), C.recheckPrompt(plan, [1], "origin/main")]) {
+    assert.equal(count(t), 1);
+  }
+  assert.ok(C.reviewPrompt(plan, 1, "origin/x").includes("tests -k 'track or lab'` 통과"), "완료 기준은 그대로 보인다");
+  for (const t of [C.implementPrompt(plan, 1), C.fixPrompt(plan, 1, { round: 1, maxRetries: 2 })]) assert.equal(count(t), 0);
+});
+
 test("2.61.0 검수자는 전체 npm test를 다시 돌리지 않고 관련 테스트만 (CI가 전체를 확인)", () => {
   const plan = { goal: "g", steps: [{ id: 1, title: "t", task: "x", done_when: ["npm test 통과"], stop_if: [], paths: [], needs: [] }] };
   for (const p of [C.reviewPrompt(plan, 1, "origin/main"), C.reviewPrompt(plan, 1, "origin/main", { reviewer: "codex" }), C.recheckPrompt(plan, [1], "origin/main")]) {
@@ -671,6 +681,8 @@ test("2.61.0 검수자는 전체 npm test를 다시 돌리지 않고 관련 테�
     assert.doesNotMatch(p, /`npm test`를 실행해 결과를 확인한다/);
   }
   assert.match(C.REVIEW_TESTS, /전체를 다시 돌리지 말고/);
+  // 2.234.0 완료 기준의 -k·폴더 묶음도 다시 돌리지 않되, 바뀐 코드를 직접 시험하는 파일은 돌린다
+  assert.match(C.REVIEW_TESTS, /`-k 낱말`이나 폴더로 [^.]*적혀 있어도 같다 — [^.]*다시 돌리지 않고, 그중 바뀐 코드를 직접 시험하는 파일만 돌린다\.$/);
 });
 
 test("2.70.0 최종 PR CI 실패 자동 수정: 자동 모드·한 head에 한 번·최대 횟수, 지시는 검사를 약하게 하지 않음", () => {
