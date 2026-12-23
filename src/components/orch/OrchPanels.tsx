@@ -37,6 +37,18 @@ const tone = (r: OrchRun) =>
   : "bg-accent-dim text-accent";
 const short = (repo: string) => repo.split("/")[1] ?? repo;
 
+/** '짧은 고정 제목 + 길이가 변하는 배지' 머리. 제목은 한 줄로 두고, 배지가 한 줄에 안 들어가면 제목 아래로 내려가며 배지 안에서만 줄바꿈한다(배지에 min-w-0 break-words). */
+const TITLE_BADGE_ROW = "flex flex-wrap items-start justify-between gap-x-2 gap-y-1";
+const TITLE_FIXED = `${CARD_TITLE} whitespace-nowrap shrink-0`;
+function TitleWithBadge({ title, testId, children }: { title: string; testId: string; children?: React.ReactNode }) {
+  return (
+    <div className={TITLE_BADGE_ROW} data-testid={`${testId}-head`}>
+      <h3 className={TITLE_FIXED} data-testid={testId}>{title}</h3>
+      {children}
+    </div>
+  );
+}
+
 function StateNote({ kind }: { kind: string }) {
   const text: Record<string, string> = {
     loading: "엔진 상태를 불러오는 중입니다.",
@@ -920,10 +932,9 @@ export function OrchUsagePanel() {
           <p className="border-t border-border pt-2.5 text-[11px] tabular-nums text-text-muted" data-testid="usage-claude-checked">확인 {formatKst(u.claudeCheckedAt, "없음")}{isLive ? " · 실시간" : ""}{u.claude && u.claudeError ? ` · 이번 확인: ${u.claudeError}` : ""}</p>
         </Card>
         <Card className="space-y-3">
-          <div className="flex items-start justify-between gap-2">
-            <h3 className={CARD_TITLE}>Codex</h3>
-            {u.codex.limited && <span className="rounded-full bg-warn/10 px-2 py-0.5 text-xs font-medium text-warn" data-testid="codex-limited-badge">{u.codex.limitWhy === "login" ? "로그인 없음" : "한도 소진"} · Opus 대체 검수{u.codex.limitedUntil ? ` · ${formatKstShort(u.codex.limitedUntil, "")} 풀림` : ""}</span>}
-          </div>
+          <TitleWithBadge title="Codex" testId="codex-title">
+            {u.codex.limited && <span className="min-w-0 break-words rounded-full bg-warn/10 px-2 py-0.5 text-xs font-medium text-warn" data-testid="codex-limited-badge">{u.codex.limitWhy === "login" ? "로그인 없음" : "한도 소진"} · Opus 대체 검수{u.codex.limitedUntil ? ` · ${formatKstShort(u.codex.limitedUntil, "")} 풀림` : ""}</span>}
+          </TitleWithBadge>
           {u.codex.fiveHour || u.codex.weekly ? <><Bar label="5시간" w={u.codex.fiveHour} /><Bar label="주간" w={u.codex.weekly} /></> : <p className="text-sm text-text-muted">사용률 확인 불가</p>}
           {canCodexLogin && codexNeedsLiveLogin && <CodexLiveLogin onDone={() => reload({ fresh: true })} />}
           {u.codex.needsLogin && <p className="flex items-start gap-2 rounded-xl bg-warn/10 px-3.5 py-2.5 text-[13px] text-warn"><KeyIcon className="mt-0.5 h-4 w-4" /><span className="min-w-0">폰 로그인 필요 — GitHub Actions → codex-login → Run workflow 후 표시되는 코드로 승인</span></p>}
