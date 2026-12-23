@@ -1,9 +1,10 @@
 import "./test-env.mjs";   // 2.186.0: node --test로 이 파일만 돌려도 바깥 ORCH_* 값(엔진 러너가 넣음)을 지우고 시작 — npm test의 --import와 같음
 import test from "node:test";
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import * as C from "./core.mjs";
 import { judgeRepo, reportBody } from "../health.mjs";
-import { healthReds, claudeLimit, reasonClues, todoMarks, handoffRule, HANDOFF_MAX, HANDOFF_ARCHIVE, sourceKey, failCoolMin, gate, parkedSection, parseNextPlan, humanBody, openTodos, humanSection, parseHumanDone, todoKey, BOT_TODO_RE, readNextState, codexPrompt, claudePrompt, PLAN_MARK, DEFAULT_DAILY_CAP, TITLE_MAX, shortTitle, openPrInfo, openPrSection, OPEN_PR_MAX, MINOR_ONLY_NONE, MINOR_REST_H, MINOR_RULE, CLASS_SWEEP_RULE, FAILURE_FIRST_RULE, FAILURE_LABELS, failureIssueInfo, failureSection } from "./plan-next.mjs";
+import { PM_TODO_HEAD, healthReds, claudeLimit, reasonClues, todoMarks, handoffRule, HANDOFF_MAX, HANDOFF_ARCHIVE, sourceKey, failCoolMin, gate, parkedSection, parseNextPlan, humanBody, openTodos, humanSection, parseHumanDone, todoKey, BOT_TODO_RE, readNextState, codexPrompt, claudePrompt, PLAN_MARK, DEFAULT_DAILY_CAP, TITLE_MAX, shortTitle, openPrInfo, openPrSection, OPEN_PR_MAX, MINOR_ONLY_NONE, MINOR_REST_H, MINOR_RULE, CLASS_SWEEP_RULE, FAILURE_FIRST_RULE, FAILURE_LABELS, failureIssueInfo, failureSection } from "./plan-next.mjs";
 const retryAt = (at, count = 1) => new Date(Date.parse(at) + (failCoolMin(count) + 1) * 60_000).toISOString();   // 순찰 G2가 다시 부를 수 있게 되는 때
 
 const NOW = Date.parse("2026-11-25T03:00:00Z");   // 12:00 KST
@@ -97,6 +98,17 @@ test("humanBody: header once, dedupe, keep checked items, state marker replaced"
   assert.match(b2, /- \[ \] 새 일/);
   assert.equal(b2.match(/orch-next:v1/g).length, 1);
   assert.deepEqual(readNextState(b2), { none: true, mainSha: "b" });
+});
+
+test("2.233.0 [경로·되풀이·없음] 사람 할 일: (PM PR 몫) 줄은 맨 아래 PM 묶음으로 모이고, 다시 저장해도 그대로, 없으면 묶음도 없음, 접힌 옛 항목은 안 건드림", () => {
+  const st = { none: true, mainSha: "a" }, old = "<details><summary>옛 항목</summary>\n\n- [x] (PM PR 몫) 옛 일\n\n</details>";
+  const prev = `## 사람 할 일\n\n안내\n\n- [ ] 결정 하나\n- [ ] (PM PR 몫) 고치기 A\n- [x] (PM PR 몫) 고치기 B\n- [ ] 결정 둘\n\n${old}`;
+  const b = humanBody(prev, { todos: ["- (PM PR 몫) 고치기 C", "- 결정 셋"], state: st }), at = b.indexOf(PM_TODO_HEAD);
+  assert.deepEqual(b.slice(0, at).match(/결정 \S+|고치기 \S+/g), ["결정 하나", "결정 둘", "결정 셋"]);
+  assert.deepEqual(b.slice(at, b.indexOf("<details>")).match(/- \[[ x]\].*/g), ["- [ ] (PM PR 몫) 고치기 A", "- [x] (PM PR 몫) 고치기 B", "- [ ] (PM PR 몫) 고치기 C"]);
+  assert.ok(b.includes(old)); assert.deepEqual(openTodos(b), ["결정 하나", "결정 둘", "결정 셋", "(PM PR 몫) 고치기 A", "(PM PR 몫) 고치기 C"], "계획 AI는 전부 봄");
+  assert.equal(humanBody(b, { state: st }), b, "다시 저장해도 같음"); assert.equal(humanBody(b, { todos: ["(PM PR 몫) 고치기 A"], state: st }), b, "겹친 줄은 안 더함");
+  assert.ok(!humanBody("", { todos: ["결정"], state: st }).includes(PM_TODO_HEAD)); assert.match(readFileSync(new URL("./plan-next.mjs", import.meta.url), "utf8"), /줄 맨 앞에 `\(PM PR 몫\)`을 붙인다/);
 });
 
 test("prompts: Codex is read-only fact finding; Claude gets the facts, the human-work rule and the output files", () => {

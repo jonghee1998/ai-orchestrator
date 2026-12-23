@@ -305,7 +305,7 @@ export function claudePrompt({ repo, facts, parked = [], todos = [], prs = [], f
     "## 결과 (해당하는 것만 쓴다)",
     "1. 계획을 쓸 때: `.orch/NEXT_PLAN.md` — 첫 줄은 Issue 제목(`[plan] ` 로 시작, 120자 이하 — 넘으면 엔진이 줄임), 빈 줄 뒤 본문(한두 문단 설명 + ```json 계획 블록 하나. 다른 JSON 예시는 ```text 로 쓴다).",
     "2. 계획을 쓰지 않을 때: `.orch/NEXT_NONE.md` — 이유 한두 줄.",
-    "3. 새 사람 할 일이 있으면: `.orch/HUMAN_TODO.md` — 한 줄에 하나, '- ' 로 시작, 무엇을 어디서(링크) 하는지 쉬운 말로. 위 '이미 있는 사람 할 일'에 있는 일은 쓰지 않는다.",
+    "3. 새 사람 할 일이 있으면: `.orch/HUMAN_TODO.md` — 한 줄에 하나, '- ' 로 시작, 무엇을 어디서(링크) 하는지 쉬운 말로. 보호 경로(`.github/`·`scripts/orch/`)를 고쳐야 하는 일은 줄 맨 앞에 `(PM PR 몫)`을 붙인다(엔진이 PM 묶음으로 따로 모음). 위 '이미 있는 사람 할 일'에 있는 일은 쓰지 않는다.",
     "4. 이미 있는 사람 할 일 중 끝났거나 겹친 것이 있으면: `.orch/HUMAN_DONE.md` — `- 번호: 근거`.",
   ].join("\n\n");
 }
@@ -383,6 +383,19 @@ export function parseHumanDone(md, todos) {
   return out;
 }
 
+/**
+ * 2.233.0: 사람 할 일 Issue에서 `(PM PR 몫)` 줄은 맨 아래 PM 묶음으로 모은다 — 사용자가 볼 일 사이에 섞여(허브 #365, 다섯 줄) 정작 볼 것이 묻혔다.
+ * 접힌 옛 항목(<details>)은 건드리지 않는다. 묶음이 비면 제목도 뺀다.
+ */
+export const PM_TODO_HEAD = "## PM이 할 일 (사용자는 안 봐도 됩니다)";
+const PM_TODO_RE = /^- \[[ xX]\] \(PM PR 몫\)/;
+export function splitPmTodos(lines) {
+  const at = lines.findIndex((l) => l.startsWith("<details>")), top = at < 0 ? lines : lines.slice(0, at), rest = at < 0 ? [] : lines.slice(at);
+  const pm = top.filter((l) => PM_TODO_RE.test(l)), mine = top.filter((l) => !PM_TODO_RE.test(l) && l !== PM_TODO_HEAD);
+  while (mine.length && mine.at(-1) === "") mine.pop();
+  return [...mine, ...(pm.length ? ["", PM_TODO_HEAD, "", ...pm] : []), ...(rest.length ? ["", ...rest] : [])];
+}
+
 /** Merge new human to-do lines into the orch:human Issue body (dedupe, keep done ones), and set the state marker.
  *  2.95.0: 링크·기호만 다른 같은 줄도 겹침으로 보고, 새 줄은 접힌 옛 항목(<details>) 앞에 넣고, done 항목은 체크한다. */
 export function humanBody(prevBody, { todos = [], state, done = [] }) {
@@ -407,7 +420,7 @@ export function humanBody(prevBody, { todos = [], state, done = [] }) {
     while (before.length && before[before.length - 1] === "") before.pop();
     merged = [...head, ...before, ...add, "", ...body.slice(at)];
   }
-  const out = merged.join("\n").trim();
+  const out = splitPmTodos(merged).join("\n").trim();
   return `${out}\n\n${writeMarker("next", state)}`;
 }
 

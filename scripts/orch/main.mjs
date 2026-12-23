@@ -2056,8 +2056,8 @@ async function screenOkFor(n, pr, st = null) {
  */
 async function prFingerprint(pr, prFiles = undefined) {
   const files = prFiles !== undefined ? prFiles : await gh().all(`/pulls/${pr.number}/files?per_page=100`).catch(() => null);
-  const impact = await mainImpactMap().catch(() => null);
-  if (!files || !impact) return null;
+  const impact = await mainImpactMap().catch(() => undefined);   // null = 파일이 없음(다시 읽어도 같음), undefined = 이번에 못 읽음
+  if (!files || impact === undefined) return null;
   return (!filesCut(files, pr.changed_files) && screenFingerprint(files, screenGateFiles(C.changedPaths(files), impact, true))) || `head-${pr.head.sha}`;
 }
 
