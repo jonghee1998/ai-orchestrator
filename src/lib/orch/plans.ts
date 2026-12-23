@@ -3,7 +3,7 @@
 // hash = scripts/orch/plan-review.mjs planHash, review marker = plan-review.mjs previousReviews.
 // plans.test.ts checks both against the .mjs originals; change them together.
 import { createHash } from "node:crypto";
-import { phaseOf, type PendingPlan } from "./model";
+import { phaseOf, stateForIssue, type PendingPlan } from "./model";
 
 export const MAX_STEPS = 10;
 export const DEFAULT_MAX_RETRIES = 3;
@@ -148,14 +148,16 @@ function latestReview(comments: PlanComment[]) {
   return found.sort((a, b) => a.round - b.round).at(-1) ?? null; // stable: same round → later comment
 }
 
-/** Cheap checks that need no comments: owner-authored open '[plan]' Issue, not a PR, not yet approved/run. */
+/** Cheap checks that need no comments: owner-authored open '[plan]' Issue, not a PR, not yet approved/run, not cancelled. */
 export function isPlanCandidate(repo: string, issue: PlanIssue): boolean {
   const owner = repo.split("/")[0];
   if (!issue || issue.user?.login !== owner) return false; // same rule as the engine (scripts/orch/main.mjs)
   if (!(issue.title ?? "").startsWith("[plan]")) return false;
   if (issue.state !== "open" || issue.pull_request) return false;
   const labels = (issue.labels ?? []).map((l) => (typeof l === "string" ? l : l?.name ?? ""));
-  return !labels.some((l) => PLAN_STOP_LABELS.includes(l));
+  if (labels.some((l) => PLAN_STOP_LABELS.includes(l))) return false;
+  // 엔진은 취소하면 orch:* 라벨을 모두 떼고 본문 상태만 cancelled로 남긴다(reconcile.mjs cancelledState와 같은 판단).
+  return stateForIssue(issue.body, issue.number)?.status !== "cancelled";
 }
 
 /** A pending plan, or null when the Issue is not one (see isPlanCandidate) or its plan JSON is invalid. */
