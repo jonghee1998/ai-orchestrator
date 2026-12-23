@@ -26,6 +26,7 @@ import os from "node:os";
 import path from "node:path";
 import { execFileSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
+import { countApi } from "./github.mjs";
 import { fitTop } from "./png-crop.mjs";
 
 export const BRANCH = "orch-screens";
@@ -347,7 +348,7 @@ export async function resolvePr({ prText, sha, repo, token, fetchImpl = globalTh
   if (Number.isSafeInteger(n) && n > 0 && String(prText).trim() === String(n)) return n;
   if (!token || !repo || !/^[0-9a-f]{40}$/i.test(sha ?? "")) return null;
   try {
-    const r = await fetchImpl(`${api}/repos/${repo}/commits/${sha}/pulls`, { headers: { authorization: `Bearer ${token}`, accept: "application/vnd.github+json" } });
+    const r = countApi(await fetchImpl(`${api}/repos/${repo}/commits/${sha}/pulls`, { headers: { authorization: `Bearer ${token}`, accept: "application/vnd.github+json" } }));
     if (!r.ok) return null;
     const list = await r.json();
     const hit = (Array.isArray(list) ? list : []).find((p) => p?.state === "open" && p?.head?.sha === sha && p?.head?.repo?.full_name === repo);

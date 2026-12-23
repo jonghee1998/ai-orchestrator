@@ -35,7 +35,36 @@ export function rateLimitWaitMs(status, headers, text = "", nowMs = Date.now()) 
 export const rateLimitMaxWaitMs = () => Number(process.env.ORCH_RATE_WAIT_MAX_MS ?? 120_000);
 export const RATE_LIMIT_RETRIES = 2;
 
-export function client(token, repo, { sleepFn = sleep } = {}) {
+/**
+ * 2.218.0: 이 실행이 GitHub API를 몇 번 불렀고 몫이 얼마나 남았는지 끝날 때 한 줄로 남긴다. 12-23 21:12 BOT_PAT의 시간당 5000번이 차
+ * 카나리가 403으로 멈췄는데, 어느 작업이 많이 부르는지 기록이 없어 찾을 수 없었다. 값은 응답 머리글의 숫자만 — 토큰·주소는 남기지 않는다.
+ * 몫은 토큰 종류마다 따로라 한도 크기(5000 = BOT_PAT, 1000 = 저장소 GITHUB_TOKEN)와 종류(core·graphql)로 나눈다.
+ */
+export function apiCounter() {
+  const rows = new Map();
+  return {
+    add(headers) {
+      const num = (k) => { const v = headers?.get?.(k); return v != null && /^\d+$/.test(v) ? Number(v) : null; };
+      const limit = num("x-ratelimit-limit"), kind = /^[a-z_]{1,30}$/.test(headers?.get?.("x-ratelimit-resource") ?? "") ? headers.get("x-ratelimit-resource") : "core";
+      const key = `${kind}/${limit ?? "?"}`;
+      const r = rows.get(key) ?? { calls: 0, remaining: null };
+      r.calls++;
+      r.remaining = num("x-ratelimit-remaining") ?? r.remaining;
+      rows.set(key, r);
+    },
+    line() {
+      if (!rows.size) return null;
+      return `[github] API 호출 ${[...rows.values()].reduce((n, r) => n + r.calls, 0)}번 — ${[...rows].map(([k, r]) => `${k}: ${r.calls}번, 남은 몫 ${r.remaining ?? "?"}`).join(" · ")}`;
+    },
+  };
+}
+const COUNTER = apiCounter();
+/** client를 거치지 않고 GitHub API를 직접 부르는 곳도 받은 응답을 여기 넘겨 같이 센다. 응답을 그대로 돌려준다. */
+export const countApi = (res) => { COUNTER.add(res?.headers); return res; };
+// 시험 실행에서는 조용히(가짜 응답이라 뜻이 없음)
+if (!process.env.NODE_TEST_CONTEXT) process.once("exit", () => { const l = COUNTER.line(); if (l) console.error(l); });   // stderr: 출력을 $(node …)로 받아 쓰는 단계에 섞이지 않게
+
+export function client(token, repo, { sleepFn = sleep, counter = COUNTER } = {}) {
   if (!token) throw new Error("GitHub token is missing");
 
   // 2.23.2: GitHub이 PAT 응답마다 붙이는 만료 시각(github-authentication-token-expiration). 없으면(만료 없음·앱 토큰) null.
@@ -62,6 +91,7 @@ export function client(token, repo, { sleepFn = sleep } = {}) {
         if (RETRYABLE.has(method) && attempt < RETRY_WAITS.length) { await sleepFn(RETRY_WAITS[attempt]); continue; }
         throw e;
       }
+      counter.add(res.headers);
       const exp = res.headers?.get?.("github-authentication-token-expiration");
       if (exp) expiry = exp;
       if (res.status === 404 && allow404) return null;
