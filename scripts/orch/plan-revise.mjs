@@ -18,8 +18,8 @@ import { authFailed, limitUntil } from "./limit.mjs";
 import { codexOpen } from "./codex-memo.mjs";
 import { bashRule, PLAN_BASH } from "./bash-rule.mjs";
 import { planBase, baseNote, prewritten } from "./prewrite.mjs";
+import { PM_REVISE_MARK as NOTE_MARK } from "./reconcile.mjs"; export { NOTE_MARK };
 
-export const NOTE_MARK = "<!-- orch:pm-auto -->";
 
 /** Should we revise now? Needs auto mode, an open [plan] issue not yet started, and a REVISE as the latest round. */
 export function decideRevise({ issue, comments, owner, auto }) {
@@ -95,7 +95,7 @@ export function normalizeModels(plan) {
   const fix = (o) => {
     if (!o || typeof o !== "object" || !("model" in o)) return;
     const m = typeof o.model === "string" ? o.model.trim().toLowerCase().replace(/^claude[\s-]+/, "").split(/[\s(]/)[0] : "";
-    if (/^[a-z0-9][a-z0-9.\-]{0,63}$/.test(m)) o.model = m;
+    if (C.MODEL_RE.test(m)) o.model = m;
     else delete o.model;
   };
   fix(plan);

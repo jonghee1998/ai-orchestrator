@@ -8,10 +8,10 @@ import fs from "node:fs";
 import path from "node:path";
 import crypto from "node:crypto";
 import { fileURLToPath, pathToFileURL } from "node:url";
-import { projectCaller, calleesOf, usesPrTarget } from "./engine-callers.mjs";
+import { projectCaller, calleesOf, usesPrTarget, OLD_ENGINE_RE } from "./engine-callers.mjs";
 import { globRe, structureRootsOf, modulesOf, mentionsPath, envViolations } from "./orch/doc-sync.mjs";
 import { engineVersion } from "./orch/changes.mjs";
-import { countApi } from "./orch/github.mjs";
+import { countApi, API } from "./orch/github.mjs";
 import { runInterpolations } from "./orch/workflow-lint.mjs";
 import { routesOf, routeCovered, skipped, screensTextOf, screensScriptProblem, SCREENS_RUNNER } from "./orch/screen-routes.mjs";
 import { execFileSync } from "node:child_process";
@@ -177,7 +177,7 @@ export function checkProject(proj, dir, registry, hubRoot = HUB_ROOT) {
     const e1 = [];
     if (exists(path.join(dir, eng.dir))) e1.push(`옛 방식 복사본 ${eng.dir}/ 남음 — node scripts/sync-engine.mjs로 호출 파일 방식으로 바꿈`);
     const users = [...listFiles(wfDir).filter((f) => /\.ya?ml$/.test(f)).map((f) => `.github/workflows/${f}`), "package.json"]
-      .filter((f) => exists(path.join(dir, f)) && /(^|[\s"'/])scripts\/orch\//.test(read(path.join(dir, f))));
+      .filter((f) => exists(path.join(dir, f)) && OLD_ENGINE_RE.test(read(path.join(dir, f))));
     if (users.length) e1.push(`없어진 ${eng.dir}/를 부르는 파일: ${users.join(", ")} — 허브 엔진 액션(${registry.hub}/${eng.action}@${eng.stableRef})과 $RUNNER_TEMP/orch로 바꿈`);
     add("E1 엔진", e1.length ? "FAIL" : "OK", e1.length ? e1.join(" / ") : `허브 엔진 ${eng.stableRef} 사용 (허브 main ${hubVer})`);
   } else add("E1 엔진", "OK", `기준 엔진 ${hubVer}`);
@@ -412,7 +412,7 @@ export function appLinkCheck(proj, homepage) {
 async function homepageOf(repo) {
   try {
     const headers = { accept: "application/vnd.github+json", ...(process.env.GITHUB_TOKEN ? { authorization: `Bearer ${process.env.GITHUB_TOKEN}` } : {}) };
-    const r = countApi(process.env.GITHUB_TOKEN, await fetch(`https://api.github.com/repos/${repo}`, { headers }));
+    const r = countApi(process.env.GITHUB_TOKEN, await fetch(`${API}/repos/${repo}`, { headers }));
     if (!r.ok) return undefined;
     const j = await r.json();
     return j?.homepage ?? null;

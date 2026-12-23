@@ -7,9 +7,14 @@
 // ref: 프로젝트 = engine-stable, 엔진 시험장(카나리) = engine-canary. 시험장은 정기 실행(schedule)도 뺀다.
 // sync-engine.mjs(쓰기)와 check-projects.mjs(E2 비교)가 같은 함수를 써서, 쓴 것과 점검하는 것이 어긋나지 않는다.
 
+import { REPO_RE } from "./orch/github.mjs";
+
+/** 옛 방식(저장소에 복사한 엔진)을 부르는 줄. */
+export const OLD_ENGINE_RE = /(^|[\s"'/])scripts\/orch\//;
+
 /** 허브 호출 파일 글자 → 프로젝트 호출 파일 글자. */
 export function projectCaller(text, { hub, ref, noSchedule = false }) {
-  if (!/^[\w.-]+\/[\w.-]+$/.test(hub)) throw new Error(`허브 저장소 이름 형식 아님: ${hub}`);
+  if (!REPO_RE.test(hub)) throw new Error(`허브 저장소 이름 형식 아님: ${hub}`);
   if (!/^[\w./-]+$/.test(ref)) throw new Error(`엔진 ref 형식 아님: ${ref}`);
   let out = text
     .replace(/^(\s*uses: )\.\/\.github\/workflows\/(engine-[\w-]+\.ya?ml)\s*$/gm, `$1${hub}/.github/workflows/$2@${ref}`)

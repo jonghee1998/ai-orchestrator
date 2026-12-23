@@ -45,9 +45,9 @@ export const OPINION_SCHEMA = {
   type: "object", additionalProperties: false,
   required: ["value", "effort", "risk", "steps", "recommend", "reasons"],
   properties: {
-    value: { type: "string", enum: ["high", "medium", "low"] },
+    value: { type: "string", enum: C.LEVELS },
     effort: { type: "string", enum: ["S", "M", "L"] },
-    risk: { type: "string", enum: ["high", "medium", "low"] },
+    risk: { type: "string", enum: C.LEVELS },
     steps: { type: "integer" },
     recommend: { type: "string", enum: ["now", "later", "hold"] },
     reasons: { type: "string" },
@@ -83,9 +83,9 @@ export function claudePrompt(idea, codexOpinion) {
 
 const pick = (v, ok, d) => (ok.includes(v) ? v : d);
 const clean = (o) => o && typeof o === "object" ? {
-  value: pick(o.value, ["high", "medium", "low"], "medium"),
+  value: pick(o.value, C.LEVELS, "medium"),
   effort: pick(o.effort, ["S", "M", "L"], "M"),
-  risk: pick(o.risk, ["high", "medium", "low"], "medium"),
+  risk: pick(o.risk, C.LEVELS, "medium"),
   steps: Number.isInteger(o.steps) && o.steps > 0 && o.steps < 30 ? o.steps : null,
   recommend: pick(o.recommend, ["now", "later", "hold"], "later"),
   reasons: String(o.reasons ?? "").slice(0, 1500),

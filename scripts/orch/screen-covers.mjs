@@ -11,11 +11,11 @@
 import fs from "node:fs";
 import path from "node:path";
 import { routeOf, SCREENS_DIR } from "./screen-routes.mjs";
+import { escRe } from "./data-files.mjs";
 
 const CODE = /\.(?:tsx|ts|jsx|js|mjs)$/;
 const EXTS = ["", ".tsx", ".ts", ".jsx", ".js", ".mjs", "/index.tsx", "/index.ts", "/index.js"];
 const slugOf = (route) => (route === "/" ? "home" : route.slice(1).split("/").map((x) => (/^\[.*\]$/.test(x) ? "*" : x)).join("-"));
-const esc = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 
 /** 사진 이름들 → 그 사진이 연 page 파일들(위 규칙). files: 저장소 파일 목록, map: impact-map screensPhotoPages. */
 export function photoPages(routes, files, map = null) {
@@ -29,7 +29,7 @@ export function photoPages(routes, files, map = null) {
     const exact = pages.filter((p) => p.slug === r);
     if (exact.length) { if (exact.length === 1) out.add(exact[0].f); continue; }
     if (fixed.some((s) => r.startsWith(`${s}-`))) continue;   // 고정 화면의 상태 사진일 수 있음
-    const dyn = pages.filter((p) => p.slug.includes("*") && new RegExp(`^${p.slug.split("*").map(esc).join("[^]+")}$`).test(r));
+    const dyn = pages.filter((p) => p.slug.includes("*") && new RegExp(`^${p.slug.split("*").map(escRe).join("[^]+")}$`).test(r));
     if (dyn.length === 1) out.add(dyn[0].f);
   }
   return [...out].sort();

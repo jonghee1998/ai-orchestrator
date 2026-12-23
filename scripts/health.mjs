@@ -21,18 +21,20 @@
 import fs from "node:fs";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
-import { client } from "./orch/github.mjs";
+import { client, RUN_ACTIVE } from "./orch/github.mjs";
 import { projectCaller } from "./engine-callers.mjs";
 import { envViolations } from "./orch/doc-sync.mjs";
 import { runState, blockedMinutes, labelNames, readState as runStateOf, HUMAN_BLOCK_KINDS, isWaitingRun, LABELS, waitingScreenOnly, pmWaiting, readSwitches } from "./orch/core.mjs";
 import { humanReason, MAX_AUTO_RESUMES } from "./orch/pm-unblock.mjs";
-import { SCREEN_OK, SCREEN_REVIEW } from "./orch/screen-gate.mjs";
+import { SCREEN_OK, SCREEN_REVIEW, SCREEN_ONLY_MARK } from "./orch/screen-gate.mjs";
 import { isoTime, kstDay, kstHour, kst, KST_DAY_START_HOUR } from "./orch/iso-time.mjs";
 import { pauseSpans, patrolLow, inPause } from "./orch/pause-log.mjs";
 import { writeMarker, readMarker } from "./orch/markers.mjs";   // 2.159.0 표식 한 곳
+import { STEP_PR_RE } from "./orch/tool-usage.mjs"; export { STEP_PR_RE };
+import { SETUP_LABEL } from "./orch/setup-check.mjs";
 
 export const HEALTH_LABEL = "orch:health";
-export const ALERT_LABELS = ["orch:alert", "orch:setup", "orch:token"];
+export const ALERT_LABELS = ["orch:alert", SETUP_LABEL, "orch:token"];
 // 2.88.0: 지킴이(keeper.mjs reportDrift)가 호출 파일 차이를 허브 [설정] Issue로 알리는 표시. keeper가 이 값을 가져다 쓴다(한 곳에서만 정의).
 export const DRIFT_MARK = "<!-- orch-caller-drift:v1 -->";
 export const PATROL_PER_DAY = 72;
@@ -43,7 +45,10 @@ const RECENT_PER = (PATROL_PER_DAY * RECENT_H) / 24;
 export const FAIL_WARN = 3;
 export const FIX_CHECK_MAX = 40;   // 2.54.0: 실패 묶음마다 '그 뒤 다시 성공했나'를 묻는 최대 횟수(넘는 묶음은 아직 실패로 셈)
 const DAY = 24 * 3600 * 1000;
-const FAILS = ["failure", "startup_failure", "timed_out"];
+/** 순찰(orchestrator.yml)을 부르는 이벤트. */
+export const PATROL_EVENTS = ["schedule", "repository_dispatch"];
+export const isPatrol = (r) => /(^|\/)orchestrator\.yml$/.test(r?.path ?? "") && PATROL_EVENTS.includes(r?.event);
+export const FAILS = ["failure", "startup_failure", "timed_out"];
 // 2.88.0: info는 상태를 올리지 않는 참고 줄(아이콘만 다름).
 const RANK = { info: 0, green: 0, yellow: 1, red: 2 };
 const ICON = { info: "ℹ️", green: "🟢", yellow: "🟡", red: "🔴" };
@@ -147,7 +152,6 @@ export function countRuns(runs, sinceMs, fixedIds = new Set()) {
   const f = new Map();
   const bump = (r) => { const n = String(r.name || "unknown"); f.set(n, (f.get(n) ?? 0) + 1); };
   const timed = (r) => Number.isFinite(isoTime(r.created_at));
-  const isPatrol = (r) => /(^|\/)orchestrator\.yml$/.test(r.path ?? "") && ["schedule", "repository_dispatch"].includes(r.event);
   for (const [id, list] of byId) {
     const hasBroken = list.some((r) => !timed(r));                       // 원본에서 깨진 시각 유무를 먼저 본다
     const inWindow = list.filter((r) => timed(r) && isoTime(r.created_at) >= sinceMs);
@@ -276,7 +280,7 @@ export const unknownRepos = (results) => results.filter((r) => r.error).map((r) 
 export const newKeys = (prev, keys) => (keys ?? []).filter((k) => !(prev?.toldKeys ?? []).includes(k));
 
 /** 2.198.0: 빨강 줄이 모두 사진 확인 대기(열쇠 screen:)뿐인가 — 허브 자동 계획이 이 Issue를 '실패 알림'으로 보지 않게 본문에 표식(plan-next failureIssueInfo). */
-export const SCREEN_ONLY_MARK = "<!-- orch-health:screen-only -->";
+export { SCREEN_ONLY_MARK };
 export function onlyScreenReds(results) {
   const reds = (results ?? []).flatMap((r) => r.items ?? []).filter((i) => i.level === "red");
   return reds.length > 0 && reds.every((i) => String(i.key ?? "").startsWith("screen:"));
@@ -313,7 +317,7 @@ export function notifyBody(owner, kind, results, fresh = []) {
  */
 export async function keeperReportsDrift(gh, hubRepo) {
   try {
-    const open = await gh.all(`/repos/${hubRepo}/issues?labels=${encodeURIComponent("orch:setup")}&state=open&per_page=20`);
+    const open = await gh.all(`/repos/${hubRepo}/issues?labels=${encodeURIComponent(SETUP_LABEL)}&state=open&per_page=20`);
     return open.some((i) => !i.pull_request && String(i.body ?? "").includes(DRIFT_MARK));
   } catch { return false; }
 }
@@ -347,7 +351,6 @@ export function deniedCount(texts) {
 // 2.95.1: 총수는 있는데 줄에 이름이 못 적힌 막힌 호출(한 실행에 9종 이상)을 모아 세는 칸 이름.
 export const DENIED_REST = "그 밖(이름 못 적음)";
 
-export const STEP_PR_RE = /<!-- orch-run:\d+:\d+ -->/;
 
 /**
  * 2.88.1: 막힌 호출을 셀 글만 고른다. 스텝 PR(본문이 STEP_PR_RE에 맞음) 중 sinceMs 뒤에 열린 것의 본문 +
@@ -439,7 +442,7 @@ export async function checkRepo(gh, repo, nowMs, { hub = false, paused = false, 
     const created = encodeURIComponent(`>=${since}`);
     const runs = [];
     let patrolOk = true;
-    for (const ev of ["schedule", "repository_dispatch"]) {
+    for (const ev of PATROL_EVENTS) {
       try { runs.push(...await gh.all(`/repos/${repo}/actions/workflows/orchestrator.yml/runs?event=${ev}&created=${created}`)); }
       catch (e) { if (e?.status !== 404) { fail(e); patrolOk = false; } }   // 404는 빈 목록
     }
@@ -475,7 +478,7 @@ export async function checkRepo(gh, repo, nowMs, { hub = false, paused = false, 
   if (hub) {
     // 2.146.7: in_progress·queued를 따로 묻는다. 하나라도 돌거나 기다리면 'on'. 'on'이 아닌데 못 읽은 것이 있으면 판정하지 않는다.
     let on = false, err = false;
-    for (const st of ["in_progress", "queued"]) {
+    for (const st of RUN_ACTIVE) {
       try { if ((await gh.all(`/repos/${repo}/actions/workflows/keeper.yml/runs?status=${st}`)).length) on = true; }
       catch (e) { fail(e); err = true; }
     }

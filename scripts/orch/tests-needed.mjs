@@ -21,6 +21,7 @@ import { globRe } from "./doc-sync.mjs";
 import { dataFileReason } from "./data-files.mjs";   // 2.151.0 데이터 파일 판단은 이 한 규칙만
 import { writeOutputs } from "./gh-output.mjs";   // 2.152.0 GitHub 출력 쓰기는 한 곳
 import { noticeLine, reuseFromEvent } from "./ci-reuse.mjs";   // 2.162.0 최종 PR 검사 재사용
+import { DEP_FIELDS } from "./core.mjs";
 
 /** 바뀌면 언제나 전체: 검사 설정·의존성 목록. */
 export const ALWAYS = [".github/workflows/ci.yml", "docs/impact-map.json", "package.json", "package-lock.json", "requirements.txt", "pyproject.toml"];
@@ -484,7 +485,7 @@ export function lightCoversData(files, lightPaths, dataPaths = [], heavyTestPath
 
 /** package.json의 바깥 패키지 이름. workspace:·file:·link:·portal: 버전은 저장소 안이라 뺀다(점검 구멍 6). */
 export function externalPackages(p) {
-  return new Set(["dependencies", "devDependencies", "peerDependencies", "optionalDependencies"]
+  return new Set(DEP_FIELDS
     .flatMap((k) => Object.entries(p?.[k] ?? {})).filter(([, v]) => !/^(?:workspace|file|link|portal):/.test(String(v))).map(([n]) => n));
 }
 /** package.json의 의존 패키지 이름(못 읽으면 null → 이름 확인 안 함). 작업 공간(workspaces)이 있으면 그 이름들은 저장소 안이라 빼둔다. */

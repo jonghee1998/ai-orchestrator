@@ -11,7 +11,10 @@ import { createHash } from "node:crypto";
 import { changedPaths } from "./changed-paths.mjs";
 import { filesHitGlobs } from "./tool-guide.mjs";
 import { whereLine, shotDir, BRANCH as SCREENS_BRANCH } from "./screens-publish.mjs";
+import { SHA_PART_RE, HEX64_RE } from "./ci-reuse.mjs";
 
+/** 사진 확인만 기다려서 빨강인 건강검진 알림의 표시(health.mjs가 붙이고 plan-next가 봄). */
+export const SCREEN_ONLY_MARK = "<!-- orch-health:screen-only -->";
 export const SCREEN_OK = "orch:screen-ok";
 export const SCREEN_REVIEW = "orch:screen-review";
 export const screenAskMark = (sha) => `<!-- orch-screen-ask:v1 ${sha} -->`;
@@ -81,7 +84,7 @@ export function screenApprovalSince({ headDate, fp, askFp, askAt }) {
 
 /** 2.153.0: 사진 갈래 줄(PR 번호를 모르면 없음 — 예전 글 그대로). */
 function photoBranchLine({ repo, pr, sha }) {
-  if (!Number.isSafeInteger(pr) || pr < 1 || !/^[0-9a-f]{7,40}$/i.test(String(sha ?? ""))) return [];
+  if (!Number.isSafeInteger(pr) || pr < 1 || !SHA_PART_RE.test(String(sha ?? ""))) return [];
   return [`- 사진 파일(엔진 2.153.0): ${whereLine(repo, pr, sha)} — 잡 로그를 못 읽어도 받을 수 있음. PM은 받아서 직접 본 뒤에 보고합니다.`];
 }
 
@@ -210,7 +213,7 @@ export function samePhotosVerdict({ head, base, headSha, baseSha, files = [], fi
   // 폴더 이름은 커밋 앞 7자뿐이라, 묶음에 적힌 커밋 전체가 기대한 것과 같은지 본다
   if (!headSha || !baseSha || head.sha !== headSha || base.sha !== baseSha) return no("사진 묶음의 커밋이 다름");
   // 비교는 shots(찍은 사진 전부)로 — 갈래에 못 올린 사진·넓은 폭 사진도 들어 있다. 없으면(옛 묶음·너무 많음) 묻는다.
-  const ok = (x) => typeof x?.pixels === "string" && /^[0-9a-f]{64}$/.test(x.pixels);
+  const ok = (x) => typeof x?.pixels === "string" && HEX64_RE.test(x.pixels);
   if (!Array.isArray(head.shots) || !Array.isArray(base.shots)) return no("사진 비교 목록 없음");
   const hs = head.shots, bs = base.shots;
   if (!hs.length || !bs.length || !(head.files ?? []).length) return no("사진 0장");

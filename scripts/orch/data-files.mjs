@@ -49,7 +49,10 @@ export const ENGINE_DATA_RULES = Object.freeze([
   { re: /(^|\/)requirements[^/]*\.txt$/i, label: "엔진 기본: requirements 파일" },
 ]);
 
-const globsOf = (v) => (Array.isArray(v) ? v.filter((x) => typeof x === "string" && x) : []);
+/** 글자 그대로 찾는 정규식 조각. */
+export const escRe = (s) => String(s).replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+/** 설정의 glob 목록 칸 읽기(글자가 아닌 것은 버림). */
+export const globsOf = (v) => (Array.isArray(v) ? v.filter((x) => typeof x === "string" && x) : []);
 
 /** 저장소가 데이터로 적은 글롭: impact-map dataPaths + heavyTestPaths(데이터 테스트 자체도 데이터 — 바꾸면 그 테스트를 돌려야 함). */
 export const projectDataGlobs = (impact = {}) => [...globsOf(impact?.dataPaths), ...globsOf(impact?.heavyTestPaths)];

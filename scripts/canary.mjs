@@ -18,6 +18,8 @@ import { isWeeklyLock } from "./orch/core.mjs";
 import { TEST_FILE } from "./orch/test-switches.mjs";
 import { changedPaths, fileEntriesOk, COMPARE_FILES_CAP } from "./deploy-verify.mjs";
 import { writeMarker, readMarker, stripMarkers } from "./orch/markers.mjs";   // 2.159.0 표식 한 곳
+import { SHA_RE } from "./orch/ci-reuse.mjs";
+import { ENDED } from "./orch/reconcile.mjs";
 
 export const ENGINE_PATH_RE = /^(scripts\/orch\/|\.github\/workflows\/engine-|\.github\/actions\/)/;
 export const TIMEOUT_MIN = 120;
@@ -50,7 +52,6 @@ export function followNext(action, nowMs, untilMs) {
 export const LABEL = "orch:canary";
 
 export const FUTURE_SKEW_MIN = 10;   // 시작 시각이 지금보다 이 분 '넘게' 미래면 깨진 기록(정확히 이 분은 아님)
-const HEX40 = /^[0-9a-f]{40}$/;
 const posInt = (x) => Number.isInteger(x) && x > 0;
 const isObj = (x) => x !== null && typeof x === "object" && !Array.isArray(x);
 
@@ -58,11 +59,11 @@ const isObj = (x) => x !== null && typeof x === "object" && !Array.isArray(x);
 export function readCanary(body) {
   const s = readMarker(body, "canary");
   if (!isObj(s)) return { failed: [] };
-  const out = { ...s, failed: Array.isArray(s.failed) ? s.failed.filter((x) => typeof x === "string" && HEX40.test(x)) : [] };
+  const out = { ...s, failed: Array.isArray(s.failed) ? s.failed.filter((x) => typeof x === "string" && SHA_RE.test(x)) : [] };
   if ("pre" in s) {
     if (!Array.isArray(s.pre)) delete out.pre;
     else {
-      out.pre = s.pre.filter((p) => isObj(p) && typeof p.sha === "string" && HEX40.test(p.sha) && typeof p.tree === "string" && p.tree !== "" && posInt(p.pr)).map((p) => {
+      out.pre = s.pre.filter((p) => isObj(p) && typeof p.sha === "string" && SHA_RE.test(p.sha) && typeof p.tree === "string" && p.tree !== "" && posInt(p.pr)).map((p) => {
         const { issue, at, ...rest } = p;
         return { ...rest, ...(posInt(issue) ? { issue } : {}), ...(typeof at === "string" ? { at } : {}) };
       });
@@ -101,7 +102,7 @@ export function engineTreeStrict(tree) {
     if (!isObj(e) || typeof e.path !== "string" || e.path === "" || typeof e.type !== "string" || !TREE_TYPES.has(e.type)) return null;
     if (e.type !== "blob" || !ENGINE_PATH_RE.test(e.path)) continue;
     if (typeof e.mode !== "string" || !/^[0-7]{6}$/.test(e.mode)) return null;
-    if (typeof e.sha !== "string" || !HEX40.test(e.sha)) return null;
+    if (typeof e.sha !== "string" || !SHA_RE.test(e.sha)) return null;
     engineBlobs++;
   }
   return engineBlobs ? engineTree(tree) : null;
@@ -128,7 +129,7 @@ export function trialProblem(t, nowMs) {
   const pre = isObj(t) && posInt(t.pr);
   const bad = (reason, forcePre = pre) => ({ reason, pre: forcePre });
   if (!isObj(t)) return bad("형식", false);
-  if (typeof t.sha !== "string" || !HEX40.test(t.sha)) return bad("커밋");
+  if (typeof t.sha !== "string" || !SHA_RE.test(t.sha)) return bad("커밋");
   if (!posInt(t.issue)) return bad("시험장 번호");
   if (t.pr !== undefined && !posInt(t.pr)) return bad("PR 번호", false);
   if (t.tree !== undefined && !("pr" in t)) return bad("PR 번호(지문만 남음)", false);
@@ -212,7 +213,7 @@ export function sandboxIssue(st) {
 /** fail·pre-fail 분기가 깨진 trial에서도 예외 없이 쓰는 값(부작용 없음). */
 export function failEffects(st) {
   const t = st.trial;
-  const okSha = isObj(t) && typeof t.sha === "string" && HEX40.test(t.sha);
+  const okSha = isObj(t) && typeof t.sha === "string" && SHA_RE.test(t.sha);
   return {
     sha7: okSha ? t.sha.slice(0, 7) : "(기록 깨짐)",
     cancelIssue: sandboxIssue(st),
@@ -479,7 +480,7 @@ export async function tick(candidateIn = null, io = {}) {
         : `🐤 미리 시험 통과 (${canaryRepo}#${t.issue}, PR #${t.pr} \`${short(t.sha)}\`). 옛 방식 지문이라 합친 뒤에도 재사용하지 않고 다시 시험합니다.`);
   } else if (d.action === "pre-fail") {
     const fx = failEffects(st);
-    if (fx.cancelIssue !== null && sandbox?.open && !["done", "cancelled"].includes(sandbox.state?.status)) {
+    if (fx.cancelIssue !== null && sandbox?.open && !ENDED.includes(sandbox.state?.status)) {
       await box.post(`/issues/${fx.cancelIssue}/labels`, { labels: ["orch:cancel"] }).catch((e) => log(`시험장 취소 실패: ${e.message}`));
     }
     const { trial, ...rest } = st;
@@ -496,7 +497,7 @@ export async function tick(candidateIn = null, io = {}) {
     await closeStops(hub, { owner: reg.hub.split("/")[0], sha7: short(t.sha), log });
   } else if (d.action === "fail") {
     const fx = failEffects(st);
-    if (fx.cancelIssue !== null && sandbox?.open && !["done", "cancelled"].includes(sandbox.state?.status)) {
+    if (fx.cancelIssue !== null && sandbox?.open && !ENDED.includes(sandbox.state?.status)) {
       await box.post(`/issues/${fx.cancelIssue}/labels`, { labels: ["orch:cancel"] }).catch((e) => log(`시험장 취소 실패: ${e.message}`));
     }
     const shaFull = fx.sha7 === "(기록 깨짐)" ? fx.sha7 : t.sha;
@@ -563,7 +564,7 @@ export async function tick(candidateIn = null, io = {}) {
 async function main() {
   const until = Date.now() + Number(process.env.CANARY_FOLLOW_MIN ?? FOLLOW_MIN) * 60_000;
   // 2.144.1: PR 이벤트로 불리면 그 PR head가 미리 시험 후보(엔진을 바꾸는 PM PR, canary.yml이 고름)
-  const candidate = /^[0-9a-f]{40}$/.test(process.env.CANARY_PR_SHA ?? "") && /^\d+$/.test(process.env.CANARY_PR ?? "")
+  const candidate = SHA_RE.test(process.env.CANARY_PR_SHA ?? "") && /^\d+$/.test(process.env.CANARY_PR ?? "")
     ? { sha: process.env.CANARY_PR_SHA, pr: Number(process.env.CANARY_PR) } : null;
   await follow(candidate, until);
 }

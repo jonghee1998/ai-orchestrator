@@ -18,7 +18,8 @@ import { writeMarker, readMarker } from "./markers.mjs";
 
 export const NOTICE_TITLE = "orch-tests-needed";
 export const MARKER_KIND = "ci-reuse";
-const SHA_RE = /^[0-9a-f]{40}$/;
+/** 커밋 SHA 전체 · 앞부분(7~40자) · 그림 지문(sha256). */
+export const SHA_RE = /^[0-9a-f]{40}$/, SHA_PART_RE = /^[0-9a-f]{7,40}$/i, HEX64_RE = /^[0-9a-f]{64}$/;
 
 /** 1) tests-needed가 찍는 GitHub 알림 한 줄. 알림 글의 % 줄바꿈은 워크플로 명령 규칙대로 막는다. */
 export function noticeLine({ full, tree }) {

@@ -11,6 +11,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { execFileSync } from "node:child_process";
 import { pathToFileURL } from "node:url";
+import { DAY_RE } from "./iso-time.mjs";
 
 export const CHANGES_DIR = "docs/changes";
 /** 2.194.x까지의 패치노트(옛 배열)가 있는 파일. 이 번호 이상은 docs/changes에만 쓴다. */
@@ -42,7 +43,7 @@ export function topPatchVersion(text) {
   return m ? m[1] : null;
 }
 
-const realDay = (d) => /^\d{4}-\d{2}-\d{2}$/.test(d) && !Number.isNaN(Date.parse(`${d}T00:00:00Z`)) && new Date(`${d}T00:00:00Z`).toISOString().slice(0, 10) === d;
+const realDay = (d) => DAY_RE.test(d) && !Number.isNaN(Date.parse(`${d}T00:00:00Z`)) && new Date(`${d}T00:00:00Z`).toISOString().slice(0, 10) === d;
 const str = (x) => typeof x === "string" && x.trim().length > 0;
 const NONE_RE = /^none\s*-\s*\S/i;
 /** 2.199.0: 목록 안에 "none - 이유" 하나만 적은 것도 같은 뜻으로 받는다(#913에서 충돌을 푼 AI가 이렇게 적어 CI가 실패). */

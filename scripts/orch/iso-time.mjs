@@ -30,7 +30,9 @@ export const KST_OFFSET = 9 * 3600_000;
 /** 사용자의 하루가 시작하는 한국 시각(시). 조용한 시간(23~08시)이 끝나는 때 — health QUIET_UNTIL·speed 하루 한 번 기록이 같이 쓴다. */
 export const KST_DAY_START_HOUR = 8;
 
-const WD_KO = ["일", "월", "화", "수", "목", "금", "토"];
+/** 날짜 모양(YYYY-MM-DD). */
+export const DAY_RE = /^\d{4}-\d{2}-\d{2}$/;
+export const WD_KO = ["일", "월", "화", "수", "목", "금", "토"];
 const toMs = (v) => (typeof v === "number" ? v : v instanceof Date ? v.getTime() : typeof v === "string" && v !== "" ? Date.parse(v) : NaN);
 /** ms를 한국 벽시계로 옮긴 Date(getUTC*로 한국 시·분·요일을 읽는다). 숫자가 아니거나 표현 못 하면 null. */
 export function kstWall(ms) {

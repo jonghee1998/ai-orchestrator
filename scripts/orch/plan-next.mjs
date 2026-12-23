@@ -23,6 +23,8 @@ import { writeMarker, readMarker, stripMarkers } from "./markers.mjs";   // 2.15
 import { kstDay } from "./iso-time.mjs";   // 2.159.0 한국 날짜 한 곳
 import { bashRule, PLAN_BASH } from "./bash-rule.mjs";
 import { PLAN_MARK, nearlyDone, lookAt, baseNote, baseLost, withAfter } from "./prewrite.mjs";
+import { PM_LABEL } from "./outside-work.mjs";
+import { SCREEN_ONLY_MARK } from "./screen-gate.mjs";
 
 export const HUMAN_LABEL = "orch:human";
 export { PLAN_MARK };
@@ -209,7 +211,7 @@ export function openFailures(issues) {
     .filter((i) => i && !i.pull_request && i.state !== "closed")
     .filter((i) => (i.labels ?? []).some((l) => FAILURE_LABELS.includes(name(l))) || (FAILURE_TITLE_RE.test(String(i.title ?? "")) && insider(i)))
     // 2.198.0: 사진 확인 대기만으로 빨강인 건강검진은 고칠 실패가 아니라 사람 확인 대기 — 실패 알림으로 넘기지 않는다(health SCREEN_ONLY_MARK).
-    .filter((i) => !String(i.body ?? "").includes("<!-- orch-health:screen-only -->"));
+    .filter((i) => !String(i.body ?? "").includes(SCREEN_ONLY_MARK));
 }
 /**
  * 2.210.0 [토큰]: 최근 끝난 계획과 합친 PM PR의 제목 — '이미 된 일'을 고르지 않게. 이미 받아 둔 Issue 목록에서 만들어 호출이 늘지 않는다.
@@ -218,7 +220,7 @@ export function openFailures(issues) {
  */
 export const DONE_MAX = 25;
 export function recentDone(issues) {
-  const when = (i) => (i?.pull_request ? (C.hasLabel(i, "orch:pm") ? i.pull_request.merged_at : null) : C.doneByLabel(i) ? i.closed_at : null);
+  const when = (i) => (i?.pull_request ? (C.hasLabel(i, PM_LABEL) ? i.pull_request.merged_at : null) : C.doneByLabel(i) ? i.closed_at : null);
   return (Array.isArray(issues) ? issues : [])
     .filter((i) => when(i))
     .sort((a, b) => Date.parse(when(b)) - Date.parse(when(a)))
@@ -350,7 +352,7 @@ export function shortTitle(title) {
 export const BOT_TODO_RE = /^(Codex 로그인 필요|Claude 로그인 열쇠 다시 넣기)/;
 const itemText = (l) => l.replace(/^- \[[ xX]\] /, "").trim();
 /** 2.95.0: 겹침 판정용 — 링크·기호·띄어쓰기를 지운 글자만 비교한다(말만 조금 바뀐 같은 줄을 거른다). */
-export const todoKey = (t) => String(t ?? "").replace(/\[([^\]]*)\]\([^)]*\)/g, "$1").replace(/https?:\/\/\S+/g, "").replace(/[^\p{L}\p{N}]/gu, "").toLowerCase();
+export const todoKey = (t) => String(t ?? "").replace(/\[([^\]]*)\]\([^)]*\)/g, "$1").replace(C.URL_RE, "").replace(/[^\p{L}\p{N}]/gu, "").toLowerCase();
 
 /** 2.95.0: 사람 할 일 Issue 에서 아직 체크 안 된 항목(접힌 옛 항목 제외) — 계획 AI 에게 번호를 붙여 보여 준다. */
 export function openTodos(body) {

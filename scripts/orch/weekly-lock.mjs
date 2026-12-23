@@ -8,11 +8,9 @@
 //   시험장(orch-sandbox)만: .github/orch-test-switches.json 의 fakeClaudeWeek {pct, resetsAt}·claudeCap 으로 덮어 시험한다.
 import { pathToFileURL } from "node:url";
 import * as C from "./core.mjs";
-import { countApi } from "./github.mjs";
-import { SANDBOX_REPO, readTestSwitches } from "./test-switches.mjs";
+import { countApi, API, REPO_RE } from "./github.mjs";
+import { SANDBOX_REPO, HUB_REPO as HUB, readTestSwitches } from "./test-switches.mjs"; export { HUB };
 
-export const HUB = "jonghee1998/ai-orchestrator";
-const API = "https://api.github.com";
 
 async function getJson(fetchFn, token, path, timeoutMs = 10_000) {
   const ac = new AbortController();
@@ -34,7 +32,7 @@ export async function lockRepos({ fetchFn = fetch, token, self } = {}) {
   const f = await getJson(fetchFn, token, `/repos/${HUB}/contents/docs/projects.json?ref=main`);
   try {
     const reg = JSON.parse(Buffer.from(f?.content ?? "", "base64").toString("utf8"));
-    for (const p of reg?.projects ?? []) if (typeof p?.repo === "string" && /^[\w.-]+\/[\w.-]+$/.test(p.repo)) set.add(p.repo);
+    for (const p of reg?.projects ?? []) if (typeof p?.repo === "string" && REPO_RE.test(p.repo)) set.add(p.repo);
   } catch { /* 목록 없음 — 기본 저장소만 */ }
   return [...set];
 }
