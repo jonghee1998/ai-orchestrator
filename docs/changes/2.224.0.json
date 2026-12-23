@@ -1,0 +1,16 @@
+{
+  "version": "2.224.0",
+  "date": "2026-12-24",
+  "engine": true,
+  "title": "시작하다 GitHub이 끊긴 계획이 사라지지 않게 (엔진 2.224.0)",
+  "items": [
+    "계획을 시작하는 순간 GitHub 응답이 끊겨도 시작 표시가 남아 다음 순찰이 이어서 시작해요. 전에는 시작 표시만 사라져 사람이 다시 붙여야 했어요.",
+    "하루에 세 번 시작하지 못하면 표시를 떼고 이유를 적어요. 안 되는 계획 하나가 뒤 계획까지 계속 막지 않아요.",
+    "취소하다 끊긴 계획이 혼자 다시 시작되지 않아요. 다시 시작하려면 전처럼 시작 표시를 새로 붙이면 돼요.",
+    "재발 방지: 시작·취소 도중 응답을 끊고, 같은 순간 두 번 시작해 보는 시험을 넣었어요."
+  ],
+  "dev": "main.start: orch:go·orch:wait를 startRun 뒤에 뗌(KEEP_LABELS), startFailed(START_FAIL_MAX 3/일). freshStart는 시작 잠금 안에서 뗌, after 계획도 잠금. cancelDropLabels는 orch:cancel을 맨 나중에. startWaiting·decideUnblock은 orch:cancel이면 건너뜀. reconcile.labelRepair 두 경우 추가, core.runState는 도는 상태+orch:run이면 남은 orch:wait를 무시.",
+  "docs": [
+    "docs/ORCH_MANUAL.md"
+  ]
+}

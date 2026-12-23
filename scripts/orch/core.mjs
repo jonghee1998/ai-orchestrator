@@ -914,7 +914,7 @@ export function blockedMinutes(issue, nowMs = Date.now()) {
 
 /** 2.95.3: 취소 때 떼는 라벨 — 멈춘(blocked) 표시도 뗀다. 취소된 run은 멈춘 게 아니다. */
 export function cancelDropLabels() {
-  return [LABELS.run, LABELS.go, LABELS.cancel, LABELS.wait, LABELS.blocked];
+  return [LABELS.run, LABELS.go, LABELS.wait, LABELS.blocked, LABELS.cancel];   // orch:cancel은 맨 나중(2.224.0): 떼다 끊겨도 '취소 중'이 남아 다시 시작되지 않게
 }
 
 /** 2.95.3: 취소된 계획을 닫을까 — 자동 모드가 쓴 계획만(표시 autoMark가 본문에 있음). */
@@ -969,7 +969,8 @@ export function runState(issue, nowMs = Date.now()) {
   if (issue.state && issue.state !== "open") return "closed";
   if (isCancelled(issue)) return "cancelled";
   if (isParked(issue, nowMs)) return "parked";
-  if (isWaitingRun(issue)) return "waiting";
+  // 2.224.0: 시작한 뒤 orch:wait만 못 뗀 run은 도는 중이다(기다림으로 보면 경로가 겹치는 계획이 같이 시작된다)
+  if (isWaitingRun(issue) && !(hasLabel(issue, LABELS.run) && !["blocked", "cancelled", "done", undefined].includes(readState(issue.body, issue.number)?.status))) return "waiting";
   if (hasLabel(issue, LABELS.blocked)) return "blocked";
   if (hasLabel(issue, LABELS.run)) return "running";
   return "idle";

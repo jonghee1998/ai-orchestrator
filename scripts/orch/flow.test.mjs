@@ -7635,13 +7635,60 @@ test("2.212.0 [실패·겹침] 갈래 만들기 한 번 실패는 다시 시도,
   const after = () => db.newIssue(plan(1, { after: [dep] }), OWNER, { title: "[plan] 뒤", labels: [{ name: "orch:wait" }] });
   for (const mk of [waiting, after]) {   // 갈래 만들기가 모든 계획에 실패
     closeAll(); const [x, y] = [mk(), mk()]; db.outage = refs(); await fire("schedule", {}).catch(() => {}); db.outage = null;
-    assert.equal(state(x.number), null); assert.deepEqual(labels(y.number), ["orch:wait"], "뒤 계획의 차례 기다림은 남음");
-    await fire("schedule", {}); assert.equal(state(y.number)?.status, "implementing");
+    assert.equal(state(x.number), null); for (const p of [x, y]) assert.deepEqual(labels(p.number), ["orch:wait"], "2.224.0 둘 다 차례 기다림이 남음");
+    await fire("schedule", {}); assert.equal(state(x.number)?.status, "implementing"); assert.deepEqual(labels(x.number), ["orch:run"]);
   }
   closeAll(); const d = waiting(), e = waiting(); db.outage = { path: new RegExp(`/issues/${d.number}/labels$`), body: /orch:run/, left: 4 };
   await fire("schedule", {}).catch(() => {}); assert.equal(state(d.number).status, "implementing"); assert.equal(state(e.number), null, "먼저 저장된 계획이 있으니 기다림");
   closeAll(); const g = waiting(), h = waiting(); db.outage = { path: new RegExp(`/issues/${g.number}/comments$`), body: /▶️/, left: 1 };
   await fire("schedule", {}); assert.equal(state(g.number).status, "implementing", "안내 글이 실패해도 시작"); assert.equal(state(h.number), null);
+}));
+
+// 2.224.0: 시작 라벨을 맨 먼저 떼고 갈래를 만들어, 그 사이 GitHub이 끊기면 계획이 상태도 라벨도 없이 사라졌다. 이제 시작이 끝난 뒤에 뗀다.
+const refsDown = (left = 99) => ({ path: /\/git\/refs$/, body: /refs\/heads/, left });
+const idle = (n, min = TIMERS.missedGoMin + 1) => { db.issues[n].updated_at = new Date(Date.now() - min * 60_000).toISOString(); (db.events ??= {})[n] = [{ event: "labeled", label: { name: "orch:go" }, actor: { login: "o" }, created_at: db.issues[n].updated_at }]; };
+test("2.224.0 [실패·되풀이] 시작하다 끊긴 계획은 orch:go가 남아 순찰이 잇고, 하루 세 번 실패하면 떼고 알림", () => withAuto(async () => {
+  const a = outagePlan(1, { labels: [{ name: "orch:go" }] });
+  db.outage = refsDown(); await goOn(a).catch(() => {}); db.outage = null;
+  assert.equal(state(a.number), null); assert.deepEqual(labels(a.number), ["orch:go"]); assert.ok(saidOn(a.number, /⚠️ 시작하다 실패했습니다\(1\/3: GitHub 응답 50\d\)/));
+  idle(a.number); await fire("schedule", {}); assert.equal(state(a.number).status, "implementing"); assert.deepEqual(labels(a.number), ["orch:run"]);
+  closeAll(); const b = outagePlan(1, { labels: [{ name: "orch:go" }] });
+  db.outage = refsDown(); await goOn(b).catch(() => {});
+  for (let i = 0; i < 2; i++) { idle(b.number); db.outage = refsDown(); await fire("schedule", {}).catch(() => {}); }
+  db.outage = null; assert.deepEqual(labels(b.number), []); assert.ok(saidOn(b.number, /❌ 시작하지 못했습니다\(하루 3번째/));
+  const said = db.comments[b.number].length; await fire("schedule", {}); assert.equal(db.comments[b.number].length, said, "그 뒤 순찰은 조용함"); assert.equal(state(b.number), null);
+  await fire("issues", { action: "labeled", label: { name: "orch:go" }, sender: { login: "o" }, issue: Object.assign(b, { labels: [{ name: "orch:go" }] }) }); assert.equal(state(b.number).status, "implementing", "고친 뒤 다시 붙이면 시작");
+}));
+
+test("2.224.0 [순서·겹침] 기다리던 계획을 같은 순간 두 실행이 시작해도 한 번만, 시작 라벨을 못 떼도 도는 중으로 보고 순찰이 정리", () => withAuto(async () => {
+  const dep = db.newIssue(plan(1), OWNER, { title: "[plan] 앞", state: "closed" }).number;
+  const a = db.newIssue(plan(1, { after: [dep] }), OWNER, { title: "[plan] 뒤", labels: [{ name: "orch:wait" }] });
+  await Promise.all([fire("schedule", {}), fire("schedule", {})]);
+  assert.equal(db.comments[a.number].filter((c) => /🚀 시작/.test(c.body)).length, 1); assert.deepEqual(labels(a.number), ["orch:run"]);
+  closeAll(); const [b, c] = [outagePlan(1, { labels: [{ name: "orch:wait" }] }), outagePlan(1, { labels: [{ name: "orch:wait" }] })];
+  db.outage = { method: "DELETE", path: new RegExp(`/issues/${b.number}/labels/orch(:|%3A)wait$`), left: 99 };
+  await fire("schedule", {}).catch(() => {}); db.outage = null;
+  assert.equal(state(b.number).status, "implementing"); assert.ok(labels(b.number).includes("orch:wait"));
+  await fire("schedule", {}); assert.equal(state(c.number), null, "경로를 모르는 뒤 계획은 계속 기다림");
+  db.issues[b.number].updated_at = longAgo(); await fire("schedule", {}); assert.deepEqual(labels(b.number), ["orch:run"], "G12가 정리");
+}));
+
+test("2.224.0 [순서·실패] 취소하다 끊겨 orch:cancel이 남은 계획은 다시 시작하지 않고 정리하며, 소유자가 orch:go를 다시 붙이면 시작", () => withAuto(async () => {
+  const a = outagePlan(1, { labels: [{ name: "orch:wait" }, { name: "orch:cancel" }] });
+  db.outage = { method: "DELETE", path: new RegExp(`/issues/${a.number}/labels/`), left: 99 };
+  await fire("issues", { action: "labeled", label: { name: "orch:cancel" }, sender: { login: "o" }, issue: a }).catch(() => {}); db.outage = null;
+  assert.equal(state(a.number).status, "cancelled"); assert.ok(labels(a.number).includes("orch:wait"));
+  await fire("schedule", {}); assert.equal(state(a.number).status, "cancelled", "기다림이 남아도 다시 시작 안 함");
+  db.issues[a.number].updated_at = longAgo(); await fire("schedule", {}); assert.deepEqual(labels(a.number), []);
+  a.labels = [{ name: "orch:cancel" }, { name: "orch:go" }]; await goOn(a); assert.equal(state(a.number).status, "implementing"); assert.deepEqual(labels(a.number), ["orch:run"]);
+}));
+
+test("2.224.0 [경로·없음] 소유자가 아니면 라벨을 그대로 두고, 닫힌 계획·읽을 수 없는 계획은 안내 뒤 떼고, 차례 기다림은 orch:go만 뗌", () => withAuto(async () => {
+  const go = [{ name: "orch:go" }], a = outagePlan(1, { labels: [...go] });
+  await fire("issues", { action: "labeled", label: { name: "orch:go" }, sender: { login: "x" }, issue: a }); assert.deepEqual(labels(a.number), ["orch:go"]);
+  const b = outagePlan(1, { labels: [...go], state: "closed" }); await goOn(b); assert.deepEqual(labels(b.number), []);
+  const c = db.newIssue("계획 없음", OWNER, { title: "[plan] 깨짐", labels: [...go] }); await goOn(c); assert.deepEqual(labels(c.number), []); assert.ok(saidOn(c.number, /계획을 읽을 수 없어/));
+  const run = outagePlan(1, { labels: [...go] }), d = outagePlan(1, { labels: [...go] }); await goOn(run); await goOn(d); assert.deepEqual(labels(d.number), ["orch:wait"]);
 }));
 
 test("2.212.0 [되풀이] 다시 맡기기 한 번(R7)은 요청마다 새로 셈: 완료·취소 뒤 다시 시작한 계획과 대기가 풀린 계획도 시작 요청이 503이면 10분 뒤 한 번 더", () => withAuto(async () => {

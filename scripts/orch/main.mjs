@@ -884,21 +884,59 @@ async function restoreBlockedLabel(n, err) {
  * 구간에서 멈춤 라벨을 먼저 떼므로 전에는 상태는 멈춤인데 라벨이 없어 다시 orch:go를 붙여도 'already resumed'로 건너뛰었다.
  */
 async function start(run, sender) {
+  let r;
   try {
-    return await startRun(run, sender);
+    r = await startRun(run, sender);
   } catch (e) {
     if (run?.state?.status === "blocked") await restoreBlockedLabel(run.n, e);
+    await startFailed(run, e);
     throw e;
+  }
+  if (r !== KEEP_LABELS) await setLabels(run.n, [], START_LABELS.filter((l) => C.hasLabel(run.issue, l)));
+}
+
+/** 시작을 맡긴 라벨. 2.224.0: 시작이 끝난 뒤(또는 시작하지 않기로 정한 뒤)에만 뗀다 — 먼저 떼면 그 사이 GitHub이 끊겼을 때 계획이 아무 표시 없이 사라졌다. */
+const START_LABELS = [C.LABELS.go, C.LABELS.wait];
+/** startRun이 라벨을 이미 맞췄다(차례 기다림으로 바꿈, 소유자가 아니라 손대지 않음). */
+const KEEP_LABELS = Symbol("keep");
+const START_FAIL_MARK = "<!-- orch-start-fail:v1 -->";
+
+/**
+ * 2.224.0: 시작이 도중에 실패했을 때. 아직 시작 전이면 orch:go·orch:wait를 남겨 다음 순찰(G10·G1)이 잇고, 하루 START_FAIL_MAX번 실패하면
+ * 시작 라벨을 떼고 알린다(같은 거절이 끝없이 되풀이되며 뒤 계획까지 막지 않게). 상태가 이미 저장됐으면 라벨만 정리한다(못 떼면 G12).
+ * 여기서도 GitHub이 안 되면 기록만 남긴다 — 라벨이 그대로라 다음 순찰이 잇는다.
+ */
+async function startFailed(run, err) {
+  if (RACE_ERRORS.has(err?.name)) return;   // 그새 취소·멈춤 — 그 이벤트가 라벨을 맡음
+  try {
+    const live = await loadRun(run.n), st = live?.state?.status ?? null;
+    if (!live || live.issue.state !== "open" || C.hasLabel(live.issue, C.LABELS.cancel)) return;
+    const had = START_LABELS.filter((l) => C.hasLabel(run.issue, l)), go = C.hasLabel(run.issue, C.LABELS.go);
+    if (R.RUNNING.includes(st)) return void await setLabels(run.n, [], had);
+    const comments = C.trustedOnly(await gh().all(`/issues/${run.n}/comments`), OWNER);
+    const fails = comments.filter((c) => String(c.body ?? "").includes(START_FAIL_MARK) && R.minutesSince(c.created_at) < R.TIMERS.startFailWindowMin).length + 1;
+    const why = err?.status ? `GitHub 응답 ${err.status}` : String(err?.message ?? err).replace(/\s+/g, " ").slice(0, 120);
+    const again = "원인은 이 실행 기록에 있습니다. 고친 뒤 `orch:go`를 다시 붙여 주세요.";
+    if (fails >= R.START_FAIL_MAX || !(go || SW().auto)) {   // 자동 모드가 아니면 orch:wait만 붙은 계획은 순찰이 보지 않는다
+      await setLabels(run.n, [], had);
+      return void await tell(run.n, `${START_FAIL_MARK}\n❌ 시작하지 못했습니다(하루 ${fails}번째: ${why}). ${again}`);
+    }
+    // 멈춘 계획 재개는 잠금 안에서 orch:wait를 먼저 떼므로 되돌린다
+    if (st === "blocked" && C.isWaitingRun(run.issue) && !C.hasLabel(live.issue, C.LABELS.wait)) await setLabels(run.n, [C.LABELS.wait], []);
+    await tell(run.n, `${START_FAIL_MARK}\n⚠️ 시작하다 실패했습니다(${fails}/${R.START_FAIL_MAX}: ${why}). 다음 순찰이 다시 시작합니다.`);
+  } catch (e2) {
+    log(`start #${run.n} failed and could not be noted: ${e2.message}`);
   }
 }
 
 async function startRun(run, sender) {
   if (run.issue.user.login !== OWNER || sender !== OWNER) {
     log(`ignored: issue author ${run.issue.user.login}, sender ${sender}, owner ${OWNER}`);
-    return;
+    return KEEP_LABELS;
   }
   await ensureLabels();
-  await setLabels(run.n, [], [C.LABELS.go, C.LABELS.wait]);
+  // 2.224.0: 취소하다 끊겨 남은 orch:cancel은 소유자의 새 orch:go가 이긴다(순찰은 orch:cancel이 있으면 여기로 부르지 않는다)
+  if (C.hasLabel(run.issue, C.LABELS.cancel)) await setLabels(run.n, [], [C.LABELS.cancel]);
   // 2.97.0: 닫힌 계획은 시작하지 않는다. 2026-12-06 ai-teaching #190은 최종 PR로 끝나 닫힌 직후 orch:go가 다시 붙어 한 번 더 돌았고,
   // 할 일이 이미 main에 있어 '변경 사항 없이 끝남'으로 멈춘 표시가 본문에 남았다. 다시 돌리려면 Issue를 먼저 다시 연다.
   if (run.issue.state !== "open") {
@@ -919,9 +957,9 @@ async function startRun(run, sender) {
     }
     const open = await pendingDeps(run.plan.after);
     if (open.length) {
-      await setLabels(run.n, [C.LABELS.wait], []);
+      await setLabels(run.n, [C.LABELS.wait], [C.LABELS.go]);
       await tell(run.n, `⏸ 먼저 끝나야 하는 계획 ${open.map((x) => `#${x}`).join(", ")}이 아직 진행 중이라 기다립니다. 끝나면 자동으로 시작합니다.`);
-      return;
+      return KEEP_LABELS;
     }
   }
   // 2.25.0: 같은 이유 반복 알림(orch:alert)이 열려 있으면 자동 모드가 쓴 계획은 새로 시작하지 않고 기다린다(알림 전에 쓰여
@@ -929,9 +967,9 @@ async function startRun(run, sender) {
   if (!st && String(run.issue.body ?? "").includes(AUTO_PLAN_MARK)) {
     const alert = openAlert(await gh().get(`/issues?labels=${encodeURIComponent(ALERT_LABEL)}&state=open&per_page=10`).catch(() => []));
     if (alert) {
-      await setLabels(run.n, [C.LABELS.wait], []);
+      await setLabels(run.n, [C.LABELS.wait], [C.LABELS.go]);
       await tell(run.n, `⏸ 같은 이유로 반복해서 멈춘 알림 #${alert.number}이 열려 있어 자동 계획은 기다립니다. 원인을 고치고 알림을 닫으면 자동으로 시작합니다.`);
-      return;
+      return KEEP_LABELS;
     }
   }
   if (st && ["implementing", "reviewing", "fixing", "finalizing"].includes(st.status)) {
@@ -1032,7 +1070,8 @@ async function startRun(run, sender) {
 
   // 2.15.0: 자동 모드에서 선행(after) 지정이 없는 새 계획은 저장소에 하나씩 — 진행 중인 run이 있으면 기다린다.
   // 두 시작이 동시에 '없음'을 읽지 않게 저장소 단위 시작 잠금 안에서 다시 조회하고 상태를 저장한다.
-  if (SW().auto && !run.plan.after?.length) {
+  // 2.224.0: 선행 계획을 기다리던 계획(after)도 잠근다 — orch:wait를 시작한 뒤에 떼므로, 같은 순간 온 다른 실행이 같은 계획을 또 시작하지 않게.
+  if (SW().auto || run.plan.after?.length) {
     const lock = createLock(gh(), "start", { owner: `${process.env.GITHUB_RUN_ID ?? "local"}:${run.n}`, staleMin: 5 });
     if (!(await lock.acquire({ waitMs: 60_000 }))) return deferStart(run, null);
     try {
@@ -1043,7 +1082,7 @@ async function startRun(run, sender) {
         log(`start #${run.n}: skipped — already started or closed by another run`);
         return;
       }
-      const { block: busy, alongside } = isMockup(fresh.plan) ? { block: [], alongside: [] } : await blockingRuns(fresh.plan, run.n);   // 2.163.0: 화면 시안은 차례를 기다리지 않음(화면 파일만 바꾸는 한 단계)
+      const { block: busy, alongside } = isMockup(fresh.plan) || run.plan.after?.length ? { block: [], alongside: [] } : await blockingRuns(fresh.plan, run.n);   // 2.163.0: 화면 시안은 차례를 기다리지 않음(화면 파일만 바꾸는 한 단계)
       if (busy.length) return await deferStart(fresh, busy);
       if (alongside.length) await tell(run.n, alongsideText(alongside, "시작"));   // 2.191.0
       return await freshStart(fresh);
@@ -1090,10 +1129,11 @@ const alongsideText = (alongside, verb) =>
   `▶️ 진행 중인 계획 ${alongside.map((x) => `#${x}`).join(", ")}과 바꾸는 경로가 겹치지 않아 기다리지 않고 함께 ${verb}합니다 (엔진 2.191.0, 경로는 계획의 스텝 paths).`;
 
 async function deferStart(run, busy, verb = "시작") {
-  await setLabels(run.n, [C.LABELS.wait], []);
+  await setLabels(run.n, [C.LABELS.wait], [C.LABELS.go]);
   await tell(run.n, busy?.length
     ? `⏸ 자동 모드: 진행 중인 계획 ${busy.map((x) => `#${x}`).join(", ")}이 끝나면 ${verb}합니다 (한 저장소에서 바꾸는 경로가 겹치거나 경로를 모르는 계획은 하나씩, 동시 상한 ${C.parallelCap(env)}).`
     : `⏸ 다른 계획이 막 시작되는 중이라 잠시 기다립니다. 순찰 때 다시 ${verb}을 시도합니다.`);
+  return KEEP_LABELS;
 }
 
 
@@ -1121,7 +1161,7 @@ async function freshStart(run) {
       ? `🚀 시작: ${run.plan.steps.length}개 스텝, 통합 브랜치 \`${C.runBranch(run.n)}\`. 경로가 겹치지 않는 스텝은 최대 ${cap}개까지 동시에 진행합니다.`
       : `🚀 시작: ${run.plan.steps.length}개 스텝, 통합 브랜치 \`${C.runBranch(run.n)}\`. ${C.startWhoLine(first)}${C.parallelWhyNot(run.plan, cap) ? `\n\n↪ 동시 실행 안 됨: ${C.parallelWhyNot(run.plan, cap)}.` : ""}`,
   );
-  await setLabels(run.n, [C.LABELS.run], [C.LABELS.blocked, C.LABELS.done]);
+  await setLabels(run.n, [C.LABELS.run], [C.LABELS.blocked, C.LABELS.done, ...START_LABELS]);   // 시작 잠금 안에서: 다음 시작이 이 run을 '기다림'이 아니라 '도는 중'으로 보게
   if (parallel) return withRunLock(run.n, () => schedule(run));
   await dispatchWork(run, "implement");
 }
@@ -2304,6 +2344,7 @@ async function startWaitingInner(doneN) {
     if (is.pull_request) continue;
     const w = await loadRun(is.number);
     const ls = w ? liveState(w.state) : null;
+    if (w && C.hasLabel(w.issue, C.LABELS.cancel)) continue;   // 2.224.0: 취소하다 끊긴 계획(orch:cancel은 맨 나중에 뗀다)을 다시 시작하지 않는다
     // 2.15.1: 취소된 뒤 다시 orch:go로 기다리던 계획도 시작한다. 2.23.5: 재개를 기다리던 멈춘 run도 같은 차례로 재개한다.
     if (!w?.plan || (ls && ls.status !== "blocked")) continue;
     if (alert && !ls && String(w.issue.body ?? "").includes(AUTO_PLAN_MARK)) { log(`startWaiting #${w.n} held: repeat alert #${alert.number} is open`); continue; }
@@ -2311,7 +2352,7 @@ async function startWaitingInner(doneN) {
       if ((await pendingDeps(w.plan.after)).length) continue;
       // 2.191.2(#894 검수 참고): 순찰(doneN 없음)에서 시작하면 '선행 계획 #null'로 남았다 — 선행 계획 번호(after)를 적는다.
       await tell(w.n, C.afterStartText(doneN, w.plan.after));
-      await start(w, OWNER);   // 저장 전에 실패하면 여기서 멈춘다 — 이어 가면 뒤 계획도 차례로 orch:wait를 잃는다(장애가 계획이 아니라 GitHub 쪽일 때)
+      await start(w, OWNER);   // 실패하면 여기서 멈춘다 — orch:wait가 남아 다음 순찰이 잇는다(startFailed)
       continue;
     }
     // 2.15.0: 자동 모드에서 '하나씩' 규칙으로 기다리던 계획은 가장 오래된 것 하나만, 진행 중인 run이 없을 때 시작한다.
