@@ -103,12 +103,14 @@ const parsed = ({ text, json }) => (json ? JSON.parse(text) : text);
  * 2.240.0: 읽기는 저장소 GITHUB_TOKEN(readToken)으로 — 저장소마다 따로 있는 몫이라, 사용자 토큰(BOT_PAT)의 한 시간 5000번을 쓰지 않는다.
  * 그 5000번은 모든 저장소의 엔진과 상황판, PM 대화가 같이 써서 12-23~24에 세 번 다 찼고, 찰 때마다 계획이 19분 안팎 멈췄다.
  *  - 쓰기·graphql은 지금처럼 사용자 토큰(그래야 CI·Codex가 깬다). 잠금(orch-lock) 읽기도 — 겹쳐 잡지 않으려면 쓴 쪽과 같은 눈으로 봐야 한다.
+ *  - Issue 본문·라벨(/issues, /issues/N)도 사용자 토큰: 계획의 상태가 여기 있고, 다른 실행이 방금 취소·멈춤·끝으로 바꿨는지 잠금 없이 보고 바로 쓰는 자리가 많다
+ *    (main.mjs save·finishRun). 이 실행이 쓴 때만 아는 아래 10초 규칙으로는 못 지킨다. 저장소 토큰으로 옮기는 것은 나머지(PR·검사·댓글·파일·실행 목록)다.
  *  - 이 실행이 방금 쓴 것을 바로 다시 읽을 때(OWN_READ_MS) 옛 값을 볼 수 있어, 쓴 뒤 잠깐은 쓴 토큰으로 읽는다. 쓰기가 연결 오류로 끝나도 실제로는 됐을 수 있어 부르기 전에 적는다.
  *  - 잠금을 잡은 것도 쓰기로 센다. 앞서 잠금을 쥔 다른 실행이 방금 쓴 것을 이어받아 읽는 자리라, 잡은 뒤 잠깐은 쓴 토큰으로 읽어야 한다.
  *  - 권한이 없거나 저장소 몫이 찼거나(401·403·429) '없음'(404)이면 그 자리에서 사용자 토큰으로 다시 읽는다. 권한 때문에 안 보이는 것을 없는 것으로 치지 않는다.
  */
 export const OWN_READ_MS = 10_000;
-const LOCK_PATH = /\/git\/(?:ref|refs|matching-refs)\/orch-lock|\/git\/commits(?:$|[/?])/;
+const OWN_PATH = /\/git\/(?:ref|refs|matching-refs)\/orch-lock|\/git\/commits(?:$|[/?])|\/issues(?:\/\d+)?(?:$|\?)/;
 const WROTE = new Map();   // 저장소 → 이 프로세스가 마지막으로 쓴 때
 
 export function client(token, repo, { sleepFn = sleep, counter = COUNTER, etags = ETAGS, readToken = null, wrote = WROTE, now = Date.now } = {}) {
@@ -124,7 +126,7 @@ export function client(token, repo, { sleepFn = sleep, counter = COUNTER, etags 
     const url = path.startsWith("http") ? path : path.startsWith("/repos/") || path === "/graphql" ? `${API}${path}` : `${API}/repos/${repo}${path}`;
     const RETRY_WAITS = retryWaits();
     let rateWaits = 0;
-    let viaRead = splitReads && method === "GET" && !own && url.startsWith(`${API}/repos/${repo}/`) && !LOCK_PATH.test(url) && now() - (wrote.get(repo) ?? -Infinity) >= OWN_READ_MS;
+    let viaRead = splitReads && method === "GET" && !own && url.startsWith(`${API}/repos/${repo}/`) && !OWN_PATH.test(url) && now() - (wrote.get(repo) ?? -Infinity) >= OWN_READ_MS;
     for (let attempt = 0; ; attempt++) {
       const tok = viaRead ? readToken : token;
       const key = method === "GET" ? `${tok}\n${url}` : null, seen = key ? etags.get(key) : null;
