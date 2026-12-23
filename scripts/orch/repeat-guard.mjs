@@ -127,7 +127,7 @@ export async function noteBlock({ gh, repo, owner, n, reason, blocks, nowMs = Da
  * 2.88.0 G8: 열린 알림을 닫아도 되나. 알림에 적힌 run이 하나 이상이고 모두 orch:done이면 그 run들이 다시 이어서 끝까지 통과한 것.
  * 하나라도 아직 열려 있거나(멈춤·진행 중), 끝나지 않고 닫혔거나(취소), 읽지 못했으면 닫지 않는다.
  * 2.207.0: 취소된 run은 고쳐졌다는 증거가 아니지만, 그것 때문에 알림이 영영 안 닫혀 자동 계획이 멈춰 있었다(시험장 #686, 12-18부터 5일).
- * 적힌 run이 모두 닫혔고(ended), 마지막 반복(last) 뒤에 다른 run이 PROOF개 넘게 끝까지 통과했으면(proof) 같은 원인이 없어진 것으로 보고 닫는다.
+ * 적힌 run이 모두 닫혔고(ended), 마지막 반복(last) 뒤에 다른 run이 PROOF개 이상 끝까지 통과했으면(proof) 같은 원인이 없어진 것으로 보고 닫는다.
  * 같은 이유로 또 멈추면 다시 센다: 24시간 안이면 noteBlock이 last를 새로 적고, 그보다 뒤에 한 번 멈춘 것은 stuck(지금 멈춰 있는 run)에서 본다.
  * @param alert   열린 알림 Issue(REST)
  * @param runsOf  run 번호 → Issue(REST) 또는 null(못 읽음)
@@ -145,7 +145,9 @@ export function alertSettled(alert, runsOf, later = null, stuck = null) {
   if (runs.every((n) => isDone(runsOf[n]))) return { close: true, runs, ended: true, last, proof: null };
   const ended = !!last && runs.every((n) => runsOf[n]?.state === "closed");
   const passed = ended ? (later ?? []).filter((i) => isDone(i) && !runs.includes(i.number) && Date.parse(i.created_at) > Date.parse(last)).map((i) => i.number) : [];
-  const keys = new Set(items.map((x) => x.key)), again = !Array.isArray(stuck) || blockRecords(stuck).some((r) => keys.has(r.key));
+  // run마다 마지막 중단만: 지금은 다른 이유로 멈춘 run의 옛 기록은 '같은 이유로 지금 멈춤'이 아니다
+  const keys = new Set(items.map((x) => x.key)), now = new Map(blockRecords(stuck).map((r) => [r.n, r.key]));
+  const again = !Array.isArray(stuck) || [...now.values()].some((k) => keys.has(k));
   const close = passed.length >= PROOF && !again;
   return { close, runs, ended, last, proof: close ? passed.slice(0, 5) : null };
 }

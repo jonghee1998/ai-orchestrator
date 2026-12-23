@@ -128,14 +128,14 @@ test("도구 규칙: impeccable이 설치 안 된 저장소에선 '안 씀'으�
   assert.equal(toolRuleViolations({ ...args, installed: null }).length, 1, "모르면 예전처럼");
 });
 
-test("2.207.0 [경계] globRe는 한 곳(data-files.mjs)이고 '**/'는 폴더 0개 이상만 — 비슷한 이름의 다른 파일을 고르지 않음", () => {
+test("2.207.0 [경계] globRe는 한 곳(data-files.mjs)이고 폴더 하나를 통째로 쓴 '**/'만 폴더 0개 이상 — 비슷한 이름의 다른 파일을 고르지 않음", () => {
   assert.equal(globRe, docGlobRe);
   const own = [];
   for (const d of ["./", "../"]) for (const n of fs.readdirSync(new URL(d, import.meta.url)).filter((x) => x.endsWith(".mjs") && !x.endsWith(".test.mjs") && x !== "data-files.mjs")) {
     if (/"\[\^\/\]\*"/.test(fs.readFileSync(new URL(`${d}${n}`, import.meta.url), "utf8"))) own.push(`${d}${n}`);
   }
   assert.deepEqual(own, [], "glob을 다시 만든 곳 — data-files.mjs globRe를 쓰세요");
-  for (const [g, f, want] of [["src/**/x.ts", "src/x.ts", true], ["src/**/x.ts", "src/a/b/x.ts", true], ["src/**/x.ts", "src/ax.ts", false], ["**/x.ts", "x.ts", true], ["**/x.ts", "ax.ts", false], ["src/**", "src/a/b", true], ["a**", "ab/c", true]]) assert.equal(globRe(g).test(f), want, `${g} ~ ${f}`);
+  for (const [g, f, want] of [["src/**/x.ts", "src/x.ts", true], ["src/**/x.ts", "src/a/b/x.ts", true], ["src/**/x.ts", "src/ax.ts", false], ["**/x.ts", "x.ts", true], ["**/x.ts", "ax.ts", false], ["src/**", "src/a/b", true], ["a**", "ab/c", true], ["src/foo**/x.ts", "src/foox.ts", false], ["src/foo**/x.ts", "src/foo1/x.ts", true], ["src/foo**/x.ts", "src/foo/a/x.ts", true], ["a/**/**/x.ts", "a/x.ts", true]]) assert.equal(globRe(g).test(f), want, `${g} ~ ${f}`);
 });
 
 test("mockup.mjs globRe = doc-sync globRe (복사본이 어긋나지 않게)", () => {

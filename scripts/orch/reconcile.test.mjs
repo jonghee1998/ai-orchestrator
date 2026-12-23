@@ -559,6 +559,9 @@ test("2.207.0 [경계·빈 값] alertSettled: 마지막 반복 시각이 없거�
   const st = (reason) => [{ number: 9, state: "open", body: C.stateMarker({ v: 1, status: "blocked", blocks: [{ key: reason, at: later }] }) }];
   const one = { 1: { state: "closed", labels: [] } };
   assert.equal(alertSettled(al(T), one, two, st("k")).close, false, "같은 이유로 멈춘 run이 열려 있음(24시간 넘은 뒤 한 번)");
-  assert.equal(alertSettled(al(T), one, two, st("다른 이유")).close, true); assert.equal(alertSettled(al(T), one, two, null).close, false, "멈춘 목록을 못 읽음");
+  assert.equal(alertSettled(al(T), one, two, st("다른 이유")).close, true);
+  const was = (...keys) => [{ number: 9, state: "open", body: C.stateMarker({ v: 1, status: "blocked", blocks: keys.map((key) => ({ key, at: later })) }) }];
+  assert.equal(alertSettled(al(T), one, two, was("k", "j")).close, true, "옛 기록만 같고 지금은 다른 이유로 멈춤"); assert.equal(alertSettled(al(T), one, two, was("j", "k")).close, false);
+  assert.equal(alertSettled(al(T), one, two, null).close, false, "멈춘 목록을 못 읽음");
   for (const last of ["", "어제", "999999-01-01T00:00:00Z", "+275760-09-13T00:00:00.000Z"]) assert.equal(ask(last, [done(2, later), done(3, later)]), false, last);
 });

@@ -21,14 +21,14 @@
 // 가볍게 둔다(아무것도 import하지 않음) — core.mjs가 mockup.mjs를 불러 쓰고, 화면 테스트도 core.mjs를 불러 쓴다(허브 점검 U2).
 
 /**
- * 아주 작은 glob(엔진 한 곳, 2.207.0): `**` = 아무 경로, `**` 뒤에 `/`가 오면 폴더 0개 이상, `*` = 한 폴더 안. doc-sync·mockup·wording이 이것을 쓴다.
+ * 아주 작은 glob(엔진 한 곳, 2.207.0): `**` = 아무 경로, 폴더 하나를 통째로 쓴 `**`(맨 앞이나 `/` 뒤, 바로 뒤가 `/`)는 폴더 0개 이상, `*` = 한 폴더 안. doc-sync·mockup·wording이 이것을 쓴다.
  * 전에는 세 벌이었고 셋 다 `src/` + `**` + `/x.ts`가 `src/ax.ts`까지 골랐다.
  */
 export function globRe(g) {
   let s = "";
   for (let i = 0; i < g.length; i++) {
     const c = g[i];
-    if (c === "*" && g[i + 1] === "*") { i++; if (g[i + 1] === "/") { i++; s += "(?:.*/)?"; } else s += ".*"; }
+    if (c === "*" && g[i + 1] === "*") { const whole = i === 0 || g[i - 1] === "/"; i++; if (whole && g[i + 1] === "/") { i++; s += "(?:.*/)?"; } else s += ".*"; }
     else if (c === "*") s += "[^/]*";
     else s += c.replace(/[.+?^${}()|[\]\\]/g, "\\$&");
   }

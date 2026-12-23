@@ -4,7 +4,7 @@
 // 쓰임: 구현 지시(core)·검수 지시(core·prereview·pm-merge)에 WORDING_IMPL·WORDING_REVIEW를 넣고,
 //       경우 표 검사(case-check)가 구현 직후 새로 쓴 줄을 보고 걸리면 검수 전에 같은 작업 안에서 고치게 한다.
 //       PM PR은 pm-preflight가 같은 목록으로 막는다.
-// core가 이 파일을 불러 쓰므로 core는 불러오지 않는다(순환 금지). 2.157.0: 잎 모듈 test-files.mjs(테스트 파일 판정 한 규칙)만 불러온다.
+// core가 이 파일을 불러 쓰므로 core는 불러오지 않는다(순환 금지). 잎 모듈 둘만 불러온다: test-files.mjs(테스트 파일 판정 한 규칙), data-files.mjs(파일 고르는 규칙).
 import { isTestPath, inTestDir } from "./test-files.mjs";
 import { globRe } from "./data-files.mjs";
 
