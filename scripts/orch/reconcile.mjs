@@ -258,11 +258,13 @@ const RUNNING = ["implementing", "fixing", "reviewing", ...FINAL];
 export function labelRepair(issue, owner, nowMs = Date.now()) {
   if (!issue || issue.pull_request || issue.state !== "open" || !owner || issue.user?.login !== owner) return null;
   const st = planState(issue.body, issue.number), names = labelNames(issue), has = (l) => names.includes(l);
-  if (!st || has("orch:go") || has("orch:wait") || has("orch:cancel")) return null;
+  if (!st) return null;
   if (!issue.updated_at || !(minutesSince(issue.updated_at, nowMs) >= TIMERS.labelRepairMin)) return null;   // 읽을 수 없는 시각(NaN)이면 손대지 않는다
+  // 취소가 라벨을 떼다 끊기면 orch:cancel도 남는다(core.cancelDropLabels와 같은 목록). orch:cancel 없이 go·wait가 있으면 취소한 계획을 다시 시작하려는 것
+  if (st.status === "cancelled" && (has("orch:cancel") || (!has("orch:go") && !has("orch:wait") && (has("orch:run") || has("orch:blocked"))))) return { act: "labels", add: [], remove: names.filter((l) => PLAN_STOP_LABELS.includes(l) && l !== "orch:done"), why: "취소했는데 라벨이 남음" };
+  if (has("orch:go") || has("orch:wait") || has("orch:cancel")) return null;
   if (st.status === "done") return has("orch:run") ? { act: "finish", why: "완료했는데 마무리가 안 됨" } : null;   // 다시 연 계획은 orch:run이 없다
   if (st.status === "blocked") return has("orch:blocked") ? null : { act: "labels", add: ["orch:blocked"], remove: [], why: "멈췄는데 orch:blocked가 없음" };
-  if (st.status === "cancelled") return has("orch:run") || has("orch:blocked") ? { act: "labels", add: [], remove: ["orch:run", "orch:blocked"], why: "취소했는데 라벨이 남음" } : null;
   if (RUNNING.includes(st.status) && (!has("orch:run") || has("orch:blocked")) && minutesSince(st.updatedAt, nowMs) <= TIMERS.labelRepairMaxMin) return { act: "labels", add: ["orch:run"], remove: ["orch:blocked"], why: "도는 중인데 라벨이 안 맞음" };
   return null;
 }

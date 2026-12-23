@@ -7164,6 +7164,23 @@ test("2.210.0 [겹침·순서] 되돌리기는 다시 하면 될 실패만, 취�
   await fire("schedule", {}); assert.equal(state(c.number).status, "cancelled"); assert.deepEqual(labels(c.number), [], "그사이 취소됨");
 }));
 
+test("2.210.0 [순서·겹침] 저장까지 된 시작이 뒤에서 실패하면 차례 기다림으로 되돌리지 않고 진행 중으로 세며, 기다리던 after 계획은 자동 모드가 아니어도 되돌림", () => withAuto(async () => {
+  const work = /claude-work\.yml\/dispatches$/, refs = { path: /\/git\/refs$/, body: /refs\/heads/, left: 4 };
+  const dep = db.newIssue(plan(1), OWNER, { title: "[plan] 앞", state: "closed" }).number, after = (names) => db.newIssue(plan(1, { after: [dep] }), OWNER, { title: "[plan] 뒤", labels: names.map((name) => ({ name })) });
+  for (const auto of ["on", ""]) {
+    process.env.ORCH_AUTO = auto; closeAll(); const i = after(["orch:go"]); db.outage = { path: work, left: 1 };
+    await assert.rejects(goOn(i), /503/); assert.equal(state(i.number).status, "implementing"); assert.deepEqual(labels(i.number), ["orch:run"], `자동 ${auto}`); assert.ok(!db.comments[i.number].some((c) => /시작하지 못했습니다/.test(c.body)));
+  }
+  closeAll(); const w = after(["orch:wait"]), done = outagePlan(); db.outage = refs;
+  done.labels = [{ name: "orch:wait" }];
+  await fire("issues", { action: "labeled", label: { name: "orch:cancel" }, sender: { login: "o" }, issue: done }); assert.deepEqual(labels(w.number), ["orch:wait"], "자동 모드가 아니어도");
+  process.env.ORCH_AUTO = "on"; closeAll(); const a = outagePlan(1, { labels: [{ name: "orch:wait" }] }), b = outagePlan(1, { labels: [{ name: "orch:wait" }] });
+  db.outage = { path: new RegExp(`/issues/${a.number}/labels$`), body: /orch:run/, left: 4 };
+  await fire("schedule", {}); assert.equal(state(a.number).status, "implementing"); assert.equal(state(b.number), null, "먼저 저장된 계획이 있으니 기다림");
+  closeAll(); const c = outagePlan(1, { labels: [{ name: "orch:wait" }] }), d = outagePlan(1, { labels: [{ name: "orch:wait" }] }); db.outage = { path: new RegExp(`/issues/${c.number}/comments$`), body: /▶️/, left: 1 };
+  await fire("schedule", {}); assert.equal(state(c.number).status, "implementing", "안내 글이 실패해도 시작"); assert.equal(state(d.number), null);
+}));
+
 test("2.210.0 [실패] 구현 시작 요청이 503이면 그 자리에서 또 보내지 않고, 멈춤 이유 글은 다시 씀, 멈춤 라벨이 빠진 run도 PM 진단 전에 맞춤", () => withAuto(async () => {
   const i = outagePlan(), n = i.number, before = db.dispatches.length; db.outage = { path: /claude-work\.yml\/dispatches$/, left: 1 };
   await assert.rejects(goOn(i), /503/); assert.equal(db.dispatches.length, before); assert.equal(state(n).status, "implementing"); assert.deepEqual(labels(n), ["orch:run"], "시작은 저장됨 — 차례 기다림으로 되돌리지 않음");

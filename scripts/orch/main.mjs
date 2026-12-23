@@ -782,33 +782,34 @@ async function restoreBlockedLabel(n, err) {
  * 구간에서 멈춤 라벨을 먼저 떼므로 전에는 상태는 멈춤인데 라벨이 없어 다시 orch:go를 붙여도 'already resumed'로 건너뛰었다.
  */
 async function start(run, sender) {
+  const before = { at: run?.state?.updatedAt ?? null, waiting: C.isWaitingRun(run?.issue) };   // save()가 run을 새 값으로 바꾸므로 들어올 때 적어 둔다
   try {
     return await startRun(run, sender);
   } catch (e) {
     if (run?.state?.status === "blocked") await restoreBlockedLabel(run.n, e);
-    await requeueStart(run, e);
+    await requeueStart(run, e, before);
     throw e;
   }
 }
 
 /**
  * 2.210.0: 상태를 저장하기 전에 시작이 실패하면(GitHub 5xx) orch:go만 떨어진 채 아무 표시도 남지 않아, 사람이 쓴 계획은 영영 시작하지 않고
- * 다음 계획까지 막았다. 자동 모드면 차례 기다림(orch:wait)으로 돌려놓아 다음 순찰(G1)이 다시 시작한다. orch:go를 다시 붙이면 그 이벤트가
+ * 다음 계획까지 막았다. 자동 모드거나 기다리던 계획이면 차례 기다림(orch:wait)으로 돌려놓아 다음 순찰(G1)이 다시 시작한다. orch:go를 다시 붙이면 그 이벤트가
  * 바로 또 시작해 장애 동안 끝없이 되풀이되므로 쓰지 않는다. 자동 모드가 아니면 다시 붙여 달라고 적는다.
  */
-async function requeueStart(run, err) {
+async function requeueStart(run, err, before) {
   // 다시 하면 될 수 있는 실패만(5xx·연결 끊김·사용량 제한). 거절(422 등)을 되돌리면 순찰마다 똑같이 실패한다
   if (!run?.issue || RACE_ERRORS.has(err?.name) || !(err?.status >= 500 || err?.rateLimited || (err instanceof TypeError && /fetch/i.test(err.message)))) return;
-  const auto = SW().auto, wait = (retryWaits().at(-1) ?? 0) * 2;
+  const queue = SW().auto || before.waiting, wait = (retryWaits().at(-1) ?? 0) * 2;   // 선행 계획(after)을 기다리던 것은 자동 모드가 아니어도 차례로 이어진다
   for (let i = 1; i <= 3; i++) {   // 장애가 길면 되돌리기도 실패하므로 1분씩 쉬며 세 번
     try {
       const live = await loadRun(run.n), has = (l) => C.hasLabel(live.issue, l);
       // 그사이 다른 실행이 저장했으면(취소·시작됨) 손대지 않는다 — 취소한 계획을 되살리지 않게
-      if (!live?.plan || live.issue.state !== "open" || (live.state?.updatedAt ?? null) !== (run.state?.updatedAt ?? null)) return;
+      if (!live?.plan || live.issue.state !== "open" || (live.state?.updatedAt ?? null) !== before.at) return;
       if (has(C.LABELS.go) || C.isWaitingRun(live.issue) || has(C.LABELS.cancel)) return;
-      if (auto) await setLabels(run.n, [C.LABELS.wait], []);
-      log(`start #${run.n} failed before saving -> ${auto ? C.LABELS.wait : "asked for orch:go"}`);
-      if (!C.isWaitingRun(run.issue)) await comment(run.n, auto ? "⏸ GitHub 응답이 실패해 시작하지 못했습니다. 다음 순찰이 다시 시작합니다." : "⚠️ GitHub 응답이 실패해 시작하지 못했습니다. `orch:go`를 다시 붙여 주세요.");
+      if (queue) await setLabels(run.n, [C.LABELS.wait], []);
+      log(`start #${run.n} failed before saving -> ${queue ? C.LABELS.wait : "asked for orch:go"}`);
+      if (!before.waiting) await comment(run.n, queue ? "⏸ GitHub 응답이 실패해 시작하지 못했습니다. 다음 순찰이 다시 시작합니다." : "⚠️ GitHub 응답이 실패해 시작하지 못했습니다. `orch:go`를 다시 붙여 주세요.");
       return;
     } catch (e2) {
       log(`requeue #${run.n} failed (${i}/3): ${e2.message}`);
@@ -1634,7 +1635,7 @@ async function evaluateRecheck(run, pr, { reviewRunFailed = false, reviewRunAt =
   const max = run.plan.max_retries;
   if ((st.retries ?? 0) >= max) return block(run, `Claude 재검수 ${st.retries + 1}회 연속 FAIL`, pr.html_url, "review");
   // 2.100.4: 엔진 밖 커밋 재검수의 FAIL은 앞 스텝 코드일 수 있다 → run 전체가 범위인 수정 지시(finalReviewFix)로 고친다.
-  await save(run, { status: "fixing", retries: (st.retries ?? 0) + 1, fixFrom: head, requestedAt: now(), ...(st.foreignCheck ? { finalReviewFix: true } : {}), ...SCREEN_ASK_RESET },
+  await save(run, { status: "fixing", retries: (st.retries ?? 0) + 1, fixFrom: head, requestedAt: now(), redispatchedAt: null, ...(st.foreignCheck ? { finalReviewFix: true } : {}), ...SCREEN_ASK_RESET },
     `🔁 Claude 재검수 FAIL → run 브랜치에서 수정합니다 (${(st.retries ?? 0) + 1}/${max}).`);
   await dispatchWork(run, "fix");
 }
@@ -1734,7 +1735,7 @@ async function evaluateFinal(pr, n, opts = {}) {
     if (C.finalCiFixable({ auto: SW().auto, state: st, head: pr.head.sha, failed: ci.failed })) {
       const k = (st.ciFixes ?? 0) + 1;
       await postCiLog(pr.number, pr.head.sha, finalChecks);   // 2.165.0 검사 기록(PR 댓글)
-      await save(run, { status: "fixing", pr: pr.number, finalPr: pr.number, ciFix: true, ciFixFor: pr.head.sha, ciFixes: k, recheck: [run.plan.steps.at(-1).id], fixFrom: pr.head.sha, requestedAt: now(), claudeReviewFor: null, ...SCREEN_ASK_RESET },
+      await save(run, { status: "fixing", pr: pr.number, finalPr: pr.number, ciFix: true, ciFixFor: pr.head.sha, ciFixes: k, recheck: [run.plan.steps.at(-1).id], fixFrom: pr.head.sha, requestedAt: now(), redispatchedAt: null, claudeReviewFor: null, ...SCREEN_ASK_RESET },
         `🔧 최종 PR #${pr.number}의 CI가 실패했습니다(${names}). main을 합쳐 Claude에게 원인 수정을 맡겼습니다 (${k}/${C.FINAL_CI_FIX_MAX}). 고친 뒤 Claude가 다시 검수하고, 통과해야 반영합니다.`);
       await dispatchWork(await loadRun(n), "fix");
       return;
@@ -1828,7 +1829,7 @@ async function evaluateFinal(pr, n, opts = {}) {
  */
 async function startFinalReviewFix(run, pr, finding, { ciPending = false } = {}) {
   const why = ciPending ? "CI 결과를 기다리지 않고 바로 고칩니다" : "CI가 통과했지만 반영하지 않았습니다";
-  await save(run, { status: "fixing", pr: pr.number, finalPr: pr.number, finalReviewFix: true, recheck: run.plan.steps.map((x) => x.id), retries: 1, fixFrom: pr.head.sha, requestedAt: now(), claudeReviewFor: null, finalReviewFixes: 1, ...SCREEN_ASK_RESET },
+  await save(run, { status: "fixing", pr: pr.number, finalPr: pr.number, finalReviewFix: true, recheck: run.plan.steps.map((x) => x.id), retries: 1, fixFrom: pr.head.sha, requestedAt: now(), redispatchedAt: null, claudeReviewFor: null, finalReviewFixes: 1, ...SCREEN_ASK_RESET },
     `🔧 최종 PR #${pr.number}에 ${finding.who}이 있어 ${why}. run 브랜치에서 Claude에게 수정을 맡겼습니다 (1/1). 고친 뒤 Claude가 다시 검수하고, 통과해야 반영합니다.`);
   await dispatchWork(await loadRun(run.n), "fix");
 }
@@ -2160,9 +2161,18 @@ async function startWaiting(doneN) {
   STARTING_WAITING = true;
   try { return await startWaitingInner(doneN); } finally { STARTING_WAITING = false; }
 }
-/** 기다리던 계획 하나를 시작한다. 실패해도 뒤에 기다리는 계획까지 막지 않는다(2.210.0). @returns 시작을 시도해 오류가 없었으면 true */
-async function startOne(w) {
-  try { await start(w, OWNER); return true; } catch (e) { log(`start #${w.n} from the waiting list failed: ${e.message}`); return false; }
+/** 기다리던 계획 하나를 시작한다. 실패해도 뒤에 기다리는 계획까지 막지 않는다(2.210.0). @returns 시작됐거나(상태가 저장됨) 모르면 true, 저장 전에 실패했으면 false */
+async function startOne(w, note) {
+  const before = w.state?.updatedAt ?? null;
+  try {
+    if (note) await comment(w.n, note).catch((e) => log(`start note on #${w.n} failed: ${e.message}`));
+    await start(w, OWNER);
+    return true;
+  } catch (e) {
+    log(`start #${w.n} from the waiting list failed: ${e.message}`);
+    const live = await loadRun(w.n).catch(() => null);
+    return !live || (live.state?.updatedAt ?? null) !== before;
+  }
 }
 async function startWaitingInner(doneN) {
   // 2.25.0: 같은 이유 반복 알림(orch:alert)이 열려 있으면 자동 모드가 쓴 계획은 시작하지 않는다 — 닫히면 다음 순찰(G1)이 시작한다.
@@ -2180,8 +2190,7 @@ async function startWaitingInner(doneN) {
     if (!ls && w.plan.after?.length) {
       if ((await pendingDeps(w.plan.after)).length) continue;
       // 2.191.2(#894 검수 참고): 순찰(doneN 없음)에서 시작하면 '선행 계획 #null'로 남았다 — 선행 계획 번호(after)를 적는다.
-      await comment(w.n, C.afterStartText(doneN, w.plan.after));
-      await startOne(w);
+      await startOne(w, C.afterStartText(doneN, w.plan.after));
       continue;
     }
     // 2.15.0: 자동 모드에서 '하나씩' 규칙으로 기다리던 계획은 가장 오래된 것 하나만, 진행 중인 run이 없을 때 시작한다.
@@ -2202,8 +2211,8 @@ async function startWaitingInner(doneN) {
     }
     if (!mock) startedNow.push(w.n);
     // 같이 시작·재개하는 안내는 start()의 시작·재개 문이 남긴다(두 번 쓰지 않게, 그 문이 다시 세어 다르게 판단하면 그쪽 글만 남음).
-    if (!alongside.length) await comment(w.n, doneN ? `▶️ 진행 중이던 계획 #${doneN}이 끝나 ${verb}합니다.` : `▶️ 진행 중인 계획이 없어 ${verb}합니다.`);
-    if (!(await startOne(w)) && !mock) startedNow.pop();
+    const note = alongside.length ? null : doneN ? `▶️ 진행 중이던 계획 #${doneN}이 끝나 ${verb}합니다.` : `▶️ 진행 중인 계획이 없어 ${verb}합니다.`;
+    if (!(await startOne(w, note)) && !mock) startedNow.pop();
   }
 }
 
@@ -2469,8 +2478,8 @@ async function startMissedGo(list) {
     log(`patrol G10: #${issue.number} orch:go left unhandled — starting`);
     const run = await loadRun(issue.number);
     if (!run) continue;
-    await comment(issue.number, `▶️ 붙인 \`orch:go\`를 처리하지 못한 채 ${R.TIMERS.missedGoMin}분이 지나(시작 실행 실패) 순찰이 대신 시작합니다.`);
-    await start(run, OWNER);
+    await comment(issue.number, `▶️ 붙인 \`orch:go\`를 처리하지 못한 채 ${R.TIMERS.missedGoMin}분이 지나(시작 실행 실패) 순찰이 대신 시작합니다.`).catch((e) => log(`start note on #${run.n} failed: ${e.message}`));
+    await startOne(run);
   }
 }
 

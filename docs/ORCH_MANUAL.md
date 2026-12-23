@@ -241,7 +241,7 @@ GitHub 저장소 **Settings → Secrets and variables → Actions → Variables*
 - 기록 글이 실패하면 로그만 남기고 뒤 단계를 그대로 합니다(`main.save`).
 - 라벨 붙이기·갈래 만들기·중단 이유 글은 5xx면 다시 시도합니다(`github.mjs`의 `post(…, { retry: true })`).
 - 구현·수정 시작 요청이 실패하면 순찰 R7이 10분 뒤 실행 목록에 정말 없을 때 한 번 더 맡깁니다. 그 자리에서 다시 보내지 않는 것은, 시작됐는데 목록에 늦게 보이면 둘이 돌기 때문입니다.
-- 시작이 저장 전에 5xx·연결 끊김·사용량 제한으로 실패하면 자동 모드에서는 `orch:wait`로 돌려놓아 다음 순찰(G1)이 다시 시작합니다(`requeueStart`). 그사이 취소됐으면 그대로 둡니다.
+- 시작이 저장 전에 5xx·연결 끊김·사용량 제한으로 실패하면 자동 모드거나 기다리던 계획이면 `orch:wait`로 돌려놓아 다음 순찰(G1)이 다시 시작합니다(`requeueStart`). 그사이 취소됐으면 그대로 둡니다.
 - 그래도 어긋난 채 남으면 순찰 G12가 맞춥니다.
 
 **설정 점검(G5, 2.23.7)**: 새 프로젝트 설정은 사람이 직접 넣고(2026-12-11 사용자 결정), 빠진 것은 순찰이 찾아 알립니다. 호출 파일 `orchestrator.yml`이 `check_secrets: true`와 두 Secret을 넘기면 엔진 워크플로가 값 대신 `ORCH_HAS_CLAUDE_TOKEN`·`ORCH_HAS_CODEX_KEY`(yes/no)만 엔진에 줍니다. 예전 호출 파일은 빈 값이라 Secret은 "모름"으로 두고 알리지 않습니다. main 보호 규칙은 허브 `docs/projects.json`에 있는 저장소만 `GET /rules/branches/main`(ruleset)과 `GET /branches/main`(예전 방식 브랜치 보호 — 삭제·강제 푸시는 기본으로 막힘, 필수 검사 이름을 못 읽으면 "모름")으로 읽어 삭제 막기·강제 푸시 막기·`requiredChecks`를 비교합니다(시험장처럼 목록에 없으면 안 봄). 엔진 라벨(`orch:go` 등)은 없으면 바로 만듭니다. 목록·규칙을 못 읽은 순찰은 열린 Issue를 닫지 않습니다(`scripts/orch/setup-check.mjs`). 2.84.0부터 반대 방향도 봅니다: 저장소 `ci.yml`에 다른 프로젝트가 필수로 쓰는 검사 잡(test·pii·screens·db 등)이 있거나 main 규칙이 이미 요구하는 검사가 `requiredChecks`에 없으면 "허브 목록이 낡음"으로 알리고 PM이 목록에 넣습니다(목록이 낡으면 main 규칙에서 그 검사가 빠져도 이 점검이 모름 — 12-12 ai-teaching screens·db). `ci.yml`을 못 읽으면 "모름"으로 닫지 않습니다. `check-projects` E3도 같은 검사를 합니다.
