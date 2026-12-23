@@ -3272,6 +3272,43 @@ test("R15: blocked while paused -> no PM diagnosis; patrol calls pm-unblock once
   for (const k of [n, i2.number]) db.issues[k].state = "closed";
 });
 
+test("2.201.0 [시간] 멈췄을 때 PM 진단할 AI가 모두 사용량 한도면 바로 부르지 않고, 한도가 풀린 뒤 순찰이 한 번 부름(퀀트 #714)", async () => {
+  // 재발 방지: 12-23 퀀트 #714 — Claude 한도 중 멈춤 → 자동 PM도 같은 한도로 결정을 못 써 '사람 판단 필요' → 사람이 37분 뒤 다시 붙임.
+  closeOthers();
+  const issue = db.newIssue(plan(1));
+  const n = issue.number;
+  await fire("issues", { action: "labeled", label: { name: "orch:go" }, sender: { login: "o" }, issue });
+  const unblocks = () => (db.unblocks ?? []).filter((x) => x.issue === String(n)).length;
+  const memo = (iso) => { db.labels.add(C.CLAUDE_LIMIT_LABEL); db.labelDesc[C.CLAUDE_LIMIT_LABEL] = C.claudeLimitDesc(iso); };
+  try {
+    await withSwitches({ ORCH_AUTO: "on", ORCH_CODEX: "off" }, async () => {
+      const until = new Date(Date.now() + 3600e3).toISOString();
+      memo(until);
+      await publish(n, "implement", 1, { WORK_RESULT: "failure" });
+      assert.equal(state(n).status, "blocked");
+      assert.equal(unblocks(), 0, "Claude만 켜져 있고 한도 → 진단을 부르지 않음");
+      assert.ok(state(n).blockedAt && !state(n).unblockAt, "순찰 R15가 나중에 부를 수 있게 비워 둠");
+      assert.ok(db.comments[n].some((c) => /PM 진단 대기: .*사용량 한도/.test(c.body)), "언제 부르는지 알림");
+      await fire("schedule", {});
+      assert.equal(unblocks(), 0, "한도 중에는 순찰도 기다림");
+      memo(new Date(Date.now() - 1000).toISOString());   // 한도가 지남
+      await fire("schedule", {});
+      assert.equal(unblocks(), 1, "풀린 뒤 순찰이 진단을 부름");
+      await fire("schedule", {});
+      assert.equal(unblocks(), 1, "멈춤당 한 번");
+    });
+    // [경계] Codex 자리가 비어 있으면 Claude가 한도여도 바로 부른다(예전처럼)
+    const i2 = db.newIssue(plan(1));
+    await fire("issues", { action: "labeled", label: { name: "orch:go" }, sender: { login: "o" }, issue: i2 });
+    await withSwitches({ ORCH_AUTO: "on" }, async () => {
+      memo(new Date(Date.now() + 3600e3).toISOString());
+      await publish(i2.number, "implement", 1, { WORK_RESULT: "failure" });
+      assert.equal((db.unblocks ?? []).filter((x) => x.issue === String(i2.number)).length, 1, "Codex가 진단할 수 있으면 바로");
+    });
+    for (const k of [n, i2.number]) db.issues[k].state = "closed";
+  } finally { db.labels.delete(C.CLAUDE_LIMIT_LABEL); }
+});
+
 test("G3: an open orch:pm PR makes the patrol run pm-merge (no hourly cron), even with auto off", async () => {
   const count = () => db.pmMerges ?? 0;
   let before = count();

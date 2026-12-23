@@ -2,13 +2,14 @@
   "version": "2.201.0",
   "date": "2026-12-23",
   "engine": true,
-  "title": "Claude 검수가 사용량 한도에 걸리면 멈추지 않고 풀리는 시각까지 기다렸다 다시 검수 (엔진 2.201.0)",
+  "title": "Claude 한도에 걸린 검수와 PM 진단이 멈추지 않고 풀리는 시각까지 기다렸다 이어 가기 (엔진 2.201.0)",
   "items": [
     "계기: 12-23 퀀트 #714의 2단계 검수를 맡은 Claude가 5시간 사용량 한도에 걸려 0.3초 만에 끝났어요. 엔진은 이걸 한도로 알아보지 못하고 '판정 없음'으로 한 번 더 시도한 뒤 멈췄고, 자동 PM도 같은 한도로 결정을 못 내려 사람이 다시 라벨을 붙여야 했어요. 구현은 이미 한도가 풀리는 시각까지 기다렸다 이어 가는데 검수만 그렇지 않았어요.",
     "이제 계획의 단계 검수와 최종 재검수도 한도에 걸리면, 풀리는 시각을 판정에 남기고 그때까지 기다렸다가 같은 커밋을 새로 검수해요. 기다리는 동안 다시 시도하거나 멈추지 않고, 구현을 다시 돌리지도 않아요. 한도가 풀리는 시각에 순찰이 깨어나 바로 이어 가요.",
-    "재발 방지: 테스트 2개 추가(한도로 끝난 검수는 다시 시도·중단 없이 기다리고, 그동안 이벤트·순찰이 검수나 구현을 다시 부르지 않으며, 풀리면 새 검수 한 번 → 통과 / 순찰 규칙이 검수 대기를 구현·수정 대기로 이어 가지 않음), 흐름 시험은 옛 코드에서 실패."
+    "계획이 멈췄을 때 원인을 보는 자동 PM도 같은 한도면 바로 부르지 않아요. 켜진 AI(Codex·Claude)가 모두 사용량 한도면 '⏸️ PM 진단 대기'로 풀리는 시각을 남기고, 한도가 풀린 뒤 순찰이 한 번 불러요. 전에는 한도 중에 불려 결정을 못 쓰고 '사람 판단 필요'로 끝나, 사람이 라벨을 다시 붙여야 했어요(퀀트 #714, 37분). Codex처럼 한도가 없는 자리가 하나라도 있으면 예전처럼 바로 불러요.",
+    "재발 방지: 테스트 4개 추가(한도로 끝난 검수는 다시 시도·중단 없이 기다리고, 그동안 이벤트·순찰이 검수나 구현을 다시 부르지 않으며, 풀리면 새 검수 한 번 → 통과 / 순찰 규칙이 검수 대기를 구현·수정 대기로 이어 가지 않음 / 멈췄을 때 진단할 AI가 모두 한도면 진단을 미뤘다가 풀린 뒤 한 번 부름, Codex가 비어 있으면 바로 부름 / 진단 대기 시각 계산의 경계값), 흐름 시험 둘 다 옛 코드에서 실패."
   ],
-  "dev": "engine-claude-review.yml에 limit.mjs 단계(id limit, reviewer≠codex) → review-publish env CLAUDE_LIMIT_UNTIL → reviewPublish가 ERROR면 reviewer별로 CODEX_/CLAUDE_LIMIT_UNTIL을 limit_until에. main.mjs holdReviewForLimit(run, cr, step|recheck): cr.limitUntil이 유효하면 claudeReviewFor null·claudeLimitedUntil·held{mode review|recheck, until} 저장 + rememberClaudeLimit, retryClaudeReview 앞(evaluatePR 단계·evaluateRecheck). evaluatePR의 Claude 요청 앞에 C.claudeLimited면 held로 돌아감(evaluateRecheck는 이미 맨 앞에서 봄). reconcile R5는 WORK 상태만이라 검수 대기는 구현을 안 맡김(reconcile.test). 재발 방지 flow.test·reconcile.test '2.201.0'.",
+  "dev": "engine-claude-review.yml에 limit.mjs 단계(id limit, reviewer≠codex) → review-publish env CLAUDE_LIMIT_UNTIL → reviewPublish가 ERROR면 reviewer별로 CODEX_/CLAUDE_LIMIT_UNTIL을 limit_until에. main.mjs holdReviewForLimit(run, cr, step|recheck): cr.limitUntil이 유효하면 claudeReviewFor null·claudeLimitedUntil·held{mode review|recheck, until} 저장 + rememberClaudeLimit, retryClaudeReview 앞(evaluatePR 단계·evaluateRecheck). evaluatePR의 Claude 요청 앞에 C.claudeLimited면 held로 돌아감(evaluateRecheck는 이미 맨 앞에서 봄). reconcile R5는 WORK 상태만이라 검수 대기는 구현을 안 맡김(reconcile.test). 재발 방지 flow.test·reconcile.test '2.201.0'. PM 진단: core.pmLimitWait({sw, codexUntil, claudeUntil}) — 켜진 자리 중 한도 없는 자리가 있으면 null, 모두 한도면 가장 이른 풀림. main.mjs pmSeatWait(st)가 orch:claude-limit·orch:codex-limit 메모와 st.claudeLimitedUntil을 읽음. block()은 대기면 dispatch 대신 '⏸️ PM 진단 대기' 글(unblockAt 비움), watchRun은 멈춘 run에 R15를 넘기기 전 같은 판단으로 unblockOpen을 닫음. 재발 방지 core.test·flow.test '2.201.0', retro.test(새 문구 분류).",
   "docs": [
     "docs/ORCH_MANUAL.md"
   ]

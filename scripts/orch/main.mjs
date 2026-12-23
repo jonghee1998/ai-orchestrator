@@ -684,7 +684,11 @@ async function block(run, reason, url, kind = "work", extra = {}) {
   await noteBlock({ gh: gh(), repo: REPO, owner: OWNER, n: run.n, reason, blocks, nowMs: Date.parse(at), log }).catch((e) => log(`repeat guard failed: ${e.message}`));
   // Auto mode: a PM AI looks at it right away (pm-unblock.yml: Codex, or Claude Opus when Codex is OFF/limited — 2.14.0).
   // 관문이 닫혀 있거나 디스패치가 실패하면 unblockAt이 없어 순찰 R15가 관문이 열린 뒤 한 번 부른다(2.22.0).
-  if (!C.HUMAN_BLOCK_KINDS.includes(kind) && unblockOpen(SW())) {
+  // 2.201.0: 켜진 PM 자리(Codex·Claude)가 모두 사용량 한도면 지금 부르지 않는다 — 같은 한도로 결정을 못 쓰고 '사람 판단 필요'로 끝나기 때문(퀀트 #714).
+  // unblockAt이 비어 있으니 한도가 풀린 뒤 순찰 R15가 한 번 부른다(Claude 한도는 지킴이가 풀리는 시각에 순찰을 깨움).
+  const pmWait = !C.HUMAN_BLOCK_KINDS.includes(kind) && unblockOpen(SW()) ? await pmSeatWait(run.state).catch(() => null) : null;
+  if (pmWait) await save(run, {}, `⏸️ PM 진단 대기: 진단할 AI가 모두 사용량 한도라 ${C.kst(pmWait)}에 한도가 풀리면 원인 진단(PM)을 부릅니다.`);
+  else if (!C.HUMAN_BLOCK_KINDS.includes(kind) && unblockOpen(SW())) {
     try {
       await ro().post("/actions/workflows/pm-unblock.yml/dispatches", { ref: "main", inputs: { issue: String(run.n) } });
       await save(run, { unblockAt: now() });
@@ -756,6 +760,15 @@ async function resumePlanBlock(run) {
 
 /** PM 진단(pm-unblock)을 지금 부를 수 있나: 자동 모드, Codex나 Opus가 켜짐, 일시정지·주간 잠금이 아님. */
 const unblockOpen = (sw) => !!(sw.auto && (sw.codex || sw.opus) && !C.gateReason(sw));
+/** 2.201.0: PM 진단을 부를 AI가 모두 한도면 풀리는 시각(C.pmLimitWait). 저장소 메모 라벨 둘(Codex·Claude)과 run 상태를 본다. */
+async function pmSeatWait(st) {
+  const sw = SW();
+  const label = sw.opus ? await gh().get(`/labels/${encodeURIComponent(C.CLAUDE_LIMIT_LABEL)}`, { allow404: true }).catch(() => null) : null;
+  const memo = C.validLimitUntil(C.limitMemoAt(label));
+  const mine = C.claudeLimited(st) ? st.claudeLimitedUntil : null;
+  const claudeUntil = [memo, mine].filter(Boolean).sort().at(-1) ?? null;
+  return C.pmLimitWait({ sw, codexUntil: sw.codex ? await repoCodexLimit() : null, claudeUntil });
+}
 /** 2.105.0: PM 자동 재개 횟수가 남았는지(pm-unblock MAX_AUTO_RESUMES). 읽기 실패는 '모름' → 앞당기지 않음(false). */
 async function pmResumesLeft(n) {
   try { return countAutoResumes(C.trustedOnly(await gh().all(`/issues/${n}/comments`), OWNER)) < MAX_AUTO_RESUMES; }
@@ -2513,7 +2526,10 @@ async function watchRun(start, reload) {
   }
   const st = run.state;
   const sw = SW();
-  for (const a of R.reconcile(st, facts, { auto: sw.auto, unblockOpen: unblockOpen(sw) })) {
+  // 2.201.0: 멈춘 계획의 PM 진단(R15)도 진단할 AI가 모두 한도면 풀릴 때까지 기다린다(관문이 닫힌 것과 같이).
+  let pmOpen = unblockOpen(sw);
+  if (pmOpen && st.status === "blocked" && st.blockedAt && !st.unblockAt && !C.HUMAN_BLOCK_KINDS.includes(st.blockKind)) pmOpen = !(await pmSeatWait(st).catch(() => null));
+  for (const a of R.reconcile(st, facts, { auto: sw.auto, unblockOpen: pmOpen })) {
     log(`patrol #${n} ${a.rule}: ${a.act}`);
     if (await patrolAct(run, a, facts)) {
       if (R.CATCH_ACTS.includes(a.act)) await patrolCaught(n, a.rule);
@@ -2561,7 +2577,7 @@ async function patrolAct(run, a, facts) {
       return true;
     case "pmUnblock":
       await ro().post("/actions/workflows/pm-unblock.yml/dispatches", { ref: "main", inputs: { issue: String(n) } });
-      await save(run, { unblockAt: now() }, `🩺 일시정지가 풀려 중단 원인 진단(PM)을 부릅니다.`);
+      await save(run, { unblockAt: now() }, `🩺 일시정지·사용량 한도가 풀려 중단 원인 진단(PM)을 부릅니다.`);
       return true;
     case "cancelFinal":
       await save(run, { status: "cancelled", reason: "최종 PR이 반영 없이 닫힘" }, "🚫 최종 PR이 반영 없이 닫혀 run을 종료했습니다.");

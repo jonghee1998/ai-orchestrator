@@ -583,6 +583,19 @@ export function pickImpl(st, sw, nowMs = Date.now()) {
   return sw.codexDev && until > nowMs && codexUsable({ sw, st, nowMs }).ok ? "codex" : "claude";   // 2.150.0: Codex를 쓸 수 있나는 codexUsable 한 곳
 }
 
+/**
+ * 2.201.0: 멈춘 계획의 PM 진단(pm-unblock)을 지금 부를 AI가 없으면 가장 먼저 풀리는 시각, 있으면 null.
+ * 켜진 자리(sw.codex = Codex, sw.opus = Claude) 가운데 한도가 없는 자리가 하나라도 있으면 지금 부른다(null).
+ * 켜진 자리가 모두 한도면 그중 가장 이른 풀림 시각 — 그때까지 부르지 않고, 순찰 R15가 그 뒤 한 번 부른다.
+ * 퀀트 #714(12-23): Claude 5시간 한도 중에 멈췄는데 자동 PM도 같은 한도로 결정을 못 써 '사람 판단 필요'로 남았고, 사람이 37분 뒤 다시 붙였다.
+ */
+export function pmLimitWait({ sw, codexUntil = null, claudeUntil = null, nowMs = Date.now() }) {
+  const codex = validLimitUntil(codexUntil, nowMs), claude = validLimitUntil(claudeUntil, nowMs);
+  if ((sw?.codex && !codex) || (sw?.opus && !claude)) return null;
+  const waits = [sw?.codex ? codex : null, sw?.opus ? claude : null].filter(Boolean).sort();
+  return waits[0] ?? null;
+}
+
 /** Claude is usage-limited right now (per the run state). */
 export const claudeLimited = (st, nowMs = Date.now()) => !!st?.claudeLimitedUntil && Date.parse(st.claudeLimitedUntil) > nowMs;
 

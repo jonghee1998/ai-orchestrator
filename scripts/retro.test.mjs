@@ -33,6 +33,8 @@ test("classify engine log lines (same wording as main.mjs)", () => {
   assert.deepEqual(classify("✅ Step 1 통과 (Claude(Opus) 대체 검수 PASS). Step 2 구현을 맡겼습니다."), []);
   assert.deepEqual(classify("🩺 순찰 보충 (R7): 이벤트가 놓친 일을 순찰이 이어 갔습니다."), ["patrol_catch"]);
   assert.deepEqual(classify("🩺 일시정지가 풀려 중단 원인 진단(PM)을 부릅니다."), [], "R15 is planned work, not a catch");
+  assert.deepEqual(classify("🩺 일시정지·사용량 한도가 풀려 중단 원인 진단(PM)을 부릅니다."), [], "R15 (2.201.0 wording) is planned work, not a catch");
+  assert.deepEqual(classify("⏸️ PM 진단 대기: 진단할 AI가 모두 사용량 한도라 12-23 16:00에 한도가 풀리면 원인 진단(PM)을 부릅니다."), ["limit_hold"], "2.201.0 PM wait note counts as a limit hold");
   assert.deepEqual(classify("▶️ 자동 반영을 멈추고 사용자 반영 대기로 바꿨습니다."), ["user_merge_wait"]);
   assert.deepEqual(classify("🏁 최종 PR #9을 main에 자동 반영했습니다 (위험 낮음). 완료!"), ["done"]);
   assert.deepEqual(classify("그냥 댓글"), []);

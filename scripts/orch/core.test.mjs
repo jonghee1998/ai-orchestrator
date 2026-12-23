@@ -1879,3 +1879,25 @@ test("2.193.0 [경로] pathsOverlap·isGlobPath: Next.js 동적 경로 조각([i
   assert.equal(C.plansDisjoint(P(["app/stock/[code]/page.tsx", "lib/detail.ts"]), P(["quant/forecast/ledger10.py", "docs/LAB.md"])), true);
   assert.equal(C.plansDisjoint(P(["app/stock/[code]/page.tsx"]), P(["app/stock"])), false);
 });
+
+test("2.201.0 pmLimitWait: PM 진단할 AI가 모두 한도일 때만 가장 이른 풀림 시각", () => {
+  const now = Date.parse("2026-12-23T06:00:00Z");
+  const in1h = "2026-12-23T07:00:00.000Z", in2h = "2026-12-23T08:00:00.000Z", past = "2026-12-23T05:59:59.000Z";
+  // [없음] 한도 없음 → 지금 부름
+  assert.equal(C.pmLimitWait({ sw: { codex: true, opus: true }, nowMs: now }), null);
+  // [겹침] 둘 다 한도 → 더 이른 쪽
+  assert.equal(C.pmLimitWait({ sw: { codex: true, opus: true }, codexUntil: in2h, claudeUntil: in1h, nowMs: now }), in1h);
+  // 한쪽만 한도면 다른 자리가 진단 → null
+  assert.equal(C.pmLimitWait({ sw: { codex: true, opus: true }, claudeUntil: in1h, nowMs: now }), null);
+  assert.equal(C.pmLimitWait({ sw: { codex: true, opus: true }, codexUntil: in1h, nowMs: now }), null);
+  // 꺼진 자리의 한도는 세지 않음: Codex 꺼짐 + Claude 한도 → Claude 풀림 시각
+  assert.equal(C.pmLimitWait({ sw: { codex: false, opus: true }, codexUntil: in2h, claudeUntil: in1h, nowMs: now }), in1h);
+  assert.equal(C.pmLimitWait({ sw: { codex: true, opus: false }, codexUntil: in2h, claudeUntil: in1h, nowMs: now }), in2h);
+  // [경계] 지난 시각·이상한 값·8일 넘는 값은 한도가 아님
+  assert.equal(C.pmLimitWait({ sw: { codex: false, opus: true }, claudeUntil: past, nowMs: now }), null);
+  assert.equal(C.pmLimitWait({ sw: { codex: false, opus: true }, claudeUntil: "nope", nowMs: now }), null);
+  assert.equal(C.pmLimitWait({ sw: { codex: false, opus: true }, claudeUntil: "2027-01-05T00:00:00Z", nowMs: now }), null);
+  // [빈 값] 둘 다 꺼짐(관문이 따로 막음)·sw 없음 → null
+  assert.equal(C.pmLimitWait({ sw: { codex: false, opus: false }, claudeUntil: in1h, nowMs: now }), null);
+  assert.equal(C.pmLimitWait({ sw: undefined, nowMs: now }), null);
+});
