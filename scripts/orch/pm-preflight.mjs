@@ -1,7 +1,8 @@
 #!/usr/bin/env node
 // PM PR 올리기 전 검사 (엔진 2.106.0, 결정적, AI 호출 없음). PM(대화 세션의 Claude)이 orch:pm PR을 열기 전에 돌리고,
 // 마지막 줄(`pm-preflight: ✅ …`)을 PR 본문에 붙인다. pm-merge가 본문에 이 줄이 없으면 경고(막지는 않음)를 남긴다.
-//   node scripts/orch/pm-preflight.mjs [base-ref]   (기본 origin/main. --no-fetch: origin을 새로 받지 않음, --no-run: 테스트는 찾기만)
+//   node scripts/orch/pm-preflight.mjs [base-ref]   (기본 origin/main. --no-fetch: origin을 새로 받지 않음, --no-run: 테스트는 찾기만,
+//   --cases <파일>: 경우 표 위치, --review-prompt <파일>: 올리기 전 검수 지시를 그 파일에 씀)
 // 계기(speed-1218): PM PR 검수 라운드가 하루 약 125분. 그중 상당수가 CI가 올린 뒤에야 잡는 기계 검사였다 —
 //   문서 맞춤(doc-sync)·영향 문서(impact-map) 빠짐(퀀트 #538·#540·#549·#551, 대시보드 #193, 교육 #307, 허브 #664 설정표),
 //   바꾼 파일을 읽는 기존 테스트를 안 돌림(퀀트 #538), 동시 PR끼리 패치노트 버전이 겹침(허브 #664 2.104.2 중복).
@@ -9,7 +10,7 @@
 //   1) doc-sync.mjs를 base 기준으로 그대로 돌린다(main 대상처럼 엄격: 영향 규칙·구조 지도·새 화면·환경변수).
 //   2) impact-map 영향 규칙 위반을 따로 뽑아 '어느 문서를 같이 고쳐야 하는지' 한 줄씩 보여 준다(doc-sync.impactViolations 그대로).
 //   3) 바뀐 파일을 이름·경로로 읽는 기존 테스트 파일을 찾는다. node로 바로 도는 것(.test.mjs/.test.js)은 돌리고,
-//      빌드가 필요한 것(.test.ts)·파이썬(test_*.py)은 이름만 알린다(CI가 돌림).
+//      .test.ts는 tsconfig.test.json이 있으면 임시 폴더에 빌드해 같이 돌린다(2.204.0). 파이썬(test_*.py)은 이름만 알린다(CI가 돌림).
 //   4) 변경 기록(docs/changes/<번호>.json, 있는 저장소만): 새 기록의 형식·번호·같이 고친 문서(changes.changeErrors, CI doc-sync와 같은 함수).
 //      옛 패치노트 배열(src/lib/patchnotes.ts)에는 더 쓰지 않는다(2.196.0).
 // 이 파일은 scripts/orch/ 에 있어 모든 프로젝트에 같은 내용으로 설치된다(없는 파일·설정은 건너뜀).
@@ -20,8 +21,19 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 import { impactViolations, partialDocs, waivedFiles, ARCH_WAIVER_RE } from "./doc-sync.mjs";
 import { addedLinesByFile, wordingHits, wordingMessages, longDotChunks } from "./wording.mjs";
 import { isTestPath, isNodeTest } from "./test-files.mjs";
-import { changeErrors, isChangePath, CHANGES_DIR, PATCH_NOTES_FILE } from "./changes.mjs";
+import { CI_PASSED_LINE, pmReviewPrompt } from "./pm-merge.mjs";
+import { changeErrors, cmpVersion, isChangePath, maxVersion, takenVersions, CHANGES_DIR, PATCH_NOTES_FILE } from "./changes.mjs";
 import { parseCases, checkCases, summaryNote, isCodeFile, diffCodeLines, stickySites, shapeSites, CASES_FILE, notOwnCode } from "./case-check.mjs";
+
+/**
+ * 2.204.0: PR을 열기 전에 새 AI에게 줄 검수 지시 — 합치기 전 검수(pm-merge.pmReviewPrompt)와 같은 글. 비교 기준만 base로 바꾸고, CI는 아직 안 돌았으므로 그렇게 적는다.
+ * 12-23 허브 엔진 PR은 되돌아올 때마다 고치고 CI와 검수를 다시 돌리는 데 10분쯤 썼다(#918 네 번 이상). 같은 지시로 먼저 보면 그 지적이 PR 밖에서 나온다.
+ */
+export function selfReviewPrompt({ base = "origin/main", title = "", records = [], cases = "", line = "" } = {}) {
+  return pmReviewPrompt({ number: "(아직 안 올림)", title, body: [records?.length ? `변경 기록: ${records.join(", ")}` : "", cases, line].filter(Boolean).join("\n\n") })
+    .replace(CI_PASSED_LINE, "CI는 아직 돌지 않았다(올리기 전). 전체 테스트는 PM이 따로 돌리니 다시 돌리지 않는다.")
+    .replaceAll("origin/main", base);
+}
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 export const LINE_PREFIX = "pm-preflight:";
@@ -46,6 +58,39 @@ export function testsReferencing(changed, files, read) {
     if (targets.some(({ f, base }) => text.includes(f) || (base.length >= 6 && base.includes(".") && text.includes(base)))) out.add(t);
   }
   return [...out].sort();
+}
+
+/** 2.204.0: 빌드가 필요한 테스트(.test.ts)를 만들어 두는 임시 폴더(.orch/는 커밋되지 않음). node_modules를 찾을 수 있게 저장소 안에 둔다. */
+export const TS_BUILD_DIR = ".orch/preflight-build";
+
+/**
+ * 2.204.0: 관련 .test.ts를 빌드해 돌릴 수 있게 만든다. 전에는 '빌드가 필요해 안 돌림'으로 넘겨, 패치노트·문서 테스트가 합친 뒤 main에서야
+ * 실패했다(12-20~22 main CI 실패 13번). tsconfig.test.json과 tsc가 있는 저장소만. 이 폴더 설정이 안 넣는 테스트는 left로 돌려준다.
+ * @returns {{ built: string[], left: string[], error: string|null }} built: node --test로 돌릴 .js(저장소 기준 경로)
+ */
+export function buildTsTests(cwd, tests) {
+  const ts = (tests ?? []).filter((t) => /\.test\.tsx?$/.test(t));
+  const tsc = path.join(cwd, "node_modules/typescript/bin/tsc");
+  if (!ts.length || !fs.existsSync(path.join(cwd, "tsconfig.test.json")) || !fs.existsSync(tsc)) return { built: [], left: ts, error: null };
+  const dir = path.join(cwd, TS_BUILD_DIR);
+  fs.rmSync(dir, { recursive: true, force: true });
+  const r = spawnSync(process.execPath, [tsc, "-p", "tsconfig.test.json", "--outDir", TS_BUILD_DIR], { cwd, encoding: "utf8", maxBuffer: 16 * 1024 * 1024, timeout: 5 * 60_000 });
+  if (r.status !== 0) return { built: [], left: ts, error: `${r.stdout ?? ""}${r.stderr ?? ""}`.split("\n").filter(Boolean).slice(0, 6).join("\n") || "tsc 실패" };
+  const at = (t) => path.posix.join(TS_BUILD_DIR, t.replace(/\.tsx?$/, ".js"));
+  const has = (t) => fs.existsSync(path.join(cwd, at(t)));
+  return { built: ts.filter(has).map(at), left: ts.filter((t) => !has(t)), error: null };
+}
+
+/**
+ * 2.204.0: 문서·코드에 새로 적은 '엔진 2.x.y'가 기록에 없는 새 번호면 그 번호들. 번호를 다시 받으며 한 곳을 안 고친 것(#914 검수: 매뉴얼에 없는 2.195.0).
+ * known: 지금 있는 번호 전부, own: 이번에 더한 기록 번호. 변경마다 기록 파일을 쓰기 시작한 뒤(RECORDS_FROM)의 번호와 이미 쓴 가장 큰 번호보다 큰 것을 본다
+ * (그 전 옛 번호는 그대로). 큰 번호가 다르면(계획만 말하는 3.0 등) 보지 않는다.
+ */
+export const RECORDS_FROM = "2.196.0";
+export function strayVersions(lines, known, own) {
+  const set = new Set(known), before = maxVersion([...set].filter((v) => !(own ?? []).includes(v))) ?? "0.0.0";
+  const found = (lines ?? []).flatMap((l) => [...String(l).matchAll(/(?:엔진|상황판)(?:\s*버전)?\s*[(`*]*(v?\d+\.\d+\.\d+(?:[`*]*\s*[·,~–-]\s*[`*]*v?\d+\.\d+\.\d+)*)(?!\.?\d)/g)].flatMap((m) => m[1].match(/\d+\.\d+\.\d+/g)));
+  return [...new Set(found)].filter((v) => !set.has(v) && (cmpVersion(v, before) > 0 || cmpVersion(v, RECORDS_FROM) >= 0) && (before === "0.0.0" || v.split(".")[0] === before.split(".")[0])).sort(cmpVersion);
 }
 
 /** 변경 기록에서 화면에 보이는 줄만(dev·docs는 화면에 안 나옴). 다른 파일은 그대로. */
@@ -139,7 +184,7 @@ export function runPreflight({ cwd = process.cwd(), base = "origin/main", run = 
       try { patch = git("diff", "--no-renames", "-U0", `${base}...HEAD`); } catch { /* 위에서 비교 기준을 이미 봄 */ }
       const wh = wordingHits(addedLinesByFile(patch), cfg.uiPaths ?? []);
       if (wh.length) fail(`문구 규칙 ${wh.length}건`, wordingMessages(wh).map((m) => `❌ ${m}`));
-      // 2.183.1 패치노트 '·' 덩어리(patchnotes.test.ts 규칙 — 빌드 필요해 아래 관련 테스트에서 안 돎)
+      // 2.183.1 패치노트 '·' 덩어리(patchnotes.test.ts 규칙 — 빌드 전에 바로 알려 줌)
       const added = addedLinesByFile(patch);
       const dc = Object.keys(added).filter((f) => f === PATCH_NOTES_FILE || isChangePath(f)).flatMap((f) => longDotChunks(shownLines(f, added[f])));
       if (dc.length) fail(`패치노트 긴 '·' 덩어리 ${dc.length}건`, dc.slice(0, 5).map((c) => `❌ 공백 없이 '·'로 이은 30자 넘는 덩어리(폰에서 단어 중간 끊김): ${c} — '·' 대신 쉼표·띄어쓰기`));
@@ -150,8 +195,10 @@ export function runPreflight({ cwd = process.cwd(), base = "origin/main", run = 
   let files = [];
   try { files = git("ls-files").split("\n").filter(Boolean); } catch { /* none */ }
   const tests = testsReferencing(changed, files, (f) => fs.readFileSync(path.join(cwd, f), "utf8"));
-  const nodeTests = tests.filter(isNodeTest);
-  const other = tests.filter((t) => !isNodeTest(t));
+  const ts = run ? buildTsTests(cwd, tests) : { built: [], left: [], error: null };
+  const nodeTests = [...tests.filter(isNodeTest), ...ts.built];
+  const other = run ? [...tests.filter((t) => !isNodeTest(t) && !/\.test\.tsx?$/.test(t)), ...ts.left] : tests.filter((t) => !isNodeTest(t));
+  if (ts.error) fail("테스트 빌드", ts.error.split("\n").map((l) => `❌ ${l}`));
   if (!tests.length) parts.push("관련 테스트 없음");
   else if (!run || !nodeTests.length) {
     parts.push(`관련 테스트 ${tests.length}개 찾음(안 돌림)`);
@@ -166,8 +213,10 @@ export function runPreflight({ cwd = process.cwd(), base = "origin/main", run = 
     const num = (k) => Number(new RegExp(`^# ${k} (\\d+)`, "m").exec(out)?.[1] ?? NaN);
     if (r.status === 0) parts.push(`관련 테스트 ${nodeTests.length}개 파일 통과(${num("pass")}개)`);
     else fail(`관련 테스트 실패 ${Number.isNaN(num("fail")) ? "" : `${num("fail")}개`}`.trim(), [`❌ 실패한 테스트 파일 중: ${nodeTests.join(", ")}`, ...out.split("\n").filter((l) => /^not ok /.test(l)).slice(0, 10)]);
-    if (other.length) details.push(`ℹ️ 빌드·파이썬이 필요해 안 돌린 관련 테스트(CI가 돌림): ${other.join(", ")}`);
+    if (other.length) details.push(`ℹ️ 여기서 못 돌린 관련 테스트(CI가 돌림): ${other.join(", ")}`);
   }
+
+  fs.rmSync(path.join(cwd, TS_BUILD_DIR), { recursive: true, force: true });
 
   // 4) 변경 기록(2.196.0): 번호가 이미 main에 있으면 git 충돌이거나 '고친 기록'으로 보이므로, 새 기록 수도 적는다.
   const atBase = (f) => { try { return sh(cwd, "git", ["show", `${base}:${f}`]); } catch { return null; } };
@@ -177,6 +226,9 @@ export function runPreflight({ cwd = process.cwd(), base = "origin/main", run = 
     const same = changed.filter((f) => isChangePath(f) && atHead(f) != null && atBase(f) != null && !gitHas(git, mb, f));
     for (const f of same) cr.errors.push(`${f}: 다른 PR이 먼저 이 번호를 씀 — \`node scripts/orch/changes.mjs next\`로 새 번호를 받아 파일 이름과 version을 바꾸기`);
     if (changed.includes(PATCH_NOTES_FILE) && /version:/.test(git("diff", "-U0", `${mb}...HEAD`, "--", PATCH_NOTES_FILE).split("\n").filter((l) => /^\+[^+]/.test(l)).join("\n"))) cr.errors.push(`${PATCH_NOTES_FILE}: 옛 패치노트에는 더 쓰지 않음 — ${CHANGES_DIR}/<번호>.json으로`);
+    const lines = Object.entries(addedLinesByFile(git("diff", "-U0", `${mb}...HEAD`, "--", "*.md", "*.mjs", "*.yml", "*.ts", "*.tsx"))).filter(([f]) => !isTestFile(f)).flatMap(([, l]) => l);
+    const stray = strayVersions(lines, takenVersions(cwd), cr.added.map((c) => c.version));
+    if (stray.length) cr.errors.push(`기록에 없는 새 번호를 적음: ${stray.join(", ")} — 이번 변경 번호(${cr.added.map((c) => c.version).join(", ") || "없음"})로 고치기`);
     if (cr.errors.length) fail(`변경 기록 ${cr.errors.length}건`, cr.errors.map((m) => `❌ ${m}`));
     else parts.push(cr.added.length ? `변경 기록 ${cr.added.map((c) => c.version).join(", ")}` : "변경 기록 없음");
   }
@@ -219,7 +271,7 @@ export function runPreflight({ cwd = process.cwd(), base = "origin/main", run = 
 
 function main() {
   const argv = process.argv.slice(2);
-  const base = argv.find((a, i) => !a.startsWith("--") && argv[i - 1] !== "--cases") || "origin/main";
+  const base = argv.find((a, i) => !a.startsWith("--") && !["--cases", "--review-prompt"].includes(argv[i - 1])) || "origin/main";
   let root = process.cwd();
   try { root = sh(process.cwd(), "git", ["rev-parse", "--show-toplevel"]); } catch { /* not a repo — runPreflight reports */ }
   const ci = argv.indexOf("--cases");
@@ -227,9 +279,21 @@ function main() {
   for (const d of r.details) console.log(d);
   console.log("");
   if (r.caseNote) { console.log("PR 본문에 아래 경우 표 검사도 붙이세요(검수자가 읽음):"); console.log(r.caseNote); console.log(""); }
+  const rp = argv.indexOf("--review-prompt");
+  let rpOk = true;
+  if (rp >= 0) {
+    const file = argv[rp + 1];
+    try {
+      if (!file || file.startsWith("--")) throw new Error("--review-prompt 뒤에 쓸 파일 이름이 없음");
+      const records = sh(root, "git", ["diff", "--name-only", "--no-renames", "--diff-filter=AM", `${base}...HEAD`, "--", CHANGES_DIR]).split("\n").filter((f) => isChangePath(f));
+      const titles = records.map((f) => { try { return JSON.parse(fs.readFileSync(path.join(root, f), "utf8")).title; } catch { return null; } }).filter(Boolean);
+      fs.writeFileSync(file, selfReviewPrompt({ base, title: titles.join(" · ") || sh(root, "git", ["log", "-1", "--format=%s"]), records, cases: r.caseNote, line: r.line }));
+      console.log(`올리기 전 검수 지시: ${file} — 새 AI에게 이 파일대로 검수시키고, 지적을 고친 뒤 PR을 여세요.`);
+    } catch (e) { rpOk = false; console.log(`❌ 올리기 전 검수 지시를 못 만듦: ${String(e.message).split("\n")[0]}`); }
+  }
   console.log("PR 본문에 아래 줄을 그대로 붙이세요:");
   console.log(r.line);
-  process.exit(r.ok ? 0 : 1);
+  process.exit(r.ok && rpOk ? 0 : 1);
 }
 
 if (import.meta.url === pathToFileURL(process.argv[1] ?? "").href) main();

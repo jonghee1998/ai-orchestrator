@@ -618,6 +618,15 @@ test("2.79.0 구현 AI 프롬프트는 셸 명령을 하나씩 실행하라고 �
   for (const w of ["`cd`", "`&&`", "파이프", "`tail`", "Read", "Grep", "Write", "--prefix"]) assert.ok(C.IMPL_SHELL_ONE.includes(w), w);
 });
 
+test("2.200.0 [토큰] 구현·수정·시안 프롬프트에 셸 명령 규칙이 두 번 나오지 않는다(두 문단의 허용 목록이 서로 달랐음)", () => {
+  const plan = { goal: "g", steps: [{ id: 1, title: "t", task: "x", done_when: ["d"], stop_if: [], paths: ["src/a.tsx"] }] };
+  for (const p of [C.implementPrompt(plan, 1), C.fixPrompt(plan, 1, { round: 1, maxRetries: 2, findings: [], reviewBodies: [], ciFailed: [] }), C.implementPrompt({ ...plan, kind: "mockup" }, 1)]) {
+    assert.equal(p.split("- 셸 명령은").length - 1, 1);
+    assert.ok(p.includes("`FOO=1 npm …`") && p.includes("`bash -c`"), "환경변수 앞붙임 안내는 남음");
+    assert.equal(p.includes("`package.json` scripts에 넣고"), !p.includes("시안 규칙"), "시안은 package.json을 바꿀 수 없으니 그 안내가 없음");
+  }
+});
+
 test("2.180.0 [시간 절약] 구현·수정 프롬프트가 여러 줄 코드를 실행기에 바로 넘기면 거부된다고 알린다", () => {
   const plan = { goal: "g", steps: [{ id: 1, title: "t", task: "x", done_when: ["npm test 통과"], stop_if: [] }] };
   for (const w of ["`python3 - <<EOF`", "`node <<EOF`", "`python3 -c`", "`node -e`", "테스트로"]) assert.ok(C.IMPL_SHELL_ONE.includes(w), w);
@@ -1511,6 +1520,20 @@ test("2.164.0 [실패] infraRerun: 코드 실패가 섞임·같은 커밋 두 �
   assert.equal(no([]), false); assert.equal(no(null), false);
   assert.equal(no([ck("cancelled", 1, { app: { slug: "vercel" } })]), false, "Actions 검사가 아님");
   for (const id of [0, -1, 1.5, Number.MAX_SAFE_INTEGER + 2, NaN, Infinity, "7", null]) assert.equal(no([ck("cancelled", id)]), false, `번호 ${id}`);
+});
+
+test("2.207.0 [경계·빈 값] setupStepFailed: 첫 실패가 설치·내려받기·준비 단계일 때만, 모르면 아님", () => {
+  const job = (...s) => ({ steps: s.map(([name, conclusion], i) => ({ name, conclusion, number: i + 1 })) });
+  for (const name of ["Playwright 브라우저 설치", "파이썬 패키지 전체 설치 (전체 테스트일 때만)", "Run npm ci", "npm ci", "Set up job", "Run actions/checkout@v4", "Run actions/setup-node@v4", "Post Run actions/cache@v4", "Run npm ci --no-audit", "Install dependencies", "Install Playwright browsers", "Run npx playwright install --with-deps", "Run pnpm install", "Run python3 -m pip install -r requirements.txt", "Run npx playwright install --with-deps chromium", "Run npx playwright install chromium", "Run npx playwright install chromium webkit", "Run bash scripts/orch/pw-install.sh chromium", 'Run bash "$RUNNER_TEMP/orch/pw-install.sh" chromium webkit', "Run npm ci --prefix web", "Install dev and test dependencies", "Install lint and test deps", "Install Chromium", "Run pip3 install -r r.txt", "Run yarn", "Run npx playwright install-deps", "Install dependencies (npm ci)", "검사 도구 설치"]) {
+    assert.equal(C.setupStepFailed(job(["x", "success"], [name, "failure"], ["화면 검사", "skipped"])), true, name);
+  }
+  for (const name of ["화면 검사", "Run npm test", "Run npm ci-check", "Run npm ci && npm run test:db --if-present", "설치 화면 검사", "Set up DB schema", "Set up test database and run migrations", "Install and test", "Install and test packages", "Install, build and test packages", "Install and run Playwright", "Install and unit test packages", "Install and compile packages", "빌드 및 설치", "테스트 후 설치", "Run yarn test", "Install and run tests with playwright", "Run npx playwright install chromium && npx playwright test", "Run npx playwright test", "Run bash scripts/pw-install.sh.test", "Run npm run typecheck", "", null]) assert.equal(C.setupStepFailed(job([name, "failure"])), false, String(name));
+  assert.equal(C.setupStepFailed(job(["화면 검사", "failure"], ["Playwright 브라우저 설치", "failure"])), false, "첫 실패가 코드 검사");
+  assert.equal(C.setupStepFailed({ steps: [{ name: "화면 검사", conclusion: "failure", number: 9 }, { name: "npm ci", conclusion: "failure", number: 3 }] }), true, "순서가 섞여 와도 번호로 봄");
+  for (const v of [null, undefined, {}, { steps: [] }, job(["npm ci", "success"])]) assert.equal(C.setupStepFailed(v), false);
+  const ck = (conclusion, id) => ({ id, name: `c${id}`, status: "completed", conclusion, app: { slug: "github-actions" } });
+  assert.equal(C.infraRerun([ck("failure", 1), ck("cancelled", 2)], [], { head: "h", setupFailed: [1] }).ok, true);
+  assert.equal(C.infraRerun([ck("failure", 1), ck("failure", 2)], [], { head: "h", setupFailed: [1] }).ok, false, "코드 실패가 하나라도 섞임");
 });
 
 // 2.165.0: 실패한 검사 기록의 마지막 부분 고르기(core.ciLogExcerpt·ciLogBlock).

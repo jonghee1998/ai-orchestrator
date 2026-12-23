@@ -207,6 +207,7 @@ function fakeGitHub() {
     if ((m = /^\/commits\/([a-f0-9]+)\/check-runs$/.exec(p))) return json(200, { check_runs: page > 1 ? [] : db.checks[m[1]] ?? [] });
     if ((m = /^\/check-runs\/(\d+)\/annotations$/.exec(p))) return json(200, page > 1 ? [] : db.annotations?.[m[1]] ?? []);   // 2.162.0 tests-needed 판단 알림
     if ((m = /^\/actions\/runs\/(\d+)$/.exec(p)) && db.runInfo?.[m[1]]) return json(200, db.runInfo[m[1]]);   // 2.166.0 작업 실행이 만들어진 때
+    if ((m = /^\/actions\/jobs\/(\d+)$/.exec(p))) { (db.jobReads ??= []).push(Number(m[1])); return db.jobs?.[m[1]] ? json(200, db.jobs[m[1]]) : json(404, { message: "Not Found" }); }   // 2.207.0 실패한 검사의 단계
     if ((m = /^\/actions\/jobs\/(\d+)\/logs$/.exec(p))) {   // 2.165.0 실패한 검사 기록
       const t = db.jobLogs?.[m[1]];
       return t == null ? json(404, { message: "Not Found" }) : new Response(t, { status: 200, headers: { "content-type": "text/plain" } });
@@ -3819,6 +3820,23 @@ test("2.25.0 repeat guard: a second stop for the same reason opens one orch:aler
   });
 });
 
+test("2.207.0 [순서·없음] 취소된 계획이 섞인 반복 알림: 그 뒤 다른 계획 둘이 통과하면 순찰이 닫고, 하나뿐이거나 멈춘 것이 열려 있으면 그대로", async () => {
+  closeOthers();
+  const min = (m) => new Date(Date.now() - m * 60000).toISOString();
+  const mk = (over) => db.newIssue("x", OWNER, over);
+  const a = mk({ state: "closed", labels: [{ name: "orch:cancel" }], created_at: min(300) }), b = mk({ state: "open", labels: [{ name: "orch:blocked" }], created_at: min(290) });
+  const { alertBody } = await import("./repeat-guard.mjs");
+  const al = mk({ labels: [{ name: "orch:alert" }], body: alertBody({ owner: "o", repo: "r", items: [{ key: "k", reason: "작업 실패", runs: [a.number, b.number], first: min(200), last: min(180) }] }) });
+  const ok = (m) => mk({ state: "closed", labels: [{ name: "orch:done" }], created_at: min(m), updated_at: min(1) });
+  ok(250); ok(100);
+  await fire("schedule", {}); assert.equal(db.issues[al.number].state, "open", "멈춘 계획이 열려 있음");
+  db.issues[b.number].state = "closed";
+  await fire("schedule", {}); assert.equal(db.issues[al.number].state, "open", "알림 뒤에 시작해 통과한 계획이 하나뿐(앞서 시작한 것은 안 셈)");
+  ok(50);
+  await fire("schedule", {}); assert.equal(db.issues[al.number].state, "closed");
+  assert.match(db.comments[al.number].at(-1).body, /모두 닫혔고, 그 뒤 다른 계획\(#\d+, #\d+\)이 끝까지 통과해/);
+});
+
 test("2.26.0 keeper: a repository_dispatch (orch-patrol) from the hub keeper runs the same patrol as the schedule", async () => {
   closeOthers();
   const pr = db.newIssue("pm pr", OWNER, { pull_request: {}, labels: [{ name: "orch:pm" }] });
@@ -4767,15 +4785,17 @@ test("2.141.0 화면 시안 먼저: 화면 파일이 바뀐 계획은 CI가 통�
   }
 });
 
-// 2.203.0 재발 방지: 사용자 12-23 "똑같으면 넘어가" — 고치기 전(main) 사진과 고친 뒤 사진이 모든 화면·너비에서 픽셀까지 같으면 사진 확인 없이 반영.
+// 2.210.0 재발 방지: 사용자 12-23 "똑같으면 넘어가" — 고치기 전(main) 사진과 고친 뒤 사진이 모든 화면·너비에서 픽셀까지 같으면 사진 확인 없이 반영.
 // 12-23 ai-teaching #330은 사진 9장이 고치기 전과 픽셀까지 같았는데 확인을 51분 기다렸다. 하나라도 다르거나 앞 사진이 없으면 지금처럼 묻는다.
-test("2.203.0 [시간] 사진이 고치기 전 main과 픽셀까지 같으면 사진 확인 없이 반영하고 기록, 한 장이라도 다르거나 앞 사진이 없으면 지금처럼 물음", async () => {
+test("2.210.0 [시간] 사진이 고치기 전 main과 픽셀까지 같으면 사진 확인 없이 반영하고 기록, 한 장이라도 다르거나 앞 사진이 없으면 지금처럼 물음", async () => {
   closeOthers();
   db.screensRun = true;
   db.impactMap = { uiPaths: ["src/**"] };
   db.finalSha = null; db.compareCommits = null;
   const px = (c) => c.repeat(64);
-  const idx = (pixels, extra = {}) => ({ schema: 1, files: [["home-390.png", "home"], ["home-webkit-360.png", "home"]].map(([name, route], i) => ({ name, route, pixels: pixels[i] })), skipped: [], ...extra });
+  const mod = (filename) => ({ filename, status: "modified", patch: "@@ -1 +1 @@\n-a\n+b" });
+  let changed = [mod("src/text.mjs")];
+  const idx = (pixels, sha) => ({ schema: 1, sha, covers: ["src/text.mjs", "src/a.tsx"], files: [["home-390.png", "home"], ["home-webkit-360.png", "home"]].map(([name, route], i) => ({ name, route, pixels: pixels[i] })), skipped: [] });
   const go = async (tag) => {
     const issue = db.newIssue(plan(1));
     const n = issue.number;
@@ -4789,13 +4809,13 @@ test("2.203.0 [시간] 사진이 고치기 전 main과 픽셀까지 같으면 �
     assert.equal(state(n).screenGate, true);
     return { issue, n, final };
   };
-  const finish = async (final) => { ciPass(final.head.sha); await ciDone(final.number); };
+  const finish = async (final) => { (db.prFiles ??= {})[final.number] = changed; ciPass(final.head.sha); await ciDone(final.number); };
   try {
     db.mergeBase = "ba5e".repeat(10);
     // 같음 → 반영, 기록 댓글, 확인 부탁·라벨 없음, orch:screen-ok는 붙이지 않음
     let { issue, n, final } = await go("c1");
-    (db.shotIndex ??= {})[`pr-${final.number}/${final.head.sha.slice(0, 7)}`] = idx([px("a"), px("b")]);
-    db.shotIndex[`main/${db.mergeBase.slice(0, 7)}`] = idx([px("a"), px("b")]);
+    (db.shotIndex ??= {})[`pr-${final.number}/${final.head.sha.slice(0, 7)}`] = idx([px("a"), px("b")], final.head.sha);
+    db.shotIndex[`main/${db.mergeBase.slice(0, 7)}`] = idx([px("a"), px("b")], db.mergeBase);
     await finish(final);
     assert.ok(final.merged_at, "사진이 같으면 확인 없이 반영");
     assert.ok(db.comments[n].some((c) => /사진이 고치기 전과 같아 확인 없이 넘어갑니다/.test(c.body)), "넘어간 것을 기록");
@@ -4804,13 +4824,13 @@ test("2.203.0 [시간] 사진이 고치기 전 main과 픽셀까지 같으면 �
     assert.equal(state(n).screenSame?.base, db.mergeBase);
     // [경계] 한 장의 픽셀 하나라도 다름 → 지금처럼 묻고 반영하지 않음
     ({ issue, n, final } = await go("c2"));
-    db.shotIndex[`pr-${final.number}/${final.head.sha.slice(0, 7)}`] = idx([px("a"), px("c")]);
+    db.shotIndex[`pr-${final.number}/${final.head.sha.slice(0, 7)}`] = idx([px("a"), px("c")], final.head.sha);
     await finish(final);
     assert.ok(!final.merged_at, "다르면 반영 안 함");
     assert.ok(db.comments[n].some((c) => /화면 시안 확인 필요/.test(c.body)), "다르면 확인 부탁");
     // [없음] 고치기 전 사진이 없음 → 물음
     ({ issue, n, final } = await go("c3"));
-    db.shotIndex[`pr-${final.number}/${final.head.sha.slice(0, 7)}`] = idx([px("a"), px("b")]);
+    db.shotIndex[`pr-${final.number}/${final.head.sha.slice(0, 7)}`] = idx([px("a"), px("b")], final.head.sha);
     db.mergeBase = "0bad".repeat(10);
     await finish(final);
     assert.ok(!final.merged_at, "앞 사진이 없으면 반영 안 함");
@@ -4819,12 +4839,20 @@ test("2.203.0 [시간] 사진이 고치기 전 main과 픽셀까지 같으면 �
     db.mergeBase = "ba5e".repeat(10);
     db.impactMap = { uiPaths: ["src/**"], dataPaths: ["lib/db/**"] };
     ({ issue, n, final } = await go("c4"));
-    db.shotIndex[`pr-${final.number}/${final.head.sha.slice(0, 7)}`] = idx([px("a"), px("b")]);
+    db.shotIndex[`pr-${final.number}/${final.head.sha.slice(0, 7)}`] = idx([px("a"), px("b")], final.head.sha);
     await finish(final);
     assert.ok(!final.merged_at, "자료 저장소는 같아도 반영 안 함");
     assert.ok(db.comments[n].some((c) => /화면 시안 확인 필요/.test(c.body)));
+    // [경로] 바뀐 화면 파일이 찍힌 화면 어디에도 안 나오면(covers에 없음) 사진이 같아도 물음
+    db.impactMap = { uiPaths: ["src/**"] };
+    changed = [mod("src/text.mjs"), mod("src/hidden.tsx")];
+    ({ issue, n, final } = await go("c5"));
+    db.shotIndex[`pr-${final.number}/${final.head.sha.slice(0, 7)}`] = idx([px("a"), px("b")], final.head.sha);
+    await finish(final);
+    assert.ok(!final.merged_at, "사진에 없는 화면이 바뀌면 반영 안 함");
+    assert.ok(db.comments[n].some((c) => /화면 시안 확인 필요/.test(c.body)));
   } finally {
-    db.screensRun = false; db.impactMap = null; db.shotIndex = null; db.mergeBase = null;
+    db.screensRun = false; db.impactMap = null; db.shotIndex = null; db.mergeBase = null; db.prFiles = null;
   }
 });
 
@@ -4872,6 +4900,17 @@ test("2.141.0 순찰 G11: 엔진 밖 PR을 [엔진 밖 작업] Issue에 한 번�
     await fire("schedule", {});
     assert.equal(alerts().length, 1);
     assert.equal(alerts()[0].body, body, "이미 적은 PR은 다시 안 적음");
+    // 2.204.0 [경계·되풀이]: 하나라도 열려 있거나 3일이 안 지났으면 두고, 모두 끝나고 3일 지나면 닫음(퀀트 #572가 4일째 열려 있던 것)
+    const ago = (min) => new Date(Date.now() - min * 60_000).toISOString();
+    alerts()[0].updated_at = ago(4321);
+    await fire("schedule", {});
+    assert.equal(alerts().length, 1, "적힌 PR 하나가 아직 열림");
+    open.state = "closed"; alerts()[0].updated_at = ago(4310);
+    await fire("schedule", {});
+    assert.equal(alerts().length, 1, "3일이 아직 안 지남");
+    alerts()[0].updated_at = ago(4321);
+    await fire("schedule", {});
+    assert.equal(alerts().length, 0, "모두 끝나고 3일 지남 → 닫음");
     for (const i of alerts()) i.state = "closed";
   } finally {
     for (const i of [merged, open, engine]) i.state = "closed";
@@ -5466,7 +5505,7 @@ test("2.164.0 [실패] 화면 시안: screens가 취소로 끝나면 고치지 �
     assert.equal(state(n).status, "reviewing", "고치기로 가지 않음");
     assert.equal(state(n).ciRerunFor, s);
     assert.equal(db.dispatches.length, before, "Claude 고치기 요청 없음");
-    assert.ok(db.comments[n].some((c) => /↻ 시안 PR #\d+의 검사\(screens\)가 코드 실패가 아니라 시간 초과·취소로 끝나/.test(c.body)));
+    assert.ok(db.comments[n].some((c) => /↻ 시안 PR #\d+의 검사\(screens\)가 코드 실패가 아니라 설치 실패·시간 초과·취소로 끝나/.test(c.body)));
     // 다시 돈 검사도 시간 초과면 → 이제는 고치기(무한 반복 안 함)
     db.checks[s] = [{ name: "test", status: "completed", conclusion: "success", html_url: "u" }, infraCheck("timed_out", 9002)];
     await ciDone(pr);
@@ -5513,6 +5552,38 @@ test("2.164.0 [실패] 스텝: 코드 실패(failure)가 하나라도 섞이거�
     assert.equal(state(n).status, "fixing");
     issue.state = "closed";
   }
+});
+
+test("2.207.0 [실패·되풀이] 설치 단계에서 실패한 검사는 고치기 대신 한 번 다시 돌리고, 같은 커밋이 또 그러거나 코드 단계에서 실패했으면 고치기", async () => {
+  const step = (name, conclusion, number) => ({ name, conclusion, number });
+  try {
+    for (const [i, jobs, rerun] of [
+      [1, { 9401: { steps: [step("Set up job", "success", 1), step("Playwright 브라우저 설치", "failure", 6), step("화면 검사", "skipped", 7)] } }, true],
+      [2, { 9402: { steps: [step("Run npm ci", "success", 3), step("화면 검사", "failure", 7)] } }, false],
+      [3, {}, false],   // 단계를 못 읽음
+    ]) {
+      closeOthers();
+      db.reruns = []; db.jobs = jobs;
+      const issue = db.newIssue(plan(1)), n = issue.number;
+      await goAgain(issue);
+      const s = `d7e${i}`.repeat(10);
+      db.refs[C.stepBranch(n, 1)] = s;
+      await publish(n, "implement", 1);
+      const pr = state(n).pr;
+      db.checks[s] = [infraCheck("success", 9400, "test"), infraCheck("failure", 9400 + i), ...(i === 1 ? [infraCheck("failure", 9499, "engine / work")] : [])];   // 엔진 자기 검사 실패는 안 셈
+      await codexSays(pr, s, "completed", false);
+      assert.deepEqual(db.reruns, rerun ? [9400 + i] : []);
+      assert.equal(state(n).status, rerun ? "reviewing" : "fixing");
+      if (rerun) {
+        assert.ok(db.comments[n].some((c) => /코드 실패가 아니라 설치 실패·시간 초과·취소로 끝나 한 번 다시/.test(c.body)));
+        db.jobReads = [];
+        await ciDone(pr);
+        assert.deepEqual(db.reruns, [9401], "같은 커밋은 한 번만"); assert.deepEqual(db.jobReads, [], "이미 다시 돌린 커밋은 단계도 안 읽음");
+        assert.equal(state(n).status, "fixing");
+      }
+      issue.state = "closed";
+    }
+  } finally { db.jobs = null; db.reruns = []; }
 });
 
 test("2.164.0 [실패] 다시 돌리기 요청이 거절되면(권한 없음) 지금처럼 고치기로 감", async () => {

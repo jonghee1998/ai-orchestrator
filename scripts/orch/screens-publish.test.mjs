@@ -69,7 +69,7 @@ test("2.153.0 이름: 공백·한글·경로(../, /, \\)·숨김·아주 긴 이
 test("2.153.0 폴더·index.json 형식(schema 1): pr-<번호>/<커밋 7자>, 파일마다 경로·브라우저·폭·화면·크기", () => {
   assert.equal(P.shotDir(12, SHA), "pr-12/0123456");
   assert.equal(P.shotDir(1, "ABCDEF1"), "pr-1/abcdef1");
-  assert.equal(P.shotDir(0, SHA), "main/0123456", "2.203.0: pr 0은 main 묶음");
+  assert.equal(P.shotDir(0, SHA), "main/0123456", "2.210.0: pr 0은 main 묶음");
   for (const [pr, sha] of [[-1, SHA], [1.5, SHA], ["3", SHA], [Number.MAX_SAFE_INTEGER + 2, SHA], [1, "abc"], [1, "../../x"], [1, "g".repeat(40)], [1, null]])
     assert.throws(() => P.shotDir(pr, sha), undefined, `${pr} ${sha}`);
   const { files } = P.selectShots([e("home-webkit-390.png", 10), e("home-390.png", 20)]);
@@ -401,8 +401,8 @@ test("2.184.0 실제 올리기: 0장 묶음은 index.json(빠진 이유)만 올�
   } finally { r.done(); }
 });
 
-// 2.203.0 재발 방지: main push CI 사진도 main 묶음으로 올려 최종 PR이 고치기 전 사진과 픽셀로 비교한다(사진이 같으면 확인 없이 넘어감).
-test("2.203.0 main 묶음: push·기본 갈래일 때만, 정리는 main 최근 6개, index에 픽셀 지문(64자만)", () => {
+// 2.210.0 재발 방지: main push CI 사진도 main 묶음으로 올려 최종 PR이 고치기 전 사진과 픽셀로 비교한다(사진이 같으면 확인 없이 넘어감).
+test("2.210.0 main 묶음: push·기본 갈래일 때만, 정리는 main 최근 6개, index에 픽셀 지문(64자만)", () => {
   assert.equal(P.mainPush({ SCREENS_EVENT: "push", SCREENS_BRANCH: "main" }), true);
   assert.equal(P.mainPush({ SCREENS_EVENT: "push", SCREENS_BRANCH: "trunk", SCREENS_DEFAULT_BRANCH: "trunk" }), true);
   assert.equal(P.mainPush({ SCREENS_EVENT: "push", SCREENS_BRANCH: "orch/run-1" }), false, "다른 갈래 push");

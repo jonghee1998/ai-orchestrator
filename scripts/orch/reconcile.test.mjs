@@ -180,7 +180,7 @@ const CASES = {
          assert.ok(rules(reconcileRepo({ alertOpen: true })).includes("G8:alertSettle"), "자동 모드와 무관");
          const al = { body: alertBody({ owner: "o", repo: "r", items: [{ key: "k", reason: "검증 3회 연속 실패", runs: [287, 290], first: ago(60), last: ago(30) }] }) };
          const done = (n) => ({ number: n, state: "closed", labels: [{ name: C.LABELS.done }] });
-         assert.deepEqual(alertSettled(al, { 287: done(287), 290: done(290) }), { close: true, runs: [287, 290] });
+         assert.deepEqual([alertSettled(al, { 287: done(287), 290: done(290) })].map((s) => [s.close, s.runs, s.proof]), [[true, [287, 290], null]]);
          assert.match(SETTLED_NOTE([287]), /#287.*끝까지 통과.*다시 열려요/);
        },
        () => {
@@ -544,4 +544,24 @@ test("2.189.0 화면 확인 부탁 뒤 사진 기다림 한도: 딱 그 시각·
   assert.equal(screenPhotosOverdue("깨진 값", now), true);
   assert.equal(screenPhotosOverdue("+275760-09-13T00:00:00.000Z", now), false, "아주 큰 시각(미래)은 아직");
   assert.equal(screenPhotosOverdue("-271821-04-20T00:00:00.000Z", now), true, "아주 작은 시각");
+});
+
+test("2.207.0 [경계·빈 값] alertSettled: 마지막 반복 시각이 없거나 깨졌거나 아주 큰 값이면 안 닫고, 같은 시각에 시작한 계획은 안 셈", () => {
+  const T = "2026-12-20T00:00:00.000Z", al = (last) => ({ body: alertBody({ owner: "o", repo: "r", items: [{ key: "k", reason: "x", runs: [1], first: T, last }] }) });
+  const done = (number, created_at, o = {}) => ({ number, state: "closed", labels: [{ name: C.LABELS.done }], created_at, ...o }), later = "2026-12-20T00:00:01Z";
+  const ask = (last, list) => alertSettled(al(last), { 1: { state: "closed", labels: [] } }, list, []).close;
+  assert.equal(ask(T, [done(2, later), done(3, later)]), true);
+  assert.equal(ask(T, [done(2, later), done(3, T)]), false, "딱 같은 시각");
+  assert.equal(ask(T, [done(2, later), done(1, later)]), false, "알림에 적힌 계획 자신은 안 셈");
+  assert.equal(ask(T, [done(2, later), done(3, later, { pull_request: {} })]), false, "PR은 안 셈");
+  assert.equal(ask(T, [done(2, later), done(3, null)]), false); assert.equal(ask(T, null), false); assert.equal(ask(T, []), false);
+  const two = [done(2, later), done(3, later)];
+  const st = (reason) => [{ number: 9, state: "open", body: C.stateMarker({ v: 1, status: "blocked", blocks: [{ key: reason, at: later }] }) }];
+  const one = { 1: { state: "closed", labels: [] } };
+  assert.equal(alertSettled(al(T), one, two, st("k")).close, false, "같은 이유로 멈춘 run이 열려 있음(24시간 넘은 뒤 한 번)");
+  assert.equal(alertSettled(al(T), one, two, st("다른 이유")).close, true);
+  const was = (...keys) => [{ number: 9, state: "open", body: C.stateMarker({ v: 1, status: "blocked", blocks: keys.map((key) => ({ key, at: later })) }) }];
+  assert.equal(alertSettled(al(T), one, two, was("k", "j")).close, true, "옛 기록만 같고 지금은 다른 이유로 멈춤"); assert.equal(alertSettled(al(T), one, two, was("j", "k")).close, false);
+  assert.equal(alertSettled(al(T), one, two, null).close, false, "멈춘 목록을 못 읽음");
+  for (const last of ["", "어제", "999999-01-01T00:00:00Z", "+275760-09-13T00:00:00.000Z"]) assert.equal(ask(last, [done(2, later), done(3, later)]), false, last);
 });

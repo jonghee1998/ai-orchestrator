@@ -1,4 +1,4 @@
-// 엔진 2.203.0: PNG 사진의 '보이는 픽셀'만으로 지문을 만든다 — 같은 화면을 다른 때 찍으면 파일 바이트(압축·메타 정보)는 달라도
+// 엔진 2.210.0: PNG 사진의 '보이는 픽셀'만으로 지문을 만든다 — 같은 화면을 다른 때 찍으면 파일 바이트(압축·메타 정보)는 달라도
 // 픽셀은 같다(12-23 ai-teaching #333 대 #329: 9장 모두 파일 해시는 다르고 픽셀은 같음). '사진이 main과 같으면 확인 없이 넘어감'이 쓴다.
 // 외부 패키지 없이 node:zlib만. 지원: 8비트 회색·RGB·회색+알파·RGBA, 인터레이스 없음(Playwright·WebKit 스크린샷 모양).
 // 그 밖이면 null(같다고 보지 않음 — 비교하는 쪽이 사람에게 묻는다).
@@ -30,9 +30,9 @@ export function pixelDigest(buf) {
     const depth = ihdr[8], color = ihdr[9], interlace = ihdr[12];
     const ch = CHANNELS[color];
     if (!ch || depth !== 8 || interlace !== 0 || !width || !height || width * height > MAX_PIXELS) return null;
-    const raw = zlib.inflateSync(Buffer.concat(idat));
     const bpp = ch, stride = width * bpp;
-    if (raw.length < (stride + 1) * height) return null;
+    const raw = zlib.inflateSync(Buffer.concat(idat), { maxOutputLength: (stride + 1) * height + 1 });   // 머리말이 말한 크기보다 크게 풀리면 던짐 → null
+    if (raw.length !== (stride + 1) * height) return null;
     const out = Buffer.alloc(stride * height);
     let prev = Buffer.alloc(stride);
     for (let y = 0; y < height; y++) {

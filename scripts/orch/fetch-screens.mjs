@@ -30,7 +30,7 @@ export function parseArgs(argv, { root = DEFAULT_ROOT } = {}) {
   if (!repo || !prText) return { error: "쓰는 법: fetch-screens.mjs <owner/repo> <PR 번호> [저장 폴더] [--sha <커밋>]" };
   if (pos.length > 3) return { error: `인자가 너무 많음: ${pos.slice(3).join(" ")}` };
   if (!/^[\w.-]+\/[\w.-]+$/.test(repo) || repo.split("/").some((x) => x === "." || x === "..")) return { error: `저장소 형식 아님(owner/repo): ${repo}` };
-  // 2.203.0: 'main'은 main 묶음(main push CI 사진, pr 0)
+  // 2.210.0: 'main'은 main 묶음(main push CI 사진, pr 0)
   if (prText !== "main" && (!/^\d{1,9}$/.test(prText) || Number(prText) < 1)) return { error: `PR 번호 형식 아님: ${prText}` };
   if (sha != null && !/^[0-9a-f]{7,40}$/i.test(sha)) return { error: `--sha 형식 아님(16진수 7~40자): ${sha}` };
   const pr = prText === "main" ? 0 : Number(prText);

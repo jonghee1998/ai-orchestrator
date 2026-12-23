@@ -33,6 +33,8 @@ export const TIMERS = Object.freeze({
   planQuickWindowMin: 1440, // G7(2.156.0): 빠른 다시 부르기 횟수를 세는 창(하루)
   missedGoMin: 10,        // G10(2.139.0): orch:go가 붙은 채 이만큼 그대로면 시작 이벤트를 놓친 것 — 순찰이 대신 시작
   outsideWindowMin: 1440, // G11(2.141.0): 엔진 밖 PR은 순찰마다 지난 하루를 본다(순찰이 몇 시간 빠져도 놓치지 않게)
+  outsideCloseMin: 4320,  // G11(2.204.0): 적힌 PR이 모두 끝나고 3일 동안 새로 적힌 것이 없으면 알림을 닫음
+  patrolJudgeMin: 120,    // 2.204.0: 일시정지가 풀린 지 이만큼 안 됐으면 순찰이 적다고 말하지 않음(건강검진·주간 회고, pause-log.mjs)
   screenPhotoWaitMin: 45, // 2.189.0: 화면 확인 부탁 뒤 사진 묶음이 이만큼 안 올라오면(올리는 중 그대로) 확인 대기로 main 합치기를 미루지 않음
 });
 /** G7: 멈춘 자동 계획을 다시 부르는 횟수. 넘으면 닫고 새 계획(plan-next)에 맡긴다. */
@@ -74,9 +76,9 @@ export const RULES = Object.freeze([
   { id: "G5", status: "-", when: "순찰마다, BOT_PAT이 있으면(2.23.7)", then: "빠진 설정 점검(Secret·main 보호 규칙·엔진 라벨), 라벨은 만들고 나머지는 고칠 곳 링크와 함께 orch:setup Issue 하나, 고치면 닫음" },
   { id: "G6", status: "-", when: "허브에서만, 일시정지가 아니면(2.26.0)", then: "순찰 지킴이(keeper.yml)가 돌거나 기다리는 중이 아니면 띄움" },
   { id: "G7", status: "-", when: `자동 모드(일시정지가 아닐 때), 시작 전 자동 계획([plan])이 ${TIMERS.planIdleMin}분째 변화 없음(2.63.0). 마지막 감사·수정 실행이 실패·취소·건너뜀이면 ${TIMERS.planRunFailMin}분(2.156.0)`, then: `마지막 감사대로 다시 부름(감사·수정·시작, ${PLAN_RETRY_MAX}번까지). 실패·건너뜀 뒤 빠른 다시 부르기는 하루 ${PLAN_QUICK_MAX}번까지(넘으면 한 번 알리고 ${TIMERS.planIdleMin}분 규칙). 그래도 멈추거나 ${TIMERS.planStaleMin / 60}시간 넘으면 닫고 다음 계획 쓰기. PM 자동 수정이 고친 계획을 쓰지 못했으면 ${TIMERS.planReviseFailMin}분 뒤 바로 닫음(2.82.1)` },
-  { id: "G8", status: "-", when: "열린 반복 알림(orch:alert)에 적힌 run이 모두 끝까지 통과(orch:done)(2.88.0)", then: "알림을 닫음(원인이 고쳐진 것 — 같은 이유로 또 멈추면 다시 열림)" },
+  { id: "G8", status: "-", when: "열린 반복 알림(orch:alert)에 적힌 run이 모두 끝까지 통과(orch:done)(2.88.0). 취소가 섞였으면 그 뒤 다른 run 2개가 통과하고 같은 이유로 멈춘 run이 없을 때(2.207.0)", then: "알림을 닫음(원인이 고쳐진 것 — 같은 이유로 또 멈추면 다시 열림)" },
   { id: "G10", status: "-", when: `순찰마다, 일시정지·주간 잠금이 아니면: 열린 [plan]에 소유자가 붙인 orch:go가 ${TIMERS.missedGoMin}분째 그대로(2.139.0)`, then: "시작 이벤트(라벨 붙임)를 처리할 실행이 엔진 내려받기 403 등으로 실패한 것 — 순찰이 대신 시작(자동 모드와 무관, 사람이 붙인 라벨도)" },
-  { id: "G11", status: "-", when: "순찰마다, BOT_PAT이 있으면: 지난 하루 열렸거나 반영된 PR 중 갈래가 orch/도 아니고 orch:pm 라벨도 없는 것(봇 제외)(2.141.0)", then: "[엔진 밖 작업] Issue(orch:outside) 하나에 적고, 열린 것은 orch:pm을 붙여 pm-merge 규칙(재발 방지·CI·검수·화면 시안)을 따르게 함" },
+  { id: "G11", status: "-", when: "순찰마다, BOT_PAT이 있으면: 지난 하루 열렸거나 반영된 PR 중 갈래가 orch/도 아니고 orch:pm 라벨도 없는 것(봇 제외)(2.141.0)", then: "[엔진 밖 작업] Issue(orch:outside) 하나에 적고, 열린 것은 orch:pm을 붙여 pm-merge 규칙(재발 방지·CI·검수·화면 시안)을 따르게 함. 적힌 PR이 모두 끝나고 3일 동안 새로 없으면 닫음(2.204.0)" },
   { id: "G9", status: "-", when: "순찰마다, BOT_PAT이 있으면: 끝난 계획(닫힘·orch:done)인데 본문 진행 표시가 '완료'가 아니거나(2.97.0) 진행 칸이 빈 채(2.98.4)", then: "본문 진행 표시를 '완료'로 맞추고 남은 진행·중단 라벨을 뗌(ai-teaching #190처럼 '중단'이 남아 상황판이 멈춘 계획으로 보이던 것)" },
 ]);
 
@@ -405,6 +407,12 @@ function planAct({ reviews, hash, next, roundsLeft }) {
  */
 export const PM_REVISE_MARK = "<!-- orch:pm-auto -->";
 export function reviseNoted(comments, owner, round) {
-  if (!owner || !Number.isInteger(round)) return false;
-  return (comments ?? []).some((c) => c?.user?.login === owner && String(c.body ?? "").split("\n")[0].trim() === `${PM_REVISE_MARK} round:${round}`);
+  return reviseNote(comments, owner, round) != null;
+}
+/** 2.200.0: 그 라운드 지적을 어떻게 반영했는지 적은 소유자 댓글 본문(표식·제목·끝 안내 뺌). 없으면 null. 여러 개면 마지막. */
+export function reviseNote(comments, owner, round) {
+  if (!owner || !Number.isInteger(round)) return null;
+  const c = (comments ?? []).findLast((x) => x?.user?.login === owner && String(x.body ?? "").split("\n")[0].trim() === `${PM_REVISE_MARK} round:${round}`);
+  if (!c) return null;
+  return String(c.body).split("\n").slice(1).filter((l) => !/^### 🤖 PM 자동 반영|^_.*_$/.test(l.trim())).join("\n").trim();
 }

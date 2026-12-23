@@ -78,7 +78,7 @@ test("2.141.0 PM PR 화면 시안: 화면 파일을 바꾼 PR은 확인 전 합�
 
 test("2.141.0 계획 최종 PR 화면 시안: 자동 모드여도 합치기 바로 앞에서 확인을 봄", () => {
   const src = fs.readFileSync(path.join(HERE, "main.mjs"), "utf8");
-  const gate = src.indexOf("if ((st.screenGate || (await screenGateNow(pr))) && !(await screenOkFor(run.n, pr, st)) && !(await samePhotosPass(run, pr, photosSha, photosPr))) return askScreen(run, pr, photosSha, photosPr);");   // 2.189.0: 지문 비교용 st. 2.143.3: 시안 사진 커밋을 같이 넘김(2.153.0: 사진을 찍은 스텝 PR 번호도). 2.203.0: 사진이 main과 같으면 넘어감
+  const gate = src.indexOf("if ((st.screenGate || (await screenGateNow(pr))) && !(await screenOkFor(run.n, pr, st)) && !(await samePhotosPass(run, pr, photosSha, photosPr))) return askScreen(run, pr, photosSha, photosPr);");   // 2.189.0: 지문 비교용 st. 2.143.3: 시안 사진 커밋을 같이 넘김(2.153.0: 사진을 찍은 스텝 PR 번호도). 2.210.0: 사진이 main과 같으면 넘어감
   const merge = src.indexOf("await gh().put(`/pulls/${pr.number}/merge`", gate);
   assert.ok(gate > 0 && merge > gate && merge - gate < 400, "합치기 바로 앞");
   assert.match(src, /const screenGate = screenGateFiles\(files\.map\(\(f\) => f\.filename\), await readMainImpactMap\(\), await hasScreensOnMain\(\)\)/);
@@ -292,12 +292,16 @@ test("2.189.0 부탁 글의 사진 줄 표시 읽기(사진 묶음이 정리된 
   assert.equal(askPhotoMark(null, sha), null);
 });
 
-// 2.203.0 재발 방지: 사진이 고치기 전 main과 같으면 확인 없이 넘어감(사용자 12-23 "똑같으면 넘어가"). 규칙을 느슨하게 만들면 아래가 실패한다.
-test("2.203.0 samePhotosVerdict: 모든 화면·너비가 픽셀까지 같을 때만 넘어가고, 하나라도 아니면 묻는다", () => {
+// 2.210.0 재발 방지: 사진이 고치기 전 main과 같으면 확인 없이 넘어감(사용자 12-23 "똑같으면 넘어가"). 규칙을 느슨하게 만들면 아래가 실패한다.
+test("2.210.0 samePhotosVerdict: 모든 화면·너비가 픽셀까지 같을 때만 넘어가고, 하나라도 아니면 묻는다", () => {
   const px = (c) => c.repeat(64);
-  const shots = (list, extra = {}) => ({ files: list.map(([name, route, pixels, cropped]) => ({ name, route, pixels, ...(cropped ? { cropped } : {}) })), skipped: [], ...extra });
+  const HS = "a1".repeat(20), BS = "b2".repeat(20);
+  const COVERS = ["app/page.tsx", "app/start/StartSurvey.tsx", "components/AiSheet.tsx"];
+  const shots = (list, extra = {}) => ({ sha: HS, covers: COVERS, files: list.map(([name, route, pixels, cropped]) => ({ name, route, pixels, ...(cropped ? { cropped } : {}) })), skipped: [], ...extra });
   const same = [["home-390.png", "home", px("a")], ["home-webkit-360.png", "home", px("b")], ["start-390.png", "start", px("c")]];
-  const v = (head, base, files = ["components/AiSheet.tsx"], impact = null) => samePhotosVerdict({ head, base, files, impact });
+  const UI = { uiPaths: ["app/**/*.tsx", "app/**/*.css", "components/**"] };
+  const ch = (filename, patch = "@@ -1 +1 @@\n-  a\n+  b") => ({ filename, patch });
+  const v = (head, base, files = ["components/AiSheet.tsx"], impact = {}) => samePhotosVerdict({ head, base: base && { ...base, sha: BS }, headSha: HS, baseSha: BS, files: files.map((f) => (typeof f === "string" ? ch(f) : f)), impact: { ...UI, ...impact } });
   assert.deepEqual(v(shots(same), shots(same)), { ok: true, why: "사진 3장이 모두 main과 같음" });
   // [경계] 픽셀 하나라도 다름(지문이 다름)
   assert.equal(v(shots([...same.slice(0, 2), ["start-390.png", "start", px("d")]]), shots(same)).ok, false);
@@ -321,17 +325,22 @@ test("2.203.0 samePhotosVerdict: 모든 화면·너비가 픽셀까지 같을 �
   assert.equal(v(shots(same), shots(same), ["components/AiSheet.tsx"], { dataPaths: ["lib/db/**"], screensSameSkip: true }).ok, true);
   assert.equal(v(shots(same), shots(same), ["components/AiSheet.tsx"], { screensSameSkip: false }).ok, false);
   assert.equal(v(shots(same), shots(same), ["app/stock/[code]/StockCard.tsx"], { screensSameNeedLook: ["app/stock/**"] }).ok, false, "사진에 안 나오는 화면");
-  // 바뀐 page 파일의 화면이 사진 목록에 있어야 함('/'는 home, [동적] 칸은 아무 글자)
-  assert.equal(v(shots(same), shots(same), ["app/page.tsx"]).ok, true, "/ → home");
-  assert.equal(v(shots(same), shots(same), ["app/start/page.tsx"]).ok, true, "/start → start");
-  assert.equal(v(shots(same), shots(same), ["app/glossary/page.tsx"]).ok, false, "사진 목록에 없는 화면");
-  const dyn = [["stock-005930-390.png", "stock-005930", px("f")]];
-  assert.equal(v(shots(dyn), shots(dyn), ["app/stock/[code]/page.tsx"]).ok, true, "[동적] 칸");
-  assert.equal(v(shots(dyn), shots(dyn), ["app/(group)/stock/[code]/page.tsx"]).ok, true, "(그룹) 폴더는 뺌");
-  assert.equal(v(shots(dyn), shots(dyn), ["app/stocks/page.tsx"]).ok, false, "이름 앞부분만 같은 다른 화면(stocks ≠ stock-…)");
+  // 바뀐 화면 파일은 모두 사진에 실제로 나오는 것이어야 함(covers)
+  const same1 = (files) => v(shots(same), shots(same), files).ok;
+  assert.equal(same1(["app/page.tsx", "app/start/StartSurvey.tsx", "lib/learner.ts", "docs/x.md"]), true, "사진에 나오는 화면 파일 + 화면 밖 파일");
+  for (const f of ["app/glossary/page.tsx", "components/OnlyProgress.tsx", "app/layout.tsx", "app/globals.css"]) assert.equal(same1(["app/page.tsx", f]), false, `사진으로 알 수 없음: ${f}`);
+  assert.equal(v(shots(same, { covers: undefined }), shots(same)).ok, false, "[없음] 목록 없는 옛 묶음");
+  assert.equal(v(shots(same), shots(same), []).ok, false, "[빈 값] 바뀐 파일을 모름");
+  // 넓은 화면 전용 모양을 바꾸면 폰 사진으로 알 수 없음 — 바뀐 줄만 봄
+  for (const line of ['+ <div className="p-2 md:grid">', "- <a className='max-lg:hidden'>", "+ const w = window.innerWidth;", "+ `lg:flex`"]) assert.equal(same1([ch("app/page.tsx", `@@ -1 +1 @@\n${line}`)]), false, line);
+  for (const line of ['  <div className="md:grid">', '+ <p>form: a</p>', '+ const xl = 1;']) assert.equal(same1([ch("app/page.tsx", `@@ -1 +1 @@\n${line}`)]), true, line);
+  assert.equal(same1([{ filename: "app/page.tsx" }]), false, "[잘림] 바뀐 내용(patch)이 없음");
+  // 묶음에 적힌 커밋이 기대한 커밋과 다름(앞 7자만 같은 폴더)
+  assert.equal(samePhotosVerdict({ head: shots(same), base: shots(same, { sha: BS.slice(0, 7) + "0".repeat(33) }), headSha: HS, baseSha: BS, files: [ch("app/page.tsx")], impact: UI }).ok, false);
+  assert.equal(samePhotosVerdict({ head: shots(same), base: shots(same, { sha: BS }), files: [ch("app/page.tsx")], impact: UI }).ok, false, "기대한 커밋을 모름");
 });
 
-test("2.203.0 넘어간 기록 글: 커밋 표식, 비교한 main 커밋, 확인 라벨을 붙이지 않았다는 말", () => {
+test("2.210.0 넘어간 기록 글: 커밋 표식, 비교한 main 커밋, 확인 라벨을 붙이지 않았다는 말", () => {
   const t = samePhotosText({ sha: "A".repeat(40), baseSha: "b".repeat(40), count: 9, files: ["app/start/StartSurvey.tsx"] });
   assert.ok(t.startsWith(samePhotosMark("a".repeat(40))));
   assert.match(t, /사진 9장이 고치기 전 main\(`bbbbbbb`\) 사진과 모든 화면·모든 너비에서 픽셀까지 같아요/);

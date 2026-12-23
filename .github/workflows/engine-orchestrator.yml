@@ -106,7 +106,7 @@ jobs:
   # 2.153.0: 화면 사진(폰 폭)을 이 저장소의 갈래 orch-screens에 올린다 — PM 작업 환경은 artifact(blob 주소)를 못 받지만 contents API는 읽는다.
   # 'ci'가 끝나면 그 실행의 screens artifact(자료: PNG)만 받아 엔진 screens-publish.mjs가 고르고 올린다. PR 코드는 받지도 돌리지도 않는다.
   # 권한: GITHUB_TOKEN은 읽기만(artifact 받기 actions: read, PR 찾기 pull-requests: read). 갈래 쓰기는 엔진이 원래 쓰는 BOT_PAT을 올리는 단계 하나에만.
-  # 같은 저장소 PR만(포크 PR은 조건에서 뺌). 2.203.0: 기본 갈래(main) push CI의 사진도 main 묶음으로 올린다. 호출 파일(orchestrator.yml)이 이미 주는 권한 안이라 프로젝트마다 고칠 것 없음.
+  # 같은 저장소 PR만(포크 PR은 조건에서 뺌). 2.210.0: 기본 갈래(main) push CI의 사진도 main 묶음으로 올린다. 호출 파일(orchestrator.yml)이 이미 주는 권한 안이라 프로젝트마다 고칠 것 없음.
   # 동시 실행 그룹을 두지 않는다(그룹은 기다리는 실행 하나만 남겨 다른 PR 사진을 버림) — 겹치면 스크립트가 다시 받아 다시 올림(force-with-lease).
   screens-publish:
     if: >-
@@ -154,7 +154,7 @@ jobs:
           SCREENS_PR: ${{ github.event.workflow_run.pull_requests[0].number }}
           SCREENS_SHA: ${{ github.event.workflow_run.head_sha }}
           SCREENS_RUN: ${{ github.event.workflow_run.id }}
-          # 2.203.0: main에 반영된 커밋의 CI 사진은 main 묶음으로(최종 PR이 고치기 전 사진으로 비교 — 같으면 사진 확인 없이 넘어감)
+          # 2.210.0: main에 반영된 커밋의 CI 사진은 main 묶음으로(최종 PR이 고치기 전 사진으로 비교 — 같으면 사진 확인 없이 넘어감)
           SCREENS_EVENT: ${{ github.event.workflow_run.event }}
           SCREENS_BRANCH: ${{ github.event.workflow_run.head_branch }}
           SCREENS_DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
