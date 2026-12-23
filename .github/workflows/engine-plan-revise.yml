@@ -118,13 +118,13 @@ jobs:
           retention-days: 30
           if-no-files-found: ignore
       - name: codex CLI 0.177.1 (cache)
-        if: steps.prep.outputs.skip == 'false' && (env.ORCH_GATE_CODEX || vars.ORCH_CODEX) != 'off' && (env.ORCH_GATE_CODEX_DEV || vars.ORCH_CODEX_DEV) != 'off'
+        if: steps.prep.outputs.skip == 'false' && steps.prep.outputs.codex == 'true'
         uses: actions/cache@v4
         with:
           path: ~/.orch-cli/codex
           key: orch-cli-codex-0.177.1-${{ runner.os }}-${{ runner.arch }}
       - name: codex CLI 0.177.1 (install if not cached)
-        if: steps.prep.outputs.skip == 'false' && (env.ORCH_GATE_CODEX || vars.ORCH_CODEX) != 'off' && (env.ORCH_GATE_CODEX_DEV || vars.ORCH_CODEX_DEV) != 'off'
+        if: steps.prep.outputs.skip == 'false' && steps.prep.outputs.codex == 'true'
         env:
           CLI_VERSION: '0.177.1'
         run: |
@@ -132,20 +132,20 @@ jobs:
           echo "$HOME/.orch-cli/codex/bin" >> "$GITHUB_PATH"
       - name: Codex login lock
         id: codexlock
-        if: steps.prep.outputs.skip == 'false' && (env.ORCH_GATE_CODEX || vars.ORCH_CODEX) != 'off' && (env.ORCH_GATE_CODEX_DEV || vars.ORCH_CODEX_DEV) != 'off'
+        if: steps.prep.outputs.skip == 'false' && steps.prep.outputs.codex == 'true'
         run: node "$RUNNER_TEMP/orch/codex-lock.mjs" acquire
         env:
           BOT_PAT: ${{ secrets.BOT_PAT }}
           WAIT_MIN: '10'
       - name: Restore encrypted Codex login
-        if: steps.prep.outputs.skip == 'false' && (env.ORCH_GATE_CODEX || vars.ORCH_CODEX) != 'off' && (env.ORCH_GATE_CODEX_DEV || vars.ORCH_CODEX_DEV) != 'off' && steps.codexlock.outputs.held == 'true'
+        if: steps.prep.outputs.skip == 'false' && steps.prep.outputs.codex == 'true' && steps.codexlock.outputs.held == 'true'
         uses: actions/cache/restore@v4
         with:
           path: ~/.orch/codex-auth.enc
           key: codex-auth-latest
           restore-keys: codex-auth-
       - name: Unlock Codex login
-        if: steps.prep.outputs.skip == 'false' && (env.ORCH_GATE_CODEX || vars.ORCH_CODEX) != 'off' && (env.ORCH_GATE_CODEX_DEV || vars.ORCH_CODEX_DEV) != 'off'
+        if: steps.prep.outputs.skip == 'false' && steps.prep.outputs.codex == 'true'
         continue-on-error: true
         env:
           CODEX_AUTH_KEY: ${{ secrets.CODEX_AUTH_KEY }}
@@ -156,9 +156,9 @@ jobs:
           mkdir -p ~/.codex
           openssl enc -d -aes-256-cbc -pbkdf2 -iter 200000 -pass env:CODEX_AUTH_KEY -in ~/.orch/codex-auth.enc -out ~/.codex/auth.json 2>/dev/null || { rm -f ~/.codex/auth.json; exit 0; }
           sha256sum ~/.codex/auth.json | cut -c1-64 > "$RUNNER_TEMP/codex-before"
-      # ---- Claude wrote nothing (usage limit / error): Codex does the same job with the same prompt.
+      # ---- Claude wrote nothing (usage limit / error): Codex does the same job with the same prompt (Claude의 셸 명령 규칙만 뺌).
       - name: Codex PM fallback
-        if: steps.prep.outputs.skip == 'false' && (env.ORCH_GATE_CODEX || vars.ORCH_CODEX) != 'off' && (env.ORCH_GATE_CODEX_DEV || vars.ORCH_CODEX_DEV) != 'off'
+        if: steps.prep.outputs.skip == 'false' && steps.prep.outputs.codex == 'true'
         continue-on-error: true
         run: |
           if [ -f .orch/PLAN_REVISED.json ] || [ -f .orch/PLAN_ALREADY_DONE.md ]; then echo "Claude 결과 있음"; exit 0; fi

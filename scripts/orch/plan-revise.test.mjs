@@ -277,7 +277,6 @@ test("2.213.0 [없음·실패·되풀이] 결과 파일 없이 끝난 계획 고
   assert.equal(emptyRun({ text: "", transcript: limited, mode: "" }), false, "한도");
   for (const transcript of ["", null, undefined]) assert.equal(emptyRun({ text: "", transcript, mode: "" }), false, "AI가 안 돎");
   for (const mode of ["again", "whole"]) assert.equal(emptyRun({ text: "", transcript: ran, mode }), false, mode);
-  assert.match(revisePrompt({ plan: PLAN, review: { round: 1, findings: [] }, final: false }), /스크립트\(python3·node·`cat >`\)로 만들려고 하면 막혀서/);
 });
 
 test("2.213.0 [경로·순서] publish 실제 실행: 결과가 없으면 again으로 다시 부르고 댓글을 달지 않음, 그 실행도 없으면 멈췄다고 알림, 다시 부르기가 거절되면 예전처럼 알림", async () => {

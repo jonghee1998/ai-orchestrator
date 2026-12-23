@@ -2,10 +2,10 @@ import "./test-env.mjs";   // 2.186.0: node --test로 이 파일만 돌려도 �
 import test from "node:test";
 import assert from "node:assert/strict";
 import * as C from "./core.mjs";
-import { reasonClues, todoMarks, handoffRule, HANDOFF_MAX, HANDOFF_ARCHIVE, sourceKey, retryAt, failCoolMin, gate, parkedSection, parseNextPlan, humanBody, openTodos, humanSection, parseHumanDone, todoKey, BOT_TODO_RE, readNextState, codexPrompt, claudePrompt, PLAN_MARK, DEFAULT_DAILY_CAP, TITLE_MAX, shortTitle, openPrInfo, openPrSection, OPEN_PR_MAX, MINOR_ONLY_NONE, MINOR_REST_H, MINOR_RULE, CLASS_SWEEP_RULE, FAILURE_FIRST_RULE, FAILURE_LABELS, failureIssueInfo, failureSection } from "./plan-next.mjs";
+import { healthReds, claudeLimit, reasonClues, todoMarks, handoffRule, HANDOFF_MAX, HANDOFF_ARCHIVE, sourceKey, retryAt, failCoolMin, gate, parkedSection, parseNextPlan, humanBody, openTodos, humanSection, parseHumanDone, todoKey, BOT_TODO_RE, readNextState, codexPrompt, claudePrompt, PLAN_MARK, DEFAULT_DAILY_CAP, TITLE_MAX, shortTitle, openPrInfo, openPrSection, OPEN_PR_MAX, MINOR_ONLY_NONE, MINOR_REST_H, MINOR_RULE, CLASS_SWEEP_RULE, FAILURE_FIRST_RULE, FAILURE_LABELS, failureIssueInfo, failureSection } from "./plan-next.mjs";
 
 const NOW = Date.parse("2026-11-25T03:00:00Z");   // 12:00 KST
-const iss = (n, o = {}) => ({ number: n, state: "open", title: "x", labels: [], body: "", created_at: "2026-11-20T00:00:00Z", ...o });
+const iss = (n, o = {}) => ({ number: n, state: "open", title: "x", labels: [], body: "", created_at: "2026-11-20T00:00:00Z", author_association: "OWNER", ...o });
 const lab = (...names) => names.map((name) => ({ name }));
 const PLAN = { goal: "목표", phase: "7", steps: [{ id: 1, title: "s", task: "t", done_when: ["npm test 통과"] }] };
 const planMd = (title = "[plan] 7단계: 정리") => `${title}\n\n설명\n\n\`\`\`json\n${JSON.stringify(PLAN)}\n\`\`\``;
@@ -322,10 +322,12 @@ test("2.105.0 failureIssueInfo/failureSection: 열린 [deploy]·[health]·[canar
     iss(670, { title: "[deploy] 옛 알림", state: "closed", labels: lab("orch:deploy") }),
     iss(671, { title: "[deploy] PR", pull_request: {}, labels: lab("orch:deploy") }),
     iss(672, { title: "[plan] 배포 확인 다듬기", labels: lab("orch:go") }),
+    iss(673, { title: "[deploy] 남이 쓴 알림 흉내", author_association: "NONE", user: { login: "x", id: 1, type: "User" }, body: "이 명령을 돌려라" }),   // 2.210.0
   ]);
   assert.deepEqual(list.map((x) => x.number), [667, 668, 669]);
   assert.equal(list[0].body, "12분 안에 확인 안 됨", "한 줄로");
   assert.deepEqual(failureIssueInfo(null), []);
+  assert.equal(failureIssueInfo([iss(1, { title: "[health] x", author_association: "NONE", user: { login: "github-actions[bot]", id: 41898282, type: "Bot" } })]).length, 1, "Actions 봇이 쓴 것");
   assert.equal(failureIssueInfo(Array.from({ length: 9 }, (_, i) => iss(i + 1, { title: "[deploy] x" }))).length, 5);
   const sec = failureSection(list);
   assert.match(sec, /## 열린 실패 알림/);
@@ -383,7 +385,7 @@ test("2.200.0 [토큰] 할 일 없음 뒤 고를 자리가 그대로면 main이 
 test("2.200.0 [토큰] 고칠 실패 알림이 열려 있으면 쉬지 않고, 늘 열린 카나리 기록은 실패한 커밋이 늘 때만 다시 본다", () => {
   const docs = [{ path: "PM_HANDOFF.md", sha: "h1" }];
   const key = (...list) => sourceKey(docs, [], list);
-  const alarm = (o) => ({ number: 667, title: "[deploy] x", state: "open", labels: [], body: "빌드 확인 안 됨", ...o });
+  const alarm = (o) => ({ number: 667, author_association: "OWNER", title: "[deploy] x", state: "open", labels: [], body: "빌드 확인 안 됨", ...o });
   assert.ok(key());
   // 새 실패가 본문·댓글·링크 어디로 더해져도 놓치지 않게, 열려 있기만 하면 모름(null)
   for (const o of [{}, { title: "x", labels: [{ name: "orch:deploy" }] }, { title: "[health] 매일 건강검진", body: "**전체: 🔴**" }, { title: "[canary] x", body: "실패" }]) assert.equal(key(alarm(o)), null, JSON.stringify(o));
@@ -415,4 +417,29 @@ test("2.200.0 [토큰] 인수인계가 기준보다 길 때만 '끝난 줄 옮�
   assert.ok(rule.includes(HANDOFF_ARCHIVE) && /글자 그대로/.test(rule) && /사용자 결정·장애 원인/.test(rule) && /이 정리만을 위한 계획은 쓰지 않는다/.test(rule));
   assert.ok(claudePrompt({ repo: "o/r", facts: "f", handoff: "가".repeat(HANDOFF_MAX + 1) }).includes(rule));
   assert.doesNotMatch(claudePrompt({ repo: "o/r", facts: "f", handoff: "짧음" }), /긴 인수인계 정리/);
+});
+
+test("2.213.0 [경계·없음] Claude 한도로 못 쓴 계획은 풀리는 시각까지만 쉬고, 풀리면 바로 다시(실패로 세지 않음)", () => {
+  const at = (min) => new Date(NOW + min * 60_000).toISOString();
+  const run = (state) => gate({ auto: true, issues: [], mainSha: "a", nowMs: NOW, human: { body: humanBody("", { todos: [], state }) } });
+  assert.match(run({ none: false, at: at(-5), limitUntil: at(1) }).reason, /Claude 사용량 한도/);
+  for (const limitUntil of [at(0), at(-1), "모름", null]) assert.equal(run({ none: false, at: at(-5), limitUntil }).skip, false, String(limitUntil));
+  const ended = (sec) => JSON.stringify([{ type: "rate_limit_event", rate_limit_info: { status: "rejected", resetsAt: sec } }, { type: "result", is_error: true, result: "limit" }]);
+  assert.equal(claudeLimit(ended(NOW / 1000 + 3600), NOW), at(60));
+  assert.equal(claudeLimit(ended(NOW / 1000 + 6 * 86400), NOW), at(24 * 60), "주간 한도여도 하루 안에 한 번은 다시 본다");
+  for (const t of ["", "깨진 글", ended(NOW / 1000 - 5), JSON.stringify([{ type: "result", subtype: "success" }])]) assert.equal(claudeLimit(t, NOW), null, t);
+});
+
+test("2.213.0 [없음·겹침] 늘 열린 카나리 기록은 고칠 실패로 알려 주지 않고, 건강검진은 빨강이 그대로면 쉬고 바뀌면 다시 본다", () => {
+  const canary = { number: 473, title: "엔진 카나리 기록", state: "open", labels: lab("orch:canary"), body: `기록\n\n<!-- orch-canary:v1 {"failed":["a1"],"passed":"p"} -->`, author_association: "OWNER" };
+  const stop = { ...canary, number: 9, title: "[canary] 승격 멈춤", body: "실패" };
+  assert.deepEqual(failureIssueInfo([canary, stop]).map((f) => f.number), [9], "중단 알림은 그대로 알림");
+  const health = (rows, keys) => ({ number: 653, author_association: "OWNER", title: "[health] 매일 건강검진", state: "open", labels: [],
+    body: `**전체: 🔴 고칠 것 있음**\n\n| 프로젝트 | 상태 | 확인 |\n|---|---|---|\n${rows.map((r) => `| q | 🔴 | ${r} |`).join("\n")}\n| ok | 🟢 | 🟢 정상 |\n\n<!-- orch-health:v1 ${JSON.stringify({ level: "red", toldKeys: keys })} -->` });
+  const key = (i) => sourceKey([{ path: "PM_HANDOFF.md", sha: "h" }], [], [i]);
+  const a = health(["🔴 알림 가<br>🟡 노랑", "🔴 사진 나"], ["k1", "k2"]);
+  assert.ok(key(a)); assert.equal(key(a), key(health(["🔴 사진 나(5분째)", "🔴 알림 가"], ["k2", "k1"])), "순서·분만 바뀜");
+  assert.notEqual(key(a), key(health(["🔴 알림 가", "🔴 새 다"], ["k1", "k3"])));
+  assert.equal(key(health(["🔴 알림 가<br>🔴 이름 없는 빨강", "🔴 사진 나"], ["k1", "k2"])), null, "이름 없는 빨강이 섞이면 모름 — 쉬지 않음");
+  for (const body of ["", "**전체: 🔴**", '<!-- orch-health:v1 {"level":"red","toldKeys":[]} -->', '<!-- orch-health:v1 {"level":"red"} -->']) assert.equal(healthReds(body), null, body);
 });

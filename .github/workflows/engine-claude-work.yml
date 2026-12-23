@@ -167,13 +167,13 @@ jobs:
           key: orch-venv-${{ runner.os }}-${{ runner.arch }}-py${{ steps.py.outputs.python-version }}-${{ hashFiles('requirements.txt') }}
       # ---- Same step failed review twice: Codex (read-only) diagnoses the root cause first.
       - name: codex CLI 0.177.1 (cache)
-        if: steps.prep.outputs.skip != 'true' && steps.prep.outputs.diagnose == 'true' && inputs.diag == 'true' && steps.prep.outputs.impl != 'codex' && (env.ORCH_GATE_CODEX || vars.ORCH_CODEX) != 'off'
+        if: steps.prep.outputs.skip != 'true' && steps.prep.outputs.diagnose == 'true' && inputs.diag == 'true' && steps.prep.outputs.impl != 'codex'
         uses: actions/cache@v4
         with:
           path: ~/.orch-cli/codex
           key: orch-cli-codex-0.177.1-${{ runner.os }}-${{ runner.arch }}
       - name: codex CLI 0.177.1 (install if not cached)
-        if: steps.prep.outputs.skip != 'true' && steps.prep.outputs.diagnose == 'true' && inputs.diag == 'true' && steps.prep.outputs.impl != 'codex' && (env.ORCH_GATE_CODEX || vars.ORCH_CODEX) != 'off'
+        if: steps.prep.outputs.skip != 'true' && steps.prep.outputs.diagnose == 'true' && inputs.diag == 'true' && steps.prep.outputs.impl != 'codex'
         env:
           CLI_VERSION: '0.177.1'
         run: |
@@ -181,13 +181,13 @@ jobs:
           echo "$HOME/.orch-cli/codex/bin" >> "$GITHUB_PATH"
       - name: Codex login lock (diagnosis)
         id: codexlock_diagnosis
-        if: steps.prep.outputs.skip != 'true' && steps.prep.outputs.diagnose == 'true' && inputs.diag == 'true' && steps.prep.outputs.impl != 'codex' && (env.ORCH_GATE_CODEX || vars.ORCH_CODEX) != 'off'
+        if: steps.prep.outputs.skip != 'true' && steps.prep.outputs.diagnose == 'true' && inputs.diag == 'true' && steps.prep.outputs.impl != 'codex'
         run: node "$RUNNER_TEMP/orch/codex-lock.mjs" acquire
         env:
           BOT_PAT: ${{ secrets.BOT_PAT }}
           WAIT_MIN: '10'
       - name: Restore encrypted Codex login (diagnosis)
-        if: steps.prep.outputs.skip != 'true' && steps.prep.outputs.diagnose == 'true' && inputs.diag == 'true' && steps.prep.outputs.impl != 'codex' && (env.ORCH_GATE_CODEX || vars.ORCH_CODEX) != 'off' && steps.codexlock_diagnosis.outputs.held == 'true'
+        if: steps.prep.outputs.skip != 'true' && steps.prep.outputs.diagnose == 'true' && inputs.diag == 'true' && steps.prep.outputs.impl != 'codex' && steps.codexlock_diagnosis.outputs.held == 'true'
         uses: actions/cache/restore@v4
         with:
           path: ~/.orch/codex-auth.enc
@@ -195,7 +195,7 @@ jobs:
           restore-keys: codex-auth-
       - name: Codex root-cause analysis
         id: diag
-        if: steps.prep.outputs.skip != 'true' && steps.prep.outputs.diagnose == 'true' && inputs.diag == 'true' && steps.prep.outputs.impl != 'codex' && (env.ORCH_GATE_CODEX || vars.ORCH_CODEX) != 'off'
+        if: steps.prep.outputs.skip != 'true' && steps.prep.outputs.diagnose == 'true' && inputs.diag == 'true' && steps.prep.outputs.impl != 'codex'
         continue-on-error: true
         env:
           CODEX_AUTH_KEY: ${{ secrets.CODEX_AUTH_KEY }}

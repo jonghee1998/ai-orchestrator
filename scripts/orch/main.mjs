@@ -18,6 +18,7 @@ import { toolRulesReport } from "./tool-rules.mjs";
 import { checkWorktree as checkLineJoins, describe as describeJoin } from "./diff-shape.mjs";
 import { runCheck as checkCasesNow, summaryNote as casesNote, fitSummary } from "./case-check.mjs";
 import { noteClaudeAuth } from "./claude-auth.mjs";
+import { codexOpen } from "./codex-memo.mjs";
 import { readInstalledTools, readImpactMap, toolGuide, hasPlaywright, screenStep } from "./tool-guide.mjs";
 import * as R from "./reconcile.mjs";
 import { checkOwnToken } from "./token-check.mjs";
@@ -2810,7 +2811,7 @@ async function prepare() {
     catch (e) { log(`완료 기준 목록 못 남김(건너뜀): ${e.message}`); }
   }
   // Same step failed review twice: Codex (read-only) diagnoses the root cause before the next fix.
-  const diagnose = mode === "fix" && !st.mergeMain && !st.ciFix && (st.retries ?? 0) >= 2;
+  const diagnose = mode === "fix" && !st.mergeMain && !st.ciFix && (st.retries ?? 0) >= 2 && (await codexOpen(gh(), SW()));   // 2.213.0: 한도면 원인 분석을 부르지 않음
   setOutput("diagnose", diagnose ? "true" : "false");
   if (diagnose) fs.writeFileSync(path.join(env.RUNNER_TEMP ?? ".", "diag-prompt.md"), C.diagnosePrompt(prompt));
   if (impl === "codex") {

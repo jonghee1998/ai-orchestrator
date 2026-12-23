@@ -2,7 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import * as C from "./core.mjs";
-import { memoFix, quotaUntil, syncMemos } from "./codex-memo.mjs";
+import { codexOpen, memoFix, quotaUntil, syncMemos } from "./codex-memo.mjs";
 const { CODEX_FREE_DESC } = C;
 
 const NOW = Date.parse("2026-12-20T00:00:00Z"), OLD = "2026-12-25T01:11:57.000Z", NEW = "2026-12-26T22:17:40.000Z";
@@ -107,4 +107,31 @@ test("2.206.0 [겹침] 다른 모델만의 한도가 찼을 때 메모와 상황
   assert.deepEqual(quotaUntil(quota("other_model"), NOW), { until: null }); assert.equal(codexStatus({ quota: quota("other_model"), nowMs: NOW }).limited, false);
   assert.ok(quotaUntil(quota("codex"), NOW).until); assert.equal(codexStatus({ quota: quota("codex"), nowMs: NOW }).limited, true);
   assert.equal(codexStatus({ quota: null, nowMs: NOW }).limited, false);
+});
+
+test("2.213.0 [경로·실패] codexOpen: 스위치가 꺼졌거나 한도 메모가 남아 있으면 부르지 않고, 메모가 없거나 못 읽으면 부른다", async () => {
+  const now = Date.parse("2026-12-23T12:00:00Z"), read = [];
+  const gh = (label) => ({ get: async (p) => { read.push(p); if (label instanceof Error) throw label; return label; } });
+  const memo = (iso) => label(`Codex 한도 ${iso}`);
+  assert.equal(await codexOpen(gh(null), { codex: false }, now), false); assert.equal(read.length, 0, "꺼졌으면 읽지도 않음");
+  assert.equal(await codexOpen(gh(null), { codex: true }, now), true);
+  assert.equal(await codexOpen(gh(new Error("502")), { codex: true }, now), true);
+  assert.equal(await codexOpen(gh(memo("2026-12-26T22:17:00.000Z")), { codex: true }, now), false);
+  assert.equal(await codexOpen(gh(memo("2026-12-23T11:00:00.000Z")), { codex: true }, now), true, "지난 메모");
+});
+
+test("2.213.0 [경로] 어느 워크플로도 Codex를 스위치 값만 보고 부르지 않는다 — 한도까지 본 스크립트의 답이 조건에 있어야 함", () => {
+  const dir = new URL("../../.github/workflows/", import.meta.url), bad = [];
+  let runs = 0;
+  for (const f of fs.readdirSync(dir).filter((x) => x.endsWith(".yml"))) {
+    const text = fs.readFileSync(new URL(f, dir), "utf8");
+    if (!text.includes("codex exec")) continue;   // 로그인만 새로 받는 engine-codex-keepalive.yml은 한도와 상관없음
+    runs += text.split("codex exec").length - 1;
+    text.split("\n").forEach((l, i) => { if (/^\s*(- )?if:/.test(l) && /ORCH_CODEX\b/.test(l) && !/steps\.(prereview\.outputs\.codex|prereview2\.outputs\.run) == 'true'/.test(l)) bad.push(`${f}:${i + 1}`); });
+  }
+  assert.ok(runs >= 8, `codex exec ${runs}`); assert.deepEqual(bad, []);
+  for (const [f, cmd] of [["engine-plan-next.yml", "plan-next.mjs"], ["engine-plan-revise.yml", "plan-revise.mjs"]]) {
+    assert.match(fs.readFileSync(new URL(f, dir), "utf8"), /steps\.prep\.outputs\.codex == 'true'/);
+    assert.match(fs.readFileSync(new URL(cmd, import.meta.url), "utf8"), /setOutput\("codex", String\(.*codexOpen\(gh, sw\)/);
+  }
 });

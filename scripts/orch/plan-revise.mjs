@@ -14,6 +14,8 @@ import { previousReviews, capAfter, MAX_ROUNDS, planHash } from "./plan-review.m
 import { applyWeeklyLock } from "./weekly-lock.mjs";
 import { outputWriter } from "./gh-output.mjs";
 import { limitUntil } from "./limit.mjs";
+import { codexOpen } from "./codex-memo.mjs";
+import { bashRule, PLAN_BASH } from "./bash-rule.mjs";
 
 export const NOTE_MARK = "<!-- orch:pm-auto -->";
 
@@ -52,9 +54,9 @@ export const CHANGES_RULE = [
 ].join("\n");
 export const WHOLE_RULE = "1. `.orch/PLAN_REVISED.json`: 고친 계획 JSON 전체(코드 블록 없이 JSON만).";
 
-export function revisePrompt({ plan, review, final, whole = false }) {
+export function revisePrompt({ plan, review, final, whole = false, codex = false }) {
   return [
-    "너는 이 저장소의 PM(Claude)이다. 자동 모드라 사람 없이 계획 감사 지적을 반영해 계획을 고친다. 저장소 코드는 바꾸지 않는다(.orch/ 결과 파일 두 개만 쓴다). 결과 파일은 파일 쓰기 도구로 바로 쓴다. 스크립트(python3·node·`cat >`)로 만들려고 하면 막혀서 아무것도 남지 않는다.",
+    "너는 이 저장소의 PM(Claude)이다. 자동 모드라 사람 없이 계획 감사 지적을 반영해 계획을 고친다. 저장소 코드는 바꾸지 않는다(.orch/ 결과 파일 두 개만 쓴다).",
     `감사 ${review.round}/${MAX_ROUNDS}라운드 결과: 수정 필요.${final ? " 마지막 라운드라 고친 뒤 다시 감사하지 않고 바로 시작된다. 그러니 지적을 빠짐없이, 실제 코드로 확인해서 반영한다." : " 고치면 다음 라운드 감사가 자동으로 돈다."}`,
     "## 지금 계획 (JSON)",
     "```json\n" + JSON.stringify(plan, null, 2) + "\n```",
@@ -71,6 +73,7 @@ export function revisePrompt({ plan, review, final, whole = false }) {
     "- **이미 된 일(2.95.2)**: 저장소를 읽어 보니 계획의 일이 이미 main에 들어가 있거나 열린 PR이 하고 있으면, '확인만 하고 닫기'처럼 코드를 안 바꾸는 계획으로 고치지 않는다(엔진은 커밋이 없는 스텝을 '변경 사항 없이 끝남'으로 멈춰 사람을 부른다). 대신 `.orch/PLAN_ALREADY_DONE.md`에 근거(열어 본 파일·줄, 또는 PR 번호)를 두세 줄로 쓰고 `.orch/PLAN_REVISED.json`은 쓰지 않는다. 엔진이 계획을 '이미 됨'으로 닫는다. 일부만 되어 있으면 남은 부분만 하는 계획으로 고친다.",
     "- 계획 형식: goal, steps(최대 10개, 각 id·title·task·done_when, 선택 stop_if·model·paths·needs), 선택 phase·context·max_retries(0~3)·auto_merge·try. 기존 필드는 유지한다. paths(스텝이 바꿀 파일·폴더)·needs(먼저 끝나야 할 스텝 id, 없으면 [])가 빠진 스텝은 채우고, 스텝을 고치면 그 paths·needs도 맞춘다(동시 실행 판단에 쓰임).",
     ...C.planSelfCheckBlock(),
+    ...(codex ? [] : [bashRule(PLAN_BASH)]),
     "## 결과 (둘 다 반드시 작성 — 이미 된 일이면 위 규칙대로 PLAN_ALREADY_DONE.md 하나만)",
     whole ? WHOLE_RULE : CHANGES_RULE,
     "2. `.orch/PLAN_REVISE_NOTES.md`: 지적 번호마다 한 줄씩 '반영: 무엇을 어떻게' 또는 '반영 안 함: 근거'. 쉬운 한국어로.",
@@ -286,17 +289,19 @@ async function again(n, mode) {
 }
 
 async function prepare() {
-  const { n, d } = await load();
+  const { gh, n, d } = await load();
   if (d.skip) { console.log(`[plan-revise] skip #${n}: ${d.reason}`); setOutput("skip", "true"); return; }
   fs.writeFileSync(seenFile(), seenOf(d));
   // 2.98.0: 일시정지·모델 스위치(엔진 스텝과 같은 규칙). 건너뛰면 순찰 G7이 나중에 다시 부른다.
   const w = writerGate("plan-revise", C.readSwitches(env));
   if (w.skip) { console.log(`[plan-revise] skip #${n}: ${w.reason}`); setOutput("skip", "true"); return; }
   setOutput("claude", w.claude ? "true" : "false");
-  const prompt = revisePrompt({ ...d, whole: env.REVISE_MODE === WHOLE });
-  fs.writeFileSync(path.join(env.RUNNER_TEMP ?? ".", "plan-revise-prompt.md"), prompt);   // Codex fallback
+  const sw = C.readSwitches(env);
+  setOutput("codex", String(sw.codexDev && (await codexOpen(gh, sw))));   // 2.213.0: Codex 대체 단계는 이 값만 본다
+  const input = { ...d, whole: env.REVISE_MODE === WHOLE };
+  fs.writeFileSync(path.join(env.RUNNER_TEMP ?? ".", "plan-revise-prompt.md"), revisePrompt({ ...input, codex: true }));   // Codex fallback: 셸 명령 규칙만 뺀 같은 지시
   setOutput("skip", "false");
-  setOutput("prompt", prompt);
+  setOutput("prompt", revisePrompt(input));
 }
 
 async function publish() {

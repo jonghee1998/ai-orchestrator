@@ -102,7 +102,7 @@ test("2.200.0 [토큰] plan-next: '할 일 없음'을 남길 때 AI가 본 때�
   // 최근 만든 100개 밖의 것: 오래된 실패 알림은 라벨로, 방금 닫힌 오래된 계획·PR은 최근 닫힌 목록으로 읽고, 못 읽으면 쉬지 않는다
   const next = (query, status, body, h = human) => runCli("plan-next.mjs", ["prepare"], [docs("h1"), { method: "GET", path: "^/issues$", query, status, body }, ...planNextRoutes(h).map((r) => (r.path.includes("heads/main") ? later.find((x) => x.path === r.path) : r))], { env }).out;
   assert.match(next("labels=orch%3Ahealth", 200, []), /skip: 할 일 없음으로 끝난 뒤/);
-  assert.match(next("labels=orch%3Ahealth", 200, [{ number: 2, title: "[health] x", state: "open", labels: [], body: "🔴 배포 실패" }]), /skip=false/);
+  assert.match(next("labels=orch%3Ahealth", 200, [{ number: 2, title: "[health] x", author_association: "OWNER", state: "open", labels: [], body: "🔴 배포 실패" }]), /skip=false/);
   assert.match(next("labels=orch%3Ahealth", 404, {}), /실패 알림\(orch:health\) 읽기 실패[\s\S]*skip=false/);
   assert.match(next("state=closed&sort=updated", 404, {}), /최근 닫힌 목록 읽기 실패[\s\S]*skip=false/);
   assert.match(next("state=closed&sort=updated", 200, [{ number: 3, title: "[plan] 오래된 계획", state: "closed", closed_at: "2026-12-23T01:00:00Z", labels: [], body: "" }]), /skip=false/);
@@ -232,6 +232,17 @@ test("경로 점검(12-13) A4: plan-next publish — 계획 쓰기 실패는 첫
   const patched = sent(second.calls, "PATCH", /^\/issues\/41$/);
   assert.equal(patched.length, 1);
   assert.match(patched[0].body.body, /"failCount":2/);
+});
+
+test("2.213.0 [경로·실패] plan-next publish — Claude 한도로 못 썼으면 실패로 세지 않고 풀리는 시각을 적는다", () => {
+  const sec = Math.floor(Date.now() / 1000) + 7200, until = new Date(sec * 1000).toISOString();
+  const temp = fs.mkdtempSync(path.join(tmp, "limit-"));
+  fs.writeFileSync(path.join(temp, "claude-execution-output.json"), JSON.stringify([{ type: "rate_limit_event", rate_limit_info: { status: "rejected", resetsAt: sec } }]));
+  const r = runCli("plan-next.mjs", ["publish"], planNextRoutes(), { env: { ORCH_AUTO: "on", RUNNER_TEMP: temp } });
+  assert.equal(r.status, 0, r.out);
+  const body = sent(r.calls, "POST", /^\/issues$/)[0].body.body;
+  assert.ok(body.includes(`"limitUntil":"${until}"`), body);
+  assert.doesNotMatch(body, /failAt|failCount/);
 });
 
 // ---------------------------------------------------------------- final-sync report (G9·G10)
