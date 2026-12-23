@@ -270,3 +270,12 @@ test("2.189.0 화면 확인 기준 시각 경계: 딱 같은 시각·이미 지�
   assert.equal(screenApprovalSince({ headDate: t, fp: "f", askFp: "f", askAt: "+275760-09-13T00:00:00.001Z" }), t, "범위를 넘는 시각은 깨진 값으로 봄");
   assert.equal(screenApprovalSince({ headDate: t, fp: "f", askFp: "f", askAt: 1e308 }), t, "숫자 값(1e308)도 깨진 값");
 });
+
+test("2.189.0 확인 부탁 글: 계획 최종 PR은 '화면 파일이 바뀐 커밋'일 때만 다시 확인, PM PR은 예전 문구", () => {
+  const base = { sha: "a".repeat(40), files: ["src/a.tsx"], where: "x", repo: "o/r" };
+  assert.match(screenAskText(base), /커밋이 더 생기면 다시 확인이 필요합니다\./, "기본(PM PR)");
+  const plan = screenAskText({ ...base, again: "화면 파일이 바뀐 커밋이 더 생기면 다시 확인이 필요합니다(main만 들여온 커밋은 앞 확인을 그대로 씁니다)." });
+  assert.match(plan, /화면 파일이 바뀐 커밋이 더 생기면/);
+  const src = fs.readFileSync(path.join(HERE, "main.mjs"), "utf8");
+  assert.match(src, /again: PLAN_SCREEN_AGAIN/, "계획 최종 PR 부탁은 새 문구");
+});
