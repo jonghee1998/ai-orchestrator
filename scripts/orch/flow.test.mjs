@@ -6950,7 +6950,7 @@ test("2.195.0 [버그] 기다리던 계획이 끝났는데 다른 계획과 겹�
     await fire("issues", { action: "labeled", label: { name: "orch:cancel" }, sender: { login: "o" }, issue: db.issues[a.number] });
     assert.equal(state(c.number), null, "b와 겹쳐 계속 기다림");
     assert.equal(waits().length, 2, "막는 계획이 바뀌어 안내를 한 번 더");
-    assert.match(waits()[1].body, new RegExp(`#${a.number}은 끝났지만 진행 중인 계획 #${b.number}과`));
+    assert.match(waits()[1].body, new RegExp(`#${a.number}은 끝났지만 진행 중인 계획 #${b.number}과 바꾸는 경로가 겹쳐`));
     assert.doesNotMatch(waits()[1].body, /#null|undefined/);
   });
   // 순수 판단: 끝난 계획을 적은 안내가 아니면·막는 계획이 이미 적혀 있으면 다시 쓰지 않음
@@ -6961,4 +6961,24 @@ test("2.195.0 [버그] 기다리던 계획이 끝났는데 다른 계획과 겹�
   assert.equal(C.needsStillWaitingNote([W("▶️ 시작합니다")], 710, [693]), false, "대기 안내 없음");
   assert.equal(C.needsStillWaitingNote([], 710, [693]), false);
   assert.equal(C.needsStillWaitingNote(null, 710, [693]), false);
+});
+
+test("2.195.0 [버그] 대기 안내에는 진행 중인 계획 중 실제로 막는 계획만(겹치는 계획, 없으면 상한을 채운 계획)", async () => {
+  await withSwitches({ ORCH_AUTO: "on" }, async () => {
+    closeOthers();
+    const a = db.newIssue(pathPlan([["src/a"]]));
+    await goIssue(a);
+    const b = db.newIssue(pathPlan([["src/b"]]));
+    await goIssue(b);
+    const last = (n) => db.comments[n].filter((x) => /⏸ 자동 모드:/.test(x.body)).at(-1)?.body ?? "";
+    const c = db.newIssue(pathPlan([["src/b/c.mjs"]]));       // b와만 겹침
+    await goIssue(c);
+    assert.match(last(c.number), new RegExp(`#${b.number}(?!\\d)`));
+    assert.doesNotMatch(last(c.number), new RegExp(`#${a.number}(?!\\d)`), "겹치지 않는 a는 안 적음");
+    const d = db.newIssue(pathPlan([["src/d"]]));             // 아무와도 안 겹치지만 상한(2)이 참
+    await goIssue(d);
+    assert.match(last(d.number), new RegExp(`#${a.number}(?!\\d).*#${b.number}(?!\\d)`), "상한이면 도는 계획 둘을 적음");
+  });
+  assert.match(C.stillWaitingText(1, [2], "시작", 2, "cap"), /#2이 동시 상한\(2\)을 채우고 있어/);
+  assert.match(C.stillWaitingText(1, [2, 3], "시작", 2), /#2, #3과 바꾸는 경로가 겹쳐 .*그 계획들이 끝나면 시작/);
 });

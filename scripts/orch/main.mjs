@@ -963,8 +963,8 @@ async function blockingRuns(plan, exclude, started = []) {
   const counted = others.filter((o) => !C.waitingScreenOnly(o.run?.state)).map((o) => o.n);
   // 2.195.0 [버그]: 막는 계획만 적는다(전에는 진행 중인 계획 모두) — 경로가 겹치는 계획(못 읽으면 겹친다고 봄)이 먼저, 없으면 상한을 채운 계획.
   const overlap = others.filter((o) => !o.run?.plan || !C.plansDisjoint(plan, o.run.plan)).map((o) => o.n);
-  if (overlap.length) return { block: overlap, alongside: [] };
-  if (counted.length + 1 > C.parallelCap(env)) return { block: counted, alongside: [] };
+  if (overlap.length) return { block: overlap, alongside: [], why: "overlap" };
+  if (counted.length + 1 > C.parallelCap(env)) return { block: counted, alongside: [], why: "cap" };
   return { block: [], alongside: busy };
 }
 
@@ -2129,14 +2129,14 @@ async function startWaiting(doneN) {
     // 2.191.0: 진행 중인 run과 경로가 겹치지 않으면(상한 안) 같이 시작한다(blockingRuns).
     const mock = isMockup(w.plan);
     if (!SW().auto) continue;
-    const { block, alongside } = mock ? { block: [], alongside: [] } : await blockingRuns(w.plan, w.n, startedNow);
+    const { block, alongside, why } = mock ? { block: [], alongside: [] } : await blockingRuns(w.plan, w.n, startedNow);
     const verb = ls ? "재개" : "시작";
     if (block.length) {
       // 2.195.0 [버그]: 기다리던 계획(doneN)이 끝났는데 다른 계획 때문에 계속 기다리면, 안내가 끝난 계획 번호에 머물지 않게 막는 계획을 다시 적는다
       // (12-23 퀀트 #714: '#710이 끝나면 시작' 그대로인데 실제로는 경로가 겹치는 #693을 기다림).
       if (doneN) {
         const cs = await gh().all(`/issues/${w.n}/comments`).catch(() => null);
-        if (cs && C.needsStillWaitingNote(cs, doneN, block)) await comment(w.n, C.stillWaitingText(doneN, block, verb, C.parallelCap(env)));
+        if (cs && C.needsStillWaitingNote(cs, doneN, block)) await comment(w.n, C.stillWaitingText(doneN, block, verb, C.parallelCap(env), why));
       }
       continue;
     }

@@ -262,8 +262,8 @@ export function needsStillWaitingNote(comments, doneN, block) {
   if (!last || !new RegExp(`#${doneN}(?!\\d)`).test(last)) return false;
   return !(block ?? []).every((n) => new RegExp(`#${n}(?!\\d)`).test(last));
 }
-export const stillWaitingText = (doneN, block, verb, cap) =>
-  `⏸ 자동 모드: #${doneN}은 끝났지만 진행 중인 계획 ${block.map((x) => `#${x}`).join(", ")}과 바꾸는 경로가 겹치거나 동시 상한(${cap})이 차서 계속 기다립니다. 그 계획이 끝나면 ${verb}합니다.`;
+export const stillWaitingText = (doneN, block, verb, cap, why = "overlap") =>
+  `⏸ 자동 모드: #${doneN}은 끝났지만 진행 중인 계획 ${block.map((x) => `#${x}`).join(", ")}${why === "cap" ? `이 동시 상한(${cap})을 채우고 있어` : "과 바꾸는 경로가 겹쳐"} 계속 기다립니다. ${block.length > 1 ? "그 계획들이" : "그 계획이"} 끝나면 ${verb}합니다.`;
 
 export function plansDisjoint(a, b) {
   const all = (p) => {
