@@ -1,0 +1,104 @@
+name: ci
+on:
+  pull_request:
+  push:
+    branches: [main]
+permissions:
+  contents: read
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          fetch-depth: 0   # doc-sync가 base와 비교
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - name: 구조 변경 ↔ 문서 정합성 (ORCH_MANUAL 11장)
+        env:
+          BASE: origin/${{ github.base_ref || 'main' }}
+        run: node scripts/orch/doc-sync.mjs "$BASE"
+      - run: npm ci
+      - run: npm run typecheck
+      - run: npm test
+      - run: npm run build
+      - run: node --test scripts/login-smoke.test.mjs
+
+  # 결과 화면 테스트: 실제 빌드 + 실제 로그인으로 4개 탭을 폰 크기(360/390/430)로 열어 확인하고 스크린샷을 남긴다.
+  # GitHub API는 가짜 서버(scripts/screens/fixtures.mjs)라 비밀값이 필요 없다.
+  screens:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          fetch-depth: 0   # 엔진 2.18.0(S2): 바뀐 파일로 화면 테스트가 필요한지 판단
+      # 화면과 무관한 파일만 바뀐 PR은 단계만 건너뛴다(잡은 성공으로 남아 필수 검사 'screens'가 통과). 기준: docs/impact-map.json screensSkipPaths
+      - name: 화면 테스트가 필요한지
+        id: need
+        env:
+          BASE: origin/${{ github.base_ref || 'main' }}
+        run: node scripts/orch/screens-needed.mjs "$BASE"
+      - uses: actions/setup-node@v4
+        if: steps.need.outputs.run != 'false'
+        with:
+          node-version: 22
+          cache: npm
+      - if: steps.need.outputs.run != 'false'
+        run: npm ci
+      - name: Playwright 브라우저 캐시
+        if: steps.need.outputs.run != 'false'
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/ms-playwright
+          key: playwright-wk-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('package-lock.json') }}
+      # 2.170.0: 설치는 엔진 공통 scripts/orch/pw-install.sh 한 곳(6분에 끊고, 남은 apt-get·dpkg 정리 뒤 한 번 더 — #847 두 번째가 잠금에 걸려 exit 100).
+      # 두 번째도 실패하면 예전 설치 실패와 똑같이 잡이 실패한다(사파리 사진 검사는 그대로 — 건너뛰지 않음). 재발 방지: pw-install.test·case-fill.test.
+      # 2.178.0: 브라우저용 시스템 패키지(.deb)도 보관한다 — 우분투 미러가 느리면(12-23 퀀트 #671 약 100KB/s) webkit용 140MB를 못 받아 실패.
+      #          열쇠는 러너 이미지(ImageOS·ImageVersion)별, 같은 이미지의 다른 보관본도 꺼내 씀. 못 꺼내도 설치는 그대로 받음.
+      - name: 시스템 패키지 캐시 키
+        id: aptkey
+        if: steps.need.outputs.run != 'false'
+        run: echo "key=orch-apt-${ImageOS:-x}-${ImageVersion:-x}-$(uname -m)" >> "$GITHUB_OUTPUT"
+      - name: 시스템 패키지 캐시
+        if: steps.need.outputs.run != 'false'
+        continue-on-error: true
+        uses: actions/cache@v4
+        with:
+          path: ~/.orch-apt
+          key: ${{ steps.aptkey.outputs.key }}-wk-${{ hashFiles('package-lock.json') }}
+          restore-keys: ${{ steps.aptkey.outputs.key }}-
+      - name: Playwright 브라우저 설치
+        if: steps.need.outputs.run != 'false'
+        timeout-minutes: 17
+        env:
+          PW_APT_CACHE: ~/.orch-apt
+        run: bash scripts/orch/pw-install.sh chromium webkit
+      - if: steps.need.outputs.run != 'false'
+        run: npm run build
+      - if: steps.need.outputs.run != 'false'
+        run: npm run screens
+        env:
+          SCREENS_DIR: .screens
+      # 2.141.0: 사파리(WebKit) 390·360과 크롬 390 사진이 없으면 실패(모든 프로젝트 공통 엔진 검사)
+      - if: steps.need.outputs.run != 'false'
+        run: node scripts/orch/screens-proof.mjs .screens
+      # 2.106.0: PM 작업 환경은 artifact 내려받기가 막혀 있어 사진을 로그에 글자로 찍는다(폭 390·WebKit, 최대 12장).
+      # 되돌리기: gh api repos/<저장소>/actions/jobs/<잡 id>/logs > log.txt && node scripts/orch/screens-log.mjs in log.txt <폴더>
+      - name: 사진을 로그에 찍기
+        if: always() && steps.need.outputs.run != 'false' && github.event_name == 'pull_request'
+        run: node scripts/orch/screens-log.mjs out .screens
+      - name: Keep screenshots
+        if: always() && steps.need.outputs.run != 'false'
+        uses: actions/upload-artifact@v4
+        with:
+          name: screens
+          path: .screens/
+          include-hidden-files: true   # 2.104.1: .screens는 숨김 폴더라 이 줄 없으면 v4가 빼고 올린다(workflow-lint 재발 방지)
+          retention-days: 14
+          if-no-files-found: ignore

@@ -1,0 +1,17 @@
+{
+  "version": "2.207.0",
+  "date": "2026-12-23",
+  "engine": true,
+  "title": "안 닫히던 멈춤 알림, 설치 실패, 늦게 드러나던 기록 실수 고치기 (엔진 2.207.0)",
+  "items": [
+    "같은 이유로 또 멈췄다는 알림에 취소된 계획이 섞여 있어도, 그 뒤 다른 계획 두 개가 끝까지 통과하면 알림이 스스로 닫혀요. 전에는 시험장 알림 하나가 12월 18일부터 5일 동안 열려 자동 계획을 막았어요.",
+    "검사 도구를 설치하다 실패한 것은 코드를 고치게 하지 않고 그 검사만 한 번 다시 돌려요. 12월 22일에 설치가 6분 제한에 걸렸을 뿐인데 고치기를 두 번 맡긴 일이 있었어요.",
+    "변경 기록을 잘못 적은 것을 만든 직후에 알려 줘요. 전에는 마지막에 합칠 때에야 드러났어요.",
+    "요약이 길어 잘려도 문서를 안 고친 이유는 남아요. 파일을 고르는 규칙은 세 벌에서 한 벌로 줄이고, 비슷한 이름의 다른 파일까지 고르던 실수를 고쳤어요.",
+    "재발 방지: 네 경우를 실제로 돌려 보는 시험을 넣었고, 파일 고르는 규칙을 다시 따로 만들면 시험이 실패해요."
+  ],
+  "dev": "repeat-guard.alertSettled(alert, runsOf, later, stuck) → ended·last·proof(PROOF 2). stuck(열린 orch:blocked 목록)을 안 넘기거나 못 읽으면 닫지 않음, run마다 마지막 중단만 봄. main.settleAlerts가 필요할 때만 orch:done·orch:blocked 목록을 읽음. core.setupStepFailed·SETUP_STEP_RE, infraRerun setupFailed, main.rerunInfraChecks가 다시 돌릴 수 있을 때만 /actions/jobs/<id>를 읽음. case-check.recordMisses(changes.changeErrors), fitSummary + WAIVER_LINE. globRe는 data-files.mjs 한 곳(doc-sync는 다시 내보냄, wording은 불러 씀), 폴더 하나를 통째로 쓴 '**/'만 폴더 0개 이상. docMisses는 기준과 작업 폴더의 실제 차이로 봄(doc-sync와 같은 답).",
+  "docs": [
+    "docs/ORCH_MANUAL.md"
+  ]
+}

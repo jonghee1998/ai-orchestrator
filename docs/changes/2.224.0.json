@@ -1,0 +1,16 @@
+{
+  "version": "2.224.0",
+  "date": "2026-12-24",
+  "engine": true,
+  "title": "GitHub를 되풀이해 읽을 때 시간당 한도를 덜 쓰기 (엔진 2.224.0)",
+  "items": [
+    "계기: 엔진은 GitHub를 한 시간에 5,000번까지 부를 수 있어요. 12-24 새벽 27분 동안 3,048번을 불러 한 시간이면 한도를 넘는 빠르기였어요. 한도가 차면 새 엔진 시험과 계획이 최대 한 시간 멈춰요.",
+    "이제 한 실행이 같은 것을 다시 읽을 때는 '지난번 뒤로 바뀌었나'만 물어요. 그대로면 GitHub이 한도에서 빼지 않아요.",
+    "매번 GitHub에 묻는 것은 같아서, 옛 값을 보고 판단하는 일은 없어요. 바뀌었으면 새 값을 받아요.",
+    "실행 기록의 호출 수 줄에 한도를 안 쓴 횟수도 남겨요. 재발 방지: 값이 바뀌었을 때, 지워졌을 때, 오류가 났을 때, 다른 열쇠로 읽을 때를 시험해요."
+  ],
+  "dev": "github.mjs client GET: 응답 etag·본문 글을 프로세스 안 Map(토큰+주소, 최대 300개·글 100만 자)에 두고 다음 GET에 If-None-Match. 304면 저장한 글을 새로 풀어 돌려줌. 다른 토큰·쓰기·etag 없음·redirect는 전과 같음. apiCounter.add(headers, status)가 304를 따로 셈. 12-24 확인: 304 응답은 x-ratelimit-used가 늘지 않음(issues·pulls·comments·check-runs·actions/runs·compare·ref).",
+  "docs": [
+    "docs/ORCH_MANUAL.md"
+  ]
+}
