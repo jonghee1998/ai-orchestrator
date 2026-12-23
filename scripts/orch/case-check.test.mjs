@@ -144,6 +144,35 @@ test("#696 Codex P2: SUMMARY가 6000자에 가까워도 경우 표 검사·stat 
   assert.equal(CC.fitSummary("짧음", []), "짧음");
 });
 
+test("2.207.0 [잘림] fitSummary: 긴 요약 끝의 면제 줄이 잘리지 않고 커밋 글에 남음", () => {
+  const w = ["Docs-Impact: none - 주석만 바꿈", "Arch-Impact: none - 문구", "Docs-Skip: docs/A.md - 내용 그대로"];
+  const long = `${"가".repeat(6500)}\n\n${w.join("\n")}\n`;
+  for (const tails of [[], ["### 경우 표 검사"]]) {
+    const out = CC.fitSummary(long, tails); assert.ok(out.length <= 6000); for (const l of w) assert.ok(out.split("\n").includes(l), l);
+  }
+  const short = `짧음\n\n${w[0]}`; assert.equal(CC.fitSummary(short, []), short, "안 잘리면 그대로");
+  assert.equal(CC.fitSummary(short, ["꼬리"]).match(/Docs-Impact/g).length, 1);
+  const edge = `${w[0]}\n${"나".repeat(7000)}`; assert.ok(CC.fitSummary(edge, ["꼬리"]).endsWith(`${w[0]}\n\n꼬리`));
+  assert.doesNotMatch(CC.fitSummary(`${"가".repeat(6500)}\nDocs-Impact: none`, []), /Docs-Impact/, "이유가 없는 줄은 면제가 아님");
+});
+
+test("2.207.0 [경로] 변경 기록 실수를 구현 직후에 말함: 형식은 바로, 빠진 문서는 남은 스텝이 없을 때만", () => {
+  const d = fs.mkdtempSync(path.join(os.tmpdir(), "rec-")), g = (...a) => execFileSync("git", a, { cwd: d, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }).trim();
+  const w = (f, t) => { fs.mkdirSync(path.dirname(path.join(d, f)), { recursive: true }); fs.writeFileSync(path.join(d, f), t); };
+  try {
+    g("init", "-q"); g("config", "user.email", "t@t"); g("config", "user.name", "t");
+    w(".gitignore", ".gh-out\norch-*.json\n"); w("docs/impact-map.json", JSON.stringify({ rules: [] })); w("docs/A.md", "1\n");
+    g("add", "-A"); g("commit", "-qm", "init"); const sha = g("rev-parse", "HEAD"); g("update-ref", "refs/remotes/origin/main", sha);
+    const later = (v) => w("orch-later-paths.json", JSON.stringify(v)), rec = (o) => w("docs/changes/9.9.9.json", JSON.stringify({ version: "9.9.9", date: "2026-12-23", engine: false, title: "제목", items: ["한 일이에요."], docs: ["docs/A.md"], ...o }));
+    rec({}); later([]);
+    const out = run(d, sha); assert.match(out, /retry<<\S+\ntrue/); assert.match(out, /9\.9\.9\.json: docs에 적은 문서가 이번 변경에 없음: docs\/A\.md/); assert.match(out, /빠진 문서 채우기/);
+    later(["src/"]); assert.match(run(d, sha), /retry<<\S+\nfalse/, "남은 스텝이 고칠 수 있음");
+    w("docs/A.md", "2\n"); later([]); assert.match(run(d, sha), /retry<<\S+\nfalse/);
+    rec({ version: "9.9.8" }); later(["src/"]); assert.match(run(d, sha), /retry<<\S+\ntrue/, "번호가 파일 이름과 다르면 바로");
+    later(null); assert.match(run(d, sha), /retry<<\S+\nfalse/, "남은 스텝을 모르면 예전처럼");
+  } finally { fs.rmSync(d, { recursive: true, force: true }); }
+});
+
 test("#696 Codex P2: 기대 칸 '없음'(결과 없음)은 진짜 경우, 테스트 칸 '해당 없음'만 해당 없음", () => {
   const rows = CC.parseCases("| 경우 | 기대 | 테스트 |\n|---|---|---|\n| [없음] 목록 비어 있음 | 없음 | `빈 목록이면 아무것도 안 돌려준다` |\n| [잘림] 긴 글 | 해당 없음 — 글 안 다룸 | 해당 없음 |");
   assert.equal(rows[0].na, false);

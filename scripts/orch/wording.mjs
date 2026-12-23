@@ -6,6 +6,7 @@
 //       PM PR은 pm-preflight가 같은 목록으로 막는다.
 // core가 이 파일을 불러 쓰므로 core는 불러오지 않는다(순환 금지). 2.157.0: 잎 모듈 test-files.mjs(테스트 파일 판정 한 규칙)만 불러온다.
 import { isTestPath, inTestDir } from "./test-files.mjs";
+import { globRe } from "./data-files.mjs";
 
 /** 금지 표현과 바꿀 말. 새 표현은 여기에만 더한다(지시·검사·테스트가 모두 이 목록을 읽음). */
 export const BANNED_WORDING = Object.freeze([
@@ -29,17 +30,6 @@ export const WORDING_REVIEW = `- 문구 규칙(2.142.0): 이번 변경이 새로
 const DOC_RE = /\.(md|mdx|markdown|txt)$/i;
 const UI_EXT = /\.(tsx|jsx|ts|js|mjs|html|vue|svelte|css)$/i;
 
-function globToRe(g) {
-  let s = "";
-  for (let i = 0; i < g.length; i++) {
-    const c = g[i];
-    if (c === "*" && g[i + 1] === "*") { s += ".*"; i++; if (g[i + 1] === "/") i++; }
-    else if (c === "*") s += "[^/]*";
-    else s += c.replace(/[.+?^${}()|[\]\\]/g, "\\$&");
-  }
-  return new RegExp(`^${s}$`);
-}
-
 /**
  * 문구를 볼 파일인가: 테스트·엔진 자기 파일(문구 목록을 담은 곳)은 빼고, 화면 파일(uiPaths)이나 문서.
  * 엔진 자기 파일: 이름에 'wording'이 들어간 파일, 엔진 문서의 문구 규칙 설명은 목록을 인용하므로 뺀다.
@@ -50,7 +40,7 @@ export function wordingTarget(file, uiPaths = []) {
   if (/(^|\/)(CHANGELOG|PM_HANDOFF|ORCH_MANUAL)\.md$/i.test(f) || /(^|\/)patchnotes\.ts$|^docs\/changes\/|^docs\/pm\/handoff-archive\.md$/.test(f)) return false;   // 고친 기록·엔진 설명은 옛 표현을 인용할 수 있음
   if (/(^|\/)docs\/pm\/rules\.md$/.test(f)) return false;   // 2.144.4: PM 지침 장부는 사용자 말을 원문 그대로 적는다(R27 원문에 금지 표현이 들어 있음)
   if (DOC_RE.test(f) || /^\.github\/workflows\/[^/]+\.ya?ml$/.test(f)) return true;   // 2.199.0: 워크플로 단계 이름도 상황판·Actions에 보이는 글
-  return UI_EXT.test(f) && (uiPaths ?? []).some((g) => globToRe(g).test(f));
+  return UI_EXT.test(f) && (uiPaths ?? []).some((g) => globRe(g).test(f));
 }
 
 /**

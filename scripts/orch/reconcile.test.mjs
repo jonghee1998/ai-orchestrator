@@ -180,7 +180,7 @@ const CASES = {
          assert.ok(rules(reconcileRepo({ alertOpen: true })).includes("G8:alertSettle"), "자동 모드와 무관");
          const al = { body: alertBody({ owner: "o", repo: "r", items: [{ key: "k", reason: "검증 3회 연속 실패", runs: [287, 290], first: ago(60), last: ago(30) }] }) };
          const done = (n) => ({ number: n, state: "closed", labels: [{ name: C.LABELS.done }] });
-         assert.deepEqual(alertSettled(al, { 287: done(287), 290: done(290) }), { close: true, runs: [287, 290] });
+         assert.deepEqual([alertSettled(al, { 287: done(287), 290: done(290) })].map((s) => [s.close, s.runs, s.proof]), [[true, [287, 290], null]]);
          assert.match(SETTLED_NOTE([287]), /#287.*끝까지 통과.*다시 열려요/);
        },
        () => {

@@ -1100,18 +1100,27 @@ export function ciVerdict(checkRuns, excludeNames = []) {
  * 2.164.0: 검사가 코드 탓이 아니라 시간 초과·취소로 끝났나 — 그러면 고치기 대신 그 검사만 한 번 다시 돌린다.
  * 계기: 12-22 시험장 시안 #1062의 screens가 Playwright용 Ubuntu 패키지를 받다 20분 제한으로 취소됐는데(화면 검사는 시작도 안 함),
  * 엔진이 Claude에게 고치기를 맡겼고 Claude는 고칠 게 없어 멈췄다(사람 판단 대기). 실패(failure)가 하나라도 섞이면 지금처럼 고친다.
+ * 2.207.0: 실패(failure)여도 설치·내려받기 단계에서 실패했으면(setupFailed: 그 검사 번호들) 같이 본다 — 단계 시간 제한은 잡을 failure로 끝내서,
+ * 12-22 Playwright 설치가 6분 제한에 걸린 허브 #803에서 두 번 고치기를 맡겼다.
  * 같은 커밋(head)에는 한 번만(rerunFor) — 또 취소되면 지금처럼 고치기로 간다(무한 반복 방지).
  * @returns {{ok:true, ids:number[], names:string[]} | {ok:false, why:string}}
  */
 export const INFRA_CONCLUSIONS = new Set(["cancelled", "timed_out"]);
-export function infraRerun(checkRuns, excludeNames = [], { head = null, rerunFor = null } = {}) {
+/** 2.207.0: 이 이름의 단계에서 실패했으면 코드 검사는 시작도 안 했다(설치·내려받기·준비). `npm ci && npm test`처럼 검사를 같이 돌리는 단계는 아니다. */
+export const SETUP_STEP_RE = /(?:설치|내려받기)(?:\s*\([^)]*\))?$|^Set up |^(?:Run |Post )*(?:actions\/(?:checkout|setup-[\w-]+|cache(?:\/\w+)?)@\S+|npm (?:ci|install)(?:\s+-\S+)*|(?:python3? -m )?pip install [^&|;]*)$/i;
+/** Actions 잡(REST)의 첫 실패 단계가 준비 단계인가. 실패한 단계를 모르면 false(지금처럼 고치기). */
+export function setupStepFailed(job) {
+  const bad = (job?.steps ?? []).filter((s) => ["failure", "timed_out", "cancelled"].includes(s?.conclusion)).sort((a, b) => a.number - b.number)[0];
+  return !!bad && SETUP_STEP_RE.test(String(bad.name ?? "").trim());
+}
+export function infraRerun(checkRuns, excludeNames = [], { head = null, rerunFor = null, setupFailed = [] } = {}) {
   const base = (name) => String(name ?? "").replace(/^.* \/ /, "");
   const runs = (checkRuns ?? []).filter((r) => !excludeNames.includes(base(r.name)));
   const done = (r) => r.status === "completed" || (!!r.conclusion && !!r.completed_at);
   if (!runs.length || runs.some((r) => !done(r))) return { ok: false, why: "검사가 없거나 아직 도는 중" };
   const failed = runs.filter((r) => !OK_CONCLUSIONS.has(r.conclusion));
   if (!failed.length) return { ok: false, why: "실패한 검사 없음" };
-  if (!failed.every((r) => INFRA_CONCLUSIONS.has(r.conclusion))) return { ok: false, why: "코드 실패(failure)가 섞임" };
+  if (!failed.every((r) => INFRA_CONCLUSIONS.has(r.conclusion) || setupFailed.includes(r.id))) return { ok: false, why: "코드 실패(failure)가 섞임" };
   if (!head || rerunFor === head) return { ok: false, why: "이 커밋은 이미 한 번 다시 돌림" };
   if (!failed.every((r) => r.app?.slug === "github-actions" && Number.isSafeInteger(r.id) && r.id > 0)) return { ok: false, why: "다시 돌릴 수 있는 Actions 검사가 아님" };
   return { ok: true, ids: failed.map((r) => r.id), names: failed.map((r) => base(r.name)) };

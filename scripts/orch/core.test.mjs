@@ -1522,6 +1522,20 @@ test("2.164.0 [실패] infraRerun: 코드 실패가 섞임·같은 커밋 두 �
   for (const id of [0, -1, 1.5, Number.MAX_SAFE_INTEGER + 2, NaN, Infinity, "7", null]) assert.equal(no([ck("cancelled", id)]), false, `번호 ${id}`);
 });
 
+test("2.207.0 [경계·빈 값] setupStepFailed: 첫 실패가 설치·내려받기·준비 단계일 때만, 모르면 아님", () => {
+  const job = (...s) => ({ steps: s.map(([name, conclusion], i) => ({ name, conclusion, number: i + 1 })) });
+  for (const name of ["Playwright 브라우저 설치", "파이썬 패키지 전체 설치 (전체 테스트일 때만)", "Run npm ci", "npm ci", "Set up job", "Run actions/checkout@v4", "Run actions/setup-node@v4", "Post Run actions/cache@v4", "Run npm ci --no-audit", "Run python3 -m pip install -r requirements.txt"]) {
+    assert.equal(C.setupStepFailed(job(["x", "success"], [name, "failure"], ["화면 검사", "skipped"])), true, name);
+  }
+  for (const name of ["화면 검사", "Run npm test", "Run npm ci-check", "Run npm ci && npm run test:db --if-present", "설치 화면 검사", "Run npm run typecheck", "", null]) assert.equal(C.setupStepFailed(job([name, "failure"])), false, String(name));
+  assert.equal(C.setupStepFailed(job(["화면 검사", "failure"], ["Playwright 브라우저 설치", "failure"])), false, "첫 실패가 코드 검사");
+  assert.equal(C.setupStepFailed({ steps: [{ name: "화면 검사", conclusion: "failure", number: 9 }, { name: "npm ci", conclusion: "failure", number: 3 }] }), true, "순서가 섞여 와도 번호로 봄");
+  for (const v of [null, undefined, {}, { steps: [] }, job(["npm ci", "success"])]) assert.equal(C.setupStepFailed(v), false);
+  const ck = (conclusion, id) => ({ id, name: `c${id}`, status: "completed", conclusion, app: { slug: "github-actions" } });
+  assert.equal(C.infraRerun([ck("failure", 1), ck("cancelled", 2)], [], { head: "h", setupFailed: [1] }).ok, true);
+  assert.equal(C.infraRerun([ck("failure", 1), ck("failure", 2)], [], { head: "h", setupFailed: [1] }).ok, false, "코드 실패가 하나라도 섞임");
+});
+
 // 2.165.0: 실패한 검사 기록의 마지막 부분 고르기(core.ciLogExcerpt·ciLogBlock).
 test("2.165.0 [잘림] ciLogExcerpt: node TAP — 첫 실패 뒤에 통과 100개·집계가 와도 실패 이름과 ERR_ASSERTION이 남음(#837 검수 지적)", () => {
   const tap = ["TAP version 13", "# Subtest: 평균", "not ok 1 - average 넘침", "  ---", "  error: |-", "    null !== Infinity", "  code: 'ERR_ASSERTION'", "  ...",

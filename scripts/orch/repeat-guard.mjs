@@ -126,15 +126,27 @@ export async function noteBlock({ gh, repo, owner, n, reason, blocks, nowMs = Da
 /**
  * 2.88.0 G8: 열린 알림을 닫아도 되나. 알림에 적힌 run이 하나 이상이고 모두 orch:done이면 그 run들이 다시 이어서 끝까지 통과한 것.
  * 하나라도 아직 열려 있거나(멈춤·진행 중), 끝나지 않고 닫혔거나(취소), 읽지 못했으면 닫지 않는다.
+ * 2.207.0: 취소된 run은 고쳐졌다는 증거가 아니지만, 그것 때문에 알림이 영영 안 닫혀 자동 계획이 멈춰 있었다(시험장 #686, 12-18부터 5일).
+ * 적힌 run이 모두 닫혔고(ended), 마지막 반복(last) 뒤에 다른 run이 PROOF개 넘게 끝까지 통과했으면(proof) 같은 원인이 없어진 것으로 보고 닫는다.
+ * 같은 이유로 또 멈추면 noteBlock이 last를 새로 적으므로 다시 센다.
  * @param alert   열린 알림 Issue(REST)
  * @param runsOf  run 번호 → Issue(REST) 또는 null(못 읽음)
- * @returns {{close: boolean, runs: number[]}}
+ * @param later   last 뒤에 고쳐진 orch:done Issue 목록(REST). 안 읽었거나 못 읽었으면 null
+ * @returns {{close: boolean, runs: number[], ended: boolean, last: string|null, proof: number[]|null}}
  */
-export function alertSettled(alert, runsOf) {
-  const runs = [...new Set(readAlertData(alert?.body).items.flatMap((x) => Array.isArray(x.runs) ? x.runs : []))].filter(Number.isInteger);
-  if (!runs.length) return { close: false, runs };
-  const done = (i) => i && i.state === "closed" && (i.labels ?? []).some((l) => (typeof l === "string" ? l : l.name) === C.LABELS.done);
-  return { close: runs.every((n) => done(runsOf[n])), runs };
+export const PROOF = 2;
+export function alertSettled(alert, runsOf, later = null) {
+  const items = readAlertData(alert?.body).items;
+  const runs = [...new Set(items.flatMap((x) => Array.isArray(x.runs) ? x.runs : []))].filter(Number.isInteger);
+  const last = items.map((x) => x.last).filter((t) => Number.isFinite(Date.parse(t))).sort((a, b) => Date.parse(a) - Date.parse(b)).at(-1) ?? null;
+  const isDone = (i) => i && !i.pull_request && i.state === "closed" && (i.labels ?? []).some((l) => (typeof l === "string" ? l : l.name) === C.LABELS.done);
+  if (!runs.length) return { close: false, runs, ended: false, last, proof: null };
+  if (runs.every((n) => isDone(runsOf[n]))) return { close: true, runs, ended: true, last, proof: null };
+  const ended = !!last && runs.every((n) => runsOf[n]?.state === "closed");
+  const passed = ended ? (later ?? []).filter((i) => isDone(i) && !runs.includes(i.number) && Date.parse(i.created_at) > Date.parse(last)).map((i) => i.number) : [];
+  return { close: passed.length >= PROOF, runs, ended, last, proof: passed.length >= PROOF ? passed.slice(0, 5) : null };
 }
 
-export const SETTLED_NOTE = (runs) => `원인이 된 run(${runs.map((n) => `#${n}`).join(", ")})이 모두 다시 이어서 끝까지 통과해 순찰이 이 알림을 닫았어요(엔진 2.88.0). 같은 이유로 다시 멈추면 알림이 다시 열려요.`;
+export const SETTLED_NOTE = (runs, proof = null) => proof
+  ? `원인이 된 run(${runs.map((n) => `#${n}`).join(", ")})은 모두 닫혔고, 그 뒤 다른 계획(${proof.map((n) => `#${n}`).join(", ")})이 끝까지 통과해 순찰이 이 알림을 닫았어요(엔진 2.207.0). 같은 이유로 다시 멈추면 알림이 다시 열려요.`
+  : `원인이 된 run(${runs.map((n) => `#${n}`).join(", ")})이 모두 다시 이어서 끝까지 통과해 순찰이 이 알림을 닫았어요(엔진 2.88.0). 같은 이유로 다시 멈추면 알림이 다시 열려요.`;
