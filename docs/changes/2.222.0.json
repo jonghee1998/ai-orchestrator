@@ -9,7 +9,7 @@
     "6시간보다 먼 시각은 기다리지 않아요. 새 엔진 반영이 며칠씩 막히지 않게요. 프로젝트에서 도는 엔진 동작은 바뀌지 않아요.",
     "재발 방지: 한 단계만 쉴 때, 풀린 뒤에도 안 이어 갈 때, 못 본 사이 다시 한도에 걸릴 때, 깨진 값을 시험해요."
   ],
-  "dev": "canary.mjs limitEnd(state.held·lanes[*].held 중 주간 잠금이 아니고 until이 지금~6시간 안인 것의 가장 늦은 값) → trial.resumeAt. decide의 runMs = min(trialClock.runMs, 지금-resumeAt). trialProblem이 resumeAt 검사. trialClock은 그대로. #945에서 뺀 usageHold·lockUntil 방식 대신.",
+  "dev": "canary.mjs limitEnd(state.held·lanes[*].held 중 주간 잠금이 아니고 until이 지금~6시간 안인 것의 가장 늦은 값) → trial.resumeAt. decide의 runMs = min(trialClock.runMs, 지금-resumeAt). resumeAt이 있는 시험의 주간 잠금이 풀리는 차례에는 resumeAt을 지금으로 올림. trialProblem이 resumeAt 하한(시작)·상한(6시간+시계 오차) 검사. trialClock은 그대로. #945에서 뺀 usageHold·lockUntil 방식 대신.",
   "docs": [
     "docs/ORCH_MANUAL.md"
   ]

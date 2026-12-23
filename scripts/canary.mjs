@@ -3,7 +3,7 @@
 // 프로젝트는 엔진을 허브의 engine-stable에서 가져다 쓴다. main의 엔진이 바뀌면 바로 프로젝트로 가지 않고:
 //   1) engine-canary를 그 커밋에 두고, 엔진 시험장(orch-sandbox, 호출 파일이 @engine-canary)에 1스텝 계획을 연다.
 //   2) 그 계획이 끝까지(done) 가면 engine-stable을 그 커밋으로 옮긴다 → 그때부터 모든 프로젝트가 새 엔진을 쓴다.
-//   3) 중단·취소되거나 2시간(본 주간 잠금 대기 시간 제외) 안에 안 끝나면 허브에 "[canary] 중단" Issue를 열고, 그 커밋은 다시 시험하지 않는다(새 커밋을 기다림).
+//   3) 중단·취소되거나 2시간(본 주간 잠금 대기 시간은 빼고, Claude 한도에 걸리면 풀린 때부터 다시 셈) 안에 안 끝나면 허브에 "[canary] 중단" Issue를 열고, 그 커밋은 다시 시험하지 않는다(새 커밋을 기다림).
 // 기록: 허브의 orch:canary Issue 본문 표식 <!-- orch-canary:v1 {...} --> (진행 중인 시험·실패한 커밋·마지막 통과).
 import crypto from "node:crypto";
 import fs from "node:fs";
@@ -114,6 +114,8 @@ export function compareEngineChange(cmp, stableRef = "engine-stable") {
   return { trusted: true, changed: [...new Set(changedPaths(cmp.files).filter((f) => ENGINE_PATH_RE.test(f)))] };
 }
 
+/** Claude 5시간 한도보다 조금 넉넉하게. 이보다 먼 시각(깨진 값·주간 한도)은 기다리지 않는다 — 새 엔진 반영이 며칠씩 막히지 않게. */
+export const LIMIT_WAIT_MAX_MIN = 6 * 60;
 /** 진행 중 시험 기록이 멀쩡하면 null, 깨졌으면 { reason, pre }(pre: 미리 시험으로 보고 pre-fail로 끝낼지). decide와 tick이 같이 쓴다. */
 export function trialProblem(t, nowMs) {
   const pre = isObj(t) && posInt(t.pr);
@@ -127,8 +129,9 @@ export function trialProblem(t, nowMs) {
   const started = isoTime(t.startedAt);
   if (Number.isNaN(started)) return bad("시작 시각");
   if (started > nowMs + FUTURE_SKEW_MIN * 60_000) return bad("시작 시각이 미래");
+  // 2.222.0 Claude 한도: resumeAt(풀리는 시각)은 시작 뒤이고 limitEnd가 받는 6시간 안이어야 한다 — 먼 값이면 끝없이 기다린다.
+  if (t.resumeAt !== undefined && !(isoTime(t.resumeAt) >= started && isoTime(t.resumeAt) <= nowMs + (LIMIT_WAIT_MAX_MIN + FUTURE_SKEW_MIN) * 60_000)) return bad("한도 풀리는 시각");
   // 주간 잠금 대기: lockSince(잠금 대기를 처음 본 시각)·pausedMin(끝난 대기 합계, 분). 키가 없거나 값이 undefined면 '잠금 중 아님'·0.
-  if (t.resumeAt !== undefined && !(isoTime(t.resumeAt) >= started)) return bad("한도 풀리는 시각");   // 2.222.0
   const lockMs = t.lockSince === undefined ? null : isoTime(t.lockSince);
   if (lockMs !== null && (Number.isNaN(lockMs) || lockMs < started || lockMs > nowMs + FUTURE_SKEW_MIN * 60_000)) return bad("잠금 시작 시각");
   if (t.pausedMin !== undefined) {
@@ -176,8 +179,6 @@ export function trialClock(t, sandbox, nowMs) {
   return { runMs: Math.max(0, elapsedMs - pausedMs), pausedMs, locked, patch };
 }
 
-/** Claude 5시간 한도보다 조금 넉넉하게. 이보다 먼 시각(깨진 값·주간 한도)은 기다리지 않는다 — 새 엔진 반영이 며칠씩 막히지 않게. */
-export const LIMIT_WAIT_MAX_MIN = 6 * 60;
 /**
  * 2.222.0: 시험장 계획의 어느 스텝이든 풀리는 시각이 적힌 대기(Claude 사용량 한도, held.until)에 걸려 있으면 가장 늦은 시각, 아니면 null.
  * 두 스텝이 모두 끝나야 시험이 끝나므로 한 스텝만 걸려도 시험은 그때까지 끝날 수 없다. 상위 held는 레인 사본이라 함께 봐도 같다.
@@ -255,11 +256,15 @@ export function decide({ st, mainSha, changed, sandbox, ready, nowMs, mainTree =
     // 잠금 대기 시간은 실행 시간(2시간 제한·kick)에서 뺀다. 모든 비교는 정수 ms(분끼리 빼면 부동소수 오차).
     // 2.222.0: Claude 한도에 걸리면 풀리는 시각(resumeAt)을 적어 두고, 그때부터 2시간을 다시 센다. 쉰 시간을 따로 재지 않아 카나리가 언제 보았든 결과가 같다.
     const end = limitEnd(sandbox?.state, nowMs), clock = trialClock(t, sandbox, nowMs);
-    const resumeMs = Math.max(end ?? -Infinity, t.resumeAt === undefined ? -Infinity : isoTime(t.resumeAt));
-    if (end !== null && resumeMs !== isoTime(t.resumeAt)) clock.patch = { ...clock.patch, resumeAt: new Date(resumeMs).toISOString() };
+    const had = t.resumeAt === undefined ? -Infinity : isoTime(t.resumeAt);
+    // 한도 뒤에 주간 잠금이 이어졌다 풀리면(lockSince를 지우는 차례) 그때부터 다시 센다 — 안 그러면 잠금 시간이 일한 시간으로 들어간다.
+    const unlocked = t.lockSince !== undefined && !clock.locked && had > -Infinity;
+    const resumeMs = Math.max(end ?? -Infinity, had, unlocked ? nowMs : -Infinity);
+    if (resumeMs > had) clock.patch = { ...clock.patch, resumeAt: new Date(resumeMs).toISOString() };
     clock.runMs = Math.max(0, Math.min(clock.runMs, nowMs - resumeMs));
     const mins = (ms) => Math.round(ms / 60_000);
-    const ex = clock.pausedMs > 0 ? ` (주간 잠금 대기 ${mins(clock.pausedMs)}분 제외)` : resumeMs > -Infinity ? " (Claude 한도가 풀린 때부터 셈)" : "";
+    const from = resumeMs > -Infinity ? " (Claude 한도가 풀린 때부터 셈)" : "";
+    const ex = from + (clock.pausedMs > 0 ? ` (주간 잠금 대기 ${mins(clock.pausedMs)}분 제외)` : "");
     const patch = clock.patch ? { trialPatch: clock.patch } : {};
     if (clock.locked) return { action: "wait", reason: `시험장 #${t.issue}이 주간 잠금으로 대기 중 — 풀리면 이어서 시험(${mins(nowMs - isoTime(t.startedAt))}분)${ex}`, ...patch };
     if (nowMs < resumeMs) return { action: "wait", reason: `시험장 #${t.issue}이 Claude 사용량 한도로 대기 중 — 풀리면 그때부터 다시 셈`, ...patch };

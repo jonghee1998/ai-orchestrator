@@ -1724,10 +1724,23 @@ test("2.222.0 못 본 사이 풀렸다가 다시 한도에 걸려도 새로 풀�
   const d = dAt(t, lockBox(ago(100)));
   assert.equal(d.action, "wait");
   assert.deepEqual(Object.keys(d.trialPatch), ["lockSince"]);
+  // 한도 → 주간 잠금 → 해제: 잠금 시간도 일한 시간이 아니다. 패치를 이어 붙이며 끝까지 돌린다(5분·20분 간격, 미리 시험도)
+  for (const more of [{}, LP]) for (const gap of [5, 20]) {
+    const day = NOW - 60 * MIN, free = 400;
+    const boxAt = (m) => (m < 200 ? laneBox({ ...heldTo(0), until: at(day + 200 * MIN) }, null) : m < 205 ? laneBox(null, null) : m < free ? lockBox(at(day + 205 * MIN)) : freeBox());
+    let u = okTrial({ startedAt: at(day), ...more }), failedAt = null;
+    for (let m = gap; m <= 700 && failedAt === null; m += gap) {
+      const r = dAt(u, boxAt(m), day + m * MIN);
+      if (r.action !== "wait") { assert.equal(r.action, more.pr ? "pre-fail" : "fail"); assert.match(r.reason, /한도가 풀린 때부터 셈.*주간 잠금 대기 \d+분 제외/); failedAt = m; }
+      u = applyPatch(u, r.trialPatch ?? {});
+    }
+    assert.ok(failedAt > free + TIMEOUT_MIN && failedAt <= free + TIMEOUT_MIN + 2 * gap, `잠금이 풀린 뒤 2시간에 실패: ${failedAt}`);
+  }
   // 시작 신호(kick)·깨우기도 풀린 때부터
   assert.equal(dAt(okTrial({ startedAt: ago(119), resumeAt: ago(1) }), { state: null, labels: [], open: true }).action, "wait");
 });
 
 test("2.222.0 깨진 resumeAt은 기록 깨짐으로 끝낸다", () => {
-  for (const resumeAt of ["x", null, 5, ago(500)]) assert.match(trialProblem(okTrial({ startedAt: ago(100), resumeAt }), NOW)?.reason ?? "", /한도 풀리는 시각/, String(resumeAt));
+  for (const resumeAt of ["x", null, 5, ago(500), "2099-01-01T00:00:00Z", at(NOW + (LIMIT_WAIT_MAX_MIN + FUTURE_SKEW_MIN) * MIN + 1)]) assert.match(trialProblem(okTrial({ startedAt: ago(100), resumeAt }), NOW)?.reason ?? "", /한도 풀리는 시각/, String(resumeAt));
+  for (const resumeAt of [ago(100), at(NOW + (LIMIT_WAIT_MAX_MIN + FUTURE_SKEW_MIN) * MIN)]) assert.equal(trialProblem(okTrial({ startedAt: ago(100), resumeAt }), NOW), null, resumeAt);
 });
