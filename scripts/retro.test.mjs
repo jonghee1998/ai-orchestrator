@@ -1,3 +1,4 @@
+import "./orch/test-env.mjs";   // 2.186.0: node --test로 이 파일만 돌려도 바깥 ORCH_* 값(엔진 러너가 넣음)을 지우고 시작 — npm test의 --import와 같음
 import assert from "node:assert/strict";
 import test from "node:test";
 import fs from "node:fs";
@@ -54,7 +55,10 @@ test("2.95.5 classify: 엔진 수정 로그 4종", () => {
 });
 
 const W = { since: "2026-11-28T16:00:00.000Z", until: "2026-12-05T16:00:00.000Z" };
-const log = (at, text) => ({ created_at: at, body: `${LOG_MARK}\n${text}` });
+// 2.157.0: 진행 기록은 믿는 작성자(저장소 소유자) 것만, 감사 기록은 Actions 봇이 쓴 판정 기록(round·hash)만 센다.
+const OWNER = { login: "o", id: 1, type: "User" };
+const BOT = { login: "github-actions[bot]", id: 41898282, type: "Bot" };
+const log = (at, text) => ({ user: OWNER, created_at: at, body: `${LOG_MARK}\n${text}` });
 test("2.95.5 summarizeRepo: CI·최종 PR 수정도 모델별로", () => {
   const items = [{ number: 7, title: "[run #2] Step 1", pull_request: {}, html_url: "u7", created_at: "2026-12-01T00:00:00Z", comments: [
     log("2026-12-01T01:00:00Z", "**재검수 수정 1회차 반영** · 구현 모델: claude-opus-x"),
@@ -70,8 +74,8 @@ test("2.95.5 summarizeRepo: CI·최종 PR 수정도 모델별로", () => {
 test("summarizeRepo: only comments inside the week, plan audits, fix models, reasons", () => {
   const items = [
     { number: 1, title: "[plan] A", html_url: "u1", created_at: "2026-12-01T00:00:00Z", comments: [
-      { created_at: "2026-12-01T01:00:00Z", body: "<!-- orch-plan-review:v1 {} -->" },
-      { created_at: "2026-12-01T02:00:00Z", body: "<!-- orch-plan-review:v1 {} -->" },
+      { user: BOT, created_at: "2026-12-01T01:00:00Z", body: '<!-- orch-plan-review:v1 {"round":1,"hash":"h1","verdict":"REVISE"} -->' },
+      { user: BOT, created_at: "2026-12-01T02:00:00Z", body: '<!-- orch-plan-review:v1 {"round":2,"hash":"h2","verdict":"OK"} -->' },
       log("2026-12-01T03:00:00Z", "🚀 시작: 3개 스텝"),
       log("2026-12-02T00:00:00Z", "⛔ **중단** (Step 1): 테스트가 계속 실패"),
       log("2026-12-03T00:00:00Z", "🏁 완료"),
@@ -481,6 +485,32 @@ test("loadRepo attaches Actions numbers to each repo; an Actions read error is k
   const bad = await loadRepo("t", "o/r", W.since, W.until, () => ({ all: async (p) => { if (p.startsWith("/actions")) throw Object.assign(new Error("x"), { status: 403 }); return []; } }));
   assert.equal(bad.actions, undefined);
   assert.equal(bad.actionsError, "읽기 실패");
+});
+
+test("2.157.0 [경로] loadRepo가 댓글 작성자를 남겨 믿는 기록이 통계에 들어감(남의 흉내는 빠짐)", async () => {
+  const { loadRepo } = await import("./retro.mjs");
+  const plan = { number: 1, title: "[plan] A", html_url: "u1", created_at: "2026-12-01T00:00:00Z", comments: 2 };
+  const cs = [
+    { user: { ...OWNER, extra: "x" }, created_at: "2026-12-03T00:00:00Z", body: `${LOG_MARK}\n🏁 완료` },
+    { user: { login: "stranger", id: 99, type: "User" }, created_at: "2026-12-03T01:00:00Z", body: `${LOG_MARK}\n🏁 완료` },
+  ];
+  const gh = () => ({ all: async (p) => (p.startsWith("/issues?") ? [structuredClone(plan)] : p.startsWith("/issues/1/comments") ? cs : []) });
+  const m = await loadRepo("t", "o/r", W.since, W.until, gh);
+  assert.equal(m.runsDone, 1);
+  assert.equal(m.events.done, 1);
+});
+
+test("2.157.0 [경계] loadRepo 기간 끝: 딱 끝 시각(until) 댓글은 빼고, 1초 전 댓글은 셈(이미 지난 시각은 다음 주 몫)", async () => {
+  const { loadRepo } = await import("./retro.mjs");
+  const plan = { number: 1, title: "[plan] A", html_url: "u1", created_at: "2026-12-01T00:00:00Z", comments: 2 };
+  const before = new Date(Date.parse(W.until) - 1000).toISOString();
+  const cs = [
+    { user: OWNER, created_at: before, body: `${LOG_MARK}\n🏁 완료` },
+    { user: OWNER, created_at: W.until, body: `${LOG_MARK}\n🏁 완료` },
+  ];
+  const gh = () => ({ all: async (p) => (p.startsWith("/issues?") ? [structuredClone(plan)] : p.startsWith("/issues/1/comments") ? cs : []) });
+  const m = await loadRepo("t", "o/r", W.since, W.until, gh);
+  assert.equal(m.events.done, 1);
 });
 
 // 2.27.0: 회고가 제안만 쌓고 아무도 움직이지 않던 문제 — 계획 초안·주인 알림·다음 주 반영률로 막는다.

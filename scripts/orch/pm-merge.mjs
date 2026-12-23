@@ -16,7 +16,9 @@ import { TIMERS } from "./reconcile.mjs";
 import { applyWeeklyLock } from "./weekly-lock.mjs";
 import { hasPreflightLine } from "./pm-preflight.mjs";
 import { WORDING_REVIEW } from "./wording.mjs";
-import { SCREEN_REVIEW, screenAskMark, screenGateFiles, screenApproved, screenAskText } from "./screen-gate.mjs";
+import { SCREEN_REVIEW, screenGateFiles, screenApproved, screenAskText, photoStatus, readShotIndex, screenAskStep } from "./screen-gate.mjs";
+import { outputWriter } from "./gh-output.mjs";
+import { ciFailReason } from "./log-kinds.mjs";
 
 export const PM_LABEL = "orch:pm";
 /** 엔진 자신이 만드는 체크(판정에서 뺌). main.mjs SELF_CHECKS와 같다.
@@ -72,10 +74,15 @@ export function decidePmMerge({ pr, owner, labels, files, checks, comments, code
   const ci = C.ciVerdict(checks, SELF_CHECKS);
   if (ci.result === "none") return { action: "wait", reason: "CI 기록 없음" };
   if (ci.result === "pending") return { action: "wait", reason: "CI 대기" };
-  if (ci.result === "failure") return { action: "wait", reason: `CI 실패: ${ci.failed.map((f) => f.name).join(", ")}` };
-  let cx = codexOn ? C.codexVerdict(comments, pr.head.sha) : { result: "error", status: "off" };
+  if (ci.result === "failure") return { action: "wait", reason: ciFailReason(ci.failed) };   // 2.157.0 문구는 log-kinds
+  // 2.150.0: "지금 Codex를 쓸 수 있나"는 core.codexUsable 한 곳 판단(PM PR은 Codex 앱 검수라 열쇠는 안 봄).
+  const cu = C.codexUsable({ sw: { codex: codexOn }, memoUntil: codexLimitedUntil, nowMs });
+  let cx = cu.why !== "off" ? C.codexVerdict(comments, pr.head.sha) : { result: "error", status: "off" };
   // 2.36.0: 저장소 Codex 한도 메모가 유효하면 @codex를 부르거나 30분 기다리지 않고 바로 Claude 대체 검수.
-  if (cx.result === "none" && C.codexLimited({ codexLimitedUntil }, nowMs)) cx = { result: "error", status: "usage_limit" };
+  if (cx.result === "none" && !cu.ok) cx = { result: "error", status: "usage_limit" };
+  // 2.150.0: Codex 앱 검수가 '진행 중'에서 멈추면 전에는 끝없이 'Codex 검수 대기'였다. 스텝 검수와 같은 규칙(core.codexAppRunning:
+  // 진행 중 표식 시각부터 TIMERS.codexAppWaitMin)이 지나면 멈춘 것으로 보고 Claude 대체 검수로 넘긴다.
+  if (cx.result === "pending" && !C.codexAppRunning({ comments, head: pr.head.sha, nowMs }).wait) cx = { result: "error", status: "stalled" };
   if (cx.result === "none") {
     const asked = reqTimes(comments, CODEX_REQ_RE, pr.head.sha);
     if (!asked.length) return { action: "ask-codex", reason: "이 커밋에 Codex 검수 없음 → @codex review 요청" };
@@ -198,12 +205,7 @@ export function pmReviewPrompt(pr, codexFindings = [], previous = []) {
   ].join("\n\n");
 }
 
-function setOutput(key, value) {
-  const v = String(value ?? "");
-  if (!process.env.GITHUB_OUTPUT) return console.log(`[pm-merge] ${key}=${v.slice(0, 200)}`);
-  const delim = `PMM_${Math.random().toString(36).slice(2)}`;
-  fs.appendFileSync(process.env.GITHUB_OUTPUT, `${key}<<${delim}\n${v}\n${delim}\n`);
-}
+const setOutput = outputWriter("pm-merge");   // 2.152.0: GitHub 출력 쓰기는 gh-output.mjs 한 곳
 
 async function reviewPrepare() {
   const env = process.env;
@@ -295,9 +297,16 @@ async function run() {
     if (d.reason === RECUR_REASON && rw && needsNote(comments, RECUR_MARK)) {
       await rw.post(`/issues/${pr.number}/comments`, { body: `${RECUR_MARK}\n${C.LOG_MARK}\n⏸️ PM PR 자동 반영 대기 — PR 본문에 \`재발 방지\` 항목(이번에 넣은 테스트·점검 규칙)이 없어요. 본문에 적으면 다음 확인 때 이어서 진행해요.` });
     }
-    if (d.screen && rw && needsNote(comments, screenAskMark(pr.head.sha))) {
-      await rw.post(`/issues/${pr.number}/labels`, { labels: [SCREEN_REVIEW] }).catch((e) => console.log(`[pm-merge] #${pr.number} label failed: ${e.status ?? e.message}`));
-      await rw.post(`/issues/${pr.number}/comments`, { body: `${screenAskText({ sha: pr.head.sha, files: uiFiles, where: "이 PR(PR 라벨은 바로 깨우지 못해 다음 순찰 때 반영, 20분 안쪽)", repo })}\n${C.LOG_MARK}` });
+    if (d.screen && rw) {
+      // 2.183.1: PM PR 확인 부탁에도 사진 묶음 확인 줄(검수 #872) — 묶음이 늦게 올라오면 다음 순찰에서 pending 줄을 고친다.
+      const photos = photoStatus(await readShotIndex((p, o) => ro.get(p, o), pr.number, pr.head.sha));
+      const step = screenAskStep({ comments, sha: pr.head.sha, photos, text: () => `${screenAskText({ sha: pr.head.sha, files: uiFiles, where: "이 PR(PR 라벨은 바로 깨우지 못해 다음 순찰 때 반영, 20분 안쪽)", repo, pr: pr.number, photos })}\n${C.LOG_MARK}` });
+      if (step?.post) {
+        await rw.post(`/issues/${pr.number}/labels`, { labels: [SCREEN_REVIEW] }).catch((e) => console.log(`[pm-merge] #${pr.number} label failed: ${e.status ?? e.message}`));
+        await rw.post(`/issues/${pr.number}/comments`, { body: step.post });
+      } else if (step?.patch) {
+        await rw.patch(`/issues/comments/${step.patch.id}`, { body: step.patch.body }).catch((e) => console.log(`[pm-merge] #${pr.number} photo line update failed: ${e.status ?? e.message}`));
+      }
     }
     if (d.action !== "merge" || !rw) continue;
     try {

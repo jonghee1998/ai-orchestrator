@@ -1,3 +1,4 @@
+import "./test-env.mjs";   // 2.186.0: node --test로 이 파일만 돌려도 바깥 ORCH_* 값(엔진 러너가 넣음)을 지우고 시작 — npm test의 --import와 같음
 // 2.143.0 화면 시안 계획(kind: "mockup") 재발 방지. 12-19 사용자: "지금 나오는 시안, 데이터 건드릴거 없이 금방 나와야하는거아니야?"
 import { test } from "node:test";
 import assert from "node:assert/strict";
@@ -5,12 +6,13 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import * as C from "./core.mjs";
-import { isMockup, isDataPath, isUiPath, mockupProblems, mockupOutside, MOCKUP_PLAN_RULE, mockupPhotoReuse, routeLinesOnly, addedScreensText } from "./mockup.mjs";
+import { isMockup, isNotScreenFile, isUiPath, mockupProblems, mockupOutside, MOCKUP_PLAN_RULE, mockupPhotoReuse, routeLinesOnly, addedScreensText } from "./mockup.mjs";
 import { screenAskText } from "./screen-gate.mjs";
 import { decide as reviewDecide, reviewComment, readImpactMap, MECHANICAL_SUMMARY, planHash } from "./plan-review.mjs";
 import { toolRuleViolations } from "./tool-rules.mjs";
 import { globRe as docGlobRe } from "./doc-sync.mjs";
 import { globRe } from "./mockup.mjs";
+import { isDataFile } from "./data-files.mjs";
 import { notOwnCode } from "./case-check.mjs";
 
 const step = (id, paths) => ({ id, title: `t${id}`, task: "고정 글로 화면만", done_when: ["npm run typecheck 통과"], ...(paths ? { paths } : {}) });
@@ -33,8 +35,13 @@ test("mockupProblems: 한 단계·paths 있음·화면 파일만이어야 통과
   const two = mockupProblems(mk([step(1, ["app/lab/"]), step(2, ["app/lab/"])]).plan, QUANT);
   assert.ok(two.some((f) => /한 단계다\(지금 2개\)/.test(f.body)) && two.every((f) => f.severity === "high"));
   assert.ok(mockupProblems(mk([step(1)]).plan, QUANT).some((f) => /paths에 바꿀 화면 파일/.test(f.body)));
-  for (const p of ["src/lib/labDb.ts", "tests/test_lab.py", "tests/fixtures/x.json", "quant/lab/cli.py", "data/lab.csv", "package.json", "src/lib/x.test.ts", "supabase/migrations/1.sql"]) {
+  for (const p of ["src/lib/labDb.ts", "tests/test_lab.py", "tests/fixtures/x.json", "quant/lab/cli.py", "data/lab.csv", "supabase/migrations/1.sql", "app/api/lab/route.ts"]) {
     assert.ok(mockupProblems(mk([step(1, ["app/lab/", p])]).plan, QUANT).some((f) => /데이터를 건드리지 않는다/.test(f.body)), p);
+  }
+  // 2.151.0: package.json·테스트 파일은 '데이터'가 아니라 '화면 파일이 아님'으로 막는다(데이터 규칙은 테스트 고르기와 같은 한 규칙).
+  for (const p of ["package.json", "src/lib/x.test.ts", "scripts/build.mjs", ".env.local"]) {
+    const f = mockupProblems(mk([step(1, ["app/lab/", p])]).plan, QUANT);
+    assert.ok(f.some((x) => /화면 파일이 아니다/.test(x.body)) && !f.some((x) => /데이터를 건드리지 않는다/.test(x.body)), p);
   }
   assert.ok(mockupProblems(mk([step(1, ["src/lib/format.ts"])]).plan, QUANT).some((f) => /uiPaths 밖/.test(f.body)), "화면 밖 코드");
   assert.deepEqual(mockupProblems(C.validatePlan({ goal: "g", steps: [step(1), step(2)] }).plan, QUANT), [], "보통 계획은 검사 안 함");
@@ -46,9 +53,10 @@ test("lintPlan이 시안 규칙을 같이 본다(계획 감사가 막음)", () =
   assert.equal(C.lintPlan(mk([step(1, ["app/lab/"])]).plan, QUANT).length, 0);
 });
 
-test("isDataPath·isUiPath: 화면 스크립트는 데이터 아님, uiPaths 없으면 모름(null)", () => {
-  assert.equal(isDataPath("scripts/screens/run.mjs"), false);
-  assert.equal(isDataPath("scripts/build.mjs"), true);
+test("isDataFile·isNotScreenFile·isUiPath: 화면 스크립트는 막지 않음, uiPaths 없으면 모름(null)", () => {
+  assert.equal(isDataFile("scripts/screens/run.mjs") || isNotScreenFile("scripts/screens/run.mjs"), false);
+  assert.equal(isNotScreenFile("scripts/build.mjs"), true);
+  assert.equal(isDataFile("scripts/build.mjs"), false, "2.151.0: 스크립트는 데이터가 아니라 화면 파일이 아님");
   assert.equal(isUiPath("app/lab/page.tsx", QUANT), true);
   assert.equal(isUiPath("app/lab/page.tsx", {}), null);
   assert.equal(isMockup({ kind: "mockup" }), true);
@@ -135,8 +143,8 @@ test("경우 표는 가져다 쓰는 도구(.claude/)와 엔진 작업 파일(.o
 
 test("2.143.1 가벼운 검사 경로(lightTestPaths)는 데이터가 아니다 — 시험장 #879 src/ui/page.mjs가 막힌 일", () => {
   assert.deepEqual(mockupProblems(mk([step(1, ["src/ui/page.mjs"])]).plan, SANDBOX), []);
-  assert.equal(isDataPath("src/ui/page.mjs", SANDBOX), false);
-  assert.equal(isDataPath("src/data/x.json", SANDBOX), true);
+  assert.equal(isDataFile("src/ui/page.mjs", SANDBOX), false);
+  assert.equal(isDataFile("src/data/x.json", SANDBOX), true);
   assert.deepEqual(mockupOutside(["src/ui/page.mjs"], SANDBOX, step(1, ["src/ui/page.mjs"])), []);
 });
 

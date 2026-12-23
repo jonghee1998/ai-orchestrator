@@ -17,25 +17,28 @@ import fs from "node:fs";
 import { pathToFileURL } from "node:url";
 import { client } from "./orch/github.mjs";
 import { deniedCount } from "./health.mjs";
+import { engineLogComments, LOG_MARK } from "./orch/core.mjs";   // 2.157.0 믿는 작성자 기록만(주간 회고와 같은 거름)
+import { isCiFailText, VERIFY_FAIL_LINE_RE } from "./orch/log-kinds.mjs";   // 2.157.0 진행 기록 문구 한 장부
+import { previousReviews } from "./orch/plan-review.mjs";   // 2.157.0 감사 판정과 같은 기준(Actions 봇 감사 기록만)
+import { writeMarker, readMarker, planState } from "./orch/markers.mjs";   // 2.159.0 표식 한 곳
+import { kstDay, kstHour, KST_DAY_START_HOUR } from "./orch/iso-time.mjs";   // 2.159.0 한국 날짜 한 곳
 
 export const SPEED_LABEL = "orch:speed";
 export const SPEED_MARK = "<!-- orch-speed:v1 ";
 const MIN = 60_000;
 const t = (s) => (s ? Date.parse(s) : null);
 const mins = (a, b) => (a != null && b != null && b >= a ? Math.round(((b - a) / MIN) * 10) / 10 : null);
-const STATE_RE = /<!-- orch-state:v1 (\{[^<>\n]*\}) -->/g;
 
-export function readPlanState(body) {
-  let last = null;
-  for (const m of String(body ?? "").matchAll(STATE_RE)) last = m[1];
-  try { return last ? JSON.parse(last) : null; } catch { return null; }
-}
+/** 2.159.0: core.readState와 같은 읽기(마지막이 깨지면 앞의 정상값 — 전에는 null). */
+export const readPlanState = (body) => planState(body);
 
-/** 진행 기록 댓글(<!-- orch:log -->)을 시간순 사건으로. */
-export function logEvents(comments) {
-  return (comments ?? [])
-    .filter((c) => String(c.body ?? "").includes("<!-- orch:log -->"))
-    .map((c) => ({ at: t(c.created_at), text: String(c.body).replace("<!-- orch:log -->", "").trim() }))
+/**
+ * 진행 기록 댓글(<!-- orch:log -->로 시작)을 시간순 사건으로. 2.157.0: 믿는 작성자(저장소 소유자 owner·Actions 봇·Codex 봇)가 쓴 것만
+ * (core.engineLogComments — 주간 회고와 같은 거름). 전에는 표식이 글 어디에 있든, 누가 썼든 셌다.
+ */
+export function logEvents(comments, owner = "") {
+  return engineLogComments(comments, owner)
+    .map((c) => ({ at: t(c.created_at), text: String(c.body).slice(LOG_MARK.length).trim() }))
     .sort((a, b) => a.at - b.at);
 }
 
@@ -49,15 +52,15 @@ const stepNums = (s) => s.split("·").map(Number).filter((n) => n > 0);
  */
 export const SITUATIONS = [
   ["clean", "깔끔(평소)", "아래 어느 것에도 안 듦: Codex 검수·Claude 구현, 고치기·멈춤·충돌·차례 대기 없음"],
-  ["codexOff", "Codex 한도 → Claude 대체 검수", "기록에 'Codex 사용량 한도' 또는 'usage_limit'(Codex 리뷰를 쓸 수 없어), 또는 스텝 검수자(stepInfo.reviewer)가 codex가 아닌데 아래 Codex 실패 줄이 없음, 또는 Codex 앱 한도(2.106.0: 통과 기록 'Codex 앱 사용량 한도로 앱 검수 없음'·stepInfo.appLimit — 엔진 검수만으로 통과)"],
+  ["codexOff", "Codex 한도 → Claude 대체 검수", "기록에 'Codex 사용량 한도' 또는 'usage_limit'(Codex 리뷰를 쓸 수 없어), 또는 스텝 검수자(stepInfo.reviewer)가 claude인데(화면 시안 screen·판정 없이 합쳐진 스텝 merged와 그 재검수 recheckedFrom merged는 제외) 아래 Codex 실패 줄이 없음, 또는 Codex 앱 한도(2.106.0: 통과 기록 'Codex 앱 사용량 한도로 앱 검수 없음'·stepInfo.appLimit — 엔진 검수만으로 통과)"],
   ["codexError", "Codex 실행 실패 → Claude 대체 검수", "기록에 'Codex 직접 검수가 판정을 내지 못'(결과 파일 없음·형식 오류·실행 실패)"],
   ["claudeOff", "Claude 못 씀 → Codex 구현", "스텝 구현자(stepInfo.impl)가 codex, 또는 기록에 'Claude 사용량 한도'"],
   ["fixRounds", "검수 지적 → 고치기 반복", "기록에 '🔁 Step N 검증 실패'가 1번 이상"],
-  ["ciFail", "CI(자동 검사) 실패 → 다시", "기록에 'CI 실패'(스텝 또는 최종 PR)"],
+  ["ciFail", "CI(자동 검사) 실패 → 다시", "기록에 'CI 실패'·'CI가 실패'·'화면 검사(CI) 실패'(스텝·화면 시안·최종 PR). 'CI 결과를 기다리지 않고'는 검수 실패라 안 셈"],
   ["conflict", "main과 부딪힘(충돌) 풀기", "기록에 '충돌'(🔀 최종 PR 충돌, 🤝 충돌 풀기) 또는 '먼저 합쳐진 다른 스텝과 겹침'"],
   ["blocked", "멈춤(⛔) → 재개 대기", "기록에 '⛔ 중단'이 1번 이상"],
   ["queued", "앞 계획 차례 기다림", "기록에 '⏸'(진행 중인 계획이 끝나면 시작)"],
-  ["auditRounds", "계획 감사 2라운드 이상", "계획 Issue에 감사 판정 댓글(orch-plan-review)이 2개 이상"],
+  ["auditRounds", "계획 감사 2라운드 이상", "계획 Issue에 Actions 봇이 쓴 감사 판정 댓글(orch-plan-review)이 2개 이상"],
   ["missedEvent", "이벤트 놓침 → 순찰이 이어 감", "기록에 '🩺 순찰 보충'"],
   ["denied", "AI가 권한에 막힘", "스텝 PR 본문에 '권한에 막힌 호출'이 1번 이상"],
 ];
@@ -65,8 +68,8 @@ const SITU_RE = [
   ["codexOff", /Codex (?:앱 )?사용량 한도|usage_limit/],   // 2.106.0: 'Codex 앱 사용량 한도'(core.CODEX_APP_LIMIT_NOTE)
   ["codexError", /Codex 직접 검수가 판정을 내지 못/],
   ["claudeOff", /Claude 사용량 한도|Codex에게 (구현|수정)/],
-  ["fixRounds", /^🔁 Step \d+ 검증 실패/],
-  ["ciFail", /CI 실패|CI가 실패/],
+  ["fixRounds", VERIFY_FAIL_LINE_RE],
+  ["ciFail", { test: isCiFailText }],   // 2.157.0 log-kinds 판별 — '화면 검사(CI) 실패'도 CI 실패(전에는 빠짐)
   ["conflict", /충돌|먼저 합쳐진 다른 스텝과 겹/],
 ];
 function stepRowsDenied(steps, passed, ci) {
@@ -77,7 +80,7 @@ function stepRowsDenied(steps, passed, ci) {
 
 /** 한 계획의 사건 → 단계 시간. ci: { [prNumber]: { wall, end, screens } } (통과한 스텝 PR·최종 PR의 마지막 커밋). */
 export function planTimeline({ issue, comments, planRunStart = null, prevDone = null, ci = {}, reviews = 0 }) {
-  const ev = logEvents(comments);
+  const ev = logEvents(comments, String(issue.repo ?? "").split("/")[0]);
   const created = t(issue.created_at);
   const first = (re, from = -Infinity) => ev.find((e) => e.at >= from && re.test(e.text))?.at ?? null;
   const start = first(/^🚀 시작/);
@@ -96,7 +99,7 @@ export function planTimeline({ issue, comments, planRunStart = null, prevDone = 
     if ((m = /Step ([\d·]+)(?:을 새로)? 구현/.exec(e.text))) for (const n of stepNums(m[1])) step(n).dispatch ??= e.at;
     if ((m = /^📝 Step (\d+) PR #(\d+)/.exec(e.text))) { const s = step(+m[1]); s.pr ??= e.at; }
     if ((m = /^✅ Step (\d+) (?:임시 )?통과 \(#(\d+)/.exec(e.text))) { const s = step(+m[1]); s.pass ??= e.at; s.prNum = +m[2]; }
-    if ((m = /^🔁 Step (\d+) 검증 실패/.exec(e.text))) { const s = step(+m[1]); s.fixes++; s.firstFail ??= e.at; }
+    if ((m = VERIFY_FAIL_LINE_RE.exec(e.text))) { const s = step(+m[1]); s.fixes++; s.firstFail ??= e.at; }
     if ((m = /^🔀 Step (\d+)/.exec(e.text))) { const s = step(+m[1]); s.firstFail ??= e.at; }
     if ((m = /^⛔ \*\*중단\*\*(?: \(Step (\d+)\))?/.exec(e.text))) {
       blocks++; blockedAt ??= e.at;
@@ -122,6 +125,7 @@ export function planTimeline({ issue, comments, planRunStart = null, prevDone = 
     return {
       step: +n,
       reviewer: info.reviewer ?? null,
+      recheckedFrom: info.recheckedFrom ?? null,   // 2.188.0: 재검수 PASS 전 검수자(merged면 판정 없이 합쳐진 스텝)
       implBy: info.impl ?? null,
       denied: c?.denied ?? 0,
       impl: mins(s.dispatch, s.pr),
@@ -137,7 +141,7 @@ export function planTimeline({ issue, comments, planRunStart = null, prevDone = 
   }).sort((a, b) => a.step - b.step);
   const fin = st.finalPr ? ci[st.finalPr] : null;
   const engineSha = st.engineSha ?? null;
-  if (!seen.has("codexError") && Object.values(st.stepInfo ?? {}).some((i) => i.reviewer && i.reviewer !== "codex")) seen.add("codexOff");
+  if (!seen.has("codexError") && Object.values(st.stepInfo ?? {}).some((i) => i.reviewer === "claude" && i.recheckedFrom !== "merged")) seen.add("codexOff");   // 2.188.0: 화면 시안(screen)·판정 없이 합쳐진 스텝(merged, 재검수 뒤 recheckedFrom)은 Codex 한도가 아님
   if (Object.values(st.stepInfo ?? {}).some((i) => i.appLimit)) seen.add("codexOff");   // 2.106.0: 마지막 스텝은 ✅ 줄 없이 🎉로 가서 기록 글자로 못 셈
   if (Object.values(st.stepInfo ?? {}).some((i) => i.impl === "codex")) seen.add("claudeOff");
   if (queued != null) seen.add("queued");
@@ -283,7 +287,9 @@ export function reportTable(sum, { since, until }) {
 
 export const STEP_KINDS = [
   ["normal", "평소: Codex 검수, 고치기 없음", (s) => s.reviewer === "codex" && !s.fixes && !s.blocks && s.implBy !== "codex"],
-  ["claudeReview", "Claude 대체 검수, 고치기 없음", (s) => s.reviewer && s.reviewer !== "codex" && !s.fixes && !s.blocks && s.implBy !== "codex"],
+  ["claudeReview", "Claude 대체 검수, 고치기 없음", (s) => s.reviewer === "claude" && s.recheckedFrom !== "merged" && !s.fixes && !s.blocks && s.implBy !== "codex"],
+  ["screenStep", "화면 시안(AI 검수 없음)", (s) => s.reviewer === "screen" && !s.fixes && !s.blocks],
+  ["resumedMerged", "판정 없이 합쳐짐(재개·순찰 기록, 최종 재검수)", (s) => s.reviewer === "merged" || s.recheckedFrom === "merged"],
   ["codexImpl", "Codex가 구현(Claude 못 씀)", (s) => s.implBy === "codex"],
   ["fix1", "고치기 1번", (s) => s.fixes === 1 && !s.blocks],
   ["fix2", "고치기 2번 이상", (s) => s.fixes >= 2 && !s.blocks],
@@ -409,14 +415,15 @@ export function tokenTable(ts, warn = null) {
   return `${lines.join("\n")}\n\n${head}\n${rows.join("\n")}`;
 }
 
-/** 앞 댓글의 기계용 JSON에서 토큰 합(tokens.total)만. */
+/**
+ * 앞 댓글의 기계용 JSON에서 토큰 합(tokens.total)만.
+ * 2.180.0 [버그]: 기록이 하나도 없던 날(실행 0번·합 0 — 엔진 일시정지·기록 못 읽음)은 '평소'가 아니라 빼고 센다.
+ * 전에는 0인 날이 중간값을 끌어내려(12-14~18 일시정지 5일) 12-22에 '평소($0.7)의 190배' 같은 거짓 경고가 떴다.
+ */
 export function prevTokenTotals(comments) {
-  return (comments ?? []).map((c) => {
-    const i = String(c.body ?? "").indexOf(SPEED_MARK);
-    if (i < 0) return null;
-    const j = c.body.indexOf(" -->", i);
-    try { return JSON.parse(c.body.slice(i + SPEED_MARK.length, j)).tokens?.total ?? null; } catch { return null; }
-  }).filter((x) => x != null);
+  return (comments ?? []).map((c) => readMarker(c.body, "speed")?.tokens ?? null)
+    .filter((tk) => tk != null && typeof tk.total === "number" && tk.total > 0 && !(tk.runs === 0))
+    .map((tk) => tk.total);
 }
 
 /** 날마다 쌓는 댓글: 표 + 기계용 한 줄(다음에 같은 방법으로 비교). */
@@ -424,7 +431,7 @@ export function dailyComment(sum, plans, range, canary = [], tokens = null, warn
   const sit = situationSummary(plans);
   const data = { v: 3, tokens: tokens ? { total: tokens.total, runs: tokens.runs, implOpusShare: tokens.implOpusShare, rows: tokens.rows.map((r) => [r.repo, r.role, r.fam, r.n, r.cost]) } : null, situations: Object.fromEntries(Object.entries(sit.plan).map(([k, by]) => [k, Object.fromEntries(Object.entries(by).map(([r, c]) => [short(r), [c.n, c.med, c.max]]))])), stepKinds: Object.fromEntries(Object.entries(sit.step).map(([k, by]) => [k, Object.fromEntries(Object.entries(by).map(([r, c]) => [short(r), [c.n, c.med, c.max]]))])), since: range.since, until: range.until, repos: Object.fromEntries(Object.entries(sum).map(([r, s]) => [r, { n: s.n, steps: s.steps, fixes: s.fixes, blocks: s.blocks, lostSum: s.lostSum, cols: Object.fromEntries(Object.entries(s.cols).map(([k, c]) => [k, [c.med, c.max, c.n]])) }])) };
   const list = plans.map((p) => `- ${short(p.repo)} #${p.number}: 전체 ${f(p.total)}분 (계획쓰기 ${f(p.write)} · 감사 ${f(p.audit)}${p.queue ? ` · 차례 ${f(p.queue)}` : ""} · 스텝 ${f(p.work)} · 마무리 ${f(p.final)}${p.lost ? ` · 날림 ${f(p.lost)}` : ""}) [${p.situations.join(", ")}]`).join("\n");
-  return `${SPEED_MARK}${JSON.stringify(data)} -->\n### ⏱ 단계별 시간 ${speedTitleDay(range.until)}\n\n${reportTable(sum, range)}\n\n#### 상황별 (기준: docs/pm/rules.md '속도 상황 기준')\n\n${situationTable(sit)}\n\n${canaryLine(canary)}\n\n#### 토큰 (기준: docs/pm/rules.md '토큰 효율')\n\n${tokens ? tokenTable(tokens, warn) : "- 토큰: 읽지 못함"}\n\n#### 병목 목록 (기준을 넘은 곳 모두, 긴 순서)\n\n${bottleneckList(bottleneckRows(plans))}\n\n<details><summary>계획별</summary>\n\n${list || "- 이 기간에 끝난 계획 없음"}\n</details>`;
+  return `${writeMarker("speed", data)}\n### ⏱ 단계별 시간 ${speedTitleDay(range.until)}\n\n${reportTable(sum, range)}\n\n#### 상황별 (기준: docs/pm/rules.md '속도 상황 기준')\n\n${situationTable(sit)}\n\n${canaryLine(canary)}\n\n#### 토큰 (기준: docs/pm/rules.md '토큰 효율')\n\n${tokens ? tokenTable(tokens, warn) : "- 토큰: 읽지 못함"}\n\n#### 병목 목록 (기준을 넘은 곳 모두, 긴 순서)\n\n${bottleneckList(bottleneckRows(plans))}\n\n<details><summary>계획별</summary>\n\n${list || "- 이 기간에 끝난 계획 없음"}\n</details>`;
 }
 
 /** 한 저장소의 기간 안 끝난 계획을 읽어 단계 시간으로. gh: client 같은 꼴({ all, get }). */
@@ -457,7 +464,7 @@ export async function collectRepo(gh, repo, sinceMs, untilMs) {
       .sort((a, b) => t(b.run_started_at ?? b.created_at) - t(a.run_started_at ?? a.created_at))[0];
     const runStart = run ? t(run.run_started_at ?? run.created_at) : null;
     const prevDone = runStart != null ? closedSorted.filter((x) => x <= runStart).at(-1) ?? null : null;
-    const reviews = comments.filter((c) => String(c.body ?? "").includes("<!-- orch-plan-review:v1")).length;
+    const reviews = previousReviews(comments).length;   // 2.157.0 Actions 봇 감사 기록만(판정과 같은 기준)
     out.push(planTimeline({ issue: { ...issue, repo }, comments, planRunStart: runStart, prevDone, ci, reviews }));
   }
   return out;
@@ -506,14 +513,13 @@ export async function previousComments(gh, hubRepo) {
   return issue ? (await gh.all(`/repos/${hubRepo}/issues/${issue.number}/comments`)).slice(-30) : [];
 }
 
-const KST_MS = 9 * 3600_000;
-export const kstDay = (ms) => new Date(ms + KST_MS).toISOString().slice(0, 10);
+export { kstDay };   // 2.159.0: iso-time.mjs 것을 예전 이름 그대로 내보냄
 /** 2.98.0 기록 제목 날짜 = 한국 날짜. range.until은 UTC "YYYY-MM-DDTHH:MM"이라 08시 기록이 전날로 찍혔다(12-13 기록이 "12-12"). */
 export const speedTitleDay = (untilUtc) => kstDay(Date.parse(`${String(untilUtc).slice(0, 16)}:00Z`));
 
 /** 하루 한 번만: 건강검진은 매일 cron 말고도 keeper가 3시간마다 부른다. KST 08시 전이거나 오늘(KST) 기록이 이미 있으면 건너뜀. */
 export function shouldPublish(comments, nowMs) {
-  if (new Date(nowMs + KST_MS).getUTCHours() < 8) return false;
+  if (kstHour(nowMs) < KST_DAY_START_HOUR) return false;
   const today = kstDay(nowMs);
   return !comments.some((c) => (c.body ?? "").startsWith(SPEED_MARK) && kstDay(t(c.created_at)) === today);
 }

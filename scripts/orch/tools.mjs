@@ -3,6 +3,7 @@
 //   node scripts/orch/tools.mjs <execution-output.json>   → GITHUB_OUTPUT tools=<one markdown line>
 import fs from "node:fs";
 import { pathToFileURL } from "node:url";
+import { writeOutput } from "./gh-output.mjs";   // 2.152.0: GitHub 출력 쓰기 한 곳
 
 // 검증 명령 인식(2.24.1: Python 도구 추가 — pytest만 돌린 Quant 스텝이 '검증 안 함' 위반으로 잘못 걸리던 것 막음).
 // [이름, 정규식] 순서대로 보고 맞은 것 모두 기록한다. 이름은 PR 본문 '검증' 줄에 그대로 보인다.
@@ -253,5 +254,5 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
     console.error(`[tools] could not summarize: ${e.message}`);
   }
   console.log(`[tools] ${line || "(no tool record)"}`);
-  if (process.env.GITHUB_OUTPUT) fs.appendFileSync(process.env.GITHUB_OUTPUT, `tools=${line}\n`);
+  writeOutput("tools", line);
 }

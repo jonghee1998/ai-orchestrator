@@ -220,13 +220,13 @@ test("2.137.0 #822: Codex 미리 검수 2차 — 1차가 Codex였고 지적을 �
   assert.match(p, /1\. `a\.ts:3` — 같은 값 합류 안 함/);
   assert.match(p, /고쳐지지 않은 지적은 다시 findings/);
   assert.match(prereviewNote({ verdict: "PASS", summary: "ok" }, { reviewer: "codex", round: 2 }), /^### 미리 검수 2차 \(엔진 자동, 2\.129\.0 · Codex\)/);
-  // CLI: 1차가 Claude였거나 고친 게 없으면 2차 안 함
+  // CLI: 1차가 Claude였거나 고친 게 없으면 2차 안 함 (2.152.0: 출력은 늘 여러 줄 형식 — gh-output.mjs)
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "pre2-"));
   const out = path.join(dir, "out.txt");
   for (const env of [{ PREV_RETRY: "false", PREREVIEWER: "codex" }, { PREV_RETRY: "true", PREREVIEWER: "claude" }, { PREV_RETRY: "true", PREREVIEWER: "codex" }]) {
     fs.writeFileSync(out, "");
     execFileSync("node", [path.join(HERE, "prereview.mjs"), "recheck"], { cwd: dir, env: { ...process.env, ...env, RUNNER_TEMP: dir, GITHUB_OUTPUT: out, START_SHA: "abc" } });
-    assert.match(fs.readFileSync(out, "utf8"), /run=false/, JSON.stringify(env) + " (마지막은 1차 결과 파일이 없어서)");
+    assert.match(fs.readFileSync(out, "utf8"), /^run<<(\w+)\nfalse\n\1$/m, JSON.stringify(env) + " (마지막은 1차 결과 파일이 없어서)");
   }
   const y = fs.readFileSync(path.join(HERE, "../../.github/workflows/engine-claude-work.yml"), "utf8");
   const at = (n) => { const i = y.indexOf(`- name: ${n}`); assert.ok(i > 0, n); return i; };
@@ -271,4 +271,127 @@ test("2.140.0 #847: 반복·다시 확인 장치는 한 번으로 줄여도 실�
     assert.match(p, /`\.orch\/` 아래 복사본에서 그 장치를 한 번만 하게/, reviewer);
     assert.match(p, /줄여도 테스트가 모두 통과하면 그 장치를 지키는 테스트가 없는 것이니 findings/, reviewer);
   }
+});
+
+// 2.149.0: 코드가 큰 스텝도 미리 검수(사용자 12-22 "1번 미리 검수"). 계기: 퀀트 #627 5단계 모두 1차 FAIL, 미리 검수 0번.
+test("2.149.0 큰 스텝(새 코드 60줄 이상, 2.149.1)은 모양이 없어도 미리 검수, 작은 스텝은 그대로 건너뜀", async () => {
+  const { BIG_STEP_LINES, addedCodeLines } = await import("./prereview.mjs");
+  const plain = shapeSites(lines("src/text.mjs", "export const squash = (s) => s;"));
+  assert.equal(BIG_STEP_LINES, 60);   // 2.149.1: 100 → 60
+  // [경계] 59줄은 안 함, 60줄부터 함(2.149.1)
+  assert.equal(prereviewNeeded({ mode: "implement", shapes: plain, addedLines: 59 }).run, false);
+  assert.match(prereviewNeeded({ mode: "implement", shapes: plain, addedLines: 59 }).why, /59줄/);
+  assert.equal(prereviewNeeded({ mode: "implement", shapes: plain, addedLines: 60 }).run, true);
+  assert.equal(prereviewNeeded({ mode: "implement", shapes: plain, addedLines: 90 }).run, true, "시험장 #969·#976 같은 90줄 단계");
+  assert.match(prereviewNeeded({ mode: "implement", shapes: plain, addedLines: 642 }).why, /큰 스텝\(새 코드 642줄/);
+  // [빈 값] 줄 수를 모름·숫자 아님·음수 → 0줄로 봄(안 함)
+  for (const v of [undefined, null, NaN, -5, "abc"]) assert.equal(prereviewNeeded({ mode: "implement", shapes: plain, addedLines: v }).run, false, String(v));
+  assert.equal(prereviewNeeded({ mode: "implement", shapes: null, addedLines: 150 }).run, true, "모양 정보가 없어도 큰 스텝이면 함");
+  // [경계] 아주 큰 값·소수: Number.MAX_VALUE는 함, 59.9는 59줄로 내려 안 함, Infinity는 숫자로 못 믿어 0줄(안 함)
+  assert.equal(prereviewNeeded({ mode: "implement", shapes: plain, addedLines: Number.MAX_VALUE }).run, true);
+  assert.equal(prereviewNeeded({ mode: "implement", shapes: plain, addedLines: 59.9 }).run, false);
+  assert.equal(prereviewNeeded({ mode: "implement", shapes: plain, addedLines: 60.5 }).run, true);
+  assert.equal(prereviewNeeded({ mode: "implement", shapes: plain, addedLines: Infinity }).run, false);
+  // [순서] 고치기 회차·main 합치기·BLOCKED는 크더라도 안 함
+  assert.equal(prereviewNeeded({ mode: "fix", shapes: plain, addedLines: 500 }).run, false);
+  assert.equal(prereviewNeeded({ mode: "implement", shapes: plain, addedLines: 500, merging: true }).run, false);
+  assert.equal(prereviewNeeded({ mode: "implement", shapes: plain, addedLines: 500, blocked: true }).run, false);
+  // [겹침] 동시 실행 모양이 있으면 작은 스텝이어도 예전처럼 함(이유는 모양)
+  const conc = shapeSites(lines("src/q.mjs", "chain = chain.then(() => write(x));"));
+  assert.match(prereviewNeeded({ mode: "implement", shapes: conc, addedLines: 3 }).why, /어려운 스텝/);
+  // addedCodeLines: 앞뒤 문맥 줄(added false)·빈 줄은 빼고, 새 파일 줄(added 없음)은 셈
+  assert.equal(addedCodeLines([{ text: "a", added: true }, { text: "b", added: false }, { text: "   ", added: true }, { text: "c" }]), 2);
+  assert.equal(addedCodeLines(null), 0);
+});
+
+test("2.149.0 gate 명령이 실제 git 작업 폴더에서 새 코드 줄을 세어 큰 스텝을 미리 검수로 보냄(테스트·문서 줄은 안 셈)", async () => {
+  const { execFileSync } = await import("node:child_process");
+  const os = await import("node:os");
+  const path = await import("node:path");
+  const script = new URL("./prereview.mjs", import.meta.url).pathname;
+  const run = (files) => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "prerev-"));
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "prerev-run-"));
+    const g = (...a) => execFileSync("git", a, { cwd: dir, stdio: "pipe" }).toString().trim();
+    g("init", "-q"); g("config", "user.email", "t@t"); g("config", "user.name", "t");
+    fs.writeFileSync(path.join(dir, "README.md"), "x\n"); g("add", "."); g("commit", "-qm", "init");
+    const start = g("rev-parse", "HEAD");
+    for (const [f, body] of Object.entries(files)) { fs.mkdirSync(path.dirname(path.join(dir, f)), { recursive: true }); fs.writeFileSync(path.join(dir, f), body); }
+    fs.writeFileSync(path.join(tmp, "review-base.md"), "검수 지시");
+    const out = path.join(tmp, "out.txt");
+    execFileSync(process.execPath, [script, "gate"], { cwd: dir, env: { ...process.env, START_SHA: start, MODE: "implement", RUNNER_TEMP: tmp, GITHUB_OUTPUT: out }, stdio: "pipe" });
+    return fs.readFileSync(out, "utf8");
+  };
+  const code = (n) => Array.from({ length: n }, (_, i) => `x_${i} = ${i}`).join("\n") + "\n";
+  assert.match(run({ "quant/lab/track/run.py": code(120) }), /^run<<(\w+)\ntrue\n\1$/m);
+  assert.match(run({ "quant/lab/track/run.py": code(40) }), /^run<<(\w+)\nfalse\n\1$/m);
+  assert.match(run({ "tests/test_run.py": code(300), "docs/LAB.md": code(300), "quant/x.py": code(10) }), /^run<<(\w+)\nfalse\n\1$/m, "테스트·문서 줄은 안 셈");
+});
+
+test("2.168.0 테스트만 쓴 큰 스텝(제품 코드 0줄, 테스트 60줄 이상)도 미리 검수 — 퀀트 #634·#658 공개 로그 검사 스텝이 1차 검수 FAIL", async () => {
+  const { addedTestLines } = await import("./prereview.mjs");
+  const plain = shapeSites(lines("src/text.mjs", "export const squash = (s) => s;"));
+  // [경계] 테스트 59줄은 안 함, 60줄부터 함
+  assert.equal(prereviewNeeded({ mode: "implement", shapes: plain, addedLines: 0, testLines: 59 }).run, false);
+  const r = prereviewNeeded({ mode: "implement", shapes: plain, addedLines: 0, testLines: 183 });
+  assert.equal(r.run, true);
+  assert.match(r.why, /테스트만 쓴 큰 스텝\(테스트 183줄/);
+  // [겹침] 제품 코드도 바꿨으면 예전처럼 제품 코드 줄만 셈(#639: 코드 33줄 + 테스트 290줄은 1차 통과)
+  assert.equal(prereviewNeeded({ mode: "implement", shapes: plain, addedLines: 33, testLines: 290 }).run, false);
+  assert.equal(prereviewNeeded({ mode: "implement", shapes: plain, addedLines: 60, testLines: 0 }).run, true);
+  // [빈 값]·[경계] 이상한 값은 0줄
+  for (const v of [undefined, null, NaN, -5, "abc", Infinity]) assert.equal(prereviewNeeded({ mode: "implement", shapes: plain, addedLines: 0, testLines: v }).run, false, String(v));
+  assert.equal(prereviewNeeded({ mode: "implement", shapes: plain, addedLines: 0, testLines: Number.MAX_VALUE }).run, true);
+  // [순서] 고치기 회차·합치기·BLOCKED는 그대로 안 함
+  assert.equal(prereviewNeeded({ mode: "fix", shapes: plain, testLines: 500 }).run, false);
+  assert.equal(prereviewNeeded({ mode: "implement", shapes: plain, testLines: 500, merging: true }).run, false);
+  // addedTestLines: 빈 줄 빼고 셈, 글자가 아니면 0
+  assert.equal(addedTestLines("a\n\n  \nb\nc"), 3);
+  assert.equal(addedTestLines(null), 0);
+  assert.equal(addedTestLines(42), 0);
+});
+
+test("2.168.0 gate 명령(진짜 git): 테스트 파일만 새로 쓴 스텝은 미리 검수, 문서만이면 안 함, 제품 코드 조금+테스트 많이면 예전처럼 안 함", async () => {
+  const { execFileSync } = await import("node:child_process");
+  const os = await import("node:os");
+  const path = await import("node:path");
+  const script = new URL("./prereview.mjs", import.meta.url).pathname;
+  const run = (files) => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "prerev-"));
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "prerev-run-"));
+    const g = (...a) => execFileSync("git", a, { cwd: dir, stdio: "pipe" }).toString().trim();
+    g("init", "-q"); g("config", "user.email", "t@t"); g("config", "user.name", "t");
+    fs.writeFileSync(path.join(dir, "README.md"), "x\n"); g("add", "."); g("commit", "-qm", "init");
+    const start = g("rev-parse", "HEAD");
+    for (const [f, body] of Object.entries(files)) { fs.mkdirSync(path.dirname(path.join(dir, f)), { recursive: true }); fs.writeFileSync(path.join(dir, f), body); }
+    fs.writeFileSync(path.join(tmp, "review-base.md"), "검수 지시");
+    const out = path.join(tmp, "out.txt");
+    execFileSync(process.execPath, [script, "gate"], { cwd: dir, env: { ...process.env, START_SHA: start, MODE: "implement", RUNNER_TEMP: tmp, GITHUB_OUTPUT: out }, stdio: "pipe" });
+    return fs.readFileSync(out, "utf8");
+  };
+  const body = (n) => Array.from({ length: n }, (_, i) => `test("t${i}", () => {});`).join("\n") + "\n";
+  assert.match(run({ "tests/public-log.test.mjs": body(183) }), /^run<<(\w+)\ntrue\n\1$/m, "#634·#658 공개 로그 검사 같은 스텝");
+  assert.match(run({ "tests/public-log.test.mjs": body(40) }), /^run<<(\w+)\nfalse\n\1$/m);
+  assert.match(run({ "docs/LAB.md": body(300) }), /^run<<(\w+)\nfalse\n\1$/m, "문서만은 안 함");
+  assert.match(run({ "tests/test_run.py": body(300), "quant/x.py": body(10) }), /^run<<(\w+)\nfalse\n\1$/m, "제품 코드 조금+테스트 많이는 예전처럼");
+});
+
+test("2.182.0 [시간 절약] Claude 미리 검수는 정식 검수와 같은 모델(models.mjs step-review)로 돈다 — 구현 모델(Sonnet)을 쓰지 않음", () => {
+  const y = fs.readFileSync(path.join(HERE, "../../.github/workflows/engine-claude-work.yml"), "utf8");
+  const model = y.indexOf("- name: Model (step-review, 미리 검수, 2.182.0)");
+  const ai = y.indexOf("- name: Claude (미리 검수, 2.129.0)");
+  assert.ok(model > 0 && model < ai, "모델 고르기가 미리 검수 바로 앞");
+  const modelStep = y.slice(model, ai);
+  assert.match(modelStep, /models\.mjs" step-review/);
+  assert.match(modelStep, /if: steps\.prereview\.outputs\.run == 'true' && steps\.codex_pre\.outputs\.ok != 'true'/, "미리 검수와 같은 조건");
+  for (const k of ["ORCH_SONNET", "ORCH_OPUS", "ORCH_FABLE"]) assert.match(modelStep, new RegExp(`${k}: \\$\\{\\{ \\(env\\.ORCH_GATE_${k.slice(5)} \\|\\| vars\\.${k}\\) \\}\\}`), `${k} 스위치를 따름`);
+  const aiStep = y.slice(ai, y.indexOf("- name: Token use (step-review, 미리 검수)"));
+  assert.match(aiStep, /\$\{\{ steps\.prereview_model\.outputs\.args \|\| steps\.prep\.outputs\.model_args \}\}/, "모델을 못 고르면 예전처럼 구현 모델");
+  // 정식 Claude 대체 검수와 같은 역할 이름
+  const rv = fs.readFileSync(path.join(HERE, "../../.github/workflows/engine-claude-review.yml"), "utf8");
+  assert.match(rv, /models\.mjs" step-review/);
+  // 미리 검수 지적 고치기는 구현 대화를 이어 가므로 구현 모델 그대로
+  const fix = y.slice(y.indexOf("- name: Claude (미리 검수 지적 고치기, 2.129.0)"), y.indexOf("- name: Token use (step-impl, 미리 검수 고치기)"));
+  assert.match(fix, /steps\.prep\.outputs\.model_args/);
+  assert.doesNotMatch(fix, /prereview_model/);
 });

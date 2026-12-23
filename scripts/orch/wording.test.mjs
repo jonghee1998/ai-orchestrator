@@ -4,7 +4,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { execFileSync } from "node:child_process";
-import { BANNED_WORDING, WORDING_IMPL, WORDING_REVIEW, wordingHits, wordingTarget, addedLinesByFile, wordingMessages } from "./wording.mjs";
+import { BANNED_WORDING, WORDING_IMPL, WORDING_REVIEW, wordingHits, wordingTarget, addedLinesByFile, wordingMessages, longDotChunks } from "./wording.mjs";
 import * as C from "./core.mjs";
 import { pmReviewPrompt } from "./pm-merge.mjs";
 import { wordingMisses } from "./case-check.mjs";
@@ -77,4 +77,17 @@ test("2.144.4 문구 규칙: PM 지침 장부(docs/pm/rules.md)는 사용자 원
   assert.equal(wordingTarget("other/docs/pm/rules.md.bak"), false, "md가 아니면 문서 아님");
   assert.deepEqual(wordingHits({ "docs/pm/rules.md": ['| R27 | 방식 | "워딩좀..다시배우기->재학습" |'] }), []);
   assert.equal(wordingHits({ "docs/pm/weekly-review.md": ["다시 배우기 화면"] }).length, 1);
+});
+
+// 2.183.1: #869 패치노트에 'orch:screen-ok·orch:screen-review'(33자)가 들어가 CI patchnotes.test만 실패 —
+// 그 테스트는 빌드가 필요해 pm-preflight가 안 돌렸다. 같은 규칙을 .mjs로 두고 preflight가 패치노트 새 줄에 먼저 건다.
+test("2.183.1 longDotChunks: 공백 없이 '·'로 이은 30자 넘는 덩어리만 잡음(한글·짧은 것·빈 값 제외)", () => {
+  assert.deepEqual(longDotChunks(['  items: ["라벨 둘(orch:screen-ok·orch:screen-review)"]']), ['(orch:screen-ok·orch:screen-review)"]']);
+  assert.deepEqual(longDotChunks(["허브·티칭·대시보드·시험장·퀀트·개인대시보드·오케스트레이터"]), []);
+  assert.deepEqual(longDotChunks(["countRuns·failGroups (짧은 덩어리)", "orch:screen-ok, orch:screen-review"]), []);
+  assert.deepEqual(longDotChunks(["a".repeat(29) + "·"]), []);
+  assert.deepEqual(longDotChunks(["a".repeat(30) + "·"]), ["a".repeat(30) + "·"]);
+  assert.deepEqual(longDotChunks(), []);
+  assert.deepEqual(longDotChunks(null), []);
+  assert.deepEqual(longDotChunks([null, undefined, ""]), []);
 });

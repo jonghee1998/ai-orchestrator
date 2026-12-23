@@ -32,7 +32,7 @@ jobs:
   # GitHub API는 가짜 서버(scripts/screens/fixtures.mjs)라 비밀값이 필요 없다.
   screens:
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 25
     steps:
       - uses: actions/checkout@v4
         with:
@@ -57,8 +57,28 @@ jobs:
         with:
           path: ~/.cache/ms-playwright
           key: playwright-wk-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('package-lock.json') }}
-      - if: steps.need.outputs.run != 'false'
-        run: npx playwright install --with-deps chromium webkit
+      # 2.170.0: 설치는 엔진 공통 scripts/orch/pw-install.sh 한 곳(6분에 끊고, 남은 apt-get·dpkg 정리 뒤 한 번 더 — #847 두 번째가 잠금에 걸려 exit 100).
+      # 두 번째도 실패하면 예전 설치 실패와 똑같이 잡이 실패한다(사파리 사진 검사는 그대로 — 건너뛰지 않음). 재발 방지: pw-install.test·case-fill.test.
+      # 2.178.0: 브라우저용 시스템 패키지(.deb)도 보관한다 — 우분투 미러가 느리면(12-23 퀀트 #671 약 100KB/s) webkit용 140MB를 못 받아 실패.
+      #          열쇠는 러너 이미지(ImageOS·ImageVersion)별, 같은 이미지의 다른 보관본도 꺼내 씀. 못 꺼내도 설치는 그대로 받음.
+      - name: 시스템 패키지 보관함 열쇠
+        id: aptkey
+        if: steps.need.outputs.run != 'false'
+        run: echo "key=orch-apt-${ImageOS:-x}-${ImageVersion:-x}-$(uname -m)" >> "$GITHUB_OUTPUT"
+      - name: 시스템 패키지 보관함
+        if: steps.need.outputs.run != 'false'
+        continue-on-error: true
+        uses: actions/cache@v4
+        with:
+          path: ~/.orch-apt
+          key: ${{ steps.aptkey.outputs.key }}-wk-${{ hashFiles('package-lock.json') }}
+          restore-keys: ${{ steps.aptkey.outputs.key }}-
+      - name: Playwright 브라우저 설치
+        if: steps.need.outputs.run != 'false'
+        timeout-minutes: 17
+        env:
+          PW_APT_CACHE: ~/.orch-apt
+        run: bash scripts/orch/pw-install.sh chromium webkit
       - if: steps.need.outputs.run != 'false'
         run: npm run build
       - if: steps.need.outputs.run != 'false'

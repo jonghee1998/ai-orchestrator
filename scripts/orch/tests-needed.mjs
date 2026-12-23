@@ -1,11 +1,12 @@
 #!/usr/bin/env node
-// 전체(무거운) 테스트가 필요한지 판단 (엔진 2.101.0). 결정적, AI 호출 없음.
+// 전체(무거운) 테스트가 필요한지 판단 (엔진 2.101.0). 결정적, AI 호출 없음. 2.162.0: 최종 PR은 스텝 PR이 같은 코드로 전체 테스트를 통과했으면 건너뜀(ci-reuse.mjs).
 //   node tests-needed.mjs [base-ref]   → GITHUB_OUTPUT full=true|false, 이유는 표준 출력·실행 요약
 // 기준은 '데이터를 건드렸나'(사람 결정 2026-12-18 "매매 로직이라기보단 데이터를 건들때를 기준으로 나눠야지").
 // 퀀트는 무엇을 바꾸든 스텝마다 파이썬 테스트 1,844개(4~7.5분)를 다 돌렸다. 화면만 바꾼 스텝엔 그 테스트가 볼 것이 없다.
 //
 // 가볍게(full=false)는 바뀐 파일이 **모두** 저장소 docs/impact-map.json `lightTestPaths`(화면만인 경로)에 들어가고,
-// 그중 하나도 '데이터 경로'가 아닐 때뿐이다. 데이터 경로 = 엔진 기본(DATA_GLOBS) + 저장소 `dataPaths`.
+// 그중 하나도 '데이터 파일'이 아닐 때뿐이다. 데이터 파일 = data-files.mjs isDataFile 한 규칙(엔진 기본 + 저장소 `dataPaths`·`heavyTestPaths`,
+// 화면 시안 검사와 같은 답 — 2.151.0).
 // 목록에 없는 새 경로·데이터 경로·설정 파일(ALWAYS)이 하나라도 바뀌면, PR이 아니면, 비교에 실패하면, 목록이 없으면 언제나 전체.
 // 그래서 빠뜨려도 느려질 뿐 데이터 변경이 가벼운 검사만 받고 지나가지 않는다.
 // 가벼운 검사도 타입 검사·화면용 테스트·빌드·화면 테스트는 그대로 돈다(프로젝트 ci.yml이 무거운 단계에만 조건을 붙임).
@@ -17,6 +18,9 @@ import { execFileSync } from "node:child_process";
 import { pathToFileURL } from "node:url";
 import { builtinModules } from "node:module";
 import { globRe } from "./doc-sync.mjs";
+import { dataFileReason } from "./data-files.mjs";   // 2.151.0 데이터 파일 판단은 이 한 규칙만
+import { writeOutputs } from "./gh-output.mjs";   // 2.152.0 GitHub 출력 쓰기는 한 곳
+import { noticeLine, reuseFromEvent } from "./ci-reuse.mjs";   // 2.162.0 최종 PR 검사 재사용
 
 /** 바뀌면 언제나 전체: 검사 설정·의존성 목록. */
 export const ALWAYS = [".github/workflows/ci.yml", "docs/impact-map.json", "package.json", "package-lock.json", "requirements.txt", "pyproject.toml"];
@@ -27,8 +31,8 @@ export const RUNNER_CONFIG = ["pytest.ini", "**/pytest.ini", "setup.cfg", "tox.i
   "**/vite.config.*", "**/package.json", ".github/**", "**/__snapshots__/**", "**/*.snap", "**/*.ambr", "**/*.snapshot"];
 /** RUNNER_CONFIG 중 JS 파일(heavyDeps가 출발점으로 따라감). */
 const RUNNER_JS = ["**/vitest.config.*", "**/vitest.workspace.*", "**/vite.config.*", "**/jest.config.*", "**/jest.setup.*", "**/vitest.setup.*"];
-/** 엔진이 언제나 데이터로 보는 경로(저장소 dataPaths와 합쳐짐). 저장소 목록이 실수로 이것을 덮어도 전체가 돈다. */
-export const DATA_GLOBS = ["**/*.sql", "**/*.py", "db/**", "**/migrations/**", "**/api/**", "requirements*.txt", "**/fixtures/**", "data/**"];
+// 엔진이 언제나 데이터로 보는 경로는 data-files.mjs ENGINE_DATA_RULES(저장소 dataPaths와 합쳐짐). 저장소 목록이 실수로 이것을 덮어도 전체가 돈다.
+// 2.151.0 전에는 여기 따로 목록이 있었고 화면 시안 쪽 목록과 어긋났다(api 폴더·.csv·하위 db/ 등) — 다시 만들지 않는다(data-files.test).
 
 /** impact-map lightMode → 판단 모드. 안 적으면 '자동'(2.130.0 기본): 목록을 만들 수 있으면 데이터만 기준. "allow"를 적어야 끔. */
 export const lightModeOf = (map) => map?.lightMode === "allow" ? "allow" : map?.lightMode === "data-only" ? "data-only" : "auto";
@@ -80,9 +84,9 @@ export function decide({ changed, lightPaths, dataPaths = [], event, refs = null
   if (always) return { full: true, why: `${always} 변경` };
   if (impactGrew) changed = changed.filter((f) => f !== "docs/impact-map.json");   // 2.142.0 더하기만 한 impact-map은 판단에서 뺀다
   // 2.127.0: 데이터 테스트 파일 자체(heavyTestPaths, 새로 추가한 것 포함)를 바꾸면 그 테스트를 돌려야 하니 데이터로 본다.
-  const data = [...DATA_GLOBS, ...(Array.isArray(dataPaths) ? dataPaths : []), ...(Array.isArray(heavyGlobs) ? heavyGlobs : [])];
+  const dataImpact = { dataPaths: Array.isArray(dataPaths) ? dataPaths : [], heavyTestPaths: Array.isArray(heavyGlobs) ? heavyGlobs : [] };
   for (const f of changed) {
-    const g = match(f, data);
+    const g = dataFileReason(f, dataImpact);
     if (g) return { full: true, why: `데이터를 건드림: ${f} (${g})` };
   }
   const other = changed.find((f) => !match(f, lightPaths));
@@ -463,12 +467,13 @@ export function heavyRefs(files, readFile, heavyGlobs = []) {
  * @param {string[]} files 저장소 추적 파일
  * @returns {{file:string, glob:string, data:string}[]}
  */
-export function lightCoversData(files, lightPaths, dataPaths = []) {
-  const data = [...DATA_GLOBS, ...(dataPaths ?? [])];
+export function lightCoversData(files, lightPaths, dataPaths = [], heavyTestPaths = []) {
+  // 2.151.0: decide와 같은 데이터 규칙(데이터 테스트 위치 heavyTestPaths 포함) — 예전엔 heavyTestPaths를 안 봤다.
+  const dataImpact = { dataPaths: dataPaths ?? [], heavyTestPaths: heavyTestPaths ?? [] };
   const out = [];
   for (const f of files ?? []) {
     const glob = match(f, lightPaths ?? []);
-    const d = glob && match(f, data);
+    const d = glob && dataFileReason(f, dataImpact);
     if (d) out.push({ file: f, glob, data: d });
   }
   return out;
@@ -503,6 +508,15 @@ function changedFiles(base) {
   }
 }
 
+/** 2.162.0: 지금 체크아웃된 코드의 tree sha(PR 검사면 합친 모양). 못 읽으면 null. */
+function gitTree() {
+  try { return execFileSync("git", ["rev-parse", "HEAD^{tree}"], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }).trim() || null; } catch { return null; }
+}
+/** 2.162.0: GitHub 이벤트 내용(GITHUB_EVENT_PATH). 없거나 못 읽으면 null. */
+function readEvent() {
+  try { return process.env.GITHUB_EVENT_PATH ? JSON.parse(fs.readFileSync(process.env.GITHUB_EVENT_PATH, "utf8")) : null; } catch { return null; }
+}
+
 if (import.meta.url === pathToFileURL(process.argv[1] ?? "").href) {
   const base = process.argv[2] || "origin/main";
   let map = {};
@@ -525,9 +539,18 @@ if (import.meta.url === pathToFileURL(process.argv[1] ?? "").href) {
     impactGrew = g.ok;
     console.log(`impact-map 변경 판단: ${g.why}`);
   }
-  const r = decide({ changed, lightPaths, dataPaths: map.dataPaths ?? [], event: process.env.GITHUB_EVENT_NAME, refs, mode, deps, heavyGlobs: map.heavyTestPaths ?? [], impactGrew });
+  let r = decide({ changed, lightPaths, dataPaths: map.dataPaths ?? [], event: process.env.GITHUB_EVENT_NAME, refs, mode, deps, heavyGlobs: map.heavyTestPaths ?? [], impactGrew });
+  // 2.162.0: 지금 검사하는 코드의 tree. 최종 PR이면 스텝 PR이 같은 tree로 전체 테스트를 이미 통과했는지(엔진이 PR 본문에 남긴 표식) 본다.
+  const tree = gitTree();
+  if (r.full) {
+    const reuse = reuseFromEvent({ event: readEvent(), tree, repo: process.env.GITHUB_REPOSITORY, owner: process.env.GITHUB_REPOSITORY_OWNER });
+    if (reuse.ok) r = { full: false, tests: [], why: `${reuse.why} — 전체 테스트는 다시 돌리지 않음(가벼운 검사·빌드는 그대로)` };
+    else console.log(`최종 PR 검사 재사용 안 함: ${reuse.why}`);
+  }
   const line = `전체 테스트 ${r.full ? "실행" : "건너뜀(가벼운 검사만)"}: ${r.why}${r.tests?.length ? ` (${r.tests.join(", ")})` : ""}`;
   console.log(line);
-  if (process.env.GITHUB_OUTPUT) fs.appendFileSync(process.env.GITHUB_OUTPUT, `full=${r.full}\ntests=${(r.tests ?? []).join(" ")}\n`);
+  // 2.162.0: 판단과 tree를 알림으로 남긴다 → 이 검사의 annotation. 엔진이 최종 PR을 열 때 읽는다(ci-reuse.mjs).
+  console.log(noticeLine({ full: r.full, tree }));
+  writeOutputs({ full: r.full, tests: (r.tests ?? []).join(" ") });
   if (process.env.GITHUB_STEP_SUMMARY) fs.appendFileSync(process.env.GITHUB_STEP_SUMMARY, `${line}\n`);
 }

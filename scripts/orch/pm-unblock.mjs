@@ -13,6 +13,7 @@ import * as C from "./core.mjs";
 import { client } from "./github.mjs";
 import { replacePlan } from "./plan-revise.mjs";
 import { applyWeeklyLock } from "./weekly-lock.mjs";
+import { outputWriter } from "./gh-output.mjs";
 
 export const RESUME_MARK = "<!-- orch:pm-resume -->";
 export const HUMAN_MARK = "<!-- orch:pm -->";
@@ -78,7 +79,7 @@ export function unblockPrompt({ repo, plan, state, logs, review }) {
 /** Apply the decision to the plan. Returns {ok, plan, error}. Notes are appended to existing steps only. */
 export function applyDecision(plan, raw) {
   let d;
-  try { d = JSON.parse(String(raw ?? "").trim().replace(/^```(?:json)?\s*/i, "").replace(/```\s*$/, "")); } catch (e) { return { ok: false, error: `결정 파일 파싱 실패: ${e.message}` }; }
+  try { d = JSON.parse(C.aiJsonText(raw)); } catch (e) { return { ok: false, error: `결정 파일 파싱 실패: ${e.message}` }; }
   if (!d || !["resume", "human"].includes(d.action)) return { ok: false, error: "action 은 resume 또는 human" };
   const cause = C.oneLine(String(d.cause ?? ""), 1200);
   if (d.action === "human") return { ok: true, action: "human", cause, plan };
@@ -106,12 +107,7 @@ export function applyDecision(plan, raw) {
 
 const env = process.env;
 
-function setOutput(key, value) {
-  const v = String(value ?? "");
-  if (!env.GITHUB_OUTPUT) return console.log(`[pm-unblock] ${key}=${v.slice(0, 200)}`);
-  const delim = `PU_${Math.random().toString(36).slice(2)}`;
-  fs.appendFileSync(env.GITHUB_OUTPUT, `${key}<<${delim}\n${v}\n${delim}\n`);
-}
+const setOutput = outputWriter("pm-unblock");   // 2.152.0: GitHub 출력 쓰기는 gh-output.mjs 한 곳
 
 async function load({ finishing = false } = {}) {
   const gh = client(env.BOT_PAT, env.GITHUB_REPOSITORY);

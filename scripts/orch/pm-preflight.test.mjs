@@ -4,7 +4,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { execFileSync } from "node:child_process";
-import { cmpVersion, topPatchVersion, versionCheck, testsReferencing, isTestFile, isNodeTest, preflightLine, hasPreflightLine, runPreflight, LINE_PREFIX } from "./pm-preflight.mjs";
+import { cmpVersion, topPatchVersion, versionCheck, testsReferencing, isTestFile, isNodeTest, preflightLine, hasPreflightLine, runPreflight, LINE_PREFIX, orchWorkFiles } from "./pm-preflight.mjs";
 
 test("2.106.0 pm-preflight 버전 비교·패치노트 맨 위 버전", () => {
   assert.ok(cmpVersion("2.106.0", "2.104.11") > 0);
@@ -198,6 +198,75 @@ test("2.143.0 pm-preflight: 가져다 쓰는 도구(.claude/ 스킬 스크립트
     git("add", "-A"); git("commit", "-qm", "tools");
     const r = runPreflight({ cwd: dir, base: "base", fetch: false });
     assert.ok(!r.details.some((d) => /경우 표|앞 값을 남기는 코드/.test(d)), r.details.join("\n"));
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("2.167.0 pm-preflight: 문서 생성 구간이 낡으면(gen-docs --check 실패) ❌, 고치면 그 줄이 ✅ — #842 엔진 버전을 손으로만 고쳐 CI에서야 잡힘", () => {
+  const { dir, git, w } = repo();
+  try {
+    w("scripts/gen-docs.mjs", 'import fs from "node:fs"; const t = fs.readFileSync("docs/ORCH_MANUAL.md", "utf8"); if (process.argv.includes("--check") && !t.includes("v2")) { console.log("docs/ORCH_MANUAL.md: engine-version"); process.exit(1); }\n');
+    w("docs/ORCH_MANUAL.md", "# 매뉴얼 v1\n");
+    git("add", "-A"); git("commit", "-qm", "gen");
+    let r = runPreflight({ cwd: dir, base: "base", fetch: false, run: false });
+    assert.match(r.line, /❌ 생성 구간 낡음/);
+    assert.ok(r.details.some((d) => /docs\/ORCH_MANUAL\.md: engine-version/.test(d)), r.details.join("\n"));
+    assert.ok(r.details.some((d) => /gen-docs\.mjs 를 돌려/.test(d)));
+    w("docs/ORCH_MANUAL.md", "# 매뉴얼 v2\n");
+    git("commit", "-qam", "regen");
+    r = runPreflight({ cwd: dir, base: "base", fetch: false, run: false });
+    assert.match(r.line, /생성 구간 최신/);
+    assert.doesNotMatch(r.line, /생성 구간 낡음/);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("2.167.0 pm-preflight: gen-docs가 없는 저장소(프로젝트)는 생성 구간 검사를 건너뜀", () => {
+  const { dir, git, w } = repo();
+  try {
+    w("docs/ORCH_MANUAL.md", "# 매뉴얼\n- 한 줄\n"); git("commit", "-qam", "doc");
+    const r = runPreflight({ cwd: dir, base: "base", fetch: false, run: false });
+    assert.doesNotMatch(r.line, /생성 구간/);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("2.179.0 [버그] pm-preflight: 작업 파일(.orch/)이 커밋에 들어가면 ❌ — 퀀트 #671이 .orch/CASES.md를 main에 넣음", () => {
+  const { dir, git, w } = repo();
+  try {
+    w("docs/ORCH_MANUAL.md", "# 매뉴얼\n- 한 줄\n"); w(".orch/CASES.md", "| 경우 |\n"); git("add", "-A"); git("commit", "-qm", "doc+cases");
+    const r = runPreflight({ cwd: dir, base: "base", fetch: false, run: false });
+    assert.equal(r.ok, false);
+    assert.match(r.line, /❌ 작업 파일 커밋 1개/);
+    assert.ok(r.details.some((d) => /\.orch\/CASES\.md.*git rm --cached/.test(d)));
+    git("rm", "-q", "--cached", ".orch/CASES.md"); fs.writeFileSync(path.join(dir, ".gitignore"), ".orch/\n"); git("add", "-A"); git("commit", "-qm", "untrack");
+    const r2 = runPreflight({ cwd: dir, base: "base", fetch: false, run: false });
+    assert.doesNotMatch(r2.line, /작업 파일 커밋/, "빼면 통과(그 파일은 base와 차이 없음)");
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("2.179.0 [경계] orchWorkFiles: .orch/ 아래·맨 위 .orch… 파일만, 비슷한 이름은 아님", () => {
+  assert.deepEqual(orchWorkFiles([".orch/CASES.md", ".orch-msg.txt", ".orch", "docs/.orch/x", "orch/a.md", ".orchestra.md", "src/a.ts"]), [".orch/CASES.md", ".orch-msg.txt", ".orch"]);
+  assert.deepEqual(orchWorkFiles([]), []);
+  assert.deepEqual(orchWorkFiles(undefined), []);
+});
+
+test("2.183.1 [버그] pm-preflight: 패치노트 새 줄에 공백 없이 '·'로 이은 30자 넘는 덩어리가 있으면 ❌, 쉼표로 고치면 통과 — #869는 CI patchnotes.test에서야 잡힘", () => {
+  const { dir, git, w } = repo();
+  try {
+    const note = (t) => w("src/lib/patchnotes.ts", `export const PATCH_NOTES = [\n  { version: "2.104.12", date: "2026-12-23", title: "t", items: ["${t}"] },\n  { version: "2.104.11", date: "2026-12-18", title: "t", items: ["a"] },\n];\n`);
+    note("라벨 둘(orch:screen-ok·orch:screen-review)을 만듦"); git("add", "-A"); git("commit", "-qm", "note");
+    const r = runPreflight({ cwd: dir, base: "base", fetch: false, run: false });
+    assert.match(r.line, /❌ 패치노트 긴 '·' 덩어리 1건/);
+    assert.ok(r.details.some((d) => /orch:screen-ok·orch:screen-review/.test(d)));
+    note("라벨 둘(orch:screen-ok, orch:screen-review)을 만듦"); git("add", "-A"); git("commit", "-qm", "fix");
+    const r2 = runPreflight({ cwd: dir, base: "base", fetch: false, run: false });
+    assert.doesNotMatch(r2.line, /'·' 덩어리/);
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }

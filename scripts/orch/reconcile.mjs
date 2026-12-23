@@ -4,6 +4,7 @@
 // GitHub calls, no clock reads — so each rule has a test that makes it fire and one that keeps it quiet.
 // main.mjs gathers only the facts `needs()` names, then runs the returned actions through its existing handlers.
 // Events still do the real work; the patrol only catches what an event missed.
+import { planState } from "./markers.mjs";   // 2.159.0 표식 한 곳(의존 없는 잎 모듈이라 core와 순환 없음)
 
 /** 2.100.6: PM 진단(pm-unblock·순찰 R15)을 부르지 않고 사람이 판단하는 중단 종류 — 세 곳(block·R15·decideUnblock)이 이 한 목록만 본다. */
 export const HUMAN_BLOCK_KINDS = ["final", "branch", "plan"];   // 2.100.9: plan — 사람이 고친 계획 형식이 깨짐
@@ -26,12 +27,20 @@ export const TIMERS = Object.freeze({
   planIdleMin: 120,       // G7(2.63.0): 시작 전 자동 계획이 이만큼 아무 변화 없으면 감사·수정·시작을 다시 부름
   planStaleMin: 1440,     // G7: 이만큼 멈춘 자동 계획은 내용이 낡았을 수 있어 닫고 새로 씀
   planReviseFailMin: 20,  // G7(2.82.1): PM 자동 수정이 고친 계획을 쓰지 못한 계획은 다시 불러도 같은 결과 — 순찰 한 번 뒤 닫고 새로 씀
+  planRunFailMin: 15,     // G7(2.156.0): 마지막 감사·수정 실행이 실패·취소·건너뜀(잠금 등)이면 120분 대신 이만큼 뒤 다시 부름(순찰 한 번 뒤)
+  planRunLookbackMin: 60, // G7(2.156.0): 그 실행을 찾을 때 계획이 마지막으로 바뀐 때보다 이만큼 앞부터 본다(이벤트 실행이 바뀐 시각보다 먼저 만들어질 수 있음)
+  planQuickWindowMin: 1440, // G7(2.156.0): 빠른 다시 부르기 횟수를 세는 창(하루)
   missedGoMin: 10,        // G10(2.139.0): orch:go가 붙은 채 이만큼 그대로면 시작 이벤트를 놓친 것 — 순찰이 대신 시작
   outsideWindowMin: 1440, // G11(2.141.0): 엔진 밖 PR은 순찰마다 지난 하루를 본다(순찰이 몇 시간 빠져도 놓치지 않게)
+  screenPhotoWaitMin: 45, // 2.189.0: 화면 확인 부탁 뒤 사진 묶음이 이만큼 안 올라오면(올리는 중 그대로) 확인 대기로 main 합치기를 미루지 않음
 });
 /** G7: 멈춘 자동 계획을 다시 부르는 횟수. 넘으면 닫고 새 계획(plan-next)에 맡긴다. */
 export const PLAN_RETRY_MAX = 2;
 export const STALE_PLAN_MARK = "<!-- orch-stale-plan:v1 -->";
+/** G7(2.156.0): 실패·건너뜀 뒤 빠른 다시 부르기 — 하루에 이만큼까지. 넘으면 한 번 알리고 120분 규칙으로. 표시는 G7 횟수(STALE_PLAN_MARK)와 따로 센다. */
+export const PLAN_QUICK_MAX = 3;
+export const PLAN_QUICK_MARK = "<!-- orch-plan-quick:v1 -->";
+export const PLAN_QUICK_CAP_MARK = "<!-- orch-plan-quick-cap:v1 -->";
 
 export const minutesSince = (iso, nowMs = Date.now()) => (iso ? (nowMs - Date.parse(iso)) / 60000 : Infinity);
 
@@ -63,7 +72,7 @@ export const RULES = Object.freeze([
   { id: "G4", status: "-", when: "순찰마다, BOT_PAT이 있으면(2.23.2)", then: "BOT_PAT 쓰기 권한·만료(14일 전) 점검, 문제면 orch:token Issue 하나, 고치면 닫음" },
   { id: "G5", status: "-", when: "순찰마다, BOT_PAT이 있으면(2.23.7)", then: "빠진 설정 점검(Secret·main 보호 규칙·엔진 라벨), 라벨은 만들고 나머지는 고칠 곳 링크와 함께 orch:setup Issue 하나, 고치면 닫음" },
   { id: "G6", status: "-", when: "허브에서만, 일시정지가 아니면(2.26.0)", then: "순찰 지킴이(keeper.yml)가 돌거나 기다리는 중이 아니면 띄움" },
-  { id: "G7", status: "-", when: `자동 모드(일시정지가 아닐 때), 시작 전 자동 계획([plan])이 ${TIMERS.planIdleMin}분째 변화 없음(2.63.0)`, then: `마지막 감사대로 다시 부름(감사·수정·시작, ${PLAN_RETRY_MAX}번까지). 그래도 멈추거나 ${TIMERS.planStaleMin / 60}시간 넘으면 닫고 다음 계획 쓰기. PM 자동 수정이 고친 계획을 쓰지 못했으면 ${TIMERS.planReviseFailMin}분 뒤 바로 닫음(2.82.1)` },
+  { id: "G7", status: "-", when: `자동 모드(일시정지가 아닐 때), 시작 전 자동 계획([plan])이 ${TIMERS.planIdleMin}분째 변화 없음(2.63.0). 마지막 감사·수정 실행이 실패·취소·건너뜀이면 ${TIMERS.planRunFailMin}분(2.156.0)`, then: `마지막 감사대로 다시 부름(감사·수정·시작, ${PLAN_RETRY_MAX}번까지). 실패·건너뜀 뒤 빠른 다시 부르기는 하루 ${PLAN_QUICK_MAX}번까지(넘으면 한 번 알리고 ${TIMERS.planIdleMin}분 규칙). 그래도 멈추거나 ${TIMERS.planStaleMin / 60}시간 넘으면 닫고 다음 계획 쓰기. PM 자동 수정이 고친 계획을 쓰지 못했으면 ${TIMERS.planReviseFailMin}분 뒤 바로 닫음(2.82.1)` },
   { id: "G8", status: "-", when: "열린 반복 알림(orch:alert)에 적힌 run이 모두 끝까지 통과(orch:done)(2.88.0)", then: "알림을 닫음(원인이 고쳐진 것 — 같은 이유로 또 멈추면 다시 열림)" },
   { id: "G10", status: "-", when: `순찰마다, 일시정지·주간 잠금이 아니면: 열린 [plan]에 소유자가 붙인 orch:go가 ${TIMERS.missedGoMin}분째 그대로(2.139.0)`, then: "시작 이벤트(라벨 붙임)를 처리할 실행이 엔진 내려받기 403 등으로 실패한 것 — 순찰이 대신 시작(자동 모드와 무관, 사람이 붙인 라벨도)" },
   { id: "G11", status: "-", when: "순찰마다, BOT_PAT이 있으면: 지난 하루 열렸거나 반영된 PR 중 갈래가 orch/도 아니고 orch:pm 라벨도 없는 것(봇 제외)(2.141.0)", then: "[엔진 밖 작업] Issue(orch:outside) 하나에 적고, 열린 것은 orch:pm을 붙여 pm-merge 규칙(재발 방지·CI·검수·화면 시안)을 따르게 함" },
@@ -170,6 +179,9 @@ export const CATCH_ACTS = Object.freeze(["recoverPushed", "redispatch", "finish"
 /** R14: 합쳐진 스텝 PR을 순찰이 마무리해도 되나(막 합쳐진 PR은 이벤트 실행이 처리 중일 수 있음). */
 export const recoverMergedDue = (mergedAt, nowMs = Date.now()) => minutesSince(mergedAt, nowMs) >= TIMERS.recoverMergedMin;
 
+/** 2.189.0: 화면 확인 부탁 뒤 사진을 더 기다리지 않아도 되나(부탁 시각을 모르면 기다리지 않음). */
+export const screenPhotosOverdue = (askAt, nowMs = Date.now()) => !Number.isFinite(Date.parse(askAt ?? "")) || minutesSince(askAt, nowMs) >= TIMERS.screenPhotoWaitMin;
+
 /** R11: 최종 PR main 합치기 결과를 더 기다리지 않아도 되나. */
 export const finalSyncOverdue = (syncAt, nowMs = Date.now()) => minutesSince(syncAt, nowMs) > TIMERS.finalSyncMin;
 
@@ -189,8 +201,11 @@ export function laneIdle(st) {
  * 저장소 전체 규칙(G1·G2). active: 사람 판단 대기가 아닌 진행 중 run이 있음.
  * G2(planNext)는 G1 뒤에 열린 계획을 다시 읽어 planOpen()이 false일 때만 plan-next를 부른다.
  */
-export function reconcileRepo({ auto = false, active = false, pmPrs = 0, hasToken = false, hub = false, gated = false, alertOpen = false, goLeft = 0, watchOutside = false } = {}) {
+export function reconcileRepo({ auto = false, active = false, pmPrs = 0, hasToken = false, hub = false, gated = false, alertOpen = false, goLeft = 0, watchOutside = false, mockupWaiting = 0 } = {}) {
   const acts = auto && !active ? [{ rule: "G1", act: "startWaiting" }, { rule: "G2", act: "planNext" }] : [];
+  // 2.163.0: 화면 시안은 차례에 끼지 않으므로, 다른 run이 돌고 있어도 기다리는 시안(2.163.0 전 엔진이 줄 세운 것)이 있으면 시작한다.
+  // startWaiting이 시안만 시작하고 코드 계획은 계속 기다리게 한다.
+  if (auto && active && mockupWaiting > 0) acts.push({ rule: "G1", act: "startWaiting" });
   if (pmPrs > 0) acts.push({ rule: "G3", act: "pmMerge" });
   // G9(2.97.0): 끝난 계획(닫힘·orch:done)의 본문 진행 표시를 '완료'로 맞춘다. Issue를 쓰므로 토큰이 있을 때, 자동 모드·일시정지와 무관하게.
   if (hasToken) acts.push({ rule: "G4", act: "tokenCheck" }, { rule: "G5", act: "setupCheck" }, { rule: "G9", act: "doneBoards" });
@@ -219,7 +234,7 @@ export function reconcileRepo({ auto = false, active = false, pmPrs = 0, hasToke
 export function missedGo({ issue, owner, goActor, nowMs = Date.now() }) {
   if (!issue || issue.pull_request || issue.state !== "open" || !isPlanIssue(issue)) return false;
   if (!owner || issue.user?.login !== owner || goActor !== owner) return false;
-  const labels = (issue.labels ?? []).map((l) => (typeof l === "string" ? l : l.name));
+  const labels = labelNames(issue);
   if (!labels.includes("orch:go") || labels.includes("orch:cancel")) return false;
   if (!issue.updated_at) return false;
   return minutesSince(issue.updated_at, nowMs) >= TIMERS.missedGoMin;
@@ -260,30 +275,40 @@ export function planNextBusy(runs, { running = false } = {}) {
  * @returns null(손대지 않음) | { act: "review"|"revise"|"go"|"close", final?, reason }
  */
 // orch:wait — start()가 orch:go를 떼고 '선행 계획·진행 중 run·경보' 때문에 미뤄 둔 계획. G1이 이어 주므로 G7은 손대지 않는다.
-export const PLAN_STOP_LABELS = ["orch:go", "orch:wait", "orch:run", "orch:done", "orch:blocked", "orch:cancel"];
+/**
+ * 2.160.0: '이미 시작된 계획' 라벨 목록은 여기 한 곳 — 붙어 있으면 계획 감사·감사 지적 반영·G7이 손대지 않는다.
+ * 전에는 plan-review·plan-revise·engine-plan-review.yml에 orch:wait 없는 사본이 따로 있었다. core.LABELS와 같은 이름이고
+ * (core가 이 파일을 가져오므로 여기서는 글자로 적음), 워크플로 gate 목록과 함께 workflow-labels.test가 지킨다.
+ */
+export const PLAN_STOP_LABELS = Object.freeze(["orch:go", "orch:wait", "orch:run", "orch:done", "orch:blocked", "orch:cancel"]);
+
+/** 2.160.0: Issue·PR 라벨 이름 목록(문자열·객체 라벨 둘 다, 이름 없는 라벨은 뺌) — 사본 람다 대신 이것만 쓴다. */
+export function labelNames(issue) {
+  return (issue?.labels ?? []).map((l) => (typeof l === "string" ? l : l?.name)).filter((n) => typeof n === "string" && n !== "");
+}
+
+/** 2.160.0: 시작된 계획이면 그 라벨 이름, 아니면 null. */
+export function planStopLabel(issue) {
+  return labelNames(issue).find((l) => PLAN_STOP_LABELS.includes(l)) ?? null;
+}
 /** G7 표시 댓글 수 — 순찰 자신(소유자 토큰)이 단 것만 센다. 남이 표시를 흉내 내 다시 부르기를 다 쓴 것처럼 만들지 못하게. */
 export function staleRetries(comments, trusted) {
   if (!trusted) return PLAN_RETRY_MAX;   // 누가 믿을 만한지 모르면 더 부르지 않는다
   return (comments ?? []).filter((c) => c?.user?.login === trusted && String(c.body ?? "").includes(STALE_PLAN_MARK)).length;
 }
-/** 2.95.3: 본문의 마지막 run 상태가 cancelled인가(core.readState와 같은 표시 — core가 이 파일을 불러 순환을 피하려 여기 둔다). */
-export function cancelledState(body) {
-  let last = null;
-  for (const m of String(body ?? "").matchAll(/<!-- orch-state:v1 (\{[^<>\n]*\}) -->/g)) {
-    try { const s = JSON.parse(m[1]); if (s && typeof s === "object" && s.v === 1) last = s; } catch { /* not ours */ }
-  }
-  return last?.status === "cancelled";
-}
+/** 2.95.3: 본문의 마지막 run 상태가 cancelled인가. 2.159.0: core.readState와 같은 markers.mjs planState(전에는 순환을 피하려 복사). */
+export const cancelledState = (body) => planState(body)?.status === "cancelled";
 /** G7 공통 거름: 자동·소유자·자동 계획 표시·시작 전·바뀐 시각이 있으면 멈춘 시간(분), 아니면 null. */
 function planIdle({ auto, issue, owner, autoMark, nowMs }) {
   if (!auto || !issue || issue.pull_request || issue.state !== "open") return null;
   if (!owner || issue.user?.login !== owner) return null;   // 공개 저장소: 소유자가 아닌 사람이 표시를 흉내 낸 Issue는 다시 잇지 않는다
   if (!isPlanIssue(issue) || !String(issue.body ?? "").includes(autoMark)) return null;   // 사람이 쓴 계획은 사람 몫
-  const labels = (issue.labels ?? []).map((l) => (typeof l === "string" ? l : l.name));
+  const labels = labelNames(issue);
   if (labels.some((l) => PLAN_STOP_LABELS.includes(l))) return null;   // 이미 시작됨 — run 규칙(R·P)이 맡음
   if (cancelledState(issue.body)) return null;   // 2.95.3: 소유자가 취소한 계획은 되살리지 않는다(감사·시작 다시 부르기 금지)
   if (!issue.updated_at) return null;   // 언제 바뀌었는지 모르면 멈췄다고 보지 않는다
-  return minutesSince(issue.updated_at, nowMs);
+  const idle = minutesSince(issue.updated_at, nowMs);
+  return Number.isFinite(idle) ? idle : null;   // 2.156.0: 읽을 수 없는 시각(NaN)도 모르는 것으로 — 전에는 NaN이 모든 '덜 지남' 비교를 빠져나가 멈춘 계획으로 봤다
 }
 
 /**
@@ -292,10 +317,47 @@ function planIdle({ auto, issue, owner, autoMark, nowMs }) {
  */
 export function stalePlanCandidate({ auto, issue, owner, autoMark, nowMs = Date.now() }) {
   const idle = planIdle({ auto, issue, owner, autoMark, nowMs });
-  return idle !== null && idle >= Math.min(TIMERS.planIdleMin, TIMERS.planReviseFailMin);
+  return idle !== null && idle >= Math.min(TIMERS.planIdleMin, TIMERS.planReviseFailMin, TIMERS.planRunFailMin);
 }
 
-export function stalePlan({ auto, issue, owner, autoMark, reviews = [], retries = 0, hash = null, next = null, roundsLeft = true, reviseFailed = false, nowMs = Date.now() }) {
+/**
+ * G7(2.156.0): 이 계획의 마지막 감사(plan-review)·수정(plan-revise) 실행이 할 일을 못 하고 끝났나.
+ * 허브 #710: plan-revise 실행(50376972155)이 엔진 내려받기 실패로 통째로 실패, #778: plan-review(50568299765)가 주간 사용량
+ * 잠금으로 건너뜀 → 둘 다 아무도 다시 부르지 않아 순찰 G7(120분)까지 약 2시간 멈췄다.
+ * @param runs  두 워크플로의 실행 목록(REST workflow_runs, display_title "plan-review #N"·"plan-revise #N")
+ * @param n     계획 Issue 번호
+ * @param act   stalePlan이 정한 다음 일(review|revise|go)
+ * @returns {{ missed: boolean, why?: string, workflow?: string }}
+ *  실패(failure·cancelled·timed_out·startup_failure)는 어느 일이든, 성공·건너뜀으로 끝났는데 같은 일이 아직 남았으면(감사 실행 뒤에도
+ *  감사 차례, 수정 실행 뒤에도 수정 차례 = 잠금·일시정지·모델 없음으로 건너뜀) 놓친 것. 도는 중·줄 선 실행이 있으면 기다린다.
+ */
+export const PLAN_RUN_FAILED = Object.freeze(["failure", "cancelled", "timed_out", "startup_failure"]);
+const PLAN_RUN_WORKFLOW = Object.freeze({ review: "plan-review", revise: "plan-revise" });
+export function planRunMissed(runs, n, act) {
+  const re = new RegExp(`^(plan-review|plan-revise) #${Number(n)}$`);
+  const mine = (runs ?? []).filter((r) => r && re.test(String(r.display_title ?? "")) && Number.isFinite(Date.parse(r.created_at)));
+  if (!mine.length) return { missed: false };
+  const last = mine.reduce((a, b) => (Date.parse(b.created_at) > Date.parse(a.created_at) ? b : a));
+  const workflow = re.exec(last.display_title)[1];
+  if (last.status !== "completed") return { missed: false, workflow };   // 아직 도는 중·줄 섬 — 그 실행이 이어 준다
+  if (PLAN_RUN_FAILED.includes(last.conclusion)) return { missed: true, workflow, why: `실패(${last.conclusion})` };
+  if (PLAN_RUN_WORKFLOW[act] === workflow) return { missed: true, workflow, why: "건너뜀(주간 잠금·일시정지·모델 없음 등)" };
+  return { missed: false, workflow };
+}
+/** G7(2.156.0): 실행을 찾을 시작 시각(ISO) — 계획이 바뀐 시각보다 planRunLookbackMin 앞. 시각을 모르면 null(목록 전체). */
+export function planRunsSince(updatedAt) {
+  const t = Date.parse(updatedAt) - TIMERS.planRunLookbackMin * 60000;
+  return Number.isFinite(t) && Math.abs(t) <= 8.64e15 ? new Date(t).toISOString() : null;
+}
+/** G7(2.156.0): 하루(planQuickWindowMin) 안에 순찰 자신(소유자)이 단 빠른 다시 부르기 표시 수. 믿을 사람을 모르면 상한으로. */
+export function quickRetries(comments, trusted, nowMs = Date.now(), mark = PLAN_QUICK_MARK) {
+  if (!trusted) return PLAN_QUICK_MAX;
+  // 시각을 모르는 표시는 센다(덜 세면 하루 상한을 넘겨 되풀이될 수 있음).
+  return (comments ?? []).filter((c) => c?.user?.login === trusted && String(c.body ?? "").startsWith(mark)
+    && !(Number.isFinite(Date.parse(c.created_at)) && minutesSince(c.created_at, nowMs) >= TIMERS.planQuickWindowMin)).length;
+}
+
+export function stalePlan({ auto, issue, owner, autoMark, reviews = [], retries = 0, hash = null, next = null, roundsLeft = true, reviseFailed = false, runs = [], quick = 0, quickCapNoted = false, gated = false, nowMs = Date.now() }) {
   const idle = planIdle({ auto, issue, owner, autoMark, nowMs });
   if (idle === null) return null;
   // 2.82.1: PM 자동 수정이 이 라운드 지적으로 고친 계획을 쓰지 못했으면(예: 목표가 바뀌어 거절) plan-revise는 '이미 반영함'으로
@@ -304,9 +366,27 @@ export function stalePlan({ auto, issue, owner, autoMark, reviews = [], retries 
   if (reviseFailed && hash && lastR?.hash === hash && lastR.verdict === "REVISE" && idle >= TIMERS.planReviseFailMin) {
     return { act: "close", reason: "PM 자동 수정이 감사 지적으로 고친 계획을 쓰지 못함(다시 불러도 같은 결과)" };
   }
-  if (idle < TIMERS.planIdleMin) return null;
+  if (idle < TIMERS.planIdleMin) {
+    // 2.156.0: 마지막 감사·수정 실행이 실패·건너뜀이면 120분을 기다리지 않는다(스텝 '작업 준비 실패 → 잠깐 뒤 다시 맡김'과 같은 규칙).
+    // 닫기는 앞당기지 않는다(120분 규칙 그대로). 잠금·일시정지 중(gated)이면 다시 불러도 또 건너뛰므로 풀린 뒤에 부른다.
+    if (gated || !(idle >= TIMERS.planRunFailMin) || retries >= PLAN_RETRY_MAX) return null;
+    const a = planAct({ reviews, hash, next, roundsLeft });
+    if (a.act === "close") return null;
+    const m = planRunMissed(runs, issue.number, a.act);
+    if (!m.missed) return null;
+    const why = `마지막 ${m.workflow} 실행이 ${m.why}`;
+    if (quick >= PLAN_QUICK_MAX) {
+      return quickCapNoted ? null : { act: "quickCap", reason: `${why} — 빠른 다시 부르기를 하루 ${PLAN_QUICK_MAX}번 다 써서 ${TIMERS.planIdleMin}분 규칙으로 봄` };
+    }
+    return { ...a, quick: quick + 1, reason: `${a.reason}(${why})` };
+  }
   if (idle >= TIMERS.planStaleMin) return { act: "close", reason: `${Math.floor(idle / 60)}시간 동안 진행이 없어 내용이 낡았을 수 있음` };
   if (retries >= PLAN_RETRY_MAX) return { act: "close", reason: `다시 부르기 ${retries}번에도 진행이 없음` };
+  return planAct({ reviews, hash, next, roundsLeft });
+}
+
+/** G7: 마지막 감사 기준으로 다음 일(감사·수정·시작) 또는 닫기 — 120분 규칙과 2.156.0 빠른 다시 부르기가 같이 쓴다. */
+function planAct({ reviews, hash, next, roundsLeft }) {
   if (!hash) return { act: "close", reason: "계획 형식이 틀려 감사를 할 수 없음" };
   const last = reviews.at(-1);
   if (!last || last.hash !== hash) return roundsLeft ? { act: "review", reason: "바뀐 계획을 아무도 감사하지 않음" } : { act: "close", reason: "감사 라운드를 다 써서 바뀐 계획을 감사할 수 없음" };

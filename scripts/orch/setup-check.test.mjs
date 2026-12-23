@@ -1,3 +1,4 @@
+import "./test-env.mjs";   // 2.186.0: node --test로 이 파일만 돌려도 바깥 ORCH_* 값(엔진 러너가 넣음)을 지우고 시작 — npm test의 --import와 같음
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";
@@ -232,5 +233,12 @@ test("checkSetup: CI가 숨김 폴더를 include-hidden-files 없이 올리면 �
   const ok = await checkSetup({ gh: fakeGh({ registry, ci: up(["          include-hidden-files: true"]), rules, repoInfo: { delete_branch_on_merge: true } }), repo: "o/t", env: {}, log: () => {} });
   assert.deepEqual(ok.problems, []);
   const src = fs.readFileSync(new URL("./setup-check.mjs", import.meta.url), "utf8");
-  assert.match(src, /setupProblems\(\{[^}]*hiddenUploads, safari \}\)/, "순찰이 실제로 넘김(2.141.0 safari도)");
+  assert.match(src, /setupProblems\(\{[^}]*hiddenUploads, safari, aptCache \}\)/, "순찰이 실제로 넘김(2.141.0 safari, 2.179.0 aptCache도)");
+});
+
+test("2.183.0 [버그] 엔진 라벨에 화면 확인 라벨(orch:screen-ok·orch:screen-review)이 있어 저장소마다 만들어진다 — 허브·티칭·대시보드에 없어 사용자가 붙일 수 없었음(#803)", async () => {
+  const { SCREEN_OK, SCREEN_REVIEW } = await import("./screen-gate.mjs");
+  assert.ok(Object.hasOwn(ENGINE_LABELS, SCREEN_OK));
+  assert.ok(Object.hasOwn(ENGINE_LABELS, SCREEN_REVIEW));
+  for (const c of Object.values(ENGINE_LABELS)) assert.match(c, /^[0-9a-f]{6}$/);
 });

@@ -18,8 +18,9 @@ import path from "node:path";
 import { execFileSync, spawnSync } from "node:child_process";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { impactViolations, waivedFiles, ARCH_WAIVER_RE } from "./doc-sync.mjs";
-import { addedLinesByFile, wordingHits, wordingMessages } from "./wording.mjs";
-import { parseCases, checkCases, summaryNote, isTestPath, isCodeFile, diffCodeLines, stickySites, shapeSites, CASES_FILE, notOwnCode } from "./case-check.mjs";
+import { addedLinesByFile, wordingHits, wordingMessages, longDotChunks } from "./wording.mjs";
+import { isTestPath, isNodeTest } from "./test-files.mjs";
+import { parseCases, checkCases, summaryNote, isCodeFile, diffCodeLines, stickySites, shapeSites, CASES_FILE, notOwnCode } from "./case-check.mjs";
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 export const LINE_PREFIX = "pm-preflight:";
@@ -57,10 +58,10 @@ export function versionCheck({ name, changed, head, base }) {
   return { ok: true, msg: `${name} ${head} > ${base}` };
 }
 
-const TEST_RE = /(^|\/)(tests?|__tests__)\/.*\.(m?[jt]sx?|py)$|\.(test|spec)\.(m?[jt]sx?)$|(^|\/)test_[^/]*\.py$|_test\.py$/;
-export const isTestFile = (f) => TEST_RE.test(String(f));
-/** node --test로 빌드 없이 바로 도는 테스트. */
-export const isNodeTest = (f) => /\.(test|spec)\.(mjs|cjs|js)$/.test(String(f));
+// 2.157.0: 테스트 파일 판정은 test-files.mjs 한 규칙(전에는 이 파일만 e2e/·.cjs를 모르고 대소문자를 가렸고, 아래 경우 표 검사는 다른 규칙을 썼다).
+export const isTestFile = isTestPath;
+/** node --test로 빌드 없이 바로 도는 테스트 — 2.157.0 test-files.mjs. */
+export { isNodeTest };
 
 /**
  * 바뀐 파일을 읽는(이름·경로가 글자로 있는) 기존 테스트 파일. 바뀐 테스트 파일 자신도 넣는다.
@@ -81,6 +82,11 @@ export function testsReferencing(changed, files, read) {
 }
 
 /** 결과들 → PR 본문에 붙일 한 줄. */
+/** 2.179.0: 바뀐 파일 중 엔진·PM 작업 파일(.orch/ 아래, 맨 위 .orch… 파일). 지운 것도 포함(커밋 차이에 있으면). */
+export function orchWorkFiles(changed) {
+  return (changed ?? []).filter((f) => /^\.orch(\/|[-.]|$)/.test(String(f)));
+}
+
 export function preflightLine({ ok, parts, base, head }) {
   return `${LINE_PREFIX} ${ok ? "✅" : "❌"} ${parts.join(" · ")} (기준 ${base}${head ? `, 커밋 ${head}` : ""})`;
 }
@@ -122,6 +128,10 @@ export function runPreflight({ cwd = process.cwd(), base = "origin/main", run = 
   // 검사는 작업 폴더 파일을 읽는데 결과 줄은 HEAD 커밋을 증명함 → 커밋 안 한 변경이 있으면 ✅를 주지 않음(Codex #693)
   if (dirty) fail("커밋 안 한 변경", "❌ 커밋하지 않은 변경이 있음 — 커밋한 뒤 다시 돌리기(검사는 작업 폴더를 읽지만 결과 줄은 커밋을 증명함)");
   if (!changed.length) fail("바뀐 파일 없음", `❌ ${base}...HEAD에 바뀐 파일이 없음`);
+  // 2.179.0: 작업 파일(.orch/ — 경우 표 등)이 커밋에 들어가면 막는다. 12-23 퀀트 #671이 .gitignore에 .orch/가 없는 저장소에서
+  // \`git add -A\`로 .orch/CASES.md를 main에 넣었고, 다음 구현 스텝이 그 파일을 지우는 변경까지 같이 커밋했다.
+  const orchFiles = orchWorkFiles(changed);
+  if (orchFiles.length) fail(`작업 파일 커밋 ${orchFiles.length}개`, [`❌ 작업 파일이 커밋에 들어감: ${orchFiles.slice(0, 5).join(", ")} — \`git rm --cached\`로 빼고 .gitignore에 \`.orch/\`를 넣기`]);
 
   // 1) doc-sync 그대로(엄격: main 대상처럼)
   const ds = spawnSync(process.execPath, [path.join(HERE, "doc-sync.mjs"), base], {
@@ -131,6 +141,14 @@ export function runPreflight({ cwd = process.cwd(), base = "origin/main", run = 
   if (ds.status === 0) parts.push("doc-sync 통과");
   else fail("doc-sync", dsOut.split("\n").filter((l) => /^❌/.test(l)).slice(0, 12));
   log(dsOut.trim());
+
+  // 1-1) 2.167.0: 문서 생성 구간(엔진 버전 등)이 최신인지 — 허브만 있는 scripts/gen-docs.mjs. CI의 docs V 시험은 빌드가 필요해
+  // 이 검사가 돌리지 못했고, 엔진 버전만 손으로 고쳐 CI에서야 잡혔다(#842).
+  if (fs.existsSync(path.join(cwd, "scripts/gen-docs.mjs"))) {
+    const gd = spawnSync(process.execPath, [path.join(cwd, "scripts/gen-docs.mjs"), "--check"], { cwd, encoding: "utf8", maxBuffer: 4 * 1024 * 1024 });
+    if (gd.status === 0) parts.push("생성 구간 최신");
+    else fail("생성 구간 낡음", [...`${gd.stdout ?? ""}${gd.stderr ?? ""}`.split("\n").filter(Boolean).slice(0, 8).map((l) => `❌ ${l}`), "❌ node scripts/gen-docs.mjs 를 돌려 생성 구간을 고친 뒤 커밋"]);
+  }
 
   // 2) impact-map 필수 문서(doc-sync가 이미 보지만, 고칠 문서를 따로 한 줄씩)
   const cfgPath = path.join(cwd, "docs/impact-map.json");
@@ -147,6 +165,9 @@ export function runPreflight({ cwd = process.cwd(), base = "origin/main", run = 
       try { patch = git("diff", "--no-renames", "-U0", `${base}...HEAD`); } catch { /* 위에서 비교 기준을 이미 봄 */ }
       const wh = wordingHits(addedLinesByFile(patch), cfg.uiPaths ?? []);
       if (wh.length) fail(`문구 규칙 ${wh.length}건`, wordingMessages(wh).map((m) => `❌ ${m}`));
+      // 2.183.1 패치노트 '·' 덩어리(patchnotes.test.ts 규칙 — 빌드 필요해 아래 관련 테스트에서 안 돎)
+      const dc = longDotChunks(addedLinesByFile(patch)[PATCH_NOTES_FILE]);
+      if (dc.length) fail(`패치노트 긴 '·' 덩어리 ${dc.length}건`, dc.slice(0, 5).map((c) => `❌ 공백 없이 '·'로 이은 30자 넘는 덩어리(폰에서 단어 중간 끊김): ${c} — '·' 대신 쉼표·띄어쓰기`));
     }
   } else details.push("ℹ️ docs/impact-map.json 없음 — 영향 문서 확인 건너뜀");
 

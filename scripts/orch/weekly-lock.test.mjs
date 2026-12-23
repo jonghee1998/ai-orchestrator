@@ -1,3 +1,4 @@
+import "./test-env.mjs";   // 2.186.0: node --test로 이 파일만 돌려도 바깥 ORCH_* 값(엔진 러너가 넣음)을 지우고 시작 — npm test의 --import와 같음
 // 2.103.0 Claude 주간 사용량 잠금 재발 방지 (사용자 12-18 "주간한도에 따른 락 … 기본 50% … 10단위 … 초기화되면 다시 50%",
 // "잠금걸린동안은 전체 멈춤임"). 잠금 넘김·초기화 후 50%·10단위 아닌 값 거부·낡은 기록 무시·모든 진입점이 잠금을 읽는지.
 import test from "node:test";
@@ -251,4 +252,44 @@ test("2.103.0 결과 올리기 단계(사용량 메모 뒤)는 잠금 관문으�
     if (/gateReason\(|\bsw\.lock\b/.test(b + load)) bad.push(k);
   }
   assert.deepEqual(bad, []);
+});
+
+// 2.175.0 [버그] 12-23 퀀트 #666: 02:53 주간 100%로 12/25 00:00까지 대기를 걸었는데 05:16 실제 호출은 주간 1%였다.
+// 엔진이 저장된 풀리는 시각만 보고 이틀 가까이 멈춰 있지 않게, 대기 뒤에 잰 사용량이 100% 미만이면 일찍 푼다.
+const HELD = { since: iso(-120), until: RESET };   // 주간 한도로 건 대기(풀리는 시각 = 그 주 초기화)
+test("2.175.0 [버그] 한도 대기 뒤에 새로 잰 주간 사용량이 100% 미만이면 한도가 일찍 풀린 것으로 본다", () => {
+  assert.equal(C.limitLiftedEarly(HELD, reading(1, { checkedAt: iso(-5) }), NOW), true);
+  assert.equal(C.limitLiftedEarly(HELD, reading(99.9, { checkedAt: iso(-5) }), NOW), true);
+});
+test("2.175.0 [경계] 아직 100%이거나, 대기를 건 시각보다 먼저 잰 기록이면 풀지 않는다", () => {
+  assert.equal(C.limitLiftedEarly(HELD, reading(100, { checkedAt: iso(-5) }), NOW), false);
+  assert.equal(C.limitLiftedEarly(HELD, reading(1, { checkedAt: iso(-121) }), NOW), false, "대기 전 기록");
+  assert.equal(C.limitLiftedEarly(HELD, reading(1, { checkedAt: HELD.since }), NOW), false, "같은 시각은 풀지 않음");
+});
+test("2.175.0 [없음] 기록이 없거나 낡았거나(지난 주), 대기 시각이 없거나 이미 지났으면 false(지금과 같이 기다림/이미 풀림)", () => {
+  assert.equal(C.limitLiftedEarly(HELD, null, NOW), false);
+  assert.equal(C.limitLiftedEarly(HELD, reading(1, { checkedAt: iso(-5), resetsAt: iso(-1) }), NOW), false, "지난 주 기록");
+  assert.equal(C.limitLiftedEarly({}, reading(1, { checkedAt: iso(-5) }), NOW), false);
+  assert.equal(C.limitLiftedEarly({ since: iso(-120) }, reading(1, { checkedAt: iso(-5) }), NOW), false);
+  assert.equal(C.limitLiftedEarly({ since: iso(-120), until: iso(-1) }, reading(1, { checkedAt: iso(-5) }), NOW), false);
+  assert.equal(C.limitLiftedEarly({ until: RESET }, reading(1, { checkedAt: iso(-5) }), NOW), false, "언제 건 대기인지 모르면 풀지 않음");
+});
+test("2.175.0 [경로] 5시간 한도로 건 짧은 대기는 주간 기록으로 풀지 않는다(5시간 값은 기록에 없음), 주간 초기화가 앞당겨진 경우는 푼다", () => {
+  const short = { since: iso(-60), until: iso(180) };   // 4시간짜리 대기, 그 주 초기화와 다름
+  assert.equal(C.limitLiftedEarly(short, reading(1, { checkedAt: iso(-5) }), NOW), false);
+  const newWeek = { since: iso(-60), until: iso(180) };
+  assert.equal(C.limitLiftedEarly(newWeek, reading(1, { checkedAt: iso(-5), resetsAt: iso(180 + 30) }), NOW), true, "풀리는 시각 = 그 주 초기화(1시간 안쪽)면 주간 대기");
+  assert.equal(C.limitLiftedEarly({ since: iso(-60), until: iso(5 * 60 + 31) }, reading(1, { checkedAt: iso(-5) }), NOW), true, "5시간 반보다 긴 대기는 주간");
+});
+test("2.175.0 [순서] 엔진은 시작 때 읽은 주간 기록으로 구현 맡기기·Claude 재검수 전에 한도 기록을 먼저 지우고, 대기를 걸 때 건 시각을 남긴다", () => {
+  const src = fs.readFileSync(path.join(path.dirname(new URL(import.meta.url).pathname), "main.mjs"), "utf8");
+  assert.match(src, /applyWeeklyLock\(process\.env\)\.then\(\(r\) => \{ WEEK_READING = r\?\.reading \?\? null;/);
+  const body = (name) => src.slice(src.indexOf(`async function ${name}(`), src.indexOf("\n}\n", src.indexOf(`async function ${name}(`)));
+  assert.match(body("workDecision"), /^async function workDecision\(run, mode\) \{\n  await clearLiftedLimit\(run\);/);
+  const recheck = body("evaluateRecheck");
+  assert.ok(recheck.indexOf("await clearLiftedLimit(run)") >= 0 && recheck.indexOf("await clearLiftedLimit(run)") < recheck.indexOf("C.claudeLimited(st)"));
+  const clear = body("clearLiftedLimit");
+  assert.match(clear, /C\.limitLiftedEarly\(\{ until, since \}, WEEK_READING\)/);
+  assert.match(clear, /claudeLimitedUntil: null/);
+  for (const m of body("holdUntilLimit").matchAll(/save\(run, \{ claudeLimitedUntil: until,([^}]*)/g)) assert.match(m[1], /claudeLimitedAt: now\(\)/);
 });

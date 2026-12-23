@@ -4,7 +4,8 @@
 // 쓰임: 구현 지시(core)·검수 지시(core·prereview·pm-merge)에 WORDING_IMPL·WORDING_REVIEW를 넣고,
 //       경우 표 검사(case-check)가 구현 직후 새로 쓴 줄을 보고 걸리면 검수 전에 같은 작업 안에서 고치게 한다.
 //       PM PR은 pm-preflight가 같은 목록으로 막는다.
-// 다른 모듈을 불러오지 않는다(core가 이 파일을 불러 쓰므로 순환 금지).
+// core가 이 파일을 불러 쓰므로 core는 불러오지 않는다(순환 금지). 2.157.0: 잎 모듈 test-files.mjs(테스트 파일 판정 한 규칙)만 불러온다.
+import { isTestPath, inTestDir } from "./test-files.mjs";
 
 /** 금지 표현과 바꿀 말. 새 표현은 여기에만 더한다(지시·검사·테스트가 모두 이 목록을 읽음). */
 export const BANNED_WORDING = Object.freeze([
@@ -23,7 +24,6 @@ export const WORDING_IMPL = `- **화면·문서 문구(2.142.0)**: 화면 글자
 /** 검수 지시 한 줄. */
 export const WORDING_REVIEW = `- 문구 규칙(2.142.0): 이번 변경이 새로 쓴 화면 글자·제목·문서에 금지 표현(${list()})이나 원래 용어 대신 쓴 말랑한 풀어쓰기·구어체 제목이 있으면 FAIL하고 findings에 그 줄과 바꿀 말을 넣는다. 테스트 파일 안의 금지 표현(없음을 확인하는 단언 등)은 세지 않는다.`;
 
-const TEST_RE = /(^|\/)(tests?|__tests__|spec)\/|\.(test|spec)\.[cm]?[jt]sx?$|_test\.py$|(^|\/)test_[^/]*\.py$/i;
 const DOC_RE = /\.(md|mdx|markdown|txt)$/i;
 const UI_EXT = /\.(tsx|jsx|ts|js|mjs|html|vue|svelte|css)$/i;
 
@@ -44,7 +44,7 @@ function globToRe(g) {
  */
 export function wordingTarget(file, uiPaths = []) {
   const f = String(file ?? "");
-  if (!f || TEST_RE.test(f) || /wording/i.test(f)) return false;
+  if (!f || isTestPath(f) || inTestDir(f) || /wording/i.test(f)) return false;   // 2.157.0 테스트 판정 한 규칙(e2e/ 테스트도 뺌)
   if (/(^|\/)(CHANGELOG|PM_HANDOFF|ORCH_MANUAL)\.md$/i.test(f) || /(^|\/)patchnotes\.ts$/.test(f)) return false;   // 고친 기록·엔진 설명은 옛 표현을 인용할 수 있음
   if (/(^|\/)docs\/pm\/rules\.md$/.test(f)) return false;   // 2.144.4: PM 지침 장부는 사용자 말을 원문 그대로 적는다(R27 원문에 금지 표현이 들어 있음)
   if (DOC_RE.test(f)) return true;
@@ -79,6 +79,16 @@ export function addedLinesByFile(patch) {
     if (file && l.startsWith("+") && !l.startsWith("+++")) (out[file] ??= []).push(l.slice(1));
   }
   return out;
+}
+
+/**
+ * 2.183.1: 패치노트 줄에서 공백 없이 ·로 이은 30자 넘는 덩어리(한글 제외) — 폰 폭(390px)에서 단어 중간 끊김.
+ * patchnotes.test.ts(2.147.1)와 같은 규칙. 그 테스트는 빌드가 필요해 pm-preflight가 안 돌려서(#869 CI 실패) 여기서 먼저 본다.
+ */
+export function longDotChunks(lines = []) {
+  const bad = [];
+  for (const l of lines ?? []) for (const c of String(l ?? "").match(/[^\s\u3131-\uD7A3]+/g) ?? []) if (c.includes("·") && c.length > 30) bad.push(c);
+  return bad;
 }
 
 /** 검수 전에 고치게 할 문장(case-check misses·pm-preflight). */

@@ -10,6 +10,8 @@ import { artifactName } from "./orch/tokens.mjs";
 import { CODEX_APP_LIMIT_NOTE } from "./orch/core.mjs";
 
 const rules = fs.readFileSync("docs/pm/rules.md", "utf8");
+// 2.157.0: 진행 기록은 믿는 작성자(저장소 소유자 — 엔진이 소유자 토큰으로 씀) 것만 센다.
+const OWNER = { login: "o", id: 1, type: "User" };
 
 test("상황 기준: speed.mjs SITUATIONS = 지침 장부 '속도 상황 기준' 표(키·순서)", () => {
   const sec = rules.split("## 속도 상황 기준")[1]?.split("\n## ")[0] ?? "";
@@ -71,6 +73,23 @@ test("매일 댓글: 토큰 합이 기계용 JSON에 들어가 다음 날 비교
   assert.match(dailyComment(summarize([]), [], { since: "a", until: "b" }, [], null), /토큰: 읽지 못함/);
 });
 
+test("2.180.0 [버그] 하루 경고의 '평소'에서 기록 없던 날(실행 0번·합 0)은 뺀다", () => {
+  const day = (total, runs) => ({ body: `<!-- orch-speed:v1 ${JSON.stringify({ v: 3, tokens: { total, runs, implOpusShare: null, rows: [] } })} -->\n### ⏱` });
+  // 12-22 실제 기록 모양: 일시정지 5일(0) + 3번뿐인 날 + 보통 날들
+  const comments = [day(0.66, 3), day(32.26, 89), day(13.64, 39), day(0, 0), day(0, 0), day(0, 0), day(0, 0), day(84.54, 178), day(54.16, 143), day(38.46, 75), day(0, 0), { body: "그냥 댓글" }];
+  const prev = prevTokenTotals(comments);
+  assert.deepEqual(prev, [0.66, 32.26, 13.64, 84.54, 54.16, 38.46]);
+  const w = dayWarning(132.98, prev);
+  assert.ok(w, "많이 쓴 날은 여전히 경고");
+  assert.doesNotMatch(w, /190/);
+  assert.match(w, /평소\(앞 기록 중간값 \$35\.4\)/);
+  // 앞 기록이 모두 0이면 비교할 '평소'가 없음 → 경고 없음
+  assert.equal(dayWarning(50, prevTokenTotals([day(0, 0), day(0, 0)])), null);
+  // runs 칸이 없는 옛 기록도 합이 0보다 크면 센다
+  const old = { body: `<!-- orch-speed:v1 ${JSON.stringify({ v: 2, tokens: { total: 5 } })} -->` };
+  assert.deepEqual(prevTokenTotals([old]), [5]);
+});
+
 test("토큰 모으기: 아티팩트 목록을 새것부터 읽다 기간보다 오래되면 멈춤", async () => {
   const calls = [];
   const now = Date.parse("2026-12-12T00:00:00Z");
@@ -85,9 +104,9 @@ test("토큰 모으기: 아티팩트 목록을 새것부터 읽다 기간보다 
 
 test("상황 판별: 고치기·차례 기다림이 있는 계획", () => {
   const at = (m) => new Date(Date.parse("2026-12-12T00:00:00Z") + m * 60_000).toISOString();
-  const c = (m, text) => ({ created_at: at(m), body: `<!-- orch:log -->\n${text}` });
+  const c = (m, text) => ({ user: OWNER, created_at: at(m), body: `<!-- orch:log -->\n${text}` });
   const p = planTimeline({
-    issue: { number: 1, title: "[plan] x", created_at: at(0), closed_at: at(60), state: "closed", body: "" },
+    issue: { repo: "o/r", number: 1, title: "[plan] x", created_at: at(0), closed_at: at(60), state: "closed", body: "" },
     comments: [c(5, "⏸ 차례"), c(10, "🚀 시작 — Step 1 구현을 Claude에게 맡겼습니다"), c(20, "📝 Step 1 PR #9"), c(25, "🔁 Step 1 검증 실패"), c(40, "🎉 모든 스텝 통과"), c(55, "🏁 반영")],
   });
   assert.deepEqual(p.situations, ["fixRounds", "queued"]);
@@ -97,9 +116,9 @@ test("상황 판별: 고치기·차례 기다림이 있는 계획", () => {
 
 test("2.90.3 차례 기다림: 시작 뒤 '⏸️ 대기 (Step N)'는 차례로 안 셈", () => {
   const at = (m) => new Date(Date.parse("2026-12-12T00:00:00Z") + m * 60_000).toISOString();
-  const c = (m, text) => ({ created_at: at(m), body: `<!-- orch:log -->\n${text}` });
+  const c = (m, text) => ({ user: OWNER, created_at: at(m), body: `<!-- orch:log -->\n${text}` });
   const p = planTimeline({
-    issue: { number: 2, title: "[plan] y", created_at: at(0), closed_at: at(60), state: "closed", body: "" },
+    issue: { repo: "o/r", number: 2, title: "[plan] y", created_at: at(0), closed_at: at(60), state: "closed", body: "" },
     comments: [c(10, "🚀 시작 — Step 1 구현을 Claude에게 맡겼습니다"), c(20, "⏸️ 대기 (Step 1): Claude 사용량 한도."), c(30, "📝 Step 1 PR #9"), c(40, "🎉 전체 1개 스텝 통과. 자동 반영"), c(55, "🏁 반영")],
   });
   assert.ok(!p.situations.includes("queued"));
@@ -109,9 +128,9 @@ test("2.90.3 차례 기다림: 시작 뒤 '⏸️ 대기 (Step N)'는 차례로 
 
 test("2.90.3 확인 필요 반영(🟡 전체 N개 스텝 통과)도 스텝 끝으로 셈", () => {
   const at = (m) => new Date(Date.parse("2026-12-12T00:00:00Z") + m * 60_000).toISOString();
-  const c = (m, text) => ({ created_at: at(m), body: `<!-- orch:log -->\n${text}` });
+  const c = (m, text) => ({ user: OWNER, created_at: at(m), body: `<!-- orch:log -->\n${text}` });
   const p = planTimeline({
-    issue: { number: 3, title: "[plan] z", created_at: at(0), closed_at: at(90), state: "closed", body: "" },
+    issue: { repo: "o/r", number: 3, title: "[plan] z", created_at: at(0), closed_at: at(90), state: "closed", body: "" },
     comments: [c(5, "🚀 시작 — Step 1 구현을 Claude에게 맡겼습니다"), c(20, "📝 Step 1 PR #9"), c(40, "🟡 전체 1개 스텝 통과. **확인 필요** (x) → 최종 PR #10"), c(80, "🏁 반영")],
   });
   assert.equal(p.work, 35);
@@ -193,8 +212,8 @@ test("하루 보고에 '병목 목록' 칸이 있음", () => {
 
 test("2.106.0 Codex 앱 사용량 한도: 통과 기록 문구·stepInfo.appLimit을 codexOff로 셈(예전 'Codex 지적 없음'만이면 깔끔)", () => {
   const at = (m) => new Date(Date.parse("2026-12-18T10:00:00Z") + m * 60_000).toISOString();
-  const c = (m, text) => ({ created_at: at(m), body: `<!-- orch:log -->\n${text}` });
-  const issue = (body = "") => ({ number: 671, title: "[plan] x", created_at: at(0), closed_at: at(30), state: "closed", body });
+  const c = (m, text) => ({ user: OWNER, created_at: at(m), body: `<!-- orch:log -->\n${text}` });
+  const issue = (body = "") => ({ repo: "o/r", number: 671, title: "[plan] x", created_at: at(0), closed_at: at(30), state: "closed", body });
   const base = [c(1, "🚀 시작 — Step 1 구현을 Claude에게 맡겼습니다"), c(5, "📝 Step 1 PR #9")];
   const done = [c(20, "🎉 전체 2개 스텝 통과. 자동 반영"), c(25, "🏁 반영")];
   // 엔진이 남기는 그대로의 문구(core.CODEX_APP_LIMIT_NOTE)
@@ -217,4 +236,27 @@ test("2.128.0 속도 기록: 화면 검사를 크기마다 나눈 저장소는 �
   const one = ciWall([r("test", "00:00", "01:00"), r("screens", "00:00", "06:37")]);
   assert.ok(Math.abs(one.screens - 6.6) < 0.05, String(one.screens));
   assert.equal(ciWall([r("test", "00:00", "01:00")]).screens, null);
+});
+
+import { STEP_KINDS } from "./speed.mjs";
+test("2.188.0 화면 시안(screen)·재개 기록(merged) 스텝은 'Codex 한도 → Claude 대체'로 세지 않음", () => {
+  const at = (m) => new Date(Date.parse("2026-12-22T10:00:00Z") + m * 60_000).toISOString();
+  const c = (m, text) => ({ user: OWNER, created_at: at(m), body: `<!-- orch:log -->\n${text}` });
+  const base = [c(1, "🚀 시작 — Step 1 구현을 Claude에게 맡겼습니다"), c(5, "📝 Step 1 PR #9"), c(20, "🎉 전체 1개 스텝 통과. 자동 반영"), c(25, "🏁 반영")];
+  const issue = (info) => ({ repo: "o/r", number: 880, title: "[plan] x", created_at: at(0), closed_at: at(30), state: "closed",
+    body: `<!-- orch-state:v1 ${JSON.stringify({ v: 1, stepInfo: { 1: info } })} -->` });
+  for (const reviewer of ["screen", "merged"]) {
+    const p = planTimeline({ issue: issue({ reviewer, retries: 0 }), comments: base });
+    assert.ok(!p.situations.includes("codexOff"), `${reviewer}: ${p.situations}`);
+  }
+  assert.ok(planTimeline({ issue: issue({ reviewer: "claude", retries: 0 }), comments: base }).situations.includes("codexOff"));
+  // 검수 #881: 끝난 계획은 최종 재검수 PASS 뒤 상태 — reviewer가 claude로 덮이고 recheckedFrom에 원래 검수자가 남는다
+  const rechecked = planTimeline({ issue: issue({ reviewer: "claude", provisional: false, recheckedFrom: "merged", retries: 0 }), comments: base });
+  assert.ok(!rechecked.situations.includes("codexOff"), `재검수 뒤 merged: ${rechecked.situations}`);
+  assert.ok(planTimeline({ issue: issue({ reviewer: "claude", provisional: false, recheckedFrom: "codex", retries: 0 }), comments: base }).situations.includes("codexOff"), "Codex 임시 통과의 재검수는 예전처럼");
+  const kind = (s) => STEP_KINDS.filter(([, , fn]) => fn(s)).map(([k]) => k);
+  assert.deepEqual(kind({ reviewer: "merged", fixes: 0, blocks: 0 }), ["resumedMerged"]);
+  assert.deepEqual(kind({ reviewer: "screen", fixes: 0, blocks: 0 }), ["screenStep"]);
+  assert.deepEqual(kind({ reviewer: "claude", fixes: 0, blocks: 0 }), ["claudeReview"]);
+  assert.deepEqual(kind({ reviewer: "claude", recheckedFrom: "merged", fixes: 0, blocks: 0 }), ["resumedMerged"], "재검수 뒤에도 판정 없이 합쳐진 스텝");
 });
