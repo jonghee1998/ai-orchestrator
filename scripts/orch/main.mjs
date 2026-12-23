@@ -25,6 +25,7 @@ import { checkOwnToken } from "./token-check.mjs";
 import { checkSetup, ENGINE_LABELS, HUB } from "./setup-check.mjs";
 import { noteBlock, nextBlocks, reasonKey, openAlert, ALERT_LABEL, alertSettled, SETTLED_NOTE } from "./repeat-guard.mjs";
 import { PLAN_MARK as AUTO_PLAN_MARK } from "./plan-next.mjs";
+import { nearlyDone, prewritten, baseLost } from "./prewrite.mjs";
 import { catchUpRunBranch } from "./run-catchup.mjs";
 import { previousReviews, planHash, autoNext, capAfter, MAX_ROUNDS } from "./plan-review.mjs";
 import { readTestSwitches, fakeLimitTranscript, swapModelArgs, swapModel, handoffOn } from "./test-switches.mjs";
@@ -917,6 +918,7 @@ async function startRun(run, sender) {
       await tell(run.n, `❌ after에 자기 자신(#${run.n})이 들어 있어 시작하지 않았습니다. 계획에서 빼고 orch:go를 다시 붙여 주세요.`);
       return;
     }
+    if (await dropPrewritten(run)) return;   // 2.221.0
     const open = await pendingDeps(run.plan.after);
     if (open.length) {
       await setLabels(run.n, [C.LABELS.wait], []);
@@ -1032,7 +1034,8 @@ async function startRun(run, sender) {
 
   // 2.15.0: 자동 모드에서 선행(after) 지정이 없는 새 계획은 저장소에 하나씩 — 진행 중인 run이 있으면 기다린다.
   // 두 시작이 동시에 '없음'을 읽지 않게 저장소 단위 시작 잠금 안에서 다시 조회하고 상태를 저장한다.
-  if (SW().auto && !run.plan.after?.length) {
+  // 2.221.0: 엔진이 미리 쓴 계획의 after는 순서만 지키는 것이라, 앞 계획이 끝난 뒤에는 다른 자동 계획처럼 겹침을 본다.
+  if (SW().auto && (!run.plan.after?.length || prewritten(run.issue, run.plan))) {
     const lock = createLock(gh(), "start", { owner: `${process.env.GITHUB_RUN_ID ?? "local"}:${run.n}`, staleMin: 5 });
     if (!(await lock.acquire({ waitMs: 60_000 }))) return deferStart(run, null);
     try {
@@ -1656,6 +1659,7 @@ async function afterFinal(run, final, { autoMerge, risk, auto = SW().auto, scree
       : "위험 낮음";
     await save(run, { status: "finalizing", pr: null, finalPr: final.number, risk: risk.level, screenGate },
       `🎉 전체 ${plan.steps.length}개 스텝 통과. ${why} → 최종 PR #${final.number}의 CI가 통과하면 자동 반영합니다.`);
+    await prewriteNext(run.n);   // 마지막 스텝 둘이 같이 돌다 끝났거나 앞서 못 불렀을 때
     // 2.115.0: 같은 코드의 스텝 CI로 바로 반영할 수 있는지 지금 본다(안 되면 최종 PR CI 완료 이벤트가 다시 봄). 2.120.0: 스텝 여럿도.
     if (plan.steps.length >= 1) {
       const fresh = await gh().get(`/pulls/${final.number}`, { allow404: true });
@@ -2274,6 +2278,22 @@ async function closeDone(run) {
 /** 진행 중인 run 상태만 돌려준다. 취소·완료된 상태는 '시작 전'과 같게 본다(2.15.1). */
 const liveState = (st) => (st && !["cancelled", "done"].includes(st.status) ? st : null);
 
+/** 2.221.0: 미리 쓴 계획의 앞 계획이 끝까지 못 갔으면 닫고 새로 쓰게 한다(없는 코드를 보고 쓴 계획). 닫았으면 true. */
+async function dropPrewritten(run) {
+  if (!prewritten(run.issue, run.plan) || run.state?.status) return false;
+  if (run.issue.state !== "open") return true;   // 목록이 늦어 방금 닫은 계획이 다시 보임 — 할 일 없음
+  for (const n of run.plan.after) {
+    const why = baseLost(await gh().get(`/issues/${n}`, { allow404: true }));
+    if (!why) continue;
+    await comment(run.n, `🧹 앞 계획 #${n}이 끝나는 중일 때 미리 쓴 계획인데, #${n}이 ${why} 상태라 닫습니다. ${SW().auto ? "지금 코드로 다음 계획을 새로 씁니다." : "자동 모드를 켜면 다음 계획을 새로 씁니다."}`);
+    await gh().patch(`/issues/${run.n}`, { state: "closed", state_reason: "not_planned" });
+    await setLabels(run.n, [], [C.LABELS.wait, C.LABELS.go]);
+    await dispatchNextPlan("미리 쓴 계획 닫음");
+    return true;
+  }
+  return false;
+}
+
 /** plan.after 중 아직 끝나지 않은 Issue 번호. 닫혔거나 run이 완료·취소된 것은 끝난 것으로 본다(없는 번호도 막지 않음). */
 async function pendingDeps(after) {
   const open = [];
@@ -2305,10 +2325,14 @@ async function startWaitingInner(doneN) {
     const w = await loadRun(is.number);
     const ls = w ? liveState(w.state) : null;
     // 2.15.1: 취소된 뒤 다시 orch:go로 기다리던 계획도 시작한다. 2.23.5: 재개를 기다리던 멈춘 run도 같은 차례로 재개한다.
-    if (!w?.plan || (ls && ls.status !== "blocked")) continue;
+    if (!w?.plan || w.issue.state !== "open" || (ls && ls.status !== "blocked")) continue;
     if (alert && !ls && String(w.issue.body ?? "").includes(AUTO_PLAN_MARK)) { log(`startWaiting #${w.n} held: repeat alert #${alert.number} is open`); continue; }
     if (!ls && w.plan.after?.length) {
+      if (await dropPrewritten(w)) continue;   // 2.221.0
       if ((await pendingDeps(w.plan.after)).length) continue;
+    }
+    // 미리 쓴 계획은 자동 모드면 아래 '하나씩·겹침' 규칙으로, 꺼져 있으면 사람이 쓴 계획처럼 바로 시작한다.
+    if (!ls && w.plan.after?.length && !(SW().auto && prewritten(w.issue, w.plan))) {
       // 2.191.2(#894 검수 참고): 순찰(doneN 없음)에서 시작하면 '선행 계획 #null'로 남았다 — 선행 계획 번호(after)를 적는다.
       await tell(w.n, C.afterStartText(doneN, w.plan.after));
       await start(w, OWNER);   // 저장 전에 실패하면 여기서 멈춘다 — 이어 가면 뒤 계획도 차례로 orch:wait를 잃는다(장애가 계획이 아니라 GitHub 쪽일 때)
@@ -2350,6 +2374,9 @@ async function ensureKeeper() {
 async function stalePlans() {
   const plans = (await gh().all("/issues?state=open")).filter(C.isPlanIssue);
   for (const issue of plans) {
+    // 2.221.0: 앞 계획이 사람 판단 대기로 멈추면 끝남 이벤트가 없어 미리 쓴 계획이 계속 기다리며 다음 계획을 막는다
+    const pre = C.parsePlan(issue.body);
+    if (pre.ok && prewritten(issue, pre.plan) && (await dropPrewritten(await loadRun(issue.number)).catch((e) => (log(`G7 #${issue.number}: ${e.message}`), false)))) continue;
     // 2.95.4: 2.95.3 전에 취소돼 열린 채 남은 자동 계획(예: 허브 #616)은 닫는다 — 2.95.3부터는 취소 때 바로 닫힘. 사람이 쓴 계획은 그대로 둠.
     if (String(issue.body ?? "").includes(AUTO_PLAN_MARK) && C.runState(issue) === "cancelled") {
       log(`patrol G7: #${issue.number} close — 취소된 자동 계획`);
@@ -2426,6 +2453,22 @@ async function dispatchNextPlan(why, { ifIdle = false } = {}) {
     log(`plan-next dispatched (${why})`);
   } catch (e) {
     log(`plan-next dispatch failed: ${e.message}`);
+  }
+}
+
+/**
+ * 2.221.0 [시간]: 이 계획이 끝나는 중이고(prewrite.nearlyDone) 다음 계획을 막는 것이 이 계획뿐이면 다음 계획을 지금부터 쓴다.
+ * 못 불러도 이 계획이 끝날 때 예전처럼 다시 부르므로 실패는 기록만 남긴다.
+ */
+async function prewriteNext(n, saved = () => true) {
+  if (!SW().auto) return;
+  try {
+    const run = await loadRunExpecting(n, saved, undefined, 3, Number(env.ORCH_READ_WAIT_MS ?? 2000));
+    if (!run || !nearlyDone(run.issue)) return;
+    if ((await gh().all("/issues?state=open")).some((i) => i.number !== n && C.blocksNextPlan(i))) return;
+    await dispatchNextPlan(`#${n} 마지막 확인 중`, { ifIdle: true });
+  } catch (e) {
+    log(`early plan-next for #${n} failed: ${e.message}`);
   }
 }
 
@@ -3283,6 +3326,7 @@ async function openStepPR(run, branch, summary, note = "", tools = env.TOOLS ?? 
   const patch = { status: "reviewing", pr: pr.number, reviewRequestedAt: now(), nudged: [], codexReviewFor: null, codexFallbackFor: null, codexFallbackWhy: null, claudeReviewFor: null };
   await save(run, patch, `📝 Step ${step} PR #${pr.number}을 열었습니다${note}. 검수와 CI를 기다립니다.`);
   if (run.lane != null) await confirmLaneRecord(run, step, pr.number, patch);
+  await prewriteNext(run.n, (r) => stepView(r, step)?.state?.pr === pr.number);
   // 2.17.0 (S5): ask for the review now, not when CI or the next patrol wakes the engine.
   await evaluatePR(pr.number).catch((e) => log(`review request after PR open failed (patrol retries): ${e.message}`));
   return pr;
