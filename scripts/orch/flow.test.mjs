@@ -3497,7 +3497,7 @@ test("2.214.0 [조합] Claude 한도 × Codex 상태(한도·풀림·다른 계�
       if (!codex.endsWith("Past")) return;
       if (codex === "loginPast") memo(C.CODEX_LIMIT_LABEL, C.codexLimitDesc(iso(-4), "login")); else db.labels.delete(C.CODEX_LIMIT_LABEL);
       if (state(n).codexLimitedUntil) edit(n, { codexLimitedUntil: iso(-4) });
-      if (codex === "loginPast") edit(n, { claudeLimitedAt: iso(-6.9) });   // 시간이 흐른 모양: 7시간 전 '로그인 없음'(3시간 창) 바로 뒤에 걸린 Claude 한도
+      if (codex === "loginPast") edit(n, { claudeLimitedAt: iso(-6.9), ...(state(n).held ? { held: { ...state(n).held, since: iso(-6.9) } } : {}) });   // 시간이 흐른 모양: 7시간 전 '로그인 없음'(3시간 창) 바로 뒤에 걸린 Claude 한도
       await fire("schedule", {}); check("시각 지남");
     };
     const judge = async () => { if (app !== "none") { await codexSays(pr, h, "completed", app === "FAIL", { direct: false }); check("앱 판정"); } };
@@ -3845,7 +3845,7 @@ test("2.214.0 [경계] PM 진단 미루기: 자동 재개를 다 쓴 계획은 �
     await lim.error(n, pr, h, { reviewer: "codex", summary: "(Codex: Codex 로그인 없음)." });
     await lim.error(n, pr, h, { reviewer: "claude", limitUntil: lim.iso(72) });
     lim.memo(C.CODEX_LIMIT_LABEL, C.codexLimitDesc(lim.iso(-10), "login"));
-    lim.edit(n, { codexLimitedUntil: lim.iso(-10), claudeLimitedAt: lim.iso(-12.9) });   // 13시간 전 '로그인 없음' 바로 뒤에 걸린 한도
+    lim.edit(n, { codexLimitedUntil: lim.iso(-10), claudeLimitedAt: lim.iso(-12.9), held: { ...state(n).held, since: lim.iso(-12.9) } });   // 13시간 전 '로그인 없음' 바로 뒤에 걸린 한도
     db.issues[pr].state = "closed";
     await fire("pull_request", { action: "closed", pull_request: db.issues[pr] });
     await fire("schedule", {});
