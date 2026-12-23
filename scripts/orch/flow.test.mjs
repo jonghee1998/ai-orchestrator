@@ -391,6 +391,19 @@ test("happy path with one fix round: start -> PR -> FAIL -> fix -> PASS -> next 
   assert.deepEqual(labels(n), ["orch:done"]);
 });
 
+test("2.234.0 [실패] 검수가 통과라고 해도 같은 커밋의 CI가 실패했으면 스텝을 합치지 않는다(검수가 다시 돌지 않는 테스트는 CI가 막음)", async () => {
+  closeOthers();
+  const issue = db.newIssue(plan(1)), n = issue.number, s = "c7".repeat(20);
+  await fire("issues", { action: "labeled", label: { name: "orch:go" }, sender: { login: "o" }, issue });
+  db.refs[C.stepBranch(n, 1)] = s;
+  await publish(n, "implement", 1);
+  const pr = state(n).pr;
+  ciFail(s);
+  await codexSays(pr, s, "completed", false);
+  assert.ok(!db.issues[pr].merged && !state(n).passed?.[1], "합치지 않음");
+  assert.equal(state(n).finalPr ?? null, null);
+});
+
 test("2.101.0: 검수가 '다시 고쳐'(FAIL)라면 아직 도는 자동 검사(CI)를 기다리지 않고 바로 수정을 맡김", async () => {
   const issue = db.newIssue(plan(2));
   const n = issue.number;
