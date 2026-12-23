@@ -2301,7 +2301,7 @@ export function unfinishedError(v) {
 const REVIEW_FILE_FIRST = [
   "## 판정 파일 먼저 (중요)",
   `- 시작하자마자 \`.orch/REVIEW.json\`에 임시 판정을 먼저 쓴다: \`{"verdict":"FAIL","summary":"${REVIEW_UNFINISHED}","findings":[{"path":".","body":"${REVIEW_UNFINISHED_BODY}"}]}\`. 검수가 끝나면 최종 판정으로 덮어쓴다.`,
-  "- 쓸 수 있는 명령: git diff/log/show, npm test, npm run <스크립트>, npx tsc, node, python3, pytest, python -m pytest, ls, mkdir. 다른 명령이 거부되면 다시 시도하지 말고 코드 읽기로 확인한다.",
+  "- 명령이 거부되면 다시 시도하지 말고 코드 읽기로 확인한다.",   // 2.216.0: 되는 명령 목록은 bashRule 한 곳에만 둔다(단계마다 다름)
   "- 확인을 끝내지 못한 항목이 있어도 판정 파일은 반드시 최종 내용으로 남긴다. 무엇을 확인하지 못했는지 summary에 적는다.",
 ];
 

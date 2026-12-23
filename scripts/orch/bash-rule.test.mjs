@@ -36,6 +36,9 @@ test("2.216.0 [경로·경계] 스텝 검수·재검수·미리 검수 지시에
   once(review, bashRule(STEP_REVIEW_BASH));
   once(recheckPrompt(plan, [1], "origin/main"), bashRule(STEP_REVIEW_BASH));
   once(prereviewPrompt(pre, "abc"), bashRule(PREREVIEW_BASH));
+  // 목록이 다른 곳에도 있으면 단계마다 다른 허용 목록과 어긋난다(#942 검수: 미리 검수에 npx tsc·npm run을 쓰라는 옛 줄).
+  for (const p of [review, recheckPrompt(plan, [1], "origin/main"), prereviewPrompt(pre, "abc")]) assert.doesNotMatch(p, /쓸 수 있는 명령/);
+  assert.doesNotMatch(prereviewPrompt(pre, "abc"), /npm run|npx tsc|python -m pytest/);
   for (const o of [{}, { pre: true }]) assert.ok(!stepPrompt(plan, 1, "origin/main", { reviewer: "codex", ...o }).includes(HEAD));
   assert.match(refused(bashRule(STEP_REVIEW_BASH)), /^- 거절되는 것: `gh`·`cp`·`rm`, /);
   assert.match(refused(bashRule(PREREVIEW_BASH)), /^- 거절되는 것: `gh`·`npx`·`cp`·`rm`, /);
