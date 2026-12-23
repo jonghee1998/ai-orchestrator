@@ -1152,7 +1152,7 @@ test("2.98.3 같은 head 검수는 한 번만 요청: 보내기 직전 상태를
   const main = fs.readFileSync(new URL("./main.mjs", import.meta.url), "utf8");
   assert.equal(main.split("claude-review.yml/dispatches").length - 1, 1, "검수 요청을 보내는 곳은 한 곳");
   const fn = main.slice(main.indexOf("async function dispatchReviewOnce("));
-  const lock = fn.indexOf("withRunLock("), read = fn.indexOf("loadShared("), claim = fn.indexOf("await save(run, { ...patch"), send = fn.indexOf("claude-review.yml/dispatches");
+  const lock = fn.indexOf("withRunLock("), read = fn.indexOf("loadShared("), claim = fn.indexOf("await save(run, { claudeReviewFor: null, codexReviewFor: null, ...patch"), send = fn.indexOf("claude-review.yml/dispatches");
   assert.ok(lock > 0 && lock < read && read < claim && claim < send, "잠금 → 다시 읽기 → 자리 잡기 → 보내기 순서");
 });
 
