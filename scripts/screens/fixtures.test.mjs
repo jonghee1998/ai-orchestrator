@@ -2,8 +2,8 @@
 // 엔진 파일만 바뀐 PR은 화면 사진 검사를 건너뛰므로(screens-reads.mjs), 엔진 고침이 가짜 데이터를 깨면 여기서 잡힌다.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { githubFixtures, REPO, REPO2 } from "./fixtures.mjs";
-import { parsePlan } from "../orch/core.mjs";
+import { githubFixtures, blockedRunIssues, REPO, REPO2 } from "./fixtures.mjs";
+import { parsePlan, readState, pmWaiting } from "../orch/core.mjs";
 import { planHash } from "../orch/plan-review.mjs";
 
 const get = (fx, p) => fx("GET", new URL(`https://api.github.com${p}`));
@@ -27,6 +27,40 @@ test("REPO2 plan-next 실행: in_progress 1개(id 901), queued 0개, 901 jobs �
   const step = (n) => jobs[0].steps.find((s) => s.name === n);
   assert.equal(step("Should we write a plan now?").status, "completed");
   assert.equal(step("Codex pre-analysis").status, "in_progress");
+});
+
+test("fixtures: blockedRunIssues의 #14는 엔진이 PM 대기로, #15는 아니라고 읽는다", () => {
+  const now = new Date("2026-12-20T00:00:00Z");
+  const [a, b] = blockedRunIssues(now);
+  assert.deepEqual([a.number, b.number], [14, 15]);
+  for (const i of [a, b]) {
+    const p = parsePlan(i.body);
+    assert.ok(p.ok, p.error);
+    const st = readState(i.body, i.number);
+    assert.equal(st.status, "blocked");
+    assert.equal(st.step, 1);
+    assert.deepEqual(st.passed, {});
+    assert.equal(st.reason, "시험용 멈춤 이유");
+    assert.equal(Date.parse(st.blockedAt), now.getTime() - 10 * 60_000);
+    assert.equal(Date.parse(st.updatedAt), now.getTime() - 10 * 60_000);
+  }
+  assert.equal(Date.parse(readState(a.body, 14).pmWaitUntil), now.getTime() + 2 * 3600_000);
+  assert.equal(pmWaiting(readState(a.body, 14), now.getTime()), true);
+  assert.equal(readState(b.body, 15).pmWaitUntil, undefined);
+  assert.equal(pmWaiting(readState(b.body, 15), now.getTime()), false);
+  // 기본 가짜 데이터에는 들어 있지 않다(다른 화면의 개수 검사가 달라짐)
+  const open = get(githubFixtures(now), `/repos/${REPO}/issues?labels=orch%3Arun`).body;
+  assert.ok(!open.some((i) => i.number === 14 || i.number === 15));
+});
+
+test("fixtures: run.mjs는 #14·#15를 검사하고 덮어쓰기를 finally에서 비운다", async () => {
+  const fs = await import("node:fs");
+  const src = fs.readFileSync(new URL("./run.mjs", import.meta.url), "utf8");
+  assert.ok(src.includes("checkBlockedRuns(page)"));
+  assert.ok(src.includes('"orch-run-orch-screens-14"'), "run.mjs에 orch-run-orch-screens-14가 글자 그대로 없음");
+  assert.ok(src.includes('"orch-run-orch-screens-15"'), "run.mjs에 orch-run-orch-screens-15가 글자 그대로 없음");
+  assert.match(src, /for \(const n of \[14, 15\]\)|card\(14\)[\s\S]*card\(15\)/);
+  assert.match(src, /runOverrides\.set\(REPO, blockedRunIssues\(.*\)\);[\s\S]*?\} finally \{\s*runOverrides\.clear\(\);\s*await refreshOrchCache\(pg\);/);
 });
 
 test("2.144.0: 가짜 데이터가 엔진 코드로 만들어지고 승인 대기 계획 표시가 실제 계획 hash와 같음", () => {
