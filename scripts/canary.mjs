@@ -128,6 +128,7 @@ export function trialProblem(t, nowMs) {
   if (Number.isNaN(started)) return bad("시작 시각");
   if (started > nowMs + FUTURE_SKEW_MIN * 60_000) return bad("시작 시각이 미래");
   // 주간 잠금 대기: lockSince(잠금 대기를 처음 본 시각)·pausedMin(끝난 대기 합계, 분). 키가 없거나 값이 undefined면 '잠금 중 아님'·0.
+  if (t.resumeAt !== undefined && !(isoTime(t.resumeAt) >= started)) return bad("한도 풀리는 시각");   // 2.222.0
   const lockMs = t.lockSince === undefined ? null : isoTime(t.lockSince);
   if (lockMs !== null && (Number.isNaN(lockMs) || lockMs < started || lockMs > nowMs + FUTURE_SKEW_MIN * 60_000)) return bad("잠금 시작 시각");
   if (t.pausedMin !== undefined) {
@@ -173,6 +174,18 @@ export function trialClock(t, sandbox, nowMs) {
     patch = { lockSince: undefined, pausedMin: pausedMs / 60_000 };
   }
   return { runMs: Math.max(0, elapsedMs - pausedMs), pausedMs, locked, patch };
+}
+
+/** Claude 5시간 한도보다 조금 넉넉하게. 이보다 먼 시각(깨진 값·주간 한도)은 기다리지 않는다 — 새 엔진 반영이 며칠씩 막히지 않게. */
+export const LIMIT_WAIT_MAX_MIN = 6 * 60;
+/**
+ * 2.222.0: 시험장 계획의 어느 스텝이든 풀리는 시각이 적힌 대기(Claude 사용량 한도, held.until)에 걸려 있으면 가장 늦은 시각, 아니면 null.
+ * 두 스텝이 모두 끝나야 시험이 끝나므로 한 스텝만 걸려도 시험은 그때까지 끝날 수 없다. 상위 held는 레인 사본이라 함께 봐도 같다.
+ */
+export function limitEnd(state, nowMs) {
+  const holds = [state?.held, ...(isObj(state?.lanes) ? Object.values(state.lanes).map((l) => l?.held) : [])].filter((h) => !isWeeklyLock(h?.reason));
+  const ends = holds.map((h) => isoTime(h?.until)).filter((ms) => ms > nowMs && ms <= nowMs + LIMIT_WAIT_MAX_MIN * 60_000);
+  return ends.length ? Math.max(...ends) : null;
 }
 
 /** trial에 trialPatch를 적용한다. 값이 undefined인 키는 지워 기록 JSON에 남지 않게 한다. */
@@ -240,11 +253,16 @@ export function decide({ st, mainSha, changed, sandbox, ready, nowMs, mainTree =
     if (sandbox && !sandbox.open) return { action: "fail", reason: `시험장 #${t.issue}이 끝나지 않고 닫힘` };
     // 2.146.0: 시험장 계획이 주간 사용량 잠금으로 대기 중이면 엔진 탓이 아니다 — 2시간 제한으로 실패 처리하지 않고 잠금이 풀리기를 기다린다.
     // 잠금 대기 시간은 실행 시간(2시간 제한·kick)에서 뺀다. 모든 비교는 정수 ms(분끼리 빼면 부동소수 오차).
-    const clock = trialClock(t, sandbox, nowMs);
+    // 2.222.0: Claude 한도에 걸리면 풀리는 시각(resumeAt)을 적어 두고, 그때부터 2시간을 다시 센다. 쉰 시간을 따로 재지 않아 카나리가 언제 보았든 결과가 같다.
+    const end = limitEnd(sandbox?.state, nowMs), clock = trialClock(t, sandbox, nowMs);
+    const resumeMs = Math.max(end ?? -Infinity, t.resumeAt === undefined ? -Infinity : isoTime(t.resumeAt));
+    if (end !== null && resumeMs !== isoTime(t.resumeAt)) clock.patch = { ...clock.patch, resumeAt: new Date(resumeMs).toISOString() };
+    clock.runMs = Math.max(0, Math.min(clock.runMs, nowMs - resumeMs));
     const mins = (ms) => Math.round(ms / 60_000);
-    const ex = clock.pausedMs > 0 ? ` (주간 잠금 대기 ${mins(clock.pausedMs)}분 제외)` : "";
+    const ex = clock.pausedMs > 0 ? ` (주간 잠금 대기 ${mins(clock.pausedMs)}분 제외)` : resumeMs > -Infinity ? " (Claude 한도가 풀린 때부터 셈)" : "";
     const patch = clock.patch ? { trialPatch: clock.patch } : {};
     if (clock.locked) return { action: "wait", reason: `시험장 #${t.issue}이 주간 잠금으로 대기 중 — 풀리면 이어서 시험(${mins(nowMs - isoTime(t.startedAt))}분)${ex}`, ...patch };
+    if (nowMs < resumeMs) return { action: "wait", reason: `시험장 #${t.issue}이 Claude 사용량 한도로 대기 중 — 풀리면 그때부터 다시 셈`, ...patch };
     if (clock.runMs > TIMEOUT_MIN * 60_000) return { action: "fail", reason: `${TIMEOUT_MIN / 60}시간 안에 안 끝남 (상태 ${status ?? "시작 전"})${ex}` };
     const started = status || (sandbox?.labels ?? []).some((l) => l === "orch:run" || l === "orch:wait");
     if (!started && kicks !== null && clock.runMs > KICK_AFTER_MIN * (kicks + 1) * 60_000 && kicks < 2) return { action: "kick", reason: `시작 신호를 놓쳐 orch:go를 다시 붙임${ex}`, ...patch };
@@ -480,7 +498,7 @@ export async function tick(candidateIn = null, io = {}) {
     await box.post(`/issues/${t.issue}/labels`, { labels: ["orch:go"] });
     await save({ ...st, trial: patchTrial({ ...t, kicks: (t.kicks ?? 0) + 1 }, d.trialPatch) });
   } else if (d.action === "wait" && d.trialPatch) {
-    // 주간 잠금 대기 기록(lockSince·pausedMin)만 고친다 — 댓글 없음.
+    // 대기 기록(주간 잠금 lockSince·pausedMin, Claude 한도 resumeAt)만 고친다 — 댓글 없음.
     await save({ ...st, trial: patchTrial(t, d.trialPatch) });
   } else if (d.action === "start" || d.action === "not-ready" || d.action === "pre-start") {
     // 2.23.2: 시작 전에 허브 토큰이 시험장에 쓸 수 있는지 먼저 본다(틀린 본문 POST → 422면 권한 있음, 아무것도 안 만들어짐).
