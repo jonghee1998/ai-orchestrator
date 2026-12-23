@@ -14,6 +14,7 @@ import { execFileSync } from "node:child_process";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { projectCaller } from "./engine-callers.mjs";
+import { engineVersion } from "./orch/changes.mjs";   // 2.196.0 엔진 버전은 docs/changes 기록에서
 import { kstDate } from "./orch/iso-time.mjs";   // 2.159.0 한국 날짜 한 곳
 
 const HUB = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
@@ -61,7 +62,7 @@ for (const t of eng.commonTools ?? []) {
 }
 
 // 바뀐 것을 인수인계에 한 줄로(같은 날·같은 버전이면 다시 넣지 않음).
-const ver = fs.readFileSync(path.join(HUB, eng.dir, "VERSION"), "utf8").trim();
+const ver = engineVersion(HUB);
 try {
   const changed = execFileSync("git", ["-C", dest, "status", "--porcelain", "--", ".github/workflows", ".claude", eng.dir], { encoding: "utf8" }).split("\n").filter(Boolean);
   const hp = path.join(dest, "docs/PM_HANDOFF.md");
