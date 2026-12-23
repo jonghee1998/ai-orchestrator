@@ -728,11 +728,13 @@ export const memoNeedsUpdate = (known, until) => !!until && !(known && Date.pars
 /**
  * 2.214.0(#919 2차 검수): Claude 한도 메모를 새 시각으로 바꿀까 — 더 늦은 시각만 바꾸되(memoNeedsUpdate), 지금 메모가 자신의 걸린 시각으로 보아
  * 주간 한도가 일찍 풀린 것이면(닫힌 계획이 남긴 메모) 더 이른 새 한도로도 바꾼다. 안 그러면 새 5시간 한도가 묻혀 PM 진단이 한도 중에 불린다.
+ * 2.241.0: 걸린 시각이 없는 메모(2.214.0 앞 양식)는 일찍 풀렸는지 가릴 근거가 없어 새 한도에 늘 자리를 내준다. 12-24 퀀트: 12-25 00:00까지로 적힌
+ * 옛 메모가 05:54에 걸린 06:10까지 한도를 막아, 06:10에 풀렸는데 지킴이가 깨우지 않았다. 새 시각은 실행 기록이 방금 준 가장 늦은 창(limit.mjs)이라 더 이르면 옛 메모가 틀린 것이다.
  */
 export function claudeMemoNeedsUpdate(label, until, reading = null, nowMs = Date.now()) {
   if (!validLimitUntil(until, nowMs)) return false;
   const known = validLimitUntil(limitMemoAt(label), nowMs), since = limitMemoSince(label);
-  if (known && since && limitLiftedEarly({ until: known, since }, reading, nowMs)) return Date.parse(known) !== Date.parse(until);
+  if (known && (!since || limitLiftedEarly({ until: known, since }, reading, nowMs))) return Date.parse(known) !== Date.parse(until);
   return memoNeedsUpdate(known, until);
 }
 export const withRepoLimit = (st, memo, nowMs = Date.now(), why = null) =>
