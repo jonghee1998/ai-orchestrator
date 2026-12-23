@@ -2408,7 +2408,7 @@ export function parseReviewFile(text) {
  * 따로 확인한다(스텝 통과 = CI + 검수 PASS). 퀀트 검수 잡 10분 중 대부분이 CI와 같은 전체 테스트였다(2026-12-11 측정).
  */
 export const REVIEW_TESTS = "- 전체 테스트(`npm test`)는 CI가 같은 커밋에서 돌리고 엔진이 CI 통과를 따로 확인한다. 그러니 전체를 다시 돌리지 말고, 바뀐 코드와 관련된 테스트 파일만 실행해 결과를 확인한다(예: `node --test tests/x.test.mjs`, `python3 -m pytest -q tests/test_x.py`). 완료 기준의 'npm test 통과'는 CI 결과가 확인한다.";
-/** 2.226.0: 파이썬 테스트 예가 든 엔진 문장 — 나눠 돌리는 저장소면 ci-shape.pytestRule이 이 문장들의 예만 바꾼다. 빠뜨리면 ci-shape.test가 잡는다. */
+/** 2.227.0: 파이썬 테스트 예가 든 엔진 문장 — 나눠 돌리는 저장소면 ci-shape.pytestRule이 이 문장들의 예만 바꾼다. 빠뜨리면 ci-shape.test가 잡는다. */
 export const PYTEST_TEXTS = [IMPL_TESTS, IMPL_TESTS_CI, IMPL_TOOL_RULE_CI, REVIEW_TESTS];
 
 /** 2.20.0 도구 규칙(개선 4번): 커밋 단계가 실행 기록으로 찾은 위반은 검수 FAIL 사유. */

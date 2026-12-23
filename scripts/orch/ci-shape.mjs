@@ -151,7 +151,7 @@ function cmdStart(ws) {
 }
 
 /**
- * 2.226.0 [시간]: 저장소의 `npm test`가 pytest를 CPU 수만큼 나눠 돌리는가(`pytest … -n auto`·`-n 4`). 그러면 나눠 도는 도구(pytest-xdist)가 설치돼 있고
+ * 2.227.0 [시간]: 저장소의 `npm test`가 pytest를 CPU 수만큼 나눠 돌리는가(`pytest … -n auto`·`-n 4`). 그러면 나눠 도는 도구(pytest-xdist)가 설치돼 있고
  * 테스트가 함께 돌아도 되는 것이 이미 확인된 저장소다. 못 읽거나 하나씩 돌리면 false.
  */
 export function splitsPytest(dir = ".") {
@@ -167,9 +167,9 @@ export function splitsPytest(dir = ".") {
 /** 엔진이 AI에게 보이는 파이썬 테스트 예(관련 파일·전체). 지시와 막는 글이 모두 이것을 쓴다. */
 const pytestEx = (split, files = " tests/test_x.py") => `\`python3 -m pytest -q${split ? " -n auto" : ""}${files}\``;
 const PYTEST_EXAMPLES = [" tests/test_x.py", ""];
-export const PYTEST_SPLIT_RULE = "- 파이썬 테스트 나눠 돌리기(엔진 2.226.0): 이 저장소는 `npm test`가 pytest를 CPU 수만큼 나눠 돌린다. 관련 테스트 파일도 `-n auto`를 붙여 돌린다(예: `python3 -m pytest -q -n auto tests/test_x.py`). 출력(`-s`)이나 멈춰 보기(`--pdb`)가 필요할 때만 뺀다.";
+export const PYTEST_SPLIT_RULE = "- 파이썬 테스트 나눠 돌리기(엔진 2.227.0): 이 저장소는 `npm test`가 pytest를 CPU 수만큼 나눠 돌린다. 관련 테스트 파일도 `-n auto`를 붙여 돌린다(예: `python3 -m pytest -q -n auto tests/test_x.py`). 출력(`-s`)이나 멈춰 보기(`--pdb`)가 필요할 때만 뺀다.";
 /**
- * 2.226.0 [시간]: 구현·고치기·검수 지시의 파이썬 테스트 예를 나눠 돌리는 모양으로 바꾼다(저장소가 이미 그렇게 돌릴 때만, splitsPytest).
+ * 2.227.0 [시간]: 구현·고치기·검수 지시의 파이썬 테스트 예를 나눠 돌리는 모양으로 바꾼다(저장소가 이미 그렇게 돌릴 때만, splitsPytest).
  * texts: 테스트를 돌리라고 시키는 엔진 문장들(core·case-check의 PYTEST_TEXTS). 하나라도 있으면 규칙을 한 번 붙이고, 그 문장 안의 예만 바꾼다 — 계획의 맥락·지시·완료 기준과 검수 지적에 같은 명령이 있어도 글자 그대로 둔다(#953 검수).
  * 계기: 12-23 퀀트에서 8분 넘은 구현 6번은 도구 시간이 3.8~9.2분이었고 거의 파이썬이었다(#738 2단계는 pytest 9번에 8분 57초). 지시의 예가 CPU 하나로 돌리는 모양이었다.
  * 잰 값(CPU 4개): tests/test_kr_ledger.py 57초 → 22초, 가벼운 파일은 0.5초쯤 늘어남.
@@ -239,5 +239,5 @@ export function fullSuiteCommand(cmd) {
   return null;
 }
 
-/** 2.192.0: 막을 때 구현 AI에게 보이는 글(훅 stderr). split(2.226.0): 저장소가 pytest를 나눠 돌리면 예도 그 모양. */
+/** 2.192.0: 막을 때 구현 AI에게 보이는 글(훅 stderr). split(2.227.0): 저장소가 pytest를 나눠 돌리면 예도 그 모양. */
 export const FULL_SUITE_BLOCK = (shardFile, split = false) => `엔진 2.192.0: 이 저장소는 CI(${shardFile || "워크플로"})가 전체 테스트를 여러 갈래로 나눠 같은 커밋에서 돌리므로, 이 작업(구현·고치기·검수)에서는 전체 테스트를 돌리지 않습니다(저장소 안내·계획이 npm test로 확인하라고 해도 이 규칙이 우선, 전체 확인은 CI가 함). 바꾼 코드와 관련된 테스트 파일을 이름으로 돌리세요 — 예: ${pytestEx(split)}, \`node --test tests/x.test.mjs\`(\`npm test -- 파일\`은 저장소 test 스크립트 전체를 돌리므로 막힘). 타입 검사(\`npm run typecheck\`)는 그대로 돌려도 됩니다.`;

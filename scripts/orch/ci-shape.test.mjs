@@ -306,7 +306,7 @@ test("2.192.0 [경계] shellSegments: 조각·낱말 나누기 — 따옴표 벗
   assert.deepEqual(t(""), []);
 });
 
-test("2.226.0 splitsPytest: npm test가 pytest를 나눠 돌리는 저장소만", () => {
+test("2.227.0 splitsPytest: npm test가 pytest를 나눠 돌리는 저장소만", () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "split-"));
   const is = (test) => { fs.writeFileSync(path.join(dir, "package.json"), JSON.stringify({ scripts: { test } })); return splitsPytest(dir); };
   try {
@@ -321,7 +321,7 @@ test("2.226.0 splitsPytest: npm test가 pytest를 나눠 돌리는 저장소만"
   } finally { fs.rmSync(dir, { recursive: true, force: true }); }
 });
 
-test("2.226.0 pytestRule: 나눠 도는 저장소의 지시는 예를 모두 -n auto로 바꾸고 규칙을 한 번 붙임, 아니면 글자 그대로", () => {
+test("2.227.0 pytestRule: 나눠 도는 저장소의 지시는 예를 모두 -n auto로 바꾸고 규칙을 한 번 붙임, 아니면 글자 그대로", () => {
   for (const base of [C.IMPL_TESTS, C.IMPL_TESTS_CI, C.REVIEW_TESTS, `${C.IMPL_TESTS_CI}\n${C.IMPL_TOOL_RULE_CI}`]) {
     assert.equal(pytestRule(base, false, C.PYTEST_TEXTS), base);
     const out = pytestRule(base, true, C.PYTEST_TEXTS);
@@ -338,7 +338,7 @@ test("2.226.0 pytestRule: 나눠 도는 저장소의 지시는 예를 모두 -n 
   assert.ok(fullSuiteCommand("python3 -m pytest -q -n auto tests"));
 });
 
-test("2.226.0 전체 테스트 막기 글: 훅을 실제로 돌리면 나눠 도는 저장소는 예가 -n auto, 아니면 전과 글자가 같음", () => {
+test("2.227.0 전체 테스트 막기 글: 훅을 실제로 돌리면 나눠 도는 저장소는 예가 -n auto, 아니면 전과 글자가 같음", () => {
   const script = fileURLToPathSafe(new URL("./tool-time.mjs", import.meta.url));
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "blk-")), sub = path.join(dir, "sub");
   fs.mkdirSync(sub);
@@ -362,7 +362,7 @@ test("2.226.0 전체 테스트 막기 글: 훅을 실제로 돌리면 나눠 도
   } finally { fs.rmSync(dir, { recursive: true, force: true }); }
 });
 
-test("2.226.0 이어 가기 지시(검증·경우 표·도구 규칙 보완): 나눠 도는 저장소면 관련 파일·전체 예가 모두 -n auto, 규칙은 한 번", () => {
+test("2.227.0 이어 가기 지시(검증·경우 표·도구 규칙 보완): 나눠 도는 저장소면 관련 파일·전체 예가 모두 -n auto, 규칙은 한 번", () => {
   for (const p of [CC.verifyPrompt({ mode: "implement" }), CC.retryPrompt({ code: ["a.py"], groups: [] }, { verifyMissing: true }), CC.rulesPrompt({ misses: ["스킬 x"], verifyMissing: true })]) {
     for (const fullInCi of [true, false]) {
       const now = CC.ciVerifyRule(p, { fullInCi }), out = pytestRule(now, true, CC.PYTEST_TEXTS);
@@ -374,7 +374,7 @@ test("2.226.0 이어 가기 지시(검증·경우 표·도구 규칙 보완): �
   }
 });
 
-test("2.226.0 pytestRule은 엔진이 쓴 문장의 예만 바꾼다 — 계획·지적·경우 이름 속 같은 명령은 글자 그대로", () => {
+test("2.227.0 pytestRule은 엔진이 쓴 문장의 예만 바꾼다 — 계획·지적·경우 이름 속 같은 명령은 글자 그대로", () => {
   const one = "하나씩 `python3 -m pytest -q`와 `python3 -m pytest -q tests/test_x.py`", plan = { goal: `목표 ${one}`, context: `맥락 ${one}`, steps: [{ id: 1, title: "t", task: `지시 ${one}`, done_when: [`기준 ${one}`], stop_if: [`멈춤 ${one}`], paths: ["README.md"] }] };
   const prompts = [
     [C.implementPrompt(plan, 1), C.PYTEST_TEXTS], [C.reviewPrompt(plan, 1, "origin/x"), C.PYTEST_TEXTS], [C.recheckPrompt(plan, [1], "origin/x", { finalReview: [{ path: "README.md", line: 1, body: `지적 ${one}` }] }), C.PYTEST_TEXTS],
@@ -390,7 +390,7 @@ test("2.226.0 pytestRule은 엔진이 쓴 문장의 예만 바꾼다 — 계획�
   }
 });
 
-test("2.226.0 [재발 방지] 파이썬 테스트 예가 든 엔진 문장은 모두 PYTEST_TEXTS에 있다", () => {
+test("2.227.0 [재발 방지] 파이썬 테스트 예가 든 엔진 문장은 모두 PYTEST_TEXTS에 있다", () => {
   for (const M of [C, CC]) {
     const has = Object.entries(M).filter(([, v]) => typeof v === "string" && /`python3 -m pytest -q(?: tests\/test_x\.py)?`/.test(v));
     assert.ok(has.length);
@@ -398,7 +398,7 @@ test("2.226.0 [재발 방지] 파이썬 테스트 예가 든 엔진 문장은 �
   }
 });
 
-test("2.226.0 미리 검수의 마지막 지시: 나눠 돌리되 '한 명령에 몰아넣지 않는다'(2.208.0)와 어긋나는 말이 없다", async () => {
+test("2.227.0 미리 검수의 마지막 지시: 나눠 돌리되 '한 명령에 몰아넣지 않는다'(2.208.0)와 어긋나는 말이 없다", async () => {
   const { prereviewPrompt, PREREVIEW_TIME_RULE } = await import("./prereview.mjs");
   const plan = { goal: "g", steps: [{ id: 1, title: "t", task: "do", done_when: ["x"], stop_if: [], paths: ["a.py"] }] };
   const text = prereviewPrompt(pytestRule(C.reviewPrompt(plan, 1, "HEAD", { pre: true }), true, C.PYTEST_TEXTS), "HEAD", { timed: true });

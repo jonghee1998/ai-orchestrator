@@ -3072,7 +3072,7 @@ async function prepare() {
   // 2.169.0: CI가 전체 테스트를 여러 갈래로 나눠 돌리는 저장소는 구현 AI가 끝내기 전에 전체를 다시 돌리지 않게(ci-shape·core.testsRule).
   const shardFile = shardedFullTests(".");
   if (shardFile) { prompt = C.testsRule(prompt, { fullInCi: true }); log(`CI가 전체 테스트를 나눠 돌림(${shardFile}) — 구현 지시: 끝내기 전 전체 테스트는 CI에 맡김`); }
-  prompt = pytestRule(prompt, splitsPytest("."), C.PYTEST_TEXTS);   // 2.226.0
+  prompt = pytestRule(prompt, splitsPytest("."), C.PYTEST_TEXTS);   // 2.227.0
   const impl = env.IMPL === "codex" ? "codex" : "claude";
   setOutput("impl", impl);
   fs.writeFileSync(path.join(env.RUNNER_TEMP ?? ".", "work-prompt.md"), prompt);

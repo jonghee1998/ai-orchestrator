@@ -2155,7 +2155,7 @@ test("2.93.0 final PR: a Codex finding on the final head stops the auto-merge ->
   assert.match(o, /재검수 대상: Step 1[\s\S]*재검수 대상: Step 2/);
   assert.doesNotMatch(o, /임시 통과/);
   assert.ok(fixedFrom !== h("e2"));
-  // 2.226.0: 검수도 저장소가 pytest를 나눠 돌리면 -n auto로, 아니면 예전 글자 그대로
+  // 2.227.0: 검수도 저장소가 pytest를 나눠 돌리면 -n auto로, 아니면 예전 글자 그대로
   assert.doesNotMatch(o, /-n auto/);
   const split = fs.mkdtempSync(path.join(tmp, "split-")), back = process.cwd(), out2 = path.join(split, "out");
   fs.writeFileSync(path.join(split, "package.json"), JSON.stringify({ scripts: { test: "python3 -m pytest -q -n auto tests" } }));
@@ -6759,7 +6759,7 @@ test("2.169.0 [경로] prepare: CI가 전체 테스트를 shard로 나눠 돌리
   assert.ok(!plainRepo.prompt.includes(C.IMPL_TESTS_CI));
 });
 
-test("2.226.0 [경로] prepare: npm test가 pytest를 나눠 돌리는 저장소면 구현 지시와 미리 검수 지시가 관련 테스트도 -n auto로 돌리게 함", async () => {
+test("2.227.0 [경로] prepare: npm test가 pytest를 나눠 돌리는 저장소면 구현 지시와 미리 검수 지시가 관련 테스트도 -n auto로 돌리게 함", async () => {
   const at = async (test) => prepareModel(plan(1), {}, { before: ({ n, g, work }) => {
     fs.writeFileSync(path.join(work, "package.json"), JSON.stringify({ scripts: { test } }));
     g(work, "add", "."); g(work, "commit", "-qm", "pkg");
