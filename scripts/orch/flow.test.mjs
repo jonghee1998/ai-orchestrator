@@ -5498,7 +5498,6 @@ test("2.223.0 [경로][실패][잘림] 화면 파일을 화면 밖으로 옮긴 
   }
 });
 
-// #954 검수: 못 읽은 순간이 사용자가 이미 한 사진 확인을 지우면 안 된다.
 test("2.236.0 [없음] 최종 PR을 연 뒤 main에서 화면 설정 파일이 없어져도(404) 기다리기만 하지 않고 사진 확인을 물음", async () => {
   closeOthers();
   db.screensRun = true; db.impactMap = { uiPaths: ["src/**"] }; db.finalSha = null; db.compareCommits = null;
@@ -5511,6 +5510,7 @@ test("2.236.0 [없음] 최종 PR을 연 뒤 main에서 화면 설정 파일이 �
   } finally { db.screensRun = false; db.impactMap = null; closeOthers(); }
 });
 
+// #954 검수: 못 읽은 순간이 사용자가 이미 한 사진 확인을 지우면 안 된다.
 test("2.223.0 [순서·실패] 사진을 확인한 뒤 main만 합친 커밋에서 파일 목록·화면 설정을 한 번 못 읽어도, 읽히면 앞 확인으로 합침", async () => {
   for (const bad of ["failPrFiles", "impactFail"]) {
     closeOthers(); const keep = db.compareFiles;

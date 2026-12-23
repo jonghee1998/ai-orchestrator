@@ -122,7 +122,7 @@ test("2.236.0 [되풀이·순서·경로] PM 묶음이 이미 있는 목록에 �
   }
   // 딸린 메모가 빈 줄 뒤에 있거나 안에 코드 블록이 있어도 PM 줄과 함께 옮기고, 제목 끝 띄어쓰기·띄어쓰기뿐인 줄도 알아봄
   const top = "## 사람 할 일\n\n안내\n\n- [ ] 결정 0";
-  for (const memo of ["\n\n  A에 딸린 메모", "\n  - 메모 1\n\n  - 메모 2", "\n\n  ```\n  a\n\n  b\n  ```"]) {
+  for (const memo of ["\n\n  A에 딸린 메모", "\n  - 메모 1\n\n  - 메모 2", "\n\n  ```\n  a\n\n  b\n  ```", "\n이어 쓴 글\nhttps://x.example/a", "\n  - 메모\n이어 쓴 글"]) {
     const want = `${top}\n- [ ] 결정 1\n\n${PM_TODO_HEAD}\n\n- [ ] (PM PR 몫) A${memo}\n\n`;
     const mixed = humanBody(`${top}\n- [ ] (PM PR 몫) A${memo}\n- [ ] 결정 1`, { state: st }); assert.ok(mixed.startsWith(want), mixed); again(mixed);
     const added = humanBody(humanBody(`${top}\n\n${PM_TODO_HEAD}  \n  \n- [ ] (PM PR 몫) A${memo}`, { state: st }), { todos: ["결정 1"], state: st }); assert.ok(added.startsWith(want), added); again(added);

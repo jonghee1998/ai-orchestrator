@@ -395,9 +395,10 @@ export function splitPmTodos(lines) {
   let gap = false;   // PM 묶음을 뺀 자리 — 둘레 빈 줄이 사용자 목록 가운데 남지 않게 한 줄로 잇는다
   for (let i = 0; i < top.length; i++) {
     const l = top[i];
-    if (PM_TODO_RE.test(l)) {   // 딸린 메모(들여쓴 줄, 그 사이 빈 줄까지)도 PM 줄과 함께 옮긴다
+    if (PM_TODO_RE.test(l)) {   // 딸린 메모(들여쓴 줄과 그 사이 빈 줄, 빈 줄 없이 이어 쓴 글)도 PM 줄과 함께 옮긴다
       let end = i;
-      for (let j = i + 1; j < top.length && (blank(top[j]) || deep(top[j])); j++) if (!blank(top[j])) end = j;
+      const joined = (j) => end === j - 1 && !/^(?:[-*+] |\d+[.)] |#|<details)/.test(top[j]);
+      for (let j = i + 1; j < top.length && (blank(top[j]) || deep(top[j]) || joined(j)); j++) if (!blank(top[j])) end = j;
       pm.push(...top.slice(i, end + 1)); i = end; gap = true; continue;
     }
     if (l.trimEnd() === PM_TODO_HEAD || (gap && blank(l))) { gap = true; continue; }
