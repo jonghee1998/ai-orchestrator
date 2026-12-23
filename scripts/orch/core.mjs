@@ -249,6 +249,22 @@ export function pathsOverlap(a, b) {
  * 자동 모드는 한 저장소에 계획을 하나씩 돌려(2.15.0, ai-teaching 동시 진행 충돌) 뒤 계획이 22~33분씩 기다렸다(퀀트 #634·#693, 12-21~23 14개 계획 중
  * 기다림 55분). 경로를 모르는 스텝이 하나라도 있으면 겹친다고 보고 예전처럼 기다린다. 화면 시안은 따로(2.163.0).
  */
+/**
+ * 2.198.0 [시간]: 마지막 단계에서 화면 사진 확인(orch:screen-ok)만 기다리는 run인가 — AI를 쓰지 않으니 동시 실행 상한(parallelCap)에서 뺀다.
+ * 확인 부탁을 남긴 최종 단계(finalizing + screenAskFp)만. 새 작업(고치기·재검수 등)은 부탁 표시를 지우므로(SCREEN_ASK_RESET) 다시 센다.
+ */
+export const waitingScreenOnly = (st) => !!(st && st.status === "finalizing" && st.screenAskFp);
+
+/** 2.198.0 [버그]: 끝난 계획(doneN)을 기다린다고 적힌 마지막 대기 안내가 있고, 이제 막는 계획(block)이 다르면 다시 적어야 한다. */
+export function needsStillWaitingNote(comments, doneN, block) {
+  const waits = (comments ?? []).filter((c) => /^⏸ 자동 모드:/m.test(String(c?.body ?? "")));
+  const last = String(waits.at(-1)?.body ?? "");
+  if (!last || !new RegExp(`#${doneN}(?!\\d)`).test(last)) return false;
+  return !(block ?? []).every((n) => new RegExp(`#${n}(?!\\d)`).test(last));
+}
+export const stillWaitingText = (doneN, block, verb, cap, why = "overlap") =>
+  `⏸ 자동 모드: #${doneN}은 끝났지만 진행 중인 계획 ${block.map((x) => `#${x}`).join(", ")}${why === "cap" ? `이 동시 상한(${cap})을 채우고 있어` : "과 바꾸는 경로가 겹쳐"} 계속 기다립니다. ${block.length > 1 ? "그 계획들이" : "그 계획이"} 끝나면 ${verb}합니다.`;
+
 export function plansDisjoint(a, b) {
   const all = (p) => {
     const steps = p?.steps ?? [];
