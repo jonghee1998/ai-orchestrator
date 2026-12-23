@@ -37,7 +37,7 @@ export function aiCostGaps(text) {
   const lines = String(text ?? "").split(/\r?\n/).map((l) => (/^\s*#/.test(l) ? "" : l));
   const indent = (l) => l.length - l.trimStart().length;
   const KEEP5M = /^\s*(?:-\s+)?CLAUDE_CODE_PROMPT_CACHE_TTL:\s*["']?5m\b/;
-  let steps = 0, ttl = 0, tools = 0;
+  let steps = 0, keep = 0, tools = 0;
   lines.forEach((l, i) => {
     if (!/^\s*(?:-\s+)?uses:\s*["']?anthropics\/claude-code-action\b/.test(l)) return;
     steps++;
@@ -48,12 +48,12 @@ export function aiCostGaps(text) {
     while (b < lines.length && !(lines[b].trim() && indent(lines[b]) <= col)) b++;
     const step = lines.slice(a, b);
     // 단계에 없으면 잡·파일 맨 위 env(단계보다 덜 들여 씀)도 인정한다.
-    if (!step.some((x) => KEEP5M.test(x)) && !lines.slice(0, a).some((x) => KEEP5M.test(x) && indent(x) < col)) ttl++;
+    if (!step.some((x) => KEEP5M.test(x)) && !lines.slice(0, a).some((x) => KEEP5M.test(x) && indent(x) < col)) keep++;
     if (!step.some((x) => /(?:^|\s)--tools[\s=]/.test(x))) tools++;
   });
   const records = lines.filter((l) => /orch\/tokens\.mjs/.test(l)).length;
   return [
-    ...(ttl ? [`5분 보관 설정(CLAUDE_CODE_PROMPT_CACHE_TTL: 5m) 없음 ${ttl}/${steps}`] : []),
+    ...(keep ? [`5분 보관 설정(CLAUDE_CODE_PROMPT_CACHE_TTL: 5m) 없음 ${keep}/${steps}`] : []),
     ...(tools ? [`쓰는 도구만 싣기(--tools) 없음 ${tools}/${steps}`] : []),
     ...(records < steps ? [`사용량 기록(tokens.mjs) ${records}/${steps}`] : []),
   ];
