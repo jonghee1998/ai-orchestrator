@@ -33,7 +33,7 @@ PC를 꺼도 GitHub에서 돌아갑니다. 별도 유료 API는 쓰지 않습니
 
 1. Claude(PM)에게 하고 싶은 일을 말합니다. PM이 계획 Issue를 만듭니다 (템플릿 "Orchestrator 계획").
 2. Issue를 보고 괜찮으면 **`orch:go` 라벨**을 붙입니다. 저장소 소유자가 쓴 Issue에 소유자가 붙인 라벨만 동작합니다.
-   - **상황판 PM 브리핑 탭에서 승인 가능 (ORCH_GITHUB_TOKEN 에 Issues 쓰기 권한 필요)**: '승인 대기 계획'에 목표·스텝 수·계획 감사 결과가 보이고, 관리자 로그인에서 '승인' → '정말 시작할까요? 승인'을 차례로 누르면 앱이 소유자 토큰으로 `orch:go`를 붙입니다. 화면을 연 뒤 계획이 바뀌었으면 승인하지 않고 새로고침하라고 알려 줍니다. 차례를 기다리는 계획(`orch:wait`)은 승인 대기 목록이 아니라 프로젝트 탭 계획 칸에 '시작 대기'로 보입니다.
+   - **상황판 PM 브리핑 탭에서 승인 가능 (ORCH_GITHUB_TOKEN 에 Issues 쓰기 권한 필요)**: '승인 대기 계획'에 목표·스텝 수·계획 감사 결과가 보이고, 관리자 로그인에서 '승인' → '정말 시작할까요? 승인'을 차례로 누르면 앱이 소유자 토큰으로 `orch:go`를 붙입니다. 화면을 연 뒤 계획이 바뀌었으면 승인하지 않고 새로고침하라고 알려 줍니다. 차례를 기다리는 계획(`orch:wait`)은 승인 대기 목록이 아니라 프로젝트 탭 계획 칸에 '시작 대기'로 보입니다. 취소된 계획은 열려 있어도 승인 대기에 나오지 않고 상황판에서 승인할 수 없습니다. 다시 시작하려면 Issue에 `orch:go`를 직접 붙입니다.
 
 계획은 Issue 본문의 ```` ```json ```` 블록입니다.
 
@@ -358,7 +358,6 @@ GitHub 저장소 **Settings → Secrets and variables → Actions → Variables*
 | `ORCH_GITHUB_API` | Vercel(상황판) · 테스트 전용 | 화면 테스트의 가짜 GitHub 주소 | 실제 GitHub |
 | `ADMIN_USERNAME`·`ADMIN_PASSWORD_HASH` | Vercel(상황판) · 서버 비밀 | 관리자 로그인([ADMIN_LOGIN.md](ADMIN_LOGIN.md)) | 로그인 불가 |
 | `CONTROL_ADMIN_TOKEN`·`CONTROL_READ_TOKEN`·`CONTROL_SESSION_EPOCH` | Vercel(상황판) · 서버 비밀 | 세션 서명·`/api/orch` 인증 | 쓰기 불가 |
-| `CRON_SECRET` | Vercel(상황판) · 선택 | `/api/reconcile` 예약 호출 인증 | 관리자 토큰만 |
 | `LOGIN_TRUST_PROXY` | Vercel(상황판) · 선택 | 로그인 제한의 클라이언트 주소 판별 | Vercel 기본 |
 | `ORCH_CLAUDE_TOKEN` | Vercel(상황판) · 서버 비밀 · 선택 (`claude setup-token` 값, `CLAUDE_CODE_OAUTH_TOKEN`과 같은 값을 써도 됨) | AI 팀 탭 Claude 사용량 실시간 조회(`src/lib/orch/liveUsage.ts`) | 정시 스냅샷만 표시 |
 | `CODEX_LIVE_AUTH` | Variable · 허브만 (상황판이 '실시간 연결' 때 자동으로 만듦, 암호화된 값 — 손으로 넣지 않음) | AI 팀 탭 Codex 사용량 실시간 조회(`src/lib/orch/codexLive.ts`) | '실시간 연결' 버튼 표시 |
