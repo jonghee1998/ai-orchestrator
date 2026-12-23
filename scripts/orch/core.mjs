@@ -282,7 +282,7 @@ export function plansDisjoint(a, b) {
   const pa = all(a), pb = all(b);
   if (!pa || !pb || pathsOverlap(pa, pb)) return false;
   // 자동으로 못 합치는 공용 파일(엔진·워크플로·의존성 목록)을 건드리는 계획은 같이 돌리지 않는다 — 둘 다 바꾸면 최종 PR 충돌이 사람 몫으로 멈춘다
-  // (허브는 엔진 계획마다 scripts/orch/2.220.0ION을 올림, 프로젝트는 package.json). 독립 검수 지적.
+  // (허브는 엔진 계획마다 scripts/orch/VERSION을 올림, 프로젝트는 package.json). 독립 검수 지적.
   return !pathsOverlap(pa, PLAN_SERIAL_PATHS) && !pathsOverlap(pb, PLAN_SERIAL_PATHS);
 }
 export const PLAN_SERIAL_PATHS = Object.freeze([".github", "scripts/orch", "package.json", "package-lock.json", "npm-shrinkwrap.json"]);
@@ -1238,13 +1238,17 @@ export function setupStepFailed(job) {
 }
 const runIdOf = (check) => /\/actions\/runs\/(\d+)(?:\/|$)/.exec(String(check?.details_url ?? ""))?.[1] ?? null;
 /**
- * 2.220.0: 다른 잡의 결과만 모으는 잡인가 — 저장소를 내려받는 단계(checkout)가 없고(코드를 볼 수 없음), 같은 실행의 실패한 잡(causes)이 모두 끝난 뒤에 시작했다.
+ * 2.220.0: 다른 잡의 결과만 모으는 잡인가 — 하는 일이 단계 하나뿐이고(저장소를 내려받지 않아 코드를 볼 수 없음), 같은 실행의 실패한 잡(causes)이 모두 끝난 뒤에 시작했다.
  * 계기: 퀀트·티칭의 필수 검사(test·screens)가 이 모양이라, 나눠 도는 잡의 설치만 실패해도 '코드 실패가 섞임'으로 읽혀 고치기를 맡겼다. 모르면 false(지금처럼 고치기).
  */
-export const hasNoCheckout = (job) => !!job?.steps?.length && !job.steps.some((s) => /checkout|내려받기/i.test(String(s?.name ?? "")));
+/** 하는 일이 단계 하나뿐인 잡(러너가 붙이는 준비·정리 단계 빼고) — 내려받는 단계가 따로 있을 수 없다. 내려받기의 이름은 끝없이 다양해서 이름으로 찾지 않는다. */
+export const oneStepJob = (job) => {
+  const steps = job?.steps ?? [], own = steps.filter((s) => !/^(?:Set up job|Complete job|Initialize containers|Stop containers)$/.test(String(s?.name ?? "")));
+  return steps.length > 0 && own.length === 1 && own[0]?.conclusion === "failure" && !!String(own[0].name ?? "").trim();
+};
 export function collectorFailed(check, job, causes) {
   const run = runIdOf(check), start = Date.parse(check?.started_at ?? ""), same = (causes ?? []).filter((c) => run && runIdOf(c) === run);
-  return hasNoCheckout(job) && same.length > 0 && same.every((c) => Date.parse(c.completed_at ?? "") <= start);
+  return oneStepJob(job) && same.length > 0 && same.every((c) => Date.parse(c.completed_at ?? "") <= start);
 }
 export function infraRerun(checkRuns, excludeNames = [], { head = null, rerunFor = null, setupFailed = [], collected = [] } = {}) {
   const base = (name) => String(name ?? "").replace(/^.* \/ /, "");

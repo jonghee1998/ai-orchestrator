@@ -2421,7 +2421,7 @@ async function rerunInfraChecks(run, pr, checkRuns, where) {
     const rest = [];
     for (const id of bad) {
       const job = await ro().get(`/actions/jobs/${id}`).catch((e) => { log(`PR #${pr.number}: job ${id} read failed: ${e.message}`); return null; });
-      if (C.setupStepFailed(job)) setupFailed.push(id); else if (C.hasNoCheckout(job)) rest.push([id, job]); else break;   // 코드를 내려받은 잡이 다른 단계에서 실패 = 코드 실패
+      if (C.setupStepFailed(job)) setupFailed.push(id); else if (C.oneStepJob(job)) rest.push([id, job]); else break;   // 단계가 여럿인 잡이 설치 말고 다른 단계에서 실패 = 코드 실패
     }
     // 2.220.0: 결과만 모으는 잡이면 원인이 아니다(앞에 설치 실패·취소가 있을 때만)
     const causes = checkRuns.filter((c) => setupFailed.includes(c.id) || C.INFRA_CONCLUSIONS.has(c.conclusion));
