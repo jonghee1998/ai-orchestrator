@@ -217,6 +217,7 @@ function fakeGitHub() {
       if (db.failRerun) return json(403, { message: "Resource not accessible by integration" });
       (db.reruns ??= []).push(Number(m[1])); return json(201, {});
     }
+    if ((m = /^\/actions\/runs\/(\d+)\/rerun-failed-jobs$/.exec(p))) { (db.reruns ??= []).push(`run ${m[1]}`); return json(201, {}); }   // 2.220.0 한 실행에서 둘 이상
     if (p === "/actions/workflows/claude-work.yml/dispatches") { db.dispatches.push(body.inputs); return json(204); }
     if (p === "/actions/workflows/claude-review.yml/dispatches") {
       if (db.failReviewDispatch > 0) { db.failReviewDispatch--; return json(500, { message: "Server Error" }); }
@@ -7893,6 +7894,33 @@ test("2.198.0 [버그] 대기 안내에는 진행 중인 계획 중 실제로 �
   });
   assert.match(C.stillWaitingText(1, [2], "시작", 2, "cap"), /#2이 동시 상한\(2\)을 채우고 있어/);
   assert.match(C.stillWaitingText(1, [2, 3], "시작", 2), /#2, #3과 바꾸는 경로가 겹쳐 .*그 계획들이 끝나면 시작/);
+});
+
+test("2.220.0 [실패·겹침] 나눠 도는 검사의 설치만 실패하면, 결과를 모으는 검사가 따라 실패해도 고치기 대신 한 번 다시 돌림 — 둘 이상이면 실행째 한 번, 코드 실패가 섞이면 고치기", async () => {
+  const step = (name, conclusion, number) => ({ name, conclusion, number }), at = (s) => `2026-12-23T01:0${s}:00Z`;
+  const ck = (conclusion, id, name, from, to) => ({ ...infraCheck(conclusion, id, name), started_at: at(from), completed_at: at(to), details_url: `https://github.com/o/r/actions/runs/77/job/${id}` });
+  const part = (last, ok = "failure") => ({ steps: [step("Run actions/checkout@v4", "success", 2), step("Playwright 브라우저 설치", ok, 3), step("화면 검사", last, 4)] });
+  const gather = { steps: [step("Set up job", "success", 1), step("크기마다 나눈 화면 검사 결과", "failure", 2)] };
+  try {
+    for (const [i, checks, jobs, want] of [
+      [1, [ck("failure", 9601, "screens-part (mobile)", 0, 1), ck("failure", 9602, "screens", 2, 3)], { 9601: part("skipped"), 9602: gather }, [9601]],
+      [2, [ck("failure", 9611, "screens-part (mobile)", 0, 1), ck("cancelled", 9612, "screens-part (desktop)", 0, 2), ck("failure", 9613, "screens", 2, 3)], { 9611: part("skipped"), 9613: gather }, ["run 77"]],
+      [3, [ck("failure", 9621, "screens-part (mobile)", 0, 1), ck("failure", 9622, "screens-part (desktop)", 0, 1), ck("failure", 9623, "screens", 2, 3)], { 9621: part("skipped"), 9622: part("failure", "success"), 9623: gather }, []],
+      [4, [ck("failure", 9631, "screens", 2, 3)], { 9631: gather }, []],   // 원인을 모름
+    ]) {
+      closeOthers(); db.reruns = []; db.jobs = jobs;
+      const issue = db.newIssue(plan(1)), n = issue.number;
+      await goAgain(issue);
+      const s = `d9e${i}`.repeat(10);
+      db.refs[C.stepBranch(n, 1)] = s;
+      await publish(n, "implement", 1);
+      db.checks[s] = [infraCheck("success", 9600 + i * 10 + 9, "test"), ...checks];
+      await codexSays(state(n).pr, s, "completed", false);
+      assert.deepEqual(db.reruns, want, `경우 ${i}`);
+      assert.equal(state(n).status, want.length ? "reviewing" : "fixing", `경우 ${i}`);
+      issue.state = "closed";
+    }
+  } finally { db.jobs = null; db.reruns = []; }
 });
 
 test("2.213.0 [경로·실패] prepare: 두 번 떨어진 수정의 원인 분석은 Codex를 지금 쓸 수 있을 때만 — 한도 메모·로그인 열쇠 없음·스위치 꺼짐이면 부르지 않음", async () => {
