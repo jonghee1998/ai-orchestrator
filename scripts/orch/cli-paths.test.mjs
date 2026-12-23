@@ -99,11 +99,13 @@ test("2.200.0 [토큰] plan-next: '할 일 없음'을 남길 때 AI가 본 때�
   const cut = docs("h1");
   cut.body.truncated = true;
   assert.match(runCli("plan-next.mjs", ["prepare"], [cut, ...later], { env }).out, /skip=false/, "잘린 목록은 못 읽은 것으로 봄");
-  // 최근 100개 밖의 오래된 실패 알림도 라벨로 읽어 비교하고, 그 읽기가 실패하면 쉬지 않는다
-  const alarm = (status, body) => ({ method: "GET", path: "^/issues$", query: "labels=orch%3Ahealth", status, body });
-  const before = runCli("plan-next.mjs", ["prepare"], [docs("h1"), alarm(200, [{ number: 2, title: "[health] x", state: "open", labels: [], body: "🔴 배포 실패" }]), ...later], { env });
-  assert.match(before.out, /skip=false/, "목록 밖 알림에 새 실패");
-  assert.match(runCli("plan-next.mjs", ["prepare"], [docs("h1"), alarm(404, {}), ...later], { env }).out, /실패 알림\(orch:health\) 읽기 실패[\s\S]*skip=false/);
+  // 최근 만든 100개 밖의 것: 오래된 실패 알림은 라벨로, 방금 닫힌 오래된 계획·PR은 최근 닫힌 목록으로 읽고, 못 읽으면 쉬지 않는다
+  const next = (query, status, body, h = human) => runCli("plan-next.mjs", ["prepare"], [docs("h1"), { method: "GET", path: "^/issues$", query, status, body }, ...planNextRoutes(h).map((r) => (r.path.includes("heads/main") ? later.find((x) => x.path === r.path) : r))], { env }).out;
+  assert.match(next("labels=orch%3Ahealth", 200, []), /skip: 할 일 없음으로 끝난 뒤/);
+  assert.match(next("labels=orch%3Ahealth", 200, [{ number: 2, title: "[health] x", state: "open", labels: [], body: "🔴 배포 실패" }]), /skip=false/);
+  assert.match(next("labels=orch%3Ahealth", 404, {}), /실패 알림\(orch:health\) 읽기 실패[\s\S]*skip=false/);
+  assert.match(next("state=closed&sort=updated", 404, {}), /최근 닫힌 목록 읽기 실패[\s\S]*skip=false/);
+  assert.match(next("state=closed&sort=updated", 200, [{ number: 3, title: "[plan] 오래된 계획", state: "closed", closed_at: "2026-12-23T01:00:00Z", labels: [], body: "" }]), /skip=false/);
 });
 
 test("2.200.0 plan-next: AI가 쓰는 사이 고를 자리가 바뀌거나 사람이 할 일을 체크하면 다음 차례에 다시 보고, main만 바뀌었으면 쉰다", () => {

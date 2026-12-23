@@ -351,9 +351,8 @@ test("2.200.0 [토큰] 할 일 없음 뒤 고를 자리가 그대로면 main이 
     sourceKey(docs.map((d) => (d.path === "PM_HANDOFF.md" ? { ...d, sha: "h2" } : d)), [plan]),
     sourceKey(docs.map((d) => (d.path === "roadmap.json" ? { ...d, sha: "r2" } : d)), [plan]),
     sourceKey(docs, [plan, { ...plan, number: 2, closed_at: "2026-12-11T00:00:00Z" }]),
-    sourceKey(docs, [plan, { number: 3, title: "[deploy] 실패", state: "open", labels: [], body: "" }]),
   ];
-  assert.equal(new Set([key, ...changed]).size, 5);
+  assert.equal(new Set([key, ...changed]).size, 4);
   for (const source of changed) assert.equal(run({}, { source }).skip, false);
   // 모르면 쉬지 않음(예전처럼): 문서를 못 읽음, 옛 기록, 깨진·미래 시각
   assert.equal(sourceKey(undefined, [plan]), null);
@@ -378,25 +377,23 @@ test("2.200.0 [토큰] 할 일 없음 뒤 고를 자리가 그대로면 main이 
   assert.equal(run({ reason: "PR #12가 고치는 중" }, { issues: closed(NOW - 2 * 3600_000) }).skip, true, "그 전에 닫힌 것은 상관없음");
   assert.equal(run({ reason: "PR #12가 고치는 중", seenAt: new Date(NOW - 3 * 3600_000).toISOString() }, { issues: closed(NOW - 2 * 3600_000) }).skip, false, "AI가 보고 있는 사이 닫힌 것은 다시 봄");
   assert.equal(run({ reason: "PR #12가 고치는 중" }, { issues: [pr({ state: "open", closed_at: null })] }).skip, true);
+  assert.equal(run({ reason: "PR #12가 고치는 중" }, { issues: [] }).skip, false, "읽은 목록에 없는 번호는 닫혔는지 모르므로 다시 봄");
 });
 
-test("2.200.0 [토큰] 이미 열린 실패 알림에 다른 실패가 더해지면 다시 보고, 시각·횟수만 바뀐 것은 그대로로 본다", () => {
+test("2.200.0 [토큰] 고칠 실패 알림이 열려 있으면 쉬지 않고, 늘 열린 카나리 기록은 실패한 커밋이 늘 때만 다시 본다", () => {
   const docs = [{ path: "PM_HANDOFF.md", sha: "h1" }];
-  const health = (red, at = "16:31", min = 18) => ({ number: 653, title: "[health] 매일 건강검진", state: "open", labels: [{ name: "orch:health" }], body: `마지막 점검: 2026-12-23 ${at} KST\n**전체: 🔴 고칠 것 있음**\n| 허브 | ${red.map((x) => `🔴 ${x}(${min}분째)`).join("<br>")}<br>🟡 막힌 호출 ${min}번 |` });
   const key = (...list) => sourceKey(docs, [], list);
-  const one = key(health(["순찰 멈춤 #12 "]));
-  assert.equal(key(health(["순찰 멈춤 #12 "], "19:31", 198)), one, "점검 시각·분·횟수만 바뀜");
-  assert.notEqual(key(health(["순찰 멈춤 #12 ", "배포 실패 "])), one, "다른 실패가 더해짐");
-  assert.notEqual(key(health(["순찰 멈춤 #13 "])), one, "가리키는 번호가 바뀜");
-  const canary = (failed, passed) => ({ number: 473, title: "엔진 카나리 기록", state: "open", labels: [{ name: "orch:canary" }], body: `기록\n<!-- orch-canary:v1 {"failed":${JSON.stringify(failed)},"passed":"${passed}"} -->` });
+  const alarm = (o) => ({ number: 667, title: "[deploy] x", state: "open", labels: [], body: "빌드 확인 안 됨", ...o });
+  assert.ok(key());
+  // 새 실패가 본문·댓글·링크 어디로 더해져도 놓치지 않게, 열려 있기만 하면 모름(null)
+  for (const o of [{}, { title: "x", labels: [{ name: "orch:deploy" }] }, { title: "[health] 매일 건강검진", body: "**전체: 🔴**" }, { title: "[canary] x", body: "실패" }]) assert.equal(key(alarm(o)), null, JSON.stringify(o));
+  // 고칠 실패가 아닌 것: 닫힘, 사진 확인만 기다리는 건강검진
+  for (const o of [{ state: "closed" }, { title: "[health] x", body: "<!-- orch-health:screen-only -->\n🔴 사진" }]) assert.equal(key(alarm(o)), key(), JSON.stringify(o));
+  const canary = (failed, passed) => ({ number: 473, title: "엔진 카나리 기록", state: "open", labels: [{ name: "orch:canary" }], body: `기록\n\n<!-- orch-canary:v1 {"failed":${JSON.stringify(failed)},"passed":"${passed}"} -->` });
+  assert.ok(key(canary(["a1"], "p1")));
   assert.equal(key(canary(["a1"], "p1")), key(canary(["a1"], "p2")), "통과 기록만 바뀜");
   assert.notEqual(key(canary(["a1"], "p1")), key(canary(["a1", "b2"], "p1")), "새 커밋이 실패");
-  const deploy = (body) => ({ number: 667, title: "[deploy] x", state: "open", labels: [], body });
-  assert.notEqual(key(deploy("빌드 확인 안 됨")), key(deploy("로그인 화면 오류")));
-  // 다섯 개가 넘어도 모두 보고, 목록 순서는 상관없음. 못 읽었으면 모름
-  const many = [1, 2, 3, 4, 5, 6].map((n) => ({ ...deploy("x"), number: n }));
-  assert.notEqual(key(...many), key(...many.slice(0, 5)));
-  assert.equal(key(...many), key(...[...many].reverse()));
+  assert.equal(key(canary([], "p1"), alarm({})), null);
   assert.equal(sourceKey(docs, [], null), null);
 });
 

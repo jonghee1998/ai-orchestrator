@@ -58,7 +58,7 @@ export function gate({ auto, issues, human, mainSha, nowMs = Date.now(), dailyCa
   // 2.95.3: 작은 검수 지적만 남았다고 본 뒤에는 main 이 바뀌어도 MINOR_REST_H 시간 쉰다(PM PR 이 합쳐질 때마다 다시 분석하며 토큰을 쓰지 않게).
   if (st?.none && String(st.reason ?? "").split("\n")[0].includes(MINOR_ONLY_NONE) && st.at && nowMs - Date.parse(st.at) < MINOR_REST_H * 3600_000)
     return { skip: true, reason: `작은 검수 지적만 남아 쉬는 중 — ${MINOR_REST_H}시간마다 다시 봄(사람이 쓴 계획은 그대로 시작)` };
-  if (restsOnSameSource(st, { source, human, issues, nowMs })) return { skip: true, reason: `할 일 없음으로 끝난 뒤 고를 자리(로드맵·인수인계·끝난 계획·실패 알림)가 그대로 — ${MINOR_REST_H}시간마다 다시 봄` };
+  if (restsOnSameSource(st, { source, human, issues, nowMs })) return { skip: true, reason: `할 일 없음으로 끝난 뒤 고를 자리(로드맵·인수인계·끝난 계획)가 그대로 — ${MINOR_REST_H}시간마다 다시 봄` };
   if (st?.failAt && nowMs - Date.parse(st.failAt) < failCoolMin(st.failCount) * 60_000)
     return { skip: true, reason: `${failCoolMin(st.failCount)}분 안에 계획 작성이 실패함(${st.failCount ?? 1}번째) — 잠시 뒤 다시` };
   return { skip: false, parked: parked.map(parkedInfo), claude: w.claude };
@@ -68,7 +68,8 @@ export function gate({ auto, issues, human, mainSha, nowMs = Date.now(), dailyCa
  * 2.200.0 [토큰]: 다음 계획을 고를 자리의 지문 — 로드맵·인수인계 파일, 끝난 계획, 열린 실패 알림. 모르면 null(쉬지 않음).
  * 전에는 '할 일 없음' 뒤에도 main이 한 번 바뀔 때마다 처음부터 다시 읽었다: 12-23 허브는 엔진 PR이 합쳐질 때마다 5시간에 6번(한 번 약 $1.5) 돌아 매번 같은 답이었다.
  * @param docs GET /git/trees/{main}:docs 의 tree 배열
- * @param failures 열린 실패 알림 Issue 원본(readFailures). 알림 하나가 오래 열려 있으며 본문만 바뀌므로(건강검진 #653) 번호와 함께 무엇이 실패인지도 본다.
+ * @param failures 열린 실패 알림 Issue 원본(readFailures). 고칠 실패가 열려 있으면 null(쉬지 않음) — 새 실패가 본문·댓글 어디로 더해지는지는 알림마다 달라서
+ *   글을 비교하면 놓친다(#918 검수 지적). 늘 열려 있는 카나리 기록은 실패한 커밋 목록만 본다.
  */
 export const SOURCE_DOCS = ["PM_HANDOFF.md", "roadmap.json"];
 export function sourceKey(docs, issues, failures = issues) {
@@ -77,15 +78,20 @@ export function sourceKey(docs, issues, failures = issues) {
   if (files.every((x) => x.endsWith(":-"))) return null;
   const real = issues.filter((i) => i && !i.pull_request);
   const closed = real.filter((i) => i.state === "closed" && /^\[plan\]/.test(String(i.title ?? ""))).map((i) => String(i.closed_at ?? "")).sort().at(-1) ?? "";
-  const fails = openFailures(failures).map((i) => `${i.number}:${failureMark(i.body)}`).sort();
+  const fails = openFailures(failures).map((i) => CANARY_LOG_RE.exec(String(i.body ?? ""))?.[1] ?? null).sort();
+  if (fails.includes(null)) return null;
   return crypto.createHash("sha256").update(JSON.stringify([files, closed, fails])).digest("hex").slice(0, 16);
 }
 /** '할 일 없음' 뒤 고를 자리가 그대로면 MINOR_REST_H 시간 쉰다. 다른 run·PR과 겹쳐서 없던 것이거나 사람이 할 일을 체크했으면 쉬지 않는다. */
 export function restsOnSameSource(st, { source, human, issues = [], nowMs }) {
   if (!st?.none || !source || st.source !== source) return false;
-  // 겹쳐서 없던 것이면 그 run·PR이 끝날 때 할 수 있다: 이유에 적힌 번호가 그 뒤 닫혔으면 다시 보고, 번호 없이 '겹침'만 있으면 쉬지 않는다
+  // 겹쳐서 없던 것이면 그 run·PR이 끝날 때 할 수 있다: 이유에 적힌 번호가 그 뒤 닫혔으면 다시 보고, '겹침'이면 쉬지 않는다
   const { overlap, refs } = st.refs ? st : reasonClues(st.reason);
-  if (overlap || issues.some((i) => refs.includes(i?.number) && Date.parse(i.closed_at ?? "") > Date.parse(st.seenAt ?? st.at))) return false;
+  if (overlap) return false;
+  for (const n of refs) {   // 읽은 목록에 없는 번호는 닫혔는지 모르므로 쉬지 않는다
+    const i = issues.find((x) => x?.number === n);
+    if (!i || Date.parse(i.closed_at ?? "") > Date.parse(st.seenAt ?? st.at)) return false;
+  }
   const age = nowMs - Date.parse(st.at ?? "");
   if (!(age >= 0 && age < MINOR_REST_H * 3600_000)) return false;
   // 그때 열려 있던 할 일이 하나라도 체크되거나 사라졌으면 다시 본다. 수로 세면 하나를 체크하고 하나를 새로 적었을 때 놓친다(#918 검수 지적)
@@ -167,12 +173,8 @@ export const FAILURE_FIRST_RULE = "- **실패 알림 먼저(2.105.0)**: 아래 '
 /** 열린 실패 알림 Issue(라벨 orch:deploy·orch:health·orch:canary 또는 제목 [deploy]·[health]·[canary]). PR·닫힌 것 제외, 최대 5개. */
 export const FAILURE_LABELS = ["orch:deploy", "orch:health", "orch:canary"];
 const FAILURE_TITLE_RE = /^\[(deploy|health|canary)\]/i;
-/** 알림 본문에서 '무엇이 실패인가'만. 점검 때마다 바뀌는 시각·횟수·분은 뺀다: 🔴 항목이 있으면 그것만, 카나리 기록이면 실패한 커밋만, 아니면 본문 글. */
-export function failureMark(body) {
-  const text = String(body ?? ""), red = text.split(/\n|<br\s*\/?>/).filter((x) => x.includes("🔴"));
-  const failed = /"failed":\[[^\]]*\]/.exec(text)?.[0];
-  return red.length ? red.join("\n").replace(/(?<![#\d])\d+/g, "") : failed ?? text.replace(/(?<![#\d])\d+/g, "");
-}
+/** scripts/canary.mjs의 기록 Issue(늘 열려 있음)에서 실패한 커밋 목록. */
+const CANARY_LOG_RE = /<!-- orch-canary:v1 [^\n]*?"failed":(\[[^\]]*\])/;
 export function failureIssueInfo(issues) {
   return openFailures(issues)
     .slice(0, 5)
@@ -374,12 +376,15 @@ const setOutput = outputWriter("plan-next");   // 2.152.0: GitHub 출력 쓰기�
 async function context() {
   const gh = client(env.BOT_PAT, env.GITHUB_REPOSITORY);
   const issues = await gh.get("/issues?state=all&sort=created&direction=desc&per_page=100");
-  const { failures, ok } = await readFailures(gh, issues);
+  // 2.200.0: 오래전에 만든 계획·PR이 방금 닫힌 것도 보게, 최근에 바뀐 닫힌 것도 읽어 더한다(못 읽으면 쉬지 않음)
+  let ok = true;
+  try { const have = new Set(issues.map((i) => i?.number)); issues.push(...(await gh.get("/issues?state=closed&sort=updated&direction=desc&per_page=100")).filter((i) => !have.has(i?.number))); } catch (e) { ok = false; console.log(`[plan-next] 최근 닫힌 목록 읽기 실패 (${e?.status ?? "오류"})`); }
+  const alarms = await readFailures(gh, issues), { failures } = alarms;
   const human = (await gh.all(`/issues?labels=${encodeURIComponent(HUMAN_LABEL)}&state=open`)).find((i) => !i.pull_request) ?? null;
   const main = await gh.get("/git/ref/heads/main");
   const mainSha = main.object.sha;
   let source = null;   // 못 읽으면 null → 예전처럼 main이 바뀌면 다시 본다
-  try { const docs = await gh.get(`/git/trees/${mainSha}:docs`); source = docs?.truncated || !ok ? null : sourceKey(docs?.tree, issues, failures); } catch (e) { console.log(`[plan-next] docs 목록 읽기 실패 (${e?.status ?? "오류"})`); }
+  try { const docs = await gh.get(`/git/trees/${mainSha}:docs`); source = docs?.truncated || !ok || !alarms.ok ? null : sourceKey(docs?.tree, issues, failures); } catch (e) { console.log(`[plan-next] docs 목록 읽기 실패 (${e?.status ?? "오류"})`); }
   return { gh, issues, human, mainSha, source, failures };
 }
 /** 2.105.0: 열린 실패 알림 — 최근 100개 목록 밖의 오래된 알림도 놓치지 않게 라벨로도 읽는다(읽기 실패는 최근 목록만으로, 로그에 남김. ok:false면 쉬지 않음). */
