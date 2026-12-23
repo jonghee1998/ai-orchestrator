@@ -137,6 +137,10 @@ test("2.218.0 API 호출 수: 다시 시도까지 모두 세고 토큰 종류별
   await gh.graphql("q", {});
   assert.equal(counter.line(), "[github] API 호출 4번 — core/5000: 2번, 남은 몫 89 · core/1000: 1번, 남은 몫 7 · graphql/5000: 1번, 남은 몫 4999");
   assert.doesNotMatch(counter.line(), /secret|private/);
+  // [되풀이·경계] 남은 몫 0은 0으로, 다음 응답에 머리글이 없으면(값→null) 다른 칸으로 세고 앞 값은 그대로
+  const seq = apiCounter();
+  seq.add(new Headers(h(5000, 3))); seq.add(new Headers(h(5000, 0))); seq.add(new Headers({ "x-ratelimit-limit": "5000" }));
+  assert.equal(seq.line(), "[github] API 호출 3번 — core/5000: 3번, 남은 몫 0");
   // [없음] 머리글이 없거나 이상해도 세기만 하고 멈추지 않음
   const odd = apiCounter();
   odd.add(null); odd.add(new Headers({ "x-ratelimit-limit": "abc", "x-ratelimit-resource": "<b>" }));
