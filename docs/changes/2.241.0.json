@@ -2,16 +2,15 @@
   "version": "2.241.0",
   "date": "2026-12-24",
   "engine": true,
-  "title": "Claude 한도가 풀리면 모든 일을 바로 이어 가기 (엔진 2.241.0)",
+  "title": "Claude 한도가 풀리면 엔진 고침 검수와 계획 쓰기도 바로 이어 가기 (엔진 2.241.0)",
   "items": [
     "계기: 12-24 06:10에 Claude 5시간 한도가 풀렸는데, 멈춰 있던 퀀트 계획 #748과 엔진 고침 #976은 다음 정기 순찰(20분마다)을 기다렸어요.",
-    "원인 하나: 구현·수정·단계 검수만 풀리는 시각을 저장소에 적어 두고, 엔진 고침 검수·계획 쓰기·계획 고치기·계획 감사는 적지 않았어요. 이제 Claude를 부르는 모든 단계가 끝날 때 한 곳에서 적어요.",
+    "원인 하나: 구현·수정·단계 검수만 풀리는 시각을 저장소에 적어 두고, 다른 Claude 단계는 적지 않았어요. 이제 Claude를 부르는 모든 단계가 끝날 때 한 곳에서 적어요.",
     "원인 둘: 퀀트에는 하루 뒤까지로 적힌 옛 기록이 남아, 더 이른 새 한도가 적히지 못했어요. 언제 걸렸는지 없는 옛 기록은 이제 새 기록으로 바꿔요.",
-    "계획 감사가 한도에 걸리면 2시간 뒤 계획을 닫고 새로 썼고, 계획 고치기는 한도 중에 다시 부르는 횟수를 다 써서 풀린 뒤에도 30~110분을 더 기다릴 수 있었어요. 이제 풀릴 때까지 그대로 두었다가 풀리면 같은 일을 이어서 해요.",
-    "이제 풀린 시각 1분 뒤에 그 저장소를 바로 깨워요.",
+    "이제 풀린 시각 1분 뒤에 그 저장소의 순찰을 깨워 엔진 고침 검수와 계획 쓰기를 이어 가요. 한도로 끝난 계획 감사·고치기를 다시 부르는 규칙은 그대로예요.",
     "재발 방지: 옛 기록이 있을 때·같은 한도가 되풀이될 때·기록을 못 읽을 때를 시험해요. 새 Claude 단계가 이 기록을 빠뜨리면 기존 시험이 막아요."
   ],
-  "dev": "weekly-record.mjs recordLimit: 실행 기록의 limitUntil → 라벨 orch:claude-limit(BOT_PAT). core.claudeMemoNeedsUpdate: since 없는 메모는 새 한도와 시각이 다르면 바꿈. main.mjs rememberClaudeLimit은 그대로(같은 시각이면 안 씀). plan-limit.mjs: 한도로 끝난 plan-review·plan-revise가 orch-plan-limit 표시를 남기고(ERROR 판정 대신), reconcile.stalePlan({limit})이 풀릴 때까지 기다렸다 횟수와 상관없이 다시 부름.",
+  "dev": "weekly-record.mjs recordLimit: 실행 기록의 limitUntil → 라벨 orch:claude-limit(BOT_PAT). core.claudeMemoNeedsUpdate: since 없는 메모는 새 한도와 시각이 다르면 바꿈. main.mjs rememberClaudeLimit은 그대로(같은 시각이면 안 씀).",
   "docs": [
     "docs/ORCH_MANUAL.md"
   ]

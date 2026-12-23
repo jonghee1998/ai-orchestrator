@@ -26,7 +26,6 @@ import { checkSetup, ENGINE_LABELS, HUB } from "./setup-check.mjs";
 import { noteBlock, nextBlocks, reasonKey, openAlert, ALERT_LABEL, alertSettled, SETTLED_NOTE } from "./repeat-guard.mjs";
 import { PLAN_MARK as AUTO_PLAN_MARK } from "./plan-next.mjs";
 import { nearlyDone, prewritten, baseLost } from "./prewrite.mjs";
-import { planLimit } from "./plan-limit.mjs";
 import { catchUpRunBranch } from "./run-catchup.mjs";
 import { previousReviews, planHash, autoNext, capAfter, MAX_ROUNDS } from "./plan-review.mjs";
 import { readTestSwitches, fakeLimitTranscript, swapModelArgs, swapModel, handoffOn } from "./test-switches.mjs";
@@ -2416,11 +2415,8 @@ async function stalePlans() {
     // 2.156.0: 120분 전이면 마지막 감사·수정 실행이 실패·건너뜀인지 실행 목록에서 본다(그때만 읽음). 못 읽으면 120분 규칙대로.
     const runs = R.minutesSince(issue.updated_at) < R.TIMERS.planIdleMin
       ? await planRuns(issue).catch((e) => (log(`G7 #${issue.number}: plan run list read failed: ${e.message}`), [])) : [];
-    // 2.241.0: 한도로 끝난 감사·고치기. 주간 한도가 일찍 풀렸으면(limitLiftedEarly) 적힌 시각을 기다리지 않는다
-    const lim = planLimit(comments, OWNER);
-    const limit = lim && C.limitLiftedEarly(lim, WEEK_READING) ? { ...lim, until: now() } : lim;
     const a = R.stalePlan({
-      limit, auto: SW().auto, issue, owner: OWNER, autoMark: AUTO_PLAN_MARK, reviews,
+      auto: SW().auto, issue, owner: OWNER, autoMark: AUTO_PLAN_MARK, reviews,
       retries: R.staleRetries(comments, OWNER),   // G7 댓글은 소유자 토큰(gh())으로 단다
       hash: plan ? planHash(plan) : null,
       next: last && ["OK", "REVISE"].includes(last.verdict) ? autoNext({ review: last, round: last.round, auto: true, plan }) : null,   // 실패한 감사(ERROR)는 판정이 아님 — plan-review 실행처럼 next 없음
@@ -2444,9 +2440,7 @@ async function stalePlans() {
     }
     const what = { review: "감사를 다시 부릅니다", revise: "수정(plan-revise)을 다시 부릅니다", go: "시작(`orch:go`)을 붙입니다" }[a.act];
     // 2.156.0: 빠른 다시 부르기는 따로 표시(G7 횟수 PLAN_RETRY_MAX에 넣지 않음, 하루 PLAN_QUICK_MAX번까지).
-    await gh().post(`/issues/${n}/comments`, { body: a.limited
-      ? `${R.PLAN_LIMIT_RETRY_MARK}\n🔁 순찰(G7): Claude 사용량 한도가 풀려 ${what}.`
-      : a.quick
+    await gh().post(`/issues/${n}/comments`, { body: a.quick
       ? `${R.PLAN_QUICK_MARK}\n🔁 순찰(G7): ${a.reason} — ${R.TIMERS.planIdleMin}분을 기다리지 않고 ${what} (빠른 다시 부르기 ${a.quick}/${R.PLAN_QUICK_MAX}).`
       : `${R.STALE_PLAN_MARK}\n🔁 순찰(G7): ${a.reason} — ${what}.` });
     if (a.act === "review") await ro().post("/actions/workflows/plan-review.yml/dispatches", { ref: "main", inputs: { issue: String(n) } });

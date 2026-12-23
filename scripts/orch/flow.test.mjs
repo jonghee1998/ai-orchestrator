@@ -6149,39 +6149,6 @@ test("G7 빠른 다시 부르기 (2.156.0): 감사가 건너뜀(성공으로 끝
   });
 });
 
-test("2.241.0 [경로]·[순서] 순찰: 계획 감사가 Claude 한도로 끝나면 풀릴 때까지 그대로 두고, 풀린 뒤 한 번 다시 부름. 주간 한도가 일찍 풀리면 바로", async () => {
-  const { planLimitComment } = await import("./plan-limit.mjs");
-  await withSwitches({ ORCH_AUTO: "on" }, async () => {
-    closeOthers();
-    const BOT = { login: "github-actions[bot]", id: 41898282, type: "Bot" }, mins = (m) => new Date(Date.now() - m * 60000).toISOString();
-    const issue = db.newIssue(`${AUTO_PLAN}\n${plan(3)}`, OWNER, { title: "[plan] 감사가 한도에 걸린 계획", updated_at: mins(200) }), n = issue.number;
-    db.planRuns = [{ display_title: `plan-review #${n}`, status: "completed", conclusion: "success", created_at: mins(200) }];
-    const before = db.planReviews?.length ?? 0, nexts = db.nexts ?? 0;
-    db.addComment(n, planLimitComment("review", mins(-60)), BOT);
-    issue.updated_at = mins(200);
-    await fire("schedule", {});
-    assert.equal(db.planReviews?.length ?? 0, before, "한도 중에는 부르지 않음");
-    assert.deepEqual([db.issues[n].state, db.nexts ?? 0], ["open", nexts], "닫거나 새 계획을 부르지 않음");
-    db.comments[n].at(-1).body = planLimitComment("review", mins(1));
-    issue.updated_at = mins(16);
-    await fire("schedule", {});
-    assert.deepEqual(db.planReviews.slice(before), [{ issue: String(n) }], "풀리면 감사를 다시 부름");
-    assert.ok(db.comments[n].at(-1).body.startsWith(R.PLAN_LIMIT_RETRY_MARK));
-    issue.updated_at = mins(1);
-    await fire("schedule", {});
-    assert.equal(db.planReviews.length, before + 1, "다음 순찰이 또 부르지 않음");
-    // 주간 한도가 일찍 풀림(그 뒤 기록이 100% 아래) → 적힌 시각을 기다리지 않음
-    db.addComment(n, planLimitComment("review", mins(-60 * 40)), BOT);
-    db.comments[n].at(-1).created_at = mins(120);
-    issue.updated_at = mins(120);
-    setWeekReadingForTest({ pct: 3, checkedAt: mins(10), resetsAt: mins(-60 * 40) });
-    try { await fire("schedule", {}); } finally { setWeekReadingForTest(null); }
-    assert.equal(db.planReviews.length, before + 2);
-    issue.state = "closed";
-    db.planRuns = [];
-  });
-});
-
 // 2.156.0 퀀트 #633(지적 06:09:51 → CI 끝 06:17:17, 7.7분)·#612(4.3분): 최종 PR CI가 도는 중이면 검수 FAIL을 보지 않고 기다렸다.
 // 스텝 PR은 2.99.0부터 CI를 기다리지 않고 바로 고친다(core.decide) — 최종 PR도 같은 규칙. 검수 PASS면 지금처럼 CI를 기다린다.
 async function finalizingRun(c) {
