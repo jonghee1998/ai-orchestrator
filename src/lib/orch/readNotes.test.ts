@@ -144,13 +144,42 @@ test("readNotes: phaseHeadText 네 경우와 phaseUpcomingText", () => {
   assert.equal(phaseUpcomingText(ERRS.ideas), "예정");
 });
 
-test("readNotes: 문서 버전", () => {
+// 숫자별 비교: a<b면 음수
+const cmpVer = (a: string, b: string) => {
+  const x = a.split(".").map(Number);
+  const y = b.split(".").map(Number);
+  for (let i = 0; i < 3; i++) if (x[i] !== y[i]) return x[i] - y[i];
+  return 0;
+};
+const handoffOk = (handoff: string, thisItem: string) => cmpVer(handoff, thisItem) >= 0;
+
+test("readNotes: 문서 버전 — 뒤의 버전 올림에 깨지지 않음", () => {
+  // 같은 버전·뒤로 올림은 통과, 앞은 실패, 두 자리 이상 숫자는 숫자로 비교
+  for (const later of ["2.193.1", "2.194.0", "2.200.0", "3.0.0"]) assert.ok(handoffOk(later, "2.193.1"), later);
+  for (const earlier of ["2.193.0", "2.9.0", "1.999.9"]) assert.ok(!handoffOk(earlier, "2.193.1"), earlier);
   const read = (p: string) => fs.readFileSync(path.join(process.cwd(), p), "utf8");
   const handoff = read("docs/PM_HANDOFF.md").match(/^- 상황판 v(\d+\.\d+\.\d+)/m);
   assert.ok(handoff, "PM_HANDOFF에 '- 상황판 v' 줄이 없음");
   const note = PATCH_NOTES.find((n) => n.items.some((t) => t.includes("고친 것 4(화면): 프로젝트 카드")));
   assert.ok(note, "이번 패치노트 항목이 없음");
-  assert.equal(handoff[1], note.version);
+  assert.ok(handoffOk(handoff[1], note.version), `핸드오프 ${handoff[1]} < 이번 항목 ${note.version}`);
+  assert.ok(PATCH_NOTES.some((n) => n.version === handoff[1]), `PATCH_NOTES에 ${handoff[1]} 없음`);
+});
+
+test("readNotes: PM_HANDOFF 줄의 오류 필드·테스트 파일", () => {
+  const line = fs.readFileSync(path.join(process.cwd(), "docs/PM_HANDOFF.md"), "utf8").split("\n").find((l) => l.includes("상황판 2.193.1:"));
+  assert.ok(line, "이번 항목 줄이 없음");
+  for (const f of ["aiJobsError", "usageError", "retroError"]) assert.ok(line.includes(f), f);
+  // 기존부터 있던 필드를 '새로 더한 셋'으로 적지 않는다(셋 묶음 괄호 안에 없음)
+  assert.ok(!/오류 필드 셋\([^)]*(runsError|plansError|ideasError)/.test(line), "기존 필드를 새 셋으로 적음");
+  for (const f of ["readNotes.test.ts", "lanes.test.ts", "agents.lanes.test.ts", "github.test.ts"]) {
+    assert.ok(line.includes(f), f);
+    assert.ok(fs.existsSync(path.join(process.cwd(), "src/lib/orch", f)), `${f} 파일 없음`);
+  }
+});
+
+test("readNotes: 문서 표 — 프로젝트 행", () => {
+  const read = (p: string) => fs.readFileSync(path.join(process.cwd(), p), "utf8");
   const row = read("docs/ORCH_MANUAL.md").split("\n").filter((l) => l.startsWith("| 프로젝트 |"));
   assert.equal(row.length, 1);
   for (const t of ["남은 할 일 확인 불가", "단계 확인 불가"]) assert.ok(row[0].includes(t), t);
