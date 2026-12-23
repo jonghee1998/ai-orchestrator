@@ -6,6 +6,7 @@
 // - 열린 엔진 밖 PR에는 orch:pm을 붙여 pm-merge 규칙(재발 방지·CI·검수·화면 시안)을 따르게 하고, 이미 반영된 것은 알림에 남긴다.
 import { filesHitGlobs } from "./tool-guide.mjs";
 import { TIMERS } from "./reconcile.mjs";
+import { FILES_CUT } from "./screen-gate.mjs";
 
 export const OUTSIDE_LABEL = "orch:outside";
 export const OUTSIDE_MARK = "<!-- orch-outside-work:v1 -->";
@@ -51,7 +52,7 @@ export const noticeOld = (issue, nowMs = Date.now()) => nowMs - Date.parse(issue
 
 export function outsideLine(pr, uiFiles = []) {
   const how = pr.state === "open" ? "열림 → orch:pm을 붙여 엔진 규칙(검수·CI·화면 시안)으로 돌림" : `반영됨 ${String(pr.merged_at ?? "").slice(0, 16).replace("T", " ")}Z — 엔진 검수·화면 시안 없이 들어감`;
-  const ui = uiFiles.length ? ` · 화면 파일 ${uiFiles.length}개(${uiFiles.slice(0, 3).map((f) => `\`${f}\``).join(", ")}${uiFiles.length > 3 ? " …" : ""})` : "";
+  const ui = uiFiles[0] === FILES_CUT ? ` · 화면 파일 ${FILES_CUT}` : uiFiles.length ? ` · 화면 파일 ${uiFiles.length}개(${uiFiles.slice(0, 3).map((f) => `\`${f}\``).join(", ")}${uiFiles.length > 3 ? " …" : ""})` : "";
   return `- #${pr.number} ${String(pr.title ?? "").replace(/\s+/g, " ").slice(0, 80)} — 갈래 \`${pr.head?.ref ?? "?"}\` · ${how}${ui}`;
 }
 

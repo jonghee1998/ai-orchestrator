@@ -74,7 +74,7 @@ export interface OrchRun {
   held: string | null;
   /**
    * 사진 확인 대기(엔진 core.waitingScreenOnly: finalizing + screenAskFp): "ask" = orch:screen-ok 라벨 없음, "labeled" = 있음, null = 아님.
-   * 한계: 엔진은 최종 PR 파일 목록을 못 읽어 지문이 없으면 확인 부탁 댓글만 남기고 screenAskFp는 저장하지 않으므로(main.mjs askScreen) 그때는 엔진처럼 상황판도 '사진 확인 대기'로 보지 않는다.
+   * 엔진은 부탁 댓글과 screenAskFp를 늘 함께 남긴다(최종 PR 파일 목록을 못 읽으면 묻지 않고 다음 순찰로, main.mjs askScreen).
    * 엔진이 라벨을 떼지 않아 "labeled"가 앞 부탁 때 붙은 것인지 이번 확인인지는 알 수 없다 — 그래서 "labeled"도 확인 끝으로 치지 않는다.
    */
   screenWait?: "ask" | "labeled" | null;
