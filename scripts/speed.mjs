@@ -17,7 +17,7 @@ import fs from "node:fs";
 import { pathToFileURL } from "node:url";
 import { client } from "./orch/github.mjs";
 import { deniedCount } from "./health.mjs";
-import { engineLogComments, LOG_MARK } from "./orch/core.mjs";   // 2.157.0 믿는 작성자 기록만(주간 회고와 같은 거름)
+import { engineLogComments, isActionsBot, LOG_MARK } from "./orch/core.mjs";   // 2.157.0 믿는 작성자 기록만(주간 회고와 같은 거름)
 import { isCiFailText, VERIFY_FAIL_LINE_RE } from "./orch/log-kinds.mjs";   // 2.157.0 진행 기록 문구 한 장부
 import { previousReviews } from "./orch/plan-review.mjs";   // 2.157.0 감사 판정과 같은 기준(Actions 봇 감사 기록만)
 import { writeMarker, readMarker, planState } from "./orch/markers.mjs";   // 2.159.0 표식 한 곳
@@ -359,10 +359,10 @@ export function tokenCost(r) {
   return Math.round(((r.input * p.in + r.output * p.out + r.cacheRead * p.cr + (r.cacheWrite - w1h) * p.cw + w1h * p.cw1h) / 1e6) * 100) / 100;
 }
 
-/** 한 저장소의 기간 안 토큰 기록. 아티팩트 목록은 새것부터라 기간보다 오래된 것이 나오면 멈춘다(최대 10쪽). */
+/** 한 저장소의 기간 안 토큰 기록. 아티팩트 목록은 새것부터라 기간보다 오래된 것이 나오면 멈춘다(최대 30쪽 — 놓친 날을 3일까지 채우므로). 다 못 읽으면 실패로 알려 모자란 합을 평소 값으로 쌓지 않는다. */
 export async function collectTokens(gh, repo, sinceMs, untilMs) {
   const out = [];
-  for (let page = 1; page <= 10; page++) {
+  for (let page = 1; page <= 30; page++) {
     const data = await gh.get(`/repos/${repo}/actions/artifacts?per_page=100&page=${page}`, { allow404: true });
     const items = data?.artifacts ?? [];
     let older = false;
@@ -373,9 +373,9 @@ export async function collectTokens(gh, repo, sinceMs, untilMs) {
       const r = parseTokenArtifact(a.name);
       if (r) out.push({ ...r, repo, run: a.workflow_run?.id ?? null, at: a.created_at, cost: tokenCost(r) });
     }
-    if (older || items.length < 100) break;
+    if (older || items.length < 100) return out;
   }
-  return out;
+  throw new Error("토큰 기록이 3000개를 넘어 기간 앞쪽을 못 읽음");
 }
 
 /** 저장소 × 역할 × 모델 묶음 → { n, cost, input, output, cacheRead, cacheWrite }, 큰 실행 경고. */
@@ -410,11 +410,12 @@ export function dayWarning(total, prevTotals) {
 }
 
 export function tokenTable(ts, warn = null) {
-  if (!ts.runs) return "- 토큰: 이 기간 기록 없음(엔진 2.90.0부터 쌓임)";
+  if (!ts.runs && !ts.partial) return "- 토큰: 이 기간 기록 없음(엔진 2.90.0부터 쌓임)";
   const head = "| 저장소 | 역할 | 모델 | 실행 | 환산 $ | 캐시 읽기 |\n|---|---|---|---|---|---|";
   const rows = ts.rows.slice(0, 15).map((r) => `| ${r.repo} | ${r.role} | ${r.fam} | ${r.n} | ${r.cost} | ${Math.round(r.cacheRead / 1000)}k |`);
   const lines = [`합계 환산 $${ts.total} (실행 ${ts.runs}번, API 값으로 바꾼 비교용)${ts.implOpusShare != null ? ` · 구현 중 Opus ${ts.implOpusShare}%` : ""}`];
   if (warn) lines.push(warn);
+  if (ts.partial) lines.push("⚠️ 못 읽은 저장소가 있어 실제보다 적어요(평소 값에는 안 넣음).");
   if (ts.big.length) lines.push(`⚠️ 한 번에 많이 쓴 실행 ${ts.big.length}개(≥$${TOKEN_WARN.runCost} 또는 캐시 읽기 ≥${TOKEN_WARN.cacheRead / 1e6}M): ${ts.big.slice(0, 5).map((r) => `${short(r.repo)} ${r.role}/${r.fam} $${r.cost}${r.run ? ` (실행 ${r.run})` : ""}`).join(", ")}`);
   if (ts.fixHeavy.length) lines.push(`⚠️ 고치기 ${TOKEN_WARN.fixRounds}번 이상 스텝: ${ts.fixHeavy.map((x) => `${x.repo} #${x.number} Step ${x.step}(${x.fixes}번)`).join(", ")}`);
   return `${lines.join("\n")}\n\n${head}\n${rows.join("\n")}`;
@@ -427,14 +428,14 @@ export function tokenTable(ts, warn = null) {
  */
 export function prevTokenTotals(comments) {
   return (comments ?? []).map((c) => readMarker(c.body, "speed")?.tokens ?? null)
-    .filter((tk) => tk != null && typeof tk.total === "number" && tk.total > 0 && !(tk.runs === 0))
+    .filter((tk) => tk != null && typeof tk.total === "number" && tk.total > 0 && !(tk.runs === 0) && !tk.partial)
     .map((tk) => tk.total);
 }
 
 /** 날마다 쌓는 댓글: 표 + 기계용 한 줄(다음에 같은 방법으로 비교). */
 export function dailyComment(sum, plans, range, canary = [], tokens = null, warn = null) {
   const sit = situationSummary(plans);
-  const data = { v: 3, tokens: tokens ? { total: tokens.total, runs: tokens.runs, implOpusShare: tokens.implOpusShare, rows: tokens.rows.map((r) => [r.repo, r.role, r.fam, r.n, r.cost]) } : null, situations: Object.fromEntries(Object.entries(sit.plan).map(([k, by]) => [k, Object.fromEntries(Object.entries(by).map(([r, c]) => [short(r), [c.n, c.med, c.max]]))])), stepKinds: Object.fromEntries(Object.entries(sit.step).map(([k, by]) => [k, Object.fromEntries(Object.entries(by).map(([r, c]) => [short(r), [c.n, c.med, c.max]]))])), since: range.since, until: range.until, repos: Object.fromEntries(Object.entries(sum).map(([r, s]) => [r, { n: s.n, steps: s.steps, fixes: s.fixes, blocks: s.blocks, lostSum: s.lostSum, cols: Object.fromEntries(Object.entries(s.cols).map(([k, c]) => [k, [c.med, c.max, c.n]])) }])) };
+  const data = { v: 3, tokens: tokens ? { total: tokens.total, runs: tokens.runs, implOpusShare: tokens.implOpusShare, ...(tokens.partial ? { partial: true } : {}), rows: tokens.rows.map((r) => [r.repo, r.role, r.fam, r.n, r.cost]) } : null, situations: Object.fromEntries(Object.entries(sit.plan).map(([k, by]) => [k, Object.fromEntries(Object.entries(by).map(([r, c]) => [short(r), [c.n, c.med, c.max]]))])), stepKinds: Object.fromEntries(Object.entries(sit.step).map(([k, by]) => [k, Object.fromEntries(Object.entries(by).map(([r, c]) => [short(r), [c.n, c.med, c.max]]))])), since: range.since, until: range.until, repos: Object.fromEntries(Object.entries(sum).map(([r, s]) => [r, { n: s.n, steps: s.steps, fixes: s.fixes, blocks: s.blocks, lostSum: s.lostSum, cols: Object.fromEntries(Object.entries(s.cols).map(([k, c]) => [k, [c.med, c.max, c.n]])) }])) };
   const list = plans.map((p) => `- ${short(p.repo)} #${p.number}: 전체 ${f(p.total)}분 (계획쓰기 ${f(p.write)} · 감사 ${f(p.audit)}${p.queue ? ` · 차례 ${f(p.queue)}` : ""} · 스텝 ${f(p.work)} · 마무리 ${f(p.final)}${p.lost ? ` · 날림 ${f(p.lost)}` : ""}) [${p.situations.join(", ")}]`).join("\n");
   return `${writeMarker("speed", data)}\n### ⏱ 단계별 시간 ${speedTitleDay(range.until)}\n\n${reportTable(sum, range)}\n\n#### 상황별 (기준: docs/pm/rules.md '속도 상황 기준')\n\n${situationTable(sit)}\n\n${canaryLine(canary)}\n\n#### 토큰 (기준: docs/pm/rules.md '토큰 효율')\n\n${tokens ? tokenTable(tokens, warn) : "- 토큰: 읽지 못함"}\n\n#### 병목 목록 (기준을 넘은 곳 모두, 긴 순서)\n\n${bottleneckList(bottleneckRows(plans))}\n\n<details><summary>계획별</summary>\n\n${list || "- 이 기간에 끝난 계획 없음"}\n</details>`;
 }
@@ -515,31 +516,59 @@ export async function collectCanary(gh, hubRepo, sandboxRepo, sinceMs, untilMs) 
 /** 열린 [speed] Issue의 최근 댓글(최대 30개). */
 export async function previousComments(gh, hubRepo) {
   const issue = (await gh.all(`/repos/${hubRepo}/issues?labels=${encodeURIComponent(SPEED_LABEL)}&state=open`)).find((i) => !i.pull_request);
-  return issue ? (await gh.all(`/repos/${hubRepo}/issues/${issue.number}/comments`)).slice(-30) : [];
+  return issue ? (await gh.all(`/repos/${hubRepo}/issues/${issue.number}/comments`)).filter(byEngine).slice(-30) : [];
 }
+/** 이 기록은 워크플로 토큰(github-actions)만 쓴다. 공개 저장소라 누구나 같은 모양의 댓글을 달 수 있어 그 밖의 글은 기록으로 치지 않는다. */
+const byEngine = (c) => isActionsBot(c?.user);
 
 export { kstDay };   // 2.159.0: iso-time.mjs 것을 예전 이름 그대로 내보냄
 /** 2.98.0 기록 제목 날짜 = 한국 날짜. range.until은 UTC "YYYY-MM-DDTHH:MM"이라 08시 기록이 전날로 찍혔다(12-13 기록이 "12-12"). */
 export const speedTitleDay = (untilUtc) => kstDay(Date.parse(`${String(untilUtc).slice(0, 16)}:00Z`));
 
 /** 하루 한 번만: 건강검진은 매일 cron 말고도 keeper가 3시간마다 부른다. KST 08시 전이거나 오늘(KST) 기록이 이미 있으면 건너뜀. */
-export function shouldPublish(comments, nowMs) {
-  if (kstHour(nowMs) < KST_DAY_START_HOUR) return false;
-  const today = kstDay(nowMs);
-  return !comments.some((c) => (c.body ?? "").startsWith(SPEED_MARK) && kstDay(t(c.created_at)) === today);
+export function shouldPublish(comments, nowMs, day = kstDay(nowMs)) {
+  if (day === kstDay(nowMs) && kstHour(nowMs) < KST_DAY_START_HOUR) return false;
+  return !(comments ?? []).some((c) => recordDay(c) === day);
+}
+/** 속도 기록 댓글이 맡은 날(제목의 날짜, 없으면 올린 날). 속도 기록이 아니면 null. */
+function recordDay(c) {
+  if (!(c?.body ?? "").startsWith(SPEED_MARK)) return null;
+  return /단계별 시간 (\d{4}-\d{2}-\d{2})/.exec(c.body)?.[1] ?? kstDay(t(c.created_at));
 }
 
-export async function publishDaily(gh, hubRepo, body, log = console.log, nowMs = Date.now()) {
+/** 놓친 날은 이만큼까지만 거슬러 쓴다. */
+export const SPEED_CATCH_UP = 3;
+/**
+ * 2.204.0: 이제 쓸 기록들의 창 [{ day, since, until }](오래된 것부터). 하루 = 한국 시간 08시부터 다음 날 08시까지로 고정한다.
+ * 전에는 '도는 때부터 24시간 앞'이라, 08:02에 돌고 다음 날 11:26에 돌면 3시간 24분이 빠지고 그 반대면 두 번 세졌다(12-19~21 기록).
+ * 마지막 기록 뒤로 빠진 날이 있으면 그 날 것도 따로 쓴다(최대 SPEED_CATCH_UP). 기록이 하나도 없으면 오늘 것만.
+ */
+export function dueWindows(comments, nowMs) {
+  const DAY = 86400_000;
+  const end = (day) => Date.parse(`${day}T${String(KST_DAY_START_HOUR).padStart(2, "0")}:00:00+09:00`);
+  let last = end(kstDay(nowMs));
+  if (last > nowMs) last -= DAY;
+  const done = (comments ?? []).map(recordDay).filter((d) => d && d <= kstDay(nowMs)).sort().at(-1) ?? null;   // 앞날로 적힌 것은 버림(기록이 영영 멈추지 않게)
+  const out = [];
+  for (let i = 0; i < SPEED_CATCH_UP; i++) {
+    const until = last - i * DAY, day = kstDay(until);
+    if (done ? day <= done : i > 0) break;
+    out.unshift({ day, since: until - DAY, until });
+  }
+  return out;
+}
+
+export async function publishDaily(gh, hubRepo, body, log = console.log, nowMs = Date.now(), day = kstDay(nowMs)) {
   const list = (await gh.all(`/repos/${hubRepo}/issues?labels=${encodeURIComponent(SPEED_LABEL)}&state=all`)).filter((i) => !i.pull_request);
   let issue = list.find((i) => i.state === "open") ?? null;
-  const prev = issue ? (await gh.all(`/repos/${hubRepo}/issues/${issue.number}/comments`)).slice(-10) : [];
-  if (!shouldPublish(prev, nowMs)) {
-    log(`speed: 오늘(${kstDay(nowMs)}) 기록이 이미 있거나 08시 전이라 건너뜀`);
+  const prev = issue ? (await gh.all(`/repos/${hubRepo}/issues/${issue.number}/comments`)).filter(byEngine).slice(-10) : [];
+  if (!shouldPublish(prev, nowMs, day)) {
+    log(`speed: ${day} 기록이 이미 있거나 08시 전이라 건너뜀`);
     return null;
   }
   if (!issue) {
     try { await gh.post(`/repos/${hubRepo}/labels`, { name: SPEED_LABEL, color: "c5def5", description: "단계별 속도 기록 (자동, 매일)" }); } catch (e) { if (e.status !== 422) throw e; }
-    issue = await gh.post(`/repos/${hubRepo}/issues`, { title: "[speed] 단계별 속도 기록", body: "건강검진이 매일 한 번, 지난 24시간에 끝난 계획의 단계별 시간을 댓글로 쌓아요. 방법·기준치: docs/pm/speed.md", labels: [SPEED_LABEL] });
+    issue = await gh.post(`/repos/${hubRepo}/issues`, { title: "[speed] 단계별 속도 기록", body: "건강검진이 매일 한 번, 하루(한국 시간 08시부터 08시까지)에 끝난 계획의 단계별 시간을 댓글로 쌓아요. 방법·기준치: docs/pm/speed.md", labels: [SPEED_LABEL] });
   }
   await gh.post(`/repos/${hubRepo}/issues/${issue.number}/comments`, { body });
   log(`speed: #${issue.number}에 기록`);
@@ -552,8 +581,15 @@ async function main() {
   const gh = client(env.GITHUB_TOKEN, hubRepo);
   const reg = JSON.parse(fs.readFileSync("docs/projects.json", "utf8"));
   const repos = [...new Set([...(reg.projects ?? []).map((p) => p.repo), reg.engine?.canaryRepo].filter(Boolean))];
-  const until = Date.now();
-  const since = until - Number(env.SPEED_HOURS ?? 24) * 3600_000;
+  const now = Date.now();
+  // 직접 볼 때(SPEED_DRY=1 또는 SPEED_HOURS)는 지금까지의 N시간, 매일 기록은 고정된 하루들. 쓸 날이 없으면 아무것도 읽지 않는다.
+  const manual = env.SPEED_DRY === "1" || env.SPEED_HOURS;
+  const windows = manual ? [{ day: kstDay(now), since: now - Number(env.SPEED_HOURS ?? 24) * 3600_000, until: now }] : dueWindows(await previousComments(gh, hubRepo), now);
+  if (!windows.length) console.log("speed: 새로 쓸 날이 없음");
+  for (const w of windows) await recordWindow({ env, gh, hubRepo, reg, repos, ...w });
+}
+
+async function recordWindow({ env, gh, hubRepo, reg, repos, day, since, until }) {
   const plans = [];
   for (const r of repos) {
     try { plans.push(...await collectRepo(gh, r, since, until)); }
@@ -570,11 +606,12 @@ async function main() {
     catch (e) { tokensOk = false; console.log(`::warning::speed: ${r} 토큰 기록 읽기 실패 (${e.status ?? e.message})`); }
   }
   const tokens = tokensOk || recs.length ? tokenSummary(recs, real) : null;
+  if (tokens && !tokensOk) tokens.partial = true;   // 못 읽은 저장소가 있음: 표에 적고, 다음 날들의 평소 값에서 뺀다
   let warn = null;
   if (tokens) { try { warn = dayWarning(tokens.total, prevTokenTotals(await previousComments(gh, hubRepo))); } catch (e) { console.log(`::warning::speed: 앞 기록 읽기 실패 (${e.status ?? e.message})`); } }
   const body = dailyComment(summarize(real), real, range, canary, tokens, warn);
   console.log(body);
-  if (env.SPEED_DRY !== "1") await publishDaily(gh, hubRepo, body);
+  if (env.SPEED_DRY !== "1") await publishDaily(gh, hubRepo, body, console.log, Date.now(), day);
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) main().catch((e) => { console.error(e); process.exit(1); });

@@ -302,6 +302,28 @@ export function trialBody(sha, hub) {
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 
+/** 중단 알림 Issue 제목의 앞부분 — 열 때와 닫을 때가 같은 글자를 쓴다. */
+export const STOP_TITLE = "[canary] 중단: 엔진 ";
+
+/**
+ * 2.204.0: 새 엔진이 통과하면 앞선 중단 알림을 닫는다. 전에는 아무도 안 닫아 12-18 알림(#656)이 그 뒤 통과 수십 번에도 열려 있었고,
+ * 다음 계획을 쓰는 AI가 '열린 실패 알림'으로 계속 읽었다. 닫기가 실패해도 통과 처리는 그대로(다음 통과 때 다시).
+ */
+export async function closeStops(hub, { owner, sha7, log = () => {} }) {
+  const closed = [];
+  try {
+    for (const i of await hub.all(`/issues?state=open&creator=${encodeURIComponent(owner)}`)) {
+      if (i.pull_request || !String(i.title ?? "").startsWith(STOP_TITLE)) continue;
+      try {
+        await hub.patch(`/issues/${i.number}`, { state: "closed", state_reason: "completed" });   // 닫기 먼저: 닫기가 실패하면 통과할 때마다 같은 댓글이 쌓인다
+        closed.push(i.number);
+        await hub.post(`/issues/${i.number}/comments`, { body: `<!-- orch:log -->\n✅ 그 뒤 엔진 \`${sha7}\`이 시험장을 통과해 닫았습니다.` });
+      } catch (e) { log(`중단 알림 #${i.number} 닫기·댓글 실패: ${e?.status ?? "오류"}`); }
+    }
+  } catch (e) { log(`중단 알림 읽기 실패: ${e?.status ?? "오류"}`); }
+  return closed;
+}
+
 /** io(시험용): reg·hub·box·nowMs가 있으면 그것을 쓰고, 없으면 docs/projects.json·BOT_PAT·현재 시각으로 만든다. */
 export async function tick(candidateIn = null, io = {}) {
   const env = process.env;
@@ -403,6 +425,7 @@ export async function tick(candidateIn = null, io = {}) {
     await hub.patch(`/git/refs/heads/${stableRef}`, { sha: mainSha, force: false });
     await save({ ...st, passed: mainSha, passedAt: new Date(nowMs).toISOString() },
       `✅ 카나리 통과 (미리 시험 ${pre.issue ? `${canaryRepo}#${pre.issue}` : "시험장 번호 없음"}, PR #${pre.pr}와 엔진 같음) → \`${stableRef}\` = \`${short(mainSha)}\`. 이제 모든 프로젝트가 이 엔진을 씁니다.`);
+    await closeStops(hub, { owner: reg.hub.split("/")[0], sha7: short(mainSha), log });
   } else if (d.action === "pre-pass") {
     const { trial, ...rest } = st;
     const fresh = t.v === PRE_FP_V;   // 옛 진행 중 trial은 v가 없어 v 없는 pre로 남고 재사용되지 않는다
@@ -425,6 +448,7 @@ export async function tick(candidateIn = null, io = {}) {
     else await hub.post("/git/refs", { ref: `refs/heads/${stableRef}`, sha: t.sha });
     await save({ failed: st.failed, passed: t.sha, passedAt: new Date(nowMs).toISOString(), ...(st.pre ? { pre: st.pre } : {}) },
       `✅ 카나리 통과 (${canaryRepo}#${t.issue}) → \`${stableRef}\` = \`${short(t.sha)}\`. 이제 모든 프로젝트가 이 엔진을 씁니다.`);
+    await closeStops(hub, { owner: reg.hub.split("/")[0], sha7: short(t.sha), log });
   } else if (d.action === "fail") {
     const fx = failEffects(st);
     if (fx.cancelIssue !== null && sandbox?.open && !["done", "cancelled"].includes(sandbox.state?.status)) {
@@ -433,7 +457,7 @@ export async function tick(candidateIn = null, io = {}) {
     const shaFull = fx.sha7 === "(기록 깨짐)" ? fx.sha7 : t.sha;
     const link = fx.cancelIssue === null ? "(기록 깨짐)" : `https://github.com/${canaryRepo}/issues/${fx.cancelIssue}`;
     const issue = await hub.post("/issues", {
-      title: `[canary] 중단: 엔진 ${fx.sha7}`,
+      title: `${STOP_TITLE}${fx.sha7}`,
       body: `엔진 시험장에서 허브 엔진 ${shaFull} 이 끝까지 가지 못했습니다. \`${stableRef}\`는 그대로라 프로젝트는 지금까지 엔진을 계속 씁니다.\n\n- 이유: ${d.reason}\n- 시험장 계획: ${link}\n- 다음: 원인을 고쳐 main에 반영하면 카나리가 새 커밋으로 다시 시험합니다.`,
     });
     await save({ failed: fx.failed, passed: st.passed, passedAt: st.passedAt, ...(st.pre ? { pre: st.pre } : {}) },

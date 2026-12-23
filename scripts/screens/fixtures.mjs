@@ -21,6 +21,18 @@ const plan = (goal, steps = 2, tag = "베타", phase = undefined) => "```json\n"
 const state = (s) => writeMarker("state", { v: 1, ...s });
 const issue = (number, title, body, extra = {}) => ({ number, title, body, html_url: `https://github.com/${REPO}/issues/${number}`, state: "open", user: OWNER, ...extra });
 
+/** 사용량 이슈 하나(기본 가짜 데이터와 같은 값)에서 codex 칸만 덮어쓴 응답 목록. run.mjs 의 labels=orch:usage 덮어쓰기용. 기본 가짜 데이터는 건드리지 않는다. */
+export function usageIssuesWithCodex(repo, now, codexPatch) {
+  const iso = (minAgo) => new Date(now.getTime() - minAgo * 60_000).toISOString();
+  const usage = {
+    v: 1, updatedAt: iso(1), claudeCheckedAt: iso(5), claudeError: null,
+    claude: { status: "allowed", fiveHour: { pct: 42, resetsAt: iso(-120) }, sevenDay: { pct: 30, resetsAt: iso(-3000) } },
+    codex: { limited: false, lastReviewAt: iso(30), needsLogin: false, quotaCheckedAt: iso(5), quotaError: null,
+      quota: { allowed: true, fiveHour: { pct: 10, resetsAt: iso(-200) }, weekly: { pct: 55, resetsAt: iso(-5000) } }, ...codexPatch },
+  };
+  return [{ number: 5, title: "AI 사용량", body: `엔진이 갱신하는 AI 사용량입니다.\n\n${writeMarker("usage", usage)}`, html_url: `https://github.com/${repo}/issues/5`, state: "open", user: OWNER }];
+}
+
 /** @param {Date} now — usage snapshot is "fresh" relative to this, so the dashboard never asks for a refresh. */
 export function githubFixtures(now) {
   const iso = (minAgo) => new Date(now.getTime() - minAgo * 60_000).toISOString();
