@@ -221,3 +221,28 @@ test("2.200.0 고치며 스텝을 빼 작은 계획이 돼도, 지난 감사 때
   assert.equal(capAfter(mk(2), last), MAX_ROUNDS);
   assert.equal(autoNext({ review: last, round: 1, auto: true, plan: mk(2) }).final, false, "순찰(G7)도 같은 판단");
 });
+
+test("2.241.0 [경로]·[실패] publish 실제 실행: Claude 감사가 한도로 끝나면 판정(ERROR) 대신 한도 표시를 남기고, 한도가 아닌 실패는 전처럼 ERROR", async () => {
+  const fs = await import("node:fs"), os = await import("node:os"), path = await import("node:path"), http = await import("node:http");
+  const { execFile } = await import("node:child_process"), { fileURLToPath } = await import("node:url");
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "audit-limit-")), notes = [];
+  const server = http.createServer((q, res) => { let b = ""; q.on("data", (x) => (b += x)); q.on("end", () => { if (q.method === "POST") notes.push(JSON.parse(b).body); res.writeHead(200, { "content-type": "application/json" }); res.end("{}"); }); });
+  await new Promise((r) => server.listen(0, "127.0.0.1", r));
+  const hook = path.join(dir, "hook.mjs"), file = path.join(dir, "claude-execution-output.json"), out = path.join(dir, "out");
+  fs.writeFileSync(hook, `const real = globalThis.fetch; globalThis.fetch = (u, o) => real(String(u).replace("https://api.github.com", "http://127.0.0.1:${server.address().port}"), o);`);
+  const run = (events, extra = {}) => new Promise((ok) => {
+    notes.length = 0; fs.writeFileSync(file, events); fs.writeFileSync(out, "");
+    execFile(process.execPath, ["--import", hook, fileURLToPath(new URL("./plan-review.mjs", import.meta.url)), "publish"], { cwd: dir, encoding: "utf8",
+      env: { ...process.env, RUNNER_TEMP: dir, GITHUB_TOKEN: "t", GITHUB_REPOSITORY: "o/r", ISSUE: "7", ROUND: "1", HASH: "h", REVIEWER: "claude", CLAUDE_RAN: "true", ORCH_AUTO: "on", ORCH_CLAUDE_LOCK: "", RUN_URL: "u", GITHUB_OUTPUT: out, ...extra } }, (e, a, b) => ok({ code: e?.code ?? 0, log: a + b, notes: [...notes], out: fs.readFileSync(out, "utf8") }));
+  });
+  const limited = (sec) => JSON.stringify([{ type: "rate_limit_event", rate_limit_info: { status: "rejected", resetsAt: Math.floor(Date.now() / 1000) + sec } }]);
+  try {
+    const cut = await run(limited(900));
+    assert.equal(cut.notes.length, 1, cut.log); assert.match(cut.notes[0], /^<!-- orch-plan-limit:v1 \{"what":"review"/); assert.doesNotMatch(cut.notes[0], /orch-plan-review:v1/);
+    assert.match(cut.out, /next[=<][\s\S]*none/);
+    for (const [ev, extra] of [["[]", {}], ["", {}], [limited(-60), {}], [limited(900), { CLAUDE_RAN: "false" }]]) {
+      const r = await run(ev, extra);
+      assert.equal(r.notes.length, 1, r.log); assert.match(r.notes[0], /orch-plan-review:v1 .*"verdict":"ERROR"/);
+    }
+  } finally { server.close(); fs.rmSync(dir, { recursive: true, force: true }); }
+});

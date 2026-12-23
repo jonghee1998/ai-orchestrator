@@ -15,6 +15,8 @@ import { outputWriter } from "./gh-output.mjs";
 import { writeMarker, commentMarkers } from "./markers.mjs";   // 2.159.0 표식 한 곳
 import { readImpactMap } from "./tool-guide.mjs";
 import { reviseNote } from "./reconcile.mjs";
+import { limitUntil } from "./limit.mjs";
+import { planLimitComment } from "./plan-limit.mjs";
 import { bashRule, PLAN_BASH } from "./bash-rule.mjs";
 import { planBase, baseNote } from "./prewrite.mjs";
 
@@ -254,6 +256,14 @@ async function publish() {
   const review = mechanical ? { verdict: "OK", summary: MECHANICAL_SUMMARY, findings: [] } : usedClaude ? claude : codex;
   const reviewer = mechanical ? "mechanical" : usedClaude ? "claude" : "codex";
   const auto = C.readSwitches(env).auto;
+  // 2.241.0: Claude 한도로 판정을 못 냈으면 감사 실패로 남기지 않는다 — 실패(ERROR)는 순찰이 다시 부르지 않고 닫는다. 표시만 남기면 풀린 뒤 순찰이 같은 라운드를 다시 부른다.
+  const until = !review && usedClaude ? limitUntil(read(path.join(env.RUNNER_TEMP ?? ".", "claude-execution-output.json"))) : null;
+  if (until) {
+    await gh.post(`/issues/${env.ISSUE}/comments`, { body: planLimitComment("review", until) });
+    setOutput("next", "none");
+    setOutput("final", "false");
+    return console.log(`[plan-review] #${env.ISSUE} round ${env.ROUND}: Claude 사용량 한도(${until}까지) — 풀리면 순찰이 다시 부름`);
+  }
   // 결정적 검사(실행 불가 명령)는 감사자 판단과 상관없이 지적으로 붙이고 REVISE로 만든다.
   let plan = null;
   if (review) {

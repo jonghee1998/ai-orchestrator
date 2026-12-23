@@ -235,7 +235,7 @@ test("경로 점검(12-13) A4: plan-next publish — 계획 쓰기 실패는 첫
   assert.match(patched[0].body.body, /"failCount":2/);
 });
 
-test("2.213.0 [경로·실패] plan-revise: 쓸 AI가 없으면 건너뛰고, Claude 한도로 못 고치면 아무것도 적지 않아 순찰이 다시 부름 — 1라운드도 마지막 라운드도", async () => {
+test("2.213.0 [경로·실패] plan-revise: 쓸 AI가 없으면 건너뛰고, Claude 한도로 못 고치면 한도 표시만 남겨 순찰이 다시 부름 — 1라운드도 마지막 라운드도", async () => {
   const { reviewComment } = await import("./plan-review.mjs"), sec = Math.floor(Date.now() / 1000) + 7200;
   const plan = { goal: "g", steps: [{ id: 1, title: "t", task: "일", done_when: ["d"] }] };
   const issue = { number: 5, state: "open", title: "[plan] x", labels: [], user: { login: "o" }, body: `\n\`\`\`json\n${JSON.stringify(plan)}\n\`\`\`` };
@@ -250,7 +250,10 @@ test("2.213.0 [경로·실패] plan-revise: 쓸 AI가 없으면 건너뛰고, Cl
     assert.match(runCli("plan-revise.mjs", ["prepare"], [label, ...routes], { env }).out, /claude=true[\s\S]*codex=false/);
     fs.writeFileSync(path.join(env.RUNNER_TEMP, "claude-execution-output.json"), JSON.stringify([{ type: "rate_limit_event", rate_limit_info: { status: "rejected", resetsAt: sec } }]));
     const r = runCli("plan-revise.mjs", ["publish"], routes, { env });
-    assert.equal(r.status, 0, r.out); assert.match(r.out, /Claude 사용량 한도/); assert.deepEqual([...sent(r.calls, "POST", /./), ...sent(r.calls, "PATCH", /./)], [], `${round}라운드: 댓글·시작 없음`);
+    assert.equal(r.status, 0, r.out); assert.match(r.out, /Claude 사용량 한도/);
+    const posts = [...sent(r.calls, "POST", /./), ...sent(r.calls, "PATCH", /./)];
+    assert.equal(posts.length, 1, `${round}라운드: 한도 표시 말고 다른 댓글·시작 없음`);   // 2.241.0
+    assert.match(posts[0].body.body, /^<!-- orch-plan-limit:v1 \{"what":"revise"/); assert.doesNotMatch(posts[0].body.body, /orch:pm-auto|못했습니다: /);
   }
 });
 
