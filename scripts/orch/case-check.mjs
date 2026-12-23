@@ -17,6 +17,7 @@ import { execFileSync } from "node:child_process";
 import { pathToFileURL } from "node:url";
 import { isDocLikePath, CASE_GROUPS, CASES_FIRST_CASES, LATER_PATHS_FILE } from "./core.mjs";
 import { docsLeft } from "./doc-sync.mjs";
+import { changeErrors, CHANGES_DIR } from "./changes.mjs";
 import { readTestSwitches } from "./test-switches.mjs";
 import { summarizeTools } from "./tools.mjs";
 import { toolRuleViolations } from "./tool-rules.mjs";
@@ -77,10 +78,19 @@ export function parseCases(text) {
   return out;
 }
 
+/** 커밋 글의 면제 줄: 마지막 반영 검사(doc-sync)가 읽는 Impact 세 가지와 올리기 전 검사가 읽는 Docs-Skip. */
+export const WAIVER_LINE = /^(?:(?:Docs|Arch|Screens)-Impact:\s*none\s*-\s*\S|Docs-Skip:\s*\S+\s*-\s*\S)/i;
 /** SUMMARY를 max자에 맞추되 엔진이 붙인 꼬리 글(tails)은 통째로 남기고 앞쪽 AI 글만 줄인다(#696 Codex P2). */
 export function fitSummary(body, tails, max = 6000) {
-  const t = (tails ?? []).filter(Boolean).join("\n\n");
   const b = String(body ?? "");
+  let t = (tails ?? []).filter(Boolean).join("\n\n");
+  // 2.207.0: 잘릴 때는 면제 줄을 꼬리에도 남긴다 — 커밋 글에서 사라지면 마지막 반영 검사가 실패한다.
+  // 엔진 꼬리 글(tails)이 먼저라, 자리가 남는 만큼만 넣는다. 들여 쓴 보기 줄은 면제가 아니므로 옮기지 않는다.
+  if (b.length + (t ? t.length + 2 : 0) > max) {
+    let left = max - t.length - 4;
+    const keep = [...new Set(b.split("\n").map((l) => l.trimEnd()).filter((l) => WAIVER_LINE.test(l)))].filter((l) => l.length + 1 <= left && (left -= l.length + 1, true));   // 안 들어간 줄의 길이는 빼지 않는다(뒤의 짧은 줄은 들어갈 수 있음)
+    t = [keep.join("\n"), t].filter(Boolean).join("\n\n");
+  }
   if (!t) return b.slice(0, max);
   if (!b) return t.slice(0, max);
   const room = Math.max(0, max - t.length - 2);
@@ -642,19 +652,35 @@ export function docMisses(startSha, mine = [], dir = process.env.RUNNER_TEMP ?? 
     const rules = JSON.parse(git("show", `${startSha}:docs/impact-map.json`)).rules;
     const base = git("merge-base", "origin/main", startSha);
     if (!base) return [];
-    const changed = [...new Set([...git("diff", "--name-only", "--no-renames", base, startSha).split("\n").filter(Boolean), ...mine])];
+    // 기준과 지금 작업 폴더의 실제 차이. doc-sync가 마지막에 보는 것과 같게: 앞 스텝이 만들었다 지운 파일이나 고쳤다 되돌린 문서는 없다. git이 아직 모르는 새 파일은 mine에서 더한다
+    const inBase = (f) => { try { execFileSync("git", ["cat-file", "-e", `${base}:${f}`], { stdio: "ignore" }); return true; } catch { return false; } };
+    const names = (...a) => git("diff", "--name-only", "--no-renames", ...a, base).split("\n").filter(Boolean);
+    // 앞 스텝이 지운 파일을 똑같이 되살리면 git은 아직 추적하지 않아 '지움'으로 센다
+    const back = new Set(names("--diff-filter=D").filter((f) => fs.existsSync(f) && git("hash-object", "--", f) === git("rev-parse", `${base}:${f}`)));
+    const changed = [...new Set([...names().filter((f) => !back.has(f)), ...mine.filter((f) => fs.existsSync(f) && !inBase(f))])];
     // 앞 스텝 커밋의 면제 줄과, 이번에 바꾼 것은 곧 커밋 글이 될 SUMMARY의 면제 줄
     const commits = git("rev-list", "--no-merges", `${base}..${startSha}`).split("\n").filter(Boolean)
       .map((h) => ({ msg: git("log", "-1", "--format=%B", h), files: git("show", "--name-only", "--format=", h).split("\n").filter(Boolean) }));
     let summary = "";
     try { summary = fs.readFileSync(".orch/SUMMARY.md", "utf8"); } catch { /* 아직 없음 */ }
     commits.push({ msg: summary, files: mine });
-    return docsLeft({ changed, mine, rules, later, commits }).map((v) => `${DOC_MISS}: ${v.hit.slice(0, 5).join(", ")} 변경 → ${v.must.join(" / ")} ${v.arch || v.must.length < 2 ? "꼭" : "중 하나는 꼭"} 같이 고쳐야 함${v.also?.length ? `. ${v.also.join(" / ")}도 내용이 달라졌으면 함께` : ""}(${v.why})`);
+    return [...recordMisses({ changed, mine, later, base }), ...docsLeft({ changed, mine, rules, later, commits }).map((v) => `${DOC_MISS}: ${v.hit.slice(0, 5).join(", ")} 변경 → ${v.must.join(" / ")} ${v.arch || v.must.length < 2 ? "꼭" : "중 하나는 꼭"} 같이 고쳐야 함${v.also?.length ? `. ${v.also.join(" / ")}도 내용이 달라졌으면 함께` : ""}(${v.why})`)];
   } catch { return []; }
 }
+/**
+ * 2.207.0: 이번 스텝이 쓴 변경 기록(docs/changes/<번호>.json)의 잘못. 형식·번호는 바로, 'docs에 적은 문서가 이번 변경에 없음'은 남은 스텝이 없을 때만 본다
+ * (남은 스텝이 그 문서를 고칠 수 있음). 마지막 스텝은 앞 스텝이 쓴 기록도 본다. 전에는 이것이 마지막 PR에서야 드러났다(허브 #905, 12-23).
+ */
+function recordMisses({ changed, mine, later, base }) {
+  if (!Array.isArray(later)) return [];
+  const read = (f) => { try { return fs.readFileSync(f, "utf8"); } catch { return null; } };
+  const at = (f) => { try { return execFileSync("git", ["show", `${base}:${f}`], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }); } catch { return null; } };
+  return changeErrors({ changed, head: read, base: at, whole: !later.length }).errors.filter((e) => !later.length || mine.some((f) => e.startsWith(`${f}:`))).map((e) => `${DOC_MISS}: ${e}`);
+}
+const RECORD_FIX = (misses) => (misses.some((m) => m.startsWith(`${DOC_MISS}: ${CHANGES_DIR}/`) && /^[^→]*?: [^→]*?: /.test(m)) ? ` \`${CHANGES_DIR}/\` 줄은 변경 기록의 잘못이다: 지운 기록은 되살리고, 파일 이름을 <x.y.z>.json으로 바꾸거나, 적힌 칸을 고치거나, 적은 문서를 실제로 고치거나, 고치지 않은 문서를 'docs' 목록에서 뺀다(면제 줄은 소용없음).` : "");
 const DOC_WAIVER = "내용이 정말 달라지지 않아 고칠 것이 없으면(주석만 바꿈 등) 문서를 억지로 늘리지 말고 SUMMARY.md 앞쪽(첫 문단 바로 아래)에 `Docs-Impact: none - 이유`(구조 그림이면 `Arch-Impact: none - 이유`)를 한 줄 적는다.";
 /** 다른 보완 지시(경우 표·검증·도구 규칙) 뒤에 붙이는 빠진 문서. */
-export const docsAlso = (misses) => ["", "", "## 같이 고칠 문서도 빠졌습니다", "", ...misses.map((m) => `- ${m}`), "", `위 지시에 다른 파일을 건드리지 말라고 적혀 있어도 여기 적힌 문서는 고친다. 이번에 바꾼 내용이 들어갈 자리를 찾아 사실만 짧게 적는다. ${DOC_WAIVER}`].join("\n");
+export const docsAlso = (misses) => ["", "", "## 같이 고칠 문서도 빠졌습니다", "", ...misses.map((m) => `- ${m}`), "", `위 지시에 다른 파일을 건드리지 말라고 적혀 있어도 여기 적힌 문서는 고친다. 이번에 바꾼 내용이 들어갈 자리를 찾아 사실만 짧게 적는다. ${DOC_WAIVER}${RECORD_FIX(misses)}`].join("\n");
 /** 빠진 문서만 고치면 될 때의 이어 갈 지시. */
 export const docsPrompt = (misses) => [
   "# 빠진 문서 채우기 (엔진 2.206.0 — 검수에 넘기기 전)",
@@ -665,7 +691,7 @@ export const docsPrompt = (misses) => [
   "",
   "할 일:",
   "1. 적힌 문서에서 이번에 바꾼 내용이 들어갈 자리를 찾아 사실만 짧게 고친다(스텝 범위에 없는 문서여도 이 문서는 고친다). 코드는 건드리지 않는다.",
-  `2. ${DOC_WAIVER}`,
+  `2. ${DOC_WAIVER}${RECORD_FIX(misses)}`,
   "3. 그 문서를 읽는 테스트가 있으면 그 파일만 돌린다. 전체 테스트는 다시 돌리지 않는다.",
   "4. SUMMARY.md 끝에 '문서 보완: 고친 문서'를 한 줄 더한다.",
 ].join("\n");
