@@ -77,6 +77,51 @@ test("ideas: owner-authored '[idea]' Issues only (no PRs); closed and long bodie
   assert.equal(parseIdea(REPO, issue({ body: null }), [])!.mine, "");
 });
 
+/** Fake repo: open list (no labels, state=open) and state=all list; no comments, everything else empty. */
+const listRepo = (open: unknown[], all: unknown[]) => (async (url: string) => {
+  const u = new URL(url);
+  const json = (b: unknown) => new Response(JSON.stringify(b), { status: 200 });
+  if (u.pathname.endsWith("/issues") && !u.searchParams.get("labels")) return json(u.searchParams.get("state") === "all" ? all : open);
+  if (u.pathname.endsWith("/issues")) return json([]);
+  if (u.pathname.endsWith("/actions/variables")) return json({ variables: [] });
+  return new Response("{}", { status: 404 });
+}) as typeof fetch;
+const idea = (n: number, extra: Partial<IdeaIssue> = {}) => issue({ number: n, title: `[idea] 항목 ${n}`, comments: 0, ...extra } as Partial<IdeaIssue>);
+const nums = (v: { ideas: { number: number }[] }) => v.ideas.map((i) => i.number);
+
+test("readRepo: state=all 50개가 모두 PR이어도 열린 목록의 열린 아이디어가 나온다", async () => {
+  const prs = Array.from({ length: 50 }, (_, i) => issue({ number: 900 + i, title: "PR", pull_request: {} }));
+  const v = await readRepo(REPO, { ORCH_GITHUB_TOKEN: "t" }, listRepo([idea(3)], prs));
+  assert.equal(v.ideasError, null);
+  assert.deepEqual(nums(v), [3]);
+});
+
+test("readRepo: 열린 아이디어 14개와 닫힌 3개면 열린 14개 + 닫힌 1개다", async () => {
+  const open = Array.from({ length: 14 }, (_, i) => idea(100 - i));
+  const closed = [idea(50, { state: "closed" }), idea(49, { state: "closed" }), idea(48, { state: "closed" })];
+  const v = await readRepo(REPO, { ORCH_GITHUB_TOKEN: "t" }, listRepo(open, [...open, ...closed]));
+  assert.deepEqual(nums(v), [...Array.from({ length: 14 }, (_, i) => 100 - i), 50]);
+  assert.equal(v.ideas.at(-1)!.closed, true);
+});
+
+test("readRepo: 열린 아이디어 16개면 목록 앞쪽 열린 15개만이고 닫힌 것은 없다", async () => {
+  const open = Array.from({ length: 16 }, (_, i) => idea(100 - i));
+  const v = await readRepo(REPO, { ORCH_GITHUB_TOKEN: "t" }, listRepo(open, [idea(50, { state: "closed" }), ...open]));
+  assert.deepEqual(nums(v), Array.from({ length: 15 }, (_, i) => 100 - i));
+  assert.ok(v.ideas.every((i) => !i.closed));
+});
+
+test("readRepo: 두 목록에 다 있는 번호는 한 번만 나온다", async () => {
+  const v = await readRepo(REPO, { ORCH_GITHUB_TOKEN: "t" }, listRepo([idea(5), idea(4)], [idea(8, { state: "closed" }), idea(9), idea(5), idea(4)]));
+  assert.deepEqual(nums(v), [5, 4, 9, 8], "open list first, then open only in state=all, then closed; each in list order");
+});
+
+test("readRepo: 열린 목록과 state=all이 모두 비면 ideas는 빈 배열이고 ideasError는 null이다", async () => {
+  const v = await readRepo(REPO, { ORCH_GITHUB_TOKEN: "t" }, listRepo([], []));
+  assert.deepEqual(v.ideas, []);
+  assert.equal(v.ideasError, null);
+});
+
 test("readRepo: ideas + ideasError; newest 15 '[idea]' Issues from one list request; failure leaves the rest intact", async () => {
   const calls: string[] = [];
   const ideas = Array.from({ length: 20 }, (_, i) => issue({ number: 200 - i, title: `[idea] 항목 ${i}` }));
