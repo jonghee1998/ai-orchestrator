@@ -140,61 +140,71 @@ test("2.200.0 plan-next claude: 긴 인수인계를 실제로 읽어 정리 규�
   assert.doesNotMatch(ask(30_000), /긴 인수인계 정리/);
 });
 
-test("2.203.0 plan-revise publish: 넣지 못한 고침은 댓글에 남아 다음 감사까지 전해지고, 고칠 것이 없으면 바로 시작한다", async () => {
+test("2.200.0 plan-revise publish: 반영 기록이 다음 감사까지 전해지고, 고칠 것이 없으면(빈 칸만 다름) 바로 시작한다", async () => {
   const { reviewComment, decide, reviewPrompt } = await import("./plan-review.mjs");
   const plan = { goal: "g", steps: [1, 2, 3].map((id) => ({ id, title: "t", task: `일 ${id}`, done_when: ["d"] })) };
   const it = { number: 5, state: "open", title: "[plan] x", labels: [], user: { login: "o" }, body: "```json\n" + JSON.stringify(plan) + "\n```" };
   const audit = { user: { id: 41898282, type: "Bot", login: "github-actions[bot]" }, created_at: "2026-12-23T00:00:00Z", body: reviewComment({ round: 1, hash: "h", reviewer: "claude", review: { verdict: "REVISE", summary: "s", findings: [{ step: 1, severity: "high", body: "지적" }] } }) };
   const routes = [{ method: "GET", path: "^/issues/5$", body: it }, { method: "GET", path: "^/issues/5/comments$", body: [audit] }, { method: "PATCH", path: "^/issues/5$", body: {} }, { method: "POST", path: "^/issues/5/(comments|labels)$", status: 201, body: {} }];
-  const run = (out) => runCli("plan-revise.mjs", ["publish"], routes, { files: { ".orch/PLAN_REVISED.json": JSON.stringify(out), ".orch/PLAN_REVISE_NOTES.md": "가".repeat(9000) }, env: { ISSUE: "5", ORCH_AUTO: "on" } });
-  const r = run({ partial: true, edits: [{ step: 1, field: "task", find: "일 1", replace: "새 일" }, { step: 2, field: "task", find: "없는 글", replace: "x" }] });
+  const run = (out) => runCli("plan-revise.mjs", ["publish"], routes, { files: { ".orch/PLAN_REVISED.json": JSON.stringify(out), ".orch/PLAN_REVISE_NOTES.md": "- 지적 1 → 스텝 1의 할 일을 고침" }, env: { ISSUE: "5", ORCH_AUTO: "on" } });
+  const r = run({ ...plan, steps: plan.steps.map((x) => (x.id === 1 ? { ...x, task: "새 일" } : x)) });
   assert.equal(r.status, 0, r.out);
   assert.ok(sent(r.calls, "POST", /comments$/)[0], r.out + JSON.stringify(r.calls));
   const note = sent(r.calls, "POST", /comments$/)[0].body.body;
-  assert.match(note, /⚠️ 계획에 넣지 못한 고침 1개[\s\S]*없는 글/);
+  assert.match(note, /스텝 1의 할 일을 고침/);
   assert.equal(sent(r.calls, "POST", /labels$/).length, 0);
   const next = { ...it, body: sent(r.calls, "PATCH", /^\/issues\/5$/)[0].body.body };
   const d = decide({ issue: next, comments: [audit, { user: { login: "o", type: "User" }, body: note }], env: { GITHUB_REPOSITORY: "o/r", ORCH_OPUS: "true" }, hasCodexKey: false });
-  assert.match(reviewPrompt({ plan: d.plan, round: 2, previous: d.previous, reviewer: "claude" }), /넣지 못한 고침 1개/);
-  const none = run({ partial: true });
+  assert.match(reviewPrompt({ plan: d.plan, round: 2, previous: d.previous, reviewer: "claude" }), /스텝 1의 할 일을 고침/);
+  const none = run({ ...plan, model: null });
   assert.equal(sent(none.calls, "PATCH", /^\/issues\/5$/).length, 0, "본문을 다시 쓰지 않음");
   assert.deepEqual(sent(none.calls, "POST", /labels$/)[0].body.labels, ["orch:go"]);
 });
 
-test("2.203.0 plan-revise: AI가 고치는 사이 사람이 계획을 바꿨으면 덮어쓰지 않고, 마지막 라운드면 바뀐 계획으로 다시 고치게 한다", async () => {
-  const { reviewComment } = await import("./plan-review.mjs");
-  const mk = (n) => ({ goal: "g", steps: Array.from({ length: n }, (_, i) => ({ id: i + 1, title: "t", task: `일 ${i + 1}`, done_when: ["d"] })) });
+test("2.203.0 plan-revise: 고친 곳을 넣어 올리고, 맞지 않으면 쓰지 않고 계획 전체를 쓰는 방식으로 한 번만 다시 부르고, 그 사이 바뀐 계획은 덮어쓰지 않는다", async () => {
+  const { reviewComment, planHash } = await import("./plan-review.mjs");
+  const mk = (n, o = {}) => ({ ...o, goal: "g", steps: Array.from({ length: n }, (_, i) => ({ id: i + 1, title: `t${i + 1}`, task: `일 ${i + 1}`, done_when: ["d"] })) });
   const it = (plan, note = "") => ({ number: 5, state: "open", title: "[plan] x", labels: [], user: { login: "o" }, body: `${note}\n\`\`\`json\n${JSON.stringify(plan)}\n\`\`\`` });
-  const audit = (round, hash) => ({ user: { id: 41898282, type: "Bot", login: "github-actions[bot]" }, created_at: "2026-12-23T00:00:00Z", body: reviewComment({ round, hash, reviewer: "claude", review: { verdict: "REVISE", summary: "s", findings: [{ step: 1, severity: "high", body: "지적" }] } }) });
-  const go = (round, before, after, out = { ...mk(3), context: "고침" }, hash = "h") => {
-    const temp = fs.mkdtempSync(path.join(tmp, "revise-")), env = { ISSUE: "5", ORCH_AUTO: "on", RUNNER_TEMP: temp, GITHUB_TOKEN: "wf" };
-    const routes = (issue) => [{ method: "GET", path: "^/issues/5$", body: issue }, { method: "GET", path: "^/issues/5/comments$", body: [audit(round, hash)] }, { method: "PATCH", path: "^/issues/5$", body: {} }, { method: "POST", path: "^/(issues/5/(comments|labels)|actions/workflows/plan-revise.yml/dispatches)$", status: 201, body: {} }];
+  const fix = { partial: true, edits: [{ step: 1, field: "task", find: "일 1", replace: "새 일" }] }, miss = { partial: true, edits: [{ step: 1, field: "task", find: "없는 글", replace: "x" }] };
+  const AGAIN = "/actions/workflows/plan-revise.yml/dispatches", NOTE = "/issues/5/comments", GO = "/issues/5/labels";
+  const go = ({ round = 1, before = it(mk(3)), after = before, out = fix, mode = "false", hash = "h" }) => {
+    const audit = { user: { id: 41898282, type: "Bot", login: "github-actions[bot]" }, created_at: "2026-12-23T00:00:00Z", body: reviewComment({ round, hash, reviewer: "claude", review: { verdict: "REVISE", summary: "s", findings: [{ step: 1, severity: "high", body: "지적" }] } }) };
+    const env = { ISSUE: "5", ORCH_AUTO: "on", RUNNER_TEMP: fs.mkdtempSync(path.join(tmp, "revise-")), GITHUB_TOKEN: "wf", REVISE_MODE: mode };
+    const routes = (issue) => [{ method: "GET", path: "^/issues/5$", body: issue }, { method: "GET", path: "^/issues/5/comments$", body: [audit] }, { method: "PATCH", path: "^/issues/5$", body: {} }, { method: "POST", path: `^(${NOTE}|${GO}|${AGAIN})$`, status: 201, body: {} }];
     const prep = runCli("plan-revise.mjs", ["prepare"], routes(before), { env });
     assert.match(prep.out, /skip=false/, prep.out);
     const r = runCli("plan-revise.mjs", ["publish"], routes(after), { files: { ".orch/PLAN_REVISED.json": JSON.stringify(out), ".orch/PLAN_REVISE_NOTES.md": "- 고침" }, env });
     assert.equal(r.status, 0, r.out);
-    return { out: r.out, patch: sent(r.calls, "PATCH", /^\/issues\/5$/).length, body: sent(r.calls, "PATCH", /^\/issues\/5$/)[0]?.body.body, posts: sent(r.calls, "POST", /./).map((c) => c.path), auth: sent(r.calls, "POST", /dispatches$/)[0]?.auth, final: sent(r.calls, "POST", /dispatches$/)[0]?.body.inputs.final, note: sent(r.calls, "POST", /comments$/)[0]?.body.body };
+    const again = sent(r.calls, "POST", /dispatches$/)[0], patch = sent(r.calls, "PATCH", /^\/issues\/5$/)[0]?.body.body;
+    return { asked: fs.readFileSync(path.join(env.RUNNER_TEMP, "plan-revise-prompt.md"), "utf8"), plan: patch ? C.parsePlan(patch).plan : null, posts: sent(r.calls, "POST", /./).map((c) => c.path), again: again?.body.inputs, auth: again?.auth, note: sent(r.calls, "POST", /comments$/)[0]?.body.body };
   };
-  const cut = go(1, it(mk(3)), it(mk(2)));
-  assert.deepEqual([cut.patch, cut.posts], [0, []], "바뀐 본문이 다음 감사를 연다");
-  assert.match(cut.out, /계획이 바뀜 — 덮어쓰지 않음/);
-  const last = go(3, it(mk(3)), it(mk(2)));
-  assert.deepEqual([last.posts, last.auth], [["/actions/workflows/plan-revise.yml/dispatches"], "Bearer wf"], "BOT_PAT에는 Actions 권한이 없음");
-  const wf = fs.readFileSync(path.join(HERE, "../../.github/workflows/engine-plan-revise.yml"), "utf8");
-  assert.match(wf.slice(wf.indexOf("plan-revise.mjs\" publish")), /GITHUB_TOKEN: \$\{\{ github\.token \}\}/);
-  assert.equal(go(1, it(mk(3)), it(mk(3), "사람이 앞글만 고침")).patch, 1, "계획이 그대로면 반영");
-  // 사람이 감사받은 계획으로 되돌리면 plan-review가 '이미 감사함'으로 건너뛰므로, 라운드가 남았어도 다시 부른다
-  const { planHash } = await import("./plan-review.mjs");
-  const audited = C.parsePlan(it(mk(2)).body).plan, back = go(1, it(mk(3)), it(mk(2)), undefined, planHash(audited));
-  assert.deepEqual([back.patch, back.posts, back.final], [0, ["/actions/workflows/plan-revise.yml/dispatches"], "false"]);
-  // 로드맵 단계(phase)는 사람 몫: 그 사이 사람이 바꿨으면 고침은 넣고 바뀐 단계를 지킨다(AI가 새 값을 적었으면 알림)
-  const p = (phase) => ({ phase, ...mk(3) }), phaseOf = (x) => JSON.parse(/```json\n([\s\S]*?)\n```/.exec(x.body)[1]).phase;
-  const kept = go(1, it(p("1")), it(p("2")), { ...p("1"), context: "고침" }), asked = go(1, it(p("1")), it(p("2")), { ...p("3"), context: "고침" });
-  assert.deepEqual([phaseOf(kept), phaseOf(asked)], ["2", "2"]);
-  assert.doesNotMatch(kept.note, /⚠️/);
-  assert.match(asked.note, /phase: 로드맵 단계는/);
-  // 글 속 코드 블록 표시 때문에 다시 읽히지 않는 본문은 올리지 않는다
-  assert.equal(go(1, it(mk(3)), it(mk(3)), { partial: true, context: "앞\n```json\n{}\n```\n뒤" }).patch, 0);
+  const seen = (x) => [x.plan?.steps[0].task ?? null, x.posts, x.again?.final ?? null];
+  assert.deepEqual(seen(go({})), ["새 일", [NOTE], null], "고친 본문이 다음 감사를 연다");
+  assert.deepEqual(seen(go({ round: 3 })), ["새 일", [NOTE, GO], null], "마지막 라운드는 바로 시작");
+  assert.deepEqual(seen(go({ out: { partial: true } })), [null, [NOTE, GO], null], "고칠 것이 없으면 바로 시작");
+  // 맞지 않으면 쓰지도 시작하지도 않고 다시 부름. 다시 부른 실행은 전체를 쓰고, 또 맞지 않으면 되풀이하지 않는다
+  for (const round of [1, 3]) {
+    const x = go({ round, out: miss });
+    assert.deepEqual([seen(x), x.auth, x.again.issue], [[null, [AGAIN], "whole"], "Bearer wf", "5"], "BOT_PAT에는 Actions 권한이 없음");
+  }
+  assert.match(go({}).asked, /"partial":true/);
+  const whole = go({ mode: "whole", out: { ...mk(4), context: "넣고 뺌" } });
+  assert.doesNotMatch(whole.asked, /"partial"/);
+  assert.deepEqual([whole.plan.steps.length, whole.posts], [4, [NOTE]]);
+  const twice = go({ mode: "whole", out: miss });
+  assert.deepEqual(seen(twice), [null, [NOTE], null]);
+  assert.match(twice.note, /⚠️ 고친 계획을 쓰지 못했습니다: 고친 곳을 계획에 넣지 못함[\s\S]*사람이 확인/);
+  // 그 사이 사람이 계획을 바꿈: 라운드가 남았으면 바뀐 본문이 감사를 열고, 감사가 안 열리는 경우(마지막 라운드·감사받은 글로 되돌림·단계만 바꿈)는 다시 부름
+  const hash = planHash(C.parsePlan(it(mk(3)).body).plan);
+  assert.deepEqual(seen(go({ after: it(mk(2)) })), [null, [], null]);
+  assert.deepEqual(seen(go({ round: 3, after: it(mk(2)) })), [null, [AGAIN], "true"]);
+  assert.deepEqual(seen(go({ before: it(mk(2)), after: it(mk(3)), hash })), [null, [AGAIN], "false"]);
+  assert.deepEqual(seen(go({ before: it(mk(3, { phase: "1" })), after: it(mk(3, { phase: "2" })), hash })), [null, [AGAIN], "false"]);
+  assert.deepEqual(seen(go({ after: it(mk(3), "사람이 앞글만 고침") })), ["새 일", [NOTE], null], "계획이 그대로면 반영");
+  // 워크플로가 토큰과 방식을 두 단계에 넘긴다
+  const wf = fs.readFileSync(path.join(HERE, "../../.github/workflows/engine-plan-revise.yml"), "utf8"), envOf = (cmd) => wf.slice(wf.indexOf(`plan-revise.mjs" ${cmd}`)).split("- name:")[0];
+  for (const cmd of ["prepare", "publish"]) assert.match(envOf(cmd), /REVISE_MODE: \$\{\{ inputs\.final \}\}/);
+  assert.match(envOf("publish"), /GITHUB_TOKEN: \$\{\{ github\.token \}\}/);
 });
 
 test("경로 점검(12-13) A4: plan-next publish — 계획 쓰기 실패는 첫 번째면 10분, 3시간 안 연속이면 60분 뒤 다시", () => {
