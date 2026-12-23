@@ -30,7 +30,7 @@ import { previousReviews, planHash, autoNext, capAfter, MAX_ROUNDS } from "./pla
 import { readTestSwitches, fakeLimitTranscript, swapModelArgs, swapModel, handoffOn } from "./test-switches.mjs";
 import { applyWeeklyLock } from "./weekly-lock.mjs";
 import { countAutoResumes, MAX_AUTO_RESUMES, tellHub } from "./pm-unblock.mjs";
-import { SCREEN_OK, SCREEN_REVIEW, screenAskMark, screenGateFiles, screenApproved, screenAskText, photoStatus, screenAskStep, readShotIndex, screenFingerprint, screenApprovalSince, refreshPhotoLine, askPhotoMark, mustLook, samePhotosVerdict, samePhotosText, samePhotosMark } from "./screen-gate.mjs";
+import { SCREEN_OK, SCREEN_REVIEW, screenAskMark, screenGateFiles, screenFilesIn, screenApproved, screenAskText, photoStatus, screenAskStep, readShotIndex, screenFingerprint, screenApprovalSince, refreshPhotoLine, askPhotoMark, mustLook, samePhotosVerdict, samePhotosText, samePhotosMark } from "./screen-gate.mjs";
 import { isMockup, mockupProblems, mockupOutside, MOCKUP_MARK, mockupPhotoReuse, addedScreensText, SCREENS_LIST_DIR } from "./mockup.mjs";
 import { routesOf as pageRoutesOf, routeCovered, skipped as routeSkipped } from "./screen-routes.mjs";   // 2.143.0 화면 시안
 import { OUTSIDE_LABEL, OUTSIDE_MARK, PM_LABEL as OUTSIDE_PM_LABEL, outsidePrs, listedNumbers, outsideLine, outsideBody, uiOf, noticeOld, noticeSettled } from "./outside-work.mjs";
@@ -1457,7 +1457,7 @@ async function mockupFilesWhy(files, impact, step) {
   const outside = mockupOutside(files, impact, step);
   if (outside.length) return `화면 시안은 화면 파일만 바꿉니다 — 화면 밖 파일 ${outside.length}개(${outside.slice(0, 5).map((f) => `\`${f}\``).join(", ")})를 원래대로 되돌리고(새 파일이면 \`git rm\`) 보일 글·숫자는 화면 파일 안에 고정 글로 적으세요`;
   // 2.143.3: 새 주소 화면(새 page 파일)은 사진 목록에 그 주소가 있어야 실제로 찍힌다 — 이번에 더한 줄이나 main의 화면 목록에서 찾는다.
-  const newRoutes = [...pageRoutesOf(files.filter((f) => f.status === "added").map((f) => f.filename)).keys()].filter((r) => !routeSkipped(r, impact.screensSkipRoutes));
+  const newRoutes = [...pageRoutesOf(files.filter((f) => ["added", "renamed", "copied"].includes(f.status)).map((f) => f.filename)).keys()].filter((r) => !routeSkipped(r, impact.screensSkipRoutes));
   if (!newRoutes.length) return null;
   const text = `${addedScreensText(files)}\n${await mainScreensText()}`;
   const missing = newRoutes.filter((r) => !routeCovered(r, text));
@@ -2026,7 +2026,7 @@ async function screenGateNow(pr) {
     if (!(await gh().get(`/contents/scripts/screens/run.mjs?ref=main`, { allow404: true }))?.sha) return false;
     const map = await gh().get(`/contents/docs/impact-map.json?ref=main`, { allow404: true });
     const impact = map?.content ? JSON.parse(Buffer.from(map.content, "base64").toString("utf8")) : null;
-    return screenGateFiles(C.changedPaths(await gh().all(`/pulls/${pr.number}/files`)), impact, true).length > 0;
+    return screenFilesIn(await gh().all(`/pulls/${pr.number}/files`), { impact, hasScreens: true, fileCount: pr.changed_files }).length > 0;
   } catch (e) { log(`final PR #${pr.number}: screen files read failed: ${e.message}`); return null; }
 }
 
@@ -2593,11 +2593,14 @@ async function checkOutsideWork() {
   const impact = await readMainImpactMap();
   const lines = [];
   for (const p of fresh) {
-    const files = C.changedPaths(await gh().all(`/pulls/${p.number}/files`).catch(() => []));
+    const prFiles = await gh().all(`/pulls/${p.number}/files`).catch((e) => (log(`patrol G11: #${p.number} files read failed, next patrol: ${e.message}`), null));
+    if (!prFiles) continue;   // 2.223.0: 못 읽었는데 적으면 '화면 파일 없음'으로 남고 다시 보지 않는다
+    const files = C.changedPaths(prFiles);
     lines.push(outsideLine(p, uiOf(files, impact)));
     if (p.state === "open") await gh().post(`/issues/${p.number}/labels`, { labels: [OUTSIDE_PM_LABEL] }).catch((e) => log(`label orch:pm on #${p.number} failed: ${e.message}`));
   }
-  log(`patrol G11: ${fresh.length} PR(s) outside the engine: ${fresh.map((p) => `#${p.number}`).join(", ")}`);
+  if (!lines.length) return;
+  log(`patrol G11: ${lines.length} PR(s) outside the engine: ${fresh.map((p) => `#${p.number}`).join(", ")}`);
   if (open) await gh().patch(`/issues/${open.number}`, { body: `${open.body}\n${lines.join("\n")}` });
   else await gh().post("/issues", { title: "[엔진 밖 작업] 엔진을 거치지 않은 PR", body: outsideBody(lines), labels: [OUTSIDE_LABEL] });
 }

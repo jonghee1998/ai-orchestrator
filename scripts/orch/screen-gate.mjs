@@ -8,6 +8,7 @@
 // - 사진은 CI 'screens' 잡이 찍고(사파리 390·360 + 크롬 390, screens-proof.mjs가 확인) 잡 로그에 글자로 남긴다(screens-log.mjs).
 // - 2.153.0: 사진은 엔진 screens-publish 잡이 갈래 orch-screens(pr-<번호>/<커밋 7자>/)에도 올린다 — PM은 fetch-screens.mjs로 contents API만 써서 받는다.
 import { createHash } from "node:crypto";
+import { changedPaths } from "./changed-paths.mjs";
 import { filesHitGlobs } from "./tool-guide.mjs";
 import { whereLine, shotDir, BRANCH as SCREENS_BRANCH } from "./screens-publish.mjs";
 
@@ -21,6 +22,20 @@ export function screenGateFiles(files, impact, hasScreens) {
   const ui = (Array.isArray(impact?.uiPaths) ? impact.uiPaths : []).filter((x) => typeof x === "string" && x);
   if (!ui.length) return [];
   return filesHitGlobs((files ?? []).filter((f) => typeof f === "string"), ui);
+}
+
+/** 파일 목록이 잘려 화면 파일을 다 볼 수 없을 때 목록 대신 적는 글(2.223.0). */
+export const FILES_CUT = "(바뀐 파일이 너무 많아 화면 파일을 다 확인하지 못함)";
+/** GitHub PR 파일 목록이 다 왔나 — github.mjs all()은 1000개까지만 읽는다. fileCount는 PR의 changed_files(모르면 null). */
+export const filesCut = (prFiles, fileCount = null) => (prFiles ?? []).length >= 1000 || (Number.isInteger(fileCount) && fileCount !== (prFiles ?? []).length);
+/**
+ * PR 파일 목록(GET /pulls/{n}/files 그대로)에서 화면 파일. 하나도 안 보이는데 목록이 잘렸으면 '화면 아님'이 아니라 FILES_CUT 하나를 준다 → 사진 확인을 묻는다.
+ * pm-merge(PM PR)와 main(계획 최종 PR)이 같이 쓴다.
+ */
+export function screenFilesIn(prFiles, { impact, hasScreens, fileCount = null }) {
+  const hit = screenGateFiles(changedPaths(prFiles), impact, hasScreens);
+  if (hit.length || !hasScreens || !(impact?.uiPaths ?? []).length) return hit;
+  return filesCut(prFiles, fileCount) ? [FILES_CUT] : [];
 }
 
 /**
@@ -165,7 +180,7 @@ export function mustLook({ files = [], fileCount = null, impact = null }) {
   if (impact.screensSameSkip === false) return "이 저장소는 사진 비교로 넘어가지 않게 설정함(screensSameSkip false)";
   if (Array.isArray(impact.dataPaths) && impact.dataPaths.length && impact.screensSameSkip !== true) return "자료가 있어야 보이는 화면이 있는 저장소(dataPaths) — screensSameSkip true일 때만 비교";
   const changed = (files ?? []).filter((x) => x && typeof x.filename === "string");
-  if (!changed.length || changed.length >= 1000 || (Number.isInteger(fileCount) && fileCount !== changed.length)) return "바뀐 파일을 다 알 수 없음";
+  if (!changed.length || filesCut(changed, fileCount)) return "바뀐 파일을 다 알 수 없음";
   const names = [...new Set(changed.flatMap((x) => [x.filename, ...(typeof x.previous_filename === "string" ? [x.previous_filename] : [])]))];
   const conf = names.find((f) => LOOK_CONFIG.test(f));
   if (conf) return `모든 화면에 걸릴 수 있는 모양·설정 파일을 바꿈: ${conf}`;

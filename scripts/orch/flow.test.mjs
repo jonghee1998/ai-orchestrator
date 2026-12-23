@@ -5419,11 +5419,12 @@ test("2.141.0 화면 시안 먼저: 화면 파일이 바뀐 계획은 CI가 통�
 
 // 2.223.0 재발 방지: GitHub 파일 목록의 옛 경로(previous_filename)를 안 봐서 화면 파일을 다른 폴더로 옮긴 계획이 사진 확인 없이 합쳐질 수 있었고,
 // 합치기 앞에서 파일 목록을 못 읽으면 '화면 아님'으로 보고 합쳤다.
-test("2.223.0 [경로][실패] 화면 파일을 화면 밖으로 옮긴 계획도 사진 확인을 기다리고, 바뀐 파일을 못 읽는 동안은 합치지 않음", async () => {
-  for (const [files, fail] of [[[{ filename: "lib/old.mjs", previous_filename: "src/old.mjs", status: "renamed" }], false], [[{ filename: "lib/a.mjs", status: "modified" }], true]]) {
+test("2.223.0 [경로][실패][잘림] 화면 파일을 화면 밖으로 옮긴 계획도 사진 확인을 기다리고, 바뀐 파일을 못 읽는 동안은 합치지 않음", async () => {
+  const many = Array.from({ length: 1001 }, (_, i) => ({ filename: `docs/${i}.md`, status: "added" }));
+  for (const [files, fail] of [[[{ filename: "lib/old.mjs", previous_filename: "src/old.mjs", status: "renamed" }], false], [many, false], [[{ filename: "lib/a.mjs", status: "modified" }], true]]) {
     closeOthers();
     const keep = db.compareFiles;
-    db.screensRun = true; db.impactMap = { uiPaths: ["src/**"] }; db.finalSha = null; db.compareCommits = null; db.compareFiles = files;
+    db.screensRun = true; db.impactMap = { uiPaths: ["src/**"] }; db.finalSha = null; db.compareCommits = null; db.compareFiles = files; process.env.ORCH_AUTO = "on";   // 자동 모드라야 큰 변경도 스스로 합친다
     try {
       const issue = db.newIssue(plan(1));
       const n = issue.number;
@@ -5437,14 +5438,14 @@ test("2.223.0 [경로][실패] 화면 파일을 화면 밖으로 옮긴 계획�
       ciPass(final.head.sha);
       db.failPrFiles = fail;
       await ciDone(final.number);
-      assert.ok(!final.merged_at, fail ? "[실패] 바뀐 파일을 못 읽음 → 이번엔 안 합침" : "[경로] 옮긴 화면 파일 → 사진 확인 대기");
+      assert.ok(!final.merged_at, fail ? "[실패] 바뀐 파일을 못 읽음 → 이번엔 안 합침" : "[경로][잘림] 옮긴 화면 파일·1000개가 넘어 다 못 본 목록 → 사진 확인 대기");
       assert.equal(saidOn(n, /화면 시안 확인 필요/), !fail, fail ? "모르는 채로 묻지도 않음" : "사진 확인 부탁");
       if (!fail) continue;
       db.failPrFiles = false;
       await ciDone(final.number);
       assert.ok(final.merged_at, "읽히면 그대로 합침(화면 밖 파일)");
     } finally {
-      db.screensRun = false; db.impactMap = null; db.failPrFiles = false; db.compareFiles = keep;
+      db.screensRun = false; db.impactMap = null; db.failPrFiles = false; db.compareFiles = keep; delete process.env.ORCH_AUTO;
     }
   }
 });
@@ -5656,8 +5657,10 @@ test("2.141.0 순찰 G11: 엔진 밖 PR을 [엔진 밖 작업] Issue에 한 번�
   const open = db.newIssue("열린 직접 PR", OWNER, { title: "열린 직접 PR", pull_request: {}, state: "open", head: { ref: "feature/x" }, base: { ref: "main" } });
   const engine = db.newIssue("엔진 PR", OWNER, { title: "[run #1] Step 1", pull_request: {}, state: "open", head: { ref: "orch/run-1-step-1" }, base: { ref: "main" } });
   try {
-    await fire("schedule", {});
     const alerts = () => Object.values(db.issues).filter((i) => !i.pull_request && i.state === "open" && i.labels.some((l) => l.name === "orch:outside"));
+    db.failPrFiles = true; await fire("schedule", {}); db.failPrFiles = false;
+    assert.equal(alerts().length, 0, "2.223.0 [실패] 바뀐 파일을 못 읽었으면 '화면 없음'으로 적지 않고 다음 순찰로");
+    await fire("schedule", {});
     assert.equal(alerts().length, 1);
     assert.match(alerts()[0].body, new RegExp(`- #${merged.number} `));
     assert.match(alerts()[0].body, new RegExp(`- #${open.number} `));
@@ -5843,19 +5846,19 @@ test("2.143.3 한 단계 시안 사진 재사용: 코드 비교를 못 읽으면
 
 // 2.143.3 재발 방지: 새 주소 화면 시안 — 퀀트 #578이 사진 목록(scripts/screens/routes.mjs)에 주소를 못 넣어 시안 양식을 못 씀.
 // 주소 줄 더하기는 허용하고 그 주소가 목록에 있어야 통과(=사진이 찍힘). 지우기·다른 줄 고치기·줄 빠짐은 고치기로.
-async function newRouteMockup(routesFile, expectPass) {
+async function newRouteMockup(routesFile, expectPass, moved = null) {
   closeOthers();
   db.screensRun = true;
   db.impactMap = { uiPaths: ["app/**"], dataPaths: ["src/lib/labDb.ts"] };
   const savedFiles = db.compareFiles;
-  const page = { filename: "app/lab/preview/page.tsx", status: "added", patch: "+export default function P() { return null; }" };
+  const page = { filename: "app/lab/preview/page.tsx", status: "added", patch: "+export default function P() { return null; }", ...(moved ?? {}) };
   db.compareFiles = routesFile ? [page, routesFile] : [page];
   try {
     const issue = db.newIssue(mockupPlan(1, ["app/lab/preview/", "scripts/screens/routes.mjs"]));
     const n = issue.number;
     await fire("issues", { action: "labeled", label: { name: "orch:go" }, sender: { login: "o" }, issue });
     assert.equal(state(n).status, "implementing", "사진 목록 경로를 적은 시안 계획이 시작함");
-    const s = H(routesFile ? (expectPass ? "d71" : "d72") : "d73");
+    const s = H(moved ? "d74" : routesFile ? (expectPass ? "d71" : "d72") : "d73");
     db.refs[C.stepBranch(n, 1)] = s;
     await publish(n, "implement", 1);
     db.checks[s] = [{ name: "screens", status: "completed", conclusion: "success", html_url: "u" }];
@@ -5872,6 +5875,11 @@ test("2.143.3 새 주소 화면 시안: 사진 목록에 그 주소 한 줄을 �
 });
 test("2.143.3 새 주소 화면 시안: 사진 목록에 주소가 없으면 사진이 안 찍히니 통과시키지 않음", async () => {
   const { st } = await newRouteMockup(null, false);
+  assert.equal(st.status, "fixing");
+  assert.match(st.fixNote, /\/lab\/preview.*사진 목록에 없어/);
+});
+test("2.223.0 [경로] 새 주소 화면 시안: 화면을 다른 주소로 옮겨도 새 주소로 보고 사진 목록에 있어야 통과", async () => {
+  const { st } = await newRouteMockup(null, false, { status: "renamed", previous_filename: "app/old/page.tsx" });
   assert.equal(st.status, "fixing");
   assert.match(st.fixNote, /\/lab\/preview.*사진 목록에 없어/);
 });
