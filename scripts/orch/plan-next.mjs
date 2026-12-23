@@ -83,13 +83,21 @@ export function sourceKey(docs, issues) {
 export function restsOnSameSource(st, { source, human, issues = [], nowMs }) {
   if (!st?.none || !source || st.source !== source) return false;
   // 겹쳐서 없던 것이면 그 run·PR이 끝날 때 할 수 있다: 이유에 적힌 번호가 그 뒤 닫혔으면 다시 보고, 번호 없이 '겹침'만 있으면 쉬지 않는다
-  const reason = String(st.reason ?? ""), named = [...reason.matchAll(/#(\d+)/g)].map((m) => Number(m[1]));
-  if (/겹침|겹치/.test(reason) || issues.some((i) => named.includes(i?.number) && Date.parse(i.closed_at ?? "") > Date.parse(st.seenAt ?? st.at))) return false;
+  const { overlap, refs } = st.refs ? st : reasonClues(st.reason);
+  if (overlap || issues.some((i) => refs.includes(i?.number) && Date.parse(i.closed_at ?? "") > Date.parse(st.seenAt ?? st.at))) return false;
   const age = nowMs - Date.parse(st.at ?? "");
   if (!(age >= 0 && age < MINOR_REST_H * 3600_000)) return false;
-  return !(Number.isInteger(st.todos) && humanTodoCount(human?.body) < st.todos);
+  // 그때 열려 있던 할 일이 하나라도 체크되거나 사라졌으면 다시 본다. 수로 세면 하나를 체크하고 하나를 새로 적었을 때 놓친다(#918 검수 지적)
+  const open = new Set(todoMarks(human?.body));
+  return !(Array.isArray(st.todos) && st.todos.some((t) => !open.has(t)));
 }
-const humanTodoCount = (body) => openTodos(body).filter((t) => !BOT_TODO_RE.test(t)).length;
+/** '할 일 없음' 이유에서 겹쳐서 없던 것인지(겹치다의 모든 꼴)와 적힌 번호. 상태에는 이유를 잘라 적으므로 자르기 전에 뽑아 둔다. */
+export function reasonClues(reason) {
+  const r = String(reason ?? "").normalize("NFC");
+  return { overlap: /겹[치침쳐쳤친칠칩]/.test(r), refs: [...new Set([...r.matchAll(/#(\d+)/g)].map((m) => Number(m[1])))].slice(0, 30) };
+}
+/** 열려 있는 사람 할 일(로그인 알림 같은 봇 줄 빼고)의 짧은 지문. */
+export const todoMarks = (body) => [...new Set(openTodos(body).filter((t) => !BOT_TODO_RE.test(t)).map((t) => crypto.createHash("sha256").update(todoKey(t)).digest("hex").slice(0, 8)))];
 
 /** 사람 판단을 기다리는 run 요약(다음 계획이 겹치지 않게). */
 export function parkedInfo(issue) {
@@ -370,7 +378,7 @@ async function prepare() {
   if (g.skip) { console.log(`[plan-next] skip: ${g.reason}`); setOutput("skip", "true"); setOutput("reason", g.reason); return; }
   setOutput("claude", g.claude === false ? "false" : "true");   // 2.98.0: Claude 모델이 모두 꺼지면 Codex만 씀
   const repo = env.GITHUB_REPOSITORY;
-  fs.writeFileSync(path.join(env.RUNNER_TEMP ?? ".", "plan-next-seen.json"), JSON.stringify({ at: new Date().toISOString(), mainSha, source, todos: humanTodoCount(human?.body) }));   // AI가 본 때의 상태 — 쓰는 동안 main·인수인계·할 일이 바뀌면 다음 차례에 다시 본다
+  fs.writeFileSync(path.join(env.RUNNER_TEMP ?? ".", "plan-next-seen.json"), JSON.stringify({ at: new Date().toISOString(), mainSha, source, todos: todoMarks(human?.body) }));   // AI가 본 때의 상태 — 쓰는 동안 main·인수인계·할 일이 바뀌면 다음 차례에 다시 본다
   fs.writeFileSync(path.join(env.RUNNER_TEMP ?? ".", "plan-next-codex.md"), codexPrompt({ repo }));
   fs.writeFileSync(path.join(env.RUNNER_TEMP ?? ".", "plan-next-parked.json"), JSON.stringify(g.parked ?? []));
   fs.writeFileSync(path.join(env.RUNNER_TEMP ?? ".", "plan-next-human.json"), JSON.stringify(openTodos(human?.body)));   // 2.95.0
@@ -448,10 +456,10 @@ async function publish() {
   } else {
     let seen = null;
     try { seen = JSON.parse(read(path.join(env.RUNNER_TEMP ?? ".", "plan-next-seen.json"))); } catch { /* 없으면 지금 것 */ }
-    state = { none: true, at: now, mainSha: seen?.mainSha ?? mainSha, reason: (none || next.error).slice(0, 300), ...(seen?.source ? { source: seen.source } : {}), ...(seen?.at ? { seenAt: seen.at } : {}) };
-    // 이번에 AI가 스스로 체크·추가한 할 일은 사람이 한 것이 아니다: 그만큼 옮긴 수를 적는다(그 사이 사람이 체크했으면 지금 수가 더 작아 다시 봄)
-    const own = humanTodoCount(humanBody(human?.body ?? "", { todos, state, done })) - humanTodoCount(human?.body);
-    state.todos = (seen?.todos ?? humanTodoCount(human?.body)) + own;
+    state = { none: true, at: now, mainSha: seen?.mainSha ?? mainSha, reason: (none || next.error).slice(0, 300), ...reasonClues(none || next.error), ...(seen?.source ? { source: seen.source } : {}), ...(seen?.at ? { seenAt: seen.at } : {}) };
+    // 이번에 AI가 스스로 체크·추가한 할 일은 사람이 한 것이 아니다: 체크한 것은 빼고 추가한 것은 넣는다(그 사이 사람이 체크한 것은 남아 있어 다시 봄)
+    const before = todoMarks(human?.body), after = todoMarks(humanBody(human?.body ?? "", { todos, state, done }));
+    state.todos = [...new Set([...(Array.isArray(seen?.todos) ? seen.todos : before).filter((t) => after.includes(t) || !before.includes(t)), ...after.filter((t) => !before.includes(t))])];
     note = `🤖 자동 모드: 다음 계획 없음 — ${state.reason}`;
   }
   // Human to-do + state marker live in one open orch:human Issue.

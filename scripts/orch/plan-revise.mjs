@@ -9,7 +9,7 @@ import { fileURLToPath } from "node:url";
 import * as C from "./core.mjs";
 import { writerGate } from "./models.mjs";
 import { client } from "./github.mjs";
-import { previousReviews, roundCap, MAX_ROUNDS, planHash } from "./plan-review.mjs";
+import { previousReviews, capAfter, MAX_ROUNDS, planHash } from "./plan-review.mjs";
 import { applyWeeklyLock } from "./weekly-lock.mjs";
 import { outputWriter } from "./gh-output.mjs";
 
@@ -29,7 +29,12 @@ export function decideRevise({ issue, comments, owner, auto }) {
   if (!last || last.verdict !== "REVISE") return { skip: true, reason: "최근 감사가 수정 필요가 아님" };
   const done = comments.some((c) => (c.body ?? "").startsWith(NOTE_MARK) && (c.body ?? "").includes(`round:${last.round}`));
   if (done) return { skip: true, reason: `감사 ${last.round}라운드 지적은 이미 반영함` };
-  return { skip: false, plan: parsed.plan, review: last, final: last.round >= roundCap(parsed.plan, last.findings, last.verdict) };
+  const phase = rawPhase(issue.body);
+  return { skip: false, plan: { ...parsed.plan, ...(phase !== undefined ? { phase } : {}) }, review: last, final: last.round >= capAfter(parsed.plan, last) };   // 감사·순찰과 같은 판단(capAfter)
+}
+/** 계획 본문의 phase(로드맵 단계). parsePlan은 엔진이 쓰는 칸만 남기므로 따로 읽는다 — 상황판이 이 값으로 단계를 묶는다(#918 검수 지적: 고치면 사라졌음). */
+function rawPhase(body) {
+  try { return JSON.parse(C.planBlockRe().exec(body ?? "")?.[1] ?? "null")?.phase ?? undefined; } catch { return undefined; }
 }
 
 export const PARTIAL_RULE = [
@@ -90,19 +95,28 @@ export function normalizeModels(plan) {
  * 12-22~23 고치기 27번이 한 번에 평균 2만 2천 토큰을 썼고 대부분이 안 바뀐 글이었다.
  * - goal·context 등 맨 위 칸: 적은 칸만 바꾼다.  - steps: [{id, 바꿀 칸…}] — 있는 id면 적은 칸만, 없는 id면 새 스텝.  - remove: [id].
  * - edits: [{step: 2 | null, field: "task", find, replace}] — 긴 글의 일부만. find가 그 칸(목록이면 항목들)에서 정확히 한 번 나와야 한다.
- * 못 넣은 것은 problems에 남긴다(부르는 쪽이 버리지 않고 알린다). final이면 다음 감사가 없으니, 자리를 못 찾은 고침을 그 스텝 글 끝에 덧붙여 구현 AI가 보게 한다.
+ * 못 넣은 것은 problems에 남긴다(부르는 쪽이 버리지 않고 알린다). final이면 다음 감사가 없으니, 못 넣은 고침을 그 스텝 글 끝(스텝을 모르면 context 끝)에 덧붙여 구현 AI가 보게 한다.
+ * 있는 스텝의 빈 값(null·빈 글, 빈 done_when·paths)은 맨 위 칸처럼 "안 바꿈" — 그대로 덮으면 계획 검사에 걸려 함께 낸 고침까지 모두 버려졌다(#918 검수 지적).
  */
 export function mergePartial(oldPlan, part, { final = false } = {}) {
   const plan = structuredClone(oldPlan);
-  const problems = [];
+  const problems = [], extra = [];
+  /** 못 넣은 것: 알리고, 마지막 라운드면 구현 AI가 볼 자리(스텝 글 끝, 없으면 context 끝)에도 적는다. */
+  const lost = (why, value, id = null) => { problems.push(why); if (final && value !== undefined) extra.push({ id, text: typeof value === "string" ? value : `(감사 반영: 엔진이 계획에 넣지 못한 고침 — ${why}) ${JSON.stringify(value).slice(0, 1500)}` }); };
+  const idOf = (x) => (typeof x === "string" && /^\d+$/.test(x.trim()) ? Number(x) : x);   // "2"도 2로
+  const blank = (k, v) => v === null || v === "" || (["done_when", "paths"].includes(k) && Array.isArray(v) && !v.length);
+  // 칸 하나의 모양이 틀렸다고 결과 전체가 거절되지 않게, 넣기 전에 칸마다 계획 검사를 해 본다
+  const OK_STEP = { id: 1, title: "t", task: "t", done_when: ["d"] };
+  const fits = (top = {}, step = {}) => C.validatePlan(normalizeModels(structuredClone({ goal: "g", ...top, steps: [{ ...OK_STEP, ...step }] }))).ok;
   for (const [k, v] of Object.entries(part)) {
     if (["partial", "steps", "remove", "edits"].includes(k)) continue;
     if (v === null || v === "") continue;   // 빈 값은 '안 바꿈' — 예시 틀을 그대로 두고 비운 context가 계획의 맥락을 지우지 않게
-    if (TOP_KEYS.includes(k)) plan[k] = v; else problems.push(`모르는 칸 '${C.oneLine(k, 40)}'`);
+    if (k === "goal" && final) { if (v !== oldPlan.goal) problems.push("goal: 마지막 라운드라 바꾸지 않음"); continue; }   // 목표 하나 때문에 나머지 고침까지 버리지 않는다
+    if (TOP_KEYS.includes(k)) { if (fits({ [k]: v }) && (k !== "context" || typeof v === "string")) plan[k] = v; else lost(`${k}: 형식이 맞지 않음`, v); } else lost(`모르는 칸 '${C.oneLine(k, 40)}'`, v);
   }
   const at = (id) => plan.steps.find((s) => s.id === id);
-  for (const k of ["steps", "remove", "edits"]) if (part[k] !== undefined && !Array.isArray(part[k])) problems.push(`${k}가 목록이 아님`);
-  const remove = Array.isArray(part.remove) ? part.remove : [], gone = new Map();
+  for (const k of ["steps", "remove", "edits"]) if (part[k] !== undefined && part[k] !== null && !Array.isArray(part[k])) lost(`${k}가 목록이 아님`, part[k]);
+  const remove = (Array.isArray(part.remove) ? part.remove : []).map(idOf), gone = new Map();
   // needs를 적은 스텝과 안 적은 스텝(바로 앞을 기다림)이 섞였으면, 빼기 전에 지금 번호로 모두 적어 둔다 — 뺀 뒤에는 '바로 앞'이 다른 스텝이 된다
   if (remove.length && plan.steps.some((s) => Array.isArray(s.needs))) for (const s of plan.steps) s.needs = [...C.stepNeeds(s)];
   for (const id of remove) {
@@ -111,36 +125,46 @@ export function mergePartial(oldPlan, part, { final = false } = {}) {
     gone.set(id, C.stepNeeds(s));
     plan.steps = plan.steps.filter((x) => x.id !== id);
   }
-  for (const s of Array.isArray(part.steps) ? part.steps : []) {
-    if (!s || !Number.isInteger(s.id)) { problems.push("id 없는 스텝"); continue; }
-    for (const k of Object.keys(s)) if (!STEP_KEYS.includes(k)) problems.push(`Step ${s.id}: 모르는 칸 '${C.oneLine(k, 40)}'`);
-    const cur = at(s.id);
-    if (cur) Object.assign(cur, s); else plan.steps.push(s);
+  for (const raw of Array.isArray(part.steps) ? part.steps : []) {
+    const id = idOf(raw?.id);
+    if (!Number.isInteger(id) || id < 1) { lost("id 없는 스텝", raw ?? undefined); continue; }
+    const s = { id };
+    for (const [k, v] of Object.entries(raw)) {
+      if (k === "id" || blank(k, v)) continue;
+      if (!STEP_KEYS.includes(k)) lost(`Step ${id}: 모르는 칸 '${C.oneLine(k, 40)}'`, v, id);
+      else if (k === "needs" ? !Array.isArray(v) : !fits({}, { [k]: v })) lost(`Step ${id} ${k}: 형식이 맞지 않음`, v, id);
+      else s[k] = k === "needs" ? v.map(idOf) : v;
+    }
+    const cur = at(id);
+    if (cur) Object.assign(cur, s);
+    else if (["title", "task", "done_when"].every((k) => k in s)) plan.steps.push(s);
+    else lost(`새 스텝 ${id}: 제목·할 일·완료 기준이 다 있어야 함`, raw);
   }
   plan.steps.sort((a, b) => a.id - b.id);
   for (const e of Array.isArray(part.edits) ? part.edits : []) {
-    const o = e?.step == null ? plan : at(e.step);
-    const name = `${e?.step == null ? "계획" : `Step ${e.step}`} ${e?.field}`;
+    const id = idOf(e?.step ?? null), o = id === null ? plan : at(id);
+    const name = `${id === null ? "계획" : `Step ${id}`} ${e?.field}`;
+    // 마지막 라운드에서 못 넣은 고침: 구현 AI가 읽을 말로 바꿔 덧붙인다. 목표는 마지막 라운드에 바꿀 수 없으니 알리기만 한다
+    const miss = (why) => lost(`${name}: ${why}`, typeof e?.replace !== "string" || !e.replace.trim() || e.field === "goal" ? undefined
+      : `(감사 반영: 이 ${id === null ? "계획" : "스텝"}의 ${C.oneLine(e.field ?? "글", 20)}에서 ${typeof e.find === "string" && e.find ? `"${e.find}" 부분은 ` : ""}"${e.replace}"로 고친 것으로 읽는다. 다르면 이 줄을 따른다.)`, id);
     const cur = o?.[e?.field];
     const list = typeof cur === "string" ? [cur] : Array.isArray(cur) && cur.every((x) => typeof x === "string") ? cur : null;
-    if (!list || typeof e.find !== "string" || !e.find || typeof e.replace !== "string") { problems.push(`${name}: 고칠 자리나 글이 없음`); continue; }
+    if (!list || typeof e.find !== "string" || !e.find || typeof e.replace !== "string") { miss("고칠 자리나 글이 없음"); continue; }
     const hits = list.reduce((n, x) => n + x.split(e.find).length - 1, 0);
-    if (hits !== 1 && final && e.field !== "goal") {
-      const to = e.step == null ? "context" : "task";
-      o[to] = `${o[to] ?? ""}\n\n(감사 반영: 이 ${e.step == null ? "계획" : "스텝"}에서 "${e.find}" 부분은 "${e.replace}"로 고친 것으로 읽는다. 다르면 이 줄을 따른다.)`.trim();
-      problems.push(`${name}: '${C.oneLine(e.find, 60)}'이 ${hits}번 나와 글 끝에 덧붙임`); continue;
-    }
-    if (hits !== 1) { problems.push(`${name}: '${C.oneLine(e.find, 60)}'이 ${hits}번 나옴(한 번이어야 함)`); continue; }
-    const next = list.map((x) => x.split(e.find).join(e.replace));
-    o[e.field] = typeof cur === "string" ? next[0] : next.filter((x) => x.trim());
+    if (hits === 1 && final && id === null && e.field === "goal") { problems.push("goal: 마지막 라운드라 바꾸지 않음"); continue; }
+    if (hits !== 1) { miss(`'${C.oneLine(e.find, 60)}'이 ${hits}번 나옴(한 번이어야 함)`); continue; }
+    const next = list.map((x) => x.split(e.find).join(e.replace)).filter((x) => x.trim());
+    if (!next.length && !(e.field === "context" || e.field === "stop_if")) { problems.push(`${name}: 고치면 칸이 비어 넣지 않음`); continue; }
+    o[e.field] = typeof cur === "string" ? next[0] ?? "" : next;
   }
+  for (const x of extra) { const s = x.id === null ? null : at(x.id), o = s ?? plan, to = s ? "task" : "context"; o[to] = `${typeof o[to] === "string" ? o[to] : ""}\n\n${x.text}`.trim(); }
   // 빼거나 건너뛴 번호를 1부터 다시 매기고 needs도 맞춘다(엔진은 1부터 차례인 번호만 받음). 뺀 스텝을 기다리던 스텝은 그 스텝이 기다리던 것을 대신 기다린다
   const num = new Map(plan.steps.map((s, i) => [s.id, i + 1]));
   const to = (x) => (num.has(x) ? [num.get(x)] : gone.has(x) ? gone.get(x).flatMap(to) : null);
   for (const s of plan.steps) {
     if (Array.isArray(s.needs)) {
       const next = s.needs.map(to);
-      if (next.includes(null)) { problems.push(`Step ${s.id}: needs에 없는 스텝 — 바로 앞 스텝을 기다리게 함`); delete s.needs; } else s.needs = [...new Set(next.flat())];
+      if (next.includes(null) || next.flat().some((x) => x >= num.get(s.id))) { problems.push(`Step ${s.id}: needs에 없거나 뒤에 있는 스텝 — 바로 앞 스텝을 기다리게 함`); delete s.needs; } else s.needs = [...new Set(next.flat())];
     }
     s.id = num.get(s.id);
   }
@@ -170,6 +194,7 @@ export function checkRevised(text, oldPlan, { final = true } = {}) {
     // 하나도 못 넣었으면 '고칠 것이 없음'이 아니라 실패다 — 그대로 두면 지적을 안 고친 계획이 바로 시작된다
     if (problems.length && samePlan(raw, oldPlan)) return { ok: false, error: `고친 곳을 하나도 넣지 못함: ${problems.join("; ")}` };
   }
+  if (raw && typeof raw === "object" && raw.phase === undefined && oldPlan.phase !== undefined) raw.phase = oldPlan.phase;   // 전체를 다시 쓴 결과에도 단계를 이어받음
   normalizeModels(raw);
   const v = C.validatePlan(raw);
   if (!v.ok) return problems.length ? { ...v, error: `${v.error} (${problems.join("; ")})` } : v;

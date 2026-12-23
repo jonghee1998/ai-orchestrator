@@ -2,7 +2,7 @@ import "./test-env.mjs";   // 2.186.0: node --test로 이 파일만 돌려도 �
 import test from "node:test";
 import assert from "node:assert/strict";
 import * as C from "./core.mjs";
-import { handoffRule, HANDOFF_MAX, HANDOFF_ARCHIVE, sourceKey, retryAt, failCoolMin, gate, parkedSection, parseNextPlan, humanBody, openTodos, humanSection, parseHumanDone, todoKey, BOT_TODO_RE, readNextState, codexPrompt, claudePrompt, PLAN_MARK, DEFAULT_DAILY_CAP, TITLE_MAX, shortTitle, openPrInfo, openPrSection, OPEN_PR_MAX, MINOR_ONLY_NONE, MINOR_REST_H, MINOR_RULE, CLASS_SWEEP_RULE, FAILURE_FIRST_RULE, FAILURE_LABELS, failureIssueInfo, failureSection } from "./plan-next.mjs";
+import { reasonClues, todoMarks, handoffRule, HANDOFF_MAX, HANDOFF_ARCHIVE, sourceKey, retryAt, failCoolMin, gate, parkedSection, parseNextPlan, humanBody, openTodos, humanSection, parseHumanDone, todoKey, BOT_TODO_RE, readNextState, codexPrompt, claudePrompt, PLAN_MARK, DEFAULT_DAILY_CAP, TITLE_MAX, shortTitle, openPrInfo, openPrSection, OPEN_PR_MAX, MINOR_ONLY_NONE, MINOR_REST_H, MINOR_RULE, CLASS_SWEEP_RULE, FAILURE_FIRST_RULE, FAILURE_LABELS, failureIssueInfo, failureSection } from "./plan-next.mjs";
 
 const NOW = Date.parse("2026-11-25T03:00:00Z");   // 12:00 KST
 const iss = (n, o = {}) => ({ number: n, state: "open", title: "x", labels: [], body: "", created_at: "2026-11-20T00:00:00Z", ...o });
@@ -366,7 +366,11 @@ test("2.200.0 [토큰] 할 일 없음 뒤 고를 자리가 그대로면 main이 
   assert.equal(run({ at: new Date(NOW - MINOR_REST_H * 3600_000).toISOString() }).skip, false);
   assert.equal(run({ at: new Date(NOW - MINOR_REST_H * 3600_000 + 1000).toISOString() }).skip, true);
   // 다른 run·PR과 겹쳐서 없던 것이면 쉬지 않음(그 일이 끝나면 할 수 있음)
-  assert.equal(run({ reason: "열린 PR과 겹침 (#12)" }).skip, false);
+  for (const reason of ["열린 PR과 겹침 (#12)", "열린 PR과 겹쳐서 남은 일이 없음", "남은 일이 모두 열린 PR과 겹친다", "모두 겹칩니다", "겹칠 수 있는 일만 남음", "범위가 겹쳤음", "겹치는 일뿐", "겹침".normalize("NFD")]) assert.equal(run({ reason }).skip, false, reason);
+  // 이유는 300자에서 잘려 적히므로, 겹침과 번호는 자르기 전에 뽑아 둔 것으로 본다
+  assert.deepEqual(reasonClues(`${"가".repeat(400)} 겹쳐서 없음 (#12, #13, #12)`), { overlap: true, refs: [12, 13] });
+  assert.equal(run({ reason: "앞부분만", ...reasonClues("앞부분 … PR과 겹침 (#12)") }).skip, false);
+  assert.equal(run({ reason: "로드맵 끝", ...reasonClues("로드맵 끝") }).skip, true);
   // 이유에 적힌 번호의 run·PR이 그 뒤 닫혔으면 다시 봄(낱말이 '겹침'이 아니어도)
   const pr = (o) => ({ number: 12, title: "x", pull_request: {}, body: "", labels: [], ...o });
   const closed = (at) => [pr({ state: "closed", closed_at: new Date(at).toISOString() })];
@@ -377,12 +381,15 @@ test("2.200.0 [토큰] 할 일 없음 뒤 고를 자리가 그대로면 main이 
 });
 
 test("2.200.0 할 일 없음 뒤 사람이 할 일을 체크하면 바로 다시 보고, 새로 늘거나 로그인 알림이 오가는 것은 상관없음", () => {
-  const source = "k", st = { none: true, at: new Date(NOW - 3600_000).toISOString(), mainSha: "old", reason: "끝", source, todos: 2 };
+  const source = "k", st = { none: true, at: new Date(NOW - 3600_000).toISOString(), mainSha: "old", reason: "끝", source, todos: todoMarks("- [ ] 가\n- [ ] 나\n- [ ] Codex 로그인 필요 (o/r)") };
   const run = (lines) => gate({ auto: true, issues: [], mainSha: "new", nowMs: NOW, source, human: { body: `${lines.join("\n")}\n\n${humanBody("", { state: st })}` } }).skip;
   assert.equal(run(["- [ ] 가", "- [ ] 나"]), true);
   assert.equal(run(["- [x] 가", "- [ ] 나"]), false);
   assert.equal(run(["- [ ] 가", "- [ ] 나", "- [ ] 다"]), true);
   assert.equal(run(["- [x] 가", "- [ ] 나", "- [ ] Codex 로그인 필요 (o/r)"]), false, "봇 줄은 세지 않음");
+  assert.equal(run(["- [x] 가", "- [ ] 나", "- [ ] 다"]), false, "하나를 체크하고 하나를 새로 적어 수가 같아도 다시 봄(#918 검수 지적)");
+  assert.equal(run(["- [ ] 나"]), false, "지운 것도 다시 봄");
+  assert.equal(run(["- [ ] 나", "- [ ] 가"]), true, "순서는 상관없음");
 });
 
 test("2.200.0 [토큰] 인수인계가 기준보다 길 때만 '끝난 줄 옮기기'를 다음 계획에 끼운다", () => {

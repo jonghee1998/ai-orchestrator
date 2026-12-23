@@ -111,11 +111,11 @@ export const AUDIT_AGAIN = "- **다시 보는 라운드(2.200.0)**: 앞 라운�
 export const AUDIT_CHANGED = "- **바뀐 곳만 보는 라운드(2.200.0)**: 앞의 두 라운드가 계획을 통째로 봤고 지난 라운드에 큰(high) 문제가 없었다. 위 '지난 감사 뒤 바뀐 곳'의 스텝과 그 영향 — 바뀐 스텝을 기다리는(needs) 스텝, 같은 파일·이름·숫자·규칙을 쓰는 스텝, 바뀐 글이 말하는 코드·테스트 — 만 본다. 그 안에서는 새로 쓴 문장을 하나씩 실제 코드와 맞춰 보고 medium까지 빠짐없이 적는다. 그 밖의 스텝은 다시 열어 확인하지 않는다.";
 const auditedBefore = (p) => Boolean(p) && ["OK", "REVISE"].includes(p.verdict) && p.reviewer !== "mechanical";
 
-/** 2.200.0: 스텝마다의 지문(번호는 뺌 — 앞 스텝을 빼면 번호만 밀림)과 맨 위 칸 지문. 감사 댓글 표식에 남겨 다음 라운드가 바뀐 곳을 안다. */
+/** 2.200.0: 스텝마다의 지문("글 지문.needs 지문", 번호는 뺌 — 앞 스텝을 빼면 번호와 needs만 밀림)과 맨 위 칸 지문. 감사 댓글 표식에 남겨 다음 라운드가 바뀐 곳을 안다. */
 export function planParts(plan) {
   const h = (x) => crypto.createHash("sha256").update(JSON.stringify(x)).digest("hex").slice(0, 10);
   const { steps, ...top } = plan;
-  return { top: h(top), steps: steps.map(({ id: _id, ...s }) => h(s)) };
+  return { top: h(top), steps: steps.map(({ id: _id, needs, ...s }) => `${h(s)}.${h(needs ?? null)}`) };
 }
 /** 지난 감사 뒤 바뀐 곳. moved = 스텝을 뺐거나 순서를 바꿈. 지난 지문이 없거나 깨졌으면 null(모름). @returns {null | {top: boolean, steps: number[], same: number[], moved: boolean}} */
 export function changedParts(plan, parts) {
@@ -123,8 +123,9 @@ export function changedParts(plan, parts) {
   const now = planParts(plan), had = new Set(parts.steps);
   const steps = [], same = [];
   plan.steps.forEach((s, i) => (had.has(now.steps[i]) ? same : steps).push(s.id));
-  const keep = new Set(now.steps), gone = parts.steps.filter((x) => !keep.has(x)).length;
-  const moved = gone > steps.length || parts.steps.filter((x) => keep.has(x)).join() !== now.steps.filter((x) => had.has(x)).join();
+  // 자리로 본다: 스텝을 빼고 다른 스텝을 넣어 수가 같아져도, 남은 스텝의 자리가 밀렸으면 잡힌다(#918 검수 지적). needs만 바뀐 것은 같은 스텝.
+  const text = (x) => x.split(".")[0], at = now.steps.map(text), keep = new Set(at);
+  const moved = at.length < parts.steps.length || parts.steps.map(text).some((x, i) => keep.has(x) && at[i] !== x);
   return { top: now.top !== parts.top, steps, same, moved };
 }
 const changedText = (c) => `## 지난 감사 뒤 바뀐 곳 (엔진이 글자로 비교)\n바뀌거나 새로 생긴 스텝: ${c.steps.join(", ") || "없음"}${c.top ? " · 맨 위 칸(goal·context 등)도 바뀜" : ""}${c.moved ? " · 스텝을 빼거나 순서를 바꿈(남은 스텝이 빠진 일을 기대하지 않는지 볼 것)" : ""}\n그대로인 스텝: ${c.same.join(", ") || "없음"}`;

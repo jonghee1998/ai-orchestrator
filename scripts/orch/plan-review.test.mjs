@@ -179,6 +179,15 @@ test("2.200.0 [토큰] 지난 감사 뒤 바뀐 스텝을 엔진이 알려 주�
   assert.deepEqual(changedParts(mk(["가", "나2", "다", "라"]), planParts(old)), { top: false, steps: [2, 4], same: [1, 3], moved: false });
   assert.deepEqual(changedParts(mk(["가", "다"], "g2"), planParts(old)), { top: true, steps: [], same: [1, 2], moved: true }, "가운데 스텝을 빼 번호만 밀린 것은 그대로, 뺀 것은 알림");
   assert.equal(changedParts(mk(["나", "가", "다"]), planParts(old)).moved, true, "순서만 바꿔도 알림");
+  // 빼면서 새 스텝을 넣어 수가 같거나 늘어도 알림(#918 검수 지적), 제자리에서 고치거나 뒤에 붙인 것은 아님
+  const four = mk(["가", "나", "다", "라"]);
+  for (const now of [["가", "다", "라", "마"], ["가", "라", "마", "바"], ["가", "다", "라", "마", "바"]]) assert.equal(changedParts(mk(now), planParts(four)).moved, true, now.join());
+  for (const now of [["가", "나2", "다", "라2"], ["가", "나", "다", "라", "마"]]) assert.equal(changedParts(mk(now), planParts(four)).moved, false, now.join());
+  // needs를 적은 계획은 스텝을 빼면 뒤 스텝의 needs도 바뀐다 — 그래도 빠진 것을 안다
+  const chain = (ts) => { const p = mk(ts); p.steps.forEach((s) => { s.needs = s.id > 1 ? [s.id - 1] : []; }); return p; };
+  assert.equal(changedParts(chain(["가", "다", "라", "마"]), planParts(chain(["가", "나", "다", "라"]))).moved, true);
+  const wait = structuredClone(four); wait.steps[3].needs = [1];
+  assert.deepEqual(changedParts(wait, planParts(four)), { top: false, steps: [4], same: [1, 2, 3], moved: false }, "needs만 바꿔도 바뀐 스텝");
   for (const bad of [undefined, null, {}, { top: "x" }, { top: "x", steps: [] }, { top: "x", steps: [1] }]) assert.equal(changedParts(old, bad), null);
   // 표식에 남기고 다시 읽는다
   const now = mk(["가", "나2", "다"]);

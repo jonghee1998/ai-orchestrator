@@ -208,7 +208,7 @@ test("2.200.0 고친 곳만: 가운데 스텝을 빼면 번호를 다시 매기�
   assert.deepEqual([w.plan.steps[2].title, w.plan.steps[2].needs, w.problems], ["t4", [1], []]);
   const x = checkRevised(JSON.stringify({ partial: true, steps: [{ id: 4, needs: [9] }] }), old, { final: false });
   assert.equal(x.plan.steps[3].needs, undefined);
-  assert.match(x.problems[0], /Step 4: needs에 없는 스텝/);
+  assert.match(x.problems[0], /Step 4: needs에 없거나 뒤에 있는 스텝/);
 });
 
 test("2.200.0 고친 곳만: 비워 둔 칸은 '안 바꿈'이라 계획의 맥락이 지워지지 않는다", () => {
@@ -217,6 +217,13 @@ test("2.200.0 고친 곳만: 비워 둔 칸은 '안 바꿈'이라 계획의 맥�
     const r = checkRevised(JSON.stringify({ partial: true, context, goal: "", edits: [{ step: 1, field: "task", find: "일", replace: "새 일" }] }), old);
     assert.deepEqual([r.ok, r.plan.context, r.plan.goal, r.plan.steps[0].task, r.problems], [true, "중요한 맥락", "g", "새 일", []]);
   }
+  // 스텝 안의 빈 값도 같다(전에는 계획 검사에 걸려 함께 낸 고침까지 모두 버려졌다 — #918 검수 지적)
+  const st = { goal: "g", steps: [{ id: 1, title: "a", task: "일", done_when: ["d"], stop_if: ["멈춤"], paths: ["src/a"], needs: [] }, { id: 2, title: "b", task: "둘", done_when: ["d"], needs: [1] }] };
+  const r = checkRevised(JSON.stringify({ partial: true, steps: [{ id: 1, title: "", task: "새 일", done_when: [], stop_if: null, paths: [], needs: null, model: null }, { id: "2", paths: null, needs: [] }] }), st, { final: false });
+  assert.equal(r.ok, true, r.error);
+  assert.deepEqual(r.problems, []);
+  assert.deepEqual(r.plan.steps, [{ ...st.steps[0], task: "새 일" }, { ...st.steps[1], needs: [] }], "needs: []는 뜻이 있어 바꿈");
+  assert.deepEqual(checkRevised(JSON.stringify({ partial: true, steps: [{ id: 1, stop_if: [] }] }), st, { final: false }).plan.steps[0].stop_if, [], "stop_if: []도 뜻이 있음");
 });
 
 test("2.200.0 마지막 라운드: 자리를 못 찾은 고침은 그 스텝 글 끝에 덧붙여 구현 AI가 본다(다음 감사가 없으니 잃지 않게)", () => {
@@ -224,11 +231,61 @@ test("2.200.0 마지막 라운드: 자리를 못 찾은 고침은 그 스텝 글
   const part = JSON.stringify({ partial: true, edits: [{ step: 1, field: "done_when", find: "하나", replace: "둘" }, { step: null, field: "context", find: "없음", replace: "새 맥락" }, { step: null, field: "goal", find: "없음", replace: "딴 목표" }] });
   const last = checkRevised(part, old, { final: true });
   assert.equal(last.ok, true);
-  assert.match(last.plan.steps[0].task, /^할 일\n\n\(감사 반영: 이 스텝에서 "하나" 부분은 "둘"로/);
+  assert.match(last.plan.steps[0].task, /^할 일\n\n\(감사 반영: 이 스텝의 done_when에서 "하나" 부분은 "둘"로/);
   assert.equal(last.plan.goal, "g");
+  assert.match(last.plan.context, /^\(감사 반영: 이 계획의 context에서 "없음" 부분은 "새 맥락"/);
   assert.equal(last.problems.length, 3);
+  // 칸이 아예 없음, step이 글자, 없는 스텝, 모르는 칸도 구현 AI가 볼 자리에 남는다(#918 검수 지적)
+  const more = checkRevised(JSON.stringify({ partial: true, edits: [{ step: 1, field: "paths", find: "a", replace: "src/b" }, { step: "1", field: "task", find: "할 일", replace: "고친 일" }, { step: 7, field: "task", find: "x", replace: "일곱째 고침" }], edit: [{ step: 1, replace: "잘못 적은 칸" }] }), old, { final: true });
+  assert.equal(more.ok, true, more.error);
+  assert.match(more.plan.steps[0].task, /^고친 일\n\n\(감사 반영: 이 스텝의 paths에서 "a" 부분은 "src\/b"로/);
+  assert.match(more.plan.context, /일곱째 고침/);
+  assert.match(more.plan.context, /잘못 적은 칸/);
+  assert.equal(more.problems.length, 3);
+  // 바꿀 수 없는 목표를 함께 적어도 나머지 고침은 들어간다
+  for (const g of [{ goal: "딴 목표" }, { edits: [{ step: null, field: "goal", find: "g", replace: "딴 목표" }] }]) {
+    const r = checkRevised(JSON.stringify({ partial: true, ...g, steps: [{ id: 1, task: "새 일" }] }), old, { final: true });
+    assert.deepEqual([r.ok, r.plan.goal, r.plan.steps[0].task, r.problems], [true, "g", "새 일", ["goal: 마지막 라운드라 바꾸지 않음"]]);
+  }
   const mid = checkRevised(part, old, { final: false });
   assert.equal(mid.ok, false, "다음 감사가 있으면 덧붙이지 않고 알린다");
+});
+
+test("2.200.0 고친 곳만: 칸 하나의 모양이 틀려도 나머지 고침은 들어가고, 틀린 칸은 알린다", () => {
+  const old = { goal: "g", steps: [1, 2].map((id) => ({ id, title: `t${id}`, task: `일 ${id}`, done_when: ["d"], paths: [`src/${id}`], needs: id === 2 ? [1] : [] })) };
+  const bad = [[{ steps: [{ id: 1, done_when: "글" }] }, /Step 1 done_when: 형식/], [{ steps: [{ id: 1, paths: ["/etc"] }] }, /Step 1 paths: 형식/], [{ steps: [{ id: 2, needs: 1 }] }, /Step 2 needs: 형식/], [{ steps: [{ id: 1, needs: [2] }] }, /Step 1: needs에 없거나 뒤에 있는/],
+    [{ steps: [{ id: 3, title: "새것" }] }, /새 스텝 3: 제목·할 일·완료 기준/], [{ max_retries: 9 }, /max_retries: 형식/], [{ goal: ["x"] }, /^goal: /], [{ context: ["x"] }, /context: 형식/], [{ steps: [{ id: 0, title: "a", task: "b", done_when: ["c"] }] }, /id 없는 스텝/], [{ edits: [{ step: 1, field: "done_when", find: "d", replace: "" }] }, /칸이 비어/]];
+  for (const [part, re] of bad) for (const final of [true, false]) {
+    const edits = [...(part.edits ?? []), { step: 2, field: "task", find: "일 2", replace: "고친 둘" }];
+    const r = checkRevised(JSON.stringify({ partial: true, ...part, edits }), old, { final });
+    assert.equal(r.ok, true, r.error);
+    assert.match(r.plan.steps[1].task, /^고친 둘/);
+    assert.equal(r.problems.length, 1); assert.match(r.problems[0], re);
+    assert.deepEqual(r.plan.steps.map((s) => s.done_when), [["d"], ["d"]]);
+  }
+});
+
+test("2.200.0 고쳐도 계획의 phase(로드맵 단계)가 본문에 남는다(상황판이 단계를 묶는 값)", async () => {
+  const { decideRevise, replacePlan } = await import("./plan-revise.mjs");
+  const { reviewComment, planParts, decide, autoNext } = await import("./plan-review.mjs");
+  const BOT = { id: 41898282, type: "Bot", login: "github-actions[bot]" };
+  const mk = (n, phase) => ({ ...(phase ? { phase } : {}), goal: "g", steps: Array.from({ length: n }, (_, i) => ({ id: i + 1, title: "t", task: `일 ${i + 1}`, done_when: ["d"] })) });
+  const bodyOf = (p) => "앞글\n\n```json\n" + JSON.stringify(p) + "\n```\n뒷글";
+  const review = { verdict: "REVISE", summary: "s", findings: [{ step: 1, severity: "medium", body: "지적" }] };
+  const comments = [{ user: BOT, body: reviewComment({ round: 1, hash: "h", reviewer: "claude", review, parts: planParts(C.parsePlan(bodyOf(mk(3))).plan) }) }];
+  const it = (p) => ({ number: 1, state: "open", title: "[plan] x", labels: [], user: { login: "me" }, body: bodyOf(p) });
+  const d = decideRevise({ issue: it(mk(3, "9")), comments, owner: "me", auto: true });
+  assert.equal(d.plan.phase, "9", d.reason);
+  for (const out of [{ partial: true, edits: [{ step: 1, field: "task", find: "일 1", replace: "새 일" }] }, { ...mk(3), goal: "새 목표" }]) {
+    const r = checkRevised(JSON.stringify(out), d.plan, { final: false });
+    assert.equal(JSON.parse(C.planBlockRe().exec(replacePlan(it(mk(3, "9")).body, r.plan))[1]).phase, "9");
+  }
+  assert.ok(!("phase" in decideRevise({ issue: it(mk(3)), comments, owner: "me", auto: true }).plan));
+  // 감사 뒤 누가 스텝을 빼 2개가 돼도 '마지막 라운드' 판단이 감사(decide)·순찰(autoNext)과 같다(#918 검수 지적)
+  const small = it(mk(2)), plan = C.parsePlan(small.body).plan;
+  assert.equal(decideRevise({ issue: small, comments, owner: "me", auto: true }).final, false);
+  assert.equal(decide({ issue: small, comments, env: { GITHUB_REPOSITORY: "me/r", ORCH_OPUS: "true" }, hasCodexKey: false }).round, 2);
+  assert.equal(autoNext({ review: { ...review, parts: planParts(C.parsePlan(bodyOf(mk(3))).plan) }, round: 1, auto: true, plan }).final, false);
 });
 
 test("2.200.0 고칠 것이 없으면 '바뀜'으로 세지 않는다(엔진이 채운 빈 칸 model:null 때문에 다음 감사를 기다리며 멈추던 것)", () => {
