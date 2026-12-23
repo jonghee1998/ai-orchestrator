@@ -634,6 +634,22 @@ async function reviewRunCreatedAt(id) {
 }
 
 /** A Claude review that left no verdict (ERROR or a failed run) is requested once more for the same commit (2.15.0). */
+/**
+ * 2.199.0 [시간]: Claude 검수가 사용량 한도로 판정 없이 끝났으면(판정 댓글에 풀리는 시각) 다시 시도하거나 멈추지 않고 그 시각까지 기다린다.
+ * 요청을 잊어(claudeReviewFor null) 한도가 풀린 뒤 보통 길로 새 검수를 부른다. 구현·수정 한도 대기(holdUntilLimit)와 같은 기록이라
+ * 지킴이가 풀리는 시각에 순찰을 깨운다(rememberClaudeLimit). 계기: 12-23 퀀트 #714 — 5시간 한도에 걸린 검수가 0.3초 만에 끝났는데
+ * '판정 없음'으로 한 번 더 시도한 뒤 멈춰 사람이 다시 붙여야 했다.
+ */
+async function holdReviewForLimit(run, cr, kind) {
+  const until = C.validLimitUntil(cr?.limitUntil);
+  if (!until) return false;
+  const what = kind === "recheck" ? "재검수" : "대체 검수";
+  await save(run, { claudeReviewFor: null, claudeLimitedUntil: until, claudeLimitedAt: now(), held: { mode: kind === "recheck" ? "recheck" : "review", reason: "Claude 사용량 한도", since: now(), until } },
+    `⏸️ 대기 (Step ${run.state?.step ?? "-"}): Claude ${what}가 사용량 한도에 걸렸습니다. ${C.kst(until)}에 한도가 풀리면 같은 커밋을 다시 검수합니다.`);
+  await rememberClaudeLimit(until);
+  return true;
+}
+
 async function retryClaudeReview(run, pr, kind) {
   const st = run.state;
   const head = pr.head.sha;
@@ -1204,6 +1220,7 @@ async function evaluatePR(prNumber, { reviewRunFailed = false, reviewRunAt = nul
         return block(run, "Claude 대체 검수 워크플로가 판정 없이 실패했습니다.", pr.html_url, "review");
       }
       if (st.claudeReviewFor !== pr.head.sha) {
+        if (C.claudeLimited(st)) return { run, pr, codex, fallback: true, held: true };   // 2.199.0: 한도가 풀릴 때까지(지킴이가 그 시각에 순찰을 깨움)
         const gate = C.gateReason(sw);
         if (gate) {
           await holdWork(run, "review", gate);
@@ -1216,6 +1233,7 @@ async function evaluatePR(prNumber, { reviewRunFailed = false, reviewRunAt = nul
       return { run, pr, codex, fallback: true };
     }
     if (cr.result === "error") {
+      if (await holdReviewForLimit(run, cr, "step")) return { run, pr, codex, fallback: true, held: true };
       if (await retryClaudeReview(run, pr, "step")) return { run, pr, codex, fallback: true };
       // 2.99.0: 두 번 다 끝나기 전에 멈췄으면 멈추지 않고 전처럼 수정 라운드(구현이 더 작게·명확하게 다시 냄).
       if (C.unfinishedError(cr)) return onFail(run, pr, "Claude 대체 검수가 두 번 연속 끝나기 전에 멈춤");
@@ -1576,6 +1594,7 @@ async function evaluateRecheck(run, pr, { reviewRunFailed = false, reviewRunAt =
     return;
   }
   if (cr.result === "error") {
+    if (await holdReviewForLimit(run, cr, "recheck")) return;
     if (await retryClaudeReview(run, pr, "recheck")) return;
     if (!C.unfinishedError(cr)) return block(run, "Claude 재검수가 판정을 내지 못했습니다.", cr.url ?? pr.html_url, "review");
     // 2.99.0: 두 번 다 끝나기 전에 멈춤 → 아래 FAIL과 같이 수정 라운드.
@@ -3244,7 +3263,7 @@ async function reviewPublish() {
   const summary = parsed?.summary ?? `검수 결과 파일이 없거나 형식이 잘못되었습니다 (${why}).`;
   await ro().post(`/issues/${env.PR}/comments`, {
     body: C.claudeReviewComment({ sha, verdict, summary, findings: parsed?.findings ?? [], runUrl: RUN_URL, tools: env.TOOLS ?? "", reviewer,
-      limitUntil: reviewer === "codex" && verdict === "ERROR" ? C.validLimitUntil(env.CODEX_LIMIT_UNTIL) : null }),
+      limitUntil: verdict === "ERROR" ? C.validLimitUntil(reviewer === "codex" ? env.CODEX_LIMIT_UNTIL : env.CLAUDE_LIMIT_UNTIL) : null }),
   });
   log(`${reviewer} review ${verdict} for ${sha.slice(0, 7)}`);
 }
