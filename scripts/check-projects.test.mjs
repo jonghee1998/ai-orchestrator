@@ -156,16 +156,20 @@ test("엔진 밖 AI 워크플로가 관문(gate.mjs) 없이 Claude를 부르면 
 
 test("2.209.0 엔진 밖 Claude 단계에 5분 보관·쓰는 도구만·사용량 기록이 빠지면 E5 FAIL", () => {
   const step = (extra = "", args = '--tools "Read"') => `      - uses: anthropics/claude-code-action@v1\n${extra}        with:\n          claude_args: >-\n            ${args}\n`;
-  const ttl = "        env:\n          CLAUDE_CODE_PROMPT_CACHE_TTL: 5m   # 짧게\n", rec = '      - run: node "$RUNNER_TEMP/orch/tokens.mjs" x "$F"\n';
+  const ttl = "        env:\n          CLAUDE_CODE_PROMPT_CACHE_TTL: 5m   # 짧게\n", rec = '      - run: node "$RUNNER_TEMP/orch/tokens.mjs" x "$F"\n      - uses: actions/upload-artifact@v4\n        with:\n          path: ${{ runner.temp }}/orch-tokens.json\n';
   const head = "jobs:\n  w:\n    steps:\n";
   assert.deepEqual(aiCostGaps(head + step(ttl) + rec), []);
   assert.equal(aiCostGaps(head + step() + rec).length, 1, "보관 설정 없음");
   assert.equal(aiCostGaps(head + step(ttl, "--allowedTools Read") + rec).length, 1, "--allowedTools는 --tools가 아님");
-  assert.equal(aiCostGaps(head + step(ttl)).length, 1, "기록 없음");
-  assert.deepEqual(aiCostGaps(head + step(ttl) + rec + step()), ["5분 보관 설정(CLAUDE_CODE_PROMPT_CACHE_TTL: 5m) 없음 1/2", "사용량 기록(tokens.mjs) 1/2"], "두 단계 중 하나만 빠져도 잡음");
+  assert.equal(aiCostGaps(head + step(ttl)).length, 2, "기록·올리기 없음");
+  assert.deepEqual(aiCostGaps(head + step(ttl) + rec.split("\n")[0]), ["기록 올리기(orch-tokens.json) 0/1"], "적기만 하고 안 올리면 허브가 못 모음");
+  assert.deepEqual(aiCostGaps(head + step(ttl) + rec + step()), ["5분 보관 설정(CLAUDE_CODE_PROMPT_CACHE_TTL: 5m) 없음 1/2", "사용량 기록(tokens.mjs) 1/2", "기록 올리기(orch-tokens.json) 1/2"], "두 단계 중 하나만 빠져도 잡음");
   assert.equal(aiCostGaps(head + step(ttl.replace("5m ", "1h ")) + rec).length, 1, "1시간 보관은 빠진 것");
   assert.equal(aiCostGaps(head + step(ttl.replace("          CLAUDE", "          # CLAUDE")) + rec).length, 1, "주석은 설정이 아님");
-  assert.deepEqual(aiCostGaps("env:\n  CLAUDE_CODE_PROMPT_CACHE_TTL: '5m'\n" + head + step() + rec), [], "파일 맨 위 env도 인정");
+  assert.equal(aiCostGaps("env:\n  CLAUDE_CODE_PROMPT_CACHE_TTL: '5m'\n" + head + step("        env:\n          CLAUDE_CODE_PROMPT_CACHE_TTL: 1h\n") + rec).length, 1, "단계의 1h가 파일 맨 위 5m을 덮음");
+  for (const q of ["\"--tools Read,Write\"", "'--tools \"Read\"'", "--max-turns 5 --tools=Read"]) assert.deepEqual(aiCostGaps(head + step(ttl).replace(/claude_args:[^]*$/, `claude_args: ${q}\n`) + rec), [], q);
+  assert.equal(aiCostGaps(head + step(ttl).replace(/claude_args:[^]*$/, "claude_args: --max-turns 5 # --tools 없음\n") + rec).length, 1, "뒤에 붙은 주석은 설정이 아님");
+  assert.equal(aiCostGaps(head + step(ttl).replace(/claude_args:[^]*$/, "prompt: |\n            --tools 로 고른 도구만\n          claude_args: --max-turns 5\n") + rec).length, 1, "지시문 속 글자는 설정이 아님");
   assert.equal(aiCostGaps(head + step(ttl) + rec + "      - name: 다른 단계\n" + ttl + "        run: x\n" + step() + rec).length, 1, "다른 단계의 설정은 인정하지 않음");
   assert.deepEqual(aiCostGaps(head + `      - name: 글쓰기\n        uses: anthropics/claude-code-action@v1\n${ttl}        with:\n          claude_args: --tools "Read"\n` + rec), [], "이름이 먼저 오는 단계");
   assert.deepEqual(aiCostGaps(""), []);

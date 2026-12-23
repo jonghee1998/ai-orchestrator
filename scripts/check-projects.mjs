@@ -29,33 +29,38 @@ const read = (p) => fs.readFileSync(p, "utf8");
 const sha = (p) => crypto.createHash("sha256").update(fs.readFileSync(p)).digest("hex");
 
 /**
- * E5(2.209.0): 엔진 밖 워크플로가 Claude를 직접 부를 때 빠진 사용량 설정. 엔진 단계는 ci-shape.test가 지키지만 프로젝트가 직접 부르는 곳은
- * 아무도 안 봐서 Quant의 brief·lab이 하루 $17~21을 쓰면서도 기록에 한 줄도 없었다. 단계마다 ① 읽은 내용 보관 5분 ② 도구 설명을 쓰는 것만
- * ③ 파일 전체에서 사용량 기록이 Claude 단계 수만큼.
+ * E5(2.209.0): 엔진 밖 워크플로가 Claude를 직접 부를 때 빠진 사용량 설정. 엔진 단계는 engine-callers.test가 지키지만 프로젝트가 직접 부르는 곳은
+ * 아무도 안 봐서 Quant의 brief·lab이 하루 $17~21을 쓰면서도 기록에 한 줄도 없었다.
+ * ① 읽은 내용 5분 보관 ② claude_args의 --tools는 Claude 단계 안에 줄 단위로 적은 것만 인정한다(잡·파일 env나 한 줄 묶음은 덮어쓰기·모양이 여러 가지라 받지 않음).
+ * ③ 사용량 기록과 ④ 그 파일 올리기는 파일 전체에서 Claude 단계 수만큼.
  */
 export function aiCostGaps(text) {
-  const lines = String(text ?? "").split(/\r?\n/).map((l) => (/^\s*#/.test(l) ? "" : l));
+  const lines = String(text ?? "").split(/\r?\n/).map((l) => l.replace(/(^|\s)#.*$/, ""));
   const indent = (l) => l.length - l.trimStart().length;
-  const KEEP5M = /^\s*(?:-\s+)?CLAUDE_CODE_PROMPT_CACHE_TTL:\s*["']?5m\b/;
+  // lines[from]에서 시작한 묶음: 같은 깊이거나 덜 들여 쓴 다음 줄 앞까지.
+  const block = (from) => {
+    let end = from + 1;
+    while (end < lines.length && !(lines[end].trim() && indent(lines[end]) <= indent(lines[from]))) end++;
+    return end;
+  };
   let steps = 0, keep = 0, tools = 0;
   lines.forEach((l, i) => {
     if (!/^\s*(?:-\s+)?uses:\s*["']?anthropics\/claude-code-action\b/.test(l)) return;
     steps++;
     let a = i;
     while (a > 0 && !(/^\s*-\s/.test(lines[a]) && indent(lines[a]) <= indent(l))) a--;
-    const col = indent(lines[a]);
-    let b = a + 1;
-    while (b < lines.length && !(lines[b].trim() && indent(lines[b]) <= col)) b++;
-    const step = lines.slice(a, b);
-    // 단계에 없으면 잡·파일 맨 위 env(단계보다 덜 들여 씀)도 인정한다.
-    if (!step.some((x) => KEEP5M.test(x)) && !lines.slice(0, a).some((x) => KEEP5M.test(x) && indent(x) < col)) keep++;
-    if (!step.some((x) => /(?:^|\s)--tools[\s=]/.test(x))) tools++;
+    const b = block(a);
+    if (!lines.slice(a, b).some((x) => /^\s*CLAUDE_CODE_PROMPT_CACHE_TTL:\s*["']?5m\b/.test(x))) keep++;
+    const args = lines.findIndex((x, k) => k > a && k < b && /^\s*claude_args:/.test(x));
+    if (args < 0 || !lines.slice(args, block(args)).some((x) => /(?:^|[\s"'])--tools[\s=]/.test(x))) tools++;
   });
-  const records = lines.filter((l) => /orch\/tokens\.mjs/.test(l)).length;
+  const count = (re) => lines.filter((l) => re.test(l)).length;
+  const records = count(/orch\/tokens\.mjs/), uploads = count(/^\s*path:.*orch-tokens\.json/);
   return [
     ...(keep ? [`5분 보관 설정(CLAUDE_CODE_PROMPT_CACHE_TTL: 5m) 없음 ${keep}/${steps}`] : []),
     ...(tools ? [`쓰는 도구만 싣기(--tools) 없음 ${tools}/${steps}`] : []),
     ...(records < steps ? [`사용량 기록(tokens.mjs) ${records}/${steps}`] : []),
+    ...(uploads < steps ? [`기록 올리기(orch-tokens.json) ${uploads}/${steps}`] : []),
   ];
 }
 
@@ -237,7 +242,7 @@ export function checkProject(proj, dir, registry, hubRoot = HUB_ROOT) {
     if (gates === 0 || gates < ai) unguarded.push(`${f}(AI 단계 ${ai}·관문 ${gates})`);
   }
   add("E4 스위치", unguarded.length ? "FAIL" : "OK", unguarded.length ? `상황판 스위치를 안 따르는 AI 워크플로: ${unguarded.join(", ")}` : "엔진 밖 AI 워크플로 모두 관문(gate.mjs) 사용");
-  add("E5 AI 사용량", costly.length ? "FAIL" : "OK", costly.length ? `사용량 설정이 빠진 AI 워크플로: ${costly.join(", ")}` : "엔진 밖 Claude 단계 모두 5분 보관·쓰는 도구만·사용량 기록");
+  add("E5 AI 사용량", costly.length ? "FAIL" : "OK", costly.length ? `사용량 설정이 빠진 AI 워크플로: ${costly.join(", ")}` : "엔진 밖 Claude 단계 모두 5분 보관·쓰는 도구만·사용량 기록과 올리기");
 
   // D1 필수 문서
   const docs = ["CLAUDE.md", "AGENTS.md", "docs/ORCH_MANUAL.md", "docs/PM_HANDOFF.md", "docs/roadmap.json", "docs/impact-map.json"];
