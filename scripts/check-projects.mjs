@@ -11,6 +11,7 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 import { projectCaller, calleesOf, usesPrTarget } from "./engine-callers.mjs";
 import { globRe, structureRootsOf, modulesOf, mentionsPath, envViolations } from "./orch/doc-sync.mjs";
 import { engineVersion } from "./orch/changes.mjs";
+import { countApi } from "./orch/github.mjs";
 import { runInterpolations } from "./orch/workflow-lint.mjs";
 import { routesOf, routeCovered, skipped, screensTextOf, screensScriptProblem, SCREENS_RUNNER } from "./orch/screen-routes.mjs";
 import { execFileSync } from "node:child_process";
@@ -385,7 +386,7 @@ export function appLinkCheck(proj, homepage) {
 async function homepageOf(repo) {
   try {
     const headers = { accept: "application/vnd.github+json", ...(process.env.GITHUB_TOKEN ? { authorization: `Bearer ${process.env.GITHUB_TOKEN}` } : {}) };
-    const r = await fetch(`https://api.github.com/repos/${repo}`, { headers });
+    const r = countApi(await fetch(`https://api.github.com/repos/${repo}`, { headers }));
     if (!r.ok) return undefined;
     const j = await r.json();
     return j?.homepage ?? null;
