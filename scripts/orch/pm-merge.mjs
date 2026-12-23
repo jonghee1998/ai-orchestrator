@@ -12,7 +12,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import * as C from "./core.mjs";
 import { client } from "./github.mjs";
-import { TIMERS } from "./reconcile.mjs";
+import { TIMERS, minutesSince } from "./reconcile.mjs";
 import { applyWeeklyLock } from "./weekly-lock.mjs";
 import { hasPreflightLine } from "./pm-preflight.mjs";
 import { WORDING_REVIEW } from "./wording.mjs";
@@ -501,13 +501,32 @@ async function run() {
       }
     }
     if (d.action !== "merge" || !rw) continue;
-    try {
-      await rw.put(`/pulls/${pr.number}/merge`, { merge_method: "squash", sha: pr.head.sha, commit_title: `${pr.title} (#${pr.number})` });
-      await rw.post(`/issues/${pr.number}/comments`, { body: `${C.LOG_MARK}\n🏁 PM PR 자동 반영 (${d.reason}).${pfWarn ? `\n⚠️ ${pfWarn}` : ""}` });
-    } catch (e) {
-      console.log(`[pm-merge] #${pr.number} merge failed: ${e.status ?? e.message}`);
-    }
+    await mergeNow(rw, pr, comments, `🏁 PM PR 자동 반영 (${d.reason}).${pfWarn ? `\n⚠️ ${pfWarn}` : ""}`);
   }
+}
+
+/** GitHub 응답의 이유 한 줄("… -> 405: {\"message\":\"…\"}"). 표식·멘션·링크로 읽히지 않게 글자만. */
+const refusedWhy = (e) => { const m = /"message":\s*"((?:[^"\\]|\\.){1,160})/.exec(String(e?.message ?? ""))?.[1]; return m ? ` — ${m.replace(/\\u([0-9a-f]{4})/gi, (_, x) => String.fromCharCode(parseInt(x, 16))).replace(/\\[nrtbf]/g, " ").replace(/[^\p{L}\p{N} .,'-]/gu, " ").replace(/\s+/g, " ").trim()}` : ""; };
+export const mergeRefusedMark = (sha) => `<!-- orch-pm-merge-refused:v1 ${sha} -->`;
+/** 반영한다. 2.219.0: GitHub이 거절하면(보호 규칙·권한·합칠 수 없음) 커밋마다 한 번 PR에 적는다 — 전에는 실행 기록에만 남아 PR이 왜 안 합쳐지는지 아무도 몰랐다. */
+export async function mergeNow(rw, pr, comments, note) {
+  try {
+    await rw.put(`/pulls/${pr.number}/merge`, { merge_method: "squash", sha: pr.head.sha, commit_title: `${pr.title} (#${pr.number})` });
+  } catch (e) {
+    console.log(`[pm-merge] #${pr.number} merge failed: ${e.status ?? e.message}`);
+    // 첫 요청이 실제로는 합쳤는데 응답만 끊기면(5xx) 다시 보낸 요청이 거절된다. 사람이 그사이 합친 때도 같다 — PR을 다시 읽어 합쳐졌으면 거절이 아니다.
+    const live = await rw.get(`/pulls/${pr.number}`).catch(() => null);
+    if (live?.merged) return true;
+    // 사용량 제한·다른 실행이 합치는 중·main이 막 바뀜은 거절이 아니다. 적으면 커밋마다 한 번뿐인 글 자리를 써 버려 진짜 이유가 안 적힌다
+    // 필수 검사가 '아직'인 것(core.requiredChecksPending)도 기다리되, 글·커밋이 30분째 없는데도 그러면 영영 안 오는 검사일 수 있어 적는다
+    const passing = e.rateLimited || /already in progress|Base branch was modified/i.test(String(e.message ?? ""))
+      || (C.requiredChecksPending(e) && minutesSince(pr.updated_at) < TIMERS.mergeRefusedMin);
+    if (!live || passing || ![403, 405, 422].includes(e.status) || !needsNote(comments, mergeRefusedMark(pr.head.sha))) return false;   // 409(그사이 새 커밋)·5xx는 다음 확인이 다시
+    await rw.post(`/issues/${pr.number}/comments`, { body: `${mergeRefusedMark(pr.head.sha)}\n${C.LOG_MARK}\n⚠️ 통과했지만 GitHub이 반영을 거절했어요(${e.status}${refusedWhy(e)}). 다음 확인 때 다시 해요. 계속되면 main 보호 규칙이나 토큰 권한을 봐야 해요.` }).catch((e2) => console.log(`[pm-merge] #${pr.number} note failed: ${e2.status ?? e2.message}`));
+    return false;
+  }
+  await rw.post(`/issues/${pr.number}/comments`, { body: `${C.LOG_MARK}\n${note}` }).catch((e) => console.log(`[pm-merge] #${pr.number} note failed: ${e.status ?? e.message}`));
+  return true;
 }
 
 if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {

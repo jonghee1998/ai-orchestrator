@@ -69,7 +69,7 @@ export function client(token, repo, { sleepFn = sleep, counter = COUNTER } = {})
 
   // 2.23.2: GitHub이 PAT 응답마다 붙이는 만료 시각(github-authentication-token-expiration). 없으면(만료 없음·앱 토큰) null.
   let expiry = null;
-  async function req(method, path, body, { allow404 = false } = {}) {
+  async function req(method, path, body, { allow404 = false, retry = RETRYABLE.has(method) } = {}) {
     const url = path.startsWith("http") ? path : path.startsWith("/repos/") || path === "/graphql" ? `${API}${path}` : `${API}/repos/${repo}${path}`;
     const RETRY_WAITS = retryWaits();
     let rateWaits = 0;
@@ -88,7 +88,7 @@ export function client(token, repo, { sleepFn = sleep, counter = COUNTER } = {})
         });
       } catch (e) {
         // Network error (reset, DNS, timeout): same retry rule as a 5xx.
-        if (RETRYABLE.has(method) && attempt < RETRY_WAITS.length) { await sleepFn(RETRY_WAITS[attempt]); continue; }
+        if (retry && attempt < RETRY_WAITS.length) { await sleepFn(RETRY_WAITS[attempt]); continue; }
         throw e;
       }
       counter.add(res.headers);
@@ -121,10 +121,11 @@ export function client(token, repo, { sleepFn = sleep, counter = COUNTER } = {})
         err.status = res.status;
         throw err;
       }
-      // Retry idempotent calls (GET·PATCH·PUT·DELETE) on transient errors. POST (comments, dispatches) is never
+      // Retry idempotent calls (GET·PATCH·PUT·DELETE) on transient errors. POST (comments, dispatches) is not
       // retried blindly — a duplicate comment or run is worse than a stop. A one-off 500 on PATCH /issues once left
       // a run stuck for days with its step PR merged (Quant-Auto-Trade #213), hence writes are retried too (2.14.0).
-      if (RETRYABLE.has(method) && attempt < RETRY_WAITS.length && res.status >= 500) {
+      // 2.212.0: a POST whose second call changes nothing (adding a label, creating a branch) opts in with { retry: true }.
+      if (retry && attempt < RETRY_WAITS.length && res.status >= 500) {
         await sleepFn(RETRY_WAITS[attempt]);
         continue;
       }
@@ -159,7 +160,7 @@ export function client(token, repo, { sleepFn = sleep, counter = COUNTER } = {})
     all,
     graphql,
     get: (p, o) => req("GET", p, undefined, o),
-    post: (p, b) => req("POST", p, b),
+    post: (p, b, o) => req("POST", p, b, o),
     patch: (p, b) => req("PATCH", p, b),
     put: (p, b) => req("PUT", p, b),
     del: (p) => req("DELETE", p),

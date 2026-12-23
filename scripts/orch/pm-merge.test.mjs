@@ -466,3 +466,19 @@ test("2.199.0 [경로] 검수 FAIL 댓글에 '같은 PR에서 고치기' 안내�
   assert.equal(C.parseClaudeReview(body).findings.length, 1);
   assert.ok(!C.claudeReviewComment({ sha: "a".repeat(40), verdict: "PASS", runUrl: "u" }).includes("**다음**"));
 });
+
+test("2.219.0 [실패·되풀이] mergeNow: GitHub이 거절하면 커밋마다 한 번만 PR에 적고, 그사이 새 커밋·일시 오류는 적지 않고 다음에 다시", async () => {
+  const { mergeNow, mergeRefusedMark } = await import("./pm-merge.mjs"), pr = { number: 7, title: "t", head: { sha: "a".repeat(40) } };
+  const run = async (status, comments = [], noteFails = false, live = { merged: false }, why = "At least 1 \\\"approving\\\" review is required. @o <!-- x -->", extra = {}) => { const sent = []; const rw = { get: async () => { if (!live) throw new Error("502"); return live; }, put: async () => { if (status) throw Object.assign(new Error(`PUT /x -> ${status}: {"message":"${why}","documentation_url":"https://x"}`), { status, ...extra }); }, post: async (p, b) => { if (noteFails) throw new Error("503"); sent.push(b.body); } }; return [await mergeNow(rw, pr, comments, "🏁 반영"), sent]; };
+  const [ok, notes] = await run(0); assert.equal(ok, true); assert.match(notes[0], /🏁 반영/);
+  for (const st of [403, 405, 422]) { const [r, n] = await run(st); assert.equal(r, false); assert.equal(n.length, 1); assert.ok(n[0].startsWith(mergeRefusedMark(pr.head.sha))); assert.ok(n[0].includes(`(${st} — At least 1 approving review is required. o -- x --)`), n[0]); }
+  for (const st of [409, 500, 503]) assert.deepEqual(await run(st), [false, []], String(st));
+  assert.deepEqual(await run(405, [{ body: mergeRefusedMark(pr.head.sha) }]), [false, []], "같은 커밋은 한 번"); assert.equal((await run(405, [{ body: mergeRefusedMark("b".repeat(40)) }]))[1].length, 1);
+  assert.deepEqual(await run(0, [], true), [true, []], "합친 뒤 글만 실패하면 합친 것");
+  assert.ok((await run(405, [], false, undefined, "Repository rule violations found\\n\\nRequired check \\u0022test\\u0022 is\\texpected.\\n"))[1][0].includes("(405 — Repository rule violations found Required check test is expected.)"), "줄바꿈·\\u 글자");
+  for (const why of ["Merge already in progress", "Base branch was modified. Review and try the merge again."]) assert.deepEqual(await run(405, [], false, undefined, why), [false, []], why);
+  const pend = async (min, why = '4 of 4 required status checks are expected.') => { pr.updated_at = min == null ? undefined : new Date(Date.now() - min * 60_000).toISOString(); try { return (await run(405, [], false, undefined, why))[1].length; } finally { delete pr.updated_at; } };
+  assert.deepEqual([await pend(1), await pend(29), await pend(31), await pend(null)], [0, 0, 1, 1], "필수 검사가 아직이면 30분까지 기다림"); assert.equal(await pend(1, 'Repository rule violations found\\n\\nRequired status check \\"test\\" is expected.'), 0);
+  assert.deepEqual(await run(403, [], false, undefined, "You have exceeded a secondary rate limit", { rateLimited: true }), [false, []], "사용량 제한");
+  for (const st of [405, 502]) assert.deepEqual(await run(st, [], false, { merged: true }), [true, []], "실제로는 합쳐졌으면 거절이 아님"); assert.deepEqual(await run(405, [], false, null), [false, []], "다시 못 읽으면 적지 않음");
+});

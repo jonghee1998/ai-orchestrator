@@ -126,6 +126,21 @@ test("2.198.0 [시간] 기본 재시도 대기는 2·5·10·30초(47초) — Git
   } finally { if (saved === undefined) delete process.env.ORCH_RETRY_WAITS_MS; else process.env.ORCH_RETRY_WAITS_MS = saved; }
 });
 
+test("2.212.0 [되풀이·실패] post retry: 켰을 때만 5xx에 다시 하고(4xx는 아님), 토큰 만료 값은 다음 응답에 없어도 앞 값을 지킴", async () => {
+  const real = globalThis.fetch, waits = process.env.ORCH_RETRY_WAITS_MS;
+  process.env.ORCH_RETRY_WAITS_MS = "0,0,0";
+  try {
+    const queue = [];
+    globalThis.fetch = async () => { const [status, headers] = queue.shift(); return new Response(status === 204 ? null : "{}", { status, headers: { "content-type": "application/json", ...headers } }); };
+    const c = client("t", "o/r");
+    queue.push([503], [201, { "github-authentication-token-expiration": "2027-01-01 00:00:00 UTC" }]); await c.post("/x", {}, { retry: true }); assert.equal(queue.length, 0);
+    queue.push([200]); await c.get("/y"); assert.equal(c.expiry, "2027-01-01 00:00:00 UTC", "없는 응답이 앞 값을 지우면 만료 알림이 사라짐");
+    queue.push([503], [201]); await assert.rejects(c.post("/x", {}), /503/); assert.equal(queue.length, 1, "기본은 다시 안 함(글·실행이 두 번 생김)"); queue.length = 0;
+    queue.push([422], [201]); await assert.rejects(c.post("/x", {}, { retry: true }), /422/); assert.equal(queue.length, 1);
+    queue.length = 0; queue.push([503], [503], [503], [503], [201]); await assert.rejects(c.post("/x", {}, { retry: true }), /503/); assert.equal(queue.length, 1, "네 번까지만");
+  } finally { globalThis.fetch = real; if (waits === undefined) delete process.env.ORCH_RETRY_WAITS_MS; else process.env.ORCH_RETRY_WAITS_MS = waits; }
+});
+
 test("2.218.0 API 호출 수: 다시 시도까지 모두 세고 토큰 종류별 남은 몫을 한 줄로, 토큰·주소는 남기지 않음", async () => {
   const counter = apiCounter();
   assert.equal(counter.line(), null, "[빈 값] 한 번도 안 부름");
