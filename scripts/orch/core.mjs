@@ -584,7 +584,7 @@ export function resolveModel(pick, sw) {
 /**
  * Who implements/fixes now: Codex takes over while Claude is usage-limited (state.claudeLimitedUntil in the
  * future), if Codex is ON and allowed to develop (ORCH_CODEX_DEV, default on). Otherwise Claude.
- * 2.209.0: noLogin(core.codexNoLogin — 열쇠·로그인이 없는 Codex)이면 넘기지 않는다: 넘기면 로그인이 없어 실패하고 계획이 멈춘다. Claude 한도가 풀리기를 기다린다.
+ * 2.214.0: noLogin(core.codexNoLogin — 열쇠·로그인이 없는 Codex)이면 넘기지 않는다: 넘기면 로그인이 없어 실패하고 계획이 멈춘다. Claude 한도가 풀리기를 기다린다.
  */
 export function pickImpl(st, sw, nowMs = Date.now(), { noLogin = false } = {}) {
   const until = st?.claudeLimitedUntil ? Date.parse(st.claudeLimitedUntil) : NaN;
@@ -592,7 +592,7 @@ export function pickImpl(st, sw, nowMs = Date.now(), { noLogin = false } = {}) {
 }
 
 /**
- * 2.209.0: 멈춘 계획의 PM 진단(pm-unblock)을 지금 부를 AI가 없으면 가장 먼저 풀리는 시각, 있으면 null.
+ * 2.214.0: 멈춘 계획의 PM 진단(pm-unblock)을 지금 부를 AI가 없으면 가장 먼저 풀리는 시각, 있으면 null.
  * 켜진 자리(sw.codex = Codex, sw.opus = Claude) 가운데 한도가 없는 자리가 하나라도 있으면 지금 부른다(null).
  * 켜진 자리가 모두 한도면 그중 가장 이른 풀림 시각 — 그때까지 부르지 않고, 순찰 R15가 그 뒤 한 번 부른다.
  * 퀀트 #714(12-23): Claude 5시간 한도 중에 멈췄는데 자동 PM도 같은 한도로 결정을 못 써 '사람 판단 필요'로 남았고, 사람이 37분 뒤 다시 붙였다.
@@ -608,7 +608,7 @@ export function pmLimitWait({ sw, codexUntil = null, claudeUntil = null, codexDo
 }
 
 /**
- * 2.209.0(#919 검수): PM 진단 대기에 쓸 Claude 풀림 시각. memo: 저장소 메모(orch:claude-limit, 다른 계획이 걸었을 수 있음),
+ * 2.214.0(#919 검수): PM 진단 대기에 쓸 Claude 풀림 시각. memo: 저장소 메모(orch:claude-limit, 다른 계획이 걸었을 수 있음),
  * mine: 이 계획의 한도 시각(st.claudeLimitedUntil), since: 이 계획이 한도에 걸린 시각, reading: 주간 사용량 기록.
  * 주간 한도가 일찍 풀렸는지(limitLiftedEarly)는 짝이 맞는 since로만 본다 — 메모에 걸린 시각(memoSince)이 있으면 메모 자신의 짝으로,
  * 없으면(옛 메모) 이 계획 한도와 같은 시각일 때만 이 계획의 since로(어제 걸린 계획의 since를 다른 계획이 방금 건 5시간 메모에 붙이면 '일찍 풀림'이 된다).
@@ -624,7 +624,7 @@ export function pmClaudeWait({ memo = null, memoSince = null, mine = null, since
 }
 
 /**
- * 2.209.0(#919 검수): run 상태의 Claude 한도 시각과 그 한도가 걸린 시각을 짝지어 읽는다 — 대기(held)에 풀림 시각이 있으면(계획에 적힌 한도보다 이르지 않을 때) 그 대기의 since,
+ * 2.214.0(#919 검수): run 상태의 Claude 한도 시각과 그 한도가 걸린 시각을 짝지어 읽는다 — 대기(held)에 풀림 시각이 있으면(계획에 적힌 한도보다 이르지 않을 때) 그 대기의 since,
  * 없으면(일시정지·관문 대기 등 다른 이유의 대기) claudeLimitedAt. 다른 대기의 since를 한도에 붙이면 5시간 한도가 주간으로 보여 '일찍 풀림'이 된다.
  */
 export function limitPair(st) {
@@ -633,7 +633,7 @@ export function limitPair(st) {
 }
 
 /**
- * 2.209.0(#919 검수): 일찍 풀린 한도의 메모를 당길 때 남길 한도 — 열린 다른 계획의 상태들 가운데 아직 걸려 있고(지나지 않음) 주간 한도가
+ * 2.214.0(#919 검수): 일찍 풀린 한도의 메모를 당길 때 남길 한도 — 열린 다른 계획의 상태들 가운데 아직 걸려 있고(지나지 않음) 주간 한도가
  * 일찍 풀리지도 않은 한도 중 가장 늦은 것 {until, since}. 없으면 null(지금 시각으로 당김). 메모는 가장 늦은 시각 하나만 적어 5시간 한도가 안 보일 수 있다.
  */
 export function liveLimitAmong(states = [], reading = null, nowMs = Date.now()) {
@@ -700,7 +700,7 @@ export const codexLoginMissing = (summary) => /Codex 로그인 (?:없음|복호�
  */
 export const CLAUDE_LIMIT_LABEL = "orch:claude-limit";
 /** 라벨 설명(GitHub 100자 제한 안). */
-// 2.209.0(#919 검수): 걸린 시각(since)도 적는다 — 이 메모를 적은 계획이 닫혀도 주간 한도가 일찍 풀렸는지(limitLiftedEarly) 메모만으로 판단하게. 첫 시각이 풀림(limitMemoAt·지킴이).
+// 2.214.0(#919 검수): 걸린 시각(since)도 적는다 — 이 메모를 적은 계획이 닫혀도 주간 한도가 일찍 풀렸는지(limitLiftedEarly) 메모만으로 판단하게. 첫 시각이 풀림(limitMemoAt·지킴이).
 export const claudeLimitDesc = (until, since = null) => (isoOk(since) != null
   ? `Claude 사용량 한도 ${until}까지 · 걸림 ${new Date(isoOk(since)).toISOString()} (엔진 자동 관리)`
   : `Claude 사용량 한도 ${until}까지 (엔진 자동 관리, 풀리면 지킴이가 순찰을 깨움)`);
@@ -720,7 +720,7 @@ export const limitMemoAt = (label) => {
 // Two plans can hit the limit around the same time: only a later lift time replaces the memo. Only the hub measurement (codex-memo.mjs, 2.206.0) shortens it.
 export const memoNeedsUpdate = (known, until) => !!until && !(known && Date.parse(known) >= Date.parse(until));
 /**
- * 2.209.0(#919 2차 검수): Claude 한도 메모를 새 시각으로 바꿀까 — 더 늦은 시각만 바꾸되(memoNeedsUpdate), 지금 메모가 자신의 걸린 시각으로 보아
+ * 2.214.0(#919 2차 검수): Claude 한도 메모를 새 시각으로 바꿀까 — 더 늦은 시각만 바꾸되(memoNeedsUpdate), 지금 메모가 자신의 걸린 시각으로 보아
  * 주간 한도가 일찍 풀린 것이면(닫힌 계획이 남긴 메모) 더 이른 새 한도로도 바꾼다. 안 그러면 새 5시간 한도가 묻혀 PM 진단이 한도 중에 불린다.
  */
 export function claudeMemoNeedsUpdate(label, until, reading = null, nowMs = Date.now()) {
@@ -850,7 +850,7 @@ export function reviewRoute(sw, codexUnavailable) {
 }
 
 /**
- * 2.209.0 한 곳 판단 — "이 커밋(head)을 지금 누가 검수하나, 아무도 못 하면 언제까지 기다리나".
+ * 2.214.0 한 곳 판단 — "이 커밋(head)을 지금 누가 검수하나, 아무도 못 하면 언제까지 기다리나".
  * 전에는 evaluatePR 안의 조건 여러 개가 한도·로그인 없음·넘긴 까닭을 따로 봐서, 한 길을 고치면 옆길이 어긋났다(#919 검수 여덟 바퀴).
  * 모든 상태 조합은 review-seat.test.mjs 표가 지킨다.
  *  - st.codexFallbackFor === head: 이 커밋의 직접 Codex 검수가 판정 없이 끝나 Claude로 넘김. 까닭은 codexFallbackWhy.
@@ -882,7 +882,7 @@ export function reviewSeat({ sw, hasKey = true, st, memo = null, head, nowMs = D
 }
 
 /**
- * 2.209.0 한 곳 판단 — "직접 Codex가 로그인·열쇠가 없어 못 도나"를 구현 넘김(pickImpl)과 PM 진단 자리(pmSeatWait)가 함께 쓴다.
+ * 2.214.0 한 곳 판단 — "직접 Codex가 로그인·열쇠가 없어 못 도나"를 구현 넘김(pickImpl)과 PM 진단 자리(pmSeatWait)가 함께 쓴다.
  *  - 열쇠가 없음(hasKey false), 또는 이 계획이 마지막으로 부른 Codex 검수가 '로그인 없음'으로 끝남(codexFallbackWhy login).
  *  - '로그인 없음' 메모(label)가 이 기다림이 시작된 시각(Claude 한도에 걸린 시각과 멈춘 시각 중 이른 쪽, 없으면 지금)에 살아 있었거나 막(codexNoLoginMin 안)
  *    지난 상태였음 — 기다리는 동안에는 Codex를 다시 시도하지 않아 메모가 새로 적히지 않으므로, 메모 시각이 지나도 계속 해당한다.
@@ -897,7 +897,7 @@ export function codexNoLogin({ label = null, st = null, hasKey = true, nowMs = D
   return Number.isFinite(at) && at > Math.min(nowMs, ...starts) - TIMERS.codexNoLoginMin * 60000;
 }
 
-/** 2.209.0: 이 멈춘 계획이 PM 진단할 AI의 한도가 풀리기를 기다리는 중인가(사람 몫이 아님). 풀린 뒤 순찰이 부를 여유 30분까지. */
+/** 2.214.0: 이 멈춘 계획이 PM 진단할 AI의 한도가 풀리기를 기다리는 중인가(사람 몫이 아님). 풀린 뒤 순찰이 부를 여유 30분까지. */
 export const pmWaiting = (st, nowMs = Date.now()) => st?.status === "blocked" && !st.unblockAt && Date.parse(st.pmWaitUntil ?? "") + 30 * 60000 > nowMs;
 
 // ---------------------------------------------------------------- state marker + board

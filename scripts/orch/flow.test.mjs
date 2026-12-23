@@ -1754,7 +1754,7 @@ async function usageWaitScenario() {
   await fire("schedule", {});
   assert.equal(db.dispatches.length, before, "watchdog before the reset does not dispatch");
   // reset time passes
-  const st = state(n); st.held.until = st.claudeLimitedUntil = new Date(Date.now() - 1000).toISOString();   // 엔진은 두 값을 같은 시각으로 적는다(2.209.0부터 늦은 쪽을 봄)
+  const st = state(n); st.held.until = st.claudeLimitedUntil = new Date(Date.now() - 1000).toISOString();   // 엔진은 두 값을 같은 시각으로 적는다(2.214.0부터 늦은 쪽을 봄)
   db.issues[n].body = db.issues[n].body.replace(/<!-- orch-state:v1 .* -->/, `<!-- orch-state:v1 ${JSON.stringify(st)} -->`);
   await fire("workflow_dispatch", {});
   assert.equal(db.dispatches.length, before + 1, "resumed after the reset");
@@ -2363,7 +2363,7 @@ test("2.93.2 no Codex login secret (ORCH_HAS_CODEX_KEY=no): the first review goe
         const pr = state(n).pr;
         ciPass(h(s));
         await ciDone(pr);
-        // #919 검수(2.209.0): Claude 한도 때문에 앱만 기다리면 한도 시각까지 대기로 기록(순찰 R4가 120분 뒤 멈추지 않게) — 앱 판정은 그대로 받는다
+        // #919 검수(2.214.0): Claude 한도 때문에 앱만 기다리면 한도 시각까지 대기로 기록(순찰 R4가 120분 뒤 멈추지 않게) — 앱 판정은 그대로 받는다
         if (extra?.claudeLimitedUntil && switches.ORCH_OPUS !== "off") assert.equal(state(n).held?.until, extra.claudeLimitedUntil, `${s}: held until the Claude limit lifts`);
         else assert.ok(!state(n).held, `${s}: not held — the Codex app can still review`);
         assert.equal(state(n).codexReviewFor ?? null, null, `${s}: direct Codex not requested (it cannot run)`);
@@ -3246,7 +3246,7 @@ test("2.100.9 (PR #649 검수): 준비 때 계획이 깨졌다가 결과를 올�
 // ---------------------------------------------------------------- 2.22.0 순찰 보강 (S5)
 
 test("R15: blocked while paused -> no PM diagnosis; patrol calls pm-unblock once after the pause lifts", async () => {
-  // 2.209.0: 앞 시험이 남긴 한도·로그인 없음 메모가 PM 진단 대기(pmSeatWait)를 바꾸지 않게 비우고 시작
+  // 2.214.0: 앞 시험이 남긴 한도·로그인 없음 메모가 PM 진단 대기(pmSeatWait)를 바꾸지 않게 비우고 시작
   db.labels.delete(C.CLAUDE_LIMIT_LABEL); db.labels.delete(C.CODEX_LIMIT_LABEL);
   const issue = db.newIssue(plan(1));
   const n = issue.number;
@@ -3280,7 +3280,7 @@ test("R15: blocked while paused -> no PM diagnosis; patrol calls pm-unblock once
   for (const k of [n, i2.number]) db.issues[k].state = "closed";
 });
 
-test("2.209.0 [경로] 직접 Codex가 못 도는 저장소(열쇠 없음)에서 Claude 검수가 한도에 걸려도 120분 뒤 멈추지 않고, PM 진단도 Claude 풀림까지 미룸(#919 검수)", async () => {
+test("2.214.0 [경로] 직접 Codex가 못 도는 저장소(열쇠 없음)에서 Claude 검수가 한도에 걸려도 120분 뒤 멈추지 않고, PM 진단도 Claude 풀림까지 미룸(#919 검수)", async () => {
   const saved = process.env.ORCH_HAS_CODEX_KEY;
   const setState = (n, patch) => { db.issues[n].body = db.issues[n].body.replace(C.stateMarker(state(n)), C.stateMarker({ ...state(n), ...patch })); };
   try {
@@ -3326,7 +3326,7 @@ test("2.209.0 [경로] 직접 Codex가 못 도는 저장소(열쇠 없음)에서
   }
 });
 
-test("2.209.0 [되풀이] 직접 Codex가 '로그인 없음'으로 끝난 뒤 Claude 검수도 한도면, 순찰마다 대기를 풀었다 다시 걸지 않음(#919 검수)", async () => {
+test("2.214.0 [되풀이] 직접 Codex가 '로그인 없음'으로 끝난 뒤 Claude 검수도 한도면, 순찰마다 대기를 풀었다 다시 걸지 않음(#919 검수)", async () => {
   const saved = process.env.ORCH_HAS_CODEX_KEY;
   try {
     process.env.ORCH_HAS_CODEX_KEY = "";
@@ -3357,7 +3357,7 @@ test("2.209.0 [되풀이] 직접 Codex가 '로그인 없음'으로 끝난 뒤 Cl
   }
 });
 
-test("2.209.0 [경계] '로그인 없음' 메모의 다시 시도 시각이 지나도 PM 진단은 Claude 풀림까지 미룸(#919 검수)", async () => {
+test("2.214.0 [경계] '로그인 없음' 메모의 다시 시도 시각이 지나도 PM 진단은 Claude 풀림까지 미룸(#919 검수)", async () => {
   const saved = process.env.ORCH_HAS_CODEX_KEY;
   try {
     process.env.ORCH_HAS_CODEX_KEY = "yes";
@@ -3388,7 +3388,7 @@ test("2.209.0 [경계] '로그인 없음' 메모의 다시 시도 시각이 지�
   }
 });
 
-test("2.209.0 [순서] Codex 한도로 Claude에 넘긴 커밋의 Claude 검수도 한도일 때 Codex가 먼저 풀리면 직접 Codex를 다시 부름(커밋당 한 번, #919 검수)", async () => {
+test("2.214.0 [순서] Codex 한도로 Claude에 넘긴 커밋의 Claude 검수도 한도일 때 Codex가 먼저 풀리면 직접 Codex를 다시 부름(커밋당 한 번, #919 검수)", async () => {
   closeOthers();
   db.labels.delete(C.CODEX_LIMIT_LABEL); db.labels.delete(C.CLAUDE_LIMIT_LABEL);
   const issue = db.newIssue(plan(1));
@@ -3443,7 +3443,7 @@ test("2.209.0 [순서] Codex 한도로 Claude에 넘긴 커밋의 Claude 검수�
   db.labels.delete(C.CODEX_LIMIT_LABEL); db.labels.delete(C.CLAUDE_LIMIT_LABEL);
 });
 
-test("2.209.0 [겹침] Claude로 넘긴 까닭(codexFallbackWhy)은 레인마다(동시 실행 레인끼리 덮어쓰지 않게, #919 3차 검수)", () => {
+test("2.214.0 [겹침] Claude로 넘긴 까닭(codexFallbackWhy)은 레인마다(동시 실행 레인끼리 덮어쓰지 않게, #919 3차 검수)", () => {
   const src = fs.readFileSync(path.join(path.dirname(new URL(import.meta.url).pathname), "main.mjs"), "utf8");
   const keys = src.slice(src.indexOf("const LANE_KEYS = ["), src.indexOf("];", src.indexOf("const LANE_KEYS = [")));
   const lane = src.slice(src.indexOf("const newLane = "), src.indexOf("});", src.indexOf("const newLane = ")));
@@ -3451,8 +3451,8 @@ test("2.209.0 [겹침] Claude로 넘긴 까닭(codexFallbackWhy)은 레인마다
   assert.match(lane, /codexFallbackWhy: null/, "newLane");
 });
 
-// 2.209.0 [조합]: Claude 검수가 한도에 걸린 커밋에서 Codex 쪽 상태 × 앱 판정 × 먼저 온 순서를 모두 엔진 길로 돌린다(#919 여덟 바퀴의 지적이 모두 이 표의 칸이었음).
-test("2.209.0 [조합] Claude 한도 × Codex 상태(한도·풀림·다른 계획의 메모·로그인 없음·메모 지남·열쇠 없음·실행 오류) × 앱 판정(없음·PASS·FAIL) × 순서: 멈추지도, 헛되이 부르지도, 대기가 남지도 않음", async () => {
+// 2.214.0 [조합]: Claude 검수가 한도에 걸린 커밋에서 Codex 쪽 상태 × 앱 판정 × 먼저 온 순서를 모두 엔진 길로 돌린다(#919 여덟 바퀴의 지적이 모두 이 표의 칸이었음).
+test("2.214.0 [조합] Claude 한도 × Codex 상태(한도·풀림·다른 계획의 메모·로그인 없음·메모 지남·열쇠 없음·실행 오류) × 앱 판정(없음·PASS·FAIL) × 순서: 멈추지도, 헛되이 부르지도, 대기가 남지도 않음", async () => {
   const savedKey = process.env.ORCH_HAS_CODEX_KEY;
   const edit = (n, patch) => { db.issues[n].body = db.issues[n].body.replace(C.stateMarker(state(n)), C.stateMarker({ ...state(n), ...patch })); };
   const iso = (h) => new Date(Date.now() + h * 3600e3).toISOString();
@@ -3550,7 +3550,7 @@ test("2.209.0 [조합] Claude 한도 × Codex 상태(한도·풀림·다른 계�
   }
 });
 
-// 2.209.0: 아래 네 시험이 함께 쓰는 짧은 도우미
+// 2.214.0: 아래 네 시험이 함께 쓰는 짧은 도우미
 const lim = {
   edit: (n, patch) => { db.issues[n].body = db.issues[n].body.replace(C.stateMarker(state(n)), C.stateMarker({ ...state(n), ...patch })); },
   iso: (h) => new Date(Date.now() + h * 3600e3).toISOString(),
@@ -3574,7 +3574,7 @@ const lim = {
   },
 };
 
-test("2.209.0 [순서] 도는 중이던 검수의 판정은 그사이 다른 레인이 한도를 적어도 버리지 않음: Claude FAIL → 고치기, Claude PASS·Codex PASS → 합침(#919)", () => lim.scope(async () => {
+test("2.214.0 [순서] 도는 중이던 검수의 판정은 그사이 다른 레인이 한도를 적어도 버리지 않음: Claude FAIL → 고치기, Claude PASS·Codex PASS → 합침(#919)", () => lim.scope(async () => {
   const lanes = { steps: [1, 2].map((id) => ({ id, title: `s${id}`, task: "do", done_when: ["x"], paths: [`p${id}/`], needs: [] })) };
   let k = 0;
   for (const [key, by, verdict] of [["yes", "claude", "FAIL"], ["yes", "claude", "PASS"], ["no", "claude", "FAIL"], ["no", "claude", "PASS"], ["yes", "codex", "FAIL"], ["yes", "codex", "PASS"]]) {
@@ -3601,7 +3601,7 @@ test("2.209.0 [순서] 도는 중이던 검수의 판정은 그사이 다른 레
   }
 }));
 
-test("2.209.0 [순서] 한도로 끝난 판정을 늦게 읽거나 검수 도중 메모가 바뀌어도: 풀린 Codex를 다시 부르고, Claude 한도는 대기로 남아 120분 뒤 멈추지 않음(#919 검수 1107470)", () => lim.scope(async () => {
+test("2.214.0 [순서] 한도로 끝난 판정을 늦게 읽거나 검수 도중 메모가 바뀌어도: 풀린 Codex를 다시 부르고, Claude 한도는 대기로 남아 120분 뒤 멈추지 않음(#919 검수 1107470)", () => lim.scope(async () => {
   let k = 0;
   const begin = async (memoHours) => {
     const n = await lim.start("yes", plan(1)), h = (0xfb220000 + ++k).toString(16).padStart(40, "5");
@@ -3650,7 +3650,7 @@ test("2.209.0 [순서] 한도로 끝난 판정을 늦게 읽거나 검수 도중
   }
 }));
 
-test("2.209.0 [되풀이] 직접 Codex가 판정을 내면 남은 '로그인 없음' 메모를 지워, 다음 스텝이 Claude 한도일 때 Codex가 이어 구현함(#919 검수 1107470)", () => lim.scope(async () => {
+test("2.214.0 [되풀이] 직접 Codex가 판정을 내면 남은 '로그인 없음' 메모를 지워, 다음 스텝이 Claude 한도일 때 Codex가 이어 구현함(#919 검수 1107470)", () => lim.scope(async () => {
   const n = await lim.start("yes", plan(2)), h = "5c".repeat(20);
   lim.memo(C.CODEX_LIMIT_LABEL, C.codexLimitDesc(lim.iso(-1), "login"));
   db.refs[C.stepBranch(n, 1)] = h;
@@ -3664,7 +3664,7 @@ test("2.209.0 [되풀이] 직접 Codex가 판정을 내면 남은 '로그인 없
   assert.equal(db.dispatches.at(-1).impl, "codex", "Claude 한도 동안 Codex가 이어 구현");
 }));
 
-test("2.209.0 [순서] 검수 요청 표시는 늘 하나: 스위치·한도가 바뀌어 다른 AI를 부르면 옛 표시를 지우고 새 판정대로 감(#919 검수 daaf480)", () => lim.scope(async () => {
+test("2.214.0 [순서] 검수 요청 표시는 늘 하나: 스위치·한도가 바뀌어 다른 AI를 부르면 옛 표시를 지우고 새 판정대로 감(#919 검수 daaf480)", () => lim.scope(async () => {
   let k = 0;
   // (1) Claude 검수를 부른 뒤 Opus를 끔 → Codex를 부름 → Opus를 다시 켬 → Codex 판정대로
   for (const verdict of ["PASS", "FAIL"]) {
@@ -3706,7 +3706,7 @@ test("2.209.0 [순서] 검수 요청 표시는 늘 하나: 스위치·한도가 
   }
 }));
 
-test("2.209.0 [순서] Codex 판정이 나온 뒤에 적힌 '로그인 없음' 메모는 옛 판정으로 지우지 않음(#919 검수 daaf480)", () => lim.scope(async () => {
+test("2.214.0 [순서] Codex 판정이 나온 뒤에 적힌 '로그인 없음' 메모는 옛 판정으로 지우지 않음(#919 검수 daaf480)", () => lim.scope(async () => {
   const n = await lim.start("yes", plan(1)), h = "5e".repeat(20);
   db.refs[C.stepBranch(n, 1)] = h;
   await publish(n, "implement", 1);
@@ -3719,7 +3719,7 @@ test("2.209.0 [순서] Codex 판정이 나온 뒤에 적힌 '로그인 없음' �
   assert.equal(db.labelDesc[C.CODEX_LIMIT_LABEL], desc, "새 메모를 지킴");
 }));
 
-test("2.209.0 [순서] 검수 대기 중 멈춘 계획을 한도 중에 재개하면 구현 대기로 바꿔 적고 언제 이어지는지 한 번 알림(#919 검수 1107470)", () => lim.scope(async () => {
+test("2.214.0 [순서] 검수 대기 중 멈춘 계획을 한도 중에 재개하면 구현 대기로 바꿔 적고 언제 이어지는지 한 번 알림(#919 검수 1107470)", () => lim.scope(async () => {
   const n = await lim.start("no", plan(1)), h = "5d".repeat(20), until = lim.iso(48);
   db.refs[C.stepBranch(n, 1)] = h;
   await publish(n, "implement", 1);
@@ -3739,7 +3739,7 @@ test("2.209.0 [순서] 검수 대기 중 멈춘 계획을 한도 중에 재개�
   assert.equal(waits(), 1, "안내는 한 번");
 }));
 
-test("2.209.0 [경로] 로그인 없는 Codex에게 구현을 넘기지 않음: Claude 한도 대기 중 '로그인 없음' 메모가 지나도 Claude 풀림까지 기다림(#919)", () => lim.scope(async () => {
+test("2.214.0 [경로] 로그인 없는 Codex에게 구현을 넘기지 않음: Claude 한도 대기 중 '로그인 없음' 메모가 지나도 Claude 풀림까지 기다림(#919)", () => lim.scope(async () => {
   const n = await lim.start("yes", plan(1));
   lim.memo(C.CODEX_LIMIT_LABEL, C.codexLimitDesc(lim.iso(2), "login"));   // 다른 계획이 남긴 메모
   await publish(n, "implement", 1, { WORK_RESULT: "failure", LIMIT_UNTIL: lim.iso(5) });
@@ -3756,7 +3756,7 @@ test("2.209.0 [경로] 로그인 없는 Codex에게 구현을 넘기지 않음: 
   assert.deepEqual([db.dispatches.length, db.dispatches.at(-1).impl], [d0 + 1, undefined], "풀리면 Claude에게");
 }));
 
-test("2.209.0 [경계] PM 진단 미루기: 자동 재개를 다 쓴 계획은 미루지 않고, 자동 모드가 꺼지면 대기 시각을 비워 사람 몫으로 보이고, 로그인 없음으로 끝난 계획은 메모가 오래 지나도 미룸(#919)", () => lim.scope(async () => {
+test("2.214.0 [경계] PM 진단 미루기: 자동 재개를 다 쓴 계획은 미루지 않고, 자동 모드가 꺼지면 대기 시각을 비워 사람 몫으로 보이고, 로그인 없음으로 끝난 계획은 메모가 오래 지나도 미룸(#919)", () => lim.scope(async () => {
   await withSwitches({ ORCH_AUTO: "on" }, async () => {
     const n = await lim.start("no", plan(1));
     lim.memo(C.CLAUDE_LIMIT_LABEL, C.claudeLimitDesc(lim.iso(60)));
@@ -3798,7 +3798,7 @@ test("2.209.0 [경계] PM 진단 미루기: 자동 재개를 다 쓴 계획은 �
   });
 }));
 
-test("2.209.0 [경계] '로그인 없음' 메모가 지난 지 4·20시간이어도 Claude가 한도면 PM 진단을 쓰지 않고, 대기 시각을 상태에 남김(#919)", async () => {
+test("2.214.0 [경계] '로그인 없음' 메모가 지난 지 4·20시간이어도 Claude가 한도면 PM 진단을 쓰지 않고, 대기 시각을 상태에 남김(#919)", async () => {
   const saved = process.env.ORCH_HAS_CODEX_KEY;
   const edit = (n, patch) => { db.issues[n].body = db.issues[n].body.replace(C.stateMarker(state(n)), C.stateMarker({ ...state(n), ...patch })); };
   const login = (h) => { db.labels.add(C.CODEX_LIMIT_LABEL); db.labelDesc[C.CODEX_LIMIT_LABEL] = C.codexLimitDesc(new Date(Date.now() + h * 3600e3).toISOString(), "login"); };
@@ -3836,7 +3836,7 @@ test("2.209.0 [경계] '로그인 없음' 메모가 지난 지 4·20시간이어
   }
 });
 
-test("2.209.0 [경로] Claude 한도로 Codex가 이어 구현한 스텝의 Codex 검수가 판정 없이 끝나면 대기를 기록하고 지킴이 메모를 남김(#919 검수)", async () => {
+test("2.214.0 [경로] Claude 한도로 Codex가 이어 구현한 스텝의 Codex 검수가 판정 없이 끝나면 대기를 기록하고 지킴이 메모를 남김(#919 검수)", async () => {
   closeOthers();
   db.labels.delete(C.CLAUDE_LIMIT_LABEL);
   const issue = db.newIssue(plan(1));
@@ -3861,7 +3861,7 @@ test("2.209.0 [경로] Claude 한도로 Codex가 이어 구현한 스텝의 Code
   db.labels.delete(C.CLAUDE_LIMIT_LABEL);
 });
 
-test("2.209.0 [순서] 닫힌 계획이 남긴 일찍 풀린 주간 메모 뒤 다른 계획의 검수가 5시간 한도 → 메모를 그 한도로 바꾸고, 멈춘 계획의 PM 진단은 그때까지 미룸(#919 올리기 전 검수)", async () => {
+test("2.214.0 [순서] 닫힌 계획이 남긴 일찍 풀린 주간 메모 뒤 다른 계획의 검수가 5시간 한도 → 메모를 그 한도로 바꾸고, 멈춘 계획의 PM 진단은 그때까지 미룸(#919 올리기 전 검수)", async () => {
   const saved = process.env.ORCH_HAS_CODEX_KEY;
   const iso = (h) => new Date(Date.now() + h * 3600e3).toISOString();
   try {
@@ -3898,7 +3898,7 @@ test("2.209.0 [순서] 닫힌 계획이 남긴 일찍 풀린 주간 메모 뒤 �
   }
 });
 
-test("2.209.0 [겹침] Claude 재검수가 한도로 기다릴 때 대기의 since는 한도가 걸린 시각과 짝(#919 올리기 전 검수)", async () => {
+test("2.214.0 [겹침] Claude 재검수가 한도로 기다릴 때 대기의 since는 한도가 걸린 시각과 짝(#919 올리기 전 검수)", async () => {
   closeOthers();
   const issue = db.newIssue(plan(1));
   const n = issue.number;
@@ -3920,7 +3920,7 @@ test("2.209.0 [겹침] Claude 재검수가 한도로 기다릴 때 대기의 sin
   delete process.env.IMPL;
 });
 
-test("2.209.0 [시간] 멈췄을 때 PM 진단할 AI가 모두 사용량 한도면 바로 부르지 않고, 한도가 풀린 뒤 순찰이 한 번 부름(퀀트 #714)", async () => {
+test("2.214.0 [시간] 멈췄을 때 PM 진단할 AI가 모두 사용량 한도면 바로 부르지 않고, 한도가 풀린 뒤 순찰이 한 번 부름(퀀트 #714)", async () => {
   // 재발 방지: 12-23 퀀트 #714 — Claude 한도 중 멈춤 → 자동 PM도 같은 한도로 결정을 못 써 '사람 판단 필요' → 사람이 37분 뒤 다시 붙임.
   closeOthers();
   const issue = db.newIssue(plan(1));
@@ -7783,7 +7783,7 @@ test("2.198.0 [버그] 대기 안내에는 진행 중인 계획 중 실제로 �
   assert.match(C.stillWaitingText(1, [2, 3], "시작", 2), /#2, #3과 바꾸는 경로가 겹쳐 .*그 계획들이 끝나면 시작/);
 });
 
-test("2.209.0 [시간] Claude 대체 검수가 사용량 한도로 판정 없이 끝나면 다시 시도·중단하지 않고 풀리는 시각까지 기다렸다 새로 검수(퀀트 #714)", async () => {
+test("2.214.0 [시간] Claude 대체 검수가 사용량 한도로 판정 없이 끝나면 다시 시도·중단하지 않고 풀리는 시각까지 기다렸다 새로 검수(퀀트 #714)", async () => {
   // 재발 방지: 12-23 퀀트 #714 — 5시간 한도에 걸린 검수가 0.3초 만에 끝났는데 '판정 없음'으로 한 번 더 시도한 뒤 멈춰 사람이 다시 붙여야 했다.
   closeOthers();
   const issue = db.newIssue(plan(1));

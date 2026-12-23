@@ -927,7 +927,7 @@ test("2.95.1 checkRepo: 열린 Issue 조회가 실패해도 순찰·지킴이·�
 });
 
 
-test("2.209.0 PM 진단이 AI 한도가 풀리기를 기다리는 계획은 3시간이 넘어도 사람 몫으로 알리지 않음(#919)", async () => {
+test("2.214.0 PM 진단이 AI 한도가 풀리기를 기다리는 계획은 3시간이 넘어도 사람 몫으로 알리지 않음(#919)", async () => {
   const at = (h) => new Date(NOW - h * 3600_000).toISOString();
   const issue = (number, extra) => ({ number, title: `[plan] ${number}`, html_url: `u${number}`, labels: [{ name: "orch:blocked" }], updated_at: at(0.1),
     body: `<!-- orch-state:v1 ${JSON.stringify({ v: 1, status: "blocked", blockedAt: at(5), updatedAt: at(5), ...extra })} -->` });

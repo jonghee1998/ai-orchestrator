@@ -1,6 +1,6 @@
-// 2.209.0: "이 커밋을 지금 누가 검수하나, 언제까지 기다리나"(core.reviewSeat)와 '로그인 없음' 메모(codexNoLogin)·PM 진단 대기(pmWaiting)의 표.
+// 2.214.0: "이 커밋을 지금 누가 검수하나, 언제까지 기다리나"(core.reviewSeat)와 '로그인 없음' 메모(codexNoLogin)·PM 진단 대기(pmWaiting)의 표.
 // 재발 방지: 이 판단이 evaluatePR 안에 흩어져 있을 때 한 길을 고치면 옆길이 어긋나 #919가 검수에서 여덟 번 되돌아왔다.
-// 여기서는 상태 조합을 모두 돌리고(전수), 가짜 GitHub 흐름의 조합은 flow.test '2.209.0 [조합]'이 지킨다.
+// 여기서는 상태 조합을 모두 돌리고(전수), 가짜 GitHub 흐름의 조합은 flow.test '2.214.0 [조합]'이 지킨다.
 import test from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";
@@ -28,7 +28,7 @@ const run = (c) => {
   return C.reviewSeat({ sw: { codex: c.codex, opus: c.opus }, hasKey: c.hasKey, st, memo, head: HEAD, nowMs: NOW });
 };
 
-test("2.209.0 reviewSeat 전수: 모든 상태 조합에서 자리·대기 규칙이 지켜짐(#919)", () => {
+test("2.214.0 reviewSeat 전수: 모든 상태 조합에서 자리·대기 규칙이 지켜짐(#919)", () => {
   let n = 0;
   for (const c of combos()) {
     n++;
@@ -59,7 +59,7 @@ test("2.209.0 reviewSeat 전수: 모든 상태 조합에서 자리·대기 규�
   assert.equal(n, 2 * 2 * 2 * 2 * 3 * 4 * 4 * 6);
 });
 
-test("2.209.0 codexNoLogin: '로그인 없음' 메모는 기다림이 시작된 시각과 짝지어 본다 — 지난 지 몇 시간이든 유지, 훨씬 전 메모는 무시(#919)", () => {
+test("2.214.0 codexNoLogin: '로그인 없음' 메모는 기다림이 시작된 시각과 짝지어 본다 — 지난 지 몇 시간이든 유지, 훨씬 전 메모는 무시(#919)", () => {
   const label = (h, why = "login") => ({ description: C.codexLimitDesc(at(h), why) });
   const M = TIMERS.codexNoLoginMin / 60;
   const ask = (memo, st, extra = {}) => C.codexNoLogin({ label: typeof memo === "number" ? label(memo) : memo, st, nowMs: NOW, ...extra });
@@ -78,7 +78,7 @@ test("2.209.0 codexNoLogin: '로그인 없음' 메모는 기다림이 시작된 
   assert.equal(C.pickImpl(wait, sw, NOW), "codex"); assert.equal(C.pickImpl(wait, sw, NOW, { noLogin: true }), "claude");
 });
 
-test("2.209.0 pmWaiting: 한도가 풀리기를 기다리는 진단만 사람 몫에서 뺌", () => {
+test("2.214.0 pmWaiting: 한도가 풀리기를 기다리는 진단만 사람 몫에서 뺌", () => {
   const st = { status: "blocked", unblockAt: null, pmWaitUntil: at(2) };
   assert.equal(C.pmWaiting(st, NOW), true);
   assert.equal(C.pmWaiting({ ...st, pmWaitUntil: at(-0.4) }, NOW), true, "풀린 뒤 30분 여유");
@@ -89,7 +89,7 @@ test("2.209.0 pmWaiting: 한도가 풀리기를 기다리는 진단만 사람 �
   assert.equal(C.pmWaiting(null, NOW), false);
 });
 
-test("2.209.0 한 곳만: evaluatePR은 자리를 reviewSeat로만 정하고, 검수 대기는 clearReviewHold·releaseHold로만 지운다(#919)", () => {
+test("2.214.0 한 곳만: evaluatePR은 자리를 reviewSeat로만 정하고, 검수 대기는 clearReviewHold·releaseHold로만 지운다(#919)", () => {
   const src = fs.readFileSync(path.join(path.dirname(new URL(import.meta.url).pathname), "main.mjs"), "utf8");
   const body = (name) => { const i = src.indexOf(`async function ${name}(`); return src.slice(i, src.indexOf("\n}\n", i)); };
   const ev = body("evaluatePR");

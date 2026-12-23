@@ -1903,7 +1903,7 @@ test("2.193.0 [경로] pathsOverlap·isGlobPath: Next.js 동적 경로 조각([i
   assert.equal(C.plansDisjoint(P(["app/stock/[code]/page.tsx"]), P(["app/stock"])), false);
 });
 
-test("2.209.0 pmLimitWait: PM 진단할 AI가 모두 한도일 때만 가장 이른 풀림 시각", () => {
+test("2.214.0 pmLimitWait: PM 진단할 AI가 모두 한도일 때만 가장 이른 풀림 시각", () => {
   const now = Date.parse("2026-12-23T06:00:00Z");
   const in1h = "2026-12-23T07:00:00.000Z", in2h = "2026-12-23T08:00:00.000Z", past = "2026-12-23T05:59:59.000Z";
   // [없음] 한도 없음 → 지금 부름
@@ -1925,7 +1925,7 @@ test("2.209.0 pmLimitWait: PM 진단할 AI가 모두 한도일 때만 가장 이
   assert.equal(C.pmLimitWait({ sw: undefined, nowMs: now }), null);
 });
 
-test("2.209.0 pmLimitWait: 직접 Codex가 못 도는 자리(열쇠 없음·로그인 없음)는 빼고 Claude 풀림까지(#919 검수)", () => {
+test("2.214.0 pmLimitWait: 직접 Codex가 못 도는 자리(열쇠 없음·로그인 없음)는 빼고 Claude 풀림까지(#919 검수)", () => {
   const now = Date.parse("2026-12-23T06:00:00Z");
   const in1h = "2026-12-23T07:00:00.000Z";
   assert.equal(C.pmLimitWait({ sw: { codex: true, opus: true }, claudeUntil: in1h, codexDown: true, nowMs: now }), in1h, "Codex 켜짐이어도 못 돌면 Claude 풀림까지 기다림");

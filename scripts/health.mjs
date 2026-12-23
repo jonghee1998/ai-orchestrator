@@ -405,7 +405,7 @@ export async function checkRepo(gh, repo, nowMs, { hub = false, paused = false, 
     out.blocked = [];
     for (const i of open.filter((x) => ["blocked", "parked"].includes(runState(x, nowMs)))) {
       const mins = blockedMinutes(i, nowMs);
-      if (pmWaiting(runStateOf(i.body, i.number), nowMs)) continue;   // 2.209.0: 진단할 AI의 한도가 풀리면 순찰이 PM을 부르는 중 — 사람 몫이 아님
+      if (pmWaiting(runStateOf(i.body, i.number), nowMs)) continue;   // 2.214.0: 진단할 AI의 한도가 풀리면 순찰이 PM을 부르는 중 — 사람 몫이 아님
       // 사람이 이미 재개한 계획(orch:wait 차례 대기 — deferStart가 멈춤 표시를 남김, 또는 orch:go를 붙였는데 아직 시작 전)은 바로 알리지 않는다. 3시간 규칙은 그대로.
       if (mins < WAIT_TELL_H * 60 && (isWaitingRun(i) || labelNames(i).includes(LABELS.go))) continue;   // orch:go를 붙였는데 엔진이 아직 시작 전인 계획도(#903 스스로 검수)
       let human = mins >= WAIT_TELL_H * 60 ? null : humanNow(i);

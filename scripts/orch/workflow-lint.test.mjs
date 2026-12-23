@@ -237,7 +237,7 @@ test("2.141.0 검수 지적: if 블록 문자열(>- 또는 세로줄) 안에 # �
   assert.deepEqual(found, []);
 });
 
-test("2.209.0 engine-claude-work: main.mjs publish 단계에도 ORCH_HAS_CODEX_KEY(있다/없다만)를 넘김 — 멈출 때 PM 진단 자리 판단(#919 검수)", () => {
+test("2.214.0 engine-claude-work: main.mjs publish 단계에도 ORCH_HAS_CODEX_KEY(있다/없다만)를 넘김 — 멈출 때 PM 진단 자리 판단(#919 검수)", () => {
   const y = fs.readFileSync(new URL("../../.github/workflows/engine-claude-work.yml", import.meta.url), "utf8");
   const i = y.indexOf('node "$RUNNER_TEMP/orch/main.mjs" publish');
   assert.ok(i > 0);

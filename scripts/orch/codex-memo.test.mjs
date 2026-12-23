@@ -30,7 +30,7 @@ test("2.206.0 [경계·없음] memoFix: 라벨이 없거나 지난 메모면 잰
   assert.ok(memoFix(label(C.codexLimitDesc(NEW)), new Date(Date.parse(NEW) + 60_000).toISOString(), NOW));
   assert.equal(memoFix(label(C.codexLimitDesc(OLD, "login")), null, NOW), null);
   assert.equal(memoFix(label(C.codexLimitDesc(OLD, "login")), NEW, NOW), null);
-  // 2.209.0(#919): 지난 '로그인 없음'도 8일까지 둔다 — 덮으면 Claude 한도를 기다리던 계획이 로그인 없는 Codex에게 넘겨져 멈춘다
+  // 2.214.0(#919): 지난 '로그인 없음'도 8일까지 둔다 — 덮으면 Claude 한도를 기다리던 계획이 로그인 없는 Codex에게 넘겨져 멈춘다
   for (const [d, want] of [[0.1, null], [3, null], [7.9, null], [8.1, CODEX_FREE_DESC]]) assert.equal(memoFix(label(C.codexLimitDesc(new Date(NOW - d * 86400e3).toISOString(), "login")), null, NOW), want, `${d}일 전`);
   assert.equal(memoFix(label("Codex 로그인 없음"), null, NOW), CODEX_FREE_DESC, "시각 없는 글");
 });
@@ -83,7 +83,7 @@ test("2.206.0 [순서·없음] limitByMemo: 도는 계획의 한도 시각보다
   assert.equal(C.codexMemoFree(gone, at), true); assert.equal(C.codexMemoFree(gone, Date.parse("2026-12-20T05:00:00Z") - 1), false);
   assert.equal(C.codexUsable({ sw, st: C.limitByMemo(st, { until: null, free: C.codexMemoFree(gone, at) }, at), nowMs: at }).ok, true);
   const src = fs.readFileSync(new URL("./main.mjs", import.meta.url), "utf8");
-  assert.equal(src.match(/C\.limitByMemo\(/g).length, 2, "구현 맡기기(implNow)·미리 검수 준비"); assert.match(src, /C\.reviewSeat\(\{[^}]*memo/, "검수 자리(core.reviewSeat 안에서 limitByMemo, 2.209.0)"); assert.equal(/codexUsable\(\{(?:[^}]*,)? ?st,/.test(src), false, "run 상태를 그대로 넘기는 곳이 없음");
+  assert.equal(src.match(/C\.limitByMemo\(/g).length, 2, "구현 맡기기(implNow)·미리 검수 준비"); assert.match(src, /C\.reviewSeat\(\{[^}]*memo/, "검수 자리(core.reviewSeat 안에서 limitByMemo, 2.214.0)"); assert.equal(/codexUsable\(\{(?:[^}]*,)? ?st,/.test(src), false, "run 상태를 그대로 넘기는 곳이 없음");
 });
 
 // 예약이 정각을 넘겨 시작되면 '3으로 나눠지는 시각'이 아니라며 한도를 안 읽었다(11-28~12-23 예약 60번 중 18번만 읽음).

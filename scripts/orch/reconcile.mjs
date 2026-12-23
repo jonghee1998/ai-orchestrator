@@ -14,7 +14,7 @@ export const TIMERS = Object.freeze({
   codexSilentMin: 40,     // R3: Codex 직접 검수를 요청했는데 결과가 없음 → 한 번 더 요청
   codexAppWaitMin: 15,    // 2.93.2: Codex 앱 검수가 도는 중(진행 중 표식·👀·막 열린 최종 PR)이면 Claude PASS·최종 PR 반영을 이만큼까지 기다림
   codexNoLoginMin: 180,   // 2.93.2: 직접 Codex 검수가 '로그인 없음'이면 이만큼 Codex를 건너뛰고 바로 Claude, 지나면 다시 Codex 시도
-  loginMemoKeepDays: 8,      // 허브 메모 맞추기(codex-memo)가 지난 '로그인 없음' 메모를 '한도 없음'으로 덮지 않는 날 수 — Claude 한도 대기의 최대 길이(2.209.0)
+  loginMemoKeepDays: 8,      // 허브 메모 맞추기(codex-memo)가 지난 '로그인 없음' 메모를 '한도 없음'으로 덮지 않는 날 수 — Claude 한도 대기의 최대 길이(2.214.0)
   reviewIdleMin: 120,     // R2·R4: 검수 중인데 판정이 없음 → 중단
   recoverMergedMin: 10,   // R14: 스텝 PR이 합쳐졌는데 상태가 '검수 중' → 저장이 빠진 것, 통과 마무리
   workPushedMin: 10,      // R6·R7: 구현을 맡긴 뒤 실행이 없음 → 올린 작업 회수, 결과 없이 끝났으면 한 번 더
@@ -67,7 +67,7 @@ export const RULES = Object.freeze([
   { id: "R12", status: "awaiting_merge·finalizing", when: "최종 PR이 반영됨", then: "완료" },
   { id: "R13", status: "awaiting_merge·finalizing", when: "최종 PR이 반영 없이 닫힘", then: "취소" },
   { id: "R14", status: "reviewing", when: `스텝 PR이 합쳐졌는데 ${TIMERS.recoverMergedMin}분째 '검수 중'`, then: "통과 마무리(다음 스텝으로)" },
-  { id: "R15", status: "blocked", when: "중단 때 관문(일시정지·자동 모드)이 닫혔거나 진단할 AI가 모두 사용량 한도라(2.209.0) PM 진단을 못 불렀고 지금은 열림(중단당 한 번)", then: "PM 진단(pm-unblock) 부르기" },
+  { id: "R15", status: "blocked", when: "중단 때 관문(일시정지·자동 모드)이 닫혔거나 진단할 AI가 모두 사용량 한도라(2.214.0) PM 진단을 못 불렀고 지금은 열림(중단당 한 번)", then: "PM 진단(pm-unblock) 부르기" },
   { id: "L1", status: "레인", when: "병렬 run(2.23.0)인데 진행 중인 레인이 없고 끝나지도 않음", then: "다음 스텝 시작 또는 최종 PR" },
   { id: "P", status: "blocked", when: `중단된 지 ${TIMERS.parkMin}분`, then: "사람 판단 대기 — 다음 계획·순찰을 막지 않음" },
   { id: "G1", status: "-", when: "자동 모드, 진행 중인 run 없음 — 또는 진행 중이어도 기다리는 계획(시안·코드)이 있음(2.191.1)", then: "기다리던 계획 시작(진행 중이면 시안과, 진행 중인 run과 경로가 안 겹치고 상한 안인 코드 계획만)" },
