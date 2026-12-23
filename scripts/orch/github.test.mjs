@@ -201,7 +201,7 @@ test("2.218.0 [재발 방지] GitHub API를 직접 fetch하는 곳은 호출마�
   let counted = 0; const missed = [];
   for (const f of files) {
     const s = fs.readFileSync(path.join(root, f), "utf8");
-    if (!/api\.github\.com|\bAPI\b[^\n]*github\.mjs"/.test(s)) continue;   // 주소를 github.mjs에서 가져와 쓰는 곳도(2.240.0)
+    if (!/api\.github\.com|\bAPI\b[^\n]*github\.mjs"/.test(s)) continue;   // 주소를 github.mjs에서 가져와 쓰는 곳도(2.242.0)
     for (const m of s.matchAll(/\bfetch(?:Fn|Impl)?\((?=[^)\s])/g)) {
       const line = s.slice(s.lastIndexOf("\n", m.index) + 1, s.indexOf("\n", m.index));
       if (NOT_GITHUB.test(line) || /^\s*(\/\/|\*)/.test(line)) continue;

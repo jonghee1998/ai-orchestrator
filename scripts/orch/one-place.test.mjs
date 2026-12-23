@@ -114,7 +114,7 @@ test("2.160.0 [순서] 사용량 읽기: 줄마다 JSON·JSON 배열 둘 다 마
   assert.equal(claudeFromStream(""), null);
 });
 
-// 2.240.0: 같은 값을 이름만 달리해 두 파일에 적은 것이 9가지 있었다(실패 판정 목록·PM 라벨·한도 상한·표식 …). 한쪽만 고치면 판단이 갈린다.
+// 2.242.0: 같은 값을 이름만 달리해 두 파일에 적은 것이 9가지 있었다(실패 판정 목록·PM 라벨·한도 상한·표식 …). 한쪽만 고치면 판단이 갈린다.
 /** 두 파일 이상에 같은 글자로 적힌 이름 붙인 값(글자·정규식·목록)과 긴 정규식. src = { 파일: 내용 } */
 function sameValues(src) {
   const seen = new Map(), put = (k, f) => seen.set(k, (seen.get(k) ?? new Set()).add(f));
@@ -125,7 +125,7 @@ function sameValues(src) {
   }
   return [...seen].filter(([, fs]) => fs.size > 1).map(([k, fs]) => `${[...fs].join(" · ")}: ${k}`);
 }
-test("2.240.0 [겹침] 같은 값(글자·정규식·목록)을 두 파일에 적지 않음 — 한 곳에서 내보내 함께 씀", () => {
+test("2.242.0 [겹침] 같은 값(글자·정규식·목록)을 두 파일에 적지 않음 — 한 곳에서 내보내 함께 씀", () => {
   const root = new URL("../../", import.meta.url), src = {};
   for (const d of ["scripts/", "scripts/orch/"]) for (const f of fs.readdirSync(new URL(d, root))) if (f.endsWith(".mjs") && !f.endsWith(".test.mjs")) src[d + f] = fs.readFileSync(new URL(d + f, root), "utf8");
   // 겉모양만 같고 뜻이 다르면 여기에 이유와 함께 적는다
@@ -134,7 +134,7 @@ test("2.240.0 [겹침] 같은 값(글자·정규식·목록)을 두 파일에 �
   assert.equal(sameValues({ a: 'const PM_LABEL = "orch:pm";', b: 'export const OTHER = "orch:pm";' }).length, 1); assert.equal(sameValues({ a: "x.replace(/[.*+?^${}()|[\\]\\\\]/g, 1)", b: "y.replace(/[.*+?^${}()|[\\]\\\\]/g, 2)" }).length, 1);
   for (const none of [{}, { a: "" }, { a: 'const A_B = "orch:pm";\nconst C_D = "orch:pm";' }, { a: "const N_A = 60_000;", b: "const N_B = 60_000;" }, { a: '// const A_B = "orch:pm";', b: 'const A_B = "orch:pm";' }]) assert.deepEqual(sameValues(none), []);
 });
-test("2.240.0 [경계·되풀이] 한도가 풀리는 시각: 상태(core)·기록(limit)·지킴이(keeper)가 같은 상한 8일 — 이미 지난 시각·딱 그 시각·아주 먼 값은 안 믿고, 뒤에 '허용'이 오면 앞 한도는 지움", async () => {
+test("2.242.0 [경계·되풀이] 한도가 풀리는 시각: 상태(core)·기록(limit)·지킴이(keeper)가 같은 상한 8일 — 이미 지난 시각·딱 그 시각·아주 먼 값은 안 믿고, 뒤에 '허용'이 오면 앞 한도는 지움", async () => {
   const { limitUntil, LIMIT_MAX_MS } = await import("./limit.mjs"), { limitWakes, LIMIT_MARGIN_SEC } = await import("../keeper.mjs"), now = Date.parse("2026-12-24T00:00:00Z"), M = LIMIT_MARGIN_SEC * 1000;
   const ev = (ms, status = "rejected") => JSON.stringify({ type: "rate_limit_event", rate_limit_info: { status, resetsAt: ms / 1000 } }), iso = (ms) => new Date(ms).toISOString();
   for (const [at, ok] of [[-1000, false], [0, false], [1000, true], [LIMIT_MAX_MS, true], [LIMIT_MAX_MS + 1000, false], [8e15 - now, false]]) {
