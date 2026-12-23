@@ -253,7 +253,7 @@ export function missedGo({ issue, owner, goActor, nowMs = Date.now() }) {
 const RUNNING = ["implementing", "fixing", "reviewing", ...FINAL];
 /**
  * G12(2.212.0): 상태는 저장됐는데 그 뒤 라벨 쓰기가 빠진 run. 순찰은 라벨로 run을 고르므로 이런 run은 아무도 다시 보지 않고 다음 계획까지 막는다.
- * 소유자가 연 Issue만 본다(공개 저장소: 남이 상태 표식을 흉내 낸 글에 orch:run을 붙이지 않게). 시작·재개·취소를 기다리는 라벨이 있으면 그쪽이 맡는다.
+ * 소유자가 연 Issue만 본다(공개 저장소: 남이 상태 표식을 흉내 낸 글에 orch:run을 붙이지 않게). 시작·재개·취소를 기다리는 라벨이 있으면 그쪽이 맡는다(취소된 계획에 남은 orch:cancel은 함께 떼되, 열린 글에 go·wait가 있으면 그대로).
  * @returns null | { act: "finish", why } | { act: "labels", add, remove, why }
  */
 export function labelRepair(issue, owner, nowMs = Date.now()) {

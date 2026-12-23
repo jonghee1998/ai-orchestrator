@@ -7983,13 +7983,18 @@ test("2.212.0 [실패] 구현 시작 요청이 503이면 그 자리에서 또 �
   await fire("schedule", {}); assert.deepEqual(labels(n), ["orch:blocked", "orch:run"]);
 }));
 
-test("2.212.0 [실패·겹침] 갈래 만들기 한 번 실패는 다시 시도, 기다리던 계획 하나의 시작이 실패해도 뒤 계획은 시작, 저장까지 됐으면 진행 중으로 세어 뒤 계획은 기다림", () => withAuto(async () => {
-  const waiting = () => outagePlan(1, { labels: [{ name: "orch:wait" }] }), a = outagePlan();
+test("2.212.0 [실패·겹침] 갈래 만들기 한 번 실패는 다시 시도, 장애가 순찰 한 번 동안 이어져도 뒤에 기다리던 계획은 차례 기다림이 남아 다음 순찰이 시작, 저장까지 됐으면 뒤 계획은 기다림", () => withAuto(async () => {
+  const waiting = (o = {}) => outagePlan(1, { labels: [{ name: "orch:wait" }], ...o }), a = outagePlan();
   db.outage = { path: /\/git\/refs$/, body: /refs\/heads/, left: 1 }; await goOn(a); assert.equal(state(a.number).status, "implementing");
-  closeAll(); const b = waiting(), c = waiting(); db.outage = { path: /\/git\/refs$/, body: new RegExp(`refs/heads/orch/run-${b.number}\\b`), left: 99 };
-  await fire("schedule", {}); assert.equal(state(b.number), null); assert.equal(state(c.number)?.status, "implementing", "뒤 계획은 시작");
+  const dep = db.newIssue(plan(1), OWNER, { title: "[plan] 앞", state: "closed" }).number, refs = () => ({ path: /\/git\/refs$/, body: /refs\/heads/, left: 99 });
+  const after = () => db.newIssue(plan(1, { after: [dep] }), OWNER, { title: "[plan] 뒤", labels: [{ name: "orch:wait" }] });
+  for (const mk of [waiting, after]) {   // 갈래 만들기가 모든 계획에 실패
+    closeAll(); const [x, y] = [mk(), mk()]; db.outage = refs(); await fire("schedule", {}).catch(() => {}); db.outage = null;
+    assert.equal(state(x.number), null); assert.deepEqual(labels(y.number), ["orch:wait"], "뒤 계획의 차례 기다림은 남음");
+    await fire("schedule", {}); assert.equal(state(y.number)?.status, "implementing");
+  }
   closeAll(); const d = waiting(), e = waiting(); db.outage = { path: new RegExp(`/issues/${d.number}/labels$`), body: /orch:run/, left: 4 };
-  await fire("schedule", {}); assert.equal(state(d.number).status, "implementing"); assert.equal(state(e.number), null, "먼저 저장된 계획이 있으니 기다림");
+  await fire("schedule", {}).catch(() => {}); assert.equal(state(d.number).status, "implementing"); assert.equal(state(e.number), null, "먼저 저장된 계획이 있으니 기다림");
   closeAll(); const g = waiting(), h = waiting(); db.outage = { path: new RegExp(`/issues/${g.number}/comments$`), body: /▶️/, left: 1 };
   await fire("schedule", {}); assert.equal(state(g.number).status, "implementing", "안내 글이 실패해도 시작"); assert.equal(state(h.number), null);
 }));
@@ -8004,6 +8009,17 @@ test("2.212.0 [되풀이] 다시 맡기기 한 번(R7)은 요청마다 새로 �
     const before = db.dispatches.length; rewind(n, TIMERS.workPushedMin + 1); await fire("schedule", {}); await fire("schedule", {});
     assert.equal(db.dispatches.length, before + 1, `${kind}: 한 번 더`);
   }
+}));
+
+test("2.212.0 [순서·겹침] 멈추기 전에 맡긴 수정이 아직 도는 채 재개하면 그 결과를 기다리고, 그 실행이 끝나도 '시작되지 않음'으로 보고 또 맡기지 않음", () => withAuto(async () => {
+  const i = outagePlan(1, { labels: [{ name: "orch:run" }, { name: "orch:blocked" }, { name: "orch:go" }] }), n = i.number, ago = (m) => new Date(Date.now() - m * 60_000).toISOString();
+  db.refs[C.runBranch(n)] = "a".repeat(40);
+  i.body = C.composeBody(i.body, C.parsePlan(i.body).plan, { v: 1, issue: n, status: "blocked", blockKind: "plan", planFrom: "fixing", reason: "x", step: 1, attempt: 1, retries: 1, updatedAt: ago(5), blockedAt: ago(5), unblockAt: ago(5), requestedAt: ago(30), dispatchedAt: ago(30) });
+  const run = { id: 1, status: "in_progress", display_title: `claude-work #${n} fix step 1`, created_at: ago(30) }; db.workRuns = [run];
+  const before = db.dispatches.length; await goOn(i);
+  assert.equal(state(n).status, "fixing"); assert.equal(db.dispatches.length, before, "도는 실행을 기다림");
+  db.workRuns = [{ ...run, status: "completed" }]; rewind(n, TIMERS.workPushedMin + 1); await fire("schedule", {});
+  assert.equal(db.dispatches.length, before, "있었던 실행을 '아예 없음'으로 보지 않음");
 }));
 
 test("2.212.0 [없음·경계] 시작되지 않은 구현·수정은 10분 뒤 순찰이 한 번 더 맡기고(R7), 줄 선 실행이 있으면 기다림", () => withAuto(async () => {

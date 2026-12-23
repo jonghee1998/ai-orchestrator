@@ -793,7 +793,8 @@ async function continueAt(view) {
     // PR #649 검수(2): 순찰이 구현·수정 잡이 도는 동안 계획이 깨진 걸 보고 멈췄으면 그 잡은 아직 돌고 있다.
     // 그때 또 맡기면 같은 스텝·같은 브랜치에 구현 두 개가 겹치니(사용량 두 배, push 경합) 그 잡 결과를 기다린다.
     if ((await patrolFacts(view, ["workBusy"])).workBusy) {
-      await save(view, { requestedAt: now(), redispatchedAt: null }, `⏳ Step ${st.step}: 멈추기 전에 맡긴 작업이 아직 돌고 있어 그 결과를 기다립니다.`);
+      // 2.212.0: 새로 맡기지 않고 도는 실행을 기다린다 — 그 실행은 requestedAt보다 앞서 R7에는 '아예 없음'으로 보이므로 다시 맡기기를 이미 쓴 것으로 적는다(전에도 이 요청엔 R7이 안 걸렸음)
+      await save(view, { requestedAt: now(), redispatchedAt: now() }, `⏳ Step ${st.step}: 멈추기 전에 맡긴 작업이 아직 돌고 있어 그 결과를 기다립니다.`);
       return;
     }
     // PR #649 검수(3): 멈추기 전(또는 멈춘 뒤) 작업이 이미 결과를 push했으면 다시 맡기지 않고 그 결과로 잇는다(순찰 R6과 같은 순서).
@@ -2293,19 +2294,6 @@ async function startWaiting(doneN) {
   STARTING_WAITING = true;
   try { return await startWaitingInner(doneN); } finally { STARTING_WAITING = false; }
 }
-/** 기다리던 계획 하나를 시작한다. 실패해도 뒤에 기다리는 계획까지 막지 않는다(2.212.0). @returns 시작됐거나(상태가 저장됨) 모르면 true, 저장 전에 실패했으면 false */
-async function startOne(w, note) {
-  const before = w.state?.updatedAt ?? null;
-  try {
-    if (note) await tell(w.n, note);
-    await start(w, OWNER);
-    return true;
-  } catch (e) {
-    log(`start #${w.n} from the waiting list failed: ${e.message}`);
-    const live = await loadRun(w.n).catch(() => null);
-    return !live || (live.state?.updatedAt ?? null) !== before;
-  }
-}
 async function startWaitingInner(doneN) {
   // 2.25.0: 같은 이유 반복 알림(orch:alert)이 열려 있으면 자동 모드가 쓴 계획은 시작하지 않는다 — 닫히면 다음 순찰(G1)이 시작한다.
   // 사람이 쓴 계획·사람이 orch:go로 재개한 멈춘 run은 사람의 판단이라 그대로 둔다.
@@ -2322,7 +2310,8 @@ async function startWaitingInner(doneN) {
     if (!ls && w.plan.after?.length) {
       if ((await pendingDeps(w.plan.after)).length) continue;
       // 2.191.2(#894 검수 참고): 순찰(doneN 없음)에서 시작하면 '선행 계획 #null'로 남았다 — 선행 계획 번호(after)를 적는다.
-      await startOne(w, C.afterStartText(doneN, w.plan.after));
+      await tell(w.n, C.afterStartText(doneN, w.plan.after));
+      await start(w, OWNER);   // 저장 전에 실패하면 여기서 멈춘다 — 이어 가면 뒤 계획도 차례로 orch:wait를 잃는다(장애가 계획이 아니라 GitHub 쪽일 때)
       continue;
     }
     // 2.15.0: 자동 모드에서 '하나씩' 규칙으로 기다리던 계획은 가장 오래된 것 하나만, 진행 중인 run이 없을 때 시작한다.
@@ -2343,8 +2332,8 @@ async function startWaitingInner(doneN) {
     }
     if (!mock) startedNow.push(w.n);
     // 같이 시작·재개하는 안내는 start()의 시작·재개 문이 남긴다(두 번 쓰지 않게, 그 문이 다시 세어 다르게 판단하면 그쪽 글만 남음).
-    const note = alongside.length ? null : doneN ? `▶️ 진행 중이던 계획 #${doneN}이 끝나 ${verb}합니다.` : `▶️ 진행 중인 계획이 없어 ${verb}합니다.`;
-    if (!(await startOne(w, note)) && !mock) startedNow.pop();
+    if (!alongside.length) await tell(w.n, doneN ? `▶️ 진행 중이던 계획 #${doneN}이 끝나 ${verb}합니다.` : `▶️ 진행 중인 계획이 없어 ${verb}합니다.`);
+    await start(w, OWNER);
   }
 }
 
@@ -2613,8 +2602,8 @@ async function startMissedGo(list) {
     log(`patrol G10: #${issue.number} orch:go left unhandled — starting`);
     const run = await loadRun(issue.number);
     if (!run) continue;
-    await comment(issue.number, `▶️ 붙인 \`orch:go\`를 처리하지 못한 채 ${R.TIMERS.missedGoMin}분이 지나(시작 실행 실패) 순찰이 대신 시작합니다.`).catch((e) => log(`start note on #${run.n} failed: ${e.message}`));
-    await startOne(run);
+    await tell(issue.number, `▶️ 붙인 \`orch:go\`를 처리하지 못한 채 ${R.TIMERS.missedGoMin}분이 지나(시작 실행 실패) 순찰이 대신 시작합니다.`);
+    await start(run, OWNER);
   }
 }
 
