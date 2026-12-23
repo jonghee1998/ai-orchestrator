@@ -67,6 +67,7 @@ jobs:
         run: node "$RUNNER_TEMP/orch/pm-unblock.mjs" prepare
         env:
           BOT_PAT: ${{ secrets.BOT_PAT }}
+          READ_TOKEN: ${{ github.token }}   # 2.240.0: 주간 잠금 읽기는 저장소 몫으로
           ISSUE: ${{ inputs.issue }}
           ORCH_AUTO: ${{ (env.ORCH_GATE_AUTO || vars.ORCH_AUTO) }}
           ORCH_CODEX: ${{ (env.ORCH_GATE_CODEX || vars.ORCH_CODEX) }}
@@ -158,6 +159,7 @@ jobs:
         if: steps.prep.outputs.skip == 'false'
         run: node "$RUNNER_TEMP/orch/gate.mjs" pm-unblock
         env:
+          READ_TOKEN: ${{ github.token }}   # 2.240.0: 주간 잠금 읽기는 저장소 몫으로
           ORCH_SONNET: ${{ (env.ORCH_GATE_SONNET || vars.ORCH_SONNET) }}
           ORCH_OPUS: ${{ (env.ORCH_GATE_OPUS || vars.ORCH_OPUS) }}
           ORCH_FABLE: ${{ (env.ORCH_GATE_FABLE || vars.ORCH_FABLE) }}
@@ -214,6 +216,7 @@ jobs:
         run: node "$RUNNER_TEMP/orch/pm-unblock.mjs" publish
         env:
           BOT_PAT: ${{ secrets.BOT_PAT }}
+          READ_TOKEN: ${{ github.token }}   # 2.240.0: 주간 잠금 읽기는 저장소 몫으로
           ISSUE: ${{ inputs.issue }}
           ORCH_AUTO: ${{ (env.ORCH_GATE_AUTO || vars.ORCH_AUTO) }}
           ORCH_CODEX: ${{ (env.ORCH_GATE_CODEX || vars.ORCH_CODEX) }}
