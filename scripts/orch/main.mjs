@@ -507,7 +507,7 @@ async function releaseHold(run) {
  * 전에는 길마다 따로 지워, 앱 판정으로 끝난 계획에 '대기 중'이 남아 상황판이 결정 필요로 보였다(#919 검수). Claude 한도 기록(claudeLimitedUntil)은
  * 그대로 둔다 — 이어질 구현·수정이 그 한도를 보고 기다린다(workDecision).
  */
-async function settleReviewHold(run) {
+async function clearReviewHold(run) {
   if (run.state?.held?.mode === "review") await save(run, { held: null });
 }
 
@@ -1195,7 +1195,7 @@ async function evaluatePR(prNumber, { reviewRunFailed = false, reviewRunAt = nul
     return { run, pr, codex, fallback: true, held: true };
   }
   // Release a review hold once a reviewer is available and nothing new needs dispatching.
-  // 2.209.0(#919 검수): Claude 한도를 기다리는 자리(waitUntil)면 풀지 않는다 — 순찰마다 '대기 해제'·'대기'를 되풀이하던 것. 판정이 나오면 settleReviewHold.
+  // 2.209.0(#919 검수): Claude 한도를 기다리는 자리(waitUntil)면 풀지 않는다 — 순찰마다 '대기 해제'·'대기'를 되풀이하던 것. 판정이 나오면 clearReviewHold.
   if (st.held?.mode === "review" && !waitUntil && (route === "codex" ? st.codexReviewFor === pr.head.sha : st.claudeReviewFor === pr.head.sha)) await releaseHold(run);
   let review = codex;
   if (appOnly) {
@@ -1331,7 +1331,7 @@ async function evaluatePR(prNumber, { reviewRunFailed = false, reviewRunAt = nul
     }
   }
 
-  if (review.result === "pass" || review.result === "fail") await settleReviewHold(run);   // CI를 기다리는 동안에도 '검수 대기'로 보이지 않게
+  if (review.result === "pass" || review.result === "fail") await clearReviewHold(run);   // CI를 기다리는 동안에도 '검수 대기'로 보이지 않게
   const d = C.decide(review, ci, { requireCi: env.REQUIRE_CI !== "false" });
   log(`PR #${pr.number} head ${pr.head.sha.slice(0, 7)}: review=${review.source ?? "codex"}:${review.result} ci=${ci.result} -> ${d.action}`);
 
@@ -1453,7 +1453,7 @@ async function evaluateMockup(run, pr) {
 const reviewerCell = (info) => (info.reviewer === "merged" ? REVIEWER_SHORT.merged : info.provisional ? "Codex (임시) → Claude 재검수" : REVIEWER_SHORT[info.reviewer] ?? "-");   // 2.186.0: 판정 없이 합쳐진 스텝(재개·순찰 기록)은 Codex라 적지 않음
 
 async function onPass(run, pr, reviewer = "codex", { appLimit = false } = {}) {
-  await settleReviewHold(run);
+  await clearReviewHold(run);
   const reviewNote = `${REVIEWER_TEXT[reviewer]}${appLimit ? ` · ${C.CODEX_APP_LIMIT_NOTE}` : ""}`;
   const st = run.state;
   const step = run.plan.steps.find((s) => s.id === st.step);
@@ -2386,7 +2386,7 @@ async function postCiLog(prNumber, head, checkRuns) {
 }
 
 async function onFail(run, pr, reason, { redesign = null, note = null } = {}) {
-  await settleReviewHold(run);
+  await clearReviewHold(run);
   const st = run.state;
   const max = run.plan.max_retries;
   if ((st.retries ?? 0) >= max) {

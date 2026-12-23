@@ -77,14 +77,14 @@ test("2.209.0 pmWaiting: 한도가 풀리기를 기다리는 진단만 사람 �
   assert.equal(C.pmWaiting(null, NOW), false);
 });
 
-test("2.209.0 한 곳만: evaluatePR은 자리를 reviewSeat로만 정하고, 검수 대기는 settleReviewHold·releaseHold로만 지운다(#919)", () => {
+test("2.209.0 한 곳만: evaluatePR은 자리를 reviewSeat로만 정하고, 검수 대기는 clearReviewHold·releaseHold로만 지운다(#919)", () => {
   const src = fs.readFileSync(path.join(path.dirname(new URL(import.meta.url).pathname), "main.mjs"), "utf8");
   const body = (name) => { const i = src.indexOf(`async function ${name}(`); return src.slice(i, src.indexOf("\n}\n", i)); };
   const ev = body("evaluatePR");
   assert.match(ev, /C\.reviewSeat\(/);
   for (const bad of ["C.reviewRoute(", "C.codexUsable(", "held: null", "codexFallbackWhy ==="]) assert.ok(!ev.includes(bad), `evaluatePR에 ${bad} 없음`);
   assert.equal(ev.split("C.claudeLimited(").length - 1, 1, "일찍 풀림 확인 한 번뿐");
-  for (const fn of ["onPass", "onFail"]) assert.match(body(fn), /^[^\n]*\n  await settleReviewHold\(run\);\n/, `${fn} 맨 앞에서 검수 대기를 지움`);
-  assert.ok(ev.indexOf("await settleReviewHold(run);") > 0 && ev.indexOf("await settleReviewHold(run);") < ev.indexOf("C.decide(review"), "판정이 나오면 CI를 기다리는 동안에도");
+  for (const fn of ["onPass", "onFail"]) assert.match(body(fn), /^[^\n]*\n  await clearReviewHold\(run\);\n/, `${fn} 맨 앞에서 검수 대기를 지움`);
+  assert.ok(ev.indexOf("await clearReviewHold(run);") > 0 && ev.indexOf("await clearReviewHold(run);") < ev.indexOf("C.decide(review"), "판정이 나오면 CI를 기다리는 동안에도");
   assert.match(body("workDecision"), /C\.limitPair\(run\.state\)/, "구현·수정 맡기기는 대기 기록이 없어도 계획의 한도를 봄");
 });

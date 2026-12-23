@@ -3492,6 +3492,7 @@ test("2.209.0 [조합] Claude 한도 × Codex 상태(한도·풀림·다른 계�
     };
     // 3) Codex 쪽 시각이 지남 / 앱 판정 — 두 순서
     const lapse = async () => {
+      await later();   // 가짜 댓글 시각이 실제 시계보다 앞서 있으면 옛 '한도' 판정이 새 요청 뒤의 것으로 읽힌다
       if (!codex.endsWith("Past")) return;
       if (codex === "loginPast") memo(C.CODEX_LIMIT_LABEL, C.codexLimitDesc(iso(-4), "login")); else db.labels.delete(C.CODEX_LIMIT_LABEL);
       if (state(n).codexLimitedUntil) edit(n, { codexLimitedUntil: iso(-4) });
