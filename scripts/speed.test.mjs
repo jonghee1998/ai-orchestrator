@@ -275,7 +275,7 @@ test("2.188.0 화면 시안(screen)·재개 기록(merged) 스텝은 'Codex 한�
 });
 
 // 재발 방지: 12-20 08:07, 12-21 11:26, 12-22 09:57에 돈 기록 셋의 창이 3시간 19분 비고 1시간 29분 겹쳤다('도는 때부터 24시간 앞').
-test("2.200.0 [순서·겹침·되풀이] 속도 기록의 하루는 한국 시간 08시로 고정: 언제 돌아도 창이 이어지고, 놓친 날은 따로 채우고, 이미 쓴 날은 다시 안 씀", () => {
+test("2.202.0 [순서·겹침·되풀이] 속도 기록의 하루는 한국 시간 08시로 고정: 언제 돌아도 창이 이어지고, 놓친 날은 따로 채우고, 이미 쓴 날은 다시 안 씀", () => {
   const kst = (s) => Date.parse(`${s}+09:00`);
   const rec = (day, created) => ({ body: `${SPEED_MARK}{} -->\n### ⏱ 단계별 시간 ${day}\n`, created_at: created });
   const iso = (w) => w.map((x) => [x.day, new Date(x.since).toISOString(), new Date(x.until).toISOString()]);

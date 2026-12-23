@@ -35,7 +35,7 @@ export function listedNumbers(body) {
 }
 
 /**
- * 2.200.0: 이제 닫아도 되는 알림인가 — 적힌 PR이 모두 닫혔고(합쳐졌거나 버려짐) 마지막으로 적은 지 outsideCloseMin이 지남.
+ * 2.202.0: 이제 닫아도 되는 알림인가 — 적힌 PR이 모두 닫혔고(합쳐졌거나 버려짐) 마지막으로 적은 지 outsideCloseMin이 지남.
  * 전에는 아무도 안 닫아 확인할 것이 없는 알림이 계속 열려 있었다(퀀트 #572 12-19부터, 허브 #831).
  * @param {{body?: string, updated_at?: string}|null} issue
  * @param {{number: number, state: string}[]} prs 적힌 PR들의 지금 상태. 못 읽은 것이 있으면(빠짐) 닫지 않는다.
