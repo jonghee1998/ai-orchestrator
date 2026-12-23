@@ -1795,8 +1795,12 @@ test("2.195.0 [시간] 사진 확인만 기다리는 계획은 바로 빨강(부
     mk(713, ["orch:screen-review"], ask),                                         // 진행 중 아님
     mk(714, ["orch:run", "orch:screen-review"], { ...ask, screenAskAt: "깨진 시각" }),
   ];
-  const got = screenAsksOf(open, now);
-  assert.deepEqual(got.map((s) => s.number), [710, 714]);
+  open.push(mk(715, ["orch:run", "orch:screen-review", "orch:screen-ok"], ask));                  // 확인 라벨이 앞 부탁 것
+  open.push(mk(716, ["orch:run", "orch:screen-review", "orch:blocked"], { ...ask, status: "blocked" })); // 멈춘 계획
+  const okAt = { 711: Date.parse("2026-12-23T04:40:00Z"), 715: Date.parse("2026-12-22T10:00:00Z") };
+  const got = screenAsksOf(open, now, okAt);
+  assert.deepEqual(got.map((s) => s.number), [710, 714, 715], "부탁 뒤 확인(711)·멈춘 계획(716)은 빼고, 앞 부탁의 확인 라벨(715)은 아직 기다림");
+  assert.deepEqual(screenAsksOf([open[1]], now).map((s) => s.number), [], "확인 라벨 시각을 모르면 확인된 것으로 봄");
   assert.equal(got[0].mins, 27);
   assert.equal(got[1].mins, null, "깨진 시각은 분을 모름");
   assert.deepEqual(screenAsksOf([], now), []);
@@ -1810,4 +1814,15 @@ test("2.195.0 [시간] 사진 확인만 기다리는 계획은 바로 빨강(부
   assert.equal(r.level, "red");
   assert.match(r.items[0].text, /사진 확인을 기다리는 계획\(27분째\).*#710.*orch:screen-ok/);
   assert.equal(r.items[0].key, "screen:o/q#710@2026-12-23T04:33:00Z", "새 부탁(시각이 다르면)마다 새 열쇠");
+  // 사진 확인 대기만으로 빨강이었으면 확인 뒤 '다시 이상 없음' 멘션을 하지 않음(부탁마다 알림 한 번), 다른 빨강이 섞였으면 예전처럼
+  const { decideNotify, nextState } = await import("./health.mjs");
+  const day = Date.parse("2026-12-23T03:00:00Z");   // 12:00 KST
+  const k = ["screen:o/q#710@2026-12-23T04:33:00Z"];
+  const s1 = nextState(null, "red", decideNotify(null, "red", day, k, 0), day, k, [], 0);
+  assert.equal(s1.screenOnly, true);
+  assert.equal(decideNotify(s1, "green", day + 3600e3, [], 0), null, "확인 뒤 회복 멘션 없음");
+  const s2 = nextState(null, "red", "red", day, [...k, "blocked:o/q#9@x"], [], 0);
+  assert.equal(decideNotify(s2, "green", day + 3600e3, [], 0), "recovered", "멈춘 계획도 있었으면 예전처럼");
+  const s3 = nextState(null, "red", "red", day, k, [], 1);
+  assert.equal(decideNotify(s3, "green", day + 3600e3, [], 0), "recovered", "이름 없는 빨강도 있었으면 예전처럼");
 });

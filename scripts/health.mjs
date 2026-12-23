@@ -20,7 +20,7 @@ import { pathToFileURL } from "node:url";
 import { client } from "./orch/github.mjs";
 import { projectCaller } from "./engine-callers.mjs";
 import { envViolations } from "./orch/doc-sync.mjs";
-import { runState, blockedMinutes, labelNames, readState as runStateOf, HUMAN_BLOCK_KINDS, isWaitingRun, LABELS } from "./orch/core.mjs";
+import { runState, blockedMinutes, labelNames, readState as runStateOf, HUMAN_BLOCK_KINDS, isWaitingRun, LABELS, waitingScreenOnly } from "./orch/core.mjs";
 import { humanReason, MAX_AUTO_RESUMES } from "./orch/pm-unblock.mjs";
 import { SCREEN_OK, SCREEN_REVIEW } from "./orch/screen-gate.mjs";
 import { isoTime, kstDay, kstHour, kst, KST_DAY_START_HOUR } from "./orch/iso-time.mjs";
@@ -94,17 +94,23 @@ export function judgeRepo({ repo, alerts = [], patrol = null, patrolRecent = nul
 }
 
 /**
- * 2.195.0 [시간]: 열린 계획 중 최종 PR이 사진 확인만 기다리는 것 — 진행 중(orch:run)이고 확인 부탁 라벨(orch:screen-review)이 있으며 확인(orch:screen-ok)이 없고,
- * 상태에 부탁 기록(screenAskFp)이 남은 계획. 부탁 시각(screenAskAt)을 알림 열쇠에 넣어 새 부탁마다 한 번 알린다.
+ * 2.195.0 [시간]: 열린 계획 중 최종 PR이 사진 확인만 기다리는 것 — 진행 중(orch:run)이고 확인 부탁 라벨(orch:screen-review)이 있으며,
+ * 상태가 마지막 단계에서 부탁 기록이 남은 것(core.waitingScreenOnly — 멈춘 계획은 아님). 부탁 시각(screenAskAt)을 알림 열쇠에 넣어 새 부탁마다 한 번 알린다.
+ * okAt: 계획 번호 → 마지막 orch:screen-ok 라벨 시각(ms). 엔진은 확인 라벨을 떼지 않으므로(확인은 부탁 뒤에 붙인 라벨로 셈) 라벨이 있어도
+ * 부탁보다 먼저 붙은 것이면(앞 부탁의 확인) 아직 기다리는 중으로 본다(검수). 라벨이 있는데 시각을 모르면 확인된 것으로 본다(알림 없음 쪽).
  */
-export function screenAsksOf(open, nowMs) {
+export function screenAsksOf(open, nowMs, okAt = {}) {
   const out = [];
   for (const i of open ?? []) {
     const ls = labelNames(i);
-    if (!ls.includes(LABELS.run) || !ls.includes(SCREEN_REVIEW) || ls.includes(SCREEN_OK)) continue;
+    if (!ls.includes(LABELS.run) || !ls.includes(SCREEN_REVIEW)) continue;
     const st = runStateOf(i.body, i.number);
-    if (!st?.screenAskFp) continue;
+    if (!waitingScreenOnly(st)) continue;
     const t = isoTime(st.screenAskAt);
+    if (ls.includes(SCREEN_OK)) {
+      const ok = okAt?.[i.number];
+      if (!Number.isFinite(ok) || !Number.isFinite(t) || ok >= t) continue;
+    }
     out.push({ number: i.number, url: i.html_url, title: String(i.title ?? "").slice(0, 60), at: st.screenAskAt ?? "", mins: Number.isFinite(t) ? Math.max(0, Math.floor((nowMs - t) / 60000)) : null });
   }
   return out;
@@ -227,12 +233,13 @@ export function decideNotify(prev, level, nowMs, keys = [], unkeyedRed = 0) {
   if (level === "red" && (prev?.level !== "red" || prev?.notifiedDay !== kstDay(nowMs))) return "red";
   // 2.193.0: 오늘 이미 알린 빨강이어도, 이름 붙은 빨강 줄(멈춘 계획·열린 알림)이 새로 생기면 다시 알린다 — 같은 날 두 번째로 멈춘 계획이 내일까지 묻히지 않게.
   if (level === "red" && newKeys(prev, keys).length) return "red";
-  if (level === "green" && prev?.level === "red" && prev?.told !== false) return "recovered";
+  // 2.195.0(검수): 사진 확인 대기만으로 빨강이었으면 확인 뒤 '다시 이상 없음' 멘션을 또 하지 않는다(부탁마다 알림 한 번). Issue는 다음 빨강이 다시 씀.
+  if (level === "green" && prev?.level === "red" && prev?.told !== false && !prev?.screenOnly) return "recovered";
   return null;
 }
 
 /** 다음 점검이 읽을 상태. told = 지금 이어지는 빨강을 주인에게 알렸는지(밤에 미뤄진 빨강은 false). */
-export function nextState(prev, level, kind, nowMs, keys = [], unknown = []) {
+export function nextState(prev, level, kind, nowMs, keys = [], unknown = [], unkeyed = 0) {
   const told = kind === "red" ? true : level === "red" ? (prev?.level === "red" ? prev.told ?? true : (prev?.toldKeys ?? []).length > 0) : false;
   // toldKeys: 알린 이름 붙은 빨강 줄. 알리면 지금 것 전부, 아니면 앞에 알린 것 중 아직 남은 것(사라졌다 다시 생기면 새로 알림).
   // 읽기 실패한 저장소(unknown)의 앞 열쇠는 '모름'이라 사라진 것으로 치지 않고 남긴다 — 다음 점검이 같은 줄을 🆕로 다시 알리지 않게(#900 검수).
@@ -240,7 +247,9 @@ export function nextState(prev, level, kind, nowMs, keys = [], unknown = []) {
   const carried = (prev?.toldKeys ?? []).filter(keep);
   // 노랑·초록이어도 읽기 실패한 저장소의 앞 열쇠는 남긴다(#903 검수: 유일한 빨강이 읽기 실패로 노랑이 되면 비워져 다음 점검이 같은 멈춤을 다시 알림).
   const toldKeys = kind === "red" ? [...new Set([...keys, ...carried])] : carried;
-  return { level, notifiedDay: kind === "red" ? kstDay(nowMs) : prev?.notifiedDay ?? null, told, toldKeys };
+  // 2.195.0: 빨강이 모두 사진 확인 대기 줄뿐인가(이름 없는 빨강 없음) — 나으면 '다시 이상 없음' 멘션을 하지 않는다(decideNotify).
+  const screenOnly = level === "red" && unkeyed === 0 && keys.length > 0 && keys.every((k) => k.startsWith("screen:"));
+  return { level, notifiedDay: kind === "red" ? kstDay(nowMs) : prev?.notifiedDay ?? null, told, toldKeys, ...(screenOnly ? { screenOnly } : {}) };
 }
 
 /** 2.193.0: 결과에서 이름 붙은 빨강 줄의 열쇠들(멈춘 계획·열린 알림). 숫자가 바뀌는 다른 빨강 줄은 열쇠가 없어 '새 줄' 판단에 안 씀. */
@@ -388,7 +397,16 @@ export async function checkRepo(gh, repo, nowMs, { hub = false, paused = false, 
       const st0 = runStateOf(i.body, i.number);
       out.blocked.push({ number: i.number, url: i.html_url, title: String(i.title ?? "").slice(0, 60), hours: Math.floor(mins / 60), at: st0?.blockedAt ?? st0?.updatedAt ?? "", ...(human ? { why: human } : {}) });
     }
-    out.screenAsks = screenAsksOf(open, nowMs);
+    // 2.195.0: 확인 라벨이 붙은 후보만 라벨 시각을 읽는다(앞 부탁의 확인인지). 못 읽으면 확인된 것으로 봄(screenAsksOf).
+    const okAt = {};
+    for (const i of open.filter((x) => labelNames(x).includes(SCREEN_OK) && labelNames(x).includes(SCREEN_REVIEW) && labelNames(x).includes(LABELS.run))) {
+      try {
+        const ev = await gh.all(`/repos/${repo}/issues/${i.number}/events`);
+        const last = ev.filter((e) => e?.event === "labeled" && e?.label?.name === SCREEN_OK).map((e) => isoTime(e.created_at)).filter(Number.isFinite).sort((a, b) => a - b).at(-1);
+        if (Number.isFinite(last)) okAt[i.number] = last;
+      } catch (e) { fail(e); }
+    }
+    out.screenAsks = screenAsksOf(open, nowMs, okAt);
   } catch (e) { fail(e); }
   // 상황판 2.146.7: 순찰·실행 실패 조회를 서로 독립시킨다. 한 조회가 실패해도 이미 읽은 것은 버리지 않고,
   // 일부만 읽힌 값은 '문제 없음'·'순찰 적음'으로 단정하지 않는다(판정 줄 없이 읽기 실패 🟡만).
@@ -502,7 +520,7 @@ export async function publish(gh, hubRepo, results, nowMs, log = console.log) {
   const fresh = newKeys(prev, keys);
   const kind = decideNotify(prev, level, nowMs, keys, unkeyedRed(results));
   const hold = prev?.retry === true && !kind && level !== "red";
-  const done = hold ? prev : nextState(prev, level, kind, nowMs, keys, unknownRepos(results));
+  const done = hold ? prev : nextState(prev, level, kind, nowMs, keys, unknownRepos(results), unkeyedRed(results));
   if (!issue && level === "green") { log("health: 🟢 이상 없음 (Issue 없음)"); return { level, kind: null }; }
   let pending = done;
   if (kind === "red") {
