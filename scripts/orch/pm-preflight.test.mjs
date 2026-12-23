@@ -60,7 +60,7 @@ function repo() {
   w("scripts/orch/widget.mjs", "export const x = 1;\n");
   w("scripts/orch/widget.test.mjs", 'import test from "node:test"; import assert from "node:assert"; import { x } from "./widget.mjs"; test("x", () => assert.equal(x, 1));\n');
   w("src/lib/patchnotes.ts", 'export const PATCH_NOTES = [\n  { version: "2.104.11", date: "2026-12-18", title: "t", items: ["a"] },\n];\n');
-  w("docs/changes/2.200.0.json", chg("2.200.0"));
+  w("docs/changes/2.202.0.json", chg("2.202.0"));
   git("add", "-A"); git("commit", "-qm", "base");
   git("branch", "base");
   git("checkout", "-qb", "work");
@@ -73,7 +73,7 @@ test("2.106.0 pm-preflight 실제 저장소: 영향 문서 빠짐·버전 겹침
     const run = () => runPreflight({ cwd: dir, base: "base", fetch: false });
     // 엔진 코드만 고침(매뉴얼 없음) + 패치노트 번호를 main과 같게 + 테스트가 깨지게
     w("scripts/orch/widget.mjs", "export const x = 2;\n");
-    w("docs/changes/2.201.0.json", chg("2.200.0"));   // 파일 이름과 다른 번호
+    w("docs/changes/2.201.0.json", chg("2.202.0"));   // 파일 이름과 다른 번호
     git("add", "-A"); git("commit", "-qm", "change");
     let r = run();
     assert.equal(r.ok, false);
@@ -268,7 +268,7 @@ test("2.183.1 [버그] pm-preflight: 패치노트 새 줄에 공백 없이 '·'�
 });
 
 // 재발 방지: 12-20~22 허브 main 검사 13번 실패 — 패치노트·문서 테스트(.test.ts)를 '빌드가 필요해 안 돌림'으로 넘겨 합친 뒤에야 드러남.
-test("2.200.0 [실패·없음·경로] pm-preflight: 관련 .test.ts도 빌드해 돌림 — 깨지면 ❌, 빌드가 안 되면 ❌, tsc나 설정이 없는 저장소는 예전처럼 이름만", () => {
+test("2.202.0 [실패·없음·경로] pm-preflight: 관련 .test.ts도 빌드해 돌림 — 깨지면 ❌, 빌드가 안 되면 ❌, tsc나 설정이 없는 저장소는 예전처럼 이름만", () => {
   const { dir, git, w } = repo();
   try {
     const go = () => { git("add", "-A"); git("commit", "-qm", "c"); return runPreflight({ cwd: dir, base: "base", fetch: false }); };
@@ -293,7 +293,7 @@ test("2.200.0 [실패·없음·경로] pm-preflight: 관련 .test.ts도 빌드�
   } finally { fs.rmSync(dir, { recursive: true, force: true }); }
 });
 
-test("2.200.0 [겹침] strayVersions: 번호를 다시 받으며 안 고친 옛 새 번호를 잡고, 옛 번호·이번 번호·이미 있는 번호는 통과(#914 매뉴얼 2.195.0)", () => {
+test("2.202.0 [겹침] strayVersions: 번호를 다시 받으며 안 고친 옛 새 번호를 잡고, 옛 번호·이번 번호·이미 있는 번호는 통과(#914 매뉴얼 2.195.0)", () => {
   const known = ["2.193.0", "2.194.0", "2.196.0"], own = ["2.196.0"];
   assert.deepEqual(strayVersions(["변경 기록(엔진 2.195.0)", "엔진 2.196.0부터", "엔진 2.90.2 때", "상황판 v2.201.1"], known, own), ["2.195.0", "2.201.1"]);
   assert.deepEqual(strayVersions(["엔진 2.194.0", "node 22.19.0", "엔진 2.196.0.1", "2.300.0"], known, own), []);

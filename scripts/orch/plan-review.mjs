@@ -14,6 +14,7 @@ import { applyWeeklyLock } from "./weekly-lock.mjs";
 import { outputWriter } from "./gh-output.mjs";
 import { writeMarker, commentMarkers } from "./markers.mjs";   // 2.159.0 표식 한 곳
 import { readImpactMap } from "./tool-guide.mjs";
+import { reviseNote } from "./reconcile.mjs";
 
 export const MAX_ROUNDS = 3;
 
@@ -28,12 +29,15 @@ export function roundCap(plan, findings, verdict) {
   return small && !(findings ?? []).some((f) => f?.severity === "high") ? 1 : MAX_ROUNDS;
 }
 
+/** 2.200.0: 지난 감사 뒤 다음 라운드가 남았는지. 고치며 스텝을 빼 작은 계획이 됐어도 지난 감사 때 컸으면 다시 감사한다(전에는 감사도 시작도 안 하고 멈출 수 있었다). */
+export const capAfter = (plan, last) => ((last?.parts?.steps?.length ?? 0) > SMALL_PLAN_STEPS ? MAX_ROUNDS : roundCap(plan, last?.findings, last?.verdict));
+
 export const planHash = (plan) => crypto.createHash("sha256").update(JSON.stringify(plan)).digest("hex").slice(0, 16);
 
 /** Earlier rounds, oldest first. Only comments by the Actions bot count (a person cannot forge a round). */
 export function previousReviews(comments) {
   return commentMarkers(comments, "plan-review", { trust: C.isActionsBot, accept: (j) => Number.isInteger(j.round) && typeof j.hash === "string" })
-    .map(({ data: j }) => ({ round: j.round, hash: j.hash, verdict: j.verdict, reviewer: j.reviewer, findings: Array.isArray(j.findings) ? j.findings : [] }))
+    .map(({ data: j }) => ({ round: j.round, hash: j.hash, verdict: j.verdict, reviewer: j.reviewer, findings: Array.isArray(j.findings) ? j.findings : [], ...(j.parts ? { parts: j.parts } : {}) }))
     .sort((a, b) => a.round - b.round);
 }
 
@@ -57,7 +61,7 @@ export function decide({ issue, comments, env, hasCodexKey, codexLimitedUntil = 
   const prev = previousReviews(comments);
   if (prev.at(-1)?.hash === hash) return { skip: true, reason: "이 계획은 이미 감사함 (본문 변경 없음)" };
   if (prev.length >= MAX_ROUNDS) return { skip: true, reason: `감사 ${MAX_ROUNDS}라운드를 모두 사용함` };
-  if (prev.length && prev.length >= roundCap(parsed.plan, prev.at(-1).findings, prev.at(-1).verdict)) return { skip: true, reason: "작은 계획(스텝 2개 이하, 큰 지적 없음)이라 감사는 1회만" };
+  if (prev.length && prev.length >= capAfter(parsed.plan, prev.at(-1))) return { skip: true, reason: "작은 계획(스텝 2개 이하, 큰 지적 없음)이라 감사는 1회만" };
   const sw = C.readSwitches(env);
   if (sw.paused) return { skip: true, reason: "전체 일시정지 중" };
   if (sw.lock) return { skip: true, reason: sw.lock };   // 2.103.0 주간 사용량 잠금
@@ -68,7 +72,10 @@ export function decide({ issue, comments, env, hasCodexKey, codexLimitedUntil = 
   const codexOk = C.codexUsable({ sw, hasKey: !!hasCodexKey, memoUntil: codexLimitedUntil, nowMs }).ok;
   const reviewer = codexOk ? "codex" : sw.opus ? "claude" : null;
   if (!reviewer) return { skip: true, reason: "감사할 모델이 없음 (Codex·Opus 모두 사용 불가)" };
-  return { skip: false, round: prev.length + 1, reviewer, hash, plan: parsed.plan, previous: prev.at(-1) ?? null };
+  // 2.200.0: 지난 지적을 어떻게 반영했는지 적은 PM 글(소유자 댓글)도 넘긴다 — 다시 보는 라운드가 고친 곳부터 보게.
+  const last = prev.at(-1);
+  const notes = last ? reviseNote(comments, String(env.GITHUB_REPOSITORY ?? "").split("/")[0], last.round) : null;
+  return { skip: false, round: prev.length + 1, reviewer, hash, plan: parsed.plan, previous: last ? { ...last, ...(notes ? { notes } : {}), ...(prev.length >= 2 && prev.slice(-2).every(auditedBefore) ? { twice: true } : {}) } : null };
 }
 
 export const REVIEW_SCHEMA = {
@@ -90,13 +97,49 @@ export const REVIEW_SCHEMA = {
   },
 };
 
+/**
+ * 2.200.0 [토큰]: 두 번째 라운드부터는 고친 곳부터 본다. 12-20~23 퀀트 계획 18번의 2·3라운드 감사가 1라운드와 똑같이 들었다($1.4~1.5) —
+ * 이미 확인한 파일·함수 이름을 처음부터 다시 확인했다. 새 문제를 찾는 눈은 좁히지 않는다: 2라운드 이후의 큰 지적은 대부분 고치며 새로 쓴 규칙에서 나왔다(#679·#693·#710).
+ * 앞 감사가 실패(ERROR)했거나 자동 검사뿐이면 아무도 계획을 보지 않은 것이라 붙이지 않는다(auditedBefore).
+ */
+export const AUDIT_AGAIN = "- **다시 보는 라운드(2.200.0)**: 앞 라운드가 이 계획을 이미 통째로 확인했다. ① 지난 지적이 제대로 반영됐는지 ② 반영하며 새로 쓰거나 바꾼 규칙·완료 기준·숫자가 서로, 그리고 실제 코드와 맞는지(새 구멍은 대부분 여기서 나온다)를 먼저 깊게 본다. 바뀌지 않은 스텝의 파일·함수·줄 번호가 실제로 있는지는 다시 확인하지 않는다. 다만 읽다가 큰 문제(high·medium)를 찾으면 바뀌지 않은 곳이라도 적는다.";
+/**
+ * 2.200.0 [토큰]: 세 번째 라운드인데 두 번째에 큰(high) 지적이 없었으면 바뀐 곳과 그 영향만 본다. 라운드는 없애지 않는다 —
+ * 퀀트에서 그런 세 번째 감사 5번 중 2번은 새로 쓴 글에서 중간 지적이 나왔다(#679·#710). 어디가 바뀌었는지 모르거나, 스텝을 빼거나 순서를 바꿨거나(moved),
+ * 앞 두 라운드 중 하나라도 실패·자동 검사뿐이면(twice 없음) AUDIT_AGAIN만 쓴다.
+ */
+export const AUDIT_CHANGED = "- **바뀐 곳만 보는 라운드(2.200.0)**: 앞의 두 라운드가 계획을 통째로 봤고 지난 라운드에 큰(high) 문제가 없었다. 위 '지난 감사 뒤 바뀐 곳'의 스텝과 그 영향 — 바뀐 스텝을 기다리는(needs) 스텝, 같은 파일·이름·숫자·규칙을 쓰는 스텝, 바뀐 글이 말하는 코드·테스트 — 만 본다. 그 안에서는 새로 쓴 문장을 하나씩 실제 코드와 맞춰 보고 medium까지 빠짐없이 적는다. 그 밖의 스텝은 다시 열어 확인하지 않는다.";
+const auditedBefore = (p) => Boolean(p) && ["OK", "REVISE"].includes(p.verdict) && p.reviewer !== "mechanical";
+
+/** 2.200.0: 스텝마다의 지문(번호는 뺌 — 앞 스텝을 빼면 번호만 밀림)과 맨 위 칸 지문. 감사 댓글 표식에 남겨 다음 라운드가 바뀐 곳을 안다. */
+export function planParts(plan) {
+  const h = (x) => crypto.createHash("sha256").update(JSON.stringify(x)).digest("hex").slice(0, 10);
+  const { steps, ...top } = plan;
+  return { top: h(top), steps: steps.map(({ id: _id, ...s }) => h(s)) };
+}
+/** 지난 감사 뒤 바뀐 곳. moved = 스텝을 뺐거나 순서를 바꿈. 지난 지문이 없거나 깨졌으면 null(모름). @returns {null | {top: boolean, steps: number[], same: number[], moved: boolean}} */
+export function changedParts(plan, parts) {
+  if (!parts || typeof parts.top !== "string" || !Array.isArray(parts.steps) || !parts.steps.length || !parts.steps.every((x) => typeof x === "string")) return null;
+  const now = planParts(plan), had = new Set(parts.steps);
+  const steps = [], same = [];
+  plan.steps.forEach((s, i) => (had.has(now.steps[i]) ? same : steps).push(s.id));
+  const keep = new Set(now.steps), gone = parts.steps.filter((x) => !keep.has(x)).length;
+  const moved = gone > steps.length || parts.steps.filter((x) => keep.has(x)).join() !== now.steps.filter((x) => had.has(x)).join();
+  return { top: now.top !== parts.top, steps, same, moved };
+}
+const changedText = (c) => `## 지난 감사 뒤 바뀐 곳 (엔진이 글자로 비교)\n바뀌거나 새로 생긴 스텝: ${c.steps.join(", ") || "없음"}${c.top ? " · 맨 위 칸(goal·context 등)도 바뀜" : ""}${c.moved ? " · 스텝을 빼거나 순서를 바꿈(남은 스텝이 빠진 일을 기대하지 않는지 볼 것)" : ""}\n그대로인 스텝: ${c.same.join(", ") || "없음"}`;
+
 export function reviewPrompt({ plan, round, previous, reviewer }) {
+  const again = auditedBefore(previous), changed = again ? changedParts(plan, previous.parts) : null;
   return [
     "너는 이 저장소의 계획 감사자다. PM(Claude)이 쓴 오케스트레이터 계획을, 구현에 들어가기 전에 감사한다. 저장소 코드는 바꾸지 않는다 (결과 파일 외에는 아무것도 쓰지 않는다).",
     `라운드 ${round}/${MAX_ROUNDS}.`,
     "## 계획 (JSON)",
     "```json\n" + JSON.stringify(plan, (_k, v) => (v === null ? undefined : v), 2) + "\n```",
     previous ? `## 이전 라운드 지적 (PM이 반영했는지 확인)\n${previous.findings.map((f, i) => `${i + 1}. [${f.severity}] ${f.step ? `Step ${f.step}: ` : ""}${f.body}`).join("\n") || "(없음)"}` : "",
+    previous?.notes ? `## PM이 지난 지적을 반영한 기록 (PM의 말일 뿐이니 계획 본문으로 확인한다)\n${previous.notes.slice(0, 6500)}` : "",
+    changed ? changedText(changed) : "",
+    !again ? "" : changed && !changed.moved && previous.twice && round >= MAX_ROUNDS && previous.verdict === "REVISE" && !previous.findings.some((f) => f.severity === "high") ? AUDIT_CHANGED : AUDIT_AGAIN,
     "## 감사 기준",
     ...C.PLAN_AUDIT_CRITERIA,   // 2.91.0: 계획 쓰기·고치기와 같은 목록(core.mjs)
     "- 취향·문체만으로 REVISE 하지 않는다. high/medium 지적이 하나라도 있으면 REVISE, 아니면 OK.",
@@ -126,11 +169,11 @@ export const MECHANICAL_SUMMARY = "화면 시안 계획이라 AI 감사 없이 �
 /** 감사하는 저장소의 docs/impact-map.json(작업 폴더 = main 체크아웃) — 2.160.0: 읽기는 tool-guide 한 곳. */
 export { readImpactMap };
 
-export function reviewComment({ round, hash, reviewer, review, runUrl, note = "", auto = false, cap = MAX_ROUNDS }) {
+export function reviewComment({ round, hash, reviewer, review, runUrl, note = "", auto = false, cap = MAX_ROUNDS, parts = null }) {
   const who = reviewer === "codex" ? "Codex" : reviewer === "mechanical" ? "자동 검사 (화면 시안)" : "Claude Opus (Codex 대신)";
   const v = review?.verdict;
   const head = v === "OK" ? "✅ OK — 승인(`orch:go`) 가능" : v === "REVISE" ? "✏️ 수정 필요" : "⚠️ 감사 실패";
-  const marker = writeMarker("plan-review", { round, hash, verdict: v ?? "ERROR", reviewer, findings: review?.findings ?? [] });
+  const marker = writeMarker("plan-review", { round, hash, verdict: v ?? "ERROR", reviewer, findings: review?.findings ?? [], ...(parts ? { parts } : {}) });
   const list = (review?.findings ?? []).map((f, i) => `${i + 1}. **${f.severity}**${f.step ? ` · Step ${f.step}` : ""} — ${f.body}`);
   return [
     marker,
@@ -156,7 +199,7 @@ export function reviewComment({ round, hash, reviewer, review, runUrl, note = ""
 export function autoNext({ review, round, auto, plan = null }) {
   if (!auto || !review) return { next: "none", final: false };
   if (review.verdict === "OK") return { next: "go", final: false };
-  return { next: "revise", final: round >= (plan ? roundCap(plan, review.findings, review.verdict) : MAX_ROUNDS) };
+  return { next: "revise", final: round >= (plan ? capAfter(plan, review) : MAX_ROUNDS) };
 }
 
 // ---------------------------------------------------------------- CLI (GitHub Actions)
@@ -213,8 +256,9 @@ async function publish() {
     const lint = plan ? C.lintPlan(plan, readImpactMap()) : [];
     if (lint.length) { review.findings = [...review.findings, ...lint]; review.verdict = "REVISE"; }
   }
+  const parts = plan && planHash(plan) === env.HASH ? planParts(plan) : null;   // 2.200.0: 감사하는 사이 본문이 바뀌었으면 남기지 않음(모름)
   const cap = review && plan ? roundCap(plan, review.findings, review.verdict) : MAX_ROUNDS;
-  const body = reviewComment({ round: Number(env.ROUND), hash: env.HASH, reviewer, review, runUrl: env.RUN_URL, note: env.NOTE ?? "", auto, cap });
+  const body = reviewComment({ round: Number(env.ROUND), hash: env.HASH, reviewer, review, runUrl: env.RUN_URL, note: env.NOTE ?? "", auto, cap, parts });
   await gh.post(`/issues/${env.ISSUE}/comments`, { body });
   const nx = autoNext({ review, round: Number(env.ROUND), auto, plan });
   setOutput("next", nx.next);

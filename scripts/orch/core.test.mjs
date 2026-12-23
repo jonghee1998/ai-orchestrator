@@ -618,6 +618,14 @@ test("2.79.0 구현 AI 프롬프트는 셸 명령을 하나씩 실행하라고 �
   for (const w of ["`cd`", "`&&`", "파이프", "`tail`", "Read", "Grep", "Write", "--prefix"]) assert.ok(C.IMPL_SHELL_ONE.includes(w), w);
 });
 
+test("2.200.0 [토큰] 구현·수정·시안 프롬프트에 셸 명령 규칙이 두 번 나오지 않는다(두 문단의 허용 목록이 서로 달랐음)", () => {
+  const plan = { goal: "g", steps: [{ id: 1, title: "t", task: "x", done_when: ["d"], stop_if: [], paths: ["src/a.tsx"] }] };
+  for (const p of [C.implementPrompt(plan, 1), C.fixPrompt(plan, 1, { round: 1, maxRetries: 2, findings: [], reviewBodies: [], ciFailed: [] }), C.implementPrompt({ ...plan, kind: "mockup" }, 1)]) {
+    assert.equal(p.split("- 셸 명령은").length - 1, 1);
+    assert.ok(p.includes("`FOO=1 npm …`") && p.includes("`bash -c`"), "환경변수 앞붙임 안내는 남음");
+  }
+});
+
 test("2.180.0 [시간 절약] 구현·수정 프롬프트가 여러 줄 코드를 실행기에 바로 넘기면 거부된다고 알린다", () => {
   const plan = { goal: "g", steps: [{ id: 1, title: "t", task: "x", done_when: ["npm test 통과"], stop_if: [] }] };
   for (const w of ["`python3 - <<EOF`", "`node <<EOF`", "`python3 -c`", "`node -e`", "테스트로"]) assert.ok(C.IMPL_SHELL_ONE.includes(w), w);

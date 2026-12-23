@@ -1,7 +1,7 @@
 // 주간 회고 (아이디어 #419): 매주 일요일 01:00 KST, 등록 프로젝트 전체의 지난 7일 엔진 기록을 역할별(PM·구현·검수·운영)로
 // 집계하고, Codex 의견 → Claude(PM) 종합으로 병목 Top5와 개선안을 [retro] Issue 하나에 남긴다(허브 전용, 코드 변경 없음).
 // 자가개선은 '제안'까지만: 근거가 충분한 개선안 최대 5개(Top 5, 없으면 그 주는 생략)를 [idea] Issue로 올려 기존 아이디어함 검토 → 계획 절차를 탄다.
-// 한도·일시정지·모델 OFF로 못 돌면 Issue에 '대기'로 남기고, 3시간마다 도는 점검이 이어 받는다(2.200.0: 해제 시각까지 잠들어 기다리는 실행 없음 — 줄을 며칠씩 막아 다른 점검이 모두 취소됐음).
+// 한도·일시정지·모델 OFF로 못 돌면 Issue에 '대기'로 남기고, 3시간마다 도는 점검이 이어 받는다(2.202.0: 해제 시각까지 잠들어 기다리는 실행 없음 — 줄을 며칠씩 막아 다른 점검이 모두 취소됐음).
 //   node scripts/retro.mjs prepare      → outputs: skip, issue, codex, claude (+ $RUNNER_TEMP/retro-*.json·md)
 //   node scripts/retro.mjs claude-prompt→ outputs: prompt
 //   node scripts/retro.mjs publish      → Issue 본문 갱신, 필요하면 [idea] 등록
@@ -20,7 +20,7 @@ import { outputWriter } from "./orch/gh-output.mjs";
 import { verifyFailKind, VERIFY_FAIL } from "./orch/log-kinds.mjs";   // 2.157.0 진행 기록 문구 한 장부(속도 기록과 같은 판별)
 import { previousReviews } from "./orch/plan-review.mjs";   // 2.157.0 감사 판정과 같은 작성자 확인(Actions 봇만)
 import { latestReview as latestIdeaReview } from "./orch/idea-review.mjs";
-import { pauseSpans, patrolLow, activeMs } from "./orch/pause-log.mjs";   // 2.200.0 일시정지였던 시간(건강검진과 같은 판단)
+import { pauseSpans, patrolLow, activeMs } from "./orch/pause-log.mjs";   // 2.202.0 일시정지였던 시간(건강검진과 같은 판단)
 import { writeMarker, readMarker, replaceMarker } from "./orch/markers.mjs";   // 2.159.0 표식 한 곳
 import { kst, KST_OFFSET } from "./orch/iso-time.mjs";   // 2.159.0 한국 시각 한 곳
 
@@ -87,7 +87,7 @@ export function classify(body) {
 }
 
 /**
- * 2.200.0: 대체 검수를 부른 이유(main.mjs route "claude"의 why 문구) → 종류. 한도·오류로 대신한 것과 원래 그래야 하는 것(Codex가 구현한 스텝)을
+ * 2.202.0: 대체 검수를 부른 이유(main.mjs route "claude"의 why 문구) → 종류. 한도·오류로 대신한 것과 원래 그래야 하는 것(Codex가 구현한 스텝)을
  * 한 숫자로 세면 장애인지 정상인지 회고가 매주 못 가렸다(#626).
  */
 export const FALLBACK_WHY = { limit: "사용량 한도", error: "판정 없이 끝남", login: "로그인·열쇠 없음", off: "Codex 꺼 둠", independent: "Codex가 구현해 독립 검수", other: "이유 모름" };
@@ -145,7 +145,7 @@ export const FAIL_CONCLUSIONS = ["failure", "startup_failure", "timed_out"];
 const PATROL_EVENT_LIST = ["schedule", "repository_dispatch"];
 export const isPatrol = (r) => /(^|\/)orchestrator\.yml$/.test(r?.path ?? "") && PATROL_EVENT_LIST.includes(r?.event);
 
-/** 하루(start부터 24시간) 순찰 n번이 모자란가 — 일시정지였던 시간은 빼고(2.200.0). */
+/** 하루(start부터 24시간) 순찰 n번이 모자란가 — 일시정지였던 시간은 빼고(2.202.0). */
 const judgeDay = (n, start, spans) => patrolLow({ n, spans, from: start, to: start + DAY, perDay: PATROL_PER_DAY, ratio: PATROL_LOW_RATIO });
 
 /** 실패가 아직 나는지는 기간 끝에서 이만큼으로 본다. */
@@ -165,13 +165,13 @@ export function summarizeActions(runs, since, until, spans = []) {
     if (FAIL_CONCLUSIONS.includes(r.conclusion)) {
       a.failed[wf] = (a.failed[wf] ?? 0) + 1;
       a.failedBy[r.conclusion] = (a.failedBy[r.conclusion] ?? 0) + 1;
-      if (t >= to - RECENT_DAYS * DAY) a.failedRecent++;   // 2.200.0: 이미 고친 실패인지 지금도 나는 실패인지(#625)
+      if (t >= to - RECENT_DAYS * DAY) a.failedRecent++;   // 2.202.0: 이미 고친 실패인지 지금도 나는 실패인지(#625)
       if (a.failLinks.length < 5 && r.html_url) a.failLinks.push(r.html_url);
     } else if (r.conclusion === "cancelled") a.cancelled++;
     if (isPatrol(r)) { a.patrol.runs++; byDay[Math.min(days - 1, Math.floor((t - from) / DAY))]++; }
   }
   a.patrol.byDay = byDay;
-  const judged = byDay.map((n, i) => judgeDay(n, from + i * DAY, spans));   // 2.200.0: 일시정지였던 시간은 기대치에서 뺌
+  const judged = byDay.map((n, i) => judgeDay(n, from + i * DAY, spans));   // 2.202.0: 일시정지였던 시간은 기대치에서 뺌
   a.patrol.expected = judged.reduce((x, j) => x + j.expected, 0);
   a.patrol.lowDays = judged.filter((j) => j.low).length;
   const pausedH = Math.round((to - from - activeMs(spans, from, to)) / 3600_000);
@@ -528,7 +528,7 @@ export function ideasToFile(claude, total) {
 // ---------------------------------------------------------------- GitHub I/O
 
 /** 한 저장소의 지난 기간 Issue·PR과 그 댓글(기간 안). 공개 저장소라 허브 토큰으로 읽는다. */
-/** 2.200.0: 그 주의 일시정지 구간(허브 지킴이 기록, 하루 앞부터). 못 읽으면 [] — 예전 기준 그대로. */
+/** 2.202.0: 그 주의 일시정지 구간(허브 지킴이 기록, 하루 앞부터). 못 읽으면 [] — 예전 기준 그대로. */
 export async function loadPauses(gh, since, until) {
   const from = new Date(Date.parse(since) - DAY).toISOString();
   try { return pauseSpans(await gh.all(`/actions/workflows/keeper.yml/runs?created=${encodeURIComponent(`${from}..${until}`)}`)); }
@@ -617,7 +617,7 @@ const tmp = () => env.RUNNER_TEMP ?? ".";
 const setOutput = outputWriter("retro");   // 2.152.0: GitHub 출력 쓰기는 gh-output.mjs 한 곳
 
 /**
- * 2.200.0: 끝난 지난주 이전 회고 Issue를 닫는다(가장 새 회고는 열어 둠). 제안은 각자의 [idea] Issue로 남아 다음 회고가 따라간다.
+ * 2.202.0: 끝난 지난주 이전 회고 Issue를 닫는다(가장 새 회고는 열어 둠). 제안은 각자의 [idea] Issue로 남아 다음 회고가 따라간다.
  * 덜 끝난 회고(확정 전·[idea] 다시 올리기·결정 요청 댓글이 남음)는 그대로 둔다. 실패는 기록만(3시간 뒤 다시).
  */
 export async function closeOldRetros(gh, issues, currentWeek) {
@@ -841,7 +841,7 @@ async function publish() {
   else if (env.CLAUDE_RAN === "true") state.claudeNote = until ? `Claude 한도(~${C.kst(until)}) — 3시간마다 다시 확인` : "Claude 실행 실패 — 3시간마다 다시 확인";
   if (claudeNew && codex) state.final = true;
   if (claudeNew && !codex && Date.now() - Date.parse(data.until) > CODEX_GRACE_MS) state.final = true;
-  delete state.wake;   // 2.200.0 이전 기록에 남은 예약 시각
+  delete state.wake;   // 2.202.0 이전 기록에 남은 예약 시각
 
   if (!issue) {
     await ensureLabel(gh);

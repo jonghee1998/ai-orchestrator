@@ -727,8 +727,8 @@ test("2.62.0 PM 지침·제안: 어김은 운영 경고·지표 표·단락에, 
   assert.ok(parseReview(fs.readFileSync(new URL("../docs/pm/weekly-review.md", import.meta.url), "utf8")).length >= 1);
 });
 
-// 2.200.0: Codex 주간 한도(6일)를 기다리는 실행이 줄(orch-retro)을 잡고 잠들어, 12-19~23에 3시간 점검 29번이 취소되고 회고 확정이 30시간 늦었다.
-test("2.200.0 [순서·되풀이] 해제 시각까지 잠드는 실행이 없음: Codex 한도가 며칠 남아도 유예가 끝난 다음 점검이 Claude만으로 확정", () => {
+// 2.202.0: Codex 주간 한도(6일)를 기다리는 실행이 줄(orch-retro)을 잡고 잠들어, 12-19~23에 3시간 점검 29번이 취소되고 회고 확정이 30시간 늦었다.
+test("2.202.0 [순서·되풀이] 해제 시각까지 잠드는 실행이 없음: Codex 한도가 며칠 남아도 유예가 끝난 다음 점검이 Claude만으로 확정", () => {
   const usage = { codex: { quota: { allowed: false, weekly: { pct: 100, resetsAt: "2026-12-25T01:11:57.000Z" } } } };
   const until = "2026-12-19T16:00:00.000Z";
   const state = { week: "2026-12-20", claude: "done", codex: "pending" };
@@ -743,7 +743,7 @@ test("2.200.0 [순서·되풀이] 해제 시각까지 잠드는 실행이 없음
   assert.match(wf, /cron: "41 \*\/3 \* \* \*"/);
 });
 
-test("2.200.0 [없음·실패·경계] 끝난 지난 회고만 닫음: 가장 새 회고·덜 끝난 회고·닫힌 것·PR은 그대로, 하나가 실패해도 나머지는 닫음", async () => {
+test("2.202.0 [없음·실패·경계] 끝난 지난 회고만 닫음: 가장 새 회고·덜 끝난 회고·닫힌 것·PR은 그대로, 하나가 실패해도 나머지는 닫음", async () => {
   const { closeOldRetros } = await import("./retro.mjs");
   const { writeMarker } = await import("./orch/markers.mjs");
   const iss = (number, week, st = {}, extra = {}) => ({ number, state: "open", body: `x\n${writeMarker("retro", { week, claude: "done", codex: "done", final: true, ...st })}`, ...extra });
@@ -758,7 +758,7 @@ test("2.200.0 [없음·실패·경계] 끝난 지난 회고만 닫음: 가장 �
   for (const v of [null, undefined, []]) assert.deepEqual(await closeOldRetros(gh, v, "2026-12-20"), []);
 });
 
-test("2.200.0 [빈 값·순서] 일시정지였던 시간은 순찰 기대치에서 뺌: 12-16·12-17 이틀 멈춘 주는 경고 0, 같은 날 기록이 없으면 예전처럼 경고", async () => {
+test("2.202.0 [빈 값·순서] 일시정지였던 시간은 순찰 기대치에서 뺌: 12-16·12-17 이틀 멈춘 주는 경고 0, 같은 날 기록이 없으면 예전처럼 경고", async () => {
   const { summarizeActions, summarizePatrol, opsWarnings } = await import("./retro.mjs");
   const { pauseSpans } = await import("./orch/pause-log.mjs");
   const S = "2026-12-12T16:00:00Z", U = "2026-12-19T16:00:00Z", from = Date.parse(S);
@@ -777,7 +777,7 @@ test("2.200.0 [빈 값·순서] 일시정지였던 시간은 순찰 기대치에
 });
 
 // #626·#625: 대체 검수 100건과 실행 실패 261건이 한 숫자라, 장애인지 정상인지·이미 고친 것인지 회고가 매주 못 가렸다.
-test("2.200.0 [경로·없음] 대체 검수를 이유별로 셈: 엔진이 쓰는 문구 여섯 가지가 모두 제 이유로, 모르는 문구는 '이유 모름'", () => {
+test("2.202.0 [경로·없음] 대체 검수를 이유별로 셈: 엔진이 쓰는 문구 여섯 가지가 모두 제 이유로, 모르는 문구는 '이유 모름'", () => {
   const src = fs.readFileSync(new URL("./orch/main.mjs", import.meta.url), "utf8");
   const real = [["Codex가 구현한 스텝이라 독립 검수를 위해", "independent"], ["Codex 직접 검수가 판정을 내지 못해", "error"], ["Codex 로그인이 없어(", "login"],
     ["Codex 사용량 한도(", "limit"], ["Codex 로그인 열쇠(Secret CODEX_AUTH_KEY)가 없어", "login"], ["Codex가 OFF라", "off"]];
@@ -789,7 +789,7 @@ test("2.200.0 [경로·없음] 대체 검수를 이유별로 셈: 엔진이 쓰�
   for (const k of [...real.map((x) => x[1]), "other"]) assert.ok(FALLBACK_WHY[k]);
 });
 
-test("2.200.0 [경계·빈 값] 실행 실패: 기간 끝 2일 안의 것을 따로 세고, 시작도 못 한 실패를 나누고, 요즘 없으면 '없음'으로 말함", () => {
+test("2.202.0 [경계·빈 값] 실행 실패: 기간 끝 2일 안의 것을 따로 세고, 시작도 못 한 실패를 나누고, 요즘 없으면 '없음'으로 말함", () => {
   const S = "2026-12-13T00:00:00Z", U = "2026-12-20T00:00:00Z";
   const run = (id, created_at, conclusion = "failure") => ({ id, name: "pm-merge", created_at, conclusion, event: "push" });
   const a = summarizeActions([run(1, "2026-12-13T01:00:00Z", "startup_failure"), run(2, "2026-12-17T23:59:59Z"), run(3, "2026-12-18T00:00:00Z")], S, U);

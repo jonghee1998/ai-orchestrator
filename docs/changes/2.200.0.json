@@ -2,24 +2,20 @@
   "version": "2.200.0",
   "date": "2026-12-23",
   "engine": true,
-  "title": "주간 회고와 건강검진이 거짓 경고를 내지 않고 끝난 알림을 스스로 닫게, 합치기 전에 더 많은 테스트 돌리기 (엔진 2.200.0)",
+  "title": "계획을 고칠 때 바뀐 곳만 쓰고, 다시 하는 감사는 고친 곳부터 보고, 할 일이 없으면 같은 확인을 되풀이하지 않기 (엔진 2.200.0)",
   "items": [
-    "계기 1: Codex 주간 한도가 풀리기를 기다리던 주간 회고 실행 하나가 차례를 며칠 붙잡아, 3시간마다 도는 점검이 29번 취소되고 회고 확정이 30시간 늦었어요. 이제 기다리는 실행 없이 다음 점검이 이어 받아요.",
-    "계기 2: 일시정지를 막 풀면 프로젝트 넷이 모두 순찰이 모자라다고 불렀어요. 이제 건강검진과 주간 회고가 일시정지였던 시간을 빼고 세요.",
-    "새 엔진이 시험장을 통과하면 앞선 중단 알림을, 새 회고가 나오면 끝난 지난 회고를 자동으로 닫아요. 12월 18일 알림이 그 뒤 통과한 뒤에도 계속 열려 있었어요.",
-    "합치기 전 검사가 화면 쪽 테스트도 직접 돌려요. 전에는 합친 뒤에야 실패가 드러나 기본 브랜치 검사가 13번 깨졌어요.",
-    "기본 브랜치 검사가 실패한 채 3시간이 지나면 건강검진이 알려요. 12월 23일 ai-teaching은 8시간 넘게 아무도 몰랐어요.",
-    "개인정보 검사가 앞에 0을 채운 숫자나 시각을 카드번호로 잘못 막지 않아요. 진짜 카드번호는 끝자리 검산으로 그대로 잡아요.",
-    "매일 쌓는 속도 기록의 하루를 한국 시간 아침 8시로 고정했어요. 전에는 점검이 늦게 돌면 몇 시간이 빠지거나 두 번 세졌어요. 하루를 놓치면 그 날 것도 채워요.",
-    "엔진을 거치지 않은 작업 알림은 적힌 PR이 모두 끝나고 3일 동안 새로 적힌 것이 없으면 스스로 닫혀요. 전에는 12월 19일 알림이 확인할 것 없이 계속 열려 있었어요.",
-    "주간 회고가 Claude가 대신한 검수를 이유별로 세요. 사용량 한도와 오류는 장애이고, Codex가 구현한 스텝의 독립 검수는 정상이라 따로 봐야 해요.",
-    "실행 실패 경고에 마지막 2일 동안 난 건수와 시작도 못 한 건수가 붙어요. 이미 고친 문제인지 지금도 나는 문제인지 바로 보여요.",
-    "재발 방지: 잠들어 기다리는 단계가 회고에 다시 생기면 실패하는 시험, 실제 12월 16일과 22일 기록으로 거짓 경고가 없는지 보는 시험을 넣었어요."
+    "계기: 계획 감사에서 지적 몇 개가 나오면 AI가 계획 전체를 처음부터 다시 썼어요. 이틀 동안 27번, 한 번에 평균 2만 2천 토큰이었고 대부분 안 바뀐 글이었어요. 두 번째, 세 번째 감사도 첫 번째만큼 비쌌어요(퀀트 한 번 약 $1.5).",
+    "이제 고친 곳만 적으면 엔진이 지금 계획에 합쳐요. 시험장에서 계획 두 개로 비교하니 한 번 값이 약 절반(49% 감소)이 되고 걸린 시간도 약 88초에서 42초로 줄었어요. 네 번 모두 고친 곳이 빠짐없이 들어갔어요.",
+    "두 번째 감사부터는 지난 지적이 잘 반영됐는지와 새로 쓴 규칙부터 봐요. 바뀌지 않은 곳의 파일 이름을 다시 확인하지 않아 한 번 값이 약 15% 줄었고, 찾아낸 큰 문제는 거의 같았어요.",
+    "두 번째 감사에 큰 문제가 없었으면 세 번째 감사는 바뀐 곳과 그 영향만 봐요. 퀀트 계획 두 개의 실제 세 번째 감사를 옛 지시 2번, 새 지시 4번으로 비교하니 한 번 값이 21% 줄었고, 옛 지시가 찾은 중간 크기 문제는 새 지시도 모두 찾았어요.",
+    "할 일이 없다고 끝난 뒤에도 코드가 한 번 바뀔 때마다 처음부터 다시 찾아봤어요. 허브는 5시간에 6번(한 번 약 $1.5) 돌아 매번 같은 답이었어요. 이제 로드맵·인수인계·끝난 계획·실패 알림이 그대로면 6시간은 쉬어요. 사람이 쓴 계획은 언제나 바로 시작해요.",
+    "인수인계 문서가 3만 자를 넘으면 다음 계획에 '끝난 줄을 보관 문서로 옮기기'를 끼워 넣어요. 퀀트 문서는 5만 7천 자인데 '다음 할 일' 칸이 대부분 이미 끝난 일이었고, 계획을 쓰고 감사할 때마다 읽고 있었어요.",
+    "구현 지시문에 셸 명령 규칙이 두 번 들어가고 허용 목록도 서로 달랐던 것을 하나로 합쳤어요.",
+    "긴 문서를 필요한 곳만 읽으라는 안내도 시험했지만 값이 줄지 않아 넣지 않았어요.",
+    "재발 방지: 고친 곳을 못 넣으면 알리고 하나도 못 넣으면 멈추는지, 다시 하는 감사에만 새 규칙이 붙는지, 같은 셸 규칙이 두 번 나오지 않는지, 고를 자리가 그대로일 때만 쉬는지, 스텝을 빼도 번호가 맞는지, 앞 감사가 실패했으면 전부 다시 보는지, 비워 둔 칸이 계획을 지우지 않는지, 마지막 감사 뒤 못 넣은 고침이 구현 AI에게 전해지는지 보는 테스트 19개를 넣었어요."
   ],
-  "dev": "retro.yml에서 after 입력·sleep·자기 재호출 삭제(prepare 제한 360→20분), retro.plan에서 wake 삭제. 새 scripts/orch/pause-log.mjs(pauseSpans·activeMs·patrolLow, TIMERS.patrolJudgeMin)를 health.readPauses와 retro.loadPauses가 같이 씀. canary.closeStops(pass·pass-tree), retro.closeOldRetros(prepare). pm-preflight.buildTsTests(tsconfig.test.json, .orch/preflight-build). health.mainCiFailure(ci.yml push main, WAIT_TELL_H). pii-scan.looksLikeCard(붙여 쓴 16자리만 룬 검산). pm-preflight.strayVersions(기록에 없는 새 번호). speed.dueWindows(KST 08시 창, SPEED_CATCH_UP 3일, 제목 날짜로 기록한 날 판단), recordWindow. outside-work.noticeOld·noticeSettled, TIMERS.outsideCloseMin(4320), main.checkOutsideWork가 새 PR이 없을 때 닫을지 봄. retro.fallbackWhy·FALLBACK_WHY, metrics.fallbackWhy, summarizeActions failedBy·failedRecent(RECENT_DAYS 2).",
+  "dev": "plan-revise: PARTIAL_RULE·mergePartial(edits find/replace는 칸에서 정확히 한 번, steps는 칸 단위, remove)·checkRevised가 problems를 돌려줌, publish가 댓글에 적음. plan-review: AUDIT_AGAIN, decide가 reconcile.reviseNote로 PM 반영 글을 previous.notes에 넣음. core RULES·mockupRules의 겹친 셸 문단 삭제(IMPL_SHELL_ONE 한 곳). 비교 기록: orch-sandbox PR #1327·#1346(tok/bench). plan-review: AUDIT_CHANGED·planParts·changedParts(감사 표식 parts). plan-next: sourceKey(지문)·restsOnSameSource, 상태 표식에 source·todos. plan-next.handoffRule(HANDOFF_MAX 30,000자). capAfter(감사 뒤 스텝을 빼 작아진 계획), changedParts.moved, previous.twice, plan-next 상태 seenAt.",
   "docs": [
-    "docs/ORCH_MANUAL.md",
-    "docs/BOT_PAT.md",
-    "docs/pm/speed.md"
+    "docs/ORCH_MANUAL.md"
   ]
 }

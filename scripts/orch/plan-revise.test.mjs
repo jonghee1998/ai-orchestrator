@@ -5,7 +5,8 @@ import os from "node:os";
 import path from "node:path";
 import { spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
-import { decideRevise, replacePlan, checkRevised, noteComment, revisePrompt, NOTE_MARK, alreadyDoneComment, applyEdits, readRevision, retryPrompt } from "./plan-revise.mjs";
+import { decideRevise, replacePlan, checkRevised, noteComment, revisePrompt, NOTE_MARK, alreadyDoneComment, samePlan, retryPrompt } from "./plan-revise.mjs";
+import * as C from "./core.mjs";
 import { autoNext, MAX_ROUNDS } from "./plan-review.mjs";
 
 const PLAN = { goal: "목표", steps: [{ id: 1, title: "스텝", task: "do", done_when: ["npm test 통과"] }] };
@@ -109,9 +110,7 @@ test("2.88.0 목표 고치기: 마지막 라운드가 아니면 받고(다음 �
   assert.match(revisePrompt({ plan: PLAN, review: { round: 1, findings: [] }, final: false }), /목표 바꿈: 전 → 후, 이유/);
   assert.match(revisePrompt({ plan: PLAN, review: { round: 3, findings: [] }, final: true }), /목표\(goal\) 문장은 한 글자도 바꾸지 않는다/);
   const src = fs.readFileSync(new URL("./plan-revise.mjs", import.meta.url), "utf8");
-  assert.match(src, /const r = resultOf\(d\.plan, d\.final\);/, "publish가 마지막 라운드인지 넘김");
-  assert.equal(readRevision({ full: moved, plan: PLAN, final: true }).ok, false);
-  assert.equal(readRevision({ edits: JSON.stringify([{ field: "goal", set: "다른 목표" }]), plan: PLAN, final: true }).ok, false, "고친 자리 목록으로도 목표는 못 바꿈");
+  assert.match(src, /checkRevised\(read\("\.orch\/PLAN_REVISED\.json"\), d\.plan, \{ final: d\.final \}\)/, "publish가 마지막 라운드인지 넘김");
 });
 
 // 2.95.2 — 이미 된 일을 '확인만 하고 닫기' 계획으로 바꾸지 않고 닫는다(12-12 허브 #616: 코드 없는 스텝이 엔진에서 멈춰 사람을 부름).
@@ -136,90 +135,150 @@ test("2.95.2 engine-plan-revise.yml: Claude가 '이미 됨'을 쓰면 Codex 대�
   assert.match(y, /if node "\$RUNNER_TEMP\/orch\/plan-revise\.mjs" usable; then exit 0; fi/);   // 2.203.0: 파일이 있기만 한 것이 아니라 쓸 수 있을 때만
 });
 
-// 2.203.0 — 퀀트 #728(12-23): 약 2만 자 계획을 통째로 다시 쓰는 대신 스크립트로 고치려다 막힌 명령만 네 번 부르고 결과 없이 끝나 계획이 멈췄다.
-const BIG = { goal: "목표", context: "바탕", max_retries: 2, steps: [
-  { id: 1, title: "A", task: "가를 고친다.\n(1) 90%를 본다. $& 그대로", done_when: ["첫 줄", "둘째 줄: 90% 통과"], paths: ["a.py"], needs: [] },
-  { id: 2, title: "B", task: "나를 고친다.", done_when: ["첫 줄"], paths: ["b.py"], needs: [] }] };
-test("2.203.0 [경계·순서] applyEdits: 글 바꾸기·더하기·빼기·정하기가 차례로 적용되고, 안 적은 곳과 원래 계획은 그대로", () => {
-  const before = JSON.stringify(BIG);
-  const r = applyEdits(BIG, [
-    { step: 1, field: "task", find: "(1) 90%를 본다.", replace: "(1) 95%를 본다. $& $1" },
-    { step: 1, field: "task", find: "95%를", replace: "96%를" },
-    { step: "1", field: "done_when", find: "90% 통과", replace: "96% 통과" },
-    { step: 1, field: "done_when", add: "셋째 줄" }, { step: 1, field: "done_when", add: "셋째 줄" },
-    { step: 1, field: "done_when", remove: "첫 줄" },
-    { step: 2, field: "needs", set: [1] }, { step: 2, field: "stop_if", add: "막히면" },
-    { step: 2, field: "task", add: "덧붙임" }, { field: "context", find: "바탕", replace: "" }, { field: "max_retries", set: 3 }]);
+test("2.200.0 [토큰] 고친 곳만 적은 결과를 지금 계획에 합친다: 글 일부·칸·새 스텝·빼기", async () => {
+  const { mergePartial, PARTIAL_RULE } = await import("./plan-revise.mjs");
+  const old = { goal: "g", context: "맥락 하나. 맥락 둘.", steps: [
+    { id: 1, title: "a", task: "앞 문장. 고칠 문장. 뒤 문장.", done_when: ["하나", "둘은 틀림"], paths: ["x"], needs: [] },
+    { id: 2, title: "b", task: "그대로", done_when: ["셋"], paths: ["y"], needs: [1] }] };
+  const keep = JSON.stringify(old);
+  const { plan, problems } = mergePartial(old, { partial: true, context: "새 맥락. 맥락 둘.", edits: [
+    { step: 1, field: "task", find: "고칠 문장.", replace: "고친 $& 문장. 새 문장." }, { step: 1, field: "done_when", find: "둘은 틀림", replace: "둘은 맞음" },
+    { step: null, field: "context", find: "맥락 둘.", replace: "맥락 셋." }], steps: [{ id: 2, needs: [] }, { id: 3, title: "c", task: "새", done_when: ["넷"], paths: ["z"], needs: [2] }] });
+  assert.deepEqual(problems, []);
+  assert.equal(plan.steps[0].task, "앞 문장. 고친 $& 문장. 새 문장. 뒤 문장.", "바꾸는 글의 $ 기호는 그대로");
+  assert.deepEqual(plan.steps[0].done_when, ["하나", "둘은 맞음"]);
+  assert.equal(plan.context, "새 맥락. 맥락 셋.");
+  assert.deepEqual(plan.steps[1], { ...old.steps[1], needs: [] }, "적은 칸만 바뀜");
+  assert.deepEqual(plan.steps.map((s) => s.id), [1, 2, 3]);
+  assert.ok(!("partial" in plan) && !("edits" in plan));
+  assert.equal(JSON.stringify(old), keep, "지금 계획은 안 바뀜");
+  assert.deepEqual(mergePartial(old, { partial: true, remove: [2] }).plan.steps.map((s) => s.id), [1]);
+  assert.match(revisePrompt({ plan: PLAN, review: { round: 1, findings: [] }, final: false }), /"partial":true/);
+  assert.ok(PARTIAL_RULE.includes("딱 한 번만"));
+});
+
+test("2.200.0 못 넣은 고침은 버리지 않고 알리고, 하나도 못 넣으면 실패로 친다(지적을 안 고친 계획이 시작되지 않게)", async () => {
+  const { mergePartial } = await import("./plan-revise.mjs");
+  const old = { goal: "g", steps: [{ id: 1, title: "a", task: "같은 말 같은 말", done_when: ["d"] }] };
+  const bad = [{ step: 1, field: "task", find: "없는 글", replace: "x" }, { step: 1, field: "task", find: "같은 말", replace: "x" }, { step: 9, field: "task", find: "a", replace: "b" },
+    { step: 1, field: "없는칸", find: "a", replace: "b" }, { step: 1, field: "task", find: "", replace: "b" }, null, { step: 1, field: "id", find: "1", replace: "2" }];
+  const r = mergePartial(old, { partial: true, edits: bad, remove: [7], steps: [null, { title: "번호 없음" }] });
+  assert.equal(r.problems.length, 10);
+  assert.deepEqual(r.plan, old);
+  assert.match(r.problems.join("\n"), /2번 나옴/);
+  const all = checkRevised(JSON.stringify({ partial: true, edits: bad }), old, { final: false });
+  assert.equal(all.ok, false); assert.match(all.error, /하나도 넣지 못함/);
+  const some = checkRevised(JSON.stringify({ partial: true, edits: bad.slice(0, 1), steps: [{ id: 1, title: "새 제목" }] }), old, { final: false });
+  assert.equal(some.ok, true); assert.equal(some.problems.length, 1); assert.equal(some.plan.steps[0].title, "새 제목");
+  const none = checkRevised(JSON.stringify({ partial: true }), old, { final: false });
+  assert.equal(none.ok, true, "고칠 것이 없다고 판단한 결과는 그대로 정상"); assert.deepEqual(none.plan, old);
+  assert.equal(checkRevised(JSON.stringify({ partial: true, goal: "다른 목표" }), old, { final: true }).ok, false, "마지막 라운드의 목표 바꿈은 여전히 거절");
+  assert.equal(checkRevised(JSON.stringify({ partial: true, remove: [1] }), old, { final: false }).ok, false, "스텝이 하나도 없는 계획은 거절");
+  assert.deepEqual(checkRevised(JSON.stringify(old), old, { final: false }).plan, old, "계획 전체를 적은 옛 형식도 받음");
+});
+
+test("2.200.0 고친 곳만: 목록이 아닌 칸·모르는 칸은 조용히 버리지 않고 알린다", () => {
+  const old = { goal: "g", steps: [1, 2].map((id) => ({ id, title: `t${id}`, task: `일 ${id}`, done_when: ["d"], paths: [`src/${id}.ts`], needs: id === 2 ? [1] : [] })) };
+  for (const [part, re] of [[{ edits: { step: 1, field: "task", find: "일", replace: "x" } }, /edits가 목록이 아님/], [{ edit: [{ step: 1, field: "task", find: "일 1", replace: "x" }] }, /모르는 칸 'edit'/], [{ steps: [{ id: 1, donewhen: ["x"] }] }, /Step 1: 모르는 칸 'donewhen'/]]) {
+    const r = checkRevised(JSON.stringify({ partial: true, ...part }), old, { final: false });
+    assert.equal(r.ok, false, "하나도 안 바뀌었는데 알릴 것이 있으면 실패");
+    assert.match(r.error, re);
+  }
+  const some = checkRevised(JSON.stringify({ partial: true, remove: 3, edits: [{ step: 1, field: "task", find: "일 1", replace: "새 일" }] }), old);
+  assert.equal(some.ok, true);
+  assert.equal(some.plan.steps[0].task, "새 일");
+  assert.deepEqual(some.problems, ["remove가 목록이 아님"]);
+});
+
+test("2.200.0 고친 곳만: 가운데 스텝을 빼면 번호를 다시 매기고, 뺀 스텝을 기다리던 스텝은 그 앞 스텝을 기다린다", () => {
+  const step = (id, needs) => ({ id, title: `t${id}`, task: `일 ${id}`, done_when: ["d"], ...(needs ? { needs } : {}) });
+  const old = { goal: "g", steps: [step(1, []), step(2, [1]), step(3, [2]), step(4, [2, 3])] };
+  const r = checkRevised(JSON.stringify({ partial: true, remove: [2], edits: [{ step: 3, field: "task", find: "일 3", replace: "고친 셋" }], steps: [{ ...step(7, [4]), title: "새 스텝" }] }), old, { final: false });
   assert.equal(r.ok, true, r.error);
-  assert.equal(r.plan.steps[0].task, "가를 고친다.\n(1) 96%를 본다. $& $1 $& 그대로", "바꿀 글의 $ 기호도 글자 그대로");
-  assert.deepEqual(r.plan.steps[0].done_when, ["둘째 줄: 96% 통과", "셋째 줄"]);
-  assert.deepEqual([r.plan.steps[1].needs, r.plan.steps[1].stop_if, r.plan.steps[1].task, r.plan.context, r.plan.max_retries, r.plan.steps[1].done_when], [[1], ["막히면"], "나를 고친다.\n\n덧붙임", "", 3, ["첫 줄"]]);
-  assert.equal(JSON.stringify(BIG), before);
+  assert.deepEqual(r.plan.steps.map((s) => [s.id, s.title, s.needs]), [[1, "t1", []], [2, "t3", [1]], [3, "t4", [1, 2]], [4, "새 스텝", [3]]]);
+  assert.equal(r.plan.steps[1].task, "고친 셋", "고침은 지금 계획의 번호로");
+  const first = checkRevised(JSON.stringify({ partial: true, remove: [1] }), old, { final: false });
+  assert.deepEqual(first.plan.steps.map((s) => s.needs), [[], [1], [1, 2]]);
+  const noNeeds = checkRevised(JSON.stringify({ partial: true, remove: [2] }), { goal: "g", steps: [step(1), step(2), step(3, [2])] }, { final: false });
+  assert.deepEqual(noNeeds.plan.steps.map((s) => s.needs), [[], [1]], "needs가 없던 스텝은 바로 앞 스텝을 기다리던 것");
+  // 적은 스텝과 안 적은 스텝이 섞인 계획에서 이어진 두 스텝을 뺌: 빼는 순서와 상관없이 같은 결과
+  const mix = { goal: "g", steps: [step(1), step(2), step(3), step(4, []), step(5, [3])] };
+  for (const remove of [[2, 3], [3, 2]]) assert.deepEqual(checkRevised(JSON.stringify({ partial: true, remove }), mix, { final: false }).plan.steps.map((s) => [s.title, s.needs]), [["t1", []], ["t4", []], ["t5", [1]]]);
+  const plain = checkRevised(JSON.stringify({ partial: true, remove: [2] }), { goal: "g", steps: [step(1), step(2), step(3)] }, { final: false });
+  assert.deepEqual(plain.plan.steps.map((s) => s.needs), [undefined, undefined], "아무도 안 적은 계획은 그대로 차례대로");
+  // 뺀 스텝을 새 needs에 적음 → 그 스텝이 기다리던 것, 없는 번호 → 바로 앞 스텝 + 알림
+  const w = checkRevised(JSON.stringify({ partial: true, remove: [2], steps: [{ id: 4, needs: [2] }] }), old, { final: false });
+  assert.deepEqual([w.plan.steps[2].title, w.plan.steps[2].needs, w.problems], ["t4", [1], []]);
+  const x = checkRevised(JSON.stringify({ partial: true, steps: [{ id: 4, needs: [9] }] }), old, { final: false });
+  assert.equal(x.plan.steps[3].needs, undefined);
+  assert.match(x.problems[0], /Step 4: needs에 없는 스텝/);
 });
 
-test("2.203.0 [실패·없음] applyEdits: 하나라도 못 하면 아무것도 안 바꾸고 못 한 것을 모두 알림(없는 스텝·항목, 없거나 여러 번 나오는 글, 겹친 지시, 이상한 모양)", () => {
-  const bad = (e, re) => { const r = applyEdits(BIG, [{ step: 1, field: "title", set: "바뀜" }, e]); assert.equal(r.ok, false, JSON.stringify(e)); assert.match(r.error, re); assert.equal(r.plan, undefined); };
-  bad({ step: 9, field: "task", add: "x" }, /2번째: Step 9이 없음/);
-  bad({ step: 1, field: "id", set: 3 }, /고칠 수 없는 항목 "id"/);
-  bad({ field: "task", add: "x" }, /스텝 항목이면 step을 적기/);
-  bad({ field: "steps", set: [] }, /고칠 수 없는 항목/);
-  bad({ step: 1, field: "__proto__", set: {} }, /고칠 수 없는 항목/);
-  bad({ step: 1, field: "task", find: "없는 글", replace: "x" }, /없음: 없는 글/);
-  bad({ step: 1, field: "done_when", find: "줄", replace: "x" }, /2번 나옴/);
-  bad({ step: 1, field: "task", find: "", replace: "x" }, /비울 수 없음/);
-  bad({ step: 1, field: "task", find: "가를" }, /replace는 글이어야/);
-  bad({ step: 1, field: "done_when", remove: "첫" }, /그대로 있지 않음/);
-  bad({ step: 1, field: "task", add: " " }, /더할 수 없음/);
-  bad({ field: "max_retries", add: "x" }, /더할 수 없음/);
-  bad({ step: 1, field: "task", add: "x", set: "y" }, /하나만 적기/);
-  bad({ step: 1, field: "task" }, /하나만 적기/);
-  for (const e of [null, "x", 3, []]) bad(e, /모양이 다름/);
-  assert.match(applyEdits(BIG, [null, { step: 9 }]).error, /1번째.*2번째/, "못 한 것을 한 번에 모두");
-  for (const v of [null, undefined, {}, "x"]) assert.equal(applyEdits(BIG, v).ok, false);
+test("2.200.0 고친 곳만: 비워 둔 칸은 '안 바꿈'이라 계획의 맥락이 지워지지 않는다", () => {
+  const old = { goal: "g", context: "중요한 맥락", steps: [{ id: 1, title: "a", task: "일", done_when: ["d"] }] };
+  for (const context of ["", null]) {
+    const r = checkRevised(JSON.stringify({ partial: true, context, goal: "", edits: [{ step: 1, field: "task", find: "일", replace: "새 일" }] }), old);
+    assert.deepEqual([r.ok, r.plan.context, r.plan.goal, r.plan.steps[0].task, r.problems], [true, "중요한 맥락", "g", "새 일", []]);
+  }
 });
 
-test("2.203.0 [빈 값·순서] readRevision: 고친 자리 목록이 먼저, 못 쓰면 계획 전체, 둘 다 못 쓰면 이유를 모두, 빈 목록은 노트가 있을 때만", () => {
-  const e = JSON.stringify([{ step: 2, field: "title", set: "B2" }]), full = JSON.stringify({ ...BIG, context: "전체" });
-  const read = (o) => readRevision({ plan: BIG, final: false, ...o });
-  assert.equal(read({ edits: "```json\n" + e + "\n```", full }).plan.steps[1].title, "B2");
-  assert.equal(read({ edits: "[{", full }).plan.context, "전체");
-  assert.equal(read({ full }).ok, true);
-  assert.match(read({}).error, /결과 파일\(계획\)이 없음/);
-  assert.match(read({ edits: "[{", full: "{" }).error, /PLAN_EDITS\.json JSON 파싱 실패.* \/ JSON 파싱 실패/);
-  assert.match(read({ edits: "[]" }).error, /근거 노트도 없음/);
-  assert.deepEqual(read({ edits: "[]", notes: "1. 반영 안 함: 근거" }).plan, BIG);
-  assert.equal(read({ edits: JSON.stringify([{ step: 1, field: "done_when", set: [] }]) }).ok, false, "고친 뒤에도 계획 형식을 봄");
+test("2.200.0 마지막 라운드: 자리를 못 찾은 고침은 그 스텝 글 끝에 덧붙여 구현 AI가 본다(다음 감사가 없으니 잃지 않게)", () => {
+  const old = { goal: "g", steps: [{ id: 1, title: "a", task: "할 일", done_when: ["하나", "하나"] }] };
+  const part = JSON.stringify({ partial: true, edits: [{ step: 1, field: "done_when", find: "하나", replace: "둘" }, { step: null, field: "context", find: "없음", replace: "새 맥락" }, { step: null, field: "goal", find: "없음", replace: "딴 목표" }] });
+  const last = checkRevised(part, old, { final: true });
+  assert.equal(last.ok, true);
+  assert.match(last.plan.steps[0].task, /^할 일\n\n\(감사 반영: 이 스텝에서 "하나" 부분은 "둘"로/);
+  assert.equal(last.plan.goal, "g");
+  assert.equal(last.problems.length, 3);
+  const mid = checkRevised(part, old, { final: false });
+  assert.equal(mid.ok, false, "다음 감사가 있으면 덧붙이지 않고 알린다");
 });
 
-test("2.203.0 [경로·실패] check·usable 실제 실행: 결과가 없으면 같은 대화에 한 번 더, 있거나 이미 된 일이거나 한도면 다시 안 부름", () => {
+test("2.200.0 고칠 것이 없으면 '바뀜'으로 세지 않는다(엔진이 채운 빈 칸 model:null 때문에 다음 감사를 기다리며 멈추던 것)", () => {
+  const plan = C.parsePlan("```json\n" + JSON.stringify(PLAN) + "\n```").plan;
+  assert.ok("model" in plan && plan.model === null, "이슈에서 읽은 계획에는 빈 칸이 있음");
+  for (const out of [{ partial: true }, PLAN, { partial: true, steps: [{ id: 1 }] }]) {
+    const r = checkRevised(JSON.stringify(out), plan, { final: false });
+    assert.equal(r.ok, true, r.error);
+    assert.equal(samePlan(r.plan, plan), true);
+  }
+  const r = checkRevised(JSON.stringify({ partial: true, steps: [{ id: 1, title: "새 제목" }] }), plan, { final: false });
+  assert.equal(samePlan(r.plan, plan), false);
+});
+
+const BIG = { goal: "목표", context: "바탕", max_retries: 2, steps: [
+  { id: 1, title: "A", task: "가를 고친다.\n(1) 90%를 본다.", done_when: ["첫 줄"], paths: ["a.py"], needs: [] }, { id: 2, title: "B", task: "나를 고친다.", done_when: ["첫 줄"], paths: ["b.py"], needs: [] }] };
+test("2.203.0 [경로·실패·없음] check·usable 실제 실행: 결과가 없거나 못 읽으면 같은 대화에 한 번 더, 있거나 이미 된 일이거나 한도면 다시 안 부름", () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "rev-")), tmp = path.join(dir, "tmp"), out = path.join(dir, "out");
   const id = "0f0e0d0c-1111-4222-8333-444455556666", script = fileURLToPath(new URL("./plan-revise.mjs", import.meta.url));
   const run = (cmd) => { fs.writeFileSync(out, ""); const r = spawnSync(process.execPath, [script, cmd], { cwd: dir, encoding: "utf8", env: { ...process.env, RUNNER_TEMP: tmp, GITHUB_OUTPUT: out, BOT_PAT: "" } }); return { code: r.status, out: fs.readFileSync(out, "utf8"), log: r.stdout + r.stderr }; };
   const put = (f, t) => { fs.mkdirSync(path.dirname(path.join(dir, f)), { recursive: true }); fs.writeFileSync(path.join(dir, f), t); };
+  const edit = (find) => put(".orch/PLAN_REVISED.json", JSON.stringify({ partial: true, edits: [{ step: 1, field: "task", find, replace: "새 글" }] }));
   try {
     put("tmp/plan-revise-plan.json", JSON.stringify({ plan: BIG, final: false }));
     const talk = (extra = []) => put("tmp/claude-execution-output.json", JSON.stringify([{ type: "system", subtype: "init", session_id: id }, ...extra, { type: "result", subtype: "success", is_error: false }]));
     talk();
     let r = run("check");
-    assert.equal(r.code, 0, r.log); assert.match(r.out, /retry[\s\S]*true/); assert.ok(r.out.includes(`--resume ${id}`)); assert.match(r.out, /결과 파일\(계획\)이 없음/);
+    assert.equal(r.code, 0, r.log); assert.match(r.out, /retry[\s\S]*true/); assert.ok(r.out.includes(`--resume ${id}`)); assert.match(r.out, /없거나 비었음/);
     assert.equal(run("usable").code, 1);
-    put(".orch/PLAN_EDITS.json", JSON.stringify([{ step: 1, field: "task", find: "없는 글", replace: "x" }]));
-    assert.match(run("check").out, /없음: 없는 글/, "무엇을 못 찾았는지 알려 줌");
+    edit("없는 글");
+    assert.match(run("check").out, /'없는 글'이 0번 나옴/, "무엇을 못 넣었는지 알려 줌"); assert.equal(run("usable").code, 1);
     talk([{ type: "rate_limit_event", rate_limit_info: { status: "rejected", resetsAt: Math.floor(Date.now() / 1000) + 3600 } }]);
     assert.doesNotMatch(run("check").out, /true/, "한도로 끝났으면 다시 부르지 않음");
     fs.rmSync(path.join(tmp, "claude-execution-output.json"));
     assert.doesNotMatch(run("check").out, /true/, "이어 갈 대화가 없으면 다시 부르지 않음");
-    talk(); put(".orch/PLAN_EDITS.json", JSON.stringify([{ step: 2, field: "needs", set: [1] }]));
+    talk(); edit("90%를");
     assert.doesNotMatch(run("check").out, /true/); assert.equal(run("usable").code, 0);
+    fs.rmSync(path.join(tmp, "plan-revise-plan.json"));
+    r = run("usable"); assert.equal(r.code, 1); assert.match(r.log, /결과를 확인하지 못함/);
     fs.rmSync(path.join(dir, ".orch"), { recursive: true }); put(".orch/PLAN_ALREADY_DONE.md", "이미 됨 (#1)");
     assert.doesNotMatch(run("check").out, /true/); assert.equal(run("usable").code, 0);
   } finally { fs.rmSync(dir, { recursive: true, force: true }); }
 });
 
-test("2.203.0 [되풀이] 지시와 워크플로: 고친 자리만 쓰는 길을 먼저 알리고 스크립트가 막혔다고 적음, 다시 부르기는 한 번뿐이고 명령 허용은 그대로", () => {
-  const p = revisePrompt({ plan: BIG, review: { round: 1, findings: [] }, final: false });
-  assert.match(p, /PLAN_EDITS\.json/); assert.match(p, /스크립트를 돌리는 것\(python3·node·cat >\)은 막혀/);
-  assert.match(retryPrompt("이유"), /이유[\s\S]*PLAN_EDITS\.json/);
+test("2.203.0 [되풀이] 지시와 워크플로: 스크립트가 막혔다고 적고, 다시 부르기는 한 번뿐이고 명령 허용은 그대로", () => {
+  assert.match(revisePrompt({ plan: BIG, review: { round: 1, findings: [] }, final: false }), /스크립트를 돌리는 것\(python3·node·cat >\)은 막혀/);
+  assert.match(retryPrompt("이유"), /이유[\s\S]*"partial":true/);
   const y = fs.readFileSync(new URL("../../.github/workflows/engine-plan-revise.yml", import.meta.url), "utf8");
   assert.equal(y.match(/plan-revise\.mjs" check/g).length, 1);
   assert.match(y, /if: steps\.check\.outputs\.retry == 'true'/);

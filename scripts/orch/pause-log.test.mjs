@@ -1,4 +1,4 @@
-// 2.200.0: 일시정지였던 시간 되짚기 (pause-log.mjs) — 건강검진·주간 회고가 같이 쓴다.
+// 2.202.0: 일시정지였던 시간 되짚기 (pause-log.mjs) — 건강검진·주간 회고가 같이 쓴다.
 import test from "node:test";
 import assert from "node:assert/strict";
 import { pauseSpans, activeMs, patrolLow } from "./pause-log.mjs";
@@ -9,13 +9,13 @@ const run = (created_at, conclusion, updated_at = created_at) => ({ created_at, 
 const MIN = TIMERS.patrolJudgeMin * 60_000;
 const P = { perDay: 72, ratio: 0.5 };
 
-test("2.200.0 [빈 값·경계] 지킴이 기록이 없거나 아주 큰 값·깨진 값이면 일시정지로 보지 않음(고장을 숨기지 않음)", () => {
+test("2.202.0 [빈 값·경계] 지킴이 기록이 없거나 아주 큰 값·깨진 값이면 일시정지로 보지 않음(고장을 숨기지 않음)", () => {
   for (const v of [null, undefined, [], {}, [null], [run("깨짐", "skipped")], [run(null, "skipped")], [run(1e308, "skipped")], [run("2026-12-21T01:00:00Z", "success")]]) assert.deepEqual(pauseSpans(v), []);
   assert.deepEqual(patrolLow({ n: 4, spans: [], from: 0, to: 24 * H, ...P }), { paused: false, activeH: 24, expected: 72, low: true });
   assert.equal(patrolLow({ n: 36, spans: undefined, from: 0, to: 24 * H, ...P }).low, false, "딱 절반은 모자란 것이 아님(예전 기준 그대로)");
 });
 
-test("2.200.0 [순서·되풀이] 순서가 뒤섞이고 두 번 멈춰도 구간이 맞고, 긴 지킴이가 도는 중에 짧은 지킴이가 물러난 기록에 안 속음", () => {
+test("2.202.0 [순서·되풀이] 순서가 뒤섞이고 두 번 멈춰도 구간이 맞고, 긴 지킴이가 도는 중에 짧은 지킴이가 물러난 기록에 안 속음", () => {
   const runs = [
     run("2026-12-21T18:36:00Z", "skipped"), run("2026-12-21T08:22:00Z", "skipped"),
     run("2026-12-21T00:00:00Z", "success", "2026-12-21T05:20:00Z"), run("2026-12-21T01:55:00Z", "success", "2026-12-21T01:56:00Z"),
@@ -29,7 +29,7 @@ test("2.200.0 [순서·되풀이] 순서가 뒤섞이고 두 번 멈춰도 구�
   assert.deepEqual(pauseSpans([run("2026-12-21T00:00:00Z", "success", "2026-12-21T05:00:00Z"), run("2026-12-21T02:00:00Z", "skipped")]), [{ from: T("2026-12-21T02:00:00Z"), to: null }]);
 });
 
-test("2.200.0 [경계·겹침] 켜져 있던 시간: 기간 밖·걸친 구간·겹친 구간, 2시간이 안 되면 모자라다고 하지 않음", () => {
+test("2.202.0 [경계·겹침] 켜져 있던 시간: 기간 밖·걸친 구간·겹친 구간, 2시간이 안 되면 모자라다고 하지 않음", () => {
   const spans = [{ from: -5 * H, to: 2 * H }, { from: 1 * H, to: 4 * H }, { from: 20 * H, to: null }];
   assert.equal(activeMs(spans, 0, 24 * H), 16 * H);
   assert.equal(activeMs([{ from: 30 * H, to: 40 * H }], 0, 24 * H), 24 * H);
