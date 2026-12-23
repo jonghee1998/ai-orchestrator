@@ -281,7 +281,7 @@ function main() {
   if (r.caseNote) { console.log("PR 본문에 아래 경우 표 검사도 붙이세요(검수자가 읽음):"); console.log(r.caseNote); console.log(""); }
   const rp = argv.indexOf("--review-prompt");
   if (rp >= 0 && argv[rp + 1]) {
-    const recs = sh(root, "git", ["diff", "--name-only", "--diff-filter=A", `${base}...HEAD`, "--", CHANGES_DIR]).split("\n").filter(Boolean);
+    const recs = sh(root, "git", ["diff", "--name-only", "--no-renames", "--diff-filter=A", `${base}...HEAD`, "--", CHANGES_DIR]).split("\n").filter(Boolean);
     fs.writeFileSync(argv[rp + 1], selfReviewPrompt({ base, title: sh(root, "git", ["log", "-1", "--format=%s"]), records: recs, line: r.line }));
     console.log(`올리기 전 검수 지시: ${argv[rp + 1]} — 새 AI에게 이 파일대로 검수시키고, 지적을 고친 뒤 PR을 여세요.`);
   }
