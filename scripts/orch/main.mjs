@@ -1347,7 +1347,7 @@ async function evaluatePR(prNumber, { reviewRunFailed = false, reviewRunAt = nul
   if (d.action === "block") return block(run, d.reason, codex.url ?? pr.html_url, "review");
   // 2.106.0: Codex 앱이 사용량 한도로 이 head를 검수하지 못했으면(codexVerdict status usage_limit) 통과 기록에 따로 남긴다.
   if (d.action === "pass") return onPass(run, pr, review.source === "claude" ? "claude" : "codex", { appLimit: codex.status === "usage_limit" });
-  // 2.164.0: 검수는 통과·대기인데 검사가 시간 초과·취소로만 끝났으면 고치지 않고 한 번 다시 돌린다(검수 FAIL이면 어차피 고침).
+  // 2.164.0: 검수는 통과·대기인데 검사가 시간 초과·취소나 설치 단계 실패로만 끝났으면 고치지 않고 한 번 다시 돌린다(검수 FAIL이면 어차피 고침).
   if (review.result !== "fail" && ci.result === "failure" && (await rerunInfraChecks(run, pr, stepChecks, "스텝"))) return { run, pr, codex: review.source === "codex" ? review : codex, fallback: review.source === "claude" };
   // 2.105.0: 2번째 FAIL이 새 반례면(지난 지적은 고쳐짐 + 지적이 모두 다름) 세 번째로 그냥 고치지 않고 PM 재설계로 보낸다.
   const redesign = C.newCounterexampleFail({ retries: st.retries ?? 0, review, previous: C.previousFailFindings(comments, pr.head.sha), ciFailed: ci.result === "failure" });
@@ -1785,7 +1785,7 @@ async function evaluateFinal(pr, n, opts = {}) {
     }
     log(`final PR #${pr.number}: ${reused.why} -> not waiting for the same tests again`);
   }
-  if (ci.result === "failure" && (await rerunInfraChecks(run, pr, finalChecks, "최종"))) return;   // 2.164.0 시간 초과·취소만이면 한 번 다시
+  if (ci.result === "failure" && (await rerunInfraChecks(run, pr, finalChecks, "최종"))) return;   // 2.164.0 시간 초과·취소·설치 단계 실패만이면 한 번 다시
   if (ci.result === "failure") {
     const names = ci.failed.map((f) => f.name).join(", ");
     // 2.70.0: 자동 모드면 사람 대신 Claude가 run 브랜치에서 고치고(main을 먼저 합침), Claude 재검수를 거쳐야 반영한다.
@@ -2350,18 +2350,28 @@ async function dispatchNextPlan(why, { ifIdle = false } = {}) {
 }
 
 /**
- * 2.164.0: 검사가 시간 초과·취소로만 끝났으면(core.infraRerun) 그 검사만 한 번 다시 돌리고 기다린다. 다시 돌렸으면 true.
+ * 2.164.0·2.207.0: 검사가 시간 초과·취소나 설치 단계 실패로만 끝났으면(core.infraRerun) 그 검사만 한 번 다시 돌리고 기다린다. 다시 돌렸으면 true.
  * 다시 돌리기 요청이 하나도 안 되면 false — 부른 쪽이 지금처럼 고치기로 간다.
  */
 async function rerunInfraChecks(run, pr, checkRuns, where) {
-  const r = C.infraRerun(checkRuns, SELF_CHECKS, { head: pr.head.sha, rerunFor: run.state?.ciRerunFor ?? null });
+  const opt = { head: pr.head.sha, rerunFor: run.state?.ciRerunFor ?? null };
+  // 2.207.0: 실패한 검사가 설치 단계에서 실패했는지 — 다시 돌릴 수 있을 때만 읽는다(모두 준비 실패라고 쳐도 안 되면 읽지 않음)
+  const bad = (checkRuns ?? []).filter((c) => c.conclusion === "failure" && !SELF_CHECKS.includes(String(c.name ?? "").replace(/^.* \/ /, ""))).map((c) => c.id), setupFailed = [];
+  if (bad.length <= 10 && C.infraRerun(checkRuns, SELF_CHECKS, { ...opt, setupFailed: bad }).ok) {
+    for (const id of bad) {
+      const job = await ro().get(`/actions/jobs/${id}`).catch((e) => { log(`PR #${pr.number}: job ${id} read failed: ${e.message}`); return null; });
+      if (!C.setupStepFailed(job)) break;
+      setupFailed.push(id);
+    }
+  }
+  const r = C.infraRerun(checkRuns, SELF_CHECKS, { ...opt, setupFailed });
   if (!r.ok) return false;
   const done = [];
   for (const [i, id] of r.ids.entries()) {
     try { await ro().post(`/actions/jobs/${id}/rerun`, {}); done.push(r.names[i]); } catch (e) { log(`PR #${pr.number}: rerun of check ${id} failed: ${e.message}`); }
   }
   if (!done.length) return false;
-  await save(run, { ciRerunFor: pr.head.sha }, `↻ ${where} PR #${pr.number}의 검사(${done.join(", ")})가 코드 실패가 아니라 시간 초과·취소로 끝나 한 번 다시 돌립니다. 또 끝나지 않으면 고치기로 넘깁니다.`);
+  await save(run, { ciRerunFor: pr.head.sha }, `↻ ${where} PR #${pr.number}의 검사(${done.join(", ")})가 코드 실패가 아니라 설치 실패·시간 초과·취소로 끝나 한 번 다시 돌립니다. 또 끝나지 않으면 고치기로 넘깁니다.`);
   return true;
 }
 
@@ -2519,16 +2529,21 @@ async function syncDoneBoards() {
   }
 }
 
-/** G8: 열린 반복 알림마다 적힌 run을 읽어 모두 orch:done이면 설명 댓글을 달고 닫는다. 못 읽은 run이 있으면 그대로 둔다. */
+/** G8: 열린 반복 알림마다 적힌 run을 읽어 모두 orch:done이면(취소가 섞였으면 그 뒤 다른 run 2개가 통과하고 같은 이유로 멈춘 run이 없으면, 2.207.0) 설명 댓글을 달고 닫는다. 못 읽었으면 그대로 둔다. */
 async function settleAlerts(alerts) {
   for (const al of alerts) {
     const runsOf = {};
     for (const n of alertSettled(al, {}).runs) runsOf[n] = await gh().get(`/issues/${n}`).catch(() => null);
-    const s = alertSettled(al, runsOf);
+    let s = alertSettled(al, runsOf);
+    if (!s.close && s.ended) {
+      const later = await gh().get(`/issues?state=closed&labels=${encodeURIComponent(C.LABELS.done)}&since=${encodeURIComponent(s.last)}&per_page=50`).catch(() => null);
+      const stuck = await gh().get(`/issues?state=open&labels=${encodeURIComponent(C.LABELS.blocked)}&per_page=100`).catch(() => null);
+      s = alertSettled(al, runsOf, later, stuck);
+    }
     if (!s.close) continue;
-    await gh().post(`/issues/${al.number}/comments`, { body: SETTLED_NOTE(s.runs) });
+    await gh().post(`/issues/${al.number}/comments`, { body: SETTLED_NOTE(s.runs, s.proof) });
     await gh().patch(`/issues/${al.number}`, { state: "closed", state_reason: "completed" });
-    log(`patrol G8: closed repeat alert #${al.number} (runs ${s.runs.join(",")} done)`);
+    log(`patrol G8: closed repeat alert #${al.number} (runs ${s.runs.join(",")} ${s.proof ? `ended, later done ${s.proof.join(",")}` : "done"})`);
   }
 }
 
