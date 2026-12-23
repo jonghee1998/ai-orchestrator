@@ -70,7 +70,6 @@ export function decideUnblock({ issue, comments, owner, auto, codex, opus = fals
   // 상황판 관문(전체 일시정지·주간 사용량 잠금)은 엔진의 다른 AI 호출과 똑같이 PM 진단에도 적용 — 닫혀 있으면 사람 몫.
   if (gate) return { skip: true, reason: `관문 닫힘: ${gate}` };
   if (!codex && !opus) return { skip: true, reason: "Codex·Opus 모두 꺼짐" };
-  if (C.hasLabel(issue, C.LABELS.cancel)) return { skip: true, reason: "취소 요청(orch:cancel)이 붙어 있음" };
   const st = C.readState(issue.body, issue.number);
   if (!st || st.status !== "blocked") return { skip: true, reason: `중단 상태가 아님 (${st?.status ?? "-"})` };
   if (C.HUMAN_BLOCK_KINDS.includes(st.blockKind)) return { skip: true, reason: st.blockKind === "final" ? "최종 PR 문제는 사람이 판단" : "지워진 통합 브랜치는 사람이 판단(2.100.6)" };

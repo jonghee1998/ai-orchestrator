@@ -16,7 +16,6 @@ test("decideUnblock: only blocked runs in auto mode, not final, not twice for th
   assert.equal(decideUnblock({ issue, comments: [], auto: true, codex: true }).skip, false);
   // 2.14.0: Codex OFF/limited but Opus ON → Claude takes the PM seat
   assert.equal(decideUnblock({ issue, comments: [], auto: true, codex: false, opus: true }).skip, false);
-  assert.equal(decideUnblock({ issue: { ...issue, labels: [{ name: "orch:cancel" }] }, comments: [], auto: true, codex: true }).skip, true, "2.224.0 취소 요청이 붙은 run은 재개하지 않음");
   assert.equal(decideUnblock({ issue, comments: [], auto: true, codex: false, opus: false }).skip, true);
   // 관문(전체 일시정지·주간 사용량 잠금)이 닫히면 Codex·Claude 어느 쪽도 PM 진단을 돌리지 않음
   const closed = decideUnblock({ issue, comments: [], auto: true, codex: true, opus: true, gate: "전체 일시정지(ORCH_PAUSED) 상태" });

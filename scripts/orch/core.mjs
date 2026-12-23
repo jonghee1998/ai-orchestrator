@@ -25,6 +25,7 @@ export const LABELS = Object.freeze({
   run: "orch:run",        // set by orchestrator while a run is active
   blocked: "orch:blocked",
   done: "orch:done",
+  starting: "orch:starting",   // 2.226.0 엔진이 orch:go를 떼는 순간 붙이고 시작이 끝나면 뗀다 — 남아 있으면 시작하다 끊긴 것(순찰 G13)
   wait: "orch:wait",      // set by orchestrator: plan.after issues not finished yet (starts automatically later)
 });
 
@@ -265,7 +266,7 @@ export const waitingScreenOnly = (st) => !!(st && st.status === "finalizing" && 
 
 /** 2.198.0 [버그]: 끝난 계획(doneN)을 기다린다고 적힌 마지막 대기 안내가 있고, 이제 막는 계획(block)이 다르면 다시 적어야 한다. */
 export function needsStillWaitingNote(comments, doneN, block) {
-  const waits = (comments ?? []).filter((c) => /^⏸ 자동 모드:/m.test(String(c?.body ?? "")));
+  const waits = (comments ?? []).filter((c) => /^⏸ (?:자동 모드:|먼저 끝나야 하는 계획)/m.test(String(c?.body ?? "")));
   const last = String(waits.at(-1)?.body ?? "");
   if (!last || !new RegExp(`#${doneN}(?!\\d)`).test(last)) return false;
   return !(block ?? []).every((n) => new RegExp(`#${n}(?!\\d)`).test(last));
@@ -914,7 +915,7 @@ export function blockedMinutes(issue, nowMs = Date.now()) {
 
 /** 2.95.3: 취소 때 떼는 라벨 — 멈춘(blocked) 표시도 뗀다. 취소된 run은 멈춘 게 아니다. */
 export function cancelDropLabels() {
-  return [LABELS.run, LABELS.go, LABELS.wait, LABELS.blocked, LABELS.cancel];   // orch:cancel은 맨 나중(2.224.0): 떼다 끊겨도 '취소 중'이 남아 다시 시작되지 않게
+  return [LABELS.run, LABELS.go, LABELS.starting, LABELS.cancel, LABELS.wait, LABELS.blocked];
 }
 
 /** 2.95.3: 취소된 계획을 닫을까 — 자동 모드가 쓴 계획만(표시 autoMark가 본문에 있음). */
@@ -969,8 +970,7 @@ export function runState(issue, nowMs = Date.now()) {
   if (issue.state && issue.state !== "open") return "closed";
   if (isCancelled(issue)) return "cancelled";
   if (isParked(issue, nowMs)) return "parked";
-  // 2.224.0: 시작한 뒤 orch:wait만 못 뗀 run은 도는 중이다(기다림으로 보면 경로가 겹치는 계획이 같이 시작된다)
-  if (isWaitingRun(issue) && !(hasLabel(issue, LABELS.run) && !["blocked", "cancelled", "done", undefined].includes(readState(issue.body, issue.number)?.status))) return "waiting";
+  if (isWaitingRun(issue)) return "waiting";
   if (hasLabel(issue, LABELS.blocked)) return "blocked";
   if (hasLabel(issue, LABELS.run)) return "running";
   return "idle";
