@@ -551,6 +551,8 @@ export function requiredChecksPending(e) {
 }
 
 export const WEEKLY_LOCK_PREFIX = "Claude 주간 사용량 잠금";
+/** 계획이 Claude 사용량 한도로 기다릴 때 held.reason에 적는 말 — 쓰는 곳(main.mjs)과 읽는 곳(canary.mjs)이 같은 글자를 쓴다. */
+export const CLAUDE_LIMIT_REASON = "Claude 사용량 한도";
 export const isWeeklyLock = (reason) => String(reason ?? "").startsWith(WEEKLY_LOCK_PREFIX);
 
 /** 잠금 이유 또는 null. 기록이 없으면 잠그지 않는다(진짜 한도에 닿으면 기존 한도 처리가 맡음). */

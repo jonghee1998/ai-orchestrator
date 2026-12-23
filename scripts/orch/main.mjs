@@ -447,7 +447,7 @@ async function holdUntilLimit(run, mode, until) {
     await dispatchWork(run, mode);
     return;
   }
-  await save(run, { claudeLimitedUntil: until, claudeLimitedAt: now(), held: { mode, reason: "Claude 사용량 한도", since: now(), until } },
+  await save(run, { claudeLimitedUntil: until, claudeLimitedAt: now(), held: { mode, reason: C.CLAUDE_LIMIT_REASON, since: now(), until } },
     `⏸️ 대기 (Step ${run.state?.step ?? "-"}): Claude 사용량 한도. ${C.kst(until)}에 한도가 풀리면 바로 이어갑니다.`);
   await rememberClaudeLimit(until);
 }
@@ -1555,7 +1555,7 @@ async function evaluateRecheck(run, pr, { reviewRunFailed = false, reviewRunAt =
   const sw = SW();
   if (C.claudeLimited(st)) {
     if (!st.held?.until) {
-      await save(run, { held: { mode: "recheck", reason: "Claude 사용량 한도", since: now(), until: st.claudeLimitedUntil } },
+      await save(run, { held: { mode: "recheck", reason: C.CLAUDE_LIMIT_REASON, since: now(), until: st.claudeLimitedUntil } },
         `⏸️ Claude 재검수 대기: ${C.kst(st.claudeLimitedUntil)}에 Claude 한도가 풀리면 바로 재검수합니다.`);
       await rememberClaudeLimit(st.claudeLimitedUntil);
     }
