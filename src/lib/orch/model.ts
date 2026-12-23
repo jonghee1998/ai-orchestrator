@@ -609,14 +609,20 @@ export interface RepoView {
   repo: string;
   /** 계획 밖 AI 작업(진행 중). 못 읽으면 빈 배열. */
   aiJobs?: AiJob[];
+  /** aiJobs를 못 읽었거나(조회 실패·형식 깨짐) 목록이 잘려 일부만 읽었을 때의 오류 글. 정상이면 null. */
+  aiJobsError?: string | null;
   plans: PendingPlan[];
   plansError: string | null;
   ideas: Idea[];
   ideasError: string | null;
   usage?: UsageView | null;
+  /** 사용량 기록(orch:usage Issue)을 못 읽었거나 형식이 깨졌을 때의 오류 글. 기록이 없는 저장소는 usage null에 null. */
+  usageError?: string | null;
   usageRefresh?: UsageRefresh;
   /** Hub only: latest weekly retro. */
   retro?: RetroView | null;
+  /** 주간 회고(orch:retro Issue)를 못 읽었거나 형식이 깨졌을 때의 오류 글. 허브가 아니면 묻지 않아 null. */
+  retroError?: string | null;
   switches: Switches | null;
   switchesError: string | null;
   runs: OrchRun[];
