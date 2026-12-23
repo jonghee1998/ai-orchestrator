@@ -72,15 +72,18 @@ export const PREREVIEW_TIME_RULE = [
 ].join("\n");
 
 /**
- * 2.208.0: 판정 파일 → 쓸 결과. 끝난 검수는 그대로, 끝나지 않은 검수(임시 판정)는 그때까지 적은 진짜 지적만 살린다.
- * 살릴 지적이 없으면 null(예전처럼 '결과 없음' — 정식 검수가 처음부터 본다).
+ * 2.208.0: 판정 파일 → 쓸 결과. 글이 있는 진짜 지적만 남긴다(임시 판정의 글은 언제나 뺀다).
+ * 끝나지 않은 검수(summary가 임시 글로 시작하거나 임시 지적이 남음)는 그때까지 적은 지적만 살려 고치기로 보낸다.
+ * 살릴 것이 없거나 판정을 읽을 수 없으면 null — '결과 없음'으로 두고 정식 검수가 처음부터 본다.
  */
 export function prereviewResult(parsed) {
   if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return null;
-  if (parsed.summary !== REVIEW_UNFINISHED) return parsed;
-  const real = (Array.isArray(parsed.findings) ? parsed.findings : [])
-    .filter((x) => { const b = String(x?.body ?? "").trim(); return b && b !== REVIEW_UNFINISHED_BODY; });
-  return real.length ? { verdict: "FAIL", summary: REVIEW_UNFINISHED, findings: real, unfinished: true } : null;
+  const all = (Array.isArray(parsed.findings) ? parsed.findings : []).filter((x) => x && typeof x === "object" && String(x.body ?? "").trim());
+  const findings = all.filter((x) => String(x.body).trim() !== REVIEW_UNFINISHED_BODY);
+  const cut = String(parsed.summary ?? "").trim().startsWith(REVIEW_UNFINISHED) || findings.length < all.length;
+  if (cut) return findings.length ? { verdict: "FAIL", summary: REVIEW_UNFINISHED, findings, unfinished: true } : null;
+  if (parsed.verdict === "PASS" || (parsed.verdict === "FAIL" && findings.length)) return { ...parsed, findings };
+  return null;
 }
 
 /**
@@ -141,7 +144,7 @@ export function prereviewNote(parsed, { ran = true, reviewer = "claude", round =
   if (!parsed) return `${head}\n- 결과 없음(검수가 끝나지 않음) — 정식 검수가 처음부터 본다.`;
   const f = parsed.verdict === "FAIL" ? (parsed.findings ?? []) : [];
   if (!f.length) return `${head}\n- 통과: ${String(parsed.summary ?? "").replace(/\s+/g, " ").slice(0, 300)}`;
-  return [head, `- 지적 ${f.length}개 → 같은 작업 안에서 고침. 정식 검수는 아래 지적이 실제로 고쳐졌는지 먼저 확인한다.${parsed.unfinished ? " 검수가 시간 안에 끝나지 않아 그때까지 찾은 지적만 있다 — 나머지는 정식 검수가 처음부터 본다." : ""}`,
+  return [head, `- 지적 ${f.length}개 → 같은 작업 안에서 고침. 정식 검수는 아래 지적이 실제로 고쳐졌는지 먼저 확인한다.${parsed.unfinished ? " 검수가 끝나기 전에 멈춰 그때까지 찾은 지적만 있다 — 나머지는 정식 검수가 처음부터 본다." : ""}`,
     ...f.slice(0, 10).map((x, i) => `  ${i + 1}. \`${x.path ?? "."}${x.line ? `:${x.line}` : ""}\` — ${String(x.body ?? "").replace(/\s+/g, " ").slice(0, 300)}`)].join("\n");
 }
 

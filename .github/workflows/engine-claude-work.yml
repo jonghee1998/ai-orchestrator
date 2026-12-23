@@ -237,8 +237,8 @@ jobs:
       - name: Full-test guard hook (전체 테스트 막기, 2.192.0)
         if: steps.prep.outputs.skip != 'true'
         continue-on-error: true
-        # CI가 전체 테스트를 나눠 도는 저장소는 구현 뒤 이어 가는 Claude(경우 표 채우기·미리 검수·지적 고치기)도 전체를 다시 돌리지 않게.
-        # 구현 Claude는 위 시간 재기 설정에 같은 훅이 들어 있다. 실패해도 빈 설정이라 각 단계는 그대로 돈다(퀀트 #686 Step 1 미리 검수 12분 시간 초과).
+        # CI가 전체 테스트를 나눠 도는 저장소는 구현 뒤 이어 가는 Claude(경우 표 채우기·지적 고치기)도 전체를 다시 돌리지 않게.
+        # 구현 Claude와 미리 검수 Claude(2.208.0)는 시간 재기 설정에 같은 훅이 들어 있다. 실패해도 빈 설정이라 각 단계는 그대로 돈다(퀀트 #686 Step 1 미리 검수 12분 시간 초과).
         run: node "$RUNNER_TEMP/orch/tool-time.mjs" guard-settings "$RUNNER_TEMP/orch-guard-settings.json" || echo '{}' > "$RUNNER_TEMP/orch-guard-settings.json"
       - name: Claude
         if: steps.prep.outputs.skip != 'true' && steps.prep.outputs.impl != 'codex' && steps.prep.outputs.fake_limit != 'true'
@@ -541,6 +541,8 @@ jobs:
           CLAUDE_CODE_PROMPT_CACHE_TTL: 5m   # 2.197.0 토큰 절약: 이유는 docs/pm/rules.md '토큰 효율', 빠지면 engine-callers.test 실패
           CLAUDE_CODE_DISABLE_BUNDLED_SKILLS: '1'
           # 2.208.0: 명령 하나 3분, 길게 줘도 4분. 전에는 10분·15분이라 단계 제한(12분)보다 길어, 오래 도는 명령 하나가 검수를 통째로 버리게 했다
+          # 제한을 넘긴 명령을 뒤에서 계속 돌리지 않고 정말 멈춘다(시험장 #1430: 이 줄이 없으면 끊기지 않고 AI가 sleep으로 기다림)
+          CLAUDE_CODE_DISABLE_BACKGROUND_TASKS: '1'
           BASH_DEFAULT_TIMEOUT_MS: '180000'
           BASH_MAX_TIMEOUT_MS: '240000'
       - name: Token use (step-review, 미리 검수)
@@ -551,7 +553,9 @@ jobs:
       - name: Tool time (미리 검수, 2.208.0)
         if: always() && steps.prereview.outputs.run == 'true' && steps.codex_pre.outputs.ok != 'true'
         continue-on-error: true
-        run: node "$RUNNER_TEMP/orch/tool-time.mjs" report "$RUNNER_TEMP/orch-tool-times-prereview.jsonl" "미리 검수"
+        env:
+          PRE_OUTCOME: ${{ steps.prereview_ai.outcome }}
+        run: node "$RUNNER_TEMP/orch/tool-time.mjs" report "$RUNNER_TEMP/orch-tool-times-prereview.jsonl" "미리 검수" "$PRE_OUTCOME"
       - name: Upload token record (미리 검수)
         if: always() && steps.tokens_pre.outputs.artifact != ''
         continue-on-error: true

@@ -5,7 +5,7 @@
 //   node tool-time.mjs hook          — 훅이 부른다. stdin의 훅 JSON에서 도구 이름·명령 모양만(값·경로 없음) 시각과 함께 한 줄 남긴다.
 //                                      무슨 일이 있어도 조용히 0으로 끝난다(Claude 작업을 막지 않음).
 //   node tool-time.mjs settings <파일> — 훅을 단 Claude 설정 파일을 쓴다(--settings로 넘김).
-//   node tool-time.mjs report [기록] [이름] — 도구·모양별 합계를 잡 요약과 로그에 남긴다(이름: 구현 AI 말고 다른 단계의 기록, 2.208.0).
+//   node tool-time.mjs report [기록] [이름] [결과] — 도구·모양별 합계를 잡 요약과 로그에 남긴다(2.208.0 이름: 구현 AI 말고 다른 단계, 결과: 그 단계의 outcome).
 // 남기는 것은 tools.bashShape 같은 '모양'뿐이다(명령 값·파일 경로·글은 남기지 않음 — 로그는 공개 저장소에서 누구나 봄).
 import fs from "node:fs";
 import path from "node:path";
@@ -191,7 +191,7 @@ async function main(argv) {
     process.stderr.write(`${d.reason}\n(막은 명령: ${String(d.hit).slice(0, 120)})\n`);
     return 2;
   }
-  // 2.192.0: 미리 검수 Claude용 — 시간 재기 없이 전체 테스트 막기 훅만(CI가 나눠 돌지 않는 저장소면 빈 설정 {}).
+  // 2.192.0: 경우 표 채우기·지적 고치기 Claude용(미리 검수는 2.208.0부터 settings) — 시간 재기 없이 전체 테스트 막기 훅만(CI가 나눠 돌지 않는 저장소면 빈 설정 {}).
   if (mode === "guard-settings") {
     const file = arg || path.join(process.env.RUNNER_TEMP || ".", "orch-guard-settings.json");
     let guard = null;
@@ -214,14 +214,14 @@ async function main(argv) {
   if (mode === "report") {
     let lines = [];
     try { lines = fs.readFileSync(arg || logPath(), "utf8").split("\n").filter(Boolean); } catch { /* 없음 */ }
-    // 2.208.0: 이름을 받은 기록(미리 검수)은 시간 제한에 끊길 수 있다 — 끊긴 마지막 명령도 지금까지 걸린 시간으로 센다(안 그러면 0초).
+    // 2.208.0: 단계가 끊겼으면(결과 failure) 끊긴 마지막 명령도 지금까지 걸린 시간으로 센다(안 그러면 0초). 잘 끝난 단계는 예전 그대로.
     const who = argv[2] || "구현 AI";
-    const out = formatSummary(summarize(lines, argv[2] ? { endMs: Date.now() } : {}));
+    const out = formatSummary(summarize(lines, argv[3] === "failure" ? { endMs: Date.now() } : {}));
     console.log(`[tool-time] ${argv[2] ? `${who}: ` : ""}${out.join("\n[tool-time] ")}`);
     if (process.env.GITHUB_STEP_SUMMARY) { try { fs.appendFileSync(process.env.GITHUB_STEP_SUMMARY, `### ${who} 도구 시간\n${out.join("\n")}\n`); } catch { /* 없음 */ } }
     return 0;
   }
-  console.error("usage: tool-time.mjs hook | guard [ci파일] | guard-settings [file] | settings [file] | report [log]");
+  console.error("usage: tool-time.mjs hook | guard [ci파일] | guard-settings [file] | settings [file] | report [log] [name] [outcome]");
   return 2;
 }
 
