@@ -226,7 +226,7 @@ function fakeGitHub() {
     if (p === "/actions/workflows/plan-review.yml/dispatches") { (db.planReviews ??= []).push(body.inputs); return json(204); }
     if (p === "/actions/workflows/plan-revise.yml/dispatches") { (db.planRevises ??= []).push(body.inputs); return json(204); }
     if (p === "/actions/workflows/pm-unblock.yml/dispatches") { (db.unblocks ??= []).push(body.inputs); return json(204); }
-    if (p === "/repos/jonghee1998/ai-orchestrator/dispatches") { if (db.failHub) return json(403, { message: "no" }); (db.hubCalls ??= []).push(body); return json(204); }   // 2.196.0 허브 건강검진 바로 부르기
+    if (p === "/repos/jonghee1998/ai-orchestrator/dispatches") { db.onHub?.(); if (db.failHub) return json(403, { message: "no" }); (db.hubCalls ??= []).push(body); return json(204); }   // 2.196.0 허브 건강검진 바로 부르기
     if (p === "/actions/workflows/pm-merge.yml/dispatches") { db.pmMerges = (db.pmMerges ?? 0) + 1; return json(204); }
     if ((m = /^\/actions\/runs\/(\d+)$/.exec(p))) return db.runs?.[m[1]] ? json(200, db.runs[m[1]]) : json(404, {});
     if ((m = /^\/actions\/runs\/(\d+)\/cancel$/.exec(p)) && method === "POST") { if (db.failCancel) return json(409, { message: "Cannot cancel" }); (db.cancelledRuns ??= []).push(Number(m[1])); if (db.onCancel) await db.onCancel(Number(m[1])); return json(202, {}); }   // 2.166.0 failCancel·onCancel
@@ -2961,6 +2961,16 @@ test("2.100.6 통합 브랜치 없음: 준비 단계 이유로 'branch' 중단, 
     await fire("schedule", {});
     assert.equal(unblocks(), 0, "순찰 R15도 부르지 않음");
   });
+});
+
+test("2.196.0 [순서] 계획 형식 멈춤은 돌아갈 자리(planFrom)를 멈춤과 한 번에 저장하고 나서 허브를 부름", async () => {
+  const issue = db.newIssue(plan(1)); const n = issue.number;
+  await fire("issues", { action: "labeled", label: { name: "orch:go" }, sender: { login: "o" }, issue });
+  db.issues[n].body = db.issues[n].body.replace("```json\n{", "```json\n{,");
+  const seen = [];
+  db.onHub = () => { seen.push([state(n).status, state(n).planFrom, labels(n).includes("orch:blocked")]); };   // 이 순간 잡이 끊겨도 남는 값
+  try { await publish(n, "implement", 1); } finally { db.onHub = null; }
+  assert.deepEqual(seen, [["blocked", "implementing", true]]);
 });
 
 test("2.100.9 진행 중 계획 JSON이 깨지면: 조용히 멈추지 않고 'plan' 중단(PM 안 부름), 고친 뒤 orch:go면 멈춘 자리부터", async () => {
