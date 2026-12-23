@@ -3034,7 +3034,7 @@ async function prepare() {
   // 2.206.0: 다른 스텝이 맡지 않은 문서를 빠뜨렸는지 구현 직후에 보도록(case-check.docMisses) 아직 안 끝난 스텝의 경로를 남긴다.
   else try { fs.writeFileSync(path.join(env.RUNNER_TEMP ?? ".", C.LATER_PATHS_FILE), JSON.stringify(C.laterPaths(run.plan, step, run.state?.passed ?? st.passed))); } catch (e) { log(`남은 스텝 경로 못 남김: ${e.message}`); }
   if (mode === "implement" && !isMockup(run.plan)) {
-    try { fs.writeFileSync(path.join(env.RUNNER_TEMP ?? ".", "review-base.md"), pytestRule(C.reviewPrompt(run.plan, step, git("rev-parse", "HEAD"), { reviewer: "claude", pre: true }), splitsPytest("."))); }
+    try { fs.writeFileSync(path.join(env.RUNNER_TEMP ?? ".", "review-base.md"), pytestRule(C.reviewPrompt(run.plan, step, git("rev-parse", "HEAD"), { reviewer: "claude", pre: true }), splitsPytest("."), C.PYTEST_TEXTS)); }
     catch (e) { log(`미리 검수 지시 못 만듦(건너뜀): ${e.message}`); }
     // 2.136.0: Codex 미리 검수용 지시와 결과 모양(정식 Codex 검수와 같은 것).
     // 2.150.0: Codex를 지금 쓸 수 없으면(OFF·한도 메모·로그인 없음·열쇠 없음 — core.codexUsable 한 곳 판단) Codex 지시를 만들지 않는다.
@@ -3057,7 +3057,7 @@ async function prepare() {
   // 2.169.0: CI가 전체 테스트를 여러 갈래로 나눠 돌리는 저장소는 구현 AI가 끝내기 전에 전체를 다시 돌리지 않게(ci-shape·core.testsRule).
   const shardFile = shardedFullTests(".");
   if (shardFile) { prompt = C.testsRule(prompt, { fullInCi: true }); log(`CI가 전체 테스트를 나눠 돌림(${shardFile}) — 구현 지시: 끝내기 전 전체 테스트는 CI에 맡김`); }
-  prompt = pytestRule(prompt, splitsPytest("."));   // 2.223.0
+  prompt = pytestRule(prompt, splitsPytest("."), C.PYTEST_TEXTS);   // 2.223.0
   const impl = env.IMPL === "codex" ? "codex" : "claude";
   setOutput("impl", impl);
   fs.writeFileSync(path.join(env.RUNNER_TEMP ?? ".", "work-prompt.md"), prompt);
@@ -3501,7 +3501,7 @@ async function reviewPrepare() {
   // 2.93.0: 최종 PR 검수 지적 수정 뒤 재검수는 고친 지적(그 커밋의 Codex 앱 인라인 지적 + 앞 커밋 엔진 FAIL 지적)을 먼저 확인한다.
   const finalReview = recheck && st.finalReviewFix ? await finalReviewFindings(prNumber, st.fixFrom, sha).catch((e) => (log(`final review findings read failed: ${e.message}`), [])) : null;
   const reasons = Object.fromEntries((st.recheck ?? []).map((id) => [id, C.provisionalReason(st.stepInfo?.[id])]).filter(([, r]) => r));
-  setOutput("prompt", pytestRule(recheck ? C.recheckPrompt(run.plan, st.recheck ?? [], `origin/${pr.base.ref}`, { finalReview, reasons }) : C.reviewPrompt(run.plan, st.step, `origin/${pr.base.ref}`, { previous }), splitsPytest(".")));
+  setOutput("prompt", pytestRule(recheck ? C.recheckPrompt(run.plan, st.recheck ?? [], `origin/${pr.base.ref}`, { finalReview, reasons }) : C.reviewPrompt(run.plan, st.step, `origin/${pr.base.ref}`, { previous }), splitsPytest("."), C.PYTEST_TEXTS));
 }
 
 async function finalReviewFindings(prNumber, fixFrom, head) {

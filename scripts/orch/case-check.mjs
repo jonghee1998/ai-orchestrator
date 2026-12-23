@@ -433,6 +433,8 @@ export const VERIFY_MISSING = "검증 명령(`npm test`·`pytest`·타입 검사
 export const FULL_VERIFY = "저장소의 전체 검증 명령(`npm test`, 파이썬 저장소면 `python3 -m pytest -q`)";
 /** 2.192.0 [시간]: 이어 가기 지시도 전체를 다시 돌리지 않게(구현 지시 core.IMPL_TESTS_CI와 같은 판단, 전체 명령은 엔진 훅이 막음). */
 export const FULL_VERIFY_CI = "타입 검사(있으면)와 이번에 바꾼 코드·테스트의 관련 테스트 파일을 이름으로 돌리는 검증 명령(예 `python3 -m pytest -q tests/test_x.py`·`node --test tests/x.test.mjs` — 이 저장소는 전체 테스트를 CI가 나눠 돌리고 엔진이 전체 명령을 막는다)";
+/** 2.223.0: 파이썬 테스트 예가 든 이 파일의 엔진 문장(core.PYTEST_TEXTS와 같은 뜻). */
+export const PYTEST_TEXTS = [FULL_VERIFY, FULL_VERIFY_CI];
 /** 2.192.0: fullInCi면 이어 가기 지시의 '전체 검증' 말을 CI용으로. 아니면 그대로. */
 export function ciVerifyRule(prompt, { fullInCi = false } = {}) {
   const p = String(prompt ?? "");
@@ -770,9 +772,9 @@ if (import.meta.url === pathToFileURL(process.argv[1] ?? "").href) {
     try { fullInCi = !!shardedFullTests("."); } catch { /* 못 읽으면 예전 지시 */ }
     const split = splitsPytest(".");   // 2.223.0: pytest를 나눠 돌리는 저장소면 이어 가기 지시도 -n auto
     const also = docs.length ? docsAlso(docs) : "";
-    if (retry) setOutput("prompt", pytestRule(ciVerifyRule(retryPrompt(res, { mode, verifyMissing, misses }), { fullInCi }), split) + also);
+    if (retry) setOutput("prompt", pytestRule(ciVerifyRule(retryPrompt(res, { mode, verifyMissing, misses }), { fullInCi }), split, PYTEST_TEXTS) + also);
     else if (docsOnly) setOutput("prompt", docsPrompt(docs));
-    else if (verifyMissing || misses.length) setOutput("prompt", pytestRule(ciVerifyRule(rulesPrompt({ mode, verifyMissing, misses }), { fullInCi }), split) + also);
+    else if (verifyMissing || misses.length) setOutput("prompt", pytestRule(ciVerifyRule(rulesPrompt({ mode, verifyMissing, misses }), { fullInCi }), split, PYTEST_TEXTS) + also);
     // 2.158.0: 다시 채우기 한 번의 턴·시간(워크플로가 --max-turns·timeout-minutes로 씀).
     if (retry || verifyMissing || misses.length || docs.length) {
       const b = docsOnly ? FILL_BUDGET.cases : fillBudget({ verifyMissing, misses: [...misses, ...docs] });

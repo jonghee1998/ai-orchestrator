@@ -170,12 +170,15 @@ const PYTEST_EXAMPLES = [" tests/test_x.py", ""];
 export const PYTEST_SPLIT_RULE = "- 파이썬 테스트 나눠 돌리기(엔진 2.223.0): 이 저장소는 `npm test`가 pytest를 CPU 수만큼 나눠 돌린다. 관련 테스트 파일도 `-n auto`를 붙이고, 여러 파일은 한 명령에 함께 적는다(예: `python3 -m pytest -q -n auto tests/test_x.py tests/test_y.py`). 출력(`-s`)이나 멈춰 보기(`--pdb`)가 필요할 때만 뺀다.";
 /**
  * 2.223.0 [시간]: 구현·고치기·검수 지시의 파이썬 테스트 예를 나눠 돌리는 모양으로 바꾼다(저장소가 이미 그렇게 돌릴 때만, splitsPytest).
+ * texts: 엔진이 쓴 문장들(core·case-check의 PYTEST_TEXTS). 그 문장 안의 예만 바꾼다 — 계획의 맥락·지시·완료 기준과 검수 지적에 같은 명령이 있어도 글자 그대로 둔다(#953 검수).
  * 계기: 12-23 퀀트에서 8분 넘은 구현 6번은 도구 시간이 3.8~9.2분이었고 거의 파이썬이었다(#738 2단계는 pytest 9번에 8분 57초). 지시의 예가 CPU 하나로 돌리는 모양이었다.
  * 잰 값(CPU 4개): tests/test_kr_ledger.py 57초 → 22초, 가벼운 파일은 0.5초쯤 늘어남.
  */
-export function pytestRule(prompt, split) {
+export function pytestRule(prompt, split, texts) {
   const p = String(prompt ?? "");
-  const out = split ? PYTEST_EXAMPLES.reduce((s, f) => s.split(pytestEx(false, f)).join(pytestEx(true, f)), p) : p;
+  if (!split) return p;
+  const many = (t) => PYTEST_EXAMPLES.reduce((s, f) => s.split(pytestEx(false, f)).join(pytestEx(true, f)), t);
+  const out = texts.reduce((s, t) => s.split(t).join(many(t)), p);
   return out === p ? p : `${out}\n\n${PYTEST_SPLIT_RULE}`;
 }
 
