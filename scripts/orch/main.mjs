@@ -2113,7 +2113,8 @@ async function startWaiting(doneN) {
     if (alert && !ls && String(w.issue.body ?? "").includes(AUTO_PLAN_MARK)) { log(`startWaiting #${w.n} held: repeat alert #${alert.number} is open`); continue; }
     if (!ls && w.plan.after?.length) {
       if ((await pendingDeps(w.plan.after)).length) continue;
-      await comment(w.n, `▶️ 선행 계획 #${doneN}이 끝나 시작합니다.`);
+      // 2.191.2(#894 검수 참고): 순찰(doneN 없음)에서 시작하면 '선행 계획 #null'로 남았다 — 선행 계획 번호(after)를 적는다.
+      await comment(w.n, `▶️ 선행 계획 ${(doneN ? [doneN] : w.plan.after).map((x) => `#${x}`).join(", ")}이 끝나 시작합니다.`);
       await start(w, OWNER);
       continue;
     }
@@ -2302,8 +2303,10 @@ async function watchdog() {
   const alerts = (await gh().get(`/issues?labels=${encodeURIComponent(ALERT_LABEL)}&state=open&per_page=10`).catch(() => [])).filter((i) => !i.pull_request);
   const goLeft = (await gh().all(`/issues?labels=${encodeURIComponent(C.LABELS.go)}&state=open`).catch(() => [])).filter(R.isPlanIssue);
   // 2.163.0: 다른 run이 돌고 있을 때만 읽는다(안 돌면 G1이 어차피 기다리는 계획을 모두 본다).
-  const mockupWaiting = active ? (await gh().get(`/issues?labels=${encodeURIComponent(C.LABELS.wait)}&state=open&per_page=50`).catch(() => [])).filter((i) => !i.pull_request && C.isMockupIssue(i)).length : 0;
-  for (const a of R.reconcileRepo({ auto: SW().auto, active, pmPrs, hasToken: !!env.BOT_PAT, hub: REPO === HUB && !SW().paused, gated: !!C.gateReason(SW()), alertOpen: alerts.length > 0, goLeft: goLeft.length, watchOutside: true, mockupWaiting })) {
+  const waitingNow = active ? (await gh().get(`/issues?labels=${encodeURIComponent(C.LABELS.wait)}&state=open&per_page=50`).catch(() => [])).filter((i) => !i.pull_request) : [];
+  const mockupWaiting = waitingNow.filter((i) => C.isMockupIssue(i)).length;
+  const codeWaiting = waitingNow.length - mockupWaiting;   // 2.191.1: 경로가 안 겹치면 같이 시작할 수 있는 대기 계획
+  for (const a of R.reconcileRepo({ auto: SW().auto, active, pmPrs, hasToken: !!env.BOT_PAT, hub: REPO === HUB && !SW().paused, gated: !!C.gateReason(SW()), alertOpen: alerts.length > 0, goLeft: goLeft.length, watchOutside: true, mockupWaiting, codeWaiting })) {
     log(`patrol ${a.rule}: ${a.act}`);
     if (a.act === "startWaiting") await startWaiting(null).catch((e) => log(`startWaiting failed: ${e.message}`));
     // G2: G1이 계획을 시작했으면 그 계획이 열린 [plan]이므로 plan-next를 부르지 않는다.

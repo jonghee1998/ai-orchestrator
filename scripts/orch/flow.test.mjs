@@ -6822,3 +6822,35 @@ test("2.191.0 [실패] 자동 모드: 멈춘 계획에 orch:go를 다시 붙이�
     assert.ok(!added.some((x) => /끝나면 재개/.test(x)), "기다린다는 글이 없음");
   });
 });
+
+test("2.191.1 [순서] 순찰: 진행 중인 run이 있어도 상한이 비면 기다리던 코드 계획 중 경로가 안 겹치는 것을 시작(#892 검수 참고)", async () => {
+  await withSwitches({ ORCH_AUTO: "on" }, async () => {
+    closeOthers();
+    const a = db.newIssue(pathPlan([["src/a"]]));
+    await goIssue(a);
+    const b = db.newIssue(pathPlan([["src/b"]]));
+    await goIssue(b);
+    const c = db.newIssue(pathPlan([["src/c"]]));
+    await goIssue(c);
+    assert.deepEqual(labels(c.number), ["orch:wait"], "상한(2)에 걸려 기다림");
+    for (let i = 0; i < 3; i++) await publish(b.number, "implement", 1, { WORK_RESULT: "failure" });
+    db.issues[b.number].body = db.issues[b.number].body.replace(/<!-- orch-state:v1 .* -->/, C.stateMarker({ ...state(b.number), blockedAt: new Date(Date.now() - 31 * 60000).toISOString() }));
+    assert.equal(state(a.number).status, "implementing", "a는 아직 진행 중");
+    await fire("schedule", {});
+    assert.equal(state(c.number)?.status, "implementing", "b가 사람 판단 대기로 빠지자 순찰이 c를 a와 같이 시작");
+  });
+});
+
+test("2.191.2 [빈 값] 순찰이 선행 계획(after)이 끝난 대기 계획을 시작하면 안내에 선행 계획 번호를 적음('#null' 아님, #894 검수 참고)", async () => {
+  closeOthers();
+  const a = db.newIssue(plan(1));
+  const b = db.newIssue(plan(1, { after: [a.number] }));
+  await fire("issues", { action: "labeled", label: { name: "orch:go" }, sender: { login: "o" }, issue: b });
+  assert.deepEqual(labels(b.number), ["orch:wait"]);
+  db.issues[a.number].state = "closed";                        // 이벤트 없이 닫힘 → 순찰이 시작
+  await withSwitches({ ORCH_AUTO: "on" }, async () => { await fire("schedule", {}); });
+  assert.equal(state(b.number)?.status, "implementing");
+  const msg = db.comments[b.number].find((c) => /선행 계획 .*끝나 시작/.test(c.body))?.body ?? "";
+  assert.match(msg, new RegExp(`선행 계획 #${a.number}이 끝나 시작`));
+  assert.ok(!/#null/.test(msg));
+});
