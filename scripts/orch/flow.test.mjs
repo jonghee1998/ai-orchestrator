@@ -9,6 +9,7 @@ import { execFileSync } from "node:child_process";
 import * as C from "./core.mjs";
 import { planHash } from "./plan-review.mjs";
 import { PLAN_MARK as AUTO_PLAN } from "./plan-next.mjs";
+import { PYTEST_SPLIT_RULE } from "./ci-shape.mjs";
 import * as R from "./reconcile.mjs";
 const { TIMERS } = R;
 
@@ -2154,6 +2155,14 @@ test("2.93.0 final PR: a Codex finding on the final head stops the auto-merge ->
   assert.match(o, /재검수 대상: Step 1[\s\S]*재검수 대상: Step 2/);
   assert.doesNotMatch(o, /임시 통과/);
   assert.ok(fixedFrom !== h("e2"));
+  // 2.227.0: 검수도 저장소가 pytest를 나눠 돌리면 -n auto로, 아니면 예전 글자 그대로
+  assert.doesNotMatch(o, /-n auto/);
+  const split = fs.mkdtempSync(path.join(tmp, "split-")), back = process.cwd(), out2 = path.join(split, "out");
+  fs.writeFileSync(path.join(split, "package.json"), JSON.stringify({ scripts: { test: "python3 -m pytest -q -n auto tests" } }));
+  process.chdir(split);
+  process.env.GITHUB_OUTPUT = out2;
+  try { await commands["review-prepare"](); } finally { process.chdir(back); delete process.env.GITHUB_OUTPUT; }
+  assert.ok(fs.readFileSync(out2, "utf8").includes(PYTEST_SPLIT_RULE));
   ciPass(h("e2"));
   await claudeReviewSays(final.number, h("e2"), "PASS");
   assert.ok(final.merged_at, "merged after the fix and the re-check");
@@ -4964,7 +4973,7 @@ async function prepareModel(planBody, switches, { before = null, mode = "impleme
   const heads = g(path.join(dir, "work"), "ls-remote", "--heads", "origin").split("\n").filter(Boolean).map((l) => l.split(/\s+/)[1].replace("refs/heads/", ""));
   let prompt = null;
   try { prompt = fs.readFileSync(path.join(dir, "work-prompt.md"), "utf8"); } catch { /* 건너뜀이면 없음 */ }
-  return { model: val("model"), args: val("model_args"), skip: val("skip"), diagnose: val("diagnose"), branch: val("branch"), heads, prompt };
+  return { model: val("model"), args: val("model_args"), skip: val("skip"), diagnose: val("diagnose"), branch: val("branch"), heads, prompt, pre: fs.existsSync(path.join(dir, "review-base.md")) ? fs.readFileSync(path.join(dir, "review-base.md"), "utf8") : "" };
 }
 
 test("2.143.0 남은 스텝 갈래: 앞 시도가 남긴 같은 이름 갈래가 있으면 orch-stale/로 옮겨(내용 보존) 이름을 비움 — 퀀트 #567 Step 2 푸시 거절", async () => {
@@ -6748,6 +6757,22 @@ test("2.169.0 [경로] prepare: CI가 전체 테스트를 shard로 나눠 돌리
   const plainRepo = await prepareModel(plan(1), {});
   assert.ok(plainRepo.prompt.includes(C.IMPL_TESTS));
   assert.ok(!plainRepo.prompt.includes(C.IMPL_TESTS_CI));
+});
+
+test("2.227.0 [경로] prepare: npm test가 pytest를 나눠 돌리는 저장소면 구현 지시와 미리 검수 지시가 관련 테스트도 -n auto로 돌리게 함", async () => {
+  const at = async (test) => prepareModel(plan(1), {}, { before: ({ n, g, work }) => {
+    fs.writeFileSync(path.join(work, "package.json"), JSON.stringify({ scripts: { test } }));
+    g(work, "add", "."); g(work, "commit", "-qm", "pkg");
+    g(work, "push", "-q", "origin", `HEAD:refs/heads/${C.runBranch(n)}`, "HEAD:refs/heads/main");
+  } });
+  const split = await at("node --test && python3 -m pytest -q -n auto tests");
+  for (const text of [split.prompt, split.pre]) {
+    assert.ok(text.includes(PYTEST_SPLIT_RULE));
+    assert.doesNotMatch(text, /pytest -q tests\/test_x/);
+  }
+  const plain = await at("python3 -m pytest -q tests");
+  assert.ok(!plain.prompt.includes("-n auto") && plain.prompt.includes(C.IMPL_TESTS));
+  assert.ok(!plain.pre.includes("-n auto") && plain.pre.includes(C.REVIEW_TESTS));
 });
 
 // 2.183.1 [버그] 검수 #872: 확인 부탁을 쓸 때 사진 묶음이 아직 없으면(사진 올리기 잡이 같은 때 돎) '올리는 중'으로 쓰고,

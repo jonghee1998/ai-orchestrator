@@ -1,0 +1,16 @@
+{
+  "version": "2.227.0",
+  "date": "2026-12-23",
+  "engine": true,
+  "title": "구현 중 파이썬 테스트를 CPU 수만큼 나눠 돌리기 (엔진 2.227.0)",
+  "items": [
+    "계기: 12-23 퀀트에서 8분 넘게 걸린 구현 6번을 나눠 보니, AI가 도구를 돌린 시간이 3.8~9.2분이었고 거의 파이썬이었어요. #738 2단계는 14.2분 중 9분이 파이썬 테스트였어요. 엔진 지시의 예가 테스트를 CPU 하나로 돌리는 모양이었어요.",
+    "이제 저장소가 전체 테스트를 이미 나눠 돌리면(npm test에 -n auto), 구현·고치기·검수 지시와 전체 테스트를 막을 때 보이는 글도 관련 테스트를 나눠 돌리게 해요. 잰 값은 무거운 파일 하나가 57초에서 22초예요. 가벼운 파일은 0.5초쯤 늘어요.",
+    "전체 테스트를 하나씩 돌리는 저장소의 지시는 그대로예요. 돌리는 테스트를 빼거나 줄이지 않아요.",
+    "재발 방지: 어떤 저장소에서 바뀌는지, 하나씩 돌리는 예가 지시에 남지 않는지, 새 명령이 '전체 테스트 막기'에 걸리지 않는지 시험해요."
+  ],
+  "dev": "ci-shape.splitsPytest(package.json scripts.test의 pytest 조각에 -n/--numprocesses auto·logical·2 이상), pytestRule(예 치환 + PYTEST_SPLIT_RULE 한 줄). main.mjs prepare(work-prompt·review-base)·review-prepare(Claude), case-check check의 이어 가기 지시에서 부름. 막는 글 FULL_SUITE_BLOCK(shardFile, split)은 tool-time guard가 막을 때 CLAUDE_PROJECT_DIR로 판단. Codex 검수 지시는 그대로(파이썬을 돌리지 않음). 바꾸는 것은 엔진 문장(core·case-check PYTEST_TEXTS)의 예뿐, 계획·지적 글은 그대로.",
+  "docs": [
+    "docs/ORCH_MANUAL.md"
+  ]
+}
