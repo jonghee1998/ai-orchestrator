@@ -84,3 +84,17 @@ test("parseRun: held — 일부 레인만 held, 전부 held, 레인 없음", () 
   assert.equal(plain.held, "R");
   assert.match(plain.statusLabel, /^대기/);
 });
+
+test("parseRun: 모든 레인이 대기면 앞 레인의 until로 안내(run 값과 섞지 않음)", () => {
+  const lanes = {
+    1: { status: "implementing", held: { reason: "Claude 사용량 한도", until: "2026-12-24T00:00:00Z" } },
+    2: { status: "reviewing", held: { reason: "다른 이유", until: "2026-12-25T00:00:00Z" } },
+  };
+  const want = "Claude 한도가 풀리면(12/24(목) 09:00 KST) 자동으로 이어감";
+  assert.equal(withLanes(lanes).next, want);
+  const mixed = parseRun("o/r", issue(41, { status: "implementing", step: 1, lanes, held: { reason: "Claude 사용량 한도", until: "2026-12-30T00:00:00Z" } }))!;
+  assert.equal(mixed.next, want);
+  const noUntil = { ...lanes, 1: { status: "implementing", held: { reason: "Claude 사용량 한도" } } };
+  const r = parseRun("o/r", issue(43, { status: "implementing", step: 1, lanes: noUntil, held: { reason: "x", until: "2026-12-30T00:00:00Z" } }))!;
+  assert.equal(r.next, "Claude 한도가 풀리면 자동으로 이어감");
+});
