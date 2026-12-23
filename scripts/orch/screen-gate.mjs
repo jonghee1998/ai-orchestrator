@@ -141,7 +141,7 @@ export function screenAskText({ sha, files, where, repo, photosSha = null, pr = 
 }
 
 /**
- * 2.210.0 사진이 main과 같으면 확인 없이 넘어감(사용자 12-23 "똑같으면 넘어가"). 최종 PR head의 사진 묶음(head)과 고치기 전 main 커밋의
+ * 2.211.0 사진이 main과 같으면 확인 없이 넘어감(사용자 12-23 "똑같으면 넘어가"). 최종 PR head의 사진 묶음(head)과 고치기 전 main 커밋의
  * 사진 묶음(base, main/<커밋>)이 같은 환경·같은 자료로 찍혀 모든 화면·모든 너비에서 픽셀까지 같을 때만 { ok: true }.
  * 하나라도 아니면 { ok: false, why } — 그때는 지금처럼 사람에게 묻는다. 규칙(느슨하게 만들면 screen-gate.test가 실패):
  *  - 저장소가 쓰기로 했나: impact-map screensSameSkip가 false면 안 씀. 자료 경로(dataPaths)가 있는 저장소(퀀트처럼 CI 사진이 자료 없이
@@ -193,9 +193,9 @@ export function samePhotosVerdict({ head, base, headSha, baseSha, files = [], im
   return { ok: true, why: `사진 ${hf.length}장이 모두 main과 같음` };
 }
 
-/** 2.210.0: '사진이 같아 넘어감' 기록 댓글(계획 Issue). 같은 head에 두 번 쓰지 않게 표식에 커밋을 넣는다. */
+/** 2.211.0: '사진이 같아 넘어감' 기록 댓글(계획 Issue). 같은 head에 두 번 쓰지 않게 표식에 커밋을 넣는다. */
 export const SAME_MARK = "orch-screen-same:v1";
 export const samePhotosMark = (sha) => `<!-- ${SAME_MARK} ${String(sha).toLowerCase()} -->`;
 export function samePhotosText({ sha, baseSha, count, files = [] }) {
-  return `${samePhotosMark(sha)}\n🖼 **사진이 고치기 전과 같아 확인 없이 넘어갑니다 (엔진 2.210.0)** — 화면 파일(${files.slice(0, 5).map((f) => `\`${f}\``).join(", ")}${files.length > 5 ? ` 외 ${files.length - 5}개` : ""})이 바뀌었지만, 이 커밋(\`${String(sha).slice(0, 7)}\`)의 폰 폭 사진 ${count}장이 고치기 전 main(\`${String(baseSha).slice(0, 7)}\`) 사진과 모든 화면·모든 너비에서 픽셀까지 같아요. 눌러야 나오는 모습(실패 안내·열린 창 등)은 사진에 없어서 이 비교로는 알 수 없어요. 사진이 하나라도 다르거나, 앞 사진이 없거나, 새 화면이 생기면 지금처럼 확인을 부탁해요. \`${SCREEN_OK}\` 라벨은 붙이지 않았어요.`;
+  return `${samePhotosMark(sha)}\n🖼 **사진이 고치기 전과 같아 확인 없이 넘어갑니다 (엔진 2.211.0)** — 화면 파일(${files.slice(0, 5).map((f) => `\`${f}\``).join(", ")}${files.length > 5 ? ` 외 ${files.length - 5}개` : ""})이 바뀌었지만, 이 커밋(\`${String(sha).slice(0, 7)}\`)의 폰 폭 사진 ${count}장이 고치기 전 main(\`${String(baseSha).slice(0, 7)}\`) 사진과 모든 화면·모든 너비에서 픽셀까지 같아요. 눌러야 나오는 모습(실패 안내·열린 창 등)은 사진에 없어서 이 비교로는 알 수 없어요. 사진이 하나라도 다르거나, 앞 사진이 없거나, 새 화면이 생기면 지금처럼 확인을 부탁해요. \`${SCREEN_OK}\` 라벨은 붙이지 않았어요.`;
 }

@@ -2036,7 +2036,7 @@ async function askScreen(run, pr, photosSha = null, photosPr = null) {
 }
 
 /**
- * 2.210.0 사진이 main과 같으면 확인 없이 넘어감(사용자 12-23 "똑같으면 넘어가"): 최종 PR 사진 묶음과 고치기 전 main(합치는 기준 커밋)의
+ * 2.211.0 사진이 main과 같으면 확인 없이 넘어감(사용자 12-23 "똑같으면 넘어가"): 최종 PR 사진 묶음과 고치기 전 main(합치는 기준 커밋)의
  * 사진 묶음(main/<커밋>, 엔진 screens-publish가 main push CI에서 올림)을 samePhotosVerdict로 비교해 같으면 true와 기록 댓글.
  * orch:screen-ok는 붙이지 않는다(사용자만). 하나라도 못 읽거나 다르면 false — 지금처럼 묻는다. 실패는 기록만 하고 false.
  */

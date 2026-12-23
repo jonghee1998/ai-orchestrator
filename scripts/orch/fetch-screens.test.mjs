@@ -167,7 +167,7 @@ test("2.153.0 fetch-screens 명령: 잘못된 인자는 쓰는 법과 함께 2�
   assert.match(err, /쓰는 법: fetch-screens\.mjs <owner\/repo> <PR 번호>/);
 });
 
-test("2.210.0 'main'은 main 묶음(pr 0, main/<커밋>)을 고름", () => {
+test("2.211.0 'main'은 main 묶음(pr 0, main/<커밋>)을 고름", () => {
   const a = parseArgs(["o/r", "main", "--sha", "abcdef1"], { root: "/tmp" });
   assert.equal(a.pr, 0);
   assert.equal(a.out, "/tmp/r-main");

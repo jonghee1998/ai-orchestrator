@@ -18,7 +18,7 @@
 //   node screens-publish.mjs <사진 폴더>
 //   env: GITHUB_REPOSITORY, SCREENS_PR(비면 커밋으로 PR을 찾음), SCREENS_SHA, SCREENS_RUN, BOT_PAT, READ_TOKEN(PR 찾기)
 import { coversIn } from "./screen-covers.mjs";
-import { pixelDigest } from "./png-pixels.mjs";   // 2.210.0 사진 픽셀 지문(사진이 main과 같으면 확인 없이 넘어감)
+import { pixelDigest } from "./png-pixels.mjs";   // 2.211.0 사진 픽셀 지문(사진이 main과 같으면 확인 없이 넘어감)
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -32,7 +32,7 @@ export const MAX_FILE = 10 * 1024 * 1024;        // 사진 한 장 (2.155.0: 3�
 export const MAX_FILES = 60;                     // 한 번에 올리는 장 수
 export const KEEP_DAYS = 14;                     // 이보다 오래된 묶음은 지움(딱 14일은 남김)
 export const KEEP_PER_PR = 2;                    // PR마다 최근 묶음 수
-export const KEEP_MAIN = 6;                      // 2.210.0: main 묶음(pr 0) 최근 수 — 최종 PR이 고치기 전 사진으로 비교한다
+export const KEEP_MAIN = 6;                      // 2.211.0: main 묶음(pr 0) 최근 수 — 최종 PR이 고치기 전 사진으로 비교한다
 export const BRANCH_CAP = 400 * 1024 * 1024;     // 갈래 전체 사진 합계 (2.155.0: 150→400MB, 묶음 한도를 올린 만큼)
 export const PHONE_WIDTHS = Object.freeze([390, 360, 430]);   // 고르는 순서도 이 순서
 const PNG_MAGIC = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
@@ -90,7 +90,7 @@ export function selectShots(entries, { maxTotal = MAX_TOTAL, maxFile = MAX_FILE,
   return { files, skipped, total };
 }
 
-/** 묶음 폴더 이름. pr: 1 이상 정수(PR 묶음) 또는 0(2.210.0 main 묶음 `main/<커밋 7자>`), sha: 16진수 7~40자. 어긋나면 던짐(경로를 만들지 않음). */
+/** 묶음 폴더 이름. pr: 1 이상 정수(PR 묶음) 또는 0(2.211.0 main 묶음 `main/<커밋 7자>`), sha: 16진수 7~40자. 어긋나면 던짐(경로를 만들지 않음). */
 export function shotDir(pr, sha) {
   if (!Number.isSafeInteger(pr) || pr < 0) throw new Error(`PR 번호 형식 아님: ${pr}`);
   if (typeof sha !== "string" || !/^[0-9a-f]{7,40}$/i.test(sha)) throw new Error(`커밋 형식 아님: ${sha}`);
@@ -178,6 +178,9 @@ export function shrinkLong(entries, { maxFile = MAX_FILE, tmpDir } = {}) {
   });
 }
 
+/** 2.211.0 픽셀 지문을 붙인다 — shrinkLong보다 먼저: 자른 뒤에 셈하면 잘린 아래쪽이 바뀌어도 같다고 나온다. 못 풀면 null(비교하는 쪽이 같다고 보지 않음). */
+export const withPixels = (e) => ({ ...e, pixels: e.png ? pixelDigest(readOrNull(e.file))?.hash ?? null : null });
+
 export function collect(dir, depth = 0) {
   const out = [];
   let list = [];
@@ -212,7 +215,7 @@ function gitEnv(token, extraConfig = []) {
   return env;
 }
 
-/** 2.210.0: 커밋 하나를 얕게 받아 screen-covers로 '사진에 나오는 파일' 목록을 만든다. 코드는 읽기만 하고 실행하지 않는다. 실패하면 []. */
+/** 2.211.0: 커밋 하나를 얕게 받아 screen-covers로 '사진에 나오는 파일' 목록을 만든다. 코드는 읽기만 하고 실행하지 않는다. 실패하면 []. */
 export function coversAt({ remote, token = "", sha, routes, extraConfig = [] }) {
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "orch-covers-"));
   try {
@@ -342,7 +345,7 @@ function summary(lines) {
   if (f) try { fs.appendFileSync(f, lines.join("\n") + "\n"); } catch { /* 요약은 덤 */ }
 }
 
-/** 2.210.0: 이 CI가 기본 갈래(main)에 반영된 커밋의 push 실행인가. SCREENS_EVENT=push이고 SCREENS_BRANCH가 기본 갈래 이름일 때만. */
+/** 2.211.0: 이 CI가 기본 갈래(main)에 반영된 커밋의 push 실행인가. SCREENS_EVENT=push이고 SCREENS_BRANCH가 기본 갈래 이름일 때만. */
 export const mainPush = (env) => env.SCREENS_EVENT === "push" && !!env.SCREENS_BRANCH && env.SCREENS_BRANCH === (env.SCREENS_DEFAULT_BRANCH || "main");
 
 async function main(argv) {
@@ -353,27 +356,24 @@ async function main(argv) {
     console.log(`::warning::화면 사진 올리기 건너뜀 — 입력 부족(폴더 ${dir || "없음"}, 저장소 ${repo || "없음"}, 커밋 ${sha || "없음"})`);
     return 0;
   }
-  const shots = collect(dir);
-  const pixels = new Map(shots.map((e) => [e.name, e.png ? pixelDigest(readOrNull(e.file))?.hash ?? null : null]));   // 2.210.0: 긴 사진을 자르기 전 원본으로 셈 — 잘린 아래쪽이 바뀌어도 다름
-  const entries = shrinkLong(shots, { tmpDir: fs.mkdtempSync(path.join(os.tmpdir(), "orch-shots-")) });   // 2.181.0 긴 사진은 윗부분만
+  const entries = shrinkLong(collect(dir).map(withPixels), { tmpDir: fs.mkdtempSync(path.join(os.tmpdir(), "orch-shots-")) });   // 2.181.0 긴 사진은 윗부분만
   const { files, skipped, total } = selectShots(entries);
   // 같은 이름이 두 폴더에 있으면 어느 쪽인지 모르니 둘 다 뺀다.
   const dup = new Set(entries.map((e) => e.name).filter((n, i, a) => a.indexOf(n) !== i));
-  const pick = files.filter((f) => !dup.has(f.name)).map((f) => ({ ...f, file: entries.find((e) => e.name === f.name).file }));
+  const pick = files.filter((f) => !dup.has(f.name)).map((f) => ({ ...f, ...(({ file, pixels }) => ({ file, pixels }))(entries.find((e) => e.name === f.name)) }));
   // 2.184.0 [버그] 사진은 찍혔는데 전부 빠지면(크기 한도 등) 전에는 묶음을 아예 안 올려, 확인 부탁 글이 '사진 올리는 중'으로 끝없이 남았다
   // (#873 검수 참고). 찍힌 사진이 있으면 0장 묶음(index.json만, 빠진 이유 포함)을 올려 '사진 실패(0장)'로 보이게 한다.
   if (!pick.length && !zeroIndexNeeded(entries)) {
     console.log(`화면 사진 올리기: 올릴 폰 폭 사진 없음(폴더 안 PNG ${entries.length}장${skipped.length ? `, 뺀 것 ${skipped.length}장` : ""}) — 화면 검사를 건너뛴 PR이면 정상`);
     return 0;
   }
-  // 2.210.0: main에 반영된 커밋의 CI 사진은 main 묶음(pr 0, main/<커밋 7자>)으로 — 최종 PR이 고치기 전 사진으로 쓴다.
+  // 2.211.0: main에 반영된 커밋의 CI 사진은 main 묶음(pr 0, main/<커밋 7자>)으로 — 최종 PR이 고치기 전 사진으로 쓴다.
   const onMain = mainPush(process.env);
   const pr = onMain ? 0 : await resolvePr({ prText: process.env.SCREENS_PR, sha, repo, token: process.env.READ_TOKEN, api: process.env.GITHUB_API_URL || "https://api.github.com" });
   if (!onMain && !pr) { console.log(`::warning::화면 사진 올리기 건너뜀 — 커밋 ${sha.slice(0, 7)}의 열린 PR을 못 찾음`); return 0; }
-  for (const f of pick) f.pixels = pixels.get(f.name) ?? null;   // 2.210.0: 못 풀면 지문 없음(비교하는 쪽이 같다고 보지 않음)
   if (!process.env.BOT_PAT) { console.log("::warning::화면 사진 올리기 건너뜀 — BOT_PAT 없음(엔진 호출 파일이 BOT_PAT을 넘기는지 확인)"); return 0; }
   const index = buildIndex({ repo, pr, sha, runId: process.env.SCREENS_RUN, publishedAt: new Date().toISOString(), files: pick, skipped: [...skipped, ...[...dup].map((name) => ({ name, reason: "같은 이름이 여러 폴더에 있음" }))] });
-  // 2.210.0: 이 사진들에 실제로 나오는 파일 목록(고친 뒤 묶음에만) — 바뀐 화면이 사진에 없으면 같아도 묻는다. 실패하면 빈 목록(= 묻는다).
+  // 2.211.0: 이 사진들에 실제로 나오는 파일 목록(고친 뒤 묶음에만) — 바뀐 화면이 사진에 없으면 같아도 묻는다. 실패하면 빈 목록(= 묻는다).
   if (!onMain) index.covers = coversAt({ remote: `https://github.com/${repo}.git`, token: process.env.BOT_PAT, sha, routes: pick.map((f) => f.route) });
   const r = publish({ remote: `https://github.com/${repo}.git`, token: process.env.BOT_PAT, files: pick, index });
   if (!r.ok) {

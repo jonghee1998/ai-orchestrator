@@ -4,6 +4,7 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import zlib from "node:zlib";
 import { execFileSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import * as P from "./screens-publish.mjs";
@@ -69,7 +70,7 @@ test("2.153.0 이름: 공백·한글·경로(../, /, \\)·숨김·아주 긴 이
 test("2.153.0 폴더·index.json 형식(schema 1): pr-<번호>/<커밋 7자>, 파일마다 경로·브라우저·폭·화면·크기", () => {
   assert.equal(P.shotDir(12, SHA), "pr-12/0123456");
   assert.equal(P.shotDir(1, "ABCDEF1"), "pr-1/abcdef1");
-  assert.equal(P.shotDir(0, SHA), "main/0123456", "2.210.0: pr 0은 main 묶음");
+  assert.equal(P.shotDir(0, SHA), "main/0123456", "2.211.0: pr 0은 main 묶음");
   for (const [pr, sha] of [[-1, SHA], [1.5, SHA], ["3", SHA], [Number.MAX_SAFE_INTEGER + 2, SHA], [1, "abc"], [1, "../../x"], [1, "g".repeat(40)], [1, null]])
     assert.throws(() => P.shotDir(pr, sha), undefined, `${pr} ${sha}`);
   const { files } = P.selectShots([e("home-webkit-390.png", 10), e("home-390.png", 20)]);
@@ -401,8 +402,8 @@ test("2.184.0 실제 올리기: 0장 묶음은 index.json(빠진 이유)만 올�
   } finally { r.done(); }
 });
 
-// 2.210.0 재발 방지: main push CI 사진도 main 묶음으로 올려 최종 PR이 고치기 전 사진과 픽셀로 비교한다(사진이 같으면 확인 없이 넘어감).
-test("2.210.0 main 묶음: push·기본 갈래일 때만, 정리는 main 최근 6개, index에 픽셀 지문(64자만)", () => {
+// 2.211.0 재발 방지: main push CI 사진도 main 묶음으로 올려 최종 PR이 고치기 전 사진과 픽셀로 비교한다(사진이 같으면 확인 없이 넘어감).
+test("2.211.0 main 묶음: push·기본 갈래일 때만, 정리는 main 최근 6개, index에 픽셀 지문(64자만)", () => {
   assert.equal(P.mainPush({ SCREENS_EVENT: "push", SCREENS_BRANCH: "main" }), true);
   assert.equal(P.mainPush({ SCREENS_EVENT: "push", SCREENS_BRANCH: "trunk", SCREENS_DEFAULT_BRANCH: "trunk" }), true);
   assert.equal(P.mainPush({ SCREENS_EVENT: "push", SCREENS_BRANCH: "orch/run-1" }), false, "다른 갈래 push");
@@ -424,4 +425,26 @@ test("2.210.0 main 묶음: push·기본 갈래일 때만, 정리는 main 최근 
   assert.equal(idx.dir, "main/0123456");
   assert.equal(idx.files[0].pixels, "f".repeat(64));
   assert.ok(!("pixels" in idx.files[1]), "형식 밖 지문은 넣지 않음(비교하는 쪽이 같다고 보지 않음)");
+});
+
+test("2.211.0 [잘림] 픽셀 지문은 자르기 전 원본으로 — 잘린 아래쪽만 달라도 다른 지문", () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "px-"));
+  const crcT = Array.from({ length: 256 }, (_, n) => { let c = n; for (let k = 0; k < 8; k++) c = c & 1 ? 0xedb88320 ^ (c >>> 1) : c >>> 1; return c >>> 0; });
+  const chunk = (type, data) => { const td = Buffer.concat([Buffer.from(type, "latin1"), data]); let c = 0xffffffff; for (const x of td) c = crcT[(c ^ x) & 0xff] ^ (c >>> 8); const len = Buffer.alloc(4), end = Buffer.alloc(4); len.writeUInt32BE(data.length); end.writeUInt32BE((c ^ 0xffffffff) >>> 0); return Buffer.concat([len, td, end]); };
+  const W = 40, H = 400;
+  const shot = (last) => {   // 압축이 안 되는 무늬 + 맨 아랫줄만 last
+    const raw = Buffer.alloc((W * 3 + 1) * H);
+    let x = 7;
+    for (let y = 0; y < H; y++) for (let i = 1; i <= W * 3; i++) { x = (Math.imul(x, 1103515245) + 12345) & 0x7fffffff; raw[y * (W * 3 + 1) + i] = y === H - 1 ? last : x >> 16; }
+    const h = Buffer.alloc(13); h.writeUInt32BE(W, 0); h.writeUInt32BE(H, 4); h[8] = 8; h[9] = 2;
+    return Buffer.concat([PNG.subarray(0, 8), chunk("IHDR", h), chunk("IDAT", zlib.deflateSync(raw)), chunk("IEND", Buffer.alloc(0))]);
+  };
+  const entry = (last) => { const file = path.join(dir, `s${last}.png`); fs.writeFileSync(file, shot(last)); return { name: `home-390.png`, png: true, bytes: fs.statSync(file).size, file }; };
+  const [a, b, c] = [1, 2, 1].map((v, i) => P.shrinkLong([P.withPixels(entry(v))], { maxFile: 20_000, tmpDir: path.join(dir, `t${i}`) })[0]);
+  assert.ok(a.cropped && a.cropped.rows < H, "길어서 윗부분만 올림");
+  assert.deepEqual(fs.readFileSync(a.file), fs.readFileSync(b.file), "올린 사진(윗부분)은 같지만");
+  assert.match(a.pixels, /^[0-9a-f]{64}$/);
+  assert.notEqual(a.pixels, b.pixels, "잘린 아랫줄이 다르면 다른 지문");
+  assert.equal(a.pixels, c.pixels);
+  fs.rmSync(dir, { recursive: true, force: true });
 });

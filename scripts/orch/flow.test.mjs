@@ -4785,9 +4785,9 @@ test("2.141.0 화면 시안 먼저: 화면 파일이 바뀐 계획은 CI가 통�
   }
 });
 
-// 2.210.0 재발 방지: 사용자 12-23 "똑같으면 넘어가" — 고치기 전(main) 사진과 고친 뒤 사진이 모든 화면·너비에서 픽셀까지 같으면 사진 확인 없이 반영.
+// 2.211.0 재발 방지: 사용자 12-23 "똑같으면 넘어가" — 고치기 전(main) 사진과 고친 뒤 사진이 모든 화면·너비에서 픽셀까지 같으면 사진 확인 없이 반영.
 // 12-23 ai-teaching #330은 사진 9장이 고치기 전과 픽셀까지 같았는데 확인을 51분 기다렸다. 하나라도 다르거나 앞 사진이 없으면 지금처럼 묻는다.
-test("2.210.0 [시간] 사진이 고치기 전 main과 픽셀까지 같으면 사진 확인 없이 반영하고 기록, 한 장이라도 다르거나 앞 사진이 없으면 지금처럼 물음", async () => {
+test("2.211.0 [시간] 사진이 고치기 전 main과 픽셀까지 같으면 사진 확인 없이 반영하고 기록, 한 장이라도 다르거나 앞 사진이 없으면 지금처럼 물음", async () => {
   closeOthers();
   db.screensRun = true;
   db.impactMap = { uiPaths: ["src/**"] };
@@ -4851,6 +4851,37 @@ test("2.210.0 [시간] 사진이 고치기 전 main과 픽셀까지 같으면 �
     await finish(final);
     assert.ok(!final.merged_at, "사진에 없는 화면이 바뀌면 반영 안 함");
     assert.ok(db.comments[n].some((c) => /화면 시안 확인 필요/.test(c.body)));
+  } finally {
+    db.screensRun = false; db.impactMap = null; db.shotIndex = null; db.mergeBase = null; db.prFiles = null;
+  }
+});
+
+test("2.211.0 [순서] 확인을 부탁한 뒤 사진이 늦게 올라와 같다고 밝혀지면 다음 평가에서 넘어가고, 같은 기록을 두 번 쓰지 않음", async () => {
+  closeOthers();
+  db.screensRun = true;
+  db.impactMap = { uiPaths: ["src/**"] };
+  db.finalSha = null; db.compareCommits = null; db.shotIndex = {}; db.mergeBase = "ba5e".repeat(10);
+  const idx = (sha) => ({ schema: 1, sha, covers: ["src/text.mjs"], files: [{ name: "home-390.png", route: "home", pixels: "a".repeat(64) }], skipped: [] });
+  try {
+    const issue = db.newIssue(plan(1)), n = issue.number, s = "c6".repeat(20);
+    await fire("issues", { action: "labeled", label: { name: "orch:go" }, sender: { login: "o" }, issue });
+    db.refs[C.stepBranch(n, 1)] = s;
+    await publish(n, "implement", 1);
+    ciPass(s);
+    await codexSays(state(n).pr, s, "completed", false);
+    const final = db.issues[state(n).finalPr];
+    db.prFiles = { [final.number]: [{ filename: "src/text.mjs", status: "modified", patch: "@@ -1 +1 @@\n-a\n+b" }] };
+    ciPass(final.head.sha);
+    await ciDone(final.number);
+    assert.ok(!final.merged_at, "사진이 아직 없으면 확인을 부탁하고 기다림");
+    db.shotIndex[`main/${db.mergeBase.slice(0, 7)}`] = idx(db.mergeBase);
+    db.shotIndex[`pr-${final.number}/${final.head.sha.slice(0, 7)}`] = idx(final.head.sha);
+    await fire("schedule", {});
+    await ciDone(final.number);
+    assert.ok(final.merged_at, "올라온 사진이 같으면 넘어감");
+    assert.equal(db.comments[n].filter((c) => /사진이 고치기 전과 같아/.test(c.body)).length, 1, "기록은 한 번");
+    assert.ok(!issue.labels.some((l) => l.name === "orch:screen-review"), "확인 부탁 라벨을 거둠");
+    assert.ok(!issue.labels.some((l) => l.name === "orch:screen-ok"));
   } finally {
     db.screensRun = false; db.impactMap = null; db.shotIndex = null; db.mergeBase = null; db.prFiles = null;
   }

@@ -78,7 +78,7 @@ test("2.141.0 PM PR 화면 시안: 화면 파일을 바꾼 PR은 확인 전 합�
 
 test("2.141.0 계획 최종 PR 화면 시안: 자동 모드여도 합치기 바로 앞에서 확인을 봄", () => {
   const src = fs.readFileSync(path.join(HERE, "main.mjs"), "utf8");
-  const gate = src.indexOf("if ((st.screenGate || (await screenGateNow(pr))) && !(await screenOkFor(run.n, pr, st)) && !(await samePhotosPass(run, pr, photosSha, photosPr))) return askScreen(run, pr, photosSha, photosPr);");   // 2.189.0: 지문 비교용 st. 2.143.3: 시안 사진 커밋을 같이 넘김(2.153.0: 사진을 찍은 스텝 PR 번호도). 2.210.0: 사진이 main과 같으면 넘어감
+  const gate = src.indexOf("if ((st.screenGate || (await screenGateNow(pr))) && !(await screenOkFor(run.n, pr, st)) && !(await samePhotosPass(run, pr, photosSha, photosPr))) return askScreen(run, pr, photosSha, photosPr);");   // 2.189.0: 지문 비교용 st. 2.143.3: 시안 사진 커밋을 같이 넘김(2.153.0: 사진을 찍은 스텝 PR 번호도). 2.211.0: 사진이 main과 같으면 넘어감
   const merge = src.indexOf("await gh().put(`/pulls/${pr.number}/merge`", gate);
   assert.ok(gate > 0 && merge > gate && merge - gate < 400, "합치기 바로 앞");
   assert.match(src, /const screenGate = screenGateFiles\(files\.map\(\(f\) => f\.filename\), await readMainImpactMap\(\), await hasScreensOnMain\(\)\)/);
@@ -292,8 +292,8 @@ test("2.189.0 부탁 글의 사진 줄 표시 읽기(사진 묶음이 정리된 
   assert.equal(askPhotoMark(null, sha), null);
 });
 
-// 2.210.0 재발 방지: 사진이 고치기 전 main과 같으면 확인 없이 넘어감(사용자 12-23 "똑같으면 넘어가"). 규칙을 느슨하게 만들면 아래가 실패한다.
-test("2.210.0 samePhotosVerdict: 모든 화면·너비가 픽셀까지 같을 때만 넘어가고, 하나라도 아니면 묻는다", () => {
+// 2.211.0 재발 방지: 사진이 고치기 전 main과 같으면 확인 없이 넘어감(사용자 12-23 "똑같으면 넘어가"). 규칙을 느슨하게 만들면 아래가 실패한다.
+test("2.211.0 samePhotosVerdict: 모든 화면·너비가 픽셀까지 같을 때만 넘어가고, 하나라도 아니면 묻는다", () => {
   const px = (c) => c.repeat(64);
   const HS = "a1".repeat(20), BS = "b2".repeat(20);
   const COVERS = ["app/page.tsx", "app/start/StartSurvey.tsx", "components/AiSheet.tsx"];
@@ -340,7 +340,7 @@ test("2.210.0 samePhotosVerdict: 모든 화면·너비가 픽셀까지 같을 �
   assert.equal(samePhotosVerdict({ head: shots(same), base: shots(same, { sha: BS }), files: [ch("app/page.tsx")], impact: UI }).ok, false, "기대한 커밋을 모름");
 });
 
-test("2.210.0 넘어간 기록 글: 커밋 표식, 비교한 main 커밋, 확인 라벨을 붙이지 않았다는 말", () => {
+test("2.211.0 넘어간 기록 글: 커밋 표식, 비교한 main 커밋, 확인 라벨을 붙이지 않았다는 말", () => {
   const t = samePhotosText({ sha: "A".repeat(40), baseSha: "b".repeat(40), count: 9, files: ["app/start/StartSurvey.tsx"] });
   assert.ok(t.startsWith(samePhotosMark("a".repeat(40))));
   assert.match(t, /사진 9장이 고치기 전 main\(`bbbbbbb`\) 사진과 모든 화면·모든 너비에서 픽셀까지 같아요/);
