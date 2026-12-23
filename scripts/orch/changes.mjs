@@ -190,8 +190,13 @@ export function resolveConflicts(files, { resolver, read, taken = () => takenVer
   const writes = [], added = [], used = [];
   if (!files.length) return { ok: false, file: "(없음)", why: "충돌 파일 없음" };
   for (const f of files) {
-    const text = read(f);
-    if (changeVersionOf(f)) {
+    // 풀 줄 아는 파일만 읽는다. 양쪽이 다르게 이름을 바꿨거나 한글 이름(git이 따옴표로 감쌈)이면 작업 폴더에 그 이름이 없다 —
+    // 못 읽어도 던지지 않고 '못 풂'으로 돌려줘야 부르는 쪽이 합치기를 되돌린다(#914 검수).
+    const fix = changeVersionOf(f) ? null : resolver(f);
+    if (!fix && !changeVersionOf(f)) return { ok: false, file: f, why: "not auto-resolvable" };
+    let text;
+    try { text = read(f); } catch { return { ok: false, file: f, why: "unreadable" }; }
+    if (!fix) {
       const r = renumberClash(f, text, [...taken(), ...used]);
       if (!r) return { ok: false, file: f, why: "unsafe conflict" };
       used.push(changeVersionOf(r.file));
@@ -199,8 +204,6 @@ export function resolveConflicts(files, { resolver, read, taken = () => takenVer
       added.push(r.file);
       continue;
     }
-    const fix = resolver(f);
-    if (!fix) return { ok: false, file: f, why: "not auto-resolvable" };
     const fixed = fix(text);
     if (fixed === null) return { ok: false, file: f, why: "unsafe conflict" };
     writes.push({ file: f, text: fixed });
