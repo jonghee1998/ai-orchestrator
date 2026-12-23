@@ -192,6 +192,7 @@ function fakeGitHub() {
       const st = u.searchParams.get("state") ?? "open";   // 2.141.0: G11은 state=all로 합쳐진 PR도 봄
       return json(200, page > 1 ? [] : Object.values(db.issues).filter((i) => i.pull_request && (st === "all" || i.state === st) && (head === undefined || i.head?.ref === head)));
     }
+    if (/^\/pulls\/\d+\/files$/.test(p) && db.failPrFiles) return json(500, { message: "Server Error" });   // 2.223.0 못 읽음 시험
     if ((m = /^\/pulls\/(\d+)\/files$/.exec(p))) return json(200, page > 1 ? [] : (db.prFiles?.[m[1]] ?? db.compareFiles).map((f) => (typeof f === "string" ? { filename: f } : f)));   // 2.143.3: {filename, status, patch}도   // 2.141.0 합치기 직전 화면 파일 다시 보기
     if ((m = /^\/contents\/((?:pr-\d+|main)\/[0-9a-f]{7})\/index\.json$/.exec(p)) && u.searchParams.get("ref") === "orch-screens") return db.shotIndex?.[m[1]] ? json(200, { content: Buffer.from(JSON.stringify(db.shotIndex[m[1]])).toString("base64") }) : json(404, {});   // 2.183.1 사진 묶음
     if ((m = /^\/issues\/comments\/(\d+)$/.exec(p)) && method === "PATCH") {   // 2.183.1 확인 글 사진 줄 고치기
@@ -4892,7 +4893,11 @@ test("경로 점검(12-13) A16: 순찰(G7)이 취소된 채 열려 남은 자동
     const cancelled = C.stateMarker({ v: 1, status: "cancelled", step: 1, reason: "orch:cancel 라벨" });
     const auto = db.newIssue(`${AUTO_PLAN}\n${plan(1)}\n${cancelled}`, OWNER, { title: "[plan] 취소된 자동 계획", updated_at: new Date().toISOString() });
     const human = db.newIssue(`${plan(1)}\n${cancelled}`, OWNER, { title: "[plan] 취소된 사람 계획", updated_at: new Date().toISOString() });
+    // 2.223.0: 남이 표시를 붙여 쓴 Issue는 엔진 계획이 아니라 손대지 않는다(매뉴얼: G7은 소유자가 쓴 Issue만)
+    const other = db.newIssue(`${AUTO_PLAN}\n${plan(1)}\n${cancelled}`, { login: "x" }, { title: "[plan] 남이 쓴 계획", updated_at: new Date().toISOString() });
     await fire("schedule", {});
+    assert.equal(other.state, "open", "소유자가 쓰지 않은 Issue는 닫지 않음");
+    other.state = "closed";
     assert.equal(auto.state, "closed");
     assert.equal(auto.state_reason, "not_planned");
     assert.ok(saidOn(auto.number, /^🧹 순찰\(G7\): 취소된 자동 계획이라 닫습니다/m));
@@ -5412,6 +5417,64 @@ test("2.141.0 화면 시안 먼저: 화면 파일이 바뀐 계획은 CI가 통�
   }
 });
 
+// 2.223.0 재발 방지: GitHub 파일 목록의 옛 경로(previous_filename)를 안 봐서 화면 파일을 다른 폴더로 옮긴 계획이 사진 확인 없이 합쳐질 수 있었고,
+// 합치기 앞에서 파일 목록을 못 읽으면 '화면 아님'으로 보고 합쳤다.
+test("2.223.0 [경로][실패][잘림] 화면 파일을 화면 밖으로 옮긴 계획도 사진 확인을 기다리고, 바뀐 파일을 못 읽는 동안은 합치지 않음", async () => {
+  const many = Array.from({ length: 1001 }, (_, i) => ({ filename: `docs/${i}.md`, status: "added" }));
+  for (const [files, fail] of [[[{ filename: "lib/old.mjs", previous_filename: "src/old.mjs", status: "renamed" }], false], [many, false], [[{ filename: "lib/a.mjs", status: "modified" }], true]]) {
+    closeOthers();
+    const keep = db.compareFiles;
+    db.screensRun = true; db.impactMap = { uiPaths: ["src/**"] }; db.finalSha = null; db.compareCommits = null; db.compareFiles = files; process.env.ORCH_AUTO = "on";   // 자동 모드라야 큰 변경도 스스로 합친다
+    try {
+      const issue = db.newIssue(plan(1));
+      const n = issue.number;
+      await fire("issues", { action: "labeled", label: { name: "orch:go" }, sender: { login: "o" }, issue });
+      const s = "e7".repeat(20);
+      db.refs[C.stepBranch(n, 1)] = s;
+      await publish(n, "implement", 1);
+      ciPass(s);
+      await codexSays(state(n).pr, s, "completed", false);
+      const final = db.issues[state(n).finalPr];
+      ciPass(final.head.sha);
+      db.failPrFiles = fail;
+      await ciDone(final.number);
+      assert.ok(!final.merged_at, fail ? "[실패] 바뀐 파일을 못 읽음 → 이번엔 안 합침" : "[경로][잘림] 옮긴 화면 파일·1000개가 넘어 다 못 본 목록 → 사진 확인 대기");
+      assert.equal(saidOn(n, /화면 시안 확인 필요/), !fail, fail ? "모르는 채로 묻지도 않음" : "사진 확인 부탁");
+      if (!fail) {   // #954 검수: 다 못 본 목록도 부탁 기록이 남아 알림이 가고, 글은 문서 파일을 화면 파일이라 하지 않음
+        assert.ok(state(n).screenAskFp); assert.equal(C.waitingScreenOnly(state(n)), true);
+        assert.equal(saidOn(n, /다 확인하지 못함/), files === many); if (files === many) assert.ok(!saidOn(n, /docs\/0\.md/));
+        continue;
+      }
+      db.failPrFiles = false;
+      await ciDone(final.number);
+      assert.ok(final.merged_at, "읽히면 그대로 합침(화면 밖 파일)");
+    } finally {
+      db.screensRun = false; db.impactMap = null; db.failPrFiles = false; db.compareFiles = keep; delete process.env.ORCH_AUTO;
+    }
+  }
+});
+
+// #954 검수: 못 읽은 순간이 사용자가 이미 한 사진 확인을 지우면 안 된다.
+test("2.223.0 [순서·실패] 사진을 확인한 뒤 main만 합친 커밋에서 파일 목록·화면 설정을 한 번 못 읽어도, 읽히면 앞 확인으로 합침", async () => {
+  for (const bad of ["failPrFiles", "impactFail"]) {
+    closeOthers(); const keep = db.compareFiles;
+    db.screensRun = true; db.impactMap = { uiPaths: ["src/**"] }; db.finalSha = null; db.compareCommits = null; db.compareFiles = [{ filename: "src/a.mjs", status: "modified", sha: "blob1" }];
+    try {
+      const issue = db.newIssue(plan(1)), n = issue.number, s = "e8".repeat(20);
+      await fire("issues", { action: "labeled", label: { name: "orch:go" }, sender: { login: "o" }, issue });
+      db.refs[C.stepBranch(n, 1)] = s; await publish(n, "implement", 1); ciPass(s); await codexSays(state(n).pr, s, "completed", false);
+      const final = db.issues[state(n).finalPr], at = (min) => new Date(Date.now() + min * 60_000).toISOString();
+      ciPass(final.head.sha); await ciDone(final.number); const fp = state(n).screenAskFp; assert.ok(fp && !fp.startsWith("head-"));
+      db.shotIndex = { [`pr-${final.number}/${final.head.sha.slice(0, 7)}`]: { schema: 1, sha: final.head.sha, files: [{ name: "a-390.png" }], skipped: [] } };
+      (db.events ??= {})[n] = [{ event: "labeled", label: { name: "orch:screen-ok" }, actor: { login: OWNER.login }, created_at: at(1) }];   // 사용자가 확인
+      final.head.sha = "f7".repeat(20); (db.commitInfo ??= {})[final.head.sha] = { commit: { committer: { date: at(5) } } };   // 그 뒤 main만 합친 커밋
+      ciPass(final.head.sha); db[bad] = true; await ciDone(final.number); db[bad] = false;
+      assert.ok(!final.merged_at); assert.equal(state(n).screenAskFp, fp, "부탁 기록이 그대로"); assert.equal(db.comments[n].filter((c) => /화면 시안 확인 필요/.test(c.body)).length, 1, "못 읽은 채 또 묻지 않음");
+      await ciDone(final.number); assert.ok(final.merged_at, `${bad}: 읽히면 앞 확인으로 합침`);
+    } finally { db.screensRun = false; db.impactMap = null; db[bad] = false; db.compareFiles = keep; db.shotIndex = null; }
+  }
+});
+
 // 2.217.0 재발 방지: 사용자 12-23 "똑같으면 넘어가" — 고치기 전(main) 사진과 고친 뒤 사진이 모든 화면·너비에서 픽셀까지 같으면 사진 확인 없이 반영.
 // 12-23 ai-teaching #330은 사진 9장이 고치기 전과 픽셀까지 같았는데 확인을 51분 기다렸다. 하나라도 다르거나 앞 사진이 없으면 지금처럼 묻는다.
 test("2.217.0 [시간] 사진이 고치기 전 main과 픽셀까지 같으면 사진 확인 없이 반영하고 기록, 한 장이라도 다르거나 앞 사진이 없으면 지금처럼 물음", async () => {
@@ -5619,8 +5682,12 @@ test("2.141.0 순찰 G11: 엔진 밖 PR을 [엔진 밖 작업] Issue에 한 번�
   const open = db.newIssue("열린 직접 PR", OWNER, { title: "열린 직접 PR", pull_request: {}, state: "open", head: { ref: "feature/x" }, base: { ref: "main" } });
   const engine = db.newIssue("엔진 PR", OWNER, { title: "[run #1] Step 1", pull_request: {}, state: "open", head: { ref: "orch/run-1-step-1" }, base: { ref: "main" } });
   try {
-    await fire("schedule", {});
     const alerts = () => Object.values(db.issues).filter((i) => !i.pull_request && i.state === "open" && i.labels.some((l) => l.name === "orch:outside"));
+    db.failPrFiles = true; await fire("schedule", {}); db.failPrFiles = false;
+    db.impactFail = true; await fire("schedule", {}); db.impactFail = false;
+    assert.equal(alerts().length, 0, "2.223.0 [실패] 화면 설정을 못 읽었을 때도");
+    assert.equal(alerts().length, 0, "2.223.0 [실패] 바뀐 파일을 못 읽었으면 '화면 없음'으로 적지 않고 다음 순찰로");
+    await fire("schedule", {});
     assert.equal(alerts().length, 1);
     assert.match(alerts()[0].body, new RegExp(`- #${merged.number} `));
     assert.match(alerts()[0].body, new RegExp(`- #${open.number} `));
@@ -5806,19 +5873,19 @@ test("2.143.3 한 단계 시안 사진 재사용: 코드 비교를 못 읽으면
 
 // 2.143.3 재발 방지: 새 주소 화면 시안 — 퀀트 #578이 사진 목록(scripts/screens/routes.mjs)에 주소를 못 넣어 시안 양식을 못 씀.
 // 주소 줄 더하기는 허용하고 그 주소가 목록에 있어야 통과(=사진이 찍힘). 지우기·다른 줄 고치기·줄 빠짐은 고치기로.
-async function newRouteMockup(routesFile, expectPass) {
+async function newRouteMockup(routesFile, expectPass, moved = null) {
   closeOthers();
   db.screensRun = true;
   db.impactMap = { uiPaths: ["app/**"], dataPaths: ["src/lib/labDb.ts"] };
   const savedFiles = db.compareFiles;
-  const page = { filename: "app/lab/preview/page.tsx", status: "added", patch: "+export default function P() { return null; }" };
+  const page = { filename: "app/lab/preview/page.tsx", status: "added", patch: "+export default function P() { return null; }", ...(moved ?? {}) };
   db.compareFiles = routesFile ? [page, routesFile] : [page];
   try {
     const issue = db.newIssue(mockupPlan(1, ["app/lab/preview/", "scripts/screens/routes.mjs"]));
     const n = issue.number;
     await fire("issues", { action: "labeled", label: { name: "orch:go" }, sender: { login: "o" }, issue });
     assert.equal(state(n).status, "implementing", "사진 목록 경로를 적은 시안 계획이 시작함");
-    const s = H(routesFile ? (expectPass ? "d71" : "d72") : "d73");
+    const s = H(moved ? "d74" : routesFile ? (expectPass ? "d71" : "d72") : "d73");
     db.refs[C.stepBranch(n, 1)] = s;
     await publish(n, "implement", 1);
     db.checks[s] = [{ name: "screens", status: "completed", conclusion: "success", html_url: "u" }];
@@ -5835,6 +5902,11 @@ test("2.143.3 새 주소 화면 시안: 사진 목록에 그 주소 한 줄을 �
 });
 test("2.143.3 새 주소 화면 시안: 사진 목록에 주소가 없으면 사진이 안 찍히니 통과시키지 않음", async () => {
   const { st } = await newRouteMockup(null, false);
+  assert.equal(st.status, "fixing");
+  assert.match(st.fixNote, /\/lab\/preview.*사진 목록에 없어/);
+});
+test("2.223.0 [경로] 새 주소 화면 시안: 화면을 다른 주소로 옮겨도 새 주소로 보고 사진 목록에 있어야 통과", async () => {
+  const { st } = await newRouteMockup(null, false, { status: "renamed", previous_filename: "app/old/page.tsx" });
   assert.equal(st.status, "fixing");
   assert.match(st.fixNote, /\/lab\/preview.*사진 목록에 없어/);
 });

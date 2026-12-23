@@ -6,6 +6,8 @@
 // - Each step = one PR from orch/run-<n>-step-<k> into orch/run-<n>.
 // - Verdict = trusted Codex review-state on the exact PR head SHA + CI check runs.
 
+import { changedPaths } from "./changed-paths.mjs";
+export { changedPaths };
 import { WORDING_IMPL, WORDING_REVIEW } from "./wording.mjs";   // 2.142.0 문구 규칙
 import { MOCKUP_KIND, MOCKUP_PLAN_RULE, mockupProblems, mockupRules } from "./mockup.mjs";   // 2.143.0 화면 시안
 import { TIMERS, parkedSince, minutesSince, cancelledState, isPlanIssue, PLAN_STOP_LABELS, labelNames, planStopLabel } from "./reconcile.mjs";
@@ -2108,14 +2110,14 @@ export function depDiff(oldPkg, newPkg) {
   return out;
 }
 
-/** @param files [{filename}] from the compare API */
+/** @param files [{filename, previous_filename?}] from the compare API */
 export function classifyRisk(files, deps = []) {
   const byReason = new Map();
-  for (const f of files ?? []) {
+  for (const f of changedPaths(files)) {
     for (const r of RISK_RULES) {
-      if (r.re.test(f.filename)) {
+      if (r.re.test(f)) {
         if (!byReason.has(r.reason)) byReason.set(r.reason, []);
-        byReason.get(r.reason).push(f.filename);
+        byReason.get(r.reason).push(f);
       }
     }
   }

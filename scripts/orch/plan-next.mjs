@@ -465,7 +465,7 @@ async function prepare() {
   let prs = [];
   try {
     const open = openPrInfo((await gh.all("/pulls?state=open")).map((p) => ({ ...p, files: [] })));
-    for (const p of open) p.files = (await gh.all(`/pulls/${p.number}/files`)).map((f) => f.filename).slice(0, 30);
+    for (const p of open) p.files = C.changedPaths(await gh.all(`/pulls/${p.number}/files`)).slice(0, 30);
     prs = open;
   } catch (e) { console.log(`[plan-next] 열린 PR 읽기 실패 — 목록 없이 진행 (${e?.status ?? "오류"})`); }
   fs.writeFileSync(path.join(env.RUNNER_TEMP ?? ".", "plan-next-prs.json"), JSON.stringify(prs));
