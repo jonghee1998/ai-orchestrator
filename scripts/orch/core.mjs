@@ -217,7 +217,8 @@ export function parallelCap(e = {}) {
 /** 스텝이 기다릴 앞 스텝. needs를 적지 않으면 바로 앞 스텝 하나(지금처럼 순서대로). */
 export const stepNeeds = (step) => step.needs ?? (step.id > 1 ? [step.id - 1] : []);
 
-const normPath = (p) => String(p).trim().replace(/^\.\//, "").replace(/(\/\*\*?)+$/, "").replace(/\/+$/, "");
+// 2.191.1(#892 검수 참고): 겹친 /·중간 ./를 줄이고, '.'·'./'(저장소 전체)는 빈 값으로 — 빈 값은 겹친다고 본다(계획 사이 판단에도 쓰여 안전한 쪽).
+const normPath = (p) => String(p).trim().replace(/\/{2,}/g, "/").replace(/(^|\/)\.(?=\/|$)/g, "$1").replace(/\/{2,}/g, "/").replace(/^\/+/, "").replace(/(\/\*\*?)+$/, "").replace(/\/+$/, "");
 
 /** 두 경로 목록이 겹치나. 접두(폴더 경계) 비교, glob 문자가 중간에 있거나 빈 경로면 판단하지 않고 겹친다고 본다. */
 export function pathsOverlap(a, b) {
