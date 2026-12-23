@@ -1,0 +1,16 @@
+{
+  "version": "2.211.0",
+  "date": "2026-12-23",
+  "engine": true,
+  "title": "새 엔진 시험이 중간에 죽으면 기다리지 않고 다시 이어 가기 (엔진 2.211.0)",
+  "items": [
+    "계기: 12월 23일 20시 58분에 시험장 작업이 GitHub 호출 한도로 죽었는데 48분 동안 아무도 다시 시작하지 않았어요. 그동안 새로 합친 엔진 셋이 다른 프로젝트에 가지 못했어요.",
+    "이제 시험이 15분을 넘기면 시험장 점검을 깨워서, 멈춘 작업이 있으면 다시 맡겨요. 잘 돌고 있으면 아무것도 바꾸지 않아요.",
+    "재발 방지: 언제 깨우고 언제 안 깨우는지, 한 번만 보내는지 보는 시험을 넣었어요."
+  ],
+  "dev": "scripts/canary.mjs WAKE_AFTER_MIN(15): 시작한 trial의 실행 시간(주간 잠금 대기 제외)이 넘으면 decide가 wake:true, tick이 canaryRepo에 repository_dispatch orch-patrol을 한 번(follow가 만든 woke로 15분 동안 한 번). 시험장은 keeper 정기 순찰 대상이 아님(patrolRepos). 허브 토큰이 시험장에 Contents 쓰기를 씀(권한 점검 probeWrite가 이미 요구하던 권한이라 새로 넣을 것 없음).",
+  "docs": [
+    "docs/ORCH_MANUAL.md",
+    "docs/BOT_PAT.md"
+  ]
+}
