@@ -13,7 +13,7 @@
 import fs from "node:fs";
 import crypto from "node:crypto";
 import { pathToFileURL } from "node:url";
-import { client } from "./orch/github.mjs";
+import { client, RUN_ACTIVE } from "./orch/github.mjs";
 import { CLAUDE_LIMIT_LABEL, limitMemoAt } from "./orch/core.mjs";
 import { readWeeklyLock } from "./orch/weekly-lock.mjs";
 import { readTestSwitches, SANDBOX_REPO, TEST_FILE } from "./orch/test-switches.mjs";
@@ -327,7 +327,7 @@ export async function freshRegistry(hub, last) {
 
 async function othersRunning(hub) {
   const out = [];
-  for (const status of ["in_progress", "queued"]) {
+  for (const status of RUN_ACTIVE) {
     const r = await hub.get(`/actions/workflows/keeper.yml/runs?status=${status}&per_page=20`);
     out.push(...(r?.workflow_runs ?? []));
   }

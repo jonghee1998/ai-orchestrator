@@ -12,7 +12,7 @@ import { AsyncLocalStorage } from "node:async_hooks";
 import { pathToFileURL } from "node:url";
 import { decide as testsDecide } from "./tests-needed.mjs";
 import * as C from "./core.mjs";
-import { client } from "./github.mjs";
+import { client, RUN_ACTIVE } from "./github.mjs";
 import { createLock } from "./lock.mjs";
 import { toolRulesReport } from "./tool-rules.mjs";
 import { checkWorktree as checkLineJoins, describe as describeJoin } from "./diff-shape.mjs";
@@ -37,7 +37,7 @@ import { routesOf as pageRoutesOf, routeCovered, skipped as routeSkipped } from 
 import { OUTSIDE_LABEL, OUTSIDE_MARK, PM_LABEL as OUTSIDE_PM_LABEL, outsidePrs, listedNumbers, outsideLine, outsideBody, noticeOld, noticeSettled } from "./outside-work.mjs";
 import { outputWriter } from "./gh-output.mjs";
 import { screenCiFailReason, verifyFailText } from "./log-kinds.mjs";   // 2.157.0 진행 기록 문구 한 장부
-import { noticeFrom, stepCoversFinal, reuseMarker, passedPrNumbers } from "./ci-reuse.mjs";   // 2.162.0 최종 PR 검사 재사용
+import { noticeFrom, stepCoversFinal, reuseMarker, passedPrNumbers, SHA_RE } from "./ci-reuse.mjs";   // 2.162.0 최종 PR 검사 재사용
 
 const env = process.env;
 const REPO = env.GITHUB_REPOSITORY;
@@ -53,9 +53,9 @@ const SELF_CHECKS = ["advance", "work", "publish"];
 
 // 2.16.0: 엔진 고정 — 재사용 워크플로가 받은 허브 엔진 SHA(ORCH_ENGINE_SHA)를 run 시작·재개 때 저장하고, 구현·검수·충돌 정리
 // 요청에 같은 SHA를 넘겨 한 계획이 같은 엔진으로 끝까지 돈다. 상태 기계(orchestrator)는 여러 run을 함께 보므로 늘 안정 엔진으로 돈다.
-const engineSha = () => (/^[0-9a-f]{40}$/.test(env.ORCH_ENGINE_SHA ?? "") ? env.ORCH_ENGINE_SHA : null);
+const engineSha = () => (SHA_RE.test(env.ORCH_ENGINE_SHA ?? "") ? env.ORCH_ENGINE_SHA : null);
 const pinNow = () => (engineSha() ? { engineSha: engineSha() } : {});
-const pinInputs = (run) => (/^[0-9a-f]{40}$/.test(run.state?.engineSha ?? "") ? { engine: run.state.engineSha } : {});
+const pinInputs = (run) => (SHA_RE.test(run.state?.engineSha ?? "") ? { engine: run.state.engineSha } : {});
 
 const now = () => new Date().toISOString();
 const SW = () => C.readSwitches(env);
@@ -553,7 +553,7 @@ async function workDecision(run, mode) {
 async function cancelSupersededWork(run, at) {
   try {
     const runs = [];
-    for (const status of ["in_progress", "queued"]) runs.push(...((await ro().get(`/actions/workflows/claude-work.yml/runs?status=${status}&per_page=50`))?.workflow_runs ?? []));
+    for (const status of RUN_ACTIVE) runs.push(...((await ro().get(`/actions/workflows/claude-work.yml/runs?status=${status}&per_page=50`))?.workflow_runs ?? []));
     const ids = C.supersededWorkRuns(runs, { issue: run.n, step: run.state?.step, requestedAt: at, selfId: env.GITHUB_RUN_ID ?? null });
     const done = [];
     for (const id of ids) { try { await ro().post(`/actions/runs/${id}/cancel`, {}); done.push(id); } catch (e) { log(`cancel work run ${id} failed: ${e.message}`); } }
@@ -1150,7 +1150,7 @@ async function cancel(run, sender, why) {
     await startWaiting(run.n).catch((e) => log(`startWaiting failed: ${e.message}`));
     return;
   }
-  if (!st || ["cancelled", "done"].includes(st.status)) return;
+  if (!st || R.ENDED.includes(st.status)) return;
   // 동시 실행 run은 모든 레인 PR을 닫는다(2.23.0).
   const prs = isLaneRun(st) ? Object.values(st.lanes).map((l) => l.pr).filter(Boolean) : st.pr ? [st.pr] : [];
   for (const num of prs) {
@@ -1173,7 +1173,7 @@ async function cancel(run, sender, why) {
  */
 async function stopRunJobs(n) {
   for (const wf of ["claude-work.yml", "claude-review.yml"]) {
-    for (const status of ["in_progress", "queued"]) {
+    for (const status of RUN_ACTIVE) {
       const runs = await ro().all(`/actions/workflows/${wf}/runs?status=${status}`).catch(() => []);
       for (const w of runs.filter((x) => C.isRunJob(x.display_title, n))) {
         await ro().post(`/actions/runs/${w.id}/cancel`).catch((e) => log(`stop job ${w.id} for #${n} failed: ${e.message}`));
@@ -2296,7 +2296,7 @@ async function closeDone(run) {
 }
 
 /** 진행 중인 run 상태만 돌려준다. 취소·완료된 상태는 '시작 전'과 같게 본다(2.15.1). */
-const liveState = (st) => (st && !["cancelled", "done"].includes(st.status) ? st : null);
+const liveState = (st) => (st && !R.ENDED.includes(st.status) ? st : null);
 /** 2.226.0: 시작·재개를 가르는 곳(startRun·startWaiting)이 함께 쓴다. 첫 단계를 정하기 전에 멈춘 계획(시안 규칙 어김·G13 상한)은 이어 갈 단계가 없어 '시작 전'과 같다. */
 const begunState = (st) => { const l = liveState(st); return l?.status === "blocked" && l.step == null ? null : l; };
 
@@ -2324,7 +2324,7 @@ async function pendingDeps(after) {
     if (!r || r.issue.state !== "open") continue;
     // 다시 orch:go를 받아 대기열(orch:wait)에 있는 계획은 저장된 상태가 취소·완료여도 아직 안 끝난 것으로 본다(2.15.1).
     const again = C.isWaitingRun(r.issue) || C.hasLabel(r.issue, C.LABELS.starting);
-    if (!again && ["done", "cancelled"].includes(r.state?.status)) continue;
+    if (!again && R.ENDED.includes(r.state?.status)) continue;
     open.push(d);
   }
   return open;
@@ -2386,7 +2386,7 @@ async function startWaitingInner(doneN) {
 /** G6: 허브 순찰 지킴이가 돌거나 기다리는 중이 아니면 띄운다(엔진 2.26.0). */
 async function ensureKeeper() {
   const busy = [];
-  for (const status of ["in_progress", "queued"]) busy.push(...((await ro().get(`/actions/workflows/keeper.yml/runs?status=${status}&per_page=5`))?.workflow_runs ?? []));
+  for (const status of RUN_ACTIVE) busy.push(...((await ro().get(`/actions/workflows/keeper.yml/runs?status=${status}&per_page=5`))?.workflow_runs ?? []));
   if (busy.length) return;
   await ro().post("/actions/workflows/keeper.yml/dispatches", { ref: "main" });
   log("patrol G6: keeper was not running — dispatched");
@@ -2600,7 +2600,7 @@ async function watchdog() {
   // 저장소 규칙(G1·G2): 끝남 이벤트를 놓쳤거나 막힌 run이 사람 판단 대기(isParked)로 넘어가면 기다리던 계획을 시작하고,
   // 그래도 할 일이 없으면 plan-next가 다음 계획을 정한다(놓친 디스패치·쉬는 시간 끝).
   const active = issues.some((i) => C.blocksOtherRuns(i));   // 2.95.5: 판정은 core 한 곳(취소된 run은 진행 중이 아님)
-  const pmPrs = (await gh().all(`/issues?labels=${encodeURIComponent("orch:pm")}&state=open`)).filter((i) => i.pull_request).length;
+  const pmPrs = (await gh().all(`/issues?labels=${encodeURIComponent(OUTSIDE_PM_LABEL)}&state=open`)).filter((i) => i.pull_request).length;
   const alerts = (await gh().get(`/issues?labels=${encodeURIComponent(ALERT_LABEL)}&state=open&per_page=10`).catch(() => [])).filter((i) => !i.pull_request);
   const goLeft = (await gh().all(`/issues?labels=${encodeURIComponent(C.LABELS.go)}&state=open`).catch(() => [])).filter(R.isPlanIssue);
   const cutLeft = (await gh().get(`/issues?labels=${encodeURIComponent(C.LABELS.starting)}&state=open&per_page=50`).catch(() => [])).filter((i) => !i.pull_request);
@@ -2899,7 +2899,7 @@ async function onEvent() {
     }
     if (ev.action === "labeled" && ev.label?.name === C.LABELS.cancel) return cancel(run, ev.sender?.login, "orch:cancel 라벨");
     if (ev.action === "closed") {
-      if (["awaiting_merge", "finalizing"].includes(run.state?.status)) return watchOne(run.n);
+      if (R.MERGING.includes(run.state?.status)) return watchOne(run.n);
       return cancel(run, ev.sender?.login, "Issue가 닫힘");
     }
     return;
@@ -2927,7 +2927,7 @@ async function onEvent() {
       if (isLaneRun(loaded?.state) && !m[2]) return;
       const run = m[2] ? stepView(loaded, Number(m[2])) : loaded;
       const st = run?.state;
-      if (st && ["implementing", "fixing"].includes(st.status) && Date.parse(wr.created_at) >= Date.parse(st.requestedAt) - 60000) {
+      if (st && R.WORK.includes(st.status) && Date.parse(wr.created_at) >= Date.parse(st.requestedAt) - 60000) {
         if (await recoverPushedWork(run)) return;
         return block(run, `Claude 작업 워크플로가 ${wr.conclusion} 상태로 끝났습니다.`, wr.html_url, "work");
       }

@@ -140,7 +140,9 @@ export function parsePlan(body) {
 const isStr = (v) => typeof v === "string" && v.trim().length > 0;
 const isStrArr = (v) => Array.isArray(v) && v.every(isStr);
 const isPathStr = (v) => isStr(v) && v.length <= 200 && !v.trim().startsWith("/") && !/(^|\/)\.\.(\/|$)/.test(v);
-const isModel = (v) => typeof v === "string" && /^[a-z0-9][a-z0-9.\-]{0,63}$/.test(v);
+/** 계획에 적을 수 있는 모델 이름 모양 · 정도 세 단계(지적·아이디어) · 글 속 주소. */
+export const MODEL_RE = /^[a-z0-9][a-z0-9.\-]{0,63}$/, LEVELS = ["high", "medium", "low"], URL_RE = /https?:\/\/\S+/g;
+const isModel = (v) => typeof v === "string" && MODEL_RE.test(v);
 
 export function validatePlan(p) {
   const err = (e) => ({ ok: false, error: e });
@@ -475,7 +477,7 @@ export const WEEKLY_CAP_DEFAULT = 50;
 export const WEEKLY_CAP_STEPS = [10, 20, 30, 40, 50, 60, 70, 80, 90, 100];
 export const WEEKLY_CAP_LABEL = "orch:claude-cap";
 export const WEEKLY_MEMO_LABEL = "orch:claude-week";
-const WEEK_AHEAD_MAX_MS = 8 * 24 * 3600_000;
+const WEEK_AHEAD_MAX_MS = LIMIT_MAX_MS;
 const isoOk = (v) => { const t = Date.parse(String(v ?? "")); return Number.isFinite(t) ? t : null; };
 
 /** 10·20·…·100 만 받는다. 그 밖(숫자 아님·5·55·0·110)은 null. */
@@ -768,7 +770,7 @@ export function exhaustedUntil(limits, nowMs = Date.now()) {
   const ts = full.length ? [Math.max(...full)] : limits.allowed === false ? [Math.min(...future(wins), Infinity)].filter(Number.isFinite) : [];
   if (!ts.length) return null;
   const t = ts[0];
-  return t - nowMs <= 8 * 24 * 3600 * 1000 ? new Date(t).toISOString() : null;
+  return t - nowMs <= LIMIT_MAX_MS ? new Date(t).toISOString() : null;
 }
 
 /**
@@ -2133,7 +2135,7 @@ export const RISK_RULES = [
 ];
 export const MAX_LOW_RISK_FILES = 40;
 
-const DEP_FIELDS = ["dependencies", "devDependencies", "peerDependencies", "optionalDependencies"];
+export const DEP_FIELDS = ["dependencies", "devDependencies", "peerDependencies", "optionalDependencies"];
 
 /** Dependency changes between two package.json objects (null = file missing). */
 export function depDiff(oldPkg, newPkg) {

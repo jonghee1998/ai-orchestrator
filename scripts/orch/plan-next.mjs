@@ -23,6 +23,7 @@ import { writeMarker, readMarker, stripMarkers } from "./markers.mjs";   // 2.15
 import { kstDay } from "./iso-time.mjs";   // 2.159.0 한국 날짜 한 곳
 import { bashRule, PLAN_BASH } from "./bash-rule.mjs";
 import { PLAN_MARK, nearlyDone, lookAt, baseNote, baseLost, withAfter } from "./prewrite.mjs";
+import { PM_LABEL } from "./outside-work.mjs";
 
 export const HUMAN_LABEL = "orch:human";
 export { PLAN_MARK };
@@ -218,7 +219,7 @@ export function openFailures(issues) {
  */
 export const DONE_MAX = 25;
 export function recentDone(issues) {
-  const when = (i) => (i?.pull_request ? (C.hasLabel(i, "orch:pm") ? i.pull_request.merged_at : null) : C.doneByLabel(i) ? i.closed_at : null);
+  const when = (i) => (i?.pull_request ? (C.hasLabel(i, PM_LABEL) ? i.pull_request.merged_at : null) : C.doneByLabel(i) ? i.closed_at : null);
   return (Array.isArray(issues) ? issues : [])
     .filter((i) => when(i))
     .sort((a, b) => Date.parse(when(b)) - Date.parse(when(a)))
@@ -350,7 +351,7 @@ export function shortTitle(title) {
 export const BOT_TODO_RE = /^(Codex 로그인 필요|Claude 로그인 열쇠 다시 넣기)/;
 const itemText = (l) => l.replace(/^- \[[ xX]\] /, "").trim();
 /** 2.95.0: 겹침 판정용 — 링크·기호·띄어쓰기를 지운 글자만 비교한다(말만 조금 바뀐 같은 줄을 거른다). */
-export const todoKey = (t) => String(t ?? "").replace(/\[([^\]]*)\]\([^)]*\)/g, "$1").replace(/https?:\/\/\S+/g, "").replace(/[^\p{L}\p{N}]/gu, "").toLowerCase();
+export const todoKey = (t) => String(t ?? "").replace(/\[([^\]]*)\]\([^)]*\)/g, "$1").replace(C.URL_RE, "").replace(/[^\p{L}\p{N}]/gu, "").toLowerCase();
 
 /** 2.95.0: 사람 할 일 Issue 에서 아직 체크 안 된 항목(접힌 옛 항목 제외) — 계획 AI 에게 번호를 붙여 보여 준다. */
 export function openTodos(body) {

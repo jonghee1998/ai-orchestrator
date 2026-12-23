@@ -22,7 +22,6 @@ export const HUMAN_MARK = "<!-- orch:pm -->";
 export const MAX_AUTO_RESUMES = 3;
 /** PM 자동 재개 댓글 수(엔진 2.105.0: 고치기 2번째 새 반례를 PM 재설계로 앞당길 때 엔진도 같은 셈을 쓴다). 믿을 수 있는 댓글만 넘긴다. */
 export const countAutoResumes = (comments) => (comments ?? []).filter((c) => (c.body ?? "").startsWith(RESUME_MARK) && /PM 자동 재개/.test(c.body ?? "")).length;
-/** 2.193.0: 허브 저장소(건강검진 health.yml이 사는 곳). 엔진 워크플로가 엔진을 받아 오는 주소와 같아야 한다(pm-unblock.test가 확인). */
 /** 이번 중단을 PM이 처리했다는 표시(중단 시각으로 묶음). */
 export const unblockTag = (blockedAt) => `<!-- pm-unblock:${blockedAt} -->`;
 

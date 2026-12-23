@@ -14,6 +14,9 @@ import fs from "node:fs";
 import { execFileSync } from "node:child_process";
 import { pathToFileURL } from "node:url";
 
+/** diff 한 뭉치의 머리(@@ … +시작줄). */
+export const HUNK_RE = /^@@ -\d+(?:,\d+)? \+(\d+)/;
+
 /** 엔진이 스스로 되돌리는 파일: 문서·글. 코드 파일은 찾아서 알리기만(구현 AI·검수가 판단). */
 export const FIX_RE = /\.(md|mdx|markdown|txt|rst|adoc)$/i;
 const BLOCK_START = /^(?:[-*+]\s|\d+[.)]\s|#{1,6}\s|\||>|```|~~~)/;

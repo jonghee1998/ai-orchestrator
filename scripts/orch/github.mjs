@@ -1,6 +1,8 @@
 // Minimal GitHub REST/GraphQL client on Node's built-in fetch (no dependencies).
 
 export const API = "https://api.github.com";
+/** 저장소 이름(owner/repo) 모양 · 아직 안 끝난 Actions 실행의 상태. */
+export const REPO_RE = /^[\w.-]+\/[\w.-]+$/, RUN_ACTIVE = ["in_progress", "queued"];
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 /** Methods that are safe to repeat (same result if the first call actually landed). */
 export const RETRYABLE = new Set(["GET", "PATCH", "PUT", "DELETE"]);

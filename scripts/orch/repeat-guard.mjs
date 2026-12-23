@@ -21,7 +21,7 @@ const KEEP = 5;   // run마다 남기는 최근 중단 기록 수
 /** 중단 이유 → 비교용 열쇠. 같은 원인이면 PR·스텝 번호나 주소가 달라도 같은 열쇠. */
 export function reasonKey(reason) {
   return String(reason ?? "")
-    .replace(/https?:\/\/\S+/g, " ")
+    .replace(C.URL_RE, " ")
     .replace(/#\d+/g, " ")
     .replace(/\b[0-9a-f]{7,40}\b/gi, " ")
     .replace(/\d+/g, "N")

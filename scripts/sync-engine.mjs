@@ -13,7 +13,7 @@ import fs from "node:fs";
 import { execFileSync } from "node:child_process";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { projectCaller } from "./engine-callers.mjs";
+import { projectCaller, OLD_ENGINE_RE } from "./engine-callers.mjs";
 import { engineVersion } from "./orch/changes.mjs";   // 2.196.0 엔진 버전은 docs/changes 기록에서
 import { kstDate } from "./orch/iso-time.mjs";   // 2.159.0 한국 날짜 한 곳
 
@@ -90,7 +90,7 @@ const users = [];
 for (const f of [...fs.readdirSync(wfDir).filter((f) => /\.ya?ml$/.test(f)).map((f) => `.github/workflows/${f}`), "package.json"]) {
   const p = path.join(dest, f);
   if (!fs.existsSync(p)) continue;
-  fs.readFileSync(p, "utf8").split("\n").forEach((l, i) => { if (/(^|[\s"'/])scripts\/orch\//.test(l)) users.push(`${f}:${i + 1}  ${l.trim().slice(0, 120)}`); });
+  fs.readFileSync(p, "utf8").split("\n").forEach((l, i) => { if (OLD_ENGINE_RE.test(l)) users.push(`${f}:${i + 1}  ${l.trim().slice(0, 120)}`); });
 }
 if (users.length) {
   console.log(`\n⚠️ 지운 ${eng.dir}/를 아직 부르는 줄 ${users.length}개 — 손으로 바꾸세요:\n  ${users.join("\n  ")}`);

@@ -8,10 +8,12 @@
 //      플러그인 설정·설치가 없는지 + 그 주 스텝 PR의 '화면 확인 경고' 수). 보고가 없던 주는 '해당 없음', 수동 지침은 '수동 확인'으로 보고서에 적는다.
 // 값·비밀은 읽지도 쓰지도 않는다(파일 이름·라벨·PR 본문의 '재발 방지' 글자, 설정의 플러그인 이름만 본다).
 import fs from "node:fs";
-import { DRIFT_MARK } from "./health.mjs";
+import { DRIFT_MARK, STEP_PR_RE } from "./health.mjs";
 import { SCREEN_HEADING } from "./orch/tool-rules.mjs";
 import { kstDate } from "./orch/iso-time.mjs";   // 2.159.0 한국 날짜 한 곳
 import { escRe } from "./orch/data-files.mjs";
+import { SETUP_LABEL } from "./orch/setup-check.mjs";
+import { PM_LABEL } from "./orch/outside-work.mjs";
 
 export const RULES_FILE = "docs/pm/rules.md";
 export const REVIEW_FILE = "docs/pm/weekly-review.md";
@@ -90,7 +92,7 @@ export const missingWhy = (text) => WHY_LABELS.filter(([, re]) => !re.test(Strin
  * 글 속에 제목을 인용만 한 PM·문서 PR은 세지 않는다(검수 지적: 이 PR 본문 자체가 1건으로 셈).
  */
 const SCREEN_LINE = new RegExp(`^${escRe(SCREEN_HEADING)}\\s*$`, "m");
-export const screenWarnedStepPr = (body) => /<!-- orch-run:\d+:\d+ -->/.test(String(body ?? "")) && SCREEN_LINE.test(String(body ?? ""));
+export const screenWarnedStepPr = (body) => STEP_PR_RE.test(String(body ?? "")) && SCREEN_LINE.test(String(body ?? ""));
 
 /** 2.93.1 R17: `.claude/settings.json` 에서 플러그인을 켜거나 마켓을 더한 설정 → ["enabledPlugins: a@m", "extraKnownMarketplaces: m"]. */
 export function pluginSettings(settingsText) {
@@ -279,7 +281,7 @@ export async function loadPmLedger({ gh, ghFor, registry, sinceMs, untilMs, chec
   try {
     const prs = await gh.all(`/pulls?state=closed&sort=updated&direction=desc&per_page=100`);
     facts.pmPrs = prs.filter((p) => p.merged_at && Date.parse(p.merged_at) >= sinceMs && Date.parse(p.merged_at) <= untilMs
-      && (p.labels ?? []).some((x) => (x?.name ?? x) === "orch:pm")).map((p) => ({ number: p.number, body: p.body }));
+      && (p.labels ?? []).some((x) => (x?.name ?? x) === PM_LABEL)).map((p) => ({ number: p.number, body: p.body }));
   } catch (e) { log(`[pm-ledger] pm prs: ${e.status ?? e.message}`); }
   try {
     const plugins = [];
@@ -290,7 +292,7 @@ export async function loadPmLedger({ gh, ghFor, registry, sinceMs, untilMs, chec
     facts.plugins = plugins;
   } catch (e) { log(`[pm-ledger] plugins: ${e.status ?? e.message}`); }
   try {
-    const open = await gh.all(`/issues?labels=${encodeURIComponent("orch:setup")}&state=open&per_page=50`);
+    const open = await gh.all(`/issues?labels=${encodeURIComponent(SETUP_LABEL)}&state=open&per_page=50`);
     facts.drift = open.filter((i) => !i.pull_request && String(i.body ?? "").includes(DRIFT_MARK)).map((i) => i.number);
   } catch (e) { log(`[pm-ledger] drift: ${e.status ?? e.message}`); }
   try {

@@ -26,8 +26,9 @@ import os from "node:os";
 import path from "node:path";
 import { execFileSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
-import { countApi } from "./github.mjs";
+import { countApi, REPO_RE, API } from "./github.mjs";
 import { fitTop } from "./png-crop.mjs";
+import { SHA_PART_RE, HEX64_RE } from "./ci-reuse.mjs";
 
 export const BRANCH = "orch-screens";
 export const MAX_TOTAL = 24 * 1024 * 1024;       // 한 번에 올리는 사진 합계 (2.155.0: 8→24MB)
@@ -39,7 +40,6 @@ export const KEEP_MAIN = 30;                     // 2.217.0: main 묶음(pr 0) �
 export const BRANCH_CAP = 400 * 1024 * 1024;     // 갈래 전체 사진 합계 (2.155.0: 150→400MB, 묶음 한도를 올린 만큼)
 export const PHONE_WIDTHS = Object.freeze([390, 360, 430]);   // 고르는 순서도 이 순서
 const DAY = 86_400_000;
-const HEX64 = /^[0-9a-f]{64}$/;
 
 /** 올려도 되는 사진 이름: 영문·숫자·. _ - 만, 점 두 개 없음, 길이 제한. 공백·한글·경로(`/`, `..`)는 거부. */
 export const safeName = (n) => typeof n === "string" && /^[A-Za-z0-9][A-Za-z0-9._-]{0,120}\.png$/.test(n) && !n.includes("..");
@@ -96,7 +96,7 @@ export function selectShots(entries, { maxTotal = MAX_TOTAL, maxFile = MAX_FILE,
 /** 묶음 폴더 이름. pr: 1 이상 정수(PR 묶음) 또는 0(2.217.0 main 묶음 `main/<커밋 7자>`), sha: 16진수 7~40자. 어긋나면 던짐(경로를 만들지 않음). */
 export function shotDir(pr, sha) {
   if (!Number.isSafeInteger(pr) || pr < 0) throw new Error(`PR 번호 형식 아님: ${pr}`);
-  if (typeof sha !== "string" || !/^[0-9a-f]{7,40}$/i.test(sha)) throw new Error(`커밋 형식 아님: ${sha}`);
+  if (typeof sha !== "string" || !SHA_PART_RE.test(sha)) throw new Error(`커밋 형식 아님: ${sha}`);
   return `${pr === 0 ? "main" : `pr-${pr}`}/${sha.slice(0, 7).toLowerCase()}`;
 }
 const DIR_RE = /^(?:pr-\d+|main)\/[0-9a-f]{7}$/;
@@ -194,7 +194,7 @@ export const withPixels = (e) => {
  */
 export const MAX_COMPARE = 2000;
 export const compareList = (entries) => (entries.length > MAX_COMPARE ? null
-  : entries.map((e) => ({ name: String(e.name).slice(0, 200), pixels: HEX64.test(e.pixels ?? "") ? e.pixels : null })).sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0)));
+  : entries.map((e) => ({ name: String(e.name).slice(0, 200), pixels: HEX64_RE.test(e.pixels ?? "") ? e.pixels : null })).sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0)));
 
 export function collect(dir, depth = 0) {
   const out = [];
@@ -342,7 +342,7 @@ export function publish({ remote, token = "", files, index, now = Date.now(), at
 }
 
 /** PR 번호 정하기: env 값 → 없으면 커밋으로 열린 PR 찾기(head가 그 커밋인 것). 못 찾으면 null. */
-export async function resolvePr({ prText, sha, repo, token, fetchImpl = globalThis.fetch, api = "https://api.github.com" }) {
+export async function resolvePr({ prText, sha, repo, token, fetchImpl = globalThis.fetch, api = API }) {
   const n = Number(prText);
   if (Number.isSafeInteger(n) && n > 0 && String(prText).trim() === String(n)) return n;
   if (!token || !repo || !/^[0-9a-f]{40}$/i.test(sha ?? "")) return null;
@@ -367,7 +367,7 @@ async function main(argv) {
   const dir = argv[0];
   const repo = process.env.GITHUB_REPOSITORY ?? "";
   const sha = (process.env.SCREENS_SHA ?? "").trim();
-  if (!dir || !/^[\w.-]+\/[\w.-]+$/.test(repo) || !/^[0-9a-f]{40}$/i.test(sha)) {
+  if (!dir || !REPO_RE.test(repo) || !/^[0-9a-f]{40}$/i.test(sha)) {
     console.log(`::warning::화면 사진 올리기 건너뜀 — 입력 부족(폴더 ${dir || "없음"}, 저장소 ${repo || "없음"}, 커밋 ${sha || "없음"})`);
     return 0;
   }
@@ -384,7 +384,7 @@ async function main(argv) {
   }
   // 2.217.0: main에 반영된 커밋의 CI 사진은 main 묶음(pr 0, main/<커밋 7자>)으로 — 최종 PR이 고치기 전 사진으로 쓴다.
   const onMain = mainPush(process.env);
-  const pr = onMain ? 0 : await resolvePr({ prText: process.env.SCREENS_PR, sha, repo, token: process.env.READ_TOKEN, api: process.env.GITHUB_API_URL || "https://api.github.com" });
+  const pr = onMain ? 0 : await resolvePr({ prText: process.env.SCREENS_PR, sha, repo, token: process.env.READ_TOKEN, api: process.env.GITHUB_API_URL || API });
   if (!onMain && !pr) { console.log(`::warning::화면 사진 올리기 건너뜀 — 커밋 ${sha.slice(0, 7)}의 열린 PR을 못 찾음`); return 0; }
   if (!process.env.BOT_PAT) { console.log("::warning::화면 사진 올리기 건너뜀 — BOT_PAT 없음(엔진 호출 파일이 BOT_PAT을 넘기는지 확인)"); return 0; }
   const index = buildIndex({ repo, pr, sha, runId: process.env.SCREENS_RUN, publishedAt: new Date().toISOString(), files: pick, skipped: [...skipped, ...[...dup].map((name) => ({ name, reason: "같은 이름이 여러 폴더에 있음" }))], shots: compareList(entries) });

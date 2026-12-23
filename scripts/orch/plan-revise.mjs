@@ -94,7 +94,7 @@ export function normalizeModels(plan) {
   const fix = (o) => {
     if (!o || typeof o !== "object" || !("model" in o)) return;
     const m = typeof o.model === "string" ? o.model.trim().toLowerCase().replace(/^claude[\s-]+/, "").split(/[\s(]/)[0] : "";
-    if (/^[a-z0-9][a-z0-9.\-]{0,63}$/.test(m)) o.model = m;
+    if (C.MODEL_RE.test(m)) o.model = m;
     else delete o.model;
   };
   fix(plan);

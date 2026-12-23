@@ -19,6 +19,7 @@ import { TEST_FILE } from "./orch/test-switches.mjs";
 import { changedPaths, fileEntriesOk, COMPARE_FILES_CAP } from "./deploy-verify.mjs";
 import { writeMarker, readMarker, stripMarkers } from "./orch/markers.mjs";   // 2.159.0 표식 한 곳
 import { SHA_RE } from "./orch/ci-reuse.mjs";
+import { ENDED } from "./orch/reconcile.mjs";
 
 export const ENGINE_PATH_RE = /^(scripts\/orch\/|\.github\/workflows\/engine-|\.github\/actions\/)/;
 export const TIMEOUT_MIN = 120;
@@ -479,7 +480,7 @@ export async function tick(candidateIn = null, io = {}) {
         : `🐤 미리 시험 통과 (${canaryRepo}#${t.issue}, PR #${t.pr} \`${short(t.sha)}\`). 옛 방식 지문이라 합친 뒤에도 재사용하지 않고 다시 시험합니다.`);
   } else if (d.action === "pre-fail") {
     const fx = failEffects(st);
-    if (fx.cancelIssue !== null && sandbox?.open && !["done", "cancelled"].includes(sandbox.state?.status)) {
+    if (fx.cancelIssue !== null && sandbox?.open && !ENDED.includes(sandbox.state?.status)) {
       await box.post(`/issues/${fx.cancelIssue}/labels`, { labels: ["orch:cancel"] }).catch((e) => log(`시험장 취소 실패: ${e.message}`));
     }
     const { trial, ...rest } = st;
@@ -496,7 +497,7 @@ export async function tick(candidateIn = null, io = {}) {
     await closeStops(hub, { owner: reg.hub.split("/")[0], sha7: short(t.sha), log });
   } else if (d.action === "fail") {
     const fx = failEffects(st);
-    if (fx.cancelIssue !== null && sandbox?.open && !["done", "cancelled"].includes(sandbox.state?.status)) {
+    if (fx.cancelIssue !== null && sandbox?.open && !ENDED.includes(sandbox.state?.status)) {
       await box.post(`/issues/${fx.cancelIssue}/labels`, { labels: ["orch:cancel"] }).catch((e) => log(`시험장 취소 실패: ${e.message}`));
     }
     const shaFull = fx.sha7 === "(기록 깨짐)" ? fx.sha7 : t.sha;
@@ -563,7 +564,7 @@ export async function tick(candidateIn = null, io = {}) {
 async function main() {
   const until = Date.now() + Number(process.env.CANARY_FOLLOW_MIN ?? FOLLOW_MIN) * 60_000;
   // 2.144.1: PR 이벤트로 불리면 그 PR head가 미리 시험 후보(엔진을 바꾸는 PM PR, canary.yml이 고름)
-  const candidate = /^[0-9a-f]{40}$/.test(process.env.CANARY_PR_SHA ?? "") && /^\d+$/.test(process.env.CANARY_PR ?? "")
+  const candidate = SHA_RE.test(process.env.CANARY_PR_SHA ?? "") && /^\d+$/.test(process.env.CANARY_PR ?? "")
     ? { sha: process.env.CANARY_PR_SHA, pr: Number(process.env.CANARY_PR) } : null;
   await follow(candidate, until);
 }

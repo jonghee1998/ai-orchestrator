@@ -26,6 +26,7 @@ import { MOCKUP_MARK } from "./mockup.mjs";   // 2.143.0 화면 시안
 import { outputWriter } from "./gh-output.mjs";
 import { isTestPath } from "./test-files.mjs";
 import { shardedFullTests, splitsPytest, pytestRule } from "./ci-shape.mjs";   // 2.192.0
+import { HUNK_RE } from "./diff-shape.mjs";
 
 export const CASES_FILE = ".orch/CASES.md";
 /** 표에 꼭 따져 볼 묶음(모든 코드 공통, core.CASE_GROUPS). 2.105.0 CASE_TABLE_CASES에 겹침·되풀이·경계를 더했다(#668·#670·#686). */
@@ -380,7 +381,7 @@ export function diffCodeLines(diff) {
   for (const l of String(diff ?? "").split("\n")) {
     if (l.startsWith("+++ ")) { file = l.replace(/^\+\+\+ (b\/)?/, ""); continue; }
     if (l.startsWith("--- ")) continue;
-    const h = /^@@ -\d+(?:,\d+)? \+(\d+)/.exec(l);
+    const h = HUNK_RE.exec(l);
     if (h) { ln = Number(h[1]); continue; }
     if (!file || l.startsWith("-") || l.startsWith("\\")) continue;
     if (l.startsWith("+") || l.startsWith(" ")) { out.push({ file, line: ln, text: l.slice(1), added: l.startsWith("+") }); ln++; }

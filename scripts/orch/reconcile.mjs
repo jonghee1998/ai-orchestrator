@@ -88,7 +88,8 @@ export const RULES = Object.freeze([
   { id: "G9", status: "-", when: "순찰마다, BOT_PAT이 있으면: 끝난 계획(닫힘·orch:done)인데 본문 진행 표시가 '완료'가 아니거나(2.97.0) 진행 칸이 빈 채(2.98.4)", then: "본문 진행 표시를 '완료'로 맞추고 남은 진행·중단 라벨을 뗌(ai-teaching #190처럼 '중단'이 남아 상황판이 멈춘 계획으로 보이던 것)" },
 ]);
 
-const WORK = ["implementing", "fixing"];
+/** 진행 상태 묶음: 구현·수정 중 / 최종 PR 합치기를 기다림 / 끝남(취소·완료). */
+export const WORK = ["implementing", "fixing"], MERGING = ["awaiting_merge", "finalizing"], ENDED = ["cancelled", "done"];
 const FINAL = ["awaiting_merge", "finalizing", "rechecking"];
 
 /**
@@ -171,7 +172,7 @@ export function reconcile(st, facts = {}, { auto = false, unblockOpen = false, n
     if (st.status === "awaiting_merge" && auto && open) return [{ rule: "R9", act: "autoFinal" }];
     if (["finalizing", "rechecking"].includes(st.status) && pr?.open) return [{ rule: "R10", act: "evaluateFinal" }];
     if (st.status === "awaiting_merge" && open) acts.push({ rule: "R11", act: "finalConflict" });
-    if (["awaiting_merge", "finalizing"].includes(st.status)) {
+    if (MERGING.includes(st.status)) {
       if (pr?.merged) acts.push({ rule: "R12", act: "finish" });
       else if (pr && !pr.open) acts.push({ rule: "R13", act: "cancelFinal" });
     }
@@ -286,7 +287,7 @@ export function labelRepair(issue, owner, nowMs = Date.now()) {
   if (!st) return null;
   if (!issue.updated_at || !(minutesSince(issue.updated_at, nowMs) >= TIMERS.labelRepairMin)) return null;   // 읽을 수 없는 시각(NaN)이면 손대지 않는다
   const open = issue.state === "open", restarting = has("orch:go") || has("orch:wait");
-  if (!open && !(has("orch:run") && ["done", "cancelled"].includes(st.status))) return null;   // 닫힌 계획은 끝내다 orch:run만 남은 것만
+  if (!open && !(has("orch:run") && ENDED.includes(st.status))) return null;   // 닫힌 계획은 끝내다 orch:run만 남은 것만
   // 열린 글에 go·wait가 있으면 취소한 계획을 다시 시작하려는 것일 수 있어 손대지 않는다
   if (st.status === "cancelled" && (!open || !restarting) && (has("orch:run") || has("orch:blocked"))) return { act: "labels", add: [], remove: PLAN_STOP_LABELS.filter((l) => names.includes(l) && l !== "orch:done" && l !== "orch:starting"), why: "취소했는데 라벨이 남음" };
   if (restarting || has("orch:cancel")) return null;
