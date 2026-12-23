@@ -714,6 +714,13 @@ async function retryClaudeReview(run, pr, kind) {
   const st = run.state;
   const head = pr.head.sha;
   const tried = st.claudeRetried ?? [];
+  // 2.214.0(#919 검수 c853f8a): 지금 Claude가 한도면(다른 레인·계획이 걸림) 다시 부르거나 멈추지 않는다 — 요청 표시만 지우고, 한 번뿐인 재시도는 쓰지 않은 채
+  // 자리 정하기로 돌려보낸다(한도 대기를 적거나 쓸 수 있는 Codex에게).
+  if (C.claudeLimited(st)) {
+    await save(run, { claudeReviewFor: null });
+    if (kind === "recheck") await evaluateRecheck(run, pr); else await evaluatePR(pr.number);
+    return true;
+  }
   if (tried.includes(head)) return false;
   // Paused or weekly-locked: hold instead of dispatching, without using up the retry. Forgetting the request
   // (claudeReviewFor null) makes the normal path ask for a fresh review once work is allowed again (its own gate check).

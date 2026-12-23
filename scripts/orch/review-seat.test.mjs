@@ -40,7 +40,9 @@ test("2.214.0 reviewSeat 전수: 모든 상태 조합에서 자리·대기 규�
       assert.deepEqual([r.route, r.appOnly, r.waitUntil], [c.asked === "both" ? "claude" : c.asked, false, null], why);
       continue;
     }
-    const noLogin = !c.hasKey || c.memo === "login" || c.fell === "login";
+    const healed = c.fell === "login" && c.hasKey && ["free", "limit"].includes(c.memo);   // 메모가 바뀜 = 로그인이 되살아남 → '한도로 넘김'과 같음
+    const fell = healed ? "limit" : c.fell;
+    const noLogin = !c.hasKey || c.memo === "login" || fell === "login";
     const codexCan = c.codex && !noLogin && c.memo !== "limit";   // 지금 직접 Codex가 돌 수 있나
     // 대기 시각은 Claude를 기다릴 때만, 그리고 Claude가 검수할 자리면서 한도면 반드시 있다
     assert.equal(r.waitUntil, c.opus && c.claude > 0 && (r.appOnly || r.route === "claude") ? at(4) : null, why);
@@ -50,11 +52,11 @@ test("2.214.0 reviewSeat 전수: 모든 상태 조합에서 자리·대기 규�
     if (noLogin && !claudeCan && c.codex && c.impl !== "codex") assert.ok(r.appOnly, `앱 판정을 받는다 — 메모가 지나도(넘긴 까닭 login) 묶이지 않음 ${why}`);
     if (c.impl === "codex" && claudeCan) assert.equal(r.route, "claude", `Codex가 만든 것은 Claude가 ${why}`);
     // 한도로 넘긴 커밋은 Claude가 못 하고 Codex가 풀렸으면 Codex로 돌아온다. 실행 오류·까닭 모름은 끝까지 Claude
-    if (c.fell === "limit" && codexCan && !claudeCan) assert.equal(r.route, "codex", why);
-    if ((c.fell === "error" || c.fell === undefined) && !noLogin) assert.equal(r.route, c.opus ? "claude" : null, why);
-    if (c.fell === "limit" && claudeCan) assert.equal(r.route, "claude", `Claude가 할 수 있으면 넘긴 대로 ${why}`);
+    if (fell === "limit" && codexCan && !claudeCan) assert.equal(r.route, "codex", why);
+    if ((fell === "error" || fell === undefined) && !noLogin) assert.equal(r.route, c.opus ? "claude" : null, why);
+    if (fell === "limit" && claudeCan) assert.equal(r.route, "claude", `Claude가 할 수 있으면 넘긴 대로 ${why}`);
     // 아무도 못 하는 null은 정말 아무도 없을 때만
-    if (r.route === null) assert.ok(!c.opus && !(codexCan && ![undefined, "error"].includes(c.fell)), why);
+    if (r.route === null) assert.ok(!c.opus && !(codexCan && ![undefined, "error"].includes(fell)), why);
   }
   assert.equal(n, 2 * 2 * 2 * 2 * 3 * 4 * 4 * 6);
 });
@@ -71,7 +73,7 @@ test("2.214.0 codexNoLogin: '로그인 없음' 메모는 기다림이 시작된 
   for (const st of [null, {}, { claudeLimitedUntil: at(-1), claudeLimitedAt: at(-20) }, { status: "implementing", blockedAt: at(-20) }, { status: "blocked", blockedAt: "x" }]) { assert.equal(ask(-4, st), false); assert.equal(ask(-1, st), true); }
   for (const m of [label(2, "limit"), { description: C.CODEX_FREE_DESC }, null, { description: "Codex 로그인 없음" }]) assert.equal(ask(m, stop), false);
   assert.equal(ask(null, {}, { hasKey: false }), true, "열쇠 없음");
-  assert.equal(ask(null, { codexFallbackWhy: "login" }), true, "이 계획의 마지막 Codex 검수가 로그인 없음");
+  assert.equal(ask(null, { codexFallbackWhy: "login" }), false, "계획에 남은 옛 까닭은 근거가 아님 — 저장소 메모만");
   assert.equal(ask(null, { codexFallbackWhy: "limit" }), false);
   // 구현 넘김도 같은 답을 쓴다
   const sw = { codex: true, codexDev: true };
