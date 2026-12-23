@@ -317,10 +317,10 @@ test("2.204.0 [실패·없음·경로] pm-preflight: 관련 .test.ts도 빌드�
 });
 
 test("2.204.0 [경로·빈 값] 올리기 전 검수 지시: 합치기 전 검수와 같은 규칙이고, 비교 기준과 'CI는 아직'만 다름 — 실제 명령이 파일로 씀", async () => {
-  const { pmReviewPrompt, CI_BESIDE_LINE, PM_REVIEW_SWEEP, PM_REVIEW_PROBES } = await import("./pm-merge.mjs");
+  const { pmReviewPrompt, CI_LINE, PM_REVIEW_SWEEP, PM_REVIEW_PROBES } = await import("./pm-merge.mjs");
   const p = selfReviewPrompt({ base: "struct/a", title: "제목", records: ["docs/changes/2.1.0.json"], line: "pm-preflight: ✅", cases: "### 경우 표 검사" });
   for (const r of [PM_REVIEW_PROBES, PM_REVIEW_SWEEP.replaceAll("origin/main", "struct/a"), "제목", "docs/changes/2.1.0.json", "### 경우 표 검사", "git diff struct/a...HEAD"]) assert.ok(p.includes(r), r.slice(0, 40));
-  assert.ok(!p.includes("origin/main") && !p.includes(CI_BESIDE_LINE)); assert.match(p, /CI는 아직 돌지 않았다/);
+  assert.ok(!p.includes("origin/main") && !p.includes(CI_LINE)); assert.match(p, /CI는 아직 돌지 않았다/);
   assert.equal(selfReviewPrompt().length > pmReviewPrompt({ number: 1, title: "", body: "" }, [], [], { shell: false }).length - 100, true, "빈 값이어도 규칙은 그대로");
   for (const v of [null, undefined, []]) assert.doesNotMatch(selfReviewPrompt({ records: v }), /변경 기록|undefined|null,/);
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "pf-rp-")), out = path.join(dir, "rp.md"), g = (...a) => execFileSync("git", a, { cwd: dir, stdio: "pipe", encoding: "utf8" });

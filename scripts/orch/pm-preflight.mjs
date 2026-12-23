@@ -21,7 +21,7 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 import { impactViolations, partialDocs, waivedFiles, ARCH_WAIVER_RE } from "./doc-sync.mjs";
 import { addedLinesByFile, wordingHits, wordingMessages, longDotChunks } from "./wording.mjs";
 import { isTestPath, isNodeTest } from "./test-files.mjs";
-import { CI_BESIDE_LINE, pmReviewPrompt } from "./pm-merge.mjs";
+import { CI_LINE, pmReviewPrompt } from "./pm-merge.mjs";
 import { changeErrors, cmpVersion, isChangePath, maxVersion, takenVersions, openPrVersions, ownPr, versionClashes, CHANGES_DIR, PATCH_NOTES_FILE } from "./changes.mjs";
 import { parseCases, checkCases, summaryNote, isCodeFile, diffCodeLines, stickySites, shapeSites, CASES_FILE, notOwnCode } from "./case-check.mjs";
 
@@ -31,7 +31,7 @@ import { parseCases, checkCases, summaryNote, isCodeFile, diffCodeLines, stickyS
  */
 export function selfReviewPrompt({ base = "origin/main", title = "", records = [], cases = "", line = "" } = {}) {
   return pmReviewPrompt({ number: "(아직 안 올림)", title, body: [records?.length ? `변경 기록: ${records.join(", ")}` : "", cases, line].filter(Boolean).join("\n\n") }, [], [], { shell: false })   // 2.210.0: 올리기 전 검수는 Actions의 명령 제한이 없는 곳에서 돈다
-    .replace(CI_BESIDE_LINE, "CI는 아직 돌지 않았다(올리기 전). 전체 테스트는 PM이 따로 돌리니 다시 돌리지 않는다.")
+    .replace(CI_LINE, "CI는 아직 돌지 않았다(올리기 전). 전체 테스트는 PM이 따로 돌리니 다시 돌리지 않는다.")
     .replaceAll("origin/main", base);
 }
 

@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import fs from "node:fs";
-import { failCount, pmFailNext, SELF_CHECKS, decidePmMerge, HUMAN_ONLY_RE, RECUR_REASON, CONFLICT_REASON, conflictMark, needsNote, pmReviewPrompt, CI_PASSED_LINE, CI_BESIDE_LINE, shouldDisableAutoMerge, disableAutoMerge, preflightWarning, PREFLIGHT_WARN, PM_REVIEW_SWEEP, PM_FAIL_NEXT, pmReviewNext, replacedCandidates, replacedComments, decideWithCarried, reviewPrevious, insteadOf, PM_REVIEW_PROBES, probeNote } from "./pm-merge.mjs";
+import { failCount, pmFailNext, SELF_CHECKS, decidePmMerge, HUMAN_ONLY_RE, RECUR_REASON, CONFLICT_REASON, conflictMark, needsNote, pmReviewPrompt, CI_LINE, shouldDisableAutoMerge, disableAutoMerge, preflightWarning, PREFLIGHT_WARN, PM_REVIEW_SWEEP, PM_FAIL_NEXT, pmReviewNext, replacedCandidates, replacedComments, decideWithCarried, reviewPrevious, insteadOf, PM_REVIEW_PROBES, probeNote } from "./pm-merge.mjs";
 import * as C from "./core.mjs";
 import { CODEX_BOT } from "./core.mjs";
 
@@ -136,7 +136,7 @@ test("2.53.0: 합치기는 CI가 통과해야만 하니, 프롬프트가 전체 
   assert.notEqual(decidePmMerge(base({ checks: [{ name: "test", status: "completed", conclusion: "failure" }], comments: [], codexOn: false })).action, "review");
   assert.equal(decidePmMerge(base({ comments: [], codexOn: false })).action, "review");
   const p = pmReviewPrompt({ number: 5, title: "t", body: "b" });
-  assert.ok(p.includes(CI_BESIDE_LINE));
+  assert.ok(p.includes(CI_LINE));
   assert.doesNotMatch(p, /`npm test`|npm run typecheck/, "no full re-run (reviewer's allowedTools has no npm run, so it was denied)");
   assert.match(p, /node --test 파일/);
   const y = fs.readFileSync(new URL("../../.github/workflows/engine-pm-merge.yml", import.meta.url), "utf8");
@@ -172,10 +172,14 @@ test("2.239.0 [없음]·[경계]·[실패] CI를 기다리는 때: 올리기 전
   assert.deepEqual(decidePmMerge(ciNow({ comments: codex(SHA, false) })), { action: "wait", reason: "CI 대기" });
   assert.deepEqual(decidePmMerge(ciNow({ opusOn: false })), { action: "wait", reason: "CI 대기" });
   assert.equal(decidePmMerge(ciNow({ labels: [] })).action, "skip");
-  // 검수 지시: CI와 같이 도는 검수는 '따로 돈다', Codex 지적 재판정은 CI 뒤에만 열리니 '이미 통과했다'
-  const alone = pmReviewPrompt({ number: 5, title: "t", body: "b" }), judge = pmReviewPrompt({ number: 5, title: "t", body: "b" }, [{ path: "a", line: 1, body: "이 변경으로 CI가 실패한다" }]);
-  assert.ok(alone.includes(CI_BESIDE_LINE) && !alone.includes(CI_PASSED_LINE));
-  assert.ok(judge.includes(CI_PASSED_LINE) && !judge.includes(CI_BESIDE_LINE));
+  // 검수 지시: CI가 도는 중에도 끝난 뒤에도 맞는 말만. Codex OFF·한도면 Codex 지적이 남은 채 CI 도는 중에 열릴 수 있다
+  assert.equal(decidePmMerge(ciNow({ comments: codex(SHA, true), codexOn: false })).action, "review");
+  assert.equal(decidePmMerge(ciNow({ comments: [...codex(SHA, true), { ...limit[0], created_at: "2026-12-05T03:00:00Z" }] })).action, "review");
+  for (const found of [[], [{ path: "a", line: 1, body: "이 변경으로 CI가 실패한다" }]]) {
+    const p = pmReviewPrompt({ number: 5, title: "t", body: "b" }, found);
+    assert.ok(p.includes(CI_LINE) && !/이미 통과했다/.test(p), JSON.stringify(found));
+  }
+  assert.match(CI_LINE, /아직 안 끝난 것도, 'CI가 실패한다'는 지적도 FAIL 이유로 세지 않는다/);
 });
 
 test("2.93.0: Claude FAIL on an earlier head → a Codex pass on the new head is not enough; Claude must PASS the new head too", () => {
