@@ -105,7 +105,7 @@ export function screensSkipReads(dir, screensDir = "scripts/screens") {
 }
 
 /**
- * D5(2.228.0): impact-map 규칙 중 지금 파일에 하나도 안 걸리는 경로. 폴더를 옮기거나 이름을 바꾸면 규칙이 말없이 죽는다
+ * D5(2.231.0): impact-map 규칙 중 지금 파일에 하나도 안 걸리는 경로. 폴더를 옮기거나 이름을 바꾸면 규칙이 말없이 죽는다
  * (12-24 ai-teaching: lib/auth*.ts를 lib/auth/로 나눈 뒤 '지원 AI' 규칙은 통째로, 두 규칙은 일부가 아무 파일도 안 봄).
  * except에 걸리는 파일은 규칙이 안 보므로(doc-sync.impactViolations) 빼고 센다. must는 하나라도 맞는 파일이 있으면 되므로 모두 없을 때만 말한다.
  * @returns {string[]} 사람이 읽는 줄
@@ -274,7 +274,7 @@ export function checkProject(proj, dir, registry, hubRoot = HUB_ROOT) {
   }
   add("D3 로드맵·구조", d3.length ? "FAIL" : "OK", d3.length ? d3.join(", ") : "형식 맞음");
 
-  // D5 규칙 경로 (2.228.0): 허브도 본다.
+  // D5 규칙 경로 (2.231.0): 허브도 본다.
   const ruleMap = readJson(path.join(dir, "docs/impact-map.json"));
   if (ruleMap.ok) {
     const dead = deadRules(trackedFiles(dir), ruleMap.v);

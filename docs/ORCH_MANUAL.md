@@ -33,7 +33,7 @@ PC를 꺼도 GitHub에서 돌아갑니다. 별도 유료 API는 쓰지 않습니
 
 1. Claude(PM)에게 하고 싶은 일을 말합니다. PM이 계획 Issue를 만듭니다 (템플릿 "Orchestrator 계획").
 2. Issue를 보고 괜찮으면 **`orch:go` 라벨**을 붙입니다. 저장소 소유자가 쓴 Issue에 소유자가 붙인 라벨만 동작합니다.
-   - **상황판 PM 브리핑 탭에서 승인 가능 (ORCH_GITHUB_TOKEN 에 Issues 쓰기 권한 필요)**: '승인 대기 계획'에 목표·스텝 수·계획 감사 결과가 보이고, 관리자 로그인에서 '승인' → '정말 시작할까요? 승인'을 차례로 누르면 앱이 소유자 토큰으로 `orch:go`를 붙입니다. 화면을 연 뒤 계획이 바뀌었으면 승인하지 않고 새로고침하라고 알려 줍니다. 차례를 기다리는 계획(`orch:wait`)은 승인 대기 목록이 아니라 프로젝트 탭 계획 칸에 '시작 대기'로 보입니다.
+   - **상황판 PM 브리핑 탭에서 승인 가능 (ORCH_GITHUB_TOKEN 에 Issues 쓰기 권한 필요)**: '승인 대기 계획'에 목표·스텝 수·계획 감사 결과가 보이고, 관리자 로그인에서 '승인' → '정말 시작할까요? 승인'을 차례로 누르면 앱이 소유자 토큰으로 `orch:go`를 붙입니다. 화면을 연 뒤 계획이 바뀌었으면 승인하지 않고 새로고침하라고 알려 줍니다. 차례를 기다리는 계획(`orch:wait`)은 승인 대기 목록이 아니라 프로젝트 탭 계획 칸에 '시작 대기'로 보입니다. 취소된 계획은 열려 있어도 승인 대기에 나오지 않고 상황판에서 승인할 수 없습니다. 다시 시작하려면 Issue에 `orch:go`를 직접 붙입니다.
 
 계획은 Issue 본문의 ```` ```json ```` 블록입니다.
 
@@ -358,7 +358,6 @@ GitHub 저장소 **Settings → Secrets and variables → Actions → Variables*
 | `ORCH_GITHUB_API` | Vercel(상황판) · 테스트 전용 | 화면 테스트의 가짜 GitHub 주소 | 실제 GitHub |
 | `ADMIN_USERNAME`·`ADMIN_PASSWORD_HASH` | Vercel(상황판) · 서버 비밀 | 관리자 로그인([ADMIN_LOGIN.md](ADMIN_LOGIN.md)) | 로그인 불가 |
 | `CONTROL_ADMIN_TOKEN`·`CONTROL_READ_TOKEN`·`CONTROL_SESSION_EPOCH` | Vercel(상황판) · 서버 비밀 | 세션 서명·`/api/orch` 인증 | 쓰기 불가 |
-| `CRON_SECRET` | Vercel(상황판) · 선택 | `/api/reconcile` 예약 호출 인증 | 관리자 토큰만 |
 | `LOGIN_TRUST_PROXY` | Vercel(상황판) · 선택 | 로그인 제한의 클라이언트 주소 판별 | Vercel 기본 |
 | `ORCH_CLAUDE_TOKEN` | Vercel(상황판) · 서버 비밀 · 선택 (`claude setup-token` 값, `CLAUDE_CODE_OAUTH_TOKEN`과 같은 값을 써도 됨) | AI 팀 탭 Claude 사용량 실시간 조회(`src/lib/orch/liveUsage.ts`) | 정시 스냅샷만 표시 |
 | `CODEX_LIVE_AUTH` | Variable · 허브만 (상황판이 '실시간 연결' 때 자동으로 만듦, 암호화된 값 — 손으로 넣지 않음) | AI 팀 탭 Codex 사용량 실시간 조회(`src/lib/orch/codexLive.ts`) | '실시간 연결' 버튼 표시 |
@@ -434,7 +433,7 @@ GitHub 저장소 **Settings → Secrets and variables → Actions → Variables*
 - 뺀 권한: `engine-final-sync` 잡의 `issues: write`(PR 댓글은 `pull-requests: write`로 충분), `engine-codex-keepalive`의 `actions: read`(캐시 꺼내기는 러너 자체 권한).
 - 호출 파일의 권한은 '상한'이라 그대로 둬도 엔진이 줄인 만큼만 쓰여요. 그래서 프로젝트 호출 파일은 다시 쓸 필요 없어요.
 - PM PR 검수(엔진 2.93.0): 앞 커밋에서 Claude가 FAIL했으면 새 커밋은 Codex PASS만으로 합치지 않고 Claude가 그 커밋을 다시 검수해 PASS해야 합쳐요(검수 지시에 지난 지적이 들어감). PM PR에는 GitHub 자동 병합(auto-merge)을 켜지 않아요 — 켜져 있고 검수가 아직이면 `pm-merge`가 끄고(GraphQL `disablePullRequestAutoMerge`) 댓글을 한 번 남겨요(PM PR #574·#569가 검수 전에 합쳐졌음).
-- 새 시험은 파일 맨 끝에 붙이지 않기(엔진 2.228.0): 있던 시험 파일의 끝에 붙이면 동시에 열린 PR끼리 충돌하므로 `pm-preflight`가 ⚠️로 알립니다(막지 않음). 관련 시험 옆이나 새 시험 파일에 둡니다.
+- 새 시험은 파일 맨 끝에 붙이지 않기(엔진 2.231.0): 있던 시험 파일의 끝에 붙이면 동시에 열린 PR끼리 충돌하므로 `pm-preflight`가 ⚠️로 알립니다(막지 않음). 관련 시험 옆이나 새 시험 파일에 둡니다.
 - PM PR 올리기 전 검사(엔진 2.106.0): PM은 orch:pm PR을 열기 전에 `node scripts/orch/pm-preflight.mjs`(기본 기준 `origin/main`, 먼저 받아 옴; 프로젝트 저장소는 그 폴더에서 `node <허브 클론>/scripts/orch/pm-preflight.mjs`)를 돌리고 마지막 줄 `pm-preflight: ✅ …`을 PR 본문에 붙여요. 하는 일: 문서 맞춤(`doc-sync.mjs`를 main 대상처럼 엄격하게), 영향 문서 규칙(`impact-map`)마다 같이 고칠 문서, 바뀐 파일을 이름·경로로 읽는 기존 테스트(`.test.mjs`와 `.test.ts`는 돌리고 파이썬은 이름만), 변경 기록(`docs/changes/<번호>.json`) 형식·번호·같이 고친 문서(2.196.0, 전에는 패치노트·엔진 `VERSION` 번호 비교). `--no-run`은 테스트를 찾기만 해요. 커밋 안 한 변경이 있으면 ❌(검사는 작업 폴더를 읽지만 결과 줄은 커밋을 증명하므로). 본문에 그 줄이 없으면 `pm-merge`가 PR마다 한 번 경고 댓글을 남겨요(반영은 막지 않음). 계기: 12-18 PM PR 검수 라운드 약 125분 중 문서 맞춤·영향 문서·버전 겹침처럼 CI가 올린 뒤에야 잡던 기계 검사가 많았음(퀀트 #538·#549·#551, 허브 #664). 재발 방지: `pm-preflight.test`·`pm-merge.test`. **작업 파일 막기(엔진 2.179.0):** 바뀐 파일에 엔진·PM 작업 파일(`.orch/` 아래, 맨 위 `.orch…`)이 있으면 ❌(`pm-preflight.orchWorkFiles`) — 12-23 퀀트 #671이 `.gitignore`에 `.orch/`가 없는 저장소에서 `.orch/CASES.md`를 main에 넣었고 다음 구현 스텝이 그 파일을 지우는 변경까지 같이 커밋했다. 프로젝트 `.gitignore`에도 `.orch/`를 넣음(퀀트·티칭·대시보드 PR). 재발 방지: `pm-preflight.test` 2개 추가. 엔진 2.204.0부터 관련 `.test.ts`도 임시 폴더(`.orch/preflight-build`)에 빌드해 같이 돌립니다(`buildTsTests`, tsconfig.test.json이 있는 저장소).
 - PM PR 검수 한 번에(엔진 2.199.0): PM PR 검수 지시에도 스텝 검수처럼 찾은 문제를 모두 적고 바뀐 파일을 끝까지 보라는 규칙이 들어간다(`PM_REVIEW_SWEEP`).
   - 수정 회차는 지난 지적, 고친 곳, 나머지 순서로 본다(`pmReviewNext`). 앞 검수가 놓친 실제 문제도 그대로 FAIL이다.
@@ -571,7 +570,7 @@ Vercel 자동 배포는 꺼져 있습니다(`vercel.json`). 무료 플랜의 하
 1. **계획에서**: PM은 계획 `context`에 '영향 파일' 목록(위 표 기준, 지금 상태와 목표 상태를 구분)을 적고, 문서 갱신을 마지막 스텝 또는 같은 스텝의 `done_when`에 넣습니다. 운영 설정(비밀값·외부 콘솔)은 문서로 바꾸지 않고 '사람 할 일'로 남기며, 확인 전에는 문서에 '미확인'으로 적습니다.
 2. **CI에서 (결정적 검사, AI 호출 없음)**: 모든 저장소 `ci.yml`의 `test` 잡이 엔진의 `doc-sync.mjs`를 돌립니다(허브 `node scripts/orch/doc-sync.mjs`, 프로젝트 `node "$RUNNER_TEMP/orch/doc-sync.mjs"`).
    - 영향 규칙(`docs/impact-map.json`의 `rules`: `when` 경로가 바뀌면 `must` 파일 중 하나도 바뀌어야 함). main으로 가는 PR과 main push에서는 **실패 = 최종 반영 안 됨**, 스텝 PR에서는 경고만(문서는 뒤 스텝에 넣어도 됨). 정말 영향이 없으면 그 커밋 메시지에 `Docs-Impact: none - 이유`를 남기고 검수가 그 이유를 봅니다(면제는 그 커밋이 바꾼 파일에만, 같은 파일을 다른 커밋도 바꿨으면 면제 안 됨). 규칙의 `must`에 `docs/architecture.json`이 있으면(DB·인증·배포 설정 등) 다른 문서만 바꿔서는 통과하지 않고 **구조 그림도 꼭 같이** 바뀌어야 합니다(엔진 2.90.1 — 전에는 인수인계 문서만 고쳐도 통과해 구조 그림이 뒤처질 수 있었음). 구조와 정말 무관하면 그 파일을 바꾼 커밋에 `Arch-Impact: none - 이유`.
-   - 규칙 경로(엔진 2.228.0): `rules`의 `when`·`must`, `uiPaths`·`dataPaths`·`heavyTestPaths`가 실제 파일에 하나도 안 걸리면 `check-projects` **D5**가 ⚠️로 알립니다(폴더를 옮기면 규칙이 말없이 죽는 것을 막음, 실패 아님).
+   - 규칙 경로(엔진 2.231.0): `rules`의 `when`·`must`, `uiPaths`·`dataPaths`·`heavyTestPaths`가 실제 파일에 하나도 안 걸리면 `check-projects` **D5**가 ⚠️로 알립니다(폴더를 옮기면 규칙이 말없이 죽는 것을 막음, 실패 아님).
    - 구조 지도(엔진 2.33.0): `impact-map.json`의 `structureRoots`(모듈 폴더 glob, 예 `"quant/*/"`·`"app/*/"`)에 걸리는 폴더는 `docs/architecture.json` 어딘가에 그 경로가 글자 그대로(앞뒤가 다른 경로 글자로 이어지지 않게) 있어야 합니다. `app/newsletter`가 있어도 `app/news`는 없는 것으로 봅니다. 보통 '코드 지도' 섹션의 표(경로 | 하는 일)에 둡니다. 이번 변경에서 **새로 생긴 모듈**이 빠졌으면 영향 규칙처럼 main 대상은 실패, 스텝 PR은 경고입니다. 원래부터 빠진 모듈은 안내(ℹ️)만 하고 `check-projects` D4가 WARN으로 알립니다. 구조와 무관한 폴더면 그 폴더 파일을 만든 커밋에 `Arch-Impact: none - 이유`. 면제는 그 새 모듈에 이번에 생긴 파일이 **모두** 면제 커밋에서만 바뀌었을 때만 통합니다(파일 하나로 모듈 전체를 면제하지 않음). 상황판 구조 탭은 main의 `architecture.json`을 바로 읽으므로 반영되면 화면 구조도 바로 바뀝니다. 구현 프롬프트에도 같은 규칙이 있습니다(`core.mjs`).
    - 새 화면은 화면 테스트에(엔진 2.46.0): 화면 테스트(`scripts/screens/run.mjs`)가 있는 저장소에서, 새로 생긴 화면(`app/**/page.tsx` 같은 page 파일, `(그룹)` 폴더는 경로에서 뺌)은 `scripts/screens/` 코드에 그 경로가 따옴표 바로 뒤 글자로 있어야 합니다(`'/news'`, `` `/news/${id}` ``처럼 — 테스트가 그 화면을 연다는 뜻). 빠지면 main 대상은 실패, 스텝 PR은 경고입니다. 원래부터 빠진 화면은 안내(ℹ️)만 하고 `check-projects` U3가 WARN으로 알립니다. 테스트로 열 수 없는 화면은 `impact-map.json`의 `screensSkipRoutes`(예 `"/admin/**"`)에 두거나, 그 page 파일을 만든 커밋에 `Screens-Impact: none - 이유`. 화면 테스트가 없는 화면 프로젝트는 U3가 "화면 테스트 없음"으로 알립니다. 화면 테스트가 있으면 package.json에 `screens` 스크립트(`scripts/screens/run.mjs`를 부름)도 있어야 합니다 — CI `screens` 잡이 `npm run screens`로 부르므로, 없으면 doc-sync가 스텝 PR에서도 막고 매일 점검 U3가 FAIL로 알립니다.
    - 문서 속 테스트 개수(엔진 2.105.0): `docs/ORCH_MANUAL.md`·`docs/PM_HANDOFF.md`에 "`이름.test` N개"(백틱 바로 뒤 개수)로 적은 수가 그 테스트 파일(추적 파일 중 하나로 정해질 때만)의 실제 `test(`·`it(` 수와 다르면, **이번 변경에서 바뀐 줄이면 실패**(스텝 PR도), 원래부터 다른 줄은 ℹ️ 안내만(옛 기록은 그때 숫자), 비교 기준이 없으면 ⚠️예요. 이번에 더한 수는 "N개 추가"(또는 "N개 더")로 쓰면 세지 않아요. 근거: 허브 #662(매뉴얼에 5개라 썼는데 실제 17개, 검수 FAIL 5.2분). 재발 방지: `doc-sync.test`(개수 읽기·파일 찾기·바뀐 줄만 실패·CLI).

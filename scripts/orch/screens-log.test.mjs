@@ -89,7 +89,7 @@ test("2.181.0 [버그] 허브 로그 찍기도 한도를 넘는 긴 사진(패�
   assert.ok(readPng(decode(text).get("patch-notes-390.png")).height < 3000);
 });
 
-test("2.228.0 [겹침] 사진을 로그에 찍는 도구는 한 벌(허브 사본이 따로 고쳐지며 순서가 달라졌음)", () => {
+test("2.231.0 [겹침] 사진을 로그에 찍는 도구는 한 벌(허브 사본이 따로 고쳐지며 순서가 달라졌음)", () => {
   const root = path.join(import.meta.dirname, "..");
   const makers = fs.readdirSync(root, { recursive: true }).map((f) => String(f).replaceAll("\\", "/")).filter((f) => /\.mjs$/.test(f) && !/\.test\.mjs$/.test(f) && !f.includes("node_modules/") && /SHOT-BEGIN/.test(fs.readFileSync(path.join(root, f), "utf8")));
   assert.deepEqual(makers, ["orch/screens-log.mjs"], "사진을 로그 글로 바꾸는 파일은 하나");

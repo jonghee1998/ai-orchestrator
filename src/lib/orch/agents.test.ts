@@ -67,6 +67,40 @@ test("pickModel/resolveModel match scripts/orch/core.mjs", async () => {
   }
 });
 
+test("pickModel: 스텝 모델·계획 모델·경로·제목·고치기 횟수의 모든 조합이 엔진과 같다", async () => {
+  const eng = await core();
+  const NOTE = "배포 패치노트", LOGIN = "로그인 정리";   // 둘 다 위험한 제목: 경로가 모두 코드가 아니면 가벼운 일
+  const kinds: { title: string; paths?: string[] }[] = [
+    { title: "버튼 색 변경" }, { title: "버튼 색 변경", paths: ["src/lib/ui.ts"] }, { title: "버튼", paths: ["src/lib/auth/a.ts"] },
+    { title: LOGIN }, { title: LOGIN, paths: [] },
+    ...["src/lib/patchnotes.ts", "src/lib/patchnotes.js", "patchnotes.mjs", "src/lib/patchnotes.tsx", "src/lib/my-patchnotes.ts"].map((p) => ({ title: NOTE, paths: [p] })),
+    ...["spec/foo.spec.ts", "e2e/a.ts", "spec/auth/helper.ts", "src/Spec/login.ts", "./spec/a.ts", "tests/auth/a.py", "src\\spec\\auth.ts", "src/__tests__/db/a.json",
+      "src/a.test.cjs", "src/auth.test.py", "src/auth.spec.py", "src/test_auth.py", "src\\test_a.py", "auth_test.py",
+      "docs/login.html", "docs\\login.html", "README.md", "scripts/screens/run.mjs",
+      "src/inspect/a.ts", "src/special/a.ts", "src/latest.ts", "contest/a.js", "spec.ts"].map((p) => ({ title: LOGIN, paths: [p] })),
+    { title: "버튼", paths: ["spec/a.ts", "src/lib/auth/x.ts"] }, { title: NOTE, paths: ["src/lib/patchnotes.ts", "src/lib/ui.ts"] },
+  ];
+  const seen = new Set<string>();
+  for (const stepModel of [undefined, "sonnet", "opus"]) for (const planModel of [undefined, "sonnet", "opus", "fable"]) for (const k of kinds) for (const retries of [0, 1, 2, 3]) for (const id of [1, 9]) {
+    const plan = { ...(planModel ? { model: planModel } : {}), steps: [{ id: 1, task: "x", ...k, ...(stepModel ? { model: stepModel } : {}) }] };
+    const r = run({ planModel: planModel ?? null, steps: [step(1, { title: k.title, model: stepModel ?? null, paths: k.paths ?? null })] });
+    const want = eng.pickModel(plan, id, retries).model;
+    assert.equal(pickModel(r, id, retries), want, JSON.stringify({ stepModel, planModel, ...k, retries, id }));
+    seen.add(want);
+  }
+  assert.deepEqual([...seen].sort(), ["fable", "opus", "sonnet"]);
+});
+
+test("pickModel: 첫 고치기에는 계획 모델을 쓰지 않는다", () => {
+  const pick = (planModel: string, title: string, model: string | null = null) => [0, 1, 2, 3].map((n) => pickModel(run({ planModel, steps: [step(1, { title, model })] }), 1, n));
+  assert.deepEqual(pick("opus", "버튼 색 변경"), ["opus", "sonnet", "opus", "opus"]);
+  assert.deepEqual(pick("fable", "버튼 색 변경"), ["fable", "sonnet", "fable", "fable"], "2회부터는 다시 계획 모델");
+  assert.deepEqual(pick("sonnet", "로그인 수정"),["sonnet", "opus", "opus", "opus"]);
+  assert.deepEqual(pick("sonnet", "버튼 색 변경", "opus"), ["opus", "opus", "opus", "opus"], "스텝 모델은 첫 고치기에도 그대로");
+  const rows = activeAgents([run({ status: "fixing", retries: 1, planModel: "opus" })], { "o/a": sw() });
+  assert.deepEqual([row(rows, "sonnet").items.length, row(rows, "opus").items.length], [1, 0]);
+});
+
 test("Fable resolveModel matches engine string for string", async () => {
   const eng = await core();
   const sets = [sw(), sw({ fable: false }), sw({ fable: false, opus: false }), sw({ fable: false, opus: false, sonnet: false }), sw({ fable: false, sonnet: false })];

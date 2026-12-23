@@ -99,7 +99,7 @@ export const shownLines = (f, lines) => (isChangePath(f) ? (lines ?? []).filter(
 function gitHas(git, ref, f) { try { git("cat-file", "-e", `${ref}:${f}`); return true; } catch { return false; } }
 
 /**
- * 2.228.0: 있던 시험 파일의 맨 끝에 새 시험을 붙인 것. 동시에 열린 PR들이 모두 같은 자리에 붙여 하나가 합쳐질 때마다 나머지가 충돌했다
+ * 2.231.0: 있던 시험 파일의 맨 끝에 새 시험을 붙인 것. 동시에 열린 PR들이 모두 같은 자리에 붙여 하나가 합쳐질 때마다 나머지가 충돌했다
  * (12-24 하룻밤에 엔진 PR 셋이 flow.test.mjs 끝에서 네 번 충돌, 그때마다 CI·검수를 다시 돎). 관련 시험 옆이나 새 파일에 두면 안 부딪힌다.
  * @param diff git diff -U0 글자, @param baseLines 기준 판의 줄 수
  */
@@ -160,7 +160,7 @@ export function runPreflight({ cwd = process.cwd(), base = "origin/main", run = 
   const orchFiles = orchWorkFiles(changed);
   if (orchFiles.length) fail(`작업 파일 커밋 ${orchFiles.length}개`, [`❌ 작업 파일이 커밋에 들어감: ${orchFiles.slice(0, 5).join(", ")} — \`git rm --cached\`로 빼고 .gitignore에 \`.orch/\`를 넣기`]);
 
-  // 2.228.0: 시험을 파일 끝에 붙였으면 알려 준다(막지는 않음)
+  // 2.231.0: 시험을 파일 끝에 붙였으면 알려 준다(막지는 않음)
   const tails = changed.filter(isTestFile).filter((f) => {
     try { return appendsAtEnd(git("diff", "-U0", "--no-renames", mb, "HEAD", "--", f), git("show", `${mb}:${f}`).split("\n").length); } catch { return false; }   // 새 파일은 기준에 없음
   });
