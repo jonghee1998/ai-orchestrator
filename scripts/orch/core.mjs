@@ -700,7 +700,7 @@ export const codexMemoWhy = (label) => (/^Codex 로그인/.test(String(label?.de
  */
 export const codexLoginMissing = (summary) => /Codex 로그인 (?:없음|복호화 실패)/.test(String(summary ?? ""));
 /**
- * 2.145.0 Claude 한도 메모: 계획이 Claude 사용량 한도로 멈추면(구현·수정·재검수·단계 검수 대기) 저장소 라벨 `orch:claude-limit`의
+ * 2.145.0 Claude 한도 메모: Claude를 부른 단계가 사용량 한도로 끝나면(2.241.0부터 모든 단계 — weekly-record.mjs recordLimit, 대기에 들어갈 때는 main.mjs도) 저장소 라벨 `orch:claude-limit`의
  * 설명에 풀리는 시각을 적는다. 허브 지킴이(scripts/keeper.mjs)가 이 메모를 2분마다 읽고, 풀리는 시각 1분 뒤에 그 저장소
  * 순찰을 바로 깨운다. 전에는 다음 정기 깨우기(20분마다)까지 기다려 퀀트 #579가 한도가 풀리고 14분 뒤에 이어졌다(12-20).
  */

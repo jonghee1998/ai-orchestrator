@@ -54,7 +54,7 @@ export async function recordWeek(text, env = process.env, { fetchFn = fetch, now
 /**
  * 2.241.0: Claude를 부른 실행이 사용량 한도로 끝났으면 풀리는 시각을 저장소 라벨에 적는다 — 지킴이가 풀린 1분 뒤 순찰을 깨운다.
  * 전에는 구현·수정·스텝 검수만 적었다(main.mjs rememberClaudeLimit). 그래서 엔진 고침 검수·계획 쓰기가 한도에 걸리면
- * 풀린 뒤에도 다음 정기 순찰(최대 20분)을 기다렸다. 이 메모는 순찰을 깨울 뿐이고, 한도로 끝난 계획 감사·고치기를 언제 다시 부르는지는 G7 규칙 그대로다. 모든 Claude 단계 뒤에 도는 여기 한 곳에서 적으면 새 단계도 빠지지 않는다.
+ * 풀린 뒤에도 다음 정기 순찰(최대 20분)을 기다렸다. 이 메모는 순찰을 깨우고 PM 진단 대기(main.mjs pmSeatWait)에도 쓰인다. 한도로 끝난 계획 감사·고치기를 언제 다시 부르는지는 G7 규칙 그대로다. 모든 Claude 단계 뒤에 도는 여기 한 곳에서 적으면 새 단계도 빠지지 않는다.
  */
 export async function recordLimit(text, env = process.env, { fetchFn = fetch, nowMs = Date.now() } = {}) {
   const until = limitUntil(text, nowMs);
