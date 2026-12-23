@@ -1,22 +1,20 @@
 # 주간 회고 (허브 전용, 아이디어 #419): 매주 일요일 01:00 KST, 등록 프로젝트(docs/projects.json) 전체의 지난 7일 엔진 기록을
 # 역할별로 집계 → Codex 의견 → Claude(PM) 종합으로 병목·개선안 Top 5를 [retro] Issue에 남기고, 근거가 충분한 개선안은 [idea]로 올린다.
-# 읽기 전용(코드 변경 없음). 한도·일시정지로 못 돌면 Issue에 '대기'로 남기고, 해제 시각을 알면 그 시각에(after) 다시 실행,
-# 모르면 3시간마다 점검 실행이 이어 받는다(정기 실행을 GitHub가 건너뛴 경우도 같음). 이미 끝난 주는 바로 끝난다.
+# 읽기 전용(코드 변경 없음). 한도·일시정지로 못 돌면 Issue에 '대기'로 남기고, 3시간마다 도는 점검 실행이
+# 이어 받는다(정기 실행을 GitHub가 건너뛴 경우도 같음). 이미 끝난 주는 바로 끝난다.
+# 2.204.0: 해제 시각까지 잠들어 기다리는 실행(after)을 없앴다 — Codex 주간 한도(6일)를 기다리는 실행이 아래 줄을 계속 잡아
+# 12-19~23 점검 29번이 취소되고, 48시간 유예가 끝난 회고 확정이 30시간 늦었다.
 name: retro
-run-name: "retro${{ inputs.after && format(' (after {0})', inputs.after) || '' }}"
 
 on:
   schedule:
     - cron: "0 16 * * 6"     # 일요일 01:00 KST
     - cron: "41 */3 * * *"   # 놓친 회고·대기 중인 회고 이어 받기 (끝난 주면 바로 종료)
-  workflow_dispatch:
-    inputs:
-      after: { required: false, type: string, description: "이 시각(ISO) 이후에 실행 — 한도 해제 대기용" }
+  workflow_dispatch: {}
 
 permissions: {}
 
-# 회고 Issue 상태를 바꾸는 실행은 한 번에 하나. 한도 해제를 기다리는(after) 실행도 이 줄을 잡고 있으므로 그동안 온 실행은
-# 대기하고(대기 칸 1개, 밀려 취소된 실행은 3시간 점검이 이어 받음), 기다림이 끝나면 차례로 돈다.
+# 회고 Issue 상태를 바꾸는 실행은 한 번에 하나. 기다리며 이 줄을 잡고 있는 실행은 두지 않는다.
 concurrency:
   group: orch-retro
   cancel-in-progress: false
@@ -24,46 +22,26 @@ concurrency:
 jobs:
   prepare:
     runs-on: ubuntu-latest
-    timeout-minutes: 360
+    timeout-minutes: 20
     permissions:
       contents: read
       issues: write
-      actions: write   # re-dispatch itself after a long wait
+      actions: write   # 의견이 안 붙은 [idea]에 idea-review.yml 다시 걸기, 지킴이 기록 읽기
     outputs:
       skip: ${{ steps.prep.outputs.skip }}
       codex: ${{ steps.prep.outputs.codex }}
       claude: ${{ steps.prep.outputs.claude }}
       resynth: ${{ steps.prep.outputs.resynth }}
       claude_args: ${{ steps.prep.outputs.claude_args }}
-      wake: ${{ steps.prep.outputs.wake }}
     steps:
-      - name: Wait until the limit lifts (after)
-        if: inputs.after != ''
-        env:
-          GH_TOKEN: ${{ github.token }}
-          AFTER: ${{ inputs.after }}
-        run: |
-          target=$(date -u -d "$AFTER" +%s) || { echo "bad after: $AFTER"; exit 1; }
-          left=$(( target - $(date -u +%s) + 60 ))
-          chunk=20700   # 5h45m, under the 6h job limit
-          if [ "$left" -gt "$chunk" ]; then
-            sleep "$chunk"
-            gh api -X POST "repos/$GITHUB_REPOSITORY/actions/workflows/retro.yml/dispatches" -f ref=main -f "inputs[after]=$AFTER"
-            echo "STOP=1" >> "$GITHUB_ENV"
-            exit 0
-          fi
-          if [ "$left" -gt 0 ]; then echo "waiting ${left}s"; sleep "$left"; fi
       - uses: actions/checkout@v4
-        if: env.STOP != '1'
         with:
           ref: main
           persist-credentials: false
       - uses: actions/setup-node@v4
-        if: env.STOP != '1'
         with:
           node-version: 22
       - name: Check registered projects (docs, engine version, card link)
-        if: env.STOP != '1'
         continue-on-error: true
         env:
           GITHUB_TOKEN: ${{ github.token }}
@@ -78,7 +56,6 @@ jobs:
           tail -5 "$RUNNER_TEMP/check-projects.txt"
       - name: Decide and collect
         id: prep
-        if: env.STOP != '1'
         run: node scripts/retro.mjs prepare
         env:
           GITHUB_TOKEN: ${{ github.token }}
@@ -89,14 +66,8 @@ jobs:
           ORCH_FABLE: ${{ vars.ORCH_FABLE }}
           ORCH_CODEX: ${{ vars.ORCH_CODEX }}
           ORCH_PAUSED: ${{ vars.ORCH_PAUSED }}
-      - name: Schedule a run when the limit lifts
-        if: env.STOP != '1' && steps.prep.outputs.wake != ''
-        env:
-          GH_TOKEN: ${{ github.token }}
-          WAKE: ${{ steps.prep.outputs.wake }}
-        run: gh api -X POST "repos/$GITHUB_REPOSITORY/actions/workflows/retro.yml/dispatches" -f ref=main -f "inputs[after]=$WAKE"
       - uses: actions/upload-artifact@v4
-        if: env.STOP != '1' && steps.prep.outputs.skip == 'false'
+        if: steps.prep.outputs.skip == 'false'
         with:
           name: retro-data
           path: |
@@ -217,7 +188,6 @@ jobs:
     permissions:
       contents: read
       issues: write
-      actions: write   # dispatch retro.yml again after a Claude limit
       id-token: write  # claude-code-action
     steps:
       - uses: actions/checkout@v4
@@ -298,9 +268,3 @@ jobs:
           CODEX_NOTE: ${{ needs.codex.outputs.note }}
           CLAUDE_LIMIT_UNTIL: ${{ steps.limit.outputs.until }}
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
-      - name: Run again when the Claude limit lifts
-        if: always() && steps.pub.outputs.wake != ''
-        env:
-          GH_TOKEN: ${{ github.token }}
-          WAKE: ${{ steps.pub.outputs.wake }}
-        run: gh api -X POST "repos/$GITHUB_REPOSITORY/actions/workflows/retro.yml/dispatches" -f ref=main -f "inputs[after]=$WAKE"
