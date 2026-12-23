@@ -105,24 +105,17 @@ export function screensSkipReads(dir, screensDir = "scripts/screens") {
 }
 
 /**
- * U4 데이터 테스트 나누기 (엔진 2.101.0): lightTestPaths(화면만, 데이터 테스트 건너뜀)가 데이터를 덮지 않는지.
- * ① 목록이 데이터 파일(data-files.mjs 한 규칙: 엔진 기본 + dataPaths + heavyTestPaths, 2.151.0)에 걸리는 추적 파일을 덮음 ② 데이터 테스트(.py)가 글자로 읽는 화면 경로 파일이 있는데
- * ci.yml이 그 테스트만 돌리는 outputs.tests를 안 씀(퀀트 test_checks.py가 docs/PM_HANDOFF.md 문구를 확인) ③ 목록만 있고 ci.yml이 판단을 안 씀.
- * ④ (2.102.0) 고른 파이썬 테스트를 돌리면서 requirements 전체를 설치(light-pytest.mjs 안 씀) → 가벼운 검사가 설치에 45~50초(퀀트 #542~#544) — warn.
- * ⑤ (2.130.0) 데이터만 기준 모드가 꺼졌거나 못 켜지면(목록을 못 만듦) — warn.
- * @returns {{ light: string[], bad: string[], warn: string[], ciUses: boolean, refs: number, dataOnly: "on"|"off" } | null} 목록이 없으면 null
- */
-/**
  * D5(2.225.0): impact-map 규칙 중 지금 파일에 하나도 안 걸리는 경로. 폴더를 옮기거나 이름을 바꾸면 규칙이 말없이 죽는다
  * (12-24 ai-teaching: lib/auth*.ts를 lib/auth/로 나눈 뒤 '지원 AI' 규칙은 통째로, 두 규칙은 일부가 아무 파일도 안 봄).
- * must는 하나라도 맞는 파일이 있으면 되므로 모두 없을 때만 말한다.
+ * except에 걸리는 파일은 규칙이 안 보므로(doc-sync.impactViolations) 빼고 센다. must는 하나라도 맞는 파일이 있으면 되므로 모두 없을 때만 말한다.
  * @returns {string[]} 사람이 읽는 줄
  */
 export function deadRules(files, map) {
-  const none = (globs) => (Array.isArray(globs) ? globs : []).filter((g) => typeof g === "string" && g && !files.some((f) => globRe(g).test(f)));
+  const globs = (v) => (Array.isArray(v) ? v : []).filter((g) => typeof g === "string" && g);
+  const none = (v, except = []) => { const skip = globs(except).map(globRe); return globs(v).filter((g) => !files.some((f) => globRe(g).test(f) && !skip.some((x) => x.test(f)))); };
   const out = [];
   for (const r of Array.isArray(map?.rules) ? map.rules : []) {
-    const when = none(r?.when), must = none(r?.must), total = (r?.when ?? []).length;
+    const when = none(r?.when, r?.except), must = none(r?.must), total = (r?.when ?? []).length;
     if (when.length) out.push(`규칙 '${r.id}' ${when.length === total ? "전체가 아무 파일에도 안 걸림" : "일부가 안 걸림"}: ${when.join(", ")}`);
     if (must.length && must.length === r.must.length) out.push(`규칙 '${r.id}'의 문서가 모두 없음: ${must.join(", ")}`);
   }
@@ -130,6 +123,14 @@ export function deadRules(files, map) {
   return out;
 }
 
+/**
+ * U4 데이터 테스트 나누기 (엔진 2.101.0): lightTestPaths(화면만, 데이터 테스트 건너뜀)가 데이터를 덮지 않는지.
+ * ① 목록이 데이터 파일(data-files.mjs 한 규칙: 엔진 기본 + dataPaths + heavyTestPaths, 2.151.0)에 걸리는 추적 파일을 덮음 ② 데이터 테스트(.py)가 글자로 읽는 화면 경로 파일이 있는데
+ * ci.yml이 그 테스트만 돌리는 outputs.tests를 안 씀(퀀트 test_checks.py가 docs/PM_HANDOFF.md 문구를 확인) ③ 목록만 있고 ci.yml이 판단을 안 씀.
+ * ④ (2.102.0) 고른 파이썬 테스트를 돌리면서 requirements 전체를 설치(light-pytest.mjs 안 씀) → 가벼운 검사가 설치에 45~50초(퀀트 #542~#544) — warn.
+ * ⑤ (2.130.0) 데이터만 기준 모드가 꺼졌거나 못 켜지면(목록을 못 만듦) — warn.
+ * @returns {{ light: string[], bad: string[], warn: string[], ciUses: boolean, refs: number, dataOnly: "on"|"off" } | null} 목록이 없으면 null
+ */
 export function lightTestProblems(dir, files = trackedFiles(dir)) {
   let map = {};
   try { map = JSON.parse(read(path.join(dir, "docs/impact-map.json"))); } catch { return null; }

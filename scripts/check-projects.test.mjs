@@ -79,6 +79,7 @@ test("2.225.0 [경로·없음·빈 값] D5 규칙 경로: 옮기거나 이름을
   assert.deepEqual(deadRules(files, rule(["lib/auth/**"], ["docs/A.md", "docs/B.md"])), [], "문서는 하나만 있어도 됨");
   assert.match(deadRules(files, rule(["lib/auth/**"], ["docs/B.md"]))[0], /문서가 모두 없음/);
   assert.match(deadRules(files, { uiPaths: ["components/**"] })[0], /uiPaths/);
+  assert.match(deadRules([...files, "lib/old/a.test.ts"], { rules: [{ id: "본", when: ["lib/old/**"], except: ["**/*.test.ts"], must: ["docs/A.md"] }] })[0], /전체가 아무 파일에도 안 걸림: lib\/old/, "시험 파일만 남은 옛 폴더(except)는 안 걸린 것");
   for (const none of [null, {}, { rules: null }, { rules: [{}] }, { rules: [{ id: "x", when: [], must: [] }] }]) assert.deepEqual(deadRules(files, none), []);
   const d = makeProject();
   fs.writeFileSync(path.join(d, "docs/impact-map.json"), JSON.stringify({ envDoc: "docs/ORCH_MANUAL.md", ...rule(["gone/**"], ["docs/ORCH_MANUAL.md"]) }));
