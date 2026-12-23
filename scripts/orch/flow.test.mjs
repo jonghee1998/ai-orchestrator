@@ -4887,6 +4887,47 @@ test("2.215.0 [순서] 확인을 부탁한 뒤 사진이 늦게 올라와 같다
   }
 });
 
+test("2.215.0 [순서] 고치기 전 사진은 있는데 이 PR 사진이 아직 안 올라왔으면 부탁부터 보내지 않고 기다렸다가, 올라오면 바로 넘어가고 5분이 지나면 지금처럼 물음", async () => {
+  closeOthers();
+  db.screensRun = true;
+  db.impactMap = { uiPaths: ["src/**"] };
+  db.finalSha = null; db.compareCommits = null; db.mergeBase = "ba5e".repeat(10);
+  const idx = (sha) => ({ schema: 1, sha, covers: ["src/text.mjs"], files: [{ name: "home-390.png", route: "home", pixels: "a".repeat(64) }], skipped: [] });
+  db.shotIndex = { [`main/${db.mergeBase.slice(0, 7)}`]: idx(db.mergeBase) };
+  const asks = (n) => db.comments[n].filter((c) => /화면 시안 확인 필요/.test(c.body)).length;
+  try {
+    for (const [tag, comes] of [["c7", true], ["c8", false]]) {
+      const issue = db.newIssue(plan(1)), n = issue.number, s = tag.repeat(20);
+      await fire("issues", { action: "labeled", label: { name: "orch:go" }, sender: { login: "o" }, issue });
+      db.refs[C.stepBranch(n, 1)] = s;
+      await publish(n, "implement", 1);
+      ciPass(s);
+      await codexSays(state(n).pr, s, "completed", false);
+      const final = db.issues[state(n).finalPr];
+      db.prFiles = { [final.number]: [{ filename: "src/text.mjs", status: "modified", patch: "@@ -1 +1 @@\n-a\n+b" }] };
+      ciPass(final.head.sha);
+      await ciDone(final.number);
+      await ciDone(final.number);
+      assert.ok(!final.merged_at);
+      assert.equal(asks(n), 0, "부탁부터 보내지 않음");
+      assert.equal(state(n).screenWait?.sha, final.head.sha);
+      if (comes) {
+        db.shotIndex[`pr-${final.number}/${final.head.sha.slice(0, 7)}`] = idx(final.head.sha);
+        await ciDone(final.number);
+        assert.ok(final.merged_at, "올라오면 바로 넘어감");
+        assert.equal(asks(n), 0);
+      } else {
+        db.issues[n].body = db.issues[n].body.replace(C.stateMarker(state(n)), C.stateMarker({ ...state(n), screenWait: { sha: final.head.sha, at: new Date(Date.now() - 6 * 60000).toISOString() } }));
+        await ciDone(final.number);
+        assert.ok(!final.merged_at);
+        assert.equal(asks(n), 1, "사진이 끝내 없으면 지금처럼 물음");
+      }
+    }
+  } finally {
+    db.screensRun = false; db.impactMap = null; db.shotIndex = null; db.mergeBase = null; db.prFiles = null;
+  }
+});
+
 test("2.141.0 화면 밖 파일만 바뀐 계획은 화면 시안을 묻지 않고 지금처럼 반영", async () => {
   closeOthers();
   db.screensRun = true;

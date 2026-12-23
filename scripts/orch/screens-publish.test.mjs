@@ -461,3 +461,21 @@ test("2.215.0 [경계] main 묶음 정리: 기한이 딱 된 것·지난 것, �
   assert.deepEqual(plan.keep.map((x) => x.dir).sort(), ["main/1111111", "main/aaaaaaa"]);
   for (const x of entries.slice(1)) assert.ok(plan.drop.includes(x.dir), `${x.dir} 지움`);
 });
+
+test("2.215.0 크기 한도로 못 올린 사진은 지문을 남기고(비교용), 다른 까닭으로 빠진 사진은 남기지 않음", () => {
+  const px = "a".repeat(64), entries = [{ name: "a-390.png", pixels: px }, { name: "b-390.png", pixels: px }, { name: "c-390.png", pixels: null }];
+  const sk = P.withSkippedPixels([{ name: "a-390.png", reason: "전체 크기 한도(1바이트)" }, { name: "b-390.png", reason: "PNG 아님" }, { name: "c-390.png", reason: "장 수 한도(1장)" }], entries);
+  assert.deepEqual(sk.map((x) => x.pixels ?? null), [px, null, null]);
+  const idx = P.buildIndex({ repo: "o/r", pr: 3, sha: SHA, publishedAt: "2026-12-23T00:00:00.000Z", files: [], skipped: [...sk, { name: "d-390.png", reason: "x", pixels: "nope" }] });
+  assert.deepEqual(idx.skipped.map((x) => x.pixels ?? null), [px, null, null, null]);
+});
+
+test("2.215.0 워크플로: 사진을 올린 뒤 최종 PR만 다시 판정 — 쓰기 권한은 사진을 만지지 않는 따로 둔 잡에만", () => {
+  const j = job("screens-wake");
+  assert.match(j, /needs: screens-publish/);
+  assert.match(j, /startsWith\(github\.event\.workflow_run\.head_branch, 'orch\/run-'\)/, "스텝 PR·다른 PR은 깨우지 않음");
+  assert.match(j, /pull_requests\[0\]\.number/, "번호가 없으면 전체 순찰을 부르지 않음");
+  assert.match(j, /gh workflow run orchestrator\.yml/);
+  assert.doesNotMatch(j, /BOT_PAT|download-artifact|node /);
+  assert.deepEqual(/\n    permissions:\n((?:      .*\n)+)/.exec(j + "\n")[1].trim(), "actions: write");
+});

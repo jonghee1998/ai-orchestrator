@@ -5,7 +5,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { execFileSync } from "node:child_process";
-import { photoPages, importsOf, reachable } from "./screen-covers.mjs";
+import { photoPages, importsOf, reachable, phoneHiddenClasses, hidesOnPhone, coversIn } from "./screen-covers.mjs";
 import { coversAt } from "./screens-publish.mjs";
 
 test("2.215.0 photoPages: 사진 이름과 딱 맞는 화면만 — admin-users 사진은 /admin이 아님, 고정 화면의 상태 사진은 동적 화면으로 세지 않음", () => {
@@ -26,6 +26,7 @@ test("2.215.0 photoPages: 사진 이름과 딱 맞는 화면만 — admin-users 
 
 test("2.215.0 importsOf·reachable: 실제로 가져다 쓰는 것만(import type·모아 내보내기·주석 제외)", () => {
   assert.deepEqual(importsOf(`import type { A } from './A';\nimport { B, type T } from "@/components/B";\nimport './s.css';\n// import { X } from './X';\n/* import Y from './Y' */\nexport { Z } from './Z';\nimport {\n  C,\n  D,\n} from '../C';\nconst L = dynamic(() => import('./L'));`), ["@/components/B", "./s.css", "../C", "./L"]);
+  assert.deepEqual(importsOf("import { type A, type B } from './M';\nimport { type C, D } from './N';\nimport E, { type F } from './O';"), ["./N", "./O"], "모두 타입이면 뺌");
   const src = {
     "app/page.tsx": "import { Card } from '@/components/Card';\nimport { All } from '@/components';",
     "components/Card.tsx": "import { Icon } from './Icon';\nimport './Card.css';\nimport React from 'react';",
@@ -48,5 +49,20 @@ test("2.215.0 coversAt: 커밋을 얕게 받아 목록을 만들고, 못 받으�
   assert.deepEqual(coversAt({ ...opt, sha, routes: ["home", "home"] }), ["app/page.tsx", "components/A.tsx"]);
   assert.deepEqual(coversAt({ ...opt, sha, routes: ["lesson"] }), ["app/learn/[id]/page.tsx", "components/B.tsx"]);
   assert.deepEqual(coversAt({ ...opt, sha: "0".repeat(40), routes: ["home"] }), []);
+  fs.rmSync(dir, { recursive: true, force: true });
+});
+
+test("2.215.0 폰에서 숨기는 부분이 든 파일은 뺌: css의 max-width 숨김·min-width에서만 보임·hidden md:block — 사진(폰 폭)이 늘 같으므로", () => {
+  const css = ["/* .c{display:none} */ .a{color:red} @media (max-width: 1023px) { .side .pill, .nav { display: none } .ok { display:block } }",
+    ".wide{display:none} @media (min-width: 900px){ .wide{ display:flex } } .gone{display:none} @media (width >= 900px){ .gone { color: red } }"];
+  assert.deepEqual([...phoneHiddenClasses(css)].sort(), ["nav", "pill", "wide"]);
+  assert.deepEqual([...phoneHiddenClasses(["@media (max-width:1px){.x{display:none", null, "}}}{"])], [], "깨진 css도 멈추지 않음");
+  const h = new Set(["pill"]);
+  for (const t of ['<a className="pill big">', "const c = 'pill';", '<div className="hidden md:block">', "`hidden lg:flex`", '<i className="max-md:hidden">', '<i className="hidden min-[900px]:grid">']) assert.equal(hidesOnPhone(t, h), true, t);
+  for (const t of ['<a className="pillow">', "// 'pill'", '<div className="md:block">', '<div className="hidden">', '<div className="md:hidden">', "", null]) assert.equal(hidesOnPhone(t, h), false, String(t));
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "cov-"));
+  const files = { "app/page.tsx": "import { P } from './P'; import { Q } from './Q'; import './g.css';", "app/P.tsx": "<a className='pill'>", "app/Q.tsx": "<a className='q'>", "app/g.css": "@media (max-width:900px){.pill{display:none}}" };
+  for (const [f, t] of Object.entries(files)) { fs.mkdirSync(path.dirname(path.join(dir, f)), { recursive: true }); fs.writeFileSync(path.join(dir, f), t); }
+  assert.deepEqual(coversIn(dir, Object.keys(files), ["home"]), ["app/Q.tsx", "app/g.css", "app/page.tsx"]);
   fs.rmSync(dir, { recursive: true, force: true });
 });

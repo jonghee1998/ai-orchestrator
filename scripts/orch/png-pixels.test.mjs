@@ -44,3 +44,11 @@ test("2.215.0 형식 밖·깨진 사진은 null(같다고 보지 않음)", () =>
   assert.equal(pixelDigest(ok.subarray(0, ok.length - 20)), null, "잘린 파일");
   assert.equal(pixelDigest(null), null);
 });
+
+test("2.215.0 [빈 값] 한 색뿐인 사진(아직 안 그려진 화면)은 flat으로 알림, 한 점이라도 다르면 아님", () => {
+  const white = rowsOf(4, 3, () => [255, 255, 255, 255]);
+  assert.equal(pixelDigest(png(white)).flat, true);
+  white[2][12] = 254;
+  assert.equal(pixelDigest(png(white)).flat, false);
+  assert.equal(pixelDigest(png(rowsOf(4, 3))).flat, false);
+});
