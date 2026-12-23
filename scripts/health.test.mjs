@@ -1907,3 +1907,19 @@ test("2.198.0 [시간] 사진 확인만 기다리는 계획은 바로 빨강(부
   const q2 = nextState(q1, "red", decideNotify(q1, "red", day + 1800e3, o, 0), day + 1800e3, o, ["o/q"], 0);
   assert.equal(decideNotify(q2, "red", day + 3600e3, [...k, ...o], 0), null);
 });
+
+test("2.218.0 [경로·없음·되풀이] Codex 로그인이 풀리면 허브 줄이 빨강이 되어 주인을 한 번 부르고, 못 읽거나 정상이면 그대로", async () => {
+  const { readCodexLogin, addCodexLogin } = await import("./health.mjs"), { writeMarker } = await import("./orch/markers.mjs");
+  const gh = (body) => ({ get: async () => { if (body instanceof Error) throw body; return body == null ? [] : [{ number: 1, body }]; } });
+  const mark = (codex) => `글\n${writeMarker("usage", { codex })}`;
+  assert.equal(await readCodexLogin(gh(mark({ needsLogin: true })), "o/h"), true); assert.equal(await readCodexLogin(gh(mark({ needsLogin: false })), "o/h"), false);
+  assert.equal(await readCodexLogin(gh("표식 없음"), "o/h"), false); for (const x of [null, new Error("502")]) assert.equal(await readCodexLogin(gh(x), "o/h"), null);
+  const now = Date.parse("2026-12-23T03:00:00Z"), res = () => [judgeRepo({ repo: "o/h", patrol: 72, patrolRecent: 18 }), judgeRepo({ repo: "o/a", patrol: 72, patrolRecent: 18 })];
+  for (const no of [false, null]) assert.deepEqual(addCodexLogin(res(), no, "o/h"), res());
+  assert.deepEqual(addCodexLogin([res()[1]], true, "o/h"), [res()[1]], "허브 줄이 없으면 그대로");
+  const hub = addCodexLogin(res(), true, "o/h")[0]; assert.equal(hub.level, "red"); assert.match(hub.items.at(-1).text, /actions\/workflows\/codex-login\.yml/);
+  let issue = null; const told = [];
+  const w = { all: async () => (issue ? [issue] : []), post: async (p, b) => { if (/comments$/.test(p)) told.push(b.body); if (/issues$/.test(p)) return (issue = { number: 1, state: "open", ...b }); return {}; }, patch: async (p, b) => Object.assign(issue, b) };
+  for (const t of [0, 3]) await publish(w, "o/h", addCodexLogin(res(), true, "o/h"), now + t * 3600_000, () => {});
+  assert.equal(told.length, 1, "같은 날 되풀이하지 않음"); assert.match(told[0], /Codex 로그인이 풀림/);
+});

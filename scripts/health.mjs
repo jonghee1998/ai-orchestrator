@@ -597,6 +597,21 @@ export async function readPauses(gh, hubRepo, sinceIso) {
   catch (e) { console.log(`[health] 일시정지 기록 읽기 실패: ${e?.status ?? "오류"}`); return []; }
 }
 
+/** 2.218.0: 사용량 기록(orch:usage Issue)이 본 Codex 로그인 — true면 풀림, 못 읽으면 null. */
+export async function readCodexLogin(gh, hubRepo) {
+  const list = await gh.get(`/repos/${hubRepo}/issues?labels=${encodeURIComponent("orch:usage")}&state=open&per_page=5`).catch(() => null);
+  const issue = (list ?? []).find((i) => !i.pull_request);
+  return issue ? readMarker(issue.body, "usage")?.codex?.needsLogin === true : null;
+}
+/** Codex 로그인이 풀리면 검수마다 Codex를 먼저 불러 실패하는데 상황판에만 작게 나왔다. 사람만 할 수 있으므로 허브 줄에 빨강으로 넣어 주인을 부른다. */
+export function addCodexLogin(results, needsLogin, hubRepo) {
+  const hub = results.find((r) => r.repo === hubRepo);
+  if (!needsLogin || !hub) return results;
+  hub.items.push({ level: "red", key: "codex-login", text: `Codex 로그인이 풀림 — [codex-login](https://github.com/${hubRepo}/actions/workflows/codex-login.yml)을 Run workflow로 돌리고, 사용량 Issue에 올라오는 코드로 승인해 주세요(폰에서 됨)` });
+  hub.level = "red";
+  return results;
+}
+
 async function main() {
   const env = process.env;
   const hubRepo = env.GITHUB_REPOSITORY;
@@ -612,6 +627,7 @@ async function main() {
   const spans = await readPauses(gh, hubRepo, new Date(now - 2 * DAY).toISOString());
   const results = [];
   for (const r of repos) results.push(await checkRepo(gh, r, now, { hub: r === hubRepo, paused, spans, callers: ownDrift ? callers : null, envDir: clones[r] ?? null }));
+  addCodexLogin(results, await readCodexLogin(gh, hubRepo), hubRepo);
   for (const r of results) for (const i of r.items) console.log(`${i.level === "red" ? "::error::" : i.level === "yellow" ? "::warning::" : ""}${r.repo}: ${i.text}`);
   await publish(gh, hubRepo, results, now);
 }

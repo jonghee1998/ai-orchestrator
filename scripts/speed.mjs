@@ -433,11 +433,11 @@ export function prevTokenTotals(comments) {
 }
 
 /** 날마다 쌓는 댓글: 표 + 기계용 한 줄(다음에 같은 방법으로 비교). */
-export function dailyComment(sum, plans, range, canary = [], tokens = null, warn = null) {
+export function dailyComment(sum, plans, range, canary = [], tokens = null, warn = null, missed = []) {
   const sit = situationSummary(plans);
   const data = { v: 3, tokens: tokens ? { total: tokens.total, runs: tokens.runs, implOpusShare: tokens.implOpusShare, ...(tokens.partial ? { partial: true } : {}), rows: tokens.rows.map((r) => [r.repo, r.role, r.fam, r.n, r.cost]) } : null, situations: Object.fromEntries(Object.entries(sit.plan).map(([k, by]) => [k, Object.fromEntries(Object.entries(by).map(([r, c]) => [short(r), [c.n, c.med, c.max]]))])), stepKinds: Object.fromEntries(Object.entries(sit.step).map(([k, by]) => [k, Object.fromEntries(Object.entries(by).map(([r, c]) => [short(r), [c.n, c.med, c.max]]))])), since: range.since, until: range.until, repos: Object.fromEntries(Object.entries(sum).map(([r, s]) => [r, { n: s.n, steps: s.steps, fixes: s.fixes, blocks: s.blocks, lostSum: s.lostSum, cols: Object.fromEntries(Object.entries(s.cols).map(([k, c]) => [k, [c.med, c.max, c.n]])) }])) };
   const list = plans.map((p) => `- ${short(p.repo)} #${p.number}: 전체 ${f(p.total)}분 (계획쓰기 ${f(p.write)} · 감사 ${f(p.audit)}${p.queue ? ` · 차례 ${f(p.queue)}` : ""} · 스텝 ${f(p.work)} · 마무리 ${f(p.final)}${p.lost ? ` · 날림 ${f(p.lost)}` : ""}) [${p.situations.join(", ")}]`).join("\n");
-  return `${writeMarker("speed", data)}\n### ⏱ 단계별 시간 ${speedTitleDay(range.until)}\n\n${reportTable(sum, range)}\n\n#### 상황별 (기준: docs/pm/rules.md '속도 상황 기준')\n\n${situationTable(sit)}\n\n${canaryLine(canary)}\n\n#### 토큰 (기준: docs/pm/rules.md '토큰 효율')\n\n${tokens ? tokenTable(tokens, warn) : "- 토큰: 읽지 못함"}\n\n#### 병목 목록 (기준을 넘은 곳 모두, 긴 순서)\n\n${bottleneckList(bottleneckRows(plans))}\n\n<details><summary>계획별</summary>\n\n${list || "- 이 기간에 끝난 계획 없음"}\n</details>`;
+  return `${writeMarker("speed", data)}\n### ⏱ 단계별 시간 ${speedTitleDay(range.until)}\n\n${missed.length ? `⚠️ 못 읽은 저장소가 있어 실제보다 적어요: ${missed.map(short).join(", ")}\n\n` : ""}${reportTable(sum, range)}\n\n#### 상황별 (기준: docs/pm/rules.md '속도 상황 기준')\n\n${situationTable(sit)}\n\n${canaryLine(canary)}\n\n#### 토큰 (기준: docs/pm/rules.md '토큰 효율')\n\n${tokens ? tokenTable(tokens, warn) : "- 토큰: 읽지 못함"}\n\n#### 병목 목록 (기준을 넘은 곳 모두, 긴 순서)\n\n${bottleneckList(bottleneckRows(plans))}\n\n<details><summary>계획별</summary>\n\n${list || "- 이 기간에 끝난 계획 없음"}\n</details>`;
 }
 
 /** 한 저장소의 기간 안 끝난 계획을 읽어 단계 시간으로. gh: client 같은 꼴({ all, get }). */
@@ -589,11 +589,11 @@ async function main() {
   for (const w of windows) await recordWindow({ env, gh, hubRepo, reg, repos, ...w });
 }
 
-async function recordWindow({ env, gh, hubRepo, reg, repos, day, since, until }) {
-  const plans = [];
+export async function recordWindow({ env, gh, hubRepo, reg, repos, day, since, until }) {
+  const plans = [], missed = [];
   for (const r of repos) {
     try { plans.push(...await collectRepo(gh, r, since, until)); }
-    catch (e) { console.log(`::warning::speed: ${r} 읽기 실패 (${e.status ?? e.message})`); }
+    catch (e) { missed.push(r); console.log(`::warning::speed: ${r} 읽기 실패 (${e.status ?? e.message})`); }
   }
   const range = { since: new Date(since).toISOString().slice(0, 16), until: new Date(until).toISOString().slice(0, 16) };
   let canary = [];
@@ -609,7 +609,7 @@ async function recordWindow({ env, gh, hubRepo, reg, repos, day, since, until })
   if (tokens && !tokensOk) tokens.partial = true;   // 못 읽은 저장소가 있음: 표에 적고, 다음 날들의 평소 값에서 뺀다
   let warn = null;
   if (tokens) { try { warn = dayWarning(tokens.total, prevTokenTotals(await previousComments(gh, hubRepo))); } catch (e) { console.log(`::warning::speed: 앞 기록 읽기 실패 (${e.status ?? e.message})`); } }
-  const body = dailyComment(summarize(real), real, range, canary, tokens, warn);
+  const body = dailyComment(summarize(real), real, range, canary, tokens, warn, missed);
   console.log(body);
   if (env.SPEED_DRY !== "1") await publishDaily(gh, hubRepo, body, console.log, Date.now(), day);
 }

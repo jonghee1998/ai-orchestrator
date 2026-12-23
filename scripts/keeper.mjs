@@ -191,7 +191,7 @@ export const isMorningTick = (nowMs) => { const d = kstWall(nowMs); return !!d &
 export function tickActions(n, repos, nowMs = null) {
   const acts = repos.map((repo) => ({ kind: "patrol", repo }));
   acts.push({ kind: "workflow", file: "canary.yml" });
-  if (n % RETRO_EVERY === 0) acts.push({ kind: "workflow", file: "retro.yml" }, { kind: "workflow", file: "health.yml" });   // 2.47.0: 건강검진도 3시간마다
+  if (n % RETRO_EVERY === 0) acts.push({ kind: "workflow", file: "retro.yml" }, { kind: "workflow", file: "health.yml" }, { kind: "workflow", file: "usage.yml" });   // 2.47.0: 건강검진도 3시간마다. 2.218.0: 사용량도 — GitHub이 예약을 빠뜨려 12-20~23에 29번 중 11번만 돌았다
   else if (nowMs != null && isMorningTick(nowMs)) acts.push({ kind: "workflow", file: "health.yml" });   // 2.80.0: 아침 첫 깨우기
   return acts;
 }
@@ -300,6 +300,14 @@ export async function yieldTo(runs, selfId, after, myBlob, codeOf) {
   return null;
 }
 
+/** 2.218.0: 등록부를 깨울 때마다 허브 main에서 다시 읽는다 — 전에는 시작할 때 받은 파일을 끝까지 써서 새 프로젝트가 최대 5시간 40분 뒤에야 순찰을 받았다. 못 읽거나 깨졌으면 앞 것. */
+export async function freshRegistry(hub, last) {
+  try {
+    const reg = JSON.parse(b64(await hub.get("/contents/docs/projects.json?ref=main")));
+    return Array.isArray(reg?.projects) && reg.projects.length ? reg : last;
+  } catch (e) { console.log(`::warning::지킴이: 등록부를 못 읽어 앞 것을 씀 — ${e.message}`); return last; }
+}
+
 async function othersRunning(hub) {
   const out = [];
   for (const status of ["in_progress", "queued"]) {
@@ -324,8 +332,9 @@ async function main() {
   const myText = fs.readFileSync(new URL(import.meta.url), "utf8");
   const woken = new Map();
   const locks = {};   // 2.146.0: 주간 잠금 앞 읽기(깨우기 창을 넘어 이어짐)
+  let registry = JSON.parse(fs.readFileSync("docs/projects.json", "utf8"));
   for (let n = 0; ; n++) {
-    const registry = JSON.parse(fs.readFileSync("docs/projects.json", "utf8"));
+    registry = await freshRegistry(hub, registry);
     const nowMs = Date.now();
     const fails = await tick({ n, registry, bot, hub, nowMs });
     // 2.34.0: 3시간마다(회고 따라잡기와 같은 차례) 프로젝트 호출 파일이 엔진과 같은지 확인.

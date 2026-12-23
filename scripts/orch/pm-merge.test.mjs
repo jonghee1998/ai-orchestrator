@@ -466,3 +466,13 @@ test("2.199.0 [경로] 검수 FAIL 댓글에 '같은 PR에서 고치기' 안내�
   assert.equal(C.parseClaudeReview(body).findings.length, 1);
   assert.ok(!C.claudeReviewComment({ sha: "a".repeat(40), verdict: "PASS", runUrl: "u" }).includes("**다음**"));
 });
+
+test("2.218.0 [실패·되풀이] mergeNow: GitHub이 거절하면 커밋마다 한 번만 PR에 적고, 그사이 새 커밋·일시 오류는 적지 않고 다음에 다시", async () => {
+  const { mergeNow, mergeRefusedMark } = await import("./pm-merge.mjs"), pr = { number: 7, title: "t", head: { sha: "a".repeat(40) } };
+  const run = async (status, comments = [], noteFails = false) => { const sent = []; const rw = { put: async () => { if (status) throw Object.assign(new Error("x"), { status }); }, post: async (p, b) => { if (noteFails) throw new Error("503"); sent.push(b.body); } }; return [await mergeNow(rw, pr, comments, "🏁 반영"), sent]; };
+  const [ok, notes] = await run(0); assert.equal(ok, true); assert.match(notes[0], /🏁 반영/);
+  for (const st of [403, 405, 422]) { const [r, n] = await run(st); assert.equal(r, false); assert.equal(n.length, 1); assert.ok(n[0].startsWith(mergeRefusedMark(pr.head.sha))); }
+  for (const st of [409, 500, 503]) assert.deepEqual(await run(st), [false, []], String(st));
+  assert.deepEqual(await run(405, [{ body: mergeRefusedMark(pr.head.sha) }]), [false, []], "같은 커밋은 한 번"); assert.equal((await run(405, [{ body: mergeRefusedMark("b".repeat(40)) }]))[1].length, 1);
+  assert.deepEqual(await run(0, [], true), [true, []], "합친 뒤 글만 실패하면 합친 것");
+});

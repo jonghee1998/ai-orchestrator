@@ -2,7 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import * as C from "./core.mjs";
-import { memoFix, quotaUntil, syncMemos } from "./codex-memo.mjs";
+import { memoFix, memoRepos, quotaUntil, syncMemos } from "./codex-memo.mjs";
 const { CODEX_FREE_DESC } = C;
 
 const NOW = Date.parse("2026-12-20T00:00:00Z"), OLD = "2026-12-25T01:11:57.000Z", NEW = "2026-12-26T22:17:40.000Z";
@@ -107,4 +107,9 @@ test("2.206.0 [겹침] 다른 모델만의 한도가 찼을 때 메모와 상황
   assert.deepEqual(quotaUntil(quota("other_model"), NOW), { until: null }); assert.equal(codexStatus({ quota: quota("other_model"), nowMs: NOW }).limited, false);
   assert.ok(quotaUntil(quota("codex"), NOW).until); assert.equal(codexStatus({ quota: quota("codex"), nowMs: NOW }).limited, true);
   assert.equal(codexStatus({ quota: null, nowMs: NOW }).limited, false);
+});
+
+test("2.218.0 [빈 값·겹침] memoRepos: 허브·프로젝트에 시험장도 넣고, 겹치거나 빈 것은 뺌", () => {
+  assert.deepEqual(memoRepos({ hub: "o/h", projects: [{ repo: "o/h" }, { repo: "o/a" }, {}], engine: { canaryRepo: "o/s" } }), ["o/h", "o/a", "o/s"]);
+  assert.deepEqual(memoRepos({ projects: [{ repo: "o/a" }] }), ["o/a"]); assert.deepEqual(memoRepos(null), []);
 });

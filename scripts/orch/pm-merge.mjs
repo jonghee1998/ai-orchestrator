@@ -493,13 +493,23 @@ async function run() {
       }
     }
     if (d.action !== "merge" || !rw) continue;
-    try {
-      await rw.put(`/pulls/${pr.number}/merge`, { merge_method: "squash", sha: pr.head.sha, commit_title: `${pr.title} (#${pr.number})` });
-      await rw.post(`/issues/${pr.number}/comments`, { body: `${C.LOG_MARK}\n🏁 PM PR 자동 반영 (${d.reason}).${pfWarn ? `\n⚠️ ${pfWarn}` : ""}` });
-    } catch (e) {
-      console.log(`[pm-merge] #${pr.number} merge failed: ${e.status ?? e.message}`);
-    }
+    await mergeNow(rw, pr, comments, `🏁 PM PR 자동 반영 (${d.reason}).${pfWarn ? `\n⚠️ ${pfWarn}` : ""}`);
   }
+}
+
+export const mergeRefusedMark = (sha) => `<!-- orch-pm-merge-refused:v1 ${sha} -->`;
+/** 반영한다. 2.218.0: GitHub이 거절하면(보호 규칙·권한·합칠 수 없음) 커밋마다 한 번 PR에 적는다 — 전에는 실행 기록에만 남아 PR이 왜 안 합쳐지는지 아무도 몰랐다. */
+export async function mergeNow(rw, pr, comments, note) {
+  try {
+    await rw.put(`/pulls/${pr.number}/merge`, { merge_method: "squash", sha: pr.head.sha, commit_title: `${pr.title} (#${pr.number})` });
+  } catch (e) {
+    console.log(`[pm-merge] #${pr.number} merge failed: ${e.status ?? e.message}`);
+    if (![403, 405, 422].includes(e.status) || !needsNote(comments, mergeRefusedMark(pr.head.sha))) return false;   // 409(그사이 새 커밋)·5xx는 다음 확인이 다시
+    await rw.post(`/issues/${pr.number}/comments`, { body: `${mergeRefusedMark(pr.head.sha)}\n${C.LOG_MARK}\n⚠️ 통과했지만 GitHub이 반영을 거절했어요(${e.status}). 다음 확인 때 다시 해요. 계속되면 main 보호 규칙이나 토큰 권한을 봐야 해요.` }).catch((e2) => console.log(`[pm-merge] #${pr.number} note failed: ${e2.status ?? e2.message}`));
+    return false;
+  }
+  await rw.post(`/issues/${pr.number}/comments`, { body: `${C.LOG_MARK}\n${note}` }).catch((e) => console.log(`[pm-merge] #${pr.number} note failed: ${e.status ?? e.message}`));
+  return true;
 }
 
 if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
