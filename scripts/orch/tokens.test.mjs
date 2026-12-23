@@ -1,7 +1,10 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";
-import { summarizeTokens, formatTokens, modelFamily } from "./tokens.mjs";
+import os from "node:os";
+import path from "node:path";
+import { spawnSync } from "node:child_process";
+import { summarizeTokens, formatTokens, modelFamily, readReport, formatRead } from "./tokens.mjs";
 
 const result = {
   type: "result",
@@ -50,4 +53,55 @@ test("토큰 기록을 남기는 워크플로는 모두 아티팩트로 올림(2
     assert.match(y, /path: \$\{\{ runner\.temp \}\}\/orch-tokens\.json/);
   }
   assert.ok(n >= 9, `토큰 기록 워크플로 ${n}개`);
+});
+
+test("2.195.0 1시간 보관으로 쓴 몫을 따로 적음(기록에 구분이 있을 때만, 전체보다 크지 않게)", () => {
+  const w = (cc) => summarizeTokens("x", [{ ...result, usage: { ...result.usage, cache_creation: cc } }]).cacheWrite1h;
+  assert.equal(w({ ephemeral_5m_input_tokens: 45000, ephemeral_1h_input_tokens: 0 }), 0);
+  assert.equal(w({ ephemeral_1h_input_tokens: 45000 }), 45000);
+  assert.equal(w({ ephemeral_1h_input_tokens: 99000 }), 45000);
+  for (const bad of [undefined, null, {}, { ephemeral_1h_input_tokens: "9" }]) assert.equal(w(bad), undefined);
+});
+
+test("2.195.0 [버그] Claude 단계가 시작 못 해 앞 단계 기록이 남아 있으면 두 번 적지 않음", () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "orch-tok-"));
+  const file = path.join(dir, "claude-execution-output.json"), out = path.join(dir, "out");
+  const run = (role, msgs) => {
+    if (msgs) fs.writeFileSync(file, JSON.stringify(msgs));
+    fs.writeFileSync(out, "");
+    const r = spawnSync(process.execPath, ["scripts/orch/tokens.mjs", role, file], { encoding: "utf8", env: { PATH: process.env.PATH, RUNNER_TEMP: dir, GITHUB_OUTPUT: out, GITHUB_JOB: "work" } });
+    assert.equal(r.status, 0);
+    return { log: r.stdout, artifact: /orch-tokens_[\w-]+/.exec(fs.readFileSync(out, "utf8"))?.[0] ?? "" };
+  };
+  assert.match(run("step-impl", [result]).artifact, /^orch-tokens_step-impl_/);
+  const again = run("step-review", null);
+  assert.equal(again.artifact, "", "같은 기록이면 아티팩트를 안 올림");
+  assert.match(again.log, /앞 단계와 같은 기록/);
+  // 이어 붙인 기록(join): 마지막 실행이 새것이면 적고, 다시 부르면 안 적음
+  const second = { ...result, duration_ms: 1000 };
+  assert.match(run("step-impl", [result, second]).artifact, /_12_1_work_1/);
+  assert.equal(run("step-review", null).artifact, "");
+  assert.equal(run("step-review", []).artifact, "", "빈 기록");
+  fs.rmSync(dir, { recursive: true, force: true });
+});
+
+test("2.195.0 무엇을 읽느라 썼나: 도구 결과 글자 수를 파일·명령 모양별로, 값·밖 경로는 안 남김", () => {
+  const use = (id, name, input, mid = id) => ({ type: "assistant", message: { id: mid, content: [{ type: "tool_use", id, name, input }] } });
+  const res = (id, content) => ({ type: "user", message: { content: [{ type: "tool_result", tool_use_id: id, content }] } });
+  const r = readReport([
+    use("a", "Read", { file_path: "/w/repo/docs/PM.md" }), res("a", "가".repeat(3000)),
+    use("b", "Read", { file_path: "/w/repo/docs/PM.md" }), res("b", [{ type: "text", text: "x".repeat(2000) }, { type: "image" }]),
+    use("c", "Bash", { command: "cat /etc/secret-name | head" }), res("c", "y".repeat(100)),
+    use("d", "Read", { file_path: "/home/user/private.txt" }), res("d", "z"),
+    use("e", "Read", { file_path: "../x/private.txt" }), res("e", "z"),
+    res("없는 호출", "w".repeat(10)), res("a", null),
+    { ...result, permission_denials: [{ tool_name: "Bash", tool_input: { command: "git show HEAD" } }] },
+  ], { cwd: "/w/repo" });
+  assert.equal(r.requests, 5);
+  assert.deepEqual(r.rows[0], { label: "Read docs/PM.md", n: 3, chars: 5000 });
+  const line = formatRead(r);
+  assert.match(line, /요청 5번 · 도구 결과 5천자 · 큰 것: Read docs\/PM\.md 5천자\(3번\), Bash\(cat\|head\[밖 경로\]\) 100자/);
+  assert.match(line, /막힌 호출: Bash\(git show\)/);
+  assert.doesNotMatch(line, /secret|private|\/etc|\/home/);
+  for (const bad of [null, {}, [], [null], [{ type: "user" }]]) assert.equal(formatRead(readReport(bad)), "");
 });

@@ -5,16 +5,26 @@
 //     실행 요약($GITHUB_STEP_SUMMARY)에 표 한 줄, GITHUB_OUTPUT tokens=<한 줄>.
 //   2.90.0: GITHUB_OUTPUT artifact=<이름>와 $RUNNER_TEMP/orch-tokens.json — 워크플로가 아티팩트로 올리고 허브 속도 기록이 모은다.
 // 실패해도 워크플로를 멈추지 않는다(기록용). 프롬프트·응답 내용은 담지 않고 숫자만 쓴다.
+import crypto from "node:crypto";
 import fs from "node:fs";
 import { pathToFileURL } from "node:url";
 import { writeOutput } from "./gh-output.mjs";   // 2.152.0: GitHub 출력 쓰기 한 곳
+import { bashShape, deniedCalls } from "./tools.mjs";
+
+/** 실행 기록의 마지막 result 메시지(한 파일에 이어 붙인 기록이면 가장 늦은 실행). */
+const lastResult = (messages) => (Array.isArray(messages) ? [...messages].reverse().find((m) => m?.type === "result") : undefined);
+
+/** 2.195.0: 이 실행의 지문. 같은 잡에서 앞 Claude 단계가 이미 적은 기록과 같은지 볼 때 쓴다. */
+export const resultKey = (messages) => {
+  const r = lastResult(messages);
+  return r ? crypto.createHash("sha256").update(JSON.stringify(r)).digest("hex") : "";
+};
 
 const num = (v) => (Number.isFinite(v) && v >= 0 ? Math.round(v) : 0);
 
-/** @returns {null | {role: string, models: string[], input: number, output: number, cacheRead: number, cacheWrite: number, turns: number|null, seconds: number|null}} */
+/** @returns {null | {role: string, models: string[], input: number, output: number, cacheRead: number, cacheWrite: number, cacheWrite1h?: number, turns: number|null, seconds: number|null}} */
 export function summarizeTokens(role, messages) {
-  const list = Array.isArray(messages) ? messages : [];
-  const result = [...list].reverse().find((m) => m?.type === "result");
+  const result = lastResult(messages);
   const u = result?.usage;
   if (!u || typeof u !== "object") return null;
   const models = Object.keys(result.modelUsage ?? {}).filter((k) => /^[\w.\-[\]]{1,60}$/.test(k)).slice(0, 4);
@@ -25,6 +35,8 @@ export function summarizeTokens(role, messages) {
     output: num(u.output_tokens),
     cacheRead: num(u.cache_read_input_tokens),
     cacheWrite: num(u.cache_creation_input_tokens),
+    // 2.195.0: 그중 1시간 보관으로 쓴 몫(값이 입력의 2배, 5분 보관은 1.25배). 기록에 구분이 없으면 넣지 않는다.
+    ...(Number.isFinite(u.cache_creation?.ephemeral_1h_input_tokens) ? { cacheWrite1h: Math.min(num(u.cache_creation.ephemeral_1h_input_tokens), num(u.cache_creation_input_tokens)) } : {}),
     turns: Number.isFinite(result.num_turns) ? result.num_turns : null,
     seconds: Number.isFinite(result.duration_ms) ? Math.round(result.duration_ms / 1000) : null,
   };
@@ -43,14 +55,15 @@ export function modelFamily(models) {
 /**
  * 2.90.0: 아티팩트 이름에 숫자를 담아 둔다 — 허브의 매일 속도 기록(scripts/speed.mjs)이 로그를 하나씩 받지 않고
  * 아티팩트 목록 한 번으로 모은다. 이름 형식(바꾸면 speed.parseTokenArtifact도 같이):
- *   orch-tokens_<역할>_<모델묶음>_<입력>_<출력>_<캐시읽기>_<캐시쓰기>_<턴>_<초>_<job>_<시도>
+ *   orch-tokens_<역할>_<모델묶음>_<입력>_<출력>_<캐시읽기>_<캐시쓰기>_<턴>_<초>_<job>_<시도>[_w1h<캐시쓰기 중 1시간 몫>]
+ * 2.195.0: 맨 뒤 w1h — 없는 옛 기록은 모두 1시간 보관이었다(엔진이 5분으로 정하기 전).
  */
 export function artifactName(s, env = {}) {
   if (!s) return "";
   const n = (v) => (Number.isFinite(v) && v >= 0 ? Math.round(v) : 0);
   const job = String(env.GITHUB_JOB ?? "job").replace(/[^\w-]/g, "").slice(0, 30) || "job";
   const attempt = String(env.GITHUB_RUN_ATTEMPT ?? "1").replace(/\D/g, "") || "1";
-  return ["orch-tokens", s.role, modelFamily(s.models), n(s.input), n(s.output), n(s.cacheRead), n(s.cacheWrite), n(s.turns ?? 0), n(s.seconds ?? 0), job, attempt].join("_");
+  return ["orch-tokens", s.role, modelFamily(s.models), n(s.input), n(s.output), n(s.cacheRead), n(s.cacheWrite), n(s.turns ?? 0), n(s.seconds ?? 0), job, attempt, ...(s.cacheWrite1h == null ? [] : [`w1h${n(s.cacheWrite1h)}`])].join("_");
 }
 
 export function formatTokens(s) {
@@ -58,18 +71,75 @@ export function formatTokens(s) {
   return `🔢 토큰(${s.role}${s.models.length ? `, ${s.models.join("·")}` : ""}): 입력 ${k(s.input)} · 출력 ${k(s.output)} · 캐시 읽기 ${k(s.cacheRead)} · 캐시 쓰기 ${k(s.cacheWrite)}${s.turns != null ? ` · 턴 ${s.turns}` : ""}${s.seconds != null ? ` · ${s.seconds}초` : ""}`;
 }
 
+const kc = (n) => (n >= 1000 ? `${Math.round(n / 1000)}천` : String(n));
+
+/**
+ * 2.195.0: 무엇을 읽느라 토큰을 썼나 — 도구 결과 글자 수를 파일·명령 모양별로 모은다(요청마다 다시 보내므로 큰 결과가 곧 비용).
+ * 저장소 안 파일 이름과 명령 모양만 남긴다(내용·값·밖 경로는 안 남김).
+ * @returns {null | {requests: number, chars: number, rows: {label: string, n: number, chars: number}[], denied: string[]}}
+ */
+export function readReport(messages, { cwd = process.cwd() } = {}) {
+  if (!Array.isArray(messages)) return null;
+  const label = new Map(), reqs = new Set(), rows = new Map();
+  let chars = 0;
+  const root = cwd.endsWith("/") ? cwd : `${cwd}/`;
+  const name = (c) => {
+    if (c.name === "Read" && typeof c.input?.file_path === "string") {
+      const f = c.input.file_path;
+      return `Read ${f.startsWith(root) ? f.slice(root.length, root.length + 90) : f.startsWith("/") || f.startsWith("..") ? "(저장소 밖)" : f.slice(0, 90)}`.replace(/[^\p{L}\p{N} _./()[\]@-]/gu, "?");
+    }
+    if (c.name === "Bash") return `Bash(${bashShape(c.input?.command)})`;
+    return String(c.name).replace(/[^\w.-]/g, "").slice(0, 40);
+  };
+  for (const m of messages) {
+    const content = m?.message?.content;
+    if (m?.type === "assistant") { if (m.message?.id) reqs.add(m.message.id); if (Array.isArray(content)) for (const c of content) if (c?.type === "tool_use" && c.id) label.set(c.id, name(c)); }
+    if (m?.type !== "user" || !Array.isArray(content)) continue;
+    for (const c of content) {
+      if (c?.type !== "tool_result") continue;
+      const text = typeof c.content === "string" ? c.content.length : Array.isArray(c.content) ? c.content.reduce((x, y) => x + (typeof y?.text === "string" ? y.text.length : 0), 0) : 0;
+      const key = label.get(c.tool_use_id) ?? "?";
+      const row = rows.get(key) ?? { label: key, n: 0, chars: 0 };
+      row.n++; row.chars += text; chars += text;
+      rows.set(key, row);
+    }
+  }
+  if (!reqs.size) return null;
+  return { requests: reqs.size, chars, rows: [...rows.values()].sort((a, b) => b.chars - a.chars), denied: deniedCalls(lastResult(messages)?.permission_denials) };
+}
+
+export function formatRead(r, top = 8) {
+  if (!r) return "";
+  const big = r.rows.slice(0, top).filter((x) => x.chars > 0).map((x) => `${x.label} ${kc(x.chars)}자${x.n > 1 ? `(${x.n}번)` : ""}`);
+  return `요청 ${r.requests}번 · 도구 결과 ${kc(r.chars)}자${big.length ? ` · 큰 것: ${big.join(", ")}` : ""}${r.denied.length ? ` · 막힌 호출: ${r.denied.slice(0, 8).join(", ")}` : ""}`;
+}
+
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   const [role, file] = process.argv.slice(2);
-  let s = null;
+  let s = null, again = false, read = "";
+  // 2.195.0: Claude 단계가 시작도 못 하고 실패하면(사용량 한도) 앞 단계의 실행 기록이 그대로 남아 있다 — 같은 기록을 두 번 세지 않는다
+  // (12-22 퀀트 #634 3단계: 구현 $2.37이 '미리 검수'로 한 번 더 적힘).
+  const seenFile = process.env.RUNNER_TEMP ? `${process.env.RUNNER_TEMP}/orch-tokens-seen` : "";
   try {
-    if (file && fs.existsSync(file)) s = summarizeTokens(role, JSON.parse(fs.readFileSync(file, "utf8")));
+    if (file && fs.existsSync(file)) {
+      const messages = JSON.parse(fs.readFileSync(file, "utf8"));
+      s = summarizeTokens(role, messages);
+      try { read = formatRead(readReport(messages)); } catch (e) { console.error(`[orch-read] ${e.message}`); }
+      const key = s ? resultKey(messages) : "";
+      const seen = seenFile && fs.existsSync(seenFile) ? fs.readFileSync(seenFile, "utf8").split("\n") : [];
+      again = Boolean(key) && seen.includes(key);
+      if (key && !again && seenFile) fs.appendFileSync(seenFile, `${key}\n`);
+    }
   } catch (e) {
     console.error(`[orch-tokens] could not read: ${e.message}`);
   }
-  if (!s) {
+  if (again) {
+    console.log("[orch-tokens] (앞 단계와 같은 기록 — 이번 Claude 실행 기록이 없어 다시 적지 않음)");
+  } else if (!s) {
     console.log("[orch-tokens] (no record)");
   } else {
     console.log(`[orch-tokens] ${JSON.stringify(s)}`);
+    if (read) console.log(`[orch-read] ${read}`);
     const line = formatTokens(s);
     if (process.env.GITHUB_STEP_SUMMARY) fs.appendFileSync(process.env.GITHUB_STEP_SUMMARY, `\n${line}\n`);
     writeOutput("tokens", line);

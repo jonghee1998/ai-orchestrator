@@ -197,6 +197,28 @@ test("토큰 기록(2.19.0, 개선 6번): Claude 실행 단계마다 바로 다�
   assert.ok(n >= 9, `Claude 실행 단계 ${n}개만 찾음`);
 });
 
+test("2.195.0 토큰 절약: Claude 단계마다 5분 보관·쓰는 도구 설명만·묶음 스킬 끔", () => {
+  const list = (s) => s.split(/,(?![^(]*\))/).map((t) => t.replace(/\(.*/, "")).map((t) => (t === "Task" ? "Agent" : t)).filter((t) => t !== "LS");
+  let n = 0;
+  for (const f of fs.readdirSync(path.join(HUB, ".github/workflows")).filter((x) => x.endsWith(".yml"))) {
+    const toolSets = new Set();
+    for (const blk of wf(f).split(/\n      - /).filter((s) => s.includes("uses: anthropics/claude-code-action"))) {
+      n++;
+      const name = `${f} "${/name: (.*)/.exec(blk)?.[1]}"`;
+      assert.match(blk, /\n        env:\n(?: {10}.*\n)* {10}CLAUDE_CODE_PROMPT_CACHE_TTL: 5m(?:\s|$)/, `${name}: 1시간 보관(저장 값 1.6배)으로 돌아감`);
+      assert.match(blk, /\n {10}CLAUDE_CODE_DISABLE_BUNDLED_SKILLS: '1'/, name);
+      const tools = /--tools "([\w,]+)"/.exec(blk)?.[1]?.split(",");
+      assert.ok(tools, `${name}: --tools 없음 — 안 쓰는 도구 설명(약 1만 2천 토큰)이 요청마다 붙음`);
+      // 허용한 도구가 목록에서 빠지면 AI가 그 도구를 아예 못 쓴다
+      for (const t of list(/--allowedTools "([^"]*)"/.exec(blk)[1])) assert.ok(tools.includes(t), `${name}: 허용한 ${t}이 --tools에 없음`);
+      if (/--resume|resume_args/.test(blk) || tools.includes("Edit")) toolSets.add(tools.join());
+    }
+    // 이어 가는 대화는 도구 목록까지 같아야 앞 대화의 보관분을 다시 쓴다
+    assert.ok(toolSets.size <= 1, `${f}: 이어 가는 Claude 단계의 --tools가 서로 다름`);
+  }
+  assert.ok(n >= 14, `Claude 실행 단계 ${n}개만 찾음`);
+});
+
 test("도구 규칙(2.20.0, 개선 4번): 커밋 단계 위반 → 커밋 메시지·PR 본문·수정 댓글, 검수는 FAIL, 안 쓰던 에이전트는 다시 들어오지 않음", () => {
   const y = wf("engine-claude-work.yml");
   assert.match(y, /\n      tool_rules: \$\{\{ steps\.commit\.outputs\.tool_rules \}\}/, "work 잡이 위반 절을 내보내야 함");
