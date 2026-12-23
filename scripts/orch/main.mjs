@@ -2406,7 +2406,7 @@ async function stalePlans() {
     const parsed = C.parsePlan(issue.body);
     const plan = parsed.ok ? parsed.plan : null;
     // 2.156.0: 120분 전이면 마지막 감사·수정 실행이 실패·건너뜀인지 실행 목록에서 본다(그때만 읽음). 못 읽으면 120분 규칙대로.
-    const runs = R.minutesSince(issue.updated_at) < R.TIMERS.planIdleMin
+    const runs = R.minutesSince(issue.updated_at) < R.TIMERS.planIdleMin || !R.engineWritten(issue, AUTO_PLAN_MARK)
       ? await planRuns(issue).catch((e) => (log(`G7 #${issue.number}: plan run list read failed: ${e.message}`), [])) : [];
     const a = R.stalePlan({
       auto: SW().auto, issue, owner: OWNER, autoMark: AUTO_PLAN_MARK, reviews,

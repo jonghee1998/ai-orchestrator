@@ -166,7 +166,7 @@ const CASES = {
          assert.equal(sp({ reviseFailed: true, idle: 30, reviews: [{ round: 1, hash: "h", verdict: "OK" }], next: { next: "go" } }), null, "감사 OK면 시작 차례(2시간 규칙)");
          assert.equal(sp({ reviseFailed: true, idle: 30, hash: null }), null, "형식 오류는 2시간 규칙대로");
          assert.equal(sp({ auto: false }), null, "자동 모드가 아니면 사람 몫");
-         assert.equal(sp({ body: "사람이 쓴 계획" }), null, "사람이 쓴 계획은 건드리지 않음");
+         assert.equal(sp({ body: "사람이 쓴 계획" }), null, "사람이 쓴 계획은 실패한 실행이 없으면 건드리지 않음");
          for (const l of ["orch:go", "orch:wait", "orch:run", "orch:blocked", "orch:done", "orch:cancel"]) assert.equal(sp({ labels: [{ name: l }] }), null, `${l}: 이미 시작됐거나 G1이 이어 줄 차례`);
          // 공개 저장소: 소유자가 아닌 사람이 자동 계획 표시를 흉내 낸 Issue는 다시 잇지 않음(감사·수정·시작 모두)
          assert.equal(sp({ author: "stranger" }), null, "소유자가 쓴 Issue만");
@@ -460,6 +460,19 @@ test("2.139.0 G10: 누가 붙였는지 모르거나 남이 붙였거나 막 붙�
   assert.equal(go({ ...plan, title: "버그" }), false, "[plan] 아님");
 });
 
+// ---- 2.237.0: 허브 #965(PM 대화가 쓴 계획, 수정 실행이 GitHub 한도로 실패) — 순찰이 엔진이 쓴 계획만 봐서 아무도 다시 안 부름
+test("2.237.0 [실패·경계·되풀이] 사람이 쓴 계획도 감사·수정 실행이 실패하면 15분 뒤 다시 부름 — 하루 3번, 24시간까지, 닫지 않음, 실패가 없으면 그대로", async () => {
+  const { PLAN_QUICK_MAX, stalePlanCandidate } = await import("./reconcile.mjs");
+  const r = (wf, conclusion, at = 30) => ({ display_title: `${wf} #155`, status: "completed", conclusion, created_at: ago(at) }), failed = [r("plan-revise", "failure")];
+  const by = (o) => sp({ body: "사람이 쓴 계획", runs: failed, ...o });
+  assert.deepEqual([by({ idle: TIMERS.planRunFailMin }).act, by({ idle: TIMERS.planRunFailMin }).quick], ["revise", 1]); assert.equal(by({ idle: TIMERS.planRunFailMin - 0.01 }), null);
+  assert.equal(by({ idle: TIMERS.planIdleMin + 60 }).quick, 1, "120분이 넘어도 같은 규칙(닫기 없음)"); assert.equal(by({ idle: TIMERS.planStaleMin - 1 }).act, "revise"); assert.equal(by({ idle: TIMERS.planStaleMin }), null, "딱 하루면 놓아 둔 것으로 봄");
+  assert.match(by({ idle: 30, quick: PLAN_QUICK_MAX }).reason, /하루 3번 다 써서 더 부르지 않음/); assert.equal(by({ idle: 600, quick: PLAN_QUICK_MAX, quickCapNoted: true }), null);
+  assert.equal(by({ idle: 30, reviews: [], runs: [r("plan-review", "failure")] }).act, "review"); assert.equal(by({ idle: 30, reviews: [{ round: 1, hash: "h", verdict: "OK" }], next: { next: "go" }, runs: [r("plan-review", "failure")] }).act, "go");
+  for (const o of [{ runs: [] }, { gated: true }, { auto: false }, { author: "stranger" }, { labels: [{ name: "orch:wait" }] }, { hash: null }, { roundsLeft: false, reviews: [{ round: 3, hash: "old", verdict: "REVISE" }] }, { reviseFailed: true, runs: [r("plan-revise", "success")] }]) assert.equal(by({ idle: 200, ...o }), null, JSON.stringify(o));
+  const cand = (idle, body) => stalePlanCandidate({ auto: true, issue: { number: 155, state: "open", title: "[plan] a", body, labels: [], updated_at: ago(idle), user: { login: "me" } }, owner: "me", autoMark: MARK, nowMs: NOW });
+  assert.deepEqual([cand(30, "사람"), cand(TIMERS.planStaleMin, "사람"), cand(TIMERS.planStaleMin, MARK)], [true, false, true]);
+});
 // ---- 2.156.0: 감사·수정 실행이 실패·건너뜀이면 120분 대신 15분 뒤 다시 부름(허브 #710·#778, 각 약 2시간 멈춤)
 test("G7 빠른 다시 부르기 (2.156.0): 실패·건너뜀 실행 뒤 15분, 잠금 중·상한·보통 멈춤은 그대로", async () => {
   const { planRunMissed, planRunsSince, quickRetries, PLAN_QUICK_MAX, PLAN_QUICK_MARK, PLAN_QUICK_CAP_MARK } = await import("./reconcile.mjs");

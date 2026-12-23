@@ -6108,6 +6108,18 @@ test("G7 빠른 다시 부르기 (2.156.0): 수정 실행 실패 15분 뒤 다�
   });
 });
 
+test("2.237.0 [경로] 사람이 쓴 계획의 수정 실행이 두 시간도 더 전에 실패했으면 순찰이 다시 부르고, 계획은 열린 채 둠", async () => {
+  await withSwitches({ ORCH_AUTO: "on" }, async () => {
+    closeOthers();
+    const at = new Date(Date.now() - (TIMERS.planIdleMin + 30) * 60000).toISOString(), body = plan(3), issue = db.newIssue(body, OWNER, { title: "[plan] 대화에서 올린 계획", updated_at: at }), n = issue.number;
+    db.addComment(n, `<!-- orch-plan-review:v1 ${JSON.stringify({ round: 1, hash: planHash(C.parsePlan(body).plan), verdict: "REVISE", reviewer: "claude", findings: [{ step: 1, severity: "medium", body: "x" }] })} -->`, { login: "github-actions[bot]", id: 41898282, type: "Bot" });
+    db.planRuns = [{ display_title: `plan-revise #${n}`, status: "completed", conclusion: "failure", created_at: at }]; issue.updated_at = at;
+    const before = db.planRevises?.length ?? 0; await fire("schedule", {});
+    assert.equal(db.planRevises.length, before + 1); assert.equal(db.planRevises.at(-1).issue, String(n)); assert.ok(db.comments[n].at(-1).body.startsWith(R.PLAN_QUICK_MARK)); assert.equal(issue.state, "open");
+    issue.state = "closed"; db.planRuns = [];
+  });
+});
+
 test("G7 빠른 다시 부르기 (2.156.0): 감사가 건너뜀(성공으로 끝남)이면 다시 감사, 실행 목록을 못 읽거나 보통 멈춤이면 120분 규칙", async () => {
   await withSwitches({ ORCH_AUTO: "on" }, async () => {
     closeOthers();
