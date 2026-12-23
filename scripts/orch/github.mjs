@@ -41,10 +41,11 @@ export const RATE_LIMIT_RETRIES = 2;
  * 몫은 토큰 종류마다 따로라 한도 크기(5000 = BOT_PAT, 1000 = 저장소 GITHUB_TOKEN)와 종류(core·graphql)로 나눈다.
  */
 export function apiCounter() {
-  const rows = new Map();
+  const rows = new Map(), kinds = new Map();
   let same = 0;   // 2.224.0: 304(바뀐 것 없음) — 부른 횟수에는 세지만 몫은 쓰지 않음
   return {
-    add(headers, status) {
+    add(headers, status, what = null) {
+      if (what && status !== 304) kinds.set(what, (kinds.get(what) ?? 0) + 1);
       if (status === 304) same++;
       const num = (k) => { const v = headers?.get?.(k); return v != null && /^\d+$/.test(v) ? Number(v) : null; };
       const limit = num("x-ratelimit-limit"), kind = /^[a-z_]{1,30}$/.test(headers?.get?.("x-ratelimit-resource") ?? "") ? headers.get("x-ratelimit-resource") : "core";
@@ -56,9 +57,21 @@ export function apiCounter() {
     },
     line() {
       if (!rows.size) return null;
-      return `[github] API 호출 ${[...rows.values()].reduce((n, r) => n + r.calls, 0)}번${same ? `(${same}번은 그대로라 몫을 안 씀)` : ""} — ${[...rows].map(([k, r]) => `${k}: ${r.calls}번, 남은 몫 ${r.remaining ?? "?"}`).join(" · ")}`;
+      return `[github] API 호출 ${[...rows.values()].reduce((n, r) => n + r.calls, 0)}번${same ? `(${same}번은 그대로라 몫을 안 씀)` : ""} — ${[...rows].map(([k, r]) => `${k}: ${r.calls}번, 남은 몫 ${r.remaining ?? "?"}`).join(" · ")}${topKinds(kinds)}`;
     },
   };
+}
+/** 2.233.0: 많이 부른 주소 모양 네 가지(몫을 쓴 것만, 다섯 번 넘게 부른 것). 어디를 줄일지 고를 때 본다. */
+function topKinds(kinds) {
+  const top = [...kinds].filter(([, n]) => n > 5).sort((a, b) => b[1] - a[1]).slice(0, 4);
+  return top.length ? ` — 많이 부른 것: ${top.map(([k, n]) => `${k} ${n}번`).join(", ")}` : "";
+}
+const PATH_WORDS = new Set("issues pulls commits comments labels git ref refs heads trees blobs actions workflows runs jobs logs dispatches artifacts caches contents compare check-runs annotations reviews files merge events reactions branches search code user graphql orch-lock".split(" "));
+/** 주소 → 모양("GET /issues/N/comments"). 아는 낱말만 남기고 번호는 N, 나머지(이름·커밋·갈래·파일)는 *로 — 주소를 기록에 남기지 않는다. */
+export function apiKind(method, url) {
+  const path = String(url).replace(/^https?:\/\/[^/]+/, "").replace(/[?#].*$/, "").replace(/^\/repos\/[^/]+\/[^/]+/, "");
+  const segs = path.split("/").filter(Boolean).map((s) => (PATH_WORDS.has(s) ? s : /^\d+$/.test(s) ? "N" : "*")).slice(0, 5);
+  return `${/^[A-Z]{3,7}$/.test(method) ? method : "?"} /${segs.join("/")}`;
 }
 const COUNTER = apiCounter();
 /** client를 거치지 않고 GitHub API를 직접 부르는 곳도 받은 응답을 여기 넘겨 같이 센다. 응답을 그대로 돌려준다. */
@@ -113,7 +126,7 @@ export function client(token, repo, { sleepFn = sleep, counter = COUNTER, etags 
         if (retry && attempt < RETRY_WAITS.length) { await sleepFn(RETRY_WAITS[attempt]); continue; }
         throw e;
       }
-      counter.add(res.headers, res.status);
+      counter.add(res.headers, res.status, apiKind(method, url));
       const exp = res.headers?.get?.("github-authentication-token-expiration");
       if (exp) expiry = exp;
       if (res.status === 304 && seen) return parsed(seen);
