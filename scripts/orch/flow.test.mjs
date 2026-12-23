@@ -2988,6 +2988,32 @@ test("2.243.0 [순서]·[경로] 다음 스텝을 시작할 때 그때의 안정
   }
 });
 
+test("2.243.0 [실패] 구현 실패로 멈춘 계획을 재개하면 재개한 때의 엔진으로 다시 고정(한 스텝씩·동시 실행 둘 다)", async () => {
+  const A = "a".repeat(40), B = "b".repeat(40), saved = process.env.ORCH_ENGINE_SHA;
+  closeOthers();
+  try {
+    for (const [par, body] of [["1", plan(2)], ["2", lanePlan()]]) await withSwitches({ ORCH_PARALLEL: par }, async () => {
+      process.env.ORCH_ENGINE_SHA = A;
+      const issue = db.newIssue(body), n = issue.number, mine = () => db.dispatches.filter((d) => d.issue === String(n));
+      await go(issue);
+      const lanes = mine().length;
+      await publish(n, "implement", 1, { WORK_RESULT: "failure", CHANGED: "false" });
+      if (state(n).status !== "blocked") await publish(n, "implement", 1, { WORK_RESULT: "failure", CHANGED: "false" });   // 첫 실패는 한 번 더 맡길 수 있음
+      assert.equal(state(n).status, "blocked", par);
+      assert.equal(state(n).engineSha, A);
+      process.env.ORCH_ENGINE_SHA = B;
+      const before = mine().length;
+      await go(db.issues[n]);
+      assert.equal(state(n).engineSha, B, `동시 실행 ${par}`);
+      assert.ok(mine().length > before, "다시 맡김"); assert.ok(lanes >= 1);
+      for (const d of mine().slice(before)) assert.equal(d.engine, B);
+      db.issues[n].state = "closed";
+    });
+  } finally {
+    if (saved === undefined) delete process.env.ORCH_ENGINE_SHA; else process.env.ORCH_ENGINE_SHA = saved;
+  }
+});
+
 test("2.243.0 [겹침] 동시 실행: 다른 단계가 도는 동안 여는 단계는 엔진을 바꾸지 않고, 모두 끝난 뒤 여는 단계부터 바꿈", async () => {
   const A = "a".repeat(40), B = "b".repeat(40), saved = process.env.ORCH_ENGINE_SHA, lanes = `계획\n\n\`\`\`json\n${JSON.stringify({ goal: "동시 실행", steps: [
     { id: 1, title: "A", task: "do", done_when: ["npm test 통과"], paths: ["src/a/"], needs: [] }, { id: 2, title: "B", task: "do", done_when: ["npm test 통과"], paths: ["src/b/"], needs: [] },

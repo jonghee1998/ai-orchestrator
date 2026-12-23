@@ -270,7 +270,7 @@ export function runPreflight({ cwd = process.cwd(), base = "origin/main", run = 
   }
   // 3) 바뀐 파일을 읽는 기존 테스트 — 2.243.0: 몇 초면 끝나는 위·아래 검사(문서·번호·경우 표)를 모두 본 뒤 맨 나중에 돈다. 하나라도 ❌면 어차피 고쳐서
   // 다시 돌려야 하므로 테스트(1~2분)는 돌리지 않는다. 전에는 테스트가 먼저라 번호 겹침·경우 표 모자람을 1~2분 뒤에야 알았다(12-24 #977 두 번·#979 한 번).
-  // ✅ 줄은 테스트까지 다 통과해야만 나온다.
+  // 여기서 돌릴 수 있는 테스트가 있으면 그것까지 통과해야 ✅. --no-run이거나 못 돌리는 테스트뿐이면 전처럼 '안 돌림'으로 적는다.
   const quickOk = ok, willRun = run && quickOk, after = parts.splice(testsAt);
   let files = [];
   try { files = git("ls-files").split("\n").filter(Boolean); } catch { /* none */ }
