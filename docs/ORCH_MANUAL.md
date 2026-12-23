@@ -567,7 +567,7 @@ Vercel 자동 배포는 꺼져 있습니다(`vercel.json`). 무료 플랜의 하
 | 함께 갱신할 것 | 파일 (저장소마다) |
 | --- | --- |
 | 실제 코드·환경변수 연결 | 코드, 워크플로, '이 저장소 설정' 표(허브는 8장 표) |
-| 상황판 아키텍처·로드맵 | `docs/architecture.json`, `docs/roadmap.json` (허브 구조 탭은 화면 코드 `ArchitectureScreen.tsx`. 그 안의 AI 역할·모델 배분, Opus 승격 횟수, 필수 검사, 정해진 일 시각, 화면 폭은 `scripts/arch-claims.test.mjs`가 엔진 코드·`docs/projects.json`·워크플로와 대조해 다르면 실패 — 2.89.2. 새 역할을 `models.mjs`에 더하면 그 테스트의 `ROLE_LABEL`과 구조 탭 표에도 한 줄) |
+| 상황판 아키텍처·로드맵 | `docs/architecture.json`, `docs/roadmap.json` (허브 구조 탭은 화면 코드 `ArchitectureScreen.tsx`. 그 안의 AI 역할·모델 배분, Opus 승격 횟수, 필수 검사, 정해진 일 시각, 화면 폭, 스위치 이름(`SWITCH_LABEL` = `readSwitches` 키에서 lock을 뺀 7개 = `SWITCH_VARS`, '시간대' 금지), 'wait가' 문구 금지(대기 워크플로는 2.21.0부터 아무도 안 부름), 건강검진 주기(`keeper.mjs`의 `TICK_MIN`×`RETRO_EVERY`와 `tickActions`의 health.yml), 통제 장치 제목의 개수 단어와 `CONTROLS` 줄 수, ECC 카드 개수(`ecc.lock.json` files)와 없어진 보조 에이전트 이름 금지, 운영 배포 '화면 변경은 바로'(`deploy.yml`), 멈춤 진단 'Codex를 못 쓰면 Opus가 대신', 자동 계획 상한의 미리 쓰기·사람 판단 대기 예외, 화면 확인(`orch:screen-ok`·사진이 전과 똑같으면 생략) 문장은 `scripts/arch-claims.test.mjs`가 엔진 코드·`docs/projects.json`·워크플로와 대조해 다르면 실패 — 2.89.2. 새 역할을 `models.mjs`에 더하면 그 테스트의 `ROLE_LABEL`과 구조 탭 표에도 한 줄) |
 | 개발 룰북·운영 매뉴얼 | `CLAUDE.md`, `AGENTS.md`, `docs/ORCH_MANUAL.md`, (허브) `docs/NEW_PROJECT.md` |
 | 디자인 규격·설명서 | `PRODUCT.md`, `DESIGN.md`, 프로젝트 디자인 문서 |
 | PM 인수인계 | `docs/PM_HANDOFF.md` (결정한 것·장애·원인) |
