@@ -231,6 +231,25 @@ export function pathsOverlap(a, b) {
   return false;
 }
 
+/**
+ * 2.191.0 [시간]: 두 계획을 한 저장소에서 같이 돌려도 되나 — 두 계획 모두 모든 스텝에 paths가 있고, 두 계획의 경로가 하나도 겹치지 않을 때만.
+ * 자동 모드는 한 저장소에 계획을 하나씩 돌려(2.15.0, ai-teaching 동시 진행 충돌) 뒤 계획이 22~33분씩 기다렸다(퀀트 #634·#693, 12-21~23 14개 계획 중
+ * 기다림 55분). 경로를 모르는 스텝이 하나라도 있으면 겹친다고 보고 예전처럼 기다린다. 화면 시안은 따로(2.163.0).
+ */
+export function plansDisjoint(a, b) {
+  const all = (p) => {
+    const steps = p?.steps ?? [];
+    if (!steps.length || steps.some((s) => !Array.isArray(s?.paths) || !s.paths.some((x) => String(x ?? "").trim()))) return null;
+    return steps.flatMap((s) => s.paths);
+  };
+  const pa = all(a), pb = all(b);
+  if (!pa || !pb || pathsOverlap(pa, pb)) return false;
+  // 자동으로 못 합치는 공용 파일(엔진·워크플로·의존성 목록)을 건드리는 계획은 같이 돌리지 않는다 — 둘 다 바꾸면 최종 PR 충돌이 사람 몫으로 멈춘다
+  // (허브는 엔진 계획마다 scripts/orch/VERSION을 올림, 프로젝트는 package.json). 독립 검수 지적.
+  return !pathsOverlap(pa, PLAN_SERIAL_PATHS) && !pathsOverlap(pb, PLAN_SERIAL_PATHS);
+}
+export const PLAN_SERIAL_PATHS = Object.freeze([".github", "scripts/orch", "package.json", "package-lock.json", "npm-shrinkwrap.json"]);
+
 function needsClosure(plan, id, seen = new Set()) {
   const step = plan.steps.find((s) => s.id === id);
   for (const d of step ? stepNeeds(step) : []) if (!seen.has(d)) { seen.add(d); needsClosure(plan, d, seen); }
@@ -1617,7 +1636,7 @@ export function implementPrompt(plan, stepId, lanes = null, { prior = [] } = {})
  * 계기(퀀트 12-22 고치기 20번 분석): 고치기가 앞 회차에 고친 것을 다시 깨뜨린 2번(#634·#658 각각 PM 멈춤·다시 만들기), 다시 만든
  * PR에 같은 지적이 되풀이된 2번(#660 → #662·#663). 고치기·다시 만들기 지시가 지금 커밋 지적만 받아 앞 지적을 몰랐다.
  * sources: [{ prComments, comments, head? }] (PR마다, head가 있으면 그 커밋 지적은 뺌 — 지금 지적 절에 이미 있음).
- * 같은 파일·줄·글 앞부분은 하나로, 많아도 PRIOR_MAX개. 믿을 수 있는 작성자 글만.
+ * 같은 파일·줄·글(배지 뗀 글 전체)은 하나로, 많으면 가장 최근 PRIOR_MAX개. 믿을 수 있는 작성자 글만.
  */
 export const PRIOR_MAX = 15;
 /** 2.190.0 검수 #888: Codex 앱 인라인 지적의 등급 배지 머리글(`**<sub><sub>![P2 Badge](…)</sub></sub> `)을 `[P2] `로 줄인다 — 머리글만 80자가 넘어 글 비교·300자 제한을 다 써 버렸다. */
@@ -1644,9 +1663,12 @@ export function priorFindings(sources, head = null) {
       const full = stripBadge(f.body).trim().replace(/\s+/g, " ");
       if (!full) continue;
       const key = `${f.path ?? ""}:${f.line ?? ""}:${full}`;
-      if (seen.has(key)) continue;
-      seen.set(key, true);
-      all.push({ path: f.path ?? null, line: f.line ?? null, body: full.slice(0, 300), who: f.who });
+      // 2.191.0(#889 검수 참고): 되풀이된 지적은 처음 본 표기 그대로 가장 최근 자리로 옮긴다 — 15개를 넘어 오래된 쪽을 뺄 때 최근에 또 나온 지적이 빠지지 않게.
+      const prev = seen.get(key);
+      if (prev) { all.splice(all.indexOf(prev), 1); all.push(prev); continue; }
+      const entry = { path: f.path ?? null, line: f.line ?? null, body: full.slice(0, 300), who: f.who };
+      seen.set(key, entry);
+      all.push(entry);
     }
   }
   const out = all.slice(-PRIOR_MAX);
