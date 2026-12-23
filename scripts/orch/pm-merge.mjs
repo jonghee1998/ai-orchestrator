@@ -61,7 +61,7 @@ const reqTimes = (comments, re, sha) => (comments ?? []).filter((c) => re.exec(c
  */
 export const REVIEW_RETRY_MS = TIMERS.pmReviewRetryMin * 60_000;
 
-export function decidePmMerge({ pr, owner, labels, files, checks, comments, codexOn = true, opusOn = true, codexLimitedUntil = null, nowMs = Date.now() }) {
+export function decidePmMerge({ pr, owner, labels, files, checks, comments, carried = [], codexOn = true, opusOn = true, codexLimitedUntil = null, nowMs = Date.now() }) {
   if (!labels.includes(PM_LABEL)) return { action: "skip", reason: "orch:pm 라벨 없음" };
   if (pr.state !== "open" || pr.merged) return { action: "skip", reason: "열린 PR 아님" };
   if (pr.draft) return { action: "skip", reason: "초안" };
@@ -97,7 +97,8 @@ export function decidePmMerge({ pr, owner, labels, files, checks, comments, code
   }
   if (cx.result === "pass") {
     // 2.93.0: 앞 커밋에서 Claude가 FAIL했으면 Codex PASS만으로 합치지 않는다 — Claude가 자기 지적이 고쳐졌는지 이 커밋에서 다시 본다.
-    if (!priorClaudeFail(comments, pr.head.sha)) return { action: "merge", reason: "CI 통과 + Codex 지적 없음" };
+    // carried(2.199.0): 닫고 새로 연 PR이면 앞 PR의 FAIL도 같은 뜻이다 — 새로 열어서 이 확인을 건너뛰지 못하게.
+    if (!priorClaudeFail([...comments, ...carried], pr.head.sha)) return { action: "merge", reason: "CI 통과 + Codex 지적 없음" };
     const cl = C.claudeReviewVerdict(comments, pr.head.sha, { reviewer: "claude" });
     if (cl.result === "pass") return { action: "merge", reason: "CI 통과 + Codex 지적 없음 + 앞 커밋 Claude 지적을 이 커밋에서 다시 확인: PASS" };
     if (cl.result === "fail") return { action: "wait", reason: "Claude 지적 미해결(이 커밋에서도 FAIL) — 수정 필요" };
@@ -195,16 +196,46 @@ function requestReview(comments, pr, nowMs, sinceMs, reason) {
 
 export const CI_PASSED_LINE = "CI(테스트·타입 검사·문서 검사 등 이 저장소의 필수 체크)는 이 커밋에서 이미 통과했다. 전체 테스트나 타입 검사를 다시 돌리지 않는다.";
 
+/**
+ * 2.199.0: 12-22~23 되돌아온 지적 145건을 나눠 보니 계획 스텝 검수가 늦게 찾은 것은 55건 중 4건(7%)인데 PM PR은 90건 중 27건(30%)이었다.
+ * 스텝 검수 지시에는 있는 '한 번에 모두 적기'(core.REVIEW_ALL)가 PM PR 지시에는 없었고, 고칠 때마다 PR을 새로 열어 검수가 앞 지적을 모른 채
+ * 처음부터 다시 봤다(#877~#884 일곱 번). 재발 방지: pm-merge.test '2.199.0'.
+ */
+export const PM_REVIEW_SWEEP = "- **끝 파일까지 한 번에**: `git diff --stat origin/main...HEAD`로 바뀐 파일을 모두 세고, 하나를 찾은 뒤에도 끝 파일까지 본다. 바뀐 함수마다 ① 전에 받던 입력과 부르는 곳이 그대로 맞는지 ② 빈 값·없음·읽기 실패·겹침·순서·되풀이에서 틀리지 않는지 ③ 같은 말을 하는 주석·문서·화면 문구가 남아 어긋나지 않는지 본다. summary 끝에 '본 파일 n/N개'를 적는다.";
+/** 수정 회차: 보는 순서만 정한다. 기준은 낮추지 않는다(앞 검수가 놓친 실제 문제도 FAIL). */
+export const pmReviewNext = (sha) => `- **수정 회차 순서**: ① 지난 지적 ② 고친 곳과 그것을 부르는 곳(\`git diff ${sha}..HEAD\`, 그 커밋이 없으면 PR 전체) ③ PR 나머지. 앞 검수가 놓친 실제 문제를 찾으면 그것도 FAIL이고, 다음 회차로 미루지 말고 이번에 모두 적는다.`;
+/** FAIL 댓글 끝에 붙는 안내. 규칙: PM_HANDOFF '검수에서 되돌아오면 같은 PR에서 고친다'. */
+export const PM_FAIL_NEXT = "**다음**: 이 PR의 갈래에 고친 커밋을 올리면 앞 지적과 고친 곳부터 다시 검수합니다. 닫고 새로 열면 고친 곳을 따로 알 수 없어 더 늦어집니다. 꼭 새로 열어야 하면 본문에 `#이번호 대신`을 적어 주세요.";
+
+/** 글에 `#n 대신`·`#n로 다시 올림`처럼 이어받았다고 적었나. 그냥 언급한 번호·다른 저장소 번호(owner/repo#n)는 아니다. */
+const says = (text, n, word) => new RegExp(`(?<![\\w/])#${n}(?!\\d)\\s*${word}`).test(String(text ?? ""));
+/**
+ * 새로 연 PR이 이어받았을 수 있는, 하루 안에 합치지 않고 닫은 PM PR(orch:pm) 번호들. sure: 본문에 `#앞번호 대신`이 있거나 갈래 이름이 끝의
+ * 한두 자리 번호만 다름. 확실한 것 먼저, 그다음 최근 번호부터 8개까지.
+ */
+export function replacedCandidates(pr, closed, nowMs = Date.now()) {
+  const stem = (r) => String(r ?? "").replace(/(?<!\d)[-_]?v?\d{1,2}[a-z]?$/i, "");
+  const mine = stem(pr.head?.ref);
+  return (closed ?? []).filter((p) => p && p.number < pr.number && !p.merged_at && nowMs - Date.parse(p.closed_at ?? "") < 24 * 3600_000 && (p.labels ?? []).some((l) => l.name === PM_LABEL))
+    .map((p) => ({ number: p.number, sure: says(pr.body, p.number, "(?:을|를|번)?\\s*대신") || (!!mine && mine === stem(p.head?.ref)) }))
+    .sort((a, b) => Number(b.sure) - Number(a.sure) || b.number - a.number).slice(0, 8);
+}
+/** 닫은 PR에 주인·엔진이 '#새번호로 …'라고 적었나. */
+export const replacesByComment = (pr, comments, owner) => C.trustedOnly(comments, owner).some((c) => says(c.body, pr.number, "(?:으)?로\\s"));
+
 /** Read-only review of a PM PR (no plan): the diff against main. Same verdict file as the engine's claude-review. */
+const BODY_MAX = 9000;
+const bodyText = (b) => { const t = String(b ?? ""); return t.length > BODY_MAX ? `${t.slice(0, BODY_MAX)}\n(본문이 길어 여기서 잘림 — 뒤에 있는 내용은 없는 것으로 보고 FAIL하지 말 것)` : t; };
 export function pmReviewPrompt(pr, codexFindings = [], previous = []) {
   return [
     "너는 이 저장소의 독립 검수자다. PM이 올린 PR을 반영해도 되는지 검증한다. 코드는 수정하지 않고 판정 파일 하나만 쓴다.",
-    `## PR\n#${pr.number} ${pr.title}\n\n${String(pr.body ?? "").slice(0, 4000)}`,
+    `## PR\n#${pr.number} ${pr.title}\n\n${bodyText(pr.body)}`,
     // 2.93.0: 앞 커밋의 FAIL 지적(검수 기억) — 이 커밋에서 정말 고쳐졌는지 먼저 확인한다.
     ...((previous ?? []).length ? [[
       "## 지난 검수 지적",
       ...previous.map((f, i) => `${i + 1}. (커밋 ${f.sha}) \`${f.path}${f.line ? `:${f.line}` : ""}\` — ${f.body}`),
       C.REVIEW_MEMORY,
+      pmReviewNext(previous[0].sha),
     ].join("\n")] : []),
     ...(codexFindings.length ? [[
       "## Codex 지적 (재판정 대상)",
@@ -215,6 +246,8 @@ export function pmReviewPrompt(pr, codexFindings = [], previous = []) {
     "## 할 일",
     "- `git diff origin/main...HEAD`와 `git log origin/main..HEAD`로 바뀐 내용을 모두 읽는다.",
     "- 버그·회귀·보안(비밀값·권한·외부 입력)·테스트 누락·문서와 코드 불일치를 찾는다. 이 저장소의 `CLAUDE.md` 규칙(보호 경로, 실데이터 금지 등)을 기준으로 본다.",
+    C.REVIEW_ALL,
+    PM_REVIEW_SWEEP,
     // 2.53.0: 검수는 CI가 이 커밋에서 통과한 뒤에만 열린다(decidePmMerge). 전체 테스트·타입 검사를 다시 돌리면 시간·토큰만 쓰고,
     // 허용 안 된 명령(npm run typecheck 등)이 거절돼 "못 돌렸다"는 군말이 판정에 섞였다(#520 검수: 거절 3번).
     `- ${CI_PASSED_LINE}`,
@@ -229,6 +262,25 @@ export function pmReviewPrompt(pr, codexFindings = [], previous = []) {
 
 const setOutput = outputWriter("pm-merge");   // 2.152.0: GitHub 출력 쓰기는 gh-output.mjs 한 곳
 
+/** 합치기 직전에만 앞 PR들의 FAIL을 더해 다시 판정한다(합칠 차례가 아니면 더 읽지 않음). */
+export async function decideWithCarried(ro, args) {
+  const d = decidePmMerge(args);
+  if (d.action !== "merge") return d;
+  const carried = await replacedComments(ro, args.pr, args.owner, args.nowMs);
+  return carried.length ? decidePmMerge({ ...args, carried }) : d;
+}
+
+/** 닫고 새로 연 PR이면 앞 PR들의 검수 기록(못 읽으면 없음으로 — 검수는 그대로 한다). */
+export async function replacedComments(ro, pr, owner, nowMs = Date.now()) {
+  const out = [];
+  const closed = await ro.get("/pulls?state=closed&sort=updated&direction=desc&per_page=50").catch(() => []);
+  for (const c of replacedCandidates(pr, closed, nowMs)) {
+    const cs = await ro.all(`/issues/${c.number}/comments`).catch(() => []);
+    if (c.sure || replacesByComment(pr, cs, owner)) out.push(...cs);
+  }
+  return out;
+}
+
 async function reviewPrepare() {
   const env = process.env;
   const ro = client(env.READ_TOKEN, env.GITHUB_REPOSITORY);
@@ -239,7 +291,8 @@ async function reviewPrepare() {
   const codex = (await ro.all(`/pulls/${env.PR}/comments`))
     .filter((c) => C.isTrustedCodex(c.user) && !c.in_reply_to_id && (c.commit_id === env.SHA || c.original_commit_id === env.SHA))
     .map((c) => ({ path: c.path, line: c.line ?? c.original_line ?? null, body: c.body ?? "" }));
-  const previous = C.previousFailFindings(await ro.all(`/issues/${env.PR}/comments`).catch(() => []), env.SHA);
+  const own = await ro.all(`/issues/${env.PR}/comments`).catch(() => []);
+  const previous = C.previousFailFindings([...own, ...await replacedComments(ro, pr, String(env.GITHUB_REPOSITORY ?? "").split("/")[0])], env.SHA);
   setOutput("prompt", pmReviewPrompt(pr, codex, previous));
 }
 
@@ -250,7 +303,7 @@ async function reviewPublish() {
   const verdict = r?.verdict ?? "ERROR";
   let limited = null;   // 2.196.0: 사용량 한도로 판정을 못 냈으면 풀리는 시각을 같이 남긴다 → retryReview가 그 뒤 다시 부름
   if (verdict === "ERROR") { try { limited = limitUntil(fs.readFileSync(path.join(env.RUNNER_TEMP ?? ".", "claude-execution-output.json"), "utf8")); } catch { /* 기록 없음 */ } }
-  const body = C.claudeReviewComment({ sha: env.SHA, verdict, summary: r?.summary ?? (limited ? "사용량 한도에 걸려 검수를 끝내지 못했습니다." : "검수 결과 파일이 없거나 형식이 맞지 않습니다."), findings: r?.findings ?? [], runUrl: env.RUN_URL, limitUntil: limited });
+  const body = C.claudeReviewComment({ sha: env.SHA, verdict, summary: r?.summary ?? (limited ? "사용량 한도에 걸려 검수를 끝내지 못했습니다." : "검수 결과 파일이 없거나 형식이 맞지 않습니다."), findings: r?.findings ?? [], runUrl: env.RUN_URL, limitUntil: limited, next: verdict === "FAIL" ? PM_FAIL_NEXT : "" });
   await client(env.READ_TOKEN, env.GITHUB_REPOSITORY).post(`/issues/${env.PR}/comments`, { body });
   console.log(`[pm-merge] review #${env.PR} ${env.SHA.slice(0, 7)}: ${verdict}`);
 }
@@ -276,7 +329,7 @@ async function run() {
     const files = (await ro.all(`/pulls/${pr.number}/files`)).map((f) => f.filename);
     const checks = await ro.all(`/commits/${pr.head.sha}/check-runs`);
     const comments = await ro.all(`/issues/${pr.number}/comments`);
-    let d = decidePmMerge({ pr, owner, labels: (pr.labels ?? []).map((l) => l.name), files, checks, comments, codexOn: sw.codex, opusOn: sw.opus, codexLimitedUntil });
+    let d = await decideWithCarried(ro, { pr, owner, labels: (pr.labels ?? []).map((l) => l.name), files, checks, comments, codexOn: sw.codex, opusOn: sw.opus, codexLimitedUntil });
     let uiFiles = [];
     if (d.action === "merge") {
       uiFiles = screenGateFiles(files, await mainJson(ro, "docs/impact-map.json"), !!(await ro.get(`/contents/scripts/screens/run.mjs?ref=main`, { allow404: true }).catch(() => null))?.sha);

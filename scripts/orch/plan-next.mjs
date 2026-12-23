@@ -134,6 +134,8 @@ export function failureIssueInfo(issues) {
   return (Array.isArray(issues) ? issues : [])
     .filter((i) => i && !i.pull_request && i.state !== "closed")
     .filter((i) => (i.labels ?? []).some((l) => FAILURE_LABELS.includes(name(l))) || FAILURE_TITLE_RE.test(String(i.title ?? "")))
+    // 2.198.0: 사진 확인 대기만으로 빨강인 건강검진은 고칠 실패가 아니라 사람 확인 대기 — 실패 알림으로 넘기지 않는다(health SCREEN_ONLY_MARK).
+    .filter((i) => !String(i.body ?? "").includes("<!-- orch-health:screen-only -->"))
     .slice(0, 5)
     .map((i) => ({ number: i.number, title: String(i.title ?? "").replace(/\s+/g, " ").slice(0, 120), body: String(i.body ?? "").replace(/\s+/g, " ").slice(0, 400) }));
 }

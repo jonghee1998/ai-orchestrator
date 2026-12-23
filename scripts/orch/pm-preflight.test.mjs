@@ -300,3 +300,19 @@ test("2.200.0 [겹침] strayVersions: 번호를 다시 받으며 안 고친 옛 
   for (const v of [null, undefined, []]) assert.deepEqual(strayVersions(v, known, own), []);
   assert.deepEqual(strayVersions(["엔진 2.1.0"], [], []), ["2.1.0"]);
 });
+test("2.199.0 [경계·순서] pm-preflight 실제 저장소: 같은 규칙의 문서를 하나만 고치면 ❌, 나머지를 면제 커밋으로 고치거나 이유를 적으면 ✅", () => {
+  const { dir, git, w } = repo();
+  const rules = [{ id: "engine", when: ["scripts/orch/**"], must: ["docs/ORCH_MANUAL.md", "docs/HAND.md"], why: "w" }];
+  const run = () => runPreflight({ cwd: dir, base: "base", fetch: false, run: false });
+  const bad = (r) => /같은 규칙의 문서 1건 안 고침/.test(r.line);
+  try {
+    w("docs/impact-map.json", JSON.stringify({ rules })); w("docs/HAND.md", "a\n"); git("add", "-A"); git("commit", "-qm", "rules"); git("branch", "-f", "base");
+    w("scripts/orch/widget.mjs", "export const x = 1; // 고침\n"); w("docs/ORCH_MANUAL.md", "# 매뉴얼 2\n"); git("add", "-A"); git("commit", "-qm", "work");
+    assert.ok(bad(run()));
+    git("branch", "keep");
+    w("docs/HAND.md", "b\n"); git("commit", "-qam", "문서\n\nDocs-Impact: none - 글자만");
+    assert.ok(!bad(run()), "면제 커밋이 고친 문서도 고친 것으로 봄");
+    git("reset", "-q", "--hard", "keep"); git("commit", "-q", "--allow-empty", "-m", "메모\n\nDocs-Skip: docs/HAND.md - 넘길 내용 없음");
+    assert.ok(!bad(run()));
+  } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+});
