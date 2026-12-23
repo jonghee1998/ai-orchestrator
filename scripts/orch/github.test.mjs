@@ -126,7 +126,7 @@ test("2.198.0 [시간] 기본 재시도 대기는 2·5·10·30초(47초) — Git
   } finally { if (saved === undefined) delete process.env.ORCH_RETRY_WAITS_MS; else process.env.ORCH_RETRY_WAITS_MS = saved; }
 });
 
-test("2.210.0 [되풀이·실패] post retry: 켰을 때만 5xx에 다시 하고(4xx는 아님), 토큰 만료 값은 다음 응답에 없어도 앞 값을 지킴", async () => {
+test("2.212.0 [되풀이·실패] post retry: 켰을 때만 5xx에 다시 하고(4xx는 아님), 토큰 만료 값은 다음 응답에 없어도 앞 값을 지킴", async () => {
   const real = globalThis.fetch, waits = process.env.ORCH_RETRY_WAITS_MS;
   process.env.ORCH_RETRY_WAITS_MS = "0,0,0";
   try {

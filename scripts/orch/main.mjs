@@ -160,7 +160,7 @@ async function save(run, patch, logLine) {
     run.persisted = state;
     run.issue.body = body;
   }
-  // 2.210.0: 상태는 이미 저장됐다. 기록 글 하나가 실패했다고(GitHub 5xx) 뒤의 라벨·시작 요청까지 건너뛰면 run이 멈춘 줄도 모르게 멈추고 다음 계획까지 막았다
+  // 2.212.0: 상태는 이미 저장됐다. 기록 글 하나가 실패했다고(GitHub 5xx) 뒤의 라벨·시작 요청까지 건너뛰면 run이 멈춘 줄도 모르게 멈추고 다음 계획까지 막았다
   if (logLine) await comment(run.n, logLine).catch((e) => log(`log comment on #${run.n} failed (state saved): ${e.message}`));
   return state;
 }
@@ -391,7 +391,7 @@ async function ensureLabels() {
 }
 
 async function setLabels(n, add = [], remove = []) {
-  if (add.length) await gh().post(`/issues/${n}/labels`, { labels: add }, { retry: true });   // 2.210.0: 같은 라벨을 두 번 붙여도 같다
+  if (add.length) await gh().post(`/issues/${n}/labels`, { labels: add }, { retry: true });   // 2.212.0: 같은 라벨을 두 번 붙여도 같다
   for (const l of remove) {
     try {
       await gh().del(`/issues/${n}/labels/${encodeURIComponent(l)}`);
@@ -532,7 +532,7 @@ async function dispatchWork(run, mode) {
     return (log(`dispatchedAt save failed: ${e.message}`), false);
   });
   if (fenced) await cancelSupersededWork(run, at);
-  // GitHub이 5xx로 답해도 여기서 다시 보내지 않는다: 실제로는 시작됐는데 목록에 늦게 보이면 둘이 돌고, 레인이면 run 잠금을 오래 쥔다. 순찰 R7이 10분 뒤 실행이 정말 없을 때만 맡긴다(2.210.0)
+  // GitHub이 5xx로 답해도 여기서 다시 보내지 않는다: 실제로는 시작됐는데 목록에 늦게 보이면 둘이 돌고, 레인이면 run 잠금을 오래 쥔다. 순찰 R7이 10분 뒤 실행이 정말 없을 때만 맡긴다(2.212.0)
   await ro().post("/actions/workflows/claude-work.yml/dispatches", {
     ref: "main",
     inputs: {
@@ -673,7 +673,7 @@ async function block(run, reason, url, kind = "work", extra = {}) {
     "원인을 해결한 뒤 `orch:go` 라벨을 다시 붙이면 재개합니다. 취소하려면 `orch:cancel` 라벨을 붙이세요.";
   await save(run, { status: "blocked", reason, blockKind: kind, blockedAt: at, unblockAt: null, blocks, ...extra });
   await setLabels(run.n, [C.LABELS.blocked], []);
-  // 사람이 이 글로 이유와 재개 방법을 안다 — 5xx면 다시 쓴다(두 번 달려도 없는 것보다 낫다, 2.210.0)
+  // 사람이 이 글로 이유와 재개 방법을 안다 — 5xx면 다시 쓴다(두 번 달려도 없는 것보다 낫다, 2.212.0)
   await gh().post(`/issues/${run.n}/comments`, { body: `${C.LOG_MARK}\n${why}` }, { retry: true }).catch((e) => log(`block comment on #${run.n} failed: ${e.message}`));
   // 2.25.0: 같은 이유로 24시간 안에 두 번째 중단이면 orch:alert Issue(주인 알림) — 열려 있는 동안 자동 새 계획·대기 계획 시작을 멈춘다.
   await noteBlock({ gh: gh(), repo: REPO, owner: OWNER, n: run.n, reason, blocks, nowMs: Date.parse(at), log }).catch((e) => log(`repeat guard failed: ${e.message}`));
@@ -793,7 +793,7 @@ async function start(run, sender) {
 }
 
 /**
- * 2.210.0: 상태를 저장하기 전에 시작이 실패하면(GitHub 5xx) orch:go만 떨어진 채 아무 표시도 남지 않아, 사람이 쓴 계획은 영영 시작하지 않고
+ * 2.212.0: 상태를 저장하기 전에 시작이 실패하면(GitHub 5xx) orch:go만 떨어진 채 아무 표시도 남지 않아, 사람이 쓴 계획은 영영 시작하지 않고
  * 다음 계획까지 막았다. 자동 모드거나 기다리던 계획이면 차례 기다림(orch:wait)으로 돌려놓아 다음 순찰(G1)이 다시 시작한다. orch:go를 다시 붙이면 그 이벤트가
  * 바로 또 시작해 장애 동안 끝없이 되풀이되므로 쓰지 않는다. 자동 모드가 아니면 다시 붙여 달라고 적는다.
  */
@@ -2129,7 +2129,7 @@ async function finishRun(run, line) {
   await save(run, { status: "done" }, line);
   await closeDone(run);
 }
-/** 끝난 run의 라벨·닫기·다음 계획. orch:run은 맨 나중에 뗀다 — 중간에 끊기면 '끝났는데 orch:run이 붙은 열린 계획'으로 남아 순찰 G12가 마저 한다(2.210.0). */
+/** 끝난 run의 라벨·닫기·다음 계획. orch:run은 맨 나중에 뗀다 — 중간에 끊기면 '끝났는데 orch:run이 붙은 열린 계획'으로 남아 순찰 G12가 마저 한다(2.212.0). */
 async function closeDone(run) {
   await setLabels(run.n, [C.LABELS.done], []);
   if (run.issue.state === "open") await gh().patch(`/issues/${run.n}`, { state: "closed", state_reason: "completed" });
@@ -2161,7 +2161,7 @@ async function startWaiting(doneN) {
   STARTING_WAITING = true;
   try { return await startWaitingInner(doneN); } finally { STARTING_WAITING = false; }
 }
-/** 기다리던 계획 하나를 시작한다. 실패해도 뒤에 기다리는 계획까지 막지 않는다(2.210.0). @returns 시작됐거나(상태가 저장됨) 모르면 true, 저장 전에 실패했으면 false */
+/** 기다리던 계획 하나를 시작한다. 실패해도 뒤에 기다리는 계획까지 막지 않는다(2.212.0). @returns 시작됐거나(상태가 저장됨) 모르면 true, 저장 전에 실패했으면 false */
 async function startOne(w, note) {
   const before = w.state?.updatedAt ?? null;
   try {
@@ -2380,7 +2380,7 @@ async function onFail(run, pr, reason, { redesign = null, note = null } = {}) {
 
 // ---------------------------------------------------------------- watchdog
 
-/** G12(2.210.0): 상태와 라벨이 어긋난 채 남은 run을 맞춘다. 판정은 R.labelRepair, 쓰기 전에 다시 읽어 한 번 더 본다. */
+/** G12(2.212.0): 상태와 라벨이 어긋난 채 남은 run을 맞춘다. 판정은 R.labelRepair, 쓰기 전에 다시 읽어 한 번 더 본다. */
 async function repairLabels() {
   for (const i of await gh().all("/issues?state=open")) {
     if (!R.labelRepair(i, OWNER)) continue;
@@ -2535,7 +2535,7 @@ async function patrolFacts(run, need) {
     ].some((w) => mine(w.display_title ?? ""));
   }
   if (need.includes("workEnded") && !facts.workBusy) {
-    // 2.210.0: 실행이 아예 없는 것(시작 요청이 실패함)도 따로 본다. 줄 선 실행(pending·waiting)이 있으면 도는 중
+    // 2.212.0: 실행이 아예 없는 것(시작 요청이 실패함)도 따로 본다. 줄 선 실행(pending·waiting)이 있으면 도는 중
     const mine = await workRunsSince(n, st.step, st.requestedAt);
     facts.workBusy = mine.some((w) => w.status !== "completed");
     facts.workEnded = mine.length > 0 && !facts.workBusy;
@@ -2591,7 +2591,7 @@ async function watchRun(start, reload) {
   const sw = SW();
   for (const a of R.reconcile(st, facts, { auto: sw.auto, unblockOpen: unblockOpen(sw) })) {
     log(`patrol #${n} ${a.rule}: ${a.act}`);
-    if (a.act === "redispatch") {   // 2.210.0: 실행 목록을 읽는 사이 이벤트가 상태를 바꿨으면(결과가 올라옴·새로 맡김) 또 맡기지 않는다
+    if (a.act === "redispatch") {   // 2.212.0: 실행 목록을 읽는 사이 이벤트가 상태를 바꿨으면(결과가 올라옴·새로 맡김) 또 맡기지 않는다
       const live = (await reload())?.state;
       if (live?.status !== st.status || live?.requestedAt !== st.requestedAt || live?.step !== st.step) return;
     }
@@ -2640,7 +2640,7 @@ async function patrolAct(run, a, facts) {
       await finishRun(run, `🏁 최종 PR #${st.finalPr}이 반영되어 완료 처리했습니다.`);
       return true;
     case "pmUnblock":
-      await setLabels(n, [C.LABELS.blocked], []);   // 2.210.0: 멈춤 라벨이 빠진 run을 PM이 재개하면 '이미 재개됨'으로 건너뛰어 기회를 잃는다
+      await setLabels(n, [C.LABELS.blocked], []);   // 2.212.0: 멈춤 라벨이 빠진 run을 PM이 재개하면 '이미 재개됨'으로 건너뛰어 기회를 잃는다
       await ro().post("/actions/workflows/pm-unblock.yml/dispatches", { ref: "main", inputs: { issue: String(n) } });
       await save(run, { unblockAt: now() }, `🩺 일시정지가 풀려 중단 원인 진단(PM)을 부릅니다.`);
       return true;

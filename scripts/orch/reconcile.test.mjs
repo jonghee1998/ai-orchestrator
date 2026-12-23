@@ -52,7 +52,7 @@ const CASES = {
          assert.deepEqual(run({ status: "implementing", requestedAt: ago(TIMERS.workPushedMin + 1) }, { workBusy: true }), [], "실행 중이면 기다림");
          assert.deepEqual(run({ status: "fixing", requestedAt: ago(TIMERS.workPushedMin + 1) }, { workBusy: false }), [], "수정은 R8만");
        }],
-  R7: [() => assert.deepEqual(run({ status: "implementing", requestedAt: ago(TIMERS.workPushedMin + 1) }, { workBusy: false, workEnded: true }), ["R6:recoverPushed", "R7:redispatch"]) ?? assert.deepEqual(run({ status: "fixing", requestedAt: ago(TIMERS.workPushedMin + 1) }, { workBusy: false, workMissing: true }), ["R7:redispatch"], "시작 안 된 수정도(2.210.0)"),
+  R7: [() => assert.deepEqual(run({ status: "implementing", requestedAt: ago(TIMERS.workPushedMin + 1) }, { workBusy: false, workEnded: true }), ["R6:recoverPushed", "R7:redispatch"]) ?? assert.deepEqual(run({ status: "fixing", requestedAt: ago(TIMERS.workPushedMin + 1) }, { workBusy: false, workMissing: true }), ["R7:redispatch"], "시작 안 된 수정도(2.212.0)"),
        () => {
          const st = { status: "implementing", requestedAt: ago(TIMERS.workPushedMin + 1), redispatchedAt: ago(1) };
          assert.deepEqual(run(st, { workBusy: false, workEnded: true }), ["R6:recoverPushed"], "한 번만");
@@ -552,7 +552,7 @@ test("2.189.0 화면 확인 부탁 뒤 사진 기다림 한도: 딱 그 시각·
   assert.equal(screenPhotosOverdue("-271821-04-20T00:00:00.000Z", now), true, "아주 작은 시각");
 });
 
-test("2.210.0 [경계·빈 값·경로] labelRepair: 상태와 라벨이 10분째 어긋난 소유자 글만, 막 바뀐 것·읽을 수 없는 시각·남의 글·복사한 글은 그대로", () => {
+test("2.212.0 [경계·빈 값·경로] labelRepair: 상태와 라벨이 10분째 어긋난 소유자 글만, 막 바뀐 것·읽을 수 없는 시각·남의 글·복사한 글은 그대로", () => {
   const fix = (...a) => labelRepair(marked(...a), "o", NOW);
   assert.deepEqual(fix("blocked", ["orch:run"]).add, ["orch:blocked"], "딱 10분도");
   for (const st of ["implementing", "fixing", "reviewing", "awaiting_merge", "finalizing", "rechecking"]) { assert.deepEqual(fix(st, []).add, ["orch:run"], st); assert.deepEqual(fix(st, ["orch:run", "orch:blocked"]).remove, ["orch:blocked"], st); }
@@ -584,7 +584,7 @@ test("2.207.0 [경계·빈 값] alertSettled: 마지막 반복 시각이 없거�
   for (const last of ["", "어제", "999999-01-01T00:00:00Z", "+275760-09-13T00:00:00.000Z"]) assert.equal(ask(last, [done(2, later), done(3, later)]), false, last);
 });
 
-test("2.210.0 [경계] 맡긴 시각이 없거나 깨졌거나 먼 앞날이면 다시 맡기지 않음(R7), 모르는 시각은 R8만", () => {
+test("2.212.0 [경계] 맡긴 시각이 없거나 깨졌거나 먼 앞날이면 다시 맡기지 않음(R7), 모르는 시각은 R8만", () => {
   for (const requestedAt of [undefined, "", "어제", "+275760-09-13T00:00:00.000Z"]) assert.ok(!needs({ status: "fixing", requestedAt }, NOW).includes("workEnded"), String(requestedAt));
   assert.ok(needs({ status: "fixing", requestedAt: "0001-01-01T00:00:00Z" }, NOW).includes("workEnded"), "아주 옛 시각은 읽을 수 있음");
 });

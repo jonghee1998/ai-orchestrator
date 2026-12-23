@@ -47,7 +47,7 @@ function fakeGitHub() {
     const page = Number(u.searchParams.get("page") ?? 1);
     const paged = (arr) => json(200, page > 1 ? [] : arr);
     let m;
-    // 2.210.0 GitHub 장애: db.outage = { method, path(정규식), body(정규식), left(남은 횟수), landed(응답만 실패하고 실제로는 됨) }
+    // 2.212.0 GitHub 장애: db.outage = { method, path(정규식), body(정규식), left(남은 횟수), landed(응답만 실패하고 실제로는 됨) }
     const o = db.outage;
     if (o?.left > 0 && method === (o.method ?? "POST") && o.path.test(p) && (!o.body || o.body.test(init.body ?? ""))) { o.left--; o.landed?.(body); return json(o.status ?? 503, { message: "Server Error" }); }
 
@@ -7101,7 +7101,7 @@ test("2.198.0 [버그] 대기 안내에는 진행 중인 계획 중 실제로 �
   assert.match(C.stillWaitingText(1, [2, 3], "시작", 2), /#2, #3과 바꾸는 경로가 겹쳐 .*그 계획들이 끝나면 시작/);
 });
 
-// 2.210.0: GitHub 응답 한 번 실패(5xx)로 run이 아무도 모르게 멈추고 다음 계획까지 막던 것(시나리오를 돌려 찾음 — 12-22 15:17Z에 네 저장소에서 실제로 503이 났음).
+// 2.212.0: GitHub 응답 한 번 실패(5xx)로 run이 아무도 모르게 멈추고 다음 계획까지 막던 것(시나리오를 돌려 찾음 — 12-22 15:17Z에 네 저장소에서 실제로 503이 났음).
 const outagePlan = (steps = 1, extra = {}) => db.newIssue(plan(steps), OWNER, { title: "[plan] 장애", ...extra });
 const goOn = (issue) => fire("issues", { action: "labeled", label: { name: "orch:go" }, sender: { login: "o" }, issue });
 const longAgo = () => new Date(Date.now() - (TIMERS.labelRepairMin + 1) * 60_000).toISOString();
@@ -7113,7 +7113,7 @@ async function withAuto(fn) {
   try { await fn(); } finally { delete process.env.ORCH_AUTO; db.outage = null; closeAll(); }
 }
 
-test("2.210.0 [실패] 기록 글 하나가 503이어도 멈춤 라벨·완료 닫기·구현 시작은 그대로 함", () => withAuto(async () => {
+test("2.212.0 [실패] 기록 글 하나가 503이어도 멈춤 라벨·완료 닫기·구현 시작은 그대로 함", () => withAuto(async () => {
   const a = outagePlan(), n = a.number;
   db.outage = { path: /\/comments$/, body: /시작:/, left: 1 };
   const d = db.dispatches.length;
@@ -7124,7 +7124,7 @@ test("2.210.0 [실패] 기록 글 하나가 503이어도 멈춤 라벨·완료 �
   assert.equal(db.outage.left, 0); assert.equal(state(n).status, "blocked"); assert.ok(labels(n).includes("orch:blocked"), "순찰·건강검진·재개가 볼 수 있음");
 }));
 
-test("2.210.0 [순서·실패] 상태 저장 뒤 라벨을 못 쓴 채 끊긴 run은 순찰 G12가 10분 뒤 맞추고, 막 바뀐 것·남의 글·다시 연 계획은 그대로", () => withAuto(async () => {
+test("2.212.0 [순서·실패] 상태 저장 뒤 라벨을 못 쓴 채 끊긴 run은 순찰 G12가 10분 뒤 맞추고, 막 바뀐 것·남의 글·다시 연 계획은 그대로", () => withAuto(async () => {
   const mk = (status, names, extra = {}) => { const i = outagePlan(1, { labels: names.map((name) => ({ name })), updated_at: longAgo(), ...extra }); i.body = C.composeBody(i.body, C.parsePlan(i.body).plan, { v: 1, issue: i.number, status, step: 1, updatedAt: longAgo(), blockedAt: longAgo(), unblockAt: longAgo(), requestedAt: new Date().toISOString() }); return i.number; };
   const blocked = mk("blocked", ["orch:run"]), running = mk("awaiting_merge", []), done = mk("done", ["orch:run"]);
   const fresh = mk("blocked", ["orch:run"], { updated_at: new Date().toISOString() }), stranger = mk("implementing", [], { user: { login: "x" } }), reopened = mk("done", ["orch:done"]), noTime = mk("blocked", ["orch:run"], { updated_at: "어제" }), cancelled = mk("cancelled", ["orch:run"]);
@@ -7138,7 +7138,7 @@ test("2.210.0 [순서·실패] 상태 저장 뒤 라벨을 못 쓴 채 끊긴 ru
   assert.equal(db.comments[blocked].filter((c) => /G12/.test(c.body)).length, 1, "맞춘 뒤엔 되풀이하지 않음"); assert.ok(db.comments[blocked].length >= count);
 }));
 
-test("2.210.0 [실패·되풀이] 시작이 저장 전에 실패하면 차례 기다림으로 돌려놓고 다음 순찰이 시작, 자동 모드가 아니면 다시 붙여 달라고 함", () => withAuto(async () => {
+test("2.212.0 [실패·되풀이] 시작이 저장 전에 실패하면 차례 기다림으로 돌려놓고 다음 순찰이 시작, 자동 모드가 아니면 다시 붙여 달라고 함", () => withAuto(async () => {
   const a = outagePlan(), n = a.number;
   db.outage = { path: /\/git\/refs$/, body: /refs\/heads/, left: 1 };
   await goOn(a); assert.equal(state(n).status, "implementing", "갈래 만들기는 한 번 실패해도 다시 시도"); closeAll();
@@ -7155,7 +7155,7 @@ test("2.210.0 [실패·되풀이] 시작이 저장 전에 실패하면 차례 �
   await assert.rejects(goOn(c), /503/); assert.deepEqual(labels(c.number), []); assert.match(db.comments[c.number].at(-1).body, /orch:go`를 다시 붙여/);
 }));
 
-test("2.210.0 [겹침·순서] 되돌리기는 다시 하면 될 실패만, 취소한 계획은 되살리지 않고, 한 계획의 실패가 뒤 계획을 막지 않음", () => withAuto(async () => {
+test("2.212.0 [겹침·순서] 되돌리기는 다시 하면 될 실패만, 취소한 계획은 되살리지 않고, 한 계획의 실패가 뒤 계획을 막지 않음", () => withAuto(async () => {
   const waiting = () => outagePlan(1, { labels: [{ name: "orch:wait" }] });
   const a = waiting(), b = waiting(); db.outage = { path: /\/git\/refs$/, body: new RegExp(`refs/heads/orch/run-${a.number}\\b`), left: 99, status: 400 };
   await fire("schedule", {});
@@ -7164,7 +7164,7 @@ test("2.210.0 [겹침·순서] 되돌리기는 다시 하면 될 실패만, 취�
   await fire("schedule", {}); assert.equal(state(c.number).status, "cancelled"); assert.deepEqual(labels(c.number), [], "그사이 취소됨");
 }));
 
-test("2.210.0 [순서·겹침] 저장까지 된 시작이 뒤에서 실패하면 차례 기다림으로 되돌리지 않고 진행 중으로 세며, 기다리던 after 계획은 자동 모드가 아니어도 되돌림", () => withAuto(async () => {
+test("2.212.0 [순서·겹침] 저장까지 된 시작이 뒤에서 실패하면 차례 기다림으로 되돌리지 않고 진행 중으로 세며, 기다리던 after 계획은 자동 모드가 아니어도 되돌림", () => withAuto(async () => {
   const work = /claude-work\.yml\/dispatches$/, refs = { path: /\/git\/refs$/, body: /refs\/heads/, left: 4 };
   const dep = db.newIssue(plan(1), OWNER, { title: "[plan] 앞", state: "closed" }).number, after = (names) => db.newIssue(plan(1, { after: [dep] }), OWNER, { title: "[plan] 뒤", labels: names.map((name) => ({ name })) });
   for (const auto of ["on", ""]) {
@@ -7181,7 +7181,7 @@ test("2.210.0 [순서·겹침] 저장까지 된 시작이 뒤에서 실패하면
   await fire("schedule", {}); assert.equal(state(c.number).status, "implementing", "안내 글이 실패해도 시작"); assert.equal(state(d.number), null);
 }));
 
-test("2.210.0 [실패] 구현 시작 요청이 503이면 그 자리에서 또 보내지 않고, 멈춤 이유 글은 다시 씀, 멈춤 라벨이 빠진 run도 PM 진단 전에 맞춤", () => withAuto(async () => {
+test("2.212.0 [실패] 구현 시작 요청이 503이면 그 자리에서 또 보내지 않고, 멈춤 이유 글은 다시 씀, 멈춤 라벨이 빠진 run도 PM 진단 전에 맞춤", () => withAuto(async () => {
   const i = outagePlan(), n = i.number, before = db.dispatches.length; db.outage = { path: /claude-work\.yml\/dispatches$/, left: 1 };
   await assert.rejects(goOn(i), /503/); assert.equal(db.dispatches.length, before); assert.equal(state(n).status, "implementing"); assert.deepEqual(labels(n), ["orch:run"], "시작은 저장됨 — 차례 기다림으로 되돌리지 않음");
   db.outage = { path: /\/comments$/, body: /중단/, left: 3 }; await publish(n, "implement", 1, { WORK_RESULT: "failure", CHANGED: "false", BLOCKED: "사람 확인 필요" });
@@ -7190,7 +7190,7 @@ test("2.210.0 [실패] 구현 시작 요청이 503이면 그 자리에서 또 �
   await fire("schedule", {}); assert.deepEqual(labels(n), ["orch:blocked", "orch:run"]);
 }));
 
-test("2.210.0 [없음·경계] 시작되지 않은 구현·수정은 10분 뒤 순찰이 한 번 더 맡기고(R7), 줄 선 실행이 있으면 기다림", () => withAuto(async () => {
+test("2.212.0 [없음·경계] 시작되지 않은 구현·수정은 10분 뒤 순찰이 한 번 더 맡기고(R7), 줄 선 실행이 있으면 기다림", () => withAuto(async () => {
   for (const mode of ["implement", "fix"]) {
     closeAll(); const i = outagePlan(), n = i.number; await goOn(i);
     if (mode === "fix") db.issues[n].body = C.composeBody(i.body, C.parsePlan(i.body).plan, { ...state(n), status: "fixing", retries: 1 });

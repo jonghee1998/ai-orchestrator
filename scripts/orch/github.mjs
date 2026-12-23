@@ -94,7 +94,7 @@ export function client(token, repo, { sleepFn = sleep } = {}) {
       // Retry idempotent calls (GET·PATCH·PUT·DELETE) on transient errors. POST (comments, dispatches) is not
       // retried blindly — a duplicate comment or run is worse than a stop. A one-off 500 on PATCH /issues once left
       // a run stuck for days with its step PR merged (Quant-Auto-Trade #213), hence writes are retried too (2.14.0).
-      // 2.210.0: a POST whose second call changes nothing (adding a label, creating a branch) opts in with { retry: true }.
+      // 2.212.0: a POST whose second call changes nothing (adding a label, creating a branch) opts in with { retry: true }.
       if (retry && attempt < RETRY_WAITS.length && res.status >= 500) {
         await sleepFn(RETRY_WAITS[attempt]);
         continue;

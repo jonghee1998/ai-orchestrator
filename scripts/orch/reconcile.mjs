@@ -33,7 +33,7 @@ export const TIMERS = Object.freeze({
   planQuickWindowMin: 1440, // G7(2.156.0): 빠른 다시 부르기 횟수를 세는 창(하루)
   missedGoMin: 10,        // G10(2.139.0): orch:go가 붙은 채 이만큼 그대로면 시작 이벤트를 놓친 것 — 순찰이 대신 시작
   labelRepairMaxMin: 1440, // G12: 상태를 저장한 지 하루가 넘은 '도는 중' run에는 orch:run을 붙이지 않음(사람이 일부러 떼어 둔 것일 수 있음)
-  labelRepairMin: 10,     // G12(2.210.0): Issue가 이만큼 그대로인데 상태와 라벨이 어긋나 있으면 라벨 쓰기가 빠진 것(막 바뀐 것은 이벤트 실행이 쓰는 중일 수 있음)
+  labelRepairMin: 10,     // G12(2.212.0): Issue가 이만큼 그대로인데 상태와 라벨이 어긋나 있으면 라벨 쓰기가 빠진 것(막 바뀐 것은 이벤트 실행이 쓰는 중일 수 있음)
   outsideWindowMin: 1440, // G11(2.141.0): 엔진 밖 PR은 순찰마다 지난 하루를 본다(순찰이 몇 시간 빠져도 놓치지 않게)
   outsideCloseMin: 4320,  // G11(2.204.0): 적힌 PR이 모두 끝나고 3일 동안 새로 적힌 것이 없으면 알림을 닫음
   patrolJudgeMin: 120,    // 2.204.0: 일시정지가 풀린 지 이만큼 안 됐으면 순찰이 적다고 말하지 않음(건강검진·주간 회고, pause-log.mjs)
@@ -81,7 +81,7 @@ export const RULES = Object.freeze([
   { id: "G8", status: "-", when: "열린 반복 알림(orch:alert)에 적힌 run이 모두 끝까지 통과(orch:done)(2.88.0). 취소가 섞였으면 그 뒤 다른 run 2개가 통과하고 같은 이유로 멈춘 run이 없을 때(2.207.0)", then: "알림을 닫음(원인이 고쳐진 것 — 같은 이유로 또 멈추면 다시 열림)" },
   { id: "G10", status: "-", when: `순찰마다, 일시정지·주간 잠금이 아니면: 열린 [plan]에 소유자가 붙인 orch:go가 ${TIMERS.missedGoMin}분째 그대로(2.139.0)`, then: "시작 이벤트(라벨 붙임)를 처리할 실행이 엔진 내려받기 403 등으로 실패한 것 — 순찰이 대신 시작(자동 모드와 무관, 사람이 붙인 라벨도)" },
   { id: "G11", status: "-", when: "순찰마다, BOT_PAT이 있으면: 지난 하루 열렸거나 반영된 PR 중 갈래가 orch/도 아니고 orch:pm 라벨도 없는 것(봇 제외)(2.141.0)", then: "[엔진 밖 작업] Issue(orch:outside) 하나에 적고, 열린 것은 orch:pm을 붙여 pm-merge 규칙(재발 방지·CI·검수·화면 시안)을 따르게 함. 적힌 PR이 모두 끝나고 3일 동안 새로 없으면 닫음(2.204.0)" },
-  { id: "G12", status: "-", when: `순찰마다: 열린 계획의 상태와 라벨이 ${TIMERS.labelRepairMin}분째 어긋남(멈춤인데 orch:blocked 없음, 도는 중인데 orch:run 없음, 완료·취소인데 orch:run이 남음)(2.210.0)`, then: "라벨을 상태에 맞추고, 완료면 닫기와 다음 계획까지 마저 함" },
+  { id: "G12", status: "-", when: `순찰마다: 열린 계획의 상태와 라벨이 ${TIMERS.labelRepairMin}분째 어긋남(멈춤인데 orch:blocked 없음, 도는 중인데 orch:run 없음, 완료·취소인데 orch:run이 남음)(2.212.0)`, then: "라벨을 상태에 맞추고, 완료면 닫기와 다음 계획까지 마저 함" },
   { id: "G9", status: "-", when: "순찰마다, BOT_PAT이 있으면: 끝난 계획(닫힘·orch:done)인데 본문 진행 표시가 '완료'가 아니거나(2.97.0) 진행 칸이 빈 채(2.98.4)", then: "본문 진행 표시를 '완료'로 맞추고 남은 진행·중단 라벨을 뗌(ai-teaching #190처럼 '중단'이 남아 상황판이 멈춘 계획으로 보이던 것)" },
 ]);
 
@@ -153,7 +153,7 @@ export function reconcile(st, facts = {}, { auto = false, unblockOpen = false, n
       acts.push({ rule: "R6", act: "recoverPushed" });
       recovering = true;
     }
-    // 2.210.0: 시작 요청이 실패해 실행이 아예 없으면(workMissing) 수정도 다시 맡긴다. 수정 실행이 있었으면 고친 커밋이 올라갔을 수 있어 또 맡기지 않는다
+    // 2.212.0: 시작 요청이 실패해 실행이 아예 없으면(workMissing) 수정도 다시 맡긴다. 수정 실행이 있었으면 고친 커밋이 올라갔을 수 있어 또 맡기지 않는다
     if (waited > TIMERS.workPushedMin && !st.redispatchedAt && (facts.workMissing || (facts.workEnded && st.status === "implementing"))) acts.push({ rule: "R7", act: "redispatch" });
     if (waited > TIMERS.workIdleMin) {
       if (!recovering) acts.push({ rule: "R8", act: "recoverPushed" });
@@ -251,7 +251,7 @@ export function missedGo({ issue, owner, goActor, nowMs = Date.now() }) {
 /** G12가 orch:run이 있어야 한다고 보는 상태. */
 const RUNNING = ["implementing", "fixing", "reviewing", ...FINAL];
 /**
- * G12(2.210.0): 상태는 저장됐는데 그 뒤 라벨 쓰기가 빠진 run. 순찰은 라벨로 run을 고르므로 이런 run은 아무도 다시 보지 않고 다음 계획까지 막는다.
+ * G12(2.212.0): 상태는 저장됐는데 그 뒤 라벨 쓰기가 빠진 run. 순찰은 라벨로 run을 고르므로 이런 run은 아무도 다시 보지 않고 다음 계획까지 막는다.
  * 소유자가 연 Issue만 본다(공개 저장소: 남이 상태 표식을 흉내 낸 글에 orch:run을 붙이지 않게). 시작·재개·취소를 기다리는 라벨이 있으면 그쪽이 맡는다.
  * @returns null | { act: "finish", why } | { act: "labels", add, remove, why }
  */
