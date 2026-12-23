@@ -2,7 +2,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
-import { encode, decode, pickShots, BEGIN, END, MAX_FILES } from "./log-dump.mjs";
+import { encode, decode, pickShots, BEGIN, END, MAX_FILES } from "./screens-log.mjs";
 
 const PNG = Buffer.concat([Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]), Buffer.alloc(30000, 7)]);
 
@@ -31,8 +31,8 @@ test("이름이 경로처럼 생긴 사진은 찍지도 되돌리지도 않는�
 
 test("고르는 사진: 폰 폭 390과 WebKit만, 최대 장수 제한", () => {
   const names = ["agents-360.png", "agents-390.png", "agents-430.png", "agents-webkit-360.png", "failures.json", "home-390.png", "architecture-expanded-390.png", "projects-390.png"];
-  // 기본 탭 사진 → WebKit → 펼침 사진 순(이름순이면 크기 한도에 걸려 projects 탭이 빠졌음)
-  assert.deepEqual(pickShots(names), ["agents-390.png", "home-390.png", "projects-390.png", "agents-webkit-360.png", "architecture-expanded-390.png"]);
+  // 사파리 → 크롬 기본 → 펼침 사진 순(이름순이면 크기 한도에 걸려 중요한 탭이 빠졌음)
+  assert.deepEqual(pickShots(names), ["agents-webkit-360.png", "agents-390.png", "home-390.png", "projects-390.png", "architecture-expanded-390.png"]);
   const many = Array.from({ length: 30 }, (_, i) => `t${String(i).padStart(2, "0")}-390.png`);
   assert.equal(pickShots(many).length, MAX_FILES);
 });
@@ -40,8 +40,8 @@ test("고르는 사진: 폰 폭 390과 WebKit만, 최대 장수 제한", () => {
 test("CI screens 잡이 PR에서 사진을 로그에 찍는 단계를 갖고 있다(빠지면 PM이 다시 8~10분 임시 실행을 돌려야 함)", () => {
   const ci = fs.readFileSync(path.join(import.meta.dirname, "../../.github/workflows/ci.yml"), "utf8");
   const job = ci.slice(ci.indexOf("\n  screens:"));
-  assert.match(job, /node scripts\/screens\/log-dump\.mjs out \.screens/);
-  const step = job.slice(job.indexOf("log-dump.mjs out") - 400, job.indexOf("log-dump.mjs out"));
+  assert.match(job, /node scripts\/orch\/screens-log\.mjs out \.screens/);
+  const step = job.slice(job.indexOf("screens-log.mjs out") - 400, job.indexOf("screens-log.mjs out"));
   assert.match(step, /always\(\)/, "화면 테스트가 실패해도 사진은 찍어야 함");
 });
 
@@ -52,7 +52,7 @@ test("명령으로 큰 사진을 파이프로 찍어도 끝까지 나간다(proc
   const big = Buffer.concat([PNG.subarray(0, 8), Buffer.alloc(400000, 3)]);
   fs.writeFileSync(path.join(dir, "agents-390.png"), big);
   fs.writeFileSync(path.join(dir, "agents-webkit-390.png"), big);
-  const out = execFileSync(process.execPath, [path.join(import.meta.dirname, "log-dump.mjs"), "out", dir], { maxBuffer: 1 << 26 }).toString();
+  const out = execFileSync(process.execPath, [path.join(import.meta.dirname, "screens-log.mjs"), "out", dir], { maxBuffer: 1 << 26 }).toString();
   const shots = decode(out);
   assert.equal(shots.size, 2);
   assert.ok(shots.get("agents-webkit-390.png").equals(big));
@@ -67,7 +67,7 @@ test("로그 조각 경계의 BOM이 줄 앞에 끼어도 사진을 되돌린다
 });
 
 test("한 장이 크기 한도를 넘으면 그 장만 빼고 뒤의 작은 사진은 찍는다", async () => {
-  const { MAX_BYTES } = await import("./log-dump.mjs");
+  const { MAX_BYTES } = await import("./screens-log.mjs");
   const huge = Buffer.concat([PNG.subarray(0, 8), Buffer.alloc(MAX_BYTES, 1)]);
   const shots = decode(encode([{ name: "a-390.png", data: huge }, { name: "b-390.png", data: PNG }]));
   assert.deepEqual([...shots.keys()], ["b-390.png"]);
@@ -76,8 +76,8 @@ test("한 장이 크기 한도를 넘으면 그 장만 빼고 뒤의 작은 사�
 test("2.181.0 [버그] 허브 로그 찍기도 한도를 넘는 긴 사진(패치노트)은 윗부분만 찍는다", async () => {
   const zlib = await import("node:zlib");
   const crypto = await import("node:crypto");
-  const { pngChunk, readPng } = await import("../orch/png-crop.mjs");
-  const { encode, decode, MAX_BYTES } = await import("./log-dump.mjs");
+  const { pngChunk, readPng } = await import("./png-crop.mjs");
+  const { encode, decode, MAX_BYTES } = await import("./screens-log.mjs");
   const w = 400, h = 3000, stride = w * 4 + 1;
   const raw = crypto.randomBytes(stride * h);
   for (let y = 0; y < h; y++) raw[y * stride] = 0;
@@ -87,4 +87,10 @@ test("2.181.0 [버그] 허브 로그 찍기도 한도를 넘는 긴 사진(패�
   const text = encode([{ name: "patch-notes-390.png", data: big }]);
   assert.match(text, /patch-notes-390\.png은 길어서 위 \d+\/3000줄만 찍음/);
   assert.ok(readPng(decode(text).get("patch-notes-390.png")).height < 3000);
+});
+
+test("2.225.0 [겹침] 사진을 로그에 찍는 도구는 한 벌(허브 사본이 따로 고쳐지며 순서가 달라졌음)", () => {
+  assert.equal(fs.existsSync(path.join(import.meta.dirname, "../screens/log-dump.mjs")), false);
+  const src = fs.readFileSync(path.join(import.meta.dirname, "screens-log.mjs"), "utf8");
+  assert.doesNotMatch(src, /log-dump\.mjs (?:in|out)/, "안내 글도 실제 파일 이름으로");
 });

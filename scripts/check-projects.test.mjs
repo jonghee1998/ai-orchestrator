@@ -6,7 +6,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { aiCostMissing, AI_COST_NEEDS, checkProject, diffDirs, SEC_HEADERS, targetProblems, lightTestProblems } from "./check-projects.mjs";
+import { aiCostMissing, AI_COST_NEEDS, checkProject, diffDirs, SEC_HEADERS, targetProblems, lightTestProblems, deadRules } from "./check-projects.mjs";
 import { engineVersion } from "./orch/changes.mjs";
 import { projectCaller } from "./engine-callers.mjs";
 
@@ -70,6 +70,19 @@ test("S1 셸 삽입 (2.30.0): run 셸 안에 바로 쓴 입력 값은 WARN, env�
   fs.writeFileSync(f, "on: workflow_dispatch\njobs:\n  a:\n    runs-on: ubuntu-latest\n    steps:\n      - run: python x.py --days \"$DAYS\"\n        env:\n          DAYS: ${{ inputs.days }}\n");
   r = byId(checkProject(PROJ, d, reg));
   assert.equal(r["S1 셸 삽입"].level, "OK");
+});
+
+test("2.225.0 [경로·없음·빈 값] D5 규칙 경로: 옮기거나 이름을 바꿔 아무 파일에도 안 걸리는 규칙을 알림", () => {
+  const files = ["lib/auth/login.ts", "docs/A.md", "app/page.tsx"], rule = (when, must = ["docs/A.md"]) => ({ rules: [{ id: "r", when, must }] });
+  assert.match(deadRules(files, rule(["lib/auth*.ts"]))[0], /전체가 아무 파일에도 안 걸림: lib\/auth\*\.ts/);
+  assert.match(deadRules(files, rule(["lib/auth*.ts", "lib/auth/**"]))[0], /일부가 안 걸림/);
+  assert.deepEqual(deadRules(files, rule(["lib/auth/**"], ["docs/A.md", "docs/B.md"])), [], "문서는 하나만 있어도 됨");
+  assert.match(deadRules(files, rule(["lib/auth/**"], ["docs/B.md"]))[0], /문서가 모두 없음/);
+  assert.match(deadRules(files, { uiPaths: ["components/**"] })[0], /uiPaths/);
+  for (const none of [null, {}, { rules: null }, { rules: [{}] }, { rules: [{ id: "x", when: [], must: [] }] }]) assert.deepEqual(deadRules(files, none), []);
+  const d = makeProject();
+  fs.writeFileSync(path.join(d, "docs/impact-map.json"), JSON.stringify({ envDoc: "docs/ORCH_MANUAL.md", ...rule(["gone/**"], ["docs/ORCH_MANUAL.md"]) }));
+  assert.equal(byId(checkProject(PROJ, d, reg))["D5 규칙 경로"].level, "WARN");
 });
 
 test("D4 구조 지도 (2.33.0): 구조 문서에 없는 모듈·structureRoots 없음은 WARN", () => {

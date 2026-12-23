@@ -112,6 +112,24 @@ export function screensSkipReads(dir, screensDir = "scripts/screens") {
  * ⑤ (2.130.0) 데이터만 기준 모드가 꺼졌거나 못 켜지면(목록을 못 만듦) — warn.
  * @returns {{ light: string[], bad: string[], warn: string[], ciUses: boolean, refs: number, dataOnly: "on"|"off" } | null} 목록이 없으면 null
  */
+/**
+ * D5(2.225.0): impact-map 규칙 중 지금 파일에 하나도 안 걸리는 경로. 폴더를 옮기거나 이름을 바꾸면 규칙이 말없이 죽는다
+ * (12-24 ai-teaching: lib/auth*.ts를 lib/auth/로 나눈 뒤 '지원 AI' 규칙은 통째로, 두 규칙은 일부가 아무 파일도 안 봄).
+ * must는 하나라도 맞는 파일이 있으면 되므로 모두 없을 때만 말한다.
+ * @returns {string[]} 사람이 읽는 줄
+ */
+export function deadRules(files, map) {
+  const none = (globs) => (Array.isArray(globs) ? globs : []).filter((g) => typeof g === "string" && g && !files.some((f) => globRe(g).test(f)));
+  const out = [];
+  for (const r of Array.isArray(map?.rules) ? map.rules : []) {
+    const when = none(r?.when), must = none(r?.must), total = (r?.when ?? []).length;
+    if (when.length) out.push(`규칙 '${r.id}' ${when.length === total ? "전체가 아무 파일에도 안 걸림" : "일부가 안 걸림"}: ${when.join(", ")}`);
+    if (must.length && must.length === r.must.length) out.push(`규칙 '${r.id}'의 문서가 모두 없음: ${must.join(", ")}`);
+  }
+  for (const k of ["uiPaths", "dataPaths", "heavyTestPaths"]) { const d = none(map?.[k]); if (d.length) out.push(`${k}가 아무 파일에도 안 걸림: ${d.join(", ")}`); }
+  return out;
+}
+
 export function lightTestProblems(dir, files = trackedFiles(dir)) {
   let map = {};
   try { map = JSON.parse(read(path.join(dir, "docs/impact-map.json"))); } catch { return null; }
@@ -254,6 +272,13 @@ export function checkProject(proj, dir, registry, hubRoot = HUB_ROOT) {
     else if (ar.v.version !== 1 || typeof ar.v.purpose !== "string" || !Array.isArray(ar.v.sections) || !ar.v.sections.length || !ar.v.sections.every((s, i, a) => /^\d{2}$/.test(s?.no ?? "") && (i === 0 || s.no > a[i - 1].no)) || !["00", "01"].includes(ar.v.sections[0].no)) d3.push("architecture.json 형식(version 1·purpose·섹션 번호 00 또는 01부터 오름차순) 아님");
   }
   add("D3 로드맵·구조", d3.length ? "FAIL" : "OK", d3.length ? d3.join(", ") : "형식 맞음");
+
+  // D5 규칙 경로 (2.225.0): 허브도 본다.
+  const ruleMap = readJson(path.join(dir, "docs/impact-map.json"));
+  if (ruleMap.ok) {
+    const dead = deadRules(trackedFiles(dir), ruleMap.v);
+    add("D5 규칙 경로", dead.length ? "WARN" : "OK", dead.length ? `docs/impact-map.json — ${dead.join(" / ")}` : "규칙·화면·데이터 경로가 모두 실제 파일에 걸림");
+  }
 
   // D4 구조 지도 (2.33.0): impact-map structureRoots의 모듈 폴더가 모두 architecture.json에 경로로 있는가.
   // 새 모듈은 doc-sync가 반영 때 막고, 여기서는 원래부터 빠진 것과 규칙이 없는 프로젝트를 알린다.
