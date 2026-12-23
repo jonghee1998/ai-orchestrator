@@ -36,7 +36,7 @@ const sha = (p) => crypto.createHash("sha256").update(fs.readFileSync(p)).digest
 export function aiCostGaps(text) {
   const lines = String(text ?? "").split(/\r?\n/).map((l) => (/^\s*#/.test(l) ? "" : l));
   const indent = (l) => l.length - l.trimStart().length;
-  const TTL = /^\s*(?:-\s+)?CLAUDE_CODE_PROMPT_CACHE_TTL:\s*["']?5m\b/;
+  const KEEP5M = /^\s*(?:-\s+)?CLAUDE_CODE_PROMPT_CACHE_TTL:\s*["']?5m\b/;
   let steps = 0, ttl = 0, tools = 0;
   lines.forEach((l, i) => {
     if (!/^\s*(?:-\s+)?uses:\s*["']?anthropics\/claude-code-action\b/.test(l)) return;
@@ -48,7 +48,7 @@ export function aiCostGaps(text) {
     while (b < lines.length && !(lines[b].trim() && indent(lines[b]) <= at)) b++;
     const step = lines.slice(a, b);
     // 단계에 없으면 잡·파일 맨 위 env(단계보다 덜 들여 씀)도 인정한다.
-    if (!step.some((x) => TTL.test(x)) && !lines.slice(0, a).some((x) => TTL.test(x) && indent(x) < at)) ttl++;
+    if (!step.some((x) => KEEP5M.test(x)) && !lines.slice(0, a).some((x) => KEEP5M.test(x) && indent(x) < at)) ttl++;
     if (!step.some((x) => /(?:^|\s)--tools[\s=]/.test(x))) tools++;
   });
   const records = lines.filter((l) => /orch\/tokens\.mjs/.test(l)).length;
