@@ -4,7 +4,7 @@ name: pm-merge
 on:
   workflow_run:
     workflows: [ci]
-    types: [requested, completed]   # 허브만 requested(2.238.0): PM PR 검수를 CI와 같이 시작. 프로젝트 호출 파일은 completed만(engine-callers.mjs)
+    types: [requested, completed]   # 허브만 requested(2.239.0): PM PR 검수를 CI와 같이 시작. 프로젝트 호출 파일은 completed만(engine-callers.mjs)
   issue_comment:
     types: [created, edited]       # Codex 검수 요약 댓글이 갱신될 때
   # pull_request_target(라벨 붙임) 없음: 공개 저장소에서는 2026-12-02부터 막힘. CI 완료·Codex 댓글·순찰(G3)이 챙긴다.

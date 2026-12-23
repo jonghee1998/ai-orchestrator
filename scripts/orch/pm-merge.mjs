@@ -78,7 +78,7 @@ export function decidePmMerge({ pr, owner, labels, files, checks, comments, carr
   if (ci.result === "failure") return { action: "wait", reason: ciFailReason(ci.failed) };   // 2.157.0 문구는 log-kinds
   const { withCi, ...d } = decideReview({ pr, comments, carried, codexOn, opusOn, codexLimitedUntil, nowMs });
   if (ci.result !== "pending") return d;
-  // 2.238.0: Claude 대체 검수는 CI가 도는 동안 같이 시작한다(스텝 검수와 같게). 12-22~24 PM 검수 155번이 커밋을 올리고 중간 141초 뒤에야 시작했고,
+  // 2.239.0: Claude 대체 검수는 CI가 도는 동안 같이 시작한다(스텝 검수와 같게). 12-22~24 PM 검수 155번이 커밋을 올리고 중간 141초 뒤에야 시작했고,
   // 그 CI 199번 중 실패는 7번(3.5%)이었다. 합치기는 지금처럼 CI가 통과해야만 한다. 올리기 전 검사(pm-preflight ✅)를 안 돌린 PR은 CI를 기다린다.
   if (withCi && preflightPassed(pr.body)) return d;
   return { action: "wait", reason: "CI 대기" };
@@ -321,7 +321,7 @@ export function pmReviewPrompt(pr, codexFindings = [], previous = [], { shell = 
     C.REVIEW_ALL,
     PM_REVIEW_SWEEP,
     PM_REVIEW_PROBES,
-    // 2.53.0(2.238.0부터 CI와 같이 돌 수 있음): 합치기는 CI가 이 커밋에서 통과해야만 한다(decidePmMerge). 전체 테스트·타입 검사를 다시 돌리면 시간·토큰만 쓰고,
+    // 2.53.0(2.239.0부터 CI와 같이 돌 수 있음): 합치기는 CI가 이 커밋에서 통과해야만 한다(decidePmMerge). 전체 테스트·타입 검사를 다시 돌리면 시간·토큰만 쓰고,
     // 허용 안 된 명령(npm run typecheck 등)이 거절돼 "못 돌렸다"는 군말이 판정에 섞였다(#520 검수: 거절 3번).
     `- ${CI_PASSED_LINE}`,
     "- 의심 가는 동작만 `node`로 작은 확인을 하거나 관련 테스트 파일 하나를 `node --test 파일`로 돌린다. 추측으로 FAIL하지 않는다.",

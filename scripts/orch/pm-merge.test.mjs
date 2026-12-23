@@ -148,7 +148,7 @@ test("2.53.0: 합치기는 CI가 통과해야만 하니, 프롬프트가 전체 
 const PF = "\npm-preflight: ✅ doc-sync 통과 (기준 origin/main)";
 const ciNow = (o = {}) => base({ pr: pr({ body: "## 재발 방지\n- 테스트\n" + PF }), checks: [{ name: "lint", status: "completed", conclusion: "success" }, { name: "test", status: "in_progress", conclusion: null }], comments: limit, ...o });
 
-test("2.238.0 [경로]·[되풀이] Codex 없이 하는 Claude 검수는 CI가 도는 동안 한 번만 열고, 합치기는 CI가 통과해야 한다", () => {
+test("2.239.0 [경로]·[되풀이] Codex 없이 하는 Claude 검수는 CI가 도는 동안 한 번만 열고, 합치기는 CI가 통과해야 한다", () => {
   assert.equal(decidePmMerge(ciNow()).action, "review");
   assert.equal(decidePmMerge(ciNow({ comments: [], codexOn: false })).action, "review", "Codex OFF");
   assert.equal(decidePmMerge(ciNow({ comments: [], codexLimitedUntil: "2026-12-06T00:00:00Z", nowMs: Date.parse("2026-12-05T00:00:00Z") })).action, "review", "한도 메모");
@@ -161,7 +161,7 @@ test("2.238.0 [경로]·[되풀이] Codex 없이 하는 Claude 검수는 CI가 �
   assert.equal(decidePmMerge(ciNow({ comments: passed, checks: ok })).action, "merge");
 });
 
-test("2.238.0 [없음]·[경계]·[실패] CI를 기다리는 때: 올리기 전 검사가 없거나 실패, CI 기록 없음·실패, Codex가 볼 수 있음, Codex 지적 재판정", () => {
+test("2.239.0 [없음]·[경계]·[실패] CI를 기다리는 때: 올리기 전 검사가 없거나 실패, CI 기록 없음·실패, Codex가 볼 수 있음, Codex 지적 재판정", () => {
   for (const body of ["## 재발 방지\n- 테스트", "## 재발 방지\npm-preflight: ❌ 테스트 실패", "## 재발 방지\npm-preflight:"]) assert.deepEqual(decidePmMerge(ciNow({ pr: pr({ body }) })), { action: "wait", reason: "CI 대기" }, body);
   assert.equal(decidePmMerge(ciNow({ checks: [] })).reason, "CI 기록 없음");
   assert.match(decidePmMerge(ciNow({ checks: [{ name: "test", status: "completed", conclusion: "failure" }] })).reason, /CI 실패/);

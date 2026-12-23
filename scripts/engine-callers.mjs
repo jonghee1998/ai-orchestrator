@@ -3,7 +3,7 @@
 // 프로젝트에 넣는 호출 파일은 그 글자를 그대로 두고 세 군데만 바꾼다:
 //   uses: ./.github/workflows/engine-x.yml  →  uses: <허브>/.github/workflows/engine-x.yml@<ref>
 //   engine_ref: main                        →  engine_ref: <ref>
-//   types: [requested, completed]           →  types: [completed]   (2.238.0: PM PR 검수를 CI와 같이 여는 것은 PM PR이 몰리는 허브만)
+//   types: [requested, completed]           →  types: [completed]   (2.239.0: PM PR 검수를 CI와 같이 여는 것은 PM PR이 몰리는 허브만)
 // ref: 프로젝트 = engine-stable, 엔진 시험장(카나리) = engine-canary. 시험장은 정기 실행(schedule)도 뺀다.
 // sync-engine.mjs(쓰기)와 check-projects.mjs(E2 비교)가 같은 함수를 써서, 쓴 것과 점검하는 것이 어긋나지 않는다.
 
