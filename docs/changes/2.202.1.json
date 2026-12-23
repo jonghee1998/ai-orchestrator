@@ -1,0 +1,13 @@
+{
+  "version": "2.202.1",
+  "date": "2026-12-23",
+  "engine": false,
+  "title": "Actions 실행 목록을 끝까지 읽어, 다 읽었는데도 '잘림'으로 뜨던 문제를 없앴어요",
+  "items": [
+    "계기: GitHub가 알려 주는 실행 개수(total_count)가 실제로 받은 개수보다 크게 오면, 마지막 쪽까지 다 읽었는데도 '목록이 잘려 일부만 읽음'이 떴습니다.",
+    "이제 실행 목록을 한 상태당 최대 5쪽(500개)까지 이어 읽고, 다음 쪽이 비어 있으면 끝까지 읽은 것으로 봅니다. 2쪽 이후 읽기가 실패하면 읽은 작업은 남기고 오류로 알리며, 1쪽이 개수는 있는데 목록이 비어 있으면 모름으로 보고 오류로 남깁니다. 5쪽을 읽고도 더 있어야 할 때만 잘림으로 표시합니다.",
+    "재발 방지: github.test.ts의 'readRepo: aiJobs total_count가 부풀려져도 2쪽이 비면 정상', 'readRepo: aiJobs 여러 쪽을 이어 읽는다', 'readRepo: aiJobs 5쪽 모두 꽉 차면 잘림', 'readRepo: aiJobs 2쪽 실패는 1쪽 작업을 남기고 오류', 'readRepo: aiJobs 1쪽이 total_count 5에 빈 목록이면 모름으로 오류'"
+  ],
+  "dev": "src/lib/orch/github.ts readRunList를 쪽 이어 읽기(최대 5쪽)로 바꾸고 readAiJobs가 2쪽 이후 오류(error)를 합침. readAllPages는 그대로. github.test.ts fakeRepoReads Over.inProgress·queued를 Ans | Ans[]로 넓힘.",
+  "docs": "none - 상황판 읽기 코드만 바뀌어 고칠 문서 없음"
+}
