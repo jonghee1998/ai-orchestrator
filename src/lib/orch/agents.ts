@@ -5,7 +5,9 @@ import type { AiJob, OrchRun, Switches } from "./model";
 // scripts/orch/core.mjs pickModel / resolveModel (agents.test.ts compares both against the real engine).
 //
 // Known limits (the screen can differ from reality):
-//  - held: runs waiting on a switch (OrchRun.held) are left out. A run WITHOUT held is recomputed with the
+//  - lanes: a side-by-side run (OrchRun.lanes) gets one item per lane, each with its own step's model.
+//  - held: runs waiting on a switch (OrchRun.held; with lanes: only when every lane is held) and held lanes are
+//    left out. A run or lane WITHOUT held is recomputed with the
 //    switches as they are NOW, so if the owner flipped a switch after the engine assigned the model, the shown model
 //    can differ from the one actually running.
 //  - review: the engine falls back to Opus when Codex is on but unusable (quota, login, limit); we only see the
@@ -73,13 +75,21 @@ export function activeAgents(runs: OrchRun[], switchesByRepo: Record<string, Swi
     if (r.held) continue;
     const sw = switchesByRepo[r.repo] ?? DEFAULT_SWITCHES;
     const base = { repo: r.repo, number: r.number, url: r.url, goal: r.goal, step: r.step, total: r.total };
-    if (r.status === "implementing" || r.status === "fixing") {
-      const m = resolveModel(pickModel(r, r.step, r.retries), sw);
-      if (m === null) continue;
-      byId(isFable(m) ? "fable" : /opus/i.test(m) ? "opus" : "sonnet").items.push({ ...base, activity: r.status === "implementing" ? "구현 중" : "수정 중" });
-    } else if (r.status === "reviewing") {
-      const who: AgentId | null = sw.codex ? "codex" : sw.opus ? "opus" : null;
-      if (who) byId(who).items.push({ ...base, activity: "검수 중" });
+    if (r.status === "implementing" || r.status === "fixing" || r.status === "reviewing") {
+      // 동시에 도는 run은 레인마다 한 항목(대기 중인 레인 제외), 아니면 run 값 한 항목.
+      const units: { step: number | null; status: "implementing" | "reviewing" | "fixing"; retries: number }[] = r.lanes?.length
+        ? r.lanes.filter((l) => !l.held)
+        : [{ step: r.step, status: r.status, retries: r.retries }];
+      for (const u of units) {
+        if (u.status === "reviewing") {
+          const who: AgentId | null = sw.codex ? "codex" : sw.opus ? "opus" : null;
+          if (who) byId(who).items.push({ ...base, step: u.step, activity: "검수 중" });
+        } else {
+          const m = resolveModel(pickModel(r, u.step, u.retries), sw);
+          if (m === null) continue;
+          byId(isFable(m) ? "fable" : /opus/i.test(m) ? "opus" : "sonnet").items.push({ ...base, step: u.step, activity: u.status === "implementing" ? "구현 중" : "수정 중" });
+        }
+      }
     } else if (r.status === "rechecking") {
       if (sw.opus) byId("opus").items.push({ ...base, activity: "재검수 중" });
     } else if (r.status === "awaiting_merge") byId("user").items.push({ ...base, activity: "반영 승인 대기" });

@@ -46,15 +46,23 @@ const describe = (e: unknown) =>
     ? e.status === 401 ? "토큰 인증 실패" : e.status === 403 || e.status === 404 ? "권한 없음 또는 저장소 없음" : `GitHub 오류 ${e.status}`
     : "네트워크 오류";
 
-/** orch:wait 목록 한 쪽 크기. 이만큼 꽉 차면 다음 쪽이 있을 수 있어 오류로 본다. */
+/** 형식 오류(RecordFormatError)는 메시지 그대로, 그 밖은 describe 결과. */
+const errorText = (e: unknown) => (e instanceof RecordFormatError ? e.message : describe(e));
+
+/** orch:run·orch:wait 목록 한 쪽 크기. 이만큼 꽉 차면 다음 쪽이 있을 수 있어 오류로 본다. */
 const WAIT_PER_PAGE = 100;
 
 async function readRuns(f: Fetch, token: string, repo: string): Promise<OrchRun[]> {
   const [open, done, wait] = await Promise.all([
-    call(f, token, "GET", `/repos/${repo}/issues?labels=orch:run&state=open&per_page=30`),
+    call(f, token, "GET", `/repos/${repo}/issues?labels=orch:run&state=open&per_page=${WAIT_PER_PAGE}`),
     call(f, token, "GET", `/repos/${repo}/issues?labels=orch:done&state=closed&per_page=20&sort=updated`),
     call(f, token, "GET", `/repos/${repo}/issues?labels=orch:wait&state=open&per_page=${WAIT_PER_PAGE}`),
   ]);
+  // orch:run 목록도 같은 이유로: 배열이 아니거나 꽉 차면(다음 쪽이 있을 수 있음) 읽은 만큼만 보여 주지 않는다.
+  if (!Array.isArray(open)) throw new GitHubError(500, "orch:run: 목록이 배열이 아님");
+  if (open.length >= WAIT_PER_PAGE) throw new GitHubError(500, "orch:run: 목록이 꽉 차 다음 쪽이 있을 수 있음");
+  // orch:done은 '최근 20개'가 의도라 꽉 차도 정상이다. 배열이 아닐 때만 던진다.
+  if (!Array.isArray(done)) throw new GitHubError(500, "orch:done: 목록이 배열이 아님");
   // orch:wait 계획은 승인 대기 목록에서도 빠지므로 여기서 놓치면 어디에도 안 보인다: 잘리거나 형식이 다르면 조용히 넘기지 않는다.
   if (!Array.isArray(wait)) throw new GitHubError(500, "orch:wait: 목록이 배열이 아님");
   if (wait.length >= WAIT_PER_PAGE) throw new GitHubError(500, "orch:wait: 목록이 꽉 차 다음 쪽이 있을 수 있음");
@@ -77,12 +85,14 @@ async function readVars(f: Fetch, token: string, repo: string) {
   for (let page = 1; ; page++) {
     if (page > VARS_MAX_PAGES) throw new GitHubError(500, "variables: too many pages");
     const j = (await call(f, token, "GET", `/repos/${repo}/actions/variables?per_page=${VARS_PER_PAGE}&page=${page}`)) as { total_count?: unknown; variables?: { name: string; value: string }[] } | null;
-    const list = Array.isArray(j?.variables) ? j.variables : [];
+    if (!Array.isArray(j?.variables)) throw new GitHubError(500, "variables: 응답에 variables 배열이 없음");
+    const list = j.variables;
     vars.push(...list);
     const total = typeof j?.total_count === "number" && Number.isFinite(j.total_count) ? j.total_count : null;
     if (total !== null && vars.length >= total) break;
     if (list.length === 0) {
-      if (total !== null && page > 1) throw new GitHubError(500, "variables: listing ended before total_count");
+      // 변수가 있다고 하면서(total_count > 0) 목록이 비면 1쪽이어도 기본 스위치로 넘기지 않는다.
+      if (total !== null && total > 0) throw new GitHubError(500, "variables: listing ended before total_count");
       break;
     }
     if (total === null && list.length < VARS_PER_PAGE) break;
@@ -207,9 +217,20 @@ async function readDeployPending(f: Fetch, token: string, repo: string): Promise
   }
 }
 
+/** 사용량·회고 기록이 있는데 읽을 수 없는 형식일 때(RoadmapFormatError와 같은 방식: 메시지를 그대로 화면 오류로 씀). */
+export class RecordFormatError extends Error {}
+
+/**
+ * 사용량 스냅샷 Issue. 응답이 배열이 아니면 던진다. 빈 배열 = 사용량을 쓰지 않는 저장소(정상, null).
+ * Issue가 있는데 표식을 못 읽으면 RecordFormatError.
+ */
 async function readUsageIssue(f: Fetch, token: string, repo: string): Promise<UsageView | null> {
-  const list = (await call(f, token, "GET", `/repos/${repo}/issues?labels=orch:usage&state=open&per_page=1`)) as { body?: string }[];
-  return parseUsage(list?.[0]?.body);
+  const list = await call(f, token, "GET", `/repos/${repo}/issues?labels=orch:usage&state=open&per_page=1`);
+  if (!Array.isArray(list)) throw new GitHubError(500, "orch:usage: 목록이 배열이 아님");
+  if (list.length === 0) return null;
+  const usage = parseUsage((list[0] as { body?: string } | null)?.body);
+  if (!usage) throw new RecordFormatError("사용량 기록 형식 오류");
+  return usage;
 }
 
 /** Plans read per repo; each costs one comments request. */
@@ -330,22 +351,44 @@ async function readHomepage(f: Fetch, token: string, repo: string): Promise<Road
 
 /** Latest weekly retro ([retro] Issue, label orch:retro) of the hub. */
 async function readRetro(f: Fetch, token: string, repo: string): Promise<RetroView | null> {
-  const list = (await call(f, token, "GET", `/repos/${repo}/issues?labels=orch:retro&state=all&sort=created&direction=desc&per_page=1`)) as { body?: string; html_url?: string; pull_request?: unknown }[];
-  const i = (Array.isArray(list) ? list : []).find((x) => !x.pull_request);
-  return i ? parseRetro(i.body, String(i.html_url ?? "")) : null;
+  const list = await call(f, token, "GET", `/repos/${repo}/issues?labels=orch:retro&state=all&sort=created&direction=desc&per_page=1`);
+  if (!Array.isArray(list)) throw new GitHubError(500, "orch:retro: 목록이 배열이 아님");
+  const i = (list as { body?: string; html_url?: string; pull_request?: unknown }[]).find((x) => !x?.pull_request);
+  if (!i) return null; // 빈 배열이거나 PR뿐: 아직 회고가 없음(정상)
+  const retro = parseRetro(i.body, String(i.html_url ?? ""));
+  if (!retro) throw new RecordFormatError("회고 기록 형식 오류");
+  return retro;
 }
 
-/** 진행 중·대기 중인 Actions 실행에서 AI 작업만(한 번씩, 최근 30개). */
-// complete=false when one of the two listings failed (the other one's jobs are still shown).
-async function readAiJobs(f: Fetch, token: string, repo: string): Promise<{ jobs: AiJob[]; complete: boolean }> {
-  const res = await Promise.allSettled(["in_progress", "queued"].map((s) => call(f, token, "GET", `/repos/${repo}/actions/runs?status=${s}&per_page=30`)));
+/** 진행 중·대기 중인 Actions 실행 목록 한 쪽 크기. 이만큼 꽉 차면 더 있을 수 있어 '잘림'으로 본다. */
+const AI_JOBS_PER_PAGE = 100;
+const AI_JOBS_TRUNCATED = "목록이 잘려 일부만 읽음";
+
+/** 한 상태의 실행 목록을 읽는다. workflow_runs가 배열이 아니면 던지고(조회 실패와 같음), 잘렸는지도 함께 돌려준다. */
+async function readRunList(f: Fetch, token: string, repo: string, status: string): Promise<{ body: unknown; truncated: boolean }> {
+  const body = await call(f, token, "GET", `/repos/${repo}/actions/runs?status=${status}&per_page=${AI_JOBS_PER_PAGE}`);
+  const runs = (body as { workflow_runs?: unknown } | null)?.workflow_runs;
+  if (!Array.isArray(runs)) throw new GitHubError(500, `actions/runs?status=${status}: workflow_runs가 배열이 아님`);
+  const total = (body as { total_count?: unknown }).total_count;
+  const truncated = typeof total === "number" && Number.isFinite(total) ? total > runs.length : runs.length >= AI_JOBS_PER_PAGE;
+  return { body, truncated };
+}
+
+/**
+ * 진행 중·대기 중인 Actions 실행에서 AI 작업만(한 번씩, 각각 최근 100개).
+ * 한쪽만 실패했거나 잘렸으면 읽은 작업은 그대로 돌려주고 complete=false와 error를 채운다(실패가 있으면 describe 결과, 잘리기만 했으면 안내 글).
+ * 둘 다 실패하면 던진다.
+ */
+async function readAiJobs(f: Fetch, token: string, repo: string): Promise<{ jobs: AiJob[]; complete: boolean; error: string | null }> {
+  const res = await Promise.allSettled(["in_progress", "queued"].map((s) => readRunList(f, token, repo, s)));
   const failed = res.find((r): r is PromiseRejectedResult => r.status === "rejected");
   if (failed && res.every((r) => r.status === "rejected")) throw failed.reason;
+  const truncated = res.some((r) => r.status === "fulfilled" && r.value.truncated);
   const seen = new Set<string>();
   const out: AiJob[] = [];
   for (const r of res) {
     if (r.status !== "fulfilled") continue;
-    for (const j of parseAiJobs(r.value)) {
+    for (const j of parseAiJobs(r.value.body)) {
       if (j.url) {
         if (seen.has(j.url)) continue;
         seen.add(j.url);
@@ -353,7 +396,7 @@ async function readAiJobs(f: Fetch, token: string, repo: string): Promise<{ jobs
       out.push(j);
     }
   }
-  return { jobs: out, complete: !failed };
+  return { jobs: out, complete: !failed && !truncated, error: failed ? describe(failed.reason) : truncated ? AI_JOBS_TRUNCATED : null };
 }
 
 export async function readRepo(repo: string, env: Env, f: Fetch = fetch): Promise<RepoView> {
@@ -391,8 +434,11 @@ export async function readRepoDetailed(repo: string, env: Env, f: Fetch = fetch)
   const view: RepoView = {
     repo,
     aiJobs: jobs.status === "fulfilled" ? jobs.value.jobs : [],
+    aiJobsError: jobs.status === "fulfilled" ? jobs.value.error : describe(jobs.reason),
     usage: usage.status === "fulfilled" ? usage.value : null,
+    usageError: usage.status === "fulfilled" ? null : errorText(usage.reason),
     retro: retro.status === "fulfilled" ? retro.value : null,
+    retroError: retro.status === "fulfilled" ? null : errorText(retro.reason),
     runs: runs.status === "fulfilled" ? runs.value : [],
     runsError: runs.status === "rejected" ? describe(runs.reason) : null,
     switches: sw.status === "fulfilled" ? sw.value.switches : null,
