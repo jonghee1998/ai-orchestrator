@@ -5,7 +5,7 @@
 //   - 지난 24시간 순찰 횟수(orchestrator.yml의 정기 실행·지킴이 호출) — 기대 72회, 절반 미만이면 빨강
 //     2.204.0: 지난 24시간에 일시정지가 있었으면(지킴이 기록, pause-log.mjs) 그 시간은 빼고 센다 — 막 풀었을 때 거짓 빨강으로 부르지 않음
 //   - 3시간 넘게 사람 판단을 기다리는 계획(orch:blocked) → 빨강(주인 멘션, 2.96.0 — 전엔 24시간 넘어야 노랑, 멘션 없음).
-//     2.193.0: PM이 '사람 판단 필요'로 결론 냈거나·PM 자동 재개 3번을 다 썼거나·처음부터 사람 몫인 중단(최종 PR·지워진 통합 브랜치·계획 형식 문제)은
+//     2.193.0: PM이 '사람 판단 필요'로 결론 냈거나·PM 자동 재개 3번을 다 썼거나·처음부터 사람 몫인 중단(최종 PR·지워진 통합 브랜치·시작이 하루 세 번 끊김·계획 형식 문제)은
 //     3시간을 기다리지 않고 빨강. 사람이 이미 재개한 계획(orch:wait 차례 대기·orch:go를 붙였는데 아직 시작 전)과 PM이 이번 중단을 막 자동 재개한 계획은 빼고.
 //     pm-unblock은 '사람 판단 필요' 결론 직후 repository_dispatch orch-health로 이 점검을 부름.
 //     2.196.0: 처음부터 사람 몫인 중단은 멈추는 순간(main.mjs block), 자동 재개를 다 쓴 중단은 pm-unblock이 건너뛰면서 부름(호출이 실패하면 다음 정기 점검이 알림)
@@ -54,7 +54,7 @@ export const DENIED_WARN = 10;
 export const WAIT_TELL_H = 3;
 /** 2.193.0: 사람 몫인 중단 종류(reconcile HUMAN_BLOCK_KINDS)마다 알림에 적는 이유. 새 종류가 생기면 여기에도 넣는다(health.test가 목록과 맞는지 확인). */
 export const HUMAN_KIND_WHY = { final: "최종 PR 문제(사람 판단)", branch: "지워진 통합 브랜치(사람 판단)", plan: "계획 형식 문제(사람 판단)", start: "시작이 세 번 끊김(사람 판단)" };
-/** 2.193.0: 사람 몫이 처음부터 분명한 중단 종류(최종 PR 문제·지워진 통합 브랜치·계획 형식 문제)면 그 이유, 아니면 null. PM 결론은 댓글을 읽어야 해 checkRepo가 본다. */
+/** 2.193.0: 사람 몫이 처음부터 분명한 중단 종류(최종 PR 문제·지워진 통합 브랜치·시작이 하루 세 번 끊김·계획 형식 문제)면 그 이유, 아니면 null. PM 결론은 댓글을 읽어야 해 checkRepo가 본다. */
 export function humanNow(issue) {
   const st = runStateOf(issue?.body, issue?.number);
   return st && HUMAN_BLOCK_KINDS.includes(st.blockKind) ? (HUMAN_KIND_WHY[st.blockKind] ?? "사람 판단") : null;
@@ -290,7 +290,7 @@ export function reportBody(results, nowMs, state) {
     "", `**전체: ${ICON[lv]} ${lv === "green" ? "이상 없음" : lv === "yellow" ? "볼 것 있음" : "고칠 것 있음"}**`, "",
     "| 프로젝트 | 상태 | 내용 |", "|---|---|---|",
     ...results.map((r) => `| ${r.repo.split("/")[1]} | ${ICON[r.level]} | ${r.items.length ? r.items.map((i) => `${ICON[i.level]} ${i.text.replace(/\|/g, "／")}`).join("<br>") : "이상 없음"} |`),
-    "", `기준: 열린 알림 Issue·Codex 로그인이 풀림·순찰이 24시간에 ${PATROL_PER_DAY * PATROL_LOW_RATIO}회 미만(단 일시정지 중이거나 최근 ${RECENT_H}시간 순찰이 ${RECENT_PER * PATROL_LOW_RATIO}회 이상이면 🟡)·지킴이 꺼짐·${WAIT_TELL_H}시간 넘게 사람 판단을 기다리는 계획(PM 자동 재개가 끝난 뒤)은 🔴(사람 몫이 분명한 멈춤 — PM의 '사람 판단 필요' 결론·PM 자동 재개 ${MAX_AUTO_RESUMES}번 다 씀·최종 PR 문제·지워진 통합 브랜치·계획 형식 문제 — 은 ${WAIT_TELL_H}시간을 기다리지 않고 바로 🔴, 이미 재개해 차례를 기다리는(orch:wait) 계획과 PM이 막 재개한 계획은 ${WAIT_TELL_H}시간 규칙, 같은 날 이미 알렸어도 멈춘 계획·열린 알림 줄이 새로 생기면 🆕로 다시 멘션), 그 뒤 다시 성공 못 한 실행 실패 3건 이상·권한에 막힌 호출 하루 ${DENIED_WARN}번 이상은 🟡, ℹ️는 참고만. 실행 실패는 그 뒤 같은 워크플로가 다시 성공하면(시작 실패는 어느 브랜치든, 그 밖은 같은 브랜치) 빼는데, 이 확인은 최근 실패 묶음부터 최대 ${FIX_CHECK_MAX}묶음까지만 하고 조회가 실패하거나 브랜치를 모르는 실패는 그대로 세어서, 이미 고친 실패가 남아 보일 수 있어요. 권한에 막힌 호출 수는 스텝 PR에 적힌 줄만 세요(엔진 2.95.1부터 줄에 총수가 적혀 다 세고, 이름을 못 적은 9종째부터는 '그 밖'으로 묶어요. 그 전 줄은 많은 순 8종까지만 적혀 실제보다 적을 수 있어요). 막힌 호출 조회는 하루 안에 갱신된 PR·댓글을 각각 최대 1000건까지만 읽어서, 그보다 많으면 일부가 빠질 수 있어요. 밤(23~08시 KST)엔 멘션하지 않고 아침 첫 점검이 알려요. 회복으로 치는 것은 실패보다 늦게(같은 시각 제외) 만들어진 같은 워크플로(·같은 브랜치)의 성공 실행이 조회 응답에 실제로 있을 때뿐이고, 개수만 있거나 응답이 깨졌으면 실패로 세어요.`,
+    "", `기준: 열린 알림 Issue·Codex 로그인이 풀림·순찰이 24시간에 ${PATROL_PER_DAY * PATROL_LOW_RATIO}회 미만(단 일시정지 중이거나 최근 ${RECENT_H}시간 순찰이 ${RECENT_PER * PATROL_LOW_RATIO}회 이상이면 🟡)·지킴이 꺼짐·${WAIT_TELL_H}시간 넘게 사람 판단을 기다리는 계획(PM 자동 재개가 끝난 뒤)은 🔴(사람 몫이 분명한 멈춤 — PM의 '사람 판단 필요' 결론·PM 자동 재개 ${MAX_AUTO_RESUMES}번 다 씀·최종 PR 문제·지워진 통합 브랜치·시작이 하루 세 번 끊김·계획 형식 문제 — 은 ${WAIT_TELL_H}시간을 기다리지 않고 바로 🔴, 이미 재개해 차례를 기다리는(orch:wait) 계획과 PM이 막 재개한 계획은 ${WAIT_TELL_H}시간 규칙, 같은 날 이미 알렸어도 멈춘 계획·열린 알림 줄이 새로 생기면 🆕로 다시 멘션), 그 뒤 다시 성공 못 한 실행 실패 3건 이상·권한에 막힌 호출 하루 ${DENIED_WARN}번 이상은 🟡, ℹ️는 참고만. 실행 실패는 그 뒤 같은 워크플로가 다시 성공하면(시작 실패는 어느 브랜치든, 그 밖은 같은 브랜치) 빼는데, 이 확인은 최근 실패 묶음부터 최대 ${FIX_CHECK_MAX}묶음까지만 하고 조회가 실패하거나 브랜치를 모르는 실패는 그대로 세어서, 이미 고친 실패가 남아 보일 수 있어요. 권한에 막힌 호출 수는 스텝 PR에 적힌 줄만 세요(엔진 2.95.1부터 줄에 총수가 적혀 다 세고, 이름을 못 적은 9종째부터는 '그 밖'으로 묶어요. 그 전 줄은 많은 순 8종까지만 적혀 실제보다 적을 수 있어요). 막힌 호출 조회는 하루 안에 갱신된 PR·댓글을 각각 최대 1000건까지만 읽어서, 그보다 많으면 일부가 빠질 수 있어요. 밤(23~08시 KST)엔 멘션하지 않고 아침 첫 점검이 알려요. 회복으로 치는 것은 실패보다 늦게(같은 시각 제외) 만들어진 같은 워크플로(·같은 브랜치)의 성공 실행이 조회 응답에 실제로 있을 때뿐이고, 개수만 있거나 응답이 깨졌으면 실패로 세어요.`,
     "지난 24시간에 일시정지가 있었으면 그 시간은 빼고 순찰을 세어요. main의 마지막 자동 검사가 실패한 채면 🟡, 3시간이 넘으면 🔴.",
     // 2.213.0 redNow: 지금 빨강 전부(열쇠 + 이름 없는 빨강 수). toldKeys는 "알린" 것이라 지금과 다를 수 있어 plan-next가 이것으로 바뀐 것을 본다
     "", mark({ ...state, redNow: { keys: redKeys(results).sort(), loose: unkeyedRed(results) } }),
@@ -403,7 +403,7 @@ export async function checkRepo(gh, repo, nowMs, { hub = false, paused = false, 
     out.alerts = open.filter((i) => labelNames(i).some((n) => ALERT_LABELS.includes(n))).map((i) => ({ title: String(i.title ?? "").slice(0, 80), url: i.html_url }));
     // 2.95.5: 멈춤 판정은 core.runState 한 곳 — 취소된 계획(#616처럼 멈춤 표시가 남은 것)은 멈춘 계획으로 세지 않는다.
     // 2.96.0: 멈춘 시각은 core.blockedMinutes 한 곳(중단 시각 기준 — 댓글 하나로 시계가 되돌아가지 않음).
-    // 2.193.0: 사람 몫이 이미 분명한 중단(PM이 '사람 판단 필요'로 결론, 최종 PR·지워진 통합 브랜치·계획 형식 문제)은 3시간을 기다리지 않는다.
+    // 2.193.0: 사람 몫이 이미 분명한 중단(PM이 '사람 판단 필요'로 결론, 최종 PR·지워진 통합 브랜치·시작이 하루 세 번 끊김·계획 형식 문제)은 3시간을 기다리지 않는다.
     const owner = String(repo).split("/")[0];
     out.blocked = [];
     for (const i of open.filter((x) => ["blocked", "parked"].includes(runState(x, nowMs)))) {

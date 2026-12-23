@@ -7788,6 +7788,22 @@ test("2.226.0 [경로] 시작하지 않고 끝나는 길(먼저 끝나야 하는
   closeAll(); const a = outagePlan(); await goOn(a); a.labels.push({ name: "orch:go" }); await goOn(a); assert.deepEqual(labels(a.number), ["orch:run"]); closeAll();
 }));
 
+test("2.226.0 [되풀이·경로] 단계 전에 멈춘 계획을 재개했는데 먼저 끝나야 하는 계획·같은 이유 알림이 열려 있으면 순찰이 조용히 기다리고, 끝나면 자동 모드가 꺼져 있어도 시작함", async () => {
+  const stopped = (over, auto = "") => { const i = db.newIssue(plan(1, over), OWNER, { title: "[plan] 멈춤" }), n = i.number, at = new Date(Date.now() - 2 * 3600000).toISOString();
+    i.body = C.composeBody(`${i.body}${auto}`, C.parsePlan(i.body).plan, { v: 1, issue: n, status: "blocked", step: null, blockKind: "start", reason: "x", blockedAt: at, updatedAt: at }); i.labels = [{ name: "orch:blocked" }, { name: "orch:go" }]; return i; };
+  const quiet = async (n) => { const was = db.comments[n].length; for (let k = 0; k < 3; k++) await fire("schedule", {}); assert.equal(db.comments[n].length, was, db.comments[n].slice(was).map((c) => c.body).join(" / ")); };
+  const scene = async (auto) => {
+    closeAll(); const dep = outagePlan(); await goOn(dep); const i = stopped({ after: [dep.number] }), n = i.number; await goOn(i); assert.ok(labels(n).includes("orch:wait")); assert.equal(state(n).status, "blocked");
+    await quiet(n); dep.labels.push({ name: "orch:cancel" }); await fire("issues", { action: "labeled", label: { name: "orch:cancel" }, sender: { login: OWNER.login }, issue: dep });
+    assert.equal(state(n).status, "implementing", `자동 모드 ${auto}`); assert.deepEqual(labels(n), ["orch:run"]); closeAll();
+  };
+  await scene("꺼짐"); await withAuto(() => scene("켜짐"));
+  await withAuto(async () => {
+    closeAll(); const alert = db.newIssue("같은 이유 반복", OWNER, { title: "알림", labels: [{ name: "orch:alert" }] });
+    const i = stopped({}, "\n<!-- orch:auto-plan -->"), n = i.number; await goOn(i); assert.ok(labels(n).includes("orch:wait")); await quiet(n);
+    alert.state = "closed"; await fire("schedule", {}); assert.equal(state(n).status, "implementing"); closeAll();
+  });
+});
 test("2.226.0 [경로] 취소했던 자동 계획을 다시 시작하다 끊기면 순찰이 닫지 않고 이어 주며 뒤 계획은 기다림, 저장까지 된 run은 표시가 남아도 G12가 바로 라벨을 맞춤", () => withAuto(async () => {
   closeAll(); const j = outagePlan(), m = j.number; j.body = C.composeBody(`${j.body}\n<!-- orch:auto-plan -->`, C.parsePlan(j.body).plan, { v: 1, issue: m, status: "cancelled", updatedAt: new Date(Date.now() - 3600000).toISOString() });
   const after = db.newIssue(plan(1, { after: [m] }), OWNER, { title: "[plan] 뒤", labels: [{ name: "orch:wait" }] });

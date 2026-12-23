@@ -775,7 +775,7 @@ async function block(run, reason, url, kind = "work", extra = {}) {
       log(`pm-unblock dispatch failed: ${e.message}`);
     }
   }
-  // 2.196.0: 처음부터 사람 몫인 중단(최종 PR·지워진 통합 브랜치·계획 형식)은 PM 진단을 거치지 않으므로 여기서 바로 허브 건강검진을 불러 주인에게 알린다.
+  // 2.196.0: 처음부터 사람 몫인 중단(최종 PR·지워진 통합 브랜치·시작이 세 번 끊김·계획 형식)은 PM 진단을 거치지 않으므로 여기서 바로 허브 건강검진을 불러 주인에게 알린다.
   // 전에는 PM이 '사람 판단 필요'로 결론 낸 중단만 바로 불렀고(2.193.0), 이 종류는 다음 정기 점검까지 최대 3시간을 기다렸다. 실패해도 정기 점검이 알림.
   if (C.HUMAN_BLOCK_KINDS.includes(kind)) await tellHub(env.BOT_PAT, log);
 }
@@ -918,8 +918,7 @@ async function startRun(run, sender) {
     return;
   }
   // 2.15.1: 취소·완료된 상태는 새 시작과 같다(다시 orch:go를 붙인 계획). 선행 계획 확인·대기열도 처음처럼 거친다.
-  let st = liveState(run.state);
-  if (st?.status === "blocked" && st.step == null) st = null;   // 2.226.0: 첫 단계를 정하기 전에 멈춘 계획(시안 규칙 어김·G13 상한)은 처음부터 — 전에는 단계 번호 없이 구현을 맡겼다
+  let st = begunState(run.state);
   // 먼저 끝나야 하는 계획(plan.after)이 아직 열려 있으면 기다린다. 그 계획이 끝나면(finishRun·cancel) 자동으로 시작한다.
   if (!st && run.plan.after?.length) {
     if (run.plan.after.includes(run.n)) {
@@ -2297,6 +2296,8 @@ async function closeDone(run) {
 
 /** 진행 중인 run 상태만 돌려준다. 취소·완료된 상태는 '시작 전'과 같게 본다(2.15.1). */
 const liveState = (st) => (st && !["cancelled", "done"].includes(st.status) ? st : null);
+/** 2.226.0: 시작·재개를 가르는 곳(startRun·startWaiting)이 함께 쓴다. 첫 단계를 정하기 전에 멈춘 계획(시안 규칙 어김·G13 상한)은 이어 갈 단계가 없어 '시작 전'과 같다. */
+const begunState = (st) => { const l = liveState(st); return l?.status === "blocked" && l.step == null ? null : l; };
 
 /** 2.221.0: 미리 쓴 계획의 앞 계획이 끝까지 못 갔으면 닫고 새로 쓰게 한다(없는 코드를 보고 쓴 계획). 닫았으면 true. */
 async function dropPrewritten(run) {
@@ -2343,7 +2344,7 @@ async function startWaitingInner(doneN) {
   for (const is of [...(waiting ?? [])].sort((a, b) => a.number - b.number)) {
     if (is.pull_request) continue;
     const w = await loadRun(is.number);
-    const ls = w ? liveState(w.state) : null;
+    const ls = w ? begunState(w.state) : null;
     // 2.15.1: 취소된 뒤 다시 orch:go로 기다리던 계획도 시작한다. 2.23.5: 재개를 기다리던 멈춘 run도 같은 차례로 재개한다.
     if (!w?.plan || w.issue.state !== "open" || (ls && ls.status !== "blocked")) continue;
     if (alert && !ls && String(w.issue.body ?? "").includes(AUTO_PLAN_MARK)) { log(`startWaiting #${w.n} held: repeat alert #${alert.number} is open`); continue; }
