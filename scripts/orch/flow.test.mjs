@@ -2372,6 +2372,7 @@ test("2.93.2 no Codex login secret (ORCH_HAS_CODEX_KEY=no): the first review goe
         await codexSays(pr, h(s), "completed", verdict === "FAIL", { direct: false });
         if (verdict === "PASS") assert.ok(db.issues[pr].merged_at, `${s}: app PASS -> merged`);
         else { assert.ok(!db.issues[pr].merged_at); assert.equal(state(n).status, "fixing", `${s}: app FAIL -> fix round`); }
+        assert.equal(state(n).held ?? null, null, `${s}: 앱 판정 뒤 대기 표시가 남지 않음(#919 검수 — 끝난 계획이 결정 필요로 보이던 것)`);
       });
     };
     await appOnly("d4", { ORCH_OPUS: "off" }, null, "PASS");
@@ -3296,6 +3297,11 @@ test("2.205.0 [경로] 직접 Codex가 못 도는 저장소(열쇠 없음)에서
     await fire("schedule", {});
     assert.equal(state(n).status, "reviewing");
     assert.equal(state(n).held?.until, until, "앱 판정만 기다리는 길에서도 대기가 남음(옛 코드는 순찰 뒤 held null)");
+    const c0 = db.comments[n].length;
+    await fire("schedule", {});
+    await fire("schedule", {});
+    assert.equal(db.comments[n].length, c0, "순찰을 되풀이해도 '대기 해제'·'대기' 글을 다시 쓰지 않음(#919 검수)");
+    assert.equal(state(n).held?.until, until);
     setState(n, { updatedAt: new Date(Date.now() - 121 * 60000).toISOString() });
     await fire("schedule", {});
     assert.equal(state(n).status, "reviewing", "120분이 지나도 멈추지 않음(옛 코드는 '120분 동안 Codex/CI 판정이 없습니다'로 중단)");
@@ -3313,6 +3319,37 @@ test("2.205.0 [경로] 직접 Codex가 못 도는 저장소(열쇠 없음)에서
     });
   } finally {
     db.labels.delete(C.CLAUDE_LIMIT_LABEL);
+    if (saved === undefined) delete process.env.ORCH_HAS_CODEX_KEY; else process.env.ORCH_HAS_CODEX_KEY = saved;
+  }
+});
+
+test("2.205.0 [되풀이] 직접 Codex가 '로그인 없음'으로 끝난 뒤 Claude 검수도 한도면, 순찰마다 대기를 풀었다 다시 걸지 않음(#919 검수)", async () => {
+  const saved = process.env.ORCH_HAS_CODEX_KEY;
+  try {
+    process.env.ORCH_HAS_CODEX_KEY = "";
+    closeOthers();
+    const issue = db.newIssue(plan(1));
+    const n = issue.number;
+    await fire("issues", { action: "labeled", label: { name: "orch:go" }, sender: { login: "o" }, issue });
+    const h = "e4".repeat(20);
+    db.refs[C.stepBranch(n, 1)] = h;
+    await publish(n, "implement", 1);
+    const pr = state(n).pr;
+    ciPass(h);
+    db.addComment(pr, C.claudeReviewComment({ sha: h, verdict: "ERROR", summary: "검수 결과 파일이 없거나 형식이 잘못되었습니다 (Codex: Codex 로그인 없음).", findings: [], runUrl: "u", reviewer: "codex" }), ACTIONS);
+    await fire("workflow_run", { workflow: { name: "claude-review" }, workflow_run: { name: `claude-review #${n} pr ${pr}`, display_title: `claude-review #${n} pr ${pr}`, conclusion: "success" } });
+    const until = new Date(Date.now() + 2.5 * 3600e3).toISOString();
+    db.addComment(pr, C.claudeReviewComment({ sha: h, verdict: "ERROR", summary: "s", findings: [], runUrl: "u", reviewer: "claude", limitUntil: until }), ACTIONS);
+    await fire("workflow_run", { workflow: { name: "claude-review" }, workflow_run: { name: `claude-review #${n} pr ${pr}`, display_title: `claude-review #${n} pr ${pr}`, conclusion: "success" } });
+    await fire("schedule", {});
+    assert.equal(state(n).held?.until, until, "한도 대기");
+    const c0 = db.comments[n].length;
+    for (let i = 0; i < 3; i++) await fire("schedule", {});
+    await ciDone(pr);
+    assert.equal(db.comments[n].length, c0, "순찰·CI 이벤트를 되풀이해도 '대기 해제'·'대기' 글이 늘지 않음(옛 코드는 매번 2개)");
+    assert.equal(state(n).held?.until, until);
+    db.issues[n].state = "closed";
+  } finally {
     if (saved === undefined) delete process.env.ORCH_HAS_CODEX_KEY; else process.env.ORCH_HAS_CODEX_KEY = saved;
   }
 });

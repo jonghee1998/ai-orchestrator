@@ -1184,7 +1184,9 @@ async function evaluatePR(prNumber, { reviewRunFailed = false, reviewRunAt = nul
     return { run, pr, codex, fallback: true, held: true };
   }
   // Release a review hold once a reviewer is available and nothing new needs dispatching.
-  if (st.held?.mode === "review" && (route === "codex" ? st.codexReviewFor === pr.head.sha : st.claudeReviewFor === pr.head.sha)) await releaseHold(run);
+  // 2.205.0(#919 검수): Claude 한도로 앱 판정만 기다리는 대기(풀림 시각 전)는 풀지 않는다 — 순찰마다 '대기 해제'·'대기'를 되풀이하던 것.
+  const appLimitWait = appOnly && C.claudeLimited(st) && !!st.held?.until && Date.parse(st.held.until) > Date.now();
+  if (st.held?.mode === "review" && !appLimitWait && (route === "codex" ? st.codexReviewFor === pr.head.sha : st.claudeReviewFor === pr.head.sha)) await releaseHold(run);
   let review = codex;
   if (appOnly) {
     // 앱 판정만: pass/fail이면 아래 decide로, 진행 중·없음이면 기다린다(decide가 wait). 앱은 PR을 열 때만 스스로 검수하므로
@@ -1207,6 +1209,8 @@ async function evaluatePR(prNumber, { reviewRunFailed = false, reviewRunAt = nul
       log(`PR #${pr.number}: app verdict only while Claude is limited -> held until ${st.claudeLimitedUntil}`);
       return { run, pr, codex, fallback: false, held: true };
     }
+    // 2.205.0(#919 검수): 앱 판정이 왔으면 한도 대기를 지운다 — 끝난 계획에 '대기 중'이 남아 상황판이 결정 필요로 보이던 것.
+    if (st.held?.mode === "review") await releaseHold(run);
     log(`PR #${pr.number}: direct Codex unavailable and Claude cannot review -> Codex app verdict only (${codex.result})`);
   } else if (route === "codex" && codex.result !== "pass" && codex.result !== "fail") {
     // The Codex app may still review on its own (e.g. when the PR opens): its verdict for this head counts if it

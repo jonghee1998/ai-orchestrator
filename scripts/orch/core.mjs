@@ -602,8 +602,8 @@ export function pmLimitWait({ sw, codexUntil = null, claudeUntil = null, codexDo
 /**
  * 2.205.0(#919 검수): PM 진단 대기에 쓸 Claude 풀림 시각. memo: 저장소 메모(orch:claude-limit, 다른 계획이 걸었을 수 있음),
  * mine: 이 계획의 한도 시각(st.claudeLimitedUntil), since: 이 계획이 한도에 걸린 시각, reading: 주간 사용량 기록.
- * 주간 한도가 일찍 풀렸는지(limitLiftedEarly)는 이 계획의 한도에만 since를 짝지어 본다 — 메모는 이 계획 한도와 같은 시각일 때만 적용
- * (어제 한도에 걸렸던 계획의 since를 다른 계획이 방금 건 5시간 메모에 붙이면 주간 한도로 오인해 '일찍 풀림'이 된다).
+ * 주간 한도가 일찍 풀렸는지(limitLiftedEarly)는 짝이 맞는 since로만 본다 — 메모에 걸린 시각(memoSince)이 있으면 메모 자신의 짝으로,
+ * 없으면(옛 메모) 이 계획 한도와 같은 시각일 때만 이 계획의 since로(어제 걸린 계획의 since를 다른 계획이 방금 건 5시간 메모에 붙이면 '일찍 풀림'이 된다).
  */
 export function pmClaudeWait({ memo = null, memoSince = null, mine = null, since = null, reading = null, nowMs = Date.now() } = {}) {
   const m = validLimitUntil(memo, nowMs), own = validLimitUntil(mine, nowMs);
@@ -669,7 +669,7 @@ export const codexMemoWhy = (label) => (/^Codex 로그인/.test(String(label?.de
  */
 export const codexLoginMissing = (summary) => /Codex 로그인 (?:없음|복호화 실패)/.test(String(summary ?? ""));
 /**
- * 2.145.0 Claude 한도 메모: 계획이 Claude 사용량 한도로 멈추면(구현·수정·재검수 대기) 저장소 라벨 `orch:claude-limit`의
+ * 2.145.0 Claude 한도 메모: 계획이 Claude 사용량 한도로 멈추면(구현·수정·재검수·단계 검수 대기) 저장소 라벨 `orch:claude-limit`의
  * 설명에 풀리는 시각을 적는다. 허브 지킴이(scripts/keeper.mjs)가 이 메모를 2분마다 읽고, 풀리는 시각 1분 뒤에 그 저장소
  * 순찰을 바로 깨운다. 전에는 다음 정기 깨우기(20분마다)까지 기다려 퀀트 #579가 한도가 풀리고 14분 뒤에 이어졌다(12-20).
  */
