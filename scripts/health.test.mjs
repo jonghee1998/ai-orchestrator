@@ -1,3 +1,4 @@
+import "./orch/test-env.mjs";   // 바깥 ORCH_* 값에 흔들리지 않게(맨 앞)
 // 매일 건강검진(2.47.0). 2026-12 퀀트: 순찰 1~3번/일·같은 이유로 계획 10개 멈춤을 주 1회 회고 말고는 아무도 몰랐던 일의 재발 방지.
 import assert from "node:assert/strict";
 import test from "node:test";
@@ -1942,5 +1943,5 @@ test("2.219.0 [경로·없음·되풀이] Codex 로그인이 풀리면 허브 �
   await check(null, 4); assert.equal(told.length, 1); assert.equal(issue.state, "open"); await check(true, 5); assert.equal(told.length, 1, "알린 빨강 → 못 읽음 → 다시 빨강");
   const other = { repo: "o/b", level: "red", items: [{ level: "red", key: "blocked:o/b#1", text: "멈춤" }] };
   await check(null, 6, [other]); assert.equal(told.length, 2, "새 빨강만 알림"); await check(true, 7, [other]); assert.equal(told.length, 2);
-  await check(false, 8); assert.equal(told.length, 3); assert.match(told[2], /다시 🟢/); assert.equal(issue.state, "closed");
+  assert.match(issue.body, /기준: 열린 알림 Issue·Codex 로그인이 풀림/); await check(false, 8); assert.equal(told.length, 3); assert.match(told[2], /다시 🟢/); assert.equal(issue.state, "closed");
 });
