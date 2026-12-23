@@ -4,7 +4,7 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { hasShardMatrix, shardedFullTests, fullSuiteCommand, FULL_SUITE_BLOCK, shellSegments } from "./ci-shape.mjs";
+import { hasShardMatrix, shardedFullTests, fullSuiteCommand, FULL_SUITE_BLOCK, shellSegments, splitsPytest, pytestRule, PYTEST_SPLIT_RULE } from "./ci-shape.mjs";
 import { spawnSync } from "node:child_process";
 import { guardDecision, settingsJson, guardSettingsJson } from "./tool-time.mjs";
 import * as TT from "./tool-time.mjs";
@@ -304,4 +304,36 @@ test("2.192.0 [경계] shellSegments: 조각·낱말 나누기 — 따옴표 벗
   assert.deepEqual(t("a # 주석 npm test\nb"), ["a", "b"]);
   assert.deepEqual(t("echo 'unterminated"), ["echo unterminated"]);
   assert.deepEqual(t(""), []);
+});
+
+test("2.223.0 splitsPytest: npm test가 pytest를 나눠 돌리는 저장소만", () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "split-"));
+  const is = (test) => { fs.writeFileSync(path.join(dir, "package.json"), JSON.stringify({ scripts: { test } })); return splitsPytest(dir); };
+  try {
+    for (const t of ["npm run test:node && python3 -m pytest -q -n auto tests", "pytest -n4", "pytest -n 4 tests", "python -m pytest --numprocesses=auto", "PYTHONPATH=. pytest --numprocesses logical", "pytest -n 16"]) assert.equal(is(t), true, t);
+    for (const t of ["python3 -m pytest -q tests", "pytest -n 0", "pytest -n 1", "pytest -n", "echo pytest -n auto", "node --test && head -n 4 x", "pytest -q && head -n 4 x", "node --test", ""]) assert.equal(is(t), false, t);
+    fs.writeFileSync(path.join(dir, "package.json"), "{");
+    assert.equal(splitsPytest(dir), false, "깨진 파일");
+    fs.writeFileSync(path.join(dir, "package.json"), "null");
+    assert.equal(splitsPytest(dir), false);
+    fs.rmSync(path.join(dir, "package.json"));
+    assert.equal(splitsPytest(dir), false, "파일 없음");
+  } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+});
+
+test("2.223.0 pytestRule: 나눠 도는 저장소의 지시는 예를 모두 -n auto로 바꾸고 규칙을 한 번 붙임, 아니면 글자 그대로", () => {
+  for (const base of [C.IMPL_TESTS, C.IMPL_TESTS_CI, C.REVIEW_TESTS, `${C.IMPL_TESTS_CI}\n${C.IMPL_TOOL_RULE_CI}`]) {
+    assert.equal(pytestRule(base, false), base);
+    const out = pytestRule(base, true);
+    assert.doesNotMatch(out, /pytest -q tests\//, "하나씩 돌리는 예가 남지 않음");
+    assert.match(out, /`python3 -m pytest -q -n auto tests\/test_x\.py`/);
+    assert.equal(out.split(PYTEST_SPLIT_RULE).length, 2);
+    assert.equal(pytestRule(out, true), out, "두 번 불러도 같음");
+  }
+  assert.equal(pytestRule("파이썬 이야기 없음", true), "파이썬 이야기 없음");
+  assert.equal(pytestRule(null, true), "");
+  // 규칙이 시키는 명령은 '전체 테스트 막기'에 걸리지 않고, 파일 없이 나눠 돌리면 전체로 막음
+  assert.equal(fullSuiteCommand("python3 -m pytest -q -n auto tests/test_x.py tests/test_y.py"), null);
+  assert.ok(fullSuiteCommand("python3 -m pytest -q -n auto"));
+  assert.ok(fullSuiteCommand("python3 -m pytest -q -n auto tests"));
 });

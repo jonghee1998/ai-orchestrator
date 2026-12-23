@@ -150,6 +150,33 @@ function cmdStart(ws) {
   }
 }
 
+/**
+ * 2.223.0 [시간]: 저장소의 `npm test`가 pytest를 CPU 수만큼 나눠 돌리는가(`pytest … -n auto`·`-n 4`). 그러면 나눠 도는 도구(pytest-xdist)가 설치돼 있고
+ * 테스트가 함께 돌아도 되는 것이 이미 확인된 저장소다. 못 읽거나 하나씩 돌리면 false.
+ */
+export function splitsPytest(dir = ".") {
+  try {
+    return shellSegments(String(JSON.parse(fs.readFileSync(path.join(dir, "package.json"), "utf8"))?.scripts?.test ?? "")).some((seg) => {
+      const a = seg.words.slice(cmdStart(seg.words)).map((x) => x.text), at = a.indexOf("pytest");
+      if (at !== 0 && !(at === 2 && a[1] === "-m")) return false;
+      return a.some((x, i) => i > at && (/^(?:-n|--numprocesses)=?(?:auto|logical|[2-9]|\d{2,})$/.test(x) || (/^(?:-n|--numprocesses)$/.test(x) && /^(?:auto|logical|[2-9]|\d{2,})$/.test(a[i + 1] ?? ""))));
+    });
+  } catch { return false; }
+}
+
+/** 지시 속 파이썬 테스트 예. */
+const PYTEST_ONE = "`python3 -m pytest -q tests/test_x.py`";
+export const PYTEST_SPLIT_RULE = "- 파이썬 테스트 나눠 돌리기(엔진 2.223.0): 이 저장소는 `npm test`가 pytest를 CPU 수만큼 나눠 돌린다. 관련 테스트 파일도 `-n auto`를 붙이고, 여러 파일은 한 명령에 함께 적는다(예: `python3 -m pytest -q -n auto tests/test_x.py tests/test_y.py`). 출력(`-s`)이나 멈춰 보기(`--pdb`)가 필요할 때만 뺀다.";
+/**
+ * 2.223.0 [시간]: 구현·고치기·검수 지시의 파이썬 테스트 예를 나눠 돌리는 모양으로 바꾼다(저장소가 이미 그렇게 돌릴 때만, splitsPytest).
+ * 계기: 12-23 퀀트에서 8분 넘은 구현 6번은 도구 시간이 3.8~9.2분이었고 거의 파이썬이었다(#738 2단계는 pytest 9번에 8분 57초). 지시의 예가 CPU 하나로 돌리는 모양이었다.
+ * 잰 값(CPU 4개): tests/test_kr_ledger.py 57초 → 22초, 가벼운 파일은 0.5초쯤 늘어남.
+ */
+export function pytestRule(prompt, split) {
+  const p = String(prompt ?? "");
+  return split && p.includes(PYTEST_ONE) ? `${p.split(PYTEST_ONE).join("`python3 -m pytest -q -n auto tests/test_x.py`")}\n\n${PYTEST_SPLIT_RULE}` : p;
+}
+
 /** 그 조각이 전체 테스트 명령인가. */
 function fullSegment(ws) {
   const a = ws.map((x) => x.text);
