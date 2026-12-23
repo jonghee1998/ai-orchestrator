@@ -348,6 +348,13 @@ test("2.232.0 [실패·없음] 올리기 전 점검이 번호 겹침을 실제�
     r = run(() => null); assert.ok(!r.bad); assert.match(r.text, /⚠️ 열린 PR을 못 읽어/);
     git("branch", "-m", "local-name"); w("a.txt", "x"); git("add", "-A"); git("commit", "-qm", "더");
     assert.ok(!run(() => [mine]).bad, "로컬 이름이 달라도 PR 머리 커밋이 내 커밋에 있으면 내 PR");
+    // 다른 열린 PR(#4) 위에 쌓은 갈래: 아래 PR의 기록은 겹침이 아니고, 내 새 번호는 다른 PR과 계속 비교
+    const low = (pr) => ({ ...row(pr, "low", git("rev-parse", "HEAD").trim()) }), base4 = low(4);
+    git("checkout", "-qb", "stacked"); w("docs/changes/2.301.0.json", chg("2.301.0")); git("add", "-A"); git("commit", "-qm", "위");
+    r = run(() => [base4, { pr: 7, branch: "x", sha: "3".repeat(40), version: "2.301.0" }]); assert.ok(r.bad); assert.match(r.text, /열린 PR #7도 번호 2\.301\.0/); assert.doesNotMatch(r.text, /#4/);
+    const top = { pr: 9, branch: "stacked", sha: git("rev-parse", "HEAD").trim() };
+    assert.ok(!run(() => [base4, { ...top, version: "2.300.0" }, { ...top, version: "2.301.0" }]).bad, "위 갈래의 PR을 연 뒤에도 같음");
+    git("checkout", "-q", "local-name");
     git("checkout", "-q", "--detach"); assert.ok(!run(() => [mine]).bad);
     r = run(() => [other]); assert.ok(!r.bad); assert.match(r.text, /⚠️ 이 폴더의 PR이 어느 것인지 몰라 확인만: 열린 PR #5/);
   } finally { fs.rmSync(dir, { recursive: true, force: true }); }

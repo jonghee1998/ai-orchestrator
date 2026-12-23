@@ -22,7 +22,7 @@ import { impactViolations, partialDocs, waivedFiles, ARCH_WAIVER_RE } from "./do
 import { addedLinesByFile, wordingHits, wordingMessages, longDotChunks } from "./wording.mjs";
 import { isTestPath, isNodeTest } from "./test-files.mjs";
 import { CI_PASSED_LINE, pmReviewPrompt } from "./pm-merge.mjs";
-import { changeErrors, cmpVersion, isChangePath, maxVersion, takenVersions, openPrVersions, ownPrBranch, versionClashes, CHANGES_DIR, PATCH_NOTES_FILE } from "./changes.mjs";
+import { changeErrors, cmpVersion, isChangePath, maxVersion, takenVersions, openPrVersions, ownPr, versionClashes, CHANGES_DIR, PATCH_NOTES_FILE } from "./changes.mjs";
 import { parseCases, checkCases, summaryNote, isCodeFile, diffCodeLines, stickySites, shapeSites, CASES_FILE, notOwnCode } from "./case-check.mjs";
 
 /**
@@ -248,8 +248,8 @@ export function runPreflight({ cwd = process.cwd(), base = "origin/main", run = 
     if (cr.added.length && (fetch || openVersions !== openPrVersions)) {   // 2.232.0
       const open = openVersions(cwd), names = cr.added.map((c) => c.version);
       if (open == null) details.push("⚠️ 열린 PR을 못 읽어 같은 번호를 쓰는 PR이 있는지 확인하지 못함");
-      const me = ownPrBranch(git, open);
-      for (const x of versionClashes(names, open, me)) (me ? cr.errors : details).push(`${me ? "" : "⚠️ 이 폴더의 PR이 어느 것인지 몰라 확인만: "}열린 PR #${x.pr}도 번호 ${x.version}을 씀(먼저 합쳐지면 충돌해 다시 검수) — \`node scripts/orch/changes.mjs next\`로 새 번호를 받아 파일 이름과 version을 바꾸기`);
+      const { branch: me, inside } = ownPr(git, open, names);
+      for (const x of versionClashes(names, open, me, inside)) (me ? cr.errors : details).push(`${me ? "" : "⚠️ 이 폴더의 PR이 어느 것인지 몰라 확인만: "}열린 PR #${x.pr}도 번호 ${x.version}을 씀(먼저 합쳐지면 충돌해 다시 검수) — \`node scripts/orch/changes.mjs next\`로 새 번호를 받아 파일 이름과 version을 바꾸기`);
     }
     if (cr.errors.length) fail(`변경 기록 ${cr.errors.length}건`, cr.errors.map((m) => `❌ ${m}`));
     else parts.push(cr.added.length ? `변경 기록 ${cr.added.map((c) => c.version).join(", ")}` : "변경 기록 없음");

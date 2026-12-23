@@ -521,7 +521,7 @@ export function reportBody({ data, state, claude, codex, runUrl, ideas }) {
     patrolSection(data.metrics.patrol),
     "",
     "<details><summary>저장소별 지표</summary>\n",
-    ...data.metrics.repos.map((r) => `- **${r.repo}**${r.error ? ` (${r.error})` : ""}${r.partial ? " (일부만 집계: Issue·PR 1000개 초과)" : ""}${r.noPrs ? " (PR 못 읽음: 고치기 회차 모름)" : ""}: 시작 ${r.runsStarted} · 완료 ${r.runsDone} · 감사 ${r.planAuditRounds} · ${Object.entries(r.events).map(([k, v]) => `${k} ${v}`).join(" · ") || "사건 없음"}${Object.keys(r.fixModels).length ? ` · 수정 모델 ${Object.entries(r.fixModels).map(([k, v]) => `${k} ${v}`).join(", ")}` : ""}${r.actions ? ` · 순찰 ${r.actions.patrol.runs}/${r.actions.patrol.expected} · 실행 실패 ${Object.entries(r.actions.failed).map(([k, v]) => `${k} ${v}`).join(", ") || "0"} · 취소 ${r.actions.cancelled}${r.actions.missing?.length ? ` (일부 못 읽음: ${r.actions.missing.join(", ")})` : ""}${r.actions.capped?.length ? ` (일부만 집계: ${r.actions.capped.join(", ")} 1000개 초과)` : ""}` : r.actionsError ? ` · Actions: ${r.actionsError}` : ""}`),
+    ...data.metrics.repos.map((r) => `- **${r.repo}**${r.error ? ` (${r.error})` : ""}${r.partial ? " (일부만 집계: Issue·PR 1,000개나 댓글 1만 개를 넘음)" : ""}${r.noPrs ? " (PR 못 읽음: 고치기 회차 모름)" : ""}: 시작 ${r.runsStarted} · 완료 ${r.runsDone} · 감사 ${r.planAuditRounds} · ${Object.entries(r.events).map(([k, v]) => `${k} ${v}`).join(" · ") || "사건 없음"}${Object.keys(r.fixModels).length ? ` · 수정 모델 ${Object.entries(r.fixModels).map(([k, v]) => `${k} ${v}`).join(", ")}` : ""}${r.actions ? ` · 순찰 ${r.actions.patrol.runs}/${r.actions.patrol.expected} · 실행 실패 ${Object.entries(r.actions.failed).map(([k, v]) => `${k} ${v}`).join(", ") || "0"} · 취소 ${r.actions.cancelled}${r.actions.missing?.length ? ` (일부 못 읽음: ${r.actions.missing.join(", ")})` : ""}${r.actions.capped?.length ? ` (일부만 집계: ${r.actions.capped.join(", ")} 1000개 초과)` : ""}` : r.actionsError ? ` · Actions: ${r.actionsError}` : ""}`),
     data.metrics.checkProjects ? `\n점검(check-projects): ${data.metrics.checkProjects}` : "",
     "</details>",
     codex ? `\n<details><summary>Codex 의견</summary>\n\n${codex.roles.map((r) => `**${r.role}**\n${r.bottlenecks.map((x) => `- 병목: ${x}`).join("\n")}\n${r.proposals.map((x) => `- 제안: ${x}`).join("\n")}`).join("\n\n")}${codex.notes ? `\n\n${codex.notes}` : ""}\n</details>` : "",
@@ -547,20 +547,36 @@ export async function loadPauses(gh, since, until) {
   catch (e) { console.log(`[retro] 일시정지 기록 읽기 실패: ${e?.status ?? "오류"}`); return []; }
 }
 
+/** 통째로 못 읽은 저장소의 줄. 고치기 회차도 0이 아니라 모름(noPrs, 2.232.0). */
+export const unreadRepo = (repo) => ({ repo, error: "읽기 실패", actionsError: "읽기 실패", noPrs: true, runsStarted: 0, runsDone: 0, planAuditRounds: 0, plansAudited: 0, events: {}, fixModels: {}, reasons: [], links: {} });
+
+/** 2.232.0: 그 주에 달리거나 고친 댓글을 저장소 하나에서 한꺼번에 읽는다 — Issue·PR마다 따로 읽으면 PR까지 볼 때 저장소마다 수백 번이라 Actions 토큰의
+ *  시간당 1,000번을 넘는다(12-23 기준 허브 24쪽·퀀트 11쪽). */
+const COMMENT_PAGES = 100;
+async function loadComments(gh, since) {
+  const by = new Map();
+  for (let page = 1; page <= COMMENT_PAGES; page++) {
+    const got = await gh.get(`/issues/comments?since=${encodeURIComponent(since)}&sort=created&direction=asc&per_page=100&page=${page}`);
+    for (const c of got ?? []) { const n = Number(String(c.issue_url ?? "").split("/").pop()); by.set(n, [...(by.get(n) ?? []), c]); }
+    if ((got ?? []).length < 100) return { by, capped: false };
+  }
+  return { by, capped: true };
+}
+
 /** 한 저장소의 지난 기간 Issue·PR과 그 댓글(기간 안). 공개 저장소라 허브 토큰으로 읽는다. */
 export async function loadRepo(token, repo, since, until, mk = client, spans = []) {
   const gh = mk(token, repo);
   // since 이후 바뀐 Issue·PR 전부(댓글은 아래에서 기간으로 거름). gh.all은 10쪽(1000개)까지라, 그만큼이면 '일부만 집계'로 표시한다.
   const items = await gh.all(`/issues?state=all&since=${encodeURIComponent(since)}&per_page=100`);
+  const week = await loadComments(gh, since);
   for (const it of items) {
-    if ((it.comments ?? 0) === 0) { it.comments = []; continue; }
-    const cs = await gh.all(`/issues/${it.number}/comments?since=${encodeURIComponent(since)}&per_page=100`);
+    const cs = week.by.get(it.number) ?? [];
     // 2.157.0: 작성자(user)도 남긴다 — 통계는 믿는 작성자 기록만 세므로(core.engineLogComments·previousReviews), 버리면 모든 기록이 빠진다.
     it.comments = cs.filter((c) => c.created_at < until).map((c) => ({ created_at: c.created_at, body: c.body, user: c.user ? { login: c.user.login, id: c.user.id, type: c.user.type } : null }));
   }
   const m = summarizeRepo(repo, items, since, until);
-  if (items.length >= 1000) m.partial = true;
-  if ((m.runsDone || m.runsStarted) && !items.some((i) => i.pull_request)) m.noPrs = true;   // 2.232.0: 돈 계획이 있는데 PR이 없으면 읽기 권한이 없는 것
+  if (items.length >= 1000 || week.capped) m.partial = true;
+  if ((m.runsDone || m.runsStarted || Object.values(m.events).some(Boolean)) && !items.some((i) => i.pull_request)) m.noPrs = true;   // 2.232.0: 그 주에 엔진이 일한 계획이 있는데 PR이 없으면 읽기 권한이 없는 것
   try {
     const runs = await loadActions(gh, since, until);
     const groups = failGroups(runs, Date.parse(since));
@@ -703,7 +719,7 @@ async function prepare() {
   const spans = await loadPauses(gh, w.since, w.until);
   const repos = [];
   for (const r of projects) {
-    try { repos.push(await loadRepo(env.GITHUB_TOKEN, r, w.since, w.until, client, spans)); } catch (e) { console.log(`[retro] ${r}: ${e.status ?? e.message}`); repos.push({ repo: r, error: "읽기 실패", actionsError: "읽기 실패", runsStarted: 0, runsDone: 0, planAuditRounds: 0, plansAudited: 0, events: {}, fixModels: {}, reasons: [], links: {} }); }
+    try { repos.push(await loadRepo(env.GITHUB_TOKEN, r, w.since, w.until, client, spans)); } catch (e) { console.log(`[retro] ${r}: ${e.status ?? e.message}`); repos.push(unreadRepo(r)); }
   }
   let checkProjects = "";
   try { checkProjects = fs.readFileSync(path.join(tmp(), "check-projects.txt"), "utf8").split("\n").filter((l) => /❌|⚠️|FAIL/.test(l)).slice(0, 15).join(" / ").slice(0, 1500); } catch { /* not run */ }

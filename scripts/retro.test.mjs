@@ -482,9 +482,9 @@ test("loadActions asks per status (avoids the 1000-run cap) plus patrol events; 
 test("loadRepo attaches Actions numbers to each repo; an Actions read error is kept, not hidden", async () => {
   const { loadRepo } = await import("./retro.mjs");
   const fail = { id: 9, name: "ci", path: "x/ci.yml", event: "push", conclusion: "failure", created_at: W.since };
-  const ok = await loadRepo("t", "o/r", W.since, W.until, () => ({ all: async (p) => (p.includes("status=failure") ? [fail] : []) }));
+  const ok = await loadRepo("t", "o/r", W.since, W.until, () => ({ get: async () => [], all: async (p) => (p.includes("status=failure") ? [fail] : []) }));
   assert.deepEqual(ok.actions.failed, { ci: 1 });
-  const bad = await loadRepo("t", "o/r", W.since, W.until, () => ({ all: async (p) => { if (p.startsWith("/actions")) throw Object.assign(new Error("x"), { status: 403 }); return []; } }));
+  const bad = await loadRepo("t", "o/r", W.since, W.until, () => ({ get: async () => [], all: async (p) => { if (p.startsWith("/actions")) throw Object.assign(new Error("x"), { status: 403 }); return []; } }));
   assert.equal(bad.actions, undefined);
   assert.equal(bad.actionsError, "읽기 실패");
 });
@@ -496,7 +496,7 @@ test("2.157.0 [경로] loadRepo가 댓글 작성자를 남겨 믿는 기록이 �
     { user: { ...OWNER, extra: "x" }, created_at: "2026-12-03T00:00:00Z", body: `${LOG_MARK}\n🏁 완료` },
     { user: { login: "stranger", id: 99, type: "User" }, created_at: "2026-12-03T01:00:00Z", body: `${LOG_MARK}\n🏁 완료` },
   ];
-  const gh = () => ({ all: async (p) => (p.startsWith("/issues?") ? [structuredClone(plan)] : p.startsWith("/issues/1/comments") ? cs : []) });
+  const gh = () => ({ all: async (p) => (p.startsWith("/issues?") ? [structuredClone(plan)] : []), get: async (p) => (p.startsWith("/issues/comments?") ? cs.map((c) => ({ issue_url: "https://api.github.com/repos/o/r/issues/1", ...c })) : null) });
   const m = await loadRepo("t", "o/r", W.since, W.until, gh);
   assert.equal(m.runsDone, 1);
   assert.equal(m.events.done, 1);
@@ -510,7 +510,7 @@ test("2.157.0 [경계] loadRepo 기간 끝: 딱 끝 시각(until) 댓글은 빼�
     { user: OWNER, created_at: before, body: `${LOG_MARK}\n🏁 완료` },
     { user: OWNER, created_at: W.until, body: `${LOG_MARK}\n🏁 완료` },
   ];
-  const gh = () => ({ all: async (p) => (p.startsWith("/issues?") ? [structuredClone(plan)] : p.startsWith("/issues/1/comments") ? cs : []) });
+  const gh = () => ({ all: async (p) => (p.startsWith("/issues?") ? [structuredClone(plan)] : []), get: async (p) => (p.startsWith("/issues/comments?") ? cs.map((c) => ({ issue_url: "https://api.github.com/repos/o/r/issues/1", ...c })) : null) });
   const m = await loadRepo("t", "o/r", W.since, W.until, gh);
   assert.equal(m.events.done, 1);
 });
@@ -703,10 +703,11 @@ test("2.232.0 [실패·없음·경계] 회고 실행 실패: 그 뒤 다시 성�
   const at = (h) => new Date(Date.parse(W.since) + h * 3600000).toISOString();
   const run = (id, h, extra = {}) => ({ id, name: "ci", path: ".github/workflows/ci.yml", event: "push", conclusion: "failure", created_at: at(h), html_url: `u${id}`, workflow_id: 7, head_branch: "main", ...extra });
   const fails = [run(1, 1), run(2, 2), run(3, 3), run(4, 10), run(5, 11), run(6, 12, { name: "orchestrator", path: ".github/workflows/orchestrator.yml", event: "schedule" })];
-  const done = { number: 1, title: "[plan] x", comments: 1, html_url: "i1" }, by = { login: "o", id: 1, type: "User" };
+  const done = { number: 1, title: "[plan] x", comments: 1, html_url: "i1" }, by = { login: "o", id: 1, type: "User" }, says = (t) => [{ issue_url: "x/issues/1", created_at: W.since, body: `<!-- orch:log -->\n${t}`, user: by }];
+  let notes = says("🏁 끝");
   const mk = (ok, items = [done]) => () => ({
-    all: async (p) => p.includes("status=failure") ? fails : p.startsWith("/issues?") ? items.map((i) => ({ ...i })) : p.includes("/comments") ? [{ created_at: W.since, body: "<!-- orch:log -->\n🏁 끝", user: by }] : [],
-    get: async () => { if (!ok) throw Object.assign(new Error("x"), { status: 500 }); return { workflow_runs: [{ workflow_id: 7, head_branch: "main", conclusion: "success", created_at: at(10) }] }; },
+    all: async (p) => p.includes("status=failure") ? fails : p.startsWith("/issues?") ? items.map((i) => ({ ...i })) : [],
+    get: async (p) => { if (p.startsWith("/issues/comments?")) return notes; if (!ok) throw Object.assign(new Error("x"), { status: 500 }); return { workflow_runs: [{ workflow_id: 7, head_branch: "main", conclusion: "success", created_at: at(10) }] }; },
   });
   const a = await loadRepo("t", "o/r", W.since, W.until, mk(true));
   assert.deepEqual([a.actions.fixed, a.actions.open, a.actions.patrol.runs, a.actions.failed.ci], [3, { ci: 2, orchestrator: 1 }, 1, 5], "같은 시각의 성공(4번)은 회복으로 안 침");
@@ -720,6 +721,9 @@ test("2.232.0 [실패·없음·경계] 회고 실행 실패: 그 뒤 다시 성�
   assert.match(opsWarnings([{ repo: "o/r", noPrs: true, actionsError: "403", events: {}, runsStarted: 1, runsDone: 0 }]).join("\n"), /PR을 하나도 못 읽음/);
   assert.match(metricsTable(totals([a]), null), /구현 수정 회차 \/ 검증 실패\(CI·검수\) \| 모름\(PR 못 읽음: r\)/);
   assert.doesNotMatch(metricsTable(totals([c]), null), /모름\(PR/); assert.match(metricsTable(totals([{ ...c, events: { fix_round: 4 } }, { ...a, events: {} }]), null), /모름\(PR 못 읽음: r\), 나머지 4/);
+  // 지난주에 시작해 이번 주엔 검증 실패·중단 기록만 있는 계획, 통째로 못 읽은 저장소도 모름. 기록이 없는 계획만 있으면 조용함
+  for (const [t, want] of [["🔁 Step 2 검증 실패: Codex 검수 FAIL", true], ["⛔ 중단", true], ["아무 말", undefined]]) { notes = says(t); assert.equal((await loadRepo("t", "o/r", W.since, W.until, mk(true))).noPrs, want, t); }
+  notes = says("🏁 끝"); const { unreadRepo } = await import("./retro.mjs"); assert.match(metricsTable(totals([unreadRepo("o/r")]), null), /모름\(PR 못 읽음: r\)/); assert.match(opsWarnings([unreadRepo("o/r")]).join("\n"), /PR을 하나도 못 읽음/);
   // 시작도 못 한 실행: 다시 성공한 것은 빼고 센다
   const boot = async (hours) => { const l = hours.map((h, i) => run(i + 1, h, { conclusion: "startup_failure" })); return opsWarnings([await loadRepo("t", "o/r", W.since, W.until, () => ({ ...mk(true)(), all: async (p) => p.includes("status=startup_failure") ? l : [] }))]).join("\n"); };
   assert.match(await boot([1, 11, 12, 13]), /실행 실패 3건\(그 뒤 다시 성공한 1건 뺌\).*시작도 못 함 3/); assert.doesNotMatch(await boot([1, 2, 3, 4]), /시작도 못 함/);
@@ -727,6 +731,16 @@ test("2.232.0 [실패·없음·경계] 회고 실행 실패: 그 뒤 다시 성�
   const wide = Array.from({ length: 302 }, (_, i) => run(i + 1, 1, { head_branch: `b${i}` }));
   const d = await loadRepo("t", "o/r", W.since, W.until, () => ({ ...mk(true)(), all: async (p) => p.includes("status=failure") ? wide : [] }));
   assert.equal(d.actions.unasked, 2); assert.match(opsWarnings([d]).join("\n"), /실패 묶음 2개는 다시 성공했는지 확인하지 못해/);
+});
+
+test("2.232.0 [잘림·경로] 회고 댓글은 저장소에서 한꺼번에 읽어 번호별로 나눔 — PR이 많아도 부르는 수가 안 늘고, 100쪽을 넘으면 일부만 셌다고 적음", async () => {
+  const { loadRepo } = await import("./retro.mjs"); const calls = [], by = { login: "o", id: 1, type: "User" };
+  const items = Array.from({ length: 300 }, (_, i) => ({ number: i + 1, title: i < 2 ? "[plan] x" : "p", comments: 1, html_url: `i${i}`, ...(i < 2 ? {} : { pull_request: {} }) }));
+  const cs = items.map((it) => ({ issue_url: `x/issues/${it.number}`, created_at: W.since, body: "<!-- orch:log -->\n🏁 끝", user: by }));
+  const mk = (page) => () => ({ all: async (p) => (calls.push(p), p.startsWith("/issues?") ? structuredClone(items) : []), get: async (p) => { calls.push(p); return p.startsWith("/issues/comments?") ? page(Number(/&page=(\d+)/.exec(p)[1])) : { workflow_runs: [] }; } });
+  const m = await loadRepo("t", "o/r", W.since, W.until, mk((n) => cs.slice((n - 1) * 100, n * 100)));
+  assert.equal(m.runsDone, 2); assert.equal(calls.filter((p) => /comments/.test(p)).length, 4); assert.ok(!m.partial);
+  assert.equal((await loadRepo("t", "o/r", W.since, W.until, mk(() => cs.slice(0, 100)))).partial, true);
 });
 
 test("review fix: a status or patrol query that hits the 1000-run cap is flagged '일부만 집계'", async () => {
