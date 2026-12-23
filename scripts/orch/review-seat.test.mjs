@@ -1,4 +1,4 @@
-// 2.214.0: "이 커밋을 지금 누가 검수하나, 언제까지 기다리나"(core.reviewSeat)와 '로그인 없음' 메모(codexNoLogin)·PM 진단 대기(pmWaiting)의 표.
+// 2.214.0: "이 커밋을 지금 누가 검수하나, 언제까지 기다리나"(core.reviewSeat)와 PM 진단 대기(pmWaiting)의 표.
 // 재발 방지: 이 판단이 evaluatePR 안에 흩어져 있을 때 한 길을 고치면 옆길이 어긋나 #919가 검수에서 여덟 번 되돌아왔다.
 // 여기서는 상태 조합을 모두 돌리고(전수), 가짜 GitHub 흐름의 조합은 flow.test '2.214.0 [조합]'이 지킨다.
 import test from "node:test";
@@ -40,8 +40,7 @@ test("2.214.0 reviewSeat 전수: 모든 상태 조합에서 자리·대기 규�
       assert.deepEqual([r.route, r.appOnly, r.waitUntil], [c.asked === "both" ? "claude" : c.asked, false, null], why);
       continue;
     }
-    const healed = c.fell === "login" && c.hasKey && ["free", "limit"].includes(c.memo);   // 메모가 바뀜 = 로그인이 되살아남 → '한도로 넘김'과 같음
-    const fell = healed ? "limit" : c.fell;
+    const fell = c.fell;
     const noLogin = !c.hasKey || c.memo === "login" || fell === "login";
     const codexCan = c.codex && !noLogin && c.memo !== "limit";   // 지금 직접 Codex가 돌 수 있나
     // 대기 시각은 Claude를 기다릴 때만, 그리고 Claude가 검수할 자리면서 한도면 반드시 있다
@@ -59,25 +58,6 @@ test("2.214.0 reviewSeat 전수: 모든 상태 조합에서 자리·대기 규�
     if (r.route === null) assert.ok(!c.opus && !(codexCan && ![undefined, "error"].includes(fell)), why);
   }
   assert.equal(n, 2 * 2 * 2 * 2 * 3 * 4 * 4 * 6);
-});
-
-test("2.214.0 codexNoLogin: '로그인 없음' 메모는 기다림이 시작된 시각과 짝지어 본다 — 지난 지 몇 시간이든 유지, 훨씬 전 메모는 무시(#919)", () => {
-  const label = (h, why = "login") => ({ description: C.codexLimitDesc(at(h), why) });
-  const M = TIMERS.codexNoLoginMin / 60;
-  const ask = (memo, st, extra = {}) => C.codexNoLogin({ label: typeof memo === "number" ? label(memo) : memo, st, nowMs: NOW, ...extra });
-  const stop = { status: "blocked", blockedAt: at(-20) };                                        // 20시간 전에 멈춤
-  const wait = { status: "fixing", claudeLimitedUntil: at(40), claudeLimitedAt: at(-20) };       // 20시간 전부터 Claude 한도 대기
-  for (const st of [stop, wait, { ...wait, status: "blocked", blockedAt: at(-1) }, { status: "implementing", held: { until: at(40), since: at(-20) } }])
-    for (const [memo, want] of [[2, true], [-1, true], [-4, true], [-20, true], [-20 - M + 0.1, true], [-20 - M - 0.1, false], [-240, false]]) assert.equal(ask(memo, st), want, `메모 ${memo}시간 ${JSON.stringify(st)}`);
-  // 끝난 한도·풀린 멈춤의 시각은 쓰지 않음 → 지금 기준
-  for (const st of [null, {}, { claudeLimitedUntil: at(-1), claudeLimitedAt: at(-20) }, { status: "implementing", blockedAt: at(-20) }, { status: "blocked", blockedAt: "x" }]) { assert.equal(ask(-4, st), false); assert.equal(ask(-1, st), true); }
-  for (const m of [label(2, "limit"), { description: C.CODEX_FREE_DESC }, null, { description: "Codex 로그인 없음" }]) assert.equal(ask(m, stop), false);
-  assert.equal(ask(null, {}, { hasKey: false }), true, "열쇠 없음");
-  assert.equal(ask(null, { codexFallbackWhy: "login" }), false, "계획에 남은 옛 까닭은 근거가 아님 — 저장소 메모만");
-  assert.equal(ask(null, { codexFallbackWhy: "limit" }), false);
-  // 구현 넘김도 같은 답을 쓴다
-  const sw = { codex: true, codexDev: true };
-  assert.equal(C.pickImpl(wait, sw, NOW), "codex"); assert.equal(C.pickImpl(wait, sw, NOW, { noLogin: true }), "claude");
 });
 
 test("2.214.0 pmWaiting: 한도가 풀리기를 기다리는 진단만 사람 몫에서 뺌", () => {

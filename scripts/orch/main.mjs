@@ -419,13 +419,6 @@ async function rememberCodexLimit(until, why = "limit") {
   catch { await gh().post("/labels", { name: C.CODEX_LIMIT_LABEL, color: "ededed", ...body }).catch((e) => log(`codex limit memo: ${e.message}`)); }
 }
 
-/** 2.214.0: 직접 Codex가 판정을 냈으면 남은 '로그인 없음' 메모를 '한도 없음'으로 바꾼다 — 안 그러면 codexNoLogin이 Claude 한도 대기 내내 Codex에게 구현을 안 넘긴다. */
-async function codexLoginWorks(label, at) {
-  const wrote = Date.parse(C.limitMemoAt(label) ?? "") - R.TIMERS.codexNoLoginMin * 60000;   // 메모를 적은 시각
-  if (!(Date.parse(at ?? "") > wrote)) return;   // 판정 뒤에 로그인이 없어졌으면 메모가 맞다
-  await gh().patch(`/labels/${encodeURIComponent(C.CODEX_LIMIT_LABEL)}`, { description: C.CODEX_FREE_DESC }).catch((e) => log(`codex login memo: ${e.message}`));
-}
-
 /** 2.145.0: Claude 한도 메모(저장소 라벨). 허브 지킴이가 읽고 풀리는 시각에 순찰을 바로 깨운다. 실패해도 대기는 그대로(다음 정기 깨우기가 이어감). */
 async function rememberClaudeLimit(until, since = null) {
   if (!C.validLimitUntil(until)) return;
@@ -447,7 +440,7 @@ async function holdWork(run, mode, reason) {
 }
 
 /** 2.214.0: 지금 구현·수정을 누가 하나(core.pickImpl) — run 상태·저장소 메모·열쇠를 같은 모양으로 넣는 한 곳. */
-const implNow = (st, memo) => C.pickImpl(C.withRepoLimit(C.limitByMemo(st, memo), memo.until), SW(), Date.now(), { noLogin: C.codexNoLogin({ label: memo.label, st, hasKey: hasCodexKey() }) });
+const implNow = (st, memo) => C.pickImpl(C.withRepoLimit(C.limitByMemo(st, memo), memo.until), SW(), Date.now(), { hasKey: hasCodexKey() });
 /** 직접 Codex 열쇠가 있나 — 호출 파일이 '없다'고 알려 준 때만 false(빈 값은 모름 = 있다고 봄, 2.93.2). */
 const hasCodexKey = () => env.ORCH_HAS_CODEX_KEY !== "no";
 
@@ -834,10 +827,10 @@ async function pmSeatWait(st) {
   // 주간 한도가 일찍 풀렸으면(2.175.0) 그 시각은 세지 않는다 — 이 계획이 건 시각은 이 계획의 한도에만 짝짓는다(core.pmClaudeWait, #919 검수).
   const pair = C.limitPair(st);
   const claudeUntil = C.pmClaudeWait({ memo: C.limitMemoAt(label), memoSince: C.limitMemoSince(label), mine: C.validLimitUntil(pair.until), since: pair.since, reading: WEEK_READING });
-  // '지금 Codex를 쓸 수 있나'는 core.codexUsable, '로그인·열쇠가 없나'는 core.codexNoLogin 한 곳 — 못 쓰면 Codex 자리를 빼고 Claude만 본다.
+  // '지금 Codex를 쓸 수 있나'(한도·로그인 없음 메모·열쇠)는 core.codexUsable 한 곳 — 못 쓰면 Codex 자리를 빼고 Claude만 본다.
   const memo = sw.codex ? await repoCodexMemo() : { until: null, why: null, label: null };
   const cu = C.codexUsable({ sw, hasKey: hasCodexKey(), memoUntil: memo.until, memoWhy: memo.why });
-  return C.pmLimitWait({ sw, codexUntil: cu.until, claudeUntil, codexDown: cu.why === "login" || C.codexNoLogin({ label: memo.label, st, hasKey: hasCodexKey() }) });
+  return C.pmLimitWait({ sw, codexUntil: cu.until, claudeUntil, codexDown: ["login", "no_key"].includes(cu.why) });
 }
 /** 2.214.0: 이 멈춘 계획의 PM 진단을 언제까지 미루나(없으면 null = 지금 부름). 자동 재개 횟수를 다 썼으면 진단은 사람 알림만 남기므로 미루지 않는다. */
 async function pmDeferUntil(run) {
@@ -1211,11 +1204,6 @@ async function evaluatePR(prNumber, { reviewRunFailed = false, reviewRunAt = nul
   // 2.214.0(#919 검수): 주간 한도가 일찍 풀렸는지는 검수할 자리(claudeCan·appOnly·route)를 정하기 전에 본다 — 앱만 쓰는 길에서도 알아보게.
   if (C.claudeLimited(st) && (await clearLiftedLimit(run))) st = run.state;
   await noteClaudeReviewLimit(run, comments, head0);
-  // 직접 Codex가 판정을 냈으면 로그인이 있다 — 남은 '로그인 없음' 메모를 지운다
-  if (memo.label && C.codexMemoWhy(memo.label) === "login") {
-    const judged = codexDirectFor(st, comments, head0);
-    if (["pass", "fail"].includes(judged.result)) await codexLoginWorks(memo.label, judged.at);
-  }
   st = run.state;
   const { route, appOnly, waitUntil, cu } = C.reviewSeat({ sw, hasKey: hasCodexKey(), st, memo, head: head0 });   // 2.214.0: 한 곳 판단
   if (!route) {

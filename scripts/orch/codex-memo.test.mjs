@@ -30,9 +30,6 @@ test("2.206.0 [경계·없음] memoFix: 라벨이 없거나 지난 메모면 잰
   assert.ok(memoFix(label(C.codexLimitDesc(NEW)), new Date(Date.parse(NEW) + 60_000).toISOString(), NOW));
   assert.equal(memoFix(label(C.codexLimitDesc(OLD, "login")), null, NOW), null);
   assert.equal(memoFix(label(C.codexLimitDesc(OLD, "login")), NEW, NOW), null);
-  // 2.214.0(#919): 지난 '로그인 없음'도 8일까지 둔다 — 덮으면 Claude 한도를 기다리던 계획이 로그인 없는 Codex에게 넘겨져 멈춘다
-  for (const [d, want] of [[0.1, null], [3, null], [7.9, null], [8.1, CODEX_FREE_DESC]]) assert.equal(memoFix(label(C.codexLimitDesc(new Date(NOW - d * 86400e3).toISOString(), "login")), null, NOW), want, `${d}일 전`);
-  assert.equal(memoFix(label("Codex 로그인 없음"), null, NOW), CODEX_FREE_DESC, "시각 없는 글");
 });
 
 test("2.206.0 [빈 값·잘림·경계] quotaUntil: 못 쟀거나, 사용률이 하나도 없거나, 다 쓴 창의 풀리는 시각을 모르면 메모를 안 건드림", async () => {

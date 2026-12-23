@@ -14,7 +14,6 @@ export const TIMERS = Object.freeze({
   codexSilentMin: 40,     // R3: Codex 직접 검수를 요청했는데 결과가 없음 → 한 번 더 요청
   codexAppWaitMin: 15,    // 2.93.2: Codex 앱 검수가 도는 중(진행 중 표식·👀·막 열린 최종 PR)이면 Claude PASS·최종 PR 반영을 이만큼까지 기다림
   codexNoLoginMin: 180,   // 2.93.2: 직접 Codex 검수가 '로그인 없음'이면 이만큼 Codex를 건너뛰고 바로 Claude, 지나면 다시 Codex 시도
-  loginMemoKeepDays: 8,      // 허브 메모 맞추기(codex-memo)가 지난 '로그인 없음' 메모를 '한도 없음'으로 덮지 않는 날 수 — Claude 한도 대기의 최대 길이(2.214.0)
   reviewIdleMin: 120,     // R2·R4: 검수 중인데 판정이 없음 → 중단
   recoverMergedMin: 10,   // R14: 스텝 PR이 합쳐졌는데 상태가 '검수 중' → 저장이 빠진 것, 통과 마무리
   workPushedMin: 10,      // R6·R7: 구현을 맡긴 뒤 실행이 없음 → 올린 작업 회수, 결과 없이 끝났으면 한 번 더

@@ -3357,37 +3357,6 @@ test("2.214.0 [되풀이] 직접 Codex가 '로그인 없음'으로 끝난 뒤 Cl
   }
 });
 
-test("2.214.0 [경계] '로그인 없음' 메모의 다시 시도 시각이 지나도 PM 진단은 Claude 풀림까지 미룸(#919 검수)", async () => {
-  const saved = process.env.ORCH_HAS_CODEX_KEY;
-  try {
-    process.env.ORCH_HAS_CODEX_KEY = "yes";
-    closeOthers();
-    db.labels.add(C.CODEX_LIMIT_LABEL); db.labelDesc[C.CODEX_LIMIT_LABEL] = C.codexLimitDesc(new Date(Date.now() - 60e3).toISOString(), "login");   // 지난 로그인 없음 메모
-    db.labels.add(C.CLAUDE_LIMIT_LABEL); db.labelDesc[C.CLAUDE_LIMIT_LABEL] = C.claudeLimitDesc(new Date(Date.now() + 40 * 3600e3).toISOString());
-    await withSwitches({ ORCH_AUTO: "on" }, async () => {
-      const i2 = db.newIssue(plan(1));
-      await fire("issues", { action: "labeled", label: { name: "orch:go" }, sender: { login: "o" }, issue: i2 });
-      await publish(i2.number, "implement", 1, { WORK_RESULT: "failure" });
-      assert.equal(state(i2.number).status, "blocked");
-      await fire("schedule", {});
-      assert.equal((db.unblocks ?? []).filter((x) => x.issue === String(i2.number)).length, 0, "로그인 없는 Codex는 메모 시각이 지나도 진단 자리로 안 셈(옛 코드는 바로 부름)");
-      db.issues[i2.number].state = "closed";
-    });
-    // [경계] 열흘 지난 '로그인 없음' 메모는 세지 않음(엔진은 라벨을 지우지 않음) — 한쪽만 한도면 바로 부름
-    db.labelDesc[C.CODEX_LIMIT_LABEL] = C.codexLimitDesc(new Date(Date.now() - 10 * 86400e3).toISOString(), "login");
-    await withSwitches({ ORCH_AUTO: "on" }, async () => {
-      const i3 = db.newIssue(plan(1));
-      await fire("issues", { action: "labeled", label: { name: "orch:go" }, sender: { login: "o" }, issue: i3 });
-      await publish(i3.number, "implement", 1, { WORK_RESULT: "failure" });
-      assert.equal((db.unblocks ?? []).filter((x) => x.issue === String(i3.number)).length, 1, "오래된 로그인 없음 메모는 무시하고 바로 진단");
-      db.issues[i3.number].state = "closed";
-    });
-  } finally {
-    db.labels.delete(C.CODEX_LIMIT_LABEL); db.labels.delete(C.CLAUDE_LIMIT_LABEL);
-    if (saved === undefined) delete process.env.ORCH_HAS_CODEX_KEY; else process.env.ORCH_HAS_CODEX_KEY = saved;
-  }
-});
-
 test("2.214.0 [순서] Codex 한도로 Claude에 넘긴 커밋의 Claude 검수도 한도일 때 Codex가 먼저 풀리면 직접 Codex를 다시 부름(커밋당 한 번, #919 검수)", async () => {
   closeOthers();
   db.labels.delete(C.CODEX_LIMIT_LABEL); db.labels.delete(C.CLAUDE_LIMIT_LABEL);
@@ -3497,7 +3466,6 @@ test("2.214.0 [조합] Claude 한도 × Codex 상태(한도·풀림·다른 계�
       if (!codex.endsWith("Past")) return;
       if (codex === "loginPast") memo(C.CODEX_LIMIT_LABEL, C.codexLimitDesc(iso(-4), "login")); else db.labels.delete(C.CODEX_LIMIT_LABEL);
       if (state(n).codexLimitedUntil) edit(n, { codexLimitedUntil: iso(-4) });
-      if (codex === "loginPast") edit(n, { claudeLimitedAt: iso(-6.9), ...(state(n).held ? { held: { ...state(n).held, since: iso(-6.9) } } : {}) });   // 시간이 흐른 모양: 7시간 전 '로그인 없음'(3시간 창) 바로 뒤에 걸린 Claude 한도
       await fire("schedule", {}); check("시각 지남");
     };
     const judge = async () => { if (app !== "none") { await codexSays(pr, h, "completed", app === "FAIL", { direct: false }); check("앱 판정"); } };
@@ -3511,7 +3479,7 @@ test("2.214.0 [조합] Claude 한도 × Codex 상태(한도·풀림·다른 계�
     // 4) 칸마다 기대하는 자리
     if (app === "FAIL" && (noLogin || back)) {
       assert.equal(state(n).status, "fixing", `${id}: 앱 지적 → 고치기`);
-      if (back) assert.equal(db.dispatches.at(-1).impl, "codex", `${id}: 풀린 Codex가 바로 고침`);
+      if (back || codex === "loginPast") assert.equal(db.dispatches.at(-1).impl, "codex", `${id}: 풀린 Codex가 바로 고침('로그인 없음' 메모는 3시간 뒤 다시 시도 — 예전부터의 규칙)`);
       else assert.deepEqual([state(n).held?.mode, state(n).held?.until], ["fix", until], `${id}: 고치기는 Claude 한도가 풀릴 때까지 대기로 기록`);
     } else if (app === "PASS" && (noLogin || (back && !asked))) {
       assert.ok(db.issues[pr].merged_at, `${id}: 앱 PASS → 합침`);
@@ -3532,7 +3500,7 @@ test("2.214.0 [조합] Claude 한도 × Codex 상태(한도·풀림·다른 계�
     if (["reviewing", "fixing"].includes(state(n).status)) {
       edit(n, { claudeLimitedUntil: iso(-0.01), ...(state(n).held ? { held: { ...state(n).held, until: iso(-0.01) } } : {}) });
       await fire("schedule", {});
-      if (state(n).status === "fixing" && back) assert.equal(db.dispatches.filter((d) => d.issue === String(n) && d.mode === "fix").length, 1, id);
+      if (state(n).status === "fixing" && (back || codex === "loginPast")) assert.equal(db.dispatches.filter((d) => d.issue === String(n) && d.mode === "fix").length, 1, id);
       else if (state(n).status === "fixing") assert.equal(db.dispatches.at(-1).mode, "fix", `${id}: 풀리면 고치기를 맡김`);
       else { assert.equal(state(n).claudeReviewFor, h, `${id}: 풀리면 Claude 검수`); await claudeReviewSays(pr, h, "PASS");
         if (app === "FAIL") assert.equal(state(n).status, "fixing", `${id}: Claude PASS여도 앱의 미해결 지적은 고치기`); else assert.ok(db.issues[pr].merged_at, id); }
@@ -3651,20 +3619,6 @@ test("2.214.0 [순서] 한도로 끝난 판정을 늦게 읽거나 검수 도중
   }
 }));
 
-test("2.214.0 [되풀이] 직접 Codex가 판정을 내면 남은 '로그인 없음' 메모를 지워, 다음 스텝이 Claude 한도일 때 Codex가 이어 구현함(#919 검수 1107470)", () => lim.scope(async () => {
-  const n = await lim.start("yes", plan(2)), h = "5c".repeat(20);
-  lim.memo(C.CODEX_LIMIT_LABEL, C.codexLimitDesc(lim.iso(-1), "login"));
-  db.refs[C.stepBranch(n, 1)] = h;
-  await publish(n, "implement", 1);
-  const pr = state(n).pr;
-  ciPass(h);
-  await codexDirectSays(pr, h, "PASS");
-  assert.ok(db.issues[pr].merged_at);
-  assert.equal(db.labelDesc[C.CODEX_LIMIT_LABEL], C.CODEX_FREE_DESC, "방금 판정을 냈으니 로그인이 있음");
-  await publish(n, "implement", 2, { WORK_RESULT: "failure", LIMIT_UNTIL: lim.iso(72) });
-  assert.equal(db.dispatches.at(-1).impl, "codex", "Claude 한도 동안 Codex가 이어 구현");
-}));
-
 test("2.214.0 [순서] 검수 요청 표시는 늘 하나: 스위치·한도가 바뀌어 다른 AI를 부르면 옛 표시를 지우고 새 판정대로 감(#919 검수 daaf480)", () => lim.scope(async () => {
   let k = 0;
   // (1) Claude 검수를 부른 뒤 Opus를 끔 → Codex를 부름 → Opus를 다시 켬 → Codex 판정대로
@@ -3705,19 +3659,6 @@ test("2.214.0 [순서] 검수 요청 표시는 늘 하나: 스위치·한도가 
     await lim.error(n, pr, h, { reviewer: "claude", limitUntil: lim.iso(3) });
     assert.deepEqual([db.reviews.length, db.reviews.at(-1).reviewer], [r0 + 1, "codex"], "40분 기다리지 않고 바로 Codex");
   }
-}));
-
-test("2.214.0 [순서] Codex 판정이 나온 뒤에 적힌 '로그인 없음' 메모는 옛 판정으로 지우지 않음(#919 검수 daaf480)", () => lim.scope(async () => {
-  const n = await lim.start("yes", plan(1)), h = "5e".repeat(20);
-  db.refs[C.stepBranch(n, 1)] = h;
-  await publish(n, "implement", 1);
-  const pr = state(n).pr;
-  await codexDirectSays(pr, h, "PASS");
-  assert.ok(!db.issues[pr].merged_at, "CI를 기다림");
-  const desc = C.codexLimitDesc(lim.iso(3.1), "login");   // 판정 뒤 다른 계획이 적음(3시간 창)
-  lim.memo(C.CODEX_LIMIT_LABEL, desc);
-  await fire("schedule", {});
-  assert.equal(db.labelDesc[C.CODEX_LIMIT_LABEL], desc, "새 메모를 지킴");
 }));
 
 test("2.214.0 [순서] '로그인 없음'을 겪은 계획도 다른 계획에서 로그인이 되살아나면, Claude 한도일 때 Codex가 이어 구현하고 PM 진단도 바로 부름(#919 검수 c853f8a)", () => lim.scope(async () => {
@@ -3796,24 +3737,19 @@ test("2.214.0 [순서] 검수 대기 중 멈춘 계획을 한도 중에 재개�
   assert.equal(waits(), 1, "안내는 한 번");
 }));
 
-test("2.214.0 [경로] 로그인 없는 Codex에게 구현을 넘기지 않음: Claude 한도 대기 중 '로그인 없음' 메모가 지나도 Claude 풀림까지 기다림(#919)", () => lim.scope(async () => {
-  const n = await lim.start("yes", plan(1));
-  lim.memo(C.CODEX_LIMIT_LABEL, C.codexLimitDesc(lim.iso(2), "login"));   // 다른 계획이 남긴 메모
+test("2.214.0 [경로] 로그인 열쇠가 없는 저장소는 Claude 한도 중에도 Codex에게 구현을 넘기지 않고 Claude 풀림까지 기다림(#919)", () => lim.scope(async () => {
+  const n = await lim.start("no", plan(1));
   await publish(n, "implement", 1, { WORK_RESULT: "failure", LIMIT_UNTIL: lim.iso(5) });
   assert.equal(state(n).held?.mode, "implement");
-  const past = C.codexLimitDesc(lim.iso(-0.1), "login");
-  const { memoFix } = await import("./codex-memo.mjs");
-  lim.memo(C.CODEX_LIMIT_LABEL, memoFix({ description: past }, null) ?? past);   // 그사이 허브가 3시간마다 하는 메모 맞추기도 지나감
   const d0 = db.dispatches.length;
   await fire("schedule", {});
   assert.equal(db.dispatches.length, d0, "옛 코드는 impl=codex로 맡겨 로그인 없음으로 멈춤");
-  assert.equal(state(n).held?.mode, "implement");
   lim.edit(n, { claudeLimitedUntil: lim.iso(-0.01), held: { ...state(n).held, until: lim.iso(-0.01) } });
   await fire("schedule", {});
   assert.deepEqual([db.dispatches.length, db.dispatches.at(-1).impl], [d0 + 1, undefined], "풀리면 Claude에게");
 }));
 
-test("2.214.0 [경계] PM 진단 미루기: 자동 재개를 다 쓴 계획은 미루지 않고, 자동 모드가 꺼지면 대기 시각을 비워 사람 몫으로 보이고, 로그인 없음으로 끝난 계획은 메모가 오래 지나도 미룸(#919)", () => lim.scope(async () => {
+test("2.214.0 [경계] PM 진단 미루기: 자동 재개를 다 쓴 계획은 미루지 않고, 자동 모드가 꺼지면 대기 시각을 비워 사람 몫으로 보이고(#919)", () => lim.scope(async () => {
   await withSwitches({ ORCH_AUTO: "on" }, async () => {
     const n = await lim.start("no", plan(1));
     lim.memo(C.CLAUDE_LIMIT_LABEL, C.claudeLimitDesc(lim.iso(60)));
@@ -3835,63 +3771,7 @@ test("2.214.0 [경계] PM 진단 미루기: 자동 재개를 다 쓴 계획은 �
     assert.equal(C.pmWaiting(state(n)), false, "부를 주체가 없으면 사람 몫");
     db.issues[n].state = "closed";
   });
-  await withSwitches({ ORCH_AUTO: "on" }, async () => {
-    n = await lim.start("yes", plan(1));
-    const h = "ab".repeat(20);
-    db.refs[C.stepBranch(n, 1)] = h;
-    await publish(n, "implement", 1);
-    const pr = state(n).pr;
-    ciPass(h);
-    await lim.error(n, pr, h, { reviewer: "codex", summary: "(Codex: Codex 로그인 없음)." });
-    await lim.error(n, pr, h, { reviewer: "claude", limitUntil: lim.iso(72) });
-    lim.memo(C.CODEX_LIMIT_LABEL, C.codexLimitDesc(lim.iso(-10), "login"));
-    lim.edit(n, { codexLimitedUntil: lim.iso(-10), claudeLimitedAt: lim.iso(-12.9), held: { ...state(n).held, since: lim.iso(-12.9) } });   // 13시간 전 '로그인 없음' 바로 뒤에 걸린 한도
-    db.issues[pr].state = "closed";
-    await fire("pull_request", { action: "closed", pull_request: db.issues[pr] });
-    await fire("schedule", {});
-    assert.equal(state(n).status, "blocked");
-    assert.equal(lim.calls(n), 0, "한 번뿐인 진단을 한도 중에 쓰지 않음");
-    assert.ok(C.pmWaiting(state(n)));
-  });
 }));
-
-test("2.214.0 [경계] '로그인 없음' 메모가 지난 지 4·20시간이어도 Claude가 한도면 PM 진단을 쓰지 않고, 대기 시각을 상태에 남김(#919)", async () => {
-  const saved = process.env.ORCH_HAS_CODEX_KEY;
-  const edit = (n, patch) => { db.issues[n].body = db.issues[n].body.replace(C.stateMarker(state(n)), C.stateMarker({ ...state(n), ...patch })); };
-  const login = (h) => { db.labels.add(C.CODEX_LIMIT_LABEL); db.labelDesc[C.CODEX_LIMIT_LABEL] = C.codexLimitDesc(new Date(Date.now() + h * 3600e3).toISOString(), "login"); };
-  try {
-    process.env.ORCH_HAS_CODEX_KEY = "yes";
-    closeOthers();
-    login(2);
-    const until = new Date(Date.now() + 36 * 3600e3).toISOString();
-    db.labels.add(C.CLAUDE_LIMIT_LABEL); db.labelDesc[C.CLAUDE_LIMIT_LABEL] = C.claudeLimitDesc(until);
-    await withSwitches({ ORCH_AUTO: "on" }, async () => {
-      const issue = db.newIssue(plan(1)), n = issue.number;
-      await fire("issues", { action: "labeled", label: { name: "orch:go" }, sender: { login: "o" }, issue });
-      await publish(n, "implement", 1, { WORK_RESULT: "failure" });
-      const calls = () => (db.unblocks ?? []).filter((x) => x.issue === String(n)).length;
-      assert.equal(state(n).pmWaitUntil, until, "건강검진이 사람 몫으로 세지 않게 대기 시각을 남김");
-      for (const h of [4, 20]) {   // 멈춘 지 h+2시간, 메모는 h시간 전에 지남
-        edit(n, { blockedAt: new Date(Date.now() - (h + 2) * 3600e3).toISOString() });
-        login(-h);
-        await fire("schedule", {});
-        assert.equal(calls(), 0, `메모가 지난 지 ${h}시간`);
-      }
-      const later = new Date(Date.now() + 40 * 3600e3).toISOString();
-      db.labelDesc[C.CLAUDE_LIMIT_LABEL] = C.claudeLimitDesc(later);
-      await fire("schedule", {});
-      assert.equal(state(n).pmWaitUntil, later, "풀리는 시각이 바뀌면 따라감");
-      db.labels.delete(C.CLAUDE_LIMIT_LABEL);
-      await fire("schedule", {});
-      assert.equal(calls(), 1, "Claude가 풀리면 한 번");
-      assert.equal(state(n).pmWaitUntil ?? null, null);
-      db.issues[n].state = "closed";
-    });
-  } finally {
-    db.labels.delete(C.CODEX_LIMIT_LABEL); db.labels.delete(C.CLAUDE_LIMIT_LABEL);
-    if (saved === undefined) delete process.env.ORCH_HAS_CODEX_KEY; else process.env.ORCH_HAS_CODEX_KEY = saved;
-  }
-});
 
 test("2.214.0 [경로] Claude 한도로 Codex가 이어 구현한 스텝의 Codex 검수가 판정 없이 끝나면 대기를 기록하고 지킴이 메모를 남김(#919 검수)", async () => {
   closeOthers();
