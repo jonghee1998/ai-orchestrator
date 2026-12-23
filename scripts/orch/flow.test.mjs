@@ -198,6 +198,7 @@ function fakeGitHub() {
       return json(200, c);
     }
     if (p === "/contents/scripts/screens/run.mjs") return db.screensRun ? json(200, { sha: "screens-run", content: "" }) : json(404, {});   // 2.141.0 화면 시안
+    if (p === "/contents/docs/impact-map.json" && db.impactFail) return json(500, {});
     if (p === "/contents/docs/impact-map.json") return db.impactMap ? json(200, { content: Buffer.from(JSON.stringify(db.impactMap)).toString("base64") }) : json(404, {});   // 2.120.0
     if (p === "/contents/package.json") {
       const pkg = db.pkg[u.searchParams.get("ref")];
@@ -5473,8 +5474,23 @@ test("2.217.0 [시간] 사진이 고치기 전 main과 픽셀까지 같으면 �
     await finish(final);
     assert.ok(!final.merged_at, "사진에 없는 화면이 바뀌면 반영 안 함");
     assert.ok(db.comments[n].some((c) => /화면 시안 확인 필요/.test(c.body)));
+    // [실패] 최종 판정 때 화면 설정을 못 읽음(GitHub 500) → 사진이 같아도 물음(규칙을 건너뛴 채 넘어가지 않음)
+    changed = [mod("src/text.mjs")];
+    ({ issue, n, final } = await go("ca"));
+    db.shotIndex[`pr-${final.number}/${final.head.sha.slice(0, 7)}`] = idx([px("a"), px("b")], final.head.sha);
+    db.impactFail = true;
+    await finish(final);
+    assert.ok(!final.merged_at, "화면 설정을 못 읽으면 반영 안 함");
+    db.impactFail = false;
+    // [순서] 사진이 없어도 묻는다가 정해진 저장소(dataPaths)는 main 묶음만 있어도 기다리지 않고 바로 부탁
+    db.impactMap = { uiPaths: ["src/**"], dataPaths: ["lib/db/**"] };
+    ({ issue, n, final } = await go("cb"));
+    await finish(final);
+    assert.ok(!final.merged_at);
+    assert.ok(db.comments[n].some((c) => /화면 시안 확인 필요/.test(c.body)), "기다리지 않고 바로 부탁");
+    assert.ok(!state(n).screenWait, "사진을 기다린 기록 없음");
   } finally {
-    db.screensRun = false; db.impactMap = null; db.shotIndex = null; db.mergeBase = null; db.prFiles = null;
+    db.screensRun = false; db.impactMap = null; db.shotIndex = null; db.impactFail = false; db.mergeBase = null; db.prFiles = null;
   }
 });
 

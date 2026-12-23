@@ -7,7 +7,7 @@ import os from "node:os";
 import path from "node:path";
 import { execFileSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
-import { SCREEN_OK, screenGateFiles, screenApproved, screenAskText, screenAskMark, samePhotosVerdict, samePhotosText, samePhotosMark } from "./screen-gate.mjs";
+import { SCREEN_OK, screenGateFiles, screenApproved, screenAskText, screenAskMark, mustLook, samePhotosVerdict, samePhotosText, samePhotosMark } from "./screen-gate.mjs";
 import { proofProblems } from "./screens-proof.mjs";
 import { pickShots, encode, decode } from "./screens-log.mjs";
 import { isEnginePr, outsidePrs, listedNumbers, outsideLine } from "./outside-work.mjs";
@@ -354,6 +354,26 @@ test("2.217.0 samePhotosVerdict: 모든 화면·너비가 픽셀까지 같을 �
   // 묶음에 적힌 커밋이 기대한 커밋과 다름(앞 7자만 같은 폴더)
   assert.equal(samePhotosVerdict({ head: shots(same), base: shots(same, { sha: BS.slice(0, 7) + "0".repeat(33) }), headSha: HS, baseSha: BS, files: [ch("app/page.tsx")], impact: UI }).ok, false);
   assert.equal(samePhotosVerdict({ head: shots(same), base: shots(same, { sha: BS }), files: [ch("app/page.tsx")], impact: UI }).ok, false, "기대한 커밋을 모름");
+});
+
+test("2.217.0 mustLook: 사진 없이도 묻는다가 정해지는 규칙 — 화면 설정을 못 읽거나 바뀐 파일을 다 모르면 묻는 쪽", () => {
+  const UI = { uiPaths: ["app/**/*.tsx", "components/**"] };
+  const ch = (filename, line = "+  b") => ({ filename, patch: `@@ -1 +1 @@\n-  a\n${line}` });
+  const m = (files, impact = UI, fileCount = null) => mustLook({ files, impact, fileCount });
+  assert.equal(m([ch("app/page.tsx"), ch("docs/x.md")]), null, "사진을 비교해 볼 만함");
+  // [실패·없음·빈 값] 설정을 못 읽음·화면 파일 목록이 없음 → 화면 파일이 안 잡혀도 넘어가지 않음
+  for (const impact of [null, undefined, "x", []]) assert.match(mustLook({ files: [ch("app/page.tsx")], impact }), /못 읽음/, JSON.stringify(impact));
+  for (const impact of [{}, { uiPaths: [] }]) assert.match(m([ch("src/zzz.tsx")], impact), /화면 파일을 알 수 없음/, JSON.stringify(impact));
+  assert.match(m([ch("docs/x.md")]), /화면 파일을 알 수 없음/);
+  // [잘림] 목록이 1000개에서 잘림·PR에 적힌 수와 다름
+  const many = (n) => Array.from({ length: n }, (_, i) => ch(i ? `docs/${i}.md` : "app/page.tsx"));
+  assert.equal(m(many(999)), null);
+  assert.match(m(many(1000)), /다 알 수 없음/);
+  assert.equal(m(many(3), UI, 3), null);
+  assert.match(m(many(3), UI, 4), /다 알 수 없음/);
+  assert.match(m([]), /다 알 수 없음/);
+  // [경계] 들여쓰기 없이 줄 맨 앞에 온 넓은 화면 전용 모양
+  for (const line of ["+md:flex", "-md:flex", "+  md:flex"]) assert.match(m([ch("app/page.tsx", line)]), /폰 사진에 안 나오는/, line);
 });
 
 test("2.217.0 넘어간 기록 글: 커밋 표식, 비교한 main 커밋, 확인 라벨을 붙이지 않았다는 말", () => {

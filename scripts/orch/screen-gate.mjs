@@ -151,15 +151,46 @@ export function screenAskText({ sha, files, where, repo, photosSha = null, pr = 
  *  - 바뀐 파일 중 impact-map screensSameNeedLook(사진에 안 나오는 화면 — 자료가 있어야 보이는 화면 등)에 든 것이 없다.
  *  - 바뀐 화면 파일(uiPaths)은 모두 찍힌 화면에 실제로 쓰이는 것이어야 한다(head.covers, screen-covers.mjs). css·설정·layout은 찍지 않은 화면에도
  *    걸리므로 묻는다. 바뀐 줄에 넓은 화면·어두운 화면 전용 모양(sm:·md:·@media…)이나 주소별 갈림(pathname)이 있어도 묻는다.
- * files: GitHub PR 파일 목록({ filename, patch }).
+ * files: GitHub PR 파일 목록({ filename, patch }), fileCount: PR에 적힌 바뀐 파일 수. 사진 없이 정해지는 규칙은 mustLook에 모음.
  */
 const WIDE_ONLY = /(?:^|[\s"'`{(:!])!?(?:(?:min|max)-)?(?:sm|md|lg|xl|2xl|tablet|laptop|desktop|print|dark):|\b(?:min|max)-\[[^\]]+\]:|(?:^|[\s"'`:])@(?:sm|md|lg|xl|2xl|\[[^\]]+\])[\w/]*:|@media|@container|matchMedia|useMediaQuery|\bmedia=|innerWidth|clientWidth|offsetWidth/m;
 const PER_PAGE = /\b(?:usePathname|pathname|useSelectedLayoutSegments?)\b/;   // 화면마다 다르게 보이는 갈림
 const LOOK_CONFIG = /(?:^|\/)(?:package(?:-lock)?\.json|(?:next|postcss|tailwind|vite)\.config\.[cm]?[jt]s|[^/]+\.(?:css|scss|sass|less))$/;
-export function samePhotosVerdict({ head, base, headSha, baseSha, files = [], impact = null }) {
+/**
+ * 사진을 보지 않아도 '묻는다'가 정해지는 까닭(없으면 null). 엔진은 이것부터 보고, 걸리면 사진 묶음을 기다리지 않고 바로 확인을 부탁한다.
+ * 모르는 것은 모두 묻는 쪽: impact-map을 못 읽음, 바뀐 화면 파일이 하나도 안 잡힘, 파일 목록이 잘렸거나(GitHub 목록은 1000개까지만 읽음) PR에 적힌 수와 다름.
+ */
+export function mustLook({ files = [], fileCount = null, impact = null }) {
+  if (!impact || typeof impact !== "object" || Array.isArray(impact)) return "화면 설정(impact-map)을 못 읽음";
+  if (impact.screensSameSkip === false) return "이 저장소는 사진 비교로 넘어가지 않게 설정함(screensSameSkip false)";
+  if (Array.isArray(impact.dataPaths) && impact.dataPaths.length && impact.screensSameSkip !== true) return "자료가 있어야 보이는 화면이 있는 저장소(dataPaths) — screensSameSkip true일 때만 비교";
+  const changed = (files ?? []).filter((x) => x && typeof x.filename === "string");
+  if (!changed.length || changed.length >= 1000 || (Number.isInteger(fileCount) && fileCount !== changed.length)) return "바뀐 파일을 다 알 수 없음";
+  const names = [...new Set(changed.flatMap((x) => [x.filename, ...(typeof x.previous_filename === "string" ? [x.previous_filename] : [])]))];
+  const conf = names.find((f) => LOOK_CONFIG.test(f));
+  if (conf) return `모든 화면에 걸릴 수 있는 모양·설정 파일을 바꿈: ${conf}`;
+  const needLook = (Array.isArray(impact.screensSameNeedLook) ? impact.screensSameNeedLook : []).filter((x) => typeof x === "string" && x);
+  const look = needLook.length ? filesHitGlobs(names, needLook) : [];
+  if (look.length) return `사진에 안 나오는 화면을 바꿈(screensSameNeedLook): ${look.slice(0, 3).join(", ")}`;
+  const ui = changedScreens(changed, impact);
+  if (!ui.length) return "바뀐 화면 파일을 알 수 없음";
+  for (const f of ui) {
+    if (typeof f.patch !== "string") return `바뀐 내용을 볼 수 없음: ${f.filename}`;
+    const lines = f.patch.split("\n").filter((l) => /^[+-]/.test(l)).map((l) => l.slice(1)).join("\n");   // 맨 앞 +·-를 떼야 줄 첫 칸의 md:도 보인다
+    if (WIDE_ONLY.test(lines)) return `폰 사진에 안 나오는 모양을 바꿈: ${f.filename}`;
+    if (PER_PAGE.test(lines)) return `화면마다 다르게 보이는 부분을 바꿈: ${f.filename}`;
+  }
+  return null;
+}
+/** 바뀐 파일 중 화면 파일(uiPaths) — 화면 밖으로 옮긴 파일은 옛 이름으로도 본다. */
+function changedScreens(changed, impact) {
+  const ui = new Set(screenGateFiles([...new Set(changed.flatMap((x) => [x.filename, ...(typeof x.previous_filename === "string" ? [x.previous_filename] : [])]))], impact, true));
+  return changed.filter((f) => ui.has(f.filename) || ui.has(f.previous_filename));
+}
+export function samePhotosVerdict({ head, base, headSha, baseSha, files = [], fileCount = null, impact = null }) {
   const no = (why) => ({ ok: false, why });
-  if (impact?.screensSameSkip === false) return no("이 저장소는 사진 비교로 넘어가지 않게 설정함(screensSameSkip false)");
-  if (Array.isArray(impact?.dataPaths) && impact.dataPaths.length && impact?.screensSameSkip !== true) return no("자료가 있어야 보이는 화면이 있는 저장소(dataPaths) — screensSameSkip true일 때만 비교");
+  const must = mustLook({ files, fileCount, impact });
+  if (must) return no(must);
   if (!head || !base) return no(!head ? "고친 뒤 사진 묶음 없음" : "고치기 전(main) 사진 묶음 없음");
   // 폴더 이름은 커밋 앞 7자뿐이라, 묶음에 적힌 커밋 전체가 기대한 것과 같은지 본다
   if (!headSha || !baseSha || head.sha !== headSha || base.sha !== baseSha) return no("사진 묶음의 커밋이 다름");
@@ -181,24 +212,9 @@ export function samePhotosVerdict({ head, base, headSha, baseSha, files = [], im
     if (seen.has(f.pixels) && seen.get(f.pixels) !== screen) return no(`서로 다른 화면의 사진이 같음(제대로 안 찍힘): ${seen.get(f.pixels)}, ${screen}`);
     seen.set(f.pixels, screen);
   }
-  const changed = (files ?? []).filter((x) => x && typeof x.filename === "string");
-  if (!changed.length) return no("바뀐 파일을 알 수 없음");
-  const names2 = [...new Set(changed.flatMap((x) => [x.filename, ...(typeof x.previous_filename === "string" ? [x.previous_filename] : [])]))];
-  const conf = names2.find((f) => LOOK_CONFIG.test(f));
-  if (conf) return no(`모든 화면에 걸릴 수 있는 모양·설정 파일을 바꿈: ${conf}`);
-  const needLook = (Array.isArray(impact?.screensSameNeedLook) ? impact.screensSameNeedLook : []).filter((x) => typeof x === "string" && x);
-  const look = needLook.length ? filesHitGlobs(names2, needLook) : [];
-  if (look.length) return no(`사진에 안 나오는 화면을 바꿈(screensSameNeedLook): ${look.slice(0, 3).join(", ")}`);
   const covers = new Set(Array.isArray(head.covers) ? head.covers : []);
-  const ui = new Set(screenGateFiles(names2, impact, true));
-  for (const f of changed) {
-    if (!ui.has(f.filename) && !ui.has(f.previous_filename)) continue;
-    if (!covers.has(f.filename)) return no(`바뀐 화면이 사진에 없음: ${f.filename}`);
-    if (typeof f.patch !== "string") return no(`바뀐 내용을 볼 수 없음: ${f.filename}`);
-    const lines = f.patch.split("\n").filter((l) => /^[+-]/.test(l)).join("\n");
-    if (WIDE_ONLY.test(lines)) return no(`폰 사진에 안 나오는 모양을 바꿈: ${f.filename}`);
-    if (PER_PAGE.test(lines)) return no(`화면마다 다르게 보이는 부분을 바꿈: ${f.filename}`);
-  }
+  const unseen = changedScreens(files, impact).find((f) => !covers.has(f.filename));
+  if (unseen) return no(`바뀐 화면이 사진에 없음: ${unseen.filename}`);
   return { ok: true, why: `사진 ${hs.length}장이 모두 main과 같음`, count: hs.length };
 }
 

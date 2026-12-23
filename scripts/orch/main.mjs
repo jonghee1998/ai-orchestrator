@@ -29,7 +29,7 @@ import { previousReviews, planHash, autoNext, capAfter, MAX_ROUNDS } from "./pla
 import { readTestSwitches, fakeLimitTranscript, swapModelArgs, swapModel, handoffOn } from "./test-switches.mjs";
 import { applyWeeklyLock } from "./weekly-lock.mjs";
 import { countAutoResumes, MAX_AUTO_RESUMES, tellHub } from "./pm-unblock.mjs";
-import { SCREEN_OK, SCREEN_REVIEW, screenAskMark, screenGateFiles, screenApproved, screenAskText, photoStatus, screenAskStep, readShotIndex, screenFingerprint, screenApprovalSince, refreshPhotoLine, askPhotoMark, samePhotosVerdict, samePhotosText, samePhotosMark } from "./screen-gate.mjs";
+import { SCREEN_OK, SCREEN_REVIEW, screenAskMark, screenGateFiles, screenApproved, screenAskText, photoStatus, screenAskStep, readShotIndex, screenFingerprint, screenApprovalSince, refreshPhotoLine, askPhotoMark, mustLook, samePhotosVerdict, samePhotosText, samePhotosMark } from "./screen-gate.mjs";
 import { isMockup, mockupProblems, mockupOutside, MOCKUP_MARK, mockupPhotoReuse, addedScreensText, SCREENS_LIST_DIR } from "./mockup.mjs";
 import { routesOf as pageRoutesOf, routeCovered, skipped as routeSkipped } from "./screen-routes.mjs";   // 2.143.0 화면 시안
 import { OUTSIDE_LABEL, OUTSIDE_MARK, PM_LABEL as OUTSIDE_PM_LABEL, outsidePrs, listedNumbers, outsideLine, outsideBody, uiOf, noticeOld, noticeSettled } from "./outside-work.mjs";
@@ -2153,7 +2153,9 @@ async function samePhotosPass(run, pr, photosSha = null, photosPr = null) {
   try {
     const impact = await readMainImpactMap();
     const list = (await gh().all(`/pulls/${pr.number}/files?per_page=100`).catch(() => null)) ?? [];
-    if (!list.length) return false;
+    // 사진 없이도 '묻는다'가 정해지면 사진을 기다리지 않고 바로 부탁한다.
+    const must = mustLook({ files: list, fileCount: pr.changed_files, impact });
+    if (must) { log(`final PR #${pr.number}: photos not skipped (${must})`); return false; }
     const files = list.map((f) => f.filename);
     const cmp = await gh().get(`/compare/main...${pr.head.sha}`).catch(() => null);
     const baseSha = cmp?.merge_base_commit?.sha;
@@ -2168,7 +2170,7 @@ async function samePhotosPass(run, pr, photosSha = null, photosPr = null) {
       if (w?.sha !== pr.head.sha) { await save(run, { screenWait: { sha: pr.head.sha, at: now() } }); log(`final PR #${pr.number}: waiting for the photo bundle`); return "wait"; }
       if (R.minutesSince(w.at) < R.TIMERS.samePhotosWaitMin) return "wait";
     }
-    const v = samePhotosVerdict({ head, base, headSha: photosSha ?? pr.head.sha, baseSha, files: list, impact });
+    const v = samePhotosVerdict({ head, base, headSha: photosSha ?? pr.head.sha, baseSha, files: list, fileCount: pr.changed_files, impact });
     if (!v.ok) { log(`final PR #${pr.number}: photos not skipped (${v.why})`); return false; }
     const sha = photosSha ?? pr.head.sha;
     const comments = await gh().all(`/issues/${run.n}/comments`).catch(() => []);
