@@ -8,7 +8,7 @@
     "이제 계획을 쓸 때, 여러 단계가 고칠 문서는 마지막 단계 하나가 모아 고치게 해요. 그러면 앞 단계들은 함께 돌 수 있어요.",
     "구현 AI와 검수 AI에게 '이 문서는 뒤 단계가 고친다'고 알려, 미리 고쳐 겹치거나 빠졌다고 지적하지 않게 해요. 문서를 빼거나 검수 기준을 낮추지 않아요. 마지막 확인에서 문서 검사가 그대로 돌아요."
   ],
-  "dev": "core.PLAN_DOCS_LAST(PLAN_AUDIT_CRITERIA → 쓰기·감사·고치기 공용)와 PLAN_SELF_CHECK 2번의 예외, isDocPath, laterDocs → stepBlock(구현·고치기·검수 지시, 20개까지, '구조 지도' 규칙보다 먼저). 스텝 시작 규칙(readySteps)·doc-sync는 그대로.",
+  "dev": "core.PLAN_DOCS_LAST(PLAN_AUDIT_CRITERIA → 쓰기·감사·고치기 공용)와 PLAN_SELF_CHECK 2번의 예외, isDocPath, laterDocs(이 스텝을 needs로 기다리는 스텝의 문서만)·handedDocs(맡은 쪽) → stepBlock(구현·고치기·검수 지시, 20개까지, '구조 지도' 규칙보다 먼저). 스텝 시작 규칙(readySteps)·doc-sync는 그대로.",
   "docs": [
     "docs/ORCH_MANUAL.md",
     "docs/PM_HANDOFF.md"

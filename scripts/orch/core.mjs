@@ -1837,13 +1837,27 @@ const RULES = (step) => [
 /** 2.225.0: 뒤 스텝이 고치기로 한 문서(이 스텝의 경로에 없는 것) — 구현 AI가 미리 고쳐 겹치지 않게, 검수가 빠졌다고 지적하지 않게 알린다. */
 export const LATER_DOCS_MAX = 20;
 export function laterDocs(plan, step) {
-  const out = new Map(), mine = (step.paths ?? []).filter((p) => isDocPath(p) && !isGlobPath(p));   // 글롭은 무엇을 고칠지 모르므로 알림을 남긴다(알림은 '지시가 시키지 않으면'이라 해가 없음)
-  for (const s of plan?.steps ?? []) if (s.id > step.id) for (const p of (s.paths ?? []).map(normPath)) if (isDocPath(p) && !out.has(p) && (isGlobPath(p) || !pathsOverlap([p], mine))) out.set(p, s.id);
+  const out = new Map(), mine = (step.paths ?? []).map(normPath).filter((p) => isDocPath(p) && !isGlobPath(p));   // 글롭은 무엇을 고칠지 모르므로 알림을 남긴다(알림은 '요구하지 않으면'이라 해가 없음)
+  for (const s of plan?.steps ?? []) {
+    if (s.id === step.id || !needsClosure(plan, s.id).has(step.id)) continue;   // 이 스텝을 기다리는 스텝만 — 번호가 뒤라도 먼저 끝날 수 있는 스텝은 대신 고쳐 주지 못한다
+    for (const p of (s.paths ?? []).map(normPath)) if (isDocPath(p) && !out.has(p) && (isGlobPath(p) || !pathsOverlap([p], mine))) out.set(p, s.id);
+  }
   return [...out].map(([path, id]) => ({ path, id }));
+}
+/** 2.225.0: 앞 스텝들이 이 스텝에 맡긴 문서 — [{ path, from: [스텝 id] }]. laterDocs의 반대쪽. */
+export function handedDocs(plan, step) {
+  const out = new Map();
+  for (const s of plan?.steps ?? []) for (const d of laterDocs(plan, s)) if (d.id === step.id) out.set(d.path, [...(out.get(d.path) ?? []), s.id]);
+  return [...out].map(([path, from]) => ({ path, from }));
+}
+const docList = (d, who) => `${d.slice(0, LATER_DOCS_MAX).map((x) => `- \`${oneLine(x.path, 200)}\` (Step ${who(x)})`).join("\n")}${d.length > LATER_DOCS_MAX ? `\n- 그 밖에 ${d.length - LATER_DOCS_MAX}개` : ""}`;
+function handedDocsBlock(plan, step) {
+  const d = handedDocs(plan, step);
+  return d.length ? `## 앞 스텝이 맡긴 문서\n${docList(d, (x) => x.from.join("·"))}\n이 스텝이 앞 스텝 몫까지 모아 고친다. 앞 스텝 커밋 글(\`git log\`)의 '뒤 스텝 문서에 적을 것'과 앞 스텝이 바꾼 코드를 읽고 빠짐없이 넣는다.` : "";
 }
 function laterDocsBlock(plan, step) {
   const d = laterDocs(plan, step);
-  return d.length ? `## 뒤 스텝이 고칠 문서\n${d.slice(0, LATER_DOCS_MAX).map((x) => `- \`${oneLine(x.path, 200)}\` (Step ${x.id})`).join("\n")}${d.length > LATER_DOCS_MAX ? `\n- 그 밖에 ${d.length - LATER_DOCS_MAX}개` : ""}\n이 스텝의 작업 설명·완료 기준이 그 문서를 고치라고 하지 않으면 여기서는 고치지 않는다(뒤 스텝이 모아 고침). 작업 규칙의 '구조 지도'처럼 문서를 함께 고치라는 말보다 이 목록이 먼저다. 그 문서에 적어야 할 내용은 \`.orch/SUMMARY.md\`의 변경 요약에 '뒤 스텝 문서에 적을 것'으로 남긴다. 작업 설명·완료 기준이 요구한 문서가 아니면, 이 스텝에 없는 것은 빠진 것이 아니다.` : "";
+  return d.length ? `## 뒤 스텝이 고칠 문서\n${docList(d, (x) => x.id)}\n이 스텝의 작업 설명·완료 기준이 그 문서를 고치라고 하지 않으면 여기서는 고치지 않는다(뒤 스텝이 모아 고침). 작업 규칙의 '구조 지도'처럼 문서를 함께 고치라는 말보다 이 목록이 먼저다. 그 문서에 적어야 할 내용은 \`.orch/SUMMARY.md\`의 변경 요약에 '뒤 스텝 문서에 적을 것'으로 남긴다. 작업 설명·완료 기준이 요구한 문서가 아니면, 이 스텝에 없는 것은 빠진 것이 아니다.` : "";
 }
 
 const stepBlock = (plan, step) => [
@@ -1853,6 +1867,7 @@ const stepBlock = (plan, step) => [
   `## 완료 기준 (done_when)\n${step.done_when.map((x, i) => `${i + 1}. ${x}`).join("\n")}`,
   step.stop_if.length ? `## 중단 조건 (stop_if)\n${step.stop_if.map((x) => `- ${x}`).join("\n")}` : "",
   laterDocsBlock(plan, step),
+  handedDocsBlock(plan, step),
 ];
 
 /**
