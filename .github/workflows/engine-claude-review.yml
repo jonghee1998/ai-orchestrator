@@ -269,7 +269,7 @@ jobs:
         if: always() && steps.prep.outputs.skip != 'true' && inputs.reviewer != 'codex'
         continue-on-error: true
         run: node "$RUNNER_TEMP/orch/tool-time.mjs" report
-      - name: Detect Claude usage limit (reset time, 2.201.0)
+      - name: Detect Claude usage limit (reset time, 2.205.0)
         # 구현 잡과 같은 판단(limit.mjs): 검수 Claude가 사용량 한도로 바로 끝났으면 풀리는 시각을 판정 댓글에 남겨, 엔진이 멈추지 않고 그때까지 기다린다.
         id: limit
         if: always() && steps.prep.outputs.skip != 'true' && inputs.reviewer != 'codex'

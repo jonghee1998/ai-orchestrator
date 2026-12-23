@@ -294,23 +294,25 @@ test("2.175.0 [순서] 엔진은 시작 때 읽은 주간 기록으로 구현 �
   for (const m of body("holdUntilLimit").matchAll(/save\(run, \{ claudeLimitedUntil: until,([^}]*)/g)) assert.match(m[1], /claudeLimitedAt: now\(\)/);
 });
 
-test("2.201.0 [순서] 일찍 풀린 주간 한도는 검수 대기·PM 진단 대기도 풀고, 저장소 메모를 지금으로 당긴다", () => {
-  // 재발 방지(2.201.0 독립 검토): 검수 대기(evaluatePR)와 PM 진단 대기(pmSeatWait)가 일찍 풀린 주간 한도를 몰라 원래 초기화(며칠 뒤)까지 기다릴 뻔함.
+test("2.205.0 [순서] 일찍 풀린 주간 한도는 검수 대기·PM 진단 대기도 풀고, 저장소 메모를 지금으로 당긴다", () => {
+  // 재발 방지(2.205.0 독립 검토): 검수 대기(evaluatePR)와 PM 진단 대기(pmSeatWait)가 일찍 풀린 주간 한도를 몰라 원래 초기화(며칠 뒤)까지 기다릴 뻔함.
   const src = fs.readFileSync(path.join(path.dirname(new URL(import.meta.url).pathname), "main.mjs"), "utf8");
   const body = (name) => src.slice(src.indexOf(`async function ${name}(`), src.indexOf("\n}\n", src.indexOf(`async function ${name}(`)));
   // #919 검수: 일찍 풀림은 검수할 자리(claudeCan·appOnly·route)를 정하기 전에 본다
   const ev = body("evaluatePR");
   const lift = ev.indexOf("if (C.claudeLimited(st) && (await clearLiftedLimit(run))) st = run.state;");
   assert.ok(lift > 0 && lift < ev.indexOf("const claudeCan = ") && lift < ev.indexOf("const appOnly = "), "일찍 풀림을 자리 정하기 앞에서");
-  assert.match(body("clearLiftedLimit"), /await forgetClaudeLimit\(until\);\n  return true;/);
+  assert.match(body("clearLiftedLimit"), /const \{ until, since \} = C\.limitPair\(st\);/, "since는 한도와 짝(#919 검수)");
+  assert.match(body("clearLiftedLimit"), /await forgetClaudeLimit\(until, run\.n\);\n  return true;/);
   const forget = body("forgetClaudeLimit");
   assert.match(forget, /Date\.parse\(memo\) > Date\.parse\(until\)\) return;/, "더 늦은 다른 한도 메모는 그대로");
-  assert.match(forget, /claudeLimitDesc\(now\(\)\)/);
+  assert.match(forget, /const next = C\.liveLimitAmong\(states, WEEK_READING\);/, "다른 계획에 걸린 한도로 당김(#919 검수)");
+  assert.match(forget, /next \? C\.claudeLimitDesc\(next\.until, next\.since\) : C\.claudeLimitDesc\(now\(\)\)/);
   const seat = body("pmSeatWait");
-  assert.match(seat, /C\.pmClaudeWait\(\{ memo: C\.limitMemoAt\(label\), mine: C\.claudeLimited\(st\) \? st\.claudeLimitedUntil : null, since: st\?\.held\?\.since \?\? st\?\.claudeLimitedAt, reading: WEEK_READING \}\)/);
+  assert.match(seat, /C\.pmClaudeWait\(\{ memo: C\.limitMemoAt\(label\), memoSince: C\.limitMemoSince\(label\), mine: C\.validLimitUntil\(pair\.until\), since: pair\.since, reading: WEEK_READING \}\)/);
 });
 
-test("2.201.0 [경계] PM 진단 대기의 Claude 시각: 일찍 풀림은 이 계획의 한도에만 since를 짝지음(#919 검수)", () => {
+test("2.205.0 [경계] PM 진단 대기의 Claude 시각: 일찍 풀림은 이 계획의 한도에만 since를 짝지음(#919 검수)", () => {
   const now = Date.parse("2026-12-23T08:00:00Z");
   const iso = (h) => new Date(now + h * 3600e3).toISOString();
   const reading = { pct: 40, checkedAt: iso(-0.5), resetsAt: iso(72) };
@@ -324,4 +326,37 @@ test("2.201.0 [경계] PM 진단 대기의 Claude 시각: 일찍 풀림은 이 �
   assert.equal(C.pmClaudeWait({ memo: iso(40), mine: iso(40), since: iso(-2), reading: { ...reading, pct: 100 }, nowMs: now }), iso(40));
   // [빈 값]
   assert.equal(C.pmClaudeWait({ nowMs: now }), null);
+});
+
+test("2.205.0 [겹침] 한도 짝·메모 걸린 시각·다른 계획의 남은 한도(#919 검수)", () => {
+  const now = Date.parse("2026-12-23T08:00:00Z");
+  const iso = (h) => new Date(now + h * 3600e3).toISOString();
+  const reading = { pct: 3, checkedAt: iso(-0.5), resetsAt: iso(48) };
+  // limitPair: 다른 이유의 대기(until 없음)의 since를 한도에 붙이지 않음 — 5시간 한도가 주간으로 보여 '일찍 풀림'이 되던 것
+  const gateHeld = { held: { mode: "pause", since: iso(-24) }, claudeLimitedUntil: iso(3), claudeLimitedAt: iso(-2) };
+  assert.deepEqual(C.limitPair(gateHeld), { until: iso(3), since: iso(-2) });
+  assert.equal(C.limitLiftedEarly(C.limitPair(gateHeld), reading, now), false, "5시간 한도는 일찍 풀림 아님");
+  assert.equal(C.limitLiftedEarly({ until: iso(3), since: iso(-24) }, reading, now), true, "옛 짝이면 잘못 풀림(되돌림 확인)");
+  assert.deepEqual(C.limitPair({ held: { until: iso(5), since: iso(-1) }, claudeLimitedUntil: iso(5) }), { until: iso(5), since: iso(-1) });
+  assert.deepEqual(C.limitPair(null), { until: null, since: null });
+  // 메모의 걸린 시각: 적고 읽기, 100자 제한, 옛 메모는 null
+  const d = C.claudeLimitDesc(iso(40), iso(-30));
+  assert.ok(d.length <= 100, `라벨 설명 100자 제한(${d.length})`);
+  assert.equal(C.limitMemoAt({ description: d }), iso(40), "첫 시각은 풀림(지킴이)");
+  assert.equal(C.limitMemoSince({ description: d }), iso(-30));
+  assert.equal(C.limitMemoSince({ description: C.claudeLimitDesc(iso(40)) }), null);
+  assert.equal(C.claudeLimitDesc(iso(40), "nope"), C.claudeLimitDesc(iso(40)));
+  // pmClaudeWait: 닫힌 계획이 적은 주간 한도 메모도 메모 자신의 걸린 시각으로 일찍 풀림을 앎(옛 판단은 이틀 뒤까지 미룸)
+  assert.equal(C.pmClaudeWait({ memo: iso(40), memoSince: iso(-30), mine: null, reading, nowMs: now }), null);
+  assert.equal(C.pmClaudeWait({ memo: iso(3), memoSince: iso(-2), mine: null, reading, nowMs: now }), iso(3), "5시간 한도 메모는 그대로");
+  // liveLimitAmong: 메모를 당길 때 다른 계획의 아직 걸린 5시간 한도를 남김(옛 코드는 지금으로 당겨 지워짐)
+  const states = [
+    { claudeLimitedUntil: iso(40), claudeLimitedAt: iso(-30) },   // 일찍 풀린 주간 한도 → 뺌
+    { claudeLimitedUntil: iso(3), claudeLimitedAt: iso(-2) },     // 아직 걸린 5시간 한도 → 남김
+    { claudeLimitedUntil: iso(-1), claudeLimitedAt: iso(-6) },    // 지난 한도 → 뺌
+    {}, null,
+  ];
+  assert.deepEqual(C.liveLimitAmong(states, reading, now), { until: iso(3), since: iso(-2) });
+  assert.equal(C.liveLimitAmong([states[0], states[2]], reading, now), null, "남은 한도 없음 → 지금으로");
+  assert.equal(C.liveLimitAmong([], reading, now), null);
 });

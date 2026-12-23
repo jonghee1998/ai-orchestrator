@@ -584,7 +584,7 @@ export function pickImpl(st, sw, nowMs = Date.now()) {
 }
 
 /**
- * 2.201.0: 멈춘 계획의 PM 진단(pm-unblock)을 지금 부를 AI가 없으면 가장 먼저 풀리는 시각, 있으면 null.
+ * 2.205.0: 멈춘 계획의 PM 진단(pm-unblock)을 지금 부를 AI가 없으면 가장 먼저 풀리는 시각, 있으면 null.
  * 켜진 자리(sw.codex = Codex, sw.opus = Claude) 가운데 한도가 없는 자리가 하나라도 있으면 지금 부른다(null).
  * 켜진 자리가 모두 한도면 그중 가장 이른 풀림 시각 — 그때까지 부르지 않고, 순찰 R15가 그 뒤 한 번 부른다.
  * 퀀트 #714(12-23): Claude 5시간 한도 중에 멈췄는데 자동 PM도 같은 한도로 결정을 못 써 '사람 판단 필요'로 남았고, 사람이 37분 뒤 다시 붙였다.
@@ -600,17 +600,42 @@ export function pmLimitWait({ sw, codexUntil = null, claudeUntil = null, codexDo
 }
 
 /**
- * 2.201.0(#919 검수): PM 진단 대기에 쓸 Claude 풀림 시각. memo: 저장소 메모(orch:claude-limit, 다른 계획이 걸었을 수 있음),
+ * 2.205.0(#919 검수): PM 진단 대기에 쓸 Claude 풀림 시각. memo: 저장소 메모(orch:claude-limit, 다른 계획이 걸었을 수 있음),
  * mine: 이 계획의 한도 시각(st.claudeLimitedUntil), since: 이 계획이 한도에 걸린 시각, reading: 주간 사용량 기록.
  * 주간 한도가 일찍 풀렸는지(limitLiftedEarly)는 이 계획의 한도에만 since를 짝지어 본다 — 메모는 이 계획 한도와 같은 시각일 때만 적용
  * (어제 한도에 걸렸던 계획의 since를 다른 계획이 방금 건 5시간 메모에 붙이면 주간 한도로 오인해 '일찍 풀림'이 된다).
  */
-export function pmClaudeWait({ memo = null, mine = null, since = null, reading = null, nowMs = Date.now() } = {}) {
+export function pmClaudeWait({ memo = null, memoSince = null, mine = null, since = null, reading = null, nowMs = Date.now() } = {}) {
   const m = validLimitUntil(memo, nowMs), own = validLimitUntil(mine, nowMs);
   const lifted = (u) => !!u && limitLiftedEarly({ until: u, since }, reading, nowMs);
-  const memoLive = m && !(own && Date.parse(m) === Date.parse(own) && lifted(m)) ? m : null;
+  // 메모에 걸린 시각이 있으면 메모 자신의 짝으로 본다(적은 계획이 닫혀도) — 없으면(옛 메모) 이 계획 한도와 같을 때만 이 계획의 since로.
+  const memoLifted = m && (memoSince ? limitLiftedEarly({ until: m, since: memoSince }, reading, nowMs) : !!own && Date.parse(m) === Date.parse(own) && lifted(m));
+  const memoLive = m && !memoLifted ? m : null;
   const mineLive = own && !lifted(own) ? own : null;
   return [memoLive, mineLive].filter(Boolean).sort((a, b) => Date.parse(a) - Date.parse(b)).at(-1) ?? null;
+}
+
+/**
+ * 2.205.0(#919 검수): run 상태의 Claude 한도 시각과 그 한도가 걸린 시각을 짝지어 읽는다 — 대기(held)에 풀림 시각이 있으면 그 대기의 since,
+ * 없으면(일시정지·관문 대기 등 다른 이유의 대기) claudeLimitedAt. 다른 대기의 since를 한도에 붙이면 5시간 한도가 주간으로 보여 '일찍 풀림'이 된다.
+ */
+export function limitPair(st) {
+  if (st?.held?.until) return { until: st.held.until, since: st.held.since ?? st.claudeLimitedAt ?? null };
+  return { until: st?.claudeLimitedUntil ?? null, since: st?.claudeLimitedAt ?? null };
+}
+
+/**
+ * 2.205.0(#919 검수): 일찍 풀린 한도의 메모를 당길 때 남길 한도 — 열린 다른 계획의 상태들 가운데 아직 걸려 있고(지나지 않음) 주간 한도가
+ * 일찍 풀리지도 않은 한도 중 가장 늦은 것 {until, since}. 없으면 null(지금 시각으로 당김). 메모는 가장 늦은 시각 하나만 적어 5시간 한도가 안 보일 수 있다.
+ */
+export function liveLimitAmong(states = [], reading = null, nowMs = Date.now()) {
+  let best = null;
+  for (const st of states) {
+    const pair = limitPair(st);
+    if (!validLimitUntil(pair.until, nowMs) || limitLiftedEarly(pair, reading, nowMs)) continue;
+    if (!best || Date.parse(pair.until) > Date.parse(best.until)) best = pair;
+  }
+  return best;
 }
 
 /** Claude is usage-limited right now (per the run state). */
@@ -650,7 +675,16 @@ export const codexLoginMissing = (summary) => /Codex 로그인 (?:없음|복호�
  */
 export const CLAUDE_LIMIT_LABEL = "orch:claude-limit";
 /** 라벨 설명(GitHub 100자 제한 안). */
-export const claudeLimitDesc = (until) => `Claude 사용량 한도 ${until}까지 (엔진 자동 관리, 풀리면 지킴이가 순찰을 깨움)`;
+// 2.205.0(#919 검수): 걸린 시각(since)도 적는다 — 이 메모를 적은 계획이 닫혀도 주간 한도가 일찍 풀렸는지(limitLiftedEarly) 메모만으로 판단하게. 첫 시각이 풀림(limitMemoAt·지킴이).
+export const claudeLimitDesc = (until, since = null) => (isoOk(since) != null
+  ? `Claude 사용량 한도 ${until}까지 · 걸림 ${new Date(isoOk(since)).toISOString()} (엔진 자동 관리)`
+  : `Claude 사용량 한도 ${until}까지 (엔진 자동 관리, 풀리면 지킴이가 순찰을 깨움)`);
+/** 메모에 적힌 걸린 시각(없으면 null — 옛 메모). */
+export const limitMemoSince = (label) => {
+  const m = /걸림 (\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?Z)/.exec(String(label?.description ?? ""))?.[1];
+  const t = m ? Date.parse(m) : NaN;
+  return Number.isFinite(t) ? new Date(t).toISOString() : null;
+};
 /** 라벨 설명에 적힌 시각 그대로(지났어도) — 지킴이가 '방금 풀렸나'를 보려고 쓴다. 없거나 이상하면 null. */
 export const limitMemoAt = (label) => {
   const m = /\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?Z/.exec(String(label?.description ?? ""))?.[0];

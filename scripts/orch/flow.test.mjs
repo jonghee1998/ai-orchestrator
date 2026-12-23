@@ -2362,8 +2362,8 @@ test("2.93.2 no Codex login secret (ORCH_HAS_CODEX_KEY=no): the first review goe
         const pr = state(n).pr;
         ciPass(h(s));
         await ciDone(pr);
-        // #919 검수(2.201.0): Claude 한도 때문에 앱만 기다리면 한도 시각까지 대기로 기록(순찰 R4가 120분 뒤 멈추지 않게) — 앱 판정은 그대로 받는다
-        if (extra?.claudeLimitedUntil) assert.equal(state(n).held?.until, extra.claudeLimitedUntil, `${s}: held until the Claude limit lifts`);
+        // #919 검수(2.205.0): Claude 한도 때문에 앱만 기다리면 한도 시각까지 대기로 기록(순찰 R4가 120분 뒤 멈추지 않게) — 앱 판정은 그대로 받는다
+        if (extra?.claudeLimitedUntil && switches.ORCH_OPUS !== "off") assert.equal(state(n).held?.until, extra.claudeLimitedUntil, `${s}: held until the Claude limit lifts`);
         else assert.ok(!state(n).held, `${s}: not held — the Codex app can still review`);
         assert.equal(state(n).codexReviewFor ?? null, null, `${s}: direct Codex not requested (it cannot run)`);
         assert.equal(db.reviews.filter((r) => r.issue === String(n)).length, 0, `${s}: no review workflow dispatched`);
@@ -2377,6 +2377,8 @@ test("2.93.2 no Codex login secret (ORCH_HAS_CODEX_KEY=no): the first review goe
     await appOnly("d4", { ORCH_OPUS: "off" }, null, "PASS");
     await appOnly("d5", { ORCH_OPUS: "off" }, null, "FAIL");
     await appOnly("d6", {}, { claudeLimitedUntil: new Date(Date.now() + 3600 * 1000).toISOString() }, "PASS");
+    // #919 검수: Opus가 꺼졌으면 한도가 풀려도 Claude가 안 보므로 대기로 두지 않는다(옛 한도 기록이 있어도 사흘씩 묶이지 않게)
+    await appOnly("d8", { ORCH_OPUS: "off" }, { claudeLimitedUntil: new Date(Date.now() + 3 * 86400e3).toISOString() }, "PASS");
     // Key unknown, Opus OFF: the direct review is tried, ends "Codex 로그인 없음" BEFORE the app speaks -> not held; the app's later PASS merges.
     closeOthers();
     process.env.ORCH_HAS_CODEX_KEY = "";
@@ -3274,7 +3276,7 @@ test("R15: blocked while paused -> no PM diagnosis; patrol calls pm-unblock once
   for (const k of [n, i2.number]) db.issues[k].state = "closed";
 });
 
-test("2.201.0 [경로] 직접 Codex가 못 도는 저장소(열쇠 없음)에서 Claude 검수가 한도에 걸려도 120분 뒤 멈추지 않고, PM 진단도 Claude 풀림까지 미룸(#919 검수)", async () => {
+test("2.205.0 [경로] 직접 Codex가 못 도는 저장소(열쇠 없음)에서 Claude 검수가 한도에 걸려도 120분 뒤 멈추지 않고, PM 진단도 Claude 풀림까지 미룸(#919 검수)", async () => {
   const saved = process.env.ORCH_HAS_CODEX_KEY;
   const setState = (n, patch) => { db.issues[n].body = db.issues[n].body.replace(C.stateMarker(state(n)), C.stateMarker({ ...state(n), ...patch })); };
   try {
@@ -3315,7 +3317,7 @@ test("2.201.0 [경로] 직접 Codex가 못 도는 저장소(열쇠 없음)에서
   }
 });
 
-test("2.201.0 [경로] Claude 한도로 Codex가 이어 구현한 스텝의 Codex 검수가 판정 없이 끝나면 대기를 기록하고 지킴이 메모를 남김(#919 검수)", async () => {
+test("2.205.0 [경로] Claude 한도로 Codex가 이어 구현한 스텝의 Codex 검수가 판정 없이 끝나면 대기를 기록하고 지킴이 메모를 남김(#919 검수)", async () => {
   closeOthers();
   db.labels.delete(C.CLAUDE_LIMIT_LABEL);
   const issue = db.newIssue(plan(1));
@@ -3338,7 +3340,7 @@ test("2.201.0 [경로] Claude 한도로 Codex가 이어 구현한 스텝의 Code
   db.labels.delete(C.CLAUDE_LIMIT_LABEL);
 });
 
-test("2.201.0 [시간] 멈췄을 때 PM 진단할 AI가 모두 사용량 한도면 바로 부르지 않고, 한도가 풀린 뒤 순찰이 한 번 부름(퀀트 #714)", async () => {
+test("2.205.0 [시간] 멈췄을 때 PM 진단할 AI가 모두 사용량 한도면 바로 부르지 않고, 한도가 풀린 뒤 순찰이 한 번 부름(퀀트 #714)", async () => {
   // 재발 방지: 12-23 퀀트 #714 — Claude 한도 중 멈춤 → 자동 PM도 같은 한도로 결정을 못 써 '사람 판단 필요' → 사람이 37분 뒤 다시 붙임.
   closeOthers();
   const issue = db.newIssue(plan(1));
@@ -7140,7 +7142,7 @@ test("2.198.0 [버그] 대기 안내에는 진행 중인 계획 중 실제로 �
   assert.match(C.stillWaitingText(1, [2, 3], "시작", 2), /#2, #3과 바꾸는 경로가 겹쳐 .*그 계획들이 끝나면 시작/);
 });
 
-test("2.201.0 [시간] Claude 대체 검수가 사용량 한도로 판정 없이 끝나면 다시 시도·중단하지 않고 풀리는 시각까지 기다렸다 새로 검수(퀀트 #714)", async () => {
+test("2.205.0 [시간] Claude 대체 검수가 사용량 한도로 판정 없이 끝나면 다시 시도·중단하지 않고 풀리는 시각까지 기다렸다 새로 검수(퀀트 #714)", async () => {
   // 재발 방지: 12-23 퀀트 #714 — 5시간 한도에 걸린 검수가 0.3초 만에 끝났는데 '판정 없음'으로 한 번 더 시도한 뒤 멈춰 사람이 다시 붙여야 했다.
   closeOthers();
   const issue = db.newIssue(plan(1));
