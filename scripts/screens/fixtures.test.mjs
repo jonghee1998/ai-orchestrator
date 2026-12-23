@@ -56,7 +56,9 @@ test("fixtures: blockedRunIssues의 #14는 엔진이 PM 대기로, #15는 아니
 test("fixtures: run.mjs는 #14·#15를 검사하고 덮어쓰기를 finally에서 비운다", async () => {
   const fs = await import("node:fs");
   const src = fs.readFileSync(new URL("./run.mjs", import.meta.url), "utf8");
-  assert.ok(src.includes("orch-run-orch-screens-${n}") && src.includes("checkBlockedRuns(page)"));
+  assert.ok(src.includes("checkBlockedRuns(page)"));
+  assert.ok(src.includes('"orch-run-orch-screens-14"'), "run.mjs에 orch-run-orch-screens-14가 글자 그대로 없음");
+  assert.ok(src.includes('"orch-run-orch-screens-15"'), "run.mjs에 orch-run-orch-screens-15가 글자 그대로 없음");
   assert.match(src, /for \(const n of \[14, 15\]\)|card\(14\)[\s\S]*card\(15\)/);
   assert.match(src, /runOverrides\.set\(REPO, blockedRunIssues\(.*\)\);[\s\S]*?\} finally \{\s*runOverrides\.clear\(\);\s*await refreshOrchCache\(pg\);/);
 });

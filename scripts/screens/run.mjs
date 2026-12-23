@@ -1056,7 +1056,8 @@ try {
     const P = "[briefing-blocked] chrome 390px";
     await pg.setViewportSize({ width: 390, height: 844 });
     await pg.goto(`${base}/briefing`);
-    const card = (n) => pg.getByTestId(`orch-run-orch-screens-${n}`);
+    const CARD = { 14: "orch-run-orch-screens-14", 15: "orch-run-orch-screens-15" };
+    const card = (n) => pg.getByTestId(CARD[n]);
     try { await card(14).waitFor({ state: "visible", timeout: 15000 }); await card(15).waitFor({ state: "visible", timeout: 15000 }); }
     catch { problems.push(`${P}: #14 또는 #15 카드(orch-run-orch-screens-14/15)가 보이지 않음`); return; }
     await pg.waitForTimeout(150);
