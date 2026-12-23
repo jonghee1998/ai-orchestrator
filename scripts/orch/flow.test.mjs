@@ -47,9 +47,9 @@ function fakeGitHub() {
     const page = Number(u.searchParams.get("page") ?? 1);
     const paged = (arr) => json(200, page > 1 ? [] : arr);
     let m;
-    // 2.212.0 GitHub 장애: db.outage = { method, path(정규식), body(정규식), left(남은 횟수), landed(응답만 실패하고 실제로는 됨) }
+    // 2.212.0 GitHub 장애: db.outage = { method, path(정규식), body(정규식), left(남은 횟수), landed(응답만 실패하고 실제로는 됨) } 또는 { hit(method, path), left }
     const o = db.outage;
-    if (o?.left > 0 && method === (o.method ?? "POST") && o.path.test(p) && (!o.body || o.body.test(init.body ?? ""))) { o.left--; o.landed?.(body); return json(o.status ?? 503, { message: "Server Error" }); }
+    if (o?.left > 0 && (o.hit ? o.hit(method, p) : method === (o.method ?? "POST") && o.path.test(p) && (!o.body || o.body.test(init.body ?? "")))) { o.left--; o.landed?.(body); return json(o.status ?? 503, { message: "Server Error" }); }
 
     // 2.23.2 토큰 점검: db.tokenDeny = 권한 이름 Set(이 토큰이 못 쓰는 것). 틀린 본문은 권한이 있으면 422.
     const denied = (perm) => db.tokenDeny?.has(perm) && method !== "GET";
@@ -7148,7 +7148,7 @@ test("2.212.0 [겹침·실패] 이미 도는 계획·반영 대기·거절된 �
   // 안내 글이 아니라 읽기·라벨이 실패해도 도는 계획은 차례 기다림이 되지 않는다
   process.env.ORCH_AUTO = "on"; closeAll(); const r = outagePlan(1, { labels: [{ name: "orch:go" }, { name: "orch:run" }] });
   r.body = C.composeBody(r.body, C.parsePlan(r.body).plan, { v: 1, issue: r.number, status: "implementing", step: 1, updatedAt: new Date().toISOString(), requestedAt: new Date().toISOString() });
-  db.outage = { method: "DELETE", path: /labels\/orch(:|%3A)go$/, left: 99 }; await goOn(r).catch(() => {}); assert.ok(db.outage.left < 99); assert.ok(!labels(r.number).includes("orch:wait"));
+  db.outage = { method: "DELETE", path: /labels\/orch(:|%3A)wait$/, left: 99 }; await goOn(r).catch(() => {}); assert.ok(db.outage.left < 99); assert.ok(!labels(r.number).includes("orch:wait"));
 }));
 
 test("2.212.0 [실패·끊김] 멈춤 라벨을 끝내 못 붙여도 이유 글은 남고 PM은 라벨이 맞춰진 뒤 부름, 닫은 뒤 orch:run을 못 떼도 기다리던 계획은 시작하고 다음 순찰이 뗌", () => withAuto(async () => {
@@ -7166,6 +7166,28 @@ test("2.212.0 [실패·끊김] 멈춤 라벨을 끝내 못 붙여도 이유 글�
   assert.equal(db.issues[a].state, "closed"); assert.ok(labels(a).includes("orch:run")); assert.equal(state(w)?.status, "implementing", "기다리던 계획은 시작");
   db.outage = null; db.issues[a].updated_at = longAgo(); await fire("schedule", {});
   assert.deepEqual(labels(a), ["orch:done"]);
+}));
+
+test("2.212.0 [순서·되풀이] 장애가 길어 라벨 되돌리기까지 실패해도 멈춘 계획의 재개는 다음 순찰이 잇고, 수동 모드에서 선행 계획을 기다리던 계획도 순찰이 시작", () => withAuto(async () => {
+  for (let left = 1; left <= 19; left++) {   // 되돌리기 세 번 안(실제로는 5분쯤)이면 몇 번 이어 실패하든 재개가 사라지지 않는다. 더 길면 멈춤 표시로 남는다
+    db.outage = null; closeAll(); const i = outagePlan(1, { labels: [{ name: "orch:go" }, { name: "orch:run" }, { name: "orch:blocked" }] }), n = i.number, at = new Date().toISOString();
+    db.refs[C.runBranch(n)] = "a".repeat(40);
+    i.body = C.composeBody(i.body, C.parsePlan(i.body).plan, { v: 1, issue: n, status: "blocked", blockKind: "work", step: 1, attempt: 1, updatedAt: at, blockedAt: at, unblockAt: at, reason: "x" });
+    let on = false;   // 재개를 저장하려는 순간부터 이 계획에 쓰는 것이 모두 실패
+    db.outage = { left, hit: (method, p) => new RegExp(`^/issues/${n}(/|$)`).test(p) && method !== "GET" && (on ||= method === "PATCH") };
+    await goOn(i).catch(() => {}); db.outage = null;
+    for (let k = 0; k < 2 && state(n).status === "blocked"; k++) { db.issues[n].updated_at = longAgo(); await fire("schedule", {}); }
+    assert.equal(state(n).status, "implementing", `${left}번 이어 실패: ${labels(n)}`);
+  }
+  process.env.ORCH_AUTO = "";
+  const dep = db.newIssue(plan(1), OWNER, { title: "[plan] 앞", state: "closed" }).number, after = (o) => db.newIssue(plan(1, { after: [dep] }), OWNER, { title: "[plan] 뒤", labels: [{ name: "orch:wait" }], ...o }).number;
+  closeAll(); const w = after(); await fire("schedule", {}); assert.equal(state(w)?.status, "implementing");
+  closeAll(); const x = outagePlan(1, { labels: [{ name: "orch:wait" }] }).number; await fire("schedule", {}); assert.equal(state(x), null, "차례만 기다리던 계획은 수동 모드에서 시작하지 않음");
+  // 취소 뒤 라벨을 못 떼도 뒤 계획은 시작
+  closeAll(); const c = outagePlan(1, { labels: [{ name: "orch:run" }] }); c.body = C.composeBody(c.body, C.parsePlan(c.body).plan, { v: 1, issue: c.number, status: "implementing", step: 1, updatedAt: new Date().toISOString() });
+  const y = db.newIssue(plan(1, { after: [c.number] }), OWNER, { title: "[plan] 뒤", labels: [{ name: "orch:wait" }] }).number;
+  db.outage = { method: "DELETE", path: new RegExp(`/issues/${c.number}/labels/`), left: 99 };
+  await fire("issues", { action: "labeled", label: { name: "orch:cancel" }, sender: { login: "o" }, issue: c }); assert.equal(state(c.number).status, "cancelled"); assert.equal(state(y)?.status, "implementing");
 }));
 
 test("2.212.0 [순서·실패] 상태 저장 뒤 라벨을 못 쓴 채 끊긴 run은 순찰 G12가 10분 뒤 맞추고, 막 바뀐 것·남의 글·다시 연 계획은 그대로", () => withAuto(async () => {

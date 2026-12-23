@@ -385,7 +385,7 @@ const tell = (num, text) => comment(num, text, { retry: true }).catch((e) => log
 async function ensureLabels() {
   for (const [name, color] of Object.entries(ENGINE_LABELS)) {
     try {
-      await gh().post("/labels", { name, color });
+      await gh().post("/labels", { name, color }, { retry: true });
     } catch (e) {
       if (e.status !== 422) throw e; // 422 = already exists
     }
@@ -811,7 +811,8 @@ async function requeueStart(run, err, before) {
       if (!live?.plan || live.issue.state !== "open" || (live.state?.updatedAt ?? null) !== before.at) return;
       if (liveState(live.state) && live.state.status !== "blocked") return;   // 이미 도는 계획·반영 대기는 시작할 것이 없다 — 차례 기다림이 되면 경로가 겹치는 계획이 같이 시작한다
       if (has(C.LABELS.go) || C.isWaitingRun(live.issue) || has(C.LABELS.cancel)) return;
-      if (queue) await setLabels(run.n, [C.LABELS.wait], []);
+      // 멈춘 계획의 재개면 멈춤 라벨도 같이 — 앞의 되돌리기가 실패했으면 다음 순찰이 '이미 재개됨'으로 보고 재개를 버린다
+      if (queue) await setLabels(run.n, live.state?.status === "blocked" ? [C.LABELS.wait, C.LABELS.blocked] : [C.LABELS.wait], []);
       log(`start #${run.n} failed before saving -> ${queue ? C.LABELS.wait : "asked for orch:go"}`);
       if (!before.waiting) await comment(run.n, queue ? "⏸ GitHub 응답이 실패해 시작하지 못했습니다. 다음 순찰이 다시 시작합니다." : "⚠️ GitHub 응답이 실패해 시작하지 못했습니다. `orch:go`를 다시 붙여 주세요.");
       return;
@@ -1064,7 +1065,7 @@ async function cancel(run, sender, why) {
   // after로 이 계획을 기다리던 계획이 영영 시작하지 않았다.
   if (!liveState(st) && C.isWaitingRun(run.issue)) {
     await save(run, { status: "cancelled", reason: why }, `🚫 취소: ${why} (선행 계획을 기다리던 중이라 시작하지 않았어요)`);
-    await setLabels(run.n, [], [C.LABELS.wait, C.LABELS.go, C.LABELS.cancel]);
+    await setLabels(run.n, [], [C.LABELS.wait, C.LABELS.go, C.LABELS.cancel]).catch((e) => log(`cancel #${run.n}: labels left for G12 — ${e.message}`));   // 기다리던 계획은 막지 않는다(2.212.0)
     await closeCancelledAutoPlan(run);
     await startWaiting(run.n).catch((e) => log(`startWaiting failed: ${e.message}`));
     return;
@@ -1081,7 +1082,7 @@ async function cancel(run, sender, why) {
   await stopRunJobs(run.n);
   // 2.23.5: 재개 차례를 기다리던(orch:wait) 멈춘 run도 대기열에서 뺀다.
   // 2.95.3: 멈춘(orch:blocked) run을 취소해도 blocked 라벨이 남아 자동 계획(plan-next)이 '중단된 run 이 있음'으로 영영 멈췄다(허브 #616).
-  await setLabels(run.n, [], C.cancelDropLabels());
+  await setLabels(run.n, [], C.cancelDropLabels()).catch((e) => log(`cancel #${run.n}: labels left for G12 — ${e.message}`));   // 기다리던 계획은 막지 않는다(2.212.0)
   await closeCancelledAutoPlan(run);
   await startWaiting(run.n).catch((e) => log(`startWaiting failed: ${e.message}`));
 }
@@ -2169,7 +2170,7 @@ async function startWaiting(doneN) {
 async function startOne(w, note) {
   const before = w.state?.updatedAt ?? null;
   try {
-    if (note) await comment(w.n, note).catch((e) => log(`start note on #${w.n} failed: ${e.message}`));
+    if (note) await tell(w.n, note);
     await start(w, OWNER);
     return true;
   } catch (e) {
@@ -2209,7 +2210,7 @@ async function startWaitingInner(doneN) {
       // (12-23 퀀트 #714: '#710이 끝나면 시작' 그대로인데 실제로는 경로가 겹치는 #693을 기다림).
       if (doneN) {
         const cs = await gh().all(`/issues/${w.n}/comments`).catch(() => null);
-        if (cs && C.needsStillWaitingNote(cs, doneN, block)) await comment(w.n, C.stillWaitingText(doneN, block, verb, C.parallelCap(env), why));
+        if (cs && C.needsStillWaitingNote(cs, doneN, block)) await tell(w.n, C.stillWaitingText(doneN, block, verb, C.parallelCap(env), why));
       }
       continue;
     }
@@ -2393,7 +2394,8 @@ async function repairLabels() {
       const run = await loadRun(i.number), fix = R.labelRepair(run?.issue, OWNER);
       if (!fix) continue;
       log(`patrol G12: #${run.n} ${fix.why}`);
-      if (fix.act === "finish") await closeDone(run);
+      if (fix.act === "finish" && run.issue.state === "open") await closeDone(run);
+      else if (fix.act === "finish") { await setLabels(run.n, [C.LABELS.done], [C.LABELS.run]); await startWaiting(run.n); }   // 닫기까지 된 것: 못 뗀 라벨만. 또 실패하면 여기서 던져 글 없이 다음 순찰이 다시
       else await setLabels(run.n, fix.add, fix.remove);
       await patrolCaught(run.n, "G12");
     } catch (e) { log(`patrol G12: #${i.number} failed: ${e.message}`); }   // 하나가 실패해도 나머지는 계속
@@ -2417,10 +2419,12 @@ async function watchdog() {
   const alerts = (await gh().get(`/issues?labels=${encodeURIComponent(ALERT_LABEL)}&state=open&per_page=10`).catch(() => [])).filter((i) => !i.pull_request);
   const goLeft = (await gh().all(`/issues?labels=${encodeURIComponent(C.LABELS.go)}&state=open`).catch(() => [])).filter(R.isPlanIssue);
   // 2.163.0: 다른 run이 돌고 있을 때만 읽는다(안 돌면 G1이 어차피 기다리는 계획을 모두 본다).
-  const waitingNow = active ? (await gh().get(`/issues?labels=${encodeURIComponent(C.LABELS.wait)}&state=open&per_page=50`).catch(() => [])).filter((i) => !i.pull_request) : [];
+  // 2.212.0: 수동 모드면 언제나 — 선행 계획(after)을 기다리는 것을 센다.
+  const waitingNow = active || !SW().auto ? (await gh().get(`/issues?labels=${encodeURIComponent(C.LABELS.wait)}&state=open&per_page=50`).catch(() => [])).filter((i) => !i.pull_request) : [];
   const mockupWaiting = waitingNow.filter((i) => C.isMockupIssue(i)).length;
   const codeWaiting = waitingNow.length - mockupWaiting;   // 2.191.1: 경로가 안 겹치면 같이 시작할 수 있는 대기 계획
-  for (const a of R.reconcileRepo({ auto: SW().auto, active, pmPrs, hasToken: !!env.BOT_PAT, hub: REPO === HUB && !SW().paused, gated: !!C.gateReason(SW()), alertOpen: alerts.length > 0, goLeft: goLeft.length, watchOutside: true, mockupWaiting, codeWaiting })) {
+  const afterWaiting = waitingNow.filter((i) => C.parsePlan(i.body ?? "").plan?.after?.length).length;
+  for (const a of R.reconcileRepo({ auto: SW().auto, active, afterWaiting, pmPrs, hasToken: !!env.BOT_PAT, hub: REPO === HUB && !SW().paused, gated: !!C.gateReason(SW()), alertOpen: alerts.length > 0, goLeft: goLeft.length, watchOutside: true, mockupWaiting, codeWaiting })) {
     log(`patrol ${a.rule}: ${a.act}`);
     if (a.act === "startWaiting") await startWaiting(null).catch((e) => log(`startWaiting failed: ${e.message}`));
     // G2: G1이 계획을 시작했으면 그 계획이 열린 [plan]이므로 plan-next를 부르지 않는다.

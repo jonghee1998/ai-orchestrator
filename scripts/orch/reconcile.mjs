@@ -71,7 +71,7 @@ export const RULES = Object.freeze([
   { id: "R15", status: "blocked", when: "중단 때 관문(일시정지·자동 모드)이 닫혀 PM 진단을 못 불렀고 지금은 열림(중단당 한 번)", then: "PM 진단(pm-unblock) 부르기" },
   { id: "L1", status: "레인", when: "병렬 run(2.23.0)인데 진행 중인 레인이 없고 끝나지도 않음", then: "다음 스텝 시작 또는 최종 PR" },
   { id: "P", status: "blocked", when: `중단된 지 ${TIMERS.parkMin}분`, then: "사람 판단 대기 — 다음 계획·순찰을 막지 않음" },
-  { id: "G1", status: "-", when: "자동 모드, 진행 중인 run 없음 — 또는 진행 중이어도 기다리는 계획(시안·코드)이 있음(2.191.1)", then: "기다리던 계획 시작(진행 중이면 시안과, 진행 중인 run과 경로가 안 겹치고 상한 안인 코드 계획만)" },
+  { id: "G1", status: "-", when: "자동 모드, 진행 중인 run 없음 — 또는 진행 중이어도 기다리는 계획(시안·코드)이 있음(2.191.1). 수동 모드면 선행 계획(after)을 기다리는 계획이 있음(2.212.0)", then: "기다리던 계획 시작(진행 중이면 시안과, 진행 중인 run과 경로가 안 겹치고 상한 안인 코드 계획만). 수동 모드면 선행 계획이 모두 끝난 것만" },
   { id: "G2", status: "-", when: "자동 모드, 진행 중인 run과 열린 계획 없음", then: "다음 계획 쓰기(plan-next)" },
   { id: "G3", status: "-", when: "열린 PM PR(orch:pm)이 있음", then: "pm-merge 실행(놓친 CI·검수 이벤트 보충, 예전 매시 cron 대신)" },
   { id: "G4", status: "-", when: "순찰마다, BOT_PAT이 있으면(2.23.2)", then: "BOT_PAT 쓰기 권한·만료(14일 전) 점검, 문제면 orch:token Issue 하나, 고치면 닫음" },
@@ -81,7 +81,7 @@ export const RULES = Object.freeze([
   { id: "G8", status: "-", when: "열린 반복 알림(orch:alert)에 적힌 run이 모두 끝까지 통과(orch:done)(2.88.0). 취소가 섞였으면 그 뒤 다른 run 2개가 통과하고 같은 이유로 멈춘 run이 없을 때(2.207.0)", then: "알림을 닫음(원인이 고쳐진 것 — 같은 이유로 또 멈추면 다시 열림)" },
   { id: "G10", status: "-", when: `순찰마다, 일시정지·주간 잠금이 아니면: 열린 [plan]에 소유자가 붙인 orch:go가 ${TIMERS.missedGoMin}분째 그대로(2.139.0)`, then: "시작 이벤트(라벨 붙임)를 처리할 실행이 엔진 내려받기 403 등으로 실패한 것 — 순찰이 대신 시작(자동 모드와 무관, 사람이 붙인 라벨도)" },
   { id: "G11", status: "-", when: "순찰마다, BOT_PAT이 있으면: 지난 하루 열렸거나 반영된 PR 중 갈래가 orch/도 아니고 orch:pm 라벨도 없는 것(봇 제외)(2.141.0)", then: "[엔진 밖 작업] Issue(orch:outside) 하나에 적고, 열린 것은 orch:pm을 붙여 pm-merge 규칙(재발 방지·CI·검수·화면 시안)을 따르게 함. 적힌 PR이 모두 끝나고 3일 동안 새로 없으면 닫음(2.204.0)" },
-  { id: "G12", status: "-", when: `순찰마다: 열린 계획의 상태와 라벨이 ${TIMERS.labelRepairMin}분째 어긋남(멈춤인데 orch:blocked 없음, 도는 중인데 orch:run이 없거나 orch:blocked가 남음 — 둘은 상태가 저장된 지 ${TIMERS.labelRepairMaxMin / 60}시간 안만. 완료·취소인데 orch:run이나 orch:blocked가 남음 — 닫힌 계획도)(2.212.0)`, then: "라벨을 상태에 맞추고, 완료면 닫기와 다음 계획까지 마저 함" },
+  { id: "G12", status: "-", when: `순찰마다: 열린 계획의 상태와 라벨이 ${TIMERS.labelRepairMin}분째 어긋남(멈춤인데 orch:blocked 없음, 도는 중인데 orch:run이 없거나 orch:blocked가 남음 — 둘은 상태가 저장된 지 ${TIMERS.labelRepairMaxMin / 60}시간 안이거나 orch:run이 남은 멈춤. 완료인데 orch:run이 남음, 취소인데 orch:run·orch:blocked가 남음 — 닫힌 계획은 orch:run이 남은 것만)(2.212.0)`, then: "라벨을 상태에 맞추고, 완료면 닫기와 다음 계획까지 마저 함" },
   { id: "G9", status: "-", when: "순찰마다, BOT_PAT이 있으면: 끝난 계획(닫힘·orch:done)인데 본문 진행 표시가 '완료'가 아니거나(2.97.0) 진행 칸이 빈 채(2.98.4)", then: "본문 진행 표시를 '완료'로 맞추고 남은 진행·중단 라벨을 뗌(ai-teaching #190처럼 '중단'이 남아 상황판이 멈춘 계획으로 보이던 것)" },
 ]);
 
@@ -208,12 +208,15 @@ export function laneIdle(st) {
  * 저장소 전체 규칙(G1·G2). active: 사람 판단 대기가 아닌 진행 중 run이 있음.
  * G2(planNext)는 G1 뒤에 열린 계획을 다시 읽어 planOpen()이 false일 때만 plan-next를 부른다.
  */
-export function reconcileRepo({ auto = false, active = false, pmPrs = 0, hasToken = false, hub = false, gated = false, alertOpen = false, goLeft = 0, watchOutside = false, mockupWaiting = 0, codeWaiting = 0 } = {}) {
+export function reconcileRepo({ auto = false, active = false, pmPrs = 0, hasToken = false, hub = false, gated = false, alertOpen = false, goLeft = 0, watchOutside = false, mockupWaiting = 0, codeWaiting = 0, afterWaiting = 0 } = {}) {
   const acts = auto && !active ? [{ rule: "G1", act: "startWaiting" }, { rule: "G2", act: "planNext" }] : [];
   // 2.163.0: 화면 시안은 차례에 끼지 않으므로, 다른 run이 돌고 있어도 기다리는 시안(2.163.0 전 엔진이 줄 세운 것)이 있으면 시작한다.
   // 2.191.1(#892 검수 참고): 기다리는 코드 계획도 — startWaiting이 진행 중인 run과 경로가 안 겹치고 상한 안인 것만 시작하고(blockingRuns)
   // 나머지는 계속 기다리게 한다. 전에는 시작 잠금을 못 얻어 미뤄졌거나 겹치던 run이 사람 판단 대기로 빠진 뒤에도 남은 run이 끝날 때까지 기다렸다.
   if (auto && active && (mockupWaiting > 0 || codeWaiting > 0)) acts.push({ rule: "G1", act: "startWaiting" });
+  // 2.212.0: 수동 모드에서 선행 계획(after)이 끝나 시작하다 GitHub 장애로 실패하면 orch:wait만 남고 아무도 다시 보지 않았다.
+  // startWaiting은 수동 모드면 after가 모두 끝난 계획만 시작한다.
+  if (!auto && !gated && afterWaiting > 0) acts.push({ rule: "G1", act: "startWaiting" });
   if (pmPrs > 0) acts.push({ rule: "G3", act: "pmMerge" });
   // G9(2.97.0): 끝난 계획(닫힘·orch:done)의 본문 진행 표시를 '완료'로 맞춘다. Issue를 쓰므로 토큰이 있을 때, 자동 모드·일시정지와 무관하게.
   if (hasToken) acts.push({ rule: "G4", act: "tokenCheck" }, { rule: "G5", act: "setupCheck" }, { rule: "G9", act: "doneBoards" });
@@ -265,7 +268,8 @@ export function labelRepair(issue, owner, nowMs = Date.now()) {
   if (st.status === "cancelled" && (has("orch:cancel") || (!has("orch:go") && !has("orch:wait") && (has("orch:run") || has("orch:blocked"))))) return { act: "labels", add: [], remove: names.filter((l) => PLAN_STOP_LABELS.includes(l) && l !== "orch:done"), why: "취소했는데 라벨이 남음" };
   if (has("orch:go") || has("orch:wait") || has("orch:cancel")) return null;
   if (st.status === "done") return has("orch:run") ? { act: "finish", why: "완료했는데 마무리가 안 됨" } : null;   // 다시 연 계획은 orch:run이 없다
-  if (!(minutesSince(st.updatedAt, nowMs) <= TIMERS.labelRepairMaxMin)) return null;   // 하루 넘게 그대로면 사람이 일부러 떼어 둔 것으로 본다
+  // 하루 넘게 그대로면 사람이 일부러 떼어 둔 것으로 본다. orch:run이 남은 멈춤은 예외 — 사람이 떼었다면 둘 다 없다
+  if (!(minutesSince(st.updatedAt, nowMs) <= TIMERS.labelRepairMaxMin) && !(st.status === "blocked" && has("orch:run"))) return null;
   if (st.status === "blocked") return has("orch:blocked") ? null : { act: "labels", add: ["orch:blocked"], remove: [], why: "멈췄는데 orch:blocked가 없음" };
   if (RUNNING.includes(st.status) && (!has("orch:run") || has("orch:blocked"))) return { act: "labels", add: ["orch:run"], remove: ["orch:blocked"], why: "도는 중인데 라벨이 안 맞음" };
   return null;

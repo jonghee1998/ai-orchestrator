@@ -105,6 +105,8 @@ const CASES = {
          assert.deepEqual(rules(reconcileRepo({ auto: true, active: true, codeWaiting: 1 })), ["G1:startWaiting", "G7:stalePlans"], "2.191.1 기다리는 코드 계획");
          assert.deepEqual(rules(reconcileRepo({ auto: true, active: true, codeWaiting: 1, mockupWaiting: 1 })), ["G1:startWaiting", "G7:stalePlans"], "2.191.1 G1 한 번");
          assert.deepEqual(rules(reconcileRepo({ auto: false, active: true, codeWaiting: 2 })), [], "2.191.1 수동 모드는 안 함");
+         for (const active of [true, false]) assert.deepEqual(rules(reconcileRepo({ auto: false, active, afterWaiting: 1 })), ["G1:startWaiting"], "2.212.0 수동 모드도 선행 계획을 기다리던 것은");
+         assert.deepEqual(rules(reconcileRepo({ auto: false, afterWaiting: 1, gated: true })), [], "2.212.0 일시정지·잠금이면 안 함");
          assert.deepEqual(reconcileRepo({ auto: false, active: false }), []);
        }],
   R15: [() => {
@@ -559,6 +561,7 @@ test("2.212.0 [경계·빈 값·경로] labelRepair: 상태와 라벨이 10분�
   assert.equal(fix("done", ["orch:run", "orch:done"]).act, "finish");
   assert.equal(fix("implementing", ["orch:run"]), null); assert.deepEqual(fix("cancelled", ["orch:run"]).remove, ["orch:run"]); assert.deepEqual(fix("cancelled", ["[x]", "orch:cancel", "orch:run", "orch:wait"]).remove, ["orch:cancel", "orch:run", "orch:wait"], "떼다 끊긴 취소"); assert.equal(fix("cancelled", ["orch:go", "orch:run"]), null, "다시 시작하려는 계획"); assert.equal(fix("cancelled", []), null); assert.equal(fix("reviewing", [], { saved: ago(TIMERS.labelRepairMaxMin + 1) }), null, "하루 넘게 라벨 없이 둔 run"); assert.equal(fix("reviewing", [], { saved: "어제" }), null); assert.equal(fix("done", ["orch:done"]), null, "다시 연 계획");
   for (const l of ["orch:go", "orch:wait", "orch:cancel"]) assert.equal(fix("blocked", [l]), null, l);
+  const old = { saved: ago(TIMERS.labelRepairMaxMin + 1) }; assert.equal(fix("blocked", [], old), null, "하루 넘게 표시가 하나도 없으면 사람이 뗀 것"); assert.deepEqual(fix("blocked", ["orch:run"], old).add, ["orch:blocked"], "orch:run이 남았으면 끊긴 것");
   const closed = { state: "closed" }; assert.equal(fix("done", ["orch:run", "orch:done"], closed).act, "finish", "닫은 뒤 못 뗀 것"); assert.deepEqual(fix("cancelled", ["orch:run"], closed).remove, ["orch:run"]);
   for (const [st, names] of [["done", ["orch:done"]], ["implementing", []], ["blocked", ["orch:run"]], ["implementing", ["orch:run", "orch:blocked"]]]) assert.equal(fix(st, names, closed), null, `닫힌 ${st}`);
   for (const updated_at of [ago(TIMERS.labelRepairMin - 1), "", null, "어제", "2999-01-01T00:00:00Z"]) assert.equal(fix("blocked", ["orch:run"], { updated_at }), null, String(updated_at));
