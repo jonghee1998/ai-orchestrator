@@ -37,7 +37,7 @@ import { routesOf as pageRoutesOf, routeCovered, skipped as routeSkipped } from 
 import { OUTSIDE_LABEL, OUTSIDE_MARK, PM_LABEL as OUTSIDE_PM_LABEL, outsidePrs, listedNumbers, outsideLine, outsideBody, noticeOld, noticeSettled } from "./outside-work.mjs";
 import { outputWriter } from "./gh-output.mjs";
 import { screenCiFailReason, verifyFailText } from "./log-kinds.mjs";   // 2.157.0 진행 기록 문구 한 장부
-import { noticeFrom, stepCoversFinal, reuseMarker, passedPrNumbers } from "./ci-reuse.mjs";   // 2.162.0 최종 PR 검사 재사용
+import { noticeFrom, stepCoversFinal, screensCoverFinal, reuseMarker, passedPrNumbers, SCREENS_REUSE } from "./ci-reuse.mjs";   // 2.162.0 최종 PR 검사 재사용
 
 const env = process.env;
 const REPO = env.GITHUB_REPOSITORY;
@@ -1574,7 +1574,10 @@ async function openFinal(run) {
     : [];
   const risk = C.classifyRisk(files, deps);
   // 2.141.0 화면 시안 먼저: 화면 파일이 바뀌면 사용자가 사파리 사진을 보고 orch:screen-ok를 붙여야 반영(evaluateFinal).
-  const screenGate = screenGateFiles(C.changedPaths(files), await readMainImpactMap(), await hasScreensOnMain()).length > 0 || null;
+  const impact = await readMainImpactMap(), hasScreens = await hasScreensOnMain();
+  const screenGate = screenGateFiles(C.changedPaths(files), impact, hasScreens).length > 0 || null;
+  // 2.228.0: 화면 파일이 하나도 안 바뀐 것이 확실할 때만 화면 검사를 재사용한다(비교 API는 파일 300개까지만 줌, 화면 경로를 못 읽었으면 모름).
+  const noScreens = hasScreens === true && !!impact?.uiPaths?.length && !screenGate && files.length > 0 && files.length < 300;
   // Auto mode (ORCH_AUTO): the owner delegated final approval, so every final PR merges itself after CI.
   const auto = SW().auto;
   const autoMerge = auto || (plan.auto_merge !== false && risk.level === "low");
@@ -1596,7 +1599,7 @@ async function openFinal(run) {
   }
 
   // 2.162.0: 마지막 스텝 PR 검사가 같은 코드로 전체 테스트를 통과했으면 본문에 표식 — 최종 PR 검사가 전체 테스트를 다시 돌리지 않는다(ci-reuse.mjs).
-  const reuse = await finalCiReuse(run, cmp).catch((e) => (log(`run #${run.n}: final CI reuse check failed: ${e.message}`), null));
+  const reuse = await finalCiReuse(run, cmp, { screens: noScreens }).catch((e) => (log(`run #${run.n}: final CI reuse check failed: ${e.message}`), null));
   if (reuse) log(`run #${run.n}: final CI reuse ${reuse.marker ? "on" : "off"} — ${reuse.why}`);
   const finalBody = [C.finalReport({ n: run.n, plan, steps, risk, autoMerge, auto }), reuse?.marker ?? ""].filter(Boolean).join("\n\n");
   // 2.187.0 [버그] 이 run 갈래의 최종 PR이 이미 열려 있으면 다시 만들지 않고 본문만 새로 쓴다. 마지막 스텝 통과 저장이 경합으로 버려진 뒤
@@ -1628,9 +1631,9 @@ async function openFinal(run) {
 
 /**
  * 2.162.0: 최종 PR 머리 커밋(main...통합 갈래의 끝)이 통과한 스텝 PR의 합치기 커밋이면, 그 스텝 PR 검사의 판단 알림(orch-tests-needed)을
- * 읽어 전체 테스트를 같은 tree로 통과했는지 본다 → { marker, why }. 하나라도 모르면 marker "" (최종 PR 검사가 예전처럼 다 돎).
+ * 읽어 전체 테스트를 같은 tree로 통과했는지 본다 → { marker, why }. screens(2.228.0): 화면 파일이 안 바뀐 최종 PR이면 화면 검사도 같은 방식으로. 하나라도 모르면 marker "" (최종 PR 검사가 예전처럼 다 돎).
  */
-async function finalCiReuse(run, cmp) {
+async function finalCiReuse(run, cmp, { screens = false } = {}) {
   const head = cmp?.commits?.at(-1)?.sha;
   if (!head) return { marker: "", why: "최종 머리 커밋을 모름" };
   let stepPr = null;
@@ -1642,12 +1645,21 @@ async function finalCiReuse(run, cmp) {
   const finalTree = (await gh().get(`/commits/${head}`, { allow404: true }))?.commit?.tree?.sha ?? null;
   const runs = (await ro().all(`/commits/${stepPr.head.sha}/check-runs`)).filter((r) => (r.output?.annotations_count ?? 0) > 0 && r.app?.slug === "github-actions");
   let best = null;
+  const shots = [];
   for (const r of runs) {
-    const notice = noticeFrom(await ro().all(`/check-runs/${r.id}/annotations`).catch(() => []));
+    const notes = await ro().all(`/check-runs/${r.id}/annotations`).catch(() => null);
+    const notice = noticeFrom(notes);
+    // 못 읽은 검사는 화면 검사였을 수 있다 → 통과로 치지 않게 '모름'으로 넣는다
+    shots.push({ conclusion: notes ? r.conclusion : "unknown", notice: notes ? noticeFrom(notes, SCREENS_REUSE) : { full: false, tree: null } });
     if (notice && (!best || String(r.started_at ?? "") > String(best.run.started_at ?? ""))) best = { run: r, notice };
   }
   const v = stepCoversFinal({ notice: best?.notice ?? null, conclusion: best?.run?.conclusion ?? null, finalTree });
-  return { marker: v.ok ? reuseMarker({ head, tree: finalTree, pr: stepPr.number }) : "", why: v.ok ? `${v.why} (#${stepPr.number})` : v.why };
+  const sv = screens ? screensCoverFinal({ checks: shots, finalTree }) : { ok: false, why: "화면 파일이 바뀌었거나 알 수 없어 최종 PR에서 검사" };
+  const at = { head, tree: finalTree, pr: stepPr.number };
+  return {
+    marker: [v.ok ? reuseMarker(at) : "", sv.ok ? reuseMarker(at, SCREENS_REUSE) : ""].filter(Boolean).join("\n"),
+    why: `${v.why}${v.ok ? ` (#${stepPr.number})` : ""} / 화면: ${sv.why}`,
+  };
 }
 
 /** Final PR is open and needs no more review: auto-merge path or owner approval. */

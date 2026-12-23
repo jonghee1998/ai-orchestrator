@@ -81,7 +81,7 @@ test("2.141.0 계획 최종 PR 화면 시안: 자동 모드여도 합치기 바�
   const gate = src.indexOf("if (gateNow && !(await screenOkFor(run.n, pr, st))) {\n    const same = await samePhotosPass(run, pr, photosSha, photosPr);\n    if (same === \"wait\") return;\n    if (!same) return askScreen(run, pr, photosSha, photosPr);\n  }");   // 2.189.0: 지문 비교용 st. 2.143.3: 시안 사진 커밋을 같이 넘김(2.153.0: 사진을 찍은 스텝 PR 번호도). 2.217.0: 사진이 main과 같으면 넘어감
   const merge = src.indexOf("await gh().put(`/pulls/${pr.number}/merge`", gate);
   assert.ok(gate > 0 && merge > gate && merge - gate < 500, "합치기 바로 앞");
-  assert.match(src, /const screenGate = screenGateFiles\(C\.changedPaths\(files\), await readMainImpactMap\(\), await hasScreensOnMain\(\)\)/);
+  assert.match(src, /const impact = await readMainImpactMap\(\), hasScreens = await hasScreensOnMain\(\);\n  const screenGate = screenGateFiles\(C\.changedPaths\(files\), impact, hasScreens\)/);
   // 2.223.0: 바뀐 화면을 못 읽었으면(null) 화면 아님으로 보고 합치지 않는다
   const unknown = src.indexOf("const gateNow = st.screenGate || (await screenGateNow(pr));\n  if (gateNow === null) return log(");
   assert.ok(unknown > 0 && unknown < gate && gate - unknown < 300, "모름은 합치기 전에 끝냄");

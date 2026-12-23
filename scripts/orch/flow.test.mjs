@@ -181,9 +181,9 @@ function fakeGitHub() {
       // 2.100.4: 시험이 정한 최종 PR 커밋 목록(엔진 밖 커밋 확인용)
       if (db.compareCommits?.[head]) {
         const all = db.compareCommits[head], per = Number(u.searchParams.get("per_page") ?? 250), pg = Number(u.searchParams.get("page") ?? 1);
-        return json(200, { merge_base_commit: { sha: db.mergeBase ?? "ba5e".repeat(10) }, ahead_by: all.length, behind_by: db.compareBehind?.[head] ?? db.behindBy ?? 0, total_commits: (db.compareTotal ?? {})[head] ?? all.length, files: db.compareFiles.map((filename) => ({ filename })), commits: all.slice((pg - 1) * per, pg * per) });
+        return json(200, { merge_base_commit: { sha: db.mergeBase ?? "ba5e".repeat(10) }, ahead_by: all.length, behind_by: db.compareBehind?.[head] ?? db.behindBy ?? 0, total_commits: (db.compareTotal ?? {})[head] ?? all.length, files: db.compareFiles.map((f) => (typeof f === "string" ? { filename: f } : f)), commits: all.slice((pg - 1) * per, pg * per) });
       }
-      return json(200, { merge_base_commit: { sha: db.mergeBase ?? "ba5e".repeat(10) }, ahead_by: db.refs[head] ? 1 : 0, behind_by: db.compareBehind?.[head] ?? db.behindBy ?? 0, files: db.compareFiles.map((filename) => ({ filename })),
+      return json(200, { merge_base_commit: { sha: db.mergeBase ?? "ba5e".repeat(10) }, ahead_by: db.refs[head] ? 1 : 0, behind_by: db.compareBehind?.[head] ?? db.behindBy ?? 0, files: db.compareFiles.map((f) => (typeof f === "string" ? { filename: f } : f)),
         commits: db.refs[head] ? [{ commit: { message: "Run #1 step 1: implement\n\n## 변경 요약\n- 복구된 요약" } }] : [] });
     }
     if (p === "/pulls" && method === "GET") {
@@ -5192,6 +5192,52 @@ test("2.162.0 [경로] 최종 PR 본문: 마지막 스텝 PR 검사가 같은 tr
   } finally {
     db.compareCommits = null;
     if (saved === undefined) delete process.env.ORCH_READ_WAIT_MS; else process.env.ORCH_READ_WAIT_MS = saved;
+  }
+});
+
+test("2.228.0 [경로] 최종 PR 본문: 화면 파일이 안 바뀐 계획만 화면 검사 재사용 표식, 화면이 바뀌었거나 모르면 사진을 찍게 표식 없음", async () => {
+  const saved = [process.env.ORCH_READ_WAIT_MS, db.impactMap, db.screensRun, db.compareFiles];
+  process.env.ORCH_READ_WAIT_MS = "0";
+  const TREE = "e".repeat(40), RUN = { full: true, tree: TREE };
+  let k = 0;
+  const open = async ({ files = [{ filename: "scripts/a.mjs", status: "modified" }], notices = [RUN, RUN], impact = { uiPaths: ["src/**"] }, screens = true, conclusions = [] } = {}) => {
+    closeOthers();
+    db.impactMap = impact; db.screensRun = screens;
+    const issue = db.newIssue(plan(1)), n = issue.number, s = `b${++k}`.padEnd(40, "0");
+    await fire("issues", { action: "labeled", label: { name: "orch:go" }, sender: { login: "o" }, issue });
+    db.refs[C.stepBranch(n, 1)] = s;
+    await publish(n, "implement", 1);
+    const pr1 = state(n).pr, squash = sha("5");
+    db.issues[pr1].merge_commit_sha = squash;
+    db.compareFiles = files;
+    db.compareCommits = { [C.runBranch(n)]: [{ sha: squash, commit: { committer: { name: "GitHub" }, message: `[run #${n}] Step 1: 스텝1 (#${pr1})` }, parents: [{}] }] };
+    (db.commitInfo ??= {})[squash] = { sha: squash, commit: { tree: { sha: TREE } }, parents: [{ sha: sha("4") }] };
+    db.checks[s] = [{ id: 9000 + n * 10, name: "test", status: "completed", conclusion: "success", html_url: "u", app: { slug: "github-actions" }, output: { annotations_count: 0 }, started_at: "2026-12-24T00:00:00Z" },
+      ...notices.map((x, i) => ({ id: 9001 + n * 10 + i, name: `screens-part (${i})`, status: "completed", conclusion: conclusions[i] ?? "success", html_url: "u", app: { slug: "github-actions" }, output: { annotations_count: 1 }, started_at: "2026-12-24T00:00:00Z" }))];
+    notices.forEach((x, i) => { (db.annotations ??= {})[9001 + n * 10 + i] = [{ title: "orch-screens-needed", message: JSON.stringify({ v: 1, ...x }) }]; });
+    await codexSays(pr1, s, "completed", false);
+    return db.issues[state(n).finalPr].body;
+  };
+  const MARK = /<!-- orch-ci-reuse-screens:v1 \{"head":"5{40}","tree":"e{40}","pr":\d+\} -->/;
+  try {
+    const on = await open();
+    assert.match(on, MARK);
+    assert.doesNotMatch(on, /orch-ci-reuse:v1/, "전체 테스트 알림이 없으면 그 표식은 없음");
+    for (const [why, o] of Object.entries({
+      "화면 파일이 바뀜": { files: [{ filename: "src/a.tsx", status: "modified" }] },
+      "화면 폴더에서 옮겨 나감": { files: [{ filename: "lib/a.tsx", previous_filename: "src/a.tsx", status: "renamed" }] },
+      "파일 목록이 잘림(300개)": { files: Array.from({ length: 300 }, (_, i) => ({ filename: `scripts/${i}.mjs`, status: "modified" })) },
+      "바뀐 파일을 모름": { files: [] },
+      "화면 경로를 모름": { impact: {} },
+      "화면 검사가 있는지 모름": { screens: false },
+      "한 크기는 화면 검사를 안 돎": { notices: [RUN, { ...RUN, full: false }] },
+      "한 크기는 다른 코드": { notices: [RUN, { full: true, tree: "f".repeat(40) }] },
+      "옛 엔진(알림 없음)": { notices: [] },
+    })) assert.doesNotMatch(await open(o), /orch-ci-reuse-screens/, why);
+  } finally {
+    db.compareCommits = null;
+    [, db.impactMap, db.screensRun, db.compareFiles] = saved;
+    if (saved[0] === undefined) delete process.env.ORCH_READ_WAIT_MS; else process.env.ORCH_READ_WAIT_MS = saved[0];
   }
 });
 

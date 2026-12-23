@@ -20,7 +20,7 @@ import { builtinModules } from "node:module";
 import { globRe } from "./doc-sync.mjs";
 import { dataFileReason } from "./data-files.mjs";   // 2.151.0 데이터 파일 판단은 이 한 규칙만
 import { writeOutputs } from "./gh-output.mjs";   // 2.152.0 GitHub 출력 쓰기는 한 곳
-import { noticeLine, reuseFromEvent } from "./ci-reuse.mjs";   // 2.162.0 최종 PR 검사 재사용
+import { checkedTree, noticeLine, readEvent, reuseFromEvent } from "./ci-reuse.mjs";   // 2.162.0 최종 PR 검사 재사용
 
 /** 바뀌면 언제나 전체: 검사 설정·의존성 목록. */
 export const ALWAYS = [".github/workflows/ci.yml", "docs/impact-map.json", "package.json", "package-lock.json", "requirements.txt", "pyproject.toml"];
@@ -511,15 +511,6 @@ function changedFiles(base) {
   }
 }
 
-/** 2.162.0: 지금 체크아웃된 코드의 tree sha(PR 검사면 합친 모양). 못 읽으면 null. */
-function gitTree() {
-  try { return execFileSync("git", ["rev-parse", "HEAD^{tree}"], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }).trim() || null; } catch { return null; }
-}
-/** 2.162.0: GitHub 이벤트 내용(GITHUB_EVENT_PATH). 없거나 못 읽으면 null. */
-function readEvent() {
-  try { return process.env.GITHUB_EVENT_PATH ? JSON.parse(fs.readFileSync(process.env.GITHUB_EVENT_PATH, "utf8")) : null; } catch { return null; }
-}
-
 if (import.meta.url === pathToFileURL(process.argv[1] ?? "").href) {
   const base = process.argv[2] || "origin/main";
   let map = {};
@@ -546,7 +537,7 @@ if (import.meta.url === pathToFileURL(process.argv[1] ?? "").href) {
   }
   let r = decide({ changed, lightPaths, dataPaths: map.dataPaths ?? [], event: process.env.GITHUB_EVENT_NAME, refs, mode, deps, heavyGlobs: map.heavyTestPaths ?? [], impactGrew });
   // 2.162.0: 지금 검사하는 코드의 tree. 최종 PR이면 스텝 PR이 같은 tree로 전체 테스트를 이미 통과했는지(엔진이 PR 본문에 남긴 표식) 본다.
-  const tree = gitTree();
+  const tree = checkedTree();
   if (r.full) {
     const reuse = reuseFromEvent({ event: readEvent(), tree, repo: process.env.GITHUB_REPOSITORY, owner: process.env.GITHUB_REPOSITORY_OWNER });
     if (reuse.ok) r = { full: false, tests: [], why: `${reuse.why} — 전체 테스트는 다시 돌리지 않음(가벼운 검사·빌드는 그대로)` };

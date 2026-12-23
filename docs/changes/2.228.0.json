@@ -1,0 +1,16 @@
+{
+  "version": "2.228.0",
+  "date": "2026-12-24",
+  "engine": true,
+  "title": "마지막 확인에서 같은 코드의 화면 검사를 또 돌지 않기 (엔진 2.228.0)",
+  "items": [
+    "계기: ai-teaching의 최종 PR은 마지막 단계와 글자 하나까지 같은 코드인데도 화면 검사를 다시 돌아, 12-23 계획 두 개(#336·#329)가 마지막 확인에 6.0분씩 걸렸고 그중 5분 남짓이 화면 검사였어요. 전체 테스트는 2.162.0부터 다시 돌지 않는데 화면 검사만 빠져 있었어요.",
+    "이제 화면 파일이 하나도 안 바뀐 계획이면, 마지막 단계의 화면 검사가 모두 같은 코드로 통과했을 때 최종 PR은 화면 검사를 건너뛰어요.",
+    "화면이 바뀐 계획은 그대로 돌아요. 사용자에게 보여 줄 사진을 그 검사가 찍어요. 코드가 조금이라도 다르거나 바뀐 파일을 다 모르면 그대로 돌아요.",
+    "재발 방지: 나눠 도는 화면 검사 중 하나라도 실패했거나 다른 코드를 봤거나 못 읽었으면 다시 도는지 시험해요."
+  ],
+  "dev": "screens-needed가 알림 orch-screens-needed(full=돌았나, tree)를 남김. main.finalCiReuse가 스텝 PR의 그 알림을 남긴 검사가 모두 success·full·같은 tree인지(screensCoverFinal) 보고 최종 PR 본문에 orch-ci-reuse-screens 표식. 조건 noScreens: 화면 검사 있음 + uiPaths 읽음 + 화면 파일 0개 + 비교 파일 1~299개. ci-reuse 함수들은 종류(TESTS_REUSE·SCREENS_REUSE)를 받음. gitTree·readEvent는 ci-reuse로 옮겨 두 도구가 같이 씀. 프로젝트 ci.yml은 그대로.",
+  "docs": [
+    "docs/ORCH_MANUAL.md"
+  ]
+}

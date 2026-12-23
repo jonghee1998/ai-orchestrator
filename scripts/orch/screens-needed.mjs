@@ -4,6 +4,7 @@
 // CI screens 잡은 잡 자체를 건너뛰지 않고(필수 검사 'screens'가 성공으로 남아야 엔진이 판정함) 단계만 건너뛴다.
 // 저장소의 docs/impact-map.json `screensSkipPaths`(화면에 영향이 없는 경로)에 바뀐 파일이 **모두** 들어갈 때만 false.
 // 목록에 없는 새 경로는 언제나 화면 테스트를 돌린다 — 빠뜨려도 느려질 뿐 놓치지 않게, '화면 경로' 대신 '안 봐도 되는 경로'를 적는다.
+// 2.228.0: 최종 PR은 스텝 PR이 같은 코드로 화면 검사를 통과했다는 표식이 본문에 있으면 건너뛴다(ci-reuse.mjs). 표식이 없거나 코드가 다르면 그대로 돈다.
 // 화면 테스트 설정(ci.yml)이 바뀌었거나, PR이 아니거나(main push), 비교에 실패하면 항상 true.
 import fs from "node:fs";
 import path from "node:path";
@@ -12,6 +13,7 @@ import { pathToFileURL } from "node:url";
 import { globRe } from "./doc-sync.mjs";
 import { screensReads } from "./screens-reads.mjs";
 import { writeOutput } from "./gh-output.mjs";   // 2.152.0: GitHub 출력 쓰기 한 곳
+import { SCREENS_REUSE, checkedTree, noticeLine, readEvent, reuseFromEvent } from "./ci-reuse.mjs";   // 2.228.0 최종 PR 화면 검사 재사용
 
 export const ALWAYS = [".github/workflows/ci.yml", "docs/impact-map.json"];
 
@@ -70,8 +72,14 @@ if (import.meta.url === pathToFileURL(process.argv[1] ?? "").href) {
   } catch { /* 없음 → 항상 실행 */ }
   let mustRun = [];
   try { mustRun = [...screensReads(".").keys()]; } catch { mustRun = null; /* 모르면 돌린다(놓치지 않게) */ }
-  const r = decide({ changed: changedFiles(base), skipPaths, event: process.env.GITHUB_EVENT_NAME, mustRun, addOnlyPaths, addedOnly: addedOnlyFiles(base) });
+  let r = decide({ changed: changedFiles(base), skipPaths, event: process.env.GITHUB_EVENT_NAME, mustRun, addOnlyPaths, addedOnly: addedOnlyFiles(base) });
+  const tree = checkedTree();
+  if (r.run) {
+    const reuse = reuseFromEvent({ event: readEvent(), tree, repo: process.env.GITHUB_REPOSITORY, owner: process.env.GITHUB_REPOSITORY_OWNER }, SCREENS_REUSE);
+    if (reuse.ok) r = { run: false, why: `${reuse.why} — 다시 돌리지 않음` };
+  }
   console.log(`화면 테스트 ${r.run ? "실행" : "건너뜀"}: ${r.why}`);
+  console.log(noticeLine({ full: r.run, tree }, SCREENS_REUSE));   // 이 검사의 annotation — 엔진이 최종 PR을 열 때 읽는다
   writeOutput("run", r.run);
   if (process.env.GITHUB_STEP_SUMMARY) fs.appendFileSync(process.env.GITHUB_STEP_SUMMARY, `화면 테스트 ${r.run ? "실행" : "건너뜀"}: ${r.why}\n`);
 }

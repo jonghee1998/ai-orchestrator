@@ -6,7 +6,7 @@ import os from "node:os";
 import path from "node:path";
 import { execFileSync as run } from "node:child_process";
 import { fileURLToPath } from "node:url";
-import { noticeLine, noticeFrom, stepCoversFinal, reuseMarker, reuseFromEvent, passedPrNumbers, NOTICE_TITLE } from "./ci-reuse.mjs";
+import { noticeLine, noticeFrom, stepCoversFinal, screensCoverFinal, reuseMarker, reuseFromEvent, passedPrNumbers, NOTICE_TITLE, SCREENS_REUSE } from "./ci-reuse.mjs";
 
 const T = "a".repeat(40), T2 = "b".repeat(40), H = "c".repeat(40);
 const msgOf = (line) => line.replace(`::notice title=${NOTICE_TITLE}::`, "").replace(/%0A/g, "\n").replace(/%0D/g, "\r").replace(/%25/g, "%");
@@ -130,4 +130,48 @@ test("2.162.0 [경계] 통과 기록의 PR 번호: 아주 큰 값(1e308·MAX_VAL
   assert.deepEqual(passedPrNumbers(null), []);
   assert.deepEqual(passedPrNumbers(undefined), []);
   assert.deepEqual(passedPrNumbers("12"), []);
+});
+
+// 2.228.0: 화면 검사도 같은 방식으로
+test("2.228.0 [겹침] 전체 테스트와 화면 검사의 알림·표식은 서로 섞이지 않는다", () => {
+  const both = [{ title: NOTICE_TITLE, message: msgOf(noticeLine({ full: false, tree: T })) }, { title: "orch-screens-needed", message: JSON.stringify({ v: 1, full: true, tree: T2 }) }];
+  assert.deepEqual([noticeFrom(both), noticeFrom(both, SCREENS_REUSE)], [{ full: false, tree: T }, { full: true, tree: T2 }]);
+  assert.equal(noticeLine({ full: true, tree: T }, SCREENS_REUSE), `::notice title=orch-screens-needed::{"v":1,"full":true,"tree":"${T}"}`);
+  const ev = (body) => ({ event: { repository: { default_branch: "main" }, pull_request: { base: { ref: "main" }, head: { ref: "orch/run-1", sha: H, repo: { full_name: "o/r" } }, user: { login: "o" }, body } }, tree: T, repo: "o/r", owner: "o" });
+  const only = reuseMarker({ head: H, tree: T, pr: 3 }), shots = reuseMarker({ head: H, tree: T, pr: 4 }, SCREENS_REUSE);
+  assert.deepEqual([reuseFromEvent(ev(only)).ok, reuseFromEvent(ev(only), SCREENS_REUSE).why], [true, "재사용 표식 없음"]);
+  assert.deepEqual([reuseFromEvent(ev(shots)).why, reuseFromEvent(ev(shots), SCREENS_REUSE).pr], ["재사용 표식 없음", 4]);
+  assert.deepEqual([reuseFromEvent(ev(`${only}\n${shots}`)).pr, reuseFromEvent(ev(`${only}\n${shots}`), SCREENS_REUSE).pr], [3, 4]);
+});
+
+test("2.228.0 [경계] 나눠 도는 화면 검사는 모든 잡이 같은 코드로 통과해야 재사용", () => {
+  const ok = { conclusion: "success", notice: { full: true, tree: T } };
+  const v = (...checks) => screensCoverFinal({ checks, finalTree: T });
+  assert.equal(v(ok, { conclusion: "failure", notice: null }, ok).ok, true, "화면 검사가 아닌 잡은 보지 않음");
+  for (const [bad, why] of [
+    [{ ...ok, conclusion: "failure" }, /통과가 아님/], [{ ...ok, conclusion: "unknown", notice: { full: false, tree: null } }, /통과가 아님/],
+    [{ conclusion: "success", notice: { full: false, tree: T } }, /화면 검사를 돌지 않음/], [{ conclusion: "success", notice: { full: true, tree: T2 } }, /코드가 다름/], [{ conclusion: "success", notice: { full: true, tree: null } }, /tree를 모름/],
+  ]) for (const list of [[ok, bad], [bad, ok]]) { const r = v(...list); assert.equal(r.ok, false); assert.match(r.why, why); }
+  for (const none of [[], null, [{ conclusion: "success", notice: null }]]) assert.equal(screensCoverFinal({ checks: none, finalTree: T }).ok, false, "알림 없음(옛 엔진)");
+});
+
+const SCREENS_CLI = fileURLToPath(new URL("./screens-needed.mjs", import.meta.url));
+test("2.228.0 [경로] screens-needed: 같은 코드의 화면 검사 표식이면 건너뜀, 전체 테스트 표식뿐이거나 코드가 다르거나 이벤트를 못 읽으면 그대로 돎", () => {
+  const { d, g } = repo();
+  const head = g("rev-parse", "HEAD"), tree = g("rev-parse", "HEAD^{tree}");
+  const go = (body, raw) => {
+    const out = path.join(d, ".out"), evf = path.join(d, ".event.json");
+    fs.writeFileSync(out, "");
+    fs.writeFileSync(evf, raw ?? JSON.stringify({ repository: { default_branch: "main" }, pull_request: { base: { ref: "main" }, head: { ref: "orch/run-12", sha: head, repo: { full_name: "o/r" } }, user: { login: "o" }, body } }));
+    const stdout = run("node", [SCREENS_CLI, "main"], { cwd: d, encoding: "utf8", env: { ...process.env, GITHUB_EVENT_NAME: "pull_request", GITHUB_OUTPUT: out, GITHUB_STEP_SUMMARY: "", GITHUB_EVENT_PATH: evf, GITHUB_REPOSITORY: "o/r", GITHUB_REPOSITORY_OWNER: "o" } });
+    return { run: /run(?:=|<<\S+\n)(true|false)/.exec(fs.readFileSync(out, "utf8"))?.[1], stdout };
+  };
+  const same = go(reuseMarker({ head, tree, pr: 5 }, SCREENS_REUSE));
+  assert.equal(same.run, "false");
+  assert.match(same.stdout, /건너뜀: 같은 코드\(tree [0-9a-f]{7}\)를 스텝 PR #5이 화면 검사로 이미 통과/);
+  assert.match(same.stdout, new RegExp(`::notice title=orch-screens-needed::\\{"v":1,"full":false,"tree":"${tree}"\\}`));
+  for (const r of [go(reuseMarker({ head, tree, pr: 5 })), go(reuseMarker({ head, tree: T2, pr: 5 }, SCREENS_REUSE)), go(""), go("", "{깨짐")]) {
+    assert.equal(r.run, "true");
+    assert.match(r.stdout, new RegExp(`::notice title=orch-screens-needed::\\{"v":1,"full":true,"tree":"${tree}"\\}`));
+  }
 });
