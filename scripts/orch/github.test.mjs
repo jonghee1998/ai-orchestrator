@@ -417,19 +417,22 @@ test("2.240.0 [빈 값]·[되풀이] 저장소 토큰이 없거나 같으면 전
   assert.deepEqual(calls.map((c) => [c.auth.slice(7), c.ask]), [["ro", null], ["ro", '"e"'], ["pat", null], ["pat", null], ["ro", '"e"']]);
 });
 
-test("2.240.0 엔진 상태 기계(main.mjs)의 쓰기 client가 저장소 토큰을 받고, main.mjs를 부르는 단계는 READ_TOKEN을 준다", () => {
+test("2.240.0 엔진 상태 기계(main.mjs)의 쓰기 client가 저장소 토큰을 받고, main.mjs와 시작할 때 주간 잠금을 읽는 스크립트를 부르는 단계는 저장소 토큰을 준다", () => {
   const src = fs.readFileSync(new URL("./main.mjs", import.meta.url), "utf8");
   assert.match(src, /const gh = \(\) => client\(env\.BOT_PAT, REPO, \{ readToken: env\.READ_TOKEN \}\);/);
-  // commit은 뺀다: git만 쓰고 GitHub API를 부르지 않는다(commitAndPush에 gh()·ro() 없음 — 아래에서 확인)
-  const body = src.slice(src.indexOf("async function commitAndPush("), src.indexOf("\n}\n", src.indexOf("async function commitAndPush(")));
-  assert.ok(body.length > 500); assert.doesNotMatch(body, /\b(gh|ro)\(\)/);
-  const seen = [], dir = new URL("../../.github/workflows/", import.meta.url);
+  const seen = [], bare = [], dir = new URL("../../.github/workflows/", import.meta.url);
+  // 시작할 때 주간 잠금을 읽는 스크립트(applyWeeklyLock, 부를 때마다 GET 8번)도 같이 본다: 저장소 토큰을 안 주면 그 읽기가 모두 BOT_PAT 몫이 된다
+  const locks = fs.readdirSync(new URL("./", import.meta.url)).filter((x) => x.endsWith(".mjs") && !x.endsWith(".test.mjs") && /^\s*applyWeeklyLock\(process\.env\)/m.test(fs.readFileSync(new URL(x, import.meta.url), "utf8"))).map((x) => x.slice(0, -4));
+  assert.ok(locks.includes("main") && locks.length >= 6, locks.join());
   for (const f of fs.readdirSync(dir).filter((x) => x.endsWith(".yml"))) {
     for (const s of fs.readFileSync(new URL(f, dir), "utf8").split(/^      - /m)) {
-      const cmd = /orch\/main\.mjs"? ([\w-]+)/.exec(s.replace(/^\s*#.*$/gm, ""))?.[1];
-      if (!cmd || cmd === "commit") continue;
-      seen.push(cmd); assert.match(s, /READ_TOKEN: \$\{\{ github\.token \}\}/, `${f} ${cmd}`);
+      const [, script, cmd] = /orch\/([\w-]+)\.mjs"? ([\w-]+)/.exec(s.replace(/^\s*#.*$/gm, "")) ?? [];
+      if (!locks.includes(script)) continue;
+      if (script === "main") seen.push(cmd);
+      if (/^\s+BOT_PAT:/m.test(s) && !/^\s+(READ_TOKEN|GITHUB_TOKEN): \$\{\{ github\.token \}\}/m.test(s)) bare.push(`${f} ${script} ${cmd}`);
+      if (script === "main") assert.match(s, /READ_TOKEN: \$\{\{ github\.token \}\}/, `${f} ${cmd}`);
     }
   }
-  assert.deepEqual(seen.sort(), ["event", "prepare", "publish", "review-prepare", "review-publish"]);
+  assert.deepEqual(bare, []);
+  assert.deepEqual(seen.sort(), ["commit", "event", "prepare", "publish", "review-prepare", "review-publish"]);
 });
