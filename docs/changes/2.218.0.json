@@ -9,7 +9,7 @@
     "엔진 동작은 바뀌지 않아요. 토큰이나 부른 주소는 남기지 않아요.",
     "재발 방지: 다시 시도까지 세는지, 토큰 종류별로 나누는지, 머리글이 없어도 멈추지 않는지, 토큰·주소가 글에 안 들어가는지 시험해요."
   ],
-  "dev": "github.mjs apiCounter: client.req가 응답마다 x-ratelimit-limit·remaining·resource를 셈, process exit에서 console.log 한 줄(NODE_TEST_CONTEXT면 안 씀).",
+  "dev": "github.mjs apiCounter: client.req가 응답마다 x-ratelimit-limit·remaining·resource를 셈, process exit에서 stderr 한 줄(NODE_TEST_CONTEXT면 안 씀).",
   "docs": [
     "docs/ORCH_MANUAL.md"
   ]

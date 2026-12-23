@@ -60,7 +60,7 @@ export function apiCounter() {
 }
 const COUNTER = apiCounter();
 // 시험 실행에서는 조용히(가짜 응답이라 뜻이 없음)
-if (!process.env.NODE_TEST_CONTEXT) process.once("exit", () => { const l = COUNTER.line(); if (l) console.log(l); });
+if (!process.env.NODE_TEST_CONTEXT) process.once("exit", () => { const l = COUNTER.line(); if (l) console.error(l); });   // stderr: 출력을 $(node …)로 받아 쓰는 단계에 섞이지 않게
 
 export function client(token, repo, { sleepFn = sleep, counter = COUNTER } = {}) {
   if (!token) throw new Error("GitHub token is missing");

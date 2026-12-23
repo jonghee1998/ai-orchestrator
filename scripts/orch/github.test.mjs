@@ -146,3 +146,13 @@ test("2.218.0 API 호출 수: 다시 시도까지 모두 세고 토큰 종류별
   odd.add(null); odd.add(new Headers({ "x-ratelimit-limit": "abc", "x-ratelimit-resource": "<b>" }));
   assert.equal(odd.line(), "[github] API 호출 2번 — core/?: 2번, 남은 몫 ?");
 });
+
+test("2.218.0 [경로] 끝날 때 한 줄은 stderr로 — 출력을 받아 쓰는 단계의 값에 섞이지 않음", async () => {
+  const { spawnSync } = await import("node:child_process");
+  const code = `globalThis.fetch = async () => new Response("{}", { status: 200, headers: { "content-type": "application/json", "x-ratelimit-limit": "5000", "x-ratelimit-remaining": "12" } });
+const { client } = await import(${JSON.stringify(new URL("./github.mjs", import.meta.url).href)}); await client("t", "o/r").get("/x"); console.log("OUT");`;
+  const env = { ...process.env }; delete env.NODE_TEST_CONTEXT;
+  const r = spawnSync(process.execPath, ["--input-type=module", "-e", code], { env, encoding: "utf8" });
+  assert.equal(r.stdout, "OUT\n");
+  assert.match(r.stderr, /\[github\] API 호출 1번 — core\/5000: 1번, 남은 몫 12/);
+});
