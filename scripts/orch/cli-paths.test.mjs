@@ -101,22 +101,24 @@ test("2.200.0 [토큰] plan-next: '할 일 없음'을 남길 때 AI가 본 때�
   assert.match(runCli("plan-next.mjs", ["prepare"], [cut, ...later], { env }).out, /skip=false/, "잘린 목록은 못 읽은 것으로 봄");
 });
 
-test("2.200.0 plan-next: AI가 쓰는 사이 main이 바뀌거나 사람이 할 일을 체크하면 다음 차례에 다시 본다", () => {
+test("2.200.0 plan-next: AI가 쓰는 사이 고를 자리가 바뀌거나 사람이 할 일을 체크하면 다음 차례에 다시 보고, main만 바뀌었으면 쉰다", () => {
   const human = (lines, state = {}) => ({ number: 7, labels: [{ name: HUMAN_LABEL }], state: "open", title: "사람 할 일 (자동 모드)", body: `## 사람 할 일\n\n${lines.join("\n")}\n\n${humanBody("", { state })}` });
   const main = (routes, c) => routes.map((r) => (r.path.includes("heads/main") ? { ...r, body: { object: { sha: c.repeat(40) } } } : r));
-  const docs = { method: "GET", path: "^/git/trees/[0-9a-f]+:docs$", body: { tree: [{ path: "PM_HANDOFF.md", sha: "h1" }] } };
+  const doc = (sha) => ({ method: "GET", path: "^/git/trees/[0-9a-f]+:docs$", body: { tree: [{ path: "PM_HANDOFF.md", sha }] } }), docs = doc("h1");
   const round = (name, atPublish, lines) => {
     const temp = path.join(tmp, name); fs.mkdirSync(temp, { recursive: true });
     const env = { ORCH_AUTO: "on", RUNNER_TEMP: temp };
     runCli("plan-next.mjs", ["prepare"], [docs, ...main(planNextRoutes(human(["- [ ] 가", "- [ ] 나"])), "a")], { env });
     const pub = runCli("plan-next.mjs", ["publish"], [docs, ...main(planNextRoutes(human(lines)), atPublish)], { files: { ".orch/NEXT_NONE.md": "할 일 없음\n", ".orch/HUMAN_TODO.md": "- 다\n" }, env });
     const body = sent(pub.calls, "PATCH", /^\/issues\/7$/)[0].body.body;
-    return (c) => runCli("plan-next.mjs", ["prepare"], [docs, ...main(planNextRoutes({ ...human([]), body }), c)], { env }).out;
+    return (c, d = docs) => runCli("plan-next.mjs", ["prepare"], [d, ...main(planNextRoutes({ ...human([]), body }), c)], { env }).out;
   };
   const same = round("nx-same", "a", ["- [ ] 가", "- [ ] 나"]);
   assert.match(same("a"), /main 이 바뀌지 않음/);
   assert.match(same("b"), /고를 자리/);
-  assert.doesNotMatch(round("nx-main", "b", ["- [ ] 가", "- [ ] 나"])("b"), /main 이 바뀌지 않음/, "쓰는 사이 바뀐 main은 아직 안 본 것");
+  const during = round("nx-main", "b", ["- [ ] 가", "- [ ] 나"]);
+  assert.match(during("b"), /고를 자리.*그대로/, "쓰는 사이 main만 바뀌었으면 고를 자리로 판단해 쉼");
+  assert.match(during("b", doc("h2")), /skip=false/, "쓰는 사이 인수인계도 바뀌었으면 다시 봄");
   assert.match(round("nx-todo", "a", ["- [x] 가", "- [ ] 나"])("b"), /skip=false/, "쓰는 사이 사람이 체크함");
 });
 
