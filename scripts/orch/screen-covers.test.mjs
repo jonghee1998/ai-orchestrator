@@ -1,4 +1,4 @@
-// 2.215.0: 사진에 실제로 나오는 파일 목록(screen-covers) — '사진이 같으면 넘어감'이 사진에 없는 화면 변경을 놓치지 않게.
+// 2.217.0: 사진에 실제로 나오는 파일 목록(screen-covers) — '사진이 같으면 넘어감'이 사진에 없는 화면 변경을 놓치지 않게.
 import test from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";
@@ -8,7 +8,7 @@ import { execFileSync } from "node:child_process";
 import { photoPages, importsOf, reachable, phoneHiddenClasses, hidesOnPhone, coversIn } from "./screen-covers.mjs";
 import { coversAt } from "./screens-publish.mjs";
 
-test("2.215.0 photoPages: 사진 이름과 딱 맞는 화면만 — admin-users 사진은 /admin이 아님, 고정 화면의 상태 사진은 동적 화면으로 세지 않음", () => {
+test("2.217.0 photoPages: 사진 이름과 딱 맞는 화면만 — admin-users 사진은 /admin이 아님, 고정 화면의 상태 사진은 동적 화면으로 세지 않음", () => {
   const files = ["app/page.tsx", "app/admin/page.tsx", "app/(g)/start/page.tsx", "app/stock/[code]/page.tsx", "app/learn/[lesson]/page.tsx", "app/me/page.tsx", "app/me/[tab]/page.tsx", "scripts/screens/app/boom/page.tsx", "app/start/Survey.tsx"];
   const p = (...r) => photoPages(r, files);
   assert.deepEqual(p("home"), ["app/page.tsx"]);
@@ -24,7 +24,7 @@ test("2.215.0 photoPages: 사진 이름과 딱 맞는 화면만 — admin-users 
   assert.deepEqual(photoPages(null, null), []);
 });
 
-test("2.215.0 importsOf·reachable: 실제로 가져다 쓰는 것만(import type·모아 내보내기·주석 제외)", () => {
+test("2.217.0 importsOf·reachable: 실제로 가져다 쓰는 것만(import type·모아 내보내기·주석 제외)", () => {
   assert.deepEqual(importsOf(`import type { A } from './A';\nimport { B, type T } from "@/components/B";\nimport './s.css';\n// import { X } from './X';\n/* import Y from './Y' */\nexport { Z } from './Z';\nimport {\n  C,\n  D,\n} from '../C';\nconst L = dynamic(() => import('./L'));`), ["@/components/B", "./s.css", "../C", "./L"]);
   assert.deepEqual(importsOf("import { type A, type B } from './M';\nimport { type C, D } from './N';\nimport E, { type F } from './O';"), ["./N", "./O"], "모두 타입이면 뺌");
   const src = {
@@ -37,7 +37,7 @@ test("2.215.0 importsOf·reachable: 실제로 가져다 쓰는 것만(import typ
   assert.deepEqual(reachable(["none.tsx"], Object.keys(src), () => null), []);
 });
 
-test("2.215.0 coversAt: 커밋을 얕게 받아 목록을 만들고, 못 받으면 빈 목록(= 확인을 부탁)", () => {
+test("2.217.0 coversAt: 커밋을 얕게 받아 목록을 만들고, 못 받으면 빈 목록(= 확인을 부탁)", () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "cov-"));
   const g = (...a) => execFileSync("git", ["-c", "user.name=t", "-c", "user.email=t@t", ...a], { cwd: dir, encoding: "utf8" }).trim();
   const put = (f, t) => { fs.mkdirSync(path.dirname(path.join(dir, f)), { recursive: true }); fs.writeFileSync(path.join(dir, f), t); };
@@ -52,7 +52,7 @@ test("2.215.0 coversAt: 커밋을 얕게 받아 목록을 만들고, 못 받으�
   fs.rmSync(dir, { recursive: true, force: true });
 });
 
-test("2.215.0 폰에서 숨기는 부분이 든 파일은 뺌: css의 max-width 숨김·min-width에서만 보임·hidden md:block — 사진(폰 폭)이 늘 같으므로", () => {
+test("2.217.0 폰에서 숨기는 부분이 든 파일은 뺌: css의 max-width 숨김·min-width에서만 보임·hidden md:block — 사진(폰 폭)이 늘 같으므로", () => {
   const css = ["/* .c{display:none} */ .a{color:red} @media (max-width: 1023px) { .side .pill, .nav { display: none } .ok { display:block } }",
     ".wide{display:none} @media (min-width: 900px){ .wide{ display:flex } } .gone{display:none} @media (width >= 900px){ .gone { color: red } }"];
   assert.deepEqual([...phoneHiddenClasses(css)].sort(), ["nav", "pill", "wide"]);

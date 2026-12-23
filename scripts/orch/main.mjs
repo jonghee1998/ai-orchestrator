@@ -2040,7 +2040,7 @@ async function askScreen(run, pr, photosSha = null, photosPr = null) {
 }
 
 /**
- * 2.215.0 사진이 main과 같으면 확인 없이 넘어감(사용자 12-23 "똑같으면 넘어가"): 최종 PR 사진 묶음과 고치기 전 main(합치는 기준 커밋)의
+ * 2.217.0 사진이 main과 같으면 확인 없이 넘어감(사용자 12-23 "똑같으면 넘어가"): 최종 PR 사진 묶음과 고치기 전 main(합치는 기준 커밋)의
  * 사진 묶음(main/<커밋>, 엔진 screens-publish가 main push CI에서 올림)을 samePhotosVerdict로 비교해 같으면 true와 기록 댓글.
  * orch:screen-ok는 붙이지 않는다(사용자만). 하나라도 못 읽거나 다르면 false — 지금처럼 묻는다. 실패는 기록만 하고 false.
  */
@@ -2689,7 +2689,7 @@ async function onEvent() {
 
   if (name === "workflow_dispatch" && /^\d+$/.test(env.INPUT_PR ?? "")) {
     // Sent by claude-review's always-run wake step; review_run names that run so a stale failure is recognised.
-    // 2.215.0: review_run이 없으면(사진 올린 뒤 screens-wake, final-sync) 검수가 끝난 것이 아니다 — 도는 검수를 '판정 없이 끝남'으로 보지 않는다.
+    // 2.217.0: review_run이 없으면(사진 올린 뒤 screens-wake, final-sync) 검수가 끝난 것이 아니다 — 도는 검수를 '판정 없이 끝남'으로 보지 않는다.
     const ofReview = /^\d+$/.test(env.INPUT_REVIEW_RUN ?? "");
     return evaluatePR(Number(env.INPUT_PR), ofReview ? { reviewRunFailed: true, reviewRunAt: await reviewRunCreatedAt(env.INPUT_REVIEW_RUN) } : {});
   }
