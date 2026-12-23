@@ -956,10 +956,14 @@ async function activeRuns(exclude) {
 async function blockingRuns(plan, exclude, started = []) {
   const busy = [...new Set([...(await activeRuns(exclude)), ...started.filter((x) => x !== exclude)])];
   if (!busy.length) return { block: [], alongside: [] };
-  if (busy.length + 1 > C.parallelCap(env)) return { block: busy, alongside: [] };
-  for (const b of busy) {
-    const other = await loadRun(b).catch(() => null);
-    if (!other?.plan || !C.plansDisjoint(plan, other.plan)) return { block: busy, alongside: [] };
+  const others = [];
+  for (const b of busy) others.push({ n: b, run: await loadRun(b).catch(() => null) });
+  // 2.195.0 [시간]: 화면 사진 확인(orch:screen-ok)만 기다리는 run은 AI를 쓰지 않으니 동시 실행 상한에서 뺀다(경로 겹침은 그대로 본다).
+  // 퀀트 계획 10개가 마지막에 사진 확인을 중간 19분·길게는 223분 기다리는 동안 상한 2자리 중 하나를 잡고 있어 다음 계획이 줄 섰다.
+  const counted = others.filter((o) => !C.waitingScreenOnly(o.run?.state)).map((o) => o.n);
+  if (counted.length + 1 > C.parallelCap(env)) return { block: busy, alongside: [] };
+  for (const o of others) {
+    if (!o.run?.plan || !C.plansDisjoint(plan, o.run.plan)) return { block: busy, alongside: [] };
   }
   return { block: [], alongside: busy };
 }

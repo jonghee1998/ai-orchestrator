@@ -6854,3 +6854,48 @@ test("2.191.2 [빈 값] 순찰이 선행 계획(after)이 끝난 대기 계획�
   assert.match(msg, new RegExp(`선행 계획 #${a.number}이 끝나 시작`));
   assert.ok(!/#null/.test(msg));
 });
+
+test("2.195.0 [시간] 화면 사진 확인만 기다리는 계획은 동시 실행 상한에서 빠짐 — 다른 계획이 기다리지 않고 시작, 경로가 겹치면 그대로 기다림", async () => {
+  // 재발 방지: 퀀트 계획 10개가 마지막에 사진 확인(orch:screen-ok)을 중간 19분·길게는 223분 기다리는 동안 상한 2자리 중 하나를 잡아 다음 계획이 줄 섰다.
+  const set = (k, patch) => { db.issues[k].body = db.issues[k].body.replace(C.stateMarker(state(k)), C.stateMarker({ ...state(k), ...patch })); };
+  await withSwitches({ ORCH_AUTO: "on" }, async () => {
+    closeOthers();
+    const a = db.newIssue(pathPlan([["app/a.tsx"]]));
+    await goIssue(a);
+    const b = db.newIssue(pathPlan([["src/b"]]));
+    await goIssue(b);
+    assert.equal(state(b.number)?.status, "implementing");
+    // a가 마지막 단계에서 사진 확인만 기다림 → 셋째(c)는 상한(2)에 걸리지 않고 같이 시작
+    set(a.number, { status: "finalizing", screenAskFp: "fp1", screenAskAt: new Date().toISOString() });
+    const c = db.newIssue(pathPlan([["src/c"]]));
+    await goIssue(c);
+    assert.equal(state(c.number)?.status, "implementing", "사진 확인 대기 계획은 자리를 차지하지 않음");
+    // 그래도 진짜 도는 계획이 상한만큼이면 기다림(b·c 둘이 돎 + 사진 대기 a)
+    const d = db.newIssue(pathPlan([["src/d"]]));
+    await goIssue(d);
+    assert.equal(state(d.number), null, "도는 계획 둘(b·c)로 상한이 참");
+    assert.deepEqual(labels(d.number), ["orch:wait"]);
+  });
+  await withSwitches({ ORCH_AUTO: "on" }, async () => {
+    closeOthers();
+    const a = db.newIssue(pathPlan([["app/a.tsx"]]));
+    await goIssue(a);
+    set(a.number, { status: "finalizing", screenAskFp: "fp1", screenAskAt: new Date().toISOString() });
+    // 사진 대기 계획과 경로가 겹치면 상한과 상관없이 기다림
+    const e = db.newIssue(pathPlan([["app"]]));
+    await goIssue(e);
+    assert.equal(state(e.number), null, "경로가 겹치면 사진 대기 중이어도 기다림");
+    // 사진 확인 부탁이 없는 마지막 단계(최종 검사 중)는 예전처럼 자리를 차지
+    set(a.number, { status: "finalizing", screenAskFp: null });
+    const f = db.newIssue(pathPlan([["src/f"]]));
+    await goIssue(f);
+    assert.equal(state(f.number)?.status, "implementing");
+    const g = db.newIssue(pathPlan([["src/g"]]));
+    await goIssue(g);
+    assert.equal(state(g.number), null, "부탁 없는 마지막 단계는 그대로 셈");
+  });
+  assert.equal(C.waitingScreenOnly({ status: "finalizing", screenAskFp: "x" }), true);
+  assert.equal(C.waitingScreenOnly({ status: "fixing", screenAskFp: "x" }), false);
+  assert.equal(C.waitingScreenOnly({ status: "finalizing" }), false);
+  assert.equal(C.waitingScreenOnly(null), false);
+});
