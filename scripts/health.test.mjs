@@ -1800,6 +1800,11 @@ test("2.195.0 [시간] 사진 확인만 기다리는 계획은 바로 빨강(부
   assert.equal(got[0].mins, 27);
   assert.equal(got[1].mins, null, "깨진 시각은 분을 모름");
   assert.deepEqual(screenAsksOf([], now), []);
+  // [경계] 아주 먼 미래(시계 어긋남)면 0분, 아주 옛날이면 큰 값이어도 유한한 분
+  const far = screenAsksOf([mk(720, ["orch:run", "orch:screen-review"], { ...ask, screenAskAt: "9999-12-31T00:00:00Z" })], now);
+  assert.equal(far[0].mins, 0);
+  const old = screenAsksOf([mk(721, ["orch:run", "orch:screen-review"], { ...ask, screenAskAt: "1970-01-01T00:00:00Z" })], now);
+  assert.ok(Number.isFinite(old[0].mins) && old[0].mins > 1e7);
   assert.deepEqual(screenAsksOf(null, now), []);
   const r = judgeRepo({ repo: "o/q", screenAsks: got.slice(0, 1) });
   assert.equal(r.level, "red");
