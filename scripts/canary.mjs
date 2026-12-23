@@ -33,6 +33,13 @@ export const WAKE_AFTER_MIN = 15;
 export const FOLLOW_MIN = 15;
 export const FOLLOW_EVERY_MS = 15_000;   // 2.144.1: 30초 → 15초(시험이 끝난 뒤 옮기기까지 평균 15초 → 7초)
 
+/**
+ * 2.235.0: 새 시험을 열려면 엔진 토큰의 시간당 몫(5,000번)이 이만큼 남아 있어야 한다. 시험과 모든 프로젝트가 같은 토큰을 쓴다.
+ * 12-24 03:50~04:19 KST: 시험이 5분마다 이어져 몫이 다 차, 엔진이 29분 동안 GitHub를 못 썼다(퀀트 #748은 04:00에 검수를 통과하고도 19분 멈춤). 시험 하나에 약 280번(12-24 03:20~03:47 잰 값)이 든다.
+ * 미리 시험은 합친 뒤 옮기기를 5분쯤 당길 뿐이고 12-23에 73번 중 19번만 쓰였다 → 몫이 넉넉할 때만. 정식 시험은 프로젝트 몫만 남기고 연다.
+ */
+export const START_QUOTA = 1000, PRE_QUOTA = 3500;
+
 /** 2.90.2: 이번 차례가 끝난 뒤 다시 볼지. 다시 보면 기다릴 ms, 그만이면 null. pass 뒤에는 바로 다시 봐서 쌓인 다음 엔진 시험을 연다. */
 export function followNext(action, nowMs, untilMs) {
   if (nowMs >= untilMs) return null;
@@ -228,9 +235,11 @@ export function parallelOk(p) {
  * @param sandbox  진행 중인 시험의 시험장 Issue {state, labels, open} (시험이 없으면 null)
  * @param ready    시험장 호출 파일이 @engine-canary를 쓰는지
  * @param mainTree main 엔진 엄격 지문(engineTreeStrict), 못 믿으면 null
+ * @param quota    2.235.0 엔진 토큰의 남은 시간당 몫(모르면 null → 전처럼 연다)
  * @param candidate 2.144.1 미리 시험 후보 {sha, pr, tree} — 엔진을 바꾸는 PM PR의 head. main에 옮길 엔진이 없을 때만 연다.
  */
-export function decide({ st, mainSha, changed, sandbox, ready, nowMs, mainTree = null, candidate = null, locked = "" }) {
+export function decide({ st, mainSha, changed, sandbox, ready, nowMs, mainTree = null, candidate = null, locked = "", quota = null }) {
+  const short = (min) => Number.isInteger(quota) && quota < min;
   const t = st.trial;
   if (t) {
     const bad = trialProblem(t, nowMs);
@@ -276,6 +285,7 @@ export function decide({ st, mainSha, changed, sandbox, ready, nowMs, mainTree =
   if (!changed.length) {
     if (candidate?.sha && candidate.tree && candidate.tree !== mainTree && ready && !st.failed.includes(candidate.sha) && !freshPre(st.pre, candidate.tree).length) {
       if (locked) return { action: "lock-wait", reason: `PR #${candidate.pr} 미리 시험을 미룸 — ${locked}`, sha: candidate.sha };
+      if (short(PRE_QUOTA)) return { action: "quota-wait", reason: `PR #${candidate.pr} 미리 시험을 건너뜀 — GitHub 시간당 몫이 ${quota}번 남음(${PRE_QUOTA}번부터 엶). 합친 뒤 시험은 그대로` };
       return { action: "pre-start", reason: `PR #${candidate.pr} 엔진을 합치기 전에 미리 시험` };
     }
     return { action: "idle", reason: "engine-stable이 main의 엔진과 같음" };
@@ -286,6 +296,7 @@ export function decide({ st, mainSha, changed, sandbox, ready, nowMs, mainTree =
   if (!ready) return { action: "not-ready", reason: "엔진 시험장이 아직 @engine-canary 호출 파일이 아님 — 시험장 전환 PR을 먼저 반영" };
   // 2.146.0: 주간 잠금 중에는 시험장 계획도 멈추므로 열지 않는다(열면 2시간 뒤 '[canary] 중단'으로 끝나 엔진 탓으로 보였다). 잠금이 풀린 뒤 차례에 시작.
   if (locked) return { action: "lock-wait", reason: `카나리 시험을 미룸 — ${locked}`, sha: mainSha };
+  if (short(START_QUOTA)) return { action: "quota-wait", reason: `카나리 시험을 미룸 — GitHub 시간당 몫이 ${quota}번 남아 프로젝트 몫으로 남겨 둠(${START_QUOTA}번부터 엶). 다음 정기 차례에 다시 봄` };
   return { action: "start", reason: `엔진 파일 ${changed.length}개 바뀜` };
 }
 
@@ -443,7 +454,7 @@ export async function tick(candidateIn = null, io = {}) {
       return readWeeklyLock({ READ_TOKEN: env.BOT_PAT, GITHUB_REPOSITORY: canaryRepo, ORCH_TEST_SWITCHES: f?.content ? Buffer.from(f.content, "base64").toString("utf8") : "" });
     });
     const locked = (await lockRead().catch(() => ({ lock: "" })))?.lock || "";
-    if (locked) d = decide({ st, mainSha, changed, sandbox, ready, nowMs, mainTree, candidate, locked });
+    d = decide({ st, mainSha, changed, sandbox, ready, nowMs, mainTree, candidate, locked, quota: hub.quota ?? null });
   }
   log(`${d.action}: ${d.reason}`);
   const t = st.trial;
@@ -453,6 +464,7 @@ export async function tick(candidateIn = null, io = {}) {
     await box.post("/dispatches", { event_type: "orch-patrol" }).then(() => log("시험장 순찰을 깨움"), (e) => log(`시험장 순찰 깨우기 실패: ${e.message}`));
   }
 
+  if (d.action === "quota-wait") return d.action;   // 기록·댓글 없음(쓰는 것도 몫)
   if (d.action === "pass-tree") {
     const pre = freshPre(st.pre, mainTree).at(-1);   // v:2 항목만, 그중 마지막(가장 최근) 항목의 PR·시험장을 안내
     await hub.patch(`/git/refs/heads/${stableRef}`, { sha: mainSha, force: false });

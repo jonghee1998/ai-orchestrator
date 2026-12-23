@@ -329,7 +329,7 @@ function mocks(st, { hubRoutes = {}, boxGet = () => { throw new Error("box.get �
   };
   const saved = () => hr.filter((r) => r.m === "patch" && r.p === "/issues/1").map((r) => readCanary(r.body.body));
   const run = () => tick(candidate, { reg: REG, nowMs: NOW, hub, box, readLock });
-  return { hr, br, run, saved };
+  return { hr, br, run, saved, hub };
 }
 const stOf = (trial, failed = [B]) => ({ failed, trial });
 const failIssues = (hr) => hr.filter((r) => r.m === "post" && r.p === "/issues");
@@ -1768,4 +1768,35 @@ test("2.222.0 못 본 사이 풀렸다가 다시 한도에 걸려도 새로 풀�
 test("2.222.0 깨진 resumeAt은 기록 깨짐으로 끝낸다", () => {
   for (const resumeAt of ["x", null, 5, ago(500), "2099-01-01T00:00:00Z", at(NOW + (LIMIT_WAIT_MAX_MIN + FUTURE_SKEW_MIN) * MIN + 1)]) assert.match(trialProblem(okTrial({ startedAt: ago(100), resumeAt }), NOW)?.reason ?? "", /한도 풀리는 시각/, String(resumeAt));
   for (const resumeAt of [ago(100), at(NOW + (LIMIT_WAIT_MAX_MIN + FUTURE_SKEW_MIN) * MIN)]) assert.equal(trialProblem(okTrial({ startedAt: ago(100), resumeAt }), NOW), null, resumeAt);
+});
+
+// ---- 2.235.0 GitHub 시간당 몫. 12-24 03:50 KST: 시험이 몫을 다 써 엔진이 29분 멈춤.
+test("2.235.0 [경계]·[빈 값]·[겹침] 몫이 모자라면 새 시험을 열지 않는다: 미리 시험은 3500번, 정식 시험은 1000번부터, 모르면 전처럼", () => {
+  const base = { st: { failed: [] }, mainSha: A, changed: ["scripts/orch/main.mjs"], ready: true, nowMs: NOW };
+  const pre = { ...base, changed: [], candidate: { sha: B, pr: 777, tree: "t-pr" }, mainTree: "t-main" };
+  for (const [quota, main, early] of [[0, "quota-wait", "quota-wait"], [999, "quota-wait", "quota-wait"], [1000, "start", "quota-wait"], [3499, "start", "quota-wait"], [3500, "start", "pre-start"],
+    [null, "start", "pre-start"], [undefined, "start", "pre-start"], [NaN, "start", "pre-start"], ["12", "start", "pre-start"]]) {
+    assert.deepEqual([decide({ ...base, quota }).action, decide({ ...pre, quota }).action], [main, early], String(quota));
+  }
+  assert.equal(decide({ ...base, quota: 0, locked: LOCK }).action, "lock-wait", "주간 잠금 안내가 먼저");
+  assert.equal(decide({ ...base, changed: [], quota: 0 }).action, "idle", "옮길 엔진이 없으면 몫과 무관");
+  const tree = { ...base, mainTree: "t-pr", st: { failed: [], pre: [{ sha: B, pr: 7, tree: "t-pr", v: 2 }] }, quota: 0 };
+  assert.equal(decide(tree).action, "pass-tree", "시험 없이 옮길 수 있으면 옮김");
+  assert.equal(decide({ ...base, st: stOf(okTrial()), sandbox: { state: { status: "implementing" }, labels: ["orch:run"], open: true }, quota: 0 }).action, "wait", "이미 도는 시험은 그대로");
+  assert.equal(followNext("quota-wait", NOW, NOW + 60_000), null, "15초마다 지켜보지 않음");
+});
+
+test("2.235.0 [경로]·[되풀이] tick: 몫이 모자라면 시험장 계획도 기록도 남기지 않고, 풀린 뒤 차례에 연다", async () => {
+  const routes = { "/git/ref/heads/engine-stable": { object: { sha: B } }, [`/compare/${B}...${A}`]: { status: "ahead", files: [{ filename: "scripts/orch/main.mjs" }] },
+    [`/git/trees/${A}?recursive=1`]: { truncated: false, tree: [] }, "/git/ref/heads/engine-canary": { object: { sha: B } } };
+  const boxGet = (p) => (p === "/contents/.github/workflows/orchestrator.yml" ? { content: Buffer.from("uses: x@engine-canary").toString("base64") } : null);
+  const at = async (quota) => { const m = mocks({ failed: [] }, { hubRoutes: routes, boxGet }); m.hub.quota = quota; return [await m.run(), m]; };
+  for (let i = 0; i < 2; i++) {
+    const [action, m] = await at(300);
+    assert.equal(action, "quota-wait");
+    assert.deepEqual([...m.hr, ...m.br].filter((r) => !["get", "all"].includes(r.m)), [], "아무것도 쓰지 않음");
+  }
+  const [action, m] = await at(4800);
+  assert.equal(action, "start");
+  assert.equal(m.saved().at(-1).trial.sha, A);
 });
