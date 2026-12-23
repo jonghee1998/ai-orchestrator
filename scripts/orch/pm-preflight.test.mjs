@@ -6,7 +6,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { execFileSync, spawnSync } from "node:child_process";
 import { cmpVersion, topPatchVersion, versionClashes } from "./changes.mjs";
-import { appendsAtEnd, shownLines, testsReferencing, isTestFile, isNodeTest, preflightLine, hasPreflightLine, runPreflight, LINE_PREFIX, orchWorkFiles, TS_BUILD_DIR, strayVersions, selfReviewPrompt } from "./pm-preflight.mjs";
+import { appendsAtEnd, shownLines, testsReferencing, isTestFile, isNodeTest, preflightLine, hasPreflightLine, preflightPassed, runPreflight, LINE_PREFIX, orchWorkFiles, TS_BUILD_DIR, strayVersions, selfReviewPrompt } from "./pm-preflight.mjs";
 
 test("2.106.0 pm-preflight 버전 비교·패치노트 맨 위 버전", () => {
   assert.ok(cmpVersion("2.106.0", "2.104.11") > 0);
@@ -44,6 +44,13 @@ test("2.106.0 pm-preflight 한 줄 결과와 본문 확인(pm-merge 경고용)",
   assert.ok(hasPreflightLine("- `pm-preflight: ❌ doc-sync`"), "목록·코드 표시 안도 인정");
   assert.ok(!hasPreflightLine("## 요약\n프리플라이트는 나중에"));
   assert.ok(!hasPreflightLine(""));
+  // 2.239.0: 통과한 줄이고 지금 커밋 것일 때만 — CI를 안 기다리고 검수를 시작하는 조건
+  const sha = "a1b2c3d4".padEnd(40, "0"), at = (c) => preflightLine({ ok: true, parts: ["doc-sync"], base: "origin/main", head: c });
+  assert.ok(preflightPassed(`## 요약\n\n${at("a1b2c3d4")}\n`, sha) && preflightPassed("- `pm-preflight: ✅ x (기준 m, 커밋 a1b2c3d)`", sha));
+  assert.ok(preflightPassed(`${at("b1b2c3d4")}\n${at("a1b2c3d4")}`, sha), "옛 줄이 같이 남아 있어도 이 커밋 줄로 봄");
+  const bad = (c) => at(c).replace("✅", "❌");
+  for (const b of [`${at("b1b2c3d4")}\n${bad("a1b2c3d4")}`, `${at("a1b2c3d4")}\n${bad("a1b2c3d4")}`]) assert.equal(preflightPassed(b, sha), false, b);
+  for (const [b, s] of [[at("b1b2c3d4"), sha], [at(""), sha], [at("a1b2c3d4").replace("✅", "❌"), sha], [`글 속 ${at("a1b2c3d4")}`, sha], ["", sha], [null, sha], [at("a1b2c3d4"), null], [at("a1b2c3d4"), ""]]) assert.equal(preflightPassed(b, s), false, `${b} / ${s}`);
   assert.ok(line.startsWith(LINE_PREFIX));
 });
 
@@ -310,10 +317,10 @@ test("2.204.0 [실패·없음·경로] pm-preflight: 관련 .test.ts도 빌드�
 });
 
 test("2.204.0 [경로·빈 값] 올리기 전 검수 지시: 합치기 전 검수와 같은 규칙이고, 비교 기준과 'CI는 아직'만 다름 — 실제 명령이 파일로 씀", async () => {
-  const { pmReviewPrompt, CI_PASSED_LINE, PM_REVIEW_SWEEP, PM_REVIEW_PROBES } = await import("./pm-merge.mjs");
+  const { pmReviewPrompt, CI_LINE, PM_REVIEW_SWEEP, PM_REVIEW_PROBES } = await import("./pm-merge.mjs");
   const p = selfReviewPrompt({ base: "struct/a", title: "제목", records: ["docs/changes/2.1.0.json"], line: "pm-preflight: ✅", cases: "### 경우 표 검사" });
   for (const r of [PM_REVIEW_PROBES, PM_REVIEW_SWEEP.replaceAll("origin/main", "struct/a"), "제목", "docs/changes/2.1.0.json", "### 경우 표 검사", "git diff struct/a...HEAD"]) assert.ok(p.includes(r), r.slice(0, 40));
-  assert.ok(!p.includes("origin/main") && !p.includes(CI_PASSED_LINE)); assert.match(p, /CI는 아직 돌지 않았다/);
+  assert.ok(!p.includes("origin/main") && !p.includes(CI_LINE)); assert.match(p, /CI는 아직 돌지 않았다/);
   assert.equal(selfReviewPrompt().length > pmReviewPrompt({ number: 1, title: "", body: "" }, [], [], { shell: false }).length - 100, true, "빈 값이어도 규칙은 그대로");
   for (const v of [null, undefined, []]) assert.doesNotMatch(selfReviewPrompt({ records: v }), /변경 기록|undefined|null,/);
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "pf-rp-")), out = path.join(dir, "rp.md"), g = (...a) => execFileSync("git", a, { cwd: dir, stdio: "pipe", encoding: "utf8" });
