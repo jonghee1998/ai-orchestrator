@@ -48,7 +48,7 @@ export function screenApproved({ events, owner, sinceIso }) {
 export function screenFingerprint(prFiles, uiFiles = null) {
   const only = Array.isArray(uiFiles) ? new Set(uiFiles) : null;   // 화면 파일만(확인 부탁이 보여 준 목록) — 화면 밖 충돌 정리는 지문을 안 바꿈
   const rows = (Array.isArray(prFiles) ? prFiles : [])
-    .filter((f) => f && typeof f.filename === "string" && f.filename && (!only || only.has(f.filename)))
+    .filter((f) => f && typeof f.filename === "string" && f.filename && (!only || only.has(f.filename) || only.has(f.previous_filename)))   // 화면 밖으로 옮긴 파일도(2.223.0)
     .map((f) => `${f.filename}\t${f.sha ?? ""}\t${f.status ?? ""}`).sort();
   return rows.length ? createHash("sha1").update(rows.join("\n")).digest("hex").slice(0, 16) : null;
 }

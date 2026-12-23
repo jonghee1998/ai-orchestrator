@@ -1556,7 +1556,7 @@ async function openFinal(run) {
     : [];
   const risk = C.classifyRisk(files, deps);
   // 2.141.0 화면 시안 먼저: 화면 파일이 바뀌면 사용자가 사파리 사진을 보고 orch:screen-ok를 붙여야 반영(evaluateFinal).
-  const screenGate = screenGateFiles(files.map((f) => f.filename), await readMainImpactMap(), await hasScreensOnMain()).length > 0 || null;
+  const screenGate = screenGateFiles(C.changedPaths(files), await readMainImpactMap(), await hasScreensOnMain()).length > 0 || null;
   // Auto mode (ORCH_AUTO): the owner delegated final approval, so every final PR merges itself after CI.
   const auto = SW().auto;
   const autoMerge = auto || (plan.auto_merge !== false && risk.level === "low");
@@ -1849,7 +1849,9 @@ async function evaluateFinal(pr, n, opts = {}) {
   if (app.ranOut) log(`final PR #${pr.number}: Codex app review not finished after ${R.TIMERS.codexAppWaitMin} min (${app.why}); merging on CI`);
   // 2.141.0 화면 시안 먼저: 자동 모드여도 사용자가 사진을 보고 계획 Issue에 orch:screen-ok를 붙여야 반영한다.
   // 수정 커밋(CI 고침·검수 지적 고침)이 화면 파일을 처음 더했을 수 있어, 처음 정한 값이 없으면 지금 PR 파일로 다시 본다(2.141.0 검수 지적).
-  if ((st.screenGate || (await screenGateNow(pr))) && !(await screenOkFor(run.n, pr, st))) {
+  const gateNow = st.screenGate || (await screenGateNow(pr));
+  if (gateNow === null) return log(`final PR #${pr.number}: cannot tell if screens changed -> not merging now, the patrol looks again`);
+  if (gateNow && !(await screenOkFor(run.n, pr, st))) {
     const same = await samePhotosPass(run, pr, photosSha, photosPr);
     if (same === "wait") return;
     if (!same) return askScreen(run, pr, photosSha, photosPr);
@@ -1964,7 +1966,7 @@ async function stepCiReuse(run, pr, finalChecks, { waitChecks = false } = {}) {
     const map = await readMainImpactMap();
     // 2.127.0: '데이터만 기준' 모드면 화면 경로 밖 코드도 가볍게 돌았을 수 있다(여기선 데이터 테스트가 불러 쓰는 목록을 못 만듦 → 모름).
     // 모르면 가볍게 돌았다고 보고 최종 PR 전체 검사를 기다린다(안전한 쪽).
-    const files = (pc?.files ?? []).map((f) => f.filename);
+    const files = C.changedPaths(pc?.files);
     const light = !map?.lightTestPaths?.length ? { full: true }
       // 2.130.0: 안 적은 저장소(자동)도 데이터만 기준으로 돌았을 수 있음. 단 데이터 테스트 위치(heavyTestPaths)가 없으면 자동은 늘 화면 경로 기준(목록을 못 만듦)이라 예전처럼 본다 — 기다림을 늘리지 않게.
       : (map.lightMode === "data-only" || (map.lightMode !== "allow" && map.heavyTestPaths?.length)) && files.length && !testsDecide({ changed: files, lightPaths: [...map.lightTestPaths, "**"], dataPaths: map.dataPaths ?? [], heavyGlobs: map.heavyTestPaths ?? [], event: "pull_request" }).full
@@ -2004,9 +2006,13 @@ async function hasScreensOnMain() {
 
 /** 2.141.0: 지금 최종 PR의 파일 중 화면 파일(uiPaths)이 있나(화면 검사가 있는 저장소만). */
 async function screenGateNow(pr) {
-  if (!(await hasScreensOnMain())) return false;
-  const files = (await gh().all(`/pulls/${pr.number}/files`).catch(() => [])).map((f) => f.filename);
-  return screenGateFiles(files, await readMainImpactMap(), true).length > 0;
+  // 2.223.0: 못 읽음을 '화면 아님'으로 보면 사용자가 사진을 안 본 화면이 합쳐진다 → null(모름, 부른 쪽이 이번엔 안 합침). 없음(404)은 그대로 false.
+  try {
+    if (!(await gh().get(`/contents/scripts/screens/run.mjs?ref=main`, { allow404: true }))?.sha) return false;
+    const map = await gh().get(`/contents/docs/impact-map.json?ref=main`, { allow404: true });
+    const impact = map?.content ? JSON.parse(Buffer.from(map.content, "base64").toString("utf8")) : null;
+    return screenGateFiles(C.changedPaths(await gh().all(`/pulls/${pr.number}/files`)), impact, true).length > 0;
+  } catch (e) { log(`final PR #${pr.number}: screen files read failed: ${e.message}`); return null; }
 }
 
 /** 2.141.0: 소유자가 최종 PR 마지막 커밋 뒤에 계획 Issue에 orch:screen-ok를 붙였나. */
@@ -2027,7 +2033,7 @@ async function screenOkFor(n, pr, st = null) {
 async function prFingerprint(pr, prFiles = undefined) {
   const files = prFiles !== undefined ? prFiles : await gh().all(`/pulls/${pr.number}/files?per_page=100`).catch(() => null);
   if (!files) return null;
-  const ui = screenGateFiles(files.map((f) => f.filename), await readMainImpactMap(), true);
+  const ui = screenGateFiles(C.changedPaths(files), await readMainImpactMap(), true);
   return screenFingerprint(files, ui);
 }
 
@@ -2133,7 +2139,7 @@ async function askScreen(run, pr, photosSha = null, photosPr = null) {
   const fp = prFiles ? await prFingerprint(pr, prFiles) : null;
   // 2.189.0 검수 #882: 앞 부탁의 사진이 정상(ok)으로 확인된 때만 — 사진이 빠졌거나 아직이면 새 커밋 사진으로 다시 묻는다.
   if (fp && fp === run.state?.screenAskFp && (await askPhotos(run.state, run.n)) === "ok") return log(`final PR #${pr.number}: same screen files as the earlier screen ask (${fp}) with photos ok -> not asking again`);
-  const files = (prFiles ?? []).map((f) => f.filename);
+  const files = C.changedPaths(prFiles);
   const ui = screenGateFiles(files, await readMainImpactMap(), true);
   for (const n of [run.n, pr.number]) await gh().post(`/issues/${n}/labels`, { labels: [SCREEN_REVIEW] }).catch((e) => log(`label ${SCREEN_REVIEW} on #${n} failed: ${e.message}`));
   await comment(run.n, screenAskText({ sha: pr.head.sha, files: ui.length ? ui : files, where: `이 계획 Issue(#${run.n})`, repo: REPO, photosSha, pr: pr.number, photosPr, photos, again: PLAN_SCREEN_AGAIN }));
@@ -2157,7 +2163,7 @@ async function samePhotosPass(run, pr, photosSha = null, photosPr = null) {
     // 사진 없이도 '묻는다'가 정해지면 사진을 기다리지 않고 바로 부탁한다.
     const must = mustLook({ files: list, fileCount: pr.changed_files, impact });
     if (must) { log(`final PR #${pr.number}: photos not skipped (${must})`); return false; }
-    const files = list.map((f) => f.filename);
+    const files = C.changedPaths(list);
     const cmp = await gh().get(`/compare/main...${pr.head.sha}`).catch(() => null);
     const baseSha = cmp?.merge_base_commit?.sha;
     if (!baseSha) return false;
@@ -2331,7 +2337,7 @@ async function stalePlans() {
   const plans = (await gh().all("/issues?state=open")).filter(C.isPlanIssue);
   for (const issue of plans) {
     // 2.95.4: 2.95.3 전에 취소돼 열린 채 남은 자동 계획(예: 허브 #616)은 닫는다 — 2.95.3부터는 취소 때 바로 닫힘. 사람이 쓴 계획은 그대로 둠.
-    if (String(issue.body ?? "").includes(AUTO_PLAN_MARK) && C.runState(issue) === "cancelled") {
+    if (issue.user?.login === OWNER && String(issue.body ?? "").includes(AUTO_PLAN_MARK) && C.runState(issue) === "cancelled") {
       log(`patrol G7: #${issue.number} close — 취소된 자동 계획`);
       await gh().post(`/issues/${issue.number}/comments`, { body: `${R.STALE_PLAN_MARK}\n🧹 순찰(G7): 취소된 자동 계획이라 닫습니다(다시 하려면 다시 열고 \`orch:go\`).` }).catch((e) => log(`G7 comment failed: ${e.message}`));
       await gh().patch(`/issues/${issue.number}`, { state: "closed", state_reason: "not_planned" }).catch((e) => log(`G7 close failed: ${e.message}`));
@@ -2549,7 +2555,7 @@ async function checkOutsideWork() {
   const impact = await readMainImpactMap();
   const lines = [];
   for (const p of fresh) {
-    const files = (await gh().all(`/pulls/${p.number}/files`).catch(() => [])).map((f) => f.filename);
+    const files = C.changedPaths(await gh().all(`/pulls/${p.number}/files`).catch(() => []));
     lines.push(outsideLine(p, uiOf(files, impact)));
     if (p.state === "open") await gh().post(`/issues/${p.number}/labels`, { labels: [OUTSIDE_PM_LABEL] }).catch((e) => log(`label orch:pm on #${p.number} failed: ${e.message}`));
   }

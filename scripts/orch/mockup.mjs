@@ -96,7 +96,8 @@ export function routeLinesOnly(patch) {
 export function mockupOutside(files, impact = {}, step = {}) {
   const own = (f) => /^\.orch\//.test(f);
   const inPaths = (f) => (step?.paths ?? []).some((p) => f === p || f.startsWith(p.endsWith("/") ? p : `${p}/`) || hits(f, [p]));
-  return (files ?? []).filter(Boolean).map((x) => (typeof x === "string" ? { filename: x } : x)).filter((x) => x.filename && !own(x.filename)).filter((x) => {
+  return (files ?? []).filter(Boolean).flatMap((x) => (typeof x === "string" ? [{ filename: x }] : x.previous_filename ? [x, { filename: x.previous_filename, status: "removed" }] : [x]))   // 옮긴 파일의 옛 자리도 본다(2.223.0)
+    .filter((x) => x.filename && !own(x.filename)).filter((x) => {
     const f = x.filename;
     if (isScreensListPath(f)) return !(x.status === "modified" && routeLinesOnly(x.patch).ok);
     if (mockupForbidden(f, impact)) return true;

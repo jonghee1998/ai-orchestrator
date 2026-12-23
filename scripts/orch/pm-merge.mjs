@@ -416,9 +416,15 @@ async function reviewPublish() {
 }
 
 async function mainJson(ro, file) {
-  const f = await ro.get(`/contents/${file}?ref=main`, { allow404: true }).catch(() => null);
-  if (!f?.content) return null;
-  try { return JSON.parse(Buffer.from(f.content, "base64").toString("utf8")); } catch { return null; }
+  const f = await ro.get(`/contents/${file}?ref=main`, { allow404: true });
+  return f?.content ? JSON.parse(Buffer.from(f.content, "base64").toString("utf8")) : null;
+}
+/** 이 PR이 바꾼 화면 파일. 없으면 [], 못 읽었으면 null(모름 → 이번엔 안 합침, 2.223.0 — 예전엔 못 읽으면 '화면 아님'으로 보고 합쳤다). */
+export async function screenFilesOf(ro, files, log = console.log) {
+  try {
+    const has = !!(await ro.get(`/contents/scripts/screens/run.mjs?ref=main`, { allow404: true }))?.sha;
+    return screenGateFiles(files, has ? await mainJson(ro, "docs/impact-map.json") : null, has);
+  } catch (e) { log(`[pm-merge] screen files read failed: ${e.message}`); return null; }
 }
 
 async function run() {
@@ -433,13 +439,15 @@ async function run() {
   const codexLimitedUntil = prs.length ? C.codexLimitMemo(await ro.get(`/labels/${encodeURIComponent(C.CODEX_LIMIT_LABEL)}`, { allow404: true }).catch(() => null)) : null;
   for (const lite of prs) {
     const pr = await ro.get(`/pulls/${lite.number}`);
-    const files = (await ro.all(`/pulls/${pr.number}/files`)).map((f) => f.filename);
+    const files = C.changedPaths(await ro.all(`/pulls/${pr.number}/files`));
     const checks = await ro.all(`/commits/${pr.head.sha}/check-runs`);
     const comments = await ro.all(`/issues/${pr.number}/comments`);
     let d = await decideWithCarried(ro, { pr, owner, labels: (pr.labels ?? []).map((l) => l.name), files, checks, comments, codexOn: sw.codex, opusOn: sw.opus, codexLimitedUntil });
     let uiFiles = [];
     if (d.action === "merge") {
-      uiFiles = screenGateFiles(files, await mainJson(ro, "docs/impact-map.json"), !!(await ro.get(`/contents/scripts/screens/run.mjs?ref=main`, { allow404: true }).catch(() => null))?.sha);
+      const ui = await screenFilesOf(ro, files);
+      if (ui === null) d = { action: "wait", reason: "화면 파일을 바꿨는지 못 읽음 — 다음 실행에서 다시 봄" };
+      uiFiles = ui ?? [];
       if (uiFiles.length) {
         const c = await ro.get(`/commits/${pr.head.sha}`, { allow404: true }).catch(() => null);
         const events = await ro.all(`/issues/${pr.number}/events`).catch(() => []);

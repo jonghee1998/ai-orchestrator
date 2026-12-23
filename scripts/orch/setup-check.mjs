@@ -124,7 +124,7 @@ export function aptCacheGap({ ci, hasScreens }) {
   return !(/PW_APT_CACHE:\s*~\/\.orch-apt/.test(ci) && /path:\s*~\/\.orch-apt/.test(ci));
 }
 
-export function setupProblems({ repo, secrets = null, codex = true, entry = null, rules = null, missingTools = [], unlisted = [], deleteBranch = null, hiddenUploads = [], safari = [], aptCache = false }) {
+export function setupProblems({ repo, secrets = null, codex = true, entry = null, unlistedRepo = false, rules = null, missingTools = [], unlisted = [], deleteBranch = null, hiddenUploads = [], safari = [], aptCache = false }) {
   const out = [];
   const secretLink = `https://github.com/${repo}/settings/secrets/actions/new`;
   if (secrets?.claude === false) {
@@ -132,6 +132,9 @@ export function setupProblems({ repo, secrets = null, codex = true, entry = null
   }
   if (codex && secrets?.codexKey === false) {
     out.push(`Secret \`CODEX_AUTH_KEY\`가 없습니다. 없으면 Codex 대신 Opus가 검수합니다. 20자 이상 아무 문자열을 이름 \`CODEX_AUTH_KEY\`로 넣고(${secretLink}), codex-login을 한 번 실행해 주세요: https://github.com/${repo}/actions/workflows/codex-login.yml`);
+  }
+  if (unlistedRepo) {
+    out.push(`이 저장소가 허브 등록부(docs/projects.json)에 없습니다. 없으면 상황판·지킴이·건강검진에 안 잡히고, main 보호·필수 검사·공통 도구 점검도 못 합니다. PM이 허브 등록부에 올리면 됩니다(순서: 허브 docs/NEW_PROJECT.md 10번): https://github.com/${HUB}/blob/main/docs/projects.json`);
   }
   if (entry && rules) {
     const miss = [];
@@ -215,6 +218,8 @@ export async function checkSetup({ gh, repo, codex = true, env = process.env, lo
   let entry = null, rules = null, unsure = false, registry = null, missingTools = [], jobs = null, deleteBranch = null, deleteUnknown = false, hiddenUploads = [], safari = [], aptCache = false;
   try { registry = await loadRegistry(gh); entry = registryEntry(registry, repo); }
   catch (e) { unsure = true; log(`setup check: registry read failed: ${e.message}`); }
+  // 2.223.0: 등록 안 한 저장소는 아래 점검을 하나도 못 하는데 '문제 0개'로 답했다. 등록부를 읽었고 일부러 뺀 곳(excluded)도 아니면 그 사실을 알린다.
+  const unlistedRepo = !!registry?.projects?.length && !entry && !(registry.excluded ?? []).some((p) => String(p?.repo).toLowerCase() === String(repo).toLowerCase());
   if (entry) {
     try { rules = mergeClassic(readRules(await gh.get("/rules/branches/main")), await gh.get("/branches/main")); if (!rules) unsure = true; }
     catch (e) { unsure = true; log(`setup check: rules read failed: ${e.message}`); }
@@ -238,7 +243,7 @@ export async function checkSetup({ gh, repo, codex = true, env = process.env, lo
   }
   const unlisted = unlistedChecks({ entry, jobs, rules, gates: gateNames(registry) });
   // Secret 모름(예전 호출 파일)은 unsure로 치지 않는다 — 그 호출 파일로는 Secret 문제를 연 적도 없으니 닫는 데 걸림이 아니다.
-  const problems = setupProblems({ repo, secrets, codex, entry, rules, missingTools, unlisted, deleteBranch, hiddenUploads, safari, aptCache });
+  const problems = setupProblems({ repo, secrets, codex, entry, unlistedRepo, rules, missingTools, unlisted, deleteBranch, hiddenUploads, safari, aptCache });
   let open;
   try { open = (await gh.get(`/issues?labels=${encodeURIComponent(SETUP_LABEL)}&state=open&per_page=10`)) ?? []; }
   catch (e) {
