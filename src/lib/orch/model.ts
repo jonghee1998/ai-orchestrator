@@ -34,7 +34,16 @@ export interface RunStep {
   paths?: string[] | null;
 }
 
+/** One side-by-side step (engine lanes entry). */
+export interface RunLane { step: number; status: "implementing" | "reviewing" | "fixing"; retries: number; held: string | null }
+const LANE_STATUSES = ["implementing", "reviewing", "fixing"];
+export const LANES_ERROR = "동시 진행 스텝을 읽지 못함";
+
 export interface OrchRun {
+  /** Lanes of a side-by-side run (step ascending); null when none or unreadable (see lanesError). Optional for test builders. */
+  lanes?: RunLane[] | null;
+  /** '동시 진행 스텝을 읽지 못함' when the marker's lanes are malformed; null otherwise. */
+  lanesError?: string | null;
   steps: RunStep[];
   repo: string;
   number: number;
@@ -148,7 +157,26 @@ export function parseRun(repo: string, issue: IssueLike): OrchRun | null {
       .map((c) => ({ text: c.slice(0, 200), done: state === "passed" }));
     runSteps.push({ id, title: (str(s.title) ?? `스텝 ${id}`).slice(0, 200), state, checks, model: str(s.model), task: typeof s.task === "string" ? s.task : null, ...(Array.isArray(s.paths) ? { paths: s.paths.filter((x: unknown): x is string => typeof x === "string").slice(0, 50) } : {}) });
   }
-  const held = str(obj(st?.held)?.reason);
+  // 레인 목록: 일하는 상태(구현·검수·수정)일 때만 읽는다. 칸 하나라도 깨지면 일부만 고르지 않고 오류로 둔다.
+  let runLanes: RunLane[] | null = null;
+  let lanesError: string | null = null;
+  if (LANE_STATUSES.includes(status) && st && st.lanes != null) {
+    const raw = obj(st.lanes);
+    if (!raw) lanesError = LANES_ERROR;
+    else if (Object.keys(raw).length) {
+      const list: RunLane[] = [];
+      for (const [key, value] of Object.entries(raw)) {
+        const id = /^[1-9]\d*$/.test(key) ? Number(key) : null;
+        const v = obj(value);
+        const ls = v ? str(v.status) : null;
+        if (id === null || !runSteps.some((s) => s.id === id) || !v || !ls || !LANE_STATUSES.includes(ls)) { list.length = 0; break; }
+        list.push({ step: id, status: ls as RunLane["status"], retries: num(v.retries) ?? 0, held: str(obj(v.held)?.reason) });
+      }
+      if (list.length === Object.keys(raw).length) runLanes = list.sort((a, b) => a.step - b.step);
+      else lanesError = LANES_ERROR;
+    }
+  }
+  const held = runLanes ? (runLanes.every((l) => l.held) ? runLanes[0].held : null) : str(obj(st?.held)?.reason);
   const reason = status === "blocked" ? str(st?.reason) : null;
   const finalPr = num(st?.finalPr);
   const pr = num(st?.pr);
@@ -181,12 +209,23 @@ export function parseRun(repo: string, issue: IssueLike): OrchRun | null {
     maxRetries: maxRetriesOf(plan.max_retries),
     planModel: str(plan.model),
     held,
+    lanes: runLanes,
+    lanesError,
     reason,
     updatedAt: str(st?.updatedAt),
     needsUser,
     next,
     phase: phaseOf(plan.phase),
   };
+}
+
+/** 'Step 2 대기 · 이유' for lanes waiting while others work (joined by ' / '); null when no lanes, none held, or all held. */
+export function heldLaneText(r: Pick<OrchRun, "lanes">): string | null {
+  const lanes = r.lanes;
+  if (!lanes?.length) return null;
+  const held = lanes.filter((l) => l.held);
+  if (!held.length || held.length === lanes.length) return null;
+  return held.map((l) => `Step ${l.step} 대기 · ${l.held}`).join(" / ");
 }
 
 // ---------------------------------------------------------------- switches
