@@ -6139,11 +6139,21 @@ test("2.237.0 [경로] 사람이 쓴 계획의 수정 실행이 두 시간도 �
     // 수정까지 끝나고 시작 라벨만 못 붙은 계획: 그 뒤 보통 댓글이 달려도 순찰이 orch:go를 붙임
     db.comments[n] = db.comments[n].slice(0, 1); db.addComment(n, `${R.PM_REVISE_MARK} round:1\n\n_마지막 라운드라 다시 감사하지 않고 바로 시작합니다(\`orch:go\`)._\n${R.startHashMark(planHash(C.parsePlan(body).plan))}`, OWNER); db.addComment(n, "왜 안 시작하지?", OWNER); issue.updated_at = t;
     await fire("schedule", {}); assert.ok(labels(n).includes("orch:go") || labels(n).includes("orch:run"), labels(n).join());
-    // 그 뒤 orch:go가 붙었다가 떼어진 계획(소유자가 세움·엔진이 거절)·본문에 진행 상태가 있는 계획·이벤트를 못 읽은 때에는 안 붙임
-    const held = async (set) => { issue.labels = []; issue.body = body; db.events = {}; db.outage = null; issue.updated_at = t; await set(); await fire("schedule", {}); db.outage = null; return labels(n); };
-    assert.deepEqual(await held(() => { db.events[n] = [{ event: "labeled", label: { name: "orch:go" }, actor: { login: OWNER.login }, created_at: new Date().toISOString() }]; }), []);
-    for (const status of ["implementing", "blocked", "awaiting_merge"]) assert.deepEqual(await held(() => { issue.body = C.composeBody(body, C.parsePlan(body).plan, { v: 1, issue: n, status, step: 1, updatedAt: new Date(Date.now() - 2 * 86400000).toISOString() }); }), [], status);
-    assert.deepEqual(await held(() => { db.outage = { method: "GET", path: new RegExp(`/issues/${n}/events`), left: 99 }; }), []); assert.deepEqual(await held(() => {}), ["orch:go"]);
+    // 한 번이라도 orch:go가 붙었던 사람 계획(소유자가 떼어 세움·엔진이 거절)·진행 상태가 있는 계획·이벤트를 못 읽은 때: 시작·수정·감사·알림 어느 것도 안 함
+    const audit = (verdict, hash) => ({ user: { login: "github-actions[bot]", id: 41898282, type: "Bot" }, created_at: at, body: `<!-- orch-plan-review:v1 ${JSON.stringify({ round: 1, hash, verdict, reviewer: "claude", findings: [] })} -->` }), h = planHash(C.parsePlan(body).plan), failed = (wf) => ({ display_title: `${wf} #${n}`, status: "completed", conclusion: "failure", created_at: at });
+    const note = db.comments[n][1], paths = { start: [[audit("REVISE", h), note], "plan-revise"], lastRound: [[audit("REVISE", "old"), audit("REVISE", "old"), { ...audit("REVISE", "old"), body: audit("REVISE", "old").body.replace('"round":1', '"round":3') }, { ...note, body: note.body.replace("round:1", "round:3") }], "plan-revise"], ok: [[audit("OK", h)], "plan-review"], revise: [[audit("REVISE", h)], "plan-revise"], edited: [[audit("OK", "old")], "plan-review"] };
+    const look = async (cs, wf, set = () => {}, b = body) => {
+      issue.state = "open"; issue.labels = []; issue.body = b; db.events = {}; db.comments[n] = [...cs]; db.planRuns = [failed(wf)]; issue.updated_at = t; set();
+      const r0 = db.planRevises?.length ?? 0, v0 = db.planReviews?.length ?? 0; await fire("schedule", {}); db.outage = null; return [labels(n).join(), db.planRevises.length - r0, (db.planReviews?.length ?? 0) - v0, db.comments[n].length - cs.length, issue.state];
+    };
+    const goEvent = () => { db.events[n] = [{ event: "labeled", label: { name: "orch:go" }, actor: { login: OWNER.login }, created_at: new Date().toISOString() }, { event: "unlabeled", label: { name: "orch:go" } }]; }, noEvents = () => { db.outage = { method: "GET", path: new RegExp(`/issues/${n}/events`), left: 99 }; };
+    const nothing = ["", 0, 0, 0, "open"], act = { start: ["orch:go", 0, 0, 1, "open"], lastRound: ["orch:go", 0, 0, 1, "open"], ok: ["orch:go", 0, 0, 1, "open"], revise: ["", 1, 0, 1, "open"], edited: ["", 0, 1, 1, "open"] };
+    for (const [k, [cs, wf]] of Object.entries(paths)) {
+      assert.deepEqual(await look(cs, wf), act[k], k); assert.deepEqual(await look(cs, wf, goEvent), nothing, `${k}: orch:go가 붙은 적 있음`); assert.deepEqual(await look(cs, wf, noEvents), nothing, `${k}: 이벤트 못 읽음`);
+      for (const status of ["implementing", "blocked", "awaiting_merge"]) assert.deepEqual(await look(cs, wf, () => {}, C.composeBody(body, C.parsePlan(body).plan, { v: 1, issue: n, status, step: 1, updatedAt: new Date(Date.now() - 2 * 86400000).toISOString() })), nothing, `${k}: ${status}`);
+    }
+    // 엔진이 쓴 계획: 시작 대기로 보이는데 이벤트를 못 읽으면 닫지 않음, 읽으면 시작
+    const auto = `${AUTO_PLAN}\n${body}`; for (const m of [30, 200]) for (const k of ["start", "lastRound"]) { const back = () => { issue.updated_at = new Date(Date.now() - m * 60000).toISOString(); }; assert.deepEqual(await look(...paths[k], () => { back(); noEvents(); }, auto), nothing, `${k} ${m}`); assert.equal((await look(...paths[k], back, auto))[0], "orch:go", `${k} ${m}`); }
     issue.state = "closed"; db.planRuns = [];
   });
 });
