@@ -2408,14 +2408,15 @@ async function stalePlans() {
     // 2.156.0: 120분 전이면 마지막 감사·수정 실행이 실패·건너뜀인지 실행 목록에서 본다(그때만 읽음). 못 읽으면 120분 규칙대로.
     const runs = R.minutesSince(issue.updated_at) < R.TIMERS.planIdleMin || !R.engineWritten(issue, AUTO_PLAN_MARK)
       ? await planRuns(issue).catch((e) => (log(`G7 #${issue.number}: plan run list read failed: ${e.message}`), [])) : [];
+    const quick = (mark) => (R.engineWritten(issue, AUTO_PLAN_MARK) ? R.quickRetries(comments, OWNER, Date.now(), mark) : R.quickSinceReview(comments, OWNER, mark));
     const a = R.stalePlan({
       auto: SW().auto, issue, owner: OWNER, autoMark: AUTO_PLAN_MARK, reviews,
       retries: R.staleRetries(comments, OWNER),   // G7 댓글은 소유자 토큰(gh())으로 단다
       hash: plan ? planHash(plan) : null,
       next: last && ["OK", "REVISE"].includes(last.verdict) ? autoNext({ review: last, round: last.round, auto: true, plan }) : null,   // 실패한 감사(ERROR)는 판정이 아님 — plan-review 실행처럼 next 없음
       roundsLeft: reviews.length < MAX_ROUNDS && !(last && plan && reviews.length >= capAfter(plan, last)),
-      reviseFailed: !!last && R.reviseNoted(comments, OWNER, last.round),
-      runs, quick: R.quickRetries(comments, OWNER), quickCapNoted: R.quickRetries(comments, OWNER, Date.now(), R.PLAN_QUICK_CAP_MARK) > 0,
+      reviseFailed: !!last && R.reviseNoted(comments, OWNER, last.round), reviseStart: !!last && R.reviseStarts(comments, OWNER, last.round),
+      runs, quick: quick(R.PLAN_QUICK_MARK), quickCapNoted: quick(R.PLAN_QUICK_CAP_MARK) > 0,
       gated: !!C.gateReason(SW()),
     });
     if (!a) continue;

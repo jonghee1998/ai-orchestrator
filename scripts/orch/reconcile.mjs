@@ -395,29 +395,41 @@ export function quickRetries(comments, trusted, nowMs = Date.now(), mark = PLAN_
     && !(Number.isFinite(Date.parse(c.created_at)) && minutesSince(c.created_at, nowMs) >= TIMERS.planQuickWindowMin)).length;
 }
 
-export function stalePlan({ auto, issue, owner, autoMark, reviews = [], retries = 0, hash = null, next = null, roundsLeft = true, reviseFailed = false, runs = [], quick = 0, quickCapNoted = false, gated = false, nowMs = Date.now() }) {
+/**
+ * 2.237.0: 사람 계획의 빠른 다시 부르기 수 — 하루 창이 아니라 마지막 감사 뒤에 단 표시를 모두 센다. 순찰의 댓글이 updated_at을 새로 고쳐 '하루 지나면 그만'이
+ * 오지 않으므로, 창으로 세면 날마다 3번씩 끝없이 부른다(사람 계획은 닫지 않음). 새 감사가 나오면 다시 0부터.
+ */
+export function quickSinceReview(comments, trusted, mark = PLAN_QUICK_MARK) {
+  if (!trusted) return PLAN_QUICK_MAX;
+  const list = comments ?? [], at = list.findLastIndex((c) => c?.user?.type === "Bot" && String(c.body ?? "").startsWith("<!-- orch-plan-review:v1"));
+  return list.slice(at + 1).filter((c) => c?.user?.login === trusted && String(c.body ?? "").startsWith(mark)).length;
+}
+
+export function stalePlan({ auto, issue, owner, autoMark, reviews = [], retries = 0, hash = null, next = null, roundsLeft = true, reviseFailed = false, reviseStart = false, runs = [], quick = 0, quickCapNoted = false, gated = false, nowMs = Date.now() }) {
   const idle = planIdle({ auto, issue, owner, autoMark, nowMs });
   if (idle === null) return null;
   // 2.82.1: PM 자동 수정이 이 라운드 지적으로 고친 계획을 쓰지 못했으면(예: 목표가 바뀌어 거절) plan-revise는 '이미 반영함'으로
   // 건너뛰므로, 2시간씩 두 번 다시 불러도 아무 일도 없다(PD #183: 15:23부터 8시간, 허브 #508: 4.5시간 plan-next를 막음). 바로 닫는다.
   const lastR = reviews.at(-1), own = engineWritten(issue, autoMark);
-  if (own && reviseFailed && hash && lastR?.hash === hash && lastR.verdict === "REVISE" && idle >= TIMERS.planReviseFailMin) {
+  // 2.237.0: 수정까지 끝나 '바로 시작합니다'라고 적었는데 시작 라벨을 못 붙이고 실패한 실행 — 다시 고치거나 닫지 않고 시작만 이어 준다.
+  const toStart = reviseStart && planRunMissed(runs, issue.number, "go").missed && planRunMissed(runs, issue.number, "go").workflow === "plan-revise";
+  if (own && !toStart && reviseFailed && hash && lastR?.hash === hash && lastR.verdict === "REVISE" && idle >= TIMERS.planReviseFailMin) {
     return { act: "close", reason: "PM 자동 수정이 감사 지적으로 고친 계획을 쓰지 못함(다시 불러도 같은 결과)" };
   }
   // 2.237.0: 사람·PM 대화가 쓴 계획도 자동 모드면 감사 뒤 저절로 고치고 시작한다 — 그 실행이 실패하면 똑같이 다시 부른다(12-24 허브 #965: 수정 실행이
   // GitHub 한도로 실패해 26분 멈춤. 전에는 끝까지 아무도 안 부름). 닫기·120분 규칙은 없음, 하루가 지나면 사람이 놓아 둔 것으로 본다.
-  if (!own && (idle >= TIMERS.planStaleMin || (reviseFailed && lastR?.hash === hash))) return null;   // 고친 계획을 쓰지 못한 것은 다시 불러도 같은 결과(이유 글이 이미 달림)
+  if (!own && (idle >= TIMERS.planStaleMin || (!toStart && reviseFailed && lastR?.hash === hash))) return null;   // 고친 계획을 쓰지 못한 것은 다시 불러도 같은 결과(이유 글이 이미 달림)
   if (idle < TIMERS.planIdleMin || !own) {
     // 2.156.0: 마지막 감사·수정 실행이 실패·건너뜀이면 120분을 기다리지 않는다(스텝 '작업 준비 실패 → 잠깐 뒤 다시 맡김'과 같은 규칙).
     // 닫기는 앞당기지 않는다(120분 규칙 그대로). 잠금·일시정지 중(gated)이면 다시 불러도 또 건너뛰므로 풀린 뒤에 부른다.
     if (gated || !(idle >= TIMERS.planRunFailMin) || retries >= PLAN_RETRY_MAX) return null;
-    const a = planAct({ reviews, hash, next, roundsLeft });
+    const a = toStart ? { act: "go", reason: "계획 수정까지 끝났는데 시작하지 않음" } : planAct({ reviews, hash, next, roundsLeft });
     if (a.act === "close") return null;
     const m = planRunMissed(runs, issue.number, a.act);
     if (!m.missed) return null;
     const why = `마지막 ${m.workflow} 실행이 ${m.why}`;
     if (quick >= PLAN_QUICK_MAX) {
-      return quickCapNoted ? null : { act: "quickCap", reason: `${why} — 빠른 다시 부르기를 하루 ${PLAN_QUICK_MAX}번 다 써서 ${own ? `${TIMERS.planIdleMin}분 규칙으로 봄` : "더 부르지 않음"}` };
+      return quickCapNoted ? null : { act: "quickCap", reason: `${why} — 빠른 다시 부르기를 ${own ? `하루 ${PLAN_QUICK_MAX}번 다 써서 ${TIMERS.planIdleMin}분 규칙으로 봄` : `이번 감사에서 ${PLAN_QUICK_MAX}번 다 써서 더 부르지 않음`}` };
     }
     return { ...a, quick: quick + 1, reason: `${a.reason}(${why})` };
   }
@@ -446,10 +458,17 @@ export const PM_REVISE_MARK = "<!-- orch:pm-auto -->";
 export function reviseNoted(comments, owner, round) {
   return reviseNote(comments, owner, round) != null;
 }
+/** 2.237.0: 그 라운드의 수정 댓글이 '바로 시작합니다'라고 끝났나(plan-revise.noteComment의 끝 안내). */
+export function reviseStarts(comments, owner, round) {
+  return /^_.*바로 시작합니다\(`orch:go`\)\._$/.test(String(reviseComment(comments, owner, round)?.body ?? "").trimEnd().split("\n").at(-1));
+}
+function reviseComment(comments, owner, round) {
+  if (!owner || !Number.isInteger(round)) return null;
+  return (comments ?? []).findLast((x) => x?.user?.login === owner && String(x.body ?? "").split("\n")[0].trim() === `${PM_REVISE_MARK} round:${round}`) ?? null;
+}
 /** 2.200.0: 그 라운드 지적을 어떻게 반영했는지 적은 소유자 댓글 본문(표식·제목·끝 안내 뺌). 없으면 null. 여러 개면 마지막. */
 export function reviseNote(comments, owner, round) {
-  if (!owner || !Number.isInteger(round)) return null;
-  const c = (comments ?? []).findLast((x) => x?.user?.login === owner && String(x.body ?? "").split("\n")[0].trim() === `${PM_REVISE_MARK} round:${round}`);
+  const c = reviseComment(comments, owner, round);
   if (!c) return null;
   return String(c.body).split("\n").slice(1).filter((l) => !/^### 🤖 PM 자동 반영|^_.*_$/.test(l.trim())).join("\n").trim();
 }
