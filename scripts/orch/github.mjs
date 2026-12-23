@@ -38,18 +38,20 @@ export const RATE_LIMIT_RETRIES = 2;
 /**
  * 2.218.0: 이 실행이 GitHub API를 몇 번 불렀고 몫이 얼마나 남았는지 끝날 때 한 줄로 남긴다. 12-23 21:12 BOT_PAT의 시간당 5000번이 차
  * 카나리가 403으로 멈췄는데, 어느 작업이 많이 부르는지 기록이 없어 찾을 수 없었다. 값은 응답 머리글의 숫자만 — 토큰·주소는 남기지 않는다.
- * 몫은 토큰 종류마다 따로라 한도 크기(5000 = BOT_PAT, 1000 = 저장소 GITHUB_TOKEN)와 종류(core·graphql)로 나눈다.
+ * 몫은 토큰 종류마다 따로라 한도 크기와 종류(core·graphql)로 나누고, 저장소 GITHUB_TOKEN으로 부른 것은 (저장소)를 붙인다
+ * (2.240.0 — 둘 다 한도가 5000이라 한 줄에 섞여 어느 몫이 줄었는지 알 수 없었다). 어느 토큰인지는 tokenWho 한 곳이 토큰 앞 글자로 정한다.
  */
+export const tokenWho = (token) => (!token ? "토큰 없음" : /^ghs_/.test(String(token)) ? "저장소" : null);   // ghs_ = 앱 설치 토큰(워크플로의 GITHUB_TOKEN)
 export function apiCounter() {
   const rows = new Map(), kinds = new Map();
   let same = 0;   // 2.224.0: 304(바뀐 것 없음) — 부른 횟수에는 세지만 몫은 쓰지 않음
   return {
-    add(headers, status, what = null) {
+    add(headers, status, what = null, who = null) {
       if (what && status !== 304) kinds.set(what, (kinds.get(what) ?? 0) + 1);
       if (status === 304) same++;
       const num = (k) => { const v = headers?.get?.(k); return v != null && /^\d+$/.test(v) ? Number(v) : null; };
       const limit = num("x-ratelimit-limit"), kind = /^[a-z_]{1,30}$/.test(headers?.get?.("x-ratelimit-resource") ?? "") ? headers.get("x-ratelimit-resource") : "core";
-      const key = `${kind}/${limit ?? "?"}`;
+      const key = `${kind}/${limit ?? "?"}${who ? `(${who})` : ""}`;
       const r = rows.get(key) ?? { calls: 0, remaining: null };
       r.calls++;
       r.remaining = num("x-ratelimit-remaining") ?? r.remaining;
@@ -74,8 +76,8 @@ export function apiKind(method, url) {
   return `${/^[A-Z]{3,7}$/.test(method) ? method : "?"} /${segs.join("/")}`;
 }
 const COUNTER = apiCounter();
-/** client를 거치지 않고 GitHub API를 직접 부르는 곳도 받은 응답을 여기 넘겨 같이 센다. 응답을 그대로 돌려준다. */
-export const countApi = (res) => { COUNTER.add(res?.headers); return res; };
+/** client를 거치지 않고 GitHub API를 직접 부르는 곳도 쓴 토큰과 받은 응답을 여기 넘겨 같이 센다. 응답을 그대로 돌려준다. */
+export const countApi = (token, res, counter = COUNTER) => { counter.add(res?.headers, undefined, null, tokenWho(token)); return res; };
 // 시험 실행에서는 조용히(가짜 응답이라 뜻이 없음)
 if (!process.env.NODE_TEST_CONTEXT) process.once("exit", () => { const l = COUNTER.line(); if (l) console.error(l); });   // stderr: 출력을 $(node …)로 받아 쓰는 단계에 섞이지 않게
 
@@ -97,26 +99,45 @@ export function etagStore(max = ETAG_MAX) {
 const ETAGS = etagStore();
 const parsed = ({ text, json }) => (json ? JSON.parse(text) : text);
 
-export function client(token, repo, { sleepFn = sleep, counter = COUNTER, etags = ETAGS } = {}) {
+/**
+ * 2.240.0: 읽기는 저장소 GITHUB_TOKEN(readToken)으로 — 저장소마다 따로 있는 몫이라, 사용자 토큰(BOT_PAT)의 한 시간 5000번을 쓰지 않는다.
+ * 그 5000번은 모든 저장소의 엔진과 상황판, PM 대화가 같이 써서 12-23~24에 세 번 다 찼고, 찰 때마다 계획이 19분 안팎 멈췄다.
+ *  - 쓰기·graphql은 지금처럼 사용자 토큰(그래야 CI·Codex가 깬다). 잠금(orch-lock) 읽기도 — 겹쳐 잡지 않으려면 쓴 쪽과 같은 눈으로 봐야 한다.
+ *  - Issue 본문·라벨(/issues, /issues/N)도 사용자 토큰: 계획의 상태가 여기 있고, 다른 실행이 방금 취소·멈춤·끝으로 바꿨는지 잠금 없이 보고 바로 쓰는 자리가 많다
+ *    (main.mjs save·finishRun). 이 실행이 쓴 때만 아는 아래 10초 규칙으로는 못 지킨다. 저장소 토큰으로 옮기는 것은 나머지(PR·검사·댓글·파일·실행 목록)다.
+ *  - 이 실행이 방금 쓴 것을 바로 다시 읽을 때(OWN_READ_MS) 옛 값을 볼 수 있어, 쓴 뒤 잠깐은 쓴 토큰으로 읽는다. 쓰기가 연결 오류로 끝나도 실제로는 됐을 수 있어 부르기 전에 적는다.
+ *  - 잠금을 잡은 것도 쓰기로 센다. 앞서 잠금을 쥔 다른 실행이 방금 쓴 것을 이어받아 읽는 자리라, 잡은 뒤 잠깐은 쓴 토큰으로 읽어야 한다.
+ *  - 권한이 없거나 저장소 몫이 찼거나(401·403·429) '없음'(404)이면 그 자리에서 사용자 토큰으로 다시 읽는다. 권한 때문에 안 보이는 것을 없는 것으로 치지 않는다.
+ */
+export const OWN_READ_MS = 10_000;
+const OWN_PATH = /\/git\/(?:ref|refs|matching-refs)\/orch-lock|\/git\/commits(?:$|[/?])|\/issues(?:\/\d+)?(?:$|\?)/;
+const WROTE = new Map();   // 저장소 → 이 프로세스가 마지막으로 쓴 때
+
+export function client(token, repo, { sleepFn = sleep, counter = COUNTER, etags = ETAGS, readToken = null, wrote = WROTE, now = Date.now } = {}) {
   if (!token) throw new Error("GitHub token is missing");
+  const splitReads = !!readToken && readToken !== token;
 
   // 2.23.2: GitHub이 PAT 응답마다 붙이는 만료 시각(github-authentication-token-expiration). 없으면(만료 없음·앱 토큰) null.
   let expiry = null;
   // 2.235.0: quota = 마지막 응답이 알려 준 이 토큰의 남은 시간당 몫(core, 모르면 null). quotaLow = 그동안 본 가장 작은 값(부른 쪽이 Infinity로 되돌림).
   // 아래 req는 몫이 다 차면 안에서 기다렸다 다시 부르므로, 밖에서는 마지막 값만으로 다 찼던 것을 알 수 없다.
   let quota = null, quotaLow = Infinity;
-  async function req(method, path, body, { allow404 = false, retry = RETRYABLE.has(method) } = {}) {
+  async function req(method, path, body, { allow404 = false, retry = RETRYABLE.has(method), own = false } = {}) {
     const url = path.startsWith("http") ? path : path.startsWith("/repos/") || path === "/graphql" ? `${API}${path}` : `${API}/repos/${repo}${path}`;
     const RETRY_WAITS = retryWaits();
     let rateWaits = 0;
-    const key = method === "GET" ? `${token}\n${url}` : null, seen = key ? etags.get(key) : null;
+    let viaRead = splitReads && method === "GET" && !own && url.startsWith(`${API}/repos/${repo}/`) && !OWN_PATH.test(url) && now() - (wrote.get(repo) ?? -Infinity) >= OWN_READ_MS;
     for (let attempt = 0; ; attempt++) {
+      const tok = viaRead ? readToken : token;
+      const key = method === "GET" ? `${tok}\n${url}` : null, seen = key ? etags.get(key) : null;
+      const mark = () => { if (splitReads && method !== "GET") wrote.set(repo, now()); };
       let res;
+      mark();
       try {
         res = await fetch(url, {
           method,
           headers: {
-            Authorization: `Bearer ${token}`,
+            Authorization: `Bearer ${tok}`,
             Accept: "application/vnd.github+json",
             "X-GitHub-Api-Version": "2022-11-28",
             ...(body ? { "Content-Type": "application/json" } : {}),
@@ -125,15 +146,18 @@ export function client(token, repo, { sleepFn = sleep, counter = COUNTER, etags 
           body: body ? JSON.stringify(body) : undefined,
         });
       } catch (e) {
+        mark();
         // Network error (reset, DNS, timeout): same retry rule as a 5xx.
         if (retry && attempt < RETRY_WAITS.length) { await sleepFn(RETRY_WAITS[attempt]); continue; }
         throw e;
       }
-      counter.add(res.headers, res.status, apiKind(method, url));
+      mark();
+      counter.add(res.headers, res.status, apiKind(method, url), viaRead ? "저장소" : tokenWho(tok));
       const exp = res.headers?.get?.("github-authentication-token-expiration");
       if (exp) expiry = exp;
       const left = res.headers?.get?.("x-ratelimit-remaining");
-      if (/^\d+$/.test(left ?? "") && (res.headers.get("x-ratelimit-resource") ?? "core") === "core") quotaLow = Math.min(quotaLow, quota = Number(left));
+      if (/^\d+$/.test(left ?? "") && (res.headers.get("x-ratelimit-resource") ?? "core") === "core" && !viaRead) quotaLow = Math.min(quotaLow, quota = Number(left));
+      if (viaRead && [401, 403, 404, 429].includes(res.status)) { viaRead = false; attempt--; continue; }   // 저장소 토큰으로 못 읽음 → 사용자 토큰으로 처음부터
       if (res.status === 304 && seen) return parsed(seen);
       if (res.status === 404 && allow404) return null;
       if (res.ok) {

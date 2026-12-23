@@ -412,7 +412,7 @@ export function appLinkCheck(proj, homepage) {
 async function homepageOf(repo) {
   try {
     const headers = { accept: "application/vnd.github+json", ...(process.env.GITHUB_TOKEN ? { authorization: `Bearer ${process.env.GITHUB_TOKEN}` } : {}) };
-    const r = countApi(await fetch(`https://api.github.com/repos/${repo}`, { headers }));
+    const r = countApi(process.env.GITHUB_TOKEN, await fetch(`https://api.github.com/repos/${repo}`, { headers }));
     if (!r.ok) return undefined;
     const j = await r.json();
     return j?.homepage ?? null;

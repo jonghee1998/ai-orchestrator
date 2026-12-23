@@ -29,9 +29,9 @@ function labelHand(env, fetchFn) {
   if (!env.BOT_PAT || !env.GITHUB_REPOSITORY) return null;
   const headers = { Accept: "application/vnd.github+json", "User-Agent": "orch-weekly-lock", Authorization: `Bearer ${env.BOT_PAT}`, "Content-Type": "application/json" };
   const base = `${API}/repos/${env.GITHUB_REPOSITORY}/labels`;
-  const send = async (method, url, body) => countApi(await fetchFn(url, { method, headers, body: JSON.stringify(body) }));
+  const send = async (method, url, body) => countApi(env.BOT_PAT, await fetchFn(url, { method, headers, body: JSON.stringify(body) }));
   return {
-    read: async (name) => countApi(await fetchFn(`${base}/${encodeURIComponent(name)}`, { method: "GET", headers })),
+    read: async (name) => countApi(env.BOT_PAT, await fetchFn(`${base}/${encodeURIComponent(name)}`, { method: "GET", headers })),
     /** 설명을 바꾸고, 라벨이 없으면 만든다. */
     async write(name, description) {
       const res = await send("PATCH", `${base}/${encodeURIComponent(name)}`, { description });

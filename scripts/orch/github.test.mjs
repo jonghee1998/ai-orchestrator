@@ -1,9 +1,10 @@
 import "./test-env.mjs";   // 2.186.0: node --test로 이 파일만 돌려도 바깥 ORCH_* 값(엔진 러너가 넣음)을 지우고 시작 — npm test의 --import와 같음
 import test from "node:test";
 import assert from "node:assert/strict";
+import fs from "node:fs";
 
 process.env.ORCH_RETRY_WAITS_MS = "0,0,0";
-const { client, RETRYABLE, rateLimitWaitMs, apiCounter, apiKind, etagStore, ETAG_MAX_CHARS } = await import("./github.mjs");
+const { client, RETRYABLE, rateLimitWaitMs, apiCounter, apiKind, etagStore, ETAG_MAX_CHARS, OWN_READ_MS, tokenWho, countApi } = await import("./github.mjs");
 
 function fakeFetch(statuses) {
   const calls = [];
@@ -205,7 +206,7 @@ test("2.218.0 [재발 방지] GitHub API를 직접 fetch하는 곳은 호출마�
     for (const m of s.matchAll(/\bfetch(?:Fn|Impl)?\((?=[^)\s])/g)) {
       const line = s.slice(s.lastIndexOf("\n", m.index) + 1, s.indexOf("\n", m.index));
       if (NOT_GITHUB.test(line) || /^\s*(\/\/|\*)/.test(line)) continue;
-      if (s.slice(0, m.index).endsWith("countApi(await ")) counted++; else missed.push(`${f}: ${line.trim().slice(0, 120)}`);
+      if (/countApi\([\w.]+, await $/.test(s.slice(0, m.index))) counted++; else missed.push(`${f}: ${line.trim().slice(0, 120)}`);
     }
   }
   assert.deepEqual(missed, []);
@@ -319,4 +320,125 @@ test("2.235.0 [경로]·[경계] 많이 부른 주소는 여섯 번째부터 적
     for (let i = 0; i < n; i++) await gh.get("/issues/7");
     assert.equal(/많이 부른 것: GET \/issues\/N 6번$/.test(counter.line()), want, String(n));
   }
+});
+
+// ---- 2.240.0 읽기는 저장소 토큰으로
+function splitClient(db, o = {}) {
+  let t = 1_000_000;
+  const calls = etagGitHub(db), wrote = new Map(), counter = apiCounter(), etags = etagStore();
+  const gh = (x = {}) => client("pat", "o/r", { readToken: "ro", counter, etags, wrote, now: () => t, sleepFn: async () => {}, ...o, ...x });   // 엔진은 부를 때마다 새 client를 만든다
+  return { gh, calls, counter, who: () => calls.splice(0).map((c) => `${c.auth.slice(7)} ${c.method} ${c.p.replace("/repos/o/r", "")}`), pass: (ms) => { t += ms; } };
+}
+const j = (body, etag) => ({ body: JSON.stringify(body), etag });
+
+test("2.240.0 [경로]·[순서] 읽기는 저장소 토큰, 쓰기·graphql·잠금·다른 저장소는 사용자 토큰, 쓴 뒤 10초는 읽기도 사용자 토큰", async () => {
+  const P = "/repos/o/r", LOCK = "/git/ref/orch-lock/a";
+  const { gh, who, pass, counter } = splitClient({ [`${P}/pulls/1`]: j({ n: 1 }), [`${P}/x`]: j([1]), [`${P}${LOCK}`]: j({}), [`${P}/git/commits/abc`]: j({}), [`${P}/git/commits`]: j({}), [`${P}/git/refs/orch-lock/a`]: j({}), "/repos/o/other/pulls/1": j({}), "/graphql": j({ data: {} }) });
+  await gh().get("/pulls/1"); await gh().all("/x"); await gh().get("/pulls/1", { own: true }); await gh().get("/repos/o/other/pulls/1"); await gh().graphql("q");
+  assert.deepEqual(who(), ["ro GET /pulls/1", "ro GET /x", "pat GET /pulls/1", "pat GET /repos/o/other/pulls/1", "pat POST /graphql"]);
+  pass(OWN_READ_MS);
+  // 잠금은 읽기도 쓰기도 사용자 토큰. 읽기만 한 것은 다른 읽기를 돌려세우지 않고, 잡은 것은 쓰기와 같다
+  await gh().get(LOCK); await gh().get("/git/commits/abc"); await gh().get("/pulls/1"); await gh().post("/git/commits", {}); await gh().patch("/git/refs/orch-lock/a", {}); await gh().get("/pulls/1"); pass(OWN_READ_MS); await gh().get("/pulls/1");
+  assert.deepEqual(who(), [`pat GET ${LOCK}`, "pat GET /git/commits/abc", "ro GET /pulls/1", "pat POST /git/commits", "pat PATCH /git/refs/orch-lock/a", "pat GET /pulls/1", "ro GET /pulls/1"]);
+  // 쓴 뒤 잠깐은 새 client도 쓴 토큰으로 읽는다
+  await gh().patch("/pulls/1", { body: "b" }); await gh().get("/pulls/1"); pass(OWN_READ_MS - 1); await gh().get("/x"); pass(1); await gh().get("/x");
+  assert.deepEqual(who(), ["pat PATCH /pulls/1", "pat GET /pulls/1", "pat GET /x", "ro GET /x"]);
+  assert.match(counter.line(), /core\/5000\(저장소\): 5번, 남은 몫 9/);
+});
+
+test("2.240.0 [실패]·[없음] 저장소 토큰이 못 읽거나(401·403·몫 다 참·429) '없음'(404)이면 사용자 토큰으로 다시 읽고, 그 답을 믿는다", async () => {
+  const P = "/repos/o/r/pulls/1", h = { "content-type": "application/json", "x-ratelimit-limit": "5000" };
+  for (const [status, extra] of [[401, {}], [403, {}], [403, { "x-ratelimit-remaining": "0", "x-ratelimit-reset": String(Math.floor(Date.now() / 1000) + 3000) }], [404, {}], [429, {}]]) {
+    const { gh, who, calls } = splitClient({ [P]: () => (calls.at(-1).auth === "Bearer ro" ? new Response("{}", { status, headers: { ...h, ...extra } }) : new Response('{"n":1}', { status: 200, headers: { ...h, "x-ratelimit-remaining": "77" } })) });
+    const c = gh();
+    assert.deepEqual(await c.get("/pulls/1", { allow404: true }), { n: 1 }, String(status));
+    assert.deepEqual(who(), ["ro GET /pulls/1", "pat GET /pulls/1"]);
+    assert.deepEqual([c.quota, c.quotaLow], [77, 77], "남은 몫은 사용자 토큰 것만");
+  }
+  const none = splitClient({});
+  assert.equal(await none.gh().get("/pulls/1", { allow404: true }), null);
+  await assert.rejects(none.gh().get("/pulls/1"), /404/);
+  assert.equal(none.who().length, 4);
+  // 5xx는 저장소 토큰으로 다시 시도
+  let n = 0;
+  const flaky = splitClient({ [P]: () => (n++ ? new Response('{"n":2}', { status: 200, headers: h }) : new Response("x", { status: 502 })) });
+  assert.deepEqual(await flaky.gh().get("/pulls/1"), { n: 2 });
+  assert.deepEqual(flaky.who(), ["ro GET /pulls/1", "ro GET /pulls/1"]);
+});
+
+test("2.240.0 [겹침] 앞 실행이 잠금 안에서 쓰고 푼 뒤 바로 이어받은 다른 실행은 그 쓴 값을 본다", async () => {
+  // 가짜 GitHub: 방금 쓴 것은 쓴 토큰에만 보이고, 다른 토큰은 옛 값을 본다. 두 실행은 서로 쓴 때를 모른다(wrote가 따로)
+  const P = "/repos/o/r", L = `${P}/git/refs/orch-lock/start`; let run = "없음"; const calls = [], S = [`${P}/issues/1`, `${P}/pulls/1`];
+  globalThis.fetch = async (url, init) => {
+    const p = new URL(url).pathname, me = init.headers.Authorization.slice(7); calls.push(`${me} ${init.method} ${p.slice(P.length)}`);
+    if (init.method === "PATCH" && S.includes(p)) run = "#1 진행 중";
+    return new Response(JSON.stringify(S.includes(p) ? { run: me === "ro" ? "없음" : run } : {}), { status: 200, headers: { "content-type": "application/json" } });
+  };
+  const other = () => client("pat", "o/r", { readToken: "ro", counter: apiCounter(), etags: etagStore(), wrote: new Map(), now: () => 1_000_000 });
+  const a = other(), b = other();
+  await a.patch(L.slice(P.length), {}); await a.patch("/issues/1", {}); await a.del(L.slice(P.length));
+  await b.patch(L.slice(P.length), {});
+  assert.deepEqual(await b.get("/pulls/1"), { run: "#1 진행 중" });
+  assert.equal(calls.at(-1), "pat GET /pulls/1");
+  // 잠금 없이 '다른 실행이 방금 바꿨나'를 보는 계획 상태(Issue 본문·라벨)는 언제나 쓴 토큰(#976 검수: 취소한 계획이 되살아날 수 있었음)
+  const c = other(), none = (p) => c.get(p);
+  await none("/pulls/1"); assert.equal(calls.at(-1), "ro GET /pulls/1", "이 실행은 쓴 것도 잡은 것도 없음");
+  assert.deepEqual(await none("/issues/1"), { run: "#1 진행 중" });
+  for (const p of ["/issues/1?x=1", "/issues?labels=orch%3Arun&state=open", "/issues"]) { await none(p); assert.match(calls.at(-1), /^pat GET \/issues/, p); }
+  for (const p of ["/issues/1/comments?per_page=100", "/issues/1/labels", "/issues/comments/5"]) { await none(p); assert.match(calls.at(-1), /^ro GET \/issues/, p); }
+});
+
+test("2.240.0 [실패] 쓰기가 연결 오류로 끝나도(실제로는 됐을 수 있음) 바로 다음 읽기는 쓴 토큰으로 — 합치기 실패 뒤 PR 다시 보기", async () => {
+  const calls = []; let t = 1_000_000;
+  globalThis.fetch = async (url, init) => {
+    calls.push(`${init.headers.Authorization.slice(7)} ${init.method}`);
+    if (init.method === "PUT") { t += 60_000; throw Object.assign(new Error("reset"), { code: "ECONNRESET" }); }
+    return new Response('{"merged":true}', { status: 200, headers: { "content-type": "application/json" } });
+  };
+  const gh = client("pat", "o/r", { readToken: "ro", counter: apiCounter(), etags: etagStore(), wrote: new Map(), now: () => t, sleepFn: async () => {} });
+  await assert.rejects(gh.put("/pulls/1/merge", {}), /reset/);
+  assert.deepEqual(await gh.get("/pulls/1"), { merged: true });
+  assert.equal(calls.at(-1), "pat GET");
+});
+
+test("2.240.0 호출 수 기록은 client와 직접 부르는 곳(주간 잠금 읽기)을 토큰마다 나눠 적는다", async () => {
+  const counter = apiCounter(), h = (left) => ({ "content-type": "application/json", "x-ratelimit-limit": "5000", "x-ratelimit-remaining": String(left) });
+  globalThis.fetch = async (url, init) => new Response("{}", { status: 200, headers: h(init.headers.Authorization === "Bearer ghs_a" ? 4900 : 12) });
+  await client("ghp_b", "o/r", { counter }).patch("/pulls/1", {});
+  await client("ghs_a", "o/r", { counter }).get("/pulls/1");   // 저장소 토큰만 쓰는 실행(계획 감사·건강검진 등)
+  for (const tok of ["ghs_a", "ghs_a", "ghp_b", null]) countApi(tok, await fetch("x", { headers: { Authorization: `Bearer ${tok}` } }), counter);
+  assert.match(counter.line(), /6번 — core\/5000: 2번, 남은 몫 12 · core\/5000\(저장소\): 3번, 남은 몫 4900 · core\/5000\(토큰 없음\): 1번, 남은 몫 12$/);
+  assert.deepEqual(["ghs_x", "ghp_x", "github_pat_x", "", null, undefined].map(tokenWho), ["저장소", null, null, "토큰 없음", "토큰 없음", "토큰 없음"]);
+});
+
+test("2.240.0 [빈 값]·[되풀이] 저장소 토큰이 없거나 같으면 전과 같고, 토큰마다 앞의 값을 따로 둔다(304)", async () => {
+  for (const readToken of [null, undefined, "", "pat"]) {
+    const { gh, who } = splitClient({ "/repos/o/r/pulls/1": j({ n: 1 }) }, { readToken });
+    await gh().get("/pulls/1"); await gh().patch("/pulls/1", {}); await gh().get("/pulls/1");
+    assert.deepEqual(who(), ["pat GET /pulls/1", "pat PATCH /pulls/1", "pat GET /pulls/1"], String(readToken));
+  }
+  const { gh, calls, pass } = splitClient({ "/repos/o/r/pulls/1": j({ n: 1 }, '"e"') });
+  await gh().get("/pulls/1"); assert.deepEqual(await gh().get("/pulls/1"), { n: 1 });
+  await gh().patch("/pulls/1", {}); await gh().get("/pulls/1"); pass(OWN_READ_MS); await gh().get("/pulls/1");
+  assert.deepEqual(calls.map((c) => [c.auth.slice(7), c.ask]), [["ro", null], ["ro", '"e"'], ["pat", null], ["pat", null], ["ro", '"e"']]);
+});
+
+test("2.240.0 엔진 상태 기계(main.mjs)의 쓰기 client가 저장소 토큰을 받고, main.mjs와 시작할 때 주간 잠금을 읽는 스크립트를 부르는 단계는 저장소 토큰을 준다", () => {
+  const src = fs.readFileSync(new URL("./main.mjs", import.meta.url), "utf8");
+  assert.match(src, /const gh = \(\) => client\(env\.BOT_PAT, REPO, \{ readToken: env\.READ_TOKEN \}\);/);
+  const seen = [], bare = [], dir = new URL("../../.github/workflows/", import.meta.url);
+  // 시작할 때 주간 잠금을 읽는 스크립트(applyWeeklyLock, 부를 때마다 GET 8번)도 같이 본다: 저장소 토큰을 안 주면 그 읽기가 모두 BOT_PAT 몫이 된다
+  const locks = fs.readdirSync(new URL("./", import.meta.url)).filter((x) => x.endsWith(".mjs") && !x.endsWith(".test.mjs") && /^(?!\s*(?:\/\/|\*)).*\bapplyWeeklyLock\(process\.env\)/m.test(fs.readFileSync(new URL(x, import.meta.url), "utf8"))).map((x) => x.slice(0, -4));
+  assert.ok(locks.includes("main") && locks.includes("gate") && locks.length >= 7, locks.join());
+  for (const f of fs.readdirSync(dir).filter((x) => x.endsWith(".yml"))) {
+    for (const s of fs.readFileSync(new URL(f, dir), "utf8").split(/^      - /m)) {
+      const [, script, cmd] = /^\s*(?:- )?(?:run: )?node \S*orch\/([\w-]+)\.mjs"? ([\w-]+)/m.exec(s.replace(/^\s*#.*$/gm, "")) ?? [];
+      if (!locks.includes(script)) continue;
+      if (script === "main") seen.push(cmd);
+      if (!/^\s+(READ_TOKEN|GITHUB_TOKEN): \$\{\{ github\.token \}\}/m.test(s)) bare.push(`${f} ${script} ${cmd}`);
+      if (script === "main") assert.match(s, /READ_TOKEN: \$\{\{ github\.token \}\}/, `${f} ${cmd}`);
+    }
+  }
+  assert.deepEqual(bare, []);
+  assert.deepEqual(seen.sort(), ["commit", "event", "prepare", "publish", "review-prepare", "review-publish"]);
 });
