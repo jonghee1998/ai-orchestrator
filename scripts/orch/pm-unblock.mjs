@@ -72,7 +72,7 @@ export function decideUnblock({ issue, comments, owner, auto, codex, opus = fals
   if (!codex && !opus) return { skip: true, reason: "Codex·Opus 모두 꺼짐" };
   const st = C.readState(issue.body, issue.number);
   if (!st || st.status !== "blocked") return { skip: true, reason: `중단 상태가 아님 (${st?.status ?? "-"})` };
-  if (C.HUMAN_BLOCK_KINDS.includes(st.blockKind)) return { skip: true, reason: st.blockKind === "final" ? "최종 PR 문제는 사람이 판단" : "지워진 통합 브랜치는 사람이 판단(2.100.6)" };
+  if (C.HUMAN_BLOCK_KINDS.includes(st.blockKind)) return { skip: true, reason: ({ final: "최종 PR 문제는 사람이 판단", start: "시작이 세 번 끊긴 계획은 사람이 판단(2.226.0)" })[st.blockKind] ?? "지워진 통합 브랜치는 사람이 판단(2.100.6)" };
   const parsed = C.parsePlan(issue.body);
   if (!parsed.ok) return { skip: true, reason: `계획 형식 오류: ${parsed.error}` };
   const autoResumes = countAutoResumes(comments);

@@ -9,7 +9,7 @@ export const MAX_STEPS = 10;
 export const DEFAULT_MAX_RETRIES = 3;
 const ACTIONS_BOT_ID = 41898282;
 /** scripts/orch/reconcile.mjs PLAN_STOP_LABELS와 같게(plans.test.ts가 비교). orch:wait = 앞 계획·알림이 끝나길 기다리는 계획. */
-export const PLAN_STOP_LABELS = ["orch:go", "orch:wait", "orch:run", "orch:done", "orch:blocked", "orch:cancel"];
+export const PLAN_STOP_LABELS = ["orch:go", "orch:starting", "orch:wait", "orch:run", "orch:done", "orch:blocked", "orch:cancel"];
 const PLAN_RE = /```json[^\n]*\n([\s\S]*?)```/;
 const MARK_RE = /<!-- orch-plan-review:v1 ([\s\S]*?) -->/;
 

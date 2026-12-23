@@ -27,6 +27,7 @@ export const LABELS = Object.freeze({
   run: "orch:run",        // set by orchestrator while a run is active
   blocked: "orch:blocked",
   done: "orch:done",
+  starting: "orch:starting",   // 2.226.0 엔진이 orch:go를 떼는 순간 붙이고 시작이 끝나면 뗀다 — 남아 있으면 시작하다 끊긴 것(순찰 G13)
   wait: "orch:wait",      // set by orchestrator: plan.after issues not finished yet (starts automatically later)
 });
 
@@ -918,7 +919,7 @@ export function blockedMinutes(issue, nowMs = Date.now()) {
 
 /** 2.95.3: 취소 때 떼는 라벨 — 멈춘(blocked) 표시도 뗀다. 취소된 run은 멈춘 게 아니다. */
 export function cancelDropLabels() {
-  return [LABELS.run, LABELS.go, LABELS.cancel, LABELS.wait, LABELS.blocked];
+  return [LABELS.run, LABELS.go, LABELS.starting, LABELS.cancel, LABELS.wait, LABELS.blocked];
 }
 
 /** 2.95.3: 취소된 계획을 닫을까 — 자동 모드가 쓴 계획만(표시 autoMark가 본문에 있음). */
@@ -929,7 +930,7 @@ export function closeOnCancel(body, autoMark) {
 /** 2.95.3: 취소된 채 놓인 run/계획인가 — 다음 자동 계획을 막지 않는다. 다시 시작하려고 orch:go·wait·run을 붙였으면 아님. */
 export function isCancelled(issue) {
   const names = labelNames(issue);
-  if (names.some((l) => [LABELS.go, LABELS.wait, LABELS.run].includes(l))) return false;
+  if (names.some((l) => [LABELS.go, LABELS.starting, LABELS.wait, LABELS.run].includes(l))) return false;
   return cancelledState(issue?.body);
 }
 
