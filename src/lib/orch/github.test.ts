@@ -154,6 +154,252 @@ test("readRepo: orch:wait 99개는 오류 없이 모두 나온다", async () => 
   assert.equal(d.view.runs.length, 99);
 });
 
+// ---------------------------------------------------------------- readRepo: 모르는 값을 오류 필드로 (Step 2)
+
+type Ans = { status?: number; body?: unknown } | "throw";
+type Over = { inProgress?: Ans; queued?: Ans; usage?: Ans; retro?: Ans; run?: Ans; done?: Ans; vars?: Ans };
+/** 정상 기본값 위에 칸마다 응답을 바꿔 끼우는 가짜 GitHub. 나머지는 모두 정상(또는 정상 '없음')이라 complete가 false면 바꾼 칸 때문임. */
+function fakeRepoReads(over: Over = {}) {
+  const calls: string[] = [];
+  const f = (async (url: string | URL) => {
+    const u = new URL(String(url));
+    calls.push(u.pathname + u.search);
+    const answer = (r: Ans | undefined, dflt: unknown) => {
+      if (r === "throw") throw new TypeError("network down");
+      return new Response(JSON.stringify(r ? r.body : dflt), { status: r?.status ?? 200 });
+    };
+    const label = u.searchParams.get("labels");
+    if (u.pathname === `/repos/${REPO}/issues`) {
+      if (label === "orch:run") return answer(over.run, []);
+      if (label === "orch:done") return answer(over.done, []);
+      if (label === "orch:usage") return answer(over.usage, []);
+      if (label === "orch:retro") return answer(over.retro, []);
+      return answer(undefined, []);
+    }
+    if (u.pathname === `/repos/${REPO}/actions/variables`) return answer(over.vars, { total_count: 0, variables: [] });
+    if (u.pathname === `/repos/${REPO}/actions/runs`) {
+      return u.searchParams.get("status") === "in_progress" ? answer(over.inProgress, { workflow_runs: [] }) : answer(over.queued, { workflow_runs: [] });
+    }
+    if (u.pathname === `/repos/${REPO}`) return answer(undefined, {});
+    return new Response("{}", { status: 404 });
+  }) as typeof fetch;
+  return { f, calls };
+}
+
+/** 관계없는 칸(계획·아이디어)이 null로 남고 complete가 false인지. */
+async function expectFailure(over: Over, env: Record<string, string | undefined> = ENV) {
+  resetRepoCacheForTest();
+  const d = await readRepoDetailed(REPO, env, fakeRepoReads(over).f);
+  assert.equal(d.complete, false);
+  assert.equal(d.view.plansError, null);
+  assert.equal(d.view.ideasError, null);
+  return d.view;
+}
+
+const aiRun = (n: number, file = "brief.yml") => ({ path: `.github/workflows/${file}`, display_title: `작업 ${n}`, html_url: `https://github.com/${REPO}/actions/runs/${n}`, run_started_at: "2026-12-23T00:00:00Z", status: "in_progress" });
+const aiRuns = (from: number, count: number) => Array.from({ length: count }, (_, k) => aiRun(from + k));
+
+test("readRepo: aiJobs 읽기 실패·잘림은 aiJobsError로 드러난다(읽은 쪽 작업은 남김)", async () => {
+  const one = { body: { total_count: 1, workflow_runs: [aiRun(1)] } };
+  const other = { body: { total_count: 1, workflow_runs: [aiRun(2, "retro.yml")] } };
+  // 한쪽만 문제: 두 방향 모두 다른 쪽 작업이 남는다.
+  for (const [name, bad] of [["500", { status: 500, body: {} }], ["네트워크 예외", "throw"], ["workflow_runs 없음", { body: { total_count: 0 } }], ["배열 아님", { body: { workflow_runs: {} } }]] as [string, Ans][]) {
+    const a = await expectFailure({ inProgress: bad, queued: other });
+    assert.notEqual(a.aiJobsError, null, `in_progress ${name}`);
+    assert.deepEqual(a.aiJobs?.map((j) => j.workflow), ["retro.yml"], `in_progress ${name}: queued 쪽 작업 유지`);
+    const b = await expectFailure({ inProgress: one, queued: bad });
+    assert.notEqual(b.aiJobsError, null, `queued ${name}`);
+    assert.deepEqual(b.aiJobs?.map((j) => j.workflow), ["brief.yml"], `queued ${name}: in_progress 쪽 작업 유지`);
+  }
+  // 양쪽 실패: 빈 배열 + 오류
+  for (const bad of [{ status: 500, body: {} }, "throw", { body: {} }] as Ans[]) {
+    const v = await expectFailure({ inProgress: bad, queued: bad });
+    assert.deepEqual(v.aiJobs, []);
+    assert.notEqual(v.aiJobsError, null);
+  }
+  assert.equal((await expectFailure({ inProgress: { status: 500, body: {} }, queued: { status: 500, body: {} } })).aiJobsError, "GitHub 오류 500");
+  // 잘림: total_count가 받은 개수보다 큼 / total_count 없이 100개 — 읽은 작업은 남긴다.
+  const t1 = await expectFailure({ inProgress: { body: { total_count: 101, workflow_runs: aiRuns(1, 100) } } });
+  assert.equal(t1.aiJobsError, "목록이 잘려 일부만 읽음");
+  assert.equal(t1.aiJobs?.length, 100);
+  const t2 = await expectFailure({ queued: { body: { workflow_runs: aiRuns(500, 100) } }, inProgress: one });
+  assert.equal(t2.aiJobsError, "목록이 잘려 일부만 읽음");
+  assert.equal(t2.aiJobs?.length, 101);
+  // 실패와 잘림이 같이 있으면 실패 글을 쓴다.
+  const both = await expectFailure({ inProgress: { status: 500, body: {} }, queued: { body: { workflow_runs: aiRuns(1, 100) } } });
+  assert.equal(both.aiJobsError, "GitHub 오류 500");
+});
+
+test("readRepo: aiJobs 정상 경우는 aiJobsError가 null", async () => {
+  resetRepoCacheForTest();
+  const g = fakeRepoReads({
+    inProgress: { body: { workflow_runs: aiRuns(1, 99) } },
+    queued: { body: { total_count: 100, workflow_runs: aiRuns(200, 100).map((r) => ({ ...r, status: "queued" })) } },
+  });
+  const d = await readRepoDetailed(REPO, ENV, g.f);
+  assert.equal(d.view.aiJobsError, null, "total_count 없이 99개, total_count 100에 100개");
+  assert.equal(d.view.aiJobs?.length, 199);
+  assert.equal(d.complete, true);
+  assert.ok(g.calls.includes(`/repos/${REPO}/actions/runs?status=in_progress&per_page=100`));
+  resetRepoCacheForTest();
+  const empty = await readRepoDetailed(REPO, ENV, fakeRepoReads().f);
+  assert.equal(empty.view.aiJobsError, null, "양쪽 빈 목록");
+  assert.deepEqual(empty.view.aiJobs, []);
+  assert.equal(empty.complete, true);
+});
+
+test("readRepo: 사용량 읽기 실패·형식 오류는 usageError로 드러난다", async () => {
+  for (const [name, r] of [["500", { status: 500, body: {} }], ["네트워크 예외", "throw"], ["객체 응답", { body: { message: "x" } }]] as [string, Ans][]) {
+    const v = await expectFailure({ usage: r });
+    assert.equal(v.usage, null, name);
+    assert.notEqual(v.usageError, null, name);
+  }
+  const noMark = await expectFailure({ usage: { body: [{ body: "표식 없는 글" }] } });
+  assert.equal(noMark.usage, null);
+  assert.equal(noMark.usageError, "사용량 기록 형식 오류");
+  const noBody = await expectFailure({ usage: { body: [{}] } });
+  assert.equal(noBody.usageError, "사용량 기록 형식 오류", "본문 없는 Issue");
+  // 정상: 빈 배열(사용량을 쓰지 않는 저장소)과 읽을 수 있는 Issue
+  resetRepoCacheForTest();
+  const empty = await readRepoDetailed(REPO, ENV, fakeRepoReads({ usage: { body: [] } }).f);
+  assert.equal(empty.view.usage, null);
+  assert.equal(empty.view.usageError, null);
+  assert.equal(empty.complete, true);
+  resetRepoCacheForTest();
+  const ok = await readRepoDetailed(REPO, ENV, fakeRepoReads({ usage: { body: [{ body: "<!-- orch-usage:v1 " + JSON.stringify({ v: 1, updatedAt: "2026-12-23T00:00:00Z" }) + " -->" }] } }).f);
+  assert.notEqual(ok.view.usage, null);
+  assert.equal(ok.view.usageError, null);
+});
+
+const SELF_ENV = { ...ENV, ORCH_SELF_REPO: REPO };
+
+test("readRepo: 회고 읽기 실패·형식 오류는 retroError로 드러난다", async () => {
+  for (const [name, r] of [["500", { status: 500, body: {} }], ["네트워크 예외", "throw"], ["객체 응답", { body: { message: "x" } }]] as [string, Ans][]) {
+    const v = await expectFailure({ retro: r }, SELF_ENV);
+    assert.equal(v.retro, null, name);
+    assert.notEqual(v.retroError, null, name);
+  }
+  const noMark = await expectFailure({ retro: { body: [{ body: "표식 없는 글", html_url: "https://example.invalid/1" }] } }, SELF_ENV);
+  assert.equal(noMark.retro, null);
+  assert.equal(noMark.retroError, "회고 기록 형식 오류");
+  // 정상: 빈 배열, PR뿐, 읽을 수 있는 회고
+  for (const body of [[], [{ pull_request: {}, body: "x" }]]) {
+    resetRepoCacheForTest();
+    const d = await readRepoDetailed(REPO, SELF_ENV, fakeRepoReads({ retro: { body } }).f);
+    assert.equal(d.view.retro, null);
+    assert.equal(d.view.retroError, null);
+    assert.equal(d.complete, true);
+  }
+  resetRepoCacheForTest();
+  const ok = await readRepoDetailed(REPO, SELF_ENV, fakeRepoReads({ retro: { body: [{ body: '<!-- orch-retro:v1 {"week":"2026-12-20"} -->', html_url: "https://example.invalid/1" }] } }).f);
+  assert.equal(ok.view.retro?.week, "2026-12-20");
+  assert.equal(ok.view.retroError, null);
+});
+
+test("readRepo: 자기 저장소가 아니면 회고를 묻지 않는다", async () => {
+  resetRepoCacheForTest();
+  const g = fakeRepoReads({ retro: { status: 500, body: {} } });
+  const d = await readRepoDetailed(REPO, { ...ENV, ORCH_SELF_REPO: "o/self" }, g.f);
+  assert.equal(g.calls.filter((c) => c.includes("orch:retro")).length, 0);
+  assert.equal(d.view.retroError, null);
+  assert.equal(d.complete, true);
+});
+
+test("readRepo: orch:run·orch:done 목록 형식·잘림은 runsError로 드러난다", async () => {
+  const runIss = (n: number) => issue({ number: n, labels: [{ name: "orch:run" }] });
+  const doneIss = (n: number) => issue({ number: n, labels: [{ name: "orch:done" }], state: "closed" });
+  for (const [name, over] of [
+    ["run 객체", { run: { body: { message: "x" } } }],
+    ["run 100개", { run: { body: Array.from({ length: 100 }, (_, k) => runIss(1000 + k)) } }],
+    ["done 객체", { done: { body: { message: "x" } } }],
+  ] as [string, Over][]) {
+    const v = await expectFailure(over);
+    assert.notEqual(v.runsError, null, name);
+    assert.deepEqual(v.runs, [], name);
+  }
+  resetRepoCacheForTest();
+  const ok = await readRepoDetailed(REPO, ENV, fakeRepoReads({ run: { body: Array.from({ length: 99 }, (_, k) => runIss(1000 + k)) } }).f);
+  assert.equal(ok.view.runsError, null, "99개");
+  assert.equal(ok.view.runs.length, 99);
+  assert.equal(ok.complete, true);
+  resetRepoCacheForTest();
+  const g = fakeRepoReads({ done: { body: Array.from({ length: 20 }, (_, k) => doneIss(2000 + k)) } });
+  const full = await readRepoDetailed(REPO, ENV, g.f);
+  assert.equal(full.view.runsError, null, "done 20개는 꽉 차도 정상");
+  assert.equal(full.complete, true);
+  assert.ok(g.calls.includes(`/repos/${REPO}/issues?labels=orch:run&state=open&per_page=100`));
+});
+
+test("readRepo: 변수 목록이 모호하면 기본값으로 넘기지 않고 오류", async () => {
+  for (const [name, body] of [["{}", {}], ["total_count 0만", { total_count: 0 }], ["total_count 5에 빈 목록", { total_count: 5, variables: [] }], ["variables 배열 아님", { variables: {} }]] as [string, unknown][]) {
+    const v = await expectFailure({ vars: { body } });
+    assert.equal(v.switches, null, name);
+    assert.notEqual(v.switchesError, null, name);
+  }
+});
+
+test("readRepo: 변수 목록이 비었다는 정상 응답은 기본 스위치", async () => {
+  for (const body of [{ variables: [] }, { total_count: 0, variables: [] }]) {
+    resetRepoCacheForTest();
+    const d = await readRepoDetailed(REPO, ENV, fakeRepoReads({ vars: { body } }).f);
+    assert.equal(d.view.switchesError, null, JSON.stringify(body));
+    assert.notEqual(d.view.switches, null);
+    assert.equal(d.complete, true);
+  }
+});
+
+test("readRepo: aiJobs total_count 경계값(아주 큰 값·음수·숫자 아님·받은 개수와 같거나 작음)", async () => {
+  const runs = (n: number) => ({ workflow_runs: aiRuns(1, n) });
+  const big = await expectFailure({ inProgress: { body: { ...runs(5), total_count: 1e308 } } });
+  assert.equal(big.aiJobsError, "목록이 잘려 일부만 읽음", "아주 큰 total_count");
+  for (const [name, tc] of [["음수", -1], ["문자열", "101"], ["null", null]] as [string, unknown][]) {
+    resetRepoCacheForTest();
+    const d = await readRepoDetailed(REPO, ENV, fakeRepoReads({ inProgress: { body: { ...runs(5), total_count: tc } } }).f);
+    assert.equal(d.view.aiJobsError, null, name);
+    assert.equal(d.complete, true, name);
+  }
+  // total_count가 받은 개수(5)보다 크면 잘림, 같거나 작으면 정상.
+  const some = await expectFailure({ inProgress: { body: { ...runs(5), total_count: 6 } } });
+  assert.equal(some.aiJobsError, "목록이 잘려 일부만 읽음", "total_count 6에 5개");
+  for (const tc of [5, 3, 0]) {
+    resetRepoCacheForTest();
+    const d = await readRepoDetailed(REPO, ENV, fakeRepoReads({ inProgress: { body: { ...runs(5), total_count: tc } } }).f);
+    assert.equal(d.view.aiJobsError, null, "total_count " + tc + "에 5개");
+  }
+  // 숫자가 아니면 받은 개수(100)로 판단한다.
+  const str = await expectFailure({ inProgress: { body: { ...runs(100), total_count: "5" } } });
+  assert.equal(str.aiJobsError, "목록이 잘려 일부만 읽음", "total_count가 숫자가 아니고 100개");
+});
+
+test("readRepo: 변수 2쪽이 비었거나 variables가 없으면 1쪽만으로 기본값을 채우지 않는다", async () => {
+  const filler = Array.from({ length: 100 }, (_, n) => ({ name: "OTHER_" + n, value: "x" }));
+  const paged = (second: unknown, total?: number) => (async (url: string | URL) => {
+    const u = new URL(String(url));
+    const json = (b: unknown) => new Response(JSON.stringify(b), { status: 200 });
+    if (u.pathname === `/repos/${REPO}/actions/variables`) {
+      return u.searchParams.get("page") === "1" ? json({ ...(total === undefined ? {} : { total_count: total }), variables: filler }) : json(second);
+    }
+    if (u.pathname.endsWith("/issues")) return json([]);
+    if (u.pathname.endsWith("/actions/runs")) return json({ workflow_runs: [] });
+    if (u.pathname === `/repos/${REPO}`) return json({});
+    return new Response("{}", { status: 404 });
+  }) as typeof fetch;
+  const cases: [string, unknown, number | undefined][] = [
+    ["2쪽 빈 목록, total_count 150", { total_count: 150, variables: [] }, 150],
+    ["2쪽 {}, total_count 없음", {}, undefined],
+    ["2쪽 {}, total_count 150", {}, 150],
+  ];
+  for (const [name, second, total] of cases) {
+    resetRepoCacheForTest();
+    const d = await readRepoDetailed(REPO, ENV, paged(second, total));
+    assert.equal(d.view.switches, null, name);
+    assert.notEqual(d.view.switchesError, null, name);
+    assert.equal(d.complete, false, name);
+    assert.equal(d.view.plansError, null, name);
+    assert.equal(d.view.ideasError, null, name);
+  }
+});
+
 // ---------------------------------------------------------------- createIdea
 
 test("createIdea: trims the title and POSTs exactly one '[idea] ' Issue", async () => {
