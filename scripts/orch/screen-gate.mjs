@@ -150,7 +150,7 @@ export function screenAskText({ sha, files, where, repo, photosSha = null, pr = 
  *  - 사진마다 픽셀 지문(pixels, 64자, 자르기 전 원본)이 양쪽에 있고 같다. 올릴 때 자른 길이(cropped)는 압축 크기에 따라 달라져 보지 않는다.
  *  - 바뀐 파일 중 impact-map screensSameNeedLook(사진에 안 나오는 화면 — 자료가 있어야 보이는 화면 등)에 든 것이 없다.
  *  - 바뀐 화면 파일(uiPaths)은 모두 찍힌 화면에 실제로 쓰이는 것이어야 한다(head.covers, screen-covers.mjs). css·설정·layout은 찍지 않은 화면에도
- *    걸리므로 묻는다. 폰에서 숨기는 부분이 든 파일, 바뀐 줄의 넓은 화면·어두운 화면 전용 모양(sm:·md:·@media…)과 주소별 갈림(pathname)도 묻는다.
+ *    걸리므로 묻는다. 바뀐 줄에 넓은 화면·어두운 화면 전용 모양(sm:·md:·@media…)이나 주소별 갈림(pathname)이 있어도 묻는다.
  * files: GitHub PR 파일 목록({ filename, patch }).
  */
 const WIDE_ONLY = /(?:^|[\s"'`{(:!])!?(?:(?:min|max)-)?(?:sm|md|lg|xl|2xl|tablet|laptop|desktop|print|dark):|\b(?:min|max)-\[[^\]]+\]:|(?:^|[\s"'`:])@(?:sm|md|lg|xl|2xl|\[[^\]]+\])[\w/]*:|@media|@container|matchMedia|useMediaQuery|\bmedia=|innerWidth|clientWidth|offsetWidth/m;
@@ -193,7 +193,7 @@ export function samePhotosVerdict({ head, base, headSha, baseSha, files = [], im
   const ui = new Set(screenGateFiles(names2, impact, true));
   for (const f of changed) {
     if (!ui.has(f.filename) && !ui.has(f.previous_filename)) continue;
-    if (!covers.has(f.filename)) return no(`바뀐 화면이 사진에 없음(또는 폰에서 숨기는 부분이 있음): ${f.filename}`);
+    if (!covers.has(f.filename)) return no(`바뀐 화면이 사진에 없음: ${f.filename}`);
     if (typeof f.patch !== "string") return no(`바뀐 내용을 볼 수 없음: ${f.filename}`);
     const lines = f.patch.split("\n").filter((l) => /^[+-]/.test(l)).join("\n");
     if (WIDE_ONLY.test(lines)) return no(`폰 사진에 안 나오는 모양을 바꿈: ${f.filename}`);
@@ -206,5 +206,5 @@ export function samePhotosVerdict({ head, base, headSha, baseSha, files = [], im
 export const SAME_MARK = "orch-screen-same:v1";
 export const samePhotosMark = (sha) => `<!-- ${SAME_MARK} ${String(sha).toLowerCase()} -->`;
 export function samePhotosText({ sha, baseSha, count, files = [] }) {
-  return `${samePhotosMark(sha)}\n🖼 **사진이 고치기 전과 같아 확인 없이 넘어갑니다 (엔진 2.217.0)** — 화면 파일(${files.slice(0, 5).map((f) => `\`${f}\``).join(", ")}${files.length > 5 ? ` 외 ${files.length - 5}개` : ""})이 바뀌었지만, 이 커밋(\`${String(sha).slice(0, 7)}\`)의 폰 폭 사진 ${count}장이 고치기 전 main(\`${String(baseSha).slice(0, 7)}\`) 사진과 모든 화면·모든 너비에서 픽셀까지 같아요. 눌러야 나오는 모습(실패 안내·열린 창 등)은 사진에 없어서 이 비교로는 알 수 없어요. 사진이 하나라도 다르거나, 앞 사진이 없거나, 새 화면이 생기면 지금처럼 확인을 부탁해요. \`${SCREEN_OK}\` 라벨은 붙이지 않았어요.`;
+  return `${samePhotosMark(sha)}\n🖼 **사진이 고치기 전과 같아 확인 없이 넘어갑니다 (엔진 2.217.0)** — 화면 파일(${files.slice(0, 5).map((f) => `\`${f}\``).join(", ")}${files.length > 5 ? ` 외 ${files.length - 5}개` : ""})이 바뀌었지만, 이 커밋(\`${String(sha).slice(0, 7)}\`)의 CI 사진 ${count}장이 고치기 전 main(\`${String(baseSha).slice(0, 7)}\`) 사진과 모든 화면·모든 너비에서 픽셀까지 같아요. 눌러야 나오는 모습(실패 안내·열린 창 등)이나 사진에 찍히지 않은 폭에서만 보이는 부분은 이 비교로는 알 수 없어요. 사진이 하나라도 다르거나, 앞 사진이 없거나, 새 화면이 생기면 지금처럼 확인을 부탁해요. \`${SCREEN_OK}\` 라벨은 붙이지 않았어요.`;
 }

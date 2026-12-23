@@ -359,6 +359,7 @@ test("2.217.0 samePhotosVerdict: 모든 화면·너비가 픽셀까지 같을 �
 test("2.217.0 넘어간 기록 글: 커밋 표식, 비교한 main 커밋, 확인 라벨을 붙이지 않았다는 말", () => {
   const t = samePhotosText({ sha: "A".repeat(40), baseSha: "b".repeat(40), count: 9, files: ["app/start/StartSurvey.tsx"] });
   assert.ok(t.startsWith(samePhotosMark("a".repeat(40))));
-  assert.match(t, /사진 9장이 고치기 전 main\(`bbbbbbb`\) 사진과 모든 화면·모든 너비에서 픽셀까지 같아요/);
+  assert.match(t, /CI 사진 9장이 고치기 전 main\(`bbbbbbb`\) 사진과 모든 화면·모든 너비에서 픽셀까지 같아요/);
   assert.match(t, new RegExp(`\`${SCREEN_OK}\` 라벨은 붙이지 않았어요`));
+  assert.match(t, /눌러야 나오는 모습.*찍히지 않은 폭에서만 보이는 부분은 이 비교로는 알 수 없어요/, "알 수 없는 것을 같이 적음");
 });
