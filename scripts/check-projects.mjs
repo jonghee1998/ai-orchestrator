@@ -20,7 +20,9 @@ import { lightCoversData, heavyRefs, heavyDeps, lightModeOf } from "./orch/tests
 
 const HUB_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const ENGINE_BODY = "engine-"; // 엔진 본문(재사용 워크플로) 파일 이름 앞부분 — 허브에만 있다(2.16.0)
-const AI_RE = /anthropics\/claude-code-(?:base-)?action|@openai\/codex|\bcodex exec\b/;
+const AI_RE = /anthropics\/claude-code-(?:base-)?action|@openai\/codex|\bcodex exec\b/i;   // GitHub는 저장소 이름의 대소문자를 가리지 않는다
+/** Claude 액션을 부르는 줄: 들여쓰기·따옴표·한 줄 묶음과 상관없이 uses 키의 값이 액션 참조인 것(지시문·셸 글 속 글자는 아님). */
+const CLAUDE_USES_RE = /^\s*(?:-\s+)?(?:\{.*)?["']?uses["']?\s*:\s*["']?anthropics\/claude-code-(?:base-)?action@[\w./-]+["']?\s*(?:[,}].*)?$/gim;
 
 const exists = (p) => fs.existsSync(p);
 /** S3: 모든 Next 프로젝트가 붙일 기본 보안 헤더(허브 next.config.mjs의 securityHeaders와 같음). */
@@ -66,15 +68,16 @@ export function aiCostGaps(yml) {
       if (!step.startsWith("      - uses: anthropics/claude-code-action@v1\n")) return;
       steps++;
       if (!step.includes(AI_ENV)) add("env의 토큰 절약 설정");
+      if (!parts.slice(0, i).some((s) => /^      - uses: jonghee1998\/ai-orchestrator\/\.github\/actions\/orch-engine@engine-stable$/m.test(s) && !/^        if:/m.test(s))) add("같은 작업에서 먼저(조건 없이) 받는 엔진 액션(tokens.mjs)");
       const args = /^          claude_args: >-\n((?:            .*\n)+)/m.exec(step)?.[1] ?? "";
       if (!/^            --tools "[A-Z][^"]*"$/m.test(args)) add("claude_args의 --tools");
-      const next = `${parts[i + 1] ?? ""}${parts[i + 2] ?? ""}`, [, role, id] = /^      - name: AI 사용량 기록 \(([a-z][a-z-]*)\)\n        id: (tokens(?:_[a-z]+)?)\n/.exec(next) ?? [];
+      const next = `${parts[i + 1] ?? ""}${parts[i + 2] ?? ""}`, [, role, id] = /^      - name: AI 사용량 기록 \(([a-z][a-z-]*)\)\n        id: (tokens(?:_[a-z0-9_-]+)?)\n/.exec(next) ?? [];
       if (!role || !next.startsWith(aiRecordSteps(role, /^        if: (.*)$/m.exec(step)?.[1], id))) add("바로 다음의 사용량 기록·올리기 단계");
       else if (ids.has(id)) add(`한 작업 안에서 겹치지 않는 기록 단계 id(${id})`);
       ids.add(id);
     });
   }
-  const other = (text.match(/^(?:      - |        )(?:\{.*)?uses:.*claude-code-(?:base-)?action/gim)?.length ?? 0) - steps;
+  const other = (text.match(CLAUDE_USES_RE)?.length ?? 0) - steps;
   return [...[...gaps].map(([why, n]) => `${why} 없거나 모양이 다름 ${n}/${steps}`), ...(other > 0 ? [`정해진 모양이 아닌 Claude 단계 ${other}개`] : [])];
 }
 
@@ -251,7 +254,7 @@ export function checkProject(proj, dir, registry, hubRoot = HUB_ROOT) {
     if (!AI_RE.test(y)) continue;
     const gaps = aiCostGaps(y);
     if (gaps.length) costly.push(`${f}(${gaps.join("·")})`);
-    const ai = (y.match(new RegExp(AI_RE.source, "g")) ?? []).filter((m) => /claude-code-(?:base-)?action|codex exec/.test(m)).length;
+    const ai = (y.match(new RegExp(AI_RE.source, "gi")) ?? []).filter((m) => /claude-code-(?:base-)?action|codex exec/i.test(m)).length;
     const gates = (y.match(/orch\/gate\.mjs/g) ?? []).length;
     if (gates === 0 || gates < ai) unguarded.push(`${f}(AI 단계 ${ai}·관문 ${gates})`);
   }

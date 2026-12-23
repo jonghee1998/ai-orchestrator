@@ -158,8 +158,9 @@ test("2.209.0 엔진 밖 Claude 단계가 정해진 모양(토큰 절약 설정�
   const lines = fs.readFileSync(path.join(HUB, "docs/NEW_PROJECT.md"), "utf8").split("\n"), from = lines.findIndex((l) => l === "       ```yaml");
   const block = lines.slice(from + 1, lines.indexOf("       ```", from));
   assert.ok(from > 0 && block.length > 20 && block.every((l) => l.startsWith("       ")), "목록 안 코드 칸은 모든 줄이 7칸 이상(덜 들여 쓰면 GitHub 화면에서 칸이 깨짐)");
-  const doc = `${block.map((l) => l.slice(7)).join("\n")}\n`.replaceAll("<역할>", "brief-write"), second = doc.replace("(brief-write)", "(brief-check)").replace("tokens.mjs\" brief-write", "tokens.mjs\" brief-check").replace("id: tokens", "id: tokens_check").replaceAll("steps.tokens.", "steps.tokens_check.");
-  const ok = `jobs:\n  w:\n    steps:\n${doc}`;
+  const doc = `${block.map((l) => l.slice(7)).join("\n")}\n`.replaceAll("<역할>", "brief-write"), second = doc.replace("(brief-write)", "(brief-check)").replace("tokens.mjs\" brief-write", "tokens.mjs\" brief-check").replace("id: tokens", "id: tokens_brief-check").replaceAll("steps.tokens.", "steps.tokens_brief-check.");
+  const engine = "      - uses: jonghee1998/ai-orchestrator/.github/actions/orch-engine@engine-stable\n";
+  const ok = `jobs:\n  w:\n    steps:\n${engine}${doc}`;
   assert.deepEqual(aiCostGaps(ok), []);
   assert.deepEqual(aiCostGaps(ok.replaceAll("\n", "\r\n")), [], "줄바꿈 CRLF");
   assert.deepEqual(aiCostGaps(ok.replace("TTL: 5m", "TTL: 5m   # 짧게")), [], "설정 줄 끝 주석");
@@ -182,19 +183,29 @@ test("2.209.0 엔진 밖 Claude 단계가 정해진 모양(토큰 절약 설정�
   assert.deepEqual(aiCostGaps(ok + second), [], "한 작업에 두 단계, id가 다름");
   assert.deepEqual(aiCostGaps(ok + second.replace("TTL: 5m", "TTL: 1h")), ["env의 토큰 절약 설정 없거나 모양이 다름 1/2"], "두 단계 중 하나만 빠져도 잡음");
   assert.match(aiCostGaps(ok + doc).join(), /겹치지 않는 기록 단계 id\(tokens\)/, "한 작업에 같은 id 두 번이면 GitHub가 파일을 거절");
-  assert.deepEqual(aiCostGaps(`${ok}  other:\n    steps:\n${doc}`), [], "다른 작업이면 같은 id도 됨");
-  assert.match(aiCostGaps(ok + second.replace("steps.tokens_check.outputs.artifact != ''", "steps.tokens.outputs.artifact != ''")).join(), /기록·올리기/, "id를 쓰는 곳 하나만 다름");
+  assert.deepEqual(aiCostGaps(`${ok}  other:\n    steps:\n${engine}${doc}`), [], "다른 작업이면 같은 id도 됨");
+  assert.match(aiCostGaps(ok + second.replace("steps.tokens_brief-check.outputs.artifact != ''", "steps.tokens.outputs.artifact != ''")).join(), /기록·올리기/, "id를 쓰는 곳 하나만 다름");
   bad("- uses: anthropics/claude-code-action@v1", "- { uses: anthropics/claude-code-action@v1 }\n      - uses: a/b@v1", /정해진 모양이 아닌 Claude 단계 1개/);
   assert.deepEqual(aiCostGaps(ok.replace("prompt: …", "prompt: |\n            uses: anthropics/claude-code-action 를 고치지 않는다")), [], "지시문 속 글자는 단계가 아님");
   assert.deepEqual(aiCostGaps("jobs:\n  w:\n    steps:\n      - run: grep 'uses: anthropics/claude-code-action' x\n"), [], "셸 글 속 글자는 단계가 아님");
   assert.deepEqual(aiCostGaps(""), []);
   assert.deepEqual(aiCostGaps("jobs:\n  w:\n    steps:\n      # - uses: anthropics/claude-code-action@v1\n      - run: codex exec x\n"), [], "주석·Codex는 대상 아님");
+  assert.match(aiCostGaps(`${ok}  other:\n    steps:\n${doc.replace("brief-write", "x")}`).join(), /엔진 액션/, "다른 작업의 엔진 액션으로는 안 됨");
+  bad(engine, `${engine}        if: false\n`, /엔진 액션/);
+  assert.match(aiCostGaps(`jobs:\n  w:\n    steps:\n${doc}${engine}`).join(), /엔진 액션/, "뒤에 받음");
+  // 들여쓰기·따옴표가 달라도 Claude 단계는 놓치지 않는다
+  const more = (l) => `${ok}  more:\n    steps:\n${l}\n        with:\n          prompt: hi\n`;
+  for (const l of ["    - uses: anthropics/claude-code-action@v1", "    - name: x\n      uses: anthropics/claude-code-action@v1", "        - uses: anthropics/claude-code-action@v1", "      -  uses: anthropics/claude-code-action@v1", '      - "uses": anthropics/claude-code-action@v1', "      - uses : anthropics/claude-code-action@v1", "      - uses: 'anthropics/claude-code-action@v1'", "      - uses: Anthropics/Claude-Code-Action@v1"]) assert.deepEqual(aiCostGaps(more(l)), ["정해진 모양이 아닌 Claude 단계 1개"], l);
   // 올리기 이름은 tokens.mjs가 만들고 허브 speed.mjs가 읽는 그 출력이어야 한다.
   assert.match(aiRecordSteps("x"), /name: \$\{\{ steps\.tokens\.outputs\.artifact \}\}/);
   assert.match(fs.readFileSync(path.join(HUB, "scripts/orch/tokens.mjs"), "utf8"), /["'`]artifact/);
   const d = makeProject(), wf = path.join(d, ".github/workflows/brief.yml");
   fs.writeFileSync(wf, ok.replace("TTL: 5m", "TTL: 1h"));
   assert.equal(byId(checkProject(PROJ, d, reg))["E5 AI 사용량"].level, "FAIL");
+  for (const l of ["    - uses: anthropics/claude-code-action@v1", "      - uses: Anthropics/claude-code-action@v1"]) {
+    fs.writeFileSync(wf, `jobs:\n  w:\n    steps:\n${l}\n`);
+    for (const k of ["E4 스위치", "E5 AI 사용량"]) assert.equal(byId(checkProject(PROJ, d, reg))[k].level, "FAIL", `${k}: ${l}`);
+  }
   fs.writeFileSync(wf, ok.replace("claude-code-action@v1", "claude-code-base-action@beta"));
   assert.equal(byId(checkProject(PROJ, d, reg))["E5 AI 사용량"].level, "FAIL", "base-action만 쓰는 파일도 봄");
   assert.equal(byId(checkProject(PROJ, d, reg))["E4 스위치"].level, "FAIL", "관문 없는 base-action도 봄");
