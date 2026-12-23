@@ -14,7 +14,7 @@ import * as C from "./core.mjs";
 import { client } from "./github.mjs";
 import { TIMERS, minutesSince } from "./reconcile.mjs";
 import { applyWeeklyLock } from "./weekly-lock.mjs";
-import { hasPreflightLine } from "./pm-preflight.mjs";
+import { hasPreflightLine, preflightPassed } from "./pm-preflight.mjs";
 import { WORDING_REVIEW } from "./wording.mjs";
 import { SCREEN_REVIEW, screenFilesIn, screenApproved, screenAskText, photoStatus, readShotIndex, screenAskStep } from "./screen-gate.mjs";
 import { outputWriter } from "./gh-output.mjs";
@@ -75,8 +75,19 @@ export function decidePmMerge({ pr, owner, labels, files, checks, comments, carr
   if (pr.mergeable === false) return { action: "wait", reason: CONFLICT_REASON };
   const ci = C.ciVerdict(checks, SELF_CHECKS);
   if (ci.result === "none") return { action: "wait", reason: "CI 기록 없음" };
-  if (ci.result === "pending") return { action: "wait", reason: "CI 대기" };
   if (ci.result === "failure") return { action: "wait", reason: ciFailReason(ci.failed) };   // 2.157.0 문구는 log-kinds
+  const { withCi, ...d } = decideReview({ pr, comments, carried, codexOn, opusOn, codexLimitedUntil, nowMs });
+  if (ci.result !== "pending") return d;
+  // 2.239.0: Claude 대체 검수는 CI가 도는 동안 같이 시작한다(스텝 검수와 같게). 12-23~24 PM 검수 155번이 커밋을 올리고 중간 141초 뒤에야 시작했고,
+  // 그 CI 199번 중 실패는 7번(3.5%)이었다. 합치기는 지금처럼 CI가 통과해야만 한다. 이 커밋에 올리기 전 검사(pm-preflight ✅)를 안 돌린 PR은 CI를 기다린다.
+  // 이미 실패한 검사가 하나라도 있거나, 올리기 전 검사가 지금 커밋 것이 아니면 헛검수가 되기 쉬워 기다린다.
+  const failedAlready = C.ciVerdict((checks ?? []).filter((c) => c.conclusion), SELF_CHECKS).result === "failure";
+  if (withCi && !failedAlready && preflightPassed(pr.body, pr.head.sha)) return d;
+  return { action: "wait", reason: "CI 대기" };
+}
+
+/** CI가 통과했다고 보고 검수만 따진다. withCi: CI가 도는 동안 먼저 시작해도 되는 검수(Codex 없이 하는 Claude 대체 검수). */
+function decideReview({ pr, comments, carried, codexOn, opusOn, codexLimitedUntil, nowMs }) {
   // 2.150.0: "지금 Codex를 쓸 수 있나"는 core.codexUsable 한 곳 판단(PM PR은 Codex 앱 검수라 열쇠는 안 봄).
   const cu = C.codexUsable({ sw: { codex: codexOn }, memoUntil: codexLimitedUntil, nowMs });
   let cx = cu.why !== "off" ? C.codexVerdict(comments, pr.head.sha) : { result: "error", status: "off" };
@@ -124,7 +135,7 @@ export function decidePmMerge({ pr, owner, labels, files, checks, comments, carr
   if (cl.result === "fail") return { action: "wait", reason: "Claude 대체 검수 지적 미해결" };
   if (cl.result === "error") return retryReview(comments, pr, nowMs, 0, "Claude 대체 검수", opusOn);
   if (!opusOn) return { action: "wait", reason: `Codex 검수 불가(${cx.status}), Opus OFF` };
-  return requestReview(comments, pr, nowMs, 0, `Codex 검수 불가(${cx.status}) → Claude 대체 검수 요청`);
+  return { ...requestReview(comments, pr, nowMs, 0, `Codex 검수 불가(${cx.status}) → Claude 대체 검수 요청`), withCi: true };
 }
 
 /** 2.93.0: GitHub 자동 병합(auto-merge)이 켜진 orch:pm PR인데 검수가 아직 통과하지 않았으면 끈다(PM 세션이 켜서 #574·#569가 검수 전에 합쳐짐). */
@@ -203,7 +214,8 @@ function requestReview(comments, pr, nowMs, sinceMs, reason) {
   return { action: "review", reason: `${reason}${asked.length ? " (다시)" : ""}` };
 }
 
-export const CI_PASSED_LINE = "CI(테스트·타입 검사·문서 검사 등 이 저장소의 필수 체크)는 이 커밋에서 이미 통과했다. 전체 테스트나 타입 검사를 다시 돌리지 않는다.";
+/** 2.239.0: 검수가 CI와 같이 돌 수도, CI 뒤에 돌 수도 있어 두 때 모두 맞는 말로 적는다. 'CI가 실패한다'는 Codex 지적은 CI가 가르니 검수자가 세지 않는다. */
+export const CI_LINE = "CI(테스트·타입 검사·문서 검사 등 이 저장소의 필수 체크)는 이 커밋에서 따로 돌고, 통과해야만 합쳐진다. 전체 테스트나 타입 검사를 다시 돌리지 않는다. CI가 아직 안 끝난 것도, 'CI가 실패한다'는 지적도 FAIL 이유로 세지 않는다(CI가 가른다).";
 
 /**
  * 2.199.0: 12-22~23 되돌아온 지적 145건을 나눠 보니 계획 스텝 검수가 늦게 찾은 것은 55건 중 4건(7%)인데 PM PR은 90건 중 27건(30%)이었다.
@@ -312,9 +324,9 @@ export function pmReviewPrompt(pr, codexFindings = [], previous = [], { shell = 
     C.REVIEW_ALL,
     PM_REVIEW_SWEEP,
     PM_REVIEW_PROBES,
-    // 2.53.0: 검수는 CI가 이 커밋에서 통과한 뒤에만 열린다(decidePmMerge). 전체 테스트·타입 검사를 다시 돌리면 시간·토큰만 쓰고,
+    // 2.53.0(2.239.0부터 CI와 같이 돌 수 있음): 합치기는 CI가 이 커밋에서 통과해야만 한다(decidePmMerge). 전체 테스트·타입 검사를 다시 돌리면 시간·토큰만 쓰고,
     // 허용 안 된 명령(npm run typecheck 등)이 거절돼 "못 돌렸다"는 군말이 판정에 섞였다(#520 검수: 거절 3번).
-    `- ${CI_PASSED_LINE}`,
+    `- ${CI_LINE}`,
     "- 의심 가는 동작만 `node`로 작은 확인을 하거나 관련 테스트 파일 하나를 `node --test 파일`로 돌린다. 추측으로 FAIL하지 않는다.",
     WORDING_REVIEW,
     ...(shell ? [bashRule(PM_REVIEW_BASH)] : []),
