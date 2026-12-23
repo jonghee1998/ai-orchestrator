@@ -1,3 +1,4 @@
+import "./test-env.mjs";
 import test from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";
@@ -135,7 +136,8 @@ test("2.213.0 [경로] 어느 워크플로도 Codex를 스위치 값만 보고 �
   for (const [f, cmd] of [["engine-plan-next.yml", "plan-next.mjs"], ["engine-plan-revise.yml", "plan-revise.mjs"]]) {
     const yml = fs.readFileSync(new URL(f, dir), "utf8"); assert.match(yml, /steps\.prep\.outputs\.codex == 'true'/);
     // 그 답을 내는 단계마다 로그인 열쇠가 있는지(yes/no)를 넘긴다
-    assert.equal(yml.split("ORCH_CODEX_DEV: ").length, yml.split("ORCH_HAS_CODEX_KEY: ").length, f);
+    for (const step of yml.split(/\n      - /).filter((x) => new RegExp(`${cmd}" (prepare|publish)`).test(x) && x.includes("ORCH_CODEX: "))) assert.match(step, /ORCH_HAS_CODEX_KEY: /, f);
+    assert.match(yml, /ORCH_HAS_CODEX_KEY: /);
     const code = fs.readFileSync(new URL(cmd, import.meta.url), "utf8"); assert.match(code, /setOutput\("codex", String\(/); assert.match(code, /codexOpen\(gh, sw, env\)/);
   }
 });
