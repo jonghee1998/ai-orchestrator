@@ -247,7 +247,7 @@ function fakeGitHub() {
     if ((m = /^\/actions\/workflows\/(plan-review|plan-revise)\.yml\/runs$/.exec(p))) {   // 2.156.0: G7 빠른 다시 부르기
       if (db.planRunsFail) return json(500, { message: "Server Error" });
       (db.planRunQueries ??= []).push(u.searchParams.get("created"));
-      return json(200, { workflow_runs: page > 1 ? [] : (db.planRuns ?? []).filter((r) => r.display_title.startsWith(`${m[1]} `)) });
+      return json(200, { workflow_runs: page > 1 ? [] : (db.planRuns ?? []).filter((r) => r.display_title.startsWith(`${m[1]} `) && !(Date.parse(r.created_at) < Date.parse(String(u.searchParams.get("created")).replace(/^>=/, "")))) });
     }
     if (p === "/actions/workflows/claude-work.yml/runs") {
       const status = u.searchParams.get("status");
@@ -6277,6 +6277,47 @@ test("G7 빠른 다시 부르기 (2.156.0): 수정 실행 실패 15분 뒤 다�
     assert.equal(db.issues[n].state, "open", "빠른 다시 부르기 3번이 G7 다시 부르기 2번을 쓰지 않음(닫지 않음)");
     issue.state = "closed";
     db.planRuns = [];
+  });
+});
+
+test("2.237.0 [경로] 사람이 쓴 계획의 수정 실행이 두 시간도 더 전에 실패했으면 순찰이 다시 부르고, 계획은 열린 채 둠", async () => {
+  await withSwitches({ ORCH_AUTO: "on" }, async () => {
+    closeOthers();
+    const at = new Date(Date.now() - (TIMERS.planIdleMin + 30) * 60000).toISOString(), body = plan(3), issue = db.newIssue(body, OWNER, { title: "[plan] 대화에서 올린 계획", updated_at: at }), n = issue.number;
+    db.addComment(n, `<!-- orch-plan-review:v1 ${JSON.stringify({ round: 1, hash: planHash(C.parsePlan(body).plan), verdict: "REVISE", reviewer: "claude", findings: [{ step: 1, severity: "medium", body: "x" }] })} -->`, { login: "github-actions[bot]", id: 41898282, type: "Bot" });
+    db.planRuns = [{ display_title: `plan-revise #${n}`, status: "completed", conclusion: "failure", created_at: at }]; issue.updated_at = issue.created_at = db.comments[n].at(-1).created_at = at;
+    const before = db.planRevises?.length ?? 0; await fire("schedule", {});
+    assert.equal(db.planRevises.length, before + 1); assert.equal(db.planRevises.at(-1).issue, String(n)); assert.ok(db.comments[n].at(-1).body.startsWith(R.PLAN_QUICK_MARK)); assert.match(db.comments[n].at(-1).body, /실패\(failure\)\) — 수정\(plan-revise\)을 다시 부릅니다 \(빠른 다시 부르기 1\/3\)/); assert.equal(issue.state, "open");
+    // 순찰이 댓글을 단 뒤에도(바뀐 시각이 새로워짐) 실패한 실행을 계속 찾음 — 3번 부르고 한 번 알린 뒤 조용함
+    const t = new Date(Date.now() - 20 * 60000).toISOString(), quiet = () => { issue.updated_at = t; return fire("schedule", {}); };
+    await quiet(); await quiet(); assert.equal(db.planRevises.length, before + 3); await quiet(); assert.ok(db.comments[n].at(-1).body.startsWith(R.PLAN_QUICK_CAP_MARK)); const said = db.comments[n].length; await quiet(); assert.equal(db.comments[n].length, said);
+    // 수정까지 끝나고 시작 라벨만 못 붙은 계획: 그 뒤 보통 댓글이 달려도 순찰이 orch:go를 붙임
+    db.comments[n] = db.comments[n].slice(0, 1); db.addComment(n, `${R.PM_REVISE_MARK} round:1\n\n_마지막 라운드라 다시 감사하지 않고 바로 시작합니다(\`orch:go\`)._\n${R.startHashMark(planHash(C.parsePlan(body).plan))}`, OWNER); db.addComment(n, "왜 안 시작하지?", OWNER); issue.updated_at = t;
+    await fire("schedule", {}); assert.ok(labels(n).includes("orch:go") || labels(n).includes("orch:run"), labels(n).join());
+    // 한 번이라도 orch:go가 붙었던 사람 계획(소유자가 떼어 세움·엔진이 거절)·진행 상태가 있는 계획·이벤트를 못 읽은 때: 시작·수정·감사·알림 어느 것도 안 함
+    const audit = (verdict, hash) => ({ user: { login: "github-actions[bot]", id: 41898282, type: "Bot" }, created_at: at, body: `<!-- orch-plan-review:v1 ${JSON.stringify({ round: 1, hash, verdict, reviewer: "claude", findings: [] })} -->` }), h = planHash(C.parsePlan(body).plan), failed = (wf) => ({ display_title: `${wf} #${n}`, status: "completed", conclusion: "failure", created_at: at });
+    const note = db.comments[n][1], paths = { start: [[audit("REVISE", h), note], "plan-revise"], lastRound: [[audit("REVISE", "old"), audit("REVISE", "old"), { ...audit("REVISE", "old"), body: audit("REVISE", "old").body.replace('"round":1', '"round":3') }, { ...note, body: note.body.replace("round:1", "round:3") }], "plan-revise"], ok: [[audit("OK", h)], "plan-review"], revise: [[audit("REVISE", h)], "plan-revise"], edited: [[audit("OK", "old")], "plan-review"] };
+    const look = async (cs, wf, set = () => {}, b = body) => {
+      issue.state = "open"; issue.labels = []; issue.body = b; db.events = {}; db.comments[n] = [...cs]; db.planRuns = [failed(wf)]; issue.updated_at = t; set();
+      const r0 = db.planRevises?.length ?? 0, v0 = db.planReviews?.length ?? 0; await fire("schedule", {}); db.outage = null; return [labels(n).join(), db.planRevises.length - r0, (db.planReviews?.length ?? 0) - v0, db.comments[n].length - cs.length, issue.state];
+    };
+    const goEvent = () => { db.events[n] = [{ event: "labeled", label: { name: "orch:go" }, actor: { login: OWNER.login }, created_at: new Date().toISOString() }, { event: "unlabeled", label: { name: "orch:go" } }]; }, noEvents = () => { db.outage = { method: "GET", path: new RegExp(`/issues/${n}/events`), left: 99 }; };
+    const nothing = ["", 0, 0, 0, "open"], act = { start: ["orch:go", 0, 0, 1, "open"], lastRound: ["orch:go", 0, 0, 1, "open"], ok: ["orch:go", 0, 0, 1, "open"], revise: ["", 1, 0, 1, "open"], edited: ["", 0, 1, 1, "open"] };
+    for (const [k, [cs, wf]] of Object.entries(paths)) {
+      assert.deepEqual(await look(cs, wf), act[k], k); assert.deepEqual(await look(cs, wf, goEvent), nothing, `${k}: orch:go가 붙은 적 있음`); assert.deepEqual(await look(cs, wf, noEvents), nothing, `${k}: 이벤트 못 읽음`);
+      for (const status of ["implementing", "blocked", "awaiting_merge"]) assert.deepEqual(await look(cs, wf, () => {}, C.composeBody(body, C.parsePlan(body).plan, { v: 1, issue: n, status, step: 1, updatedAt: new Date(Date.now() - 2 * 86400000).toISOString() })), nothing, `${k}: ${status}`);
+    }
+    // 실패한 실행 뒤에 할 일 없이 끝난 감사 실행(설명 글만 고침·남의 수정)이 있어도 실패를 찾음. 감사 전에 끝난 옛 실패·도는 실행은 안 부름
+    const ago = (m) => new Date(Date.now() - m * 60000).toISOString(), idleRun = (conclusion, o = {}) => ({ display_title: `plan-review #${n}`, status: "completed", conclusion, created_at: ago(40), updated_at: ago(40), ...o });
+    for (const k of ["ok", "revise", "start"]) for (const c of ["success", "skipped"]) assert.deepEqual(await look(...paths[k], () => db.planRuns.push(idleRun(c), idleRun(c, { created_at: ago(30) }))), act[k], `${k}: 뒤에 ${c}`);
+    for (const k of ["ok", "revise"]) { assert.deepEqual(await look(...paths[k], () => db.planRuns.push(idleRun(null, { status: "in_progress" }))), nothing, `${k}: 도는 중`); assert.deepEqual(await look(...paths[k], () => { db.planRuns[0].updated_at = new Date(Date.parse(at) - 1000).toISOString(); db.planRuns.push(idleRun("success")); }), nothing, `${k}: 감사로 풀린 옛 실패`); }
+    for (const k of ["ok", "revise"]) {   // 손으로 다시 돌려 성공으로 덮인 감사 실행 · 앞 라운드에 끝난 수정 실행만 있고 실패는 없음
+      assert.deepEqual(await look(...paths[k], () => { db.planRuns = [idleRun("success", { created_at: at, run_attempt: 2, run_started_at: ago(50) })]; }), act[k], `${k}: 다시 돌림`);
+      assert.deepEqual(await look(...paths[k], () => { const old = new Date(Date.parse(at) - 60000).toISOString(); db.planRuns = [idleRun("success", { display_title: `plan-revise #${n}`, created_at: old, updated_at: old }), idleRun("success", { created_at: old })]; }), nothing, `${k}: 실패 없음`);
+    }
+    // 엔진이 쓴 계획: 시작 대기로 보이는데 이벤트를 못 읽으면 닫지 않음, 읽으면 시작
+    const auto = `${AUTO_PLAN}\n${body}`; for (const m of [30, 200]) for (const k of ["start", "lastRound"]) { const back = () => { issue.updated_at = new Date(Date.now() - m * 60000).toISOString(); }; assert.deepEqual(await look(...paths[k], () => { back(); noEvents(); }, auto), nothing, `${k} ${m}`); assert.equal((await look(...paths[k], back, auto))[0], "orch:go", `${k} ${m}`); }
+    issue.state = "closed"; db.planRuns = [];
   });
 });
 

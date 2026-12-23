@@ -20,8 +20,8 @@ const run = (st, facts, opts = {}) => rules(reconcile(st, facts, { nowMs: NOW, .
 const H = { head: "h1", codexResult: "pass", fallback: false, held: false, url: "u" };
 const MARK = "<!-- orch:auto-plan -->";
 // G7 판정 도우미: 기본은 '마지막 감사 수정 필요, 2시간 멈춤'인 자동 계획
-const sp = ({ idle = 180, auto = true, body = `${MARK}\n계획`, labels = [], title = "[plan] a", reviews = [{ round: 1, hash: "h", verdict: "REVISE" }], retries = 0, hash = "h", next = { next: "revise", final: false }, roundsLeft = true, author = "me", owner = "me", reviseFailed = false, runs = [], quick = 0, quickCapNoted = false, gated = false, updatedAt } = {}) =>
-  stalePlan({ auto, issue: { number: 155, state: "open", title, body, labels, updated_at: updatedAt ?? ago(idle), user: { login: author } }, owner, autoMark: MARK, reviews, retries, hash, next, roundsLeft, reviseFailed, runs, quick, quickCapNoted, gated, nowMs: NOW });
+const sp = ({ idle = 180, auto = true, body = `${MARK}\n계획`, labels = [], title = "[plan] a", reviews = [{ round: 1, hash: "h", verdict: "REVISE" }], retries = 0, hash = "h", next = { next: "revise", final: false }, roundsLeft = true, author = "me", owner = "me", reviseFailed = false, reviseStart = false, runs = [], quick = 0, quickCapNoted = false, gated = false, updatedAt } = {}) =>
+  stalePlan({ auto, issue: { number: 155, state: "open", title, body, labels, updated_at: updatedAt ?? ago(idle), user: { login: author } }, owner, autoMark: MARK, reviews, retries, hash, next, roundsLeft, reviseFailed, reviseStart, runs, quick, quickCapNoted, gated, nowMs: NOW });
 
 const CASES = {
   R1: [() => assert.deepEqual(needs({ status: "reviewing", pr: 5 }, NOW), ["review"]),
@@ -166,7 +166,7 @@ const CASES = {
          assert.equal(sp({ reviseFailed: true, idle: 30, reviews: [{ round: 1, hash: "h", verdict: "OK" }], next: { next: "go" } }), null, "감사 OK면 시작 차례(2시간 규칙)");
          assert.equal(sp({ reviseFailed: true, idle: 30, hash: null }), null, "형식 오류는 2시간 규칙대로");
          assert.equal(sp({ auto: false }), null, "자동 모드가 아니면 사람 몫");
-         assert.equal(sp({ body: "사람이 쓴 계획" }), null, "사람이 쓴 계획은 건드리지 않음");
+         assert.equal(sp({ body: "사람이 쓴 계획" }), null, "사람이 쓴 계획은 실패한 실행이 없으면 건드리지 않음");
          for (const l of ["orch:go", "orch:wait", "orch:run", "orch:blocked", "orch:done", "orch:cancel"]) assert.equal(sp({ labels: [{ name: l }] }), null, `${l}: 이미 시작됐거나 G1이 이어 줄 차례`);
          // 공개 저장소: 소유자가 아닌 사람이 자동 계획 표시를 흉내 낸 Issue는 다시 잇지 않음(감사·수정·시작 모두)
          assert.equal(sp({ author: "stranger" }), null, "소유자가 쓴 Issue만");
@@ -481,6 +481,63 @@ test("2.139.0 G10: 누가 붙였는지 모르거나 남이 붙였거나 막 붙�
   assert.equal(go({ ...plan, title: "버그" }), false, "[plan] 아님");
 });
 
+// ---- 2.237.0: 허브 #965(PM 대화가 쓴 계획, 수정 실행이 GitHub 한도로 실패) — 순찰이 엔진이 쓴 계획만 봐서 아무도 다시 안 부름
+test("2.237.0 [실패·경계·되풀이] 사람이 쓴 계획도 감사·수정 실행이 실패하면 15분 뒤 다시 부름 — 3번까지, 7일까지, 닫지 않음, 실패가 없으면 그대로", async () => {
+  const { PLAN_QUICK_MAX, stalePlanCandidate } = await import("./reconcile.mjs");
+  const r = (wf, conclusion, at = 30) => ({ display_title: `${wf} #155`, status: "completed", conclusion, created_at: ago(at) }), failed = [r("plan-revise", "failure")];
+  const by = (o) => sp({ body: "사람이 쓴 계획", runs: failed, ...o });
+  assert.deepEqual([by({ idle: TIMERS.planRunFailMin }).act, by({ idle: TIMERS.planRunFailMin }).quick], ["revise", 1]); assert.equal(by({ idle: TIMERS.planRunFailMin - 0.01 }), null);
+  assert.equal(by({ idle: TIMERS.planIdleMin + 60 }).quick, 1, "120분이 넘어도 같은 규칙(닫기 없음)"); assert.equal(by({ idle: TIMERS.planOldMin - 1 }).act, "revise"); assert.equal(by({ idle: TIMERS.planOldMin }), null, "딱 7일이면 놓아 둔 것으로 봄");
+  assert.match(by({ idle: 30, quick: PLAN_QUICK_MAX }).reason, /이번 감사에서 3번 다 써서 더 부르지 않음/); assert.equal(by({ idle: 600, quick: PLAN_QUICK_MAX, quickCapNoted: true }), null);
+  assert.equal(by({ idle: 30, reviews: [], runs: [r("plan-review", "failure")] }).act, "review"); assert.equal(by({ idle: 30, reviews: [{ round: 1, hash: "h", verdict: "OK" }], next: { next: "go" }, runs: [r("plan-review", "failure")] }).act, "go");
+  for (const o of [{ runs: [] }, { gated: true }, { auto: false }, { author: "stranger" }, { labels: [{ name: "orch:wait" }] }, { reviseFailed: true, runs: [r("plan-revise", "success")] }]) assert.equal(by({ idle: 200, ...o }), null, JSON.stringify(o));
+  const cand = (idle, body) => stalePlanCandidate({ auto: true, issue: { number: 155, state: "open", title: "[plan] a", body, labels: [], updated_at: ago(idle), user: { login: "me" } }, owner: "me", autoMark: MARK, nowMs: NOW });
+  assert.deepEqual([cand(30, "사람"), cand(TIMERS.planOldMin, "사람"), cand(TIMERS.planOldMin, MARK)], [true, false, true]);
+  // 다시 불러도 안 되는 것(마지막 라운드에 고쳤는데 댓글부터 못 닮)은 사람에게 한 번 알림 — 그 수정이 연 감사 실행이 더 늦게 있어도
+  const late = { roundsLeft: false, reviews: [{ round: 3, hash: "old", verdict: "REVISE" }], runs: [...failed, r("plan-review", "success", 20)] };
+  assert.equal(by({ idle: 30, ...late }).act, "quickCap"); assert.match(by({ idle: 30, ...late }).reason, /`orch:go`를 붙여 주세요/); for (const roundsLeft of [false, true]) assert.match(by({ idle: 30, ...late, hash: null, roundsLeft }).reason, /형식을 고쳐 주세요\. 고친 뒤 감사가 다시 시작되지 않으면.*`orch:go`/); assert.equal(by({ idle: 30, ...late, quickCapNoted: true }), null); assert.equal(sp({ idle: 30, ...late }), null, "엔진 계획은 120분 규칙(닫고 새로)");
+  assert.equal(by({ idle: 30, ...late, runs: [r("plan-review", "success")] }), null, "실패한 수정이 없으면 조용함");
+});
+test("2.237.0 [되풀이·겹침] 사람 계획: 실행이 계속 실패해도 순찰 자신의 댓글로 되살아나지 않고 감사 한 번에 3번 부르고 한 번 알린 뒤 끝 — 새 감사가 나오면 다시 셈", async () => {
+  const { quickSinceReview, PLAN_QUICK_MARK, PLAN_QUICK_CAP_MARK } = await import("./reconcile.mjs");
+  const review = { user: { login: "github-actions[bot]", type: "Bot" }, body: "<!-- orch-plan-review:v1 {} -->" }, comments = [review]; let changed = NOW; const acts = [];
+  const days = (from, to) => { for (let t = from; t < to; t += 20 * 60000) {
+    const at = new Date(changed).toISOString(), issue = { number: 155, state: "open", title: "[plan] a", body: "사람", labels: [], updated_at: at, user: { login: "me" } };
+    const a = stalePlan({ auto: true, issue, owner: "me", autoMark: MARK, reviews: [{ round: 1, hash: "h", verdict: "REVISE" }], hash: "h", next: { next: "revise" }, quick: quickSinceReview(comments, "me"), quickCapNoted: quickSinceReview(comments, "me", PLAN_QUICK_CAP_MARK) > 0,
+      runs: [{ display_title: "plan-revise #155", status: "completed", conclusion: "failure", created_at: at }], nowMs: t });
+    if (a) { acts.push(a.act); comments.push({ user: { login: "me" }, body: a.act === "quickCap" ? PLAN_QUICK_CAP_MARK : PLAN_QUICK_MARK, created_at: new Date(t).toISOString() }); changed = t; }
+  } };
+  days(NOW, NOW + 10 * 86400000); assert.deepEqual(acts, ["revise", "revise", "revise", "quickCap"]);
+  comments.push(review); changed = NOW + 11 * 86400000; days(changed, changed + 3 * 3600000); assert.equal(acts.length, 8, "새 감사 뒤엔 다시 3번");
+  assert.equal(quickSinceReview([{ user: { login: "x" }, body: PLAN_QUICK_MARK }, { user: { login: "x" }, body: review.body }], "me"), 0, "남의 표시는 안 셈"); assert.equal(quickSinceReview(null, "me"), 0); assert.equal(quickSinceReview([], ""), 3);
+});
+test("2.237.0 [경계·빈 값] planRunMissed: 실패가 끝난 시각이 마지막 감사와 딱 같거나 모르면 세고, 아주 먼 앞날·먼 옛날 시각도 던지지 않음", async () => {
+  const { planRunMissed } = await import("./reconcile.mjs"), far = (s) => new Date(s * 8.64e15).toISOString(), run = (updated_at) => [{ display_title: "plan-revise #155", status: "completed", conclusion: "failure", created_at: ago(50), updated_at }];
+  const m = (at, reviewAt = ago(40), act = "revise") => planRunMissed(run(at), 155, act, { reviewAt }).missed;
+  assert.deepEqual([m(ago(40)), m(ago(39)), m(ago(41)), m(undefined), m("x"), m(far(1)), m(far(-1)), m(ago(41), null), m(ago(41), "x"), m(ago(41), far(-1)), m(ago(41), far(1)), m(ago(41), ago(40), "review")], [true, true, false, true, true, true, false, true, true, true, false, true]);
+});
+test("2.237.0 [경로·경계·없음] 실행 목록은 바뀐 시각이 아니라 마지막 감사(없으면 만든 때)부터 읽음 — 댓글이 달려도 실패한 실행이 빠지지 않고, 멀어도 7일까지", async () => {
+  const { stalePlanRunsSince } = await import("./reconcile.mjs"), L = TIMERS.planRunLookbackMin, rv = (at, type = "Bot") => ({ user: { type }, body: "<!-- orch-plan-review:v1 {} -->", created_at: at });
+  const since = (created, ...cs) => (NOW - Date.parse(stalePlanRunsSince({ created_at: created, updated_at: ago(0) }, cs, NOW))) / 60000;
+  assert.deepEqual([since(ago(900)), since(ago(900), rv(ago(500)), { user: { login: "me" }, body: "댓글", created_at: ago(5) }), since(ago(900), rv(ago(500), "User")), since(ago(99999)), since(ago(TIMERS.planOldMin - L))], [900 + L, 500 + L, 900 + L, TIMERS.planOldMin, TIMERS.planOldMin]);
+  for (const v of ["garbage", undefined, null, "", new Date(-8.64e15).toISOString()]) assert.equal(since(v), TIMERS.planOldMin, `시작 시각 ${v}`);
+});
+test("2.237.0 [순서] 수정까지 끝나고 시작 라벨을 못 붙인 계획은 다시 고치거나 닫지 않고 시작만 이어 줌(사람·엔진 계획 모두) — 그 뒤 엔진이 라벨을 받았거나 사람이 또 고쳤으면 아님", async () => {
+  const { startPending, startHashMark, reviseNote, PLAN_QUICK_MARK } = await import("./reconcile.mjs"), { noteComment } = await import("./plan-revise.mjs");
+  const me = { login: "me" }, note = (o) => ({ user: me, created_at: ago(30), body: noteComment({ round: 1, final: true, notes: `한 일\n${startHashMark("h")}`, hash: "h", ...o }) }), say = (body, user = me) => ({ user, created_at: ago(10), body });
+  const p = (cs, hash = "h", round = 1) => startPending(cs, "me", round, hash), go = note({ start: true, changed: true });
+  assert.deepEqual([p([go]), p([note({ start: true })]), p([note({ changed: true })]), p([note({})]), p([]), p(null), p([go], "h", 2), p([go], null), p([note({ start: true, hash: null })], null)], [true, true, false, false, false, false, false, false, false]);
+  for (const c of [say(`${PLAN_QUICK_MARK}\n🔁`), say("왜 안 시작하지?"), say("음", { login: "x" })]) assert.equal(p([go, c]), true, "보통 댓글·순찰 표시가 달려도 시작 대기");
+  const ev = (at, name = "orch:go") => ({ event: "labeled", label: { name }, created_at: ago(at) }), q = (e) => startPending([go], "me", 1, "h", e);
+  assert.deepEqual([q([]), q([ev(31)]), q([ev(20, "orch:plan")]), q([ev(30)]), q([ev(20)]), q([ev(31), ev(5)]), q([{ ...ev(20), created_at: "x" }]), q(null)], [true, true, true, false, false, false, false, false], "그 뒤 orch:go가 붙은 적이 있으면(엔진이 받음·소유자가 뗌) 아님, 못 읽으면 안 붙임");
+  assert.equal(p([go], "사람이 또 고친 계획"), false); assert.equal(p([{ ...go, user: { login: "x" } }]), false, "남이 흉내 낸 댓글"); assert.doesNotMatch(reviseNote([note({ start: true, notes: "한 일" })], "me", 1), /orch-start-plan/);
+  // 실제 순서: 고친 본문이 연 plan-review 실행이 실패한 수정 실행보다 늦음 — 그래도 시작
+  const runs = [{ display_title: "plan-revise #155", status: "completed", conclusion: "failure", created_at: ago(32) }, { display_title: "plan-review #155", status: "completed", conclusion: "success", created_at: ago(31) }];
+  for (const body of ["사람", MARK]) for (const idle of [30, 119, 120, 200]) for (const o of [{}, { hash: "changed", roundsLeft: false }]) assert.equal(sp({ body, idle, reviseFailed: true, reviseStart: true, runs, ...o })?.act, "go", body);
+  assert.equal(sp({ idle: TIMERS.planStaleMin, reviseStart: true }).act, "close", "엔진 계획은 하루가 지나면 닫기가 먼저"); assert.equal(sp({ idle: 200, reviseStart: true, retries: 2 }).act, "close");
+  assert.equal(sp({ idle: 30, reviseFailed: true, runs }).act, "close"); assert.equal(sp({ body: "사람", idle: 30, reviseFailed: true, runs }), null);
+  assert.equal(sp({ body: "사람", idle: 30, reviseStart: true, quick: 3, quickCapNoted: true }), null); assert.equal(sp({ idle: 14, reviseFailed: true, reviseStart: true }), null); assert.equal(sp({ idle: 30, reviseFailed: true, reviseStart: true, gated: true }), null);
+});
 // ---- 2.156.0: 감사·수정 실행이 실패·건너뜀이면 120분 대신 15분 뒤 다시 부름(허브 #710·#778, 각 약 2시간 멈춤)
 test("G7 빠른 다시 부르기 (2.156.0): 실패·건너뜀 실행 뒤 15분, 잠금 중·상한·보통 멈춤은 그대로", async () => {
   const { planRunMissed, planRunsSince, quickRetries, PLAN_QUICK_MAX, PLAN_QUICK_MARK, PLAN_QUICK_CAP_MARK } = await import("./reconcile.mjs");
@@ -546,7 +603,7 @@ test("G7 빠른 다시 부르기 (2.156.0): 실패·건너뜀 실행 뒤 15분, 
   assert.equal(quickRetries(null, "me", NOW), 0);
   // 순찰 연결
   const src = fs.readFileSync(path.join(HUB, "scripts/orch/main.mjs"), "utf8");
-  assert.match(src, /runs, quick: R\.quickRetries\(comments, OWNER\)/, "순찰이 실행 목록·빠른 횟수를 넘김");
+  assert.match(src, /R\.quickRetries\(comments, OWNER, Date\.now\(\), mark\) : R\.quickSinceReview[\s\S]*runs, quick: quick\(R\.PLAN_QUICK_MARK\)/, "순찰이 실행 목록·빠른 횟수를 넘김");
   assert.match(src, /gated: !!C\.gateReason\(SW\(\)\)/);
   assert.match(src, /a\.act === "quickCap"/, "상한 알림 처리");
   assert.match(src, /plan-review\.yml", "plan-revise\.yml"/, "두 워크플로 실행을 읽음");

@@ -162,6 +162,19 @@ test("2.200.0 plan-revise publish: 반영 기록이 다음 감사까지 전해�
   assert.deepEqual(sent(none.calls, "POST", /labels$/)[0].body.labels, ["orch:go"]);
 });
 
+test("2.237.0 [순서·실패] plan-revise publish가 시작 라벨을 못 붙이고 실패해도, 댓글에 적은 지문으로 순찰이 '시작 대기'임을 앎 — 마지막 라운드에 고친 경우·안 고친 경우", async () => {
+  const { reviewComment, planHash } = await import("./plan-review.mjs"), { startPending } = await import("./reconcile.mjs");
+  const plan = { goal: "g", phase: 1, steps: [1, 2, 3].map((id) => ({ id, title: "t", task: `일 ${id}`, done_when: ["d"] })) }, before = "```json\n" + JSON.stringify(plan) + "\n```";
+  const it = { number: 5, state: "open", title: "[plan] x", labels: [], user: { login: "o" }, body: before }, audit = (round) => ({ user: { id: 41898282, type: "Bot", login: "github-actions[bot]" }, created_at: `2026-12-2${round}T00:00:00Z`, body: reviewComment({ round, hash: `h${round}`, reviewer: "claude", review: { verdict: "REVISE", summary: "s", findings: [{ step: 1, severity: "high", body: "지적" }] } }) });
+  const routes = [{ method: "GET", path: "^/issues/5$", body: it }, { method: "GET", path: "^/issues/5/comments$", body: [audit(1), audit(2), audit(3)] }, { method: "PATCH", path: "^/issues/5$", body: {} }, { method: "POST", path: "^/issues/5/comments$", status: 201, body: {} }, { method: "POST", path: "^/issues/5/labels$", status: 422, body: { message: "Validation Failed" } }];
+  for (const task of ["새 일", "일 1"]) {
+    const r = runCli("plan-revise.mjs", ["publish"], routes, { files: { ".orch/PLAN_REVISED.json": JSON.stringify({ ...plan, steps: plan.steps.map((x) => (x.id === 1 ? { ...x, task } : x)) }), ".orch/PLAN_REVISE_NOTES.md": "- 고침" }, env: { ISSUE: "5", ORCH_AUTO: "on" } });
+    assert.notEqual(r.status, 0, "라벨에서 실패"); const saved = sent(r.calls, "PATCH", /^\/issues\/5$/)[0]?.body.body ?? before; assert.equal(saved !== before, task === "새 일");
+    const note = { user: { login: "o" }, created_at: "2026-12-24T00:00:00Z", body: sent(r.calls, "POST", /comments$/)[0].body.body }, of = (b) => planHash(C.parsePlan(b).plan);
+    assert.equal(startPending([note], "o", 3, of(saved), []), true, note.body); if (saved !== before) assert.equal(startPending([note], "o", 3, of(before), []), false);
+  }
+});
+
 test("2.203.0 plan-revise: 고친 곳을 넣어 올리고, 맞지 않으면 쓰지 않고 계획 전체를 쓰는 방식으로 한 번만 다시 부르고, 그 사이 바뀐 계획은 덮어쓰지 않는다", async () => {
   const { reviewComment, planHash } = await import("./plan-review.mjs");
   const mk = (n, o = {}) => ({ ...o, goal: "g", steps: Array.from({ length: n }, (_, i) => ({ id: i + 1, title: `t${i + 1}`, task: `일 ${i + 1}`, done_when: ["d"] })) });

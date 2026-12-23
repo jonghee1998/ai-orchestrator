@@ -8,7 +8,7 @@ import path from "node:path";
 import * as C from "./core.mjs";
 import { readWeeklyLock, applyWeeklyLock, lockRepos, HUB } from "./weekly-lock.mjs";
 import { decideUnblock } from "./pm-unblock.mjs";
-import { weekFromTranscript, recordWeek } from "./weekly-record.mjs";
+import { weekFromTranscript, recordWeek, recordLimit } from "./weekly-record.mjs";
 import { SANDBOX_REPO } from "./test-switches.mjs";
 
 const NOW = Date.parse("2026-12-18T06:00:00Z");
@@ -166,6 +166,42 @@ test("2.103.0 Claude 작업 뒤 사용량 메모를 자기 저장소 라벨에 �
   assert.equal(g.calls.at(-1).method, "PATCH");
   assert.equal((await recordWeek("", env, { fetchFn: g.f })).wrote, false);
   assert.equal((await recordWeek(text, { GITHUB_REPOSITORY: "o/r" }, { fetchFn: g.f })).wrote, false);
+});
+
+test("2.241.0 Claude 단계가 한도로 끝나면 풀리는 시각을 라벨에 적음 — 엔진 고침 검수·계획 쓰기도 풀린 1분 뒤 깨어남", async () => {
+  const until = iso(15), sec = Date.parse(until) / 1000;
+  const cut = (at = sec, pct = 0.55) => JSON.stringify([{ type: "rate_limit_event", rate_limit_info: { status: "rejected", resetsAt: at, unifiedWindows: {
+    five_hour: { status: "rejected", utilization: 1, resetsAt: at }, seven_day: { status: "allowed", utilization: pct, resetsAt: Date.parse(RESET) / 1000 } } } }]);
+  const env = { GITHUB_REPOSITORY: "o/r", BOT_PAT: "pat" }, L = C.CLAUDE_LIMIT_LABEL;
+  const run = (labels, text = cut(), nowMs = NOW) => { const g = fakeGitHub(labels); return recordLimit(text, env, { fetchFn: g.f, nowMs }).then((r) => ({ r, g, memo: { description: g.labels["o/r"]?.[L] } })); };
+
+  // 라벨 없음 → 만듦, 걸린 시각도. 지킴이는 이 글에서 풀리는 시각을 그대로 읽는다
+  const a = await run({});
+  assert.equal(a.r.wrote, true);
+  assert.deepEqual(a.g.calls.map((c) => c.method), ["GET", "PATCH", "POST"]);
+  assert.equal(C.limitMemoAt(a.memo), until);
+  assert.equal(C.limitMemoSince(a.memo), iso(0));
+  // [되풀이] 같은 한도를 또 적지 않음
+  const b = await run({ "o/r": { [L]: a.memo.description } }, cut(), NOW + 60_000);
+  assert.deepEqual([b.r.wrote, b.g.calls.length], [false, 1]);
+  // [순서] 12-24 퀀트: 걸린 시각 없는 옛 메모(하루 뒤까지)가 있어도 새 5시간 한도를 적음
+  const c = await run({ "o/r": { [L]: C.claudeLimitDesc(iso(24 * 60)) } });
+  assert.equal(C.limitMemoAt(c.memo), until);
+  // 걸린 시각이 있는 더 늦은 한도(주간이 아직 100%)는 덮지 않음
+  const later = C.claudeLimitDesc(iso(24 * 60), iso(-60));
+  assert.equal((await run({ "o/r": { [L]: later } }, cut(sec, 1))).memo.description, later);
+  // [빈 값]·[경계] 한도가 아닌 기록·지난 한도·토큰 없음은 부르지도 않음
+  for (const [text, e] of [["", env], [cut(Date.parse(iso(-1)) / 1000), env], [cut(NOW / 1000), env], [cut(), { GITHUB_REPOSITORY: "o/r" }]]) {
+    const g = fakeGitHub({});
+    assert.equal((await recordLimit(text, e, { fetchFn: g.f, nowMs: NOW })).wrote, false);
+    assert.equal(g.calls.length, 0);
+  }
+  // [실패] 메모를 못 읽으면(404 말고) 덮어쓰지 않음, 쓰기 실패는 적었다고 하지 않음
+  const calls = [];
+  const bad = await recordLimit(cut(), env, { fetchFn: async (u, i) => { calls.push(i.method); return new Response("{}", { status: 503 }); }, nowMs: NOW });
+  assert.deepEqual([bad.wrote, calls], [false, ["GET"]]);
+  const half = await recordLimit(cut(), env, { fetchFn: async (u, i) => new Response("{}", { status: i.method === "GET" ? 200 : 403 }), nowMs: NOW });
+  assert.deepEqual([half.wrote, half.why], [false, "HTTP 403"]);
 });
 
 test("2.103.0 시험장만: fakeClaudeWeek·claudeCap 으로 덮어 실제 잠금을 시험, 다른 저장소는 무시", async () => {
@@ -377,7 +413,7 @@ test("2.214.0 [순서] 닫힌 계획이 남긴 일찍 풀린 주간 메모는 �
   // 아직 걸린 주간 메모(100%)는 더 이른 시각으로 줄이지 않음 — 예전 규칙 그대로
   assert.equal(C.claudeMemoNeedsUpdate(oldMemo, iso(4), { ...reading, pct: 100 }, now), false);
   // 걸린 시각 없는 옛 메모·메모 없음·더 늦은 시각·같은 시각·이상한 시각
-  assert.equal(C.claudeMemoNeedsUpdate({ description: C.claudeLimitDesc(iso(48)) }, iso(4), reading, now), false);
+  assert.equal(C.claudeMemoNeedsUpdate({ description: C.claudeLimitDesc(iso(48)) }, iso(4), reading, now), true, "2.241.0: 걸린 시각 없는 옛 메모는 새 한도에 자리를 내줌");
   assert.equal(C.claudeMemoNeedsUpdate(null, iso(4), reading, now), true);
   assert.equal(C.claudeMemoNeedsUpdate(newMemo, iso(6), reading, now), true);
   assert.equal(C.claudeMemoNeedsUpdate(newMemo, iso(4), reading, now), false);
