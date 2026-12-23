@@ -3,7 +3,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 
 process.env.ORCH_RETRY_WAITS_MS = "0,0,0";
-const { client, RETRYABLE, rateLimitWaitMs } = await import("./github.mjs");
+const { client, RETRYABLE, rateLimitWaitMs, apiCounter } = await import("./github.mjs");
 
 function fakeFetch(statuses) {
   const calls = [];
@@ -124,4 +124,21 @@ test("2.198.0 [시간] 기본 재시도 대기는 2·5·10·30초(47초) — Git
     await assert.rejects(gh.post("/x", { a: 1 }), /503/);
     assert.equal(posts.length, 1);
   } finally { if (saved === undefined) delete process.env.ORCH_RETRY_WAITS_MS; else process.env.ORCH_RETRY_WAITS_MS = saved; }
+});
+
+test("2.218.0 API 호출 수: 다시 시도까지 모두 세고 토큰 종류별 남은 몫을 한 줄로, 토큰·주소는 남기지 않음", async () => {
+  const counter = apiCounter();
+  assert.equal(counter.line(), null, "[빈 값] 한 번도 안 부름");
+  const gh = client("secret-token", "o/r", { counter, sleepFn: async () => {} });
+  const h = (limit, left, res = "core") => ({ "x-ratelimit-limit": String(limit), "x-ratelimit-remaining": String(left), "x-ratelimit-resource": res });
+  fakeFetch([{ status: 500, headers: h(5000, 90) }, { status: 200, text: "{}", headers: h(5000, 89) }, { status: 404, headers: h(1000, 7) }, { status: 200, text: '{"data":{}}', headers: h(5000, 4999, "graphql") }]);
+  await gh.get("/private/path");
+  await gh.get("/x", { allow404: true });
+  await gh.graphql("q", {});
+  assert.equal(counter.line(), "[github] API 호출 4번 — core/5000: 2번, 남은 몫 89 · core/1000: 1번, 남은 몫 7 · graphql/5000: 1번, 남은 몫 4999");
+  assert.doesNotMatch(counter.line(), /secret|private/);
+  // [없음] 머리글이 없거나 이상해도 세기만 하고 멈추지 않음
+  const odd = apiCounter();
+  odd.add(null); odd.add(new Headers({ "x-ratelimit-limit": "abc", "x-ratelimit-resource": "<b>" }));
+  assert.equal(odd.line(), "[github] API 호출 2번 — core/?: 2번, 남은 몫 ?");
 });
