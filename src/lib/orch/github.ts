@@ -360,29 +360,55 @@ async function readRetro(f: Fetch, token: string, repo: string): Promise<RetroVi
   return retro;
 }
 
-/** 진행 중·대기 중인 Actions 실행 목록 한 쪽 크기. 이만큼 꽉 차면 더 있을 수 있어 '잘림'으로 본다. */
+/** 진행 중·대기 중인 Actions 실행 목록 한 쪽 크기. 이만큼 꽉 찬 쪽 뒤에는 다음 쪽을 한 번 더 읽는다. */
 const AI_JOBS_PER_PAGE = 100;
+/** 한 상태당 쪽 상한: 500개. 이 쪽까지 읽고도 다음 쪽이 더 필요하면 잘림으로 본다. */
+const AI_JOBS_MAX_PAGES = 5;
 const AI_JOBS_TRUNCATED = "목록이 잘려 일부만 읽음";
 
-/** 한 상태의 실행 목록을 읽는다. workflow_runs가 배열이 아니면 던지고(조회 실패와 같음), 잘렸는지도 함께 돌려준다. */
-async function readRunList(f: Fetch, token: string, repo: string, status: string): Promise<{ body: unknown; truncated: boolean }> {
-  const body = await call(f, token, "GET", `/repos/${repo}/actions/runs?status=${status}&per_page=${AI_JOBS_PER_PAGE}`);
-  const runs = (body as { workflow_runs?: unknown } | null)?.workflow_runs;
-  if (!Array.isArray(runs)) throw new GitHubError(500, `actions/runs?status=${status}: workflow_runs가 배열이 아님`);
-  const total = (body as { total_count?: unknown }).total_count;
-  const truncated = typeof total === "number" && Number.isFinite(total) ? total > runs.length : runs.length >= AI_JOBS_PER_PAGE;
-  return { body, truncated };
+/**
+ * 한 상태의 실행 목록을 1쪽부터 최대 5쪽까지 이어 읽는다(1쪽 주소에는 page를 붙이지 않음).
+ * 한 쪽을 받은 뒤 그 쪽이 100개 이상이거나 total_count(유한한 숫자일 때)가 지금까지 받은 수보다 크면 다음 쪽을 읽는다.
+ * 다음 쪽이 빈 목록이면 끝까지 읽은 것(total_count가 부풀려져 있어도 정상). 5쪽을 읽고도 더 필요하면 truncated.
+ * 1쪽이 실패(조회 오류·workflow_runs가 배열 아님·total_count > 0인데 빈 목록)면 던진다.
+ * 2쪽 이후 실패는 던지지 않고 읽은 쪽을 남기며 error에 describe 결과를 담는다.
+ */
+async function readRunList(f: Fetch, token: string, repo: string, status: string): Promise<{ body: { workflow_runs: unknown[] }; truncated: boolean; error: string | null }> {
+  const all: unknown[] = [];
+  for (let page = 1; page <= AI_JOBS_MAX_PAGES; page++) {
+    const path = `/repos/${repo}/actions/runs?status=${status}&per_page=${AI_JOBS_PER_PAGE}`;
+    let body: unknown;
+    try {
+      body = await call(f, token, "GET", page === 1 ? path : `${path}&page=${page}`);
+      const runs = (body as { workflow_runs?: unknown } | null)?.workflow_runs;
+      if (!Array.isArray(runs)) throw new GitHubError(500, `actions/runs?status=${status}: workflow_runs가 배열이 아님`);
+    } catch (e) {
+      if (page === 1) throw e;
+      return { body: { workflow_runs: all }, truncated: false, error: describe(e) };
+    }
+    const runs = (body as { workflow_runs: unknown[] }).workflow_runs;
+    const total = (body as { total_count?: unknown }).total_count;
+    const known = typeof total === "number" && Number.isFinite(total);
+    if (page === 1 && runs.length === 0 && known && total > 0) throw new GitHubError(500, `actions/runs?status=${status}: total_count ${total}인데 목록이 비어 있음`);
+    all.push(...runs);
+    const more = runs.length >= AI_JOBS_PER_PAGE || (known && total > all.length);
+    if (!more || runs.length === 0) return { body: { workflow_runs: all }, truncated: false, error: null };
+  }
+  return { body: { workflow_runs: all }, truncated: true, error: null };
 }
 
 /**
- * 진행 중·대기 중인 Actions 실행에서 AI 작업만(한 번씩, 각각 최근 100개).
- * 한쪽만 실패했거나 잘렸으면 읽은 작업은 그대로 돌려주고 complete=false와 error를 채운다(실패가 있으면 describe 결과, 잘리기만 했으면 안내 글).
- * 둘 다 실패하면 던진다.
+ * 진행 중·대기 중인 Actions 실행에서 AI 작업만(한 번씩, 상태마다 최대 5쪽·500개까지 이어 읽음).
+ * 한쪽만 실패했거나(2쪽 이후 실패 포함) 잘렸으면 읽은 작업은 그대로 돌려주고 complete=false와 error를 채운다(실패가 있으면 describe 결과, 잘리기만 했으면 안내 글).
+ * 둘 다 1쪽부터 실패하면 던진다.
  */
 async function readAiJobs(f: Fetch, token: string, repo: string): Promise<{ jobs: AiJob[]; complete: boolean; error: string | null }> {
   const res = await Promise.allSettled(["in_progress", "queued"].map((s) => readRunList(f, token, repo, s)));
-  const failed = res.find((r): r is PromiseRejectedResult => r.status === "rejected");
-  if (failed && res.every((r) => r.status === "rejected")) throw failed.reason;
+  const rejected = res.find((r): r is PromiseRejectedResult => r.status === "rejected");
+  if (rejected && res.every((r) => r.status === "rejected")) throw rejected.reason;
+  const partial = res.find((r) => r.status === "fulfilled" && r.value.error !== null);
+  const failedText = rejected ? describe(rejected.reason) : partial && partial.status === "fulfilled" ? partial.value.error : null;
+  const failed = failedText !== null;
   const truncated = res.some((r) => r.status === "fulfilled" && r.value.truncated);
   const seen = new Set<string>();
   const out: AiJob[] = [];
@@ -396,7 +422,7 @@ async function readAiJobs(f: Fetch, token: string, repo: string): Promise<{ jobs
       out.push(j);
     }
   }
-  return { jobs: out, complete: !failed && !truncated, error: failed ? describe(failed.reason) : truncated ? AI_JOBS_TRUNCATED : null };
+  return { jobs: out, complete: !failed && !truncated, error: failedText ?? (truncated ? AI_JOBS_TRUNCATED : null) };
 }
 
 export async function readRepo(repo: string, env: Env, f: Fetch = fetch): Promise<RepoView> {
