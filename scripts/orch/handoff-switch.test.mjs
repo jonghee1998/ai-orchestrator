@@ -1,3 +1,4 @@
+import "./test-env.mjs";   // 2.186.0: node --test로 이 파일만 돌려도 바깥 ORCH_* 값(엔진 러너가 넣음)을 지우고 시작 — npm test의 --import와 같음
 // 2.154.0 시험장 전용 handoff 시험 스위치: 인수인계 글(.orch/SUMMARY.md)을 handoff 다섯 절로 쓰게 하고 앞 글을 그대로 넘긴다.
 // 꺼짐(또는 시험장 밖·기한 지남)이면 지시가 글자 하나까지 같아야 한다.
 import test from "node:test";

@@ -1,3 +1,4 @@
+import "./test-env.mjs";   // 2.186.0: node --test로 이 파일만 돌려도 바깥 ORCH_* 값(엔진 러너가 넣음)을 지우고 시작 — npm test의 --import와 같음
 // 2.150.0 "지금 Codex로 검수할 수 있나?" 한 곳 판단(core.codexUsable)과, 그 판단을 따로 하다 생긴 두 버그의 재발 방지.
 //  1) 아이디어함(idea-review)이 Codex 한도 메모(라벨 orch:codex-limit)를 안 보고 한도 중에도 Codex를 불렀다.
 //  2) PM PR 반영(pm-merge)이 Codex 앱 검수가 '진행 중'에서 멈추면 끝없이 'Codex 검수 대기'였다.

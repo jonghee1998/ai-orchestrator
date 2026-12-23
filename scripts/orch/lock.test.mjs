@@ -1,3 +1,4 @@
+import "./test-env.mjs";   // 2.186.0: node --test로 이 파일만 돌려도 바깥 ORCH_* 값(엔진 러너가 넣음)을 지우고 시작 — npm test의 --import와 같음
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { createLock, parseLockMessage, lockMessage, isStale, parseFreeNote } from "./lock.mjs";

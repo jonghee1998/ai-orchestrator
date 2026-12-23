@@ -1,3 +1,4 @@
+import "./orch/test-env.mjs";   // 2.186.0: node --test로 이 파일만 돌려도 바깥 ORCH_* 값을 지우고 시작
 // 2.81.0: every *.test.mjs under scripts/ must actually run — in `npm test` or in its own CI step.
 // (A new test file that nobody lists passes CI without ever running; caught while adding final-sync.test.)
 import test from "node:test";
@@ -24,4 +25,22 @@ test("npm test --test-timeout is at least 120000 ms (a whole slow test file must
   const m = npmTest.match(/--test-timeout[= ](\d+)/);
   assert.ok(m, "npm test에 --test-timeout이 있어야 함");
   assert.ok(Number(m[1]) >= 120000, `--test-timeout=${m[1]}`);
+});
+
+// 2.186.0 [구조] Claude 대체 검수(#876)가 'flow.test 전체 실행이 검수 환경의 엔진 고정 값이 섞여 실패'해 새 시험만 따로 돌렸다.
+// 엔진 러너는 ORCH_ENGINE_SHA·ORCH_* 스위치를 GITHUB_ENV에 넣고, 검수·구현 AI는 `node --test 파일`로 바로 돌리곤 해서
+// npm test의 `--import test-env.mjs`(ORCH_* 지우기)를 거치지 않았다. ORCH_ 값을 쓰는 시험 파일은 스스로 test-env를 불러야 한다.
+test("2.186.0 [구조] ORCH_ 값을 쓰는 시험 파일은 맨 앞에서 test-env.mjs를 불러, node --test로 따로 돌려도 바깥 ORCH_* 값에 흔들리지 않음", () => {
+  const need = walk("scripts").filter((f) => /process\.env\.ORCH_|ORCH_[A-Z_]*:/.test(fs.readFileSync(f, "utf8")));
+  assert.ok(need.length >= 20, `대상 파일 수 ${need.length}`);
+  const missing = need.filter((f) => !/^(?:#![^\n]*\n)?import "(?:\.\/|\.\.\/)(?:orch\/)?test-env\.mjs";/.test(fs.readFileSync(f, "utf8"))).map((f) => f.split(path.sep).join("/"));
+  assert.deepEqual(missing, [], "맨 앞 줄에 import \"./test-env.mjs\"(위치에 맞는 상대 경로)");
+});
+
+test("2.186.0 [구조] 바깥에 ORCH_ENGINE_SHA·스위치가 있어도 flow.test를 --import 없이 돌리면 통과(엔진 러너에서 검수 AI가 돌리는 모양)", async () => {
+  const { execFileSync } = await import("node:child_process");
+  const out = execFileSync(process.execPath, ["--test", "--test-name-pattern=2.184.0", "scripts/orch/flow.test.mjs"], {
+    encoding: "utf8", env: { PATH: process.env.PATH, HOME: process.env.HOME, ORCH_ENGINE_SHA: "29aea12dc21349e04de3e2003a737f6d134d5fc6", ORCH_CODEX: "on", ORCH_OPUS: "on", ORCH_PAUSED: "off", ORCH_AUTO: "on" }, maxBuffer: 64 * 1024 * 1024,
+  });
+  assert.match(out, /^# fail 0$/m);
 });

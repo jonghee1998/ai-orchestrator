@@ -1,3 +1,4 @@
+import "./test-env.mjs";   // 2.186.0: node --test로 이 파일만 돌려도 바깥 ORCH_* 값(엔진 러너가 넣음)을 지우고 시작 — npm test의 --import와 같음
 // 2.148.0: 엔진이 실제로 부르는 모델 이름. 사용자 12-22 "Opus만 5.6"(시험장 5.5 대 5.6 비교와 5.6 바뀐 점 확인 뒤).
 // Opus 자리는 claude-opus-5-6, Sonnet은 별칭 sonnet(5.5) 그대로. 이름이 어긋나거나 한 곳이라도 옛 별칭 opus(=5.5)로 넘기면 실패.
 import test from "node:test";

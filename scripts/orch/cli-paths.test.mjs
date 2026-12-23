@@ -1,3 +1,4 @@
+import "./test-env.mjs";   // 2.186.0: node --test로 이 파일만 돌려도 바깥 ORCH_* 값(엔진 러너가 넣음)을 지우고 시작 — npm test의 --import와 같음
 // 경로 점검(12-13): 워크플로가 CLI로만 부르는 엔진 갈래(plan-next publish·final-sync report·pm-unblock publish·pm-merge run)를
 // 실제 CLI 그대로 돌린다. 네트워크 대신 --import로 넣은 가짜 fetch가 정해 둔 응답을 주고, 받은 요청을 줄마다 적는다.
 // 엔진 코드는 바꾸지 않는다 — 각 갈래가 실제로 돌았는지(보낸 요청·출력)만 확인한다.
