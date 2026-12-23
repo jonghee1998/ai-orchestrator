@@ -34,6 +34,20 @@ export function listedNumbers(body) {
   return new Set([...String(body ?? "").matchAll(/^- #(\d+) /gm)].map((m) => Number(m[1])));
 }
 
+/**
+ * 2.199.0: 이제 닫아도 되는 알림인가 — 적힌 PR이 모두 닫혔고(합쳐졌거나 버려짐) 마지막으로 적은 지 outsideCloseMin이 지남.
+ * 전에는 아무도 안 닫아 확인할 것이 없는 알림이 계속 열려 있었다(퀀트 #572 12-19부터, 허브 #831).
+ * @param {{body?: string, updated_at?: string}|null} issue
+ * @param {{number: number, state: string}[]} prs 적힌 PR들의 지금 상태. 못 읽은 것이 있으면(빠짐) 닫지 않는다.
+ */
+export function noticeSettled(issue, prs, nowMs = Date.now()) {
+  const nums = [...listedNumbers(issue?.body)];
+  if (!nums.length || !noticeOld(issue, nowMs)) return false;
+  const state = new Map((prs ?? []).filter(Boolean).map((p) => [p.number, p.state]));
+  return nums.every((n) => state.get(n) === "closed");
+}
+export const noticeOld = (issue, nowMs = Date.now()) => nowMs - Date.parse(issue?.updated_at ?? "") >= TIMERS.outsideCloseMin * 60_000;
+
 export function outsideLine(pr, uiFiles = []) {
   const how = pr.state === "open" ? "열림 → orch:pm을 붙여 엔진 규칙(검수·CI·화면 시안)으로 돌림" : `반영됨 ${String(pr.merged_at ?? "").slice(0, 16).replace("T", " ")}Z — 엔진 검수·화면 시안 없이 들어감`;
   const ui = uiFiles.length ? ` · 화면 파일 ${uiFiles.length}개(${uiFiles.slice(0, 3).map((f) => `\`${f}\``).join(", ")}${uiFiles.length > 3 ? " …" : ""})` : "";

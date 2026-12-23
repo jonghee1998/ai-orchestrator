@@ -2,7 +2,7 @@ import "./orch/test-env.mjs";   // 2.186.0: node --test로 이 파일만 돌려�
 import assert from "node:assert/strict";
 import test from "node:test";
 import fs from "node:fs";
-import { CODEX_GRACE_MS, MIN_RUNS, TOP_N, classify, ideasToFile, limitFromUsage, parseClaude, parseClaudeFromBody, parseCodex, parseCodexFromBody, plan, readState, reportBody, summarizeRepo, totals, weekOf } from "./retro.mjs";
+import { FALLBACK_WHY, fallbackWhy, opsWarnings, summarizeActions, CODEX_GRACE_MS, MIN_RUNS, TOP_N, classify, ideasToFile, limitFromUsage, parseClaude, parseClaudeFromBody, parseCodex, parseCodexFromBody, plan, readState, reportBody, summarizeRepo, totals, weekOf } from "./retro.mjs";
 import { LOG_MARK } from "./orch/core.mjs";
 
 test("weekOf: Sunday 01:00 KST window (7 days before it)", () => {
@@ -445,7 +445,7 @@ test("a Quant-like week (patrol 1~3/day, plans stopping) shows warnings, metrics
   assert.equal(t.actionsFailed, 4);
   assert.equal(t.warnings.length, 2);
   assert.match(t.warnings[0], /o\/quant: 순찰이 절반도 못 돈 날 7일 \(14\/504회\)/);
-  assert.match(t.warnings[1], /o\/quant: 실행 실패 4건 \(claude-review 4\)/);
+  assert.match(t.warnings[1], /o\/quant: 실행 실패 4건 \(claude-review 4 · 마지막 2일에는 없음\)/);
   assert.equal(totals([quiet]).warnings.length, 0, "a healthy repo raises nothing");
   assert.equal(totals([quiet]).dataEnough, false);
   const data = { week: "2026-12-06", ...W, metrics: { total: t, repos: [quant, quiet], checkProjects: "" } };
@@ -774,4 +774,30 @@ test("2.198.0 [빈 값·순서] 일시정지였던 시간은 순찰 기대치에
   const plain = summarizeActions(runs, S, U);
   assert.deepEqual([plain.patrol.lowDays, plain.patrol.expected, "pausedH" in plain.patrol], [2, 504, false], "일시정지 기록이 없으면 고장으로 봄");
   assert.match(opsWarnings([{ repo: "o/a", actions: plain }])[0], /절반도 못 돈 날 2일 \(370\/504회\)/);
+});
+
+// #626·#625: 대체 검수 100건과 실행 실패 261건이 한 숫자라, 장애인지 정상인지·이미 고친 것인지 회고가 매주 못 가렸다.
+test("2.199.0 [경로·없음] 대체 검수를 이유별로 셈: 엔진이 쓰는 문구 여섯 가지가 모두 제 이유로, 모르는 문구는 '이유 모름'", () => {
+  const src = fs.readFileSync(new URL("./orch/main.mjs", import.meta.url), "utf8");
+  const real = [["Codex가 구현한 스텝이라 독립 검수를 위해", "independent"], ["Codex 직접 검수가 판정을 내지 못해", "error"], ["Codex 로그인이 없어(", "login"],
+    ["Codex 사용량 한도(", "limit"], ["Codex 로그인 열쇠(Secret CODEX_AUTH_KEY)가 없어", "login"], ["Codex가 OFF라", "off"]];
+  for (const [why, kind] of real) {
+    assert.ok(src.includes(why), `main.mjs에 있는 문구: ${why}`);
+    assert.equal(fallbackWhy(`<!-- orch:log -->\n🔁 ${why} Claude(Opus) 대체 검수를 요청했습니다 (PR #3).`), kind);
+  }
+  for (const v of ["🔁 새 문구 Claude(Opus) 대체 검수를 요청했습니다", "", null, undefined]) assert.equal(fallbackWhy(v), "other");
+  for (const k of [...real.map((x) => x[1]), "other"]) assert.ok(FALLBACK_WHY[k]);
+});
+
+test("2.199.0 [경계·빈 값] 실행 실패: 기간 끝 2일 안의 것을 따로 세고, 시작도 못 한 실패를 나누고, 요즘 없으면 '없음'으로 말함", () => {
+  const S = "2026-12-13T00:00:00Z", U = "2026-12-20T00:00:00Z";
+  const run = (id, created_at, conclusion = "failure") => ({ id, name: "pm-merge", created_at, conclusion, event: "push" });
+  const a = summarizeActions([run(1, "2026-12-13T01:00:00Z", "startup_failure"), run(2, "2026-12-17T23:59:59Z"), run(3, "2026-12-18T00:00:00Z")], S, U);
+  assert.deepEqual([a.failedBy, a.failedRecent], [{ startup_failure: 1, failure: 2 }, 1], "딱 2일 전 시각은 최근, 1초 전은 아님");
+  const empty = summarizeActions([], S, U);
+  assert.deepEqual([empty.failedBy, empty.failedRecent], [{}, 0]);
+  const many = (day) => summarizeActions(Array.from({ length: 9 }, (_, i) => run(i, `2026-12-${day}T0${i}:00:00Z`)), S, U);
+  const warn = (x) => opsWarnings([{ repo: "o/r", events: {}, actions: x }]).find((w) => w.includes("실행 실패"));
+  assert.match(warn(many("14")), /실행 실패 9건 \(pm-merge 9 · 마지막 2일에는 없음\)/);
+  assert.match(warn(many("19")), /마지막 2일 9건\)/);
 });

@@ -4811,6 +4811,17 @@ test("2.141.0 순찰 G11: 엔진 밖 PR을 [엔진 밖 작업] Issue에 한 번�
     await fire("schedule", {});
     assert.equal(alerts().length, 1);
     assert.equal(alerts()[0].body, body, "이미 적은 PR은 다시 안 적음");
+    // 2.199.0 [경계·되풀이]: 하나라도 열려 있거나 3일이 안 지났으면 두고, 모두 끝나고 3일 지나면 닫음(퀀트 #572가 4일째 열려 있던 것)
+    const ago = (min) => new Date(Date.now() - min * 60_000).toISOString();
+    alerts()[0].updated_at = ago(4321);
+    await fire("schedule", {});
+    assert.equal(alerts().length, 1, "적힌 PR 하나가 아직 열림");
+    open.state = "closed"; alerts()[0].updated_at = ago(4310);
+    await fire("schedule", {});
+    assert.equal(alerts().length, 1, "3일이 아직 안 지남");
+    alerts()[0].updated_at = ago(4321);
+    await fire("schedule", {});
+    assert.equal(alerts().length, 0, "모두 끝나고 3일 지남 → 닫음");
     for (const i of alerts()) i.state = "closed";
   } finally {
     for (const i of [merged, open, engine]) i.state = "closed";

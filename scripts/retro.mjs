@@ -86,6 +86,21 @@ export function classify(body) {
   return out;
 }
 
+/**
+ * 2.199.0: 대체 검수를 부른 이유(main.mjs route "claude"의 why 문구) → 종류. 한도·오류로 대신한 것과 원래 그래야 하는 것(Codex가 구현한 스텝)을
+ * 한 숫자로 세면 장애인지 정상인지 회고가 매주 못 가렸다(#626).
+ */
+export const FALLBACK_WHY = { limit: "사용량 한도", error: "판정 없이 끝남", login: "로그인·열쇠 없음", off: "Codex 꺼 둠", independent: "Codex가 구현해 독립 검수", other: "이유 모름" };
+export function fallbackWhy(body) {
+  const line = String(body ?? "").split("\n").find((l) => l.includes("대체 검수를 요청")) ?? "";
+  if (/구현한 스텝이라/.test(line)) return "independent";
+  if (/로그인/.test(line)) return "login";
+  if (/한도/.test(line)) return "limit";
+  if (/판정을 내지 못해/.test(line)) return "error";
+  return /OFF/.test(line) ? "off" : "other";
+}
+const whyText = (w) => Object.entries(w ?? {}).sort((x, y) => y[1] - x[1]).map(([k, v]) => `${FALLBACK_WHY[k] ?? k} ${v}`).join(", ");
+
 const modelOf = (b) => /구현 모델: ([\w.-]+)/.exec(String(b ?? ""))?.[1] ?? null;
 const REASON_RE = new RegExp(`(?:중단\\*\\* \\(Step \\d+\\):|${VERIFY_FAIL})\\s*([^\\n]{0,140})`);   // 2.157.0 문구는 log-kinds
 const reasonOf = (b) => REASON_RE.exec(String(b ?? ""))?.[1]?.trim() ?? null;
@@ -93,7 +108,7 @@ const reasonOf = (b) => REASON_RE.exec(String(b ?? ""))?.[1]?.trim() ?? null;
 /** 한 저장소의 Issue·PR + 댓글 → 지표. 날짜 범위 밖 댓글은 버린다. 원문 로그·개인정보는 담지 않는다(이유는 140자 요약만). */
 export function summarizeRepo(repo, items, since, until) {
   const inRange = (t) => t && t >= since && t < until;
-  const m = { repo, runsStarted: 0, runsDone: 0, planAuditRounds: 0, plansAudited: 0, events: {}, fixModels: {}, reasons: [], links: {} };
+  const m = { repo, runsStarted: 0, runsDone: 0, planAuditRounds: 0, plansAudited: 0, events: {}, fixModels: {}, fallbackWhy: {}, reasons: [], links: {} };
   const add = (k, url) => { m.events[k] = (m.events[k] ?? 0) + 1; if (url && (m.links[k] ??= []).length < 5) m.links[k].push(url); };
   const owner = String(repo ?? "").split("/")[0];
   for (const it of items) {
@@ -108,6 +123,7 @@ export function summarizeRepo(repo, items, since, until) {
         if (k === "done" && isPlan) m.runsDone++;
         if (k === "start" && isPlan) m.runsStarted++;   // 실제 엔진 시작(🚀) — 승인 안 된 계획은 세지 않는다
         if (k === "fix_round") { const mo = modelOf(body) ?? "unknown"; m.fixModels[mo] = (m.fixModels[mo] ?? 0) + 1; }
+        if (k === "fallback_review") { const w = fallbackWhy(body); m.fallbackWhy[w] = (m.fallbackWhy[w] ?? 0) + 1; }
         if ((k === "blocked" || k.startsWith("verify_fail")) && m.reasons.length < 12) { const r = reasonOf(body); if (r) m.reasons.push({ kind: k, reason: r, url: it.html_url }); }
       }
     }
@@ -132,9 +148,11 @@ export const isPatrol = (r) => /(^|\/)orchestrator\.yml$/.test(r?.path ?? "") &&
 /** 하루(start부터 24시간) 순찰 n번이 모자란가 — 일시정지였던 시간은 빼고(2.198.0). */
 const judgeDay = (n, start, spans) => patrolLow({ n, spans, from: start, to: start + DAY, perDay: PATROL_PER_DAY, ratio: PATROL_LOW_RATIO });
 
+/** 실패가 아직 나는지는 기간 끝에서 이만큼으로 본다. */
+const RECENT_DAYS = 2;
 /** Actions 실행 목록 → { failed: {워크플로: 건수}, cancelled, failLinks, patrol: {runs, expected, lowDays, byDay} }. 기간 밖·중복은 버린다. */
 export function summarizeActions(runs, since, until, spans = []) {
-  const a = { failed: {}, cancelled: 0, failLinks: [], patrol: { runs: 0, expected: 0, lowDays: 0, byDay: [] } };
+  const a = { failed: {}, failedBy: {}, failedRecent: 0, cancelled: 0, failLinks: [], patrol: { runs: 0, expected: 0, lowDays: 0, byDay: [] } };
   const from = Date.parse(since), to = Date.parse(until);
   const days = Math.max(1, Math.round((to - from) / DAY));
   const byDay = Array(days).fill(0);
@@ -146,6 +164,8 @@ export function summarizeActions(runs, since, until, spans = []) {
     const wf = r.name || String(r.path ?? "").split("/").pop() || "unknown";
     if (FAIL_CONCLUSIONS.includes(r.conclusion)) {
       a.failed[wf] = (a.failed[wf] ?? 0) + 1;
+      a.failedBy[r.conclusion] = (a.failedBy[r.conclusion] ?? 0) + 1;
+      if (t >= to - RECENT_DAYS * DAY) a.failedRecent++;   // 2.199.0: 이미 고친 실패인지 지금도 나는 실패인지(#625)
       if (a.failLinks.length < 5 && r.html_url) a.failLinks.push(r.html_url);
     } else if (r.conclusion === "cancelled") a.cancelled++;
     if (isPatrol(r)) { a.patrol.runs++; byDay[Math.min(days - 1, Math.floor((t - from) / DAY))]++; }
@@ -170,16 +190,17 @@ export function opsWarnings(repos) {
     if (a.capped?.length) out.push(`${r.repo}: Actions 기록이 1000개를 넘어 일부만 집계(${a.capped.join(", ")}) — 실제 수는 더 많음`);
     if (a.patrol.lowDays) out.push(`${r.repo}: 순찰이 절반도 못 돈 날 ${a.patrol.lowDays}일 (${a.patrol.runs}/${a.patrol.expected}회${a.patrol.pausedH ? `, 일시정지 ${a.patrol.pausedH}시간 뺌` : ""})`);
     const f = sumFailed(a);
-    if (f >= MIN_RUNS) out.push(`${r.repo}: 실행 실패 ${f}건 (${Object.entries(a.failed).sort((x, y) => y[1] - x[1]).slice(0, 3).map(([k, v]) => `${k} ${v}`).join(", ")})`);
+    if (f >= MIN_RUNS) out.push(`${r.repo}: 실행 실패 ${f}건 (${Object.entries(a.failed).sort((x, y) => y[1] - x[1]).slice(0, 3).map(([k, v]) => `${k} ${v}`).join(", ")}${a.failedBy?.startup_failure ? ` · 시작도 못 함 ${a.failedBy.startup_failure}` : ""}${a.failedRecent === undefined ? "" : a.failedRecent ? ` · 마지막 ${RECENT_DAYS}일 ${a.failedRecent}건` : ` · 마지막 ${RECENT_DAYS}일에는 없음`})`);
   }
   return out;
 }
 
 export function totals(repos) {
-  const t = { runsStarted: 0, runsDone: 0, planAuditRounds: 0, plansAudited: 0, events: {}, actionsFailed: 0, actionsCancelled: 0, patrolRuns: 0, patrolExpected: 0, patrolLowDays: 0 };
+  const t = { fallbackWhy: {}, runsStarted: 0, runsDone: 0, planAuditRounds: 0, plansAudited: 0, events: {}, actionsFailed: 0, actionsCancelled: 0, patrolRuns: 0, patrolExpected: 0, patrolLowDays: 0 };
   for (const r of repos) {
     t.runsStarted += r.runsStarted; t.runsDone += r.runsDone; t.planAuditRounds += r.planAuditRounds; t.plansAudited += r.plansAudited;
     for (const [k, v] of Object.entries(r.events)) t.events[k] = (t.events[k] ?? 0) + v;
+    for (const [k, v] of Object.entries(r.fallbackWhy ?? {})) t.fallbackWhy[k] = (t.fallbackWhy[k] ?? 0) + v;
     if (r.actions) {
       t.actionsFailed += sumFailed(r.actions); t.actionsCancelled += r.actions.cancelled;
       t.patrolRuns += r.actions.patrol.runs; t.patrolExpected += r.actions.patrol.expected; t.patrolLowDays += r.actions.patrol.lowDays;
@@ -305,7 +326,7 @@ const ROLE_GUIDE = [
   "## 역할",
   "- PM(Claude): 계획 작성·감사 라운드·계획 수정·다음 계획·인수인계 문서. 지표: planAuditRounds/plansAudited, 감사 3라운드 비율.",
   "- 구현(Sonnet·Opus·Fable·Codex 대체): 지표: fix_round(모델별 fixModels), verify_fail_ci·verify_fail_review와 이유, empty_run.",
-  "- 검수(Codex 기본, Opus 대체): fallback_review(Codex 못 써서 Opus 대체), recheck_fail.",
+  "- 검수(Codex 기본, Opus 대체): fallback_review(Claude가 대신 검수. 이유는 fallbackWhy: limit·error·login만 장애이고 independent·off는 정상), recheck_fail.",
   "- 운영(엔진·사람): blocked, conflict·conflict_blocked(최종 PR 충돌), limit_hold(한도 대기), user_merge_wait(사람 반영 대기), patrol_catch(이벤트를 놓쳐 순찰이 이어 간 일 — 한 건마다 최대 순찰 간격만큼 늦음), checkProjects(문서·엔진 버전 점검 결과), actions(저장소별 Actions 실행 기록: failed=워크플로별 실패·startup_failure·timed_out, cancelled=취소, patrol=순찰 실행 수/기대(하루 72회), lowDays=절반도 못 돈 날), warnings(숫자로 뽑은 운영 경고), patrol(저장소별 정기 cron·지킴이 repository_dispatch 순찰 실행 수, 성공·실패·취소, 하루 72번 예정의 절반 미만인 날 shortDays).",
   "- 운영 경고(warnings)가 있으면 운영 병목 1순위로 보고, 원인과 막을 방법을 개선안(priority now)으로 낸다.",
   "- pmLedger: 사용자가 PM에게 준 지침(docs/pm/rules.md) 어김(checks.violations)과 지난 PM 점검 제안 반영률(adoption). 어김이 있으면 PM 역할 병목으로 다룬다.",
@@ -444,7 +465,7 @@ export function metricsTable(t, adoption, pm = null) {
     `| run 시작 / 완료 | ${t.runsStarted} / ${t.runsDone} |`,
     `| 계획 감사 (계획 수 / 라운드) | ${t.plansAudited} / ${t.planAuditRounds} |`,
     `| 구현 수정 회차 / 검증 실패(CI·검수) | ${ev(t, "fix_round")} / ${ev(t, "verify_fail_ci")}·${ev(t, "verify_fail_review")} |`,
-    `| 대체 검수 / 재검수 FAIL | ${ev(t, "fallback_review")} / ${ev(t, "recheck_fail")} |`,
+    `| 대체 검수 / 재검수 FAIL | ${ev(t, "fallback_review")}${whyText(t.fallbackWhy) ? ` (${whyText(t.fallbackWhy)})` : ""} / ${ev(t, "recheck_fail")} |`,
     `| 중단 / 충돌(자동 정리 실패) | ${ev(t, "blocked")} / ${ev(t, "conflict") + ev(t, "conflict_blocked")}(${ev(t, "conflict_blocked")}) |`,
     `| 한도 대기 / 사람 반영 대기 | ${ev(t, "limit_hold")} / ${ev(t, "user_merge_wait")} |`,
     `| 실행 실패 / 취소 (Actions) | ${t.actionsFailed ?? 0} / ${t.actionsCancelled ?? 0} |`,

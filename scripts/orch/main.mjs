@@ -32,7 +32,7 @@ import { countAutoResumes, MAX_AUTO_RESUMES, tellHub } from "./pm-unblock.mjs";
 import { SCREEN_OK, SCREEN_REVIEW, screenAskMark, screenGateFiles, screenApproved, screenAskText, photoStatus, screenAskStep, readShotIndex, screenFingerprint, screenApprovalSince, refreshPhotoLine, askPhotoMark } from "./screen-gate.mjs";
 import { isMockup, mockupProblems, mockupOutside, MOCKUP_MARK, mockupPhotoReuse, addedScreensText, SCREENS_LIST_DIR } from "./mockup.mjs";
 import { routesOf as pageRoutesOf, routeCovered, skipped as routeSkipped } from "./screen-routes.mjs";   // 2.143.0 화면 시안
-import { OUTSIDE_LABEL, OUTSIDE_MARK, PM_LABEL as OUTSIDE_PM_LABEL, outsidePrs, listedNumbers, outsideLine, outsideBody, uiOf } from "./outside-work.mjs";
+import { OUTSIDE_LABEL, OUTSIDE_MARK, PM_LABEL as OUTSIDE_PM_LABEL, outsidePrs, listedNumbers, outsideLine, outsideBody, uiOf, noticeOld, noticeSettled } from "./outside-work.mjs";
 import { outputWriter } from "./gh-output.mjs";
 import { screenCiFailReason, verifyFailText } from "./log-kinds.mjs";   // 2.157.0 진행 기록 문구 한 장부
 import { noticeFrom, stepCoversFinal, reuseMarker, passedPrNumbers } from "./ci-reuse.mjs";   // 2.162.0 최종 PR 검사 재사용
@@ -2340,11 +2340,17 @@ async function watchdog() {
 async function checkOutsideWork() {
   const recent = await gh().get(`/pulls?state=all&sort=updated&direction=desc&per_page=50`).catch(() => []);
   const found = outsidePrs(recent ?? []);
-  if (!found.length) return;
   const open = (await gh().get(`/issues?labels=${encodeURIComponent(OUTSIDE_LABEL)}&state=open&per_page=10`).catch(() => [])).find((i) => !i.pull_request && String(i.body ?? "").includes(OUTSIDE_MARK));
   const seen = listedNumbers(open?.body);
   const fresh = found.filter((p) => !seen.has(p.number));
-  if (!fresh.length) return;
+  if (!fresh.length) {
+    if (!open || !noticeOld(open)) return;
+    const prs = [];
+    for (const n of seen) prs.push(await gh().get(`/pulls/${n}`).catch(() => null));
+    if (!noticeSettled(open, prs)) return;
+    await gh().patch(`/issues/${open.number}`, { state: "closed", state_reason: "completed" });
+    return log(`patrol G11: closed notice #${open.number} (every listed PR is settled)`);
+  }
   const impact = await readMainImpactMap();
   const lines = [];
   for (const p of fresh) {
