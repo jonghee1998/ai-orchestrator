@@ -30,7 +30,7 @@ import { previousReviews, planHash, autoNext, capAfter, MAX_ROUNDS } from "./pla
 import { readTestSwitches, fakeLimitTranscript, swapModelArgs, swapModel, handoffOn } from "./test-switches.mjs";
 import { applyWeeklyLock } from "./weekly-lock.mjs";
 import { countAutoResumes, MAX_AUTO_RESUMES, tellHub } from "./pm-unblock.mjs";
-import { SCREEN_OK, SCREEN_REVIEW, screenAskMark, screenGateFiles, screenFilesIn, screenApproved, screenAskText, photoStatus, screenAskStep, readShotIndex, screenFingerprint, screenApprovalSince, refreshPhotoLine, askPhotoMark, mustLook, samePhotosVerdict, samePhotosText, samePhotosMark } from "./screen-gate.mjs";
+import { SCREEN_OK, SCREEN_REVIEW, screenAskMark, screenGateFiles, screenFilesIn, filesCut, FILES_CUT, screenApproved, screenAskText, photoStatus, screenAskStep, readShotIndex, screenFingerprint, screenApprovalSince, refreshPhotoLine, askPhotoMark, mustLook, samePhotosVerdict, samePhotosText, samePhotosMark } from "./screen-gate.mjs";
 import { isMockup, mockupProblems, mockupOutside, MOCKUP_MARK, mockupPhotoReuse, addedScreensText, SCREENS_LIST_DIR } from "./mockup.mjs";
 import { routesOf as pageRoutesOf, routeCovered, skipped as routeSkipped } from "./screen-routes.mjs";   // 2.143.0 화면 시안
 import { OUTSIDE_LABEL, OUTSIDE_MARK, PM_LABEL as OUTSIDE_PM_LABEL, outsidePrs, listedNumbers, outsideLine, outsideBody, uiOf, noticeOld, noticeSettled } from "./outside-work.mjs";
@@ -2008,9 +2008,12 @@ async function stepCiReuse(run, pr, finalChecks, { waitChecks = false } = {}) {
 
 /** 2.120.0: main의 docs/impact-map.json(없거나 못 읽으면 null = 나누지 않음, 언제나 전체). */
 async function readMainImpactMap() {
-  const f = await gh().get(`/contents/docs/impact-map.json?ref=main`, { allow404: true }).catch(() => null);
-  if (!f?.content) return null;
-  try { return JSON.parse(Buffer.from(f.content, "base64").toString("utf8")); } catch { return null; }
+  return mainImpactMap().catch(() => null);
+}
+/** 2.223.0: 없으면(404) null, 못 읽거나 깨졌으면 던진다 — '화면 아님'과 '모름'을 나눠야 하는 곳이 쓴다. */
+async function mainImpactMap() {
+  const f = await gh().get(`/contents/docs/impact-map.json?ref=main`, { allow404: true });
+  return f?.content ? JSON.parse(Buffer.from(f.content, "base64").toString("utf8")) : null;
 }
 
 /** 2.141.0: 이 저장소 main에 화면 검사(scripts/screens/run.mjs)가 있나 — 없으면 사진을 찍을 수 없어 화면 시안 대상이 아니다. */
@@ -2024,8 +2027,7 @@ async function screenGateNow(pr) {
   // 2.223.0: 못 읽음을 '화면 아님'으로 보면 사용자가 사진을 안 본 화면이 합쳐진다 → null(모름, 부른 쪽이 이번엔 안 합침). 없음(404)은 그대로 false.
   try {
     if (!(await gh().get(`/contents/scripts/screens/run.mjs?ref=main`, { allow404: true }))?.sha) return false;
-    const map = await gh().get(`/contents/docs/impact-map.json?ref=main`, { allow404: true });
-    const impact = map?.content ? JSON.parse(Buffer.from(map.content, "base64").toString("utf8")) : null;
+    const impact = await mainImpactMap();
     return screenFilesIn(await gh().all(`/pulls/${pr.number}/files`), { impact, hasScreens: true, fileCount: pr.changed_files }).length > 0;
   } catch (e) { log(`final PR #${pr.number}: screen files read failed: ${e.message}`); return null; }
 }
@@ -2044,12 +2046,15 @@ async function screenOkFor(n, pr, st = null) {
   return screenApproved({ events, owner: OWNER, sinceIso });
 }
 
-/** 2.189.0: 최종 PR의 화면 파일 지문(screenFingerprint, 화면 파일만). 못 읽으면 null(지문 비교 안 함 → 예전처럼 마지막 커밋 기준). */
+/**
+ * 2.189.0: 최종 PR의 화면 파일 지문(screenFingerprint, 화면 파일만). 2.223.0: 화면 파일을 다 볼 수 없으면(못 읽음·목록 잘림) 이 커밋에 묶인 값 —
+ * 부탁 기록은 남고(알림·자리 비우기), 커밋이 바뀌면 다른 값이라 앞 확인을 이어 쓰지 않는다.
+ */
 async function prFingerprint(pr, prFiles = undefined) {
   const files = prFiles !== undefined ? prFiles : await gh().all(`/pulls/${pr.number}/files?per_page=100`).catch(() => null);
-  if (!files) return null;
-  const ui = screenGateFiles(C.changedPaths(files), await readMainImpactMap(), true);
-  return screenFingerprint(files, ui);
+  const impact = await mainImpactMap().catch(() => null);
+  const whole = files && impact && !filesCut(files, pr.changed_files);
+  return (whole && screenFingerprint(files, screenGateFiles(C.changedPaths(files), impact, true))) || `head-${pr.head.sha}`;
 }
 
 /**
@@ -2151,19 +2156,18 @@ async function askScreen(run, pr, photosSha = null, photosPr = null) {
   }
   const prFiles = await gh().all(`/pulls/${pr.number}/files?per_page=100`).catch(() => null);
   // 2.189.0: main만 들어온 새 커밋(지문 그대로)에는 다시 묻지 않는다 — 앞 부탁의 사진과 같은 화면이고, 확인은 그 부탁 시각부터 센다(screenOkFor).
-  const fp = prFiles ? await prFingerprint(pr, prFiles) : null;
+  const fp = await prFingerprint(pr, prFiles);
   // 2.189.0 검수 #882: 앞 부탁의 사진이 정상(ok)으로 확인된 때만 — 사진이 빠졌거나 아직이면 새 커밋 사진으로 다시 묻는다.
   if (fp && fp === run.state?.screenAskFp && (await askPhotos(run.state, run.n)) === "ok") return log(`final PR #${pr.number}: same screen files as the earlier screen ask (${fp}) with photos ok -> not asking again`);
-  const files = C.changedPaths(prFiles);
-  const ui = screenGateFiles(files, await readMainImpactMap(), true);
+  const ui = screenFilesIn(prFiles, { impact: await readMainImpactMap(), hasScreens: true, fileCount: pr.changed_files });
   for (const n of [run.n, pr.number]) await gh().post(`/issues/${n}/labels`, { labels: [SCREEN_REVIEW] }).catch((e) => log(`label ${SCREEN_REVIEW} on #${n} failed: ${e.message}`));
-  await comment(run.n, screenAskText({ sha: pr.head.sha, files: ui.length ? ui : files, where: `이 계획 Issue(#${run.n})`, repo: REPO, photosSha, pr: pr.number, photosPr, photos, again: PLAN_SCREEN_AGAIN }));
-  if (fp) await save(run, { screenAskFp: fp, screenAskAt: now(), screenAskShot: { pr: photosSha ? photosPr : pr.number, sha: photosSha ?? pr.head.sha, ask: pr.head.sha } });
+  await comment(run.n, screenAskText({ sha: pr.head.sha, files: ui.length ? ui : [FILES_CUT], where: `이 계획 Issue(#${run.n})`, repo: REPO, photosSha, pr: pr.number, photosPr, photos, again: PLAN_SCREEN_AGAIN }));
+  await save(run, { screenAskFp: fp, screenAskAt: now(), screenAskShot: { pr: photosSha ? photosPr : pr.number, sha: photosSha ?? pr.head.sha, ask: pr.head.sha } });
   // 2.198.0 [시간]: 이제 이 run은 사진 확인만 기다려 동시 실행 자리를 비우므로(C.waitingScreenOnly) 기다리던 계획을 바로 깨운다 — 다음 순찰(최대 20분)을 기다리지 않게(검수).
   // startWaiting 안에서(재개한 run이 바로 사진을 묻는 경우) 다시 부르면 그 바깥의 startedNow를 못 봐 상한을 넘을 수 있어 건너뛴다(바깥이 이어서 셈, 검수).
-  if (fp && SW().auto && !STARTING_WAITING) await startWaiting(null).catch((e) => log(`startWaiting after screen ask failed: ${e.message}`));
+  if (SW().auto && !STARTING_WAITING) await startWaiting(null).catch((e) => log(`startWaiting after screen ask failed: ${e.message}`));
   // 2.198.0 [시간]: 사진 확인은 사람만 할 수 있다 — 허브 건강검진을 바로 불러 주인에게 알린다(health screenAsksOf). 실패는 기록만(다음 정기 점검이 알림).
-  if (fp) await tellHub(env.BOT_PAT, (m) => log(`screen ask: ${m}`));
+  await tellHub(env.BOT_PAT, (m) => log(`screen ask: ${m}`));
 }
 
 /**
@@ -2590,17 +2594,18 @@ async function checkOutsideWork() {
     await gh().patch(`/issues/${open.number}`, { state: "closed", state_reason: "completed" });
     return log(`patrol G11: closed notice #${open.number} (every listed PR is settled)`);
   }
-  const impact = await readMainImpactMap();
-  const lines = [];
+  const impact = await mainImpactMap();   // 못 읽으면 던져 이번엔 적지 않는다(부른 곳이 기록)
+  const lines = [], told = [];
   for (const p of fresh) {
     const prFiles = await gh().all(`/pulls/${p.number}/files`).catch((e) => (log(`patrol G11: #${p.number} files read failed, next patrol: ${e.message}`), null));
     if (!prFiles) continue;   // 2.223.0: 못 읽었는데 적으면 '화면 파일 없음'으로 남고 다시 보지 않는다
-    const files = C.changedPaths(prFiles);
-    lines.push(outsideLine(p, uiOf(files, impact)));
+    const ui = uiOf(C.changedPaths(prFiles), impact);
+    lines.push(outsideLine(p, ui.length || !filesCut(prFiles) ? ui : [FILES_CUT]));
+    told.push(p.number);
     if (p.state === "open") await gh().post(`/issues/${p.number}/labels`, { labels: [OUTSIDE_PM_LABEL] }).catch((e) => log(`label orch:pm on #${p.number} failed: ${e.message}`));
   }
   if (!lines.length) return;
-  log(`patrol G11: ${lines.length} PR(s) outside the engine: ${fresh.map((p) => `#${p.number}`).join(", ")}`);
+  log(`patrol G11: ${told.length} PR(s) outside the engine: ${told.map((x) => `#${x}`).join(", ")}`);
   if (open) await gh().patch(`/issues/${open.number}`, { body: `${open.body}\n${lines.join("\n")}` });
   else await gh().post("/issues", { title: "[엔진 밖 작업] 엔진을 거치지 않은 PR", body: outsideBody(lines), labels: [OUTSIDE_LABEL] });
 }

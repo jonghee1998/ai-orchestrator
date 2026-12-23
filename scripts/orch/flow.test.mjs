@@ -203,6 +203,7 @@ function fakeGitHub() {
     }
     if (p === "/contents/scripts/screens/run.mjs") return db.screensRun ? json(200, { sha: "screens-run", content: "" }) : json(404, {});   // 2.141.0 화면 시안
     if (p === "/contents/docs/impact-map.json" && db.impactFail) return json(500, {});
+    if (p === "/contents/docs/impact-map.json" && db.failImpact) return json(500, { message: "Server Error" });   // 2.223.0 못 읽음 시험
     if (p === "/contents/docs/impact-map.json") return db.impactMap ? json(200, { content: Buffer.from(JSON.stringify(db.impactMap)).toString("base64") }) : json(404, {});   // 2.120.0
     if (p === "/contents/package.json") {
       const pkg = db.pkg[u.searchParams.get("ref")];
@@ -5440,7 +5441,11 @@ test("2.223.0 [경로][실패][잘림] 화면 파일을 화면 밖으로 옮긴 
       await ciDone(final.number);
       assert.ok(!final.merged_at, fail ? "[실패] 바뀐 파일을 못 읽음 → 이번엔 안 합침" : "[경로][잘림] 옮긴 화면 파일·1000개가 넘어 다 못 본 목록 → 사진 확인 대기");
       assert.equal(saidOn(n, /화면 시안 확인 필요/), !fail, fail ? "모르는 채로 묻지도 않음" : "사진 확인 부탁");
-      if (!fail) continue;
+      if (!fail) {   // #954 검수: 다 못 본 목록도 부탁 기록이 남아 알림이 가고, 글은 문서 파일을 화면 파일이라 하지 않음
+        assert.ok(state(n).screenAskFp); assert.equal(C.waitingScreenOnly(state(n)), true);
+        assert.equal(saidOn(n, /다 확인하지 못함/), files === many); if (files === many) assert.ok(!saidOn(n, /docs\/0\.md/));
+        continue;
+      }
       db.failPrFiles = false;
       await ciDone(final.number);
       assert.ok(final.merged_at, "읽히면 그대로 합침(화면 밖 파일)");
@@ -5659,6 +5664,8 @@ test("2.141.0 순찰 G11: 엔진 밖 PR을 [엔진 밖 작업] Issue에 한 번�
   try {
     const alerts = () => Object.values(db.issues).filter((i) => !i.pull_request && i.state === "open" && i.labels.some((l) => l.name === "orch:outside"));
     db.failPrFiles = true; await fire("schedule", {}); db.failPrFiles = false;
+    db.failImpact = true; await fire("schedule", {}); db.failImpact = false;
+    assert.equal(alerts().length, 0, "2.223.0 [실패] 화면 설정을 못 읽었을 때도");
     assert.equal(alerts().length, 0, "2.223.0 [실패] 바뀐 파일을 못 읽었으면 '화면 없음'으로 적지 않고 다음 순찰로");
     await fire("schedule", {});
     assert.equal(alerts().length, 1);

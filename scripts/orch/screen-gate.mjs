@@ -24,8 +24,8 @@ export function screenGateFiles(files, impact, hasScreens) {
   return filesHitGlobs((files ?? []).filter((f) => typeof f === "string"), ui);
 }
 
-/** 파일 목록이 잘려 화면 파일을 다 볼 수 없을 때 목록 대신 적는 글(2.223.0). */
-export const FILES_CUT = "(바뀐 파일이 너무 많아 화면 파일을 다 확인하지 못함)";
+/** 파일 목록이 잘렸거나 못 읽어 화면 파일을 다 볼 수 없을 때 목록 대신 적는 글(2.223.0). */
+export const FILES_CUT = "(바뀐 화면 파일을 다 확인하지 못함)";
 /** GitHub PR 파일 목록이 다 왔나 — github.mjs all()은 1000개까지만 읽는다. fileCount는 PR의 changed_files(모르면 null). */
 export const filesCut = (prFiles, fileCount = null) => (prFiles ?? []).length >= 1000 || (Number.isInteger(fileCount) && fileCount !== (prFiles ?? []).length);
 /**
