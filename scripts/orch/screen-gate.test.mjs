@@ -279,3 +279,15 @@ test("2.189.0 확인 부탁 글: 계획 최종 PR은 '화면 파일이 바뀐 �
   const src = fs.readFileSync(path.join(HERE, "main.mjs"), "utf8");
   assert.match(src, /again: PLAN_SCREEN_AGAIN/, "계획 최종 PR 부탁은 새 문구");
 });
+
+import { askPhotoMark } from "./screen-gate.mjs";
+test("2.189.0 부탁 글의 사진 줄 표시 읽기(사진 묶음이 정리된 뒤)", () => {
+  const sha = "c".repeat(40);
+  const body = (st) => `${screenAskMark(sha)}\n- x\n<!-- orch-screen-photos:v1 ${st} -->📷 사진`;
+  assert.equal(askPhotoMark([{ body: body("ok") }], sha), "ok");
+  assert.equal(askPhotoMark([{ body: body("fail") }], sha), "fail");
+  assert.equal(askPhotoMark([{ body: body("weird") }], sha), null, "모르는 표시");
+  assert.equal(askPhotoMark([{ body: `${screenAskMark(sha)}\n줄 없음` }], sha), null);
+  assert.equal(askPhotoMark([{ body: body("ok") }], "d".repeat(40)), null, "다른 커밋의 부탁");
+  assert.equal(askPhotoMark(null, sha), null);
+});

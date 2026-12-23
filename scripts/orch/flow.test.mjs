@@ -6526,3 +6526,37 @@ test("2.189.0 [버그] 확인 뒤 최종 PR 검수 지적 고침이 시작되면
     db.screensRun = false; db.impactMap = null; db.shotIndex = null;
   }
 });
+
+// 2.189.0 검수 #885: 사진 갈래는 PR마다 최근 2묶음만 남겨 main 합치기가 이어지면 부탁 때 묶음이 지워진다 — 부탁 글의 사진 줄 표시로 앞 확인을 이어 씀
+test("2.189.0 [시간] 확인 뒤 부탁 때 사진 묶음이 정리돼도(최근 2묶음만 남김) 화면이 그대로면 다시 묻지 않고 반영", async () => {
+  try {
+    const { n, issue, final, asks } = await screenWaitSetup("b7");
+    approveAt(n, afterAsk(n, 30));
+    final.mergeable = false;
+    await fire("issues", { action: "labeled", label: { name: "orch:screen-ok" }, sender: OWNER, issue });
+    db.shotIndex = {};                                              // 합치기가 두 번 이어져 부탁 때 묶음이 지워짐
+    syncedHead(final, "b8", afterAsk(n, 40));
+    await ciDone(final.number);
+    assert.equal(asks(), 1, "다시 묻지 않음");
+    assert.ok(final.merged_at, "앞 확인으로 반영");
+  } finally {
+    db.screensRun = false; db.impactMap = null; db.shotIndex = null;
+  }
+});
+
+// 2.189.0 검수 #885: 취소 뒤 다시 시작하면 옛 화면 확인 부탁 기록을 쓰지 않음
+test("2.189.0 [버그] 취소 뒤 다시 시작하면 화면 확인 부탁 기록을 지움", async () => {
+  try {
+    const { n, issue } = await screenWaitSetup("b9");
+    assert.ok(state(n).screenAskFp);
+    const st = state(n);
+    db.issues[n].body = C.composeBody(db.issues[n].body, C.parsePlan(db.issues[n].body).plan, { ...st, status: "cancelled", reason: "orch:cancel 라벨" });
+    db.issues[n].labels = db.issues[n].labels.filter((l) => !["orch:run", "orch:blocked"].includes(l.name));
+    await fire("issues", { action: "labeled", label: { name: "orch:go" }, sender: { login: "o" }, issue: db.issues[n] });
+    assert.equal(state(n).status, "implementing", "다시 시작");
+    assert.equal(state(n).screenAskFp ?? null, null);
+    assert.equal(state(n).screenAskShot ?? null, null);
+  } finally {
+    db.screensRun = false; db.impactMap = null; db.shotIndex = null;
+  }
+});

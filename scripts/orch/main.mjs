@@ -29,7 +29,7 @@ import { previousReviews, planHash, autoNext, roundCap, MAX_ROUNDS } from "./pla
 import { readTestSwitches, fakeLimitTranscript, swapModelArgs, swapModel, handoffOn } from "./test-switches.mjs";
 import { applyWeeklyLock } from "./weekly-lock.mjs";
 import { countAutoResumes, MAX_AUTO_RESUMES } from "./pm-unblock.mjs";
-import { SCREEN_OK, SCREEN_REVIEW, screenAskMark, screenGateFiles, screenApproved, screenAskText, photoStatus, screenAskStep, readShotIndex, screenFingerprint, screenApprovalSince, refreshPhotoLine } from "./screen-gate.mjs";
+import { SCREEN_OK, SCREEN_REVIEW, screenAskMark, screenGateFiles, screenApproved, screenAskText, photoStatus, screenAskStep, readShotIndex, screenFingerprint, screenApprovalSince, refreshPhotoLine, askPhotoMark } from "./screen-gate.mjs";
 import { isMockup, mockupProblems, mockupOutside, MOCKUP_MARK, mockupPhotoReuse, addedScreensText, SCREENS_LIST_DIR } from "./mockup.mjs";
 import { routesOf as pageRoutesOf, routeCovered, skipped as routeSkipped } from "./screen-routes.mjs";   // 2.143.0 화면 시안
 import { OUTSIDE_LABEL, OUTSIDE_MARK, PM_LABEL as OUTSIDE_PM_LABEL, outsidePrs, listedNumbers, outsideLine, outsideBody, uiOf } from "./outside-work.mjs";
@@ -973,7 +973,7 @@ async function freshStart(run) {
   await save(
     run,
     { v: 1, status: "implementing", step: 1, attempt: 1, retries: 0, pr: null, finalPr: null, passed: {}, stepInfo: {}, startedAt: now(), requestedAt: now(), reason: null, engineSha: engineSha(),
-      parallel: parallel ? cap : null, lanes: parallel ? {} : null },
+      parallel: parallel ? cap : null, lanes: parallel ? {} : null, ...SCREEN_ASK_RESET },   // 2.189.0 검수 #885: 취소 뒤 재시작에 옛 화면 확인 부탁을 쓰지 않게
     parallel
       ? `🚀 시작: ${run.plan.steps.length}개 스텝, 통합 브랜치 \`${C.runBranch(run.n)}\`. 경로가 겹치지 않는 스텝은 최대 ${cap}개까지 동시에 진행합니다.`
       : `🚀 시작: ${run.plan.steps.length}개 스텝, 통합 브랜치 \`${C.runBranch(run.n)}\`. ${C.startWhoLine(first)}${C.parallelWhyNot(run.plan, cap) ? `\n\n↪ 동시 실행 안 됨: ${C.parallelWhyNot(run.plan, cap)}.` : ""}`,
@@ -1874,7 +1874,7 @@ async function screenOkFor(n, pr, st = null) {
   // 2.189.0: 확인 부탁 뒤 들어온 커밋이 main 합치기뿐(이 계획의 PR 파일 내용이 그대로)이면 그 부탁 시각부터 센다.
   // 사진이 빠진 부탁이면 그 시각부터 세지 않는다(검수 #882: 사진 없이 붙인 확인이 다시 찍은 뒤에도 유효했음).
   const fp = st?.screenAskFp ? await prFingerprint(pr) : null;
-  const askFp = fp && fp === st.screenAskFp && (await askPhotos(st)) === "ok" ? st.screenAskFp : null;
+  const askFp = fp && fp === st.screenAskFp && (await askPhotos(st, n)) === "ok" ? st.screenAskFp : null;
   const sinceIso = screenApprovalSince({ headDate, fp, askFp, askAt: st?.screenAskAt ?? null });
   if (!sinceIso) return false;
   const events = await gh().all(`/issues/${n}/events`).catch(() => []);
@@ -1897,18 +1897,25 @@ async function awaitingScreenOk(run, pr) {
   const st = run.state;
   if (!st?.screenAskFp) return false;
   if ((await prFingerprint(pr)) !== st.screenAskFp) return false;
-  const photos = await askPhotos(st);
+  const photos = await askPhotos(st, run.n);
   if (photos === "fail") return false;
   // 검수: 사진 묶음이 끝내 안 올라오면(올리는 중 그대로) 영영 기다렸다 — 정해진 시간이 지나면 예전처럼 합쳐 새 사진을 찍는다.
   if (photos !== "ok" && R.screenPhotosOverdue(st.screenAskAt)) return false;   // 2.189.0 검수 #882: 사진이 빠져 확인할 수 없으면 기다리지 않고 예전처럼(합치고 다시 찍어 묻기)
   return !(await screenOkFor(run.n, pr, st));
 }
 
-/** 2.189.0: 마지막 확인 부탁의 사진 상태(photoStatus.state: ok·fail·pending). 부탁 기록이 없으면 null. */
-async function askPhotos(st) {
+/**
+ * 2.189.0: 마지막 확인 부탁의 사진 상태(photoStatus.state: ok·fail·pending). 부탁 기록이 없으면 null.
+ * 검수 #885: 사진 갈래는 PR마다 최근 2묶음만 남겨(screens-publish KEEP_PER_PR) main 합치기가 두 번 이어지면 부탁 때 묶음이 지워진다.
+ * 묶음이 없으면 부탁 글에 남은 사진 줄 표시(합치기 전에 refreshAskPhotoLine이 실제 결과로 고쳐 둠)를 읽는다.
+ */
+async function askPhotos(st, n = null) {
   const shot = st?.screenAskShot;
   if (!shot?.sha || !Number.isSafeInteger(shot.pr)) return null;
-  return photoStatus(await readShotIndex((p, o) => ro().get(p, o), shot.pr, shot.sha)).state ?? null;
+  const idx = photoStatus(await readShotIndex((p, o) => ro().get(p, o), shot.pr, shot.sha)).state ?? null;
+  if (idx !== "pending" || !n) return idx;
+  const comments = await gh().all(`/issues/${n}/comments`).catch(() => []);
+  return askPhotoMark(C.trustedOnly(comments, OWNER), shot.ask ?? shot.sha) ?? idx;   // 엔진(소유자 토큰) 글만
 }
 
 /**
@@ -1975,7 +1982,7 @@ async function askScreen(run, pr, photosSha = null, photosPr = null) {
   // 2.189.0: main만 들어온 새 커밋(지문 그대로)에는 다시 묻지 않는다 — 앞 부탁의 사진과 같은 화면이고, 확인은 그 부탁 시각부터 센다(screenOkFor).
   const fp = prFiles ? await prFingerprint(pr, prFiles) : null;
   // 2.189.0 검수 #882: 앞 부탁의 사진이 정상(ok)으로 확인된 때만 — 사진이 빠졌거나 아직이면 새 커밋 사진으로 다시 묻는다.
-  if (fp && fp === run.state?.screenAskFp && (await askPhotos(run.state)) === "ok") return log(`final PR #${pr.number}: same screen files as the earlier screen ask (${fp}) with photos ok -> not asking again`);
+  if (fp && fp === run.state?.screenAskFp && (await askPhotos(run.state, run.n)) === "ok") return log(`final PR #${pr.number}: same screen files as the earlier screen ask (${fp}) with photos ok -> not asking again`);
   const files = (prFiles ?? []).map((f) => f.filename);
   const ui = screenGateFiles(files, await readMainImpactMap(), true);
   for (const n of [run.n, pr.number]) await gh().post(`/issues/${n}/labels`, { labels: [SCREEN_REVIEW] }).catch((e) => log(`label ${SCREEN_REVIEW} on #${n} failed: ${e.message}`));

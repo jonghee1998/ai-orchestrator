@@ -92,6 +92,13 @@ export function photoStatus(index) {
 export const photoMark = (state) => `<!-- orch-screen-photos:v1 ${state} -->`;
 const PHOTO_LINE_RE = /<!-- orch-screen-photos:v1 (\w+) -->[^\n]*/;
 
+/** 2.189.0 검수 #885: 그 커밋의 확인 부탁 글에 남은 사진 줄 표시(ok·fail·pending). 글이나 표시가 없으면 null. 믿을 수 있는 글만은 부르는 쪽(엔진 글)에서. */
+export function askPhotoMark(comments, sha) {
+  const mine = (comments ?? []).find((c) => String(c?.body ?? "").includes(screenAskMark(sha)));
+  const m = mine ? PHOTO_LINE_RE.exec(String(mine.body)) : null;
+  return m && ["ok", "fail", "pending"].includes(m[1]) ? m[1] : null;
+}
+
 /** 2.183.1: 확인 부탁 글의 사진 줄이 pending이고 새 결과가 pending이 아니면 바꾼 본문, 아니면 null(그대로). */
 export function refreshPhotoLine(body, photos) {
   const m = PHOTO_LINE_RE.exec(String(body ?? ""));
