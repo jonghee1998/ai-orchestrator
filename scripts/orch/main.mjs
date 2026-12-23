@@ -2113,7 +2113,8 @@ async function startWaiting(doneN) {
     if (alert && !ls && String(w.issue.body ?? "").includes(AUTO_PLAN_MARK)) { log(`startWaiting #${w.n} held: repeat alert #${alert.number} is open`); continue; }
     if (!ls && w.plan.after?.length) {
       if ((await pendingDeps(w.plan.after)).length) continue;
-      await comment(w.n, `▶️ 선행 계획 #${doneN}이 끝나 시작합니다.`);
+      // 2.191.2(#894 검수 참고): 순찰(doneN 없음)에서 시작하면 '선행 계획 #null'로 남았다 — 선행 계획 번호(after)를 적는다.
+      await comment(w.n, `▶️ 선행 계획 ${(doneN ? [doneN] : w.plan.after).map((x) => `#${x}`).join(", ")}이 끝나 시작합니다.`);
       await start(w, OWNER);
       continue;
     }

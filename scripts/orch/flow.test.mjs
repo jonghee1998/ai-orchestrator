@@ -6840,3 +6840,17 @@ test("2.191.1 [순서] 순찰: 진행 중인 run이 있어도 상한이 비면 �
     assert.equal(state(c.number)?.status, "implementing", "b가 사람 판단 대기로 빠지자 순찰이 c를 a와 같이 시작");
   });
 });
+
+test("2.191.2 [빈 값] 순찰이 선행 계획(after)이 끝난 대기 계획을 시작하면 안내에 선행 계획 번호를 적음('#null' 아님, #894 검수 참고)", async () => {
+  closeOthers();
+  const a = db.newIssue(plan(1));
+  const b = db.newIssue(plan(1, { after: [a.number] }));
+  await fire("issues", { action: "labeled", label: { name: "orch:go" }, sender: { login: "o" }, issue: b });
+  assert.deepEqual(labels(b.number), ["orch:wait"]);
+  db.issues[a.number].state = "closed";                        // 이벤트 없이 닫힘 → 순찰이 시작
+  await withSwitches({ ORCH_AUTO: "on" }, async () => { await fire("schedule", {}); });
+  assert.equal(state(b.number)?.status, "implementing");
+  const msg = db.comments[b.number].find((c) => /선행 계획 .*끝나 시작/.test(c.body))?.body ?? "";
+  assert.match(msg, new RegExp(`선행 계획 #${a.number}이 끝나 시작`));
+  assert.ok(!/#null/.test(msg));
+});
