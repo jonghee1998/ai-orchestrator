@@ -45,6 +45,8 @@ export function topPatchVersion(text) {
 const realDay = (d) => /^\d{4}-\d{2}-\d{2}$/.test(d) && !Number.isNaN(Date.parse(`${d}T00:00:00Z`)) && new Date(`${d}T00:00:00Z`).toISOString().slice(0, 10) === d;
 const str = (x) => typeof x === "string" && x.trim().length > 0;
 const NONE_RE = /^none\s*-\s*\S/i;
+/** 2.199.0: 목록 안에 "none - 이유" 하나만 적은 것도 같은 뜻으로 받는다(#913에서 충돌을 푼 AI가 이렇게 적어 CI가 실패). */
+const docsOf = (d) => (Array.isArray(d) && d.length === 1 && NONE_RE.test(String(d[0])) ? d[0] : d);
 
 /**
  * 기록 하나 읽기. @returns {{change: object|null, errors: string[]}} — errors가 있으면 change는 null.
@@ -61,6 +63,7 @@ export function parseChange(file, text) {
   let j;
   try { j = JSON.parse(String(text ?? "")); } catch (e) { return { change: null, errors: [`${file}: JSON을 읽지 못함(${String(e.message).slice(0, 80)})`] }; }
   if (!j || typeof j !== "object" || Array.isArray(j)) return { change: null, errors: [`${file}: 객체가 아님`] };
+  if (j.docs !== undefined) j.docs = docsOf(j.docs);
   if (j.version !== ver) bad(`version(${JSON.stringify(j.version ?? null)})이 파일 이름(${ver})과 다름`);
   if (!str(j.date) || !realDay(j.date)) bad("date는 실제 날짜 YYYY-MM-DD");
   if (j.engine !== undefined && typeof j.engine !== "boolean") bad("engine은 true·false");

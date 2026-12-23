@@ -182,3 +182,11 @@ test("2.196.0 doc-sync(CI): 엔진을 고치고 기록이 없으면 main 대상�
     assert.equal(sync("orch/run-1").status, 1); assert.match(sync("orch/run-1").out, /2\.199\.0\.json/);
   } finally { fs.rmSync(dir, { recursive: true, force: true }); }
 });
+
+test("2.199.0 [경계] 기록의 docs에 'none - 이유'를 목록으로 적어도 같은 뜻(#913 CI 실패), 문서와 섞거나 이유가 없으면 그대로 막음", () => {
+  const f = F("2.200.0"), run = (docs) => changeErrors({ changed: [f, "scripts/orch/core.mjs"], head: (x) => (x === f ? text(eng("2.200.0", { docs })) : null), base: () => null }).errors;
+  assert.deepEqual(run(["none - 옮긴 기록"]), []);
+  assert.equal(parseChange(f, text(eng("2.200.0", { docs: ["none - 옮긴 기록"] }))).change.docs, "none - 옮긴 기록");
+  assert.equal(run(["none -"]).length, 1);
+  assert.equal(run(["none - 이유", "docs/a.md"]).length, 1);
+});
