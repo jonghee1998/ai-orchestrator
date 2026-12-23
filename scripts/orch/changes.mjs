@@ -224,14 +224,14 @@ export function takenVersions(root = ".") {
   return [...names.map((n) => changeVersionOf(`${CHANGES_DIR}/${n}`)), old].filter(Boolean);
 }
 
-/** 열린 PR들이 쓴 번호 [{ pr, branch, sha(머리 커밋), blob(기록 파일), version }](gh가 있을 때만). 못 읽으면 null — 부르는 쪽이 알린다. */
+/** 열린 PR들이 쓴 번호 [{ pr, branch, sha(머리 커밋), version }](gh가 있을 때만). 못 읽으면 null — 부르는 쪽이 알린다. */
 export function openPrVersions(cwd = ".") {
   try {
     const gh = (p, q) => execFileSync("gh", ["api", p, "--jq", q], { cwd, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"], timeout: 30_000 }).split("\n").filter(Boolean);
     const repo = execFileSync("git", ["config", "--get", "remote.origin.url"], { cwd, encoding: "utf8" }).trim().replace(/\.git$/, "").split(/[/:]/).slice(-2).join("/");
     return gh(`repos/${repo}/pulls?state=open&per_page=100`, '.[] | "\\(.number) \\(.head.ref) \\(.head.sha)"').map((l) => l.split(" "))
-      .flatMap(([n, branch, sha]) => gh(`repos/${repo}/pulls/${n}/files?per_page=100`, '.[] | select(.status == "added") | "\\(.filename) \\(.sha)"')
-        .map((l) => l.split(" ")).map(([f, blob]) => ({ pr: Number(n), branch, sha, blob, version: changeVersionOf(f) })).filter((x) => x.version));
+      .flatMap(([n, branch, sha]) => gh(`repos/${repo}/pulls/${n}/files?per_page=100`, '.[] | select(.status == "added") | .filename')
+        .map((f) => ({ pr: Number(n), branch, sha, version: changeVersionOf(f) })).filter((x) => x.version));
   } catch { return null; }
 }
 
@@ -245,21 +245,22 @@ export function versionClashes(own, open, branch) {
 }
 
 /**
- * 2.232.0: 지금 폴더의 PR은 어느 것이고, 열린 PR의 기록 중 내 것과 같은 파일은 무엇인가 → { branch, open(각 줄에 same) }.
- * same = 그 PR의 기록과 내 기록이 같은 파일(내용이 같거나, 두 갈래가 갈라진 자리에 이미 있던 파일) — 쌓은 갈래의 아래 PR 기록이라 겹침이 아니다.
- * branch: 로컬 이름의 PR → 내가 더한 번호를 모두 가진 PR(이어진 원격 갈래이거나 모두 same) → 못 찾으면 로컬 이름("" = 갈래 없이 꺼내 모름).
+ * 2.232.0: 지금 폴더의 PR은 어느 것이고, 열린 PR의 기록 중 내 것과 같은 것은 무엇인가 → { branch, open(각 줄에 same·unsure) }.
+ * same = 내 폴더의 그 기록을 처음 더한 커밋이 그 PR 안에 있음(쌓은 갈래의 아래 PR 기록 — 아래 PR이 그 뒤 글을 고쳐도 같음). 겹침이 아니다.
+ * unsure = 그 PR의 커밋이나 기록을 더한 커밋을 알 수 없거나(병합 커밋에서 더함), 이름만 다른 내 PR을 다시 쓴 것일 수 있음(이어진 원격 갈래) — 막지 않고 알리기만 한다.
+ * branch: 로컬 이름의 PR → 내 번호를 처음 더한 커밋을 모두 가진 PR → 못 찾으면 로컬 이름("" = 갈래 없이 꺼내 모름).
  */
 export function ownPr(git, open, names) {
   const ask = (...a) => { try { return git(...a).trim(); } catch { return null; } };
-  const local = ask("branch", "--show-current") ?? "", file = (v) => `${CHANGES_DIR}/${v}.json`;
-  const up = ask("rev-parse", "--abbrev-ref", "--symbolic-full-name", "@{u}")?.replace(/^[^/]+\//, "");
+  const local = ask("branch", "--show-current") ?? "", up = ask("rev-parse", "--abbrev-ref", "--symbolic-full-name", "@{u}")?.replace(/^[^/]+\//, "");
+  const has = (sha) => !!sha && ask("cat-file", "-e", `${sha}^{commit}`) != null;
   const list = (open ?? []).map((x) => {
-    if (!names.includes(x.version)) return { ...x, same: false };
-    const fork = x.sha ? ask("merge-base", "HEAD", x.sha) : null;
-    return { ...x, same: (!!x.blob && x.blob === ask("rev-parse", `HEAD:${file(x.version)}`)) || (!!fork && ask("cat-file", "-e", `${fork}:${file(x.version)}`) != null) };
+    if (!names.includes(x.version) || x.branch === local) return { ...x, same: false };
+    if (!has(x.sha)) ask("fetch", "-q", "origin", `pull/${x.pr}/head`);
+    const born = ask("log", "--no-renames", "--diff-filter=A", "--format=%H", "-1", "HEAD", "--", `${CHANGES_DIR}/${x.version}.json`);
+    return { ...x, same: !!born && has(x.sha) && ask("merge-base", "--is-ancestor", born, x.sha) != null, unsure: !born || !has(x.sha) || x.branch === up };
   });
-  const full = (n, ok) => names.length > 0 && names.every((v) => list.some((x) => x.pr === n && x.version === v && ok(x)));
-  const hit = list.find((x) => x.branch === local) ?? list.find((x) => full(x.pr, (y) => y.same || y.branch === up));
+  const hit = list.find((x) => x.branch === local) ?? list.find((x) => names.every((v) => list.some((y) => y.pr === x.pr && y.version === v && y.same)));
   return { branch: hit?.branch ?? local, open: list };
 }
 

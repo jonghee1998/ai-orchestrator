@@ -337,34 +337,29 @@ test("2.232.0 [겹침·순서·없음] 먼저 열린 다른 PR이 쓴 번호면 
   for (const none of [null, undefined, []]) assert.deepEqual(hit(["2.1.0"], none, "me"), []);
 });
 test("2.232.0 [실패·없음] 올리기 전 점검이 번호 겹침을 실제로 막고, 내 PR은 이름이 달라도 알아보며, 못 읽거나 내 PR을 모르면 막지 않고 알림만", () => {
-  const { dir, git, w } = repo();
-  const run = (openVersions) => { const r = runPreflight({ cwd: dir, base: "base", fetch: false, run: false, openVersions }); return { bad: /변경 기록 1건/.test(r.line), text: r.details.join("\n") }; };
+  const { dir, git, w } = repo(), V = (v) => `docs/changes/${v}.json`, sha = (r = "HEAD") => git("rev-parse", r).trim();
+  const run = (rows) => { const r = runPreflight({ cwd: dir, base: "base", fetch: false, run: false, openVersions: () => rows }), text = r.details.join("\n"); return { bad: /변경 기록 1건/.test(r.line), text, quiet: !/열린 PR #/.test(text) }; };
+  const add = (v, more = "") => { w(V(v), chg(v) + more); git("add", "-A"); git("commit", "-qm", `기록 ${v}${more}`); }, row = (pr, branch, version, at) => ({ pr, branch, version, sha: at });
+  const GONE = "0".repeat(40);
   try {
-    w("docs/changes/2.300.0.json", chg("2.300.0")); git("add", "-A"); git("commit", "-qm", "기록");
-    const sha = git("rev-parse", "HEAD").trim(), row = (pr, branch, x) => ({ pr, branch, sha: x, version: "2.300.0" });
-    const other = row(5, "other", "0".repeat(40)), mine = row(9, "work", sha);
-    let r = run(() => [other]); assert.ok(r.bad); assert.match(r.text, /❌ 열린 PR #5도 번호 2\.300\.0/);
-    r = run(() => [mine, row(12, "later", "1".repeat(40)), row(3, "work-step-1", "2".repeat(40))]); assert.ok(!r.bad); assert.doesNotMatch(r.text, /열린 PR #/);
-    r = run(() => null); assert.ok(!r.bad); assert.match(r.text, /⚠️ 열린 PR을 못 읽어/);
-    git("branch", "-m", "local-name"); w("a.txt", "x"); git("add", "-A"); git("commit", "-qm", "더");
-    assert.ok(!run(() => [mine]).bad, "로컬 이름이 달라도 PR 머리 커밋이 내 커밋에 있으면 내 PR");
-    // 다른 열린 PR(#4) 위에 쌓은 갈래: 아래 PR의 기록은 겹침이 아니고, 내 새 번호는 다른 PR과 계속 비교
-    const low = (pr) => ({ ...row(pr, "low", git("rev-parse", "HEAD").trim()) }), base4 = low(4);
-    git("checkout", "-qb", "stacked"); w("docs/changes/2.301.0.json", chg("2.301.0")); git("add", "-A"); git("commit", "-qm", "위");
-    r = run(() => [base4, { pr: 7, branch: "x", sha: "3".repeat(40), version: "2.301.0" }]); assert.ok(r.bad); assert.match(r.text, /열린 PR #7도 번호 2\.301\.0/); assert.doesNotMatch(r.text, /#4/);
-    const top = { pr: 9, branch: "stacked", sha: git("rev-parse", "HEAD").trim() };
-    assert.ok(!run(() => [base4, { ...top, version: "2.300.0" }, { ...top, version: "2.301.0" }]).bad, "위 갈래의 PR을 연 뒤에도 같음");
-    // 이어진 원격 갈래가 아래 PR로 잡힌 채여도(git checkout -b B origin/A의 기본값) 아래 PR은 '나'가 아님 — 다른 PR과의 겹침을 계속 알림
-    git("update-ref", "refs/remotes/origin/low", "local-name"); git("config", "remote.origin.url", "x"); git("config", "remote.origin.fetch", "+refs/heads/*:refs/remotes/origin/*"); git("branch", "-q", "--set-upstream-to=origin/low");
-    assert.ok(run(() => [base4, { pr: 7, branch: "x", sha: "3".repeat(40), version: "2.301.0" }]).bad);
-    assert.ok(!run(() => [{ pr: 3, branch: "low", version: "2.300.0", sha: "4".repeat(40) }, { pr: 3, branch: "low", version: "2.301.0", sha: "4".repeat(40) }, { pr: 7, branch: "x", version: "2.301.0" }]).bad, "이름만 다른 진짜 내 PR(원격 갈래가 내 번호를 모두 가짐)");
-    // 아래 PR에 커밋이 더 올라가도(기록 글을 고쳐도) 갈라진 자리에 있던 파일이면 겹침이 아님. 머리 커밋을 모르면 파일 내용으로
-    git("checkout", "-q", "local-name"); w("docs/changes/2.300.0.json", chg("2.300.0") + "\n"); git("commit", "-qam", "아래 PR 고침"); const moved = low(4); git("reset", "-q", "--hard", "HEAD~1"); git("checkout", "-q", "stacked");
-    r = run(() => [moved]); assert.ok(!r.bad, r.text); assert.ok(!run(() => [{ ...moved, sha: "5".repeat(40), blob: git("rev-parse", "HEAD:docs/changes/2.300.0.json").trim() }]).bad);
-    assert.ok(run(() => [{ ...moved, sha: "5".repeat(40), blob: "6".repeat(40) }]).bad, "다른 파일이면 겹침");
-    git("checkout", "-q", "local-name");
-    git("checkout", "-q", "--detach"); assert.ok(!run(() => [mine]).bad);
-    r = run(() => [other]); assert.ok(!r.bad); assert.match(r.text, /⚠️ 이 폴더의 PR이 어느 것인지 몰라 확인만: 열린 PR #5/);
+    git("checkout", "-qb", "other", "base"); add("2.300.0", " "); add("2.301.0", " "); const other = sha();   // 같은 번호를 따로 더한 다른 PR
+    git("checkout", "-q", "work"); add("2.300.0"); const mine = row(9, "work", "2.300.0", sha());
+    let r = run([row(5, "other", "2.300.0", other)]); assert.ok(r.bad); assert.match(r.text, /❌ 열린 PR #5도 번호 2\.300\.0/);
+    assert.ok(run([mine, row(12, "later", "2.300.0", other), row(3, "work-step-1", "2.300.0", other)]).quiet, "내가 먼저 열었거나 내 스텝 PR");
+    r = run(null); assert.ok(!r.bad); assert.match(r.text, /⚠️ 열린 PR을 못 읽어/);
+    r = run([row(5, "other", "2.300.0", GONE)]); assert.ok(!r.bad, "커밋을 못 받아 보면 막지 않음"); assert.match(r.text, /⚠️ 확실하지 않아 알리기만 함: 열린 PR #5/);
+    git("branch", "-m", "local-name"); w("a.txt", "x"); git("add", "-A"); git("commit", "-qm", "더"); assert.ok(run([mine, row(12, "later", "2.300.0", other)]).quiet, "로컬 이름이 달라도 내 기록을 처음 더한 커밋이 있는 PR이 내 PR");
+    // 아래 PR(#4) 위에 쌓은 갈래: 아래 PR의 기록은 겹침이 아니고(그 뒤 글을 고쳐 올려도), 내 새 번호는 계속 비교 — 이어진 원격 갈래가 아래 PR이어도
+    const low = sha(); git("checkout", "-qb", "stacked"); add("2.301.0"); const top = sha();
+    git("checkout", "-q", "local-name"); w(V("2.300.0"), `${chg("2.300.0")}\n`); git("commit", "-qam", "아래 PR 글 고침"); const moved = sha(); git("reset", "-q", "--hard", low); git("checkout", "-q", "stacked");
+    for (const up of [false, true]) {
+      if (up) { git("config", "remote.origin.url", path.join(dir, "none")); git("config", "remote.origin.fetch", "+refs/heads/*:refs/remotes/origin/*"); git("update-ref", "refs/remotes/origin/low", low); git("branch", "-q", "--set-upstream-to=origin/low"); }
+      for (const at of [low, moved]) { assert.ok(run([row(4, "low", "2.300.0", at)]).quiet, `${up}`); r = run([row(4, "low", "2.300.0", at), row(7, "other", "2.301.0", other)]); assert.ok(r.bad); assert.match(r.text, /❌ 열린 PR #7/); assert.doesNotMatch(r.text, /#4/); }
+      assert.ok(run([row(4, "low", "2.300.0", moved), row(9, "stacked", "2.300.0", top), row(9, "stacked", "2.301.0", top)]).quiet, "위 갈래의 PR을 연 뒤에도");
+    }
+    // 이어진 원격 갈래의 PR이 같은 번호를 따로 더했으면 조용히 넘기지 않고 알림
+    git("update-ref", "refs/remotes/origin/other", other); git("branch", "-q", "--set-upstream-to=origin/other"); r = run([row(5, "other", "2.301.0", other)]); assert.ok(!r.bad); assert.match(r.text, /⚠️ 확실하지 않아 알리기만 함: 열린 PR #5/);
+    git("checkout", "-q", "--detach"); r = run([row(5, "x", "2.301.0", other)]); assert.ok(!r.bad); assert.match(r.text, /⚠️ 확실하지 않아 알리기만 함: 열린 PR #5/);
   } finally { fs.rmSync(dir, { recursive: true, force: true }); }
 });
 
