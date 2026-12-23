@@ -301,7 +301,8 @@ test("2.213.0 [경로·순서] publish 실제 실행: 결과가 없으면 again�
     // 2.241.0: Claude 한도로 끝났으면 다시 부르지 않고 한도 표시만(순찰이 풀린 뒤 부름)
     const ran = fs.readFileSync(path.join(dir, "claude-execution-output.json"));
     fs.writeFileSync(path.join(dir, "claude-execution-output.json"), JSON.stringify([{ type: "rate_limit_event", rate_limit_info: { status: "rejected", resetsAt: Math.floor(Date.now() / 1000) + 900 } }]));
-    server.refuse = false; const cut = await run("false"); assert.deepEqual(cut.sent, [], cut.out); assert.equal(cut.notes.length, 1); assert.match(cut.notes[0], /orch-plan-limit:v1 .*계획 고치기: Claude 사용량 한도/);
+    server.refuse = false; const cut = await run("false"); assert.deepEqual(cut.sent, [], cut.out); assert.equal(cut.notes.length, 1); assert.match(cut.notes[0], /⏸️ 계획 고치기: Claude 사용량 한도.*순찰이 다시 부르지 않습니다.*plan-revise/); assert.doesNotMatch(cut.notes[0], /orch-plan-limit/, "사람이 쓴 계획");
+    it.body = `<!-- orch:auto-plan -->\n${it.body}`; it.updated_at = new Date().toISOString(); const own = await run("false"); assert.equal(own.notes.length, 1, own.out); assert.match(own.notes[0], /orch-plan-limit:v1 .*계획 고치기: Claude 사용량 한도/);
     fs.writeFileSync(path.join(dir, "claude-execution-output.json"), ran);
     fs.mkdirSync(path.join(dir, ".orch")); fs.writeFileSync(path.join(dir, ".orch/PLAN_REVISED.json"), "{"); server.refuse = false;
     assert.deepEqual((await run("again")).sent, [{ issue: "7", final: "whole" }], "다시 부른 실행이 적은 것이 맞지 않으면 계획 전체를 쓰게 한 번");

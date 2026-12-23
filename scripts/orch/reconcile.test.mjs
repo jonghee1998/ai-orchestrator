@@ -491,6 +491,13 @@ test("2.241.0 planLimit: 엔진·소유자가 단 마지막 한도 표시만, �
   }
   assert.equal(planLimit([c(bot, lim()), c({ login: "남" }, `${PLAN_LIMIT_RETRY_MARK}`)], "o")?.until, U, "남의 글은 끝난 것으로 보지 않음");
   assert.deepEqual(previousReviews([c(bot, lim())]), [], "감사 라운드로 세지 않음");
+  // 순찰이 이어 주는 계획인지는 G7의 거름과 한 곳: 자동 모드 + 자동 계획 + 소유자 + 시작 전
+  const { planPatrolled, stalePlanCandidate } = await import("./reconcile.mjs");
+  const plan = { number: 1, state: "open", title: "[plan] a", body: `${MARK}\n계획`, labels: [], updated_at: ago(60), user: { login: "o" } };
+  for (const [auto, issue, want] of [[true, plan, true], [false, plan, false], [true, { ...plan, body: "사람 계획" }, false], [true, { ...plan, user: { login: "남" } }, false], [true, { ...plan, labels: [{ name: "orch:go" }] }, false], [true, null, false]]) {
+    assert.equal(planPatrolled({ auto, issue, owner: "o", autoMark: MARK, nowMs: NOW }), want);
+    assert.equal(stalePlanCandidate({ auto, issue, owner: "o", autoMark: MARK, nowMs: NOW }), want, "G7이 실제로 보는 것과 같음");
+  }
 });
 
 test("2.106.0 planNextBusy: 줄 선 plan-next가 있으면 언제나 busy, 도는 중은 순찰(running)만 busy", () => {

@@ -14,10 +14,11 @@ import { previousReviews, capAfter, MAX_ROUNDS, planHash } from "./plan-review.m
 import { applyWeeklyLock } from "./weekly-lock.mjs";
 import { outputWriter } from "./gh-output.mjs";
 import { authFailed, limitUntil } from "./limit.mjs";
-import { planLimitComment } from "./plan-limit.mjs";
+import { planLimitComment, planLimitByHand } from "./plan-limit.mjs";
+import { planPatrolled } from "./reconcile.mjs";
 import { codexOpen } from "./codex-memo.mjs";
 import { bashRule, PLAN_BASH } from "./bash-rule.mjs";
-import { planBase, baseNote, prewritten } from "./prewrite.mjs";
+import { planBase, baseNote, prewritten, PLAN_MARK } from "./prewrite.mjs";
 
 export const NOTE_MARK = "<!-- orch:pm-auto -->";
 
@@ -334,8 +335,9 @@ async function publish() {
   const transcript = read(path.join(env.RUNNER_TEMP ?? ".", "claude-execution-output.json")), until = limitUntil(transcript);
   // 2.213.0: 한도로 못 고친 것은 '못 고침' 댓글을 달지 않는다 — 달면 순찰이 계획을 닫고, 마지막 라운드면 안 고친 채 시작했다. 2.241.0: 한도 표시만 남겨 순찰 G7이 풀릴 때까지 기다렸다 바로 다시 부른다(전에는 한도 중에 다시 부르기 횟수를 다 썼다).
   if (!r.ok && until) {
-    await gh.post(`/issues/${n}/comments`, { body: planLimitComment("revise", until) });
-    return console.log(`[plan-revise] #${n}: Claude 사용량 한도(${until}까지)로 고치지 못함 — 풀리면 순찰이 다시 부름`);
+    const patrolled = planPatrolled({ auto: C.readSwitches(env).auto, issue, owner: String(env.GITHUB_REPOSITORY ?? "").split("/")[0], autoMark: PLAN_MARK });
+    await gh.post(`/issues/${n}/comments`, { body: patrolled ? planLimitComment("revise", until) : `⏸️ 계획 고치기: ${planLimitByHand("revise", until)}` });
+    return console.log(`[plan-revise] #${n}: Claude 사용량 한도(${until}까지)로 고치지 못함 — ${patrolled ? "풀리면 순찰이 다시 부름" : "순찰이 이어 주지 않는 계획이라 할 일을 적음"}`);
   }
   if (emptyRun({ text: read(".orch/PLAN_REVISED.json"), transcript, mode: env.REVISE_MODE }) && (await again(n, AGAIN))) {
     return console.log(`[plan-revise] #${n}: 결과 파일 없이 끝남 → 한 번 더 부름`);

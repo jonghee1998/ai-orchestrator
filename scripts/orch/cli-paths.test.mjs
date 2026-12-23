@@ -238,7 +238,7 @@ test("경로 점검(12-13) A4: plan-next publish — 계획 쓰기 실패는 첫
 test("2.213.0 [경로·실패] plan-revise: 쓸 AI가 없으면 건너뛰고, Claude 한도로 못 고치면 한도 표시만 남겨 순찰이 다시 부름 — 1라운드도 마지막 라운드도", async () => {
   const { reviewComment } = await import("./plan-review.mjs"), sec = Math.floor(Date.now() / 1000) + 7200;
   const plan = { goal: "g", steps: [{ id: 1, title: "t", task: "일", done_when: ["d"] }] };
-  const issue = { number: 5, state: "open", title: "[plan] x", labels: [], user: { login: "o" }, body: `\n\`\`\`json\n${JSON.stringify(plan)}\n\`\`\`` };
+  const issue = { number: 5, state: "open", title: "[plan] x", labels: [], user: { login: "o" }, updated_at: "2026-12-23T00:00:00Z", body: `<!-- orch:auto-plan -->\n\`\`\`json\n${JSON.stringify(plan)}\n\`\`\`` };
   for (const round of [1, 3]) {
     const audit = { user: { id: 41898282, type: "Bot", login: "github-actions[bot]" }, created_at: "2026-12-23T00:00:00Z", body: reviewComment({ round, hash: "h", reviewer: "claude", review: { verdict: "REVISE", summary: "s", findings: [{ step: 1, severity: "high", body: "지적" }] } }) };
     const routes = [{ method: "GET", path: "^/issues/5$", body: issue }, { method: "GET", path: "^/issues/5/comments$", body: [audit] }, { method: "PATCH", path: ".", body: {} }, { method: "POST", path: ".", status: 201, body: {} }];

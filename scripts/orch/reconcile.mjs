@@ -372,6 +372,9 @@ function planIdle({ auto, issue, owner, autoMark, nowMs }) {
   return Number.isFinite(idle) ? idle : null;   // 2.156.0: 읽을 수 없는 시각(NaN)도 모르는 것으로 — 전에는 NaN이 모든 '덜 지남' 비교를 빠져나가 멈춘 계획으로 봤다
 }
 
+/** 2.241.0: 순찰 G7이 이 계획을 이어 주나(자동 모드 + 자동 계획, 시작 전) — 한도로 끝난 감사·고치기가 '순찰이 이어 간다'고 말해도 되는지. 판단은 G7의 거름과 한 곳. */
+export const planPatrolled = (o) => planIdle({ nowMs: Date.now(), ...o }) !== null;
+
 /**
  * G7 싼 판정(댓글 읽기 전): stalePlan이 무엇이든 돌려줄 수 있는 계획이면 true.
  * 가장 짧은 시간 기준(2.82.1 수정 실패 닫기 planReviseFailMin)을 써야 그 길이 막히지 않는다(2.82.1 검수 지적).
