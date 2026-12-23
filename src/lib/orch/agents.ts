@@ -27,6 +27,9 @@ import type { AiJob, OrchRun, RunLimits, Switches, WorkMark } from "./model";
 //    * 알려진 한계: another lane's clearLiftedLimit clears the run's claudeLimitedUntil / claudeLimitedAt, so a lane Codex
 //      was already working on can show as Claude (codexBuilds is then always false);
 //    These three implementer limits are pinned by tests at their current (false) value.
+//  - planner runs (plan-next·plan-review·plan-revise·pm-unblock·pm-merge·idea-review): the Claude model is recomputed with the
+//    switches as they are NOW, so flipping a switch after the run started can differ; during the prepare/cleanup steps
+//    (no Claude/Codex step in progress) the run is on no row.
 
 export type AgentId = "sonnet" | "opus" | "fable" | "codex" | "user";
 export interface AgentItem { repo: string; number: number; url: string; goal: string; step: number | null; total: number; activity: string; label?: string }
@@ -144,7 +147,15 @@ export function activeAgents(runs: OrchRun[], switchesByRepo: Record<string, Swi
   // 계획 밖 AI 작업(실험실 설계·판정 등). Fable이 꺼져 있으면 워크플로가 Opus로 돌므로 Opus 줄에.
   for (const j of jobs) {
     const sw = switchesByRepo[j.repo] ?? DEFAULT_SWITCHES;
-    const who: AgentId = j.agent === "fable" && sw.fable ? "fable" : "opus";
+    let who: AgentId;
+    if (j.engine) {
+      // planner 실행: codex는 그대로, Claude는 지금 스위치로 고른 모델(둘 다 OFF면 정책 모델 그대로 — models.mjs modelFor와 같음).
+      if (j.agent === "codex") who = "codex";
+      else {
+        const m = resolveModel(j.agent, sw) ?? j.agent;
+        who = /opus/i.test(m) ? "opus" : "sonnet";
+      }
+    } else who = j.agent === "fable" && sw.fable ? "fable" : "opus";
     byId(who).items.push({ repo: j.repo, number: 0, url: j.url, goal: j.title, step: null, total: 0, activity: j.activity, label: "Actions" });
   }
 
