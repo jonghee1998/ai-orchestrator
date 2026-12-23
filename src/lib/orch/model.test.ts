@@ -365,3 +365,54 @@ test("3.0 준비: 상황판 패치노트 정렬이 3.0.0 > 2.132.0 > 2.99.0(숫�
   const n = (version: string) => ({ version, date: "2026-12-19", title: "t", items: ["i"] });
   assert.deepEqual(parsePatchNotes(JSON.stringify([n("2.99.0"), n("3.0.0"), n("2.132.0")]))!.map((x) => x.version), ["3.0.0", "2.132.0", "2.99.0"]);
 });
+
+// ---------------------------------------------------------------- 2.191.1: orch:wait 시작 전 표시 · 표식 issue 번호
+const marks = (...states: object[]) => states.map((s) => `\n<!-- orch-state:v1 ${JSON.stringify({ v: 1, ...s })} -->`).join("");
+const waitRun = (n: number, states: object[], labels: string[], state = "open") => ({
+  number: n, html_url: `https://gh/i/${n}`, title: "[plan] x", state, labels: labels.map((name) => ({ name })),
+  body: planBlock() + marks(...states),
+});
+
+test("parseRun: orch:wait 열린 Issue는 시작 전으로 본다(엔진 liveState), 진행 상태는 그대로", () => {
+  const old = { step: 2, passed: { 1: 10 }, pr: 11, finalPr: 12, retries: 2, held: { reason: "r" }, reason: "옛 사유" };
+  for (const status of [null, "cancelled", "done", "hacked"]) {
+    const r = parseRun("o/r", waitRun(40, status ? [{ status, ...old }] : [], ["orch:wait"]))!;
+    assert.equal(r.status, "waiting", String(status));
+    assert.deepEqual([r.passed, r.needsUser, r.step, r.pr, r.finalPr, r.held, r.reason, r.retries], [0, false, null, null, null, null, null, 0], String(status));
+    assert.deepEqual(r.steps.map((s) => s.state), ["pending", "pending"], String(status));
+    assert.match(r.next, /자동으로 시작/, String(status));
+    assert.doesNotMatch(r.next, /orch:go/, String(status));
+  }
+  assert.equal(parseRun("o/r", waitRun(41, [{ status: "blocked", step: 1, reason: "r" }], ["orch:wait"]))!.status, "blocked", "멈춘 계획의 재개 대기는 범위 밖");
+  assert.equal(parseRun("o/r", waitRun(42, [{ status: "implementing", step: 1 }], ["orch:wait"]))!.status, "implementing");
+  for (const status of [null, "hacked"]) {
+    const r = parseRun("o/r", waitRun(43, status ? [{ status }] : [], []))!;
+    assert.equal(r.status, "waiting");
+    assert.match(r.next, /orch:go/, "orch:wait 없는 waiting은 전과 같음");
+  }
+  assert.equal(parseRun("o/r", waitRun(44, [{ status: "done" }], ["orch:wait"], "closed"))!.status, "done", "닫힌 Issue는 시작 전으로 보지 않음");
+});
+
+test("parseRun: 표식의 issue 번호가 다르면 상태를 무시한다(엔진 planState와 같게)", async () => {
+  const { pathToFileURL } = await import("node:url");
+  const path = await import("node:path");
+  type Markers = { planState: (body: string, no: number) => { status?: string } | null };
+  const mk = await (new Function("p", "return import(p)") as (p: string) => Promise<Markers>)(pathToFileURL(path.resolve("scripts/orch/markers.mjs")).href);
+  const impl = { status: "implementing", step: 1 };
+  const cases: [string, object[], boolean][] = [
+    ["다른 번호", [{ ...impl, issue: 99 }], false],
+    ["같은 번호(숫자)", [{ ...impl, issue: 50 }], true],
+    ["같은 번호(문자열)", [{ ...impl, issue: "50" }], true],
+    ["issue 없음", [impl], true],
+    ["issue null", [{ ...impl, issue: null }], true],
+    ["앞은 맞고 마지막만 다름", [{ ...impl, issue: 50 }, { status: "reviewing", step: 1, issue: 99 }], false],
+    ["앞은 다르고 마지막은 맞음", [{ status: "reviewing", step: 1, issue: 99 }, { ...impl, issue: 50 }], true],
+  ];
+  for (const [name, states, adopted] of cases) {
+    const it = waitRun(50, states, ["orch:run"]);
+    const r = parseRun("o/r", it)!;
+    assert.equal(r.status !== "waiting", adopted, name);
+    if (adopted) assert.equal(r.status, (states.at(-1) as { status: string }).status, name);
+    assert.equal(mk.planState(it.body, 50) !== null, adopted, `${name}: 엔진 planState와 같은 채택 여부`);
+  }
+});

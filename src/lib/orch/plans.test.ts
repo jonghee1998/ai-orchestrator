@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
-import { parsePendingPlan, parsePlan, planHash, type PlanComment, type PlanIssue } from "./plans";
+import { PLAN_STOP_LABELS, parsePendingPlan, parsePlan, planHash, validatePlan, type PlanComment, type PlanIssue } from "./plans";
 import { readRepo } from "./github";
 
 const REPO = "o/r";
@@ -89,6 +89,14 @@ test("plans: validation, normalization and hash match the engine (core.mjs parse
     { goal: "g", max_retries: null, context: "", try: "", steps: [step(1, { stop_if: [] })] },
     { steps: [step(1)], goal: "key order differs", extra: "ignored" },
     { goal: "g", steps: Array.from({ length: 10 }, (_, i) => step(i + 1)) },
+    // 2.191.1: paths · needs · kind (지문에 들어감)
+    { goal: "g", steps: [step(1, { paths: ["  src/a/  ", "docs/"] })] },
+    { goal: "g", steps: [step(1, { paths: Array.from({ length: 20 }, (_, i) => `src/p${i}/`) })] },
+    { goal: "g", steps: [step(1, { paths: ["a".repeat(200)] })] },
+    { goal: "g", steps: [step(1), step(2, { needs: [] })] },
+    { goal: "g", steps: [step(1), step(2), step(3, { needs: [2, 1, 1] })] },
+    { goal: "g", kind: "mockup", steps: [step(1)] },
+    { goal: "g", after: [5, 5, 3], kind: "mockup", steps: [step(1, { paths: [" x/ "] }), step(2, { paths: ["y/"], needs: [1, 1] })] },
   ];
   const invalid: unknown[] = [
     null, [], "str", {},
@@ -105,6 +113,13 @@ test("plans: validation, normalization and hash match the engine (core.mjs parse
     { goal: "g", steps: [step(1, { model: "bad model" })] }, { goal: "g", steps: [step(1, { model: null })] },
     { goal: "g", auto_merge: "true", steps: [step(1)] }, { goal: "g", auto_merge: null, steps: [step(1)] },
     { goal: "g", try: 1, steps: [step(1)] }, { goal: "g", try: "x".repeat(2001), steps: [step(1)] },
+    // 2.191.1: paths · needs · kind
+    ...[null, "src/", [], Array.from({ length: 21 }, (_, i) => `p${i}/`), ["a".repeat(201)], [" "], ["/etc"], ["../x"], ["a/../b"]].map((paths) => ({ goal: "g", steps: [step(1, { paths })] })),
+    ...[null, "1", [0], [1.5], ["1"], [1], [2], Array.from({ length: 11 }, () => 1)].map((needs) => ({ goal: "g", steps: [step(1, { needs })] })),
+    { goal: "g", steps: [step(1), step(2, { needs: [2] }), step(3)] },
+    { goal: "g", steps: [step(1), step(2, { needs: [3] }), step(3)] },
+    { goal: "g", steps: [...Array.from({ length: 10 }, (_, i) => step(i + 1))].map((s, i) => (i === 9 ? { ...s, needs: [1, 2, 3, 4, 5, 6, 7, 8, 9, 1, 2] } : s)) },
+    { goal: "g", kind: null, steps: [step(1)] }, { goal: "g", kind: "x", steps: [step(1)] },
   ];
   const bodies = [...valid, ...invalid].map((p) => body(p));
   bodies.push("no block", "```json\n{ broken\n```", "```json title\n" + JSON.stringify(plan) + "\n```");
@@ -121,6 +136,36 @@ test("plans: validation, normalization and hash match the engine (core.mjs parse
   assert.equal(ok, valid.length + 1, "all valid plans (plus the titled block) compared");
   const pending = parsePendingPlan(REPO, issue({ body: body(valid[4]) }), [])!;
   assert.equal(pending.hash, review.planHash!(core.parsePlan(body(valid[4])).plan));
+});
+
+test("plans: paths·needs가 든 계획의 감사 지문이 엔진과 같아 stale이 거짓으로 뜨지 않는다", async () => {
+  const core = await load("scripts/orch/core.mjs");
+  const review = await load("scripts/orch/plan-review.mjs");
+  const mk = (paths: string[]) => ({ goal: "g", steps: [{ id: 1, title: "a", task: "t", done_when: ["d"], paths }, { id: 2, title: "b", task: "t", done_when: ["d"], paths: ["docs/"], needs: [1] }] });
+  const engineHash = review.planHash!(core.parsePlan(body(mk(["src/a/"]))).plan);
+  const ok = parsePendingPlan(REPO, issue({ body: body(mk(["src/a/"])) }), [comment(1, engineHash, "OK")])!;
+  assert.equal(ok.hash, engineHash);
+  assert.equal(ok.review!.stale, false);
+  const changed = parsePendingPlan(REPO, issue({ body: body(mk(["src/b/"])) }), [comment(1, engineHash, "OK")])!;
+  assert.equal(changed.review!.stale, true);
+});
+
+test("plans: validatePlan이 읽는 필드 이름이 엔진과 같다(엔진에 필드가 생기면 알 수 있게)", async () => {
+  const core = (await load("scripts/orch/core.mjs")) as unknown as { validatePlan: (p: unknown) => unknown };
+  const names = (src: string, v: "p" | "s") => new Set([...src.matchAll(new RegExp(`(?<![\\w.])${v}\\.(\\w+)`, "g"))].map((m) => m[1]));
+  for (const v of ["p", "s"] as const) {
+    const engine = names(core.validatePlan.toString(), v), mine = names(validatePlan.toString(), v);
+    assert.ok(engine.size > 0 && mine.size > 0, `${v}: 필드 이름을 못 뽑음`);
+    assert.deepEqual([...mine].sort(), [...engine].sort(), `${v}: 엔진과 필드 이름이 다름`);
+  }
+});
+
+test("plans: PLAN_STOP_LABELS가 엔진과 같고 orch:wait 계획은 승인 대기가 아니다", async () => {
+  const rec = (await load("scripts/orch/reconcile.mjs")) as unknown as { PLAN_STOP_LABELS: string[] };
+  assert.ok(rec.PLAN_STOP_LABELS.length > 0);
+  assert.deepEqual([...PLAN_STOP_LABELS].sort(), [...rec.PLAN_STOP_LABELS].sort());
+  assert.equal(parsePendingPlan(REPO, issue({ labels: [{ name: "orch:wait" }] }), []), null);
+  assert.equal(parsePendingPlan(REPO, issue({ labels: ["orch:wait"] }), []), null);
 });
 
 test("readRepo: plans + plansError alongside runs/switches/usage; plan failure leaves the rest intact", async () => {
@@ -145,7 +190,7 @@ test("readRepo: plans + plansError alongside runs/switches/usage; plan failure l
   assert.deepEqual(v.plans.map((p) => p.number), [100, 101, 102, 103, 104], "non-candidates skipped, at most 5");
   assert.equal(v.plans[0].review!.verdict, "OK");
   assert.equal(calls.filter((c) => c.includes("/comments")).length, 5, "comments only for chosen candidates");
-  assert.ok(calls.includes(`GET /repos/${REPO}/issues?state=open&per_page=30`));
+  assert.ok(calls.includes(`GET /repos/${REPO}/issues?state=open&per_page=100`));
   assert.ok(calls.includes(`GET /repos/${REPO}/issues/100/comments?per_page=100`));
   assert.deepEqual([v.runs, v.runsError, v.switchesError, v.usage], [[], null, null, null]);
   assert.ok(v.switches);
