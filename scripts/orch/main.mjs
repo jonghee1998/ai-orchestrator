@@ -2691,7 +2691,7 @@ async function settleCutStarts(list) {
         await tell(n, `${R.CUT_START_MARK}\n▶️ 시작하다 끊긴 계획이라 순찰이 다시 시작합니다.`);   // 붙인 뒤에 적는다 — 못 붙인 것은 세지 않게
       }
       const tired = `하루 동안 ${R.CUT_START_MAX}번 다시 시작했지만 매번 끊겼습니다(Actions의 실패 기록 확인).`;
-      if (act === "stop") await (liveState(run.state) ? tell(n, `⚠️ ${tired} 원인을 고친 뒤 \`orch:go\`를 다시 붙여 주세요.`) : block(run, tired));
+      if (act === "stop") await (liveState(run.state) ? tell(n, `⚠️ ${tired} 원인을 고친 뒤 \`orch:go\`를 다시 붙여 주세요.`) : block(run, tired, null, "work", { step: null }));
       await setLabels(n, [], [C.LABELS.starting]);
     } catch (e) { log(`patrol G13: #${n} failed: ${e.message}`); }   // 다음 순찰이 다시
   }
