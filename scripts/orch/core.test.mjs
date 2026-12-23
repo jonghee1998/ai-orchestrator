@@ -472,7 +472,7 @@ test("검수 지시 (2.15.0): 판정 파일을 먼저 쓰고, 거부된 명령�
 
 test("LABELS: orch:wait", () => assert.equal(C.LABELS.wait, "orch:wait"));
 
-test("Codex usage limit (2.18.1): ERROR verdict carries limit_until only for codex, codexLimited/validLimitUntil", () => {
+test("Codex usage limit (2.18.1): ERROR verdict carries limit_until, a Claude one never reads as a Codex limit, codexLimited/validLimitUntil", () => {
   const sha = "a".repeat(40), now = Date.now();
   const until = new Date(now + 3600e3).toISOString();
   const body = C.claudeReviewComment({ sha, verdict: "ERROR", summary: "", findings: [], runUrl: "u", reviewer: "codex", limitUntil: until });
@@ -481,7 +481,8 @@ test("Codex usage limit (2.18.1): ERROR verdict carries limit_until only for cod
   const bot = { login: "github-actions[bot]", id: 41898282, type: "Bot" };
   assert.equal(C.claudeReviewVerdict([{ user: bot, body, created_at: new Date(now).toISOString() }], sha, { reviewer: "codex" }).limitUntil, until);
   const claudeBody = C.claudeReviewComment({ sha, verdict: "ERROR", summary: "", findings: [], runUrl: "u", reviewer: "claude", limitUntil: until });
-  assert.equal(C.parseClaudeReview(claudeBody).limitUntil, undefined, "a Claude verdict never sets the Codex limit");
+  assert.equal(C.parseClaudeReview(claudeBody).limitUntil, until, "2.196.0: Claude 검수의 한도 시각(pm-merge가 풀린 뒤 다시 부름)");
+  assert.equal(C.claudeReviewVerdict([{ user: bot, body: claudeBody, created_at: new Date(now).toISOString() }], sha, { reviewer: "codex" }).result, "none", "a Claude verdict never sets the Codex limit");
   assert.equal(C.codexLimited({ codexLimitedUntil: until }), true);
   assert.equal(C.codexLimited({ codexLimitedUntil: new Date(now - 1000).toISOString() }), false);
   assert.equal(C.codexLimited({}), false);

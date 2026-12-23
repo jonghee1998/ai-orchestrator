@@ -241,3 +241,50 @@ test("2.144.1: 미리 시험 검사(engine-canary)가 진행 중·실패여도 P
   const y = fs.readFileSync(new URL("../../.github/workflows/canary.yml", import.meta.url), "utf8");
   assert.match(y, /^    name: engine-canary\b/m, "canary.yml 잡 이름과 SELF_CHECKS가 같음");
 });
+
+// 재발 방지: 12-23 허브 #914 — CI와 시험장이 다 통과했는데 대체 검수가 5시간 한도에 걸려 ERROR 하나를 남기고 'PM 확인 필요'로 영영 멈춤.
+test("2.196.0 [실패·되풀이] 판정을 못 남긴 Claude 검수를 스스로 다시 부름: 한도면 풀린 뒤, 다른 오류는 바로·1시간·5시간 뒤 세 번까지, 요청 뒤에는 기다림", () => {
+  const T0 = Date.parse("2026-12-23T05:43:18Z"), LIFT = "2026-12-23T06:10:00.000Z";
+  const at = (min) => new Date(T0 + min * 60_000).toISOString();
+  const err = (min, limitUntil = null, user = { login: "github-actions[bot]", id: 41898282, type: "Bot" }, sha = SHA) => ({ user, created_at: at(min), body: C.claudeReviewComment({ sha, verdict: "ERROR", summary: "x", findings: [], runUrl: "u", limitUntil }) });
+  const req = (min) => ({ user: { login: "o" }, created_at: at(min), body: `<!-- orch-pm-review-req:v1 ${SHA} -->` });
+  const go = (comments, nowMin, o = {}) => decidePmMerge(base({ comments, codexOn: false, nowMs: T0 + nowMin * 60_000, ...o }));
+  const lim = [req(-3), err(0, LIFT)];
+  assert.match(go(lim, 5).reason, /Claude 사용량 한도\(~.*풀리면 다시 검수/);
+  assert.equal(go(lim, 5).action, "wait");
+  assert.equal(go(lim, 27).action, "wait", "딱 풀린 시각에는 아직(1분 여유)");
+  const again = go(lim, 28);
+  assert.equal(again.action, "review"); assert.match(again.reason, /한도가 풀린 뒤 다시 요청/);
+  assert.equal(go([...lim, req(28)], 40).reason, "Claude 검수 진행 중", "한 번 부르면 결과를 기다림");
+  assert.equal(go([...lim, req(28), err(30, at(300)), req(301), err(303, at(600))], 602).action, "review", "한도에 여러 번 걸려도 풀릴 때마다 다시");
+  // 한도가 아닌 오류
+  assert.equal(go([req(-3), err(0)], 1).action, "review");
+  const two = [req(-3), err(0), req(1), err(4)];
+  assert.match(go(two, 63).reason, /2번 실패 — 60분 뒤/);
+  assert.equal(go(two, 64).action, "review", "딱 60분");
+  const three = [...two, req(64), err(70)];
+  assert.equal(go(three, 369).action, "wait"); assert.equal(go(three, 370).action, "review");
+  assert.match(go([...three, req(370), err(375)], 9999).reason, /4번 실패 — PM 확인 필요/);
+  const junk = [0, 1, 2, 3].map((m) => err(m, m % 2 ? "깨진 시각" : "2099-01-01T00:00:00Z"));
+  assert.match(go(junk, 9999).reason, /PM 확인 필요/, "말이 안 되는 시각은 한도로 치지 않음 — 끝없이 다시 부르지 않음");
+  assert.match(go([req(-3), err(0)], 1, { opusOn: false }).reason, /Opus OFF/);
+  // 남이 흉내 낸 ERROR·다른 커밋의 ERROR는 세지 않음
+  assert.equal(go([err(0, null, { login: "x", id: 1, type: "User" }), err(0, null, undefined, "c".repeat(40))], 1).action, "review");
+  // Codex 지적 → 재판정이 한도에 걸린 경우도 같은 길, 지적보다 앞선 ERROR는 세지 않음
+  const cx = codex(SHA, true).map((c) => ({ ...c, created_at: at(-10) }));
+  const re = (comments, nowMin) => decidePmMerge(base({ comments: [...cx, ...comments], nowMs: T0 + nowMin * 60_000 }));
+  assert.match(re([err(-20), err(-15), req(-3), err(0, LIFT)], 5).reason, /재판정: Claude 사용량 한도/);
+  assert.equal(re([err(-20), err(-15), req(-3), err(0, LIFT)], 28).action, "review");
+});
+
+test("2.196.0 [없음] review-publish: 한도로 끊긴 기록이면 풀리는 시각을 표식과 글에 남기고, 기록이 없거나 판정이 있으면 안 남김", async () => {
+  const until = "2026-12-23T06:10:00.000Z";
+  const body = C.claudeReviewComment({ sha: SHA, verdict: "ERROR", summary: "s", findings: [], runUrl: "u", limitUntil: until });
+  assert.equal(C.parseClaudeReview(body).limitUntil, until);
+  assert.match(body, /Claude 사용량 한도: .*풀리면 자동으로 다시 검수/);
+  assert.ok(!("limitUntil" in C.parseClaudeReview(C.claudeReviewComment({ sha: SHA, verdict: "PASS", summary: "s", findings: [], runUrl: "u" }))));
+  const src = fs.readFileSync(new URL("./pm-merge.mjs", import.meta.url), "utf8");
+  assert.match(src, /verdict === "ERROR"\) \{ try \{ limited = limitUntil\(/);
+  const yml = fs.readFileSync(new URL("../../.github/workflows/engine-pm-merge.yml", import.meta.url), "utf8");
+  assert.match(yml, /tokens\.mjs" pm-merge "\$RUNNER_TEMP\/claude-execution-output\.json"/, "검수 기록 파일 이름이 그대로");
+});
