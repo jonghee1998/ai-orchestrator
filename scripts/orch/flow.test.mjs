@@ -3027,6 +3027,89 @@ test("engine pin: a run keeps the engine SHA it started with for work and review
   }
 });
 
+test("2.243.0 [순서]·[경로] 다음 스텝을 시작할 때 그때의 안정 엔진으로 다시 고정하고, 한 스텝 안(구현·검수·고치기)은 같은 엔진", async () => {
+  const A = "a".repeat(40), B = "b".repeat(40), D = "d".repeat(40), saved = process.env.ORCH_ENGINE_SHA;
+  try {
+    process.env.ORCH_ENGINE_SHA = A;
+    const issue = db.newIssue(plan(3)), n = issue.number;
+    await fire("issues", { action: "labeled", label: { name: "orch:go" }, sender: { login: "o" }, issue });
+    process.env.ORCH_ENGINE_SHA = D;   // 1단계가 도는 사이 안정 엔진이 두 번 옮겨짐
+    db.refs[C.stepBranch(n, 1)] = sha("1");
+    await publish(n, "implement", 1);
+    assert.equal(db.reviews.at(-1).engine, A, "1단계 검수는 1단계를 시작한 엔진");
+    process.env.ORCH_ENGINE_SHA = B;
+    ciPass(sha("1"));
+    await codexSays(state(n).pr, sha("1"), "completed", false);
+    assert.deepEqual([state(n).step, state(n).engineSha, db.dispatches.at(-1).step, db.dispatches.at(-1).engine], [2, B, "2", B], "2단계는 옮겨진 엔진");
+    process.env.ORCH_ENGINE_SHA = D;
+    db.refs[C.stepBranch(n, 2)] = sha("2");
+    await publish(n, "implement", 2);
+    assert.equal(db.reviews.at(-1).engine, B);
+    ciPass(sha("2"));
+    await codexSays(state(n).pr, sha("2"), "completed", true);
+    assert.deepEqual([db.dispatches.at(-1).mode, db.dispatches.at(-1).engine], ["fix", B], "같은 단계의 고치기는 그대로");
+    process.env.ORCH_ENGINE_SHA = "";   // 엔진 커밋을 모르면 앞에 고정한 것을 지우지 않음(값→없음)
+    db.refs[C.stepBranch(n, 2)] = db.issues[state(n).pr].head.sha = sha("3");
+    await publish(n, "fix", 2);
+    ciPass(sha("3"));
+    await codexSays(state(n).pr, sha("3"), "completed", false);
+    assert.deepEqual([state(n).step, state(n).engineSha, db.dispatches.at(-1).engine], [3, B, B]);
+    await fire("issues", { action: "labeled", label: { name: "orch:cancel" }, sender: { login: "o" }, issue: db.issues[n] });
+  } finally {
+    if (saved === undefined) delete process.env.ORCH_ENGINE_SHA; else process.env.ORCH_ENGINE_SHA = saved;
+  }
+});
+
+test("2.243.0 [실패] 구현 실패로 멈춘 계획을 재개하면 재개한 때의 엔진으로 다시 고정(한 스텝씩·동시 실행 둘 다)", async () => {
+  const A = "a".repeat(40), B = "b".repeat(40), saved = process.env.ORCH_ENGINE_SHA;
+  closeOthers();
+  try {
+    for (const [par, body] of [["1", plan(2)], ["2", lanePlan()]]) await withSwitches({ ORCH_PARALLEL: par }, async () => {
+      process.env.ORCH_ENGINE_SHA = A;
+      const issue = db.newIssue(body), n = issue.number, mine = () => db.dispatches.filter((d) => d.issue === String(n));
+      await go(issue);
+      const lanes = mine().length;
+      await publish(n, "implement", 1, { WORK_RESULT: "failure", CHANGED: "false" });
+      if (state(n).status !== "blocked") await publish(n, "implement", 1, { WORK_RESULT: "failure", CHANGED: "false" });   // 첫 실패는 한 번 더 맡길 수 있음
+      assert.equal(state(n).status, "blocked", par);
+      assert.equal(state(n).engineSha, A);
+      process.env.ORCH_ENGINE_SHA = B;
+      const before = mine().length;
+      await go(db.issues[n]);
+      assert.equal(state(n).engineSha, B, `동시 실행 ${par}`);
+      assert.ok(mine().length > before, "다시 맡김"); assert.ok(lanes >= 1);
+      for (const d of mine().slice(before)) assert.equal(d.engine, B);
+      db.issues[n].state = "closed";
+    });
+  } finally {
+    if (saved === undefined) delete process.env.ORCH_ENGINE_SHA; else process.env.ORCH_ENGINE_SHA = saved;
+  }
+});
+
+test("2.243.0 [겹침] 동시 실행: 다른 단계가 도는 동안 여는 단계는 엔진을 바꾸지 않고, 모두 끝난 뒤 여는 단계부터 바꿈", async () => {
+  const A = "a".repeat(40), B = "b".repeat(40), saved = process.env.ORCH_ENGINE_SHA, lanes = `계획\n\n\`\`\`json\n${JSON.stringify({ goal: "동시 실행", steps: [
+    { id: 1, title: "A", task: "do", done_when: ["npm test 통과"], paths: ["src/a/"], needs: [] }, { id: 2, title: "B", task: "do", done_when: ["npm test 통과"], paths: ["src/b/"], needs: [] },
+    { id: 3, title: "C", task: "do", done_when: ["npm test 통과"], paths: ["src/c/"], needs: [1] }, { id: 4, title: "D", task: "do", done_when: ["npm test 통과"], needs: [2, 3] }] })}\n\`\`\``;
+  closeOthers();
+  try {
+    await withSwitches({ ORCH_PARALLEL: "2" }, async () => {
+      process.env.ORCH_ENGINE_SHA = A;
+      const issue = db.newIssue(lanes), n = issue.number, mine = () => db.dispatches.filter((d) => d.issue === String(n));
+      await go(issue);
+      assert.deepEqual(mine().map((d) => [d.step, d.engine]), [["1", A], ["2", A]]);
+      process.env.ORCH_ENGINE_SHA = B;
+      const pass = async (k, c) => { db.refs[C.stepBranch(n, k)] = sha(c); await publish(n, "implement", k); const pr = laneOf(n, k)?.pr ?? state(n).pr; ciPass(sha(c)); await codexSays(pr, sha(c), "completed", false); };
+      await pass(1, "1");
+      assert.deepEqual([mine().at(-1).step, mine().at(-1).engine, state(n).engineSha], ["3", A, A], "2단계가 도는 중이라 그대로");
+      await pass(2, "2"); await pass(3, "3");
+      assert.deepEqual([mine().at(-1).step, mine().at(-1).engine, state(n).engineSha], ["4", B, B]);
+      db.issues[n].state = "closed";
+    });
+  } finally {
+    if (saved === undefined) delete process.env.ORCH_ENGINE_SHA; else process.env.ORCH_ENGINE_SHA = saved;
+  }
+});
+
 test("2.179.0 [버그] 엔진이 고정된 run도 최종 PR main 합치기(final-sync)는 지금 안정 엔진으로 부른다(엔진 입력 없음) — 허브 #803", async () => {
   const A = "a".repeat(40);
   const saved = process.env.ORCH_ENGINE_SHA;

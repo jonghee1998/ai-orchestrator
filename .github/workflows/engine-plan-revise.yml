@@ -63,6 +63,7 @@ jobs:
         env:
           REVISE_MODE: ${{ inputs.final }}   # 'whole'이면 계획 전체를 쓰게 함(2.203.0), 'again'은 결과 없이 끝나 한 번 더 부른 것(2.213.0). true/false는 부르는 쪽의 참고 값 — 마지막 라운드인지는 plan-revise.mjs가 다시 판단
           BOT_PAT: ${{ secrets.BOT_PAT }}
+          READ_TOKEN: ${{ github.token }}   # 2.240.0: 주간 잠금 읽기는 저장소 몫으로
           ISSUE: ${{ inputs.issue }}
           ORCH_AUTO: ${{ (env.ORCH_GATE_AUTO || vars.ORCH_AUTO) }}
           # 2.98.0: 상황판 스위치 전부(일시정지·모델·Codex 개발 대체) — writerGate(모델 정책 파일)가 엔진 스텝과 같은 규칙으로 봄

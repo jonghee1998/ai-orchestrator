@@ -54,6 +54,8 @@ test("2.106.0 pm-preflight 한 줄 결과와 본문 확인(pm-merge 경고용)",
   assert.ok(line.startsWith(LINE_PREFIX));
 });
 
+const caseTable = (name) => ["| 경우 | 기대 동작 | 지키는 테스트 |", "|---|---|---|", `| [경계] 값 | 맞는 값 | \`${name}\` |`,
+  ...["빈 값", "없음", "실패", "잘림", "겹침", "순서", "되풀이", "경로"].map((g) => `| [${g}] 상수 | 해당 없음 — 입력 없는 상수 | 해당 없음 — 위와 같음 |`)].join("\n");
 // 진짜 git 저장소로 끝까지: 영향 문서 빠짐·버전 겹침·관련 테스트 실패를 잡고, 다 맞으면 ✅
 const chg = (version, o = {}) => JSON.stringify({ version, date: "2026-12-23", title: "t", items: ["a"], ...o }, null, 2);
 function repo() {
@@ -87,16 +89,14 @@ test("2.106.0 pm-preflight 실제 저장소: 영향 문서 빠짐·버전 겹침
     assert.match(r.line, /^pm-preflight: ❌ /);
     assert.match(r.line, /❌ doc-sync/);
     assert.match(r.line, /영향 문서 1건 빠짐/);
-    assert.match(r.line, /관련 테스트 실패/);
-    assert.match(r.line, /❌ 변경 기록 1건/);
+    // 2.243.0: 몇 초짜리 검사가 하나라도 ❌면 테스트는 돌리지 않고, 줄의 차례는 전과 같음
+    assert.match(r.line, /빠짐 · 관련 테스트 1개 찾음\(다른 ❌부터 고치도록 안 돌림\) · ❌ 변경 기록 1건/);
     assert.ok(r.details.some((d) => /2\.201\.0\.json: version\("2\.200\.0"\)이 파일 이름/.test(d)), r.details.join("\n"));
     assert.ok(r.details.some((d) => /docs\/ORCH_MANUAL\.md/.test(d)), r.details.join("\n"));
     assert.match(r.line, /❌ 경우 표 모자람/, "2.107.0: 코드를 바꿨는데 경우 표가 없음");
     // 다 고침(2.107.0: 경우 표는 커밋하지 않는 .orch/CASES.md에)
     w("scripts/orch/widget.test.mjs", 'import test from "node:test"; import assert from "node:assert"; import { x } from "./widget.mjs"; test("x는 2를 내보낸다", () => assert.equal(x, 2));\n');
-    fs.mkdirSync(path.join(dir, ".orch"), { recursive: true });
-    fs.writeFileSync(path.join(dir, ".orch/CASES.md"), ["| 경우 | 기대 동작 | 지키는 테스트 |", "|---|---|---|", "| [경계] 값이 2 | x === 2 | `x는 2를 내보낸다` |",
-      ...["빈 값", "없음", "실패", "잘림", "겹침", "순서", "되풀이", "경로"].map((g) => `| [${g}] 상수 | 해당 없음 — 입력 없는 상수 | 해당 없음 — 위와 같음 |`)].join("\n"));
+    w(".orch/CASES.md", caseTable("x는 2를 내보낸다"));
     w("docs/ORCH_MANUAL.md", "# 매뉴얼\n- x는 2\n");
     w("docs/changes/2.201.0.json", chg("2.201.0"));
     git("commit", "-qam", "fix");
@@ -290,6 +290,23 @@ test("2.183.1 [버그] pm-preflight: 패치노트 새 줄에 공백 없이 '·'�
   }
 });
 
+test("2.243.0 [순서]·[실패] pm-preflight: 다른 검사가 모두 맞을 때만 테스트를 돌리고, 테스트가 깨지면 ✅가 아님", () => {
+  const { dir, git, w } = repo();
+  try {
+    const mark = path.join(dir, "ran.txt"), go = () => { fs.rmSync(mark, { force: true }); git("add", "-A"); git("commit", "-qm", "c", "--allow-empty"); const r = runPreflight({ cwd: dir, base: "base", fetch: false }); return { ...r, ran: fs.existsSync(mark) }; };
+    const body = (n) => `import test from "node:test"; import assert from "node:assert"; import fs from "node:fs"; import { x } from "./widget.mjs"; test("x는 2를 내보낸다", () => { fs.writeFileSync(${JSON.stringify(mark)}, "1"); assert.equal(x, ${n}); });\n`;
+    fs.writeFileSync(path.join(dir, ".gitignore"), "ran.txt\n.orch/\n");
+    w("scripts/orch/widget.mjs", "export const x = 2;\n"); w("scripts/orch/widget.test.mjs", body(2));
+    w("docs/ORCH_MANUAL.md", "# 매뉴얼\n- x는 2\n"); w("docs/changes/2.201.0.json", chg("2.201.0"));
+    let r = go();   // 경우 표만 없음
+    assert.deepEqual([r.ok, r.ran], [false, false]); assert.match(r.line, /안 돌림\) · 변경 기록 2\.201\.0 · ❌ 경우 표 모자람/);
+    w(".orch/CASES.md", caseTable("x는 2를 내보낸다")); w("scripts/orch/widget.test.mjs", body(3)); r = go();   // 다른 것은 맞고 테스트만 깨짐
+    assert.deepEqual([r.ok, r.ran], [false, true]); assert.match(r.line, /^pm-preflight: ❌ .*❌ 관련 테스트 실패 1개 · 변경 기록 2\.201\.0 · 경우 표 1개/);
+    w("scripts/orch/widget.test.mjs", body(2)); r = go();
+    assert.deepEqual([r.ok, r.ran], [true, true], r.line);
+  } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+});
+
 // 재발 방지: 12-20~22 허브 main 검사 13번 실패 — 패치노트·문서 테스트(.test.ts)를 '빌드가 필요해 안 돌림'으로 넘겨 합친 뒤에야 드러남.
 test("2.204.0 [실패·없음·경로] pm-preflight: 관련 .test.ts도 빌드해 돌림 — 깨지면 ❌, 빌드가 안 되면 ❌, tsc나 설정이 없는 저장소는 예전처럼 이름만", () => {
   const { dir, git, w } = repo();
@@ -298,8 +315,9 @@ test("2.204.0 [실패·없음·경로] pm-preflight: 관련 .test.ts도 빌드�
     fs.writeFileSync(path.join(dir, ".gitignore"), "node_modules\n.orch/\n");
     w("tsconfig.test.json", JSON.stringify({ compilerOptions: { module: "CommonJS", target: "ES2022", moduleResolution: "Node", rootDir: ".", types: ["node"], esModuleInterop: true, skipLibCheck: true }, include: ["src/lib/*.ts"] }));
     w("src/lib/sum.ts", "export const sum = (a: number, b: number) => a - b;\n");
-    w("src/lib/sum.test.ts", 'import test from "node:test";\nimport assert from "node:assert/strict";\nimport { sum } from "./sum";\ntest("sum", () => assert.equal(sum(1, 2), 3));\n');
+    w("src/lib/sum.test.ts", 'import test from "node:test";\nimport assert from "node:assert/strict";\nimport { sum } from "./sum";\ntest("sum은 두 값을 더한다", () => assert.equal(sum(1, 2), 3));\n');
     w("tests/other.test.ts", "// src/lib/sum.ts\n");
+    w(".orch/CASES.md", caseTable("sum은 두 값을 더한다"));   // 다른 검사가 맞아야 테스트를 돌린다(2.243.0)
     let r = go();
     assert.match(r.line, /관련 테스트 2개 찾음\(안 돌림\)/, "tsc가 없으면 이름만");
     fs.symlinkSync(fileURLToPath(new URL("../../node_modules", import.meta.url)), path.join(dir, "node_modules"));

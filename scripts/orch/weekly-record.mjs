@@ -32,8 +32,8 @@ export async function recordWeek(text, env = process.env, { fetchFn = fetch, now
   const description = C.weekMemo({ ...w, checkedAt: new Date(nowMs).toISOString() });
   const headers = { Accept: "application/vnd.github+json", "User-Agent": "orch-weekly-lock", Authorization: `Bearer ${token}`, "Content-Type": "application/json" };
   const base = `${API}/repos/${env.GITHUB_REPOSITORY}/labels`;
-  let res = countApi(await fetchFn(`${base}/${encodeURIComponent(C.WEEKLY_MEMO_LABEL)}`, { method: "PATCH", headers, body: JSON.stringify({ description }) }));
-  if (res.status === 404) res = countApi(await fetchFn(base, { method: "POST", headers, body: JSON.stringify({ name: C.WEEKLY_MEMO_LABEL, color: "ededed", description }) }));
+  let res = countApi(token, await fetchFn(`${base}/${encodeURIComponent(C.WEEKLY_MEMO_LABEL)}`, { method: "PATCH", headers, body: JSON.stringify({ description }) }));
+  if (res.status === 404) res = countApi(token, await fetchFn(base, { method: "POST", headers, body: JSON.stringify({ name: C.WEEKLY_MEMO_LABEL, color: "ededed", description }) }));
   return { wrote: res.ok, why: res.ok ? description : `HTTP ${res.status}` };
 }
 
