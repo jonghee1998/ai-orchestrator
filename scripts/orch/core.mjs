@@ -2285,6 +2285,8 @@ const TOOL_RULE_REVIEW = "- 최근 커밋 메시지(`git log -1 --format=%B`)에
  * 올려 같은 커밋을 한 번 더 검수하고, 두 번째도 끝나지 못하면 전처럼 수정 라운드로 보낸다(멈춤 대신).
  */
 export const REVIEW_UNFINISHED = "검수 진행 중 중단됨";
+/** 임시 판정의 지적 글(진짜 지적과 구분하려고 상수로, 2.208.0). */
+export const REVIEW_UNFINISHED_BODY = "검수가 끝나기 전에 멈췄다";
 export const REVIEW_UNFINISHED_ERROR = "검수가 끝나기 전에 멈춰(턴·시간 초과) 판정이 없습니다. 같은 커밋을 한 번 더 검수합니다.";
 export function unfinishedReview(parsed) {
   return parsed?.verdict === "FAIL" && String(parsed.summary ?? "").trim() === REVIEW_UNFINISHED;
@@ -2297,7 +2299,7 @@ export function unfinishedError(v) {
 /** 2.15.0: reviews that ran out of turns or hit a refused command left no verdict file (ERROR) and stopped runs. */
 const REVIEW_FILE_FIRST = [
   "## 판정 파일 먼저 (중요)",
-  `- 시작하자마자 \`.orch/REVIEW.json\`에 임시 판정을 먼저 쓴다: \`{"verdict":"FAIL","summary":"${REVIEW_UNFINISHED}","findings":[{"path":".","body":"검수가 끝나기 전에 멈췄다"}]}\`. 검수가 끝나면 최종 판정으로 덮어쓴다.`,
+  `- 시작하자마자 \`.orch/REVIEW.json\`에 임시 판정을 먼저 쓴다: \`{"verdict":"FAIL","summary":"${REVIEW_UNFINISHED}","findings":[{"path":".","body":"${REVIEW_UNFINISHED_BODY}"}]}\`. 검수가 끝나면 최종 판정으로 덮어쓴다.`,
   "- 쓸 수 있는 명령: git diff/log/show, npm test, npm run <스크립트>, npx tsc, node, python3, pytest, python -m pytest, ls, mkdir. 다른 명령이 거부되면 다시 시도하지 말고 코드 읽기로 확인한다.",
   "- 확인을 끝내지 못한 항목이 있어도 판정 파일은 반드시 최종 내용으로 남긴다. 무엇을 확인하지 못했는지 summary에 적는다.",
 ];
