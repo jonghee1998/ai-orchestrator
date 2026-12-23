@@ -293,11 +293,11 @@ async function prepare() {
   if (d.skip) { console.log(`[plan-revise] skip #${n}: ${d.reason}`); setOutput("skip", "true"); return; }
   fs.writeFileSync(seenFile(), seenOf(d));
   // 2.98.0: 일시정지·모델 스위치(엔진 스텝과 같은 규칙). 건너뛰면 순찰 G7이 나중에 다시 부른다.
-  const w = writerGate("plan-revise", C.readSwitches(env));
+  const sw = C.readSwitches(env), codex = sw.codexDev && (await codexOpen(gh, sw, env));
+  const w = writerGate("plan-revise", sw, Date.now(), codex);
   if (w.skip) { console.log(`[plan-revise] skip #${n}: ${w.reason}`); setOutput("skip", "true"); return; }
   setOutput("claude", w.claude ? "true" : "false");
-  const sw = C.readSwitches(env);
-  setOutput("codex", String(sw.codexDev && (await codexOpen(gh, sw))));   // 2.213.0: Codex 대체 단계는 이 값만 본다
+  setOutput("codex", String(codex));   // 2.213.0: Codex 대체 단계는 이 값만 본다
   const input = { ...d, whole: env.REVISE_MODE === WHOLE };
   fs.writeFileSync(path.join(env.RUNNER_TEMP ?? ".", "plan-revise-prompt.md"), revisePrompt({ ...input, codex: true }));   // Codex fallback: 셸 명령 규칙만 뺀 같은 지시
   setOutput("skip", "false");
@@ -326,7 +326,10 @@ async function publish() {
   if (r.retryWhole && (await again(n, WHOLE))) {   // 한 번만: 다시 부른 실행은 계획 전체를 쓴다. 다시 부르지 못하면 아래로 내려가 예전처럼 알린다
     return console.log(`[plan-revise] #${n}: ${r.error} → 계획 전체를 쓰는 방식으로 다시 부름`);
   }
-  if (emptyRun({ text: read(".orch/PLAN_REVISED.json"), transcript: read(path.join(env.RUNNER_TEMP ?? ".", "claude-execution-output.json")), mode: env.REVISE_MODE }) && (await again(n, AGAIN))) {
+  const transcript = read(path.join(env.RUNNER_TEMP ?? ".", "claude-execution-output.json")), until = limitUntil(transcript);
+  // 2.213.0: 한도로 못 고친 것은 '못 고침' 댓글을 달지 않는다 — 달면 순찰이 계획을 닫고, 마지막 라운드면 안 고친 채 시작했다. 아무것도 안 남기면 순찰 G7이 다시 부른다.
+  if (!r.ok && until) return console.log(`[plan-revise] #${n}: Claude 사용량 한도(${until}까지)로 고치지 못함 — 순찰이 다시 부름`);
+  if (emptyRun({ text: read(".orch/PLAN_REVISED.json"), transcript, mode: env.REVISE_MODE }) && (await again(n, AGAIN))) {
     return console.log(`[plan-revise] #${n}: 결과 파일 없이 끝남 → 한 번 더 부름`);
   }
   let changed = false;

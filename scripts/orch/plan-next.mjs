@@ -38,7 +38,7 @@ export const DEFAULT_DAILY_CAP = 8;
 export function gate({ auto, issues, human, mainSha, nowMs = Date.now(), dailyCap = DEFAULT_DAILY_CAP, switches = null, source = null, codex = false }) {
   if (!auto) return { skip: true, reason: "자동 모드 꺼짐" };
   // 2.98.0: 일시정지·모델 스위치도 엔진 스텝과 같이 따른다(switches 없으면 예전처럼 자동 모드만).
-  const w = switches ? writerGate("plan-write", switches, nowMs) : { skip: false, claude: true };
+  const w = switches ? writerGate("plan-write", switches, nowMs, codex) : { skip: false, claude: true };
   if (w.skip) return { skip: true, reason: w.reason };
   const real = issues.filter((i) => !i.pull_request);
   // 2.95.5: 막나/안 막나는 C.runState·C.blocksNextPlan 한 곳에서 — 여기는 이유 문구만 고른다(순찰 G2와 같은 판정).
@@ -439,7 +439,7 @@ async function readFailures(gh, issues) {
 
 async function prepare() {
   const { gh, issues, human, mainSha, source, failures } = await context();
-  const sw = C.readSwitches(env), codex = await codexOpen(gh, sw);
+  const sw = C.readSwitches(env), codex = await codexOpen(gh, sw, env);
   const g = gate({ auto: sw.auto, issues, human, mainSha, dailyCap: Number(env.ORCH_DAILY_PLANS) || DEFAULT_DAILY_CAP, switches: sw, source, codex: codex && sw.codexDev });
   if (g.skip) { console.log(`[plan-next] skip: ${g.reason}`); setOutput("skip", "true"); setOutput("reason", g.reason); return; }
   setOutput("codex", String(codex));   // 2.213.0: Codex 단계는 이 값만 본다
@@ -497,7 +497,7 @@ export function claudeLimit(transcript, nowMs = Date.now()) {
 
 async function publish() {
   const { gh, issues, human, mainSha } = await context();
-  const sw = C.readSwitches(env), codex = sw.codexDev && (await codexOpen(gh, sw));
+  const sw = C.readSwitches(env), codex = sw.codexDev && (await codexOpen(gh, sw, env));
   const g = gate({ auto: sw.auto, issues, human, mainSha, dailyCap: Number(env.ORCH_DAILY_PLANS) || DEFAULT_DAILY_CAP, codex: true });   // 한도 쉬기는 prepare가 이미 정함
   if (g.skip) return console.log(`[plan-next] skip at publish: ${g.reason}`);
   const read = (f) => { try { return fs.readFileSync(f, "utf8"); } catch { return ""; } };

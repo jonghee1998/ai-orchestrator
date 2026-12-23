@@ -234,15 +234,34 @@ test("경로 점검(12-13) A4: plan-next publish — 계획 쓰기 실패는 첫
   assert.match(patched[0].body.body, /"failCount":2/);
 });
 
+test("2.213.0 [경로·실패] plan-revise: 쓸 AI가 없으면 건너뛰고, Claude 한도로 못 고치면 아무것도 적지 않아 순찰이 다시 부름 — 1라운드도 마지막 라운드도", async () => {
+  const { reviewComment } = await import("./plan-review.mjs"), sec = Math.floor(Date.now() / 1000) + 7200;
+  const plan = { goal: "g", steps: [{ id: 1, title: "t", task: "일", done_when: ["d"] }] };
+  const issue = { number: 5, state: "open", title: "[plan] x", labels: [], user: { login: "o" }, body: `\n\`\`\`json\n${JSON.stringify(plan)}\n\`\`\`` };
+  for (const round of [1, 3]) {
+    const audit = { user: { id: 41898282, type: "Bot", login: "github-actions[bot]" }, created_at: "2026-12-23T00:00:00Z", body: reviewComment({ round, hash: "h", reviewer: "claude", review: { verdict: "REVISE", summary: "s", findings: [{ step: 1, severity: "high", body: "지적" }] } }) };
+    const routes = [{ method: "GET", path: "^/issues/5$", body: issue }, { method: "GET", path: "^/issues/5/comments$", body: [audit] }, { method: "PATCH", path: ".", body: {} }, { method: "POST", path: ".", status: 201, body: {} }];
+    const label = { method: "GET", path: "^/labels/", body: { name: C.CODEX_LIMIT_LABEL, description: `Codex 한도 ${new Date(sec * 1000).toISOString()}` } };
+    const env = { ISSUE: "5", ORCH_AUTO: "on", RUNNER_TEMP: fs.mkdtempSync(path.join(tmp, "revise-limit-")), GITHUB_TOKEN: "wf", REVISE_MODE: "false", ORCH_REDISPATCH_WAIT_MS: "0", ORCH_HAS_CODEX_KEY: "yes" };
+    const off = { ORCH_SONNET: "off", ORCH_OPUS: "off", ORCH_FABLE: "off" };
+    assert.match(runCli("plan-revise.mjs", ["prepare"], [label, ...routes], { env: { ...env, ...off } }).out, /skip=true/, `${round}라운드`);
+    assert.match(runCli("plan-revise.mjs", ["prepare"], routes, { env: { ...env, ...off } }).out, /claude=false[\s\S]*codex=true/);
+    assert.match(runCli("plan-revise.mjs", ["prepare"], [label, ...routes], { env }).out, /claude=true[\s\S]*codex=false/);
+    fs.writeFileSync(path.join(env.RUNNER_TEMP, "claude-execution-output.json"), JSON.stringify([{ type: "rate_limit_event", rate_limit_info: { status: "rejected", resetsAt: sec } }]));
+    const r = runCli("plan-revise.mjs", ["publish"], routes, { env });
+    assert.equal(r.status, 0, r.out); assert.match(r.out, /Claude 사용량 한도/); assert.deepEqual([...sent(r.calls, "POST", /./), ...sent(r.calls, "PATCH", /./)], [], `${round}라운드: 댓글·시작 없음`);
+  }
+});
+
 test("2.213.0 [경로·실패] plan-next publish — Claude 한도로 못 썼으면 실패로 세지 않고 풀리는 시각을 적는다", () => {
   const sec = Math.floor(Date.now() / 1000) + 7200, until = new Date(sec * 1000).toISOString();
   const temp = fs.mkdtempSync(path.join(tmp, "limit-"));
   fs.writeFileSync(path.join(temp, "claude-execution-output.json"), JSON.stringify([{ type: "rate_limit_event", rate_limit_info: { status: "rejected", resetsAt: sec } }]));
   const label = { method: "GET", path: "^/labels/", body: { name: C.CODEX_LIMIT_LABEL, description: `Codex 한도 ${until}` } };
-  const go = (cmd, routes, env = {}) => { const r = runCli("plan-next.mjs", [cmd], routes, { env: { ORCH_AUTO: "on", RUNNER_TEMP: temp, ...env } }); assert.equal(r.status, 0, r.out); return r; };
+  const go = (cmd, routes, env = {}) => { const r = runCli("plan-next.mjs", [cmd], routes, { env: { ORCH_AUTO: "on", ORCH_HAS_CODEX_KEY: "yes", RUNNER_TEMP: temp, ...env } }); assert.equal(r.status, 0, r.out); return r; };
   const made = (r) => sent(r.calls, "POST", /^\/issues$/)[0].body.body;
-  // Codex도 못 쓰면(한도 메모·대체 끔) 풀릴 때까지 쉰다
-  for (const [routes, env] of [[[label, ...planNextRoutes()], {}], [planNextRoutes(), { ORCH_CODEX_DEV: "off" }]]) {
+  // Codex도 못 쓰면(한도 메모·대체 끔·로그인 열쇠 없음) 풀릴 때까지 쉰다
+  for (const [routes, env] of [[[label, ...planNextRoutes()], {}], [planNextRoutes(), { ORCH_CODEX_DEV: "off" }], [planNextRoutes(), { ORCH_HAS_CODEX_KEY: "no" }]]) {
     const body = made(go("publish", routes, env));
     assert.ok(body.includes(`"limitUntil":"${until}"`), body); assert.doesNotMatch(body, /failAt|failCount/);
     const human = { number: 41, title: "사람 할 일 (자동 모드)", labels: [{ name: HUMAN_LABEL }], state: "open", body };
@@ -253,6 +272,9 @@ test("2.213.0 [경로·실패] plan-next publish — Claude 한도로 못 썼으
   // Codex가 대신 쓸 수 있는데도 못 썼으면 예전처럼 10분 뒤 다시(실패로 셈)
   const open = made(go("publish", planNextRoutes()));
   assert.ok(open.includes(`"limitUntil":"${until}"`)); assert.match(open, /"failCount":1/);
+  // Claude를 모두 끄고 Codex가 한도면 쓸 AI가 없다 — 실패로 세지 않고 건너뜀
+  const noOne = go("prepare", [label, ...planNextRoutes()], { ORCH_SONNET: "off", ORCH_OPUS: "off", ORCH_FABLE: "off" });
+  assert.match(noOne.out, /skip: .*Codex도 지금 못 씀/); assert.equal(sent(noOne.calls, "POST", /./).length, 0);
 });
 
 // ---------------------------------------------------------------- final-sync report (G9·G10)

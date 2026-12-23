@@ -71,6 +71,7 @@ jobs:
           ORCH_FABLE: ${{ (env.ORCH_GATE_FABLE || vars.ORCH_FABLE) }}
           ORCH_CODEX: ${{ (env.ORCH_GATE_CODEX || vars.ORCH_CODEX) }}
           ORCH_CODEX_DEV: ${{ (env.ORCH_GATE_CODEX_DEV || vars.ORCH_CODEX_DEV) }}
+          ORCH_HAS_CODEX_KEY: ${{ secrets.CODEX_AUTH_KEY != '' && 'yes' || 'no' }}   # 값 대신 있다/없다만(codex-memo.codexOpen)
           ORCH_PAUSED: ${{ (env.ORCH_GATE_PAUSED || vars.ORCH_PAUSED) }}
       - name: Model (plan-revise, 모델 정책 models.mjs)
         id: model

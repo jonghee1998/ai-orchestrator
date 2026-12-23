@@ -113,11 +113,13 @@ test("2.213.0 [경로·실패] codexOpen: 스위치가 꺼졌거나 한도 메�
   const now = Date.parse("2026-12-23T12:00:00Z"), read = [];
   const gh = (label) => ({ get: async (p) => { read.push(p); if (label instanceof Error) throw label; return label; } });
   const memo = (iso) => label(`Codex 한도 ${iso}`);
-  assert.equal(await codexOpen(gh(null), { codex: false }, now), false); assert.equal(read.length, 0, "꺼졌으면 읽지도 않음");
-  assert.equal(await codexOpen(gh(null), { codex: true }, now), true);
-  assert.equal(await codexOpen(gh(new Error("502")), { codex: true }, now), true);
-  assert.equal(await codexOpen(gh(memo("2026-12-26T22:17:00.000Z")), { codex: true }, now), false);
-  assert.equal(await codexOpen(gh(memo("2026-12-23T11:00:00.000Z")), { codex: true }, now), true, "지난 메모");
+  const open = (g, sw = { codex: true }, env = { ORCH_HAS_CODEX_KEY: "yes" }) => codexOpen(g, sw, env, now);
+  assert.equal(await open(gh(null), { codex: false }), false); assert.equal(read.length, 0, "꺼졌으면 읽지도 않음");
+  for (const env of [{ ORCH_HAS_CODEX_KEY: "no" }, {}]) assert.equal(await open(gh(null), { codex: true }, env), false, "로그인 열쇠가 없는 저장소");
+  assert.equal(await open(gh(null)), true);
+  assert.equal(await open(gh(new Error("502"))), true);
+  assert.equal(await open(gh(memo("2026-12-26T22:17:00.000Z"))), false);
+  assert.equal(await open(gh(memo("2026-12-23T11:00:00.000Z"))), true, "지난 메모");
 });
 
 test("2.213.0 [경로] 어느 워크플로도 Codex를 스위치 값만 보고 부르지 않는다 — 한도까지 본 스크립트의 답이 조건에 있어야 함", () => {
@@ -131,7 +133,9 @@ test("2.213.0 [경로] 어느 워크플로도 Codex를 스위치 값만 보고 �
   }
   assert.ok(runs >= 8, `codex exec ${runs}`); assert.deepEqual(bad, []);
   for (const [f, cmd] of [["engine-plan-next.yml", "plan-next.mjs"], ["engine-plan-revise.yml", "plan-revise.mjs"]]) {
-    assert.match(fs.readFileSync(new URL(f, dir), "utf8"), /steps\.prep\.outputs\.codex == 'true'/);
-    const code = fs.readFileSync(new URL(cmd, import.meta.url), "utf8"); assert.match(code, /setOutput\("codex", String\(/); assert.match(code, /codexOpen\(gh, sw\)/);
+    const yml = fs.readFileSync(new URL(f, dir), "utf8"); assert.match(yml, /steps\.prep\.outputs\.codex == 'true'/);
+    // 그 답을 내는 단계마다 로그인 열쇠가 있는지(yes/no)를 넘긴다
+    assert.equal(yml.split("ORCH_CODEX_DEV: ").length, yml.split("ORCH_HAS_CODEX_KEY: ").length, f);
+    const code = fs.readFileSync(new URL(cmd, import.meta.url), "utf8"); assert.match(code, /setOutput\("codex", String\(/); assert.match(code, /codexOpen\(gh, sw, env\)/);
   }
 });

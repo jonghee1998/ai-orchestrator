@@ -292,7 +292,7 @@ test("2.98.0 gate: 스위치를 넘기면 일시정지·Claude와 Codex 개발 �
   assert.equal(gate({ ...base, switches: sw() }).claude, true);
   assert.match(gate({ ...base, switches: sw({ ORCH_PAUSED: "on" }) }).reason, /일시정지/);
   const off = { ORCH_SONNET: "off", ORCH_OPUS: "off" };
-  assert.equal(gate({ ...base, switches: sw(off) }).claude, false, "Claude 모두 꺼짐 → Codex만");
+  assert.equal(gate({ ...base, switches: sw(off), codex: true }).claude, false, "Claude 모두 꺼짐 → Codex만");
   assert.equal(gate({ ...base, switches: sw({ ...off, ORCH_CODEX_DEV: "off" }) }).skip, true);
   assert.equal(gate(base).skip, false, "스위치 없이 부르면 예전과 같음");
 });
@@ -428,7 +428,8 @@ test("2.213.0 [경계·없음] Claude 한도로 못 쓴 계획은 풀리는 시�
   const off = { sonnet: false, opus: false, fable: false, codex: true, codexDev: true };
   const limited = { auto: true, issues: [], mainSha: "a", nowMs: NOW, human: { body: humanBody("", { todos: [], state: { none: false, at: at(-5), limitUntil: at(60) } }) } };
   assert.equal(gate({ ...limited, codex: true }).skip, false, "Codex가 대신 쓸 수 있으면 쉬지 않음");
-  assert.deepEqual([gate({ ...limited, switches: off }).skip, gate({ ...limited, switches: off }).claude], [false, false], "Claude를 꺼 Codex가 쓸 차례면 쉬지 않음");
+  const byCodex = gate({ ...limited, switches: off, codex: true }); assert.deepEqual([byCodex.skip, byCodex.claude], [false, false], "Claude를 꺼 Codex가 쓸 차례면 쉬지 않음");
+  assert.match(gate({ ...limited, human: null, switches: off, codex: false }).reason, /Codex도 지금 못 씀/, "Claude는 꺼지고 Codex는 한도면 쓸 AI가 없음 — 실패로 세지 않고 쉼");
   const ended = (sec) => JSON.stringify([{ type: "rate_limit_event", rate_limit_info: { status: "rejected", resetsAt: sec } }, { type: "result", is_error: true, result: "limit" }]);
   assert.equal(claudeLimit(ended(NOW / 1000 + 3600), NOW), at(60));
   assert.equal(claudeLimit(ended(NOW / 1000 + 6 * 86400), NOW), at(24 * 60), "주간 한도여도 하루 안에 한 번은 다시 본다");
