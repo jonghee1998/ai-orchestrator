@@ -927,6 +927,20 @@ test("2.95.1 checkRepo: 열린 Issue 조회가 실패해도 순찰·지킴이·�
 });
 
 
+test("2.214.0 PM 진단이 AI 한도가 풀리기를 기다리는 계획은 3시간이 넘어도 사람 몫으로 알리지 않음(#919)", async () => {
+  const at = (h) => new Date(NOW - h * 3600_000).toISOString();
+  const issue = (number, extra) => ({ number, title: `[plan] ${number}`, html_url: `u${number}`, labels: [{ name: "orch:blocked" }], updated_at: at(0.1),
+    body: `<!-- orch-state:v1 ${JSON.stringify({ v: 1, status: "blocked", blockedAt: at(5), updatedAt: at(5), ...extra })} -->` });
+  const gh = fakeGh({ "/repos/o/t/issues": [
+    issue(1, { pmWaitUntil: at(-2) }),                       // 2시간 뒤 풀림 → 기다리는 중
+    issue(2, { pmWaitUntil: at(1) }),                        // 한 시간 전에 풀렸는데 진단이 안 옴 → 알림
+    issue(3, { pmWaitUntil: at(-2), unblockAt: at(4) }),     // 이미 진단함 → 알림
+    issue(4, {}),
+  ] });
+  const r = await checkRepo(gh, "o/t", NOW);
+  assert.deepEqual(r.items.filter((i) => /사람 판단을 기다리는 계획/.test(i.text)).map((i) => /#(\d+)/.exec(i.text)[1]), ["2", "3", "4"]);
+});
+
 test("2.96.0 사람 판단 대기 계획: 멈춘 지 3시간이면 🔴·멘션, 시각은 중단 시각(blockedAt) 기준", async () => {
   // 재발 방지: 2026-12-06~11 퀀트 계획 10개(#361 등)가 'PM 점검 — 사람 판단 필요' 댓글만 남긴 채 4~5일 멈췄고,
   // 건강검진은 24시간 넘어야 🟡(멘션 없음)이었다. 12-12 ai-teaching #296도 03:36Z 멈춤 → 12:05Z에야 사람이 재개(8.5시간).
