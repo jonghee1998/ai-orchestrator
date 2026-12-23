@@ -2881,6 +2881,9 @@ test("2.238.0 [경로·순서·겹침] 아직 시작하지 않은 계획(감사 
   closeAll(); const bad = db.newIssue("계획 없음", OWNER, { title: "[plan] 못 읽음" }); await cancelIt(bad); assert.deepEqual(labels(bad.number), []); assert.match(db.comments[bad.number].at(-1).body, /계획을 읽을 수 없어 취소 표시를 남기지 못했어요/);
   // 닫은 것(취소 라벨 아님)·남이 붙인 라벨·계획이 아닌 Issue는 그대로
   const shut = outagePlan(); shut.state = "closed"; await fire("issues", { action: "closed", sender: { login: OWNER.login }, issue: shut }); assert.equal(state(shut.number), null);
+  const back = outagePlan(); await fire("issues", { action: "closed", sender: { login: OWNER.login }, issue: back }); assert.equal(state(back.number), null, "닫았다가 바로 다시 연 계획은 취소가 아님"); assert.equal((db.comments[back.number] ?? []).length, 0);
+  // 취소했던 계획을 다시 시작하는 중(상태는 아직 cancelled)이면 말없이 넘기지 않음
+  const re = outagePlan(); await cancelIt(re); re.labels = [{ name: "orch:starting" }]; await cancelIt(re); assert.deepEqual(labels(re.number), ["orch:starting"]); assert.match(db.comments[re.number].at(-1).body, /막 시작하는 중/);
   const other = outagePlan(); other.labels.push({ name: "orch:cancel" }); await fire("issues", { action: "labeled", label: { name: "orch:cancel" }, sender: { login: "stranger" }, issue: other }); assert.equal(state(other.number), null);
   const memo = db.newIssue(plan(1), OWNER, { title: "메모" }); await cancelIt(memo); assert.equal(state(memo.number), null); closeAll();
 });

@@ -355,7 +355,8 @@ export function staleRetries(comments, trusted) {
   return (comments ?? []).filter((c) => c?.user?.login === trusted && String(c.body ?? "").includes(STALE_PLAN_MARK)).length;
 }
 /** 2.95.3: 본문의 마지막 run 상태가 cancelled인가. 2.159.0: core.readState와 같은 markers.mjs planState(전에는 순환을 피하려 복사). */
-export const cancelledState = (body) => planState(body)?.status === "cancelled";
+/** 상태에 적힌 번호가 이 Issue와 다르면(취소된 계획의 본문을 복사해 만든 새 계획) 취소로 보지 않는다(2.238.0). */
+export const cancelledState = (body, issueNo = null) => planState(body, issueNo)?.status === "cancelled";
 /** G7 공통 거름: 자동·소유자·자동 계획 표시·시작 전·바뀐 시각이 있으면 멈춘 시간(분), 아니면 null. */
 function planIdle({ auto, issue, owner, autoMark, nowMs }) {
   if (!auto || !issue || issue.pull_request || issue.state !== "open") return null;
@@ -363,7 +364,7 @@ function planIdle({ auto, issue, owner, autoMark, nowMs }) {
   if (!isPlanIssue(issue) || !String(issue.body ?? "").includes(autoMark)) return null;   // 사람이 쓴 계획은 사람 몫
   const labels = labelNames(issue);
   if (labels.some((l) => PLAN_STOP_LABELS.includes(l))) return null;   // 이미 시작됨 — run 규칙(R·P)이 맡음
-  if (cancelledState(issue.body)) return null;   // 2.95.3: 소유자가 취소한 계획은 되살리지 않는다(감사·시작 다시 부르기 금지)
+  if (cancelledState(issue.body, issue.number)) return null;   // 2.95.3: 소유자가 취소한 계획은 되살리지 않는다(감사·시작 다시 부르기 금지)
   if (!issue.updated_at) return null;   // 언제 바뀌었는지 모르면 멈췄다고 보지 않는다
   const idle = minutesSince(issue.updated_at, nowMs);
   return Number.isFinite(idle) ? idle : null;   // 2.156.0: 읽을 수 없는 시각(NaN)도 모르는 것으로 — 전에는 NaN이 모든 '덜 지남' 비교를 빠져나가 멈춘 계획으로 봤다

@@ -174,7 +174,7 @@ export const MECHANICAL_SUMMARY = "화면 시안 계획이라 AI 감사 없이 �
 /** 감사하는 저장소의 docs/impact-map.json(작업 폴더 = main, 미리 쓴 계획이면 앞 계획의 갈래) — 2.160.0: 읽기는 tool-guide 한 곳. */
 export { readImpactMap };
 
-export function reviewComment({ round, hash, reviewer, review, runUrl, note = "", auto = false, cap = MAX_ROUNDS, parts = null }) {
+export function reviewComment({ round, hash, reviewer, review, runUrl, note = "", auto = false, cap = MAX_ROUNDS, parts = null, cancelled = false }) {
   const who = reviewer === "codex" ? "Codex" : reviewer === "mechanical" ? "자동 검사 (화면 시안)" : "Claude Opus (Codex 대신)";
   const v = review?.verdict;
   const head = v === "OK" ? "✅ OK — 승인(`orch:go`) 가능" : v === "REVISE" ? "✏️ 수정 필요" : "⚠️ 감사 실패";
@@ -187,7 +187,8 @@ export function reviewComment({ round, hash, reviewer, review, runUrl, note = ""
     review?.summary || (review ? "" : `결과를 읽지 못했습니다.${note ? ` (${note})` : ""}`),
     list.length ? `\n${list.join("\n")}` : "",
     "",
-    v === "REVISE" ? (round < cap ? "_PM이 계획 본문을 고치면 다음 라운드 감사가 자동으로 시작됩니다._" : `_마지막 라운드입니다${cap < MAX_ROUNDS ? " (작은 계획이라 감사 1회)" : ""}. PM이 반영 여부를 정리해 사용자에게 보고합니다._`) : "",
+    cancelled ? "_감사하는 사이 취소된 계획이라 이어 가지 않습니다. 다시 하려면 `orch:go`를 붙여 주세요._"
+      : v === "REVISE" ? (round < cap ? "_PM이 계획 본문을 고치면 다음 라운드 감사가 자동으로 시작됩니다._" : `_마지막 라운드입니다${cap < MAX_ROUNDS ? " (작은 계획이라 감사 1회)" : ""}. PM이 반영 여부를 정리해 사용자에게 보고합니다._`) : "",
     auto && v === "OK" ? "_🤖 자동 모드: 바로 시작합니다(`orch:go`)._" : "",
     auto && v === "REVISE" ? (round < cap ? "_🤖 자동 모드: PM(Claude)이 지적을 반영해 계획을 고칩니다._" : "_🤖 자동 모드: PM(Claude)이 남은 지적을 반영한 뒤 바로 시작합니다._") : "",
     `[실행 로그](${runUrl})`,
@@ -258,7 +259,7 @@ async function publish() {
   let plan = null, cancelled = false;
   if (review) {
     const issue = await gh.get(`/issues/${env.ISSUE}`);
-    cancelled = C.runState(issue) === "cancelled";   // 2.238.0: 감사하는 사이 취소됨 — 감사 글만 남기고 시작·수정으로 잇지 않는다
+    cancelled = C.hasLabel(issue, C.LABELS.cancel) || C.runState(issue) === "cancelled";   // 2.238.0: 감사하는 사이 취소됨(라벨만 붙고 아직 상태를 못 적은 때도) — 감사 글만 남기고 시작·수정으로 잇지 않는다
     const parsed = C.parsePlan(issue.body);
     plan = parsed.ok ? parsed.plan : null;
     const lint = plan ? C.lintPlan(plan, readImpactMap()) : [];
@@ -266,7 +267,7 @@ async function publish() {
   }
   const parts = plan && planHash(plan) === env.HASH ? planParts(plan) : null;   // 2.200.0: 감사하는 사이 본문이 바뀌었으면 남기지 않음(모름)
   const cap = review && plan ? roundCap(plan, review.findings, review.verdict) : MAX_ROUNDS;
-  const body = reviewComment({ round: Number(env.ROUND), hash: env.HASH, reviewer, review, runUrl: env.RUN_URL, note: env.NOTE ?? "", auto: auto && !cancelled, cap, parts });
+  const body = reviewComment({ round: Number(env.ROUND), hash: env.HASH, reviewer, review, runUrl: env.RUN_URL, note: env.NOTE ?? "", auto: auto && !cancelled, cap, parts, cancelled });
   await gh.post(`/issues/${env.ISSUE}/comments`, { body });
   const nx = autoNext({ review, round: Number(env.ROUND), auto: auto && !cancelled, plan });
   setOutput("next", nx.next);

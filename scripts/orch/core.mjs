@@ -931,7 +931,7 @@ export function closeOnCancel(body, autoMark) {
 export function isCancelled(issue) {
   const names = labelNames(issue);
   if (names.some((l) => [LABELS.go, LABELS.starting, LABELS.wait, LABELS.run].includes(l))) return false;
-  return cancelledState(issue?.body);
+  return cancelledState(issue?.body, issue?.number);
 }
 
 /** 2.95.5: Issue에 라벨이 있나(문자열·객체 라벨 둘 다). */

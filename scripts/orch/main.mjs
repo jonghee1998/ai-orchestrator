@@ -499,7 +499,7 @@ async function forgetClaudeLimit(until, exclude = null) {
     const states = [];
     for (const lbl of [C.LABELS.run, C.LABELS.blocked]) {
       for (const i of await gh().all(`/issues?labels=${encodeURIComponent(lbl)}&state=open`)) {
-        if (i.number !== exclude && !i.pull_request) states.push(C.readState(i.body ?? ""));
+        if (i.number !== exclude && !i.pull_request) states.push(C.readState(i.body ?? "", i.number));
       }
     }
     const next = C.liveLimitAmong(states, WEEK_READING);
@@ -1137,7 +1137,7 @@ async function freshStart(run) {
   await dispatchWork(run, "implement");
 }
 
-async function cancel(run, sender, why) {
+async function cancel(run, sender, why, byLabel = false) {
   if (sender && sender !== OWNER) return;
   const st = run.state;
   // 선행 계획을 기다리던(orch:wait, 진행 중인 run 상태 없음) 계획도 취소되게 한다(2.14.1 — 전에는 아무 일도 안 일어남).
@@ -1145,8 +1145,10 @@ async function cancel(run, sender, why) {
   // after로 이 계획을 기다리던 계획이 영영 시작하지 않았다.
   const waiting = !liveState(st) && C.isWaitingRun(run.issue);
   // 2.238.0: 아직 시작하지 않은 계획(감사 중·승인 대기)에 붙인 취소도 — 전에는 말없이 버려져, 자동 모드면 감사가 끝난 뒤 그대로 시작했다. 닫힌 계획은 그대로(다시 열면 처음부터).
-  const unstarted = !st && !waiting && run.issue.state === "open" && C.isPlanIssue(run.issue);
-  if (unstarted && (!run.plan || C.hasLabel(run.issue, C.LABELS.starting))) {
+  // 닫힘 이벤트는 그새 다시 열렸어도 이 길로 오지 않는다. 취소했던 계획을 다시 시작하는 중이면(상태는 아직 cancelled) 알리기만 한다.
+  const notYet = byLabel && !liveState(st) && !waiting && run.issue.state === "open" && C.isPlanIssue(run.issue);
+  const unstarted = notYet && !st, starting = notYet && C.hasLabel(run.issue, C.LABELS.starting);
+  if (starting || (unstarted && !run.plan)) {
     await setLabels(run.n, [], [C.LABELS.cancel]);
     await tell(run.n, run.plan ? "ℹ️ 지금 막 시작하는 중이라 취소하지 못했어요. 시작했다는 글이 달리면 `orch:cancel`을 다시 붙여 주세요."
       : `ℹ️ 계획을 읽을 수 없어 취소 표시를 남기지 못했어요(${run.planError}). 그만두려면 Issue를 닫아 주세요.`);
@@ -2906,7 +2908,7 @@ async function onEvent() {
       if (fp?.state === "open") return evaluateFinal(fp, run.n);
       return;
     }
-    if (ev.action === "labeled" && ev.label?.name === C.LABELS.cancel) return cancel(run, ev.sender?.login, "orch:cancel 라벨");
+    if (ev.action === "labeled" && ev.label?.name === C.LABELS.cancel) return cancel(run, ev.sender?.login, "orch:cancel 라벨", true);
     if (ev.action === "closed") {
       if (["awaiting_merge", "finalizing"].includes(run.state?.status)) return watchOne(run.n);
       return cancel(run, ev.sender?.login, "Issue가 닫힘");
