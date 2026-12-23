@@ -127,11 +127,11 @@ test("2.213.0 [경로] 어느 워크플로도 Codex를 스위치 값만 보고 �
     const text = fs.readFileSync(new URL(f, dir), "utf8");
     if (!text.includes("codex exec")) continue;   // 로그인만 새로 받는 engine-codex-keepalive.yml은 한도와 상관없음
     runs += text.split("codex exec").length - 1;
-    text.split("\n").forEach((l, i) => { if (/^\s*(- )?if:/.test(l) && /ORCH_CODEX\b/.test(l) && !/steps\.(prereview\.outputs\.codex|prereview2\.outputs\.run) == 'true'/.test(l)) bad.push(`${f}:${i + 1}`); });
+    text.split("\n").forEach((l, i) => { if (/^\s*(- )?if:/.test(l) && /ORCH_CODEX\b/.test(l) && !/steps\.(prereview\.outputs\.codex|prereview2\.outputs\.run|prep\.outputs\.diagnose) == 'true'/.test(l)) bad.push(`${f}:${i + 1}`); });
   }
   assert.ok(runs >= 8, `codex exec ${runs}`); assert.deepEqual(bad, []);
   for (const [f, cmd] of [["engine-plan-next.yml", "plan-next.mjs"], ["engine-plan-revise.yml", "plan-revise.mjs"]]) {
     assert.match(fs.readFileSync(new URL(f, dir), "utf8"), /steps\.prep\.outputs\.codex == 'true'/);
-    assert.match(fs.readFileSync(new URL(cmd, import.meta.url), "utf8"), /setOutput\("codex", String\(.*codexOpen\(gh, sw\)/);
+    const code = fs.readFileSync(new URL(cmd, import.meta.url), "utf8"); assert.match(code, /setOutput\("codex", String\(/); assert.match(code, /codexOpen\(gh, sw\)/);
   }
 });

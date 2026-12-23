@@ -13,7 +13,7 @@ import { setTimeout as sleep } from "node:timers/promises";
 import { previousReviews, capAfter, MAX_ROUNDS, planHash } from "./plan-review.mjs";
 import { applyWeeklyLock } from "./weekly-lock.mjs";
 import { outputWriter } from "./gh-output.mjs";
-import { limitUntil } from "./limit.mjs";
+import { authFailed, limitUntil } from "./limit.mjs";
 import { codexOpen } from "./codex-memo.mjs";
 import { bashRule, PLAN_BASH } from "./bash-rule.mjs";
 
@@ -276,10 +276,10 @@ const WHOLE = "whole";
 const AGAIN = "again";
 /**
  * AI가 결과 파일을 하나도 안 쓰고 끝났나 — 한 번 더 부를 만한가. 12-23 퀀트 #728(약 2만 자)은 계획을 스크립트로 고치려다 막힌 명령만 되풀이하고
- * 결과 없이 끝나 계획이 멈췄다. 사용량 한도로 끝났거나 AI가 아예 안 돌았으면(기록 없음) 다시 불러도 같으므로 부르지 않는다.
+ * 결과 없이 끝나 계획이 멈췄다. 사용량 한도나 로그인 만료로 끝났거나 AI가 아예 안 돌았으면(기록 없음) 다시 불러도 같으므로 부르지 않는다.
  */
 export function emptyRun({ text, transcript, mode }) {
-  return !String(text ?? "").trim() && ![WHOLE, AGAIN].includes(mode) && !!String(transcript ?? "").trim() && !limitUntil(transcript);
+  return !String(text ?? "").trim() && ![WHOLE, AGAIN].includes(mode) && !!String(transcript ?? "").trim() && !limitUntil(transcript) && !authFailed(transcript);
 }
 async function again(n, mode) {
   for (let i = 1; ; i++) {

@@ -276,6 +276,7 @@ test("2.213.0 [없음·실패·되풀이] 결과 파일 없이 끝난 계획 고
   assert.equal(emptyRun({ text: "{", transcript: ran, mode: "" }), false, "적은 것이 있으면 checkRevised가 정함");
   assert.equal(emptyRun({ text: "", transcript: limited, mode: "" }), false, "한도");
   for (const transcript of ["", null, undefined]) assert.equal(emptyRun({ text: "", transcript, mode: "" }), false, "AI가 안 돎");
+  assert.equal(emptyRun({ text: "", transcript: JSON.stringify([{ type: "result", is_error: true, result: "OAuth token has expired" }]), mode: "false" }), false, "로그인 만료");
   for (const mode of ["again", "whole"]) assert.equal(emptyRun({ text: "", transcript: ran, mode }), false, mode);
 });
 

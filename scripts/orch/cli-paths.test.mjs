@@ -238,11 +238,21 @@ test("2.213.0 [경로·실패] plan-next publish — Claude 한도로 못 썼으
   const sec = Math.floor(Date.now() / 1000) + 7200, until = new Date(sec * 1000).toISOString();
   const temp = fs.mkdtempSync(path.join(tmp, "limit-"));
   fs.writeFileSync(path.join(temp, "claude-execution-output.json"), JSON.stringify([{ type: "rate_limit_event", rate_limit_info: { status: "rejected", resetsAt: sec } }]));
-  const r = runCli("plan-next.mjs", ["publish"], planNextRoutes(), { env: { ORCH_AUTO: "on", RUNNER_TEMP: temp } });
-  assert.equal(r.status, 0, r.out);
-  const body = sent(r.calls, "POST", /^\/issues$/)[0].body.body;
-  assert.ok(body.includes(`"limitUntil":"${until}"`), body);
-  assert.doesNotMatch(body, /failAt|failCount/);
+  const label = { method: "GET", path: "^/labels/", body: { name: C.CODEX_LIMIT_LABEL, description: `Codex 한도 ${until}` } };
+  const go = (cmd, routes, env = {}) => { const r = runCli("plan-next.mjs", [cmd], routes, { env: { ORCH_AUTO: "on", RUNNER_TEMP: temp, ...env } }); assert.equal(r.status, 0, r.out); return r; };
+  const made = (r) => sent(r.calls, "POST", /^\/issues$/)[0].body.body;
+  // Codex도 못 쓰면(한도 메모·대체 끔) 풀릴 때까지 쉰다
+  for (const [routes, env] of [[[label, ...planNextRoutes()], {}], [planNextRoutes(), { ORCH_CODEX_DEV: "off" }]]) {
+    const body = made(go("publish", routes, env));
+    assert.ok(body.includes(`"limitUntil":"${until}"`), body); assert.doesNotMatch(body, /failAt|failCount/);
+    const human = { number: 41, title: "사람 할 일 (자동 모드)", labels: [{ name: HUMAN_LABEL }], state: "open", body };
+    assert.match(go("prepare", [routes[0] === label ? label : null, ...planNextRoutes(human)].filter(Boolean), env).out, /skip: Claude 사용량 한도/);
+    // 쉬는 사이 Codex가 풀리면 바로 이어 쓴다
+    assert.doesNotMatch(go("prepare", planNextRoutes(human)).out, /skip:/);
+  }
+  // Codex가 대신 쓸 수 있는데도 못 썼으면 예전처럼 10분 뒤 다시(실패로 셈)
+  const open = made(go("publish", planNextRoutes()));
+  assert.ok(open.includes(`"limitUntil":"${until}"`)); assert.match(open, /"failCount":1/);
 });
 
 // ---------------------------------------------------------------- final-sync report (G9·G10)

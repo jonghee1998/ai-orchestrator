@@ -33,8 +33,9 @@ export const DEFAULT_DAILY_CAP = 8;
  * @param issues   open + recently closed issues (REST /issues objects; PRs are ignored)
  * @param human    the orch:human Issue or null
  * @param mainSha  current main HEAD
+ * @param codex    Claude가 못 쓰면 Codex가 대신 쓸 수 있나(codexCanWrite)
  */
-export function gate({ auto, issues, human, mainSha, nowMs = Date.now(), dailyCap = DEFAULT_DAILY_CAP, switches = null, source = null }) {
+export function gate({ auto, issues, human, mainSha, nowMs = Date.now(), dailyCap = DEFAULT_DAILY_CAP, switches = null, source = null, codex = false }) {
   if (!auto) return { skip: true, reason: "자동 모드 꺼짐" };
   // 2.98.0: 일시정지·모델 스위치도 엔진 스텝과 같이 따른다(switches 없으면 예전처럼 자동 모드만).
   const w = switches ? writerGate("plan-write", switches, nowMs) : { skip: false, claude: true };
@@ -62,8 +63,9 @@ export function gate({ auto, issues, human, mainSha, nowMs = Date.now(), dailyCa
   if (st?.none && String(st.reason ?? "").split("\n")[0].includes(MINOR_ONLY_NONE) && st.at && nowMs - Date.parse(st.at) < MINOR_REST_H * 3600_000)
     return { skip: true, reason: `작은 검수 지적만 남아 쉬는 중 — ${MINOR_REST_H}시간마다 다시 봄(사람이 쓴 계획은 그대로 시작)` };
   if (restsOnSameSource(st, { source, human, issues, nowMs })) return { skip: true, reason: `할 일 없음으로 끝난 뒤 고를 자리(로드맵·인수인계·끝난 계획)가 그대로 — ${MINOR_REST_H}시간마다 다시 봄` };
-  // 2.213.0: Claude 한도로 못 쓴 것은 풀리는 시각에 다시(전에는 한도 동안 10분·60분마다 헛돌고, 풀린 뒤에도 최대 1시간을 더 쉬었다)
-  if (Date.parse(st?.limitUntil ?? "") > nowMs) return { skip: true, reason: `Claude 사용량 한도 — ${st.limitUntil}에 풀리면 다시` };
+  // 2.213.0: Claude 한도로 못 쓴 것은 풀릴 때 다시(전에는 한도 동안 10분·60분마다 헛돌고, 풀린 뒤에도 최대 1시간을 더 쉬었다).
+  // Claude가 쓸 차례가 아니거나 Codex가 대신 쓸 수 있으면 쉬지 않고 아래 실패 규칙(10분·60분)만 따른다.
+  if (w.claude && !codex && Date.parse(st?.limitUntil ?? "") > nowMs) return { skip: true, reason: `Claude 사용량 한도 — ${st.limitUntil}에 다시 확인` };
   if (st?.failAt && nowMs - Date.parse(st.failAt) < failCoolMin(st.failCount) * 60_000)
     return { skip: true, reason: `${failCoolMin(st.failCount)}분 안에 계획 작성이 실패함(${st.failCount ?? 1}번째) — 잠시 뒤 다시` };
   return { skip: false, parked: parked.map(parkedInfo), claude: w.claude };
@@ -73,7 +75,7 @@ export function gate({ auto, issues, human, mainSha, nowMs = Date.now(), dailyCa
  * 2.200.0 [토큰]: 다음 계획을 고를 자리의 지문 — 로드맵·인수인계 파일, 끝난 계획, 열린 실패 알림. 모르면 null(쉬지 않음).
  * 전에는 '할 일 없음' 뒤에도 main이 한 번 바뀔 때마다 처음부터 다시 읽었다: 12-23 허브는 엔진 PR이 합쳐질 때마다 5시간에 6번(한 번 약 $1.5) 돌아 매번 같은 답이었다.
  * @param docs GET /git/trees/{main}:docs 의 tree 배열
- * @param failures 열린 실패 알림 Issue 원본(readFailures). 고칠 실패가 열려 있으면 null(쉬지 않음) — 새 실패가 본문·댓글 어디로 더해지는지는 알림마다 달라서
+ * @param failures 열린 실패 알림 Issue 원본(readFailures). 고칠 실패가 열려 있으면 null(쉬지 않음. 건강검진은 빨강 목록으로 비교, healthReds) — 새 실패가 본문·댓글 어디로 더해지는지는 알림마다 달라서
  *   글을 비교하면 놓친다(#918 검수 지적). 늘 열려 있는 카나리 기록은 실패한 커밋 목록만 본다.
  */
 export const SOURCE_DOCS = ["PM_HANDOFF.md", "roadmap.json"];
@@ -88,14 +90,12 @@ export function sourceKey(docs, issues, failures = issues) {
   return crypto.createHash("sha256").update(JSON.stringify([files, closed, fails])).digest("hex").slice(0, 16);
 }
 /**
- * 2.213.0: 건강검진 Issue의 빨강 지문(health.toldKeys). 이 Issue는 프로젝트 하나만 빨개도 열려 있어(#653: 12-15부터) 열려 있는 것만으로 쉬지 않으면
- * 허브는 한 번도 쉬지 못했다. 표의 빨강 수와 이름 붙은 빨강 수가 다르면(이름 없는 빨강이 있음) 모름(null).
+ * 2.213.0: 건강검진 Issue의 빨강 지문(health.reportBody가 적는 redNow). 이 Issue는 프로젝트 하나만 빨개도 열려 있어(#653: 12-15부터) 열려 있는 것만으로
+ * 쉬지 않으면 허브는 한 번도 쉬지 못했다. 이름 없는 빨강(순찰 적음 등)이 섞였거나 칸이 없으면 모름(null).
  */
 export function healthReds(body) {
-  const m = readMarker(String(body ?? ""), "health"), keys = m?.toldKeys;
-  if (m?.level !== "red" || !Array.isArray(keys) || !keys.length) return null;
-  const reds = String(body).split("\n").filter((l) => /^\| [^|]+ \| 🔴 \|/.test(l)).flatMap((l) => l.split(" | ").slice(2).join(" | ").split("<br>")).filter((x) => x.startsWith("🔴"));
-  return reds.length === new Set(keys).size ? JSON.stringify([...keys].sort()) : null;
+  const m = readMarker(String(body ?? ""), "health"), now = m?.redNow;
+  return m?.level === "red" && Array.isArray(now?.keys) && now.keys.length && now.loose === 0 ? JSON.stringify([...now.keys].sort()) : null;
 }
 /** '할 일 없음' 뒤 고를 자리가 그대로면 MINOR_REST_H 시간 쉰다. 다른 run·PR과 겹쳐서 없던 것이거나 사람이 할 일을 체크했으면 쉬지 않는다. */
 export function restsOnSameSource(st, { source, human, issues = [], nowMs }) {
@@ -194,7 +194,7 @@ const CANARY_LOG_RE = /<!-- orch-canary:v1 [^\n]*?"failed":(\[[^\]]*\])/;
 const FAILURE_BODY_MAX = 1500;
 export function failureIssueInfo(issues) {
   return openFailures(issues)
-    .filter((i) => !CANARY_LOG_RE.test(String(i.body ?? "")))   // 2.213.0: 늘 열려 있는 기록이지 고칠 실패가 아니다(#473: 지난 실패 커밋을 쓸 때마다 실패라고 알려 줬음). 중단은 따로 [canary] Issue로 온다
+    .filter((i) => !CANARY_LOG_RE.test(String(i.body ?? "")))   // 2.213.0: 늘 열려 있는 기록이지 고칠 실패가 아니다(#473: 지난 실패 커밋을 쓸 때마다 실패라고 알려 줬음). 승격 중단은 따로 [canary] Issue로 온다
     .slice(0, 5)
     .map((i) => ({ number: i.number, title: String(i.title ?? "").replace(/\s+/g, " ").slice(0, 120), body: String(i.body ?? "").replace(/\s+/g, " ").slice(0, FAILURE_BODY_MAX) }));
 }
@@ -439,10 +439,10 @@ async function readFailures(gh, issues) {
 
 async function prepare() {
   const { gh, issues, human, mainSha, source, failures } = await context();
-  const sw = C.readSwitches(env);
-  const g = gate({ auto: sw.auto, issues, human, mainSha, dailyCap: Number(env.ORCH_DAILY_PLANS) || DEFAULT_DAILY_CAP, switches: sw, source });
+  const sw = C.readSwitches(env), codex = await codexOpen(gh, sw);
+  const g = gate({ auto: sw.auto, issues, human, mainSha, dailyCap: Number(env.ORCH_DAILY_PLANS) || DEFAULT_DAILY_CAP, switches: sw, source, codex: codex && sw.codexDev });
   if (g.skip) { console.log(`[plan-next] skip: ${g.reason}`); setOutput("skip", "true"); setOutput("reason", g.reason); return; }
-  setOutput("codex", String(await codexOpen(gh, sw)));   // 2.213.0: Codex 단계는 이 값만 본다
+  setOutput("codex", String(codex));   // 2.213.0: Codex 단계는 이 값만 본다
   setOutput("claude", g.claude === false ? "false" : "true");   // 2.98.0: Claude 모델이 모두 꺼지면 Codex만 씀
   const repo = env.GITHUB_REPOSITORY;
   fs.writeFileSync(path.join(env.RUNNER_TEMP ?? ".", "plan-next-seen.json"), JSON.stringify({ at: new Date().toISOString(), mainSha, source, todos: todoMarks(human?.body) }));   // AI가 본 때의 상태 — 쓰는 동안 main·인수인계·할 일이 바뀌면 다음 차례에 다시 본다
@@ -497,7 +497,8 @@ export function claudeLimit(transcript, nowMs = Date.now()) {
 
 async function publish() {
   const { gh, issues, human, mainSha } = await context();
-  const g = gate({ auto: C.readSwitches(env).auto, issues, human, mainSha, dailyCap: Number(env.ORCH_DAILY_PLANS) || DEFAULT_DAILY_CAP });
+  const sw = C.readSwitches(env), codex = sw.codexDev && (await codexOpen(gh, sw));
+  const g = gate({ auto: sw.auto, issues, human, mainSha, dailyCap: Number(env.ORCH_DAILY_PLANS) || DEFAULT_DAILY_CAP, codex: true });   // 한도 쉬기는 prepare가 이미 정함
   if (g.skip) return console.log(`[plan-next] skip at publish: ${g.reason}`);
   const read = (f) => { try { return fs.readFileSync(f, "utf8"); } catch { return ""; } };
   const todos = read(".orch/HUMAN_TODO.md").split("\n").filter((l) => /^\s*-\s+\S/.test(l));
@@ -515,8 +516,9 @@ async function publish() {
     const prev = readNextState(human?.body);
     const until = claudeLimit(read(path.join(env.RUNNER_TEMP ?? ".", "claude-execution-output.json")), Date.parse(now));
     const failCount = prev?.failAt && Date.parse(now) - Date.parse(prev.failAt) < 3 * 3600_000 ? (prev.failCount ?? 1) + 1 : 1;   // 3시간 안 연속 실패만 셈
-    state = until ? { none: false, at: now, mainSha, limitUntil: until, reason: "Claude 사용량 한도" } : { none: false, at: now, mainSha, failAt: now, failCount, reason: next.error.slice(0, 300) };
-    note = until ? `⏳ 자동 모드: Claude 사용량 한도라 다음 계획을 쓰지 못했어요. ${until}에 풀리면 다시 써요.` : `🤖 자동 모드: 다음 계획 작성 실패(${failCount}번째) — ${state.reason} (${failCoolMin(failCount)}분 뒤 다시 시도)`;
+    // Codex가 대신 쓸 수 있는데도 못 썼으면 한도 시각과 실패를 함께 적어, 예전처럼 10분·60분 뒤 Codex로 다시 한다
+    state = { none: false, at: now, mainSha, ...(until ? { limitUntil: until } : {}), ...(until && !codex ? {} : { failAt: now, failCount }), reason: until ? "Claude 사용량 한도" : next.error.slice(0, 300) };
+    note = until && !codex ? `⏳ 자동 모드: Claude 사용량 한도라 다음 계획을 쓰지 못함 — ${until}에 다시 확인` : `🤖 자동 모드: 다음 계획 작성 실패(${failCount}번째) — ${state.reason} (${failCoolMin(failCount)}분 뒤 다시 시도)`;
   } else if (next.ok) {
     const body = `${PLAN_MARK}\n${next.body}\n\n---\n_🤖 자동 모드: PM(Claude)이 다음 계획을 썼습니다${read(path.join(env.RUNNER_TEMP ?? ".", "codex-facts.md")).trim() ? "(Codex 사전 분석 참고)" : ""}. 감사를 통과하면 자동으로 시작합니다._`;
     const issue = await gh.post("/issues", { title: next.title, body });   // owner PAT → plan-review runs (owner-authored)
