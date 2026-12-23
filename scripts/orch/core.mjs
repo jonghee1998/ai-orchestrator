@@ -265,7 +265,7 @@ export const waitingScreenOnly = (st) => !!(st && st.status === "finalizing" && 
 
 /** 2.198.0 [버그]: 끝난 계획(doneN)을 기다린다고 적힌 마지막 대기 안내가 있고, 이제 막는 계획(block)이 다르면 다시 적어야 한다. */
 export function needsStillWaitingNote(comments, doneN, block) {
-  const waits = (comments ?? []).filter((c) => /^⏸ 자동 모드:/m.test(String(c?.body ?? "")));
+  const waits = (comments ?? []).filter((c) => /^⏸ (?:자동 모드:|먼저 끝나야 하는 계획)/m.test(String(c?.body ?? "")));
   const last = String(waits.at(-1)?.body ?? "");
   if (!last || !new RegExp(`#${doneN}(?!\\d)`).test(last)) return false;
   return !(block ?? []).every((n) => new RegExp(`#${n}(?!\\d)`).test(last));
@@ -1218,7 +1218,9 @@ export function ciVerdict(checkRuns, excludeNames = []) {
  * 2.207.0: 실패(failure)여도 설치·내려받기 단계에서 실패했으면(setupFailed: 그 검사 번호들) 같이 본다 — 단계 시간 제한은 잡을 failure로 끝내서,
  * 12-22 Playwright 설치가 6분 제한에 걸린 허브 #803에서 두 번 고치기를 맡겼다.
  * 같은 커밋(head)에는 한 번만(rerunFor) — 또 취소되면 지금처럼 고치기로 간다(무한 반복 방지).
- * @returns {{ok:true, ids:number[], names:string[]} | {ok:false, why:string}}
+ * 2.220.0: 나눠 도는 검사의 결과만 모으는 잡(collected: 그 검사 번호들)은 다른 잡이 넘어져 따라 실패한 것이라 원인으로 세지 않고, 다시 돌릴 때도 부르지 않는다
+ * (GitHub이 앞 잡을 다시 돌리면 뒤 잡도 같이 돌린다). 한 실행에서 둘 이상이면 잡마다 부르지 않고 '실패한 잡 모두 다시'를 한 번 부른다 — 하나를 다시 돌리는 순간 나머지는 '이미 도는 중'으로 거절된다.
+ * @returns {{ok:true, ids:number[], names:string[], calls:{path:string, ids:number[], names:string[]}[]} | {ok:false, why:string}}
  */
 export const INFRA_CONCLUSIONS = new Set(["cancelled", "timed_out"]);
 /**
@@ -1234,17 +1236,35 @@ export function setupStepFailed(job) {
   const name = String(bad?.name ?? "").trim();
   return !!bad && SETUP_STEP_RE.test(name) && !MORE_THAN_SETUP_RE.test(name);
 }
-export function infraRerun(checkRuns, excludeNames = [], { head = null, rerunFor = null, setupFailed = [] } = {}) {
+const runIdOf = (check) => /\/actions\/runs\/(\d+)(?:\/|$)/.exec(String(check?.details_url ?? ""))?.[1] ?? null;
+/**
+ * 2.220.0: 다른 잡의 결과만 모으는 잡인가 — 하는 일이 단계 하나뿐이고(저장소를 내려받지 않아 코드를 볼 수 없음), 같은 실행의 실패한 잡(causes)이 모두 끝난 뒤에 시작했다.
+ * 계기: 퀀트·티칭의 필수 검사(test·screens)가 이 모양이라, 나눠 도는 잡의 설치만 실패해도 '코드 실패가 섞임'으로 읽혀 고치기를 맡겼다. 모르면 false(지금처럼 고치기).
+ */
+/** 하는 일이 단계 하나뿐인 잡(러너가 붙이는 준비·정리 단계 빼고) — 내려받는 단계가 따로 있을 수 없다. 내려받기의 이름은 끝없이 다양해서 이름으로 찾지 않는다. */
+export const oneStepJob = (job) => {
+  const steps = job?.steps ?? [], own = steps.filter((s) => !/^(?:Set up job|Complete job|Initialize containers|Stop containers)$/.test(String(s?.name ?? "")));
+  return steps.length > 0 && own.length === 1 && own[0]?.conclusion === "failure" && !!String(own[0].name ?? "").trim();
+};
+export function collectorFailed(check, job, causes) {
+  const run = runIdOf(check), start = Date.parse(check?.started_at ?? ""), same = (causes ?? []).filter((c) => run && runIdOf(c) === run);
+  return oneStepJob(job) && same.length > 0 && same.every((c) => Date.parse(c.completed_at ?? "") <= start);
+}
+export function infraRerun(checkRuns, excludeNames = [], { head = null, rerunFor = null, setupFailed = [], collected = [] } = {}) {
   const base = (name) => String(name ?? "").replace(/^.* \/ /, "");
   const runs = (checkRuns ?? []).filter((r) => !excludeNames.includes(base(r.name)));
   const done = (r) => r.status === "completed" || (!!r.conclusion && !!r.completed_at);
   if (!runs.length || runs.some((r) => !done(r))) return { ok: false, why: "검사가 없거나 아직 도는 중" };
   const failed = runs.filter((r) => !OK_CONCLUSIONS.has(r.conclusion));
   if (!failed.length) return { ok: false, why: "실패한 검사 없음" };
-  if (!failed.every((r) => INFRA_CONCLUSIONS.has(r.conclusion) || setupFailed.includes(r.id))) return { ok: false, why: "코드 실패(failure)가 섞임" };
+  if (!failed.every((r) => INFRA_CONCLUSIONS.has(r.conclusion) || setupFailed.includes(r.id) || collected.includes(r.id))) return { ok: false, why: "코드 실패(failure)가 섞임" };
   if (!head || rerunFor === head) return { ok: false, why: "이 커밋은 이미 한 번 다시 돌림" };
   if (!failed.every((r) => r.app?.slug === "github-actions" && Number.isSafeInteger(r.id) && r.id > 0)) return { ok: false, why: "다시 돌릴 수 있는 Actions 검사가 아님" };
-  return { ok: true, ids: failed.map((r) => r.id), names: failed.map((r) => base(r.name)) };
+  const causes = failed.filter((r) => !collected.includes(r.id)), byRun = new Map();
+  if (!causes.length) return { ok: false, why: "원인이 된 검사를 모름" };
+  for (const r of causes) { const k = runIdOf(r) ?? `job-${r.id}`; byRun.set(k, [...(byRun.get(k) ?? []), r]); }
+  const calls = [...byRun].map(([run, rs]) => ({ path: rs.length > 1 ? `/actions/runs/${run}/rerun-failed-jobs` : `/actions/jobs/${rs[0].id}/rerun`, ids: rs.map((r) => r.id), names: rs.map((r) => base(r.name)) }));
+  return { ok: true, ids: causes.map((r) => r.id), names: causes.map((r) => base(r.name)), calls };
 }
 
 /**

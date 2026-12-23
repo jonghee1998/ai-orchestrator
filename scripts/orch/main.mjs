@@ -903,7 +903,7 @@ async function startRun(run, sender) {
       await comment(run.n, `❌ after에 자기 자신(#${run.n})이 들어 있어 시작하지 않았습니다. 계획에서 빼고 orch:go를 다시 붙여 주세요.`);
       return;
     }
-    if (await dropPrewritten(run)) return;   // 2.220.0
+    if (await dropPrewritten(run)) return;   // 2.221.0
     const open = await pendingDeps(run.plan.after);
     if (open.length) {
       await setLabels(run.n, [C.LABELS.wait], []);
@@ -1019,7 +1019,7 @@ async function startRun(run, sender) {
 
   // 2.15.0: 자동 모드에서 선행(after) 지정이 없는 새 계획은 저장소에 하나씩 — 진행 중인 run이 있으면 기다린다.
   // 두 시작이 동시에 '없음'을 읽지 않게 저장소 단위 시작 잠금 안에서 다시 조회하고 상태를 저장한다.
-  // 2.220.0: 엔진이 미리 쓴 계획의 after는 순서만 지키는 것이라, 앞 계획이 끝난 뒤에는 다른 자동 계획처럼 겹침을 본다.
+  // 2.221.0: 엔진이 미리 쓴 계획의 after는 순서만 지키는 것이라, 앞 계획이 끝난 뒤에는 다른 자동 계획처럼 겹침을 본다.
   if (SW().auto && (!run.plan.after?.length || prewritten(run.issue, run.plan))) {
     const lock = createLock(gh(), "start", { owner: `${process.env.GITHUB_RUN_ID ?? "local"}:${run.n}`, staleMin: 5 });
     if (!(await lock.acquire({ waitMs: 60_000 }))) return deferStart(run, null);
@@ -2258,14 +2258,14 @@ async function finishRun(run, line) {
 /** 진행 중인 run 상태만 돌려준다. 취소·완료된 상태는 '시작 전'과 같게 본다(2.15.1). */
 const liveState = (st) => (st && !["cancelled", "done"].includes(st.status) ? st : null);
 
-/** plan.after 중 아직 끝나지 않은 Issue 번호. 닫혔거나 run이 완료·취소된 것은 끝난 것으로 본다(없는 번호도 막지 않음). */
-/** 2.220.0: 미리 쓴 계획의 앞 계획이 끝까지 못 갔으면 닫고 새로 쓰게 한다(없는 코드를 보고 쓴 계획). 닫았으면 true. */
+/** 2.221.0: 미리 쓴 계획의 앞 계획이 끝까지 못 갔으면 닫고 새로 쓰게 한다(없는 코드를 보고 쓴 계획). 닫았으면 true. */
 async function dropPrewritten(run) {
   if (!prewritten(run.issue, run.plan) || run.state?.status) return false;
+  if (run.issue.state !== "open") return true;   // 목록이 늦어 방금 닫은 계획이 다시 보임 — 할 일 없음
   for (const n of run.plan.after) {
     const why = baseLost(await gh().get(`/issues/${n}`, { allow404: true }));
     if (!why) continue;
-    await comment(run.n, `🧹 앞 계획 #${n}이 끝나는 중일 때 미리 쓴 계획인데, #${n}이 ${why} 상태라 닫습니다. 지금 코드로 다음 계획을 새로 씁니다.`);
+    await comment(run.n, `🧹 앞 계획 #${n}이 끝나는 중일 때 미리 쓴 계획인데, #${n}이 ${why} 상태라 닫습니다. ${SW().auto ? "지금 코드로 다음 계획을 새로 씁니다." : "자동 모드를 켜면 다음 계획을 새로 씁니다."}`);
     await gh().patch(`/issues/${run.n}`, { state: "closed", state_reason: "not_planned" });
     await setLabels(run.n, [], [C.LABELS.wait, C.LABELS.go]);
     await dispatchNextPlan("미리 쓴 계획 닫음");
@@ -2274,6 +2274,7 @@ async function dropPrewritten(run) {
   return false;
 }
 
+/** plan.after 중 아직 끝나지 않은 Issue 번호. 닫혔거나 run이 완료·취소된 것은 끝난 것으로 본다(없는 번호도 막지 않음). */
 async function pendingDeps(after) {
   const open = [];
   for (const d of after ?? []) {
@@ -2304,13 +2305,14 @@ async function startWaitingInner(doneN) {
     const w = await loadRun(is.number);
     const ls = w ? liveState(w.state) : null;
     // 2.15.1: 취소된 뒤 다시 orch:go로 기다리던 계획도 시작한다. 2.23.5: 재개를 기다리던 멈춘 run도 같은 차례로 재개한다.
-    if (!w?.plan || (ls && ls.status !== "blocked")) continue;
+    if (!w?.plan || w.issue.state !== "open" || (ls && ls.status !== "blocked")) continue;
     if (alert && !ls && String(w.issue.body ?? "").includes(AUTO_PLAN_MARK)) { log(`startWaiting #${w.n} held: repeat alert #${alert.number} is open`); continue; }
     if (!ls && w.plan.after?.length) {
-      if (await dropPrewritten(w)) continue;   // 2.220.0
+      if (await dropPrewritten(w)) continue;   // 2.221.0
       if ((await pendingDeps(w.plan.after)).length) continue;
     }
-    if (!ls && w.plan.after?.length && !prewritten(w.issue, w.plan)) {
+    // 미리 쓴 계획은 자동 모드면 아래 '하나씩·겹침' 규칙으로, 꺼져 있으면 사람이 쓴 계획처럼 바로 시작한다.
+    if (!ls && w.plan.after?.length && !(SW().auto && prewritten(w.issue, w.plan))) {
       // 2.191.2(#894 검수 참고): 순찰(doneN 없음)에서 시작하면 '선행 계획 #null'로 남았다 — 선행 계획 번호(after)를 적는다.
       await comment(w.n, C.afterStartText(doneN, w.plan.after));
       await start(w, OWNER);
@@ -2352,7 +2354,7 @@ async function ensureKeeper() {
 async function stalePlans() {
   const plans = (await gh().all("/issues?state=open")).filter(C.isPlanIssue);
   for (const issue of plans) {
-    // 2.220.0: 앞 계획이 사람 판단 대기로 멈추면 끝남 이벤트가 없어 미리 쓴 계획이 계속 기다리며 다음 계획을 막는다
+    // 2.221.0: 앞 계획이 사람 판단 대기로 멈추면 끝남 이벤트가 없어 미리 쓴 계획이 계속 기다리며 다음 계획을 막는다
     const pre = C.parsePlan(issue.body);
     if (pre.ok && prewritten(issue, pre.plan) && (await dropPrewritten(await loadRun(issue.number)).catch((e) => (log(`G7 #${issue.number}: ${e.message}`), false)))) continue;
     // 2.95.4: 2.95.3 전에 취소돼 열린 채 남은 자동 계획(예: 허브 #616)은 닫는다 — 2.95.3부터는 취소 때 바로 닫힘. 사람이 쓴 계획은 그대로 둠.
@@ -2435,7 +2437,7 @@ async function dispatchNextPlan(why, { ifIdle = false } = {}) {
 }
 
 /**
- * 2.220.0 [시간]: 이 계획이 끝나는 중이고(prewrite.nearlyDone) 다음 계획을 막는 것이 이 계획뿐이면 다음 계획을 지금부터 쓴다.
+ * 2.221.0 [시간]: 이 계획이 끝나는 중이고(prewrite.nearlyDone) 다음 계획을 막는 것이 이 계획뿐이면 다음 계획을 지금부터 쓴다.
  * 못 불러도 이 계획이 끝날 때 예전처럼 다시 부르므로 실패는 기록만 남긴다.
  */
 async function prewriteNext(n, saved = () => true) {
@@ -2457,19 +2459,22 @@ async function prewriteNext(n, saved = () => true) {
 async function rerunInfraChecks(run, pr, checkRuns, where) {
   const opt = { head: pr.head.sha, rerunFor: run.state?.ciRerunFor ?? null };
   // 2.207.0: 실패한 검사가 설치 단계에서 실패했는지 — 다시 돌릴 수 있을 때만 읽는다(모두 준비 실패라고 쳐도 안 되면 읽지 않음)
-  const bad = (checkRuns ?? []).filter((c) => c.conclusion === "failure" && !SELF_CHECKS.includes(String(c.name ?? "").replace(/^.* \/ /, ""))).map((c) => c.id), setupFailed = [];
+  const bad = (checkRuns ?? []).filter((c) => c.conclusion === "failure" && !SELF_CHECKS.includes(String(c.name ?? "").replace(/^.* \/ /, ""))).map((c) => c.id), setupFailed = [], collected = [];
   if (bad.length <= 10 && C.infraRerun(checkRuns, SELF_CHECKS, { ...opt, setupFailed: bad }).ok) {
+    const rest = [];
     for (const id of bad) {
       const job = await ro().get(`/actions/jobs/${id}`).catch((e) => { log(`PR #${pr.number}: job ${id} read failed: ${e.message}`); return null; });
-      if (!C.setupStepFailed(job)) break;
-      setupFailed.push(id);
+      if (C.setupStepFailed(job)) setupFailed.push(id); else if (C.oneStepJob(job)) rest.push([id, job]); else break;   // 단계가 여럿인 잡이 설치 말고 다른 단계에서 실패 = 코드 실패
     }
+    // 2.220.0: 결과만 모으는 잡이면 원인이 아니다(앞에 설치 실패·취소가 있을 때만)
+    const causes = checkRuns.filter((c) => setupFailed.includes(c.id) || C.INFRA_CONCLUSIONS.has(c.conclusion));
+    for (const [id, job] of rest) if (C.collectorFailed(checkRuns.find((c) => c.id === id), job, causes)) collected.push(id);
   }
-  const r = C.infraRerun(checkRuns, SELF_CHECKS, { ...opt, setupFailed });
+  const r = C.infraRerun(checkRuns, SELF_CHECKS, { ...opt, setupFailed, collected });
   if (!r.ok) return false;
   const done = [];
-  for (const [i, id] of r.ids.entries()) {
-    try { await ro().post(`/actions/jobs/${id}/rerun`, {}); done.push(r.names[i]); } catch (e) { log(`PR #${pr.number}: rerun of check ${id} failed: ${e.message}`); }
+  for (const c of r.calls) {
+    try { await ro().post(c.path, {}); done.push(...c.names); } catch (e) { log(`PR #${pr.number}: rerun of check ${c.ids.join(", ")} failed: ${e.message}`); }
   }
   if (!done.length) return false;
   await save(run, { ciRerunFor: pr.head.sha }, `↻ ${where} PR #${pr.number}의 검사(${done.join(", ")})가 코드 실패가 아니라 설치 실패·시간 초과·취소로 끝나 한 번 다시 돌립니다. 또 끝나지 않으면 고치기로 넘깁니다.`);

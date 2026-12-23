@@ -4,7 +4,7 @@
 //                                 or records "nothing to do" and the human to-do list in the orch:human Issue.
 // Flow inside plan-next.yml: Codex (read-only) writes a fact sheet about the current phase's remaining work and the
 // code it touches → Claude (Opus) picks the next piece of work and writes the plan, using the fact sheet.
-// Guards: auto mode only; nothing open ([plan] Issue or orch:run); a blocked run holds planning only while Codex PM may
+// Guards: auto mode only; nothing open ([plan] Issue or orch:run, except one run on its last check — prewrite.mjs); a blocked run holds planning only while Codex PM may
 // still resume it (C.PARK_AFTER_MIN) — after that it waits for a person and the next plan avoids its area; a daily cap;
 // after "nothing to do" it does not run again until main changes — and, unless a place to pick work from changed too, for MINOR_REST_H hours.
 import crypto from "node:crypto";
@@ -48,7 +48,7 @@ export function gate({ auto, issues, human, mainSha, nowMs = Date.now(), dailyCa
   const alert = openAlert(open);   // 2.25.0: 같은 이유 반복 중단 알림 — 닫힐 때까지 새 계획을 쓰지 않는다
   if (alert) return { skip: true, reason: `같은 이유로 반복해서 멈춘 알림이 열려 있음 (#${alert.number}) — 원인을 고치고 닫으면 다시` };
   const parked = open.filter((i) => state(i) === "parked");   // 사람 판단 대기 run은 막지 않고, 계획 AI에게 피하라고 알려 준다
-  // 2.220.0: 막는 것이 끝나는 중인 계획 하나뿐이면 미리 쓴다(prewrite.mjs)
+  // 2.221.0: 막는 것이 끝나는 중인 계획 하나뿐이면 미리 쓴다(prewrite.mjs)
   const blockers = open.filter((i) => C.blocksNextPlan(i, nowMs)), blocker = blockers[0], base = blockers.length === 1 ? nearlyDone(blocker, nowMs) : null;
   if (blocker && !base) {
     const st = state(blocker);
@@ -447,7 +447,7 @@ async function prepare() {
   const g = gate({ auto: sw.auto, issues, human, mainSha, dailyCap: Number(env.ORCH_DAILY_PLANS) || DEFAULT_DAILY_CAP, switches: sw, source, codex: codex && sw.codexDev });
   if (g.skip) { console.log(`[plan-next] skip: ${g.reason}`); setOutput("skip", "true"); setOutput("reason", g.reason); return; }
   let base = null;
-  if (g.base) {   // 2.220.0: 앞 계획이 끝나는 중 — 그 결과가 든 갈래를 보고 미리 쓴다. 갈래를 모르면 예전처럼 끝난 뒤에
+  if (g.base) {   // 2.221.0: 앞 계획이 끝나는 중 — 그 결과가 든 갈래를 보고 미리 쓴다. 갈래를 모르면 예전처럼 끝난 뒤에
     const ref = await baseRef(gh, g.base);
     if (!ref) { const reason = `진행 중인 run 이 있음 (#${g.base.number})`; console.log(`[plan-next] skip: ${reason}`); setOutput("skip", "true"); setOutput("reason", reason); return; }
     base = { number: g.base.number, ref };
@@ -517,7 +517,7 @@ async function publish() {
   const sw = C.readSwitches(env), codex = sw.codexDev && (await codexOpen(gh, sw, env));
   const g = gate({ auto: sw.auto, issues, human, mainSha, dailyCap: Number(env.ORCH_DAILY_PLANS) || DEFAULT_DAILY_CAP, codex: true });   // 한도 쉬기는 prepare가 이미 정함
   if (g.skip) return console.log(`[plan-next] skip at publish: ${g.reason}`);
-  // 2.220.0: 쓰는 사이 다른 계획이 끝에 왔으면(그 결과를 못 봄) 올리지 않는다. 보고 쓴 앞 계획이 취소됐거나 멈췄으면 없는 코드를 보고 쓴 것이라 버린다
+  // 2.221.0: 쓰는 사이 다른 계획이 끝에 왔으면(그 결과를 못 봄) 올리지 않는다. 보고 쓴 앞 계획이 취소됐거나 멈췄으면 없는 코드를 보고 쓴 것이라 버린다
   const base = readBase();
   if (g.base && g.base.number !== base?.number) return console.log(`[plan-next] skip at publish: 진행 중인 run 이 있음 (#${g.base.number})`);
   const lost = base && baseLost(await gh.get(`/issues/${base.number}`, { allow404: true }));

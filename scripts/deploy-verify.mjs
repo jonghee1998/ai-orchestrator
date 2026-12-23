@@ -5,6 +5,7 @@
 //   drift           — 실제 주소 빌드 커밋과 main 사이에 화면 변경이 30분 넘게 남아 있으면 알림 (health.yml)
 // 실패·어긋남은 허브의 [deploy] Issue(라벨 orch:deploy) 하나에 적고, 맞으면 그 Issue를 닫는다.
 import { execFileSync } from "node:child_process";
+import { countApi } from "./orch/github.mjs";
 import { isoTime } from "./orch/iso-time.mjs";
 
 /** 화면(상황판 앱) 빌드에 들어가는 파일. 엔진(scripts/·.github/)·문서만 바뀐 건 10개마다 배포 그대로. 한 곳에서만 정한다.
@@ -243,10 +244,10 @@ export function isGithubApiUrl(u) {
 
 /** GitHub API 요청 공통부(헤더·오류 처리). label은 오류 메시지에 쓴다. */
 async function ghRequest(url, label, init = {}, { fetchImpl = fetch, token = process.env.GITHUB_TOKEN } = {}) {
-  const res = await fetchImpl(url, {
+  const res = countApi(await fetchImpl(url, {
     ...init,
     headers: { authorization: `Bearer ${token}`, accept: "application/vnd.github+json", "content-type": "application/json", ...(init.headers ?? {}) },
-  });
+  }));
   if (!res.ok) throw new Error(`GitHub ${res.status} ${label}`);
   return res;
 }

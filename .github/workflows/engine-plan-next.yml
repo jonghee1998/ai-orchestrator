@@ -1,5 +1,5 @@
-# Auto mode (ORCH_AUTO): write the next plan without a person when nothing is open.
-# Dispatched by the orchestrator when a run finishes (and by the watchdog as a fallback). Codex (read-only)
+# Auto mode (ORCH_AUTO): write the next plan without a person when nothing else is open, or while the only open run is on its last check (2.221.0, prewrite.mjs).
+# Dispatched by the orchestrator when the last step PR opens and when a run finishes (and by the watchdog as a fallback). Codex (read-only)
 # writes a fact sheet first; Claude (Opus) then picks the next work and writes the plan Issue as the owner,
 # which starts plan-review → (auto) orch:go. Human-only work goes to the "orch:human" Issue instead.
 # 2.17.0: the Codex steps take the codex-lock.mjs lock (one encrypted Codex login cache per repo); the caller serializes plan-next itself.
@@ -72,7 +72,7 @@ jobs:
           ORCH_CODEX_DEV: ${{ (env.ORCH_GATE_CODEX_DEV || vars.ORCH_CODEX_DEV) }}
           ORCH_HAS_CODEX_KEY: ${{ secrets.CODEX_AUTH_KEY != '' && 'yes' || 'no' }}   # 값 대신 있다/없다만(codex-memo.codexOpen)
           ORCH_PAUSED: ${{ (env.ORCH_GATE_PAUSED || vars.ORCH_PAUSED) }}
-      - name: Look at the branch of the plan that is finishing (2.220.0, prewrite.mjs)
+      - name: Look at the branch of the plan that is finishing (2.221.0, prewrite.mjs)
         if: steps.prep.outputs.base_ref != ''
         uses: actions/checkout@v4
         with:

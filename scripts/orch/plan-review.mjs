@@ -171,7 +171,7 @@ export function parseReview(text) {
 
 /** 2.143.0: 시안 계획은 AI 감사 없이 자동 검사만. */
 export const MECHANICAL_SUMMARY = "화면 시안 계획이라 AI 감사 없이 자동 검사(한 단계·화면 파일만·실행 가능한 명령)만 했습니다.";
-/** 감사하는 저장소의 docs/impact-map.json(작업 폴더 = main 체크아웃) — 2.160.0: 읽기는 tool-guide 한 곳. */
+/** 감사하는 저장소의 docs/impact-map.json(작업 폴더 = main, 미리 쓴 계획이면 앞 계획의 갈래) — 2.160.0: 읽기는 tool-guide 한 곳. */
 export { readImpactMap };
 
 export function reviewComment({ round, hash, reviewer, review, runUrl, note = "", auto = false, cap = MAX_ROUNDS, parts = null }) {
@@ -224,7 +224,7 @@ async function prepare() {
     for (const [k, v] of Object.entries({ skip: "false", round: d.round, reviewer: d.reviewer, hash: d.hash, prompt: "" })) setOutput(k, v);
     return;
   }
-  const base = await planBase(gh, issue, d.plan);   // 2.220.0: 미리 쓴 계획이면 앞 계획의 결과가 든 갈래를 보고 감사한다
+  const base = await planBase(gh, issue, d.plan);   // 2.221.0: 미리 쓴 계획이면 앞 계획의 결과가 든 갈래를 보고 감사한다
   setOutput("base_ref", base?.ref ?? "");
   const prompt = reviewPrompt({ plan: d.plan, round: d.round, previous: d.previous, reviewer: d.reviewer, base });
   const claudePrompt = reviewPrompt({ plan: d.plan, round: d.round, previous: d.previous, reviewer: "claude", base });

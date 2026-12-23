@@ -10,7 +10,8 @@ import path from "node:path";
 import { spawnSync } from "node:child_process";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import * as C from "./core.mjs";
-import { humanBody, HUMAN_LABEL } from "./plan-next.mjs";
+import { humanBody, HUMAN_LABEL, PLAN_MARK } from "./plan-next.mjs";
+import { writeMarker } from "./markers.mjs";
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "orch-cli-"));
@@ -392,4 +393,68 @@ test("2.215.0 [경로·경계·실패] pm-merge review-publish 실제 실행: �
   assert.match(run({ body: [old("a"), old("b")] }), /3번 되돌아왔습니다\. 고치기 전에 범위부터/);
   for (const get of [{ body: [old("a")] }, { body: [] }, { status: 500, body: {} }]) { const b = run(get); assert.doesNotMatch(b, /범위부터/); assert.match(b, /\*\*다음\*\*/); }
   assert.doesNotMatch(run({ body: [old("a"), old("b")] }, "PASS"), /범위부터|\*\*다음\*\*/);
+});
+
+// ---------------------------------------------------------------- 2.221.0 다음 계획 미리 쓰기(prewrite.mjs)를 실제 CLI로
+const planBody = (n, extra = {}) => "```json\n" + JSON.stringify({ goal: "g", steps: Array.from({ length: n }, (_, i) => ({ id: i + 1, title: "t", task: "`src/a.mjs`를 고친다", done_when: ["x"], paths: ["src/a.mjs"] })), ...extra }) + "\n```";
+/** 마지막 스텝 PR이 열린 계획(통과 스텝 1, 스텝 2 검수 중). */
+const endingRun = (number, st = {}, more = {}) => ({ number, title: "[plan] 앞 계획", state: "open", created_at: "2026-01-01T00:00:00Z", updated_at: "2026-01-01T00:00:00Z", user: { login: "o" }, labels: [{ name: C.LABELS.run }],
+  body: `${planBody(2)}\n${C.stateMarker({ v: 1, issue: number, status: "reviewing", step: 2, pr: 20, passed: { 1: 10 }, ...st })}`, ...more });
+const prewriteRoutes = (issues) => [
+  { method: "GET", path: "^/issues$", query: "labels=", body: [] },
+  { method: "GET", path: "^/issues$", query: "state=closed", body: [] },
+  { method: "GET", path: "^/issues$", body: issues },
+  ...issues.map((i) => ({ method: "GET", path: `^/issues/${i.number}$`, body: i })),
+  { method: "GET", path: "^/git/ref/heads/orch/run-7-step-2$", body: { object: { sha: "b".repeat(40) } } },
+  { method: "GET", path: "^/pulls$", body: [] },
+  ...planNextRoutes().filter((r) => r.path !== "^/issues$" || r.method !== "GET"),
+];
+
+test("2.221.0 plan-next 실제 실행: 끝나는 중인 계획의 갈래를 보고 쓰고 after를 넣는다, 그사이 앞 계획이 멈추거나 다른 계획이 끝에 오면 올리지 않는다", () => {
+  const temp = fs.mkdtempSync(path.join(tmp, "prewrite-")), out = path.join(temp, "out.txt");
+  const env = { ORCH_AUTO: "on", RUNNER_TEMP: temp, GITHUB_OUTPUT: out };
+  const files = { ".orch/NEXT_PLAN.md": `[plan] 다음 일\n\n${planBody(1)}` };
+  const go = (cmd, issues) => { fs.writeFileSync(out, ""); const r = runCli("plan-next.mjs", [cmd], prewriteRoutes(issues), { env, files }); assert.equal(r.status, 0, r.out); return { ...r, set: fs.readFileSync(out, "utf8") }; };
+  const plans = (r) => sent(r.calls, "POST", /^\/issues$/).filter((c) => c.body.title.startsWith("[plan]"));
+
+  assert.match(go("prepare", [endingRun(7)]).set, /base_ref<<(\S+)\norch\/run-7-step-2\n\1/);
+  assert.match(fs.readFileSync(path.join(temp, "plan-next-codex.md"), "utf8"), /앞 계획 #7이 끝나는 중/);
+  const made = plans(go("publish", [endingRun(7)]));
+  assert.equal(made.length, 1);
+  assert.deepEqual(C.parsePlan(made[0].body.body).plan.after, [7]);
+  // 쓰는 사이 앞 계획이 끝났으면 그대로 올린다(after는 끝난 계획이라 바로 시작)
+  const doneRun = endingRun(7, { status: "done" }, { state: "closed", closed_at: "2026-01-01T00:00:00Z", labels: [{ name: C.LABELS.done }] });
+  assert.equal(plans(go("publish", [doneRun])).length, 1);
+  // 취소됐거나 사람 판단 대기로 멈췄으면 버린다
+  for (const lost of [endingRun(7, { status: "cancelled" }, { state: "closed", labels: [] }), endingRun(7, { status: "blocked", reason: "x", blockedAt: "2026-01-01T00:00:00Z" }, { labels: [{ name: C.LABELS.blocked }] })]) {
+    const r = go("publish", [lost]);
+    assert.equal(plans(r).length, 0);
+    assert.match(r.out, /skip at publish: 앞 계획 #7/);
+  }
+  // 본 적 없는 계획이 끝에 와 있으면 올리지 않는다
+  go("prepare", []);
+  assert.doesNotMatch(fs.readFileSync(out, "utf8"), /orch\/run-7/);
+  const other = go("publish", [endingRun(7)]);
+  assert.equal(plans(other).length, 0);
+  assert.match(other.out, /skip at publish: 진행 중인 run/);
+});
+
+test("2.221.0 plan-revise 실제 실행: 미리 쓴 계획이면 그 갈래를 고르고, AI가 after를 빠뜨려도 되살린다(사람이 쓴 계획은 AI가 적은 대로)", () => {
+  const review = { user: { login: "github-actions[bot]", id: 41898282, type: "Bot" }, body: writeMarker("plan-review", { round: 1, hash: "h", verdict: "REVISE", reviewer: "claude", findings: [{ step: 1, severity: "medium", body: "고쳐라" }] }) };
+  for (const auto of [true, false]) {
+    const temp = fs.mkdtempSync(path.join(tmp, "prewrite-rev-")), out = path.join(temp, "out.txt"); fs.writeFileSync(out, "");
+    const next = { number: 8, title: "[plan] 다음", state: "open", user: { login: "o" }, labels: [], body: `${auto ? PLAN_MARK : ""}\n${planBody(1, { after: [7] })}` };
+    const routes = [{ method: "GET", path: "^/issues/8/comments$", body: [review] }, { method: "POST", path: "^/issues/8/", status: 201 }, ...prewriteRoutes([endingRun(7), next])];
+    const env = { ORCH_AUTO: "on", ISSUE: "8", GITHUB_TOKEN: "t", RUNNER_TEMP: temp, GITHUB_OUTPUT: out };
+    const prep = runCli("plan-revise.mjs", ["prepare"], routes, { env });
+    assert.equal(prep.status, 0, prep.out);
+    assert.match(fs.readFileSync(out, "utf8"), auto ? /base_ref<<(\S+)\norch\/run-7-step-2\n\1/ : /base_ref<<(\S+)\n\n\1/);
+    const plan = JSON.parse(/```json\n([\s\S]*?)\n```/.exec(planBody(1))[1]);
+    plan.steps[0].task = "`src/b.mjs`를 고친다";
+    const pub = runCli("plan-revise.mjs", ["publish"], routes, { env: { ...env, REVISE_MODE: "whole" }, files: { ".orch/PLAN_REVISED.json": JSON.stringify(plan), ".orch/PLAN_REVISE_NOTES.md": "- 반영" } });
+    assert.equal(pub.status, 0, pub.out);
+    const saved = sent(pub.calls, "PATCH", /^\/issues\/8$/);
+    assert.equal(saved.length, 1, pub.out);
+    assert.deepEqual(C.parsePlan(saved[0].body.body).plan.after, auto ? [7] : undefined);
+  }
 });

@@ -1,4 +1,4 @@
-// 2.220.0 [시간]: 다음 계획 미리 쓰기 — 지금 계획의 마지막 스텝이 PR까지 열리면(남은 일은 검수·최종 확인뿐) 다음 자동 계획을 쓰고 감사까지 해 둔다.
+// 2.221.0 [시간]: 다음 계획 미리 쓰기 — 지금 계획의 마지막 스텝이 PR까지 열리면(남은 일은 검수·최종 확인뿐) 다음 자동 계획을 쓰고 감사까지 해 둔다.
 // 전에는 지금 계획이 main에 합쳐진 뒤에야 쓰기 시작해, 그 뒤 쓰기(퀀트 중간 6.8분)와 감사(9.5분) 동안 아무것도 구현하지 않았다(12-23 퀀트 계획 10개).
 // 미리 쓴 계획은 지금 계획을 after로 적는다. 그래서 (1) 시작은 지금 계획이 끝난 뒤에만 하고, (2) 쓰기·감사·고치기는 지금 계획의 결과가 든 갈래를 보고 한다.
 // 지금 계획이 취소되거나 사람 판단 대기로 멈추면 없는 코드를 보고 쓴 계획이 되므로 엔진이 닫고 새로 쓴다(main.mjs dropPrewritten).
@@ -11,24 +11,25 @@ export const prewritten = (issue, plan) => String(issue?.body ?? "").includes(PL
 
 /**
  * 이 계획이 다음 계획을 미리 써도 될 만큼 끝에 왔나. 통과하지 않은 스텝이 없거나, 하나뿐이고 그 스텝의 PR이 열려 있을 때만.
- * @returns {{number: number, pr: number|null}|null} pr: 아직 통합 갈래에 안 들어간 마지막 스텝 PR(없으면 통합 갈래에 다 있음)
+ * @returns {{number: number, branch: string|null}|null} branch: 아직 통합 갈래에 안 들어간 마지막 스텝의 갈래(없으면 통합 갈래에 다 있음)
  */
 export function nearlyDone(issue, nowMs = Date.now()) {
   if (C.runState(issue, nowMs) !== "running" || C.isMockupIssue(issue)) return null;
   const p = C.parsePlan(issue.body), st = C.readState(issue.body, issue.number);
   if (!p.ok || !st) return null;
   const left = p.plan.steps.filter((s) => !st.passed?.[s.id]);
-  if (!left.length) return { number: issue.number, pr: null };
+  if (!left.length) return { number: issue.number, branch: null };
   const at = st.lanes ? st.lanes[left[0].id] : st.step === left[0].id ? st : null;
-  return left.length === 1 && Number.isInteger(at?.pr) && ["reviewing", "fixing"].includes(at.status) ? { number: issue.number, pr: at.pr } : null;
+  return left.length === 1 && Number.isInteger(at?.pr) && ["reviewing", "fixing"].includes(at.status) ? { number: issue.number, branch: C.stepBranch(issue.number, left[0].id, at.attempt ?? 1) } : null;
 }
 
-/** 지금 계획의 결과가 든 갈래 이름. 갈래나 PR을 못 읽으면 null(이때는 미리 쓰지 않거나 main을 본다). */
+/**
+ * 지금 계획의 결과가 든 갈래 이름. 마지막 스텝의 갈래가 없으면(그사이 합쳐져 지워짐) 통합 갈래, 그것도 없으면 null.
+ * PR은 읽지 않는다 — 계획 감사 워크플로의 토큰에는 PR 읽기 권한이 없어 비공개 저장소에서 403이 난다.
+ */
 export async function baseRef(gh, base) {
-  const pr = base.pr ? await gh.get(`/pulls/${base.pr}`, { allow404: true }) : null;
-  const ref = pr && !pr.merged_at ? (pr.state === "open" ? pr.head?.ref : null) : C.runBranch(base.number);   // 그사이 합쳐졌으면 통합 갈래에 있다
-  if (!ref || !C.isRunBranch(ref, base.number)) return null;
-  return (await gh.get(`/git/ref/heads/${ref}`, { allow404: true })) ? ref : null;
+  for (const ref of [base.branch, C.runBranch(base.number)]) if (ref && (await gh.get(`/git/ref/heads/${ref}`, { allow404: true }))) return ref;
+  return null;
 }
 
 /**
@@ -44,7 +45,7 @@ export async function planBase(gh, issue, plan) {
     if (!it || it.state !== "open" || baseLost(it)) continue;
     const near = nearlyDone(it), ref = near && (await baseRef(gh, near));
     if (ref) return { number: n, ref };
-    const run = await baseRef(gh, { number: n, pr: null }), p = C.parsePlan(it.body), st = C.readState(it.body, n);
+    const run = await baseRef(gh, { number: n, branch: null }), p = C.parsePlan(it.body), st = C.readState(it.body, n);
     if (run && p.ok) return { number: n, ref: run, missing: p.plan.steps.filter((s) => !st?.passed?.[s.id]) };
   }
   return null;

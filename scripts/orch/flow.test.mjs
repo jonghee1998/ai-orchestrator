@@ -112,7 +112,7 @@ function fakeGitHub() {
       const label = u.searchParams.get("labels");
       // 2.97.0 순찰 G9는 state=closed를 읽는다. 그 밖(기본·all)은 예전처럼 열린 것만 — 앞선 테스트가 남긴 닫힌 Issue가 반복 감시(state=all)에 섞이지 않게
       const want = u.searchParams.get("state") === "closed" ? "closed" : "open";
-      return paged(Object.values(db.issues).filter((i) => i.state === want && (!label || i.labels.some((l) => l.name === label))));
+      return paged(Object.values(db.issues).filter((i) => (i.state === want || (want === "open" && db.lateList?.includes(i.number))) && (!label || i.labels.some((l) => l.name === label))));
     }
     if ((m = /^\/issues\/(\d+)$/.exec(p))) {
       const it = db.issues[m[1]];
@@ -217,6 +217,7 @@ function fakeGitHub() {
       if (db.failRerun) return json(403, { message: "Resource not accessible by integration" });
       (db.reruns ??= []).push(Number(m[1])); return json(201, {});
     }
+    if ((m = /^\/actions\/runs\/(\d+)\/rerun-failed-jobs$/.exec(p))) { (db.reruns ??= []).push(`run ${m[1]}`); return json(201, {}); }   // 2.220.0 한 실행에서 둘 이상
     if (p === "/actions/workflows/claude-work.yml/dispatches") { db.dispatches.push(body.inputs); return json(204); }
     if (p === "/actions/workflows/claude-review.yml/dispatches") {
       if (db.failReviewDispatch > 0) { db.failReviewDispatch--; return json(500, { message: "Server Error" }); }
@@ -7895,6 +7896,33 @@ test("2.198.0 [버그] 대기 안내에는 진행 중인 계획 중 실제로 �
   assert.match(C.stillWaitingText(1, [2, 3], "시작", 2), /#2, #3과 바꾸는 경로가 겹쳐 .*그 계획들이 끝나면 시작/);
 });
 
+test("2.220.0 [실패·겹침] 나눠 도는 검사의 설치만 실패하면, 결과를 모으는 검사가 따라 실패해도 고치기 대신 한 번 다시 돌림 — 둘 이상이면 실행째 한 번, 코드 실패가 섞이면 고치기", async () => {
+  const step = (name, conclusion, number) => ({ name, conclusion, number }), at = (s) => `2026-12-23T01:0${s}:00Z`;
+  const ck = (conclusion, id, name, from, to) => ({ ...infraCheck(conclusion, id, name), started_at: at(from), completed_at: at(to), details_url: `https://github.com/o/r/actions/runs/77/job/${id}` });
+  const part = (last, ok = "failure") => ({ steps: [step("Run actions/checkout@v4", "success", 2), step("Playwright 브라우저 설치", ok, 3), step("화면 검사", last, 4)] });
+  const gather = { steps: [step("Set up job", "success", 1), step("크기마다 나눈 화면 검사 결과", "failure", 2)] };
+  try {
+    for (const [i, checks, jobs, want] of [
+      [1, [ck("failure", 9601, "screens-part (mobile)", 0, 1), ck("failure", 9602, "screens", 2, 3)], { 9601: part("skipped"), 9602: gather }, [9601]],
+      [2, [ck("failure", 9611, "screens-part (mobile)", 0, 1), ck("cancelled", 9612, "screens-part (desktop)", 0, 2), ck("failure", 9613, "screens", 2, 3)], { 9611: part("skipped"), 9613: gather }, ["run 77"]],
+      [3, [ck("failure", 9621, "screens-part (mobile)", 0, 1), ck("failure", 9622, "screens-part (desktop)", 0, 1), ck("failure", 9623, "screens", 2, 3)], { 9621: part("skipped"), 9622: part("failure", "success"), 9623: gather }, []],
+      [4, [ck("failure", 9631, "screens", 2, 3)], { 9631: gather }, []],   // 원인을 모름
+    ]) {
+      closeOthers(); db.reruns = []; db.jobs = jobs;
+      const issue = db.newIssue(plan(1)), n = issue.number;
+      await goAgain(issue);
+      const s = `d9e${i}`.repeat(10);
+      db.refs[C.stepBranch(n, 1)] = s;
+      await publish(n, "implement", 1);
+      db.checks[s] = [infraCheck("success", 9600 + i * 10 + 9, "test"), ...checks];
+      await codexSays(state(n).pr, s, "completed", false);
+      assert.deepEqual(db.reruns, want, `경우 ${i}`);
+      assert.equal(state(n).status, want.length ? "reviewing" : "fixing", `경우 ${i}`);
+      issue.state = "closed";
+    }
+  } finally { db.jobs = null; db.reruns = []; }
+});
+
 test("2.213.0 [경로·실패] prepare: 두 번 떨어진 수정의 원인 분석은 Codex를 지금 쓸 수 있을 때만 — 한도 메모·로그인 열쇠 없음·스위치 꺼짐이면 부르지 않음", async () => {
   const had = db.labels.has(C.CODEX_LIMIT_LABEL), desc = db.labelDesc?.[C.CODEX_LIMIT_LABEL], key = process.env.ORCH_HAS_CODEX_KEY;
   const run = async (memo, hasKey, switches = {}, retries = 2) => {
@@ -7959,7 +7987,7 @@ test("2.214.0 [시간] Claude 대체 검수가 사용량 한도로 판정 없이
   assert.match(C.claudeReviewComment({ sha: "a".repeat(40), verdict: "ERROR", summary: "s", findings: [], runUrl: "u", limitUntil: until }), /Claude 사용량 한도:.*다시 검수/);
 });
 
-test("2.220.0 다음 계획 미리 쓰기: 마지막 스텝 PR이 열리면 부르고, 써 둔 계획은 앞 계획이 끝나야 시작한다", async (t) => {
+test("2.221.0 다음 계획 미리 쓰기: 마지막 스텝 PR이 열리면 부르고, 써 둔 계획은 앞 계획이 끝나야 시작한다", async (t) => {
   closeOthers();
   const files = db.compareFiles;
   t.after(() => { db.compareFiles = files; });
@@ -7997,7 +8025,7 @@ test("2.220.0 다음 계획 미리 쓰기: 마지막 스텝 PR이 열리면 부�
   });
 });
 
-test("2.220.0 미리 쓴 계획: 앞 계획이 취소되거나 멈춰 있으면 닫고 새로 쓴다, 사람이 쓴 계획은 예전대로", async () => {
+test("2.221.0 미리 쓴 계획: 앞 계획이 취소되거나 멈춰 있으면 닫고 새로 쓴다, 사람이 쓴 계획은 예전대로", async () => {
   closeOthers();
   await withSwitches({ ORCH_AUTO: "on" }, async () => {
     const label = (i, name) => fire("issues", { action: "labeled", label: { name }, sender: { login: "o" }, issue: i });
@@ -8027,5 +8055,70 @@ test("2.220.0 미리 쓴 계획: 앞 계획이 취소되거나 멈춰 있으면 
     const said = db.comments[e.number].length;
     await fire("schedule", {});
     assert.equal(db.comments[e.number].length, said, "순찰이 되풀이돼도 한 번만 닫고 한 번만 알림");
+    // 목록이 한 박자 늦어 방금 닫은 계획이 아직 열린 것으로 보여도(라벨도 그대로) 다시 닫거나 알리지 않는다
+    db.lateList = [e.number];
+    db.issues[e.number].labels = [{ name: "orch:wait" }];
+    try { await fire("schedule", {}); } finally { db.lateList = null; }
+    assert.equal(db.comments[e.number].length, said);
   });
+});
+
+test("2.221.0 미리 쓴 계획: 앞 계획이 끝난 뒤 다른 계획과 겹치거나 상한이 차면 실제로 막는 계획을 다시 적고, 자동 모드를 꺼도 앞 계획이 끝나면 시작한다", async (t) => {
+  const files = db.compareFiles;
+  t.after(() => { db.compareFiles = files; });
+  db.compareFiles = ["scripts/text.mjs"];
+  const label = (i, name) => fire("issues", { action: "labeled", label: { name }, sender: { login: "o" }, issue: i });
+  const at = (dir, extra = {}) => plan(1, extra).replace(/```json\n([\s\S]*?)\n```/, (_, j) => { const p = JSON.parse(j); p.steps[0].paths = [dir]; return "```json\n" + JSON.stringify(p) + "\n```"; });
+  /** 한 단계 계획을 실제 길로 끝낸다. */
+  const finish = async (n, c) => {
+    db.refs[C.stepBranch(n, 1)] = sha(c);
+    await publish(n, "implement", 1);
+    ciPass(sha(c));
+    await codexSays(state(n).pr, sha(c), "completed", false);
+    const final = db.issues[state(n).finalPr];
+    ciPass(final.head.sha);
+    await ciDone(final.number);
+    assert.equal(state(n).status, "done");
+  };
+  // 함께 돌던 계획 c가 b와 겹치는 경우(경로 b/), 안 겹치지만 동시 상한(2)을 채운 경우(c/와 d/)
+  for (const [others, hex] of [[["b/"], "a"], [["c/", "d/"], "b"]]) {
+    closeOthers();
+    await withSwitches({ ORCH_AUTO: "on", ...(others.length > 1 ? { ORCH_PARALLEL: "3" } : {}) }, async () => {
+      const a = db.newIssue(at("a/"));
+      await label(a, "orch:go");
+      const b = db.newIssue(`${AUTO_PLAN}\n${at("b/", { after: [a.number] })}`);
+      await label(b, "orch:go");
+      const run = [];
+      for (const dir of others) { const c = db.newIssue(at(dir)); await label(c, "orch:go"); assert.equal(state(c.number)?.status, "implementing"); run.push(c.number); }
+      await withSwitches({ ORCH_AUTO: "on", ORCH_PARALLEL: "2" }, () => finish(a.number, hex));
+      assert.equal(state(b.number), null, "아직 시작하지 않음");
+      const notes = db.comments[b.number].map((c) => c.body);
+      assert.match(notes.at(-1), new RegExp(`⏸ 자동 모드: #${a.number}은 끝났지만 진행 중인 계획 ${run.map((x) => `#${x}`).join(", ")}`));
+      await withSwitches({ ORCH_AUTO: "on", ORCH_PARALLEL: "2" }, () => fire("schedule", {}));
+      assert.equal(db.comments[b.number].length, notes.length, "한 번만");
+    });
+  }
+
+  closeOthers();
+  const pair = async () => {
+    let a, b;
+    await withSwitches({ ORCH_AUTO: "on" }, async () => {
+      a = db.newIssue(plan(1)); await label(a, "orch:go");
+      b = db.newIssue(`${AUTO_PLAN}\n${plan(1, { after: [a.number] })}`); await label(b, "orch:go");
+      assert.deepEqual(labels(b.number), ["orch:wait"]);
+    });
+    return [a, b];
+  };
+  let [a, b] = await pair();
+  await finish(a.number, "c");
+  assert.equal(state(b.number).status, "implementing", "자동 모드가 꺼져 있어도 안내대로 시작");
+
+  // 자동 모드를 끈 채 앞 계획을 취소하면 닫되 새로 쓴다고 적지 않는다
+  closeOthers();
+  [a, b] = await pair();
+  const nexts = db.nexts ?? 0;
+  await label(db.issues[a.number], "orch:cancel");
+  assert.equal(db.issues[b.number].state, "closed");
+  assert.match(db.comments[b.number].at(-1).body, /자동 모드를 켜면 다음 계획을 새로 씁니다/);
+  assert.equal(db.nexts ?? 0, nexts);
 });

@@ -13,24 +13,24 @@ const withSt = (b, st) => `${b}\n${C.stateMarker(st)}`;
 const issue = (number, body, st, more = {}) => ({ number, title: "[plan] 앞", state: "open", created_at: "2026-12-23T00:00:00Z", updated_at: "2026-12-23T00:00:00Z", labels: [{ name: "orch:run" }], body: st ? withSt(body, { v: 1, issue: number, ...st }) : body, ...more });
 const one = (st, n = 2) => issue(7, plan(n), st);
 
-test("2.220.0 nearlyDone: 남은 스텝이 PR 하나뿐이거나 없을 때만", () => {
-  assert.deepEqual(nearlyDone(one({ status: "reviewing", step: 2, pr: 20, passed: { 1: 10 } })), { number: 7, pr: 20 });
-  assert.deepEqual(nearlyDone(one({ status: "fixing", step: 2, pr: 20, passed: { 1: 10 } })), { number: 7, pr: 20 });
-  assert.deepEqual(nearlyDone(one({ status: "finalizing", step: 2, passed: { 1: 10, 2: 20 } })), { number: 7, pr: null });
+test("2.221.0 nearlyDone: 남은 스텝이 PR 하나뿐이거나 없을 때만", () => {
+  assert.deepEqual(nearlyDone(one({ status: "reviewing", step: 2, pr: 20, passed: { 1: 10 } })), { number: 7, branch: "orch/run-7-step-2" });
+  assert.deepEqual(nearlyDone(one({ status: "fixing", step: 2, attempt: 3, pr: 20, passed: { 1: 10 } })), { number: 7, branch: "orch/run-7-step-2-a3" }, "다시 만든 시도의 갈래");
+  assert.deepEqual(nearlyDone(one({ status: "finalizing", step: 2, passed: { 1: 10, 2: 20 } })), { number: 7, branch: null });
   assert.equal(nearlyDone(one({ status: "implementing", step: 2, pr: null, passed: { 1: 10 } })), null, "마지막 스텝을 아직 만드는 중");
   assert.equal(nearlyDone(one({ status: "reviewing", step: 1, pr: 10, passed: {} })), null, "뒤에 스텝이 남음");
   const lanes = { 2: { status: "reviewing", pr: 20 }, 3: { status: "implementing", pr: null } };
   assert.equal(nearlyDone(one({ status: "reviewing", step: 2, pr: 20, passed: { 1: 10 }, lanes }, 3)), null, "같이 도는 스텝이 둘 남음");
-  assert.deepEqual(nearlyDone(one({ status: "reviewing", step: 3, pr: null, passed: { 1: 10, 2: 20 }, lanes: { 3: { status: "reviewing", pr: 30 } } }, 3)), { number: 7, pr: 30 }, "레인 값을 본다");
+  assert.deepEqual(nearlyDone(one({ status: "reviewing", step: 3, pr: null, passed: { 1: 10, 2: 20 }, attempt: 1, lanes: { 3: { status: "reviewing", pr: 30, attempt: 2 } } }, 3)), { number: 7, branch: "orch/run-7-step-3-a2" }, "레인 값을 본다");
   assert.equal(nearlyDone({ ...one({ status: "blocked", step: 2, pr: 20, passed: { 1: 10 } }), labels: [{ name: "orch:blocked" }] }), null, "멈춘 계획");
   assert.equal(nearlyDone(issue(7, plan(1), null)), null);
   assert.equal(nearlyDone(null), null);
 });
 
-test("2.220.0 gate: 막는 것이 끝나는 중인 계획 하나뿐일 때만 미리 쓴다", () => {
+test("2.221.0 gate: 막는 것이 끝나는 중인 계획 하나뿐일 때만 미리 쓴다", () => {
   const a = one({ status: "reviewing", step: 2, pr: 20, passed: { 1: 10 } });
   const g = (issues) => gate({ auto: true, issues, human: null, mainSha: "m", nowMs: Date.parse("2026-12-23T01:00:00Z") });
-  assert.deepEqual(g([a]).base, { number: 7, pr: 20 });
+  assert.deepEqual(g([a]).base, { number: 7, branch: "orch/run-7-step-2" });
   assert.equal(g([]).base, null);
   const mid = { ...one({ status: "implementing", step: 1, passed: {} }), number: 8, body: withSt(plan(2), { v: 1, issue: 8, status: "implementing", step: 1, passed: {} }) };
   assert.equal(g([a, mid]).skip, true, "다른 계획이 한창 도는 중");
@@ -38,14 +38,15 @@ test("2.220.0 gate: 막는 것이 끝나는 중인 계획 하나뿐일 때만 �
 });
 
 const fakeGh = (map) => ({ get: async (p) => map[p] ?? null });
-test("2.220.0 baseRef·planBase: 앞 계획의 결과가 든 갈래를 고른다", async () => {
-  const step = "orch/run-7-step-2-a1", refs = { [`/git/ref/heads/${step}`]: {}, "/git/ref/heads/orch/run-7": {} };
-  const open = { "/pulls/20": { state: "open", head: { ref: step } }, ...refs };
-  assert.equal(await baseRef(fakeGh(open), { number: 7, pr: 20 }), step);
-  assert.equal(await baseRef(fakeGh({ ...refs, "/pulls/20": { state: "closed", merged_at: "x", head: { ref: step } } }), { number: 7, pr: 20 }), "orch/run-7", "그사이 합쳐짐");
-  assert.equal(await baseRef(fakeGh({ ...refs, "/pulls/20": { state: "closed", merged_at: null, head: { ref: step } } }), { number: 7, pr: 20 }), null, "버린 PR");
-  assert.equal(await baseRef(fakeGh({ "/pulls/20": { state: "open", head: { ref: "other" } }, "/git/ref/heads/other": {} }), { number: 7, pr: 20 }), null, "이 계획의 갈래가 아님");
-  assert.equal(await baseRef(fakeGh({}), { number: 7, pr: null }), null, "갈래가 지워짐");
+test("2.221.0 baseRef·planBase: 앞 계획의 결과가 든 갈래를 고른다", async () => {
+  const step = "orch/run-7-step-2", whole = { "/git/ref/heads/orch/run-7": {} }, open = { ...whole, [`/git/ref/heads/${step}`]: {} };
+  assert.equal(await baseRef(fakeGh(open), { number: 7, branch: step }), step);
+  assert.equal(await baseRef(fakeGh(whole), { number: 7, branch: step }), "orch/run-7", "그사이 합쳐져 스텝 갈래가 지워짐");
+  assert.equal(await baseRef(fakeGh(whole), { number: 7, branch: null }), "orch/run-7");
+  assert.equal(await baseRef(fakeGh({}), { number: 7, branch: step }), null, "갈래가 모두 지워짐");
+  const asked = [];
+  await baseRef({ get: async (p) => { asked.push(p); return null; } }, { number: 7, branch: step });
+  assert.ok(asked.every((p) => p.startsWith("/git/ref/heads/")), "PR은 읽지 않음 — 감사 워크플로 토큰에 그 권한이 없음");
 
   const next = { body: `${PLAN_MARK}\n${plan(1, { after: [7] })}` }, p = C.parsePlan(next.body).plan;
   const st = { status: "reviewing", step: 2, pr: 20, passed: { 1: 10 } };
@@ -58,7 +59,7 @@ test("2.220.0 baseRef·planBase: 앞 계획의 결과가 든 갈래를 고른다
   assert.equal(await planBase(fakeGh({ ...open, "/issues/7": one(st) }), { body: plan(1, { after: [7] }) }, p), null, "사람이 쓴 계획은 예전처럼 main");
 });
 
-test("2.220.0 baseLost: 끝났거나 도는 중이면 null, 취소·멈춤이면 이유", () => {
+test("2.221.0 baseLost: 끝났거나 도는 중이면 null, 취소·멈춤이면 이유", () => {
   const done = { ...one({ status: "done", passed: {} }), state: "closed", labels: [{ name: "orch:done" }] };
   assert.equal(baseLost(done), null);
   assert.equal(baseLost({ ...done, labels: [] }), null, "라벨이 늦게 보여도 상태로");
@@ -68,7 +69,7 @@ test("2.220.0 baseLost: 끝났거나 도는 중이면 null, 취소·멈춤이면
   assert.match(baseLost({ ...one({ status: "blocked", updatedAt: "2026-12-01T00:00:00Z", reason: "x" }), labels: [{ name: "orch:blocked" }] }), /멈춤/);
 });
 
-test("2.220.0 withAfter: 다른 칸은 그대로 두고 after만 더한다", () => {
+test("2.221.0 withAfter: 다른 칸은 그대로 두고 after만 더한다", () => {
   const b = `앞 글\n${plan(1, { phase: 3 })}\n뒤 글`, out = withAfter(b, 7);
   assert.deepEqual(C.parsePlan(out).plan.after, [7]);
   assert.equal(JSON.parse(/```json\n([\s\S]*?)\n```/.exec(out)[1]).phase, 3);
@@ -79,7 +80,7 @@ test("2.220.0 withAfter: 다른 칸은 그대로 두고 after만 더한다", () 
   assert.equal(prewritten({ body: out }, C.parsePlan(out).plan), false);
 });
 
-test("2.220.0 쓰기·감사·고치기 지시가 모두 앞 계획의 갈래를 보고 있다고 알린다", () => {
+test("2.221.0 쓰기·감사·고치기 지시가 모두 앞 계획의 갈래를 보고 있다고 알린다", () => {
   const base = { number: 7, ref: "orch/run-7" }, note = baseNote(base), p = C.parsePlan(plan(1)).plan;
   const review = { round: 1, verdict: "REVISE", findings: [] };
   const all = (b) => [claudePrompt({ repo: "o/r", facts: "", base: b }), codexPrompt({ repo: "o/r", base: b }), reviewPrompt({ plan: p, round: 1, previous: null, reviewer: "claude", base: b }), revisePrompt({ plan: p, review, final: false, base: b })];
@@ -88,7 +89,7 @@ test("2.220.0 쓰기·감사·고치기 지시가 모두 앞 계획의 갈래를
   for (const t of all(null)) assert.ok(!t.includes("끝나는 중 (이 폴더"));
 });
 
-test("2.220.0 세 워크플로가 준비 단계 바로 뒤에 그 갈래를 받는다", () => {
+test("2.221.0 세 워크플로가 준비 단계 바로 뒤에 그 갈래를 받는다", () => {
   for (const f of ["next", "review", "revise"]) {
     const y = fs.readFileSync(new URL(`../../.github/workflows/engine-plan-${f}.yml`, import.meta.url), "utf8").split(/\n      - /);
     const i = y.findIndex((s) => s.includes(`plan-${f}.mjs" prepare`));

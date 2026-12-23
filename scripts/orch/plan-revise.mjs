@@ -300,7 +300,7 @@ async function prepare() {
   if (w.skip) { console.log(`[plan-revise] skip #${n}: ${w.reason}`); setOutput("skip", "true"); return; }
   setOutput("claude", w.claude ? "true" : "false");
   setOutput("codex", String(codex));   // 2.213.0: Codex 대체 단계는 이 값만 본다
-  const base = await planBase(gh, issue, d.plan);   // 2.220.0: 미리 쓴 계획이면 앞 계획의 결과가 든 갈래를 보고 고친다
+  const base = await planBase(gh, issue, d.plan);   // 2.221.0: 미리 쓴 계획이면 앞 계획의 결과가 든 갈래를 보고 고친다
   setOutput("base_ref", base?.ref ?? "");
   const input = { ...d, whole: env.REVISE_MODE === WHOLE, base };
   fs.writeFileSync(path.join(env.RUNNER_TEMP ?? ".", "plan-revise-prompt.md"), revisePrompt({ ...input, codex: true }));   // Codex fallback: 셸 명령 규칙만 뺀 같은 지시
@@ -336,7 +336,7 @@ async function publish() {
   if (emptyRun({ text: read(".orch/PLAN_REVISED.json"), transcript, mode: env.REVISE_MODE }) && (await again(n, AGAIN))) {
     return console.log(`[plan-revise] #${n}: 결과 파일 없이 끝남 → 한 번 더 부름`);
   }
-  // 2.220.0: 미리 쓴 계획의 after는 AI가 빠뜨려도 지킨다 — 빠지면 앞 계획이 끝나기 전에 그 코드 없이 시작한다
+  // 2.221.0: 미리 쓴 계획의 after는 AI가 빠뜨려도 지킨다 — 빠지면 앞 계획이 끝나기 전에 그 코드 없이 시작한다
   if (r.ok && prewritten(issue, d.plan)) r.plan.after = [...new Set([...d.plan.after, ...(r.plan.after ?? [])])];
   let changed = false;
   if (r.ok && !samePlan(r.plan, d.plan)) {
