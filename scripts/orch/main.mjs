@@ -844,8 +844,9 @@ async function startRun(run, sender) {
       }
       run = fresh;
       st = liveState(fresh.state);
-      const busy = isMockup(run.plan) ? [] : await activeRuns(run.n);   // 2.163.0: 화면 시안은 차례를 기다리지 않음
+      const { block: busy, alongside } = isMockup(run.plan) ? { block: [], alongside: [] } : await blockingRuns(run.plan, run.n);   // 2.163.0: 화면 시안은 차례를 기다리지 않음. 2.191.0: 경로가 안 겹치면 같이 재개
       if (busy.length) return await deferStart(run, busy, "재개");
+      if (alongside.length) await comment(run.n, alongsideText(alongside, "재개"));
       await setLabels(run.n, [C.LABELS.run], [C.LABELS.blocked, C.LABELS.wait]);
     } finally {
       await lock.release();
@@ -926,8 +927,9 @@ async function startRun(run, sender) {
         log(`start #${run.n}: skipped — already started or closed by another run`);
         return;
       }
-      const busy = isMockup(fresh.plan) ? [] : await activeRuns(run.n);   // 2.163.0: 화면 시안은 차례를 기다리지 않음(화면 파일만 바꾸는 한 단계)
+      const { block: busy, alongside } = isMockup(fresh.plan) ? { block: [], alongside: [] } : await blockingRuns(fresh.plan, run.n);   // 2.163.0: 화면 시안은 차례를 기다리지 않음(화면 파일만 바꾸는 한 단계)
       if (busy.length) return await deferStart(fresh, busy);
+      if (alongside.length) await comment(run.n, alongsideText(alongside, "시작"));   // 2.191.0
       return await freshStart(fresh);
     } finally {
       await lock.release();
@@ -946,10 +948,29 @@ async function activeRuns(exclude) {
   return out;
 }
 
+/**
+ * 2.191.0 [시간]: 이 계획의 시작을 막는 run. 진행 중인 run(activeRuns + 이번 순찰에서 막 시작한 started)이 있어도, 동시 실행 상한(C.parallelCap,
+ * ORCH_PARALLEL — 끄면 1) 안이고 모두와 바꾸는 경로가 겹치지 않으면(C.plansDisjoint) 막지 않는다. 계획을 못 읽으면 막는다(예전처럼 기다림).
+ * @returns {{block: number[], alongside: number[]}} alongside: 막지 않고 같이 도는 run
+ */
+async function blockingRuns(plan, exclude, started = []) {
+  const busy = [...new Set([...(await activeRuns(exclude)), ...started.filter((x) => x !== exclude)])];
+  if (!busy.length) return { block: [], alongside: [] };
+  if (busy.length + 1 > C.parallelCap(env)) return { block: busy, alongside: [] };
+  for (const b of busy) {
+    const other = await loadRun(b).catch(() => null);
+    if (!other?.plan || !C.plansDisjoint(plan, other.plan)) return { block: busy, alongside: [] };
+  }
+  return { block: [], alongside: busy };
+}
+
+const alongsideText = (alongside, verb) =>
+  `▶️ 진행 중인 계획 ${alongside.map((x) => `#${x}`).join(", ")}과 바꾸는 경로가 겹치지 않아 기다리지 않고 함께 ${verb}합니다 (엔진 2.191.0, 경로는 계획의 스텝 paths).`;
+
 async function deferStart(run, busy, verb = "시작") {
   await setLabels(run.n, [C.LABELS.wait], []);
   await comment(run.n, busy?.length
-    ? `⏸ 자동 모드: 진행 중인 계획 ${busy.map((x) => `#${x}`).join(", ")}이 끝나면 ${verb}합니다 (한 저장소에서 계획은 하나씩 진행).`
+    ? `⏸ 자동 모드: 진행 중인 계획 ${busy.map((x) => `#${x}`).join(", ")}이 끝나면 ${verb}합니다 (한 저장소에서 바꾸는 경로가 겹치거나 경로를 모르는 계획은 하나씩, 동시 상한 ${C.parallelCap(env)}).`
     : `⏸ 다른 계획이 막 시작되는 중이라 잠시 기다립니다. 순찰 때 다시 ${verb}을 시도합니다.`);
 }
 
@@ -2082,7 +2103,7 @@ async function startWaiting(doneN) {
   // 사람이 쓴 계획·사람이 orch:go로 재개한 멈춘 run은 사람의 판단이라 그대로 둔다.
   const alert = openAlert(await gh().get(`/issues?labels=${encodeURIComponent(ALERT_LABEL)}&state=open&per_page=10`).catch(() => []));
   const waiting = await gh().get(`/issues?labels=${encodeURIComponent(C.LABELS.wait)}&state=open&per_page=50`).catch(() => []);
-  let serialStarted = false;
+  const startedNow = [];   // 2.191.0: 이번에 시작한 run(라벨이 목록에 늦게 보일 수 있어 따로 셈)
   for (const is of [...(waiting ?? [])].sort((a, b) => a.number - b.number)) {
     if (is.pull_request) continue;
     const w = await loadRun(is.number);
@@ -2092,17 +2113,22 @@ async function startWaiting(doneN) {
     if (alert && !ls && String(w.issue.body ?? "").includes(AUTO_PLAN_MARK)) { log(`startWaiting #${w.n} held: repeat alert #${alert.number} is open`); continue; }
     if (!ls && w.plan.after?.length) {
       if ((await pendingDeps(w.plan.after)).length) continue;
-      await comment(w.n, `▶️ 선행 계획 #${doneN}이 끝나 시작합니다.`);
+      // 2.191.2(#894 검수 참고): 순찰(doneN 없음)에서 시작하면 '선행 계획 #null'로 남았다 — 선행 계획 번호(after)를 적는다.
+      await comment(w.n, C.afterStartText(doneN, w.plan.after));
       await start(w, OWNER);
       continue;
     }
     // 2.15.0: 자동 모드에서 '하나씩' 규칙으로 기다리던 계획은 가장 오래된 것 하나만, 진행 중인 run이 없을 때 시작한다.
     // 2.163.0: 화면 시안은 '하나씩' 차례에 끼지 않는다 — 진행 중인 run이 있어도 시작하고, 다음 대기 계획의 차례도 쓰지 않는다.
+    // 2.191.0: 진행 중인 run과 경로가 겹치지 않으면(상한 안) 같이 시작한다(blockingRuns).
     const mock = isMockup(w.plan);
-    if (!SW().auto || (!mock && (serialStarted || (await activeRuns(w.n)).length))) continue;
-    if (!mock) serialStarted = true;
+    if (!SW().auto) continue;
+    const { block, alongside } = mock ? { block: [], alongside: [] } : await blockingRuns(w.plan, w.n, startedNow);
+    if (block.length) continue;
+    if (!mock) startedNow.push(w.n);
     const verb = ls ? "재개" : "시작";
-    await comment(w.n, doneN ? `▶️ 진행 중이던 계획 #${doneN}이 끝나 ${verb}합니다.` : `▶️ 진행 중인 계획이 없어 ${verb}합니다.`);
+    // 같이 시작·재개하는 안내는 start()의 시작·재개 문이 남긴다(두 번 쓰지 않게, 그 문이 다시 세어 다르게 판단하면 그쪽 글만 남음).
+    if (!alongside.length) await comment(w.n, doneN ? `▶️ 진행 중이던 계획 #${doneN}이 끝나 ${verb}합니다.` : `▶️ 진행 중인 계획이 없어 ${verb}합니다.`);
     await start(w, OWNER);
   }
 }
@@ -2277,8 +2303,10 @@ async function watchdog() {
   const alerts = (await gh().get(`/issues?labels=${encodeURIComponent(ALERT_LABEL)}&state=open&per_page=10`).catch(() => [])).filter((i) => !i.pull_request);
   const goLeft = (await gh().all(`/issues?labels=${encodeURIComponent(C.LABELS.go)}&state=open`).catch(() => [])).filter(R.isPlanIssue);
   // 2.163.0: 다른 run이 돌고 있을 때만 읽는다(안 돌면 G1이 어차피 기다리는 계획을 모두 본다).
-  const mockupWaiting = active ? (await gh().get(`/issues?labels=${encodeURIComponent(C.LABELS.wait)}&state=open&per_page=50`).catch(() => [])).filter((i) => !i.pull_request && C.isMockupIssue(i)).length : 0;
-  for (const a of R.reconcileRepo({ auto: SW().auto, active, pmPrs, hasToken: !!env.BOT_PAT, hub: REPO === HUB && !SW().paused, gated: !!C.gateReason(SW()), alertOpen: alerts.length > 0, goLeft: goLeft.length, watchOutside: true, mockupWaiting })) {
+  const waitingNow = active ? (await gh().get(`/issues?labels=${encodeURIComponent(C.LABELS.wait)}&state=open&per_page=50`).catch(() => [])).filter((i) => !i.pull_request) : [];
+  const mockupWaiting = waitingNow.filter((i) => C.isMockupIssue(i)).length;
+  const codeWaiting = waitingNow.length - mockupWaiting;   // 2.191.1: 경로가 안 겹치면 같이 시작할 수 있는 대기 계획
+  for (const a of R.reconcileRepo({ auto: SW().auto, active, pmPrs, hasToken: !!env.BOT_PAT, hub: REPO === HUB && !SW().paused, gated: !!C.gateReason(SW()), alertOpen: alerts.length > 0, goLeft: goLeft.length, watchOutside: true, mockupWaiting, codeWaiting })) {
     log(`patrol ${a.rule}: ${a.act}`);
     if (a.act === "startWaiting") await startWaiting(null).catch((e) => log(`startWaiting failed: ${e.message}`));
     // G2: G1이 계획을 시작했으면 그 계획이 열린 [plan]이므로 plan-next를 부르지 않는다.

@@ -10,6 +10,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
+import { shardedFullTests, fullSuiteCommand, FULL_SUITE_BLOCK } from "./ci-shape.mjs";
 
 export const LOG_NAME = "orch-tool-times.jsonl";
 const logPath = (env = process.env) => env.ORCH_TOOL_TIME_LOG || path.join(env.RUNNER_TEMP || ".", LOG_NAME);
@@ -100,6 +101,9 @@ export function summarize(lines, { endMs = null } = {}) {
     try { const r = typeof l === "string" ? JSON.parse(l) : l; if (r && Number.isSafeInteger(r.t) && r.t >= 0 && (r.e === "pre" || r.e === "post") && typeof r.shape === "string") recs.push(r); } catch { /* 깨진 줄은 건너뜀 */ }
   }
   recs.sort((a, b) => a.t - b.t);
+  // 2.192.0: 전체 테스트 막기 훅이 막은 호출(blocked 표시)은 0초 실패로 센다 — 막힌 호출은 뒤 기록이 없어 '끝나지 않은 호출'로
+  // 다음 호출까지 시간이 붙었다(스스로 검수). 두 훅이 같이 돌아 기록 순서가 뒤바뀔 수 있어 id로 먼저 모은다.
+  const blocked = new Set(recs.filter((r) => r.blocked === true && r.e === "post" && r.id).map((r) => r.id));
   const open = new Map();   // id 또는 "shape:<모양>" → [pre…]
   const rows = new Map();
   const add = (shape, ms, isOpen = false, failed = false) => {
@@ -108,6 +112,7 @@ export function summarize(lines, { endMs = null } = {}) {
     rows.set(shape, r);
   };
   for (const r of recs) {
+    if (r.id && blocked.has(r.id)) { if (r.e === "pre") add(r.shape, 0, false, true); continue; }
     const key = r.id ? `id:${r.id}` : `shape:${r.shape}`;
     if (r.e === "pre") { open.set(key, [...(open.get(key) ?? []), r]); continue; }
     const q = open.get(key) ?? [];
@@ -135,10 +140,28 @@ export function formatSummary(sum, { top = 8 } = {}) {
 
 const shq = (v) => `'${String(v).replace(/'/g, `'\\''`)}'`;
 /** 훅 설정: 모든 도구 앞뒤로 이 스크립트를 부른다. 기록 파일 경로를 명령에 박아 Claude가 환경 변수를 넘기지 않아도 같은 곳에 쓴다. */
-export function settingsJson(scriptPath, logFile = null) {
+export function settingsJson(scriptPath, logFile = null, { guard = null } = {}) {
   const cmd = `node ${shq(scriptPath)} hook${logFile ? ` ${shq(logFile)}` : ""}`;
   const hook = [{ matcher: "*", hooks: [{ type: "command", command: cmd, timeout: 5 }] }];
-  return { hooks: { PreToolUse: hook, PostToolUse: hook, PostToolUseFailure: hook, PermissionDenied: hook } };
+  // 2.192.0: CI가 전체 테스트를 나눠 도는 저장소(guard = 그 워크플로 파일 이름)는 Bash 앞에 전체 테스트 막기 훅을 하나 더 단다(ci-shape.fullSuiteCommand).
+  const pre = guard ? [...hook, ...guardSettingsJson(scriptPath, guard, logFile).hooks.PreToolUse] : hook;
+  return { hooks: { PreToolUse: pre, PostToolUse: hook, PostToolUseFailure: hook, PermissionDenied: hook } };
+}
+
+/** 2.192.0: 막기 훅만 든 설정(guard가 없으면 {}). */
+export function guardSettingsJson(scriptPath, guard, logFile = null) {
+  if (!guard) return {};
+  return { hooks: { PreToolUse: [{ matcher: "Bash", hooks: [{ type: "command", command: `node ${shq(scriptPath)} guard ${shq(guard)}${logFile ? ` ${shq(logFile)}` : ""}`, timeout: 5 }] }] } };
+}
+
+/**
+ * 2.192.0 [시간] 전체 테스트 막기 훅의 판단: 훅 입력(JSON) → 막으면 {block:true, reason}, 아니면 {block:false}.
+ * 입력이 깨졌거나 Bash가 아니면 막지 않는다(훅이 작업을 망치지 않게). 막을 때 Claude Code는 종료 코드 2의 stderr를 AI에게 보여 준다.
+ */
+export function guardDecision(input, shardFile) {
+  if (!input || typeof input !== "object" || input.tool_name !== "Bash") return { block: false };
+  const hit = fullSuiteCommand(input.tool_input?.command);
+  return hit ? { block: true, hit, reason: FULL_SUITE_BLOCK(shardFile) } : { block: false };
 }
 
 async function readStdin() {
@@ -157,10 +180,32 @@ async function main(argv) {
     } catch { /* 훅은 Claude 작업을 절대 막지 않는다 */ }
     return 0;
   }
+  if (mode === "guard") {
+    let d = { block: false }, input = null;
+    try { input = JSON.parse(await readStdin()); d = guardDecision(input, arg); } catch { /* 깨진 입력은 막지 않는다 */ }
+    if (!d.block) return 0;
+    // 시간 기록 파일을 받았으면(구현 잡) 막았다는 표시를 남긴다 — summarize가 이 호출을 0초 실패로 센다
+    const log = argv[2];
+    if (log && typeof input?.tool_use_id === "string") { try { fs.appendFileSync(log, `${JSON.stringify({ t: Date.now(), e: "post", id: input.tool_use_id.slice(0, 80), tool: "Bash", shape: timeShape(input.tool_input?.command), fail: true, blocked: true })}\n`); } catch { /* 기록 못 해도 막기는 그대로 */ } }
+    process.stderr.write(`${d.reason}\n(막은 명령: ${String(d.hit).slice(0, 120)})\n`);
+    return 2;
+  }
+  // 2.192.0: 미리 검수 Claude용 — 시간 재기 없이 전체 테스트 막기 훅만(CI가 나눠 돌지 않는 저장소면 빈 설정 {}).
+  if (mode === "guard-settings") {
+    const file = arg || path.join(process.env.RUNNER_TEMP || ".", "orch-guard-settings.json");
+    let guard = null;
+    try { guard = shardedFullTests("."); } catch { /* 못 읽으면 막지 않음 */ }
+    fs.writeFileSync(file, JSON.stringify(guardSettingsJson(fileURLToPath(import.meta.url), guard), null, 2));
+    console.log(file);
+    return 0;
+  }
   if (mode === "settings") {
     const file = arg || path.join(process.env.RUNNER_TEMP || ".", "orch-tool-time-settings.json");
     const log = path.resolve(logPath());
-    fs.writeFileSync(file, JSON.stringify(settingsJson(fileURLToPath(import.meta.url), log), null, 2));
+    let guard = null;
+    try { guard = shardedFullTests("."); } catch { /* 못 읽으면 막지 않음(예전 동작) */ }
+    fs.writeFileSync(file, JSON.stringify(settingsJson(fileURLToPath(import.meta.url), log, { guard }), null, 2));
+    if (guard) console.error(`[tool-time] CI가 전체 테스트를 나눠 돌림(${guard}) — 구현 중 전체 테스트 명령은 훅으로 막음`);
     try { fs.writeFileSync(log, ""); } catch { /* 없음 */ }
     console.log(file);
     return 0;
@@ -173,7 +218,7 @@ async function main(argv) {
     if (process.env.GITHUB_STEP_SUMMARY) { try { fs.appendFileSync(process.env.GITHUB_STEP_SUMMARY, `### 구현 AI 도구 시간\n${out.join("\n")}\n`); } catch { /* 없음 */ } }
     return 0;
   }
-  console.error("usage: tool-time.mjs hook | settings [file] | report [log]");
+  console.error("usage: tool-time.mjs hook | guard [ci파일] | guard-settings [file] | settings [file] | report [log]");
   return 2;
 }
 

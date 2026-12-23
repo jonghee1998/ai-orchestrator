@@ -42,7 +42,7 @@ export function githubFixtures(now) {
   const comments = {
     13: [{ id: 1301, user: ACTIONS_BOT, created_at: iso(20), body: `### ✅ 계획 감사 2/3 · OK\n\n${writeMarker("plan-review", review)}` }],
   };
-  // 라벨 없이 조회(state=open, per_page=30)하면 실행 중 Issue(orch:run)도 함께 온다 — 화면은 승인 대기 계획만 골라야 함
+  // 라벨 없이 조회(state=open, per_page=100)하면 실행 중 Issue(orch:run)도 함께 온다 — 화면은 승인 대기 계획만 골라야 함
   const openUnlabeled = [pending, ...runsOpen.map((i) => ({ ...i, labels: [{ name: "orch:run" }] }))];
 
   // 아이디어함: 소유자가 쓴 '[idea]' Issue(라벨 없음). 의견 완료 1개(Actions 봇 마커, 실제 hash) + 수집 중 1개(댓글 없음).
@@ -102,7 +102,7 @@ export function githubFixtures(now) {
       if (label === "orch:run") return { status: 200, body: runsOpen };
       if (label === "orch:done") return { status: 200, body: runsDone };
       if (label === "orch:usage") return { status: 200, body: [usageIssue] };
-      if (label === null && q.get("state") === "open" && q.get("per_page") === "30") return { status: 200, body: openUnlabeled };
+      if (label === null && q.get("state") === "open" && q.get("per_page") === "100") return { status: 200, body: openUnlabeled };
       if (label === null && q.get("state") === "all") return { status: 200, body: allIssues };
       return { status: 200, body: [] };
     }
@@ -179,7 +179,7 @@ function secondRepoFixtures(iso, usage) {
       if (label === "orch:run") return { status: 200, body: runs };
       if (label === "orch:done" && q.get("state") === "closed") return { status: 200, body: runsDone };
       if (label === "orch:usage") return { status: 200, body: [usageIssue] };
-      if (label === null && q.get("state") === "open" && q.get("per_page") === "30") return { status: 200, body: runs.map((i) => ({ ...i, labels: [{ name: "orch:run" }] })) };
+      if (label === null && q.get("state") === "open" && q.get("per_page") === "100") return { status: 200, body: runs.map((i) => ({ ...i, labels: [{ name: "orch:run" }] })) };
       if (label === null && q.get("state") === "all") return { status: 200, body: runs };
       return { status: 200, body: [] };
     }

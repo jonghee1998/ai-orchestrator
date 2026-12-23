@@ -1807,3 +1807,74 @@ test("2.190.0 [순서] priorFindings: 한 PR 안에서는 종류(앱 인라인·
     comments: [{ ...pfReview(PFH.h1, "FAIL", [{ path: "b.mjs", line: 2, body: "먼저 FAIL" }]), created_at: "2026-12-23T01:00:00Z" }] };
   assert.deepEqual(C.priorFindings([src]).map((x) => x.body), ["먼저 FAIL", "나중 앱 지적"]);
 });
+
+test("2.191.0 plansDisjoint: 두 계획 모든 스텝에 경로가 있고 하나도 안 겹칠 때만 true", () => {
+  const P = (...paths) => ({ steps: paths.map((p, i) => ({ id: i + 1, paths: p })) });
+  assert.equal(C.plansDisjoint(P(["src/a"], ["docs/a.md"]), P(["src/b"])), true);
+  assert.equal(C.plansDisjoint(P(["src/a"]), P(["src/a/x.mjs"])), false, "[겹침] 폴더 안 파일");
+  assert.equal(C.plansDisjoint(P(["src/a/x.mjs"]), P(["src/a"])), false, "[순서] 반대 방향도");
+  assert.equal(C.plansDisjoint(P(["src/ab"]), P(["src/a"])), true, "[경계] 이름 앞부분만 같으면 안 겹침");
+  assert.equal(C.plansDisjoint(P(["src/*.mjs"]), P(["lib/x"])), false, "[경로] 글롭은 판단 못 해 겹친다고 봄");
+  assert.equal(C.plansDisjoint(P(["src/a"], []), P(["src/b"])), false, "[없음] 경로 없는 스텝");
+  assert.equal(C.plansDisjoint(P(["src/a"], ["  "]), P(["src/b"])), false, "[빈 값] 공백 경로만");
+  assert.equal(C.plansDisjoint({ steps: [] }, P(["src/b"])), false, "[빈 값] 스텝 없음");
+  assert.equal(C.plansDisjoint(null, P(["src/b"])), false, "[실패] 계획을 못 읽음");
+  assert.equal(C.plansDisjoint(P(["src/a"]), P(["src/a"])), false, "[되풀이] 같은 경로");
+});
+
+test("2.191.0 [경로] plansDisjoint: 자동으로 못 합치는 공용 파일(엔진·워크플로·의존성 목록)을 건드리는 계획은 같이 돌리지 않음", () => {
+  const P = (...paths) => ({ steps: paths.map((p, i) => ({ id: i + 1, paths: p })) });
+  assert.equal(C.plansDisjoint(P(["scripts/orch/main.mjs"]), P(["scripts/orch/reconcile.mjs"])), false, "허브 엔진 계획 둘(둘 다 VERSION을 올림)");
+  assert.equal(C.plansDisjoint(P(["src/a", "package.json"]), P(["src/b"])), false, "의존성 목록");
+  assert.equal(C.plansDisjoint(P(["src/a"]), P([".github/workflows/ci.yml"])), false, "워크플로");
+  assert.equal(C.plansDisjoint(P(["scripts"]), P(["src/b"])), false, "부모 폴더도 걸림");
+  assert.equal(C.plansDisjoint(P(["scripts/screens"]), P(["src/b"])), true, "scripts 아래 다른 폴더는 괜찮음");
+  assert.equal(C.plansDisjoint(P(["package.json.bak"]), P(["src/b"])), true, "[경계] 이름 앞부분만 같은 파일");
+});
+
+test("2.191.0 [되풀이] priorFindings: 되풀이된 지적은 처음 본 표기로 가장 최근 자리로 옮겨, 15개를 넘어도 최근에 또 나온 지적은 남음(#889 검수 참고)", () => {
+  const CX = { login: C.CODEX_BOT.login, id: C.CODEX_BOT.id, type: "Bot" };
+  const sha = (c) => c.repeat(40);
+  const inl = (path, line, body, at) => ({ user: CX, commit_id: sha("1"), original_commit_id: sha("1"), path, line, body, created_at: at });
+  const at = (i) => `2026-12-22T${String(Math.floor(i / 60)).padStart(2, "0")}:${String(i % 60).padStart(2, "0")}:00Z`;
+  const first = inl("r.mjs", 1, "되풀이되는 지적", at(0));
+  const others = Array.from({ length: C.PRIOR_MAX }, (_, i) => inl("a.mjs", i + 1, `지적 ${i}`, at(i + 1)));
+  const again = inl("r.mjs", 1, "되풀이되는 지적", at(30));
+  const out = C.priorFindings([{ prComments: [first, ...others, again] }]);
+  assert.equal(out.length, C.PRIOR_MAX);
+  assert.equal(out.at(-1).body, "되풀이되는 지적", "가장 최근 자리");
+  assert.equal(out.filter((x) => x.body === "되풀이되는 지적").length, 1, "한 번만");
+  assert.equal(out.omitted, 1, "가장 오래된 '지적 0'이 빠짐");
+  assert.equal(out[0].body, "지적 1");
+});
+
+test("2.191.1 [경로] pathsOverlap: 겹친 /·중간 ./·앞 /를 줄이고 '.'(저장소 전체)는 겹친다고 봄(#892 검수 참고)", () => {
+  assert.equal(C.pathsOverlap(["."], ["src/b"]), true, "[빈 값] 저장소 전체");
+  assert.equal(C.pathsOverlap(["./"], ["src/b"]), true);
+  assert.equal(C.pathsOverlap(["src//a"], ["src/a/x.mjs"]), true, "겹친 /");
+  assert.equal(C.pathsOverlap(["src/./a"], ["src/a"]), true, "중간 ./");
+  assert.equal(C.pathsOverlap(["/src/a"], ["src/a"]), true, "앞 /");
+  assert.equal(C.pathsOverlap(["src/a"], ["src/b"]), false, "그대로 안 겹침");
+  assert.equal(C.pathsOverlap(["src/.hidden"], ["src/b"]), false, "[경계] 점으로 시작하는 이름은 그대로");
+  assert.equal(C.pathsOverlap(["src/a/"], ["src/ab"]), false, "[경계] 끝 /");
+  const P = (...a) => ({ steps: a.map((p, i) => ({ id: i + 1, paths: p })) });
+  assert.equal(C.plansDisjoint(P(["."]), P(["src/b"])), false);
+});
+
+test("2.193.0 [경로] pathsOverlap·isGlobPath: Next.js 동적 경로 조각([id]·[...slug]·[[...slug]])은 진짜 폴더 이름 — 다른 경로와 안 겹침, 같은 경로·하위는 겹침, 그 밖의 [ ]는 glob", () => {
+  // 재발 방지: 퀀트 #710의 app/stock/[code]/page.tsx가 glob으로 읽혀, 경로가 하나도 안 겹치는 #693(장부)이 같이 돌지 못하고 기다렸다(12-23).
+  assert.equal(C.pathsOverlap(["app/stock/[code]/page.tsx"], ["quant/kr/ledger.py"]), false);
+  assert.equal(C.pathsOverlap(["app/docs/[...slug]/page.tsx", "app/[[...opt]]/page.tsx"], ["lib/x.ts"]), false);
+  assert.equal(C.pathsOverlap(["app/stock/[code]/page.tsx"], ["app/stock/[code]/page.tsx"]), true, "같은 파일");
+  assert.equal(C.pathsOverlap(["app/stock/[code]"], ["app/stock/[code]/page.tsx"]), true, "폴더와 그 안 파일");
+  assert.equal(C.pathsOverlap(["app/stock/[code]/page.tsx"], ["app/stock/[id]/page.tsx"]), false, "다른 동적 폴더");
+  for (const g of ["src/[ab].ts", "src/x[0-9].ts", "src/[a b]/x", "app/[code/page.tsx", "app/code]/page.tsx", "src/*.ts", "src/a?.ts", "src/{a,b}.ts"]) {
+    assert.equal(C.isGlobPath(g), true, g);
+    assert.equal(C.pathsOverlap([g], ["docs/x"]), true, `${g}는 판단 못 해 겹친다고 봄`);
+  }
+  for (const p of ["app/stock/[code]/page.tsx", "app/[...slug]/page.tsx", "app/[[...slug]]/page.tsx", "src/a.ts", ""]) assert.equal(C.isGlobPath(p), false, p);
+  // 실제 두 계획 모양: 모든 스텝에 경로가 있고 동적 경로만 '겹침'으로 읽혔던 것 → 이제 같이 진행
+  const P = (paths) => ({ goal: "g", steps: [{ id: 1, title: "t", task: "x", done_when: ["d"], paths }] });
+  assert.equal(C.plansDisjoint(P(["app/stock/[code]/page.tsx", "lib/detail.ts"]), P(["quant/forecast/ledger10.py", "docs/LAB.md"])), true);
+  assert.equal(C.plansDisjoint(P(["app/stock/[code]/page.tsx"]), P(["app/stock"])), false);
+});

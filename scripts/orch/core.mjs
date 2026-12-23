@@ -217,19 +217,51 @@ export function parallelCap(e = {}) {
 /** 스텝이 기다릴 앞 스텝. needs를 적지 않으면 바로 앞 스텝 하나(지금처럼 순서대로). */
 export const stepNeeds = (step) => step.needs ?? (step.id > 1 ? [step.id - 1] : []);
 
-const normPath = (p) => String(p).trim().replace(/^\.\//, "").replace(/(\/\*\*?)+$/, "").replace(/\/+$/, "");
+// 2.191.1(#892 검수 참고): 겹친 /·중간 ./를 줄이고, '.'·'./'(저장소 전체)는 빈 값으로 — 빈 값은 겹친다고 본다(계획 사이 판단에도 쓰여 안전한 쪽).
+const normPath = (p) => String(p).trim().replace(/\/{2,}/g, "/").replace(/(^|\/)\.(?=\/|$)/g, "$1").replace(/\/{2,}/g, "/").replace(/^\/+/, "").replace(/(\/\*\*?)+$/, "").replace(/\/+$/, "");
 
-/** 두 경로 목록이 겹치나. 접두(폴더 경계) 비교, glob 문자가 중간에 있거나 빈 경로면 판단하지 않고 겹친다고 본다. */
+/**
+ * 2.193.0: 경로가 glob인가. `*`·`?`·`{}`는 glob. `[`·`]`는 경로 조각 하나 전체가 Next.js 동적 경로 모양
+ * (`[id]`·`[...slug]`·`[[...slug]]`)이면 진짜 폴더 이름이라 glob이 아니다 — 퀀트 #710의 `app/stock/[code]/page.tsx`가 glob으로 읽혀
+ * 모든 계획과 '겹침'이 되어, 경로가 하나도 안 겹치는 #693이 같이 돌지 못하고 기다렸다(2.191.0 같이 진행이 Next.js 저장소에서 안 먹음).
+ */
+export const DYNAMIC_SEGMENT = /^\[\[?(?:\.\.\.)?[A-Za-z0-9_-]+\]\]?$/;
+export function isGlobPath(p) {
+  const s = String(p ?? "");
+  if (/[*?{}]/.test(s)) return true;
+  if (!/[[\]]/.test(s)) return false;
+  return s.split("/").some((seg) => /[[\]]/.test(seg) && !DYNAMIC_SEGMENT.test(seg));
+}
+/** 두 경로 목록이 겹치나. 접두(폴더 경계) 비교, glob(isGlobPath)이 있거나 빈 경로면 판단하지 않고 겹친다고 본다. */
 export function pathsOverlap(a, b) {
   for (const x0 of a ?? []) {
     for (const y0 of b ?? []) {
       const x = normPath(x0), y = normPath(y0);
-      if (/[*?[\]{}]/.test(x + y) || !x || !y) return true;
+      if (isGlobPath(x) || isGlobPath(y) || !x || !y) return true;
       if (x === y || x.startsWith(`${y}/`) || y.startsWith(`${x}/`)) return true;
     }
   }
   return false;
 }
+
+/**
+ * 2.191.0 [시간]: 두 계획을 한 저장소에서 같이 돌려도 되나 — 두 계획 모두 모든 스텝에 paths가 있고, 두 계획의 경로가 하나도 겹치지 않을 때만.
+ * 자동 모드는 한 저장소에 계획을 하나씩 돌려(2.15.0, ai-teaching 동시 진행 충돌) 뒤 계획이 22~33분씩 기다렸다(퀀트 #634·#693, 12-21~23 14개 계획 중
+ * 기다림 55분). 경로를 모르는 스텝이 하나라도 있으면 겹친다고 보고 예전처럼 기다린다. 화면 시안은 따로(2.163.0).
+ */
+export function plansDisjoint(a, b) {
+  const all = (p) => {
+    const steps = p?.steps ?? [];
+    if (!steps.length || steps.some((s) => !Array.isArray(s?.paths) || !s.paths.some((x) => String(x ?? "").trim()))) return null;
+    return steps.flatMap((s) => s.paths);
+  };
+  const pa = all(a), pb = all(b);
+  if (!pa || !pb || pathsOverlap(pa, pb)) return false;
+  // 자동으로 못 합치는 공용 파일(엔진·워크플로·의존성 목록)을 건드리는 계획은 같이 돌리지 않는다 — 둘 다 바꾸면 최종 PR 충돌이 사람 몫으로 멈춘다
+  // (허브는 엔진 계획마다 scripts/orch/VERSION을 올림, 프로젝트는 package.json). 독립 검수 지적.
+  return !pathsOverlap(pa, PLAN_SERIAL_PATHS) && !pathsOverlap(pb, PLAN_SERIAL_PATHS);
+}
+export const PLAN_SERIAL_PATHS = Object.freeze([".github", "scripts/orch", "package.json", "package-lock.json", "npm-shrinkwrap.json"]);
 
 function needsClosure(plan, id, seen = new Set()) {
   const step = plan.steps.find((s) => s.id === id);
@@ -1379,11 +1411,30 @@ export const MERGE_TESTS = "- 테스트(`npm test` 등 이 저장소의 검사)�
 /** 2.173.0: 전체 테스트를 CI가 나눠 돌리는 저장소는 충돌 풀기도 전체를 다시 돌리지 않는다(2.169.0·2.171.0과 같은 판단). */
 export const MERGE_TESTS_CI = "- 테스트: 타입 검사(있으면)와, 충돌을 푼 파일·양쪽이 바꾼 파일을 이름·경로로 읽는 테스트 파일을 **앞에서(백그라운드 아님) 끝까지** 돌려 통과시킨다. 이 저장소는 전체 테스트가 길어 CI가 같은 커밋에서 여러 갈래로 나눠 돌리므로 전체(`npm test`)는 다시 돌리지 않는다(실패하면 실패 기록과 함께 고치기가 온다).";
 
-/** 2.169.0: 지시 속 테스트 규칙 줄을 저장소 CI 모양에 맞게 바꾼다. fullInCi가 아니거나 규칙 줄이 없으면 그대로. 2.171.0: CI 실패 고치기 줄도. 2.173.0: 충돌 풀기 테스트 줄도. */
+/**
+ * 2.192.0(#895 검수 참고): 선행 계획(after)이 끝나 대기 계획을 시작할 때의 안내. 방금 끝난 계획(doneN)이 그 계획의 after에 있으면 그 번호만,
+ * 아니면(순찰 — doneN 없음, 또는 다른 계획이 끝나 순찰이 돈 경우) after 번호 전부. 2.191.2는 doneN이 after에 없어도 doneN을 적었다.
+ */
+export function afterStartText(doneN, after) {
+  const list = Array.isArray(after) ? after : [];
+  const shown = doneN && list.includes(doneN) ? [doneN] : list;
+  return `▶️ 선행 계획 ${shown.map((x) => `#${x}`).join(", ")}이 끝나 시작합니다.`;
+}
+
+/** 구현 지시의 도구 규칙 줄(기본). 2.192.0: 상수로 — CI가 전체를 나눠 도는 저장소는 testsRule이 아래 _CI로 바꾼다. */
+export const IMPL_TOOL_RULE = "- **도구 규칙(필수, 엔진이 실행 기록으로 확인)**: ① 끝내기 전에 검증 명령(`npm test`·타입 검사·빌드 등 저장소에 있는 것)을 실행한다. `.claude/skills/verification-loop`가 있으면 Skill 도구로 그 절차를 따른다. ② 화면 파일(`docs/impact-map.json`의 `uiPaths`)을 바꾸면 먼저 `.claude/skills/impeccable/SKILL.md`를 읽고(또는 Skill 도구) 따른다. 빠지면 커밋에 '도구 규칙 위반'이 붙고 검수에서 FAIL된다.";
+/**
+ * 2.192.0 [시간]: 기본 줄의 `npm test`가 IMPL_TESTS_CI('전체는 돌리지 않는다')와 부딪혀, 계획 맥락·완료 기준의 'npm test 통과'와 함께
+ * 구현 AI가 전체를 계속 돌렸다(퀀트 #679 Step 3 9분 07초, 12-21~23 구현 잡 38개 중 전체 테스트 45분). 검증 명령을 '관련 테스트 파일·타입 검사'로 바꾸고,
+ * 전체 명령은 엔진 훅이 막는다고 미리 알린다(ci-shape.fullSuiteCommand·tool-time guard).
+ */
+export const IMPL_TOOL_RULE_CI = "- **도구 규칙(필수, 엔진이 실행 기록으로 확인)**: ① 끝내기 전에 검증 명령(타입 검사가 있으면 그것과, 바꾼 코드의 관련 테스트 파일을 이름으로 — 예 `python3 -m pytest -q tests/test_x.py`·`node --test tests/x.test.mjs`)을 실행한다. 이 저장소는 전체 테스트(`npm test`·인자 없는 `pytest`·`node --test`)를 CI가 나눠 돌리므로, 계획·맥락·완료 기준이 'npm test 통과'를 말해도 그 확인은 CI가 하고 엔진이 이 작업에서 전체 테스트 명령을 막는다. `.claude/skills/verification-loop`가 있으면 Skill 도구로 그 절차를 따르되 전체 테스트 단계는 위 관련 테스트로 바꾼다. ② 화면 파일(`docs/impact-map.json`의 `uiPaths`)을 바꾸면 먼저 `.claude/skills/impeccable/SKILL.md`를 읽고(또는 Skill 도구) 따른다. 빠지면 커밋에 '도구 규칙 위반'이 붙고 검수에서 FAIL된다.";
+
+/** 2.169.0: 지시 속 테스트 규칙 줄을 저장소 CI 모양에 맞게 바꾼다. fullInCi가 아니거나 규칙 줄이 없으면 그대로. 2.171.0: CI 실패 고치기 줄도. 2.173.0: 충돌 풀기 테스트 줄도. 2.192.0: 도구 규칙 줄도. */
 export function testsRule(prompt, { fullInCi = false } = {}) {
   const p = String(prompt ?? "");
   if (!fullInCi) return p;
-  return p.split(IMPL_TESTS).join(IMPL_TESTS_CI).split(FIX_CI_LOCAL).join(FIX_CI_LOCAL_CI).split(MERGE_TESTS).join(MERGE_TESTS_CI);
+  return p.split(IMPL_TESTS).join(IMPL_TESTS_CI).split(FIX_CI_LOCAL).join(FIX_CI_LOCAL_CI).split(MERGE_TESTS).join(MERGE_TESTS_CI).split(IMPL_TOOL_RULE).join(IMPL_TOOL_RULE_CI);
 }
 
 /**
@@ -1565,7 +1616,7 @@ const RULES = (step) => [
   "- 셸 명령은 `npm`·`npx`·`node`·`python3`·`ls`·`cat`·`mkdir`·`git status/diff/log/add/rm/commit`으로 시작해야 허용된다. 환경변수를 앞에 붙인 명령(`FOO=1 npm …`)이나 `env`·`bash -c`는 거부되므로, 필요하면 `package.json` scripts에 넣고 `npm run <이름>`으로 실행한다.",
   IMPL_SHELL_ONE,
   IMPL_SELF_REVIEW,
-  "- **도구 규칙(필수, 엔진이 실행 기록으로 확인)**: ① 끝내기 전에 검증 명령(`npm test`·타입 검사·빌드 등 저장소에 있는 것)을 실행한다. `.claude/skills/verification-loop`가 있으면 Skill 도구로 그 절차를 따른다. ② 화면 파일(`docs/impact-map.json`의 `uiPaths`)을 바꾸면 먼저 `.claude/skills/impeccable/SKILL.md`를 읽고(또는 Skill 도구) 따른다. 빠지면 커밋에 '도구 규칙 위반'이 붙고 검수에서 FAIL된다.",
+  IMPL_TOOL_RULE,
   "- 빌드·타입 오류는 `.claude/agents/build-error-resolver`가 있으면 Task 도구로 맡길 수 있다. 스킬·에이전트 지시가 이 규칙과 충돌하면 이 규칙이 우선한다.",
   "- **구조 지도(2.33.0)**: `docs/impact-map.json`의 `structureRoots`에 걸리는 새 폴더(모듈)를 만들면 `docs/architecture.json`의 '코드 지도' 표(경로 | 하는 일)에 그 경로를 한 줄 넣는다(상황판 구조 탭이 바로 보여 줌). 빠지면 CI 문서 검사(doc-sync)가 최종 반영을 막는다. (2.90.1) `docs/impact-map.json` 규칙의 must에 `docs/architecture.json`이 있는 파일(DB·인증·배포 설정 등)을 바꾸면 인수인계 문서만이 아니라 구조 그림(`docs/architecture.json`)도 꼭 같이 고친다(구조와 무관하면 커밋에 `Arch-Impact: none - 이유`).",
   "- **새 화면은 화면 테스트에(2.46.0)**: 새 화면(`app/**/page.tsx` 같은 페이지 파일)을 만들면 `scripts/screens/`의 화면 테스트가 그 경로(예 `'/news'`)를 열도록 한 줄 넣는다. 일부러 뺄 화면이면 커밋 메시지에 `Screens-Impact: none - 이유`를 쓴다. 빠지면 CI 문서 검사(doc-sync)가 최종 반영을 막는다.",
@@ -1617,7 +1668,7 @@ export function implementPrompt(plan, stepId, lanes = null, { prior = [] } = {})
  * 계기(퀀트 12-22 고치기 20번 분석): 고치기가 앞 회차에 고친 것을 다시 깨뜨린 2번(#634·#658 각각 PM 멈춤·다시 만들기), 다시 만든
  * PR에 같은 지적이 되풀이된 2번(#660 → #662·#663). 고치기·다시 만들기 지시가 지금 커밋 지적만 받아 앞 지적을 몰랐다.
  * sources: [{ prComments, comments, head? }] (PR마다, head가 있으면 그 커밋 지적은 뺌 — 지금 지적 절에 이미 있음).
- * 같은 파일·줄·글 앞부분은 하나로, 많아도 PRIOR_MAX개. 믿을 수 있는 작성자 글만.
+ * 같은 파일·줄·글(배지 뗀 글 전체)은 하나로, 많으면 가장 최근 PRIOR_MAX개. 믿을 수 있는 작성자 글만.
  */
 export const PRIOR_MAX = 15;
 /** 2.190.0 검수 #888: Codex 앱 인라인 지적의 등급 배지 머리글(`**<sub><sub>![P2 Badge](…)</sub></sub> `)을 `[P2] `로 줄인다 — 머리글만 80자가 넘어 글 비교·300자 제한을 다 써 버렸다. */
@@ -1644,9 +1695,12 @@ export function priorFindings(sources, head = null) {
       const full = stripBadge(f.body).trim().replace(/\s+/g, " ");
       if (!full) continue;
       const key = `${f.path ?? ""}:${f.line ?? ""}:${full}`;
-      if (seen.has(key)) continue;
-      seen.set(key, true);
-      all.push({ path: f.path ?? null, line: f.line ?? null, body: full.slice(0, 300), who: f.who });
+      // 2.191.0(#889 검수 참고): 되풀이된 지적은 처음 본 표기 그대로 가장 최근 자리로 옮긴다 — 15개를 넘어 오래된 쪽을 뺄 때 최근에 또 나온 지적이 빠지지 않게.
+      const prev = seen.get(key);
+      if (prev) { all.splice(all.indexOf(prev), 1); all.push(prev); continue; }
+      const entry = { path: f.path ?? null, line: f.line ?? null, body: full.slice(0, 300), who: f.who };
+      seen.set(key, entry);
+      all.push(entry);
     }
   }
   const out = all.slice(-PRIOR_MAX);

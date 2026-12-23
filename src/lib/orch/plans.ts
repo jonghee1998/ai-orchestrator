@@ -8,17 +8,20 @@ import { phaseOf, type PendingPlan } from "./model";
 export const MAX_STEPS = 10;
 export const DEFAULT_MAX_RETRIES = 3;
 const ACTIONS_BOT_ID = 41898282;
-const STOP_LABELS = ["orch:go", "orch:run", "orch:done", "orch:blocked", "orch:cancel"];
+/** scripts/orch/reconcile.mjs PLAN_STOP_LABELS와 같게(plans.test.ts가 비교). orch:wait = 앞 계획·알림이 끝나길 기다리는 계획. */
+export const PLAN_STOP_LABELS = ["orch:go", "orch:wait", "orch:run", "orch:done", "orch:blocked", "orch:cancel"];
 const PLAN_RE = /```json[^\n]*\n([\s\S]*?)```/;
 const MARK_RE = /<!-- orch-plan-review:v1 ([\s\S]*?) -->/;
 
-export interface PlanStep { id: number; title: string; task: string; done_when: string[]; stop_if: string[]; model: string | null }
-export interface Plan { goal: string; context: string; model: string | null; max_retries: number; auto_merge: boolean; try: string; after?: number[]; steps: PlanStep[] }
+export interface PlanStep { id: number; title: string; task: string; done_when: string[]; stop_if: string[]; model: string | null; paths?: string[]; needs?: number[] }
+export interface Plan { goal: string; context: string; model: string | null; max_retries: number; auto_merge: boolean; try: string; after?: number[]; kind?: string; steps: PlanStep[] }
 export type PlanResult = { ok: true; plan: Plan } | { ok: false; error: string };
 
 /* eslint-disable @typescript-eslint/no-explicit-any */
 const isStr = (v: unknown): v is string => typeof v === "string" && v.trim().length > 0;
 const isStrArr = (v: unknown): v is string[] => Array.isArray(v) && v.every(isStr);
+const isPathStr = (v: unknown): v is string => isStr(v) && v.length <= 200 && !v.trim().startsWith("/") && !/(^|\/)\.\.(\/|$)/.test(v);
+const MOCKUP_KIND = "mockup";
 const isModel = (v: unknown) => typeof v === "string" && /^[a-z0-9][a-z0-9.\-]{0,63}$/.test(v);
 
 /** Same rules, messages and output (field order included — it feeds the hash) as core.mjs validatePlan. */
@@ -37,6 +40,12 @@ export function validatePlan(p: any): PlanResult {
     if (!isStrArr(s.done_when) || s.done_when.length === 0) return err(`${at}.done_when이 비어 있습니다.`);
     if (s.stop_if !== undefined && !Array.isArray(s.stop_if)) return err(`${at}.stop_if는 배열이어야 합니다.`);
     if (s.stop_if && !isStrArr(s.stop_if)) return err(`${at}.stop_if에 빈 항목이 있습니다.`);
+    if (s.paths !== undefined && !(Array.isArray(s.paths) && s.paths.length > 0 && s.paths.length <= 20 && s.paths.every(isPathStr))) {
+      return err(`${at}.paths는 이 스텝이 바꿀 경로(저장소 기준, 예: "src/lib/foo/") 배열입니다. 절대 경로·'..'는 쓸 수 없습니다.`);
+    }
+    if (s.needs !== undefined && !(Array.isArray(s.needs) && s.needs.length <= MAX_STEPS && s.needs.every((x: unknown) => Number.isInteger(x) && (x as number) >= 1 && (x as number) < s.id))) {
+      return err(`${at}.needs는 이 스텝보다 앞선 스텝 id 배열입니다(없으면 바로 앞 스텝 하나).`);
+    }
   }
   const maxRetries = p.max_retries ?? DEFAULT_MAX_RETRIES;
   if (!Number.isInteger(maxRetries) || maxRetries < 0 || maxRetries > 3) return err("max_retries는 0~3 정수입니다.");
@@ -46,6 +55,7 @@ export function validatePlan(p: any): PlanResult {
   }
   if (p.auto_merge !== undefined && typeof p.auto_merge !== "boolean") return err("auto_merge는 true/false입니다.");
   if (p.try !== undefined && !(typeof p.try === "string" && p.try.length <= 2000)) return err("try는 2000자 이내 문자열입니다.");
+  if (p.kind !== undefined && p.kind !== MOCKUP_KIND) return err(`kind는 "${MOCKUP_KIND}"(화면 시안)만 쓸 수 있습니다(보통 계획은 kind를 빼세요).`);
   if (p.after !== undefined && !(Array.isArray(p.after) && p.after.length <= 10 && p.after.every((x: unknown) => Number.isInteger(x) && (x as number) > 0))) return err("after는 먼저 끝나야 하는 Issue 번호 배열(최대 10개)입니다.");
   return {
     ok: true,
@@ -58,6 +68,7 @@ export function validatePlan(p: any): PlanResult {
       try: isStr(p.try) ? p.try.trim() : "",
       // 엔진(core.mjs)과 같게: 비어 있으면 키를 넣지 않아 기존 계획 해시를 유지
       ...(Array.isArray(p.after) && p.after.length ? { after: [...new Set(p.after as number[])] } : {}),
+      ...(p.kind ? { kind: p.kind as string } : {}),
       steps: (p.steps as any[]).map((s) => ({
         id: s.id,
         title: s.title.trim(),
@@ -65,6 +76,8 @@ export function validatePlan(p: any): PlanResult {
         done_when: (s.done_when as string[]).map((x) => x.trim()),
         stop_if: ((s.stop_if ?? []) as string[]).map((x) => x.trim()),
         model: s.model ?? null,
+        ...(s.paths?.length ? { paths: (s.paths as string[]).map((x) => x.trim()) } : {}),
+        ...(s.needs !== undefined ? { needs: [...new Set(s.needs as number[])].sort((a, b) => a - b) } : {}),
       })),
     },
   };
@@ -142,7 +155,7 @@ export function isPlanCandidate(repo: string, issue: PlanIssue): boolean {
   if (!(issue.title ?? "").startsWith("[plan]")) return false;
   if (issue.state !== "open" || issue.pull_request) return false;
   const labels = (issue.labels ?? []).map((l) => (typeof l === "string" ? l : l?.name ?? ""));
-  return !labels.some((l) => STOP_LABELS.includes(l));
+  return !labels.some((l) => PLAN_STOP_LABELS.includes(l));
 }
 
 /** A pending plan, or null when the Issue is not one (see isPlanCandidate) or its plan JSON is invalid. */

@@ -23,6 +23,7 @@ import { addedLinesByFile, wordingHits, wordingMessages } from "./wording.mjs";
 import { MOCKUP_MARK } from "./mockup.mjs";   // 2.143.0 화면 시안
 import { outputWriter } from "./gh-output.mjs";
 import { isTestPath } from "./test-files.mjs";
+import { shardedFullTests } from "./ci-shape.mjs";   // 2.192.0
 
 export const CASES_FILE = ".orch/CASES.md";
 /** 표에 꼭 따져 볼 묶음(모든 코드 공통, core.CASE_GROUPS). 2.105.0 CASE_TABLE_CASES에 겹침·되풀이·경계를 더했다(#668·#670·#686). */
@@ -417,6 +418,16 @@ export function summaryNote(res, rows, { mode } = {}) {
 
 /** 같은 작업 안에서 구현 AI를 한 번 더 부를 때 줄 지시. */
 export const VERIFY_MISSING = "검증 명령(`npm test`·`pytest`·타입 검사 등 저장소에 있는 것)을 한 번도 돌리지 않았습니다 — 이대로 검수에 가면 '도구 규칙 위반'으로 반드시 FAIL됩니다(2.114.0, 시험장 #648).";
+/** 이어 가기 지시(검증·경우 표·도구 규칙 보완)의 '전체 검증' 말. 2.192.0: 상수로 — CI가 전체를 나눠 도는 저장소는 ciVerifyRule이 _CI로 바꾼다. */
+export const FULL_VERIFY = "저장소의 전체 검증 명령(`npm test`, 파이썬 저장소면 `python3 -m pytest -q`)";
+/** 2.192.0 [시간]: 이어 가기 지시도 전체를 다시 돌리지 않게(구현 지시 core.IMPL_TESTS_CI와 같은 판단, 전체 명령은 엔진 훅이 막음). */
+export const FULL_VERIFY_CI = "타입 검사(있으면)와 이번에 바꾼 코드·테스트의 관련 테스트 파일을 이름으로 돌리는 검증 명령(예 `python3 -m pytest -q tests/test_x.py`·`node --test tests/x.test.mjs` — 이 저장소는 전체 테스트를 CI가 나눠 돌리고 엔진이 전체 명령을 막는다)";
+/** 2.192.0: fullInCi면 이어 가기 지시의 '전체 검증' 말을 CI용으로. 아니면 그대로. */
+export function ciVerifyRule(prompt, { fullInCi = false } = {}) {
+  const p = String(prompt ?? "");
+  return fullInCi ? p.split(FULL_VERIFY).join(FULL_VERIFY_CI) : p;
+}
+
 /** 2.114.0: 표는 맞는데 검증 명령만 안 돌렸을 때 이어 갈 짧은 지시. */
 export function verifyPrompt({ mode } = {}) {
   return [
@@ -425,7 +436,7 @@ export function verifyPrompt({ mode } = {}) {
     `방금 끝낸 ${mode === "fix" ? "수정" : "구현"}에서 ${VERIFY_MISSING}`,
     "",
     "할 일:",
-    "1. 저장소의 전체 검증 명령(`npm test`, 파이썬 저장소면 `python3 -m pytest -q`)을 **앞에서(백그라운드 아님) 끝까지 한 번** 돌린다(Bash timeout 600000).",
+    `1. ${FULL_VERIFY}을 **앞에서(백그라운드 아님) 끝까지 한 번** 돌린다(Bash timeout 600000).`,
     "2. 실패하면 원인을 고치고 다시 돌려 통과시킨다. 이 스텝 범위 밖 파일은 건드리지 않는다.",
     "3. SUMMARY.md '완료 기준 확인'에 실행한 명령과 실제 출력 숫자(통과·실패 개수)를 적는다.",
   ].join("\n");
@@ -492,7 +503,7 @@ export function retryPrompt(res, { mode, verifyMissing = false, misses = [] } = 
     "2. '지키는 테스트' 칸에는 테스트 파일 안에 실제로 있는 테스트 이름(test(\"…\")·it(\"…\")·def test_… 의 글자)을 백틱으로 적는다. 파일 이름만 적으면 안 된다. 먼저 grep으로 그 이름의 테스트가 이미 있는지 찾는다 — 있으면 표의 이름만 맞춘다.",
     "3. 그 경우를 지키는 테스트가 정말 없을 때만 새로 쓴다. 그 테스트가 지키는 코드 한 곳을 일부러 틀리게 바꿔 실패하는지 확인하고 되돌린다. 테스트가 실패하면 그때만 코드를 고친다(경우가 버그를 찾은 것).",
     "4. 이번 스텝에서 바꾸거나 새로 만든 함수·동작의 경우만 적는다. 바꾸지 않은 함수의 경우를 표에 넣거나 그 테스트를 새로 더하지 않는다(범위 밖이라 검수에서 FAIL). 이미 있는 테스트가 지키는 경우는 그 테스트 이름을 적으면 된다.",
-    `5. ${verifyMissing ? "저장소의 전체 검증 명령(`npm test`, 파이썬이면 `python3 -m pytest -q`)을 앞에서(백그라운드 아님) 끝까지 한 번 돌려(Bash timeout 600000)" : "새로 쓰거나 고친 테스트 파일만 돌려(코드를 고쳤으면 그 코드의 테스트 파일도 함께, 전체 테스트는 PR의 CI가 다시 돌린다)"} 통과를 확인하고 SUMMARY.md 끝에 '경우 표 보완: 새 테스트 n개'를 한 줄 더한다.`,
+    `5. ${verifyMissing ? `${FULL_VERIFY}을 앞에서(백그라운드 아님) 끝까지 한 번 돌려(Bash timeout 600000)` : "새로 쓰거나 고친 테스트 파일만 돌려(코드를 고쳤으면 그 코드의 테스트 파일도 함께, 전체 테스트는 PR의 CI가 다시 돌린다)"} 통과를 확인하고 SUMMARY.md 끝에 '경우 표 보완: 새 테스트 n개'를 한 줄 더한다.`,
   ].join("\n");
 }
 
@@ -633,7 +644,7 @@ export function rulesPrompt({ mode, verifyMissing = false, misses = [] } = {}) {
     "",
     "할 일:",
     "1. 위에 적힌 스킬의 SKILL.md를 읽고, 이번에 바꾼 그 파일들에 그 지침을 실제로 적용한다(필요하면 고친다). '문구 규칙 위반' 줄은 적힌 바꿀 말(원래 용어)로 고친다. 이 스텝 범위 밖 파일은 건드리지 않는다.",
-    "2. 저장소의 전체 검증 명령(`npm test` 등)을 앞에서(백그라운드 아님) 끝까지 한 번 돌려 통과를 확인한다(Bash timeout 600000).",
+    `2. ${FULL_VERIFY}을 앞에서(백그라운드 아님) 끝까지 한 번 돌려 통과를 확인한다(Bash timeout 600000).`,
     "3. SUMMARY.md 끝에 '도구 규칙 보완: 읽은 스킬·고친 것'을 한 줄 더한다.",
   ].join("\n");
 }
@@ -686,8 +697,11 @@ if (import.meta.url === pathToFileURL(process.argv[1] ?? "").href) {
     const misses = [...ruleMisses(execPath, startSha, changedNow), ...wordingMisses(startSha, changedNow)];   // 2.142.0 문구 규칙
     for (const m of misses) console.log(`도구 규칙 위반 — 검수 전에 고치게 함: ${m}`);
     setOutput("retry", retry || verifyMissing || misses.length ? "true" : "false");
-    if (retry) setOutput("prompt", retryPrompt(res, { mode, verifyMissing, misses }));
-    else if (verifyMissing || misses.length) setOutput("prompt", rulesPrompt({ mode, verifyMissing, misses }));
+    // 2.192.0: CI가 전체 테스트를 나눠 도는 저장소는 이어 가기 지시도 관련 테스트만(ciVerifyRule)
+    let fullInCi = false;
+    try { fullInCi = !!shardedFullTests("."); } catch { /* 못 읽으면 예전 지시 */ }
+    if (retry) setOutput("prompt", ciVerifyRule(retryPrompt(res, { mode, verifyMissing, misses }), { fullInCi }));
+    else if (verifyMissing || misses.length) setOutput("prompt", ciVerifyRule(rulesPrompt({ mode, verifyMissing, misses }), { fullInCi }));
     // 2.158.0: 다시 채우기 한 번의 턴·시간(워크플로가 --max-turns·timeout-minutes로 씀).
     if (retry || verifyMissing || misses.length) {
       const b = fillBudget({ verifyMissing, misses });

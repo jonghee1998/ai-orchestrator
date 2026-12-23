@@ -4,6 +4,7 @@ import path from "node:path";
 import Module from "node:module";
 import { ArchitectureFormatError, approvePlan, createIdea, GitHubError, createLimiter, readArchitecture, readRepo, readRepoDetailed } from "./github";
 import { resetRepoCacheForTest } from "./repoCache";
+import { ideaHash } from "./ideas";
 import { parsePlan, planHash, type PlanComment, type PlanIssue } from "./plans";
 import { ARCH_MAX_BYTES, SELF_REPO, mergedSwitches } from "./model";
 import { cookieName, csrfToken, issueSession } from "../session/session";
@@ -71,7 +72,7 @@ test("approvePlan: a pending plan with the same hash gets exactly one orch:go la
 });
 
 test("approvePlan: an Issue already running (orch:run) is not_pending and gets no label", async () => {
-  for (const l of ["orch:run", "orch:go", "orch:done"]) {
+  for (const l of ["orch:run", "orch:go", "orch:done", "orch:wait"]) {
     const g = fakeGitHub(issue({ labels: [{ name: l }] }));
     assert.deepEqual(await approvePlan(REPO, 7, H, ENV, g.f), { ok: false, error: "not_pending" }, l);
     assert.equal(g.writes().length, 0, l);
@@ -98,6 +99,59 @@ test("approvePlan: no write token → GitHubError 503 and no GitHub request; lab
   assert.equal(g.calls.length, 0);
   const bad = fakeGitHub(issue(), [], { labelStatus: 403 });
   await assert.rejects(approvePlan(REPO, 7, H, ENV, bad.f), (e) => e instanceof GitHubError && e.status === 403);
+});
+
+// ---------------------------------------------------------------- readRepo: orch:wait 계획 (2.191.1)
+
+const waitIssue = (n: number, extra: object = {}) => ({ ...issue({ number: n, labels: [{ name: "orch:wait" }] }), ...extra });
+/** orch:run / orch:wait 목록만 정해 주는 가짜 GitHub. 나머지 조회는 빈 목록·404. */
+function fakeLists(run: unknown, wait: { status?: number; body: unknown }) {
+  const calls: string[] = [];
+  const f = (async (url: string | URL) => {
+    const u = new URL(String(url));
+    calls.push(u.pathname + u.search);
+    const json = (s: number, b: unknown) => new Response(JSON.stringify(b), { status: s });
+    if (u.pathname === `/repos/${REPO}/issues` && u.searchParams.get("labels") === "orch:run") return json(200, run);
+    if (u.pathname === `/repos/${REPO}/issues` && u.searchParams.get("labels") === "orch:wait") return json(wait.status ?? 200, wait.body);
+    if (u.pathname === `/repos/${REPO}/issues`) return json(200, []);
+    // 다른 읽기는 모두 성공(또는 정상 '없음' 404)이라, complete가 false면 orch:wait 때문임.
+    if (u.pathname === `/repos/${REPO}/actions/variables`) return json(200, { total_count: 0, variables: [] });
+    if (u.pathname === `/repos/${REPO}/actions/runs`) return json(200, { workflow_runs: [] });
+    if (u.pathname === `/repos/${REPO}`) return json(200, {});
+    return json(404, {});
+  }) as typeof fetch;
+  return { f, calls };
+}
+
+test("readRepo: orch:wait 계획을 작업으로 읽는다(시작 대기, 한 번만, PR 제외, 빈 목록이면 전과 같음)", async () => {
+  const running = { ...issue({ number: 5, labels: [{ name: "orch:run" }, { name: "orch:wait" }] }) };
+  const g = fakeLists([running], { body: [waitIssue(7), waitIssue(5), waitIssue(9, { pull_request: {} })] });
+  const v = await readRepo(REPO, ENV, g.f);
+  assert.equal(v.runsError, null);
+  assert.deepEqual(v.runs.map((r) => [r.number, r.status]).sort(), [[5, "waiting"], [7, "waiting"]], "orch:wait만 있는 7이 한 번, 5는 한 번만, PR 9는 뺌");
+  assert.deepEqual(v.plans, [], "orch:wait는 승인 대기 목록에 없음");
+  assert.ok(g.calls.includes(`/repos/${REPO}/issues?labels=orch:wait&state=open&per_page=100`));
+  const none = await readRepo(REPO, ENV, fakeLists([running], { body: [] }).f);
+  assert.deepEqual(none.runs.map((r) => r.number), [5]);
+  assert.equal(none.runsError, null);
+});
+
+test("readRepo: orch:wait 조회 실패·배열 아님·꽉 참은 runsError로 드러난다", async () => {
+  const wait100 = Array.from({ length: 100 }, (_, i) => waitIssue(1000 + i));
+  assert.equal((await readRepoDetailed(REPO, ENV, fakeLists([], { body: [] }).f)).complete, true, "기준: 다른 읽기는 모두 성공");
+  for (const [name, w] of [["500", { status: 500, body: {} }], ["객체", { body: { message: "x" } }], ["100개", { body: wait100 }]] as const) {
+    resetRepoCacheForTest();
+    const d = await readRepoDetailed(REPO, ENV, fakeLists([], w).f);
+    assert.notEqual(d.view.runsError, null, name);
+    assert.equal(d.complete, false, name);
+    assert.deepEqual(d.view.runs, [], `${name}: 읽은 만큼만 보여 주지 않음`);
+  }
+});
+
+test("readRepo: orch:wait 99개는 오류 없이 모두 나온다", async () => {
+  const d = await readRepoDetailed(REPO, ENV, fakeLists([], { body: Array.from({ length: 99 }, (_, i) => waitIssue(1000 + i)) }).f);
+  assert.equal(d.view.runsError, null);
+  assert.equal(d.view.runs.length, 99);
 });
 
 // ---------------------------------------------------------------- createIdea
@@ -822,6 +876,173 @@ test("readRepo: one failing comments request fills plansError / ideasError", asy
   const i = commentsRepo([], [ideaIss(11, { comments: 1 })], { failNumber: 11 });
   const ri = await readRepo(REPO, ENV, i.f);
   assert.ok(ri.ideasError);
+});
+
+// ---------------------------------------------------------------- 쪽 읽기: 열린 목록·댓글을 끝까지
+
+type Resp = { status?: number; body: unknown };
+/** Fake repo with paged lists: open list per page, state=all list, comments per (issue, page). Records every URL. */
+function pagedRepo(o: { open?: (page: number) => Resp; all?: () => Resp; comments?: (n: number, page: number) => Resp; throwOpen?: boolean }) {
+  const urls: string[] = [];
+  let inflight = 0, maxInflight = 0;
+  const f = (async (url: string | URL) => {
+    const u = new URL(String(url));
+    urls.push(u.pathname + u.search);
+    const json = (status: number, j: unknown) => new Response(JSON.stringify(j), { status, headers: { "content-type": "application/json" } });
+    const rest = u.pathname.replace("/repos/o/r", "");
+    const cm = /^\/issues\/(\d+)\/comments$/.exec(rest);
+    if (cm) {
+      inflight++; maxInflight = Math.max(maxInflight, inflight);
+      await new Promise((r) => setTimeout(r, 5));
+      inflight--;
+      const r = o.comments?.(Number(cm[1]), Number(u.searchParams.get("page") ?? 1)) ?? { body: [] };
+      return json(r.status ?? 200, r.body);
+    }
+    if (rest === "/issues") {
+      if (u.searchParams.get("labels")) return json(200, []);
+      if (u.searchParams.get("state") === "all") { const r = o.all?.() ?? { body: [] }; return json(r.status ?? 200, r.body); }
+      if (o.throwOpen) throw new TypeError("fetch failed");
+      const r = o.open?.(Number(u.searchParams.get("page") ?? 1)) ?? { body: [] };
+      return json(r.status ?? 200, r.body);
+    }
+    if (rest === "") return json(200, { homepage: null });
+    if (rest === "/actions/variables") return json(200, { total_count: 0, variables: [] });
+    if (rest === "/actions/runs") return json(200, { total_count: 0, workflow_runs: [] });
+    return json(404, { message: "Not Found" });
+  }) as typeof fetch;
+  const openCalls = () => urls.filter((p) => p.startsWith("/repos/o/r/issues?state=open"));
+  return { f, urls, openCalls, max: () => maxInflight };
+}
+const prIss = (n: number) => ({ number: n, title: "PR " + n, body: "x", state: "open", user: { login: "o" }, pull_request: {} });
+const prs = (from: number, count: number) => Array.from({ length: count }, (_, k) => prIss(from + k));
+
+test("readRepo: 열린 목록 1쪽이 PR 100개면 2쪽의 계획과 아이디어도 나온다", async () => {
+  const g = pagedRepo({ open: (p) => ({ body: p === 1 ? prs(1000, 100) : [planIss(7, { comments: 0 }), ideaIss(8, { comments: 0 })] }) });
+  const r = await readRepo(REPO, ENV, g.f);
+  assert.deepEqual(r.plans.map((p) => p.number), [7]);
+  assert.deepEqual(r.ideas.map((i) => i.number), [8]);
+  assert.deepEqual([r.plansError, r.ideasError], [null, null]);
+  assert.deepEqual(g.openCalls(), ["/repos/o/r/issues?state=open&per_page=100", "/repos/o/r/issues?state=open&per_page=100&page=2"]);
+});
+
+test("readRepo: 열린 목록 1쪽이 정확히 100개이고 2쪽이 빈 목록이면 오류 없이 끝난다", async () => {
+  const g = pagedRepo({ open: (p) => ({ body: p === 1 ? [planIss(7, { comments: 0 }), ...prs(1000, 99)] : [] }) });
+  const r = await readRepoDetailed(REPO, ENV, g.f);
+  assert.deepEqual([r.view.plansError, r.view.ideasError], [null, null]);
+  assert.deepEqual(r.view.plans.map((p) => p.number), [7]);
+  assert.equal(r.complete, true);
+  assert.equal(g.openCalls().length, 2, "page 2 asked once, no page 3");
+});
+
+test("readRepo: 열린 목록 1쪽이 99개면 2쪽을 묻지 않는다", async () => {
+  const g = pagedRepo({ open: () => ({ body: [planIss(7, { comments: 0 }), ...prs(1000, 98)] }) });
+  const r = await readRepo(REPO, ENV, g.f);
+  assert.equal(r.plansError, null);
+  assert.deepEqual(g.openCalls(), ["/repos/o/r/issues?state=open&per_page=100"]);
+});
+
+test("readRepo: 1쪽 마지막 항목이 2쪽에 또 오면 한 번만 나온다", async () => {
+  const g = pagedRepo({ open: (p) => ({ body: p === 1 ? [...prs(1000, 98), planIss(7, { comments: 0 }), ideaIss(8, { comments: 0 })] : [planIss(7, { comments: 0 }), ideaIss(8, { comments: 0 }), planIss(9, { comments: 0 })] }) });
+  const r = await readRepo(REPO, ENV, g.f);
+  assert.deepEqual(r.plans.map((p) => p.number), [7, 9]);
+  assert.deepEqual(r.ideas.map((i) => i.number), [8]);
+});
+
+test("readRepo: 라벨 없는 열린 목록은 쪽마다 한 번만 묻는다(계획과 아이디어가 같이 씀)", async () => {
+  const g = pagedRepo({ open: (p) => ({ body: p === 1 ? prs(1000, 100) : [planIss(7, { comments: 0 }), ideaIss(8, { comments: 0 })] }) });
+  await readRepo(REPO, ENV, g.f);
+  assert.equal(g.openCalls().length, 2);
+  assert.equal(new Set(g.openCalls()).size, 2, "each page exactly once");
+  const one = pagedRepo({ open: () => ({ body: [planIss(7, { comments: 0 }), ideaIss(8, { comments: 0 })] }) });
+  await readRepo(REPO, ENV, one.f);
+  assert.equal(one.openCalls().length, 1);
+});
+
+test("readRepoDetailed: 열린 목록 조회 실패 다섯 경우는 plansError·ideasError를 채우고 complete false", async () => {
+  const full = () => ({ body: prs(1000, 100) });
+  const cases: [string, Parameters<typeof pagedRepo>[0]][] = [
+    ["1쪽 500", { open: () => ({ status: 500, body: {} }) }],
+    ["2쪽만 500", { open: (p) => (p === 1 ? full() : { status: 500, body: {} }) }],
+    ["네트워크 예외", { throwOpen: true }],
+    ["배열이 아닌 응답", { open: () => ({ body: { message: "x" } }) }],
+    ["5쪽 모두 100개", { open: full }],
+  ];
+  for (const [name, opts] of cases) {
+    const r = await readRepoDetailed(REPO, ENV, pagedRepo({ ...opts, all: () => ({ body: [ideaIss(8, { comments: 0 })] }) }).f);
+    assert.ok(r.view.plansError, name);
+    assert.ok(r.view.ideasError, name);
+    assert.deepEqual([r.view.plans, r.view.ideas], [[], []], name);
+    assert.equal(r.complete, false, name);
+  }
+  const five = pagedRepo({ open: full });
+  await readRepo(REPO, ENV, five.f);
+  assert.equal(five.openCalls().length, 5, "stops at the 5-page limit");
+});
+
+test("readRepoDetailed: state=all 조회만 실패하거나 배열이 아니면 ideasError만 채운다", async () => {
+  const open = () => ({ body: [planIss(7, { comments: 0 }), ideaIss(8, { comments: 0 })] });
+  for (const [name, all] of [["500", { status: 500, body: {} }], ["객체", { body: { message: "x" } }]] as [string, Resp][]) {
+    const r = await readRepoDetailed(REPO, ENV, pagedRepo({ open, all: () => all }).f);
+    assert.ok(r.view.ideasError, name);
+    assert.equal(r.view.plansError, null, name);
+    assert.deepEqual(r.view.plans.map((p) => p.number), [7], name);
+    assert.equal(r.complete, false, name);
+  }
+});
+
+const CODE_ROUND = (round: number) => ({ user: { id: 41898282, type: "Bot", login: "github-actions[bot]" }, created_at: `2026-11-20T00:00:${String(round).padStart(2, "0")}Z`,
+  body: `<!-- orch-plan-review:v1 ${JSON.stringify({ round, hash: H, verdict: round === 3 ? "OK" : "REVISE", reviewer: "codex", findings: [] })} -->\n### 계획 감사` });
+const chatter = (k: number) => ({ user: { login: "o" }, created_at: "2026-11-20T00:00:00Z", body: "의견 " + k });
+const IDEA_OP = { value: "high", effort: "S", risk: "low", steps: 2, recommend: "now", reasons: "좋음" };
+const IDEA_MARK = (title: string, body: string) => ({ user: { id: 41898282, type: "Bot", login: "github-actions[bot]" }, created_at: "2026-11-21T00:00:00Z",
+  body: `<!-- orch-idea:v1 ${JSON.stringify({ hash: ideaHash(title, body), recommend: "now", summary: "s", agree: "a", disagree: "", claude: IDEA_OP, codex: IDEA_OP, codexPending: false })} -->\n### 💡 종합 의견` });
+const pageOf = <T,>(all: T[], page: number) => all.slice((page - 1) * 100, page * 100);
+
+test("readRepo: 댓글 101개의 마지막 감사 라운드와 아이디어 의견 표식을 읽는다", async () => {
+  const planComments = [CODE_ROUND(1), ...Array.from({ length: 99 }, (_, k) => chatter(k)), CODE_ROUND(3)]; // 101개, 마지막 라운드는 101번째
+  const idea = ideaIss(8, { comments: 101 });
+  const ideaComments = [...Array.from({ length: 100 }, (_, k) => chatter(k)), IDEA_MARK(String(idea.title), String(idea.body))];
+  const g = pagedRepo({
+    open: () => ({ body: [planIss(7, { comments: 101 }), idea] }),
+    comments: (n, p) => ({ body: pageOf(n === 7 ? planComments : ideaComments, p) }),
+  });
+  const r = await readRepo(REPO, ENV, g.f);
+  assert.deepEqual([r.plansError, r.ideasError], [null, null]);
+  assert.equal(r.plans[0].review?.round, 3);
+  assert.equal(r.plans[0].review?.verdict, "OK");
+  assert.equal(r.ideas[0].status, "done");
+  assert.ok(g.urls.includes("/repos/o/r/issues/7/comments?per_page=100&page=2"));
+  assert.ok(g.urls.includes("/repos/o/r/issues/7/comments?per_page=100"), "page 1 has no page param");
+});
+
+test("readRepo: 댓글 2쪽이 500이면 계획은 plansError, 아이디어는 ideasError가 채워진다", async () => {
+  const full = Array.from({ length: 100 }, (_, k) => chatter(k));
+  const mk = (open: unknown[]) => pagedRepo({ open: () => ({ body: open }), comments: (_n, p) => (p === 1 ? { body: full } : { status: 500, body: {} }) });
+  const rp = await readRepo(REPO, ENV, mk([planIss(7, { comments: 101 })]).f);
+  assert.ok(rp.plansError);
+  assert.deepEqual(rp.plans, []);
+  const ri = await readRepo(REPO, ENV, mk([ideaIss(8, { comments: 101 })]).f);
+  assert.ok(ri.ideasError);
+  assert.deepEqual(ri.ideas, []);
+});
+
+test("readRepo: 댓글 10쪽이 모두 100개면 오류다", async () => {
+  const full = Array.from({ length: 100 }, (_, k) => chatter(k));
+  const g = pagedRepo({ open: () => ({ body: [planIss(7, { comments: 1000 }), ideaIss(8, { comments: 1000 })] }), comments: () => ({ body: full }) });
+  const r = await readRepo(REPO, ENV, g.f);
+  assert.ok(r.plansError);
+  assert.ok(r.ideasError);
+  assert.equal(g.urls.filter((u) => u.startsWith("/repos/o/r/issues/7/comments")).length, 10, "stops at the 10-page limit");
+});
+
+test("readRepo: 여러 쪽 댓글을 읽어도 댓글 동시 조회는 4개를 넘지 않는다", async () => {
+  const plans = [1, 2, 3, 4, 5].map((n) => planIss(n, { comments: 250 }));
+  const ideas = Array.from({ length: 15 }, (_, k) => ideaIss(100 + k, { comments: 250 }));
+  const g = pagedRepo({ open: () => ({ body: [...plans, ...ideas] }), comments: (_n, p) => ({ body: p < 3 ? Array.from({ length: 100 }, (_x, k) => chatter(k)) : [chatter(0)] }) });
+  const r = await readRepo(REPO, ENV, g.f);
+  assert.deepEqual([r.plansError, r.ideasError], [null, null]);
+  assert.equal(g.urls.filter((u) => u.includes("/comments")).length, 20 * 3);
+  assert.equal(g.max(), 4);
 });
 
 test("createLimiter: runs at most max at once, starts the rest in order", async () => {
