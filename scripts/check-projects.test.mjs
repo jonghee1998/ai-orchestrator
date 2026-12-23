@@ -6,7 +6,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { checkProject, diffDirs, SEC_HEADERS, targetProblems, lightTestProblems } from "./check-projects.mjs";
+import { aiCostMissing, AI_COST_NEEDS, checkProject, diffDirs, SEC_HEADERS, targetProblems, lightTestProblems } from "./check-projects.mjs";
 import { engineVersion } from "./orch/changes.mjs";
 import { projectCaller } from "./engine-callers.mjs";
 
@@ -152,6 +152,23 @@ test("엔진 밖 AI 워크플로가 관문(gate.mjs) 없이 Claude를 부르면 
   assert.equal(byId(checkProject(PROJ, d, reg))["E4 스위치"].level, "FAIL");
   fs.writeFileSync(wf, "jobs:\n  w:\n    steps:\n      - run: node \"$RUNNER_TEMP/orch/gate.mjs\" opus\n      - uses: anthropics/claude-code-action@v1\n");
   assert.equal(byId(checkProject(PROJ, d, reg))["E4 스위치"].level, "OK");
+});
+
+test("2.209.0 엔진 밖에서 Claude 액션을 쓰는 파일에 토큰 절약 설정·사용량 기록이 통째로 없으면 E5 FAIL — NEW_PROJECT.md의 예는 통과", () => {
+  const lines = fs.readFileSync(path.join(HUB, "docs/NEW_PROJECT.md"), "utf8").split("\n"), from = lines.findIndex((l) => l === "       ```yaml");
+  const block = lines.slice(from + 1, lines.indexOf("       ```", from));
+  assert.ok(from > 0 && block.length > 20 && block.every((l) => l.startsWith("       ")), "목록 안 코드 칸은 모든 줄이 7칸 이상(덜 들여 쓰면 GitHub 화면에서 칸이 깨짐)");
+  const ok = `jobs:\n  w:\n    steps:\n${block.map((l) => l.slice(7)).join("\n")}\n`;
+  assert.deepEqual(aiCostMissing(ok), []);
+  for (const x of AI_COST_NEEDS) assert.deepEqual(aiCostMissing(ok.replaceAll(x, "")), [x], x);
+  assert.deepEqual(aiCostMissing("      - uses: anthropics/claude-code-action@v1\n"), AI_COST_NEEDS, "12-23 Quant brief의 모양");
+  for (const x of ["", null, "      - run: codex exec x\n"]) assert.deepEqual(aiCostMissing(x), [], "Claude 액션이 없으면 대상 아님");
+  const d = makeProject(), wf = path.join(d, ".github/workflows/brief.yml"), e5 = () => byId(checkProject(PROJ, d, reg))["E5 AI 사용량"];
+  assert.equal(e5().level, "OK");
+  fs.writeFileSync(wf, ok.replace("TTL: 5m", "TTL: 1h"));
+  assert.equal(e5().level, "FAIL"); assert.match(e5().text, /brief\.yml\(CLAUDE_CODE_PROMPT_CACHE_TTL: 5m\)/);
+  fs.writeFileSync(wf, ok);
+  assert.equal(e5().level, "OK");
 });
 
 test("문서·형식·CI·연결 판정 누락을 잡음", () => {
