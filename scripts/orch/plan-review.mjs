@@ -16,6 +16,7 @@ import { writeMarker, commentMarkers } from "./markers.mjs";   // 2.159.0 표식
 import { readImpactMap } from "./tool-guide.mjs";
 import { reviseNote } from "./reconcile.mjs";
 import { bashRule, PLAN_BASH } from "./bash-rule.mjs";
+import { planBase, baseNote } from "./prewrite.mjs";
 
 export const MAX_ROUNDS = 3;
 
@@ -131,7 +132,7 @@ export function changedParts(plan, parts) {
 }
 const changedText = (c) => `## 지난 감사 뒤 바뀐 곳 (엔진이 글자로 비교)\n바뀌거나 새로 생긴 스텝: ${c.steps.join(", ") || "없음"}${c.top ? " · 맨 위 칸(goal·context 등)도 바뀜" : ""}${c.moved ? " · 스텝을 빼거나 순서를 바꿈(남은 스텝이 빠진 일을 기대하지 않는지 볼 것)" : ""}\n그대로인 스텝: ${c.same.join(", ") || "없음"}`;
 
-export function reviewPrompt({ plan, round, previous, reviewer }) {
+export function reviewPrompt({ plan, round, previous, reviewer, base = null }) {
   const again = auditedBefore(previous), changed = again ? changedParts(plan, previous.parts) : null;
   return [
     "너는 이 저장소의 계획 감사자다. PM(Claude)이 쓴 오케스트레이터 계획을, 구현에 들어가기 전에 감사한다. 저장소 코드는 바꾸지 않는다 (결과 파일 외에는 아무것도 쓰지 않는다).",
@@ -142,6 +143,7 @@ export function reviewPrompt({ plan, round, previous, reviewer }) {
     previous?.notes ? `## PM이 지난 지적을 반영한 기록 (PM의 말일 뿐이니 계획 본문으로 확인한다)\n${previous.notes.slice(0, 6500)}` : "",
     changed ? changedText(changed) : "",
     !again ? "" : changed && !changed.moved && !changed.top && previous.twice && round >= MAX_ROUNDS && previous.verdict === "REVISE" && !previous.findings.some((f) => f.severity === "high") ? AUDIT_CHANGED : AUDIT_AGAIN,
+    baseNote(base),
     "## 감사 기준",
     ...C.PLAN_AUDIT_CRITERIA,   // 2.91.0: 계획 쓰기·고치기와 같은 목록(core.mjs)
     "- 취향·문체만으로 REVISE 하지 않는다. high/medium 지적이 하나라도 있으면 REVISE, 아니면 OK.",
@@ -169,7 +171,7 @@ export function parseReview(text) {
 
 /** 2.143.0: 시안 계획은 AI 감사 없이 자동 검사만. */
 export const MECHANICAL_SUMMARY = "화면 시안 계획이라 AI 감사 없이 자동 검사(한 단계·화면 파일만·실행 가능한 명령)만 했습니다.";
-/** 감사하는 저장소의 docs/impact-map.json(작업 폴더 = main 체크아웃) — 2.160.0: 읽기는 tool-guide 한 곳. */
+/** 감사하는 저장소의 docs/impact-map.json(작업 폴더 = main, 미리 쓴 계획이면 앞 계획의 갈래) — 2.160.0: 읽기는 tool-guide 한 곳. */
 export { readImpactMap };
 
 export function reviewComment({ round, hash, reviewer, review, runUrl, note = "", auto = false, cap = MAX_ROUNDS, parts = null }) {
@@ -222,8 +224,10 @@ async function prepare() {
     for (const [k, v] of Object.entries({ skip: "false", round: d.round, reviewer: d.reviewer, hash: d.hash, prompt: "" })) setOutput(k, v);
     return;
   }
-  const prompt = reviewPrompt({ plan: d.plan, round: d.round, previous: d.previous, reviewer: d.reviewer });
-  const claudePrompt = reviewPrompt({ plan: d.plan, round: d.round, previous: d.previous, reviewer: "claude" });
+  const base = await planBase(gh, issue, d.plan);   // 2.221.0: 미리 쓴 계획이면 앞 계획의 결과가 든 갈래를 보고 감사한다
+  setOutput("base_ref", base?.ref ?? "");
+  const prompt = reviewPrompt({ plan: d.plan, round: d.round, previous: d.previous, reviewer: d.reviewer, base });
+  const claudePrompt = reviewPrompt({ plan: d.plan, round: d.round, previous: d.previous, reviewer: "claude", base });
   fs.writeFileSync(path.join(env.RUNNER_TEMP ?? ".", "plan-review-prompt.md"), prompt);
   fs.writeFileSync(path.join(env.RUNNER_TEMP ?? ".", "plan-review-schema.json"), JSON.stringify(REVIEW_SCHEMA));
   for (const [k, v] of Object.entries({ skip: "false", round: d.round, reviewer: d.reviewer, hash: d.hash, prompt: claudePrompt })) setOutput(k, v);

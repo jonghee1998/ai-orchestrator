@@ -267,7 +267,7 @@ export const waitingScreenOnly = (st) => !!(st && st.status === "finalizing" && 
 
 /** 2.198.0 [버그]: 끝난 계획(doneN)을 기다린다고 적힌 마지막 대기 안내가 있고, 이제 막는 계획(block)이 다르면 다시 적어야 한다. */
 export function needsStillWaitingNote(comments, doneN, block) {
-  const waits = (comments ?? []).filter((c) => /^⏸ 자동 모드:/m.test(String(c?.body ?? "")));
+  const waits = (comments ?? []).filter((c) => /^⏸ (?:자동 모드:|먼저 끝나야 하는 계획)/m.test(String(c?.body ?? "")));
   const last = String(waits.at(-1)?.body ?? "");
   if (!last || !new RegExp(`#${doneN}(?!\\d)`).test(last)) return false;
   return !(block ?? []).every((n) => new RegExp(`#${n}(?!\\d)`).test(last));
