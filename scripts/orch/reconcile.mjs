@@ -241,7 +241,7 @@ export function reconcileRepo({ auto = false, active = false, pmPrs = 0, hasToke
 export const CUT_START_MARK = "<!-- orch-cut-start:v1 -->", CUT_START_MAX = 3;
 /**
  * G13(2.226.0): orch:starting이 남은 계획을 어떻게 할까. start()는 orch:go를 떼기 전에 이 라벨을 붙이고 끝나면 떼므로, 남아 있으면 시작하다 끊긴 것이다.
- * "again"(다시 시작) | "clear"(표시만 뗌) | "stop"(하루 상한 — 이유를 적고 멈춤) | null(아직·다음에)
+ * "again"(다시 시작) | "clear"(표시만 뗌) | "cancel"(처리 못 한 취소를 대신 처리) | "stop"(하루 상한 — 이유를 적고 멈춤) | null(아직·다음에)
  */
 export function cutStart({ issue, state = null, events, comments, owner, nowMs = Date.now() }) {
   const labels = labelNames(issue);
@@ -253,7 +253,12 @@ export function cutStart({ issue, state = null, events, comments, owner, nowMs =
   const saved = state?.status === "blocked" ? state.blockedAt : state?.updatedAt;
   if (RUNNING.includes(state?.status) || state?.status === "awaiting_merge" || Date.parse(saved) >= Date.parse(ev?.created_at)) return "clear";
   if (["orch:go", "orch:wait"].some((l) => labels.includes(l))) return "clear";   // 이미 다시 시작될 차례 — 그쪽이 정함
-  if (labels.includes("orch:cancel")) return null;   // 2.238.0: 취소 실행이 이 표시를 보고 시작을 취소한다 — 먼저 떼면 끝난 계획의 취소가 말없이 버려진다
+  // 2.238.0: 시작한 뒤 소유자가 취소를 붙였는데 10분째 그대로면 취소 실행이 실패한 것 — 순찰이 대신 취소한다. 시작 전부터 있던 옛 취소 라벨·남이 붙인 것은 없는 것과 같다.
+  if (labels.includes("orch:cancel")) {
+    const c = (events ?? []).findLastIndex((e) => e?.event === "labeled" && e.label?.name === "orch:cancel");
+    if (c < 0) return null;
+    if (c > at && events[c].actor?.login === owner) return "cancel";
+  }
   if (ev && events.slice(at).some((e) => e?.event === "closed")) return "clear";   // 닫았다 다시 연 계획은 orch:go를 새로 받아야 시작
   const tries = (comments ?? []).filter((c) => String(c?.body ?? "").includes(CUT_START_MARK) && minutesSince(c.created_at, nowMs) < 24 * 60).length;
   return tries >= CUT_START_MAX ? "stop" : "again";

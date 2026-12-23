@@ -1127,11 +1127,15 @@ async function markRunning(run, remove = [C.LABELS.blocked]) {
   await notCancelled(run);
 }
 /** 2.238.0: 순찰이 목록·댓글을 읽는 사이 그만둔 계획인가(취소·닫힘, 취소 라벨만 붙은 때도) — 계획을 다시 부르거나 시작시키기 직전에 본다. */
-const calledOff = async (n) => C.isCalledOff(await gh().get(`/issues/${n}`));
+async function calledOff(n, oldCancel = false) {   // oldCancel: 전부터 있던 옛 취소 라벨은 세지 않는다
+  const issue = await gh().get(`/issues/${n}`);
+  return oldCancel ? C.QUIT_STATES.includes(C.runState(issue)) : C.isCalledOff(issue);
+}
 /** 시작하지 않고 차례를 기다리게 한다(orch:wait를 붙이는 한 곳). */
 async function waitTurn(run, text) {
   await notCancelled(run);
   await setLabels(run.n, [C.LABELS.wait], []);
+  await notCancelled(run);   // 붙이는 사이 취소됐으면 start()가 orch:wait를 뗀다(markRunning과 같음)
   await tell(run.n, text);
 }
 
@@ -1190,7 +1194,7 @@ async function cancel(run, sender, why, byLabel = false) {
   st = run.state;
   if ((waiting || unstarted) && !liveState(st)) {
     await save(run, { status: "cancelled", reason: why }, waiting ? `🚫 취소: ${why} (선행 계획을 기다리던 중이라 시작하지 않았어요)` : `🚫 취소: ${why} (시작 전이라 되돌릴 것은 없어요. 다시 하려면 ${C.closeOnCancel(run.issue.body, AUTO_PLAN_MARK) ? "Issue를 다시 열고 " : ""}\`orch:go\`를 붙여 주세요)`);
-    await setLabels(run.n, [], [C.LABELS.cancel]);
+    await setLabels(run.n, [], C.cancelDropLabels());   // 저장하기 전에 떼고 뒤에 한 번 더 — 그 사이 끼어든 기다림·시작이 붙인 라벨까지
     await closeCancelledAutoPlan(run);
     await startWaiting(run.n).catch((e) => log(`startWaiting failed: ${e.message}`));
     return;
@@ -2748,7 +2752,8 @@ async function settleCutStarts(list) {
       const act = R.cutStart({ issue: run.issue, state: run.state, events, comments, owner: OWNER });
       if (!act) continue;
       log(`patrol G13: #${n} ${C.LABELS.starting} left -> ${act}`);
-      if (act !== "clear" && (await calledOff(n))) continue;
+      if (act === "cancel") { await cancel(run, OWNER, "orch:cancel 라벨(취소 실행이 끝나지 않아 순찰이 처리)", true); continue; }
+      if (act !== "clear" && (await calledOff(n, C.hasLabel(run.issue, C.LABELS.cancel)))) continue;
       if (act === "again") {
         await setLabels(n, [C.LABELS.go, ...(run.state?.status === "blocked" ? [C.LABELS.blocked] : [])], []);
         await tell(n, `${R.CUT_START_MARK}\n▶️ 시작하다 끊긴 계획이라 순찰이 다시 시작합니다.`);   // 붙인 뒤에 적는다 — 못 붙인 것은 세지 않게
