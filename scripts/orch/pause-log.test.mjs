@@ -1,7 +1,7 @@
 // 2.203.0: 일시정지였던 시간 되짚기 (pause-log.mjs) — 건강검진·주간 회고가 같이 쓴다.
 import test from "node:test";
 import assert from "node:assert/strict";
-import { pauseSpans, activeMs, patrolLow } from "./pause-log.mjs";
+import { pauseSpans, activeMs, patrolLow, inPause } from "./pause-log.mjs";
 import { TIMERS } from "./reconcile.mjs";
 
 const H = 3600_000, T = (s) => Date.parse(s);
@@ -38,4 +38,17 @@ test("2.203.0 [경계·겹침] 켜져 있던 시간: 기간 밖·걸친 구간·
   assert.equal(patrolLow({ n: 0, spans: gone(MIN - 1), from: 0, to: 24 * H, ...P }).low, false);
   assert.deepEqual(patrolLow({ n: 2, spans: gone(MIN), from: 0, to: 24 * H, ...P }), { paused: true, activeH: 2, expected: 6, low: true }, "풀린 뒤에도 안 돌면 고장");
   assert.equal(patrolLow({ n: 3, spans: gone(MIN), from: 0, to: 24 * H, ...P }).low, false);
+});
+
+test("2.203.0 [순서·경계] 일시정지 중에 돈 순찰은 풀린 뒤의 순찰로 세지 않음: 풀리고 4시간 동안 0번이면 모자람", async () => {
+  const spans = [{ from: 10, to: 20 }, { from: 30, to: null }];
+  assert.deepEqual([9, 10, 19, 20, 30, 1e308, NaN, null, undefined].map((x) => inPause(spans, x)), [false, true, true, false, true, true, false, false, false]);
+  for (const v of [null, undefined, []]) assert.equal(inPause(v, 5), false);
+  const { summarizeActions, summarizePatrol } = await import("../retro.mjs");
+  const from = Date.parse("2026-12-20T00:00:00Z"), iso = (h) => new Date(from + h * H).toISOString();
+  const runs = Array.from({ length: 6 }, (_, i) => ({ id: i + 1, path: ".github/workflows/orchestrator.yml", event: "schedule", status: "completed", conclusion: "success", created_at: iso(i * 3) }));
+  const pause = [{ from, to: from + 20 * H }];
+  const a = summarizeActions(runs, iso(0), iso(24), pause); assert.equal(a.patrol.lowDays, 1); assert.deepEqual(a.patrol.byDay, [6], "실행 수는 그대로 보임");
+  assert.deepEqual(summarizePatrol("o/a", runs, iso(0), iso(24), pause).shortDays, [iso(0)]);
+  const ok = runs.map((r, i) => ({ ...r, created_at: iso(20 + i / 2) })); assert.equal(summarizeActions(ok, iso(0), iso(24), pause).patrol.lowDays, 0);
 });

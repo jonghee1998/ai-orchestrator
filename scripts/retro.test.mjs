@@ -801,5 +801,7 @@ test("2.203.0 [경계·빈 값] 실행 실패: 기간 끝 2일 안의 것을 따
   const many = (day) => summarizeActions(Array.from({ length: 9 }, (_, i) => run(i, `2026-12-${day}T0${i}:00:00Z`)), S, U);
   const warn = (x) => opsWarnings([{ repo: "o/r", events: {}, actions: x }]).find((w) => w.includes("실행 실패"));
   assert.match(warn(many("14")), /실행 실패 9건 \(pm-merge 9 · 마지막 2일에는 없음\)/);
+  assert.doesNotMatch(warn({ ...many("14"), missing: ["failure"] }), /마지막 2일/, "실패 목록을 못 읽었으면 '없음'이라고 하지 않음");
+  assert.match(warn({ ...many("14"), missing: ["cancelled"] }), /마지막 2일에는 없음/);
   assert.match(warn(many("19")), /마지막 2일 9건\)/);
 });

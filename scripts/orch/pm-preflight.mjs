@@ -29,8 +29,8 @@ import { parseCases, checkCases, summaryNote, isCodeFile, diffCodeLines, stickyS
  * 2.203.0: PR을 열기 전에 새 AI에게 줄 검수 지시 — 합치기 전 검수(pm-merge.pmReviewPrompt)와 같은 글. 비교 기준만 base로 바꾸고, CI는 아직 안 돌았으므로 그렇게 적는다.
  * 12-23 허브 엔진 PR은 되돌아올 때마다 고치고 CI와 검수를 다시 돌리는 데 10분쯤 썼다(#918 네 번 이상). 같은 지시로 먼저 보면 그 지적이 PR 밖에서 나온다.
  */
-export function selfReviewPrompt({ base = "origin/main", title = "", records = [], line = "" } = {}) {
-  return pmReviewPrompt({ number: "(아직 안 올림)", title, body: [records?.length ? `변경 기록: ${records.join(", ")}` : "", line].filter(Boolean).join("\n") })
+export function selfReviewPrompt({ base = "origin/main", title = "", records = [], cases = "", line = "" } = {}) {
+  return pmReviewPrompt({ number: "(아직 안 올림)", title, body: [records?.length ? `변경 기록: ${records.join(", ")}` : "", cases, line].filter(Boolean).join("\n\n") })
     .replace(CI_PASSED_LINE, "CI는 아직 돌지 않았다(올리기 전). 전체 테스트는 PM이 따로 돌리니 다시 돌리지 않는다.")
     .replaceAll("origin/main", base);
 }
@@ -89,7 +89,7 @@ export function buildTsTests(cwd, tests) {
 export const RECORDS_FROM = "2.196.0";
 export function strayVersions(lines, known, own) {
   const set = new Set(known), before = maxVersion([...set].filter((v) => !(own ?? []).includes(v))) ?? "0.0.0";
-  const found = (lines ?? []).flatMap((l) => [...String(l).matchAll(/(?:엔진|상황판)\s*v?(\d+\.\d+\.\d+)(?![\d.])/g)].map((m) => m[1]));
+  const found = (lines ?? []).flatMap((l) => [...String(l).matchAll(/(?:엔진|상황판)(?:\s*버전)?\s*[(`]*(v?\d+\.\d+\.\d+(?:\s*[·,]\s*v?\d+\.\d+\.\d+)*)(?!\.?\d)/g)].flatMap((m) => m[1].match(/\d+\.\d+\.\d+/g)));
   return [...new Set(found)].filter((v) => !set.has(v) && (cmpVersion(v, before) > 0 || cmpVersion(v, RECORDS_FROM) >= 0) && (before === "0.0.0" || v.split(".")[0] === before.split(".")[0])).sort(cmpVersion);
 }
 
@@ -280,14 +280,20 @@ function main() {
   console.log("");
   if (r.caseNote) { console.log("PR 본문에 아래 경우 표 검사도 붙이세요(검수자가 읽음):"); console.log(r.caseNote); console.log(""); }
   const rp = argv.indexOf("--review-prompt");
-  if (rp >= 0 && argv[rp + 1]) {
-    const recs = sh(root, "git", ["diff", "--name-only", "--no-renames", "--diff-filter=A", `${base}...HEAD`, "--", CHANGES_DIR]).split("\n").filter(Boolean);
-    fs.writeFileSync(argv[rp + 1], selfReviewPrompt({ base, title: sh(root, "git", ["log", "-1", "--format=%s"]), records: recs, line: r.line }));
-    console.log(`올리기 전 검수 지시: ${argv[rp + 1]} — 새 AI에게 이 파일대로 검수시키고, 지적을 고친 뒤 PR을 여세요.`);
+  let rpOk = true;
+  if (rp >= 0) {
+    const file = argv[rp + 1];
+    try {
+      if (!file || file.startsWith("--")) throw new Error("--review-prompt 뒤에 쓸 파일 이름이 없음");
+      const records = sh(root, "git", ["diff", "--name-only", "--no-renames", "--diff-filter=AM", `${base}...HEAD`, "--", CHANGES_DIR]).split("\n").filter((f) => isChangePath(f));
+      const titles = records.map((f) => { try { return JSON.parse(fs.readFileSync(path.join(root, f), "utf8")).title; } catch { return null; } }).filter(Boolean);
+      fs.writeFileSync(file, selfReviewPrompt({ base, title: titles.join(" · ") || sh(root, "git", ["log", "-1", "--format=%s"]), records, cases: r.caseNote, line: r.line }));
+      console.log(`올리기 전 검수 지시: ${file} — 새 AI에게 이 파일대로 검수시키고, 지적을 고친 뒤 PR을 여세요.`);
+    } catch (e) { rpOk = false; console.log(`❌ 올리기 전 검수 지시를 못 만듦: ${String(e.message).split("\n")[0]}`); }
   }
   console.log("PR 본문에 아래 줄을 그대로 붙이세요:");
   console.log(r.line);
-  process.exit(r.ok ? 0 : 1);
+  process.exit(r.ok && rpOk ? 0 : 1);
 }
 
 if (import.meta.url === pathToFileURL(process.argv[1] ?? "").href) main();

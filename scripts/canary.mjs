@@ -315,10 +315,10 @@ export async function closeStops(hub, { owner, sha7, log = () => {} }) {
     for (const i of await hub.all(`/issues?state=open&creator=${encodeURIComponent(owner)}`)) {
       if (i.pull_request || !String(i.title ?? "").startsWith(STOP_TITLE)) continue;
       try {
-        await hub.post(`/issues/${i.number}/comments`, { body: `<!-- orch:log -->\n✅ 그 뒤 엔진 \`${sha7}\`이 시험장을 통과해 닫습니다.` });
-        await hub.patch(`/issues/${i.number}`, { state: "closed", state_reason: "completed" });
+        await hub.patch(`/issues/${i.number}`, { state: "closed", state_reason: "completed" });   // 닫기 먼저: 닫기가 실패하면 통과할 때마다 같은 댓글이 쌓인다
         closed.push(i.number);
-      } catch (e) { log(`중단 알림 #${i.number} 닫기 실패: ${e?.status ?? "오류"}`); }
+        await hub.post(`/issues/${i.number}/comments`, { body: `<!-- orch:log -->\n✅ 그 뒤 엔진 \`${sha7}\`이 시험장을 통과해 닫았습니다.` });
+      } catch (e) { log(`중단 알림 #${i.number} 닫기·댓글 실패: ${e?.status ?? "오류"}`); }
     }
   } catch (e) { log(`중단 알림 읽기 실패: ${e?.status ?? "오류"}`); }
   return closed;

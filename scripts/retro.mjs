@@ -20,7 +20,7 @@ import { outputWriter } from "./orch/gh-output.mjs";
 import { verifyFailKind, VERIFY_FAIL } from "./orch/log-kinds.mjs";   // 2.157.0 진행 기록 문구 한 장부(속도 기록과 같은 판별)
 import { previousReviews } from "./orch/plan-review.mjs";   // 2.157.0 감사 판정과 같은 작성자 확인(Actions 봇만)
 import { latestReview as latestIdeaReview } from "./orch/idea-review.mjs";
-import { pauseSpans, patrolLow, activeMs } from "./orch/pause-log.mjs";   // 2.203.0 일시정지였던 시간(건강검진과 같은 판단)
+import { pauseSpans, patrolLow, activeMs, inPause } from "./orch/pause-log.mjs";   // 2.203.0 일시정지였던 시간(건강검진과 같은 판단)
 import { writeMarker, readMarker, replaceMarker } from "./orch/markers.mjs";   // 2.159.0 표식 한 곳
 import { kst, KST_OFFSET } from "./orch/iso-time.mjs";   // 2.159.0 한국 시각 한 곳
 
@@ -145,7 +145,7 @@ export const FAIL_CONCLUSIONS = ["failure", "startup_failure", "timed_out"];
 const PATROL_EVENT_LIST = ["schedule", "repository_dispatch"];
 export const isPatrol = (r) => /(^|\/)orchestrator\.yml$/.test(r?.path ?? "") && PATROL_EVENT_LIST.includes(r?.event);
 
-/** 하루(start부터 24시간) 순찰 n번이 모자란가 — 일시정지였던 시간은 빼고(2.203.0). */
+/** 하루(start부터 24시간) 순찰 n번(일시정지 중에 돈 것은 뺀 수)이 모자란가 — 일시정지였던 시간은 빼고(2.203.0). */
 const judgeDay = (n, start, spans) => patrolLow({ n, spans, from: start, to: start + DAY, perDay: PATROL_PER_DAY, ratio: PATROL_LOW_RATIO });
 
 /** 실패가 아직 나는지는 기간 끝에서 이만큼으로 본다. */
@@ -155,7 +155,7 @@ export function summarizeActions(runs, since, until, spans = []) {
   const a = { failed: {}, failedBy: {}, failedRecent: 0, cancelled: 0, failLinks: [], patrol: { runs: 0, expected: 0, lowDays: 0, byDay: [] } };
   const from = Date.parse(since), to = Date.parse(until);
   const days = Math.max(1, Math.round((to - from) / DAY));
-  const byDay = Array(days).fill(0);
+  const byDay = Array(days).fill(0), live = Array(days).fill(0);   // live: 일시정지 중에 돈 순찰을 뺀 수(모자란지 판단용)
   const seen = new Set();
   for (const r of runs ?? []) {
     const t = Date.parse(r?.created_at ?? "");
@@ -168,10 +168,10 @@ export function summarizeActions(runs, since, until, spans = []) {
       if (t >= to - RECENT_DAYS * DAY) a.failedRecent++;   // 2.203.0: 이미 고친 실패인지 지금도 나는 실패인지(#625)
       if (a.failLinks.length < 5 && r.html_url) a.failLinks.push(r.html_url);
     } else if (r.conclusion === "cancelled") a.cancelled++;
-    if (isPatrol(r)) { a.patrol.runs++; byDay[Math.min(days - 1, Math.floor((t - from) / DAY))]++; }
+    if (isPatrol(r)) { a.patrol.runs++; const d = Math.min(days - 1, Math.floor((t - from) / DAY)); byDay[d]++; if (!inPause(spans, t)) live[d]++; }
   }
   a.patrol.byDay = byDay;
-  const judged = byDay.map((n, i) => judgeDay(n, from + i * DAY, spans));   // 2.203.0: 일시정지였던 시간은 기대치에서 뺌
+  const judged = live.map((n, i) => judgeDay(n, from + i * DAY, spans));   // 2.203.0: 일시정지였던 시간은 기대치에서 뺌
   a.patrol.expected = judged.reduce((x, j) => x + j.expected, 0);
   a.patrol.lowDays = judged.filter((j) => j.low).length;
   const pausedH = Math.round((to - from - activeMs(spans, from, to)) / 3600_000);
@@ -190,7 +190,7 @@ export function opsWarnings(repos) {
     if (a.capped?.length) out.push(`${r.repo}: Actions 기록이 1000개를 넘어 일부만 집계(${a.capped.join(", ")}) — 실제 수는 더 많음`);
     if (a.patrol.lowDays) out.push(`${r.repo}: 순찰이 절반도 못 돈 날 ${a.patrol.lowDays}일 (${a.patrol.runs}/${a.patrol.expected}회${a.patrol.pausedH ? `, 일시정지 ${a.patrol.pausedH}시간 뺌` : ""})`);
     const f = sumFailed(a);
-    if (f >= MIN_RUNS) out.push(`${r.repo}: 실행 실패 ${f}건 (${Object.entries(a.failed).sort((x, y) => y[1] - x[1]).slice(0, 3).map(([k, v]) => `${k} ${v}`).join(", ")}${a.failedBy?.startup_failure ? ` · 시작도 못 함 ${a.failedBy.startup_failure}` : ""}${a.failedRecent === undefined ? "" : a.failedRecent ? ` · 마지막 ${RECENT_DAYS}일 ${a.failedRecent}건` : ` · 마지막 ${RECENT_DAYS}일에는 없음`})`);
+    if (f >= MIN_RUNS) out.push(`${r.repo}: 실행 실패 ${f}건 (${Object.entries(a.failed).sort((x, y) => y[1] - x[1]).slice(0, 3).map(([k, v]) => `${k} ${v}`).join(", ")}${a.failedBy?.startup_failure ? ` · 시작도 못 함 ${a.failedBy.startup_failure}` : ""}${a.failedRecent === undefined ? "" : a.failedRecent ? ` · 마지막 ${RECENT_DAYS}일 ${a.failedRecent}건` : a.missing?.some((m) => FAIL_CONCLUSIONS.includes(m)) ? "" : ` · 마지막 ${RECENT_DAYS}일에는 없음`})`);
   }
   return out;
 }
@@ -228,17 +228,18 @@ export function summarizePatrol(repo, runs, since, until, spans = []) {
   const n = Math.max(0, Math.ceil((u - s) / DAY));
   const days = Array.from({ length: n }, (_, i) => ({ start: new Date(s + i * DAY).toISOString(), ok: 0 }));
   const p = { repo, scheduled: 0, dispatched: 0, success: 0, failed: 0, cancelled: 0, days, shortDays: [], failLinks: [] };
+  const live = Array(n).fill(0);
   for (const r of runs ?? []) {
     const key = PATROL_EVENTS[r?.event];
     const t = Date.parse(r?.created_at);
     if (!key || !(t >= s && t < u)) continue;
     p[key]++;
     if (r.status !== "completed") continue;
-    if (r.conclusion === "success") { p.success++; days[Math.floor((t - s) / DAY)].ok++; }
+    if (r.conclusion === "success") { p.success++; const d = Math.floor((t - s) / DAY); days[d].ok++; if (!inPause(spans, t)) live[d]++; }
     else if (FAILED.has(r.conclusion)) { p.failed++; if (r.html_url && p.failLinks.length < 5) p.failLinks.push(r.html_url); }
     else if (CANCELLED.has(r.conclusion)) p.cancelled++;
   }
-  p.shortDays = days.filter((d) => judgeDay(d.ok, Date.parse(d.start), spans).low).map((d) => d.start);
+  p.shortDays = days.filter((d, i) => judgeDay(live[i], Date.parse(d.start), spans).low).map((d) => d.start);
   return p;
 }
 
@@ -327,7 +328,7 @@ const ROLE_GUIDE = [
   "- PM(Claude): 계획 작성·감사 라운드·계획 수정·다음 계획·인수인계 문서. 지표: planAuditRounds/plansAudited, 감사 3라운드 비율.",
   "- 구현(Sonnet·Opus·Fable·Codex 대체): 지표: fix_round(모델별 fixModels), verify_fail_ci·verify_fail_review와 이유, empty_run.",
   "- 검수(Codex 기본, Opus 대체): fallback_review(Claude가 대신 검수. 이유는 fallbackWhy: limit·error·login만 장애이고 independent·off는 정상), recheck_fail.",
-  "- 운영(엔진·사람): blocked, conflict·conflict_blocked(최종 PR 충돌), limit_hold(한도 대기), user_merge_wait(사람 반영 대기), patrol_catch(이벤트를 놓쳐 순찰이 이어 간 일 — 한 건마다 최대 순찰 간격만큼 늦음), checkProjects(문서·엔진 버전 점검 결과), actions(저장소별 Actions 실행 기록: failed=워크플로별 실패·startup_failure·timed_out, cancelled=취소, patrol=순찰 실행 수/기대(하루 72회), lowDays=절반도 못 돈 날), warnings(숫자로 뽑은 운영 경고), patrol(저장소별 정기 cron·지킴이 repository_dispatch 순찰 실행 수, 성공·실패·취소, 하루 72번 예정의 절반 미만인 날 shortDays).",
+  "- 운영(엔진·사람): blocked, conflict·conflict_blocked(최종 PR 충돌), limit_hold(한도 대기), user_merge_wait(사람 반영 대기), patrol_catch(이벤트를 놓쳐 순찰이 이어 간 일 — 한 건마다 최대 순찰 간격만큼 늦음), checkProjects(문서·엔진 버전 점검 결과), actions(저장소별 Actions 실행 기록: failed=워크플로별 실패·startup_failure·timed_out, failedBy=실패 종류별, failedRecent=그중 기간 마지막 2일, cancelled=취소, patrol=순찰 실행 수/기대(하루 72회에서 일시정지였던 시간을 뺀 수), pausedH=일시정지였던 시간, lowDays=켜져 있던 시간의 절반도 못 돈 날), warnings(숫자로 뽑은 운영 경고), patrol(저장소별 정기 cron·지킴이 repository_dispatch 순찰 실행 수, 성공·실패·취소, 하루 72번 예정(일시정지였던 시간은 뺌)의 절반 미만인 날 shortDays).",
   "- 운영 경고(warnings)가 있으면 운영 병목 1순위로 보고, 원인과 막을 방법을 개선안(priority now)으로 낸다.",
   "- pmLedger: 사용자가 PM에게 준 지침(docs/pm/rules.md) 어김(checks.violations)과 지난 PM 점검 제안 반영률(adoption). 어김이 있으면 PM 역할 병목으로 다룬다.",
   "- adoption: 지난 회고 제안이 어떻게 됐는지(done 반영·moving 계획이나 PR로 이어짐·dropped 접음·untouched 손 안 댐). 손 안 댄 제안을 그대로 다시 내지 말고, 왜 안 됐는지(너무 큼·근거 약함·결정 대기) 보고 더 작게 쪼개 낸다.",
@@ -481,7 +482,7 @@ export function reportBody({ data, state, claude, codex, runUrl, ideas }) {
   const lines = [
     `엔진이 매주 일요일 01:00(KST)에 쓰는 주간 회고입니다. 기간: ${C.kst(data.since)} ~ ${C.kst(data.until)}. 직접 수정하지 마세요.`,
     "",
-    `**상태**: Claude ${state.claude === "done" ? "✅" : `⏳ ${state.claudeNote ?? "대기"}`} · Codex ${state.codex === "done" ? "✅" : state.final ? "— (기다리다 생략)" : `⏳ ${state.codexNote ?? "대기"}`}${state.wake ? ` · 다시 실행 ${C.kst(state.wake)}` : ""}`,
+    `**상태**: Claude ${state.claude === "done" ? "✅" : `⏳ ${state.claudeNote ?? "대기"}`} · Codex ${state.codex === "done" ? "✅" : state.final ? "— (기다리다 생략)" : `⏳ ${state.codexNote ?? "대기"}`}`,
     "",
     "### 요약",
     claude?.summary ?? "_아직 종합 전입니다._",

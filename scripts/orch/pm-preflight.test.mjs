@@ -295,8 +295,8 @@ test("2.203.0 [실패·없음·경로] pm-preflight: 관련 .test.ts도 빌드�
 
 test("2.203.0 [경로·빈 값] 올리기 전 검수 지시: 합치기 전 검수와 같은 규칙이고, 비교 기준과 'CI는 아직'만 다름 — 실제 명령이 파일로 씀", async () => {
   const { pmReviewPrompt, CI_PASSED_LINE, PM_REVIEW_SWEEP, PM_REVIEW_PROBES } = await import("./pm-merge.mjs");
-  const p = selfReviewPrompt({ base: "struct/a", title: "제목", records: ["docs/changes/2.1.0.json"], line: "pm-preflight: ✅" });
-  for (const r of [PM_REVIEW_PROBES, PM_REVIEW_SWEEP.replaceAll("origin/main", "struct/a"), "제목", "docs/changes/2.1.0.json", "git diff struct/a...HEAD"]) assert.ok(p.includes(r), r.slice(0, 40));
+  const p = selfReviewPrompt({ base: "struct/a", title: "제목", records: ["docs/changes/2.1.0.json"], line: "pm-preflight: ✅", cases: "### 경우 표 검사" });
+  for (const r of [PM_REVIEW_PROBES, PM_REVIEW_SWEEP.replaceAll("origin/main", "struct/a"), "제목", "docs/changes/2.1.0.json", "### 경우 표 검사", "git diff struct/a...HEAD"]) assert.ok(p.includes(r), r.slice(0, 40));
   assert.ok(!p.includes("origin/main") && !p.includes(CI_PASSED_LINE)); assert.match(p, /CI는 아직 돌지 않았다/);
   assert.equal(selfReviewPrompt().length > pmReviewPrompt({ number: 1, title: "", body: "" }).length - 100, true, "빈 값이어도 규칙은 그대로");
   for (const v of [null, undefined, []]) assert.doesNotMatch(selfReviewPrompt({ records: v }), /변경 기록|undefined|null,/);
@@ -306,6 +306,11 @@ test("2.203.0 [경로·빈 값] 올리기 전 검수 지시: 합치기 전 검�
     fs.writeFileSync(path.join(dir, "a.md"), "2\n"); g("commit", "-qam", "바꿈");
     const r = spawnSync(process.execPath, [fileURLToPath(new URL("./pm-preflight.mjs", import.meta.url)), "--review-prompt", out, "base", "--no-fetch", "--no-run"], { cwd: dir, encoding: "utf8" });
     assert.match(fs.readFileSync(out, "utf8"), /바꿈[\s\S]*git diff base\.\.\.HEAD/, r.stdout + r.stderr); assert.match(r.stdout, /기준 base/, "파일 이름을 기준으로 잘못 읽지 않음");
+    fs.mkdirSync(path.join(dir, "docs/changes"), { recursive: true }); fs.writeFileSync(path.join(dir, "docs/changes/2.1.0.json"), JSON.stringify({ title: "기록 제목" })); g("add", "-A"); g("commit", "-qm", "main 이어받기");
+    const go = (...a) => spawnSync(process.execPath, [fileURLToPath(new URL("./pm-preflight.mjs", import.meta.url)), ...a, "--no-fetch", "--no-run"], { cwd: dir, encoding: "utf8" });
+    go("base", "--review-prompt", out); assert.match(fs.readFileSync(out, "utf8"), /기록 제목/); assert.doesNotMatch(fs.readFileSync(out, "utf8"), /이어받기/);
+    for (const a of [["nosuch", "--review-prompt", out], ["base", "--review-prompt"]]) { const x = go(...a); assert.equal(x.status, 1); assert.match(x.stdout, /❌ 올리기 전 검수 지시를 못 만듦/); assert.match(x.stdout, /\npm-preflight: /, "결과 줄은 언제나 나옴"); }
+    assert.ok(!fs.readdirSync(dir).some((f) => f.startsWith("--")));
   } finally { fs.rmSync(dir, { recursive: true, force: true }); }
 });
 test("2.203.0 [겹침] strayVersions: 번호를 다시 받으며 안 고친 옛 새 번호를 잡고, 옛 번호·이번 번호·이미 있는 번호는 통과(#914 매뉴얼 2.195.0)", () => {
@@ -313,6 +318,7 @@ test("2.203.0 [겹침] strayVersions: 번호를 다시 받으며 안 고친 옛 
   assert.deepEqual(strayVersions(["변경 기록(엔진 2.195.0)", "엔진 2.196.0부터", "엔진 2.90.2 때", "상황판 v2.201.1"], known, own), ["2.195.0", "2.201.1"]);
   assert.deepEqual(strayVersions(["엔진 2.194.0", "node 22.19.0", "엔진 2.196.0.1", "2.300.0"], known, own), []);
   for (const v of [null, undefined, []]) assert.deepEqual(strayVersions(v, known, own), []);
+  for (const t of ["엔진 2.195.0.", "엔진(2.195.0)", "엔진 `2.195.0`", "엔진 버전 2.195.0", "엔진 2.194.0·2.195.0", "엔진 v2.194.0, 2.195.0에서"]) assert.deepEqual(strayVersions([t], known, own), ["2.195.0"], t);
   assert.deepEqual(strayVersions(["엔진 2.1.0"], [], []), ["2.1.0"]);
   const later = ["2.194.0", "2.198.0", "2.201.5", "2.201.6"];
   assert.deepEqual(strayVersions(["엔진 2.200.9", "엔진 2.201.5", "엔진 2.195.5", "엔진 3.0.0"], later, ["2.201.6"]), ["2.200.9"], "다른 PR이 더 큰 번호를 쓴 뒤에도 잡고, 계획만 말하는 3.0은 통과");

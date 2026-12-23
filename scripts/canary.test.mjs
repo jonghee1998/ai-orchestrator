@@ -1618,8 +1618,11 @@ test("2.203.0 [없음·실패·되풀이] 엔진이 통과하면 앞선 중단 �
   const { closeStops, STOP_TITLE } = await import("./canary.mjs");
   const calls = [];
   const list = [{ number: 656, title: `${STOP_TITLE}2861b8d` }, { number: 657, title: `${STOP_TITLE}aaaaaaa` }, { number: 473, title: "엔진 카나리 기록" }, { number: 9, title: `${STOP_TITLE}x`, pull_request: {} }, { number: 10, title: null }];
-  const hub = { all: async (p) => { calls.push(["all", p]); return list; }, post: async (p, b) => { calls.push(["post", p, b.body]); if (p.startsWith("/issues/657/")) throw Object.assign(new Error("x"), { status: 502 }); }, patch: async (p, b) => { calls.push(["patch", p, b]); } };
+  const hub = { all: async (p) => { calls.push(["all", p]); return list; }, post: async (p, b) => { calls.push(["post", p, b.body]); }, patch: async (p, b) => { if (p === "/issues/657") throw Object.assign(new Error("x"), { status: 502 }); calls.push(["patch", p, b]); } };
   assert.deepEqual(await closeStops(hub, { owner: "o", sha7: "bbbbbbb" }), [656]);
+  const before = calls.length; list.shift();   // 656은 닫힘
+  assert.deepEqual(await closeStops(hub, { owner: "o", sha7: "ccccccc" }), []);
+  assert.deepEqual(calls.slice(before).map((c) => c[0]), ["all"], "닫기가 거듭 실패해도 댓글이 쌓이지 않음");
   assert.match(calls[0][1], /state=open&creator=o$/, "주인(엔진 토큰)이 연 것만 — 남이 같은 제목으로 연 글은 안 건드림");
   assert.deepEqual(calls.filter((c) => c[0] === "patch"), [["patch", "/issues/656", { state: "closed", state_reason: "completed" }]]);
   assert.match(calls.find((c) => c[0] === "post")[2], /bbbbbbb/);

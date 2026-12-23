@@ -29,6 +29,9 @@ export function pauseSpans(runs) {
   return spans;
 }
 
+/** 그 시각이 일시정지 구간 안인가. 일시정지 중에 돈 순찰을 '켜져 있던 시간의 순찰'로 세면, 풀린 뒤 순찰이 하나도 안 돌아도 넉넉해 보인다. */
+export const inPause = (spans, at) => Number.isFinite(at) && (spans ?? []).some((s) => at >= s.from && at < (s.to ?? Infinity));
+
 /** [from, to) 가운데 일시정지가 아니었던 시간(ms). spans는 pauseSpans 결과. */
 export function activeMs(spans, from, to) {
   let paused = 0, last = from;
@@ -40,7 +43,7 @@ export function activeMs(spans, from, to) {
 }
 
 /**
- * 순찰이 모자란가. n = [from, to) 안의 순찰 수, perDay = 하루 기대 횟수, ratio = 이 비율 아래면 모자람.
+ * 순찰이 모자란가. n = [from, to) 안에서 일시정지가 아닐 때 돈 순찰 수(부르는 쪽이 inPause로 뺀다), perDay = 하루 기대 횟수, ratio = 이 비율 아래면 모자람.
  * @returns {{ paused: boolean, activeH: number, expected: number, low: boolean }} 일시정지가 없으면 예전 기준 그대로.
  */
 export function patrolLow({ n, spans = [], from, to, perDay, ratio }) {

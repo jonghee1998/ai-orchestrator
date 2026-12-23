@@ -27,7 +27,7 @@ import { runState, blockedMinutes, labelNames, readState as runStateOf, HUMAN_BL
 import { humanReason, MAX_AUTO_RESUMES } from "./orch/pm-unblock.mjs";
 import { SCREEN_OK, SCREEN_REVIEW } from "./orch/screen-gate.mjs";
 import { isoTime, kstDay, kstHour, kst, KST_DAY_START_HOUR } from "./orch/iso-time.mjs";
-import { pauseSpans, patrolLow } from "./orch/pause-log.mjs";
+import { pauseSpans, patrolLow, inPause } from "./orch/pause-log.mjs";
 import { writeMarker, readMarker } from "./orch/markers.mjs";   // 2.159.0 표식 한 곳
 
 export const HEALTH_LABEL = "orch:health";
@@ -75,7 +75,7 @@ export function judgeRepo({ repo, alerts = [], patrol = null, patrolRecent = nul
     if (paused) add("yellow", `일시정지 중이라 순찰이 적음 (지난 24시간 ${patrol}/${PATROL_PER_DAY}회)`);
     else if (patrolPause?.paused && !patrolPause.low) { /* 켜져 있던 시간만큼은 돌았음 */ }
     else if (patrolRecent != null && patrolRecent >= RECENT_PER * PATROL_LOW_RATIO) add("yellow", `지난 24시간 순찰 ${patrol}/${PATROL_PER_DAY}회로 적었지만 최근 ${RECENT_H}시간은 ${patrolRecent}/${RECENT_PER}회 — 회복 중`);
-    else if (patrolPause?.paused) add("red", `일시정지를 뺀 ${patrolPause.activeH}시간 순찰 ${patrol}/${patrolPause.expected}회 — 절반도 못 돎`);
+    else if (patrolPause?.paused) add("red", `일시정지를 뺀 ${patrolPause.activeH}시간 순찰 ${patrolPause.n ?? patrol}/${patrolPause.expected}회 — 절반도 못 돎`);
     else add("red", `지난 24시간 순찰 ${patrol}/${PATROL_PER_DAY}회 — 절반도 못 돎`);
   }
   // 2.96.0: 멈춘 지 WAIT_TELL_H시간이 지난 계획은 PM 자동 재개가 끝난 뒤라 사람 몫 — 🔴(주인 멘션). 2026-12-06~11 퀀트 계획 10개가
@@ -453,7 +453,10 @@ export async function checkRepo(gh, repo, nowMs, { hub = false, paused = false, 
     if (patrolOk || c.patrol >= PATROL_PER_DAY * PATROL_LOW_RATIO) {
       out.patrol = c.patrol;
       out.patrolRecent = countRuns(runs, nowMs - RECENT_H * 3600_000).patrol;
-      if (spans.length) out.patrolPause = patrolLow({ n: c.patrol, spans, from: nowMs - DAY, to: nowMs, perDay: PATROL_PER_DAY, ratio: PATROL_LOW_RATIO });
+      if (spans.length) {
+        const n = countRuns(runs.filter((r) => !inPause(spans, isoTime(r.created_at))), nowMs - DAY).patrol;
+        out.patrolPause = { n, ...patrolLow({ n, spans, from: nowMs - DAY, to: nowMs, perDay: PATROL_PER_DAY, ratio: PATROL_LOW_RATIO }) };
+      }
     }
     if (failsOk) { out.fails = c.fails; out.fixed = c.fixed; }
   } catch (e) { fail(e); }

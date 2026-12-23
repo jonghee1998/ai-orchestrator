@@ -297,3 +297,17 @@ test("2.203.0 [순서·겹침·되풀이] 속도 기록의 하루는 한국 시�
   const body = dailyCommentOf(summarize([]), [], { since: "2026-12-21T23:00", until: "2026-12-22T23:00" });
   assert.deepEqual(dueWindows([{ body, created_at: "2026-12-25T00:00:00Z" }], kst("2026-12-23T09:00:00")), []);
 });
+
+test("2.203.0 [실패·경로] 속도 기록: 남이 단 같은 모양의 댓글과 앞날 기록은 무시하고, 못 읽은 저장소가 있는 날의 토큰 합은 평소 값에서 뺌", async () => {
+  const { previousComments, prevTokenTotals: totals } = await import("./speed.mjs");
+  const kst = (s) => Date.parse(`${s}+09:00`), bot = { login: "github-actions[bot]", id: 41898282, type: "Bot" };
+  const rec = (day, user, data = {}) => ({ user, body: `${SPEED_MARK}${JSON.stringify(data)} -->\n### ⏱ 단계별 시간 ${day}\n`, created_at: "2026-12-22T00:00:00Z" });
+  const all = [rec("2026-12-22", bot), rec("2099-01-01", { login: "x", id: 5, type: "User" }), { ...rec("2026-12-23", null) }];
+  const gh = { all: async (p) => (/\/comments/.test(p) ? all : [{ number: 1 }]) };
+  const got = await previousComments(gh, "o/hub"); assert.deepEqual(got, [all[0]]);
+  assert.deepEqual(dueWindows(got, kst("2026-12-23T09:00:00")).map((w) => w.day), ["2026-12-23"]);
+  assert.equal(dueWindows([rec("2099-01-01", bot)], kst("2026-12-23T09:00:00")).length, 1, "앞날로 적힌 기록 하나로 멈추지 않음");
+  assert.deepEqual(totals([rec("a", bot, { tokens: { total: 3, runs: 2 } }), rec("b", bot, { tokens: { total: 1, runs: 1, partial: true } })]), [3]);
+  assert.match(tokenTable({ total: 1, runs: 1, rows: [], big: [], fixHeavy: [], partial: true }), /실제보다 적어요/);
+  assert.match(tokenTable({ total: 0, runs: 0, rows: [], big: [], fixHeavy: [], partial: true }), /실제보다 적어요/);
+});
