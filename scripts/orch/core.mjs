@@ -255,6 +255,16 @@ export function pathsOverlap(a, b) {
  */
 export const waitingScreenOnly = (st) => !!(st && st.status === "finalizing" && st.screenAskFp);
 
+/** 2.195.0 [버그]: 끝난 계획(doneN)을 기다린다고 적힌 마지막 대기 안내가 있고, 이제 막는 계획(block)이 다르면 다시 적어야 한다. */
+export function needsStillWaitingNote(comments, doneN, block) {
+  const waits = (comments ?? []).filter((c) => /^⏸ 자동 모드:/m.test(String(c?.body ?? "")));
+  const last = String(waits.at(-1)?.body ?? "");
+  if (!last || !new RegExp(`#${doneN}(?!\\d)`).test(last)) return false;
+  return !(block ?? []).every((n) => new RegExp(`#${n}(?!\\d)`).test(last));
+}
+export const stillWaitingText = (doneN, block, verb, cap) =>
+  `⏸ 자동 모드: #${doneN}은 끝났지만 진행 중인 계획 ${block.map((x) => `#${x}`).join(", ")}과 바꾸는 경로가 겹치거나 동시 상한(${cap})이 차서 계속 기다립니다. 그 계획이 끝나면 ${verb}합니다.`;
+
 export function plansDisjoint(a, b) {
   const all = (p) => {
     const steps = p?.steps ?? [];

@@ -6932,3 +6932,33 @@ test("2.195.0 [시간] 최종 PR이 사진 확인을 부탁하는 순간 상한�
     assert.ok(!labels(c.number).includes("orch:wait"));
   });
 });
+
+test("2.195.0 [버그] 기다리던 계획이 끝났는데 다른 계획과 겹쳐 계속 기다리면 대기 안내에 실제로 막는 계획을 다시 적음(퀀트 #714)", async () => {
+  // 재발 방지: 12-23 퀀트 #714 안내가 '#710이 끝나면 시작' 그대로였는데 #710이 끝난 뒤 실제로는 경로가 겹치는 #693을 기다렸다.
+  await withSwitches({ ORCH_AUTO: "on" }, async () => {
+    closeOthers();
+    const a = db.newIssue(pathPlan([["src/a"]]));
+    await goIssue(a);
+    const c = db.newIssue(pathPlan([["src/a/x.mjs"], ["src/b/y.mjs"]]));   // a와 겹쳐 기다림(b는 아직 없음)
+    await goIssue(c);
+    const waits = () => db.comments[c.number].filter((x) => /⏸ 자동 모드:/.test(x.body));
+    assert.equal(waits().length, 1);
+    assert.match(waits()[0].body, new RegExp(`#${a.number}(?!\\d)`));
+    const b = db.newIssue(pathPlan([["src/b"]]));                          // a와 안 겹쳐 같이 시작, c와는 겹침
+    await goIssue(b);
+    assert.equal(state(b.number)?.status, "implementing");
+    await fire("issues", { action: "labeled", label: { name: "orch:cancel" }, sender: { login: "o" }, issue: db.issues[a.number] });
+    assert.equal(state(c.number), null, "b와 겹쳐 계속 기다림");
+    assert.equal(waits().length, 2, "막는 계획이 바뀌어 안내를 한 번 더");
+    assert.match(waits()[1].body, new RegExp(`#${a.number}은 끝났지만 진행 중인 계획 #${b.number}과`));
+    assert.doesNotMatch(waits()[1].body, /#null|undefined/);
+  });
+  // 순수 판단: 끝난 계획을 적은 안내가 아니면·막는 계획이 이미 적혀 있으면 다시 쓰지 않음
+  const W = (t) => ({ body: `<!-- orch:log -->\n${t}` });
+  assert.equal(C.needsStillWaitingNote([W("⏸ 자동 모드: 진행 중인 계획 #710이 끝나면 시작합니다")], 710, [693]), true);
+  assert.equal(C.needsStillWaitingNote([W("⏸ 자동 모드: 진행 중인 계획 #710, #693이 끝나면 시작합니다")], 710, [693]), false, "이미 적힘");
+  assert.equal(C.needsStillWaitingNote([W("⏸ 자동 모드: 진행 중인 계획 #7100이 끝나면 시작합니다")], 710, [693]), false, "번호 앞부분만 같으면 아님");
+  assert.equal(C.needsStillWaitingNote([W("▶️ 시작합니다")], 710, [693]), false, "대기 안내 없음");
+  assert.equal(C.needsStillWaitingNote([], 710, [693]), false);
+  assert.equal(C.needsStillWaitingNote(null, 710, [693]), false);
+});

@@ -961,10 +961,10 @@ async function blockingRuns(plan, exclude, started = []) {
   // 2.195.0 [시간]: 화면 사진 확인(orch:screen-ok)만 기다리는 run은 AI를 쓰지 않으니 동시 실행 상한에서 뺀다(경로 겹침은 그대로 본다).
   // 퀀트 계획 10개가 마지막에 사진 확인을 중간 19분·길게는 223분 기다리는 동안 상한 2자리 중 하나를 잡고 있어 다음 계획이 줄 섰다.
   const counted = others.filter((o) => !C.waitingScreenOnly(o.run?.state)).map((o) => o.n);
-  if (counted.length + 1 > C.parallelCap(env)) return { block: busy, alongside: [] };
-  for (const o of others) {
-    if (!o.run?.plan || !C.plansDisjoint(plan, o.run.plan)) return { block: busy, alongside: [] };
-  }
+  // 2.195.0 [버그]: 막는 계획만 적는다(전에는 진행 중인 계획 모두) — 경로가 겹치는 계획(못 읽으면 겹친다고 봄)이 먼저, 없으면 상한을 채운 계획.
+  const overlap = others.filter((o) => !o.run?.plan || !C.plansDisjoint(plan, o.run.plan)).map((o) => o.n);
+  if (overlap.length) return { block: overlap, alongside: [] };
+  if (counted.length + 1 > C.parallelCap(env)) return { block: counted, alongside: [] };
   return { block: [], alongside: busy };
 }
 
@@ -2130,9 +2130,17 @@ async function startWaiting(doneN) {
     const mock = isMockup(w.plan);
     if (!SW().auto) continue;
     const { block, alongside } = mock ? { block: [], alongside: [] } : await blockingRuns(w.plan, w.n, startedNow);
-    if (block.length) continue;
-    if (!mock) startedNow.push(w.n);
     const verb = ls ? "재개" : "시작";
+    if (block.length) {
+      // 2.195.0 [버그]: 기다리던 계획(doneN)이 끝났는데 다른 계획 때문에 계속 기다리면, 안내가 끝난 계획 번호에 머물지 않게 막는 계획을 다시 적는다
+      // (12-23 퀀트 #714: '#710이 끝나면 시작' 그대로인데 실제로는 경로가 겹치는 #693을 기다림).
+      if (doneN) {
+        const cs = await gh().all(`/issues/${w.n}/comments`).catch(() => null);
+        if (cs && C.needsStillWaitingNote(cs, doneN, block)) await comment(w.n, C.stillWaitingText(doneN, block, verb, C.parallelCap(env)));
+      }
+      continue;
+    }
+    if (!mock) startedNow.push(w.n);
     // 같이 시작·재개하는 안내는 start()의 시작·재개 문이 남긴다(두 번 쓰지 않게, 그 문이 다시 세어 다르게 판단하면 그쪽 글만 남음).
     if (!alongside.length) await comment(w.n, doneN ? `▶️ 진행 중이던 계획 #${doneN}이 끝나 ${verb}합니다.` : `▶️ 진행 중인 계획이 없어 ${verb}합니다.`);
     await start(w, OWNER);
