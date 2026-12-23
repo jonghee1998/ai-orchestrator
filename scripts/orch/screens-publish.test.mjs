@@ -448,3 +448,14 @@ test("2.211.0 [잘림] 픽셀 지문은 자르기 전 원본으로 — 잘린 �
   assert.equal(a.pixels, c.pixels);
   fs.rmSync(dir, { recursive: true, force: true });
 });
+
+test("2.211.0 [경계] main 묶음 정리: 기한이 딱 된 것·지난 것, 이상한 번호(아주 큰 값·음수·소수)와 번호가 어긋난 폴더는 남기지 않음", () => {
+  const now = Date.parse("2026-12-23T12:00:00Z"), DAY = 86400e3;
+  const e = (pr, dir, ageMs) => ({ pr, dir, sha: "a".repeat(40), publishedAt: new Date(now - ageMs).toISOString(), bytes: 1, files: 1 });
+  const add = e(0, "main/aaaaaaa", 0);
+  const entries = [e(0, "main/1111111", P.KEEP_DAYS * DAY - 1000), e(0, "main/2222222", P.KEEP_DAYS * DAY + 1000),
+    e(1e308, "main/3333333", 0), e(-1, "main/4444444", 0), e(0.5, "main/5555555", 0), e(3, "main/6666666", 0), e(0, "pr-3/7777777", 0)];
+  const plan = P.planPrune({ entries, add, dirs: entries.map((x) => x.dir), now });
+  assert.deepEqual(plan.keep.map((x) => x.dir).sort(), ["main/1111111", "main/aaaaaaa"]);
+  for (const x of entries.slice(1)) assert.ok(plan.drop.includes(x.dir), `${x.dir} 지움`);
+});
