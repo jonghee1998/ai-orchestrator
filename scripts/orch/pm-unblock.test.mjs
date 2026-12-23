@@ -162,6 +162,11 @@ test("2.194.0 [겹침] 이번 중단 뒤 사람·PM 세션이 이미 답했으�
   assert.equal(humanAnswer([{ user: OWN, body: "답" }], at), null);
   assert.equal(humanAnswer([decision], ""), null);
   assert.equal(humanAnswer([decision], at), "o");
+  // 날짜가 깨졌거나 아주 먼 날: 깨진 날짜는 답으로 치지 않고, 아주 먼 미래 시각도 숫자로 비교만 함(넘침 없음)
+  assert.equal(humanAnswer([{ user: OWN, body: "답", created_at: "not-a-date" }], at), null);
+  assert.equal(humanAnswer([decision], "not-a-date"), null);
+  assert.equal(humanAnswer([{ user: OWN, body: "답", created_at: "+275760-09-13T00:00:00.000Z" }], at), "o");
+  assert.equal(humanAnswer([decision], "+275760-09-13T00:00:00.000Z"), null);
   // 예전 계획(blockedAt 없이 updatedAt만)도 같은 규칙
   const old = { body: body({ status: "blocked", step: 1, reason: "r", updatedAt: at }) };
   assert.equal(decideUnblock({ issue: old, comments: [decision], owner: "o", auto: true, codex: true }).skip, true);
