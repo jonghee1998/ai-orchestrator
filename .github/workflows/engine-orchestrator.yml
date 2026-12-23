@@ -104,7 +104,7 @@ jobs:
           ORCH_PARALLEL: ${{ (env.ORCH_GATE_PARALLEL || vars.ORCH_PARALLEL) }}   # 2.23.0: 경로가 안 겹치는 스텝 동시 진행(2.23.3부터 기본 2, 1이면 끔, 최대 4)
 
   # 2.153.0: 화면 사진(폰 폭)을 이 저장소의 갈래 orch-screens에 올린다 — PM 작업 환경은 artifact(blob 주소)를 못 받지만 contents API는 읽는다.
-  # 'ci'가 끝나면 그 실행의 screens artifact(자료: PNG)만 받아 엔진 screens-publish.mjs가 고르고 올린다. PR 코드는 받지도 돌리지도 않는다.
+  # 'ci'가 끝나면 그 실행의 screens artifact(자료: PNG)만 받아 엔진 screens-publish.mjs가 고르고 올린다. PR 코드는 읽기만 하고(2.217.0: 사진에 나오는 파일 목록) 돌리지 않는다.
   # 권한: GITHUB_TOKEN은 읽기만(artifact 받기 actions: read, PR 찾기 pull-requests: read). 갈래 쓰기는 엔진이 원래 쓰는 BOT_PAT을 올리는 단계 하나에만.
   # 같은 저장소 PR만(포크 PR은 조건에서 뺌). 2.217.0: 기본 갈래(main) push CI의 사진도 main 묶음으로 올린다. 호출 파일(orchestrator.yml)이 이미 주는 권한 안이라 프로젝트마다 고칠 것 없음.
   # 동시 실행 그룹을 두지 않는다(그룹은 기다리는 실행 하나만 남겨 다른 PR 사진을 버림) — 겹치면 스크립트가 다시 받아 다시 올림(force-with-lease).

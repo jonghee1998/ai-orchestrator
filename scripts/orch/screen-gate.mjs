@@ -146,7 +146,7 @@ export function screenAskText({ sha, files, where, repo, photosSha = null, pr = 
  * 하나라도 아니면 { ok: false, why } — 그때는 지금처럼 사람에게 묻는다. 규칙(느슨하게 만들면 screen-gate.test가 실패):
  *  - 저장소가 쓰기로 했나: impact-map screensSameSkip가 false면 안 씀. 자료 경로(dataPaths)가 있는 저장소(퀀트처럼 CI 사진이 자료 없이
  *    '데이터 연결 중'으로 찍힘)는 screensSameSkip가 true일 때만.
- *  - 두 묶음 모두 있고, 사진이 1장 이상이며, 지문 없이 빠진 사진(skipped)이 없고, 다른 화면끼리 사진이 같지 않고(로그인으로 튕김), 사진 이름 모음이 똑같다(새 화면·없어진 화면 없음).
+ *  - 두 묶음 모두 있고, 사진이 1장 이상이며(비교는 찍은 PNG 전부 = shots, 갈래에 못 올린 것·넓은 폭도), 지문 없는 사진이 없고, 다른 화면끼리 사진이 같지 않고(로그인으로 튕김), 사진 이름 모음이 똑같다(새 화면·없어진 화면 없음).
  *  - 사진마다 픽셀 지문(pixels, 64자, 자르기 전 원본)이 양쪽에 있고 같다. 올릴 때 자른 길이(cropped)는 압축 크기에 따라 달라져 보지 않는다.
  *  - 바뀐 파일 중 impact-map screensSameNeedLook(사진에 안 나오는 화면 — 자료가 있어야 보이는 화면 등)에 든 것이 없다.
  *  - 바뀐 화면 파일(uiPaths)은 모두 찍힌 화면에 실제로 쓰이는 것이어야 한다(head.covers, screen-covers.mjs). css·설정·layout은 찍지 않은 화면에도
@@ -163,12 +163,11 @@ export function samePhotosVerdict({ head, base, headSha, baseSha, files = [], im
   if (!head || !base) return no(!head ? "고친 뒤 사진 묶음 없음" : "고치기 전(main) 사진 묶음 없음");
   // 폴더 이름은 커밋 앞 7자뿐이라, 묶음에 적힌 커밋 전체가 기대한 것과 같은지 본다
   if (!headSha || !baseSha || head.sha !== headSha || base.sha !== baseSha) return no("사진 묶음의 커밋이 다름");
-  const hf = Array.isArray(head.files) ? head.files : [], bf = Array.isArray(base.files) ? base.files : [];
-  if (!hf.length || !bf.length) return no("사진 0장");
-  // 크기 한도로 갈래에 못 올린 사진(skipped)도 지문이 있으면 비교한다. 지문 없이 빠진 것이 하나라도 있으면 묻는다.
+  // 비교는 shots(찍은 사진 전부)로 — 갈래에 못 올린 사진·넓은 폭 사진도 들어 있다. 없으면(옛 묶음·너무 많음) 묻는다.
   const ok = (x) => typeof x?.pixels === "string" && /^[0-9a-f]{64}$/.test(x.pixels);
-  const hs = [...hf, ...(head.skipped ?? [])], bs = [...bf, ...(base.skipped ?? [])];
-  if ([...(head.skipped ?? []), ...(base.skipped ?? [])].some((x) => !ok(x))) return no("빠진 사진이 있음");
+  if (!Array.isArray(head.shots) || !Array.isArray(base.shots)) return no("사진 비교 목록 없음");
+  const hs = head.shots, bs = base.shots;
+  if (!hs.length || !bs.length || !(head.files ?? []).length) return no("사진 0장");
   const names = (l) => l.map((f) => f?.name).filter((n) => typeof n === "string").sort();
   const hn = names(hs), bn = names(bs);
   if (hn.length !== hs.length || new Set(hn).size !== hn.length || hn.join("\n") !== bn.join("\n")) return no("사진 목록이 다름(새 화면·없어진 화면)");

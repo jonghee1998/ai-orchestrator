@@ -68,41 +68,69 @@ export function reachable(pages, files, read) {
 }
 
 const noComments = (t) => String(t ?? "").replace(/\/\*[^]*?\*\//g, " ");
-/** css 글자들에서 '좁은 화면이면 숨기는' 클래스 이름: @media (max-width…) 안의 display:none, 또는 보통은 none인데 @media (min-width…)에서 보이는 것. */
+const CLASS = /\.([\w-]+)/g;
+/** 폰 폭에서 걸리는 @media·@container인가(max-width·width<·not min-width), 넓은 화면에서만 걸리는가 */
+const isSmall = (at) => /max-width|width\s*<|\bnot\b[^{]*min-width/i.test(at);
+const isWide = (at) => !isSmall(at) && /min-width|width\s*>|[<]=?\s*width/i.test(at);
+/**
+ * css 글자들에서 '좁은 화면이면 숨기는' 이름: 클래스는 `x`, 태그만으로 고르면 `<aside`. 안에 쓴 @media(css nesting)와 @apply hidden도 본다.
+ * 클래스·태그로 이을 수 없는 숨김(`[data-x]`·`#id`)이 있으면 "*" — 어느 파일이 숨는지 모르니 부르는 쪽이 모두 묻는다.
+ */
 export function phoneHiddenClasses(cssTexts) {
   const small = new Set(), base = new Set(), wide = new Set();
+  const names = (sel) => sel.split(",").filter((x) => !x.includes("::")).flatMap((x) => {   // ::before 같은 가짜 요소만 숨기는 것은 뺌
+    const last = x.trim().replace(/::?[\w-]+(?:\([^)]*\))?/g, "").split(/[\s>+~]+/).pop() ?? "";
+    const c = [...last.matchAll(CLASS)].map((m) => m[1]);
+    if (c.length) return c;
+    const tag = /^[a-z][a-z0-9-]*/i.exec(last)?.[0];
+    return tag ? [`<${tag.toLowerCase()}`] : last === "&" || last === "" ? [] : ["*"];
+  });
+  const take = (decls, stack) => {
+    const own = [...stack].reverse().find((x) => !x.startsWith("@"));
+    if (!own) return;
+    const at = stack.filter((x) => /^@(?:media|container)/i.test(x)).join(" ");
+    const show = /(?:^|[;\s])display\s*:\s*([\w-]+)/i.exec(decls)?.[1]?.toLowerCase() ?? /(?:^|[;\s])visibility\s*:\s*([\w-]+)/i.exec(decls)?.[1]?.toLowerCase();
+    const apply = [...decls.matchAll(/@apply\s+([^;]+)/g)].flatMap((m) => m[1].trim().split(/\s+/));
+    const ns = names(own);
+    if (hidesTokens(apply)) for (const c of ns) small.add(c);
+    const off = show === "none" || show === "hidden" || apply.includes("hidden") || apply.includes("invisible");
+    if (off) { for (const c of ns) if (isSmall(at)) small.add(c); else if (!at) base.add(c); }
+    else if (show && isWide(at)) for (const c of ns) wide.add(c);
+  };
   for (const text of cssTexts ?? []) {
     const stack = [];
     let buf = "";
     for (const ch of noComments(text)) {
-      if (ch === "{") { stack.push(buf.trim()); buf = ""; continue; }
-      if (ch === "}") {
-        const sel = stack.pop() ?? "", show = /(?:^|[;\s])display\s*:\s*([\w-]+)/i.exec(buf)?.[1]?.toLowerCase();
-        buf = "";
-        if (!show || sel.startsWith("@")) continue;
-        const at = stack.filter((x) => /^@(?:media|container)/i.test(x)).join(" ");
-        const classes = sel.split(",").flatMap((x) => [...(x.trim().split(/[\s>+~]+/).pop() ?? "").matchAll(/\.([\w-]+)/g)].map((m) => m[1]));
-        for (const c of classes) {
-          if (show === "none") { if (/max-width|width\s*<|<=?\s*width/i.test(at)) small.add(c); else if (!at) base.add(c); }
-          else if (/min-width|width\s*>|>=?\s*width/i.test(at)) wide.add(c);
-        }
-        continue;
-      }
-      if (ch === ";" && !stack.length) { buf = ""; continue; }
-      buf += ch;
+      if (ch === "{") {   // 앞의 ';'까지는 바깥 규칙의 선언, 그 뒤가 새 선택자
+        const k = buf.lastIndexOf(";");
+        if (k >= 0) take(buf.slice(0, k), stack);
+        stack.push(buf.slice(k + 1).trim()); buf = "";
+      } else if (ch === "}") { take(buf, stack); stack.pop(); buf = ""; } else buf += ch;
     }
   }
   for (const c of base) if (wide.has(c)) small.add(c);
   return small;
 }
 
-/** 이 코드에 폰 폭에서 숨기는 부분이 있나: 위 클래스를 쓰거나, 같은 글자 묶음에 `hidden`과 `md:block` 꼴(또는 `max-md:hidden`)이 있음. */
+const SHOW_WIDE = /^(?:sm|md|lg|xl|2xl|min-\w+|min-\[[^\]]+\]|@\w+):!?(?:block|inline|flex|grid|contents|table|visible|not-sr-only)/;
+const HIDE_SMALL = /^(?:max-(?:\w+|\[[^\]]+\])|@max-\w+):!?(?:hidden|invisible|sr-only)$/;
+const hidesTokens = (t) => t.some((x) => HIDE_SMALL.test(x)) || (t.some((x) => /^!?(?:hidden|invisible|sr-only)$/.test(x)) && t.some((x) => SHOW_WIDE.test(x)));
+
+/**
+ * 이 코드에 폰 폭에서 숨기는 부분이 있나. 글자(따옴표·백틱) 안의 낱말을 파일 전체로 모아 본다 — 백틱 안 조건식이나 cn("hidden", "md:block")처럼
+ * 숨김과 넓은 화면 표시가 나뉘어 있어도 잡는다. 놓치는 것보다 더 묻는 쪽.
+ */
 export function hidesOnPhone(text, hidden = new Set()) {
-  for (const m of noComments(text).replace(/^\s*\/\/.*$/gm, "").matchAll(/"([^"\n]*)"|'([^'\n]*)'|`([^`]*)`/g)) {
-    const t = (m[1] ?? m[2] ?? m[3] ?? "").split(/\s+/);
-    if (t.some((x) => hidden.has(x) || /^max-(?:\w+|\[[^\]]+\]):!?hidden$/.test(x))) return true;
-    if (t.includes("hidden") && t.some((x) => /^(?:sm|md|lg|xl|2xl|min-\w+|min-\[[^\]]+\]):!?(?:block|inline|flex|grid|contents|table)/.test(x))) return true;
-  }
+  if (hidden.has("*")) return true;
+  const code = noComments(text).replace(/^\s*\/\/.*$/gm, "");
+  // 백틱의 ${…}는 안쪽 따옴표 글자만 본다(${label} 같은 변수 이름을 클래스로 세지 않게)
+  const inner = (x) => x.replace(/\$\{([^}]*)\}/g, (_, e) => ` ${[...e.matchAll(/"([^"]*)"|'([^']*)'/g)].map((q) => q[1] ?? q[2]).join(" ")} `);
+  const t = [...code.matchAll(/"([^"\n]*)"|'([^'\n]*)'|`([^`]*)`/g)].flatMap((m) => (m[1] ?? m[2] ?? inner(m[3] ?? "")).split(/\s+/)).filter(Boolean);
+  if (hidesTokens(t) || t.some((x) => hidden.has(x))) return true;
+  if ([...hidden].some((x) => x.startsWith("<") && new RegExp(`${esc(x)}[\\s/>]`).test(code))) return true;
+  // css 모듈: import s from "./x.module.css" → s.side · s["side"]
+  for (const m of code.matchAll(/import\s+(\w+)\s+from\s+["'][^"']+\.module\.(?:css|scss|sass|less)["']/g))
+    if ([...code.matchAll(new RegExp(`\\b${m[1]}\\.([\\w-]+)`, "g"))].some((x) => hidden.has(x[1]))) return true;
   return false;
 }
 

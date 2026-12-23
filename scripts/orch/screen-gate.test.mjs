@@ -297,7 +297,7 @@ test("2.217.0 samePhotosVerdict: 모든 화면·너비가 픽셀까지 같을 �
   const px = (c) => c.repeat(64);
   const HS = "a1".repeat(20), BS = "b2".repeat(20);
   const COVERS = ["app/page.tsx", "app/start/StartSurvey.tsx", "components/AiSheet.tsx"];
-  const shots = (list, extra = {}) => ({ sha: HS, covers: COVERS, files: list.map(([name, route, pixels, cropped]) => ({ name, route, pixels, ...(cropped ? { cropped } : {}) })), skipped: [], ...extra });
+  const shots = (list, extra = {}) => ({ sha: HS, covers: COVERS, files: list.map(([name, route]) => ({ name, route })), shots: list.map(([name, , pixels]) => ({ name, pixels })), skipped: [], ...extra });
   const same = [["home-390.png", "home", px("a")], ["home-webkit-360.png", "home", px("b")], ["start-390.png", "start", px("c")]];
   const UI = { uiPaths: ["app/**/*.tsx", "app/**/*.css", "components/**"] };
   const ch = (filename, patch = "@@ -1 +1 @@\n-  a\n+  b") => ({ filename, patch });
@@ -312,12 +312,17 @@ test("2.217.0 samePhotosVerdict: 모든 화면·너비가 픽셀까지 같을 �
   // 새 화면·없어진 화면·너비 하나 빠짐
   assert.equal(v(shots([...same, ["new-390.png", "new", px("e")]]), shots(same)).ok, false, "새 화면");
   assert.equal(v(shots(same.slice(0, 2)), shots(same)).ok, false, "없어진 화면");
-  // [실패] 빠진 사진(크기 한도 등)·지문 없음·지문 형식 아님·잘린 모양 다름
-  assert.equal(v(shots(same, { skipped: [{ name: "x-390.png", reason: "크기" }] }), shots(same)).ok, false, "뒤 묶음에 빠진 사진");
-  assert.equal(v(shots(same), shots(same, { skipped: [{ name: "x-390.png", reason: "크기" }] })).ok, false, "앞 묶음에 빠진 사진");
+  // [실패] 비교 목록 없음(옛 묶음·너무 많음)·지문 없음·지문 형식 아님
+  assert.equal(v(shots(same, { shots: undefined }), shots(same)).ok, false, "뒤 묶음에 비교 목록 없음");
+  assert.equal(v(shots(same), shots(same, { shots: null })).ok, false, "앞 묶음에 비교 목록 없음");
+  // 갈래에 올리지 않은 사진(넓은 폭·폭 없는 이름·한도로 빠짐)이 달라도 묻는다
+  for (const name of ["home-1280.png", "home-320.png", "switch-codex.png"]) {
+    const w = (c) => ({ shots: [...same.map(([n, , pixels]) => ({ name: n, pixels })), { name, pixels: px(c) }], skipped: [{ name, reason: "x" }] });
+    assert.equal(v(shots(same, w("e")), shots(same, w("e"))).count, 4, name);
+    assert.equal(v(shots(same, w("e")), shots(same, w("f"))).ok, false, name);
+  }
   assert.equal(v(shots(same.map(([n, r]) => [n, r, undefined])), shots(same.map(([n, r]) => [n, r, undefined]))).ok, false, "지문 없음끼리 같다고 보지 않음");
   assert.equal(v(shots(same.map(([n, r]) => [n, r, "x"])), shots(same.map(([n, r]) => [n, r, "x"]))).ok, false, "지문 형식 아님");
-  assert.equal(v(shots(same.map((s, i) => (i ? s : [...s, { rows: 10, height: 20 }]))), shots(same)).ok, true, "지문은 자르기 전 원본이라, 올릴 때 자른 길이만 다른 것은 같은 사진");
   // [겹침] 같은 이름이 두 번
   assert.equal(v(shots([...same, same[0]]), shots([...same, same[0]])).ok, false);
   // [경로] 자료 저장소(dataPaths)는 screensSameSkip true일 때만, screensSameSkip false면 안 씀, screensSameNeedLook에 든 파일을 바꾸면 물음
@@ -346,10 +351,6 @@ test("2.217.0 samePhotosVerdict: 모든 화면·너비가 픽셀까지 같을 �
   assert.equal(v(shots(bounced), shots(bounced)).ok, false);
   const twin = [["home-390.png", "home", px("a")], ["home-webkit-390.png", "home", px("a")]];
   assert.equal(v(shots(twin), shots(twin)).ok, true);
-  // 크기 한도로 못 올린 사진도 지문이 있으면 비교
-  const big = (c) => ({ skipped: [{ name: "notes-430.png", reason: "전체 크기 한도", pixels: px(c) }] });
-  assert.deepEqual(v(shots(same, big("e")), shots(same, big("e"))), { ok: true, why: "사진 4장이 모두 main과 같음", count: 4 });
-  assert.equal(v(shots(same, big("e")), shots(same, big("f"))).ok, false, "못 올린 사진이 다름");
   // 묶음에 적힌 커밋이 기대한 커밋과 다름(앞 7자만 같은 폴더)
   assert.equal(samePhotosVerdict({ head: shots(same), base: shots(same, { sha: BS.slice(0, 7) + "0".repeat(33) }), headSha: HS, baseSha: BS, files: [ch("app/page.tsx")], impact: UI }).ok, false);
   assert.equal(samePhotosVerdict({ head: shots(same), base: shots(same, { sha: BS }), files: [ch("app/page.tsx")], impact: UI }).ok, false, "기대한 커밋을 모름");

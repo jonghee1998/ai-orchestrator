@@ -4795,7 +4795,7 @@ test("2.217.0 [시간] 사진이 고치기 전 main과 픽셀까지 같으면 �
   const px = (c) => c.repeat(64);
   const mod = (filename) => ({ filename, status: "modified", patch: "@@ -1 +1 @@\n-a\n+b" });
   let changed = [mod("src/text.mjs")];
-  const idx = (pixels, sha) => ({ schema: 1, sha, covers: ["src/text.mjs", "src/a.tsx"], files: [["home-390.png", "home"], ["home-webkit-360.png", "home"]].map(([name, route], i) => ({ name, route, pixels: pixels[i] })), skipped: [] });
+  const idx = (pixels, sha) => ({ schema: 1, sha, covers: ["src/text.mjs", "src/a.tsx"], files: [["home-390.png", "home"], ["home-webkit-360.png", "home"]].map(([name, route]) => ({ name, route })), shots: ["home-390.png", "home-webkit-360.png"].map((name, i) => ({ name, pixels: pixels[i] })), skipped: [] });
   const go = async (tag) => {
     const issue = db.newIssue(plan(1));
     const n = issue.number;
@@ -4861,7 +4861,7 @@ test("2.217.0 [순서] 확인을 부탁한 뒤 사진이 늦게 올라와 같다
   db.screensRun = true;
   db.impactMap = { uiPaths: ["src/**"] };
   db.finalSha = null; db.compareCommits = null; db.shotIndex = {}; db.mergeBase = "ba5e".repeat(10);
-  const idx = (sha) => ({ schema: 1, sha, covers: ["src/text.mjs"], files: [{ name: "home-390.png", route: "home", pixels: "a".repeat(64) }], skipped: [] });
+  const idx = (sha) => ({ schema: 1, sha, covers: ["src/text.mjs"], files: [{ name: "home-390.png", route: "home" }], shots: [{ name: "home-390.png", pixels: "a".repeat(64) }], skipped: [] });
   try {
     const issue = db.newIssue(plan(1)), n = issue.number, s = "c6".repeat(20);
     await fire("issues", { action: "labeled", label: { name: "orch:go" }, sender: { login: "o" }, issue });
@@ -4908,7 +4908,7 @@ test("2.217.0 [순서] 고치기 전 사진은 있는데 이 PR 사진이 아직
   db.screensRun = true;
   db.impactMap = { uiPaths: ["src/**"] };
   db.finalSha = null; db.compareCommits = null; db.mergeBase = "ba5e".repeat(10);
-  const idx = (sha) => ({ schema: 1, sha, covers: ["src/text.mjs"], files: [{ name: "home-390.png", route: "home", pixels: "a".repeat(64) }], skipped: [] });
+  const idx = (sha) => ({ schema: 1, sha, covers: ["src/text.mjs"], files: [{ name: "home-390.png", route: "home" }], shots: [{ name: "home-390.png", pixels: "a".repeat(64) }], skipped: [] });
   db.shotIndex = { [`main/${db.mergeBase.slice(0, 7)}`]: idx(db.mergeBase) };
   const asks = (n) => db.comments[n].filter((c) => /화면 시안 확인 필요/.test(c.body)).length;
   try {

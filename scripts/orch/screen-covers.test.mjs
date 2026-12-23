@@ -57,7 +57,24 @@ test("2.217.0 폰에서 숨기는 부분이 든 파일은 뺌: css의 max-width 
     ".wide{display:none} @media (min-width: 900px){ .wide{ display:flex } } .gone{display:none} @media (width >= 900px){ .gone { color: red } }"];
   assert.deepEqual([...phoneHiddenClasses(css)].sort(), ["nav", "pill", "wide"]);
   assert.deepEqual([...phoneHiddenClasses(["@media (max-width:1px){.x{display:none", null, "}}}{"])], [], "깨진 css도 멈추지 않음");
+  // 안에 쓴 @media, 태그 선택자, @apply, not min-width, 이을 수 없는 선택자
+  const one = (t) => [...phoneHiddenClasses([t])].sort();
+  assert.deepEqual(one(".side { display:flex; @media (max-width: 900px) { display:none; } }"), ["side"]);
+  assert.deepEqual(one(".side { @media (max-width: 900px) { display:none; } }"), ["side"]);
+  assert.deepEqual(one("@media (max-width: 900px) { aside { display:none; } nav > ul:first-child { visibility: hidden } }"), ["<aside", "<ul"]);
+  assert.deepEqual(one(".side { @apply hidden md:block; }"), ["side"]);
+  assert.deepEqual(one(".side { @apply hidden; } @media (min-width:900px) { .side { display: block } }"), ["side"]);
+  assert.deepEqual(one("@media not all and (min-width: 900px) { .side { display:none; } }"), ["side"]);
+  assert.deepEqual(one("@media (max-width: 900px) { [data-x], #y { display:none; } }"), ["*"]);
+  assert.deepEqual(one("@media (min-width: 900px) { .tabs { display:none; } } .x::after { display: none }"), [], "넓은 화면에서만 숨김·늘 숨김은 해당 없음");
+  assert.deepEqual(one("@media (max-width: 900px) { summary::-webkit-details-marker { display:none; } }"), [], "가짜 요소");
+  assert.equal(hidesOnPhone("<a title={`${pill} x`}>", new Set(["pill"])), false, "변수 이름은 클래스가 아님");
+  assert.equal(hidesOnPhone("", new Set(["*"])), true);
+  assert.equal(hidesOnPhone("<aside>", new Set(["<aside"])), true); assert.equal(hidesOnPhone("<asides>", new Set(["<aside"])), false);
+  assert.equal(hidesOnPhone("import s from './a.module.css'; <a className={s.pill}>", new Set(["pill"])), true);
+  assert.equal(hidesOnPhone("const s = {}; s.pill;", new Set(["pill"])), false);
   const h = new Set(["pill"]);
+  for (const t of ['className={`p-2 ${open ? "hidden md:block" : ""}`}', 'className={`p-2 ${open ? "max-md:hidden" : ""}`}', 'className={`p-2 ${open ? "pill" : ""}`}', 'cn("hidden", "md:block")', 'cn("hidden", open && "md:block")', '<a className="invisible md:visible">', '<a className="sr-only lg:not-sr-only">']) assert.equal(hidesOnPhone(t, h), true, t);
   for (const t of ['<a className="pill big">', "const c = 'pill';", '<div className="hidden md:block">', "`hidden lg:flex`", '<i className="max-md:hidden">', '<i className="hidden min-[900px]:grid">']) assert.equal(hidesOnPhone(t, h), true, t);
   for (const t of ['<a className="pillow">', "// 'pill'", '<div className="md:block">', '<div className="hidden">', '<div className="md:hidden">', "", null]) assert.equal(hidesOnPhone(t, h), false, String(t));
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "cov-"));

@@ -5,13 +5,15 @@
 // 폭·브라우저가 빠지고, 로그가 잘리면 사진이 깨졌다.
 //
 // 어디서 도나: 엔진 본문 engine-orchestrator.yml의 `screens-publish` 잡 — 저장소 CI 'ci'가 끝나면(workflow_run) 그 실행의 screens artifact를
-//   받아 이 스크립트에 넘긴다. PR 코드는 받지도 돌리지도 않는다(artifact 속 PNG는 자료로만 다룸: 이름 규칙·PNG 머리글·크기 확인).
+//   받아 이 스크립트에 넘긴다. PR 코드는 읽기만 하고(2.217.0: 사진에 나오는 파일 목록 만들기, coversAt) 돌리지 않는다(artifact 속 PNG는 자료로만 다룸: 이름 규칙·PNG 머리글·크기 확인).
 //   GITHUB_TOKEN은 읽기만(artifact 받기). 갈래에 올리기(push)는 엔진이 원래 쓰는 BOT_PAT로, 이 단계에서만. 포크 PR은 잡 조건에서 뺌.
 //
 // 갈래 모양(이 갈래만의 기록 — main 기록과 섞이지 않는 부모 없는 커밋 하나, 올릴 때마다 새로 만들어 강제 갱신):
 //   manifest.json                         모든 묶음 목록 [{ pr, sha, dir, publishedAt, bytes, files }]
 //   pr-<번호>/<커밋 7자>/index.json        이 묶음의 목록(아래 buildIndex)
 //   pr-<번호>/<커밋 7자>/<사진>.png
+//   main/<커밋 7자>/index.json            2.217.0: main에 반영된 커밋의 비교 목록(shots — 찍은 사진 전부의 이름·픽셀 지문)만, 사진 파일 없음
+//   (PR 묶음의 index.json에도 shots와 covers — 찍힌 화면에 실제로 쓰이는 파일 목록 — 가 있다)
 //   README.md, vercel.json(배포 서비스가 이 갈래를 빌드하지 않게)
 // 정리: 올릴 때마다 14일 지난 묶음, 같은 PR의 오래된 묶음(최근 2개만), 갈래 전체 150MB 넘는 몫(오래된 것부터)을 뺀다.
 //
@@ -105,7 +107,7 @@ export function zeroIndexNeeded(entries) {
 }
 
 /** 묶음 index.json 내용(schema 1). fetch-screens.mjs가 읽는다. */
-export function buildIndex({ repo, pr, sha, runId = null, publishedAt, files, skipped = [] }) {
+export function buildIndex({ repo, pr, sha, runId = null, publishedAt, files, skipped = [], shots = null }) {
   const dir = shotDir(pr, sha);
   return {
     schema: 1,
@@ -115,8 +117,9 @@ export function buildIndex({ repo, pr, sha, runId = null, publishedAt, files, sk
     dir,
     runId: runId == null || runId === "" ? null : String(runId),
     publishedAt,
-    files: files.map((f) => ({ name: f.name, path: `${dir}/${f.name}`, browser: f.browser, width: f.width, route: f.route, bytes: f.bytes, ...(f.cropped ? { cropped: f.cropped } : {}), ...(typeof f.pixels === "string" && HEX64.test(f.pixels) ? { pixels: f.pixels } : {}) })),
-    skipped: skipped.slice(0, 100).map((x) => { const { pixels, ...rest } = x; return typeof pixels === "string" && HEX64.test(pixels) ? { ...rest, pixels } : rest; }),
+    files: files.map((f) => ({ name: f.name, path: `${dir}/${f.name}`, browser: f.browser, width: f.width, route: f.route, bytes: f.bytes, ...(f.cropped ? { cropped: f.cropped } : {}) })),
+    skipped: skipped.slice(0, 100),
+    ...(shots ? { shots } : {}),
   };
 }
 
@@ -185,11 +188,13 @@ export const withPixels = (e) => {
   return { ...e, pixels: d && !d.flat ? d.hash : null, ...(d?.flat ? { flat: true } : {}) };   // 빈 화면(한 색)은 지문 없이 — 비교하는 쪽이 묻는다
 };
 
-/** 2.217.0 크기·장 수 한도로 올리지 못한 사진도 비교는 지문만 있으면 된다 — 빠진 까닭 옆에 지문을 남긴다(허브 긴 패치노트 사진이 늘 빠져 비교를 못 하던 것). */
-export const withSkippedPixels = (skipped, entries) => skipped.map((x) => {
-  const e = /한도/.test(x.reason ?? "") ? entries.find((y) => y.name === x.name) : null;
-  return e?.pixels ? { ...x, pixels: e.pixels } : x;
-});
+/**
+ * 2.217.0 비교 목록: CI가 찍은 PNG를 하나도 빼지 않고 이름과 지문을 남긴다 — 갈래에 올리지 않는 것(넓은 폭·폭 없는 이름·크기나 장 수 한도로 빠진 것)도.
+ * 지문이 null이면(빈 화면·못 읽음) 비교하는 쪽이 묻는다. 너무 많으면(MAX_COMPARE) 말없이 자르지 않고 null = 비교 안 함(묻는다).
+ */
+export const MAX_COMPARE = 2000;
+export const compareList = (entries) => (entries.length > MAX_COMPARE ? null
+  : entries.map((e) => ({ name: String(e.name).slice(0, 200), pixels: HEX64.test(e.pixels ?? "") ? e.pixels : null })).sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0)));
 
 export function collect(dir, depth = 0) {
   const out = [];
@@ -370,7 +375,7 @@ async function main(argv) {
   const { files, skipped, total } = selectShots(entries);
   // 같은 이름이 두 폴더에 있으면 어느 쪽인지 모르니 둘 다 뺀다.
   const dup = new Set(entries.map((e) => e.name).filter((n, i, a) => a.indexOf(n) !== i));
-  const pick = files.filter((f) => !dup.has(f.name)).map((f) => ({ ...f, ...(({ file, pixels }) => ({ file, pixels }))(entries.find((e) => e.name === f.name)) }));
+  const pick = files.filter((f) => !dup.has(f.name)).map((f) => ({ ...f, ...(({ file }) => ({ file }))(entries.find((e) => e.name === f.name)) }));
   // 2.184.0 [버그] 사진은 찍혔는데 전부 빠지면(크기 한도 등) 전에는 묶음을 아예 안 올려, 확인 부탁 글이 '사진 올리는 중'으로 끝없이 남았다
   // (#873 검수 참고). 찍힌 사진이 있으면 0장 묶음(index.json만, 빠진 이유 포함)을 올려 '사진 실패(0장)'로 보이게 한다.
   if (!pick.length && !zeroIndexNeeded(entries)) {
@@ -382,7 +387,7 @@ async function main(argv) {
   const pr = onMain ? 0 : await resolvePr({ prText: process.env.SCREENS_PR, sha, repo, token: process.env.READ_TOKEN, api: process.env.GITHUB_API_URL || "https://api.github.com" });
   if (!onMain && !pr) { console.log(`::warning::화면 사진 올리기 건너뜀 — 커밋 ${sha.slice(0, 7)}의 열린 PR을 못 찾음`); return 0; }
   if (!process.env.BOT_PAT) { console.log("::warning::화면 사진 올리기 건너뜀 — BOT_PAT 없음(엔진 호출 파일이 BOT_PAT을 넘기는지 확인)"); return 0; }
-  const index = buildIndex({ repo, pr, sha, runId: process.env.SCREENS_RUN, publishedAt: new Date().toISOString(), files: pick, skipped: [...withSkippedPixels(skipped, entries.filter((e) => !dup.has(e.name))), ...[...dup].map((name) => ({ name, reason: "같은 이름이 여러 폴더에 있음" }))] });
+  const index = buildIndex({ repo, pr, sha, runId: process.env.SCREENS_RUN, publishedAt: new Date().toISOString(), files: pick, skipped: [...skipped, ...[...dup].map((name) => ({ name, reason: "같은 이름이 여러 폴더에 있음" }))], shots: compareList(entries) });
   // 2.217.0: 이 사진들에 실제로 나오는 파일 목록(고친 뒤 묶음에만) — 바뀐 화면이 사진에 없으면 같아도 묻는다. 실패하면 빈 목록(= 묻는다).
   if (!onMain) index.covers = coversAt({ remote: `https://github.com/${repo}.git`, token: process.env.BOT_PAT, sha, routes: pick.map((f) => f.route) });
   const r = publish({ remote: `https://github.com/${repo}.git`, token: process.env.BOT_PAT, files: onMain ? [] : pick, index });   // main은 지문만(사진까지 올리면 허브처럼 큰 저장소는 PR 사진을 밀어냄)
