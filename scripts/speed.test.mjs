@@ -156,7 +156,7 @@ test("2.90.3 확인 필요 반영(🟡 전체 N개 스텝 통과)도 스텝 끝�
 
 test("2.90.3 하루 한 번: KST 08시 전·오늘 기록 있으면 안 씀 (keeper가 3시간마다 건강검진을 부름)", async () => {
   const kst = (s) => Date.parse(s + "+09:00");
-  const mine = (iso) => ({ created_at: iso, body: `${SPEED_MARK}{} -->` });
+  const mine = (iso) => ({ user: { login: "github-actions[bot]", id: 41898282, type: "Bot" }, created_at: iso, body: `${SPEED_MARK}{} -->` });
   assert.equal(shouldPublish([], kst("2026-12-13T07:59:00")), false);
   assert.equal(shouldPublish([], kst("2026-12-13T08:29:00")), true);
   assert.equal(shouldPublish([mine("2026-12-12T23:29:00Z")], kst("2026-12-13T11:30:00")), false);
