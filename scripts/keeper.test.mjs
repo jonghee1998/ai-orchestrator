@@ -384,10 +384,13 @@ test("지킴이 겹침(2.146.2): 먼저 돌던 지킴이가 다른 코드면 물
   assert.match(src, /await yieldTo\(await othersRunning\(hub\), selfId, env\.KEEPER_AFTER, myBlob, codeOf\)/);
 });
 
-test("2.218.0 [경로·실패·빈 값] freshRegistry: 깨울 때마다 허브 main의 등록부를 읽고, 못 읽거나 깨졌거나 비었으면 앞 것을 씀", async () => {
+test("2.219.0 [경로·실패·빈 값] freshRegistry: 깨울 때마다 허브 main의 등록부를 읽고, 못 읽거나 깨졌거나 비었으면 앞 것을 씀", async () => {
   const last = { projects: [{ repo: "x/a" }] }, hub = (text) => ({ get: async (p) => { assert.match(p, /docs\/projects\.json\?ref=main$/); if (text instanceof Error) throw text; return text == null ? null : { content: Buffer.from(text).toString("base64") }; } });
   assert.deepEqual((await freshRegistry(hub(JSON.stringify({ projects: [{ repo: "x/a" }, { repo: "x/new" }] })), last)).projects.map((p) => p.repo), ["x/a", "x/new"], "새 프로젝트가 다음 깨우기부터");
-  for (const bad of [new Error("502"), null, "", "{", "[]", "{}", '{"projects":[]}']) assert.equal(await freshRegistry(hub(bad), last), last, String(bad));
+  const log = console.log, warned = []; console.log = (x) => warned.push(String(x));
+  const bads = [new Error("502"), null, "", "{", "[]", "{}", '{"projects":[]}', '{"projects":[{}]}', '{"projects":[null]}', '{"projects":{"a":1}}'];
+  try { for (const bad of bads) assert.equal(await freshRegistry(hub(bad), last), last, String(bad)); } finally { console.log = log; }
+  assert.equal(warned.filter((x) => /::warning::지킴이: 등록부/.test(x)).length, bads.length, "앞 것을 쓸 때마다 경고");
   const src = fs.readFileSync(new URL("./keeper.mjs", import.meta.url), "utf8"), loop = src.slice(src.indexOf("for (let n = 0; ; n++)"));
   assert.ok(loop.indexOf("freshRegistry(") < loop.indexOf("await tick("), "깨우기 전에 다시 읽음");
 });

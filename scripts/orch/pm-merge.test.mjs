@@ -467,12 +467,13 @@ test("2.199.0 [경로] 검수 FAIL 댓글에 '같은 PR에서 고치기' 안내�
   assert.ok(!C.claudeReviewComment({ sha: "a".repeat(40), verdict: "PASS", runUrl: "u" }).includes("**다음**"));
 });
 
-test("2.218.0 [실패·되풀이] mergeNow: GitHub이 거절하면 커밋마다 한 번만 PR에 적고, 그사이 새 커밋·일시 오류는 적지 않고 다음에 다시", async () => {
+test("2.219.0 [실패·되풀이] mergeNow: GitHub이 거절하면 커밋마다 한 번만 PR에 적고, 그사이 새 커밋·일시 오류는 적지 않고 다음에 다시", async () => {
   const { mergeNow, mergeRefusedMark } = await import("./pm-merge.mjs"), pr = { number: 7, title: "t", head: { sha: "a".repeat(40) } };
-  const run = async (status, comments = [], noteFails = false) => { const sent = []; const rw = { put: async () => { if (status) throw Object.assign(new Error("x"), { status }); }, post: async (p, b) => { if (noteFails) throw new Error("503"); sent.push(b.body); } }; return [await mergeNow(rw, pr, comments, "🏁 반영"), sent]; };
+  const run = async (status, comments = [], noteFails = false, live = { merged: false }) => { const sent = []; const rw = { get: async () => { if (!live) throw new Error("502"); return live; }, put: async () => { if (status) throw Object.assign(new Error(`PUT /x -> ${status}: {"message":"Required status check \\"test\\" is expected. @o <!-- x -->","documentation_url":"https://x"}`), { status }); }, post: async (p, b) => { if (noteFails) throw new Error("503"); sent.push(b.body); } }; return [await mergeNow(rw, pr, comments, "🏁 반영"), sent]; };
   const [ok, notes] = await run(0); assert.equal(ok, true); assert.match(notes[0], /🏁 반영/);
-  for (const st of [403, 405, 422]) { const [r, n] = await run(st); assert.equal(r, false); assert.equal(n.length, 1); assert.ok(n[0].startsWith(mergeRefusedMark(pr.head.sha))); }
+  for (const st of [403, 405, 422]) { const [r, n] = await run(st); assert.equal(r, false); assert.equal(n.length, 1); assert.ok(n[0].startsWith(mergeRefusedMark(pr.head.sha))); assert.ok(n[0].includes(`(${st} — Required status check test is expected. o -- x --)`), n[0]); }
   for (const st of [409, 500, 503]) assert.deepEqual(await run(st), [false, []], String(st));
   assert.deepEqual(await run(405, [{ body: mergeRefusedMark(pr.head.sha) }]), [false, []], "같은 커밋은 한 번"); assert.equal((await run(405, [{ body: mergeRefusedMark("b".repeat(40)) }]))[1].length, 1);
   assert.deepEqual(await run(0, [], true), [true, []], "합친 뒤 글만 실패하면 합친 것");
+  for (const st of [405, 502]) assert.deepEqual(await run(st, [], false, { merged: true }), [true, []], "실제로는 합쳐졌으면 거절이 아님"); assert.deepEqual(await run(405, [], false, null), [false, []], "다시 못 읽으면 적지 않음");
 });

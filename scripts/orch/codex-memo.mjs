@@ -30,7 +30,7 @@ export function memoFix(label, until, nowMs = Date.now()) {
   return now && Math.abs(Date.parse(now) - Date.parse(until)) < 60_000 ? null : C.codexLimitDesc(until);
 }
 
-/** 메모를 맞출 저장소: 허브·프로젝트·시험장(2.218.0 — 시험장만 이틀 이른 옛 시각을 갖고 있었다). */
+/** 메모를 맞출 저장소: 허브·프로젝트·시험장(2.219.0 — 시험장만 이틀 이른 옛 시각을 갖고 있었다). */
 export const memoRepos = (reg) => [...new Set([reg?.hub, ...(reg?.projects ?? []).map((p) => p.repo), reg?.engine?.canaryRepo].filter(Boolean))];
 
 /** 저장소마다 메모를 맞춘다. 한 곳이 실패해도 나머지는 계속(그 저장소는 예전처럼 스스로 부딪혀 알게 됨). */

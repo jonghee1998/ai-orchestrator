@@ -493,6 +493,7 @@ export function canaryRows(sandboxIssues, commitAt, canaryRuns) {
 }
 
 export function canaryLine(rows) {
+  if (!rows) return "- 엔진 승격: 읽지 못함";   // 2.219.0: '없음'과 구분
   if (!rows.length) return "- 엔진 승격: 이 기간에 시험한 엔진 없음";
   const q = (k) => `${f(quantile(rows.map((r) => r[k]), 0.5))} / ${f(Math.max(...rows.map((r) => r[k]).filter((x) => x != null)))}`;
   return `- 엔진 승격 ${rows.length}번 (중간값 / 가장 느림, 분): 허브 반영→시험 시작 ${q("toStart")}, 시험장 계획 ${q("test")}, 시험 끝→승격 ${q("toPromote")}, 전체 ${q("total")}`;
@@ -591,14 +592,14 @@ async function main() {
 
 export async function recordWindow({ env, gh, hubRepo, reg, repos, day, since, until }) {
   const plans = [], missed = [];
-  for (const r of repos) {
+  for (const r of repos.filter((x) => x !== reg.engine?.canaryRepo)) {   // 시험장 계획은 표에 넣지 않으므로 읽지 않는다(엔진 승격은 아래에서 따로)
     try { plans.push(...await collectRepo(gh, r, since, until)); }
     catch (e) { missed.push(r); console.log(`::warning::speed: ${r} 읽기 실패 (${e.status ?? e.message})`); }
   }
   const range = { since: new Date(since).toISOString().slice(0, 16), until: new Date(until).toISOString().slice(0, 16) };
   let canary = [];
-  if (reg.engine?.canaryRepo) { try { canary = await collectCanary(gh, hubRepo, reg.engine.canaryRepo, since, until); } catch (e) { console.log(`::warning::speed: 엔진 승격 읽기 실패 (${e.status ?? e.message})`); } }
-  const real = plans.filter((p) => p.repo !== reg.engine?.canaryRepo);
+  if (reg.engine?.canaryRepo) { try { canary = await collectCanary(gh, hubRepo, reg.engine.canaryRepo, since, until); } catch (e) { canary = null; console.log(`::warning::speed: 엔진 승격 읽기 실패 (${e.status ?? e.message})`); } }
+  const real = plans;
   const recs = [];
   let tokensOk = true;
   for (const r of [...repos.filter((x) => x !== reg.engine?.canaryRepo), hubRepo].filter((x, i, a) => a.indexOf(x) === i)) {

@@ -23,7 +23,7 @@ import { pathToFileURL } from "node:url";
 import { client } from "./orch/github.mjs";
 import { projectCaller } from "./engine-callers.mjs";
 import { envViolations } from "./orch/doc-sync.mjs";
-import { runState, blockedMinutes, labelNames, readState as runStateOf, HUMAN_BLOCK_KINDS, isWaitingRun, LABELS, waitingScreenOnly, pmWaiting } from "./orch/core.mjs";
+import { runState, blockedMinutes, labelNames, readState as runStateOf, HUMAN_BLOCK_KINDS, isWaitingRun, LABELS, waitingScreenOnly, pmWaiting, readSwitches } from "./orch/core.mjs";
 import { humanReason, MAX_AUTO_RESUMES } from "./orch/pm-unblock.mjs";
 import { SCREEN_OK, SCREEN_REVIEW } from "./orch/screen-gate.mjs";
 import { isoTime, kstDay, kstHour, kst, KST_DAY_START_HOUR } from "./orch/iso-time.mjs";
@@ -253,7 +253,7 @@ export function nextState(prev, level, kind, nowMs, keys = [], unknown = [], unk
   const told = kind === "red" ? true : level === "red" ? (prev?.level === "red" ? prev.told ?? true : (prev?.toldKeys ?? []).length > 0) : false;
   // toldKeys: 알린 이름 붙은 빨강 줄. 알리면 지금 것 전부, 아니면 앞에 알린 것 중 아직 남은 것(사라졌다 다시 생기면 새로 알림).
   // 읽기 실패한 저장소(unknown)의 앞 열쇠는 '모름'이라 사라진 것으로 치지 않고 남긴다 — 다음 점검이 같은 줄을 🆕로 다시 알리지 않게(#900 검수).
-  const keep = (k) => keys.includes(k) || unknown.some((r) => k.startsWith(`blocked:${r}#`) || k.startsWith(`alert:${r}:`) || k.startsWith(`screen:${r}#`) || k.startsWith(`mainci:${r}:`));
+  const keep = (k) => keys.includes(k) || unknown.some((r) => k.startsWith(`blocked:${r}#`) || k.startsWith(`alert:${r}:`) || k.startsWith(`screen:${r}#`) || k.startsWith(`mainci:${r}:`) || k === `codex-login:${r}`);
   const carried = (prev?.toldKeys ?? []).filter(keep);
   // 노랑·초록이어도 읽기 실패한 저장소의 앞 열쇠는 남긴다(#903 검수: 유일한 빨강이 읽기 실패로 노랑이 되면 비워져 다음 점검이 같은 멈춤을 다시 알림).
   const toldKeys = kind === "red" ? [...new Set([...keys, ...carried])] : carried;
@@ -288,7 +288,7 @@ export function reportBody(results, nowMs, state) {
     "", `**전체: ${ICON[lv]} ${lv === "green" ? "이상 없음" : lv === "yellow" ? "볼 것 있음" : "고칠 것 있음"}**`, "",
     "| 프로젝트 | 상태 | 내용 |", "|---|---|---|",
     ...results.map((r) => `| ${r.repo.split("/")[1]} | ${ICON[r.level]} | ${r.items.length ? r.items.map((i) => `${ICON[i.level]} ${i.text.replace(/\|/g, "／")}`).join("<br>") : "이상 없음"} |`),
-    "", `기준: 열린 알림 Issue·순찰이 24시간에 ${PATROL_PER_DAY * PATROL_LOW_RATIO}회 미만(단 일시정지 중이거나 최근 ${RECENT_H}시간 순찰이 ${RECENT_PER * PATROL_LOW_RATIO}회 이상이면 🟡)·지킴이 꺼짐·${WAIT_TELL_H}시간 넘게 사람 판단을 기다리는 계획(PM 자동 재개가 끝난 뒤)은 🔴(사람 몫이 분명한 멈춤 — PM의 '사람 판단 필요' 결론·PM 자동 재개 ${MAX_AUTO_RESUMES}번 다 씀·최종 PR 문제·지워진 통합 브랜치·계획 형식 문제 — 은 ${WAIT_TELL_H}시간을 기다리지 않고 바로 🔴, 이미 재개해 차례를 기다리는(orch:wait) 계획과 PM이 막 재개한 계획은 ${WAIT_TELL_H}시간 규칙, 같은 날 이미 알렸어도 멈춘 계획·열린 알림 줄이 새로 생기면 🆕로 다시 멘션), 그 뒤 다시 성공 못 한 실행 실패 3건 이상·권한에 막힌 호출 하루 ${DENIED_WARN}번 이상은 🟡, ℹ️는 참고만. 실행 실패는 그 뒤 같은 워크플로가 다시 성공하면(시작 실패는 어느 브랜치든, 그 밖은 같은 브랜치) 빼는데, 이 확인은 최근 실패 묶음부터 최대 ${FIX_CHECK_MAX}묶음까지만 하고 조회가 실패하거나 브랜치를 모르는 실패는 그대로 세어서, 이미 고친 실패가 남아 보일 수 있어요. 권한에 막힌 호출 수는 스텝 PR에 적힌 줄만 세요(엔진 2.95.1부터 줄에 총수가 적혀 다 세고, 이름을 못 적은 9종째부터는 '그 밖'으로 묶어요. 그 전 줄은 많은 순 8종까지만 적혀 실제보다 적을 수 있어요). 막힌 호출 조회는 하루 안에 갱신된 PR·댓글을 각각 최대 1000건까지만 읽어서, 그보다 많으면 일부가 빠질 수 있어요. 밤(23~08시 KST)엔 멘션하지 않고 아침 첫 점검이 알려요. 회복으로 치는 것은 실패보다 늦게(같은 시각 제외) 만들어진 같은 워크플로(·같은 브랜치)의 성공 실행이 조회 응답에 실제로 있을 때뿐이고, 개수만 있거나 응답이 깨졌으면 실패로 세어요.`,
+    "", `기준: 열린 알림 Issue·순찰이 24시간에 ${PATROL_PER_DAY * PATROL_LOW_RATIO}회 미만(단 일시정지 중이거나 최근 ${RECENT_H}시간 순찰이 ${RECENT_PER * PATROL_LOW_RATIO}회 이상이면 🟡)·지킴이 꺼짐·Codex 로그인이 풀림·${WAIT_TELL_H}시간 넘게 사람 판단을 기다리는 계획(PM 자동 재개가 끝난 뒤)은 🔴(사람 몫이 분명한 멈춤 — PM의 '사람 판단 필요' 결론·PM 자동 재개 ${MAX_AUTO_RESUMES}번 다 씀·최종 PR 문제·지워진 통합 브랜치·계획 형식 문제 — 은 ${WAIT_TELL_H}시간을 기다리지 않고 바로 🔴, 이미 재개해 차례를 기다리는(orch:wait) 계획과 PM이 막 재개한 계획은 ${WAIT_TELL_H}시간 규칙, 같은 날 이미 알렸어도 멈춘 계획·열린 알림 줄이 새로 생기면 🆕로 다시 멘션), 그 뒤 다시 성공 못 한 실행 실패 3건 이상·권한에 막힌 호출 하루 ${DENIED_WARN}번 이상은 🟡, ℹ️는 참고만. 실행 실패는 그 뒤 같은 워크플로가 다시 성공하면(시작 실패는 어느 브랜치든, 그 밖은 같은 브랜치) 빼는데, 이 확인은 최근 실패 묶음부터 최대 ${FIX_CHECK_MAX}묶음까지만 하고 조회가 실패하거나 브랜치를 모르는 실패는 그대로 세어서, 이미 고친 실패가 남아 보일 수 있어요. 권한에 막힌 호출 수는 스텝 PR에 적힌 줄만 세요(엔진 2.95.1부터 줄에 총수가 적혀 다 세고, 이름을 못 적은 9종째부터는 '그 밖'으로 묶어요. 그 전 줄은 많은 순 8종까지만 적혀 실제보다 적을 수 있어요). 막힌 호출 조회는 하루 안에 갱신된 PR·댓글을 각각 최대 1000건까지만 읽어서, 그보다 많으면 일부가 빠질 수 있어요. 밤(23~08시 KST)엔 멘션하지 않고 아침 첫 점검이 알려요. 회복으로 치는 것은 실패보다 늦게(같은 시각 제외) 만들어진 같은 워크플로(·같은 브랜치)의 성공 실행이 조회 응답에 실제로 있을 때뿐이고, 개수만 있거나 응답이 깨졌으면 실패로 세어요.`,
     "지난 24시간에 일시정지가 있었으면 그 시간은 빼고 순찰을 세어요. main의 마지막 자동 검사가 실패한 채면 🟡, 3시간이 넘으면 🔴.",
     "", mark(state),
   ];
@@ -598,17 +598,26 @@ export async function readPauses(gh, hubRepo, sinceIso) {
   catch (e) { console.log(`[health] 일시정지 기록 읽기 실패: ${e?.status ?? "오류"}`); return []; }
 }
 
-/** 2.218.0: 사용량 기록(orch:usage Issue)이 본 Codex 로그인 — true면 풀림, 못 읽으면 null. */
+/** 2.219.0: 사용량 기록(orch:usage Issue)이 본 Codex 로그인 — true면 풀림, 기록이 아직 없으면 false, 못 읽으면 null. */
 export async function readCodexLogin(gh, hubRepo) {
-  const list = await gh.get(`/repos/${hubRepo}/issues?labels=${encodeURIComponent("orch:usage")}&state=open&per_page=5`).catch(() => null);
-  const issue = (list ?? []).find((i) => !i.pull_request);
-  return issue ? readMarker(issue.body, "usage")?.codex?.needsLogin === true : null;
+  try {
+    const issue = ((await gh.get(`/repos/${hubRepo}/issues?labels=${encodeURIComponent("orch:usage")}&state=open&per_page=5`)) ?? []).find((i) => !i.pull_request);
+    return readMarker(issue?.body ?? "", "usage")?.codex?.needsLogin === true;
+  } catch (e) { console.log(`[health] 사용량 기록 읽기 실패: ${e?.status ?? e?.message}`); return null; }
 }
-/** Codex 로그인이 풀리면 검수마다 Codex를 먼저 불러 실패하는데 상황판에만 작게 나왔다. 사람만 할 수 있으므로 허브 줄에 빨강으로 넣어 주인을 부른다. */
+/**
+ * Codex 로그인이 풀리면 검수마다 Codex를 먼저 불러 실패하는데 상황판에만 작게 나왔다. 사람만 할 수 있으므로 허브 줄에 빨강으로 넣어 주인을 부른다.
+ * 못 읽었으면(null) 나은 것이 아니라 모르는 것 — 읽기 실패(노랑)로 적어 앞에 알린 열쇠를 남긴다(nextState의 unknown).
+ */
 export function addCodexLogin(results, needsLogin, hubRepo) {
   const hub = results.find((r) => r.repo === hubRepo);
-  if (!needsLogin || !hub) return results;
-  hub.items.push({ level: "red", key: "codex-login", text: `Codex 로그인이 풀림 — [codex-login](https://github.com/${hubRepo}/actions/workflows/codex-login.yml)을 Run workflow로 돌리고, 사용량 Issue에 올라오는 코드로 승인해 주세요(폰에서 됨)` });
+  if (needsLogin === false || !hub) return results;
+  if (needsLogin == null) {
+    hub.items.push({ level: "yellow", text: "Codex 로그인 상태(사용량 기록)를 못 읽음" });
+    hub.error ??= "사용량 기록 읽기 실패"; if (hub.level === "green") hub.level = "yellow";
+    return results;
+  }
+  hub.items.push({ level: "red", key: `codex-login:${hubRepo}`, text: `Codex 로그인이 풀림 — [codex-login](https://github.com/${hubRepo}/actions/workflows/codex-login.yml)을 Run workflow로 돌리고, 사용량 Issue에 올라오는 코드로 승인해 주세요(폰에서 됨)` });
   hub.level = "red";
   return results;
 }
@@ -628,7 +637,7 @@ async function main() {
   const spans = await readPauses(gh, hubRepo, new Date(now - 2 * DAY).toISOString());
   const results = [];
   for (const r of repos) results.push(await checkRepo(gh, r, now, { hub: r === hubRepo, paused, spans, callers: ownDrift ? callers : null, envDir: clones[r] ?? null }));
-  addCodexLogin(results, await readCodexLogin(gh, hubRepo), hubRepo);
+  if (readSwitches(env).codex) addCodexLogin(results, await readCodexLogin(gh, hubRepo), hubRepo);   // 일부러 끈 동안에는 Codex를 부르지 않으니 알리지 않는다
   for (const r of results) for (const i of r.items) console.log(`${i.level === "red" ? "::error::" : i.level === "yellow" ? "::warning::" : ""}${r.repo}: ${i.text}`);
   await publish(gh, hubRepo, results, now);
 }

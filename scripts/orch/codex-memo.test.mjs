@@ -109,7 +109,7 @@ test("2.206.0 [겹침] 다른 모델만의 한도가 찼을 때 메모와 상황
   assert.equal(codexStatus({ quota: null, nowMs: NOW }).limited, false);
 });
 
-test("2.218.0 [빈 값·겹침] memoRepos: 허브·프로젝트에 시험장도 넣고, 겹치거나 빈 것은 뺌", () => {
+test("2.219.0 [빈 값·겹침] memoRepos: 허브·프로젝트에 시험장도 넣고, 겹치거나 빈 것은 뺌", () => {
   assert.deepEqual(memoRepos({ hub: "o/h", projects: [{ repo: "o/h" }, { repo: "o/a" }, {}], engine: { canaryRepo: "o/s" } }), ["o/h", "o/a", "o/s"]);
   assert.deepEqual(memoRepos({ projects: [{ repo: "o/a" }] }), ["o/a"]); assert.deepEqual(memoRepos(null), []);
 });

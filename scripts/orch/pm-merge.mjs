@@ -497,15 +497,20 @@ async function run() {
   }
 }
 
+/** GitHub 응답의 이유 한 줄("… -> 405: {\"message\":\"…\"}"). 표식·멘션·링크로 읽히지 않게 글자만. */
+const refusedWhy = (e) => { const m = /"message":\s*"((?:[^"\\]|\\.){1,160})/.exec(String(e?.message ?? ""))?.[1]; return m ? ` — ${m.replace(/[^\p{L}\p{N} .,'-]/gu, " ").replace(/\s+/g, " ").trim()}` : ""; };
 export const mergeRefusedMark = (sha) => `<!-- orch-pm-merge-refused:v1 ${sha} -->`;
-/** 반영한다. 2.218.0: GitHub이 거절하면(보호 규칙·권한·합칠 수 없음) 커밋마다 한 번 PR에 적는다 — 전에는 실행 기록에만 남아 PR이 왜 안 합쳐지는지 아무도 몰랐다. */
+/** 반영한다. 2.219.0: GitHub이 거절하면(보호 규칙·권한·합칠 수 없음) 커밋마다 한 번 PR에 적는다 — 전에는 실행 기록에만 남아 PR이 왜 안 합쳐지는지 아무도 몰랐다. */
 export async function mergeNow(rw, pr, comments, note) {
   try {
     await rw.put(`/pulls/${pr.number}/merge`, { merge_method: "squash", sha: pr.head.sha, commit_title: `${pr.title} (#${pr.number})` });
   } catch (e) {
     console.log(`[pm-merge] #${pr.number} merge failed: ${e.status ?? e.message}`);
-    if (![403, 405, 422].includes(e.status) || !needsNote(comments, mergeRefusedMark(pr.head.sha))) return false;   // 409(그사이 새 커밋)·5xx는 다음 확인이 다시
-    await rw.post(`/issues/${pr.number}/comments`, { body: `${mergeRefusedMark(pr.head.sha)}\n${C.LOG_MARK}\n⚠️ 통과했지만 GitHub이 반영을 거절했어요(${e.status}). 다음 확인 때 다시 해요. 계속되면 main 보호 규칙이나 토큰 권한을 봐야 해요.` }).catch((e2) => console.log(`[pm-merge] #${pr.number} note failed: ${e2.status ?? e2.message}`));
+    // 첫 요청이 실제로는 합쳤는데 응답만 끊기면(5xx) 다시 보낸 요청이 거절된다. 사람이 그사이 합친 때도 같다 — PR을 다시 읽어 합쳐졌으면 거절이 아니다.
+    const live = await rw.get(`/pulls/${pr.number}`).catch(() => null);
+    if (live?.merged) return true;
+    if (!live || ![403, 405, 422].includes(e.status) || !needsNote(comments, mergeRefusedMark(pr.head.sha))) return false;   // 409(그사이 새 커밋)·5xx는 다음 확인이 다시
+    await rw.post(`/issues/${pr.number}/comments`, { body: `${mergeRefusedMark(pr.head.sha)}\n${C.LOG_MARK}\n⚠️ 통과했지만 GitHub이 반영을 거절했어요(${e.status}${refusedWhy(e)}). 다음 확인 때 다시 해요. 계속되면 main 보호 규칙이나 토큰 권한을 봐야 해요.` }).catch((e2) => console.log(`[pm-merge] #${pr.number} note failed: ${e2.status ?? e2.message}`));
     return false;
   }
   await rw.post(`/issues/${pr.number}/comments`, { body: `${C.LOG_MARK}\n${note}` }).catch((e) => console.log(`[pm-merge] #${pr.number} note failed: ${e.status ?? e.message}`));
