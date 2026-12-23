@@ -7077,12 +7077,12 @@ test("2.210.0 [실패] 기록 글 하나가 503이어도 멈춤 라벨·완료 �
 test("2.210.0 [순서·실패] 상태 저장 뒤 라벨을 못 쓴 채 끊긴 run은 순찰 G12가 10분 뒤 맞추고, 막 바뀐 것·남의 글·다시 연 계획은 그대로", () => withAuto(async () => {
   const mk = (status, names, extra = {}) => { const i = outagePlan(1, { labels: names.map((name) => ({ name })), updated_at: longAgo(), ...extra }); i.body = C.composeBody(i.body, C.parsePlan(i.body).plan, { v: 1, issue: i.number, status, step: 1, updatedAt: longAgo(), blockedAt: longAgo(), unblockAt: longAgo(), requestedAt: new Date().toISOString() }); return i.number; };
   const blocked = mk("blocked", ["orch:run"]), running = mk("awaiting_merge", []), done = mk("done", ["orch:run"]);
-  const fresh = mk("blocked", ["orch:run"], { updated_at: new Date().toISOString() }), stranger = mk("implementing", [], { user: { login: "x" } }), reopened = mk("done", ["orch:done"]), noTime = mk("blocked", ["orch:run"], { updated_at: "어제" });
+  const fresh = mk("blocked", ["orch:run"], { updated_at: new Date().toISOString() }), stranger = mk("implementing", [], { user: { login: "x" } }), reopened = mk("done", ["orch:done"]), noTime = mk("blocked", ["orch:run"], { updated_at: "어제" }), cancelled = mk("cancelled", ["orch:run"]);
   await fire("schedule", {});
   assert.deepEqual(labels(blocked), ["orch:blocked", "orch:run"]); assert.deepEqual(labels(running), ["orch:run"]);
   assert.equal(db.issues[done].state, "closed"); assert.deepEqual(labels(done), ["orch:done"]);
   assert.deepEqual(labels(fresh), ["orch:run"]); assert.deepEqual(labels(stranger), []); assert.deepEqual(labels(noTime), ["orch:run"]);
-  assert.equal(db.issues[reopened].state, "open", "다시 연 계획은 닫지 않음");
+  assert.equal(db.issues[reopened].state, "open", "다시 연 계획은 닫지 않음"); assert.deepEqual(labels(cancelled), [], "취소 뒤 남은 orch:run");
   const count = db.comments[blocked].length;
   await fire("schedule", {});
   assert.equal(db.comments[blocked].filter((c) => /G12/.test(c.body)).length, 1, "맞춘 뒤엔 되풀이하지 않음"); assert.ok(db.comments[blocked].length >= count);
@@ -7105,12 +7105,22 @@ test("2.210.0 [실패·되풀이] 시작이 저장 전에 실패하면 차례 �
   await assert.rejects(goOn(c), /503/); assert.deepEqual(labels(c.number), []); assert.match(db.comments[c.number].at(-1).body, /orch:go`를 다시 붙여/);
 }));
 
-test("2.210.0 [실패·겹침] 구현 시작 요청이 503이면 실제로 시작됐는지 보고 없을 때만 다시 보냄, 거절(422)이면 다시 안 보냄", () => withAuto(async () => {
-  const dispatch = /claude-work\.yml\/dispatches$/, tries = async (outage) => { closeAll(); const i = outagePlan(), before = db.dispatches.length; db.outage = { path: dispatch, ...outage }; const e = await goOn(i).then(() => null, (x) => x); return { i, e, sent: db.dispatches.length - before }; };
-  const once = await tries({ left: 1 }); assert.equal(once.e, null); assert.equal(once.sent, 1);
-  const landed = await tries({ left: 1, landed: (b) => { db.workRuns = [{ id: 1, status: "queued", display_title: `claude-work #${b.inputs.issue} implement step 1`, created_at: new Date().toISOString() }]; } });
-  assert.equal(landed.e, null); assert.equal(landed.sent, 0, "이미 시작된 실행이 있으면 또 보내지 않음");
-  const refused = await tries({ left: 1, status: 422 }); assert.match(refused.e.message, /422/); assert.equal(refused.sent, 0);
+test("2.210.0 [겹침·순서] 되돌리기는 다시 하면 될 실패만, 취소한 계획은 되살리지 않고, 한 계획의 실패가 뒤 계획을 막지 않음", () => withAuto(async () => {
+  const waiting = () => outagePlan(1, { labels: [{ name: "orch:wait" }] });
+  const a = waiting(), b = waiting(); db.outage = { path: /\/git\/refs$/, body: new RegExp(`refs/heads/orch/run-${a.number}\\b`), left: 99, status: 400 };
+  await fire("schedule", {});
+  assert.deepEqual(labels(a.number), [], "거절(4xx)은 되풀이하지 않음"); assert.equal(state(b.number)?.status, "implementing", "뒤 계획은 시작");
+  closeAll(); const c = waiting(); db.outage = { path: /\/git\/refs$/, body: /refs\/heads/, left: 99, landed: () => { db.issues[c.number].body = C.composeBody(c.body, C.parsePlan(c.body).plan, { v: 1, issue: c.number, status: "cancelled", step: 1, updatedAt: new Date().toISOString() }); } };
+  await fire("schedule", {}); assert.equal(state(c.number).status, "cancelled"); assert.deepEqual(labels(c.number), [], "그사이 취소됨");
+}));
+
+test("2.210.0 [실패] 구현 시작 요청이 503이면 그 자리에서 또 보내지 않고, 멈춤 이유 글은 다시 씀, 멈춤 라벨이 빠진 run도 PM 진단 전에 맞춤", () => withAuto(async () => {
+  const i = outagePlan(), n = i.number, before = db.dispatches.length; db.outage = { path: /claude-work\.yml\/dispatches$/, left: 1 };
+  await assert.rejects(goOn(i), /503/); assert.equal(db.dispatches.length, before); assert.equal(state(n).status, "implementing"); assert.deepEqual(labels(n), ["orch:run"], "시작은 저장됨 — 차례 기다림으로 되돌리지 않음");
+  db.outage = { path: /\/comments$/, body: /중단/, left: 3 }; await publish(n, "implement", 1, { WORK_RESULT: "failure", CHANGED: "false", BLOCKED: "사람 확인 필요" });
+  assert.equal(db.comments[n].filter((c) => /⛔ \*\*중단\*\*/.test(c.body)).length, 1, JSON.stringify(db.comments[n].map((c) => c.body.slice(0, 80))));
+  db.issues[n].labels = [{ name: "orch:run" }]; db.issues[n].body = C.composeBody(db.issues[n].body, C.parsePlan(db.issues[n].body).plan, { ...state(n), unblockAt: null });
+  await fire("schedule", {}); assert.deepEqual(labels(n), ["orch:blocked", "orch:run"]);
 }));
 
 test("2.210.0 [없음·경계] 시작되지 않은 구현·수정은 10분 뒤 순찰이 한 번 더 맡기고(R7), 줄 선 실행이 있으면 기다림", () => withAuto(async () => {
@@ -7123,5 +7133,14 @@ test("2.210.0 [없음·경계] 시작되지 않은 구현·수정은 10분 뒤 �
     db.workRuns = [{ id: 1, status: "completed", display_title: title, created_at: "2026-01-01T00:00:00Z" }];   // 예전 실행뿐
     await fire("schedule", {}); assert.equal(db.dispatches.length, before + 1); assert.equal(db.dispatches.at(-1).mode, mode);
     await fire("schedule", {}); assert.equal(db.dispatches.length, before + 1, "한 번만");
+  }
+  // 수정 실행이 있었으면(고친 커밋이 올라갔을 수 있음) 또 맡기지 않고, 목록을 읽는 사이 상태가 바뀌었어도 맡기지 않음
+  for (const race of [false, true]) {
+    closeAll(); const i = outagePlan(), n = i.number; await goOn(i); const put = (x) => { db.issues[n].body = C.composeBody(i.body, C.parsePlan(i.body).plan, { ...state(n), ...x }); };
+    put({ status: "fixing", retries: 1 }); rewind(n, TIMERS.workPushedMin + 1); const before = db.dispatches.length;
+    if (race) Object.defineProperty(db, "workRuns", { configurable: true, get: () => (put({ status: "reviewing", pr: null }), []), set: () => {} });
+    else db.workRuns = [{ id: 1, status: "completed", display_title: `claude-work #${n} fix step 1`, created_at: new Date(Date.now() - 5 * 60_000).toISOString() }];
+    try { await fire("schedule", {}); } finally { if (race) Object.defineProperty(db, "workRuns", { configurable: true, writable: true, value: [] }); }
+    assert.equal(db.dispatches.length, before, race ? "상태가 바뀜" : "끝난 수정 실행");
   }
 }));

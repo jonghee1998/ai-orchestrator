@@ -11,7 +11,7 @@ import * as C from "./core.mjs";
 const HUB = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..");
 const NOW = Date.parse("2026-12-11T12:00:00Z");
 /** G12 보기: 상태 표식이 있는 소유자(o)의 열린 계획 #7. */
-const marked = (status, labels, extra = {}) => ({ number: 7, state: "open", user: { login: "o" }, labels, updated_at: ago(TIMERS.labelRepairMin), body: C.stateMarker({ v: 1, issue: 7, status }), ...extra });
+const marked = (status, labels, extra = {}) => ({ number: 7, state: "open", user: { login: "o" }, labels, updated_at: ago(TIMERS.labelRepairMin), body: C.stateMarker({ v: 1, issue: 7, status, updatedAt: extra.saved ?? ago(TIMERS.labelRepairMin) }), ...extra });
 const ago = (min) => new Date(NOW - min * 60000).toISOString();
 const rules = (acts) => acts.map((a) => `${a.rule}:${a.act}`);
 const run = (st, facts, opts = {}) => rules(reconcile(st, facts, { nowMs: NOW, ...opts }));
@@ -50,16 +50,18 @@ const CASES = {
   R6: [() => assert.deepEqual(run({ status: "implementing", requestedAt: ago(TIMERS.workPushedMin + 1) }, { workBusy: false, workEnded: false }), ["R6:recoverPushed"]),
        () => {
          assert.deepEqual(run({ status: "implementing", requestedAt: ago(TIMERS.workPushedMin + 1) }, { workBusy: true }), [], "실행 중이면 기다림");
-         assert.deepEqual(run({ status: "fixing", requestedAt: ago(TIMERS.workPushedMin - 1) }, { workBusy: false }), []);
+         assert.deepEqual(run({ status: "fixing", requestedAt: ago(TIMERS.workPushedMin + 1) }, { workBusy: false }), [], "수정은 R8만");
        }],
-  R7: [() => assert.deepEqual(run({ status: "implementing", requestedAt: ago(TIMERS.workPushedMin + 1) }, { workBusy: false, workEnded: true }), ["R6:recoverPushed", "R7:redispatch"]) ?? assert.deepEqual(run({ status: "fixing", requestedAt: ago(TIMERS.workPushedMin + 1) }, { workBusy: false, workEnded: true }), ["R6:recoverPushed", "R7:redispatch"], "수정도(2.210.0)"),
+  R7: [() => assert.deepEqual(run({ status: "implementing", requestedAt: ago(TIMERS.workPushedMin + 1) }, { workBusy: false, workEnded: true }), ["R6:recoverPushed", "R7:redispatch"]) ?? assert.deepEqual(run({ status: "fixing", requestedAt: ago(TIMERS.workPushedMin + 1) }, { workBusy: false, workMissing: true }), ["R7:redispatch"], "시작 안 된 수정도(2.210.0)"),
        () => {
          const st = { status: "implementing", requestedAt: ago(TIMERS.workPushedMin + 1), redispatchedAt: ago(1) };
          assert.deepEqual(run(st, { workBusy: false, workEnded: true }), ["R6:recoverPushed"], "한 번만");
+         assert.deepEqual(run({ status: "fixing", requestedAt: ago(TIMERS.workPushedMin + 1) }, { workBusy: false, workEnded: true }), [], "끝난 수정은 고친 커밋이 있을 수 있음");
+         assert.deepEqual(needs({ status: "fixing" }, NOW), ["workBusy"], "맡긴 시각이 없으면 세지 않음");
          assert.deepEqual(needs(st, NOW), ["workBusy"], "다시 맡긴 뒤엔 끝난 실행을 읽지 않음");
        }],
   R8: [() => {
-         assert.deepEqual(run({ status: "fixing", requestedAt: ago(TIMERS.workIdleMin + 1) }, { workBusy: false }), ["R6:recoverPushed", "R8:block"]);
+         assert.deepEqual(run({ status: "fixing", requestedAt: ago(TIMERS.workIdleMin + 1) }, { workBusy: false }), ["R8:recoverPushed", "R8:block"]);
          assert.deepEqual(run({ status: "implementing", requestedAt: ago(TIMERS.workIdleMin + 1), redispatchedAt: ago(30) }, { workBusy: false }),
            ["R6:recoverPushed", "R8:block"], "회수는 한 번만 시도");
        },
@@ -555,7 +557,7 @@ test("2.210.0 [경계·빈 값·경로] labelRepair: 상태와 라벨이 10분�
   assert.deepEqual(fix("blocked", ["orch:run"]).add, ["orch:blocked"], "딱 10분도");
   for (const st of ["implementing", "fixing", "reviewing", "awaiting_merge", "finalizing", "rechecking"]) { assert.deepEqual(fix(st, []).add, ["orch:run"], st); assert.deepEqual(fix(st, ["orch:run", "orch:blocked"]).remove, ["orch:blocked"], st); }
   assert.equal(fix("done", ["orch:run", "orch:done"]).act, "finish");
-  assert.equal(fix("implementing", ["orch:run"]), null); assert.equal(fix("cancelled", ["orch:run"]), null); assert.equal(fix("done", ["orch:done"]), null, "다시 연 계획");
+  assert.equal(fix("implementing", ["orch:run"]), null); assert.deepEqual(fix("cancelled", ["orch:run"]).remove, ["orch:run", "orch:blocked"]); assert.equal(fix("cancelled", []), null); assert.equal(fix("reviewing", [], { saved: ago(TIMERS.labelRepairMaxMin + 1) }), null, "하루 넘게 라벨 없이 둔 run"); assert.equal(fix("reviewing", [], { saved: "어제" }), null); assert.equal(fix("done", ["orch:done"]), null, "다시 연 계획");
   for (const l of ["orch:go", "orch:wait", "orch:cancel"]) assert.equal(fix("blocked", [l]), null, l);
   for (const updated_at of [ago(TIMERS.labelRepairMin - 1), "", null, "어제", "2999-01-01T00:00:00Z"]) assert.equal(fix("blocked", ["orch:run"], { updated_at }), null, String(updated_at));
   assert.equal(fix("blocked", [], { user: { login: "x" } }), null, "남의 글"); assert.equal(fix("blocked", [], { state: "closed" }), null); assert.equal(fix("blocked", [], { pull_request: {} }), null);

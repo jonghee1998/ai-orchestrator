@@ -32,6 +32,7 @@ export const TIMERS = Object.freeze({
   planRunLookbackMin: 60, // G7(2.156.0): 그 실행을 찾을 때 계획이 마지막으로 바뀐 때보다 이만큼 앞부터 본다(이벤트 실행이 바뀐 시각보다 먼저 만들어질 수 있음)
   planQuickWindowMin: 1440, // G7(2.156.0): 빠른 다시 부르기 횟수를 세는 창(하루)
   missedGoMin: 10,        // G10(2.139.0): orch:go가 붙은 채 이만큼 그대로면 시작 이벤트를 놓친 것 — 순찰이 대신 시작
+  labelRepairMaxMin: 1440, // G12: 상태를 저장한 지 하루가 넘은 '도는 중' run에는 orch:run을 붙이지 않음(사람이 일부러 떼어 둔 것일 수 있음)
   labelRepairMin: 10,     // G12(2.210.0): Issue가 이만큼 그대로인데 상태와 라벨이 어긋나 있으면 라벨 쓰기가 빠진 것(막 바뀐 것은 이벤트 실행이 쓰는 중일 수 있음)
   outsideWindowMin: 1440, // G11(2.141.0): 엔진 밖 PR은 순찰마다 지난 하루를 본다(순찰이 몇 시간 빠져도 놓치지 않게)
   outsideCloseMin: 4320,  // G11(2.204.0): 적힌 PR이 모두 끝나고 3일 동안 새로 적힌 것이 없으면 알림을 닫음
@@ -58,9 +59,9 @@ export const RULES = Object.freeze([
   { id: "R3", status: "reviewing", when: `Codex 직접 검수 요청 뒤 ${TIMERS.codexSilentMin}분 결과 없음(커밋당 한 번)`, then: "Codex 검수 다시 요청" },
   { id: "R4", status: "reviewing", when: `검수 판정 없이 ${TIMERS.reviewIdleMin}분`, then: "중단" },
   { id: "R5", status: "implementing·fixing", when: "스위치·한도로 보류됨", then: "다시 맡기기(한도가 안 풀렸거나 꺼져 있으면 계속 보류)" },
-  { id: "R6", status: "implementing·fixing", when: `맡긴 지 ${TIMERS.workPushedMin}분, 실행 중인 작업 없음`, then: "브랜치에 올라온 작업이 있으면 회수" },
-  { id: "R7", status: "implementing·fixing", when: `R6에서 회수할 것이 없고 이번 요청의 실행이 결과 없이 끝났거나 아예 시작되지 않음(한 번)`, then: "한 번 더 맡기기" },
-  { id: "R8", status: "implementing·fixing", when: `맡긴 지 ${TIMERS.workIdleMin}분, 실행 중인 작업 없음`, then: "R6·R7로 안 되면 중단" },
+  { id: "R6", status: "implementing", when: `맡긴 지 ${TIMERS.workPushedMin}분, 실행 중인 작업 없음`, then: "브랜치에 올라온 작업이 있으면 회수" },
+  { id: "R7", status: "implementing·fixing", when: `R6에서 회수할 것이 없고 이번 요청의 실행이 결과 없이 끝남(구현) 또는 아예 시작되지 않음(구현·수정)(한 번)`, then: "한 번 더 맡기기" },
+  { id: "R8", status: "implementing·fixing", when: `맡긴 지 ${TIMERS.workIdleMin}분, 실행 중인 작업 없음`, then: "회수, 없으면 중단" },
   { id: "R9", status: "awaiting_merge", when: "자동 모드가 켜졌고 최종 PR이 열려 있음", then: "자동 반영 경로(finalizing)로" },
   { id: "R10", status: "finalizing·rechecking", when: "최종 PR이 열려 있음", then: "최종 PR 다시 판정" },
   { id: "R11", status: "awaiting_merge", when: `최종 PR이 main과 충돌(정리 결과 없이 ${TIMERS.finalSyncMin}분이면 Claude 정리 또는 중단)`, then: "main 합치기" },
@@ -80,7 +81,7 @@ export const RULES = Object.freeze([
   { id: "G8", status: "-", when: "열린 반복 알림(orch:alert)에 적힌 run이 모두 끝까지 통과(orch:done)(2.88.0)", then: "알림을 닫음(원인이 고쳐진 것 — 같은 이유로 또 멈추면 다시 열림)" },
   { id: "G10", status: "-", when: `순찰마다, 일시정지·주간 잠금이 아니면: 열린 [plan]에 소유자가 붙인 orch:go가 ${TIMERS.missedGoMin}분째 그대로(2.139.0)`, then: "시작 이벤트(라벨 붙임)를 처리할 실행이 엔진 내려받기 403 등으로 실패한 것 — 순찰이 대신 시작(자동 모드와 무관, 사람이 붙인 라벨도)" },
   { id: "G11", status: "-", when: "순찰마다, BOT_PAT이 있으면: 지난 하루 열렸거나 반영된 PR 중 갈래가 orch/도 아니고 orch:pm 라벨도 없는 것(봇 제외)(2.141.0)", then: "[엔진 밖 작업] Issue(orch:outside) 하나에 적고, 열린 것은 orch:pm을 붙여 pm-merge 규칙(재발 방지·CI·검수·화면 시안)을 따르게 함. 적힌 PR이 모두 끝나고 3일 동안 새로 없으면 닫음(2.204.0)" },
-  { id: "G12", status: "-", when: `순찰마다: 열린 계획의 상태와 라벨이 ${TIMERS.labelRepairMin}분째 어긋남(멈춤인데 orch:blocked 없음, 도는 중인데 orch:run 없음, 완료인데 orch:run이 남음)(2.210.0)`, then: "라벨을 상태에 맞추고, 완료면 닫기와 다음 계획까지 마저 함" },
+  { id: "G12", status: "-", when: `순찰마다: 열린 계획의 상태와 라벨이 ${TIMERS.labelRepairMin}분째 어긋남(멈춤인데 orch:blocked 없음, 도는 중인데 orch:run 없음, 완료·취소인데 orch:run이 남음)(2.210.0)`, then: "라벨을 상태에 맞추고, 완료면 닫기와 다음 계획까지 마저 함" },
   { id: "G9", status: "-", when: "순찰마다, BOT_PAT이 있으면: 끝난 계획(닫힘·orch:done)인데 본문 진행 표시가 '완료'가 아니거나(2.97.0) 진행 칸이 빈 채(2.98.4)", then: "본문 진행 표시를 '완료'로 맞추고 남은 진행·중단 라벨을 뗌(ai-teaching #190처럼 '중단'이 남아 상황판이 멈춘 계획으로 보이던 것)" },
 ]);
 
@@ -90,7 +91,7 @@ const FINAL = ["awaiting_merge", "finalizing", "rechecking"];
 /**
  * 이 run을 판단하려면 무엇을 읽어야 하나. main.mjs는 여기 적힌 것만 GitHub에서 읽는다.
  * review: 검수 중 PR 다시 판정(R1 — 판정 자체가 할 일), workBusy: 이 run의 구현 실행이 돌고 있나,
- * workEnded: 이번 요청의 실행이 모두 끝났거나 아예 없나(R7), finalPr: 최종 PR 상태.
+ * workEnded: 이번 요청의 실행이 모두 끝났나, workMissing: 아예 없나(R7), finalPr: 최종 PR 상태.
  */
 export function needs(st, nowMs = Date.now()) {
   if (!st) return [];
@@ -99,7 +100,7 @@ export function needs(st, nowMs = Date.now()) {
     const waited = minutesSince(st.requestedAt, nowMs);
     const out = [];
     if (waited > TIMERS.workPushedMin) out.push("workBusy");
-    if (waited > TIMERS.workPushedMin && !st.redispatchedAt) out.push("workEnded");
+    if (waited > TIMERS.workPushedMin && !st.redispatchedAt && Number.isFinite(Date.parse(st.requestedAt))) out.push("workEnded");   // 맡긴 시각을 모르면 셀 수 없음(R8만)
     return out;
   }
   if (FINAL.includes(st.status) && st.finalPr) return ["finalPr"];
@@ -109,7 +110,7 @@ export function needs(st, nowMs = Date.now()) {
 /**
  * 순찰이 이 run에 할 일. 차례로 실행하고, 앞 행동이 처리했다고(true) 하면 거기서 멈춘다.
  * facts.review: null(판정 불가) | { held, fallback, codexResult, head, url } — R1 판정 뒤 다시 읽은 상태(st)와 함께.
- * facts.workBusy·workEnded: boolean. facts.finalPr: null | { open, merged }.
+ * facts.workBusy·workEnded·workMissing: boolean. facts.finalPr: null | { open, merged }.
  * @returns {{rule: string, act: string, [k: string]: any}[]}
  */
 export function reconcile(st, facts = {}, { auto = false, unblockOpen = false, nowMs = Date.now() } = {}) {
@@ -147,11 +148,17 @@ export function reconcile(st, facts = {}, { auto = false, unblockOpen = false, n
     }
     const waited = minutesSince(st.requestedAt, nowMs);
     if (facts.workBusy) return acts;
-    if (waited > TIMERS.workPushedMin) {
+    let recovering = false;
+    if (st.status === "implementing" && waited > TIMERS.workPushedMin) {
       acts.push({ rule: "R6", act: "recoverPushed" });
-      if (!st.redispatchedAt && facts.workEnded) acts.push({ rule: "R7", act: "redispatch" });
+      recovering = true;
     }
-    if (waited > TIMERS.workIdleMin) acts.push({ rule: "R8", act: "block", kind: "work", reason: `Claude 작업이 ${Math.round(waited)}분째 결과가 없습니다.` });
+    // 2.210.0: 시작 요청이 실패해 실행이 아예 없으면(workMissing) 수정도 다시 맡긴다. 수정 실행이 있었으면 고친 커밋이 올라갔을 수 있어 또 맡기지 않는다
+    if (waited > TIMERS.workPushedMin && !st.redispatchedAt && (facts.workMissing || (facts.workEnded && st.status === "implementing"))) acts.push({ rule: "R7", act: "redispatch" });
+    if (waited > TIMERS.workIdleMin) {
+      if (!recovering) acts.push({ rule: "R8", act: "recoverPushed" });
+      acts.push({ rule: "R8", act: "block", kind: "work", reason: `Claude 작업이 ${Math.round(waited)}분째 결과가 없습니다.` });
+    }
     return acts;
   }
 
@@ -255,7 +262,8 @@ export function labelRepair(issue, owner, nowMs = Date.now()) {
   if (!issue.updated_at || !(minutesSince(issue.updated_at, nowMs) >= TIMERS.labelRepairMin)) return null;   // 읽을 수 없는 시각(NaN)이면 손대지 않는다
   if (st.status === "done") return has("orch:run") ? { act: "finish", why: "완료했는데 마무리가 안 됨" } : null;   // 다시 연 계획은 orch:run이 없다
   if (st.status === "blocked") return has("orch:blocked") ? null : { act: "labels", add: ["orch:blocked"], remove: [], why: "멈췄는데 orch:blocked가 없음" };
-  if (RUNNING.includes(st.status) && (!has("orch:run") || has("orch:blocked"))) return { act: "labels", add: ["orch:run"], remove: ["orch:blocked"], why: "도는 중인데 라벨이 안 맞음" };
+  if (st.status === "cancelled") return has("orch:run") || has("orch:blocked") ? { act: "labels", add: [], remove: ["orch:run", "orch:blocked"], why: "취소했는데 라벨이 남음" } : null;
+  if (RUNNING.includes(st.status) && (!has("orch:run") || has("orch:blocked")) && minutesSince(st.updatedAt, nowMs) <= TIMERS.labelRepairMaxMin) return { act: "labels", add: ["orch:run"], remove: ["orch:blocked"], why: "도는 중인데 라벨이 안 맞음" };
   return null;
 }
 
