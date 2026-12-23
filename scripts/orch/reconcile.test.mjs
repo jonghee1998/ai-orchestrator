@@ -464,6 +464,9 @@ test("2.241.0 G7: 한도로 끝난 감사·고치기는 풀릴 때까지 부르�
   // 하루가 넘으면 전처럼 닫음, 형식이 틀린 계획은 한도와 상관없이 전 규칙
   assert.equal(sp({ idle: TIMERS.planStaleMin, limit: at(600) })?.act, "close");
   assert.equal(sp({ idle: 200, hash: null, limit: at(-1) })?.act, "close");
+  // 아주 먼 시각(9999년)이면 하루 뒤 닫고, 아주 옛 시각(1970년)이면 바로 다시 부름
+  const far = { until: "9999-12-31T00:00:00.000Z" }, old = { until: "1970-01-01T00:00:00.000Z" };
+  assert.deepEqual([sp({ idle: 200, limit: far }), sp({ idle: TIMERS.planStaleMin, limit: far })?.act, sp({ idle: 16, limit: old })?.act], [null, "close", "revise"]);
   // 표시가 없거나 시각이 이상하면 전과 같음
   for (const limit of [null, undefined, {}, { until: "x" }]) { assert.equal(sp({ idle: 60, limit }), null); assert.equal(sp({ idle: 200, limit })?.act, "revise"); }
 });
