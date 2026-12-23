@@ -1,0 +1,17 @@
+{
+  "version": "2.213.0",
+  "date": "2026-12-23",
+  "engine": true,
+  "title": "계획 쓰는 AI가 헛돌지 않게: 빈손이면 한 번 더, 한도면 풀릴 때까지 쉬기 (엔진 2.213.0)",
+  "items": [
+    "감사에서 돌아온 계획을 고치던 AI가 결과를 하나도 안 쓰고 끝나면 한 번 더 불러요. 전에는 계획이 그대로 멈추고 20분쯤 뒤 버려져 처음부터 다시 썼어요. 12월 23일 퀀트 #728이 그랬어요.",
+    "Claude 사용량 한도로 다음 계획을 못 쓰면 실패로 세지 않고, 한도가 풀리는 시각에 바로 다시 써요. 계획을 고치다 한도에 걸려도 바로 버리지 않고 순찰이 다시 불러요(몇 번 불러도 안 풀리면 닫고 새로 써요). 전에는 한도 동안 계속 헛돌고, 풀린 뒤에도 최대 1시간을 더 쉬었어요.",
+    "Codex가 한도인 동안에는 계획 쓰기·고치기·원인 분석·멈춤 진단에서 Codex를 부르지 않아요. 전에는 12월 22일 밤부터 계획 쓰기 24번이 모두 불렀다가 실패했어요.",
+    "이미 해결된 옛 엔진 기록을 '고칠 실패'라고 계획 AI에게 알려 주던 것을 뺐고, 건강검진 알림이 그대로면 할 일 없는 저장소는 쉬어요.",
+    "재발 방지: 결과가 없을 때와 한도일 때를 실제로 돌려 보는 시험, 한도를 안 보고 Codex를 부르는 단계가 생기면 막는 검사를 넣었어요."
+  ],
+  "dev": "plan-revise.emptyRun(결과 글 없음 + 실행 기록 있음 + 한도 아님 + 첫 실행) → again(n, \"again\"). plan-next publish: claudeLimit → state.limitUntil(최대 24시간), gate가 그때까지 skip. codex-memo.codexOpen(스위치 + 로그인 열쇠 + 한도·로그인 메모) 한 곳 → plan-next·plan-revise·pm-unblock prepare의 codex 출력, main의 diagnose; yml은 그 출력을 봄(대신 쓰기 단계는 ORCH_CODEX_DEV도). failureIssueInfo에서 orch-canary 기록 제외, sourceKey는 health.reportBody가 표식에 적는 redNow를 plan-next.healthReds가 읽은 지문(이름 없는 빨강이 있거나 칸이 없으면 null). writerGate(…, codex): Claude가 꺼지고 Codex도 못 쓰면 건너뜀. plan-revise는 한도로 못 고치면 댓글 없이 끝나 순찰 G7이 다시 부름.",
+  "docs": [
+    "docs/ORCH_MANUAL.md"
+  ]
+}

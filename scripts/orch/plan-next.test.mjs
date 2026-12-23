@@ -2,7 +2,8 @@ import "./test-env.mjs";   // 2.186.0: node --test로 이 파일만 돌려도 �
 import test from "node:test";
 import assert from "node:assert/strict";
 import * as C from "./core.mjs";
-import { reasonClues, todoMarks, handoffRule, HANDOFF_MAX, HANDOFF_ARCHIVE, sourceKey, retryAt, failCoolMin, gate, parkedSection, parseNextPlan, humanBody, openTodos, humanSection, parseHumanDone, todoKey, BOT_TODO_RE, readNextState, codexPrompt, claudePrompt, PLAN_MARK, DEFAULT_DAILY_CAP, TITLE_MAX, shortTitle, openPrInfo, openPrSection, OPEN_PR_MAX, MINOR_ONLY_NONE, MINOR_REST_H, MINOR_RULE, CLASS_SWEEP_RULE, FAILURE_FIRST_RULE, FAILURE_LABELS, failureIssueInfo, failureSection } from "./plan-next.mjs";
+import { judgeRepo, reportBody } from "../health.mjs";
+import { healthReds, claudeLimit, reasonClues, todoMarks, handoffRule, HANDOFF_MAX, HANDOFF_ARCHIVE, sourceKey, retryAt, failCoolMin, gate, parkedSection, parseNextPlan, humanBody, openTodos, humanSection, parseHumanDone, todoKey, BOT_TODO_RE, readNextState, codexPrompt, claudePrompt, PLAN_MARK, DEFAULT_DAILY_CAP, TITLE_MAX, shortTitle, openPrInfo, openPrSection, OPEN_PR_MAX, MINOR_ONLY_NONE, MINOR_REST_H, MINOR_RULE, CLASS_SWEEP_RULE, FAILURE_FIRST_RULE, FAILURE_LABELS, failureIssueInfo, failureSection } from "./plan-next.mjs";
 
 const NOW = Date.parse("2026-11-25T03:00:00Z");   // 12:00 KST
 const iss = (n, o = {}) => ({ number: n, state: "open", title: "x", labels: [], body: "", created_at: "2026-11-20T00:00:00Z", author_association: "OWNER", ...o });
@@ -291,7 +292,7 @@ test("2.98.0 gate: 스위치를 넘기면 일시정지·Claude와 Codex 개발 �
   assert.equal(gate({ ...base, switches: sw() }).claude, true);
   assert.match(gate({ ...base, switches: sw({ ORCH_PAUSED: "on" }) }).reason, /일시정지/);
   const off = { ORCH_SONNET: "off", ORCH_OPUS: "off" };
-  assert.equal(gate({ ...base, switches: sw(off) }).claude, false, "Claude 모두 꺼짐 → Codex만");
+  assert.equal(gate({ ...base, switches: sw(off), codex: true }).claude, false, "Claude 모두 꺼짐 → Codex만");
   assert.equal(gate({ ...base, switches: sw({ ...off, ORCH_CODEX_DEV: "off" }) }).skip, true);
   assert.equal(gate(base).skip, false, "스위치 없이 부르면 예전과 같음");
 });
@@ -417,4 +418,37 @@ test("2.200.0 [토큰] 인수인계가 기준보다 길 때만 '끝난 줄 옮�
   assert.ok(rule.includes(HANDOFF_ARCHIVE) && /글자 그대로/.test(rule) && /사용자 결정·장애 원인/.test(rule) && /이 정리만을 위한 계획은 쓰지 않는다/.test(rule));
   assert.ok(claudePrompt({ repo: "o/r", facts: "f", handoff: "가".repeat(HANDOFF_MAX + 1) }).includes(rule));
   assert.doesNotMatch(claudePrompt({ repo: "o/r", facts: "f", handoff: "짧음" }), /긴 인수인계 정리/);
+});
+
+test("2.213.0 [경계·없음] Claude 한도로 못 쓴 계획은 풀리는 시각까지만 쉬고, 풀리면 바로 다시(실패로 세지 않음)", () => {
+  const at = (min) => new Date(NOW + min * 60_000).toISOString();
+  const run = (state) => gate({ auto: true, issues: [], mainSha: "a", nowMs: NOW, human: { body: humanBody("", { todos: [], state }) } });
+  assert.match(run({ none: false, at: at(-5), limitUntil: at(1) }).reason, /Claude 사용량 한도/);
+  for (const limitUntil of [at(0), at(-1), "모름", null]) assert.equal(run({ none: false, at: at(-5), limitUntil }).skip, false, String(limitUntil));
+  const off = { sonnet: false, opus: false, fable: false, codex: true, codexDev: true };
+  const limited = { auto: true, issues: [], mainSha: "a", nowMs: NOW, human: { body: humanBody("", { todos: [], state: { none: false, at: at(-5), limitUntil: at(60) } }) } };
+  assert.equal(gate({ ...limited, codex: true }).skip, false, "Codex가 대신 쓸 수 있으면 쉬지 않음");
+  const byCodex = gate({ ...limited, switches: off, codex: true }); assert.deepEqual([byCodex.skip, byCodex.claude], [false, false], "Claude를 꺼 Codex가 쓸 차례면 쉬지 않음");
+  assert.match(gate({ ...limited, human: null, switches: off, codex: false }).reason, /Codex도 지금 못 씀/, "Claude는 꺼지고 Codex는 한도면 쓸 AI가 없음 — 실패로 세지 않고 쉼");
+  const ended = (sec) => JSON.stringify([{ type: "rate_limit_event", rate_limit_info: { status: "rejected", resetsAt: sec } }, { type: "result", is_error: true, result: "limit" }]);
+  assert.equal(claudeLimit(ended(NOW / 1000 + 3600), NOW), at(60));
+  assert.equal(claudeLimit(ended(NOW / 1000 + 6 * 86400), NOW), at(24 * 60), "주간 한도여도 하루 안에 한 번은 다시 본다");
+  for (const t of ["", "깨진 글", ended(NOW / 1000 - 5), JSON.stringify([{ type: "result", subtype: "success" }])]) assert.equal(claudeLimit(t, NOW), null, t);
+});
+
+test("2.213.0 [없음·겹침] 늘 열린 카나리 기록은 고칠 실패로 알려 주지 않고, 건강검진은 빨강이 그대로면 쉬고 바뀌면 다시 본다", () => {
+  const canary = { number: 473, title: "엔진 카나리 기록", state: "open", labels: lab("orch:canary"), body: `기록\n\n<!-- orch-canary:v1 {"failed":["a1"],"passed":"p"} -->`, author_association: "OWNER" };
+  const stop = { ...canary, number: 9, title: "[canary] 승격 멈춤", body: "실패" };
+  assert.deepEqual(failureIssueInfo([canary, stop]).map((f) => f.number), [9], "중단 알림은 그대로 알림");
+  // 실제 건강검진 코드로 만든 본문: 알림 표식(toldKeys)이 옛것이어도 지금 빨강이 바뀌면 다시 본다
+  const al = (repo, n) => ({ title: `알림${n}`, url: `https://github.com/${repo}/issues/${n}` });
+  const jr = (repo, o = {}) => judgeRepo({ repo, patrol: 72, patrolRecent: 18, ...o });
+  const told = { level: "red", notifiedDay: "2026-12-23", told: true, toldKeys: ["alert:o/a:1", "alert:o/b:2"] };
+  const key = (results, at = NOW) => sourceKey([{ path: "PM_HANDOFF.md", sha: "h" }], [], [{ number: 653, author_association: "OWNER", title: "[health] 매일 건강검진", state: "open", labels: [], body: reportBody(results, at, told) }]);
+  const A = jr("o/a", { alerts: [al("o/a", 1)] }), B = jr("o/b", { alerts: [al("o/b", 2)] }), was = key([A, B]);
+  assert.ok(was); assert.equal(key([B, A], NOW + 3 * 3600_000), was, "순서·점검 시각만 바뀜");
+  assert.notEqual(key([jr("o/a", { error: "502" }), B, jr("o/c", { alerts: [al("o/c", 3)] })]), was, "못 읽은 저장소가 있는 사이 새 빨강");
+  assert.notEqual(key([jr("o/a"), B, jr("o/c", { alerts: [al("o/c", 3)] })]), was, "하나 낫고 하나 새로");
+  assert.equal(key([A, jr("o/b", { alerts: [al("o/b", 2)], patrol: 3, patrolRecent: 0 })]), null, "이름 없는 빨강이 섞이면 모름 — 쉬지 않음");
+  for (const body of ["", "**전체: 🔴**", '<!-- orch-health:v1 {"level":"red","toldKeys":["a"]} -->', '<!-- orch-health:v1 {"level":"red","redNow":{"keys":[],"loose":0}} -->', '<!-- orch-health:v1 {"level":"red","redNow":{"keys":["a"]}} -->']) assert.equal(healthReds(body), null, body);
 });

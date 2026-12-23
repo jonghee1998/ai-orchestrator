@@ -1,0 +1,20 @@
+{
+  "version": "2.217.0",
+  "date": "2026-12-23",
+  "engine": true,
+  "title": "고치기 전과 사진이 똑같으면 사진 확인 없이 넘어가기 (엔진 2.217.0)",
+  "items": [
+    "계기: 12-23 ai-teaching #330은 화면 파일을 바꿨지만 폰 사진 9장이 고치기 전 main 사진과 픽셀까지 같았는데, 사진 확인을 51분 기다렸어요. 사용자가 \"똑같으면 넘어가\"로 정했어요.",
+    "이제 계획의 마지막 단계에서 고치기 전(main)과 고친 뒤 사진을 비교해, 모든 화면·모든 너비에서 픽셀까지 같으면 확인 없이 반영하고 계획 Issue에 '사진이 고치기 전과 같아 확인 없이 넘어갑니다'를 남겨요. 사진 확인 라벨(orch:screen-ok)은 붙이지 않아요.",
+    "이럴 때는 지금처럼 확인을 부탁해요: 사진이 하나라도 다름, 앞 사진이 없음, 빠졌거나 비어 있는 사진이 있음, 서로 다른 화면의 사진이 같음(로그인으로 튕긴 경우), 새 화면이 생김, 바뀐 화면 파일이 찍힌 화면 어디에도 안 쓰임, 모든 화면에 걸리는 파일(css·layout·화면 설정)을 바꿈, 바뀐 줄에 넓은 화면·어두운 화면 전용 모양이 있음, 주소마다 다르게 보이는 부분을 바꿈, 화면 설정이나 바뀐 파일 목록을 다 못 읽음. 퀀트처럼 자료가 있어야 보이는 화면이 있는 저장소도 물어요.",
+    "비교는 CI가 찍은 사진 전부(넓은 화면 사진과, 너무 커서 갈래에 못 올린 사진도)를, 파일이 아니라 보이는 픽셀로 해요. 같은 화면도 찍을 때마다 파일 바이트는 달라서예요(#330 사진 9장 모두 파일은 다르고 픽셀은 같았어요). 길어서 윗부분만 남기는 사진도 자르기 전 원본으로 비교해요. 고치기 전 사진은 main에 반영될 때 CI가 찍은 것을 엔진이 픽셀 지문만 사진 갈래에 남겨요(사진 파일은 안 올려 자리를 거의 안 써요).",
+    "사진은 판정보다 조금 늦게 올라와요. 그래서 비교할 main 사진이 있으면 확인 부탁부터 보내지 않고 5분까지 기다리고, 사진이 올라오면 바로 다시 판정해요. 사진과 상관없이 물어야 하는 경우는 기다리지 않고 바로 부탁해요.",
+    "눌러야 나오는 모습(실패 안내·열린 창)이나 사진에 찍히지 않은 폭에서만 보이는 부분은 이 비교로는 알 수 없어요. 넘어갈 때 남기는 글에도 그렇게 적어요. 그런 부분이 있는 파일은 설정(screensSameNeedLook)에 적으면 늘 확인을 부탁해요.",
+    "그날 사진 대기 3개(269분) 중 이 규칙이면 넘어갔을 것은 #330 하나(52분)예요. 허브 #905는 사진이 실제로 달랐고, 퀀트 #710은 자료 저장소라 물어요.",
+    "재발 방지: 같음·한 점만 다름·앞 사진 없음·자료 저장소·새 화면·빠진 사진·사진에 안 나오는 화면·넓은 화면 전용 모양·커밋이 다른 묶음 시험, 픽셀 지문 시험, 사진에 나오는 파일 목록 시험(admin-users 사진을 /admin으로 세지 않음, 모아 내보내는 파일은 따라가지 않음), main 사진 묶음 시험."
+  ],
+  "dev": "png-pixels.pixelDigest(PNG 8비트 회색·RGB·회색+알파·RGBA 인터레이스 없음 → 필터 푼 픽셀 sha256, inflate maxOutputLength, 그 밖 null). screens-publish: shrinkLong 앞에서 지문 → index shots[{name, pixels}](찍은 PNG 전부, compareList·MAX_COMPARE), mainPush(SCREENS_EVENT push·기본 갈래) → pr 0 묶음 main/<sha7>/index.json만(사진 파일 없음), planPrune main KEEP_MAIN 30, PR 묶음에 index.covers(coversAt: 커밋을 얕게 받아 screen-covers.coversIn — photoPages 정확 일치·impact-map screensPhotoPages, importsOf·reachable), engine-orchestrator.yml screens-publish 잡이 기본 갈래 push ci도 받음. screen-gate.mustLook(사진 없이 정해지는 규칙, main.mjs가 기다리기 전에 먼저 봄)·samePhotosVerdict({head, base, headSha, baseSha, files:{filename,patch}, impact})/samePhotosText/samePhotosMark. main.mjs samePhotosPass(최종 PR 화면 확인 앞, compare merge_base → readShotIndex(0, base)) → 기록 댓글·state.screenSame·orch:screen-review 거둠. pixelDigest.flat(한 색) → 지문 없음, WIDE_ONLY·PER_PAGE·LOOK_CONFIG, state.screenWait + TIMERS.samePhotosWaitMin, engine-orchestrator screens-wake 잡(actions: write).",
+  "docs": [
+    "docs/ORCH_MANUAL.md"
+  ]
+}

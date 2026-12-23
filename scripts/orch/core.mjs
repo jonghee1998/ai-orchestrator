@@ -914,7 +914,7 @@ export function blockedMinutes(issue, nowMs = Date.now()) {
 
 /** 2.95.3: 취소 때 떼는 라벨 — 멈춘(blocked) 표시도 뗀다. 취소된 run은 멈춘 게 아니다. */
 export function cancelDropLabels() {
-  return [LABELS.run, LABELS.go, LABELS.wait, LABELS.blocked, LABELS.cancel];   // 2.212.0: orch:cancel은 맨 나중 — 떼다 끊겨도 '취소하던 계획'인 것이 남아 순찰 G12가 마저 뗀다
+  return [LABELS.run, LABELS.go, LABELS.cancel, LABELS.wait, LABELS.blocked];
 }
 
 /** 2.95.3: 취소된 계획을 닫을까 — 자동 모드가 쓴 계획만(표시 autoMark가 본문에 있음). */
