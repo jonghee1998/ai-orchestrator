@@ -117,7 +117,7 @@ export function mayWrite(a, b) {
   const g = glob.split("/"), s = other.split("/"), file = FILE_RE.test(other);
   const meet = (i, j) => {
     if (j === s.length) return i === g.length || !file || g.slice(i).every((t) => t === "**");   // 폴더면 그 안에 맞는 파일이 있을 수 있다
-    if (i === g.length) return false;
+    if (i === g.length) return !FILE_RE.test(glob);   // `src/*/`처럼 폴더를 가리키는 글롭이면 그 안의 것도
     if (g[i] === "**") return meet(i + 1, j) || meet(i, j + 1);
     return g[i].includes("**") || (globRe(g[i]).test(s[j]) && meet(i + 1, j + 1));
   };
