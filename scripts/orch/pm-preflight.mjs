@@ -20,7 +20,7 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 import { impactViolations, waivedFiles, ARCH_WAIVER_RE } from "./doc-sync.mjs";
 import { addedLinesByFile, wordingHits, wordingMessages, longDotChunks } from "./wording.mjs";
 import { isTestPath, isNodeTest } from "./test-files.mjs";
-import { changeErrors, isChangePath, CHANGES_DIR, PATCH_NOTES_FILE } from "./changes.mjs";
+import { changeErrors, cmpVersion, isChangePath, maxVersion, takenVersions, CHANGES_DIR, PATCH_NOTES_FILE } from "./changes.mjs";
 import { parseCases, checkCases, summaryNote, isCodeFile, diffCodeLines, stickySites, shapeSites, CASES_FILE, notOwnCode } from "./case-check.mjs";
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
@@ -67,6 +67,16 @@ export function buildTsTests(cwd, tests) {
   const at = (t) => path.posix.join(TS_BUILD_DIR, t.replace(/\.tsx?$/, ".js"));
   const has = (t) => fs.existsSync(path.join(cwd, at(t)));
   return { built: ts.filter(has).map(at), left: ts.filter((t) => !has(t)), error: null };
+}
+
+/**
+ * 2.198.0: 문서·코드에 새로 적은 '엔진 2.x.y'가 기록에 없는 새 번호면 그 번호들. 번호를 다시 받으며 한 곳을 안 고친 것(#914 검수: 매뉴얼에 없는 2.195.0).
+ * known: 지금 있는 번호 전부, own: 이번에 더한 기록 번호. 이미 쓴 가장 큰 번호보다 큰 것만 본다(옛 이야기에 적은 옛 번호는 그대로).
+ */
+export function strayVersions(lines, known, own) {
+  const set = new Set(known), before = maxVersion([...set].filter((v) => !(own ?? []).includes(v))) ?? "0.0.0";
+  const found = (lines ?? []).flatMap((l) => [...String(l).matchAll(/(?:엔진|상황판)\s*v?(\d+\.\d+\.\d+)(?![\d.])/g)].map((m) => m[1]));
+  return [...new Set(found)].filter((v) => cmpVersion(v, before) > 0 && !set.has(v)).sort(cmpVersion);
 }
 
 /** 변경 기록에서 화면에 보이는 줄만(dev·docs는 화면에 안 나옴). 다른 파일은 그대로. */
@@ -200,6 +210,9 @@ export function runPreflight({ cwd = process.cwd(), base = "origin/main", run = 
     const same = changed.filter((f) => isChangePath(f) && atHead(f) != null && atBase(f) != null && !gitHas(git, mb, f));
     for (const f of same) cr.errors.push(`${f}: 다른 PR이 먼저 이 번호를 씀 — \`node scripts/orch/changes.mjs next\`로 새 번호를 받아 파일 이름과 version을 바꾸기`);
     if (changed.includes(PATCH_NOTES_FILE) && /version:/.test(git("diff", "-U0", `${mb}...HEAD`, "--", PATCH_NOTES_FILE).split("\n").filter((l) => /^\+[^+]/.test(l)).join("\n"))) cr.errors.push(`${PATCH_NOTES_FILE}: 옛 패치노트에는 더 쓰지 않음 — ${CHANGES_DIR}/<번호>.json으로`);
+    const lines = Object.entries(addedLinesByFile(git("diff", "-U0", `${mb}...HEAD`, "--", "*.md", "*.mjs", "*.yml", "*.ts", "*.tsx"))).filter(([f]) => !isTestFile(f)).flatMap(([, l]) => l);
+    const stray = strayVersions(lines, takenVersions(cwd), cr.added.map((c) => c.version));
+    if (stray.length) cr.errors.push(`기록에 없는 새 번호를 적음: ${stray.join(", ")} — 이번 변경 번호(${cr.added.map((c) => c.version).join(", ") || "없음"})로 고치기`);
     if (cr.errors.length) fail(`변경 기록 ${cr.errors.length}건`, cr.errors.map((m) => `❌ ${m}`));
     else parts.push(cr.added.length ? `변경 기록 ${cr.added.map((c) => c.version).join(", ")}` : "변경 기록 없음");
   }

@@ -6,7 +6,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { execFileSync } from "node:child_process";
 import { cmpVersion, topPatchVersion } from "./changes.mjs";
-import { shownLines, testsReferencing, isTestFile, isNodeTest, preflightLine, hasPreflightLine, runPreflight, LINE_PREFIX, orchWorkFiles, TS_BUILD_DIR } from "./pm-preflight.mjs";
+import { shownLines, testsReferencing, isTestFile, isNodeTest, preflightLine, hasPreflightLine, runPreflight, LINE_PREFIX, orchWorkFiles, TS_BUILD_DIR, strayVersions } from "./pm-preflight.mjs";
 
 test("2.106.0 pm-preflight 버전 비교·패치노트 맨 위 버전", () => {
   assert.ok(cmpVersion("2.106.0", "2.104.11") > 0);
@@ -291,4 +291,12 @@ test("2.198.0 [실패·없음·경로] pm-preflight: 관련 .test.ts도 빌드�
     assert.match(r.line, /❌ 테스트 빌드/);
     assert.ok(r.details.some((d) => /sum\.ts.*TS2322/.test(d)), r.details.join("\n"));
   } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+});
+
+test("2.198.0 [겹침] strayVersions: 번호를 다시 받으며 안 고친 옛 새 번호를 잡고, 옛 번호·이번 번호·이미 있는 번호는 통과(#914 매뉴얼 2.195.0)", () => {
+  const known = ["2.193.0", "2.194.0", "2.196.0"], own = ["2.196.0"];
+  assert.deepEqual(strayVersions(["변경 기록(엔진 2.195.0)", "엔진 2.196.0부터", "엔진 2.90.2 때", "상황판 v2.201.1"], known, own), ["2.195.0", "2.201.1"]);
+  assert.deepEqual(strayVersions(["엔진 2.194.0", "node 22.19.0", "엔진 2.196.0.1", "2.300.0"], known, own), []);
+  for (const v of [null, undefined, []]) assert.deepEqual(strayVersions(v, known, own), []);
+  assert.deepEqual(strayVersions(["엔진 2.1.0"], [], []), ["2.1.0"]);
 });

@@ -9,9 +9,10 @@
     "새 엔진이 시험장을 통과하면 앞선 중단 알림을, 새 회고가 나오면 끝난 지난 회고를 자동으로 닫아요. 12월 18일 알림이 그 뒤 통과한 뒤에도 계속 열려 있었어요.",
     "합치기 전 검사가 화면 쪽 테스트도 직접 돌려요. 전에는 합친 뒤에야 실패가 드러나 기본 브랜치 검사가 13번 깨졌어요.",
     "기본 브랜치 검사가 실패한 채 3시간이 지나면 건강검진이 알려요. 12월 23일 ai-teaching은 8시간 넘게 아무도 몰랐어요.",
+    "개인정보 검사가 앞에 0을 채운 숫자나 시각을 카드번호로 잘못 막지 않아요. 진짜 카드번호는 끝자리 검산으로 그대로 잡아요.",
     "재발 방지: 잠들어 기다리는 단계가 회고에 다시 생기면 실패하는 시험, 실제 12월 16일과 22일 기록으로 거짓 경고가 없는지 보는 시험을 넣었어요."
   ],
-  "dev": "retro.yml에서 after 입력·sleep·자기 재호출 삭제(prepare 제한 360→20분), retro.plan에서 wake 삭제. 새 scripts/orch/pause-log.mjs(pauseSpans·activeMs·patrolLow, TIMERS.patrolJudgeMin)를 health.readPauses와 retro.loadPauses가 같이 씀. canary.closeStops(pass·pass-tree), retro.closeOldRetros(prepare). pm-preflight.buildTsTests(tsconfig.test.json, .orch/preflight-build). health.mainCiFailure(ci.yml push main, WAIT_TELL_H).",
+  "dev": "retro.yml에서 after 입력·sleep·자기 재호출 삭제(prepare 제한 360→20분), retro.plan에서 wake 삭제. 새 scripts/orch/pause-log.mjs(pauseSpans·activeMs·patrolLow, TIMERS.patrolJudgeMin)를 health.readPauses와 retro.loadPauses가 같이 씀. canary.closeStops(pass·pass-tree), retro.closeOldRetros(prepare). pm-preflight.buildTsTests(tsconfig.test.json, .orch/preflight-build). health.mainCiFailure(ci.yml push main, WAIT_TELL_H). pii-scan.looksLikeCard(붙여 쓴 16자리만 룬 검산). pm-preflight.strayVersions(기록에 없는 새 번호).",
   "docs": [
     "docs/ORCH_MANUAL.md",
     "docs/BOT_PAT.md"
