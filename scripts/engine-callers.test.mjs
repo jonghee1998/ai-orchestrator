@@ -197,6 +197,31 @@ test("토큰 기록(2.19.0, 개선 6번): Claude 실행 단계마다 바로 다�
   assert.ok(n >= 9, `Claude 실행 단계 ${n}개만 찾음`);
 });
 
+test("2.197.0 토큰 절약: Claude 단계마다 5분 보관·쓰는 도구 설명만·묶음 스킬 끔", () => {
+  const list = (s) => s.split(/,(?![^(]*\))/).map((t) => t.replace(/\(.*/, "")).map((t) => (t === "Task" ? "Agent" : t)).filter((t) => t !== "LS");
+  let n = 0;
+  for (const f of fs.readdirSync(path.join(HUB, ".github/workflows")).filter((x) => x.endsWith(".yml"))) {
+    const toolSets = new Set();
+    for (const blk of wf(f).split(/\n      - /).filter((s) => s.includes("uses: anthropics/claude-code-action"))) {
+      n++;
+      const name = `${f} "${/name: (.*)/.exec(blk)?.[1]}"`;
+      assert.match(blk, /\n        env:\n(?: {10}.*\n)* {10}CLAUDE_CODE_PROMPT_CACHE_TTL: 5m(?:\s|$)/, `${name}: 1시간 보관(저장 값 1.6배)으로 돌아감`);
+      assert.match(blk, /\n {10}CLAUDE_CODE_DISABLE_BUNDLED_SKILLS: '1'/, name);
+      const tools = /--tools "([\w,]+)"/.exec(blk)?.[1]?.split(",");
+      assert.ok(tools, `${name}: --tools 없음 — 안 쓰는 도구 설명(약 1만 2천 토큰)이 요청마다 붙음`);
+      // 허용한 도구가 목록에서 빠지면 AI가 그 도구를 아예 못 쓴다
+      const allowed = list(/--allowedTools "([^"]*)"/.exec(blk)[1]);
+      for (const t of allowed) assert.ok(tools.includes(t), `${name}: 허용한 ${t}이 --tools에 없음`);
+      // 허용 안 한 도구 설명은 붙이지 않는다. 예외: 구현 대화를 이어 가는 단계는 앞 대화와 같은 목록이라 Skill·Agent가 남는다
+      for (const t of tools) assert.ok(allowed.includes(t) || (tools.includes("Edit") && ["Skill", "Agent"].includes(t)), `${name}: 허용하지 않은 ${t} 설명이 붙음`);
+      if (/--resume|resume_args/.test(blk) || tools.includes("Edit")) toolSets.add(tools.join());
+    }
+    // 이어 가는 대화는 도구 목록까지 같아야 (5분 안이면) 앞 대화의 보관분을 다시 쓴다
+    assert.ok(toolSets.size <= 1, `${f}: 이어 가는 Claude 단계의 --tools가 서로 다름`);
+  }
+  assert.ok(n >= 14, `Claude 실행 단계 ${n}개만 찾음`);
+});
+
 test("도구 규칙(2.20.0, 개선 4번): 커밋 단계 위반 → 커밋 메시지·PR 본문·수정 댓글, 검수는 FAIL, 안 쓰던 에이전트는 다시 들어오지 않음", () => {
   const y = wf("engine-claude-work.yml");
   assert.match(y, /\n      tool_rules: \$\{\{ steps\.commit\.outputs\.tool_rules \}\}/, "work 잡이 위반 절을 내보내야 함");
@@ -263,4 +288,40 @@ test("2.104.0 재발 방지: 워크플로와 엔진 코드 어디에도 ORCH_WIN
   const orch = path.join(HUB, "scripts/orch");
   for (const f of fs.readdirSync(orch).filter((x) => x.endsWith(".mjs") && !x.endsWith(".test.mjs"))) if (fs.readFileSync(path.join(orch, f), "utf8").includes("ORCH_WINDOW")) hits.push(`scripts/orch/${f}`);
   assert.deepEqual(hits, [], `ORCH_WINDOW가 남은 파일: ${hits.join(", ")}`);
+});
+
+// 2.197.0 재발 방지(사용자 12-23 '막아줘'): plan-next만 Codex 사전 분석 뒤 풀린 로그인 파일(~/.codex/auth.json)을 남긴 채 Claude를 돌렸다.
+test("2.197.0 [보안] Claude 단계가 시작할 때 풀린 Codex 로그인 파일이 남아 있지 않다(모든 워크플로)", () => {
+  const openAtClaude = (yml) => {
+    const bad = [];
+    for (const job of yml.split(/\n  (?=[\w-]+:\n    )/)) {
+      let open = false;
+      for (const step of job.split(/\n      (?=- (?:name|uses|run|id):)/).slice(1)) {
+        const code = step.split("\n").filter((l) => !l.trim().startsWith("#")).join("\n");
+        if (/uses: anthropics\/claude-code-action@/.test(code) && open) bad.push(step.split("\n")[0].trim());
+        const put = code.lastIndexOf("-out ~/.codex/auth.json"), del = code.lastIndexOf("rm -rf ~/.codex");
+        const always = /\n        if: always\(\)/.test(code) || /trap '[^']*rm -rf ~\/\.codex/.test(code);
+        if (put >= 0) open = !(del > put || /trap '[^']*rm -rf ~\/\.codex/.test(code));
+        else if (del >= 0 && always) open = false;
+      }
+    }
+    return bad;
+  };
+  const dir = path.join(HUB, ".github/workflows");
+  let withLogin = 0;
+  for (const f of fs.readdirSync(dir).filter((x) => /\.ya?ml$/.test(x))) {
+    const y = fs.readFileSync(path.join(dir, f), "utf8");
+    if (y.includes("-out ~/.codex/auth.json") && y.includes("claude-code-action@")) withLogin++;
+    assert.deepEqual(openAtClaude(y), [], `${f}: Codex 로그인 파일을 지우기 전에 Claude가 돈다`);
+  }
+  assert.ok(withLogin >= 5, `로그인과 Claude가 같이 있는 워크플로 ${withLogin}개 — 검사가 못 읽고 있음`);
+  // 검사 자체: 지우는 단계를 빼면 잡는다
+  const next = fs.readFileSync(path.join(dir, "engine-plan-next.yml"), "utf8");
+  const gone = next.replace(/      - name: Put the Codex login away before Claude\n[\s\S]*?(?=\n      # ---- Claude PM writes)/, "");
+  assert.notEqual(gone, next);
+  assert.deepEqual(openAtClaude(gone), ["- name: Claude writes the next plan"]);
+  // 새로 고친 로그인은 지우기 전에 암호화해 두고, 뒤에서 저장까지 이어진다
+  const away = next.slice(next.indexOf("- name: Put the Codex login away"), next.indexOf("# ---- Claude PM writes"));
+  assert.ok(away.indexOf("openssl enc -aes-256-cbc") < away.indexOf('echo "changed=true"') && /trap 'rm -rf ~\/\.codex' EXIT/.test(away));
+  assert.equal(next.split("steps.putaway.outputs.changed == 'true' || steps.relogin.outputs.changed == 'true'").length - 1, 2);
 });

@@ -34,11 +34,24 @@ test("토큰 아티팩트 이름: tokens.mjs가 만든 이름을 speed가 그대
   const name = artifactName(s, { GITHUB_JOB: "work_main", GITHUB_RUN_ATTEMPT: "2" });
   assert.equal(name, "orch-tokens_step-impl_opus_120_5000_900000_40000_20_300_work_main_2");
   const r = parseTokenArtifact(name);
-  assert.deepEqual(r, { role: "step-impl", fam: "opus", input: 120, output: 5000, cacheRead: 900000, cacheWrite: 40000, turns: 20, seconds: 300, job: "work_main", attempt: 2 });
-  assert.equal(tokenCost(r), 0.48);
+  assert.deepEqual(r, { role: "step-impl", fam: "opus", input: 120, output: 5000, cacheRead: 900000, cacheWrite: 40000, cacheWrite1h: 40000, turns: 20, seconds: 300, job: "work_main", attempt: 2 });
+  assert.equal(tokenCost(r), 0.6, "옛 기록은 모두 1시간 보관(2.197.0)");
   assert.equal(parseTokenArtifact("screens-390"), null);
   assert.equal(parseTokenArtifact("orch-tokens_x_gpt_1_1_1_1_1_1_j_1"), null);
   assert.equal(artifactName(null), "");
+});
+
+test("2.197.0 캐시 쓰기 값: 5분·1시간 몫을 나눠 계산하고, 이름에 1시간 몫을 남김", () => {
+  const s = { role: "step-impl", models: ["claude-opus-5-6"], input: 0, output: 0, cacheRead: 0, cacheWrite: 100000, turns: 1, seconds: 1 };
+  const cost = (w) => tokenCost(parseTokenArtifact(artifactName({ ...s, ...(w == null ? {} : { cacheWrite1h: w }) }, { GITHUB_JOB: "work" })));
+  assert.equal(cost(0), 0.5, "5분 보관만");
+  assert.equal(cost(100000), 0.8, "1시간 보관만");
+  assert.equal(cost(40000), 0.62, "섞임");
+  assert.equal(cost(null), 0.8, "구분 없는 옛 기록은 1시간");
+  const r = parseTokenArtifact(artifactName({ ...s, cacheWrite1h: 0 }, { GITHUB_JOB: "work_a", GITHUB_RUN_ATTEMPT: "3" }));
+  assert.deepEqual([r.job, r.attempt, r.cacheWrite1h], ["work_a", 3, 0]);
+  assert.equal(parseTokenArtifact("orch-tokens_a_opus_1_1_1_5_1_1_j_1_w1h9").cacheWrite1h, 5, "전체보다 클 수 없음");
+  assert.equal(parseTokenArtifact("orch-tokens_a_opus_1_1_1_5_1_1_j_1_w1h"), null);
 });
 
 const rec = (o) => ({ repo: "o/Quant", role: "step-impl", fam: "opus", input: 0, output: 0, cacheRead: 0, cacheWrite: 0, turns: 1, seconds: 1, ...o });

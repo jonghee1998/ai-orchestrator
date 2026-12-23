@@ -19,9 +19,9 @@
 | `claude-review.yml` | 호출 파일 → `engine-claude-review.yml`에 넘김 | 엔진 본문과 같음 |
 | `claude-work.yml` | 호출 파일 → `engine-claude-work.yml`에 넘김 | 엔진 본문과 같음 |
 | `engine-claude-review.yml` | Codex 검수 앞뒤 Codex 잠금 ref(`refs/orch-lock/codex`, `codex-lock.mjs`) 잡기·풀기, 묵은 잠금 회수 전 주인 실행 조회(`/actions/runs/{id}`). 순찰 디스패치는 워크플로 토큰 | Contents 읽기·쓰기, Actions 읽기 |
-| `engine-claude-work.yml` | 소유자 토큰으로 checkout·push(CI·Codex 검수가 붙게), `main.mjs prepare/commit/publish`(작업 브랜치 ref, PR 만들기·고치기, Issue 댓글·라벨), Claude 액션의 `github_token`, Codex 잠금 | Contents·Issues·Pull requests 읽기·쓰기, Actions 읽기(잠금) |
+| `engine-claude-work.yml` | 소유자 토큰으로 checkout·push(CI·Codex 검수가 붙게), `main.mjs prepare/commit/publish`(작업 브랜치 ref, PR 만들기·고치기, Issue 댓글·라벨), Claude 액션의 `github_token`, Codex 잠금. 2.196.0: 사람 몫 중단이면 허브 건강검진을 바로 부름(`tellHub`, 아래 `engine-pm-unblock.yml` 줄과 같은 허브 Contents 쓰기) | Contents·Issues·Pull requests 읽기·쓰기, Actions 읽기(잠금) |
 | `engine-final-sync.yml` | 소유자 토큰으로 PR 브랜치를 checkout해 main을 합치고 push(새 head에 CI가 돌게) | Contents 읽기·쓰기 |
-| `engine-orchestrator.yml` | 순찰 `main.mjs event`: 계획 Issue 상태 저장·라벨·댓글, run 잠금 ref(`refs/orch-lock/*`), 작업 브랜치 ref, PR 고치기·반영(merge). 순찰 G4(2.23.2): 자기 토큰의 쓰기 권한·만료 점검, 문제면 `orch:token` Issue. 디스패치는 `READ_TOKEN`(워크플로 토큰) | Contents·Issues·Pull requests 읽기·쓰기 |
+| `engine-orchestrator.yml` | 순찰 `main.mjs event`: 계획 Issue 상태 저장·라벨·댓글, run 잠금 ref(`refs/orch-lock/*`), 작업 브랜치 ref, PR 고치기·반영(merge). 순찰 G4(2.23.2): 자기 토큰의 쓰기 권한·만료 점검, 문제면 `orch:token` Issue. 디스패치는 `READ_TOKEN`(워크플로 토큰). 2.196.0: 사람 몫 중단이면 허브 건강검진을 바로 부름(`tellHub`, 아래 `engine-pm-unblock.yml` 줄과 같은 허브 Contents 쓰기) | Contents·Issues·Pull requests 읽기·쓰기 |
 | `engine-plan-next.yml` | `plan-next.mjs`: 소유자 이름으로 계획 Issue 열기·고치기, 라벨 만들기. Codex 잠금 | Contents 읽기·쓰기·Actions 읽기(잠금), Issues 읽기·쓰기 |
 | `engine-plan-review.yml` | 자동 모드에서 `orch:go` 라벨을 소유자로 붙이기(엔진은 소유자 라벨에만 시작). Codex 잠금 | Contents 읽기·쓰기·Actions 읽기(잠금), Issues 읽기·쓰기 |
 | `engine-plan-revise.yml` | `plan-revise.mjs`: 계획 Issue 본문 고치기·댓글·라벨. Codex 잠금 | Contents 읽기·쓰기·Actions 읽기(잠금), Issues 읽기·쓰기 |
@@ -54,7 +54,7 @@
 | 허브 BOT_PAT (계획 처리 호출) | `jonghee1998/orch-sandbox`(엔진 시험장, 카나리) | 읽기 | 읽기·쓰기 | 필요 없음 | 필요 없음 | 필요 없음 | `scripts/canary.mjs`의 `box` 클라이언트: `/issues` POST, `/issues/N/labels` POST·DELETE, `/issues/N` GET, `/contents/.github/workflows/orchestrator.yml` GET. 시험장 PR·push는 시험장 자체 토큰이 함 |
 | 허브 BOT_PAT (권한 점검 호출, 2.23.2) | `jonghee1998/orch-sandbox` | 읽기·쓰기 | 읽기·쓰기 | 읽기·쓰기 | 필요 없음 | 필요 없음 | 카나리 시작 전 `probeWrite(box)`: `/issues`·`/pulls`·`/git/refs`에 틀린 본문 POST(422 = 권한 있음). 하나라도 없으면 카나리를 시작하지 않고 기록 Issue에 알림. 그래서 카나리가 돌려면 이 행까지 필요 |
 | 프로젝트 BOT_PAT | 그 프로젝트 저장소 | 읽기·쓰기 | 읽기·쓰기 | 읽기·쓰기 | 읽기 | 미확인 | 호출 파일 → 엔진 본문(1절 `engine-*.yml` 행)과 같음. 순찰 G4 쓰기 점검. Actions 읽기는 Codex 잠금 회수용 |
-| 프로젝트 BOT_PAT (허브 호출, 2.193.0) | 허브(`jonghee1998/ai-orchestrator`) | 읽기·쓰기 | 필요 없음 | 필요 없음 | 필요 없음 | 필요 없음 | `pm-unblock.tellHub`: 허브 `POST /dispatches`(event_type `orch-health`)로 건강검진을 바로 부름. 없으면 즉시 알림만 빠지고 정기 점검이 알림 |
+| 프로젝트 BOT_PAT (허브 호출, 2.193.0) | 허브(`jonghee1998/ai-orchestrator`) | 읽기·쓰기 | 필요 없음 | 필요 없음 | 필요 없음 | 필요 없음 | `pm-unblock.tellHub`(PM 점검·`main.mjs block()`): 허브 `POST /dispatches`(event_type `orch-health`)로 건강검진을 바로 부름. 없으면 즉시 알림만 빠지고 정기 점검이 알림 |
 
 ### (나) 토큰 발급 때 고르는 권한 (Repository access에 넣은 모든 저장소에 공통 적용)
 

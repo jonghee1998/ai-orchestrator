@@ -23,6 +23,7 @@ export const TIMERS = Object.freeze({
   pmCodexWaitMin: 30,     // pm-merge: PM PR 새 커밋에 @codex review를 부른 뒤 답이 없으면 Claude 대체 검수 (2.22.0에 표로)
   pmCodexSilentMin: 10,   // pm-merge(2.119.0): Codex 앱이 이 PR에 글을 한 번도 안 남겼으면(PR 알림을 못 받음) 30분 대신 이만큼 뒤 Claude 대체 검수
   pmReviewRetryMin: 90,   // pm-merge: Claude 대체 검수를 요청했는데 판정이 없으면 다시 요청 (2.22.0에 표로)
+  replacedPrMin: 1440,   // 2.199.0 pm-merge: 합치지 않고 닫은 지 이만큼 안 지난 PM PR만 새 PR이 이어받은 것으로 볼 수 있음(본문에 적은 번호는 상관없음)
   repeatWindowMin: 1440,  // 반복 중단 알림(2.25.0): 이 시간 안에 같은 이유로 두 번 멈추면 orch:alert, 자동 새 계획 멈춤
   planIdleMin: 120,       // G7(2.63.0): 시작 전 자동 계획이 이만큼 아무 변화 없으면 감사·수정·시작을 다시 부름
   planStaleMin: 1440,     // G7: 이만큼 멈춘 자동 계획은 내용이 낡았을 수 있어 닫고 새로 씀

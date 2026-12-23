@@ -28,7 +28,7 @@ import { catchUpRunBranch } from "./run-catchup.mjs";
 import { previousReviews, planHash, autoNext, roundCap, MAX_ROUNDS } from "./plan-review.mjs";
 import { readTestSwitches, fakeLimitTranscript, swapModelArgs, swapModel, handoffOn } from "./test-switches.mjs";
 import { applyWeeklyLock } from "./weekly-lock.mjs";
-import { countAutoResumes, MAX_AUTO_RESUMES } from "./pm-unblock.mjs";
+import { countAutoResumes, MAX_AUTO_RESUMES, tellHub } from "./pm-unblock.mjs";
 import { SCREEN_OK, SCREEN_REVIEW, screenAskMark, screenGateFiles, screenApproved, screenAskText, photoStatus, screenAskStep, readShotIndex, screenFingerprint, screenApprovalSince, refreshPhotoLine, askPhotoMark } from "./screen-gate.mjs";
 import { isMockup, mockupProblems, mockupOutside, MOCKUP_MARK, mockupPhotoReuse, addedScreensText, SCREENS_LIST_DIR } from "./mockup.mjs";
 import { routesOf as pageRoutesOf, routeCovered, skipped as routeSkipped } from "./screen-routes.mjs";   // 2.143.0 화면 시안
@@ -653,12 +653,13 @@ async function retryClaudeReview(run, pr, kind) {
   return true;
 }
 
-async function block(run, reason, url, kind = "work") {
+/** extra: 멈춤 기록과 한 번에 저장할 값 — 따로 저장하면 그 사이 끊길 때 빠진다. */
+async function block(run, reason, url, kind = "work", extra = {}) {
   const at = now();
   const blocks = nextBlocks(run.state, reasonKey(reason), at);
   await save(
     run,
-    { status: "blocked", reason, blockKind: kind, blockedAt: at, unblockAt: null, blocks },
+    { status: "blocked", reason, blockKind: kind, blockedAt: at, unblockAt: null, blocks, ...extra },
     `⛔ **중단** (Step ${run.state?.step ?? "-"}): ${reason}${url ? `\n${url}` : ""}\n\n` +
       "원인을 해결한 뒤 `orch:go` 라벨을 다시 붙이면 재개합니다. 취소하려면 `orch:cancel` 라벨을 붙이세요.",
   );
@@ -675,6 +676,9 @@ async function block(run, reason, url, kind = "work") {
       log(`pm-unblock dispatch failed: ${e.message}`);
     }
   }
+  // 2.196.0: 처음부터 사람 몫인 중단(최종 PR·지워진 통합 브랜치·계획 형식)은 PM 진단을 거치지 않으므로 여기서 바로 허브 건강검진을 불러 주인에게 알린다.
+  // 전에는 PM이 '사람 판단 필요'로 결론 낸 중단만 바로 불렀고(2.193.0), 이 종류는 다음 정기 점검까지 최대 3시간을 기다렸다. 실패해도 정기 점검이 알림.
+  if (C.HUMAN_BLOCK_KINDS.includes(kind)) await tellHub(env.BOT_PAT, log);
 }
 
 /** 2.100.9: 진행 중 계획 JSON이 깨졌으면 'plan'으로 멈추고(사람 판단) true. 멈추기 전 상태를 남겨 재개 때 그 자리로 돌아간다. */
@@ -682,8 +686,7 @@ async function haltBrokenPlan(run, keep = {}) {
   const why = C.brokenPlanReason(run?.state, run?.plan, run?.planError);
   if (!why) return false;
   const from = run.state.status;
-  await block(run, why, run.issue.html_url, "plan");
-  await save(run, { planFrom: from, ...keep });
+  await block(run, why, run.issue.html_url, "plan", { planFrom: from, ...keep });   // 2.196.0: 한 번에 저장(허브 호출이 늦거나 잡이 끊겨도 돌아갈 자리가 남음)
   return true;
 }
 
@@ -956,11 +959,17 @@ async function activeRuns(exclude) {
 async function blockingRuns(plan, exclude, started = []) {
   const busy = [...new Set([...(await activeRuns(exclude)), ...started.filter((x) => x !== exclude)])];
   if (!busy.length) return { block: [], alongside: [] };
-  if (busy.length + 1 > C.parallelCap(env)) return { block: busy, alongside: [] };
-  for (const b of busy) {
-    const other = await loadRun(b).catch(() => null);
-    if (!other?.plan || !C.plansDisjoint(plan, other.plan)) return { block: busy, alongside: [] };
-  }
+  const others = [];
+  for (const b of busy) others.push({ n: b, run: await loadRun(b).catch(() => null) });
+  // 2.198.0 [시간]: 화면 사진 확인(orch:screen-ok)만 기다리는 run은 AI를 쓰지 않으니 동시 실행 상한에서 뺀다(경로 겹침은 그대로 본다).
+  // 퀀트 계획 10개가 마지막에 사진 확인을 중간 19분·길게는 223분 기다리는 동안 상한 2자리 중 하나를 잡고 있어 다음 계획이 줄 섰다.
+  // 상한 1(ORCH_PARALLEL=1·off — 동시 실행을 끈 저장소)이면 예전처럼 사진 대기 run도 센다(검수: 끄는 스위치는 그대로 하나씩).
+  const cap = C.parallelCap(env);
+  const counted = others.filter((o) => cap === 1 || !C.waitingScreenOnly(o.run?.state)).map((o) => o.n);
+  // 2.198.0 [버그]: 막는 계획만 적는다(전에는 진행 중인 계획 모두) — 경로가 겹치는 계획(못 읽으면 겹친다고 봄)이 먼저, 없으면 상한을 채운 계획.
+  const overlap = others.filter((o) => !o.run?.plan || !C.plansDisjoint(plan, o.run.plan)).map((o) => o.n);
+  if (overlap.length) return { block: overlap, alongside: [], why: "overlap" };
+  if (counted.length + 1 > cap) return { block: counted, alongside: [], why: "cap" };
   return { block: [], alongside: busy };
 }
 
@@ -2017,6 +2026,11 @@ async function askScreen(run, pr, photosSha = null, photosPr = null) {
   for (const n of [run.n, pr.number]) await gh().post(`/issues/${n}/labels`, { labels: [SCREEN_REVIEW] }).catch((e) => log(`label ${SCREEN_REVIEW} on #${n} failed: ${e.message}`));
   await comment(run.n, screenAskText({ sha: pr.head.sha, files: ui.length ? ui : files, where: `이 계획 Issue(#${run.n})`, repo: REPO, photosSha, pr: pr.number, photosPr, photos, again: PLAN_SCREEN_AGAIN }));
   if (fp) await save(run, { screenAskFp: fp, screenAskAt: now(), screenAskShot: { pr: photosSha ? photosPr : pr.number, sha: photosSha ?? pr.head.sha, ask: pr.head.sha } });
+  // 2.198.0 [시간]: 이제 이 run은 사진 확인만 기다려 동시 실행 자리를 비우므로(C.waitingScreenOnly) 기다리던 계획을 바로 깨운다 — 다음 순찰(최대 20분)을 기다리지 않게(검수).
+  // startWaiting 안에서(재개한 run이 바로 사진을 묻는 경우) 다시 부르면 그 바깥의 startedNow를 못 봐 상한을 넘을 수 있어 건너뛴다(바깥이 이어서 셈, 검수).
+  if (fp && SW().auto && !STARTING_WAITING) await startWaiting(null).catch((e) => log(`startWaiting after screen ask failed: ${e.message}`));
+  // 2.198.0 [시간]: 사진 확인은 사람만 할 수 있다 — 허브 건강검진을 바로 불러 주인에게 알린다(health screenAsksOf). 실패는 기록만(다음 정기 점검이 알림).
+  if (fp) await tellHub(env.BOT_PAT, (m) => log(`screen ask: ${m}`));
 }
 
 /** 2.106.0: 최종 PR의 커밋이 모두 통과한 스텝 PR의 합치기 커밋인가(core.finalCoveredBySteps). */
@@ -2098,7 +2112,12 @@ async function pendingDeps(after) {
 }
 
 /** 방금 끝난 계획을 기다리던(orch:wait) 계획 중 선행 계획이 모두 끝난 것을 시작한다. */
+let STARTING_WAITING = false;
 async function startWaiting(doneN) {
+  STARTING_WAITING = true;
+  try { return await startWaitingInner(doneN); } finally { STARTING_WAITING = false; }
+}
+async function startWaitingInner(doneN) {
   // 2.25.0: 같은 이유 반복 알림(orch:alert)이 열려 있으면 자동 모드가 쓴 계획은 시작하지 않는다 — 닫히면 다음 순찰(G1)이 시작한다.
   // 사람이 쓴 계획·사람이 orch:go로 재개한 멈춘 run은 사람의 판단이라 그대로 둔다.
   const alert = openAlert(await gh().get(`/issues?labels=${encodeURIComponent(ALERT_LABEL)}&state=open&per_page=10`).catch(() => []));
@@ -2123,10 +2142,18 @@ async function startWaiting(doneN) {
     // 2.191.0: 진행 중인 run과 경로가 겹치지 않으면(상한 안) 같이 시작한다(blockingRuns).
     const mock = isMockup(w.plan);
     if (!SW().auto) continue;
-    const { block, alongside } = mock ? { block: [], alongside: [] } : await blockingRuns(w.plan, w.n, startedNow);
-    if (block.length) continue;
-    if (!mock) startedNow.push(w.n);
+    const { block, alongside, why } = mock ? { block: [], alongside: [] } : await blockingRuns(w.plan, w.n, startedNow);
     const verb = ls ? "재개" : "시작";
+    if (block.length) {
+      // 2.198.0 [버그]: 기다리던 계획(doneN)이 끝났는데 다른 계획 때문에 계속 기다리면, 안내가 끝난 계획 번호에 머물지 않게 막는 계획을 다시 적는다
+      // (12-23 퀀트 #714: '#710이 끝나면 시작' 그대로인데 실제로는 경로가 겹치는 #693을 기다림).
+      if (doneN) {
+        const cs = await gh().all(`/issues/${w.n}/comments`).catch(() => null);
+        if (cs && C.needsStillWaitingNote(cs, doneN, block)) await comment(w.n, C.stillWaitingText(doneN, block, verb, C.parallelCap(env), why));
+      }
+      continue;
+    }
+    if (!mock) startedNow.push(w.n);
     // 같이 시작·재개하는 안내는 start()의 시작·재개 문이 남긴다(두 번 쓰지 않게, 그 문이 다시 세어 다르게 판단하면 그쪽 글만 남음).
     if (!alongside.length) await comment(w.n, doneN ? `▶️ 진행 중이던 계획 #${doneN}이 끝나 ${verb}합니다.` : `▶️ 진행 중인 계획이 없어 ${verb}합니다.`);
     await start(w, OWNER);

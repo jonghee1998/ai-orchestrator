@@ -48,6 +48,20 @@ export function humanReason(comments, blockedAt, owner) {
   return n >= MAX_AUTO_RESUMES ? `PM 자동 재개 ${n}번을 다 씀` : null;
 }
 
+/**
+ * 2.194.0: 이번 중단(blockedAt) 뒤에 달린, 엔진 표식(<!-- …)으로 시작하지 않는 믿을 작성자 댓글이 있으면 그 작성자 이름, 없으면 null.
+ * 호출하는 쪽이 trustedOnly로 거른 댓글을 넘긴다. 시각을 모르는 댓글·중단 시각을 모르면 답으로 치지 않는다(예전처럼 자동 PM이 진단).
+ */
+export function humanAnswer(comments, blockedAt) {
+  const at = Date.parse(blockedAt ?? "");
+  if (!Number.isFinite(at)) return null;
+  const c = (comments ?? []).find((x) => {
+    const t = Date.parse(x.created_at ?? "");
+    return Number.isFinite(t) && t > at && !/^\s*<!--/.test(String(x.body ?? ""));
+  });
+  return c ? (c.user?.login ?? "?") : null;
+}
+
 /** Should Codex try to unblock this run now? */
 export function decideUnblock({ issue, comments, owner, auto, codex, opus = false, gate = null }) {
   comments = C.trustedOnly(comments, owner);   // 2.30.0: 남이 단 '처리함'·'재개' 표시로 멈추게 할 수 없게
@@ -61,9 +75,14 @@ export function decideUnblock({ issue, comments, owner, auto, codex, opus = fals
   const parsed = C.parsePlan(issue.body);
   if (!parsed.ok) return { skip: true, reason: `계획 형식 오류: ${parsed.error}` };
   const autoResumes = countAutoResumes(comments);
-  if (autoResumes >= MAX_AUTO_RESUMES) return { skip: true, reason: `PM AI 가 이 run 을 이미 ${autoResumes}번 재개함 — 사람 판단` };
+  if (autoResumes >= MAX_AUTO_RESUMES) return { skip: true, human: humanReason(comments, st.blockedAt ?? st.updatedAt ?? "", owner) != null, reason: `PM AI 가 이 run 을 이미 ${autoResumes}번 재개함 — 사람 판단` };
   const blockedAt = st.blockedAt ?? st.updatedAt ?? "";   // 2.21.0: block()이 남기는 중단 시각, 예전 run은 updatedAt
   if (comments.some((c) => (c.body ?? "").includes(`pm-unblock:${blockedAt}`))) return { skip: true, reason: "이번 중단은 이미 처리함" };
+  // 2.194.0: 이번 중단 뒤 사람(또는 사람 대신 PM 세션)이 믿을 수 있는 계정으로 이미 답했으면(엔진 표식 없는 댓글) 자동 PM은 끼어들지 않는다.
+  // 퀀트 #595(12-20): PM 세션이 01:48:41에 선택지 ①로 정하고 계획 본문까지 고쳤는데, 2초 뒤 자동 PM이 ②로 정해 [PM 지시]를 붙이고 재개 →
+  // 두 지시가 부딪쳐 다시 구현했지만 검수 FAIL·고치기 반복. 같은 중단에 결정은 하나만. publish도 이 판단을 새 댓글로 다시 한다.
+  const answered = humanAnswer(comments, blockedAt);
+  if (answered) return { skip: true, reason: `이번 중단에 이미 답이 달림(${answered}) — 그 답대로 orch:go로 재개` };
   return { skip: false, state: st, plan: parsed.plan, blockedAt };
 }
 
@@ -164,7 +183,7 @@ async function load({ finishing = false } = {}) {
 
 async function prepare() {
   const { gh, n, owner, comments, d } = await load();
-  if (d.skip) { console.log(`[pm-unblock] skip #${n}: ${d.reason}`); setOutput("skip", "true"); return; }
+  if (d.skip) { console.log(`[pm-unblock] skip #${n}: ${d.reason}`); setOutput("skip", "true"); if (d.human) await tellHub(env.BOT_PAT, (m) => console.log(`[pm-unblock] ${m}`)); return; }   // 2.196.0: 자동 재개를 다 쓴 중단도 바로 알림
   const logs = comments.filter((c) => /<!-- orch:/.test(c.body ?? "")).slice(-8).map((c) => `- ${C.oneLine(c.body.replace(/<!--[^>]*-->/g, ""), 600)}`).join("\n");
   let review = "";
   const prNum = d.state.pr;

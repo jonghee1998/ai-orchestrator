@@ -17,11 +17,14 @@
 // 5) (2.105.0) 문서 속 테스트 개수: docs/ORCH_MANUAL.md·docs/PM_HANDOFF.md에 "`weeklyLock.test` 17개"처럼 (백틱 이름 바로 뒤) 쓴 개수가
 //    그 테스트 파일의 실제 test(·it( 수와 맞는지 본다. 이번 변경에서 바뀐 줄이 틀리면 실패, 원래부터 틀린 줄은 안내만(옛 기록은 그때 숫자라서).
 //    이번에 더한 수는 "N개 추가"로 쓰면 세지 않는다. 파일을 못 찾거나 여러 개면 건너뛴다. 근거: 허브 #662 — 매뉴얼에 5개라 썼는데 실제 17개(검수 FAIL 5.2분).
+// 6) (2.196.0) 변경 기록: docs/changes가 있는 저장소(허브)는 바뀐 기록 파일의 형식·번호·같이 고친 문서를 확인하고, 공통 엔진(규칙의 engine: true)이
+//    바뀌었으면 새 기록(engine: true)이 있어야 한다. 형식 오류는 스텝 PR도 실패, 기록이 빠진 것은 영향 규칙처럼 main 대상만 실패.
 // 이 파일은 scripts/orch/ 에 있어 구현 AI가 바꿀 수 없고, 모든 프로젝트에 같은 내용으로 설치된다.
 import fs from "node:fs";
 import path from "node:path";
 import { execFileSync } from "node:child_process";
 import { pathToFileURL } from "node:url";
+import { changeErrors, CHANGES_DIR } from "./changes.mjs";
 import { screenRoutesCheck, screensTextOf, screensScriptProblem, SCREENS_WAIVER_RE } from "./screen-routes.mjs";
 
 /** 아주 작은 glob: ** = 아무 경로, * = / 제외 아무 글자. */
@@ -67,6 +70,25 @@ export function impactViolations(changed, rules, archWaived = new Set()) {
     if (!changed.some((f) => matchAny(f, r.must))) { out.push({ rule: r.id, hit, must: r.must, why: r.why }); continue; }
     const archHit = hit.filter((f) => !archWaived.has(f));
     if ((r.must ?? []).includes(ARCH_DOC) && archHit.length && !changed.includes(ARCH_DOC)) out.push({ rule: r.id, hit: archHit, must: [ARCH_DOC], why: r.why, arch: true });
+  }
+  return out;
+}
+
+/**
+ * 2.199.0: 규칙은 지켰지만(must 하나는 고침) 같은 규칙의 다른 문서를 안 고친 것 → [{rule, missing}]. 검수는 남은 문서도 요구해 PM PR이
+ * 여섯 번 되돌아왔다(퀀트 #654·#664·#677, 티칭 #315, 대시보드 #243). 올리기 전 검사만 쓴다(CI 판정은 그대로).
+ * 안 고쳐도 되면 커밋 글에 `Docs-Skip: <문서> - 이유`(구조 그림은 이미 있는 `Arch-Impact: none`도 됨). edited: 면제된 커밋이 고친 것까지 모두. must가 글롭이면(변경 기록 등) 그 규칙은 기록의 docs 칸이 맡으므로 보지 않는다.
+ */
+export function partialDocs(changed, rules, messages = [], { edited = changed, archWaived = new Set() } = {}) {
+  const skip = new Set(messages.flatMap((m) => [...String(m ?? "").matchAll(/^Docs-Skip:[ \t]*(\S+)[ \t]*-[ \t]*\S/gim)].map((x) => x[1])));
+  const out = [];
+  for (const r of rules ?? []) {
+    const must = r.must ?? [];
+    if (must.length < 2 || must.some((m) => /[*?]/.test(m))) continue;
+    const hit = changed.filter((f) => matchAny(f, r.when) && !matchAny(f, r.except ?? []));
+    if (!hit.length || !edited.some((f) => must.includes(f))) continue;
+    const missing = must.filter((m) => !edited.includes(m) && !skip.has(m) && !(m === ARCH_DOC && hit.every((f) => archWaived.has(f))));
+    if (missing.length) out.push({ rule: r.id, missing });
   }
   return out;
 }
@@ -315,6 +337,18 @@ function main() {
     if (strict) { failed = true; console.log(`❌ ${msg}`); } else console.log(`⚠️ ${msg} — 스텝 PR이라 경고만, 최종 반영 전까지 갱신`);
   }
   if (!v.length) console.log(`✅ 영향 규칙 ${cfg.rules?.length ?? 0}개: 바뀐 파일 ${changed.length}개, 누락 없음`);
+
+  // 6) 변경 기록 (2.196.0)
+  if (fs.existsSync(path.join(root, CHANGES_DIR)) && changed.length) {
+    const base = diffBase(baseRef);
+    const at = (f) => { try { return git(["show", `${base}:${f}`]); } catch { return null; } };
+    const now = (f) => { try { return fs.readFileSync(path.join(root, f), "utf8"); } catch { return null; } };
+    const live = changed.filter((f) => !waived.has(f));
+    const engineChanged = (cfg.rules ?? []).some((r) => r.engine === true && live.some((f) => matchAny(f, r.when) && !matchAny(f, r.except ?? [])));
+    const cr = changeErrors({ changed, head: now, base: at, engineChanged: engineChanged && strict, whole: strict });
+    for (const m of cr.errors) { failed = true; console.log(`❌ 변경 기록: ${m}`); }
+    if (!cr.errors.length) console.log(`✅ 변경 기록: 새 기록 ${cr.added.length}개${cr.added.length ? ` (${cr.added.map((c) => c.version).join(", ")})` : ""}`);
+  }
 
   // 3)·4)가 쓰는 지금/기준 파일 목록(한 번만 읽음)
   let trees = null;
