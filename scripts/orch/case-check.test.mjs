@@ -144,6 +144,68 @@ test("#696 Codex P2: SUMMARY가 6000자에 가까워도 경우 표 검사·stat 
   assert.equal(CC.fitSummary("짧음", []), "짧음");
 });
 
+test("2.207.0 [잘림] fitSummary: 긴 요약 끝의 면제 줄이 잘리지 않고 커밋 글에 남음", () => {
+  const w = ["Docs-Impact: none - 주석만 바꿈", "Arch-Impact: none - 문구", "Docs-Skip: docs/A.md - 내용 그대로"];
+  const long = `${"가".repeat(6500)}\n\n${w.join("\n")}\n`;
+  for (const tails of [[], ["### 경우 표 검사"]]) {
+    const out = CC.fitSummary(long, tails); assert.ok(out.length <= 6000); for (const l of w) assert.ok(out.split("\n").includes(l), l);
+  }
+  const short = `짧음\n\n${w[0]}`; assert.equal(CC.fitSummary(short, []), short, "안 잘리면 그대로");
+  assert.equal(CC.fitSummary(short, ["꼬리"]).match(/Docs-Impact/g).length, 1);
+  assert.doesNotMatch(CC.fitSummary(`보기:\n    Docs-Impact: none - 예시\n${"가".repeat(6500)}`, ["꼬리"]), /^Docs-Impact/m, "들여 쓴 보기는 면제가 아님");
+  const many = Array.from({ length: 12 }, (_, i) => `Docs-Skip: docs/${i}.md - ${"이유".repeat(60)}`), tail = `${"표".repeat(3500)}끝`, out2 = CC.fitSummary(`${"가".repeat(6500)}\n${many.join("\n")}`, [tail]);
+  assert.ok(out2.length <= 6000 && out2.endsWith(tail), "엔진 꼬리는 통째로"); assert.ok(many.filter((l) => out2.includes(l)).length >= 12);
+  const edge = `${w[0]}\n${"나".repeat(7000)}`; assert.ok(CC.fitSummary(edge, ["꼬리"]).endsWith(`${w[0]}\n\n꼬리`));
+  assert.doesNotMatch(CC.fitSummary(`${"가".repeat(6500)}\nDocs-Impact: none`, []), /Docs-Impact/, "이유가 없는 줄은 면제가 아님");
+  const longW = `Docs-Impact: none - ${"긴".repeat(181)}`, shortW = "Arch-Impact: none - 구조 무관";   // 긴 줄이 안 들어가도 뒤의 짧은 줄은 들어감
+  for (const n of [5850, 5900, 5950]) { const o = CC.fitSummary(`${"가".repeat(6500)}\n${longW}\n${shortW}`, ["꼬".repeat(n)]); assert.ok(o.length <= 6000 && o.endsWith("꼬".repeat(n))); assert.ok(o.split("\n").includes(shortW) && !o.includes(longW), String(n)); }
+});
+
+test("2.207.0 [경로] 변경 기록 실수를 구현 직후에 말함: 형식은 바로, 빠진 문서는 남은 스텝이 없을 때만", () => {
+  const d = fs.mkdtempSync(path.join(os.tmpdir(), "rec-")), g = (...a) => execFileSync("git", a, { cwd: d, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }).trim();
+  const w = (f, t) => { fs.mkdirSync(path.dirname(path.join(d, f)), { recursive: true }); fs.writeFileSync(path.join(d, f), t); };
+  try {
+    g("init", "-q"); g("config", "user.email", "t@t"); g("config", "user.name", "t");
+    w(".gitignore", ".gh-out\norch-*.json\n"); w("docs/impact-map.json", JSON.stringify({ rules: [] })); w("docs/A.md", "1\n");
+    g("add", "-A"); g("commit", "-qm", "init"); const sha = g("rev-parse", "HEAD"); g("update-ref", "refs/remotes/origin/main", sha);
+    const later = (v) => w("orch-later-paths.json", JSON.stringify(v)), rec = (o) => w("docs/changes/9.9.9.json", JSON.stringify({ version: "9.9.9", date: "2026-12-23", engine: false, title: "제목", items: ["한 일이에요."], docs: ["docs/A.md"], ...o }));
+    rec({}); later([]);
+    const out = run(d, sha); assert.match(out, /retry<<\S+\ntrue/); assert.match(out, /9\.9\.9\.json: docs에 적은 문서가 이번 변경에 없음: docs\/A\.md/); assert.match(out, /빠진 문서 채우기/);
+    later(["src/"]); assert.match(run(d, sha), /retry<<\S+\nfalse/, "남은 스텝이 고칠 수 있음");
+    w("docs/A.md", "2\n"); later([]); assert.match(run(d, sha), /retry<<\S+\nfalse/);
+    rec({ version: "9.9.8" }); later(["src/"]); assert.match(run(d, sha), /retry<<\S+\ntrue/, "번호가 파일 이름과 다르면 바로");
+    later(null); assert.match(run(d, sha), /retry<<\S+\nfalse/, "남은 스텝을 모르면 예전처럼");
+    // 앞 스텝이 쓴 기록의 빠진 문서는 마지막 스텝이 말하고, 고치는 법도 기록에 맞게(면제 줄은 소용없음)
+    rec({}); g("checkout", "-q", "--", "docs/A.md"); g("add", "-A"); g("commit", "-qm", "앞 스텝"); const two = g("rev-parse", "HEAD"); w("docs/B.md", "1\n");
+    later([]); const o2 = run(d, two); assert.match(o2, /retry<<\S+\ntrue/); assert.match(o2, /docs에 적은 문서가 이번 변경에 없음: docs\/A\.md/); assert.match(o2, /목록에서 뺀다\(면제 줄은 소용없음\)/);
+    later(["src/"]); assert.match(run(d, two), /retry<<\S+\nfalse/);
+  } finally { fs.rmSync(d, { recursive: true, force: true }); }
+});
+
+test("2.207.0 [순서·경로] 구현 직후 검사는 마지막 반영 검사와 같은 답: 앞 스텝 기록의 번호 바꾸기는 통과, 앞 스텝이 고친 문서를 되돌리면 말함", () => {
+  const d = fs.mkdtempSync(path.join(os.tmpdir(), "net-")), g = (...a) => execFileSync("git", a, { cwd: d, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }).trim();
+  const w = (f, t) => { fs.mkdirSync(path.dirname(path.join(d, f)), { recursive: true }); fs.writeFileSync(path.join(d, f), t); };
+  const rec = (v, docs) => w(`docs/changes/${v}.json`, JSON.stringify({ version: v, date: "2026-12-23", engine: false, title: "제목", items: ["한 일이에요."], docs }));
+  try {
+    g("init", "-q"); g("config", "user.email", "t@t"); g("config", "user.name", "t");
+    w(".gitignore", ".gh-out\norch-*.json\n"); w("docs/impact-map.json", JSON.stringify({ rules: [{ when: ["src/**"], must: ["docs/B.md"], why: "코드 설명" }] })); w("docs/A.md", "1\n"); w("docs/B.md", "1\n"); w("src/a.txt", "1\n");
+    g("add", "-A"); g("commit", "-qm", "init"); g("update-ref", "refs/remotes/origin/main", g("rev-parse", "HEAD"));
+    rec("9.9.8", ["docs/A.md"]); w("docs/A.md", "2\n"); w("docs/B.md", "2\n"); w("src/a.txt", "2\n"); g("add", "-A"); g("commit", "-qm", "앞 스텝"); const two = g("rev-parse", "HEAD");
+    const later = (v) => w("orch-later-paths.json", JSON.stringify(v));
+    fs.rmSync(path.join(d, "docs/changes/9.9.8.json")); rec("9.9.9", ["docs/A.md"]);
+    for (const l of [[], ["src/"]]) { later(l); assert.match(run(d, two), /retry<<\S+\nfalse/, "main에 없던 기록을 지운 것은 잘못이 아님"); }
+    later([]); w("docs/A.md", "1\n");
+    assert.match(run(d, two), /9\.9\.9\.json: docs에 적은 문서가 이번 변경에 없음: docs\/A\.md/, "되돌린 문서는 바뀐 것이 아님");
+    w("docs/A.md", "2\n"); w("docs/B.md", "1\n"); w("src/a.txt", "3\n");
+    assert.match(run(d, two), /docs\/B\.md/, "문서 규칙도 되돌린 문서를 고친 것으로 치지 않음");
+    // 앞 스텝이 지운 파일을 이번 스텝이 똑같이 되살리면(아직 추적 안 함) 바뀐 것이 아님
+    w("docs/B.md", "2\n"); fs.rmSync(path.join(d, "src/a.txt")); g("add", "-A"); g("commit", "-qm", "지움"); const three = g("rev-parse", "HEAD");
+    w("src/a.txt", "1\n"); w("docs/B.md", "1\n"); assert.match(run(d, three), /retry<<\S+\nfalse/);
+  } finally { fs.rmSync(d, { recursive: true, force: true }); }
+  for (const f of ["2.208.json", "v2.208.0.json", "note.md"]) assert.match(CC.docsPrompt([`문서 맞춤: docs/changes/${f}: 파일 이름은 <x.y.z>.json이어야 함`]), /파일 이름을 <x\.y\.z>\.json으로 바꾸거나/, f);
+  assert.doesNotMatch(CC.docsPrompt(["문서 맞춤: docs/changes/1.json 변경 → docs/A.md 꼭 같이 고쳐야 함(이유: 설명)"]), /변경 기록의 잘못/);
+});
+
 test("#696 Codex P2: 기대 칸 '없음'(결과 없음)은 진짜 경우, 테스트 칸 '해당 없음'만 해당 없음", () => {
   const rows = CC.parseCases("| 경우 | 기대 | 테스트 |\n|---|---|---|\n| [없음] 목록 비어 있음 | 없음 | `빈 목록이면 아무것도 안 돌려준다` |\n| [잘림] 긴 글 | 해당 없음 — 글 안 다룸 | 해당 없음 |");
   assert.equal(rows[0].na, false);
@@ -871,7 +933,7 @@ test("2.206.0 [빈 값·겹침] laterPaths: 이 스텝과 통과한 스텝은 �
   for (const p of ["src/lib/", "src/B.tsx", "src/**"]) assert.equal(left([p]), 0, p);
   assert.equal(left([], { mine: ["src/A.test.tsx"] }), 1, "마지막 스텝이 테스트만 바꿔도 앞 스텝이 빠뜨린 문서를 말함");
   // 다른 보완과 같이 나와도 문서는 문서로 말하고, 고칠 것이 없을 때의 이유 줄을 알려 줌
-  for (const t of [CC.docsAlso(["문서 맞춤: x"]), CC.docsPrompt(["문서 맞춤: x"])]) { assert.match(t, /문서 맞춤: x/); assert.match(t, /Docs-Impact: none - 이유/); assert.doesNotMatch(t, /SKILL\.md/); }
+  for (const t of [CC.docsAlso(["문서 맞춤: x"]), CC.docsPrompt(["문서 맞춤: x"])]) { assert.doesNotMatch(t, /변경 기록의 잘못/); assert.match(t, /문서 맞춤: x/); assert.match(t, /Docs-Impact: none - 이유/); assert.doesNotMatch(t, /SKILL\.md/); }
   // 구조 그림이 꼭 필요한 규칙: 다른 문서만 맡은 스텝이 있어도 말하고, 구조 그림을 콕 집어 말함. 구조 무관 이유가 있으면 나머지 중 하나
   const arch = [{ id: "s", when: ["lab/**"], must: ["docs/HANDOFF.md", "docs/architecture.json"], why: "w" }], ask = (o) => docsLeft({ changed: ["lab/a"], mine: ["lab/a"], rules: arch, later: [], ...o });
   assert.deepEqual(ask({}).map((v) => [v.must, v.arch, v.also]), [[["docs/architecture.json"], true, ["docs/HANDOFF.md"]]]);

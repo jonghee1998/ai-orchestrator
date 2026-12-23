@@ -26,19 +26,10 @@ import { execFileSync } from "node:child_process";
 import { pathToFileURL } from "node:url";
 import { changeErrors, CHANGES_DIR } from "./changes.mjs";
 import { isGlobPath, normPath, pathsOverlap } from "./core.mjs";
+import { globRe } from "./data-files.mjs";
 import { screenRoutesCheck, screensTextOf, screensScriptProblem, SCREENS_WAIVER_RE } from "./screen-routes.mjs";
 
-/** 아주 작은 glob: ** = 아무 경로, * = / 제외 아무 글자. */
-export function globRe(g) {
-  let s = "";
-  for (let i = 0; i < g.length; i++) {
-    const c = g[i];
-    if (c === "*" && g[i + 1] === "*") { s += ".*"; i++; if (g[i + 1] === "/") i++; }
-    else if (c === "*") s += "[^/]*";
-    else s += c.replace(/[.+?^${}()|[\]\\]/g, "\\$&");
-  }
-  return new RegExp(`^${s}$`);
-}
+export { globRe };
 const matchAny = (f, globs) => globs.some((g) => globRe(g).test(f));
 
 export const WAIVER_RE = /^Docs-Impact:\s*none\s*-\s*\S/im;
