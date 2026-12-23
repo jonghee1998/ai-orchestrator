@@ -1,3 +1,4 @@
+import "./test-env.mjs";   // 2.186.0: 이 파일도 ORCH_ 값을 글로 다룸
 import test from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";
@@ -234,4 +235,13 @@ test("2.141.0 검수 지적: if 블록 문자열(>- 또는 세로줄) 안에 # �
   const found = [];
   for (const f of fs.readdirSync(dir).filter((f) => /\.ya?ml$/.test(f))) for (const h of blockIfHashes(fs.readFileSync(path.join(dir, f), "utf8"))) found.push(`${f}:${h.line} ${h.text}`);
   assert.deepEqual(found, []);
+});
+
+test("2.214.0 engine-claude-work: main.mjs publish 단계에도 ORCH_HAS_CODEX_KEY(있다/없다만)를 넘김 — 멈출 때 PM 진단 자리 판단(#919 검수)", () => {
+  const y = fs.readFileSync(new URL("../../.github/workflows/engine-claude-work.yml", import.meta.url), "utf8");
+  const i = y.indexOf('node "$RUNNER_TEMP/orch/main.mjs" publish');
+  assert.ok(i > 0);
+  const end = y.indexOf("\n      - ", i + 1);
+  const block = y.slice(i, end > 0 ? end : undefined);
+  assert.match(block, /ORCH_HAS_CODEX_KEY: \$\{\{ secrets\.CODEX_AUTH_KEY != '' && 'yes' \|\| 'no' \}\}/);
 });

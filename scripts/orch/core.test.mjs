@@ -1152,7 +1152,7 @@ test("2.98.3 같은 head 검수는 한 번만 요청: 보내기 직전 상태를
   const main = fs.readFileSync(new URL("./main.mjs", import.meta.url), "utf8");
   assert.equal(main.split("claude-review.yml/dispatches").length - 1, 1, "검수 요청을 보내는 곳은 한 곳");
   const fn = main.slice(main.indexOf("async function dispatchReviewOnce("));
-  const lock = fn.indexOf("withRunLock("), read = fn.indexOf("loadShared("), claim = fn.indexOf("await save(run, { ...patch"), send = fn.indexOf("claude-review.yml/dispatches");
+  const lock = fn.indexOf("withRunLock("), read = fn.indexOf("loadShared("), claim = fn.indexOf("await save(run, { claudeReviewFor: null, codexReviewFor: null, ...patch"), send = fn.indexOf("claude-review.yml/dispatches");
   assert.ok(lock > 0 && lock < read && read < claim && claim < send, "잠금 → 다시 읽기 → 자리 잡기 → 보내기 순서");
 });
 
@@ -1503,7 +1503,11 @@ test("2.138.0 #830: 커밋 전 맨 위 '.orch…' 낙서 파일(새로 생긴 �
 test("2.164.0 [경계] infraRerun: 취소·시간 초과만이면 다시 돌릴 검사 번호, 통과·건너뜀은 무시", () => {
   const ck = (conclusion, id, name = "screens", extra = {}) => ({ id, name, status: "completed", conclusion, app: { slug: "github-actions" }, ...extra });
   const r = C.infraRerun([ck("success", 1, "test"), ck("skipped", 2, "py-light"), ck("cancelled", 3), ck("timed_out", 4, "db")], [], { head: "h1" });
-  assert.deepEqual(r, { ok: true, ids: [3, 4], names: ["screens", "db"] });
+  assert.deepEqual([r.ok, r.ids, r.names], [true, [3, 4], ["screens", "db"]]);
+  assert.deepEqual(r.calls.map((c) => c.path), ["/actions/jobs/3/rerun", "/actions/jobs/4/rerun"], "실행 번호를 모르면 잡마다");
+  const at = (run) => ({ details_url: `https://github.com/o/r/actions/runs/${run}/job/1` });
+  assert.deepEqual(C.infraRerun([ck("cancelled", 3, "a", at(7)), ck("cancelled", 4, "b", at(7)), ck("cancelled", 5, "c", at(8))], [], { head: "h1" }).calls.map((c) => [c.path, c.ids]), [["/actions/runs/7/rerun-failed-jobs", [3, 4]], ["/actions/jobs/5/rerun", [5]]], "같은 실행 둘은 한 번에");
+  assert.equal(C.infraRerun([ck("failure", 3)], [], { head: "h1", collected: [3] }).ok, false, "모으는 검사만 실패하고 원인을 모름");
   // 엔진 자기 검사(이름 'engine / advance' 꼴)는 빼고 본다
   assert.equal(C.infraRerun([ck("success", 1, "test"), ck("cancelled", 5, "engine / advance")], ["advance"], { head: "h1" }).ok, false);
 });
@@ -1912,4 +1916,34 @@ test("2.193.0 [경로] pathsOverlap·isGlobPath: Next.js 동적 경로 조각([i
   const P = (paths) => ({ goal: "g", steps: [{ id: 1, title: "t", task: "x", done_when: ["d"], paths }] });
   assert.equal(C.plansDisjoint(P(["app/stock/[code]/page.tsx", "lib/detail.ts"]), P(["quant/forecast/ledger10.py", "docs/LAB.md"])), true);
   assert.equal(C.plansDisjoint(P(["app/stock/[code]/page.tsx"]), P(["app/stock"])), false);
+});
+
+test("2.214.0 pmLimitWait: PM 진단할 AI가 모두 한도일 때만 가장 이른 풀림 시각", () => {
+  const now = Date.parse("2026-12-23T06:00:00Z");
+  const in1h = "2026-12-23T07:00:00.000Z", in2h = "2026-12-23T08:00:00.000Z", past = "2026-12-23T05:59:59.000Z";
+  // [없음] 한도 없음 → 지금 부름
+  assert.equal(C.pmLimitWait({ sw: { codex: true, opus: true }, nowMs: now }), null);
+  // [겹침] 둘 다 한도 → 더 이른 쪽
+  assert.equal(C.pmLimitWait({ sw: { codex: true, opus: true }, codexUntil: in2h, claudeUntil: in1h, nowMs: now }), in1h);
+  // 한쪽만 한도면 다른 자리가 진단 → null
+  assert.equal(C.pmLimitWait({ sw: { codex: true, opus: true }, claudeUntil: in1h, nowMs: now }), null);
+  assert.equal(C.pmLimitWait({ sw: { codex: true, opus: true }, codexUntil: in1h, nowMs: now }), null);
+  // 꺼진 자리의 한도는 세지 않음: Codex 꺼짐 + Claude 한도 → Claude 풀림 시각
+  assert.equal(C.pmLimitWait({ sw: { codex: false, opus: true }, codexUntil: in2h, claudeUntil: in1h, nowMs: now }), in1h);
+  assert.equal(C.pmLimitWait({ sw: { codex: true, opus: false }, codexUntil: in2h, claudeUntil: in1h, nowMs: now }), in2h);
+  // [경계] 지난 시각·이상한 값·8일 넘는 값은 한도가 아님
+  assert.equal(C.pmLimitWait({ sw: { codex: false, opus: true }, claudeUntil: past, nowMs: now }), null);
+  assert.equal(C.pmLimitWait({ sw: { codex: false, opus: true }, claudeUntil: "nope", nowMs: now }), null);
+  assert.equal(C.pmLimitWait({ sw: { codex: false, opus: true }, claudeUntil: "2027-01-05T00:00:00Z", nowMs: now }), null);
+  // [빈 값] 둘 다 꺼짐(관문이 따로 막음)·sw 없음 → null
+  assert.equal(C.pmLimitWait({ sw: { codex: false, opus: false }, claudeUntil: in1h, nowMs: now }), null);
+  assert.equal(C.pmLimitWait({ sw: undefined, nowMs: now }), null);
+});
+
+test("2.214.0 pmLimitWait: 직접 Codex가 못 도는 자리(열쇠 없음·로그인 없음)는 빼고 Claude 풀림까지(#919 검수)", () => {
+  const now = Date.parse("2026-12-23T06:00:00Z");
+  const in1h = "2026-12-23T07:00:00.000Z";
+  assert.equal(C.pmLimitWait({ sw: { codex: true, opus: true }, claudeUntil: in1h, codexDown: true, nowMs: now }), in1h, "Codex 켜짐이어도 못 돌면 Claude 풀림까지 기다림");
+  assert.equal(C.pmLimitWait({ sw: { codex: true, opus: true }, codexDown: true, nowMs: now }), null, "Claude가 한도 아니면 지금");
+  assert.equal(C.pmLimitWait({ sw: { codex: true, opus: false }, claudeUntil: in1h, codexDown: true, nowMs: now }), null, "자리가 아예 없으면 예전처럼(관문이 다룸)");
 });
