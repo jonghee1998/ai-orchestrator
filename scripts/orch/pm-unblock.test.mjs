@@ -131,4 +131,10 @@ test("2.193.0 pmSaysHuman·tellHub: 이번 중단의 '사람 판단 필요' 결�
   assert.equal(humanReason([resume, resume, resume], at, "o"), "PM 자동 재개 3번을 다 씀");
   assert.equal(humanReason([resume, resume], at, "o"), null);
   assert.equal(humanReason([resume, resume, c(resume.body, "x")], at, "o"), null, "남이 단 재개 표시는 안 셈");
+  // #903 검수: 이번 중단(at)에 대한 자동 재개 댓글이 이미 있으면 재개 진행 중(orch:go 붙인 뒤 시작 전) → 사람 몫 아님. 앞 중단들에서 3번 다 쓴 뒤 새로 멈춘 경우만 사람 몫
+  const resumeNow = c(`${RESUME_MARK}\n${unblockTag(at)}\n### 🤖 Codex PM 자동 재개\n원인`);
+  assert.equal(humanReason([resume, resume, resumeNow], at, "o"), null, "3번째 재개가 바로 이번 중단 것 — 재개 중");
+  assert.equal(humanReason([resume, resume, resume, resumeNow], at, "o"), null, "이번 중단을 재개했으면 앞에서 몇 번 썼든 재개 중");
+  assert.equal(humanReason([resume, resume, c(resumeNow.body, "x")], at, "o"), null, "남이 단 이번 중단 재개 표시로는 판단을 바꾸지 않음(2번뿐이라 아직 아님)");
+  assert.equal(humanReason([resume, resume, resume, c(resumeNow.body, "x")], at, "o"), "PM 자동 재개 3번을 다 씀", "남이 흉내 낸 이번 중단 재개 댓글로 알림을 숨길 수 없음");
 });

@@ -37,10 +37,14 @@ export function pmSaysHuman(comments, blockedAt, owner) {
   });
 }
 
-/** 2.193.0: 댓글로 본 '사람 몫' 이유 — PM 결론, 또는 PM 자동 재개를 다 써서(decideUnblock이 댓글 없이 건너뜀) 사람만 남음. 아니면 null. */
+/** 2.193.0: 댓글로 본 '사람 몫' 이유 — PM 결론, 또는 PM 자동 재개를 다 써서(decideUnblock이 댓글 없이 건너뜀) 사람만 남음. 아니면 null.
+ * 이번 중단(blockedAt)에 PM 자동 재개 댓글이 이미 있으면 재개가 진행 중(orch:go를 붙인 뒤 시작 전)이라 null — 앞 중단들에서 다 쓴 뒤 새로 멈춘 경우만 사람 몫(#903 검수). */
 export function humanReason(comments, blockedAt, owner) {
   if (pmSaysHuman(comments, blockedAt, owner)) return "PM이 사람 판단 필요로 결론";
-  const n = countAutoResumes(C.trustedOnly(comments ?? [], owner));
+  const trusted = C.trustedOnly(comments ?? [], owner);
+  const resumes = trusted.filter((c) => (c.body ?? "").startsWith(RESUME_MARK) && /PM 자동 재개/.test(c.body ?? ""));
+  if (blockedAt && resumes.some((c) => String(c.body ?? "").includes(unblockTag(blockedAt)))) return null;
+  const n = countAutoResumes(trusted);
   return n >= MAX_AUTO_RESUMES ? `PM 자동 재개 ${n}번을 다 씀` : null;
 }
 

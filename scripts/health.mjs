@@ -19,7 +19,7 @@ import { client } from "./orch/github.mjs";
 import { projectCaller } from "./engine-callers.mjs";
 import { envViolations } from "./orch/doc-sync.mjs";
 import { runState, blockedMinutes, labelNames, readState as runStateOf, HUMAN_BLOCK_KINDS, isWaitingRun } from "./orch/core.mjs";
-import { humanReason } from "./orch/pm-unblock.mjs";
+import { humanReason, MAX_AUTO_RESUMES } from "./orch/pm-unblock.mjs";
 import { isoTime, kstDay, kstHour, kst, KST_DAY_START_HOUR } from "./orch/iso-time.mjs";
 import { writeMarker, readMarker } from "./orch/markers.mjs";   // 2.159.0 표식 한 곳
 
@@ -196,8 +196,12 @@ export const isQuiet = (nowMs) => { const h = kstHour(nowMs); return h >= QUIET_
  * 알릴지: 조용한 시간이면 안 알림. 그 밖엔 빨강이 새로 생김 · 빨강인데 오늘(KST) 아직 안 알림이면 '빨강'.
  * 초록으로 돌아오면 그 빨강을 알렸을 때만(told) '나아짐'을 한 번. (밤에 생겼다 밤에 나은 빨강은 아침에 조용히 닫힌 채로 남음)
  */
-export function decideNotify(prev, level, nowMs, keys = []) {
+export function decideNotify(prev, level, nowMs, keys = [], unkeyedRed = 0) {
   if (isQuiet(nowMs)) return null;
+  // 2.193.0(#903 검수): 읽기 실패로 잠깐 노랑이 됐다가 돌아온 같은 날, 빨강이 모두 이미 알린 이름 붙은 줄뿐이면 다시 알리지 않는다.
+  // (노랑 동안 남긴 toldKeys는 읽기 실패한 저장소의 앞 열쇠뿐 — 초록·노랑으로 정말 나았다면 비어 있어 예전처럼 알림)
+  const sameDayBack = prev?.level !== "red" && prev?.notifiedDay === kstDay(nowMs) && unkeyedRed === 0 && keys.length > 0 && newKeys(prev, keys).length === 0;
+  if (level === "red" && sameDayBack) return null;
   if (level === "red" && (prev?.level !== "red" || prev?.notifiedDay !== kstDay(nowMs))) return "red";
   // 2.193.0: 오늘 이미 알린 빨강이어도, 이름 붙은 빨강 줄(멈춘 계획·열린 알림)이 새로 생기면 다시 알린다 — 같은 날 두 번째로 멈춘 계획이 내일까지 묻히지 않게.
   if (level === "red" && newKeys(prev, keys).length) return "red";
@@ -207,17 +211,20 @@ export function decideNotify(prev, level, nowMs, keys = []) {
 
 /** 다음 점검이 읽을 상태. told = 지금 이어지는 빨강을 주인에게 알렸는지(밤에 미뤄진 빨강은 false). */
 export function nextState(prev, level, kind, nowMs, keys = [], unknown = []) {
-  const told = kind === "red" ? true : level === "red" && prev?.level === "red" ? prev.told ?? true : false;
+  const told = kind === "red" ? true : level === "red" ? (prev?.level === "red" ? prev.told ?? true : (prev?.toldKeys ?? []).length > 0) : false;
   // toldKeys: 알린 이름 붙은 빨강 줄. 알리면 지금 것 전부, 아니면 앞에 알린 것 중 아직 남은 것(사라졌다 다시 생기면 새로 알림).
   // 읽기 실패한 저장소(unknown)의 앞 열쇠는 '모름'이라 사라진 것으로 치지 않고 남긴다 — 다음 점검이 같은 줄을 🆕로 다시 알리지 않게(#900 검수).
   const keep = (k) => keys.includes(k) || unknown.some((r) => k.startsWith(`blocked:${r}#`) || k.startsWith(`alert:${r}:`));
   const carried = (prev?.toldKeys ?? []).filter(keep);
-  const toldKeys = level !== "red" ? [] : kind === "red" ? [...new Set([...keys, ...carried])] : carried;
+  // 노랑·초록이어도 읽기 실패한 저장소의 앞 열쇠는 남긴다(#903 검수: 유일한 빨강이 읽기 실패로 노랑이 되면 비워져 다음 점검이 같은 멈춤을 다시 알림).
+  const toldKeys = kind === "red" ? [...new Set([...keys, ...carried])] : carried;
   return { level, notifiedDay: kind === "red" ? kstDay(nowMs) : prev?.notifiedDay ?? null, told, toldKeys };
 }
 
 /** 2.193.0: 결과에서 이름 붙은 빨강 줄의 열쇠들(멈춘 계획·열린 알림). 숫자가 바뀌는 다른 빨강 줄은 열쇠가 없어 '새 줄' 판단에 안 씀. */
 export const redKeys = (results) => results.flatMap((r) => (r.items ?? []).filter((i) => i.level === "red" && i.key).map((i) => i.key));
+/** 2.193.0: 열쇠 없는 빨강 줄 수(순찰 적음 등 숫자가 바뀌는 줄) — 이런 줄이 있으면 같은 날 되돌아온 빨강도 예전처럼 알린다. */
+export const unkeyedRed = (results) => results.reduce((n, r) => n + (r.items ?? []).filter((i) => i.level === "red" && !i.key).length, 0);
 /** 2.193.0: 이번에 일부를 못 읽은 저장소(결과에 읽기 실패가 있음) — 그 저장소의 앞 열쇠는 남긴다. */
 export const unknownRepos = (results) => results.filter((r) => r.error).map((r) => r.repo);
 /** 앞 상태가 알리지 않은 열쇠. 2.193.0 전 상태(toldKeys 없음)는 빈 목록으로 본다(배포 뒤 첫 빨강 점검에서 한 번 더 알릴 수 있음). */
@@ -230,7 +237,7 @@ export function reportBody(results, nowMs, state) {
     "", `**전체: ${ICON[lv]} ${lv === "green" ? "이상 없음" : lv === "yellow" ? "볼 것 있음" : "고칠 것 있음"}**`, "",
     "| 프로젝트 | 상태 | 내용 |", "|---|---|---|",
     ...results.map((r) => `| ${r.repo.split("/")[1]} | ${ICON[r.level]} | ${r.items.length ? r.items.map((i) => `${ICON[i.level]} ${i.text.replace(/\|/g, "／")}`).join("<br>") : "이상 없음"} |`),
-    "", `기준: 열린 알림 Issue·순찰이 24시간에 ${PATROL_PER_DAY * PATROL_LOW_RATIO}회 미만(단 일시정지 중이거나 최근 ${RECENT_H}시간 순찰이 ${RECENT_PER * PATROL_LOW_RATIO}회 이상이면 🟡)·지킴이 꺼짐·${WAIT_TELL_H}시간 넘게 사람 판단을 기다리는 계획(PM 자동 재개가 끝난 뒤)은 🔴, 그 뒤 다시 성공 못 한 실행 실패 3건 이상·권한에 막힌 호출 하루 ${DENIED_WARN}번 이상은 🟡, ℹ️는 참고만. 실행 실패는 그 뒤 같은 워크플로가 다시 성공하면(시작 실패는 어느 브랜치든, 그 밖은 같은 브랜치) 빼는데, 이 확인은 최근 실패 묶음부터 최대 ${FIX_CHECK_MAX}묶음까지만 하고 조회가 실패하거나 브랜치를 모르는 실패는 그대로 세어서, 이미 고친 실패가 남아 보일 수 있어요. 권한에 막힌 호출 수는 스텝 PR에 적힌 줄만 세요(엔진 2.95.1부터 줄에 총수가 적혀 다 세고, 이름을 못 적은 9종째부터는 '그 밖'으로 묶어요. 그 전 줄은 많은 순 8종까지만 적혀 실제보다 적을 수 있어요). 막힌 호출 조회는 하루 안에 갱신된 PR·댓글을 각각 최대 1000건까지만 읽어서, 그보다 많으면 일부가 빠질 수 있어요. 밤(23~08시 KST)엔 멘션하지 않고 아침 첫 점검이 알려요. 회복으로 치는 것은 실패보다 늦게(같은 시각 제외) 만들어진 같은 워크플로(·같은 브랜치)의 성공 실행이 조회 응답에 실제로 있을 때뿐이고, 개수만 있거나 응답이 깨졌으면 실패로 세어요.`,
+    "", `기준: 열린 알림 Issue·순찰이 24시간에 ${PATROL_PER_DAY * PATROL_LOW_RATIO}회 미만(단 일시정지 중이거나 최근 ${RECENT_H}시간 순찰이 ${RECENT_PER * PATROL_LOW_RATIO}회 이상이면 🟡)·지킴이 꺼짐·${WAIT_TELL_H}시간 넘게 사람 판단을 기다리는 계획(PM 자동 재개가 끝난 뒤)은 🔴(사람 몫이 분명한 멈춤 — PM의 '사람 판단 필요' 결론·PM 자동 재개 ${MAX_AUTO_RESUMES}번 다 씀·최종 PR 문제·지워진 통합 브랜치·계획 형식 문제 — 은 ${WAIT_TELL_H}시간을 기다리지 않고 바로 🔴, 이미 재개해 차례를 기다리는(orch:wait) 계획과 PM이 막 재개한 계획은 ${WAIT_TELL_H}시간 규칙, 같은 날 이미 알렸어도 멈춘 계획·열린 알림 줄이 새로 생기면 🆕로 다시 멘션), 그 뒤 다시 성공 못 한 실행 실패 3건 이상·권한에 막힌 호출 하루 ${DENIED_WARN}번 이상은 🟡, ℹ️는 참고만. 실행 실패는 그 뒤 같은 워크플로가 다시 성공하면(시작 실패는 어느 브랜치든, 그 밖은 같은 브랜치) 빼는데, 이 확인은 최근 실패 묶음부터 최대 ${FIX_CHECK_MAX}묶음까지만 하고 조회가 실패하거나 브랜치를 모르는 실패는 그대로 세어서, 이미 고친 실패가 남아 보일 수 있어요. 권한에 막힌 호출 수는 스텝 PR에 적힌 줄만 세요(엔진 2.95.1부터 줄에 총수가 적혀 다 세고, 이름을 못 적은 9종째부터는 '그 밖'으로 묶어요. 그 전 줄은 많은 순 8종까지만 적혀 실제보다 적을 수 있어요). 막힌 호출 조회는 하루 안에 갱신된 PR·댓글을 각각 최대 1000건까지만 읽어서, 그보다 많으면 일부가 빠질 수 있어요. 밤(23~08시 KST)엔 멘션하지 않고 아침 첫 점검이 알려요. 회복으로 치는 것은 실패보다 늦게(같은 시각 제외) 만들어진 같은 워크플로(·같은 브랜치)의 성공 실행이 조회 응답에 실제로 있을 때뿐이고, 개수만 있거나 응답이 깨졌으면 실패로 세어요.`,
     "", mark(state),
   ];
   return lines.join("\n");
@@ -470,7 +477,7 @@ export async function publish(gh, hubRepo, results, nowMs, log = console.log) {
   const level = overall(results);
   const keys = redKeys(results);
   const fresh = newKeys(prev, keys);
-  const kind = decideNotify(prev, level, nowMs, keys);
+  const kind = decideNotify(prev, level, nowMs, keys, unkeyedRed(results));
   const hold = prev?.retry === true && !kind && level !== "red";
   const done = hold ? prev : nextState(prev, level, kind, nowMs, keys, unknownRepos(results));
   if (!issue && level === "green") { log("health: 🟢 이상 없음 (Issue 없음)"); return { level, kind: null }; }

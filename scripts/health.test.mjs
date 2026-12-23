@@ -1746,3 +1746,36 @@ test("2.193.0 [경로] 사람 몫 중단 종류마다 맞는 이유(final·branc
   assert.ok(!/통합 브랜치/.test(why(13)), "계획 형식 문제를 브랜치 문제로 적지 않음");
   assert.ok(!gh.calls.some(([, p]) => /\/issues\/2[12]\/comments/.test(p)), "재개해 기다리는 계획은 댓글도 읽지 않음");
 });
+
+test("2.193.0 [실패] 유일한 빨강(멈춘 계획)이 읽기 실패로 노랑이 됐다 돌아와도 같은 날 다시 멘션하지 않음 — 실제 publish 잇달아, 열쇠 없는 빨강·정말 나은 뒤는 예전처럼(#903 검수)", async () => {
+  const day = Date.parse("2026-12-13T05:00:00Z");   // 14:00 KST
+  const blocked = (at) => ({ number: 693, url: "u693", title: "장부", hours: 0, at, why: "PM이 사람 판단 필요로 결론" });
+  const red = (at = "t1") => [judgeRepo({ repo: "o/q", patrol: 72, blocked: [blocked(at)] })];
+  const failed = [judgeRepo({ repo: "o/q", patrol: 72, error: "502" })];          // 댓글을 못 읽어 계획 줄이 빠지고 노랑
+  const calm = [judgeRepo({ repo: "o/q", patrol: 10, paused: true })];   // 읽기 실패 없는 노랑(일시정지 중 순찰 적음)
+  assert.equal(overall(calm), "yellow");
+  assert.equal(overall(failed), "yellow");
+  const run = async (seq) => {
+    let body = null;
+    const comments = [];
+    const g = { all: async () => (body == null ? [] : [{ number: 9, state: "open", body }]),
+      post: async (p, b) => { if (/\/comments$/.test(p)) comments.push(b.body); else if (/\/issues$/.test(p)) body = b.body; return { number: 9 }; },
+      patch: async (p, b) => { if (b.body != null) body = b.body; if (b.state === "closed") body = null; return {}; }, get: async () => null };
+    const kinds = [];
+    for (let k = 0; k < seq.length; k++) kinds.push((await publish(g, "o/h", seq[k], day + k * 60_000, () => {})).kind ?? null);
+    return { kinds, comments };
+  };
+  // 빨강 → 읽기 실패 노랑 → 같은 빨강: 멘션은 처음 한 번
+  const a = await run([red(), failed, red()]);
+  assert.deepEqual(a.kinds, ["red", null, null]);
+  assert.equal(a.comments.length, 1);
+  // 읽기 실패 동안 같은 계획이 새로 멈췄으면(다른 중단 시각) 다시 알림
+  assert.deepEqual((await run([red("t1"), failed, red("t2")])).kinds, ["red", null, "red"]);
+  // 읽기 실패 없는 노랑을 거친 뒤(정말 그 줄이 사라짐) 다시 생기면 예전처럼 알림
+  assert.deepEqual((await run([red(), calm, red()])).kinds, ["red", null, "red"]);
+  // 열쇠 없는 빨강(순찰 적음)이 섞이면 같은 날 되돌아와도 예전처럼 알림
+  const low = [judgeRepo({ repo: "o/q", patrol: 3, blocked: [blocked("t1")] })];
+  assert.deepEqual((await run([low, failed, low])).kinds, ["red", null, "red"]);
+  // 다음 날 아침은 같은 줄이어도 하루 한 번 알림 그대로
+  assert.equal(decideNotify({ level: "yellow", notifiedDay: kstDay(day), toldKeys: ["blocked:o/q#693@t1"] }, "red", day + 86400_000, ["blocked:o/q#693@t1"]), "red");
+});
