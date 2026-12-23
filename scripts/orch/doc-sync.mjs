@@ -25,19 +25,11 @@ import path from "node:path";
 import { execFileSync } from "node:child_process";
 import { pathToFileURL } from "node:url";
 import { changeErrors, CHANGES_DIR } from "./changes.mjs";
+import { isGlobPath, normPath, pathsOverlap } from "./core.mjs";
+import { globRe } from "./data-files.mjs";
 import { screenRoutesCheck, screensTextOf, screensScriptProblem, SCREENS_WAIVER_RE } from "./screen-routes.mjs";
 
-/** 아주 작은 glob: ** = 아무 경로, * = / 제외 아무 글자. */
-export function globRe(g) {
-  let s = "";
-  for (let i = 0; i < g.length; i++) {
-    const c = g[i];
-    if (c === "*" && g[i + 1] === "*") { s += ".*"; i++; if (g[i + 1] === "/") i++; }
-    else if (c === "*") s += "[^/]*";
-    else s += c.replace(/[.+?^${}()|[\]\\]/g, "\\$&");
-  }
-  return new RegExp(`^${s}$`);
-}
+export { globRe };
 const matchAny = (f, globs) => globs.some((g) => globRe(g).test(f));
 
 export const WAIVER_RE = /^Docs-Impact:\s*none\s*-\s*\S/im;
@@ -72,6 +64,55 @@ export function impactViolations(changed, rules, archWaived = new Set()) {
     if ((r.must ?? []).includes(ARCH_DOC) && archHit.length && !changed.includes(ARCH_DOC)) out.push({ rule: r.id, hit: archHit, must: [ARCH_DOC], why: r.why, arch: true });
   }
   return out;
+}
+
+/**
+ * 2.206.0: 이대로면 마지막 반영 검사가 실패할 규칙 → impactViolations와 같은 모양(구조 그림이 꼭 필요하면 arch와 also). 스텝 CI는 경고만 하므로
+ * 마지막 PR에서야 드러나 고치고 다시 검수하느라 11분씩 걸렸다(퀀트 #363·#694). later: 아직 안 끝난 다른 스텝(같이 도는 것 포함)의 경로.
+ * 다른 스텝이 그 문서를 맡았거나, 그 문서가 필요한 파일(규칙 when에서 except를 뺀 것)을 바꿀 수 있으면 말하지 않는다 — 같이 도는 두 스텝이 같은 문서를
+ * 각자 고치면 합칠 때 충돌해 다시 구현한다. 남은 스텝이 없으면(마지막 스텝) 앞 스텝이 바꾼 파일 때문이어도 말한다. 그 밖에는 이번에 바꾼 파일 때문일 때만.
+ * null이면(경로를 모르는 스텝이 있음) 모르므로 말하지 않는다.
+ */
+export function docsLeft({ changed, mine, rules, later, commits = [] }) {
+  if (!Array.isArray(later)) return [];
+  const waived = waivedFiles(commits), archWaived = waivedFiles(commits, ARCH_WAIVER_RE);   // 마지막 검사와 같은 면제(Docs-Impact·Arch-Impact: none - 이유)
+  const needs = (p, doc) => (rules ?? []).some((r) => (r.must ?? []).some((m) => mayWrite(m, doc)) && (r.when ?? []).some((w) => mayWrite(p, w)) && !allExcept(p, r.except));
+  return impactViolations(changed.filter((f) => !waived.has(f)), rules, archWaived)
+    .map((v) => {
+      const hit = v.hit.filter((f) => !archWaived.has(f));
+      return v.arch || !v.must.includes(ARCH_DOC) || !hit.length ? v : { ...v, must: [ARCH_DOC], arch: true, also: v.must.filter((m) => m !== ARCH_DOC) };   // 구조 그림만은 다른 문서로 대신할 수 없다
+    })
+    .filter((v) => (!later.length || v.hit.some((f) => mine.includes(f))) && !v.must.some((m) => later.some((p) => mayWrite(p, m) || needs(p, m))));
+}
+/** 스텝 경로 p가 맡는 파일이 모두 except에 걸리나(테스트 파일만 맡은 스텝 등). 글롭·폴더는 그 안의 보기 이름 하나로 본다. */
+function allExcept(p, except) {
+  const s = normPath(p).replace(/\*+/g, "x");
+  return !!s && (matchAny(s, except ?? []) || (!FILE_RE.test(s) && matchAny(`${s}/x`, except ?? [])));
+}
+const FILE_RE = /\.(?:mdx?|[mc]?[jt]sx?|json|py|ipynb|ya?ml|css|html?|sql|txt|csv|sh|toml|svg|png)$/i;   // 이름에 점이 있는 폴더(lab/v1.2)와 가른다
+/**
+ * 경로 두 개(파일·폴더·글롭)가 같은 파일을 가리킬 수 있나. pathsOverlap은 글롭이면 무조건 겹친다고 보므로, 여기서는 조각별로 맞춰 본다.
+ * 글롭끼리와 globRe가 모르는 글롭(`?`·`{}`·`[]`)은 첫 글롭 앞까지의 폴더로만 본다(넓게 = 말하지 않는 쪽).
+ */
+export function mayWrite(a, b) {
+  const x = normPath(a), y = normPath(b);
+  if (!x || !y) return true;
+  const xg = isGlobPath(x), yg = isGlobPath(y);
+  if (!xg && !yg) return pathsOverlap([x], [y]);
+  const [glob, other] = xg ? [x, y] : [y, x];
+  if ((xg && yg) || /[?{}[\]]/.test(glob)) {
+    const root = (s) => { const segs = s.split("/"), i = segs.findIndex(isGlobPath); return (i < 0 ? segs : segs.slice(0, i)).join("/"); };
+    const p = root(glob), q = root(other);
+    return !p || !q || p === q || p.startsWith(`${q}/`) || q.startsWith(`${p}/`);
+  }
+  const g = glob.split("/"), s = other.split("/"), file = FILE_RE.test(other);
+  const meet = (i, j) => {
+    if (j === s.length) return i === g.length || !file || g.slice(i).every((t) => t === "**");   // 폴더면 그 안에 맞는 파일이 있을 수 있다
+    if (i === g.length) return !FILE_RE.test(glob);   // `src/*/`처럼 폴더를 가리키는 글롭이면 그 안의 것도
+    if (g[i] === "**") return meet(i + 1, j) || meet(i, j + 1);
+    return g[i].includes("**") || (globRe(g[i]).test(s[j]) && meet(i + 1, j + 1));
+  };
+  return meet(0, 0);
 }
 
 /**

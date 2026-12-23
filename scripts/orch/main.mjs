@@ -32,7 +32,7 @@ import { countAutoResumes, MAX_AUTO_RESUMES, tellHub } from "./pm-unblock.mjs";
 import { SCREEN_OK, SCREEN_REVIEW, screenAskMark, screenGateFiles, screenApproved, screenAskText, photoStatus, screenAskStep, readShotIndex, screenFingerprint, screenApprovalSince, refreshPhotoLine, askPhotoMark } from "./screen-gate.mjs";
 import { isMockup, mockupProblems, mockupOutside, MOCKUP_MARK, mockupPhotoReuse, addedScreensText, SCREENS_LIST_DIR } from "./mockup.mjs";
 import { routesOf as pageRoutesOf, routeCovered, skipped as routeSkipped } from "./screen-routes.mjs";   // 2.143.0 화면 시안
-import { OUTSIDE_LABEL, OUTSIDE_MARK, PM_LABEL as OUTSIDE_PM_LABEL, outsidePrs, listedNumbers, outsideLine, outsideBody, uiOf } from "./outside-work.mjs";
+import { OUTSIDE_LABEL, OUTSIDE_MARK, PM_LABEL as OUTSIDE_PM_LABEL, outsidePrs, listedNumbers, outsideLine, outsideBody, uiOf, noticeOld, noticeSettled } from "./outside-work.mjs";
 import { outputWriter } from "./gh-output.mjs";
 import { screenCiFailReason, verifyFailText } from "./log-kinds.mjs";   // 2.157.0 진행 기록 문구 한 장부
 import { noticeFrom, stepCoversFinal, reuseMarker, passedPrNumbers } from "./ci-reuse.mjs";   // 2.162.0 최종 PR 검사 재사용
@@ -408,7 +408,7 @@ async function repoCodexLimit() {
 async function repoCodexMemo() {
   const label = await gh().get(`/labels/${encodeURIComponent(C.CODEX_LIMIT_LABEL)}`, { allow404: true }).catch(() => null);
   const until = C.codexLimitMemo(label);
-  return { until, why: until ? C.codexMemoWhy(label) : null };
+  return { until, why: until ? C.codexMemoWhy(label) : null, free: C.codexMemoFree(label) };
 }
 async function rememberCodexLimit(until, why = "limit") {
   if (!until || !C.memoNeedsUpdate(await repoCodexLimit(), until)) return;
@@ -440,7 +440,8 @@ async function holdWork(run, mode, reason) {
 /** Claude hit the subscription usage limit: wait until it resets, then resume automatically (no block). */
 async function holdUntilLimit(run, mode, until) {
   // Codex can develop while Claude is limited: hand the same step over instead of waiting.
-  if (C.pickImpl(C.withRepoLimit({ ...run.state, claudeLimitedUntil: until }, await repoCodexLimit()), SW()) === "codex") {
+  const memo = await repoCodexMemo();
+  if (C.pickImpl(C.withRepoLimit(C.limitByMemo({ ...run.state, claudeLimitedUntil: until }, memo), memo.until), SW()) === "codex") {
     await save(run, { claudeLimitedUntil: until, claudeLimitedAt: now(), held: null, requestedAt: now() },
       `🔀 Step ${run.state?.step ?? "-"}: Claude 사용량 한도(${C.kst(until)}까지) → Codex가 이어서 ${mode === "fix" ? "수정" : "구현"}합니다.`);
     await dispatchWork(run, mode);
@@ -480,7 +481,8 @@ async function releaseHold(run) {
 async function workDecision(run, mode) {
   await clearLiftedLimit(run);   // 2.175.0
   const sw = SW();
-  const impl = C.pickImpl(C.withRepoLimit(run.state, await repoCodexLimit()), sw);
+  const memo = await repoCodexMemo();
+  const impl = C.pickImpl(C.withRepoLimit(C.limitByMemo(run.state, memo), memo.until), sw);
   // Waiting for a Claude usage limit to lift: keep the hold until its reset time (the next patrol resumes it — R5),
   // unless Codex can take the work now.
   const until = run.state?.held?.until;
@@ -1106,7 +1108,7 @@ async function evaluatePR(prNumber, { reviewRunFailed = false, reviewRunAt = nul
   // 2.150.0: "지금 Codex로 검수할 수 있나"는 core.codexUsable 한 곳(스위치·run 상태 한도·저장소 메모·열쇠). 빈 값(모름)은 열쇠 있다고 봄.
   const head0 = pr.head.sha;
   const noCodexKey = env.ORCH_HAS_CODEX_KEY === "no";
-  const cu = C.codexUsable({ sw, hasKey: !noCodexKey, st, memoUntil: memo.until, memoWhy: memo.why });
+  const cu = C.codexUsable({ sw, hasKey: !noCodexKey, st: C.limitByMemo(st, memo), memoUntil: memo.until, memoWhy: memo.why });
   const codexDown = noCodexKey || cu.why === "login";
   const claudeCan = sw.opus && !C.claudeLimited(st);
   const appOnly = sw.codex && codexDown && !claudeCan && st.impl !== "codex";
@@ -1193,7 +1195,7 @@ async function evaluatePR(prNumber, { reviewRunFailed = false, reviewRunAt = nul
     }
   }
   if (route === "claude") {
-    const why = st.impl === "codex" ? "Codex가 구현한 스텝이라 독립 검수를 위해" : st.codexFallbackFor === pr.head.sha ? "Codex 직접 검수가 판정을 내지 못해"
+    const why = st.impl === "codex" ? "Codex가 구현한 스텝이라 독립 검수를 위해" : st.codexFallbackFor === pr.head.sha && !cu.until ? "Codex 직접 검수가 판정을 내지 못해"
       : cu.until ? (cu.why === "login" ? `Codex 로그인이 없어(${C.kst(cu.until)}까지 Codex를 건너뜀)라` : `Codex 사용량 한도(${C.kst(cu.until)}까지)라`)
       : cu.why === "no_key" ? "Codex 로그인 열쇠(Secret CODEX_AUTH_KEY)가 없어" : "Codex가 OFF라";
     const cr = claudeVerdictFor(st, comments, pr.head.sha);
@@ -1247,7 +1249,7 @@ async function evaluatePR(prNumber, { reviewRunFailed = false, reviewRunAt = nul
   if (d.action === "block") return block(run, d.reason, codex.url ?? pr.html_url, "review");
   // 2.106.0: Codex 앱이 사용량 한도로 이 head를 검수하지 못했으면(codexVerdict status usage_limit) 통과 기록에 따로 남긴다.
   if (d.action === "pass") return onPass(run, pr, review.source === "claude" ? "claude" : "codex", { appLimit: codex.status === "usage_limit" });
-  // 2.164.0: 검수는 통과·대기인데 검사가 시간 초과·취소로만 끝났으면 고치지 않고 한 번 다시 돌린다(검수 FAIL이면 어차피 고침).
+  // 2.164.0: 검수는 통과·대기인데 검사가 시간 초과·취소나 설치 단계 실패로만 끝났으면 고치지 않고 한 번 다시 돌린다(검수 FAIL이면 어차피 고침).
   if (review.result !== "fail" && ci.result === "failure" && (await rerunInfraChecks(run, pr, stepChecks, "스텝"))) return { run, pr, codex: review.source === "codex" ? review : codex, fallback: review.source === "claude" };
   // 2.105.0: 2번째 FAIL이 새 반례면(지난 지적은 고쳐짐 + 지적이 모두 다름) 세 번째로 그냥 고치지 않고 PM 재설계로 보낸다.
   const redesign = C.newCounterexampleFail({ retries: st.retries ?? 0, review, previous: C.previousFailFindings(comments, pr.head.sha), ciFailed: ci.result === "failure" });
@@ -1688,7 +1690,7 @@ async function evaluateFinal(pr, n, opts = {}) {
     }
     log(`final PR #${pr.number}: ${reused.why} -> not waiting for the same tests again`);
   }
-  if (ci.result === "failure" && (await rerunInfraChecks(run, pr, finalChecks, "최종"))) return;   // 2.164.0 시간 초과·취소만이면 한 번 다시
+  if (ci.result === "failure" && (await rerunInfraChecks(run, pr, finalChecks, "최종"))) return;   // 2.164.0 시간 초과·취소·설치 단계 실패만이면 한 번 다시
   if (ci.result === "failure") {
     const names = ci.failed.map((f) => f.name).join(", ");
     // 2.70.0: 자동 모드면 사람 대신 Claude가 run 브랜치에서 고치고(main을 먼저 합침), Claude 재검수를 거쳐야 반영한다.
@@ -2253,18 +2255,28 @@ async function dispatchNextPlan(why, { ifIdle = false } = {}) {
 }
 
 /**
- * 2.164.0: 검사가 시간 초과·취소로만 끝났으면(core.infraRerun) 그 검사만 한 번 다시 돌리고 기다린다. 다시 돌렸으면 true.
+ * 2.164.0·2.207.0: 검사가 시간 초과·취소나 설치 단계 실패로만 끝났으면(core.infraRerun) 그 검사만 한 번 다시 돌리고 기다린다. 다시 돌렸으면 true.
  * 다시 돌리기 요청이 하나도 안 되면 false — 부른 쪽이 지금처럼 고치기로 간다.
  */
 async function rerunInfraChecks(run, pr, checkRuns, where) {
-  const r = C.infraRerun(checkRuns, SELF_CHECKS, { head: pr.head.sha, rerunFor: run.state?.ciRerunFor ?? null });
+  const opt = { head: pr.head.sha, rerunFor: run.state?.ciRerunFor ?? null };
+  // 2.207.0: 실패한 검사가 설치 단계에서 실패했는지 — 다시 돌릴 수 있을 때만 읽는다(모두 준비 실패라고 쳐도 안 되면 읽지 않음)
+  const bad = (checkRuns ?? []).filter((c) => c.conclusion === "failure" && !SELF_CHECKS.includes(String(c.name ?? "").replace(/^.* \/ /, ""))).map((c) => c.id), setupFailed = [];
+  if (bad.length <= 10 && C.infraRerun(checkRuns, SELF_CHECKS, { ...opt, setupFailed: bad }).ok) {
+    for (const id of bad) {
+      const job = await ro().get(`/actions/jobs/${id}`).catch((e) => { log(`PR #${pr.number}: job ${id} read failed: ${e.message}`); return null; });
+      if (!C.setupStepFailed(job)) break;
+      setupFailed.push(id);
+    }
+  }
+  const r = C.infraRerun(checkRuns, SELF_CHECKS, { ...opt, setupFailed });
   if (!r.ok) return false;
   const done = [];
   for (const [i, id] of r.ids.entries()) {
     try { await ro().post(`/actions/jobs/${id}/rerun`, {}); done.push(r.names[i]); } catch (e) { log(`PR #${pr.number}: rerun of check ${id} failed: ${e.message}`); }
   }
   if (!done.length) return false;
-  await save(run, { ciRerunFor: pr.head.sha }, `↻ ${where} PR #${pr.number}의 검사(${done.join(", ")})가 코드 실패가 아니라 시간 초과·취소로 끝나 한 번 다시 돌립니다. 또 끝나지 않으면 고치기로 넘깁니다.`);
+  await save(run, { ciRerunFor: pr.head.sha }, `↻ ${where} PR #${pr.number}의 검사(${done.join(", ")})가 코드 실패가 아니라 설치 실패·시간 초과·취소로 끝나 한 번 다시 돌립니다. 또 끝나지 않으면 고치기로 넘깁니다.`);
   return true;
 }
 
@@ -2364,11 +2376,17 @@ async function watchdog() {
 async function checkOutsideWork() {
   const recent = await gh().get(`/pulls?state=all&sort=updated&direction=desc&per_page=50`).catch(() => []);
   const found = outsidePrs(recent ?? []);
-  if (!found.length) return;
   const open = (await gh().get(`/issues?labels=${encodeURIComponent(OUTSIDE_LABEL)}&state=open&per_page=10`).catch(() => [])).find((i) => !i.pull_request && String(i.body ?? "").includes(OUTSIDE_MARK));
   const seen = listedNumbers(open?.body);
   const fresh = found.filter((p) => !seen.has(p.number));
-  if (!fresh.length) return;
+  if (!fresh.length) {
+    if (!open || !noticeOld(open)) return;
+    const prs = [];
+    for (const n of seen) prs.push(await gh().get(`/pulls/${n}`).catch(() => null));
+    if (!noticeSettled(open, prs)) return;
+    await gh().patch(`/issues/${open.number}`, { state: "closed", state_reason: "completed" });
+    return log(`patrol G11: closed notice #${open.number} (every listed PR is settled)`);
+  }
   const impact = await readMainImpactMap();
   const lines = [];
   for (const p of fresh) {
@@ -2415,16 +2433,21 @@ async function syncDoneBoards() {
   }
 }
 
-/** G8: 열린 반복 알림마다 적힌 run을 읽어 모두 orch:done이면 설명 댓글을 달고 닫는다. 못 읽은 run이 있으면 그대로 둔다. */
+/** G8: 열린 반복 알림마다 적힌 run을 읽어 모두 orch:done이면(취소가 섞였으면 그 뒤 다른 run 2개가 통과하고 같은 이유로 멈춘 run이 없으면, 2.207.0) 설명 댓글을 달고 닫는다. 못 읽었으면 그대로 둔다. */
 async function settleAlerts(alerts) {
   for (const al of alerts) {
     const runsOf = {};
     for (const n of alertSettled(al, {}).runs) runsOf[n] = await gh().get(`/issues/${n}`).catch(() => null);
-    const s = alertSettled(al, runsOf);
+    let s = alertSettled(al, runsOf);
+    if (!s.close && s.ended) {
+      const later = await gh().get(`/issues?state=closed&labels=${encodeURIComponent(C.LABELS.done)}&since=${encodeURIComponent(s.last)}&per_page=50`).catch(() => null);
+      const stuck = await gh().get(`/issues?state=open&labels=${encodeURIComponent(C.LABELS.blocked)}&per_page=100`).catch(() => null);
+      s = alertSettled(al, runsOf, later, stuck);
+    }
     if (!s.close) continue;
-    await gh().post(`/issues/${al.number}/comments`, { body: SETTLED_NOTE(s.runs) });
+    await gh().post(`/issues/${al.number}/comments`, { body: SETTLED_NOTE(s.runs, s.proof) });
     await gh().patch(`/issues/${al.number}`, { state: "closed", state_reason: "completed" });
-    log(`patrol G8: closed repeat alert #${al.number} (runs ${s.runs.join(",")} done)`);
+    log(`patrol G8: closed repeat alert #${al.number} (runs ${s.runs.join(",")} ${s.proof ? `ended, later done ${s.proof.join(",")}` : "done"})`);
   }
 }
 
@@ -2752,6 +2775,8 @@ async function prepare() {
   // 정식 검수와 같은 지시를 쓰려고 여기서 만들어 둔다. 변경 범위 기준은 이 작업의 시작 커밋.
   // 2.143.0 화면 시안: 미리 검수(검수 지시 파일이 없으면 건너뜀)·경우 표 검사를 하지 않는다는 표시. 금지 문구·검증 명령 검사는 그대로.
   if (isMockup(run.plan)) { try { fs.writeFileSync(path.join(env.RUNNER_TEMP ?? ".", MOCKUP_MARK), ""); } catch (e) { log(`시안 표시 못 남김: ${e.message}`); } }
+  // 2.206.0: 다른 스텝이 맡지 않은 문서를 빠뜨렸는지 구현 직후에 보도록(case-check.docMisses) 아직 안 끝난 스텝의 경로를 남긴다.
+  else try { fs.writeFileSync(path.join(env.RUNNER_TEMP ?? ".", C.LATER_PATHS_FILE), JSON.stringify(C.laterPaths(run.plan, step, run.state?.passed ?? st.passed))); } catch (e) { log(`남은 스텝 경로 못 남김: ${e.message}`); }
   if (mode === "implement" && !isMockup(run.plan)) {
     try { fs.writeFileSync(path.join(env.RUNNER_TEMP ?? ".", "review-base.md"), C.reviewPrompt(run.plan, step, git("rev-parse", "HEAD"), { reviewer: "claude" })); }
     catch (e) { log(`미리 검수 지시 못 만듦(건너뜀): ${e.message}`); }
@@ -2762,7 +2787,7 @@ async function prepare() {
     try {
       fs.writeFileSync(path.join(env.RUNNER_TEMP ?? ".", "prereview-schema.json"), JSON.stringify(C.REVIEW_SCHEMA));
       const memo = await repoCodexMemo();
-      const cu = C.codexUsable({ sw: SW(), hasKey: env.ORCH_HAS_CODEX_KEY !== "no", st, memoUntil: memo.until, memoWhy: memo.why });
+      const cu = C.codexUsable({ sw: SW(), hasKey: env.ORCH_HAS_CODEX_KEY !== "no", st: C.limitByMemo(st, memo), memoUntil: memo.until, memoWhy: memo.why });
       if (cu.ok) fs.writeFileSync(path.join(env.RUNNER_TEMP ?? ".", "review-base-codex.md"), C.reviewPrompt(run.plan, step, git("rev-parse", "HEAD"), { reviewer: "codex" }));
       else log(`Codex 미리 검수 안 함(${cu.why}${cu.until ? ` ~${cu.until}` : ""}) — 미리 검수는 Claude가 함`);
     } catch (e) { log(`Codex 미리 검수 지시 못 만듦(건너뜀): ${e.message}`); }

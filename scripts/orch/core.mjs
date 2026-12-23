@@ -218,7 +218,7 @@ export function parallelCap(e = {}) {
 export const stepNeeds = (step) => step.needs ?? (step.id > 1 ? [step.id - 1] : []);
 
 // 2.191.1(#892 검수 참고): 겹친 /·중간 ./를 줄이고, '.'·'./'(저장소 전체)는 빈 값으로 — 빈 값은 겹친다고 본다(계획 사이 판단에도 쓰여 안전한 쪽).
-const normPath = (p) => String(p).trim().replace(/\/{2,}/g, "/").replace(/(^|\/)\.(?=\/|$)/g, "$1").replace(/\/{2,}/g, "/").replace(/^\/+/, "").replace(/(\/\*\*?)+$/, "").replace(/\/+$/, "");
+export const normPath = (p) => String(p).trim().replace(/\/{2,}/g, "/").replace(/(^|\/)\.(?=\/|$)/g, "$1").replace(/\/{2,}/g, "/").replace(/^\/+/, "").replace(/(\/\*\*?)+$/, "").replace(/\/+$/, "");
 
 /**
  * 2.193.0: 경로가 glob인가. `*`·`?`·`{}`는 glob. `[`·`]`는 경로 조각 하나 전체가 Next.js 동적 경로 모양
@@ -242,6 +242,13 @@ export function pathsOverlap(a, b) {
     }
   }
   return false;
+}
+
+export const LATER_PATHS_FILE = "orch-later-paths.json";
+/** 2.206.0: 이 스텝 말고 아직 통과하지 않은 스텝들의 경로. 경로를 안 적은 스텝이 있으면 null(모름). */
+export function laterPaths(plan, stepId, passed = {}) {
+  const left = (plan?.steps ?? []).filter((s) => s.id !== Number(stepId) && !passed?.[s.id]);
+  return left.some((s) => !s.paths?.length) ? null : left.flatMap((s) => s.paths);
 }
 
 /**
@@ -605,6 +612,23 @@ export const codexLimitMemo = (label, nowMs = Date.now()) => validLimitUntil(/\d
 export const codexLimitDesc = (until, why = "limit") => why === "login"
   ? `Codex 로그인 없음 ${until}까지 다시 시도 안 함 (엔진 자동 관리, 지나면 무시)`
   : `Codex 사용량 한도 ${until}까지 (엔진 자동 관리, 지나면 무시)`;
+/** 2.206.0: 다 쓴 창이 없을 때 codex-memo.mjs가 적는 설명 — 시각이 없어 codexLimitMemo가 무시한다(바로 Codex로 돌아옴). */
+export const CODEX_FREE_DESC = "Codex 사용량 한도 없음 (엔진 자동 관리, 3시간마다 확인)";
+/** 이 메모가 '지금은 한도가 아님'을 말하나: 비운 메모이거나, 한도 메모의 시각이 이미 지남. 라벨이 없거나 다른 글이면 모름(false). */
+export function codexMemoFree(label, nowMs = Date.now()) {
+  const desc = String(label?.description ?? "");
+  return desc === CODEX_FREE_DESC || (desc.startsWith("Codex 사용량 한도 ") && Date.parse(limitMemoAt(label) ?? "") <= nowMs);
+}
+/**
+ * 2.206.0: 도는 계획이 스스로 적어 둔 한도 시각보다 저장소 메모를 믿는다. 계획이 한도에 걸릴 때 메모도 늦은 시각으로 고쳐지므로(rememberCodexLimit),
+ * 메모가 비었거나 지났거나 더 이르면 그 뒤에 실제로 잰 값이다. 메모가 없거나 어느 한쪽이 '로그인 없음'이면 그대로.
+ * @param {{until?: string|null, why?: string|null, free?: boolean}} memo
+ */
+export function limitByMemo(st, memo, nowMs = Date.now()) {
+  if (!codexLimited(st, nowMs) || st.codexLimitWhy === "login") return st;
+  if (memo?.free) return { ...st, codexLimitedUntil: null };
+  return memo?.until && memo.why !== "login" ? { ...st, codexLimitedUntil: memo.until } : st;
+}
 /** 2.93.2: 메모가 '로그인 없음'으로 남긴 것인지(안내 문구만 다름 — 건너뛰는 동작은 한도와 같다). */
 export const codexMemoWhy = (label) => (/^Codex 로그인/.test(String(label?.description ?? "")) ? "login" : "limit");
 /**
@@ -628,7 +652,7 @@ export const limitMemoAt = (label) => {
   return Number.isFinite(t) ? new Date(t).toISOString() : null;
 };
 /** run 상태에 저장소 메모를 합친 것: run에 아직 안 지난 한도가 있으면 그대로, 없으면 메모 시각. */
-// Two plans can hit the limit around the same time: only a later lift time replaces the memo (never shortens it).
+// Two plans can hit the limit around the same time: only a later lift time replaces the memo. Only the hub measurement (codex-memo.mjs, 2.206.0) shortens it.
 export const memoNeedsUpdate = (known, until) => !!until && !(known && Date.parse(known) >= Date.parse(until));
 export const withRepoLimit = (st, memo, nowMs = Date.now(), why = null) =>
   (memo && !codexLimited(st, nowMs) ? { ...(st ?? {}), codexLimitedUntil: memo, ...(why === "login" ? { codexLimitWhy: "login" } : {}) } : st);
@@ -641,13 +665,19 @@ export function validLimitUntil(v, nowMs = Date.now()) {
 }
 
 /**
+ * 검수가 쓰는 Codex 한도 창만(5시간·주간, id가 codex인 묶음, 2.206.0). 다른 모델만의 한도가 차도 검수는 돈다. 한도 판단(exhaustedUntil·quotaExhausted·
+ * fullWithoutReset)이 모두 이것만 봐서, 메모(codex-memo)·검수 실패 뒤 읽기(codex-limits --until)·상황판 표시(usage)가 같게 판단한다.
+ */
+const codexWindows = (q) => [q.fiveHour, q.weekly, ...(Array.isArray(q.byLimit) ? q.byLimit : []).filter((b) => b?.id === "codex").flatMap((b) => [b.primary, b.secondary])].filter(Boolean);
+
+/**
  * When a used-up Codex limit lifts (2.18.1), from normalizeLimits() output: the latest resetsAt among the windows at
  * 100 % (or every window when the account says ordinary usage is not allowed). Null when nothing is used up, or the
  * time is missing, past or more than 8 days ahead.
  */
 export function exhaustedUntil(limits, nowMs = Date.now()) {
   if (!limits || typeof limits !== "object") return null;
-  const wins = [limits.fiveHour, limits.weekly, ...(limits.byLimit ?? []).flatMap((b) => [b?.primary, b?.secondary])].filter(Boolean);
+  const wins = codexWindows(limits);
   const reset = (w) => Date.parse(w?.resetsAt ?? "");
   const future = (ws) => ws.map(reset).filter((t) => Number.isFinite(t) && t > nowMs);
   // Every used-up window must reset before Codex works again → the latest. Not allowed but no window at 100 %
@@ -667,7 +697,7 @@ export function exhaustedUntil(limits, nowMs = Date.now()) {
 export function quotaExhausted(limits, nowMs = Date.now()) {
   if (!limits || typeof limits !== "object") return false;
   if (limits.allowed === false) return true;
-  const wins = [limits.fiveHour, limits.weekly, ...(limits.byLimit ?? []).flatMap((b) => [b?.primary, b?.secondary])].filter(Boolean);
+  const wins = codexWindows(limits);
   return wins.some((w) => {
     if (typeof w.pct !== "number" || w.pct < 100) return false;
     const t = Date.parse(w.resetsAt ?? "");
@@ -681,7 +711,7 @@ export function quotaExhausted(limits, nowMs = Date.now()) {
  */
 export function fullWithoutReset(limits) {
   if (!limits || typeof limits !== "object") return false;
-  const wins = [limits.fiveHour, limits.weekly, ...(limits.byLimit ?? []).flatMap((b) => [b?.primary, b?.secondary])].filter(Boolean);
+  const wins = codexWindows(limits);
   return wins.some((w) => typeof w.pct === "number" && w.pct >= 100 && !Number.isFinite(Date.parse(w.resetsAt ?? "")));
 }
 
@@ -1074,18 +1104,33 @@ export function ciVerdict(checkRuns, excludeNames = []) {
  * 2.164.0: 검사가 코드 탓이 아니라 시간 초과·취소로 끝났나 — 그러면 고치기 대신 그 검사만 한 번 다시 돌린다.
  * 계기: 12-22 시험장 시안 #1062의 screens가 Playwright용 Ubuntu 패키지를 받다 20분 제한으로 취소됐는데(화면 검사는 시작도 안 함),
  * 엔진이 Claude에게 고치기를 맡겼고 Claude는 고칠 게 없어 멈췄다(사람 판단 대기). 실패(failure)가 하나라도 섞이면 지금처럼 고친다.
+ * 2.207.0: 실패(failure)여도 설치·내려받기 단계에서 실패했으면(setupFailed: 그 검사 번호들) 같이 본다 — 단계 시간 제한은 잡을 failure로 끝내서,
+ * 12-22 Playwright 설치가 6분 제한에 걸린 허브 #803에서 두 번 고치기를 맡겼다.
  * 같은 커밋(head)에는 한 번만(rerunFor) — 또 취소되면 지금처럼 고치기로 간다(무한 반복 방지).
  * @returns {{ok:true, ids:number[], names:string[]} | {ok:false, why:string}}
  */
 export const INFRA_CONCLUSIONS = new Set(["cancelled", "timed_out"]);
-export function infraRerun(checkRuns, excludeNames = [], { head = null, rerunFor = null } = {}) {
+/**
+ * 2.207.0: 이 이름의 단계에서 실패했으면 코드 검사는 시작도 안 했다(설치·내려받기·준비). `npm ci && npm test`처럼 검사를 같이 돌리는 단계는 아니다.
+ * 이름 없는 여러 줄 단계는 GitHub이 첫 줄만 이름으로 보여 가르지 못한다(그러면 검사를 한 번 더 돌릴 뿐, 또 실패하면 고치기로 간다).
+ */
+export const SETUP_STEP_RE = /(?:설치|내려받기)(?:\s*\([^)]*\))?$|^Set up job$|^Install (?:[\w.-]+ )*(?:dependencies|deps|packages|browsers?|playwright|chromium|webkit|firefox)(?:\s*\([^)]*\))?$|^(?:Run |Post )*(?:actions\/(?:checkout|setup-[\w-]+|cache(?:\/\w+)?)@\S+|yarn|(?:npm (?:ci|install)|(?:pnpm|yarn|bun) install|npx playwright install(?:-deps)?|(?:python3? -m )?pip3? install|(?:ba)?sh \S*pw-install\.sh"?)(?:\s[^&|;]*)?)$/i;
+/** 이름은 설치로 끝나지만 검사·빌드도 같이 돌리는 단계("Install and test packages", "테스트 후 설치"). "Install dev and test dependencies"는 설치뿐이다. */
+const MORE_THAN_SETUP_RE = /^Install (?:and|then|&) |\b(?:and|then) (?:run|(?:tests?|checks?|lint|typecheck|build|verify|compile)\b(?! (?:dependencies|deps|packages)\b))|(?:테스트|검사|빌드)\S*\s*(?:후|뒤|및|하고).*설치/i;
+/** Actions 잡(REST)의 첫 실패 단계가 준비 단계인가. 실패한 단계를 모르면 false(지금처럼 고치기). */
+export function setupStepFailed(job) {
+  const bad = (job?.steps ?? []).filter((s) => ["failure", "timed_out", "cancelled"].includes(s?.conclusion)).sort((a, b) => a.number - b.number)[0];
+  const name = String(bad?.name ?? "").trim();
+  return !!bad && SETUP_STEP_RE.test(name) && !MORE_THAN_SETUP_RE.test(name);
+}
+export function infraRerun(checkRuns, excludeNames = [], { head = null, rerunFor = null, setupFailed = [] } = {}) {
   const base = (name) => String(name ?? "").replace(/^.* \/ /, "");
   const runs = (checkRuns ?? []).filter((r) => !excludeNames.includes(base(r.name)));
   const done = (r) => r.status === "completed" || (!!r.conclusion && !!r.completed_at);
   if (!runs.length || runs.some((r) => !done(r))) return { ok: false, why: "검사가 없거나 아직 도는 중" };
   const failed = runs.filter((r) => !OK_CONCLUSIONS.has(r.conclusion));
   if (!failed.length) return { ok: false, why: "실패한 검사 없음" };
-  if (!failed.every((r) => INFRA_CONCLUSIONS.has(r.conclusion))) return { ok: false, why: "코드 실패(failure)가 섞임" };
+  if (!failed.every((r) => INFRA_CONCLUSIONS.has(r.conclusion) || setupFailed.includes(r.id))) return { ok: false, why: "코드 실패(failure)가 섞임" };
   if (!head || rerunFor === head) return { ok: false, why: "이 커밋은 이미 한 번 다시 돌림" };
   if (!failed.every((r) => r.app?.slug === "github-actions" && Number.isSafeInteger(r.id) && r.id > 0)) return { ok: false, why: "다시 돌릴 수 있는 Actions 검사가 아님" };
   return { ok: true, ids: failed.map((r) => r.id), names: failed.map((r) => base(r.name)) };
@@ -2240,6 +2285,8 @@ const TOOL_RULE_REVIEW = "- 최근 커밋 메시지(`git log -1 --format=%B`)에
  * 올려 같은 커밋을 한 번 더 검수하고, 두 번째도 끝나지 못하면 전처럼 수정 라운드로 보낸다(멈춤 대신).
  */
 export const REVIEW_UNFINISHED = "검수 진행 중 중단됨";
+/** 임시 판정의 지적 글(진짜 지적과 구분하려고 상수로, 2.208.0). */
+export const REVIEW_UNFINISHED_BODY = "검수가 끝나기 전에 멈췄다";
 export const REVIEW_UNFINISHED_ERROR = "검수가 끝나기 전에 멈춰(턴·시간 초과) 판정이 없습니다. 같은 커밋을 한 번 더 검수합니다.";
 export function unfinishedReview(parsed) {
   return parsed?.verdict === "FAIL" && String(parsed.summary ?? "").trim() === REVIEW_UNFINISHED;
@@ -2252,7 +2299,7 @@ export function unfinishedError(v) {
 /** 2.15.0: reviews that ran out of turns or hit a refused command left no verdict file (ERROR) and stopped runs. */
 const REVIEW_FILE_FIRST = [
   "## 판정 파일 먼저 (중요)",
-  `- 시작하자마자 \`.orch/REVIEW.json\`에 임시 판정을 먼저 쓴다: \`{"verdict":"FAIL","summary":"${REVIEW_UNFINISHED}","findings":[{"path":".","body":"검수가 끝나기 전에 멈췄다"}]}\`. 검수가 끝나면 최종 판정으로 덮어쓴다.`,
+  `- 시작하자마자 \`.orch/REVIEW.json\`에 임시 판정을 먼저 쓴다: \`{"verdict":"FAIL","summary":"${REVIEW_UNFINISHED}","findings":[{"path":".","body":"${REVIEW_UNFINISHED_BODY}"}]}\`. 검수가 끝나면 최종 판정으로 덮어쓴다.`,
   "- 쓸 수 있는 명령: git diff/log/show, npm test, npm run <스크립트>, npx tsc, node, python3, pytest, python -m pytest, ls, mkdir. 다른 명령이 거부되면 다시 시도하지 말고 코드 읽기로 확인한다.",
   "- 확인을 끝내지 못한 항목이 있어도 판정 파일은 반드시 최종 내용으로 남긴다. 무엇을 확인하지 못했는지 summary에 적는다.",
 ];

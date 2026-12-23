@@ -1,5 +1,5 @@
 # Auto mode (ORCH_AUTO): PM(Claude) applies the latest plan-audit findings to the plan Issue without a person.
-# Dispatched by plan-review only. The edit is made with the owner PAT, so it opens the next audit round;
+# Dispatched by plan-review, the patrol (reconcile G7), and by itself (plan-revise.mjs publish, 2.203.0): when a person changed the plan meanwhile, or when the partial edit did not fit (final: whole). The edit is made with the owner PAT, so it opens the next audit round;
 # on the last round it adds orch:go instead. Claude only reads the code and writes two files under .orch/.
 # 엔진 본문(재사용 워크플로, 2.16.0). 저장소마다 있는 얇은 호출 파일 plan-revise.yml이 부른다 — 트리거·동시 실행 그룹은 호출 파일에.
 name: engine-plan-revise
@@ -24,7 +24,7 @@ jobs:
     timeout-minutes: 40
     permissions:
       contents: read
-      actions: write    # prune old encrypted-login cache entries
+      actions: write    # prune old encrypted-login cache entries; plan-revise.mjs publish re-dispatches this workflow (2.203.0)
       id-token: write   # claude-code-action
     steps:
       - uses: actions/checkout@v4
@@ -61,6 +61,7 @@ jobs:
         id: prep
         run: node "$RUNNER_TEMP/orch/plan-revise.mjs" prepare
         env:
+          REVISE_MODE: ${{ inputs.final }}   # 'whole'이면 계획 전체를 쓰게 함(2.203.0). true/false는 부르는 쪽의 참고 값 — 마지막 라운드인지는 plan-revise.mjs가 다시 판단
           BOT_PAT: ${{ secrets.BOT_PAT }}
           ISSUE: ${{ inputs.issue }}
           ORCH_AUTO: ${{ (env.ORCH_GATE_AUTO || vars.ORCH_AUTO) }}
@@ -155,7 +156,7 @@ jobs:
           mkdir -p ~/.codex
           openssl enc -d -aes-256-cbc -pbkdf2 -iter 200000 -pass env:CODEX_AUTH_KEY -in ~/.orch/codex-auth.enc -out ~/.codex/auth.json 2>/dev/null || { rm -f ~/.codex/auth.json; exit 0; }
           sha256sum ~/.codex/auth.json | cut -c1-64 > "$RUNNER_TEMP/codex-before"
-      # ---- Claude wrote nothing (usage limit / error): Codex does the same job with the same prompt.
+      # ---- Claude wrote nothing (usage limit / error): Codex does the same job with the same prompt (Claude의 셸 명령 규칙만 뺌).
       - name: Codex PM fallback
         if: steps.prep.outputs.skip == 'false' && (env.ORCH_GATE_CODEX || vars.ORCH_CODEX) != 'off' && (env.ORCH_GATE_CODEX_DEV || vars.ORCH_CODEX_DEV) != 'off'
         continue-on-error: true
@@ -206,5 +207,7 @@ jobs:
         run: node "$RUNNER_TEMP/orch/plan-revise.mjs" publish
         env:
           BOT_PAT: ${{ secrets.BOT_PAT }}
+          GITHUB_TOKEN: ${{ github.token }}   # 2.203.0: 이 워크플로를 다시 부를 때(BOT_PAT에는 Actions 권한 없음)
+          REVISE_MODE: ${{ inputs.final }}
           ISSUE: ${{ inputs.issue }}
           ORCH_AUTO: ${{ (env.ORCH_GATE_AUTO || vars.ORCH_AUTO) }}
