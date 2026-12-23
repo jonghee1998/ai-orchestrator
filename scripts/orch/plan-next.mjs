@@ -385,32 +385,24 @@ export function parseHumanDone(md, todos) {
 
 /**
  * 2.236.0: 사람 할 일 Issue에서 `(PM PR 몫)` 줄은 맨 아래 PM 묶음으로 모은다 — 사용자가 볼 일 사이에 섞여(허브 #365, 다섯 줄) 정작 볼 것이 묻혔다.
+ * 사람이 고치는 글이라 한 줄짜리 할 일만 옮기고, 메모·이어 쓴 글·코드가 딸린 할 일은 있던 자리에 그대로 둔다(글을 가르거나 다른 할 일에 붙이지 않게).
  * 접힌 옛 항목(<details>)은 건드리지 않는다. 묶음이 비면 제목도 뺀다.
  */
 export const PM_TODO_HEAD = "## PM이 할 일 (사용자는 안 봐도 됩니다)";
 const PM_TODO_RE = /^- \[[ xX]\] \(PM PR 몫\)/;
-export function splitPmTodos(lines) {
+export function splitPmTodos(lines, add = []) {
+  const blank = (l) => !String(l ?? "").trim(), isPm = (l) => PM_TODO_RE.test(l), box = (l) => /^- \[[ xX]\] /.test(l);
+  const trim = (a) => { const b = [...a]; while (b.length && blank(b[0])) b.shift(); while (b.length && blank(b.at(-1))) b.pop(); return b; };
+  /** 딸린 글이 없는 한 줄짜리인가: 다음이 끝·다른 목록 항목이거나, 빈 줄 뒤에 들여쓴 글이 없음. */
+  const single = (a, i) => { let j = i + 1; while (j < a.length && blank(a[j])) j++; return j >= a.length || (j === i + 1 ? /^[-*+] /.test(a[j]) : !/^\s/.test(a[j])); };
+  /** want에 맞는 한 줄짜리를 빼낸다 → [남은 줄, 뺀 줄]. 뺀 자리 앞뒤가 모두 빈 줄이면 하나만 남긴다. */
+  const pull = (a, want) => { const keep = [], out = []; a.forEach((l, i) => (want(l) && single(a, i) ? out.push(l) : blank(l) && a[i - 1] === out.at(-1) && blank(keep.at(-1)) && keep.length ? null : keep.push(l))); return [keep, out]; };
   const at = lines.findIndex((l) => l.startsWith("<details>")), top = at < 0 ? lines : lines.slice(0, at), rest = at < 0 ? [] : lines.slice(at);
-  const pm = [], mine = [], blank = (l) => !String(l ?? "").trim(), deep = (l) => /^\s+\S/.test(l ?? ""), item = (l) => /^- \[/.test(l) || deep(l);
-  let gap = false;   // PM 묶음을 뺀 자리 — 둘레 빈 줄이 사용자 목록 가운데 남지 않게 한 줄로 잇는다
-  for (let i = 0; i < top.length; i++) {
-    const l = top[i];
-    if (PM_TODO_RE.test(l)) {   // 딸린 메모(들여쓴 줄과 그 사이 빈 줄, 빈 줄 없이 이어 쓴 글)도 PM 줄과 함께 옮긴다
-      let end = i;
-      const joined = (j) => end === j - 1 && !/^(?:[-*+] |\d+[.)] |#|<details)/.test(top[j]);
-      for (let j = i + 1; j < top.length && (blank(top[j]) || deep(top[j]) || joined(j)); j++) if (!blank(top[j])) end = j;
-      pm.push(...top.slice(i, end + 1)); i = end; gap = true; continue;
-    }
-    if (l.trimEnd() === PM_TODO_HEAD || (gap && blank(l))) { gap = true; continue; }
-    if (gap) {
-      while (mine.length && blank(mine.at(-1))) mine.pop();
-      if (mine.length && !(item(mine.at(-1)) && item(l))) mine.push("");
-      gap = false;
-    }
-    mine.push(l);
-  }
-  while (mine.length && blank(mine.at(-1))) mine.pop();
-  return [...mine, ...(pm.length ? ["", PM_TODO_HEAD, "", ...pm] : []), ...(rest.length ? ["", ...rest] : [])];
+  const h = top.findIndex((l) => l.trimEnd() === PM_TODO_HEAD);
+  const [user, loose] = pull(h < 0 ? top : top.slice(0, h), isPm), [sec, stray] = pull(h < 0 ? [] : top.slice(h + 1), (l) => box(l) && !isPm(l));   // stray: 묶음 아래에 사람이 적은 할 일은 위로
+  const mine = trim(user), more = [...stray, ...add.filter((l) => !isPm(l))], pm = [...trim(sec), ...loose, ...add.filter(isPm)];
+  if (mine.length && more.length && !/^(- |\s)/.test(mine.at(-1))) mine.push("");
+  return [...mine, ...more, ...(pm.length ? ["", PM_TODO_HEAD, "", ...pm] : []), ...(rest.length ? ["", ...rest] : [])];
 }
 
 /** Merge new human to-do lines into the orch:human Issue body (dedupe, keep done ones), and set the state marker.
@@ -429,15 +421,7 @@ export function humanBody(prevBody, { todos = [], state, done = [] }) {
     add.push(`- [ ] ${t}`);
   }
   const body = lines.filter((l, i, a) => !(l === "" && a[i - 1] === ""));
-  const at = body.findIndex((l) => l.startsWith("<details>"));
-  let merged;
-  if (at < 0 || !add.length) merged = [...head, ...body, ...add];
-  else {
-    const before = body.slice(0, at);
-    while (before.length && before[before.length - 1] === "") before.pop();
-    merged = [...head, ...before, ...add, "", ...body.slice(at)];
-  }
-  const out = splitPmTodos(merged).join("\n").trim();
+  const out = splitPmTodos([...head, ...body], add).join("\n").trim();
   return `${out}\n\n${writeMarker("next", state)}`;
 }
 

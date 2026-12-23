@@ -111,23 +111,20 @@ test("2.236.0 [경로·되풀이·없음] 사람 할 일: (PM PR 몫) 줄은 맨
   assert.ok(!humanBody("", { todos: ["결정"], state: st }).includes(PM_TODO_HEAD)); assert.match(readFileSync(new URL("./plan-next.mjs", import.meta.url), "utf8"), /줄 맨 앞에 `\(PM PR 몫\)`을 붙인다/);
 });
 
-test("2.236.0 [되풀이·순서·경로] PM 묶음이 이미 있는 목록에 새 할 일을 거듭 더해도 사용자 줄이 한 목록으로 이어지고 다시 저장해도 글자까지 같음 — 접힌 항목·\\r\\n·PM 줄에 딸린 메모도", () => {
-  const st = { none: true, mainSha: "a" }, old = "\n\n<details><summary>옛 항목</summary>\n\n- [x] 옛 일\n\n</details>";
-  const again = (b) => assert.equal(humanBody(b, { state: st }), b);
+test("2.236.0 [되풀이·순서·경로] PM 묶음이 이미 있는 목록에 새 할 일을 거듭 더해도 사용자 줄이 한 목록으로 이어지고 다시 저장해도 글자까지 같음 — 접힌 항목·CRLF도. 메모·이어 쓴 글·코드가 딸린 할 일은 가르지 않고 있던 자리에 둠", () => {
+  const st = { none: true, mainSha: "a" }, old = "\n\n<details><summary>옛 항목</summary>\n\n- [x] 옛 일\n\n</details>", top = "## 사람 할 일\n\n안내\n\n- [ ] 결정 0", head = `\n\n${PM_TODO_HEAD}\n\n`;
+  const save = (b, todos = []) => { const r = humanBody(b, { todos, state: st }); assert.equal(humanBody(r, { state: st }), r, "다시 저장해도 같음"); return r; };
   for (const tail of ["", old]) for (const nl of ["\n", "\r\n"]) {
-    let b = humanBody(`## 사람 할 일\n\n안내\n\n- [ ] 결정 0\n- [ ] (PM PR 몫) A\n  - 딸린 메모${tail}`, { state: st }); again(b);
-    for (const k of [1, 2, 3]) { b = humanBody(b.replace(/\n/g, nl), { todos: k === 2 ? ["결정 2", "(PM PR 몫) B"] : [`결정 ${k}`], state: st }); again(b); }
-    assert.ok(b.includes("안내\n\n- [ ] 결정 0\n- [ ] 결정 1\n- [ ] 결정 2\n- [ ] 결정 3\n\n## PM이 할 일"), b); assert.equal(b.split(PM_TODO_HEAD).length, 2); assert.ok(!b.includes("\r"));
-    assert.ok(b.includes("- [ ] (PM PR 몫) A\n  - 딸린 메모\n- [ ] (PM PR 몫) B")); assert.equal(b.includes("옛 일"), !!tail);
+    let b = save(`${top}\n- [ ] (PM PR 몫) A${tail}`); for (const k of [1, 2, 3]) b = save(b.replace(/\n/g, nl), k === 2 ? ["결정 2", "(PM PR 몫) B"] : [`결정 ${k}`]);
+    assert.ok(b.startsWith(`${top}\n- [ ] 결정 1\n- [ ] 결정 2\n- [ ] 결정 3${head}- [ ] (PM PR 몫) A\n- [ ] (PM PR 몫) B\n`), b); assert.ok(!b.includes("\r")); assert.equal(b.includes("옛 일"), !!tail);
   }
-  // 딸린 메모가 빈 줄 뒤에 있거나 안에 코드 블록이 있어도 PM 줄과 함께 옮기고, 제목 끝 띄어쓰기·띄어쓰기뿐인 줄도 알아봄
-  const top = "## 사람 할 일\n\n안내\n\n- [ ] 결정 0";
-  for (const memo of ["\n\n  A에 딸린 메모", "\n  - 메모 1\n\n  - 메모 2", "\n\n  ```\n  a\n\n  b\n  ```", "\n이어 쓴 글\nhttps://x.example/a", "\n  - 메모\n이어 쓴 글"]) {
-    const want = `${top}\n- [ ] 결정 1\n\n${PM_TODO_HEAD}\n\n- [ ] (PM PR 몫) A${memo}\n\n`;
-    const mixed = humanBody(`${top}\n- [ ] (PM PR 몫) A${memo}\n- [ ] 결정 1`, { state: st }); assert.ok(mixed.startsWith(want), mixed); again(mixed);
-    const added = humanBody(humanBody(`${top}\n\n${PM_TODO_HEAD}  \n  \n- [ ] (PM PR 몫) A${memo}`, { state: st }), { todos: ["결정 1"], state: st }); assert.ok(added.startsWith(want), added); again(added);
+  for (const memo of ["\n  - 메모", "\n\n  A에 딸린 메모", "\n  - 메모 1\n\n  - 메모 2", "\n\n  ```\n  a\n\n  b\n  ```", "\n이어 쓴 글\n#365 참고\n2026. 12. 24까지", "\n```\na\n\n- b\n# c\n```"]) {
+    const a = `- [ ] (PM PR 몫) A${memo}`;
+    assert.ok(save(`${top}\n${a}\n- [ ] 결정 1`, ["결정 2", "(PM PR 몫) B"]).startsWith(`${top}\n${a}\n- [ ] 결정 1\n- [ ] 결정 2${head}- [ ] (PM PR 몫) B\n`), memo);
+    assert.ok(save(`${top}\n\n${PM_TODO_HEAD}  \n  \n${a}`, ["결정 1", "(PM PR 몫) B"]).startsWith(`${top}\n- [ ] 결정 1${head}${a}\n- [ ] (PM PR 몫) B\n`), memo);
   }
-  const only = humanBody("## 사람 할 일\n\n안내\n\n- [ ] (PM PR 몫) A\n\n사람이 쓴 글\n\n- [ ] 결정", { state: st }); again(only); assert.ok(only.includes("안내\n\n사람이 쓴 글\n\n- [ ] 결정\n\n## PM이 할 일"), only);
+  assert.ok(save(`${top}${head}- [ ] (PM PR 몫) A\n- [ ] 사람이 아래에 적은 것`).startsWith(`${top}\n- [ ] 사람이 아래에 적은 것${head}- [ ] (PM PR 몫) A\n`), "묶음 아래에 적은 사용자 할 일은 위로");
+  assert.ok(save("## 사람 할 일\n\n안내\n\n- [ ] (PM PR 몫) A\n\n사람이 쓴 글\n\n- [ ] 결정").startsWith(`## 사람 할 일\n\n안내\n\n사람이 쓴 글\n\n- [ ] 결정${head}`)); assert.ok(save("## 사람 할 일\n\n안내", ["결정"]).startsWith("## 사람 할 일\n\n안내\n\n- [ ] 결정\n"));
 });
 
 test("prompts: Codex is read-only fact finding; Claude gets the facts, the human-work rule and the output files", () => {

@@ -9,7 +9,7 @@
     "중단된 엔진 시험 계획이 시험장에 열린 채 남지 않게, 새 시험을 열 때 닫아요.",
     "화면 설정 파일이 없는 저장소에서 화면 사진 확인을 묻지 않고 기다리기만 할 수 있던 것을 고쳤어요."
   ],
-  "dev": "plan-next.splitPmTodos(humanBody 끝), PM_TODO_HEAD. canary.follow가 rateLimited면 retryAfterMs 대기 또는 정상 종료, closeOldTrials. main.prFingerprint: impact-map.json 404는 head-지문(못 읽음은 null). 안 쓰는 outside-work.uiOf 삭제.",
+  "dev": "plan-next.splitPmTodos(humanBody 끝, 한 줄짜리만 옮기고 글이 딸린 것은 그대로), PM_TODO_HEAD. canary.follow가 rateLimited면 retryAfterMs 대기 또는 정상 종료, closeOldTrials. main.prFingerprint: impact-map.json 404는 head-지문(못 읽음은 null). 안 쓰는 outside-work.uiOf 삭제.",
   "docs": [
     "docs/ORCH_MANUAL.md"
   ]
