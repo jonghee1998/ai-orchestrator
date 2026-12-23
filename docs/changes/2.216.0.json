@@ -1,0 +1,15 @@
+{
+  "version": "2.216.0",
+  "date": "2026-12-23",
+  "engine": true,
+  "title": "단계 검수 AI도 되는 명령을 미리 알고 시작하기 (엔진 2.216.0)",
+  "items": [
+    "계기: 계획 쓰기와 합치기 전 검수에 되는 명령을 미리 알려 주자, 합치기 전 검수의 거절이 한 번에 2.6번에서 0.5번(11번 평균)으로 줄었어요. 단계 검수에는 아직 없어서 12월 23일 17번에 20번 거절됐고, 거의 다 저장소 밖 경로와 파일로 쓰기였어요.",
+    "이제 단계 검수, 다시 검수, 구현 뒤 미리 검수도 되는 명령과 거절되는 명령을 미리 받아요. Codex에는 넣지 않아요.",
+    "AI가 쓸 수 있는 명령은 하나도 늘리지 않았어요."
+  ],
+  "dev": "scripts/orch/bash-rule.mjs STEP_REVIEW_BASH·PREREVIEW_BASH → core.reviewPrompt({pre})·recheckPrompt(Claude만), main.mjs review-base.md는 pre: true. OFTEN_REFUSED는 일부만 되는 명령(npm test, npx tsc)이면 빼고, READ_BASH는 허용 목록과 겹치면 한 번만. '판정 파일 하나만' → `.orch/` 확인용 파일 허용(pm-merge와 같은 말). bash-rule.test가 워크플로 --allowedTools와 비교. 재기: [orch-read] 막힌 호출, 기준 step-review 1.2. 확인용 파일을 지우려는 rm 거절(12-23 13:02 검수 한 번에 3번)도 미리 적음.",
+  "docs": [
+    "docs/ORCH_MANUAL.md"
+  ]
+}
