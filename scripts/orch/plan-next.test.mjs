@@ -4,7 +4,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import * as C from "./core.mjs";
 import { judgeRepo, reportBody } from "../health.mjs";
-import { PM_TODO_HEAD, healthReds, claudeLimit, reasonClues, todoMarks, handoffRule, HANDOFF_MAX, HANDOFF_ARCHIVE, sourceKey, failCoolMin, gate, parkedSection, parseNextPlan, humanBody, openTodos, humanSection, parseHumanDone, todoKey, BOT_TODO_RE, readNextState, codexPrompt, claudePrompt, PLAN_MARK, DEFAULT_DAILY_CAP, TITLE_MAX, shortTitle, openPrInfo, openPrSection, OPEN_PR_MAX, MINOR_ONLY_NONE, MINOR_REST_H, MINOR_RULE, CLASS_SWEEP_RULE, FAILURE_FIRST_RULE, FAILURE_LABELS, failureIssueInfo, failureSection } from "./plan-next.mjs";
+import { PM_TODO_OPEN, healthReds, claudeLimit, reasonClues, todoMarks, handoffRule, HANDOFF_MAX, HANDOFF_ARCHIVE, sourceKey, failCoolMin, gate, parkedSection, parseNextPlan, humanBody, openTodos, humanSection, parseHumanDone, todoKey, BOT_TODO_RE, readNextState, codexPrompt, claudePrompt, PLAN_MARK, DEFAULT_DAILY_CAP, TITLE_MAX, shortTitle, openPrInfo, openPrSection, OPEN_PR_MAX, MINOR_ONLY_NONE, MINOR_REST_H, MINOR_RULE, CLASS_SWEEP_RULE, FAILURE_FIRST_RULE, FAILURE_LABELS, failureIssueInfo, failureSection } from "./plan-next.mjs";
 const retryAt = (at, count = 1) => new Date(Date.parse(at) + (failCoolMin(count) + 1) * 60_000).toISOString();   // 순찰 G2가 다시 부를 수 있게 되는 때
 
 const NOW = Date.parse("2026-11-25T03:00:00Z");   // 12:00 KST
@@ -100,31 +100,31 @@ test("humanBody: header once, dedupe, keep checked items, state marker replaced"
   assert.deepEqual(readNextState(b2), { none: true, mainSha: "b" });
 });
 
-test("2.236.0 [경로·되풀이·없음] 사람 할 일: (PM PR 몫) 줄은 맨 아래 PM 묶음으로 모이고, 다시 저장해도 그대로, 없으면 묶음도 없음, 접힌 옛 항목은 안 건드림", () => {
-  const st = { none: true, mainSha: "a" }, old = "<details><summary>옛 항목</summary>\n\n- [x] (PM PR 몫) 옛 일\n\n</details>";
-  const prev = `## 사람 할 일\n\n안내\n\n- [ ] 결정 하나\n- [ ] (PM PR 몫) 고치기 A\n- [x] (PM PR 몫) 고치기 B\n- [ ] 결정 둘\n\n${old}`;
-  const b = humanBody(prev, { todos: ["- (PM PR 몫) 고치기 C", "- 결정 셋"], state: st }), at = b.indexOf(PM_TODO_HEAD);
-  assert.deepEqual(b.slice(0, at).match(/결정 \S+|고치기 \S+/g), ["결정 하나", "결정 둘", "결정 셋"]);
-  assert.deepEqual(b.slice(at, b.indexOf("<details>")).match(/- \[[ x]\].*/g), ["- [ ] (PM PR 몫) 고치기 A", "- [x] (PM PR 몫) 고치기 B", "- [ ] (PM PR 몫) 고치기 C"]);
-  assert.ok(b.includes(old)); assert.deepEqual(openTodos(b), ["결정 하나", "결정 둘", "결정 셋", "(PM PR 몫) 고치기 A", "(PM PR 몫) 고치기 C"], "계획 AI는 전부 봄");
-  assert.equal(humanBody(b, { state: st }), b, "다시 저장해도 같음"); assert.equal(humanBody(b, { todos: ["(PM PR 몫) 고치기 A"], state: st }), b, "겹친 줄은 안 더함");
-  assert.ok(!humanBody("", { todos: ["결정"], state: st }).includes(PM_TODO_HEAD)); assert.match(readFileSync(new URL("./plan-next.mjs", import.meta.url), "utf8"), /줄 맨 앞에 `\(PM PR 몫\)`을 붙인다/);
+test("2.236.0 [경로·없음] 사람 할 일: 새 (PM PR 몫) 줄은 접힌 PM 칸에, 사용자 줄은 그 앞에. PM 줄이 없으면 칸도 없고, 접힌 옛 항목·섞여 있던 옛 줄은 그대로", () => {
+  const st = { none: true, mainSha: "a" }, old = "<details><summary>옛 항목</summary>\n\n- [x] (PM PR 몫) 옛 일\n\n</details>", top = "## 사람 할 일\n\n안내\n\n- [ ] 결정 1\n- [ ] (PM PR 몫) A";
+  const b = humanBody(`${top}\n\n${old}`, { todos: ["- (PM PR 몫) B", "- 결정 2"], state: st });
+  assert.ok(b.startsWith(`${top}\n- [ ] 결정 2\n\n${PM_TODO_OPEN}\n\n- [ ] (PM PR 몫) B\n\n</details>\n\n${old}\n`), b);
+  assert.deepEqual(openTodos(b), ["결정 1", "(PM PR 몫) A", "결정 2", "(PM PR 몫) B"], "계획 AI는 전부 봄");
+  assert.ok(!humanBody("", { todos: ["결정"], state: st }).includes(PM_TODO_OPEN)); assert.match(readFileSync(new URL("./plan-next.mjs", import.meta.url), "utf8"), /줄 맨 앞에 `\(PM PR 몫\)`을 붙인다/);
+  assert.ok(humanBody("", { todos: ["(PM PR 몫) A"], state: st }).includes(`\n\n${PM_TODO_OPEN}\n\n- [ ] (PM PR 몫) A\n\n</details>\n`)); assert.ok(humanBody("## 사람 할 일\n\n안내", { todos: ["결정"], state: st }).startsWith("## 사람 할 일\n\n안내\n\n- [ ] 결정\n"));
 });
 
-test("2.236.0 [되풀이·순서·경로] PM 묶음이 이미 있는 목록에 새 할 일을 거듭 더해도 사용자 줄이 한 목록으로 이어지고 다시 저장해도 글자까지 같음 — 접힌 항목·CRLF도. 메모·이어 쓴 글·코드가 딸린 할 일은 가르지 않고 있던 자리에 둠", () => {
-  const st = { none: true, mainSha: "a" }, old = "\n\n<details><summary>옛 항목</summary>\n\n- [x] 옛 일\n\n</details>", top = "## 사람 할 일\n\n안내\n\n- [ ] 결정 0", head = `\n\n${PM_TODO_HEAD}\n\n`;
-  const save = (b, todos = []) => { const r = humanBody(b, { todos, state: st }); assert.equal(humanBody(r, { state: st }), r, "다시 저장해도 같음"); return r; };
-  for (const tail of ["", old]) for (const nl of ["\n", "\r\n"]) {
-    let b = save(`${top}\n- [ ] (PM PR 몫) A${tail}`); for (const k of [1, 2, 3]) b = save(b.replace(/\n/g, nl), k === 2 ? ["결정 2", "(PM PR 몫) B"] : [`결정 ${k}`]);
-    assert.ok(b.startsWith(`${top}\n- [ ] 결정 1\n- [ ] 결정 2\n- [ ] 결정 3${head}- [ ] (PM PR 몫) A\n- [ ] (PM PR 몫) B\n`), b); assert.ok(!b.includes("\r")); assert.equal(b.includes("옛 일"), !!tail);
+test("2.236.0 [되풀이·순서·경로·빈 값] 사람이 고친 목록에 거듭 더해도 이미 있던 줄은 하나도 옮기거나 지우지 않음 — 제목·메모·코드·접힌 칸 아래에 적은 것·CRLF, 다시 저장하면 글자까지 같음", () => {
+  const st = { none: true, mainSha: "a" }, box = `${PM_TODO_OPEN}\n\n- [ ] (PM PR 몫) A\n\n</details>`, old = "<details><summary>옛 항목</summary>\n\n- [x] 옛 일\n\n</details>", top = "## 사람 할 일\n\n안내\n\n- [ ] 결정 0";
+  const tails = ["", "\n\n## 이번 주\n\n금요일까지\n\n- [ ] 병원 예약\n  - 10시\n- [ ] 세금", "\n- [ ] 끝에 적은 것", "\n\n```\n- [ ] 예시 1\n- [ ] (PM PR 몫) 예시 2\n<details>\n```\n- [ ] 코드 뒤", `\n\n~~~\n${PM_TODO_OPEN}\n~~~`];
+  const mids = ["", "\n  - 메모 1\n\n  - 메모 2", "\n이어 쓴 글\n#365 참고"];
+  let n = 0;
+  for (const tail of tails) for (const mid of mids) for (const fold of ["", `\n\n${box}`, `\n\n${old}`, `\n\n${box}\n\n${old}`, `\n\n${old}\n\n${box}`, `\n\n${PM_TODO_OPEN}  \n</details>`]) for (const at of [0, 1]) {
+    const src = top + mid + (at ? tail + fold : fold + tail); let b = src.replace(/\n/g, n % 2 ? "\r\n" : "\n"), kept = src.split("\n").filter((l) => l.trim()).map((l) => l.trimEnd());
+    for (const k of [1, 2, 3]) {
+      b = humanBody(b, { todos: k === 2 ? ["결정 2", "(PM PR 몫) 나"] : k === 3 ? ["(PM PR 몫) 다"] : ["결정 1"], state: st }); assert.equal(humanBody(b, { state: st }), b, "다시 저장해도 같음"); assert.equal(humanBody(b, { todos: ["결정 1"], state: st }), b, "겹친 줄은 안 더함");
+      const now = b.split("\n").map((l) => l.trimEnd()); let i = -1; for (const l of kept) { i = now.indexOf(l, i + 1); assert.ok(i >= 0, `순서대로 남아야 함: ${l}\n---\n${b}`); }
+      const body = now.slice(0, now.findIndex((l) => l.includes("orch-next:v1"))).filter(Boolean); assert.equal(body.length, kept.length + (k === 1 ? 1 : (k === 2 ? 3 : 4) + (fold.includes("PM이") ? 0 : 2)), b);
+    }
+    let code = false, inBox = false; const place = {}; for (const l of b.split("\n")) { if (/^(```|~~~)/.test(l)) code = !code; else if (!code && l.trimEnd() === PM_TODO_OPEN) inBox = true; else if (!code && l === "</details>") inBox = false; else if (/결정 [12]$|몫\) [나다]$/.test(l)) place[l.slice(6)] = [code, inBox]; }
+    assert.deepEqual(place, { "결정 1": [false, false], "결정 2": [false, false], "(PM PR 몫) 나": [false, true], "(PM PR 몫) 다": [false, true] }, b); n++;
   }
-  for (const memo of ["\n  - 메모", "\n\n  A에 딸린 메모", "\n  - 메모 1\n\n  - 메모 2", "\n\n  ```\n  a\n\n  b\n  ```", "\n이어 쓴 글\n#365 참고\n2026. 12. 24까지", "\n```\na\n\n- b\n# c\n```"]) {
-    const a = `- [ ] (PM PR 몫) A${memo}`;
-    assert.ok(save(`${top}\n${a}\n- [ ] 결정 1`, ["결정 2", "(PM PR 몫) B"]).startsWith(`${top}\n${a}\n- [ ] 결정 1\n- [ ] 결정 2${head}- [ ] (PM PR 몫) B\n`), memo);
-    assert.ok(save(`${top}\n\n${PM_TODO_HEAD}  \n  \n${a}`, ["결정 1", "(PM PR 몫) B"]).startsWith(`${top}\n- [ ] 결정 1${head}${a}\n- [ ] (PM PR 몫) B\n`), memo);
-  }
-  assert.ok(save(`${top}${head}- [ ] (PM PR 몫) A\n- [ ] 사람이 아래에 적은 것`).startsWith(`${top}\n- [ ] 사람이 아래에 적은 것${head}- [ ] (PM PR 몫) A\n`), "묶음 아래에 적은 사용자 할 일은 위로");
-  assert.ok(save("## 사람 할 일\n\n안내\n\n- [ ] (PM PR 몫) A\n\n사람이 쓴 글\n\n- [ ] 결정").startsWith(`## 사람 할 일\n\n안내\n\n사람이 쓴 글\n\n- [ ] 결정${head}`)); assert.ok(save("## 사람 할 일\n\n안내", ["결정"]).startsWith("## 사람 할 일\n\n안내\n\n- [ ] 결정\n"));
+  assert.equal(n, 180);
 });
 
 test("prompts: Codex is read-only fact finding; Claude gets the facts, the human-work rule and the output files", () => {

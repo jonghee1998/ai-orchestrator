@@ -384,26 +384,31 @@ export function parseHumanDone(md, todos) {
 }
 
 /**
- * 2.236.0: 사람 할 일 Issue에서 `(PM PR 몫)` 줄은 맨 아래 PM 묶음으로 모은다 — 사용자가 볼 일 사이에 섞여(허브 #365, 다섯 줄) 정작 볼 것이 묻혔다.
- * 사람이 고치는 글이라 한 줄짜리 할 일만 옮기고, 메모·이어 쓴 글·코드가 딸린 할 일은 있던 자리에 그대로 둔다(글을 가르거나 다른 할 일에 붙이지 않게).
- * 접힌 옛 항목(<details>)은 건드리지 않는다. 묶음이 비면 제목도 뺀다.
+ * 2.236.0: 사람 할 일 Issue에서 새 `(PM PR 몫)` 줄은 접힌 PM 칸에 넣는다 — 사용자가 볼 일 사이에 섞여(허브 #365, 다섯 줄) 정작 볼 것이 묻혔다.
+ * 사람이 고치는 글이라 **이미 있는 줄은 하나도 옮기지 않고** 새 줄만 끼운다: 사용자 줄은 첫 접힌 칸(<details>) 앞, PM 줄은 PM 칸 맨 위(칸이 없으면 새로 만듦).
+ * 칸은 </details>로 끝이 분명해, 그 아래에 사람이 적은 글은 계속 밖에 보인다. 코드 블록 안의 줄은 칸으로 보지 않는다.
  */
-export const PM_TODO_HEAD = "## PM이 할 일 (사용자는 안 봐도 됩니다)";
-const PM_TODO_RE = /^- \[[ xX]\] \(PM PR 몫\)/;
-export function splitPmTodos(lines, add = []) {
-  const blank = (l) => !String(l ?? "").trim(), isPm = (l) => PM_TODO_RE.test(l), box = (l) => /^- \[[ xX]\] /.test(l);
-  const trim = (a) => { const b = [...a]; while (b.length && blank(b[0])) b.shift(); while (b.length && blank(b.at(-1))) b.pop(); return b; };
-  /** 딸린 글이 없는 한 줄짜리인가: 다음이 끝·다른 목록 항목이거나, 빈 줄 뒤에 들여쓴 글이 없음. */
-  const single = (a, i) => { let j = i + 1; while (j < a.length && blank(a[j])) j++; return j >= a.length || (j === i + 1 ? /^[-*+] /.test(a[j]) : !/^\s/.test(a[j])); };
-  /** want에 맞는 한 줄짜리를 빼낸다 → [남은 줄, 뺀 줄]. 뺀 자리 앞뒤가 모두 빈 줄이면 하나만 남긴다. */
-  const pull = (a, want) => { const keep = [], out = []; a.forEach((l, i) => (want(l) && single(a, i) ? out.push(l) : blank(l) && a[i - 1] === out.at(-1) && blank(keep.at(-1)) && keep.length ? null : keep.push(l))); return [keep, out]; };
-  const at = lines.findIndex((l) => l.startsWith("<details>")), top = at < 0 ? lines : lines.slice(0, at), rest = at < 0 ? [] : lines.slice(at);
-  const h = top.findIndex((l) => l.trimEnd() === PM_TODO_HEAD);
-  const [user, loose] = pull(h < 0 ? top : top.slice(0, h), isPm), [sec, stray] = pull(h < 0 ? [] : top.slice(h + 1), (l) => box(l) && !isPm(l));   // stray: 묶음 아래에 사람이 적은 할 일은 위로
-  const mine = trim(user), more = [...stray, ...add.filter((l) => !isPm(l))], pm = [...trim(sec), ...loose, ...add.filter(isPm)];
-  if (mine.length && more.length && !/^(- |\s)/.test(mine.at(-1))) mine.push("");
-  return [...mine, ...more, ...(pm.length ? ["", PM_TODO_HEAD, "", ...pm] : []), ...(rest.length ? ["", ...rest] : [])];
+export const PM_TODO_OPEN = "<details><summary>PM이 할 일 (사용자는 안 봐도 됩니다)</summary>";
+export function insertTodos(lines, add) {
+  let code = null;
+  const plain = lines.map((l) => { const f = /^\s*(```|~~~)/.exec(l)?.[1]; if (f && (!code || code === f)) { code = code ? null : f; return false; } return !code; });
+  if (code) plain.fill(true);   // 닫지 않은 코드 표시는 코드로 보지 않음(새 줄이 코드 안에 묻히지 않게)
+  const find = (ok) => lines.findIndex((l, i) => plain[i] && ok(l)), item = (l) => /^- \[[ xX]\] /.test(l ?? "");
+  const mine = add.filter((l) => !PM_TODO_RE.test(l)), pm = add.filter((l) => PM_TODO_RE.test(l));
+  let out = [...lines];
+  const open = find((l) => l.trimEnd() === PM_TODO_OPEN), fold = find((l) => l.startsWith("<details>"));
+  if (pm.length && open >= 0) {
+    let k = open + 1; while (k < out.length && !out[k].trim()) k++;
+    out = [...out.slice(0, open + 1), "", ...pm, ...(item(out[k]) ? [] : [""]), ...out.slice(k)];
+  }
+  const box = pm.length && open < 0 ? ["", PM_TODO_OPEN, "", ...pm, "", "</details>"] : [];
+  if (!mine.length && !box.length) return out;
+  const before = fold < 0 ? out : out.slice(0, fold), rest = fold < 0 ? [] : ["", ...out.slice(fold)];
+  while (before.length && !before.at(-1).trim()) before.pop();
+  if (mine.length && before.length && !/^(- |\s)/.test(before.at(-1))) mine.unshift("");
+  return [...before, ...mine, ...box, ...rest];
 }
+const PM_TODO_RE = /^- \[ \] \(PM PR 몫\)/;
 
 /** Merge new human to-do lines into the orch:human Issue body (dedupe, keep done ones), and set the state marker.
  *  2.95.0: 링크·기호만 다른 같은 줄도 겹침으로 보고, 새 줄은 접힌 옛 항목(<details>) 앞에 넣고, done 항목은 체크한다. */
@@ -421,7 +426,7 @@ export function humanBody(prevBody, { todos = [], state, done = [] }) {
     add.push(`- [ ] ${t}`);
   }
   const body = lines.filter((l, i, a) => !(l === "" && a[i - 1] === ""));
-  const out = splitPmTodos([...head, ...body], add).join("\n").trim();
+  const out = insertTodos([...head, ...body], add).join("\n").trim();
   return `${out}\n\n${writeMarker("next", state)}`;
 }
 
