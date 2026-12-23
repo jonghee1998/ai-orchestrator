@@ -389,7 +389,10 @@ const comment = (num, text, opts) => gh().post(`/issues/${num}/comments`, { body
 const tell = (num, text) => comment(num, text, { retry: true }).catch((e) => log(`notice on #${num} failed: ${e.message}`));
 
 async function ensureLabels() {
+  // 2.233.0: 있는 라벨은 만들어 보지 않는다(계획을 시작할 때마다 라벨 수만큼 거절당했다). 목록을 못 읽거나 100개를 넘어 안 보이면 전처럼 만들어 본다.
+  const have = new Set(((await gh().get("/labels?per_page=100").catch(() => null)) ?? []).map((l) => l?.name));
   for (const [name, color] of Object.entries(ENGINE_LABELS)) {
+    if (have.has(name)) continue;
     try {
       await gh().post("/labels", { name, color }, { retry: true });
     } catch (e) {

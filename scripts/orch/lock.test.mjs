@@ -192,3 +192,72 @@ test("2.23.6: a takeover whose write is never seen is given back (no lock held b
   assert.equal(h.free, true, "given back");
   assert.deepEqual(h.note, { rev: 9 }, "with the rev note it took over");
 });
+
+/** 부른 순서를 적어 두는 가짜 GitHub. before[부름]이 있으면 그 부름 바로 앞에 한 번 돌린다(남이 끼어드는 것). */
+function counted(before = {}) {
+  const gh = fakeGh(), calls = [], wrap = (m) => async (p, ...a) => {
+    const k = `${m} ${p.replace(/\/(c|m)\d+$/, "/S")}`;
+    calls.push(k);
+    if (before[k]) { const f = before[k]; delete before[k]; await f(gh); }
+    return gh[m](p, ...a);
+  };
+  return { gh, calls, api: { ...gh, get: wrap("get"), post: wrap("post"), patch: wrap("patch") } };
+}
+
+test("2.233.0 [경로] 비어 있는 잠금을 잡고 푸는 데 GitHub를 7번만 부르고, main은 읽지 않는다", async () => {
+  const { gh, calls, api } = counted();
+  await createLock(gh, "run-1", { owner: "a" }).tryAcquire();
+  const first = createLock(gh, "run-1", { owner: "a", held: gh.refs["orch-lock/run-1"] });
+  await first.release({ note: { rev: 4 } });
+  const b = createLock(api, "run-1", { owner: "b" });
+  assert.equal(await b.acquire(), true);
+  assert.deepEqual(b.prevNote, { rev: 4 }, "앞에 푼 쪽의 메모");
+  assert.equal(await b.release({ note: { rev: 5 } }), true);
+  assert.deepEqual(calls, ["get /git/ref/orch-lock/run-1", "get /git/commits/S", "post /git/commits", "patch /git/refs/orch-lock/run-1", "get /git/ref/orch-lock/run-1", "post /git/commits", "patch /git/refs/orch-lock/run-1"]);
+  assert.deepEqual((await b.holder()).note, { rev: 5 });
+});
+
+test("2.233.0 [되풀이] 남이 잡고 있어 기다리는 동안에는 읽기만 하고 새 커밋을 만들지 않는다", async () => {
+  const { gh, calls, api } = counted();
+  await createLock(gh, "start", { owner: "a" }).tryAcquire();
+  const b = createLock(api, "start", { owner: "b" });
+  for (let i = 0; i < 3; i++) assert.equal(await b.tryAcquire(), false);
+  assert.equal(calls.length, 6);
+  assert.ok(calls.every((c) => c.startsWith("get ")), "쓰기 없음");
+});
+
+test("2.233.0 [겹침]·[순서] 없다고 읽은 뒤 남이 먼저 만들면: 잡혀 있으면 못 잡고, 이미 풀렸으면 넘겨받고, 다시 지워졌으면 만든다", async () => {
+  const other = (gh) => createLock(gh, "start", { owner: "a" });
+  const held = counted({ "post /git/refs": async (gh) => { await other(gh).tryAcquire(); } });
+  assert.equal(await createLock(held.api, "start", { owner: "b" }).tryAcquire(), false);
+  assert.equal(parseLockMessage(held.gh.commits[held.gh.refs["orch-lock/start"]].message).owner, "a", "먼저 만든 쪽이 그대로 가짐");
+  const freed = counted({ "post /git/refs": async (gh) => { const a = other(gh); await a.tryAcquire(); await a.release({ note: { rev: 2 } }); } });
+  const c = createLock(freed.api, "start", { owner: "b" });
+  assert.equal(await c.tryAcquire(), true);
+  assert.deepEqual(c.prevNote, { rev: 2 });
+  let reads = 0;
+  const gone = counted({ "post /git/refs": async (gh) => { await other(gh).tryAcquire(); } });
+  const get = gone.api.get;
+  gone.api.get = async (p, ...a) => { if (p === "/git/ref/orch-lock/start" && ++reads === 2) delete gone.gh.refs["orch-lock/start"]; return get(p, ...a); };
+  assert.equal(await createLock(gone.api, "start", { owner: "b" }).tryAcquire(), true);
+});
+
+test("2.233.0 [없음]·[빈 값] 앞 잠금 커밋에 tree가 없으면 main 것을 쓴다", async () => {
+  for (const tree of [undefined, null, {}, { sha: "" }, { sha: 7 }]) {
+    const { gh, calls, api } = counted();
+    const a = createLock(gh, "start", { owner: "a" });
+    await a.tryAcquire(); await a.release();
+    gh.commits[gh.refs["orch-lock/start"]].tree = tree;
+    const b = createLock(api, "start", { owner: "b" });
+    assert.equal(await b.tryAcquire(), true);
+    assert.equal(gh.commits[b.sha].tree.sha, "t0");
+    assert.equal(calls.filter((c) => c === "get /git/ref/heads/main").length, 1);
+  }
+});
+
+test("2.233.0 [실패] 잠금을 읽다가 오류가 나면 없는 것으로 치지 않고 그대로 던진다", async () => {
+  const { gh, api, calls } = counted();
+  api.get = async () => { throw Object.assign(new Error("500"), { status: 500 }); };
+  await assert.rejects(createLock(api, "start", { owner: "b" }).tryAcquire(), /500/);
+  assert.deepEqual([calls, gh.refs["orch-lock/start"]], [[], undefined]);
+});
