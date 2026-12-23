@@ -24,7 +24,7 @@
 | `engine-orchestrator.yml` | 순찰 `main.mjs event`: 계획 Issue 상태 저장·라벨·댓글, run 잠금 ref(`refs/orch-lock/*`), 작업 브랜치 ref, PR 고치기·반영(merge). 순찰 G4(2.23.2): 자기 토큰의 쓰기 권한·만료 점검, 문제면 `orch:token` Issue. 디스패치는 `READ_TOKEN`(워크플로 토큰). 2.196.0: 사람 몫 중단이면 허브 건강검진을 바로 부름(`tellHub`, 아래 `engine-pm-unblock.yml` 줄과 같은 허브 Contents 쓰기) | Contents·Issues·Pull requests 읽기·쓰기 |
 | `engine-plan-next.yml` | `plan-next.mjs`: 소유자 이름으로 계획 Issue 열기·고치기, 라벨 만들기. Codex 잠금 | Contents 읽기·쓰기·Actions 읽기(잠금), Issues 읽기·쓰기 |
 | `engine-plan-review.yml` | 자동 모드에서 `orch:go` 라벨을 소유자로 붙이기(엔진은 소유자 라벨에만 시작). Codex 잠금 | Contents 읽기·쓰기·Actions 읽기(잠금), Issues 읽기·쓰기 |
-| `engine-plan-revise.yml` | `plan-revise.mjs`: 계획 Issue 본문 고치기·댓글·라벨. Codex 잠금 | Contents 읽기·쓰기·Actions 읽기(잠금), Issues 읽기·쓰기 |
+| `engine-plan-revise.yml` | `plan-revise.mjs`: 계획 Issue 본문 고치기·댓글·라벨. Codex 잠금. 자기 자신을 다시 부르는 것은 BOT_PAT가 아니라 워크플로 토큰(2.203.0) | Contents 읽기·쓰기·Actions 읽기(잠금), Issues 읽기·쓰기 |
 | `engine-pm-merge.yml` | `pm-merge.mjs`: PR 댓글, 소유자 토큰으로 squash 반영(`PUT /pulls/N/merge`). 검수 잡 디스패치는 워크플로 토큰 | Contents·Issues·Pull requests 읽기·쓰기 |
 | `engine-pm-unblock.yml` | `pm-unblock.mjs`: 계획 Issue 읽기·고치기·댓글·라벨, 연결된 PR의 PR 인라인 리뷰 댓글 조회(`prepare`: `/pulls/{pr}/comments` — 실패하면 빈 목록으로 넘어가 PM이 인라인 지적 없이 판단함)와 PR 대화 댓글 읽기. Codex 잠금. 2.193.0: '사람 판단 필요' 결론 직후 **허브** 저장소에 `repository_dispatch`(`orch-health`, `tellHub`)로 건강검진을 바로 부름 — 허브 Contents 쓰기가 없으면 기록만 남고 정기 점검(3시간마다)이 알림 | Contents 읽기·쓰기·Actions 읽기(잠금), Issues 읽기·쓰기, Pull requests 읽기. 허브: Contents 읽기·쓰기(dispatch) |
 | `final-sync.yml` | 호출 파일 → `engine-final-sync.yml`에 넘김 | 엔진 본문과 같음 |
