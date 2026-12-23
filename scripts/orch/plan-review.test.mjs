@@ -133,3 +133,91 @@ test("2.199.0 [없음] 지시에서 자주 빠진 네 가지가 계획 쓰기와
   assert.equal(String(C.planSelfCheckBlock()).split(C.PLAN_MISSED).length, 2);
   assert.match(C.IMPL_SELF_REVIEW, /task의 조건 문장\(`\[PM 지시\]` 포함\)과 done_when 하나하나/);
 });
+
+test("2.200.0 [토큰] 다시 보는 라운드: 지난 지적을 반영한 PM 글과 '고친 곳부터' 규칙이 붙고, 첫 라운드에는 없음", async () => {
+  const { AUDIT_AGAIN } = await import("./plan-review.mjs");
+  const { reviseNote } = await import("./reconcile.mjs");
+  const { noteComment } = await import("./plan-revise.mjs");
+  const note = (round, notes, login = "me") => ({ user: { login, type: "User" }, body: noteComment({ round, final: false, notes, changed: true, start: false }) });
+  assert.equal(reviseNote([note(1, "1. 반영: A\n2. 반영 안 함: B")], "me", 1), "1. 반영: A\n2. 반영 안 함: B", "표식·제목·끝 안내는 뺌");
+  assert.equal(reviseNote([note(1, "옛 글"), note(1, "새 글")], "me", 1), "새 글", "같은 라운드가 둘이면 마지막");
+  for (const [cs, owner, r] of [[[], "me", 1], [null, "me", 1], [[note(1, "x")], "me", 2], [[note(1, "x", "stranger")], "me", 1], [[note(1, "x")], "", 1], [[note(1, "x")], "me", null]]) assert.equal(reviseNote(cs, owner, r), null);
+
+  const plan = { goal: "g", steps: [1, 2, 3].map((id) => ({ id, title: "t", task: "x", done_when: ["d"], stop_if: [] })) };
+  const r1 = { user: BOT, body: reviewComment({ round: 1, hash: "다른해시", reviewer: "claude", review: { verdict: "REVISE", summary: "s", findings: [{ step: 1, severity: "high", body: "지적 하나" }] } }) };
+  const env = { GITHUB_REPOSITORY: "me/r", ORCH_OPUS: "true" };
+  const it = issue({ body: body(plan), state: "open" });
+  const again = decide({ issue: it, comments: [r1, note(1, "1. 반영: 고침")], env, hasCodexKey: false });
+  assert.equal(again.round, 2);
+  assert.equal(again.previous.notes, "1. 반영: 고침");
+  const p = reviewPrompt({ plan: again.plan, round: 2, previous: again.previous, reviewer: "claude" });
+  assert.ok(p.includes(AUDIT_AGAIN) && p.includes("1. 반영: 고침") && p.includes("지적 하나"));
+  const noNote = decide({ issue: it, comments: [r1], env, hasCodexKey: false });
+  assert.ok(!("notes" in noNote.previous));
+  const q = reviewPrompt({ plan: noNote.plan, round: 2, previous: noNote.previous, reviewer: "claude" });
+  assert.ok(q.includes(AUDIT_AGAIN) && !q.includes("PM이 지난 지적을 반영한 기록"));
+  const first = decide({ issue: it, comments: [], env, hasCodexKey: false });
+  assert.equal(first.previous, null);
+  assert.ok(!reviewPrompt({ plan: first.plan, round: 1, previous: null, reviewer: "claude" }).includes(AUDIT_AGAIN));
+  assert.match(AUDIT_AGAIN, /바뀌지 않은 곳이라도 적는다/, "새 문제를 찾는 눈은 좁히지 않음");
+});
+
+test("2.200.0 [토큰] 앞 감사가 실패했거나 자동 검사뿐이면 '이미 확인했다'고 하지 않는다", async () => {
+  const { AUDIT_AGAIN, AUDIT_CHANGED, planParts } = await import("./plan-review.mjs");
+  const plan = { goal: "g", steps: [{ id: 1, title: "t", task: "x", done_when: ["d"], stop_if: [] }] };
+  for (const previous of [{ round: 1, verdict: "ERROR", reviewer: "claude", findings: [] }, { round: 1, verdict: "OK", reviewer: "mechanical", findings: [] }]) {
+    const p = reviewPrompt({ plan, round: 3, previous: { ...previous, parts: planParts(plan) }, reviewer: "claude" });
+    assert.ok(!p.includes(AUDIT_AGAIN) && !p.includes(AUDIT_CHANGED) && !p.includes("지난 감사 뒤 바뀐 곳"), previous.verdict);
+  }
+});
+
+test("2.200.0 [토큰] 지난 감사 뒤 바뀐 스텝을 엔진이 알려 주고, 두 번째에 큰 지적이 없던 세 번째 라운드만 바뀐 곳을 본다", async () => {
+  const { AUDIT_AGAIN, AUDIT_CHANGED, planParts, changedParts, previousReviews } = await import("./plan-review.mjs");
+  const C = await import("./core.mjs");
+  const mk = (tasks, goal = "g") => C.parsePlan("```json\n" + JSON.stringify({ goal, steps: tasks.map((task, i) => ({ id: i + 1, title: "t", task, done_when: ["d"] })) }) + "\n```").plan;
+  const old = mk(["가", "나", "다"]);
+  assert.deepEqual(changedParts(mk(["가", "나2", "다", "라"]), planParts(old)), { top: false, steps: [2, 4], same: [1, 3], moved: false });
+  assert.deepEqual(changedParts(mk(["가", "다"], "g2"), planParts(old)), { top: true, steps: [], same: [1, 2], moved: true }, "가운데 스텝을 빼 번호만 밀린 것은 그대로, 뺀 것은 알림");
+  assert.equal(changedParts(mk(["나", "가", "다"]), planParts(old)).moved, true, "순서만 바꿔도 알림");
+  // 빼면서 새 스텝을 넣어 수가 같거나 늘어도 알림(#918 검수 지적), 제자리에서 고치거나 뒤에 붙인 것은 아님
+  const four = mk(["가", "나", "다", "라"]);
+  for (const now of [["가", "다", "라", "마"], ["가", "라", "마", "바"], ["가", "다", "라", "마", "바"]]) assert.equal(changedParts(mk(now), planParts(four)).moved, true, now.join());
+  for (const now of [["가", "나2", "다", "라2"], ["가", "나", "다", "라", "마"]]) assert.equal(changedParts(mk(now), planParts(four)).moved, false, now.join());
+  // needs를 적은 계획은 스텝을 빼면 뒤 스텝의 needs도 바뀐다 — 그래도 빠진 것을 안다
+  const chain = (ts) => { const p = mk(ts); p.steps.forEach((s) => { s.needs = s.id > 1 ? [s.id - 1] : []; }); return p; };
+  assert.equal(changedParts(chain(["가", "다", "라", "마"]), planParts(chain(["가", "나", "다", "라"]))).moved, true);
+  const wait = structuredClone(four); wait.steps[3].needs = [1];
+  assert.deepEqual(changedParts(wait, planParts(four)), { top: false, steps: [4], same: [1, 2, 3], moved: false }, "needs만 바꿔도 바뀐 스텝");
+  for (const bad of [undefined, null, {}, { top: "x" }, { top: "x", steps: [] }, { top: "x", steps: [1] }]) assert.equal(changedParts(old, bad), null);
+  // 표식에 남기고 다시 읽는다
+  const now = mk(["가", "나2", "다"]);
+  const ask = (round, severity, parts = planParts(old), { verdict = "REVISE", plan = now, twice = true } = {}) => {
+    const c = { user: BOT, body: reviewComment({ round: round - 1, hash: "h", reviewer: "claude", review: { verdict, summary: "s", findings: [{ step: 2, severity, body: "지적" }] }, parts }) };
+    return reviewPrompt({ plan, round, previous: { ...previousReviews([c])[0], ...(twice ? { twice } : {}) }, reviewer: "claude" });
+  };
+  assert.ok(ask(3, "medium").includes(AUDIT_CHANGED) && !ask(3, "medium").includes(AUDIT_AGAIN));
+  assert.match(ask(3, "medium"), /바뀌거나 새로 생긴 스텝: 2\n그대로인 스텝: 1, 3/);
+  for (const [why, p] of [["큰 지적이 있었음", ask(3, "high")], ["두 번째 라운드", ask(2, "medium")], ["어디가 바뀌었는지 모름", ask(3, "medium", null)], ["스텝을 뺌", ask(3, "medium", planParts(old), { plan: mk(["가", "다"]) })], ["목표만 바뀜", ask(3, "medium", planParts(old), { plan: { ...old, goal: "다른 목표" } })], ["맥락만 바뀜(모든 스텝의 지시문에 들어감)", ask(3, "medium", planParts(old), { plan: { ...old, context: "모든 스텝은 B 방식" } })], ["앞 두 라운드 중 하나가 실패", ask(3, "medium", planParts(old), { twice: false })]]) assert.ok(p.includes(AUDIT_AGAIN) && !p.includes(AUDIT_CHANGED), why);
+  assert.match(AUDIT_CHANGED, /medium까지 빠짐없이/);
+  assert.match(ask(3, "medium", planParts(old), { plan: mk(["가", "다"]) }), /스텝을 빼거나 순서를 바꿈/);
+  // 앞 두 라운드가 모두 제대로 된 감사였는지는 decide가 댓글에서 센다
+  const env = { GITHUB_REPOSITORY: "me/r", ORCH_OPUS: "true" };
+  const rv = (round, verdict) => ({ user: BOT, body: reviewComment({ round, hash: `h${round}`, reviewer: "claude", review: verdict === "ERROR" ? null : { verdict, summary: "s", findings: [{ step: 2, severity: "medium", body: "지적" }] }, parts: planParts(old) }) });
+  const it = issue({ body: body(JSON.parse(JSON.stringify(now, (_k, v) => (v === null ? undefined : v)))), state: "open" });
+  assert.equal(decide({ issue: it, comments: [rv(1, "REVISE"), rv(2, "REVISE")], env, hasCodexKey: false }).previous.twice, true);
+  assert.ok(!("twice" in decide({ issue: it, comments: [rv(1, "ERROR"), rv(2, "REVISE")], env, hasCodexKey: false }).previous));
+});
+
+test("2.200.0 고치며 스텝을 빼 작은 계획이 돼도, 지난 감사 때 컸으면 다시 감사한다(감사도 시작도 안 하고 멈추지 않게)", async () => {
+  const { capAfter, planParts, autoNext, MAX_ROUNDS } = await import("./plan-review.mjs");
+  const mk = (n) => ({ goal: "g", steps: Array.from({ length: n }, (_, i) => ({ id: i + 1, title: "t", task: `일 ${i}`, done_when: ["d"], stop_if: [] })) });
+  const r1 = (parts) => ({ user: BOT, body: reviewComment({ round: 1, hash: "h", reviewer: "claude", review: { verdict: "REVISE", summary: "s", findings: [{ step: 1, severity: "medium", body: "지적" }] }, parts }) });
+  const env = { GITHUB_REPOSITORY: "me/r", ORCH_OPUS: "true" };
+  const go = (parts) => decide({ issue: issue({ body: body(mk(2)), state: "open" }), comments: [r1(parts)], env, hasCodexKey: false });
+  assert.equal(go(planParts(mk(3))).round, 2);
+  assert.match(go(planParts(mk(2))).reason, /감사는 1회만/, "처음부터 작던 계획은 예전대로");
+  assert.match(go(null).reason, /감사는 1회만/, "옛 표식은 예전대로");
+  const last = { round: 1, verdict: "REVISE", findings: [{ severity: "medium" }], parts: planParts(mk(3)) };
+  assert.equal(capAfter(mk(2), last), MAX_ROUNDS);
+  assert.equal(autoNext({ review: last, round: 1, auto: true, plan: mk(2) }).final, false, "순찰(G7)도 같은 판단");
+});
