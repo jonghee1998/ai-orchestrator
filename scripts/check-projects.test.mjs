@@ -195,17 +195,23 @@ test("2.209.0 엔진 밖 Claude 단계가 정해진 모양(토큰 절약 설정�
   assert.match(aiCostGaps(`jobs:\n  w:\n    steps:\n${doc}${engine}`).join(), /엔진 액션/, "뒤에 받음");
   // 들여쓰기·따옴표가 달라도 Claude 단계는 놓치지 않는다
   const more = (l) => `${ok}  more:\n    steps:\n${l}\n        with:\n          prompt: hi\n`;
-  for (const l of ["    - uses: anthropics/claude-code-action@v1", "    - name: x\n      uses: anthropics/claude-code-action@v1", "        - uses: anthropics/claude-code-action@v1", "      -  uses: anthropics/claude-code-action@v1", '      - "uses": anthropics/claude-code-action@v1', "      - uses : anthropics/claude-code-action@v1", "      - uses: 'anthropics/claude-code-action@v1'", "      - uses: Anthropics/Claude-Code-Action@v1"]) assert.deepEqual(aiCostGaps(more(l)), ["정해진 모양이 아닌 Claude 단계 1개"], l);
+  for (const l of ["    - uses: anthropics/claude-code-action@v1", "    - name: x\n      uses: anthropics/claude-code-action@v1", "        - uses: anthropics/claude-code-action@v1", "      -  uses: anthropics/claude-code-action@v1", '      - "uses": anthropics/claude-code-action@v1', "      - uses : anthropics/claude-code-action@v1", "      - uses: 'anthropics/claude-code-action@v1'", "      - uses: Anthropics/Claude-Code-Action@v1", "      - uses: anthropics/claude-code-action/base-action@v1", "      - name: x\n        uses: anthropics/claude-code-action/base-action@beta", '      - "uses": anthropics/claude-code-action@v1 # v1', "      - uses : anthropics/claude-code-action@v1 # v1", "      - { uses: anthropics/claude-code-action@v1 # c\n        }", "      - uses: >-\n          anthropics/claude-code-action@v1", "      - uses: &c anthropics/claude-code-action@v1", "      - &c { uses: anthropics/claude-code-action@v1 }", "      - uses: anthropics/claude-code-action@feature+x"]) assert.deepEqual(aiCostGaps(more(l)), ["정해진 모양이 아닌 Claude 단계 1개"], l);
+  assert.deepEqual(aiCostGaps(`${ok}  more:\n    steps: [{ uses: anthropics/claude-code-action@v1 }]\n`), ["정해진 모양이 아닌 Claude 단계 1개"], "한 줄 목록");
+  // 글 칸(지시문·셸)과 주석 속 글자는 줄 전체가 같은 모양이어도 단계가 아니다
+  for (const l of ["            uses: anthropics/claude-code-action@v1", "            - uses: anthropics/claude-code-action@v1"]) assert.deepEqual(aiCostGaps(ok.replace("prompt: …", `prompt: |\n            글\n\n${l}`)), [], l);
+  assert.deepEqual(aiCostGaps("jobs:\n  w:\n    steps:\n      - run: |\n          cat > a.yml <<'Y'\n          - uses: anthropics/claude-code-action@v1\n          Y\n      - run: echo   # uses: anthropics/claude-code-action@v1\n"), [], "heredoc·줄 끝 주석");
   // 올리기 이름은 tokens.mjs가 만들고 허브 speed.mjs가 읽는 그 출력이어야 한다.
   assert.match(aiRecordSteps("x"), /name: \$\{\{ steps\.tokens\.outputs\.artifact \}\}/);
   assert.match(fs.readFileSync(path.join(HUB, "scripts/orch/tokens.mjs"), "utf8"), /["'`]artifact/);
   const d = makeProject(), wf = path.join(d, ".github/workflows/brief.yml");
   fs.writeFileSync(wf, ok.replace("TTL: 5m", "TTL: 1h"));
   assert.equal(byId(checkProject(PROJ, d, reg))["E5 AI 사용량"].level, "FAIL");
-  for (const l of ["    - uses: anthropics/claude-code-action@v1", "      - uses: Anthropics/claude-code-action@v1"]) {
+  for (const l of ["    - uses: anthropics/claude-code-action@v1", "      - uses: Anthropics/claude-code-action@v1", "      - uses: anthropics/claude-code-action/base-action@v1", "      - uses: anthropics/claude-code-action@v1 # v1"]) {
     fs.writeFileSync(wf, `jobs:\n  w:\n    steps:\n${l}\n`);
     for (const k of ["E4 스위치", "E5 AI 사용량"]) assert.equal(byId(checkProject(PROJ, d, reg))[k].level, "FAIL", `${k}: ${l}`);
   }
+  fs.writeFileSync(wf, 'jobs:\n  w:\n    steps:\n      - run: node "$RUNNER_TEMP/orch/gate.mjs" codex\n      - name: Codex exec 실행   # Codex exec로 돌린다\n        run: codex exec -s read-only "hi"\n');
+  assert.equal(byId(checkProject(PROJ, d, reg))["E4 스위치"].level, "OK", "이름·주석의 'Codex exec'는 AI 단계가 아님");
   fs.writeFileSync(wf, ok.replace("claude-code-action@v1", "claude-code-base-action@beta"));
   assert.equal(byId(checkProject(PROJ, d, reg))["E5 AI 사용량"].level, "FAIL", "base-action만 쓰는 파일도 봄");
   assert.equal(byId(checkProject(PROJ, d, reg))["E4 스위치"].level, "FAIL", "관문 없는 base-action도 봄");

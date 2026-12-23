@@ -20,9 +20,25 @@ import { lightCoversData, heavyRefs, heavyDeps, lightModeOf } from "./orch/tests
 
 const HUB_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const ENGINE_BODY = "engine-"; // 엔진 본문(재사용 워크플로) 파일 이름 앞부분 — 허브에만 있다(2.16.0)
-const AI_RE = /anthropics\/claude-code-(?:base-)?action|@openai\/codex|\bcodex exec\b/i;   // GitHub는 저장소 이름의 대소문자를 가리지 않는다
-/** Claude 액션을 부르는 줄: 들여쓰기·따옴표·한 줄 묶음과 상관없이 uses 키의 값이 액션 참조인 것(지시문·셸 글 속 글자는 아님). */
-const CLAUDE_USES_RE = /^\s*(?:-\s+)?(?:\{.*)?["']?uses["']?\s*:\s*["']?anthropics\/claude-code-(?:base-)?action@[\w./-]+["']?\s*(?:[,}].*)?$/gim;
+/** 워크플로 글에서 AI를 부르는 곳: Claude 액션(GitHub는 저장소 이름의 대소문자를 가리지 않음, base-action 포함)과 Codex 명령(대소문자를 가림). */
+const CLAUDE_ACTION_RE = /anthropics\/claude-code-(?:base-)?action/gi, CODEX_RE = /@openai\/codex|\bcodex exec\b/;
+/**
+ * Claude 액션이 적힌 줄 수. uses의 모양을 하나씩 알아맞히지 않는다(하위 경로·따옴표·묶음·앵커·들여쓰기마다 빠져나갔다) — 글 칸(지시문·셸)과 주석만 빼고
+ * 이름이 적힌 줄을 모두 센다. 한 줄짜리 run·prompt 값도 글이라 뺀다.
+ */
+function claudeLines(yml) {
+  let textCol = -1, n = 0;
+  for (const l of String(yml).split("\n")) {
+    const col = l.length - l.trimStart().length;
+    if (textCol >= 0) { if (!l.trim() || col > textCol) continue; textCol = -1; }
+    if (/^\s*#/.test(l)) continue;
+    const key = /^(\s*(?:-\s+)?)["']?([\w-]+)["']?\s*:\s*(.*)$/.exec(l);
+    if (key && key[2] !== "uses" && /^[|>][+-]?\d?[+-]?\s*(?:#.*)?$/.test(key[3])) { textCol = key[1].length; continue; }
+    if (key && ["run", "prompt", "name"].includes(key[2])) continue;
+    if (l.replace(/\s#.*$/, "").match(CLAUDE_ACTION_RE)) n++;
+  }
+  return n;
+}
 
 const exists = (p) => fs.existsSync(p);
 /** S3: 모든 Next 프로젝트가 붙일 기본 보안 헤더(허브 next.config.mjs의 securityHeaders와 같음). */
@@ -41,7 +57,7 @@ export const AI_ENV = `        env:
           CLAUDE_CODE_DISABLE_BUNDLED_SKILLS: '1'
         with:
 `;
-/** id: 한 작업에 Claude 단계가 둘이면 둘째부터 tokens_<이름>(GitHub는 한 작업 안의 같은 id를 거절). */
+/** id: 한 작업에 Claude 단계가 둘이면 둘째부터 tokens_<역할>(GitHub는 한 작업 안의 같은 id를 거절). */
 export const aiRecordSteps = (role, cond = "", id = "tokens") => `      - name: AI 사용량 기록 (${role})
         id: ${id}
         if: always()${cond ? ` && ${cond}` : ""}
@@ -77,7 +93,7 @@ export function aiCostGaps(yml) {
       ids.add(id);
     });
   }
-  const other = (text.match(CLAUDE_USES_RE)?.length ?? 0) - steps;
+  const other = claudeLines(text) - steps;
   return [...[...gaps].map(([why, n]) => `${why} 없거나 모양이 다름 ${n}/${steps}`), ...(other > 0 ? [`정해진 모양이 아닌 Claude 단계 ${other}개`] : [])];
 }
 
@@ -251,10 +267,10 @@ export function checkProject(proj, dir, registry, hubRoot = HUB_ROOT) {
   const unguarded = [], costly = [];
   for (const f of listFiles(wfDir).filter((f) => /\.ya?ml$/.test(f) && !engineSet.has(f) && !f.startsWith(ENGINE_BODY))) {
     const y = read(path.join(wfDir, f));
-    if (!AI_RE.test(y)) continue;
+    if (y.search(CLAUDE_ACTION_RE) < 0 && !CODEX_RE.test(y)) continue;
     const gaps = aiCostGaps(y);
     if (gaps.length) costly.push(`${f}(${gaps.join("·")})`);
-    const ai = (y.match(new RegExp(AI_RE.source, "gi")) ?? []).filter((m) => /claude-code-(?:base-)?action|codex exec/i.test(m)).length;
+    const ai = (y.match(CLAUDE_ACTION_RE)?.length ?? 0) + (y.match(/\bcodex exec\b/g)?.length ?? 0);
     const gates = (y.match(/orch\/gate\.mjs/g) ?? []).length;
     if (gates === 0 || gates < ai) unguarded.push(`${f}(AI 단계 ${ai}·관문 ${gates})`);
   }
