@@ -13,6 +13,8 @@ export const BANNED_WORDING = Object.freeze([
   { bad: "다시배우기", fix: "재학습" },
   { bad: "우리 기준", fix: "기준의 이름 그대로(예: 검증 기준·판정 기준)" },
   { bad: "이렇게 정한 이유", fix: "근거 또는 설계 근거" },
+  { bad: "보관함 열쇠", fix: "캐시 키" },   // 2.199.0: 대시보드 #243이 이 두 말로 되돌아옴
+  { bad: "패키지 보관함", fix: "패키지 캐시" },
 ]);
 
 const list = () => BANNED_WORDING.filter((w) => w.bad.includes(" ") || !BANNED_WORDING.some((o) => o !== w && o.bad.replace(/ /g, "") === w.bad))
@@ -45,9 +47,9 @@ function globToRe(g) {
 export function wordingTarget(file, uiPaths = []) {
   const f = String(file ?? "");
   if (!f || isTestPath(f) || inTestDir(f) || /wording/i.test(f)) return false;   // 2.157.0 테스트 판정 한 규칙(e2e/ 테스트도 뺌)
-  if (/(^|\/)(CHANGELOG|PM_HANDOFF|ORCH_MANUAL)\.md$/i.test(f) || /(^|\/)patchnotes\.ts$/.test(f)) return false;   // 고친 기록·엔진 설명은 옛 표현을 인용할 수 있음
+  if (/(^|\/)(CHANGELOG|PM_HANDOFF|ORCH_MANUAL)\.md$/i.test(f) || /(^|\/)patchnotes\.ts$|^docs\/changes\/|^docs\/pm\/handoff-archive\.md$/.test(f)) return false;   // 고친 기록·엔진 설명은 옛 표현을 인용할 수 있음
   if (/(^|\/)docs\/pm\/rules\.md$/.test(f)) return false;   // 2.144.4: PM 지침 장부는 사용자 말을 원문 그대로 적는다(R27 원문에 금지 표현이 들어 있음)
-  if (DOC_RE.test(f)) return true;
+  if (DOC_RE.test(f) || /^\.github\/workflows\/[^/]+\.ya?ml$/.test(f)) return true;   // 2.199.0: 워크플로 단계 이름도 상황판·Actions에 보이는 글
   return UI_EXT.test(f) && (uiPaths ?? []).some((g) => globToRe(g).test(f));
 }
 

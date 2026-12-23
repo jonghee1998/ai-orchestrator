@@ -91,3 +91,9 @@ test("2.183.1 longDotChunks: 공백 없이 '·'로 이은 30자 넘는 덩어리
   assert.deepEqual(longDotChunks(null), []);
   assert.deepEqual(longDotChunks([null, undefined, ""]), []);
 });
+
+test("2.199.0 [경로] 워크플로 파일의 단계 이름도 문구 규칙을 봄: 대시보드 #243에서 되돌아온 두 말을 올리기 전에 찾고, 다른 yml과 코드는 안 봄", () => {
+  const lines = ["      - name: 시스템 패키지 보관함 열쇠", "      - name: 시스템 패키지 보관함", "      - name: 시스템 패키지 캐시"];
+  assert.deepEqual([...new Set(wordingHits({ ".github/workflows/ci.yml": lines }, []).map((h) => h.fix))].sort(), ["캐시 키", "패키지 캐시"].sort());
+  assert.deepEqual(wordingHits({ "config/a.yml": lines, "scripts/a.mjs": lines }, []), []);
+});

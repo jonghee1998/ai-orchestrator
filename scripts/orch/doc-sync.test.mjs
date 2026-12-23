@@ -4,7 +4,7 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { globRe, impactViolations, ARCH_DOC, envNames, documentedEnv, envViolations, ENGINE_ENV, exampleEnv, EXAMPLE_ENV_RE, testCountClaims, countTests, resolveTestFile, testCountCheck, addedLines, TEST_COUNT_DOCS } from "./doc-sync.mjs";
+import { globRe, impactViolations, partialDocs, ARCH_DOC, envNames, documentedEnv, envViolations, ENGINE_ENV, exampleEnv, EXAMPLE_ENV_RE, testCountClaims, countTests, resolveTestFile, testCountCheck, addedLines, TEST_COUNT_DOCS } from "./doc-sync.mjs";
 
 test("globRe: ** 와 * 구분", () => {
   assert.ok(globRe("scripts/orch/**").test("scripts/orch/core.mjs"));
@@ -251,4 +251,24 @@ test("diffBase: 기준이 지금 커밋(main 푸시 CI)이면 바로 앞 커밋�
   assert.equal(diffBase("origin/main", fake({ "merge-base origin/main HEAD": "aaa", "rev-parse HEAD": "aaa", "rev-parse HEAD~1": "bbb" })), "bbb");
   assert.equal(diffBase("origin/main", fake({ "merge-base origin/main HEAD": "ccc", "rev-parse HEAD": "aaa", "rev-parse HEAD~1": "bbb" })), "ccc");
   assert.equal(diffBase("origin/x", fake({ "rev-parse HEAD": "aaa", "rev-parse HEAD~1": "bbb" })), "bbb");
+});
+
+// 퀀트 #654·#664·#677, 티칭 #315, 대시보드 #243: 규칙의 문서 둘 중 하나만 고쳐 doc-sync는 통과하고 검수에서 되돌아왔다.
+test("2.199.0 [빈 값·없음·경계] partialDocs: 같은 규칙의 문서를 하나만 고치면 남은 문서를 알리고, 다 고침·이유 적음·규칙 밖·글롭 규칙이면 조용", () => {
+  const rules = [{ id: "워크플로·운영", when: [".github/workflows/**"], except: [".github/workflows/x.yml"], must: ["docs/ORCH_MANUAL.md", "docs/PM_HANDOFF.md"] }];
+  const ci = ".github/workflows/ci.yml", [m, h] = rules[0].must;
+  assert.deepEqual(partialDocs([ci, h], rules), [{ rule: "워크플로·운영", missing: [m] }]);
+  assert.deepEqual(partialDocs([ci, m, h], rules), []);
+  assert.deepEqual(partialDocs([ci], rules), [], "하나도 안 고친 것은 impactViolations가 알림");
+  assert.deepEqual(partialDocs([h, "a.py"], rules), []);
+  assert.deepEqual(partialDocs([".github/workflows/x.yml", h], rules), []);
+  assert.deepEqual(partialDocs([ci, h], rules, [`글\n\nDocs-Skip: ${m} - 시간 제한만 바뀜`]), []);
+  assert.equal(partialDocs([ci, h], rules, [`글\n\nDocs-Skip: ${m} -\nCo-Authored-By: a - b`]).length, 1, "이유가 없는데 다음 줄을 이유로 읽지 않음");
+  assert.deepEqual(partialDocs([ci, h], rules, [], { edited: [ci, h, m] }), [], "면제된 커밋이 고친 문서도 고친 것");
+  const arch = [{ ...rules[0], must: [h, ARCH_DOC] }];
+  assert.deepEqual(partialDocs([ci, h], arch), [{ rule: "워크플로·운영", missing: [ARCH_DOC] }]);
+  assert.deepEqual(partialDocs([ci, h], arch, [], { archWaived: new Set([ci]) }), [], "Arch-Impact: none도 인정");
+  assert.equal(partialDocs([ci, h], rules, [`Docs-Skip: ${m} -`, `Docs-Skip: docs/OTHER.md - 이유`, null]).length, 1, "이유가 없거나 다른 문서면 그대로 알림");
+  assert.deepEqual(partialDocs([ci, h], [{ ...rules[0], must: [h, "docs/changes/*.json"] }]), []);
+  for (const r of [[], null, undefined, [{ id: "a", when: ["**"], must: [h] }]]) assert.deepEqual(partialDocs([ci, h], r), []);
 });

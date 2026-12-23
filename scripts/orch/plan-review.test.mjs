@@ -125,3 +125,11 @@ test("2.105.0 감사: 판정·감시·동시성·API 페이지 코드를 바꾸�
     assert.ok(p.indexOf(C.PLAN_CASE_TABLE) < p.indexOf("## 결과"), "감사 기준 안에 있다");
   }
 });
+
+test("2.199.0 [없음] 지시에서 자주 빠진 네 가지가 계획 쓰기와 감사 지시에 똑같이 들어가고, 구현 AI는 task 조건 문장까지 확인", () => {
+  for (const w of ["성공 응답인데 값이 비었을 때", "언제부터 알 수 있었는지", "뒤쪽이 영영 밀리지", "문장끼리 어긋나"]) assert.ok(C.PLAN_MISSED.includes(w), w);
+  const plan = { goal: "g", steps: [{ id: 1, title: "t", task: "x", done_when: ["d"], stop_if: [] }] };
+  assert.equal(reviewPrompt({ plan, round: 1, previous: null, reviewer: "claude" }).split(C.PLAN_MISSED).length, 2);
+  assert.equal(String(C.planSelfCheckBlock()).split(C.PLAN_MISSED).length, 2);
+  assert.match(C.IMPL_SELF_REVIEW, /task의 조건 문장\(`\[PM 지시\]` 포함\)과 done_when 하나하나/);
+});

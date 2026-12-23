@@ -330,28 +330,33 @@ export function situationTable(sit) {
 
 // ---- 토큰 (상황판 2.90.0). 사용자 12-12: "토큰 효율할수있는 방법도 진단할때 챙길 요소로 넣자".
 // 엔진 워크플로가 Claude 실행마다 올리는 작은 아티팩트(scripts/orch/tokens.mjs artifactName)의 '이름'만 읽는다 — 로그를 받지 않음.
-/** 100만 토큰당 달러(API 값으로 환산한 비교용, 구독이라 실제 청구액 아님). 캐시 쓰기 = 입력의 1.25배. */
+/**
+ * 100만 토큰당 달러(API 값으로 환산한 비교용, 구독이라 실제 청구액 아님). 캐시 쓰기는 5분 보관(cw) = 입력의 1.25배, 1시간 보관(cw1h) = 2배.
+ * 2.197.0 [버그]: 구독의 `claude -p`는 1시간 보관이 기본인데 5분 값으로 계산해 하루 합을 약 23% 적게 적었다(CLI 비용으로 거꾸로 계산해 확인).
+ * 이제 엔진이 5분 보관을 쓰므로 새 하루 합은 옛 기록(5분 값)과 바로 비교된다. 옛 엔진에 고정된 채 돌던 계획만 잠깐 1시간 값으로 잡힌다.
+ */
 export const PRICE = {
-  opus: { in: 4, out: 20, cr: 0.2, cw: 5 },
-  sonnet: { in: 2, out: 10, cr: 0.1, cw: 2.5 },
-  fable: { in: 8, out: 40, cr: 0.2, cw: 10 },
-  haiku: { in: 0.1, out: 0.5, cr: 0.01, cw: 0.125 },
+  opus: { in: 4, out: 20, cr: 0.2, cw: 5, cw1h: 8 },
+  sonnet: { in: 2, out: 10, cr: 0.1, cw: 2.5, cw1h: 4 },
+  fable: { in: 8, out: 40, cr: 0.2, cw: 10, cw1h: 16 },
+  haiku: { in: 0.1, out: 0.5, cr: 0.01, cw: 0.125, cw1h: 0.2 },
 };
 /** 경고 기준. docs/pm/rules.md '토큰 효율' 줄과 같은 값. */
 export const TOKEN_WARN = { runCost: 2, cacheRead: 2_500_000, fixRounds: 3, dayRatio: 1.5 };
 
-/** orch-tokens_<역할>_<모델묶음>_<입력>_<출력>_<캐시읽기>_<캐시쓰기>_<턴>_<초>_<job>_<시도> → 기록, 아니면 null. */
+/** orch-tokens_<역할>_<모델묶음>_<입력>_<출력>_<캐시읽기>_<캐시쓰기>_<턴>_<초>_<job>_<시도>[_w1h<1시간 몫>] → 기록, 아니면 null. 옛 기록(w1h 없음)은 전부 1시간 보관. */
 export function parseTokenArtifact(name) {
-  const m = /^orch-tokens_([\w-]+?)_(opus|sonnet|fable|haiku|other)_(\d+)_(\d+)_(\d+)_(\d+)_(\d+)_(\d+)_([\w-]+)_(\d+)$/.exec(String(name ?? ""));
+  const m = /^orch-tokens_([\w-]+?)_(opus|sonnet|fable|haiku|other)_(\d+)_(\d+)_(\d+)_(\d+)_(\d+)_(\d+)_([\w-]+)_(\d+)(?:_w1h(\d+))?$/.exec(String(name ?? ""));
   if (!m) return null;
   const [, role, fam, ...rest] = m;
   const [input, output, cacheRead, cacheWrite, turns, seconds] = rest.slice(0, 6).map(Number);
-  return { role, fam, input, output, cacheRead, cacheWrite, turns, seconds, job: rest[6], attempt: +rest[7] };
+  return { role, fam, input, output, cacheRead, cacheWrite, cacheWrite1h: rest[8] === undefined ? cacheWrite : Math.min(+rest[8], cacheWrite), turns, seconds, job: rest[6], attempt: +rest[7] };
 }
 
 export function tokenCost(r) {
   const p = PRICE[r.fam] ?? PRICE.opus;
-  return Math.round(((r.input * p.in + r.output * p.out + r.cacheRead * p.cr + r.cacheWrite * p.cw) / 1e6) * 100) / 100;
+  const w1h = r.cacheWrite1h ?? r.cacheWrite;
+  return Math.round(((r.input * p.in + r.output * p.out + r.cacheRead * p.cr + (r.cacheWrite - w1h) * p.cw + w1h * p.cw1h) / 1e6) * 100) / 100;
 }
 
 /** 한 저장소의 기간 안 토큰 기록. 아티팩트 목록은 새것부터라 기간보다 오래된 것이 나오면 멈춘다(최대 10쪽). */

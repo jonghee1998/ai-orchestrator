@@ -15,6 +15,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { chromium, webkit } from "playwright";
 import { githubFixtures, REPO, REPO2, REPO3, REPO4 } from "./fixtures.mjs";
+import { maxVersion, takenVersions } from "../orch/changes.mjs";
 import { buildFailures, writeFailures } from "./failures.mjs";
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..");
@@ -47,7 +48,7 @@ async function brokenWords(page) {
     return [...out].slice(0, 10);
   });
 }
-const CURRENT_VERSION = /version: "(\d+\.\d+\.\d+)"/.exec(fs.readFileSync(path.join(ROOT, "src/lib/patchnotes.ts"), "utf8"))?.[1];
+const CURRENT_VERSION = maxVersion(takenVersions(ROOT));   // 2.196.0: docs/changes + 옛 패치노트
 
 const freePort = () => new Promise((ok) => { const s = net.createServer().listen(0, "127.0.0.1", () => { const p = s.address().port; s.close(() => ok(p)); }); });
 const listen = (srv) => new Promise((ok) => srv.listen(0, "127.0.0.1", () => ok(srv.address().port)));
@@ -291,7 +292,7 @@ try {
         ["sonnet", "Sonnet", ["orch-screens", "#11", "상황판 시험 작업", "Step 2/3", "구현 중", "orch-second", "#31", "둘째저장소 구현 작업", "Step 1/2"]],
         ["opus", "Opus", ["쉬는 중"]],
         ["fable", "Fable", ["실험실 설계·판정 · 깊은 분석(계획이 지정할 때)", "OFF"]],
-        ["codex", "Codex", ["orch-second", "#32", "둘째저장소 검수 작업", "Step 2/2", "검수 중"]],
+        ["codex", "Codex", ["orch-second", "#31", "둘째저장소 구현 작업", "#32", "둘째저장소 검수 작업", "Step 2/2", "검수 중"]],
         ["user", "사용자", ["#12", "승인 대기 시험 작업", "#33", "둘째저장소 승인 작업", "반영 승인 대기"]],
       ]) {
         const t = await text1(page.getByTestId(`orch-agent-${id}`));

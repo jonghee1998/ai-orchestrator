@@ -252,10 +252,13 @@ jobs:
             --max-turns 150
             --settings ${{ runner.temp }}/orch-tool-time-settings.json
             ${{ steps.prep.outputs.model_args }}
+            --tools "Read,Write,Edit,Glob,Grep,Bash,Skill,Agent"
             --allowedTools "Edit,Write,Read,Glob,Grep,LS,Skill,Task,Agent,Bash(npm:*),Bash(npx:*),Bash(node:*),Bash(python3:*),Bash(python:*),Bash(ls:*),Bash(cat:*),Bash(mkdir:*),Bash(echo:*),Bash(printf:*),Bash(head:*),Bash(tail:*),Bash(grep:*),Bash(wc:*),Bash(cd:*),Bash(git status:*),Bash(git diff:*),Bash(git log:*),Bash(git add:*),Bash(git rm:*),Bash(git commit:*)"
             --permission-mode acceptEdits
             --disallowedTools "ScheduleWakeup,CronCreate,Bash(rm:*),Bash(rmdir:*),Bash(mv:*),Bash(cp:*)"
         env:
+          CLAUDE_CODE_PROMPT_CACHE_TTL: 5m   # 2.197.0 토큰 절약: 이유는 docs/pm/rules.md '토큰 효율', 빠지면 engine-callers.test 실패
+          CLAUDE_CODE_DISABLE_BUNDLED_SKILLS: '1'
           # 2.98.0: acceptEdits = 작업 폴더 안 파일 쓰기(>·>>·heredoc·mkdir·touch·sed)만 허용, 밖은 거부. 지우기·옮기기·복사는 금지 목록으로 계속 막음(core.IMPL_PERMISSION_MODE·IMPL_BASH_DENIED)
           # 2.61.0: 전체 테스트(3~5분)가 Bash 기본 제한 2분에 잘려 백그라운드·대기로 새던 시간을 막음(core.IMPL_TESTS)
           BASH_DEFAULT_TIMEOUT_MS: '600000'
@@ -320,10 +323,13 @@ jobs:
             --settings ${{ runner.temp }}/orch-guard-settings.json
             ${{ steps.keep.outputs.resume_args }}
             ${{ steps.prep.outputs.model_args }}
+            --tools "Read,Write,Edit,Glob,Grep,Bash,Skill,Agent"
             --allowedTools "Edit,Write,Read,Glob,Grep,LS,Bash(npm:*),Bash(npx:*),Bash(node:*),Bash(python3:*),Bash(python:*),Bash(ls:*),Bash(cat:*),Bash(mkdir:*),Bash(echo:*),Bash(printf:*),Bash(head:*),Bash(tail:*),Bash(grep:*),Bash(wc:*),Bash(cd:*),Bash(git status:*),Bash(git diff:*),Bash(git log:*),Bash(git add:*),Bash(git rm:*),Bash(git commit:*)"
             --permission-mode acceptEdits
             --disallowedTools "ScheduleWakeup,CronCreate,Bash(rm:*),Bash(rmdir:*),Bash(mv:*),Bash(cp:*)"
         env:
+          CLAUDE_CODE_PROMPT_CACHE_TTL: 5m   # 2.197.0 토큰 절약: 이유는 docs/pm/rules.md '토큰 효율', 빠지면 engine-callers.test 실패
+          CLAUDE_CODE_DISABLE_BUNDLED_SKILLS: '1'
           BASH_DEFAULT_TIMEOUT_MS: '600000'
           BASH_MAX_TIMEOUT_MS: '900000'
       - name: Token use (step-impl, 경우 표 채우기)
@@ -363,10 +369,13 @@ jobs:
             --max-turns ${{ steps.cases.outputs.fill_turns || 30 }}
             --settings ${{ runner.temp }}/orch-guard-settings.json
             ${{ steps.prep.outputs.model_args }}
+            --tools "Read,Write,Edit,Glob,Grep,Bash,Skill,Agent"
             --allowedTools "Edit,Write,Read,Glob,Grep,LS,Bash(npm:*),Bash(npx:*),Bash(node:*),Bash(python3:*),Bash(python:*),Bash(ls:*),Bash(cat:*),Bash(mkdir:*),Bash(echo:*),Bash(printf:*),Bash(head:*),Bash(tail:*),Bash(grep:*),Bash(wc:*),Bash(cd:*),Bash(git status:*),Bash(git diff:*),Bash(git log:*),Bash(git add:*),Bash(git rm:*),Bash(git commit:*)"
             --permission-mode acceptEdits
             --disallowedTools "ScheduleWakeup,CronCreate,Bash(rm:*),Bash(rmdir:*),Bash(mv:*),Bash(cp:*)"
         env:
+          CLAUDE_CODE_PROMPT_CACHE_TTL: 5m   # 2.197.0 토큰 절약: 이유는 docs/pm/rules.md '토큰 효율', 빠지면 engine-callers.test 실패
+          CLAUDE_CODE_DISABLE_BUNDLED_SKILLS: '1'
           BASH_DEFAULT_TIMEOUT_MS: '600000'
           BASH_MAX_TIMEOUT_MS: '900000'
       - name: Token use (step-impl, 경우 표 채우기 새 대화)
@@ -517,10 +526,13 @@ jobs:
             --max-turns 60
             --settings ${{ runner.temp }}/orch-guard-settings.json
             ${{ steps.prereview_model.outputs.args || steps.prep.outputs.model_args }}
+            --tools "Read,Write,Glob,Grep,Bash"
             --allowedTools "Read,Write,Glob,Grep,LS,Bash(node:*),Bash(npm test:*),Bash(python3:*),Bash(ls:*),Bash(cat:*),Bash(head:*),Bash(tail:*),Bash(grep:*),Bash(wc:*),Bash(git status:*),Bash(git diff:*),Bash(git log:*),Bash(git show:*)"
             --permission-mode acceptEdits
             --disallowedTools "Edit,ScheduleWakeup,CronCreate,Bash(rm:*),Bash(rmdir:*),Bash(mv:*),Bash(cp:*),Bash(git add:*),Bash(git commit:*)"
         env:
+          CLAUDE_CODE_PROMPT_CACHE_TTL: 5m   # 2.197.0 토큰 절약: 이유는 docs/pm/rules.md '토큰 효율', 빠지면 engine-callers.test 실패
+          CLAUDE_CODE_DISABLE_BUNDLED_SKILLS: '1'
           BASH_DEFAULT_TIMEOUT_MS: '600000'
           BASH_MAX_TIMEOUT_MS: '900000'
       - name: Token use (step-review, 미리 검수)
@@ -565,10 +577,13 @@ jobs:
             --settings ${{ runner.temp }}/orch-guard-settings.json
             ${{ steps.prereview_fix.outputs.resume_args }}
             ${{ steps.prep.outputs.model_args }}
+            --tools "Read,Write,Edit,Glob,Grep,Bash,Skill,Agent"
             --allowedTools "Edit,Write,Read,Glob,Grep,LS,Bash(npm:*),Bash(npx:*),Bash(node:*),Bash(python3:*),Bash(python:*),Bash(ls:*),Bash(cat:*),Bash(mkdir:*),Bash(echo:*),Bash(printf:*),Bash(head:*),Bash(tail:*),Bash(grep:*),Bash(wc:*),Bash(cd:*),Bash(git status:*),Bash(git diff:*),Bash(git log:*),Bash(git add:*),Bash(git rm:*),Bash(git commit:*)"
             --permission-mode acceptEdits
             --disallowedTools "ScheduleWakeup,CronCreate,Bash(rm:*),Bash(rmdir:*),Bash(mv:*),Bash(cp:*)"
         env:
+          CLAUDE_CODE_PROMPT_CACHE_TTL: 5m   # 2.197.0 토큰 절약: 이유는 docs/pm/rules.md '토큰 효율', 빠지면 engine-callers.test 실패
+          CLAUDE_CODE_DISABLE_BUNDLED_SKILLS: '1'
           BASH_DEFAULT_TIMEOUT_MS: '600000'
           BASH_MAX_TIMEOUT_MS: '900000'
       - name: Token use (step-impl, 미리 검수 고치기)
@@ -691,10 +706,13 @@ jobs:
             --settings ${{ runner.temp }}/orch-guard-settings.json
             ${{ steps.prereview_fix2.outputs.resume_args }}
             ${{ steps.prep.outputs.model_args }}
+            --tools "Read,Write,Edit,Glob,Grep,Bash,Skill,Agent"
             --allowedTools "Edit,Write,Read,Glob,Grep,LS,Bash(npm:*),Bash(npx:*),Bash(node:*),Bash(python3:*),Bash(python:*),Bash(ls:*),Bash(cat:*),Bash(mkdir:*),Bash(echo:*),Bash(printf:*),Bash(head:*),Bash(tail:*),Bash(grep:*),Bash(wc:*),Bash(cd:*),Bash(git status:*),Bash(git diff:*),Bash(git log:*),Bash(git add:*),Bash(git rm:*),Bash(git commit:*)"
             --permission-mode acceptEdits
             --disallowedTools "ScheduleWakeup,CronCreate,Bash(rm:*),Bash(rmdir:*),Bash(mv:*),Bash(cp:*)"
         env:
+          CLAUDE_CODE_PROMPT_CACHE_TTL: 5m   # 2.197.0 토큰 절약: 이유는 docs/pm/rules.md '토큰 효율', 빠지면 engine-callers.test 실패
+          CLAUDE_CODE_DISABLE_BUNDLED_SKILLS: '1'
           BASH_DEFAULT_TIMEOUT_MS: '600000'
           BASH_MAX_TIMEOUT_MS: '900000'
       - name: Token use (step-impl, 미리 검수 2차 고치기)

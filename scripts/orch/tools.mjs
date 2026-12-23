@@ -4,6 +4,7 @@
 import fs from "node:fs";
 import { pathToFileURL } from "node:url";
 import { writeOutput } from "./gh-output.mjs";   // 2.152.0: GitHub 출력 쓰기 한 곳
+import { KNOWN_CMDS, GIT_VERBS } from "./tool-time.mjs";   // 2.197.0 로그에 남겨도 되는 명령 이름 한 곳
 
 // 검증 명령 인식(2.24.1: Python 도구 추가 — pytest만 돌린 Quant 스텝이 '검증 안 함' 위반으로 잘못 걸리던 것 막음).
 // [이름, 정규식] 순서대로 보고 맞은 것 모두 기록한다. 이름은 PR 본문 '검증' 줄에 그대로 보인다.
@@ -137,7 +138,7 @@ export function deniedCalls(denials) {
   for (const d of Array.isArray(denials) ? denials : []) {
     const tool = typeof d?.tool_name === "string" ? d.tool_name.replace(/[^\w.-]/g, "").slice(0, 30) : "";
     if (!tool) continue;
-    const label = tool === "Bash" ? `Bash(${bashShape(d?.tool_input?.command)})` : tool;
+    const label = tool === "Bash" ? `Bash(${safeShape(d?.tool_input?.command)})` : tool;
     n.set(label, (n.get(label) ?? 0) + 1);
   }
   return [...n.entries()].sort((a, b) => b[1] - a[1]).map(([k, v]) => (v > 1 ? `${k}×${v}` : k));
@@ -170,6 +171,56 @@ export function bashShape(command) {
   while (out.length && /^(?:\|\||&&|;|\|)$/.test(out[out.length - 1])) out.pop();
   const shape = out.join("") || "?";
   return marks.length ? `${shape}[${marks.join(",")}]` : shape;
+}
+
+/**
+ * 명령의 모양만: 아는 명령 이름과 잇는 기호. 인자·값은 절대 남기지 않는다(#910 검수: 여러 줄 따옴표 안의 `;`·`|` 뒤 값이 명령 이름처럼 남았다).
+ * ① 온전한 따옴표 묶음(여러 줄 포함)을 먼저 지우고 ② 짝 없는 따옴표부터 뒤를 버린 뒤 ③ 첫 줄만 보고 ④ 이름을 남겨도 되는 목록(tool-time.mjs 한 곳)에 없는 낱말은 '기타'로 바꾼다.
+ * ④가 있어서 ①~③이 놓친 모양이 있어도 값은 로그에 나가지 않는다.
+ */
+export function safeShape(command) {
+  const first = String(command ?? "").replace(/\\\r?\n/g, " ").trim()
+    .replace(/'[^']*'|"(?:\\[\s\S]|[^"\\])*"/g, "S").replace(/['"][\s\S]*$/, "").split(/\r?\n/)[0];
+  const [, words, marks = ""] = /^([\s\S]*?)(\[[^\]]*\])?$/.exec(bashShape(first));
+  if (words === "환경변수 앞붙임") return words;
+  return words.split(/(\|\||&&|;|\|)/).map((w, i) => {
+    if (i % 2) return w;
+    const git = /^git ([\w-]+)$/.exec(w);
+    if (git) return GIT_VERBS.has(git[1]) ? w : "git 기타";
+    return KNOWN_CMDS.has(w) || w === "git" ? w : "기타";
+  }).join("") + marks;
+}
+
+/** 2.197.0 명령 이름 기록에서만 더 알아보는 이름(값이 남을 수 없게 정해진 낱말만). 저장소·바깥과 주고받거나 권한을 보는 명령을 '기타'에 묻지 않으려는 것. */
+const AUDIT_CMDS = new Set([...KNOWN_CMDS, "printenv", "set", "source", "eval", "exec", "nc", "ncat", "telnet", "ssh", "scp", "sftp", "rsync", "ftp", "dig", "nslookup", "ping",
+  "docker", "sudo", "su", "pip", "pip3", "uv", "apt", "apt-get", "brew", "tar", "zip", "unzip", "gzip", "gunzip", "ps", "kill", "pkill", "nohup", "crontab", "uname", "whoami", "id", "hostname",
+  "xxd", "od", "hexdump", "strings", "sha256sum", "md5sum", "nl", "comm", "column", "basename", "dirname", "realpath", "readlink", "tree", "ln", "chown", "dd", "perl", "ruby", "php", "deno", "bun",
+  "seq", "tac", "fold", "paste", "less", "more", "fd", "read", "type", "command", "ruff", "mypy", "codex", "claude", "vercel", "psql", "sqlite3", "aws", "gcloud"]);
+const GH_NOUNS = new Set(["issue", "pr", "api", "run", "workflow", "repo", "release", "secret", "variable", "cache", "label", "search", "auth", "gist", "ruleset", "browse", "status", "project"]);
+const GH_VERBS = new Set(["view", "list", "diff", "checks", "status", "create", "edit", "close", "reopen", "comment", "delete", "merge", "review", "ready", "run", "rerun", "cancel", "watch", "download", "enable", "disable",
+  "set", "remove", "clone", "fork", "sync", "archive", "rename", "token", "login", "logout", "issues", "prs", "commits", "code", "repos"]);
+/**
+ * 2.197.0: 명령 하나에 든 명령 이름 전부(사용자 12-23 '막아줘' 1단계 — 목록에 없는 명령을 막기 전에 무엇을 쓰는지 기록).
+ * 아는 이름만 남기고 모르는 낱말은 '기타' — 값·경로·글은 어떤 모양의 명령이어도 남지 않는다. 명령 안 명령(`$(…)`·백틱)도 센다.
+ * @returns {string[]} 예 ["cd", "git log", "head"], ["gh issue view"]
+ */
+export function commandNames(command, depth = 0) {
+  let cmd = String(command ?? "").replace(/\\\r?\n/g, " ").replace(/<<-?\s*(['"]?)(\w+)\1([^\n]*)\n[\s\S]*?(?:\n[ \t]*\2[ \t]*(?=\n|$)|$)/g, "$3\n").replace(/'[^']*'/g, "S");
+  const inner = depth < 3 ? [...cmd.matchAll(/\$\(((?:[^()]|\([^()]*\))*)\)|`([^`]*)`/g)].flatMap((m) => commandNames(m[1] ?? m[2], depth + 1)) : [];
+  cmd = cmd.replace(/\$\((?:[^()]|\([^()]*\))*\)|`[^`]*`/g, "S").replace(/"(?:\\[\s\S]|[^"\\])*"/g, "S").replace(/\d?>&\d?|&>>?/g, " ");
+  const out = [];
+  for (const part of cmd.split(/\|\||&&|[;|&\n(){}]/)) {
+    const toks = part.trim().split(/\s+/).filter(Boolean);
+    while (toks.length && /^\w+=/.test(toks[0])) toks.shift();
+    while (toks.length > 1 && /^(?:do|then|else|if|while|!|time)$/.test(toks[0])) toks.shift();
+    if (!toks.length || /^(?:done|fi|esac|wait|S|\[\[?|#.*)$/.test(toks[0])) continue;
+    const word = toks[0].replace(/^(?:\/usr)?(?:\/local)?\/bin\//, "");
+    const pick = (set, from) => toks.slice(from).find((t, i, a) => !t.startsWith("-") && !(i && /^-[A-Za-z]$/.test(a[i - 1])) && set.has(t));
+    if (word === "git") out.push(`git ${pick(GIT_VERBS, 1) ?? "기타"}`);
+    else if (word === "gh") { const n = GH_NOUNS.has(toks[1]) ? toks[1] : "기타"; out.push(["gh", n, ...(n !== "api" && GH_VERBS.has(toks[2]) ? [toks[2]] : [])].join(" ")); }
+    else out.push(AUDIT_CMDS.has(word) ? word : "기타");
+  }
+  return [...out, ...inner];
 }
 
 /**

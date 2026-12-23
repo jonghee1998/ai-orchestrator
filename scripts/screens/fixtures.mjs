@@ -117,12 +117,12 @@ export function githubFixtures(now) {
   };
 }
 
-// 두 번째 저장소(example/orch-second): 구현 중(Sonnet) #31 · 검수 중(Codex 켜짐) #32 · 승인 대기(사용자) #33. Opus는 쉬는 중.
+// 두 번째 저장소(example/orch-second): 동시 진행 #31(Step 1 구현 중 → Sonnet, Step 2 검수 중 → Codex 켜짐) · 검수 중(Codex 켜짐) #32 · 승인 대기(사용자) #33. Opus는 쉬는 중.
 // 끝난 #30 (orch:done 에만) + roadmap phases 4개 → 카드 머리 '단계 2/4 완료'.
 function secondRepoFixtures(iso, usage) {
   const mk = (number, title, body) => ({ number, title, body, html_url: `https://github.com/${REPO2}/issues/${number}`, state: "open", user: OWNER });
   const runs = [
-    mk(31, "[plan] 둘째저장소 구현 작업", `${plan("둘째저장소 구현 작업", 2, "시그마")}\n${state({ status: "implementing", step: 1, passed: {}, updatedAt: iso(2) })}`),
+    mk(31, "[plan] 둘째저장소 구현 작업", `${plan("둘째저장소 구현 작업", 2, "시그마")}\n${state({ status: "implementing", step: 1, passed: {}, lanes: { 1: { status: "implementing", retries: 0 }, 2: { status: "reviewing", retries: 0 } }, updatedAt: iso(2) })}`),
     mk(32, "[plan] 둘째저장소 검수 작업", `${plan("둘째저장소 검수 작업", 2, "오메가", "P4")}\n${state({ status: "reviewing", step: 2, passed: { 1: true }, updatedAt: iso(4) })}`),
     mk(33, "[plan] 둘째저장소 승인 작업", `${plan("둘째저장소 승인 작업", 1, "람다")}\n${state({ status: "awaiting_merge", step: 1, passed: { 1: true }, finalPr: 77, updatedAt: iso(8) })}`),
   ];
@@ -219,7 +219,7 @@ function archOnlyFixtures(iso) {
 }
 
 // readRepo 가 complete(=60초 캐시 저장) 가 되도록 넣은 정상 응답. 404 였을 때와 화면 결과가 같다(aiJobs [], 카드 링크 대체 없음).
-/** GET /repos/{repo}/actions/runs?status=in_progress|queued&per_page=30 — 진행·대기 중 AI 작업 없음. */
+/** GET /repos/{repo}/actions/runs?status=in_progress|queued&per_page=100 — 진행·대기 중 AI 작업 없음. */
 const NO_RUNS = { status: 200, body: { total_count: 0, workflow_runs: [] } };
 /** GET /repos/{repo} (자기 저장소가 아닌 저장소의 Website) — 비어 있음. */
 const NO_HOMEPAGE = { status: 200, body: { homepage: null } };

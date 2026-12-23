@@ -102,3 +102,26 @@ test("2.100.7 너무 오래 기다려야 하면(기본 2분 넘게) 기다리지
   await assert.rejects(gh.post("/issues", {}), (e) => e.status === 403 && !e.rateLimited);
   assert.equal(calls.length, 1);
 });
+
+test("2.198.0 [시간] 기본 재시도 대기는 2·5·10·30초(47초) — GitHub 503 한 번에 17초 만에 포기하지 않음", async () => {
+  // 재발 방지: 12-22 15:17 GitHub 503 한 번에 세 저장소 순찰이 17초 재시도 뒤 모두 실패해 다음 순찰(20분)까지 밀렸다.
+  const { retryWaits } = await import("./github.mjs");
+  const saved = process.env.ORCH_RETRY_WAITS_MS;
+  try {
+    delete process.env.ORCH_RETRY_WAITS_MS;
+    assert.deepEqual(retryWaits(), [2000, 5000, 10000, 30000]);
+    process.env.ORCH_RETRY_WAITS_MS = "0,0,0,0";
+    const gh = client("t", "o/r");
+    // 503이 네 번 이어져도 다섯째에 되면 성공(예전에는 넷째에서 포기)
+    const calls = fakeFetch([503, 503, 503, 503, 200]);
+    assert.deepEqual(await gh.get("/x"), { ok: true });
+    assert.equal(calls.length, 5);
+    // 다섯 번 다 실패하면 그때 오류
+    fakeFetch([503, 503, 503, 503, 503]);
+    await assert.rejects(gh.get("/x"), /503/);
+    // POST는 여전히 다시 보내지 않음(중복 댓글 방지)
+    const posts = fakeFetch([503, 200]);
+    await assert.rejects(gh.post("/x", { a: 1 }), /503/);
+    assert.equal(posts.length, 1);
+  } finally { if (saved === undefined) delete process.env.ORCH_RETRY_WAITS_MS; else process.env.ORCH_RETRY_WAITS_MS = saved; }
+});

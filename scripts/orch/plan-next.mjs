@@ -134,6 +134,8 @@ export function failureIssueInfo(issues) {
   return (Array.isArray(issues) ? issues : [])
     .filter((i) => i && !i.pull_request && i.state !== "closed")
     .filter((i) => (i.labels ?? []).some((l) => FAILURE_LABELS.includes(name(l))) || FAILURE_TITLE_RE.test(String(i.title ?? "")))
+    // 2.198.0: 사진 확인 대기만으로 빨강인 건강검진은 고칠 실패가 아니라 사람 확인 대기 — 실패 알림으로 넘기지 않는다(health SCREEN_ONLY_MARK).
+    .filter((i) => !String(i.body ?? "").includes("<!-- orch-health:screen-only -->"))
     .slice(0, 5)
     .map((i) => ({ number: i.number, title: String(i.title ?? "").replace(/\s+/g, " ").slice(0, 120), body: String(i.body ?? "").replace(/\s+/g, " ").slice(0, 400) }));
 }
@@ -153,7 +155,7 @@ export function codexPrompt({ repo }) {
     "## 정리할 것 (마크다운, 3000자 안팎)",
     "1. 지금 진행 중인 단계(roadmap.json phases 중 done 이 아닌 첫 단계)와, 그 단계에서 아직 안 끝난 일 목록(완료 근거가 된 PR·파일을 함께).",
     "2. 다음에 할 만한 일 1~3개 후보: 각각 관련 파일·함수·줄 번호, 기존 테스트 파일과 바뀔 기대값, 재사용할 수 있는 기존 코드, 영향 범위, 위험(DB·인증·배포·외부 서비스). 로드맵 단계가 없거나 모두 done·na 면 PM_HANDOFF '다음 할 일'·검수 지적에서 찾는다.",
-    "   후보마다 **이미 된 일인지** 먼저 확인한다(2.72.0): 같은 기능의 파일·함수·워크플로가 이미 있는지, `src/lib/patchnotes.ts`(있으면)·최근 머지된 PR에 같은 일이 있는지. 이미 됐으면 후보에서 빼고 '이미 됨: 인수인계 N번 — 근거(파일·패치노트 버전)'로 따로 적는다.",
+    "   후보마다 **이미 된 일인지** 먼저 확인한다(2.72.0): 같은 기능의 파일·함수·워크플로가 이미 있는지, `docs/changes/`(변경 기록 파일)·`src/lib/patchnotes.ts`(있으면)·최근 머지된 PR에 같은 일이 있는지. 이미 됐으면 후보에서 빼고 '이미 됨: 인수인계 N번 — 근거(파일·패치노트 버전)'로 따로 적는다.",
     "3. 사람이 해야 하는 일(운영 배포, 비밀값·환경변수 설정, 외부 콘솔 작업, 사용자 확인)이 섞여 있으면 따로 표시.",
     "   열린 실패 알림 Issue(`[deploy]`·`[health]`·`[canary]`, 라벨 `orch:deploy` 등)가 있으면 본문·최근 실패 기록을 읽고 실제 원인 후보를 적는다(2.105.0). 후보 버그가 한 종류(예: '모름'을 성공으로 처리, API 한도·페이지)에 속하면 같은 종류의 다른 자리도 관련 파일에서 찾아 함께 적는다.",
     "4. 그 단계의 AI 몫이 모두 끝났다고 보이면 단계 통합 검수를 한다: 단계 목표(roadmap.json 의 note, DIAGNOSIS 등 관련 문서의 해당 절)·매뉴얼·실제 코드·테스트가 서로 맞는지 보고, 빠진 것·어긋난 것을 목록으로 쓴다. 빠진 것이 없을 때만 '단계 완료로 보임'과 근거를 쓴다.",
@@ -175,7 +177,7 @@ export function claudePrompt({ repo, facts, parked = [], todos = [], prs = [], f
     "## 고르는 규칙",
     "- roadmap.json 에서 done 이 아닌 첫 단계를 이어 간다. PM_HANDOFF.md 의 결정(예: 미룬 일)을 따른다.",
     "- roadmap.json 에 phases 가 없거나 빈 배열이거나, 모두 done 이거나 보류(na) 단계만 남았으면: PM_HANDOFF.md '다음 할 일'과 검수 지적에서 대상을 고른다. 그중 `.github/`·`scripts/orch/` 같은 보호 경로를 바꿔야 하는 일(PM PR 몫)은 고르지 않는다. 고를 것이 없으면 .orch/NEXT_NONE.md 를 쓴다(2.72.0).",
-    "- **이미 된 일은 다시 계획하지 않는다(2.72.0)**: 고른 일이 코드·`src/lib/patchnotes.ts`(있으면)·최근 머지된 PR에 이미 있으면(같은 기능의 파일·함수·워크플로) 고르지 않는다. 인수인계가 낡은 것이므로 .orch/HUMAN_TODO.md 에 '- 인수인계 다음 할 일 N번은 이미 됨(근거: 파일 또는 패치노트 버전) — 지워 주세요'를 적고 다른 일을 고른다.",
+    "- **이미 된 일은 다시 계획하지 않는다(2.72.0)**: 고른 일이 코드·`docs/changes/`(변경 기록 파일)·`src/lib/patchnotes.ts`(있으면)·최근 머지된 PR에 이미 있으면(같은 기능의 파일·함수·워크플로) 고르지 않는다. 인수인계가 낡은 것이므로 .orch/HUMAN_TODO.md 에 '- 인수인계 다음 할 일 N번은 이미 됨(근거: 파일 또는 패치노트 버전) — 지워 주세요'를 적고 다른 일을 고른다.",
     MINOR_RULE,
     "- Codex 통합 검수에 빠진 것·어긋난 것이 있으면 단계를 넘기기 전에 그것부터 계획한다.",
     CLASS_SWEEP_RULE,
