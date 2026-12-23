@@ -7,7 +7,7 @@ import type { AiJob, OrchRun, Switches } from "./model";
 // Known limits (the screen can differ from reality):
 //  - lanes: a side-by-side run (OrchRun.lanes) gets one item per lane, each with its own step's model.
 //  - held: runs waiting on a switch (OrchRun.held; with lanes: only when every lane is held) and held lanes are
-//    left out. A run or lane WITHOUT held is recomputed with the
+//    left out. Exception: a run with screenWait (photo check pending) is shown on the user row even if held remains. A run or lane WITHOUT held is recomputed with the
 //    switches as they are NOW, so if the owner flipped a switch after the engine assigned the model, the shown model
 //    can differ from the one actually running.
 //  - review: the engine falls back to Opus when Codex is on but unusable (quota, login, limit); we only see the

@@ -486,7 +486,15 @@ test("sortRuns: 사진 확인 대기가 구현 중보다 앞", () => {
 });
 
 test("changes 기록 파일: engine false이고 제목이 지정한 글", () => {
-  const f = JSON.parse(readFileSync(join("docs", "changes", "2.212.1.json"), "utf8"));
+  // 번호가 충돌하면 엔진(renumberClash)이 파일 이름을 바꾸므로 이름은 고정하지 않고 title로 찾는다.
+  const title = "상황판이 사진 확인 대기, 대기 이유, 실제로 일하는 AI를 엔진 기록대로 보여 줘요";
+  const dir = join("docs", "changes");
+  const found = readdirSync(dir)
+    .filter((n) => n.endsWith(".json"))
+    .map((n) => ({ n, f: JSON.parse(readFileSync(join(dir, n), "utf8")) }))
+    .filter((x) => x.f.title === title);
+  assert.equal(found.length, 1, found.map((x) => x.n).join(","));
+  const f = found[0].f;
   assert.equal(f.engine, false);
   assert.equal(f.title, "상황판이 사진 확인 대기, 대기 이유, 실제로 일하는 AI를 엔진 기록대로 보여 줘요");
   assert.match(f.docs, /^none - /);
