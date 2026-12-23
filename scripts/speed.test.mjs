@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import {
   SITUATIONS, TOKEN_WARN, parseTokenArtifact, tokenCost, tokenSummary, dayWarning, prevTokenTotals, dailyComment,
-  summarize, planTimeline, collectTokens, tokenTable, shouldPublish, publishDaily, SPEED_MARK,
+  summarize, planTimeline, collectTokens, tokenTable, shouldPublish, publishDaily, dueWindows, SPEED_CATCH_UP, dailyComment as dailyCommentOf, SPEED_MARK,
   bottleneckRows, bottleneckList,
 } from "./speed.mjs";
 import { artifactName } from "./orch/tokens.mjs";
@@ -259,4 +259,25 @@ test("2.188.0 화면 시안(screen)·재개 기록(merged) 스텝은 'Codex 한�
   assert.deepEqual(kind({ reviewer: "screen", fixes: 0, blocks: 0 }), ["screenStep"]);
   assert.deepEqual(kind({ reviewer: "claude", fixes: 0, blocks: 0 }), ["claudeReview"]);
   assert.deepEqual(kind({ reviewer: "claude", recheckedFrom: "merged", fixes: 0, blocks: 0 }), ["resumedMerged"], "재검수 뒤에도 판정 없이 합쳐진 스텝");
+});
+
+// 재발 방지: 12-20 08:07, 12-21 11:26, 12-22 09:57에 돈 기록 셋의 창이 3시간 19분 비고 1시간 29분 겹쳤다('도는 때부터 24시간 앞').
+test("2.198.0 [순서·겹침·되풀이] 속도 기록의 하루는 한국 시간 08시로 고정: 언제 돌아도 창이 이어지고, 놓친 날은 따로 채우고, 이미 쓴 날은 다시 안 씀", () => {
+  const kst = (s) => Date.parse(`${s}+09:00`);
+  const rec = (day, created) => ({ body: `${SPEED_MARK}{} -->\n### ⏱ 단계별 시간 ${day}\n`, created_at: created });
+  const iso = (w) => w.map((x) => [x.day, new Date(x.since).toISOString(), new Date(x.until).toISOString()]);
+  const D23 = ["2026-12-23", "2026-12-21T23:00:00.000Z", "2026-12-22T23:00:00.000Z"], D22 = ["2026-12-22", "2026-12-20T23:00:00.000Z", "2026-12-21T23:00:00.000Z"];
+  const prev = [rec("2026-12-21", "2026-12-21T02:26:58Z"), rec("2026-12-22", "2026-12-22T00:57:21Z")];
+  for (const at of ["2026-12-23T08:00:00", "2026-12-23T11:26:00", "2026-12-24T07:59:59"]) assert.deepEqual(iso(dueWindows(prev, kst(at))), [D23], at);
+  assert.deepEqual(dueWindows(prev, kst("2026-12-23T07:59:59")), []);
+  assert.deepEqual(iso(dueWindows(prev.slice(0, 1), kst("2026-12-23T09:00:00"))), [D22, D23], "하루를 놓치면 그 날 것도, 창 끝과 다음 창 처음이 같음");
+  const late = [...prev.slice(0, 1), rec("2026-12-22", "2026-12-23T00:00:10Z")];
+  assert.deepEqual(iso(dueWindows(late, kst("2026-12-23T09:00:20"))), [D23], "늦게 채운 어제 기록을 오늘 것으로 세지 않음");
+  assert.equal(shouldPublish(late, kst("2026-12-23T09:00:20"), "2026-12-23"), true);
+  assert.equal(shouldPublish(late, kst("2026-12-23T09:00:20"), "2026-12-22"), false);
+  assert.equal(dueWindows([rec("2026-11-01", "2026-11-01T00:00:00Z")], kst("2026-12-23T09:00:00")).length, SPEED_CATCH_UP);
+  for (const v of [[], null, undefined, [{ body: null }]]) assert.deepEqual(iso(dueWindows(v, kst("2026-12-23T09:00:00"))), [D23]);
+  // 실제로 쓰는 글의 제목에서 날짜를 다시 읽을 수 있음(쓰는 쪽과 읽는 쪽이 같은 모양)
+  const body = dailyCommentOf(summarize([]), [], { since: "2026-12-21T23:00", until: "2026-12-22T23:00" });
+  assert.deepEqual(dueWindows([{ body, created_at: "2026-12-25T00:00:00Z" }], kst("2026-12-23T09:00:00")), []);
 });
