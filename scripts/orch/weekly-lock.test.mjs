@@ -293,3 +293,18 @@ test("2.175.0 [순서] 엔진은 시작 때 읽은 주간 기록으로 구현 �
   assert.match(clear, /claudeLimitedUntil: null/);
   for (const m of body("holdUntilLimit").matchAll(/save\(run, \{ claudeLimitedUntil: until,([^}]*)/g)) assert.match(m[1], /claudeLimitedAt: now\(\)/);
 });
+
+test("2.201.0 [순서] 일찍 풀린 주간 한도는 검수 대기·PM 진단 대기도 풀고, 저장소 메모를 지금으로 당긴다", () => {
+  // 재발 방지(2.201.0 독립 검토): 검수 대기(evaluatePR)와 PM 진단 대기(pmSeatWait)가 일찍 풀린 주간 한도를 몰라 원래 초기화(며칠 뒤)까지 기다릴 뻔함.
+  const src = fs.readFileSync(path.join(path.dirname(new URL(import.meta.url).pathname), "main.mjs"), "utf8");
+  const body = (name) => src.slice(src.indexOf(`async function ${name}(`), src.indexOf("\n}\n", src.indexOf(`async function ${name}(`)));
+  assert.match(body("evaluatePR"), /if \(C\.claudeLimited\(st\) && !\(await clearLiftedLimit\(run\)\)\) return \{ run, pr, codex, fallback: true, held: true \};/);
+  assert.match(body("clearLiftedLimit"), /await forgetClaudeLimit\(until\);\n  return true;/);
+  const forget = body("forgetClaudeLimit");
+  assert.match(forget, /Date\.parse\(memo\) > Date\.parse\(until\)\) return;/, "더 늦은 다른 한도 메모는 그대로");
+  assert.match(forget, /claudeLimitDesc\(now\(\)\)/);
+  const seat = body("pmSeatWait");
+  assert.match(seat, /C\.limitLiftedEarly\(\{ until: u, since \}, WEEK_READING\)/);
+  assert.match(seat, /const memo = live\(/);
+  assert.match(seat, /const mine = live\(/);
+});

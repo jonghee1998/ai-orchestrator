@@ -466,7 +466,19 @@ async function clearLiftedLimit(run) {
   const patch = { claudeLimitedUntil: null, claudeLimitedAt: null, requestedAt: now() };
   if (st.held?.until) patch.held = null;
   await save(run, patch, `▶️ Claude 한도가 일찍 풀렸습니다(${C.kst(WEEK_READING.checkedAt)} 확인 주간 ${WEEK_READING.pct}%, 원래 ${C.kst(until)}까지 대기) → 바로 이어갑니다.`);
+  await forgetClaudeLimit(until);
   return true;
+}
+
+/** 2.201.0: 일찍 풀린 한도의 저장소 메모(orch:claude-limit)를 지금 시각으로 당긴다 — 멈춘 계획의 PM 진단(pmSeatWait)이 옛 시각까지 기다리지 않게.
+ * 메모가 이 한도보다 늦으면(다른 계획이 더 늦게 걸린 한도) 그대로 둔다. 지금 시각이 되면 지킴이가 '방금 풀림'으로 보고 순찰을 깨운다. */
+async function forgetClaudeLimit(until) {
+  try {
+    const label = await gh().get(`/labels/${encodeURIComponent(C.CLAUDE_LIMIT_LABEL)}`, { allow404: true });
+    const memo = C.limitMemoAt(label);
+    if (!label || !memo || Date.parse(memo) <= Date.now() || Date.parse(memo) > Date.parse(until)) return;
+    await gh().patch(`/labels/${encodeURIComponent(C.CLAUDE_LIMIT_LABEL)}`, { description: C.claudeLimitDesc(now()) });
+  } catch (e) { log(`claude limit memo: ${e.message}`); }
 }
 
 async function releaseHold(run) {
@@ -764,9 +776,12 @@ const unblockOpen = (sw) => !!(sw.auto && (sw.codex || sw.opus) && !C.gateReason
 async function pmSeatWait(st) {
   const sw = SW();
   const label = sw.opus ? await gh().get(`/labels/${encodeURIComponent(C.CLAUDE_LIMIT_LABEL)}`, { allow404: true }).catch(() => null) : null;
-  const memo = C.validLimitUntil(C.limitMemoAt(label));
-  const mine = C.claudeLimited(st) ? st.claudeLimitedUntil : null;
-  const claudeUntil = [memo, mine].filter(Boolean).sort().at(-1) ?? null;
+  // 주간 한도가 일찍 풀렸으면(2.175.0 limitLiftedEarly — 이 계획이 한도에 걸린 시각 뒤의 주간 기록이 100% 미만) 그 시각은 세지 않는다.
+  const since = st?.held?.since ?? st?.claudeLimitedAt;
+  const live = (u) => (u && !C.limitLiftedEarly({ until: u, since }, WEEK_READING) ? u : null);
+  const memo = live(C.validLimitUntil(C.limitMemoAt(label)));
+  const mine = live(C.claudeLimited(st) ? st.claudeLimitedUntil : null);
+  const claudeUntil = [memo, mine].filter(Boolean).sort((a, b) => Date.parse(a) - Date.parse(b)).at(-1) ?? null;
   return C.pmLimitWait({ sw, codexUntil: sw.codex ? await repoCodexLimit() : null, claudeUntil });
 }
 /** 2.105.0: PM 자동 재개 횟수가 남았는지(pm-unblock MAX_AUTO_RESUMES). 읽기 실패는 '모름' → 앞당기지 않음(false). */
@@ -1233,7 +1248,8 @@ async function evaluatePR(prNumber, { reviewRunFailed = false, reviewRunAt = nul
         return block(run, "Claude 대체 검수 워크플로가 판정 없이 실패했습니다.", pr.html_url, "review");
       }
       if (st.claudeReviewFor !== pr.head.sha) {
-        if (C.claudeLimited(st)) return { run, pr, codex, fallback: true, held: true };   // 2.201.0: 한도가 풀릴 때까지(지킴이가 그 시각에 순찰을 깨움)
+        // 2.201.0: 한도가 풀릴 때까지(지킴이가 그 시각에 순찰을 깨움). 주간 한도가 일찍 풀렸으면(2.175.0) 기록을 지우고 바로 검수를 부른다.
+        if (C.claudeLimited(st) && !(await clearLiftedLimit(run))) return { run, pr, codex, fallback: true, held: true };
         const gate = C.gateReason(sw);
         if (gate) {
           await holdWork(run, "review", gate);

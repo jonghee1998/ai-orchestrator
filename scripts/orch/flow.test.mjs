@@ -7097,7 +7097,7 @@ test("2.201.0 [시간] Claude 대체 검수가 사용량 한도로 판정 없이
   assert.match(db.comments[n].at(-1).body, /사용량 한도에 걸렸습니다.*다시 검수/);
   // 한도 중 순찰·이벤트가 다시 봐도 검수를 부르지 않고, 순찰 R5(구현·수정 대기 이어 가기)가 구현을 다시 맡기지 않음
   const work = db.dispatches.length;
-  await fire("schedule", {}).catch(() => {});
+  await fire("schedule", {});
   assert.equal(db.dispatches.length, work, "검수 대기는 구현을 다시 돌리지 않음");
   await ciDone(pr);
   assert.equal(db.reviews.length, before);
