@@ -7,16 +7,13 @@ import { pathToFileURL } from "node:url";
 import * as C from "./core.mjs";
 import { client } from "./github.mjs";
 
-/** 검수가 쓰는 한도만: 5시간·주간 창과 이름이 codex인 묶음. 다른 모델만의 한도가 차도 검수는 돌 수 있다. */
-const mainLimits = (q) => ({ ...q, byLimit: (Array.isArray(q?.byLimit) ? q.byLimit : []).filter((b) => b?.id === "codex") });
-
 /**
  * 잰 값 → { until }(지금 쓸 수 있으면 null), 믿을 수 없으면 null.
  * 믿으려면: 읽기에 성공했고, 사용률이 숫자인 창이 하나는 있고, 못 쓰는 상태면 풀리는 시각을 안다(allowed:false인데 시각이 없거나 지났으면 모름).
  */
 export function quotaUntil(quota, nowMs = Date.now()) {
   if (quota?.ok !== true) return null;
-  const q = mainLimits(quota);
+  const q = C.codexMainLimits(quota);
   if (C.fullWithoutReset(q) || ![q.fiveHour, q.weekly].some((w) => Number.isFinite(w?.pct))) return null;
   const until = C.exhaustedUntil(q, nowMs);
   return !until && C.quotaExhausted(q, nowMs) ? null : { until };

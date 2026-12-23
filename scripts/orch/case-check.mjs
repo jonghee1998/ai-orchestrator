@@ -649,12 +649,12 @@ export function docMisses(startSha, mine = [], dir = process.env.RUNNER_TEMP ?? 
     let summary = "";
     try { summary = fs.readFileSync(".orch/SUMMARY.md", "utf8"); } catch { /* 아직 없음 */ }
     commits.push({ msg: summary, files: mine });
-    return docsLeft({ changed, mine, rules, later, commits }).map((v) => `${DOC_MISS}: ${v.hit.slice(0, 5).join(", ")} 변경 → ${v.must.join(" / ")} ${v.arch ? "" : "중 하나"}도 같이 고쳐야 함(${v.why})`);
+    return docsLeft({ changed, mine, rules, later, commits }).map((v) => `${DOC_MISS}: ${v.hit.slice(0, 5).join(", ")} 변경 → ${v.must.join(" / ")} ${v.arch || v.must.length < 2 ? "꼭" : "중 하나는 꼭"} 같이 고쳐야 함${v.also?.length ? `. ${v.also.join(" / ")}도 내용이 달라졌으면 함께` : ""}(${v.why})`);
   } catch { return []; }
 }
-const DOC_WAIVER = "내용이 정말 달라지지 않아 고칠 것이 없으면(주석만 바꿈 등) 문서를 억지로 늘리지 말고 SUMMARY.md에 `Docs-Impact: none - 이유`(구조 그림이면 `Arch-Impact: none - 이유`)를 한 줄 적는다.";
+const DOC_WAIVER = "내용이 정말 달라지지 않아 고칠 것이 없으면(주석만 바꿈 등) 문서를 억지로 늘리지 말고 SUMMARY.md 앞쪽(첫 문단 바로 아래)에 `Docs-Impact: none - 이유`(구조 그림이면 `Arch-Impact: none - 이유`)를 한 줄 적는다.";
 /** 다른 보완 지시(경우 표·검증·도구 규칙) 뒤에 붙이는 빠진 문서. */
-export const docsAlso = (misses) => ["", "", "## 같이 고칠 문서도 빠졌습니다", "", ...misses.map((m) => `- ${m}`), "", `이번에 바꾼 내용이 들어갈 자리를 찾아 사실만 짧게 고친다. ${DOC_WAIVER}`].join("\n");
+export const docsAlso = (misses) => ["", "", "## 같이 고칠 문서도 빠졌습니다", "", ...misses.map((m) => `- ${m}`), "", `위 지시에 다른 파일을 건드리지 말라고 적혀 있어도 여기 적힌 문서는 고친다. 이번에 바꾼 내용이 들어갈 자리를 찾아 사실만 짧게 적는다. ${DOC_WAIVER}`].join("\n");
 /** 빠진 문서만 고치면 될 때의 이어 갈 지시. */
 export const docsPrompt = (misses) => [
   "# 빠진 문서 채우기 (엔진 2.206.0 — 검수에 넘기기 전)",

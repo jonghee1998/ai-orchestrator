@@ -25,7 +25,7 @@ import path from "node:path";
 import { execFileSync } from "node:child_process";
 import { pathToFileURL } from "node:url";
 import { changeErrors, CHANGES_DIR } from "./changes.mjs";
-import { isGlobPath, pathsOverlap } from "./core.mjs";
+import { isGlobPath, normPath, pathsOverlap } from "./core.mjs";
 import { screenRoutesCheck, screensTextOf, screensScriptProblem, SCREENS_WAIVER_RE } from "./screen-routes.mjs";
 
 /** 아주 작은 glob: ** = 아무 경로, * = / 제외 아무 글자. */
@@ -76,24 +76,38 @@ export function impactViolations(changed, rules, archWaived = new Set()) {
 }
 
 /**
- * 2.206.0: 이번 스텝이 바꾼 파일 때문에 마지막 반영 검사가 실패할 규칙 → impactViolations와 같은 모양. 스텝 CI는 경고만 하므로 마지막 PR에서야
- * 드러나 고치고 다시 검수하느라 11분씩 걸렸다(퀀트 #363·#694). later: 아직 안 끝난 다른 스텝의 경로 — 그 스텝이 문서를 맡았으면 뺀다.
- * null이면(경로를 모르는 스텝이 있음) 맡았을 수 있으므로 말하지 않는다.
+ * 2.206.0: 이번 스텝이 바꾼 파일 때문에 마지막 반영 검사가 실패할 규칙 → impactViolations와 같은 모양(구조 그림이 꼭 필요하면 arch와 also). 스텝 CI는
+ * 경고만 하므로 마지막 PR에서야 드러나 고치고 다시 검수하느라 11분씩 걸렸다(퀀트 #363·#694). later: 아직 안 끝난 다른 스텝(같이 도는 것 포함)의 경로.
+ * 다른 스텝이 그 문서를 맡았거나, 그 문서가 필요한 파일을 바꿀 수 있으면 말하지 않는다 — 같이 도는 두 스텝이 같은 문서를 각자 고치면 합칠 때 충돌해
+ * 다시 구현한다. 차례로 도는 스텝이면 마지막 스텝이 맡는다. null이면(경로를 모르는 스텝이 있음) 모르므로 말하지 않는다.
  */
 export function docsLeft({ changed, mine, rules, later, commits = [] }) {
   if (!Array.isArray(later)) return [];
-  const waived = waivedFiles(commits);   // 마지막 검사와 같은 면제(Docs-Impact·Arch-Impact: none - 이유)
-  return impactViolations(changed.filter((f) => !waived.has(f)), rules, waivedFiles(commits, ARCH_WAIVER_RE)).filter((v) => v.hit.some((f) => mine.includes(f)) && !v.must.some((m) => later.some((p) => mayWrite(p, m))));
+  const waived = waivedFiles(commits), archWaived = waivedFiles(commits, ARCH_WAIVER_RE);   // 마지막 검사와 같은 면제(Docs-Impact·Arch-Impact: none - 이유)
+  const others = (doc) => (rules ?? []).filter((r) => (r.must ?? []).some((m) => mayWrite(m, doc))).flatMap((r) => r.when ?? []);
+  return impactViolations(changed.filter((f) => !waived.has(f)), rules, archWaived)
+    .map((v) => {
+      const hit = v.hit.filter((f) => !archWaived.has(f));
+      return v.arch || !v.must.includes(ARCH_DOC) || !hit.length ? v : { ...v, must: [ARCH_DOC], arch: true, also: v.must.filter((m) => m !== ARCH_DOC) };   // 구조 그림만은 다른 문서로 대신할 수 없다
+    })
+    .filter((v) => v.hit.some((f) => mine.includes(f)) && !v.must.some((m) => [m, ...others(m)].some((x) => later.some((p) => mayWrite(p, x)))));
 }
-/** 스텝 경로 p가 문서(또는 문서 글롭) m을 맡을 수 있나. pathsOverlap은 글롭이면 무조건 겹친다고 보므로, 글롭은 실제로 맞춰 본다. */
-export function mayWrite(p, m) {
-  const pg = isGlobPath(p), mg = isGlobPath(m);
-  if (!pg && !mg) return pathsOverlap([p], [m]);
-  const root = (x) => String(x).split("/").filter((_, i, a) => !a.slice(0, i + 1).some(isGlobPath)).join("/");   // 첫 글롭 조각 앞까지의 폴더
-  const under = (a, b) => !a || a === b || b.startsWith(`${a}/`);
-  if (pg && !mg) return matchAny(m, [p]);
-  const folder = String(p).replace(/^\.\//, "").replace(/\/+$/, "");
-  return pg ? under(root(p), root(m)) || under(root(m), root(p)) : matchAny(folder, [m]) || under(folder, root(m));
+/**
+ * 경로 두 개(파일·폴더·글롭)가 같은 파일을 가리킬 수 있나. pathsOverlap은 글롭이면 무조건 겹친다고 보므로, 여기서는 실제로 맞춰 본다.
+ * globRe가 모르는 글롭(`?`·`{}`·`[]`)과 글롭끼리는 첫 글롭 앞까지의 폴더로만 본다(넓게 = 말하지 않는 쪽).
+ */
+export function mayWrite(a, b) {
+  const x = normPath(a), y = normPath(b);
+  if (!x || !y) return true;
+  const xg = isGlobPath(x), yg = isGlobPath(y);
+  if (!xg && !yg) return pathsOverlap([x], [y]);
+  const root = (s) => { const segs = s.split("/"), i = segs.findIndex(isGlobPath); return (i < 0 ? segs : segs.slice(0, i)).join("/"); };
+  const near = (p, q) => !p || !q || p === q || p.startsWith(`${q}/`) || q.startsWith(`${p}/`);
+  if (xg && yg) return near(root(x), root(y));
+  const [glob, plain] = xg ? [x, y] : [y, x], top = root(glob);
+  if (/[?{}[\]]/.test(glob)) return near(top, plain);
+  if (matchAny(plain, [glob]) || top === plain || top.startsWith(`${plain}/`)) return true;
+  return glob.includes("**") && !/\.[^/]+$/.test(plain) && near(top, plain);   // `lab/**/*.py`와 폴더 `lab/x`
 }
 
 /**

@@ -96,7 +96,15 @@ test("2.206.0 [경로] usage.yml: 한도를 읽은 실행만, 등록부를 받�
   const step = y.slice(y.indexOf("- name: Codex limit memo"));
   assert.match(step, /if: steps\.codexread\.outcome == 'success'/);
   assert.match(step, /continue-on-error: true/); assert.match(step, /timeout-minutes: 2/);
-  assert.ok(y.indexOf("- name: Publish snapshot") < y.indexOf("- name: Codex limit memo"), "GitHub가 느려 기다려도 사용량 표시는 먼저 나감");
+  assert.ok(y.indexOf("- name: Codex limit memo") < y.indexOf("- name: Publish snapshot"), "사용량 표시가 메모를 읽으므로 먼저 맞춤. 2분 제한이라 느려도 표시는 나감");
   assert.match(step, /node scripts\/orch\/codex-memo\.mjs "\$RUNNER_TEMP\/codex-limits\.json"/);
   assert.match(step, /BOT_PAT: \$\{\{ secrets\.BOT_PAT \}\}/);
+});
+
+test("2.206.0 [겹침] 다른 모델만의 한도가 찼을 때 메모와 상황판 표시가 같게 본다", async () => {
+  const { codexStatus } = await import("./usage.mjs");
+  const full = { pct: 100, resetsAt: OLD }, quota = (id) => ({ ok: true, allowed: true, fiveHour: { pct: 3, resetsAt: OLD }, weekly: { pct: 10, resetsAt: OLD }, byLimit: [{ id, primary: full }] });
+  assert.deepEqual(quotaUntil(quota("other_model"), NOW), { until: null }); assert.equal(codexStatus({ quota: quota("other_model"), nowMs: NOW }).limited, false);
+  assert.ok(quotaUntil(quota("codex"), NOW).until); assert.equal(codexStatus({ quota: quota("codex"), nowMs: NOW }).limited, true);
+  assert.equal(codexStatus({ quota: null, nowMs: NOW }).limited, false);
 });

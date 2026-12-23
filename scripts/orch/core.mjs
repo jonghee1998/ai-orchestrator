@@ -218,7 +218,7 @@ export function parallelCap(e = {}) {
 export const stepNeeds = (step) => step.needs ?? (step.id > 1 ? [step.id - 1] : []);
 
 // 2.191.1(#892 검수 참고): 겹친 /·중간 ./를 줄이고, '.'·'./'(저장소 전체)는 빈 값으로 — 빈 값은 겹친다고 본다(계획 사이 판단에도 쓰여 안전한 쪽).
-const normPath = (p) => String(p).trim().replace(/\/{2,}/g, "/").replace(/(^|\/)\.(?=\/|$)/g, "$1").replace(/\/{2,}/g, "/").replace(/^\/+/, "").replace(/(\/\*\*?)+$/, "").replace(/\/+$/, "");
+export const normPath = (p) => String(p).trim().replace(/\/{2,}/g, "/").replace(/(^|\/)\.(?=\/|$)/g, "$1").replace(/\/{2,}/g, "/").replace(/^\/+/, "").replace(/(\/\*\*?)+$/, "").replace(/\/+$/, "");
 
 /**
  * 2.193.0: 경로가 glob인가. `*`·`?`·`{}`는 glob. `[`·`]`는 경로 조각 하나 전체가 Next.js 동적 경로 모양
@@ -653,6 +653,8 @@ export const limitMemoAt = (label) => {
 };
 /** run 상태에 저장소 메모를 합친 것: run에 아직 안 지난 한도가 있으면 그대로, 없으면 메모 시각. */
 // Two plans can hit the limit around the same time: only a later lift time replaces the memo. Only the hub measurement (codex-memo.mjs, 2.206.0) shortens it.
+/** 검수가 쓰는 Codex 한도만(5시간·주간 창, id가 codex인 묶음). 다른 모델만의 한도가 차도 검수는 돈다. 메모(codex-memo)와 상황판 표시(usage)가 같이 쓴다. */
+export const codexMainLimits = (q) => (q ? { ...q, byLimit: (Array.isArray(q.byLimit) ? q.byLimit : []).filter((b) => b?.id === "codex") } : q);
 export const memoNeedsUpdate = (known, until) => !!until && !(known && Date.parse(known) >= Date.parse(until));
 export const withRepoLimit = (st, memo, nowMs = Date.now(), why = null) =>
   (memo && !codexLimited(st, nowMs) ? { ...(st ?? {}), codexLimitedUntil: memo, ...(why === "login" ? { codexLimitWhy: "login" } : {}) } : st);
