@@ -3605,7 +3605,9 @@ test("2.209.0 [경로] 로그인 없는 Codex에게 구현을 넘기지 않음: 
   lim.memo(C.CODEX_LIMIT_LABEL, C.codexLimitDesc(lim.iso(2), "login"));   // 다른 계획이 남긴 메모
   await publish(n, "implement", 1, { WORK_RESULT: "failure", LIMIT_UNTIL: lim.iso(5) });
   assert.equal(state(n).held?.mode, "implement");
-  lim.memo(C.CODEX_LIMIT_LABEL, C.codexLimitDesc(lim.iso(-0.1), "login"));
+  const past = C.codexLimitDesc(lim.iso(-0.1), "login");
+  const { memoFix } = await import("./codex-memo.mjs");
+  lim.memo(C.CODEX_LIMIT_LABEL, memoFix({ description: past }, null) ?? past);   // 그사이 허브가 3시간마다 하는 메모 맞추기도 지나감
   const d0 = db.dispatches.length;
   await fire("schedule", {});
   assert.equal(db.dispatches.length, d0, "옛 코드는 impl=codex로 맡겨 로그인 없음으로 멈춤");

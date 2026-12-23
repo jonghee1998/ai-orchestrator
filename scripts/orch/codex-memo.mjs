@@ -18,13 +18,16 @@ export function quotaUntil(quota, nowMs = Date.now()) {
   return !until && C.quotaExhausted(quota, nowMs) ? null : { until };
 }
 
+const LOGIN_KEEP_MS = 8 * 86400e3;
+
 /**
  * 저장소 한 곳의 메모를 어떻게 고치나 → 새 설명, 고칠 것이 없으면 null.
- * '로그인 없음' 메모는 그 저장소 열쇠 문제라 건드리지 않는다. 1분 안 차이는 같은 시각으로 본다.
+ * '로그인 없음' 메모는 그 저장소 열쇠 문제라 건드리지 않는다 — 시각이 지났어도 8일까지는 둔다(2.209.0): 사용량을 잰 것만으로 로그인이 생겼다고 할 수 없고,
+ * Claude 한도(최대 8일)를 기다리는 계획이 이 메모로 '로그인 없는 Codex'를 알아본다(core.codexNoLogin). 1분 안 차이는 같은 시각으로 본다.
  */
 export function memoFix(label, until, nowMs = Date.now()) {
   const now = C.codexLimitMemo(label, nowMs);
-  if (now && C.codexMemoWhy(label) === "login") return null;
+  if (C.codexMemoWhy(label) === "login" && Date.parse(C.limitMemoAt(label) ?? "") > nowMs - LOGIN_KEEP_MS) return null;
   // 메모가 지났거나 없어도 '한도 없음'을 적는다: 도는 계획은 자기 상태에 더 늦은 옛 시각을 갖고 있을 수 있고, 적어 둬야 그것을 버린다(limitByMemo)
   if (!until) return label?.description === C.CODEX_FREE_DESC ? null : C.CODEX_FREE_DESC;
   return now && Math.abs(Date.parse(now) - Date.parse(until)) < 60_000 ? null : C.codexLimitDesc(until);
