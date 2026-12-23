@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { parsePatchNotes, doneByLabel, FLAG_KEYS, nowStepsLabel, STATUS_LABEL, approveMessage, deployLabel, configuredRepos, registryRepos, parseRun, planReviewBadge, sortRuns, switchChange, switchesFromVars } from "./model";
+import { heldNextText, parsePatchNotes, doneByLabel, FLAG_KEYS, nowStepsLabel, STATUS_LABEL, approveMessage, deployLabel, configuredRepos, registryRepos, parseRun, planReviewBadge, sortRuns, switchChange, switchesFromVars } from "./model";
 import { readRepo, writeSwitch } from "./github";
 import { readFileSync, readdirSync, statSync } from "node:fs";
 import { join } from "node:path";
@@ -415,4 +415,109 @@ test("parseRun: 표식의 issue 번호가 다르면 상태를 무시한다(엔�
     if (adopted) assert.equal(r.status, (states.at(-1) as { status: string }).status, name);
     assert.equal(mk.planState(it.body, 50) !== null, adopted, `${name}: 엔진 planState와 같은 채택 여부`);
   }
+});
+
+// ---- 사진 확인 대기 · 대기 이유 안내 (엔진 core.mjs와 대조)
+type EngineCore = { waitingScreenOnly: (st: unknown) => boolean; WEEKLY_LOCK_PREFIX: string; gateReason: (sw: object) => string | null };
+async function engineCore(): Promise<EngineCore> {
+  const { pathToFileURL } = await import("node:url");
+  const path = await import("node:path");
+  return (new Function("p", "return import(p)") as (p: string) => Promise<EngineCore>)(pathToFileURL(path.resolve("scripts/orch/core.mjs")).href);
+}
+const SCREEN_OK = [{ name: "orch:screen-ok" }];
+
+test("parseRun: 사진 확인 대기 표 — 라벨 없음 'ask', 있음 'labeled'", () => {
+  const st = { status: "finalizing", screenAskFp: "abc" };
+  const ask = parseRun("o/r", issue(20, st))!;
+  assert.equal(ask.screenWait, "ask");
+  assert.equal(ask.needsUser, true);
+  assert.equal(ask.statusLabel, "사진 확인 대기");
+  assert.ok(ask.next.includes("orch:screen-ok 라벨을 붙이면 반영"));
+  const labeled = parseRun("o/r", { ...issue(21, st), labels: SCREEN_OK })!;
+  assert.equal(labeled.screenWait, "labeled");
+  assert.equal(labeled.needsUser, true);
+  assert.equal(labeled.statusLabel, "사진 확인 대기");
+  assert.ok(labeled.next.includes("뗐다 다시 붙이기"));
+  assert.equal(parseRun("o/r", { ...issue(22, st), labels: [{ name: "orch:wait" }, {}] })!.screenWait, "ask", "다른 라벨·이름 없는 라벨은 무시");
+});
+
+test("parseRun: screenWait가 null인 경우", () => {
+  for (const st of [{ status: "finalizing" }, { status: "finalizing", screenAskFp: null }, { status: "finalizing", screenAskFp: "" }]) {
+    const r = parseRun("o/r", issue(30, st))!;
+    assert.equal(r.screenWait, null);
+    assert.equal(r.needsUser, false);
+    assert.equal(r.next, "최종 CI 통과 시 자동 반영");
+    assert.equal(r.statusLabel, "최종 확인 중");
+  }
+  for (const status of ["fixing", "rechecking", "blocked", "cancelled"]) {
+    const r = parseRun("o/r", { ...issue(31, { status, step: 1, screenAskFp: "abc" }), labels: SCREEN_OK })!;
+    assert.equal(r.screenWait, null, status);
+  }
+  const done = parseRun("o/r", { ...issue(32, { status: "finalizing", screenAskFp: "abc" }), state: "closed", labels: [{ name: "orch:done" }, ...SCREEN_OK] })!;
+  assert.equal(done.status, "done");
+  assert.equal(done.screenWait, null);
+  assert.equal(done.needsUser, false);
+});
+
+test("parseRun: screenWait 유무가 엔진 waitingScreenOnly와 같음", async () => {
+  const eng = await engineCore();
+  let n = 40;
+  for (const status of ["waiting", "implementing", "reviewing", "fixing", "blocked", "rechecking", "finalizing", "awaiting_merge", "cancelled"]) {
+    for (const fp of [undefined, null, "", "abc"]) {
+      const st = { status, step: 1, ...(fp === undefined ? {} : { screenAskFp: fp }) };
+      const r = parseRun("o/r", issue(n++, st))!;
+      assert.equal(!!r.screenWait, eng.waitingScreenOnly(st), `${status} ${String(fp)}`);
+    }
+  }
+});
+
+test("parseRun: 사진 확인 대기가 held보다 앞", () => {
+  const r = parseRun("o/r", issue(60, { status: "finalizing", screenAskFp: "abc", held: { reason: "전체 일시정지(ORCH_PAUSED) 상태" } }))!;
+  assert.equal(r.screenWait, "ask");
+  assert.equal(r.next, "계획 Issue의 사진을 보고 orch:screen-ok 라벨을 붙이면 반영");
+  assert.ok(!/이어감/.test(r.next));
+  assert.equal(r.statusLabel, "사진 확인 대기");
+});
+
+test("sortRuns: 사진 확인 대기가 구현 중보다 앞", () => {
+  const impl = parseRun("o/r", issue(70, { status: "implementing", step: 1, updatedAt: "2026-12-23T00:00:00Z" }))!;
+  const wait = parseRun("o/r", issue(71, { status: "finalizing", screenAskFp: "abc", updatedAt: "2026-12-01T00:00:00Z" }))!;
+  assert.deepEqual(sortRuns([impl, wait]).map((r) => r.number), [71, 70]);
+});
+
+test("changes 기록 파일: engine false이고 제목이 지정한 글", () => {
+  // 번호가 충돌하면 엔진(renumberClash)이 파일 이름을 바꾸므로 이름은 고정하지 않고 title로 찾는다.
+  const title = "상황판이 사진 확인 대기, 대기 이유, 실제로 일하는 AI를 엔진 기록대로 보여 줘요";
+  const dir = join("docs", "changes");
+  const found = readdirSync(dir)
+    .filter((n) => n.endsWith(".json"))
+    .map((n) => ({ n, f: JSON.parse(readFileSync(join(dir, n), "utf8")) }))
+    .filter((x) => x.f.title === title);
+  assert.equal(found.length, 1, found.map((x) => x.n).join(","));
+  const f = found[0].f;
+  assert.equal(f.engine, false);
+  assert.equal(f.title, "상황판이 사진 확인 대기, 대기 이유, 실제로 일하는 AI를 엔진 기록대로 보여 줘요");
+  assert.match(f.docs, /^none - /);
+});
+
+test("heldNextText: until이 아주 크거나 작아도 던지지 않고 괄호는 시각으로 읽힐 때만", () => {
+  const r = "Claude 사용량 한도";
+  for (const until of ["+275760-09-13T00:00:00.000Z", "-271821-04-20T00:00:00.000Z", "+999999-01-01T00:00:00Z", "1970-01-01T00:00:00Z", "9999-12-31T23:59:59Z"]) {
+    const t = heldNextText({ reason: r, until });
+    assert.ok(t === "Claude 한도가 풀리면 자동으로 이어감" || (t.startsWith("Claude 한도가 풀리면(") && !t.includes("unknown")), `${until}: ${t}`);
+  }
+  assert.equal(heldNextText({ reason: r, until: "1970-01-01T00:00:00Z" }), "Claude 한도가 풀리면(1/1(목) 09:00 KST) 자동으로 이어감");
+});
+
+test("heldNextText: 다섯 갈래", async () => {
+  const eng = await engineCore();
+  assert.equal(heldNextText({ reason: `${eng.WEEKLY_LOCK_PREFIX}(지금 60% ≥ 잠금 50%)`, until: null }), "주간 잠금이 풀리면 자동으로 이어감");
+  assert.equal(heldNextText({ reason: eng.gateReason({ paused: true })!, until: null }), "전체 일시정지를 풀면 자동으로 이어감");
+  assert.equal(heldNextText({ reason: "Claude 사용량 한도 때문에 기다림", until: "2026-12-24T00:00:00Z" }), "Claude 한도가 풀리면(12/24(목) 09:00 KST) 자동으로 이어감");
+  for (const until of [null, "x"]) assert.equal(heldNextText({ reason: "Claude 사용량 한도", until }), "Claude 한도가 풀리면 자동으로 이어감");
+  assert.equal(heldNextText({ reason: "Sonnet·Opus가 모두 OFF", until: null }), "스위치가 켜지면 자동으로 이어감");
+  assert.equal(heldNextText({ reason: "모르는 이유", until: null }), "대기 이유가 풀리면 자동으로 이어감");
+  // parseRun이 이 글을 쓴다(상태의 held.until을 읽음)
+  const r = parseRun("o/r", issue(80, { status: "implementing", step: 1, held: { reason: "Claude 사용량 한도", until: "2026-12-24T00:00:00Z" } }))!;
+  assert.match(r.next, /12\/24\(목\) 09:00 KST/);
 });

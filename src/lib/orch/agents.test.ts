@@ -171,6 +171,20 @@ test("held runs are excluded", () => {
   assert.ok(rows.every((r) => r.items.length === 0));
 });
 
+test("activeAgents: 사진 확인 대기 run은 user 행에 한 번, screenWait 없는 finalizing·held run은 어느 행에도 없음", () => {
+  for (const held of [null, "전체 일시정지(ORCH_PAUSED) 상태"]) {
+    for (const screenWait of ["ask", "labeled"] as const) {
+      const rows = activeAgents([run({ status: "finalizing", screenWait, held })], { "o/a": sw() });
+      assert.equal(row(rows, "user").items.length, 1);
+      assert.equal(row(rows, "user").items[0].activity, "사진 확인 대기");
+      for (const a of ["sonnet", "opus", "fable", "codex"]) assert.equal(row(rows, a).items.length, 0, a);
+    }
+  }
+  for (const r of [run({ status: "finalizing" }), run({ status: "finalizing", screenWait: null, held: "x" }), run({ status: "implementing", held: "x", screenWait: "ask" })]) {
+    assert.ok(activeAgents([r], { "o/a": sw() }).every((x) => x.items.length === 0));
+  }
+});
+
 test("Actions AI jobs: lab-fable·lab-idea → Fable (OFF면 Opus), brief → Opus, 코드 실행(lab-forecast)은 빠짐", async () => {
   const { parseAiJobs } = await import("./model");
   const json = { workflow_runs: [

@@ -1,4 +1,5 @@
 import type { PatchNote } from "@/lib/patchnotes";
+import { formatKstShort } from "../time/kst";
 // Orchestrator engine (scripts/orch) → dashboard view model. Pure: no I/O.
 // Source of truth is the run Issue body: plan (first ```json block) + <!-- orch-state:v1 {...} --> marker.
 // ON/OFF switches are GitHub repository variables (ORCH_*), the same values the Actions engine reads.
@@ -64,6 +65,12 @@ export interface OrchRun {
   /** Plan-level model (plan.model), null when unset. */
   planModel: string | null;
   held: string | null;
+  /**
+   * 사진 확인 대기(엔진 core.waitingScreenOnly: finalizing + screenAskFp): "ask" = orch:screen-ok 라벨 없음, "labeled" = 있음, null = 아님.
+   * 한계: 엔진은 최종 PR 파일 목록을 못 읽어 지문이 없으면 확인 부탁 댓글만 남기고 screenAskFp는 저장하지 않으므로(main.mjs askScreen) 그때는 엔진처럼 상황판도 '사진 확인 대기'로 보지 않는다.
+   * 엔진이 라벨을 떼지 않아 "labeled"가 앞 부탁 때 붙은 것인지 이번 확인인지는 알 수 없다 — 그래서 "labeled"도 확인 끝으로 치지 않는다.
+   */
+  screenWait?: "ask" | "labeled" | null;
   reason: string | null;
   updatedAt: string | null;
   needsUser: boolean;
@@ -120,6 +127,22 @@ function parseJson(text: string | undefined): Json | null {
 /** Same default as scripts/orch/core.mjs (DEFAULT_MAX_RETRIES = 3); missing, non-integer or negative → 3. */
 const maxRetriesOf = (v: unknown): number => (typeof v === "number" && Number.isInteger(v) && v >= 0 ? v : 3);
 
+/** 엔진 core.mjs WEEKLY_LOCK_PREFIX와 같은 글자(model.test.ts가 대조). */
+const WEEKLY_LOCK_PREFIX = "Claude 주간 사용량 잠금";
+
+/** 대기(held) 이유별 '다음' 안내. 위에서부터 먼저 맞는 하나. until = 상태 held.until(없으면 null). */
+export function heldNextText(held: { reason: string; until: string | null }): string {
+  const reason = held.reason ?? "";
+  if (reason.startsWith(WEEKLY_LOCK_PREFIX)) return "주간 잠금이 풀리면 자동으로 이어감";
+  if (reason.startsWith("전체 일시정지")) return "전체 일시정지를 풀면 자동으로 이어감";
+  if (reason.startsWith("Claude 사용량 한도")) {
+    const ok = typeof held.until === "string" && Number.isFinite(Date.parse(held.until));
+    return ok ? `Claude 한도가 풀리면(${formatKstShort(held.until)}) 자동으로 이어감` : "Claude 한도가 풀리면 자동으로 이어감";
+  }
+  if (reason.includes("OFF")) return "스위치가 켜지면 자동으로 이어감";
+  return "대기 이유가 풀리면 자동으로 이어감";
+}
+
 /** Parse one run Issue. Returns null when the Issue is not an orchestrator plan. */
 export function parseRun(repo: string, issue: IssueLike): OrchRun | null {
   const body = issue.body ?? "";
@@ -160,6 +183,7 @@ export function parseRun(repo: string, issue: IssueLike): OrchRun | null {
   // 레인 목록: 일하는 상태(구현·검수·수정)일 때만 읽는다. 칸 하나라도 깨지면 일부만 고르지 않고 오류로 둔다.
   let runLanes: RunLane[] | null = null;
   let lanesError: string | null = null;
+  let firstLaneUntil: string | null = null;
   if (LANE_STATUSES.includes(status) && st && st.lanes != null) {
     const raw = obj(st.lanes);
     if (!raw) lanesError = LANES_ERROR;
@@ -172,21 +196,30 @@ export function parseRun(repo: string, issue: IssueLike): OrchRun | null {
         if (id === null || !runSteps.some((s) => s.id === id) || !v || !ls || !LANE_STATUSES.includes(ls)) { list.length = 0; break; }
         list.push({ step: id, status: ls as RunLane["status"], retries: num(v.retries) ?? 0, held: str(obj(v.held)?.reason) });
       }
-      if (list.length === Object.keys(raw).length) runLanes = list.sort((a, b) => a.step - b.step);
-      else lanesError = LANES_ERROR;
+      if (list.length === Object.keys(raw).length) {
+        runLanes = list.sort((a, b) => a.step - b.step);
+        firstLaneUntil = str(obj(obj(raw[String(runLanes[0].step)])?.held)?.until);
+      } else lanesError = LANES_ERROR;
     }
   }
   const held = runLanes ? (runLanes.every((l) => l.held) ? runLanes[0].held : null) : str(obj(st?.held)?.reason);
+  // 레인 전부 대기면 가장 앞 레인의 until(run 값과 섞지 않음), 레인이 없으면 run의 held.until.
+  const heldUntil = runLanes ? firstLaneUntil : str(obj(st?.held)?.until);
+  // 사진 확인 대기 = 엔진 core.waitingScreenOnly(finalizing + screenAskFp 참). 라벨은 issue.labels만 읽는다(API 호출 없음).
+  const screenWait: "ask" | "labeled" | null = status === "finalizing" && st?.screenAskFp
+    ? ((issue.labels ?? []).some((l) => l?.name === "orch:screen-ok") ? "labeled" : "ask") : null;
   const reason = status === "blocked" ? str(st?.reason) : null;
   const finalPr = num(st?.finalPr);
   const pr = num(st?.pr);
-  const needsUser = status === "blocked" || status === "awaiting_merge";
+  const needsUser = status === "blocked" || status === "awaiting_merge" || screenWait !== null;
   const next =
     status === "waiting" && notStarted ? "앞 계획이나 알림이 정리되면 자동으로 시작 (이유는 계획 Issue 댓글)"
     : status === "waiting" ? "계획 확인 후 orch:go 라벨을 붙이면 시작"
     : status === "blocked" ? "사유 확인 후 orch:go(재개) 또는 orch:cancel"
     : status === "awaiting_merge" ? `완공 보고서 확인 후 반영 (최종 PR #${finalPr ?? "?"})`
-    : held ? "스위치가 켜지면 자동으로 이어감"
+    : screenWait === "ask" ? "계획 Issue의 사진을 보고 orch:screen-ok 라벨을 붙이면 반영"
+    : screenWait === "labeled" ? "사진을 확인했으면 곧 자동 반영 · 오래 그대로면 orch:screen-ok 라벨을 뗐다 다시 붙이기"
+    : held ? heldNextText({ reason: held, until: heldUntil })
     : status === "rechecking" ? "임시 통과 스텝을 Claude가 재검수한 뒤 반영"
     : status === "finalizing" ? "최종 CI 통과 시 자동 반영"
     : status === "done" || status === "cancelled" ? "없음"
@@ -197,7 +230,7 @@ export function parseRun(repo: string, issue: IssueLike): OrchRun | null {
     url: issue.html_url,
     goal: str(plan.goal)!,
     status,
-    statusLabel: held && ["implementing", "fixing", "reviewing"].includes(status) ? `대기 · ${STATUS_LABEL[status]}` : STATUS_LABEL[status],
+    statusLabel: screenWait ? "사진 확인 대기" : held && ["implementing", "fixing", "reviewing"].includes(status) ? `대기 · ${STATUS_LABEL[status]}` : STATUS_LABEL[status],
     step: num(st?.step),
     nowSteps: runSteps.filter((s) => s.state === "current").map((s) => s.id),
     total: steps.length,
@@ -209,6 +242,7 @@ export function parseRun(repo: string, issue: IssueLike): OrchRun | null {
     maxRetries: maxRetriesOf(plan.max_retries),
     planModel: str(plan.model),
     held,
+    screenWait,
     lanes: runLanes,
     lanesError,
     reason,
