@@ -250,3 +250,22 @@ test("2.178.0 [경로] 그 자리에서 쓴 파이썬 코드(-c·붙여 넣기)�
   assert.equal(timeShape("python3 --version"), "python3");
   for (const s of [timeShape('python3 -c "TOKEN=abc123"'), timeShape("python3 - <<EOF\nabc123\nEOF")]) assert.ok(!/abc123|TOKEN/.test(s), s);
 });
+
+test("2.208.0 [시간] report에 이름을 주면 그 이름으로 남기고, 단계가 끊겼으면 끊긴 마지막 명령도 걸린 시간으로 센다 — 이름이 없으면 예전 그대로", () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "tt-pre-"));
+  const log = path.join(dir, "p.jsonl"), sum = path.join(dir, "sum.md");
+  const run = (...a) => { fs.writeFileSync(sum, ""); return [execFileSync(process.execPath, [SCRIPT, "report", ...a], { env: { ...process.env, GITHUB_STEP_SUMMARY: sum }, encoding: "utf8" }), fs.readFileSync(sum, "utf8")]; };
+  const t0 = Date.now() - 300_000;
+  fs.writeFileSync(log, [{ t: t0, e: "pre", id: "a", shape: "ls" }, { t: t0 + 1000, e: "post", id: "a", shape: "ls" }, { t: t0 + 2000, e: "pre", id: "b", shape: "python3 -m pytest (일부)" }].map((r) => JSON.stringify(r)).join("\n"));
+  const [out, md] = run(log, "미리 검수", "failure");
+  assert.match(run(log, "미리 검수", "success")[0], /1번 0분 00초 \(끝나지 않은 호출 1\)/, "잘 끝난 단계의 짝 없는 호출(막힌 명령)은 부풀리지 않음");
+  assert.match(out, /^\[tool-time\] 미리 검수: 도구 호출 2번/);
+  assert.match(out, /`python3 -m pytest \(일부\)` 1번 (4분 5\d|5분 0\d)초 \(끝나지 않은 호출 1\)/, "끊긴 명령이 0초가 아님");
+  assert.match(md, /^### 미리 검수 도구 시간/);
+  const [old, oldMd] = run(log);
+  assert.match(old, /^\[tool-time\] 도구 호출 2번/);
+  assert.match(old, /`python3 -m pytest \(일부\)` 1번 0분 00초 \(끝나지 않은 호출 1\)/);
+  assert.match(oldMd, /^### 구현 AI 도구 시간/);
+  // [없음] 기록 파일이 없어도(검수가 시작도 못 함) 멈추지 않음
+  assert.match(run(path.join(dir, "none.jsonl"), "미리 검수")[0], /미리 검수: 도구 시간 기록 없음/);
+});

@@ -15,6 +15,7 @@ import { pathToFileURL } from "node:url";
 import { execFileSync } from "node:child_process";
 import { collect, shapeSites, resumeArgs, joinTranscripts } from "./case-check.mjs";
 import { outputWriter } from "./gh-output.mjs";
+import { REVIEW_UNFINISHED, REVIEW_UNFINISHED_BODY } from "./core.mjs";
 
 export const PREREVIEW_FILE = ".orch/PREREVIEW.json";
 export const NOTE_FILE = "prereview-note.md";   // RUNNER_TEMP 안. commitAndPush가 SUMMARY 끝에 붙인다.
@@ -61,10 +62,35 @@ export function addedCodeLines(lines) {
 }
 
 /**
+ * 2.208.0: Claude 미리 검수의 시간 지시. 퀀트 12-22~23 미리 검수 25번 중 6번이 10분을 넘겼고(보통 2~4분), 그중 3번은 12분 제한에 끊겼다(2번은 결과가
+ * 하나도 안 남음). 쓴 글의 양은 짧게 끝난 검수와 비슷했다 — 나머지는 명령이 도는 시간이었다.
+ * 명령 하나의 제한은 워크플로(BASH_DEFAULT_TIMEOUT_MS)가 지키고, 여기서는 잘게 돌리고 찾은 것을 바로 적게 한다.
+ */
+export const PREREVIEW_TIME_RULE = [
+  "- 시간(2.208.0): 이 검수는 12분에 끊기고, 명령 하나는 3분에 끊긴다. 테스트는 파일 하나나 테스트 이름(`-k`, `--test-name-pattern`)으로 좁혀 돌리고, 여러 번 돌릴 일을 한 명령에 몰아넣지 않는다. 끊긴 명령은 같은 모양으로 다시 돌리지 말고 더 좁힌다.",
+  `- 확인한 지적은 찾는 대로 \`${PREREVIEW_FILE}\`의 findings에 더해 다시 쓴다(끝나기 전까지 summary는 \`${REVIEW_UNFINISHED}\` 그대로). 끊겨도 그때까지 적은 지적은 고친다. 장치 줄여 보기는 다른 확인을 마친 뒤 중요한 장치부터 하나씩 한다.`,
+].join("\n");
+
+/**
+ * 2.208.0: 판정 파일 → 쓸 결과. 글이 있는 진짜 지적만 남긴다(임시 판정의 글은 언제나 뺀다).
+ * 끝나지 않은 검수(summary가 임시 글로 시작하거나 임시 지적이 남음)는 그때까지 적은 지적만 살려 고치기로 보낸다.
+ * 살릴 것이 없거나 판정을 읽을 수 없으면 null — '결과 없음'으로 두고 정식 검수가 처음부터 본다.
+ */
+export function prereviewResult(parsed) {
+  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return null;
+  const all = (Array.isArray(parsed.findings) ? parsed.findings : []).filter((x) => x && typeof x === "object" && String(x.body ?? "").trim());
+  const findings = all.filter((x) => !String(x.body).trim().startsWith(REVIEW_UNFINISHED_BODY));   // 마침표·덧붙임이 있어도 임시 글
+  const cut = String(parsed.summary ?? "").trim().startsWith(REVIEW_UNFINISHED) || findings.length < all.length;
+  if (cut) return findings.length ? { verdict: "FAIL", summary: REVIEW_UNFINISHED, findings, unfinished: true } : null;
+  if (parsed.verdict === "PASS" || (parsed.verdict === "FAIL" && findings.length)) return { ...parsed, findings };
+  return null;
+}
+
+/**
  * 정식 검수 지시(core.reviewPrompt)를 미리 검수용으로 바꾼다: 아직 커밋 전이라 변경 범위가 작업 폴더이고,
  * 커밋 메시지·SUMMARY·엔진 자동 절이 없으며, 결과 파일이 다르다.
  */
-export function prereviewPrompt(reviewText, startSha) {
+export function prereviewPrompt(reviewText, startSha, { timed = false } = {}) {
   const body = String(reviewText ?? "")
     .replace(/`git diff [^`]*\.\.\.HEAD`/g, `\`git diff ${startSha}\`(커밋 안 한 변경 포함)와 \`git status --short\`(새 파일)`)
     .replaceAll(".orch/REVIEW.json", PREREVIEW_FILE);
@@ -77,6 +103,7 @@ export function prereviewPrompt(reviewText, startSha) {
     "- 완료 기준 짝 맞추기(2.135.0): 표에서 '(완료 N)'을 붙인 줄마다 아래 완료 기준의 N번 글과 대조한다. 그 줄의 경우가 기준이 말하는 바로 그 상황인지(예: '첫 읽기'와 '다시 읽기', 라우트와 모듈 함수), 적은 테스트가 그 상황을 실제로 만들고 기준이 말한 결과를 단언하는지 테스트 코드를 열어 본다. 짝이 틀렸거나 테스트가 다른 상황을 보면 findings에 적는다(시험장 #800: '첫 허브 읽기 시간 초과' 기준에 '다시 읽기 시간 초과' 테스트를 붙여 정식 검수 FAIL).",
     "- 장치 줄여 보기(2.140.0): 스텝 지시가 요구하거나 코드가 넣은 반복·다시 확인·두 번 막기 장치마다 `.orch/` 아래 복사본에서 그 장치를 한 번만 하게(반복을 빼거나 확인 하나를 빼서) 줄이고 테스트를 돌린다. 줄여도 테스트가 모두 통과하면 그 장치를 지키는 테스트가 없는 것이니 findings에 적는다(어떤 순서의 테스트가 필요한지 함께). 시험장 #847: 대기 반복을 한 번 대기로 줄여도 43개가 통과했는데 미리 검수가 놓치고 정식 검수가 FAIL.",
     "- 코드는 고치지 않는다. 실험용 파일은 `.orch/` 아래에만 만든다 — 그 밖에서 바뀐 파일은 검수가 끝나면 엔진이 되돌린다.",
+    ...(timed ? [PREREVIEW_TIME_RULE] : []),
     body,
   ].join("\n\n");
 }
@@ -117,7 +144,7 @@ export function prereviewNote(parsed, { ran = true, reviewer = "claude", round =
   if (!parsed) return `${head}\n- 결과 없음(검수가 끝나지 않음) — 정식 검수가 처음부터 본다.`;
   const f = parsed.verdict === "FAIL" ? (parsed.findings ?? []) : [];
   if (!f.length) return `${head}\n- 통과: ${String(parsed.summary ?? "").replace(/\s+/g, " ").slice(0, 300)}`;
-  return [head, `- 지적 ${f.length}개 → 같은 작업 안에서 고침. 정식 검수는 아래 지적이 실제로 고쳐졌는지 먼저 확인한다.`,
+  return [head, `- 지적 ${f.length}개 → 같은 작업 안에서 고침. 정식 검수는 아래 지적이 실제로 고쳐졌는지 먼저 확인한다.${parsed.unfinished ? " 검수가 끝나기 전에 멈춰 그때까지 찾은 지적만 있다 — 나머지는 정식 검수가 처음부터 본다." : ""}`,
     ...f.slice(0, 10).map((x, i) => `  ${i + 1}. \`${x.path ?? "."}${x.line ? `:${x.line}` : ""}\` — ${String(x.body ?? "").replace(/\s+/g, " ").slice(0, 300)}`)].join("\n");
 }
 
@@ -174,7 +201,7 @@ if (import.meta.url === pathToFileURL(process.argv[1] ?? "").href) {
       if (fs.existsSync(main)) fs.copyFileSync(main, impl);   // 검수 실행이 실행 기록 파일을 덮어쓴다
       fs.rmSync(PREREVIEW_FILE, { force: true });
       fs.writeFileSync(path.join(dir, "prereview-snap.json"), JSON.stringify({ head: gitOut("rev-parse", "HEAD"), files: snapshot(collect(startSha).changed, fs.readFileSync) }));
-      setOutput("prompt", prereviewPrompt(base, startSha));
+      setOutput("prompt", prereviewPrompt(base, startSha, { timed: true }));
       // 2.136.0: 정식 검수가 Codex라 미리 검수도 Codex가 먼저 한다(못 하면 워크플로가 위 Claude 지시로 돌린다).
       let codexBase = "";
       try { codexBase = fs.readFileSync(path.join(dir, "review-base-codex.md"), "utf8"); } catch { /* prepare가 못 씀 */ }
@@ -194,7 +221,7 @@ if (import.meta.url === pathToFileURL(process.argv[1] ?? "").href) {
       const n = plan.restore.length + plan.remove.length + plan.checkout.length;
       if (n) console.log(`검수자가 바꾼 파일 ${n}개를 되돌림: ${[...plan.restore, ...plan.remove, ...plan.checkout].slice(0, 5).join(", ")}`);
     }
-    const done = parsed && parsed.summary !== "검수 진행 중 중단됨" ? parsed : null;
+    const done = prereviewResult(parsed);   // 2.208.0: 끊긴 검수도 적어 둔 지적은 살린다
     const reviewer = process.env.PREREVIEWER === "codex" ? "codex" : "claude";
     const round = process.env.ROUND === "2" ? 2 : 1;
     const note = prereviewNote(done, { reviewer, round });
@@ -206,7 +233,7 @@ if (import.meta.url === pathToFileURL(process.argv[1] ?? "").href) {
     if (reviewer === "claude" && fs.existsSync(main)) fs.copyFileSync(main, path.join(dir, "claude-execution-output-prereview.json"));
     if (fs.existsSync(impl)) fs.copyFileSync(impl, main);
     const prompt = prereviewFix(done);
-    console.log(done ? `미리 검수 ${done.verdict}${prompt ? " — 같은 작업 안에서 고침" : ""}` : "미리 검수 결과 없음 — 그대로 PR");
+    console.log(done ? `미리 검수 ${done.verdict}${done.unfinished ? "(끊김, 적어 둔 지적만)" : ""}${prompt ? " — 같은 작업 안에서 고침" : ""}` : "미리 검수 결과 없음 — 그대로 PR");
     setOutput("retry", prompt ? "true" : "false");
     if (prompt) { setOutput("prompt", prompt); setOutput("resume_args", resumeArgs(readArr(main))); }
   } else if (cmd === "recheck") {

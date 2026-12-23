@@ -215,13 +215,15 @@ test("2.192.0 [경로] 워크플로: 막기 설정 단계(실패해도 빈 설�
   assert.match(step("Claude\n"), /--settings \$\{\{ runner\.temp \}\}\/orch-tool-time-settings\.json/);
   const names = ["Claude (경우 표 채우기, 2.107.0)", "Claude (경우 표 채우기, 이어가기 실패", "Claude (미리 검수, 2.129.0)", "Claude (미리 검수 지적 고치기", "Claude (미리 검수 2차 지적 고치기"];
   for (const n of names) {
-    assert.match(step(n), /--settings \$\{\{ runner\.temp \}\}\/orch-guard-settings\.json/, n);
+    // 2.208.0: 미리 검수는 시간 재기까지 든 자기 설정(orch-prereview-settings, 같은 막기 훅 포함)을 쓴다
+    const want = n.startsWith("Claude (미리 검수, ") ? "orch-prereview-settings.json" : "orch-guard-settings.json";
+    assert.ok(step(n).includes(`--settings \${{ runner.temp }}/${want}`), n);
     assert.ok(yml.indexOf("Full-test guard hook (전체 테스트 막기") < yml.indexOf(`      - name: ${n}`), `${n}보다 앞`);
   }
   // 이 워크플로의 claude-code-action 단계는 모두 막기 훅이 든 설정을 받는다(새 Claude 단계가 빠지지 않게)
   const claudeSteps = yml.split("\n      - name: ").filter((b) => /uses: anthropics\/claude-code-action/.test(b));
   assert.equal(claudeSteps.length, names.length + 1);
-  for (const b of claudeSteps) assert.match(b, /--settings \$\{\{ runner\.temp \}\}\/orch-(tool-time|guard)-settings\.json/, b.split("\n")[0]);
+  for (const b of claudeSteps) assert.match(b, /--settings \$\{\{ runner\.temp \}\}\/orch-(tool-time|guard|prereview)-settings\.json/, b.split("\n")[0]);
 });
 
 test("2.192.0 [실패]·[순서] summarize: 막기 훅이 막은 호출(blocked 표시)은 0초 실패 — 표시가 앞 기록보다 먼저 와도(두 훅이 같이 돎) '끝나지 않은 호출'로 다음 호출까지 시간이 붙지 않음", () => {
