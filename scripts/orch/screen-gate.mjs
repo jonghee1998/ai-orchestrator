@@ -6,6 +6,7 @@
 // - 최종 PR(계획)·PM PR 모두, 소유자가 `orch:screen-ok`를 마지막 커밋보다 뒤에 붙여야 반영한다(계획은 계획 Issue에, PM PR은 그 PR에).
 // - 사진은 CI 'screens' 잡이 찍고(사파리 390·360 + 크롬 390, screens-proof.mjs가 확인) 잡 로그에 글자로 남긴다(screens-log.mjs).
 // - 2.153.0: 사진은 엔진 screens-publish 잡이 갈래 orch-screens(pr-<번호>/<커밋 7자>/)에도 올린다 — PM은 fetch-screens.mjs로 contents API만 써서 받는다.
+import { createHash } from "node:crypto";
 import { filesHitGlobs } from "./tool-guide.mjs";
 import { whereLine, shotDir, BRANCH as SCREENS_BRANCH } from "./screens-publish.mjs";
 
@@ -36,6 +37,30 @@ export function screenApproved({ events, owner, sinceIso }) {
     ok = e.actor?.login === owner && (Date.parse(e.created_at ?? "") || 0) >= since;
   }
   return ok;
+}
+
+/**
+ * 2.189.0: 최종 PR이 main에 더하는 화면 변경의 지문 — PR 파일 목록(GET /pulls/{n}/files) 중 화면 파일(uiFiles, 없으면 전부)의
+ * 이름·blob·상태를 정렬해 묶는다. 화면 밖 파일(예: 거의 모든 계획이 고치는 PM_HANDOFF 첫 줄)의 충돌 정리는 지문을 바꾸지 않고,
+ * 화면 파일 내용이 바뀌면(충돌 정리 포함) 달라진다. 셀 줄이 없으면 null.
+ */
+export function screenFingerprint(prFiles, uiFiles = null) {
+  const only = Array.isArray(uiFiles) ? new Set(uiFiles) : null;   // 화면 파일만(확인 부탁이 보여 준 목록) — 화면 밖 충돌 정리는 지문을 안 바꿈
+  const rows = (Array.isArray(prFiles) ? prFiles : [])
+    .filter((f) => f && typeof f.filename === "string" && f.filename && (!only || only.has(f.filename)))
+    .map((f) => `${f.filename}\t${f.sha ?? ""}\t${f.status ?? ""}`).sort();
+  return rows.length ? createHash("sha1").update(rows.join("\n")).digest("hex").slice(0, 16) : null;
+}
+
+/**
+ * 2.189.0: 확인 라벨을 언제 뒤로 붙여야 하나. 기본은 마지막 커밋 시각. 확인 부탁을 남긴 때의 지문(askFp)과 지금 지문(fp)이 같으면
+ * 사진 속 화면이 바뀌지 않았으니 그 부탁 시각(askAt)부터 센다 — main 합치기 커밋이 확인을 무효로 만들어 다시 묻던 것(#803: 확인 부탁 10번).
+ */
+export function screenApprovalSince({ headDate, fp, askFp, askAt }) {
+  const head = Date.parse(headDate ?? "");
+  const ask = Date.parse(askAt ?? "");
+  if (!fp || !askFp || fp !== askFp || !Number.isFinite(ask)) return headDate ?? null;
+  return !Number.isFinite(head) || ask < head ? askAt : headDate;
 }
 
 /** 2.153.0: 사진 갈래 줄(PR 번호를 모르면 없음 — 예전 글 그대로). */
