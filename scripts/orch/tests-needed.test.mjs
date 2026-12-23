@@ -75,6 +75,16 @@ test("2.101.0 데이터 테스트가 읽는 화면 경로 파일이 바뀌면 �
 });
 
 // PR #654 Codex 지적 두 개를 진짜 git 저장소로 재현한다(판단 함수만 보면 못 잡음).
+test("2.223.0 [실패][없음] 데이터 테스트를 못 읽으면 전체, 이번에 지운 테스트를 못 읽는 것은 정상", () => {
+  const files = ["tests/test_a.py", "tests/test_b.py", "app/page.tsx"];
+  const read = (f) => { if (f === "tests/test_b.py") throw new Error("EACCES"); return ""; };
+  const go = (refs) => decide({ changed: ["app/page.tsx"], lightPaths: ["app/**"], event: "pull_request", refs });
+  const bad = go(heavyRefs(files, read));
+  assert.equal(bad.full, true); assert.match(bad.why, /test_b\.py를 못 읽음/);
+  assert.equal(go(heavyRefs(files, read, [], ["tests/test_b.py"])).full, false);
+  assert.equal(go(heavyRefs(files, () => "")).full, false);
+});
+
 import { execFileSync as run } from "node:child_process";
 import { fileURLToPath } from "node:url";
 const CLI = fileURLToPath(new URL("./tests-needed.mjs", import.meta.url));

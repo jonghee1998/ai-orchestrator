@@ -74,6 +74,7 @@ function runCount({ tag, commitsAfterTag = 0, every = "10", force = "false", fil
   mkdirSync(join(dir, "scripts", "orch"), { recursive: true });
   copyFileSync(new URL("./orch/iso-time.mjs", import.meta.url), join(dir, "scripts", "orch", "iso-time.mjs"));
   copyFileSync(new URL("./orch/github.mjs", import.meta.url), join(dir, "scripts", "orch", "github.mjs"));   // 2.218.0 호출 수 세기
+  copyFileSync(new URL("./orch/changed-paths.mjs", import.meta.url), join(dir, "scripts", "orch", "changed-paths.mjs"));   // 2.223.0 옛 경로까지 뽑기(엔진과 한 벌)
   const out = join(dir, "out"), sum = join(dir, "sum");
   writeFileSync(out, ""); writeFileSync(sum, "");
   execFileSync("bash", ["-e", "-c", countScript()], {

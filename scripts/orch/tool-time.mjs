@@ -157,7 +157,7 @@ export function guardSettingsJson(scriptPath, guard, logFile = null) {
 
 /**
  * 2.192.0 [시간] 전체 테스트 막기 훅의 판단: 훅 입력(JSON) → 막으면 {block:true, reason}, 아니면 {block:false}.
- * dir: 저장소 맨 위 폴더(2.223.0) — pytest를 나눠 돌리는 저장소면 막는 글의 예도 그 모양. 막을 때만 읽는다.
+ * dir: 저장소 맨 위 폴더(2.226.0) — pytest를 나눠 돌리는 저장소면 막는 글의 예도 그 모양. 막을 때만 읽는다.
  * 입력이 깨졌거나 Bash가 아니면 막지 않는다(훅이 작업을 망치지 않게). 막을 때 Claude Code는 종료 코드 2의 stderr를 AI에게 보여 준다.
  */
 export function guardDecision(input, shardFile, dir = null) {

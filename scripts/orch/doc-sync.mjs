@@ -202,7 +202,7 @@ export const ENV_IGNORE = new Set(["GITHUB_TOKEN", "GITHUB_OUTPUT", "GITHUB_STEP
 export const ENGINE_ENV = new Set(["BOT_PAT", "CLAUDE_CODE_OAUTH_TOKEN", "CODEX_AUTH_KEY", "ORCH_AUTO", "ORCH_CODEX", "ORCH_CODEX_DEV", "ORCH_DAILY_PLANS", "ORCH_FABLE", "ORCH_OPUS", "ORCH_PARALLEL", "ORCH_PAUSED", "ORCH_RUN_CATCHUP", "ORCH_SONNET"]);
 
 /** 판정하지 않는 이름(GitHub·실행기·화면 검사 기본값). 소비 쪽에서 빼므로 '안 쓰는 이름'에서도 뺀다. */
-export const skippedEnv = (n) => ENV_IGNORE.has(n) || n.startsWith("GITHUB_") || n.startsWith("RUNNER_") || n.startsWith("SCREENS_") || n.startsWith("NEXT_PHASE");
+export const skippedEnv = (n) => ENV_IGNORE.has(n) || n.startsWith("GITHUB_") || n.startsWith("RUNNER_") || n.startsWith("SCREENS_") || n.startsWith("PW_APT_") || n.startsWith("NEXT_PHASE");
 
 /** 예시 env 파일(.env.example 등)의 이름. 주석으로 꺼 둔 줄(# NAME=)도 예시로 센다. */
 export function exampleEnv(text) {

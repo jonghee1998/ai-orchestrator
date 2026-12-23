@@ -435,7 +435,7 @@ export const FULL_VERIFY = "저장소의 전체 검증 명령(`npm test`, 파이
 export const FULL_VERIFY_CI = "타입 검사(있으면)와 이번에 바꾼 코드·테스트의 관련 테스트 파일을 이름으로 돌리는 검증 명령(예 `python3 -m pytest -q tests/test_x.py`·`node --test tests/x.test.mjs` — 이 저장소는 전체 테스트를 CI가 나눠 돌리고 엔진이 전체 명령을 막는다)";
 /** 경우 표만 모자랄 때(검증은 이미 돌림) 돌릴 테스트. */
 export const FILL_TESTS = "새로 쓰거나 고친 테스트 파일만 돌려(코드를 고쳤으면 그 코드의 테스트 파일도 함께, 전체 테스트는 PR의 CI가 다시 돌린다)";
-/** 2.223.0: 테스트를 돌리라고 시키는 이 파일의 엔진 문장(core.PYTEST_TEXTS와 같은 뜻). */
+/** 2.226.0: 테스트를 돌리라고 시키는 이 파일의 엔진 문장(core.PYTEST_TEXTS와 같은 뜻). */
 export const PYTEST_TEXTS = [FULL_VERIFY, FULL_VERIFY_CI, FILL_TESTS];
 /** 2.192.0: fullInCi면 이어 가기 지시의 '전체 검증' 말을 CI용으로. 아니면 그대로. */
 export function ciVerifyRule(prompt, { fullInCi = false } = {}) {
@@ -772,7 +772,7 @@ if (import.meta.url === pathToFileURL(process.argv[1] ?? "").href) {
     // 2.192.0: CI가 전체 테스트를 나눠 도는 저장소는 이어 가기 지시도 관련 테스트만(ciVerifyRule)
     let fullInCi = false;
     try { fullInCi = !!shardedFullTests("."); } catch { /* 못 읽으면 예전 지시 */ }
-    const split = splitsPytest(".");   // 2.223.0: pytest를 나눠 돌리는 저장소면 이어 가기 지시도 -n auto
+    const split = splitsPytest(".");   // 2.226.0: pytest를 나눠 돌리는 저장소면 이어 가기 지시도 -n auto
     const also = docs.length ? docsAlso(docs) : "";
     if (retry) setOutput("prompt", pytestRule(ciVerifyRule(retryPrompt(res, { mode, verifyMissing, misses }), { fullInCi }), split, PYTEST_TEXTS) + also);
     else if (docsOnly) setOutput("prompt", docsPrompt(docs));
