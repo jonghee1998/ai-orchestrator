@@ -21,7 +21,7 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 import { impactViolations, partialDocs, waivedFiles, ARCH_WAIVER_RE } from "./doc-sync.mjs";
 import { addedLinesByFile, wordingHits, wordingMessages, longDotChunks } from "./wording.mjs";
 import { isTestPath, isNodeTest } from "./test-files.mjs";
-import { CI_PASSED_LINE, pmReviewPrompt } from "./pm-merge.mjs";
+import { CI_BESIDE_LINE, pmReviewPrompt } from "./pm-merge.mjs";
 import { changeErrors, cmpVersion, isChangePath, maxVersion, takenVersions, openPrVersions, ownPr, versionClashes, CHANGES_DIR, PATCH_NOTES_FILE } from "./changes.mjs";
 import { parseCases, checkCases, summaryNote, isCodeFile, diffCodeLines, stickySites, shapeSites, CASES_FILE, notOwnCode } from "./case-check.mjs";
 
@@ -31,7 +31,7 @@ import { parseCases, checkCases, summaryNote, isCodeFile, diffCodeLines, stickyS
  */
 export function selfReviewPrompt({ base = "origin/main", title = "", records = [], cases = "", line = "" } = {}) {
   return pmReviewPrompt({ number: "(아직 안 올림)", title, body: [records?.length ? `변경 기록: ${records.join(", ")}` : "", cases, line].filter(Boolean).join("\n\n") }, [], [], { shell: false })   // 2.210.0: 올리기 전 검수는 Actions의 명령 제한이 없는 곳에서 돈다
-    .replace(CI_PASSED_LINE, "CI는 아직 돌지 않았다(올리기 전). 전체 테스트는 PM이 따로 돌리니 다시 돌리지 않는다.")
+    .replace(CI_BESIDE_LINE, "CI는 아직 돌지 않았다(올리기 전). 전체 테스트는 PM이 따로 돌리니 다시 돌리지 않는다.")
     .replaceAll("origin/main", base);
 }
 
@@ -120,8 +120,11 @@ export function preflightLine({ ok, parts, base, head }) {
 
 /** PR 본문에 pm-preflight 줄이 있나(pm-merge 경고용). */
 export const hasPreflightLine = (body) => new RegExp(`^\\s*[-*>]?\\s*\`?${LINE_PREFIX}`, "m").test(String(body ?? ""));
-/** 2.239.0: 그 줄이 통과(✅)인가 — pm-merge가 CI를 안 기다리고 검수를 시작해도 되는지 볼 때 쓴다. */
-export const preflightPassed = (body) => new RegExp(`^\\s*[-*>]?\\s*\`?${LINE_PREFIX}\\s*✅`, "m").test(String(body ?? ""));
+/** 2.239.0: 그 줄이 통과(✅)이고 이 커밋(sha)에서 돌린 것인가 — pm-merge가 CI를 안 기다리고 검수를 시작해도 되는지 볼 때 쓴다. 고친 커밋을 올린 직후의 옛 줄은 아니다. */
+export function preflightPassed(body, sha) {
+  const line = new RegExp(`^\\s*[-*>]?\\s*\`?${LINE_PREFIX}\\s*✅.*커밋 ([0-9a-f]{7,40})\\b`, "m").exec(String(body ?? ""));
+  return !!line && String(sha ?? "").startsWith(line[1]);
+}
 
 function sh(cwd, cmd, args, opts = {}) {
   return execFileSync(cmd, args, { cwd, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"], maxBuffer: 64 * 1024 * 1024, ...opts }).trim();
