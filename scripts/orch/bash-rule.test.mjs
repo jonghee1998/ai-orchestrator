@@ -2,7 +2,9 @@ import "./test-env.mjs";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";
-import { bashRule, PLAN_BASH, PM_REVIEW_BASH } from "./bash-rule.mjs";
+import { bashRule, PLAN_BASH, PM_REVIEW_BASH, STEP_REVIEW_BASH, PREREVIEW_BASH, READ_BASH } from "./bash-rule.mjs";
+import { reviewPrompt as stepPrompt, recheckPrompt } from "./core.mjs";
+import { prereviewPrompt } from "./prereview.mjs";
 import { claudePrompt, codexPrompt, recentDone, doneSection, DONE_MAX, failureIssueInfo } from "./plan-next.mjs";
 import { reviewPrompt } from "./plan-review.mjs";
 import { revisePrompt } from "./plan-revise.mjs";
@@ -14,12 +16,39 @@ const HEAD = "## 셸 명령 (되는 것만 부른다)";
 const once = (text, rule) => { assert.equal(text.split(HEAD).length, 2, "한 번만"); assert.ok(text.includes(rule), "그 단계의 목록"); };
 
 test("2.210.0 [경로] 지시에 적은 명령 목록이 워크플로 --allowedTools와 같다(권한은 그대로, 한쪽만 바뀌면 잡음)", () => {
-  for (const [file, list] of [["plan-next", PLAN_BASH], ["plan-review", PLAN_BASH], ["plan-revise", PLAN_BASH], ["pm-merge", PM_REVIEW_BASH]]) {
+  for (const [file, list] of [["plan-next", PLAN_BASH], ["plan-review", PLAN_BASH], ["plan-revise", PLAN_BASH], ["pm-merge", PM_REVIEW_BASH], ["claude-review", STEP_REVIEW_BASH]]) {
     const y = fs.readFileSync(new URL(`../../.github/workflows/engine-${file}.yml`, import.meta.url), "utf8");
     const lines = y.split("\n").filter((l) => /--allowedTools "/.test(l));
     assert.ok(lines.length > 0, file);
     for (const l of lines) assert.deepEqual([...l.matchAll(/Bash(?:\([^)]*\))?/g)].map((m) => m[0]).sort(), list.map((x) => `Bash(${x}:*)`).sort(), file);
   }
+  // 미리 검수는 구현 워크플로 안의 한 단계라 그 단계만 떼어 본다.
+  const w = fs.readFileSync(new URL("../../.github/workflows/engine-claude-work.yml", import.meta.url), "utf8");
+  const step = w.slice(w.indexOf("prompt: ${{ steps.prereview.outputs.prompt }}"));
+  assert.ok(w.includes("prompt: ${{ steps.prereview.outputs.prompt }}"));
+  assert.deepEqual([...step.match(/--allowedTools "([^"]*)"/)[1].matchAll(/Bash(?:\([^)]*\))?/g)].map((m) => m[0]).sort(), PREREVIEW_BASH.map((x) => `Bash(${x}:*)`).sort(), "미리 검수");
+});
+
+test("2.216.0 [경로·경계] 스텝 검수·재검수·미리 검수 지시에 그 단계의 목록이 한 번 들어가고 Codex에는 없다 — 일부만 되는 npm·npx는 거절 목록에 적지 않는다", () => {
+  const refused = (r) => r.split("\n").find((l) => l.startsWith("- 거절되는 것:"));
+  const plan = { goal: "g", steps: [{ id: 1, title: "t", task: "x", done_when: ["d"], stop_if: [] }] };
+  const review = stepPrompt(plan, 1, "origin/main"), pre = stepPrompt(plan, 1, "abc", { pre: true });
+  once(review, bashRule(STEP_REVIEW_BASH));
+  once(recheckPrompt(plan, [1], "origin/main"), bashRule(STEP_REVIEW_BASH));
+  once(prereviewPrompt(pre, "abc"), bashRule(PREREVIEW_BASH));
+  // 목록이 다른 곳에도 있으면 단계마다 다른 허용 목록과 어긋난다(#942 검수: 미리 검수에 npx tsc·npm run을 쓰라는 옛 줄).
+  for (const p of [review, recheckPrompt(plan, [1], "origin/main"), prereviewPrompt(pre, "abc")]) assert.doesNotMatch(p, /쓸 수 있는 명령/);
+  assert.doesNotMatch(prereviewPrompt(pre, "abc"), /npm run|npx tsc|python -m pytest/);
+  for (const o of [{}, { pre: true }]) assert.ok(!stepPrompt(plan, 1, "origin/main", { reviewer: "codex", ...o }).includes(HEAD));
+  assert.match(refused(bashRule(STEP_REVIEW_BASH)), /^- 거절되는 것: `gh`·`cp`·`rm`, /);
+  assert.match(refused(bashRule(PREREVIEW_BASH)), /^- 거절되는 것: `gh`·`npx`·`cp`·`rm`, /);
+  for (const x of READ_BASH) assert.equal(bashRule(PREREVIEW_BASH).split("\n")[1].split(`\`${x}\``).length, 2, `${x} 한 번만`);
+  for (const p of [review, recheckPrompt(plan, [1], "origin/main")]) { assert.match(p, /`\.orch\/` 안의 확인용 파일/); assert.doesNotMatch(p, /판정 파일 하나만/, "확인용 파일을 쓰라는 말과 어긋나지 않음"); }
+});
+
+test("2.216.0 [경로] 구현 준비가 만드는 미리 검수 지시는 미리 검수 목록을 쓴다", () => {
+  const src = fs.readFileSync(new URL("./main.mjs", import.meta.url), "utf8");
+  assert.match(src, /"review-base\.md"\), C\.reviewPrompt\([^\n]*pre: true/);
 });
 
 test("2.210.0 [경로] 계획 쓰기·감사·고치기와 PM PR 검수 지시에 그 단계의 목록이 한 번씩 들어가고, Codex가 받는 지시와 올리기 전 검수에는 없다", () => {
