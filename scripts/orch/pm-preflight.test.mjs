@@ -3,9 +3,10 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { fileURLToPath } from "node:url";
 import { execFileSync } from "node:child_process";
 import { cmpVersion, topPatchVersion } from "./changes.mjs";
-import { shownLines, testsReferencing, isTestFile, isNodeTest, preflightLine, hasPreflightLine, runPreflight, LINE_PREFIX, orchWorkFiles } from "./pm-preflight.mjs";
+import { shownLines, testsReferencing, isTestFile, isNodeTest, preflightLine, hasPreflightLine, runPreflight, LINE_PREFIX, orchWorkFiles, TS_BUILD_DIR } from "./pm-preflight.mjs";
 
 test("2.106.0 pm-preflight 버전 비교·패치노트 맨 위 버전", () => {
   assert.ok(cmpVersion("2.106.0", "2.104.11") > 0);
@@ -264,4 +265,30 @@ test("2.183.1 [버그] pm-preflight: 패치노트 새 줄에 공백 없이 '·'�
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }
+});
+
+// 재발 방지: 12-20~22 허브 main 검사 13번 실패 — 패치노트·문서 테스트(.test.ts)를 '빌드가 필요해 안 돌림'으로 넘겨 합친 뒤에야 드러남.
+test("2.198.0 [실패·없음·경로] pm-preflight: 관련 .test.ts도 빌드해 돌림 — 깨지면 ❌, 빌드가 안 되면 ❌, tsc나 설정이 없는 저장소는 예전처럼 이름만", () => {
+  const { dir, git, w } = repo();
+  try {
+    const go = () => { git("add", "-A"); git("commit", "-qm", "c"); return runPreflight({ cwd: dir, base: "base", fetch: false }); };
+    fs.writeFileSync(path.join(dir, ".gitignore"), "node_modules\n.orch/\n");
+    w("tsconfig.test.json", JSON.stringify({ compilerOptions: { module: "CommonJS", target: "ES2022", moduleResolution: "Node", rootDir: ".", types: ["node"], esModuleInterop: true, skipLibCheck: true }, include: ["src/lib/*.ts"] }));
+    w("src/lib/sum.ts", "export const sum = (a: number, b: number) => a - b;\n");
+    w("src/lib/sum.test.ts", 'import test from "node:test";\nimport assert from "node:assert/strict";\nimport { sum } from "./sum";\ntest("sum", () => assert.equal(sum(1, 2), 3));\n');
+    w("tests/other.test.ts", "// src/lib/sum.ts\n");
+    let r = go();
+    assert.match(r.line, /관련 테스트 2개 찾음\(안 돌림\)/, "tsc가 없으면 이름만");
+    fs.symlinkSync(fileURLToPath(new URL("../../node_modules", import.meta.url)), path.join(dir, "node_modules"));
+    w("a.md", "1"); r = go();
+    assert.match(r.line, /❌ 관련 테스트 실패/);
+    assert.ok(r.details.some((d) => /sum\.test\.js/.test(d)), r.details.join("\n"));
+    assert.ok(r.details.some((d) => /못 돌린 관련 테스트: tests\/other\.test\.ts$/.test(d)), "설정에 안 든 테스트는 이름만");
+    assert.ok(!fs.existsSync(path.join(dir, TS_BUILD_DIR)), "임시 폴더를 남기지 않음");
+    w("src/lib/sum.ts", "export const sum = (a: number, b: number) => a + b;\n"); r = go();
+    assert.match(r.line, /관련 테스트 1개 파일 통과\(1개\)/);
+    w("src/lib/sum.ts", "export const sum = (a: number, b: number): string => a + b;\n"); r = go();
+    assert.match(r.line, /❌ 테스트 빌드/);
+    assert.ok(r.details.some((d) => /sum\.ts.*TS2322/.test(d)), r.details.join("\n"));
+  } finally { fs.rmSync(dir, { recursive: true, force: true }); }
 });

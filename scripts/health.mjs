@@ -9,6 +9,7 @@
 //     3시간을 기다리지 않고 빨강. 사람이 이미 재개한 계획(orch:wait 차례 대기·orch:go를 붙였는데 아직 시작 전)과 PM이 이번 중단을 막 자동 재개한 계획은 빼고.
 //     pm-unblock은 '사람 판단 필요' 결론 직후 repository_dispatch orch-health로 이 점검을 부름.
 //     2.196.0: 처음부터 사람 몫인 중단은 멈추는 순간(main.mjs block), 자동 재개를 다 쓴 중단은 pm-unblock이 건너뛰면서 부름(호출이 실패하면 다음 정기 점검이 알림)
+//   - 2.198.0: main의 마지막 자동 검사(ci.yml)가 실패한 채 3시간 넘음 → 빨강(그 전엔 노랑)
 //   - 지난 24시간 실행 실패(failure·startup_failure·timed_out) 3건 이상 → 노랑
 //   - 허브: 순찰 지킴이(keeper.yml)가 돌거나 기다리는 중이 아니면 빨강(일시정지 중이면 노랑)
 //   - 프로젝트 엔진 호출 파일이 허브 것(sync-engine이 쓸 글자)과 다르면 노랑 — 새 트리거·권한이 그 저장소에 안 닿음
@@ -61,7 +62,7 @@ export { isoTime };
 export { kstDay };   // 2.159.0: 한국 날짜는 iso-time.mjs 한 곳(health.test가 여기서 가져감)
 
 /** 한 저장소의 읽은 값 → { level, items[] }. 숫자만 보고 정한다. */
-export function judgeRepo({ repo, alerts = [], patrol = null, patrolRecent = null, patrolPause = null, paused = false, blocked = [], fails = [], fixed = 0, keeper = null, drift = [], unusedEnv = [], denied = null, error = null }) {
+export function judgeRepo({ repo, alerts = [], patrol = null, patrolRecent = null, patrolPause = null, paused = false, blocked = [], fails = [], fixed = 0, keeper = null, drift = [], unusedEnv = [], denied = null, mainCi = null, error = null }) {
   const items = [];
   const add = (level, text, key) => items.push({ level, text, ...(key ? { key } : {}) });
   if (error) add("yellow", `읽기 실패(${error}) — 다음 점검 때 다시 봄`);
@@ -83,6 +84,8 @@ export function judgeRepo({ repo, alerts = [], patrol = null, patrolRecent = nul
   const nf = fails.reduce((x, f) => x + f.count, 0);
   // 2.54.0: 그 뒤 같은 워크플로가 다시 성공한 실패(이미 고친 것)는 빼고 센다. 뺀 수는 괄호로만 알림.
   if (nf >= FAIL_WARN) add("yellow", `지난 24시간 실행 실패 중 아직 다시 성공 못 한 ${nf}건 (${fails.slice(0, 3).map((f) => `${f.name} ${f.count}`).join(", ")})${fixed ? ` — 다른 ${fixed}건은 그 뒤 다시 성공` : ""}`);
+  // 2.198.0: main의 마지막 검사가 실패한 채면 뒤이은 모든 계획이 같은 실패를 물려받는다. 막 실패한 것은 고치는 중일 수 있어 🟡, WAIT_TELL_H시간이 지나면 🔴.
+  if (mainCi) add(mainCi.hours >= WAIT_TELL_H ? "red" : "yellow", `main 자동 검사가 [실패한 채](${mainCi.url}) ${mainCi.hours}시간 — ${mainCi.title}`, `mainci:${repo}:${mainCi.id}`);
   if (keeper === "off") add("red", "순찰 지킴이(keeper.yml)가 꺼져 있음 — 다음 매시 실행이나 허브 순찰이 다시 띄움");
   if (keeper === "paused") add("yellow", "일시정지 중이라 순찰 지킴이가 쉼");
   if (drift.length) add("yellow", `엔진 호출 파일 ${drift.length}개가 허브와 다름 (${drift.slice(0, 4).join(", ")}${drift.length > 4 ? " 등" : ""}) — PM이 sync-engine으로 다시 써야 새 트리거·권한이 닿음`);
@@ -222,7 +225,7 @@ export function nextState(prev, level, kind, nowMs, keys = [], unknown = []) {
   const told = kind === "red" ? true : level === "red" ? (prev?.level === "red" ? prev.told ?? true : (prev?.toldKeys ?? []).length > 0) : false;
   // toldKeys: 알린 이름 붙은 빨강 줄. 알리면 지금 것 전부, 아니면 앞에 알린 것 중 아직 남은 것(사라졌다 다시 생기면 새로 알림).
   // 읽기 실패한 저장소(unknown)의 앞 열쇠는 '모름'이라 사라진 것으로 치지 않고 남긴다 — 다음 점검이 같은 줄을 🆕로 다시 알리지 않게(#900 검수).
-  const keep = (k) => keys.includes(k) || unknown.some((r) => k.startsWith(`blocked:${r}#`) || k.startsWith(`alert:${r}:`));
+  const keep = (k) => keys.includes(k) || unknown.some((r) => k.startsWith(`blocked:${r}#`) || k.startsWith(`alert:${r}:`) || k.startsWith(`mainci:${r}:`));
   const carried = (prev?.toldKeys ?? []).filter(keep);
   // 노랑·초록이어도 읽기 실패한 저장소의 앞 열쇠는 남긴다(#903 검수: 유일한 빨강이 읽기 실패로 노랑이 되면 비워져 다음 점검이 같은 멈춤을 다시 알림).
   const toldKeys = kind === "red" ? [...new Set([...keys, ...carried])] : carried;
@@ -246,7 +249,7 @@ export function reportBody(results, nowMs, state) {
     "| 프로젝트 | 상태 | 내용 |", "|---|---|---|",
     ...results.map((r) => `| ${r.repo.split("/")[1]} | ${ICON[r.level]} | ${r.items.length ? r.items.map((i) => `${ICON[i.level]} ${i.text.replace(/\|/g, "／")}`).join("<br>") : "이상 없음"} |`),
     "", `기준: 열린 알림 Issue·순찰이 24시간에 ${PATROL_PER_DAY * PATROL_LOW_RATIO}회 미만(단 일시정지 중이거나 최근 ${RECENT_H}시간 순찰이 ${RECENT_PER * PATROL_LOW_RATIO}회 이상이면 🟡)·지킴이 꺼짐·${WAIT_TELL_H}시간 넘게 사람 판단을 기다리는 계획(PM 자동 재개가 끝난 뒤)은 🔴(사람 몫이 분명한 멈춤 — PM의 '사람 판단 필요' 결론·PM 자동 재개 ${MAX_AUTO_RESUMES}번 다 씀·최종 PR 문제·지워진 통합 브랜치·계획 형식 문제 — 은 ${WAIT_TELL_H}시간을 기다리지 않고 바로 🔴, 이미 재개해 차례를 기다리는(orch:wait) 계획과 PM이 막 재개한 계획은 ${WAIT_TELL_H}시간 규칙, 같은 날 이미 알렸어도 멈춘 계획·열린 알림 줄이 새로 생기면 🆕로 다시 멘션), 그 뒤 다시 성공 못 한 실행 실패 3건 이상·권한에 막힌 호출 하루 ${DENIED_WARN}번 이상은 🟡, ℹ️는 참고만. 실행 실패는 그 뒤 같은 워크플로가 다시 성공하면(시작 실패는 어느 브랜치든, 그 밖은 같은 브랜치) 빼는데, 이 확인은 최근 실패 묶음부터 최대 ${FIX_CHECK_MAX}묶음까지만 하고 조회가 실패하거나 브랜치를 모르는 실패는 그대로 세어서, 이미 고친 실패가 남아 보일 수 있어요. 권한에 막힌 호출 수는 스텝 PR에 적힌 줄만 세요(엔진 2.95.1부터 줄에 총수가 적혀 다 세고, 이름을 못 적은 9종째부터는 '그 밖'으로 묶어요. 그 전 줄은 많은 순 8종까지만 적혀 실제보다 적을 수 있어요). 막힌 호출 조회는 하루 안에 갱신된 PR·댓글을 각각 최대 1000건까지만 읽어서, 그보다 많으면 일부가 빠질 수 있어요. 밤(23~08시 KST)엔 멘션하지 않고 아침 첫 점검이 알려요. 회복으로 치는 것은 실패보다 늦게(같은 시각 제외) 만들어진 같은 워크플로(·같은 브랜치)의 성공 실행이 조회 응답에 실제로 있을 때뿐이고, 개수만 있거나 응답이 깨졌으면 실패로 세어요.`,
-    "지난 24시간에 일시정지가 있었으면 그 시간은 빼고 순찰을 세어요.",
+    "지난 24시간에 일시정지가 있었으면 그 시간은 빼고 순찰을 세어요. main의 마지막 자동 검사가 실패한 채면 🟡, 3시간이 넘으면 🔴.",
     "", mark(state),
   ];
   return lines.join("\n");
@@ -404,6 +407,11 @@ export async function checkRepo(gh, repo, nowMs, { hub = false, paused = false, 
     }
     if (failsOk) { out.fails = c.fails; out.fixed = c.fixed; }
   } catch (e) { fail(e); }
+  // 2.198.0: main의 가장 최근 끝난 CI. 취소된 실행은 건너뛰고 본다. ci.yml이 없는 저장소(404)는 조용히.
+  try {
+    const got = await gh.get(`/repos/${repo}/actions/workflows/ci.yml/runs?branch=main&event=push&status=completed&per_page=10`, { allow404: true });
+    out.mainCi = mainCiFailure(got?.workflow_runs, nowMs);
+  } catch (e) { fail(e); }
   if (hub) {
     // 2.146.7: in_progress·queued를 따로 묻는다. 하나라도 돌거나 기다리면 'on'. 'on'이 아닌데 못 읽은 것이 있으면 판정하지 않는다.
     let on = false, err = false;
@@ -510,6 +518,19 @@ export async function publish(gh, hubRepo, results, nowMs, log = console.log) {
   if (level === "green" && !hold) await gh.patch(`/repos/${hubRepo}/issues/${issue.number}`, { state: "closed", state_reason: "completed" });
   log(`health: ${ICON[level]} #${issue.number}${kind ? ` 알림=${kind}` : ""}`);
   return { level, kind, number: issue.number };
+}
+
+/**
+ * 2.198.0: main의 마지막 판정이 실패면 { id, url, title, hours(첫 실패부터) }, 아니면 null. 성공 뒤 처음 실패한 때부터 센다.
+ * 12-23 ai-teaching main이 화면 검사 실패로 8시간 넘게 빨간데 아무도 몰랐다(그 밖의 실패는 3건이 쌓여야 노랑).
+ */
+export function mainCiFailure(runs, nowMs) {
+  const done = (Array.isArray(runs) ? runs : []).filter((r) => r?.conclusion === "success" || FAILS.includes(r?.conclusion))
+    .map((r) => ({ r, at: isoTime(r.created_at) })).filter((x) => Number.isFinite(x.at)).sort((a, b) => b.at - a.at);
+  if (!done.length || done[0].r.conclusion === "success") return null;
+  const ok = done.findIndex((x) => x.r.conclusion === "success");
+  const first = done[(ok < 0 ? done.length : ok) - 1], last = done[0].r;
+  return { id: first.r.id, url: last.html_url, title: String(last.display_title ?? "").replace(/[\[\]|<>\n]/g, " ").slice(0, 60).trim(), hours: Math.max(0, Math.floor((nowMs - first.at) / 3600_000)) };
 }
 
 /** 2.198.0: 허브 지킴이 기록에서 읽은 일시정지 구간. 못 읽으면 [] — 예전 기준 그대로 판정(고장을 숨기지 않음). */

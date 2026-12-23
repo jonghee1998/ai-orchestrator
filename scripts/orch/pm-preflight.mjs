@@ -9,7 +9,7 @@
 //   1) doc-sync.mjs를 base 기준으로 그대로 돌린다(main 대상처럼 엄격: 영향 규칙·구조 지도·새 화면·환경변수).
 //   2) impact-map 영향 규칙 위반을 따로 뽑아 '어느 문서를 같이 고쳐야 하는지' 한 줄씩 보여 준다(doc-sync.impactViolations 그대로).
 //   3) 바뀐 파일을 이름·경로로 읽는 기존 테스트 파일을 찾는다. node로 바로 도는 것(.test.mjs/.test.js)은 돌리고,
-//      빌드가 필요한 것(.test.ts)·파이썬(test_*.py)은 이름만 알린다(CI가 돌림).
+//      .test.ts는 tsconfig.test.json이 있으면 임시 폴더에 빌드해 같이 돌린다(2.198.0). 파이썬(test_*.py)은 이름만 알린다(CI가 돌림).
 //   4) 변경 기록(docs/changes/<번호>.json, 있는 저장소만): 새 기록의 형식·번호·같이 고친 문서(changes.changeErrors, CI doc-sync와 같은 함수).
 //      옛 패치노트 배열(src/lib/patchnotes.ts)에는 더 쓰지 않는다(2.196.0).
 // 이 파일은 scripts/orch/ 에 있어 모든 프로젝트에 같은 내용으로 설치된다(없는 파일·설정은 건너뜀).
@@ -46,6 +46,27 @@ export function testsReferencing(changed, files, read) {
     if (targets.some(({ f, base }) => text.includes(f) || (base.length >= 6 && base.includes(".") && text.includes(base)))) out.add(t);
   }
   return [...out].sort();
+}
+
+/** 2.198.0: 빌드가 필요한 테스트(.test.ts)를 만들어 두는 임시 폴더(.orch/는 커밋되지 않음). node_modules를 찾을 수 있게 저장소 안에 둔다. */
+export const TS_BUILD_DIR = ".orch/preflight-build";
+
+/**
+ * 2.198.0: 관련 .test.ts를 빌드해 돌릴 수 있게 만든다. 전에는 '빌드가 필요해 안 돌림'으로 넘겨, 패치노트·문서 테스트가 합친 뒤 main에서야
+ * 실패했다(12-20~22 main CI 실패 13번). tsconfig.test.json과 tsc가 있는 저장소만. 이 폴더 설정이 안 넣는 테스트는 left로 돌려준다.
+ * @returns {{ built: string[], left: string[], error: string|null }} built: node --test로 돌릴 .js(저장소 기준 경로)
+ */
+export function buildTsTests(cwd, tests) {
+  const ts = (tests ?? []).filter((t) => /\.test\.tsx?$/.test(t));
+  const tsc = path.join(cwd, "node_modules/typescript/bin/tsc");
+  if (!ts.length || !fs.existsSync(path.join(cwd, "tsconfig.test.json")) || !fs.existsSync(tsc)) return { built: [], left: ts, error: null };
+  const dir = path.join(cwd, TS_BUILD_DIR);
+  fs.rmSync(dir, { recursive: true, force: true });
+  const r = spawnSync(process.execPath, [tsc, "-p", "tsconfig.test.json", "--outDir", TS_BUILD_DIR], { cwd, encoding: "utf8", maxBuffer: 16 * 1024 * 1024, timeout: 5 * 60_000 });
+  if (r.status !== 0) return { built: [], left: ts, error: `${r.stdout ?? ""}${r.stderr ?? ""}`.split("\n").filter(Boolean).slice(0, 6).join("\n") || "tsc 실패" };
+  const at = (t) => path.posix.join(TS_BUILD_DIR, t.replace(/\.tsx?$/, ".js"));
+  const has = (t) => fs.existsSync(path.join(cwd, at(t)));
+  return { built: ts.filter(has).map(at), left: ts.filter((t) => !has(t)), error: null };
 }
 
 /** 변경 기록에서 화면에 보이는 줄만(dev·docs는 화면에 안 나옴). 다른 파일은 그대로. */
@@ -148,8 +169,10 @@ export function runPreflight({ cwd = process.cwd(), base = "origin/main", run = 
   let files = [];
   try { files = git("ls-files").split("\n").filter(Boolean); } catch { /* none */ }
   const tests = testsReferencing(changed, files, (f) => fs.readFileSync(path.join(cwd, f), "utf8"));
-  const nodeTests = tests.filter(isNodeTest);
-  const other = tests.filter((t) => !isNodeTest(t));
+  const ts = run ? buildTsTests(cwd, tests) : { built: [], left: [], error: null };
+  const nodeTests = [...tests.filter(isNodeTest), ...ts.built];
+  const other = run ? [...tests.filter((t) => !isNodeTest(t) && !/\.test\.tsx?$/.test(t)), ...ts.left] : tests.filter((t) => !isNodeTest(t));
+  if (ts.error) fail("테스트 빌드", ts.error.split("\n").map((l) => `❌ ${l}`));
   if (!tests.length) parts.push("관련 테스트 없음");
   else if (!run || !nodeTests.length) {
     parts.push(`관련 테스트 ${tests.length}개 찾음(안 돌림)`);
@@ -164,8 +187,10 @@ export function runPreflight({ cwd = process.cwd(), base = "origin/main", run = 
     const num = (k) => Number(new RegExp(`^# ${k} (\\d+)`, "m").exec(out)?.[1] ?? NaN);
     if (r.status === 0) parts.push(`관련 테스트 ${nodeTests.length}개 파일 통과(${num("pass")}개)`);
     else fail(`관련 테스트 실패 ${Number.isNaN(num("fail")) ? "" : `${num("fail")}개`}`.trim(), [`❌ 실패한 테스트 파일 중: ${nodeTests.join(", ")}`, ...out.split("\n").filter((l) => /^not ok /.test(l)).slice(0, 10)]);
-    if (other.length) details.push(`ℹ️ 빌드·파이썬이 필요해 안 돌린 관련 테스트(CI가 돌림): ${other.join(", ")}`);
+    if (other.length) details.push(`ℹ️ 여기서 못 돌린 관련 테스트(CI가 돌림): ${other.join(", ")}`);
   }
+
+  fs.rmSync(path.join(cwd, TS_BUILD_DIR), { recursive: true, force: true });
 
   // 4) 변경 기록(2.196.0): 번호가 이미 main에 있으면 git 충돌이거나 '고친 기록'으로 보이므로, 새 기록 수도 적는다.
   const atBase = (f) => { try { return sh(cwd, "git", ["show", `${base}:${f}`]); } catch { return null; } };

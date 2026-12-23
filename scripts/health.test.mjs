@@ -335,7 +335,7 @@ test("branch-less ordinary failures (2.94.4): not grouped, never asked, stay fai
   const since = NOW - 86400_000;
   // 2.144.3: 실제 성공 실행 목록. h = 성공 시각(묶음 at보다 늦게), branch = 성공한 브랜치
   const succ = (n, wf = 12, branch = "pm/c", h = 0.5) => ({ total_count: n, workflow_runs: n ? [{ id: 9000 + wf, workflow_id: wf, head_branch: branch, conclusion: "success", created_at: at(h) }] : [] });
-  const counting = (db) => { const g = fakeGh(db); const inner = g.get; g.n = 0; g.get = async (p) => { g.n++; return inner(p); }; return g; };
+  const counting = (db) => { const g = fakeGh(db); const inner = g.get; g.n = 0; g.get = async (p) => { if (!p.includes("/workflows/ci.yml/runs")) g.n++; return inner(p); }; return g; };   // main 마지막 검사(2.198.0)는 회복 확인이 아님
   const q = (wf, h, branch) => `/repos/o/q/actions/workflows/${wf}/runs?${branch ? `branch=${encodeURIComponent(branch)}&` : ""}status=success&created=${encodeURIComponent(`>=${at(h)}`)}&per_page=1`;
   // A
   const a = [run(1, 12, null, "failure", 5), run(2, 12, undefined, "failure", 4), run(3, 12, "", "failure", 3)];
@@ -1798,4 +1798,27 @@ test("2.198.0 [순서·실패] 막 풀린 일시정지는 멈춘 시간을 빼�
   assert.equal(judgeRepo({ repo: "o/a", patrol: 4, paused: true, patrolPause: { paused: true, low: false } }).level, "yellow", "지금 일시정지 중이면 그대로 알려 줌");
   assert.deepEqual(await readPauses({ all: async () => { throw Object.assign(new Error("x"), { status: 500 }); } }, "o/hub", "x"), []);
   assert.equal(judgeRepo({ repo: "o/a", patrol: 4 }).level, "red", "기록이 없으면 고장으로 봄");
+});
+
+// 2.198.0: 12-20~22 허브 main 검사가 13번 실패하는 동안 알림이 없었고, 12-23 ai-teaching main은 8시간 넘게 빨간 채였다.
+test("2.198.0 [실패·경계·없음] main 자동 검사가 실패한 채면 3시간 전엔 노랑, 딱 3시간부터 빨강 — 처음 실패한 때부터 세고, 성공하면 사라짐, ci.yml이 없으면 조용", async () => {
+  const { mainCiFailure } = await import("./health.mjs");
+  const now = Date.parse("2026-12-23T06:00:00Z");
+  const run = (id, created_at, conclusion) => ({ id, created_at, conclusion, html_url: `u${id}`, display_title: "[orch] a|b" });
+  const runs = [run(3, "2026-12-23T05:30:00Z", "cancelled"), run(1, "2026-12-23T03:00:00Z", "failure"), run(2, "2026-12-23T04:00:00Z", "timed_out"), run(0, "2026-12-23T01:00:00Z", "success")];
+  const f = mainCiFailure(runs, now);
+  assert.deepEqual([f.id, f.url, f.hours], [1, "u2", 3]); assert.ok(!/[|[\]]/.test(f.title));
+  const lv = (ms) => { const r = judgeRepo({ repo: "o/a", patrol: 72, mainCi: mainCiFailure(runs, ms) }); return [r.level, r.items[0].key]; };
+  assert.deepEqual(lv(now), ["red", "mainci:o/a:1"]);
+  assert.equal(lv(now - 1)[0], "yellow");
+  assert.equal(mainCiFailure([run(4, "2026-12-23T05:50:00Z", "success"), ...runs], now), null);
+  assert.equal(mainCiFailure([run(1, "2026-12-23T03:00:00Z", "failure")], now).hours, 3, "성공 기록이 없어도 셈");
+  for (const v of [null, undefined, [], [null], [run(1, "깨짐", "failure")], [run(1, null, "failure")]]) assert.equal(mainCiFailure(v, now), null);
+  const path = "/repos/o/r/actions/workflows/ci.yml/runs?branch=main&event=push&status=completed&per_page=10";
+  const ok72 = { "/repos/o/r/actions/workflows/orchestrator.yml/runs?event=schedule": Array.from({ length: 72 }, (_, i) => ({ id: i, path: "orchestrator.yml", event: "schedule", created_at: new Date(NOW - 3600_000).toISOString() })) };
+  assert.equal((await checkRepo(fakeGh(ok72), "o/r", NOW)).level, "green", "ci.yml 없음(404 → null)");
+  const bad = await checkRepo(fakeGh({ ...ok72, [path]: { workflow_runs: [run(7, new Date(NOW - 5 * 3600_000).toISOString(), "failure")] } }), "o/r", NOW);
+  assert.equal(bad.level, "red"); assert.match(bad.items[0].text, /실패한 채\]\(u7\) 5시간/);
+  const err = await checkRepo(fakeGh({ ...ok72, [path]: Object.assign(new Error("x"), { status: 500 }) }), "o/r", NOW);
+  assert.equal(err.level, "yellow", "못 읽으면 읽기 실패로만");
 });
