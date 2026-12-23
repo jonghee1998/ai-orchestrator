@@ -9,7 +9,7 @@
     "지침 준수 판정이 끝난 뒤에 받은 지침을 '빠뜨렸다'고 세지 않아요.",
     "엔진 변경 두 개가 같은 번호를 쓰면 하나가 합쳐진 뒤 다른 하나는 충돌해 다시 검수했어요(12-24 새벽 세 번). 이제 올리기 전 검사가 먼저 열린 변경이 쓴 번호인지 봐요."
   ],
-  "dev": "retro.yml prepare에 pull-requests: read. retro.loadRepo noPrs, loadActions에 workflow_id·head_branch, health.failGroups·fixedFailIds로 actions.fixed·open. pm-ledger 준수-점검은 판정한 날이나 그 뒤에 받은 지침을 안 셈. actions.openStartup·unasked(못 물은 묶음). 댓글은 loadComments로 저장소에서 한꺼번에. changes.openPrVersions(번호마다 PR·갈래·머리 커밋)·ownPr(내 PR과 내 커밋에 든 PR)·versionClashes → pm-preflight.",
+  "dev": "retro.yml prepare에 pull-requests: read. retro.loadRepo noPrs, loadActions에 workflow_id·head_branch, health.failGroups·fixedFailIds로 actions.fixed·open. pm-ledger 준수-점검은 판정한 날이나 그 뒤에 받은 지침을 안 셈. actions.openStartup·unasked(못 물은 묶음). 댓글은 loadComments로 저장소에서 한꺼번에. changes.openPrVersions(번호마다 PR·갈래·머리 커밋·기록 파일)·ownPr(내 PR, 내 것과 같은 기록 파일 표시)·versionClashes → pm-preflight.",
   "docs": [
     "docs/ORCH_MANUAL.md"
   ]

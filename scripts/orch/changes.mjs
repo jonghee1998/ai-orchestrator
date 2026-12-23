@@ -224,14 +224,14 @@ export function takenVersions(root = ".") {
   return [...names.map((n) => changeVersionOf(`${CHANGES_DIR}/${n}`)), old].filter(Boolean);
 }
 
-/** 열린 PR들이 쓴 번호 [{ pr, branch, sha, version }](gh가 있을 때만). 못 읽으면 null — 부르는 쪽이 알린다. */
+/** 열린 PR들이 쓴 번호 [{ pr, branch, sha(머리 커밋), blob(기록 파일), version }](gh가 있을 때만). 못 읽으면 null — 부르는 쪽이 알린다. */
 export function openPrVersions(cwd = ".") {
   try {
     const gh = (p, q) => execFileSync("gh", ["api", p, "--jq", q], { cwd, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"], timeout: 30_000 }).split("\n").filter(Boolean);
     const repo = execFileSync("git", ["config", "--get", "remote.origin.url"], { cwd, encoding: "utf8" }).trim().replace(/\.git$/, "").split(/[/:]/).slice(-2).join("/");
     return gh(`repos/${repo}/pulls?state=open&per_page=100`, '.[] | "\\(.number) \\(.head.ref) \\(.head.sha)"').map((l) => l.split(" "))
-      .flatMap(([n, branch, sha]) => gh(`repos/${repo}/pulls/${n}/files?per_page=100`, '.[] | select(.status == "added") | .filename')
-        .map((f) => ({ pr: Number(n), branch, sha, version: changeVersionOf(f) })).filter((x) => x.version));
+      .flatMap(([n, branch, sha]) => gh(`repos/${repo}/pulls/${n}/files?per_page=100`, '.[] | select(.status == "added") | "\\(.filename) \\(.sha)"')
+        .map((l) => l.split(" ")).map(([f, blob]) => ({ pr: Number(n), branch, sha, blob, version: changeVersionOf(f) })).filter((x) => x.version));
   } catch { return null; }
 }
 
@@ -239,24 +239,28 @@ export function openPrVersions(cwd = ".") {
  * 2.232.0: 이번에 더한 번호 중 먼저 열린 다른 PR이 이미 쓴 것. 12-24 새벽 한 시간에 세 번, 같은 번호의 다른 PR이 먼저 합쳐져 검수를 통과한 PR이
  * 충돌로 다시 검수받았다. 내 PR이 더 먼저 열렸으면 번호를 지킨다(나중 PR이 바꿈). 이 갈래의 PR과 이 갈래로 들어가는 스텝 PR은 뺀다(ownPr가 찾는다).
  */
-export function versionClashes(own, open, branch, inside = new Set()) {
+export function versionClashes(own, open, branch) {
   const mine = (open ?? []).find((x) => x.branch === branch)?.pr ?? Infinity;
-  return (open ?? []).filter((x) => !inside.has(x.pr) && x.branch !== branch && !x.branch.startsWith(`${branch}-step-`) && x.pr < mine && (own ?? []).includes(x.version));
+  return (open ?? []).filter((x) => !x.same && x.branch !== branch && !x.branch.startsWith(`${branch}-step-`) && x.pr < mine && (own ?? []).includes(x.version));
 }
 
 /**
- * 2.232.0: 지금 폴더의 PR은 어느 것인가 → { branch, inside }. inside = 머리 커밋이 내 커밋에 들어 있는 PR 번호(같은 파일이라 겹침이 아님 — 쌓은 갈래의 아래 PR).
- * branch는 로컬 이름 → 이어진 원격 갈래 → 들어 있는 PR 중 내가 더한 번호를 모두 가진 것 순서로 찾는다(이름만 다른 내 PR. 아래 PR은 내 새 번호가 없어 '나'가 되지 않음).
- * 못 찾으면 로컬 이름("" = 갈래 없이 꺼내 모름).
+ * 2.232.0: 지금 폴더의 PR은 어느 것이고, 열린 PR의 기록 중 내 것과 같은 파일은 무엇인가 → { branch, open(각 줄에 same) }.
+ * same = 그 PR의 기록과 내 기록이 같은 파일(내용이 같거나, 두 갈래가 갈라진 자리에 이미 있던 파일) — 쌓은 갈래의 아래 PR 기록이라 겹침이 아니다.
+ * branch: 로컬 이름의 PR → 내가 더한 번호를 모두 가진 PR(이어진 원격 갈래이거나 모두 same) → 못 찾으면 로컬 이름("" = 갈래 없이 꺼내 모름).
  */
 export function ownPr(git, open, names) {
   const ask = (...a) => { try { return git(...a).trim(); } catch { return null; } };
-  const local = ask("branch", "--show-current") ?? "", list = open ?? [];
+  const local = ask("branch", "--show-current") ?? "", file = (v) => `${CHANGES_DIR}/${v}.json`;
   const up = ask("rev-parse", "--abbrev-ref", "--symbolic-full-name", "@{u}")?.replace(/^[^/]+\//, "");
-  const inside = new Set(list.filter((x) => x.sha && ask("merge-base", "--is-ancestor", x.sha, "HEAD") != null).map((x) => x.pr));
-  const full = [...inside].find((n) => names.length && names.every((v) => list.some((x) => x.pr === n && x.version === v)));
-  const hit = list.find((x) => x.branch === local) ?? (up && list.find((x) => x.branch === up)) ?? list.find((x) => x.pr === full);
-  return { branch: hit?.branch ?? local, inside };
+  const list = (open ?? []).map((x) => {
+    if (!names.includes(x.version)) return { ...x, same: false };
+    const fork = x.sha ? ask("merge-base", "HEAD", x.sha) : null;
+    return { ...x, same: (!!x.blob && x.blob === ask("rev-parse", `HEAD:${file(x.version)}`)) || (!!fork && ask("cat-file", "-e", `${fork}:${file(x.version)}`) != null) };
+  });
+  const full = (n, ok) => names.length > 0 && names.every((v) => list.some((x) => x.pr === n && x.version === v && ok(x)));
+  const hit = list.find((x) => x.branch === local) ?? list.find((x) => full(x.pr, (y) => y.same || y.branch === up));
+  return { branch: hit?.branch ?? local, open: list };
 }
 
 function main([cmd, arg]) {

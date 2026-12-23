@@ -354,6 +354,14 @@ test("2.232.0 [실패·없음] 올리기 전 점검이 번호 겹침을 실제�
     r = run(() => [base4, { pr: 7, branch: "x", sha: "3".repeat(40), version: "2.301.0" }]); assert.ok(r.bad); assert.match(r.text, /열린 PR #7도 번호 2\.301\.0/); assert.doesNotMatch(r.text, /#4/);
     const top = { pr: 9, branch: "stacked", sha: git("rev-parse", "HEAD").trim() };
     assert.ok(!run(() => [base4, { ...top, version: "2.300.0" }, { ...top, version: "2.301.0" }]).bad, "위 갈래의 PR을 연 뒤에도 같음");
+    // 이어진 원격 갈래가 아래 PR로 잡힌 채여도(git checkout -b B origin/A의 기본값) 아래 PR은 '나'가 아님 — 다른 PR과의 겹침을 계속 알림
+    git("update-ref", "refs/remotes/origin/low", "local-name"); git("config", "remote.origin.url", "x"); git("config", "remote.origin.fetch", "+refs/heads/*:refs/remotes/origin/*"); git("branch", "-q", "--set-upstream-to=origin/low");
+    assert.ok(run(() => [base4, { pr: 7, branch: "x", sha: "3".repeat(40), version: "2.301.0" }]).bad);
+    assert.ok(!run(() => [{ pr: 3, branch: "low", version: "2.300.0", sha: "4".repeat(40) }, { pr: 3, branch: "low", version: "2.301.0", sha: "4".repeat(40) }, { pr: 7, branch: "x", version: "2.301.0" }]).bad, "이름만 다른 진짜 내 PR(원격 갈래가 내 번호를 모두 가짐)");
+    // 아래 PR에 커밋이 더 올라가도(기록 글을 고쳐도) 갈라진 자리에 있던 파일이면 겹침이 아님. 머리 커밋을 모르면 파일 내용으로
+    git("checkout", "-q", "local-name"); w("docs/changes/2.300.0.json", chg("2.300.0") + "\n"); git("commit", "-qam", "아래 PR 고침"); const moved = low(4); git("reset", "-q", "--hard", "HEAD~1"); git("checkout", "-q", "stacked");
+    r = run(() => [moved]); assert.ok(!r.bad, r.text); assert.ok(!run(() => [{ ...moved, sha: "5".repeat(40), blob: git("rev-parse", "HEAD:docs/changes/2.300.0.json").trim() }]).bad);
+    assert.ok(run(() => [{ ...moved, sha: "5".repeat(40), blob: "6".repeat(40) }]).bad, "다른 파일이면 겹침");
     git("checkout", "-q", "local-name");
     git("checkout", "-q", "--detach"); assert.ok(!run(() => [mine]).bad);
     r = run(() => [other]); assert.ok(!r.bad); assert.match(r.text, /⚠️ 이 폴더의 PR이 어느 것인지 몰라 확인만: 열린 PR #5/);
