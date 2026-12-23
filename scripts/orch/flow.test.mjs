@@ -6156,6 +6156,10 @@ test("2.237.0 [경로] 사람이 쓴 계획의 수정 실행이 두 시간도 �
     const ago = (m) => new Date(Date.now() - m * 60000).toISOString(), idleRun = (conclusion, o = {}) => ({ display_title: `plan-review #${n}`, status: "completed", conclusion, created_at: ago(40), updated_at: ago(40), ...o });
     for (const k of ["ok", "revise", "start"]) for (const c of ["success", "skipped"]) assert.deepEqual(await look(...paths[k], () => db.planRuns.push(idleRun(c), idleRun(c, { created_at: ago(30) }))), act[k], `${k}: 뒤에 ${c}`);
     for (const k of ["ok", "revise"]) { assert.deepEqual(await look(...paths[k], () => db.planRuns.push(idleRun(null, { status: "in_progress" }))), nothing, `${k}: 도는 중`); assert.deepEqual(await look(...paths[k], () => { db.planRuns[0].updated_at = new Date(Date.parse(at) - 1000).toISOString(); db.planRuns.push(idleRun("success")); }), nothing, `${k}: 감사로 풀린 옛 실패`); }
+    for (const k of ["ok", "revise"]) {   // 손으로 다시 돌려 성공으로 덮인 감사 실행 · 앞 라운드에 끝난 수정 실행만 있고 실패는 없음
+      assert.deepEqual(await look(...paths[k], () => { db.planRuns = [idleRun("success", { created_at: at, run_attempt: 2, run_started_at: ago(50) })]; }), act[k], `${k}: 다시 돌림`);
+      assert.deepEqual(await look(...paths[k], () => { const old = new Date(Date.parse(at) - 60000).toISOString(); db.planRuns = [idleRun("success", { display_title: `plan-revise #${n}`, created_at: old, updated_at: old }), idleRun("success", { created_at: old })]; }), nothing, `${k}: 실패 없음`);
+    }
     // 엔진이 쓴 계획: 시작 대기로 보이는데 이벤트를 못 읽으면 닫지 않음, 읽으면 시작
     const auto = `${AUTO_PLAN}\n${body}`; for (const m of [30, 200]) for (const k of ["start", "lastRound"]) { const back = () => { issue.updated_at = new Date(Date.now() - m * 60000).toISOString(); }; assert.deepEqual(await look(...paths[k], () => { back(); noEvents(); }, auto), nothing, `${k} ${m}`); assert.equal((await look(...paths[k], back, auto))[0], "orch:go", `${k} ${m}`); }
     issue.state = "closed"; db.planRuns = [];

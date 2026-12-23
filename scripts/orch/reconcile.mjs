@@ -399,14 +399,17 @@ const PLAN_RUN_WORKFLOW = Object.freeze({ review: "plan-review", revise: "plan-r
 export function planRunMissed(runs, n, act, { only = "plan-review|plan-revise", reviewAt = null } = {}) {
   const re = new RegExp(`^(${only}) #${Number(n)}$`);
   let mine = (runs ?? []).filter((r) => r && re.test(String(r.display_title ?? "")) && Number.isFinite(Date.parse(r.created_at)));
-  // 2.237.0: 할 일이 수정·시작이면 감사는 끝난 것 — 그 뒤 '이미 감사함'으로 할 일 없이 끝난 plan-review 실행(설명 글만 고쳐도 돎)과 감사 전에 끝난 옛 실패는
-  // 빼고 마지막 실행을 본다. 전에는 이런 실행 하나가 앞의 실패를 가려, 사람 계획이 알림도 없이 끝까지 멈췄다.
-  if (act !== "review") mine = mine.filter((r) => r.status !== "completed" || (PLAN_RUN_FAILED.includes(r.conclusion) ? !(Date.parse(r.updated_at) < Date.parse(reviewAt)) : !/^plan-review /.test(r.display_title)));
+  // 2.237.0: 할 일이 수정·시작이면 감사는 끝난 것 — 그 감사보다 먼저 끝난 실행과, 그 뒤 '이미 감사함'으로 할 일 없이 끝난 plan-review 실행(설명 글만 고쳐도 돎)은
+  // 빼고 마지막 실행을 본다. 전에는 이런 실행 하나가 앞의 실패를 가려, 사람 계획이 알림도 없이 끝까지 멈췄다. 감사 뒤에 손으로 다시 돌린(Re-run) 실행은 실패를
+  // 성공으로 덮지만 감사만 건너뛰고 끝난 것이라 놓친 것으로 본다.
+  const before = (t) => Date.parse(t) < Date.parse(reviewAt), rerun = (r) => r.conclusion === "success" && r.run_attempt > 1 && Date.parse(r.run_started_at) >= Date.parse(reviewAt);
+  if (act !== "review") mine = mine.filter((r) => r.status !== "completed" || (!before(r.updated_at) && (PLAN_RUN_FAILED.includes(r.conclusion) || !/^plan-review /.test(r.display_title) || rerun(r))));
   if (!mine.length) return { missed: false };
   const last = mine.reduce((a, b) => (Date.parse(b.created_at) > Date.parse(a.created_at) ? b : a));
   const workflow = re.exec(last.display_title)[1];
   if (last.status !== "completed") return { missed: false, workflow };   // 아직 도는 중·줄 섬 — 그 실행이 이어 준다
   if (PLAN_RUN_FAILED.includes(last.conclusion)) return { missed: true, workflow, why: `실패(${last.conclusion})` };
+  if (act !== "review" && workflow === "plan-review") return { missed: true, workflow, why: "다시 돌렸지만 이미 한 감사라 건너뜀" };
   if (PLAN_RUN_WORKFLOW[act] === workflow) return { missed: true, workflow, why: "건너뜀(주간 잠금·일시정지·모델 없음 등)" };
   return { missed: false, workflow };
 }
@@ -464,7 +467,7 @@ export function stalePlan({ auto, issue, owner, autoMark, reviews = [], retries 
     // 사람 계획은 닫지 않으므로, 다시 불러도 안 되는 것은 사람에게 한 번 알린다(예: 마지막 라운드에 계획은 고쳤는데 댓글부터 못 단 수정)
     const stuck = a.act === "close" && !own && planRunMissed(runs, issue.number, "go", { only: "plan-revise", reviewAt }).missed;
     if (a.act === "close" && !stuck) return null;
-    if (stuck) return quickCapNoted ? null : { act: "quickCap", reason: `계획을 고친 실행이 실패했고 ${a.reason} — ${hash ? "이대로 시작하려면 `orch:go`를 붙여 주세요" : roundsLeft ? "계획 형식을 고쳐 주세요(고치면 감사가 저절로 다시 시작돼요)" : "계획 형식을 고친 뒤 `orch:go`를 붙여 주세요(감사 차례는 다 썼어요)"}` };
+    if (stuck) return quickCapNoted ? null : { act: "quickCap", reason: `계획을 고친 실행이 실패했고 ${a.reason} — ${hash ? "이대로 시작하려면 `orch:go`를 붙여 주세요" : "계획 형식을 고쳐 주세요. 고친 뒤 감사가 다시 시작되지 않으면(감사 차례를 다 쓴 계획) `orch:go`를 붙여 주세요"}` };
     const m = reviseStart ? { missed: true, workflow: "plan-revise", why: "시작 라벨을 못 붙이고 끝남" } : planRunMissed(runs, issue.number, a.act, { reviewAt });
     if (!m.missed) return null;
     const why = `마지막 ${m.workflow} 실행이 ${m.why}`;
