@@ -105,6 +105,25 @@ export function screensSkipReads(dir, screensDir = "scripts/screens") {
 }
 
 /**
+ * D5(2.231.0): impact-map 규칙 중 지금 파일에 하나도 안 걸리는 경로. 폴더를 옮기거나 이름을 바꾸면 규칙이 말없이 죽는다
+ * (12-24 ai-teaching: lib/auth*.ts를 lib/auth/로 나눈 뒤 '지원 AI' 규칙은 통째로, 두 규칙은 일부가 아무 파일도 안 봄).
+ * except에 걸리는 파일은 규칙이 안 보므로(doc-sync.impactViolations) 빼고 센다. must는 하나라도 맞는 파일이 있으면 되므로 모두 없을 때만 말한다.
+ * @returns {string[]} 사람이 읽는 줄
+ */
+export function deadRules(files, map) {
+  const globs = (v) => (Array.isArray(v) ? v : []).filter((g) => typeof g === "string" && g);
+  const none = (v, except = []) => { const skip = globs(except).map(globRe); return globs(v).filter((g) => !files.some((f) => globRe(g).test(f) && !skip.some((x) => x.test(f)))); };
+  const out = [];
+  for (const r of Array.isArray(map?.rules) ? map.rules : []) {
+    const when = none(r?.when, r?.except), must = none(r?.must), total = (r?.when ?? []).length;
+    if (when.length) out.push(`규칙 '${r.id}' ${when.length === total ? "전체가 아무 파일에도 안 걸림" : "일부가 안 걸림"}: ${when.join(", ")}`);
+    if (must.length && must.length === r.must.length) out.push(`규칙 '${r.id}'의 문서가 모두 없음: ${must.join(", ")}`);
+  }
+  for (const k of ["uiPaths", "dataPaths", "heavyTestPaths"]) { const d = none(map?.[k]); if (d.length) out.push(`${k}가 아무 파일에도 안 걸림: ${d.join(", ")}`); }
+  return out;
+}
+
+/**
  * U4 데이터 테스트 나누기 (엔진 2.101.0): lightTestPaths(화면만, 데이터 테스트 건너뜀)가 데이터를 덮지 않는지.
  * ① 목록이 데이터 파일(data-files.mjs 한 규칙: 엔진 기본 + dataPaths + heavyTestPaths, 2.151.0)에 걸리는 추적 파일을 덮음 ② 데이터 테스트(.py)가 글자로 읽는 화면 경로 파일이 있는데
  * ci.yml이 그 테스트만 돌리는 outputs.tests를 안 씀(퀀트 test_checks.py가 docs/PM_HANDOFF.md 문구를 확인) ③ 목록만 있고 ci.yml이 판단을 안 씀.
@@ -254,6 +273,13 @@ export function checkProject(proj, dir, registry, hubRoot = HUB_ROOT) {
     else if (ar.v.version !== 1 || typeof ar.v.purpose !== "string" || !Array.isArray(ar.v.sections) || !ar.v.sections.length || !ar.v.sections.every((s, i, a) => /^\d{2}$/.test(s?.no ?? "") && (i === 0 || s.no > a[i - 1].no)) || !["00", "01"].includes(ar.v.sections[0].no)) d3.push("architecture.json 형식(version 1·purpose·섹션 번호 00 또는 01부터 오름차순) 아님");
   }
   add("D3 로드맵·구조", d3.length ? "FAIL" : "OK", d3.length ? d3.join(", ") : "형식 맞음");
+
+  // D5 규칙 경로 (2.231.0): 허브도 본다.
+  const ruleMap = readJson(path.join(dir, "docs/impact-map.json"));
+  if (ruleMap.ok) {
+    const dead = deadRules(trackedFiles(dir), ruleMap.v);
+    add("D5 규칙 경로", dead.length ? "WARN" : "OK", dead.length ? `docs/impact-map.json — ${dead.join(" / ")}` : "규칙·화면·데이터 경로가 모두 실제 파일에 걸림");
+  }
 
   // D4 구조 지도 (2.33.0): impact-map structureRoots의 모듈 폴더가 모두 architecture.json에 경로로 있는가.
   // 새 모듈은 doc-sync가 반영 때 막고, 여기서는 원래부터 빠진 것과 규칙이 없는 프로젝트를 알린다.

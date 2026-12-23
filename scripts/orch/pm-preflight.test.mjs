@@ -6,7 +6,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { execFileSync, spawnSync } from "node:child_process";
 import { cmpVersion, topPatchVersion, versionClashes } from "./changes.mjs";
-import { shownLines, testsReferencing, isTestFile, isNodeTest, preflightLine, hasPreflightLine, runPreflight, LINE_PREFIX, orchWorkFiles, TS_BUILD_DIR, strayVersions, selfReviewPrompt } from "./pm-preflight.mjs";
+import { appendsAtEnd, shownLines, testsReferencing, isTestFile, isNodeTest, preflightLine, hasPreflightLine, runPreflight, LINE_PREFIX, orchWorkFiles, TS_BUILD_DIR, strayVersions, selfReviewPrompt } from "./pm-preflight.mjs";
 
 test("2.106.0 pm-preflight 버전 비교·패치노트 맨 위 버전", () => {
   assert.ok(cmpVersion("2.106.0", "2.104.11") > 0);
@@ -131,6 +131,22 @@ test("2.106.0 pm-preflight 커밋 안 한 변경이 있으면 ✅ 안 줌(결과
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }
+});
+
+test("2.231.0 [겹침·경계·없음] pm-preflight: 있던 시험 파일 맨 끝에 붙인 시험만 알려 주고(막지 않음), 가운데·새 파일·짧은 고침은 조용함", () => {
+  const { dir, git, w } = repo(), base = Array.from({ length: 9 }, (_, i) => `// ${i + 1}`);
+  const lines = (n) => Array.from({ length: n }, () => "// 새 줄"), put = (a) => w("scripts/orch/old.test.mjs", `${a.join("\n")}\n`);
+  const said = () => { git("add", "-A"); git("commit", "-qm", "x"); const r = runPreflight({ cwd: dir, base: "base", fetch: false, run: false }); return r.details.some((d) => /파일 맨 끝에 붙임: scripts\/orch\/old\.test\.mjs/.test(d)); };
+  try {
+    put(base); git("add", "-A"); git("commit", "-qm", "old"); git("branch", "-f", "base", "HEAD");
+    put([...base, ...lines(5)]); assert.equal(said(), true);
+    put([...base.slice(0, 5), ...lines(5), ...base.slice(5)]); assert.equal(said(), false, "가운데");
+    put([...base.slice(0, 8), ...lines(5), base[8]]); assert.equal(said(), false, "[경계] 마지막 줄 바로 앞");
+    put([...base.slice(0, 8), "// 고침"]); assert.equal(said(), false, "마지막 줄만 고침");
+    put(base); w("scripts/orch/new.test.mjs", `${lines(5).join("\n")}\n`); assert.equal(said(), false, "새 파일");
+  } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+  for (const none of ["", null, undefined]) assert.equal(appendsAtEnd(none, 9), false);
+  assert.equal(appendsAtEnd("@@ -0,0 +1,9 @@", 0), false, "[없음] 기준에 없던 파일");
 });
 
 test("2.110.0 pm-preflight: 경우 표에 저장소에 이미 있는 테스트 이름을 적어도 지킨 것으로 친다(#699 검수)", () => {

@@ -43,7 +43,8 @@ const MODEL_LIGHT = "sonnet";
 const MODEL_HEAVY = "opus";
 const MODEL_FABLE = "claude-fable-5-2";
 const ESCALATE_AFTER = 2;
-const DOC_TEST_PATH_RE = /(^|\/)(docs?|tests?|__tests__|e2e)\/|(^|\/)scripts\/screens\/|\.(md|mdx|txt)$|\.(test|spec)\.[cm]?[jt]sx?$|(^|\/)test_[^/]*\.py$|_test\.py$/i;
+// Not code = core.mjs isDocLikePath: DOC_PATH_RE | test-files.mjs test folders and names (these also accept '\') | TEXT_DATA_RE.
+const DOC_TEST_PATH_RE = /(^|\/)docs?\/|(^|\/)scripts\/screens\/|\.(md|mdx|txt)$|(^|[\\/])(tests?|__tests__|spec|e2e)[\\/]|\.(test|spec)\.([cm]?[jt]sx?|py)$|(^|[\\/])test_[^\\/]*\.py$|_test\.py$|(^|\/)patchnotes\.[cm]?[jt]s$/i;
 const RISKY_PATH_RE = /(^|\/)(migrations?|schema|supabase|prisma|auth|login|session|payments?|billing|db)(\/|\.|$)|\.sql$|(^|\/)middleware\.[jt]s$|(^|\/)\.env|(^|\/)vercel\.json$|(^|\/)\.github\/workflows\//i;
 const HEAVY_TITLE_RE = /(마이그레이션|스키마|데이터베이스|인증|로그인|비밀번호|결제|권한|보안|배포|(?<![\w./-])(?:migrations?|schema|sql|database|db|auth\w*|login|session|password|oauth|payment|billing|permissions?|security|deploy\w*)(?![\w-]|\.\w))/i;
 function risky(step: { title?: string | null; paths?: string[] | null } | undefined): boolean {
@@ -64,7 +65,7 @@ export function pickModel(run: Pick<OrchRun, "steps" | "planModel">, stepId: num
   const step = run.steps.find((s) => s.id === stepId);
   let model: string;
   if (step?.model) model = step.model;
-  else if (run.planModel) model = run.planModel;
+  else if (run.planModel && !(retries > 0 && retries < ESCALATE_AFTER)) model = run.planModel; // first fix rounds: auto pick
   else if (risky(step)) model = MODEL_HEAVY;
   else model = MODEL_LIGHT;
   if (retries >= ESCALATE_AFTER && /sonnet|haiku/i.test(model)) model = MODEL_HEAVY;
