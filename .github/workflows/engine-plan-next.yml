@@ -165,7 +165,7 @@ jobs:
             ${{ steps.model.outputs.args }}
             --tools "Read,Write,Glob,Grep,Bash,Agent"
             --allowedTools "Read,Glob,Grep,Write,Task,Agent,Bash(ls:*),Bash(git log:*),Bash(mkdir:*)"
-      # ---- Claude wrote nothing (usage limit / error): Codex does the same job with the same prompt.
+      # ---- Claude wrote nothing (usage limit / error): Codex does the same job with the same prompt (Claude의 셸 명령 규칙만 뺌).
       - name: Token use (plan-write, 실행 요약)
         id: tokens
         if: always() && steps.prep.outputs.skip == 'false' && steps.prep.outputs.claude != 'false'
