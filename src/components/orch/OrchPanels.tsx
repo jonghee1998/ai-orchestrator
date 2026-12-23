@@ -11,7 +11,7 @@ import Link from "next/link";
 import { AlertIcon, ArrowRightIcon, CheckIcon, ChevronIcon, EditIcon, KeyIcon, PauseIcon, RefreshIcon, StateIcon, StopIcon, type StateKind } from "@/components/icons";
 import { FLAG_KEYS, heldLaneText, nowStepsLabel, approveMessage, deployLabel, latestUsage, mergedSwitches, type SwitchKey, phaseStatus, planReviewBadge, roadmapCount, type OrchRun, type PendingPlan, type PlanBadgeTone, type RepoView, type RoadmapItem, type RoadmapStatus, type RunStep, type UsageWindow, type ClaudeLiveView, withClaudeLive, expireClaude, type CodexLiveView, withCodexLive } from "@/lib/orch/model";
 import { activeAgents, type AgentId } from "@/lib/orch/agents";
-import { agentsReadLines, decisionsCountText, decisionsEmptyText, idleText, retroEmptyText, runsReadLines, usageEmptyText, usageReadLines } from "@/lib/orch/readNotes";
+import { agentsReadLines, columnUnknown, phaseHeadText, phaseUpcomingText, remainingHeadText, decisionsCountText, decisionsEmptyText, idleText, retroEmptyText, runsReadLines, usageEmptyText, usageReadLines } from "@/lib/orch/readNotes";
 import { WRITE_UNCONFIGURED_TEXT, alignResultMessage, alignSwitches, differsText, switchHintLines, switchResultMessage, SWITCH_LABEL, type SwitchAllResponse, type SwitchMessage } from "@/lib/orch/switchUi";
 import { readCollapsed, toggleCollapsed, writeCollapsed } from "@/lib/orch/collapse";
 import { mergeOrchRepos } from "@/lib/orch/mergeRepos";
@@ -276,7 +276,7 @@ const issueLink = (repo: string, n: number) => (
 );
 
 /** 단계 줄 안 phase 묶음: '{id} {title}' 머리 · 세부 할 일(항목 줄) · tasks(나/AI 칩). 묶음 사이 얇은 구분. */
-function PhaseGroupView({ g, colN, repo }: { g: PhaseGroup; colN: number; repo: string }) {
+function PhaseGroupView({ g, colN, repo, runsError }: { g: PhaseGroup; colN: number; repo: string; runsError?: string | null }) {
   const p = g.phase;
   const upcoming = p !== null && g.items.length === 0;
   return (
@@ -284,7 +284,7 @@ function PhaseGroupView({ g, colN, repo }: { g: PhaseGroup; colN: number; repo: 
       <p className={`flex flex-wrap items-baseline gap-x-1.5 text-[13px] ${p?.status === "doing" ? "font-semibold" : "font-medium"}`}>
         {p ? <><span className="font-normal tabular-nums text-text-muted">{p.id}</span><span className="min-w-0 break-words">{p.title}</span></>
           : <span className="text-text-muted">단계 미지정</span>}
-        {upcoming && <span className="text-xs font-normal text-text-muted">예정</span>}
+        {upcoming && <span className="text-xs font-normal text-text-muted">{phaseUpcomingText({ runsError })}</span>}
       </p>
       {g.items.length > 0 && (
         <ul className="mt-0.5 space-y-0.5 text-xs">
@@ -335,10 +335,12 @@ function DoneRow({ done, repo }: { done: DonePhase[]; repo: string }) {
 }
 
 /** One stage row ('번호 단계 · #번호 상태 · 개수'), collapsed by default (card height limit); opening it shows desc, process, items (phase groups when `pc`). */
-function StageRow({ c, repo, pc }: { c: BoardColumn; repo: string; pc?: PhaseColumn }) {
+function StageRow({ c, repo, pc, v }: { c: BoardColumn; repo: string; pc?: PhaseColumn; v: RepoView }) {
   const needs = boardNeedsUser(c);
   const empty = c.items.length === 0 && !(pc && pc.groups.length > 0);
-  const note = c.items.length === 0 ? (empty ? "지금 없음" : "예정 단계") : `${c.items.map((i) => `#${itemNumber(i)}`).join(" · ")} ${c.items[0].label}`;
+  // 읽지 못한 칸에 항목이 0개면 '없음'이 아니라 '모름'
+  const unknown = columnUnknown(v, c.n) && c.items.length === 0;
+  const note = unknown ? "확인 불가" : c.items.length === 0 ? (empty ? "지금 없음" : "예정 단계") :`${c.items.map((i) => `#${itemNumber(i)}`).join(" · ")} ${c.items[0].label}`;
   return (
     <details className="group border-t border-border" data-testid={`orch-stage-${c.n}`}>
       <summary className="flex min-h-11 cursor-pointer items-baseline gap-2 py-[13px] text-[15px]">
@@ -346,16 +348,17 @@ function StageRow({ c, repo, pc }: { c: BoardColumn; repo: string; pc?: PhaseCol
         <b className="shrink-0 font-bold">{c.title}</b>{" "}
         <small className="min-w-0 truncate text-xs text-text-muted group-open:hidden">{note}</small>{" "}
         {needs > 0 && <span className="shrink-0 self-center rounded-full bg-warn/10 px-2 py-0.5 text-[11px] font-medium text-warn">확인 필요 {needs}</span>}
-        <span className={`ml-auto shrink-0 tabular-nums ${empty ? "font-medium text-text-faint" : "font-bold"}`}><span className="sr-only"> · </span>{c.items.length}</span>
+        <span className={`ml-auto shrink-0 tabular-nums ${empty ? "font-medium text-text-faint" : "font-bold"}`}><span className="sr-only"> · </span>{unknown ? "?" : c.items.length}</span>
         <ChevronIcon className="h-4 w-4 self-center" />
       </summary>
       <div className="pb-3">
         <p className="ml-[22px] text-xs text-text-muted">{LIFECYCLE[c.n - 1].desc}</p>
-        <StageProcess c={c} />
-        {empty && <p className="ml-[22px] mt-2 text-xs text-text-muted">이 단계에서 남은 일 없음</p>}
+        {!unknown && <StageProcess c={c} />}
+        {unknown ? <p className="ml-[22px] mt-2 text-xs text-text-muted">읽지 못해 확인할 수 없습니다</p>
+          : empty && <p className="ml-[22px] mt-2 text-xs text-text-muted">이 단계에서 남은 일 없음</p>}
         {pc ? (
           <ul className="ml-[22px] mt-2" data-testid={`orch-phase-groups-${c.n}`}>
-            {pc.groups.map((g) => <PhaseGroupView key={g.phase?.id ?? "none"} g={g} colN={c.n} repo={repo} />)}
+            {pc.groups.map((g) => <PhaseGroupView key={g.phase?.id ?? "none"} g={g} colN={c.n} repo={repo} runsError={v.runsError} />)}
           </ul>
         ) : c.items.map((item) => <ItemCard key={item.key} item={item} repo={repo} />)}
       </div>
@@ -364,13 +367,14 @@ function StageRow({ c, repo, pc }: { c: BoardColumn; repo: string; pc?: PhaseCol
 }
 
 /** Stage cell: big '남은 과정' (largest among its items) + small '/세부 개수'; no items → 0 (nothing left there). 0 is gray. */
-function StageCell({ c, phaseCount }: { c: BoardColumn; phaseCount?: number }) {
+function StageCell({ c, phaseCount, v }: { c: BoardColumn; phaseCount?: number; v: RepoView }) {
   const n = columnRemaining(c);
+  const unknown = columnUnknown(v, c.n) && c.items.length === 0;
   return (
     <div className="rounded-xl bg-bg px-2 py-2.5" data-testid={`orch-cell-${c.n}`}>
       <span className="block text-xs text-text-muted">{c.title}</span>
       <b className={`text-xl font-bold tabular-nums ${n ? "text-text" : "text-text-faint"}`}>
-        {n ?? 0}<small className="ml-0.5 text-[13px] font-medium text-text-faint">/{LIFECYCLE[c.n - 1].sub.length}</small>
+        {unknown ? "?" : n ?? 0}<small className="ml-0.5 text-[13px] font-medium text-text-faint">/{LIFECYCLE[c.n - 1].sub.length}</small>
       </b>
       {phaseCount ? <span className="block text-[11px] tabular-nums text-text-muted" data-testid={`orch-cell-phases-${c.n}`}>{phaseCount}단계</span> : null}
     </div>
@@ -392,6 +396,7 @@ function ProjectCard({ v, open, onToggle }: { v: RepoView; open: boolean; onTogg
   const flow = board.filter((c) => c.n > 1);
   const review = board[0];
   const left = boardRemaining(flow);
+  const readUnknown = !!(v.runsError || v.plansError);
   // 직접 할 일: 인프라 체크리스트 중 아직 안 끝난 것 (사람이 확인·설정할 항목, 확장은 제외)
   const todo = (v.roadmap?.setup ?? []).filter((i) => i.status === "doing" || i.status === "todo");
   // 진행 단계: roadmap.json 'phases' + 연결된 run 상태로 자동 완료/진행 (없으면 화면은 그대로)
@@ -409,8 +414,8 @@ function ProjectCard({ v, open, onToggle }: { v: RepoView; open: boolean; onTogg
               <span className="min-w-0">
                 <span className="block truncate text-lg font-bold tracking-[-0.02em]">{short(v.repo)}</span>
                 <span className={`block text-xs tabular-nums text-text-muted${phases.length > 0 ? " break-keep" : ""}`} data-testid="orch-project-summary">
-                  {phases.length > 0 && `단계 ${phaseCount.done}/${phaseCount.total} 완료 · `}
-                  {left === null ? "남은 할 일 없음" : `남은 할 일 ${left}과정`}
+                  {phaseHeadText(phaseCount, phases.length > 0, v)}
+                  {remainingHeadText(left, v)}
                   {needs > 0 && <> · <span className="font-semibold text-warn">확인 필요 {needs}</span></>}
                 </span>
               </span>
@@ -432,11 +437,11 @@ function ProjectCard({ v, open, onToggle }: { v: RepoView; open: boolean; onTogg
         </div>
         <div id={bodyId} hidden={!open} data-testid="orch-project-body">
         <p className="mt-3 text-[13px] tabular-nums text-text-muted" data-testid="orch-remaining">
-          {left === null ? "개발 남은 일 없음" : <>남은 할 일 <b className="font-semibold text-text">{left}과정</b> · 단계별</>}
+          {left === null ? (readUnknown ? "개발 남은 일 확인 불가" : "개발 남은 일 없음") : <>남은 할 일 <b className="font-semibold text-text">{left}과정</b> · 단계별{readUnknown && " · 일부 확인 불가"}</>}
           {todo.length > 0 && <> · 직접 할 일 <b className="font-semibold text-text">{todo.length}건</b></>}
         </p>
         <div className="mt-2 grid grid-cols-3 gap-1.5">
-          {flow.map((c) => <StageCell key={c.n} c={c} phaseCount={pb?.columns.find((x) => x.n === c.n)?.groups.filter((g) => g.phase).length} />)}
+          {flow.map((c) => <StageCell key={c.n} c={c} v={v} phaseCount={pb?.columns.find((x) => x.n === c.n)?.groups.filter((g) => g.phase).length} />)}
         </div>
         {todo.length > 0 && (
           <div className="mt-3 rounded-xl bg-warn/10 px-3 py-2" data-testid="orch-todo">
@@ -457,12 +462,12 @@ function ProjectCard({ v, open, onToggle }: { v: RepoView; open: boolean; onTogg
           {v.runsError && <p className="pb-1 text-xs text-danger">작업 불러오기 실패 · {v.runsError}</p>}
           {v.plansError && <p className="pb-1 text-xs text-danger">계획 불러오기 실패 · {v.plansError}</p>}
           {v.ideasError && <p className="pb-1 text-xs text-danger">아이디어 불러오기 실패 · {v.ideasError}</p>}
-          {flow.map((c) => <StageRow key={c.n} c={c} repo={v.repo} pc={pb?.columns.find((x) => x.n === c.n)} />)}
+          {flow.map((c) => <StageRow key={c.n} c={c} v={v} repo={v.repo} pc={pb?.columns.find((x) => x.n === c.n)} />)}
           {pb && <DoneRow done={pb.done} repo={v.repo} />}
         </section>
         <section aria-label="추가 검토" className="mt-4" data-testid="orch-review">
-          <p className="pb-1 text-xs font-semibold text-text-muted">추가 검토 · 개발 여부를 정하기 전 아이디어 <span className="tabular-nums">{review.items.length}건</span></p>
-          <StageRow c={review} repo={v.repo} />
+          <p className="pb-1 text-xs font-semibold text-text-muted">추가 검토 · 개발 여부를 정하기 전 아이디어 <span className="tabular-nums">{v.ideasError && review.items.length === 0 ? "확인 불가" : `${review.items.length}건`}</span></p>
+          <StageRow c={review} v={v} repo={v.repo} />
         </section>
         </div>
       </section>
