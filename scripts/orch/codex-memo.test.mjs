@@ -81,7 +81,7 @@ test("2.206.0 [순서·없음] limitByMemo: 도는 계획의 한도 시각보다
   assert.equal(C.codexMemoFree(gone, at), true); assert.equal(C.codexMemoFree(gone, Date.parse("2026-12-20T05:00:00Z") - 1), false);
   assert.equal(C.codexUsable({ sw, st: C.limitByMemo(st, { until: null, free: C.codexMemoFree(gone, at) }, at), nowMs: at }).ok, true);
   const src = fs.readFileSync(new URL("./main.mjs", import.meta.url), "utf8");
-  assert.equal(src.match(/C\.limitByMemo\(/g).length, 4); assert.equal(/codexUsable\(\{(?:[^}]*,)? ?st,/.test(src), false, "run 상태를 그대로 넘기는 곳이 없음");
+  assert.equal(src.match(/C\.limitByMemo\(/g).length, 2, "구현 맡기기(implNow)·미리 검수 준비"); assert.match(src, /C\.reviewSeat\(\{[^}]*memo/, "검수 자리(core.reviewSeat 안에서 limitByMemo, 2.214.0)"); assert.equal(/codexUsable\(\{(?:[^}]*,)? ?st,/.test(src), false, "run 상태를 그대로 넘기는 곳이 없음");
 });
 
 // 예약이 정각을 넘겨 시작되면 '3으로 나눠지는 시각'이 아니라며 한도를 안 읽었다(11-28~12-23 예약 60번 중 18번만 읽음).
