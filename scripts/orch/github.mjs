@@ -42,8 +42,10 @@ export const RATE_LIMIT_RETRIES = 2;
  */
 export function apiCounter() {
   const rows = new Map();
+  let same = 0;   // 2.224.0: 304(바뀐 것 없음) — 부른 횟수에는 세지만 몫은 쓰지 않음
   return {
-    add(headers) {
+    add(headers, status) {
+      if (status === 304) same++;
       const num = (k) => { const v = headers?.get?.(k); return v != null && /^\d+$/.test(v) ? Number(v) : null; };
       const limit = num("x-ratelimit-limit"), kind = /^[a-z_]{1,30}$/.test(headers?.get?.("x-ratelimit-resource") ?? "") ? headers.get("x-ratelimit-resource") : "core";
       const key = `${kind}/${limit ?? "?"}`;
@@ -54,7 +56,7 @@ export function apiCounter() {
     },
     line() {
       if (!rows.size) return null;
-      return `[github] API 호출 ${[...rows.values()].reduce((n, r) => n + r.calls, 0)}번 — ${[...rows].map(([k, r]) => `${k}: ${r.calls}번, 남은 몫 ${r.remaining ?? "?"}`).join(" · ")}`;
+      return `[github] API 호출 ${[...rows.values()].reduce((n, r) => n + r.calls, 0)}번${same ? `(${same}번은 그대로라 몫을 안 씀)` : ""} — ${[...rows].map(([k, r]) => `${k}: ${r.calls}번, 남은 몫 ${r.remaining ?? "?"}`).join(" · ")}`;
     },
   };
 }
@@ -64,7 +66,25 @@ export const countApi = (res) => { COUNTER.add(res?.headers); return res; };
 // 시험 실행에서는 조용히(가짜 응답이라 뜻이 없음)
 if (!process.env.NODE_TEST_CONTEXT) process.once("exit", () => { const l = COUNTER.line(); if (l) console.error(l); });   // stderr: 출력을 $(node …)로 받아 쓰는 단계에 섞이지 않게
 
-export function client(token, repo, { sleepFn = sleep, counter = COUNTER } = {}) {
+/**
+ * 2.224.0: 같은 실행이 같은 주소를 다시 읽을 때 "지난번 뒤로 바뀌었나"(If-None-Match)만 묻는다. 그대로면 GitHub이 304를 주고 시간당 몫을 쓰지 않는다.
+ * 매번 GitHub에 물으므로 값은 전과 똑같이 최신이다(저장한 것을 안 묻고 쓰는 일은 없음). 새 엔진 시험은 15초마다 같은 것을 읽어 15분에 319번을 썼다(12-24 02시).
+ * 토큰마다 따로 두고, 글로 저장했다가 매번 새로 풀어 부른 쪽이 고쳐도 다음 읽기에 섞이지 않게 한다. 이 프로세스 안에서만 산다.
+ */
+export const ETAG_MAX = 300, ETAG_MAX_CHARS = 1_000_000;
+export function etagStore(max = ETAG_MAX) {
+  const m = new Map();
+  return {
+    get: (key) => m.get(key) ?? null,
+    put(key, hit) { m.delete(key); m.set(key, hit); if (m.size > max) m.delete(m.keys().next().value); },
+    drop: (key) => m.delete(key),
+    get size() { return m.size; },
+  };
+}
+const ETAGS = etagStore();
+const parsed = ({ text, json }) => (json ? JSON.parse(text) : text);
+
+export function client(token, repo, { sleepFn = sleep, counter = COUNTER, etags = ETAGS } = {}) {
   if (!token) throw new Error("GitHub token is missing");
 
   // 2.23.2: GitHub이 PAT 응답마다 붙이는 만료 시각(github-authentication-token-expiration). 없으면(만료 없음·앱 토큰) null.
@@ -73,6 +93,7 @@ export function client(token, repo, { sleepFn = sleep, counter = COUNTER } = {})
     const url = path.startsWith("http") ? path : path.startsWith("/repos/") || path === "/graphql" ? `${API}${path}` : `${API}/repos/${repo}${path}`;
     const RETRY_WAITS = retryWaits();
     let rateWaits = 0;
+    const key = method === "GET" ? `${token}\n${url}` : null, seen = key ? etags.get(key) : null;
     for (let attempt = 0; ; attempt++) {
       let res;
       try {
@@ -83,6 +104,7 @@ export function client(token, repo, { sleepFn = sleep, counter = COUNTER } = {})
             Accept: "application/vnd.github+json",
             "X-GitHub-Api-Version": "2022-11-28",
             ...(body ? { "Content-Type": "application/json" } : {}),
+            ...(seen ? { "If-None-Match": seen.etag } : {}),
           },
           body: body ? JSON.stringify(body) : undefined,
         });
@@ -91,14 +113,19 @@ export function client(token, repo, { sleepFn = sleep, counter = COUNTER } = {})
         if (retry && attempt < RETRY_WAITS.length) { await sleepFn(RETRY_WAITS[attempt]); continue; }
         throw e;
       }
-      counter.add(res.headers);
+      counter.add(res.headers, res.status);
       const exp = res.headers?.get?.("github-authentication-token-expiration");
       if (exp) expiry = exp;
+      if (res.status === 304 && seen) return parsed(seen);
       if (res.status === 404 && allow404) return null;
       if (res.ok) {
         if (res.status === 204) return null;
         const ct = res.headers.get("content-type") ?? "";
-        return ct.includes("json") ? res.json() : res.text();
+        const etag = key && !res.redirected ? res.headers.get("etag") : null;
+        if (!etag) return ct.includes("json") ? res.json() : res.text();
+        const hit = { etag, text: await res.text(), json: ct.includes("json") };
+        if (hit.text.length <= ETAG_MAX_CHARS) etags.put(key, hit); else etags.drop(key);
+        return parsed(hit);
       }
       if (res.status === 403 || res.status === 429) {
         const text = await res.text();
