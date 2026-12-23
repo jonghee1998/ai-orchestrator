@@ -29,7 +29,7 @@ import { previousReviews, planHash, autoNext, roundCap, MAX_ROUNDS } from "./pla
 import { readTestSwitches, fakeLimitTranscript, swapModelArgs, swapModel, handoffOn } from "./test-switches.mjs";
 import { applyWeeklyLock } from "./weekly-lock.mjs";
 import { countAutoResumes, MAX_AUTO_RESUMES, tellHub } from "./pm-unblock.mjs";
-import { SCREEN_OK, SCREEN_REVIEW, screenAskMark, screenGateFiles, screenApproved, screenAskText, photoStatus, screenAskStep, readShotIndex, screenFingerprint, screenApprovalSince, refreshPhotoLine, askPhotoMark } from "./screen-gate.mjs";
+import { SCREEN_OK, SCREEN_REVIEW, screenAskMark, screenGateFiles, screenApproved, screenAskText, photoStatus, screenAskStep, readShotIndex, screenFingerprint, screenApprovalSince, refreshPhotoLine, askPhotoMark, samePhotosVerdict, samePhotosText, samePhotosMark } from "./screen-gate.mjs";
 import { isMockup, mockupProblems, mockupOutside, MOCKUP_MARK, mockupPhotoReuse, addedScreensText, SCREENS_LIST_DIR } from "./mockup.mjs";
 import { routesOf as pageRoutesOf, routeCovered, skipped as routeSkipped } from "./screen-routes.mjs";   // 2.143.0 화면 시안
 import { OUTSIDE_LABEL, OUTSIDE_MARK, PM_LABEL as OUTSIDE_PM_LABEL, outsidePrs, listedNumbers, outsideLine, outsideBody, uiOf } from "./outside-work.mjs";
@@ -1741,7 +1741,7 @@ async function evaluateFinal(pr, n, opts = {}) {
   if (app.ranOut) log(`final PR #${pr.number}: Codex app review not finished after ${R.TIMERS.codexAppWaitMin} min (${app.why}); merging on CI`);
   // 2.141.0 화면 시안 먼저: 자동 모드여도 사용자가 사진을 보고 계획 Issue에 orch:screen-ok를 붙여야 반영한다.
   // 수정 커밋(CI 고침·검수 지적 고침)이 화면 파일을 처음 더했을 수 있어, 처음 정한 값이 없으면 지금 PR 파일로 다시 본다(2.141.0 검수 지적).
-  if ((st.screenGate || (await screenGateNow(pr))) && !(await screenOkFor(run.n, pr, st))) return askScreen(run, pr, photosSha, photosPr);
+  if ((st.screenGate || (await screenGateNow(pr))) && !(await screenOkFor(run.n, pr, st)) && !(await samePhotosPass(run, pr, photosSha, photosPr))) return askScreen(run, pr, photosSha, photosPr);
   try {
     await gh().put(`/pulls/${pr.number}/merge`, {
       merge_method: "merge",
@@ -2031,6 +2031,41 @@ async function askScreen(run, pr, photosSha = null, photosPr = null) {
   if (fp && SW().auto && !STARTING_WAITING) await startWaiting(null).catch((e) => log(`startWaiting after screen ask failed: ${e.message}`));
   // 2.198.0 [시간]: 사진 확인은 사람만 할 수 있다 — 허브 건강검진을 바로 불러 주인에게 알린다(health screenAsksOf). 실패는 기록만(다음 정기 점검이 알림).
   if (fp) await tellHub(env.BOT_PAT, (m) => log(`screen ask: ${m}`));
+}
+
+/**
+ * 2.203.0 사진이 main과 같으면 확인 없이 넘어감(사용자 12-23 "똑같으면 넘어가"): 최종 PR 사진 묶음과 고치기 전 main(합치는 기준 커밋)의
+ * 사진 묶음(main/<커밋>, 엔진 screens-publish가 main push CI에서 올림)을 samePhotosVerdict로 비교해 같으면 true와 기록 댓글.
+ * orch:screen-ok는 붙이지 않는다(사용자만). 하나라도 못 읽거나 다르면 false — 지금처럼 묻는다. 실패는 기록만 하고 false.
+ */
+async function samePhotosPass(run, pr, photosSha = null, photosPr = null) {
+  try {
+    const impact = await readMainImpactMap();
+    const files = ((await gh().all(`/pulls/${pr.number}/files?per_page=100`).catch(() => null)) ?? []).map((f) => f.filename);
+    if (!files.length) return false;
+    const cmp = await gh().get(`/compare/main...${pr.head.sha}`).catch(() => null);
+    const baseSha = cmp?.merge_base_commit?.sha;
+    if (!baseSha) return false;
+    const get = (p, o) => ro().get(p, o);
+    const head = await readShotIndex(get, photosSha ? photosPr : pr.number, photosSha ?? pr.head.sha);
+    const base = await readShotIndex(get, 0, baseSha);
+    const v = samePhotosVerdict({ head, base, files, impact });
+    if (!v.ok) { log(`final PR #${pr.number}: photos not skipped (${v.why})`); return false; }
+    const sha = photosSha ?? pr.head.sha;
+    const comments = await gh().all(`/issues/${run.n}/comments`).catch(() => []);
+    if (!comments.some((c) => String(c.body ?? "").includes(samePhotosMark(sha)))) {
+      const ui = screenGateFiles(files, impact, true);
+      await comment(run.n, samePhotosText({ sha, baseSha, count: head.files.length, files: ui.length ? ui : files }));
+      await save(run, { screenSame: { sha, base: baseSha, at: now(), count: head.files.length } });
+    }
+    // 앞서 사진을 기다리며 확인을 부탁했으면(사진이 늦게 올라옴) 확인 부탁 라벨을 거둬 건강검진이 더 알리지 않게 한다.
+    for (const n of [run.n, pr.number]) await gh().del(`/issues/${n}/labels/${encodeURIComponent(SCREEN_REVIEW)}`).catch(() => {});
+    log(`final PR #${pr.number}: ${v.why} (main ${baseSha.slice(0, 7)}) -> merging without ${SCREEN_OK}`);
+    return true;
+  } catch (e) {
+    log(`final PR #${pr.number}: same-photo check failed: ${e.message}`);
+    return false;
+  }
 }
 
 /** 2.106.0: 최종 PR의 커밋이 모두 통과한 스텝 PR의 합치기 커밋인가(core.finalCoveredBySteps). */

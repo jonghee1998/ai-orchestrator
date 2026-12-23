@@ -17,6 +17,7 @@
 //
 //   node screens-publish.mjs <사진 폴더>
 //   env: GITHUB_REPOSITORY, SCREENS_PR(비면 커밋으로 PR을 찾음), SCREENS_SHA, SCREENS_RUN, BOT_PAT, READ_TOKEN(PR 찾기)
+import { pixelDigest } from "./png-pixels.mjs";   // 2.203.0 사진 픽셀 지문(사진이 main과 같으면 확인 없이 넘어감)
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -30,6 +31,7 @@ export const MAX_FILE = 10 * 1024 * 1024;        // 사진 한 장 (2.155.0: 3�
 export const MAX_FILES = 60;                     // 한 번에 올리는 장 수
 export const KEEP_DAYS = 14;                     // 이보다 오래된 묶음은 지움(딱 14일은 남김)
 export const KEEP_PER_PR = 2;                    // PR마다 최근 묶음 수
+export const KEEP_MAIN = 6;                      // 2.203.0: main 묶음(pr 0) 최근 수 — 최종 PR이 고치기 전 사진으로 비교한다
 export const BRANCH_CAP = 400 * 1024 * 1024;     // 갈래 전체 사진 합계 (2.155.0: 150→400MB, 묶음 한도를 올린 만큼)
 export const PHONE_WIDTHS = Object.freeze([390, 360, 430]);   // 고르는 순서도 이 순서
 const PNG_MAGIC = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
@@ -87,12 +89,13 @@ export function selectShots(entries, { maxTotal = MAX_TOTAL, maxFile = MAX_FILE,
   return { files, skipped, total };
 }
 
-/** 묶음 폴더 이름. pr: 1 이상 정수, sha: 16진수 7~40자. 어긋나면 던짐(경로를 만들지 않음). */
+/** 묶음 폴더 이름. pr: 1 이상 정수(PR 묶음) 또는 0(2.203.0 main 묶음 `main/<커밋 7자>`), sha: 16진수 7~40자. 어긋나면 던짐(경로를 만들지 않음). */
 export function shotDir(pr, sha) {
-  if (!Number.isSafeInteger(pr) || pr < 1) throw new Error(`PR 번호 형식 아님: ${pr}`);
+  if (!Number.isSafeInteger(pr) || pr < 0) throw new Error(`PR 번호 형식 아님: ${pr}`);
   if (typeof sha !== "string" || !/^[0-9a-f]{7,40}$/i.test(sha)) throw new Error(`커밋 형식 아님: ${sha}`);
-  return `pr-${pr}/${sha.slice(0, 7).toLowerCase()}`;
+  return `${pr === 0 ? "main" : `pr-${pr}`}/${sha.slice(0, 7).toLowerCase()}`;
 }
+const DIR_RE = /^(?:pr-\d+|main)\/[0-9a-f]{7}$/;
 
 /** 2.184.0: 올릴 사진이 0장이어도 묶음(index.json)을 올려야 하나 — 폴더에 찍힌 PNG가 하나라도 있으면(전부 빠진 것) 올린다. */
 export function zeroIndexNeeded(entries) {
@@ -110,12 +113,12 @@ export function buildIndex({ repo, pr, sha, runId = null, publishedAt, files, sk
     dir,
     runId: runId == null || runId === "" ? null : String(runId),
     publishedAt,
-    files: files.map((f) => ({ name: f.name, path: `${dir}/${f.name}`, browser: f.browser, width: f.width, route: f.route, bytes: f.bytes, ...(f.cropped ? { cropped: f.cropped } : {}) })),
+    files: files.map((f) => ({ name: f.name, path: `${dir}/${f.name}`, browser: f.browser, width: f.width, route: f.route, bytes: f.bytes, ...(f.cropped ? { cropped: f.cropped } : {}), ...(typeof f.pixels === "string" && /^[0-9a-f]{64}$/.test(f.pixels) ? { pixels: f.pixels } : {}) })),
     skipped: skipped.slice(0, 100),
   };
 }
 
-const entryOk = (e) => e && Number.isSafeInteger(e.pr) && e.pr > 0 && typeof e.dir === "string" && /^pr-\d+\/[0-9a-f]{7}$/.test(e.dir) && Number.isFinite(Date.parse(e.publishedAt ?? ""));
+const entryOk = (e) => e && Number.isSafeInteger(e.pr) && e.pr >= 0 && typeof e.dir === "string" && DIR_RE.test(e.dir) && (e.pr === 0) === e.dir.startsWith("main/") && Number.isFinite(Date.parse(e.publishedAt ?? ""));
 
 /**
  * 갈래 정리 계획. entries: 지금 manifest 목록, add: 새 묶음 항목(정리 대상이 아님), dirs: 지금 갈래에 실제로 있는 묶음 폴더들.
@@ -128,7 +131,7 @@ export function planPrune({ entries = [], add, dirs = [], now = Date.now(), keep
   const cutoff = now - keepDays * DAY;
   let list = [];
   for (const e of Array.isArray(entries) ? entries : []) {
-    if (!entryOk(e)) { if (typeof e?.dir === "string" && /^pr-\d+\/[0-9a-f]{7}$/.test(e.dir)) drop.add(e.dir); continue; }
+    if (!entryOk(e)) { if (typeof e?.dir === "string" && DIR_RE.test(e.dir)) drop.add(e.dir); continue; }
     if (add && e.dir === add.dir) continue;                         // 새 것으로 바꿈(폴더째 다시 씀)
     if (Date.parse(e.publishedAt) < cutoff) { drop.add(e.dir); continue; }
     list.push(e);
@@ -139,7 +142,7 @@ export function planPrune({ entries = [], add, dirs = [], now = Date.now(), keep
   list = list.filter((e) => {
     const n = (perPr.get(e.pr) ?? 0) + 1;
     perPr.set(e.pr, n);
-    if (n > keepPerPr && e !== add) { drop.add(e.dir); return false; }
+    if (n > (e.pr === 0 ? KEEP_MAIN : keepPerPr) && e !== add) { drop.add(e.dir); return false; }
     return true;
   });
   let sum = list.reduce((s, e) => s + (Number(e.bytes) || 0), 0);
@@ -314,6 +317,9 @@ function summary(lines) {
   if (f) try { fs.appendFileSync(f, lines.join("\n") + "\n"); } catch { /* 요약은 덤 */ }
 }
 
+/** 2.203.0: 이 CI가 기본 갈래(main)에 반영된 커밋의 push 실행인가. SCREENS_EVENT=push이고 SCREENS_BRANCH가 기본 갈래 이름일 때만. */
+export const mainPush = (env) => env.SCREENS_EVENT === "push" && !!env.SCREENS_BRANCH && env.SCREENS_BRANCH === (env.SCREENS_DEFAULT_BRANCH || "main");
+
 async function main(argv) {
   const dir = argv[0];
   const repo = process.env.GITHUB_REPOSITORY ?? "";
@@ -333,8 +339,11 @@ async function main(argv) {
     console.log(`화면 사진 올리기: 올릴 폰 폭 사진 없음(폴더 안 PNG ${entries.length}장${skipped.length ? `, 뺀 것 ${skipped.length}장` : ""}) — 화면 검사를 건너뛴 PR이면 정상`);
     return 0;
   }
-  const pr = await resolvePr({ prText: process.env.SCREENS_PR, sha, repo, token: process.env.READ_TOKEN, api: process.env.GITHUB_API_URL || "https://api.github.com" });
-  if (!pr) { console.log(`::warning::화면 사진 올리기 건너뜀 — 커밋 ${sha.slice(0, 7)}의 열린 PR을 못 찾음`); return 0; }
+  // 2.203.0: main에 반영된 커밋의 CI 사진은 main 묶음(pr 0, main/<커밋 7자>)으로 — 최종 PR이 고치기 전 사진으로 쓴다.
+  const onMain = mainPush(process.env);
+  const pr = onMain ? 0 : await resolvePr({ prText: process.env.SCREENS_PR, sha, repo, token: process.env.READ_TOKEN, api: process.env.GITHUB_API_URL || "https://api.github.com" });
+  if (!onMain && !pr) { console.log(`::warning::화면 사진 올리기 건너뜀 — 커밋 ${sha.slice(0, 7)}의 열린 PR을 못 찾음`); return 0; }
+  for (const f of pick) f.pixels = pixelDigest(fs.readFileSync(f.file))?.hash ?? null;   // 2.203.0: 못 풀면 지문 없음(비교하는 쪽이 같다고 보지 않음)
   if (!process.env.BOT_PAT) { console.log("::warning::화면 사진 올리기 건너뜀 — BOT_PAT 없음(엔진 호출 파일이 BOT_PAT을 넘기는지 확인)"); return 0; }
   const index = buildIndex({ repo, pr, sha, runId: process.env.SCREENS_RUN, publishedAt: new Date().toISOString(), files: pick, skipped: [...skipped, ...[...dup].map((name) => ({ name, reason: "같은 이름이 여러 폴더에 있음" }))] });
   const r = publish({ remote: `https://github.com/${repo}.git`, token: process.env.BOT_PAT, files: pick, index });

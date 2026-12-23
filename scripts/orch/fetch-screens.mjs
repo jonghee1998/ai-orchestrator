@@ -30,16 +30,17 @@ export function parseArgs(argv, { root = DEFAULT_ROOT } = {}) {
   if (!repo || !prText) return { error: "쓰는 법: fetch-screens.mjs <owner/repo> <PR 번호> [저장 폴더] [--sha <커밋>]" };
   if (pos.length > 3) return { error: `인자가 너무 많음: ${pos.slice(3).join(" ")}` };
   if (!/^[\w.-]+\/[\w.-]+$/.test(repo) || repo.split("/").some((x) => x === "." || x === "..")) return { error: `저장소 형식 아님(owner/repo): ${repo}` };
-  if (!/^\d{1,9}$/.test(prText) || Number(prText) < 1) return { error: `PR 번호 형식 아님: ${prText}` };
+  // 2.203.0: 'main'은 main 묶음(main push CI 사진, pr 0)
+  if (prText !== "main" && (!/^\d{1,9}$/.test(prText) || Number(prText) < 1)) return { error: `PR 번호 형식 아님: ${prText}` };
   if (sha != null && !/^[0-9a-f]{7,40}$/i.test(sha)) return { error: `--sha 형식 아님(16진수 7~40자): ${sha}` };
-  const pr = Number(prText);
-  return { repo, pr, out: out || path.join(root, `${repo.split("/")[1]}-${pr}`), sha: sha ? sha.toLowerCase() : null };
+  const pr = prText === "main" ? 0 : Number(prText);
+  return { repo, pr, out: out || path.join(root, `${repo.split("/")[1]}-${pr || "main"}`), sha: sha ? sha.toLowerCase() : null };
 }
 
 /** manifest 항목 중 고를 묶음: sha가 있으면 앞자리가 맞는 것, 없으면 그 PR의 가장 최근. 없으면 null. */
 export function pickEntry(manifest, pr, sha = null) {
   const list = (Array.isArray(manifest?.entries) ? manifest.entries : [])
-    .filter((e) => e?.pr === pr && typeof e.dir === "string" && /^pr-\d+\/[0-9a-f]{7}$/.test(e.dir) && typeof e.sha === "string")
+    .filter((e) => e?.pr === pr && typeof e.dir === "string" && (pr === 0 ? /^main\/[0-9a-f]{7}$/ : /^pr-\d+\/[0-9a-f]{7}$/).test(e.dir) && typeof e.sha === "string")
     .filter((e) => !sha || e.sha.toLowerCase().startsWith(sha.toLowerCase()))
     .sort((a, b) => (Date.parse(b.publishedAt) || 0) - (Date.parse(a.publishedAt) || 0));
   return list[0] ?? null;

@@ -177,9 +177,9 @@ function fakeGitHub() {
       // 2.100.4: 시험이 정한 최종 PR 커밋 목록(엔진 밖 커밋 확인용)
       if (db.compareCommits?.[head]) {
         const all = db.compareCommits[head], per = Number(u.searchParams.get("per_page") ?? 250), pg = Number(u.searchParams.get("page") ?? 1);
-        return json(200, { ahead_by: all.length, behind_by: db.compareBehind?.[head] ?? db.behindBy ?? 0, total_commits: (db.compareTotal ?? {})[head] ?? all.length, files: db.compareFiles.map((filename) => ({ filename })), commits: all.slice((pg - 1) * per, pg * per) });
+        return json(200, { merge_base_commit: { sha: db.mergeBase ?? "ba5e".repeat(10) }, ahead_by: all.length, behind_by: db.compareBehind?.[head] ?? db.behindBy ?? 0, total_commits: (db.compareTotal ?? {})[head] ?? all.length, files: db.compareFiles.map((filename) => ({ filename })), commits: all.slice((pg - 1) * per, pg * per) });
       }
-      return json(200, { ahead_by: db.refs[head] ? 1 : 0, behind_by: db.compareBehind?.[head] ?? db.behindBy ?? 0, files: db.compareFiles.map((filename) => ({ filename })),
+      return json(200, { merge_base_commit: { sha: db.mergeBase ?? "ba5e".repeat(10) }, ahead_by: db.refs[head] ? 1 : 0, behind_by: db.compareBehind?.[head] ?? db.behindBy ?? 0, files: db.compareFiles.map((filename) => ({ filename })),
         commits: db.refs[head] ? [{ commit: { message: "Run #1 step 1: implement\n\n## 변경 요약\n- 복구된 요약" } }] : [] });
     }
     if (p === "/pulls" && method === "GET") {
@@ -190,7 +190,7 @@ function fakeGitHub() {
       return json(200, page > 1 ? [] : Object.values(db.issues).filter((i) => i.pull_request && (st === "all" || i.state === st) && (head === undefined || i.head?.ref === head)));
     }
     if ((m = /^\/pulls\/(\d+)\/files$/.exec(p))) return json(200, page > 1 ? [] : (db.prFiles?.[m[1]] ?? db.compareFiles).map((f) => (typeof f === "string" ? { filename: f } : f)));   // 2.143.3: {filename, status, patch}도   // 2.141.0 합치기 직전 화면 파일 다시 보기
-    if ((m = /^\/contents\/(pr-\d+\/[0-9a-f]{7})\/index\.json$/.exec(p)) && u.searchParams.get("ref") === "orch-screens") return db.shotIndex?.[m[1]] ? json(200, { content: Buffer.from(JSON.stringify(db.shotIndex[m[1]])).toString("base64") }) : json(404, {});   // 2.183.1 사진 묶음
+    if ((m = /^\/contents\/((?:pr-\d+|main)\/[0-9a-f]{7})\/index\.json$/.exec(p)) && u.searchParams.get("ref") === "orch-screens") return db.shotIndex?.[m[1]] ? json(200, { content: Buffer.from(JSON.stringify(db.shotIndex[m[1]])).toString("base64") }) : json(404, {});   // 2.183.1 사진 묶음
     if ((m = /^\/issues\/comments\/(\d+)$/.exec(p)) && method === "PATCH") {   // 2.183.1 확인 글 사진 줄 고치기
       const c = Object.values(db.comments).flat().find((x) => String(x.id) === m[1]);
       if (!c) return json(404, {});
@@ -4764,6 +4764,67 @@ test("2.141.0 화면 시안 먼저: 화면 파일이 바뀐 계획은 CI가 통�
     assert.ok(final.merged_at, "소유자가 사진을 보고 확인 → 반영");
   } finally {
     db.screensRun = false; db.impactMap = null; db.shotIndex = null;
+  }
+});
+
+// 2.203.0 재발 방지: 사용자 12-23 "똑같으면 넘어가" — 고치기 전(main) 사진과 고친 뒤 사진이 모든 화면·너비에서 픽셀까지 같으면 사진 확인 없이 반영.
+// 12-23 ai-teaching #330은 사진 9장이 고치기 전과 픽셀까지 같았는데 확인을 51분 기다렸다. 하나라도 다르거나 앞 사진이 없으면 지금처럼 묻는다.
+test("2.203.0 [시간] 사진이 고치기 전 main과 픽셀까지 같으면 사진 확인 없이 반영하고 기록, 한 장이라도 다르거나 앞 사진이 없으면 지금처럼 물음", async () => {
+  closeOthers();
+  db.screensRun = true;
+  db.impactMap = { uiPaths: ["src/**"] };
+  db.finalSha = null; db.compareCommits = null;
+  const px = (c) => c.repeat(64);
+  const idx = (pixels, extra = {}) => ({ schema: 1, files: [["home-390.png", "home"], ["home-webkit-360.png", "home"]].map(([name, route], i) => ({ name, route, pixels: pixels[i] })), skipped: [], ...extra });
+  const go = async (tag) => {
+    const issue = db.newIssue(plan(1));
+    const n = issue.number;
+    await fire("issues", { action: "labeled", label: { name: "orch:go" }, sender: { login: "o" }, issue });
+    const s = tag.repeat(40 / tag.length);
+    db.refs[C.stepBranch(n, 1)] = s;
+    await publish(n, "implement", 1);
+    ciPass(s);
+    await codexSays(state(n).pr, s, "completed", false);
+    const final = db.issues[state(n).finalPr];
+    assert.equal(state(n).screenGate, true);
+    return { issue, n, final };
+  };
+  const finish = async (final) => { ciPass(final.head.sha); await ciDone(final.number); };
+  try {
+    db.mergeBase = "ba5e".repeat(10);
+    // 같음 → 반영, 기록 댓글, 확인 부탁·라벨 없음, orch:screen-ok는 붙이지 않음
+    let { issue, n, final } = await go("c1");
+    (db.shotIndex ??= {})[`pr-${final.number}/${final.head.sha.slice(0, 7)}`] = idx([px("a"), px("b")]);
+    db.shotIndex[`main/${db.mergeBase.slice(0, 7)}`] = idx([px("a"), px("b")]);
+    await finish(final);
+    assert.ok(final.merged_at, "사진이 같으면 확인 없이 반영");
+    assert.ok(db.comments[n].some((c) => /사진이 고치기 전과 같아 확인 없이 넘어갑니다/.test(c.body)), "넘어간 것을 기록");
+    assert.ok(!db.comments[n].some((c) => /화면 시안 확인 필요/.test(c.body)), "확인을 부탁하지 않음");
+    assert.ok(!issue.labels.some((l) => l.name === "orch:screen-ok"), "확인 라벨은 사용자만 붙임");
+    assert.equal(state(n).screenSame?.base, db.mergeBase);
+    // [경계] 한 장의 픽셀 하나라도 다름 → 지금처럼 묻고 반영하지 않음
+    ({ issue, n, final } = await go("c2"));
+    db.shotIndex[`pr-${final.number}/${final.head.sha.slice(0, 7)}`] = idx([px("a"), px("c")]);
+    await finish(final);
+    assert.ok(!final.merged_at, "다르면 반영 안 함");
+    assert.ok(db.comments[n].some((c) => /화면 시안 확인 필요/.test(c.body)), "다르면 확인 부탁");
+    // [없음] 고치기 전 사진이 없음 → 물음
+    ({ issue, n, final } = await go("c3"));
+    db.shotIndex[`pr-${final.number}/${final.head.sha.slice(0, 7)}`] = idx([px("a"), px("b")]);
+    db.mergeBase = "0bad".repeat(10);
+    await finish(final);
+    assert.ok(!final.merged_at, "앞 사진이 없으면 반영 안 함");
+    assert.ok(db.comments[n].some((c) => /화면 시안 확인 필요/.test(c.body)));
+    // [경로] 자료가 있어야 보이는 화면이 있는 저장소(dataPaths, 퀀트처럼 사진이 '데이터 연결 중')는 같아도 물음
+    db.mergeBase = "ba5e".repeat(10);
+    db.impactMap = { uiPaths: ["src/**"], dataPaths: ["lib/db/**"] };
+    ({ issue, n, final } = await go("c4"));
+    db.shotIndex[`pr-${final.number}/${final.head.sha.slice(0, 7)}`] = idx([px("a"), px("b")]);
+    await finish(final);
+    assert.ok(!final.merged_at, "자료 저장소는 같아도 반영 안 함");
+    assert.ok(db.comments[n].some((c) => /화면 시안 확인 필요/.test(c.body)));
+  } finally {
+    db.screensRun = false; db.impactMap = null; db.shotIndex = null; db.mergeBase = null;
   }
 });
 

@@ -69,7 +69,8 @@ test("2.153.0 이름: 공백·한글·경로(../, /, \\)·숨김·아주 긴 이
 test("2.153.0 폴더·index.json 형식(schema 1): pr-<번호>/<커밋 7자>, 파일마다 경로·브라우저·폭·화면·크기", () => {
   assert.equal(P.shotDir(12, SHA), "pr-12/0123456");
   assert.equal(P.shotDir(1, "ABCDEF1"), "pr-1/abcdef1");
-  for (const [pr, sha] of [[0, SHA], [-1, SHA], [1.5, SHA], ["3", SHA], [Number.MAX_SAFE_INTEGER + 2, SHA], [1, "abc"], [1, "../../x"], [1, "g".repeat(40)], [1, null]])
+  assert.equal(P.shotDir(0, SHA), "main/0123456", "2.203.0: pr 0은 main 묶음");
+  for (const [pr, sha] of [[-1, SHA], [1.5, SHA], ["3", SHA], [Number.MAX_SAFE_INTEGER + 2, SHA], [1, "abc"], [1, "../../x"], [1, "g".repeat(40)], [1, null]])
     assert.throws(() => P.shotDir(pr, sha), undefined, `${pr} ${sha}`);
   const { files } = P.selectShots([e("home-webkit-390.png", 10), e("home-390.png", 20)]);
   const idx = P.buildIndex({ repo: "o/r", pr: 12, sha: SHA, runId: 99, publishedAt: "2026-12-22T00:00:00.000Z", files, skipped: [{ name: "x", reason: "y" }] });
@@ -398,4 +399,29 @@ test("2.184.0 실제 올리기: 0장 묶음은 index.json(빠진 이유)만 올�
     const { photoStatus } = await import("./screen-gate.mjs");
     assert.match(photoStatus(got).line, /사진 실패\(0장\)[\s\S]*빠짐 1장/);
   } finally { r.done(); }
+});
+
+// 2.203.0 재발 방지: main push CI 사진도 main 묶음으로 올려 최종 PR이 고치기 전 사진과 픽셀로 비교한다(사진이 같으면 확인 없이 넘어감).
+test("2.203.0 main 묶음: push·기본 갈래일 때만, 정리는 main 최근 6개, index에 픽셀 지문(64자만)", () => {
+  assert.equal(P.mainPush({ SCREENS_EVENT: "push", SCREENS_BRANCH: "main" }), true);
+  assert.equal(P.mainPush({ SCREENS_EVENT: "push", SCREENS_BRANCH: "trunk", SCREENS_DEFAULT_BRANCH: "trunk" }), true);
+  assert.equal(P.mainPush({ SCREENS_EVENT: "push", SCREENS_BRANCH: "orch/run-1" }), false, "다른 갈래 push");
+  assert.equal(P.mainPush({ SCREENS_EVENT: "pull_request", SCREENS_BRANCH: "main" }), false, "PR");
+  assert.equal(P.mainPush({ SCREENS_EVENT: "push", SCREENS_BRANCH: "" }), false, "갈래 이름 없음");
+  assert.equal(P.mainPush({}), false);
+  const now = Date.parse("2026-12-23T00:00:00Z");
+  const mains = Array.from({ length: 8 }, (_, i) => ({ pr: 0, sha: "x", dir: `main/${String(i).repeat(7)}`, publishedAt: new Date(now - (i + 1) * 3600e3).toISOString(), bytes: 1 }));
+  const add = { pr: 0, sha: "y", dir: "main/abcdef0", publishedAt: new Date(now).toISOString(), bytes: 1 };
+  const r = P.planPrune({ entries: [...mains, { pr: 5, sha: "z", dir: "pr-5/5555555", publishedAt: new Date(now).toISOString(), bytes: 1 }], add, now });
+  assert.equal(r.keep.filter((x) => x.pr === 0).length, P.KEEP_MAIN, "main은 최근 6개");
+  assert.ok(r.keep.some((x) => x.dir === "pr-5/5555555"), "PR 묶음은 따로 셈");
+  assert.ok(r.drop.includes("main/7777777") && r.drop.includes("main/6666666") && r.drop.includes("main/5555555"));
+  assert.deepEqual(P.planPrune({ entries: [{ pr: 0, sha: "x", dir: "pr-0/1234567", publishedAt: new Date(now).toISOString(), bytes: 1 }], now }).keep, [], "pr 0인데 main/ 폴더가 아니면 형식 밖");
+  const idx = P.buildIndex({ repo: "o/r", pr: 0, sha: SHA, publishedAt: "2026-12-23T00:00:00.000Z", files: [
+    { name: "a-390.png", browser: "chromium", width: 390, route: "a", bytes: 1, pixels: "f".repeat(64) },
+    { name: "b-390.png", browser: "chromium", width: 390, route: "b", bytes: 1, pixels: "nope" },
+  ] });
+  assert.equal(idx.dir, "main/0123456");
+  assert.equal(idx.files[0].pixels, "f".repeat(64));
+  assert.ok(!("pixels" in idx.files[1]), "형식 밖 지문은 넣지 않음(비교하는 쪽이 같다고 보지 않음)");
 });

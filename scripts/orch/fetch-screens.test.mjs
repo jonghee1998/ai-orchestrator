@@ -166,3 +166,12 @@ test("2.153.0 fetch-screens 명령: 잘못된 인자는 쓰는 법과 함께 2�
   assert.equal(code, 2);
   assert.match(err, /쓰는 법: fetch-screens\.mjs <owner\/repo> <PR 번호>/);
 });
+
+test("2.203.0 'main'은 main 묶음(pr 0, main/<커밋>)을 고름", () => {
+  const a = parseArgs(["o/r", "main", "--sha", "abcdef1"], { root: "/tmp" });
+  assert.equal(a.pr, 0);
+  assert.equal(a.out, "/tmp/r-main");
+  const m = { entries: [{ pr: 0, sha: "abcdef1234", dir: "main/abcdef1", publishedAt: "2026-12-23T00:00:00Z" }, { pr: 0, sha: "abcdef1999", dir: "pr-0/abcdef1", publishedAt: "2026-12-23T01:00:00Z" }] };
+  assert.equal(pickEntry(m, 0, "abcdef1").dir, "main/abcdef1", "pr 0은 main/ 폴더만");
+  assert.equal(parseArgs(["o/r", "0"]).error?.startsWith("PR 번호 형식 아님"), true, "숫자 0은 그대로 거부");
+});
