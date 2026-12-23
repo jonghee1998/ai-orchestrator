@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import fs from "node:fs";
-import { SELF_CHECKS, decidePmMerge, HUMAN_ONLY_RE, RECUR_REASON, CONFLICT_REASON, conflictMark, needsNote, pmReviewPrompt, CI_PASSED_LINE, shouldDisableAutoMerge, disableAutoMerge, preflightWarning, PREFLIGHT_WARN, PM_REVIEW_SWEEP, PM_FAIL_NEXT, pmReviewNext, replacedCandidates, replacedComments, decideWithCarried, reviewPrevious, insteadOf, PM_REVIEW_PROBES, probeNote } from "./pm-merge.mjs";
+import { failCount, pmFailNext, SELF_CHECKS, decidePmMerge, HUMAN_ONLY_RE, RECUR_REASON, CONFLICT_REASON, conflictMark, needsNote, pmReviewPrompt, CI_PASSED_LINE, shouldDisableAutoMerge, disableAutoMerge, preflightWarning, PREFLIGHT_WARN, PM_REVIEW_SWEEP, PM_FAIL_NEXT, pmReviewNext, replacedCandidates, replacedComments, decideWithCarried, reviewPrevious, insteadOf, PM_REVIEW_PROBES, probeNote } from "./pm-merge.mjs";
 import * as C from "./core.mjs";
 import { CODEX_BOT } from "./core.mjs";
 
@@ -351,7 +351,7 @@ test("2.199.0 [실패·없음] 닫고 새로 연 PR: 앞 PR의 FAIL 지적을 �
   const src = fs.readFileSync(new URL("./pm-merge.mjs", import.meta.url), "utf8");
   assert.match(src, /const previous = reviewPrevious\(own, await replacedComments\(ro, pr, /, "검수 준비가 실제로 넘김");
   assert.match(src, /let d = await decideWithCarried\(ro, /, "합치기 판정이 실제로 씀");
-  assert.match(src, /next: verdict === "FAIL" \? PM_FAIL_NEXT : ""/, "검수 결과 댓글에 실제로 붙음");
+  assert.match(src, /next: verdict === "FAIL" \? pmFailNext\(failCount\(past, env\.SHA\)\) : ""/, "검수 결과 댓글에 실제로 붙음");
 });
 
 test("2.199.0 [순서] 새로 열어서 Claude 재확인을 건너뛰지 못함: Codex가 통과시켜도 앞 PR에 Claude FAIL이 있으면 이 커밋을 다시 봄", async () => {
@@ -441,6 +441,23 @@ test("2.199.0 [경계·잘림] 앞 번호를 나열하거나 범위로 적어도
   assert.ok(Date.now() - t < 2000, "긴 나열에서도 되짚기가 폭발하지 않음");
   const d = await decideWithCarried(roOf({ 12: [], 11: [failOf("a".repeat(40))] }, [old(12, "y"), old(11, "z")]), replacing({ body: replacing().pr.body.replace("#12 대신", "#11·#12 대신") }));
   assert.equal(d.action, "review");
+});
+
+test("2.215.0 [되풀이] 세 번째 되돌아오면 범위부터 줄이라고 안내 — 같은 커밋·PASS·남이 쓴 표시는 안 셈", () => {
+  const sha = (x) => x.repeat(40);
+  const c = (x, verdict, user = BOT) => ({ user, body: C.claudeReviewComment({ sha: sha(x), verdict, summary: "s", findings: [], runUrl: "u" }) });
+  const n = (list) => failCount(list, sha("f"));
+  assert.equal(n([]), 1); assert.equal(n(null), 1, "앞 기록 없음·못 읽음");
+  assert.equal(n([c("a", "FAIL")]), 2);
+  assert.equal(n([c("a", "FAIL"), c("b", "FAIL")]), 3);
+  assert.equal(n([c("a", "FAIL"), c("a", "FAIL"), c("f", "FAIL")]), 2, "같은 커밋은 한 번, 지금 커밋도 한 번");
+  assert.equal(n([c("a", "PASS"), c("b", "ERROR"), c("d", "FAIL", { login: "someone", type: "User" })]), 1);
+  assert.equal(pmFailNext(2), PM_FAIL_NEXT);
+  for (const k of [3, 7]) {
+    const body = C.claudeReviewComment({ sha: sha("f"), verdict: "FAIL", summary: "s", findings: [{ path: "p", line: 1, body: "b" }], runUrl: "u", next: pmFailNext(k) });
+    assert.match(body, new RegExp(`${k}번 되돌아왔습니다\\. 고치기 전에 범위부터`)); assert.match(body, /검수 기준은 그대로/); assert.ok(body.includes(PM_FAIL_NEXT));
+    assert.equal(C.parseClaudeReview(body).verdict, "FAIL"); assert.equal(C.parseClaudeReview(body).findings.length, 1);
+  }
 });
 
 test("2.199.0 [경로] 검수 FAIL 댓글에 '같은 PR에서 고치기' 안내가 붙어도 판정 표시는 그대로 읽힘", () => {
