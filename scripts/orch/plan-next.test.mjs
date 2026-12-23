@@ -2,7 +2,7 @@ import "./test-env.mjs";   // 2.186.0: node --test로 이 파일만 돌려도 �
 import test from "node:test";
 import assert from "node:assert/strict";
 import * as C from "./core.mjs";
-import { retryAt, failCoolMin, gate, parkedSection, parseNextPlan, humanBody, openTodos, humanSection, parseHumanDone, todoKey, BOT_TODO_RE, readNextState, codexPrompt, claudePrompt, PLAN_MARK, DEFAULT_DAILY_CAP, TITLE_MAX, shortTitle, openPrInfo, openPrSection, OPEN_PR_MAX, MINOR_ONLY_NONE, MINOR_REST_H, MINOR_RULE, CLASS_SWEEP_RULE, FAILURE_FIRST_RULE, FAILURE_LABELS, failureIssueInfo, failureSection } from "./plan-next.mjs";
+import { handoffRule, HANDOFF_MAX, HANDOFF_ARCHIVE, sourceKey, retryAt, failCoolMin, gate, parkedSection, parseNextPlan, humanBody, openTodos, humanSection, parseHumanDone, todoKey, BOT_TODO_RE, readNextState, codexPrompt, claudePrompt, PLAN_MARK, DEFAULT_DAILY_CAP, TITLE_MAX, shortTitle, openPrInfo, openPrSection, OPEN_PR_MAX, MINOR_ONLY_NONE, MINOR_REST_H, MINOR_RULE, CLASS_SWEEP_RULE, FAILURE_FIRST_RULE, FAILURE_LABELS, failureIssueInfo, failureSection } from "./plan-next.mjs";
 
 const NOW = Date.parse("2026-11-25T03:00:00Z");   // 12:00 KST
 const iss = (n, o = {}) => ({ number: n, state: "open", title: "x", labels: [], body: "", created_at: "2026-11-20T00:00:00Z", ...o });
@@ -335,4 +335,60 @@ test("2.105.0 failureIssueInfo/failureSection: 열린 [deploy]·[health]·[canar
   assert.ok(p.includes(sec));
   assert.ok(p.indexOf(sec) < p.indexOf("## 고르는 규칙"));
   assert.doesNotMatch(claudePrompt({ repo: "o/r", facts: "f" }), /## 열린 실패 알림/);
+});
+
+// 2.200.0 [토큰] 재발 방지: 12-23 허브 5시간 동안 '할 일 없음'을 6번(한 번 약 $1.5) 처음부터 다시 확인했다 — 엔진 PR이 합쳐질 때마다 main만 바뀌었다.
+test("2.200.0 [토큰] 할 일 없음 뒤 고를 자리가 그대로면 main이 바뀌어도 쉬고, 자리가 바뀌면 바로 다시 본다", () => {
+  const docs = [{ path: "PM_HANDOFF.md", sha: "h1" }, { path: "roadmap.json", sha: "r1" }, { path: "ORCH_MANUAL.md", sha: "m1" }];
+  const plan = { number: 1, title: "[plan] 끝난 일", state: "closed", closed_at: "2026-12-10T00:00:00Z", labels: [], body: "" };
+  const key = sourceKey(docs, [plan]);
+  const st = (o = {}) => ({ none: true, at: new Date(NOW - 3600_000).toISOString(), mainSha: "old", reason: "로드맵 끝", source: key, todos: 0, ...o });
+  const run = (o, extra = {}) => gate({ auto: true, issues: [], mainSha: "new", nowMs: NOW, source: key, human: { body: humanBody("", { state: st(o) }) }, ...extra });
+  assert.match(run().reason, /고를 자리.*그대로/);
+  // 지문: 다른 문서는 상관없고, 인수인계·로드맵·끝난 계획·실패 알림이 바뀌면 달라짐
+  assert.equal(sourceKey(docs.map((d) => (d.path === "ORCH_MANUAL.md" ? { ...d, sha: "m2" } : d)), [plan]), key);
+  const changed = [
+    sourceKey(docs.map((d) => (d.path === "PM_HANDOFF.md" ? { ...d, sha: "h2" } : d)), [plan]),
+    sourceKey(docs.map((d) => (d.path === "roadmap.json" ? { ...d, sha: "r2" } : d)), [plan]),
+    sourceKey(docs, [plan, { ...plan, number: 2, closed_at: "2026-12-11T00:00:00Z" }]),
+    sourceKey(docs, [plan, { number: 3, title: "[deploy] 실패", state: "open", labels: [], body: "" }]),
+  ];
+  assert.equal(new Set([key, ...changed]).size, 5);
+  for (const source of changed) assert.equal(run({}, { source }).skip, false);
+  // 모르면 쉬지 않음(예전처럼): 문서를 못 읽음, 옛 기록, 깨진·미래 시각
+  assert.equal(sourceKey(undefined, [plan]), null);
+  assert.equal(sourceKey([], [plan]), null);
+  assert.equal(run({}, { source: null }).skip, false);
+  assert.equal(run({ source: undefined }).skip, false);
+  assert.equal(run({ at: "모름" }).skip, false);
+  assert.equal(run({ at: new Date(NOW + 60_000).toISOString() }).skip, false);
+  // 경계: 딱 6시간이면 다시 봄, 1초 전이면 쉼
+  assert.equal(run({ at: new Date(NOW - MINOR_REST_H * 3600_000).toISOString() }).skip, false);
+  assert.equal(run({ at: new Date(NOW - MINOR_REST_H * 3600_000 + 1000).toISOString() }).skip, true);
+  // 다른 run·PR과 겹쳐서 없던 것이면 쉬지 않음(그 일이 끝나면 할 수 있음)
+  assert.equal(run({ reason: "열린 PR과 겹침 (#12)" }).skip, false);
+  // 이유에 적힌 번호의 run·PR이 그 뒤 닫혔으면 다시 봄(낱말이 '겹침'이 아니어도)
+  const pr = (o) => ({ number: 12, title: "x", pull_request: {}, body: "", labels: [], ...o });
+  const closed = (at) => [pr({ state: "closed", closed_at: new Date(at).toISOString() })];
+  assert.equal(run({ reason: "PR #12가 고치는 중" }, { issues: closed(NOW - 60_000) }).skip, false);
+  assert.equal(run({ reason: "PR #12가 고치는 중" }, { issues: closed(NOW - 2 * 3600_000) }).skip, true, "그 전에 닫힌 것은 상관없음");
+  assert.equal(run({ reason: "PR #12가 고치는 중", seenAt: new Date(NOW - 3 * 3600_000).toISOString() }, { issues: closed(NOW - 2 * 3600_000) }).skip, false, "AI가 보고 있는 사이 닫힌 것은 다시 봄");
+  assert.equal(run({ reason: "PR #12가 고치는 중" }, { issues: [pr({ state: "open", closed_at: null })] }).skip, true);
+});
+
+test("2.200.0 할 일 없음 뒤 사람이 할 일을 체크하면 바로 다시 보고, 새로 늘거나 로그인 알림이 오가는 것은 상관없음", () => {
+  const source = "k", st = { none: true, at: new Date(NOW - 3600_000).toISOString(), mainSha: "old", reason: "끝", source, todos: 2 };
+  const run = (lines) => gate({ auto: true, issues: [], mainSha: "new", nowMs: NOW, source, human: { body: `${lines.join("\n")}\n\n${humanBody("", { state: st })}` } }).skip;
+  assert.equal(run(["- [ ] 가", "- [ ] 나"]), true);
+  assert.equal(run(["- [x] 가", "- [ ] 나"]), false);
+  assert.equal(run(["- [ ] 가", "- [ ] 나", "- [ ] 다"]), true);
+  assert.equal(run(["- [x] 가", "- [ ] 나", "- [ ] Codex 로그인 필요 (o/r)"]), false, "봇 줄은 세지 않음");
+});
+
+test("2.200.0 [토큰] 인수인계가 기준보다 길 때만 '끝난 줄 옮기기'를 다음 계획에 끼운다", () => {
+  for (const x of [undefined, null, "", "가".repeat(HANDOFF_MAX)]) assert.equal(handoffRule(x), "");
+  const rule = handoffRule("가".repeat(HANDOFF_MAX + 1));
+  assert.ok(rule.includes(HANDOFF_ARCHIVE) && /글자 그대로/.test(rule) && /사용자 결정·장애 원인/.test(rule) && /이 정리만을 위한 계획은 쓰지 않는다/.test(rule));
+  assert.ok(claudePrompt({ repo: "o/r", facts: "f", handoff: "가".repeat(HANDOFF_MAX + 1) }).includes(rule));
+  assert.doesNotMatch(claudePrompt({ repo: "o/r", facts: "f", handoff: "짧음" }), /긴 인수인계 정리/);
 });
