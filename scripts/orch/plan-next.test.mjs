@@ -100,7 +100,7 @@ test("humanBody: header once, dedupe, keep checked items, state marker replaced"
   assert.deepEqual(readNextState(b2), { none: true, mainSha: "b" });
 });
 
-test("2.234.0 [경로·되풀이·없음] 사람 할 일: (PM PR 몫) 줄은 맨 아래 PM 묶음으로 모이고, 다시 저장해도 그대로, 없으면 묶음도 없음, 접힌 옛 항목은 안 건드림", () => {
+test("2.236.0 [경로·되풀이·없음] 사람 할 일: (PM PR 몫) 줄은 맨 아래 PM 묶음으로 모이고, 다시 저장해도 그대로, 없으면 묶음도 없음, 접힌 옛 항목은 안 건드림", () => {
   const st = { none: true, mainSha: "a" }, old = "<details><summary>옛 항목</summary>\n\n- [x] (PM PR 몫) 옛 일\n\n</details>";
   const prev = `## 사람 할 일\n\n안내\n\n- [ ] 결정 하나\n- [ ] (PM PR 몫) 고치기 A\n- [x] (PM PR 몫) 고치기 B\n- [ ] 결정 둘\n\n${old}`;
   const b = humanBody(prev, { todos: ["- (PM PR 몫) 고치기 C", "- 결정 셋"], state: st }), at = b.indexOf(PM_TODO_HEAD);
