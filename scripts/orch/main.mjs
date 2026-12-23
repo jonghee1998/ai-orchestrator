@@ -775,7 +775,7 @@ async function block(run, reason, url, kind = "work", extra = {}) {
       log(`pm-unblock dispatch failed: ${e.message}`);
     }
   }
-  // 2.196.0: 처음부터 사람 몫인 중단(최종 PR·지워진 통합 브랜치·계획 형식)은 PM 진단을 거치지 않으므로 여기서 바로 허브 건강검진을 불러 주인에게 알린다.
+  // 2.196.0: 처음부터 사람 몫인 중단(최종 PR·지워진 통합 브랜치·시작이 세 번 끊김·계획 형식)은 PM 진단을 거치지 않으므로 여기서 바로 허브 건강검진을 불러 주인에게 알린다.
   // 전에는 PM이 '사람 판단 필요'로 결론 낸 중단만 바로 불렀고(2.193.0), 이 종류는 다음 정기 점검까지 최대 3시간을 기다렸다. 실패해도 정기 점검이 알림.
   if (C.HUMAN_BLOCK_KINDS.includes(kind)) await tellHub(env.BOT_PAT, log);
 }
@@ -889,7 +889,9 @@ async function restoreBlockedLabel(n, err) {
  */
 async function start(run, sender) {
   try {
-    return await startRun(run, sender);
+    const out = await startRun(run, sender);
+    if (sender === OWNER) await setLabels(run.n, [], [C.LABELS.starting]).catch((e) => log(`#${run.n}: ${C.LABELS.starting} left behind (${e.message}) — patrol G13 clears it`));
+    return out;
   } catch (e) {
     if (run?.state?.status === "blocked") await restoreBlockedLabel(run.n, e);
     throw e;
@@ -902,7 +904,9 @@ async function startRun(run, sender) {
     return;
   }
   await ensureLabels();
-  await setLabels(run.n, [], [C.LABELS.go, C.LABELS.wait]);
+  // 2.226.0: orch:go를 떼고 상태를 저장하기 전에 끊기면 계획이 라벨도 상태도 없이 남아 아무도 잇지 않았다 → '시작 중' 표시를 먼저 붙인다(순찰 G13이 이어 줌).
+  if (C.hasLabel(run.issue, C.LABELS.starting)) await setLabels(run.n, [], [C.LABELS.starting]);   // 앞 시작이 남긴 것 — 붙은 시각을 새로
+  await setLabels(run.n, [C.LABELS.starting], [C.LABELS.go, C.LABELS.wait]);
   // 2.97.0: 닫힌 계획은 시작하지 않는다. 2026-12-06 ai-teaching #190은 최종 PR로 끝나 닫힌 직후 orch:go가 다시 붙어 한 번 더 돌았고,
   // 할 일이 이미 main에 있어 '변경 사항 없이 끝남'으로 멈춘 표시가 본문에 남았다. 다시 돌리려면 Issue를 먼저 다시 연다.
   if (run.issue.state !== "open") {
@@ -914,7 +918,7 @@ async function startRun(run, sender) {
     return;
   }
   // 2.15.1: 취소·완료된 상태는 새 시작과 같다(다시 orch:go를 붙인 계획). 선행 계획 확인·대기열도 처음처럼 거친다.
-  let st = liveState(run.state);
+  let st = begunState(run.state);
   // 먼저 끝나야 하는 계획(plan.after)이 아직 열려 있으면 기다린다. 그 계획이 끝나면(finishRun·cancel) 자동으로 시작한다.
   if (!st && run.plan.after?.length) {
     if (run.plan.after.includes(run.n)) {
@@ -931,7 +935,8 @@ async function startRun(run, sender) {
   }
   // 2.25.0: 같은 이유 반복 알림(orch:alert)이 열려 있으면 자동 모드가 쓴 계획은 새로 시작하지 않고 기다린다(알림 전에 쓰여
   // plan-review가 나중에 orch:go를 붙인 계획 포함). 알림이 닫히면 startWaiting(순찰 G1)이 시작한다.
-  if (!st && String(run.issue.body ?? "").includes(AUTO_PLAN_MARK)) {
+  // 사람이 orch:go로 재개한 멈춘 계획은 첫 단계 전에 멈췄어도(begunState가 새 시작으로 봄) 막지 않는다 — 알림 본문의 약속.
+  if (!liveState(run.state) && String(run.issue.body ?? "").includes(AUTO_PLAN_MARK)) {
     const alert = openAlert(await gh().get(`/issues?labels=${encodeURIComponent(ALERT_LABEL)}&state=open&per_page=10`).catch(() => []));
     if (alert) {
       await setLabels(run.n, [C.LABELS.wait], []);
@@ -1107,7 +1112,7 @@ async function freshStart(run) {
   // 2.143.0: 시안 계획이 규칙(한 단계·화면 파일만)을 어기면 시작하지 않는다 — 계획 감사를 거치지 않고 orch:go를 붙여도.
   if (isMockup(run.plan)) {
     const probs = mockupProblems(run.plan, (await readMainImpactMap()) ?? {});
-    if (probs.length) return block(run, `화면 시안 계획 규칙에 맞지 않아 시작하지 않습니다: ${probs.map((p) => p.body.replace(/^\[자동 검사\]\s*/, "")).join(" / ")}`, null, "plan");
+    if (probs.length) return block(run, `화면 시안 계획 규칙에 맞지 않아 시작하지 않습니다: ${probs.map((p) => p.body.replace(/^\[자동 검사\]\s*/, "")).join(" / ")}`, null, "plan", { step: null });
   }
   const main = await gh().get("/git/ref/heads/main");
   try {
@@ -1127,7 +1132,7 @@ async function freshStart(run) {
       ? `🚀 시작: ${run.plan.steps.length}개 스텝, 통합 브랜치 \`${C.runBranch(run.n)}\`. 경로가 겹치지 않는 스텝은 최대 ${cap}개까지 동시에 진행합니다.`
       : `🚀 시작: ${run.plan.steps.length}개 스텝, 통합 브랜치 \`${C.runBranch(run.n)}\`. ${C.startWhoLine(first)}${C.parallelWhyNot(run.plan, cap) ? `\n\n↪ 동시 실행 안 됨: ${C.parallelWhyNot(run.plan, cap)}.` : ""}`,
   );
-  await setLabels(run.n, [C.LABELS.run], [C.LABELS.blocked, C.LABELS.done]);
+  await setLabels(run.n, [C.LABELS.run], [C.LABELS.blocked, C.LABELS.done, C.LABELS.starting]);   // 상태가 저장됐으니 '시작 중'은 끝(2.226.0)
   if (parallel) return withRunLock(run.n, () => schedule(run));
   await dispatchWork(run, "implement");
 }
@@ -1140,7 +1145,7 @@ async function cancel(run, sender, why) {
   // after로 이 계획을 기다리던 계획이 영영 시작하지 않았다.
   if (!liveState(st) && C.isWaitingRun(run.issue)) {
     await save(run, { status: "cancelled", reason: why }, `🚫 취소: ${why} (선행 계획을 기다리던 중이라 시작하지 않았어요)`);
-    await setLabels(run.n, [], [C.LABELS.wait, C.LABELS.go, C.LABELS.cancel]);
+    await setLabels(run.n, [], [C.LABELS.wait, C.LABELS.go, C.LABELS.starting, C.LABELS.cancel]);
     await closeCancelledAutoPlan(run);
     await startWaiting(run.n).catch((e) => log(`startWaiting failed: ${e.message}`));
     return;
@@ -2292,6 +2297,8 @@ async function closeDone(run) {
 
 /** 진행 중인 run 상태만 돌려준다. 취소·완료된 상태는 '시작 전'과 같게 본다(2.15.1). */
 const liveState = (st) => (st && !["cancelled", "done"].includes(st.status) ? st : null);
+/** 2.226.0: 시작·재개를 가르는 곳(startRun·startWaiting)이 함께 쓴다. 첫 단계를 정하기 전에 멈춘 계획(시안 규칙 어김·G13 상한)은 이어 갈 단계가 없어 '시작 전'과 같다. */
+const begunState = (st) => { const l = liveState(st); return l?.status === "blocked" && l.step == null ? null : l; };
 
 /** 2.221.0: 미리 쓴 계획의 앞 계획이 끝까지 못 갔으면 닫고 새로 쓰게 한다(없는 코드를 보고 쓴 계획). 닫았으면 true. */
 async function dropPrewritten(run) {
@@ -2316,8 +2323,8 @@ async function pendingDeps(after) {
     const r = await loadRun(d);
     if (!r || r.issue.state !== "open") continue;
     // 다시 orch:go를 받아 대기열(orch:wait)에 있는 계획은 저장된 상태가 취소·완료여도 아직 안 끝난 것으로 본다(2.15.1).
-    const queued = C.isWaitingRun(r.issue);
-    if (!queued && ["done", "cancelled"].includes(r.state?.status)) continue;
+    const again = C.isWaitingRun(r.issue) || C.hasLabel(r.issue, C.LABELS.starting);
+    if (!again && ["done", "cancelled"].includes(r.state?.status)) continue;
     open.push(d);
   }
   return open;
@@ -2338,10 +2345,10 @@ async function startWaitingInner(doneN) {
   for (const is of [...(waiting ?? [])].sort((a, b) => a.number - b.number)) {
     if (is.pull_request) continue;
     const w = await loadRun(is.number);
-    const ls = w ? liveState(w.state) : null;
+    const ls = w ? begunState(w.state) : null;
     // 2.15.1: 취소된 뒤 다시 orch:go로 기다리던 계획도 시작한다. 2.23.5: 재개를 기다리던 멈춘 run도 같은 차례로 재개한다.
     if (!w?.plan || w.issue.state !== "open" || (ls && ls.status !== "blocked")) continue;
-    if (alert && !ls && String(w.issue.body ?? "").includes(AUTO_PLAN_MARK)) { log(`startWaiting #${w.n} held: repeat alert #${alert.number} is open`); continue; }
+    if (alert && !liveState(w.state) && String(w.issue.body ?? "").includes(AUTO_PLAN_MARK)) { log(`startWaiting #${w.n} held: repeat alert #${alert.number} is open`); continue; }
     if (!ls && w.plan.after?.length) {
       if (await dropPrewritten(w)) continue;   // 2.221.0
       if ((await pendingDeps(w.plan.after)).length) continue;
@@ -2597,11 +2604,12 @@ async function watchdog() {
   const pmPrs = (await gh().all(`/issues?labels=${encodeURIComponent("orch:pm")}&state=open`)).filter((i) => i.pull_request).length;
   const alerts = (await gh().get(`/issues?labels=${encodeURIComponent(ALERT_LABEL)}&state=open&per_page=10`).catch(() => [])).filter((i) => !i.pull_request);
   const goLeft = (await gh().all(`/issues?labels=${encodeURIComponent(C.LABELS.go)}&state=open`).catch(() => [])).filter(R.isPlanIssue);
+  const cutLeft = (await gh().get(`/issues?labels=${encodeURIComponent(C.LABELS.starting)}&state=open&per_page=50`).catch(() => [])).filter((i) => !i.pull_request);
   // 2.163.0: 다른 run이 돌고 있을 때만 읽는다(안 돌면 G1이 어차피 기다리는 계획을 모두 본다).
   const waitingNow = active ? (await gh().get(`/issues?labels=${encodeURIComponent(C.LABELS.wait)}&state=open&per_page=50`).catch(() => [])).filter((i) => !i.pull_request) : [];
   const mockupWaiting = waitingNow.filter((i) => C.isMockupIssue(i)).length;
   const codeWaiting = waitingNow.length - mockupWaiting;   // 2.191.1: 경로가 안 겹치면 같이 시작할 수 있는 대기 계획
-  for (const a of R.reconcileRepo({ auto: SW().auto, active, pmPrs, hasToken: !!env.BOT_PAT, hub: REPO === HUB && !SW().paused, gated: !!C.gateReason(SW()), alertOpen: alerts.length > 0, goLeft: goLeft.length, watchOutside: true, mockupWaiting, codeWaiting })) {
+  for (const a of R.reconcileRepo({ auto: SW().auto, active, pmPrs, hasToken: !!env.BOT_PAT, hub: REPO === HUB && !SW().paused, gated: !!C.gateReason(SW()), alertOpen: alerts.length > 0, goLeft: goLeft.length, cutLeft: cutLeft.length, watchOutside: true, mockupWaiting, codeWaiting })) {
     log(`patrol ${a.rule}: ${a.act}`);
     if (a.act === "startWaiting") await startWaiting(null).catch((e) => log(`startWaiting failed: ${e.message}`));
     // G2: G1이 계획을 시작했으면 그 계획이 열린 [plan]이므로 plan-next를 부르지 않는다.
@@ -2623,6 +2631,8 @@ async function watchdog() {
     if (a.act === "doneBoards") await syncDoneBoards().catch((e) => log(`done board sync failed: ${e.message}`));
     // G10 (2.139.0): orch:go가 붙은 채 남은 계획(시작 이벤트 실행이 실패)을 대신 시작한다.
     if (a.act === "missedGo") await startMissedGo(goLeft).catch((e) => log(`missed go check failed: ${e.message}`));
+    // G13 (2.226.0): 시작하다 끊긴 계획(orch:starting이 남음)을 잇는다.
+    if (a.act === "cutStarts") await settleCutStarts(cutLeft).catch((e) => log(`cut start check failed: ${e.message}`));
     // G11 (2.141.0): 엔진 밖에서 들어온 PR 알림 + 열린 것은 orch:pm으로 엔진 규칙에.
     if (a.act === "outsideWork") await checkOutsideWork().catch((e) => log(`outside work check failed: ${e.message}`));
   }
@@ -2669,6 +2679,27 @@ async function startMissedGo(list) {
     if (!run) continue;
     await tell(issue.number, `▶️ 붙인 \`orch:go\`를 처리하지 못한 채 ${R.TIMERS.missedGoMin}분이 지나(시작 실행 실패) 순찰이 대신 시작합니다.`);
     await start(run, OWNER);
+  }
+}
+
+/** G13: 시작하다 끊긴 계획 잇기(판단은 reconcile.cutStart, 여기는 읽고 실행만). 다시 시작은 orch:go를 다시 붙여 보통 시작 길로 보낸다. */
+async function settleCutStarts(list) {
+  for (const { number: n } of list) {
+    try {
+      const run = await loadRun(n);   // 목록은 늦을 수 있어 방금 것으로 판단
+      if (!run) continue;
+      const events = await gh().all(`/issues/${n}/events`), comments = C.trustedOnly(await gh().all(`/issues/${n}/comments`), OWNER);
+      const act = R.cutStart({ issue: run.issue, state: run.state, events, comments, owner: OWNER });
+      if (!act) continue;
+      log(`patrol G13: #${n} ${C.LABELS.starting} left -> ${act}`);
+      if (act === "again") {
+        await setLabels(n, [C.LABELS.go, ...(run.state?.status === "blocked" ? [C.LABELS.blocked] : [])], []);
+        await tell(n, `${R.CUT_START_MARK}\n▶️ 시작하다 끊긴 계획이라 순찰이 다시 시작합니다.`);   // 붙인 뒤에 적는다 — 못 붙인 것은 세지 않게
+      }
+      const tired = `하루 동안 ${R.CUT_START_MAX}번 다시 시작했지만 매번 끊겼습니다(Actions의 실패 기록 확인).`;
+      if (act === "stop") await (liveState(run.state) ? tell(n, `⚠️ ${tired} 원인을 고친 뒤 \`orch:go\`를 다시 붙여 주세요.`) : block(run, tired, null, "start", { step: null }));
+      await setLabels(n, [], [C.LABELS.starting]);
+    } catch (e) { log(`patrol G13: #${n} failed: ${e.message}`); }   // 다음 순찰이 다시
   }
 }
 
