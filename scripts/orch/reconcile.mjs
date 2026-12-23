@@ -81,7 +81,7 @@ export const RULES = Object.freeze([
   { id: "G8", status: "-", when: "열린 반복 알림(orch:alert)에 적힌 run이 모두 끝까지 통과(orch:done)(2.88.0). 취소가 섞였으면 그 뒤 다른 run 2개가 통과하고 같은 이유로 멈춘 run이 없을 때(2.207.0)", then: "알림을 닫음(원인이 고쳐진 것 — 같은 이유로 또 멈추면 다시 열림)" },
   { id: "G10", status: "-", when: `순찰마다, 일시정지·주간 잠금이 아니면: 열린 [plan]에 소유자가 붙인 orch:go가 ${TIMERS.missedGoMin}분째 그대로(2.139.0)`, then: "시작 이벤트(라벨 붙임)를 처리할 실행이 엔진 내려받기 403 등으로 실패한 것 — 순찰이 대신 시작(자동 모드와 무관, 사람이 붙인 라벨도)" },
   { id: "G11", status: "-", when: "순찰마다, BOT_PAT이 있으면: 지난 하루 열렸거나 반영된 PR 중 갈래가 orch/도 아니고 orch:pm 라벨도 없는 것(봇 제외)(2.141.0)", then: "[엔진 밖 작업] Issue(orch:outside) 하나에 적고, 열린 것은 orch:pm을 붙여 pm-merge 규칙(재발 방지·CI·검수·화면 시안)을 따르게 함. 적힌 PR이 모두 끝나고 3일 동안 새로 없으면 닫음(2.204.0)" },
-  { id: "G12", status: "-", when: `순찰마다: 열린 계획의 상태와 라벨이 ${TIMERS.labelRepairMin}분째 어긋남(멈춤인데 orch:blocked 없음, 도는 중인데 orch:run 없음, 완료·취소인데 orch:run이 남음)(2.212.0)`, then: "라벨을 상태에 맞추고, 완료면 닫기와 다음 계획까지 마저 함" },
+  { id: "G12", status: "-", when: `순찰마다: 열린 계획의 상태와 라벨이 ${TIMERS.labelRepairMin}분째 어긋남(멈춤인데 orch:blocked 없음, 도는 중인데 orch:run이 없거나 orch:blocked가 남음 — 둘은 상태가 저장된 지 ${TIMERS.labelRepairMaxMin / 60}시간 안만. 완료·취소인데 orch:run이나 orch:blocked가 남음 — 닫힌 계획도)(2.212.0)`, then: "라벨을 상태에 맞추고, 완료면 닫기와 다음 계획까지 마저 함" },
   { id: "G9", status: "-", when: "순찰마다, BOT_PAT이 있으면: 끝난 계획(닫힘·orch:done)인데 본문 진행 표시가 '완료'가 아니거나(2.97.0) 진행 칸이 빈 채(2.98.4)", then: "본문 진행 표시를 '완료'로 맞추고 남은 진행·중단 라벨을 뗌(ai-teaching #190처럼 '중단'이 남아 상황판이 멈춘 계획으로 보이던 것)" },
 ]);
 
@@ -100,7 +100,7 @@ export function needs(st, nowMs = Date.now()) {
     const waited = minutesSince(st.requestedAt, nowMs);
     const out = [];
     if (waited > TIMERS.workPushedMin) out.push("workBusy");
-    if (waited > TIMERS.workPushedMin && !st.redispatchedAt && Number.isFinite(Date.parse(st.requestedAt))) out.push("workEnded");   // 맡긴 시각을 모르면 셀 수 없음(R8만)
+    if (waited > TIMERS.workPushedMin && !st.redispatchedAt && planRunsSince(st.requestedAt)) out.push("workEnded");   // 맡긴 시각을 모르면 셀 수 없음(R8만)
     return out;
   }
   if (FINAL.includes(st.status) && st.finalPr) return ["finalPr"];
@@ -256,16 +256,18 @@ const RUNNING = ["implementing", "fixing", "reviewing", ...FINAL];
  * @returns null | { act: "finish", why } | { act: "labels", add, remove, why }
  */
 export function labelRepair(issue, owner, nowMs = Date.now()) {
-  if (!issue || issue.pull_request || issue.state !== "open" || !owner || issue.user?.login !== owner) return null;
+  if (!issue || issue.pull_request || !owner || issue.user?.login !== owner) return null;
   const st = planState(issue.body, issue.number), names = labelNames(issue), has = (l) => names.includes(l);
   if (!st) return null;
   if (!issue.updated_at || !(minutesSince(issue.updated_at, nowMs) >= TIMERS.labelRepairMin)) return null;   // 읽을 수 없는 시각(NaN)이면 손대지 않는다
+  if (issue.state !== "open" && !(has("orch:run") && ["done", "cancelled"].includes(st.status))) return null;   // 닫힌 계획은 끝내다 orch:run만 남은 것만
   // 취소가 라벨을 떼다 끊기면 orch:cancel도 남는다(core.cancelDropLabels와 같은 목록). orch:cancel 없이 go·wait가 있으면 취소한 계획을 다시 시작하려는 것
   if (st.status === "cancelled" && (has("orch:cancel") || (!has("orch:go") && !has("orch:wait") && (has("orch:run") || has("orch:blocked"))))) return { act: "labels", add: [], remove: names.filter((l) => PLAN_STOP_LABELS.includes(l) && l !== "orch:done"), why: "취소했는데 라벨이 남음" };
   if (has("orch:go") || has("orch:wait") || has("orch:cancel")) return null;
   if (st.status === "done") return has("orch:run") ? { act: "finish", why: "완료했는데 마무리가 안 됨" } : null;   // 다시 연 계획은 orch:run이 없다
+  if (!(minutesSince(st.updatedAt, nowMs) <= TIMERS.labelRepairMaxMin)) return null;   // 하루 넘게 그대로면 사람이 일부러 떼어 둔 것으로 본다
   if (st.status === "blocked") return has("orch:blocked") ? null : { act: "labels", add: ["orch:blocked"], remove: [], why: "멈췄는데 orch:blocked가 없음" };
-  if (RUNNING.includes(st.status) && (!has("orch:run") || has("orch:blocked")) && minutesSince(st.updatedAt, nowMs) <= TIMERS.labelRepairMaxMin) return { act: "labels", add: ["orch:run"], remove: ["orch:blocked"], why: "도는 중인데 라벨이 안 맞음" };
+  if (RUNNING.includes(st.status) && (!has("orch:run") || has("orch:blocked"))) return { act: "labels", add: ["orch:run"], remove: ["orch:blocked"], why: "도는 중인데 라벨이 안 맞음" };
   return null;
 }
 

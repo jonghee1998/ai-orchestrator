@@ -559,6 +559,8 @@ test("2.212.0 [경계·빈 값·경로] labelRepair: 상태와 라벨이 10분�
   assert.equal(fix("done", ["orch:run", "orch:done"]).act, "finish");
   assert.equal(fix("implementing", ["orch:run"]), null); assert.deepEqual(fix("cancelled", ["orch:run"]).remove, ["orch:run"]); assert.deepEqual(fix("cancelled", ["[x]", "orch:cancel", "orch:run", "orch:wait"]).remove, ["orch:cancel", "orch:run", "orch:wait"], "떼다 끊긴 취소"); assert.equal(fix("cancelled", ["orch:go", "orch:run"]), null, "다시 시작하려는 계획"); assert.equal(fix("cancelled", []), null); assert.equal(fix("reviewing", [], { saved: ago(TIMERS.labelRepairMaxMin + 1) }), null, "하루 넘게 라벨 없이 둔 run"); assert.equal(fix("reviewing", [], { saved: "어제" }), null); assert.equal(fix("done", ["orch:done"]), null, "다시 연 계획");
   for (const l of ["orch:go", "orch:wait", "orch:cancel"]) assert.equal(fix("blocked", [l]), null, l);
+  const closed = { state: "closed" }; assert.equal(fix("done", ["orch:run", "orch:done"], closed).act, "finish", "닫은 뒤 못 뗀 것"); assert.deepEqual(fix("cancelled", ["orch:run"], closed).remove, ["orch:run"]);
+  for (const [st, names] of [["done", ["orch:done"]], ["implementing", []], ["blocked", ["orch:run"]], ["implementing", ["orch:run", "orch:blocked"]]]) assert.equal(fix(st, names, closed), null, `닫힌 ${st}`);
   for (const updated_at of [ago(TIMERS.labelRepairMin - 1), "", null, "어제", "2999-01-01T00:00:00Z"]) assert.equal(fix("blocked", ["orch:run"], { updated_at }), null, String(updated_at));
   assert.equal(fix("blocked", [], { user: { login: "x" } }), null, "남의 글"); assert.equal(fix("blocked", [], { state: "closed" }), null); assert.equal(fix("blocked", [], { pull_request: {} }), null);
   assert.equal(fix("blocked", [], { body: "상태 없음" }), null); assert.equal(fix("blocked", [], { number: 8 }), null, "다른 계획 본문을 복사한 글"); assert.equal(labelRepair(null, "o"), null); assert.equal(labelRepair(marked("blocked", []), ""), null);
@@ -585,6 +587,6 @@ test("2.207.0 [경계·빈 값] alertSettled: 마지막 반복 시각이 없거�
 });
 
 test("2.212.0 [경계] 맡긴 시각이 없거나 깨졌거나 먼 앞날이면 다시 맡기지 않음(R7), 모르는 시각은 R8만", () => {
-  for (const requestedAt of [undefined, "", "어제", "+275760-09-13T00:00:00.000Z"]) assert.ok(!needs({ status: "fixing", requestedAt }, NOW).includes("workEnded"), String(requestedAt));
-  assert.ok(needs({ status: "fixing", requestedAt: "0001-01-01T00:00:00Z" }, NOW).includes("workEnded"), "아주 옛 시각은 읽을 수 있음");
+  for (const requestedAt of [undefined, "", "어제", "+275760-09-13T00:00:00.000Z", "-271821-04-20T00:00:00.000Z"]) assert.ok(!needs({ status: "fixing", requestedAt }, NOW).includes("workEnded"), String(requestedAt));
+  assert.ok(needs({ status: "fixing", requestedAt: "0001-01-01T00:00:00Z" }, NOW).includes("workEnded"), "아주 옛 시각은 읽을 수 있어 실행이 있는지 셈");
 });
