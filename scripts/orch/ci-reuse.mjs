@@ -13,7 +13,7 @@
 //  3) 최종 PR 검사의 tests-needed가 이벤트(GITHUB_EVENT_PATH)의 PR 본문에서 표식을 읽고, 머리 커밋·지금 검사하는 tree가 같으면
 //     전체 테스트를 건너뛴다(full=false — 타입 검사·가벼운 테스트·빌드는 그대로). 하나라도 다르면 예전처럼.
 // 같은 코드에 같은 전체 테스트를 이미 통과했을 때만이라 검사하는 내용은 그대로다(사용자 12-22 "1번부터": 최종 PR 검사 재사용).
-// 2.228.0: 화면 검사(screens-needed)도 같은 방식 — 알림 orch-screens-needed, 표식 `<!-- orch-ci-reuse-screens:v1 {head, tree, pr} -->`.
+// 2.229.0: 화면 검사(screens-needed)도 같은 방식 — 알림 orch-screens-needed, 표식 `<!-- orch-ci-reuse-screens:v1 {head, tree, pr} -->`.
 // ai-teaching 최종 PR은 마지막 스텝과 같은 코드인데 화면 검사 5분 남짓을 다시 돌았다(#336·#329, 둘 다 6.0분). 화면 파일이 바뀐 최종 PR에는
 // 표식을 넣지 않는다 — 사용자에게 보여 줄 사진을 그 검사가 찍는다.
 // 의존 없음 외 markers.mjs만 — tests-needed(프로젝트 CI)와 main(엔진)이 같이 쓴다.
@@ -23,7 +23,7 @@ import { writeMarker, readMarker } from "./markers.mjs";
 
 export const NOTICE_TITLE = "orch-tests-needed";
 export const MARKER_KIND = "ci-reuse";
-/** 재사용하는 검사 두 가지(2.228.0): 알림 제목·PR 본문 표식 이름·글에 쓰는 이름. full은 '그 검사를 실제로 다 돌았나'. */
+/** 재사용하는 검사 두 가지(2.229.0): 알림 제목·PR 본문 표식 이름·글에 쓰는 이름. full은 '그 검사를 실제로 다 돌았나'. */
 export const TESTS_REUSE = { title: NOTICE_TITLE, kind: MARKER_KIND, what: "전체 테스트", light: "스텝 검사는 가벼운 검사만 돎" };
 export const SCREENS_REUSE = { title: "orch-screens-needed", kind: "ci-reuse-screens", what: "화면 검사", light: "스텝 PR은 화면 검사를 돌지 않음" };
 const SHA_RE = /^[0-9a-f]{40}$/;
@@ -61,7 +61,7 @@ export function stepCoversFinal({ notice, conclusion, finalTree }, r = TESTS_REU
 }
 
 /**
- * 2.228.0: 화면 검사는 크기마다 나눈 잡이 저마다 알림을 남긴다. 하나라도 빠지거나 다르면 안 되므로 알림을 남긴 검사가 모두 조건에 맞아야 한다.
+ * 2.229.0: 화면 검사는 크기마다 나눈 잡이 저마다 알림을 남긴다. 하나라도 빠지거나 다르면 안 되므로 알림을 남긴 검사가 모두 조건에 맞아야 한다.
  * checks: [{ conclusion, notice }] (notice null = 이 검사는 화면 검사가 아님) → { ok, why }
  */
 export function screensCoverFinal({ checks, finalTree }) {
@@ -102,7 +102,7 @@ export function reuseFromEvent({ event, tree, repo, owner }, r = TESTS_REUSE) {
   return { ok: true, why: `같은 코드(tree ${tree.slice(0, 7)})를 스텝 PR #${m.pr}이 ${r.what}로 이미 통과`, pr: m.pr };
 }
 
-/** 지금 체크아웃된 코드의 tree sha(PR 검사면 합친 모양). 못 읽으면 null. 판단 도구 둘이 같이 쓴다(2.228.0). */
+/** 지금 체크아웃된 코드의 tree sha(PR 검사면 합친 모양). 못 읽으면 null. 판단 도구 둘이 같이 쓴다(2.229.0). */
 export function checkedTree() {
   try { return execFileSync("git", ["rev-parse", "HEAD^{tree}"], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }).trim() || null; } catch { return null; }
 }

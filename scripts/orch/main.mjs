@@ -1576,7 +1576,7 @@ async function openFinal(run) {
   // 2.141.0 화면 시안 먼저: 화면 파일이 바뀌면 사용자가 사파리 사진을 보고 orch:screen-ok를 붙여야 반영(evaluateFinal).
   const impact = await readMainImpactMap(), hasScreens = await hasScreensOnMain();
   const screenGate = screenGateFiles(C.changedPaths(files), impact, hasScreens).length > 0 || null;
-  // 2.228.0: 화면 파일이 하나도 안 바뀐 것이 확실할 때만 화면 검사를 재사용한다(비교 API는 파일 300개까지만 줌, 화면 경로를 못 읽었으면 모름).
+  // 2.229.0: 화면 파일이 하나도 안 바뀐 것이 확실할 때만 화면 검사를 재사용한다(비교 API는 파일 300개까지만 줌, 화면 경로를 못 읽었으면 모름).
   const noScreens = hasScreens === true && !!impact?.uiPaths?.length && !screenGate && files.length > 0 && files.length < 300;
   // Auto mode (ORCH_AUTO): the owner delegated final approval, so every final PR merges itself after CI.
   const auto = SW().auto;
@@ -1631,7 +1631,7 @@ async function openFinal(run) {
 
 /**
  * 2.162.0: 최종 PR 머리 커밋(main...통합 갈래의 끝)이 통과한 스텝 PR의 합치기 커밋이면, 그 스텝 PR 검사의 판단 알림(orch-tests-needed)을
- * 읽어 전체 테스트를 같은 tree로 통과했는지 본다 → { marker, why }. screens(2.228.0): 화면 파일이 안 바뀐 최종 PR이면 화면 검사도 같은 방식으로. 하나라도 모르면 marker "" (최종 PR 검사가 예전처럼 다 돎).
+ * 읽어 전체 테스트를 같은 tree로 통과했는지 본다 → { marker, why }. screens(2.229.0): 화면 파일이 안 바뀐 최종 PR이면 화면 검사도 같은 방식으로. 하나라도 모르면 marker "" (최종 PR 검사가 예전처럼 다 돎).
  */
 async function finalCiReuse(run, cmp, { screens = false } = {}) {
   const head = cmp?.commits?.at(-1)?.sha;

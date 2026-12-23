@@ -132,8 +132,8 @@ test("2.162.0 [경계] 통과 기록의 PR 번호: 아주 큰 값(1e308·MAX_VAL
   assert.deepEqual(passedPrNumbers("12"), []);
 });
 
-// 2.228.0: 화면 검사도 같은 방식으로
-test("2.228.0 [겹침] 전체 테스트와 화면 검사의 알림·표식은 서로 섞이지 않는다", () => {
+// 2.229.0: 화면 검사도 같은 방식으로
+test("2.229.0 [겹침] 전체 테스트와 화면 검사의 알림·표식은 서로 섞이지 않는다", () => {
   const both = [{ title: NOTICE_TITLE, message: msgOf(noticeLine({ full: false, tree: T })) }, { title: "orch-screens-needed", message: JSON.stringify({ v: 1, full: true, tree: T2 }) }];
   assert.deepEqual([noticeFrom(both), noticeFrom(both, SCREENS_REUSE)], [{ full: false, tree: T }, { full: true, tree: T2 }]);
   assert.equal(noticeLine({ full: true, tree: T }, SCREENS_REUSE), `::notice title=orch-screens-needed::{"v":1,"full":true,"tree":"${T}"}`);
@@ -144,7 +144,7 @@ test("2.228.0 [겹침] 전체 테스트와 화면 검사의 알림·표식은 �
   assert.deepEqual([reuseFromEvent(ev(`${only}\n${shots}`)).pr, reuseFromEvent(ev(`${only}\n${shots}`), SCREENS_REUSE).pr], [3, 4]);
 });
 
-test("2.228.0 [경계] 나눠 도는 화면 검사는 모든 잡이 같은 코드로 통과해야 재사용", () => {
+test("2.229.0 [경계] 나눠 도는 화면 검사는 모든 잡이 같은 코드로 통과해야 재사용", () => {
   const ok = { conclusion: "success", notice: { full: true, tree: T } };
   const v = (...checks) => screensCoverFinal({ checks, finalTree: T });
   assert.equal(v(ok, { conclusion: "failure", notice: null }, ok).ok, true, "화면 검사가 아닌 잡은 보지 않음");
@@ -156,7 +156,7 @@ test("2.228.0 [경계] 나눠 도는 화면 검사는 모든 잡이 같은 코�
 });
 
 const SCREENS_CLI = fileURLToPath(new URL("./screens-needed.mjs", import.meta.url));
-test("2.228.0 [경로] screens-needed: 같은 코드의 화면 검사 표식이면 건너뜀, 전체 테스트 표식뿐이거나 코드가 다르거나 이벤트를 못 읽으면 그대로 돎", () => {
+test("2.229.0 [경로] screens-needed: 같은 코드의 화면 검사 표식이면 건너뜀, 전체 테스트 표식뿐이거나 코드가 다르거나 이벤트를 못 읽으면 그대로 돎", () => {
   const { d, g } = repo();
   const head = g("rev-parse", "HEAD"), tree = g("rev-parse", "HEAD^{tree}");
   const go = (body, raw) => {

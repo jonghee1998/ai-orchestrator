@@ -5195,7 +5195,7 @@ test("2.162.0 [경로] 최종 PR 본문: 마지막 스텝 PR 검사가 같은 tr
   }
 });
 
-test("2.228.0 [경로] 최종 PR 본문: 화면 파일이 안 바뀐 계획만 화면 검사 재사용 표식, 화면이 바뀌었거나 모르면 사진을 찍게 표식 없음", async () => {
+test("2.229.0 [경로] 최종 PR 본문: 화면 파일이 안 바뀐 계획만 화면 검사 재사용 표식, 화면이 바뀌었거나 모르면 사진을 찍게 표식 없음", async () => {
   const saved = [process.env.ORCH_READ_WAIT_MS, db.impactMap, db.screensRun, db.compareFiles];
   process.env.ORCH_READ_WAIT_MS = "0";
   const TREE = "e".repeat(40), RUN = { full: true, tree: TREE };
