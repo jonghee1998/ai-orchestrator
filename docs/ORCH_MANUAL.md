@@ -234,13 +234,13 @@ GitHub 저장소 **Settings → Secrets and variables → Actions → Variables*
 
 **목표를 바꾸는 계획 수정(엔진 2.88.0)**: 감사가 '목표 자체가 틀림'을 지적하면 PM 자동 수정이 목표를 고쳐야 하는데, 전에는 목표가 한 글자라도 바뀌면 무조건 거절해 계획이 멈췄습니다(위 #183·#508). 이제 마지막 감사 라운드가 아니면 목표를 바꿔도 받고, 수정 노트에 '목표 바꿈: 전 → 후, 이유'를 남깁니다. 다음 라운드 감사가 바뀐 목표를 다시 봅니다. 마지막 라운드는 다시 감사하지 않고 바로 시작하므로 목표 바꿈을 여전히 거절합니다(`plan-revise.checkRevised`의 `final`, 테스트: `plan-revise.test.mjs`).
 
-**고친 자리만 쓰기와 한 번 더(엔진 2.201.0)**: PM 자동 수정은 보통 `.orch/PLAN_EDITS.json`에 고친 자리만 적고, 엔진이 지금 계획에 적용한다(`plan-revise.applyEdits`).
+**고친 자리만 쓰기와 한 번 더(엔진 2.203.0)**: PM 자동 수정은 보통 `.orch/PLAN_EDITS.json`에 고친 자리만 적고, 엔진이 지금 계획에 적용한다(`plan-revise.applyEdits`).
 
 - 하나라도 못 찾으면 아무것도 바꾸지 않는다. 스텝을 더하거나 나눌 때만 계획 전체(`PLAN_REVISED.json`)를 쓴다.
 - 결과가 없거나 못 읽으면 같은 대화를 이어 한 번 더 쓰게 한다(`plan-revise.mjs check`). 사용량 한도로 끝난 것이면 다시 부르지 않는다. 두 번째도 못 쓰면 전처럼 G7이 닫는다.
 - Codex 대체는 쓸 수 있는 결과가 없을 때만 돈다(`plan-revise.mjs usable`). AI가 쓸 수 있는 명령은 그대로다.
 - 계기: 12-23 퀀트 #728(약 2만 자)은 전체를 다시 쓰는 대신 스크립트로 고치려다 막힌 명령만 네 번 부르고 결과 없이 끝났다.
-- 테스트: `plan-revise.test.mjs` '2.201.0'.
+- 테스트: `plan-revise.test.mjs` '2.203.0'.
 
 **이미 된 일은 닫기(엔진 2.95.2)**: PM 자동 수정이 저장소를 읽어 계획의 일이 이미 main에 있거나 열린 PR이 하고 있다고 보면, 목표를 '확인만 하고 닫기'로 바꾸지 않고 `.orch/PLAN_ALREADY_DONE.md`에 근거를 씁니다. 그러면 `plan-revise`가 근거 댓글을 달고 계획 Issue를 시작 없이 닫습니다(not planned). 엔진은 커밋이 없는 스텝을 '변경 사항 없이 끝남'으로 멈춰 사람을 부르므로, 코드 없는 계획은 시작해도 끝날 수 없습니다(12-12 허브 #616). 테스트: `plan-revise.test.mjs` '2.95.2'.
 
@@ -438,7 +438,7 @@ GitHub 저장소 **Settings → Secrets and variables → Actions → Variables*
 - Codex 무소식(엔진 2.119.0): pm-merge가 @codex review를 불렀는데 그 PR에 Codex 글이 하나도 없으면 `TIMERS.pmCodexSilentMin`(10분) 뒤 Claude 대체 검수(`no_sign`). Codex 글이 있던 PR은 `pmCodexWaitMin`(30분) 그대로. 계기: 허브 #711(GitHub 장애로 Codex가 PR 못 봄). 재발 방지: pm-merge.test·reconcile.test '2.119.0'.
 - 스텝 여럿 CI 다시 쓰기(엔진 2.120.0): 스텝 2개 이상이면 최종 PR 맨 끝 커밋을 만든 스텝 PR을 찾아, 그 커밋의 부모가 스텝 head 안에 있고(compare behind 0) 두 tree가 같으면(`core.lastStepSameCode`) 2.115.0과 같은 조건으로 스텝 CI 통과를 최종 PR에 씀. 나란히 돈 스텝은 해당 없음. 재발 방지: core.test·flow.test '2.120.0'.
 - 범위가 달라지는 검사(엔진 2.121.0): 스텝 CI 다시 쓰기에서 화면·브라우저 검사(`core.BASE_SCOPED_CHECK`: screen·e2e·playwright·visual·browser)는 최종 PR에서 끝난 결과를 기다림(main 대상이면 전체를 찍는 저장소가 있음). 스텝 여럿에서 마지막 스텝이 tests-needed로 가벼운 검사였으면(main의 impact-map 기준) 기다림. 재발 방지: core.test·flow.test '2.120.0'.
-- 빠진 문서 검수 전 고치기(엔진 2.201.0): 구현·수정 직후 `case-check.docMisses`가 영향 규칙(`docs/impact-map.json`)을 마지막 반영 검사와 같은 기준으로 본다.
+- 빠진 문서 검수 전 고치기(엔진 2.203.0): 구현·수정 직후 `case-check.docMisses`가 영향 규칙(`docs/impact-map.json`)을 마지막 반영 검사와 같은 기준으로 본다.
   - 이번에 바꾼 파일 때문에 실패할 문서인데 아직 안 끝난 다른 스텝도 맡지 않았으면(`core.laterPaths`), 같은 대화를 이어 그 문서만 고치게 한다(30턴·8분, 전체 테스트는 다시 안 돌림).
   - 경로를 안 적은 스텝이 남았거나 기준을 못 읽으면 말하지 않고, 예전처럼 마지막 PR의 검사가 본다.
   - 계기: 스텝 CI는 경고만 해 마지막 PR에서야 드러났고, 고치고 다시 검수하느라 11분씩 걸렸다(퀀트 #363·#694). 지난 계획 100개·스텝 231개에 대 보니 6번 걸린다.

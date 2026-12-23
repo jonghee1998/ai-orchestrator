@@ -1,6 +1,6 @@
 // Auto mode: PM(Claude) applies the latest plan-audit findings to the plan Issue, without a person.
 //   node plan-revise.mjs prepare  → outputs: skip, reason, prompt   (plan-revise.yml, before Claude)
-//   node plan-revise.mjs check    → outputs: retry, prompt, resume_args   (2.201.0, right after Claude: no usable result → same talk once more)
+//   node plan-revise.mjs check    → outputs: retry, prompt, resume_args   (2.203.0, right after Claude: no usable result → same talk once more)
 //   node plan-revise.mjs usable   → exit 0 when there is a usable result (Codex fallback is skipped)
 //   node plan-revise.mjs publish  → replaces the plan JSON in the Issue body (owner PAT, so the edit opens the
 //                                   next audit round), posts what was done, and on the final round adds orch:go.
@@ -40,7 +40,7 @@ export function decideRevise({ issue, comments, owner, auto }) {
 }
 
 /**
- * 2.201.0: 전에는 언제나 계획 전체를 다시 쓰게 했다. 긴 계획(퀀트 #728, 약 2만 자)에서 AI가 그 대신 스크립트로 고치려다 막힌 명령만 네 번 부르고
+ * 2.203.0: 전에는 언제나 계획 전체를 다시 쓰게 했다. 긴 계획(퀀트 #728, 약 2만 자)에서 AI가 그 대신 스크립트로 고치려다 막힌 명령만 네 번 부르고
  * 결과 없이 끝나 계획이 멈췄다. 고친 자리만 적으면 쓰는 글도 줄고, 안 고친 곳이 바뀌지도 않는다.
  */
 export const EDITS_HELP = [
@@ -249,7 +249,7 @@ function resultNow() {
   try { const k = JSON.parse(read(path.join(env.RUNNER_TEMP ?? ".", PLAN_KEEP))); return resultOf(k.plan, k.final); } catch (e) { return { ok: false, error: `계획 원본을 못 읽음: ${e.message}` }; }
 }
 
-/** 2.201.0: Claude가 끝났는데 결과를 못 읽으면 같은 대화를 이어 한 번 더 쓰게 한다(사용량 한도로 끝난 것이면 다시 불러도 같으므로 안 함). */
+/** 2.203.0: Claude가 끝났는데 결과를 못 읽으면 같은 대화를 이어 한 번 더 쓰게 한다(사용량 한도로 끝난 것이면 다시 불러도 같으므로 안 함). */
 async function check() {
   const r = resultNow(), raw = read(path.join(env.RUNNER_TEMP ?? ".", "claude-execution-output.json"));
   let args = "";

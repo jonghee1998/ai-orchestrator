@@ -245,7 +245,7 @@ export function pathsOverlap(a, b) {
 }
 
 export const LATER_PATHS_FILE = "orch-later-paths.json";
-/** 2.201.0: 이 스텝 말고 아직 통과하지 않은 스텝들의 경로. 경로를 안 적은 스텝이 있으면 null(모름). */
+/** 2.203.0: 이 스텝 말고 아직 통과하지 않은 스텝들의 경로. 경로를 안 적은 스텝이 있으면 null(모름). */
 export function laterPaths(plan, stepId, passed = {}) {
   const left = (plan?.steps ?? []).filter((s) => s.id !== Number(stepId) && !passed?.[s.id]);
   return left.some((s) => !s.paths?.length) ? null : left.flatMap((s) => s.paths);

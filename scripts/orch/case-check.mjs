@@ -634,7 +634,7 @@ export function wordingMisses(startSha, changed = []) {
 
 export const DOC_MISS = "문서 맞춤";
 /**
- * 2.201.0: 이대로면 마지막 반영 검사(doc-sync)가 실패할 빠진 문서. 남은 스텝 경로(main.mjs prepare가 남김)를 모르거나 못 읽으면 [](예전처럼 마지막 PR에서 봄).
+ * 2.203.0: 이대로면 마지막 반영 검사(doc-sync)가 실패할 빠진 문서. 남은 스텝 경로(main.mjs prepare가 남김)를 모르거나 못 읽으면 [](예전처럼 마지막 PR에서 봄).
  */
 export function docMisses(startSha, mine = [], dir = process.env.RUNNER_TEMP ?? ".") {
   try {
@@ -648,7 +648,7 @@ export function docMisses(startSha, mine = [], dir = process.env.RUNNER_TEMP ?? 
 }
 /** 빠진 문서만 고치면 될 때의 이어 갈 지시. */
 export const docsPrompt = (misses) => [
-  "# 빠진 문서 채우기 (엔진 2.201.0 — 검수에 넘기기 전)",
+  "# 빠진 문서 채우기 (엔진 2.203.0 — 검수에 넘기기 전)",
   "",
   "방금 끝낸 일을 엔진이 확인했더니 코드와 같이 고쳐야 할 문서가 빠졌습니다. 남은 스텝도 맡지 않아, 이대로면 마지막 반영 검사가 실패합니다.",
   "",
@@ -725,7 +725,7 @@ if (import.meta.url === pathToFileURL(process.argv[1] ?? "").href) {
     // 2.122.0: 화면 파일인데 impeccable 안 씀 등 다른 도구 규칙도 검수 전에 고치게(고치기 회차 포함 — 회차마다 같은 규칙).
     const misses = [...ruleMisses(execPath, startSha, changedNow), ...wordingMisses(startSha, changedNow)];   // 2.142.0 문구 규칙
     for (const m of misses) console.log(`도구 규칙 위반 — 검수 전에 고치게 함: ${m}`);
-    const docs = mockup ? [] : docMisses(startSha, changedNow);   // 2.201.0 빠진 문서
+    const docs = mockup ? [] : docMisses(startSha, changedNow);   // 2.203.0 빠진 문서
     for (const m of docs) console.log(`${m} — 검수 전에 고치게 함`);
     const docsOnly = docs.length && !retry && !verifyMissing && !misses.length;
     misses.push(...docs);

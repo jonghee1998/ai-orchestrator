@@ -133,14 +133,14 @@ test("2.95.2 alreadyDoneComment: 근거가 있으면 닫는 댓글(라운드 표
 
 test("2.95.2 engine-plan-revise.yml: Claude가 '이미 됨'을 쓰면 Codex 대체가 다시 계획을 쓰지 않는다", async () => {
   const y = fs.readFileSync(new URL("../../.github/workflows/engine-plan-revise.yml", import.meta.url), "utf8");
-  assert.match(y, /if node "\$RUNNER_TEMP\/orch\/plan-revise\.mjs" usable; then exit 0; fi/);   // 2.201.0: 파일이 있기만 한 것이 아니라 쓸 수 있을 때만
+  assert.match(y, /if node "\$RUNNER_TEMP\/orch\/plan-revise\.mjs" usable; then exit 0; fi/);   // 2.203.0: 파일이 있기만 한 것이 아니라 쓸 수 있을 때만
 });
 
-// 2.201.0 — 퀀트 #728(12-23): 약 2만 자 계획을 통째로 다시 쓰는 대신 스크립트로 고치려다 막힌 명령만 네 번 부르고 결과 없이 끝나 계획이 멈췄다.
+// 2.203.0 — 퀀트 #728(12-23): 약 2만 자 계획을 통째로 다시 쓰는 대신 스크립트로 고치려다 막힌 명령만 네 번 부르고 결과 없이 끝나 계획이 멈췄다.
 const BIG = { goal: "목표", context: "바탕", max_retries: 2, steps: [
   { id: 1, title: "A", task: "가를 고친다.\n(1) 90%를 본다. $& 그대로", done_when: ["첫 줄", "둘째 줄: 90% 통과"], paths: ["a.py"], needs: [] },
   { id: 2, title: "B", task: "나를 고친다.", done_when: ["첫 줄"], paths: ["b.py"], needs: [] }] };
-test("2.201.0 [경계·순서] applyEdits: 글 바꾸기·더하기·빼기·정하기가 차례로 적용되고, 안 적은 곳과 원래 계획은 그대로", () => {
+test("2.203.0 [경계·순서] applyEdits: 글 바꾸기·더하기·빼기·정하기가 차례로 적용되고, 안 적은 곳과 원래 계획은 그대로", () => {
   const before = JSON.stringify(BIG);
   const r = applyEdits(BIG, [
     { step: 1, field: "task", find: "(1) 90%를 본다.", replace: "(1) 95%를 본다. $& $1" },
@@ -157,7 +157,7 @@ test("2.201.0 [경계·순서] applyEdits: 글 바꾸기·더하기·빼기·정
   assert.equal(JSON.stringify(BIG), before);
 });
 
-test("2.201.0 [실패·없음] applyEdits: 하나라도 못 하면 아무것도 안 바꾸고 못 한 것을 모두 알림(없는 스텝·항목, 없거나 여러 번 나오는 글, 겹친 지시, 이상한 모양)", () => {
+test("2.203.0 [실패·없음] applyEdits: 하나라도 못 하면 아무것도 안 바꾸고 못 한 것을 모두 알림(없는 스텝·항목, 없거나 여러 번 나오는 글, 겹친 지시, 이상한 모양)", () => {
   const bad = (e, re) => { const r = applyEdits(BIG, [{ step: 1, field: "title", set: "바뀜" }, e]); assert.equal(r.ok, false, JSON.stringify(e)); assert.match(r.error, re); assert.equal(r.plan, undefined); };
   bad({ step: 9, field: "task", add: "x" }, /2번째: Step 9이 없음/);
   bad({ step: 1, field: "id", set: 3 }, /고칠 수 없는 항목 "id"/);
@@ -178,7 +178,7 @@ test("2.201.0 [실패·없음] applyEdits: 하나라도 못 하면 아무것도 
   for (const v of [null, undefined, {}, "x"]) assert.equal(applyEdits(BIG, v).ok, false);
 });
 
-test("2.201.0 [빈 값·순서] readRevision: 고친 자리 목록이 먼저, 못 쓰면 계획 전체, 둘 다 못 쓰면 이유를 모두, 빈 목록은 노트가 있을 때만", () => {
+test("2.203.0 [빈 값·순서] readRevision: 고친 자리 목록이 먼저, 못 쓰면 계획 전체, 둘 다 못 쓰면 이유를 모두, 빈 목록은 노트가 있을 때만", () => {
   const e = JSON.stringify([{ step: 2, field: "title", set: "B2" }]), full = JSON.stringify({ ...BIG, context: "전체" });
   const read = (o) => readRevision({ plan: BIG, final: false, ...o });
   assert.equal(read({ edits: "```json\n" + e + "\n```", full }).plan.steps[1].title, "B2");
@@ -191,7 +191,7 @@ test("2.201.0 [빈 값·순서] readRevision: 고친 자리 목록이 먼저, �
   assert.equal(read({ edits: JSON.stringify([{ step: 1, field: "done_when", set: [] }]) }).ok, false, "고친 뒤에도 계획 형식을 봄");
 });
 
-test("2.201.0 [경로·실패] check·usable 실제 실행: 결과가 없으면 같은 대화에 한 번 더, 있거나 이미 된 일이거나 한도면 다시 안 부름", () => {
+test("2.203.0 [경로·실패] check·usable 실제 실행: 결과가 없으면 같은 대화에 한 번 더, 있거나 이미 된 일이거나 한도면 다시 안 부름", () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "rev-")), tmp = path.join(dir, "tmp"), out = path.join(dir, "out");
   const id = "0f0e0d0c-1111-4222-8333-444455556666", script = fileURLToPath(new URL("./plan-revise.mjs", import.meta.url));
   const run = (cmd) => { fs.writeFileSync(out, ""); const r = spawnSync(process.execPath, [script, cmd], { cwd: dir, encoding: "utf8", env: { ...process.env, RUNNER_TEMP: tmp, GITHUB_OUTPUT: out, BOT_PAT: "" } }); return { code: r.status, out: fs.readFileSync(out, "utf8"), log: r.stdout + r.stderr }; };
@@ -216,7 +216,7 @@ test("2.201.0 [경로·실패] check·usable 실제 실행: 결과가 없으면 
   } finally { fs.rmSync(dir, { recursive: true, force: true }); }
 });
 
-test("2.201.0 [되풀이] 지시와 워크플로: 고친 자리만 쓰는 길을 먼저 알리고 스크립트가 막혔다고 적음, 다시 부르기는 한 번뿐이고 명령 허용은 그대로", () => {
+test("2.203.0 [되풀이] 지시와 워크플로: 고친 자리만 쓰는 길을 먼저 알리고 스크립트가 막혔다고 적음, 다시 부르기는 한 번뿐이고 명령 허용은 그대로", () => {
   const p = revisePrompt({ plan: BIG, review: { round: 1, findings: [] }, final: false });
   assert.match(p, /PLAN_EDITS\.json/); assert.match(p, /스크립트를 돌리는 것\(python3·node·cat >\)은 막혀/);
   assert.match(retryPrompt("이유"), /이유[\s\S]*PLAN_EDITS\.json/);

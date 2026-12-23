@@ -803,8 +803,8 @@ test("2.135.0: 구현 지시는 '세는 법이지 합류 규칙이 아님'을 �
   assert.ok(!CC.SHAPE_RULES.record.hint2.includes("진행 중인 쓰기도 아니다"));
 });
 
-// 2.201.0 — 스텝 CI는 빠진 문서를 경고만 해 마지막 PR에서야 드러났다(퀀트 #363·#694, 매번 약 11분). 구현 직후에 같은 규칙으로 본다.
-test("2.201.0 [경로·순서·없음] 빠진 문서: 남은 스텝이 맡지 않았을 때만 구현 직후에 고치게 하고, 앞 스텝이 이미 고쳤거나 모르면 조용", () => {
+// 2.203.0 — 스텝 CI는 빠진 문서를 경고만 해 마지막 PR에서야 드러났다(퀀트 #363·#694, 매번 약 11분). 구현 직후에 같은 규칙으로 본다.
+test("2.203.0 [경로·순서·없음] 빠진 문서: 남은 스텝이 맡지 않았을 때만 구현 직후에 고치게 하고, 앞 스텝이 이미 고쳤거나 모르면 조용", () => {
   const d = fs.mkdtempSync(path.join(os.tmpdir(), "docs-")), g = (...a) => execFileSync("git", a, { cwd: d, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }).trim();
   const w = (f, t) => { fs.mkdirSync(path.dirname(path.join(d, f)), { recursive: true }); fs.writeFileSync(path.join(d, f), t); };
   const save = (m) => { g("add", "-A"); g("commit", "-qm", m); return g("rev-parse", "HEAD"); };
@@ -832,7 +832,7 @@ test("2.201.0 [경로·순서·없음] 빠진 문서: 남은 스텝이 맡지 �
     assert.match(run(d, sha), /retry<<\S+\nfalse/, "기준 갈래를 못 읽으면 막지 않음");
   } finally { fs.rmSync(d, { recursive: true, force: true }); }
 });
-test("2.201.0 [빈 값·겹침] laterPaths: 이 스텝과 통과한 스텝은 빼고, 같이 도는 스텝은 넣고, 경로를 안 적은 스텝이 있으면 모름", async () => {
+test("2.203.0 [빈 값·겹침] laterPaths: 이 스텝과 통과한 스텝은 빼고, 같이 도는 스텝은 넣고, 경로를 안 적은 스텝이 있으면 모름", async () => {
   const { laterPaths } = await import("./core.mjs");
   const plan = { steps: [{ id: 1, paths: ["a/"] }, { id: 2, paths: ["b/", "docs/x.md"] }, { id: 3, paths: ["c/"] }] };
   assert.deepEqual(laterPaths(plan, 1, { 3: 30 }), ["b/", "docs/x.md"]);

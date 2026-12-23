@@ -116,14 +116,14 @@ jobs:
           path: ${{ runner.temp }}/orch-tokens.json
           retention-days: 30
           if-no-files-found: ignore
-      # ---- 2.201.0: 끝났는데 결과가 없거나 못 읽으면(긴 계획을 스크립트로 고치려다 막힌 명령만 부르고 끝난 퀀트 #728) 같은 대화를 이어 한 번 더.
-      # 전에는 그대로 멈춰 20분 뒤 계획이 닫히고 처음부터 다시 썼다. 재발 방지: plan-revise.test '2.201.0'.
-      - name: Check the result (2.201.0)
+      # ---- 2.203.0: 끝났는데 결과가 없거나 못 읽으면(긴 계획을 스크립트로 고치려다 막힌 명령만 부르고 끝난 퀀트 #728) 같은 대화를 이어 한 번 더.
+      # 전에는 그대로 멈춰 20분 뒤 계획이 닫히고 처음부터 다시 썼다. 재발 방지: plan-revise.test '2.203.0'.
+      - name: Check the result (2.203.0)
         id: check
         if: steps.prep.outputs.skip == 'false' && steps.prep.outputs.claude != 'false'
         continue-on-error: true
         run: node "$RUNNER_TEMP/orch/plan-revise.mjs" check
-      - name: Claude writes the result again (결과 다시 쓰기, 2.201.0)
+      - name: Claude writes the result again (결과 다시 쓰기, 2.203.0)
         if: steps.check.outputs.retry == 'true'
         continue-on-error: true
         timeout-minutes: 8
