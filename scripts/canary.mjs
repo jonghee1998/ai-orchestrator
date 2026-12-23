@@ -555,7 +555,7 @@ async function main() {
     ? { sha: process.env.CANARY_PR_SHA, pr: Number(process.env.CANARY_PR) } : null;
   await follow(candidate, until);
 }
-/** 2.233.0: 취소한 채 열려 있는 옛 카나리 계획을 닫는다(중단되면 orch:cancel만 붙여, 12-24에 셋이 열린 채 남아 순찰·점검이 매번 다시 봤다). */
+/** 2.234.0: 취소한 채 열려 있는 옛 카나리 계획을 닫는다(중단되면 orch:cancel만 붙여, 12-24에 셋이 열린 채 남아 순찰·점검이 매번 다시 봤다). */
 export async function closeOldTrials(box) {
   for (const i of await box.get("/issues?state=open&sort=created&direction=desc&per_page=50"))
     if (!i.pull_request && i.title?.startsWith("[plan] 엔진 카나리 ") && isCancelled(i)) await box.patch(`/issues/${i.number}`, { state: "closed", state_reason: "not_planned" });
@@ -568,7 +568,7 @@ export async function follow(candidate, until, { tickFn = tick, now = Date.now, 
     let wait;
     try { wait = followNext(await tickFn(candidate, { woke }), now(), until); }
     catch (e) {
-      // 2.233.0: GitHub 시간당 한도(12-24 03:50, 03:58)는 고장이 아니다 — 이번에 볼 수 있는 시간 안에 풀리면 기다리고, 아니면 조용히 끝낸다(20분마다 다시 봄).
+      // 2.234.0: GitHub 시간당 한도(12-24 03:50, 03:58)는 고장이 아니다 — 이번에 볼 수 있는 시간 안에 풀리면 기다리고, 아니면 조용히 끝낸다(20분마다 다시 봄).
       // 전에는 실패로 끝나 PR 네 번에 빨간 표시가 붙고, 돌던 시험 지켜보기도 끊겼다.
       if (!e?.rateLimited) throw e;
       wait = (e.retryAfterMs ?? 60_000) + 1000;

@@ -1677,7 +1677,7 @@ test("2.211.0 [되풀이·실패·경계] 시작한 시험이 15분을 넘기면
   assert.match(fs.readFileSync(new URL("../.github/workflows/orchestrator.yml", import.meta.url), "utf8"), /repository_dispatch:\s*\n\s*types: \[orch-patrol\]/);
 });
 
-test("2.233.0 [실패·경계] GitHub 시간당 한도: 지켜보는 시간 안에 풀리면 기다렸다 이어 보고, 딱 끝 시각이거나 더 늦으면 조용히 끝내고, 다른 오류는 전처럼 실패", async () => {
+test("2.234.0 [실패·경계] GitHub 시간당 한도: 지켜보는 시간 안에 풀리면 기다렸다 이어 보고, 딱 끝 시각이거나 더 늦으면 조용히 끝내고, 다른 오류는 전처럼 실패", async () => {
   const run = async (retryAfterMs, until, err = { rateLimited: true }) => {
     let clock = 0, n = 0; const waits = [];
     await follow(null, until, { now: () => clock, sleep: async (ms) => { waits.push(ms); clock += ms; }, tickFn: async () => { if (n++ === 0) throw Object.assign(new Error("403"), err, { retryAfterMs }); return "idle"; } });
@@ -1688,7 +1688,7 @@ test("2.233.0 [실패·경계] GitHub 시간당 한도: 지켜보는 시간 안�
   await assert.rejects(run(5000, 100_000, { status: 500 }), /403/);
 });
 
-test("2.233.0 [되풀이] 새 시험을 열기 전에 취소한 채 열려 있는 옛 카나리 계획만 닫음", async () => {
+test("2.234.0 [되풀이] 새 시험을 열기 전에 취소한 채 열려 있는 옛 카나리 계획만 닫음", async () => {
   const st = (status) => stateMarker({ v: 1, status }), list = [
     { number: 1, title: "[plan] 엔진 카나리 aaaaaaa", labels: [], body: st("cancelled") }, { number: 2, title: "[plan] 엔진 카나리 bbbbbbb", labels: [{ name: "orch:run" }], body: st("implementing") },
     { number: 3, title: "[plan] 다른 계획", labels: [], body: st("cancelled") }, { number: 4, title: "[plan] 엔진 카나리 ccccccc", labels: [{ name: "orch:go" }], body: st("cancelled") }, { number: 5, title: "[plan] 엔진 카나리 ddddddd", labels: [{ name: "orch:go" }], body: "" }];
