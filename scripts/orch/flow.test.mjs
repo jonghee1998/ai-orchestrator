@@ -6678,3 +6678,147 @@ test("2.190.0 [경로] prepare: 취소 뒤 다시 시작한 계획은 같은 갈
   assert.ok(!out.prompt.includes("옛 계획의 지적"));
   assert.ok(!out.prompt.includes("앞 시도에서 받은 검수 지적"));
 });
+
+// 2.191.0 [시간] 한 저장소에서도 바꾸는 경로가 겹치지 않는 계획은 같이 진행(퀀트 #634·#693 22~33분 기다림)
+const pathPlan = (paths, extra = {}) => plan(paths.length, extra).replace(/"done_when":\["npm test 통과"\]\}/g, (m, off, str) => m).replace(/\{"id":(\d+),/g, (m, id) => `{"id":${id},"paths":${JSON.stringify(paths[Number(id) - 1])},`);
+const goIssue = (i) => fire("issues", { action: "labeled", label: { name: "orch:go" }, sender: { login: "o" }, issue: i });
+
+test("2.191.0 [시간] 자동 모드: 진행 중인 계획과 경로가 안 겹치는 계획은 기다리지 않고 함께 시작", async () => {
+  await withSwitches({ ORCH_AUTO: "on" }, async () => {
+    closeOthers();
+    const a = db.newIssue(pathPlan([["src/a"], ["src/a/b.mjs"]]));
+    await goIssue(a);
+    assert.equal(state(a.number).status, "implementing");
+    const b = db.newIssue(pathPlan([["src/b"]]));
+    await goIssue(b);
+    assert.equal(state(b.number)?.status, "implementing", "경로가 안 겹치면 바로 시작");
+    assert.ok(!labels(b.number).includes("orch:wait"));
+    assert.ok(db.comments[b.number].some((c) => new RegExp(`#${a.number}과 바꾸는 경로가 겹치지 않아`).test(c.body)));
+  });
+});
+
+test("2.191.0 [겹침] 자동 모드: 경로가 겹치거나(폴더 안 파일) 경로 없는 스텝이 있으면 예전처럼 기다림", async () => {
+  await withSwitches({ ORCH_AUTO: "on" }, async () => {
+    closeOthers();
+    const a = db.newIssue(pathPlan([["src/a"]]));
+    await goIssue(a);
+    const b = db.newIssue(pathPlan([["src/a/x.mjs"]]));            // a의 폴더 안
+    await goIssue(b);
+    assert.equal(state(b.number), null);
+    assert.deepEqual(labels(b.number), ["orch:wait"]);
+    const c = db.newIssue(plan(1));                                 // 경로 없음
+    await goIssue(c);
+    assert.equal(state(c.number), null);
+    assert.deepEqual(labels(c.number), ["orch:wait"]);
+  });
+});
+
+test("2.191.0 [경계] 자동 모드: 동시 실행 상한(기본 2)을 넘으면 경로가 안 겹쳐도 기다리고, ORCH_PARALLEL=1이면 예전처럼 하나씩", async () => {
+  await withSwitches({ ORCH_AUTO: "on" }, async () => {
+    closeOthers();
+    const a = db.newIssue(pathPlan([["src/a"]]));
+    await goIssue(a);
+    const b = db.newIssue(pathPlan([["src/b"]]));
+    await goIssue(b);
+    assert.equal(state(b.number)?.status, "implementing");
+    const c = db.newIssue(pathPlan([["src/c"]]));
+    await goIssue(c);
+    assert.equal(state(c.number), null, "셋째는 상한(2)에 걸려 기다림");
+    assert.deepEqual(labels(c.number), ["orch:wait"]);
+  });
+  await withSwitches({ ORCH_AUTO: "on", ORCH_PARALLEL: "1" }, async () => {
+    closeOthers();
+    const a = db.newIssue(pathPlan([["src/a"]]));
+    await goIssue(a);
+    const b = db.newIssue(pathPlan([["src/b"]]));
+    await goIssue(b);
+    assert.equal(state(b.number), null, "끄면 예전처럼 하나씩");
+  });
+});
+
+test("2.191.0 [순서] 기다리던 계획: 앞 계획이 끝날 때 진행 중인 다른 계획과 경로가 안 겹치면 같이 시작, 겹치면 계속 기다림", async () => {
+  await withSwitches({ ORCH_AUTO: "on" }, async () => {
+    closeOthers();
+    const a = db.newIssue(pathPlan([["src/a"]]));
+    await goIssue(a);
+    const b = db.newIssue(pathPlan([["src/a/b.mjs"]]));            // a와 겹쳐 기다림
+    await goIssue(b);
+    const c = db.newIssue(pathPlan([["src/c"]]));                  // a와 안 겹쳐 바로 시작
+    await goIssue(c);
+    assert.equal(state(c.number)?.status, "implementing");
+    const d = db.newIssue(pathPlan([["src/c/d.mjs"]]));            // c와 겹침, 상한도 참
+    await goIssue(d);
+    assert.deepEqual(labels(d.number), ["orch:wait"]);
+    await fire("issues", { action: "labeled", label: { name: "orch:cancel" }, sender: { login: "o" }, issue: db.issues[a.number] });
+    assert.equal(state(b.number)?.status, "implementing", "a가 끝나면 c와 안 겹치는 b가 같이 시작");
+    assert.equal(state(d.number), null, "d는 c와 겹쳐 계속 기다림");
+    assert.equal(db.comments[b.number].filter((x) => /겹치지 않아 기다리지 않고 함께/.test(x.body)).length, 1, "같이 시작 안내는 한 번");
+  });
+});
+
+test("2.191.0 [겹침] 자동 모드: 진행 중인 계획 하나에 안 겹치는 두 계획이 같은 순간 시작하면 상한(2)까지만 시작(시작 잠금 안에서 다시 셈)", async () => {
+  await withSwitches({ ORCH_AUTO: "on" }, async () => {
+    closeOthers();
+    const a = db.newIssue(pathPlan([["src/a"]]));
+    await goIssue(a);
+    const b = db.newIssue(pathPlan([["src/b"]]));
+    const c = db.newIssue(pathPlan([["src/c"]]));
+    await Promise.all([goIssue(b), goIssue(c)]);
+    const running = [b, c].filter((x) => state(x.number)?.status === "implementing");
+    assert.equal(running.length, 1, "앞 계획 + 하나 = 상한 2");
+    const other = running[0] === b ? c : b;
+    assert.deepEqual(labels(other.number), ["orch:wait"]);
+    assert.match(db.commits[db.refs["orch-lock/start"]].message, /^orch-lock-free /, "잠금 풀림");
+  });
+});
+
+test("2.191.0 [순서] 자동 모드: 안 겹치는 세 계획을 모든 순서로 시작해도 늘 둘만 돌고 마지막 하나가 기다림", async () => {
+  const orders = [[0, 1, 2], [0, 2, 1], [1, 0, 2], [1, 2, 0], [2, 0, 1], [2, 1, 0]];
+  for (const order of orders) {
+    await withSwitches({ ORCH_AUTO: "on" }, async () => {
+      closeOthers();
+      const ps = [["src/a"], ["src/b"], ["src/c"]].map((p) => db.newIssue(pathPlan([p])));
+      for (const i of order) await goIssue(ps[i]);
+      const run = ps.filter((x) => state(x.number)?.status === "implementing").map((x) => ps.indexOf(x)).sort();
+      assert.deepEqual(run, order.slice(0, 2).sort(), `순서 ${order}: 먼저 시작한 둘이 돎`);
+      assert.deepEqual(labels(ps[order[2]].number), ["orch:wait"], `순서 ${order}: 마지막이 기다림`);
+    });
+  }
+});
+
+test("2.191.0 [실패] 자동 모드: 진행 중이던 계획이 멈춰 사람 판단을 기다리면(30분 지남) 차례에서 빠지고, 막 멈춘 계획은 경로가 겹치면 그대로 막음", async () => {
+  await withSwitches({ ORCH_AUTO: "on" }, async () => {
+    closeOthers();
+    const a = db.newIssue(pathPlan([["src/a"]]));
+    await goIssue(a);
+    for (let i = 0; i < 3; i++) await publish(a.number, "implement", 1, { WORK_RESULT: "failure" });
+    assert.equal(state(a.number).status, "blocked");
+    const b = db.newIssue(pathPlan([["src/a/b.mjs"]]));            // 막 멈춘 a와 겹침 → 기다림(30분 자동 재개 중)
+    await goIssue(b);
+    assert.deepEqual(labels(b.number), ["orch:wait"]);
+    db.issues[a.number].body = db.issues[a.number].body.replace(/<!-- orch-state:v1 .* -->/, C.stateMarker({ ...state(a.number), blockedAt: new Date(Date.now() - 31 * 60000).toISOString() }));
+    await fire("schedule", {});
+    assert.equal(state(b.number)?.status, "implementing", "사람 판단 대기 run은 겹쳐도 막지 않음(예전 규칙 그대로)");
+  });
+});
+
+test("2.191.0 [실패] 자동 모드: 멈춘 계획에 orch:go를 다시 붙이면 진행 중인 계획과 안 겹칠 때 같이 재개(재개 문도 같은 규칙, 안내는 한 번)", async () => {
+  await withSwitches({ ORCH_AUTO: "on" }, async () => {
+    closeOthers();
+    const b = db.newIssue(pathPlan([["src/b"]]));
+    await goIssue(b);
+    for (let i = 0; i < 3; i++) await publish(b.number, "implement", 1, { WORK_RESULT: "failure" });
+    assert.equal(state(b.number).status, "blocked");
+    db.issues[b.number].body = db.issues[b.number].body.replace(/<!-- orch-state:v1 .* -->/, C.stateMarker({ ...state(b.number), blockedAt: new Date(Date.now() - 31 * 60000).toISOString() }));
+    const a = db.newIssue(pathPlan([["src/a"]]));
+    await goIssue(a);                                               // b는 사람 판단 대기라 a가 시작
+    assert.equal(state(a.number).status, "implementing");
+    const before = (db.comments[b.number] ?? []).length;
+    await goIssue(db.issues[b.number]);                             // 사람이 b를 다시 시작
+    assert.notEqual(state(b.number).status, "blocked", "안 겹치니 기다리지 않고 재개");
+    assert.ok(!labels(b.number).includes("orch:wait"));
+    const added = db.comments[b.number].slice(before).map((c) => c.body);
+    assert.equal(added.filter((x) => /겹치지 않아 기다리지 않고 함께 재개/.test(x)).length, 1);
+    assert.ok(!added.some((x) => /끝나면 재개/.test(x)), "기다린다는 글이 없음");
+  });
+});
