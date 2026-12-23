@@ -219,7 +219,7 @@ function archOnlyFixtures(iso) {
 }
 
 // readRepo 가 complete(=60초 캐시 저장) 가 되도록 넣은 정상 응답. 404 였을 때와 화면 결과가 같다(aiJobs [], 카드 링크 대체 없음).
-/** GET /repos/{repo}/actions/runs?status=in_progress|queued&per_page=30 — 진행·대기 중 AI 작업 없음. */
+/** GET /repos/{repo}/actions/runs?status=in_progress|queued&per_page=100 — 진행·대기 중 AI 작업 없음. */
 const NO_RUNS = { status: 200, body: { total_count: 0, workflow_runs: [] } };
 /** GET /repos/{repo} (자기 저장소가 아닌 저장소의 Website) — 비어 있음. */
 const NO_HOMEPAGE = { status: 200, body: { homepage: null } };
