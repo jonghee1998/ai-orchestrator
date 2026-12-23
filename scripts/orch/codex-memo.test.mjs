@@ -30,8 +30,11 @@ test("2.203.0 [경계·없음] memoFix: 라벨이 없거나 지난 메모면 한
   assert.equal(memoFix(label(C.codexLimitDesc(OLD, "login")), NEW, NOW), null);
 });
 
-test("2.203.0 [빈 값·잘림] quotaKnown: 못 쟀거나, 사용률이 하나도 없거나, 다 쓴 창의 풀리는 시각을 모르면 메모를 안 건드림", async () => {
+test("2.203.0 [빈 값·잘림·경계] quotaKnown: 못 쟀거나, 사용률이 하나도 없거나, 다 쓴 창의 풀리는 시각을 모르면 메모를 안 건드림", async () => {
   assert.equal(quotaKnown(quota()), true);
+  // [경계] 아주 큰 값·아주 작은 값: 넘치면 다 쓴 것, 작으면 안 쓴 것
+  assert.equal(quotaKnown(quota({ weekly: win(1e308) })), true); assert.equal(C.exhaustedUntil(quota({ weekly: win(1e308) }), NOW), NEW);
+  assert.equal(C.exhaustedUntil(quota({ weekly: win(1e-300) }), NOW), null);
   for (const q of [null, undefined, {}, { ok: false, error: "login" }, quota({ ok: undefined }), quota({ fiveHour: null, weekly: null }), quota({ weekly: win(100, null) }), quota({ fiveHour: { pct: "x" }, weekly: { pct: NaN } })]) {
     assert.equal(quotaKnown(q), false, JSON.stringify(q));
     assert.deepEqual(await syncMemos({ gh: { get: () => assert.fail("읽지 않아야 함") }, repos: ["o/a"], quota: q, nowMs: NOW, log: () => {} }), []);
