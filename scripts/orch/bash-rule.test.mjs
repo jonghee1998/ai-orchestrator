@@ -31,13 +31,14 @@ test("2.210.0 [경로] 지시에 적은 명령 목록이 워크플로 --allowedT
 
 test("2.216.0 [경로·경계] 스텝 검수·재검수·미리 검수 지시에 그 단계의 목록이 한 번 들어가고 Codex에는 없다 — 일부만 되는 npm·npx는 거절 목록에 적지 않는다", () => {
   const refused = (r) => r.split("\n").find((l) => l.startsWith("- 거절되는 것:"));
+  const plan = { goal: "g", steps: [{ id: 1, title: "t", task: "x", done_when: ["d"], paths: ["a"], needs: [] }] };
   const review = stepPrompt(plan, 1, "origin/main"), pre = stepPrompt(plan, 1, "abc", { pre: true });
   once(review, bashRule(STEP_REVIEW_BASH));
   once(recheckPrompt(plan, [1], "origin/main"), bashRule(STEP_REVIEW_BASH));
   once(prereviewPrompt(pre, "abc"), bashRule(PREREVIEW_BASH));
   for (const o of [{}, { pre: true }]) assert.ok(!stepPrompt(plan, 1, "origin/main", { reviewer: "codex", ...o }).includes(HEAD));
-  assert.match(refused(bashRule(STEP_REVIEW_BASH)), /^- 거절되는 것: `gh`·`cp`, /);
-  assert.match(refused(bashRule(PREREVIEW_BASH)), /^- 거절되는 것: `gh`·`npx`·`cp`, /);
+  assert.match(refused(bashRule(STEP_REVIEW_BASH)), /^- 거절되는 것: `gh`·`cp`·`rm`, /);
+  assert.match(refused(bashRule(PREREVIEW_BASH)), /^- 거절되는 것: `gh`·`npx`·`cp`·`rm`, /);
   for (const x of READ_BASH) assert.equal(bashRule(PREREVIEW_BASH).split("\n")[1].split(`\`${x}\``).length, 2, `${x} 한 번만`);
   for (const p of [review, recheckPrompt(plan, [1], "origin/main")]) { assert.match(p, /`\.orch\/` 안의 확인용 파일/); assert.doesNotMatch(p, /판정 파일 하나만/, "확인용 파일을 쓰라는 말과 어긋나지 않음"); }
 });
