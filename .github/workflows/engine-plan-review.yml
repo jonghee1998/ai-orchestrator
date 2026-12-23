@@ -136,6 +136,7 @@ jobs:
           ORCH_PAUSED: ${{ (env.ORCH_GATE_PAUSED || vars.ORCH_PAUSED) }}
           ORCH_AUTO: ${{ (env.ORCH_GATE_AUTO || vars.ORCH_AUTO) }}
       - name: Look at the branch of the plan that is finishing (2.221.0, prewrite.mjs)
+        id: base
         if: steps.prep.outputs.base_ref != ''
         uses: actions/checkout@v4
         with:
@@ -281,7 +282,7 @@ jobs:
 
       - name: Post audit
         id: post
-        if: always() && steps.prep.outputs.skip == 'false'
+        if: always() && steps.prep.outputs.skip == 'false' && steps.base.outcome != 'failure'   # 2.221.0: 갈래를 못 받았으면 실행만 실패로 남김 → 순찰 G7이 다시 부름
         run: node "$RUNNER_TEMP/orch/plan-review.mjs" publish
         env:
           GITHUB_TOKEN: ${{ github.token }}

@@ -73,6 +73,7 @@ jobs:
           ORCH_HAS_CODEX_KEY: ${{ secrets.CODEX_AUTH_KEY != '' && 'yes' || 'no' }}   # 값 대신 있다/없다만(codex-memo.codexOpen)
           ORCH_PAUSED: ${{ (env.ORCH_GATE_PAUSED || vars.ORCH_PAUSED) }}
       - name: Look at the branch of the plan that is finishing (2.221.0, prewrite.mjs)
+        id: base
         if: steps.prep.outputs.base_ref != ''
         uses: actions/checkout@v4
         with:

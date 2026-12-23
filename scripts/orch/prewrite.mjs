@@ -43,8 +43,7 @@ export async function lookAt(gh, issue) {
 }
 
 /**
- * 감사·고치기가 볼 갈래: 미리 쓴 계획이 아니면 null(워크플로가 받아 둔 main 그대로). 앞 계획이 아직 안 끝났으면 lookAt의 갈래,
- * 끝났으면 main을 다시 받는다({ ref: "main" }) — main을 받은 뒤 여기까지 오는 사이에 앞 계획이 합쳐졌을 수 있다.
+ * 감사·고치기가 볼 갈래: 미리 쓴 계획이고 앞 계획이 아직 안 끝났으면 lookAt의 갈래, 아니면 null(워크플로가 받아 둔 main 그대로).
  * GitHub 오류는 그대로 던진다(실행이 실패로 남아 순찰 G7이 다시 부름). 조용히 main을 보지 않는다.
  */
 export async function planBase(gh, issue, plan) {
@@ -54,7 +53,7 @@ export async function planBase(gh, issue, plan) {
     const base = it?.state === "open" && !baseLost(it) ? await lookAt(gh, it) : null;
     if (base) return base;
   }
-  return { ref: "main" };
+  return null;
 }
 
 /** 앞 계획이 끝까지 가지 못했나. 끝났거나 아직 진행 중이면 null, 아니면 이유. 못 읽으면(null Issue) 모르는 것이라 null. */
@@ -67,7 +66,7 @@ export function baseLost(issue, nowMs = Date.now()) {
 }
 
 /** 쓰기·감사·고치기 AI에게 알려 줄 말. 앞 계획의 갈래를 보는 것이 아니면 빈 글. */
-export const baseNote = (base) => !base?.number ? "" : [
+export const baseNote = (base) => !base ? "" : [
   `## 앞 계획 #${base.number}이 끝나는 중 (이 폴더에 그 결과가 이미 들어 있음)`,
   `- 이 폴더는 main이 아니라 앞 계획의 갈래 \`${base.ref}\`다. ${base.missing?.length ? "앞 계획에서 아래 스텝만 아직 이 폴더에 없다." : "앞 계획의 스텝은 모두 만들어졌고 마지막 확인만 남았다."} **다음 계획은 #${base.number}이 main에 합쳐진 뒤에 시작하므로** 이 폴더의 코드가 main에 있다고 보고 판단한다.`,
   ...(base.missing ?? []).map((s) => `- 아직 없는 스텝 ${s.id} "${s.title}": ${C.oneLine(s.task, 600)} — 이 스텝이 끝난 코드가 있다고 보고 판단하고, 없다는 이유로 지적하지 않는다.`),

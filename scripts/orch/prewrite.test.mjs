@@ -60,8 +60,8 @@ test("2.221.0 lookAt·planBase: 앞 계획의 결과가 모두 든 갈래를 고
   assert.deepEqual(await see(a), { number: 7, ref: step, missing: [] });
   assert.match(baseNote(await see(one({ ...st, status: "implementing", pr: null }))), /아래 스텝만 아직 이 폴더에 없다[\s\S]*아직 없는 스텝 2 "t": do/);
   assert.match(baseNote(await see(a)), /모두 만들어졌고/);
-  assert.deepEqual(await see({ ...one({ ...st, status: "done" }), state: "closed" }), { ref: "main" }, "앞 계획이 끝났으면 main을 다시 받음");
-  assert.equal(baseNote({ ref: "main" }), "");
+  assert.deepEqual(await see({ ...one({ ...st, status: "done" }), state: "closed" }), null, "앞 계획이 끝났으면 main");
+  assert.equal(baseNote(null), "");
   await assert.rejects(planBase({ get: async () => { throw new Error("502"); } }, next, p), /502/, "못 읽으면 조용히 main을 보지 않는다");
   assert.equal(await planBase(fakeGh({ ...at, "/issues/7": a }), { body: plan(1, { after: [7] }) }, p), null, "사람이 쓴 계획은 예전처럼 main");
 });
@@ -96,11 +96,17 @@ test("2.221.0 쓰기·감사·고치기 지시가 모두 앞 계획의 갈래를
   for (const t of all(null)) assert.ok(!t.includes("끝나는 중 (이 폴더"));
 });
 
-test("2.221.0 세 워크플로가 준비 단계 바로 뒤에 그 갈래를 받는다", () => {
+test("2.221.0 세 워크플로가 준비 단계 바로 뒤에 그 갈래를 받고, 못 받으면 결과를 올리지 않는다", () => {
   for (const f of ["next", "review", "revise"]) {
     const y = fs.readFileSync(new URL(`../../.github/workflows/engine-plan-${f}.yml`, import.meta.url), "utf8").split(/\n      - /);
     const i = y.findIndex((s) => s.includes(`plan-${f}.mjs" prepare`));
     assert.match(y[i], /id: prep/);
     assert.match(y[i + 1], /if: steps\.prep\.outputs\.base_ref != ''[\s\S]*uses: actions\/checkout@v4[\s\S]*ref: \$\{\{ steps\.prep\.outputs\.base_ref \}\}[\s\S]*persist-credentials: false/);
+    assert.match(y[i + 1], /\n        id: base\n/);
+    // 못 받았는데 결과 단계가 돌면 감사는 ERROR로 적혀 120분 뒤 닫히고, 마지막 라운드 고치기는 고치지 않은 계획을 시작시킨다(#951 검수)
+    const post = y.filter((s) => s.includes(`plan-${f}.mjs" publish`));
+    assert.equal(post.length, 1);
+    const cond = /\n        if: (.*)/.exec(post[0])?.[1] ?? "";
+    if (cond.includes("always()")) assert.ok(cond.includes("&& steps.base.outcome != 'failure'"), cond); else assert.equal(f, "next");
   }
 });

@@ -266,7 +266,7 @@ export function codexPrompt({ repo, failures = [], done = [], base = null }) {
     "추측은 '추측'이라고 쓰고, 파일·줄 번호는 실제로 열어 본 것만 쓴다.",
     ...(failures.length ? [failureSection(failures)] : []),
     ...(done.length ? [doneSection(done)] : []),
-    ...(base?.number ? [baseNote(base)] : []),
+    ...(base ? [baseNote(base)] : []),
   ].join("\n\n");
 }
 
@@ -281,7 +281,7 @@ export function claudePrompt({ repo, facts, parked = [], todos = [], prs = [], f
     ...(prs.length ? [openPrSection(prs)] : []),
     ...(failures.length ? [failureSection(failures)] : []),
     ...(done.length ? [doneSection(done)] : []),
-    ...(base?.number ? [baseNote(base)] : []),
+    ...(base ? [baseNote(base)] : []),
     "## 고르는 규칙",
     "- roadmap.json 에서 done 이 아닌 첫 단계를 이어 간다. PM_HANDOFF.md 의 결정(예: 미룬 일)을 따른다.",
     "- roadmap.json 에 phases 가 없거나 빈 배열이거나, 모두 done 이거나 보류(na) 단계만 남았으면: PM_HANDOFF.md '다음 할 일'과 검수 지적에서 대상을 고른다. 그중 `.github/`·`scripts/orch/` 같은 보호 경로를 바꿔야 하는 일(PM PR 몫)은 고르지 않는다. 고를 것이 없으면 .orch/NEXT_NONE.md 를 쓴다(2.72.0).",

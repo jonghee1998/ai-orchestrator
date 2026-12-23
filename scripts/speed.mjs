@@ -5,6 +5,7 @@
 //
 // 단계(모두 분):
 //   대기     앞 계획이 끝난 뒤 → 다음 계획 쓰기 시작(plan-next 실행 시작). 같은 저장소 앞 계획이 없으면 비움.
+//            미리 쓴 계획(엔진 2.221.0, 앞 계획이 끝나기 전에 씀)은 0. 이 계획은 차례·전체도 앞 계획이 끝난 때부터 센다(일부러 겹쳐 둔 시간이라).
 //   계획쓰기 plan-next 실행 시작 → 계획 Issue 생성
 //   감사     계획 Issue 생성 → ⏸(차례 기다림) 또는 🚀(시작) 기록
 //   차례     ⏸ → 🚀 (한 저장소에서 계획은 하나씩이라 앞 계획을 기다린 시간)
@@ -17,10 +18,11 @@ import fs from "node:fs";
 import { pathToFileURL } from "node:url";
 import { client } from "./orch/github.mjs";
 import { deniedCount } from "./health.mjs";
-import { engineLogComments, isActionsBot, LOG_MARK } from "./orch/core.mjs";   // 2.157.0 믿는 작성자 기록만(주간 회고와 같은 거름)
+import { engineLogComments, isActionsBot, LOG_MARK, parsePlan } from "./orch/core.mjs";   // 2.157.0 믿는 작성자 기록만(주간 회고와 같은 거름)
 import { isCiFailText, VERIFY_FAIL_LINE_RE } from "./orch/log-kinds.mjs";   // 2.157.0 진행 기록 문구 한 장부
 import { previousReviews } from "./orch/plan-review.mjs";   // 2.157.0 감사 판정과 같은 기준(Actions 봇 감사 기록만)
 import { writeMarker, readMarker, planState } from "./orch/markers.mjs";   // 2.159.0 표식 한 곳
+import { prewritten } from "./orch/prewrite.mjs";   // 2.221.0 미리 쓴 계획
 import { kstDay, kstHour, KST_DAY_START_HOUR } from "./orch/iso-time.mjs";   // 2.159.0 한국 날짜 한 곳
 
 export const SPEED_LABEL = "orch:speed";
@@ -78,14 +80,18 @@ function stepRowsDenied(steps, passed, ci) {
   return n;
 }
 
-/** 한 계획의 사건 → 단계 시간. ci: { [prNumber]: { wall, end, screens } } (통과한 스텝 PR·최종 PR의 마지막 커밋). */
-export function planTimeline({ issue, comments, planRunStart = null, prevDone = null, ci = {}, reviews = 0 }) {
+/**
+ * 한 계획의 사건 → 단계 시간. ci: { [prNumber]: { wall, end, screens } } (통과한 스텝 PR·최종 PR의 마지막 커밋).
+ * early: 미리 쓴 계획(2.221.0)이면 참 — prevDone(앞 계획이 끝난 때) 전은 앞 계획이 일하던 시간이라 대기·차례·전체에서 뺀다.
+ */
+export function planTimeline({ issue, comments, planRunStart = null, prevDone = null, early = false, ci = {}, reviews = 0 }) {
   const ev = logEvents(comments, String(issue.repo ?? "").split("/")[0]);
   const created = t(issue.created_at);
   const first = (re, from = -Infinity) => ev.find((e) => e.at >= from && re.test(e.text))?.at ?? null;
   const start = first(/^🚀 시작/);
   // 차례 기다림은 시작 전 '⏸' 줄만. 시작 뒤 '⏸️ 대기 (Step N)'(스위치 꺼짐·Claude 한도)는 일하다 멈춘 것이라 차례가 아님.
   const queued = ev.find((e) => /^⏸/.test(e.text) && (start == null || e.at < start))?.at ?? null;
+  const from = early && prevDone != null ? Math.min(Math.max(created, prevDone), start ?? Infinity) : created;
   // 자동 반영(🎉)과 확인 필요 반영(🟡) 둘 다 '전체 N개 스텝 통과'.
   const allPass = first(/^(?:🎉|🟡) 전체 \d+개 스텝 통과/) ?? first(/^🎉/);
   const done = first(/^🏁/) ?? (issue.state === "closed" ? t(issue.closed_at) : null);
@@ -144,7 +150,7 @@ export function planTimeline({ issue, comments, planRunStart = null, prevDone = 
   if (!seen.has("codexError") && Object.values(st.stepInfo ?? {}).some((i) => i.reviewer === "claude" && i.recheckedFrom !== "merged")) seen.add("codexOff");   // 2.188.0: 화면 시안(screen)·판정 없이 합쳐진 스텝(merged, 재검수 뒤 recheckedFrom)은 Codex 한도가 아님
   if (Object.values(st.stepInfo ?? {}).some((i) => i.appLimit)) seen.add("codexOff");   // 2.106.0: 마지막 스텝은 ✅ 줄 없이 🎉로 가서 기록 글자로 못 셈
   if (Object.values(st.stepInfo ?? {}).some((i) => i.impl === "codex")) seen.add("claudeOff");
-  if (queued != null) seen.add("queued");
+  if (ev.some((e) => /^⏸/.test(e.text) && (start == null || e.at < start) && (!early || e.at >= from))) seen.add("queued");   // 미리 쓴 계획은 앞 계획이 끝난 뒤에도 다른 계획을 기다렸을 때만
   if (reviews >= 2) seen.add("auditRounds");
   if (blocks) seen.add("blocked");
   if (missed) seen.add("missedEvent");
@@ -155,15 +161,15 @@ export function planTimeline({ issue, comments, planRunStart = null, prevDone = 
     number: issue.number,
     title: String(issue.title ?? "").replace(/^\[plan\]\s*/, "").slice(0, 60),
     engineSha,
-    idle: planRunStart != null ? mins(prevDone, planRunStart) : null,
+    idle: planRunStart == null ? null : early && prevDone != null ? Math.max(0, mins(prevDone, planRunStart) ?? 0) : mins(prevDone, planRunStart),
     write: mins(planRunStart, created),
     audit: mins(created, queued ?? start),
     auditRounds: reviews,
-    queue: queued != null ? mins(queued, start) : 0,
+    queue: queued != null ? mins(Math.max(queued, from), start) : 0,
     work: mins(start, allPass),
     final: mins(allPass, done),
     finalCi: fin?.wall ?? null,
-    total: mins(created, done),
+    total: mins(from, done),
     startToDone: mins(start, done),
     blocked: Math.round(blockedMin * 10) / 10,
     blocks,
@@ -469,9 +475,13 @@ export async function collectRepo(gh, repo, sinceMs, untilMs) {
     const run = planRuns.filter((r) => t(r.run_started_at ?? r.created_at) <= c0 && t(r.updated_at) >= c0 - 30_000)
       .sort((a, b) => t(b.run_started_at ?? b.created_at) - t(a.run_started_at ?? a.created_at))[0];
     const runStart = run ? t(run.run_started_at ?? run.created_at) : null;
-    const prevDone = runStart != null ? closedSorted.filter((x) => x <= runStart).at(-1) ?? null : null;
+    // 2.221.0: 미리 쓴 계획은 쓰기 시작 때 앞 계획이 아직 열려 있다 — '그 전에 닫힌 마지막 계획'은 앞앞 계획이라, after에 적힌 계획이 끝난 때를 본다.
+    const p = parsePlan(issue.body), early = p.ok && prewritten(issue, p.plan);
+    const ends = early ? p.plan.after.map((n) => t(issues.find((i) => i.number === n)?.closed_at)).filter(Number.isFinite) : [];
+    const before = runStart != null ? closedSorted.filter((x) => x <= runStart).at(-1) ?? null : null;
+    const prevDone = !early ? before : ends.length === p.plan.after.length ? Math.max(...ends, before ?? 0) : null;   // after의 계획을 못 찾으면 비움
     const reviews = previousReviews(comments).length;   // 2.157.0 Actions 봇 감사 기록만(판정과 같은 기준)
-    out.push(planTimeline({ issue: { ...issue, repo }, comments, planRunStart: runStart, prevDone, ci, reviews }));
+    out.push(planTimeline({ issue: { ...issue, repo }, comments, planRunStart: runStart, prevDone, early, ci, reviews }));
   }
   return out;
 }
