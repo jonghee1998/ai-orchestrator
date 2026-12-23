@@ -47,6 +47,7 @@ function fakeGitHub() {
     const page = Number(u.searchParams.get("page") ?? 1);
     const paged = (arr) => json(200, page > 1 ? [] : arr);
     let m;
+    if (method === "POST" && /^\/repos\/jonghee1998\/ai-orchestrator\/dispatches$/.test(u.pathname)) { (db.hubTells ??= []).push(body); return json(204); }   // 2.195.0 허브 건강검진 부르기
 
     // 2.23.2 토큰 점검: db.tokenDeny = 권한 이름 Set(이 토큰이 못 쓰는 것). 틀린 본문은 권한이 있으면 422.
     const denied = (perm) => db.tokenDeny?.has(perm) && method !== "GET";
@@ -6906,7 +6907,7 @@ test("2.195.0 [시간] 최종 PR이 사진 확인을 부탁하는 순간 상한�
     closeOthers();
     db.screensRun = true;
     db.impactMap = { uiPaths: ["src/**"] };
-    db.finalSha = null; db.compareCommits = null;
+    db.finalSha = null; db.compareCommits = null; db.hubTells = [];
     const a = db.newIssue(pathPlan([["src/text.mjs"]]));
     await goIssue(a);
     const b = db.newIssue(pathPlan([["lib/b"]]));
@@ -6929,6 +6930,7 @@ test("2.195.0 [시간] 최종 PR이 사진 확인을 부탁하는 순간 상한�
     assert.ok(state(n).screenAskFp, "사진 확인 부탁");
     assert.equal(C.waitingScreenOnly(state(n)), true);
     assert.equal(state(c.number)?.status, "implementing", "부탁 직후 기다리던 계획이 시작");
+    assert.equal((db.hubTells ?? []).filter((t) => t.event_type === "orch-health").length, 1, "사진 확인 부탁 때 허브 건강검진을 한 번 부름(주인에게 바로 알림)");
     assert.ok(!labels(c.number).includes("orch:wait"));
   });
 });

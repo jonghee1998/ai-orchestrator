@@ -1780,3 +1780,29 @@ test("2.193.0 [실패] 유일한 빨강(멈춘 계획)이 읽기 실패로 노�
   // 다음 날 아침은 같은 줄이어도 하루 한 번 알림 그대로
   assert.equal(decideNotify({ level: "yellow", notifiedDay: kstDay(day), toldKeys: ["blocked:o/q#693@t1"] }, "red", day + 86400_000, ["blocked:o/q#693@t1"]), "red");
 });
+
+test("2.195.0 [시간] 사진 확인만 기다리는 계획은 바로 빨강(부탁마다 한 번) — 확인됐거나 부탁 기록이 없으면 아님", async () => {
+  // 재발 방지: 사진 확인은 보통 3~4분인데 부탁이 GitHub에만 남아 퀀트 #710이 49분, #594가 144분 멈췄다.
+  const { screenAsksOf, judgeRepo } = await import("./health.mjs");
+  const { stateMarker } = await import("./orch/core.mjs");
+  const now = Date.parse("2026-12-23T05:00:00Z");
+  const mk = (n, labels, st) => ({ number: n, html_url: `https://g/o/q/issues/${n}`, title: `plan ${n}`, labels: labels.map((name) => ({ name })), body: st ? `x\n${stateMarker({ v: 1, issue: n, ...st })}` : "x" });
+  const ask = { status: "finalizing", screenAskFp: "fp", screenAskAt: "2026-12-23T04:33:00Z" };
+  const open = [
+    mk(710, ["orch:run", "orch:screen-review"], ask),
+    mk(711, ["orch:run", "orch:screen-review", "orch:screen-ok"], ask),          // 이미 확인
+    mk(712, ["orch:run", "orch:screen-review"], { status: "finalizing" }),       // 부탁 기록 없음(옛 라벨만)
+    mk(713, ["orch:screen-review"], ask),                                         // 진행 중 아님
+    mk(714, ["orch:run", "orch:screen-review"], { ...ask, screenAskAt: "깨진 시각" }),
+  ];
+  const got = screenAsksOf(open, now);
+  assert.deepEqual(got.map((s) => s.number), [710, 714]);
+  assert.equal(got[0].mins, 27);
+  assert.equal(got[1].mins, null, "깨진 시각은 분을 모름");
+  assert.deepEqual(screenAsksOf([], now), []);
+  assert.deepEqual(screenAsksOf(null, now), []);
+  const r = judgeRepo({ repo: "o/q", screenAsks: got.slice(0, 1) });
+  assert.equal(r.level, "red");
+  assert.match(r.items[0].text, /사진 확인을 기다리는 계획\(27분째\).*#710.*orch:screen-ok/);
+  assert.equal(r.items[0].key, "screen:o/q#710@2026-12-23T04:33:00Z", "새 부탁(시각이 다르면)마다 새 열쇠");
+});

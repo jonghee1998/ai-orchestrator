@@ -22,6 +22,7 @@ import { projectCaller } from "./engine-callers.mjs";
 import { envViolations } from "./orch/doc-sync.mjs";
 import { runState, blockedMinutes, labelNames, readState as runStateOf, HUMAN_BLOCK_KINDS, isWaitingRun, LABELS } from "./orch/core.mjs";
 import { humanReason, MAX_AUTO_RESUMES } from "./orch/pm-unblock.mjs";
+import { SCREEN_OK, SCREEN_REVIEW } from "./orch/screen-gate.mjs";
 import { isoTime, kstDay, kstHour, kst, KST_DAY_START_HOUR } from "./orch/iso-time.mjs";
 import { writeMarker, readMarker } from "./orch/markers.mjs";   // 2.159.0 표식 한 곳
 
@@ -58,7 +59,7 @@ export { isoTime };
 export { kstDay };   // 2.159.0: 한국 날짜는 iso-time.mjs 한 곳(health.test가 여기서 가져감)
 
 /** 한 저장소의 읽은 값 → { level, items[] }. 숫자만 보고 정한다. */
-export function judgeRepo({ repo, alerts = [], patrol = null, patrolRecent = null, paused = false, blocked = [], fails = [], fixed = 0, keeper = null, drift = [], unusedEnv = [], denied = null, error = null }) {
+export function judgeRepo({ repo, alerts = [], patrol = null, patrolRecent = null, paused = false, blocked = [], screenAsks = [], fails = [], fixed = 0, keeper = null, drift = [], unusedEnv = [], denied = null, error = null }) {
   const items = [];
   const add = (level, text, key) => items.push({ level, text, ...(key ? { key } : {}) });
   if (error) add("yellow", `읽기 실패(${error}) — 다음 점검 때 다시 봄`);
@@ -74,6 +75,8 @@ export function judgeRepo({ repo, alerts = [], patrol = null, patrolRecent = nul
   for (const b of blocked) add("red", b.why
     ? `사람 판단을 기다리는 계획(${b.why}, 멈춘 지 ${b.hours ?? 0}시간): [#${b.number}](${b.url}) ${b.title} — 이유를 읽고 orch:go(재개)나 orch:cancel(취소)`
     : `사람 판단을 기다리는 계획(멈춘 지 ${b.hours ?? WAIT_TELL_H}시간 넘음): [#${b.number}](${b.url}) ${b.title} — 이유를 읽고 orch:go(재개)나 orch:cancel(취소)`, `blocked:${repo}#${b.number}@${b.at ?? ""}`);
+  // 2.195.0 [시간]: 최종 PR이 사진 확인(orch:screen-ok)만 기다리는 계획 — 확인은 보통 3~4분인데 부탁이 GitHub에만 남아 49분(퀀트 #710)·144분(#594) 멈췄다.
+  for (const s of screenAsks) add("red", `사진 확인을 기다리는 계획(${s.mins ?? 0}분째): [#${s.number}](${s.url}) ${s.title} — 계획 Issue의 사진 안내를 보고 ${SCREEN_OK} 라벨`, `screen:${repo}#${s.number}@${s.at ?? ""}`);
   const nf = fails.reduce((x, f) => x + f.count, 0);
   // 2.54.0: 그 뒤 같은 워크플로가 다시 성공한 실패(이미 고친 것)는 빼고 센다. 뺀 수는 괄호로만 알림.
   if (nf >= FAIL_WARN) add("yellow", `지난 24시간 실행 실패 중 아직 다시 성공 못 한 ${nf}건 (${fails.slice(0, 3).map((f) => `${f.name} ${f.count}`).join(", ")})${fixed ? ` — 다른 ${fixed}건은 그 뒤 다시 성공` : ""}`);
@@ -88,6 +91,23 @@ export function judgeRepo({ repo, alerts = [], patrol = null, patrolRecent = nul
   }
   const level = items.reduce((l, i) => (RANK[i.level] > RANK[l] ? i.level : l), "green");
   return { repo, level, items, ...(error ? { error } : {}) };
+}
+
+/**
+ * 2.195.0 [시간]: 열린 계획 중 최종 PR이 사진 확인만 기다리는 것 — 진행 중(orch:run)이고 확인 부탁 라벨(orch:screen-review)이 있으며 확인(orch:screen-ok)이 없고,
+ * 상태에 부탁 기록(screenAskFp)이 남은 계획. 부탁 시각(screenAskAt)을 알림 열쇠에 넣어 새 부탁마다 한 번 알린다.
+ */
+export function screenAsksOf(open, nowMs) {
+  const out = [];
+  for (const i of open ?? []) {
+    const ls = labelNames(i);
+    if (!ls.includes(LABELS.run) || !ls.includes(SCREEN_REVIEW) || ls.includes(SCREEN_OK)) continue;
+    const st = runStateOf(i.body, i.number);
+    if (!st?.screenAskFp) continue;
+    const t = isoTime(st.screenAskAt);
+    out.push({ number: i.number, url: i.html_url, title: String(i.title ?? "").slice(0, 60), at: st.screenAskAt ?? "", mins: Number.isFinite(t) ? Math.max(0, Math.floor((nowMs - t) / 60000)) : null });
+  }
+  return out;
 }
 
 export function overall(results) {
@@ -368,6 +388,7 @@ export async function checkRepo(gh, repo, nowMs, { hub = false, paused = false, 
       const st0 = runStateOf(i.body, i.number);
       out.blocked.push({ number: i.number, url: i.html_url, title: String(i.title ?? "").slice(0, 60), hours: Math.floor(mins / 60), at: st0?.blockedAt ?? st0?.updatedAt ?? "", ...(human ? { why: human } : {}) });
     }
+    out.screenAsks = screenAsksOf(open, nowMs);
   } catch (e) { fail(e); }
   // 상황판 2.146.7: 순찰·실행 실패 조회를 서로 독립시킨다. 한 조회가 실패해도 이미 읽은 것은 버리지 않고,
   // 일부만 읽힌 값은 '문제 없음'·'순찰 적음'으로 단정하지 않는다(판정 줄 없이 읽기 실패 🟡만).
