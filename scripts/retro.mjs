@@ -1,10 +1,10 @@
 // 주간 회고 (아이디어 #419): 매주 일요일 01:00 KST, 등록 프로젝트 전체의 지난 7일 엔진 기록을 역할별(PM·구현·검수·운영)로
 // 집계하고, Codex 의견 → Claude(PM) 종합으로 병목 Top5와 개선안을 [retro] Issue 하나에 남긴다(허브 전용, 코드 변경 없음).
 // 자가개선은 '제안'까지만: 근거가 충분한 개선안 최대 5개(Top 5, 없으면 그 주는 생략)를 [idea] Issue로 올려 기존 아이디어함 검토 → 계획 절차를 탄다.
-// 한도·일시정지·모델 OFF로 못 돌면 Issue에 '대기'로 남기고, 해제 시각을 알면 그때 다시 실행(retro.yml after), 모르면 3시간마다 점검.
-//   node scripts/retro.mjs prepare      → outputs: skip, issue, codex, claude, wake (+ $RUNNER_TEMP/retro-*.json·md)
+// 한도·일시정지·모델 OFF로 못 돌면 Issue에 '대기'로 남기고, 3시간마다 도는 점검이 이어 받는다(2.204.0: 해제 시각까지 잠들어 기다리는 실행 없음 — 줄을 며칠씩 막아 다른 점검이 모두 취소됐음).
+//   node scripts/retro.mjs prepare      → outputs: skip, issue, codex, claude (+ $RUNNER_TEMP/retro-*.json·md)
 //   node scripts/retro.mjs claude-prompt→ outputs: prompt
-//   node scripts/retro.mjs publish      → Issue 본문 갱신, 필요하면 [idea] 등록·다시 실행 예약
+//   node scripts/retro.mjs publish      → Issue 본문 갱신, 필요하면 [idea] 등록
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -20,6 +20,7 @@ import { outputWriter } from "./orch/gh-output.mjs";
 import { verifyFailKind, VERIFY_FAIL } from "./orch/log-kinds.mjs";   // 2.157.0 진행 기록 문구 한 장부(속도 기록과 같은 판별)
 import { previousReviews } from "./orch/plan-review.mjs";   // 2.157.0 감사 판정과 같은 작성자 확인(Actions 봇만)
 import { latestReview as latestIdeaReview } from "./orch/idea-review.mjs";
+import { pauseSpans, patrolLow, activeMs, inPause } from "./orch/pause-log.mjs";   // 2.204.0 일시정지였던 시간(건강검진과 같은 판단)
 import { writeMarker, readMarker, replaceMarker } from "./orch/markers.mjs";   // 2.159.0 표식 한 곳
 import { kst, KST_OFFSET } from "./orch/iso-time.mjs";   // 2.159.0 한국 시각 한 곳
 
@@ -85,6 +86,21 @@ export function classify(body) {
   return out;
 }
 
+/**
+ * 2.204.0: 대체 검수를 부른 이유(main.mjs route "claude"의 why 문구) → 종류. 한도·오류로 대신한 것과 원래 그래야 하는 것(Codex가 구현한 스텝)을
+ * 한 숫자로 세면 장애인지 정상인지 회고가 매주 못 가렸다(#626).
+ */
+export const FALLBACK_WHY = { limit: "사용량 한도", error: "판정 없이 끝남", login: "로그인·열쇠 없음", off: "Codex 꺼 둠", independent: "Codex가 구현해 독립 검수", other: "이유 모름" };
+export function fallbackWhy(body) {
+  const line = String(body ?? "").split("\n").find((l) => l.includes("대체 검수를 요청")) ?? "";
+  if (/구현한 스텝이라/.test(line)) return "independent";
+  if (/로그인/.test(line)) return "login";
+  if (/한도/.test(line)) return "limit";
+  if (/판정을 내지 못해/.test(line)) return "error";
+  return /OFF/.test(line) ? "off" : "other";
+}
+const whyText = (w) => Object.entries(w ?? {}).sort((x, y) => y[1] - x[1]).map(([k, v]) => `${FALLBACK_WHY[k] ?? k} ${v}`).join(", ");
+
 const modelOf = (b) => /구현 모델: ([\w.-]+)/.exec(String(b ?? ""))?.[1] ?? null;
 const REASON_RE = new RegExp(`(?:중단\\*\\* \\(Step \\d+\\):|${VERIFY_FAIL})\\s*([^\\n]{0,140})`);   // 2.157.0 문구는 log-kinds
 const reasonOf = (b) => REASON_RE.exec(String(b ?? ""))?.[1]?.trim() ?? null;
@@ -92,7 +108,7 @@ const reasonOf = (b) => REASON_RE.exec(String(b ?? ""))?.[1]?.trim() ?? null;
 /** 한 저장소의 Issue·PR + 댓글 → 지표. 날짜 범위 밖 댓글은 버린다. 원문 로그·개인정보는 담지 않는다(이유는 140자 요약만). */
 export function summarizeRepo(repo, items, since, until) {
   const inRange = (t) => t && t >= since && t < until;
-  const m = { repo, runsStarted: 0, runsDone: 0, planAuditRounds: 0, plansAudited: 0, events: {}, fixModels: {}, reasons: [], links: {} };
+  const m = { repo, runsStarted: 0, runsDone: 0, planAuditRounds: 0, plansAudited: 0, events: {}, fixModels: {}, fallbackWhy: {}, reasons: [], links: {} };
   const add = (k, url) => { m.events[k] = (m.events[k] ?? 0) + 1; if (url && (m.links[k] ??= []).length < 5) m.links[k].push(url); };
   const owner = String(repo ?? "").split("/")[0];
   for (const it of items) {
@@ -107,6 +123,7 @@ export function summarizeRepo(repo, items, since, until) {
         if (k === "done" && isPlan) m.runsDone++;
         if (k === "start" && isPlan) m.runsStarted++;   // 실제 엔진 시작(🚀) — 승인 안 된 계획은 세지 않는다
         if (k === "fix_round") { const mo = modelOf(body) ?? "unknown"; m.fixModels[mo] = (m.fixModels[mo] ?? 0) + 1; }
+        if (k === "fallback_review") { const w = fallbackWhy(body); m.fallbackWhy[w] = (m.fallbackWhy[w] ?? 0) + 1; }
         if ((k === "blocked" || k.startsWith("verify_fail")) && m.reasons.length < 12) { const r = reasonOf(body); if (r) m.reasons.push({ kind: k, reason: r, url: it.html_url }); }
       }
     }
@@ -128,12 +145,17 @@ export const FAIL_CONCLUSIONS = ["failure", "startup_failure", "timed_out"];
 const PATROL_EVENT_LIST = ["schedule", "repository_dispatch"];
 export const isPatrol = (r) => /(^|\/)orchestrator\.yml$/.test(r?.path ?? "") && PATROL_EVENT_LIST.includes(r?.event);
 
+/** 하루(start부터 24시간) 순찰 n번(일시정지 중에 돈 것은 뺀 수)이 모자란가 — 일시정지였던 시간은 빼고(2.204.0). */
+const judgeDay = (n, start, spans) => patrolLow({ n, spans, from: start, to: start + DAY, perDay: PATROL_PER_DAY, ratio: PATROL_LOW_RATIO });
+
+/** 실패가 아직 나는지는 기간 끝에서 이만큼으로 본다. */
+const RECENT_DAYS = 2;
 /** Actions 실행 목록 → { failed: {워크플로: 건수}, cancelled, failLinks, patrol: {runs, expected, lowDays, byDay} }. 기간 밖·중복은 버린다. */
-export function summarizeActions(runs, since, until) {
-  const a = { failed: {}, cancelled: 0, failLinks: [], patrol: { runs: 0, expected: 0, lowDays: 0, byDay: [] } };
+export function summarizeActions(runs, since, until, spans = []) {
+  const a = { failed: {}, failedBy: {}, failedRecent: 0, cancelled: 0, failLinks: [], patrol: { runs: 0, expected: 0, lowDays: 0, byDay: [] } };
   const from = Date.parse(since), to = Date.parse(until);
   const days = Math.max(1, Math.round((to - from) / DAY));
-  const byDay = Array(days).fill(0);
+  const byDay = Array(days).fill(0), live = Array(days).fill(0);   // live: 일시정지 중에 돈 순찰을 뺀 수(모자란지 판단용)
   const seen = new Set();
   for (const r of runs ?? []) {
     const t = Date.parse(r?.created_at ?? "");
@@ -142,13 +164,18 @@ export function summarizeActions(runs, since, until) {
     const wf = r.name || String(r.path ?? "").split("/").pop() || "unknown";
     if (FAIL_CONCLUSIONS.includes(r.conclusion)) {
       a.failed[wf] = (a.failed[wf] ?? 0) + 1;
+      a.failedBy[r.conclusion] = (a.failedBy[r.conclusion] ?? 0) + 1;
+      if (t >= to - RECENT_DAYS * DAY) a.failedRecent++;   // 2.204.0: 이미 고친 실패인지 지금도 나는 실패인지(#625)
       if (a.failLinks.length < 5 && r.html_url) a.failLinks.push(r.html_url);
     } else if (r.conclusion === "cancelled") a.cancelled++;
-    if (isPatrol(r)) { a.patrol.runs++; byDay[Math.min(days - 1, Math.floor((t - from) / DAY))]++; }
+    if (isPatrol(r)) { a.patrol.runs++; const d = Math.min(days - 1, Math.floor((t - from) / DAY)); byDay[d]++; if (!inPause(spans, t)) live[d]++; }
   }
   a.patrol.byDay = byDay;
-  a.patrol.expected = days * PATROL_PER_DAY;
-  a.patrol.lowDays = byDay.filter((n) => n < PATROL_PER_DAY * PATROL_LOW_RATIO).length;
+  const judged = live.map((n, i) => judgeDay(n, from + i * DAY, spans));   // 2.204.0: 일시정지였던 시간은 기대치에서 뺌
+  a.patrol.expected = judged.reduce((x, j) => x + j.expected, 0);
+  a.patrol.lowDays = judged.filter((j) => j.low).length;
+  const pausedH = Math.round((to - from - activeMs(spans, from, to)) / 3600_000);
+  if (pausedH > 0) a.patrol.pausedH = pausedH;
   return a;
 }
 const sumFailed = (a) => Object.values(a?.failed ?? {}).reduce((x, y) => x + y, 0);
@@ -161,18 +188,19 @@ export function opsWarnings(repos) {
     if (!a) { if (r.actionsError) out.push(`${r.repo}: Actions 실행 기록을 못 읽음`); continue; }
     if (a.missing?.length) out.push(`${r.repo}: Actions 기록 일부를 못 읽음(${a.missing.join(", ")}) — 실패·취소 수가 실제보다 적을 수 있음`);
     if (a.capped?.length) out.push(`${r.repo}: Actions 기록이 1000개를 넘어 일부만 집계(${a.capped.join(", ")}) — 실제 수는 더 많음`);
-    if (a.patrol.lowDays) out.push(`${r.repo}: 순찰이 절반도 못 돈 날 ${a.patrol.lowDays}일 (${a.patrol.runs}/${a.patrol.expected}회)`);
+    if (a.patrol.lowDays) out.push(`${r.repo}: 순찰이 절반도 못 돈 날 ${a.patrol.lowDays}일 (${a.patrol.runs}/${a.patrol.expected}회${a.patrol.pausedH ? `, 일시정지 ${a.patrol.pausedH}시간 뺌` : ""})`);
     const f = sumFailed(a);
-    if (f >= MIN_RUNS) out.push(`${r.repo}: 실행 실패 ${f}건 (${Object.entries(a.failed).sort((x, y) => y[1] - x[1]).slice(0, 3).map(([k, v]) => `${k} ${v}`).join(", ")})`);
+    if (f >= MIN_RUNS) out.push(`${r.repo}: 실행 실패 ${f}건 (${Object.entries(a.failed).sort((x, y) => y[1] - x[1]).slice(0, 3).map(([k, v]) => `${k} ${v}`).join(", ")}${a.failedBy?.startup_failure ? ` · 시작도 못 함 ${a.failedBy.startup_failure}` : ""}${a.failedRecent === undefined ? "" : a.failedRecent ? ` · 마지막 ${RECENT_DAYS}일 ${a.failedRecent}건` : a.missing?.some((m) => FAIL_CONCLUSIONS.includes(m)) ? "" : ` · 마지막 ${RECENT_DAYS}일에는 없음`})`);
   }
   return out;
 }
 
 export function totals(repos) {
-  const t = { runsStarted: 0, runsDone: 0, planAuditRounds: 0, plansAudited: 0, events: {}, actionsFailed: 0, actionsCancelled: 0, patrolRuns: 0, patrolExpected: 0, patrolLowDays: 0 };
+  const t = { fallbackWhy: {}, runsStarted: 0, runsDone: 0, planAuditRounds: 0, plansAudited: 0, events: {}, actionsFailed: 0, actionsCancelled: 0, patrolRuns: 0, patrolExpected: 0, patrolLowDays: 0 };
   for (const r of repos) {
     t.runsStarted += r.runsStarted; t.runsDone += r.runsDone; t.planAuditRounds += r.planAuditRounds; t.plansAudited += r.plansAudited;
     for (const [k, v] of Object.entries(r.events)) t.events[k] = (t.events[k] ?? 0) + v;
+    for (const [k, v] of Object.entries(r.fallbackWhy ?? {})) t.fallbackWhy[k] = (t.fallbackWhy[k] ?? 0) + v;
     if (r.actions) {
       t.actionsFailed += sumFailed(r.actions); t.actionsCancelled += r.actions.cancelled;
       t.patrolRuns += r.actions.patrol.runs; t.patrolExpected += r.actions.patrol.expected; t.patrolLowDays += r.actions.patrol.lowDays;
@@ -195,22 +223,23 @@ const CANCELLED = new Set(["cancelled", "skipped"]);
  * 한 저장소의 orchestrator.yml 실행 → 순찰 집계. since 이상·until 미만, schedule·repository_dispatch 만 센다.
  * 하루 구간은 since(일요일 01:00 KST)부터 24시간씩. 진행 중 실행은 개수에만 들어가고 결과(성공·실패·취소)에는 안 들어간다.
  */
-export function summarizePatrol(repo, runs, since, until) {
+export function summarizePatrol(repo, runs, since, until, spans = []) {
   const s = Date.parse(since), u = Date.parse(until);
   const n = Math.max(0, Math.ceil((u - s) / DAY));
   const days = Array.from({ length: n }, (_, i) => ({ start: new Date(s + i * DAY).toISOString(), ok: 0 }));
   const p = { repo, scheduled: 0, dispatched: 0, success: 0, failed: 0, cancelled: 0, days, shortDays: [], failLinks: [] };
+  const live = Array(n).fill(0);
   for (const r of runs ?? []) {
     const key = PATROL_EVENTS[r?.event];
     const t = Date.parse(r?.created_at);
     if (!key || !(t >= s && t < u)) continue;
     p[key]++;
     if (r.status !== "completed") continue;
-    if (r.conclusion === "success") { p.success++; days[Math.floor((t - s) / DAY)].ok++; }
+    if (r.conclusion === "success") { p.success++; const d = Math.floor((t - s) / DAY); days[d].ok++; if (!inPause(spans, t)) live[d]++; }
     else if (FAILED.has(r.conclusion)) { p.failed++; if (r.html_url && p.failLinks.length < 5) p.failLinks.push(r.html_url); }
     else if (CANCELLED.has(r.conclusion)) p.cancelled++;
   }
-  p.shortDays = days.filter((d) => d.ok < PATROL_PER_DAY / 2).map((d) => d.start);
+  p.shortDays = days.filter((d, i) => judgeDay(live[i], Date.parse(d.start), spans).low).map((d) => d.start);
   return p;
 }
 
@@ -229,7 +258,7 @@ export function patrolSection(patrol) {
     .map((p) => `- 실패 실행 (${cell(p.repo)}): ${p.failLinks.map((url, i) => `[${i + 1}](${String(url).replace(/[\s()<>]/g, "")})`).join(" ")}`);
   return [
     `### 순찰 실행 (하루 ${PATROL_PER_DAY}번 예정)`,
-    `하루 = 일요일 01:00 KST 부터 24시간씩(날짜는 구간이 시작하는 KST 날짜, 01:00 시작). 부족한 날 = 정기+지킴이 합쳐 완료·성공한 실행이 ${PATROL_PER_DAY / 2}번 미만인 날.`,
+    `하루 = 일요일 01:00 KST 부터 24시간씩(날짜는 구간이 시작하는 KST 날짜, 01:00 시작). 부족한 날 = 정기+지킴이 합쳐 완료·성공한 실행이 ${PATROL_PER_DAY / 2}번 미만인 날(일시정지였던 시간은 빼고 셈).`,
     "",
     "| 저장소 | 정기 | 지킴이 | 성공 / 실패 / 취소 | 부족한 날 |", "|---|---|---|---|---|",
     ...rows,
@@ -267,11 +296,10 @@ export function plan({ state, env, usage, nowMs, weekUntil }) {
   // final = Codex 의견까지 종합했거나(또는 유예가 끝나 Claude만으로) 확정됨. 확정 전이면 Codex가 생기거나 유예가 끝날 때 다시 종합한다.
   const needClaude = st.claude !== "done" || (!st.final && (st.codex === "done" || codex || graceOver));
   const claude = needClaude && og.run && !claudeLimit;
-  const wake = [!claude && needClaude ? claudeLimit : null, st.codex !== "done" && !codexOk ? codexLimit : null].filter(Boolean).sort()[0] ?? null;
   const done = st.claude === "done" && Boolean(st.final) && !(st.ideasPending?.length) && !st.notifyPending;
   // 이미 종합했고 유예 안이면, 이번 Claude 실행은 Codex 의견이 실제로 나왔을 때만(워크플로가 codex 결과로 거른다).
   const resynth = claude && st.claude === "done" && st.codex !== "done" && !graceOver;
-  return { codex, claude, resynth, claudeArgs: og.args, wake, done, why: [!cg.run ? `Codex: ${cg.reason}` : "", codexLimit ? `Codex 한도(~${codexLimit})` : "", !og.run ? `Claude: ${og.reason}` : "", claudeLimit ? `Claude 한도(~${claudeLimit})` : ""].filter(Boolean).join(" · ") };
+  return { codex, claude, resynth, claudeArgs: og.args, done, why: [!cg.run ? `Codex: ${cg.reason}` : "", codexLimit ? `Codex 한도(~${codexLimit})` : "", !og.run ? `Claude: ${og.reason}` : "", claudeLimit ? `Claude 한도(~${claudeLimit})` : ""].filter(Boolean).join(" · ") };
 }
 
 // ---------------------------------------------------------------- prompts
@@ -299,8 +327,8 @@ const ROLE_GUIDE = [
   "## 역할",
   "- PM(Claude): 계획 작성·감사 라운드·계획 수정·다음 계획·인수인계 문서. 지표: planAuditRounds/plansAudited, 감사 3라운드 비율.",
   "- 구현(Sonnet·Opus·Fable·Codex 대체): 지표: fix_round(모델별 fixModels), verify_fail_ci·verify_fail_review와 이유, empty_run.",
-  "- 검수(Codex 기본, Opus 대체): fallback_review(Codex 못 써서 Opus 대체), recheck_fail.",
-  "- 운영(엔진·사람): blocked, conflict·conflict_blocked(최종 PR 충돌), limit_hold(한도 대기), user_merge_wait(사람 반영 대기), patrol_catch(이벤트를 놓쳐 순찰이 이어 간 일 — 한 건마다 최대 순찰 간격만큼 늦음), checkProjects(문서·엔진 버전 점검 결과), actions(저장소별 Actions 실행 기록: failed=워크플로별 실패·startup_failure·timed_out, cancelled=취소, patrol=순찰 실행 수/기대(하루 72회), lowDays=절반도 못 돈 날), warnings(숫자로 뽑은 운영 경고), patrol(저장소별 정기 cron·지킴이 repository_dispatch 순찰 실행 수, 성공·실패·취소, 하루 72번 예정의 절반 미만인 날 shortDays).",
+  "- 검수(Codex 기본, Opus 대체): fallback_review(Claude가 대신 검수. 이유는 fallbackWhy: limit·error·login만 장애이고 independent·off는 정상), recheck_fail.",
+  "- 운영(엔진·사람): blocked, conflict·conflict_blocked(최종 PR 충돌), limit_hold(한도 대기), user_merge_wait(사람 반영 대기), patrol_catch(이벤트를 놓쳐 순찰이 이어 간 일 — 한 건마다 최대 순찰 간격만큼 늦음), checkProjects(문서·엔진 버전 점검 결과), actions(저장소별 Actions 실행 기록: failed=워크플로별 실패·startup_failure·timed_out, failedBy=실패 종류별, failedRecent=그중 기간 마지막 2일, cancelled=취소, patrol=순찰 실행 수/기대(하루 72회에서 일시정지였던 시간을 뺀 수), pausedH=일시정지였던 시간, lowDays=켜져 있던 시간의 절반도 못 돈 날), warnings(숫자로 뽑은 운영 경고), patrol(저장소별 정기 cron·지킴이 repository_dispatch 순찰 실행 수, 성공·실패·취소, 하루 72번 예정(일시정지였던 시간은 뺌)의 절반 미만인 날 shortDays).",
   "- 운영 경고(warnings)가 있으면 운영 병목 1순위로 보고, 원인과 막을 방법을 개선안(priority now)으로 낸다.",
   "- pmLedger: 사용자가 PM에게 준 지침(docs/pm/rules.md) 어김(checks.violations)과 지난 PM 점검 제안 반영률(adoption). 어김이 있으면 PM 역할 병목으로 다룬다.",
   "- adoption: 지난 회고 제안이 어떻게 됐는지(done 반영·moving 계획이나 PR로 이어짐·dropped 접음·untouched 손 안 댐). 손 안 댄 제안을 그대로 다시 내지 말고, 왜 안 됐는지(너무 큼·근거 약함·결정 대기) 보고 더 작게 쪼개 낸다.",
@@ -438,7 +466,7 @@ export function metricsTable(t, adoption, pm = null) {
     `| run 시작 / 완료 | ${t.runsStarted} / ${t.runsDone} |`,
     `| 계획 감사 (계획 수 / 라운드) | ${t.plansAudited} / ${t.planAuditRounds} |`,
     `| 구현 수정 회차 / 검증 실패(CI·검수) | ${ev(t, "fix_round")} / ${ev(t, "verify_fail_ci")}·${ev(t, "verify_fail_review")} |`,
-    `| 대체 검수 / 재검수 FAIL | ${ev(t, "fallback_review")} / ${ev(t, "recheck_fail")} |`,
+    `| 대체 검수 / 재검수 FAIL | ${ev(t, "fallback_review")}${whyText(t.fallbackWhy) ? ` (${whyText(t.fallbackWhy)})` : ""} / ${ev(t, "recheck_fail")} |`,
     `| 중단 / 충돌(자동 정리 실패) | ${ev(t, "blocked")} / ${ev(t, "conflict") + ev(t, "conflict_blocked")}(${ev(t, "conflict_blocked")}) |`,
     `| 한도 대기 / 사람 반영 대기 | ${ev(t, "limit_hold")} / ${ev(t, "user_merge_wait")} |`,
     `| 실행 실패 / 취소 (Actions) | ${t.actionsFailed ?? 0} / ${t.actionsCancelled ?? 0} |`,
@@ -454,7 +482,7 @@ export function reportBody({ data, state, claude, codex, runUrl, ideas }) {
   const lines = [
     `엔진이 매주 일요일 01:00(KST)에 쓰는 주간 회고입니다. 기간: ${C.kst(data.since)} ~ ${C.kst(data.until)}. 직접 수정하지 마세요.`,
     "",
-    `**상태**: Claude ${state.claude === "done" ? "✅" : `⏳ ${state.claudeNote ?? "대기"}`} · Codex ${state.codex === "done" ? "✅" : state.final ? "— (기다리다 생략)" : `⏳ ${state.codexNote ?? "대기"}`}${state.wake ? ` · 다시 실행 ${C.kst(state.wake)}` : ""}`,
+    `**상태**: Claude ${state.claude === "done" ? "✅" : `⏳ ${state.claudeNote ?? "대기"}`} · Codex ${state.codex === "done" ? "✅" : state.final ? "— (기다리다 생략)" : `⏳ ${state.codexNote ?? "대기"}`}`,
     "",
     "### 요약",
     claude?.summary ?? "_아직 종합 전입니다._",
@@ -500,8 +528,15 @@ export function ideasToFile(claude, total) {
 
 // ---------------------------------------------------------------- GitHub I/O
 
+/** 2.204.0: 그 주의 일시정지 구간(허브 지킴이 기록, 하루 앞부터). 못 읽으면 [] — 예전 기준 그대로. */
+export async function loadPauses(gh, since, until) {
+  const from = new Date(Date.parse(since) - DAY).toISOString();
+  try { return pauseSpans(await gh.all(`/actions/workflows/keeper.yml/runs?created=${encodeURIComponent(`${from}..${until}`)}`)); }
+  catch (e) { console.log(`[retro] 일시정지 기록 읽기 실패: ${e?.status ?? "오류"}`); return []; }
+}
+
 /** 한 저장소의 지난 기간 Issue·PR과 그 댓글(기간 안). 공개 저장소라 허브 토큰으로 읽는다. */
-export async function loadRepo(token, repo, since, until, mk = client) {
+export async function loadRepo(token, repo, since, until, mk = client, spans = []) {
   const gh = mk(token, repo);
   // since 이후 바뀐 Issue·PR 전부(댓글은 아래에서 기간으로 거름). gh.all은 10쪽(1000개)까지라, 그만큼이면 '일부만 집계'로 표시한다.
   const items = await gh.all(`/issues?state=all&since=${encodeURIComponent(since)}&per_page=100`);
@@ -515,7 +550,7 @@ export async function loadRepo(token, repo, since, until, mk = client) {
   if (items.length >= 1000) m.partial = true;
   try {
     const runs = await loadActions(gh, since, until);
-    m.actions = summarizeActions(runs, since, until);
+    m.actions = summarizeActions(runs, since, until, spans);
     if (runs.missing?.length) m.actions.missing = runs.missing;
     if (runs.capped?.length) m.actions.capped = runs.capped;
   }
@@ -524,7 +559,7 @@ export async function loadRepo(token, repo, since, until, mk = client) {
 }
 
 /** 한 저장소의 순찰 실행(orchestrator.yml의 schedule·repository_dispatch, 기간 안). gh.all은 10쪽(1000개)까지라 닿으면 partial. */
-async function loadPatrol(token, repo, since, until) {
+async function loadPatrol(token, repo, since, until, spans = []) {
   const gh = client(token, repo);
   const created = encodeURIComponent(`${since}..${until}`);
   const runs = [];
@@ -534,16 +569,16 @@ async function loadPatrol(token, repo, since, until) {
     if (got.length >= 1000) partial = true;
     runs.push(...got);
   }
-  const p = summarizePatrol(repo, runs, since, until);
+  const p = summarizePatrol(repo, runs, since, until, spans);
   if (partial) p.partial = true;
   return p;
 }
 
 /** 순찰 대상 저장소(시험장 제외) 순서대로 순찰 집계. 한 저장소가 실패해도 나머지는 계속한다(로그에는 상태 코드만). */
-export async function collectPatrol(token, registry, since, until, log = console.log) {
+export async function collectPatrol(token, registry, since, until, log = console.log, spans = []) {
   const out = [];
   for (const repo of patrolRepos(registry)) {
-    try { out.push(await loadPatrol(token, repo, since, until)); }
+    try { out.push(await loadPatrol(token, repo, since, until, spans)); }
     catch (e) { log(`[retro] patrol ${repo}: ${e?.status ?? "오류"}`); out.push({ repo, error: "순찰 기록 읽기 실패" }); }
   }
   return out;
@@ -582,6 +617,22 @@ const env = process.env;
 const tmp = () => env.RUNNER_TEMP ?? ".";
 const setOutput = outputWriter("retro");   // 2.152.0: GitHub 출력 쓰기는 gh-output.mjs 한 곳
 
+/**
+ * 2.204.0: 끝난 지난주 이전 회고 Issue를 닫는다(가장 새 회고는 열어 둠). 제안은 각자의 [idea] Issue로 남아 다음 회고가 따라간다.
+ * 덜 끝난 회고(확정 전·[idea] 다시 올리기·결정 요청 댓글이 남음)는 그대로 둔다. 실패는 기록만(3시간 뒤 다시).
+ */
+export async function closeOldRetros(gh, issues, currentWeek) {
+  const closed = [];
+  const rows = (issues ?? []).filter((i) => !i.pull_request && i.state === "open").map((i) => ({ i, st: readState(i.body) })).filter((x) => x.st?.week);
+  const newest = rows.map((x) => x.st.week).sort().at(-1);
+  for (const { i, st } of rows) {
+    if (st.week >= newest || st.week >= currentWeek || st.claude !== "done" || !st.final || st.ideasPending?.length || st.notifyPending) continue;
+    try { await gh.patch(`/issues/${i.number}`, { state: "closed", state_reason: "completed" }); closed.push(i.number); }
+    catch (e) { console.log(`[retro] 지난 회고 #${i.number} 닫기 실패: ${e?.status ?? "오류"}`); }
+  }
+  return closed;
+}
+
 async function findIssue(gh, week) {
   const list = await gh.all(`/issues?labels=${encodeURIComponent(RETRO_LABEL)}&state=all&per_page=30`);
   return list.find((i) => !i.pull_request && readState(i.body)?.week === week) ?? null;
@@ -600,6 +651,7 @@ async function prepare() {
   const usageIssues = await gh.get(`/issues?labels=${encodeURIComponent("orch:usage")}&state=open&per_page=5`);
   const usage = readUsage((usageIssues ?? []).find((i) => !i.pull_request)?.body);
   await nudgeIdeaReviews(gh, recent, now);
+  await closeOldRetros(gh, recent, w.week);
   if (issue && state?.final && (state.ideasPending?.length || state.notifyPending)) {
     // 확정된 주의 [idea] 등록이 일부 실패했으면 그것만 다시 올린다(회고는 다시 쓰지 않음). 결정 요청 댓글이 아직이면 그것도.
     const claude = parseClaudeFromBody(issue.body);
@@ -612,7 +664,7 @@ async function prepare() {
     let body = replaceMarker(issue.body, "retro", s);
     if (s.ideas?.length) body = body.replace(/\n아이디어함 등록: [^\n]*/, "").replace("\n### 지표 (전체)", `\n아이디어함 등록: ${s.ideas.map((n) => `#${n}`).join(", ")}\n\n### 지표 (전체)`);
     await gh.patch(`/issues/${issue.number}`, { body });
-    setOutput("skip", "true"); setOutput("wake", "");
+    setOutput("skip", "true");
     return;
   }
   const p = plan({ state, env, usage, nowMs: now, weekUntil: w.until });
@@ -620,22 +672,22 @@ async function prepare() {
   if (p.done || (!p.codex && !p.claude)) {
     setOutput("skip", "true");
     if (!p.done) {
-      // 이번 주 회고를 못 쓰는 이유와 다시 실행할 시각을 Issue에 남긴다(같은 시각 예약을 3시간마다 반복하지 않도록).
-      const s = { ...(state ?? { week: w.week, claude: "pending", codex: "pending" }), wake: p.wake ?? state?.wake ?? null, claudeNote: p.why || state?.claudeNote, codexNote: p.why || state?.codexNote };
+      // 이번 주 회고를 못 쓰는 이유를 Issue에 남긴다. 3시간마다 도는 다음 점검이 이어 받는다.
+      const s = { ...(state ?? { week: w.week, claude: "pending", codex: "pending" }), claudeNote: p.why || state?.claudeNote, codexNote: p.why || state?.codexNote };
       if (issue) await gh.patch(`/issues/${issue.number}`, { body: replaceMarker(issue.body, "retro", s) });
       else {
         await ensureLabel(gh);
-        await gh.post("/issues", { title: `[retro] ${w.week} 주간 회고`, body: `주간 회고 대기 중입니다: ${p.why || "실행 조건 대기"}${p.wake ? ` · 다시 실행 ${C.kst(p.wake)}` : " · 3시간마다 다시 확인"}\n\n${stateMark(s)}`, labels: [RETRO_LABEL] });
+        await gh.post("/issues", { title: `[retro] ${w.week} 주간 회고`, body: `주간 회고 대기 중입니다: ${p.why || "실행 조건 대기"} · 3시간마다 다시 확인\n\n${stateMark(s)}`, labels: [RETRO_LABEL] });
       }
     }
-    setOutput("wake", !p.done && p.wake && p.wake !== state?.wake ? p.wake : "");
     return;
   }
   const registry = JSON.parse(fs.readFileSync("docs/projects.json", "utf8"));
   const projects = registry.projects.map((x) => x.repo);
+  const spans = await loadPauses(gh, w.since, w.until);
   const repos = [];
   for (const r of projects) {
-    try { repos.push(await loadRepo(env.GITHUB_TOKEN, r, w.since, w.until)); } catch (e) { console.log(`[retro] ${r}: ${e.status ?? e.message}`); repos.push({ repo: r, error: "읽기 실패", actionsError: "읽기 실패", runsStarted: 0, runsDone: 0, planAuditRounds: 0, plansAudited: 0, events: {}, fixModels: {}, reasons: [], links: {} }); }
+    try { repos.push(await loadRepo(env.GITHUB_TOKEN, r, w.since, w.until, client, spans)); } catch (e) { console.log(`[retro] ${r}: ${e.status ?? e.message}`); repos.push({ repo: r, error: "읽기 실패", actionsError: "읽기 실패", runsStarted: 0, runsDone: 0, planAuditRounds: 0, plansAudited: 0, events: {}, fixModels: {}, reasons: [], links: {} }); }
   }
   let checkProjects = "";
   try { checkProjects = fs.readFileSync(path.join(tmp(), "check-projects.txt"), "utf8").split("\n").filter((l) => /❌|⚠️|FAIL/.test(l)).slice(0, 15).join(" / ").slice(0, 1500); } catch { /* not run */ }
@@ -645,7 +697,7 @@ async function prepare() {
     try { toolUsage.push(await loadToolUsage(env.GITHUB_TOKEN, r, now)); } catch (e) { console.log(`[retro] tools ${r}: ${e.status ?? e.message}`); toolUsage.push({ repo: r, error: "도구 기록 읽기 실패" }); }
   }
   // 2.26.2: 순찰 실행 수(정기 cron·지킴이) — 시험장 제외, keeper.mjs patrolRepos와 같은 대상.
-  const patrol = await collectPatrol(env.GITHUB_TOKEN, registry, w.since, w.until);
+  const patrol = await collectPatrol(env.GITHUB_TOKEN, registry, w.since, w.until, console.log, spans);
   let adoption = null;
   try { adoption = await loadAdoption(gh, w.week, recent, env.GITHUB_REPOSITORY); } catch (e) { console.log(`[retro] adoption: ${e.status ?? e.message}`); }
   const data = buildRetroData(w, { repos, checkProjects, toolUsage, patrol });
@@ -656,7 +708,7 @@ async function prepare() {
   fs.writeFileSync(path.join(tmp(), "retro-data.json"), JSON.stringify(data));
   fs.writeFileSync(path.join(tmp(), "retro-codex-prompt.md"), codexPrompt(data));
   fs.writeFileSync(path.join(tmp(), "retro-schema.json"), JSON.stringify(CODEX_SCHEMA));
-  for (const [k, v] of Object.entries({ skip: "false", issue: issue?.number ?? "", codex: p.codex, claude: p.claude, resynth: p.resynth, claude_args: p.claudeArgs, wake: "" })) setOutput(k, v);
+  for (const [k, v] of Object.entries({ skip: "false", issue: issue?.number ?? "", codex: p.codex, claude: p.claude, resynth: p.resynth, claude_args: p.claudeArgs })) setOutput(k, v);
 }
 
 /**
@@ -787,10 +839,10 @@ async function publish() {
   if (codex) { state.codex = "done"; delete state.codexNote; }
   else if (env.CODEX_RAN === "true") state.codexNote = env.CODEX_NOTE || "Codex 실행 실패(한도 또는 오류) — 3시간마다 다시 확인";
   if (claudeNew) { state.claude = "done"; delete state.claudeNote; }
-  else if (env.CLAUDE_RAN === "true") state.claudeNote = until ? `Claude 한도 — ${C.kst(until)} 이후 자동 실행` : "Claude 실행 실패 — 3시간마다 다시 확인";
+  else if (env.CLAUDE_RAN === "true") state.claudeNote = until ? `Claude 한도(~${C.kst(until)}) — 3시간마다 다시 확인` : "Claude 실행 실패 — 3시간마다 다시 확인";
   if (claudeNew && codex) state.final = true;
   if (claudeNew && !codex && Date.now() - Date.parse(data.until) > CODEX_GRACE_MS) state.final = true;
-  state.wake = until && !claudeNew ? until : null;
+  delete state.wake;   // 2.204.0 이전 기록에 남은 예약 시각
 
   if (!issue) {
     await ensureLabel(gh);
@@ -800,8 +852,7 @@ async function publish() {
   if (state.final && claude && !prev.ideas) await fileInto(state, ideasToFile(claude, data.metrics.total), issue.html_url);
   await afterIdeas(gh, issue.number, state, env.GITHUB_REPOSITORY.split("/")[0], data.metrics.adoption);
   await gh.patch(`/issues/${issue.number}`, { body: reportBody({ data, state, claude, codex, runUrl: env.RUN_URL, ideas: state.ideas ?? [] }) });
-  setOutput("wake", state.wake ?? "");
-  console.log(`[retro] #${issue.number} claude=${state.claude} codex=${state.codex} final=${Boolean(state.final)} ideas=${(state.ideas ?? []).join(",")} wake=${state.wake ?? "-"}`);
+  console.log(`[retro] #${issue.number} claude=${state.claude} codex=${state.codex} final=${Boolean(state.final)} ideas=${(state.ideas ?? []).join(",")}`);
 }
 
 // 이전 실행에서 쓴 결과를 본문에서 다시 읽는다(Codex만 새로 채울 때 Claude 종합을 유지하기 위해 JSON 사본을 숨겨 둔다).
