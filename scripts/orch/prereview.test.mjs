@@ -416,6 +416,11 @@ test("2.208.0 [시간] 끊긴 미리 검수: 그때까지 적은 진짜 지적�
     assert.equal(prereviewResult({ verdict: "FAIL", summary, findings: [ph] }), null, summary);
     assert.deepEqual(prereviewResult({ verdict: "FAIL", summary, findings: [ph, real] })?.findings, [real], summary);
   }
+  for (const body of [`${C.REVIEW_UNFINISHED_BODY}.`, ` ${C.REVIEW_UNFINISHED_BODY} (지적 1개)`]) assert.equal(prereviewResult({ verdict: "FAIL", summary: C.REVIEW_UNFINISHED, findings: [{ path: ".", body }] }), null, body);
+  // 끊긴 것으로 보는 두 길(덧붙은 임시 summary, 끝난 듯한 summary에 남은 임시 지적) 모두 PASS라고 적혀 있어도 진짜 지적을 버리지 않는다
+  const kept = { verdict: "FAIL", summary: C.REVIEW_UNFINISHED, findings: [real], unfinished: true };
+  assert.deepEqual(prereviewResult({ verdict: "PASS", summary: `${C.REVIEW_UNFINISHED} (지적 1개)`, findings: [real] }), kept);
+  assert.deepEqual(prereviewResult({ verdict: "PASS", summary: "문제 없음", findings: [ph, real] }), kept);
   // [잘못된 값] 끝난 검수인데 지적 칸·지적 모양이 틀림 → 읽을 수 있는 지적만, 하나도 없으면 결과 없음
   assert.deepEqual(prereviewResult({ verdict: "FAIL", summary: "s", findings: [null, "x", { path: "a" }, real] }), { verdict: "FAIL", summary: "s", findings: [real] });
   for (const findings of ["x", { a: 1 }, null, [], [null], [{ body: " " }]]) assert.equal(prereviewResult({ verdict: "FAIL", summary: "s", findings }), null, JSON.stringify(findings));

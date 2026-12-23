@@ -79,7 +79,7 @@ export const PREREVIEW_TIME_RULE = [
 export function prereviewResult(parsed) {
   if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return null;
   const all = (Array.isArray(parsed.findings) ? parsed.findings : []).filter((x) => x && typeof x === "object" && String(x.body ?? "").trim());
-  const findings = all.filter((x) => String(x.body).trim() !== REVIEW_UNFINISHED_BODY);
+  const findings = all.filter((x) => !String(x.body).trim().startsWith(REVIEW_UNFINISHED_BODY));   // 마침표·덧붙임이 있어도 임시 글
   const cut = String(parsed.summary ?? "").trim().startsWith(REVIEW_UNFINISHED) || findings.length < all.length;
   if (cut) return findings.length ? { verdict: "FAIL", summary: REVIEW_UNFINISHED, findings, unfinished: true } : null;
   if (parsed.verdict === "PASS" || (parsed.verdict === "FAIL" && findings.length)) return { ...parsed, findings };

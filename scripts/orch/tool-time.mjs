@@ -214,9 +214,9 @@ async function main(argv) {
   if (mode === "report") {
     let lines = [];
     try { lines = fs.readFileSync(arg || logPath(), "utf8").split("\n").filter(Boolean); } catch { /* 없음 */ }
-    // 2.208.0: 단계가 끊겼으면(결과 failure) 끊긴 마지막 명령도 지금까지 걸린 시간으로 센다(안 그러면 0초). 잘 끝난 단계는 예전 그대로.
+    // 2.208.0: 단계가 끊겼으면(결과가 success가 아님) 끊긴 마지막 명령도 지금까지 걸린 시간으로 센다(안 그러면 0초). 잘 끝난 단계는 예전 그대로.
     const who = argv[2] || "구현 AI";
-    const out = formatSummary(summarize(lines, argv[3] === "failure" ? { endMs: Date.now() } : {}));
+    const out = formatSummary(summarize(lines, argv[3] && argv[3] !== "success" ? { endMs: Date.now() } : {}));
     console.log(`[tool-time] ${argv[2] ? `${who}: ` : ""}${out.join("\n[tool-time] ")}`);
     if (process.env.GITHUB_STEP_SUMMARY) { try { fs.appendFileSync(process.env.GITHUB_STEP_SUMMARY, `### ${who} 도구 시간\n${out.join("\n")}\n`); } catch { /* 없음 */ } }
     return 0;

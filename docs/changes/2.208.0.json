@@ -10,7 +10,7 @@
     "미리 검수가 어느 명령에 시간을 썼는지 작업 기록에 남겨요.",
     "재발 방지: 명령 제한이 검수 제한의 3분의 1을 넘지 않는지, 끊긴 검수의 지적이 고치기로 넘어가는지 보는 테스트를 넣었어요."
   ],
-  "dev": "engine-claude-work.yml 미리 검수: BASH_DEFAULT_TIMEOUT_MS 180000·MAX 240000·CLAUDE_CODE_DISABLE_BACKGROUND_TASKS(시험장 #1430: 켜면 제한에서 143으로 끝남, 안 켜면 뒤에서 계속 돎), 자기 훅 설정(orch-prereview-settings.json, 시간 재기 + 전체 테스트 막기). prereview.mjs PREREVIEW_TIME_RULE(Claude 미리 검수에만)·prereviewResult(끊긴 판정에서 진짜 지적만), core.REVIEW_UNFINISHED_BODY. tool-time.mjs report [기록] [이름] [결과]: 결과가 failure면 끊긴 마지막 명령을 지금까지로 셈.",
+  "dev": "engine-claude-work.yml 미리 검수: BASH_DEFAULT_TIMEOUT_MS 180000·MAX 240000·CLAUDE_CODE_DISABLE_BACKGROUND_TASKS(시험장 #1430: 켜면 제한에서 143으로 끝남, 안 켜면 뒤에서 계속 돎), 자기 훅 설정(orch-prereview-settings.json, 시간 재기 + 전체 테스트 막기). prereview.mjs PREREVIEW_TIME_RULE(Claude 미리 검수에만)·prereviewResult(끊긴 판정에서 진짜 지적만), core.REVIEW_UNFINISHED_BODY. tool-time.mjs report [기록] [이름] [결과]: 결과가 success가 아니면 끊긴 마지막 명령을 지금까지로 셈.",
   "docs": [
     "docs/ORCH_MANUAL.md"
   ]
