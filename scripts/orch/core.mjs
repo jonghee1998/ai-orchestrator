@@ -218,7 +218,7 @@ export function parallelCap(e = {}) {
 export const stepNeeds = (step) => step.needs ?? (step.id > 1 ? [step.id - 1] : []);
 
 // 2.191.1(#892 검수 참고): 겹친 /·중간 ./를 줄이고, '.'·'./'(저장소 전체)는 빈 값으로 — 빈 값은 겹친다고 본다(계획 사이 판단에도 쓰여 안전한 쪽).
-const normPath = (p) => String(p).trim().replace(/\/{2,}/g, "/").replace(/(^|\/)\.(?=\/|$)/g, "$1").replace(/\/{2,}/g, "/").replace(/^\/+/, "").replace(/(\/\*\*?)+$/, "").replace(/\/+$/, "");
+export const normPath = (p) => String(p).trim().replace(/\/{2,}/g, "/").replace(/(^|\/)\.(?=\/|$)/g, "$1").replace(/\/{2,}/g, "/").replace(/^\/+/, "").replace(/(\/\*\*?)+$/, "").replace(/\/+$/, "");
 
 /**
  * 2.193.0: 경로가 glob인가. `*`·`?`·`{}`는 glob. `[`·`]`는 경로 조각 하나 전체가 Next.js 동적 경로 모양
@@ -242,6 +242,13 @@ export function pathsOverlap(a, b) {
     }
   }
   return false;
+}
+
+export const LATER_PATHS_FILE = "orch-later-paths.json";
+/** 2.206.0: 이 스텝 말고 아직 통과하지 않은 스텝들의 경로. 경로를 안 적은 스텝이 있으면 null(모름). */
+export function laterPaths(plan, stepId, passed = {}) {
+  const left = (plan?.steps ?? []).filter((s) => s.id !== Number(stepId) && !passed?.[s.id]);
+  return left.some((s) => !s.paths?.length) ? null : left.flatMap((s) => s.paths);
 }
 
 /**
@@ -605,6 +612,23 @@ export const codexLimitMemo = (label, nowMs = Date.now()) => validLimitUntil(/\d
 export const codexLimitDesc = (until, why = "limit") => why === "login"
   ? `Codex 로그인 없음 ${until}까지 다시 시도 안 함 (엔진 자동 관리, 지나면 무시)`
   : `Codex 사용량 한도 ${until}까지 (엔진 자동 관리, 지나면 무시)`;
+/** 2.206.0: 다 쓴 창이 없을 때 codex-memo.mjs가 적는 설명 — 시각이 없어 codexLimitMemo가 무시한다(바로 Codex로 돌아옴). */
+export const CODEX_FREE_DESC = "Codex 사용량 한도 없음 (엔진 자동 관리, 3시간마다 확인)";
+/** 이 메모가 '지금은 한도가 아님'을 말하나: 비운 메모이거나, 한도 메모의 시각이 이미 지남. 라벨이 없거나 다른 글이면 모름(false). */
+export function codexMemoFree(label, nowMs = Date.now()) {
+  const desc = String(label?.description ?? "");
+  return desc === CODEX_FREE_DESC || (desc.startsWith("Codex 사용량 한도 ") && Date.parse(limitMemoAt(label) ?? "") <= nowMs);
+}
+/**
+ * 2.206.0: 도는 계획이 스스로 적어 둔 한도 시각보다 저장소 메모를 믿는다. 계획이 한도에 걸릴 때 메모도 늦은 시각으로 고쳐지므로(rememberCodexLimit),
+ * 메모가 비었거나 지났거나 더 이르면 그 뒤에 실제로 잰 값이다. 메모가 없거나 어느 한쪽이 '로그인 없음'이면 그대로.
+ * @param {{until?: string|null, why?: string|null, free?: boolean}} memo
+ */
+export function limitByMemo(st, memo, nowMs = Date.now()) {
+  if (!codexLimited(st, nowMs) || st.codexLimitWhy === "login") return st;
+  if (memo?.free) return { ...st, codexLimitedUntil: null };
+  return memo?.until && memo.why !== "login" ? { ...st, codexLimitedUntil: memo.until } : st;
+}
 /** 2.93.2: 메모가 '로그인 없음'으로 남긴 것인지(안내 문구만 다름 — 건너뛰는 동작은 한도와 같다). */
 export const codexMemoWhy = (label) => (/^Codex 로그인/.test(String(label?.description ?? "")) ? "login" : "limit");
 /**
@@ -628,7 +652,7 @@ export const limitMemoAt = (label) => {
   return Number.isFinite(t) ? new Date(t).toISOString() : null;
 };
 /** run 상태에 저장소 메모를 합친 것: run에 아직 안 지난 한도가 있으면 그대로, 없으면 메모 시각. */
-// Two plans can hit the limit around the same time: only a later lift time replaces the memo (never shortens it).
+// Two plans can hit the limit around the same time: only a later lift time replaces the memo. Only the hub measurement (codex-memo.mjs, 2.206.0) shortens it.
 export const memoNeedsUpdate = (known, until) => !!until && !(known && Date.parse(known) >= Date.parse(until));
 export const withRepoLimit = (st, memo, nowMs = Date.now(), why = null) =>
   (memo && !codexLimited(st, nowMs) ? { ...(st ?? {}), codexLimitedUntil: memo, ...(why === "login" ? { codexLimitWhy: "login" } : {}) } : st);
@@ -641,13 +665,19 @@ export function validLimitUntil(v, nowMs = Date.now()) {
 }
 
 /**
+ * 검수가 쓰는 Codex 한도 창만(5시간·주간, id가 codex인 묶음, 2.206.0). 다른 모델만의 한도가 차도 검수는 돈다. 한도 판단(exhaustedUntil·quotaExhausted·
+ * fullWithoutReset)이 모두 이것만 봐서, 메모(codex-memo)·검수 실패 뒤 읽기(codex-limits --until)·상황판 표시(usage)가 같게 판단한다.
+ */
+const codexWindows = (q) => [q.fiveHour, q.weekly, ...(Array.isArray(q.byLimit) ? q.byLimit : []).filter((b) => b?.id === "codex").flatMap((b) => [b.primary, b.secondary])].filter(Boolean);
+
+/**
  * When a used-up Codex limit lifts (2.18.1), from normalizeLimits() output: the latest resetsAt among the windows at
  * 100 % (or every window when the account says ordinary usage is not allowed). Null when nothing is used up, or the
  * time is missing, past or more than 8 days ahead.
  */
 export function exhaustedUntil(limits, nowMs = Date.now()) {
   if (!limits || typeof limits !== "object") return null;
-  const wins = [limits.fiveHour, limits.weekly, ...(limits.byLimit ?? []).flatMap((b) => [b?.primary, b?.secondary])].filter(Boolean);
+  const wins = codexWindows(limits);
   const reset = (w) => Date.parse(w?.resetsAt ?? "");
   const future = (ws) => ws.map(reset).filter((t) => Number.isFinite(t) && t > nowMs);
   // Every used-up window must reset before Codex works again → the latest. Not allowed but no window at 100 %
@@ -667,7 +697,7 @@ export function exhaustedUntil(limits, nowMs = Date.now()) {
 export function quotaExhausted(limits, nowMs = Date.now()) {
   if (!limits || typeof limits !== "object") return false;
   if (limits.allowed === false) return true;
-  const wins = [limits.fiveHour, limits.weekly, ...(limits.byLimit ?? []).flatMap((b) => [b?.primary, b?.secondary])].filter(Boolean);
+  const wins = codexWindows(limits);
   return wins.some((w) => {
     if (typeof w.pct !== "number" || w.pct < 100) return false;
     const t = Date.parse(w.resetsAt ?? "");
@@ -681,7 +711,7 @@ export function quotaExhausted(limits, nowMs = Date.now()) {
  */
 export function fullWithoutReset(limits) {
   if (!limits || typeof limits !== "object") return false;
-  const wins = [limits.fiveHour, limits.weekly, ...(limits.byLimit ?? []).flatMap((b) => [b?.primary, b?.secondary])].filter(Boolean);
+  const wins = codexWindows(limits);
   return wins.some((w) => typeof w.pct === "number" && w.pct >= 100 && !Number.isFinite(Date.parse(w.resetsAt ?? "")));
 }
 
