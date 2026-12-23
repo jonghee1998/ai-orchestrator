@@ -107,7 +107,7 @@ test("2.88.0 목표 고치기: 마지막 라운드가 아니면 받고(다음 �
   assert.match(revisePrompt({ plan: PLAN, review: { round: 1, findings: [] }, final: false }), /목표 바꿈: 전 → 후, 이유/);
   assert.match(revisePrompt({ plan: PLAN, review: { round: 3, findings: [] }, final: true }), /목표\(goal\) 문장은 한 글자도 바꾸지 않는다/);
   const src = fs.readFileSync(new URL("./plan-revise.mjs", import.meta.url), "utf8");
-  assert.match(src, /checkRevised\(read\("\.orch\/PLAN_REVISED\.json"\), d\.plan, \{ final: d\.final \}\)/, "publish가 마지막 라운드인지 넘김");
+  assert.match(src, /checkRevised\(read\("\.orch\/PLAN_REVISED\.json"\), d\.plan, \{ final: d\.final, whole: env\.REVISE_MODE === WHOLE \}\)/, "publish가 마지막 라운드인지 넘김");
 });
 
 // 2.95.2 — 이미 된 일을 '확인만 하고 닫기' 계획으로 바꾸지 않고 닫는다(12-12 허브 #616: 코드 없는 스텝이 엔진에서 멈춰 사람을 부름).
@@ -172,22 +172,26 @@ const CH = () => ({ goal: "g", context: "맥락 하나. 맥락 둘.", model: "op
 
 test("2.203.0 [토큰] 고친 곳만 적은 결과를 지금 계획에 넣는다: 적은 곳만 바뀌고 나머지는 한 글자도 안 바뀐다", () => {
   const old = CH(), keep = JSON.stringify(old);
-  const r = applyChanges(old, { partial: true, context: "새 맥락. 맥락 둘.",
+  const r = applyChanges(old, { partial: true, try: "새로 눌러 보기",
     edits: [{ step: 1, field: "task", find: "고칠 곳.", replace: "고친 $& 곳. 새 문장." }, { step: "2", field: "done_when", find: "둘 2", replace: "둘은 맞음" }, { step: 3, field: "stop_if", find: "멈춤", replace: "" }, { step: null, field: "context", find: "맥락 둘.", replace: "맥락 셋." }, { step: 4, field: "task", find: "앞 4.", replace: "" }],
     steps: [{ id: "3", done_when: ["새 기준"], needs: [] }, { id: 1, model: null }, { id: 1, title: "새 제목" }] });
   assert.equal(r.ok, true, r.error);
   const want = CH();
-  want.context = "새 맥락. 맥락 셋.";
+  want.context = "맥락 하나. 맥락 셋."; want.try = "새로 눌러 보기";
   want.steps[0].task = "앞 1. 고친 $& 곳. 새 문장. 뒤."; want.steps[0].title = "새 제목"; delete want.steps[0].model;
   want.steps[1].done_when = ["하나", "둘은 맞음"];
   Object.assign(want.steps[2], { done_when: ["새 기준"], needs: [], stop_if: [] });
   want.steps[3].task = " 고칠 곳. 뒤.";
   assert.deepEqual(r.plan, want);
   assert.equal(JSON.stringify(old), keep, "지금 계획은 안 바뀜");
-  // 비울 수 있는 칸: model(자동 선택)·context·try. 지금 값을 그대로 옮긴 칸·이미 빈 칸은 바꾼 것이 아님
+  // 비울 수 있는 칸은 model(자동 선택)뿐. 고칠 것이 없으면 표시만 적는다
   for (const model of [null, "", " "]) assert.ok(!("model" in applyChanges(old, { partial: true, model }).plan));
-  assert.equal(applyChanges(old, { partial: true, edits: [{ step: null, field: "try", find: "눌러 보기", replace: "" }] }).plan.try, "");
-  for (const same of [{}, { goal: "g", remove: [], edits: [], steps: [] }, { steps: [{ id: 2, model: null, needs: null, title: "t2" }] }, { max_retries: null }]) {
+  // 자리는 모두 지금 계획에서 찾는다: 적은 차례와 상관없고, 앞 고침이 넣은 글은 찾지 않는다
+  const two = [{ step: 1, field: "task", find: "앞 1.", replace: "앞 1. 뒤." }, { step: 1, field: "task", find: " 뒤.", replace: " 끝." }];
+  for (const edits of [two, [...two].reverse()]) assert.equal(applyChanges(old, { partial: true, edits }).plan.steps[0].task, "앞 1. 뒤. 고칠 곳. 끝.");
+  // 지금 값을 그대로 옮긴 칸·이미 빈 칸은 바꾼 것이 아님
+  assert.equal(applyChanges(old, { partial: true, max_retries: null, steps: [{ id: 2, model: null, needs: null, title: "새" }] }).plan.steps[1].title, "새");
+  for (const same of [{}, { remove: [], edits: [], steps: [] }]) {
     const x = applyChanges(old, { partial: true, ...same });
     assert.deepEqual([x.ok, x.ok && samePlan(x.plan, old)], [true, true], JSON.stringify(same));
   }
@@ -201,6 +205,11 @@ test("2.203.0 고친 곳이 하나라도 맞지 않으면 아무것도 넣지 �
     e({ step: 2, find: "없는 글" }), e({ step: 2, find: "." }), e({ step: 2, find: "" }), e({ step: 2, replace: null }), e({ step: 9 }), e({ step: 2, field: "id" }), e({ step: 3, field: "needs" }), e({ step: 2, done_when: ["x"] }),
     { edits: [good, { id: 2, field: "model", find: "opus", replace: "sonnet" }] }, { edits: [good, { field: "model", find: "opus", replace: "sonnet" }] }, { edits: [good, null] }, { edits: {} }, { edits: null },
     e({ step: 2, field: "title", find: "t2", replace: " " }), e({ step: 2, field: "paths", find: "src/2", replace: "" }), e({ step: 2, field: "paths", find: "src/2", replace: "/abs" }), e({ step: 1, field: "model", find: "opus", replace: "소넷" }),
+    // 같은 자리를 두 번·겹쳐서·칸 통째와 함께 고침, 겹쳐 나오는 글, 글을 통째로 지움
+    { edits: [good, good] }, { edits: [good, { ...good, replace: "다른 글." }] }, { edits: [good, { ...good, find: "곳. 뒤", replace: "x" }] }, { edits: [good], steps: [{ id: 1, task: "새 일" }] }, { context: "새", edits: [{ step: null, field: "context", find: "맥락 둘.", replace: "x" }] },
+    { edits: [{ step: null, field: "try", find: "눌러 보기", replace: "" }] },
+    // 적은 것이 있는데 바뀌는 것이 없음, 스텝을 통째로 늘어놓음(빠진 스텝이 '빼라'는 뜻일 수 있음)
+    { edits: [{ ...good, replace: good.find }] }, { goal: "g" }, { steps: [{ id: 2, title: "t2" }] }, { steps: [old.steps[0], old.steps[1]] }, { steps: [{ ...old.steps[0], title: "새" }, old.steps[1]] }, { steps: old.steps },
     // 칸 통째로: 모르는 칸·비움·틀린 모양·못 읽는 모델·같은 칸 두 번·없는 스텝·틀린 needs
     s({ id: 2, titel: "x" }), s({ id: 2, title: "" }), s({ id: 2, paths: [] }), s({ id: 2, stop_if: null }), s({ id: 2, done_when: [] }), s({ id: 2, done_when: "글" }), s({ id: 2, model: "소넷" }), s({ id: 2, title: "x" }, { id: 2, title: "y" }),
     s({ id: 9, title: "x" }), s({ title: "x" }), s(null), s({ id: 2, needs: [9] }), { steps: {} },
@@ -209,22 +218,33 @@ test("2.203.0 고친 곳이 하나라도 맞지 않으면 아무것도 넣지 �
     s({ id: 5, title: "새", task: "일", done_when: ["d"] }), { remove: [2] }, s({ id: 2, ...t(3) }, { id: 3, ...t(4) }), { remove: [2], steps: [{ id: 2, ...t(3) }, { id: 3, ...t(4) }] }, s({ id: 3, task: t(4).task }),
   ];
   for (const part of bad) {
-    const r = checkRevised(JSON.stringify({ partial: true, ...part }), old, { final: false });
+    const r = checkRevised(JSON.stringify({ partial: true, ...part }), old, { final: false, whole: false });
     assert.deepEqual([r.ok, r.retryWhole, "plan" in r], [false, true, false], JSON.stringify(part));
     assert.match(r.error, /^고친 곳을 계획에 넣지 못함 — ./);
   }
-  // 표시(partial)가 없거나 다르면 전체인지 일부인지 알 수 없다
-  for (const part of [{ edits: [good] }, { ...old, edits: [good] }, { ...old, remove: [2] }, { goal: "g", steps: [old.steps[0]], edits: [good] }, { partial: "true", edits: [good] }]) assert.equal(checkRevised(JSON.stringify(part), old, { final: false }).retryWhole, true, JSON.stringify(part));
-  // 계획 전체를 적은 결과는 예전 그대로(빈 edits·remove가 붙어도)
-  for (const extra of [{}, { edits: [], remove: [], partial: false }]) {
-    const r = checkRevised(JSON.stringify({ ...old, goal: "새 목표", ...extra }), old, { final: false });
-    assert.deepEqual([r.ok, r.plan.goal, r.plan.steps.length], [true, "새 목표", 4]);
+  // 겹쳐서 두 번 나오는 글도 두 번으로 센다
+  const rep = CH(); rep.steps[0].task = "npm test && npm test && npm test";
+  assert.match(applyChanges(rep, { partial: true, edits: [{ step: 1, field: "task", find: "npm test && npm test", replace: "x" }] }).error, /2번 나옴/);
+  const run = (part, o) => checkRevised(typeof part === "string" ? part : JSON.stringify(part), old, { final: false, whole: false, ...o });
+  // 표시(partial)가 없거나 다르면 전체인지 일부인지 알 수 없다. 읽을 수 없는 글·같은 이름의 칸 두 번(앞의 것이 말없이 사라짐)·틀린 전체·마지막 라운드의 바뀐 목표도 한 번 다시 쓰게 한다
+  const G = JSON.stringify([good]), dup = [`{"partial":true,"edits":${G},"edits":${G.replace("고친", "x")}}`, `{"partial":true,"steps":[{"id":1,"title":"a","title":"b"}]}`, `{"partial":true,"edits":${G},"edi\\u0074s":[]}`];
+  for (const part of [{ edits: [good] }, { ...old, edits: [good] }, { ...old, remove: [2] }, { ...old, partial: "true" }, { steps: [{ id: 3, task: "고침" }] }, { goal: "g", steps: [old.steps[0]] }, {}, [], [{ partial: true }], null, 3, "{깨짐", ...dup, { partial: false, steps: [] }])
+    assert.equal(run(part).retryWhole, true, JSON.stringify(part));
+  assert.equal(run({ ...old, goal: "새 목표" }, { final: true }).retryWhole, true);
+  // 다시 부른 실행(whole)과 아무것도 안 적은 결과는 되풀이하지 않는다
+  for (const [part, o] of [["", {}], ["  ", {}], ["{깨짐", { whole: true }], [{ partial: true, edits: [good] }, { whole: true }], [{ ...old, goal: "새 목표" }, { whole: true, final: true }]]) {
+    const r = run(part, o);
+    assert.deepEqual([r.ok, r.retryWhole], [false, undefined], JSON.stringify(part));
   }
-  assert.equal(checkRevised("{깨짐", old, { final: false }).retryWhole, undefined);
+  // 계획 전체를 적은 결과: 스텝을 빼려면 partial:false를 적는다. 적는 법에만 쓰는 칸은 계획에 남기지 않는다
+  for (const [part, o] of [[old, {}], [{ partial: false, edits: [], remove: [], ...old }, {}], [{ partial: false, ...old, steps: old.steps.slice(0, 1) }, {}], [{ ...old, steps: old.steps.slice(0, 1) }, { whole: true }]]) {
+    const r = run({ ...part, context: "새" }, o);
+    assert.deepEqual([r.ok, r.plan.context, r.plan.steps.length, Object.keys(r.plan).filter((k) => ["partial", "edits", "remove"].includes(k))], [true, "새", part.steps.length, []]);
+  }
 });
 
 test("2.203.0 고친 곳만 적은 결과도 마지막 라운드에 목표를 못 바꾸고, 로드맵 단계(phase)는 이어받는다", () => {
-  const old = { phase: "2", ...CH() }, run = (part, final) => checkRevised(JSON.stringify({ partial: true, ...part }), old, { final });
+  const old = { phase: "2", ...CH() }, run = (part, final) => checkRevised(JSON.stringify({ partial: true, ...part }), old, { final, whole: false });
   assert.match(run({ goal: "새 목표" }, true).error, /마지막 라운드/);
   assert.equal(run({ goal: "새 목표" }, false).plan.goal, "새 목표");
   assert.equal(run({ phase: "2", context: "새" }, true).plan.phase, "2");
@@ -238,4 +258,6 @@ test("2.203.0 지시문: 보통은 고친 곳만 적게 하고, 다시 부른 �
   const sample = JSON.parse(CHANGES_RULE.split("\n").find((l) => l.includes('{"partial":true')).trim()), old = CH();
   old.steps[1].task = "지금 글 그대로";
   assert.equal(applyChanges(old, sample).ok, true);
+  assert.match(CHANGES_RULE, /`\{"partial":true\}`만/);
+  assert.match(CHANGES_RULE, /"partial":false/);
 });

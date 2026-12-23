@@ -167,10 +167,10 @@ test("2.203.0 plan-revise: 고친 곳을 넣어 올리고, 맞지 않으면 쓰�
   const it = (plan, note = "") => ({ number: 5, state: "open", title: "[plan] x", labels: [], user: { login: "o" }, body: `${note}\n\`\`\`json\n${JSON.stringify(plan)}\n\`\`\`` });
   const fix = { partial: true, edits: [{ step: 1, field: "task", find: "일 1", replace: "새 일" }] }, miss = { partial: true, edits: [{ step: 1, field: "task", find: "없는 글", replace: "x" }] };
   const AGAIN = "/actions/workflows/plan-revise.yml/dispatches", NOTE = "/issues/5/comments", GO = "/issues/5/labels";
-  const go = ({ round = 1, before = it(mk(3)), after = before, out = fix, mode = "false", hash = "h" }) => {
+  const go = ({ round = 1, before = it(mk(3)), after = before, out = fix, mode = "false", hash = "h", down = false }) => {
     const audit = { user: { id: 41898282, type: "Bot", login: "github-actions[bot]" }, created_at: "2026-12-23T00:00:00Z", body: reviewComment({ round, hash, reviewer: "claude", review: { verdict: "REVISE", summary: "s", findings: [{ step: 1, severity: "high", body: "지적" }] } }) };
-    const env = { ISSUE: "5", ORCH_AUTO: "on", RUNNER_TEMP: fs.mkdtempSync(path.join(tmp, "revise-")), GITHUB_TOKEN: "wf", REVISE_MODE: mode };
-    const routes = (issue) => [{ method: "GET", path: "^/issues/5$", body: issue }, { method: "GET", path: "^/issues/5/comments$", body: [audit] }, { method: "PATCH", path: "^/issues/5$", body: {} }, { method: "POST", path: `^(${NOTE}|${GO}|${AGAIN})$`, status: 201, body: {} }];
+    const env = { ISSUE: "5", ORCH_AUTO: "on", RUNNER_TEMP: fs.mkdtempSync(path.join(tmp, "revise-")), GITHUB_TOKEN: "wf", REVISE_MODE: mode, ORCH_REDISPATCH_WAIT_MS: "0" };
+    const routes = (issue) => [{ method: "GET", path: "^/issues/5$", body: issue }, { method: "GET", path: "^/issues/5/comments$", body: [audit] }, { method: "PATCH", path: "^/issues/5$", body: {} }, ...(down ? [{ method: "POST", path: AGAIN, status: 503, body: {} }] : []), { method: "POST", path: `^(${NOTE}|${GO}|${AGAIN})$`, status: 201, body: {} }];
     const prep = runCli("plan-revise.mjs", ["prepare"], routes(before), { env });
     assert.match(prep.out, /skip=false/, prep.out);
     const r = runCli("plan-revise.mjs", ["publish"], routes(after), { files: { ".orch/PLAN_REVISED.json": JSON.stringify(out), ".orch/PLAN_REVISE_NOTES.md": "- 고침" }, env });
@@ -193,7 +193,14 @@ test("2.203.0 plan-revise: 고친 곳을 넣어 올리고, 맞지 않으면 쓰�
   assert.deepEqual([whole.plan.steps.length, whole.posts], [4, [NOTE]]);
   const twice = go({ mode: "whole", out: miss });
   assert.deepEqual(seen(twice), [null, [NOTE], null]);
-  assert.match(twice.note, /⚠️ 고친 계획을 쓰지 못했습니다: 고친 곳을 계획에 넣지 못함[\s\S]*사람이 확인/);
+  assert.match(twice.note, /⚠️ 고친 계획을 쓰지 못했습니다: goal이 비어[\s\S]*사람이 확인/);
+  // 다시 부르지 못하면(세 번) 조용히 서 있지 않고 예전처럼 알린다
+  const lost = go({ out: miss, down: true });
+  assert.deepEqual(seen(lost), [null, [AGAIN, AGAIN, AGAIN, NOTE], "whole"]);
+  assert.match(lost.note, /⚠️ 고친 계획을 쓰지 못했습니다/);
+  assert.deepEqual(seen(go({ round: 3, out: miss, down: true }))[1], [AGAIN, AGAIN, AGAIN, NOTE, GO]);
+  const stuck = go({ round: 3, after: it(mk(2)), down: true });
+  assert.deepEqual([stuck.posts, stuck.note.startsWith("<!-- orch:pm-auto -->")], [[AGAIN, AGAIN, AGAIN, NOTE], false], "반영 표시가 아니라 다시 실행하면 이어짐");
   // 그 사이 사람이 계획을 바꿈: 라운드가 남았으면 바뀐 본문이 감사를 열고, 감사가 안 열리는 경우(마지막 라운드·감사받은 글로 되돌림·단계만 바꿈)는 다시 부름
   const hash = planHash(C.parsePlan(it(mk(3)).body).plan);
   assert.deepEqual(seen(go({ after: it(mk(2)) })), [null, [], null]);
