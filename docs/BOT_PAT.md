@@ -14,7 +14,7 @@
 
 | 워크플로 | 하는 일 | 필요한 권한 |
 |---|---|---|
-| `canary.yml` | 허브 전용. `scripts/canary.mjs`: 허브 기록 Issue(`orch:canary`)·라벨·댓글·`[canary] 중단` Issue 쓰기·닫기(2.204.0), `engine-canary`·`engine-stable` ref 만들기·옮기기, compare 읽기. 시험장 계획 처리: 계획 Issue 열기, `orch:go`·`orch:cancel` 라벨 붙이기·떼기, Issue 읽기, 호출 파일(`.github/workflows/orchestrator.yml`) 읽기. 시험장 권한 점검(2.23.2): 시작 전 Issues·Pull requests·Contents 쓰기 확인(틀린 본문 POST) | 허브: Contents 읽기·쓰기, Issues 읽기·쓰기 / 시험장: 계획 처리는 Issues 읽기·쓰기·Contents 읽기, 권한 점검까지 통과하려면 Issues·Pull requests·Contents 쓰기 |
+| `canary.yml` | 허브 전용. `scripts/canary.mjs`: 허브 기록 Issue(`orch:canary`)·라벨·댓글·`[canary] 중단` Issue 쓰기·닫기(2.204.0), `engine-canary`·`engine-stable` ref 만들기·옮기기, compare 읽기. 시험장 계획 처리: 계획 Issue 열기, `orch:go`·`orch:cancel` 라벨 붙이기·떼기, Issue 읽기, 호출 파일(`.github/workflows/orchestrator.yml`) 읽기. 시험장 권한 점검(2.23.2): 시작 전 Issues·Pull requests·Contents 쓰기 확인(틀린 본문 POST) | 허브: Contents 읽기·쓰기, Issues 읽기·쓰기 / 시험장: 계획 처리는 Issues·Contents 읽기·쓰기(순찰 깨우기 `orch-patrol`, 2.211.0), 권한 점검까지 통과하려면 Issues·Pull requests·Contents 쓰기 |
 | `keeper.yml` | 허브 전용(2.26.0). `scripts/keeper.mjs`: 20분마다 등록부(`docs/projects.json`)의 저장소마다 `POST /repos/{저장소}/dispatches`(`orch-patrol`)로 순찰 깨우기. 허브 자기 워크플로(`canary`·`retro`·`keeper`) 실행·확인은 `GITHUB_TOKEN`으로 | 등록부의 모든 저장소: Contents 읽기·쓰기(`repository_dispatch`) |
 | `claude-review.yml` | 호출 파일 → `engine-claude-review.yml`에 넘김 | 엔진 본문과 같음 |
 | `claude-work.yml` | 호출 파일 → `engine-claude-work.yml`에 넘김 | 엔진 본문과 같음 |
@@ -51,14 +51,14 @@
 | 토큰이 있는 곳 | 접근할 저장소 | Contents | Issues | Pull requests | Actions | Workflows | 근거 |
 |---|---|---|---|---|---|---|---|
 | 허브 BOT_PAT | 허브 자신(`ai-orchestrator`) | 읽기·쓰기 | 읽기·쓰기 | 읽기·쓰기 | 읽기 | 미확인 | 1절 표: push·ref·잠금·반영, Issue·라벨·댓글, PR 만들기·반영·인라인 댓글 조회, 순찰 G4 쓰기 점검. Actions는 Codex 잠금의 주인 실행 조회(읽기)뿐, 디스패치는 워크플로 토큰 |
-| 허브 BOT_PAT (계획 처리 호출) | `jonghee1998/orch-sandbox`(엔진 시험장, 카나리) | 읽기 | 읽기·쓰기 | 필요 없음 | 필요 없음 | 필요 없음 | `scripts/canary.mjs`의 `box` 클라이언트: `/issues` POST, `/issues/N/labels` POST·DELETE, `/issues/N` GET, `/contents/.github/workflows/orchestrator.yml` GET. 시험장 PR·push는 시험장 자체 토큰이 함 |
+| 허브 BOT_PAT (계획 처리 호출) | `jonghee1998/orch-sandbox`(엔진 시험장, 카나리) | 읽기·쓰기 | 읽기·쓰기 | 필요 없음 | 필요 없음 | 필요 없음 | `scripts/canary.mjs`의 `box` 클라이언트: `/issues` POST, `/issues/N/labels` POST·DELETE, `/issues/N` GET, `/contents/.github/workflows/orchestrator.yml` GET, `/dispatches` POST(`orch-patrol`, 15분 넘긴 시험의 순찰 깨우기, 2.211.0). 시험장 PR·push는 시험장 자체 토큰이 함 |
 | 허브 BOT_PAT (권한 점검 호출, 2.23.2) | `jonghee1998/orch-sandbox` | 읽기·쓰기 | 읽기·쓰기 | 읽기·쓰기 | 필요 없음 | 필요 없음 | 카나리 시작 전 `probeWrite(box)`: `/issues`·`/pulls`·`/git/refs`에 틀린 본문 POST(422 = 권한 있음). 하나라도 없으면 카나리를 시작하지 않고 기록 Issue에 알림. 그래서 카나리가 돌려면 이 행까지 필요 |
 | 프로젝트 BOT_PAT | 그 프로젝트 저장소 | 읽기·쓰기 | 읽기·쓰기 | 읽기·쓰기 | 읽기 | 미확인 | 호출 파일 → 엔진 본문(1절 `engine-*.yml` 행)과 같음. 순찰 G4 쓰기 점검. Actions 읽기는 Codex 잠금 회수용 |
 | 프로젝트 BOT_PAT (허브 호출, 2.193.0) | 허브(`jonghee1998/ai-orchestrator`) | 읽기·쓰기 | 필요 없음 | 필요 없음 | 필요 없음 | 필요 없음 | `pm-unblock.tellHub`(PM 점검·`main.mjs block()`): 허브 `POST /dispatches`(event_type `orch-health`)로 건강검진을 바로 부름. 없으면 즉시 알림만 빠지고 정기 점검이 알림 |
 
 ### (나) 토큰 발급 때 고르는 권한 (Repository access에 넣은 모든 저장소에 공통 적용)
 
-fine-grained PAT의 권한은 저장소별로 다르게 줄 수 없고, Repository access에 넣은 모든 저장소에 똑같이 붙습니다. 그래서 허브 토큰은 허브에 필요한 권한 세트(Contents·Issues·Pull requests 읽기·쓰기, Actions 읽기)를 고르고 시험장도 저장소 목록에 넣습니다. 이 때문에 시험장에는 계획 처리에 직접 쓰는 것(Issues 읽기·쓰기, Contents 읽기)보다 넓은 권한이 같이 붙고, 그 넓은 권한이 2.23.2 권한 점검을 통과시킵니다. `scripts/canary.mjs`의 `permissionHint`가 "Contents·Issues·Pull requests 읽기·쓰기"를 고르라고 안내하는 이유입니다(2026-12-11 카나리 403, #473). 이 안내에는 Actions 읽기가 없으므로 발급 때 따로 고릅니다(머리말의 Codex 잠금 설명).
+fine-grained PAT의 권한은 저장소별로 다르게 줄 수 없고, Repository access에 넣은 모든 저장소에 똑같이 붙습니다. 그래서 허브 토큰은 허브에 필요한 권한 세트(Contents·Issues·Pull requests 읽기·쓰기, Actions 읽기)를 고르고 시험장도 저장소 목록에 넣습니다. 이 때문에 시험장에는 계획 처리에 직접 쓰는 것(Issues·Contents 읽기·쓰기)보다 넓은 권한이 같이 붙고, 그 넓은 권한이 2.23.2 권한 점검을 통과시킵니다. `scripts/canary.mjs`의 `permissionHint`가 "Contents·Issues·Pull requests 읽기·쓰기"를 고르라고 안내하는 이유입니다(2026-12-11 카나리 403, #473). 이 안내에는 Actions 읽기가 없으므로 발급 때 따로 고릅니다(머리말의 Codex 잠금 설명).
 
 현재 사용자 결정(2026-12-11, 매뉴얼 8장): 토큰 하나를 Repository access **All repositories**, Expiration **No expiration**으로 만들어 모든 저장소 Secret에 같은 값을 넣습니다. 이때 아래 두 행의 권한 세트가 소유자의 모든 저장소에 공통으로 붙습니다. 저장소별로 범위를 좁히는 것은 사용자 결정이 바뀔 때의 선택지입니다(3절 ②).
 
