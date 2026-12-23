@@ -20,9 +20,10 @@ test("2.205.0 [순서] memoFix: 한도가 일찍 풀렸으면 메모를 비우�
   assert.ok(CODEX_FREE_DESC.length <= 100, "GitHub 라벨 설명은 100자까지");
 });
 
-test("2.205.0 [경계·없음] memoFix: 라벨이 없거나 지난 메모면 한도일 때만 새로 적고, 1분 안 차이와 로그인 없음 메모는 그대로", () => {
-  for (const l of [null, undefined, label(""), label(null), label(C.codexLimitDesc("2026-12-01T00:00:00.000Z")), label(CODEX_FREE_DESC)]) {
-    assert.equal(memoFix(l, null, NOW), null);
+test("2.205.0 [경계·없음] memoFix: 라벨이 없거나 지난 메모면 잰 대로 새로 적고, 1분 안 차이와 로그인 없음 메모는 그대로", () => {
+  assert.equal(memoFix(label(CODEX_FREE_DESC), null, NOW), null);
+  for (const l of [null, undefined, label(""), label(null), label(C.codexLimitDesc("2026-12-01T00:00:00.000Z")), label(C.codexLimitDesc("2026-12-01T00:00:00.000Z", "login")), label(CODEX_FREE_DESC)]) {
+    if (l?.description !== CODEX_FREE_DESC) assert.equal(memoFix(l, null, NOW), CODEX_FREE_DESC, "지난 메모·없는 메모도 '한도 없음'으로 적어 도는 계획이 옛 시각을 버리게");
     assert.equal(memoFix(l, NEW, NOW), C.codexLimitDesc(NEW));
   }
   assert.equal(memoFix(label(C.codexLimitDesc(NEW)), new Date(Date.parse(NEW) + 59_999).toISOString(), NOW), null);
@@ -73,7 +74,11 @@ test("2.205.0 [순서·없음] limitByMemo: 도는 계획의 한도 시각보다
   for (const m of [null, undefined, {}, { until: null, why: null, free: false }, { until: NEW, why: "login" }]) assert.equal(C.limitByMemo(st, m, NOW), st);
   const login = { codexLimitedUntil: OLD, codexLimitWhy: "login" }; assert.equal(C.limitByMemo(login, free, NOW), login);
   for (const s of [null, undefined, {}, { codexLimitedUntil: "2026-12-01T00:00:00Z" }]) assert.equal(C.limitByMemo(s, free, NOW), s);
-  assert.equal(C.codexMemoFree(label(CODEX_FREE_DESC)), true); for (const l of [null, label(null), label(C.codexLimitDesc(OLD))]) assert.equal(C.codexMemoFree(l), false);
+  assert.equal(C.codexMemoFree(label(CODEX_FREE_DESC), NOW), true); for (const l of [null, label(null), label("다른 글"), label(C.codexLimitDesc(OLD)), label(C.codexLimitDesc("2026-12-01T00:00:00Z", "login"))]) assert.equal(C.codexMemoFree(l, NOW), false);
+  // 5시간 한도만 찬 것으로 재서 메모를 앞당긴 뒤 그 시각이 지남: 계획의 옛 시각으로 되돌아가지 않음
+  const at = Date.parse("2026-12-20T05:01:00Z"), gone = label(C.codexLimitDesc("2026-12-20T05:00:00.000Z"));
+  assert.equal(C.codexMemoFree(gone, at), true); assert.equal(C.codexMemoFree(gone, Date.parse("2026-12-20T05:00:00Z") - 1), false);
+  assert.equal(C.codexUsable({ sw, st: C.limitByMemo(st, { until: null, free: C.codexMemoFree(gone, at) }, at), nowMs: at }).ok, true);
   const src = fs.readFileSync(new URL("./main.mjs", import.meta.url), "utf8");
   assert.equal(src.match(/C\.limitByMemo\(/g).length, 4); assert.equal(/codexUsable\(\{(?:[^}]*,)? ?st,/.test(src), false, "run 상태를 그대로 넘기는 곳이 없음");
 });
@@ -88,9 +93,10 @@ test("2.205.0 [순서] usage.yml: 예약이 늦게 시작돼도 한도를 읽음
 test("2.205.0 [경로] usage.yml: 한도를 읽은 실행만, 등록부를 받은 뒤 메모를 맞춤", () => {
   const y = fs.readFileSync(new URL("../../.github/workflows/usage.yml", import.meta.url), "utf8");
   assert.match(y, /sparse-checkout: \|\n\s+scripts\/orch\n\s+docs\n/);
-  const step = y.slice(y.indexOf("- name: Codex limit memo"), y.indexOf("- name: Publish snapshot"));
+  const step = y.slice(y.indexOf("- name: Codex limit memo"));
   assert.match(step, /if: steps\.codexread\.outcome == 'success'/);
-  assert.match(step, /continue-on-error: true/);
+  assert.match(step, /continue-on-error: true/); assert.match(step, /timeout-minutes: 2/);
+  assert.ok(y.indexOf("- name: Publish snapshot") < y.indexOf("- name: Codex limit memo"), "GitHub가 느려 기다려도 사용량 표시는 먼저 나감");
   assert.match(step, /node scripts\/orch\/codex-memo\.mjs "\$RUNNER_TEMP\/codex-limits\.json"/);
   assert.match(step, /BOT_PAT: \$\{\{ secrets\.BOT_PAT \}\}/);
 });

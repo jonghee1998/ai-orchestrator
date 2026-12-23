@@ -614,10 +614,14 @@ export const codexLimitDesc = (until, why = "limit") => why === "login"
   : `Codex 사용량 한도 ${until}까지 (엔진 자동 관리, 지나면 무시)`;
 /** 2.205.0: 다 쓴 창이 없을 때 codex-memo.mjs가 적는 설명 — 시각이 없어 codexLimitMemo가 무시한다(바로 Codex로 돌아옴). */
 export const CODEX_FREE_DESC = "Codex 사용량 한도 없음 (엔진 자동 관리, 3시간마다 확인)";
-export const codexMemoFree = (label) => String(label?.description ?? "") === CODEX_FREE_DESC;
+/** 이 메모가 '지금은 한도가 아님'을 말하나: 비운 메모이거나, 한도 메모의 시각이 이미 지남. 라벨이 없거나 다른 글이면 모름(false). */
+export function codexMemoFree(label, nowMs = Date.now()) {
+  const desc = String(label?.description ?? "");
+  return desc === CODEX_FREE_DESC || (desc.startsWith("Codex 사용량 한도 ") && Date.parse(limitMemoAt(label) ?? "") <= nowMs);
+}
 /**
  * 2.205.0: 도는 계획이 스스로 적어 둔 한도 시각보다 저장소 메모를 믿는다. 계획이 한도에 걸릴 때 메모도 늦은 시각으로 고쳐지므로(rememberCodexLimit),
- * 메모가 비었거나 더 이르면 그 뒤에 실제로 잰 값이다. 메모가 없거나 어느 한쪽이 '로그인 없음'이면 그대로.
+ * 메모가 비었거나 지났거나 더 이르면 그 뒤에 실제로 잰 값이다. 메모가 없거나 어느 한쪽이 '로그인 없음'이면 그대로.
  * @param {{until?: string|null, why?: string|null, free?: boolean}} memo
  */
 export function limitByMemo(st, memo, nowMs = Date.now()) {
@@ -648,7 +652,7 @@ export const limitMemoAt = (label) => {
   return Number.isFinite(t) ? new Date(t).toISOString() : null;
 };
 /** run 상태에 저장소 메모를 합친 것: run에 아직 안 지난 한도가 있으면 그대로, 없으면 메모 시각. */
-// Two plans can hit the limit around the same time: only a later lift time replaces the memo (never shortens it).
+// Two plans can hit the limit around the same time: only a later lift time replaces the memo. Only the hub measurement (codex-memo.mjs, 2.205.0) shortens it.
 export const memoNeedsUpdate = (known, until) => !!until && !(known && Date.parse(known) >= Date.parse(until));
 export const withRepoLimit = (st, memo, nowMs = Date.now(), why = null) =>
   (memo && !codexLimited(st, nowMs) ? { ...(st ?? {}), codexLimitedUntil: memo, ...(why === "login" ? { codexLimitWhy: "login" } : {}) } : st);

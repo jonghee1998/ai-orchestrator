@@ -64,9 +64,10 @@ export const retryPrompt = (error, final = false) => [
   "2. `.orch/PLAN_REVISE_NOTES.md`(지적 번호마다 한 줄)도 없으면 쓴다.",
 ].join("\n\n");
 
-export function revisePrompt({ plan, review, final }) {
+/** by: 이 지시를 받을 AI. 셸 안내는 Claude에게만(대신 쓰는 Codex는 셸이 되고 Write 도구가 없다). */
+export function revisePrompt({ plan, review, final, by = "claude" }) {
   return [
-    "너는 이 저장소의 PM(Claude)이다. 자동 모드라 사람 없이 계획 감사 지적을 반영해 계획을 고친다. 저장소 코드는 바꾸지 않는다(.orch/ 결과 파일 두 개만 Write로 쓴다. 셸로 스크립트를 돌리는 것(python3·node·cat >)은 막혀 있으니 시도하지 않는다).",
+    `너는 이 저장소의 PM(Claude)이다. 자동 모드라 사람 없이 계획 감사 지적을 반영해 계획을 고친다. 저장소 코드는 바꾸지 않는다(.orch/ 결과 파일 두 개만 ${by === "codex" ? "쓴다" : "Write로 쓴다. 셸로 스크립트를 돌리는 것(python3·node·cat >)은 막혀 있으니 시도하지 않는다"}).`,
     `감사 ${review.round}/${MAX_ROUNDS}라운드 결과: 수정 필요.${final ? " 마지막 라운드라 고친 뒤 다시 감사하지 않고 바로 시작된다. 그러니 지적을 빠짐없이, 실제 코드로 확인해서 반영한다." : " 고치면 다음 라운드 감사가 자동으로 돈다."}`,
     "## 지금 계획 (JSON)",
     "```json\n" + JSON.stringify(plan, null, 2) + "\n```",
@@ -94,6 +95,14 @@ export function replacePlan(body, plan) {
   if (!C.planBlockRe().test(body ?? "")) return null;   // 2.160.0: 계획 블록 정규식은 core 한 곳
   const block = "```json\n" + JSON.stringify(plan, null, 2) + "\n```";
   return body.replace(C.planBlockRe(), () => block);
+}
+const NOT_READ_BACK = "고친 계획을 본문에 적으면 다시 읽히지 않음(글 속의 코드 블록 표시)";
+/** 이 본문에 고친 계획을 적었을 때 같은 계획으로 다시 읽히나. 본문에 계획 블록이 없으면 적지 않으므로 true. */
+export function readsBack(body, plan) {
+  const next = replacePlan(body, plan);
+  if (!next) return true;
+  const back = C.parsePlan(next);
+  return back.ok && samePlan(back.plan, plan);
 }
 
 /** A model the engine cannot read ("Opus", "claude opus", null) falls back to automatic choice instead of stopping the plan. */
@@ -295,7 +304,7 @@ const seenOf = ({ plan: { phase, ...plan }, review }) => ({ round: review.round,
 const seenFile = () => path.join(env.RUNNER_TEMP ?? ".", "plan-revise-seen");
 
 async function prepare() {
-  const { n, d } = await load();
+  const { n, issue, d } = await load();
   if (d.skip) { console.log(`[plan-revise] skip #${n}: ${d.reason}`); setOutput("skip", "true"); return; }
   fs.writeFileSync(seenFile(), JSON.stringify(seenOf(d)));
   // 2.98.0: 일시정지·모델 스위치(엔진 스텝과 같은 규칙). 건너뛰면 순찰 G7이 나중에 다시 부른다.
@@ -303,8 +312,8 @@ async function prepare() {
   if (w.skip) { console.log(`[plan-revise] skip #${n}: ${w.reason}`); setOutput("skip", "true"); return; }
   setOutput("claude", w.claude ? "true" : "false");
   const prompt = revisePrompt(d);
-  fs.writeFileSync(path.join(env.RUNNER_TEMP ?? ".", "plan-revise-prompt.md"), prompt);   // Codex fallback
-  fs.writeFileSync(path.join(env.RUNNER_TEMP ?? ".", PLAN_KEEP), JSON.stringify({ plan: d.plan, final: d.final }));   // check·usable이 GitHub를 다시 읽지 않게
+  fs.writeFileSync(path.join(env.RUNNER_TEMP ?? ".", "plan-revise-prompt.md"), revisePrompt({ ...d, by: "codex" }));   // Codex fallback
+  fs.writeFileSync(path.join(env.RUNNER_TEMP ?? ".", PLAN_KEEP), JSON.stringify({ plan: d.plan, final: d.final, body: issue.body ?? null }));   // check·usable이 GitHub를 다시 읽지 않게
   setOutput("skip", "false");
   setOutput("prompt", prompt);
 }
@@ -319,7 +328,10 @@ function resultNow() {
   const final = !!k?.final, bad = (error) => ({ ok: false, final, error });
   if (!read(RESULT_FILE).trim()) return bad(`${RESULT_FILE}이 없거나 비었음`);
   if (!k?.plan) return bad(`결과를 확인하지 못함: ${why || "지난 계획 기록이 없음"}`);
-  try { return { ...checkRevised(read(RESULT_FILE), k.plan, { final }), final }; } catch (e) { return bad(`결과를 확인하지 못함: ${e.message}`); }
+  try {
+    const r = checkRevised(read(RESULT_FILE), k.plan, { final });
+    return r.ok && typeof k.body === "string" && !readsBack(k.body, r.plan) ? bad(NOT_READ_BACK) : { ...r, final };
+  } catch (e) { return bad(`결과를 확인하지 못함: ${e.message}`); }
 }
 
 /** 2.205.0: Claude가 끝났는데 결과를 못 읽으면 같은 대화를 이어 한 번 더 쓰게 한다(사용량 한도로 끝난 것이면 다시 불러도 같으므로 안 함). */
@@ -361,8 +373,8 @@ async function publish() {
   if (r.ok && seen && (r.plan.phase ?? null) === seen.phase) r.plan.phase = d.plan.phase;   // AI가 그대로 옮긴 단계가 그 사이 사람이 바꾼 단계를 덮지 않게
   let changed = false;
   if (r.ok && (!samePlan(r.plan, d.plan) || (r.plan.phase ?? null) !== (d.plan.phase ?? null))) {
-    const body = replacePlan(issue.body, r.plan), back = C.parsePlan(body ?? "");
-    if (body && !(back.ok && samePlan(back.plan, r.plan))) r = { ok: false, error: "고친 계획을 본문에 적으면 다시 읽히지 않음(글 속의 코드 블록 표시)" };
+    const body = replacePlan(issue.body, r.plan);
+    if (body && !readsBack(issue.body, r.plan)) r = { ok: false, error: NOT_READ_BACK };
     else if (body) { await gh.patch(`/issues/${n}`, { body }); changed = !samePlan(r.plan, d.plan); }   // owner PAT → issues.edited → next audit round. 단계만 바뀌면 감사가 열리지 않으므로 바뀐 것으로 세지 않는다
   }
   // Start now: last round (no more audits), or PM decided nothing needs changing. A broken result before the

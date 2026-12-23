@@ -25,7 +25,7 @@ import path from "node:path";
 import { execFileSync } from "node:child_process";
 import { pathToFileURL } from "node:url";
 import { changeErrors, CHANGES_DIR } from "./changes.mjs";
-import { pathsOverlap } from "./core.mjs";
+import { isGlobPath, pathsOverlap } from "./core.mjs";
 import { screenRoutesCheck, screensTextOf, screensScriptProblem, SCREENS_WAIVER_RE } from "./screen-routes.mjs";
 
 /** 아주 작은 glob: ** = 아무 경로, * = / 제외 아무 글자. */
@@ -83,7 +83,17 @@ export function impactViolations(changed, rules, archWaived = new Set()) {
 export function docsLeft({ changed, mine, rules, later, commits = [] }) {
   if (!Array.isArray(later)) return [];
   const waived = waivedFiles(commits);   // 마지막 검사와 같은 면제(Docs-Impact·Arch-Impact: none - 이유)
-  return impactViolations(changed.filter((f) => !waived.has(f)), rules, waivedFiles(commits, ARCH_WAIVER_RE)).filter((v) => v.hit.some((f) => mine.includes(f)) && !v.must.some((m) => pathsOverlap([m], later)));
+  return impactViolations(changed.filter((f) => !waived.has(f)), rules, waivedFiles(commits, ARCH_WAIVER_RE)).filter((v) => v.hit.some((f) => mine.includes(f)) && !v.must.some((m) => later.some((p) => mayWrite(p, m))));
+}
+/** 스텝 경로 p가 문서(또는 문서 글롭) m을 맡을 수 있나. pathsOverlap은 글롭이면 무조건 겹친다고 보므로, 글롭은 실제로 맞춰 본다. */
+export function mayWrite(p, m) {
+  const pg = isGlobPath(p), mg = isGlobPath(m);
+  if (!pg && !mg) return pathsOverlap([p], [m]);
+  const root = (x) => String(x).split("/").filter((_, i, a) => !a.slice(0, i + 1).some(isGlobPath)).join("/");   // 첫 글롭 조각 앞까지의 폴더
+  const under = (a, b) => !a || a === b || b.startsWith(`${a}/`);
+  if (pg && !mg) return matchAny(m, [p]);
+  const folder = String(p).replace(/^\.\//, "").replace(/\/+$/, "");
+  return pg ? under(root(p), root(m)) || under(root(m), root(p)) : matchAny(folder, [m]) || under(folder, root(m));
 }
 
 /**

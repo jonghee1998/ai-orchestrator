@@ -849,5 +849,15 @@ test("2.205.0 [빈 값·겹침] laterPaths: 이 스텝과 통과한 스텝은 �
   for (const v of [null, undefined, {}]) assert.deepEqual(laterPaths(v, 1, null), []);
   const { docsLeft } = await import("./doc-sync.mjs");
   assert.deepEqual(docsLeft({ changed: ["lab/a"], mine: ["lab/a"], rules: undefined, later: [] }), []);
+  // 글롭: '겹칠지 모름'이 아니라 실제로 맡을 수 있는지. 전에는 글롭이 하나라도 있으면 모두 맡은 것으로 봐 빠진 문서를 숨겼다(올리기 전 검수 지적)
+  const { mayWrite } = await import("./doc-sync.mjs");
+  for (const [p, m, want] of [["README.md", "docs/changes/*.json", false], ["src/**/*.test.ts", "DESIGN.md", false], ["docs/changes/2.1.0.json", "docs/changes/*.json", true], ["docs/", "docs/changes/*.json", true], ["docs/changes", "docs/changes/*.json", true],
+    ["docs/**", "docs/A.md", true], ["docs/*.md", "docs/changes/*.json", true], ["src/**", "docs/changes/*.json", false], ["**/*.md", "docs/changes/*.json", true], ["docs/A.md", "docs/A.md", true], ["docs/A.md", "docs/B.md", false], ["app/stock/[code]/page.tsx", "docs/A.md", false]]) assert.equal(mayWrite(p, m), want, `${p} · ${m}`);
+  const rules = [{ id: "r", when: ["lab/**"], must: ["docs/changes/*.json"], why: "w" }];
+  assert.equal(docsLeft({ changed: ["lab/a"], mine: ["lab/a"], rules, later: ["README.md"] }).length, 1);
+  assert.equal(docsLeft({ changed: ["lab/a"], mine: ["lab/a"], rules, later: ["docs/changes/"] }).length, 0);
+  // 다른 보완과 같이 나와도 문서는 문서로 말하고, 고칠 것이 없을 때의 이유 줄을 알려 줌
+  for (const t of [CC.docsAlso(["문서 맞춤: x"]), CC.docsPrompt(["문서 맞춤: x"])]) { assert.match(t, /문서 맞춤: x/); assert.match(t, /Docs-Impact: none - 이유/); assert.doesNotMatch(t, /SKILL\.md/); }
+  const cc = fs.readFileSync(path.join(here, "case-check.mjs"), "utf8"); assert.equal(cc.match(/\{ fullInCi \}\) \+ also\)/g).length, 2);
   assert.match(fs.readFileSync(path.join(here, "main.mjs"), "utf8"), /C\.LATER_PATHS_FILE\), JSON\.stringify\(C\.laterPaths\(run\.plan, step, /, "준비 단계가 실제로 남김");
 });

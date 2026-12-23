@@ -369,6 +369,12 @@ test("2.205.0 [경로·실패·없음] check·usable 실제 실행: 결과가 �
     assert.doesNotMatch(run("check").out, /true/, "이어 갈 대화가 없으면 다시 부르지 않음");
     talk(); edit("90%를");
     assert.doesNotMatch(run("check").out, /true/); assert.equal(run("usable").code, 0);
+    // 글 속의 ``` 때문에 본문에 적으면 다시 읽히지 않는 결과: publish가 거절할 것을 여기서 먼저 알아채 다시 쓰게 함
+    const body = "앞말\n```json\n" + JSON.stringify(BIG, null, 2) + "\n```\n뒷말";
+    put("tmp/plan-revise-plan.json", JSON.stringify({ plan: BIG, final: false, body }));
+    assert.equal(run("usable").code, 0);
+    put(".orch/PLAN_REVISED.json", JSON.stringify({ partial: true, edits: [{ step: 1, field: "task", find: "90%를", replace: "```\n코드\n```" }] }));
+    r = run("check"); assert.match(r.out, /true/); assert.match(r.out, /다시 읽히지 않음/); assert.equal(run("usable").code, 1);
     fs.rmSync(path.join(tmp, "plan-revise-plan.json"));
     r = run("usable"); assert.equal(r.code, 1); assert.match(r.log, /결과를 확인하지 못함/);
     fs.rmSync(path.join(dir, ".orch"), { recursive: true }); put(".orch/PLAN_ALREADY_DONE.md", "이미 됨 (#1)");
@@ -378,6 +384,8 @@ test("2.205.0 [경로·실패·없음] check·usable 실제 실행: 결과가 �
 
 test("2.205.0 [되풀이] 지시와 워크플로: 스크립트가 막혔다고 적고, 다시 부르기는 한 번뿐이고 명령 허용은 그대로", () => {
   assert.match(revisePrompt({ plan: BIG, review: { round: 1, findings: [] }, final: false }), /스크립트를 돌리는 것\(python3·node·cat >\)은 막혀/);
+  assert.doesNotMatch(revisePrompt({ plan: BIG, review: { round: 1, findings: [] }, final: false, by: "codex" }), /막혀 있으니|Write로/, "대신 쓰는 Codex에게는 Claude 도구 안내를 주지 않음");
+  assert.match(fs.readFileSync(new URL("./plan-revise.mjs", import.meta.url), "utf8"), /"plan-revise-prompt\.md"\), revisePrompt\(\{ \.\.\.d, by: "codex" \}\)/);
   assert.match(retryPrompt("이유"), /이유[\s\S]*"partial":true/);
   assert.match(retryPrompt("이유", true), /계획 \*\*전체\*\*/); assert.doesNotMatch(retryPrompt("이유", true), /"partial":true/, "마지막 라운드는 계획 전체를 적게");
   const y = fs.readFileSync(new URL("../../.github/workflows/engine-plan-revise.yml", import.meta.url), "utf8");

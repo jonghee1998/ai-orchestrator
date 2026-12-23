@@ -652,6 +652,9 @@ export function docMisses(startSha, mine = [], dir = process.env.RUNNER_TEMP ?? 
     return docsLeft({ changed, mine, rules, later, commits }).map((v) => `${DOC_MISS}: ${v.hit.slice(0, 5).join(", ")} 변경 → ${v.must.join(" / ")} ${v.arch ? "" : "중 하나"}도 같이 고쳐야 함(${v.why})`);
   } catch { return []; }
 }
+const DOC_WAIVER = "내용이 정말 달라지지 않아 고칠 것이 없으면(주석만 바꿈 등) 문서를 억지로 늘리지 말고 SUMMARY.md에 `Docs-Impact: none - 이유`(구조 그림이면 `Arch-Impact: none - 이유`)를 한 줄 적는다.";
+/** 다른 보완 지시(경우 표·검증·도구 규칙) 뒤에 붙이는 빠진 문서. */
+export const docsAlso = (misses) => ["", "", "## 같이 고칠 문서도 빠졌습니다", "", ...misses.map((m) => `- ${m}`), "", `이번에 바꾼 내용이 들어갈 자리를 찾아 사실만 짧게 고친다. ${DOC_WAIVER}`].join("\n");
 /** 빠진 문서만 고치면 될 때의 이어 갈 지시. */
 export const docsPrompt = (misses) => [
   "# 빠진 문서 채우기 (엔진 2.205.0 — 검수에 넘기기 전)",
@@ -662,8 +665,9 @@ export const docsPrompt = (misses) => [
   "",
   "할 일:",
   "1. 적힌 문서에서 이번에 바꾼 내용이 들어갈 자리를 찾아 사실만 짧게 고친다(스텝 범위에 없는 문서여도 이 문서는 고친다). 코드는 건드리지 않는다.",
-  "2. 그 문서를 읽는 테스트가 있으면 그 파일만 돌린다. 전체 테스트는 다시 돌리지 않는다.",
-  "3. SUMMARY.md 끝에 '문서 보완: 고친 문서'를 한 줄 더한다.",
+  `2. ${DOC_WAIVER}`,
+  "3. 그 문서를 읽는 테스트가 있으면 그 파일만 돌린다. 전체 테스트는 다시 돌리지 않는다.",
+  "4. SUMMARY.md 끝에 '문서 보완: 고친 문서'를 한 줄 더한다.",
 ].join("\n");
 
 /** 2.122.0: 표는 맞는데 도구 규칙만 어겼을 때(검증 안 돌림 포함) 이어 갈 지시. */
@@ -734,17 +738,17 @@ if (import.meta.url === pathToFileURL(process.argv[1] ?? "").href) {
     const docs = mockup ? [] : docMisses(startSha, changedNow);   // 2.205.0 빠진 문서
     for (const m of docs) console.log(`${m} — 검수 전에 고치게 함`);
     const docsOnly = docs.length && !retry && !verifyMissing && !misses.length;
-    misses.push(...docs);
-    setOutput("retry", retry || verifyMissing || misses.length ? "true" : "false");
+    setOutput("retry", retry || verifyMissing || misses.length || docs.length ? "true" : "false");
     // 2.192.0: CI가 전체 테스트를 나눠 도는 저장소는 이어 가기 지시도 관련 테스트만(ciVerifyRule)
     let fullInCi = false;
     try { fullInCi = !!shardedFullTests("."); } catch { /* 못 읽으면 예전 지시 */ }
-    if (retry) setOutput("prompt", ciVerifyRule(retryPrompt(res, { mode, verifyMissing, misses }), { fullInCi }));
+    const also = docs.length ? docsAlso(docs) : "";
+    if (retry) setOutput("prompt", ciVerifyRule(retryPrompt(res, { mode, verifyMissing, misses }), { fullInCi }) + also);
     else if (docsOnly) setOutput("prompt", docsPrompt(docs));
-    else if (verifyMissing || misses.length) setOutput("prompt", ciVerifyRule(rulesPrompt({ mode, verifyMissing, misses }), { fullInCi }));
+    else if (verifyMissing || misses.length) setOutput("prompt", ciVerifyRule(rulesPrompt({ mode, verifyMissing, misses }), { fullInCi }) + also);
     // 2.158.0: 다시 채우기 한 번의 턴·시간(워크플로가 --max-turns·timeout-minutes로 씀).
-    if (retry || verifyMissing || misses.length) {
-      const b = docsOnly ? FILL_BUDGET.cases : fillBudget({ verifyMissing, misses });
+    if (retry || verifyMissing || misses.length || docs.length) {
+      const b = docsOnly ? FILL_BUDGET.cases : fillBudget({ verifyMissing, misses: [...misses, ...docs] });
       setOutput("fill_turns", String(b.turns));
       setOutput("fill_minutes", String(b.minutes));
     }

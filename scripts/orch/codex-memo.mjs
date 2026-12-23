@@ -29,7 +29,8 @@ export function quotaUntil(quota, nowMs = Date.now()) {
 export function memoFix(label, until, nowMs = Date.now()) {
   const now = C.codexLimitMemo(label, nowMs);
   if (now && C.codexMemoWhy(label) === "login") return null;
-  if (!until) return now ? C.CODEX_FREE_DESC : null;
+  // 메모가 지났거나 없어도 '한도 없음'을 적는다: 도는 계획은 자기 상태에 더 늦은 옛 시각을 갖고 있을 수 있고, 적어 둬야 그것을 버린다(limitByMemo)
+  if (!until) return label?.description === C.CODEX_FREE_DESC ? null : C.CODEX_FREE_DESC;
   return now && Math.abs(Date.parse(now) - Date.parse(until)) < 60_000 ? null : C.codexLimitDesc(until);
 }
 
