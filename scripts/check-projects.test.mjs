@@ -72,7 +72,7 @@ test("S1 셸 삽입 (2.30.0): run 셸 안에 바로 쓴 입력 값은 WARN, env�
   assert.equal(r["S1 셸 삽입"].level, "OK");
 });
 
-test("2.225.0 [경로·없음·빈 값] D5 규칙 경로: 옮기거나 이름을 바꿔 아무 파일에도 안 걸리는 규칙을 알림", () => {
+test("2.227.0 [경로·없음·빈 값] D5 규칙 경로: 옮기거나 이름을 바꿔 아무 파일에도 안 걸리는 규칙을 알림", () => {
   const files = ["lib/auth/login.ts", "docs/A.md", "app/page.tsx"], rule = (when, must = ["docs/A.md"]) => ({ rules: [{ id: "r", when, must }] });
   assert.match(deadRules(files, rule(["lib/auth*.ts"]))[0], /전체가 아무 파일에도 안 걸림: lib\/auth\*\.ts/);
   assert.match(deadRules(files, rule(["lib/auth*.ts", "lib/auth/**"]))[0], /일부가 안 걸림/);
