@@ -7,6 +7,7 @@ import os from "node:os";
 import path from "node:path";
 import { execFileSync } from "node:child_process";
 import * as C from "./core.mjs";
+import { lockMessage } from "./lock.mjs";
 import { planHash } from "./plan-review.mjs";
 import { PLAN_MARK as AUTO_PLAN } from "./plan-next.mjs";
 import * as R from "./reconcile.mjs";
@@ -260,7 +261,7 @@ function fakeGitHub() {
 const { db, handler } = fakeGitHub();
 globalThis.fetch = handler;
 Object.assign(process.env, {
-  GITHUB_REPOSITORY: "o/r", ORCH_LOCK_POLL_MS: "5", ORCH_LOCK_SETTLE_MS: "0", BOT_PAT: "pat", READ_TOKEN: "ro", GITHUB_RUN_ID: "9", GITHUB_SERVER_URL: "https://gh",
+  GITHUB_REPOSITORY: "o/r", ORCH_LOCK_POLL_MS: "5", ORCH_LOCK_SETTLE_MS: "0", ORCH_START_LOCK_WAIT_MS: "1500", BOT_PAT: "pat", READ_TOKEN: "ro", GITHUB_RUN_ID: "9", GITHUB_SERVER_URL: "https://gh",
   ORCH_RETRY_WAITS_MS: "0,0,0",
 });
 delete process.env.GITHUB_OUTPUT;
@@ -7679,8 +7680,58 @@ test("2.224.0 [순서·실패] 취소하다 끊겨 orch:cancel이 남은 계획�
   await fire("issues", { action: "labeled", label: { name: "orch:cancel" }, sender: { login: "o" }, issue: a }).catch(() => {}); db.outage = null;
   assert.equal(state(a.number).status, "cancelled"); assert.ok(labels(a.number).includes("orch:wait"));
   await fire("schedule", {}); assert.equal(state(a.number).status, "cancelled", "기다림이 남아도 다시 시작 안 함");
-  db.issues[a.number].updated_at = longAgo(); await fire("schedule", {}); assert.deepEqual(labels(a.number), []);
+  labeled(a.number, "orch:cancel"); await fire("schedule", {}); assert.deepEqual(labels(a.number), [], "G13이 취소를 마저 함");
   a.labels = [{ name: "orch:cancel" }, { name: "orch:go" }]; await goOn(a); assert.equal(state(a.number).status, "implementing"); assert.deepEqual(labels(a.number), ["orch:run"]);
+}));
+
+// #955 검수: 시작 라벨이 더 오래 남게 되면서 취소·순찰·안내가 그 상태를 몰랐던 것들.
+/** 소유자가 차례로 붙인 라벨 이력 + 10분 지남. */
+const labeled = (n, ...names) => { idle(n); db.events[n] = names.map((name) => ({ event: "labeled", label: { name }, actor: { login: "o" } })); };
+const setNames = (i, ...names) => { i.labels = names.map((name) => ({ name })); };
+const cancelIt = (issue) => { if (!labels(issue.number).includes("orch:cancel")) issue.labels.push({ name: "orch:cancel" }); return fire("issues", { action: "labeled", label: { name: "orch:cancel" }, sender: { login: "o" }, issue }); };
+const cancelledPlan = (...names) => { const i = outagePlan(); i.body = C.composeBody(i.body, C.parsePlan(i.body).plan, { v: 1, issue: i.number, status: "cancelled", step: 1, updatedAt: new Date().toISOString() }); setNames(i, ...names); return i; };
+const blocksNext = (i) => C.blocksNextPlan(db.issues[i.number]);
+test("2.224.0 [순서·되풀이] 시작이 실패해 orch:go가 남은 계획도 취소되고, 라벨을 떼다 어디서 끊겨도 순찰이 취소를 마저 함", () => withAuto(async () => {
+  for (const mk of [() => outagePlan(1, { labels: [{ name: "orch:go" }] }), () => cancelledPlan("orch:go")]) {
+    closeAll(); const a = mk(); db.outage = refsDown(); await goOn(a).catch(() => {}); db.outage = null;
+    await cancelIt(a); assert.equal(state(a.number).status, "cancelled"); assert.deepEqual(labels(a.number), []); assert.equal(blocksNext(a), false);
+  }
+  for (const [names, st] of [[["orch:wait", "orch:go"], null], [["orch:run", "orch:go", "orch:blocked"], "blocked"], [["orch:run", "orch:go"], "implementing"]]) {
+    closeAll(); const a = outagePlan(); if (st) a.body = C.composeBody(a.body, C.parsePlan(a.body).plan, { v: 1, issue: a.number, status: st, step: 1, updatedAt: new Date().toISOString() });
+    setNames(a, ...names); db.outage = { method: "DELETE", path: new RegExp(`/issues/${a.number}/labels/orch(:|%3A)go$`), left: 99 };
+    await cancelIt(a).catch(() => {}); db.outage = null; assert.equal(state(a.number).status, "cancelled"); assert.ok(labels(a.number).includes("orch:cancel"), "취소 표시가 맨 나중까지 남음");
+    labeled(a.number, "orch:go", "orch:cancel"); await fire("schedule", {}); assert.deepEqual(labels(a.number), [], names.join()); assert.equal(state(a.number).status, "cancelled"); assert.equal(blocksNext(a), false);
+  }
+  closeAll(); const r = outagePlan(1, { labels: [{ name: "orch:go" }] }); await goOn(r); setNames(r, "orch:run", "orch:cancel");   // 취소 이벤트를 받은 실행이 시작도 못 함
+  await fire("schedule", {}); assert.equal(state(r.number).status, "implementing", "막 붙인 것은 이벤트 실행이 맡음");
+  labeled(r.number, "orch:go", "orch:cancel"); await fire("schedule", {}); assert.equal(state(r.number).status, "cancelled"); assert.deepEqual(labels(r.number), []);
+}));
+
+test("2.224.0 [순서·실패] 취소 표시가 남은 채 소유자가 orch:go를 다시 붙였는데 그 표시를 못 떼도 알리고 순찰이 이어서 시작", () => withAuto(async () => {
+  const a = cancelledPlan("orch:cancel", "orch:go");
+  db.outage = { method: "DELETE", path: new RegExp(`/issues/${a.number}/labels/orch(:|%3A)cancel$`), left: 99 };
+  await goOn(a).catch(() => {}); db.outage = null; assert.ok(saidOn(a.number, /⚠️ 시작하다 실패했습니다\(1\/3/));
+  labeled(a.number, "orch:cancel", "orch:go"); await fire("schedule", {}); assert.ok(!labels(a.number).includes("orch:cancel"), "나중에 붙인 쪽을 따름");
+  if (labels(a.number).includes("orch:go")) { idle(a.number); await fire("schedule", {}); } assert.equal(state(a.number).status, "implementing"); assert.deepEqual(labels(a.number), ["orch:run"]);
+}));
+
+test("2.224.0 [겹침] 자동 모드가 아닌 저장소: 시작 잠금을 못 얻으면 orch:go로 두어 순찰이 이어서 시작", async () => {
+  closeAll(); const dep = db.newIssue(plan(1), OWNER, { title: "[plan] 앞", state: "closed" }).number, ref = "orch-lock/start", keep = db.refs[ref];
+  try {
+    const a = db.newIssue(plan(1, { after: [dep] }), OWNER, { title: "[plan] 뒤", labels: [{ name: "orch:go" }] });
+    db.commits["b0".repeat(20)] = { message: lockMessage("다른 실행", new Date().toISOString()), parents: [] }; db.refs[ref] = "b0".repeat(20);
+    await goOn(a); assert.equal(state(a.number), null); assert.deepEqual(labels(a.number), ["orch:go"]); assert.ok(saidOn(a.number, /10분 뒤 순찰이 다시 시작/));
+    if (keep) db.refs[ref] = keep; else delete db.refs[ref];
+    idle(a.number); await fire("schedule", {}); assert.equal(state(a.number)?.status, "implementing"); assert.deepEqual(labels(a.number), ["orch:run"]);
+  } finally { if (keep) db.refs[ref] = keep; else delete db.refs[ref]; closeAll(); }
+});
+
+test("2.224.0 [경로] 순찰이 보지 않는 계획([plan] 제목이 아님)은 다시 시작한다고 하지 않고 바로 알리며, 최종 재검수 중인 계획은 처음부터 다시 시작하지 않음", () => withAuto(async () => {
+  const a = db.newIssue(plan(1), OWNER, { title: "그냥 제목", labels: [{ name: "orch:go" }] });
+  db.outage = refsDown(); await goOn(a).catch(() => {}); db.outage = null;
+  assert.deepEqual(labels(a.number), []); assert.ok(saidOn(a.number, /❌ 시작하지 못했습니다/)); assert.ok(!saidOn(a.number, /다음 순찰이 다시/));
+  const b = outagePlan(); b.body = C.composeBody(b.body, C.parsePlan(b.body).plan, { v: 1, issue: b.number, status: "rechecking", step: 1, passed: { 1: true }, updatedAt: new Date().toISOString() });
+  setNames(b, "orch:run", "orch:go"); await goOn(b); assert.equal(state(b.number).status, "rechecking"); assert.deepEqual(state(b.number).passed, { 1: true }); assert.ok(saidOn(b.number, /이미 진행 중입니다 \(rechecking/)); assert.deepEqual(labels(b.number), ["orch:run"]);
 }));
 
 test("2.224.0 [경로·없음] 소유자가 아니면 라벨을 그대로 두고, 닫힌 계획·읽을 수 없는 계획은 안내 뒤 떼고, 차례 기다림은 orch:go만 뗌", () => withAuto(async () => {

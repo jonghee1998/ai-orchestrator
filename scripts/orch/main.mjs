@@ -895,6 +895,7 @@ async function start(run, sender) {
   if (r !== KEEP_LABELS) await setLabels(run.n, [], START_LABELS.filter((l) => C.hasLabel(run.issue, l)));
 }
 
+const START_LOCK_WAIT_MS = Number(process.env.ORCH_START_LOCK_WAIT_MS ?? 60_000);   // 시험만 줄여 씀
 /** 시작을 맡긴 라벨. 2.224.0: 시작이 끝난 뒤(또는 시작하지 않기로 정한 뒤)에만 뗀다 — 먼저 떼면 그 사이 GitHub이 끊겼을 때 계획이 아무 표시 없이 사라졌다. */
 const START_LABELS = [C.LABELS.go, C.LABELS.wait];
 /** startRun이 라벨을 이미 맞췄다(차례 기다림으로 바꿈, 소유자가 아니라 손대지 않음). */
@@ -910,14 +911,17 @@ async function startFailed(run, err) {
   if (RACE_ERRORS.has(err?.name)) return;   // 그새 취소·멈춤 — 그 이벤트가 라벨을 맡음
   try {
     const live = await loadRun(run.n), st = live?.state?.status ?? null;
-    if (!live || live.issue.state !== "open" || C.hasLabel(live.issue, C.LABELS.cancel)) return;
+    if (!live || live.issue.state !== "open") return;
+    if (C.hasLabel(live.issue, C.LABELS.cancel) && !C.hasLabel(run.issue, C.LABELS.cancel)) return;   // 시작하는 사이 취소를 붙임 — 취소 이벤트가 맡음(처음부터 있던 것은 못 뗀 옛 표시)
     const had = START_LABELS.filter((l) => C.hasLabel(run.issue, l)), go = C.hasLabel(run.issue, C.LABELS.go);
     if (R.RUNNING.includes(st)) return void await setLabels(run.n, [], had);
     const comments = C.trustedOnly(await gh().all(`/issues/${run.n}/comments`), OWNER);
     const fails = comments.filter((c) => String(c.body ?? "").includes(START_FAIL_MARK) && R.minutesSince(c.created_at) < R.TIMERS.startFailWindowMin).length + 1;
     const why = err?.status ? `GitHub 응답 ${err.status}` : String(err?.message ?? err).replace(/\s+/g, " ").slice(0, 120);
     const again = "원인은 이 실행 기록에 있습니다. 고친 뒤 `orch:go`를 다시 붙여 주세요.";
-    if (fails >= R.START_FAIL_MAX || !(go || SW().auto)) {   // 자동 모드가 아니면 orch:wait만 붙은 계획은 순찰이 보지 않는다
+    // 순찰이 이을 수 있나: orch:go는 [plan] 제목만(G10), orch:wait는 자동 모드만(G1)
+    const patrolSees = (go && R.isPlanIssue(live.issue)) || (C.isWaitingRun(run.issue) && SW().auto);
+    if (fails >= R.START_FAIL_MAX || !patrolSees) {
       await setLabels(run.n, [], had);
       return void await tell(run.n, `${START_FAIL_MARK}\n❌ 시작하지 못했습니다(하루 ${fails}번째: ${why}). ${again}`);
     }
@@ -972,7 +976,7 @@ async function startRun(run, sender) {
       return KEEP_LABELS;
     }
   }
-  if (st && ["implementing", "reviewing", "fixing", "finalizing"].includes(st.status)) {
+  if (st && st.status !== "awaiting_merge" && R.RUNNING.includes(st.status)) {   // 2.224.0: rechecking이 빠져 있어 최종 재검수 중인 계획이 처음부터 다시 시작될 수 있었다
     await tell(run.n, `ℹ️ 이미 진행 중입니다 (${st.status}, Step ${st.step}).`);
     return;
   }
@@ -986,7 +990,7 @@ async function startRun(run, sender) {
   // 시작 잠금 안에서 확인하고 진행 중 라벨로 바꿔, 같은 순간 온 다른 재개·시작이 이 run을 진행 중으로 본다.
   if (SW().auto && st?.status === "blocked") {
     const lock = createLock(gh(), "start", { owner: `${process.env.GITHUB_RUN_ID ?? "local"}:${run.n}`, staleMin: 5 });
-    if (!(await lock.acquire({ waitMs: 60_000 }))) return deferStart(run, null, "재개");
+    if (!(await lock.acquire({ waitMs: START_LOCK_WAIT_MS }))) return deferStart(run, null, "재개");
     try {
       // 잠금 전에 읽은 run은 낡았을 수 있다: 같은 대기 run을 다른 run의 끝남·순찰·orch:go가 동시에 재개하려 할 수 있다
       // (서로 다른 concurrency 그룹). 잠금 안에서 다시 읽어, 그 사이 다른 실행이 이미 재개했으면(중단 라벨이 빠짐·상태가 바뀜) 그만둔다.
@@ -1073,7 +1077,7 @@ async function startRun(run, sender) {
   // 2.224.0: 선행 계획을 기다리던 계획(after)도 잠근다 — orch:wait를 시작한 뒤에 떼므로, 같은 순간 온 다른 실행이 같은 계획을 또 시작하지 않게.
   if (SW().auto || run.plan.after?.length) {
     const lock = createLock(gh(), "start", { owner: `${process.env.GITHUB_RUN_ID ?? "local"}:${run.n}`, staleMin: 5 });
-    if (!(await lock.acquire({ waitMs: 60_000 }))) return deferStart(run, null);
+    if (!(await lock.acquire({ waitMs: START_LOCK_WAIT_MS }))) return deferStart(run, null);
     try {
       // 잠금을 얻기 전에 읽은 run은 낡았을 수 있다(동시에 돈 watchdog 둘이 같은 대기 계획을 읽는 경우).
       // 잠금 안에서 다시 읽어, 그 사이 다른 실행이 이미 시작했거나(상태가 바뀜) 계획이 닫혔으면 시작하지 않는다.
@@ -1129,6 +1133,12 @@ const alongsideText = (alongside, verb) =>
   `▶️ 진행 중인 계획 ${alongside.map((x) => `#${x}`).join(", ")}과 바꾸는 경로가 겹치지 않아 기다리지 않고 함께 ${verb}합니다 (엔진 2.191.0, 경로는 계획의 스텝 paths).`;
 
 async function deferStart(run, busy, verb = "시작") {
+  if (!busy?.length && !SW().auto) {
+    // 2.224.0: 자동 모드가 아니면 순찰이 orch:wait를 보지 않는다 → orch:go로 두어 G10이 잇는다
+    await setLabels(run.n, [C.LABELS.go], [C.LABELS.wait]);
+    await tell(run.n, `⏸ 다른 계획이 막 시작되는 중이라 잠시 기다립니다. ${R.TIMERS.missedGoMin}분 뒤 순찰이 다시 ${verb}합니다.`);
+    return KEEP_LABELS;
+  }
   await setLabels(run.n, [C.LABELS.wait], [C.LABELS.go]);
   await tell(run.n, busy?.length
     ? `⏸ 자동 모드: 진행 중인 계획 ${busy.map((x) => `#${x}`).join(", ")}이 끝나면 ${verb}합니다 (한 저장소에서 바꾸는 경로가 겹치거나 경로를 모르는 계획은 하나씩, 동시 상한 ${C.parallelCap(env)}).`
@@ -1172,9 +1182,12 @@ async function cancel(run, sender, why) {
   // 선행 계획을 기다리던(orch:wait, 진행 중인 run 상태 없음) 계획도 취소되게 한다(2.14.1 — 전에는 아무 일도 안 일어남).
   // 2.15.1: 취소 상태를 남기고 기다리던 다른 계획을 깨운다. 상태가 없으면 pendingDeps()가 이 계획을 계속 '안 끝남'으로 봐
   // after로 이 계획을 기다리던 계획이 영영 시작하지 않았다.
-  if (!liveState(st) && C.isWaitingRun(run.issue)) {
-    await save(run, { status: "cancelled", reason: why }, `🚫 취소: ${why} (선행 계획을 기다리던 중이라 시작하지 않았어요)`);
-    await setLabels(run.n, [], [C.LABELS.wait, C.LABELS.go, C.LABELS.cancel]);
+  // 2.224.0: 시작하다 실패해 orch:go가 남은 계획도 '시작 전'이다 — 전에는 orch:wait만 봐서 취소가 아무 일도 하지 않았다.
+  const starting = START_LABELS.filter((l) => C.hasLabel(run.issue, l));
+  if (st?.status === "done" && run.issue.state !== "open") return;   // 끝나서 닫힌 계획의 닫힘 이벤트
+  if (!liveState(st) && starting.length) {
+    await save(run, { status: "cancelled", reason: why }, `🚫 취소: ${why} (${C.isWaitingRun(run.issue) ? "선행 계획을 기다리던 중이라" : "아직 시작 전이라"} 시작하지 않았어요)`);
+    await setLabels(run.n, [], C.cancelDropLabels().filter((l) => l === C.LABELS.cancel || C.hasLabel(run.issue, l)));
     await closeCancelledAutoPlan(run);
     await startWaiting(run.n).catch((e) => log(`startWaiting failed: ${e.message}`));
     return;
@@ -2563,7 +2576,24 @@ async function repairLabels() {
   }
 }
 
+/** G13(2.224.0): 처리되지 않은 orch:cancel(판단은 reconcile.leftCancel). 취소가 나중이면 취소를 마저 하고, 소유자가 orch:go를 나중에 붙였으면 orch:cancel만 떼어 G10이 시작하게 한다. */
+async function settleCancels() {
+  for (const i of await gh().all(`/issues?labels=${encodeURIComponent(C.LABELS.cancel)}&state=open`)) {
+    if (i.pull_request || !R.cancelLeft(i, OWNER)) continue;
+    try {
+      const events = await gh().all(`/issues/${i.number}/events`), run = await loadRun(i.number);
+      const next = run && R.cancelLeft(run.issue, OWNER) ? R.leftCancel(events, OWNER) : null;
+      if (!next) continue;
+      log(`patrol G13: #${run.n} orch:cancel left -> ${next}`);
+      if (next === "cancel") await cancel(run, OWNER, "orch:cancel 라벨");
+      else await setLabels(run.n, [], [C.LABELS.cancel]);
+      await patrolCaught(run.n, "G13");
+    } catch (e) { log(`patrol G13: #${i.number} failed: ${e.message}`); }
+  }
+}
+
 async function watchdog() {
+  await settleCancels().catch((e) => log(`left cancel check failed: ${e.message}`));
   await repairLabels().catch((e) => log(`label repair failed: ${e.message}`));   // 맨 먼저: 아래 규칙들이 라벨로 고른다
   const issues = await gh().all(`/issues?labels=${encodeURIComponent(C.LABELS.run)}&state=open`);
   for (const it of issues.filter((i) => !i.pull_request)) {
