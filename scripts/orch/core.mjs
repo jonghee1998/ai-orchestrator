@@ -2444,8 +2444,10 @@ export function parseReviewFile(text) {
 /**
  * 2.61.0: 검수자가 전체 `npm test`를 다시 돌리지 않는다. 전체 테스트는 CI(`test` 체크)가 같은 커밋에서 돌리고 관문이 CI 통과를
  * 따로 확인한다(스텝 통과 = CI + 검수 PASS). 퀀트 검수 잡 10분 중 대부분이 CI와 같은 전체 테스트였다(2026-12-11 측정).
+ * 2.234.0: 완료 기준의 `-k` 묶음도 같은 규칙. 퀀트 #748 1단계 검수 세 번이 `-k 'track or kr_lab or round15'`(620개)를 CI가 통과한 커밋에서 다시 돌아
+ * 7.2·10.5·11.2분 중 3.3·8.1·9.2분을 썼다(그 CI는 3.5~4.2분).
  */
-export const REVIEW_TESTS = "- 전체 테스트(`npm test`)는 CI가 같은 커밋에서 돌리고 엔진이 CI 통과를 따로 확인한다. 그러니 전체를 다시 돌리지 말고, 바뀐 코드와 관련된 테스트 파일만 실행해 결과를 확인한다(예: `node --test tests/x.test.mjs`, `python3 -m pytest -q tests/test_x.py`). 완료 기준의 'npm test 통과'는 CI 결과가 확인한다.";
+export const REVIEW_TESTS = "- 전체 테스트(`npm test`)는 CI가 같은 커밋에서 돌리고 엔진이 CI 통과를 따로 확인한다. 그러니 전체를 다시 돌리지 말고, 바뀐 코드와 관련된 테스트 파일만 실행해 결과를 확인한다(예: `node --test tests/x.test.mjs`, `python3 -m pytest -q tests/test_x.py`). 완료 기준의 'npm test 통과'는 CI 결과가 확인한다. 완료 기준에 `-k 낱말`이나 폴더로 여러 테스트 파일을 한꺼번에 고르는 명령이 적혀 있어도 같다 — 그 테스트도 CI의 전체 테스트에 들어 있으니 다시 돌리지 않고, 그중 바뀐 코드를 직접 시험하는 파일만 돌린다.";
 /** 2.227.0: 파이썬 테스트 예가 든 엔진 문장 — 나눠 돌리는 저장소면 ci-shape.pytestRule이 이 문장들의 예만 바꾼다. 빠뜨리면 ci-shape.test가 잡는다. */
 export const PYTEST_TEXTS = [IMPL_TESTS, IMPL_TESTS_CI, IMPL_TOOL_RULE_CI, REVIEW_TESTS];
 
