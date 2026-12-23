@@ -1,9 +1,10 @@
 import "./test-env.mjs";   // 2.186.0: node --test로 이 파일만 돌려도 바깥 ORCH_* 값(엔진 러너가 넣음)을 지우고 시작 — npm test의 --import와 같음
 import test from "node:test";
 import assert from "node:assert/strict";
+import fs from "node:fs";
 
 process.env.ORCH_RETRY_WAITS_MS = "0,0,0";
-const { client, RETRYABLE, rateLimitWaitMs, apiCounter, apiKind, etagStore, ETAG_MAX_CHARS } = await import("./github.mjs");
+const { client, RETRYABLE, rateLimitWaitMs, apiCounter, apiKind, etagStore, ETAG_MAX_CHARS, OWN_READ_MS } = await import("./github.mjs");
 
 function fakeFetch(statuses) {
   const calls = [];
@@ -318,5 +319,72 @@ test("2.235.0 [경로]·[경계] 많이 부른 주소는 여섯 번째부터 적
     fakeFetch(Array.from({ length: n }, () => ({ status: 200, text: "{}" })));
     for (let i = 0; i < n; i++) await gh.get("/issues/7");
     assert.equal(/많이 부른 것: GET \/issues\/N 6번$/.test(counter.line()), want, String(n));
+  }
+});
+
+// ---- 2.240.0 읽기는 저장소 토큰으로
+function splitClient(db, o = {}) {
+  let t = 1_000_000;
+  const calls = etagGitHub(db), wrote = new Map(), counter = apiCounter(), etags = etagStore();
+  const gh = (x = {}) => client("pat", "o/r", { readToken: "ro", counter, etags, wrote, now: () => t, sleepFn: async () => {}, ...o, ...x });   // 엔진은 부를 때마다 새 client를 만든다
+  return { gh, calls, counter, who: () => calls.splice(0).map((c) => `${c.auth.slice(7)} ${c.method} ${c.p.replace("/repos/o/r", "")}`), pass: (ms) => { t += ms; } };
+}
+const j = (body, etag) => ({ body: JSON.stringify(body), etag });
+
+test("2.240.0 [경로]·[순서] 읽기는 저장소 토큰, 쓰기·graphql·잠금·다른 저장소는 사용자 토큰, 쓴 뒤 10초는 읽기도 사용자 토큰", async () => {
+  const P = "/repos/o/r", LOCK = "/git/ref/orch-lock/a";
+  const { gh, who, pass, counter } = splitClient({ [`${P}/issues/1`]: j({ n: 1 }), [`${P}/x`]: j([1]), [`${P}${LOCK}`]: j({}), [`${P}/git/commits/abc`]: j({}), [`${P}/git/commits`]: j({}), [`${P}/git/refs/orch-lock/a`]: j({}), "/repos/o/other/issues/1": j({}), "/graphql": j({ data: {} }) });
+  await gh().get("/issues/1"); await gh().all("/x"); await gh().get("/issues/1", { own: true }); await gh().get("/repos/o/other/issues/1"); await gh().graphql("q");
+  assert.deepEqual(who(), ["ro GET /issues/1", "ro GET /x", "pat GET /issues/1", "pat GET /repos/o/other/issues/1", "pat POST /graphql"]);
+  pass(OWN_READ_MS);
+  // 잠금은 읽기도 쓰기도 사용자 토큰. 잠금을 쓴 것은 다른 읽기를 돌려세우지 않는다
+  await gh().get(LOCK); await gh().get("/git/commits/abc"); await gh().post("/git/commits", {}); await gh().patch("/git/refs/orch-lock/a", {}); await gh().get("/issues/1");
+  assert.deepEqual(who(), [`pat GET ${LOCK}`, "pat GET /git/commits/abc", "pat POST /git/commits", "pat PATCH /git/refs/orch-lock/a", "ro GET /issues/1"]);
+  // 쓴 뒤 잠깐은 새 client도 쓴 토큰으로 읽는다
+  await gh().patch("/issues/1", { body: "b" }); await gh().get("/issues/1"); pass(OWN_READ_MS - 1); await gh().get("/x"); pass(1); await gh().get("/x");
+  assert.deepEqual(who(), ["pat PATCH /issues/1", "pat GET /issues/1", "pat GET /x", "ro GET /x"]);
+  assert.match(counter.line(), /core\/5000\(저장소\): 4번, 남은 몫 9/);
+});
+
+test("2.240.0 [실패]·[없음] 저장소 토큰이 못 읽거나(401·403·몫 다 참·429) '없음'(404)이면 사용자 토큰으로 다시 읽고, 그 답을 믿는다", async () => {
+  const P = "/repos/o/r/issues/1", h = { "content-type": "application/json", "x-ratelimit-limit": "5000" };
+  for (const [status, extra] of [[401, {}], [403, {}], [403, { "x-ratelimit-remaining": "0", "x-ratelimit-reset": String(Math.floor(Date.now() / 1000) + 3000) }], [404, {}], [429, {}]]) {
+    const { gh, who, calls } = splitClient({ [P]: () => (calls.at(-1).auth === "Bearer ro" ? new Response("{}", { status, headers: { ...h, ...extra } }) : new Response('{"n":1}', { status: 200, headers: { ...h, "x-ratelimit-remaining": "77" } })) });
+    const c = gh();
+    assert.deepEqual(await c.get("/issues/1", { allow404: true }), { n: 1 }, String(status));
+    assert.deepEqual(who(), ["ro GET /issues/1", "pat GET /issues/1"]);
+    assert.deepEqual([c.quota, c.quotaLow], [77, 77], "남은 몫은 사용자 토큰 것만");
+  }
+  const none = splitClient({});
+  assert.equal(await none.gh().get("/issues/1", { allow404: true }), null);
+  await assert.rejects(none.gh().get("/issues/1"), /404/);
+  assert.equal(none.who().length, 4);
+  // 5xx는 저장소 토큰으로 다시 시도
+  let n = 0;
+  const flaky = splitClient({ [P]: () => (n++ ? new Response('{"n":2}', { status: 200, headers: h }) : new Response("x", { status: 502 })) });
+  assert.deepEqual(await flaky.gh().get("/issues/1"), { n: 2 });
+  assert.deepEqual(flaky.who(), ["ro GET /issues/1", "ro GET /issues/1"]);
+});
+
+test("2.240.0 [빈 값]·[되풀이] 저장소 토큰이 없거나 같으면 전과 같고, 토큰마다 앞의 값을 따로 둔다(304)", async () => {
+  for (const readToken of [null, undefined, "", "pat"]) {
+    const { gh, who } = splitClient({ "/repos/o/r/issues/1": j({ n: 1 }) }, { readToken });
+    await gh().get("/issues/1"); await gh().patch("/issues/1", {}); await gh().get("/issues/1");
+    assert.deepEqual(who(), ["pat GET /issues/1", "pat PATCH /issues/1", "pat GET /issues/1"], String(readToken));
+  }
+  const { gh, calls, pass } = splitClient({ "/repos/o/r/issues/1": j({ n: 1 }, '"e"') });
+  await gh().get("/issues/1"); assert.deepEqual(await gh().get("/issues/1"), { n: 1 });
+  await gh().patch("/issues/1", {}); await gh().get("/issues/1"); pass(OWN_READ_MS); await gh().get("/issues/1");
+  assert.deepEqual(calls.map((c) => [c.auth.slice(7), c.ask]), [["ro", null], ["ro", '"e"'], ["pat", null], ["pat", null], ["ro", '"e"']]);
+});
+
+test("2.240.0 엔진 상태 기계(main.mjs)의 쓰기 client가 저장소 토큰을 받고, main.mjs를 부르는 단계는 READ_TOKEN을 준다", () => {
+  const src = fs.readFileSync(new URL("./main.mjs", import.meta.url), "utf8");
+  assert.match(src, /const gh = \(\) => client\(env\.BOT_PAT, REPO, \{ readToken: env\.READ_TOKEN \}\);/);
+  for (const f of ["engine-orchestrator.yml", "engine-claude-work.yml"]) {
+    const y = fs.readFileSync(new URL(`../../.github/workflows/${f}`, import.meta.url), "utf8");
+    const step = y.split(/^      - /m).filter((s) => /orch\/main\.mjs" (event|publish)/.test(s));
+    assert.ok(step.length >= 1, f);
+    for (const s of step) assert.match(s, /READ_TOKEN: \$\{\{ github\.token \}\}/, f);
   }
 });

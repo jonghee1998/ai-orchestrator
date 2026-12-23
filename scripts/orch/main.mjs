@@ -45,8 +45,9 @@ const OWNER = REPO?.split("/")[0];
 const RUN_URL = `${env.GITHUB_SERVER_URL ?? "https://github.com"}/${REPO}/actions/runs/${env.GITHUB_RUN_ID}`;
 
 // Write client = owner PAT (its events trigger CI and Codex). Read/dispatch client = workflow GITHUB_TOKEN.
-const gh = () => client(env.BOT_PAT, REPO);
-const ro = () => client(env.READ_TOKEN || env.BOT_PAT, REPO);
+// 2.240.0: write client의 읽기도 READ_TOKEN으로(github.mjs) — 사용자 토큰의 시간당 몫은 쓰기에만.
+const gh = () => client(env.BOT_PAT, REPO, { readToken: env.READ_TOKEN });
+const ro = () => client(env.READ_TOKEN || env.BOT_PAT, REPO, { who: env.READ_TOKEN ? "저장소" : null });
 
 // 순찰 타이머는 reconcile.mjs의 TIMERS 한 곳에(2.21.0).
 const SELF_CHECKS = ["advance", "work", "publish"];

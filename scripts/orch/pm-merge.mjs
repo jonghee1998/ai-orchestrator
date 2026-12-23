@@ -431,7 +431,7 @@ async function run() {
   const env = process.env;
   const repo = env.GITHUB_REPOSITORY;
   const owner = repo.split("/")[0];
-  const ro = client(env.READ_TOKEN || env.BOT_PAT, repo);   // 워크플로 토큰: 읽기 + review 잡 디스패치(actions: write)
+  const ro = client(env.READ_TOKEN || env.BOT_PAT, repo, { who: env.READ_TOKEN ? "저장소" : null });   // 워크플로 토큰: 읽기 + review 잡 디스패치(actions: write)
   const rw = env.BOT_PAT ? client(env.BOT_PAT, repo) : null;
   const sw = C.readSwitches(env);
   const paused = C.gateReason(sw);
