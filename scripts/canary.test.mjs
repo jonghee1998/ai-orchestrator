@@ -1745,7 +1745,7 @@ test("2.222.0 깨진 resumeAt은 기록 깨짐으로 끝낸다", () => {
   for (const resumeAt of [ago(100), at(NOW + (LIMIT_WAIT_MAX_MIN + FUTURE_SKEW_MIN) * MIN)]) assert.equal(trialProblem(okTrial({ startedAt: ago(100), resumeAt }), NOW), null, resumeAt);
 });
 
-// ---- 2.235.0 GitHub 시간당 몫. 12-24 03:50 KST: 시험이 몫을 다 써 퀀트 #748이 29분 멈춤.
+// ---- 2.235.0 GitHub 시간당 몫. 12-24 03:50 KST: 시험이 몫을 다 써 엔진이 29분 멈춤.
 test("2.235.0 [경계]·[빈 값]·[겹침] 몫이 모자라면 새 시험을 열지 않는다: 미리 시험은 3500번, 정식 시험은 1000번부터, 모르면 전처럼", () => {
   const base = { st: { failed: [] }, mainSha: A, changed: ["scripts/orch/main.mjs"], ready: true, nowMs: NOW };
   const pre = { ...base, changed: [], candidate: { sha: B, pr: 777, tree: "t-pr" }, mainTree: "t-main" };
