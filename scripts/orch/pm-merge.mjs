@@ -210,6 +210,25 @@ export const CI_PASSED_LINE = "CI(테스트·타입 검사·문서 검사 등 �
  * 처음부터 다시 봤다(#877~#884 일곱 번). 재발 방지: pm-merge.test '2.199.0'.
  */
 export const PM_REVIEW_SWEEP = "- **끝 파일까지 한 번에**: `git diff --stat origin/main...HEAD`로 바뀐 파일을 모두 세고, 하나를 찾은 뒤에도 끝 파일까지 본다. 바뀐 함수마다 ① 전에 받던 입력과 부르는 곳이 그대로 맞는지 ② 빈 값·없음·읽기 실패·겹침·순서·되풀이에서 틀리지 않는지 ③ 같은 말을 하는 주석·문서·화면 문구가 남아 어긋나지 않는지 본다. summary 끝에 '본 파일 n/N개'를 적는다.";
+/**
+ * 2.202.0: #918 첫 검수는 파일 14개를 끝까지 보고 7개를 적었지만 6개를 놓쳤다 — 3개는 찾은 문제의 바로 옆자리(다른 칸·옆 조건), 1개는 같은 번호 두 번,
+ * 1개는 함께 쓰는 글이 다른 곳의 규칙과 어긋남, 1개는 이름과 다른 테스트. 그래서 함수마다 넣어 본 것을 적게 한다. 그 첫 커밋을 다시 검수하니 알려진 13개 중
+ * 전 지시는 6개, 이 지시는 10개를 찾았다(한 번씩, 3분 15초 → 4분 43초). 재발 방지: pm-merge.test '2.202.0'.
+ */
+export const PM_REVIEW_PROBES = [
+  "- **함수마다 해 본 것을 적는다**: 문제를 몇 개 찾은 함수가 끝난 함수는 아니다. 바뀌거나 새로 생긴 함수·조건·지시 글마다 아래에서 해당하는 것을 실제로 해 보고, 판정 파일의 `probes`에 `{\"at\":\"파일:이름\",\"tried\":[\"넣은 것 → 결과\"]}` 한 줄씩 남긴다. 최종 판정을 쓰기 전에 빠진 함수가 없는지 바뀐 파일 목록과 맞춘다.",
+  "  1. 같은 값이 들어오는 길을 모두 센 뒤(예: 맨 위 칸·목록 안·부분 고침) 길마다 없음·null·빈 글·띄어쓰기뿐인 글·빈 목록·틀린 모양·같은 번호 두 번을 넣는다. 한 길에서 막은 것이 다른 길에서도 막히는지 본다.",
+  "  2. 조건문마다 바로 옆에서 계산했지만 그 조건이 쓰지 않는 값을 찾아 그 값만 바꿔 넣는다(예: {top, moved}를 만들고 moved만 봄).",
+  "  3. 여러 곳이 함께 쓰는 상수·지시 글·함수를 바꿨으면 쓰는 곳을 모두 찾아 열고, 새 내용이 그 자리의 다른 규칙과 어긋나지 않는지 본다.",
+  "  4. 새 테스트는 이름이 말하는 일을 단언이 정말로 확인하는지 본다(이름과 반대로 동작해도 통과하면 지적).",
+  "- **찾은 문제의 옆자리**: 지적을 하나 적을 때마다 같은 함수의 다른 길·다른 칸·반대쪽 조건에 같은 문제를 넣어 보고, 나오면 같이 적는다.",
+].join("\n");
+/** 판정 파일의 probes → 검수 댓글에 붙일 한 줄. 표가 없으면 그렇다고 적는다(판정은 바꾸지 않음) — 놓친 수를 셀 때 지시를 따랐는지 가른다. */
+export function probeNote(text) {
+  const list = C.parseAiJson(text)?.probes;
+  const done = new Set((Array.isArray(list) ? list : []).filter((p) => Array.isArray(p?.tried) && p.tried.some((t) => String(t ?? "").trim())).map((p) => String(p.at ?? "").trim()).filter(Boolean));
+  return done.size ? `함수별 확인 ${done.size}곳.` : "⚠️ 함수별 확인 표 없음.";
+}
 /** 수정 회차: 보는 순서만 정한다. 기준은 낮추지 않는다(앞 검수가 놓친 실제 문제도 FAIL). */
 export const pmReviewNext = (sha) => `- **수정 회차 순서**: ① 지난 지적 ② 고친 곳과 그것을 부르는 곳(\`git diff ${sha}..HEAD\`, 그 커밋이 없으면 PR 전체) ③ PR 나머지. 앞 검수가 놓친 실제 문제를 찾으면 그것도 FAIL이고, 다음 회차로 미루지 말고 이번에 모두 적는다.`;
 /** FAIL 댓글 끝에 붙는 안내. 규칙: PM_HANDOFF '검수에서 되돌아오면 같은 PR에서 고친다'. */
@@ -277,6 +296,7 @@ export function pmReviewPrompt(pr, codexFindings = [], previous = []) {
     "- 버그·회귀·보안(비밀값·권한·외부 입력)·테스트 누락·문서와 코드 불일치를 찾는다. 이 저장소의 `CLAUDE.md` 규칙(보호 경로, 실데이터 금지 등)을 기준으로 본다.",
     C.REVIEW_ALL,
     PM_REVIEW_SWEEP,
+    PM_REVIEW_PROBES,
     // 2.53.0: 검수는 CI가 이 커밋에서 통과한 뒤에만 열린다(decidePmMerge). 전체 테스트·타입 검사를 다시 돌리면 시간·토큰만 쓰고,
     // 허용 안 된 명령(npm run typecheck 등)이 거절돼 "못 돌렸다"는 군말이 판정에 섞였다(#520 검수: 거절 3번).
     `- ${CI_PASSED_LINE}`,
@@ -284,7 +304,7 @@ export function pmReviewPrompt(pr, codexFindings = [], previous = []) {
     WORDING_REVIEW,
     "## 결과 (반드시 작성)",
     "`.orch/REVIEW.json`에 아래 JSON만 쓴다:",
-    '{"verdict":"PASS"|"FAIL","summary":"판정 근거 2~4줄","findings":[{"path":"src/x.mjs","line":12,"body":"무엇이 왜 문제이고 기대 동작은 무엇인지"}]}',
+    '{"verdict":"PASS"|"FAIL","summary":"판정 근거 2~4줄","findings":[{"path":"src/x.mjs","line":12,"body":"무엇이 왜 문제이고 기대 동작은 무엇인지"}],"probes":[{"at":"src/x.mjs:이름","tried":["빈 글 → 결과"]}]}',
     "- FAIL이면 findings에 고쳐야 할 항목을 1개 이상 구체적으로 적는다. PASS면 findings는 빈 배열.",
   ].join("\n\n");
 }
@@ -366,12 +386,12 @@ async function reviewPrepare() {
 
 async function reviewPublish() {
   const env = process.env;
-  let r = null;
-  try { r = C.parseReviewFile(fs.readFileSync(".orch/REVIEW.json", "utf8")); } catch { /* none */ }
+  let r = null, text = "";
+  try { text = fs.readFileSync(".orch/REVIEW.json", "utf8"); r = C.parseReviewFile(text); } catch { /* none */ }
   const verdict = r?.verdict ?? "ERROR";
   let limited = null;   // 2.196.0: 사용량 한도로 판정을 못 냈으면 풀리는 시각을 같이 남긴다 → retryReview가 그 뒤 다시 부름
   if (verdict === "ERROR") { try { limited = limitUntil(fs.readFileSync(path.join(env.RUNNER_TEMP ?? ".", "claude-execution-output.json"), "utf8")); } catch { /* 기록 없음 */ } }
-  const body = C.claudeReviewComment({ sha: env.SHA, verdict, summary: r?.summary ?? (limited ? "사용량 한도에 걸려 검수를 끝내지 못했습니다." : "검수 결과 파일이 없거나 형식이 맞지 않습니다."), findings: r?.findings ?? [], runUrl: env.RUN_URL, limitUntil: limited, next: verdict === "FAIL" ? PM_FAIL_NEXT : "" });
+  const body = C.claudeReviewComment({ sha: env.SHA, verdict, summary: r ? `${r.summary}\n${probeNote(text)}`.trim() : (limited ? "사용량 한도에 걸려 검수를 끝내지 못했습니다." : "검수 결과 파일이 없거나 형식이 맞지 않습니다."), findings: r?.findings ?? [], runUrl: env.RUN_URL, limitUntil: limited, next: verdict === "FAIL" ? PM_FAIL_NEXT : "" });
   await client(env.READ_TOKEN, env.GITHUB_REPOSITORY).post(`/issues/${env.PR}/comments`, { body });
   console.log(`[pm-merge] review #${env.PR} ${env.SHA.slice(0, 7)}: ${verdict}`);
 }

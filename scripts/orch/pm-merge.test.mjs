@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import fs from "node:fs";
-import { SELF_CHECKS, decidePmMerge, HUMAN_ONLY_RE, RECUR_REASON, CONFLICT_REASON, conflictMark, needsNote, pmReviewPrompt, CI_PASSED_LINE, shouldDisableAutoMerge, disableAutoMerge, preflightWarning, PREFLIGHT_WARN, PM_REVIEW_SWEEP, PM_FAIL_NEXT, pmReviewNext, replacedCandidates, replacedComments, decideWithCarried, reviewPrevious, insteadOf } from "./pm-merge.mjs";
+import { SELF_CHECKS, decidePmMerge, HUMAN_ONLY_RE, RECUR_REASON, CONFLICT_REASON, conflictMark, needsNote, pmReviewPrompt, CI_PASSED_LINE, shouldDisableAutoMerge, disableAutoMerge, preflightWarning, PREFLIGHT_WARN, PM_REVIEW_SWEEP, PM_FAIL_NEXT, pmReviewNext, replacedCandidates, replacedComments, decideWithCarried, reviewPrevious, insteadOf, PM_REVIEW_PROBES, probeNote } from "./pm-merge.mjs";
 import * as C from "./core.mjs";
 import { CODEX_BOT } from "./core.mjs";
 
@@ -298,6 +298,25 @@ test("2.199.0 [되풀이] PM PR 검수 지시: 첫 검수부터 끝 파일까지
   assert.ok(again.includes(pmReviewNext("ccccccc")) && again.includes("git diff ccccccc..HEAD"));
   assert.match(pmReviewNext("x"), /앞 검수가 놓친 실제 문제를 찾으면 그것도 FAIL/);
   assert.ok(!again.includes(C.REVIEW_CONVERGE), "스텝용 '좁게' 규칙은 PM PR에 안 씀(기준을 낮추지 않음)");
+});
+
+// #918 첫 검수가 파일을 끝까지 보고도 6개를 놓쳤다(찾은 문제의 옆자리 3, 같은 번호 두 번 1, 함께 쓰는 글의 충돌 1, 이름과 다른 테스트 1).
+test("2.202.0 [되풀이] PM PR 검수 지시: 함수마다 넣어 본 것을 적고 찾은 문제의 옆자리도 해 보게 — 첫 검수와 수정 회차 모두, 끝 파일 규칙 바로 뒤", () => {
+  const pr = { number: 5, title: "t", body: "b" };
+  for (const p of [pmReviewPrompt(pr), pmReviewPrompt(pr, [{ path: "a", line: 1, body: "x" }], [{ sha: "ccccccc", path: "a.mjs", line: 1, body: "x" }])]) {
+    assert.ok(p.indexOf(PM_REVIEW_PROBES) > p.indexOf(PM_REVIEW_SWEEP));
+    const shape = JSON.parse(/^\{"verdict".*$/m.exec(p)[0].replace('"PASS"|"FAIL"', '"PASS"'));
+    assert.equal(probeNote(JSON.stringify(shape)), "함수별 확인 1곳.", "결과 틀에 적은 probes 모양을 엔진이 그대로 읽음");
+  }
+  for (const w of [/띄어쓰기뿐인 글/, /같은 번호 두 번/, /그 조건이 쓰지 않는 값/, /쓰는 곳을 모두 찾아/, /단언이 정말로 확인/, /반대쪽 조건/]) assert.match(PM_REVIEW_PROBES, w);
+});
+
+test("2.202.0 [빈 값·없음·겹침] probeNote: 같은 곳은 한 번만 세고, 표가 없거나 넣어 본 것이 비었거나 못 읽는 파일이면 '표 없음'이라고 적음", () => {
+  const n = (probes) => probeNote(JSON.stringify({ verdict: "PASS", summary: "s", findings: [], probes }));
+  assert.equal(n([{ at: "a:f", tried: ["빈 글 → null"] }, { at: " a:f ", tried: ["x"] }, { at: "b:g", tried: ["y"] }]), "함수별 확인 2곳.");
+  assert.equal(probeNote('```json\n{"verdict":"PASS","probes":[{"at":"a","tried":["x"]}]}\n```'), "함수별 확인 1곳.", "코드 블록으로 감싼 판정");
+  for (const v of [undefined, null, [], {}, "a", [null], [{ at: "a" }], [{ at: "a", tried: [] }], [{ at: "a", tried: ["", " ", null] }], [{ at: " ", tried: ["x"] }], [{ tried: ["x"] }]]) assert.equal(n(v), "⚠️ 함수별 확인 표 없음.", JSON.stringify(v));
+  for (const t of ["", "깨짐", null, undefined, "null", "[]"]) assert.equal(probeNote(t), "⚠️ 함수별 확인 표 없음.");
 });
 
 test("2.199.0 [잘림] PM PR 본문 뒤쪽의 경우 표까지 검수자가 받음", () => {
