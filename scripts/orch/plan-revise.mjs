@@ -1,5 +1,7 @@
 // Auto mode: PM(Claude) applies the latest plan-audit findings to the plan Issue, without a person.
 //   node plan-revise.mjs prepare  → outputs: skip, reason, prompt   (plan-revise.yml, before Claude)
+//   node plan-revise.mjs check    → outputs: retry, prompt, resume_args   (2.205.0, right after Claude: no usable result → same talk once more)
+//   node plan-revise.mjs usable   → exit 0 when there is a usable result (Codex fallback is skipped)
 //   node plan-revise.mjs publish  → replaces the plan JSON in the Issue body (owner PAT, so the edit opens the
 //                                   next audit round), posts what was done, and on the final round adds orch:go.
 // Claude writes .orch/PLAN_REVISED.json (only the changes, 2.203.0; a whole plan is still accepted) and .orch/PLAN_REVISE_NOTES.md (finding → change).
@@ -12,6 +14,8 @@ import { client } from "./github.mjs";
 import { previousReviews, capAfter, MAX_ROUNDS, planHash } from "./plan-review.mjs";
 import { applyWeeklyLock } from "./weekly-lock.mjs";
 import { outputWriter } from "./gh-output.mjs";
+import { resumeArgs } from "./case-check.mjs";
+import { limitUntil } from "./limit.mjs";
 
 export const NOTE_MARK = "<!-- orch:pm-auto -->";
 
@@ -48,10 +52,21 @@ export const PARTIAL_RULE = [
 
 /** 마지막 라운드: 못 넣은 고침을 봐 줄 다음 감사가 없으니, 고친 곳만 적지 않고 계획 전체를 적는다(예전 방식). */
 export const WHOLE_RULE = "1. `.orch/PLAN_REVISED.json`: 고친 계획 **전체** JSON(코드 블록 없이 JSON만). 마지막 라운드라 고친 곳만 적지 않는다. 안 바뀐 칸은 글자 그대로 옮긴다.";
+/**
+ * 2.205.0: 결과를 못 읽었을 때 같은 대화에 한 번 더 부탁하는 글. 12-23 퀀트 #728(약 2만 자)은 계획을 스크립트로 고치려다 막힌 명령만 네 번 부르고
+ * 결과 없이 끝나 계획이 멈췄고, 20분 뒤 닫혀 처음부터 다시 쓰일 참이었다.
+ */
+export const retryPrompt = (error, final = false) => [
+  "# 결과 파일 다시 쓰기",
+  `방금 끝낸 계획 고치기의 결과를 엔진이 읽지 못했다: ${error}`,
+  "저장소를 다시 조사하지 말고, 이미 정한 내용으로 결과 파일만 Write로 쓴다. 셸로 스크립트를 돌리는 것은 막혀 있다.",
+  final ? WHOLE_RULE : PARTIAL_RULE,
+  "2. `.orch/PLAN_REVISE_NOTES.md`(지적 번호마다 한 줄)도 없으면 쓴다.",
+].join("\n\n");
 
 export function revisePrompt({ plan, review, final }) {
   return [
-    "너는 이 저장소의 PM(Claude)이다. 자동 모드라 사람 없이 계획 감사 지적을 반영해 계획을 고친다. 저장소 코드는 바꾸지 않는다(.orch/ 결과 파일 두 개만 쓴다).",
+    "너는 이 저장소의 PM(Claude)이다. 자동 모드라 사람 없이 계획 감사 지적을 반영해 계획을 고친다. 저장소 코드는 바꾸지 않는다(.orch/ 결과 파일 두 개만 Write로 쓴다. 셸로 스크립트를 돌리는 것(python3·node·cat >)은 막혀 있으니 시도하지 않는다).",
     `감사 ${review.round}/${MAX_ROUNDS}라운드 결과: 수정 필요.${final ? " 마지막 라운드라 고친 뒤 다시 감사하지 않고 바로 시작된다. 그러니 지적을 빠짐없이, 실제 코드로 확인해서 반영한다." : " 고치면 다음 라운드 감사가 자동으로 돈다."}`,
     "## 지금 계획 (JSON)",
     "```json\n" + JSON.stringify(plan, null, 2) + "\n```",
@@ -289,14 +304,44 @@ async function prepare() {
   setOutput("claude", w.claude ? "true" : "false");
   const prompt = revisePrompt(d);
   fs.writeFileSync(path.join(env.RUNNER_TEMP ?? ".", "plan-revise-prompt.md"), prompt);   // Codex fallback
+  fs.writeFileSync(path.join(env.RUNNER_TEMP ?? ".", PLAN_KEEP), JSON.stringify({ plan: d.plan, final: d.final }));   // check·usable이 GitHub를 다시 읽지 않게
   setOutput("skip", "false");
   setOutput("prompt", prompt);
+}
+
+const PLAN_KEEP = "plan-revise-plan.json", DONE_FILE = ".orch/PLAN_ALREADY_DONE.md", RESULT_FILE = ".orch/PLAN_REVISED.json";
+const read = (f) => { try { return fs.readFileSync(f, "utf8"); } catch { return ""; } };
+/** 지금 있는 결과를 쓸 수 있나('이미 된 일'도 결과다). */
+function resultNow() {
+  if (read(DONE_FILE).trim()) return { ok: true };
+  let k = null, why = "";
+  try { k = JSON.parse(read(path.join(env.RUNNER_TEMP ?? ".", PLAN_KEEP))); } catch (e) { why = e.message; }
+  const final = !!k?.final, bad = (error) => ({ ok: false, final, error });
+  if (!read(RESULT_FILE).trim()) return bad(`${RESULT_FILE}이 없거나 비었음`);
+  if (!k?.plan) return bad(`결과를 확인하지 못함: ${why || "지난 계획 기록이 없음"}`);
+  try { return { ...checkRevised(read(RESULT_FILE), k.plan, { final }), final }; } catch (e) { return bad(`결과를 확인하지 못함: ${e.message}`); }
+}
+
+/** 2.205.0: Claude가 끝났는데 결과를 못 읽으면 같은 대화를 이어 한 번 더 쓰게 한다(사용량 한도로 끝난 것이면 다시 불러도 같으므로 안 함). */
+async function check() {
+  const r = resultNow(), raw = read(path.join(env.RUNNER_TEMP ?? ".", "claude-execution-output.json"));
+  let args = "";
+  try { args = resumeArgs(JSON.parse(raw)); } catch { /* 기록 없음 → 이어서 못 함 */ }
+  const retry = !r.ok && !!args && !limitUntil(raw);
+  console.log(r.ok ? "[plan-revise] 결과 있음" : `[plan-revise] 결과를 못 읽음: ${r.error}${retry ? " → 같은 대화에 한 번 더" : ""}`);
+  setOutput("retry", retry ? "true" : "false");
+  if (retry) { setOutput("prompt", retryPrompt(r.error, r.final)); setOutput("resume_args", args); }
+}
+
+async function usable() {
+  const r = resultNow();
+  console.log(r.ok ? "Claude 결과 있음" : `Claude 결과 없음(${r.error})`);
+  if (!r.ok) process.exitCode = 1;
 }
 
 async function publish() {
   const { gh, n, issue, d } = await load();
   if (d.skip) return console.log(`[plan-revise] skip #${n} at publish: ${d.reason}`);
-  const read = (f) => { try { return fs.readFileSync(f, "utf8"); } catch { return ""; } };
   const now = seenOf(d);
   let seen = null;   // 없으면(기록 실패) 예전처럼 진행
   try { seen = JSON.parse(read(seenFile())); } catch { /* 없음 */ }
@@ -305,7 +350,7 @@ async function publish() {
     if (d.final) await client(env.GITHUB_TOKEN, env.GITHUB_REPOSITORY).post("/actions/workflows/plan-revise.yml/dispatches", { ref: "main", inputs: { issue: String(n), final: "true" } });
     return console.log(`[plan-revise] #${n}: AI가 고치는 사이 계획이 바뀜 — 덮어쓰지 않음${d.final ? ", 바뀐 계획으로 다시 고침" : ""}`);
   }
-  const doneNote = alreadyDoneComment({ round: d.review.round, reason: read(".orch/PLAN_ALREADY_DONE.md") });
+  const doneNote = alreadyDoneComment({ round: d.review.round, reason: read(DONE_FILE) });
   if (doneNote) {   // 2.95.2: 이미 된 일 → 코드 없는 계획으로 시작하지 않고 닫는다(닫힘 이벤트로 엔진이 run 을 정리)
     await gh.post(`/issues/${n}/comments`, { body: doneNote });
     await gh.patch(`/issues/${n}`, { state: "closed", state_reason: "not_planned" });
@@ -331,7 +376,7 @@ async function publish() {
 }
 
 if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
-  const cmd = { prepare, publish }[process.argv[2]];
-  if (!cmd) { console.error("usage: plan-revise.mjs prepare|publish"); process.exit(2); }
-  applyWeeklyLock(process.env).then(cmd).catch((e) => { console.error(e); process.exit(1); });   // 2.103.0: 주간 사용량 잠금
+  const cmd = { prepare, check, usable, publish }[process.argv[2]];
+  if (!cmd) { console.error("usage: plan-revise.mjs prepare|check|usable|publish"); process.exit(2); }
+  (["check", "usable"].includes(process.argv[2]) ? Promise.resolve() : applyWeeklyLock(process.env)).then(cmd).catch((e) => { console.error(e); process.exit(1); });   // 2.103.0: 주간 사용량 잠금
 }

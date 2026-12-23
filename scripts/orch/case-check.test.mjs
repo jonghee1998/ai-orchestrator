@@ -802,3 +802,52 @@ test("2.135.0: 구현 지시는 '세는 법이지 합류 규칙이 아님'을 �
   assert.ok(!C.IMPL_CASE_TABLE.includes("다시 읽기만 하는 중인 것은"));
   assert.ok(!CC.SHAPE_RULES.record.hint2.includes("진행 중인 쓰기도 아니다"));
 });
+
+// 2.205.0 — 스텝 CI는 빠진 문서를 경고만 해 마지막 PR에서야 드러났다(퀀트 #363·#694, 매번 약 11분). 구현 직후에 같은 규칙으로 본다.
+test("2.205.0 [경로·순서·없음] 빠진 문서: 남은 스텝이 맡지 않았을 때만 구현 직후에 고치게 하고, 앞 스텝이 이미 고쳤거나 모르면 조용", () => {
+  const d = fs.mkdtempSync(path.join(os.tmpdir(), "docs-")), g = (...a) => execFileSync("git", a, { cwd: d, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }).trim();
+  const w = (f, t) => { fs.mkdirSync(path.dirname(path.join(d, f)), { recursive: true }); fs.writeFileSync(path.join(d, f), t); };
+  const save = (m) => { g("add", "-A"); g("commit", "-qm", m); return g("rev-parse", "HEAD"); };
+  try {
+    g("init", "-q"); g("config", "user.email", "t@t"); g("config", "user.name", "t");
+    w(".gitignore", ".gh-out\norch-*.json\n");
+    w("docs/impact-map.json", JSON.stringify({ rules: [{ id: "실험실 규칙", when: ["lab/**"], must: ["docs/LAB.md", "docs/LAB2.md"], why: "실험 설계" }] }));
+    w("lab/a.txt", "1\n"); w("docs/LAB.md", "1\n");
+    let sha = save("init"); g("update-ref", "refs/remotes/origin/main", sha);
+    const later = (v) => w("orch-later-paths.json", JSON.stringify(v));
+    w("lab/a.txt", "2\n");
+    assert.match(run(d, sha), /retry<<\S+\nfalse/, "표시 파일이 없으면 예전처럼");
+    later([]);
+    const out = run(d, sha);
+    assert.match(out, /retry<<\S+\ntrue/); assert.match(out, /lab\/a\.txt 변경 → docs\/LAB\.md \/ docs\/LAB2\.md 중 하나도 같이/); assert.match(out, /빠진 문서 채우기/); assert.match(out, /fill_turns<<\S+\n30/);
+    later(["docs/"]); assert.match(run(d, sha), /retry<<\S+\nfalse/, "남은 스텝이 그 문서를 맡음");
+    later(["src/"]); assert.match(run(d, sha), /retry<<\S+\ntrue/);
+    later(null); assert.match(run(d, sha), /retry<<\S+\nfalse/, "경로를 모르는 스텝이 있으면 말하지 않음");
+    later([]); w("docs/LAB2.md", "x\n"); assert.match(run(d, sha), /retry<<\S+\nfalse/, "문서를 새로 만들어도 됨");
+    fs.rmSync(path.join(d, "docs/LAB2.md")); g("checkout", "-q", "--", "lab"); w("docs/LAB.md", "2\n"); sha = save("앞 스텝: 문서");
+    w("lab/a.txt", "3\n"); assert.match(run(d, sha), /retry<<\S+\nfalse/, "앞 스텝이 이미 고침");
+    g("checkout", "-q", "-B", "x", "origin/main"); w("lab/a.txt", "4\n"); sha = save("앞 스텝: 코드만"); w("src/b.txt", "1\n");
+    assert.match(run(d, sha), /retry<<\S+\nfalse/, "이번에 바꾼 파일 때문이 아니면 말하지 않음");
+    // [면제] 마지막 검사가 받아 주는 이유 줄은 여기서도 받음: 이번 것은 SUMMARY, 앞 스텝 것은 커밋 글. 면제 없는 커밋도 바꿨으면 면제 아님
+    g("checkout", "-q", "-B", "y", "origin/main"); w("lab/a.txt", "6\n"); w(".orch/SUMMARY.md", "요약\n\nDocs-Impact: none - 주석 한 줄\n");
+    assert.match(run(d, g("rev-parse", "HEAD")), /retry<<\S+\nfalse/, "SUMMARY에 이유를 적음");
+    fs.rmSync(path.join(d, ".orch/SUMMARY.md")); sha = save("앞 스텝\n\nDocs-Impact: none - 주석 한 줄"); w("lab/b.txt", "1\n");
+    assert.match(run(d, sha), /retry<<\S+\ntrue/); assert.doesNotMatch(run(d, sha), /lab\/a\.txt/, "앞 스텝이 면제한 파일은 빼고 말함");
+    fs.rmSync(path.join(d, "lab/b.txt")); w("lab/a.txt", "7\n"); assert.match(run(d, sha), /lab\/a\.txt 변경/, "면제 없이 또 바꿈");
+    g("update-ref", "-d", "refs/remotes/origin/main"); w("lab/a.txt", "5\n");
+    assert.match(run(d, sha), /retry<<\S+\nfalse/, "기준 갈래를 못 읽으면 막지 않음");
+  } finally { fs.rmSync(d, { recursive: true, force: true }); }
+});
+test("2.205.0 [빈 값·겹침] laterPaths: 이 스텝과 통과한 스텝은 빼고, 같이 도는 스텝은 넣고, 경로를 안 적은 스텝이 있으면 모름", async () => {
+  const { laterPaths } = await import("./core.mjs");
+  const plan = { steps: [{ id: 1, paths: ["a/"] }, { id: 2, paths: ["b/", "docs/x.md"] }, { id: 3, paths: ["c/"] }] };
+  assert.deepEqual(laterPaths(plan, 1, { 3: 30 }), ["b/", "docs/x.md"]);
+  assert.deepEqual(laterPaths(plan, "3", { 1: 10, 2: 20 }), []);
+  assert.deepEqual(laterPaths(plan, 1), ["b/", "docs/x.md", "c/"]);
+  assert.equal(laterPaths({ steps: [{ id: 1, paths: ["a"] }, { id: 2 }] }, 1), null);
+  assert.deepEqual(laterPaths({ steps: [{ id: 1 }, { id: 2 }] }, 1, { 2: 5 }), []);
+  for (const v of [null, undefined, {}]) assert.deepEqual(laterPaths(v, 1, null), []);
+  const { docsLeft } = await import("./doc-sync.mjs");
+  assert.deepEqual(docsLeft({ changed: ["lab/a"], mine: ["lab/a"], rules: undefined, later: [] }), []);
+  assert.match(fs.readFileSync(path.join(here, "main.mjs"), "utf8"), /C\.LATER_PATHS_FILE\), JSON\.stringify\(C\.laterPaths\(run\.plan, step, /, "준비 단계가 실제로 남김");
+});

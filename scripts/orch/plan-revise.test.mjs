@@ -1,7 +1,12 @@
 import "./test-env.mjs";   // 2.186.0: node --test로 이 파일만 돌려도 바깥 ORCH_* 값(엔진 러너가 넣음)을 지우고 시작 — npm test의 --import와 같음
 import test from "node:test";
 import assert from "node:assert/strict";
-import { decideRevise, replacePlan, checkRevised, noteComment, revisePrompt, NOTE_MARK, alreadyDoneComment, samePlan } from "./plan-revise.mjs";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { spawnSync } from "node:child_process";
+import { fileURLToPath } from "node:url";
+import { decideRevise, replacePlan, checkRevised, noteComment, revisePrompt, NOTE_MARK, alreadyDoneComment, samePlan, retryPrompt } from "./plan-revise.mjs";
 import * as C from "./core.mjs";
 import { autoNext, MAX_ROUNDS } from "./plan-review.mjs";
 
@@ -96,7 +101,6 @@ test("2.23.1: revising keeps paths·needs and the prompt asks to fill missing on
 
 test("2.88.0 목표 고치기: 마지막 라운드가 아니면 받고(다음 감사가 다시 봄), 마지막 라운드면 거절 — 사용자 결정 12-12 4번", async () => {
   // PD #183·허브 #508: 감사 지적을 따르다 목표 문장이 바뀌어 거절 → 계획이 몇 시간 멈춤
-  const fs = await import("node:fs");
   const moved = JSON.stringify({ ...PLAN, goal: "감사 지적대로 고친 목표" });
   assert.equal(checkRevised(moved, PLAN, { final: false }).ok, true);
   const last = checkRevised(moved, PLAN, { final: true });
@@ -128,9 +132,8 @@ test("2.95.2 alreadyDoneComment: 근거가 있으면 닫는 댓글(라운드 표
 });
 
 test("2.95.2 engine-plan-revise.yml: Claude가 '이미 됨'을 쓰면 Codex 대체가 다시 계획을 쓰지 않는다", async () => {
-  const fs = await import("node:fs");
   const y = fs.readFileSync(new URL("../../.github/workflows/engine-plan-revise.yml", import.meta.url), "utf8");
-  assert.match(y, /\[ -f \.orch\/PLAN_REVISED\.json \] \|\| \[ -f \.orch\/PLAN_ALREADY_DONE\.md \]/);
+  assert.match(y, /if node "\$RUNNER_TEMP\/orch\/plan-revise\.mjs" usable; then exit 0; fi/);   // 2.205.0: 파일이 있기만 한 것이 아니라 쓸 수 있을 때만
 });
 
 test("2.203.0 [토큰] 고친 곳만 적은 결과를 지금 계획에 합친다: 글 일부·칸·새 스텝·빼기", async () => {
@@ -341,4 +344,45 @@ test("2.200.0 고칠 것이 없으면 '바뀜'으로 세지 않는다(엔진이 
   }
   const r = checkRevised(JSON.stringify({ partial: true, steps: [{ id: 1, title: "새 제목" }] }), plan, { final: false });
   assert.equal(samePlan(r.plan, plan), false);
+});
+
+const BIG = { goal: "목표", context: "바탕", max_retries: 2, steps: [
+  { id: 1, title: "A", task: "가를 고친다.\n(1) 90%를 본다.", done_when: ["첫 줄"], paths: ["a.py"], needs: [] }, { id: 2, title: "B", task: "나를 고친다.", done_when: ["첫 줄"], paths: ["b.py"], needs: [] }] };
+test("2.205.0 [경로·실패·없음] check·usable 실제 실행: 결과가 없거나 못 읽으면 같은 대화에 한 번 더, 있거나 이미 된 일이거나 한도면 다시 안 부름", () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "rev-")), tmp = path.join(dir, "tmp"), out = path.join(dir, "out");
+  const id = "0f0e0d0c-1111-4222-8333-444455556666", script = fileURLToPath(new URL("./plan-revise.mjs", import.meta.url));
+  const run = (cmd) => { fs.writeFileSync(out, ""); const r = spawnSync(process.execPath, [script, cmd], { cwd: dir, encoding: "utf8", env: { ...process.env, RUNNER_TEMP: tmp, GITHUB_OUTPUT: out, BOT_PAT: "" } }); return { code: r.status, out: fs.readFileSync(out, "utf8"), log: r.stdout + r.stderr }; };
+  const put = (f, t) => { fs.mkdirSync(path.dirname(path.join(dir, f)), { recursive: true }); fs.writeFileSync(path.join(dir, f), t); };
+  const edit = (find) => put(".orch/PLAN_REVISED.json", JSON.stringify({ partial: true, edits: [{ step: 1, field: "task", find, replace: "새 글" }] }));
+  try {
+    put("tmp/plan-revise-plan.json", JSON.stringify({ plan: BIG, final: false }));
+    const talk = (extra = []) => put("tmp/claude-execution-output.json", JSON.stringify([{ type: "system", subtype: "init", session_id: id }, ...extra, { type: "result", subtype: "success", is_error: false }]));
+    talk();
+    let r = run("check");
+    assert.equal(r.code, 0, r.log); assert.match(r.out, /retry[\s\S]*true/); assert.ok(r.out.includes(`--resume ${id}`)); assert.match(r.out, /없거나 비었음/);
+    assert.equal(run("usable").code, 1);
+    edit("없는 글");
+    assert.match(run("check").out, /'없는 글'이 0번 나옴/, "무엇을 못 넣었는지 알려 줌"); assert.equal(run("usable").code, 1);
+    talk([{ type: "rate_limit_event", rate_limit_info: { status: "rejected", resetsAt: Math.floor(Date.now() / 1000) + 3600 } }]);
+    assert.doesNotMatch(run("check").out, /true/, "한도로 끝났으면 다시 부르지 않음");
+    fs.rmSync(path.join(tmp, "claude-execution-output.json"));
+    assert.doesNotMatch(run("check").out, /true/, "이어 갈 대화가 없으면 다시 부르지 않음");
+    talk(); edit("90%를");
+    assert.doesNotMatch(run("check").out, /true/); assert.equal(run("usable").code, 0);
+    fs.rmSync(path.join(tmp, "plan-revise-plan.json"));
+    r = run("usable"); assert.equal(r.code, 1); assert.match(r.log, /결과를 확인하지 못함/);
+    fs.rmSync(path.join(dir, ".orch"), { recursive: true }); put(".orch/PLAN_ALREADY_DONE.md", "이미 됨 (#1)");
+    assert.doesNotMatch(run("check").out, /true/); assert.equal(run("usable").code, 0);
+  } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+});
+
+test("2.205.0 [되풀이] 지시와 워크플로: 스크립트가 막혔다고 적고, 다시 부르기는 한 번뿐이고 명령 허용은 그대로", () => {
+  assert.match(revisePrompt({ plan: BIG, review: { round: 1, findings: [] }, final: false }), /스크립트를 돌리는 것\(python3·node·cat >\)은 막혀/);
+  assert.match(retryPrompt("이유"), /이유[\s\S]*"partial":true/);
+  assert.match(retryPrompt("이유", true), /계획 \*\*전체\*\*/); assert.doesNotMatch(retryPrompt("이유", true), /"partial":true/, "마지막 라운드는 계획 전체를 적게");
+  const y = fs.readFileSync(new URL("../../.github/workflows/engine-plan-revise.yml", import.meta.url), "utf8");
+  assert.equal(y.match(/plan-revise\.mjs" check/g).length, 1);
+  assert.match(y, /if: steps\.check\.outputs\.retry == 'true'/);
+  assert.equal(new Set(y.match(/--allowedTools ".*"/g)).size, 1); assert.equal(y.match(/--allowedTools/g).length, 2);
+  assert.ok(y.indexOf('plan-revise.mjs" check') < y.indexOf('plan-revise.mjs" usable') && y.indexOf('plan-revise.mjs" usable') < y.indexOf('plan-revise.mjs" publish'));
 });

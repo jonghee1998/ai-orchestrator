@@ -32,7 +32,9 @@ jobs:
         with:
           ref: main
           persist-credentials: false
-          sparse-checkout: scripts/orch
+          sparse-checkout: |
+            scripts/orch
+            docs
       - uses: actions/setup-node@v4
         with:
           node-version: 22
@@ -69,10 +71,8 @@ jobs:
         id: codex
         env:
           CODEX_AUTH_KEY: ${{ secrets.CODEX_AUTH_KEY }}
-          EVENT: ${{ github.event_name }}
+        # 2.205.0: 예약이 매시간이던 때의 '3으로 나눠지는 시각만' 조건을 뺐다. 예약은 이제 3시간마다인데 늦게 시작되면 건너뛰어 60번 중 18번만 읽었다.
         run: |
-          hour=$(date -u +%H)
-          if [ "$EVENT" = schedule ] && [ $((10#$hour % 3)) -ne 0 ]; then echo "note=" >> "$GITHUB_OUTPUT"; echo "run=false" >> "$GITHUB_OUTPUT"; exit 0; fi
           if [ -z "$CODEX_AUTH_KEY" ]; then echo "note=CODEX_AUTH_KEY 시크릿 없음" >> "$GITHUB_OUTPUT"; echo "run=false" >> "$GITHUB_OUTPUT"; exit 0; fi
           echo "run=true" >> "$GITHUB_OUTPUT"
       - name: codex CLI 0.177.1 (cache)
@@ -145,6 +145,13 @@ jobs:
         run: node scripts/orch/codex-lock.mjs release
         env:
           BOT_PAT: ${{ secrets.BOT_PAT }}
+      # 2.205.0: 방금 잰 실제 한도로 모든 저장소의 한도 메모를 같게 맞춘다. 전에는 퀀트만 옛 시각을 믿어 이틀 동안 검수 59번을 Claude가 대신 했다.
+      - name: Codex limit memo (모든 저장소, 2.205.0)
+        if: steps.codexread.outcome == 'success'
+        continue-on-error: true
+        env:
+          BOT_PAT: ${{ secrets.BOT_PAT }}
+        run: node scripts/orch/codex-memo.mjs "$RUNNER_TEMP/codex-limits.json"
       - name: Publish snapshot
         run: node scripts/orch/usage.mjs publish "$RUNNER_TEMP/usage.jsonl"
         env:
