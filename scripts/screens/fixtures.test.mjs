@@ -8,6 +8,27 @@ import { planHash } from "../orch/plan-review.mjs";
 
 const get = (fx, p) => fx("GET", new URL(`https://api.github.com${p}`));
 
+test("REPO2 plan-next 실행: in_progress 1개(id 901), queued 0개, 901 jobs 에 'Codex pre-analysis' in_progress", () => {
+  const fx = githubFixtures(new Date("2026-12-20T00:00:00Z"));
+  const inProgress = get(fx, `/repos/${REPO2}/actions/runs?status=in_progress&per_page=100`);
+  assert.equal(inProgress.status, 200);
+  assert.equal(inProgress.body.total_count, 1);
+  assert.equal(inProgress.body.workflow_runs.length, 1);
+  const run = inProgress.body.workflow_runs[0];
+  assert.equal(run.id, 901);
+  assert.equal(run.path, ".github/workflows/plan-next.yml");
+  assert.equal(run.status, "in_progress");
+  assert.equal(run.html_url, `https://github.com/${REPO2}/actions/runs/901`);
+  assert.equal(get(fx, `/repos/${REPO2}/actions/runs?status=queued&per_page=100`).body.workflow_runs.length, 0);
+  assert.equal(get(fx, `/repos/${REPO}/actions/runs?status=in_progress&per_page=100`).body.workflow_runs.length, 0, "기준 저장소는 그대로 없음");
+  const jobs = get(fx, `/repos/${REPO2}/actions/runs/901/jobs?per_page=100`).body.jobs;
+  assert.equal(jobs.length, 1);
+  assert.equal(jobs[0].status, "in_progress");
+  const step = (n) => jobs[0].steps.find((s) => s.name === n);
+  assert.equal(step("Should we write a plan now?").status, "completed");
+  assert.equal(step("Codex pre-analysis").status, "in_progress");
+});
+
 test("2.144.0: 가짜 데이터가 엔진 코드로 만들어지고 승인 대기 계획 표시가 실제 계획 hash와 같음", () => {
   const fx = githubFixtures(new Date("2026-12-20T00:00:00Z"));
   const open = get(fx, `/repos/${REPO}/issues?state=open&per_page=100`);

@@ -129,7 +129,7 @@ export function githubFixtures(now) {
   };
 }
 
-// 두 번째 저장소(example/orch-second): 동시 진행 #31(Step 1 구현 중 → Sonnet, Step 2 검수 중 → Codex 켜짐) · 검수 중(Codex 켜짐) #32 · 승인 대기(사용자) #33. Opus는 쉬는 중.
+// 두 번째 저장소(example/orch-second): 동시 진행 #31(Step 1 구현 중 → Sonnet, Step 2 검수 중 → Codex 켜짐) · 검수 중(Codex 켜짐) #32 · 승인 대기(사용자) #33. 진행 중 plan-next 실행 하나(Codex 사전 분석 → Codex 줄). Opus는 쉬는 중.
 // 끝난 #30 (orch:done 에만) + roadmap phases 4개 → 카드 머리 '단계 2/4 완료'.
 function secondRepoFixtures(iso, usage) {
   const mk = (number, title, body) => ({ number, title, body, html_url: `https://github.com/${REPO2}/issues/${number}`, state: "open", user: OWNER });
@@ -200,7 +200,9 @@ function secondRepoFixtures(iso, usage) {
     if (p === `/repos/${REPO2}/contents/docs/roadmap.json`) return { status: 200, body: roadmapContent };
     if (p === `/repos/${REPO2}/compare/prod-deployed...main`) return { status: 200, body: { status: "identical", commits: [] } };
     if (p === `/repos/${REPO2}/actions/workflows/usage.yml/runs`) return { status: 200, body: { workflow_runs: [{ created_at: iso(5) }] } };
-    if (p === `/repos/${REPO2}/actions/runs` && q.has("status")) return NO_RUNS;
+    // 진행 중인 실행은 plan-next 하나(Codex 사전 분석 단계 → '지금 일하는 AI' Codex 줄에 '다음 계획 쓰는 중'), 대기 중은 없음.
+    if (p === `/repos/${REPO2}/actions/runs` && q.has("status")) return q.get("status") === "in_progress" ? { status: 200, body: { total_count: 1, workflow_runs: [PLAN_NEXT_RUN(iso)] } } : NO_RUNS;
+    if (p === `/repos/${REPO2}/actions/runs/${PLAN_NEXT_RUN_ID}/jobs`) return { status: 200, body: PLAN_NEXT_JOBS };
     if (p === `/repos/${REPO2}`) return NO_HOMEPAGE;
     return null;
   };
@@ -231,7 +233,12 @@ function archOnlyFixtures(iso) {
 }
 
 // readRepo 가 complete(=60초 캐시 저장) 가 되도록 넣은 정상 응답. 404 였을 때와 화면 결과가 같다(aiJobs [], 카드 링크 대체 없음).
-/** GET /repos/{repo}/actions/runs?status=in_progress|queued&per_page=100 — 진행·대기 중 AI 작업 없음. */
+const PLAN_NEXT_RUN_ID = 901;
+/** 둘째 저장소의 진행 중 plan-next 실행. */
+const PLAN_NEXT_RUN = (iso) => ({ id: PLAN_NEXT_RUN_ID, path: ".github/workflows/plan-next.yml", display_title: "plan-next", status: "in_progress", html_url: `https://github.com/${REPO2}/actions/runs/${PLAN_NEXT_RUN_ID}`, run_started_at: iso(1) });
+/** GET /repos/example/orch-second/actions/runs/901/jobs — 'Codex pre-analysis' 단계가 진행 중. */
+const PLAN_NEXT_JOBS = { total_count: 1, jobs: [{ status: "in_progress", steps: [{ name: "Should we write a plan now?", status: "completed" }, { name: "Codex pre-analysis", status: "in_progress" }] }] };
+/** GET /repos/{repo}/actions/runs?status=in_progress|queued&per_page=100 — 진행·대기 중 AI 작업 없음(둘째 저장소의 in_progress 만 plan-next 하나). */
 const NO_RUNS = { status: 200, body: { total_count: 0, workflow_runs: [] } };
 /** GET /repos/{repo} (자기 저장소가 아닌 저장소의 Website) — 비어 있음. */
 const NO_HOMEPAGE = { status: 200, body: { homepage: null } };

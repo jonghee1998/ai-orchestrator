@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { CODEX_CLIENT_ID, CODEX_VAR, accountIdFrom, codexLive, needsRefresh, parseWham, pollDeviceLogin, readCodexLive, resetCodexCacheForTest, seal, startDeviceLogin, unseal, type CodexAuth } from "./codexLive";
-import { parseUsage, withCodexLive, type UsageView } from "./model";
+import { expireCodex, parseUsage, withCodexLive, type UsageView } from "./model";
 
 const ENV = { ORCH_GITHUB_TOKEN: "fake-gh-token", CONTROL_ADMIN_TOKEN: "fake-admin-secret-for-test" };
 const NOW = Date.parse("2026-12-05T03:00:00Z");
@@ -253,6 +253,69 @@ test("2.98.1 withCodexLive/parseUsage: 다 쓴 창 하나라도 리셋 시각을
   const r2 = withCodexLive(unknownSnap, { ...live, weekly: { pct: 40, resetsAt: "2026-12-18T00:00:00Z" } }, now);
   assert.equal(r2.usage?.codex.limited, true);
   assert.equal(r2.usage?.codex.limitedUntil, null);
+});
+
+// ---------------------------------------------------------------- 초기화 시각이 지난 Codex 사용량은 '확인 불가'
+const EXP_NOW = Date.parse("2026-12-20T00:00:00Z");
+const EXP_NOTE = "지난 기록은 초기화 시각이 지나 표시하지 않음";
+const PAST = "2026-12-19T23:00:00Z";
+const FUTURE = "2026-12-20T02:00:00Z";
+const expSnap = (over: Partial<UsageView["codex"]> = {}): UsageView => ({ ...snap, codex: { ...snap.codex, fiveHour: { pct: 37, resetsAt: FUTURE }, weekly: { pct: 100, resetsAt: PAST }, error: null, needsLogin: false, checkedAt: "2026-12-19T22:00:00Z", ...over } });
+
+test("withCodexLive: 실시간 null·실패·기록이 더 새로움 — 초기화 지난 창은 확인 불가", () => {
+  const live = { ok: true as const, fiveHour: { pct: 1, resetsAt: FUTURE }, weekly: { pct: 2, resetsAt: FUTURE }, allowed: true, checkedAt: "2026-12-19T21:00:00Z" };
+  const cases: [string, ReturnType<typeof withCodexLive>][] = [
+    ["실시간 null", withCodexLive(expSnap(), null, EXP_NOW)],
+    ["실시간 실패", withCodexLive(expSnap(), { ok: false, error: "x", needsLogin: false }, EXP_NOW)],
+    ["기록이 더 새로움", withCodexLive(expSnap(), live, EXP_NOW)],
+  ];
+  for (const [name, r] of cases) {
+    assert.equal(r.codexLive, false, name);
+    assert.deepEqual(r.usage?.codex.weekly, { pct: null, resetsAt: null }, name);
+    assert.deepEqual(r.usage?.codex.fiveHour, { pct: 37, resetsAt: FUTURE }, name);
+    assert.equal(r.usage?.codex.error, EXP_NOTE, name);
+  }
+});
+
+test("withCodexLive: 실시간 성공 — 지난 100%는 확인 불가·한도 아님, 남은 100%는 한도", () => {
+  const mk = (resetsAt: string) => ({ ok: true as const, fiveHour: { pct: 10, resetsAt: FUTURE }, weekly: { pct: 100, resetsAt }, allowed: true, checkedAt: "2026-12-19T23:30:00Z" });
+  const past = withCodexLive(expSnap(), mk(PAST), EXP_NOW);
+  assert.equal(past.codexLive, true);
+  assert.equal(past.usage?.codex.weekly?.pct, null);
+  assert.equal(past.usage?.codex.limited, false);
+  const future = withCodexLive(expSnap(), mk(FUTURE), EXP_NOW);
+  assert.equal(future.usage?.codex.weekly?.pct, 100);
+  assert.equal(future.usage?.codex.limited, true);
+  assert.equal(future.usage?.codex.limitedUntil, new Date(FUTURE).toISOString());
+});
+
+test("expireCodex: 경계·null·모름·같은 객체", () => {
+  const at = (resetsAt: string | null) => expSnap({ weekly: { pct: 100, resetsAt } });
+  // 같은 시각이면 지움, 1ms 뒤면 남김
+  assert.deepEqual(expireCodex(at(new Date(EXP_NOW).toISOString()), EXP_NOW)?.codex.weekly, { pct: null, resetsAt: null });
+  const later = at(new Date(EXP_NOW + 1).toISOString());
+  assert.equal(expireCodex(later, EXP_NOW), later);
+  // 시각 모름: null · 읽을 수 없는 글자 → 그대로(같은 객체)
+  const nul = at(null), junk = at("언젠가");
+  assert.equal(expireCodex(nul, EXP_NOW), nul);
+  assert.equal(expireCodex(junk, EXP_NOW), junk);
+  assert.deepEqual(expireCodex(junk, EXP_NOW)?.codex.weekly, { pct: 100, resetsAt: "언젠가" });
+  // 창이 없음
+  const none = expSnap({ fiveHour: null, weekly: null });
+  assert.equal(expireCodex(none, EXP_NOW), none);
+  // null
+  assert.equal(expireCodex(null, EXP_NOW), null);
+  // 이미 있는 오류 글은 그대로, 지난 창은 지움
+  const failed = expireCodex(expSnap({ error: "조회 실패" }), EXP_NOW);
+  assert.equal(failed?.codex.error, "조회 실패");
+  assert.deepEqual(failed?.codex.weekly, { pct: null, resetsAt: null });
+  // 다섯 시간 창도 지움, 그 밖의 값은 건드리지 않음
+  const base = expSnap({ fiveHour: { pct: 37, resetsAt: PAST }, limited: true, limitedUntil: FUTURE, limitWhy: "limit", needsLogin: true, lastReviewAt: PAST });
+  const r = expireCodex(base, EXP_NOW)!;
+  assert.deepEqual(r.codex.fiveHour, { pct: null, resetsAt: null });
+  assert.deepEqual([r.codex.limited, r.codex.limitedUntil, r.codex.limitWhy, r.codex.needsLogin, r.codex.checkedAt, r.codex.lastReviewAt], [true, FUTURE, "limit", true, base.codex.checkedAt, PAST]);
+  assert.equal(r.claude, base.claude);
+  assert.equal(r.updatedAt, base.updatedAt);
 });
 
 // ---------------------------------------------------------------- login 뒤 이전 결과 재사용 금지 · force 는 새로 읽음
