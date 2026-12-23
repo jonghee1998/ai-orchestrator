@@ -1,0 +1,13 @@
+{
+  "version": "2.218.2",
+  "date": "2026-12-23",
+  "engine": false,
+  "title": "상황판 AI 팀 탭이 초기화 시각이 지난 사용량을 지금 값처럼 보이지 않습니다",
+  "items": [
+    "계기: Codex 조회가 실패하면 엔진은 지난 값을 그대로 남기고, 상황판의 실시간 조회도 안 되면 초기화가 지난 '100% 사용 · 0% 남음'이 지금 값처럼 보였습니다.",
+    "이제 초기화 시각이 지난 Codex 사용량 창은 '확인 불가'로 보이고, 확인 줄에 '지난 기록은 초기화 시각이 지나 표시하지 않음'이 적힙니다. Claude도 실시간 값과 기록 어느 쪽이든 같은 규칙을 따릅니다.",
+    "재발 방지: 단위 테스트가 실시간 없음·실패·기록이 더 새로움·성공 경우와 경계 시각을, 화면 검사가 초기화 지난 Codex 카드를 지킵니다."
+  ],
+  "dev": "model.ts expireCodex(신규)·expireWindow·EXPIRED_NOTE, withCodexLive(세 갈래 모두 expireCodex), withClaudeLive(nowMs 인자, 세 갈래 모두 expireClaude). 한도 걸림 계산은 거치기 전 값. 테스트: codexLive.test.ts 'expireCodex: ...'·'withCodexLive: 실시간 null·실패...', liveUsage.test.ts 'withClaudeLive: 네 갈래...', scripts/screens fixtures.test.mjs 'REPO2 plan-next 실행', run.mjs expired 카드 검사.",
+  "docs": "none - 상황판 표시 계산과 화면 검사만 바뀌고 매뉴얼의 지금 문장은 이 변경 뒤에도 틀리지 않음"
+}

@@ -9,7 +9,7 @@
 //   (화면은 저장소 소유자가 쓴 '[idea]' Issue만 보여 준다).
 // Reads fall back to GITHUB_READ_TOKEN / GITHUB_TOKEN; writes never do.
 import type { PatchNote } from "@/lib/patchnotes";
-import { ARCH_MAX_BYTES, USAGE_RETRY_MS, appFromEnv, parseAppLink, type RoadmapApp, type DeployMode, parseArchitecture, type Architecture, deployEveryFromVars, isSelfRepo, parseRoadmap, parseRun, parseUsage, parseRetro, type RetroView, sortRuns, switchesFromVars, usageStale, type Idea, type OrchRun, type PendingPlan, type RepoView, type Roadmap, type UsageRefresh, type UsageView, parsePatchNotes, parseAiJobs, type AiJob } from "./model";
+import { ARCH_MAX_BYTES, USAGE_RETRY_MS, appFromEnv, parseAppLink, type RoadmapApp, type DeployMode, parseArchitecture, type Architecture, deployEveryFromVars, isSelfRepo, parseRoadmap, parseRun, parseUsage, parseRetro, type RetroView, sortRuns, switchesFromVars, usageStale, type Idea, type OrchRun, type PendingPlan, type RepoView, type Roadmap, type UsageRefresh, type UsageView, parsePatchNotes, parseAiJobs, plannerRuns, plannerAgentOf, PLANNER_JOBS, type AiJob } from "./model";
 import { isPlanCandidate, parsePendingPlan, type PlanComment, type PlanIssue } from "./plans";
 import { HUB_REPO, SANDBOX_REPO, WEEKLY_CAP_LABEL, WEEKLY_MEMO_LABEL, parseWeekMemo, weekMemo, type WeekReading } from "./weeklyLock";
 import { IDEA_PREFIX, MAX_MINE, isIdeaCandidate, parseIdea, type IdeaComment, type IdeaIssue } from "./ideas";
@@ -365,6 +365,8 @@ const AI_JOBS_PER_PAGE = 100;
 /** 한 상태당 쪽 상한: 500개. 이 쪽까지 읽고도 다음 쪽이 더 필요하면 잘림으로 본다. */
 const AI_JOBS_MAX_PAGES = 5;
 const AI_JOBS_TRUNCATED = "목록이 잘려 일부만 읽음";
+/** planner 실행 중 단계(jobs)를 읽는 실행 수 상한. 넘으면 앞 10개만 읽고 잘림으로 본다. */
+const AI_RUN_DETAIL_MAX = 10;
 
 /**
  * 한 상태의 실행 목록을 1쪽부터 최대 5쪽까지 이어 읽는다(1쪽 주소에는 page를 붙이지 않음).
@@ -402,7 +404,7 @@ async function readRunList(f: Fetch, token: string, repo: string, status: string
  * 한쪽만 실패했거나(2쪽 이후 실패 포함) 잘렸으면 읽은 작업은 그대로 돌려주고 complete=false와 error를 채운다(실패가 있으면 describe 결과, 잘리기만 했으면 안내 글).
  * 둘 다 1쪽부터 실패하면 던진다.
  */
-async function readAiJobs(f: Fetch, token: string, repo: string): Promise<{ jobs: AiJob[]; complete: boolean; error: string | null }> {
+async function readAiJobs(f: Fetch, token: string, repo: string, limit: ReturnType<typeof createLimiter>): Promise<{ jobs: AiJob[]; complete: boolean; error: string | null }> {
   const res = await Promise.allSettled(["in_progress", "queued"].map((s) => readRunList(f, token, repo, s)));
   const rejected = res.find((r): r is PromiseRejectedResult => r.status === "rejected");
   if (rejected && res.every((r) => r.status === "rejected")) throw rejected.reason;
@@ -422,7 +424,43 @@ async function readAiJobs(f: Fetch, token: string, repo: string): Promise<{ jobs
       out.push(j);
     }
   }
-  return { jobs: out, complete: !failed && !truncated, error: failedText ?? (truncated ? AI_JOBS_TRUNCATED : null) };
+  // planner 실행(계획 쓰기·감사 등): 진행 중인 실행마다 지금 단계를 읽어 Claude·Codex 중 누가 일하는지 정한다.
+  const planners: ReturnType<typeof plannerRuns> = [];
+  const plannerIds = new Set<number>();
+  for (const r of res) {
+    if (r.status !== "fulfilled") continue;
+    for (const p of plannerRuns(r.value.body)) {
+      if (p.id !== null) {
+        if (plannerIds.has(p.id)) continue;
+        plannerIds.add(p.id);
+      }
+      planners.push(p);
+    }
+  }
+  const asked = planners.slice(0, AI_RUN_DETAIL_MAX);
+  const detail = await Promise.all(asked.map(async (p) => {
+    try {
+      if (p.id === null) throw new GitHubError(500, "actions/runs: 실행 id가 없음");
+      const id = p.id;
+      const r = plannerAgentOf(await limit(() => call(f, token, "GET", `/repos/${repo}/actions/runs/${id}/jobs?per_page=100`)));
+      if (!r.ok) throw new GitHubError(500, `actions/runs/${id}/jobs: 응답을 읽을 수 없음`);
+      return { agent: r.agent, error: null as string | null };
+    } catch (e) {
+      return { agent: null, error: describe(e) };
+    }
+  }));
+  let detailError: string | null = null;
+  detail.forEach((d, i) => {
+    if (d.error !== null) { detailError ??= d.error; return; }
+    if (d.agent === null) return;
+    const p = asked[i];
+    const spec = PLANNER_JOBS[p.workflow];
+    out.push({ workflow: p.workflow, title: p.title, url: p.url, agent: d.agent === "codex" ? "codex" : spec.claude, activity: spec.activity, startedAt: p.startedAt, engine: true });
+  });
+  const overflow = planners.length > AI_RUN_DETAIL_MAX;
+  const truncatedAll = truncated || overflow;
+  const error = failedText ?? detailError ?? (truncatedAll ? AI_JOBS_TRUNCATED : null);
+  return { jobs: out, complete: !failed && detailError === null && !truncatedAll, error };
 }
 
 export async function readRepo(repo: string, env: Env, f: Fetch = fetch): Promise<RepoView> {
@@ -443,7 +481,7 @@ export async function readRepoDetailed(repo: string, env: Env, f: Fetch = fetch)
   openIssues.catch(() => undefined);
   const [runs, sw, usage, plans, ideas, roadmap, pending, notes, jobs, retro, homepage] = await Promise.allSettled([
     readRuns(f, token, repo), readVars(f, token, repo), readUsageIssue(f, token, repo), readPendingPlans(f, token, repo, limit, openIssues), readIdeas(f, token, repo, limit, openIssues),
-    readRoadmap(f, token, repo), readDeployPending(f, token, repo), readPatchNotes(f, token, repo), readAiJobs(f, token, repo),
+    readRoadmap(f, token, repo), readDeployPending(f, token, repo), readPatchNotes(f, token, repo), readAiJobs(f, token, repo, limit),
     self ? readRetro(f, token, repo) : Promise.resolve(null),
     self ? Promise.resolve(null) : readHomepage(f, token, repo),
   ]);

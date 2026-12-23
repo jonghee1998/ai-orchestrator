@@ -25,7 +25,8 @@ export function agentsReadLines(repos: R[]): string[] {
 /** 맡은 일이 없는 행의 글. 읽지 못한 것이 있으면 '쉬는 중'이라 단정하지 않는다. */
 export function idleText(agent: AgentId, repos: R[]): string {
   if (anyRunsError(repos)) return UNKNOWN;
-  if ((agent === "opus" || agent === "fable") && repos.some((v) => v.aiJobsError)) return UNKNOWN;
+  // planner 실행은 Sonnet·Codex도 하므로 user 줄 말고는 모두 모름.
+  if (agent !== "user" && repos.some((v) => v.aiJobsError)) return UNKNOWN;
   return "쉬는 중";
 }
 
