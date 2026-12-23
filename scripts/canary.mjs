@@ -3,7 +3,7 @@
 // 프로젝트는 엔진을 허브의 engine-stable에서 가져다 쓴다. main의 엔진이 바뀌면 바로 프로젝트로 가지 않고:
 //   1) engine-canary를 그 커밋에 두고, 엔진 시험장(orch-sandbox, 호출 파일이 @engine-canary)에 1스텝 계획을 연다.
 //   2) 그 계획이 끝까지(done) 가면 engine-stable을 그 커밋으로 옮긴다 → 그때부터 모든 프로젝트가 새 엔진을 쓴다.
-//   3) 중단·취소되거나 2시간(본 주간 잠금·Claude 한도 대기 시간 제외) 안에 안 끝나면 허브에 "[canary] 중단" Issue를 열고, 그 커밋은 다시 시험하지 않는다(새 커밋을 기다림).
+//   3) 중단·취소되거나 2시간(본 주간 잠금 대기 시간 제외) 안에 안 끝나면 허브에 "[canary] 중단" Issue를 열고, 그 커밋은 다시 시험하지 않는다(새 커밋을 기다림).
 // 기록: 허브의 orch:canary Issue 본문 표식 <!-- orch-canary:v1 {...} --> (진행 중인 시험·실패한 커밋·마지막 통과).
 import crypto from "node:crypto";
 import fs from "node:fs";
@@ -14,7 +14,7 @@ import { readState } from "./orch/core.mjs";
 import { probeWrite } from "./orch/token-check.mjs";
 import { isoTime } from "./health.mjs";
 import { readWeeklyLock } from "./orch/weekly-lock.mjs";
-import { CLAUDE_LIMIT_REASON, isWeeklyLock } from "./orch/core.mjs";
+import { isWeeklyLock } from "./orch/core.mjs";
 import { TEST_FILE } from "./orch/test-switches.mjs";
 import { changedPaths, fileEntriesOk, COMPARE_FILES_CAP } from "./deploy-verify.mjs";
 import { writeMarker, readMarker, stripMarkers } from "./orch/markers.mjs";   // 2.159.0 표식 한 곳
@@ -127,10 +127,9 @@ export function trialProblem(t, nowMs) {
   const started = isoTime(t.startedAt);
   if (Number.isNaN(started)) return bad("시작 시각");
   if (started > nowMs + FUTURE_SKEW_MIN * 60_000) return bad("시작 시각이 미래");
-  // 주간 잠금·Claude 한도 대기: lockSince(잠금 대기를 처음 본 시각)·lockUntil(Claude 한도가 풀리는 시각, 주간 잠금이면 없음)·pausedMin(끝난 대기 합계, 분). 키가 없거나 값이 undefined면 '잠금 중 아님'·0.
+  // 주간 잠금 대기: lockSince(잠금 대기를 처음 본 시각)·pausedMin(끝난 대기 합계, 분). 키가 없거나 값이 undefined면 '잠금 중 아님'·0.
   const lockMs = t.lockSince === undefined ? null : isoTime(t.lockSince);
   if (lockMs !== null && (Number.isNaN(lockMs) || lockMs < started || lockMs > nowMs + FUTURE_SKEW_MIN * 60_000)) return bad("잠금 시작 시각");
-  if (t.lockUntil !== undefined && (typeof t.lockUntil !== "string" || Number.isNaN(isoTime(t.lockUntil)))) return bad("한도 풀리는 시각");
   if (t.pausedMin !== undefined) {
     // Number.isFinite는 문자열·null·true·NaN·Infinity도 거른다.
     if (!Number.isFinite(t.pausedMin) || t.pausedMin < 0) return bad("잠금 대기 시간");
@@ -142,41 +141,24 @@ export function trialProblem(t, nowMs) {
 }
 
 /**
- * 2.218.0: 시험장 계획이 지금 사용량 때문에(주간 잠금·Claude 한도) 쉬고 있으면 { reason, since, until }, 아니면 null.
- * - 레인이 있으면 레인만 본다: 상위 held는 가장 낮은 레인의 사본(main.mjs mirrorLanes)이라 다른 레인이 일해도 쉬는 것처럼 보인다.
- *   모든 레인이 쉬어야 쉬는 것이고, 시작은 가장 늦게 쉰 레인부터. 레인이 없을 때(최종 단계 등)만 상위 held를 본다.
- * - Claude 한도는 풀리는 시각(until)까지만 쉬는 것으로 본다. 그 뒤에도 이어 가지 않으면 엔진 문제라 실행 시간으로 센다.
- *   이때 held.since는 '한도에 걸린 시각'이라 그 뒤 Codex가 일한 시간이 섞일 수 있다 → since를 주지 않아 카나리가 처음 본 때부터 센다.
- */
-export function usageHold(state, nowMs) {
-  const lanes = isObj(state?.lanes) ? Object.values(state.lanes) : [];
-  const holds = lanes.length ? lanes.map((l) => l?.held) : [state?.held];
-  const limit = (h) => h?.reason === CLAUDE_LIMIT_REASON && isoTime(h.until) > nowMs;
-  if (!holds.every((h) => isWeeklyLock(h?.reason) || limit(h))) return null;
-  const limits = holds.filter(limit);
-  if (limits.length) return { reason: CLAUDE_LIMIT_REASON, since: null, until: limits.map((h) => h.until).reduce((a, b) => (isoTime(a) <= isoTime(b) ? a : b)) };
-  return { reason: "주간 잠금", since: holds.map((h) => h.since).reduce((a, b) => (isoTime(a) >= isoTime(b) ? a : b)), until: null };
-}
-
-/**
  * 진행 중 trial의 실행 시간(정수 ms)과 잠금 대기 기록 패치. trialProblem을 통과한 trial만 넣는다.
  * 잠금은 카나리가 '본' 차례 사이에서만 잰다 — 두 차례 사이에서 시작·끝나 못 본 잠금은 빼지 않는다(실행 시간에 포함, 실패 쪽).
- * @returns {{ runMs, pausedMs, locked, patch }} locked: 기다리는 까닭(없으면 ""). patch: 잠금 중 첫 차례면 { lockSince }(끝난 합계가 겹치면 잘린 pausedMin도), 해제 차례면 { lockSince: undefined, pausedMin }, 아니면 null
+ * @returns {{ runMs, pausedMs, locked, patch }} patch: 잠금 중 첫 차례면 { lockSince }(끝난 합계가 겹치면 잘린 pausedMin도), 해제 차례면 { lockSince: undefined, pausedMin }, 아니면 null
  */
 export function trialClock(t, sandbox, nowMs) {
   const startedMs = isoTime(t.startedAt);
   const elapsedMs = nowMs - startedMs;
   let pausedMs = t.pausedMin === undefined ? 0 : Math.round(t.pausedMin * 60_000);
   const lockMs = t.lockSince === undefined ? null : isoTime(t.lockSince);
-  const held = usageHold(sandbox?.state, nowMs);
-  const locked = held !== null;
+  const held = sandbox?.state?.held;
+  const locked = isWeeklyLock(held?.reason);
   let patch = null;
   if (locked) {
     if (lockMs === null) {
       const sinceMs = isoTime(held.since);
       // 규칙 (3): held.since가 읽히고 지금 이하면 그 값, 아니면(깨짐·미래) 지금. 시작 시각보다 이르게 두지 않는다.
       const lockSinceMs = Math.max(!Number.isNaN(sinceMs) && sinceMs <= nowMs ? sinceMs : nowMs, startedMs);
-      patch = { lockSince: new Date(lockSinceMs).toISOString(), ...(held.until ? { lockUntil: held.until } : {}) };
+      patch = { lockSince: new Date(lockSinceMs).toISOString() };
       // 규칙 (3)·(5) 충돌 해결: 끝난 대기 합계가 이번 잠금 시작 전 경과(lockSince−startedAt)보다 크면 겹친 것이다.
       // 겹친 부분은 이번 잠금 구간이 해제 때 다시 더하므로 합계를 그 상한으로 잘라 함께 저장한다(다음 차례 규칙 (5) 통과).
       const capMs = lockSinceMs - startedMs;
@@ -184,15 +166,13 @@ export function trialClock(t, sandbox, nowMs) {
         pausedMs = capMs;
         patch.pausedMin = capMs / 60_000;
       }
-    } else if ((held.until ?? undefined) !== t.lockUntil) patch = { lockUntil: held.until ?? undefined };   // 풀리는 시각이 바뀜(다시 한도에 걸림 등)
+    }
   } else if (lockMs !== null) {
     // 해제: 이번 대기를 더하되 합계는 시작부터 지금까지 경과를 넘기지 않는다(저장값이 다음 차례 검증을 통과하게).
-    // Claude 한도는 풀린 시각까지만 — 카나리가 늦게 보았거나 엔진이 못 깨어난 시간은 실행 시간이다.
-    const endMs = t.lockUntil === undefined ? nowMs : Math.min(nowMs, isoTime(t.lockUntil));
-    pausedMs = Math.min(pausedMs + Math.max(0, endMs - lockMs), Math.max(0, elapsedMs));
-    patch = { lockSince: undefined, ...(t.lockUntil === undefined ? {} : { lockUntil: undefined }), pausedMin: pausedMs / 60_000 };
+    pausedMs = Math.min(pausedMs + Math.max(0, nowMs - lockMs), Math.max(0, elapsedMs));
+    patch = { lockSince: undefined, pausedMin: pausedMs / 60_000 };
   }
-  return { runMs: Math.max(0, elapsedMs - pausedMs), pausedMs, locked: held?.reason ?? "", patch };
+  return { runMs: Math.max(0, elapsedMs - pausedMs), pausedMs, locked, patch };
 }
 
 /** trial에 trialPatch를 적용한다. 값이 undefined인 키는 지워 기록 JSON에 남지 않게 한다. */
@@ -258,13 +238,13 @@ export function decide({ st, mainSha, changed, sandbox, ready, nowMs, mainTree =
     if (status === "done") return { action: "pass", reason: `시험장 #${t.issue} 완료(동시 실행 ${sandbox.state.parallel})` };
     if (status === "blocked" || status === "cancelled") return { action: "fail", reason: `시험장 #${t.issue} ${status === "blocked" ? "중단" : "취소"}${sandbox.state.reason ? `: ${String(sandbox.state.reason).slice(0, 200)}` : ""}` };
     if (sandbox && !sandbox.open) return { action: "fail", reason: `시험장 #${t.issue}이 끝나지 않고 닫힘` };
-    // 2.146.0(2.218.0: Claude 한도, 레인마다 쉬는 것도): 시험장 계획이 주간 사용량 잠금으로 대기 중이면 엔진 탓이 아니다 — 2시간 제한으로 실패 처리하지 않고 잠금이 풀리기를 기다린다.
+    // 2.146.0: 시험장 계획이 주간 사용량 잠금으로 대기 중이면 엔진 탓이 아니다 — 2시간 제한으로 실패 처리하지 않고 잠금이 풀리기를 기다린다.
     // 잠금 대기 시간은 실행 시간(2시간 제한·kick)에서 뺀다. 모든 비교는 정수 ms(분끼리 빼면 부동소수 오차).
     const clock = trialClock(t, sandbox, nowMs);
     const mins = (ms) => Math.round(ms / 60_000);
-    const ex = clock.pausedMs > 0 ? ` (사용량 대기 ${mins(clock.pausedMs)}분 제외)` : "";
+    const ex = clock.pausedMs > 0 ? ` (주간 잠금 대기 ${mins(clock.pausedMs)}분 제외)` : "";
     const patch = clock.patch ? { trialPatch: clock.patch } : {};
-    if (clock.locked) return { action: "wait", reason: `시험장 #${t.issue}이 ${clock.locked}${clock.locked === CLAUDE_LIMIT_REASON ? "" : "으"}로 대기 중 — 풀리면 이어서 시험(${mins(nowMs - isoTime(t.startedAt))}분)${ex}`, ...patch };
+    if (clock.locked) return { action: "wait", reason: `시험장 #${t.issue}이 주간 잠금으로 대기 중 — 풀리면 이어서 시험(${mins(nowMs - isoTime(t.startedAt))}분)${ex}`, ...patch };
     if (clock.runMs > TIMEOUT_MIN * 60_000) return { action: "fail", reason: `${TIMEOUT_MIN / 60}시간 안에 안 끝남 (상태 ${status ?? "시작 전"})${ex}` };
     const started = status || (sandbox?.labels ?? []).some((l) => l === "orch:run" || l === "orch:wait");
     if (!started && kicks !== null && clock.runMs > KICK_AFTER_MIN * (kicks + 1) * 60_000 && kicks < 2) return { action: "kick", reason: `시작 신호를 놓쳐 orch:go를 다시 붙임${ex}`, ...patch };

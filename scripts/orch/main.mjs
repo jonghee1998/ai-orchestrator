@@ -455,7 +455,7 @@ async function holdUntilLimit(run, mode, until) {
     await dispatchWork(run, mode);
     return;
   }
-  await save(run, { claudeLimitedUntil: until, claudeLimitedAt: now(), held: { mode, reason: C.CLAUDE_LIMIT_REASON, since: now(), until } },
+  await save(run, { claudeLimitedUntil: until, claudeLimitedAt: now(), held: { mode, reason: "Claude 사용량 한도", since: now(), until } },
     `⏸️ 대기 (Step ${run.state?.step ?? "-"}): Claude 사용량 한도. ${C.kst(until)}에 한도가 풀리면 바로 이어갑니다.`);
   await rememberClaudeLimit(until, now());
 }
@@ -519,7 +519,7 @@ async function noteLimitHold(run, mode, line) {
   const st = run.state, until = st?.claudeLimitedUntil;
   if (!C.claudeLimited(st) || (st.held?.until === until && st.held.mode === mode)) return;
   // since는 이 한도가 걸린 시각과 짝지운다(limitPair) — 지금 시각을 붙이면 주간 한도의 '일찍 풀림'을 늦게 알아본다
-  await save(run, { held: { mode, reason: C.CLAUDE_LIMIT_REASON, since: st.claudeLimitedAt ?? now(), until } }, line);
+  await save(run, { held: { mode, reason: "Claude 사용량 한도", since: st.claudeLimitedAt ?? now(), until } }, line);
   await rememberClaudeLimit(until, st.claudeLimitedAt);
 }
 

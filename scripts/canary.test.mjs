@@ -1,8 +1,8 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { decide, follow, permissionHint, readCanary, canaryMarker, trialBody, ENGINE_PATH_RE, TIMEOUT_MIN, followNext, FOLLOW_MIN, FOLLOW_EVERY_MS, engineTree, PRE_KEEP, FUTURE_SKEW_MIN, trialProblem, sandboxIssue, failEffects, tick, PARALLEL_MAX, parallelOk, compareEngineChange, engineTreeStrict, PRE_FP_V, KICK_AFTER_MIN, usageHold } from "./canary.mjs";
+import { decide, follow, permissionHint, readCanary, canaryMarker, trialBody, ENGINE_PATH_RE, TIMEOUT_MIN, followNext, FOLLOW_MIN, FOLLOW_EVERY_MS, engineTree, PRE_KEEP, FUTURE_SKEW_MIN, trialProblem, sandboxIssue, failEffects, tick, PARALLEL_MAX, parallelOk, compareEngineChange, engineTreeStrict, PRE_FP_V, KICK_AFTER_MIN } from "./canary.mjs";
 import { parsePlan, parallelPlan, parallelCap } from "./orch/core.mjs";
-import { CLAUDE_LIMIT_REASON, stateMarker } from "./orch/core.mjs";
+import { stateMarker } from "./orch/core.mjs";
 
 const NOW = Date.parse("2026-12-11T12:00:00Z");
 const ago = (min) => new Date(NOW - min * 60_000).toISOString();
@@ -1323,19 +1323,19 @@ test("주간 잠금 대기 제외: 잠금 중 wait 이유에도 끝난 대기 �
     // 첫 차례(lockSince 없음)·lockSince 있는 차례 모두
     let d = dAt(okTrial({ startedAt: ago(150), pausedMin: 100, ...extra }), lockBox(ago(10)));
     assert.equal(d.action, "wait", tag);
-    assert.ok(d.reason.includes("(사용량 대기 100분 제외)"), d.reason);
+    assert.ok(d.reason.includes("(주간 잠금 대기 100분 제외)"), d.reason);
     assert.ok(d.reason.includes("주간 잠금으로 대기 중"), d.reason);
     d = dAt(okTrial({ startedAt: ago(150), pausedMin: 100, lockSince: ago(10), ...extra }), lockBox(ago(10)));
     assert.equal(d.action, "wait", tag);
-    assert.ok(d.reason.includes("(사용량 대기 100분 제외)"), d.reason);
+    assert.ok(d.reason.includes("(주간 잠금 대기 100분 제외)"), d.reason);
     // 잘린 경우는 잘린 값
     d = dAt(okTrial({ startedAt: ago(150), pausedMin: 100, ...extra }), lockBox(ago(100)));
-    assert.ok(d.reason.includes("(사용량 대기 50분 제외)"), d.reason);
+    assert.ok(d.reason.includes("(주간 잠금 대기 50분 제외)"), d.reason);
     // 끝난 대기가 없으면(없음·0) 제외 문구 없음
     for (const pm of [{}, { pausedMin: 0 }]) {
       d = dAt(okTrial({ startedAt: ago(150), ...pm, ...extra }), lockBox(ago(10)));
       assert.equal(d.action, "wait", tag);
-      assert.ok(!d.reason.includes("사용량 대기"), d.reason);
+      assert.ok(!d.reason.includes("주간 잠금 대기"), d.reason);
     }
   }
 });
@@ -1349,7 +1349,7 @@ test("주간 잠금 대기 제외: 해제 차례 합산·통과·실패·반복 
   assert.ok("lockSince" in d.trialPatch);
   assert.equal(d.trialPatch.lockSince, undefined);
   assert.match(d.reason, /50분/);
-  assert.match(d.reason, /사용량 대기 100분 제외/);
+  assert.match(d.reason, /주간 잠금 대기 100분 제외/);
   // 다른 이유의 held('Opus OFF')는 주간 잠금이 아님 → 잠금 해제로 침
   d = dAt(t, { state: { status: "implementing", held: { mode: "implement", reason: "Opus OFF", since: ago(1) } }, labels: ["orch:run"], open: true });
   assert.equal(d.action, "wait");
@@ -1363,7 +1363,7 @@ test("주간 잠금 대기 제외: 해제 차례 합산·통과·실패·반복 
   d = dAt(okTrial({ startedAt: ago(250), pausedMin: 100 }), freeBox());
   assert.equal(d.action, "fail");
   assert.match(d.reason, /2시간/);
-  assert.ok(d.reason.includes("사용량 대기 100분 제외"), d.reason);
+  assert.ok(d.reason.includes("주간 잠금 대기 100분 제외"), d.reason);
   assert.equal(d.trialPatch, undefined);
   // (g) 반복 잠금: 60 + 30 = 90, 실행 110분
   d = dAt(okTrial({ startedAt: ago(200), pausedMin: 60, lockSince: ago(30) }), freeBox());
@@ -1393,7 +1393,7 @@ test("주간 잠금 대기 제외: 미리 시험도 같은 패치·pre-pass·pre
   assert.equal(dAt(pre, done(2)).action, "pre-pass");
   const f = dAt(okTrial({ startedAt: ago(250), pausedMin: 100, ...LP }), freeBox());
   assert.equal(f.action, "pre-fail");
-  assert.ok(f.reason.includes("사용량 대기 100분 제외"), f.reason);
+  assert.ok(f.reason.includes("주간 잠금 대기 100분 제외"), f.reason);
   // 잠금 첫 차례·해제 kick도 안쪽 trialPatch를 그대로
   assert.equal(dAt(okTrial({ startedAt: ago(150), ...LP }), lockBox(ago(100))).trialPatch.lockSince, ago(100));
   assert.equal(dAt(okTrial({ startedAt: ago(150), lockSince: ago(100), ...LP }), lockBox(ago(100))).trialPatch, undefined);
@@ -1675,67 +1675,4 @@ test("2.211.0 [되풀이·실패·경계] 시작한 시험이 15분을 넘기면
   // 보내는 이벤트를 시험장 호출 파일이 받는다(허브 호출 파일에서 만든 것과 같음)
   const fs = await import("node:fs");
   assert.match(fs.readFileSync(new URL("../.github/workflows/orchestrator.yml", import.meta.url), "utf8"), /repository_dispatch:\s*\n\s*types: \[orch-patrol\]/);
-});
-
-// ---- 2.218.0 Claude 한도로 쉰 시간·레인마다 쉬는 계획 (12-23 #943 미리 시험: 두 레인이 한도로 2시간 쉬다 '2시간 안에 안 끝남'으로 실패)
-const limitHeld = (since, until) => ({ mode: "implement", reason: CLAUDE_LIMIT_REASON, since, until });
-const weekHeld = (since) => ({ mode: "implement", reason: LOCK, since });
-// 엔진이 실제로 저장하는 모양: 상위 held는 가장 낮은 레인의 사본(main.mjs mirrorLanes)
-const laneBox = (...holds) => ({ state: { status: "implementing", parallel: 2, step: 1, held: holds[0] ?? null, lanes: Object.fromEntries(holds.map((h, i) => [i + 1, { status: "implementing", held: h }])) }, labels: ["orch:run"], open: true });
-
-test("2.218.0 usageHold: 레인이 있으면 레인만 봄 — 모두 쉴 때만 쉬는 것, 한도는 풀리는 시각까지만", () => {
-  const until = at(NOW + 10 * MIN), a = limitHeld(ago(50), until), off = { mode: "implement", reason: "Opus OFF", since: ago(5) };
-  const LIMIT = { reason: CLAUDE_LIMIT_REASON, since: null, until };
-  assert.deepEqual(usageHold(laneBox(a, limitHeld(ago(40), at(NOW + 12 * MIN))).state, NOW), LIMIT, "둘 다 한도 — 먼저 풀리는 시각까지");
-  // 어느 레인이 쉬든 하나라도 일하거나 다른 까닭으로 쉬면 쉬는 것이 아님(상위 held 사본에 속지 않음)
-  for (const [x, y] of [[a, null], [null, a], [a, off], [off, a], [weekHeld(ago(5)), null], [null, weekHeld(ago(5))]]) assert.equal(usageHold(laneBox(x, y).state, NOW), null, JSON.stringify([x, y]));
-  // 주간 잠금은 가장 늦게 쉰 레인부터(순서와 상관없이)
-  for (const [x, y] of [[170, 20], [20, 170]]) assert.deepEqual(usageHold(laneBox(weekHeld(ago(x)), weekHeld(ago(y))).state, NOW), { reason: "주간 잠금", since: ago(20), until: null });
-  assert.deepEqual(usageHold(laneBox(weekHeld(ago(5)), a).state, NOW), LIMIT, "섞이면 한도 풀리는 시각까지만");
-  assert.deepEqual(usageHold(laneBox(a).state, NOW), LIMIT, "남은 레인 하나");
-  assert.deepEqual(usageHold({ status: "final", held: a, lanes: null }, NOW), LIMIT, "레인 없는 최종 재검수");
-  // 풀리는 시각이 지났거나(정확히 그 시각 포함) 없거나 깨졌으면 쉬는 것이 아님 — 엔진이 이어 가지 못하는 문제를 영영 기다리지 않게
-  for (const u of [at(NOW), ago(1), null, undefined, "x"]) assert.equal(usageHold({ held: limitHeld(ago(50), u) }, NOW), null, String(u));
-  for (const st of [null, undefined, {}, { lanes: null }, { lanes: {} }, { lanes: [] }]) assert.equal(usageHold(st, NOW), null, JSON.stringify(st));
-});
-
-test("2.218.0 한도로 쉰 시간은 본 때부터 풀리는 시각까지만 빠지고, 그 뒤와 한 레인이 일한 시간은 세어 2시간에 실패", () => {
-  for (const extra of [{}, LP]) {
-    const FAIL = extra.pr ? "pre-fail" : "fail";
-    const start = okTrial({ startedAt: at(NOW), ...extra });
-    const T = (m) => NOW + m * MIN;
-    const holds = [limitHeld(at(T(1)), at(T(121))), limitHeld(at(T(2)), at(T(121)))];
-    // 5분에 처음 봄 → 2시간이 넘어도 기다림
-    let d = dAt(start, laneBox(...holds), T(5));
-    assert.equal(d.action, "wait");
-    assert.match(d.reason, /Claude 사용량 한도로 대기 중/);
-    const t = applyPatch(start, d.trialPatch);
-    assert.deepEqual([t.lockSince, t.lockUntil], [at(T(5)), at(T(121))], "held.since가 아니라 처음 본 때부터");
-    assert.equal(dAt(t, laneBox(...holds), T(120.5)).action, "wait");
-    assert.equal(dAt(t, laneBox(...holds), T(120.5)).trialPatch, undefined, "같은 값을 되풀이해 저장하지 않음");
-    // 풀린 뒤: 늦게 보아도 풀린 시각까지만 뺌(116분), 이어 갔든 못 이어 갔든 같음
-    for (const box of [freeBox(), laneBox(...holds)]) for (const m of [125, 200]) {
-      d = dAt(t, box, T(m));
-      assert.equal(d.action, "wait", `${m}`);
-      assert.match(d.reason, /사용량 대기 116분 제외/);
-      assert.equal(d.trialPatch.pausedMin, 116);
-      const n = applyPatch(t, d.trialPatch);
-      assert.ok(!("lockSince" in n) && !("lockUntil" in n));
-      assert.equal(trialProblem(n, T(m + 1)), null);
-      assert.equal(dAt(n, box, T(236)).action, "wait", "실행 120분");
-      assert.equal(dAt(n, box, T(237)).action, FAIL, "실행 121분");
-    }
-    // 다시 한도에 걸려 풀리는 시각이 바뀌면 새 시각을 적음
-    d = dAt(t, laneBox(limitHeld(at(T(1)), at(T(300))), limitHeld(at(T(1)), at(T(300)))), T(122));
-    assert.deepEqual(d.trialPatch, { lockUntil: at(T(300)) });
-    // 한 레인만 쉬면(어느 쪽이든) 실행 시간 — 2시간이 넘으면 실패
-    for (const box of [laneBox(limitHeld(at(T(1)), at(T(400))), null), laneBox(null, limitHeld(at(T(1)), at(T(400))))]) assert.equal(dAt(start, box, T(121)).action, FAIL);
-    // Codex가 100분 일한 뒤 한도 대기(since는 한도에 걸린 5분) → 일한 100분은 빼지 않음
-    d = dAt(start, { state: { status: "reviewing", held: limitHeld(at(T(5)), at(T(171))) }, labels: ["orch:run"], open: true }, T(100));
-    assert.equal(d.trialPatch.lockSince, at(T(100)));
-    d = dAt(applyPatch(start, d.trialPatch), freeBox(), T(180));
-    assert.equal(d.trialPatch.pausedMin, 71);
-    // 깨진 풀리는 시각
-    for (const u of ["x", 5, null]) assert.equal(dAt({ ...t, lockUntil: u }, freeBox(), T(130)).action, FAIL, String(u));
-  }
 });
