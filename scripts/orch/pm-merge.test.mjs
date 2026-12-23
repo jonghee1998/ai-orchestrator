@@ -416,6 +416,10 @@ test("2.199.0 [경계·잘림] 앞 번호를 나열하거나 범위로 적어도
   assert.deepEqual(read("#878은 무관, o/r#877 대신, o/r#5, #12 대신, #950 대신"), [12]);
   assert.deepEqual(read("#11, 다른 말 #12 대신"), [12]);
   for (const v of ["", null, undefined, "대신", "#대신", `#1${" ".repeat(60000)}`]) assert.deepEqual(read(v), []);
+  assert.deepEqual(read("o/r#5, #12 대신, #11 대신"), [11, 12]); assert.deepEqual(read("#13과 o/r#12 대신"), []);
+  const t = Date.now();
+  assert.deepEqual(read("#1, ".repeat(15000) + "끝"), []); assert.deepEqual(read("#1, ".repeat(15000) + "#2 대신"), [1, 2]);
+  assert.ok(Date.now() - t < 2000, "긴 나열에서도 되짚기가 폭발하지 않음");
   const d = await decideWithCarried(roOf({ 12: [], 11: [failOf("a".repeat(40))] }, [old(12, "y"), old(11, "z")]), replacing({ body: replacing().pr.body.replace("#12 대신", "#11·#12 대신") }));
   assert.equal(d.action, "review");
 });

@@ -219,19 +219,20 @@ const REPLACED_MS = TIMERS.replacedPrMin * 60_000;
 /** 글에 `#n 대신`·`#n로 다시 올림`처럼 이어받았다고 적었나. 그냥 언급한 번호·다른 저장소 번호(owner/repo#n)는 아니다. */
 const says = (text, n, word) => new RegExp(`(?<![\\w/])#${n}(?!\\d)\\s*${word}`).test(String(text ?? ""));
 // '#11 대신', '#11, #12 대신', '#11·#12번을 대신', '#11과 #12 대신', '#877~#884 대신'. 줄이 바뀌면 이어진 것으로 보지 않는다.
-const AND = "(?:번)?(?: ?PR)?(?:와|과|이랑|랑|하고)?[ ,·、/&+~∼〜–-]*(?:와|과|및|그리고)? ?(?:PR ?)?";
-const INSTEAD_RE = new RegExp(`(?<![\\w/])#\\d{1,9}(?:${AND}#\\d{1,9})*(?!\\d)(?:번)?(?: ?PR)?(?:을|를)? ?대신`, "g");
+// 번호 사이 글을 하나씩만 본다 — 한 정규식으로 묶으면 긴 나열에서 되짚기가 폭발한다('#1, ' 24개에 0.7초).
+const LISTED_RE = /^(?:번)?(?: ?PR)?(?:와|과|이랑|랑|하고)?[ ,·、/&+~∼〜–-]*(?:와|과|및|그리고)? ?(?:PR ?)?$/, INSTEAD_RE = /^(?:번)?(?: ?PR)?(?:을|를)? ?대신/, RANGE_RE = /[~∼〜–-]/;
 /** 본문에 `#n 대신`이라고 적은 번호들(이 PR보다 앞 번호만). 나열한 번호는 모두, `~`로 이은 것은 그 사이 번호까지(50개 안). */
 export function insteadOf(pr) {
   const out = new Set();
-  for (const line of String(pr.body ?? "").split(/[\r\n]+/)) {
-    for (const [hit] of line.replace(/\s+/g, " ").matchAll(INSTEAD_RE)) {
-      const nums = [...hit.matchAll(/#(\d+)/g)].map((m) => ({ n: Number(m[1]), range: /[~∼〜–-]\s*(?:PR ?)?$/.test(hit.slice(0, m.index)) }));
-      nums.forEach(({ n, range }, i) => {
-        out.add(n);
-        const from = nums[i - 1]?.n;
-        if (range && n > from && n - from <= 50) for (let k = from + 1; k < n; k++) out.add(k);
-      });
+  for (const raw of String(pr.body ?? "").split(/[\r\n]+/)) {
+    const line = raw.replace(/\s+/g, " ");
+    const nums = [...line.matchAll(/#(\d{1,9})(?!\d)/g)].map((m) => ({ n: Number(m[1]), from: m.index, to: m.index + m[0].length, other: /[\w/]$/.test(line.slice(Math.max(0, m.index - 1), m.index)) }));
+    for (let i = nums.length - 1, listed = false; i >= 0; i--) {   // 뒤에서부터: '대신' 바로 앞 번호, 거기에 나열로 이어진 번호
+      const cur = nums[i], next = nums[i + 1], gap = line.slice(cur.to, Math.min(next?.from ?? Infinity, cur.to + 30));
+      listed = !cur.other && (INSTEAD_RE.test(gap) || (listed && next.from - cur.to < 30 && LISTED_RE.test(gap)));
+      if (!listed) continue;
+      out.add(cur.n);
+      if (next && out.has(next.n) && RANGE_RE.test(gap) && !INSTEAD_RE.test(gap) && next.n - cur.n <= 50) for (let k = cur.n + 1; k < next.n; k++) out.add(k);
     }
   }
   return [...out].filter((n) => n < pr.number).sort((a, b) => a - b);
