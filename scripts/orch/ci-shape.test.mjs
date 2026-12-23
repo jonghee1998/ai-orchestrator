@@ -4,7 +4,7 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { hasShardMatrix, shardedFullTests, fullSuiteCommand, FULL_SUITE_BLOCK } from "./ci-shape.mjs";
+import { hasShardMatrix, shardedFullTests, fullSuiteCommand, FULL_SUITE_BLOCK, shellSegments } from "./ci-shape.mjs";
 import { spawnSync } from "node:child_process";
 import { guardDecision, settingsJson, guardSettingsJson } from "./tool-time.mjs";
 import * as TT from "./tool-time.mjs";
@@ -272,4 +272,34 @@ test("2.192.0 [빈 값]·[경계] core.afterStartText: 방금 끝난 계획이 a
   assert.equal(C.afterStartText(null, [3]), "▶️ 선행 계획 #3이 끝나 시작합니다.");
   assert.ok(!/#null|#undefined/.test(C.afterStartText(undefined, [3])));
   assert.equal(C.afterStartText(5, undefined), "▶️ 선행 계획 이 끝나 시작합니다.");   // after가 없으면 이 함수를 부르지 않는다(main: w.plan.after?.length)
+});
+
+test("2.192.0 [경로]·[빈 값] fullSuiteCommand(검수 #898 반영): 줄 이음·따옴표·heredoc·매개변수 테스트 이름은 명령으로 잘못 읽지 않고, 감싸기·npm 깃발·subshell 속 전체는 막음", () => {
+  // 여러 줄로 쓴 관련 테스트 — `\` 줄 이음을 합쳐 파일 인자를 봄
+  assert.equal(fullSuiteCommand("python3 -m pytest -q \\\n  tests/test_a.py \\\n  tests/test_b.py"), null);
+  assert.equal(fullSuiteCommand("node --test \\\n  tests/a.test.mjs"), null);
+  // 따옴표 안 글(커밋 메시지)·heredoc 본문(SUMMARY 쓰기)은 명령이 아님
+  assert.equal(fullSuiteCommand('git commit -m "feat: x\n\nnpm test 통과"'), null);
+  assert.equal(fullSuiteCommand('git commit -m "fix x; npm test 통과"'), null);
+  assert.equal(fullSuiteCommand("echo 'npm test' && ls"), null);
+  assert.equal(fullSuiteCommand("cat > .orch/SUMMARY.md <<EOF\nnpm test 는 CI가 함\nEOF\nnpm run typecheck"), null);
+  assert.equal(fullSuiteCommand("cat <<'EOF' > x\npytest\nEOF\npython3 -m pytest"), "python3 -m pytest", "heredoc 뒤 진짜 명령은 봄");
+  // 매개변수 테스트 이름(pytest 실패 목록 모양)·따옴표로 감싼 파일·명령 치환으로 만든 파일 목록은 고른 실행
+  assert.equal(fullSuiteCommand("python3 -m pytest -q tests/test_a.py::test_b[x-1]"), null);
+  assert.equal(fullSuiteCommand('python3 -m pytest -q "tests/test a.py"'), null);
+  assert.equal(fullSuiteCommand("python3 -m pytest -q $(git diff --name-only | grep test_)"), null);
+  // 테스트를 돌리지 않는 pytest 깃발, 붙여 쓴 -k, 스크립트 인자인 --test, 다른 패키지(--prefix)
+  for (const c of ["pytest --version", "pytest --co -q", "pytest -kshard", "node scripts/x.mjs --test", "npm --prefix web test"]) assert.equal(fullSuiteCommand(c), null, c);
+  // 감싸기·npm 깃발·subshell·뒤에서 돌리기 속 전체는 그대로 막음
+  for (const [c, hit] of [["timeout 600 npm test", "timeout 600 npm test"], ["(cd web && npm test)", "npm test"], ["npm run -s test", "npm run -s test"], ["npm test &", "npm test"], ["node --import ./x.mjs --test", "node --import ./x.mjs --test"]]) assert.equal(fullSuiteCommand(c), hit, c);
+});
+
+test("2.192.0 [경계] shellSegments: 조각·낱말 나누기 — 따옴표 벗김, 내보내기 대상 뺌, 파이프 뒤 안 봄, 명령 치환은 모름 표시, 닫히지 않은 따옴표도 예외 없이", () => {
+  const t = (c) => shellSegments(c).map((s) => s.words.map((w) => (w.dyn ? `<${w.text}>` : w.text)).join(" "));
+  assert.deepEqual(t("a 'b c' && d \"e;f\" | tail -3; g > out.txt 2>&1"), ["a b c", "d e;f", "g"]);
+  assert.deepEqual(t("x $(y z) w"), ["x <> w"]);
+  assert.deepEqual(t("x `y`"), ["x <>"]);
+  assert.deepEqual(t("a # 주석 npm test\nb"), ["a", "b"]);
+  assert.deepEqual(t("echo 'unterminated"), ["echo unterminated"]);
+  assert.deepEqual(t(""), []);
 });

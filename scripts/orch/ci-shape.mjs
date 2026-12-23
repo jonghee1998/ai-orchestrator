@@ -59,41 +59,150 @@ export function shardedFullTests(dir = ".") {
   return null;
 }
 
-/**
- * 2.192.0 [시간]: 셸 명령이 저장소 전체 테스트를 돌리는지(돌리면 그 조각 글, 아니면 null).
- * 계기: 2.169.0으로 지시를 'CI에 전체를 맡김'으로 바꿨지만, 퀀트 CLAUDE.md가 'npm test로 확인'이라고 해서 구현 AI가 계속 전체를 돌렸다
- * (12-21~23 claude-work 38개 중 전체 테스트 45분 — #679 Step 3 `node --test && python3 -m pytest` 9분 07초, #658 세 번 10분 제한에서 끊김;
- * CI는 같은 갈래 전체를 나눠 1.8~2.1분). 엔진 훅(tool-time.mjs guard)이 이런 명령을 막고 관련 테스트 파일만 돌리게 한다.
- * 전체로 보는 것: `npm test`·`npm run test`·`npm t`(인자와 상관없이 — npm은 `--` 뒤 인자를 스크립트 마지막 명령에만 붙임), `pytest`·`python(3) -m pytest`(파일·경로·`::` 인자(glob 아님)가 없거나
- * 테스트 뿌리 폴더(tests·test·.)뿐일 때, `-k`로 고르면 아님), `node --test`(파일 인자가 없거나 폴더뿐일 때, `--test-name-pattern`이면 아님). `&&`·`||`·`;`·줄바꿈으로 이은 조각마다, 파이프 뒤는 안 봄.
- */
 const ROOT_DIRS = new Set(["tests", "test", ".", "./", "tests/", "test/", "./tests", "./tests/", "./test", "./test/"]);
-// glob(`tests/test_*.py`·`tests/*`)은 사실상 전체일 수 있어 파일로 치지 않는다(퀀트 테스트 파일은 모두 test_*.py, 2.192.0 스스로 검수).
-const fileArg = (t) => !t.startsWith("-") && !/[*?[]/.test(t) && (/\.(py|[cm]?[jt]sx?)$/.test(t) || t.includes("::") || (t.includes("/") && !ROOT_DIRS.has(t)));
-export function fullSuiteCommand(cmd) {
-  if (typeof cmd !== "string" || !cmd.trim()) return null;
-  for (const seg0 of cmd.split(/\s*(?:&&|\|\||;|\n)\s*/)) {
-    // 파이프 뒤(tail 등)와 내보내기(`> 파일`·`2>&1`·`--junitxml 파일`의 값 아님)는 테스트 인자가 아니다 — `pytest -q > out.txt`의 out.txt를 파일 인자로 읽지 않게
-    const seg = seg0.split(/\s*\|\s*/)[0].replace(/\s+\d*>>?\s*(&\d+|\S+)/g, "").trim();
-    const toks = seg.split(/\s+/).filter(Boolean).filter((t, i, a) => !(i < a.findIndex((x) => !/^\w+=/.test(x)) && /^\w+=/.test(t)));   // 앞 환경 변수 붙임은 뺌
-    const w = toks.map((t) => t.replace(/^['"]|['"]$/g, ""));
-    if (!w.length) continue;
-    // npm은 `--` 뒤 인자를 test 스크립트의 마지막 명령 끝에만 붙인다 — 퀀트 `npm run test:node && python3 -m pytest … tests`에
-    // `npm test -- tests/x.test.mjs`를 주면 앞 node 전체 + 파이썬 전체가 그대로 돈다(2.192.0 스스로 검수). 그래서 인자와 상관없이 전체로 본다.
-    if (w[0] === "npm" && (w[1] === "test" || w[1] === "t" || (w[1] === "run" && w[2] === "test"))) return seg;
-    const py = w[0] === "pytest" ? 1 : /^python(3(\.\d+)?)?$/.test(w[0]) && w[1] === "-m" && w[2] === "pytest" ? 3 : 0;
-    if (py) {
-      const args = w.slice(py);
-      // 값을 받는 깃발(-k 식, -n 4, -m 표시 등)의 값은 파일로 치지 않는다
-      const vals = new Set(); args.forEach((t, i) => { if (/^-(k|m|n|p|c|o)$|^--(durations|maxfail|rootdir|deselect|ignore|tb|log-level|junitxml|junit-xml|basetemp|cov-report|confcutdir)$/.test(t)) vals.add(i + 1); });
-      // -k(이름으로 고르기)를 주면 고른 테스트만 돈다 — 전체로 보지 않는다
-      if (!args.includes("-k") && !args.some((t) => t.startsWith("-k=")) && !args.some((t, i) => !vals.has(i) && fileArg(t))) return seg;
+/**
+ * 파일·테스트를 지정한 인자인가. `파일::테스트[매개변수]`는 `::` 앞 경로만 본다(2.192.0 검수: `[`를 glob으로 봐 막았음).
+ * glob(`tests/test_*.py`·`tests/*`)은 사실상 전체일 수 있어 파일로 치지 않는다(퀀트 테스트 파일은 모두 test_*.py).
+ * 명령 치환(`$(git diff …)`)으로 만든 인자는 무엇인지 모르니 고른 것으로 본다(막지 않음 — 훅은 확실한 전체만 막는다).
+ */
+const fileArg = (w) => {
+  if (w.dyn) return true;
+  const t = w.text;
+  if (!t || t.startsWith("-")) return false;
+  const pathPart = t.split("::")[0];
+  if (/[*?[]/.test(pathPart)) return false;
+  return t.includes("::") || /\.(py|[cm]?[jt]sx?)$/.test(pathPart) || (pathPart.includes("/") && !ROOT_DIRS.has(pathPart));
+};
+
+/**
+ * 2.192.0(검수 반영): 셸 명령을 조각(&&·||·;·&·줄바꿈·괄호로 나뉜 단순 명령)마다 낱말 목록으로 읽는다. 의존성 없이 딱 필요한 만큼:
+ * 따옴표 안 글은 나누지 않고(따옴표는 벗김), `\` 줄 이음은 공백, heredoc 본문은 뺌, 내보내기(`> 파일`·`2>&1`)는 대상까지 뺌,
+ * 파이프(`|`) 뒤는 그 조각에서 안 봄(tail 등 출력 다듬기), 명령 치환 `$(…)`·백틱은 안을 읽지 않고 그 낱말을 '모름(dyn)'으로 표시.
+ * @returns {{words:{text:string,dyn:boolean}[]}[]}
+ */
+export function shellSegments(cmd) {
+  // heredoc 본문 빼기: `<<EOF`·`<<-'EOF'`·`<<"EOF"`가 있는 줄 다음부터 구분자 줄까지
+  const lines = String(cmd ?? "").split("\n");
+  const kept = [];
+  let delims = [];
+  for (const line of lines) {
+    if (delims.length) { if (line.replace(/^\t+/, "").trim() === delims[0]) delims.shift(); continue; }
+    kept.push(line);
+    for (const m of line.matchAll(/<<-?\s*(['"]?)([A-Za-z_][\w]*)\1/g)) delims.push(m[2]);
+  }
+  const src = kept.join("\n");
+  const segs = [];
+  let words = [], cur = null, piped = false, skipNext = false;
+  const endWord = () => {
+    if (cur && (cur.text !== "" || cur.quoted || cur.dyn)) {
+      if (skipNext) skipNext = false;
+      else if (!piped) words.push({ text: cur.text, dyn: cur.dyn });
+    }
+    cur = null;
+  };
+  const endSeg = () => { endWord(); if (words.length) segs.push({ words }); words = []; piped = false; skipNext = false; };
+  const w = () => (cur ??= { text: "", dyn: false, quoted: false });
+  for (let i = 0; i < src.length; i++) {
+    const ch = src[i], nx = src[i + 1];
+    if (ch === "\\") { if (nx === "\n") { endWord(); i++; continue; } w().text += nx ?? ""; i++; continue; }
+    if (ch === "'") { const j = src.indexOf("'", i + 1); const k = j < 0 ? src.length : j; w().text += src.slice(i + 1, k); cur.quoted = true; i = k; continue; }
+    if (ch === '"') {
+      let k = i + 1;
+      for (; k < src.length && src[k] !== '"'; k++) {
+        if (src[k] === "\\" && k + 1 < src.length) { w().text += src[k + 1]; k++; continue; }
+        if (src[k] === "$" && src[k + 1] === "(") { w().dyn = true; let d = 0; for (; k < src.length; k++) { if (src[k] === "(") d++; else if (src[k] === ")" && --d === 0) break; } continue; }
+        w().text += src[k];
+      }
+      w().quoted = true; i = k; continue;
+    }
+    if (ch === "$" && nx === "(") { w().dyn = true; let d = 0, k = i + 1; for (; k < src.length; k++) { if (src[k] === "(") d++; else if (src[k] === ")" && --d === 0) break; } i = k; continue; }
+    if (ch === "`") { const j = src.indexOf("`", i + 1); w().dyn = true; i = j < 0 ? src.length : j; continue; }
+    if (ch === "#" && !cur) { const j = src.indexOf("\n", i); i = (j < 0 ? src.length : j) - 1; continue; }   // 주석
+    if (ch === "\n" || ch === ";" || ch === "(" || ch === ")") { endSeg(); continue; }
+    if (ch === "&") { if (nx === "&") i++; else if (src[i - 1] === ">" || nx === ">") { continue; } endSeg(); continue; }
+    if (ch === "|") { if (nx === "|") { i++; endSeg(); continue; } endWord(); piped = true; continue; }
+    if (ch === ">" || ch === "<") {
+      // 앞에 붙은 숫자(2>)는 내보내기의 일부
+      if (cur && /^\d+$/.test(cur.text) && !cur.quoted) cur = null; else endWord();
+      while (src[i + 1] === ">" || src[i + 1] === "<") i++;
+      if (src[i + 1] === "&") { i++; while (/[\d-]/.test(src[i + 1] ?? "")) i++; continue; }   // 2>&1
+      skipNext = true; continue;
+    }
+    if (ch === " " || ch === "\t" || ch === "\r") { endWord(); continue; }
+    w().text += ch;
+  }
+  endSeg();
+  return segs;
+}
+
+const WRAPPERS = new Set(["timeout", "env", "nice", "time", "command", "exec", "nohup"]);
+/** 조각 앞의 환경 변수 붙임(`X=1`)과 감싸기(`timeout 600`·`env`·`time` 등)를 건너뛴 자리. */
+function cmdStart(ws) {
+  let i = 0;
+  for (;;) {
+    while (i < ws.length && /^[A-Za-z_]\w*=/.test(ws[i].text)) i++;
+    if (i < ws.length && WRAPPERS.has(ws[i].text)) {
+      i++;
+      while (i < ws.length && (ws[i].text.startsWith("-") || /^\d+[smhd]?$/.test(ws[i].text))) i++;   // timeout 600 · nice -n 5
       continue;
     }
-    if (w[0] === "node" && w.includes("--test")) {
-      const rest = w.slice(w.indexOf("--test") + 1);
-      if (!rest.some((t) => t.startsWith("--test-name-pattern")) && !rest.some(fileArg)) return seg;
+    return i;
+  }
+}
+
+/** 그 조각이 전체 테스트 명령인가. */
+function fullSegment(ws) {
+  const a = ws.map((x) => x.text);
+  if (a[0] === "npm") {
+    // npm은 `--` 뒤 인자를 test 스크립트의 마지막 명령 끝에만 붙인다 — 퀀트 `npm run test:node && python3 -m pytest … tests`에
+    // `npm test -- tests/x.test.mjs`를 주면 앞 node 전체 + 파이썬 전체가 그대로 돈다. 그래서 인자와 상관없이 전체로 본다.
+    // `--prefix 폴더`·`-C 폴더`(다른 패키지의 test)는 이 저장소 전체가 아니라 막지 않는다.
+    let i = 1;
+    while (i < a.length && a[i].startsWith("-")) { if (/^(--prefix|-C|--workspace|-w)$/.test(a[i])) return false; i++; }
+    if (["test", "t", "tst"].includes(a[i])) return true;
+    if (a[i] === "run" || a[i] === "run-script") { i++; while (i < a.length && a[i].startsWith("-")) i++; return a[i] === "test"; }
+    return false;
+  }
+  const py = a[0] === "pytest" ? 1 : /^python(3(\.\d+)?)?$/.test(a[0]) && a[1] === "-m" && a[2] === "pytest" ? 3 : 0;
+  if (py) {
+    const args = ws.slice(py);
+    // 테스트를 돌리지 않는 깃발(판 보기·도움말·모으기만)은 전체가 아니다
+    if (args.some((x) => /^(--version|-V|--help|-h|--co|--collect-only|--fixtures|--markers)$/.test(x.text))) return false;
+    // -k(이름으로 고르기)는 고른 테스트만 돈다 — `-k 이름`·`-k=이름`·`-k이름` 모두
+    if (args.some((x) => /^-k/.test(x.text))) return false;
+    // 값을 받는 깃발의 값은 파일로 치지 않는다(`-n 4`·`-m 표시`·`--junitxml 파일` 등)
+    const vals = new Set(); args.forEach((x, i) => { if (/^-(m|n|p|c|o)$|^--(durations|maxfail|rootdir|deselect|ignore|tb|log-level|junitxml|junit-xml|basetemp|cov-report|confcutdir|cov)$/.test(x.text)) vals.add(i + 1); });
+    return !args.some((x, i) => !vals.has(i) && fileArg(x));
+  }
+  if (a[0] === "node") {
+    // `--test`는 스크립트 이름 앞(node 자신의 깃발)일 때만 — `node scripts/x.mjs --test`의 --test는 스크립트 인자
+    let i = 1, test = -1;
+    for (; i < a.length && a[i].startsWith("-"); i++) {
+      if (a[i] === "--test") test = i;
+      else if (/^(--import|--require|-r|--loader|--experimental-loader|--env-file|--test-reporter|--test-reporter-destination|--test-concurrency)$/.test(a[i])) i++;
     }
+    if (test < 0) return false;
+    const rest = ws.slice(test + 1);
+    if (rest.some((x) => /^--test-name-pattern/.test(x.text))) return false;
+    return !rest.some((x) => fileArg(x));
+  }
+  return false;
+}
+
+/**
+ * 2.192.0 [시간]: 셸 명령이 저장소 전체 테스트를 돌리는지(돌리면 그 조각 글, 아니면 null).
+ * 계기: 2.169.0으로 지시를 'CI에 전체를 맡김'으로 바꿨지만, 계획 맥락·완료 기준의 'npm test 통과'와 도구 규칙 줄 때문에 구현 AI가 계속 전체를 돌렸다
+ * (12-21~23 claude-work 38개 중 전체 테스트 45분 — #679 Step 3 `node --test && python3 -m pytest` 9분 07초, #658 세 번 10분 제한에서 끊김;
+ * CI는 같은 갈래 전체를 나눠 1.8~2.1분). 엔진 훅(tool-time.mjs guard)이 이런 명령을 막고 관련 테스트 파일만 돌리게 한다.
+ * 전체로 보는 것: `npm test`·`npm run test`·`npm t`(인자와 상관없이), `pytest`·`python(3) -m pytest`(파일·`::` 인자가 없거나 뿌리 폴더·glob뿐일 때,
+ * `-k`·판 보기·모으기만이면 아님), 스크립트 앞 `--test`인 `node --test`(파일 인자 없음, `--test-name-pattern`이면 아님).
+ * 따옴표 안 글·heredoc 본문(커밋 메시지·SUMMARY 쓰기)은 명령으로 읽지 않는다(shellSegments).
+ */
+export function fullSuiteCommand(cmd) {
+  if (typeof cmd !== "string" || !cmd.trim()) return null;
+  for (const seg of shellSegments(cmd)) {
+    const ws = seg.words.slice(cmdStart(seg.words));
+    if (ws.length && fullSegment(ws)) return seg.words.map((x) => x.text).join(" ");
   }
   return null;
 }
