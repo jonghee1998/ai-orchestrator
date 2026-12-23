@@ -883,14 +883,6 @@ async function restoreBlockedLabel(n, err) {
   }
 }
 
-/** 2.238.0: 시작하는 사이 소유자가 orch:cancel을 붙였으면(그 이벤트는 '시작 중'이라 미뤘음) 지금 취소한다 — 시작이 끝났을 때와 순찰이 끊긴 시작을 정리할 때. */
-async function cancelIfAsked(n) {
-  const issue = await gh().get(`/issues/${n}`);
-  if (issue?.state !== "open" || !C.hasLabel(issue, C.LABELS.cancel)) return;
-  const by = (await gh().all(`/issues/${n}/events`)).findLast((e) => e?.event === "labeled" && e.label?.name === C.LABELS.cancel)?.actor?.login;
-  if (by === OWNER) await cancel(await loadRun(n), OWNER, "orch:cancel 라벨", true);
-}
-
 /**
  * 시작·재개(orch:go). 2.188.0 검수 #880: 멈춘 run 재개가 어느 경로든 상태 저장 전에 실패하면 멈춤 라벨을 되돌린다 — 자동 모드는 시작 잠금
  * 구간에서 멈춤 라벨을 먼저 떼므로 전에는 상태는 멈춤인데 라벨이 없어 다시 orch:go를 붙여도 'already resumed'로 건너뛰었다.
@@ -899,7 +891,6 @@ async function start(run, sender) {
   try {
     const out = await startRun(run, sender);
     if (sender === OWNER) await setLabels(run.n, [], [C.LABELS.starting]).catch((e) => log(`#${run.n}: ${C.LABELS.starting} left behind (${e.message}) — patrol G13 clears it`));
-    await cancelIfAsked(run.n).catch((e) => log(`#${run.n}: late cancel check failed: ${e.message}`));
     return out;
   } catch (e) {
     if (run?.state?.status === "blocked") await restoreBlockedLabel(run.n, e);
@@ -1133,6 +1124,9 @@ async function freshStart(run) {
   const cap = C.parallelCap(env);
   const parallel = C.parallelPlan(run.plan, cap);
   const first = parallel ? null : await workDecision({ ...run, state: { ...(run.state ?? {}), step: 1, retries: 0, held: null } }, "implement");
+  // 2.238.0: 시작을 준비하는 사이 취소됐으면 덮어쓰지 않고 그만둔다(취소 이벤트는 다른 실행이 처리해 상태에 적는다)
+  const seen = (await loadRun(run.n))?.state;
+  if (seen?.status === "cancelled" && seen.updatedAt !== run.state?.updatedAt) return log(`#${run.n}: cancelled while starting — not started`);
   await save(
     run,
     { v: 1, status: "implementing", step: 1, attempt: 1, retries: 0, pr: null, finalPr: null, passed: {}, stepInfo: {}, startedAt: now(), requestedAt: now(), reason: null, engineSha: engineSha(),
@@ -1154,10 +1148,9 @@ async function cancel(run, sender, why, byLabel = false) {
   // after로 이 계획을 기다리던 계획이 영영 시작하지 않았다.
   const waiting = !liveState(st) && C.isWaitingRun(run.issue);
   // 2.238.0: 아직 시작하지 않은 계획(감사 중·승인 대기)에 붙인 취소도 — 전에는 말없이 버려져, 자동 모드면 감사가 끝난 뒤 그대로 시작했다. 닫힌 계획은 그대로(다시 열면 처음부터).
-  // 닫힘 이벤트는 그새 다시 열렸어도 이 길로 오지 않는다. 취소했던 계획을 다시 시작하는 중이면(상태는 아직 cancelled) 알리기만 한다.
-  const notYet = byLabel && !liveState(st) && !waiting && run.issue.state === "open" && C.isPlanIssue(run.issue);
-  const unstarted = notYet && (!st || (st.status === "cancelled" && C.hasLabel(run.issue, C.LABELS.cancel)));
-  if (notYet && C.hasLabel(run.issue, C.LABELS.starting)) return tell(run.n, "ℹ️ 지금 막 시작하는 중이에요. 시작이 끝나는 대로(시작이 끊겼으면 순찰 때) 취소할게요.");   // 라벨을 남겨 둔다 — cancelIfAsked
+  // 시작하는 중(orch:starting — 끊긴 것도, 끝난 계획을 다시 시작하는 것도)이면 그 시작을 취소한다: 상태가 cancelled가 되면 freshStart가 멈추고, 끊긴 시작은 순찰이 잇지 않는다.
+  // 닫힌 계획과 닫힘 이벤트(그새 다시 열렸어도)는 이 길로 오지 않는다(다시 열면 처음부터).
+  const unstarted = byLabel && !liveState(st) && !waiting && run.issue.state === "open" && C.isPlanIssue(run.issue) && (!st || C.hasLabel(run.issue, C.LABELS.starting));
   if (unstarted && !run.plan) {
     await setLabels(run.n, [], [C.LABELS.cancel]);
     await tell(run.n, `ℹ️ 계획을 읽을 수 없어 취소 표시를 남기지 못했어요(${run.planError}). 그만두려면 Issue를 닫아 주세요.`);
@@ -2718,7 +2711,6 @@ async function settleCutStarts(list) {
       const tired = `하루 동안 ${R.CUT_START_MAX}번 다시 시작했지만 매번 끊겼습니다(Actions의 실패 기록 확인).`;
       if (act === "stop") await (liveState(run.state) ? tell(n, `⚠️ ${tired} 원인을 고친 뒤 \`orch:go\`를 다시 붙여 주세요.`) : block(run, tired, null, "start", { step: null }));
       await setLabels(n, [], [C.LABELS.starting]);
-      if (act === "clear") await cancelIfAsked(n);
     } catch (e) { log(`patrol G13: #${n} failed: ${e.message}`); }   // 다음 순찰이 다시
   }
 }
