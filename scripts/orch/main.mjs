@@ -1240,18 +1240,38 @@ async function evaluatePR(prNumber, { reviewRunFailed = false, reviewRunAt = nul
 async function mergedReviewer(run, pr) {
   const st = run.state;
   const head = pr.head.sha;
+  // 검수 #883 뒤: 읽기 실패·CI 진행 중·Codex 앱 검수 중이면 정하지 않고(null) 다음 순찰에서 다시 본다 — 한 번의 실패가 영구 기록이 되지 않게.
   const checks = await ro().all(`/commits/${head}/check-runs`).catch(() => null);
-  if (!checks || C.ciVerdict(checks, SELF_CHECKS).result !== "success") return "merged";
-  if (isMockup(run.plan)) return "screen";
+  if (!checks) return null;
+  const ci = C.ciVerdict(checks, SELF_CHECKS).result;
+  if (ci === "pending") return null;
+  if (!(ci === "success" || (ci === "none" && env.REQUIRE_CI === "false"))) return "merged";   // 평소 판정(C.decide)과 같이 REQUIRE_CI=false면 검사 없음도 됨
+  if (isMockup(run.plan)) {
+    // 검수 #883: 화면 시안은 evaluateMockup과 같은 파일 검사(화면 밖 파일·새 주소 사진 목록)를 통과할 때만 screen.
+    const files = await gh().all(`/pulls/${pr.number}/files?per_page=100`).catch(() => null);
+    if (!files) return null;
+    const step = run.plan.steps.find((s) => s.id === st.step) ?? {};
+    return (await mockupFilesWhy(files, (await readMainImpactMap()) ?? {}, step)) ? "merged" : "screen";
+  }
   const comments = await gh().all(`/issues/${pr.number}/comments`).catch(() => null);
-  if (!comments) return "merged";
-  const claude = claudeVerdictFor(st, comments, head).result;
-  const direct = codexDirectFor(st, comments, head).result;
-  const app = C.codexVerdict(comments, head).result;
+  if (!comments) return null;
+  // 검수 #883: 요청 표시·시각과 상관없이 그 head에 남은 마지막 판정을 검수자별로 본다 — FAIL → 고치기 → 사람이 그 head를 합침 → 고치기
+  // publish(요청 표시를 비움) 순서에서 FAIL을 못 읽고 정상 통과로 적었다. Codex 앱은 평소처럼 Codex 스위치가 켜졌을 때만 본다.
+  const sw = SW();
+  const claude = C.claudeReviewVerdict(comments, head, { reviewer: "claude" }).result;
+  const direct = C.claudeReviewVerdict(comments, head, { reviewer: "codex" }).result;
+  const app = sw.codex ? C.codexVerdict(comments, head).result : "none";
   if ([claude, direct, app].includes("fail")) return "merged";
+  if (sw.codex && app !== "pass") {
+    // 평소 판정처럼 앱 검수가 이 head에서 도는 중이면 기다린다(상한이 지나면 그대로) — 늦게 온 앱 지적을 놓치지 않게.
+    if ((await appReviewBusy(comments, pr)).wait) return null;
+  }
   if (claude === "pass") return "claude";
   return direct === "pass" || app === "pass" ? "codex" : "merged";
 }
+
+/** 2.188.0: 이 PR head를 Codex 앱이 아직 검수하는 중인가(평소 판정과 같은 core.codexAppRunning, 상한이 지나면 wait false). */
+const appReviewBusy = async (comments, pr) => C.codexAppRunning({ comments, head: pr.head.sha, reactions: await prReactions(pr.number) });
 
 async function recoverClosedStepPR(pr) {
   const link = C.parsePrMarker(pr.body);
@@ -1264,6 +1284,7 @@ async function recoverClosedStepPR(pr) {
     // 2.188.0: 엔진 검수 PASS가 그 head에 있을 때만 정상 통과. 없으면(사람이 손으로 합침·판정 전 합침) 임시 통과(merged)로
     // 적어 최종 PR에서 Claude가 다시 검수한다 — 전에는 무조건 'Codex 지적 없음'으로 적혀 검수 없이 main까지 갔다(검수 #877이 짚은 구멍의 순찰 경로).
     const reviewer = await mergedReviewer(run, pr);
+    if (!reviewer) return log(`PR #${pr.number} already merged but its checks, files or reviews can't be judged yet -> next patrol`);
     log(`PR #${pr.number} already merged but run #${run.n} still reviewing it -> finishing the pass (${reviewer})`);
     return onPass(run, pr, reviewer);
   }
@@ -1275,6 +1296,21 @@ const REVIEWER_TEXT = { codex: "Codex 지적 없음", claude: "Claude(Opus) 대�
 const REVIEWER_SHORT = { codex: "Codex", claude: "Claude Opus (대체)", screen: "없음 (화면 시안)", merged: "확인 못 함 (판정 없이 합쳐짐 — 최종 재검수)" };
 
 /**
+ * 화면 시안 스텝 PR의 파일 검사(2.143.0 화면 밖 파일·2.143.3 새 주소가 사진 목록에 있나). 문제가 있으면 고치기 지시 글, 없으면 null.
+ * 검수 #883 뒤: evaluateMockup과 순찰 R14(mergedReviewer)가 같은 판단을 쓰게 한 곳에.
+ */
+async function mockupFilesWhy(files, impact, step) {
+  const outside = mockupOutside(files, impact, step);
+  if (outside.length) return `화면 시안은 화면 파일만 바꿉니다 — 화면 밖 파일 ${outside.length}개(${outside.slice(0, 5).map((f) => `\`${f}\``).join(", ")})를 원래대로 되돌리고(새 파일이면 \`git rm\`) 보일 글·숫자는 화면 파일 안에 고정 글로 적으세요`;
+  // 2.143.3: 새 주소 화면(새 page 파일)은 사진 목록에 그 주소가 있어야 실제로 찍힌다 — 이번에 더한 줄이나 main의 화면 목록에서 찾는다.
+  const newRoutes = [...pageRoutesOf(files.filter((f) => f.status === "added").map((f) => f.filename)).keys()].filter((r) => !routeSkipped(r, impact.screensSkipRoutes));
+  if (!newRoutes.length) return null;
+  const text = `${addedScreensText(files)}\n${await mainScreensText()}`;
+  const missing = newRoutes.filter((r) => !routeCovered(r, text));
+  return missing.length ? `새 화면 주소 ${missing.map((r) => `\`${r}\``).join(", ")}가 사진 목록에 없어 사진이 찍히지 않습니다 — \`${SCREENS_LIST_DIR}\`의 화면 목록 파일에 그 주소 한 줄을 더하세요(다른 줄은 그대로)` : null;
+}
+
+/**
  * 2.143.0 화면 시안 스텝 판정. 화면 밖(데이터·테스트·설정) 파일을 바꿨으면 수정 라운드, CI 진행 중이면 기다림,
  * CI 실패면 수정 라운드, 통과면 바로 통과(검수 AI를 부르지 않음). 금지 문구는 구현 단계(case-check)가 이미 막았다.
  */
@@ -1282,22 +1318,8 @@ async function evaluateMockup(run, pr) {
   const step = run.plan.steps.find((s) => s.id === run.state.step) ?? {};
   const files = (await gh().all(`/pulls/${pr.number}/files?per_page=100`).catch(() => null)) ?? null;
   if (!files) return { run, pr, codex: { result: "none" }, fallback: false };   // 못 읽으면 다음 이벤트에서 다시(통과시키지 않음)
-  const impact = (await readMainImpactMap()) ?? {};
-  const outside = mockupOutside(files, impact, step);
-  if (outside.length) {
-    const why = `화면 시안은 화면 파일만 바꿉니다 — 화면 밖 파일 ${outside.length}개(${outside.slice(0, 5).map((f) => `\`${f}\``).join(", ")})를 원래대로 되돌리고(새 파일이면 \`git rm\`) 보일 글·숫자는 화면 파일 안에 고정 글로 적으세요`;
-    return onFail(run, pr, why, { note: why });
-  }
-  // 2.143.3: 새 주소 화면(새 page 파일)은 사진 목록에 그 주소가 있어야 실제로 찍힌다 — 이번에 더한 줄이나 main의 화면 목록에서 찾는다.
-  const newRoutes = [...pageRoutesOf(files.filter((f) => f.status === "added").map((f) => f.filename)).keys()].filter((r) => !routeSkipped(r, impact.screensSkipRoutes));
-  if (newRoutes.length) {
-    const text = `${addedScreensText(files)}\n${await mainScreensText()}`;
-    const missing = newRoutes.filter((r) => !routeCovered(r, text));
-    if (missing.length) {
-      const why = `새 화면 주소 ${missing.map((r) => `\`${r}\``).join(", ")}가 사진 목록에 없어 사진이 찍히지 않습니다 — \`${SCREENS_LIST_DIR}\`의 화면 목록 파일에 그 주소 한 줄을 더하세요(다른 줄은 그대로)`;
-      return onFail(run, pr, why, { note: why });
-    }
-  }
+  const why = await mockupFilesWhy(files, (await readMainImpactMap()) ?? {}, step);
+  if (why) return onFail(run, pr, why, { note: why });
   const mockChecks = await ro().all(`/commits/${pr.head.sha}/check-runs`);
   const ci = C.ciVerdict(mockChecks, SELF_CHECKS);
   log(`PR #${pr.number} (화면 시안) head ${pr.head.sha.slice(0, 7)}: files ok, ci=${ci.result}`);

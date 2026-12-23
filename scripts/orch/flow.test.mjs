@@ -6274,3 +6274,80 @@ test("2.188.0 [구조] 판정 없이 합쳐진 스텝의 최종 재검수 PASS �
   assert.equal(info?.provisional, false);
   assert.equal(info?.recheckedFrom, "merged", JSON.stringify(info));
 });
+
+// 검수 #883: FAIL → 고치기 → 사람이 그 head를 손으로 합침 → 고치기 publish(요청 표시를 비움) → 순찰. 전에는 요청 표시로만 판정을 읽어
+// FAIL을 못 보고 'Codex 지적 없음'으로 정상 통과했다.
+test("2.188.0 [구조] 순찰: 검수 FAIL로 고치기 중 사람이 그 head를 합치고 고치기가 올라와도 임시 통과(merged)", async () => {
+  closeOthers();
+  const issue = db.newIssue(plan(2));
+  const n = issue.number;
+  await go(issue);
+  db.refs[C.stepBranch(n, 1)] = H("f1");
+  await publish(n, "implement", 1);
+  const pr = state(n).pr;
+  ciPass(H("f1"));
+  directVerdict(pr, H("f1"), "FAIL");                                 // 직접 Codex FAIL
+  await codexSays(pr, H("f1"), "completed", false, { direct: false }).catch(() => {});   // + Codex 앱 PASS → 엔진은 고치기
+  assert.equal(state(n).status, "fixing");
+  db.issues[pr].state = "closed";
+  db.issues[pr].merged_at = new Date(Date.now() - 3600_000).toISOString();   // 사람이 FAIL 받은 head를 합침
+  await publish(n, "fix", 1).catch(() => {});
+  await fire("schedule", {}).catch(() => {});
+  const info = state(n).stepInfo?.["1"];
+  assert.equal(info?.reviewer, "merged", JSON.stringify(info));
+  assert.equal(info?.provisional, true);
+});
+
+// 검수 #883: 화면 시안이 화면 밖 파일을 바꿔 고치기 중인데 사람이 합치면 screen(AI 검수 없음)으로 적지 않고 임시 통과
+test("2.188.0 [구조] 순찰: 화면 밖 파일을 바꾼 화면 시안 스텝을 손으로 합치면 screen이 아니라 임시 통과(merged)", async () => {
+  closeOthers();
+  db.screensRun = true;
+  db.impactMap = { uiPaths: ["src/ui/**"], dataPaths: ["src/lib/db.mjs"] };
+  const savedFiles = db.compareFiles;
+  db.compareFiles = ["src/ui/page.mjs", "src/lib/db.mjs"];
+  db.finalSha = null; db.compareCommits = null;
+  try {
+    const issue = db.newIssue(mockupPlan(1));
+    const n = issue.number;
+    await fire("issues", { action: "labeled", label: { name: "orch:go" }, sender: { login: "o" }, issue });
+    const s = "f2f2".repeat(10);
+    db.refs[C.stepBranch(n, 1)] = s;
+    ciPass(s);
+    await publish(n, "implement", 1);
+    const pr = state(n).pr;
+    await ciDone(pr);
+    assert.equal(state(n).status, "fixing", "화면 밖 파일 → 고치기");
+    db.issues[pr].state = "closed";
+    db.issues[pr].merged_at = new Date(Date.now() - 3600_000).toISOString();
+    await publish(n, "fix", 1).catch(() => {});
+    await fire("schedule", {}).catch(() => {});
+    const info = state(n).stepInfo?.["1"];
+    assert.equal(info?.reviewer, "merged", JSON.stringify(info));
+  } finally {
+    db.screensRun = false; db.impactMap = null; db.compareFiles = savedFiles;
+  }
+});
+
+// 검수 #883 뒤 PR 전 검수: 순찰이 정할 수 없는 때(CI 진행 중·Codex 앱 검수 중)는 기록하지 않고 다음 순찰에서 다시 본다
+test("2.188.0 [구조] 순찰: 손으로 합친 스텝 PR의 CI가 진행 중이거나 Codex 앱 검수가 도는 중이면 기록하지 않고 다음 순찰에서", async () => {
+  closeOthers();
+  const issue = db.newIssue(plan(2));
+  const n = issue.number;
+  await go(issue);
+  db.refs[C.stepBranch(n, 1)] = H("f3");
+  await publish(n, "implement", 1);
+  const pr = state(n).pr;
+  db.issues[pr].state = "closed";
+  db.issues[pr].merged_at = new Date(Date.now() - 3600_000).toISOString();
+  db.checks[H("f3")] = [{ name: "test", status: "in_progress", conclusion: null, html_url: "u" }];
+  await fire("schedule", {}).catch(() => {});
+  assert.equal(state(n).status, "reviewing", "CI 진행 중: 기록하지 않음");
+  ciPass(H("f3"));
+  db.addComment(pr, C.claudeReviewComment({ sha: H("f3"), verdict: "PASS", summary: "ok", findings: [], runUrl: "u", reviewer: "claude" }), { login: "github-actions[bot]", id: 41898282, type: "Bot" });
+  db.addComment(pr, `<!-- codex-review-state:v1 {"code_review":{"commit_sha":"${H("f3")}","has_unresolved_findings":false,"status":"in_progress"}} -->`, CODEX);
+  await fire("schedule", {}).catch(() => {});
+  assert.equal(state(n).status, "reviewing", "Codex 앱 검수 중: 기록하지 않음(늦게 온 지적을 놓치지 않게)");
+  appVerdict(pr, H("f3"), false);
+  await fire("schedule", {}).catch(() => {});
+  assert.equal(state(n).stepInfo?.["1"]?.reviewer, "claude", "앱도 끝나면 정상 통과");
+});
