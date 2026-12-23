@@ -7,7 +7,7 @@ import type { OrchRun, UsageView } from "./model";
 import { PATCH_NOTES } from "../patchnotes";
 import {
   columnUnknown, phaseHeadText, phaseUpcomingText, remainingHeadText,
-  agentsReadLines, decisionsCountText, decisionsEmptyText, idleText, retroEmptyText, runsReadLines, usageEmptyText, usageReadLines,
+  agentsReadLines, decisionRuns, decisionsCountText, decisionsEmptyText, idleText, retroEmptyText, runsReadLines, usageEmptyText, usageReadLines,
 } from "./readNotes";
 
 const panels = fs.readFileSync(path.join(process.cwd(), "src/components/orch/OrchPanels.tsx"), "utf8");
@@ -81,10 +81,51 @@ test("readNotes: 오류가 없으면 기존 화면 문구 그대로", () => {
 });
 
 test("readNotes: 소스 — OrchPanels가 함수를 쓴다", () => {
-  for (const f of ["agentsReadLines(", "idleText(", "runsReadLines(", "decisionsEmptyText(", "decisionsCountText(", "usageReadLines(", "usageEmptyText(", "retroEmptyText(", "heldLaneText("])
+  for (const f of ["agentsReadLines(", "idleText(", "runsReadLines(", "decisionsEmptyText(", "decisionsCountText(", "usageReadLines(", "usageEmptyText(", "retroEmptyText(", "heldLaneText(", "decisionRuns("])
     assert.ok(panels.includes(f), f);
   for (const t of ["모든 작업이 자동으로 진행 중입니다", "아직 회고가 없습니다", "아직 사용량 기록이 없습니다"]) assert.ok(!panels.includes(t), t);
   assert.match(panels, /key=\{`[^`]*\$\{it\.step\}[^`]*`\}/);
+});
+
+test("readNotes: decisionRuns는 결정 목록에 남길 run만 받은 순서대로 돌려준다", () => {
+  const mk = (number: number, extra: Partial<OrchRun>) => ({ number, needsUser: false, status: "implementing", held: null, ...extra }) as OrchRun;
+  const lane = (step: number, held: string | null) => ({ step, held }) as unknown as NonNullable<OrchRun["lanes"]>[number];
+  const runs = [
+    mk(1, { needsUser: true, status: "awaiting_merge" }),
+    mk(2, { held: "한도 대기" }),
+    mk(3, { lanes: [lane(1, "앞 스텝 대기"), lane(2, null)] }),
+    mk(4, { status: "blocked", blockedWait: "pm" }),
+    mk(5, { status: "blocked", blockedWait: "resume" }),
+    mk(6, {}),
+    mk(7, { status: "done" }),
+  ];
+  const before = JSON.stringify(runs);
+  assert.deepEqual(decisionRuns(runs).map((r) => r.number), [1, 2, 3, 4, 5]);
+  assert.equal(JSON.stringify(runs), before, "입력을 바꾸지 않음");
+  assert.deepEqual(decisionRuns([...runs].reverse()).map((r) => r.number), [5, 4, 3, 2, 1], "받은 순서 그대로");
+  assert.deepEqual(decisionRuns([]), []);
+  assert.deepEqual(decisionRuns([runs[5], runs[6]]), []);
+});
+
+test("readNotes: 소스 — tone은 blockedWait 있는 blocked만 회색", () => {
+  const m = /const tone = \(r: OrchRun\) =>\n([\s\S]*?);\n/.exec(panels);
+  assert.ok(m, "tone 함수");
+  const lines = m[1].split("\n").map((s) => s.trim());
+  assert.match(lines[0], /^r\.status === "blocked" && r\.blockedWait \? "bg-unknown\/10 text-text-muted"/);
+  assert.match(lines[1], /^: r\.status === "blocked" \? "bg-danger\/10 text-danger"/);
+  assert.match(panels, /filter\(\(r\) => r\.needsUser\)\.length/, "숫자는 needsUser만 센다");
+});
+
+test("readNotes: DESIGN.md 작업 상태 배지 표에 blockedWait 줄이 있다", () => {
+  const design = fs.readFileSync(path.join(process.cwd(), "DESIGN.md"), "utf8");
+  assert.match(design, /\| 저절로 이어질 멈춤 \(blocked \+ blockedWait\) \| `bg-unknown\/10 text-text-muted` \|/);
+});
+
+test("readNotes: docs/changes에 DESIGN.md를 가리키는 engine false 기록이 있다", () => {
+  const dir = path.join(process.cwd(), "docs/changes");
+  const hit = fs.readdirSync(dir).filter((f) => f.endsWith(".json")).map((f) => JSON.parse(fs.readFileSync(path.join(dir, f), "utf8")))
+    .filter((j) => j.engine === false && Array.isArray(j.docs) && j.docs.includes("DESIGN.md"));
+  assert.ok(hit.length >= 1);
 });
 
 test("readNotes: 소스 — 승인 대기 계획 없음은 오류 없을 때만", () => {

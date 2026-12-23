@@ -167,10 +167,14 @@ Card만 옅은 그림자를 씁니다: `0 1px 2px rgba(17,20,24,.04), 0 4px 16px
 | 상태 | 배지 |
 | --- | --- |
 | 막힘 (`blocked`) | `bg-danger/10 text-danger` |
+| 저절로 이어질 멈춤 (blocked + blockedWait) | `bg-unknown/10 text-text-muted` |
 | 반영 승인 대기 (`awaiting_merge`) | `bg-warn/10 text-warn` |
 | 보류 (`held`) | `bg-unknown/10 text-text-muted` |
 | 완료 (`done`) | `bg-ok/10 text-ok` |
 | 그 밖 (진행 중 등) | `bg-accent-dim text-accent` |
+
+- 저절로 이어질 멈춤(blockedWait `pm`·`resume`)은 '멈춤 · PM 진단 대기'·'멈춤 · 재개 대기'로 쓰고, 사용자 확인 필요 수에는 세지 않지만 '결정 필요' 목록에는 남긴다. 다음 글에 `orch:go` 안내는 없다. blockedWait가 없는 blocked(시각을 못 읽은 값 포함)는 '중단 · 판단 필요' 빨간 배지.
+- 대기(held)가 있는 작업은 단계 줄 글머리에 '대기 · '를 붙인다(구현·검수·수정·재검수 중일 때만).
 
 ### 계획 감사 배지 (`BADGE_TONE`)
 
