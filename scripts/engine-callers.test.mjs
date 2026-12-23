@@ -210,10 +210,13 @@ test("2.195.0 토큰 절약: Claude 단계마다 5분 보관·쓰는 도구 설�
       const tools = /--tools "([\w,]+)"/.exec(blk)?.[1]?.split(",");
       assert.ok(tools, `${name}: --tools 없음 — 안 쓰는 도구 설명(약 1만 2천 토큰)이 요청마다 붙음`);
       // 허용한 도구가 목록에서 빠지면 AI가 그 도구를 아예 못 쓴다
-      for (const t of list(/--allowedTools "([^"]*)"/.exec(blk)[1])) assert.ok(tools.includes(t), `${name}: 허용한 ${t}이 --tools에 없음`);
+      const allowed = list(/--allowedTools "([^"]*)"/.exec(blk)[1]);
+      for (const t of allowed) assert.ok(tools.includes(t), `${name}: 허용한 ${t}이 --tools에 없음`);
+      // 허용 안 한 도구 설명은 붙이지 않는다. 예외: 구현 대화를 이어 가는 단계는 앞 대화와 같은 목록이라 Skill·Agent가 남는다
+      for (const t of tools) assert.ok(allowed.includes(t) || (tools.includes("Edit") && ["Skill", "Agent"].includes(t)), `${name}: 허용하지 않은 ${t} 설명이 붙음`);
       if (/--resume|resume_args/.test(blk) || tools.includes("Edit")) toolSets.add(tools.join());
     }
-    // 이어 가는 대화는 도구 목록까지 같아야 앞 대화의 보관분을 다시 쓴다
+    // 이어 가는 대화는 도구 목록까지 같아야 (5분 안이면) 앞 대화의 보관분을 다시 쓴다
     assert.ok(toolSets.size <= 1, `${f}: 이어 가는 Claude 단계의 --tools가 서로 다름`);
   }
   assert.ok(n >= 14, `Claude 실행 단계 ${n}개만 찾음`);

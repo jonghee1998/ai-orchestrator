@@ -100,13 +100,20 @@ test("2.195.0 무엇을 읽느라 썼나: 도구 결과 글자 수를 파일·�
     use("c", "Bash", { command: "cat /etc/secret-name | head" }), res("c", "y".repeat(100)),
     use("d", "Read", { file_path: "/home/user/private.txt" }), res("d", "z"),
     use("e", "Read", { file_path: "../x/private.txt" }), res("e", "z"),
+    use("f", "Read", { file_path: "/w/repo/../../home/u/private.txt" }), res("f", "z"),
+    use("g", "Read", { file_path: "docs/../../private" }), res("g", "z"),
+    use("h", "Read", { file_path: "~/private" }), res("h", "z"),
+    use("i", "Read", { file_path: "docs/../docs/PM.md" }), res("i", "z"),
+    use("j", "Bash", { command: "npm test \\\n private-value@x" }), res("j", "k".repeat(60)),
+    use("k", "Bash", { command: "echo it's\nprivate-line two" }), res("k", "k".repeat(50)),
     res("없는 호출", "w".repeat(10)), res("a", null),
     { ...result, permission_denials: [{ tool_name: "Bash", tool_input: { command: "git show HEAD" } }] },
   ], { cwd: "/w/repo" });
-  assert.equal(r.requests, 5);
-  assert.deepEqual(r.rows[0], { label: "Read docs/PM.md", n: 3, chars: 5000 });
+  assert.equal(r.requests, 11);
+  assert.deepEqual(r.rows[0], { label: "Read docs/PM.md", n: 4, chars: 5001 });
   const line = formatRead(r);
-  assert.match(line, /요청 5번 · 도구 결과 5천자 · 큰 것: Read docs\/PM\.md 5천자\(3번\), Bash\(cat\|head\[밖 경로\]\) 100자/);
+  assert.match(line, /요청 11번 · 도구 결과 5천자 · 큰 것: Read docs\/PM\.md 5천자\(4번\), Bash\(cat\|head\[밖 경로\]\) 100자, Bash\(npm\) 60자, Bash\(echo\) 50자/);
+  assert.match(line, /Read \(저장소 밖\) 5자\(5번\)/);
   assert.match(line, /막힌 호출: Bash\(git show\)/);
   assert.doesNotMatch(line, /secret|private|\/etc|\/home/);
   for (const bad of [null, {}, [], [null], [{ type: "user" }]]) assert.equal(formatRead(readReport(bad)), "");

@@ -7,6 +7,7 @@
 // 실패해도 워크플로를 멈추지 않는다(기록용). 프롬프트·응답 내용은 담지 않고 숫자만 쓴다.
 import crypto from "node:crypto";
 import fs from "node:fs";
+import path from "node:path";
 import { pathToFileURL } from "node:url";
 import { writeOutput } from "./gh-output.mjs";   // 2.152.0: GitHub 출력 쓰기 한 곳
 import { bashShape, deniedCalls } from "./tools.mjs";
@@ -82,13 +83,20 @@ export function readReport(messages, { cwd = process.cwd() } = {}) {
   if (!Array.isArray(messages)) return null;
   const label = new Map(), reqs = new Set(), rows = new Map();
   let chars = 0;
-  const root = cwd.endsWith("/") ? cwd : `${cwd}/`;
+  const root = `${path.posix.resolve(cwd)}/`;
+  // 저장소 안 경로만 이름을 남긴다: ../·~가 섞여도 펴서 본다(자체 검수 2.195.0)
+  const inside = (f) => {
+    if (f.startsWith("~")) return null;
+    const abs = path.posix.resolve(cwd, f);
+    return abs.startsWith(root) ? abs.slice(root.length) : null;
+  };
+  // 이어진 줄(\\)은 붙이고, 여러 줄 명령은 첫 줄 모양만 — 줄 자리를 잘못 읽어 인자 값이 명령 이름처럼 남지 않게
+  const shape = (cmd) => bashShape(String(cmd ?? "").replace(/\\\r?\n/g, " ").trim().split("\n")[0]);
   const name = (c) => {
     if (c.name === "Read" && typeof c.input?.file_path === "string") {
-      const f = c.input.file_path;
-      return `Read ${f.startsWith(root) ? f.slice(root.length, root.length + 90) : f.startsWith("/") || f.startsWith("..") ? "(저장소 밖)" : f.slice(0, 90)}`.replace(/[^\p{L}\p{N} _./()[\]@-]/gu, "?");
+      return `Read ${inside(c.input.file_path)?.slice(0, 90) ?? "(저장소 밖)"}`.replace(/[^\p{L}\p{N} _./()[\]@-]/gu, "?");
     }
-    if (c.name === "Bash") return `Bash(${bashShape(c.input?.command)})`;
+    if (c.name === "Bash") return `Bash(${shape(c.input?.command)})`;
     return String(c.name).replace(/[^\w.-]/g, "").slice(0, 40);
   };
   for (const m of messages) {
