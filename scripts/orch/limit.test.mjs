@@ -58,7 +58,8 @@ test("Codex (2.18.1): exhaustedUntil = latest reset of the windows at 100 %; not
   assert.equal(exhaustedUntil({ allowed: true, fiveHour: { pct: 99, resetsAt: h(2) }, weekly: { pct: 40, resetsAt: h(100) } }, NOW), null);
   assert.equal(exhaustedUntil({ allowed: true, fiveHour: { pct: 100, resetsAt: h(-1) } }, NOW), null, "already reset");
   assert.equal(exhaustedUntil({ allowed: true, weekly: { pct: 100, resetsAt: h(24 * 9) } }, NOW), null, "more than 8 days");
-  assert.equal(exhaustedUntil({ allowed: true, fiveHour: null, weekly: null, byLimit: [{ id: "x", primary: { pct: 100, resetsAt: h(3) } }] }, NOW), h(3));
+  assert.equal(exhaustedUntil({ allowed: true, fiveHour: null, weekly: null, byLimit: [{ id: "codex", primary: { pct: 100, resetsAt: h(3) } }] }, NOW), h(3));
+  assert.equal(exhaustedUntil({ allowed: true, fiveHour: { pct: 3, resetsAt: h(1) }, weekly: { pct: 10, resetsAt: h(9) }, byLimit: [{ id: "other_model", primary: { pct: 100, resetsAt: h(3) } }] }, NOW), null, "2.206.0: 다른 모델만의 한도는 검수 한도가 아님(codex-limits --until도 이 함수를 씀)");
   assert.equal(exhaustedUntil(null, NOW), null);
 });
 

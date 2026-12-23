@@ -1,0 +1,16 @@
+{
+  "version": "2.206.0",
+  "date": "2026-12-23",
+  "engine": true,
+  "title": "Codex가 풀리면 모든 프로젝트가 바로 다시 쓰고, 빠진 문서는 만든 직후에 고치기 (엔진 2.206.0)",
+  "items": [
+    "Codex 한도가 풀렸는지 3시간마다 재서 모든 프로젝트에 똑같이 알려 줘요. 전에는 저장소마다 따로 적어 둬서, 12월 20일과 22일에 Codex가 되는데도 Quant 검수 59번을 Claude가 대신 했어요.",
+    "Codex 한도를 3시간마다 꼭 읽어요. 전에는 예약이 늦게 시작되면 건너뛰어, 최근 예약 60번 중 18번만 읽었어요.",
+    "코드와 같이 고쳐야 할 문서가 빠졌으면 만든 직후에 알려 주고 바로 고치게 해요. 전에는 마지막에 합칠 때에야 드러나 고치고 다시 검수하느라 11분씩 걸렸어요.",
+    "재발 방지: 한도가 일찍 풀린 경우와 문서가 빠진 경우를 실제로 돌려 보는 시험을 넣었어요. AI가 쓸 수 있는 명령은 늘리지 않았어요."
+  ],
+  "dev": "새 scripts/orch/codex-memo.mjs(quotaUntil·memoFix·syncMemos), usage.yml 단계 'Codex limit memo'(sparse-checkout에 docs), 시각 조건 삭제. core.limitByMemo·codexMemoFree·CODEX_FREE_DESC. core의 한도 판단은 codexWindows(5시간·주간·id codex)만 봄. core.laterPaths·LATER_PATHS_FILE(main prepare가 남김), doc-sync.docsLeft·mayWrite, case-check.docMisses·docsPrompt·docsAlso. pm-preflight.strayVersions가 '~' 범위와 굵은 글씨도 봄.",
+  "docs": [
+    "docs/ORCH_MANUAL.md"
+  ]
+}
