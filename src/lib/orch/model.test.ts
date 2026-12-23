@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { parsePatchNotes, doneByLabel, FLAG_KEYS, nowStepsLabel, STATUS_LABEL, approveMessage, deployLabel, configuredRepos, registryRepos, parseRun, planReviewBadge, sortRuns, switchChange, switchesFromVars } from "./model";
+import { heldNextText, parsePatchNotes, doneByLabel, FLAG_KEYS, nowStepsLabel, STATUS_LABEL, approveMessage, deployLabel, configuredRepos, registryRepos, parseRun, planReviewBadge, sortRuns, switchChange, switchesFromVars } from "./model";
 import { readRepo, writeSwitch } from "./github";
 import { readFileSync, readdirSync, statSync } from "node:fs";
 import { join } from "node:path";
@@ -415,4 +415,188 @@ test("parseRun: 표식의 issue 번호가 다르면 상태를 무시한다(엔�
     if (adopted) assert.equal(r.status, (states.at(-1) as { status: string }).status, name);
     assert.equal(mk.planState(it.body, 50) !== null, adopted, `${name}: 엔진 planState와 같은 채택 여부`);
   }
+});
+
+// ---- 사진 확인 대기 · 대기 이유 안내 (엔진 core.mjs와 대조)
+type EngineCore = { waitingScreenOnly: (st: unknown) => boolean; WEEKLY_LOCK_PREFIX: string; gateReason: (sw: object) => string | null };
+async function engineCore(): Promise<EngineCore> {
+  const { pathToFileURL } = await import("node:url");
+  const path = await import("node:path");
+  return (new Function("p", "return import(p)") as (p: string) => Promise<EngineCore>)(pathToFileURL(path.resolve("scripts/orch/core.mjs")).href);
+}
+const SCREEN_OK = [{ name: "orch:screen-ok" }];
+
+test("parseRun: 사진 확인 대기 표 — 라벨 없음 'ask', 있음 'labeled'", () => {
+  const st = { status: "finalizing", screenAskFp: "abc" };
+  const ask = parseRun("o/r", issue(20, st))!;
+  assert.equal(ask.screenWait, "ask");
+  assert.equal(ask.needsUser, true);
+  assert.equal(ask.statusLabel, "사진 확인 대기");
+  assert.ok(ask.next.includes("orch:screen-ok 라벨을 붙이면 반영"));
+  const labeled = parseRun("o/r", { ...issue(21, st), labels: SCREEN_OK })!;
+  assert.equal(labeled.screenWait, "labeled");
+  assert.equal(labeled.needsUser, true);
+  assert.equal(labeled.statusLabel, "사진 확인 대기");
+  assert.ok(labeled.next.includes("뗐다 다시 붙이기"));
+  assert.equal(parseRun("o/r", { ...issue(22, st), labels: [{ name: "orch:wait" }, {}] })!.screenWait, "ask", "다른 라벨·이름 없는 라벨은 무시");
+});
+
+test("parseRun: screenWait가 null인 경우", () => {
+  for (const st of [{ status: "finalizing" }, { status: "finalizing", screenAskFp: null }, { status: "finalizing", screenAskFp: "" }]) {
+    const r = parseRun("o/r", issue(30, st))!;
+    assert.equal(r.screenWait, null);
+    assert.equal(r.needsUser, false);
+    assert.equal(r.next, "최종 CI 통과 시 자동 반영");
+    assert.equal(r.statusLabel, "최종 확인 중");
+  }
+  for (const status of ["fixing", "rechecking", "blocked", "cancelled"]) {
+    const r = parseRun("o/r", { ...issue(31, { status, step: 1, screenAskFp: "abc" }), labels: SCREEN_OK })!;
+    assert.equal(r.screenWait, null, status);
+  }
+  const done = parseRun("o/r", { ...issue(32, { status: "finalizing", screenAskFp: "abc" }), state: "closed", labels: [{ name: "orch:done" }, ...SCREEN_OK] })!;
+  assert.equal(done.status, "done");
+  assert.equal(done.screenWait, null);
+  assert.equal(done.needsUser, false);
+});
+
+test("parseRun: screenWait 유무가 엔진 waitingScreenOnly와 같음", async () => {
+  const eng = await engineCore();
+  let n = 40;
+  for (const status of ["waiting", "implementing", "reviewing", "fixing", "blocked", "rechecking", "finalizing", "awaiting_merge", "cancelled"]) {
+    for (const fp of [undefined, null, "", "abc"]) {
+      const st = { status, step: 1, ...(fp === undefined ? {} : { screenAskFp: fp }) };
+      const r = parseRun("o/r", issue(n++, st))!;
+      assert.equal(!!r.screenWait, eng.waitingScreenOnly(st), `${status} ${String(fp)}`);
+    }
+  }
+});
+
+test("parseRun: 사진 확인 대기가 held보다 앞", () => {
+  const r = parseRun("o/r", issue(60, { status: "finalizing", screenAskFp: "abc", held: { reason: "전체 일시정지(ORCH_PAUSED) 상태" } }))!;
+  assert.equal(r.screenWait, "ask");
+  assert.equal(r.next, "계획 Issue의 사진을 보고 orch:screen-ok 라벨을 붙이면 반영");
+  assert.ok(!/이어감/.test(r.next));
+  assert.equal(r.statusLabel, "사진 확인 대기");
+});
+
+test("sortRuns: 사진 확인 대기가 구현 중보다 앞", () => {
+  const impl = parseRun("o/r", issue(70, { status: "implementing", step: 1, updatedAt: "2026-12-23T00:00:00Z" }))!;
+  const wait = parseRun("o/r", issue(71, { status: "finalizing", screenAskFp: "abc", updatedAt: "2026-12-01T00:00:00Z" }))!;
+  assert.deepEqual(sortRuns([impl, wait]).map((r) => r.number), [71, 70]);
+});
+
+test("changes 기록 파일: engine false이고 제목이 지정한 글", () => {
+  // 번호가 충돌하면 엔진(renumberClash)이 파일 이름을 바꾸므로 이름은 고정하지 않고 title로 찾는다.
+  const title = "상황판이 사진 확인 대기, 대기 이유, 실제로 일하는 AI를 엔진 기록대로 보여 줘요";
+  const dir = join("docs", "changes");
+  const found = readdirSync(dir)
+    .filter((n) => n.endsWith(".json"))
+    .map((n) => ({ n, f: JSON.parse(readFileSync(join(dir, n), "utf8")) }))
+    .filter((x) => x.f.title === title);
+  assert.equal(found.length, 1, found.map((x) => x.n).join(","));
+  const f = found[0].f;
+  assert.equal(f.engine, false);
+  assert.equal(f.title, "상황판이 사진 확인 대기, 대기 이유, 실제로 일하는 AI를 엔진 기록대로 보여 줘요");
+  assert.match(f.docs, /^none - /);
+});
+
+test("heldNextText: until이 아주 크거나 작아도 던지지 않고 괄호는 시각으로 읽힐 때만", () => {
+  const r = "Claude 사용량 한도";
+  for (const until of ["+275760-09-13T00:00:00.000Z", "-271821-04-20T00:00:00.000Z", "+999999-01-01T00:00:00Z", "1970-01-01T00:00:00Z", "9999-12-31T23:59:59Z"]) {
+    const t = heldNextText({ reason: r, until });
+    assert.ok(t === "Claude 한도가 풀리면 자동으로 이어감" || (t.startsWith("Claude 한도가 풀리면(") && !t.includes("unknown")), `${until}: ${t}`);
+  }
+  assert.equal(heldNextText({ reason: r, until: "1970-01-01T00:00:00Z" }), "Claude 한도가 풀리면(1/1(목) 09:00 KST) 자동으로 이어감");
+});
+
+test("heldNextText: 다섯 갈래", async () => {
+  const eng = await engineCore();
+  assert.equal(heldNextText({ reason: `${eng.WEEKLY_LOCK_PREFIX}(지금 60% ≥ 잠금 50%)`, until: null }), "주간 잠금이 풀리면 자동으로 이어감");
+  assert.equal(heldNextText({ reason: eng.gateReason({ paused: true })!, until: null }), "전체 일시정지를 풀면 자동으로 이어감");
+  assert.equal(heldNextText({ reason: "Claude 사용량 한도 때문에 기다림", until: "2026-12-24T00:00:00Z" }), "Claude 한도가 풀리면(12/24(목) 09:00 KST) 자동으로 이어감");
+  for (const until of [null, "x"]) assert.equal(heldNextText({ reason: "Claude 사용량 한도", until }), "Claude 한도가 풀리면 자동으로 이어감");
+  assert.equal(heldNextText({ reason: "Sonnet·Opus가 모두 OFF", until: null }), "스위치가 켜지면 자동으로 이어감");
+  assert.equal(heldNextText({ reason: "모르는 이유", until: null }), "대기 이유가 풀리면 자동으로 이어감");
+  // parseRun이 이 글을 쓴다(상태의 held.until을 읽음)
+  const r = parseRun("o/r", issue(80, { status: "implementing", step: 1, held: { reason: "Claude 사용량 한도", until: "2026-12-24T00:00:00Z" } }))!;
+  assert.match(r.next, /12\/24\(목\) 09:00 KST/);
+});
+
+// ---- 스텝 표식(mark)·한도(limits)·화면 시안(mockup) 읽기 (Step 2)
+const SHA = "0123456789abcdef0123456789abcdef01234567";
+const markRun = (state: object, status = "reviewing") => parseRun("o/r", issue(90, { status, step: 1, ...state }))!;
+const kindIssue = (kind: unknown, hasKind = true) => ({
+  number: 91, html_url: "https://gh/i/91", title: "[plan] x",
+  body: "```json\n" + JSON.stringify({ goal: "g", ...(hasKind ? { kind } : {}), steps: [{ id: 1, title: "s", task: "t", done_when: ["x"] }] }) + "\n```",
+});
+
+test("parseRun: mark·limits 정상 값", () => {
+  const r = markRun({
+    codexReviewFor: SHA, claudeReviewFor: SHA, codexFallbackFor: SHA, impl: "codex", dispatchedAt: "2026-12-23T01:00:00Z",
+    claudeLimitedUntil: "2026-12-23T05:00:00Z", claudeLimitedAt: "2026-12-23T00:30:00Z", codexLimitedUntil: "2026-12-23T03:00:00Z",
+  });
+  assert.deepEqual(r.mark, { codexAsked: true, claudeAsked: true, codexFailed: true, impl: "codex", dispatchedAt: "2026-12-23T01:00:00Z" });
+  assert.deepEqual(r.limits, { claudeUntil: "2026-12-23T05:00:00Z", claudeAt: "2026-12-23T00:30:00Z", codexUntil: "2026-12-23T03:00:00Z" });
+  assert.deepEqual(markRun({ impl: "claude" }).mark, { codexAsked: false, claudeAsked: false, codexFailed: false, impl: "claude", dispatchedAt: null });
+});
+
+test("parseRun: mark·limits 값 없음은 키 자체가 없다", () => {
+  for (const state of [{}, { codexReviewFor: null, claudeReviewFor: null, codexFallbackFor: null, impl: null, dispatchedAt: null, claudeLimitedUntil: null, claudeLimitedAt: null, codexLimitedUntil: null }]) {
+    const r = markRun(state);
+    assert.equal("mark" in r, false);
+    assert.equal("limits" in r, false);
+  }
+  const noState = parseRun("o/r", issue(92, null))!;
+  assert.equal("mark" in noState, false);
+  assert.equal("limits" in noState, false);
+});
+
+test("parseRun: 숫자·객체·공백·시각 아닌 글자는 비어 있는 값", () => {
+  const bad = [3, { a: 1 }, ["x"], "   ", "", true, "not-a-time"];
+  for (const v of bad) {
+    const r = markRun({ codexReviewFor: v, claudeReviewFor: v, codexFallbackFor: v, impl: v, dispatchedAt: v, claudeLimitedUntil: v, claudeLimitedAt: v, codexLimitedUntil: v });
+    // 시각 칸에 "not-a-time"·공백·숫자가 와도 예외 없이 비어 있다. 글자 칸은 공백 아닌 글자("not-a-time")만 true.
+    const textOk = typeof v === "string" && v.trim() !== "";
+    assert.equal(r.mark?.codexAsked ?? false, textOk, JSON.stringify(v));
+    assert.equal(r.mark?.impl ?? null, null, JSON.stringify(v));
+    assert.equal(r.mark?.dispatchedAt ?? null, null, JSON.stringify(v));
+    assert.equal(r.limits, undefined, JSON.stringify(v));
+  }
+  const spaces = markRun({ codexReviewFor: "  ", claudeReviewFor: " ", codexFallbackFor: "\t" });
+  assert.equal("mark" in spaces, false);
+});
+
+test("parseRun: dispatchedAt만 있어도 run·레인 mark가 만들어진다", () => {
+  const only = { codexAsked: false, claudeAsked: false, codexFailed: false, impl: null, dispatchedAt: "2026-12-23T07:00:00Z" };
+  const r = markRun({ dispatchedAt: "2026-12-23T07:00:00Z", lanes: { 1: { status: "implementing", dispatchedAt: "2026-12-23T07:00:00Z" } } }, "implementing");
+  assert.deepEqual(r.mark, only);
+  assert.deepEqual(r.lanes?.[0].mark, only);
+});
+
+test("parseRun: limits는 한 칸만 있어도 만들어지고 나머지는 null", () => {
+  const T = "2026-12-23T18:00:00Z";
+  assert.deepEqual(markRun({ codexLimitedUntil: T }).limits, { claudeUntil: null, claudeAt: null, codexUntil: T });
+  assert.deepEqual(markRun({ claudeLimitedUntil: T }).limits, { claudeUntil: T, claudeAt: null, codexUntil: null });
+  assert.deepEqual(markRun({ claudeLimitedAt: T }).limits, { claudeUntil: null, claudeAt: T, codexUntil: null });
+});
+
+test("parseRun: 커밋 번호 글자는 결과에 없다", () => {
+  const r = markRun({ codexReviewFor: SHA, claudeReviewFor: SHA, codexFallbackFor: SHA, lanes: { 1: { status: "reviewing", codexReviewFor: SHA, claudeReviewFor: SHA, codexFallbackFor: SHA } } });
+  const text = JSON.stringify(r);
+  assert.equal(text.includes(SHA), false);
+  assert.equal(text.includes(SHA.slice(0, 7)), false);
+  assert.equal(r.lanes?.[0].mark?.codexAsked, true);
+});
+
+test("parseRun: 레인 mark는 그 레인 객체에서만 읽는다", () => {
+  const r = markRun({ claudeReviewFor: SHA, lanes: { 1: { status: "reviewing", codexReviewFor: SHA }, 2: { status: "implementing" } } });
+  assert.deepEqual(r.mark, { codexAsked: false, claudeAsked: true, codexFailed: false, impl: null, dispatchedAt: null });
+  assert.deepEqual(r.lanes?.[0].mark, { codexAsked: true, claudeAsked: false, codexFailed: false, impl: null, dispatchedAt: null });
+  assert.equal("mark" in r.lanes![1], false);
+});
+
+test("parseRun: mockup은 kind가 mockup일 때만", () => {
+  assert.equal(parseRun("o/r", kindIssue("mockup"))!.mockup, true);
+  for (const k of ["feature", "Mockup", "", 3, null, ["mockup"]]) assert.equal("mockup" in parseRun("o/r", kindIssue(k))!, false, JSON.stringify(k));
+  assert.equal("mockup" in parseRun("o/r", kindIssue(null, false))!, false);
 });
