@@ -1634,3 +1634,30 @@ test("2.204.0 [없음·실패·되풀이] 엔진이 통과하면 앞선 중단 �
   assert.match(src, /title: `\$\{STOP_TITLE\}/);
   assert.equal(src.match(/await closeStops\(hub/g).length, 2);
 });
+
+test("2.211.0 [되풀이·실패·경계] 시작한 시험이 15분을 넘기면 시험장 순찰을 한 번만 깨우고, 시작 전·15분 안·주간 잠금 중이면 깨우지 않는다", async () => {
+  const running = { state: { status: "implementing" }, labels: ["orch:run"], open: true }, lab = { state: null, labels: ["orch:wait"], open: true }, none = { state: null, labels: [], open: true };
+  const d = (min, sandbox, o = {}) => decide({ st: stOf(okTrial({ startedAt: ago(min), ...o })), mainSha: A, changed: ["x"], sandbox, ready: true, nowMs: NOW });
+  assert.equal(d(16, running).wake, true); assert.equal(d(16, lab).wake, true, "대기 라벨도 시작한 것");
+  assert.equal(d(15, running).wake, undefined, "딱 15분은 아직"); assert.equal(d(5, running).wake, undefined);
+  assert.equal(d(16, none, { kicks: 2 }).wake, undefined, "시작 전은 orch:go 다시 붙이기 몫");
+  assert.equal(d(40, running, { pausedMin: 30 }).wake, undefined, "잠금 대기 시간은 뺌");
+  assert.equal(d(16, running, PRX).wake, true, "미리 시험도 같다");
+  assert.deepEqual([d(130, running).action, d(130, running).wake], ["fail", undefined]);
+
+  const go = async (min, { fail = false, woke = { done: false }, times = 3 } = {}) => {
+    const sent = [], st = stOf(okTrial({ startedAt: ago(min) }));
+    const hub = { all: async () => [{ number: 1, body: canaryMarker(st) }], get: async () => ({ object: { sha: A } }), post: async () => ({ number: 9 }), patch: async () => ({}), del: async () => null };
+    const box = { get: async (p) => (p.startsWith("/issues/") ? { state: "open", labels: [{ name: "orch:run" }], body: stateMarker({ status: "implementing" }) } : null),
+      post: async (p, b) => { sent.push([p, b]); if (fail) throw new Error("403"); return {}; }, patch: async () => ({}), del: async () => null, all: async () => [] };
+    for (let i = 0; i < times; i++) assert.equal(await tick(null, { reg: REG, nowMs: NOW, hub, box, readLock: async () => ({ lock: "" }), ...(woke ? { woke } : {}) }), "wait");
+    return sent;
+  };
+  const one = [["/dispatches", { event_type: "orch-patrol" }]];
+  assert.deepEqual(await go(20), one, "세 번 봐도 한 번만");
+  assert.deepEqual(await go(20, { fail: true }), one, "깨우기에 실패해도 시험은 그대로 기다리고 15초마다 다시 보내지 않는다");
+  assert.deepEqual(await go(5), []);
+  // 보내는 이벤트를 시험장 호출 파일이 받는다(허브 호출 파일에서 만든 것과 같음)
+  const fs = await import("node:fs");
+  assert.match(fs.readFileSync(new URL("../.github/workflows/orchestrator.yml", import.meta.url), "utf8"), /repository_dispatch:\s*\n\s*types: \[orch-patrol\]/);
+});
