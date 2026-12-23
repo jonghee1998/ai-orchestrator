@@ -226,6 +226,7 @@ function fakeGitHub() {
     if (p === "/actions/workflows/plan-review.yml/dispatches") { (db.planReviews ??= []).push(body.inputs); return json(204); }
     if (p === "/actions/workflows/plan-revise.yml/dispatches") { (db.planRevises ??= []).push(body.inputs); return json(204); }
     if (p === "/actions/workflows/pm-unblock.yml/dispatches") { (db.unblocks ??= []).push(body.inputs); return json(204); }
+    if (p === "/repos/jonghee1998/ai-orchestrator/dispatches") { if (db.failHub) return json(403, { message: "no" }); (db.hubCalls ??= []).push(body); return json(204); }   // 2.196.0 허브 건강검진 바로 부르기
     if (p === "/actions/workflows/pm-merge.yml/dispatches") { db.pmMerges = (db.pmMerges ?? 0) + 1; return json(204); }
     if ((m = /^\/actions\/runs\/(\d+)$/.exec(p))) return db.runs?.[m[1]] ? json(200, db.runs[m[1]]) : json(404, {});
     if ((m = /^\/actions\/runs\/(\d+)\/cancel$/.exec(p)) && method === "POST") { if (db.failCancel) return json(409, { message: "Cannot cancel" }); (db.cancelledRuns ??= []).push(Number(m[1])); if (db.onCancel) await db.onCancel(Number(m[1])); return json(202, {}); }   // 2.166.0 failCancel·onCancel
@@ -555,6 +556,38 @@ test("final PR CI failure -> blocked as final; resume switches to manual merge",
   assert.equal(final.merged_at, undefined);
   await fire("issues", { action: "labeled", label: { name: "orch:go" }, sender: { login: "o" }, issue: db.issues[n] });
   assert.equal(state(n).status, "awaiting_merge");
+});
+
+test("2.196.0 [실패·되풀이] 처음부터 사람 몫인 중단은 멈추는 순간 허브 건강검진을 한 번 부르고(전에는 최대 3시간 뒤), 허브 호출이 실패해도 멈춤 기록은 그대로, PM이 볼 중단은 여기서 안 부름", async () => {
+  const run = async () => {
+    const issue = db.newIssue(plan(1));
+    const n = issue.number;
+    await fire("issues", { action: "labeled", label: { name: "orch:go" }, sender: { login: "o" }, issue });
+    db.refs[C.stepBranch(n, 1)] = sha("2");
+    await publish(n, "implement", 1);
+    ciPass(sha("2"));
+    await codexSays(state(n).pr, sha("2"), "completed", false);
+    const final = db.issues[state(n).finalPr];
+    db.checks[final.head.sha] = [{ name: "test", status: "completed", conclusion: "failure", html_url: "u" }];
+    await ciDone(final.number);
+    return { n, final };
+  };
+  db.hubCalls = [];
+  const a = await run();
+  assert.equal(state(a.n).blockKind, "final");
+  assert.deepEqual(db.hubCalls.map((c) => c.event_type), ["orch-health"], "멈추는 순간 한 번");
+  await ciDone(a.final.number);
+  assert.equal(db.hubCalls.length, 1, "같은 중단에 다시 부르지 않음");
+  db.failHub = true;
+  try {
+    const b = await run();
+    assert.equal(state(b.n).status, "blocked"); assert.ok(labels(b.n).includes("orch:blocked"));
+  } finally { db.failHub = false; }
+  const issue = db.newIssue(plan(1));   // 구현이 멈춘 보통 중단(kind work)은 PM 진단 몫
+  await fire("issues", { action: "labeled", label: { name: "orch:go" }, sender: { login: "o" }, issue });
+  await publish(issue.number, "implement", 1, { WORK_RESULT: "failure" });
+  assert.equal(state(issue.number).status, "blocked"); assert.ok(!C.HUMAN_BLOCK_KINDS.includes(state(issue.number).blockKind));
+  assert.equal(db.hubCalls.length, 1);
 });
 
 // 2.70.0: Quant #363 — 최종 PR CI가 문서 한 줄 때문에 실패한 채 5일 멈춤(최종 PR 실패는 PM AI도 건너뛰어 사람 몫이었음)
