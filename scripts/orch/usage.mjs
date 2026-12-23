@@ -38,7 +38,8 @@ export function codexQuota(read, prev, nowIso, note) {
     quota: prev?.quota ?? null,
     quotaCheckedAt: prev?.quotaCheckedAt ?? null,
     quotaError: read?.error ?? note ?? prev?.quotaError ?? null,
-    needsLogin: read ? !!read.needsLogin : note === "로그인 필요" ? true : !!prev?.needsLogin,
+    // 2.219.0: 풀림은 읽기에 성공했을 때만 지운다 — 시간 초과 같은 실패를 "정상"으로 적으면 건강검진이 나은 것으로 알렸다
+    needsLogin: !!read?.needsLogin || note === "로그인 필요" || !!prev?.needsLogin,
   };
 }
 

@@ -338,3 +338,14 @@ test("2.221.0 미리 쓴 계획: 빈 시간은 0, 차례·전체는 앞 계획�
   assert.deepEqual(await row({ write: 181, made: 186, start: 195, end: 225, after: [1] }), [1, 5, 9, 0, 39, false], "after가 더 예전 계획이면 바로 앞 계획부터");
   assert.deepEqual(await row({ write: 165, made: 170, waits: [176], start: 181, end: 211, auto: false }), [105, 5, 6, 5, 41, true], "사람이 쓴 계획은 전과 같음");
 });
+
+test("2.219.0 [실패·없음] recordWindow: 못 읽은 저장소가 있으면 기록에 어느 저장소가 빠졌는지 적고, 모두 읽었으면 안 적음", async () => {
+  const { recordWindow } = await import("./speed.mjs"), logs = [], log = console.log;
+  const run = async (bad, reg = {}) => {
+    const posted = [], gh = { all: async (p) => { if (bad && p.startsWith(`/repos/o/${bad}/issues`)) throw Object.assign(new Error("x"), { status: 502 }); return []; }, get: async () => ({ workflow_runs: [], artifacts: [] }), post: async (p, b) => { posted.push(b.body); return {}; }, patch: async () => ({}) };
+    console.log = (x) => logs.push(x); try { await recordWindow({ env: { SPEED_DRY: "1" }, gh, hubRepo: "o/h", reg, repos: ["o/a", "o/b", ...(reg.engine ? [reg.engine.canaryRepo] : [])], day: "2026-12-23", since: Date.parse("2026-12-22T23:00:00Z"), until: Date.parse("2026-12-23T23:00:00Z") }); } finally { console.log = log; }
+    return logs.filter((x) => String(x).includes("단계별 시간")).at(-1);
+  };
+  const part = await run("b"); assert.match(part, /못 읽은 저장소가 있어 실제보다 적어요: b/); assert.doesNotMatch(await run(null), /못 읽은 저장소가 있어 실제보다 적어요: /);
+  const s = await run("s", { engine: { canaryRepo: "o/s" } }); assert.doesNotMatch(s, /못 읽은 저장소가 있어/, "시험장은 표에 안 들어감"); assert.match(s, /엔진 승격: 읽지 못함/); assert.match(await run(null, { engine: { canaryRepo: "o/s" } }), /이 기간에 시험한 엔진 없음/);
+});

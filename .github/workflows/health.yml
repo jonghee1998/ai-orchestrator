@@ -50,6 +50,7 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ github.token }}
           ORCH_PAUSED: ${{ vars.ORCH_PAUSED }}
+          ORCH_CODEX: ${{ vars.ORCH_CODEX }}
         run: node scripts/health.mjs
       - name: Live site version
         # 상황판 2.104.5: 실제 주소의 빌드 커밋(orch-build) 뒤로 main에 화면 변경이 30분 넘게 남아 있으면 [deploy] Issue로 알림.

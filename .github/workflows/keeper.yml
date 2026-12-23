@@ -23,7 +23,7 @@ jobs:
     timeout-minutes: 355
     permissions:
       contents: read
-      actions: write   # canary·retro·keeper 자기 자신 workflow_dispatch, 도는 지킴이 확인
+      actions: write   # canary·retro·health·usage·keeper 자기 자신 workflow_dispatch, 도는 지킴이 확인
       issues: write    # 2.34.0: 프로젝트 호출 파일이 엔진과 다르면 허브에 [설정] Issue 하나
     steps:
       - uses: actions/checkout@v4
