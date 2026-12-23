@@ -59,6 +59,8 @@ export function apiCounter() {
   };
 }
 const COUNTER = apiCounter();
+/** client를 거치지 않고 GitHub API를 직접 부르는 곳도 받은 응답을 여기 넘겨 같이 센다. 응답을 그대로 돌려준다. */
+export const countApi = (res) => { COUNTER.add(res?.headers); return res; };
 // 시험 실행에서는 조용히(가짜 응답이라 뜻이 없음)
 if (!process.env.NODE_TEST_CONTEXT) process.once("exit", () => { const l = COUNTER.line(); if (l) console.error(l); });   // stderr: 출력을 $(node …)로 받아 쓰는 단계에 섞이지 않게
 

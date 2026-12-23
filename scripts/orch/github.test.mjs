@@ -137,10 +137,12 @@ test("2.218.0 API 호출 수: 다시 시도까지 모두 세고 토큰 종류별
   await gh.graphql("q", {});
   assert.equal(counter.line(), "[github] API 호출 4번 — core/5000: 2번, 남은 몫 89 · core/1000: 1번, 남은 몫 7 · graphql/5000: 1번, 남은 몫 4999");
   assert.doesNotMatch(counter.line(), /secret|private/);
-  // [되풀이·경계] 남은 몫 0은 0으로, 다음 응답에 머리글이 없으면(값→null) 다른 칸으로 세고 앞 값은 그대로
+  // [되풀이·경계] 남은 몫 0은 0으로, 다음 응답에 남은 몫만 없으면(값→null) 같은 칸으로 세고 앞 값은 그대로, 머리글이 모두 없으면 어느 토큰인지 몰라 '?' 칸
   const seq = apiCounter();
   seq.add(new Headers(h(5000, 3))); seq.add(new Headers(h(5000, 0))); seq.add(new Headers({ "x-ratelimit-limit": "5000" }));
   assert.equal(seq.line(), "[github] API 호출 3번 — core/5000: 3번, 남은 몫 0");
+  seq.add(new Headers());
+  assert.equal(seq.line(), "[github] API 호출 4번 — core/5000: 3번, 남은 몫 0 · core/?: 1번, 남은 몫 ?");
   // [없음] 머리글이 없거나 이상해도 세기만 하고 멈추지 않음
   const odd = apiCounter();
   odd.add(null); odd.add(new Headers({ "x-ratelimit-limit": "abc", "x-ratelimit-resource": "<b>" }));
@@ -155,4 +157,32 @@ const { client } = await import(${JSON.stringify(new URL("./github.mjs", import.
   const r = spawnSync(process.execPath, ["--input-type=module", "-e", code], { env, encoding: "utf8" });
   assert.equal(r.stdout, "OUT\n");
   assert.match(r.stderr, /\[github\] API 호출 1번 — core\/5000: 1번, 남은 몫 12/);
+});
+
+test("2.218.0 [경로] client를 거치지 않는 호출(주간 잠금 읽기·주간 기록)도 같은 줄에 셈 — 센 수가 실제 부른 수와 같음", async () => {
+  const { spawnSync } = await import("node:child_process");
+  const url = (f) => JSON.stringify(new URL(f, import.meta.url).href);
+  const code = `let n = 0;
+globalThis.fetch = async (u) => { n++; const reg = String(u).includes("projects.json");
+  return new Response(JSON.stringify(reg ? { content: Buffer.from(JSON.stringify({ projects: [{ repo: "o/a" }, { repo: "o/b" }] })).toString("base64") } : {}), { status: 200, headers: { "content-type": "application/json", "x-ratelimit-limit": "5000", "x-ratelimit-remaining": "12" } }); };
+const { client } = await import(${url("./github.mjs")}); const { readWeeklyLock } = await import(${url("./weekly-lock.mjs")}); const { recordWeek } = await import(${url("./weekly-record.mjs")});
+await readWeeklyLock({ READ_TOKEN: "t", GITHUB_REPOSITORY: "o/r" }); const lock = n;
+await recordWeek(process.env.TRANSCRIPT, { BOT_PAT: "t", GITHUB_REPOSITORY: "o/r" }); const rec = n - lock;
+await client("t", "o/r").get("/x"); console.log(JSON.stringify({ n, lock, rec }));`;
+  const TRANSCRIPT = JSON.stringify([{ type: "rate_limit_event", rate_limit_info: { unifiedWindows: { seven_day: { utilization: 0.5, resetsAt: Math.floor(Date.now() / 1000) + 3600 } } } }]);
+  const env = { ...process.env, TRANSCRIPT }; delete env.NODE_TEST_CONTEXT;
+  const r = spawnSync(process.execPath, ["--input-type=module", "-e", code], { env, encoding: "utf8" });
+  const { n, lock, rec } = JSON.parse(r.stdout);
+  assert.ok(lock >= 4, `잠금 읽기가 저장소마다 부름(${lock})`);
+  assert.equal(rec, 1);
+  assert.match(r.stderr, new RegExp(`API 호출 ${n}번 — core/5000: ${n}번, 남은 몫 12`));
+});
+
+test("2.218.0 [재발 방지] GitHub API를 직접 fetch하는 스크립트는 모두 countApi로 센다", async () => {
+  const fs = await import("node:fs"), path = await import("node:path");
+  const root = new URL("..", import.meta.url).pathname;
+  const files = fs.readdirSync(root, { recursive: true }).filter((f) => f.endsWith(".mjs") && !f.endsWith(".test.mjs"));
+  const direct = files.filter((f) => { const s = fs.readFileSync(path.join(root, f), "utf8"); return s.includes("api.github.com") && /\bfetch(Fn|Impl)?\(/.test(s) && f !== path.join("orch", "github.mjs"); });
+  assert.deepEqual(direct.filter((f) => !/countApi\(await fetch/.test(fs.readFileSync(path.join(root, f), "utf8"))), []);
+  assert.ok(direct.length >= 5, "찾는 방법이 깨지지 않았는지");
 });
