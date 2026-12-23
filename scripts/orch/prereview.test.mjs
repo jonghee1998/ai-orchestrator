@@ -7,7 +7,7 @@ import os from "node:os";
 import path from "node:path";
 import { execFileSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
-import { prereviewNeeded, prereviewPrompt, prereviewFix, prereviewNote, restorePlan, snapshot, PREREVIEW_FILE } from "./prereview.mjs";
+import { prereviewNeeded, prereviewPrompt, prereviewFix, prereviewNote, prereviewResult, restorePlan, snapshot, PREREVIEW_FILE, PREREVIEW_TIME_RULE } from "./prereview.mjs";
 import { shapeSites } from "./case-check.mjs";
 import * as C from "./core.mjs";
 
@@ -394,4 +394,61 @@ test("2.182.0 [시간 절약] Claude 미리 검수는 정식 검수와 같은 �
   const fix = y.slice(y.indexOf("- name: Claude (미리 검수 지적 고치기, 2.129.0)"), y.indexOf("- name: Token use (step-impl, 미리 검수 고치기)"));
   assert.match(fix, /steps\.prep\.outputs\.model_args/);
   assert.doesNotMatch(fix, /prereview_model/);
+});
+
+test("2.208.0 [시간] 끊긴 미리 검수: 그때까지 적은 진짜 지적은 살려 고치고, 임시 글만 있으면 예전처럼 결과 없음", () => {
+  const ph = { path: ".", body: C.REVIEW_UNFINISHED_BODY };
+  const real = { path: "src/q.mjs", line: 3, body: "빈 값이면 NaN" };
+  // [정상] 끝난 검수는 그대로
+  for (const v of [{ verdict: "PASS", summary: "문제 없음", findings: [] }, { verdict: "FAIL", summary: "s", findings: [real] }]) assert.equal(prereviewResult(v), v);
+  // [실패] 끊김: 임시 지적은 빼고 진짜 지적만. 판정 칸이 무엇이든 고치기로 간다
+  for (const verdict of ["FAIL", "PASS", undefined]) {
+    const r = prereviewResult({ verdict, summary: C.REVIEW_UNFINISHED, findings: [ph, real, { body: "  " }, null] });
+    assert.deepEqual(r, { verdict: "FAIL", summary: C.REVIEW_UNFINISHED, findings: [real], unfinished: true });
+    assert.match(prereviewFix(r), /빈 값이면 NaN/);
+    assert.doesNotMatch(prereviewFix(r), new RegExp(C.REVIEW_UNFINISHED_BODY));
+    assert.match(prereviewNote(r), /지적 1개[^\n]*시간 안에 끝나지 않아[^\n]*정식 검수가 처음부터 본다/);
+  }
+  assert.doesNotMatch(prereviewNote({ verdict: "FAIL", summary: "s", findings: [real] }), /끝나지 않아/, "끝난 검수에는 안 붙음");
+  // [없음·잘못된 값] 살릴 지적이 없음 → 결과 없음
+  for (const bad of [null, undefined, [], "x", 3, { summary: C.REVIEW_UNFINISHED }, { summary: C.REVIEW_UNFINISHED, findings: "x" }, { summary: C.REVIEW_UNFINISHED, findings: [] }, { summary: C.REVIEW_UNFINISHED, findings: [ph, { body: ` ${C.REVIEW_UNFINISHED_BODY}\n` }] }]) assert.equal(prereviewResult(bad), null, JSON.stringify(bad));
+  // 정식 검수 지시가 쓰라고 하는 임시 판정이 바로 이 모양이다(글이 갈라지면 임시 지적을 진짜로 고치게 됨)
+  const shown = C.reviewPrompt({ goal: "g", steps: [{ id: 1, title: "t", task: "a", done_when: ["b"], stop_if: [] }] }, 1, "abc", { reviewer: "claude" }).match(/`(\{"verdict":"FAIL","summary":[^`]*\})`/);
+  assert.equal(prereviewResult(JSON.parse(shown[1])), null);
+});
+
+test("2.208.0 [경로] fix 명령(진짜 git): 끊긴 검수가 적어 둔 지적이 고치기 지시와 SUMMARY 글로 간다", () => {
+  const { d, start } = repo();
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "pre-cut-"));
+  const env = { RUNNER_TEMP: tmp, START_SHA: start, MODE: "implement" };
+  fs.writeFileSync(path.join(tmp, "review-base.md"), "검수 지시");
+  fs.writeFileSync(path.join(d, "src/q.mjs"), "let chain = Promise.resolve();\nexport function save(v) {\n  chain = chain.then(() => write(v));\n  return chain;\n}\n");
+  assert.match(cli(d, "gate", env).o.prompt, /명령 하나는 3분에 끊긴다/);
+  fs.mkdirSync(path.join(d, ".orch"), { recursive: true });
+  fs.writeFileSync(path.join(d, PREREVIEW_FILE), JSON.stringify({ verdict: "FAIL", summary: C.REVIEW_UNFINISHED, findings: [{ path: ".", body: C.REVIEW_UNFINISHED_BODY }, { path: "src/q.mjs", line: 3, body: "실패한 쓰기 뒤 사슬이 끊김" }] }));
+  const f = cli(d, "fix", env);
+  assert.equal(f.o.retry, "true");
+  assert.match(f.o.prompt, /1\. `src\/q\.mjs:3` — 실패한 쓰기 뒤 사슬이 끊김/);
+  assert.match(fs.readFileSync(path.join(tmp, "prereview-note.md"), "utf8"), /지적 1개[^\n]*시간 안에 끝나지 않아/);
+});
+
+test("2.208.0 [시간] 미리 검수의 명령 제한은 단계 제한보다 훨씬 짧고, 지시에 적은 숫자와 워크플로 값이 같으며, 도구 시간을 따로 잰다", () => {
+  const y = fs.readFileSync(path.join(HERE, "../../.github/workflows/engine-claude-work.yml"), "utf8");
+  const step = (name) => { const i = y.indexOf(`      - name: ${name}`); assert.ok(i > 0, name); const j = y.indexOf("\n      - name:", i + 1); return y.slice(i, j < 0 ? undefined : j); };
+  const s = step("Claude (미리 검수, 2.129.0)");
+  const num = (re) => Number(s.match(re)[1]);
+  const def = num(/BASH_DEFAULT_TIMEOUT_MS: '(\d+)'/), max = num(/BASH_MAX_TIMEOUT_MS: '(\d+)'/), limit = num(/timeout-minutes: (\d+)/) * 60_000;
+  assert.ok(def <= max && max * 3 <= limit, `명령 하나(${max})가 검수(${limit})의 3분의 1을 넘지 않음`);
+  assert.match(PREREVIEW_TIME_RULE, new RegExp(`이 검수는 ${limit / 60_000}분에 끊기고, 명령 하나는 ${def / 60_000}분에 끊긴다`));
+  // 시간 지시는 Claude 미리 검수에만(Codex는 결과를 엔진이 받아 적어 중간 저장이 없음), 정식 검수 지시에도 없음
+  assert.doesNotMatch(prereviewPrompt("x", "abc"), /명령 하나는/);
+  assert.match(prereviewPrompt("x", "abc", { timed: true }), /명령 하나는/);
+  // 재기 설정은 검수 앞, 합계는 검수 뒤. 두 단계 모두 같은 기록 파일을 쓰고 실패해도 멈추지 않음
+  const on = step("Tool timing hooks (미리 검수"), rep = step("Tool time (미리 검수");
+  assert.match(on, /ORCH_TOOL_TIME_LOG: \$\{\{ runner\.temp \}\}\/orch-tool-times-prereview\.jsonl/);
+  assert.match(on, /settings "\$RUNNER_TEMP\/orch-prereview-settings\.json" \|\| echo '\{\}' > "\$RUNNER_TEMP\/orch-prereview-settings\.json"/);
+  assert.match(rep, /report "\$RUNNER_TEMP\/orch-tool-times-prereview\.jsonl" "미리 검수"/);
+  for (const b of [on, rep]) assert.match(b, /continue-on-error: true/);
+  assert.match(rep, /if: always\(\) && steps\.prereview\.outputs\.run == 'true'/, "12분에 끊겨도 합계를 남김");
+  assert.ok(y.indexOf(on) < y.indexOf(s) && y.indexOf(s) < y.indexOf(rep));
 });

@@ -511,6 +511,13 @@ jobs:
           ORCH_SONNET: ${{ (env.ORCH_GATE_SONNET || vars.ORCH_SONNET) }}
           ORCH_OPUS: ${{ (env.ORCH_GATE_OPUS || vars.ORCH_OPUS) }}
           ORCH_FABLE: ${{ (env.ORCH_GATE_FABLE || vars.ORCH_FABLE) }}
+      - name: Tool timing hooks (미리 검수, 2.208.0)
+        if: steps.prereview.outputs.run == 'true' && steps.codex_pre.outputs.ok != 'true'
+        continue-on-error: true
+        # 미리 검수가 어느 명령에 시간을 쓰는지 잰다(전체 테스트 막기 훅도 같이 들어감). 실패해도 빈 설정이라 검수는 그대로 돈다.
+        env:
+          ORCH_TOOL_TIME_LOG: ${{ runner.temp }}/orch-tool-times-prereview.jsonl
+        run: node "$RUNNER_TEMP/orch/tool-time.mjs" settings "$RUNNER_TEMP/orch-prereview-settings.json" || echo '{}' > "$RUNNER_TEMP/orch-prereview-settings.json"
       - name: Claude (미리 검수, 2.129.0)
         id: prereview_ai
         if: steps.prereview.outputs.run == 'true' && steps.codex_pre.outputs.ok != 'true'
@@ -524,7 +531,7 @@ jobs:
           allowed_bots: "*"
           claude_args: >-
             --max-turns 60
-            --settings ${{ runner.temp }}/orch-guard-settings.json
+            --settings ${{ runner.temp }}/orch-prereview-settings.json
             ${{ steps.prereview_model.outputs.args || steps.prep.outputs.model_args }}
             --tools "Read,Write,Glob,Grep,Bash"
             --allowedTools "Read,Write,Glob,Grep,LS,Bash(node:*),Bash(npm test:*),Bash(python3:*),Bash(ls:*),Bash(cat:*),Bash(head:*),Bash(tail:*),Bash(grep:*),Bash(wc:*),Bash(git status:*),Bash(git diff:*),Bash(git log:*),Bash(git show:*)"
@@ -533,8 +540,13 @@ jobs:
         env:
           CLAUDE_CODE_PROMPT_CACHE_TTL: 5m   # 2.197.0 토큰 절약: 이유는 docs/pm/rules.md '토큰 효율', 빠지면 engine-callers.test 실패
           CLAUDE_CODE_DISABLE_BUNDLED_SKILLS: '1'
-          BASH_DEFAULT_TIMEOUT_MS: '600000'
-          BASH_MAX_TIMEOUT_MS: '900000'
+          # 2.208.0: 명령 하나 3분, 길게 줘도 4분. 전에는 10분·15분이라 단계 제한(12분)보다 길어, 오래 도는 명령 하나가 검수를 통째로 버리게 했다
+          BASH_DEFAULT_TIMEOUT_MS: '180000'
+          BASH_MAX_TIMEOUT_MS: '240000'
+      - name: Tool time (미리 검수, 2.208.0)
+        if: always() && steps.prereview.outputs.run == 'true' && steps.codex_pre.outputs.ok != 'true'
+        continue-on-error: true
+        run: node "$RUNNER_TEMP/orch/tool-time.mjs" report "$RUNNER_TEMP/orch-tool-times-prereview.jsonl" "미리 검수"
       - name: Token use (step-review, 미리 검수)
         id: tokens_pre
         if: always() && steps.prereview.outputs.run == 'true' && steps.codex_pre.outputs.ok != 'true'
