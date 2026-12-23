@@ -236,30 +236,88 @@ export function createLimiter(max: number): <T>(fn: () => Promise<T>) => Promise
     });
 }
 
-export async function readPendingPlans(f: Fetch, token: string, repo: string, limit: ReturnType<typeof createLimiter> = createLimiter(4)): Promise<PendingPlan[]> {
-  const issues = (await call(f, token, "GET", `/repos/${repo}/issues?state=open&per_page=30`)) as PlanIssue[];
-  const candidates = (Array.isArray(issues) ? issues : [])
+/** 목록 한 쪽 크기. 이만큼 꽉 차면 다음 쪽이 있을 수 있다. */
+const LIST_PER_PAGE = 100;
+/** 열린 Issue 목록(계획·아이디어가 같이 씀) 쪽 상한: 500개. PR이 섞여 와서 넉넉히 잡는다. */
+const OPEN_ISSUES_MAX_PAGES = 5;
+/** 댓글 쪽 상한: 1000개. */
+const COMMENTS_MAX_PAGES = 10;
+
+/**
+ * `path`(per_page=100 포함)를 1쪽부터 읽는다. 1쪽 주소에는 page를 붙이지 않고 2쪽부터 &page=N을 붙인다.
+ * 100개보다 적게 온 쪽에서 끝낸다(딱 100개면 다음 쪽을 한 번 더 묻고, 빈 목록이면 정상 끝).
+ * 응답이 배열이 아니거나 조회가 실패하거나 상한째 쪽도 꽉 차면 던진다 — 읽은 만큼만 돌려주지 않는다.
+ * `gate`가 있으면 쪽마다 거쳐 간다(동시 조회 제한).
+ */
+export async function readAllPages<T>(f: Fetch, token: string, path: string, maxPages: number, gate?: ReturnType<typeof createLimiter>): Promise<T[]> {
+  const out: T[] = [];
+  for (let page = 1; page <= maxPages; page++) {
+    const url = page === 1 ? path : `${path}&page=${page}`;
+    const get = () => call(f, token, "GET", url);
+    const j = await (gate ? gate(get) : get());
+    if (!Array.isArray(j)) throw new GitHubError(500, `${path.split("?")[0]}: 목록이 배열이 아님`);
+    out.push(...(j as T[]));
+    if (j.length < LIST_PER_PAGE) return out;
+  }
+  throw new GitHubError(500, `${path.split("?")[0]}: 쪽 상한(${maxPages})까지 꽉 차 다음 쪽이 있을 수 있음`);
+}
+
+/** 쪽 사이에 목록이 밀려 같은 Issue가 두 번 올 수 있어 번호로 한 번만 남긴다(처음 온 것을 남김). */
+function uniqueByNumber<T extends { number?: number }>(list: T[]): T[] {
+  const seen = new Set<number>();
+  return list.filter((i) => {
+    if (typeof i?.number !== "number") return true;
+    if (seen.has(i.number)) return false;
+    seen.add(i.number);
+    return true;
+  });
+}
+
+/** 열린 Issue(PR 포함) 전체: 한 저장소 읽기에서 한 번만 읽어 계획과 아이디어가 같이 쓴다. */
+const readOpenIssues = async (f: Fetch, token: string, repo: string) =>
+  uniqueByNumber(await readAllPages<PlanIssue & IdeaIssue>(f, token, `/repos/${repo}/issues?state=open&per_page=${LIST_PER_PAGE}`, OPEN_ISSUES_MAX_PAGES));
+
+/** Issue 댓글을 끝까지(오래된 것부터, 쪽마다 동시 조회 제한을 거침). */
+const readComments = <T>(f: Fetch, token: string, repo: string, number: number, limit: ReturnType<typeof createLimiter>) =>
+  readAllPages<T>(f, token, `/repos/${repo}/issues/${number}/comments?per_page=${LIST_PER_PAGE}`, COMMENTS_MAX_PAGES, limit);
+
+export async function readPendingPlans(f: Fetch, token: string, repo: string, limit: ReturnType<typeof createLimiter> = createLimiter(4), open: Promise<PlanIssue[]> = readOpenIssues(f, token, repo)): Promise<PendingPlan[]> {
+  const issues = await open;
+  const candidates = issues
     .filter((i) => isPlanCandidate(repo, i) && parsePendingPlan(repo, i, []) !== null)
     .slice(0, MAX_PENDING_PLANS);
   const list = await Promise.all(candidates.map(async (i) => {
-    // Limit: only the first page (100 comments) is read; a plan Issue with more comments may show an older review round.
+    // 댓글은 100개가 넘어도 끝까지 읽는다(최신 감사 라운드가 뒤에 있음). 0개면 묻지 않는다.
     if (i.comments === 0) return parsePendingPlan(repo, i, []);
-    const comments = (await limit(() => call(f, token, "GET", `/repos/${repo}/issues/${i.number}/comments?per_page=100`))) as PlanComment[];
-    return parsePendingPlan(repo, i, Array.isArray(comments) ? comments : []);
+    return parsePendingPlan(repo, i, await readComments<PlanComment>(f, token, repo, i.number, limit));
   }));
   return list.filter((p): p is PendingPlan => p !== null);
 }
 
-/** Ideas read per repo (newest first); each costs one comments request. */
+/** Ideas read per repo; each costs at least one comments request (GitHub hourly limit), so this is not raised. */
 export const MAX_IDEAS = 15;
 
-export async function readIdeas(f: Fetch, token: string, repo: string, limit: ReturnType<typeof createLimiter> = createLimiter(4)): Promise<Idea[]> {
-  const issues = (await call(f, token, "GET", `/repos/${repo}/issues?state=all&sort=created&direction=desc&per_page=50`)) as IdeaIssue[];
-  const candidates = (Array.isArray(issues) ? issues : []).filter((i) => isIdeaCandidate(repo, i)).slice(0, MAX_IDEAS);
-  const list = await Promise.all(candidates.map(async (i) => {
+/**
+ * 순서: 열린 목록의 아이디어 → state=all 응답에만 있는 열린 아이디어 → 닫힌 아이디어(각각 온 순서), 같은 번호는 열린 목록 쪽
+ * 한 번만, 그 뒤 MAX_IDEAS로 자른다(닫힌 것이 열린 것을 밀어내지 않음). 닫힌 아이디어는 최근 Issue·PR 50개 안의 것만 보인다.
+ * state=all 응답이 배열이 아니면 '닫힌 아이디어 없음'으로 치지 않고 던진다.
+ */
+export async function readIdeas(f: Fetch, token: string, repo: string, limit: ReturnType<typeof createLimiter> = createLimiter(4), open: Promise<IdeaIssue[]> = readOpenIssues(f, token, repo)): Promise<Idea[]> {
+  const [openIssues, all] = await Promise.all([
+    open,
+    call(f, token, "GET", `/repos/${repo}/issues?state=all&sort=created&direction=desc&per_page=50`),
+  ]);
+  if (!Array.isArray(all)) throw new GitHubError(500, "issues?state=all: 목록이 배열이 아님");
+  const mine = (list: IdeaIssue[]) => list.filter((i) => isIdeaCandidate(repo, i));
+  const fromAll = mine(all as IdeaIssue[]);
+  const picked = uniqueByNumber([
+    ...mine(openIssues),
+    ...fromAll.filter((i) => i.state !== "closed"),
+    ...fromAll.filter((i) => i.state === "closed"),
+  ]).slice(0, MAX_IDEAS);
+  const list = await Promise.all(picked.map(async (i) => {
     if (i.comments === 0) return parseIdea(repo, i, []);
-    const comments = (await limit(() => call(f, token, "GET", `/repos/${repo}/issues/${i.number}/comments?per_page=100`))) as IdeaComment[];
-    return parseIdea(repo, i, Array.isArray(comments) ? comments : []);
+    return parseIdea(repo, i, await readComments<IdeaComment>(f, token, repo, i.number, limit));
   }));
   return list.filter((x): x is Idea => x !== null);
 }
@@ -311,8 +369,11 @@ export async function readRepoDetailed(repo: string, env: Env, f: Fetch = fetch)
   const token = readToken(env);
   const self = isSelfRepo(repo, env);
   const limit = createLimiter(4);
+  // 열린 목록은 한 번만 읽어 계획과 아이디어가 같이 쓴다. 둘 다 await하지만, 먼저 catch를 달아 두어 처리 안 된 거절 경고가 나지 않게 한다.
+  const openIssues = readOpenIssues(f, token, repo);
+  openIssues.catch(() => undefined);
   const [runs, sw, usage, plans, ideas, roadmap, pending, notes, jobs, retro, homepage] = await Promise.allSettled([
-    readRuns(f, token, repo), readVars(f, token, repo), readUsageIssue(f, token, repo), readPendingPlans(f, token, repo, limit), readIdeas(f, token, repo, limit),
+    readRuns(f, token, repo), readVars(f, token, repo), readUsageIssue(f, token, repo), readPendingPlans(f, token, repo, limit, openIssues), readIdeas(f, token, repo, limit, openIssues),
     readRoadmap(f, token, repo), readDeployPending(f, token, repo), readPatchNotes(f, token, repo), readAiJobs(f, token, repo),
     self ? readRetro(f, token, repo) : Promise.resolve(null),
     self ? Promise.resolve(null) : readHomepage(f, token, repo),

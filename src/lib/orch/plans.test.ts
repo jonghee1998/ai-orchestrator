@@ -190,7 +190,7 @@ test("readRepo: plans + plansError alongside runs/switches/usage; plan failure l
   assert.deepEqual(v.plans.map((p) => p.number), [100, 101, 102, 103, 104], "non-candidates skipped, at most 5");
   assert.equal(v.plans[0].review!.verdict, "OK");
   assert.equal(calls.filter((c) => c.includes("/comments")).length, 5, "comments only for chosen candidates");
-  assert.ok(calls.includes(`GET /repos/${REPO}/issues?state=open&per_page=30`));
+  assert.ok(calls.includes(`GET /repos/${REPO}/issues?state=open&per_page=100`));
   assert.ok(calls.includes(`GET /repos/${REPO}/issues/100/comments?per_page=100`));
   assert.deepEqual([v.runs, v.runsError, v.switchesError, v.usage], [[], null, null, null]);
   assert.ok(v.switches);

@@ -10,7 +10,7 @@ const get = (fx, p) => fx("GET", new URL(`https://api.github.com${p}`));
 
 test("2.144.0: 가짜 데이터가 엔진 코드로 만들어지고 승인 대기 계획 표시가 실제 계획 hash와 같음", () => {
   const fx = githubFixtures(new Date("2026-12-20T00:00:00Z"));
-  const open = get(fx, `/repos/${REPO}/issues?state=open&per_page=30`);
+  const open = get(fx, `/repos/${REPO}/issues?state=open&per_page=100`);
   assert.equal(open.status, 200);
   const pending = open.body.find((i) => i.number === 13);
   assert.ok(pending, "승인 대기 계획 #13");
