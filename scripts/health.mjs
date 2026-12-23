@@ -262,9 +262,17 @@ export const unknownRepos = (results) => results.filter((r) => r.error).map((r) 
 /** 앞 상태가 알리지 않은 열쇠. 2.193.0 전 상태(toldKeys 없음)는 빈 목록으로 본다(배포 뒤 첫 빨강 점검에서 한 번 더 알릴 수 있음). */
 export const newKeys = (prev, keys) => (keys ?? []).filter((k) => !(prev?.toldKeys ?? []).includes(k));
 
+/** 2.198.0: 빨강 줄이 모두 사진 확인 대기(열쇠 screen:)뿐인가 — 허브 자동 계획이 이 Issue를 '실패 알림'으로 보지 않게 본문에 표식(plan-next failureIssueInfo). */
+export const SCREEN_ONLY_MARK = "<!-- orch-health:screen-only -->";
+export function onlyScreenReds(results) {
+  const reds = (results ?? []).flatMap((r) => r.items ?? []).filter((i) => i.level === "red");
+  return reds.length > 0 && reds.every((i) => String(i.key ?? "").startsWith("screen:"));
+}
+
 export function reportBody(results, nowMs, state) {
   const lv = overall(results);
   const lines = [
+    ...(onlyScreenReds(results) ? [SCREEN_ONLY_MARK] : []),
     `등록된 모든 프로젝트의 짧은 건강검진입니다(읽기만, 3시간마다). 마지막 점검: ${kst(nowMs, "ymdhm")} KST. 직접 고치지 마세요.`,
     "", `**전체: ${ICON[lv]} ${lv === "green" ? "이상 없음" : lv === "yellow" ? "볼 것 있음" : "고칠 것 있음"}**`, "",
     "| 프로젝트 | 상태 | 내용 |", "|---|---|---|",

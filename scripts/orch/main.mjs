@@ -963,11 +963,13 @@ async function blockingRuns(plan, exclude, started = []) {
   for (const b of busy) others.push({ n: b, run: await loadRun(b).catch(() => null) });
   // 2.198.0 [시간]: 화면 사진 확인(orch:screen-ok)만 기다리는 run은 AI를 쓰지 않으니 동시 실행 상한에서 뺀다(경로 겹침은 그대로 본다).
   // 퀀트 계획 10개가 마지막에 사진 확인을 중간 19분·길게는 223분 기다리는 동안 상한 2자리 중 하나를 잡고 있어 다음 계획이 줄 섰다.
-  const counted = others.filter((o) => !C.waitingScreenOnly(o.run?.state)).map((o) => o.n);
+  // 상한 1(ORCH_PARALLEL=1·off — 동시 실행을 끈 저장소)이면 예전처럼 사진 대기 run도 센다(검수: 끄는 스위치는 그대로 하나씩).
+  const cap = C.parallelCap(env);
+  const counted = others.filter((o) => cap === 1 || !C.waitingScreenOnly(o.run?.state)).map((o) => o.n);
   // 2.198.0 [버그]: 막는 계획만 적는다(전에는 진행 중인 계획 모두) — 경로가 겹치는 계획(못 읽으면 겹친다고 봄)이 먼저, 없으면 상한을 채운 계획.
   const overlap = others.filter((o) => !o.run?.plan || !C.plansDisjoint(plan, o.run.plan)).map((o) => o.n);
   if (overlap.length) return { block: overlap, alongside: [], why: "overlap" };
-  if (counted.length + 1 > C.parallelCap(env)) return { block: counted, alongside: [], why: "cap" };
+  if (counted.length + 1 > cap) return { block: counted, alongside: [], why: "cap" };
   return { block: [], alongside: busy };
 }
 
@@ -2025,7 +2027,8 @@ async function askScreen(run, pr, photosSha = null, photosPr = null) {
   await comment(run.n, screenAskText({ sha: pr.head.sha, files: ui.length ? ui : files, where: `이 계획 Issue(#${run.n})`, repo: REPO, photosSha, pr: pr.number, photosPr, photos, again: PLAN_SCREEN_AGAIN }));
   if (fp) await save(run, { screenAskFp: fp, screenAskAt: now(), screenAskShot: { pr: photosSha ? photosPr : pr.number, sha: photosSha ?? pr.head.sha, ask: pr.head.sha } });
   // 2.198.0 [시간]: 이제 이 run은 사진 확인만 기다려 동시 실행 자리를 비우므로(C.waitingScreenOnly) 기다리던 계획을 바로 깨운다 — 다음 순찰(최대 20분)을 기다리지 않게(검수).
-  if (fp && SW().auto) await startWaiting(null).catch((e) => log(`startWaiting after screen ask failed: ${e.message}`));
+  // startWaiting 안에서(재개한 run이 바로 사진을 묻는 경우) 다시 부르면 그 바깥의 startedNow를 못 봐 상한을 넘을 수 있어 건너뛴다(바깥이 이어서 셈, 검수).
+  if (fp && SW().auto && !STARTING_WAITING) await startWaiting(null).catch((e) => log(`startWaiting after screen ask failed: ${e.message}`));
   // 2.198.0 [시간]: 사진 확인은 사람만 할 수 있다 — 허브 건강검진을 바로 불러 주인에게 알린다(health screenAsksOf). 실패는 기록만(다음 정기 점검이 알림).
   if (fp) await tellHub(env.BOT_PAT, (m) => log(`screen ask: ${m}`));
 }
@@ -2109,7 +2112,12 @@ async function pendingDeps(after) {
 }
 
 /** 방금 끝난 계획을 기다리던(orch:wait) 계획 중 선행 계획이 모두 끝난 것을 시작한다. */
+let STARTING_WAITING = false;
 async function startWaiting(doneN) {
+  STARTING_WAITING = true;
+  try { return await startWaitingInner(doneN); } finally { STARTING_WAITING = false; }
+}
+async function startWaitingInner(doneN) {
   // 2.25.0: 같은 이유 반복 알림(orch:alert)이 열려 있으면 자동 모드가 쓴 계획은 시작하지 않는다 — 닫히면 다음 순찰(G1)이 시작한다.
   // 사람이 쓴 계획·사람이 orch:go로 재개한 멈춘 run은 사람의 판단이라 그대로 둔다.
   const alert = openAlert(await gh().get(`/issues?labels=${encodeURIComponent(ALERT_LABEL)}&state=open&per_page=10`).catch(() => []));

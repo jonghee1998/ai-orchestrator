@@ -1814,6 +1814,18 @@ test("2.198.0 [시간] 사진 확인만 기다리는 계획은 바로 빨강(부
   assert.equal(r.level, "red");
   assert.match(r.items[0].text, /사진 확인을 기다리는 계획\(27분째\).*#710.*orch:screen-ok/);
   assert.equal(r.items[0].key, "screen:o/q#710@2026-12-23T04:33:00Z", "새 부탁(시각이 다르면)마다 새 열쇠");
+  // 빨강이 사진 대기뿐이면 본문에 표식 → 허브 자동 계획이 실패 알림으로 보지 않음
+  const { reportBody, onlyScreenReds, SCREEN_ONLY_MARK } = await import("./health.mjs");
+  const { failureIssueInfo } = await import("./orch/plan-next.mjs");
+  assert.equal(onlyScreenReds([r]), true);
+  const body = reportBody([r], now, {});
+  assert.ok(body.includes(SCREEN_ONLY_MARK));
+  assert.deepEqual(failureIssueInfo([{ number: 1, title: "[health] 매일 건강검진", labels: [{ name: "orch:health" }], body }]), [], "사진 대기만이면 실패 알림 아님");
+  const mixed = judgeRepo({ repo: "o/q", screenAsks: got.slice(0, 1), alerts: [{ title: "x", url: "u" }] });
+  assert.equal(onlyScreenReds([mixed]), false);
+  assert.ok(!reportBody([mixed], now, {}).includes(SCREEN_ONLY_MARK));
+  assert.equal(failureIssueInfo([{ number: 1, title: "[health] 매일 건강검진", labels: [{ name: "orch:health" }], body: reportBody([mixed], now, {}) }]).length, 1, "다른 빨강이 섞이면 예전처럼 실패 알림");
+  assert.equal(onlyScreenReds([]), false);
   // 사진 확인 대기만으로 빨강이었으면 확인 뒤 '다시 이상 없음' 멘션을 하지 않음(부탁마다 알림 한 번), 다른 빨강이 섞였으면 예전처럼
   const { decideNotify, nextState } = await import("./health.mjs");
   const day = Date.parse("2026-12-23T03:00:00Z");   // 12:00 KST

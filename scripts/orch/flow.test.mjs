@@ -6937,6 +6937,16 @@ test("2.198.0 [시간] 화면 사진 확인만 기다리는 계획은 동시 실
     await goIssue(g);
     assert.equal(state(g.number), null, "부탁 없는 마지막 단계는 그대로 셈");
   });
+  // 동시 실행을 끈 저장소(ORCH_PARALLEL=1)는 예전처럼 사진 대기 계획도 자리를 셈
+  await withSwitches({ ORCH_AUTO: "on", ORCH_PARALLEL: "1" }, async () => {
+    closeOthers();
+    const a = db.newIssue(pathPlan([["app/a.tsx"]]));
+    await goIssue(a);
+    set(a.number, { status: "finalizing", screenAskFp: "fp1", screenAskAt: new Date().toISOString() });
+    const h = db.newIssue(pathPlan([["src/h"]]));
+    await goIssue(h);
+    assert.equal(state(h.number), null, "상한 1이면 사진 대기 계획 뒤에서 기다림");
+  });
   assert.equal(C.waitingScreenOnly({ status: "finalizing", screenAskFp: "x" }), true);
   assert.equal(C.waitingScreenOnly({ status: "fixing", screenAskFp: "x" }), false);
   assert.equal(C.waitingScreenOnly({ status: "finalizing" }), false);
