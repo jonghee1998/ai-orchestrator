@@ -294,14 +294,14 @@ test("2.175.0 [순서] 엔진은 시작 때 읽은 주간 기록으로 구현 �
   for (const m of body("holdUntilLimit").matchAll(/save\(run, \{ claudeLimitedUntil: until,([^}]*)/g)) assert.match(m[1], /claudeLimitedAt: now\(\)/);
 });
 
-test("2.208.0 [순서] 일찍 풀린 주간 한도는 검수 대기·PM 진단 대기도 풀고, 저장소 메모를 지금으로 당긴다", () => {
-  // 재발 방지(2.208.0 독립 검토): 검수 대기(evaluatePR)와 PM 진단 대기(pmSeatWait)가 일찍 풀린 주간 한도를 몰라 원래 초기화(며칠 뒤)까지 기다릴 뻔함.
+test("2.209.0 [순서] 일찍 풀린 주간 한도는 검수 대기·PM 진단 대기도 풀고, 저장소 메모를 지금으로 당긴다", () => {
+  // 재발 방지(2.209.0 독립 검토): 검수 대기(evaluatePR)와 PM 진단 대기(pmSeatWait)가 일찍 풀린 주간 한도를 몰라 원래 초기화(며칠 뒤)까지 기다릴 뻔함.
   const src = fs.readFileSync(path.join(path.dirname(new URL(import.meta.url).pathname), "main.mjs"), "utf8");
   const body = (name) => src.slice(src.indexOf(`async function ${name}(`), src.indexOf("\n}\n", src.indexOf(`async function ${name}(`)));
   // #919 검수: 일찍 풀림은 검수할 자리(claudeCan·appOnly·route)를 정하기 전에 본다
   const ev = body("evaluatePR");
   const lift = ev.indexOf("if (C.claudeLimited(st) && (await clearLiftedLimit(run))) st = run.state;");
-  assert.ok(lift > 0 && lift < ev.indexOf("const claudeCan = ") && lift < ev.indexOf("const appOnly = "), "일찍 풀림을 자리 정하기 앞에서");
+  assert.ok(lift > 0 && lift < ev.indexOf("C.reviewSeat("), "일찍 풀림을 자리 정하기 앞에서");
   assert.match(body("clearLiftedLimit"), /const \{ until, since \} = C\.limitPair\(st\);/, "since는 한도와 짝(#919 검수)");
   assert.match(body("clearLiftedLimit"), /await forgetClaudeLimit\(until, run\.n\);\n  return true;/);
   const forget = body("forgetClaudeLimit");
@@ -312,7 +312,7 @@ test("2.208.0 [순서] 일찍 풀린 주간 한도는 검수 대기·PM 진단 �
   assert.match(seat, /C\.pmClaudeWait\(\{ memo: C\.limitMemoAt\(label\), memoSince: C\.limitMemoSince\(label\), mine: C\.validLimitUntil\(pair\.until\), since: pair\.since, reading: WEEK_READING \}\)/);
 });
 
-test("2.208.0 [경계] PM 진단 대기의 Claude 시각: 일찍 풀림은 이 계획의 한도에만 since를 짝지음(#919 검수)", () => {
+test("2.209.0 [경계] PM 진단 대기의 Claude 시각: 일찍 풀림은 이 계획의 한도에만 since를 짝지음(#919 검수)", () => {
   const now = Date.parse("2026-12-23T08:00:00Z");
   const iso = (h) => new Date(now + h * 3600e3).toISOString();
   const reading = { pct: 40, checkedAt: iso(-0.5), resetsAt: iso(72) };
@@ -328,7 +328,7 @@ test("2.208.0 [경계] PM 진단 대기의 Claude 시각: 일찍 풀림은 이 �
   assert.equal(C.pmClaudeWait({ nowMs: now }), null);
 });
 
-test("2.208.0 [겹침] 한도 짝·메모 걸린 시각·다른 계획의 남은 한도(#919 검수)", () => {
+test("2.209.0 [겹침] 한도 짝·메모 걸린 시각·다른 계획의 남은 한도(#919 검수)", () => {
   const now = Date.parse("2026-12-23T08:00:00Z");
   const iso = (h) => new Date(now + h * 3600e3).toISOString();
   const reading = { pct: 3, checkedAt: iso(-0.5), resetsAt: iso(48) };
@@ -365,7 +365,7 @@ test("2.208.0 [겹침] 한도 짝·메모 걸린 시각·다른 계획의 남은
   assert.equal(C.liveLimitAmong([], reading, now), null);
 });
 
-test("2.208.0 [순서] 닫힌 계획이 남긴 일찍 풀린 주간 메모는 새 5시간 한도로 바꾸고, PM 진단은 그 한도까지 기다림(#919 2차 검수)", () => {
+test("2.209.0 [순서] 닫힌 계획이 남긴 일찍 풀린 주간 메모는 새 5시간 한도로 바꾸고, PM 진단은 그 한도까지 기다림(#919 2차 검수)", () => {
   const now = Date.parse("2026-12-23T08:00:00Z");
   const iso = (h) => new Date(now + h * 3600e3).toISOString();
   const reading = { pct: 3, checkedAt: iso(-0.5), resetsAt: iso(48) };
