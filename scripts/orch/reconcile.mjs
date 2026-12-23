@@ -28,6 +28,7 @@ export const TIMERS = Object.freeze({
   repeatWindowMin: 1440,  // 반복 중단 알림(2.25.0): 이 시간 안에 같은 이유로 두 번 멈추면 orch:alert, 자동 새 계획 멈춤
   planIdleMin: 120,       // G7(2.63.0): 시작 전 자동 계획이 이만큼 아무 변화 없으면 감사·수정·시작을 다시 부름
   planStaleMin: 1440,     // G7: 이만큼 멈춘 자동 계획은 내용이 낡았을 수 있어 닫고 새로 씀
+  planOldMin: 10080,      // G7(2.237.0): 사람이 쓴 계획은 이만큼(7일) 그대로면 놓아 둔 것 — 다시 부르지 않음(주간 잠금이 풀린 뒤까지는 봄)
   planReviseFailMin: 20,  // G7(2.82.1): PM 자동 수정이 고친 계획을 쓰지 못한 계획은 다시 불러도 같은 결과 — 순찰 한 번 뒤 닫고 새로 씀
   planRunFailMin: 15,     // G7(2.156.0): 마지막 감사·수정 실행이 실패·취소·건너뜀(잠금 등)이면 120분 대신 이만큼 뒤 다시 부름(순찰 한 번 뒤)
   planRunLookbackMin: 60, // G7(2.156.0): 그 실행을 찾을 때 계획이 마지막으로 바뀐 때보다 이만큼 앞부터 본다(이벤트 실행이 바뀐 시각보다 먼저 만들어질 수 있음)
@@ -354,7 +355,7 @@ function planIdle({ auto, issue, owner, autoMark, nowMs }) {
  */
 export function stalePlanCandidate({ auto, issue, owner, autoMark, nowMs = Date.now() }) {
   const idle = planIdle({ auto, issue, owner, autoMark, nowMs });
-  if (idle !== null && idle >= TIMERS.planStaleMin && !engineWritten(issue, autoMark)) return false;   // 하루 지난 사람 계획은 읽지도 않음
+  if (idle !== null && idle >= TIMERS.planOldMin && !engineWritten(issue, autoMark)) return false;   // 오래 놓아 둔 사람 계획은 읽지도 않음
   return idle !== null && idle >= Math.min(TIMERS.planIdleMin, TIMERS.planReviseFailMin, TIMERS.planRunFailMin);
 }
 
@@ -371,8 +372,8 @@ export function stalePlanCandidate({ auto, issue, owner, autoMark, nowMs = Date.
  */
 export const PLAN_RUN_FAILED = Object.freeze(["failure", "cancelled", "timed_out", "startup_failure"]);
 const PLAN_RUN_WORKFLOW = Object.freeze({ review: "plan-review", revise: "plan-revise" });
-export function planRunMissed(runs, n, act) {
-  const re = new RegExp(`^(plan-review|plan-revise) #${Number(n)}$`);
+export function planRunMissed(runs, n, act, only = "plan-review|plan-revise") {
+  const re = new RegExp(`^(${only}) #${Number(n)}$`);
   const mine = (runs ?? []).filter((r) => r && re.test(String(r.display_title ?? "")) && Number.isFinite(Date.parse(r.created_at)));
   if (!mine.length) return { missed: false };
   const last = mine.reduce((a, b) => (Date.parse(b.created_at) > Date.parse(a.created_at) ? b : a));
@@ -411,21 +412,22 @@ export function stalePlan({ auto, issue, owner, autoMark, reviews = [], retries 
   // 2.82.1: PM 자동 수정이 이 라운드 지적으로 고친 계획을 쓰지 못했으면(예: 목표가 바뀌어 거절) plan-revise는 '이미 반영함'으로
   // 건너뛰므로, 2시간씩 두 번 다시 불러도 아무 일도 없다(PD #183: 15:23부터 8시간, 허브 #508: 4.5시간 plan-next를 막음). 바로 닫는다.
   const lastR = reviews.at(-1), own = engineWritten(issue, autoMark);
-  // 2.237.0: 수정까지 끝나 '바로 시작합니다'라고 적었는데 시작 라벨을 못 붙이고 실패한 실행 — 다시 고치거나 닫지 않고 시작만 이어 준다.
-  const toStart = reviseStart && planRunMissed(runs, issue.number, "go").missed && planRunMissed(runs, issue.number, "go").workflow === "plan-revise";
-  if (own && !toStart && reviseFailed && hash && lastR?.hash === hash && lastR.verdict === "REVISE" && idle >= TIMERS.planReviseFailMin) {
+  if (own && !reviseStart && reviseFailed && hash && lastR?.hash === hash && lastR.verdict === "REVISE" && idle >= TIMERS.planReviseFailMin) {
     return { act: "close", reason: "PM 자동 수정이 감사 지적으로 고친 계획을 쓰지 못함(다시 불러도 같은 결과)" };
   }
   // 2.237.0: 사람·PM 대화가 쓴 계획도 자동 모드면 감사 뒤 저절로 고치고 시작한다 — 그 실행이 실패하면 똑같이 다시 부른다(12-24 허브 #965: 수정 실행이
-  // GitHub 한도로 실패해 26분 멈춤. 전에는 끝까지 아무도 안 부름). 닫기·120분 규칙은 없음, 하루가 지나면 사람이 놓아 둔 것으로 본다.
-  if (!own && (idle >= TIMERS.planStaleMin || (!toStart && reviseFailed && lastR?.hash === hash))) return null;   // 고친 계획을 쓰지 못한 것은 다시 불러도 같은 결과(이유 글이 이미 달림)
+  // GitHub 한도로 실패해 26분 멈춤. 전에는 끝까지 아무도 안 부름). 닫기·120분 규칙은 없음, 7일(planOldMin) 넘게 그대로면 사람이 놓아 둔 것으로 본다.
+  if (!own && (idle >= TIMERS.planOldMin || (!reviseStart && reviseFailed && lastR?.hash === hash))) return null;   // 고친 계획을 쓰지 못한 것은 다시 불러도 같은 결과(이유 글이 이미 달림)
   if (idle < TIMERS.planIdleMin || !own) {
     // 2.156.0: 마지막 감사·수정 실행이 실패·건너뜀이면 120분을 기다리지 않는다(스텝 '작업 준비 실패 → 잠깐 뒤 다시 맡김'과 같은 규칙).
     // 닫기는 앞당기지 않는다(120분 규칙 그대로). 잠금·일시정지 중(gated)이면 다시 불러도 또 건너뛰므로 풀린 뒤에 부른다.
     if (gated || !(idle >= TIMERS.planRunFailMin) || retries >= PLAN_RETRY_MAX) return null;
-    const a = toStart ? { act: "go", reason: "계획 수정까지 끝났는데 시작하지 않음" } : planAct({ reviews, hash, next, roundsLeft });
-    if (a.act === "close") return null;
-    const m = planRunMissed(runs, issue.number, a.act);
+    const a = reviseStart ? { act: "go", reason: "계획 수정까지 끝났는데 시작 라벨이 안 붙음" } : planAct({ reviews, hash, next, roundsLeft });
+    // 사람 계획은 닫지 않으므로, 다시 불러도 안 되는 것은 사람에게 한 번 알린다(예: 마지막 라운드에 계획은 고쳤는데 댓글부터 못 단 수정)
+    const stuck = a.act === "close" && !own && planRunMissed(runs, issue.number, "go", "plan-revise").missed;
+    if (a.act === "close" && !stuck) return null;
+    if (stuck) return quickCapNoted ? null : { act: "quickCap", reason: `계획을 고친 실행이 실패했고 ${a.reason} — 이대로 시작하려면 \`orch:go\`를 붙여 주세요` };
+    const m = reviseStart ? { missed: true, workflow: "plan-revise", why: "시작 라벨을 못 붙이고 끝남" } : planRunMissed(runs, issue.number, a.act);
     if (!m.missed) return null;
     const why = `마지막 ${m.workflow} 실행이 ${m.why}`;
     if (quick >= PLAN_QUICK_MAX) {
@@ -458,9 +460,16 @@ export const PM_REVISE_MARK = "<!-- orch:pm-auto -->";
 export function reviseNoted(comments, owner, round) {
   return reviseNote(comments, owner, round) != null;
 }
-/** 2.237.0: 그 라운드의 수정 댓글이 '바로 시작합니다'라고 끝났나(plan-revise.noteComment의 끝 안내). */
-export function reviseStarts(comments, owner, round) {
-  return /^_.*바로 시작합니다\(`orch:go`\)\._$/.test(String(reviseComment(comments, owner, round)?.body ?? "").trimEnd().split("\n").at(-1));
+/**
+ * 2.237.0: 수정까지 끝나 '바로 시작합니다'라고 적었는데 시작 라벨이 안 붙은 채인가. 실행 목록으로 보지 않는다 — 계획을 고치면 그 수정이 연 plan-review 실행이
+ * 더 늦게 생겨 '마지막 실행'이 실패한 수정이 아니다. 대신 그 댓글(또는 그 뒤 순찰의 다시 부르기 표시)이 마지막 일인지로 본다: 엔진이 라벨을 받았거나
+ * 사람이 계획을 또 고쳤으면 그 뒤 댓글이 있거나 바뀐 시각이 댓글보다 늦다.
+ */
+export function startPending(comments, owner, round, updatedAt) {
+  const note = reviseComment(comments, owner, round), last = (comments ?? []).at(-1);
+  if (!note || !/^_.*바로 시작합니다\(`orch:go`\)\._$/.test(String(note.body).trimEnd().split("\n").at(-1))) return false;
+  if (last !== note && !(last?.user?.login === owner && String(last.body ?? "").startsWith(PLAN_QUICK_MARK))) return false;
+  return Date.parse(updatedAt) - Date.parse(last.created_at) <= 2 * 60000;   // 시각을 못 읽으면(NaN) false
 }
 function reviseComment(comments, owner, round) {
   if (!owner || !Number.isInteger(round)) return null;

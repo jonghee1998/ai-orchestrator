@@ -6115,7 +6115,10 @@ test("2.237.0 [경로] 사람이 쓴 계획의 수정 실행이 두 시간도 �
     db.addComment(n, `<!-- orch-plan-review:v1 ${JSON.stringify({ round: 1, hash: planHash(C.parsePlan(body).plan), verdict: "REVISE", reviewer: "claude", findings: [{ step: 1, severity: "medium", body: "x" }] })} -->`, { login: "github-actions[bot]", id: 41898282, type: "Bot" });
     db.planRuns = [{ display_title: `plan-revise #${n}`, status: "completed", conclusion: "failure", created_at: at }]; issue.updated_at = at;
     const before = db.planRevises?.length ?? 0; await fire("schedule", {});
-    assert.equal(db.planRevises.length, before + 1); assert.equal(db.planRevises.at(-1).issue, String(n)); assert.ok(db.comments[n].at(-1).body.startsWith(R.PLAN_QUICK_MARK)); assert.equal(issue.state, "open");
+    assert.equal(db.planRevises.length, before + 1); assert.equal(db.planRevises.at(-1).issue, String(n)); assert.ok(db.comments[n].at(-1).body.startsWith(R.PLAN_QUICK_MARK)); assert.match(db.comments[n].at(-1).body, /실패\(failure\)\) — 수정\(plan-revise\)을 다시 부릅니다 \(빠른 다시 부르기 1\/3\)/); assert.equal(issue.state, "open");
+    // 수정까지 끝나고 시작 라벨만 못 붙은 계획: 순찰이 orch:go를 붙임
+    const t = new Date(Date.now() - 20 * 60000).toISOString(); db.comments[n] = db.comments[n].slice(0, 1); db.addComment(n, `${R.PM_REVISE_MARK} round:1\n\n_마지막 라운드라 다시 감사하지 않고 바로 시작합니다(\`orch:go\`)._`, OWNER); db.comments[n].at(-1).created_at = t; issue.updated_at = t;
+    await fire("schedule", {}); assert.ok(labels(n).includes("orch:go") || labels(n).includes("orch:run"), labels(n).join());
     issue.state = "closed"; db.planRuns = [];
   });
 });

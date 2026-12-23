@@ -2405,7 +2405,7 @@ async function stalePlans() {
     const last = reviews.at(-1);
     const parsed = C.parsePlan(issue.body);
     const plan = parsed.ok ? parsed.plan : null;
-    // 2.156.0: 120분 전이면 마지막 감사·수정 실행이 실패·건너뜀인지 실행 목록에서 본다(그때만 읽음). 못 읽으면 120분 규칙대로.
+    // 2.156.0: 120분 전이면 마지막 감사·수정 실행이 실패·건너뜀인지 실행 목록에서 본다(그때만 읽음). 못 읽으면 120분 규칙대로. 사람 계획은 120분 규칙이 없어 늘 읽는다(못 읽으면 부르지 않음).
     const runs = R.minutesSince(issue.updated_at) < R.TIMERS.planIdleMin || !R.engineWritten(issue, AUTO_PLAN_MARK)
       ? await planRuns(issue).catch((e) => (log(`G7 #${issue.number}: plan run list read failed: ${e.message}`), [])) : [];
     const quick = (mark) => (R.engineWritten(issue, AUTO_PLAN_MARK) ? R.quickRetries(comments, OWNER, Date.now(), mark) : R.quickSinceReview(comments, OWNER, mark));
@@ -2415,7 +2415,7 @@ async function stalePlans() {
       hash: plan ? planHash(plan) : null,
       next: last && ["OK", "REVISE"].includes(last.verdict) ? autoNext({ review: last, round: last.round, auto: true, plan }) : null,   // 실패한 감사(ERROR)는 판정이 아님 — plan-review 실행처럼 next 없음
       roundsLeft: reviews.length < MAX_ROUNDS && !(last && plan && reviews.length >= capAfter(plan, last)),
-      reviseFailed: !!last && R.reviseNoted(comments, OWNER, last.round), reviseStart: !!last && R.reviseStarts(comments, OWNER, last.round),
+      reviseFailed: !!last && R.reviseNoted(comments, OWNER, last.round), reviseStart: !!last && R.startPending(comments, OWNER, last.round, issue.updated_at),
       runs, quick: quick(R.PLAN_QUICK_MARK), quickCapNoted: quick(R.PLAN_QUICK_CAP_MARK) > 0,
       gated: !!C.gateReason(SW()),
     });
@@ -2433,9 +2433,9 @@ async function stalePlans() {
       continue;
     }
     const what = { review: "감사를 다시 부릅니다", revise: "수정(plan-revise)을 다시 부릅니다", go: "시작(`orch:go`)을 붙입니다" }[a.act];
-    // 2.156.0: 빠른 다시 부르기는 따로 표시(G7 횟수 PLAN_RETRY_MAX에 넣지 않음, 하루 PLAN_QUICK_MAX번까지).
+    // 2.156.0: 빠른 다시 부르기는 따로 표시(G7 횟수 PLAN_RETRY_MAX에 넣지 않음, 엔진 계획은 하루, 사람 계획은 감사 한 번에 PLAN_QUICK_MAX번까지).
     await gh().post(`/issues/${n}/comments`, { body: a.quick
-      ? `${R.PLAN_QUICK_MARK}\n🔁 순찰(G7): ${a.reason} — ${R.TIMERS.planIdleMin}분을 기다리지 않고 ${what} (빠른 다시 부르기 ${a.quick}/${R.PLAN_QUICK_MAX}).`
+      ? `${R.PLAN_QUICK_MARK}\n🔁 순찰(G7): ${a.reason} — ${R.engineWritten(issue, AUTO_PLAN_MARK) ? `${R.TIMERS.planIdleMin}분을 기다리지 않고 ` : ""}${what} (빠른 다시 부르기 ${a.quick}/${R.PLAN_QUICK_MAX}).`
       : `${R.STALE_PLAN_MARK}\n🔁 순찰(G7): ${a.reason} — ${what}.` });
     if (a.act === "review") await ro().post("/actions/workflows/plan-review.yml/dispatches", { ref: "main", inputs: { issue: String(n) } });
     if (a.act === "revise") await ro().post("/actions/workflows/plan-revise.yml/dispatches", { ref: "main", inputs: { issue: String(n), final: a.final ? "true" : "false" } });
