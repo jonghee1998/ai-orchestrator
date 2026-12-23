@@ -192,7 +192,7 @@ const newLane = (attempt = 1) => ({
   fixNote: null,
   dispatchedAt: null,
   ciRerunFor: null,   // 2.164.0: 없으면 laneState가 run 상위에 비친 다른 레인 값을 읽음
-  codexFallbackWhy: null, codexRetryFor: null,   // 2.208.0
+  codexRetryFor: null,   // 2.208.0 (codexFallbackWhy는 위 줄)
 });
 
 /** 스텝 k의 보기: run 값 위에 레인 값. 레인이 없으면 'stale', run이 중단·취소·최종 단계면 그 상태. */
