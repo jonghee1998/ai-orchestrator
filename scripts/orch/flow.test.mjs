@@ -6899,3 +6899,36 @@ test("2.195.0 [시간] 화면 사진 확인만 기다리는 계획은 동시 실
   assert.equal(C.waitingScreenOnly({ status: "finalizing" }), false);
   assert.equal(C.waitingScreenOnly(null), false);
 });
+
+test("2.195.0 [시간] 최종 PR이 사진 확인을 부탁하는 순간 상한에 막혀 기다리던 계획이 바로 시작(다음 순찰을 기다리지 않음)", async () => {
+  // 재발 방지(검수): 자리를 비워도 기다리던 계획은 다음 순찰(최대 20분)에야 시작해 효과 대부분이 사라질 뻔했다.
+  await withSwitches({ ORCH_AUTO: "on" }, async () => {
+    closeOthers();
+    db.screensRun = true;
+    db.impactMap = { uiPaths: ["src/**"] };
+    db.finalSha = null; db.compareCommits = null;
+    const a = db.newIssue(pathPlan([["src/text.mjs"]]));
+    await goIssue(a);
+    const b = db.newIssue(pathPlan([["lib/b"]]));
+    await goIssue(b);
+    const c = db.newIssue(pathPlan([["lib/c"]]));
+    await goIssue(c);
+    assert.equal(state(c.number), null, "상한(2)에 걸려 기다림");
+    const n = a.number;
+    const s = "e".repeat(40);
+    db.refs[C.stepBranch(n, 1)] = s;
+    await publish(n, "implement", 1);
+    ciPass(s);
+    await codexSays(state(n).pr, s, "completed", false);
+    const final = db.issues[state(n).finalPr];
+    (db.prFiles ??= {})[final.number] = [{ filename: "src/text.mjs", sha: "blob-a", status: "modified" }];
+    db.commitInfo = { ...(db.commitInfo ?? {}), [final.head.sha]: { commit: { committer: { date: "2026-12-22T10:00:00Z" } } } };
+    (db.shotIndex ??= {})[`pr-${final.number}/${final.head.sha.slice(0, 7)}`] = { files: [{ name: "a-390.png" }], skipped: [] };
+    ciPass(final.head.sha);
+    await ciDone(final.number);
+    assert.ok(state(n).screenAskFp, "사진 확인 부탁");
+    assert.equal(C.waitingScreenOnly(state(n)), true);
+    assert.equal(state(c.number)?.status, "implementing", "부탁 직후 기다리던 계획이 시작");
+    assert.ok(!labels(c.number).includes("orch:wait"));
+  });
+});

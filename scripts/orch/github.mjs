@@ -9,9 +9,9 @@ export const RETRYABLE = new Set(["GET", "PATCH", "PUT", "DELETE"]);
  * 2.90.1: read at call time, not at import. A test file that imported this module (through core·plan-next) before
  * setting the env kept the real 2+5+10 s waits — the hub's own `npm test` spent ~170 s of its ~190 s sleeping there.
  */
-// 2.195.0 [시간]: 2·5·10초(17초)에 30·60초를 더해 약 1분 47초까지 — 12-22 15:17 GitHub 503 한 번에 퀀트·ai-teaching·대시보드 순찰이
+// 2.195.0 [시간]: 2·5·10초(17초)에 30초를 더해 47초까지(잠금 안에서 세 번 실패해도 잠금 만료 5분 안 — 검수) — 12-22 15:17 GitHub 503 한 번에 퀀트·ai-teaching·대시보드 순찰이
 // 17초 만에 모두 실패해 다음 순찰(20분)까지 일이 밀렸다(퀀트 51093420780: GET /issues 503). 쓰기는 지금처럼 같은 메서드만(POST는 다시 안 함).
-export const retryWaits = () => (process.env.ORCH_RETRY_WAITS_MS ?? "2000,5000,10000,30000,60000").split(",").map(Number);
+export const retryWaits = () => (process.env.ORCH_RETRY_WAITS_MS ?? "2000,5000,10000,30000").split(",").map(Number);
 
 /**
  * 2.100.7: GitHub 사용량 제한 응답이면 기다릴 시간(ms), 아니면 null. 2차 제한(짧은 시간 많은 요청·댓글)과 1차 제한(시간당 5000)은
