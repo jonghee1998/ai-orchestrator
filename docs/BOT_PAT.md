@@ -26,7 +26,7 @@
 | `engine-plan-review.yml` | 자동 모드에서 `orch:go` 라벨을 소유자로 붙이기(엔진은 소유자 라벨에만 시작). Codex 잠금 | Contents 읽기·쓰기·Actions 읽기(잠금), Issues 읽기·쓰기 |
 | `engine-plan-revise.yml` | `plan-revise.mjs`: 계획 Issue 본문 고치기·댓글·라벨. Codex 잠금 | Contents 읽기·쓰기·Actions 읽기(잠금), Issues 읽기·쓰기 |
 | `engine-pm-merge.yml` | `pm-merge.mjs`: PR 댓글, 소유자 토큰으로 squash 반영(`PUT /pulls/N/merge`). 검수 잡 디스패치는 워크플로 토큰 | Contents·Issues·Pull requests 읽기·쓰기 |
-| `engine-pm-unblock.yml` | `pm-unblock.mjs`: 계획 Issue 읽기·고치기·댓글·라벨, 연결된 PR의 PR 인라인 리뷰 댓글 조회(`prepare`: `/pulls/{pr}/comments` — 실패하면 빈 목록으로 넘어가 PM이 인라인 지적 없이 판단함)와 PR 대화 댓글 읽기. Codex 잠금 | Contents 읽기·쓰기·Actions 읽기(잠금), Issues 읽기·쓰기, Pull requests 읽기 |
+| `engine-pm-unblock.yml` | `pm-unblock.mjs`: 계획 Issue 읽기·고치기·댓글·라벨, 연결된 PR의 PR 인라인 리뷰 댓글 조회(`prepare`: `/pulls/{pr}/comments` — 실패하면 빈 목록으로 넘어가 PM이 인라인 지적 없이 판단함)와 PR 대화 댓글 읽기. Codex 잠금. 2.193.0: '사람 판단 필요' 결론 직후 **허브** 저장소에 `repository_dispatch`(`orch-health`, `tellHub`)로 건강검진을 바로 부름 — 허브 Contents 쓰기가 없으면 기록만 남고 정기 점검(3시간마다)이 알림 | Contents 읽기·쓰기·Actions 읽기(잠금), Issues 읽기·쓰기, Pull requests 읽기. 허브: Contents 읽기·쓰기(dispatch) |
 | `final-sync.yml` | 호출 파일 → `engine-final-sync.yml`에 넘김 | 엔진 본문과 같음 |
 | `idea-review.yml` | 허브 전용. Codex 잠금만 | Contents 읽기·쓰기, Actions 읽기 |
 | `orchestrator.yml` | 호출 파일 → `engine-orchestrator.yml`에 넘김 | 엔진 본문과 같음 |
@@ -54,6 +54,7 @@
 | 허브 BOT_PAT (계획 처리 호출) | `jonghee1998/orch-sandbox`(엔진 시험장, 카나리) | 읽기 | 읽기·쓰기 | 필요 없음 | 필요 없음 | 필요 없음 | `scripts/canary.mjs`의 `box` 클라이언트: `/issues` POST, `/issues/N/labels` POST·DELETE, `/issues/N` GET, `/contents/.github/workflows/orchestrator.yml` GET. 시험장 PR·push는 시험장 자체 토큰이 함 |
 | 허브 BOT_PAT (권한 점검 호출, 2.23.2) | `jonghee1998/orch-sandbox` | 읽기·쓰기 | 읽기·쓰기 | 읽기·쓰기 | 필요 없음 | 필요 없음 | 카나리 시작 전 `probeWrite(box)`: `/issues`·`/pulls`·`/git/refs`에 틀린 본문 POST(422 = 권한 있음). 하나라도 없으면 카나리를 시작하지 않고 기록 Issue에 알림. 그래서 카나리가 돌려면 이 행까지 필요 |
 | 프로젝트 BOT_PAT | 그 프로젝트 저장소 | 읽기·쓰기 | 읽기·쓰기 | 읽기·쓰기 | 읽기 | 미확인 | 호출 파일 → 엔진 본문(1절 `engine-*.yml` 행)과 같음. 순찰 G4 쓰기 점검. Actions 읽기는 Codex 잠금 회수용 |
+| 프로젝트 BOT_PAT (허브 호출, 2.193.0) | 허브(`jonghee1998/ai-orchestrator`) | 읽기·쓰기 | 필요 없음 | 필요 없음 | 필요 없음 | 필요 없음 | `pm-unblock.tellHub`: 허브 `POST /dispatches`(event_type `orch-health`)로 건강검진을 바로 부름. 없으면 즉시 알림만 빠지고 정기 점검이 알림 |
 
 ### (나) 토큰 발급 때 고르는 권한 (Repository access에 넣은 모든 저장소에 공통 적용)
 
@@ -86,7 +87,7 @@ fine-grained PAT의 권한은 저장소별로 다르게 줄 수 없고, Reposito
 - Secret 위치: 각 저장소 Settings → Secrets and variables → Actions → `BOT_PAT`
 
 1. **교체 전 준비 — 되돌릴 수 있는가.** GitHub Secret은 넣은 값을 다시 읽을 수 없습니다. 교체할 저장소(시험장·허브·프로젝트)마다 먼저 확인합니다: 이전 토큰이 아직 유효하고 그 값을 안전한 곳에 보관해 두었는가, 아니면 이전과 같은 권한의 토큰을 다시 발급해 넣을 수 있는가. 둘 다 아니면 그 저장소는 이번에 교체하지 않습니다.
-2. **새 fine-grained PAT 발급.** 저장소 소유자 계정으로 만듭니다. 권한은 2절 (나)·(다)대로(Contents·Issues·Pull requests 읽기·쓰기, Actions 읽기) 고릅니다. Repository access와 만료는 현재 사용자 결정(All repositories, No expiration — 2절 (나))을 따릅니다. 사용자가 범위를 좁히기로 정하면 만료일을 지정하고 Repository access에 2절 표의 저장소만 넣습니다(허브 토큰: 허브 + `orch-sandbox`, 프로젝트·시험장 토큰: 그 저장소만).
+2. **새 fine-grained PAT 발급.** 저장소 소유자 계정으로 만듭니다. 권한은 2절 (나)·(다)대로(Contents·Issues·Pull requests 읽기·쓰기, Actions 읽기) 고릅니다. Repository access와 만료는 현재 사용자 결정(All repositories, No expiration — 2절 (나))을 따릅니다. 사용자가 범위를 좁히기로 정하면 만료일을 지정하고 Repository access에 2절 표의 저장소만 넣습니다(허브 토큰: 허브 + `orch-sandbox`, 프로젝트 토큰: 그 저장소 + 허브(2.193.0 사람 판단 멈춤 즉시 알림 — 허브를 빼면 즉시 알림 대신 3시간마다 정기 점검이 알림), 시험장 토큰: 그 저장소만).
 3. **Secret 교체: 시험장 → 허브 → 프로젝트 순서.** 이전 토큰은 아직 폐기하지 않습니다. 저장소마다 교체 시각을 적어 둡니다.
 4. **검증(허브·시험장).**
    - 허브 교체 직후의 기존 카나리 성공 기록이나 `engine-stable` 위치는 이전 토큰의 결과일 수 있어 새 토큰의 증거가 아닙니다.

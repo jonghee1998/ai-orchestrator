@@ -7,6 +7,8 @@ on:
   schedule:
     - cron: "29 23 * * *"             # 매일 08:29 KST
   workflow_dispatch:
+  repository_dispatch:
+    types: [orch-health]   # 2.193.0: 프로젝트 PM 점검이 '사람 판단 필요'로 결론 내면 바로 부름(pm-unblock.tellHub, BOT_PAT의 Contents 쓰기)
 
 permissions: {}
 
