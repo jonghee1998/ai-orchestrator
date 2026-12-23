@@ -18,6 +18,9 @@ test("2.202.0 [실패·없음·빈 값] 엔진 밖 알림: PR 하나를 못 읽�
   const old = notice(99999);
   assert.equal(noticeSettled(old, [closed(562), null], NOW), false);
   assert.equal(noticeSettled(old, [closed(562), { number: 560, state: "open" }], NOW), false);
+  const cut = (min) => ({ ...closed(560), closed_at: new Date(NOW - min * 60_000).toISOString() });
+  assert.equal(noticeSettled(old, [closed(562), cut(TIMERS.outsideWindowMin - 1)], NOW), false, "순찰 창 안에 닫힌 PR은 새 알림으로 다시 적힘");
+  assert.equal(noticeSettled(old, [closed(562), cut(TIMERS.outsideWindowMin)], NOW), true);
   for (const prs of [[], null, undefined]) assert.equal(noticeSettled(old, prs, NOW), false);
   for (const i of [null, {}, { body: "번호 없음", updated_at: at(99999) }, { ...old, updated_at: undefined }, { ...old, updated_at: "깨짐" }]) assert.equal(noticeSettled(i, [closed(562), closed(560)], NOW), false);
 });

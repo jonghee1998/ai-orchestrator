@@ -359,10 +359,10 @@ export function tokenCost(r) {
   return Math.round(((r.input * p.in + r.output * p.out + r.cacheRead * p.cr + (r.cacheWrite - w1h) * p.cw + w1h * p.cw1h) / 1e6) * 100) / 100;
 }
 
-/** 한 저장소의 기간 안 토큰 기록. 아티팩트 목록은 새것부터라 기간보다 오래된 것이 나오면 멈춘다(최대 10쪽). */
+/** 한 저장소의 기간 안 토큰 기록. 아티팩트 목록은 새것부터라 기간보다 오래된 것이 나오면 멈춘다(최대 30쪽 — 놓친 날을 3일까지 채우므로). 다 못 읽으면 실패로 알려 모자란 합을 평소 값으로 쌓지 않는다. */
 export async function collectTokens(gh, repo, sinceMs, untilMs) {
   const out = [];
-  for (let page = 1; page <= 10; page++) {
+  for (let page = 1; page <= 30; page++) {
     const data = await gh.get(`/repos/${repo}/actions/artifacts?per_page=100&page=${page}`, { allow404: true });
     const items = data?.artifacts ?? [];
     let older = false;
@@ -373,9 +373,9 @@ export async function collectTokens(gh, repo, sinceMs, untilMs) {
       const r = parseTokenArtifact(a.name);
       if (r) out.push({ ...r, repo, run: a.workflow_run?.id ?? null, at: a.created_at, cost: tokenCost(r) });
     }
-    if (older || items.length < 100) break;
+    if (older || items.length < 100) return out;
   }
-  return out;
+  throw new Error("토큰 기록이 3000개를 넘어 기간 앞쪽을 못 읽음");
 }
 
 /** 저장소 × 역할 × 모델 묶음 → { n, cost, input, output, cacheRead, cacheWrite }, 큰 실행 경고. */

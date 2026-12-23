@@ -785,6 +785,8 @@ test("2.202.0 [경로·없음] 대체 검수를 이유별로 셈: 엔진이 쓰�
     assert.ok(src.includes(why), `main.mjs에 있는 문구: ${why}`);
     assert.equal(fallbackWhy(`<!-- orch:log -->\n🔁 ${why} Claude(Opus) 대체 검수를 요청했습니다 (PR #3).`), kind);
   }
+  // [순서] 처음 한도에 걸린 그 검수도 '한도'로 적음: 한도 시각을 알면 '판정을 내지 못해'보다 먼저
+  assert.match(fs.readFileSync(new URL("./orch/main.mjs", import.meta.url), "utf8"), /codexFallbackFor === pr\.head\.sha && !cu\.until \? "Codex 직접 검수가 판정을 내지 못해"/);
   for (const v of ["🔁 새 문구 Claude(Opus) 대체 검수를 요청했습니다", "", null, undefined]) assert.equal(fallbackWhy(v), "other");
   for (const k of [...real.map((x) => x[1]), "other"]) assert.ok(FALLBACK_WHY[k]);
 });

@@ -61,7 +61,7 @@ jobs:
           ORCH_PROD_URL: ${{ vars.ORCH_PROD_URL || 'https://ai-orchestrator-beryl-five.vercel.app' }}
         run: node scripts/deploy-verify.mjs drift
       - name: Speed and token record
-        # 상황판 2.90.0: 지난 24시간에 끝난 계획의 단계·상황별 시간과 Claude 토큰 사용을 [speed] Issue 댓글로 쌓는다(읽기만, AI 안 씀).
+        # 상황판 2.90.0: 하루(한국 시간 08시부터 08시까지, 2.202.0)에 끝난 계획의 단계·상황별 시간과 Claude 토큰 사용을 [speed] Issue 댓글로 쌓는다(읽기만, AI 안 씀).
         # 기준: docs/pm/rules.md '속도 상황 기준'·'토큰 효율'. 실패해도 건강검진은 그대로 끝남.
         if: always()
         continue-on-error: true

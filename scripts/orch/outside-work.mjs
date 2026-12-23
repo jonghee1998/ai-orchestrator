@@ -36,6 +36,7 @@ export function listedNumbers(body) {
 
 /**
  * 2.202.0: 이제 닫아도 되는 알림인가 — 적힌 PR이 모두 닫혔고(합쳐졌거나 버려짐) 마지막으로 적은 지 outsideCloseMin이 지남.
+ * 막 닫힌 PR이 있으면 더 기다린다: 순찰이 보는 창(outsideWindowMin) 안이면 알림을 닫자마자 같은 PR을 새 알림으로 또 적는다.
  * 전에는 아무도 안 닫아 확인할 것이 없는 알림이 계속 열려 있었다(퀀트 #572 12-19부터, 허브 #831).
  * @param {{body?: string, updated_at?: string}|null} issue
  * @param {{number: number, state: string}[]} prs 적힌 PR들의 지금 상태. 못 읽은 것이 있으면(빠짐) 닫지 않는다.
@@ -43,8 +44,8 @@ export function listedNumbers(body) {
 export function noticeSettled(issue, prs, nowMs = Date.now()) {
   const nums = [...listedNumbers(issue?.body)];
   if (!nums.length || !noticeOld(issue, nowMs)) return false;
-  const state = new Map((prs ?? []).filter(Boolean).map((p) => [p.number, p.state]));
-  return nums.every((n) => state.get(n) === "closed");
+  const by = new Map((prs ?? []).filter(Boolean).map((p) => [p.number, p]));
+  return nums.every((n) => by.get(n)?.state === "closed" && !(nowMs - Date.parse(by.get(n).closed_at ?? "") < TIMERS.outsideWindowMin * 60_000));
 }
 export const noticeOld = (issue, nowMs = Date.now()) => nowMs - Date.parse(issue?.updated_at ?? "") >= TIMERS.outsideCloseMin * 60_000;
 

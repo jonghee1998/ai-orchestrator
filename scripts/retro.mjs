@@ -527,7 +527,6 @@ export function ideasToFile(claude, total) {
 
 // ---------------------------------------------------------------- GitHub I/O
 
-/** 한 저장소의 지난 기간 Issue·PR과 그 댓글(기간 안). 공개 저장소라 허브 토큰으로 읽는다. */
 /** 2.202.0: 그 주의 일시정지 구간(허브 지킴이 기록, 하루 앞부터). 못 읽으면 [] — 예전 기준 그대로. */
 export async function loadPauses(gh, since, until) {
   const from = new Date(Date.parse(since) - DAY).toISOString();
@@ -535,6 +534,7 @@ export async function loadPauses(gh, since, until) {
   catch (e) { console.log(`[retro] 일시정지 기록 읽기 실패: ${e?.status ?? "오류"}`); return []; }
 }
 
+/** 한 저장소의 지난 기간 Issue·PR과 그 댓글(기간 안). 공개 저장소라 허브 토큰으로 읽는다. */
 export async function loadRepo(token, repo, since, until, mk = client, spans = []) {
   const gh = mk(token, repo);
   // since 이후 바뀐 Issue·PR 전부(댓글은 아래에서 기간으로 거름). gh.all은 10쪽(1000개)까지라, 그만큼이면 '일부만 집계'로 표시한다.

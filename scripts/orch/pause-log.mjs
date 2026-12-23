@@ -12,7 +12,8 @@ const ms = (v) => { const t = isoTime(v); return Number.isFinite(t) ? t : null; 
 
 /**
  * 지킴이 실행 목록 → 일시정지 구간 [{ from, to }](ms, 시간 순). to가 null이면 아직 풀린 기록이 없음.
- * 시작: 첫 skipped 바로 앞에 끝난 실제 실행의 끝(없으면 첫 skipped). 끝: 그 뒤 처음 만들어진 실제 실행. 시각이 깨진 실행은 버린다.
+ * 시작: 첫 skipped 바로 앞에 끝난 실제 실행의 끝(없으면 첫 skipped). 예약 실행이 자주 빠져 그 사이가 고장인지 일시정지인지 모르므로 일시정지로 본다
+ * (지킴이가 멈춘 것 자체는 건강검진의 다른 줄이 따로 알린다). 끝: 그 뒤 처음 만들어진 실제 실행. 시각이 깨진 실행은 버린다.
  */
 export function pauseSpans(runs) {
   const list = (Array.isArray(runs) ? runs : []).map((r) => ({ at: ms(r?.created_at), end: ms(r?.updated_at), skipped: r?.conclusion === "skipped" }))

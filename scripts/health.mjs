@@ -36,6 +36,7 @@ export const ALERT_LABELS = ["orch:alert", "orch:setup", "orch:token"];
 export const DRIFT_MARK = "<!-- orch-caller-drift:v1 -->";
 export const PATROL_PER_DAY = 72;
 export const PATROL_LOW_RATIO = 0.5;
+export const MAIN_CI_RUNS = 100;   // 한 번에 읽는 main CI 실행 수(요청 하나). 취소된 실행이 많아도 마지막 판정이 보이게
 export const RECENT_H = 6;   // 회복 판단 창
 const RECENT_PER = (PATROL_PER_DAY * RECENT_H) / 24;
 export const FAIL_WARN = 3;
@@ -88,7 +89,7 @@ export function judgeRepo({ repo, alerts = [], patrol = null, patrolRecent = nul
   // 2.54.0: 그 뒤 같은 워크플로가 다시 성공한 실패(이미 고친 것)는 빼고 센다. 뺀 수는 괄호로만 알림.
   if (nf >= FAIL_WARN) add("yellow", `지난 24시간 실행 실패 중 아직 다시 성공 못 한 ${nf}건 (${fails.slice(0, 3).map((f) => `${f.name} ${f.count}`).join(", ")})${fixed ? ` — 다른 ${fixed}건은 그 뒤 다시 성공` : ""}`);
   // 2.202.0: main의 마지막 검사가 실패한 채면 뒤이은 모든 계획이 같은 실패를 물려받는다. 막 실패한 것은 고치는 중일 수 있어 🟡, WAIT_TELL_H시간이 지나면 🔴.
-  if (mainCi) add(mainCi.hours >= WAIT_TELL_H ? "red" : "yellow", `main 자동 검사가 [실패한 채](${mainCi.url}) ${mainCi.hours}시간 — ${mainCi.title}`, `mainci:${repo}:${mainCi.id}`);
+  if (mainCi) add(mainCi.hours >= WAIT_TELL_H ? "red" : "yellow", `main 자동 검사가 [실패한 채](${mainCi.url}) ${mainCi.hours}시간${mainCi.over ? " 넘게" : ""} — ${mainCi.title}`, `mainci:${repo}:${mainCi.id}`);
   if (keeper === "off") add("red", "순찰 지킴이(keeper.yml)가 꺼져 있음 — 다음 매시 실행이나 허브 순찰이 다시 띄움");
   if (keeper === "paused") add("yellow", "일시정지 중이라 순찰 지킴이가 쉼");
   if (drift.length) add("yellow", `엔진 호출 파일 ${drift.length}개가 허브와 다름 (${drift.slice(0, 4).join(", ")}${drift.length > 4 ? " 등" : ""}) — PM이 sync-engine으로 다시 써야 새 트리거·권한이 닿음`);
@@ -458,8 +459,11 @@ export async function checkRepo(gh, repo, nowMs, { hub = false, paused = false, 
   } catch (e) { fail(e); }
   // 2.202.0: main의 가장 최근 끝난 CI. 취소된 실행은 건너뛰고 본다. ci.yml이 없는 저장소(404)는 조용히.
   try {
-    const got = await gh.get(`/repos/${repo}/actions/workflows/ci.yml/runs?branch=main&event=push&status=completed&per_page=10`, { allow404: true });
-    out.mainCi = mainCiFailure(got?.workflow_runs, nowMs);
+    const got = await gh.get(`/repos/${repo}/actions/workflows/ci.yml/runs?branch=main&event=push&status=completed&per_page=${MAIN_CI_RUNS}`, { allow404: true });
+    const bad = mainCiFailure(got?.workflow_runs, nowMs);
+    // 읽은 실행이 모두 실패면 마지막 성공을 따로 묻는다: 알림 이름이 '몇 개를 읽었나'에 따라 바뀌면 같은 실패로 3시간마다 다시 부른다.
+    const ok = bad?.id === null ? await gh.get(`/repos/${repo}/actions/workflows/ci.yml/runs?branch=main&event=push&status=success&per_page=1`) : null;
+    out.mainCi = bad && ok ? { ...bad, id: ok.workflow_runs?.[0]?.id ?? "none" } : bad;
   } catch (e) { fail(e); }
   if (hub) {
     // 2.146.7: in_progress·queued를 따로 묻는다. 하나라도 돌거나 기다리면 'on'. 'on'이 아닌데 못 읽은 것이 있으면 판정하지 않는다.
@@ -570,7 +574,9 @@ export async function publish(gh, hubRepo, results, nowMs, log = console.log) {
 }
 
 /**
- * 2.202.0: main의 마지막 판정이 실패면 { id, url, title, hours(첫 실패부터) }, 아니면 null. 성공 뒤 처음 실패한 때부터 센다.
+ * 2.202.0: main의 마지막 판정이 실패면 { id, url, title, hours(첫 실패부터), over }, 아니면 null. 성공 뒤 처음 실패한 때부터 센다.
+ * id = 그 앞 마지막 성공 실행(실패가 더 쌓여도 안 바뀜 → 한 번만 부름). 읽은 것 중에 성공이 없으면 null — 부르는 쪽이 따로 묻는다.
+ * over = 읽은 만큼이 모두 차고 성공이 없어 실제로는 더 오래됐을 수 있음.
  * 12-23 ai-teaching main이 화면 검사 실패로 8시간 넘게 빨간데 아무도 몰랐다(그 밖의 실패는 3건이 쌓여야 노랑).
  */
 export function mainCiFailure(runs, nowMs) {
@@ -579,7 +585,7 @@ export function mainCiFailure(runs, nowMs) {
   if (!done.length || done[0].r.conclusion === "success") return null;
   const ok = done.findIndex((x) => x.r.conclusion === "success");
   const first = done[(ok < 0 ? done.length : ok) - 1], last = done[0].r;
-  return { id: first.r.id, url: last.html_url, title: String(last.display_title ?? "").replace(/[\[\]|<>\n]/g, " ").slice(0, 60).trim(), hours: Math.max(0, Math.floor((nowMs - first.at) / 3600_000)) };
+  return { id: ok < 0 ? null : done[ok].r.id, over: ok < 0 && runs.length >= MAIN_CI_RUNS, url: last.html_url, title: String(last.display_title ?? "").replace(/[\[\]|<>\n]/g, " ").slice(0, 60).trim(), hours: Math.max(0, Math.floor((nowMs - first.at) / 3600_000)) };
 }
 
 /** 2.202.0: 허브 지킴이 기록에서 읽은 일시정지 구간. 못 읽으면 [] — 예전 기준 그대로 판정(고장을 숨기지 않음). */

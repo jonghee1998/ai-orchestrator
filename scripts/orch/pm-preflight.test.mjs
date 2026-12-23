@@ -299,6 +299,8 @@ test("2.202.0 [겹침] strayVersions: 번호를 다시 받으며 안 고친 옛 
   assert.deepEqual(strayVersions(["엔진 2.194.0", "node 22.19.0", "엔진 2.196.0.1", "2.300.0"], known, own), []);
   for (const v of [null, undefined, []]) assert.deepEqual(strayVersions(v, known, own), []);
   assert.deepEqual(strayVersions(["엔진 2.1.0"], [], []), ["2.1.0"]);
+  const later = ["2.194.0", "2.200.0", "2.203.0", "2.204.0"];
+  assert.deepEqual(strayVersions(["엔진 2.202.0", "엔진 2.203.0", "엔진 2.195.5", "엔진 3.0.0"], later, ["2.204.0"]), ["2.202.0"], "다른 PR이 더 큰 번호를 쓴 뒤에도 잡고, 계획만 말하는 3.0은 통과");
 });
 test("2.199.0 [경계·순서] pm-preflight 실제 저장소: 같은 규칙의 문서를 하나만 고치면 ❌, 나머지를 면제 커밋으로 고치거나 이유를 적으면 ✅", () => {
   const { dir, git, w } = repo();
