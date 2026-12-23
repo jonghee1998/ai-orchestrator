@@ -2362,7 +2362,9 @@ test("2.93.2 no Codex login secret (ORCH_HAS_CODEX_KEY=no): the first review goe
         const pr = state(n).pr;
         ciPass(h(s));
         await ciDone(pr);
-        assert.ok(!state(n).held, `${s}: not held — the Codex app can still review`);
+        // #919 검수(2.201.0): Claude 한도 때문에 앱만 기다리면 한도 시각까지 대기로 기록(순찰 R4가 120분 뒤 멈추지 않게) — 앱 판정은 그대로 받는다
+        if (extra?.claudeLimitedUntil) assert.equal(state(n).held?.until, extra.claudeLimitedUntil, `${s}: held until the Claude limit lifts`);
+        else assert.ok(!state(n).held, `${s}: not held — the Codex app can still review`);
         assert.equal(state(n).codexReviewFor ?? null, null, `${s}: direct Codex not requested (it cannot run)`);
         assert.equal(db.reviews.filter((r) => r.issue === String(n)).length, 0, `${s}: no review workflow dispatched`);
         assert.ok(db.comments[pr].some((c) => /@codex review/.test(c.body)), `${s}: the Codex app is asked once`);
@@ -3270,6 +3272,70 @@ test("R15: blocked while paused -> no PM diagnosis; patrol calls pm-unblock once
     assert.equal((db.unblocks ?? []).filter((x) => x.issue === String(i2.number)).length, 1, "patrol does not repeat it");
   });
   for (const k of [n, i2.number]) db.issues[k].state = "closed";
+});
+
+test("2.201.0 [경로] 직접 Codex가 못 도는 저장소(열쇠 없음)에서 Claude 검수가 한도에 걸려도 120분 뒤 멈추지 않고, PM 진단도 Claude 풀림까지 미룸(#919 검수)", async () => {
+  const saved = process.env.ORCH_HAS_CODEX_KEY;
+  const setState = (n, patch) => { db.issues[n].body = db.issues[n].body.replace(C.stateMarker(state(n)), C.stateMarker({ ...state(n), ...patch })); };
+  try {
+    process.env.ORCH_HAS_CODEX_KEY = "no";
+    closeOthers();
+    const issue = db.newIssue(plan(1));
+    const n = issue.number;
+    await fire("issues", { action: "labeled", label: { name: "orch:go" }, sender: { login: "o" }, issue });
+    db.refs[C.stepBranch(n, 1)] = "e1".repeat(20);
+    await publish(n, "implement", 1);
+    const pr = state(n).pr;
+    ciPass("e1".repeat(20));
+    const until = new Date(Date.now() + 4 * 3600e3).toISOString();
+    db.addComment(pr, C.claudeReviewComment({ sha: "e1".repeat(20), verdict: "ERROR", summary: "s", findings: [], runUrl: "u", reviewer: "claude", limitUntil: until }), ACTIONS);
+    await fire("workflow_run", { workflow: { name: "claude-review" }, workflow_run: { name: `claude-review #0 pr ${pr}`, display_title: `claude-review #0 pr ${pr}`, conclusion: "success" } });
+    assert.equal(state(n).held?.until, until, "한도 대기");
+    await fire("schedule", {});
+    assert.equal(state(n).status, "reviewing");
+    assert.equal(state(n).held?.until, until, "앱 판정만 기다리는 길에서도 대기가 남음(옛 코드는 순찰 뒤 held null)");
+    setState(n, { updatedAt: new Date(Date.now() - 121 * 60000).toISOString() });
+    await fire("schedule", {});
+    assert.equal(state(n).status, "reviewing", "120분이 지나도 멈추지 않음(옛 코드는 '120분 동안 Codex/CI 판정이 없습니다'로 중단)");
+    db.issues[n].state = "closed";
+    // PM 진단: Codex 스위치는 켜졌지만 열쇠가 없고 Claude가 한도 → 진단을 미룸(옛 코드는 바로 부름)
+    closeOthers();
+    db.labels.add(C.CLAUDE_LIMIT_LABEL); db.labelDesc[C.CLAUDE_LIMIT_LABEL] = C.claudeLimitDesc(new Date(Date.now() + 3600e3).toISOString());
+    await withSwitches({ ORCH_AUTO: "on" }, async () => {
+      const i2 = db.newIssue(plan(1));
+      await fire("issues", { action: "labeled", label: { name: "orch:go" }, sender: { login: "o" }, issue: i2 });
+      await publish(i2.number, "implement", 1, { WORK_RESULT: "failure" });
+      assert.equal(state(i2.number).status, "blocked");
+      assert.equal((db.unblocks ?? []).filter((x) => x.issue === String(i2.number)).length, 0, "열쇠 없는 Codex는 진단 자리로 세지 않음");
+      db.issues[i2.number].state = "closed";
+    });
+  } finally {
+    db.labels.delete(C.CLAUDE_LIMIT_LABEL);
+    if (saved === undefined) delete process.env.ORCH_HAS_CODEX_KEY; else process.env.ORCH_HAS_CODEX_KEY = saved;
+  }
+});
+
+test("2.201.0 [경로] Claude 한도로 Codex가 이어 구현한 스텝의 Codex 검수가 판정 없이 끝나면 대기를 기록하고 지킴이 메모를 남김(#919 검수)", async () => {
+  closeOthers();
+  db.labels.delete(C.CLAUDE_LIMIT_LABEL);
+  const issue = db.newIssue(plan(1));
+  const n = issue.number;
+  await fire("issues", { action: "labeled", label: { name: "orch:go" }, sender: { login: "o" }, issue });
+  const until = new Date(Date.now() + 3 * 3600e3).toISOString();
+  db.issues[n].body = db.issues[n].body.replace(C.stateMarker(state(n)), C.stateMarker({ ...state(n), impl: "codex", claudeLimitedUntil: until, claudeLimitedAt: new Date().toISOString() }));
+  db.refs[C.stepBranch(n, 1)] = "e2".repeat(20);
+  await publish(n, "implement", 1);
+  const pr = state(n).pr;
+  ciPass("e2".repeat(20));
+  await codexDirectSays(pr, "e2".repeat(20), "ERROR");
+  await fire("schedule", {});
+  assert.equal(state(n).status, "reviewing");
+  assert.equal(state(n).held?.mode, "review", "대기 기록(옛 코드는 held 없음)");
+  assert.equal(state(n).held?.until, until);
+  assert.ok(db.comments[n].some((c) => /⏸️ 대기 .*Claude 한도가 풀리면 이어 검수/.test(c.body)), "대기 안내");
+  assert.ok(db.labels.has(C.CLAUDE_LIMIT_LABEL) && String(db.labelDesc[C.CLAUDE_LIMIT_LABEL]).includes(until.slice(0, 19)), "지킴이 메모");
+  db.issues[n].state = "closed";
+  db.labels.delete(C.CLAUDE_LIMIT_LABEL);
 });
 
 test("2.201.0 [시간] 멈췄을 때 PM 진단할 AI가 모두 사용량 한도면 바로 부르지 않고, 한도가 풀린 뒤 순찰이 한 번 부름(퀀트 #714)", async () => {

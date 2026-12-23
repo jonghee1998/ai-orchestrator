@@ -1901,3 +1901,11 @@ test("2.201.0 pmLimitWait: PM 진단할 AI가 모두 한도일 때만 가장 이
   assert.equal(C.pmLimitWait({ sw: { codex: false, opus: false }, claudeUntil: in1h, nowMs: now }), null);
   assert.equal(C.pmLimitWait({ sw: undefined, nowMs: now }), null);
 });
+
+test("2.201.0 pmLimitWait: 직접 Codex가 못 도는 자리(열쇠 없음·로그인 없음)는 빼고 Claude 풀림까지(#919 검수)", () => {
+  const now = Date.parse("2026-12-23T06:00:00Z");
+  const in1h = "2026-12-23T07:00:00.000Z";
+  assert.equal(C.pmLimitWait({ sw: { codex: true, opus: true }, claudeUntil: in1h, codexDown: true, nowMs: now }), in1h, "Codex 켜짐이어도 못 돌면 Claude 풀림까지 기다림");
+  assert.equal(C.pmLimitWait({ sw: { codex: true, opus: true }, codexDown: true, nowMs: now }), null, "Claude가 한도 아니면 지금");
+  assert.equal(C.pmLimitWait({ sw: { codex: true, opus: false }, claudeUntil: in1h, codexDown: true, nowMs: now }), null, "자리가 아예 없으면 예전처럼(관문이 다룸)");
+});

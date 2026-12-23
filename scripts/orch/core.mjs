@@ -589,11 +589,28 @@ export function pickImpl(st, sw, nowMs = Date.now()) {
  * 켜진 자리가 모두 한도면 그중 가장 이른 풀림 시각 — 그때까지 부르지 않고, 순찰 R15가 그 뒤 한 번 부른다.
  * 퀀트 #714(12-23): Claude 5시간 한도 중에 멈췄는데 자동 PM도 같은 한도로 결정을 못 써 '사람 판단 필요'로 남았고, 사람이 37분 뒤 다시 붙였다.
  */
-export function pmLimitWait({ sw, codexUntil = null, claudeUntil = null, nowMs = Date.now() }) {
+export function pmLimitWait({ sw, codexUntil = null, claudeUntil = null, codexDown = false, nowMs = Date.now() }) {
+  // codexDown(#919 검수): 직접 Codex가 돌 수 없음(열쇠 없음 ORCH_HAS_CODEX_KEY=no 또는 '로그인 없음' 메모) — Codex 자리를 빼고 본다.
+  const codexSeat = !!sw?.codex && !codexDown, claudeSeat = !!sw?.opus;
+  if (!codexSeat && !claudeSeat) return null;   // 진단할 자리가 아예 없으면 관문·pm-unblock이 따로 다룬다(예전처럼)
   const codex = validLimitUntil(codexUntil, nowMs), claude = validLimitUntil(claudeUntil, nowMs);
-  if ((sw?.codex && !codex) || (sw?.opus && !claude)) return null;
-  const waits = [sw?.codex ? codex : null, sw?.opus ? claude : null].filter(Boolean).sort();
+  if ((codexSeat && !codex) || (claudeSeat && !claude)) return null;
+  const waits = [codexSeat ? codex : null, claudeSeat ? claude : null].filter(Boolean).sort((a, b) => Date.parse(a) - Date.parse(b));
   return waits[0] ?? null;
+}
+
+/**
+ * 2.201.0(#919 검수): PM 진단 대기에 쓸 Claude 풀림 시각. memo: 저장소 메모(orch:claude-limit, 다른 계획이 걸었을 수 있음),
+ * mine: 이 계획의 한도 시각(st.claudeLimitedUntil), since: 이 계획이 한도에 걸린 시각, reading: 주간 사용량 기록.
+ * 주간 한도가 일찍 풀렸는지(limitLiftedEarly)는 이 계획의 한도에만 since를 짝지어 본다 — 메모는 이 계획 한도와 같은 시각일 때만 적용
+ * (어제 한도에 걸렸던 계획의 since를 다른 계획이 방금 건 5시간 메모에 붙이면 주간 한도로 오인해 '일찍 풀림'이 된다).
+ */
+export function pmClaudeWait({ memo = null, mine = null, since = null, reading = null, nowMs = Date.now() } = {}) {
+  const m = validLimitUntil(memo, nowMs), own = validLimitUntil(mine, nowMs);
+  const lifted = (u) => !!u && limitLiftedEarly({ until: u, since }, reading, nowMs);
+  const memoLive = m && !(own && Date.parse(m) === Date.parse(own) && lifted(m)) ? m : null;
+  const mineLive = own && !lifted(own) ? own : null;
+  return [memoLive, mineLive].filter(Boolean).sort((a, b) => Date.parse(a) - Date.parse(b)).at(-1) ?? null;
 }
 
 /** Claude is usage-limited right now (per the run state). */

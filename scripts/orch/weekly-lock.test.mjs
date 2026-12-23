@@ -298,13 +298,30 @@ test("2.201.0 [순서] 일찍 풀린 주간 한도는 검수 대기·PM 진단 �
   // 재발 방지(2.201.0 독립 검토): 검수 대기(evaluatePR)와 PM 진단 대기(pmSeatWait)가 일찍 풀린 주간 한도를 몰라 원래 초기화(며칠 뒤)까지 기다릴 뻔함.
   const src = fs.readFileSync(path.join(path.dirname(new URL(import.meta.url).pathname), "main.mjs"), "utf8");
   const body = (name) => src.slice(src.indexOf(`async function ${name}(`), src.indexOf("\n}\n", src.indexOf(`async function ${name}(`)));
-  assert.match(body("evaluatePR"), /if \(C\.claudeLimited\(st\) && !\(await clearLiftedLimit\(run\)\)\) return \{ run, pr, codex, fallback: true, held: true \};/);
+  // #919 검수: 일찍 풀림은 검수할 자리(claudeCan·appOnly·route)를 정하기 전에 본다
+  const ev = body("evaluatePR");
+  const lift = ev.indexOf("if (C.claudeLimited(st) && (await clearLiftedLimit(run))) st = run.state;");
+  assert.ok(lift > 0 && lift < ev.indexOf("const claudeCan = ") && lift < ev.indexOf("const appOnly = "), "일찍 풀림을 자리 정하기 앞에서");
   assert.match(body("clearLiftedLimit"), /await forgetClaudeLimit\(until\);\n  return true;/);
   const forget = body("forgetClaudeLimit");
   assert.match(forget, /Date\.parse\(memo\) > Date\.parse\(until\)\) return;/, "더 늦은 다른 한도 메모는 그대로");
   assert.match(forget, /claudeLimitDesc\(now\(\)\)/);
   const seat = body("pmSeatWait");
-  assert.match(seat, /C\.limitLiftedEarly\(\{ until: u, since \}, WEEK_READING\)/);
-  assert.match(seat, /const memo = live\(/);
-  assert.match(seat, /const mine = live\(/);
+  assert.match(seat, /C\.pmClaudeWait\(\{ memo: C\.limitMemoAt\(label\), mine: C\.claudeLimited\(st\) \? st\.claudeLimitedUntil : null, since: st\?\.held\?\.since \?\? st\?\.claudeLimitedAt, reading: WEEK_READING \}\)/);
+});
+
+test("2.201.0 [경계] PM 진단 대기의 Claude 시각: 일찍 풀림은 이 계획의 한도에만 since를 짝지음(#919 검수)", () => {
+  const now = Date.parse("2026-12-23T08:00:00Z");
+  const iso = (h) => new Date(now + h * 3600e3).toISOString();
+  const reading = { pct: 40, checkedAt: iso(-0.5), resetsAt: iso(72) };
+  // 다른 계획이 방금 건 5시간 메모 + 이 계획은 어제 한도(since 24시간 전, 이미 지난 한도) → 메모를 그대로 셈(옛 판단은 '일찍 풀림'으로 무시)
+  assert.equal(C.pmClaudeWait({ memo: iso(1), mine: null, since: iso(-24), reading, nowMs: now }), iso(1));
+  // 이 계획 한도와 같은 메모이고 주간 한도가 일찍 풀림(건 시각 뒤 기록 40%) → 세지 않음
+  assert.equal(C.pmClaudeWait({ memo: iso(40), mine: iso(40), since: iso(-2), reading, nowMs: now }), null);
+  // 이 계획 한도가 일찍 풀렸어도, 다른(더 늦은) 메모는 그대로
+  assert.equal(C.pmClaudeWait({ memo: iso(50), mine: iso(40), since: iso(-2), reading, nowMs: now }), iso(50));
+  // 아직 100%면 풀리지 않음
+  assert.equal(C.pmClaudeWait({ memo: iso(40), mine: iso(40), since: iso(-2), reading: { ...reading, pct: 100 }, nowMs: now }), iso(40));
+  // [빈 값]
+  assert.equal(C.pmClaudeWait({ nowMs: now }), null);
 });
