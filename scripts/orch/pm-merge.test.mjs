@@ -444,8 +444,8 @@ test("2.199.0 [경계·잘림] 앞 번호를 나열하거나 범위로 적어도
 });
 
 test("2.215.0 [되풀이] 세 번째 되돌아오면 범위부터 줄이라고 안내 — 같은 커밋·PASS·남이 쓴 표시·읽기 실패는 안 셈", () => {
-  const bot = { login: "github-actions[bot]", type: "Bot" }, sha = (x) => x.repeat(40);
-  const c = (x, verdict, user = bot) => ({ user, body: C.claudeReviewComment({ sha: sha(x), verdict, summary: "s", findings: [], runUrl: "u" }) });
+  const sha = (x) => x.repeat(40);
+  const c = (x, verdict, user = BOT) => ({ user, body: C.claudeReviewComment({ sha: sha(x), verdict, summary: "s", findings: [], runUrl: "u" }) });
   const n = (list) => failCount(list, sha("f"));
   assert.equal(n([]), 1); assert.equal(n(null), 1, "앞 기록 없음·못 읽음");
   assert.equal(n([c("a", "FAIL")]), 2);
