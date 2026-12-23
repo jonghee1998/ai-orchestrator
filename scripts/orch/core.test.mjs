@@ -1954,22 +1954,11 @@ test("2.214.0 pmLimitWait: 직접 Codex가 못 도는 자리(열쇠 없음·로�
 
 // 2.225.0: 퀀트 #728 — 코드는 따로인데 docs/DATA_SOURCES.md 하나 때문에 세 스텝이 한 줄로 48.5분
 const docStep = (id, paths, needs = []) => ({ id, title: `t${id}`, task: `do ${id}`, done_when: ["x"], stop_if: [], paths, needs });
-test("2.225.0 docLinked·parallelWhyNot: 코드가 따로인데 문서만 겹치는 스텝 쌍을 시작 글에 적는다", () => {
-  const p728 = [docStep(1, ["quant/a.py", "tests/a.py", "docs/D.md"]), docStep(2, ["quant/b.py", "docs/D.md"], [1]), docStep(3, ["quant/c.py", "README.md", "docs"], [2])];
-  assert.deepEqual(C.docLinked({ steps: p728 }), [[1, 2], [1, 3], [2, 3]]);
-  assert.match(C.parallelWhyNot({ steps: p728 }, 2), /한 스텝씩 진행합니다\. 스텝 1·2, 1·3, 2·3은 경로에서 문서만 겹칩니다\(서로의 코드를 쓰지 않는/);
-  // 코드도 겹침, 문서만 고치는 스텝, 경로 없음, 모름(glob) — 쌍이 아님
-  assert.deepEqual(C.docLinked({ steps: [docStep(1, ["a.py", "docs/D.md"]), docStep(2, ["a.py", "docs/D.md"], [1])] }), []);
-  assert.deepEqual(C.docLinked({ steps: [docStep(1, ["a.py", "docs/D.md"]), docStep(2, ["docs/D.md"], [1])] }), []);
-  assert.deepEqual(C.docLinked({ steps: [docStep(1, undefined), docStep(2, ["b.py", "docs/D.md"])] }), []);
-  assert.deepEqual(C.docLinked({ steps: [docStep(1, ["src/*.py", "docs/D.md"]), docStep(2, ["b.py", "docs/D.md"], [1])] }), []);
-  assert.deepEqual([C.docLinked(null), C.docLinked({})], [[], []]);
-  // 스텝 2개는 문서를 뒤로 모아도 한 줄이라 권하지 않음
-  assert.doesNotMatch(C.parallelWhyNot({ steps: p728.slice(0, 2) }, 2), /문서만/);
-  // 규칙대로 쓰면 1·2가 함께 돌고 3은 뒤에
+test("2.225.0 규칙대로 쓴 계획(같은 문서는 마지막 스텝)은 앞 두 스텝이 함께 돌고, 스텝마다 문서를 넣으면 한 줄", () => {
   const good = { steps: [docStep(1, ["quant/a.py"]), docStep(2, ["quant/b.py"]), docStep(3, ["quant/c.py", "docs/D.md"], [1, 2])] };
   assert.equal(C.parallelWhyNot(good, 2), null);
   assert.deepEqual([C.readySteps(good, { cap: 2 }), C.readySteps(good, { passed: { 1: 10 }, running: [2], cap: 2 }), C.readySteps(good, { passed: { 1: 10, 2: 11 }, cap: 2 })], [[1, 2], [], [3]]);
+  assert.match(C.parallelWhyNot({ steps: good.steps.map((s) => ({ ...s, paths: [...s.paths, "docs/D.md"] })) }, 2), /한 스텝씩/);
 });
 
 test("2.225.0 뒤 스텝이 고칠 문서: 구현·고치기·검수 지시에 알리고, 없으면 지시가 전과 같다", () => {
@@ -1981,14 +1970,27 @@ test("2.225.0 뒤 스텝이 고칠 문서: 구현·고치기·검수 지시에 �
   for (const t of all(1)) assert.match(t, /## 뒤 스텝이 고칠 문서\n- `docs\/B\.md` \(Step 2\)\n- `docs\/D\.md` \(Step 3\)[\s\S]*빠진 것이 아니다/);
   for (const t of all(3)) assert.doesNotMatch(t, /뒤 스텝이 고칠 문서/);
   assert.deepEqual(C.laterDocs({ steps: [docStep(1, ["a.py"]), docStep(2, undefined)] }, docStep(1, ["a.py"])), [], "경로를 안 적은 스텝");
-  // 많으면 20개까지만, 긴 이름은 자름
-  const many = { goal: "g", steps: [docStep(1, ["a.py"]), docStep(2, [...Array.from({ length: 23 }, (_, i) => `docs/${i}.md`), `docs/${"가".repeat(400)}.md`])] };
-  const text = C.implementPrompt(many, 1);
-  assert.equal(text.match(/\(Step 2\)/g).length, C.LATER_DOCS_MAX);
+  // 글롭: 코드·테스트 글롭은 상관없고, 문서 글롭도 알림을 남긴다. 표기만 다른 같은 문서는 한 번
+  const at = (mine, ...later) => C.laterDocs({ steps: [docStep(1, mine), ...later.map((p, i) => docStep(i + 2, p))] }, docStep(1, mine)).map((x) => `${x.path}@${x.id}`);
+  assert.deepEqual(at(["src/a.py", "tests/*.py"], ["docs/D.md"]), ["docs/D.md@2"]);
+  assert.deepEqual(at(["a.py"], ["docs/*.md"]), ["docs/*.md@2"]);
+  assert.deepEqual(at(["docs/*.md"], ["docs/D.md"]), ["docs/D.md@2"]);
+  assert.deepEqual(at(["docs/"], ["docs/D.md"]), [], "문서 폴더를 통째로 맡은 스텝");
+  assert.deepEqual(at(["a.py"], ["docs/D.md"], ["./docs/D.md"]), ["docs/D.md@2"]);
+  // 구조 지도 규칙과 함께 나올 때 어느 쪽이 먼저인지 적는다
+  const arch = C.implementPrompt({ goal: "g", steps: [docStep(1, ["src/new/"]), docStep(2, ["src/b.mjs"]), docStep(3, ["src/c.mjs", "docs/architecture.json"], [1, 2])] }, 1);
+  assert.match(arch, /구조 지도\(2\.33\.0\)/);
+  assert.match(arch, /`docs\/architecture\.json` \(Step 3\)[\s\S]*'구조 지도'처럼 문서를 함께 고치라는 말보다 이 목록이 먼저다[\s\S]*'뒤 스텝 문서에 적을 것'/);
+  // 많으면 20개까지만, 긴 이름은 200자까지
+  const many = { goal: "g", steps: [docStep(1, ["a.py"]), docStep(2, [`docs/${"가".repeat(400)}.md`, ...Array.from({ length: 23 }, (_, i) => `docs/${i}.md`)])] };
+  const text = C.implementPrompt(many, 1), names = [...text.matchAll(/^- `(.*)` \(Step 2\)$/gm)].map((m) => m[1]);
+  assert.equal(names.length, C.LATER_DOCS_MAX);
+  assert.equal(names[0].length, 200);
   assert.match(text, /- 그 밖에 4개\n/);
 });
 
 test("2.225.0 '문서 때문에 스텝을 잇지 않는다'가 계획 쓰기·감사·고치기 기준에 같은 글로 들어간다", () => {
   assert.ok(C.PLAN_AUDIT_CRITERIA.includes(C.PLAN_DOCS_LAST));
   assert.ok(C.planSelfCheckBlock().join("\n").includes(C.PLAN_DOCS_LAST));
+  assert.match(C.PLAN_SELF_CHECK.find((l) => l.includes("must 문서")), /같은 스텝에 넣는다\. 다만 스텝이 셋 이상이고[^.]*2\.225\.0\)'대로 마지막 스텝에만/, "자기 점검의 같은 스텝 규칙과 어긋나지 않음");
 });

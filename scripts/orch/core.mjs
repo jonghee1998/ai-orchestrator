@@ -302,19 +302,11 @@ export function parallelWhyNot(plan, cap) {
   if (cap < 2 || (plan?.steps?.length ?? 0) < 2 || parallelPlan(plan, cap)) return null;
   const missing = plan.steps.filter((s) => !s.paths?.length).map((s) => s.id);
   if (missing.length) return `스텝 ${missing.join("·")}에 \`paths\`가 없어 한 스텝씩 진행합니다(계획에 스텝마다 \`paths\`·\`needs\`를 적으면 동시에 진행)`;
-  const docs = plan.steps.length > 2 ? docLinked(plan) : [];   // 스텝 2개면 뒤 스텝이 모아 고쳐도 한 줄이라 줄지 않음
-  return "모든 스텝이 경로가 겹치거나 앞 스텝을 기다려(\`needs\`) 한 스텝씩 진행합니다" + (docs.length ? `. 스텝 ${docs.map((p) => p.join("·")).join(", ")}은 경로에서 문서만 겹칩니다(서로의 코드를 쓰지 않는 스텝이면, 같은 문서를 마지막 스텝 하나가 모아 고치게 써서 함께 돌릴 수 있음)` : "");
+  return "모든 스텝이 경로가 겹치거나 앞 스텝을 기다려(\`needs\`) 한 스텝씩 진행합니다";
 }
 
 /** 2.225.0: 문서 경로인가(docs 폴더 또는 .md·.mdx 파일). */
 export const isDocPath = (p) => { const x = normPath(p); return x === "docs" || x.startsWith("docs/") || /\.mdx?$/i.test(x); };
-/** 2.225.0: 코드 경로는 따로인데 문서 때문에만 겹치는 스텝 쌍. 코드를 바꾸는 스텝끼리만 본다(문서만 고치는 스텝은 원래 뒤에 온다). */
-export function docLinked(plan) {
-  const S = plan?.steps ?? [], code = (s) => (s.paths ?? []).filter((p) => !isDocPath(p)), out = [];
-  S.forEach((a, i) => S.slice(i + 1).forEach((b) => { if (code(a).length && code(b).length && !pathsOverlap(code(a), code(b)) && pathsOverlap(a.paths, b.paths)) out.push([a.id, b.id]); }));
-  return out;
-}
-
 export function parallelPlan(plan, cap) {
   if (cap < 2) return false;
   const withPaths = plan.steps.filter((s) => s.paths?.length);
@@ -1538,19 +1530,19 @@ export const PLAN_CASE_TABLE = `- **경우 표(2.105.0)**: ${RISKY_CODE_KINDS} �
 export const PLAN_MISSED = "- **지시에서 자주 빠진 것(2.199.0)**: ① 성공 응답인데 값이 비었을 때, 따옴표·줄바꿈·들여쓰기가 든 입력을 어떻게 할지 ② 그 값을 언제부터 알 수 있었는지(발표일), 저장해 다시 쓰는 결과의 키에 자료 판본이 들어가는지 ③ 순서·한도 규칙 때문에 뒤쪽이 영영 밀리지 않는지 ④ task·context·done_when 문장끼리 어긋나거나 두 가지로 읽히지 않는지. 해당하는데 안 적혀 있으면 medium.";
 
 /**
- * 2.91.0: 계획 감사 기준을 한 곳에. 감사(plan-review)와 계획 쓰기(plan-next)·고치기(plan-revise)가 같은 기준을 본다.
- * 근거(12-01~12-12, 5개 저장소): 계획 86개 중 82개(95%)가 첫 감사에서 REVISE, 감사 184번·고치기 148번.
- * 지적 554개 중 18%는 자동 검사(lintPlan)로, 43%는 쓰는 쪽 점검으로 막을 수 있었다. 계획 쓰는 AI는 감사 기준을 받지 못했고,
- * '계획 작성 체크리스트'는 일부 프로젝트 인수인계에만 있었다(ai-teaching·시험장엔 없음). 감사 기준 자체는 그대로다(느슨하게 하지 않음).
- * 재발 방지: plan-review·plan-next·plan-revise 테스트가 세 프롬프트에 이 목록이 모두 들어 있는지, 허용 밖 명령 목록이 lintPlan과 같은지 본다.
- */
-/**
  * 2.225.0 [시간]: 같은 문서를 스텝마다 고치게 적으면 코드가 따로인 스텝도 `needs`로 이어져 한 줄로 돈다.
  * 계기: 12-19~23에 끝난 스텝 2개 이상 계획 33개 중 28개가 한 스텝씩 돌았고, 퀀트 7개(#603·#627·#658·#666·#679·#686·#728)는 문서만 겹치는 스텝 쌍이 있었다.
  * #728은 서로 다른 코드 세 스텝이 docs/DATA_SOURCES.md 하나 때문에 이어져 48.5분. 문서 검사(doc-sync)는 뒤 스텝에 있는 문서를 원래 기다려 준다(2.206.0 laterPaths).
  */
 export const PLAN_DOCS_LAST = "- **문서 때문에 스텝을 잇지 않는다(2.225.0)**: 스텝이 셋 이상이고 코드가 서로 다른 스텝들이 같은 문서를 고쳐야 하면, 그 문서는 **마지막 스텝 하나**가 모아 고친다 — 마지막 스텝은 `needs`에 앞 스텝을 모두 적고 `task`에 스텝마다 적을 내용을 쓴다. 앞 스텝의 `paths`·`task`·`done_when`에서는 그 문서를 빼고, 앞 스텝의 코드를 쓰지 않으면 `needs`는 `[]`로 둔다. 테스트도 스텝마다 다른 파일에 적는다. 문서만 고치는 스텝을 새로 만들지는 않는다(마지막 코드 스텝에 넣음). 이렇게 하면 함께 돌 수 있는데 문서나 테스트 파일 때문에만 이어진 스텝이 있으면 low로 적는다. 앞 스텝이 정한 값·함수를 뒤 스텝이 실제로 쓰면 예전처럼 `needs`로 잇는다.";
 
+/**
+ * 2.91.0: 계획 감사 기준을 한 곳에. 감사(plan-review)와 계획 쓰기(plan-next)·고치기(plan-revise)가 같은 기준을 본다.
+ * 근거(12-01~12-12, 5개 저장소): 계획 86개 중 82개(95%)가 첫 감사에서 REVISE, 감사 184번·고치기 148번.
+ * 지적 554개 중 18%는 자동 검사(lintPlan)로, 43%는 쓰는 쪽 점검으로 막을 수 있었다. 계획 쓰는 AI는 감사 기준을 받지 못했고,
+ * '계획 작성 체크리스트'는 일부 프로젝트 인수인계에만 있었다(ai-teaching·시험장엔 없음). 감사 기준 자체는 그대로다(느슨하게 하지 않음).
+ * 재발 방지: plan-review·plan-next·plan-revise 테스트가 세 프롬프트에 이 목록이 모두 들어 있는지, 허용 밖 명령 목록이 lintPlan과 같은지 본다.
+ */
 export const PLAN_AUDIT_CRITERIA = [
   "- 저장소 코드(`CLAUDE.md`, `docs/ORCH_MANUAL.md`, 관련 소스)를 직접 읽고 계획이 실제 코드와 맞는지 본다. 없는 파일·함수를 가정하면 지적한다.",
   "- 스텝 분할: 한 스텝이 너무 크거나(파일 다수·성격이 다른 일 혼합) 순서가 틀리면(뒤 스텝이 앞 스텝 결과에 의존하지 않는데 묶임, 또는 그 반대) 지적한다.",
@@ -1576,7 +1568,7 @@ export const PLAN_OFFLIST_TEXT = `${OFFLIST_TOOLS.split("|").map((x) => `\`${x}\
  */
 export const PLAN_SELF_CHECK = [
   "1. **코드 확인**: 계획에 쓰는 파일·함수·필드·명령·테스트 파일 이름은 Read·Grep으로 실제로 열어 확인한 것만 쓴다. 줄 번호는 확인한 그대로 쓴다.",
-  "2. **같이 바뀔 곳**: 바꾸는 함수·값·문구·화면을 Grep으로 찾아, 그것을 쓰거나 기대하는 기존 테스트(화면 테스트 fixture·금지 문구 포함)와 문서(README·매뉴얼·인수인계·`docs/architecture.json`)를 그 스텝의 `paths`·task에 넣는다. `docs/impact-map.json` 규칙의 must 문서도 그 코드를 바꾸는 같은 스텝에 넣는다. 기존 검사는 옮기더라도 약하게 만들지 않는다고 적는다.",
+  "2. **같이 바뀔 곳**: 바꾸는 함수·값·문구·화면을 Grep으로 찾아, 그것을 쓰거나 기대하는 기존 테스트(화면 테스트 fixture·금지 문구 포함)와 문서(README·매뉴얼·인수인계·`docs/architecture.json`)를 그 스텝의 `paths`·task에 넣는다. `docs/impact-map.json` 규칙의 must 문서도 그 코드를 바꾸는 같은 스텝에 넣는다. 다만 스텝이 셋 이상이고 여러 스텝이 같은 문서를 고쳐야 하면 그 문서는 '문서 때문에 스텝을 잇지 않는다(2.225.0)'대로 마지막 스텝에만 넣는다. 기존 검사는 옮기더라도 약하게 만들지 않는다고 적는다.",
   "3. **완료 기준 시험**: `done_when`마다 '틀리게 구현해도 이 기준을 통과하는 방법'을 하나 떠올린다. 통과해 버리면 기준을 구체적으로 고친다(어떤 입력에 어떤 결과, 어떤 테스트가 무엇을 단언, 호출 0회, HTTP 코드, CI 잡 이름). 구현 환경에서 못 돌리는 검사는 어느 CI 잡이 확인하는지 적는다.",
   "4. **실패·경계 경우**: 스텝마다 해당하는 것(빈 입력, 읽기 실패, 일부만 실패, 다시 실행해도 같은 결과, 권한·토큰 없음, 길이·개수 상한)을 task에 정해 둔다. 입력 모양을 알아보는 일(탐지·파싱·분류·변환)은 **지원하는 경우와 지원하지 않는 경우를 목록으로 못박고** 각각 테스트 예시를 적는다 — 범위가 열려 있으면 검수가 반례를 하나씩 찾아 수정이 끝나지 않는다.",
   `5. **구현 AI가 못 하는 것**: 셸 명령은 ${IMPL_BASH_ALLOWED_TEXT}으로 시작해야 실행된다. ${PLAN_OFFLIST_TEXT}는 거부되고, 파이프(\`|\`)·\`&&\`로 이으면 조각 하나라도 목록 밖이면 통째로 거부된다. 환경변수 앞붙임(\`FOO=1 npm …\`)·\`env\`·\`bash -c\`는 거부된다 — task·done_when에서 이런 명령을 실행하라고 쓰지 말고, 테스트 단언·\`node -e\`·\`python3 -c\`·package.json scripts(\`npm run 이름\`)로 쓴다. \`.github/\`·\`scripts/orch/\`·\`.claude/\` 아래는 고칠 수 없다. 구현 AI는 계획 Issue 본문을 받지 않으니 '계획 본문 참조' 대신 내용을 task에 직접 쓴다. 구현 AI는 웹(WebFetch·WebSearch)을 못 쓴다 — 공식 페이지·외부 자료 확인이 필요하면 그 값을 task에 직접 적거나(출처와 함께) 사람 몫(.orch/HUMAN_TODO.md)으로 뺀다.`,
@@ -1845,13 +1837,13 @@ const RULES = (step) => [
 /** 2.225.0: 뒤 스텝이 고치기로 한 문서(이 스텝의 경로에 없는 것) — 구현 AI가 미리 고쳐 겹치지 않게, 검수가 빠졌다고 지적하지 않게 알린다. */
 export const LATER_DOCS_MAX = 20;
 export function laterDocs(plan, step) {
-  const out = new Map();
-  for (const s of plan?.steps ?? []) if (s.id > step.id) for (const p of s.paths ?? []) if (isDocPath(p) && !out.has(p) && !pathsOverlap([p], step.paths ?? [])) out.set(p, s.id);
+  const out = new Map(), mine = (step.paths ?? []).filter((p) => isDocPath(p) && !isGlobPath(p));   // 글롭은 무엇을 고칠지 모르므로 알림을 남긴다(알림은 '지시가 시키지 않으면'이라 해가 없음)
+  for (const s of plan?.steps ?? []) if (s.id > step.id) for (const p of (s.paths ?? []).map(normPath)) if (isDocPath(p) && !out.has(p) && (isGlobPath(p) || !pathsOverlap([p], mine))) out.set(p, s.id);
   return [...out].map(([path, id]) => ({ path, id }));
 }
 function laterDocsBlock(plan, step) {
   const d = laterDocs(plan, step);
-  return d.length ? `## 뒤 스텝이 고칠 문서\n${d.slice(0, LATER_DOCS_MAX).map((x) => `- \`${oneLine(x.path, 200)}\` (Step ${x.id})`).join("\n")}${d.length > LATER_DOCS_MAX ? `\n- 그 밖에 ${d.length - LATER_DOCS_MAX}개` : ""}\n위 지시가 시키지 않으면 이 스텝에서는 고치지 않는다(뒤 스텝이 모아 고침). 이 스텝에 그 문서가 없는 것은 빠진 것이 아니다.` : "";
+  return d.length ? `## 뒤 스텝이 고칠 문서\n${d.slice(0, LATER_DOCS_MAX).map((x) => `- \`${oneLine(x.path, 200)}\` (Step ${x.id})`).join("\n")}${d.length > LATER_DOCS_MAX ? `\n- 그 밖에 ${d.length - LATER_DOCS_MAX}개` : ""}\n이 스텝의 작업 설명·완료 기준이 그 문서를 고치라고 하지 않으면 여기서는 고치지 않는다(뒤 스텝이 모아 고침). 작업 규칙의 '구조 지도'처럼 문서를 함께 고치라는 말보다 이 목록이 먼저다. 그 문서에 적어야 할 내용은 \`.orch/SUMMARY.md\`의 변경 요약에 '뒤 스텝 문서에 적을 것'으로 남긴다. 이 스텝에 그 문서가 없는 것은 빠진 것이 아니다.` : "";
 }
 
 const stepBlock = (plan, step) => [
