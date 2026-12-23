@@ -49,7 +49,7 @@
 | 키 | 상황 | 판별 |
 |---|---|---|
 | clean | 깔끔(평소) | 아래 어느 것에도 안 듦: Codex 검수·Claude 구현, 고치기·멈춤·충돌·차례 대기 없음 |
-| codexOff | Codex 한도 → Claude 대체 검수 | 기록에 'Codex 사용량 한도' 또는 'usage_limit'(Codex 리뷰를 쓸 수 없어), 또는 스텝 검수자(stepInfo.reviewer)가 codex가 아닌데 아래 Codex 실패 줄이 없음, 또는 Codex 앱 한도(2.106.0: 통과 기록 'Codex 앱 사용량 한도로 앱 검수 없음'·stepInfo.appLimit — 엔진 검수만으로 통과) |
+| codexOff | Codex 한도 → Claude 대체 검수 | 기록에 'Codex 사용량 한도' 또는 'usage_limit'(Codex 리뷰를 쓸 수 없어), 또는 스텝 검수자(stepInfo.reviewer)가 claude인데(화면 시안 screen·판정 없이 합쳐진 스텝 merged와 그 재검수 recheckedFrom merged는 제외) 아래 Codex 실패 줄이 없음, 또는 Codex 앱 한도(2.106.0: 통과 기록 'Codex 앱 사용량 한도로 앱 검수 없음'·stepInfo.appLimit — 엔진 검수만으로 통과) |
 | codexError | Codex 실행 실패 → Claude 대체 검수 | 기록에 'Codex 직접 검수가 판정을 내지 못'(결과 파일 없음·형식 오류·실행 실패) |
 | claudeOff | Claude 못 씀 → Codex 구현 | 스텝 구현자(stepInfo.impl)가 codex, 또는 기록에 'Claude 사용량 한도' |
 | fixRounds | 검수 지적 → 고치기 반복 | 기록에 '🔁 Step N 검증 실패'가 1번 이상 |

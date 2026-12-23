@@ -1270,9 +1270,9 @@ async function recoverClosedStepPR(pr) {
   return block(run, `검수 중인 스텝 PR #${pr.number}이 합쳐지지 않고 닫혔습니다.`, pr.html_url, "review");
 }
 
-const REVIEWER_TEXT = { codex: "Codex 지적 없음", claude: "Claude(Opus) 대체 검수 PASS", screen: "화면 시안: 화면 파일만 바뀜(AI 검수 없음)", merged: "이미 합쳐진 스텝 — 재개 때 기록(2.185.0)" };
+const REVIEWER_TEXT = { codex: "Codex 지적 없음", claude: "Claude(Opus) 대체 검수 PASS", screen: "화면 시안: 화면 파일만 바뀜(AI 검수 없음)", merged: "통과 판정 없이 이미 합쳐진 스텝 — 재개·순찰 때 기록(2.185.0)" };
 
-const REVIEWER_SHORT = { codex: "Codex", claude: "Claude Opus (대체)", screen: "없음 (화면 시안)", merged: "확인 못 함 (합친 뒤 멈춤 — 최종 재검수)" };
+const REVIEWER_SHORT = { codex: "Codex", claude: "Claude Opus (대체)", screen: "없음 (화면 시안)", merged: "확인 못 함 (판정 없이 합쳐짐 — 최종 재검수)" };
 
 /**
  * 2.143.0 화면 시안 스텝 판정. 화면 밖(데이터·테스트·설정) 파일을 바꿨으면 수정 라운드, CI 진행 중이면 기다림,
@@ -1306,7 +1306,7 @@ async function evaluateMockup(run, pr) {
   if (ci.result !== "success") return { run, pr, codex: { result: "none" }, fallback: false };
   return onPass(run, pr, "screen");
 }
-const reviewerCell = (info) => (info.reviewer === "merged" ? REVIEWER_SHORT.merged : info.provisional ? "Codex (임시) → Claude 재검수" : REVIEWER_SHORT[info.reviewer] ?? "-");   // 2.186.0: 재개 때 기록한 스텝은 Codex라 적지 않음
+const reviewerCell = (info) => (info.reviewer === "merged" ? REVIEWER_SHORT.merged : info.provisional ? "Codex (임시) → Claude 재검수" : REVIEWER_SHORT[info.reviewer] ?? "-");   // 2.186.0: 판정 없이 합쳐진 스텝(재개·순찰 기록)은 Codex라 적지 않음
 
 async function onPass(run, pr, reviewer = "codex", { appLimit = false } = {}) {
   const reviewNote = `${REVIEWER_TEXT[reviewer]}${appLimit ? ` · ${C.CODEX_APP_LIMIT_NOTE}` : ""}`;
@@ -1531,7 +1531,8 @@ async function evaluateRecheck(run, pr, { reviewRunFailed = false, reviewRunAt =
   if (cr.result === "pass") {
     const info = { ...(st.stepInfo ?? {}) };
     // 2.100.4: 엔진 밖 커밋 때문에 모든 스텝을 다시 본 경우엔 임시 통과였던 스텝만 검수자 표시를 바꾼다(나머지 스텝의 원래 검수 기록 유지).
-    for (const id of st.recheck ?? []) if (!st.foreignCheck || info[id]?.provisional) info[id] = { ...info[id], provisional: false, reviewer: "claude" };
+    // 2.188.0 검수 #881: 원래 검수자(merged·codex)를 recheckedFrom으로 남긴다 — 속도 기록이 판정 없이 합쳐진 스텝을 Codex 한도 대체로 세지 않게.
+    for (const id of st.recheck ?? []) if (!st.foreignCheck || info[id]?.provisional) info[id] = { ...info[id], provisional: false, reviewer: "claude", ...(info[id]?.provisional ? { recheckedFrom: info[id].reviewer ?? null } : {}) };
     // reviewedHead: 이 커밋까지는 Claude가 최종 PR 전체를 보고 통과시켰다 → 반영 직전 '엔진 밖 커밋' 확인에서 뺀다.
     await save(run, { recheck: null, stepInfo: info, pr: null, finalReviewFix: null, foreignCheck: null, reviewedHead: head },
       st.foreignCheck ? `✅ Claude 재검수 PASS (엔진 밖 커밋을 포함한 최종 PR 전체).` : `✅ Claude 재검수 PASS (Step ${(st.recheck ?? []).join(", ")}).`);

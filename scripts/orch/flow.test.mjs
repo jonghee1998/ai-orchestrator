@@ -5945,7 +5945,7 @@ test("2.185.0 [구조] 재개: 스텝 PR을 합친 직후 다른 줄이 멈춘 r
   assert.equal(state(n).status, "implementing");
   assert.equal(db.dispatches.filter((d) => d.issue === String(n) && d.step === "1" && d.mode === "implement").length, step1Before, "스텝 1을 다시 구현하지 않음");
   assert.ok(db.dispatches.some((d) => d.issue === String(n) && d.step === "2" && d.mode === "implement"), "스텝 2를 맡김");
-  assert.ok(db.comments[n].some((c) => /Step 1 임시 통과 \(#\d+, 이미 합쳐진 스텝 — 재개 때 기록.*검수·CI 판정을 확인하지 않아/.test(c.body)), "통과 글에 'CI 통과'·'Codex'라 적지 않음");
+  assert.ok(db.comments[n].some((c) => /Step 1 임시 통과 \(#\d+, 통과 판정 없이 이미 합쳐진 스텝 — 재개·순찰 때 기록.*검수·CI 판정을 확인하지 않아/.test(c.body)), "통과 글에 'CI 통과'·'Codex'라 적지 않음");
   assert.equal(state(n).reason, null, "멈춤 이유 지움");
   assert.ok(!labels(n).includes("orch:blocked"));
 });
@@ -5993,13 +5993,13 @@ test("2.186.0 [구조] 재개로 기록한 스텝: 최종 PR 표·재검수 글�
     if (!labels(n).includes("orch:blocked")) db.issues[n].labels.push({ name: "orch:blocked" });
     await fire("issues", { action: "labeled", label: { name: "orch:go" }, sender: { login: "o" }, issue: db.issues[n] });
     const final = db.issues[state(n).finalPr];
-    assert.match(final.body, /확인 못 함 \(합친 뒤 멈춤/, "최종 PR 표");
+    assert.match(final.body, /확인 못 함 \(판정 없이 합쳐짐/, "최종 PR 표");
     assert.doesNotMatch(final.body, /Codex \(임시\)/);
     ciPass(final.head.sha);
     await ciDone(final.number);
     assert.equal(state(n).status, "rechecking");
     const why = db.comments[n].find((c) => /다시 검수합니다/.test(c.body))?.body ?? "";
-    assert.match(why, /Step 1은 임시 통과\(멈추기 전에 이미 합쳐져 재개 때 기록/);
+    assert.match(why, /Step 1은 임시 통과\(엔진 통과 판정 없이 이미 합쳐진 스텝\(재개 또는 순찰 때 기록\)/);
     assert.doesNotMatch(why, /Codex가 만들고 검수한/);
   });
 });
@@ -6051,7 +6051,7 @@ test("2.187.0 [버그] 재개: 마지막 스텝 경합 뒤 이미 열린 최종 
     await fire("issues", { action: "labeled", label: { name: "orch:go" }, sender: { login: "o" }, issue: db.issues[n] });
     assert.deepEqual(finals().map((p) => p.number), [first], "최종 PR을 새로 만들지 않음");
     assert.equal(state(n).finalPr, first);
-    assert.match(db.issues[first].body, /확인 못 함 \(합친 뒤 멈춤/, "본문은 새로 씀(재개 기록 반영)");
+    assert.match(db.issues[first].body, /확인 못 함 \(판정 없이 합쳐짐/, "본문은 새로 씀(재개 기록 반영)");
   });
 });
 
@@ -6249,3 +6249,28 @@ async function resumeReimplFails(auto) {
 }
 test("2.188.0 [버그] 재개(다시 구현 경로)가 저장 전에 실패해도 멈춤·진행 라벨 둘 다 남고 다시 orch:go로 이어짐 (자동 모드 on)", () => resumeReimplFails("on"));
 test("2.188.0 [버그] 재개(다시 구현 경로)가 저장 전에 실패해도 멈춤·진행 라벨 둘 다 남고 다시 orch:go로 이어짐 (자동 모드 off)", () => resumeReimplFails("off"));
+
+// 2.188.0 검수 #881: 최종 재검수 PASS가 검수자를 claude로 덮어써, 속도 기록이 판정 없이 합쳐진 스텝을 다시 'Codex 한도 대체'로 셌다.
+test("2.188.0 [구조] 판정 없이 합쳐진 스텝의 최종 재검수 PASS 뒤에도 원래 검수자를 recheckedFrom으로 남김", async () => {
+  closeOthers();
+  const issue = db.newIssue(plan(1));
+  const n = issue.number;
+  await go(issue);
+  db.refs[C.stepBranch(n, 1)] = H("e9");
+  await publish(n, "implement", 1);
+  const pr = state(n).pr;
+  db.issues[pr].state = "closed";
+  db.issues[pr].merged_at = new Date(Date.now() - 3600_000).toISOString();   // 판정 없이 손으로 합침
+  ciPass(H("e9"));
+  await fire("schedule", {}).catch(() => {});
+  assert.equal(state(n).status, "rechecking", "임시 통과 → 최종 PR Claude 재검수");
+  const final = db.issues[state(n).finalPr];
+  assert.match(final.body, /확인 못 함 \(판정 없이 합쳐짐/, "멈춤·재개가 아니라 '판정 없이 합쳐짐'");
+  ciPass(final.head.sha);
+  await fire("schedule", {}).catch(() => {});
+  await claudeReviewSays(final.number, final.head.sha, "PASS", []);
+  const info = state(n).stepInfo?.["1"];
+  assert.equal(info?.reviewer, "claude");
+  assert.equal(info?.provisional, false);
+  assert.equal(info?.recheckedFrom, "merged", JSON.stringify(info));
+});

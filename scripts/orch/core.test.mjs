@@ -1683,11 +1683,11 @@ test("2.184.0 검수 #875 localDelta: 메모리에서만 바꾼 값만 고름(�
 test("2.186.0 provisionalReason·recheckPrompt: 임시 통과 이유를 스텝마다(재개 때 합쳐진 것은 Codex라 적지 않음)", () => {
   assert.equal(C.provisionalReason(null), null);
   assert.equal(C.provisionalReason({ reviewer: "codex" }), null, "임시 아님");
-  assert.match(C.provisionalReason({ reviewer: "merged", provisional: true }), /이미 합쳐져.*확인하지 못함/);
+  assert.match(C.provisionalReason({ reviewer: "merged", provisional: true }), /이미 합쳐진 스텝.*확인하지 못함/);
   assert.match(C.provisionalReason({ reviewer: "codex", impl: "codex", provisional: true }), /Codex가 구현하고 Codex가 검수/);
   const plan = { goal: "g", steps: [{ id: 1, title: "a", task: "t", done_when: ["d"] }, { id: 2, title: "b", task: "t", done_when: ["d"] }] };
   const p = C.recheckPrompt(plan, [1, 2], "origin/main", { reasons: { 1: C.provisionalReason({ reviewer: "merged", provisional: true }) } });
-  assert.match(p, /Step 1\. a\n임시 통과 이유: 멈추기 전에 이미 합쳐져/);
+  assert.match(p, /Step 1\. a\n임시 통과 이유: 엔진 통과 판정 없이 이미 합쳐진 스텝/);
   assert.doesNotMatch(p.split("Step 2. b")[1].split("\n")[1] ?? "", /임시 통과 이유/, "이유 없는 스텝은 줄 없음");
   assert.match(C.recheckPrompt(plan, [1], "origin/main"), /임시 통과/);
 });

@@ -52,7 +52,7 @@ const stepNums = (s) => s.split("·").map(Number).filter((n) => n > 0);
  */
 export const SITUATIONS = [
   ["clean", "깔끔(평소)", "아래 어느 것에도 안 듦: Codex 검수·Claude 구현, 고치기·멈춤·충돌·차례 대기 없음"],
-  ["codexOff", "Codex 한도 → Claude 대체 검수", "기록에 'Codex 사용량 한도' 또는 'usage_limit'(Codex 리뷰를 쓸 수 없어), 또는 스텝 검수자(stepInfo.reviewer)가 codex가 아닌데 아래 Codex 실패 줄이 없음, 또는 Codex 앱 한도(2.106.0: 통과 기록 'Codex 앱 사용량 한도로 앱 검수 없음'·stepInfo.appLimit — 엔진 검수만으로 통과)"],
+  ["codexOff", "Codex 한도 → Claude 대체 검수", "기록에 'Codex 사용량 한도' 또는 'usage_limit'(Codex 리뷰를 쓸 수 없어), 또는 스텝 검수자(stepInfo.reviewer)가 claude인데(화면 시안 screen·판정 없이 합쳐진 스텝 merged와 그 재검수 recheckedFrom merged는 제외) 아래 Codex 실패 줄이 없음, 또는 Codex 앱 한도(2.106.0: 통과 기록 'Codex 앱 사용량 한도로 앱 검수 없음'·stepInfo.appLimit — 엔진 검수만으로 통과)"],
   ["codexError", "Codex 실행 실패 → Claude 대체 검수", "기록에 'Codex 직접 검수가 판정을 내지 못'(결과 파일 없음·형식 오류·실행 실패)"],
   ["claudeOff", "Claude 못 씀 → Codex 구현", "스텝 구현자(stepInfo.impl)가 codex, 또는 기록에 'Claude 사용량 한도'"],
   ["fixRounds", "검수 지적 → 고치기 반복", "기록에 '🔁 Step N 검증 실패'가 1번 이상"],
@@ -125,6 +125,7 @@ export function planTimeline({ issue, comments, planRunStart = null, prevDone = 
     return {
       step: +n,
       reviewer: info.reviewer ?? null,
+      recheckedFrom: info.recheckedFrom ?? null,   // 2.188.0: 재검수 PASS 전 검수자(merged면 판정 없이 합쳐진 스텝)
       implBy: info.impl ?? null,
       denied: c?.denied ?? 0,
       impl: mins(s.dispatch, s.pr),
@@ -140,7 +141,7 @@ export function planTimeline({ issue, comments, planRunStart = null, prevDone = 
   }).sort((a, b) => a.step - b.step);
   const fin = st.finalPr ? ci[st.finalPr] : null;
   const engineSha = st.engineSha ?? null;
-  if (!seen.has("codexError") && Object.values(st.stepInfo ?? {}).some((i) => i.reviewer === "claude")) seen.add("codexOff");   // 2.188.0: 화면 시안(screen)·재개 기록(merged)은 Codex 한도가 아님
+  if (!seen.has("codexError") && Object.values(st.stepInfo ?? {}).some((i) => i.reviewer === "claude" && i.recheckedFrom !== "merged")) seen.add("codexOff");   // 2.188.0: 화면 시안(screen)·판정 없이 합쳐진 스텝(merged, 재검수 뒤 recheckedFrom)은 Codex 한도가 아님
   if (Object.values(st.stepInfo ?? {}).some((i) => i.appLimit)) seen.add("codexOff");   // 2.106.0: 마지막 스텝은 ✅ 줄 없이 🎉로 가서 기록 글자로 못 셈
   if (Object.values(st.stepInfo ?? {}).some((i) => i.impl === "codex")) seen.add("claudeOff");
   if (queued != null) seen.add("queued");
@@ -286,9 +287,9 @@ export function reportTable(sum, { since, until }) {
 
 export const STEP_KINDS = [
   ["normal", "평소: Codex 검수, 고치기 없음", (s) => s.reviewer === "codex" && !s.fixes && !s.blocks && s.implBy !== "codex"],
-  ["claudeReview", "Claude 대체 검수, 고치기 없음", (s) => s.reviewer === "claude" && !s.fixes && !s.blocks && s.implBy !== "codex"],
+  ["claudeReview", "Claude 대체 검수, 고치기 없음", (s) => s.reviewer === "claude" && s.recheckedFrom !== "merged" && !s.fixes && !s.blocks && s.implBy !== "codex"],
   ["screenStep", "화면 시안(AI 검수 없음)", (s) => s.reviewer === "screen" && !s.fixes && !s.blocks],
-  ["resumedMerged", "합친 직후 멈춰 재개 때 기록(최종 재검수)", (s) => s.reviewer === "merged"],
+  ["resumedMerged", "판정 없이 합쳐짐(재개·순찰 기록, 최종 재검수)", (s) => s.reviewer === "merged" || s.recheckedFrom === "merged"],
   ["codexImpl", "Codex가 구현(Claude 못 씀)", (s) => s.implBy === "codex"],
   ["fix1", "고치기 1번", (s) => s.fixes === 1 && !s.blocks],
   ["fix2", "고치기 2번 이상", (s) => s.fixes >= 2 && !s.blocks],

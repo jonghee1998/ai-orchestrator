@@ -2195,7 +2195,7 @@ export function reviewPrompt(plan, stepId, baseRef, { reviewer = "claude", previ
 /** 2.186.0: 임시 통과 이유(재검수 글·지시 공용) — 재개 때 합쳐진 것(merged)과 Codex 구현·검수를 구분. */
 export function provisionalReason(info) {
   if (!info?.provisional) return null;
-  return info.reviewer === "merged" ? "멈추기 전에 이미 합쳐져 재개 때 기록 — 검수·CI 판정을 확인하지 못함" : "Claude 사용량 한도 동안 Codex가 구현하고 Codex가 검수";
+  return info.reviewer === "merged" ? "엔진 통과 판정 없이 이미 합쳐진 스텝(재개 또는 순찰 때 기록) — 검수·CI 통과를 확인하지 못함" : "Claude 사용량 한도 동안 Codex가 구현하고 Codex가 검수";
 }
 
 export function recheckPrompt(plan, stepIds, baseRef, { finalReview = null, reasons = {} } = {}) {

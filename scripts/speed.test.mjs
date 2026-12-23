@@ -250,8 +250,13 @@ test("2.188.0 화면 시안(screen)·재개 기록(merged) 스텝은 'Codex 한�
     assert.ok(!p.situations.includes("codexOff"), `${reviewer}: ${p.situations}`);
   }
   assert.ok(planTimeline({ issue: issue({ reviewer: "claude", retries: 0 }), comments: base }).situations.includes("codexOff"));
+  // 검수 #881: 끝난 계획은 최종 재검수 PASS 뒤 상태 — reviewer가 claude로 덮이고 recheckedFrom에 원래 검수자가 남는다
+  const rechecked = planTimeline({ issue: issue({ reviewer: "claude", provisional: false, recheckedFrom: "merged", retries: 0 }), comments: base });
+  assert.ok(!rechecked.situations.includes("codexOff"), `재검수 뒤 merged: ${rechecked.situations}`);
+  assert.ok(planTimeline({ issue: issue({ reviewer: "claude", provisional: false, recheckedFrom: "codex", retries: 0 }), comments: base }).situations.includes("codexOff"), "Codex 임시 통과의 재검수는 예전처럼");
   const kind = (s) => STEP_KINDS.filter(([, , fn]) => fn(s)).map(([k]) => k);
   assert.deepEqual(kind({ reviewer: "merged", fixes: 0, blocks: 0 }), ["resumedMerged"]);
   assert.deepEqual(kind({ reviewer: "screen", fixes: 0, blocks: 0 }), ["screenStep"]);
   assert.deepEqual(kind({ reviewer: "claude", fixes: 0, blocks: 0 }), ["claudeReview"]);
+  assert.deepEqual(kind({ reviewer: "claude", recheckedFrom: "merged", fixes: 0, blocks: 0 }), ["resumedMerged"], "재검수 뒤에도 판정 없이 합쳐진 스텝");
 });
