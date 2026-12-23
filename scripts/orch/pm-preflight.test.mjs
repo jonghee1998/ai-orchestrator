@@ -283,7 +283,7 @@ test("2.198.0 [실패·없음·경로] pm-preflight: 관련 .test.ts도 빌드�
     w("a.md", "1"); r = go();
     assert.match(r.line, /❌ 관련 테스트 실패/);
     assert.ok(r.details.some((d) => /sum\.test\.js/.test(d)), r.details.join("\n"));
-    assert.ok(r.details.some((d) => /못 돌린 관련 테스트: tests\/other\.test\.ts$/.test(d)), "설정에 안 든 테스트는 이름만");
+    assert.ok(r.details.some((d) => /못 돌린 관련 테스트\(CI가 돌림\): tests\/other\.test\.ts$/.test(d)), "설정에 안 든 테스트는 이름만");
     assert.ok(!fs.existsSync(path.join(dir, TS_BUILD_DIR)), "임시 폴더를 남기지 않음");
     w("src/lib/sum.ts", "export const sum = (a: number, b: number) => a + b;\n"); r = go();
     assert.match(r.line, /관련 테스트 1개 파일 통과\(1개\)/);
