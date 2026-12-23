@@ -133,7 +133,7 @@ test("2.106.0 pm-preflight 커밋 안 한 변경이 있으면 ✅ 안 줌(결과
   }
 });
 
-test("2.227.0 [겹침·경계·없음] pm-preflight: 있던 시험 파일 맨 끝에 붙인 시험만 알려 주고(막지 않음), 가운데·새 파일·짧은 고침은 조용함", () => {
+test("2.228.0 [겹침·경계·없음] pm-preflight: 있던 시험 파일 맨 끝에 붙인 시험만 알려 주고(막지 않음), 가운데·새 파일·짧은 고침은 조용함", () => {
   const { dir, git, w } = repo(), base = Array.from({ length: 9 }, (_, i) => `// ${i + 1}`);
   const lines = (n) => Array.from({ length: n }, () => "// 새 줄"), put = (a) => w("scripts/orch/old.test.mjs", `${a.join("\n")}\n`);
   const said = () => { git("add", "-A"); git("commit", "-qm", "x"); const r = runPreflight({ cwd: dir, base: "base", fetch: false, run: false }); return r.details.some((d) => /파일 맨 끝에 붙임: scripts\/orch\/old\.test\.mjs/.test(d)); };
