@@ -2,7 +2,7 @@
 // 엔진이 소유자 토큰(BOT_PAT)으로 squash 반영한다. 대화 세션은 반영 권한이 막혀 있을 수 있어서(2026-12-05) 엔진이 대신한다.
 // (2.93.0: 앞 커밋 Claude FAIL이면 이 커밋 Claude PASS도 필요. 검수 전 GitHub auto-merge가 켜져 있으면 끔)
 // 사람이 반영하는 예외(PM_HANDOFF '반영 권한'): 실전 매매·주문 코드, 운영 DB 적용(마이그레이션) → 이 스크립트는 건너뛰고 이유를 남긴다.
-// Codex를 못 쓰면(한도·오류·OFF) Claude(Opus)가 같은 엔진 규칙으로 대체 검수한다(pm-merge.yml review 잡, 커밋당 한 번 요청).
+// Codex를 못 쓰면(한도·오류·OFF) Claude(Opus)가 같은 엔진 규칙으로 대체 검수한다(pm-merge.yml review 잡, 커밋당 한 번 요청 — 판정을 못 남기면 retryReview).
 // Codex가 지적을 남기면 Claude(Opus)가 지적마다 실제 문제인지 재판정한다: 모두 오탐(PASS)이면 반영, 하나라도 맞으면(FAIL) 대기.
 //   node scripts/orch/pm-merge.mjs [run]            (env: GITHUB_REPOSITORY, BOT_PAT, READ_TOKEN, ORCH_CODEX, ORCH_OPUS)
 //   node scripts/orch/pm-merge.mjs review-prepare   (env: PR, SHA) → $GITHUB_OUTPUT prompt
@@ -19,6 +19,7 @@ import { WORDING_REVIEW } from "./wording.mjs";
 import { SCREEN_REVIEW, screenGateFiles, screenApproved, screenAskText, photoStatus, readShotIndex, screenAskStep } from "./screen-gate.mjs";
 import { outputWriter } from "./gh-output.mjs";
 import { ciFailReason } from "./log-kinds.mjs";
+import { limitUntil } from "./limit.mjs";
 
 export const PM_LABEL = "orch:pm";
 /** 엔진 자신이 만드는 체크(판정에서 뺌). main.mjs SELF_CHECKS와 같다.
@@ -100,7 +101,7 @@ export function decidePmMerge({ pr, owner, labels, files, checks, comments, code
     const cl = C.claudeReviewVerdict(comments, pr.head.sha, { reviewer: "claude" });
     if (cl.result === "pass") return { action: "merge", reason: "CI 통과 + Codex 지적 없음 + 앞 커밋 Claude 지적을 이 커밋에서 다시 확인: PASS" };
     if (cl.result === "fail") return { action: "wait", reason: "Claude 지적 미해결(이 커밋에서도 FAIL) — 수정 필요" };
-    if (cl.result === "error") return { action: "wait", reason: "Claude 재확인 실패 — PM 확인 필요" };
+    if (cl.result === "error") return retryReview(comments, pr, nowMs, 0, "Claude 재확인", opusOn);
     if (!opusOn) return { action: "wait", reason: "앞 커밋 Claude FAIL, Opus OFF — Claude 재확인 못 함" };
     return requestReview(comments, pr, nowMs, 0, "앞 커밋 Claude FAIL → 이 커밋 Claude 재확인 요청");
   }
@@ -110,7 +111,7 @@ export function decidePmMerge({ pr, owner, labels, files, checks, comments, code
     const after = cl.result !== "none" && (cl.at ?? "") > (cx.at ?? "");
     if (after && cl.result === "pass") return { action: "merge", reason: "CI 통과 + Codex 지적을 Claude(Opus)가 재판정: 오탐" };
     if (after && cl.result === "fail") return { action: "wait", reason: "Codex 지적 유효(Claude 재판정) — 수정 필요" };
-    if (after) return { action: "wait", reason: "Claude 재판정 실패 — PM 확인 필요" };
+    if (after) return retryReview(comments, pr, nowMs, Date.parse(cx.at ?? "") || 0, "Claude 재판정", opusOn);
     if (!opusOn) return { action: "wait", reason: "Codex 지적 미해결, Opus OFF" };
     return requestReview(comments, pr, nowMs, Date.parse(cx.at ?? "") || 0, "Codex 지적 → Claude 재판정 요청");
   }
@@ -119,7 +120,7 @@ export function decidePmMerge({ pr, owner, labels, files, checks, comments, code
   const cl = C.claudeReviewVerdict(comments, pr.head.sha);
   if (cl.result === "pass") return { action: "merge", reason: `CI 통과 + Claude(Opus) 대체 검수 PASS (Codex ${cx.status})` };
   if (cl.result === "fail") return { action: "wait", reason: "Claude 대체 검수 지적 미해결" };
-  if (cl.result === "error") return { action: "wait", reason: "Claude 대체 검수 실패 — PM 확인 필요" };
+  if (cl.result === "error") return retryReview(comments, pr, nowMs, 0, "Claude 대체 검수", opusOn);
   if (!opusOn) return { action: "wait", reason: `Codex 검수 불가(${cx.status}), Opus OFF` };
   return requestReview(comments, pr, nowMs, 0, `Codex 검수 불가(${cx.status}) → Claude 대체 검수 요청`);
 }
@@ -162,6 +163,27 @@ export function priorClaudeFail(comments, headSha) {
     if (!best || at > best.at) best = { at, verdict: r.verdict };
   }
   return best?.verdict === "FAIL";
+}
+
+/** 이유를 모르는 ERROR를 다시 부르기까지 기다림(분): 바로 → 1시간 → 5시간(가장 긴 짧은 한도 창). 다 쓰면 PM(형식 오류가 되풀이되면 토큰만 씀). */
+export const REVIEW_ERROR_WAITS = [0, 60, 300];
+/**
+ * 2.196.0: 판정을 못 남긴(ERROR) Claude 검수를 스스로 다시 부른다. 전에는 'PM 확인 필요'로 끝나, 12-23 #914가 CI·시험장을 다 통과하고도
+ * 5시간 사용량 한도에 걸린 검수 한 번 때문에 그대로 멈췄다(사람이 새 커밋을 올려야 풀림).
+ * 한도면 풀리는 시각 1분 뒤부터(횟수 제한 없음 — 한도에 걸린 실행은 토큰을 안 씀), 그 밖의 오류는 REVIEW_ERROR_WAITS만큼 띄워서.
+ */
+function retryReview(comments, pr, nowMs, sinceMs, what, opusOn) {
+  const errs = (comments ?? []).filter((c) => C.isTrustedActionsBot(c.user)).map((c) => ({ r: C.parseClaudeReview(c.body), at: Date.parse(c.created_at ?? "") }))
+    .filter((x) => x.r?.reviewer === "claude" && x.r.sha === pr.head.sha && x.r.verdict === "ERROR" && x.at >= sinceMs).sort((a, b) => a.at - b.at);
+  const last = errs.at(-1);
+  const until = C.validLimitUntil(last?.r.limitUntil, last?.at);
+  if (until && nowMs < Date.parse(until) + 60_000) return { action: "wait", reason: `${what}: Claude 사용량 한도(~${C.kst(until)}) — 풀리면 다시 검수` };
+  const others = errs.filter((x) => !C.validLimitUntil(x.r.limitUntil, x.at)).length;
+  if (others > REVIEW_ERROR_WAITS.length) return { action: "wait", reason: `${what} ${others}번 실패 — PM 확인 필요` };
+  const gap = until ? 0 : REVIEW_ERROR_WAITS[Math.max(0, others - 1)] * 60_000;
+  if (nowMs < (last?.at ?? 0) + gap) return { action: "wait", reason: `${what} ${others}번 실패 — ${gap / 60_000}분 뒤 다시 부름` };
+  if (!opusOn) return { action: "wait", reason: `${what} 실패, Opus OFF` };
+  return requestReview(comments, pr, nowMs, (last?.at ?? 0) + 1, `${what}가 판정을 못 남겨${until ? " 한도가 풀린 뒤" : ""} 다시 요청`);
 }
 
 /** 이 커밋에 sinceMs 뒤 요청이 있으면 대기, 90분이 지나도 판정이 없으면(실행 실패·취소) 다시 요청한다. */
@@ -226,7 +248,9 @@ async function reviewPublish() {
   let r = null;
   try { r = C.parseReviewFile(fs.readFileSync(".orch/REVIEW.json", "utf8")); } catch { /* none */ }
   const verdict = r?.verdict ?? "ERROR";
-  const body = C.claudeReviewComment({ sha: env.SHA, verdict, summary: r?.summary ?? "검수 결과 파일이 없거나 형식이 맞지 않습니다.", findings: r?.findings ?? [], runUrl: env.RUN_URL });
+  let limited = null;   // 2.196.0: 사용량 한도로 판정을 못 냈으면 풀리는 시각을 같이 남긴다 → retryReview가 그 뒤 다시 부름
+  if (verdict === "ERROR") { try { limited = limitUntil(fs.readFileSync(path.join(env.RUNNER_TEMP ?? ".", "claude-execution-output.json"), "utf8")); } catch { /* 기록 없음 */ } }
+  const body = C.claudeReviewComment({ sha: env.SHA, verdict, summary: r?.summary ?? (limited ? "사용량 한도에 걸려 검수를 끝내지 못했습니다." : "검수 결과 파일이 없거나 형식이 맞지 않습니다."), findings: r?.findings ?? [], runUrl: env.RUN_URL, limitUntil: limited });
   await client(env.READ_TOKEN, env.GITHUB_REPOSITORY).post(`/issues/${env.PR}/comments`, { body });
   console.log(`[pm-merge] review #${env.PR} ${env.SHA.slice(0, 7)}: ${verdict}`);
 }
