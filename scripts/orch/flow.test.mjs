@@ -2871,6 +2871,20 @@ test("after 대기 중인 계획에 orch:cancel → 대기 라벨이 빠지고 �
   assert.equal(state(b.number)?.status, "cancelled", "취소된 대기 계획은 선행이 끝나도 시작하지 않음");
 });
 
+test("2.238.0 [경로·순서·겹침] 아직 시작하지 않은 계획(감사 중·승인 대기)에 orch:cancel → 취소 상태가 남아 기다리던 계획이 이어지고, orch:go면 다시 시작. 막 시작하는 중·읽을 수 없는 계획은 이유를 알림", async () => {
+  const cancelIt = async (i) => { i.labels.push({ name: "orch:cancel" }); await fire("issues", { action: "labeled", label: { name: "orch:cancel" }, sender: { login: OWNER.login }, issue: i }); };
+  closeAll(); const a = outagePlan(), n = a.number, b = db.newIssue(plan(1, { after: [n] }), OWNER, { title: "[plan] 뒤", labels: [{ name: "orch:go" }] }); await goOn(b); assert.deepEqual(labels(b.number), ["orch:wait"]);
+  await cancelIt(a); assert.equal(state(n).status, "cancelled"); assert.deepEqual(labels(n), []); assert.equal(a.state, "open"); assert.match(db.comments[n].at(-1).body, /시작 전이라 되돌릴 것은 없어요/); assert.equal(state(b.number).status, "implementing");
+  closeAll(); a.state = "open"; a.labels = [{ name: "orch:go" }]; await goOn(a); assert.equal(state(n).status, "implementing", "다시 붙이면 처음부터");
+  closeAll(); const auto = outagePlan(); auto.body += "\n<!-- orch:auto-plan -->"; await cancelIt(auto); assert.equal(auto.state, "closed", "자동 계획은 닫음");
+  closeAll(); const mid = outagePlan(1, { labels: [{ name: "orch:starting" }] }); await cancelIt(mid); assert.equal(state(mid.number), null); assert.deepEqual(labels(mid.number), ["orch:starting"]); assert.match(db.comments[mid.number].at(-1).body, /지금 막 시작하는 중/);
+  closeAll(); const bad = db.newIssue("계획 없음", OWNER, { title: "[plan] 못 읽음" }); await cancelIt(bad); assert.deepEqual(labels(bad.number), []); assert.match(db.comments[bad.number].at(-1).body, /계획을 읽을 수 없어 취소 표시를 남기지 못했어요/);
+  // 닫은 것(취소 라벨 아님)·남이 붙인 라벨·계획이 아닌 Issue는 그대로
+  const shut = outagePlan(); shut.state = "closed"; await fire("issues", { action: "closed", sender: { login: OWNER.login }, issue: shut }); assert.equal(state(shut.number), null);
+  const other = outagePlan(); other.labels.push({ name: "orch:cancel" }); await fire("issues", { action: "labeled", label: { name: "orch:cancel" }, sender: { login: "stranger" }, issue: other }); assert.equal(state(other.number), null);
+  const memo = db.newIssue(plan(1), OWNER, { title: "메모" }); await cancelIt(memo); assert.equal(state(memo.number), null); closeAll();
+});
+
 test("after 대기 중인 B를 취소하면 B를 기다리던 C가 시작 (2.15.1)", async () => {
   const a = db.newIssue(plan(1));
   await fire("issues", { action: "labeled", label: { name: "orch:go" }, sender: { login: "o" }, issue: a });

@@ -302,3 +302,10 @@ test("2.213.0 [경로·순서] publish 실제 실행: 결과가 없으면 again�
     assert.deepEqual((await run("again")).sent, [{ issue: "7", final: "whole" }], "다시 부른 실행이 적은 것이 맞지 않으면 계획 전체를 쓰게 한 번");
   } finally { server.close(); fs.rmSync(dir, { recursive: true, force: true }); }
 });
+
+test("2.238.0 [순서] decideRevise: 감사가 수정 필요여도 그사이 취소된 계획은 고치지 않음, 취소 뒤 다시 orch:go면 시작된 계획으로 봄", () => {
+  const live = issue(), args = (i) => ({ issue: i, comments: [review(1, "REVISE")], owner: "o", auto: true });
+  assert.equal(decideRevise(args(live)).skip, false);
+  const off = { ...live, body: C.composeBody(live.body, C.parsePlan(live.body).plan, { v: 1, status: "cancelled" }) };
+  assert.match(decideRevise(args(off)).reason, /취소된 계획/); assert.match(decideRevise(args({ ...off, labels: [{ name: "orch:go" }] })).reason, /이미 시작됨/);
+});

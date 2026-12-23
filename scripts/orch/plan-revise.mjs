@@ -28,6 +28,7 @@ export function decideRevise({ issue, comments, owner, auto }) {
   if (!C.isPlanIssue(issue)) return { skip: true, reason: "[plan] Issue 아님" };
   const stop = C.planStopLabel(issue);   // 2.160.0: 목록은 core 한 곳(orch:wait 포함)
   if (stop) return { skip: true, reason: `이미 시작됨 (${stop})` };
+  if (C.isCancelled(issue)) return { skip: true, reason: "취소된 계획" };   // 2.238.0: 감사·수정이 도는 사이 취소됨 — 고쳐서 다시 시작하지 않는다
   const parsed = C.parsePlan(issue.body);
   if (!parsed.ok) return { skip: true, reason: `계획 형식 오류: ${parsed.error}` };
   const last = previousReviews(comments).at(-1);

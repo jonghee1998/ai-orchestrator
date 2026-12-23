@@ -255,9 +255,10 @@ async function publish() {
   const reviewer = mechanical ? "mechanical" : usedClaude ? "claude" : "codex";
   const auto = C.readSwitches(env).auto;
   // 결정적 검사(실행 불가 명령)는 감사자 판단과 상관없이 지적으로 붙이고 REVISE로 만든다.
-  let plan = null;
+  let plan = null, cancelled = false;
   if (review) {
     const issue = await gh.get(`/issues/${env.ISSUE}`);
+    cancelled = C.isCancelled(issue);   // 2.238.0: 감사하는 사이 취소됨 — 감사 글만 남기고 시작·수정으로 잇지 않는다
     const parsed = C.parsePlan(issue.body);
     plan = parsed.ok ? parsed.plan : null;
     const lint = plan ? C.lintPlan(plan, readImpactMap()) : [];
@@ -265,9 +266,9 @@ async function publish() {
   }
   const parts = plan && planHash(plan) === env.HASH ? planParts(plan) : null;   // 2.200.0: 감사하는 사이 본문이 바뀌었으면 남기지 않음(모름)
   const cap = review && plan ? roundCap(plan, review.findings, review.verdict) : MAX_ROUNDS;
-  const body = reviewComment({ round: Number(env.ROUND), hash: env.HASH, reviewer, review, runUrl: env.RUN_URL, note: env.NOTE ?? "", auto, cap, parts });
+  const body = reviewComment({ round: Number(env.ROUND), hash: env.HASH, reviewer, review, runUrl: env.RUN_URL, note: env.NOTE ?? "", auto: auto && !cancelled, cap, parts });
   await gh.post(`/issues/${env.ISSUE}/comments`, { body });
-  const nx = autoNext({ review, round: Number(env.ROUND), auto, plan });
+  const nx = autoNext({ review, round: Number(env.ROUND), auto: auto && !cancelled, plan });
   setOutput("next", nx.next);
   setOutput("final", nx.final ? "true" : "false");
   console.log(`[plan-review] #${env.ISSUE} round ${env.ROUND} ${reviewer} ${review?.verdict ?? "ERROR"}`);

@@ -1143,8 +1143,17 @@ async function cancel(run, sender, why) {
   // 선행 계획을 기다리던(orch:wait, 진행 중인 run 상태 없음) 계획도 취소되게 한다(2.14.1 — 전에는 아무 일도 안 일어남).
   // 2.15.1: 취소 상태를 남기고 기다리던 다른 계획을 깨운다. 상태가 없으면 pendingDeps()가 이 계획을 계속 '안 끝남'으로 봐
   // after로 이 계획을 기다리던 계획이 영영 시작하지 않았다.
-  if (!liveState(st) && C.isWaitingRun(run.issue)) {
-    await save(run, { status: "cancelled", reason: why }, `🚫 취소: ${why} (선행 계획을 기다리던 중이라 시작하지 않았어요)`);
+  const waiting = !liveState(st) && C.isWaitingRun(run.issue);
+  // 2.238.0: 아직 시작하지 않은 계획(감사 중·승인 대기)에 붙인 취소도 — 전에는 말없이 버려져, 자동 모드면 감사가 끝난 뒤 그대로 시작했다. 닫힌 계획은 그대로(다시 열면 처음부터).
+  const unstarted = !st && !waiting && run.issue.state === "open" && C.isPlanIssue(run.issue);
+  if (unstarted && (!run.plan || C.hasLabel(run.issue, C.LABELS.starting))) {
+    await setLabels(run.n, [], [C.LABELS.cancel]);
+    await tell(run.n, run.plan ? "ℹ️ 지금 막 시작하는 중이라 취소하지 못했어요. 시작했다는 글이 달리면 `orch:cancel`을 다시 붙여 주세요."
+      : `ℹ️ 계획을 읽을 수 없어 취소 표시를 남기지 못했어요(${run.planError}). 그만두려면 Issue를 닫아 주세요.`);
+    return;
+  }
+  if (waiting || unstarted) {
+    await save(run, { status: "cancelled", reason: why }, waiting ? `🚫 취소: ${why} (선행 계획을 기다리던 중이라 시작하지 않았어요)` : `🚫 취소: ${why} (시작 전이라 되돌릴 것은 없어요. 다시 하려면 \`orch:go\`를 붙여 주세요)`);
     await setLabels(run.n, [], [C.LABELS.wait, C.LABELS.go, C.LABELS.starting, C.LABELS.cancel]);
     await closeCancelledAutoPlan(run);
     await startWaiting(run.n).catch((e) => log(`startWaiting failed: ${e.message}`));
