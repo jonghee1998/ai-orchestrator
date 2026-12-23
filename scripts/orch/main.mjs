@@ -935,7 +935,8 @@ async function startRun(run, sender) {
   }
   // 2.25.0: 같은 이유 반복 알림(orch:alert)이 열려 있으면 자동 모드가 쓴 계획은 새로 시작하지 않고 기다린다(알림 전에 쓰여
   // plan-review가 나중에 orch:go를 붙인 계획 포함). 알림이 닫히면 startWaiting(순찰 G1)이 시작한다.
-  if (!st && String(run.issue.body ?? "").includes(AUTO_PLAN_MARK)) {
+  // 사람이 orch:go로 재개한 멈춘 계획은 첫 단계 전에 멈췄어도(begunState가 새 시작으로 봄) 막지 않는다 — 알림 본문의 약속.
+  if (!liveState(run.state) && String(run.issue.body ?? "").includes(AUTO_PLAN_MARK)) {
     const alert = openAlert(await gh().get(`/issues?labels=${encodeURIComponent(ALERT_LABEL)}&state=open&per_page=10`).catch(() => []));
     if (alert) {
       await setLabels(run.n, [C.LABELS.wait], []);
@@ -2347,7 +2348,7 @@ async function startWaitingInner(doneN) {
     const ls = w ? begunState(w.state) : null;
     // 2.15.1: 취소된 뒤 다시 orch:go로 기다리던 계획도 시작한다. 2.23.5: 재개를 기다리던 멈춘 run도 같은 차례로 재개한다.
     if (!w?.plan || w.issue.state !== "open" || (ls && ls.status !== "blocked")) continue;
-    if (alert && !ls && String(w.issue.body ?? "").includes(AUTO_PLAN_MARK)) { log(`startWaiting #${w.n} held: repeat alert #${alert.number} is open`); continue; }
+    if (alert && !liveState(w.state) && String(w.issue.body ?? "").includes(AUTO_PLAN_MARK)) { log(`startWaiting #${w.n} held: repeat alert #${alert.number} is open`); continue; }
     if (!ls && w.plan.after?.length) {
       if (await dropPrewritten(w)) continue;   // 2.221.0
       if ((await pendingDeps(w.plan.after)).length) continue;
