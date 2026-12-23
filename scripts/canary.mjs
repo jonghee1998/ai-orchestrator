@@ -127,9 +127,10 @@ export function trialProblem(t, nowMs) {
   const started = isoTime(t.startedAt);
   if (Number.isNaN(started)) return bad("시작 시각");
   if (started > nowMs + FUTURE_SKEW_MIN * 60_000) return bad("시작 시각이 미래");
-  // 주간 잠금·Claude 한도 대기: lockSince(잠금 대기를 처음 본 시각)·pausedMin(끝난 대기 합계, 분). 키가 없거나 값이 undefined면 '잠금 중 아님'·0.
+  // 주간 잠금·Claude 한도 대기: lockSince(잠금 대기를 처음 본 시각)·lockUntil(Claude 한도가 풀리는 시각, 주간 잠금이면 없음)·pausedMin(끝난 대기 합계, 분). 키가 없거나 값이 undefined면 '잠금 중 아님'·0.
   const lockMs = t.lockSince === undefined ? null : isoTime(t.lockSince);
   if (lockMs !== null && (Number.isNaN(lockMs) || lockMs < started || lockMs > nowMs + FUTURE_SKEW_MIN * 60_000)) return bad("잠금 시작 시각");
+  if (t.lockUntil !== undefined && (typeof t.lockUntil !== "string" || Number.isNaN(isoTime(t.lockUntil)))) return bad("한도 풀리는 시각");
   if (t.pausedMin !== undefined) {
     // Number.isFinite는 문자열·null·true·NaN·Infinity도 거른다.
     if (!Number.isFinite(t.pausedMin) || t.pausedMin < 0) return bad("잠금 대기 시간");
@@ -141,20 +142,20 @@ export function trialProblem(t, nowMs) {
 }
 
 /**
- * 2.218.0: 시험장 계획이 지금 사용량 때문에(주간 잠금·Claude 한도) 쉬고 있으면 { reason, since }, 아니면 null.
- * - 동시 실행 중에는 held가 계획이 아니라 레인마다 있다. 모든 레인이 쉬어야 쉬는 것이고(하나라도 일하면 실행 시간), 시작은 가장 늦게 쉰 레인부터.
- * - Claude 한도는 풀리는 시각(until)까지만 쉬는 것으로 본다. 그 뒤에도 이어 가지 않으면 엔진 문제라 실행 시간으로 세어 2시간에 걸린다.
+ * 2.218.0: 시험장 계획이 지금 사용량 때문에(주간 잠금·Claude 한도) 쉬고 있으면 { reason, since, until }, 아니면 null.
+ * - 레인이 있으면 레인만 본다: 상위 held는 가장 낮은 레인의 사본(main.mjs mirrorLanes)이라 다른 레인이 일해도 쉬는 것처럼 보인다.
+ *   모든 레인이 쉬어야 쉬는 것이고, 시작은 가장 늦게 쉰 레인부터. 레인이 없을 때(최종 단계 등)만 상위 held를 본다.
+ * - Claude 한도는 풀리는 시각(until)까지만 쉬는 것으로 본다. 그 뒤에도 이어 가지 않으면 엔진 문제라 실행 시간으로 센다.
+ *   이때 held.since는 '한도에 걸린 시각'이라 그 뒤 Codex가 일한 시간이 섞일 수 있다 → since를 주지 않아 카나리가 처음 본 때부터 센다.
  */
 export function usageHold(state, nowMs) {
-  const one = (h) => {
-    if (isWeeklyLock(h?.reason)) return "주간 잠금";
-    return h?.reason === CLAUDE_LIMIT_REASON && isoTime(h.until) > nowMs ? CLAUDE_LIMIT_REASON : null;
-  };
-  if (one(state?.held)) return { reason: one(state.held), since: state.held.since };
   const lanes = isObj(state?.lanes) ? Object.values(state.lanes) : [];
-  if (!lanes.length || !lanes.every((l) => one(l?.held))) return null;
-  const last = lanes.map((l) => l.held).reduce((a, b) => (isoTime(a.since) >= isoTime(b.since) ? a : b));
-  return { reason: one(last), since: last.since };
+  const holds = lanes.length ? lanes.map((l) => l?.held) : [state?.held];
+  const limit = (h) => h?.reason === CLAUDE_LIMIT_REASON && isoTime(h.until) > nowMs;
+  if (!holds.every((h) => isWeeklyLock(h?.reason) || limit(h))) return null;
+  const limits = holds.filter(limit);
+  if (limits.length) return { reason: CLAUDE_LIMIT_REASON, since: null, until: limits.map((h) => h.until).reduce((a, b) => (isoTime(a) <= isoTime(b) ? a : b)) };
+  return { reason: "주간 잠금", since: holds.map((h) => h.since).reduce((a, b) => (isoTime(a) >= isoTime(b) ? a : b)), until: null };
 }
 
 /**
@@ -175,7 +176,7 @@ export function trialClock(t, sandbox, nowMs) {
       const sinceMs = isoTime(held.since);
       // 규칙 (3): held.since가 읽히고 지금 이하면 그 값, 아니면(깨짐·미래) 지금. 시작 시각보다 이르게 두지 않는다.
       const lockSinceMs = Math.max(!Number.isNaN(sinceMs) && sinceMs <= nowMs ? sinceMs : nowMs, startedMs);
-      patch = { lockSince: new Date(lockSinceMs).toISOString() };
+      patch = { lockSince: new Date(lockSinceMs).toISOString(), ...(held.until ? { lockUntil: held.until } : {}) };
       // 규칙 (3)·(5) 충돌 해결: 끝난 대기 합계가 이번 잠금 시작 전 경과(lockSince−startedAt)보다 크면 겹친 것이다.
       // 겹친 부분은 이번 잠금 구간이 해제 때 다시 더하므로 합계를 그 상한으로 잘라 함께 저장한다(다음 차례 규칙 (5) 통과).
       const capMs = lockSinceMs - startedMs;
@@ -183,11 +184,13 @@ export function trialClock(t, sandbox, nowMs) {
         pausedMs = capMs;
         patch.pausedMin = capMs / 60_000;
       }
-    }
+    } else if ((held.until ?? undefined) !== t.lockUntil) patch = { lockUntil: held.until ?? undefined };   // 풀리는 시각이 바뀜(다시 한도에 걸림 등)
   } else if (lockMs !== null) {
     // 해제: 이번 대기를 더하되 합계는 시작부터 지금까지 경과를 넘기지 않는다(저장값이 다음 차례 검증을 통과하게).
-    pausedMs = Math.min(pausedMs + Math.max(0, nowMs - lockMs), Math.max(0, elapsedMs));
-    patch = { lockSince: undefined, pausedMin: pausedMs / 60_000 };
+    // Claude 한도는 풀린 시각까지만 — 카나리가 늦게 보았거나 엔진이 못 깨어난 시간은 실행 시간이다.
+    const endMs = t.lockUntil === undefined ? nowMs : Math.min(nowMs, isoTime(t.lockUntil));
+    pausedMs = Math.min(pausedMs + Math.max(0, endMs - lockMs), Math.max(0, elapsedMs));
+    patch = { lockSince: undefined, ...(t.lockUntil === undefined ? {} : { lockUntil: undefined }), pausedMin: pausedMs / 60_000 };
   }
   return { runMs: Math.max(0, elapsedMs - pausedMs), pausedMs, locked: held?.reason ?? "", patch };
 }

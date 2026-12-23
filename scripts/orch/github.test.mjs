@@ -163,7 +163,7 @@ test("2.218.0 [경로] client를 거치지 않는 호출(주간 잠금 읽기·�
   const { spawnSync } = await import("node:child_process");
   const url = (f) => JSON.stringify(new URL(f, import.meta.url).href);
   const code = `let n = 0;
-globalThis.fetch = async (u) => { n++; const reg = String(u).includes("projects.json");
+globalThis.fetch = async (u, o) => { n++; if (o?.method === "PATCH") return new Response("{}", { status: 404, headers: { "x-ratelimit-limit": "5000", "x-ratelimit-remaining": "12" } }); const reg = String(u).includes("projects.json");
   return new Response(JSON.stringify(reg ? { content: Buffer.from(JSON.stringify({ projects: [{ repo: "o/a" }, { repo: "o/b" }] })).toString("base64") } : {}), { status: 200, headers: { "content-type": "application/json", "x-ratelimit-limit": "5000", "x-ratelimit-remaining": "12" } }); };
 const { client } = await import(${url("./github.mjs")}); const { readWeeklyLock } = await import(${url("./weekly-lock.mjs")}); const { recordWeek } = await import(${url("./weekly-record.mjs")});
 await readWeeklyLock({ READ_TOKEN: "t", GITHUB_REPOSITORY: "o/r" }); const lock = n;
@@ -174,15 +174,25 @@ await client("t", "o/r").get("/x"); console.log(JSON.stringify({ n, lock, rec })
   const r = spawnSync(process.execPath, ["--input-type=module", "-e", code], { env, encoding: "utf8" });
   const { n, lock, rec } = JSON.parse(r.stdout);
   assert.ok(lock >= 4, `잠금 읽기가 저장소마다 부름(${lock})`);
-  assert.equal(rec, 1);
+  assert.equal(rec, 2, "라벨이 없어 PATCH 404 → POST, 두 번 모두 셈");
   assert.match(r.stderr, new RegExp(`API 호출 ${n}번 — core/5000: ${n}번, 남은 몫 12`));
 });
 
-test("2.218.0 [재발 방지] GitHub API를 직접 fetch하는 스크립트는 모두 countApi로 센다", async () => {
+test("2.218.0 [재발 방지] GitHub API를 직접 fetch하는 곳은 호출마다 countApi로 센다", async () => {
   const fs = await import("node:fs"), path = await import("node:path");
   const root = new URL("..", import.meta.url).pathname;
-  const files = fs.readdirSync(root, { recursive: true }).filter((f) => f.endsWith(".mjs") && !f.endsWith(".test.mjs"));
-  const direct = files.filter((f) => { const s = fs.readFileSync(path.join(root, f), "utf8"); return s.includes("api.github.com") && /\bfetch(Fn|Impl)?\(/.test(s) && f !== path.join("orch", "github.mjs"); });
-  assert.deepEqual(direct.filter((f) => !/countApi\(await fetch/.test(fs.readFileSync(path.join(root, f), "utf8"))), []);
-  assert.ok(direct.length >= 5, "찾는 방법이 깨지지 않았는지");
+  const files = fs.readdirSync(root, { recursive: true }).filter((f) => f.endsWith(".mjs") && !f.endsWith(".test.mjs") && f !== path.join("orch", "github.mjs"));
+  const NOT_GITHUB = /\?orch-verify=/;   // 운영 사이트를 열어 보는 호출
+  let counted = 0; const missed = [];
+  for (const f of files) {
+    const s = fs.readFileSync(path.join(root, f), "utf8");
+    if (!s.includes("api.github.com")) continue;
+    for (const m of s.matchAll(/\bfetch(?:Fn|Impl)?\((?=[^)\s])/g)) {
+      const line = s.slice(s.lastIndexOf("\n", m.index) + 1, s.indexOf("\n", m.index));
+      if (NOT_GITHUB.test(line) || /^\s*(\/\/|\*)/.test(line)) continue;
+      if (s.slice(0, m.index).endsWith("countApi(await ")) counted++; else missed.push(`${f}: ${line.trim().slice(0, 120)}`);
+    }
+  }
+  assert.deepEqual(missed, []);
+  assert.ok(counted >= 6, `찾는 방법이 깨지지 않았는지(${counted})`);
 });
