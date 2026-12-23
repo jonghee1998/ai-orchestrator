@@ -1065,7 +1065,7 @@ async function cancel(run, sender, why) {
   // after로 이 계획을 기다리던 계획이 영영 시작하지 않았다.
   if (!liveState(st) && C.isWaitingRun(run.issue)) {
     await save(run, { status: "cancelled", reason: why }, `🚫 취소: ${why} (선행 계획을 기다리던 중이라 시작하지 않았어요)`);
-    await setLabels(run.n, [], [C.LABELS.wait, C.LABELS.go, C.LABELS.cancel]).catch((e) => log(`cancel #${run.n}: labels left for G12 — ${e.message}`));   // 기다리던 계획은 막지 않는다(2.212.0)
+    await setLabels(run.n, [], [C.LABELS.wait, C.LABELS.go, C.LABELS.cancel]);
     await closeCancelledAutoPlan(run);
     await startWaiting(run.n).catch((e) => log(`startWaiting failed: ${e.message}`));
     return;
@@ -1082,7 +1082,7 @@ async function cancel(run, sender, why) {
   await stopRunJobs(run.n);
   // 2.23.5: 재개 차례를 기다리던(orch:wait) 멈춘 run도 대기열에서 뺀다.
   // 2.95.3: 멈춘(orch:blocked) run을 취소해도 blocked 라벨이 남아 자동 계획(plan-next)이 '중단된 run 이 있음'으로 영영 멈췄다(허브 #616).
-  await setLabels(run.n, [], C.cancelDropLabels()).catch((e) => log(`cancel #${run.n}: labels left for G12 — ${e.message}`));   // 기다리던 계획은 막지 않는다(2.212.0)
+  await setLabels(run.n, [], C.cancelDropLabels());
   await closeCancelledAutoPlan(run);
   await startWaiting(run.n).catch((e) => log(`startWaiting failed: ${e.message}`));
 }
@@ -2189,6 +2189,7 @@ async function startWaitingInner(doneN) {
     if (is.pull_request) continue;
     const w = await loadRun(is.number);
     const ls = w ? liveState(w.state) : null;
+    if (w && C.hasLabel(w.issue, C.LABELS.cancel)) continue;   // 2.212.0: 취소를 마저 못 한 계획은 시작하지 않는다(requeueStart·G10과 같음)
     // 2.15.1: 취소된 뒤 다시 orch:go로 기다리던 계획도 시작한다. 2.23.5: 재개를 기다리던 멈춘 run도 같은 차례로 재개한다.
     if (!w?.plan || (ls && ls.status !== "blocked")) continue;
     if (alert && !ls && String(w.issue.body ?? "").includes(AUTO_PLAN_MARK)) { log(`startWaiting #${w.n} held: repeat alert #${alert.number} is open`); continue; }
@@ -2423,7 +2424,7 @@ async function watchdog() {
   const waitingNow = active || !SW().auto ? (await gh().get(`/issues?labels=${encodeURIComponent(C.LABELS.wait)}&state=open&per_page=50`).catch(() => [])).filter((i) => !i.pull_request) : [];
   const mockupWaiting = waitingNow.filter((i) => C.isMockupIssue(i)).length;
   const codeWaiting = waitingNow.length - mockupWaiting;   // 2.191.1: 경로가 안 겹치면 같이 시작할 수 있는 대기 계획
-  const afterWaiting = waitingNow.filter((i) => C.parsePlan(i.body ?? "").plan?.after?.length).length;
+  const afterWaiting = waitingNow.filter((i) => !C.hasLabel(i, C.LABELS.cancel) && C.parsePlan(i.body ?? "").plan?.after?.length).length;
   for (const a of R.reconcileRepo({ auto: SW().auto, active, afterWaiting, pmPrs, hasToken: !!env.BOT_PAT, hub: REPO === HUB && !SW().paused, gated: !!C.gateReason(SW()), alertOpen: alerts.length > 0, goLeft: goLeft.length, watchOutside: true, mockupWaiting, codeWaiting })) {
     log(`patrol ${a.rule}: ${a.act}`);
     if (a.act === "startWaiting") await startWaiting(null).catch((e) => log(`startWaiting failed: ${e.message}`));

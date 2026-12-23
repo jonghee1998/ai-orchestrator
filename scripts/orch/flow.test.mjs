@@ -7183,11 +7183,20 @@ test("2.212.0 [순서·되풀이] 장애가 길어 라벨 되돌리기까지 실
   const dep = db.newIssue(plan(1), OWNER, { title: "[plan] 앞", state: "closed" }).number, after = (o) => db.newIssue(plan(1, { after: [dep] }), OWNER, { title: "[plan] 뒤", labels: [{ name: "orch:wait" }], ...o }).number;
   closeAll(); const w = after(); await fire("schedule", {}); assert.equal(state(w)?.status, "implementing");
   closeAll(); const x = outagePlan(1, { labels: [{ name: "orch:wait" }] }).number; await fire("schedule", {}); assert.equal(state(x), null, "차례만 기다리던 계획은 수동 모드에서 시작하지 않음");
-  // 취소 뒤 라벨을 못 떼도 뒤 계획은 시작
-  closeAll(); const c = outagePlan(1, { labels: [{ name: "orch:run" }] }); c.body = C.composeBody(c.body, C.parsePlan(c.body).plan, { v: 1, issue: c.number, status: "implementing", step: 1, updatedAt: new Date().toISOString() });
-  const y = db.newIssue(plan(1, { after: [c.number] }), OWNER, { title: "[plan] 뒤", labels: [{ name: "orch:wait" }] }).number;
-  db.outage = { method: "DELETE", path: new RegExp(`/issues/${c.number}/labels/`), left: 99 };
-  await fire("issues", { action: "labeled", label: { name: "orch:cancel" }, sender: { login: "o" }, issue: c }); assert.equal(state(c.number).status, "cancelled"); assert.equal(state(y)?.status, "implementing");
+  // 취소하다 라벨을 못 떼면: 취소한 계획은 되살아나지 않고, 다음 순찰이 라벨을 떼며 뒤 계획을 시작
+  for (const auto of ["on", ""]) for (const kind of ["wait", "resume", "run", "unsaved"]) {
+    process.env.ORCH_AUTO = auto; closeAll(); const names = { wait: ["orch:wait"], resume: ["orch:run", "orch:blocked", "orch:wait"], run: ["orch:run"], unsaved: ["orch:wait"] }[kind], note = `${kind} 자동 ${auto}`;
+    const c = db.newIssue(plan(1, { after: [dep] }), OWNER, { title: "[plan] 취소", labels: [...names, "orch:cancel"].map((name) => ({ name })) }), n = c.number, at = new Date().toISOString();
+    if (kind === "resume" || kind === "run") c.body = C.composeBody(c.body, C.parsePlan(c.body).plan, { v: 1, issue: n, status: kind === "run" ? "implementing" : "blocked", blockKind: "work", step: 1, updatedAt: at, blockedAt: at, unblockAt: at });
+    const y = db.newIssue(plan(1, { after: [n] }), OWNER, { title: "[plan] 뒤", labels: [{ name: "orch:wait" }] }).number;
+    db.outage = kind === "unsaved" ? { method: "PATCH", path: new RegExp(`/issues/${n}$`), left: 99 } : { method: "DELETE", path: kind === "run" ? new RegExp(`/issues/${n}/labels/`) : new RegExp(`/issues/${n}/labels/orch(:|%3A)wait$`), left: 99 };
+    await fire("issues", { action: "labeled", label: { name: "orch:cancel" }, sender: { login: "o" }, issue: c }).catch(() => {});
+    await fire("schedule", {}); db.outage = null;
+    if (kind === "unsaved") { assert.equal(state(n), null, `${note}: 취소가 저장 안 됐어도 시작하지 않음`); assert.equal(state(y), null); continue; }
+    assert.equal(state(n).status, "cancelled", note);
+    db.issues[n].updated_at = longAgo(); await fire("schedule", {});
+    assert.equal(state(n).status, "cancelled", note); assert.deepEqual(labels(n), [], note); assert.equal(state(y)?.status, "implementing", note);
+  }
 }));
 
 test("2.212.0 [순서·실패] 상태 저장 뒤 라벨을 못 쓴 채 끊긴 run은 순찰 G12가 10분 뒤 맞추고, 막 바뀐 것·남의 글·다시 연 계획은 그대로", () => withAuto(async () => {
