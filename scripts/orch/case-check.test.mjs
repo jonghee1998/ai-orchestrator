@@ -198,6 +198,9 @@ test("2.207.0 [순서·경로] 구현 직후 검사는 마지막 반영 검사�
     assert.match(run(d, two), /9\.9\.9\.json: docs에 적은 문서가 이번 변경에 없음: docs\/A\.md/, "되돌린 문서는 바뀐 것이 아님");
     w("docs/A.md", "2\n"); w("docs/B.md", "1\n"); w("src/a.txt", "3\n");
     assert.match(run(d, two), /docs\/B\.md/, "문서 규칙도 되돌린 문서를 고친 것으로 치지 않음");
+    // 앞 스텝이 지운 파일을 이번 스텝이 똑같이 되살리면(아직 추적 안 함) 바뀐 것이 아님
+    w("docs/B.md", "2\n"); fs.rmSync(path.join(d, "src/a.txt")); g("add", "-A"); g("commit", "-qm", "지움"); const three = g("rev-parse", "HEAD");
+    w("src/a.txt", "1\n"); w("docs/B.md", "1\n"); assert.match(run(d, three), /retry<<\S+\nfalse/);
   } finally { fs.rmSync(d, { recursive: true, force: true }); }
   for (const f of ["2.208.json", "v2.208.0.json", "note.md"]) assert.match(CC.docsPrompt([`문서 맞춤: docs/changes/${f}: 파일 이름은 <x.y.z>.json이어야 함`]), /파일 이름을 <x\.y\.z>\.json으로 바꾸거나/, f);
   assert.doesNotMatch(CC.docsPrompt(["문서 맞춤: docs/changes/1.json 변경 → docs/A.md 꼭 같이 고쳐야 함(이유: 설명)"]), /변경 기록의 잘못/);

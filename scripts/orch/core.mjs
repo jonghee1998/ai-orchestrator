@@ -1114,11 +1114,14 @@ export const INFRA_CONCLUSIONS = new Set(["cancelled", "timed_out"]);
  * 2.207.0: 이 이름의 단계에서 실패했으면 코드 검사는 시작도 안 했다(설치·내려받기·준비). `npm ci && npm test`처럼 검사를 같이 돌리는 단계는 아니다.
  * 이름 없는 여러 줄 단계는 GitHub이 첫 줄만 이름으로 보여 가르지 못한다(그러면 검사를 한 번 더 돌릴 뿐, 또 실패하면 고치기로 간다).
  */
-export const SETUP_STEP_RE = /(?:설치|내려받기)(?:\s*\([^)]*\))?$|^Set up job$|^Install (?!.*\b(?:and|then) (?:run )?(?:tests?|checks?|lint|typecheck|build|verify)\b)(?:[\w.-]+ )*(?:dependencies|deps|packages|browsers?|playwright)$|^(?:Run |Post )*(?:actions\/(?:checkout|setup-[\w-]+|cache(?:\/\w+)?)@\S+|(?:npm (?:ci|install)|(?:pnpm|yarn|bun) install|npx playwright install|(?:python3? -m )?pip install|(?:ba)?sh \S*pw-install\.sh"?)(?:\s[^&|;]*)?)$/i;
+export const SETUP_STEP_RE = /(?:설치|내려받기)(?:\s*\([^)]*\))?$|^Set up job$|^Install (?:[\w.-]+ )*(?:dependencies|deps|packages|browsers?|playwright|chromium|webkit|firefox)(?:\s*\([^)]*\))?$|^(?:Run |Post )*(?:actions\/(?:checkout|setup-[\w-]+|cache(?:\/\w+)?)@\S+|yarn|(?:npm (?:ci|install)|(?:pnpm|yarn|bun) install|npx playwright install(?:-deps)?|(?:python3? -m )?pip3? install|(?:ba)?sh \S*pw-install\.sh"?)(?:\s[^&|;]*)?)$/i;
+/** 이름은 설치로 끝나지만 검사·빌드도 같이 돌리는 단계("Install and test packages", "테스트 후 설치"). "Install dev and test dependencies"는 설치뿐이다. */
+const MORE_THAN_SETUP_RE = /^Install (?:and|then|&) |\b(?:and|then) (?:run|(?:tests?|checks?|lint|typecheck|build|verify|compile)\b(?! (?:dependencies|deps|packages)\b))|(?:테스트|검사|빌드)\S*\s*(?:후|뒤|및|하고).*설치/i;
 /** Actions 잡(REST)의 첫 실패 단계가 준비 단계인가. 실패한 단계를 모르면 false(지금처럼 고치기). */
 export function setupStepFailed(job) {
   const bad = (job?.steps ?? []).filter((s) => ["failure", "timed_out", "cancelled"].includes(s?.conclusion)).sort((a, b) => a.number - b.number)[0];
-  return !!bad && SETUP_STEP_RE.test(String(bad.name ?? "").trim());
+  const name = String(bad?.name ?? "").trim();
+  return !!bad && SETUP_STEP_RE.test(name) && !MORE_THAN_SETUP_RE.test(name);
 }
 export function infraRerun(checkRuns, excludeNames = [], { head = null, rerunFor = null, setupFailed = [] } = {}) {
   const base = (name) => String(name ?? "").replace(/^.* \/ /, "");
