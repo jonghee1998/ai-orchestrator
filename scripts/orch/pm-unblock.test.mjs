@@ -2,7 +2,7 @@ import fs from "node:fs";
 import test from "node:test";
 import assert from "node:assert/strict";
 import * as C from "./core.mjs";
-import { decideUnblock, applyDecision, unblockPrompt, RESUME_MARK, NARROW_RULE, NARROW_AT, pmNoteCount, REDESIGN_RULE, countAutoResumes, MAX_AUTO_RESUMES } from "./pm-unblock.mjs";
+import { decideUnblock, applyDecision, unblockPrompt, RESUME_MARK, NARROW_RULE, NARROW_AT, pmNoteCount, REDESIGN_RULE, countAutoResumes, MAX_AUTO_RESUMES, humanAnswer } from "./pm-unblock.mjs";
 
 const plan = { goal: "g", steps: [{ id: 1, title: "t1", task: "k1", done_when: ["d"] }, { id: 2, title: "t2", task: "k2", done_when: ["d"] }] };
 const OWN = { login: "o", id: 7, type: "User" };
@@ -137,4 +137,37 @@ test("2.193.0 pmSaysHuman·tellHub: 이번 중단의 '사람 판단 필요' 결�
   assert.equal(humanReason([resume, resume, resume, resumeNow], at, "o"), null, "이번 중단을 재개했으면 앞에서 몇 번 썼든 재개 중");
   assert.equal(humanReason([resume, resume, c(resumeNow.body, "x")], at, "o"), null, "남이 단 이번 중단 재개 표시로는 판단을 바꾸지 않음(2번뿐이라 아직 아님)");
   assert.equal(humanReason([resume, resume, resume, c(resumeNow.body, "x")], at, "o"), "PM 자동 재개 3번을 다 씀", "남이 흉내 낸 이번 중단 재개 댓글로 알림을 숨길 수 없음");
+});
+
+test("2.194.0 [겹침] 이번 중단 뒤 사람·PM 세션이 이미 답했으면 자동 PM은 끼어들지 않음 — 같은 중단에 결정은 하나(퀀트 #595)", () => {
+  // 재발 방지: 12-20 퀀트 #595 — PM 세션이 01:48:41에 선택지 ①로 정하고 계획 본문도 고쳤는데, 2초 뒤 자동 PM이 ②로 정해 [PM 지시]를 붙이고 재개했다.
+  const at = "2026-12-20T01:47:28.596Z";
+  const issue = { body: body({ status: "blocked", step: 1, reason: "r", blockedAt: at, updatedAt: at }) };
+  const c = (b, t, user = OWN) => ({ user, body: b, created_at: t });
+  const engineBlock = c("<!-- orch:log -->\n⛔ **중단** (Step 1): 사람 결정 필요", "2026-12-20T01:47:29Z");
+  const decision = c("PM 결정(2026-12-20): 중단 보고의 선택지 ①", "2026-12-20T01:48:41Z");
+  // 엔진 표식 댓글만 있으면 예전처럼 자동 PM이 진단
+  assert.equal(decideUnblock({ issue, comments: [engineBlock], owner: "o", auto: true, codex: true }).skip, false);
+  // 소유자 계정의 답(PM 세션·사람)이 있으면 건너뜀, 이유에 작성자와 다음 할 일
+  const d = decideUnblock({ issue, comments: [engineBlock, decision], owner: "o", auto: true, codex: true });
+  assert.equal(d.skip, true);
+  assert.match(d.reason, /이미 답이 달림\(o\).*orch:go/);
+  // 중단 전에 달린 같은 댓글(앞 중단에 대한 답)은 이번 중단의 답이 아님
+  assert.equal(decideUnblock({ issue, comments: [c("PM 결정: 앞 중단", "2026-12-20T01:40:00Z")], owner: "o", auto: true, codex: true }).skip, false);
+  // 남(소유자·봇이 아닌 사람)이 단 댓글로는 자동 PM을 멈출 수 없음
+  assert.equal(decideUnblock({ issue, comments: [c("내가 정함", "2026-12-20T01:48:41Z", { login: "x", id: 9, type: "User" })], owner: "o", auto: true, codex: true }).skip, false);
+  // 엔진이 남기는 표식 댓글(검수·화면·로그)은 답으로 치지 않음
+  assert.equal(decideUnblock({ issue, comments: [c("<!-- orch-claude-review:v1 {} -->\n검수", "2026-12-20T01:50:00Z")], owner: "o", auto: true, codex: true }).skip, false);
+  // 시각을 모르는 댓글·중단 시각을 모르는 계획은 답으로 치지 않음(예전 동작)
+  assert.equal(humanAnswer([{ user: OWN, body: "답" }], at), null);
+  assert.equal(humanAnswer([decision], ""), null);
+  assert.equal(humanAnswer([decision], at), "o");
+  // 날짜가 깨졌거나 아주 먼 날: 깨진 날짜는 답으로 치지 않고, 아주 먼 미래 시각도 숫자로 비교만 함(넘침 없음)
+  assert.equal(humanAnswer([{ user: OWN, body: "답", created_at: "not-a-date" }], at), null);
+  assert.equal(humanAnswer([decision], "not-a-date"), null);
+  assert.equal(humanAnswer([{ user: OWN, body: "답", created_at: "+275760-09-13T00:00:00.000Z" }], at), "o");
+  assert.equal(humanAnswer([decision], "+275760-09-13T00:00:00.000Z"), null);
+  // 예전 계획(blockedAt 없이 updatedAt만)도 같은 규칙
+  const old = { body: body({ status: "blocked", step: 1, reason: "r", updatedAt: at }) };
+  assert.equal(decideUnblock({ issue: old, comments: [decision], owner: "o", auto: true, codex: true }).skip, true);
 });
