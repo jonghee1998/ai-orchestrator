@@ -1,14 +1,16 @@
 // 2.198.0: 일시정지였던 시간 되짚기 (pause-log.mjs) — 건강검진·주간 회고가 같이 쓴다.
 import test from "node:test";
 import assert from "node:assert/strict";
-import { pauseSpans, activeMs, patrolLow, MIN_ACTIVE_MS } from "./pause-log.mjs";
+import { pauseSpans, activeMs, patrolLow } from "./pause-log.mjs";
+import { TIMERS } from "./reconcile.mjs";
 
 const H = 3600_000, T = (s) => Date.parse(s);
 const run = (created_at, conclusion, updated_at = created_at) => ({ created_at, conclusion, updated_at });
+const MIN = TIMERS.patrolJudgeMin * 60_000;
 const P = { perDay: 72, ratio: 0.5 };
 
-test("2.198.0 [빈 값] 지킴이 기록이 없거나 깨지면 일시정지로 보지 않음(고장을 숨기지 않음)", () => {
-  for (const v of [null, undefined, [], {}, [null], [run("깨짐", "skipped")], [run(null, "skipped")], [run("2026-12-21T01:00:00Z", "success")]]) assert.deepEqual(pauseSpans(v), []);
+test("2.198.0 [빈 값·경계] 지킴이 기록이 없거나 아주 큰 숫자· 깨지면 일시정지로 보지 않음(고장을 숨기지 않음)", () => {
+  for (const v of [null, undefined, [], {}, [null], [run("깨짐", "skipped")], [run(null, "skipped")], [run(1e308, "skipped")], [run("2026-12-21T01:00:00Z", "success")]]) assert.deepEqual(pauseSpans(v), []);
   assert.deepEqual(patrolLow({ n: 4, spans: [], from: 0, to: 24 * H, ...P }), { paused: false, activeH: 24, expected: 72, low: true });
   assert.equal(patrolLow({ n: 36, spans: undefined, from: 0, to: 24 * H, ...P }).low, false, "딱 절반은 모자란 것이 아님(예전 기준 그대로)");
 });
@@ -33,7 +35,7 @@ test("2.198.0 [경계·겹침] 켜져 있던 시간: 기간 밖·걸친 구간·
   assert.equal(activeMs([{ from: 30 * H, to: 40 * H }], 0, 24 * H), 24 * H);
   assert.equal(activeMs([{ from: 0, to: null }], 0, 24 * H), 0);
   const gone = (h) => [{ from: 0, to: 24 * H - h }];
-  assert.equal(patrolLow({ n: 0, spans: gone(MIN_ACTIVE_MS - 1), from: 0, to: 24 * H, ...P }).low, false);
-  assert.deepEqual(patrolLow({ n: 2, spans: gone(MIN_ACTIVE_MS), from: 0, to: 24 * H, ...P }), { paused: true, activeH: 2, expected: 6, low: true }, "풀린 뒤에도 안 돌면 고장");
-  assert.equal(patrolLow({ n: 3, spans: gone(MIN_ACTIVE_MS), from: 0, to: 24 * H, ...P }).low, false);
+  assert.equal(patrolLow({ n: 0, spans: gone(MIN - 1), from: 0, to: 24 * H, ...P }).low, false);
+  assert.deepEqual(patrolLow({ n: 2, spans: gone(MIN), from: 0, to: 24 * H, ...P }), { paused: true, activeH: 2, expected: 6, low: true }, "풀린 뒤에도 안 돌면 고장");
+  assert.equal(patrolLow({ n: 3, spans: gone(MIN), from: 0, to: 24 * H, ...P }).low, false);
 });

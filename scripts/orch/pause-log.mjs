@@ -3,11 +3,10 @@
 // 주간 회고도 일시정지 이틀을 고장으로 세었다(#758). 지킴이 잡은 일시정지일 때만 skipped로 끝난다(keeper.yml의 if).
 // 건강검진(health.mjs)과 주간 회고(retro.mjs)가 이 한 곳을 같이 쓴다.
 import { isoTime } from "./iso-time.mjs";
+import { TIMERS } from "./reconcile.mjs";
 
 const HOUR = 3600_000;
 const DAY = 24 * HOUR;
-/** 순찰을 판단할 만큼 엔진이 켜져 있던 최소 시간. 이보다 짧으면 적다고 말하지 않는다. */
-export const MIN_ACTIVE_MS = 2 * HOUR;
 
 const ms = (v) => { const t = isoTime(v); return Number.isFinite(t) ? t : null; };
 
@@ -47,5 +46,5 @@ export function patrolLow({ n, spans = [], from, to, perDay, ratio }) {
   const active = activeMs(spans, from, to);
   const expected = Math.round((perDay * active) / DAY);
   const paused = active < to - from;
-  return { paused, activeH: Math.floor(active / HOUR), expected, low: (!paused || active >= MIN_ACTIVE_MS) && n < ((perDay * active) / DAY) * ratio };
+  return { paused, activeH: Math.floor(active / HOUR), expected, low: (!paused || active >= TIMERS.patrolJudgeMin * 60_000) && n < ((perDay * active) / DAY) * ratio };
 }
