@@ -63,6 +63,36 @@ test("runPosition: blocked is guessed from steps", () => {
   assert.deepEqual(runPosition(run({ status: "blocked", step: null, steps: [], total: 0 })), { stage: 3, sub: "3.12", label: "멈춤" });
 });
 
+test("runPosition: held가 있으면 label 앞에 '대기 · '", () => {
+  const held = "Claude 사용량 한도";
+  assert.deepEqual(runPosition(run({ status: "implementing", held })), { stage: 3, sub: "3.7", label: "대기 · 구현 중 · Step 2/3" });
+  assert.deepEqual(runPosition(run({ status: "reviewing", held })), { stage: 3, sub: "3.10", label: "대기 · 검수 중 · Step 2/3" });
+  assert.deepEqual(runPosition(run({ status: "fixing", held, retries: 1 })), { stage: 3, sub: "3.13", label: "대기 · 자동 수정 중 · Step 2/3 · 수정 1/3" });
+  assert.deepEqual(runPosition(run({ status: "rechecking", held })), { stage: 4, sub: "4.3", label: "대기 · Claude 재검수 중" });
+  // 그대로 두는 것
+  assert.deepEqual(runPosition(run({ status: "waiting", held })), { stage: 2, sub: "2.9", label: "ON/OFF 대기" });
+  assert.deepEqual(runPosition(run({ status: "finalizing", held })), { stage: 4, sub: "4.3", label: "통합 검사 중" });
+});
+
+test("runPosition: blockedWait가 있으면 멈춤 자리를 바꾼다", () => {
+  const cases: [OrchRun["blockedWait"], string][] = [["pm", "PM 진단 대기"], ["resume", "재개 대기"]];
+  for (const [blockedWait, word] of cases) {
+    assert.deepEqual(runPosition(run({ status: "blocked", blockedWait, steps: steps("passed", "passed", "passed"), step: 3 })), { stage: 4, sub: "4.4", label: `${word}(통합)` });
+    assert.deepEqual(runPosition(run({ status: "blocked", blockedWait })), { stage: 3, sub: "3.12", label: `${word}(Step 2) · Step 2/3` });
+    assert.deepEqual(runPosition(run({ status: "blocked", blockedWait, step: null, steps: [], total: 0 })), { stage: 3, sub: "3.12", label: word });
+  }
+});
+
+test("stageBoard·boardNeedsUser: pm run은 확인 필요에 들어가지 않는다", () => {
+  const pm = run({ status: "blocked", blockedWait: "pm", needsUser: false, number: 5 });
+  const plain = run({ status: "blocked", needsUser: true, number: 6 });
+  const cols = stageBoard({ runs: [pm, plain], plans: [], ideas: [] });
+  const dev = cols[2];
+  assert.deepEqual(dev.items.map((i) => [i.number, i.label]), [[5, "PM 진단 대기(Step 2) · Step 2/3"], [6, "멈춤(Step 2) · Step 2/3"]]);
+  assert.equal(boardNeedsUser(dev), 1);
+  assert.equal(boardNeedsUser(stageBoard({ runs: [pm], plans: [], ideas: [] })[2]), 0);
+});
+
 test("runPosition: unknown status does not throw", () => {
   assert.deepEqual(runPosition(run({ status: "weird" as OrchRun["status"] })), { stage: 2, sub: "2.9", label: "시작 대기" });
 });

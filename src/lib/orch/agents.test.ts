@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { activeAgents, pickModel, resolveModel } from "./agents";
-import type { OrchRun, OrchStatus, RunStep, Switches } from "./model";
+import { parseRun, type OrchRun, type OrchStatus, type RunStep, type Switches } from "./model";
 
 const sw = (o: Partial<Switches> = {}): Switches => ({ sonnet: true, opus: true, fable: true, codex: true, paused: false, auto: false, codexDev: true, ...o });
 const step = (id: number, o: Partial<RunStep> = {}): RunStep => ({ id, title: `스텝 ${id}`, state: "current", checks: [], model: null, task: null, ...o });
@@ -150,6 +150,26 @@ test("status → agent assignment", () => {
   assert.deepEqual(row(rows, "codex").items.map((i) => [i.number, i.activity]), [[3, "검수 중"]]);
   assert.deepEqual(row(rows, "user").items.map((i) => [i.number, i.activity]), [[4, "반영 승인 대기"], [5, "멈춤 확인 필요"]]);
   assert.deepEqual(row(rows, "opus").items, []);
+});
+
+test("activeAgents: blockedWait 있는 blocked는 user 줄에 없고 보통 blocked는 있다", () => {
+  const NOWMS = Date.parse("2026-12-23T12:00:00Z");
+  const mkRun = (n: number, state: object, labels: { name: string }[] = []) => parseRun("o/a", {
+    number: n, html_url: `u${n}`, title: "[plan] x", labels,
+    body: "```json\n" + JSON.stringify({ goal: "g", steps: [{ id: 1, title: "s1", task: "t", done_when: ["x"] }] }) + "\n```\n"
+      + `<!-- orch-state:v1 ${JSON.stringify({ v: 1, step: 1, held: { reason: "Claude 사용량 한도" }, ...state })} -->`,
+  }, NOWMS)!;
+  const plain = mkRun(1, { status: "blocked" });
+  const pm = mkRun(2, { status: "blocked", pmWaitUntil: new Date(NOWMS + 3_600_000).toISOString() });
+  const resume = mkRun(3, { status: "blocked", blockedAt: new Date(NOWMS - 3_600_000).toISOString() }, [{ name: "orch:wait" }]);
+  assert.equal(plain.held, null);
+  assert.equal(pm.blockedWait, "pm");
+  assert.equal(resume.blockedWait, "resume");
+  const rows = activeAgents([plain, pm, resume], { "o/a": sw() }, [], NOWMS);
+  assert.deepEqual(row(rows, "user").items.map((i) => [i.number, i.activity]), [[1, "멈춤 확인 필요"]]);
+  for (const a of ["sonnet", "opus", "fable", "codex"]) assert.deepEqual(row(rows, a).items, [], a);
+  const none = activeAgents([pm, resume], { "o/a": sw() }, [], NOWMS);
+  assert.ok(none.every((r) => r.items.length === 0), "다섯 줄 어디에도 없음");
 });
 
 test("risky text / retries / switches move implementing to opus", () => {

@@ -33,6 +33,19 @@ export function usageIssuesWithCodex(repo, now, codexPatch) {
   return [{ number: 5, title: "AI 사용량", body: `엔진이 갱신하는 AI 사용량입니다.\n\n${writeMarker("usage", usage)}`, html_url: `https://github.com/${repo}/issues/5`, state: "open", user: OWNER }];
 }
 
+/**
+ * 멈춘 작업 Issue 둘(REPO): #14 는 PM 진단을 기다리는 멈춤(pmWaitUntil 2시간 뒤 → 저절로 이어짐), #15 는 사람 확인이 필요한 멈춤(pmWaitUntil 없음).
+ * run.mjs 의 labels=orch:run 덮어쓰기용이다. 기본 가짜 데이터(githubFixtures)에는 넣지 않는다(다른 화면의 개수 검사가 달라짐).
+ */
+export function blockedRunIssues(now) {
+  const iso = (minAgo) => new Date(now.getTime() - minAgo * 60_000).toISOString();
+  const blocked = (extra) => ({ status: "blocked", step: 1, passed: {}, reason: "시험용 멈춤 이유", blockedAt: iso(10), updatedAt: iso(10), ...extra });
+  return [
+    issue(14, "[plan] PM 진단 기다리는 시험 작업", `${plan("PM 진단 기다리는 시험 작업", 1, "제타")}\n${state(blocked({ pmWaitUntil: iso(-120) }))}`),
+    issue(15, "[plan] 사람 확인 시험 작업", `${plan("사람 확인 시험 작업", 1, "에타")}\n${state(blocked({}))}`),
+  ].map((i) => ({ ...i, labels: [{ name: "orch:run" }] }));
+}
+
 /** @param {Date} now — usage snapshot is "fresh" relative to this, so the dashboard never asks for a refresh. */
 export function githubFixtures(now) {
   const iso = (minAgo) => new Date(now.getTime() - minAgo * 60_000).toISOString();

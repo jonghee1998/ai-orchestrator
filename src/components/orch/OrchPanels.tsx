@@ -11,7 +11,7 @@ import Link from "next/link";
 import { AlertIcon, ArrowRightIcon, CheckIcon, ChevronIcon, EditIcon, KeyIcon, PauseIcon, RefreshIcon, StateIcon, StopIcon, type StateKind } from "@/components/icons";
 import { FLAG_KEYS, heldLaneText, nowStepsLabel, approveMessage, deployLabel, latestUsage, mergedSwitches, type SwitchKey, phaseStatus, planReviewBadge, roadmapCount, type OrchRun, type PendingPlan, type PlanBadgeTone, type RepoView, type RoadmapItem, type RoadmapStatus, type RunStep, type UsageWindow, type ClaudeLiveView, withClaudeLive, expireClaude, type CodexLiveView, withCodexLive } from "@/lib/orch/model";
 import { activeAgents, type AgentId } from "@/lib/orch/agents";
-import { agentsReadLines, columnUnknown, phaseHeadText, phaseUpcomingText, remainingHeadText, decisionsCountText, decisionsEmptyText, idleText, retroEmptyText, runsReadLines, usageEmptyText, usageReadLines } from "@/lib/orch/readNotes";
+import { agentsReadLines, columnUnknown, decisionRuns,phaseHeadText, phaseUpcomingText, remainingHeadText, decisionsCountText, decisionsEmptyText, idleText, retroEmptyText, runsReadLines, usageEmptyText, usageReadLines } from "@/lib/orch/readNotes";
 import { WRITE_UNCONFIGURED_TEXT, alignResultMessage, alignSwitches, differsText, switchHintLines, switchResultMessage, SWITCH_LABEL, type SwitchAllResponse, type SwitchMessage } from "@/lib/orch/switchUi";
 import { readCollapsed, toggleCollapsed, writeCollapsed } from "@/lib/orch/collapse";
 import { mergeOrchRepos } from "@/lib/orch/mergeRepos";
@@ -30,7 +30,8 @@ export function useOrch() {
 
 /** 작업 상태 배지 색 (같은 상태 = 같은 상태색). 카드 안 한 줄이므로 테두리 대신 배지로 표시한다. */
 const tone = (r: OrchRun) =>
-  r.status === "blocked" ? "bg-danger/10 text-danger"
+  r.status === "blocked" && r.blockedWait ? "bg-unknown/10 text-text-muted"
+  : r.status === "blocked" ? "bg-danger/10 text-danger"
   : r.status === "awaiting_merge" ? "bg-warn/10 text-warn"
   : r.held ? "bg-unknown/10 text-text-muted"
   : r.status === "done" ? "bg-ok/10 text-ok"
@@ -661,7 +662,7 @@ export function OrchDecisionsPanel() {
   const { state } = useOrch();
   if (state.kind !== "ok") return <Card><section aria-label="엔진 결정 필요" className="space-y-2"><h2 className={CARD_TITLE}>엔진 · 결정 필요</h2><StateNote kind={state.kind} /></section></Card>;
   const repos = state.data.repos;
-  const runs = repos.flatMap((v) => v.runs).filter((r) => r.needsUser || r.held || heldLaneText(r));
+  const runs = decisionRuns(repos.flatMap((v) => v.runs));
   return (
     <Card>
       <section aria-label="엔진 결정 필요" data-testid="orch-decisions">

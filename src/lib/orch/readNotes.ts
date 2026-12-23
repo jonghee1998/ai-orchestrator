@@ -1,5 +1,5 @@
 import type { AgentId } from "./agents";
-import type { RepoView } from "./model";
+import { heldLaneText, type OrchRun, type RepoView } from "./model";
 
 // '모름'(읽기 실패·형식 깨짐·잘린 목록)을 '쉬는 중'·'없음'으로 보여 주지 않기 위한 순수 문구 함수. I/O 없음.
 
@@ -65,6 +65,11 @@ export function runsReadLines(repos: R[]): string[] {
 
 export function decisionsEmptyText(repos: R[]): string {
   return anyRunsError(repos) ? "확인 불가 — 작업을 읽지 못한 프로젝트가 있습니다." : "없음 — 모든 작업이 자동으로 진행 중입니다.";
+}
+
+/** PM 브리핑 '결정 필요' 목록에 남길 run: 사용자 확인 필요·대기(held·일부 레인)·저절로 이어질 멈춤(blockedWait). 받은 순서 그대로, 입력은 바꾸지 않음. */
+export function decisionRuns(runs: OrchRun[]): OrchRun[] {
+  return runs.filter((r) => r.needsUser || !!r.held || !!heldLaneText(r) || !!r.blockedWait);
 }
 
 export function decisionsCountText(needsCount: number, repos: R[]): string {

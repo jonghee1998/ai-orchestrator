@@ -8,7 +8,7 @@ import type { AiJob, OrchRun, RunLimits, Switches, WorkMark } from "./model";
 //  - lanes: a side-by-side run (OrchRun.lanes) gets one item per lane, each with its own step's model.
 //  - held: runs waiting on a switch (OrchRun.held; with lanes: only when every lane is held) and held lanes are
 //    left out. Exception: a run with screenWait (photo check pending) is shown on the user row even if held remains. A run or lane WITHOUT held is recomputed with the
-//    switches as they are NOW, so if the owner flipped a switch after the engine assigned the model, the shown model
+//    switches as they are NOW (a blocked run with blockedWait 'pm'/'resume' resumes by itself, so it is on no row), so if the owner flipped a switch after the engine assigned the model, the shown model
 //    can differ from the one actually running.
 //  - review: reviewerOf reads the engine's own marks (codexReviewFor / claudeReviewFor / codexFallbackFor, cleared by the
 //    engine at every new review round) and the recorded Codex limit, so Opus standing in for Codex shows as Opus.
@@ -142,7 +142,7 @@ export function activeAgents(runs: OrchRun[], switchesByRepo: Record<string, Swi
     } else if (r.status === "rechecking") {
       if (sw.opus) byId("opus").items.push({ ...base, activity: "재검수 중" });
     } else if (r.status === "awaiting_merge") byId("user").items.push({ ...base, activity: "반영 승인 대기" });
-    else if (r.status === "blocked") byId("user").items.push({ ...base, activity: "멈춤 확인 필요" });
+    else if (r.status === "blocked" && !r.blockedWait) byId("user").items.push({ ...base, activity: "멈춤 확인 필요" });
   }
 
   // 계획 밖 AI 작업(실험실 설계·판정 등). Fable이 꺼져 있으면 워크플로가 Opus로 돌므로 Opus 줄에.

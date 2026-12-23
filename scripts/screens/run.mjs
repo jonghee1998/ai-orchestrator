@@ -14,7 +14,7 @@ import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { chromium, webkit } from "playwright";
-import { githubFixtures, usageIssuesWithCodex, REPO, REPO2, REPO3, REPO4 } from "./fixtures.mjs";
+import { githubFixtures, usageIssuesWithCodex, blockedRunIssues, REPO, REPO2, REPO3, REPO4 } from "./fixtures.mjs";
 import { maxVersion, takenVersions } from "../orch/changes.mjs";
 import { buildFailures, writeFailures } from "./failures.mjs";
 
@@ -73,6 +73,8 @@ const setVar = (repo, name, value) => { const m = varOverrides.get(repo) ?? {}; 
 const ghOverrides = new Map();
 /** Codex 한도 배지 검사 전용: 저장소 → labels=orch:usage 조회 응답(이슈 목록). 검사 뒤 finally 에서 비운다. */
 const usageOverrides = new Map();
+/** 멈춘 작업 배지 검사 전용: 저장소 → labels=orch:run 조회 응답(이슈 목록). 검사 뒤 finally 에서 비운다. */
+const runOverrides = new Map();
 function fakeWrite(method, p, body) {
   const v = /^\/repos\/([^/]+\/[^/]+)\/actions\/variables\/([A-Z_]+)$/.exec(p);
   if (method === "PATCH" && v) {
@@ -103,6 +105,7 @@ const ghServer = http.createServer((req, res) => {
     // 사용량 조회(labels=orch:usage)만 덮어쓴다 — 같은 경로의 orch:run·orch:done·아이디어 조회는 그대로 둔다.
     const um = /^\/repos\/([^/]+\/[^/]+)\/issues$/.exec(url.pathname);
     if (req.method === "GET" && um && url.searchParams.get("labels") === "orch:usage" && usageOverrides.has(um[1])) hit = { status: 200, body: usageOverrides.get(um[1]) };
+    if (req.method === "GET" && um && url.searchParams.get("labels") === "orch:run" && runOverrides.has(um[1])) hit = { status: 200, body: runOverrides.get(um[1]) };
     if (hit?.status === 204) { res.writeHead(204); res.end(); return; }
     res.writeHead(hit ? hit.status : 404, { "content-type": "application/json" });
     res.end(hit?.body === undefined ? JSON.stringify({ message: "Not Found" }) : JSON.stringify(hit.body));
@@ -1038,6 +1041,45 @@ try {
     if (unknown < 2) problems.push(`${P}: '확인 불가' 가 ${unknown}번뿐(두 번 이상이어야 함)`);
     if (!checked.includes("지난 기록은 초기화 시각이 지나 표시하지 않음")) problems.push(`${P}: usage-codex-checked 줄에 이유가 없음 (${checked.slice(0, 120)})`);
   };
+  /** 기준 저장소의 실행 목록을 멈춘 작업 #14·#15 둘로 덮어쓰고 캐시를 새로 채운 뒤 fn 을 돌리고, 끝나면 반드시 지우고 다시 채운다. */
+  const withBlockedRuns = async (pg, fn) => {
+    try {
+      runOverrides.set(REPO, blockedRunIssues(new Date()));
+      await refreshOrchCache(pg);
+      await fn();
+    } finally {
+      runOverrides.clear();
+      await refreshOrchCache(pg);
+    }
+  };
+  const checkBlockedRuns = async (pg) => {
+    const P = "[briefing-blocked] chrome 390px";
+    await pg.setViewportSize({ width: 390, height: 844 });
+    await pg.goto(`${base}/briefing`);
+    const CARD = { 14: "orch-run-orch-screens-14", 15: "orch-run-orch-screens-15" };
+    const card = (n) => pg.getByTestId(CARD[n]);
+    try { await card(14).waitFor({ state: "visible", timeout: 15000 }); await card(15).waitFor({ state: "visible", timeout: 15000 }); }
+    catch { problems.push(`${P}: #14 또는 #15 카드(orch-run-orch-screens-14/15)가 보이지 않음`); return; }
+    await pg.waitForTimeout(150);
+    const read = (n) => card(n).evaluate((el) => ({ text: (el.textContent ?? "").replace(/\s+/g, " "), badge: el.querySelector("span.rounded-full")?.className ?? "" }));
+    const a = await read(14), b = await read(15);
+    for (const want of ["멈춤 · PM 진단 대기", "PM이 원인을 자동으로 진단"]) if (!a.text.includes(want)) problems.push(`${P}: #14 카드에 '${want}' 이 없음 (${a.text.slice(0, 120)})`);
+    if (a.text.includes("orch:go")) problems.push(`${P}: #14 카드에 orch:go 안내가 있음`);
+    if (!a.badge.includes("text-text-muted")) problems.push(`${P}: #14 배지가 회색(text-text-muted)이 아님 (${a.badge})`);
+    if (a.badge.includes("text-danger")) problems.push(`${P}: #14 배지가 빨간색(text-danger)임 (${a.badge})`);
+    if (!b.text.includes("중단 · 판단 필요")) problems.push(`${P}: #15 카드에 '중단 · 판단 필요' 가 없음 (${b.text.slice(0, 120)})`);
+    if (!b.badge.includes("text-danger")) problems.push(`${P}: #15 배지가 빨간색(text-danger)이 아님 (${b.badge})`);
+    const head = ((await pg.getByTestId("orch-decisions").locator("h2").first().textContent()) ?? "").replace(/\s+/g, " ");
+    const count = /·\s*(\S+)\s*$/.exec(head)?.[1];
+    if (count !== "2") problems.push(`${P}: 결정 필요 제목 숫자가 '${count}' (2 이어야 함: #15와 둘째 저장소 #33) — ${head}`);
+    if (await pg.evaluate(() => document.documentElement.scrollWidth > document.documentElement.clientWidth)) problems.push(`${P}: 가로 넘침`);
+    await pg.goto(`${base}/agents`);
+    try { await pg.getByTestId("orch-agent-user").waitFor({ state: "visible", timeout: 15000 }); }
+    catch { problems.push(`${P}: /agents 에 orch-agent-user 줄이 보이지 않음`); return; }
+    const user = ((await pg.getByTestId("orch-agent-user").textContent()) ?? "").replace(/\s+/g, " ");
+    if (!user.includes("#15")) problems.push(`${P}: /agents 사용자 줄에 #15 가 없음 (${user.slice(0, 120)})`);
+    if (user.includes("#14")) problems.push(`${P}: /agents 사용자 줄에 #14 가 있음 (저절로 이어질 멈춤은 빠져야 함)`);
+  };
   if (!SWITCH) {
     for (const kind of ["long", "short"]) {
       try { await withCodexUsage(page, kind, async () => { for (const w of [360, 390]) await checkCodexBadge(page, w, kind, "chrome"); }); }
@@ -1045,6 +1087,9 @@ try {
     }
     try { await withCodexUsage(page, "expired", () => checkCodexExpired(page)); }
     catch (e) { problems.push(`[agents-codex-expired] chrome 확인 실패: ${String(e?.message ?? e).split("\n")[0]}`); }
+    // 저절로 이어질 멈춤(#14)은 결정 필요 목록에 회색 배지로 남고 숫자에 세지 않고, 사람 확인 멈춤(#15)은 빨간 배지로 센다.
+    try { await withBlockedRuns(page, () => checkBlockedRuns(page)); }
+    catch (e) { problems.push(`[briefing-blocked] chrome 확인 실패: ${String(e?.message ?? e).split("\n")[0]}`); }
     await page.setViewportSize({ width: 390, height: 844 });
   }
   // 2.104.14 재발 방지: 크롬 사진은 괜찮았는데 아이폰 사파리에서 주간 잠금 선택 칸이 얇게 나왔음(사파리가 기본 select 모양으로 높이를 무시).

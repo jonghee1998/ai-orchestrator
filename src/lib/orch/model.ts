@@ -45,6 +45,10 @@ export interface WorkMark { codexAsked: boolean; claudeAsked: boolean; codexFail
 /** run 단위 Claude·Codex 한도(엔진은 한도를 레인이 아니라 run에 적는다). 시각으로 못 읽으면 null. */
 export interface RunLimits { claudeUntil: string | null; claudeAt: string | null; codexUntil: string | null }
 const LANE_STATUSES = ["implementing", "reviewing", "fixing"];
+const HELD_STATUSES = ["implementing", "reviewing", "fixing", "rechecking"];
+/** scripts/health.mjs WAIT_TELL_H(3) · scripts/orch/core.mjs pmWaiting의 30분 여유. */
+const WAIT_TELL_MS = 3 * 3600_000;
+const PM_GRACE_MS = 30 * 60_000;
 export const LANES_ERROR = "동시 진행 스텝을 읽지 못함";
 
 export interface OrchRun {
@@ -72,6 +76,12 @@ export interface OrchRun {
   /** Plan-level model (plan.model), null when unset. */
   planModel: string | null;
   held: string | null;
+  /**
+   * blocked인데 사람 손 없이 저절로 이어질 멈춤. "pm" = AI 한도가 풀리기를 기다리는 PM 진단(엔진 core.pmWaiting),
+   * "resume" = 사람이 이미 재개해 앞 계획을 기다리는 중(orch:wait·orch:go + 멈춘 지 3시간 안, health.mjs WAIT_TELL_H).
+   * 해당 없으면 키가 없다. status는 그대로 'blocked'.
+   */
+  blockedWait?: "pm" | "resume";
   /**
    * 사진 확인 대기(엔진 core.waitingScreenOnly: finalizing + screenAskFp): "ask" = orch:screen-ok 라벨 없음, "labeled" = 있음, null = 아님.
    * 엔진은 부탁 댓글과 screenAskFp를 늘 함께 남긴다(최종 PR 파일 목록을 못 읽으면 묻지 않고 다음 순찰로, main.mjs askScreen).
@@ -188,7 +198,7 @@ export function heldNextText(held: { reason: string; until: string | null }): st
 }
 
 /** Parse one run Issue. Returns null when the Issue is not an orchestrator plan. */
-export function parseRun(repo: string, issue: IssueLike): OrchRun | null {
+export function parseRun(repo: string, issue: IssueLike, nowMs: number = Date.now()): OrchRun | null {
   const body = issue.body ?? "";
   const plan = parseJson(PLAN_RE.exec(body)?.[1]);
   const steps = Array.isArray(plan?.steps) ? (plan!.steps as unknown[]) : null;
@@ -245,7 +255,8 @@ export function parseRun(repo: string, issue: IssueLike): OrchRun | null {
       } else lanesError = LANES_ERROR;
     }
   }
-  const held = runLanes ? (runLanes.every((l) => l.held) ? runLanes[0].held : null) : str(obj(st?.held)?.reason);
+  // 엔진이 실제로 대기를 거는 상태에서만 읽는다. block()·finishRun()은 held를 지우지 않아 옛 대기가 남을 수 있다.
+  const held = !HELD_STATUSES.includes(status) ? null : runLanes ? (runLanes.every((l) => l.held) ? runLanes[0].held : null) : str(obj(st?.held)?.reason);
   // 레인 전부 대기면 가장 앞 레인의 until(run 값과 섞지 않음), 레인이 없으면 run의 held.until.
   const heldUntil = runLanes ? firstLaneUntil : str(obj(st?.held)?.until);
   // 사진 확인 대기 = 엔진 core.waitingScreenOnly(finalizing + screenAskFp 참). 라벨은 issue.labels만 읽는다(API 호출 없음).
@@ -256,10 +267,22 @@ export function parseRun(repo: string, issue: IssueLike): OrchRun | null {
   const reason = status === "blocked" ? str(st?.reason) : null;
   const finalPr = num(st?.finalPr);
   const pr = num(st?.pr);
-  const needsUser = status === "blocked" || status === "awaiting_merge" || screenWait !== null;
+  // 저절로 이어질 멈춤. 시각을 못 읽거나 칸이 없으면 '저절로 이어짐'으로 치지 않는다(사용자 확인 필요 유지).
+  const labelSet = new Set((issue.labels ?? []).map((l) => l?.name));
+  const stoppedAtRaw = st?.blockedAt ?? st?.updatedAt;   // health.mjs와 같게: blockedAt이 있으면 그것만(읽히지 않아도 updatedAt으로 넘어가지 않음)
+  const stoppedAt = typeof stoppedAtRaw === "string" ? Date.parse(stoppedAtRaw) : NaN;
+  const pmUntil = typeof st?.pmWaitUntil === "string" ? Date.parse(st.pmWaitUntil) : NaN;
+  const blockedWait: "pm" | "resume" | undefined = status !== "blocked" ? undefined
+    : (labelSet.has("orch:wait") || labelSet.has("orch:go")) && Number.isFinite(stoppedAt) && nowMs - stoppedAt < WAIT_TELL_MS ? "resume"
+    : !st?.unblockAt && Number.isFinite(pmUntil) && pmUntil + PM_GRACE_MS > nowMs ? "pm"
+    : undefined;
+  const needsUser = (status === "blocked" && !blockedWait) || status === "awaiting_merge" || screenWait !== null;
   const next =
     status === "waiting" && notStarted ? "앞 계획이나 알림이 정리되면 자동으로 시작 (이유는 계획 Issue 댓글)"
     : status === "waiting" ? "계획 확인 후 orch:go 라벨을 붙이면 시작"
+    : blockedWait === "resume" ? "앞 계획이 끝나면 자동으로 재개 (이유는 계획 Issue 댓글)"
+    : blockedWait === "pm" ? (pmUntil > nowMs ? `AI 사용량 한도가 풀리면(${formatKstShort(st!.pmWaitUntil as string)}) PM이 원인을 자동으로 진단` : "한도가 풀려 곧 PM이 원인을 자동으로 진단")
+    : status === "blocked" && labelSet.has("orch:wait") ? "재개 차례를 기다리는 중 · 오래 그대로면 자동 모드와 앞 계획 확인"
     : status === "blocked" ? "사유 확인 후 orch:go(재개) 또는 orch:cancel"
     : status === "awaiting_merge" ? `완공 보고서 확인 후 반영 (최종 PR #${finalPr ?? "?"})`
     : screenWait === "ask" ? "계획 Issue의 사진을 보고 orch:screen-ok 라벨을 붙이면 반영"
@@ -275,7 +298,10 @@ export function parseRun(repo: string, issue: IssueLike): OrchRun | null {
     url: issue.html_url,
     goal: str(plan.goal)!,
     status,
-    statusLabel: screenWait ? "사진 확인 대기" : held && ["implementing", "fixing", "reviewing"].includes(status) ? `대기 · ${STATUS_LABEL[status]}` : STATUS_LABEL[status],
+    statusLabel: screenWait ? "사진 확인 대기"
+      : blockedWait === "pm" ? "멈춤 · PM 진단 대기"
+      : blockedWait === "resume" ? "멈춤 · 재개 대기"
+      : held && HELD_STATUSES.includes(status) ? `대기 · ${STATUS_LABEL[status]}` : STATUS_LABEL[status],
     step: num(st?.step),
     nowSteps: runSteps.filter((s) => s.state === "current").map((s) => s.id),
     total: steps.length,
@@ -287,6 +313,7 @@ export function parseRun(repo: string, issue: IssueLike): OrchRun | null {
     maxRetries: maxRetriesOf(plan.max_retries),
     planModel: str(plan.model),
     held,
+    ...(blockedWait ? { blockedWait } : {}),
     screenWait,
     ...(runMark ? { mark: runMark } : {}),
     ...(runLimits ? { limits: runLimits } : {}),
