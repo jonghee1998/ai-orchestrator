@@ -244,12 +244,14 @@ export function nextState(prev, level, kind, nowMs, keys = [], unknown = [], unk
   const told = kind === "red" ? true : level === "red" ? (prev?.level === "red" ? prev.told ?? true : (prev?.toldKeys ?? []).length > 0) : false;
   // toldKeys: 알린 이름 붙은 빨강 줄. 알리면 지금 것 전부, 아니면 앞에 알린 것 중 아직 남은 것(사라졌다 다시 생기면 새로 알림).
   // 읽기 실패한 저장소(unknown)의 앞 열쇠는 '모름'이라 사라진 것으로 치지 않고 남긴다 — 다음 점검이 같은 줄을 🆕로 다시 알리지 않게(#900 검수).
-  const keep = (k) => keys.includes(k) || unknown.some((r) => k.startsWith(`blocked:${r}#`) || k.startsWith(`alert:${r}:`));
+  const keep = (k) => keys.includes(k) || unknown.some((r) => k.startsWith(`blocked:${r}#`) || k.startsWith(`alert:${r}:`) || k.startsWith(`screen:${r}#`));
   const carried = (prev?.toldKeys ?? []).filter(keep);
   // 노랑·초록이어도 읽기 실패한 저장소의 앞 열쇠는 남긴다(#903 검수: 유일한 빨강이 읽기 실패로 노랑이 되면 비워져 다음 점검이 같은 멈춤을 다시 알림).
   const toldKeys = kind === "red" ? [...new Set([...keys, ...carried])] : carried;
   // 2.198.0: 빨강이 모두 사진 확인 대기 줄뿐인가(이름 없는 빨강 없음) — 나으면 '다시 이상 없음' 멘션을 하지 않는다(decideNotify).
-  const screenOnly = level === "red" && unkeyed === 0 && keys.length > 0 && keys.every((k) => k.startsWith("screen:"));
+  // 앞에서 이어진 알린 빨강에 다른 줄이 섞였으면(screenOnly 아님) 그 빨강이 다 나을 때까지 끄지 않는다 — 풀리는 순서와 상관없이 회복 알림(검수 #916).
+  const mixedBefore = prev?.level === "red" && prev?.told !== false && !prev?.screenOnly;
+  const screenOnly = level === "red" && !mixedBefore && unkeyed === 0 && keys.length > 0 && keys.every((k) => k.startsWith("screen:"));
   return { level, notifiedDay: kind === "red" ? kstDay(nowMs) : prev?.notifiedDay ?? null, told, toldKeys, ...(screenOnly ? { screenOnly } : {}) };
 }
 

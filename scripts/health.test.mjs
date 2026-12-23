@@ -1837,4 +1837,19 @@ test("2.198.0 [시간] 사진 확인만 기다리는 계획은 바로 빨강(부
   assert.equal(decideNotify(s2, "green", day + 3600e3, [], 0), "recovered", "멈춘 계획도 있었으면 예전처럼");
   const s3 = nextState(null, "red", "red", day, k, [], 1);
   assert.equal(decideNotify(s3, "green", day + 3600e3, [], 0), "recovered", "이름 없는 빨강도 있었으면 예전처럼");
+  // 멈춘 계획이 먼저 풀리고 사진 대기만 남아도(이어진 빨강), 나으면 회복 알림 — 풀리는 순서와 상관없이(검수 #916)
+  const m1 = nextState(null, "red", "red", day, [...k, "blocked:o/q#9@x"], [], 0);
+  const m2 = nextState(m1, "red", decideNotify(m1, "red", day + 1800e3, k, 0), day + 1800e3, k, [], 0);
+  assert.notEqual(m2.screenOnly, true);
+  assert.equal(decideNotify(m2, "green", day + 3600e3, [], 0), "recovered");
+  // 사진 대기 빨강을 알린 뒤 그 저장소 읽기가 한 번 실패(노랑)했다 돌아와도 같은 부탁을 다시 알리지 않음(검수 #916)
+  const r1 = nextState(null, "red", "red", day, k, [], 0);
+  const r2 = nextState(r1, "yellow", decideNotify(r1, "yellow", day + 1800e3, [], 0), day + 1800e3, [], ["o/q"], 0);
+  assert.deepEqual(r2.toldKeys, k, "읽기 실패한 저장소의 사진 대기 열쇠는 남김");
+  assert.equal(decideNotify(r2, "red", day + 3600e3, k, 0), null, "같은 부탁 다시 멘션 안 함");
+  // 다른 저장소가 빨강이라 전체가 빨강으로 이어져도 같음
+  const o = ["blocked:o/z#1@y"];
+  const q1 = nextState(null, "red", "red", day, [...k, ...o], [], 0);
+  const q2 = nextState(q1, "red", decideNotify(q1, "red", day + 1800e3, o, 0), day + 1800e3, o, ["o/q"], 0);
+  assert.equal(decideNotify(q2, "red", day + 3600e3, [...k, ...o], 0), null);
 });
