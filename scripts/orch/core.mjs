@@ -13,6 +13,7 @@ import { withTestSwitches } from "./test-switches.mjs";
 import { LOG_MARK, FAIL, reviewFailReason, ciFailReason } from "./log-kinds.mjs";   // 2.157.0 진행 기록 문구 한 장부
 import { isTestPath, inTestDir } from "./test-files.mjs";   // 2.157.0 테스트 파일 판정 한 규칙
 import { writeMarker, readMarker, lastMarker, stripMarkers, planState } from "./markers.mjs";   // 2.159.0 표식 한 곳
+import { bashRule, STEP_REVIEW_BASH, PREREVIEW_BASH } from "./bash-rule.mjs";   // 2.216.0 스텝 검수도 되는 명령을 미리 안다
 import { kst as kstText } from "./iso-time.mjs";   // 2.159.0 한국 시각 표시 한 곳
 export { isPlanIssue };
 
@@ -2355,12 +2356,12 @@ export const REVIEW_MEMORY = "- **지난 지적 먼저(2.92.0)**: 위 '지난 �
  */
 export const REVIEW_CONVERGE = "- **수정 회차는 좁게(2.99.0)**: 이 PR은 이미 FAIL을 받고 고친 커밋이다. 이번 FAIL 사유는 넷뿐이다 — ① 지난 지적이 안 고쳐짐 ② 완료 기준을 아직 못 채움 ③ 이번 수정이 새로 만든 결함 ④ 보안 구멍·데이터 손상·비밀값 노출 같은 심각한 버그. 그 밖의 새 반례(완료 기준에 없는 입력 모양, 이 스텝 전부터 있던 동작)는 FAIL하지 않고 summary 끝에 '참고:'로 한 줄씩만 적는다.";
 
-export function reviewPrompt(plan, stepId, baseRef, { reviewer = "claude", previous = [] } = {}) {
+export function reviewPrompt(plan, stepId, baseRef, { reviewer = "claude", previous = [], pre = false } = {}) {
   const step = plan.steps.find((s) => s.id === stepId);
   const prev = (previous ?? []).map((f, i) => `${i + 1}. (커밋 ${f.sha}) \`${f.path}${f.line ? `:${f.line}` : ""}\` — ${f.body}`);
   return [
     "너는 이 저장소의 독립 검수자다. 구현자와 별개로, 현재 체크아웃된 커밋이 아래 스텝을 올바르게 구현했는지 검증한다.",
-    reviewer === "codex" ? "코드는 수정하지 않는다. 판정은 최종 답변(JSON)으로만 낸다." : "코드는 수정하지 않는다. 판정 파일 하나만 작성한다.",
+    reviewer === "codex" ? "코드는 수정하지 않는다. 판정은 최종 답변(JSON)으로만 낸다." : "코드는 수정하지 않는다. 판정 파일(과 필요하면 `.orch/` 안의 확인용 파일)만 쓴다.",
     ...stepBlock(plan, step),
     prev.length ? `## 지난 검수 지적 (이 PR의 앞선 커밋, 최근 것부터)\n${prev.join("\n")}` : "",
     "## 검수 방법",
@@ -2377,6 +2378,7 @@ export function reviewPrompt(plan, stepId, baseRef, { reviewer = "claude", previ
     "- `.orch/SUMMARY.md`는 커밋되지 않는다. 오케스트레이터가 그 내용을 커밋 메시지와 PR 본문으로 옮기므로 `git log -1 --format=%B`로 확인한다. 파일이 없다는 이유로 FAIL하지 않는다. 브라우저 화면 검사처럼 이 환경에서 못 돌리는 검사는 'CI 결과로 확인'이라고 적혀 있으면 PR의 CI 체크 결과를 기준으로 본다.",
     TOOL_RULE_REVIEW,
     WORDING_REVIEW,
+    reviewer === "codex" ? "" : bashRule(pre ? PREREVIEW_BASH : STEP_REVIEW_BASH),   // Codex는 권한 방식이 달라 받지 않는다
     ...reviewResult(reviewer),
   ].filter(Boolean).join("\n\n");
 }
@@ -2396,7 +2398,7 @@ export function recheckPrompt(plan, stepIds, baseRef, { finalReview = null, reas
     finalReview
       ? "너는 이 저장소의 독립 검수자다. 아래 스텝들로 만든 최종 PR(run 전체)에 검수 지적이 있어, run 브랜치에서 고쳤다."
       : "너는 이 저장소의 독립 검수자다. 아래 스텝들은 '임시 통과'한 것이다 — 스텝마다 적힌 이유(Claude 사용량 한도 동안 Codex가 구현·검수함, 또는 2.185.0 재개 때 이미 합쳐져 있어 검수·CI 판정을 확인하지 못함)를 보고 그 빈 곳을 채우듯 검수한다.",
-    "main에 반영하기 전에, 만든 AI와 다른 AI로서 다시 검수한다. 코드는 수정하지 않는다. 판정 파일 하나만 작성한다.",
+    "main에 반영하기 전에, 만든 AI와 다른 AI로서 다시 검수한다. 코드는 수정하지 않는다. 판정 파일(과 필요하면 `.orch/` 안의 확인용 파일)만 쓴다.",
     ...(finalReview ? [`## 고친 최종 PR 지적 (먼저 확인)\n${fixed.join("\n") || "- (지적 목록을 읽지 못함: 최종 PR 검수 댓글을 확인)"}\n- 지적마다 지금 코드에서 고쳐졌는지 확인해 summary에 '지적 N개 중 고쳐짐 a·안 고쳐짐 b'로 적고, 안 고쳐진 것은 findings에 다시 적는다. 그다음 새 문제를 찾는다.`] : []),
     `## 전체 목표\n${plan.goal}`,
     ...steps.map((s) => `## 재검수 대상: Step ${s.id}. ${s.title}\n${reasons[s.id] ? `임시 통과 이유: ${reasons[s.id]}\n` : ""}${s.task}\n\n완료 기준 (done_when):\n${s.done_when.map((x) => `- ${x}`).join("\n")}`),
@@ -2409,6 +2411,7 @@ export function recheckPrompt(plan, stepIds, baseRef, { finalReview = null, reas
     REVIEW_NOTE_ONLY,
     WORDING_REVIEW,
     "- `.orch/SUMMARY.md`는 커밋되지 않는다. 오케스트레이터가 그 내용을 커밋 메시지와 PR 본문으로 옮기므로 `git log -1 --format=%B`로 확인한다. 파일이 없다는 이유로 FAIL하지 않는다. 브라우저 화면 검사처럼 이 환경에서 못 돌리는 검사는 'CI 결과로 확인'이라고 적혀 있으면 PR의 CI 체크 결과를 기준으로 본다.",
+    bashRule(STEP_REVIEW_BASH),
     ...REVIEW_FILE_FIRST,
     "## 결과 (반드시 작성)",
     "`.orch/REVIEW.json`에 아래 JSON만 쓴다:",
