@@ -6351,3 +6351,91 @@ test("2.188.0 [구조] 순찰: 손으로 합친 스텝 PR의 CI가 진행 중이
   await fire("schedule", {}).catch(() => {});
   assert.equal(state(n).stepInfo?.["1"]?.reviewer, "claude", "앱도 끝나면 정상 통과");
 });
+
+// 2.189.0 [시간] 허브 #803: 화면 확인을 기다리는 약 21시간 동안 main이 움직일 때마다 최종 PR이 충돌 → main 합치기 → 새 커밋 → 확인 무효 →
+// 다시 확인 부탁(10번)·충돌 정리(31번)를 되풀이했다. 이제 확인을 기다리는 동안은 합치지 않고, 확인이 붙으면 한 번 합치며, 그 합치기가
+// 계획의 PR 파일 내용을 바꾸지 않으면(지문 그대로) 앞 확인을 그대로 써서 다시 묻지 않고 반영한다.
+async function screenWaitSetup(hexA) {
+  closeOthers();
+  db.screensRun = true;
+  db.impactMap = { uiPaths: ["src/**"] };
+  db.finalSha = null; db.compareCommits = null;
+  const issue = db.newIssue(plan(1));
+  const n = issue.number;
+  await fire("issues", { action: "labeled", label: { name: "orch:go" }, sender: { login: "o" }, issue });
+  const s = hexA.repeat(20);
+  db.refs[C.stepBranch(n, 1)] = s;
+  await publish(n, "implement", 1);
+  ciPass(s);
+  await codexSays(state(n).pr, s, "completed", false);
+  const final = db.issues[state(n).finalPr];
+  (db.prFiles ??= {})[final.number] = [{ filename: "src/text.mjs", sha: "blob-a", status: "modified" }, { filename: "docs/PM_HANDOFF.md", sha: "doc-a", status: "modified" }];
+  db.commitInfo = { ...(db.commitInfo ?? {}), [final.head.sha]: { commit: { committer: { date: "2026-12-22T10:00:00Z" } } } };
+  ciPass(final.head.sha);
+  await ciDone(final.number);
+  const asks = () => db.comments[n].filter((c) => /화면 시안 확인 필요/.test(c.body)).length;
+  assert.equal(asks(), 1, "확인 부탁 한 번");
+  assert.ok(state(n).screenAskFp, "부탁한 지문 기록");
+  return { n, issue, final, asks };
+}
+const afterAsk = (n, min) => new Date(Date.parse(state(n).screenAskAt) + min * 60_000).toISOString();
+const approveAt = (n, at) => { (db.events ??= {})[n] = [{ event: "labeled", label: { name: "orch:screen-ok" }, actor: { login: OWNER.login }, created_at: at }]; };
+const syncedHead = (final, hex, date) => {
+  final.head = { ...final.head, sha: hex.repeat(20) };
+  final.mergeable = true;
+  db.commitInfo[final.head.sha] = { commit: { committer: { date } } };
+  ciPass(final.head.sha);
+};
+
+test("2.189.0 [시간] 화면 확인을 기다리는 동안 main과 충돌해도 합치지 않고, 확인이 붙으면 한 번 합친 뒤 다시 묻지 않고 반영(화면 밖 파일만 바뀜)", async () => {
+  try {
+    const { n, issue, final, asks } = await screenWaitSetup("a8");
+    const syncs = db.syncs?.length ?? 0;
+    final.mergeable = false;                                    // 그사이 main이 움직임
+    await ciDone(final.number);
+    await fire("schedule", {}).catch(() => {});
+    assert.equal(db.syncs?.length ?? 0, syncs, "확인 전에는 main을 합치지 않음");
+    assert.equal(state(n).status, "finalizing");
+    approveAt(n, afterAsk(n, 30));                               // 소유자가 사진을 보고 확인
+    await fire("issues", { action: "labeled", label: { name: "orch:screen-ok" }, sender: OWNER, issue });
+    assert.equal(db.syncs.length, syncs + 1, "확인 뒤 main을 한 번 합침");
+    assert.ok(!final.merged_at);
+    syncedHead(final, "a9", afterAsk(n, 40));                    // 합치기 커밋(확인보다 뒤)
+    db.prFiles[final.number] = [{ filename: "src/text.mjs", sha: "blob-a", status: "modified" }, { filename: "docs/PM_HANDOFF.md", sha: "doc-b", status: "modified" }];   // 충돌 정리는 화면 밖 문서만 바꿈(#803 모양)
+    await ciDone(final.number);
+    assert.equal(asks(), 1, "main만 들어온 커밋에는 다시 묻지 않음");
+    assert.ok(final.merged_at, "앞 확인으로 반영");
+  } finally {
+    db.screensRun = false; db.impactMap = null;
+  }
+});
+
+test("2.189.0 [시간] 확인 뒤 합치기가 계획 파일 내용을 바꾸면(지문 달라짐) 앞 확인을 쓰지 않고 다시 물음", async () => {
+  try {
+    const { n, issue, final, asks } = await screenWaitSetup("aa");
+    final.mergeable = false;
+    approveAt(n, afterAsk(n, 30));
+    await fire("issues", { action: "labeled", label: { name: "orch:screen-ok" }, sender: OWNER, issue });
+    syncedHead(final, "ab", afterAsk(n, 40));
+    db.prFiles[final.number] = [{ filename: "src/text.mjs", sha: "blob-b", status: "modified" }, { filename: "docs/PM_HANDOFF.md", sha: "doc-a", status: "modified" }];   // 충돌 정리가 화면 파일을 바꿈
+    await ciDone(final.number);
+    assert.ok(!final.merged_at, "바뀐 화면은 다시 확인");
+    assert.equal(asks(), 2, "새로 확인 부탁");
+  } finally {
+    db.screensRun = false; db.impactMap = null;
+  }
+});
+
+test("2.189.0 [시간] 부탁 뒤 화면 파일이 바뀐 커밋(고치기 등)이 main과 충돌하면 옛 부탁으로 기다리지 않고 예전처럼 합침", async () => {
+  try {
+    const { final } = await screenWaitSetup("ac");
+    const syncs = db.syncs?.length ?? 0;
+    final.head = { ...final.head, sha: "ad".repeat(20) };        // 고치기 커밋: 화면 파일 내용이 바뀜, 새 부탁 전
+    db.prFiles[final.number] = [{ filename: "src/text.mjs", sha: "blob-c", status: "modified" }, { filename: "docs/PM_HANDOFF.md", sha: "doc-a", status: "modified" }];
+    final.mergeable = false;
+    await ciDone(final.number);
+    assert.equal(db.syncs.length, syncs + 1, "지금 내용의 부탁이 없으니 main을 합침(영영 기다리지 않음)");
+  } finally {
+    db.screensRun = false; db.impactMap = null;
+  }
+});

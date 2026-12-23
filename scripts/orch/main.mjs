@@ -29,7 +29,7 @@ import { previousReviews, planHash, autoNext, roundCap, MAX_ROUNDS } from "./pla
 import { readTestSwitches, fakeLimitTranscript, swapModelArgs, swapModel, handoffOn } from "./test-switches.mjs";
 import { applyWeeklyLock } from "./weekly-lock.mjs";
 import { countAutoResumes, MAX_AUTO_RESUMES } from "./pm-unblock.mjs";
-import { SCREEN_OK, SCREEN_REVIEW, screenAskMark, screenGateFiles, screenApproved, screenAskText, photoStatus, screenAskStep, readShotIndex } from "./screen-gate.mjs";
+import { SCREEN_OK, SCREEN_REVIEW, screenAskMark, screenGateFiles, screenApproved, screenAskText, photoStatus, screenAskStep, readShotIndex, screenFingerprint, screenApprovalSince } from "./screen-gate.mjs";
 import { isMockup, mockupProblems, mockupOutside, MOCKUP_MARK, mockupPhotoReuse, addedScreensText, SCREENS_LIST_DIR } from "./mockup.mjs";
 import { routesOf as pageRoutesOf, routeCovered, skipped as routeSkipped } from "./screen-routes.mjs";   // 2.143.0 화면 시안
 import { OUTSIDE_LABEL, OUTSIDE_MARK, PM_LABEL as OUTSIDE_PM_LABEL, outsidePrs, listedNumbers, outsideLine, outsideBody, uiOf } from "./outside-work.mjs";
@@ -1581,6 +1581,9 @@ async function evaluateRecheck(run, pr, { reviewRunFailed = false, reviewRunAt =
 async function handleFinalConflict(run, pr) {
   const fresh = pr.mergeable === undefined ? await gh().get(`/pulls/${pr.number}`) : pr;
   if (fresh.mergeable !== false) return false;               // true = clean; null = GitHub still computing
+  // 2.189.0: 화면 확인을 기다리는 동안은 main을 합치지 않는다 — 합칠 때마다 새 커밋·CI·사진·확인 부탁이 생겼고 main이 또 움직여
+  // 다시 충돌했다(허브 #803: 확인을 기다린 약 21시간 동안 충돌 정리 31번). 확인이 붙으면 그 이벤트가 여기로 와서 한 번 합친다.
+  if (await awaitingScreenOk(run, fresh)) { log(`final PR #${fresh.number}: conflicts with main but waiting for ${SCREEN_OK} on #${run.n} -> syncing after approval`); return true; }
   const st = run.state, head = fresh.head.sha;
   if (st.syncFor !== head) {
     await save(run, { syncFor: head, syncAt: now() },
@@ -1701,7 +1704,7 @@ async function evaluateFinal(pr, n, opts = {}) {
   if (app.ranOut) log(`final PR #${pr.number}: Codex app review not finished after ${R.TIMERS.codexAppWaitMin} min (${app.why}); merging on CI`);
   // 2.141.0 화면 시안 먼저: 자동 모드여도 사용자가 사진을 보고 계획 Issue에 orch:screen-ok를 붙여야 반영한다.
   // 수정 커밋(CI 고침·검수 지적 고침)이 화면 파일을 처음 더했을 수 있어, 처음 정한 값이 없으면 지금 PR 파일로 다시 본다(2.141.0 검수 지적).
-  if ((st.screenGate || (await screenGateNow(pr))) && !(await screenOkFor(run.n, pr))) return askScreen(run, pr, photosSha, photosPr);
+  if ((st.screenGate || (await screenGateNow(pr))) && !(await screenOkFor(run.n, pr, st))) return askScreen(run, pr, photosSha, photosPr);
   try {
     await gh().put(`/pulls/${pr.number}/merge`, {
       merge_method: "merge",
@@ -1858,12 +1861,34 @@ async function screenGateNow(pr) {
 }
 
 /** 2.141.0: 소유자가 최종 PR 마지막 커밋 뒤에 계획 Issue에 orch:screen-ok를 붙였나. */
-async function screenOkFor(n, pr) {
+async function screenOkFor(n, pr, st = null) {
   const c = await gh().get(`/commits/${pr.head.sha}`, { allow404: true }).catch(() => null);
-  const sinceIso = c?.commit?.committer?.date ?? c?.commit?.author?.date ?? null;
+  const headDate = c?.commit?.committer?.date ?? c?.commit?.author?.date ?? null;
+  // 2.189.0: 확인 부탁 뒤 들어온 커밋이 main 합치기뿐(이 계획의 PR 파일 내용이 그대로)이면 그 부탁 시각부터 센다.
+  const fp = st?.screenAskFp ? await prFingerprint(pr) : null;
+  const sinceIso = screenApprovalSince({ headDate, fp, askFp: st?.screenAskFp ?? null, askAt: st?.screenAskAt ?? null });
   if (!sinceIso) return false;
   const events = await gh().all(`/issues/${n}/events`).catch(() => []);
   return screenApproved({ events, owner: OWNER, sinceIso });
+}
+
+/** 2.189.0: 최종 PR의 화면 파일 지문(screenFingerprint, 화면 파일만). 못 읽으면 null(지문 비교 안 함 → 예전처럼 마지막 커밋 기준). */
+async function prFingerprint(pr, prFiles = undefined) {
+  const files = prFiles !== undefined ? prFiles : await gh().all(`/pulls/${pr.number}/files?per_page=100`).catch(() => null);
+  if (!files) return null;
+  const ui = screenGateFiles(files.map((f) => f.filename), await readMainImpactMap(), true);
+  return screenFingerprint(files, ui);
+}
+
+/**
+ * 2.189.0: 지금 화면 내용에 대해 이미 확인을 부탁했고 아직 확인이 없나. 부탁 뒤 화면 파일이 바뀌었으면(고치기 커밋 등) 그 부탁은 지금
+ * 내용의 것이 아니라 기다리지 않는다(검수: 옛 부탁만 보고 충돌한 채 영영 기다릴 수 있었음) — 예전처럼 합치고 새로 묻는다.
+ */
+async function awaitingScreenOk(run, pr) {
+  const st = run.state;
+  if (!st?.screenAskFp) return false;
+  if ((await prFingerprint(pr)) !== st.screenAskFp) return false;
+  return !(await screenOkFor(run.n, pr, st));
 }
 
 /** 2.141.0: 화면 시안 확인을 부탁한다(커밋당 한 번). 반영하지 않고 finalizing에 머문다 — 라벨이 붙으면 그 이벤트가 다시 판정. */
@@ -1903,10 +1928,15 @@ async function askScreen(run, pr, photosSha = null, photosPr = null) {
     await gh().patch(`/issues/comments/${step.patch.id}`, { body: step.patch.body }).catch((e) => log(`photo line update on #${run.n} failed: ${e.message}`));
     return;
   }
-  const files = (await gh().all(`/pulls/${pr.number}/files`).catch(() => [])).map((f) => f.filename);
+  const prFiles = await gh().all(`/pulls/${pr.number}/files?per_page=100`).catch(() => null);
+  // 2.189.0: main만 들어온 새 커밋(지문 그대로)에는 다시 묻지 않는다 — 앞 부탁의 사진과 같은 화면이고, 확인은 그 부탁 시각부터 센다(screenOkFor).
+  const fp = prFiles ? await prFingerprint(pr, prFiles) : null;
+  if (fp && fp === run.state?.screenAskFp) return log(`final PR #${pr.number}: same plan changes as the earlier screen ask (${fp}) -> not asking again`);
+  const files = (prFiles ?? []).map((f) => f.filename);
   const ui = screenGateFiles(files, await readMainImpactMap(), true);
   for (const n of [run.n, pr.number]) await gh().post(`/issues/${n}/labels`, { labels: [SCREEN_REVIEW] }).catch((e) => log(`label ${SCREEN_REVIEW} on #${n} failed: ${e.message}`));
   await comment(run.n, screenAskText({ sha: pr.head.sha, files: ui.length ? ui : files, where: `이 계획 Issue(#${run.n})`, repo: REPO, photosSha, pr: pr.number, photosPr, photos }));
+  if (fp) await save(run, { screenAskFp: fp, screenAskAt: now() });
 }
 
 /** 2.106.0: 최종 PR의 커밋이 모두 통과한 스텝 PR의 합치기 커밋인가(core.finalCoveredBySteps). */
