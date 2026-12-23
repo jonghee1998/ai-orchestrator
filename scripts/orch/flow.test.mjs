@@ -5827,6 +5827,11 @@ test("2.143.0 화면 시안: 두 단계이거나 데이터 경로를 적은 시�
       assert.equal(db.dispatches.length, before, "구현을 부르지 않음");
       issue.state = "closed";
     }
+    // 2.226.0: 취소했다 다시 시작한 시안도 다시 orch:go를 붙이면 규칙 검사부터(전에는 옛 단계 번호가 남아 두 번째 orch:go가 검사를 건너뜀)
+    const again = db.newIssue(mockupPlan(2)), before = db.dispatches.length;
+    again.body = C.composeBody(again.body, C.parsePlan(again.body).plan, { v: 1, issue: again.number, status: "cancelled", step: 1, updatedAt: new Date().toISOString() });
+    for (let k = 0; k < 2; k++) { again.labels.push({ name: "orch:go" }); await fire("issues", { action: "labeled", label: { name: "orch:go" }, sender: { login: "o" }, issue: again }); assert.equal(state(again.number).status, "blocked"); assert.equal(state(again.number).step, null); }
+    assert.equal(db.dispatches.length, before); again.state = "closed";
   } finally {
     db.impactMap = null;
   }
@@ -7736,7 +7741,7 @@ test("2.226.0 [실패·되풀이] 갈래를 못 만들어 시작이 끊기면 '�
   await goOn(i); assert.equal(state(n).status, "implementing"); assert.deepEqual(labels(n), ["orch:run"], "시작이 되면 표시가 안 남음");
   closeAll(); const j = outagePlan(), m = j.number; j.labels = [{ name: "orch:starting" }];
   for (let k = 0; k < 4; k++) { cutPlan(m); j.labels = [{ name: "orch:starting" }]; await fire("schedule", {}); }
-  assert.equal(state(m).status, "blocked", "네 번째엔 이유를 적고 멈춤 — 취소도 재개도 되는 상태"); assert.deepEqual(labels(m), ["orch:blocked"]);
+  assert.equal(state(m).status, "blocked", "네 번째엔 이유를 적고 멈춤 — 취소도 재개도 되는 상태"); assert.deepEqual(labels(m), ["orch:blocked"]); assert.equal(state(m).blockKind, "start", "사람 몫이라 바로 알림(orch:run이 없어 순찰 R15는 보지 않음)");
   assert.equal(db.comments[m].filter((c) => /하루 동안 3번/.test(c.body)).length, 1);
   j.labels.push({ name: "orch:go" }); await goOn(j); assert.equal(state(m).status, "implementing"); assert.equal(state(m).step, 1, "단계 전에 멈춘 계획은 처음부터"); assert.ok(db.refs[C.runBranch(m)]);
   closeAll(); const [p, q] = [outagePlan(), outagePlan()]; for (const x of [p, q]) { x.labels = [{ name: "orch:starting" }]; cutPlan(x.number); }
