@@ -477,6 +477,8 @@ test("2.219.0 [실패·되풀이] mergeNow: GitHub이 거절하면 커밋마다 
   assert.deepEqual(await run(0, [], true), [true, []], "합친 뒤 글만 실패하면 합친 것");
   assert.ok((await run(405, [], false, undefined, "Repository rule violations found\\n\\nRequired check \\u0022test\\u0022 is\\texpected.\\n"))[1][0].includes("(405 — Repository rule violations found Required check test is expected.)"), "줄바꿈·\\u 글자");
   for (const why of ["Merge already in progress", "Base branch was modified. Review and try the merge again."]) assert.deepEqual(await run(405, [], false, undefined, why), [false, []], why);
+  const pend = async (min) => { pr.updated_at = min == null ? undefined : new Date(Date.now() - min * 60_000).toISOString(); try { return (await run(405, [], false, undefined, "4 of 4 required status checks are expected."))[1].length; } finally { delete pr.updated_at; } };
+  assert.deepEqual([await pend(1), await pend(29), await pend(31), await pend(null)], [0, 0, 1, 1], "필수 검사가 아직이면 30분까지 기다림");
   assert.deepEqual(await run(403, [], false, undefined, "You have exceeded a secondary rate limit", { rateLimited: true }), [false, []], "사용량 제한");
   for (const st of [405, 502]) assert.deepEqual(await run(st, [], false, { merged: true }), [true, []], "실제로는 합쳐졌으면 거절이 아님"); assert.deepEqual(await run(405, [], false, null), [false, []], "다시 못 읽으면 적지 않음");
 });
