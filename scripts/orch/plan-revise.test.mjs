@@ -307,7 +307,7 @@ test("2.238.0 [순서] decideRevise: 감사가 수정 필요여도 그사이 취
   const live = issue(), args = (i) => ({ issue: i, comments: [review(1, "REVISE")], owner: "o", auto: true });
   assert.equal(decideRevise(args(live)).skip, false);
   const off = { ...live, body: C.composeBody(live.body, C.parsePlan(live.body).plan, { v: 1, status: "cancelled" }) };
-  const copied = { ...live, body: C.composeBody(live.body, C.parsePlan(live.body).plan, { v: 1, issue: live.number + 1, status: "cancelled" }) };
+  const copied = { ...live, number: 7, body: C.composeBody(live.body, C.parsePlan(live.body).plan, { v: 1, issue: 3, status: "cancelled" }) };
   assert.equal(decideRevise(args(copied)).skip, false, "취소된 다른 계획의 본문을 복사한 새 계획은 고침"); assert.equal(C.isCancelled(copied), false); assert.equal(C.isCancelled(off), true);
   assert.match(decideRevise(args(off)).reason, /취소된 계획/); assert.match(decideRevise(args({ ...off, labels: [{ name: "orch:go" }] })).reason, /이미 시작됨/);
 });
