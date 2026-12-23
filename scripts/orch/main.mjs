@@ -2630,7 +2630,7 @@ async function prepare() {
     git("checkout", "-B", branch, from);
     prompt = C.implementPrompt(run.plan, step, run.lane != null
       ? { passed: Object.keys(st.passed ?? {}).map(Number), concurrent: Object.keys(st.lanes ?? {}).map(Number).filter((k) => k !== step) }
-      : null);
+      : null, { prior: (st.attempt ?? 1) > 1 ? await priorFindingsFor(n, step, st.attempt, null, run.state?.startedAt) : [] });   // 2.190.0 다시 만들기: 앞 시도 지적
   } else if (st.mergeMain) {
     // 최종 PR 충돌 해결: run 브랜치에 main을 합쳐 두고(충돌 표시 남김) Claude가 푼다. 패치노트 충돌은 기존 규칙으로 먼저 정리.
     const pr = await gh().get(`/pulls/${st.pr}`);
@@ -2683,6 +2683,7 @@ async function prepare() {
     const ci = C.ciVerdict(await ro().all(`/commits/${head}/check-runs`), SELF_CHECKS);
     prompt = C.fixPrompt(run.plan, step, {
       round: st.retries, maxRetries: run.plan.max_retries, findings: inline, reviewBodies: [...reviews, ...(st.fixNote ? [st.fixNote] : [])], ciFailed: ci.failed,
+      prior: await priorFindingsFor(n, step, st.attempt ?? 1, pr, run.state?.startedAt),   // 2.190.0 앞 회차·앞 시도 지적
       ciLog: ci.failed.length ? C.ciLogFrom(await gh().all(`/issues/${pr.number}/comments`), head, OWNER) : null,   // 2.165.0
     });
     prompt = withToolGuide(prompt, run.plan, step, "fix", ci.failed);
@@ -2761,6 +2762,31 @@ async function prepare() {
   setOutput("model_args", modelArgs);
   setOutput("model", `${shown} (${pick.why})`);
   setOutput("prompt", prompt);
+}
+
+/**
+ * 2.190.0: 이 스텝의 앞 회차(지금 PR의 옛 커밋)·앞 시도(다시 만들기 전 PR들, 갈래 stepBranch(n, step, a))의 검수 지적(core.priorFindings).
+ * 지시를 만드는 데 쓰는 덤이라 읽기가 실패하면 빈 목록(지금처럼 지금 커밋 지적만으로 고친다).
+ */
+async function priorFindingsFor(n, step, attempt, currentPr = null, since = null) {
+  try {
+    const prs = [];
+    for (let a = 1; a < attempt; a++) {
+      const found = await gh().get(`/pulls?state=all&head=${encodeURIComponent(`${OWNER}:${C.stepBranch(n, step, a)}`)}&per_page=10`).catch(() => []);
+      // 이 저장소의 같은 갈래만, 그리고 이 run이 시작된 뒤 PR만 — 취소 뒤 다시 시작한 계획은 같은 갈래 이름을 다시 쓰므로 옛 계획의 PR(다른 지시)이 섞이지 않게.
+      prs.push(...(Array.isArray(found) ? found : []).filter((p) => C.priorAttemptPr(p, { ref: C.stepBranch(n, step, a), repo: REPO, since })));
+    }
+    if (currentPr) prs.push(currentPr);
+    const sources = [];
+    for (const p of prs.slice(-6)) {
+      sources.push({ prComments: await gh().all(`/pulls/${p.number}/comments`).catch(() => []), comments: await gh().all(`/issues/${p.number}/comments`).catch(() => []), head: p === currentPr ? p.head.sha : null });
+    }
+    // 지금 PR의 지금 커밋 지적은 '지금 지적' 절에 이미 들어가므로 뺀다(source.head, 다른 PR은 커밋이 달라 그대로).
+    return C.priorFindings(sources);
+  } catch (e) {
+    log(`prior findings skipped: ${e.message}`);
+    return [];
+  }
 }
 
 /** 수정 지시에 넣을 검수 지적: 이 head의 Codex 앱 인라인 지적·리뷰 본문 + 이 head의 엔진 검수(Codex 직접·Claude) FAIL 지적. */

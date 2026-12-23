@@ -1691,3 +1691,92 @@ test("2.186.0 provisionalReason·recheckPrompt: 임시 통과 이유를 스텝�
   assert.doesNotMatch(p.split("Step 2. b")[1].split("\n")[1] ?? "", /임시 통과 이유/, "이유 없는 스텝은 줄 없음");
   assert.match(C.recheckPrompt(plan, [1], "origin/main"), /임시 통과/);
 });
+
+// 2.190.0 [시간] 앞 회차·앞 시도 지적을 고치기·다시 만들기 지시에 넘김(퀀트 #634·#658 고치다 되깨짐, #660→#662·#663 같은 지적 되풀이)
+const PFH = { h1: "1".repeat(40), h2: "2".repeat(40), h3: "3".repeat(40), h9: "9".repeat(40) };
+const PF_CODEX = { login: C.CODEX_BOT.login, id: C.CODEX_BOT.id, type: "Bot" };
+const PF_ACT = { login: "github-actions[bot]", id: 41898282, type: "Bot" };
+const pfInline = (sha, path, line, body, user = PF_CODEX) => ({ user, commit_id: sha, original_commit_id: sha, path, line, body });
+const pfReview = (sha, verdict, findings, user = PF_ACT, reviewer) => ({ user, body: C.claudeReviewComment({ sha, verdict, summary: "s", findings, runUrl: "u", reviewer }) });
+
+test("2.190.0 priorFindings: 지금 head 지적은 빼고 앞 커밋 Codex 앱 지적·엔진 FAIL 지적만 모음", () => {
+  const out = C.priorFindings([{
+    head: PFH.h2,
+    prComments: [pfInline(PFH.h1, "a.mjs", 3, "빈 값 처리 없음"), pfInline(PFH.h2, "a.mjs", 9, "지금 지적")],
+    comments: [pfReview(PFH.h1, "FAIL", [{ path: "b.mjs", line: 1, body: "순서 반대면 깨짐" }]), pfReview(PFH.h2, "FAIL", [{ path: "b.mjs", line: 2, body: "지금 FAIL" }])],
+  }]);
+  assert.deepEqual(out.map((x) => x.body), ["빈 값 처리 없음", "순서 반대면 깨짐"]);
+  assert.equal(out[0].who, "Codex 앱");
+  assert.equal(out[1].who, "Claude 검수");
+});
+
+test("2.190.0 [없음] priorFindings: 출처가 없거나 비면 빈 목록, PASS 판정은 지적 아님", () => {
+  assert.deepEqual(C.priorFindings(undefined), []);
+  assert.deepEqual(C.priorFindings([]), []);
+  assert.deepEqual(C.priorFindings([{}]), []);
+  assert.deepEqual(C.priorFindings([{ comments: [pfReview(PFH.h1, "PASS", [])] }]), []);
+  assert.equal(C.priorFindingsBlock([]), "");
+  assert.equal(C.priorFindingsBlock(undefined), "");
+});
+
+test("2.190.0 [경로] priorFindings: 믿을 수 없는 작성자(사람·가짜 봇)의 지적은 넣지 않음", () => {
+  const human = { login: "someone", id: 5, type: "User" };
+  const fakeBot = { login: "github-actions[bot]", id: 1, type: "Bot" };
+  const out = C.priorFindings([{ prComments: [pfInline(PFH.h1, "a.mjs", 1, "가짜 지적", human)], comments: [pfReview(PFH.h1, "FAIL", [{ path: "x", line: 1, body: "가짜 FAIL" }], fakeBot)] }]);
+  assert.deepEqual(out, []);
+});
+
+test("2.190.0 [겹침] priorFindings: 같은 파일·줄·글은 한 번만(앞 시도 PR과 지금 PR에 같은 지적)", () => {
+  const a = { prComments: [pfInline(PFH.h1, "a.mjs", 3, "빈 값 처리 없음")] };
+  const b = { prComments: [pfInline(PFH.h9, "a.mjs", 3, "빈 값 처리 없음"), pfInline(PFH.h9, "a.mjs", 4, "빈 값 처리 없음")] };
+  assert.equal(C.priorFindings([a, b]).length, 2);
+});
+
+test("2.190.0 [경계] priorFindings: 아주 많아도 PRIOR_MAX개까지, 긴 글은 300자로 자름", () => {
+  const many = Array.from({ length: C.PRIOR_MAX + 5 }, (_, i) => pfInline(PFH.h1, "a.mjs", i + 1, `지적 ${i}`));
+  assert.equal(C.priorFindings([{ prComments: many }]).length, C.PRIOR_MAX);
+  const exact = Array.from({ length: C.PRIOR_MAX }, (_, i) => pfInline(PFH.h1, "a.mjs", i + 1, `지적 ${i}`));
+  assert.equal(C.priorFindings([{ prComments: exact }]).length, C.PRIOR_MAX);
+  const long = C.priorFindings([{ prComments: [pfInline(PFH.h1, "a.mjs", 1, "가".repeat(1000))] }]);
+  assert.equal(long[0].body.length, 300);
+  assert.deepEqual(C.priorFindings([{ prComments: [pfInline(PFH.h1, "a.mjs", 1, "   ")] }]), [], "빈 글은 넣지 않음");
+});
+
+test("2.190.0 [순서] priorFindings: 출처 순서대로(앞 시도 먼저), 같은 지적은 먼저 본 쪽 표기", () => {
+  const old = { prComments: [pfInline(PFH.h1, "a.mjs", 1, "첫 지적")] };
+  const cur = { head: PFH.h3, comments: [pfReview(PFH.h2, "FAIL", [{ path: "a.mjs", line: 1, body: "첫 지적" }, { path: "c.mjs", line: 2, body: "둘째" }], PF_ACT, "codex")] };
+  const out = C.priorFindings([old, cur]);
+  assert.deepEqual(out.map((x) => [x.body, x.who]), [["첫 지적", "Codex 앱"], ["둘째", "Codex 검수"]]);
+});
+
+test("2.190.0 fixPrompt·implementPrompt: 앞 지적 절이 들어가고, 없으면 지시가 그대로", () => {
+  const plan = { goal: "g", max_retries: 3, steps: [{ id: 1, title: "t", task: "d", done_when: ["x"], stop_if: [] }] };
+  const prior = [{ path: "a.mjs", line: 3, body: "빈 값 처리 없음", who: "Codex 앱" }];
+  const fx = C.fixPrompt(plan, 1, { round: 2, maxRetries: 3, findings: [], reviewBodies: [], ciFailed: [], prior });
+  assert.ok(fx.includes("## 앞 회차 지적(앞 커밋에서 받은 것"));
+  assert.ok(fx.includes("어긋나는 지적") && fx.includes("지시가 우선한다"), "지시가 우선한다는 줄");
+  assert.ok(fx.includes("`a.mjs:3` — 빈 값 처리 없음 (Codex 앱)"));
+  const im = C.implementPrompt(plan, 1, null, { prior });
+  assert.ok(im.includes("## 앞 시도에서 받은 검수 지적"));
+  assert.equal(C.fixPrompt(plan, 1, { round: 1, maxRetries: 3, findings: [], reviewBodies: [], ciFailed: [] }).includes("## 앞 회차 지적("), false);
+  assert.equal(C.implementPrompt(plan, 1).includes("## 앞 시도에서"), false);
+});
+
+test("2.190.0 [경계] priorAttemptPr: 딱 시작 시각·이미 지난(시작 전) PR·모르는 시각·아주 큰·작은 시각 값", () => {
+  const since = "2026-12-23T01:00:00Z";
+  const pr = (created_at, ref = "orch/run-5-step-1", full_name = "o/r") => ({ created_at, head: { ref, repo: { full_name } } });
+  const ok = (p, o = {}) => C.priorAttemptPr(p, { ref: "orch/run-5-step-1", repo: "o/r", since, ...o });
+  assert.equal(ok(pr(since)), true, "딱 시작 시각에 만든 PR은 이 run 것");
+  assert.equal(ok(pr("2026-12-23T00:59:59Z")), false, "1초 전(시작 전, 옛 계획) PR은 뺌");
+  assert.equal(ok(pr("2026-12-20T00:00:00Z")), false, "오래전 PR은 뺌");
+  assert.equal(ok(pr("2026-12-23T02:00:00Z")), true);
+  assert.equal(ok(pr("not-a-date")), true, "PR 만든 시각을 모르면 빼지 않음");
+  assert.equal(ok(pr(since), { since: null }), true, "시작 시각을 모르면 빼지 않음");
+  assert.equal(ok(pr(new Date(8.64e15).toISOString())), true, "아주 큰 시각");
+  assert.equal(ok(pr(new Date(-8.64e15).toISOString())), false, "아주 작은 시각(시작 전)");
+  assert.equal(ok(pr(since), { since: new Date(8.64e15).toISOString() }), false, "시작 시각이 아주 크면 그 전 PR");
+  assert.equal(ok(pr(since, "orch/run-5-step-1-a2")), false, "다른 갈래");
+  assert.equal(ok(pr(since, undefined, "evil/r")), false, "다른 저장소(포크)");
+  assert.equal(ok({ created_at: since, head: { ref: "orch/run-5-step-1" } }), true, "저장소를 모르면 갈래만 봄");
+  assert.equal(C.priorAttemptPr(null, { ref: "x" }), false);
+});

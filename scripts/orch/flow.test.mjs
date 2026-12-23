@@ -183,6 +183,7 @@ function fakeGitHub() {
         commits: db.refs[head] ? [{ commit: { message: "Run #1 step 1: implement\n\n## 변경 요약\n- 복구된 요약" } }] : [] });
     }
     if (p === "/pulls" && method === "GET") {
+      if (db.failPullsList && u.searchParams.get("head")) return json(500, { message: "boom" });   // 2.190.0 앞 시도 PR 읽기 실패
       const head = (u.searchParams.get("head") ?? "").split(":")[1];
       // 2.100.5: head 없이 부르면 열린 PR 전부(취소 때 run 갈래 PR을 모두 닫으려고)
       const st = u.searchParams.get("state") ?? "open";   // 2.141.0: G11은 state=all로 합쳐진 PR도 봄
@@ -4234,7 +4235,7 @@ test("경로 점검(12-13) J2: Claude 한도가 풀리면 순찰(R5)이 보류�
 });
 
 // 모델 스위치가 claude-work prepare(main.mjs prepare)의 실제 모델 고르기에 닿는지 — 임시 git 저장소에서 prepare를 돌린다.
-async function prepareModel(planBody, switches, { before = null } = {}) {
+async function prepareModel(planBody, switches, { before = null, mode = "implement" } = {}) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "orch-prep-"));
   const g = (cwd, ...a) => execFileSync("git", ["-c", "user.name=t", "-c", "user.email=t@t", ...a], { cwd, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] });
   g(dir, "init", "-q", "--bare", "origin.git");
@@ -4256,7 +4257,7 @@ async function prepareModel(planBody, switches, { before = null } = {}) {
     const file = path.join(dir, "out");
     const cwd = process.cwd();
     const saved = { ...process.env };
-    Object.assign(process.env, { ISSUE: String(n), MODE: "implement", STEP: "1", ORCH_RUN_CATCHUP: "off", GITHUB_OUTPUT: file, RUNNER_TEMP: dir, ORCH_READ_RETRIES: "1", IMPL: "" });
+    Object.assign(process.env, { ISSUE: String(n), MODE: mode, STEP: "1", ORCH_RUN_CATCHUP: "off", GITHUB_OUTPUT: file, RUNNER_TEMP: dir, ORCH_READ_RETRIES: "1", IMPL: "" });
     process.chdir(work);
     try { await commands.prepare(); } finally {
       process.chdir(cwd);
@@ -6614,4 +6615,66 @@ test("2.189.0 [버그] 취소 뒤 다시 시작하면 화면 확인 부탁 기�
   } finally {
     db.screensRun = false; db.impactMap = null; db.shotIndex = null;
   }
+});
+
+// 2.190.0 [시간] 고치기·다시 만들기 지시에 앞 회차·앞 시도 지적(퀀트 12-22: 고치다 되깨짐 2번 #634·#658, 같은 지적 되풀이 2번 #660→#662·#663)
+test("2.190.0 [되풀이] prepare: 다시 만들기(2번째 시도) 구현 지시에 앞 시도 PR의 검수 지적이 들어감", async () => {
+  const out = await prepareModel(plan(1), {}, { before: ({ n }) => {
+    setState(n, { attempt: 2 });
+    const old = db.newIssue("old", OWNER, { pull_request: {}, title: "old", head: { ref: C.stepBranch(n, 1, 1), sha: H("a1") }, base: { ref: C.runBranch(n) } });
+    old.state = "closed";
+    db.prComments = { ...(db.prComments ?? {}), [old.number]: [{ user: CODEX, commit_id: H("a1"), original_commit_id: H("a1"), path: "src/x.mjs", line: 7, body: "빈 목록이면 0으로 나눔" }] };
+    db.addComment(old.number, C.claudeReviewComment({ sha: H("a1"), verdict: "FAIL", summary: "s", findings: [{ path: "src/y.mjs", line: 2, body: "순서가 바뀌면 덮어씀" }], runUrl: "u" }), ACTIONS);
+  } });
+  assert.equal(out.branch, C.stepBranch(Number(out.branch.match(/run-(\d+)/)[1]), 1, 2));
+  assert.ok(out.prompt.includes("## 앞 시도에서 받은 검수 지적"), "앞 시도 절");
+  assert.ok(out.prompt.includes("빈 목록이면 0으로 나눔 (Codex 앱)"));
+  assert.ok(out.prompt.includes("순서가 바뀌면 덮어씀 (Claude 검수)"));
+});
+
+test("2.190.0 [없음] prepare: 첫 시도 구현 지시에는 앞 지적 절이 없음(앞 PR이 없으니 읽지도 않음)", async () => {
+  const out = await prepareModel(plan(1), {});
+  assert.ok(!out.prompt.includes("앞 시도에서 받은 검수 지적"));
+  assert.ok(!out.prompt.includes("앞 회차 지적"));
+});
+
+test("2.190.0 [실패] prepare: 앞 시도 PR 읽기가 실패해도 다시 만들기 지시는 그대로 만들어짐(앞 지적 절만 빠짐)", async () => {
+  const out = await prepareModel(plan(1), {}, { before: ({ n }) => {
+    setState(n, { attempt: 2 });
+    db.failPullsList = true;
+  } });
+  db.failPullsList = false;
+  assert.equal(out.skip, "false");
+  assert.ok(out.prompt.includes("아래 스텝 하나를 구현한다"));
+  assert.ok(!out.prompt.includes("앞 시도에서 받은 검수 지적"));
+});
+
+test("2.190.0 [되풀이] prepare: 고치기 지시에 같은 PR 옛 커밋 지적이 '앞 회차 지적'으로, 지금 커밋 지적은 '지금 지적'에만", async () => {
+  const out = await prepareModel(plan(1), {}, { mode: "fix", before: ({ n, g, work }) => {
+    g(work, "push", "-q", "origin", `HEAD:refs/heads/${C.stepBranch(n, 1)}`);
+    const head = g(work, "rev-parse", "HEAD").trim();
+    const pr = db.newIssue("pr", OWNER, { pull_request: {}, title: "s1", head: { ref: C.stepBranch(n, 1), sha: head }, base: { ref: C.runBranch(n) } });
+    setState(n, { status: "fixing", pr: pr.number, retries: 2 });
+    db.prComments = { ...(db.prComments ?? {}), [pr.number]: [
+      { user: CODEX, commit_id: H("b1"), original_commit_id: H("b1"), path: "src/x.mjs", line: 3, body: "옛 커밋 지적" },
+      { user: CODEX, commit_id: head, original_commit_id: head, path: "src/x.mjs", line: 9, body: "지금 커밋 지적" },
+    ] };
+  } });
+  assert.equal(out.skip, "false");
+  const prior = out.prompt.split("## 앞 회차 지적")[1] ?? "";
+  assert.ok(prior.includes("옛 커밋 지적"), "옛 커밋 지적은 앞 회차 절");
+  assert.ok(!prior.split("\n\n")[0].includes("지금 커밋 지적"), "지금 커밋 지적은 앞 회차 절에 없음");
+  assert.ok(out.prompt.includes("지금 커밋 지적"), "지금 커밋 지적은 지금 지적 절");
+});
+
+test("2.190.0 [경로] prepare: 취소 뒤 다시 시작한 계획은 같은 갈래 이름의 옛 계획 PR(시작 전에 만든 것) 지적을 넣지 않음", async () => {
+  const out = await prepareModel(plan(1), {}, { before: ({ n }) => {
+    setState(n, { attempt: 2 });
+    const old = db.newIssue("old", OWNER, { pull_request: {}, title: "old", head: { ref: C.stepBranch(n, 1, 1), sha: H("e1") }, base: { ref: C.runBranch(n) } });
+    old.state = "closed";
+    old.created_at = new Date(Date.parse(state(n).startedAt) - 3600_000).toISOString();   // 앞 계획 때 만든 PR
+    db.prComments = { ...(db.prComments ?? {}), [old.number]: [{ user: CODEX, commit_id: H("e1"), original_commit_id: H("e1"), path: "src/x.mjs", line: 1, body: "옛 계획의 지적" }] };
+  } });
+  assert.ok(!out.prompt.includes("옛 계획의 지적"));
+  assert.ok(!out.prompt.includes("앞 시도에서 받은 검수 지적"));
 });
