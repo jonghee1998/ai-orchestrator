@@ -293,3 +293,22 @@ test("2.233.0 [빈 값] 주소 모양에는 아는 낱말만: 저장소·이름�
   ]) assert.equal(apiKind("GET", url), want);
   assert.equal(apiKind("이상함", R), "? /");
 });
+
+test("2.235.0 client.quota: 마지막으로 알려 준 core 남은 몫, graphql·머리글 없는 응답은 앞 값을 지우지 않음(값→null), 404·304도 읽음", async () => {
+  const h = (left, res = "core") => ({ "x-ratelimit-limit": "5000", "x-ratelimit-remaining": String(left), "x-ratelimit-resource": res });
+  const gh = client("t", "o/r", { counter: apiCounter(), sleepFn: async () => {} });
+  assert.equal(gh.quota, null);
+  fakeFetch([{ status: 200, text: "{}", headers: h(90) }, { status: 200, text: '{"data":{}}', headers: h(4999, "graphql") }, { status: 200, text: "{}" }, { status: 200, text: "{}", headers: h("many") }, { status: 404, headers: h(0) }]);
+  const seen = [];
+  for (const f of [() => gh.get("/a"), () => gh.graphql("q", {}), () => gh.get("/b"), () => gh.get("/c"), () => gh.get("/d", { allow404: true })]) { await f(); seen.push(gh.quota); }
+  assert.deepEqual(seen, [90, 90, 90, 90, 0]);
+});
+
+test("2.235.0 [경로]·[경계] 많이 부른 주소는 여섯 번째부터 적히고, client가 부른 주소를 넘긴다(#966 검수)", async () => {
+  for (const [n, want] of [[5, false], [6, true]]) {
+    const counter = apiCounter(), gh = client("t", "o/r", { counter, sleepFn: async () => {} });
+    fakeFetch(Array.from({ length: n }, () => ({ status: 200, text: "{}" })));
+    for (let i = 0; i < n; i++) await gh.get("/issues/7");
+    assert.equal(/많이 부른 것: GET \/issues\/N 6번$/.test(counter.line()), want, String(n));
+  }
+});
