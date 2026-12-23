@@ -1468,7 +1468,7 @@ export function testsRule(prompt, { fullInCi = false } = {}) {
  */
 export const IMPL_PERMISSION_MODE = "acceptEdits";
 export const IMPL_BASH_DENIED = ["rm", "rmdir", "mv", "cp"];
-export const IMPL_SHELL_ONE = `- 셸 명령은 허용 목록(${IMPL_BASH_ALLOWED_TEXT})으로만 실행된다. \`&&\`·\`;\`·파이프(\`|\`)로 이으면 조각 하나라도 목록 밖(\`cp\`·\`rm\`·\`mv\`·\`find\`·\`git checkout\` 등)이면 앞 명령이 허용돼도 통째로 거부된다. 되도록 저장소 맨 위에서 경로를 붙여 실행하고(\`npm --prefix web test\`, \`node web/x.js\`), 파일 보기는 Read, 찾기는 Grep·Glob, 복사는 Read 뒤 Write 도구를 쓴다. 파일 만들기·고치기는 Write·Edit 도구가 기본이다. 셸에서 \`>\`·\`>>\`(예: \`printf '...' > 파일\`)로 내보내는 것은 작업 폴더(저장소) 안 경로일 때만 된다 — \`/tmp\`·\`~\`·\`../\` 같은 작업 폴더 밖 경로는 거부된다. 여러 줄 묶음(heredoc, \`cat <<EOF > 파일\`)으로 내보내기는 쓸 곳을 미리 확인할 수 없어 작업 폴더 안이어도 거부되니, 여러 줄 내용은 Write 도구로 쓴다. 여러 줄 코드를 실행기에 바로 넘기는 것(\`python3 - <<EOF\`, \`node <<EOF\`, 줄바꿈이 든 \`python3 -c "…"\`)도 줄마다 따로 검사돼 거부된다 — 한 줄짜리 \`python3 -c\`·\`node -e\`로 줄이거나, 확인하고 싶은 것을 테스트로 쓰고 테스트 명령으로 돌린다(2.180.0: 지난 24시간 퀀트 계획 7개 중 6개에서 이런 거부가 스텝마다 1~3번). 지우기·옮기기·복사(\`rm\`·\`rmdir\`·\`mv\`·\`cp\`)는 작업 폴더 안이어도 거부된다. 출력이 길면 자르지 말고 그대로 읽는다.`;
+export const IMPL_SHELL_ONE = `- 셸 명령은 허용 목록(${IMPL_BASH_ALLOWED_TEXT})으로만 실행된다. \`&&\`·\`;\`·파이프(\`|\`)로 이으면 조각 하나라도 목록 밖(\`cp\`·\`rm\`·\`mv\`·\`find\`·\`git checkout\` 등)이면 앞 명령이 허용돼도 통째로 거부된다. 되도록 저장소 맨 위에서 경로를 붙여 실행하고(\`npm --prefix web test\`, \`node web/x.js\`), 파일 보기는 Read, 찾기는 Grep·Glob, 복사는 Read 뒤 Write 도구를 쓴다. 파일 만들기·고치기는 Write·Edit 도구가 기본이다. 셸에서 \`>\`·\`>>\`(예: \`printf '...' > 파일\`)로 내보내는 것은 작업 폴더(저장소) 안 경로일 때만 된다 — \`/tmp\`·\`~\`·\`../\` 같은 작업 폴더 밖 경로는 거부된다. 여러 줄 묶음(heredoc, \`cat <<EOF > 파일\`)으로 내보내기는 쓸 곳을 미리 확인할 수 없어 작업 폴더 안이어도 거부되니, 여러 줄 내용은 Write 도구로 쓴다. 여러 줄 코드를 실행기에 바로 넘기는 것(\`python3 - <<EOF\`, \`node <<EOF\`, 줄바꿈이 든 \`python3 -c "…"\`)도 줄마다 따로 검사돼 거부된다 — 한 줄짜리 \`python3 -c\`·\`node -e\`로 줄이거나, 확인하고 싶은 것을 테스트로 쓰고 테스트 명령으로 돌린다. 환경변수를 앞에 붙인 명령(\`FOO=1 npm …\`)이나 \`env\`·\`bash -c\`도 거부되니, 필요하면 \`package.json\` scripts에 넣고 \`npm run <이름>\`으로 실행한다. 지우기·옮기기·복사(\`rm\`·\`rmdir\`·\`mv\`·\`cp\`)는 작업 폴더 안이어도 거부된다. 출력이 길면 자르지 말고 그대로 읽는다.`;
 
 /**
  * 2.79.0: 한 회차에 반례 하나씩. ai-teaching #287 Step 1은 수정 3회 x 2번(#288·#290) 모두 검수가 같은 종류(문서 파싱의 코드 블록 예시)의
@@ -1633,7 +1633,6 @@ const RULES = (step) => [
   "- `.github/`와 `scripts/orch/`는 수정하지 않는다. `.claude/` 아래 파일(스킬·설정)은 읽기만 된다 — 쓰기는 실행 환경이 막으니, 지시가 그 파일을 고치라고 하면 다른 일을 먼저 끝내고 그 부분만 `.orch/BLOCKED.md`에 적는다(2.75.0).",
   "- git push, 브랜치 생성, PR 생성은 하지 않는다. 커밋·푸시·PR은 오케스트레이터가 한다.",
   "- 파일을 지워야 하면 `git rm <경로>`를 쓴다 (`rm`은 허용되지 않음).",
-  "- 셸 명령은 `npm`·`npx`·`node`·`python3`·`ls`·`cat`·`mkdir`·`git status/diff/log/add/rm/commit`으로 시작해야 허용된다. 환경변수를 앞에 붙인 명령(`FOO=1 npm …`)이나 `env`·`bash -c`는 거부되므로, 필요하면 `package.json` scripts에 넣고 `npm run <이름>`으로 실행한다.",
   IMPL_SHELL_ONE,
   IMPL_SELF_REVIEW,
   IMPL_TOOL_RULE,

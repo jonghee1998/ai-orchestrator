@@ -405,6 +405,12 @@ function planAct({ reviews, hash, next, roundsLeft }) {
  */
 export const PM_REVISE_MARK = "<!-- orch:pm-auto -->";
 export function reviseNoted(comments, owner, round) {
-  if (!owner || !Number.isInteger(round)) return false;
-  return (comments ?? []).some((c) => c?.user?.login === owner && String(c.body ?? "").split("\n")[0].trim() === `${PM_REVISE_MARK} round:${round}`);
+  return reviseNote(comments, owner, round) != null;
+}
+/** 2.200.0: 그 라운드 지적을 어떻게 반영했는지 적은 소유자 댓글 본문(표식·제목·끝 안내 뺌). 없으면 null. 여러 개면 마지막. */
+export function reviseNote(comments, owner, round) {
+  if (!owner || !Number.isInteger(round)) return null;
+  const c = (comments ?? []).findLast((x) => x?.user?.login === owner && String(x.body ?? "").split("\n")[0].trim() === `${PM_REVISE_MARK} round:${round}`);
+  if (!c) return null;
+  return String(c.body).split("\n").slice(1).filter((l) => !/^### 🤖 PM 자동 반영|^_.*_$/.test(l.trim())).join("\n").trim();
 }
