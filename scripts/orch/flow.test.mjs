@@ -47,6 +47,7 @@ function fakeGitHub() {
     const page = Number(u.searchParams.get("page") ?? 1);
     const paged = (arr) => json(200, page > 1 ? [] : arr);
     let m;
+    if (method === "POST" && /^\/repos\/jonghee1998\/ai-orchestrator\/dispatches$/.test(u.pathname)) { (db.hubTells ??= []).push(body); return json(204); }   // 2.198.0 허브 건강검진 부르기
 
     // 2.23.2 토큰 점검: db.tokenDeny = 권한 이름 Set(이 토큰이 못 쓰는 것). 틀린 본문은 권한이 있으면 422.
     const denied = (perm) => db.tokenDeny?.has(perm) && method !== "GET";
@@ -6896,4 +6897,133 @@ test("2.191.2 [빈 값] 순찰이 선행 계획(after)이 끝난 대기 계획�
   const msg = db.comments[b.number].find((c) => /선행 계획 .*끝나 시작/.test(c.body))?.body ?? "";
   assert.match(msg, new RegExp(`선행 계획 #${a.number}이 끝나 시작`));
   assert.ok(!/#null/.test(msg));
+});
+
+test("2.198.0 [시간] 화면 사진 확인만 기다리는 계획은 동시 실행 상한에서 빠짐 — 다른 계획이 기다리지 않고 시작, 경로가 겹치면 그대로 기다림", async () => {
+  // 재발 방지: 퀀트 계획 10개가 마지막에 사진 확인(orch:screen-ok)을 중간 19분·길게는 223분 기다리는 동안 상한 2자리 중 하나를 잡아 다음 계획이 줄 섰다.
+  const set = (k, patch) => { db.issues[k].body = db.issues[k].body.replace(C.stateMarker(state(k)), C.stateMarker({ ...state(k), ...patch })); };
+  await withSwitches({ ORCH_AUTO: "on" }, async () => {
+    closeOthers();
+    const a = db.newIssue(pathPlan([["app/a.tsx"]]));
+    await goIssue(a);
+    const b = db.newIssue(pathPlan([["src/b"]]));
+    await goIssue(b);
+    assert.equal(state(b.number)?.status, "implementing");
+    // a가 마지막 단계에서 사진 확인만 기다림 → 셋째(c)는 상한(2)에 걸리지 않고 같이 시작
+    set(a.number, { status: "finalizing", screenAskFp: "fp1", screenAskAt: new Date().toISOString() });
+    const c = db.newIssue(pathPlan([["src/c"]]));
+    await goIssue(c);
+    assert.equal(state(c.number)?.status, "implementing", "사진 확인 대기 계획은 자리를 차지하지 않음");
+    // 그래도 진짜 도는 계획이 상한만큼이면 기다림(b·c 둘이 돎 + 사진 대기 a)
+    const d = db.newIssue(pathPlan([["src/d"]]));
+    await goIssue(d);
+    assert.equal(state(d.number), null, "도는 계획 둘(b·c)로 상한이 참");
+    assert.deepEqual(labels(d.number), ["orch:wait"]);
+  });
+  await withSwitches({ ORCH_AUTO: "on" }, async () => {
+    closeOthers();
+    const a = db.newIssue(pathPlan([["app/a.tsx"]]));
+    await goIssue(a);
+    set(a.number, { status: "finalizing", screenAskFp: "fp1", screenAskAt: new Date().toISOString() });
+    // 사진 대기 계획과 경로가 겹치면 상한과 상관없이 기다림
+    const e = db.newIssue(pathPlan([["app"]]));
+    await goIssue(e);
+    assert.equal(state(e.number), null, "경로가 겹치면 사진 대기 중이어도 기다림");
+    // 사진 확인 부탁이 없는 마지막 단계(최종 검사 중)는 예전처럼 자리를 차지
+    set(a.number, { status: "finalizing", screenAskFp: null });
+    const f = db.newIssue(pathPlan([["src/f"]]));
+    await goIssue(f);
+    assert.equal(state(f.number)?.status, "implementing");
+    const g = db.newIssue(pathPlan([["src/g"]]));
+    await goIssue(g);
+    assert.equal(state(g.number), null, "부탁 없는 마지막 단계는 그대로 셈");
+  });
+  assert.equal(C.waitingScreenOnly({ status: "finalizing", screenAskFp: "x" }), true);
+  assert.equal(C.waitingScreenOnly({ status: "fixing", screenAskFp: "x" }), false);
+  assert.equal(C.waitingScreenOnly({ status: "finalizing" }), false);
+  assert.equal(C.waitingScreenOnly(null), false);
+});
+
+test("2.198.0 [시간] 최종 PR이 사진 확인을 부탁하는 순간 상한에 막혀 기다리던 계획이 바로 시작(다음 순찰을 기다리지 않음)", async () => {
+  // 재발 방지(검수): 자리를 비워도 기다리던 계획은 다음 순찰(최대 20분)에야 시작해 효과 대부분이 사라질 뻔했다.
+  await withSwitches({ ORCH_AUTO: "on" }, async () => {
+    closeOthers();
+    db.screensRun = true;
+    db.impactMap = { uiPaths: ["src/**"] };
+    db.finalSha = null; db.compareCommits = null; db.hubTells = [];
+    const a = db.newIssue(pathPlan([["src/text.mjs"]]));
+    await goIssue(a);
+    const b = db.newIssue(pathPlan([["lib/b"]]));
+    await goIssue(b);
+    const c = db.newIssue(pathPlan([["lib/c"]]));
+    await goIssue(c);
+    assert.equal(state(c.number), null, "상한(2)에 걸려 기다림");
+    const n = a.number;
+    const s = "e".repeat(40);
+    db.refs[C.stepBranch(n, 1)] = s;
+    await publish(n, "implement", 1);
+    ciPass(s);
+    await codexSays(state(n).pr, s, "completed", false);
+    const final = db.issues[state(n).finalPr];
+    (db.prFiles ??= {})[final.number] = [{ filename: "src/text.mjs", sha: "blob-a", status: "modified" }];
+    db.commitInfo = { ...(db.commitInfo ?? {}), [final.head.sha]: { commit: { committer: { date: "2026-12-22T10:00:00Z" } } } };
+    (db.shotIndex ??= {})[`pr-${final.number}/${final.head.sha.slice(0, 7)}`] = { files: [{ name: "a-390.png" }], skipped: [] };
+    ciPass(final.head.sha);
+    await ciDone(final.number);
+    assert.ok(state(n).screenAskFp, "사진 확인 부탁");
+    assert.equal(C.waitingScreenOnly(state(n)), true);
+    assert.equal(state(c.number)?.status, "implementing", "부탁 직후 기다리던 계획이 시작");
+    assert.equal((db.hubTells ?? []).filter((t) => t.event_type === "orch-health").length, 1, "사진 확인 부탁 때 허브 건강검진을 한 번 부름(주인에게 바로 알림)");
+    assert.ok(!labels(c.number).includes("orch:wait"));
+  });
+});
+
+test("2.198.0 [버그] 기다리던 계획이 끝났는데 다른 계획과 겹쳐 계속 기다리면 대기 안내에 실제로 막는 계획을 다시 적음(퀀트 #714)", async () => {
+  // 재발 방지: 12-23 퀀트 #714 안내가 '#710이 끝나면 시작' 그대로였는데 #710이 끝난 뒤 실제로는 경로가 겹치는 #693을 기다렸다.
+  await withSwitches({ ORCH_AUTO: "on" }, async () => {
+    closeOthers();
+    const a = db.newIssue(pathPlan([["src/a"]]));
+    await goIssue(a);
+    const c = db.newIssue(pathPlan([["src/a/x.mjs"], ["src/b/y.mjs"]]));   // a와 겹쳐 기다림(b는 아직 없음)
+    await goIssue(c);
+    const waits = () => db.comments[c.number].filter((x) => /⏸ 자동 모드:/.test(x.body));
+    assert.equal(waits().length, 1);
+    assert.match(waits()[0].body, new RegExp(`#${a.number}(?!\\d)`));
+    const b = db.newIssue(pathPlan([["src/b"]]));                          // a와 안 겹쳐 같이 시작, c와는 겹침
+    await goIssue(b);
+    assert.equal(state(b.number)?.status, "implementing");
+    await fire("issues", { action: "labeled", label: { name: "orch:cancel" }, sender: { login: "o" }, issue: db.issues[a.number] });
+    assert.equal(state(c.number), null, "b와 겹쳐 계속 기다림");
+    assert.equal(waits().length, 2, "막는 계획이 바뀌어 안내를 한 번 더");
+    assert.match(waits()[1].body, new RegExp(`#${a.number}은 끝났지만 진행 중인 계획 #${b.number}과 바꾸는 경로가 겹쳐`));
+    assert.doesNotMatch(waits()[1].body, /#null|undefined/);
+  });
+  // 순수 판단: 끝난 계획을 적은 안내가 아니면·막는 계획이 이미 적혀 있으면 다시 쓰지 않음
+  const W = (t) => ({ body: `<!-- orch:log -->\n${t}` });
+  assert.equal(C.needsStillWaitingNote([W("⏸ 자동 모드: 진행 중인 계획 #710이 끝나면 시작합니다")], 710, [693]), true);
+  assert.equal(C.needsStillWaitingNote([W("⏸ 자동 모드: 진행 중인 계획 #710, #693이 끝나면 시작합니다")], 710, [693]), false, "이미 적힘");
+  assert.equal(C.needsStillWaitingNote([W("⏸ 자동 모드: 진행 중인 계획 #7100이 끝나면 시작합니다")], 710, [693]), false, "번호 앞부분만 같으면 아님");
+  assert.equal(C.needsStillWaitingNote([W("▶️ 시작합니다")], 710, [693]), false, "대기 안내 없음");
+  assert.equal(C.needsStillWaitingNote([], 710, [693]), false);
+  assert.equal(C.needsStillWaitingNote(null, 710, [693]), false);
+});
+
+test("2.198.0 [버그] 대기 안내에는 진행 중인 계획 중 실제로 막는 계획만(겹치는 계획, 없으면 상한을 채운 계획)", async () => {
+  await withSwitches({ ORCH_AUTO: "on" }, async () => {
+    closeOthers();
+    const a = db.newIssue(pathPlan([["src/a"]]));
+    await goIssue(a);
+    const b = db.newIssue(pathPlan([["src/b"]]));
+    await goIssue(b);
+    const last = (n) => db.comments[n].filter((x) => /⏸ 자동 모드:/.test(x.body)).at(-1)?.body ?? "";
+    const c = db.newIssue(pathPlan([["src/b/c.mjs"]]));       // b와만 겹침
+    await goIssue(c);
+    assert.match(last(c.number), new RegExp(`#${b.number}(?!\\d)`));
+    assert.doesNotMatch(last(c.number), new RegExp(`#${a.number}(?!\\d)`), "겹치지 않는 a는 안 적음");
+    const d = db.newIssue(pathPlan([["src/d"]]));             // 아무와도 안 겹치지만 상한(2)이 참
+    await goIssue(d);
+    assert.match(last(d.number), new RegExp(`#${a.number}(?!\\d).*#${b.number}(?!\\d)`), "상한이면 도는 계획 둘을 적음");
+  });
+  assert.match(C.stillWaitingText(1, [2], "시작", 2, "cap"), /#2이 동시 상한\(2\)을 채우고 있어/);
+  assert.match(C.stillWaitingText(1, [2, 3], "시작", 2), /#2, #3과 바꾸는 경로가 겹쳐 .*그 계획들이 끝나면 시작/);
 });

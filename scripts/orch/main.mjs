@@ -959,11 +959,15 @@ async function activeRuns(exclude) {
 async function blockingRuns(plan, exclude, started = []) {
   const busy = [...new Set([...(await activeRuns(exclude)), ...started.filter((x) => x !== exclude)])];
   if (!busy.length) return { block: [], alongside: [] };
-  if (busy.length + 1 > C.parallelCap(env)) return { block: busy, alongside: [] };
-  for (const b of busy) {
-    const other = await loadRun(b).catch(() => null);
-    if (!other?.plan || !C.plansDisjoint(plan, other.plan)) return { block: busy, alongside: [] };
-  }
+  const others = [];
+  for (const b of busy) others.push({ n: b, run: await loadRun(b).catch(() => null) });
+  // 2.198.0 [시간]: 화면 사진 확인(orch:screen-ok)만 기다리는 run은 AI를 쓰지 않으니 동시 실행 상한에서 뺀다(경로 겹침은 그대로 본다).
+  // 퀀트 계획 10개가 마지막에 사진 확인을 중간 19분·길게는 223분 기다리는 동안 상한 2자리 중 하나를 잡고 있어 다음 계획이 줄 섰다.
+  const counted = others.filter((o) => !C.waitingScreenOnly(o.run?.state)).map((o) => o.n);
+  // 2.198.0 [버그]: 막는 계획만 적는다(전에는 진행 중인 계획 모두) — 경로가 겹치는 계획(못 읽으면 겹친다고 봄)이 먼저, 없으면 상한을 채운 계획.
+  const overlap = others.filter((o) => !o.run?.plan || !C.plansDisjoint(plan, o.run.plan)).map((o) => o.n);
+  if (overlap.length) return { block: overlap, alongside: [], why: "overlap" };
+  if (counted.length + 1 > C.parallelCap(env)) return { block: counted, alongside: [], why: "cap" };
   return { block: [], alongside: busy };
 }
 
@@ -2020,6 +2024,10 @@ async function askScreen(run, pr, photosSha = null, photosPr = null) {
   for (const n of [run.n, pr.number]) await gh().post(`/issues/${n}/labels`, { labels: [SCREEN_REVIEW] }).catch((e) => log(`label ${SCREEN_REVIEW} on #${n} failed: ${e.message}`));
   await comment(run.n, screenAskText({ sha: pr.head.sha, files: ui.length ? ui : files, where: `이 계획 Issue(#${run.n})`, repo: REPO, photosSha, pr: pr.number, photosPr, photos, again: PLAN_SCREEN_AGAIN }));
   if (fp) await save(run, { screenAskFp: fp, screenAskAt: now(), screenAskShot: { pr: photosSha ? photosPr : pr.number, sha: photosSha ?? pr.head.sha, ask: pr.head.sha } });
+  // 2.198.0 [시간]: 이제 이 run은 사진 확인만 기다려 동시 실행 자리를 비우므로(C.waitingScreenOnly) 기다리던 계획을 바로 깨운다 — 다음 순찰(최대 20분)을 기다리지 않게(검수).
+  if (fp && SW().auto) await startWaiting(null).catch((e) => log(`startWaiting after screen ask failed: ${e.message}`));
+  // 2.198.0 [시간]: 사진 확인은 사람만 할 수 있다 — 허브 건강검진을 바로 불러 주인에게 알린다(health screenAsksOf). 실패는 기록만(다음 정기 점검이 알림).
+  if (fp) await tellHub(env.BOT_PAT, (m) => log(`screen ask: ${m}`));
 }
 
 /** 2.106.0: 최종 PR의 커밋이 모두 통과한 스텝 PR의 합치기 커밋인가(core.finalCoveredBySteps). */
@@ -2126,10 +2134,18 @@ async function startWaiting(doneN) {
     // 2.191.0: 진행 중인 run과 경로가 겹치지 않으면(상한 안) 같이 시작한다(blockingRuns).
     const mock = isMockup(w.plan);
     if (!SW().auto) continue;
-    const { block, alongside } = mock ? { block: [], alongside: [] } : await blockingRuns(w.plan, w.n, startedNow);
-    if (block.length) continue;
-    if (!mock) startedNow.push(w.n);
+    const { block, alongside, why } = mock ? { block: [], alongside: [] } : await blockingRuns(w.plan, w.n, startedNow);
     const verb = ls ? "재개" : "시작";
+    if (block.length) {
+      // 2.198.0 [버그]: 기다리던 계획(doneN)이 끝났는데 다른 계획 때문에 계속 기다리면, 안내가 끝난 계획 번호에 머물지 않게 막는 계획을 다시 적는다
+      // (12-23 퀀트 #714: '#710이 끝나면 시작' 그대로인데 실제로는 경로가 겹치는 #693을 기다림).
+      if (doneN) {
+        const cs = await gh().all(`/issues/${w.n}/comments`).catch(() => null);
+        if (cs && C.needsStillWaitingNote(cs, doneN, block)) await comment(w.n, C.stillWaitingText(doneN, block, verb, C.parallelCap(env), why));
+      }
+      continue;
+    }
+    if (!mock) startedNow.push(w.n);
     // 같이 시작·재개하는 안내는 start()의 시작·재개 문이 남긴다(두 번 쓰지 않게, 그 문이 다시 세어 다르게 판단하면 그쪽 글만 남음).
     if (!alongside.length) await comment(w.n, doneN ? `▶️ 진행 중이던 계획 #${doneN}이 끝나 ${verb}합니다.` : `▶️ 진행 중인 계획이 없어 ${verb}합니다.`);
     await start(w, OWNER);
