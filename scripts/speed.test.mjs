@@ -113,6 +113,9 @@ test("토큰 모으기: 아티팩트 목록을 새것부터 읽다 기간보다 
   assert.deepEqual(out.map((r) => r.role), ["plan-write", "pm-merge"]);
   assert.equal(calls.length, 2);
   assert.equal(out[0].run, 7);
+  // [잘림] 끝까지 새것뿐이면 모자란 합을 돌려주지 않음
+  const endless = { get: async () => ({ artifacts: Array.from({ length: 100 }, () => a("screens", 1)) }) };
+  await assert.rejects(collectTokens(endless, "o/r", now - 24 * 3600_000, now), /못 읽음/);
 });
 
 test("상황 판별: 고치기·차례 기다림이 있는 계획", () => {

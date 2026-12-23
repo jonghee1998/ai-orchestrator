@@ -1807,20 +1807,32 @@ test("2.202.0 [실패·경계·없음] main 자동 검사가 실패한 채면 3�
   const run = (id, created_at, conclusion) => ({ id, created_at, conclusion, html_url: `u${id}`, display_title: "[orch] a|b" });
   const runs = [run(3, "2026-12-23T05:30:00Z", "cancelled"), run(1, "2026-12-23T03:00:00Z", "failure"), run(2, "2026-12-23T04:00:00Z", "timed_out"), run(0, "2026-12-23T01:00:00Z", "success")];
   const f = mainCiFailure(runs, now);
-  assert.deepEqual([f.id, f.url, f.hours], [1, "u2", 3]); assert.ok(!/[|[\]]/.test(f.title));
+  assert.deepEqual([f.id, f.url, f.hours, f.over], [0, "u2", 3, false]); assert.ok(!/[|[\]]/.test(f.title));
   const lv = (ms) => { const r = judgeRepo({ repo: "o/a", patrol: 72, mainCi: mainCiFailure(runs, ms) }); return [r.level, r.items[0].key]; };
-  assert.deepEqual(lv(now), ["red", "mainci:o/a:1"]);
+  assert.deepEqual(lv(now), ["red", "mainci:o/a:0"]);
   assert.equal(lv(now - 1)[0], "yellow");
   assert.equal(mainCiFailure([run(4, "2026-12-23T05:50:00Z", "success"), ...runs], now), null);
   assert.equal(mainCiFailure([run(1, "2026-12-23T03:00:00Z", "failure")], now).hours, 3, "성공 기록이 없어도 셈");
   for (const v of [null, undefined, [], [null], [run(1, "깨짐", "failure")], [run(1, null, "failure")]]) assert.equal(mainCiFailure(v, now), null);
-  const path = "/repos/o/r/actions/workflows/ci.yml/runs?branch=main&event=push&status=completed&per_page=10";
+  const path = "/repos/o/r/actions/workflows/ci.yml/runs?branch=main&event=push&status=completed&per_page=100", okPath = "/repos/o/r/actions/workflows/ci.yml/runs?branch=main&event=push&status=success&per_page=1";
   const ok72 = { "/repos/o/r/actions/workflows/orchestrator.yml/runs?event=schedule": Array.from({ length: 72 }, (_, i) => ({ id: i, path: "orchestrator.yml", event: "schedule", created_at: new Date(NOW - 3600_000).toISOString() })) };
   assert.equal((await checkRepo(fakeGh(ok72), "o/r", NOW)).level, "green", "ci.yml 없음(404 → null)");
   const bad = await checkRepo(fakeGh({ ...ok72, [path]: { workflow_runs: [run(7, new Date(NOW - 5 * 3600_000).toISOString(), "failure")] } }), "o/r", NOW);
   assert.equal(bad.level, "red"); assert.match(bad.items[0].text, /실패한 채\]\(u7\) 5시간/);
   const err = await checkRepo(fakeGh({ ...ok72, [path]: Object.assign(new Error("x"), { status: 500 }) }), "o/r", NOW);
   assert.equal(err.level, "yellow", "못 읽으면 읽기 실패로만");
+  // [되풀이] 실패가 창을 채워도 알림 이름이 그대로 → 3시간마다 다시 부르지 않음. 마지막 성공을 못 읽으면 읽기 실패로(이름을 지어내지 않음).
+  const many = (n) => Array.from({ length: n }, (_, i) => run(1000 + i, new Date(NOW - (n - i) * 600_000).toISOString(), "failure"));
+  const keyOf = async (runs, ok) => { const r = await checkRepo(fakeGh({ ...ok72, [path]: { workflow_runs: runs }, [okPath]: ok }), "o/r", NOW); return r.items.find((x) => x.key?.startsWith("mainci:"))?.key ?? r.level; };
+  const okRun = { workflow_runs: [run(55, "2026-12-01T00:00:00Z", "success")] };
+  assert.equal(await keyOf(many(100).slice(-100), okRun), "mainci:o/r:55");
+  assert.equal(await keyOf([...many(99), run(55, "2026-12-01T00:00:00Z", "success")], okRun), "mainci:o/r:55", "성공이 창 안에 있을 때와 같은 이름");
+  assert.equal(await keyOf(many(30), { workflow_runs: [] }), "mainci:o/r:none", "한 번도 성공한 적 없음");
+  assert.equal(await keyOf(many(30), Object.assign(new Error("x"), { status: 500 })), "yellow");
+  const full = await checkRepo(fakeGh({ ...ok72, [path]: { workflow_runs: many(100) }, [okPath]: okRun }), "o/r", NOW);
+  assert.match(full.items[0].text, /16시간 넘게/); assert.doesNotMatch(bad.items[0].text, /넘게/);
+  const cancelled = [...Array.from({ length: 40 }, (_, i) => run(2000 + i, new Date(NOW - i * 60_000).toISOString(), "cancelled")), run(7, new Date(NOW - 5 * 3600_000).toISOString(), "failure")];
+  assert.equal(await keyOf(cancelled, okRun), "mainci:o/r:55", "취소된 실행이 쌓여도 실패가 보임");
 });
 
 test("2.198.0 [시간] 사진 확인만 기다리는 계획은 바로 빨강(부탁마다 한 번) — 확인됐거나 부탁 기록이 없으면 아님", async () => {

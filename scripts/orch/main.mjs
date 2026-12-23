@@ -1193,7 +1193,7 @@ async function evaluatePR(prNumber, { reviewRunFailed = false, reviewRunAt = nul
     }
   }
   if (route === "claude") {
-    const why = st.impl === "codex" ? "Codex가 구현한 스텝이라 독립 검수를 위해" : st.codexFallbackFor === pr.head.sha ? "Codex 직접 검수가 판정을 내지 못해"
+    const why = st.impl === "codex" ? "Codex가 구현한 스텝이라 독립 검수를 위해" : st.codexFallbackFor === pr.head.sha && !cu.until ? "Codex 직접 검수가 판정을 내지 못해"
       : cu.until ? (cu.why === "login" ? `Codex 로그인이 없어(${C.kst(cu.until)}까지 Codex를 건너뜀)라` : `Codex 사용량 한도(${C.kst(cu.until)}까지)라`)
       : cu.why === "no_key" ? "Codex 로그인 열쇠(Secret CODEX_AUTH_KEY)가 없어" : "Codex가 OFF라";
     const cr = claudeVerdictFor(st, comments, pr.head.sha);
