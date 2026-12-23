@@ -660,7 +660,63 @@ export function deployLabel(mode: DeployMode, pending: number | null): string {
 }
 
 /** 오케스트레이터 계획 밖에서 AI가 도는 GitHub Actions 작업(실험실 설계·판정, 아이디어 검토, AI 브리프). */
-export interface AiJob { workflow: string; title: string; url: string; agent: "fable" | "opus"; activity: string; startedAt: string }
+export interface AiJob { workflow: string; title: string; url: string; agent: "fable" | "opus" | "sonnet" | "codex"; activity: string; startedAt: string; /** planner 실행(엔진 AI 작업)에만 붙음 */ engine?: true }
+
+/** planner 실행: 워크플로 파일 이름 → Claude 모델 종류·활동 글. claude 값은 scripts/orch/models.mjs POLICY와 같다(agents.test.ts가 비교). */
+export const PLANNER_JOBS: Record<string, { claude: "opus" | "sonnet"; activity: string }> = {
+  "plan-next.yml": { claude: "opus", activity: "다음 계획 쓰는 중" },
+  "plan-review.yml": { claude: "opus", activity: "계획 감사 중" },
+  "plan-revise.yml": { claude: "sonnet", activity: "계획 고치는 중" },
+  "pm-unblock.yml": { claude: "opus", activity: "멈춘 계획 살펴보는 중" },
+  "pm-merge.yml": { claude: "opus", activity: "PM PR 검수 중" },
+  "idea-review.yml": { claude: "sonnet", activity: "아이디어 검토 중" },
+};
+
+/** 실행 목록 응답에서 진행 중(in_progress)인 planner 실행만. queued는 아직 일하는 AI가 없어 넣지 않는다. */
+export function plannerRuns(json: unknown): { id: number | null; workflow: string; title: string; url: string; startedAt: string }[] {
+  const runs = (json as { workflow_runs?: unknown[] } | null)?.workflow_runs;
+  if (!Array.isArray(runs)) return [];
+  const out: { id: number | null; workflow: string; title: string; url: string; startedAt: string }[] = [];
+  for (const r of runs as ({ id?: unknown; path?: string; display_title?: string; name?: string; html_url?: string; run_started_at?: string; status?: string } | null)[]) {
+    if (!r || typeof r !== "object" || r.status !== "in_progress") continue;
+    const file = (r.path ?? "").split("/").pop() ?? "";
+    if (!Object.prototype.hasOwnProperty.call(PLANNER_JOBS, file)) continue;
+    const id = typeof r.id === "number" && Number.isSafeInteger(r.id) && r.id > 0 ? r.id : null;
+    out.push({ id, workflow: file, title: (r.display_title ?? r.name ?? file).slice(0, 80), url: r.html_url ?? "", startedAt: r.run_started_at ?? "" });
+  }
+  return out;
+}
+
+/** 워크플로 단계 이름 → 그 단계가 도는 동안 일하는 AI. 대소문자를 구분한다. 준비·정리·메모 단계는 null. */
+export function plannerStepAgent(name: unknown): "claude" | "codex" | null {
+  if (typeof name !== "string") return null;
+  if (name.startsWith("Claude ") && !name.startsWith("Claude weekly usage memo")) return "claude";
+  if (name.startsWith("Codex ") && !name.startsWith("Codex login") && !name.startsWith("Codex limit")) return "codex";
+  return null;
+}
+
+/** GET /actions/runs/{id}/jobs 응답 → 지금 일하는 AI. 읽을 수 없거나 잘린 응답은 ok:false(모름). */
+export function plannerAgentOf(json: unknown): { ok: true; agent: "claude" | "codex" | null } | { ok: false } {
+  const j = json as { jobs?: unknown; total_count?: unknown } | null;
+  const jobs = j?.jobs;
+  if (!Array.isArray(jobs)) return { ok: false };
+  const total = j?.total_count;
+  if (typeof total === "number" && Number.isFinite(total) && total > jobs.length) return { ok: false };
+  let agent: "claude" | "codex" | null = null;
+  for (const job of jobs) {
+    if (!job || typeof job !== "object") return { ok: false };
+    const o = job as { status?: unknown; steps?: unknown };
+    if (o.status !== "in_progress") continue;
+    if (!Array.isArray(o.steps)) return { ok: false };
+    for (const s of o.steps) {
+      if (!s || typeof s !== "object") return { ok: false };
+      if (agent !== null) continue;
+      const st = s as { status?: unknown; name?: unknown };
+      if (st.status === "in_progress") agent = plannerStepAgent(st.name);
+    }
+  }
+  return { ok: true, agent };
+}
 
 /** 진행 중인 Actions 실행 → AI 작업. 알려진 AI 워크플로만(코드만 도는 실험 실행 lab-forecast 등은 뺀다). */
 export function parseAiJobs(json: unknown): AiJob[] {
