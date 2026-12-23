@@ -8,6 +8,7 @@
 //   시험장(orch-sandbox)만: .github/orch-test-switches.json 의 fakeClaudeWeek {pct, resetsAt}·claudeCap 으로 덮어 시험한다.
 import { pathToFileURL } from "node:url";
 import * as C from "./core.mjs";
+import { countApi } from "./github.mjs";
 import { SANDBOX_REPO, readTestSwitches } from "./test-switches.mjs";
 
 export const HUB = "jonghee1998/ai-orchestrator";
@@ -17,10 +18,10 @@ async function getJson(fetchFn, token, path, timeoutMs = 10_000) {
   const ac = new AbortController();
   const timer = setTimeout(() => ac.abort(), timeoutMs);
   try {
-    const res = await fetchFn(`${API}${path}`, {
+    const res = countApi(await fetchFn(`${API}${path}`, {
       headers: { Accept: "application/vnd.github+json", "User-Agent": "orch-weekly-lock", ...(token ? { Authorization: `Bearer ${token}` } : {}) },
       signal: ac.signal,
-    });
+    }));
     if (!res.ok) return null;
     return await res.json();
   } catch { return null; } finally { clearTimeout(timer); }
