@@ -19,17 +19,18 @@ const logPath = (env = process.env) => env.ORCH_TOOL_TIME_LOG || path.join(env.R
  * 명령 이름으로 남겨도 되는 낱말(아는 도구만). 이 밖의 첫 낱말은 '기타'로 — 자리를 잘못 읽어(줄 이음·셸 문법) 인자 값이
  * 명령 자리에 와도 공개 기록에 찍히지 않게 하는 마지막 울타리(2.167.0 검수 지적 3번: `\` 줄 이음 뒤 값이 명령으로 찍힘).
  */
-const KNOWN_CMDS = new Set(["npm", "npx", "pnpm", "yarn", "node", "python3", "python", "pytest", "git", "tsc", "bash", "sh", "make",
+export const KNOWN_CMDS = new Set(["npm", "npx", "pnpm", "yarn", "node", "python3", "python", "pytest", "git", "tsc", "bash", "sh", "make",
   "ls", "cat", "head", "tail", "grep", "rg", "wc", "mkdir", "echo", "printf", "cd", "find", "sed", "awk", "jq", "cp", "mv", "rm", "touch",
-  "diff", "sort", "uniq", "xargs", "curl", "pwd", "test", "true", "sleep", "env", "which", "tee", "cut", "tr", "du", "df", "chmod"]);
+  "diff", "sort", "uniq", "xargs", "curl", "pwd", "test", "true", "sleep", "env", "which", "tee", "cut", "tr", "du", "df", "chmod",
+  "egrep", "rmdir", "cmp", "gh", "wget", "export", "for", "while", "if", "do", "done", "then", "fi", "timeout", "date", "stat", "file", "openssl", "base64"]);
 /** 하위 명령·(일부)를 보는 도구. */
 const SUB_TOOLS = new Set(["npm", "npx", "pnpm", "yarn", "node", "python3", "python", "pytest", "git"]);
 // 스크립트·도구 이름(정해진 자리에서만). 글자로 시작하고 영문·숫자·_·.·-만, 콜론은 test:node 같은 이름 사이에만 —
 // 주소·경로·사용자 정보(/·@·://)는 받지 않는다(검수 지적: `npx https://u:비밀@host/pkg`가 그대로 찍힘).
 const NAME = /^(?=.{1,30}$)[a-z][\w.-]*(?::[\w.-]+)*$/i;
 const NPM_VERBS = new Set(["test", "t", "run", "run-script", "exec", "ci", "install", "i", "build", "start", "x"]);
-const GIT_VERBS = new Set(["status", "diff", "log", "add", "rm", "mv", "commit", "show", "push", "pull", "fetch", "checkout", "switch", "restore",
-  "branch", "stash", "rev-parse", "ls-files", "grep", "blame", "merge", "rebase", "reset", "tag", "cherry-pick", "worktree", "remote", "config", "init", "clone"]);
+export const GIT_VERBS = new Set(["status", "diff", "log", "add", "rm", "mv", "commit", "show", "push", "pull", "fetch", "checkout", "switch", "restore",
+  "branch", "stash", "rev-parse", "ls-files", "grep", "blame", "merge", "rebase", "reset", "tag", "cherry-pick", "worktree", "remote", "config", "init", "clone", "apply", "clean", "cat-file", "merge-base"]);
 /**
  * 하위 명령은 정해진 자리의 정해진 낱말만 남긴다(2.167.0 검수 지적: 낱말 수만 채우면 `npm test -- --token 값`의 값이 남아
  * 공개 실행 기록에 찍힐 수 있음). 옵션·그 값·자리 밖 낱말은 버린다.

@@ -226,6 +226,9 @@ jobs:
         if: steps.prep.outputs.skip != 'true' && inputs.reviewer != 'codex'
         continue-on-error: true
         uses: anthropics/claude-code-action@v1
+        env:
+          CLAUDE_CODE_PROMPT_CACHE_TTL: 5m   # 2.197.0 토큰 절약: 이유는 docs/pm/rules.md '토큰 효율', 빠지면 engine-callers.test 실패
+          CLAUDE_CODE_DISABLE_BUNDLED_SKILLS: '1'
         with:
           claude_code_oauth_token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
           github_token: ${{ github.token }}
@@ -235,6 +238,7 @@ jobs:
             --max-turns 40
             --settings ${{ runner.temp }}/orch-tool-time-settings.json
             ${{ steps.model.outputs.args }}
+            --tools "Read,Write,Glob,Grep,Bash,Agent"
             --allowedTools "Read,Glob,Grep,Write,Task,Agent,Bash(git diff:*),Bash(git log:*),Bash(git show:*),Bash(npm test:*),Bash(npm run:*),Bash(npx tsc:*),Bash(node:*),Bash(pytest:*),Bash(python -m pytest:*),Bash(python3:*),Bash(ls:*),Bash(mkdir:*)"
       - name: Token use (step-review, 실행 요약)
         id: tokens

@@ -7,6 +7,7 @@ import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { checkProject, diffDirs, SEC_HEADERS, targetProblems, lightTestProblems } from "./check-projects.mjs";
+import { engineVersion } from "./orch/changes.mjs";
 import { projectCaller } from "./engine-callers.mjs";
 
 const HUB = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
@@ -19,7 +20,7 @@ test("등록부: 엔진 워크플로 목록 = 허브 실제 워크플로(ci.yml 
   const listed = [...reg.engine.workflows, ...reg.engine.workflows.map((f) => `engine-${f}`), ...reg.engine.hubOnlyWorkflows, ...reg.engine.optionalWorkflows].sort();
   assert.deepEqual(listed, actual);
   assert.equal(new Set(listed).size, listed.length);
-  assert.ok(fs.existsSync(path.join(HUB, reg.engine.dir, "VERSION")));
+  assert.match(engineVersion(HUB), /^\d+\.\d+\.\d+$/);   // 2.196.0: docs/changes 기록에서
   assert.equal(reg.projects.filter((p) => p.role === "hub").length, 1);
 });
 

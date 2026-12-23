@@ -101,3 +101,26 @@ test("run catch-up (2.82.0): main.mjs starts every implement from the caught-up 
   assert.match(block, /catchUpRunBranch\(\{ git, runBranch: C\.runBranch\(n\)/);
   assert.match(block, /git\("checkout", "-B", branch, from\)/);
 });
+
+// #914 검수: 자동 정리 대상인지 보기 전에 충돌 파일을 모두 읽어, 작업 폴더에 그 이름이 없는 충돌이면 ENOENT로 죽고 합치다 만 상태가 남았다.
+test("2.196.0 [없음·경로] 따라잡기: 한글 이름 파일 충돌, 양쪽이 다르게 이름을 바꾼 충돌, 한쪽이 지운 기록 충돌도 던지지 않고 conflict로 되돌림", () => {
+  const cases = {
+    "한글 이름": (t, side) => { t.w("안내.txt", `${side}\n`); t.o("add", "."); },
+    "이름을 다르게 바꿈": (t, side) => { t.o("mv", "ci.yml", side === "main" ? "b.yml" : "c.yml"); },
+    "기록을 한쪽은 고치고 한쪽은 지움": (t, side) => { if (side === "main") t.o("rm", "-q", "docs/changes/2.1.0.json"); else { t.w("docs/changes/2.1.0.json", "{\"a\":2}\n"); t.o("add", "."); } },
+  };
+  for (const [name, change] of Object.entries(cases)) {
+    const t = setup();
+    // 바탕에 있어야 하는 파일을 두 갈래에 같이 넣는다
+    t.w("안내.txt", "처음\n"); t.w("docs/changes/2.1.0.json", "{\"a\":1}\n"); t.o("add", "."); t.o("commit", "-qm", "base2"); t.o("push", "-q", "origin", "main");
+    t.o("checkout", "-q", "run/1"); t.o("merge", "-q", "--no-edit", "main"); change(t, "run"); t.o("commit", "-qam", "run"); t.o("push", "-q", "origin", "run/1");
+    t.o("checkout", "-q", "main"); change(t, "main"); t.o("commit", "-qam", "main"); t.o("push", "-q", "origin", "main");
+    const before = remoteRun(t);
+    const r = catchUpRunBranch({ git: t.git, runBranch: "run/1", ...t.io });
+    assert.equal(r.result, "conflict", name);
+    assert.equal(r.sha, before, name);
+    assert.equal(remoteRun(t), before, name);
+    assert.equal(t.g("status", "--porcelain"), "", `${name}: 작업 폴더가 깨끗함`);
+    assert.throws(() => t.g("rev-parse", "-q", "--verify", "MERGE_HEAD"), undefined, `${name}: 합치다 만 상태가 없음`);
+  }
+});

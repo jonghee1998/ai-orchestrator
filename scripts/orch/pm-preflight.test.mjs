@@ -4,7 +4,8 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { execFileSync } from "node:child_process";
-import { cmpVersion, topPatchVersion, versionCheck, testsReferencing, isTestFile, isNodeTest, preflightLine, hasPreflightLine, runPreflight, LINE_PREFIX, orchWorkFiles } from "./pm-preflight.mjs";
+import { cmpVersion, topPatchVersion } from "./changes.mjs";
+import { shownLines, testsReferencing, isTestFile, isNodeTest, preflightLine, hasPreflightLine, runPreflight, LINE_PREFIX, orchWorkFiles } from "./pm-preflight.mjs";
 
 test("2.106.0 pm-preflight 버전 비교·패치노트 맨 위 버전", () => {
   assert.ok(cmpVersion("2.106.0", "2.104.11") > 0);
@@ -14,15 +15,6 @@ test("2.106.0 pm-preflight 버전 비교·패치노트 맨 위 버전", () => {
   const notes = `export type PatchNote = { version: string };\nexport const PATCH_NOTES: PatchNote[] = [\n  { version: "2.106.0", date: "2026-12-18" },\n  { version: "2.105.0" },\n];`;
   assert.equal(topPatchVersion(notes), "2.106.0", "타입 선언의 version: string은 건너뜀");
   assert.equal(topPatchVersion("없음"), null);
-});
-
-test("2.106.0 pm-preflight 버전 다툼: 바꿨으면 기준(main)보다 커야 함 — 허브 #664 2.104.2 중복(#663이 먼저 씀) 재현", () => {
-  assert.equal(versionCheck({ name: "패치노트", changed: true, head: "2.104.2", base: "2.104.2" }).ok, false, "같은 번호");
-  assert.equal(versionCheck({ name: "패치노트", changed: true, head: "2.104.2", base: "2.104.3" }).ok, false, "더 작은 번호");
-  assert.equal(versionCheck({ name: "패치노트", changed: true, head: "2.104.4", base: "2.104.3" }).ok, true);
-  assert.equal(versionCheck({ name: "패치노트", changed: false, head: "1.0.0", base: "2.0.0" }).skip, true, "안 바꿨으면 건너뜀");
-  assert.equal(versionCheck({ name: "패치노트", changed: true, head: null, base: "2.0.0" }).ok, false, "못 읽으면 실패");
-  assert.equal(versionCheck({ name: "패치노트", changed: true, head: "1.0.0", base: null }).ok, true, "새 파일");
 });
 
 test("2.106.0 pm-preflight 바뀐 파일을 읽는 테스트 찾기(퀀트 #538: 바꾼 ci.yml을 읽는 기존 테스트를 안 돌림)", () => {
@@ -45,8 +37,8 @@ test("2.106.0 pm-preflight 바뀐 파일을 읽는 테스트 찾기(퀀트 #538:
 });
 
 test("2.106.0 pm-preflight 한 줄 결과와 본문 확인(pm-merge 경고용)", () => {
-  const line = preflightLine({ ok: true, parts: ["doc-sync 통과", "패치노트 2.106.0 > 2.104.11"], base: "origin/main", head: "abc1234" });
-  assert.equal(line, "pm-preflight: ✅ doc-sync 통과 · 패치노트 2.106.0 > 2.104.11 (기준 origin/main, 커밋 abc1234)");
+  const line = preflightLine({ ok: true, parts: ["doc-sync 통과", "변경 기록 2.196.0"], base: "origin/main", head: "abc1234" });
+  assert.equal(line, "pm-preflight: ✅ doc-sync 통과 · 변경 기록 2.196.0 (기준 origin/main, 커밋 abc1234)");
   assert.ok(hasPreflightLine(`## 요약\n\n${line}\n\n## 재발 방지`));
   assert.ok(hasPreflightLine("- `pm-preflight: ❌ doc-sync`"), "목록·코드 표시 안도 인정");
   assert.ok(!hasPreflightLine("## 요약\n프리플라이트는 나중에"));
@@ -55,6 +47,7 @@ test("2.106.0 pm-preflight 한 줄 결과와 본문 확인(pm-merge 경고용)",
 });
 
 // 진짜 git 저장소로 끝까지: 영향 문서 빠짐·버전 겹침·관련 테스트 실패를 잡고, 다 맞으면 ✅
+const chg = (version, o = {}) => JSON.stringify({ version, date: "2026-12-23", title: "t", items: ["a"], ...o }, null, 2);
 function repo() {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "pm-preflight-"));
   const git = (...a) => execFileSync("git", a, { cwd: dir, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] });
@@ -66,6 +59,7 @@ function repo() {
   w("scripts/orch/widget.mjs", "export const x = 1;\n");
   w("scripts/orch/widget.test.mjs", 'import test from "node:test"; import assert from "node:assert"; import { x } from "./widget.mjs"; test("x", () => assert.equal(x, 1));\n');
   w("src/lib/patchnotes.ts", 'export const PATCH_NOTES = [\n  { version: "2.104.11", date: "2026-12-18", title: "t", items: ["a"] },\n];\n');
+  w("docs/changes/2.200.0.json", chg("2.200.0"));
   git("add", "-A"); git("commit", "-qm", "base");
   git("branch", "base");
   git("checkout", "-qb", "work");
@@ -78,15 +72,16 @@ test("2.106.0 pm-preflight 실제 저장소: 영향 문서 빠짐·버전 겹침
     const run = () => runPreflight({ cwd: dir, base: "base", fetch: false });
     // 엔진 코드만 고침(매뉴얼 없음) + 패치노트 번호를 main과 같게 + 테스트가 깨지게
     w("scripts/orch/widget.mjs", "export const x = 2;\n");
-    w("src/lib/patchnotes.ts", 'export const PATCH_NOTES = [\n  { version: "2.104.11", date: "2026-12-18", title: "dup", items: ["b"] },\n  { version: "2.104.11", date: "2026-12-18", title: "t", items: ["a"] },\n];\n');
-    git("commit", "-qam", "change");
+    w("docs/changes/2.201.0.json", chg("2.200.0"));   // 파일 이름과 다른 번호
+    git("add", "-A"); git("commit", "-qm", "change");
     let r = run();
     assert.equal(r.ok, false);
     assert.match(r.line, /^pm-preflight: ❌ /);
     assert.match(r.line, /❌ doc-sync/);
     assert.match(r.line, /영향 문서 1건 빠짐/);
     assert.match(r.line, /관련 테스트 실패/);
-    assert.match(r.line, /패치노트 2\.104\.11가 기준\(main\) 2\.104\.11보다 크지 않음/);
+    assert.match(r.line, /❌ 변경 기록 1건/);
+    assert.ok(r.details.some((d) => /2\.201\.0\.json: version\("2\.200\.0"\)이 파일 이름/.test(d)), r.details.join("\n"));
     assert.ok(r.details.some((d) => /docs\/ORCH_MANUAL\.md/.test(d)), r.details.join("\n"));
     assert.match(r.line, /❌ 경우 표 모자람/, "2.107.0: 코드를 바꿨는데 경우 표가 없음");
     // 다 고침(2.107.0: 경우 표는 커밋하지 않는 .orch/CASES.md에)
@@ -95,11 +90,11 @@ test("2.106.0 pm-preflight 실제 저장소: 영향 문서 빠짐·버전 겹침
     fs.writeFileSync(path.join(dir, ".orch/CASES.md"), ["| 경우 | 기대 동작 | 지키는 테스트 |", "|---|---|---|", "| [경계] 값이 2 | x === 2 | `x는 2를 내보낸다` |",
       ...["빈 값", "없음", "실패", "잘림", "겹침", "순서", "되풀이", "경로"].map((g) => `| [${g}] 상수 | 해당 없음 — 입력 없는 상수 | 해당 없음 — 위와 같음 |`)].join("\n"));
     w("docs/ORCH_MANUAL.md", "# 매뉴얼\n- x는 2\n");
-    w("src/lib/patchnotes.ts", 'export const PATCH_NOTES = [\n  { version: "2.104.12", date: "2026-12-18", title: "fix", items: ["b"] },\n  { version: "2.104.11", date: "2026-12-18", title: "t", items: ["a"] },\n];\n');
+    w("docs/changes/2.201.0.json", chg("2.201.0"));
     git("commit", "-qam", "fix");
     r = run();
     assert.equal(r.ok, true, `${r.line}\n${r.details.join("\n")}`);
-    assert.match(r.line, /^pm-preflight: ✅ doc-sync 통과 · 영향 문서 규칙 1개 통과 · 관련 테스트 1개 파일 통과\(1개\) · 패치노트 2\.104\.12 > 2\.104\.11 · 경우 표 1개·테스트 1\/1 \(기준 base, 커밋 [0-9a-f]+\)$/);
+    assert.match(r.line, /^pm-preflight: ✅ doc-sync 통과 · 영향 문서 규칙 1개 통과 · 관련 테스트 1개 파일 통과\(1개\) · 변경 기록 2\.201\.0 · 경우 표 1개·테스트 1\/1 \(기준 base, 커밋 [0-9a-f]+\)$/);
     assert.match(r.caseNote, /경우 표 검사 \(엔진 자동, 2\.107\.0\): ✅/);
     // 찾기만(--no-run)
     assert.match(runPreflight({ cwd: dir, base: "base", fetch: false, run: false }).line, /관련 테스트 1개 찾음\(안 돌림\)/);
@@ -123,7 +118,7 @@ test("2.106.0 pm-preflight 커밋 안 한 변경이 있으면 ✅ 안 줌(결과
   const { dir, git, w } = repo();
   try {
     w("docs/ORCH_MANUAL.md", "# 매뉴얼\n- x\n");
-    w("src/lib/patchnotes.ts", 'export const PATCH_NOTES = [\n  { version: "2.104.12", date: "2026-12-18", title: "fix", items: ["b"] },\n  { version: "2.104.11", date: "2026-12-18", title: "t", items: ["a"] },\n];\n');
+    w("docs/changes/2.201.0.json", chg("2.201.0"));
     git("commit", "-qam", "ok");
     assert.equal(runPreflight({ cwd: dir, base: "base", fetch: false }).ok, true);
     // 작업 폴더만 고침(커밋 안 함) → 검사는 이 파일을 읽지만 줄은 커밋을 증명 → ❌
@@ -145,7 +140,7 @@ test("2.110.0 pm-preflight: 경우 표에 저장소에 이미 있는 테스트 �
     w("scripts/orch/widget.mjs", "export const x = 2;\n");
     w("scripts/orch/widget.test.mjs", 'import test from "node:test"; import assert from "node:assert"; import { x } from "./widget.mjs"; test("x는 2를 내보낸다", () => assert.equal(x, 2));\n');
     w("docs/ORCH_MANUAL.md", "# 매뉴얼\n- x는 2\n");
-    w("src/lib/patchnotes.ts", 'export const PATCH_NOTES = [\n  { version: "2.104.12", date: "2026-12-18", title: "fix", items: ["b"] },\n  { version: "2.104.11", date: "2026-12-18", title: "t", items: ["a"] },\n];\n');
+    w("docs/changes/2.201.0.json", chg("2.201.0"));
     git("commit", "-qam", "fix");
     fs.mkdirSync(path.join(dir, ".orch"), { recursive: true });
     fs.writeFileSync(path.join(dir, ".orch/CASES.md"), ["| 경우 | 기대 동작 | 지키는 테스트 |", "|---|---|---|", "| [경계] 값이 2 | x === 2 | `x는 2를 내보낸다` |", "| [실패] 숫자 아님 | 숫자 | `기존 테스트: 상수는 숫자다` |",
@@ -163,7 +158,7 @@ test("2.111.0 pm-preflight: 앞 값을 남기는 코드(if (got) seen = got)를 
     w("scripts/orch/live.mjs", "export async function waitForLive(fetchBuild) {\n  let seen = null;\n  let got = null;\n  try { got = await fetchBuild(); } catch { got = null; }\n  if (got) seen = got;\n  return seen;\n}\n");
     w("scripts/orch/live.test.mjs", 'import test from "node:test"; test("늘 null이면 null", () => {});\ntest("마지막 응답이 null이면 seen을 비운다", () => {});\n');
     w("docs/ORCH_MANUAL.md", "# 매뉴얼\n- live\n");
-    w("src/lib/patchnotes.ts", 'export const PATCH_NOTES = [\n  { version: "2.104.12", date: "2026-12-18", title: "fix", items: ["b"] },\n  { version: "2.104.11", date: "2026-12-18", title: "t", items: ["a"] },\n];\n');
+    w("docs/changes/2.201.0.json", chg("2.201.0"));
     git("add", "-A"); git("commit", "-qm", "live");
     fs.mkdirSync(path.join(dir, ".orch"), { recursive: true });
     const write = (extra) => fs.writeFileSync(path.join(dir, ".orch/CASES.md"), ["| 경우 | 기대 동작 | 지키는 테스트 |", "|---|---|---|", "| [빈 값] fetchBuild 늘 null | null | `늘 null이면 null` |", ...extra,
@@ -185,8 +180,6 @@ test("3.0 준비(사람 결정 12-19 '3.0은 속도개선 확실히 잡은순간
   assert.ok(cmpVersion("2.132.0", "3.0.0") < 0);
   assert.ok(cmpVersion("3.0.1", "3.0.0") > 0);
   assert.ok(cmpVersion("10.0.0", "9.99.99") > 0, "글자 비교가 아니라 숫자 비교");
-  assert.equal(versionCheck({ name: "엔진 VERSION", changed: true, head: "3.0.0", base: "2.132.0" }).ok, true);
-  assert.equal(versionCheck({ name: "엔진 VERSION", changed: true, head: "2.133.0", base: "3.0.0" }).ok, false);
   assert.equal(topPatchVersion('export const PATCH_NOTES = [\n  { version: "3.0.0", date: "2026-12-20" },\n  { version: "2.132.0" }'), "3.0.0");
 });
 
@@ -259,7 +252,8 @@ test("2.179.0 [경계] orchWorkFiles: .orch/ 아래·맨 위 .orch… 파일만,
 test("2.183.1 [버그] pm-preflight: 패치노트 새 줄에 공백 없이 '·'로 이은 30자 넘는 덩어리가 있으면 ❌, 쉼표로 고치면 통과 — #869는 CI patchnotes.test에서야 잡힘", () => {
   const { dir, git, w } = repo();
   try {
-    const note = (t) => w("src/lib/patchnotes.ts", `export const PATCH_NOTES = [\n  { version: "2.104.12", date: "2026-12-23", title: "t", items: ["${t}"] },\n  { version: "2.104.11", date: "2026-12-18", title: "t", items: ["a"] },\n];\n`);
+    const note = (t) => w("docs/changes/2.201.0.json", chg("2.201.0", { items: [t] }));
+    assert.deepEqual(shownLines("docs/changes/2.1.0.json", ['  "title": "a",', '  "dev": "b·c",', '  "docs": ["d"]']), ['  "title": "a",'], "2.196.0: 화면에 안 보이는 칸은 안 봄");
     note("라벨 둘(orch:screen-ok·orch:screen-review)을 만듦"); git("add", "-A"); git("commit", "-qm", "note");
     const r = runPreflight({ cwd: dir, base: "base", fetch: false, run: false });
     assert.match(r.line, /❌ 패치노트 긴 '·' 덩어리 1건/);

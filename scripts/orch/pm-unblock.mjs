@@ -75,7 +75,7 @@ export function decideUnblock({ issue, comments, owner, auto, codex, opus = fals
   const parsed = C.parsePlan(issue.body);
   if (!parsed.ok) return { skip: true, reason: `계획 형식 오류: ${parsed.error}` };
   const autoResumes = countAutoResumes(comments);
-  if (autoResumes >= MAX_AUTO_RESUMES) return { skip: true, reason: `PM AI 가 이 run 을 이미 ${autoResumes}번 재개함 — 사람 판단` };
+  if (autoResumes >= MAX_AUTO_RESUMES) return { skip: true, human: humanReason(comments, st.blockedAt ?? st.updatedAt ?? "", owner) != null, reason: `PM AI 가 이 run 을 이미 ${autoResumes}번 재개함 — 사람 판단` };
   const blockedAt = st.blockedAt ?? st.updatedAt ?? "";   // 2.21.0: block()이 남기는 중단 시각, 예전 run은 updatedAt
   if (comments.some((c) => (c.body ?? "").includes(`pm-unblock:${blockedAt}`))) return { skip: true, reason: "이번 중단은 이미 처리함" };
   // 2.194.0: 이번 중단 뒤 사람(또는 사람 대신 PM 세션)이 믿을 수 있는 계정으로 이미 답했으면(엔진 표식 없는 댓글) 자동 PM은 끼어들지 않는다.
@@ -183,7 +183,7 @@ async function load({ finishing = false } = {}) {
 
 async function prepare() {
   const { gh, n, owner, comments, d } = await load();
-  if (d.skip) { console.log(`[pm-unblock] skip #${n}: ${d.reason}`); setOutput("skip", "true"); return; }
+  if (d.skip) { console.log(`[pm-unblock] skip #${n}: ${d.reason}`); setOutput("skip", "true"); if (d.human) await tellHub(env.BOT_PAT, (m) => console.log(`[pm-unblock] ${m}`)); return; }   // 2.196.0: 자동 재개를 다 쓴 중단도 바로 알림
   const logs = comments.filter((c) => /<!-- orch:/.test(c.body ?? "")).slice(-8).map((c) => `- ${C.oneLine(c.body.replace(/<!--[^>]*-->/g, ""), 600)}`).join("\n");
   let review = "";
   const prNum = d.state.pr;
