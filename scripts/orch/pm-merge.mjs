@@ -234,6 +234,20 @@ export function probeNote(text) {
 export const pmReviewNext = (sha) => `- **수정 회차 순서**: ① 지난 지적 ② 고친 곳과 그것을 부르는 곳(\`git diff ${sha}..HEAD\`, 그 커밋이 없으면 PR 전체) ③ PR 나머지. 앞 검수가 놓친 실제 문제를 찾으면 그것도 FAIL이고, 다음 회차로 미루지 말고 이번에 모두 적는다.`;
 /** FAIL 댓글 끝에 붙는 안내. 규칙: PM_HANDOFF '검수에서 되돌아오면 같은 PR에서 고친다'. */
 export const PM_FAIL_NEXT = "**다음**: 이 PR의 갈래에 고친 커밋을 올리면 앞 지적과 고친 곳부터 다시 검수합니다. 닫고 새로 열면 고친 곳을 따로 알 수 없어 더 늦어집니다. 꼭 새로 열어야 하면 본문에 `#이번호 대신`을 적어 주세요.";
+/** 2.215.0: 같은 PR(이어받은 앞 PR 포함)이 이만큼 되돌아오면 '고치기'보다 '범위 줄이기'를 먼저 하라고 안내한다. */
+export const FAIL_NARROW_AT = 3;
+/** 이번 FAIL까지 되돌아온 커밋 수. Actions가 남긴 Claude FAIL만, 같은 커밋은 한 번으로 센다(그 커밋을 다시 검수해도 늘지 않음). */
+export function failCount(comments, sha) {
+  const seen = new Set([sha]);
+  for (const c of comments ?? []) {
+    const r = C.isTrustedActionsBot(c.user) ? C.parseClaudeReview(c.body) : null;
+    if (r?.reviewer === "claude" && r.verdict === "FAIL") seen.add(r.sha);
+  }
+  return seen.size;
+}
+/** FAIL 안내. 판정 기준은 그대로이고 고치는 쪽의 방법만 바꾼다. */
+export const pmFailNext = (n) => (n < FAIL_NARROW_AT ? PM_FAIL_NEXT
+  : `**${n}번 되돌아왔습니다. 고치기 전에 범위부터 줄여 주세요.** 지적이 몰린 부분을 빼거나 더 단순한 방식으로 바꾸고, 뺀 것은 본문에 적습니다. 꼭 필요한 부분이면 이 PR에서 빼서 따로 올립니다. 검수 기준은 그대로입니다(지적을 못 본 척하거나 시험을 빼는 것은 줄이는 것이 아닙니다).\n\n${PM_FAIL_NEXT}`);
 
 const REPLACED_MS = TIMERS.replacedPrMin * 60_000;
 /** 글에 `#n 대신`·`#n로 다시 올림`처럼 이어받았다고 적었나. 그냥 언급한 번호·다른 저장소 번호(owner/repo#n)는 아니다. */
@@ -386,6 +400,12 @@ async function reviewPrepare() {
   setOutput("prompt", pmReviewPrompt(pr, codex, previous));
 }
 
+/** 이 PR과 이어받은 앞 PR의 댓글. */
+async function reviewPast(gh, env) {
+  const own = await gh.all(`/issues/${env.PR}/comments`);
+  return [...own, ...await replacedComments(gh, await gh.get(`/pulls/${env.PR}`), String(env.GITHUB_REPOSITORY ?? "").split("/")[0])];
+}
+
 async function reviewPublish() {
   const env = process.env;
   let r = null, text = "";
@@ -393,8 +413,11 @@ async function reviewPublish() {
   const verdict = r?.verdict ?? "ERROR";
   let limited = null;   // 2.196.0: 사용량 한도로 판정을 못 냈으면 풀리는 시각을 같이 남긴다 → retryReview가 그 뒤 다시 부름
   if (verdict === "ERROR") { try { limited = limitUntil(fs.readFileSync(path.join(env.RUNNER_TEMP ?? ".", "claude-execution-output.json"), "utf8")); } catch { /* 기록 없음 */ } }
-  const body = C.claudeReviewComment({ sha: env.SHA, verdict, summary: r ? `${r.summary}\n${probeNote(text)}`.trim() : (limited ? "사용량 한도에 걸려 검수를 끝내지 못했습니다." : "검수 결과 파일이 없거나 형식이 맞지 않습니다."), findings: r?.findings ?? [], runUrl: env.RUN_URL, limitUntil: limited, next: verdict === "FAIL" ? PM_FAIL_NEXT : "" });
-  await client(env.READ_TOKEN, env.GITHUB_REPOSITORY).post(`/issues/${env.PR}/comments`, { body });
+  const gh = client(env.READ_TOKEN, env.GITHUB_REPOSITORY);
+  // 앞 기록을 못 읽으면 처음 되돌아온 것처럼 안내한다(판정에는 안 쓰는 안내 글이라 검수 결과를 막지 않음).
+  const past = verdict === "FAIL" ? await reviewPast(gh, env).catch(() => []) : [];
+  const body = C.claudeReviewComment({ sha: env.SHA, verdict, summary: r ? `${r.summary}\n${probeNote(text)}`.trim() : (limited ? "사용량 한도에 걸려 검수를 끝내지 못했습니다." : "검수 결과 파일이 없거나 형식이 맞지 않습니다."), findings: r?.findings ?? [], runUrl: env.RUN_URL, limitUntil: limited, next: verdict === "FAIL" ? pmFailNext(failCount(past, env.SHA)) : "" });
+  await gh.post(`/issues/${env.PR}/comments`, { body });
   console.log(`[pm-merge] review #${env.PR} ${env.SHA.slice(0, 7)}: ${verdict}`);
 }
 
