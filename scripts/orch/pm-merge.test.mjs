@@ -443,7 +443,7 @@ test("2.199.0 [경계·잘림] 앞 번호를 나열하거나 범위로 적어도
   assert.equal(d.action, "review");
 });
 
-test("2.215.0 [되풀이] 세 번째 되돌아오면 범위부터 줄이라고 안내 — 같은 커밋·PASS·남이 쓴 표시·읽기 실패는 안 셈", () => {
+test("2.215.0 [되풀이] 세 번째 되돌아오면 범위부터 줄이라고 안내 — 같은 커밋·PASS·남이 쓴 표시는 안 셈", () => {
   const sha = (x) => x.repeat(40);
   const c = (x, verdict, user = BOT) => ({ user, body: C.claudeReviewComment({ sha: sha(x), verdict, summary: "s", findings: [], runUrl: "u" }) });
   const n = (list) => failCount(list, sha("f"));
