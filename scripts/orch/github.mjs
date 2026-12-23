@@ -102,7 +102,9 @@ export function client(token, repo, { sleepFn = sleep, counter = COUNTER, etags 
 
   // 2.23.2: GitHub이 PAT 응답마다 붙이는 만료 시각(github-authentication-token-expiration). 없으면(만료 없음·앱 토큰) null.
   let expiry = null;
-  let quota = null;   // 2.235.0: 마지막 응답이 알려 준 이 토큰의 남은 시간당 몫(core). 모르면 null
+  // 2.235.0: quota = 마지막 응답이 알려 준 이 토큰의 남은 시간당 몫(core, 모르면 null). quotaLow = 그동안 본 가장 작은 값(부른 쪽이 Infinity로 되돌림).
+  // 아래 req는 몫이 다 차면 안에서 기다렸다 다시 부르므로, 밖에서는 마지막 값만으로 다 찼던 것을 알 수 없다.
+  let quota = null, quotaLow = Infinity;
   async function req(method, path, body, { allow404 = false, retry = RETRYABLE.has(method) } = {}) {
     const url = path.startsWith("http") ? path : path.startsWith("/repos/") || path === "/graphql" ? `${API}${path}` : `${API}/repos/${repo}${path}`;
     const RETRY_WAITS = retryWaits();
@@ -131,7 +133,7 @@ export function client(token, repo, { sleepFn = sleep, counter = COUNTER, etags 
       const exp = res.headers?.get?.("github-authentication-token-expiration");
       if (exp) expiry = exp;
       const left = res.headers?.get?.("x-ratelimit-remaining");
-      if (/^\d+$/.test(left ?? "") && (res.headers.get("x-ratelimit-resource") ?? "core") === "core") quota = Number(left);
+      if (/^\d+$/.test(left ?? "") && (res.headers.get("x-ratelimit-resource") ?? "core") === "core") quotaLow = Math.min(quotaLow, quota = Number(left));
       if (res.status === 304 && seen) return parsed(seen);
       if (res.status === 404 && allow404) return null;
       if (res.ok) {
@@ -209,5 +211,7 @@ export function client(token, repo, { sleepFn = sleep, counter = COUNTER, etags 
     del: (p) => req("DELETE", p),
     get expiry() { return expiry; },
     get quota() { return quota; },
+    get quotaLow() { return quotaLow; },
+    set quotaLow(v) { quotaLow = v; },
   };
 }
