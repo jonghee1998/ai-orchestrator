@@ -172,6 +172,7 @@ function fakeGitHub() {
     if ((m = /^\/pulls\/(\d+)\/comments$/.exec(p))) return paged(db.prComments?.[m[1]] ?? []);   // 2.93.0: Codex 앱 인라인 지적
     if (/^\/pulls\/\d+\/(comments|reviews)$/.test(p)) return paged([]);
     if (p.startsWith("/compare/")) {
+      if (db.failCompare) return json(500, { message: "boom" });   // 2.189.0 검수 #886 읽기 실패
       const head = decodeURIComponent((p.split("...")[1] ?? "").split("?")[0]);
       // 2.100.4: 시험이 정한 최종 PR 커밋 목록(엔진 밖 커밋 확인용)
       if (db.compareCommits?.[head]) {
@@ -4718,7 +4719,7 @@ test("2.141.0 화면 시안 먼저: 화면 파일이 바뀐 계획은 CI가 통�
     await fire("issues", { action: "labeled", label: { name: "orch:screen-ok" }, sender: OWNER, issue });
     assert.ok(final.merged_at, "소유자가 사진을 보고 확인 → 반영");
   } finally {
-    db.screensRun = false; db.impactMap = null;
+    db.screensRun = false; db.impactMap = null; db.shotIndex = null;
   }
 });
 
@@ -4744,7 +4745,7 @@ test("2.141.0 화면 밖 파일만 바뀐 계획은 화면 시안을 묻지 않�
     assert.ok(final.merged_at);
     assert.ok(!db.comments[n].some((c) => /화면 시안 확인 필요/.test(c.body)));
   } finally {
-    db.screensRun = false; db.impactMap = null;
+    db.screensRun = false; db.impactMap = null; db.shotIndex = null;
   }
 });
 
@@ -6350,4 +6351,267 @@ test("2.188.0 [구조] 순찰: 손으로 합친 스텝 PR의 CI가 진행 중이
   appVerdict(pr, H("f3"), false);
   await fire("schedule", {}).catch(() => {});
   assert.equal(state(n).stepInfo?.["1"]?.reviewer, "claude", "앱도 끝나면 정상 통과");
+});
+
+// 2.189.0 [시간] 허브 #803: 화면 확인을 기다리는 약 21시간 동안 main이 움직일 때마다 최종 PR이 충돌 → main 합치기 → 새 커밋 → 확인 무효 →
+// 다시 확인 부탁(10번)·충돌 정리(31번)를 되풀이했다. 이제 확인을 기다리는 동안은 합치지 않고, 확인이 붙으면 한 번 합치며, 그 합치기가
+// 계획의 PR 파일 내용을 바꾸지 않으면(지문 그대로) 앞 확인을 그대로 써서 다시 묻지 않고 반영한다.
+async function screenWaitSetup(hexA, { photos = "ok" } = {}) {
+  closeOthers();
+  db.screensRun = true;
+  db.impactMap = { uiPaths: ["src/**"] };
+  db.finalSha = null; db.compareCommits = null;
+  const issue = db.newIssue(plan(1));
+  const n = issue.number;
+  await fire("issues", { action: "labeled", label: { name: "orch:go" }, sender: { login: "o" }, issue });
+  const s = hexA.repeat(20);
+  db.refs[C.stepBranch(n, 1)] = s;
+  await publish(n, "implement", 1);
+  ciPass(s);
+  await codexSays(state(n).pr, s, "completed", false);
+  const final = db.issues[state(n).finalPr];
+  (db.prFiles ??= {})[final.number] = [{ filename: "src/text.mjs", sha: "blob-a", status: "modified" }, { filename: "docs/PM_HANDOFF.md", sha: "doc-a", status: "modified" }];
+  db.commitInfo = { ...(db.commitInfo ?? {}), [final.head.sha]: { commit: { committer: { date: "2026-12-22T10:00:00Z" } } } };
+  if (photos !== "none") (db.shotIndex ??= {})[`pr-${final.number}/${final.head.sha.slice(0, 7)}`] = photos === "fail" ? { files: [], skipped: [{ name: "a-390.png", reason: "x" }] } : { files: [{ name: "a-390.png" }], skipped: [] };
+  ciPass(final.head.sha);
+  await ciDone(final.number);
+  const asks = () => db.comments[n].filter((c) => /화면 시안 확인 필요/.test(c.body)).length;
+  assert.equal(asks(), 1, "확인 부탁 한 번");
+  assert.ok(state(n).screenAskFp, "부탁한 지문 기록");
+  return { n, issue, final, asks };
+}
+const afterAsk = (n, min) => new Date(Date.parse(state(n).screenAskAt) + min * 60_000).toISOString();
+const approveAt = (n, at) => { (db.events ??= {})[n] = [{ event: "labeled", label: { name: "orch:screen-ok" }, actor: { login: OWNER.login }, created_at: at }]; };
+const syncedHead = (final, hex, date) => {
+  final.head = { ...final.head, sha: hex.repeat(20) };
+  final.mergeable = true;
+  db.commitInfo[final.head.sha] = { commit: { committer: { date } } };
+  ciPass(final.head.sha);
+};
+
+test("2.189.0 [시간] 화면 확인을 기다리는 동안 main과 충돌해도 합치지 않고, 확인이 붙으면 한 번 합친 뒤 다시 묻지 않고 반영(화면 밖 파일만 바뀜)", async () => {
+  try {
+    const { n, issue, final, asks } = await screenWaitSetup("a8");
+    const syncs = db.syncs?.length ?? 0;
+    final.mergeable = false;                                    // 그사이 main이 움직임
+    await ciDone(final.number);
+    await fire("schedule", {}).catch(() => {});
+    assert.equal(db.syncs?.length ?? 0, syncs, "확인 전에는 main을 합치지 않음");
+    assert.equal(state(n).status, "finalizing");
+    approveAt(n, afterAsk(n, 30));                               // 소유자가 사진을 보고 확인
+    await fire("issues", { action: "labeled", label: { name: "orch:screen-ok" }, sender: OWNER, issue });
+    assert.equal(db.syncs.length, syncs + 1, "확인 뒤 main을 한 번 합침");
+    assert.ok(!final.merged_at);
+    syncedHead(final, "a9", afterAsk(n, 40));                    // 합치기 커밋(확인보다 뒤)
+    db.prFiles[final.number] = [{ filename: "src/text.mjs", sha: "blob-a", status: "modified" }, { filename: "docs/PM_HANDOFF.md", sha: "doc-b", status: "modified" }];   // 충돌 정리는 화면 밖 문서만 바꿈(#803 모양)
+    await ciDone(final.number);
+    assert.equal(asks(), 1, "main만 들어온 커밋에는 다시 묻지 않음");
+    assert.ok(final.merged_at, "앞 확인으로 반영");
+  } finally {
+    db.screensRun = false; db.impactMap = null; db.shotIndex = null;
+  }
+});
+
+test("2.189.0 [시간] 확인 뒤 합치기가 계획 파일 내용을 바꾸면(지문 달라짐) 앞 확인을 쓰지 않고 다시 물음", async () => {
+  try {
+    const { n, issue, final, asks } = await screenWaitSetup("aa");
+    final.mergeable = false;
+    approveAt(n, afterAsk(n, 30));
+    await fire("issues", { action: "labeled", label: { name: "orch:screen-ok" }, sender: OWNER, issue });
+    syncedHead(final, "ab", afterAsk(n, 40));
+    db.prFiles[final.number] = [{ filename: "src/text.mjs", sha: "blob-b", status: "modified" }, { filename: "docs/PM_HANDOFF.md", sha: "doc-a", status: "modified" }];   // 충돌 정리가 화면 파일을 바꿈
+    await ciDone(final.number);
+    assert.ok(!final.merged_at, "바뀐 화면은 다시 확인");
+    assert.equal(asks(), 2, "새로 확인 부탁");
+  } finally {
+    db.screensRun = false; db.impactMap = null; db.shotIndex = null;
+  }
+});
+
+test("2.189.0 [시간] 부탁 뒤 화면 파일이 바뀐 커밋(고치기 등)이 main과 충돌하면 옛 부탁으로 기다리지 않고 예전처럼 합침", async () => {
+  try {
+    const { final } = await screenWaitSetup("ac");
+    const syncs = db.syncs?.length ?? 0;
+    final.head = { ...final.head, sha: "ad".repeat(20) };        // 고치기 커밋: 화면 파일 내용이 바뀜, 새 부탁 전
+    db.prFiles[final.number] = [{ filename: "src/text.mjs", sha: "blob-c", status: "modified" }, { filename: "docs/PM_HANDOFF.md", sha: "doc-a", status: "modified" }];
+    final.mergeable = false;
+    await ciDone(final.number);
+    assert.equal(db.syncs.length, syncs + 1, "지금 내용의 부탁이 없으니 main을 합침(영영 기다리지 않음)");
+  } finally {
+    db.screensRun = false; db.impactMap = null; db.shotIndex = null;
+  }
+});
+
+// 2.189.0 검수 #886: 부탁 뒤 화면 밖 파일만 고친 엔진 밖 커밋(사람·PM 푸시)이 충돌하면 기다리지 않고 합침 → 재검수 → 부탁 기록 지움
+test("2.189.0 [버그] 부탁 뒤 화면 밖 파일만 고친 엔진 밖 커밋이 main과 충돌하면 기다리지 않고 합치고, 합친 뒤 엔진 밖 커밋 재검수로 부탁 기록을 지움", async () => {
+  try {
+    const { n, final } = await screenWaitSetup("c1");
+    const syncs = db.syncs?.length ?? 0;
+    const human = "c2".repeat(20);
+    final.head = { ...final.head, sha: human };                  // 사람이 화면 밖 문구 파일만 고친 커밋(화면 파일 지문 그대로)
+    db.prFiles[final.number] = [{ filename: "src/text.mjs", sha: "blob-a", status: "modified" }, { filename: "docs/PM_HANDOFF.md", sha: "doc-x", status: "modified" }];
+    db.compareCommits = { [human]: [{ sha: human, commit: { committer: { name: "jonghee" }, message: "문구 고침" } }] };
+    final.mergeable = false;
+    await ciDone(final.number);
+    assert.equal(db.syncs.length, syncs + 1, "엔진 밖 커밋이 있으니 기다리지 않고 main을 합침");
+    // 합친 뒤 CI 통과 → 엔진 밖 커밋 재검수로 가며 부탁 기록을 지움
+    const merged = "c3".repeat(20);
+    syncedHead(final, "c3", afterAsk(n, 20));
+    db.compareCommits[merged] = [{ sha: human, commit: { committer: { name: "jonghee" }, message: "문구 고침" } }, { sha: merged, commit: { committer: { name: "orch-bot" }, message: "Merge main" } }];
+    await ciDone(final.number);
+    assert.equal(state(n).status, "rechecking", "엔진 밖 커밋 재검수");
+    assert.equal(state(n).screenAskFp ?? null, null, "부탁 기록 지움(고친 화면을 다시 물음)");
+  } finally {
+    db.screensRun = false; db.impactMap = null; db.shotIndex = null; db.compareCommits = null;
+  }
+});
+
+test("2.189.0 [시간] 부탁 뒤 엔진 커밋만 들어오고(화면 파일 그대로) 충돌하면 그대로 기다림", async () => {
+  try {
+    const { final } = await screenWaitSetup("c4");
+    const syncs = db.syncs?.length ?? 0;
+    const eng = "c5".repeat(20);
+    final.head = { ...final.head, sha: eng };
+    db.compareCommits = { [eng]: [{ sha: eng, commit: { committer: { name: "orch-bot" }, message: "final sync" } }] };
+    final.mergeable = false;
+    await ciDone(final.number);
+    assert.equal(db.syncs?.length ?? 0, syncs, "엔진 커밋뿐이면 합치지 않고 확인을 기다림");
+  } finally {
+    db.screensRun = false; db.impactMap = null; db.shotIndex = null; db.compareCommits = null;
+  }
+});
+
+test("2.189.0 [실패] 부탁 뒤 새 커밋의 목록 읽기가 실패하면 기다리지 않고 예전처럼 main을 합침", async () => {
+  try {
+    const { final } = await screenWaitSetup("c6");
+    const syncs = db.syncs?.length ?? 0;
+    final.head = { ...final.head, sha: "c7".repeat(20) };
+    final.mergeable = false;
+    db.failCompare = true;
+    await ciDone(final.number);
+    db.failCompare = false;
+    assert.equal(db.syncs.length, syncs + 1, "모르면 기다리지 않음");
+  } finally {
+    db.failCompare = false; db.screensRun = false; db.impactMap = null; db.shotIndex = null;
+  }
+});
+
+// 2.189.0 검수 #882 1: 충돌로 확인을 기다리는 동안에도 부탁 글의 '사진 올리는 중' 줄이 실제 결과로 바뀜
+test("2.189.0 [버그] 확인 대기 중 충돌이어도 부탁 글의 사진 줄을 실제 결과(사진 실패)로 고침", async () => {
+  try {
+    const { n, final } = await screenWaitSetup("b1", { photos: "none" });   // 부탁 때는 사진 묶음 없음 → 올리는 중
+    const ask = () => db.comments[n].find((c) => /화면 시안 확인 필요/.test(c.body)).body;
+    assert.match(ask(), /사진 올리는 중/);
+    db.shotIndex = { [`pr-${final.number}/${final.head.sha.slice(0, 7)}`]: { files: [], skipped: [{ name: "a-390.png", reason: "크기 한도" }] } };
+    final.mergeable = false;
+    await ciDone(final.number);
+    assert.doesNotMatch(ask(), /사진 올리는 중/, "충돌로 기다려도 줄을 고침");
+    assert.match(ask(), /사진 실패/);
+  } finally {
+    db.screensRun = false; db.impactMap = null; db.shotIndex = null;
+  }
+});
+
+// 2.189.0 검수 #882 2: 앞 부탁의 사진이 실패였으면 화면 지문이 같아도 새 커밋 사진으로 다시 묻고, 그 부탁 시각부터 세지 않음
+test("2.189.0 [버그] 사진 실패였던 부탁 뒤 화면 목록만 고친 새 커밋은 다시 물음(앞 확인을 쓰지 않음)", async () => {
+  try {
+    const { n, issue, final, asks } = await screenWaitSetup("b2", { photos: "fail" });
+    approveAt(n, afterAsk(n, 5));                                    // 사진 없이 붙인 확인
+    syncedHead(final, "b3", afterAsk(n, 10));                        // 화면 목록(scripts/screens)만 고친 커밋 — 화면 파일 지문 그대로
+    db.shotIndex[`pr-${final.number}/${final.head.sha.slice(0, 7)}`] = { files: [{ name: "a-390.png" }], skipped: [] };
+    await ciDone(final.number);
+    assert.equal(asks(), 2, "새 사진으로 다시 물음");
+    assert.ok(!final.merged_at, "사진 없이 붙인 확인으로 반영하지 않음");
+    approveAt(n, afterAsk(n, 30));
+    await fire("issues", { action: "labeled", label: { name: "orch:screen-ok" }, sender: OWNER, issue });
+    assert.ok(final.merged_at, "새 사진을 보고 붙인 확인으로 반영");
+  } finally {
+    db.screensRun = false; db.impactMap = null; db.shotIndex = null;
+  }
+});
+
+// 2.189.0 검수 #882 3: 확인 순간 GitHub이 합칠 수 있는지 계산 중(null)이면 합치러 가지 않고(405로 멈췄음) 다음 평가에서 main을 합침
+test("2.189.0 [버그] 확인 순간 합칠 수 있는지 계산 중이면 멈추지 않고 다음 평가에서 main을 한 번 합침", async () => {
+  try {
+    const { n, issue, final } = await screenWaitSetup("b4");
+    const syncs = db.syncs?.length ?? 0;
+    final.mergeable = false;
+    await ciDone(final.number);
+    final.mergeable = null;                                          // main이 또 움직여 다시 계산 중
+    approveAt(n, afterAsk(n, 30));
+    await fire("issues", { action: "labeled", label: { name: "orch:screen-ok" }, sender: OWNER, issue });
+    assert.notEqual(state(n).status, "blocked", "405로 멈추지 않음");
+    assert.ok(!final.merged_at);
+    final.mergeable = false;                                         // 계산 끝: 충돌
+    await fire("schedule", {}).catch(() => {});
+    assert.equal(db.syncs.length, syncs + 1, "확인 뒤 main을 한 번 합침");
+  } finally {
+    db.screensRun = false; db.impactMap = null; db.shotIndex = null;
+  }
+});
+
+// 2.189.0 검수: 사진 묶음이 끝내 안 올라오면(올리는 중 그대로) 영영 기다리지 않고, 한도가 지나면 예전처럼 main을 합침
+test("2.189.0 [버그] 확인 부탁 뒤 사진이 한도 넘게 올리는 중이면 충돌 때 기다리지 않고 main을 합침", async () => {
+  try {
+    const { n, final } = await screenWaitSetup("b5", { photos: "none" });
+    const syncs = db.syncs?.length ?? 0;
+    final.mergeable = false;
+    await ciDone(final.number);
+    assert.equal(db.syncs?.length ?? 0, syncs, "한도 안: 기다림");
+    const st = state(n);
+    db.issues[n].body = C.composeBody(db.issues[n].body, C.parsePlan(db.issues[n].body).plan, { ...st, screenAskAt: new Date(Date.now() - 46 * 60_000).toISOString() });
+    await ciDone(final.number);
+    assert.equal(db.syncs.length, syncs + 1, "한도 지남: main을 합침");
+  } finally {
+    db.screensRun = false; db.impactMap = null; db.shotIndex = null;
+  }
+});
+
+// 2.189.0 검수: 엔진이 최종 PR을 고치러 가면(검수 지적 고침 등) 확인 부탁 기록을 지워, 화면 밖 코드만 고친 커밋도 다시 확인받음
+test("2.189.0 [버그] 확인 뒤 최종 PR 검수 지적 고침이 시작되면 앞 확인 기록을 지움(화면 밖만 고쳐도 다시 확인)", async () => {
+  try {
+    const { n, final } = await screenWaitSetup("b6");
+    assert.ok(state(n).screenAskFp);
+    directVerdict(final.number, final.head.sha, "FAIL");   // 최종 PR head에 검수 지적
+    await ciDone(final.number);
+    assert.equal(state(n).status, "fixing", "검수 지적 고침 시작");
+    assert.equal(state(n).screenAskFp ?? null, null, "확인 부탁 기록 지움");
+    assert.equal(state(n).screenAskShot ?? null, null);
+  } finally {
+    db.screensRun = false; db.impactMap = null; db.shotIndex = null;
+  }
+});
+
+// 2.189.0 검수 #885: 사진 갈래는 PR마다 최근 2묶음만 남겨 main 합치기가 이어지면 부탁 때 묶음이 지워진다 — 부탁 글의 사진 줄 표시로 앞 확인을 이어 씀
+test("2.189.0 [시간] 확인 뒤 부탁 때 사진 묶음이 정리돼도(최근 2묶음만 남김) 화면이 그대로면 다시 묻지 않고 반영", async () => {
+  try {
+    const { n, issue, final, asks } = await screenWaitSetup("b7");
+    approveAt(n, afterAsk(n, 30));
+    final.mergeable = false;
+    await fire("issues", { action: "labeled", label: { name: "orch:screen-ok" }, sender: OWNER, issue });
+    db.shotIndex = {};                                              // 합치기가 두 번 이어져 부탁 때 묶음이 지워짐
+    syncedHead(final, "b8", afterAsk(n, 40));
+    await ciDone(final.number);
+    assert.equal(asks(), 1, "다시 묻지 않음");
+    assert.ok(final.merged_at, "앞 확인으로 반영");
+  } finally {
+    db.screensRun = false; db.impactMap = null; db.shotIndex = null;
+  }
+});
+
+// 2.189.0 검수 #885: 취소 뒤 다시 시작하면 옛 화면 확인 부탁 기록을 쓰지 않음
+test("2.189.0 [버그] 취소 뒤 다시 시작하면 화면 확인 부탁 기록을 지움", async () => {
+  try {
+    const { n, issue } = await screenWaitSetup("b9");
+    assert.ok(state(n).screenAskFp);
+    const st = state(n);
+    db.issues[n].body = C.composeBody(db.issues[n].body, C.parsePlan(db.issues[n].body).plan, { ...st, status: "cancelled", reason: "orch:cancel 라벨" });
+    db.issues[n].labels = db.issues[n].labels.filter((l) => !["orch:run", "orch:blocked"].includes(l.name));
+    await fire("issues", { action: "labeled", label: { name: "orch:go" }, sender: { login: "o" }, issue: db.issues[n] });
+    assert.equal(state(n).status, "implementing", "다시 시작");
+    assert.equal(state(n).screenAskFp ?? null, null);
+    assert.equal(state(n).screenAskShot ?? null, null);
+  } finally {
+    db.screensRun = false; db.impactMap = null; db.shotIndex = null;
+  }
 });
