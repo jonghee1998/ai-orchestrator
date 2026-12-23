@@ -2436,19 +2436,22 @@ async function dispatchNextPlan(why, { ifIdle = false } = {}) {
 async function rerunInfraChecks(run, pr, checkRuns, where) {
   const opt = { head: pr.head.sha, rerunFor: run.state?.ciRerunFor ?? null };
   // 2.207.0: 실패한 검사가 설치 단계에서 실패했는지 — 다시 돌릴 수 있을 때만 읽는다(모두 준비 실패라고 쳐도 안 되면 읽지 않음)
-  const bad = (checkRuns ?? []).filter((c) => c.conclusion === "failure" && !SELF_CHECKS.includes(String(c.name ?? "").replace(/^.* \/ /, ""))).map((c) => c.id), setupFailed = [];
+  const bad = (checkRuns ?? []).filter((c) => c.conclusion === "failure" && !SELF_CHECKS.includes(String(c.name ?? "").replace(/^.* \/ /, ""))).map((c) => c.id), setupFailed = [], collected = [];
   if (bad.length <= 10 && C.infraRerun(checkRuns, SELF_CHECKS, { ...opt, setupFailed: bad }).ok) {
+    const rest = [];
     for (const id of bad) {
       const job = await ro().get(`/actions/jobs/${id}`).catch((e) => { log(`PR #${pr.number}: job ${id} read failed: ${e.message}`); return null; });
-      if (!C.setupStepFailed(job)) break;
-      setupFailed.push(id);
+      if (C.setupStepFailed(job)) setupFailed.push(id); else if (C.oneStepJob(job)) rest.push([id, job]); else break;   // 단계가 여럿인 잡이 설치 말고 다른 단계에서 실패 = 코드 실패
     }
+    // 2.220.0: 결과만 모으는 잡이면 원인이 아니다(앞에 설치 실패·취소가 있을 때만)
+    const causes = checkRuns.filter((c) => setupFailed.includes(c.id) || C.INFRA_CONCLUSIONS.has(c.conclusion));
+    for (const [id, job] of rest) if (C.collectorFailed(checkRuns.find((c) => c.id === id), job, causes)) collected.push(id);
   }
-  const r = C.infraRerun(checkRuns, SELF_CHECKS, { ...opt, setupFailed });
+  const r = C.infraRerun(checkRuns, SELF_CHECKS, { ...opt, setupFailed, collected });
   if (!r.ok) return false;
   const done = [];
-  for (const [i, id] of r.ids.entries()) {
-    try { await ro().post(`/actions/jobs/${id}/rerun`, {}); done.push(r.names[i]); } catch (e) { log(`PR #${pr.number}: rerun of check ${id} failed: ${e.message}`); }
+  for (const c of r.calls) {
+    try { await ro().post(c.path, {}); done.push(...c.names); } catch (e) { log(`PR #${pr.number}: rerun of check ${c.ids.join(", ")} failed: ${e.message}`); }
   }
   if (!done.length) return false;
   await save(run, { ciRerunFor: pr.head.sha }, `↻ ${where} PR #${pr.number}의 검사(${done.join(", ")})가 코드 실패가 아니라 설치 실패·시간 초과·취소로 끝나 한 번 다시 돌립니다. 또 끝나지 않으면 고치기로 넘깁니다.`);
