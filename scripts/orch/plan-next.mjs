@@ -502,8 +502,6 @@ async function claude() {
  * 전에는 첫 실패에도 1시간 쉬어 Quant가 83분을 잃었다(병목 조사 12-13, 원인 12).
  */
 export const failCoolMin = (count) => ((count ?? 1) >= 2 ? 60 : 10);
-/** When a failed plan-next may run again (gate cool-down + 1 minute). */
-export const retryAt = (failAtIso, count = 1) => new Date(Date.parse(failAtIso) + (failCoolMin(count) + 1) * 60 * 1000).toISOString();
 
 /** 계획 쓰기가 Claude 한도로 끝났으면 다시 볼 시각. 며칠짜리(주간) 한도여도 하루 안에 한 번은 다시 본다(그사이 한도가 바뀔 수 있음). */
 export function claudeLimit(transcript, nowMs = Date.now()) {
@@ -563,7 +561,7 @@ async function publish() {
     await gh.post("/issues", { title: "사람 할 일 (자동 모드)", body: humanBody("", { todos, state }), labels: [HUMAN_LABEL] });
   }
   // Schedules are unreliable (GitHub drops them for hours): wake the watchdog ourselves when the cool-down ends.
-  // 쓰기에 실패하면 10분(연속이면 1시간) 쉰다(retryAt). 그 뒤 다시 부르는 것은 순찰 G2(reconcile.mjs) — 잠자는 wait.yml은 2.21.0에 뺐다.
+  // 쓰기에 실패하면 10분(연속이면 1시간) 쉰다(failCoolMin). 그 뒤 다시 부르는 것은 순찰 G2(reconcile.mjs) — 잠자는 wait.yml은 2.21.0에 뺐다.
   console.log(`[plan-next] ${note}`);
 }
 

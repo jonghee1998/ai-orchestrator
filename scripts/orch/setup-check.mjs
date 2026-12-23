@@ -111,7 +111,7 @@ export function safariGaps({ ci, hasScreens }) {
   const out = [];
   if (!/(?:playwright install|pw-install\.sh)[^\n]*\bwebkit\b/.test(ci)) out.push("`npx playwright install --with-deps chromium webkit`(사파리 엔진 설치)");
   if (!/screens-proof\.mjs/.test(ci)) out.push("화면 검사 뒤 `node \"$RUNNER_TEMP/orch/screens-proof.mjs\" .screens`(사파리 사진 확인)");
-  if (!/screens-log\.mjs|scripts\/screens\/log-dump\.mjs/.test(ci)) out.push(   // 허브는 자기 log-dump(같은 일)
+  if (!/screens-log\.mjs/.test(ci)) out.push(
     "`node \"$RUNNER_TEMP/orch/screens-log.mjs\" out .screens`(사진을 잡 로그에 남겨 PM이 사용자에게 보여 줌)");
   return out;
 }
