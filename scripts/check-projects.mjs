@@ -10,6 +10,7 @@ import crypto from "node:crypto";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { projectCaller, calleesOf, usesPrTarget } from "./engine-callers.mjs";
 import { globRe, structureRootsOf, modulesOf, mentionsPath, envViolations } from "./orch/doc-sync.mjs";
+import { engineVersion } from "./orch/changes.mjs";
 import { runInterpolations } from "./orch/workflow-lint.mjs";
 import { routesOf, routeCovered, skipped, screensTextOf, screensScriptProblem, SCREENS_RUNNER } from "./orch/screen-routes.mjs";
 import { execFileSync } from "node:child_process";
@@ -141,7 +142,7 @@ export function checkProject(proj, dir, registry, hubRoot = HUB_ROOT) {
   const eng = registry.engine;
 
   // E1 엔진 — 2.16.0부터 엔진(scripts/orch)은 허브에만 있다. 프로젝트는 복사본을 두지 않고, 어디서도 scripts/orch를 부르지 않는다.
-  const hubVer = read(path.join(hubRoot, eng.dir, "VERSION")).trim();
+  const hubVer = engineVersion(hubRoot);
   const wfDir = path.join(dir, ".github/workflows");
   if (!isHub) {
     const e1 = [];

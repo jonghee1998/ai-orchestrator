@@ -10,8 +10,8 @@
 //   2) impact-map 영향 규칙 위반을 따로 뽑아 '어느 문서를 같이 고쳐야 하는지' 한 줄씩 보여 준다(doc-sync.impactViolations 그대로).
 //   3) 바뀐 파일을 이름·경로로 읽는 기존 테스트 파일을 찾는다. node로 바로 도는 것(.test.mjs/.test.js)은 돌리고,
 //      빌드가 필요한 것(.test.ts)·파이썬(test_*.py)은 이름만 알린다(CI가 돌림).
-//   4) 패치노트(src/lib/patchnotes.ts) 맨 위 버전과 엔진 버전(scripts/orch/VERSION)을 바꿨으면 base(origin/main)보다 커야 한다
-//      — 다른 PR이 먼저 같은 번호를 쓰면 여기서 잡힌다.
+//   4) 변경 기록(docs/changes/<번호>.json, 있는 저장소만): 새 기록의 형식·번호·같이 고친 문서(changes.changeErrors, CI doc-sync와 같은 함수).
+//      옛 패치노트 배열(src/lib/patchnotes.ts)에는 더 쓰지 않는다(2.196.0).
 // 이 파일은 scripts/orch/ 에 있어 모든 프로젝트에 같은 내용으로 설치된다(없는 파일·설정은 건너뜀).
 import fs from "node:fs";
 import path from "node:path";
@@ -20,44 +20,11 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 import { impactViolations, waivedFiles, ARCH_WAIVER_RE } from "./doc-sync.mjs";
 import { addedLinesByFile, wordingHits, wordingMessages, longDotChunks } from "./wording.mjs";
 import { isTestPath, isNodeTest } from "./test-files.mjs";
+import { changeErrors, isChangePath, CHANGES_DIR, PATCH_NOTES_FILE } from "./changes.mjs";
 import { parseCases, checkCases, summaryNote, isCodeFile, diffCodeLines, stickySites, shapeSites, CASES_FILE, notOwnCode } from "./case-check.mjs";
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 export const LINE_PREFIX = "pm-preflight:";
-export const PATCH_NOTES_FILE = "src/lib/patchnotes.ts";
-export const ENGINE_VERSION_FILE = "scripts/orch/VERSION";
-
-/** "2.106.0" 비교. a>b면 양수. 형식이 틀리면 NaN. */
-export function cmpVersion(a, b) {
-  const p = (v) => (/^\d+\.\d+\.\d+$/.test(String(v ?? "").trim()) ? String(v).trim().split(".").map(Number) : null);
-  const x = p(a), y = p(b);
-  if (!x || !y) return NaN;
-  for (let i = 0; i < 3; i++) if (x[i] !== y[i]) return x[i] - y[i];
-  return 0;
-}
-
-/** 패치노트 파일 글자 → 맨 위(가장 새) 버전. PATCH_NOTES 배열의 첫 version. 없으면 null. */
-export function topPatchVersion(text) {
-  const s = String(text ?? "");
-  const i = s.indexOf("PATCH_NOTES");
-  const m = /version:\s*["'](\d+\.\d+\.\d+)["']/.exec(i >= 0 ? s.slice(i) : s);
-  return m ? m[1] : null;
-}
-
-/**
- * 버전 다툼 검사. changed: 이번 변경에서 그 파일을 바꿨나. head/base: 지금·기준 버전(없으면 null).
- * @returns {{ok: boolean, skip?: boolean, msg: string}}
- */
-export function versionCheck({ name, changed, head, base }) {
-  if (!changed) return { ok: true, skip: true, msg: `${name} 안 바꿈` };
-  if (!head) return { ok: false, msg: `${name}: 지금 버전을 못 읽음` };
-  if (!base) return { ok: true, msg: `${name} ${head}(기준에 없음)` };
-  const c = cmpVersion(head, base);
-  if (Number.isNaN(c)) return { ok: false, msg: `${name}: 버전 형식이 틀림(${head} / 기준 ${base})` };
-  if (c <= 0) return { ok: false, msg: `${name} ${head}가 기준(main) ${base}보다 크지 않음 — 다른 PR이 먼저 썼을 수 있음, 다음 번호로` };
-  return { ok: true, msg: `${name} ${head} > ${base}` };
-}
-
 // 2.157.0: 테스트 파일 판정은 test-files.mjs 한 규칙(전에는 이 파일만 e2e/·.cjs를 모르고 대소문자를 가렸고, 아래 경우 표 검사는 다른 규칙을 썼다).
 export const isTestFile = isTestPath;
 /** node --test로 빌드 없이 바로 도는 테스트 — 2.157.0 test-files.mjs. */
@@ -80,6 +47,11 @@ export function testsReferencing(changed, files, read) {
   }
   return [...out].sort();
 }
+
+/** 변경 기록에서 화면에 보이는 줄만(dev·docs는 화면에 안 나옴). 다른 파일은 그대로. */
+export const shownLines = (f, lines) => (isChangePath(f) ? (lines ?? []).filter((l) => !/^\s*"(?:dev|docs)"\s*:/.test(l)) : lines);
+/** 그 커밋에 파일이 있나. */
+function gitHas(git, ref, f) { try { git("cat-file", "-e", `${ref}:${f}`); return true; } catch { return false; } }
 
 /** 결과들 → PR 본문에 붙일 한 줄. */
 /** 2.179.0: 바뀐 파일 중 엔진·PM 작업 파일(.orch/ 아래, 맨 위 .orch… 파일). 지운 것도 포함(커밋 차이에 있으면). */
@@ -166,7 +138,8 @@ export function runPreflight({ cwd = process.cwd(), base = "origin/main", run = 
       const wh = wordingHits(addedLinesByFile(patch), cfg.uiPaths ?? []);
       if (wh.length) fail(`문구 규칙 ${wh.length}건`, wordingMessages(wh).map((m) => `❌ ${m}`));
       // 2.183.1 패치노트 '·' 덩어리(patchnotes.test.ts 규칙 — 빌드 필요해 아래 관련 테스트에서 안 돎)
-      const dc = longDotChunks(addedLinesByFile(patch)[PATCH_NOTES_FILE]);
+      const added = addedLinesByFile(patch);
+      const dc = Object.keys(added).filter((f) => f === PATCH_NOTES_FILE || isChangePath(f)).flatMap((f) => longDotChunks(shownLines(f, added[f])));
       if (dc.length) fail(`패치노트 긴 '·' 덩어리 ${dc.length}건`, dc.slice(0, 5).map((c) => `❌ 공백 없이 '·'로 이은 30자 넘는 덩어리(폰에서 단어 중간 끊김): ${c} — '·' 대신 쉼표·띄어쓰기`));
     }
   } else details.push("ℹ️ docs/impact-map.json 없음 — 영향 문서 확인 건너뜀");
@@ -194,16 +167,16 @@ export function runPreflight({ cwd = process.cwd(), base = "origin/main", run = 
     if (other.length) details.push(`ℹ️ 빌드·파이썬이 필요해 안 돌린 관련 테스트(CI가 돌림): ${other.join(", ")}`);
   }
 
-  // 4) 버전 다툼(패치노트 맨 위, 엔진 VERSION)
+  // 4) 변경 기록(2.196.0): 번호가 이미 main에 있으면 git 충돌이거나 '고친 기록'으로 보이므로, 새 기록 수도 적는다.
   const atBase = (f) => { try { return sh(cwd, "git", ["show", `${base}:${f}`]); } catch { return null; } };
   const atHead = (f) => { try { return fs.readFileSync(path.join(cwd, f), "utf8"); } catch { return null; } };
-  for (const [name, file, read] of [["패치노트", PATCH_NOTES_FILE, topPatchVersion], ["엔진 VERSION", ENGINE_VERSION_FILE, (t) => (t == null ? null : String(t).trim() || null)]]) {
-    const h = atHead(file);
-    const b = atBase(file);
-    const vc = versionCheck({ name, changed: changed.includes(file), head: h == null ? null : read(h), base: b == null ? null : read(b) });
-    if (vc.skip) continue;
-    if (vc.ok) parts.push(vc.msg);
-    else fail(vc.msg);
+  if (fs.existsSync(path.join(cwd, CHANGES_DIR))) {
+    const cr = changeErrors({ changed, head: atHead, base: atBase });
+    const same = changed.filter((f) => isChangePath(f) && atHead(f) != null && atBase(f) != null && !gitHas(git, mb, f));
+    for (const f of same) cr.errors.push(`${f}: 다른 PR이 먼저 이 번호를 씀 — \`node scripts/orch/changes.mjs next\`로 새 번호를 받아 파일 이름과 version을 바꾸기`);
+    if (changed.includes(PATCH_NOTES_FILE) && /version:/.test(git("diff", "-U0", `${mb}...HEAD`, "--", PATCH_NOTES_FILE).split("\n").filter((l) => /^\+[^+]/.test(l)).join("\n"))) cr.errors.push(`${PATCH_NOTES_FILE}: 옛 패치노트에는 더 쓰지 않음 — ${CHANGES_DIR}/<번호>.json으로`);
+    if (cr.errors.length) fail(`변경 기록 ${cr.errors.length}건`, cr.errors.map((m) => `❌ ${m}`));
+    else parts.push(cr.added.length ? `변경 기록 ${cr.added.map((c) => c.version).join(", ")}` : "변경 기록 없음");
   }
   // 5) 2.107.0 경우 먼저: 코드를 바꾼 PM PR도 아홉 묶음 경우 표 + 경우마다 이번 변경의 테스트(1차 검수 실패의 가장 큰 몫, 12-18 #654·#655·#657 주간 잠금).
   //    표는 커밋하지 않는 파일(기본 .orch/CASES.md, --cases <경로>)에 쓰고, 아래 caseNote를 PR 본문에 붙인다(검수자가 읽음).

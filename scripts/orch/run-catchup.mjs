@@ -9,6 +9,7 @@
 // anything else is aborted and the step starts from the remote run branch exactly as before.
 import fs from "node:fs";
 import * as C from "./core.mjs";
+import { resolveConflicts } from "./changes.mjs";
 
 /**
  * @param {object} o
@@ -34,14 +35,14 @@ export function catchUpRunBranch({ git, runBranch, base = "main", pushUrl = "ori
     git("-c", "merge.conflictStyle=diff3", "merge", "--no-edit", "-m", msg, main);
   } catch {
     const files = git("diff", "--name-only", "--diff-filter=U").split("\n").filter(Boolean);
-    const fixes = files.map((f) => { const r = C.autoResolver(f); return r ? r(read(f)) : null; });
-    if (!files.length || fixes.some((x) => x === null)) {
+    const fixed = files.length ? resolveConflicts(files, { resolver: C.autoResolver, read }) : { ok: false };
+    if (!fixed.ok) {
       try { git("merge", "--abort"); } catch { /* nothing to abort */ }
       git("checkout", "-q", "--detach", run);
       log(`run catch-up: main has conflicts with ${runBranch} (${files.join(", ") || "?"}); starting from the old run branch`);
       return { result: "conflict", sha: runSha, files };
     }
-    files.forEach((f, i) => { write(f, fixes[i]); git("add", f); });
+    for (const w of fixed.writes) { write(w.file, w.text); git("add", w.file); }
     git("commit", "-q", "--no-edit");
     resolved = files;
   }

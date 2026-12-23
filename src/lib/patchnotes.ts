@@ -1,6 +1,6 @@
-// 패치노트 데이터 (정적). 상황판 '패치노트' 탭이 그대로 보여 줍니다.
+// 옛 패치노트 (2.195.x까지, 정적). 새 항목은 여기가 아니라 docs/changes/<번호>.json에 파일 하나로 더합니다(2.196.0, docs/changes/README.md).
+// next.config.mjs가 빌드 때 docs/changes를 읽어 CHANGE_NOTES로 넣고, 맨 아래에서 이 목록과 합칩니다(화면 코드는 PATCH_NOTES만 봄).
 // 버전 규칙: 사소한 수정 +0.0.1, 큰 변화 +0.1, 아주 큰 변화 +1. v1.0.0 = 엔진 도입.
-// 새 항목은 배열 맨 앞에 추가합니다 (최신순).
 
 export type PatchNote = { version: string; date: string; pr?: number; title: string; items: string[] };
 
@@ -350,7 +350,17 @@ export const PATCH_NOTES: PatchNote[] = [
   { version: "1.0.0", date: "2026-11-21", pr: 207, title: "오케스트레이터 엔진", items: ["계획 Issue 하나로 스텝별 구현→독립 검수→CI→자동 수정(최대 3회)→최종 PR·완공 보고서", "스텝마다 Sonnet/Opus 자동 선택", "Sonnet·Opus·Codex ON/OFF, 일시정지, 작동 시간대", "위험한 변경은 사용자 승인 후 머지", "Claude·Codex 사용량 수집", "운영 매뉴얼"] },
 ];
 
-export const CURRENT_VERSION = PATCH_NOTES[0].version;
+/** 이 파일에 적힌 옛 목록만(합치기 전). */
+export const OLD_NOTES: PatchNote[] = [...PATCH_NOTES];
+
+/** 새 기록(JSON 글자, 빌드 때 넣은 값) + 옛 목록, 최신 번호 먼저. 값이 없으면 옛 목록만. */
+export function mergeNotes(raw: string | undefined, old: PatchNote[]): PatchNote[] {
+  const num = (v: string) => v.split(".").map(Number);
+  const cmp = (a: PatchNote, b: PatchNote) => { const [x, y] = [num(a.version), num(b.version)]; return y[0] - x[0] || y[1] - x[1] || y[2] - x[2]; };
+  return [...(raw ? (JSON.parse(raw) as PatchNote[]) : []), ...old].sort(cmp);
+}
+// 목록 선언 줄을 그대로 두려고(진행 중이던 계획이 그 바로 아래에 옛 방식으로 항목을 더함) 여기서 채운다.
+PATCH_NOTES.splice(0, PATCH_NOTES.length, ...mergeNotes(process.env.CHANGE_NOTES, OLD_NOTES));
 
 /** 화면 줄바꿈 자리: '·' '/' ',' 바로 뒤에서 나눈다(문자는 앞 조각 끝에 붙음). 언제나 parts.join('') === text. */
 export function softBreakParts(text: string): string[] {

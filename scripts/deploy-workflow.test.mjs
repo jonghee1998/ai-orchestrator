@@ -262,6 +262,11 @@ test("src/ 밖에서 화면 빌드에 들어가는 파일은 모두 화면 파�
     }
   };
   walk(join(root, "src"));
+  // 2.196.0: next.config.mjs도 빌드 때 파일을 읽어 화면에 넣는다(패치노트 docs/changes) — src/만 따라가면 못 본다.
+  for (const m of readFileSync(join(root, "next.config.mjs"), "utf8").matchAll(/from\s*["']\.\/([^"']+)["']/g)) outside.add(m[1]);
+  assert.ok(outside.has("scripts/orch/changes.mjs"), "next.config가 읽는 모듈");
+  for (const n of readdirSync(join(root, "docs/changes")).filter((f) => f.endsWith(".json"))) outside.add(`docs/changes/${n}`);
+  assert.ok(!SCREEN_PATH_RE.test("docs/changes/README.md"));
   assert.ok(outside.has("docs/projects.json"), "지금 알려진 바깥 빌드 입력");
   for (const f of outside) assert.ok(SCREEN_PATH_RE.test(f), `${f}가 화면 빌드에 들어가는데 SCREEN_PATH_RE에 없음`);
 });
