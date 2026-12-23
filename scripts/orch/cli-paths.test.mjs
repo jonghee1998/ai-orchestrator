@@ -23,7 +23,7 @@ globalThis.fetch = async (url, init = {}) => {
   const u = new URL(url);
   const method = init.method ?? "GET";
   const p = u.pathname.replace(/^\\/repos\\/o\\/r/, "");
-  fs.appendFileSync(process.env.STUB_LOG, JSON.stringify({ method, path: p, query: u.search, body: init.body ? JSON.parse(init.body) : null }) + "\\n");
+  fs.appendFileSync(process.env.STUB_LOG, JSON.stringify({ method, path: p, query: u.search, auth: init.headers?.Authorization, body: init.body ? JSON.parse(init.body) : null }) + "\\n");
   const r = routes.find((x) => x.method === method && new RegExp(x.path).test(p) && (!x.query || u.search.includes(x.query)));
   const status = r ? r.status ?? 200 : 404;
   let body = r ? r.body ?? {} : { message: "Not Found" };
@@ -159,6 +159,59 @@ test("2.200.0 plan-revise publish: 반영 기록이 다음 감사까지 전해�
   const none = run({ ...plan, model: null });
   assert.equal(sent(none.calls, "PATCH", /^\/issues\/5$/).length, 0, "본문을 다시 쓰지 않음");
   assert.deepEqual(sent(none.calls, "POST", /labels$/)[0].body.labels, ["orch:go"]);
+});
+
+test("2.203.0 plan-revise: 고친 곳을 넣어 올리고, 맞지 않으면 쓰지 않고 계획 전체를 쓰는 방식으로 한 번만 다시 부르고, 그 사이 바뀐 계획은 덮어쓰지 않는다", async () => {
+  const { reviewComment, planHash } = await import("./plan-review.mjs");
+  const mk = (n, o = {}) => ({ ...o, goal: "g", steps: Array.from({ length: n }, (_, i) => ({ id: i + 1, title: `t${i + 1}`, task: `일 ${i + 1}`, done_when: ["d"] })) });
+  const it = (plan, note = "") => ({ number: 5, state: "open", title: "[plan] x", labels: [], user: { login: "o" }, body: `${note}\n\`\`\`json\n${JSON.stringify(plan)}\n\`\`\`` });
+  const fix = { partial: true, edits: [{ step: 1, field: "task", find: "일 1", replace: "새 일" }] }, miss = { partial: true, edits: [{ step: 1, field: "task", find: "없는 글", replace: "x" }] };
+  const AGAIN = "/actions/workflows/plan-revise.yml/dispatches", NOTE = "/issues/5/comments", GO = "/issues/5/labels";
+  const go = ({ round = 1, before = it(mk(3)), after = before, out = fix, mode = "false", hash = "h", down = false }) => {
+    const audit = { user: { id: 41898282, type: "Bot", login: "github-actions[bot]" }, created_at: "2026-12-23T00:00:00Z", body: reviewComment({ round, hash, reviewer: "claude", review: { verdict: "REVISE", summary: "s", findings: [{ step: 1, severity: "high", body: "지적" }] } }) };
+    const env = { ISSUE: "5", ORCH_AUTO: "on", RUNNER_TEMP: fs.mkdtempSync(path.join(tmp, "revise-")), GITHUB_TOKEN: "wf", REVISE_MODE: mode, ORCH_REDISPATCH_WAIT_MS: "0" };
+    const routes = (issue) => [{ method: "GET", path: "^/issues/5$", body: issue }, { method: "GET", path: "^/issues/5/comments$", body: [audit] }, { method: "PATCH", path: "^/issues/5$", body: {} }, ...(down ? [{ method: "POST", path: AGAIN, status: 503, body: {} }] : []), { method: "POST", path: `^(${NOTE}|${GO}|${AGAIN})$`, status: 201, body: {} }];
+    const prep = runCli("plan-revise.mjs", ["prepare"], routes(before), { env });
+    assert.match(prep.out, /skip=false/, prep.out);
+    const r = runCli("plan-revise.mjs", ["publish"], routes(after), { files: { ".orch/PLAN_REVISED.json": JSON.stringify(out), ".orch/PLAN_REVISE_NOTES.md": "- 고침" }, env });
+    assert.equal(r.status, 0, r.out);
+    const again = sent(r.calls, "POST", /dispatches$/)[0], patch = sent(r.calls, "PATCH", /^\/issues\/5$/)[0]?.body.body;
+    return { asked: fs.readFileSync(path.join(env.RUNNER_TEMP, "plan-revise-prompt.md"), "utf8"), plan: patch ? C.parsePlan(patch).plan : null, posts: sent(r.calls, "POST", /./).map((c) => c.path), again: again?.body.inputs, auth: again?.auth, note: sent(r.calls, "POST", /comments$/)[0]?.body.body };
+  };
+  const seen = (x) => [x.plan?.steps[0].task ?? null, x.posts, x.again?.final ?? null];
+  assert.deepEqual(seen(go({})), ["새 일", [NOTE], null], "고친 본문이 다음 감사를 연다");
+  assert.deepEqual(seen(go({ round: 3 })), ["새 일", [NOTE, GO], null], "마지막 라운드는 바로 시작");
+  assert.deepEqual(seen(go({ out: { partial: true } })), [null, [NOTE, GO], null], "고칠 것이 없으면 바로 시작");
+  // 맞지 않으면 쓰지도 시작하지도 않고 다시 부름. 다시 부른 실행은 전체를 쓰고, 또 맞지 않으면 되풀이하지 않는다
+  for (const round of [1, 3]) {
+    const x = go({ round, out: miss });
+    assert.deepEqual([seen(x), x.auth, x.again.issue], [[null, [AGAIN], "whole"], "Bearer wf", "5"], "BOT_PAT에는 Actions 권한이 없음");
+  }
+  assert.match(go({}).asked, /"partial":true/);
+  const whole = go({ mode: "whole", out: { ...mk(4), context: "넣고 뺌" } });
+  assert.doesNotMatch(whole.asked, /"partial"/);
+  assert.deepEqual([whole.plan.steps.length, whole.posts], [4, [NOTE]]);
+  const twice = go({ mode: "whole", out: miss });
+  assert.deepEqual(seen(twice), [null, [NOTE], null]);
+  assert.match(twice.note, /⚠️ 고친 계획을 쓰지 못했습니다: goal이 비어[\s\S]*사람이 확인/);
+  // 다시 부르지 못하면(세 번) 조용히 서 있지 않고 예전처럼 알린다
+  const lost = go({ out: miss, down: true });
+  assert.deepEqual(seen(lost), [null, [AGAIN, AGAIN, AGAIN, NOTE], "whole"]);
+  assert.match(lost.note, /⚠️ 고친 계획을 쓰지 못했습니다/);
+  assert.deepEqual(seen(go({ round: 3, out: miss, down: true }))[1], [AGAIN, AGAIN, AGAIN, NOTE, GO]);
+  const stuck = go({ round: 3, after: it(mk(2)), down: true });
+  assert.deepEqual([stuck.posts, stuck.note.startsWith("<!-- orch:pm-auto -->")], [[AGAIN, AGAIN, AGAIN, NOTE], false], "반영 표시가 아니라 다시 실행하면 이어짐");
+  // 그 사이 사람이 계획을 바꿈: 라운드가 남았으면 바뀐 본문이 감사를 열고, 감사가 안 열리는 경우(마지막 라운드·감사받은 글로 되돌림·단계만 바꿈)는 다시 부름
+  const hash = planHash(C.parsePlan(it(mk(3)).body).plan);
+  assert.deepEqual(seen(go({ after: it(mk(2)) })), [null, [], null]);
+  assert.deepEqual(seen(go({ round: 3, after: it(mk(2)) })), [null, [AGAIN], "true"]);
+  assert.deepEqual(seen(go({ before: it(mk(2)), after: it(mk(3)), hash })), [null, [AGAIN], "false"]);
+  assert.deepEqual(seen(go({ before: it(mk(3, { phase: "1" })), after: it(mk(3, { phase: "2" })), hash })), [null, [AGAIN], "false"]);
+  assert.deepEqual(seen(go({ after: it(mk(3), "사람이 앞글만 고침") })), ["새 일", [NOTE], null], "계획이 그대로면 반영");
+  // 워크플로가 토큰과 방식을 두 단계에 넘긴다
+  const wf = fs.readFileSync(path.join(HERE, "../../.github/workflows/engine-plan-revise.yml"), "utf8"), envOf = (cmd) => wf.slice(wf.indexOf(`plan-revise.mjs" ${cmd}`)).split("- name:")[0];
+  for (const cmd of ["prepare", "publish"]) assert.match(envOf(cmd), /REVISE_MODE: \$\{\{ inputs\.final \}\}/);
+  assert.match(envOf("publish"), /GITHUB_TOKEN: \$\{\{ github\.token \}\}/);
 });
 
 test("경로 점검(12-13) A4: plan-next publish — 계획 쓰기 실패는 첫 번째면 10분, 3시간 안 연속이면 60분 뒤 다시", () => {
