@@ -5,7 +5,7 @@
 import fs from "node:fs";
 import path from "node:path";
 
-/** 명령 글에서 따옴표로 묶인 글자 · heredoc 본문(끝까지). 명령을 읽는 곳(ci-shape·tool-time·tools)이 함께 쓴다(2.239.0). */
+/** 명령 글에서 따옴표로 묶인 글자 · heredoc 본문(끝까지). 명령을 읽는 곳(ci-shape·tool-time·tools)이 함께 쓴다(2.240.0). */
 export const QUOTED_RE = /'[^']*'|"(?:\\.|[^"\\])*"/g, HEREDOC_RE = /<<-?\s*['"]?\w+['"]?[\s\S]*$/;
 
 /**

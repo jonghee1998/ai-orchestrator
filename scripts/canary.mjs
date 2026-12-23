@@ -10,7 +10,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { client } from "./orch/github.mjs";
-import { readState } from "./orch/core.mjs";
+import { readState, isCancelled } from "./orch/core.mjs";
 import { probeWrite } from "./orch/token-check.mjs";
 import { isoTime } from "./health.mjs";
 import { readWeeklyLock } from "./orch/weekly-lock.mjs";
@@ -536,6 +536,7 @@ export async function tick(candidateIn = null, io = {}) {
     if (!cur) await hub.post("/git/refs", { ref: `refs/heads/${canaryRef}`, sha: target });
     else if (cur.object.sha !== target) await hub.patch(`/git/refs/heads/${canaryRef}`, { sha: target, force: true });
     if (d.action !== "not-ready") {
+      await closeOldTrials(box).catch((e) => log(`끝난 시험 계획 닫기 실패: ${e.message}`));
       let is;
       try {
         const title = d.action === "pre-start" ? `[plan] 엔진 카나리 ${short(target)} (미리 시험 PR #${candidate.pr})` : `[plan] 엔진 카나리 ${short(target)}`;
@@ -566,11 +567,26 @@ async function main() {
     ? { sha: process.env.CANARY_PR_SHA, pr: Number(process.env.CANARY_PR) } : null;
   await follow(candidate, until);
 }
+/** 2.236.0: 취소한 채 열려 있는 옛 카나리 계획을 닫는다(중단되면 orch:cancel만 붙여, 12-24에 셋이 열린 채 남아 순찰·점검이 매번 다시 봤다). */
+export async function closeOldTrials(box) {
+  for (const i of await box.get("/issues?state=open&sort=created&direction=desc&per_page=50"))
+    if (!i.pull_request && i.title?.startsWith("[plan] 엔진 카나리 ") && isCancelled(i)) await box.patch(`/issues/${i.number}`, { state: "closed", state_reason: "not_planned" });
+}
+
 /** 끝날 때까지(또는 until까지) 되풀이해 본다. woke는 이번에 불린 동안 하나 — 시험장 순찰을 한 번만 깨운다(2.211.0). */
-export async function follow(candidate, until, { tickFn = tick, now = Date.now, sleep = (ms) => new Promise((r) => setTimeout(r, ms)) } = {}) {
+export async function follow(candidate, until, { tickFn = tick, now = Date.now, sleep = (ms) => new Promise((r) => setTimeout(r, ms)), log = (s) => console.log(`[canary] ${s}`) } = {}) {
   const woke = { done: false };
   for (;;) {
-    const wait = followNext(await tickFn(candidate, { woke }), now(), until);
+    let wait;
+    try { wait = followNext(await tickFn(candidate, { woke }), now(), until); }
+    catch (e) {
+      // 2.236.0: GitHub 시간당 한도(12-24 03:50, 03:58)는 고장이 아니다 — 이번에 볼 수 있는 시간 안에 풀리면 기다리고, 아니면 조용히 끝낸다(20분마다 다시 봄).
+      // 전에는 실패로 끝나 PR 네 번에 빨간 표시가 붙고, 돌던 시험 지켜보기도 끊겼다.
+      if (!e?.rateLimited) throw e;
+      wait = (e.retryAfterMs ?? 60_000) + 1000;
+      if (now() + wait >= until) return log(`GitHub 시간당 한도라 이번에는 못 봄 — ${Math.ceil(wait / 60_000)}분 뒤 풀림, 다음 차례에 이어 봄`);
+      log(`GitHub 시간당 한도 — ${Math.ceil(wait / 60_000)}분 기다렸다 이어 봄`);
+    }
     if (wait === null) return;
     if (wait) await sleep(wait);
   }

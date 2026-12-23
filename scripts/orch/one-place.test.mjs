@@ -114,7 +114,7 @@ test("2.160.0 [순서] 사용량 읽기: 줄마다 JSON·JSON 배열 둘 다 마
   assert.equal(claudeFromStream(""), null);
 });
 
-// 2.239.0: 같은 값을 이름만 달리해 두 파일에 적은 것이 9가지 있었다(실패 판정 목록·PM 라벨·한도 상한·표식 …). 한쪽만 고치면 판단이 갈린다.
+// 2.240.0: 같은 값을 이름만 달리해 두 파일에 적은 것이 9가지 있었다(실패 판정 목록·PM 라벨·한도 상한·표식 …). 한쪽만 고치면 판단이 갈린다.
 /** 두 파일 이상에 같은 글자로 적힌 이름 붙인 값(글자·정규식·목록)과 긴 정규식. src = { 파일: 내용 } */
 function sameValues(src) {
   const seen = new Map(), put = (k, f) => seen.set(k, (seen.get(k) ?? new Set()).add(f));
@@ -125,7 +125,7 @@ function sameValues(src) {
   }
   return [...seen].filter(([, fs]) => fs.size > 1).map(([k, fs]) => `${[...fs].join(" · ")}: ${k}`);
 }
-test("2.239.0 [겹침] 같은 값(글자·정규식·목록)을 두 파일에 적지 않음 — 한 곳에서 내보내 함께 씀", () => {
+test("2.240.0 [겹침] 같은 값(글자·정규식·목록)을 두 파일에 적지 않음 — 한 곳에서 내보내 함께 씀", () => {
   const root = new URL("../../", import.meta.url), src = {};
   for (const d of ["scripts/", "scripts/orch/"]) for (const f of fs.readdirSync(new URL(d, root))) if (f.endsWith(".mjs") && !f.endsWith(".test.mjs")) src[d + f] = fs.readFileSync(new URL(d + f, root), "utf8");
   // 겉모양만 같고 뜻이 다르면 여기에 이유와 함께 적는다
