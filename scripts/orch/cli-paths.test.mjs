@@ -400,12 +400,13 @@ const planBody = (n, extra = {}) => "```json\n" + JSON.stringify({ goal: "g", st
 /** 마지막 스텝 PR이 열린 계획(통과 스텝 1, 스텝 2 검수 중). */
 const endingRun = (number, st = {}, more = {}) => ({ number, title: "[plan] 앞 계획", state: "open", created_at: "2026-01-01T00:00:00Z", updated_at: "2026-01-01T00:00:00Z", user: { login: "o" }, labels: [{ name: C.LABELS.run }],
   body: `${planBody(2)}\n${C.stateMarker({ v: 1, issue: number, status: "reviewing", step: 2, pr: 20, passed: { 1: 10 }, ...st })}`, ...more });
-const prewriteRoutes = (issues) => [
+const prewriteRoutes = (issues, behind = 0) => [
   { method: "GET", path: "^/issues$", query: "labels=", body: [] },
   { method: "GET", path: "^/issues$", query: "state=closed", body: [] },
   { method: "GET", path: "^/issues$", body: issues },
   ...issues.map((i) => ({ method: "GET", path: `^/issues/${i.number}$`, body: i })),
-  { method: "GET", path: "^/git/ref/heads/orch/run-7-step-2$", body: { object: { sha: "b".repeat(40) } } },
+  { method: "GET", path: "^/git/ref/heads/orch/run-7(-step-2)?$", body: { object: { sha: "b".repeat(40) } } },
+  { method: "GET", path: "^/compare/orch/run-7\\.\\.\\.orch/run-7-step-2$", body: { behind_by: behind } },
   { method: "GET", path: "^/pulls$", body: [] },
   ...planNextRoutes().filter((r) => r.path !== "^/issues$" || r.method !== "GET"),
 ];
@@ -422,6 +423,13 @@ test("2.221.0 plan-next 실제 실행: 끝나는 중인 계획의 갈래를 보�
   const made = plans(go("publish", [endingRun(7)]));
   assert.equal(made.length, 1);
   assert.deepEqual(C.parsePlan(made[0].body.body).plan.after, [7]);
+  // 같이 돈 스텝이 먼저 합쳐져 마지막 스텝 갈래에 없으면 통합 갈래를 보고, 빠진 스텝을 두 지시에 모두 알린다
+  fs.writeFileSync(out, "");
+  const lane = runCli("plan-next.mjs", ["prepare"], prewriteRoutes([endingRun(7)], 1), { env });
+  assert.equal(lane.status, 0, lane.out);
+  assert.match(fs.readFileSync(out, "utf8"), /base_ref<<(\S+)\norch\/run-7\n\1/);
+  runCli("plan-next.mjs", ["claude"], [], { env });
+  for (const f of ["plan-next-codex.md", "plan-next-pm.md"]) assert.match(fs.readFileSync(path.join(temp, f), "utf8"), /아직 없는 스텝 2/);
   // 쓰는 사이 앞 계획이 끝났으면 그대로 올린다(after는 끝난 계획이라 바로 시작)
   const doneRun = endingRun(7, { status: "done" }, { state: "closed", closed_at: "2026-01-01T00:00:00Z", labels: [{ name: C.LABELS.done }] });
   assert.equal(plans(go("publish", [doneRun])).length, 1);

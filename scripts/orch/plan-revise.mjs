@@ -63,7 +63,7 @@ export function revisePrompt({ plan, review, final, whole = false, codex = false
     "```json\n" + JSON.stringify(plan, null, 2) + "\n```",
     "## 감사 지적",
     review.findings.map((f, i) => `${i + 1}. [${f.severity}] ${f.step ? `Step ${f.step}: ` : ""}${f.body}`).join("\n") || "(없음)",
-    ...(base ? [baseNote(base)] : []),
+    ...(base?.number ? [baseNote(base)] : []),
     "## 규칙",
     "- 지적마다 저장소 코드(`CLAUDE.md`, `docs/ORCH_MANUAL.md`, `docs/PM_HANDOFF.md`의 '계획 작성 체크리스트', 관련 소스·테스트)를 직접 읽고 확인한 뒤 반영한다. 파일·함수·줄 번호는 실제로 열어 본 것만 쓴다.",
     final

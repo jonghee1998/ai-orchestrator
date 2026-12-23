@@ -22,7 +22,7 @@ import { outputWriter } from "./gh-output.mjs";
 import { writeMarker, readMarker, stripMarkers } from "./markers.mjs";   // 2.159.0 표식 한 곳
 import { kstDay } from "./iso-time.mjs";   // 2.159.0 한국 날짜 한 곳
 import { bashRule, PLAN_BASH } from "./bash-rule.mjs";
-import { PLAN_MARK, nearlyDone, baseRef, baseNote, baseLost, withAfter } from "./prewrite.mjs";
+import { PLAN_MARK, nearlyDone, lookAt, baseNote, baseLost, withAfter } from "./prewrite.mjs";
 
 export const HUMAN_LABEL = "orch:human";
 export { PLAN_MARK };
@@ -266,7 +266,7 @@ export function codexPrompt({ repo, failures = [], done = [], base = null }) {
     "추측은 '추측'이라고 쓰고, 파일·줄 번호는 실제로 열어 본 것만 쓴다.",
     ...(failures.length ? [failureSection(failures)] : []),
     ...(done.length ? [doneSection(done)] : []),
-    ...(base ? [baseNote(base)] : []),
+    ...(base?.number ? [baseNote(base)] : []),
   ].join("\n\n");
 }
 
@@ -281,7 +281,7 @@ export function claudePrompt({ repo, facts, parked = [], todos = [], prs = [], f
     ...(prs.length ? [openPrSection(prs)] : []),
     ...(failures.length ? [failureSection(failures)] : []),
     ...(done.length ? [doneSection(done)] : []),
-    ...(base ? [baseNote(base)] : []),
+    ...(base?.number ? [baseNote(base)] : []),
     "## 고르는 규칙",
     "- roadmap.json 에서 done 이 아닌 첫 단계를 이어 간다. PM_HANDOFF.md 의 결정(예: 미룬 일)을 따른다.",
     "- roadmap.json 에 phases 가 없거나 빈 배열이거나, 모두 done 이거나 보류(na) 단계만 남았으면: PM_HANDOFF.md '다음 할 일'과 검수 지적에서 대상을 고른다. 그중 `.github/`·`scripts/orch/` 같은 보호 경로를 바꿔야 하는 일(PM PR 몫)은 고르지 않는다. 고를 것이 없으면 .orch/NEXT_NONE.md 를 쓴다(2.72.0).",
@@ -448,10 +448,9 @@ async function prepare() {
   if (g.skip) { console.log(`[plan-next] skip: ${g.reason}`); setOutput("skip", "true"); setOutput("reason", g.reason); return; }
   let base = null;
   if (g.base) {   // 2.221.0: 앞 계획이 끝나는 중 — 그 결과가 든 갈래를 보고 미리 쓴다. 갈래를 모르면 예전처럼 끝난 뒤에
-    const ref = await baseRef(gh, g.base);
-    if (!ref) { const reason = `진행 중인 run 이 있음 (#${g.base.number})`; console.log(`[plan-next] skip: ${reason}`); setOutput("skip", "true"); setOutput("reason", reason); return; }
-    base = { number: g.base.number, ref };
-    console.log(`[plan-next] 앞 계획 #${base.number}이 끝나는 중 — ${ref}를 보고 미리 씀`);
+    base = await lookAt(gh, issues.find((i) => i.number === g.base.number));
+    if (!base) { const reason = `진행 중인 run 이 있음 (#${g.base.number})`; console.log(`[plan-next] skip: ${reason}`); setOutput("skip", "true"); setOutput("reason", reason); return; }
+    console.log(`[plan-next] 앞 계획 #${base.number}이 끝나는 중 — ${base.ref}를 보고 미리 씀${base.missing.length ? `(아직 없는 스텝 ${base.missing.map((s) => s.id).join(", ")})` : ""}`);
   }
   setOutput("base_ref", base?.ref ?? "");
   fs.writeFileSync(baseFile(), JSON.stringify(base));
@@ -477,7 +476,7 @@ async function prepare() {
 }
 
 const baseFile = () => path.join(env.RUNNER_TEMP ?? ".", "plan-next-base.json");
-/** prepare가 본 앞 계획({number, ref}). 없으면 null. */
+/** prepare가 본 앞 계획({number, ref, missing}). 없으면 null. */
 const readBase = () => { try { return JSON.parse(fs.readFileSync(baseFile(), "utf8")); } catch { return null; } };
 
 async function claude() {

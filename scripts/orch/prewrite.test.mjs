@@ -3,7 +3,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import * as C from "./core.mjs";
 import fs from "node:fs";
-import { PLAN_MARK, nearlyDone, baseRef, planBase, baseLost, withAfter, prewritten, baseNote } from "./prewrite.mjs";
+import { PLAN_MARK, nearlyDone, lookAt, planBase, baseLost, withAfter, prewritten, baseNote } from "./prewrite.mjs";
 import { gate, claudePrompt, codexPrompt } from "./plan-next.mjs";
 import { reviewPrompt } from "./plan-review.mjs";
 import { revisePrompt } from "./plan-revise.mjs";
@@ -38,25 +38,32 @@ test("2.221.0 gate: 막는 것이 끝나는 중인 계획 하나뿐일 때만 �
 });
 
 const fakeGh = (map) => ({ get: async (p) => map[p] ?? null });
-test("2.221.0 baseRef·planBase: 앞 계획의 결과가 든 갈래를 고른다", async () => {
-  const step = "orch/run-7-step-2", whole = { "/git/ref/heads/orch/run-7": {} }, open = { ...whole, [`/git/ref/heads/${step}`]: {} };
-  assert.equal(await baseRef(fakeGh(open), { number: 7, branch: step }), step);
-  assert.equal(await baseRef(fakeGh(whole), { number: 7, branch: step }), "orch/run-7", "그사이 합쳐져 스텝 갈래가 지워짐");
-  assert.equal(await baseRef(fakeGh(whole), { number: 7, branch: null }), "orch/run-7");
-  assert.equal(await baseRef(fakeGh({}), { number: 7, branch: step }), null, "갈래가 모두 지워짐");
+test("2.221.0 lookAt·planBase: 앞 계획의 결과가 모두 든 갈래를 고르고, 없는 스텝은 알린다", async () => {
+  const step = "orch/run-7-step-2", at = { "/git/ref/heads/orch/run-7": {}, [`/git/ref/heads/${step}`]: {}, [`/compare/orch/run-7...${step}`]: { behind_by: 0 } };
+  const st = { status: "reviewing", step: 2, pr: 20, passed: { 1: 10 } }, a = one(st);
+  const pick = async (map, issue = a) => { const b = await lookAt(fakeGh(map), issue); return b && [b.ref, b.missing.map((s) => s.id)]; };
+  assert.deepEqual(await pick(at), [step, []]);
+  // 같이 돈 스텝: 스텝 2의 갈래가 갈라진 뒤 스텝 1이 통합 갈래에 합쳐짐 — 스텝 2 갈래에는 스텝 1이 없다
+  const lanes = one({ ...st, lanes: { 2: { status: "reviewing", pr: 20, attempt: 1 } } });
+  assert.deepEqual(await pick({ ...at, [`/compare/orch/run-7...${step}`]: { behind_by: 2 } }, lanes), ["orch/run-7", [2]]);
+  assert.deepEqual(await pick({ ...at, [`/compare/orch/run-7...${step}`]: undefined }), ["orch/run-7", [2]], "비교를 못 하면 담고 있다고 보지 않음");
+  assert.deepEqual(await pick({ "/git/ref/heads/orch/run-7": {} }), ["orch/run-7", []], "그사이 합쳐져 스텝 갈래가 지워짐");
+  assert.deepEqual(await pick(at, one({ ...st, passed: { 1: 10, 2: 20 }, status: "finalizing" })), ["orch/run-7", []]);
+  assert.deepEqual(await pick(at, one({ ...st, status: "implementing", pr: null })), ["orch/run-7", [2]], "마지막 스텝을 다시 만드는 중");
+  assert.equal(await pick({ [`/git/ref/heads/${step}`]: {} }), null, "통합 갈래가 없음");
   const asked = [];
-  await baseRef({ get: async (p) => { asked.push(p); return null; } }, { number: 7, branch: step });
-  assert.ok(asked.every((p) => p.startsWith("/git/ref/heads/")), "PR은 읽지 않음 — 감사 워크플로 토큰에 그 권한이 없음");
+  await lookAt({ get: async (p) => { asked.push(p); return at[p] ?? null; } }, a);
+  assert.ok(asked.length && asked.every((p) => /^\/(git\/ref\/heads|compare)\//.test(p)), "PR은 읽지 않음 — 감사 워크플로 토큰에 그 권한이 없음");
 
   const next = { body: `${PLAN_MARK}\n${plan(1, { after: [7] })}` }, p = C.parsePlan(next.body).plan;
-  const st = { status: "reviewing", step: 2, pr: 20, passed: { 1: 10 } };
-  assert.deepEqual(await planBase(fakeGh({ ...open, "/issues/7": one(st) }), next, p), { number: 7, ref: step });
-  assert.equal(await planBase(fakeGh({ ...open, "/issues/7": { ...one({ ...st, status: "done" }), state: "closed" } }), next, p), null, "앞 계획이 끝났으면 main");
-  const redo = await planBase(fakeGh({ ...open, "/issues/7": one({ ...st, status: "implementing", pr: null }) }), next, p);
-  assert.deepEqual([redo.ref, redo.missing.map((s) => s.id)], ["orch/run-7", [2]], "마지막 스텝을 다시 만들면 통합 갈래를 보고 빠진 스텝을 알린다");
-  assert.match(baseNote(redo), /아직 없는 스텝 2 "t": do/);
+  const see = (issue) => planBase(fakeGh({ ...at, "/issues/7": issue }), next, p);
+  assert.deepEqual(await see(a), { number: 7, ref: step, missing: [] });
+  assert.match(baseNote(await see(one({ ...st, status: "implementing", pr: null }))), /아래 스텝만 아직 이 폴더에 없다[\s\S]*아직 없는 스텝 2 "t": do/);
+  assert.match(baseNote(await see(a)), /모두 만들어졌고/);
+  assert.deepEqual(await see({ ...one({ ...st, status: "done" }), state: "closed" }), { ref: "main" }, "앞 계획이 끝났으면 main을 다시 받음");
+  assert.equal(baseNote({ ref: "main" }), "");
   await assert.rejects(planBase({ get: async () => { throw new Error("502"); } }, next, p), /502/, "못 읽으면 조용히 main을 보지 않는다");
-  assert.equal(await planBase(fakeGh({ ...open, "/issues/7": one(st) }), { body: plan(1, { after: [7] }) }, p), null, "사람이 쓴 계획은 예전처럼 main");
+  assert.equal(await planBase(fakeGh({ ...at, "/issues/7": a }), { body: plan(1, { after: [7] }) }, p), null, "사람이 쓴 계획은 예전처럼 main");
 });
 
 test("2.221.0 baseLost: 끝났거나 도는 중이면 null, 취소·멈춤이면 이유", () => {

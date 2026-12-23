@@ -24,31 +24,37 @@ export function nearlyDone(issue, nowMs = Date.now()) {
 }
 
 /**
- * 지금 계획의 결과가 든 갈래 이름. 마지막 스텝의 갈래가 없으면(그사이 합쳐져 지워짐) 통합 갈래, 그것도 없으면 null.
- * PR은 읽지 않는다 — 계획 감사 워크플로의 토큰에는 PR 읽기 권한이 없어 비공개 저장소에서 403이 난다.
+ * 앞 계획의 결과를 볼 갈래와 거기에 아직 없는 스텝. 쓰기·감사·고치기가 모두 이것 하나로 정한다. 통합 갈래도 없으면 null.
+ * 마지막 스텝의 갈래는 통합 갈래의 지금 커밋을 담고 있을 때만 쓴다. 같이 돈 스텝(레인)의 갈래는 시작할 때 갈라져, 그 뒤 먼저 합쳐진 스텝의 코드가 없다(#951 검수).
+ * 담고 있지 않거나 마지막 스텝을 다시 만드는 중이면 통합 갈래를 보고 빠진 스텝을 글로 알린다.
+ * PR은 읽지 않는다 — 계획 감사 워크플로의 토큰에는 PR 읽기 권한이 없어 비공개 저장소에서 403이 난다(갈래 비교는 contents: read면 됨).
+ * @returns {{number: number, ref: string, missing: object[]}|null}
  */
-export async function baseRef(gh, base) {
-  for (const ref of [base.branch, C.runBranch(base.number)]) if (ref && (await gh.get(`/git/ref/heads/${ref}`, { allow404: true }))) return ref;
-  return null;
+export async function lookAt(gh, issue) {
+  const number = issue.number, run = C.runBranch(number), step = nearlyDone(issue)?.branch, p = C.parsePlan(issue.body);
+  const has = async (ref) => !!(await gh.get(`/git/ref/heads/${ref}`, { allow404: true }));
+  if (!p.ok || !(await has(run))) return null;
+  if (step) {
+    if (!(await has(step))) return { number, ref: run, missing: [] };   // 상태를 읽은 뒤 합쳐져 갈래가 지워짐
+    if ((await gh.get(`/compare/${run}...${step}`))?.behind_by === 0) return { number, ref: step, missing: [] };
+  }
+  const passed = C.readState(issue.body, number)?.passed ?? {};
+  return { number, ref: run, missing: p.plan.steps.filter((s) => !passed[s.id]) };
 }
 
 /**
- * 감사·고치기가 볼 갈래: 미리 쓴 계획이고 앞 계획이 아직 안 끝났으면 그 갈래, 끝났으면 null(main).
- * 미리 쓴 뒤 앞 계획의 마지막 스텝을 다시 만들게 되면(재설계·충돌) 통합 갈래를 보고, 빠진 스텝을 AI에게 글로 알린다 — main을 보면 앞 계획의 코드가 통째로 없어 틀린 지적이 나온다.
+ * 감사·고치기가 볼 갈래: 미리 쓴 계획이 아니면 null(워크플로가 받아 둔 main 그대로). 앞 계획이 아직 안 끝났으면 lookAt의 갈래,
+ * 끝났으면 main을 다시 받는다({ ref: "main" }) — main을 받은 뒤 여기까지 오는 사이에 앞 계획이 합쳐졌을 수 있다.
  * GitHub 오류는 그대로 던진다(실행이 실패로 남아 순찰 G7이 다시 부름). 조용히 main을 보지 않는다.
- * @returns {{number: number, ref: string, missing?: object[]}|null}
  */
 export async function planBase(gh, issue, plan) {
   if (!prewritten(issue, plan)) return null;
   for (const n of plan.after) {
     const it = await gh.get(`/issues/${n}`, { allow404: true });
-    if (!it || it.state !== "open" || baseLost(it)) continue;
-    const near = nearlyDone(it), ref = near && (await baseRef(gh, near));
-    if (ref) return { number: n, ref };
-    const run = await baseRef(gh, { number: n, branch: null }), p = C.parsePlan(it.body), st = C.readState(it.body, n);
-    if (run && p.ok) return { number: n, ref: run, missing: p.plan.steps.filter((s) => !st?.passed?.[s.id]) };
+    const base = it?.state === "open" && !baseLost(it) ? await lookAt(gh, it) : null;
+    if (base) return base;
   }
-  return null;
+  return { ref: "main" };
 }
 
 /** 앞 계획이 끝까지 가지 못했나. 끝났거나 아직 진행 중이면 null, 아니면 이유. 못 읽으면(null Issue) 모르는 것이라 null. */
@@ -60,8 +66,8 @@ export function baseLost(issue, nowMs = Date.now()) {
   return ["cancelled", "closed"].includes(st) ? "취소됐거나 끝나지 않고 닫힘" : null;
 }
 
-/** 쓰기·감사·고치기 AI에게 알려 줄 말. */
-export const baseNote = (base) => [
+/** 쓰기·감사·고치기 AI에게 알려 줄 말. 앞 계획의 갈래를 보는 것이 아니면 빈 글. */
+export const baseNote = (base) => !base?.number ? "" : [
   `## 앞 계획 #${base.number}이 끝나는 중 (이 폴더에 그 결과가 이미 들어 있음)`,
   `- 이 폴더는 main이 아니라 앞 계획의 갈래 \`${base.ref}\`다. ${base.missing?.length ? "앞 계획에서 아래 스텝만 아직 이 폴더에 없다." : "앞 계획의 스텝은 모두 만들어졌고 마지막 확인만 남았다."} **다음 계획은 #${base.number}이 main에 합쳐진 뒤에 시작하므로** 이 폴더의 코드가 main에 있다고 보고 판단한다.`,
   ...(base.missing ?? []).map((s) => `- 아직 없는 스텝 ${s.id} "${s.title}": ${C.oneLine(s.task, 600)} — 이 스텝이 끝난 코드가 있다고 보고 판단하고, 없다는 이유로 지적하지 않는다.`),
