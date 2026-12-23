@@ -182,7 +182,7 @@ try {
       const p = rest.split("?")[0];
       if (p.includes("/actions/workflows/") || p.endsWith("/contents/docs/architecture.json")) return false;
       return /^\/repos\/[^/]+\/[^/]+$/.test(p) || p.endsWith("/issues") || p.endsWith("/comments") || p.endsWith("/actions/variables")
-        || p.includes("/contents/") || p.includes("/compare/") || rest.includes("/actions/runs?status=");
+        || p.includes("/contents/") || p.includes("/compare/") || rest.includes("/actions/runs?status=") || /\/actions\/runs\/\d+\/jobs$/.test(p);
     };
     const getOrch = async (q = "") => {
       const r = await page.request.get(`${base}/api/orch${q}`);
@@ -297,7 +297,7 @@ try {
         ["sonnet", "Sonnet", ["orch-screens", "#11", "상황판 시험 작업", "Step 2/3", "구현 중", "orch-second", "#31", "둘째저장소 구현 작업", "Step 1/2"]],
         ["opus", "Opus", ["쉬는 중"]],
         ["fable", "Fable", ["실험실 설계·판정 · 깊은 분석(계획이 지정할 때)", "OFF"]],
-        ["codex", "Codex", ["orch-second", "#31", "둘째저장소 구현 작업", "#32", "둘째저장소 검수 작업", "Step 2/2", "검수 중"]],
+        ["codex", "Codex", ["orch-second", "#31", "둘째저장소 구현 작업", "#32", "둘째저장소 검수 작업", "Step 2/2", "검수 중", "plan-next", "다음 계획 쓰는 중"]],
         ["user", "사용자", ["#12", "승인 대기 시험 작업", "#33", "둘째저장소 승인 작업", "반영 승인 대기"]],
       ]) {
         const t = await text1(page.getByTestId(`orch-agent-${id}`));
@@ -970,7 +970,9 @@ try {
   // Codex 사용량 카드 머리: 긴 배지는 제목 아래로, 짧은 배지는 제목 오른쪽 같은 줄. 크롬·WebKit 360·390 에서 같은 함수로 본다.
   // limitedUntil 은 늘 now 뒤·월일 두 자리인 '다음 해 12/26 22:17 UTC(= 12/27 07:17 KST)'.
   const codexUntil = () => new Date(Date.UTC(new Date().getUTCFullYear() + 1, 11, 26, 22, 17)).toISOString();
-  const CODEX_KINDS = { long: () => ({ limited: true, limitWhy: "limit", limitedUntil: codexUntil() }), short: () => ({ limited: true, limitWhy: "login", limitedUntil: null }) };
+  const CODEX_KINDS = { long: () => ({ limited: true, limitWhy: "limit", limitedUntil: codexUntil() }), short: () => ({ limited: true, limitWhy: "login", limitedUntil: null }),
+    // 초기화 시각이 1시간 지난 값: 화면에 '100% 사용'·'37% 사용'이 아니라 '확인 불가'로 나와야 한다.
+    expired: () => { const past = new Date(Date.now() - 3600_000).toISOString(); return { quota: { allowed: true, fiveHour: { pct: 37, resetsAt: past }, weekly: { pct: 100, resetsAt: past } } }; } };
   const refreshOrchCache = async (pg) => { const r = await pg.request.get(`${base}/api/orch?fresh=1`); if (!r.ok()) problems.push(`[agents-codex-badge] GET /api/orch?fresh=1 실패 (${r.status()})`); };
   /** 덮어쓰기를 걸고(저장소 두 곳 모두) 캐시를 새로 채운 뒤 fn 을 돌리고, 끝나면 반드시 지우고 다시 채운다. */
   const withCodexUsage = async (pg, kind, fn) => {
@@ -1021,11 +1023,28 @@ try {
       shots.push(path.relative(ROOT, file));
     }
   };
+  /** 초기화가 지난 Codex 값은 '확인 불가'로 보이고 확인 줄에 이유가 있어야 한다(크롬 390px). */
+  const checkCodexExpired = async (pg) => {
+    const P = "[agents-codex-expired] chrome 390px";
+    await pg.setViewportSize({ width: 390, height: 844 });
+    await pg.goto(`${base}/agents`);
+    try { await pg.getByTestId("codex-title").waitFor({ state: "visible", timeout: 15000 }); }
+    catch { problems.push(`${P}: Codex 카드 제목(codex-title)이 보이지 않음`); return; }
+    await pg.waitForTimeout(150);
+    const card = (await pg.getByTestId("codex-title").evaluate((t) => t.parentElement?.parentElement?.textContent ?? "")).replace(/\s+/g, " ");
+    const checked = ((await pg.getByTestId("usage-codex-checked").first().textContent().catch(() => null)) ?? "").replace(/\s+/g, " ");
+    for (const bad of ["100% 사용", "37% 사용"]) if (card.includes(bad)) problems.push(`${P}: 초기화가 지난 값 '${bad}' 이 그대로 보임`);
+    const unknown = card.split("확인 불가").length - 1;
+    if (unknown < 2) problems.push(`${P}: '확인 불가' 가 ${unknown}번뿐(두 번 이상이어야 함)`);
+    if (!checked.includes("지난 기록은 초기화 시각이 지나 표시하지 않음")) problems.push(`${P}: usage-codex-checked 줄에 이유가 없음 (${checked.slice(0, 120)})`);
+  };
   if (!SWITCH) {
     for (const kind of ["long", "short"]) {
       try { await withCodexUsage(page, kind, async () => { for (const w of [360, 390]) await checkCodexBadge(page, w, kind, "chrome"); }); }
       catch (e) { problems.push(`[agents-codex-badge] chrome ${kind} 확인 실패: ${String(e?.message ?? e).split("\n")[0]}`); }
     }
+    try { await withCodexUsage(page, "expired", () => checkCodexExpired(page)); }
+    catch (e) { problems.push(`[agents-codex-expired] chrome 확인 실패: ${String(e?.message ?? e).split("\n")[0]}`); }
     await page.setViewportSize({ width: 390, height: 844 });
   }
   // 2.104.14 재발 방지: 크롬 사진은 괜찮았는데 아이폰 사파리에서 주간 잠금 선택 칸이 얇게 나왔음(사파리가 기본 select 모양으로 높이를 무시).
