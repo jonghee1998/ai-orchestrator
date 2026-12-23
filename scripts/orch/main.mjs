@@ -1901,7 +1901,15 @@ async function awaitingScreenOk(run, pr) {
   if (photos === "fail") return false;
   // 검수: 사진 묶음이 끝내 안 올라오면(올리는 중 그대로) 영영 기다렸다 — 정해진 시간이 지나면 예전처럼 합쳐 새 사진을 찍는다.
   if (photos !== "ok" && R.screenPhotosOverdue(st.screenAskAt)) return false;   // 2.189.0 검수 #882: 사진이 빠져 확인할 수 없으면 기다리지 않고 예전처럼(합치고 다시 찍어 묻기)
-  return !(await screenOkFor(run.n, pr, st));
+  if (await screenOkFor(run.n, pr, st)) return false;
+  // 검수 #886: 부탁 뒤 엔진이 만들지 않은 커밋(사람·PM 푸시)이 들어왔으면 화면 파일이 그대로여도 기다리지 않는다 — 화면 밖 문구·목록을
+  // 고친 커밋일 수 있다. 예전처럼 main을 합쳐 CI가 돌고, 엔진 밖 커밋 재검수(foreignOnFinal 갈래, 부탁 기록 지움) → 새 부탁으로 이어지게.
+  // head가 부탁 때와 같으면 새 커밋이 없으니 보지 않는다(읽기 줄이기). 읽기가 실패하면 기다리지 않는다(예전 동작이 안전한 쪽).
+  if (pr.head?.sha !== st.screenAskShot?.ask) {
+    const foreign = await foreignOnFinal(run, pr.head.sha).catch((e) => { log(`screen wait: foreign check failed, not waiting: ${e.message}`); return null; });
+    if (foreign === null || foreign.length) return false;
+  }
+  return true;
 }
 
 /**

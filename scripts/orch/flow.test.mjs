@@ -172,6 +172,7 @@ function fakeGitHub() {
     if ((m = /^\/pulls\/(\d+)\/comments$/.exec(p))) return paged(db.prComments?.[m[1]] ?? []);   // 2.93.0: Codex 앱 인라인 지적
     if (/^\/pulls\/\d+\/(comments|reviews)$/.test(p)) return paged([]);
     if (p.startsWith("/compare/")) {
+      if (db.failCompare) return json(500, { message: "boom" });   // 2.189.0 검수 #886 읽기 실패
       const head = decodeURIComponent((p.split("...")[1] ?? "").split("?")[0]);
       // 2.100.4: 시험이 정한 최종 PR 커밋 목록(엔진 밖 커밋 확인용)
       if (db.compareCommits?.[head]) {
@@ -6438,6 +6439,60 @@ test("2.189.0 [시간] 부탁 뒤 화면 파일이 바뀐 커밋(고치기 등)�
     assert.equal(db.syncs.length, syncs + 1, "지금 내용의 부탁이 없으니 main을 합침(영영 기다리지 않음)");
   } finally {
     db.screensRun = false; db.impactMap = null; db.shotIndex = null;
+  }
+});
+
+// 2.189.0 검수 #886: 부탁 뒤 화면 밖 파일만 고친 엔진 밖 커밋(사람·PM 푸시)이 충돌하면 기다리지 않고 합침 → 재검수 → 부탁 기록 지움
+test("2.189.0 [버그] 부탁 뒤 화면 밖 파일만 고친 엔진 밖 커밋이 main과 충돌하면 기다리지 않고 합치고, 합친 뒤 엔진 밖 커밋 재검수로 부탁 기록을 지움", async () => {
+  try {
+    const { n, final } = await screenWaitSetup("c1");
+    const syncs = db.syncs?.length ?? 0;
+    const human = "c2".repeat(20);
+    final.head = { ...final.head, sha: human };                  // 사람이 화면 밖 문구 파일만 고친 커밋(화면 파일 지문 그대로)
+    db.prFiles[final.number] = [{ filename: "src/text.mjs", sha: "blob-a", status: "modified" }, { filename: "docs/PM_HANDOFF.md", sha: "doc-x", status: "modified" }];
+    db.compareCommits = { [human]: [{ sha: human, commit: { committer: { name: "jonghee" }, message: "문구 고침" } }] };
+    final.mergeable = false;
+    await ciDone(final.number);
+    assert.equal(db.syncs.length, syncs + 1, "엔진 밖 커밋이 있으니 기다리지 않고 main을 합침");
+    // 합친 뒤 CI 통과 → 엔진 밖 커밋 재검수로 가며 부탁 기록을 지움
+    const merged = "c3".repeat(20);
+    syncedHead(final, "c3", afterAsk(n, 20));
+    db.compareCommits[merged] = [{ sha: human, commit: { committer: { name: "jonghee" }, message: "문구 고침" } }, { sha: merged, commit: { committer: { name: "orch-bot" }, message: "Merge main" } }];
+    await ciDone(final.number);
+    assert.equal(state(n).status, "rechecking", "엔진 밖 커밋 재검수");
+    assert.equal(state(n).screenAskFp ?? null, null, "부탁 기록 지움(고친 화면을 다시 물음)");
+  } finally {
+    db.screensRun = false; db.impactMap = null; db.shotIndex = null; db.compareCommits = null;
+  }
+});
+
+test("2.189.0 [시간] 부탁 뒤 엔진 커밋만 들어오고(화면 파일 그대로) 충돌하면 그대로 기다림", async () => {
+  try {
+    const { final } = await screenWaitSetup("c4");
+    const syncs = db.syncs?.length ?? 0;
+    const eng = "c5".repeat(20);
+    final.head = { ...final.head, sha: eng };
+    db.compareCommits = { [eng]: [{ sha: eng, commit: { committer: { name: "orch-bot" }, message: "final sync" } }] };
+    final.mergeable = false;
+    await ciDone(final.number);
+    assert.equal(db.syncs?.length ?? 0, syncs, "엔진 커밋뿐이면 합치지 않고 확인을 기다림");
+  } finally {
+    db.screensRun = false; db.impactMap = null; db.shotIndex = null; db.compareCommits = null;
+  }
+});
+
+test("2.189.0 [실패] 부탁 뒤 새 커밋의 목록 읽기가 실패하면 기다리지 않고 예전처럼 main을 합침", async () => {
+  try {
+    const { final } = await screenWaitSetup("c6");
+    const syncs = db.syncs?.length ?? 0;
+    final.head = { ...final.head, sha: "c7".repeat(20) };
+    final.mergeable = false;
+    db.failCompare = true;
+    await ciDone(final.number);
+    db.failCompare = false;
+    assert.equal(db.syncs.length, syncs + 1, "모르면 기다리지 않음");
+  } finally {
+    db.failCompare = false; db.screensRun = false; db.impactMap = null; db.shotIndex = null;
   }
 });
 
