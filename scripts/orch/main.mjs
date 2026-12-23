@@ -2426,7 +2426,7 @@ async function stalePlans() {
       hash: plan ? planHash(plan) : null,
       next: last && ["OK", "REVISE"].includes(last.verdict) ? autoNext({ review: last, round: last.round, auto: true, plan }) : null,   // 실패한 감사(ERROR)는 판정이 아님 — plan-review 실행처럼 next 없음
       roundsLeft: reviews.length < MAX_ROUNDS && !(last && plan && reviews.length >= capAfter(plan, last)),
-      reviseFailed: !!last && R.reviseNoted(comments, OWNER, last.round), reviseStart,
+      reviewAt: R.lastReviewComment(comments)?.created_at ?? null, reviseFailed: !!last && R.reviseNoted(comments, OWNER, last.round), reviseStart,
       runs, quick: quick(R.PLAN_QUICK_MARK), quickCapNoted: quick(R.PLAN_QUICK_CAP_MARK) > 0,
       gated: !!C.gateReason(SW()),
     });

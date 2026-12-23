@@ -389,15 +389,19 @@ export function stalePlanCandidate({ auto, issue, owner, autoMark, nowMs = Date.
  * @param runs  두 워크플로의 실행 목록(REST workflow_runs, display_title "plan-review #N"·"plan-revise #N")
  * @param n     계획 Issue 번호
  * @param act   stalePlan이 정한 다음 일(review|revise|go)
+ * @param reviewAt 마지막 감사 댓글 시각(ISO) — 이보다 먼저 끝난 실패는 그 감사로 풀린 것
  * @returns {{ missed: boolean, why?: string, workflow?: string }}
  *  실패(failure·cancelled·timed_out·startup_failure)는 어느 일이든, 성공·건너뜀으로 끝났는데 같은 일이 아직 남았으면(감사 실행 뒤에도
  *  감사 차례, 수정 실행 뒤에도 수정 차례 = 잠금·일시정지·모델 없음으로 건너뜀) 놓친 것. 도는 중·줄 선 실행이 있으면 기다린다.
  */
 export const PLAN_RUN_FAILED = Object.freeze(["failure", "cancelled", "timed_out", "startup_failure"]);
 const PLAN_RUN_WORKFLOW = Object.freeze({ review: "plan-review", revise: "plan-revise" });
-export function planRunMissed(runs, n, act, only = "plan-review|plan-revise") {
+export function planRunMissed(runs, n, act, { only = "plan-review|plan-revise", reviewAt = null } = {}) {
   const re = new RegExp(`^(${only}) #${Number(n)}$`);
-  const mine = (runs ?? []).filter((r) => r && re.test(String(r.display_title ?? "")) && Number.isFinite(Date.parse(r.created_at)));
+  let mine = (runs ?? []).filter((r) => r && re.test(String(r.display_title ?? "")) && Number.isFinite(Date.parse(r.created_at)));
+  // 2.237.0: 할 일이 수정·시작이면 감사는 끝난 것 — 그 뒤 '이미 감사함'으로 할 일 없이 끝난 plan-review 실행(설명 글만 고쳐도 돎)과 감사 전에 끝난 옛 실패는
+  // 빼고 마지막 실행을 본다. 전에는 이런 실행 하나가 앞의 실패를 가려, 사람 계획이 알림도 없이 끝까지 멈췄다.
+  if (act !== "review") mine = mine.filter((r) => r.status !== "completed" || (PLAN_RUN_FAILED.includes(r.conclusion) ? !(Date.parse(r.updated_at) < Date.parse(reviewAt)) : !/^plan-review /.test(r.display_title)));
   if (!mine.length) return { missed: false };
   const last = mine.reduce((a, b) => (Date.parse(b.created_at) > Date.parse(a.created_at) ? b : a));
   const workflow = re.exec(last.display_title)[1];
@@ -420,7 +424,7 @@ export function stalePlanRunsSince(issue, comments, nowMs = Date.now()) {
   return at && at > old ? at : old;
 }
 const lastReviewAt = (list) => list.findLastIndex((c) => c?.user?.type === "Bot" && String(c.body ?? "").startsWith("<!-- orch-plan-review:v1"));
-const lastReviewComment = (comments) => (comments ?? [])[lastReviewAt(comments ?? [])];
+export const lastReviewComment = (comments) => (comments ?? [])[lastReviewAt(comments ?? [])];
 /** G7(2.156.0): 하루(planQuickWindowMin) 안에 순찰 자신(소유자)이 단 빠른 다시 부르기 표시 수. 믿을 사람을 모르면 상한으로. */
 export function quickRetries(comments, trusted, nowMs = Date.now(), mark = PLAN_QUICK_MARK) {
   if (!trusted) return PLAN_QUICK_MAX;
@@ -440,7 +444,7 @@ export function quickSinceReview(comments, trusted, mark = PLAN_QUICK_MARK) {
 }
 
 const START_ONLY = Object.freeze({ act: "go", reason: "계획 수정까지 끝났는데 시작 라벨이 안 붙음" });
-export function stalePlan({ auto, issue, owner, autoMark, reviews = [], retries = 0, hash = null, next = null, roundsLeft = true, reviseFailed = false, reviseStart = false, runs = [], quick = 0, quickCapNoted = false, gated = false, nowMs = Date.now() }) {
+export function stalePlan({ auto, issue, owner, autoMark, reviews = [], retries = 0, hash = null, next = null, roundsLeft = true, reviseFailed = false, reviseStart = false, reviewAt = null, runs = [], quick = 0, quickCapNoted = false, gated = false, nowMs = Date.now() }) {
   const idle = planIdle({ auto, issue, owner, autoMark, nowMs });
   if (idle === null) return null;
   // 2.82.1: PM 자동 수정이 이 라운드 지적으로 고친 계획을 쓰지 못했으면(예: 목표가 바뀌어 거절) plan-revise는 '이미 반영함'으로
@@ -458,10 +462,10 @@ export function stalePlan({ auto, issue, owner, autoMark, reviews = [], retries 
     if (gated || !(idle >= TIMERS.planRunFailMin) || retries >= PLAN_RETRY_MAX) return null;
     const a = reviseStart ? START_ONLY : planAct({ reviews, hash, next, roundsLeft });
     // 사람 계획은 닫지 않으므로, 다시 불러도 안 되는 것은 사람에게 한 번 알린다(예: 마지막 라운드에 계획은 고쳤는데 댓글부터 못 단 수정)
-    const stuck = a.act === "close" && !own && planRunMissed(runs, issue.number, "go", "plan-revise").missed;
+    const stuck = a.act === "close" && !own && planRunMissed(runs, issue.number, "go", { only: "plan-revise", reviewAt }).missed;
     if (a.act === "close" && !stuck) return null;
     if (stuck) return quickCapNoted ? null : { act: "quickCap", reason: `계획을 고친 실행이 실패했고 ${a.reason} — ${hash ? "이대로 시작하려면 `orch:go`를 붙여 주세요" : roundsLeft ? "계획 형식을 고쳐 주세요(고치면 감사가 저절로 다시 시작돼요)" : "계획 형식을 고친 뒤 `orch:go`를 붙여 주세요(감사 차례는 다 썼어요)"}` };
-    const m = reviseStart ? { missed: true, workflow: "plan-revise", why: "시작 라벨을 못 붙이고 끝남" } : planRunMissed(runs, issue.number, a.act);
+    const m = reviseStart ? { missed: true, workflow: "plan-revise", why: "시작 라벨을 못 붙이고 끝남" } : planRunMissed(runs, issue.number, a.act, { reviewAt });
     if (!m.missed) return null;
     const why = `마지막 ${m.workflow} 실행이 ${m.why}`;
     if (quick >= PLAN_QUICK_MAX) {
