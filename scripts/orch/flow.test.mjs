@@ -8024,5 +8024,8 @@ test("2.220.0 미리 쓴 계획: 앞 계획이 취소되거나 멈춰 있으면 
     await fire("schedule", {});
     assert.equal(db.issues[e.number].state, "closed", "사람 판단 대기로 멈춘 앞 계획을 끝없이 기다리지 않음");
     assert.ok((db.nexts ?? 0) > before);
+    const said = db.comments[e.number].length;
+    await fire("schedule", {});
+    assert.equal(db.comments[e.number].length, said, "순찰이 되풀이돼도 한 번만 닫고 한 번만 알림");
   });
 });

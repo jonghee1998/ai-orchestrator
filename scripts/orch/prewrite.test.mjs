@@ -84,6 +84,7 @@ test("2.220.0 쓰기·감사·고치기 지시가 모두 앞 계획의 갈래를
   const review = { round: 1, verdict: "REVISE", findings: [] };
   const all = (b) => [claudePrompt({ repo: "o/r", facts: "", base: b }), codexPrompt({ repo: "o/r", base: b }), reviewPrompt({ plan: p, round: 1, previous: null, reviewer: "claude", base: b }), revisePrompt({ plan: p, review, final: false, base: b })];
   for (const t of all(base)) assert.ok(t.includes(note));
+  assert.ok(baseNote({ ...base, missing: [{ id: 2, title: "t", task: "긴 글 ".repeat(5000) }] }).length < 1500, "긴 스텝 설명은 잘라 넣는다");
   for (const t of all(null)) assert.ok(!t.includes("끝나는 중 (이 폴더"));
 });
 
