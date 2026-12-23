@@ -448,15 +448,30 @@ export function latestUsage(views: { usage?: UsageView | null }[]): UsageView | 
  * 2.103.0: 예비 기록(orch:usage)의 Claude 창 중 초기화 시각이 지난 것은 지난 주 값이라 보여 주지 않는다.
  * (12-15부터 일시정지로 확인이 멈춘 기록이 '7일 100%'로 남아 실시간 조회가 실패하면 그대로 보일 뻔했다.)
  */
+const EXPIRED_NOTE = "지난 기록은 초기화 시각이 지나 표시하지 않음";
+/** 초기화 시각이 시각으로 읽히고 nowMs 이하인 창만 지운다. 시각을 모르는 창은 그대로(언제 초기화되는지 모름). */
+function expireWindow(w: UsageWindow | null, nowMs: number): { w: UsageWindow | null; expired: boolean } {
+  if (w?.resetsAt && Date.parse(w.resetsAt) <= nowMs) return { w: { pct: null, resetsAt: null }, expired: true };
+  return { w, expired: false };
+}
+
 export function expireClaude(u: UsageView | null, nowMs = Date.now()): UsageView | null {
   if (!u?.claude) return u;
-  let expired = false;
-  const ex = (w: UsageWindow | null): UsageWindow | null => {
-    if (w?.resetsAt && Date.parse(w.resetsAt) <= nowMs) { expired = true; return { pct: null, resetsAt: null }; }
-    return w;
-  };
-  const claude = { fiveHour: ex(u.claude.fiveHour), sevenDay: ex(u.claude.sevenDay) };
-  return expired ? { ...u, claude, claudeError: u.claudeError ?? "지난 기록은 초기화 시각이 지나 표시하지 않음" } : u;
+  const a = expireWindow(u.claude.fiveHour, nowMs), b = expireWindow(u.claude.sevenDay, nowMs);
+  const claude = { fiveHour: a.w, sevenDay: b.w };
+  return a.expired || b.expired ? { ...u, claude, claudeError: u.claudeError ?? EXPIRED_NOTE } : u;
+}
+
+/**
+ * Codex 판: 초기화 시각이 지난 fiveHour·weekly 창은 '확인 불가'(pct null)로 바꾼다. scripts/orch/usage.mjs 는 Codex 조회가 실패하면
+ * 지난 값을 그대로 남기므로, 실시간 조회도 안 될 때 '100% 사용'이 지금 값처럼 보이지 않게 한다. 바꾼 창이 없으면 받은 객체 그대로.
+ * 한도 걸림(limited·limitedUntil 등)과 Claude 값은 건드리지 않는다.
+ */
+export function expireCodex(u: UsageView | null, nowMs = Date.now()): UsageView | null {
+  if (!u) return u;
+  const a = expireWindow(u.codex.fiveHour, nowMs), b = expireWindow(u.codex.weekly, nowMs);
+  if (!a.expired && !b.expired) return u;
+  return { ...u, codex: { ...u.codex, fiveHour: a.w, weekly: b.w, error: u.codex.error || EXPIRED_NOTE } };
 }
 
 /** Live Claude read from the dashboard server (liveUsage.ts), as sent to the browser. */
@@ -468,15 +483,15 @@ export type ClaudeLiveView =
  * Claude card = live read when it worked and is newer than the snapshot; otherwise the snapshot,
  * with the live failure shown as this check's note. live = null (not configured) → snapshot unchanged.
  */
-export function withClaudeLive(u: UsageView | null, live: ClaudeLiveView | null | undefined): { usage: UsageView | null; claudeLive: boolean } {
-  if (!live) return { usage: u, claudeLive: false };
+export function withClaudeLive(u: UsageView | null, live: ClaudeLiveView | null | undefined, nowMs = Date.now()): { usage: UsageView | null; claudeLive: boolean } {
+  if (!live) return { usage: expireClaude(u, nowMs), claudeLive: false };
   if (live.ok) {
-    if (u?.claudeCheckedAt && u.claudeCheckedAt > live.checkedAt) return { usage: u, claudeLive: false };
+    if (u?.claudeCheckedAt && u.claudeCheckedAt > live.checkedAt) return { usage: expireClaude(u, nowMs), claudeLive: false };
     const claude = { fiveHour: live.fiveHour, sevenDay: live.sevenDay };
     const base: UsageView = u ?? { updatedAt: null, claude: null, claudeCheckedAt: null, claudeError: null, codex: { fiveHour: null, weekly: null, checkedAt: null, error: null, needsLogin: false, limited: false, limitedUntil: null, limitWhy: null, lastReviewAt: null } };
-    return { usage: { ...base, claude, claudeCheckedAt: live.checkedAt, claudeError: null }, claudeLive: true };
+    return { usage: expireClaude({ ...base, claude, claudeCheckedAt: live.checkedAt, claudeError: null }, nowMs), claudeLive: true };
   }
-  return { usage: u ? { ...u, claudeError: live.error } : u, claudeLive: false };
+  return { usage: expireClaude(u ? { ...u, claudeError: live.error } : u, nowMs), claudeLive: false };
 }
 
 /** Live Codex read with the dashboard's own Codex login (codexLive.ts), as sent to the browser. */
@@ -499,8 +514,8 @@ export function liveExhaustedUntil(live: Pick<Extract<CodexLiveView, { ok: true 
   return Number.isFinite(t) && t - nowMs <= 8 * 24 * 3600 * 1000 ? new Date(t).toISOString() : null;
 }
 export function withCodexLive(u: UsageView | null, live: CodexLiveView | null | undefined, nowMs = Date.now()): { usage: UsageView | null; codexLive: boolean } {
-  if (!live?.ok) return { usage: u, codexLive: false };
-  if (u?.codex.checkedAt && u.codex.checkedAt > live.checkedAt) return { usage: u, codexLive: false };
+  if (!live?.ok) return { usage: expireCodex(u, nowMs), codexLive: false };
+  if (u?.codex.checkedAt && u.codex.checkedAt > live.checkedAt) return { usage: expireCodex(u, nowMs), codexLive: false };
   const base: UsageView = u ?? { updatedAt: null, claude: null, claudeCheckedAt: null, claudeError: null, codex: { fiveHour: null, weekly: null, checkedAt: null, error: null, needsLogin: false, limited: false, limitedUntil: null, limitWhy: null, lastReviewAt: null } };
   // 엔진 core.quotaExhausted와 같은 판단: 100 %인데 리셋 시각이 없거나 아직 안 왔으면 다 쓴 것.
   const full = (w: UsageWindow | null | undefined) => (w?.pct ?? 0) >= 100 && !(Date.parse(w?.resetsAt ?? "") <= nowMs);
@@ -516,7 +531,7 @@ export function withCodexLive(u: UsageView | null, live: CodexLiveView | null | 
   const unknown = (fromSnapshot && !base.codex.limitedUntil) || (exhausted && !liveExhaustedUntil(live, nowMs));
   const limitedUntil = limited && !unknown && times.length ? new Date(Math.max(...times)).toISOString() : null;
   return {
-    usage: { ...base, codex: { ...base.codex, fiveHour: live.fiveHour, weekly: live.weekly, checkedAt: live.checkedAt, error: null, needsLogin: base.codex.needsLogin, limited, limitedUntil, limitWhy: limited ? (fromSnapshot ? base.codex.limitWhy : "limit") : null } },
+    usage: expireCodex({ ...base, codex: { ...base.codex, fiveHour: live.fiveHour, weekly: live.weekly, checkedAt: live.checkedAt, error: null, needsLogin: base.codex.needsLogin, limited, limitedUntil, limitWhy: limited ? (fromSnapshot ? base.codex.limitWhy : "limit") : null } }, nowMs),
     codexLive: true,
   };
 }
