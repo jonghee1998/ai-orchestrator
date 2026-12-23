@@ -22,6 +22,12 @@ import { writeMarker, readMarker, stripMarkers } from "./orch/markers.mjs";   //
 export const ENGINE_PATH_RE = /^(scripts\/orch\/|\.github\/workflows\/engine-|\.github\/actions\/)/;
 export const TIMEOUT_MIN = 120;
 export const KICK_AFTER_MIN = 15;   // 계획이 시작 안 됐으면(orch:go 이벤트를 놓침) 라벨을 다시 붙인다
+/**
+ * 2.211.0: 시작한 시험이 이 시간을 넘기면 시험장 순찰을 깨운다(한 번 부를 때 한 번). 시험장은 정기 순찰이 없어(keeper.mjs), 구현·검수 작업이 GitHub 호출 한도 같은 것으로
+ * 죽으면 다시 맡길 것이 없다. 12-23 20:58 KST 시험장 #1429의 두 구현이 한도로 죽은 뒤 48분 동안 아무 일도 안 일어났고, 그동안 새 엔진 셋이 모든 프로젝트에 못 갔다
+ * (그대로면 2시간 제한까지). 보통 시험은 15분 안에 끝난다.
+ */
+export const WAKE_AFTER_MIN = 15;
 // 2.90.2: 한 번 부를 때 시험을 이만큼 지켜보며 끝나면 바로 옮긴다. 전에는 시험장 계획이 5분 만에 끝나도
 // 다음 정기 실행(:11·:31·:51, GitHub이 늦추면 더)까지 평균 11분, 길게 17분을 기다려야 모든 프로젝트에 새 엔진이 갔다.
 export const FOLLOW_MIN = 15;
@@ -242,7 +248,7 @@ export function decide({ st, mainSha, changed, sandbox, ready, nowMs, mainTree =
     if (clock.runMs > TIMEOUT_MIN * 60_000) return { action: "fail", reason: `${TIMEOUT_MIN / 60}시간 안에 안 끝남 (상태 ${status ?? "시작 전"})${ex}` };
     const started = status || (sandbox?.labels ?? []).some((l) => l === "orch:run" || l === "orch:wait");
     if (!started && kicks !== null && clock.runMs > KICK_AFTER_MIN * (kicks + 1) * 60_000 && kicks < 2) return { action: "kick", reason: `시작 신호를 놓쳐 orch:go를 다시 붙임${ex}`, ...patch };
-    return { action: "wait", reason: `시험 중 (#${t.issue}, ${mins(clock.runMs)}분, ${status ?? "시작 전"})${ex}`, ...patch };
+    return { action: "wait", reason: `시험 중 (#${t.issue}, ${mins(clock.runMs)}분, ${status ?? "시작 전"})${ex}`, ...(started && clock.runMs > WAKE_AFTER_MIN * 60_000 ? { wake: true } : {}), ...patch };
   }
   if (!changed.length) {
     if (candidate?.sha && candidate.tree && candidate.tree !== mainTree && ready && !st.failed.includes(candidate.sha) && !freshPre(st.pre, candidate.tree).length) {
@@ -419,6 +425,10 @@ export async function tick(candidateIn = null, io = {}) {
   log(`${d.action}: ${d.reason}`);
   const t = st.trial;
   const short = (s) => s.slice(0, 7);
+  if (d.wake && io.woke && !io.woke.done) {   // 순찰은 멈춘 작업만 다시 맡기고, 잘 도는 중이면 아무것도 안 한다
+    io.woke.done = true;
+    await box.post("/dispatches", { event_type: "orch-patrol" }).then(() => log("시험장 순찰을 깨움"), (e) => log(`시험장 순찰 깨우기 실패: ${e.message}`));
+  }
 
   if (d.action === "pass-tree") {
     const pre = freshPre(st.pre, mainTree).at(-1);   // v:2 항목만, 그중 마지막(가장 최근) 항목의 PR·시험장을 안내
@@ -519,10 +529,15 @@ async function main() {
   // 2.144.1: PR 이벤트로 불리면 그 PR head가 미리 시험 후보(엔진을 바꾸는 PM PR, canary.yml이 고름)
   const candidate = /^[0-9a-f]{40}$/.test(process.env.CANARY_PR_SHA ?? "") && /^\d+$/.test(process.env.CANARY_PR ?? "")
     ? { sha: process.env.CANARY_PR_SHA, pr: Number(process.env.CANARY_PR) } : null;
+  await follow(candidate, until);
+}
+/** 끝날 때까지(또는 until까지) 되풀이해 본다. woke는 이번에 불린 동안 하나 — 시험장 순찰을 한 번만 깨운다(2.211.0). */
+export async function follow(candidate, until, { tickFn = tick, now = Date.now, sleep = (ms) => new Promise((r) => setTimeout(r, ms)) } = {}) {
+  const woke = { done: false };
   for (;;) {
-    const wait = followNext(await tick(candidate), Date.now(), until);
+    const wait = followNext(await tickFn(candidate, { woke }), now(), until);
     if (wait === null) return;
-    if (wait) await new Promise((r) => setTimeout(r, wait));
+    if (wait) await sleep(wait);
   }
 }
 
