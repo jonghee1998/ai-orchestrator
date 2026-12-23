@@ -13,7 +13,10 @@ import { setTimeout as sleep } from "node:timers/promises";
 import { previousReviews, capAfter, MAX_ROUNDS, planHash } from "./plan-review.mjs";
 import { applyWeeklyLock } from "./weekly-lock.mjs";
 import { outputWriter } from "./gh-output.mjs";
+import { authFailed, limitUntil } from "./limit.mjs";
+import { codexOpen } from "./codex-memo.mjs";
 import { bashRule, PLAN_BASH } from "./bash-rule.mjs";
+import { planBase, baseNote, prewritten } from "./prewrite.mjs";
 
 export const NOTE_MARK = "<!-- orch:pm-auto -->";
 
@@ -52,7 +55,7 @@ export const CHANGES_RULE = [
 ].join("\n");
 export const WHOLE_RULE = "1. `.orch/PLAN_REVISED.json`: 고친 계획 JSON 전체(코드 블록 없이 JSON만).";
 
-export function revisePrompt({ plan, review, final, whole = false, codex = false }) {
+export function revisePrompt({ plan, review, final, whole = false, codex = false, base = null }) {
   return [
     "너는 이 저장소의 PM(Claude)이다. 자동 모드라 사람 없이 계획 감사 지적을 반영해 계획을 고친다. 저장소 코드는 바꾸지 않는다(.orch/ 결과 파일 두 개만 쓴다).",
     `감사 ${review.round}/${MAX_ROUNDS}라운드 결과: 수정 필요.${final ? " 마지막 라운드라 고친 뒤 다시 감사하지 않고 바로 시작된다. 그러니 지적을 빠짐없이, 실제 코드로 확인해서 반영한다." : " 고치면 다음 라운드 감사가 자동으로 돈다."}`,
@@ -60,6 +63,7 @@ export function revisePrompt({ plan, review, final, whole = false, codex = false
     "```json\n" + JSON.stringify(plan, null, 2) + "\n```",
     "## 감사 지적",
     review.findings.map((f, i) => `${i + 1}. [${f.severity}] ${f.step ? `Step ${f.step}: ` : ""}${f.body}`).join("\n") || "(없음)",
+    ...(base ? [baseNote(base)] : []),
     "## 규칙",
     "- 지적마다 저장소 코드(`CLAUDE.md`, `docs/ORCH_MANUAL.md`, `docs/PM_HANDOFF.md`의 '계획 작성 체크리스트', 관련 소스·테스트)를 직접 읽고 확인한 뒤 반영한다. 파일·함수·줄 번호는 실제로 열어 본 것만 쓴다.",
     final
@@ -270,6 +274,15 @@ const seenOf = (d) => JSON.stringify([d.review.round, planHash(d.plan)]);
 const seenFile = () => path.join(env.RUNNER_TEMP ?? ".", "plan-revise-seen");
 /** 이 워크플로를 다시 부른다. BOT_PAT에는 Actions 권한이 없어 워크플로 토큰으로. mode는 final 입력으로 넘기고 REVISE_MODE로 받는다. */
 const WHOLE = "whole";
+/** 2.213.0: 결과 파일 없이 끝나 한 번 더 부른 실행(고친 곳만 적는 방식은 그대로). 이 실행도 결과가 없으면 멈춘다. */
+const AGAIN = "again";
+/**
+ * AI가 결과 파일을 하나도 안 쓰고 끝났나 — 한 번 더 부를 만한가. 12-23 퀀트 #728(약 2만 자)은 계획을 스크립트로 고치려다 막힌 명령만 되풀이하고
+ * 결과 없이 끝나 계획이 멈췄다. 사용량 한도나 로그인 만료로 끝났거나 AI가 아예 안 돌았으면(기록 없음) 다시 불러도 같으므로 부르지 않는다.
+ */
+export function emptyRun({ text, transcript, mode }) {
+  return !String(text ?? "").trim() && ![WHOLE, AGAIN].includes(mode) && !!String(transcript ?? "").trim() && !limitUntil(transcript) && !authFailed(transcript);
+}
 async function again(n, mode) {
   for (let i = 1; ; i++) {
     try { await client(env.GITHUB_TOKEN, env.GITHUB_REPOSITORY).post("/actions/workflows/plan-revise.yml/dispatches", { ref: "main", inputs: { issue: String(n), final: mode } }); return true; }
@@ -278,14 +291,18 @@ async function again(n, mode) {
 }
 
 async function prepare() {
-  const { n, d } = await load();
+  const { gh, n, issue, d } = await load();
   if (d.skip) { console.log(`[plan-revise] skip #${n}: ${d.reason}`); setOutput("skip", "true"); return; }
   fs.writeFileSync(seenFile(), seenOf(d));
   // 2.98.0: 일시정지·모델 스위치(엔진 스텝과 같은 규칙). 건너뛰면 순찰 G7이 나중에 다시 부른다.
-  const w = writerGate("plan-revise", C.readSwitches(env));
+  const sw = C.readSwitches(env), codex = sw.codexDev && (await codexOpen(gh, sw, env));
+  const w = writerGate("plan-revise", sw, Date.now(), codex);
   if (w.skip) { console.log(`[plan-revise] skip #${n}: ${w.reason}`); setOutput("skip", "true"); return; }
   setOutput("claude", w.claude ? "true" : "false");
-  const input = { ...d, whole: env.REVISE_MODE === WHOLE };
+  setOutput("codex", String(codex));   // 2.213.0: Codex 대체 단계는 이 값만 본다
+  const base = await planBase(gh, issue, d.plan);   // 2.221.0: 미리 쓴 계획이면 앞 계획의 결과가 든 갈래를 보고 고친다
+  setOutput("base_ref", base?.ref ?? "");
+  const input = { ...d, whole: env.REVISE_MODE === WHOLE, base };
   fs.writeFileSync(path.join(env.RUNNER_TEMP ?? ".", "plan-revise-prompt.md"), revisePrompt({ ...input, codex: true }));   // Codex fallback: 셸 명령 규칙만 뺀 같은 지시
   setOutput("skip", "false");
   setOutput("prompt", revisePrompt(input));
@@ -313,6 +330,14 @@ async function publish() {
   if (r.retryWhole && (await again(n, WHOLE))) {   // 한 번만: 다시 부른 실행은 계획 전체를 쓴다. 다시 부르지 못하면 아래로 내려가 예전처럼 알린다
     return console.log(`[plan-revise] #${n}: ${r.error} → 계획 전체를 쓰는 방식으로 다시 부름`);
   }
+  const transcript = read(path.join(env.RUNNER_TEMP ?? ".", "claude-execution-output.json")), until = limitUntil(transcript);
+  // 2.213.0: 한도로 못 고친 것은 '못 고침' 댓글을 달지 않는다 — 달면 순찰이 계획을 닫고, 마지막 라운드면 안 고친 채 시작했다. 아무것도 안 남기면 순찰 G7이 다시 부른다(5시간 한도는 보통 풀린 뒤 이어 감. 다시 부르기 횟수가 다 차면 — 처음이면 7시간쯤, G7이 앞서 부른 적이 있으면 2시간~5시간 20분 — 닫고 새로 쓴다).
+  if (!r.ok && until) return console.log(`[plan-revise] #${n}: Claude 사용량 한도(${until}까지)로 고치지 못함 — 순찰이 다시 부름`);
+  if (emptyRun({ text: read(".orch/PLAN_REVISED.json"), transcript, mode: env.REVISE_MODE }) && (await again(n, AGAIN))) {
+    return console.log(`[plan-revise] #${n}: 결과 파일 없이 끝남 → 한 번 더 부름`);
+  }
+  // 2.221.0: 미리 쓴 계획의 after는 AI가 빠뜨려도 지킨다 — 빠지면 앞 계획이 끝나기 전에 그 코드 없이 시작한다
+  if (r.ok && prewritten(issue, d.plan)) r.plan.after = [...new Set([...d.plan.after, ...(r.plan.after ?? [])])];
   let changed = false;
   if (r.ok && !samePlan(r.plan, d.plan)) {
     const body = replacePlan(issue.body, r.plan);

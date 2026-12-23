@@ -3,7 +3,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import { execFileSync } from "node:child_process";
-import { patrolRepos, tickActions, tick, isMorningTick, shouldYield, yieldTo, callerDrift, reportDrift, DRIFT_MARK, TICK_MIN, RUN_FOR_MIN, RETRO_EVERY, PATROL_EVENT,
+import { freshRegistry, patrolRepos, tickActions, tick, isMorningTick, shouldYield, yieldTo, callerDrift, reportDrift, DRIFT_MARK, TICK_MIN, RUN_FOR_MIN, RETRO_EVERY, PATROL_EVENT,
   limitRepos, limitWakes, sleepMs, waitForTick, readLimitMemos, blobSha, keeperChanged, LIMIT_POLL_MIN, LIMIT_MARGIN_SEC, lockLifts, lockReader } from "./keeper.mjs";
 import { readWeeklyLock } from "./orch/weekly-lock.mjs";
 import { weekMemo, WEEKLY_MEMO_LABEL, WEEKLY_CAP_LABEL } from "./orch/core.mjs";
@@ -25,7 +25,7 @@ test("20분마다 순찰·카나리, 3시간마다 회고 따라잡기, 6시간 
   assert.equal(TICK_MIN * RETRO_EVERY, 180);
   assert.ok(RUN_FOR_MIN + 10 <= 355, "잡 시간 한도(355분) 전에 다음 지킴이를 부를 시간이 남음");
   const t0 = tickActions(0, ["a/b"]), t1 = tickActions(1, ["a/b"]);
-  assert.deepEqual(t0.map((a) => a.repo ?? a.file), ["a/b", "canary.yml", "retro.yml", "health.yml"]);
+  assert.deepEqual(t0.map((a) => a.repo ?? a.file), ["a/b", "canary.yml", "retro.yml", "health.yml", "usage.yml"]);
   assert.deepEqual(t1.map((a) => a.repo ?? a.file), ["a/b", "canary.yml"]);
 });
 
@@ -132,7 +132,7 @@ test("아침 첫 깨우기(2.80.0): 조용한 시간이 끝난 08:00~08:19 KST �
   const files = (n, iso) => tickActions(n, ["a/b"], at(iso)).map((a) => a.repo ?? a.file);
   assert.deepEqual(files(1, "2026-12-11T23:10:00Z"), ["a/b", "canary.yml", "health.yml"]);
   assert.deepEqual(files(1, "2026-12-11T23:30:00Z"), ["a/b", "canary.yml"]);
-  assert.deepEqual(files(0, "2026-12-11T23:10:00Z"), ["a/b", "canary.yml", "retro.yml", "health.yml"], "3시간 차례와 겹치면 한 번만");
+  assert.deepEqual(files(0, "2026-12-11T23:10:00Z"), ["a/b", "canary.yml", "retro.yml", "health.yml", "usage.yml"], "3시간 차례와 겹치면 한 번만");
   assert.deepEqual(tickActions(1, ["a/b"]).map((a) => a.repo ?? a.file), ["a/b", "canary.yml"], "시각 없이 부르면 예전과 같음");
   // 20분 간격이면 지킴이 시작 시각과 상관없이 하루에 아침 깨우기는 정확히 한 번
   for (let off = 0; off < TICK_MIN; off++) {
@@ -382,4 +382,15 @@ test("지킴이 겹침(2.146.2): 먼저 돌던 지킴이가 다른 코드면 물
   assert.ok(await yieldTo([{ id: 4, head_sha: "b" }, { id: 5, head_sha: "a" }], 9, "", "new", codeOf), "옛 코드와 같은 코드가 함께 있으면 같은 코드에 물러남");
   const src = fs.readFileSync(new URL("./keeper.mjs", import.meta.url), "utf8");
   assert.match(src, /await yieldTo\(await othersRunning\(hub\), selfId, env\.KEEPER_AFTER, myBlob, codeOf\)/);
+});
+
+test("2.219.0 [경로·실패·빈 값] freshRegistry: 깨울 때마다 허브 main의 등록부를 읽고, 못 읽거나 깨졌거나 비었으면 앞 것을 씀", async () => {
+  const last = { projects: [{ repo: "x/a" }] }, hub = (text) => ({ get: async (p) => { assert.match(p, /docs\/projects\.json\?ref=main$/); if (text instanceof Error) throw text; return text == null ? null : { content: Buffer.from(text).toString("base64") }; } });
+  assert.deepEqual((await freshRegistry(hub(JSON.stringify({ projects: [{ repo: "x/a" }, { repo: "x/new" }] })), last)).projects.map((p) => p.repo), ["x/a", "x/new"], "새 프로젝트가 다음 깨우기부터");
+  const log = console.log, warned = []; console.log = (x) => warned.push(String(x));
+  const bads = [new Error("502"), null, "", "{", "[]", "{}", '{"projects":[]}', '{"projects":[{}]}', '{"projects":[null]}', '{"projects":{"a":1}}'];
+  try { for (const bad of bads) assert.equal(await freshRegistry(hub(bad), last), last, String(bad)); } finally { console.log = log; }
+  assert.equal(warned.filter((x) => /::warning::지킴이: 등록부/.test(x)).length, bads.length, "앞 것을 쓸 때마다 경고");
+  const src = fs.readFileSync(new URL("./keeper.mjs", import.meta.url), "utf8"), loop = src.slice(src.indexOf("for (let n = 0; ; n++)"));
+  assert.ok(loop.indexOf("freshRegistry(") < loop.indexOf("await tick("), "깨우기 전에 다시 읽음");
 });

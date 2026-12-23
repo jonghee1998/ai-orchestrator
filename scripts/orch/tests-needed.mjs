@@ -79,6 +79,7 @@ export function decide({ changed, lightPaths, dataPaths = [], event, refs = null
   if (event && event !== "pull_request") return { full: true, why: `PR이 아님(${event})` };
   if (!Array.isArray(lightPaths) || lightPaths.length === 0) return { full: true, why: "lightTestPaths 없음(이 저장소는 나누지 않음)" };
   if (!Array.isArray(changed)) return { full: true, why: "바뀐 파일을 알 수 없음" };
+  if (refs?.unknown) return { full: true, why: `데이터 테스트가 읽는 파일을 다 알 수 없음(${refs.unknown}) — 전체` };
   if (changed.length === 0) return { full: true, why: "바뀐 파일 없음(비교 확인 불가로 봄)" };
   const always = changed.find((f) => ALWAYS.includes(f) && !(impactGrew && f === "docs/impact-map.json"));
   if (always) return { full: true, why: `${always} 변경` };
@@ -444,14 +445,16 @@ function textRefs(text, from, set, byName) {
  * (ROOT / "lib" / "streak.ts", os.path.join("docs", "a.md")), 슬래시 없는 파일 이름("README.md" → 그 이름의
  * 모든 추적 파일)을 본다. 계산해서 만드는 이름(f-string)은 못 본다.
  * @param {string[]} files 저장소 추적 파일, @param {(f:string)=>string} readFile
- * @returns {Map<string, string[]>}
+ * @param {string[]} gone 이번 변경에서 지운 파일(못 읽는 게 정상)
+ * @returns {Map<string, string[]> & {unknown?: string}}
  */
-export function heavyRefs(files, readFile, heavyGlobs = []) {
+export function heavyRefs(files, readFile, heavyGlobs = [], gone = []) {
   const set = new Set(files), out = new Map(), byName = namesOf(files);
   // 2.127.0: heavyTestPaths로 정한 파이썬·SQL 데이터 테스트(tests/ 밖)도 훑는다(Claude 검수 지적 6).
   for (const t of files.filter((f) => isHeavyTest(f) || (/\.(py|sql)$/.test(f) && match(f, heavyGlobs ?? [])))) {
     let text = "";
-    try { text = readFile(t); } catch { continue; }
+    // 2.223.0: 이번에 지운 테스트(gone)가 아닌데 못 읽었으면 그 테스트가 무엇을 읽는지 모른다 → unknown(decide가 전체).
+    try { text = readFile(t); } catch { if (!gone.includes(t)) out.unknown = `${t}를 못 읽음`; continue; }
     for (const f of textRefs(text, t, set, byName)) {   // 테스트 폴더 기준 상대 경로도(점검 구멍 8)
       if (f === t) continue;
       if (!out.has(f)) out.set(f, []);
@@ -495,7 +498,7 @@ function packageNames() {
 }
 
 function trackedFiles() {
-  try { return execFileSync("git", ["ls-files"], { encoding: "utf8", maxBuffer: 64 << 20 }).split("\n").filter(Boolean); } catch { return []; }
+  try { return execFileSync("git", ["ls-files"], { encoding: "utf8", maxBuffer: 64 << 20 }).split("\n").filter(Boolean); } catch { return null; }
 }
 
 // --no-renames: 이름 바꾸기를 '지움 + 새로 만듦' 두 경로로 본다. 기본(이름 바꾸기 감지)이면 새 경로만 나와
@@ -522,14 +525,16 @@ if (import.meta.url === pathToFileURL(process.argv[1] ?? "").href) {
   let map = {};
   try { map = JSON.parse(fs.readFileSync(path.resolve("docs/impact-map.json"), "utf8")); } catch { /* 없음 → 언제나 전체 */ }
   const lightPaths = map.lightTestPaths ?? null;
-  const changed = changedFiles(base);
+  const tracked = trackedFiles();   // 못 읽으면 null → 바뀐 파일도 모름으로 보고 전체(2.223.0: 예전엔 빈 목록 = 읽는 테스트 없음)
+  const changed = tracked ? changedFiles(base) : null;
+  const gone = (changed ?? []).filter((f) => !(tracked ?? []).includes(f));
   // 지운 파일도 넣는다: 테스트가 읽던 문서를 지운 PR은 그 테스트를 돌려야 한다(지금 HEAD 목록엔 없음 — PR #654 Codex 지적).
   const refs = Array.isArray(lightPaths) && lightPaths.length
-    ? heavyRefs([...new Set([...trackedFiles(), ...(changed ?? [])])], (f) => fs.readFileSync(f, "utf8"), map.heavyTestPaths ?? []) : null;
+    ? heavyRefs([...new Set([...(tracked ?? []), ...(changed ?? [])])], (f) => fs.readFileSync(f, "utf8"), map.heavyTestPaths ?? [], gone) : null;
   const mode = lightModeOf(map);
   // 지운 파일도 넣는다(heavyRefs와 같은 이유): 데이터 테스트가 읽던 파일을 지운 PR은 그 테스트를 돌려야 한다. 지운 JS 모듈은 못 읽어 모름 → 전체.
   const deps = mode !== "allow" && Array.isArray(lightPaths) && lightPaths.length
-    ? heavyDeps([...new Set([...trackedFiles(), ...(changed ?? [])])], (f) => fs.readFileSync(f, "utf8"), map.heavyTestPaths ?? [], packageNames()) : null;
+    ? heavyDeps([...new Set([...(tracked ?? []), ...(changed ?? [])])], (f) => fs.readFileSync(f, "utf8"), map.heavyTestPaths ?? [], packageNames()) : null;
   // 2.142.0: impact-map이 바뀌었으면 기준(base) 판과 비교해 '이번 파일을 목록에 더하기만'인지 본다.
   let impactGrew = false;
   if ((changed ?? []).includes("docs/impact-map.json")) {

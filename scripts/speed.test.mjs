@@ -8,6 +8,7 @@ import {
 } from "./speed.mjs";
 import { artifactName } from "./orch/tokens.mjs";
 import { CODEX_APP_LIMIT_NOTE } from "./orch/core.mjs";
+import { collectRepo } from "./speed.mjs";
 
 const rules = fs.readFileSync("docs/pm/rules.md", "utf8");
 // 2.157.0: 진행 기록은 믿는 작성자(저장소 소유자 — 엔진이 소유자 토큰으로 씀) 것만 센다.
@@ -310,4 +311,41 @@ test("2.204.0 [실패·경로] 속도 기록: 남이 단 같은 모양의 댓글
   assert.deepEqual(totals([rec("a", bot, { tokens: { total: 3, runs: 2 } }), rec("b", bot, { tokens: { total: 1, runs: 1, partial: true } })]), [3]);
   assert.match(tokenTable({ total: 1, runs: 1, rows: [], big: [], fixHeavy: [], partial: true }), /실제보다 적어요/);
   assert.match(tokenTable({ total: 0, runs: 0, rows: [], big: [], fixHeavy: [], partial: true }), /실제보다 적어요/);
+});
+
+test("2.221.0 미리 쓴 계획: 빈 시간은 0, 차례·전체는 앞 계획이 끝난 때부터 — 앞앞 계획부터 세지 않음", async () => {
+  const at = (m) => new Date(Date.parse("2026-12-12T00:00:00Z") + m * 60_000).toISOString(), T0 = Date.parse("2026-12-12T00:00:00Z");
+  const c = (m, text) => ({ user: OWNER, created_at: at(m), body: `<!-- orch:log -->\n${text}` });
+  const body = (after, auto = true) => `${auto ? "<!-- orch:auto-plan -->\n" : ""}\`\`\`json\n${JSON.stringify({ goal: "g", ...(after ? { after } : {}), steps: [{ id: 1, title: "t", task: "do", done_when: ["x"], paths: ["src/a.mjs"] }] })}\n\`\`\``;
+  const iss = (number, from, to, b) => ({ number, title: `[plan] ${number}`, state: "closed", created_at: at(from), closed_at: at(to), body: b });
+  // 계획 1: 0~60분, 계획 2: 80~180분, 계획 3은 165분부터 쓰거나(미리) 181분부터 씀
+  const row = async ({ write, made, start, end, after = [2], auto = true, waits = [], prev = [iss(1, 0, 60, body()), iss(2, 80, 180, body())] }) => {
+    const three = iss(3, made, end, body(after, auto));
+    const gh = {
+      all: async (p) => (p.includes("/issues?") ? [...prev, three] : p.includes("/runs?") ? [{ run_started_at: at(write), updated_at: at(made) }]
+        : p.includes("/issues/3/comments") ? [...waits.map((m) => c(m, "⏸ 먼저 끝나야 하는 계획")), c(start, "🚀 시작 — Step 1 구현을 Claude에게 맡겼습니다"), c(end - 5, "🎉 전체 1개 스텝 통과. 자동 반영"), c(end, "🏁 반영")] : []),
+      get: async () => null,
+    };
+    const r = (await collectRepo(gh, "o/r", T0 - 3600_000, T0 + 24 * 3600_000)).find((x) => x.number === 3);
+    return [r.idle, r.write, r.audit, r.queue, r.total, r.situations.includes("queued")];
+  };
+  assert.deepEqual(await row({ write: 165, made: 170, waits: [176], start: 181, end: 211 }), [0, 5, 6, 1, 31, false], "감사까지 끝내고 앞 계획을 기다림");
+  assert.deepEqual(await row({ write: 175, made: 179, start: 190, end: 220 }), [0, 4, 11, 0, 40, false], "감사하는 사이 앞 계획이 끝남");
+  assert.deepEqual(await row({ write: 165, made: 170, waits: [176, 182], start: 200, end: 230 }), [0, 5, 6, 20, 50, true], "앞 계획이 끝난 뒤 다른 계획을 또 기다림");
+  assert.deepEqual(await row({ write: 165, made: 170, waits: [176], start: 179, end: 209 }), [0, 5, 6, 0, 30, false], "앞 계획 Issue가 닫히기 직전에 시작");
+  assert.deepEqual(await row({ write: 181, made: 186, start: 195, end: 225 }), [1, 5, 9, 0, 39, false], "앞 계획이 끝난 뒤 쓴 계획은 전과 같음");
+  assert.deepEqual((await row({ write: 165, made: 170, waits: [176], start: 181, end: 211, prev: [iss(1, 0, 60, body())] }))[0], null, "앞 계획을 못 찾으면 비움");
+  assert.deepEqual(await row({ write: 181, made: 186, start: 195, end: 225, after: [1] }), [1, 5, 9, 0, 39, false], "after가 더 예전 계획이면 바로 앞 계획부터");
+  assert.deepEqual(await row({ write: 165, made: 170, waits: [176], start: 181, end: 211, auto: false }), [105, 5, 6, 5, 41, true], "사람이 쓴 계획은 전과 같음");
+});
+
+test("2.219.0 [실패·없음] recordWindow: 못 읽은 저장소가 있으면 기록에 어느 저장소가 빠졌는지 적고, 모두 읽었으면 안 적음", async () => {
+  const { recordWindow } = await import("./speed.mjs"), logs = [], log = console.log;
+  const run = async (bad, reg = {}) => {
+    const posted = [], gh = { all: async (p) => { if (bad && p.startsWith(`/repos/o/${bad}/issues`)) throw Object.assign(new Error("x"), { status: 502 }); return []; }, get: async () => ({ workflow_runs: [], artifacts: [] }), post: async (p, b) => { posted.push(b.body); return {}; }, patch: async () => ({}) };
+    console.log = (x) => logs.push(x); try { await recordWindow({ env: { SPEED_DRY: "1" }, gh, hubRepo: "o/h", reg, repos: ["o/a", "o/b", ...(reg.engine ? [reg.engine.canaryRepo] : [])], day: "2026-12-23", since: Date.parse("2026-12-22T23:00:00Z"), until: Date.parse("2026-12-23T23:00:00Z") }); } finally { console.log = log; }
+    return logs.filter((x) => String(x).includes("단계별 시간")).at(-1);
+  };
+  const part = await run("b"); assert.match(part, /못 읽은 저장소가 있어 실제보다 적어요: b/); assert.doesNotMatch(await run(null), /못 읽은 저장소가 있어 실제보다 적어요: /);
+  const s = await run("s", { engine: { canaryRepo: "o/s" } }); assert.doesNotMatch(s, /못 읽은 저장소가 있어/, "시험장은 표에 안 들어감"); assert.match(s, /엔진 승격: 읽지 못함/); assert.match(await run(null, { engine: { canaryRepo: "o/s" } }), /이 기간에 시험한 엔진 없음/);
 });

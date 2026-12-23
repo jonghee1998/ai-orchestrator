@@ -4,7 +4,7 @@
 //                                 or records "nothing to do" and the human to-do list in the orch:human Issue.
 // Flow inside plan-next.yml: Codex (read-only) writes a fact sheet about the current phase's remaining work and the
 // code it touches → Claude (Opus) picks the next piece of work and writes the plan, using the fact sheet.
-// Guards: auto mode only; nothing open ([plan] Issue or orch:run); a blocked run holds planning only while Codex PM may
+// Guards: auto mode only; nothing open ([plan] Issue or orch:run, except one run on its last check — prewrite.mjs); a blocked run holds planning only while Codex PM may
 // still resume it (C.PARK_AFTER_MIN) — after that it waits for a person and the next plan avoids its area; a daily cap;
 // after "nothing to do" it does not run again until main changes — and, unless a place to pick work from changed too, for MINOR_REST_H hours.
 import crypto from "node:crypto";
@@ -16,13 +16,16 @@ import { writerGate } from "./models.mjs";
 import { client } from "./github.mjs";
 import { openAlert } from "./repeat-guard.mjs";
 import { applyWeeklyLock } from "./weekly-lock.mjs";
+import { codexOpen } from "./codex-memo.mjs";
+import { limitUntil } from "./limit.mjs";
 import { outputWriter } from "./gh-output.mjs";
 import { writeMarker, readMarker, stripMarkers } from "./markers.mjs";   // 2.159.0 표식 한 곳
 import { kstDay } from "./iso-time.mjs";   // 2.159.0 한국 날짜 한 곳
 import { bashRule, PLAN_BASH } from "./bash-rule.mjs";
+import { PLAN_MARK, nearlyDone, lookAt, baseNote, baseLost, withAfter } from "./prewrite.mjs";
 
 export const HUMAN_LABEL = "orch:human";
-export const PLAN_MARK = "<!-- orch:auto-plan -->";
+export { PLAN_MARK };
 export const DEFAULT_DAILY_CAP = 8;
 
 
@@ -31,11 +34,12 @@ export const DEFAULT_DAILY_CAP = 8;
  * @param issues   open + recently closed issues (REST /issues objects; PRs are ignored)
  * @param human    the orch:human Issue or null
  * @param mainSha  current main HEAD
+ * @param codex Codex가 지금 대신 쓸 수 있나(codex-memo.codexOpen과 스위치 codexDev를 함께 본 값)
  */
-export function gate({ auto, issues, human, mainSha, nowMs = Date.now(), dailyCap = DEFAULT_DAILY_CAP, switches = null, source = null }) {
+export function gate({ auto, issues, human, mainSha, nowMs = Date.now(), dailyCap = DEFAULT_DAILY_CAP, switches = null, source = null, codex = false }) {
   if (!auto) return { skip: true, reason: "자동 모드 꺼짐" };
   // 2.98.0: 일시정지·모델 스위치도 엔진 스텝과 같이 따른다(switches 없으면 예전처럼 자동 모드만).
-  const w = switches ? writerGate("plan-write", switches, nowMs) : { skip: false, claude: true };
+  const w = switches ? writerGate("plan-write", switches, nowMs, codex) : { skip: false, claude: true };
   if (w.skip) return { skip: true, reason: w.reason };
   const real = issues.filter((i) => !i.pull_request);
   // 2.95.5: 막나/안 막나는 C.runState·C.blocksNextPlan 한 곳에서 — 여기는 이유 문구만 고른다(순찰 G2와 같은 판정).
@@ -44,8 +48,9 @@ export function gate({ auto, issues, human, mainSha, nowMs = Date.now(), dailyCa
   const alert = openAlert(open);   // 2.25.0: 같은 이유 반복 중단 알림 — 닫힐 때까지 새 계획을 쓰지 않는다
   if (alert) return { skip: true, reason: `같은 이유로 반복해서 멈춘 알림이 열려 있음 (#${alert.number}) — 원인을 고치고 닫으면 다시` };
   const parked = open.filter((i) => state(i) === "parked");   // 사람 판단 대기 run은 막지 않고, 계획 AI에게 피하라고 알려 준다
-  const blocker = open.find((i) => C.blocksNextPlan(i, nowMs));
-  if (blocker) {
+  // 2.221.0: 막는 것이 끝나는 중인 계획 하나뿐이면 미리 쓴다(prewrite.mjs)
+  const blockers = open.filter((i) => C.blocksNextPlan(i, nowMs)), blocker = blockers[0], base = blockers.length === 1 ? nearlyDone(blocker, nowMs) : null;
+  if (blocker && !base) {
     const st = state(blocker);
     if (st === "blocked") return { skip: true, reason: `중단된 run 이 있음 (#${blocker.number}) — 자동 재개 시도 중(${C.PARK_AFTER_MIN}분)` };
     if (st === "running") return { skip: true, reason: `진행 중인 run 이 있음 (#${blocker.number})` };
@@ -60,16 +65,19 @@ export function gate({ auto, issues, human, mainSha, nowMs = Date.now(), dailyCa
   if (st?.none && String(st.reason ?? "").split("\n")[0].includes(MINOR_ONLY_NONE) && st.at && nowMs - Date.parse(st.at) < MINOR_REST_H * 3600_000)
     return { skip: true, reason: `작은 검수 지적만 남아 쉬는 중 — ${MINOR_REST_H}시간마다 다시 봄(사람이 쓴 계획은 그대로 시작)` };
   if (restsOnSameSource(st, { source, human, issues, nowMs })) return { skip: true, reason: `할 일 없음으로 끝난 뒤 고를 자리(로드맵·인수인계·끝난 계획)가 그대로 — ${MINOR_REST_H}시간마다 다시 봄` };
+  // 2.213.0: Claude 한도로 못 쓴 것은 풀릴 때 다시(전에는 한도 동안 10분·60분마다 헛돌고, 풀린 뒤에도 최대 1시간을 더 쉬었다).
+  // Claude가 쓸 차례가 아니거나 Codex가 대신 쓸 수 있으면 쉬지 않고 아래 실패 규칙(10분·60분)만 따른다.
+  if (w.claude && !codex && Date.parse(st?.limitUntil ?? "") > nowMs) return { skip: true, reason: `Claude 사용량 한도 — ${st.limitUntil}에 다시 확인` };
   if (st?.failAt && nowMs - Date.parse(st.failAt) < failCoolMin(st.failCount) * 60_000)
     return { skip: true, reason: `${failCoolMin(st.failCount)}분 안에 계획 작성이 실패함(${st.failCount ?? 1}번째) — 잠시 뒤 다시` };
-  return { skip: false, parked: parked.map(parkedInfo), claude: w.claude };
+  return { skip: false, parked: parked.map(parkedInfo), claude: w.claude, base };
 }
 
 /**
  * 2.200.0 [토큰]: 다음 계획을 고를 자리의 지문 — 로드맵·인수인계 파일, 끝난 계획, 열린 실패 알림. 모르면 null(쉬지 않음).
  * 전에는 '할 일 없음' 뒤에도 main이 한 번 바뀔 때마다 처음부터 다시 읽었다: 12-23 허브는 엔진 PR이 합쳐질 때마다 5시간에 6번(한 번 약 $1.5) 돌아 매번 같은 답이었다.
  * @param docs GET /git/trees/{main}:docs 의 tree 배열
- * @param failures 열린 실패 알림 Issue 원본(readFailures). 고칠 실패가 열려 있으면 null(쉬지 않음) — 새 실패가 본문·댓글 어디로 더해지는지는 알림마다 달라서
+ * @param failures 열린 실패 알림 Issue 원본(readFailures). 고칠 실패가 열려 있으면 null(쉬지 않음. 건강검진은 빨강 목록으로 비교, healthReds) — 새 실패가 본문·댓글 어디로 더해지는지는 알림마다 달라서
  *   글을 비교하면 놓친다(#918 검수 지적). 늘 열려 있는 카나리 기록은 실패한 커밋 목록만 본다.
  */
 export const SOURCE_DOCS = ["PM_HANDOFF.md", "roadmap.json"];
@@ -79,9 +87,17 @@ export function sourceKey(docs, issues, failures = issues) {
   if (files.every((x) => x.endsWith(":-"))) return null;
   const real = issues.filter((i) => i && !i.pull_request);
   const closed = real.filter((i) => i.state === "closed" && /^\[plan\]/.test(String(i.title ?? ""))).map((i) => String(i.closed_at ?? "")).sort().at(-1) ?? "";
-  const fails = openFailures(failures).map((i) => CANARY_LOG_RE.exec(String(i.body ?? ""))?.[1] ?? null).sort();
+  const fails = openFailures(failures).map((i) => CANARY_LOG_RE.exec(String(i.body ?? ""))?.[1] ?? healthReds(i.body)).sort();
   if (fails.includes(null)) return null;
   return crypto.createHash("sha256").update(JSON.stringify([files, closed, fails])).digest("hex").slice(0, 16);
+}
+/**
+ * 2.213.0: 건강검진 Issue의 빨강 지문(health.reportBody가 적는 redNow). 이 Issue는 프로젝트 하나만 빨개도 열려 있어(#653: 12-15부터) 열려 있는 것만으로
+ * 쉬지 않으면 허브는 한 번도 쉬지 못했다. 이름 없는 빨강(순찰 적음 등)이 섞였거나 칸이 없으면 모름(null).
+ */
+export function healthReds(body) {
+  const m = readMarker(String(body ?? ""), "health"), now = m?.redNow;
+  return m?.level === "red" && Array.isArray(now?.keys) && now.keys.length && now.loose === 0 ? JSON.stringify([...now.keys].sort()) : null;
 }
 /** '할 일 없음' 뒤 고를 자리가 그대로면 MINOR_REST_H 시간 쉰다. 다른 run·PR과 겹쳐서 없던 것이거나 사람이 할 일을 체크했으면 쉬지 않는다. */
 export function restsOnSameSource(st, { source, human, issues = [], nowMs }) {
@@ -180,6 +196,7 @@ const CANARY_LOG_RE = /<!-- orch-canary:v1 [^\n]*?"failed":(\[[^\]]*\])/;
 const FAILURE_BODY_MAX = 1500;
 export function failureIssueInfo(issues) {
   return openFailures(issues)
+    .filter((i) => !CANARY_LOG_RE.test(String(i.body ?? "")))   // 2.213.0: 늘 열려 있는 기록이지 고칠 실패가 아니다(#473: 지난 실패 커밋을 쓸 때마다 실패라고 알려 줬음). 승격 중단은 따로 [canary] Issue로 온다
     .slice(0, 5)
     .map((i) => ({ number: i.number, title: String(i.title ?? "").replace(/\s+/g, " ").slice(0, 120), body: String(i.body ?? "").replace(/\s+/g, " ").slice(0, FAILURE_BODY_MAX) }));
 }
@@ -234,7 +251,7 @@ export function handoffRule(text, max = HANDOFF_MAX) {
 }
 
 /** Codex 분석(읽기 전용)도 GitHub를 읽을 길이 없어(네트워크·토큰 없음) 끝난 일·실패 알림을 엔진이 넣는다(2.210.0). */
-export function codexPrompt({ repo, failures = [], done = [] }) {
+export function codexPrompt({ repo, failures = [], done = [], base = null }) {
   return [
     `너는 ${repo} 저장소의 분석가다. 코드는 바꾸지 않는다(읽기 전용). PM(Claude)이 다음 계획을 쓰기 전에 사실을 정리해 준다.`,
     `## 읽을 것\n${CONTEXT_FILES}, 그리고 관련 소스·테스트.`,
@@ -249,10 +266,11 @@ export function codexPrompt({ repo, failures = [], done = [] }) {
     "추측은 '추측'이라고 쓰고, 파일·줄 번호는 실제로 열어 본 것만 쓴다.",
     ...(failures.length ? [failureSection(failures)] : []),
     ...(done.length ? [doneSection(done)] : []),
+    ...(base ? [baseNote(base)] : []),
   ].join("\n\n");
 }
 
-export function claudePrompt({ repo, facts, parked = [], todos = [], prs = [], failures = [], done = [], handoff = "", codex = false }) {
+export function claudePrompt({ repo, facts, parked = [], todos = [], prs = [], failures = [], done = [], handoff = "", codex = false, base = null }) {
   return [
     `너는 ${repo} 의 PM(Claude)이다. 자동 모드라 사람 없이 다음 계획을 쓴다. 저장소 코드는 바꾸지 않는다(.orch/ 결과 파일만 쓴다).`,
     `## 읽을 것\n${CONTEXT_FILES}. 아래 Codex 사전 분석을 참고하되, 계획에 쓰는 파일·함수·줄 번호는 직접 열어 확인한다.`,
@@ -263,6 +281,7 @@ export function claudePrompt({ repo, facts, parked = [], todos = [], prs = [], f
     ...(prs.length ? [openPrSection(prs)] : []),
     ...(failures.length ? [failureSection(failures)] : []),
     ...(done.length ? [doneSection(done)] : []),
+    ...(base ? [baseNote(base)] : []),
     "## 고르는 규칙",
     "- roadmap.json 에서 done 이 아닌 첫 단계를 이어 간다. PM_HANDOFF.md 의 결정(예: 미룬 일)을 따른다.",
     "- roadmap.json 에 phases 가 없거나 빈 배열이거나, 모두 done 이거나 보류(na) 단계만 남았으면: PM_HANDOFF.md '다음 할 일'과 검수 지적에서 대상을 고른다. 그중 `.github/`·`scripts/orch/` 같은 보호 경로를 바꿔야 하는 일(PM PR 몫)은 고르지 않는다. 고를 것이 없으면 .orch/NEXT_NONE.md 를 쓴다(2.72.0).",
@@ -278,7 +297,7 @@ export function claudePrompt({ repo, facts, parked = [], todos = [], prs = [], f
     "- **구현 AI가 쓸 수 없는 경로(2.75.0)**: `.claude/` 아래 파일(스킬·설정)은 구현 AI가 읽기만 하고 고칠 수 없다(실행 환경이 막음). `.github/`·`scripts/orch/`는 PM PR 몫이다. 그런 파일을 바꿔야 하면 스텝·done_when에 넣지 말고 계획 본문에 사람 할 일로 적는다.",
     "- 아래 '내기 전에 스스로 점검'이 모든 프로젝트 공통 체크리스트다(2.91.0). docs/PM_HANDOFF.md 에 '계획 작성 체크리스트'가 있으면 그것도 지킨다.",
     "- 계획 JSON 최상위에 \"phase\": \"<단계 id>\" 를 넣는다. .github/·scripts/orch/ 수정은 넣지 않는다.",
-    "- 계획 JSON 형식(엔진이 이 키만 읽는다): {\"phase\":\"9\",\"goal\":\"한 문장 목표\",\"context\":\"공통 맥락\",\"max_retries\":2,\"steps\":[{\"id\":1,\"title\":\"…\",\"task\":\"…\",\"done_when\":[\"기계로 확인할 기준\"],\"stop_if\":[\"…\"],\"paths\":[\"src/a/\"],\"needs\":[]}]}. id 는 1부터 차례로, done_when 은 1개 이상. 모든 스텝에 paths(그 스텝이 바꿀 파일·폴더, 테스트·문서 포함)와 needs(먼저 끝나야 하는 스텝 id 목록, 기다릴 것이 없으면 [])를 반드시 적는다. 엔진은 paths 가 안 겹치고 서로 기다리지 않는 스텝을 동시에 진행한다(ORCH_PARALLEL≥2). 같은 파일(공용 타입·설정·package.json·문서 목차)을 바꾸는 스텝, 앞 스텝 결과를 쓰는 스텝은 needs 로 잇는다. 다른 이름(목표·plan 감싸기 등)을 쓰지 않는다.",
+    "- 계획 JSON 형식(엔진이 이 키만 읽는다): {\"phase\":\"9\",\"goal\":\"한 문장 목표\",\"context\":\"공통 맥락\",\"max_retries\":2,\"steps\":[{\"id\":1,\"title\":\"…\",\"task\":\"…\",\"done_when\":[\"기계로 확인할 기준\"],\"stop_if\":[\"…\"],\"paths\":[\"src/a/\"],\"needs\":[]}]}. id 는 1부터 차례로, done_when 은 1개 이상. 모든 스텝에 paths(그 스텝이 바꿀 파일·폴더, 테스트·문서 포함)와 needs(먼저 끝나야 하는 스텝 id 목록, 기다릴 것이 없으면 [])를 반드시 적는다. 엔진은 paths 가 안 겹치고 서로 기다리지 않는 스텝을 동시에 진행한다(ORCH_PARALLEL≥2). 같은 파일(공용 타입·설정·package.json·문서 목차)을 바꾸는 스텝, 앞 스텝 결과를 쓰는 스텝은 needs 로 잇는다(스텝이 셋 이상일 때 여러 스텝이 고칠 문서는 마지막 스텝에만 적는다, 2.225.0). 다른 이름(목표·plan 감싸기 등)을 쓰지 않는다.",
     "- 구현 모델(2.89.0): 엔진은 스텝 paths 를 보고 DB·인증·결제·배포 코드를 바꾸면 Opus, 문서·테스트만이면 Sonnet, 그 밖엔 제목으로 고른다. 위험하지는 않지만 어려운 논리(동시 실행·캐시 무효화·알고리즘·통계 모델)는 그 스텝에 \"model\":\"opus\" 를 적는다. 쉬운 스텝엔 적지 않는다(토큰 절약).",
     "- 로드맵 단계가 모두 끝났고 인수인계·검수 지적에도 AI 가 할 일이 없거나, 남은 일이 사람만 할 수 있는 일·PM PR 몫뿐이면 계획을 쓰지 않는다.",
     ...C.planSelfCheckBlock(),
@@ -424,20 +443,29 @@ async function readFailures(gh, issues) {
 
 async function prepare() {
   const { gh, issues, human, mainSha, source, failures } = await context();
-  const sw = C.readSwitches(env);
-  const g = gate({ auto: sw.auto, issues, human, mainSha, dailyCap: Number(env.ORCH_DAILY_PLANS) || DEFAULT_DAILY_CAP, switches: sw, source });
+  const sw = C.readSwitches(env), codex = await codexOpen(gh, sw, env);
+  const g = gate({ auto: sw.auto, issues, human, mainSha, dailyCap: Number(env.ORCH_DAILY_PLANS) || DEFAULT_DAILY_CAP, switches: sw, source, codex: codex && sw.codexDev });
   if (g.skip) { console.log(`[plan-next] skip: ${g.reason}`); setOutput("skip", "true"); setOutput("reason", g.reason); return; }
+  let base = null;
+  if (g.base) {   // 2.221.0: 앞 계획이 끝나는 중 — 그 결과가 든 갈래를 보고 미리 쓴다. 갈래를 모르면 예전처럼 끝난 뒤에
+    base = await lookAt(gh, issues.find((i) => i.number === g.base.number));
+    if (!base) { const reason = `진행 중인 run 이 있음 (#${g.base.number})`; console.log(`[plan-next] skip: ${reason}`); setOutput("skip", "true"); setOutput("reason", reason); return; }
+    console.log(`[plan-next] 앞 계획 #${base.number}이 끝나는 중 — ${base.ref}를 보고 미리 씀${base.missing.length ? `(아직 없는 스텝 ${base.missing.map((s) => s.id).join(", ")})` : ""}`);
+  }
+  setOutput("base_ref", base?.ref ?? "");
+  fs.writeFileSync(baseFile(), JSON.stringify(base));
+  setOutput("codex", String(codex));   // 2.213.0: Codex 단계는 이 값만 본다
   setOutput("claude", g.claude === false ? "false" : "true");   // 2.98.0: Claude 모델이 모두 꺼지면 Codex만 씀
   const repo = env.GITHUB_REPOSITORY;
   fs.writeFileSync(path.join(env.RUNNER_TEMP ?? ".", "plan-next-seen.json"), JSON.stringify({ at: new Date().toISOString(), mainSha, source, todos: todoMarks(human?.body) }));   // AI가 본 때의 상태 — 쓰는 동안 main·인수인계·할 일이 바뀌면 다음 차례에 다시 본다
-  fs.writeFileSync(path.join(env.RUNNER_TEMP ?? ".", "plan-next-codex.md"), codexPrompt({ repo, failures: failureIssueInfo(failures), done: recentDone(issues) }));
+  fs.writeFileSync(path.join(env.RUNNER_TEMP ?? ".", "plan-next-codex.md"), codexPrompt({ repo, failures: failureIssueInfo(failures), done: recentDone(issues), base }));
   fs.writeFileSync(path.join(env.RUNNER_TEMP ?? ".", "plan-next-parked.json"), JSON.stringify(g.parked ?? []));
   fs.writeFileSync(path.join(env.RUNNER_TEMP ?? ".", "plan-next-human.json"), JSON.stringify(openTodos(human?.body)));   // 2.95.0
   // 2.95.2: 열린 PR(파일 목록 포함). 읽기 실패는 계획을 막지 않고 빈 목록으로.
   let prs = [];
   try {
     const open = openPrInfo((await gh.all("/pulls?state=open")).map((p) => ({ ...p, files: [] })));
-    for (const p of open) p.files = (await gh.all(`/pulls/${p.number}/files`)).map((f) => f.filename).slice(0, 30);
+    for (const p of open) p.files = C.changedPaths(await gh.all(`/pulls/${p.number}/files`)).slice(0, 30);
     prs = open;
   } catch (e) { console.log(`[plan-next] 열린 PR 읽기 실패 — 목록 없이 진행 (${e?.status ?? "오류"})`); }
   fs.writeFileSync(path.join(env.RUNNER_TEMP ?? ".", "plan-next-prs.json"), JSON.stringify(prs));
@@ -446,6 +474,10 @@ async function prepare() {
   if (g.parked?.length) console.log(`[plan-next] 사람 판단 대기 run 을 피해 계획: ${g.parked.map((r) => `#${r.number}`).join(", ")}`);
   setOutput("skip", "false");
 }
+
+const baseFile = () => path.join(env.RUNNER_TEMP ?? ".", "plan-next-base.json");
+/** prepare가 본 앞 계획({number, ref, missing}). 없으면 null. */
+const readBase = () => { try { return JSON.parse(fs.readFileSync(baseFile(), "utf8")); } catch { return null; } };
 
 async function claude() {
   const read = (f) => { try { return fs.readFileSync(f, "utf8"); } catch { return ""; } };
@@ -460,7 +492,7 @@ async function claude() {
   try { failures = JSON.parse(read(path.join(env.RUNNER_TEMP ?? ".", "plan-next-failures.json")) || "[]"); } catch { /* none */ }
   let done = [];
   try { done = JSON.parse(read(path.join(env.RUNNER_TEMP ?? ".", "plan-next-done.json")) || "[]"); } catch { /* none */ }
-  const input = { repo: env.GITHUB_REPOSITORY, facts, parked, todos, prs, failures, done, handoff: read("docs/PM_HANDOFF.md") };
+  const input = { repo: env.GITHUB_REPOSITORY, facts, parked, todos, prs, failures, done, handoff: read("docs/PM_HANDOFF.md"), base: readBase() };
   fs.writeFileSync(path.join(env.RUNNER_TEMP ?? ".", "plan-next-pm.md"), claudePrompt({ ...input, codex: true }));   // Codex fallback: 셸 명령 규칙만 뺀 같은 지시
   setOutput("prompt", claudePrompt(input));
 }
@@ -473,10 +505,22 @@ export const failCoolMin = (count) => ((count ?? 1) >= 2 ? 60 : 10);
 /** When a failed plan-next may run again (gate cool-down + 1 minute). */
 export const retryAt = (failAtIso, count = 1) => new Date(Date.parse(failAtIso) + (failCoolMin(count) + 1) * 60 * 1000).toISOString();
 
+/** 계획 쓰기가 Claude 한도로 끝났으면 다시 볼 시각. 며칠짜리(주간) 한도여도 하루 안에 한 번은 다시 본다(그사이 한도가 바뀔 수 있음). */
+export function claudeLimit(transcript, nowMs = Date.now()) {
+  const t = Date.parse(limitUntil(transcript, nowMs) ?? "");
+  return t > nowMs ? new Date(Math.min(t, nowMs + 24 * 3600_000)).toISOString() : null;
+}
+
 async function publish() {
   const { gh, issues, human, mainSha } = await context();
-  const g = gate({ auto: C.readSwitches(env).auto, issues, human, mainSha, dailyCap: Number(env.ORCH_DAILY_PLANS) || DEFAULT_DAILY_CAP });
+  const sw = C.readSwitches(env), codex = sw.codexDev && (await codexOpen(gh, sw, env));
+  const g = gate({ auto: sw.auto, issues, human, mainSha, dailyCap: Number(env.ORCH_DAILY_PLANS) || DEFAULT_DAILY_CAP, codex: true });   // 한도 쉬기는 prepare가 이미 정함
   if (g.skip) return console.log(`[plan-next] skip at publish: ${g.reason}`);
+  // 2.221.0: 쓰는 사이 다른 계획이 끝에 왔으면(그 결과를 못 봄) 올리지 않는다. 보고 쓴 앞 계획이 취소됐거나 멈췄으면 없는 코드를 보고 쓴 것이라 버린다
+  const base = readBase();
+  if (g.base && g.base.number !== base?.number) return console.log(`[plan-next] skip at publish: 진행 중인 run 이 있음 (#${g.base.number})`);
+  const lost = base && baseLost(await gh.get(`/issues/${base.number}`, { allow404: true }));
+  if (lost) return console.log(`[plan-next] skip at publish: 앞 계획 #${base.number} ${lost} — 다음 순찰이 새로 부름`);
   const read = (f) => { try { return fs.readFileSync(f, "utf8"); } catch { return ""; } };
   const todos = read(".orch/HUMAN_TODO.md").split("\n").filter((l) => /^\s*-\s+\S/.test(l));
   let shown = [];
@@ -491,11 +535,13 @@ async function publish() {
     // Claude wrote nothing usable (usage limit, error, bad format): no plan, retry after a cool-down.
     console.log(`[plan-next] NEXT_PLAN.md 앞부분 (형식 확인용):\n${read(".orch/NEXT_PLAN.md").slice(0, 1500)}`);
     const prev = readNextState(human?.body);
+    const until = claudeLimit(read(path.join(env.RUNNER_TEMP ?? ".", "claude-execution-output.json")), Date.parse(now));
     const failCount = prev?.failAt && Date.parse(now) - Date.parse(prev.failAt) < 3 * 3600_000 ? (prev.failCount ?? 1) + 1 : 1;   // 3시간 안 연속 실패만 셈
-    state = { none: false, at: now, mainSha, failAt: now, failCount, reason: next.error.slice(0, 300) };
-    note = `🤖 자동 모드: 다음 계획 작성 실패(${failCount}번째) — ${state.reason} (${failCoolMin(failCount)}분 뒤 다시 시도)`;
+    // Codex가 대신 쓸 수 있는데도 못 썼으면 한도 시각과 실패를 함께 적어, 예전처럼 10분·60분 뒤 Codex로 다시 한다
+    state = { none: false, at: now, mainSha, ...(until ? { limitUntil: until } : {}), ...(until && !codex ? {} : { failAt: now, failCount }), reason: until ? "Claude 사용량 한도" : next.error.slice(0, 300) };
+    note = until && !codex ? `⏳ 자동 모드: Claude 사용량 한도라 다음 계획을 쓰지 못함 — ${until}에 다시 확인` : `🤖 자동 모드: 다음 계획 작성 실패(${failCount}번째) — ${state.reason} (${failCoolMin(failCount)}분 뒤 다시 시도)`;
   } else if (next.ok) {
-    const body = `${PLAN_MARK}\n${next.body}\n\n---\n_🤖 자동 모드: PM(Claude)이 다음 계획을 썼습니다(Codex 사전 분석 참고). 감사를 통과하면 자동으로 시작합니다._`;
+    const body = `${PLAN_MARK}\n${base ? withAfter(next.body, base.number) : next.body}\n\n---\n_🤖 자동 모드: PM(Claude)이 다음 계획을 썼습니다${read(path.join(env.RUNNER_TEMP ?? ".", "codex-facts.md")).trim() ? "(Codex 사전 분석 참고)" : ""}. 감사를 통과하면 자동으로 시작합니다._`;
     const issue = await gh.post("/issues", { title: next.title, body });   // owner PAT → plan-review runs (owner-authored)
     state = { none: false, at: now, mainSha, plan: issue.number };
     note = `🤖 다음 계획 #${issue.number}: ${next.title}`;

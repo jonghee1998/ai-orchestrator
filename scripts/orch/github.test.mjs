@@ -3,7 +3,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 
 process.env.ORCH_RETRY_WAITS_MS = "0,0,0";
-const { client, RETRYABLE, rateLimitWaitMs } = await import("./github.mjs");
+const { client, RETRYABLE, rateLimitWaitMs, apiCounter, etagStore, ETAG_MAX_CHARS } = await import("./github.mjs");
 
 function fakeFetch(statuses) {
   const calls = [];
@@ -124,4 +124,154 @@ test("2.198.0 [시간] 기본 재시도 대기는 2·5·10·30초(47초) — Git
     await assert.rejects(gh.post("/x", { a: 1 }), /503/);
     assert.equal(posts.length, 1);
   } finally { if (saved === undefined) delete process.env.ORCH_RETRY_WAITS_MS; else process.env.ORCH_RETRY_WAITS_MS = saved; }
+});
+
+test("2.212.0 [되풀이·실패] post retry: 켰을 때만 5xx에 다시 하고(4xx는 아님), 토큰 만료 값은 다음 응답에 없어도 앞 값을 지킴", async () => {
+  const real = globalThis.fetch, waits = process.env.ORCH_RETRY_WAITS_MS;
+  process.env.ORCH_RETRY_WAITS_MS = "0,0,0";
+  try {
+    const queue = [];
+    globalThis.fetch = async () => { const [status, headers] = queue.shift(); return new Response(status === 204 ? null : "{}", { status, headers: { "content-type": "application/json", ...headers } }); };
+    const c = client("t", "o/r");
+    queue.push([503], [201, { "github-authentication-token-expiration": "2027-01-01 00:00:00 UTC" }]); await c.post("/x", {}, { retry: true }); assert.equal(queue.length, 0);
+    queue.push([200]); await c.get("/y"); assert.equal(c.expiry, "2027-01-01 00:00:00 UTC", "없는 응답이 앞 값을 지우면 만료 알림이 사라짐");
+    queue.push([503], [201]); await assert.rejects(c.post("/x", {}), /503/); assert.equal(queue.length, 1, "기본은 다시 안 함(글·실행이 두 번 생김)"); queue.length = 0;
+    queue.push([422], [201]); await assert.rejects(c.post("/x", {}, { retry: true }), /422/); assert.equal(queue.length, 1);
+    queue.length = 0; queue.push([503], [503], [503], [503], [201]); await assert.rejects(c.post("/x", {}, { retry: true }), /503/); assert.equal(queue.length, 1, "네 번까지만");
+  } finally { globalThis.fetch = real; if (waits === undefined) delete process.env.ORCH_RETRY_WAITS_MS; else process.env.ORCH_RETRY_WAITS_MS = waits; }
+});
+
+test("2.218.0 API 호출 수: 다시 시도까지 모두 세고 토큰 종류별 남은 몫을 한 줄로, 토큰·주소는 남기지 않음", async () => {
+  const counter = apiCounter();
+  assert.equal(counter.line(), null, "[빈 값] 한 번도 안 부름");
+  const gh = client("secret-token", "o/r", { counter, sleepFn: async () => {} });
+  const h = (limit, left, res = "core") => ({ "x-ratelimit-limit": String(limit), "x-ratelimit-remaining": String(left), "x-ratelimit-resource": res });
+  fakeFetch([{ status: 500, headers: h(5000, 90) }, { status: 200, text: "{}", headers: h(5000, 89) }, { status: 404, headers: h(1000, 7) }, { status: 200, text: '{"data":{}}', headers: h(5000, 4999, "graphql") }]);
+  await gh.get("/private/path");
+  await gh.get("/x", { allow404: true });
+  await gh.graphql("q", {});
+  assert.equal(counter.line(), "[github] API 호출 4번 — core/5000: 2번, 남은 몫 89 · core/1000: 1번, 남은 몫 7 · graphql/5000: 1번, 남은 몫 4999");
+  assert.doesNotMatch(counter.line(), /secret|private/);
+  // [되풀이·경계] 남은 몫 0은 0으로, 다음 응답에 남은 몫만 없으면(값→null) 같은 칸으로 세고 앞 값은 그대로, 머리글이 모두 없으면 어느 토큰인지 몰라 '?' 칸
+  const seq = apiCounter();
+  seq.add(new Headers(h(5000, 3))); seq.add(new Headers(h(5000, 0))); seq.add(new Headers({ "x-ratelimit-limit": "5000" }));
+  assert.equal(seq.line(), "[github] API 호출 3번 — core/5000: 3번, 남은 몫 0");
+  seq.add(new Headers());
+  assert.equal(seq.line(), "[github] API 호출 4번 — core/5000: 3번, 남은 몫 0 · core/?: 1번, 남은 몫 ?");
+  // [없음] 머리글이 없거나 이상해도 세기만 하고 멈추지 않음
+  const odd = apiCounter();
+  odd.add(null); odd.add(new Headers({ "x-ratelimit-limit": "abc", "x-ratelimit-resource": "<b>" }));
+  assert.equal(odd.line(), "[github] API 호출 2번 — core/?: 2번, 남은 몫 ?");
+});
+
+test("2.218.0 [경로] 끝날 때 한 줄은 stderr로 — 출력을 받아 쓰는 단계의 값에 섞이지 않음", async () => {
+  const { spawnSync } = await import("node:child_process");
+  const code = `globalThis.fetch = async () => new Response("{}", { status: 200, headers: { "content-type": "application/json", "x-ratelimit-limit": "5000", "x-ratelimit-remaining": "12" } });
+const { client } = await import(${JSON.stringify(new URL("./github.mjs", import.meta.url).href)}); await client("t", "o/r").get("/x"); console.log("OUT");`;
+  const env = { ...process.env }; delete env.NODE_TEST_CONTEXT;
+  const r = spawnSync(process.execPath, ["--input-type=module", "-e", code], { env, encoding: "utf8" });
+  assert.equal(r.stdout, "OUT\n");
+  assert.match(r.stderr, /\[github\] API 호출 1번 — core\/5000: 1번, 남은 몫 12/);
+});
+
+test("2.218.0 [경로] client를 거치지 않는 호출(주간 잠금 읽기·주간 기록)도 같은 줄에 셈 — 센 수가 실제 부른 수와 같음", async () => {
+  const { spawnSync } = await import("node:child_process");
+  const url = (f) => JSON.stringify(new URL(f, import.meta.url).href);
+  const code = `let n = 0;
+globalThis.fetch = async (u, o) => { n++; if (o?.method === "PATCH") return new Response("{}", { status: 404, headers: { "x-ratelimit-limit": "5000", "x-ratelimit-remaining": "12" } }); const reg = String(u).includes("projects.json");
+  return new Response(JSON.stringify(reg ? { content: Buffer.from(JSON.stringify({ projects: [{ repo: "o/a" }, { repo: "o/b" }] })).toString("base64") } : {}), { status: 200, headers: { "content-type": "application/json", "x-ratelimit-limit": "5000", "x-ratelimit-remaining": "12" } }); };
+const { client } = await import(${url("./github.mjs")}); const { readWeeklyLock } = await import(${url("./weekly-lock.mjs")}); const { recordWeek } = await import(${url("./weekly-record.mjs")});
+await readWeeklyLock({ READ_TOKEN: "t", GITHUB_REPOSITORY: "o/r" }); const lock = n;
+await recordWeek(process.env.TRANSCRIPT, { BOT_PAT: "t", GITHUB_REPOSITORY: "o/r" }); const rec = n - lock;
+await client("t", "o/r").get("/x"); console.log(JSON.stringify({ n, lock, rec }));`;
+  const TRANSCRIPT = JSON.stringify([{ type: "rate_limit_event", rate_limit_info: { unifiedWindows: { seven_day: { utilization: 0.5, resetsAt: Math.floor(Date.now() / 1000) + 3600 } } } }]);
+  const env = { ...process.env, TRANSCRIPT }; delete env.NODE_TEST_CONTEXT;
+  const r = spawnSync(process.execPath, ["--input-type=module", "-e", code], { env, encoding: "utf8" });
+  const { n, lock, rec } = JSON.parse(r.stdout);
+  assert.ok(lock >= 4, `잠금 읽기가 저장소마다 부름(${lock})`);
+  assert.equal(rec, 2, "라벨이 없어 PATCH 404 → POST, 두 번 모두 셈");
+  assert.match(r.stderr, new RegExp(`API 호출 ${n}번 — core/5000: ${n}번, 남은 몫 12`));
+});
+
+test("2.218.0 [재발 방지] GitHub API를 직접 fetch하는 곳은 호출마다 countApi로 센다", async () => {
+  const fs = await import("node:fs"), path = await import("node:path");
+  const root = new URL("..", import.meta.url).pathname;
+  const files = fs.readdirSync(root, { recursive: true }).filter((f) => f.endsWith(".mjs") && !f.endsWith(".test.mjs") && f !== path.join("orch", "github.mjs"));
+  const NOT_GITHUB = /\?orch-verify=/;   // 운영 사이트를 열어 보는 호출
+  let counted = 0; const missed = [];
+  for (const f of files) {
+    const s = fs.readFileSync(path.join(root, f), "utf8");
+    if (!s.includes("api.github.com")) continue;
+    for (const m of s.matchAll(/\bfetch(?:Fn|Impl)?\((?=[^)\s])/g)) {
+      const line = s.slice(s.lastIndexOf("\n", m.index) + 1, s.indexOf("\n", m.index));
+      if (NOT_GITHUB.test(line) || /^\s*(\/\/|\*)/.test(line)) continue;
+      if (s.slice(0, m.index).endsWith("countApi(await ")) counted++; else missed.push(`${f}: ${line.trim().slice(0, 120)}`);
+    }
+  }
+  assert.deepEqual(missed, []);
+  assert.ok(counted >= 6, `찾는 방법이 깨지지 않았는지(${counted})`);
+});
+
+/** 주소마다 { body, etag }를 주는 GitHub: 묻는 etag가 지금 것과 같으면 304(본문 없음). */
+function etagGitHub(db) {
+  const calls = [];
+  globalThis.fetch = async (url, init) => {
+    const p = new URL(url).pathname, ask = init.headers["If-None-Match"] ?? null, now = db[p];
+    calls.push({ p, method: init.method, ask, auth: init.headers.Authorization });
+    if (typeof now === "function") return now(ask);
+    if (!now) return new Response("{}", { status: 404, headers: { "content-type": "application/json" } });
+    const headers = { "content-type": now.type ?? "application/json", ...(now.etag ? { etag: now.etag } : {}), "x-ratelimit-limit": "5000", "x-ratelimit-remaining": "9", "x-ratelimit-resource": "core" };
+    return init.method === "GET" && ask && ask === now.etag ? new Response(null, { status: 304, headers }) : new Response(now.body, { status: 200, headers });
+  };
+  return calls;
+}
+
+test("2.224.0 같은 주소를 다시 읽으면 바뀌었는지만 물어 그대로면 앞의 값, 바뀌었으면 새 값 — 매번 GitHub에 묻는다", async () => {
+  const db = { "/repos/o/r/issues/1": { body: '{"n":1,"labels":["a"]}', etag: 'W/"1"' } }, calls = etagGitHub(db), counter = apiCounter(), etags = etagStore();
+  const gh = () => client("t", "o/r", { counter, etags });   // 엔진은 부를 때마다 새 client를 만든다
+  const first = await gh().get("/issues/1");
+  first.labels.push("고침");
+  assert.deepEqual(await gh().get("/issues/1"), { n: 1, labels: ["a"] }, "부른 쪽이 고친 값이 섞이지 않음");
+  db["/repos/o/r/issues/1"] = { body: '{"n":2}', etag: 'W/"2"' };
+  assert.deepEqual(await gh().get("/issues/1"), { n: 2 });
+  assert.deepEqual(await gh().get("/issues/1"), { n: 2 });
+  assert.deepEqual(calls.map((c) => c.ask), [null, 'W/"1"', 'W/"1"', 'W/"2"']);
+  assert.equal(counter.line(), "[github] API 호출 4번(2번은 그대로라 몫을 안 씀) — core/5000: 4번, 남은 몫 9");
+  // 목록(all)·글(json 아님)도 같음
+  db["/repos/o/r/x"] = { body: "[1,2]", etag: '"l"' };
+  assert.deepEqual([await gh().all("/x"), await gh().all("/x")], [[1, 2], [1, 2]]);
+  db["/repos/o/r/raw"] = { body: "글", etag: '"g"', type: "text/plain" };
+  assert.deepEqual([await gh().get("/raw"), await gh().get("/raw")], ["글", "글"]);
+});
+
+test("2.224.0 토큰이 다르거나 쓰기거나 etag가 없으면 전과 같고, 지워졌거나(404) 오류면 앞의 값을 쓰지 않는다", async () => {
+  const db = { "/repos/o/r/a": { body: "{}", etag: '"a"' }, "/repos/o/r/b": { body: "{}" } }, calls = etagGitHub(db), etags = etagStore(), c = (t) => client(t, "o/r", { etags, sleepFn: async () => {} });
+  await c("t1").get("/a"); await c("t2").get("/a"); await c("t1").patch("/a", { x: 1 }); await c("t1").get("/b"); await c("t1").get("/b");
+  assert.ok(calls.every((x) => x.ask === null), "다른 토큰·쓰기·etag 없음은 묻지 않음");
+  delete db["/repos/o/r/a"];
+  assert.equal(await c("t1").get("/a", { allow404: true }), null);
+  await assert.rejects(c("t1").get("/a"), /404/);
+  db["/repos/o/r/a"] = () => new Response("no", { status: 500 });
+  await assert.rejects(c("t1").get("/a"), /500/);
+  // 묻지 않았는데 304가 오면(이상한 응답) 값이 없으므로 실패
+  db["/repos/o/r/c"] = () => new Response(null, { status: 304 });
+  await assert.rejects(c("t1").get("/c"), /304/);
+  // 5xx 뒤 다시 시도에서도 바뀌었는지 묻고 앞의 값을 돌려준다
+  let n = 0;
+  db["/repos/o/r/d"] = (ask) => (n++ === 1 ? new Response("x", { status: 502 }) : ask === '"d"' ? new Response(null, { status: 304 }) : new Response('{"d":1}', { status: 200, headers: { "content-type": "application/json", etag: '"d"' } }));
+  assert.deepEqual([await c("t1").get("/d"), await c("t1").get("/d")], [{ d: 1 }, { d: 1 }]);
+  assert.equal(n, 3);
+});
+
+test("2.224.0 저장은 주소 300개·글 100만 자까지 — 넘으면 오래된 것부터 지우고, 큰 글은 저장하지 않는다", async () => {
+  const s = etagStore(2);
+  s.put("a", 1); s.put("b", 2); s.put("a", 3); s.put("c", 4);
+  assert.deepEqual([s.get("a"), s.get("b"), s.get("c"), s.size], [3, null, 4, 2]);
+  const big = JSON.stringify("가".repeat(ETAG_MAX_CHARS)), db = { "/repos/o/r/big": { body: '"작음"', etag: '"1"' } }, calls = etagGitHub(db), etags = etagStore(), gh = client("t", "o/r", { etags });
+  await gh.get("/big");
+  db["/repos/o/r/big"] = { body: big, etag: '"2"' };
+  assert.equal((await gh.get("/big")).length, ETAG_MAX_CHARS);
+  assert.equal(etags.size, 0, "앞에 저장한 작은 값도 지움");
+  await gh.get("/big");
+  assert.deepEqual(calls.map((c) => c.ask), [null, '"1"', null]);
 });

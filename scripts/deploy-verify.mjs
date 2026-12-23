@@ -5,6 +5,8 @@
 //   drift           — 실제 주소 빌드 커밋과 main 사이에 화면 변경이 30분 넘게 남아 있으면 알림 (health.yml)
 // 실패·어긋남은 허브의 [deploy] Issue(라벨 orch:deploy) 하나에 적고, 맞으면 그 Issue를 닫는다.
 import { execFileSync } from "node:child_process";
+import { countApi } from "./orch/github.mjs";
+import { changedPaths } from "./orch/changed-paths.mjs";
 import { isoTime } from "./orch/iso-time.mjs";
 
 /** 화면(상황판 앱) 빌드에 들어가는 파일. 엔진(scripts/·.github/)·문서만 바뀐 건 10개마다 배포 그대로. 한 곳에서만 정한다.
@@ -139,15 +141,8 @@ export function driftAge({ changedCount, inspected, listed = [], total, filesCap
   return { mins, stale: unknown || stale || bad, unknown, truncated: truncated || bad };
 }
 
-/** GitHub 파일 항목에서 경로를 모두 뽑는다: 새 경로(filename)와 이름 바꾼 옛 경로(previous_filename). */
-export function changedPaths(files) {
-  const out = [];
-  for (const f of files ?? []) {
-    if (f?.filename) out.push(f.filename);
-    if (f?.previous_filename) out.push(f.previous_filename);
-  }
-  return out;
-}
+// 2.223.0: 새 경로와 옛 경로를 모두 뽑는 함수는 엔진과 한 벌(orch/changed-paths.mjs) — canary·deploy가 여기서 가져다 쓴다.
+export { changedPaths };
 
 /** GitHub 파일 항목 목록의 모양 검사. 하나라도 깨졌으면 false(모름으로 처리). */
 export function fileEntriesOk(list) {
@@ -243,10 +238,10 @@ export function isGithubApiUrl(u) {
 
 /** GitHub API 요청 공통부(헤더·오류 처리). label은 오류 메시지에 쓴다. */
 async function ghRequest(url, label, init = {}, { fetchImpl = fetch, token = process.env.GITHUB_TOKEN } = {}) {
-  const res = await fetchImpl(url, {
+  const res = countApi(await fetchImpl(url, {
     ...init,
     headers: { authorization: `Bearer ${token}`, accept: "application/vnd.github+json", "content-type": "application/json", ...(init.headers ?? {}) },
-  });
+  }));
   if (!res.ok) throw new Error(`GitHub ${res.status} ${label}`);
   return res;
 }

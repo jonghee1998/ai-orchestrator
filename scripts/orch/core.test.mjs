@@ -1152,7 +1152,7 @@ test("2.98.3 같은 head 검수는 한 번만 요청: 보내기 직전 상태를
   const main = fs.readFileSync(new URL("./main.mjs", import.meta.url), "utf8");
   assert.equal(main.split("claude-review.yml/dispatches").length - 1, 1, "검수 요청을 보내는 곳은 한 곳");
   const fn = main.slice(main.indexOf("async function dispatchReviewOnce("));
-  const lock = fn.indexOf("withRunLock("), read = fn.indexOf("loadShared("), claim = fn.indexOf("await save(run, { ...patch"), send = fn.indexOf("claude-review.yml/dispatches");
+  const lock = fn.indexOf("withRunLock("), read = fn.indexOf("loadShared("), claim = fn.indexOf("await save(run, { claudeReviewFor: null, codexReviewFor: null, ...patch"), send = fn.indexOf("claude-review.yml/dispatches");
   assert.ok(lock > 0 && lock < read && read < claim && claim < send, "잠금 → 다시 읽기 → 자리 잡기 → 보내기 순서");
 });
 
@@ -1503,7 +1503,11 @@ test("2.138.0 #830: 커밋 전 맨 위 '.orch…' 낙서 파일(새로 생긴 �
 test("2.164.0 [경계] infraRerun: 취소·시간 초과만이면 다시 돌릴 검사 번호, 통과·건너뜀은 무시", () => {
   const ck = (conclusion, id, name = "screens", extra = {}) => ({ id, name, status: "completed", conclusion, app: { slug: "github-actions" }, ...extra });
   const r = C.infraRerun([ck("success", 1, "test"), ck("skipped", 2, "py-light"), ck("cancelled", 3), ck("timed_out", 4, "db")], [], { head: "h1" });
-  assert.deepEqual(r, { ok: true, ids: [3, 4], names: ["screens", "db"] });
+  assert.deepEqual([r.ok, r.ids, r.names], [true, [3, 4], ["screens", "db"]]);
+  assert.deepEqual(r.calls.map((c) => c.path), ["/actions/jobs/3/rerun", "/actions/jobs/4/rerun"], "실행 번호를 모르면 잡마다");
+  const at = (run) => ({ details_url: `https://github.com/o/r/actions/runs/${run}/job/1` });
+  assert.deepEqual(C.infraRerun([ck("cancelled", 3, "a", at(7)), ck("cancelled", 4, "b", at(7)), ck("cancelled", 5, "c", at(8))], [], { head: "h1" }).calls.map((c) => [c.path, c.ids]), [["/actions/runs/7/rerun-failed-jobs", [3, 4]], ["/actions/jobs/5/rerun", [5]]], "같은 실행 둘은 한 번에");
+  assert.equal(C.infraRerun([ck("failure", 3)], [], { head: "h1", collected: [3] }).ok, false, "모으는 검사만 실패하고 원인을 모름");
   // 엔진 자기 검사(이름 'engine / advance' 꼴)는 빼고 본다
   assert.equal(C.infraRerun([ck("success", 1, "test"), ck("cancelled", 5, "engine / advance")], ["advance"], { head: "h1" }).ok, false);
 });
@@ -1534,6 +1538,21 @@ test("2.207.0 [경계·빈 값] setupStepFailed: 첫 실패가 설치·내려받
   const ck = (conclusion, id) => ({ id, name: `c${id}`, status: "completed", conclusion, app: { slug: "github-actions" } });
   assert.equal(C.infraRerun([ck("failure", 1), ck("cancelled", 2)], [], { head: "h", setupFailed: [1] }).ok, true);
   assert.equal(C.infraRerun([ck("failure", 1), ck("failure", 2)], [], { head: "h", setupFailed: [1] }).ok, false, "코드 실패가 하나라도 섞임");
+});
+
+test("2.220.0 [경계·없음] collectorFailed: 하는 일이 단계 하나뿐이고 원인 검사가 모두 끝난 뒤 시작한 같은 실행의 잡만", () => {
+  const job = (...names) => ({ steps: names.map((name, i) => ({ name, number: i + 1, conclusion: /^(?:Set up|Complete) job$/.test(name) ? "success" : "failure" })) });
+  const ck = (id, from, to, run = 7) => ({ id, started_at: from, completed_at: to, details_url: run && `https://github.com/o/r/actions/runs/${run}/job/${id}` });
+  const a = ck(1, "2026-12-23T01:00:00Z", "2026-12-23T01:05:00Z"), me = ck(2, "2026-12-23T01:05:00Z", "2026-12-23T01:05:04Z"), ok = job("Set up job", "결과 모으기", "Complete job");
+  const late = ck(3, "2026-12-23T01:00:00Z", "2026-12-23T01:05:01Z");
+  assert.equal(C.collectorFailed(me, ok, [a]), true, "끝난 바로 그때 시작");
+  assert.equal(C.collectorFailed(ck(2, "2026-12-23T01:04:59Z", "2026-12-23T01:06:00Z"), ok, [a]), false, "원인보다 먼저 시작");
+  assert.equal(C.collectorFailed(me, ok, [a, late]), false, "원인 둘 가운데 하나가 아직 안 끝남");
+  assert.equal(C.collectorFailed(me, ok, [a, { ...late, details_url: late.details_url.replace("/7/", "/8/") }]), true, "늦게 끝난 것이 다른 실행이면 상관없음");
+  // 내려받는 단계는 이름이 무엇이든 단계가 여럿이라 아님
+  for (const get of ["Run actions/checkout@v4", "Check out repository code", "Clone repository", "코드 받기", "PR commit under review (no credentials)"]) assert.equal(C.collectorFailed(me, { steps: [{ name: "Set up job", conclusion: "success" }, { name: get, conclusion: "success" }, { name: "Run npm test", conclusion: "failure" }] }, [a]), false, get);
+  assert.equal(C.collectorFailed(me, ok, [ck(1, "2026-12-23T01:00:00Z", "2026-12-23T01:05:00Z", 8)]), false, "다른 실행");
+  for (const [c, j, cs] of [[me, ok, []], [me, ok, null], [me, null, [a]], [me, { steps: [] }, [a]], [me, { steps: [null] }, [a]], [me, { steps: [{ conclusion: "failure" }] }, [a]], [ck(2, me.started_at, me.completed_at, null), ok, [ck(1, a.started_at, a.completed_at, null)]], [{ ...me, started_at: null }, ok, [a]], [me, ok, [{ ...a, completed_at: null }]], [null, ok, [a]]]) assert.equal(C.collectorFailed(c, j, cs), false);
 });
 
 // 2.165.0: 실패한 검사 기록의 마지막 부분 고르기(core.ciLogExcerpt·ciLogBlock).
@@ -1901,4 +1920,95 @@ test("2.193.0 [경로] pathsOverlap·isGlobPath: Next.js 동적 경로 조각([i
   const P = (paths) => ({ goal: "g", steps: [{ id: 1, title: "t", task: "x", done_when: ["d"], paths }] });
   assert.equal(C.plansDisjoint(P(["app/stock/[code]/page.tsx", "lib/detail.ts"]), P(["quant/forecast/ledger10.py", "docs/LAB.md"])), true);
   assert.equal(C.plansDisjoint(P(["app/stock/[code]/page.tsx"]), P(["app/stock"])), false);
+});
+
+test("2.214.0 pmLimitWait: PM 진단할 AI가 모두 한도일 때만 가장 이른 풀림 시각", () => {
+  const now = Date.parse("2026-12-23T06:00:00Z");
+  const in1h = "2026-12-23T07:00:00.000Z", in2h = "2026-12-23T08:00:00.000Z", past = "2026-12-23T05:59:59.000Z";
+  // [없음] 한도 없음 → 지금 부름
+  assert.equal(C.pmLimitWait({ sw: { codex: true, opus: true }, nowMs: now }), null);
+  // [겹침] 둘 다 한도 → 더 이른 쪽
+  assert.equal(C.pmLimitWait({ sw: { codex: true, opus: true }, codexUntil: in2h, claudeUntil: in1h, nowMs: now }), in1h);
+  // 한쪽만 한도면 다른 자리가 진단 → null
+  assert.equal(C.pmLimitWait({ sw: { codex: true, opus: true }, claudeUntil: in1h, nowMs: now }), null);
+  assert.equal(C.pmLimitWait({ sw: { codex: true, opus: true }, codexUntil: in1h, nowMs: now }), null);
+  // 꺼진 자리의 한도는 세지 않음: Codex 꺼짐 + Claude 한도 → Claude 풀림 시각
+  assert.equal(C.pmLimitWait({ sw: { codex: false, opus: true }, codexUntil: in2h, claudeUntil: in1h, nowMs: now }), in1h);
+  assert.equal(C.pmLimitWait({ sw: { codex: true, opus: false }, codexUntil: in2h, claudeUntil: in1h, nowMs: now }), in2h);
+  // [경계] 지난 시각·이상한 값·8일 넘는 값은 한도가 아님
+  assert.equal(C.pmLimitWait({ sw: { codex: false, opus: true }, claudeUntil: past, nowMs: now }), null);
+  assert.equal(C.pmLimitWait({ sw: { codex: false, opus: true }, claudeUntil: "nope", nowMs: now }), null);
+  assert.equal(C.pmLimitWait({ sw: { codex: false, opus: true }, claudeUntil: "2027-01-05T00:00:00Z", nowMs: now }), null);
+  // [빈 값] 둘 다 꺼짐(관문이 따로 막음)·sw 없음 → null
+  assert.equal(C.pmLimitWait({ sw: { codex: false, opus: false }, claudeUntil: in1h, nowMs: now }), null);
+  assert.equal(C.pmLimitWait({ sw: undefined, nowMs: now }), null);
+});
+
+test("2.214.0 pmLimitWait: 직접 Codex가 못 도는 자리(열쇠 없음·로그인 없음)는 빼고 Claude 풀림까지(#919 검수)", () => {
+  const now = Date.parse("2026-12-23T06:00:00Z");
+  const in1h = "2026-12-23T07:00:00.000Z";
+  assert.equal(C.pmLimitWait({ sw: { codex: true, opus: true }, claudeUntil: in1h, codexDown: true, nowMs: now }), in1h, "Codex 켜짐이어도 못 돌면 Claude 풀림까지 기다림");
+  assert.equal(C.pmLimitWait({ sw: { codex: true, opus: true }, codexDown: true, nowMs: now }), null, "Claude가 한도 아니면 지금");
+  assert.equal(C.pmLimitWait({ sw: { codex: true, opus: false }, claudeUntil: in1h, codexDown: true, nowMs: now }), null, "자리가 아예 없으면 예전처럼(관문이 다룸)");
+});
+
+// 2.225.0: 퀀트 #728 — 코드는 따로인데 docs/DATA_SOURCES.md 하나 때문에 세 스텝이 한 줄로 48.5분
+const docStep = (id, paths, needs = []) => ({ id, title: `t${id}`, task: `do ${id}`, done_when: ["x"], stop_if: [], paths, needs });
+test("2.225.0 규칙대로 쓴 계획(같은 문서는 마지막 스텝)은 앞 두 스텝이 함께 돌고, 스텝마다 문서를 넣으면 한 줄", () => {
+  const good = { steps: [docStep(1, ["quant/a.py"]), docStep(2, ["quant/b.py"]), docStep(3, ["quant/c.py", "docs/D.md"], [1, 2])] };
+  assert.equal(C.parallelWhyNot(good, 2), null);
+  assert.deepEqual([C.readySteps(good, { cap: 2 }), C.readySteps(good, { passed: { 1: 10 }, running: [2], cap: 2 }), C.readySteps(good, { passed: { 1: 10, 2: 11 }, cap: 2 })], [[1, 2], [], [3]]);
+  assert.match(C.parallelWhyNot({ steps: good.steps.map((s) => ({ ...s, paths: [...s.paths, "docs/D.md"] })) }, 2), /한 스텝씩/);
+});
+
+test("2.225.0 뒤 스텝이 고칠 문서: 구현·고치기·검수 지시에 알리고, 없으면 지시가 전과 같다", () => {
+  const plan = { goal: "g", steps: [docStep(1, ["a.py"]), docStep(2, ["b.py", "docs/B.md"], [1]), docStep(3, ["c.py", "docs/D.md", "docs/B.md", "CLAUDE.md"], [1, 2])] };
+  assert.deepEqual(C.laterDocs(plan, plan.steps[0]), [{ path: "docs/B.md", id: 2 }, { path: "docs/D.md", id: 3 }, { path: "CLAUDE.md", id: 3 }]);
+  assert.deepEqual(C.laterDocs(plan, plan.steps[1]).map((x) => x.path), ["docs/D.md", "CLAUDE.md"], "이 스텝도 고치는 문서는 뺌");
+  assert.deepEqual(C.laterDocs(plan, plan.steps[2]), []);
+  const all = (id) => [C.implementPrompt(plan, id), C.fixPrompt(plan, id, { round: 1, maxRetries: 2 }), C.reviewPrompt(plan, id, "origin/x"), C.reviewPrompt(plan, id, "origin/x", { reviewer: "codex" })];
+  for (const t of all(1)) assert.match(t, /## 뒤 스텝이 고칠 문서\n- `docs\/B\.md` \(Step 2\)\n- `docs\/D\.md` \(Step 3\)[\s\S]*완료 기준이 요구한 문서가 아니면, 이 스텝에 없는 것은 빠진 것이 아니다/);
+  for (const t of all(3)) assert.doesNotMatch(t, /뒤 스텝이 고칠 문서/);
+  assert.deepEqual(C.laterDocs({ steps: [docStep(1, ["a.py"]), docStep(2, undefined)] }, docStep(1, ["a.py"])), [], "경로를 안 적은 스텝");
+  // 완료 기준이 그 문서를 요구하면 그 기준이 그대로 남고, 알림은 그 문서를 봐주지 않는다
+  const asks = { goal: "g", steps: [{ ...docStep(1, ["a.py"]), done_when: ["docs/D.md에 새 값 설명이 있다"] }, docStep(2, ["b.py"]), docStep(3, ["c.py", "docs/D.md"], [1, 2])] };
+  for (const t of [C.reviewPrompt(asks, 1, "origin/x"), C.reviewPrompt(asks, 1, "origin/x", { reviewer: "codex" })]) assert.match(t, /1\. docs\/D\.md에 새 값 설명이 있다[\s\S]*요구한 문서가 아니면/);
+  // 글롭: 코드·테스트 글롭은 상관없고, 문서 글롭도 알림을 남긴다. 표기만 다른 같은 문서는 한 번
+  const at = (mine, ...later) => C.laterDocs({ steps: [docStep(1, mine), ...later.map((p, i) => docStep(i + 2, p, [1]))] }, docStep(1, mine)).map((x) => `${x.path}@${x.id}`);
+  assert.deepEqual(at(["src/a.py", "tests/*.py"], ["docs/D.md"]), ["docs/D.md@2"]);
+  assert.deepEqual(at(["a.py"], ["docs/*.md"]), ["docs/*.md@2"]);
+  assert.deepEqual(at(["docs/*.md"], ["docs/D.md"]), ["docs/D.md@2"]);
+  for (const all of ["docs/", "docs/**", "./docs"]) assert.deepEqual(at([all], ["docs/D.md"]), [], "문서 폴더를 통째로 맡은 스텝");
+  assert.deepEqual(at(["a.py"], ["docs/D.md"], ["./docs/D.md"]), ["docs/D.md@2"]);
+  // 구조 지도 규칙과 함께 나올 때 어느 쪽이 먼저인지 적는다
+  const arch = C.implementPrompt({ goal: "g", steps: [docStep(1, ["src/new/"]), docStep(2, ["src/b.mjs"]), docStep(3, ["src/c.mjs", "docs/architecture.json"], [1, 2])] }, 1);
+  assert.match(arch, /구조 지도\(2\.33\.0\)/);
+  assert.match(arch, /`docs\/architecture\.json` \(Step 3\)[\s\S]*'구조 지도'처럼 문서를 함께 고치라는 말보다 이 목록이 먼저다[\s\S]*'뒤 스텝 문서에 적을 것'/);
+  // 많으면 20개까지만, 긴 이름은 200자까지
+  const many = { goal: "g", steps: [docStep(1, ["a.py"]), docStep(2, [`docs/${"가".repeat(400)}.md`, ...Array.from({ length: 23 }, (_, i) => `docs/${i}.md`)], [1])] };
+  const text = C.implementPrompt(many, 1), names = [...text.matchAll(/^- `(.*)` \(Step 2\)$/gm)].map((m) => m[1]);
+  assert.equal(names.length, C.LATER_DOCS_MAX);
+  assert.equal(names[0].length, 200);
+  assert.match(text, /- 그 밖에 4개\n/);
+});
+
+test("2.225.0 앞 스텝이 맡긴 문서: 모아 고치는 스텝의 지시에 앞 스텝 글을 읽고 넣으라고 적고, 기다리지 않는 스텝에는 맡기지 않는다", () => {
+  const good = { goal: "g", steps: [docStep(1, ["a.py"]), docStep(2, ["b.py"]), docStep(3, ["c.py", "docs/D.md"], [1, 2])] };
+  assert.deepEqual(C.handedDocs(good, good.steps[2]), [{ path: "docs/D.md", from: [1, 2] }]);
+  for (const t of [C.implementPrompt(good, 3, { passed: [1, 2], concurrent: [] }), C.fixPrompt(good, 3, { round: 1, maxRetries: 2 }), C.reviewPrompt(good, 3, "origin/x")]) assert.match(t, /## 앞 스텝이 맡긴 문서\n- `docs\/D\.md` \(Step 1·2\)\n[^\n]*`git log`[^\n]*'뒤 스텝 문서에 적을 것'/);
+  assert.doesNotMatch(C.implementPrompt(good, 1), /앞 스텝이 맡긴 문서/);
+  // 스텝 3이 스텝 2를 기다리지 않으면 먼저 끝날 수 있다 — 스텝 2의 문서를 대신 고쳐 준다고 하지 않는다
+  const loose = { goal: "g", steps: [docStep(1, ["a.py"]), docStep(2, ["b.py"], [1]), docStep(3, ["c.py", "docs/D.md"])] };
+  assert.deepEqual(C.readySteps(loose, { cap: 2 }), [1, 3]);
+  assert.deepEqual([C.laterDocs(loose, loose.steps[1]), C.handedDocs(loose, loose.steps[2])], [[], []]);
+  // needs를 안 적으면(옛 계획) 바로 앞 스텝을 기다리는 것으로 본다
+  const old = { goal: "g", steps: [docStep(1, ["a.py"]), { ...docStep(2, ["docs/D.md"]), needs: undefined }] };
+  assert.deepEqual(C.laterDocs(old, old.steps[0]), [{ path: "docs/D.md", id: 2 }]);
+});
+
+test("2.225.0 '문서 때문에 스텝을 잇지 않는다'가 계획 쓰기·감사·고치기 기준에 같은 글로 들어간다", () => {
+  assert.ok(C.PLAN_AUDIT_CRITERIA.includes(C.PLAN_DOCS_LAST));
+  assert.ok(C.planSelfCheckBlock().join("\n").includes(C.PLAN_DOCS_LAST));
+  assert.match(C.PLAN_SELF_CHECK.find((l) => l.includes("must 문서")), /같은 스텝에 넣는다\. 다만 스텝이 셋 이상이고[^.]*2\.225\.0\)'대로 마지막 스텝에만/, "자기 점검의 같은 스텝 규칙과 어긋나지 않음");
+  assert.match(C.PLAN_SELF_CHECK.find((l) => l.includes("스텝 구성")), /문서는 2번의 예외대로 마지막 스텝에만/);
 });

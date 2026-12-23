@@ -35,15 +35,65 @@ export function rateLimitWaitMs(status, headers, text = "", nowMs = Date.now()) 
 export const rateLimitMaxWaitMs = () => Number(process.env.ORCH_RATE_WAIT_MAX_MS ?? 120_000);
 export const RATE_LIMIT_RETRIES = 2;
 
-export function client(token, repo, { sleepFn = sleep } = {}) {
+/**
+ * 2.218.0: 이 실행이 GitHub API를 몇 번 불렀고 몫이 얼마나 남았는지 끝날 때 한 줄로 남긴다. 12-23 21:12 BOT_PAT의 시간당 5000번이 차
+ * 카나리가 403으로 멈췄는데, 어느 작업이 많이 부르는지 기록이 없어 찾을 수 없었다. 값은 응답 머리글의 숫자만 — 토큰·주소는 남기지 않는다.
+ * 몫은 토큰 종류마다 따로라 한도 크기(5000 = BOT_PAT, 1000 = 저장소 GITHUB_TOKEN)와 종류(core·graphql)로 나눈다.
+ */
+export function apiCounter() {
+  const rows = new Map();
+  let same = 0;   // 2.224.0: 304(바뀐 것 없음) — 부른 횟수에는 세지만 몫은 쓰지 않음
+  return {
+    add(headers, status) {
+      if (status === 304) same++;
+      const num = (k) => { const v = headers?.get?.(k); return v != null && /^\d+$/.test(v) ? Number(v) : null; };
+      const limit = num("x-ratelimit-limit"), kind = /^[a-z_]{1,30}$/.test(headers?.get?.("x-ratelimit-resource") ?? "") ? headers.get("x-ratelimit-resource") : "core";
+      const key = `${kind}/${limit ?? "?"}`;
+      const r = rows.get(key) ?? { calls: 0, remaining: null };
+      r.calls++;
+      r.remaining = num("x-ratelimit-remaining") ?? r.remaining;
+      rows.set(key, r);
+    },
+    line() {
+      if (!rows.size) return null;
+      return `[github] API 호출 ${[...rows.values()].reduce((n, r) => n + r.calls, 0)}번${same ? `(${same}번은 그대로라 몫을 안 씀)` : ""} — ${[...rows].map(([k, r]) => `${k}: ${r.calls}번, 남은 몫 ${r.remaining ?? "?"}`).join(" · ")}`;
+    },
+  };
+}
+const COUNTER = apiCounter();
+/** client를 거치지 않고 GitHub API를 직접 부르는 곳도 받은 응답을 여기 넘겨 같이 센다. 응답을 그대로 돌려준다. */
+export const countApi = (res) => { COUNTER.add(res?.headers); return res; };
+// 시험 실행에서는 조용히(가짜 응답이라 뜻이 없음)
+if (!process.env.NODE_TEST_CONTEXT) process.once("exit", () => { const l = COUNTER.line(); if (l) console.error(l); });   // stderr: 출력을 $(node …)로 받아 쓰는 단계에 섞이지 않게
+
+/**
+ * 2.224.0: 같은 실행이 같은 주소를 다시 읽을 때 "지난번 뒤로 바뀌었나"(If-None-Match)만 묻는다. 그대로면 GitHub이 304를 주고 시간당 몫을 쓰지 않는다.
+ * 매번 GitHub에 물으므로 값은 전과 똑같이 최신이다(저장한 것을 안 묻고 쓰는 일은 없음). 새 엔진 시험은 15초마다 같은 것을 읽어 15분에 319번을 썼다(12-24 02시).
+ * 토큰마다 따로 두고, 글로 저장했다가 매번 새로 풀어 부른 쪽이 고쳐도 다음 읽기에 섞이지 않게 한다. 이 프로세스 안에서만 산다.
+ */
+export const ETAG_MAX = 300, ETAG_MAX_CHARS = 1_000_000;
+export function etagStore(max = ETAG_MAX) {
+  const m = new Map();
+  return {
+    get: (key) => m.get(key) ?? null,
+    put(key, hit) { m.delete(key); m.set(key, hit); if (m.size > max) m.delete(m.keys().next().value); },
+    drop: (key) => m.delete(key),
+    get size() { return m.size; },
+  };
+}
+const ETAGS = etagStore();
+const parsed = ({ text, json }) => (json ? JSON.parse(text) : text);
+
+export function client(token, repo, { sleepFn = sleep, counter = COUNTER, etags = ETAGS } = {}) {
   if (!token) throw new Error("GitHub token is missing");
 
   // 2.23.2: GitHub이 PAT 응답마다 붙이는 만료 시각(github-authentication-token-expiration). 없으면(만료 없음·앱 토큰) null.
   let expiry = null;
-  async function req(method, path, body, { allow404 = false } = {}) {
+  async function req(method, path, body, { allow404 = false, retry = RETRYABLE.has(method) } = {}) {
     const url = path.startsWith("http") ? path : path.startsWith("/repos/") || path === "/graphql" ? `${API}${path}` : `${API}/repos/${repo}${path}`;
     const RETRY_WAITS = retryWaits();
     let rateWaits = 0;
+    const key = method === "GET" ? `${token}\n${url}` : null, seen = key ? etags.get(key) : null;
     for (let attempt = 0; ; attempt++) {
       let res;
       try {
@@ -54,21 +104,28 @@ export function client(token, repo, { sleepFn = sleep } = {}) {
             Accept: "application/vnd.github+json",
             "X-GitHub-Api-Version": "2022-11-28",
             ...(body ? { "Content-Type": "application/json" } : {}),
+            ...(seen ? { "If-None-Match": seen.etag } : {}),
           },
           body: body ? JSON.stringify(body) : undefined,
         });
       } catch (e) {
         // Network error (reset, DNS, timeout): same retry rule as a 5xx.
-        if (RETRYABLE.has(method) && attempt < RETRY_WAITS.length) { await sleepFn(RETRY_WAITS[attempt]); continue; }
+        if (retry && attempt < RETRY_WAITS.length) { await sleepFn(RETRY_WAITS[attempt]); continue; }
         throw e;
       }
+      counter.add(res.headers, res.status);
       const exp = res.headers?.get?.("github-authentication-token-expiration");
       if (exp) expiry = exp;
+      if (res.status === 304 && seen) return parsed(seen);
       if (res.status === 404 && allow404) return null;
       if (res.ok) {
         if (res.status === 204) return null;
         const ct = res.headers.get("content-type") ?? "";
-        return ct.includes("json") ? res.json() : res.text();
+        const etag = key && !res.redirected ? res.headers.get("etag") : null;
+        if (!etag) return ct.includes("json") ? res.json() : res.text();
+        const hit = { etag, text: await res.text(), json: ct.includes("json") };
+        if (hit.text.length <= ETAG_MAX_CHARS) etags.put(key, hit); else etags.drop(key);
+        return parsed(hit);
       }
       if (res.status === 403 || res.status === 429) {
         const text = await res.text();
@@ -91,10 +148,11 @@ export function client(token, repo, { sleepFn = sleep } = {}) {
         err.status = res.status;
         throw err;
       }
-      // Retry idempotent calls (GET·PATCH·PUT·DELETE) on transient errors. POST (comments, dispatches) is never
+      // Retry idempotent calls (GET·PATCH·PUT·DELETE) on transient errors. POST (comments, dispatches) is not
       // retried blindly — a duplicate comment or run is worse than a stop. A one-off 500 on PATCH /issues once left
       // a run stuck for days with its step PR merged (Quant-Auto-Trade #213), hence writes are retried too (2.14.0).
-      if (RETRYABLE.has(method) && attempt < RETRY_WAITS.length && res.status >= 500) {
+      // 2.212.0: a POST whose second call changes nothing (adding a label, creating a branch) opts in with { retry: true }.
+      if (retry && attempt < RETRY_WAITS.length && res.status >= 500) {
         await sleepFn(RETRY_WAITS[attempt]);
         continue;
       }
@@ -129,7 +187,7 @@ export function client(token, repo, { sleepFn = sleep } = {}) {
     all,
     graphql,
     get: (p, o) => req("GET", p, undefined, o),
-    post: (p, b) => req("POST", p, b),
+    post: (p, b, o) => req("POST", p, b, o),
     patch: (p, b) => req("PATCH", p, b),
     put: (p, b) => req("PUT", p, b),
     del: (p) => req("DELETE", p),

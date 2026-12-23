@@ -4,7 +4,7 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { globRe, impactViolations, partialDocs, ARCH_DOC, envNames, documentedEnv, envViolations, ENGINE_ENV, exampleEnv, EXAMPLE_ENV_RE, testCountClaims, countTests, resolveTestFile, testCountCheck, addedLines, TEST_COUNT_DOCS } from "./doc-sync.mjs";
+import { globRe, impactViolations, partialDocs, ARCH_DOC, envNames, documentedEnv, envViolations, ENGINE_ENV, skippedEnv, exampleEnv, EXAMPLE_ENV_RE, testCountClaims, countTests, resolveTestFile, testCountCheck, addedLines, TEST_COUNT_DOCS } from "./doc-sync.mjs";
 
 test("globRe: ** 와 * 구분", () => {
   assert.ok(globRe("scripts/orch/**").test("scripts/orch/core.mjs"));
@@ -138,6 +138,14 @@ test("ENGINE_ENV(엔진 2.35.0): 허브 엔진 워크플로가 호출 저장소�
   const names = new Set();
   for (const f of fs.readdirSync(dir).filter((x) => /^engine-.*\.ya?ml$/.test(x))) for (const n of envNames(fs.readFileSync(path.join(dir, f), "utf8"), "workflow")) names.add(n);
   assert.deepEqual([...names].sort(), [...ENGINE_ENV].sort());
+});
+
+test("2.223.0 [겹침] 설정 점검이 CI에 넣으라고 하는 환경변수를 '안 쓰는 이름'이라고 하지 않는다", async () => {
+  const { setupProblems } = await import("./setup-check.mjs");
+  const said = setupProblems({ repo: "o/q", aptCache: true, safari: ["x"], hiddenUploads: [{ path: "p" }] }).join("\n");
+  const names = [...said.matchAll(/env: ([A-Z][A-Z0-9_]+):/g)].map((m) => m[1]);
+  assert.ok(names.includes("PW_APT_CACHE"));
+  for (const n of names) assert.ok(skippedEnv(n) || ENGINE_ENV.has(n), `${n}: doc-sync가 지우라고 함`);
 });
 
 test("envViolations(엔진 2.35.0): 엔진이 읽는 이름·기본값은 '안 씀'이 아니고, 예시 env에만 있는 이름은 지울 후보", () => {

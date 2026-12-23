@@ -4,6 +4,7 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import zlib from "node:zlib";
 import { execFileSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import * as P from "./screens-publish.mjs";
@@ -69,7 +70,8 @@ test("2.153.0 이름: 공백·한글·경로(../, /, \\)·숨김·아주 긴 이
 test("2.153.0 폴더·index.json 형식(schema 1): pr-<번호>/<커밋 7자>, 파일마다 경로·브라우저·폭·화면·크기", () => {
   assert.equal(P.shotDir(12, SHA), "pr-12/0123456");
   assert.equal(P.shotDir(1, "ABCDEF1"), "pr-1/abcdef1");
-  for (const [pr, sha] of [[0, SHA], [-1, SHA], [1.5, SHA], ["3", SHA], [Number.MAX_SAFE_INTEGER + 2, SHA], [1, "abc"], [1, "../../x"], [1, "g".repeat(40)], [1, null]])
+  assert.equal(P.shotDir(0, SHA), "main/0123456", "2.217.0: pr 0은 main 묶음");
+  for (const [pr, sha] of [[-1, SHA], [1.5, SHA], ["3", SHA], [Number.MAX_SAFE_INTEGER + 2, SHA], [1, "abc"], [1, "../../x"], [1, "g".repeat(40)], [1, null]])
     assert.throws(() => P.shotDir(pr, sha), undefined, `${pr} ${sha}`);
   const { files } = P.selectShots([e("home-webkit-390.png", 10), e("home-390.png", 20)]);
   const idx = P.buildIndex({ repo: "o/r", pr: 12, sha: SHA, runId: 99, publishedAt: "2026-12-22T00:00:00.000Z", files, skipped: [{ name: "x", reason: "y" }] });
@@ -398,4 +400,82 @@ test("2.184.0 실제 올리기: 0장 묶음은 index.json(빠진 이유)만 올�
     const { photoStatus } = await import("./screen-gate.mjs");
     assert.match(photoStatus(got).line, /사진 실패\(0장\)[\s\S]*빠짐 1장/);
   } finally { r.done(); }
+});
+
+// 2.217.0 재발 방지: main push CI 사진도 main 묶음으로 올려 최종 PR이 고치기 전 사진과 픽셀로 비교한다(사진이 같으면 확인 없이 넘어감).
+test("2.217.0 main 묶음: push·기본 갈래일 때만, 정리는 main 최근 KEEP_MAIN개", () => {
+  assert.equal(P.mainPush({ SCREENS_EVENT: "push", SCREENS_BRANCH: "main" }), true);
+  assert.equal(P.mainPush({ SCREENS_EVENT: "push", SCREENS_BRANCH: "trunk", SCREENS_DEFAULT_BRANCH: "trunk" }), true);
+  assert.equal(P.mainPush({ SCREENS_EVENT: "push", SCREENS_BRANCH: "orch/run-1" }), false, "다른 갈래 push");
+  assert.equal(P.mainPush({ SCREENS_EVENT: "pull_request", SCREENS_BRANCH: "main" }), false, "PR");
+  assert.equal(P.mainPush({ SCREENS_EVENT: "push", SCREENS_BRANCH: "" }), false, "갈래 이름 없음");
+  assert.equal(P.mainPush({}), false);
+  const now = Date.parse("2026-12-23T00:00:00Z");
+  const mains = Array.from({ length: P.KEEP_MAIN + 2 }, (_, i) => ({ pr: 0, sha: "x", dir: `main/${String(i).padStart(7, "0")}`, publishedAt: new Date(now - (i + 1) * 3600e3).toISOString(), bytes: 1 }));
+  const add = { pr: 0, sha: "y", dir: "main/abcdef0", publishedAt: new Date(now).toISOString(), bytes: 1 };
+  const r = P.planPrune({ entries: [...mains, { pr: 5, sha: "z", dir: "pr-5/5555555", publishedAt: new Date(now).toISOString(), bytes: 1 }], add, now });
+  assert.equal(r.keep.filter((x) => x.pr === 0).length, P.KEEP_MAIN, "main은 최근 것만");
+  assert.ok(r.keep.some((x) => x.dir === "pr-5/5555555"), "PR 묶음은 따로 셈");
+  assert.ok(r.drop.length === 3 && r.drop.includes(`main/${String(P.KEEP_MAIN + 1).padStart(7, "0")}`));
+  assert.deepEqual(P.planPrune({ entries: [{ pr: 0, sha: "x", dir: "pr-0/1234567", publishedAt: new Date(now).toISOString(), bytes: 1 }], now }).keep, [], "pr 0인데 main/ 폴더가 아니면 형식 밖");
+  const src = fs.readFileSync(path.join(ROOT, "scripts/orch/screens-publish.mjs"), "utf8");
+  assert.match(src, /files: onMain \? \[\] : pick, index/, "main은 사진 파일 없이 지문만(갈래 150MB에서 PR 사진을 밀어내지 않게)");
+  const idx = P.buildIndex({ repo: "o/r", pr: 0, sha: SHA, publishedAt: "2026-12-23T00:00:00.000Z", files: [], shots: [] });
+  assert.equal(idx.dir, "main/0123456");
+});
+
+test("2.217.0 [잘림] 픽셀 지문은 자르기 전 원본으로 — 잘린 아래쪽만 달라도 다른 지문", () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "px-"));
+  const crcT = Array.from({ length: 256 }, (_, n) => { let c = n; for (let k = 0; k < 8; k++) c = c & 1 ? 0xedb88320 ^ (c >>> 1) : c >>> 1; return c >>> 0; });
+  const chunk = (type, data) => { const td = Buffer.concat([Buffer.from(type, "latin1"), data]); let c = 0xffffffff; for (const x of td) c = crcT[(c ^ x) & 0xff] ^ (c >>> 8); const len = Buffer.alloc(4), end = Buffer.alloc(4); len.writeUInt32BE(data.length); end.writeUInt32BE((c ^ 0xffffffff) >>> 0); return Buffer.concat([len, td, end]); };
+  const W = 40, H = 400;
+  const shot = (last) => {   // 압축이 안 되는 무늬 + 맨 아랫줄만 last
+    const raw = Buffer.alloc((W * 3 + 1) * H);
+    let x = 7;
+    for (let y = 0; y < H; y++) for (let i = 1; i <= W * 3; i++) { x = (Math.imul(x, 1103515245) + 12345) & 0x7fffffff; raw[y * (W * 3 + 1) + i] = y === H - 1 ? last : x >> 16; }
+    const h = Buffer.alloc(13); h.writeUInt32BE(W, 0); h.writeUInt32BE(H, 4); h[8] = 8; h[9] = 2;
+    return Buffer.concat([PNG.subarray(0, 8), chunk("IHDR", h), chunk("IDAT", zlib.deflateSync(raw)), chunk("IEND", Buffer.alloc(0))]);
+  };
+  const entry = (last) => { const file = path.join(dir, `s${last}.png`); fs.writeFileSync(file, shot(last)); return { name: `home-390.png`, png: true, bytes: fs.statSync(file).size, file }; };
+  const [a, b, c] = [1, 2, 1].map((v, i) => P.shrinkLong([P.withPixels(entry(v))], { maxFile: 20_000, tmpDir: path.join(dir, `t${i}`) })[0]);
+  assert.ok(a.cropped && a.cropped.rows < H, "길어서 윗부분만 올림");
+  assert.deepEqual(fs.readFileSync(a.file), fs.readFileSync(b.file), "올린 사진(윗부분)은 같지만");
+  assert.match(a.pixels, /^[0-9a-f]{64}$/);
+  assert.notEqual(a.pixels, b.pixels, "잘린 아랫줄이 다르면 다른 지문");
+  assert.equal(a.pixels, c.pixels);
+  fs.rmSync(dir, { recursive: true, force: true });
+});
+
+test("2.217.0 [경계] main 묶음 정리: 기한이 딱 된 것은 남기고 지난 것은 지움, 이상한 번호(아주 큰 값·음수·소수)와 번호가 어긋난 폴더는 지움", () => {
+  const now = Date.parse("2026-12-23T12:00:00Z"), DAY = 86400e3;
+  const e = (pr, dir, ageMs) => ({ pr, dir, sha: "a".repeat(40), publishedAt: new Date(now - ageMs).toISOString(), bytes: 1, files: 1 });
+  const add = e(0, "main/aaaaaaa", 0);
+  const entries = [e(0, "main/1111111", P.KEEP_DAYS * DAY), e(0, "main/2222222", P.KEEP_DAYS * DAY + 1000),
+    e(1e308, "main/3333333", 0), e(-1, "main/4444444", 0), e(0.5, "main/5555555", 0), e(3, "main/6666666", 0), e(0, "pr-3/7777777", 0)];
+  const plan = P.planPrune({ entries, add, dirs: entries.map((x) => x.dir), now });
+  assert.deepEqual(plan.keep.map((x) => x.dir).sort(), ["main/1111111", "main/aaaaaaa"]);
+  for (const x of entries.slice(1)) assert.ok(plan.drop.includes(x.dir), `${x.dir} 지움`);
+});
+
+test("2.217.0 비교 목록(shots): 찍은 PNG 전부 — 넓은 폭·폭 없는 이름·한도로 빠진 것·100장 넘게도, 지문 없으면 null, 너무 많으면 목록 없음", () => {
+  const px = "a".repeat(64), many = Array.from({ length: 170 }, (_, i) => ({ name: `s${i}-390.png`, pixels: px }));
+  const l = P.compareList([{ name: "home-1280.png", pixels: px }, { name: "switch.png", pixels: null }, { name: "home-320.png", pixels: "nope" }, ...many]);
+  assert.equal(l.length, 173);
+  assert.deepEqual(l.filter((x) => !x.name.startsWith("s1") && /home|switch/.test(x.name)), [{ name: "home-1280.png", pixels: px }, { name: "home-320.png", pixels: null }, { name: "switch.png", pixels: null }]);
+  assert.equal(P.compareList(Array.from({ length: P.MAX_COMPARE + 1 }, () => ({ name: "a.png" }))), null, "말없이 자르지 않음");
+  assert.equal(P.compareList(Array.from({ length: P.MAX_COMPARE }, () => ({ name: "a.png" }))).length, P.MAX_COMPARE);
+  const idx = P.buildIndex({ repo: "o/r", pr: 3, sha: SHA, publishedAt: "2026-12-23T00:00:00.000Z", files: [], shots: l });
+  assert.equal(idx.shots.length, 173);
+  assert.ok(!("shots" in P.buildIndex({ repo: "o/r", pr: 3, sha: SHA, publishedAt: "2026-12-23T00:00:00.000Z", files: [] })));
+});
+
+test("2.217.0 워크플로: 사진을 올린 뒤 최종 PR만 다시 판정 — 쓰기 권한은 사진을 만지지 않는 따로 둔 잡에만", () => {
+  const j = job("screens-wake");
+  assert.match(j, /needs: screens-publish/);
+  assert.match(j, /startsWith\(github\.event\.workflow_run\.head_branch, 'orch\/run-'\)/, "다른 PR은 깨우지 않음");
+  assert.match(j, /!contains\(github\.event\.workflow_run\.head_branch, '-step-'\)/, "스텝 PR(orch/run-N-step-M)은 깨우지 않음");
+  assert.match(j, /pull_requests\[0\]\.number/, "번호가 없으면 전체 순찰을 부르지 않음");
+  assert.match(j, /gh workflow run orchestrator\.yml/);
+  assert.doesNotMatch(j, /BOT_PAT|download-artifact|node /);
+  assert.deepEqual(/\n    permissions:\n((?:      .*\n)+)/.exec(j + "\n")[1].trim(), "actions: write");
 });

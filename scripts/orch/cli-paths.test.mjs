@@ -10,7 +10,8 @@ import path from "node:path";
 import { spawnSync } from "node:child_process";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import * as C from "./core.mjs";
-import { humanBody, HUMAN_LABEL } from "./plan-next.mjs";
+import { humanBody, HUMAN_LABEL, PLAN_MARK } from "./plan-next.mjs";
+import { writeMarker } from "./markers.mjs";
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "orch-cli-"));
@@ -234,6 +235,49 @@ test("경로 점검(12-13) A4: plan-next publish — 계획 쓰기 실패는 첫
   assert.match(patched[0].body.body, /"failCount":2/);
 });
 
+test("2.213.0 [경로·실패] plan-revise: 쓸 AI가 없으면 건너뛰고, Claude 한도로 못 고치면 아무것도 적지 않아 순찰이 다시 부름 — 1라운드도 마지막 라운드도", async () => {
+  const { reviewComment } = await import("./plan-review.mjs"), sec = Math.floor(Date.now() / 1000) + 7200;
+  const plan = { goal: "g", steps: [{ id: 1, title: "t", task: "일", done_when: ["d"] }] };
+  const issue = { number: 5, state: "open", title: "[plan] x", labels: [], user: { login: "o" }, body: `\n\`\`\`json\n${JSON.stringify(plan)}\n\`\`\`` };
+  for (const round of [1, 3]) {
+    const audit = { user: { id: 41898282, type: "Bot", login: "github-actions[bot]" }, created_at: "2026-12-23T00:00:00Z", body: reviewComment({ round, hash: "h", reviewer: "claude", review: { verdict: "REVISE", summary: "s", findings: [{ step: 1, severity: "high", body: "지적" }] } }) };
+    const routes = [{ method: "GET", path: "^/issues/5$", body: issue }, { method: "GET", path: "^/issues/5/comments$", body: [audit] }, { method: "PATCH", path: ".", body: {} }, { method: "POST", path: ".", status: 201, body: {} }];
+    const label = { method: "GET", path: "^/labels/", body: { name: C.CODEX_LIMIT_LABEL, description: `Codex 한도 ${new Date(sec * 1000).toISOString()}` } };
+    const env = { ISSUE: "5", ORCH_AUTO: "on", RUNNER_TEMP: fs.mkdtempSync(path.join(tmp, "revise-limit-")), GITHUB_TOKEN: "wf", REVISE_MODE: "false", ORCH_REDISPATCH_WAIT_MS: "0", ORCH_HAS_CODEX_KEY: "yes" };
+    const off = { ORCH_SONNET: "off", ORCH_OPUS: "off", ORCH_FABLE: "off" };
+    assert.match(runCli("plan-revise.mjs", ["prepare"], [label, ...routes], { env: { ...env, ...off } }).out, /skip=true/, `${round}라운드`);
+    assert.match(runCli("plan-revise.mjs", ["prepare"], routes, { env: { ...env, ...off } }).out, /claude=false[\s\S]*codex=true/);
+    assert.match(runCli("plan-revise.mjs", ["prepare"], [label, ...routes], { env }).out, /claude=true[\s\S]*codex=false/);
+    fs.writeFileSync(path.join(env.RUNNER_TEMP, "claude-execution-output.json"), JSON.stringify([{ type: "rate_limit_event", rate_limit_info: { status: "rejected", resetsAt: sec } }]));
+    const r = runCli("plan-revise.mjs", ["publish"], routes, { env });
+    assert.equal(r.status, 0, r.out); assert.match(r.out, /Claude 사용량 한도/); assert.deepEqual([...sent(r.calls, "POST", /./), ...sent(r.calls, "PATCH", /./)], [], `${round}라운드: 댓글·시작 없음`);
+  }
+});
+
+test("2.213.0 [경로·실패] plan-next publish — Claude 한도로 못 썼으면 실패로 세지 않고 풀리는 시각을 적는다", () => {
+  const sec = Math.floor(Date.now() / 1000) + 7200, until = new Date(sec * 1000).toISOString();
+  const temp = fs.mkdtempSync(path.join(tmp, "limit-"));
+  fs.writeFileSync(path.join(temp, "claude-execution-output.json"), JSON.stringify([{ type: "rate_limit_event", rate_limit_info: { status: "rejected", resetsAt: sec } }]));
+  const label = { method: "GET", path: "^/labels/", body: { name: C.CODEX_LIMIT_LABEL, description: `Codex 한도 ${until}` } };
+  const go = (cmd, routes, env = {}) => { const r = runCli("plan-next.mjs", [cmd], routes, { env: { ORCH_AUTO: "on", ORCH_HAS_CODEX_KEY: "yes", RUNNER_TEMP: temp, ...env } }); assert.equal(r.status, 0, r.out); return r; };
+  const made = (r) => sent(r.calls, "POST", /^\/issues$/)[0].body.body;
+  // Codex도 못 쓰면(한도 메모·대체 끔·로그인 열쇠 없음) 풀릴 때까지 쉰다
+  for (const [routes, env] of [[[label, ...planNextRoutes()], {}], [planNextRoutes(), { ORCH_CODEX_DEV: "off" }], [planNextRoutes(), { ORCH_HAS_CODEX_KEY: "no" }]]) {
+    const body = made(go("publish", routes, env));
+    assert.ok(body.includes(`"limitUntil":"${until}"`), body); assert.doesNotMatch(body, /failAt|failCount/);
+    const human = { number: 41, title: "사람 할 일 (자동 모드)", labels: [{ name: HUMAN_LABEL }], state: "open", body };
+    assert.match(go("prepare", [routes[0] === label ? label : null, ...planNextRoutes(human)].filter(Boolean), env).out, /skip: Claude 사용량 한도/);
+    // 쉬는 사이 Codex가 풀리면 바로 이어 쓴다
+    assert.doesNotMatch(go("prepare", planNextRoutes(human)).out, /skip:/);
+  }
+  // Codex가 대신 쓸 수 있는데도 못 썼으면 예전처럼 10분 뒤 다시(실패로 셈)
+  const open = made(go("publish", planNextRoutes()));
+  assert.ok(open.includes(`"limitUntil":"${until}"`)); assert.match(open, /"failCount":1/);
+  // Claude를 모두 끄고 Codex가 한도면 쓸 AI가 없다 — 실패로 세지 않고 건너뜀
+  const noOne = go("prepare", [label, ...planNextRoutes()], { ORCH_SONNET: "off", ORCH_OPUS: "off", ORCH_FABLE: "off" });
+  assert.match(noOne.out, /skip: .*Codex도 지금 못 씀/); assert.equal(sent(noOne.calls, "POST", /./).length, 0);
+});
+
 // ---------------------------------------------------------------- final-sync report (G9·G10)
 
 test("경로 점검(12-13) G9: final-sync report — 자동 정리 성공 댓글(표식 ok:true, 정리한 파일)", () => {
@@ -349,4 +393,76 @@ test("2.215.0 [경로·경계·실패] pm-merge review-publish 실제 실행: �
   assert.match(run({ body: [old("a"), old("b")] }), /3번 되돌아왔습니다\. 고치기 전에 범위부터/);
   for (const get of [{ body: [old("a")] }, { body: [] }, { status: 500, body: {} }]) { const b = run(get); assert.doesNotMatch(b, /범위부터/); assert.match(b, /\*\*다음\*\*/); }
   assert.doesNotMatch(run({ body: [old("a"), old("b")] }, "PASS"), /범위부터|\*\*다음\*\*/);
+});
+
+// ---------------------------------------------------------------- 2.221.0 다음 계획 미리 쓰기(prewrite.mjs)를 실제 CLI로
+const planBody = (n, extra = {}) => "```json\n" + JSON.stringify({ goal: "g", steps: Array.from({ length: n }, (_, i) => ({ id: i + 1, title: "t", task: "`src/a.mjs`를 고친다", done_when: ["x"], paths: ["src/a.mjs"] })), ...extra }) + "\n```";
+/** 마지막 스텝 PR이 열린 계획(통과 스텝 1, 스텝 2 검수 중). */
+const endingRun = (number, st = {}, more = {}) => ({ number, title: "[plan] 앞 계획", state: "open", created_at: "2026-01-01T00:00:00Z", updated_at: "2026-01-01T00:00:00Z", user: { login: "o" }, labels: [{ name: C.LABELS.run }],
+  body: `${planBody(2)}\n${C.stateMarker({ v: 1, issue: number, status: "reviewing", step: 2, pr: 20, passed: { 1: 10 }, ...st })}`, ...more });
+const prewriteRoutes = (issues, behind = 0) => [
+  { method: "GET", path: "^/issues$", query: "labels=", body: [] },
+  { method: "GET", path: "^/issues$", query: "state=closed", body: [] },
+  { method: "GET", path: "^/issues$", body: issues },
+  ...issues.map((i) => ({ method: "GET", path: `^/issues/${i.number}$`, body: i })),
+  { method: "GET", path: "^/git/ref/heads/orch/run-7(-step-2)?$", body: { object: { sha: "b".repeat(40) } } },
+  { method: "GET", path: "^/compare/orch/run-7\\.\\.\\.orch/run-7-step-2$", body: { behind_by: behind } },
+  { method: "GET", path: "^/pulls$", body: [] },
+  ...planNextRoutes().filter((r) => r.path !== "^/issues$" || r.method !== "GET"),
+];
+
+test("2.221.0 plan-next 실제 실행: 끝나는 중인 계획의 갈래를 보고 쓰고 after를 넣는다, 그사이 앞 계획이 멈추거나 다른 계획이 끝에 오면 올리지 않는다", () => {
+  const temp = fs.mkdtempSync(path.join(tmp, "prewrite-")), out = path.join(temp, "out.txt");
+  const env = { ORCH_AUTO: "on", RUNNER_TEMP: temp, GITHUB_OUTPUT: out };
+  const files = { ".orch/NEXT_PLAN.md": `[plan] 다음 일\n\n${planBody(1)}` };
+  const go = (cmd, issues) => { fs.writeFileSync(out, ""); const r = runCli("plan-next.mjs", [cmd], prewriteRoutes(issues), { env, files }); assert.equal(r.status, 0, r.out); return { ...r, set: fs.readFileSync(out, "utf8") }; };
+  const plans = (r) => sent(r.calls, "POST", /^\/issues$/).filter((c) => c.body.title.startsWith("[plan]"));
+
+  assert.match(go("prepare", [endingRun(7)]).set, /base_ref<<(\S+)\norch\/run-7-step-2\n\1/);
+  assert.match(fs.readFileSync(path.join(temp, "plan-next-codex.md"), "utf8"), /앞 계획 #7이 끝나는 중/);
+  const made = plans(go("publish", [endingRun(7)]));
+  assert.equal(made.length, 1);
+  assert.deepEqual(C.parsePlan(made[0].body.body).plan.after, [7]);
+  // 같이 돈 스텝이 먼저 합쳐져 마지막 스텝 갈래에 없으면 통합 갈래를 보고, 빠진 스텝을 두 지시에 모두 알린다
+  fs.writeFileSync(out, "");
+  const lane = runCli("plan-next.mjs", ["prepare"], prewriteRoutes([endingRun(7)], 1), { env });
+  assert.equal(lane.status, 0, lane.out);
+  assert.match(fs.readFileSync(out, "utf8"), /base_ref<<(\S+)\norch\/run-7\n\1/);
+  runCli("plan-next.mjs", ["claude"], [], { env });
+  for (const f of ["plan-next-codex.md", "plan-next-pm.md"]) assert.match(fs.readFileSync(path.join(temp, f), "utf8"), /아직 없는 스텝 2/);
+  // 쓰는 사이 앞 계획이 끝났으면 그대로 올린다(after는 끝난 계획이라 바로 시작)
+  const doneRun = endingRun(7, { status: "done" }, { state: "closed", closed_at: "2026-01-01T00:00:00Z", labels: [{ name: C.LABELS.done }] });
+  assert.equal(plans(go("publish", [doneRun])).length, 1);
+  // 취소됐거나 사람 판단 대기로 멈췄으면 버린다
+  for (const lost of [endingRun(7, { status: "cancelled" }, { state: "closed", labels: [] }), endingRun(7, { status: "blocked", reason: "x", blockedAt: "2026-01-01T00:00:00Z" }, { labels: [{ name: C.LABELS.blocked }] })]) {
+    const r = go("publish", [lost]);
+    assert.equal(plans(r).length, 0);
+    assert.match(r.out, /skip at publish: 앞 계획 #7/);
+  }
+  // 본 적 없는 계획이 끝에 와 있으면 올리지 않는다
+  go("prepare", []);
+  assert.doesNotMatch(fs.readFileSync(out, "utf8"), /orch\/run-7/);
+  const other = go("publish", [endingRun(7)]);
+  assert.equal(plans(other).length, 0);
+  assert.match(other.out, /skip at publish: 진행 중인 run/);
+});
+
+test("2.221.0 plan-revise 실제 실행: 미리 쓴 계획이면 그 갈래를 고르고, AI가 after를 빠뜨려도 되살린다(사람이 쓴 계획은 AI가 적은 대로)", () => {
+  const review = { user: { login: "github-actions[bot]", id: 41898282, type: "Bot" }, body: writeMarker("plan-review", { round: 1, hash: "h", verdict: "REVISE", reviewer: "claude", findings: [{ step: 1, severity: "medium", body: "고쳐라" }] }) };
+  for (const auto of [true, false]) {
+    const temp = fs.mkdtempSync(path.join(tmp, "prewrite-rev-")), out = path.join(temp, "out.txt"); fs.writeFileSync(out, "");
+    const next = { number: 8, title: "[plan] 다음", state: "open", user: { login: "o" }, labels: [], body: `${auto ? PLAN_MARK : ""}\n${planBody(1, { after: [7] })}` };
+    const routes = [{ method: "GET", path: "^/issues/8/comments$", body: [review] }, { method: "POST", path: "^/issues/8/", status: 201 }, ...prewriteRoutes([endingRun(7), next])];
+    const env = { ORCH_AUTO: "on", ISSUE: "8", GITHUB_TOKEN: "t", RUNNER_TEMP: temp, GITHUB_OUTPUT: out };
+    const prep = runCli("plan-revise.mjs", ["prepare"], routes, { env });
+    assert.equal(prep.status, 0, prep.out);
+    assert.match(fs.readFileSync(out, "utf8"), auto ? /base_ref<<(\S+)\norch\/run-7-step-2\n\1/ : /base_ref<<(\S+)\n\n\1/);
+    const plan = JSON.parse(/```json\n([\s\S]*?)\n```/.exec(planBody(1))[1]);
+    plan.steps[0].task = "`src/b.mjs`를 고친다";
+    const pub = runCli("plan-revise.mjs", ["publish"], routes, { env: { ...env, REVISE_MODE: "whole" }, files: { ".orch/PLAN_REVISED.json": JSON.stringify(plan), ".orch/PLAN_REVISE_NOTES.md": "- 반영" } });
+    assert.equal(pub.status, 0, pub.out);
+    const saved = sent(pub.calls, "PATCH", /^\/issues\/8$/);
+    assert.equal(saved.length, 1, pub.out);
+    assert.deepEqual(C.parsePlan(saved[0].body.body).plan.after, auto ? [7] : undefined);
+  }
 });

@@ -5,11 +5,13 @@ import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { alertBody, alertSettled, SETTLED_NOTE } from "./repeat-guard.mjs";
-import { TIMERS, RULES, CATCH_ACTS, needs, reconcile, reconcileRepo, missedGo, planOpen, planNextBusy, stalePlan, cancelledState, staleRetries, STALE_PLAN_MARK, PLAN_RETRY_MAX, recoverMergedDue, finalSyncOverdue, parkedSince, laneIdle, LANE_HALTED } from "./reconcile.mjs";
+import { labelRepair, TIMERS, RULES, CATCH_ACTS, needs, reconcile, reconcileRepo, missedGo, planOpen, planNextBusy, stalePlan, cancelledState, staleRetries, STALE_PLAN_MARK, PLAN_RETRY_MAX, recoverMergedDue, finalSyncOverdue, parkedSince, laneIdle, LANE_HALTED } from "./reconcile.mjs";
 import * as C from "./core.mjs";
 
 const HUB = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..");
 const NOW = Date.parse("2026-12-11T12:00:00Z");
+/** G12 보기: 상태 표식이 있는 소유자(o)의 열린 계획 #7. */
+const marked = (status, labels, extra = {}) => ({ number: 7, state: "open", user: { login: "o" }, labels, updated_at: ago(TIMERS.labelRepairMin), body: C.stateMarker({ v: 1, issue: 7, status, updatedAt: extra.saved ?? ago(TIMERS.labelRepairMin) }), ...extra });
 const ago = (min) => new Date(NOW - min * 60000).toISOString();
 const rules = (acts) => acts.map((a) => `${a.rule}:${a.act}`);
 const run = (st, facts, opts = {}) => rules(reconcile(st, facts, { nowMs: NOW, ...opts }));
@@ -43,6 +45,9 @@ const CASES = {
          assert.deepEqual(reconcile({ status: "fixing", held: { mode: "fix" } }, {}, { nowMs: NOW }), [{ rule: "R5", act: "dispatch", mode: "fix" }]);
          assert.deepEqual(reconcile({ status: "implementing", held: { mode: "implement" } }, {}, { nowMs: NOW }), [{ rule: "R5", act: "dispatch", mode: "implement" }]);
          assert.deepEqual(needs({ status: "implementing", held: { mode: "implement" }, requestedAt: ago(999) }, NOW), [], "보류 중엔 실행 목록을 읽지 않음");
+         // 2.214.0: Claude 검수 한도 대기(reviewing + held.mode review·recheck)는 R5로 구현·수정을 다시 맡기지 않음
+         for (const status of ["reviewing", "rechecking"]) for (const mode of ["review", "recheck"])
+           assert.ok(!reconcile({ status, pr: 5, held: { mode, reason: "Claude 사용량 한도", until: new Date(NOW + 3600e3).toISOString() } }, { review: { ...H, held: true } }, { nowMs: NOW }).some((a) => a.rule === "R5"), `${status}/${mode}`);
        },
        () => assert.deepEqual(run({ status: "implementing", requestedAt: ago(1) }, {}), [])],
   R6: [() => assert.deepEqual(run({ status: "implementing", requestedAt: ago(TIMERS.workPushedMin + 1) }, { workBusy: false, workEnded: false }), ["R6:recoverPushed"]),
@@ -50,10 +55,12 @@ const CASES = {
          assert.deepEqual(run({ status: "implementing", requestedAt: ago(TIMERS.workPushedMin + 1) }, { workBusy: true }), [], "실행 중이면 기다림");
          assert.deepEqual(run({ status: "fixing", requestedAt: ago(TIMERS.workPushedMin + 1) }, { workBusy: false }), [], "수정은 R8만");
        }],
-  R7: [() => assert.deepEqual(run({ status: "implementing", requestedAt: ago(TIMERS.workPushedMin + 1) }, { workBusy: false, workEnded: true }), ["R6:recoverPushed", "R7:redispatch"]),
+  R7: [() => assert.deepEqual(run({ status: "implementing", requestedAt: ago(TIMERS.workPushedMin + 1) }, { workBusy: false, workEnded: true }), ["R6:recoverPushed", "R7:redispatch"]) ?? assert.deepEqual(run({ status: "fixing", requestedAt: ago(TIMERS.workPushedMin + 1) }, { workBusy: false, workMissing: true }), ["R7:redispatch"], "시작 안 된 수정도(2.212.0)"),
        () => {
          const st = { status: "implementing", requestedAt: ago(TIMERS.workPushedMin + 1), redispatchedAt: ago(1) };
          assert.deepEqual(run(st, { workBusy: false, workEnded: true }), ["R6:recoverPushed"], "한 번만");
+         assert.deepEqual(run({ status: "fixing", requestedAt: ago(TIMERS.workPushedMin + 1) }, { workBusy: false, workEnded: true }), [], "끝난 수정은 고친 커밋이 있을 수 있음");
+         assert.deepEqual(needs({ status: "fixing" }, NOW), ["workBusy"], "맡긴 시각이 없으면 세지 않음");
          assert.deepEqual(needs(st, NOW), ["workBusy"], "다시 맡긴 뒤엔 끝난 실행을 읽지 않음");
        }],
   R8: [() => {
@@ -63,7 +70,7 @@ const CASES = {
        },
        () => {
          assert.deepEqual(run({ status: "fixing", requestedAt: ago(TIMERS.workIdleMin + 1) }, { workBusy: true }), []);
-         assert.deepEqual(needs({ status: "fixing", requestedAt: ago(TIMERS.workIdleMin - 1) }, NOW), [], "75분 전엔 실행 목록도 읽지 않음");
+         assert.deepEqual(needs({ status: "fixing", requestedAt: ago(TIMERS.workPushedMin - 1) }, NOW), [], "10분 전엔 실행 목록도 읽지 않음");
        }],
   R9: [() => assert.deepEqual(run({ status: "awaiting_merge", finalPr: 9 }, { finalPr: { open: true, merged: false } }, { auto: true }), ["R9:autoFinal"]),
        () => assert.deepEqual(run({ status: "awaiting_merge", finalPr: 9 }, { finalPr: { open: true, merged: false } }, { auto: false }), ["R11:finalConflict"])],
@@ -248,6 +255,8 @@ const CASES = {
          no({ ...plan, updated_at: undefined }, {}, "바뀐 시각을 모르면 안 함");
        }],
   // 2.141.0 12-19 퀀트 #557·#558·#560·#562: 계획도 orch:pm도 아닌 PR로 직접 반영 → 엔진 검수·사파리 화면 검사·화면 시안이 안 따라감.
+  G12: [() => assert.equal(labelRepair(marked("blocked", ["orch:run"]), "o", NOW)?.act, "labels"),
+        () => assert.equal(labelRepair(marked("blocked", ["orch:run", "orch:blocked"]), "o", NOW), null)],
   G11: [() => {
          assert.ok(rules(reconcileRepo({ watchOutside: true, hasToken: true })).includes("G11:outsideWork"), "순찰마다 봄");
          assert.ok(rules(reconcileRepo({ watchOutside: true, hasToken: true, gated: true, auto: false })).includes("G11:outsideWork"), "일시정지·수동 모드여도 알림은 함");
@@ -546,6 +555,21 @@ test("2.189.0 화면 확인 부탁 뒤 사진 기다림 한도: 딱 그 시각·
   assert.equal(screenPhotosOverdue("-271821-04-20T00:00:00.000Z", now), true, "아주 작은 시각");
 });
 
+test("2.212.0 [경계·빈 값·경로] labelRepair: 상태와 라벨이 10분째 어긋난 소유자 글만, 막 바뀐 것·읽을 수 없는 시각·남의 글·복사한 글은 그대로", () => {
+  const fix = (...a) => labelRepair(marked(...a), "o", NOW);
+  assert.deepEqual(fix("blocked", ["orch:run"]).add, ["orch:blocked"], "딱 10분도");
+  for (const st of ["implementing", "fixing", "reviewing", "awaiting_merge", "finalizing", "rechecking"]) { assert.deepEqual(fix(st, []).add, ["orch:run"], st); assert.deepEqual(fix(st, ["orch:run", "orch:blocked"]).remove, ["orch:blocked"], st); }
+  assert.equal(fix("done", ["orch:run", "orch:done"]).act, "finish");
+  assert.equal(fix("implementing", ["orch:run"]), null); assert.deepEqual(fix("cancelled", ["orch:run"]).remove, ["orch:run"]); assert.deepEqual(fix("cancelled", ["[x]", "orch:cancel", "orch:run", "orch:blocked"]).remove, ["orch:run", "orch:blocked", "orch:cancel"], "떼다 끊긴 취소"); for (const l of ["orch:go", "orch:wait"]) assert.equal(fix("cancelled", [l, "orch:run", "orch:cancel"]), null, "다시 시작하려는 계획일 수 있음"); assert.equal(fix("cancelled", []), null); assert.equal(fix("reviewing", [], { saved: ago(TIMERS.labelRepairMaxMin + 1) }), null, "하루 넘게 라벨 없이 둔 run"); assert.equal(fix("reviewing", [], { saved: "어제" }), null); assert.equal(fix("done", ["orch:done"]), null, "다시 연 계획");
+  for (const l of ["orch:go", "orch:wait", "orch:cancel"]) assert.equal(fix("blocked", [l]), null, l);
+  const old = { saved: ago(TIMERS.labelRepairMaxMin + 1) }; assert.equal(fix("blocked", [], old), null, "하루 넘게 표시가 하나도 없으면 사람이 뗀 것"); assert.deepEqual(fix("blocked", ["orch:run"], old).add, ["orch:blocked"], "orch:run이 남았으면 끊긴 것");
+  const closed = { state: "closed" }; assert.equal(fix("done", ["orch:run", "orch:done"], closed).act, "finish", "닫은 뒤 못 뗀 것"); assert.deepEqual(fix("cancelled", ["orch:run"], closed).remove, ["orch:run"]); assert.deepEqual(fix("cancelled", ["orch:run", "orch:blocked", "orch:wait"], closed).remove, ["orch:wait", "orch:run", "orch:blocked"]); assert.equal(fix("cancelled", [], closed), null);
+  for (const [st, names] of [["done", ["orch:done"]], ["implementing", []], ["blocked", ["orch:run"]], ["implementing", ["orch:run", "orch:blocked"]]]) assert.equal(fix(st, names, closed), null, `닫힌 ${st}`);
+  for (const updated_at of [ago(TIMERS.labelRepairMin - 1), "", null, "어제", "2999-01-01T00:00:00Z"]) assert.equal(fix("blocked", ["orch:run"], { updated_at }), null, String(updated_at));
+  assert.equal(fix("blocked", [], { user: { login: "x" } }), null, "남의 글"); assert.equal(fix("blocked", [], { state: "closed" }), null); assert.equal(fix("blocked", [], { pull_request: {} }), null);
+  assert.equal(fix("blocked", [], { body: "상태 없음" }), null); assert.equal(fix("blocked", [], { number: 8 }), null, "다른 계획 본문을 복사한 글"); assert.equal(labelRepair(null, "o"), null); assert.equal(labelRepair(marked("blocked", []), ""), null);
+});
+
 test("2.207.0 [경계·빈 값] alertSettled: 마지막 반복 시각이 없거나 깨졌거나 아주 큰 값이면 안 닫고, 같은 시각에 시작한 계획은 안 셈", () => {
   const T = "2026-12-20T00:00:00.000Z", al = (last) => ({ body: alertBody({ owner: "o", repo: "r", items: [{ key: "k", reason: "x", runs: [1], first: T, last }] }) });
   const done = (number, created_at, o = {}) => ({ number, state: "closed", labels: [{ name: C.LABELS.done }], created_at, ...o }), later = "2026-12-20T00:00:01Z";
@@ -564,4 +588,9 @@ test("2.207.0 [경계·빈 값] alertSettled: 마지막 반복 시각이 없거�
   assert.equal(alertSettled(al(T), one, two, was("k", "j")).close, true, "옛 기록만 같고 지금은 다른 이유로 멈춤"); assert.equal(alertSettled(al(T), one, two, was("j", "k")).close, false);
   assert.equal(alertSettled(al(T), one, two, null).close, false, "멈춘 목록을 못 읽음");
   for (const last of ["", "어제", "999999-01-01T00:00:00Z", "+275760-09-13T00:00:00.000Z"]) assert.equal(ask(last, [done(2, later), done(3, later)]), false, last);
+});
+
+test("2.212.0 [경계] 맡긴 시각이 없거나 깨졌거나 먼 앞날이면 다시 맡기지 않음(R7), 모르는 시각은 R8만", () => {
+  for (const requestedAt of [undefined, "", "어제", "+275760-09-13T00:00:00.000Z", "-271821-04-20T00:00:00.000Z"]) assert.ok(!needs({ status: "fixing", requestedAt }, NOW).includes("workEnded"), String(requestedAt));
+  assert.ok(needs({ status: "fixing", requestedAt: "0001-01-01T00:00:00Z" }, NOW).includes("workEnded"), "아주 옛 시각은 읽을 수 있어 실행이 있는지 셈");
 });

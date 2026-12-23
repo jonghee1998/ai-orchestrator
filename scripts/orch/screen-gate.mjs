@@ -8,6 +8,7 @@
 // - 사진은 CI 'screens' 잡이 찍고(사파리 390·360 + 크롬 390, screens-proof.mjs가 확인) 잡 로그에 글자로 남긴다(screens-log.mjs).
 // - 2.153.0: 사진은 엔진 screens-publish 잡이 갈래 orch-screens(pr-<번호>/<커밋 7자>/)에도 올린다 — PM은 fetch-screens.mjs로 contents API만 써서 받는다.
 import { createHash } from "node:crypto";
+import { changedPaths } from "./changed-paths.mjs";
 import { filesHitGlobs } from "./tool-guide.mjs";
 import { whereLine, shotDir, BRANCH as SCREENS_BRANCH } from "./screens-publish.mjs";
 
@@ -21,6 +22,20 @@ export function screenGateFiles(files, impact, hasScreens) {
   const ui = (Array.isArray(impact?.uiPaths) ? impact.uiPaths : []).filter((x) => typeof x === "string" && x);
   if (!ui.length) return [];
   return filesHitGlobs((files ?? []).filter((f) => typeof f === "string"), ui);
+}
+
+/** 파일 목록이 잘렸거나 못 읽어 화면 파일을 다 볼 수 없을 때 목록 대신 적는 글(2.223.0). */
+export const FILES_CUT = "(바뀐 화면 파일을 다 확인하지 못함)";
+/** GitHub PR 파일 목록이 다 왔나 — github.mjs all()은 1000개까지만 읽는다. fileCount는 PR의 changed_files(모르면 null). */
+export const filesCut = (prFiles, fileCount = null) => (prFiles ?? []).length >= 1000 || (Number.isInteger(fileCount) && fileCount !== (prFiles ?? []).length);
+/**
+ * PR 파일 목록(GET /pulls/{n}/files 그대로)에서 화면 파일. 하나도 안 보이는데 목록이 잘렸으면 '화면 아님'이 아니라 FILES_CUT 하나를 준다 → 사진 확인을 묻는다.
+ * pm-merge(PM PR)와 main(계획 최종 PR)이 같이 쓴다.
+ */
+export function screenFilesIn(prFiles, { impact, hasScreens, fileCount = null }) {
+  const hit = screenGateFiles(changedPaths(prFiles), impact, hasScreens);
+  if (hit.length || !hasScreens || !(impact?.uiPaths ?? []).length) return hit;
+  return filesCut(prFiles, fileCount) ? [FILES_CUT] : [];
 }
 
 /**
@@ -48,7 +63,7 @@ export function screenApproved({ events, owner, sinceIso }) {
 export function screenFingerprint(prFiles, uiFiles = null) {
   const only = Array.isArray(uiFiles) ? new Set(uiFiles) : null;   // 화면 파일만(확인 부탁이 보여 준 목록) — 화면 밖 충돌 정리는 지문을 안 바꿈
   const rows = (Array.isArray(prFiles) ? prFiles : [])
-    .filter((f) => f && typeof f.filename === "string" && f.filename && (!only || only.has(f.filename)))
+    .filter((f) => f && typeof f.filename === "string" && f.filename && (!only || only.has(f.filename) || only.has(f.previous_filename)))   // 화면 밖으로 옮긴 파일도(2.223.0)
     .map((f) => `${f.filename}\t${f.sha ?? ""}\t${f.status ?? ""}`).sort();
   return rows.length ? createHash("sha1").update(rows.join("\n")).digest("hex").slice(0, 16) : null;
 }
@@ -138,4 +153,89 @@ export function screenAskText({ sha, files, where, repo, photosSha = null, pr = 
     ...(photos?.line ? [`${photoMark(photos.state ?? (photos.ok ? "ok" : "fail"))}${photos.line}`] : []),
     `- 확인되면 ${where}에 \`${SCREEN_OK}\` 라벨(소유자)을 붙이면 반영합니다. ${again}`,
   ].join("\n");
+}
+
+/**
+ * 2.217.0 사진이 main과 같으면 확인 없이 넘어감(사용자 12-23 "똑같으면 넘어가"). 최종 PR head의 사진 묶음(head)과 고치기 전 main 커밋의
+ * 사진 묶음(base, main/<커밋>)이 같은 환경·같은 자료로 찍혀 모든 화면·모든 너비에서 픽셀까지 같을 때만 { ok: true }.
+ * 하나라도 아니면 { ok: false, why } — 그때는 지금처럼 사람에게 묻는다. 규칙(느슨하게 만들면 screen-gate.test가 실패):
+ *  - 저장소가 쓰기로 했나: impact-map screensSameSkip가 false면 안 씀. 자료 경로(dataPaths)가 있는 저장소(퀀트처럼 CI 사진이 자료 없이
+ *    '데이터 연결 중'으로 찍힘)는 screensSameSkip가 true일 때만.
+ *  - 두 묶음 모두 있고, 사진이 1장 이상이며(비교는 찍은 PNG 전부 = shots, 갈래에 못 올린 것·넓은 폭도), 지문 없는 사진이 없고, 다른 화면끼리 사진이 같지 않고(로그인으로 튕김), 사진 이름 모음이 똑같다(새 화면·없어진 화면 없음).
+ *  - 사진마다 픽셀 지문(pixels, 64자, 자르기 전 원본)이 양쪽에 있고 같다. 올릴 때 자른 길이(cropped)는 압축 크기에 따라 달라져 보지 않는다.
+ *  - 바뀐 파일 중 impact-map screensSameNeedLook(사진에 안 나오는 화면 — 자료가 있어야 보이는 화면 등)에 든 것이 없다.
+ *  - 바뀐 화면 파일(uiPaths)은 모두 찍힌 화면에 실제로 쓰이는 것이어야 한다(head.covers, screen-covers.mjs). css·설정·layout은 찍지 않은 화면에도
+ *    걸리므로 묻는다. 바뀐 줄에 넓은 화면·어두운 화면 전용 모양(sm:·md:·@media…)이나 주소별 갈림(pathname)이 있어도 묻는다.
+ * files: GitHub PR 파일 목록({ filename, patch }), fileCount: PR에 적힌 바뀐 파일 수. 사진 없이 정해지는 규칙은 mustLook에 모음.
+ */
+const WIDE_ONLY = /(?:^|[\s"'`{(:!])!?(?:(?:min|max)-)?(?:sm|md|lg|xl|2xl|tablet|laptop|desktop|print|dark):|\b(?:min|max)-\[[^\]]+\]:|(?:^|[\s"'`:])@(?:sm|md|lg|xl|2xl|\[[^\]]+\])[\w/]*:|@media|@container|matchMedia|useMediaQuery|\bmedia=|innerWidth|clientWidth|offsetWidth/m;
+const PER_PAGE = /\b(?:usePathname|pathname|useSelectedLayoutSegments?)\b/;   // 화면마다 다르게 보이는 갈림
+const LOOK_CONFIG = /(?:^|\/)(?:package(?:-lock)?\.json|(?:next|postcss|tailwind|vite)\.config\.[cm]?[jt]s|[^/]+\.(?:css|scss|sass|less))$/;
+/**
+ * 사진을 보지 않아도 '묻는다'가 정해지는 까닭(없으면 null). 엔진은 이것부터 보고, 걸리면 사진 묶음을 기다리지 않고 바로 확인을 부탁한다.
+ * 모르는 것은 모두 묻는 쪽: impact-map을 못 읽음, 바뀐 화면 파일이 하나도 안 잡힘, 파일 목록이 잘렸거나(GitHub 목록은 1000개까지만 읽음) PR에 적힌 수와 다름.
+ */
+export function mustLook({ files = [], fileCount = null, impact = null }) {
+  if (!impact || typeof impact !== "object" || Array.isArray(impact)) return "화면 설정(impact-map)을 못 읽음";
+  if (impact.screensSameSkip === false) return "이 저장소는 사진 비교로 넘어가지 않게 설정함(screensSameSkip false)";
+  if (Array.isArray(impact.dataPaths) && impact.dataPaths.length && impact.screensSameSkip !== true) return "자료가 있어야 보이는 화면이 있는 저장소(dataPaths) — screensSameSkip true일 때만 비교";
+  const changed = (files ?? []).filter((x) => x && typeof x.filename === "string");
+  if (!changed.length || filesCut(changed, fileCount)) return "바뀐 파일을 다 알 수 없음";
+  const names = [...new Set(changed.flatMap((x) => [x.filename, ...(typeof x.previous_filename === "string" ? [x.previous_filename] : [])]))];
+  const conf = names.find((f) => LOOK_CONFIG.test(f));
+  if (conf) return `모든 화면에 걸릴 수 있는 모양·설정 파일을 바꿈: ${conf}`;
+  const needLook = (Array.isArray(impact.screensSameNeedLook) ? impact.screensSameNeedLook : []).filter((x) => typeof x === "string" && x);
+  const look = needLook.length ? filesHitGlobs(names, needLook) : [];
+  if (look.length) return `사진에 안 나오는 화면을 바꿈(screensSameNeedLook): ${look.slice(0, 3).join(", ")}`;
+  const ui = changedScreens(changed, impact);
+  if (!ui.length) return "바뀐 화면 파일을 알 수 없음";
+  for (const f of ui) {
+    if (typeof f.patch !== "string") return `바뀐 내용을 볼 수 없음: ${f.filename}`;
+    const lines = f.patch.split("\n").filter((l) => /^[+-]/.test(l)).map((l) => l.slice(1)).join("\n");   // 맨 앞 +·-를 떼야 줄 첫 칸의 md:도 보인다
+    if (WIDE_ONLY.test(lines)) return `폰 사진에 안 나오는 모양을 바꿈: ${f.filename}`;
+    if (PER_PAGE.test(lines)) return `화면마다 다르게 보이는 부분을 바꿈: ${f.filename}`;
+  }
+  return null;
+}
+/** 바뀐 파일 중 화면 파일(uiPaths) — 화면 밖으로 옮긴 파일은 옛 이름으로도 본다. */
+function changedScreens(changed, impact) {
+  const ui = new Set(screenGateFiles([...new Set(changed.flatMap((x) => [x.filename, ...(typeof x.previous_filename === "string" ? [x.previous_filename] : [])]))], impact, true));
+  return changed.filter((f) => ui.has(f.filename) || ui.has(f.previous_filename));
+}
+export function samePhotosVerdict({ head, base, headSha, baseSha, files = [], fileCount = null, impact = null }) {
+  const no = (why) => ({ ok: false, why });
+  const must = mustLook({ files, fileCount, impact });
+  if (must) return no(must);
+  if (!head || !base) return no(!head ? "고친 뒤 사진 묶음 없음" : "고치기 전(main) 사진 묶음 없음");
+  // 폴더 이름은 커밋 앞 7자뿐이라, 묶음에 적힌 커밋 전체가 기대한 것과 같은지 본다
+  if (!headSha || !baseSha || head.sha !== headSha || base.sha !== baseSha) return no("사진 묶음의 커밋이 다름");
+  // 비교는 shots(찍은 사진 전부)로 — 갈래에 못 올린 사진·넓은 폭 사진도 들어 있다. 없으면(옛 묶음·너무 많음) 묻는다.
+  const ok = (x) => typeof x?.pixels === "string" && /^[0-9a-f]{64}$/.test(x.pixels);
+  if (!Array.isArray(head.shots) || !Array.isArray(base.shots)) return no("사진 비교 목록 없음");
+  const hs = head.shots, bs = base.shots;
+  if (!hs.length || !bs.length || !(head.files ?? []).length) return no("사진 0장");
+  const names = (l) => l.map((f) => f?.name).filter((n) => typeof n === "string").sort();
+  const hn = names(hs), bn = names(bs);
+  if (hn.length !== hs.length || new Set(hn).size !== hn.length || hn.join("\n") !== bn.join("\n")) return no("사진 목록이 다름(새 화면·없어진 화면)");
+  const byName = new Map(bs.map((f) => [f.name, f])), seen = new Map();
+  for (const f of hs) {
+    const b = byName.get(f.name);
+    if (!ok(f) || !ok(b)) return no(`픽셀 지문 없음(빈 화면이거나 못 읽은 사진): ${f.name}`);
+    if (f.pixels !== b.pixels) return no(`화면이 다름: ${f.name}`);
+    // 다른 화면인데 사진이 같으면(로그인으로 튕김·오류 화면) 그 사진은 화면을 보여 주지 못한 것이다
+    const screen = f.name.replace(/-?webkit-?/i, "-").replace(/-?\d{3,4}\.png$/, "");
+    if (seen.has(f.pixels) && seen.get(f.pixels) !== screen) return no(`서로 다른 화면의 사진이 같음(제대로 안 찍힘): ${seen.get(f.pixels)}, ${screen}`);
+    seen.set(f.pixels, screen);
+  }
+  const covers = new Set(Array.isArray(head.covers) ? head.covers : []);
+  const unseen = changedScreens(files, impact).find((f) => !covers.has(f.filename));
+  if (unseen) return no(`바뀐 화면이 사진에 없음: ${unseen.filename}`);
+  return { ok: true, why: `사진 ${hs.length}장이 모두 main과 같음`, count: hs.length };
+}
+
+/** 2.217.0: '사진이 같아 넘어감' 기록 댓글(계획 Issue). 같은 head에 두 번 쓰지 않게 표식에 커밋을 넣는다. */
+export const SAME_MARK = "orch-screen-same:v1";
+export const samePhotosMark = (sha) => `<!-- ${SAME_MARK} ${String(sha).toLowerCase()} -->`;
+export function samePhotosText({ sha, baseSha, count, files = [] }) {
+  return `${samePhotosMark(sha)}\n🖼 **사진이 고치기 전과 같아 확인 없이 넘어갑니다 (엔진 2.217.0)** — 화면 파일(${files.slice(0, 5).map((f) => `\`${f}\``).join(", ")}${files.length > 5 ? ` 외 ${files.length - 5}개` : ""})이 바뀌었지만, 이 커밋(\`${String(sha).slice(0, 7)}\`)의 CI 사진 ${count}장이 고치기 전 main(\`${String(baseSha).slice(0, 7)}\`) 사진과 모든 화면·모든 너비에서 픽셀까지 같아요. 눌러야 나오는 모습(실패 안내·열린 창 등)이나 사진에 찍히지 않은 폭에서만 보이는 부분은 이 비교로는 알 수 없어요. 사진이 하나라도 다르거나, 앞 사진이 없거나, 새 화면이 생기면 지금처럼 확인을 부탁해요. \`${SCREEN_OK}\` 라벨은 붙이지 않았어요.`;
 }

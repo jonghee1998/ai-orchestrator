@@ -5,6 +5,7 @@
 //
 // 단계(모두 분):
 //   대기     앞 계획이 끝난 뒤 → 다음 계획 쓰기 시작(plan-next 실행 시작). 같은 저장소 앞 계획이 없으면 비움.
+//            미리 쓴 계획(엔진 2.221.0, 앞 계획이 끝나기 전에 씀)은 0. 이 계획은 차례·전체도 앞 계획이 끝난 때부터 센다(일부러 겹쳐 둔 시간이라).
 //   계획쓰기 plan-next 실행 시작 → 계획 Issue 생성
 //   감사     계획 Issue 생성 → ⏸(차례 기다림) 또는 🚀(시작) 기록
 //   차례     ⏸ → 🚀 (한 저장소에서 계획은 하나씩이라 앞 계획을 기다린 시간)
@@ -17,10 +18,11 @@ import fs from "node:fs";
 import { pathToFileURL } from "node:url";
 import { client } from "./orch/github.mjs";
 import { deniedCount } from "./health.mjs";
-import { engineLogComments, isActionsBot, LOG_MARK } from "./orch/core.mjs";   // 2.157.0 믿는 작성자 기록만(주간 회고와 같은 거름)
+import { engineLogComments, isActionsBot, LOG_MARK, parsePlan } from "./orch/core.mjs";   // 2.157.0 믿는 작성자 기록만(주간 회고와 같은 거름)
 import { isCiFailText, VERIFY_FAIL_LINE_RE } from "./orch/log-kinds.mjs";   // 2.157.0 진행 기록 문구 한 장부
 import { previousReviews } from "./orch/plan-review.mjs";   // 2.157.0 감사 판정과 같은 기준(Actions 봇 감사 기록만)
 import { writeMarker, readMarker, planState } from "./orch/markers.mjs";   // 2.159.0 표식 한 곳
+import { prewritten } from "./orch/prewrite.mjs";   // 2.221.0 미리 쓴 계획
 import { kstDay, kstHour, KST_DAY_START_HOUR } from "./orch/iso-time.mjs";   // 2.159.0 한국 날짜 한 곳
 
 export const SPEED_LABEL = "orch:speed";
@@ -78,14 +80,18 @@ function stepRowsDenied(steps, passed, ci) {
   return n;
 }
 
-/** 한 계획의 사건 → 단계 시간. ci: { [prNumber]: { wall, end, screens } } (통과한 스텝 PR·최종 PR의 마지막 커밋). */
-export function planTimeline({ issue, comments, planRunStart = null, prevDone = null, ci = {}, reviews = 0 }) {
+/**
+ * 한 계획의 사건 → 단계 시간. ci: { [prNumber]: { wall, end, screens } } (통과한 스텝 PR·최종 PR의 마지막 커밋).
+ * early: 미리 쓴 계획(2.221.0)이면 참 — prevDone(앞 계획이 끝난 때) 전은 앞 계획이 일하던 시간이라 대기·차례·전체에서 뺀다.
+ */
+export function planTimeline({ issue, comments, planRunStart = null, prevDone = null, early = false, ci = {}, reviews = 0 }) {
   const ev = logEvents(comments, String(issue.repo ?? "").split("/")[0]);
   const created = t(issue.created_at);
   const first = (re, from = -Infinity) => ev.find((e) => e.at >= from && re.test(e.text))?.at ?? null;
   const start = first(/^🚀 시작/);
   // 차례 기다림은 시작 전 '⏸' 줄만. 시작 뒤 '⏸️ 대기 (Step N)'(스위치 꺼짐·Claude 한도)는 일하다 멈춘 것이라 차례가 아님.
   const queued = ev.find((e) => /^⏸/.test(e.text) && (start == null || e.at < start))?.at ?? null;
+  const from = early && prevDone != null ? Math.min(Math.max(created, prevDone), start ?? Infinity) : created;
   // 자동 반영(🎉)과 확인 필요 반영(🟡) 둘 다 '전체 N개 스텝 통과'.
   const allPass = first(/^(?:🎉|🟡) 전체 \d+개 스텝 통과/) ?? first(/^🎉/);
   const done = first(/^🏁/) ?? (issue.state === "closed" ? t(issue.closed_at) : null);
@@ -144,7 +150,7 @@ export function planTimeline({ issue, comments, planRunStart = null, prevDone = 
   if (!seen.has("codexError") && Object.values(st.stepInfo ?? {}).some((i) => i.reviewer === "claude" && i.recheckedFrom !== "merged")) seen.add("codexOff");   // 2.188.0: 화면 시안(screen)·판정 없이 합쳐진 스텝(merged, 재검수 뒤 recheckedFrom)은 Codex 한도가 아님
   if (Object.values(st.stepInfo ?? {}).some((i) => i.appLimit)) seen.add("codexOff");   // 2.106.0: 마지막 스텝은 ✅ 줄 없이 🎉로 가서 기록 글자로 못 셈
   if (Object.values(st.stepInfo ?? {}).some((i) => i.impl === "codex")) seen.add("claudeOff");
-  if (queued != null) seen.add("queued");
+  if (ev.some((e) => /^⏸/.test(e.text) && (start == null || e.at < start) && (!early || e.at >= from))) seen.add("queued");   // 미리 쓴 계획은 앞 계획이 끝난 뒤에도 다른 계획을 기다렸을 때만
   if (reviews >= 2) seen.add("auditRounds");
   if (blocks) seen.add("blocked");
   if (missed) seen.add("missedEvent");
@@ -155,15 +161,15 @@ export function planTimeline({ issue, comments, planRunStart = null, prevDone = 
     number: issue.number,
     title: String(issue.title ?? "").replace(/^\[plan\]\s*/, "").slice(0, 60),
     engineSha,
-    idle: planRunStart != null ? mins(prevDone, planRunStart) : null,
+    idle: planRunStart == null ? null : early && prevDone != null ? Math.max(0, mins(prevDone, planRunStart) ?? 0) : mins(prevDone, planRunStart),
     write: mins(planRunStart, created),
     audit: mins(created, queued ?? start),
     auditRounds: reviews,
-    queue: queued != null ? mins(queued, start) : 0,
+    queue: queued != null ? mins(Math.max(queued, from), start) : 0,
     work: mins(start, allPass),
     final: mins(allPass, done),
     finalCi: fin?.wall ?? null,
-    total: mins(created, done),
+    total: mins(from, done),
     startToDone: mins(start, done),
     blocked: Math.round(blockedMin * 10) / 10,
     blocks,
@@ -433,11 +439,11 @@ export function prevTokenTotals(comments) {
 }
 
 /** 날마다 쌓는 댓글: 표 + 기계용 한 줄(다음에 같은 방법으로 비교). */
-export function dailyComment(sum, plans, range, canary = [], tokens = null, warn = null) {
+export function dailyComment(sum, plans, range, canary = [], tokens = null, warn = null, missed = []) {
   const sit = situationSummary(plans);
   const data = { v: 3, tokens: tokens ? { total: tokens.total, runs: tokens.runs, implOpusShare: tokens.implOpusShare, ...(tokens.partial ? { partial: true } : {}), rows: tokens.rows.map((r) => [r.repo, r.role, r.fam, r.n, r.cost]) } : null, situations: Object.fromEntries(Object.entries(sit.plan).map(([k, by]) => [k, Object.fromEntries(Object.entries(by).map(([r, c]) => [short(r), [c.n, c.med, c.max]]))])), stepKinds: Object.fromEntries(Object.entries(sit.step).map(([k, by]) => [k, Object.fromEntries(Object.entries(by).map(([r, c]) => [short(r), [c.n, c.med, c.max]]))])), since: range.since, until: range.until, repos: Object.fromEntries(Object.entries(sum).map(([r, s]) => [r, { n: s.n, steps: s.steps, fixes: s.fixes, blocks: s.blocks, lostSum: s.lostSum, cols: Object.fromEntries(Object.entries(s.cols).map(([k, c]) => [k, [c.med, c.max, c.n]])) }])) };
   const list = plans.map((p) => `- ${short(p.repo)} #${p.number}: 전체 ${f(p.total)}분 (계획쓰기 ${f(p.write)} · 감사 ${f(p.audit)}${p.queue ? ` · 차례 ${f(p.queue)}` : ""} · 스텝 ${f(p.work)} · 마무리 ${f(p.final)}${p.lost ? ` · 날림 ${f(p.lost)}` : ""}) [${p.situations.join(", ")}]`).join("\n");
-  return `${writeMarker("speed", data)}\n### ⏱ 단계별 시간 ${speedTitleDay(range.until)}\n\n${reportTable(sum, range)}\n\n#### 상황별 (기준: docs/pm/rules.md '속도 상황 기준')\n\n${situationTable(sit)}\n\n${canaryLine(canary)}\n\n#### 토큰 (기준: docs/pm/rules.md '토큰 효율')\n\n${tokens ? tokenTable(tokens, warn) : "- 토큰: 읽지 못함"}\n\n#### 병목 목록 (기준을 넘은 곳 모두, 긴 순서)\n\n${bottleneckList(bottleneckRows(plans))}\n\n<details><summary>계획별</summary>\n\n${list || "- 이 기간에 끝난 계획 없음"}\n</details>`;
+  return `${writeMarker("speed", data)}\n### ⏱ 단계별 시간 ${speedTitleDay(range.until)}\n\n${missed.length ? `⚠️ 못 읽은 저장소가 있어 실제보다 적어요: ${missed.map(short).join(", ")}\n\n` : ""}${reportTable(sum, range)}\n\n#### 상황별 (기준: docs/pm/rules.md '속도 상황 기준')\n\n${situationTable(sit)}\n\n${canaryLine(canary)}\n\n#### 토큰 (기준: docs/pm/rules.md '토큰 효율')\n\n${tokens ? tokenTable(tokens, warn) : "- 토큰: 읽지 못함"}\n\n#### 병목 목록 (기준을 넘은 곳 모두, 긴 순서)\n\n${bottleneckList(bottleneckRows(plans))}\n\n<details><summary>계획별</summary>\n\n${list || "- 이 기간에 끝난 계획 없음"}\n</details>`;
 }
 
 /** 한 저장소의 기간 안 끝난 계획을 읽어 단계 시간으로. gh: client 같은 꼴({ all, get }). */
@@ -469,9 +475,13 @@ export async function collectRepo(gh, repo, sinceMs, untilMs) {
     const run = planRuns.filter((r) => t(r.run_started_at ?? r.created_at) <= c0 && t(r.updated_at) >= c0 - 30_000)
       .sort((a, b) => t(b.run_started_at ?? b.created_at) - t(a.run_started_at ?? a.created_at))[0];
     const runStart = run ? t(run.run_started_at ?? run.created_at) : null;
-    const prevDone = runStart != null ? closedSorted.filter((x) => x <= runStart).at(-1) ?? null : null;
+    // 2.221.0: 미리 쓴 계획은 쓰기 시작 때 앞 계획이 아직 열려 있다 — '그 전에 닫힌 마지막 계획'은 앞앞 계획이라, after에 적힌 계획이 끝난 때를 본다.
+    const p = parsePlan(issue.body), early = p.ok && prewritten(issue, p.plan);
+    const ends = early ? p.plan.after.map((n) => t(issues.find((i) => i.number === n)?.closed_at)).filter(Number.isFinite) : [];
+    const before = runStart != null ? closedSorted.filter((x) => x <= runStart).at(-1) ?? null : null;
+    const prevDone = !early ? before : ends.length === p.plan.after.length ? Math.max(...ends, before ?? 0) : null;   // after의 계획을 못 찾으면 비움
     const reviews = previousReviews(comments).length;   // 2.157.0 Actions 봇 감사 기록만(판정과 같은 기준)
-    out.push(planTimeline({ issue: { ...issue, repo }, comments, planRunStart: runStart, prevDone, ci, reviews }));
+    out.push(planTimeline({ issue: { ...issue, repo }, comments, planRunStart: runStart, prevDone, early, ci, reviews }));
   }
   return out;
 }
@@ -493,6 +503,7 @@ export function canaryRows(sandboxIssues, commitAt, canaryRuns) {
 }
 
 export function canaryLine(rows) {
+  if (!rows) return "- 엔진 승격: 읽지 못함";   // 2.219.0: '없음'과 구분
   if (!rows.length) return "- 엔진 승격: 이 기간에 시험한 엔진 없음";
   const q = (k) => `${f(quantile(rows.map((r) => r[k]), 0.5))} / ${f(Math.max(...rows.map((r) => r[k]).filter((x) => x != null)))}`;
   return `- 엔진 승격 ${rows.length}번 (중간값 / 가장 느림, 분): 허브 반영→시험 시작 ${q("toStart")}, 시험장 계획 ${q("test")}, 시험 끝→승격 ${q("toPromote")}, 전체 ${q("total")}`;
@@ -589,16 +600,16 @@ async function main() {
   for (const w of windows) await recordWindow({ env, gh, hubRepo, reg, repos, ...w });
 }
 
-async function recordWindow({ env, gh, hubRepo, reg, repos, day, since, until }) {
-  const plans = [];
-  for (const r of repos) {
+export async function recordWindow({ env, gh, hubRepo, reg, repos, day, since, until }) {
+  const plans = [], missed = [];
+  for (const r of repos.filter((x) => x !== reg.engine?.canaryRepo)) {   // 시험장 계획은 표에 넣지 않으므로 읽지 않는다(엔진 승격은 아래에서 따로)
     try { plans.push(...await collectRepo(gh, r, since, until)); }
-    catch (e) { console.log(`::warning::speed: ${r} 읽기 실패 (${e.status ?? e.message})`); }
+    catch (e) { missed.push(r); console.log(`::warning::speed: ${r} 읽기 실패 (${e.status ?? e.message})`); }
   }
   const range = { since: new Date(since).toISOString().slice(0, 16), until: new Date(until).toISOString().slice(0, 16) };
   let canary = [];
-  if (reg.engine?.canaryRepo) { try { canary = await collectCanary(gh, hubRepo, reg.engine.canaryRepo, since, until); } catch (e) { console.log(`::warning::speed: 엔진 승격 읽기 실패 (${e.status ?? e.message})`); } }
-  const real = plans.filter((p) => p.repo !== reg.engine?.canaryRepo);
+  if (reg.engine?.canaryRepo) { try { canary = await collectCanary(gh, hubRepo, reg.engine.canaryRepo, since, until); } catch (e) { canary = null; console.log(`::warning::speed: 엔진 승격 읽기 실패 (${e.status ?? e.message})`); } }
+  const real = plans;
   const recs = [];
   let tokensOk = true;
   for (const r of [...repos.filter((x) => x !== reg.engine?.canaryRepo), hubRepo].filter((x, i, a) => a.indexOf(x) === i)) {
@@ -609,7 +620,7 @@ async function recordWindow({ env, gh, hubRepo, reg, repos, day, since, until })
   if (tokens && !tokensOk) tokens.partial = true;   // 못 읽은 저장소가 있음: 표에 적고, 다음 날들의 평소 값에서 뺀다
   let warn = null;
   if (tokens) { try { warn = dayWarning(tokens.total, prevTokenTotals(await previousComments(gh, hubRepo))); } catch (e) { console.log(`::warning::speed: 앞 기록 읽기 실패 (${e.status ?? e.message})`); } }
-  const body = dailyComment(summarize(real), real, range, canary, tokens, warn);
+  const body = dailyComment(summarize(real), real, range, canary, tokens, warn, missed);
   console.log(body);
   if (env.SPEED_DRY !== "1") await publishDaily(gh, hubRepo, body, console.log, Date.now(), day);
 }

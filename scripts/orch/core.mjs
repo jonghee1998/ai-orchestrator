@@ -6,6 +6,8 @@
 // - Each step = one PR from orch/run-<n>-step-<k> into orch/run-<n>.
 // - Verdict = trusted Codex review-state on the exact PR head SHA + CI check runs.
 
+import { changedPaths } from "./changed-paths.mjs";
+export { changedPaths };
 import { WORDING_IMPL, WORDING_REVIEW } from "./wording.mjs";   // 2.142.0 문구 규칙
 import { MOCKUP_KIND, MOCKUP_PLAN_RULE, mockupProblems, mockupRules } from "./mockup.mjs";   // 2.143.0 화면 시안
 import { TIMERS, parkedSince, minutesSince, cancelledState, isPlanIssue, PLAN_STOP_LABELS, labelNames, planStopLabel } from "./reconcile.mjs";
@@ -265,7 +267,7 @@ export const waitingScreenOnly = (st) => !!(st && st.status === "finalizing" && 
 
 /** 2.198.0 [버그]: 끝난 계획(doneN)을 기다린다고 적힌 마지막 대기 안내가 있고, 이제 막는 계획(block)이 다르면 다시 적어야 한다. */
 export function needsStillWaitingNote(comments, doneN, block) {
-  const waits = (comments ?? []).filter((c) => /^⏸ 자동 모드:/m.test(String(c?.body ?? "")));
+  const waits = (comments ?? []).filter((c) => /^⏸ (?:자동 모드:|먼저 끝나야 하는 계획)/m.test(String(c?.body ?? "")));
   const last = String(waits.at(-1)?.body ?? "");
   if (!last || !new RegExp(`#${doneN}(?!\\d)`).test(last)) return false;
   return !(block ?? []).every((n) => new RegExp(`#${n}(?!\\d)`).test(last));
@@ -305,6 +307,8 @@ export function parallelWhyNot(plan, cap) {
   return "모든 스텝이 경로가 겹치거나 앞 스텝을 기다려(\`needs\`) 한 스텝씩 진행합니다";
 }
 
+/** 2.225.0: 문서 경로인가(docs 폴더 또는 .md·.mdx 파일). */
+export const isDocPath = (p) => { const x = normPath(p); return x === "docs" || x.startsWith("docs/") || /\.mdx?$/i.test(x); };
 export function parallelPlan(plan, cap) {
   if (cap < 2) return false;
   const withPaths = plan.steps.filter((s) => s.paths?.length);
@@ -585,10 +589,66 @@ export function resolveModel(pick, sw) {
 /**
  * Who implements/fixes now: Codex takes over while Claude is usage-limited (state.claudeLimitedUntil in the
  * future), if Codex is ON and allowed to develop (ORCH_CODEX_DEV, default on). Otherwise Claude.
+ * 2.214.0: 로그인 열쇠가 없는 저장소(hasKey false)면 넘기지 않는다: 넘기면 로그인이 없어 실패하고 계획이 멈춘다. Claude 한도가 풀리기를 기다린다.
  */
-export function pickImpl(st, sw, nowMs = Date.now()) {
+export function pickImpl(st, sw, nowMs = Date.now(), { hasKey = true } = {}) {
   const until = st?.claudeLimitedUntil ? Date.parse(st.claudeLimitedUntil) : NaN;
-  return sw.codexDev && until > nowMs && codexUsable({ sw, st, nowMs }).ok ? "codex" : "claude";   // 2.150.0: Codex를 쓸 수 있나는 codexUsable 한 곳
+  return sw.codexDev && until > nowMs && codexUsable({ sw, st, hasKey, nowMs }).ok ? "codex" : "claude";   // 2.150.0: Codex를 쓸 수 있나는 codexUsable 한 곳
+}
+
+/**
+ * 2.214.0: 멈춘 계획의 PM 진단(pm-unblock)을 지금 부를 AI가 없으면 가장 먼저 풀리는 시각, 있으면 null.
+ * 켜진 자리(sw.codex = Codex, sw.opus = Claude) 가운데 한도가 없는 자리가 하나라도 있으면 지금 부른다(null).
+ * 켜진 자리가 모두 한도면 그중 가장 이른 풀림 시각 — 그때까지 부르지 않고, 순찰 R15가 그 뒤 한 번 부른다.
+ * 퀀트 #714(12-23): Claude 5시간 한도 중에 멈췄는데 자동 PM도 같은 한도로 결정을 못 써 '사람 판단 필요'로 남았고, 사람이 37분 뒤 다시 붙였다.
+ */
+export function pmLimitWait({ sw, codexUntil = null, claudeUntil = null, codexDown = false, nowMs = Date.now() }) {
+  // codexDown(#919 검수): 직접 Codex가 돌 수 없음(열쇠 없음 ORCH_HAS_CODEX_KEY=no 또는 '로그인 없음' 메모) — Codex 자리를 빼고 본다.
+  const codexSeat = !!sw?.codex && !codexDown, claudeSeat = !!sw?.opus;
+  if (!codexSeat && !claudeSeat) return null;   // 진단할 자리가 아예 없으면 관문·pm-unblock이 따로 다룬다(예전처럼)
+  const codex = validLimitUntil(codexUntil, nowMs), claude = validLimitUntil(claudeUntil, nowMs);
+  if ((codexSeat && !codex) || (claudeSeat && !claude)) return null;
+  const waits = [codexSeat ? codex : null, claudeSeat ? claude : null].filter(Boolean).sort((a, b) => Date.parse(a) - Date.parse(b));
+  return waits[0] ?? null;
+}
+
+/**
+ * 2.214.0(#919 검수): PM 진단 대기에 쓸 Claude 풀림 시각. memo: 저장소 메모(orch:claude-limit, 다른 계획이 걸었을 수 있음),
+ * mine: 이 계획의 한도 시각(st.claudeLimitedUntil), since: 이 계획이 한도에 걸린 시각, reading: 주간 사용량 기록.
+ * 주간 한도가 일찍 풀렸는지(limitLiftedEarly)는 짝이 맞는 since로만 본다 — 메모에 걸린 시각(memoSince)이 있으면 메모 자신의 짝으로,
+ * 없으면(옛 메모) 이 계획 한도와 같은 시각일 때만 이 계획의 since로(어제 걸린 계획의 since를 다른 계획이 방금 건 5시간 메모에 붙이면 '일찍 풀림'이 된다).
+ */
+export function pmClaudeWait({ memo = null, memoSince = null, mine = null, since = null, reading = null, nowMs = Date.now() } = {}) {
+  const m = validLimitUntil(memo, nowMs), own = validLimitUntil(mine, nowMs);
+  const lifted = (u) => !!u && limitLiftedEarly({ until: u, since }, reading, nowMs);
+  // 메모에 걸린 시각이 있으면 메모 자신의 짝으로 본다(적은 계획이 닫혀도) — 없으면(옛 메모) 이 계획 한도와 같을 때만 이 계획의 since로.
+  const memoLifted = m && (memoSince ? limitLiftedEarly({ until: m, since: memoSince }, reading, nowMs) : !!own && Date.parse(m) === Date.parse(own) && lifted(m));
+  const memoLive = m && !memoLifted ? m : null;
+  const mineLive = own && !lifted(own) ? own : null;
+  return [memoLive, mineLive].filter(Boolean).sort((a, b) => Date.parse(a) - Date.parse(b)).at(-1) ?? null;
+}
+
+/**
+ * 2.214.0(#919 검수): run 상태의 Claude 한도 시각과 그 한도가 걸린 시각을 짝지어 읽는다 — 대기(held)에 풀림 시각이 있으면(계획에 적힌 한도보다 이르지 않을 때) 그 대기의 since,
+ * 없으면(일시정지·관문 대기 등 다른 이유의 대기) claudeLimitedAt. 다른 대기의 since를 한도에 붙이면 5시간 한도가 주간으로 보여 '일찍 풀림'이 된다.
+ */
+export function limitPair(st) {
+  if (st?.held?.until && !(Date.parse(st.claudeLimitedUntil ?? "") > Date.parse(st.held.until))) return { until: st.held.until, since: st.held.since ?? st.claudeLimitedAt ?? null };
+  return { until: st?.claudeLimitedUntil ?? null, since: st?.claudeLimitedAt ?? null };
+}
+
+/**
+ * 2.214.0(#919 검수): 일찍 풀린 한도의 메모를 당길 때 남길 한도 — 열린 다른 계획의 상태들 가운데 아직 걸려 있고(지나지 않음) 주간 한도가
+ * 일찍 풀리지도 않은 한도 중 가장 늦은 것 {until, since}. 없으면 null(지금 시각으로 당김). 메모는 가장 늦은 시각 하나만 적어 5시간 한도가 안 보일 수 있다.
+ */
+export function liveLimitAmong(states = [], reading = null, nowMs = Date.now()) {
+  let best = null;
+  for (const st of states) {
+    const pair = limitPair(st);
+    if (!validLimitUntil(pair.until, nowMs) || limitLiftedEarly(pair, reading, nowMs)) continue;
+    if (!best || Date.parse(pair.until) > Date.parse(best.until)) best = pair;
+  }
+  return best;
 }
 
 /** Claude is usage-limited right now (per the run state). */
@@ -639,13 +699,22 @@ export const codexMemoWhy = (label) => (/^Codex 로그인/.test(String(label?.de
  */
 export const codexLoginMissing = (summary) => /Codex 로그인 (?:없음|복호화 실패)/.test(String(summary ?? ""));
 /**
- * 2.145.0 Claude 한도 메모: 계획이 Claude 사용량 한도로 멈추면(구현·수정·재검수 대기) 저장소 라벨 `orch:claude-limit`의
+ * 2.145.0 Claude 한도 메모: 계획이 Claude 사용량 한도로 멈추면(구현·수정·재검수·단계 검수 대기) 저장소 라벨 `orch:claude-limit`의
  * 설명에 풀리는 시각을 적는다. 허브 지킴이(scripts/keeper.mjs)가 이 메모를 2분마다 읽고, 풀리는 시각 1분 뒤에 그 저장소
  * 순찰을 바로 깨운다. 전에는 다음 정기 깨우기(20분마다)까지 기다려 퀀트 #579가 한도가 풀리고 14분 뒤에 이어졌다(12-20).
  */
 export const CLAUDE_LIMIT_LABEL = "orch:claude-limit";
 /** 라벨 설명(GitHub 100자 제한 안). */
-export const claudeLimitDesc = (until) => `Claude 사용량 한도 ${until}까지 (엔진 자동 관리, 풀리면 지킴이가 순찰을 깨움)`;
+// 2.214.0(#919 검수): 걸린 시각(since)도 적는다 — 이 메모를 적은 계획이 닫혀도 주간 한도가 일찍 풀렸는지(limitLiftedEarly) 메모만으로 판단하게. 첫 시각이 풀림(limitMemoAt·지킴이).
+export const claudeLimitDesc = (until, since = null) => (isoOk(since) != null
+  ? `Claude 사용량 한도 ${until}까지 · 걸림 ${new Date(isoOk(since)).toISOString()} (엔진 자동 관리)`
+  : `Claude 사용량 한도 ${until}까지 (엔진 자동 관리, 풀리면 지킴이가 순찰을 깨움)`);
+/** 메모에 적힌 걸린 시각(없으면 null — 옛 메모). */
+export const limitMemoSince = (label) => {
+  const m = /걸림 (\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?Z)/.exec(String(label?.description ?? ""))?.[1];
+  const t = m ? Date.parse(m) : NaN;
+  return Number.isFinite(t) ? new Date(t).toISOString() : null;
+};
 /** 라벨 설명에 적힌 시각 그대로(지났어도) — 지킴이가 '방금 풀렸나'를 보려고 쓴다. 없거나 이상하면 null. */
 export const limitMemoAt = (label) => {
   const m = /\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?Z/.exec(String(label?.description ?? ""))?.[0];
@@ -655,6 +724,16 @@ export const limitMemoAt = (label) => {
 /** run 상태에 저장소 메모를 합친 것: run에 아직 안 지난 한도가 있으면 그대로, 없으면 메모 시각. */
 // Two plans can hit the limit around the same time: only a later lift time replaces the memo. Only the hub measurement (codex-memo.mjs, 2.206.0) shortens it.
 export const memoNeedsUpdate = (known, until) => !!until && !(known && Date.parse(known) >= Date.parse(until));
+/**
+ * 2.214.0(#919 2차 검수): Claude 한도 메모를 새 시각으로 바꿀까 — 더 늦은 시각만 바꾸되(memoNeedsUpdate), 지금 메모가 자신의 걸린 시각으로 보아
+ * 주간 한도가 일찍 풀린 것이면(닫힌 계획이 남긴 메모) 더 이른 새 한도로도 바꾼다. 안 그러면 새 5시간 한도가 묻혀 PM 진단이 한도 중에 불린다.
+ */
+export function claudeMemoNeedsUpdate(label, until, reading = null, nowMs = Date.now()) {
+  if (!validLimitUntil(until, nowMs)) return false;
+  const known = validLimitUntil(limitMemoAt(label), nowMs), since = limitMemoSince(label);
+  if (known && since && limitLiftedEarly({ until: known, since }, reading, nowMs)) return Date.parse(known) !== Date.parse(until);
+  return memoNeedsUpdate(known, until);
+}
 export const withRepoLimit = (st, memo, nowMs = Date.now(), why = null) =>
   (memo && !codexLimited(st, nowMs) ? { ...(st ?? {}), codexLimitedUntil: memo, ...(why === "login" ? { codexLimitWhy: "login" } : {}) } : st);
 
@@ -774,6 +853,41 @@ export function reviewRoute(sw, codexUnavailable) {
   if (sw.opus) return "claude";
   return null; // nobody can review
 }
+
+/**
+ * 2.214.0 한 곳 판단 — "이 커밋(head)을 지금 누가 검수하나, 아무도 못 하면 언제까지 기다리나".
+ * 전에는 evaluatePR 안의 조건 여러 개가 한도·로그인 없음·넘긴 까닭을 따로 봐서, 한 길을 고치면 옆길이 어긋났다(#919 검수 여덟 바퀴).
+ * 모든 상태 조합은 review-seat.test.mjs 표가 지킨다.
+ *  - st.codexFallbackFor === head: 이 커밋의 직접 Codex 검수가 판정 없이 끝나 Claude로 넘김. 까닭은 codexFallbackWhy.
+ *      "limit": Claude가 검수할 수 없고(한도·OFF) Codex 한도가 이미 풀렸으면 넘긴 것을 없던 일로 보고 다시 Codex.
+ *      "login": 메모(다시 시도할 시각)가 지나도 이 커밋에서는 로그인이 없는 것으로 본다. "error"(실행 오류)·까닭 없음: 이 커밋은 끝까지 Claude.
+ *  - 이미 부른 검수(st.claudeReviewFor·codexReviewFor === head)가 있으면 그 자리에 머문다: 도는 중에 다른 레인·계획이 한도를 적어도 판정을 기다려 쓰고,
+ *    같은 커밋을 다른 AI에게 겹쳐 맡기지 않는다. 판정 없이 끝나면 부른 쪽이 표시를 지우거나(한도) 넘긴 까닭을 적은 뒤 여기로 다시 온다.
+ *    요청 표시는 늘 하나다(main.mjs dispatchReviewOnce가 새로 부를 때 다른 쪽을 지움).
+ *    단 Codex가 만든 스텝은 Claude가 할 수 있게 되면 Claude로(독립 검수). 스위치를 끈 AI에는 머물지 않는다.
+ *  - appOnly: 직접 Codex는 로그인·열쇠가 없어 못 돌고 Claude도 못 함 → Codex 앱 판정만 쓴다(route는 "codex").
+ *  - waitUntil: 이 자리가 Claude 사용량 한도가 풀리기를 기다리는 시각(없으면 null). 이 값이 있는 동안의 검수 대기는 풀지 않는다.
+ * @returns {{route: "codex"|"claude"|null, appOnly: boolean, waitUntil: string|null, cu: ReturnType<typeof codexUsable>}}
+ */
+export function reviewSeat({ sw, hasKey = true, st, memo = null, head, nowMs = Date.now() }) {
+  const cu = codexUsable({ sw, hasKey, st: limitByMemo(st, memo, nowMs), memoUntil: memo?.until ?? null, memoWhy: memo?.why ?? null, nowMs });
+  const limited = claudeLimited(st, nowMs), claudeCan = !!sw?.opus && !limited;
+  const why = st?.codexFallbackFor === head ? st.codexFallbackWhy ?? "error" : null;
+  const both = st?.claudeReviewFor === head && st?.codexReviewFor === head && !why;   // 예전 엔진이 남긴 상태: 어느 쪽이 나중인지 모르므로 머물지 않음
+  if (st?.claudeReviewFor === head && sw?.opus && !both) return { route: "claude", appOnly: false, waitUntil: null, cu };
+  if (st?.codexReviewFor === head && !why && !both && sw?.codex && !(st.impl === "codex" && claudeCan)) return { route: "codex", appOnly: false, waitUntil: null, cu };
+  const fell = !!why && !(why === "limit" && cu.ok && !claudeCan);
+  const codexDown = hasKey === false || cu.why === "login" || why === "login";
+  const appOnly = !!sw?.codex && codexDown && !claudeCan && st?.impl !== "codex";
+  // Codex wrote this step: Claude reviews it when Claude is available (independent reviewer); while Claude is usage-limited
+  // the Codex review (a separate session) reviews it so the night does not stop.
+  const route = appOnly ? "codex" : st?.impl === "codex" && claudeCan ? "claude" : reviewRoute(sw ?? {}, fell || !cu.ok);
+  const waitUntil = sw?.opus && limited && (appOnly || route === "claude") ? st.claudeLimitedUntil : null;
+  return { route, appOnly, waitUntil, cu };
+}
+
+/** 2.214.0: 이 멈춘 계획이 PM 진단할 AI의 한도가 풀리기를 기다리는 중인가(사람 몫이 아님). 풀린 뒤 순찰이 부를 여유 30분까지. */
+export const pmWaiting = (st, nowMs = Date.now()) => st?.status === "blocked" && !st.unblockAt && Date.parse(st.pmWaitUntil ?? "") + 30 * 60000 > nowMs;
 
 // ---------------------------------------------------------------- state marker + board
 
@@ -1108,7 +1222,9 @@ export function ciVerdict(checkRuns, excludeNames = []) {
  * 2.207.0: 실패(failure)여도 설치·내려받기 단계에서 실패했으면(setupFailed: 그 검사 번호들) 같이 본다 — 단계 시간 제한은 잡을 failure로 끝내서,
  * 12-22 Playwright 설치가 6분 제한에 걸린 허브 #803에서 두 번 고치기를 맡겼다.
  * 같은 커밋(head)에는 한 번만(rerunFor) — 또 취소되면 지금처럼 고치기로 간다(무한 반복 방지).
- * @returns {{ok:true, ids:number[], names:string[]} | {ok:false, why:string}}
+ * 2.220.0: 나눠 도는 검사의 결과만 모으는 잡(collected: 그 검사 번호들)은 다른 잡이 넘어져 따라 실패한 것이라 원인으로 세지 않고, 다시 돌릴 때도 부르지 않는다
+ * (GitHub이 앞 잡을 다시 돌리면 뒤 잡도 같이 돌린다). 한 실행에서 둘 이상이면 잡마다 부르지 않고 '실패한 잡 모두 다시'를 한 번 부른다 — 하나를 다시 돌리는 순간 나머지는 '이미 도는 중'으로 거절된다.
+ * @returns {{ok:true, ids:number[], names:string[], calls:{path:string, ids:number[], names:string[]}[]} | {ok:false, why:string}}
  */
 export const INFRA_CONCLUSIONS = new Set(["cancelled", "timed_out"]);
 /**
@@ -1124,17 +1240,35 @@ export function setupStepFailed(job) {
   const name = String(bad?.name ?? "").trim();
   return !!bad && SETUP_STEP_RE.test(name) && !MORE_THAN_SETUP_RE.test(name);
 }
-export function infraRerun(checkRuns, excludeNames = [], { head = null, rerunFor = null, setupFailed = [] } = {}) {
+const runIdOf = (check) => /\/actions\/runs\/(\d+)(?:\/|$)/.exec(String(check?.details_url ?? ""))?.[1] ?? null;
+/**
+ * 2.220.0: 다른 잡의 결과만 모으는 잡인가 — 하는 일이 단계 하나뿐이고(저장소를 내려받지 않아 코드를 볼 수 없음), 같은 실행의 실패한 잡(causes)이 모두 끝난 뒤에 시작했다.
+ * 계기: 퀀트·티칭의 필수 검사(test·screens)가 이 모양이라, 나눠 도는 잡의 설치만 실패해도 '코드 실패가 섞임'으로 읽혀 고치기를 맡겼다. 모르면 false(지금처럼 고치기).
+ */
+/** 하는 일이 단계 하나뿐인 잡(러너가 붙이는 준비·정리 단계 빼고) — 내려받는 단계가 따로 있을 수 없다. 내려받기의 이름은 끝없이 다양해서 이름으로 찾지 않는다. */
+export const oneStepJob = (job) => {
+  const steps = job?.steps ?? [], own = steps.filter((s) => !/^(?:Set up job|Complete job|Initialize containers|Stop containers)$/.test(String(s?.name ?? "")));
+  return steps.length > 0 && own.length === 1 && own[0]?.conclusion === "failure" && !!String(own[0].name ?? "").trim();
+};
+export function collectorFailed(check, job, causes) {
+  const run = runIdOf(check), start = Date.parse(check?.started_at ?? ""), same = (causes ?? []).filter((c) => run && runIdOf(c) === run);
+  return oneStepJob(job) && same.length > 0 && same.every((c) => Date.parse(c.completed_at ?? "") <= start);
+}
+export function infraRerun(checkRuns, excludeNames = [], { head = null, rerunFor = null, setupFailed = [], collected = [] } = {}) {
   const base = (name) => String(name ?? "").replace(/^.* \/ /, "");
   const runs = (checkRuns ?? []).filter((r) => !excludeNames.includes(base(r.name)));
   const done = (r) => r.status === "completed" || (!!r.conclusion && !!r.completed_at);
   if (!runs.length || runs.some((r) => !done(r))) return { ok: false, why: "검사가 없거나 아직 도는 중" };
   const failed = runs.filter((r) => !OK_CONCLUSIONS.has(r.conclusion));
   if (!failed.length) return { ok: false, why: "실패한 검사 없음" };
-  if (!failed.every((r) => INFRA_CONCLUSIONS.has(r.conclusion) || setupFailed.includes(r.id))) return { ok: false, why: "코드 실패(failure)가 섞임" };
+  if (!failed.every((r) => INFRA_CONCLUSIONS.has(r.conclusion) || setupFailed.includes(r.id) || collected.includes(r.id))) return { ok: false, why: "코드 실패(failure)가 섞임" };
   if (!head || rerunFor === head) return { ok: false, why: "이 커밋은 이미 한 번 다시 돌림" };
   if (!failed.every((r) => r.app?.slug === "github-actions" && Number.isSafeInteger(r.id) && r.id > 0)) return { ok: false, why: "다시 돌릴 수 있는 Actions 검사가 아님" };
-  return { ok: true, ids: failed.map((r) => r.id), names: failed.map((r) => base(r.name)) };
+  const causes = failed.filter((r) => !collected.includes(r.id)), byRun = new Map();
+  if (!causes.length) return { ok: false, why: "원인이 된 검사를 모름" };
+  for (const r of causes) { const k = runIdOf(r) ?? `job-${r.id}`; byRun.set(k, [...(byRun.get(k) ?? []), r]); }
+  const calls = [...byRun].map(([run, rs]) => ({ path: rs.length > 1 ? `/actions/runs/${run}/rerun-failed-jobs` : `/actions/jobs/${rs[0].id}/rerun`, ids: rs.map((r) => r.id), names: rs.map((r) => base(r.name)) }));
+  return { ok: true, ids: causes.map((r) => r.id), names: causes.map((r) => base(r.name)), calls };
 }
 
 /**
@@ -1398,6 +1532,13 @@ export const PLAN_CASE_TABLE = `- **경우 표(2.105.0)**: ${RISKY_CODE_KINDS} �
 export const PLAN_MISSED = "- **지시에서 자주 빠진 것(2.199.0)**: ① 성공 응답인데 값이 비었을 때, 따옴표·줄바꿈·들여쓰기가 든 입력을 어떻게 할지 ② 그 값을 언제부터 알 수 있었는지(발표일), 저장해 다시 쓰는 결과의 키에 자료 판본이 들어가는지 ③ 순서·한도 규칙 때문에 뒤쪽이 영영 밀리지 않는지 ④ task·context·done_when 문장끼리 어긋나거나 두 가지로 읽히지 않는지. 해당하는데 안 적혀 있으면 medium.";
 
 /**
+ * 2.225.0 [시간]: 같은 문서를 스텝마다 고치게 적으면 코드가 따로인 스텝도 `needs`로 이어져 한 줄로 돈다.
+ * 계기: 12-19~23에 끝난 스텝 2개 이상 계획 33개 중 28개가 한 스텝씩 돌았고, 퀀트 7개(#603·#627·#658·#666·#679·#686·#728)는 문서만 겹치는 스텝 쌍이 있었다.
+ * #728은 서로 다른 코드 세 스텝이 docs/DATA_SOURCES.md 하나 때문에 이어져 48.5분. 문서 검사(doc-sync)는 뒤 스텝에 있는 문서를 원래 기다려 준다(2.206.0 laterPaths).
+ */
+export const PLAN_DOCS_LAST = "- **문서 때문에 스텝을 잇지 않는다(2.225.0)**: 스텝이 셋 이상이고 코드가 서로 다른 스텝들이 같은 문서를 고쳐야 하면, 그 문서는 **마지막 스텝 하나**가 모아 고친다 — 마지막 스텝은 `needs`에 앞 스텝을 모두 적고 `task`에 스텝마다 적을 내용을 쓴다. 앞 스텝의 `paths`·`task`·`done_when`에서는 그 문서를 빼고, 앞 스텝의 코드를 쓰지 않으면 `needs`는 `[]`로 둔다. 테스트도 스텝마다 다른 파일에 적는다. 문서만 고치는 스텝을 새로 만들지는 않는다(마지막 코드 스텝에 넣음). 이렇게 하면 함께 돌 수 있는데 문서나 테스트 파일 때문에만 이어진 스텝이 있으면 low로 적는다. 앞 스텝이 정한 값·함수를 뒤 스텝이 실제로 쓰면 예전처럼 `needs`로 잇는다.";
+
+/**
  * 2.91.0: 계획 감사 기준을 한 곳에. 감사(plan-review)와 계획 쓰기(plan-next)·고치기(plan-revise)가 같은 기준을 본다.
  * 근거(12-01~12-12, 5개 저장소): 계획 86개 중 82개(95%)가 첫 감사에서 REVISE, 감사 184번·고치기 148번.
  * 지적 554개 중 18%는 자동 검사(lintPlan)로, 43%는 쓰는 쪽 점검으로 막을 수 있었다. 계획 쓰는 AI는 감사 기준을 받지 못했고,
@@ -1413,6 +1554,7 @@ export const PLAN_AUDIT_CRITERIA = [
   "- **이미 된 일을 다시 만드는지(2.72.0)**: 계획 목표와 같은 기능(파일·함수·워크플로·라벨)이 저장소에 이미 있거나 `docs/changes/`(변경 기록 파일)·`src/lib/patchnotes.ts`(있으면)에 반영돼 있으면 high로 지적한다(근거 파일·버전을 적고, 계획을 닫고 인수인계를 고치라고 쓴다).",
   "- 구현 Claude가 할 수 없는 일(`.github/`·`scripts/orch/` 수정, push·PR 생성, 허용 안 된 명령)을 스텝에 넣었는지. 허용 명령은 " + IMPL_BASH_ALLOWED_TEXT + "로 시작하는 것뿐이고, 환경변수 앞붙임(`FOO=1 npm …`)·`env`·`bash -c`는 거부된다(→ package.json scripts로). 구현 AI는 웹(WebFetch·WebSearch·외부 사이트)을 못 쓴다 — 공식 페이지·외부 자료를 확인해야 하는 스텝은 high로 지적한다(2.93.3, ai-teaching #296이 이것으로 9시간 멈춤).",
   "- `paths`·`needs`(병렬 실행용): 스텝 2개 이상인데 빠진 스텝이 있으면 low로 적는다(동시 실행이 안 걸림). 있으면: 같은 파일(공용 타입·설정·package.json·문서 목차 등)을 함께 바꾸는 스텝이 `needs`로 이어져 있는지, `paths`가 실제로 바뀔 파일을 다 덮는지 본다. 동시에 진행된 두 스텝이 같은 파일을 바꾸면 뒤 스텝을 다시 하게 된다.",
+  PLAN_DOCS_LAST,
   "- 모델(`model`)·`auto_merge`·`max_retries` 선택이 위험도에 맞는지.",
   PLAN_CASE_TABLE,
   MOCKUP_PLAN_RULE,
@@ -1428,11 +1570,11 @@ export const PLAN_OFFLIST_TEXT = `${OFFLIST_TOOLS.split("|").map((x) => `\`${x}\
  */
 export const PLAN_SELF_CHECK = [
   "1. **코드 확인**: 계획에 쓰는 파일·함수·필드·명령·테스트 파일 이름은 Read·Grep으로 실제로 열어 확인한 것만 쓴다. 줄 번호는 확인한 그대로 쓴다.",
-  "2. **같이 바뀔 곳**: 바꾸는 함수·값·문구·화면을 Grep으로 찾아, 그것을 쓰거나 기대하는 기존 테스트(화면 테스트 fixture·금지 문구 포함)와 문서(README·매뉴얼·인수인계·`docs/architecture.json`)를 그 스텝의 `paths`·task에 넣는다. `docs/impact-map.json` 규칙의 must 문서도 그 코드를 바꾸는 같은 스텝에 넣는다. 기존 검사는 옮기더라도 약하게 만들지 않는다고 적는다.",
+  "2. **같이 바뀔 곳**: 바꾸는 함수·값·문구·화면을 Grep으로 찾아, 그것을 쓰거나 기대하는 기존 테스트(화면 테스트 fixture·금지 문구 포함)와 문서(README·매뉴얼·인수인계·`docs/architecture.json`)를 그 스텝의 `paths`·task에 넣는다. `docs/impact-map.json` 규칙의 must 문서도 그 코드를 바꾸는 같은 스텝에 넣는다. 다만 스텝이 셋 이상이고 여러 스텝이 같은 문서를 고쳐야 하면 그 문서는 '문서 때문에 스텝을 잇지 않는다(2.225.0)'대로 마지막 스텝에만 넣는다. 기존 검사는 옮기더라도 약하게 만들지 않는다고 적는다.",
   "3. **완료 기준 시험**: `done_when`마다 '틀리게 구현해도 이 기준을 통과하는 방법'을 하나 떠올린다. 통과해 버리면 기준을 구체적으로 고친다(어떤 입력에 어떤 결과, 어떤 테스트가 무엇을 단언, 호출 0회, HTTP 코드, CI 잡 이름). 구현 환경에서 못 돌리는 검사는 어느 CI 잡이 확인하는지 적는다.",
   "4. **실패·경계 경우**: 스텝마다 해당하는 것(빈 입력, 읽기 실패, 일부만 실패, 다시 실행해도 같은 결과, 권한·토큰 없음, 길이·개수 상한)을 task에 정해 둔다. 입력 모양을 알아보는 일(탐지·파싱·분류·변환)은 **지원하는 경우와 지원하지 않는 경우를 목록으로 못박고** 각각 테스트 예시를 적는다 — 범위가 열려 있으면 검수가 반례를 하나씩 찾아 수정이 끝나지 않는다.",
   `5. **구현 AI가 못 하는 것**: 셸 명령은 ${IMPL_BASH_ALLOWED_TEXT}으로 시작해야 실행된다. ${PLAN_OFFLIST_TEXT}는 거부되고, 파이프(\`|\`)·\`&&\`로 이으면 조각 하나라도 목록 밖이면 통째로 거부된다. 환경변수 앞붙임(\`FOO=1 npm …\`)·\`env\`·\`bash -c\`는 거부된다 — task·done_when에서 이런 명령을 실행하라고 쓰지 말고, 테스트 단언·\`node -e\`·\`python3 -c\`·package.json scripts(\`npm run 이름\`)로 쓴다. \`.github/\`·\`scripts/orch/\`·\`.claude/\` 아래는 고칠 수 없다. 구현 AI는 계획 Issue 본문을 받지 않으니 '계획 본문 참조' 대신 내용을 task에 직접 쓴다. 구현 AI는 웹(WebFetch·WebSearch)을 못 쓴다 — 공식 페이지·외부 자료 확인이 필요하면 그 값을 task에 직접 적거나(출처와 함께) 사람 몫(.orch/HUMAN_TODO.md)으로 뺀다.`,
-  "6. **스텝 구성**: 모든 스텝에 `paths`·`needs`를 적고, 같은 파일을 바꾸는 스텝은 `needs`로 잇는다. 데이터·화면·문서를 한 스텝에 다 몰지 않는다.",
+  "6. **스텝 구성**: 모든 스텝에 `paths`·`needs`를 적고, 같은 파일을 바꾸는 스텝은 `needs`로 잇는다(여러 스텝이 고칠 문서는 2번의 예외대로 마지막 스텝에만). 데이터·화면·문서를 한 스텝에 다 몰지 않는다.",
 ];
 
 /** 2.91.0: 계획 쓰기·고치기 프롬프트에 붙는 두 절(감사 기준 + 스스로 점검). */
@@ -1694,12 +1836,40 @@ const RULES = (step) => [
   "  `.orch/BLOCKED.md`에 이유와 사람이 판단할 내용을 적는다. 추측으로 진행하지 않는다.",
 ];
 
+/** 2.225.0: 뒤 스텝이 고치기로 한 문서(이 스텝의 경로에 없는 것) — 구현 AI가 미리 고쳐 겹치지 않게, 검수가 빠졌다고 지적하지 않게 알린다. */
+export const LATER_DOCS_MAX = 20;
+export function laterDocs(plan, step) {
+  const out = new Map(), mine = (step.paths ?? []).map(normPath).filter((p) => isDocPath(p) && !isGlobPath(p));   // 글롭은 무엇을 고칠지 모르므로 알림을 남긴다(알림은 '요구하지 않으면'이라 해가 없음)
+  for (const s of plan?.steps ?? []) {
+    if (s.id === step.id || !needsClosure(plan, s.id).has(step.id)) continue;   // 이 스텝을 기다리는 스텝만 — 번호가 뒤라도 먼저 끝날 수 있는 스텝은 대신 고쳐 주지 못한다
+    for (const p of (s.paths ?? []).map(normPath)) if (isDocPath(p) && !out.has(p) && (isGlobPath(p) || !pathsOverlap([p], mine))) out.set(p, s.id);
+  }
+  return [...out].map(([path, id]) => ({ path, id }));
+}
+/** 2.225.0: 앞 스텝들이 이 스텝에 맡긴 문서 — [{ path, from: [스텝 id] }]. laterDocs의 반대쪽. */
+export function handedDocs(plan, step) {
+  const out = new Map();
+  for (const s of plan?.steps ?? []) for (const d of laterDocs(plan, s)) if (d.id === step.id) out.set(d.path, [...(out.get(d.path) ?? []), s.id]);
+  return [...out].map(([path, from]) => ({ path, from }));
+}
+const docList = (d, who) => `${d.slice(0, LATER_DOCS_MAX).map((x) => `- \`${oneLine(x.path, 200)}\` (Step ${who(x)})`).join("\n")}${d.length > LATER_DOCS_MAX ? `\n- 그 밖에 ${d.length - LATER_DOCS_MAX}개` : ""}`;
+function handedDocsBlock(plan, step) {
+  const d = handedDocs(plan, step);
+  return d.length ? `## 앞 스텝이 맡긴 문서\n${docList(d, (x) => x.from.join("·"))}\n이 스텝이 앞 스텝 몫까지 모아 고친다. 앞 스텝 커밋 글(\`git log\`)의 '뒤 스텝 문서에 적을 것'과 앞 스텝이 바꾼 코드를 읽고 빠짐없이 넣는다.` : "";
+}
+function laterDocsBlock(plan, step) {
+  const d = laterDocs(plan, step);
+  return d.length ? `## 뒤 스텝이 고칠 문서\n${docList(d, (x) => x.id)}\n이 스텝의 작업 설명·완료 기준이 그 문서를 고치라고 하지 않으면 여기서는 고치지 않는다(뒤 스텝이 모아 고침). 작업 규칙의 '구조 지도'처럼 문서를 함께 고치라는 말보다 이 목록이 먼저다. 그 문서에 적어야 할 내용은 \`.orch/SUMMARY.md\`의 변경 요약에 '뒤 스텝 문서에 적을 것'으로 남긴다. 작업 설명·완료 기준이 요구한 문서가 아니면, 이 스텝에 없는 것은 빠진 것이 아니다.` : "";
+}
+
 const stepBlock = (plan, step) => [
   `## 전체 목표\n${plan.goal}`,
   plan.context ? `## 맥락\n${plan.context}` : "",
   `## Step ${step.id}/${plan.steps.length}: ${step.title}\n${step.task}`,
   `## 완료 기준 (done_when)\n${step.done_when.map((x, i) => `${i + 1}. ${x}`).join("\n")}`,
   step.stop_if.length ? `## 중단 조건 (stop_if)\n${step.stop_if.map((x) => `- ${x}`).join("\n")}` : "",
+  laterDocsBlock(plan, step),
+  handedDocsBlock(plan, step),
 ];
 
 /**
@@ -1978,14 +2148,14 @@ export function depDiff(oldPkg, newPkg) {
   return out;
 }
 
-/** @param files [{filename}] from the compare API */
+/** @param files [{filename, previous_filename?}] from the compare API */
 export function classifyRisk(files, deps = []) {
   const byReason = new Map();
-  for (const f of files ?? []) {
+  for (const f of changedPaths(files)) {
     for (const r of RISK_RULES) {
-      if (r.re.test(f.filename)) {
+      if (r.re.test(f)) {
         if (!byReason.has(r.reason)) byReason.set(r.reason, []);
-        byReason.get(r.reason).push(f.filename);
+        byReason.get(r.reason).push(f);
       }
     }
   }
@@ -2276,6 +2446,8 @@ export function parseReviewFile(text) {
  * 따로 확인한다(스텝 통과 = CI + 검수 PASS). 퀀트 검수 잡 10분 중 대부분이 CI와 같은 전체 테스트였다(2026-12-11 측정).
  */
 export const REVIEW_TESTS = "- 전체 테스트(`npm test`)는 CI가 같은 커밋에서 돌리고 엔진이 CI 통과를 따로 확인한다. 그러니 전체를 다시 돌리지 말고, 바뀐 코드와 관련된 테스트 파일만 실행해 결과를 확인한다(예: `node --test tests/x.test.mjs`, `python3 -m pytest -q tests/test_x.py`). 완료 기준의 'npm test 통과'는 CI 결과가 확인한다.";
+/** 2.227.0: 파이썬 테스트 예가 든 엔진 문장 — 나눠 돌리는 저장소면 ci-shape.pytestRule이 이 문장들의 예만 바꾼다. 빠뜨리면 ci-shape.test가 잡는다. */
+export const PYTEST_TEXTS = [IMPL_TESTS, IMPL_TESTS_CI, IMPL_TOOL_RULE_CI, REVIEW_TESTS];
 
 /** 2.20.0 도구 규칙(개선 4번): 커밋 단계가 실행 기록으로 찾은 위반은 검수 FAIL 사유. */
 const TOOL_RULE_REVIEW = "- 최근 커밋 메시지(`git log -1 --format=%B`)에 `## 도구 규칙 위반 (자동 확인)` 절이 있으면 FAIL하고, 그 항목을 findings에 그대로 넣는다(구현자가 수정 회차에서 규칙대로 다시 한다). 이 절은 엔진이 실행 기록으로 만든 것이라 다시 확인할 필요 없다. `## 화면 확인 경고 (자동 확인)` 절은 FAIL 사유가 아니다(화면을 직접 못 연 경우가 있음) — 그 화면 변경을 코드로 더 꼼꼼히 본다.";
