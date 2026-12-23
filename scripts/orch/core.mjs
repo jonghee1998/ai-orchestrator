@@ -1620,29 +1620,37 @@ export function implementPrompt(plan, stepId, lanes = null, { prior = [] } = {})
  * 같은 파일·줄·글 앞부분은 하나로, 많아도 PRIOR_MAX개. 믿을 수 있는 작성자 글만.
  */
 export const PRIOR_MAX = 15;
+/** 2.190.0 검수 #888: Codex 앱 인라인 지적의 등급 배지 머리글(`**<sub><sub>![P2 Badge](…)</sub></sub> `)을 `[P2] `로 줄인다 — 머리글만 80자가 넘어 글 비교·300자 제한을 다 써 버렸다. */
+const stripBadge = (t) => String(t ?? "").replace(/^\s*\*\*<sub><sub>!\[(P\d) Badge\]\([^)]*\)<\/sub><\/sub>\s*/, (m, p) => `[${p}] `);
 export function priorFindings(sources, head = null) {
-  const out = [], seen = new Set();
-  const push = (f) => {
-    const body = String(f.body ?? "").trim().replace(/\s+/g, " ").slice(0, 300);
-    if (!body) return;
-    const key = `${f.path ?? ""}:${f.line ?? ""}:${body.slice(0, 80)}`;
-    if (seen.has(key) || out.length >= PRIOR_MAX) return;
-    seen.add(key);
-    out.push({ path: f.path ?? null, line: f.line ?? null, body, who: f.who });
-  };
+  // 출처(PR) 순서 = 앞 시도 → 지금 PR, PR 안은 시각 순. 같은 지적(파일·줄·배지 뗀 글 전체)은 한 번. 많으면 가장 최근 PRIOR_MAX개(검수 #888: 오래된 쪽을 남기면
+  // 직전 회차 지적이 빠졌다). 잘린 수는 omitted로.
+  const all = [], seen = new Map();
   for (const src of sources ?? []) {
     const h = src?.head ?? head;
+    const items = [];
     for (const c of src?.prComments ?? []) {
       if (!isTrustedCodex(c?.user) || (h && (c.commit_id === h || c.original_commit_id === h))) continue;
-      push({ path: c.path, line: c.line ?? c.original_line, body: c.body, who: "Codex 앱" });
+      items.push({ at: c.created_at ?? "", path: c.path, line: c.line ?? c.original_line, body: c.body, who: "Codex 앱" });
     }
     for (const c of src?.comments ?? []) {
       if (!isTrustedActionsBot(c?.user)) continue;
       const r = parseClaudeReview(c.body);
       if (!r || r.verdict !== "FAIL" || (h && r.sha === h)) continue;
-      for (const f of r.findings ?? []) push({ path: f.path, line: f.line, body: f.body, who: r.reviewer === "codex" ? "Codex 검수" : "Claude 검수" });
+      for (const f of r.findings ?? []) items.push({ at: c.created_at ?? "", path: f.path, line: f.line, body: f.body, who: r.reviewer === "codex" ? "Codex 검수" : "Claude 검수" });
+    }
+    items.sort((a, b) => (a.at < b.at ? -1 : a.at > b.at ? 1 : 0));   // 시각 모르면 ""로 앞에(정렬은 안정)
+    for (const f of items) {
+      const full = stripBadge(f.body).trim().replace(/\s+/g, " ");
+      if (!full) continue;
+      const key = `${f.path ?? ""}:${f.line ?? ""}:${full}`;
+      if (seen.has(key)) continue;
+      seen.set(key, true);
+      all.push({ path: f.path ?? null, line: f.line ?? null, body: full.slice(0, 300), who: f.who });
     }
   }
+  const out = all.slice(-PRIOR_MAX);
+  if (all.length > out.length) out.omitted = all.length - out.length;
   return out;
 }
 
@@ -1662,6 +1670,7 @@ export function priorAttemptPr(p, { ref, repo = null, since = null } = {}) {
 export function priorFindingsBlock(prior, { redo = false } = {}) {
   if (!prior?.length) return "";
   const list = prior.map((x, i) => `${i + 1}. ${x.path ? `\`${x.path}${x.line ? `:${x.line}` : ""}\` — ` : ""}${x.body} (${x.who})`);
+  if (prior.omitted > 0) list.push(`(더 오래된 지적 ${prior.omitted}개는 줄여 뺐다 — 위는 가장 최근 ${prior.length}개)`);
   return [
     redo ? "## 앞 시도에서 받은 검수 지적(다시 만들기 전 PR — 같은 실수를 되풀이하지 말 것)" : "## 앞 회차 지적(앞 커밋에서 받은 것 — 이번 고치기로 다시 깨뜨리지 말 것)",
     list.join("\n"),

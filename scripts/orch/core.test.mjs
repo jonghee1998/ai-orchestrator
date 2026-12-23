@@ -1780,3 +1780,30 @@ test("2.190.0 [경계] priorAttemptPr: 딱 시작 시각·이미 지난(시작 �
   assert.equal(ok({ created_at: since, head: { ref: "orch/run-5-step-1" } }), true, "저장소를 모르면 갈래만 봄");
   assert.equal(C.priorAttemptPr(null, { ref: "x" }), false);
 });
+
+test("2.190.0 [겹침] priorFindings: Codex 앱 배지 머리글이 같은 같은 줄의 다른 지적은 둘 다 남고, 배지는 [P2]로 줄임(검수 #888)", () => {
+  const badge = "**<sub><sub>![P2 Badge](https://img.shields.io/badge/P2-yellow?style=flat)</sub></sub>  ";
+  const out = C.priorFindings([{ prComments: [pfInline(PFH.h1, "a.mjs", 10, `${badge}Handle empty list`), pfInline(PFH.h2, "a.mjs", 10, `${badge}Keep lock while saving`)] }]);
+  assert.deepEqual(out.map((x) => x.body), ["[P2] Handle empty list", "[P2] Keep lock while saving"]);
+  const same = C.priorFindings([{ prComments: [pfInline(PFH.h1, "a.mjs", 10, `${badge}Handle empty list`), pfInline(PFH.h2, "a.mjs", 10, `${badge}Handle  empty list`)] }]);
+  assert.equal(same.length, 1, "공백만 다른 같은 지적은 한 번");
+});
+
+test("2.190.0 [잘림] priorFindings: 15개를 넘으면 가장 최근 것을 남기고(직전 회차 지적이 빠지지 않게) 줄인 수를 지시에 적음(검수 #888)", () => {
+  const old = { prComments: Array.from({ length: C.PRIOR_MAX }, (_, i) => ({ ...pfInline(PFH.h1, "a.mjs", i + 1, `앞 시도 지적 ${i}`), created_at: `2026-12-22T0${Math.floor(i / 10)}:${String(i % 10).padStart(2, "0")}:00Z` })) };
+  const cur = { head: PFH.h3, prComments: [{ ...pfInline(PFH.h2, "b.mjs", 1, "직전 회차 지적"), created_at: "2026-12-23T00:00:00Z" }] };
+  const out = C.priorFindings([old, cur]);
+  assert.equal(out.length, C.PRIOR_MAX);
+  assert.equal(out.at(-1).body, "직전 회차 지적", "지금 PR 직전 회차 지적은 남음");
+  assert.equal(out[0].body, "앞 시도 지적 1", "가장 오래된 것이 빠짐");
+  assert.equal(out.omitted, 1);
+  assert.ok(C.priorFindingsBlock(out).includes("더 오래된 지적 1개는 줄여 뺐다"));
+  assert.equal(C.priorFindings([cur]).omitted, undefined, "안 줄였으면 표시 없음");
+});
+
+test("2.190.0 [순서] priorFindings: 한 PR 안에서는 종류(앱 인라인·엔진 FAIL)와 상관없이 시각 순", () => {
+  const src = { head: PFH.h3,
+    prComments: [{ ...pfInline(PFH.h2, "a.mjs", 1, "나중 앱 지적"), created_at: "2026-12-23T02:00:00Z" }],
+    comments: [{ ...pfReview(PFH.h1, "FAIL", [{ path: "b.mjs", line: 2, body: "먼저 FAIL" }]), created_at: "2026-12-23T01:00:00Z" }] };
+  assert.deepEqual(C.priorFindings([src]).map((x) => x.body), ["먼저 FAIL", "나중 앱 지적"]);
+});
