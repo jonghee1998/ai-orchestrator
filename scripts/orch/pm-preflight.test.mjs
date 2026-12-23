@@ -318,7 +318,7 @@ test("2.204.0 [겹침] strayVersions: 번호를 다시 받으며 안 고친 옛 
   assert.deepEqual(strayVersions(["변경 기록(엔진 2.195.0)", "엔진 2.196.0부터", "엔진 2.90.2 때", "상황판 v2.201.1"], known, own), ["2.195.0", "2.201.1"]);
   assert.deepEqual(strayVersions(["엔진 2.194.0", "node 22.19.0", "엔진 2.196.0.1", "2.300.0"], known, own), []);
   for (const v of [null, undefined, []]) assert.deepEqual(strayVersions(v, known, own), []);
-  for (const t of ["엔진 2.195.0.", "엔진(2.195.0)", "엔진 `2.195.0`", "엔진 버전 2.195.0", "엔진 2.194.0·2.195.0", "엔진 v2.194.0, 2.195.0에서"]) assert.deepEqual(strayVersions([t], known, own), ["2.195.0"], t);
+  for (const t of ["엔진 2.195.0.", "엔진(2.195.0)", "엔진 `2.195.0`", "엔진 버전 2.195.0", "엔진 2.194.0·2.195.0", "엔진 v2.194.0, 2.195.0에서", "엔진 2.194.0~2.195.0", "엔진 **2.195.0**", "**엔진 `2.194.0`~`2.195.0`**"]) assert.deepEqual(strayVersions([t], known, own), ["2.195.0"], t);
   assert.deepEqual(strayVersions(["엔진 2.1.0"], [], []), ["2.1.0"]);
   const later = ["2.194.0", "2.198.0", "2.201.5", "2.201.6"];
   assert.deepEqual(strayVersions(["엔진 2.200.9", "엔진 2.201.5", "엔진 2.195.5", "엔진 3.0.0"], later, ["2.201.6"]), ["2.200.9"], "다른 PR이 더 큰 번호를 쓴 뒤에도 잡고, 계획만 말하는 3.0은 통과");

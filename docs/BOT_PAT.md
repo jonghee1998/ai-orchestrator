@@ -36,7 +36,7 @@
 | `pm-merge.yml` | 호출 파일 → `engine-pm-merge.yml`에 넘김 | 엔진 본문과 같음 |
 | `pm-unblock.yml` | 호출 파일 → `engine-pm-unblock.yml`에 넘김 | 엔진 본문과 같음 |
 | `retro.yml` | 허브 전용. `retro.mjs`: 소유자 이름으로 `[idea]` Issue 올리기(아이디어 검토가 바로 붙게). Codex 잠금. 회고 Issue 쓰기·지난 회고 닫기·`idea-review` 다시 걸기는 워크플로 토큰 | Contents 읽기·쓰기·Actions 읽기(잠금), Issues 읽기·쓰기 |
-| `usage.yml` | Codex 잠금만(스냅샷 Issue·PR 조회는 워크플로 토큰) | Contents 읽기·쓰기, Actions 읽기 |
+| `usage.yml` | Codex 잠금. 등록된 모든 저장소의 한도 메모 라벨 `orch:codex-limit` 맞추기(`codex-memo.mjs`). 스냅샷 Issue·PR 조회는 워크플로 토큰 | Contents 읽기·쓰기·Actions 읽기(잠금), 등록된 저장소마다 Issues 읽기·쓰기(라벨) |
 
 ## 2. 저장소별 권한표
 
