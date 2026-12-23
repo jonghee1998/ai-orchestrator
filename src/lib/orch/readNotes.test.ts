@@ -23,7 +23,7 @@ test("readNotes: idleText 다섯 행 × 네 경우", () => {
   const cases: [string, { repo: string }[], (a: string) => string][] = [
     ["오류 없음", [OK], () => "쉬는 중"],
     ["runsError만", [OK, RUNS], () => "확인 불가"],
-    ["aiJobsError만", [OK, JOBS], (a) => (a === "opus" || a === "fable" ? "확인 불가" : "쉬는 중")],
+    ["aiJobsError만", [OK, JOBS], (a) => (a !== "user" ? "확인 불가" : "쉬는 중")],
     ["switchesError만", [OK, SWITCH], () => "쉬는 중"],
   ];
   assert.deepEqual([...AGENT_ORDER], ["sonnet", "opus", "fable", "codex", "user"]);
