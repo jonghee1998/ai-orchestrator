@@ -52,6 +52,18 @@ test("projectCaller: 허브 호출 파일 → 프로젝트(engine-stable)·시�
   assert.throws(() => projectCaller(y, { hub: "x; rm", ref: "main" }));
 });
 
+test("2.239.0 pm-merge: 허브만 CI 시작(requested)에도 깨고, 그때는 계획 갈래가 아닌 PR만 본다. 프로젝트·시험장 호출 파일은 전과 같다", () => {
+  const y = wf("pm-merge.yml");
+  assert.match(y, /^    types: \[requested, completed\]/m);
+  for (const [ref, noSchedule] of [[reg.engine.stableRef, false], [reg.engine.canaryRef, true]]) {
+    const p = projectCaller(y, { hub: reg.hub, ref, noSchedule });
+    assert.match(p, /^  workflow_run:\n    workflows: \[ci\]\n    types: \[completed\]\n  issue_comment:\n    types: \[created, edited\]/m);
+    assert.doesNotMatch(p, /requested/);
+  }
+  const job = /^  merge:[\s\S]*?^    concurrency:/m.exec(wf("engine-pm-merge.yml"))[0];
+  assert.match(job, /github\.event\.action != 'requested' \|\|\s+\(github\.event\.workflow_run\.event == 'pull_request' && !startsWith\(github\.event\.workflow_run\.head_branch, 'orch\/'\)\)/);
+});
+
 test("dropSchedule: schedule 블록만 빼고 다음 트리거는 남김", () => {
   const y = "on:\n  push:\n    branches: [main]\n  schedule:\n    - cron: \"1 * * * *\"   # a\n    - cron: \"2 * * * *\"\n  workflow_dispatch:\n    inputs: {}\n\npermissions: {}\n";
   assert.equal(dropSchedule(y), "on:\n  push:\n    branches: [main]\n  workflow_dispatch:\n    inputs: {}\n\npermissions: {}\n");
