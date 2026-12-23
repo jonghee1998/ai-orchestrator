@@ -521,3 +521,82 @@ test("heldNextText: 다섯 갈래", async () => {
   const r = parseRun("o/r", issue(80, { status: "implementing", step: 1, held: { reason: "Claude 사용량 한도", until: "2026-12-24T00:00:00Z" } }))!;
   assert.match(r.next, /12\/24\(목\) 09:00 KST/);
 });
+
+// ---- 스텝 표식(mark)·한도(limits)·화면 시안(mockup) 읽기 (Step 2)
+const SHA = "0123456789abcdef0123456789abcdef01234567";
+const markRun = (state: object, status = "reviewing") => parseRun("o/r", issue(90, { status, step: 1, ...state }))!;
+const kindIssue = (kind: unknown, hasKind = true) => ({
+  number: 91, html_url: "https://gh/i/91", title: "[plan] x",
+  body: "```json\n" + JSON.stringify({ goal: "g", ...(hasKind ? { kind } : {}), steps: [{ id: 1, title: "s", task: "t", done_when: ["x"] }] }) + "\n```",
+});
+
+test("parseRun: mark·limits 정상 값", () => {
+  const r = markRun({
+    codexReviewFor: SHA, claudeReviewFor: SHA, codexFallbackFor: SHA, impl: "codex", dispatchedAt: "2026-12-23T01:00:00Z",
+    claudeLimitedUntil: "2026-12-23T05:00:00Z", claudeLimitedAt: "2026-12-23T00:30:00Z", codexLimitedUntil: "2026-12-23T03:00:00Z",
+  });
+  assert.deepEqual(r.mark, { codexAsked: true, claudeAsked: true, codexFailed: true, impl: "codex", dispatchedAt: "2026-12-23T01:00:00Z" });
+  assert.deepEqual(r.limits, { claudeUntil: "2026-12-23T05:00:00Z", claudeAt: "2026-12-23T00:30:00Z", codexUntil: "2026-12-23T03:00:00Z" });
+  assert.deepEqual(markRun({ impl: "claude" }).mark, { codexAsked: false, claudeAsked: false, codexFailed: false, impl: "claude", dispatchedAt: null });
+});
+
+test("parseRun: mark·limits 값 없음은 키 자체가 없다", () => {
+  for (const state of [{}, { codexReviewFor: null, claudeReviewFor: null, codexFallbackFor: null, impl: null, dispatchedAt: null, claudeLimitedUntil: null, claudeLimitedAt: null, codexLimitedUntil: null }]) {
+    const r = markRun(state);
+    assert.equal("mark" in r, false);
+    assert.equal("limits" in r, false);
+  }
+  const noState = parseRun("o/r", issue(92, null))!;
+  assert.equal("mark" in noState, false);
+  assert.equal("limits" in noState, false);
+});
+
+test("parseRun: 숫자·객체·공백·시각 아닌 글자는 비어 있는 값", () => {
+  const bad = [3, { a: 1 }, ["x"], "   ", "", true, "not-a-time"];
+  for (const v of bad) {
+    const r = markRun({ codexReviewFor: v, claudeReviewFor: v, codexFallbackFor: v, impl: v, dispatchedAt: v, claudeLimitedUntil: v, claudeLimitedAt: v, codexLimitedUntil: v });
+    // 시각 칸에 "not-a-time"·공백·숫자가 와도 예외 없이 비어 있다. 글자 칸은 공백 아닌 글자("not-a-time")만 true.
+    const textOk = typeof v === "string" && v.trim() !== "";
+    assert.equal(r.mark?.codexAsked ?? false, textOk, JSON.stringify(v));
+    assert.equal(r.mark?.impl ?? null, null, JSON.stringify(v));
+    assert.equal(r.mark?.dispatchedAt ?? null, null, JSON.stringify(v));
+    assert.equal(r.limits, undefined, JSON.stringify(v));
+  }
+  const spaces = markRun({ codexReviewFor: "  ", claudeReviewFor: " ", codexFallbackFor: "\t" });
+  assert.equal("mark" in spaces, false);
+});
+
+test("parseRun: dispatchedAt만 있어도 run·레인 mark가 만들어진다", () => {
+  const only = { codexAsked: false, claudeAsked: false, codexFailed: false, impl: null, dispatchedAt: "2026-12-23T07:00:00Z" };
+  const r = markRun({ dispatchedAt: "2026-12-23T07:00:00Z", lanes: { 1: { status: "implementing", dispatchedAt: "2026-12-23T07:00:00Z" } } }, "implementing");
+  assert.deepEqual(r.mark, only);
+  assert.deepEqual(r.lanes?.[0].mark, only);
+});
+
+test("parseRun: limits는 한 칸만 있어도 만들어지고 나머지는 null", () => {
+  const T = "2026-12-23T18:00:00Z";
+  assert.deepEqual(markRun({ codexLimitedUntil: T }).limits, { claudeUntil: null, claudeAt: null, codexUntil: T });
+  assert.deepEqual(markRun({ claudeLimitedUntil: T }).limits, { claudeUntil: T, claudeAt: null, codexUntil: null });
+  assert.deepEqual(markRun({ claudeLimitedAt: T }).limits, { claudeUntil: null, claudeAt: T, codexUntil: null });
+});
+
+test("parseRun: 커밋 번호 글자는 결과에 없다", () => {
+  const r = markRun({ codexReviewFor: SHA, claudeReviewFor: SHA, codexFallbackFor: SHA, lanes: { 1: { status: "reviewing", codexReviewFor: SHA, claudeReviewFor: SHA, codexFallbackFor: SHA } } });
+  const text = JSON.stringify(r);
+  assert.equal(text.includes(SHA), false);
+  assert.equal(text.includes(SHA.slice(0, 7)), false);
+  assert.equal(r.lanes?.[0].mark?.codexAsked, true);
+});
+
+test("parseRun: 레인 mark는 그 레인 객체에서만 읽는다", () => {
+  const r = markRun({ claudeReviewFor: SHA, lanes: { 1: { status: "reviewing", codexReviewFor: SHA }, 2: { status: "implementing" } } });
+  assert.deepEqual(r.mark, { codexAsked: false, claudeAsked: true, codexFailed: false, impl: null, dispatchedAt: null });
+  assert.deepEqual(r.lanes?.[0].mark, { codexAsked: true, claudeAsked: false, codexFailed: false, impl: null, dispatchedAt: null });
+  assert.equal("mark" in r.lanes![1], false);
+});
+
+test("parseRun: mockup은 kind가 mockup일 때만", () => {
+  assert.equal(parseRun("o/r", kindIssue("mockup"))!.mockup, true);
+  for (const k of ["feature", "Mockup", "", 3, null, ["mockup"]]) assert.equal("mockup" in parseRun("o/r", kindIssue(k))!, false, JSON.stringify(k));
+  assert.equal("mockup" in parseRun("o/r", kindIssue(null, false))!, false);
+});
