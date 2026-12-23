@@ -653,12 +653,13 @@ async function retryClaudeReview(run, pr, kind) {
   return true;
 }
 
-async function block(run, reason, url, kind = "work") {
+/** extra: 멈춤 기록과 한 번에 저장할 값 — 따로 저장하면 그 사이 끊길 때 빠진다. */
+async function block(run, reason, url, kind = "work", extra = {}) {
   const at = now();
   const blocks = nextBlocks(run.state, reasonKey(reason), at);
   await save(
     run,
-    { status: "blocked", reason, blockKind: kind, blockedAt: at, unblockAt: null, blocks },
+    { status: "blocked", reason, blockKind: kind, blockedAt: at, unblockAt: null, blocks, ...extra },
     `⛔ **중단** (Step ${run.state?.step ?? "-"}): ${reason}${url ? `\n${url}` : ""}\n\n` +
       "원인을 해결한 뒤 `orch:go` 라벨을 다시 붙이면 재개합니다. 취소하려면 `orch:cancel` 라벨을 붙이세요.",
   );
@@ -685,8 +686,7 @@ async function haltBrokenPlan(run, keep = {}) {
   const why = C.brokenPlanReason(run?.state, run?.plan, run?.planError);
   if (!why) return false;
   const from = run.state.status;
-  await block(run, why, run.issue.html_url, "plan");
-  await save(run, { planFrom: from, ...keep });
+  await block(run, why, run.issue.html_url, "plan", { planFrom: from, ...keep });   // 2.196.0: 한 번에 저장(허브 호출이 늦거나 잡이 끊겨도 돌아갈 자리가 남음)
   return true;
 }
 
