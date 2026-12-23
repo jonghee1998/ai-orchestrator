@@ -346,6 +346,10 @@ test("2.205.0 [겹침] 한도 짝·메모 걸린 시각·다른 계획의 남은
   assert.equal(C.limitMemoSince({ description: d }), iso(-30));
   assert.equal(C.limitMemoSince({ description: C.claudeLimitDesc(iso(40)) }), null);
   assert.equal(C.claudeLimitDesc(iso(40), "nope"), C.claudeLimitDesc(iso(40)));
+  // [경계] 아주 큰·이상한 시각: 9999년은 그대로 읽고, 없는 날짜는 null(Date 범위 밖 값으로 깨지지 않음)
+  assert.equal(C.limitMemoSince({ description: "Claude 사용량 한도 x까지 · 걸림 9999-12-31T23:59:59Z" }), "9999-12-31T23:59:59.000Z");
+  assert.equal(C.limitMemoSince({ description: "· 걸림 2026-13-45T99:99:99Z" }), null);
+  assert.equal(C.limitMemoSince(null), null);
   // pmClaudeWait: 닫힌 계획이 적은 주간 한도 메모도 메모 자신의 걸린 시각으로 일찍 풀림을 앎(옛 판단은 이틀 뒤까지 미룸)
   assert.equal(C.pmClaudeWait({ memo: iso(40), memoSince: iso(-30), mine: null, reading, nowMs: now }), null);
   assert.equal(C.pmClaudeWait({ memo: iso(3), memoSince: iso(-2), mine: null, reading, nowMs: now }), iso(3), "5시간 한도 메모는 그대로");
