@@ -2083,7 +2083,7 @@ export function parseClaudeReview(body) {
   if (!j || typeof j.commit_sha !== "string" || !/^[a-f0-9]{40}$/.test(j.commit_sha)) return null;
   if (!VERDICTS.has(j.verdict)) return null;
   const reviewer = j.reviewer === "codex" ? "codex" : "claude";
-  const limitUntil = reviewer === "codex" && typeof j.limit_until === "string" ? j.limit_until : null;
+  const limitUntil = typeof j.limit_until === "string" ? j.limit_until : null;   // 2.196.0: Claude 검수도 사용량 한도 시각을 남김
   return { sha: j.commit_sha, verdict: j.verdict, findings: Array.isArray(j.findings) ? j.findings : [], summary: String(j.summary ?? ""), reviewer, ...(limitUntil ? { limitUntil } : {}) };
 }
 
@@ -2371,12 +2371,13 @@ export function claudeReviewComment({ sha, verdict, summary, findings, runUrl, t
   const list = (findings ?? []).map((f, i) => `${i + 1}. \`${f.path}${f.line ? `:${f.line}` : ""}\` — ${f.body}`);
   const codex = reviewer === "codex";
   return [
-    claudeReviewMarker({ commit_sha: sha, verdict, summary, findings, ...(codex ? { reviewer: "codex" } : {}), ...(codex && limitUntil ? { limit_until: limitUntil } : {}) }),
+    claudeReviewMarker({ commit_sha: sha, verdict, summary, findings, ...(codex ? { reviewer: "codex" } : {}), ...(limitUntil ? { limit_until: limitUntil } : {}) }),
     codex ? `### Codex 검수 (Actions에서 직접 실행): ${head}` : `### Claude 대체 검수 (Opus, 독립 세션): ${head}`,
     codex ? `커밋 \`${sha.slice(0, 7)}\` · 오케스트레이터가 Codex를 직접 불러 검수했습니다.` : `커밋 \`${sha.slice(0, 7)}\` · Codex 리뷰를 사용할 수 없어 대신 수행했습니다.`,
     "",
     summary || "",
     codex && limitUntil ? `\nCodex 사용량 한도: ${kst(limitUntil)}에 풀립니다. 그때까지 이 저장소의 검수는 Claude(Opus)가 합니다.` : "",
+    !codex && limitUntil ? `\nClaude 사용량 한도: ${kst(limitUntil)}에 풀립니다. 그때 같은 커밋을 다시 검수합니다(멈추지 않음).` : "",
     list.length ? `\n**지적 사항**\n${list.join("\n")}` : "",
     "",
     ...(tools ? ["### 도구 사용 (자동 기록)", tools, ""] : []),
