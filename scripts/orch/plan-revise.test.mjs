@@ -189,6 +189,8 @@ test("2.203.0 [토큰] 고친 곳만 적은 결과를 지금 계획에 넣는다
   // 자리는 모두 지금 계획에서 찾는다: 적은 차례와 상관없고, 앞 고침이 넣은 글은 찾지 않는다
   const two = [{ step: 1, field: "task", find: "앞 1.", replace: "앞 1. 뒤." }, { step: 1, field: "task", find: " 뒤.", replace: " 끝." }];
   for (const edits of [two, [...two].reverse()]) assert.equal(applyChanges(old, { partial: true, edits }).plan.steps[0].task, "앞 1. 뒤. 고칠 곳. 끝.");
+  const items = { ...old, steps: old.steps.map((s) => ({ ...s, done_when: ["가 나", "다 라"] })) };
+  assert.deepEqual(applyChanges(items, { partial: true, edits: [{ step: 1, field: "done_when", find: "가 나", replace: "A" }, { step: 1, field: "done_when", find: "다 라", replace: "B" }] }).plan.steps[0].done_when, ["A", "B"], "항목이 다르면 겹친 것이 아님");
   // 지금 값을 그대로 옮긴 칸·이미 빈 칸은 바꾼 것이 아님
   assert.equal(applyChanges(old, { partial: true, max_retries: null, steps: [{ id: 2, model: null, needs: null, title: "새" }] }).plan.steps[1].title, "새");
   for (const same of [{}, { remove: [], edits: [], steps: [] }]) {
@@ -206,10 +208,10 @@ test("2.203.0 고친 곳이 하나라도 맞지 않으면 아무것도 넣지 �
     { edits: [good, { id: 2, field: "model", find: "opus", replace: "sonnet" }] }, { edits: [good, { field: "model", find: "opus", replace: "sonnet" }] }, { edits: [good, null] }, { edits: {} }, { edits: null },
     e({ step: 2, field: "title", find: "t2", replace: " " }), e({ step: 2, field: "paths", find: "src/2", replace: "" }), e({ step: 2, field: "paths", find: "src/2", replace: "/abs" }), e({ step: 1, field: "model", find: "opus", replace: "소넷" }),
     // 같은 자리를 두 번·겹쳐서·칸 통째와 함께 고침, 겹쳐 나오는 글, 글을 통째로 지움
-    { edits: [good, good] }, { edits: [good, { ...good, replace: "다른 글." }] }, { edits: [good, { ...good, find: "곳. 뒤", replace: "x" }] }, { edits: [good], steps: [{ id: 1, task: "새 일" }] }, { context: "새", edits: [{ step: null, field: "context", find: "맥락 둘.", replace: "x" }] },
+    { edits: [good, good] }, { edits: [good, { ...good, replace: "다른 글." }] }, { edits: [good, { ...good, find: "곳. 뒤", replace: "x" }] }, { edits: [good], steps: [{ id: 1, task: "새 앞. 고칠 곳. 뒤." }] }, { context: "새 맥락. 맥락 둘.", edits: [{ step: null, field: "context", find: "맥락 둘.", replace: "x" }] },
     { edits: [{ step: null, field: "try", find: "눌러 보기", replace: "" }] },
     // 적은 것이 있는데 바뀌는 것이 없음, 스텝을 통째로 늘어놓음(빠진 스텝이 '빼라'는 뜻일 수 있음)
-    { edits: [{ ...good, replace: good.find }] }, { goal: "g" }, { steps: [{ id: 2, title: "t2" }] }, { steps: [old.steps[0], old.steps[1]] }, { steps: [{ ...old.steps[0], title: "새" }, old.steps[1]] }, { steps: old.steps },
+    { edits: [{ ...good, replace: good.find }] }, { edits: [good, { ...good, step: 2, replace: good.find }] }, { goal: "g" }, { steps: [{ id: 2, title: "t2" }] }, { steps: [old.steps[0], old.steps[1]] }, { steps: [{ ...old.steps[0], title: "새" }, old.steps[1]] }, { steps: old.steps },
     // 칸 통째로: 모르는 칸·비움·틀린 모양·못 읽는 모델·같은 칸 두 번·없는 스텝·틀린 needs
     s({ id: 2, titel: "x" }), s({ id: 2, title: "" }), s({ id: 2, paths: [] }), s({ id: 2, stop_if: null }), s({ id: 2, done_when: [] }), s({ id: 2, done_when: "글" }), s({ id: 2, model: "소넷" }), s({ id: 2, title: "x" }, { id: 2, title: "y" }),
     s({ id: 9, title: "x" }), s({ title: "x" }), s(null), s({ id: 2, needs: [9] }), { steps: {} },
