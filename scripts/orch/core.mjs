@@ -303,7 +303,7 @@ export function parallelWhyNot(plan, cap) {
   const missing = plan.steps.filter((s) => !s.paths?.length).map((s) => s.id);
   if (missing.length) return `스텝 ${missing.join("·")}에 \`paths\`가 없어 한 스텝씩 진행합니다(계획에 스텝마다 \`paths\`·\`needs\`를 적으면 동시에 진행)`;
   const docs = plan.steps.length > 2 ? docLinked(plan) : [];   // 스텝 2개면 뒤 스텝이 모아 고쳐도 한 줄이라 줄지 않음
-  return "모든 스텝이 경로가 겹치거나 앞 스텝을 기다려(\`needs\`) 한 스텝씩 진행합니다" + (docs.length ? `. 스텝 ${docs.map((p) => p.join("·")).join(", ")}은 문서만 겹칩니다(다음 계획부터 같은 문서는 마지막 스텝 하나가 모아 고치면 나머지는 함께 돕니다)` : "");
+  return "모든 스텝이 경로가 겹치거나 앞 스텝을 기다려(\`needs\`) 한 스텝씩 진행합니다" + (docs.length ? `. 스텝 ${docs.map((p) => p.join("·")).join(", ")}은 경로에서 문서만 겹칩니다(서로의 코드를 쓰지 않는 스텝이면, 같은 문서를 마지막 스텝 하나가 모아 고치게 써서 함께 돌릴 수 있음)` : "");
 }
 
 /** 2.225.0: 문서 경로인가(docs 폴더 또는 .md·.mdx 파일). */

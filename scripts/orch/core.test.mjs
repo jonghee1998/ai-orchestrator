@@ -1957,7 +1957,7 @@ const docStep = (id, paths, needs = []) => ({ id, title: `t${id}`, task: `do ${i
 test("2.225.0 docLinked·parallelWhyNot: 코드가 따로인데 문서만 겹치는 스텝 쌍을 시작 글에 적는다", () => {
   const p728 = [docStep(1, ["quant/a.py", "tests/a.py", "docs/D.md"]), docStep(2, ["quant/b.py", "docs/D.md"], [1]), docStep(3, ["quant/c.py", "README.md", "docs"], [2])];
   assert.deepEqual(C.docLinked({ steps: p728 }), [[1, 2], [1, 3], [2, 3]]);
-  assert.match(C.parallelWhyNot({ steps: p728 }, 2), /한 스텝씩 진행합니다\. 스텝 1·2, 1·3, 2·3은 문서만 겹칩니다/);
+  assert.match(C.parallelWhyNot({ steps: p728 }, 2), /한 스텝씩 진행합니다\. 스텝 1·2, 1·3, 2·3은 경로에서 문서만 겹칩니다\(서로의 코드를 쓰지 않는/);
   // 코드도 겹침, 문서만 고치는 스텝, 경로 없음, 모름(glob) — 쌍이 아님
   assert.deepEqual(C.docLinked({ steps: [docStep(1, ["a.py", "docs/D.md"]), docStep(2, ["a.py", "docs/D.md"], [1])] }), []);
   assert.deepEqual(C.docLinked({ steps: [docStep(1, ["a.py", "docs/D.md"]), docStep(2, ["docs/D.md"], [1])] }), []);
