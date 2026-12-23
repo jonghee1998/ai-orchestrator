@@ -30,7 +30,7 @@ import { parseCases, checkCases, summaryNote, isCodeFile, diffCodeLines, stickyS
  * 12-23 허브 엔진 PR은 되돌아올 때마다 고치고 CI와 검수를 다시 돌리는 데 10분쯤 썼다(#918 네 번 이상). 같은 지시로 먼저 보면 그 지적이 PR 밖에서 나온다.
  */
 export function selfReviewPrompt({ base = "origin/main", title = "", records = [], cases = "", line = "" } = {}) {
-  return pmReviewPrompt({ number: "(아직 안 올림)", title, body: [records?.length ? `변경 기록: ${records.join(", ")}` : "", cases, line].filter(Boolean).join("\n\n") })
+  return pmReviewPrompt({ number: "(아직 안 올림)", title, body: [records?.length ? `변경 기록: ${records.join(", ")}` : "", cases, line].filter(Boolean).join("\n\n") }, [], [], { shell: false })   // 2.210.0: 올리기 전 검수는 Actions의 명령 제한이 없는 곳에서 돈다
     .replace(CI_PASSED_LINE, "CI는 아직 돌지 않았다(올리기 전). 전체 테스트는 PM이 따로 돌리니 다시 돌리지 않는다.")
     .replaceAll("origin/main", base);
 }
