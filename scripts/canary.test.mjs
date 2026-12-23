@@ -1612,3 +1612,22 @@ test("주간 잠금 대기 제외: tick 저장", async () => {
   assert.ok(!("trial" in s));
   assert.equal(failIssues(m.hr).length, 1);
 });
+
+test("2.203.0 [없음·실패·되풀이] 엔진이 통과하면 앞선 중단 알림만 닫음: 다른 Issue·PR은 그대로, 읽기·닫기가 실패해도 통과 처리는 그대로", async () => {
+  const fs = await import("node:fs");
+  const { closeStops, STOP_TITLE } = await import("./canary.mjs");
+  const calls = [];
+  const list = [{ number: 656, title: `${STOP_TITLE}2861b8d` }, { number: 657, title: `${STOP_TITLE}aaaaaaa` }, { number: 473, title: "엔진 카나리 기록" }, { number: 9, title: `${STOP_TITLE}x`, pull_request: {} }, { number: 10, title: null }];
+  const hub = { all: async (p) => { calls.push(["all", p]); return list; }, post: async (p, b) => { calls.push(["post", p, b.body]); if (p.startsWith("/issues/657/")) throw Object.assign(new Error("x"), { status: 502 }); }, patch: async (p, b) => { calls.push(["patch", p, b]); } };
+  assert.deepEqual(await closeStops(hub, { owner: "o", sha7: "bbbbbbb" }), [656]);
+  assert.match(calls[0][1], /state=open&creator=o$/, "주인(엔진 토큰)이 연 것만 — 남이 같은 제목으로 연 글은 안 건드림");
+  assert.deepEqual(calls.filter((c) => c[0] === "patch"), [["patch", "/issues/656", { state: "closed", state_reason: "completed" }]]);
+  assert.match(calls.find((c) => c[0] === "post")[2], /bbbbbbb/);
+  const logs = [];
+  assert.deepEqual(await closeStops({ all: async () => { throw Object.assign(new Error("x"), { status: 500 }); } }, { owner: "o", sha7: "b", log: (m) => logs.push(m) }), []);
+  assert.match(logs[0], /읽기 실패: 500/);
+  // 여는 쪽과 닫는 쪽이 같은 제목, 통과 두 길(시험 통과·미리 시험 재사용) 모두에서 부름
+  const src = fs.readFileSync(new URL("./canary.mjs", import.meta.url), "utf8");
+  assert.match(src, /title: `\$\{STOP_TITLE\}/);
+  assert.equal(src.match(/await closeStops\(hub/g).length, 2);
+});

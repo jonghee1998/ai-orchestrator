@@ -3,9 +3,10 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { execFileSync } from "node:child_process";
+import { fileURLToPath } from "node:url";
+import { execFileSync, spawnSync } from "node:child_process";
 import { cmpVersion, topPatchVersion } from "./changes.mjs";
-import { shownLines, testsReferencing, isTestFile, isNodeTest, preflightLine, hasPreflightLine, runPreflight, LINE_PREFIX, orchWorkFiles } from "./pm-preflight.mjs";
+import { shownLines, testsReferencing, isTestFile, isNodeTest, preflightLine, hasPreflightLine, runPreflight, LINE_PREFIX, orchWorkFiles, TS_BUILD_DIR, strayVersions, selfReviewPrompt } from "./pm-preflight.mjs";
 
 test("2.106.0 pm-preflight 버전 비교·패치노트 맨 위 버전", () => {
   assert.ok(cmpVersion("2.106.0", "2.104.11") > 0);
@@ -266,6 +267,56 @@ test("2.183.1 [버그] pm-preflight: 패치노트 새 줄에 공백 없이 '·'�
   }
 });
 
+// 재발 방지: 12-20~22 허브 main 검사 13번 실패 — 패치노트·문서 테스트(.test.ts)를 '빌드가 필요해 안 돌림'으로 넘겨 합친 뒤에야 드러남.
+test("2.203.0 [실패·없음·경로] pm-preflight: 관련 .test.ts도 빌드해 돌림 — 깨지면 ❌, 빌드가 안 되면 ❌, tsc나 설정이 없는 저장소는 예전처럼 이름만", () => {
+  const { dir, git, w } = repo();
+  try {
+    const go = () => { git("add", "-A"); git("commit", "-qm", "c"); return runPreflight({ cwd: dir, base: "base", fetch: false }); };
+    fs.writeFileSync(path.join(dir, ".gitignore"), "node_modules\n.orch/\n");
+    w("tsconfig.test.json", JSON.stringify({ compilerOptions: { module: "CommonJS", target: "ES2022", moduleResolution: "Node", rootDir: ".", types: ["node"], esModuleInterop: true, skipLibCheck: true }, include: ["src/lib/*.ts"] }));
+    w("src/lib/sum.ts", "export const sum = (a: number, b: number) => a - b;\n");
+    w("src/lib/sum.test.ts", 'import test from "node:test";\nimport assert from "node:assert/strict";\nimport { sum } from "./sum";\ntest("sum", () => assert.equal(sum(1, 2), 3));\n');
+    w("tests/other.test.ts", "// src/lib/sum.ts\n");
+    let r = go();
+    assert.match(r.line, /관련 테스트 2개 찾음\(안 돌림\)/, "tsc가 없으면 이름만");
+    fs.symlinkSync(fileURLToPath(new URL("../../node_modules", import.meta.url)), path.join(dir, "node_modules"));
+    w("a.md", "1"); r = go();
+    assert.match(r.line, /❌ 관련 테스트 실패/);
+    assert.ok(r.details.some((d) => /sum\.test\.js/.test(d)), r.details.join("\n"));
+    assert.ok(r.details.some((d) => /못 돌린 관련 테스트\(CI가 돌림\): tests\/other\.test\.ts$/.test(d)), "설정에 안 든 테스트는 이름만");
+    assert.ok(!fs.existsSync(path.join(dir, TS_BUILD_DIR)), "임시 폴더를 남기지 않음");
+    w("src/lib/sum.ts", "export const sum = (a: number, b: number) => a + b;\n"); r = go();
+    assert.match(r.line, /관련 테스트 1개 파일 통과\(1개\)/);
+    w("src/lib/sum.ts", "export const sum = (a: number, b: number): string => a + b;\n"); r = go();
+    assert.match(r.line, /❌ 테스트 빌드/);
+    assert.ok(r.details.some((d) => /sum\.ts.*TS2322/.test(d)), r.details.join("\n"));
+  } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+});
+
+test("2.203.0 [경로·빈 값] 올리기 전 검수 지시: 합치기 전 검수와 같은 규칙이고, 비교 기준과 'CI는 아직'만 다름 — 실제 명령이 파일로 씀", async () => {
+  const { pmReviewPrompt, CI_PASSED_LINE, PM_REVIEW_SWEEP, PM_REVIEW_PROBES } = await import("./pm-merge.mjs");
+  const p = selfReviewPrompt({ base: "struct/a", title: "제목", records: ["docs/changes/2.1.0.json"], line: "pm-preflight: ✅" });
+  for (const r of [PM_REVIEW_PROBES, PM_REVIEW_SWEEP.replaceAll("origin/main", "struct/a"), "제목", "docs/changes/2.1.0.json", "git diff struct/a...HEAD"]) assert.ok(p.includes(r), r.slice(0, 40));
+  assert.ok(!p.includes("origin/main") && !p.includes(CI_PASSED_LINE)); assert.match(p, /CI는 아직 돌지 않았다/);
+  assert.equal(selfReviewPrompt().length > pmReviewPrompt({ number: 1, title: "", body: "" }).length - 100, true, "빈 값이어도 규칙은 그대로");
+  for (const v of [null, undefined, []]) assert.doesNotMatch(selfReviewPrompt({ records: v }), /변경 기록|undefined|null,/);
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "pf-rp-")), out = path.join(dir, "rp.md"), g = (...a) => execFileSync("git", a, { cwd: dir, stdio: "pipe", encoding: "utf8" });
+  try {
+    g("init", "-q", "-b", "main"); g("config", "user.email", "t@t"); g("config", "user.name", "t"); fs.writeFileSync(path.join(dir, "a.md"), "1\n"); g("add", "a.md"); g("commit", "-qm", "init"); g("branch", "base");
+    fs.writeFileSync(path.join(dir, "a.md"), "2\n"); g("commit", "-qam", "바꿈");
+    const r = spawnSync(process.execPath, [fileURLToPath(new URL("./pm-preflight.mjs", import.meta.url)), "--review-prompt", out, "base", "--no-fetch", "--no-run"], { cwd: dir, encoding: "utf8" });
+    assert.match(fs.readFileSync(out, "utf8"), /바꿈[\s\S]*git diff base\.\.\.HEAD/, r.stdout + r.stderr); assert.match(r.stdout, /기준 base/, "파일 이름을 기준으로 잘못 읽지 않음");
+  } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+});
+test("2.203.0 [겹침] strayVersions: 번호를 다시 받으며 안 고친 옛 새 번호를 잡고, 옛 번호·이번 번호·이미 있는 번호는 통과(#914 매뉴얼 2.195.0)", () => {
+  const known = ["2.193.0", "2.194.0", "2.196.0"], own = ["2.196.0"];
+  assert.deepEqual(strayVersions(["변경 기록(엔진 2.195.0)", "엔진 2.196.0부터", "엔진 2.90.2 때", "상황판 v2.201.1"], known, own), ["2.195.0", "2.201.1"]);
+  assert.deepEqual(strayVersions(["엔진 2.194.0", "node 22.19.0", "엔진 2.196.0.1", "2.300.0"], known, own), []);
+  for (const v of [null, undefined, []]) assert.deepEqual(strayVersions(v, known, own), []);
+  assert.deepEqual(strayVersions(["엔진 2.1.0"], [], []), ["2.1.0"]);
+  const later = ["2.194.0", "2.198.0", "2.201.5", "2.201.6"];
+  assert.deepEqual(strayVersions(["엔진 2.200.9", "엔진 2.201.5", "엔진 2.195.5", "엔진 3.0.0"], later, ["2.201.6"]), ["2.200.9"], "다른 PR이 더 큰 번호를 쓴 뒤에도 잡고, 계획만 말하는 3.0은 통과");
+});
 test("2.199.0 [경계·순서] pm-preflight 실제 저장소: 같은 규칙의 문서를 하나만 고치면 ❌, 나머지를 면제 커밋으로 고치거나 이유를 적으면 ✅", () => {
   const { dir, git, w } = repo();
   const rules = [{ id: "engine", when: ["scripts/orch/**"], must: ["docs/ORCH_MANUAL.md", "docs/HAND.md"], why: "w" }];

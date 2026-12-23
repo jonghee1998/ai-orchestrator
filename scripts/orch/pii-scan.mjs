@@ -5,9 +5,21 @@
 // 이 파일은 scripts/orch/ 에 있어 구현 AI가 바꿀 수 없다.
 import { execFileSync } from "node:child_process";
 
+/**
+ * 2.203.0: 16자리 숫자가 카드번호일 수 있나 — 0·1로 시작하지 않고(0은 채움 글자, 1은 밀리초·마이크로초 시각) 끝자리 검산(룬)이 맞음.
+ * 전에는 아무 16자리나 막아, ai-teaching #322가 앞에 0을 채운 시험 값 '0…090' 두 줄로 막히고 고치기 한 바퀴를 더 돌았다.
+ */
+export function looksLikeCard(digits) {
+  const d = String(digits ?? "");
+  if (!/^[2-9]\d{15}$/.test(d)) return false;
+  let sum = 0;
+  for (let i = 0; i < 16; i++) { let n = Number(d[i]); if (i % 2 === 0) { n *= 2; if (n > 9) n -= 9; } sum += n; }
+  return sum % 10 === 0;
+}
+
 export const RULES = [
   { name: "카드번호", re: /(?<![0-9A-Fa-f-])\d{4}-\d{4}-\d{4}-\d{4}(?![0-9A-Fa-f-])/ },
-  { name: "카드번호(붙여쓰기)", re: /(?<![0-9A-Za-z])\d{16}(?![0-9A-Za-z])/ },
+  { name: "카드번호(붙여쓰기)", re: /(?<![0-9A-Za-z])\d{16}(?![0-9A-Za-z])/, test: looksLikeCard },
   { name: "휴대폰 번호", re: /(?<!\d)01[016789]-?\d{3,4}-?\d{4}(?!\d)/ },
   { name: "주민등록번호", re: /(?<!\d)\d{6}-[1-4]\d{6}(?!\d)/ },
   { name: "금액(원)", re: /(?<![0-9,])(?:[1-9]\d{4,}|[1-9]\d{0,2}(?:,\d{3}){1,})(?=\s?원)/, min: 10000 },
@@ -38,7 +50,7 @@ export function scan(lines) {
     if (/pii-allow/.test(l.text)) continue;
     for (const r of RULES) {
       const g = new RegExp(r.re.source, "g");
-      const ok = [...l.text.matchAll(g)].some((m) => !r.min || Number(m[0].replace(/,/g, "")) >= r.min); // 1만원 미만은 예시·설명으로 봄
+      const ok = [...l.text.matchAll(g)].some((m) => (!r.test || r.test(m[0])) && (!r.min || Number(m[0].replace(/,/g, "")) >= r.min)); // 1만원 미만은 예시·설명으로 봄
       if (ok) hits.push({ ...l, rule: r.name });
     }
   }

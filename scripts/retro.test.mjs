@@ -2,7 +2,7 @@ import "./orch/test-env.mjs";   // 2.186.0: node --test로 이 파일만 돌려�
 import assert from "node:assert/strict";
 import test from "node:test";
 import fs from "node:fs";
-import { CODEX_GRACE_MS, MIN_RUNS, TOP_N, classify, ideasToFile, limitFromUsage, parseClaude, parseClaudeFromBody, parseCodex, parseCodexFromBody, plan, readState, reportBody, summarizeRepo, totals, weekOf } from "./retro.mjs";
+import { FALLBACK_WHY, fallbackWhy, opsWarnings, summarizeActions, CODEX_GRACE_MS, MIN_RUNS, TOP_N, classify, ideasToFile, limitFromUsage, parseClaude, parseClaudeFromBody, parseCodex, parseCodexFromBody, plan, readState, reportBody, summarizeRepo, totals, weekOf } from "./retro.mjs";
 import { LOG_MARK } from "./orch/core.mjs";
 
 test("weekOf: Sunday 01:00 KST window (7 days before it)", () => {
@@ -122,7 +122,7 @@ test("plan: first run does both; Claude limit → wait; Codex later → re-synth
   const p = plan({ state: null, env: ENV, usage: lim, nowMs: NOW, weekUntil: UNTIL });
   assert.equal(p.claude, false);
   assert.equal(p.codex, true);
-  assert.equal(p.wake, "2026-12-05T20:00:00.000Z");
+  assert.match(p.why, /Claude 한도\(~2026-12-05T20:00:00/);
   const half = { week: "2026-12-06", claude: "done", codex: "pending" };
   const r = plan({ state: half, env: ENV, usage: null, nowMs: NOW + 3600_000, weekUntil: UNTIL });
   assert.equal(r.codex && r.claude && r.resynth, true);
@@ -288,7 +288,7 @@ test("patrol: patrolSection omitted for old data, shows error/partial/short days
     { repo: "o/d", partial: true, scheduled: 1000, dispatched: 10, success: 900, failed: 0, cancelled: 0, days, shortDays: [dayStart(5).toISOString()], failLinks: [] },
   ]);
   assert.match(sec, /^### 순찰 실행 \(하루 72번 예정\)\n/);
-  assert.match(sec, /하루 = 일요일 01:00 KST 부터 24시간씩\(날짜는 구간이 시작하는 KST 날짜, 01:00 시작\)\. 부족한 날 = 정기\+지킴이 합쳐 완료·성공한 실행이 36번 미만인 날\./);
+  assert.match(sec, /하루 = 일요일 01:00 KST 부터 24시간씩\(날짜는 구간이 시작하는 KST 날짜, 01:00 시작\)\. 부족한 날 = 정기\+지킴이 합쳐 완료·성공한 실행이 36번 미만인 날\(일시정지였던 시간은 빼고 셈\)\./);
   assert.match(sec, /\| 저장소 \| 정기 \| 지킴이 \| 성공 \/ 실패 \/ 취소 \| 부족한 날 \|/);
   assert.match(sec, /\| o\/a \| 70 \| 60 \| 120 \/ 2 \/ 1 \| 11\/30, 12\/2 \|/);   // KST M/D
   assert.match(sec, /\| o\/b \| 72 \| 72 \| 144 \/ 0 \/ 0 \| 없음 \|/);
@@ -445,7 +445,7 @@ test("a Quant-like week (patrol 1~3/day, plans stopping) shows warnings, metrics
   assert.equal(t.actionsFailed, 4);
   assert.equal(t.warnings.length, 2);
   assert.match(t.warnings[0], /o\/quant: 순찰이 절반도 못 돈 날 7일 \(14\/504회\)/);
-  assert.match(t.warnings[1], /o\/quant: 실행 실패 4건 \(claude-review 4\)/);
+  assert.match(t.warnings[1], /o\/quant: 실행 실패 4건 \(claude-review 4 · 마지막 2일에는 없음\)/);
   assert.equal(totals([quiet]).warnings.length, 0, "a healthy repo raises nothing");
   assert.equal(totals([quiet]).dataEnough, false);
   const data = { week: "2026-12-06", ...W, metrics: { total: t, repos: [quant, quiet], checkProjects: "" } };
@@ -725,4 +725,81 @@ test("2.62.0 PM 지침·제안: 어김은 운영 경고·지표 표·단락에, 
   const rules = parseRules(fs.readFileSync(new URL("../docs/pm/rules.md", import.meta.url), "utf8"));
   assert.ok(rules.length >= 13 && rules.every((r) => /^(자동:[\w가-힣-]+|수동)$/.test(r.check)), "모든 지침에 확인 방법");
   assert.ok(parseReview(fs.readFileSync(new URL("../docs/pm/weekly-review.md", import.meta.url), "utf8")).length >= 1);
+});
+
+// 2.203.0: Codex 주간 한도(6일)를 기다리는 실행이 줄(orch-retro)을 잡고 잠들어, 12-19~23에 3시간 점검 29번이 취소되고 회고 확정이 30시간 늦었다.
+test("2.203.0 [순서·되풀이] 해제 시각까지 잠드는 실행이 없음: Codex 한도가 며칠 남아도 유예가 끝난 다음 점검이 Claude만으로 확정", () => {
+  const usage = { codex: { quota: { allowed: false, weekly: { pct: 100, resetsAt: "2026-12-25T01:11:57.000Z" } } } };
+  const until = "2026-12-19T16:00:00.000Z";
+  const state = { week: "2026-12-20", claude: "done", codex: "pending" };
+  const at = (iso) => plan({ state, env: ENV, usage, nowMs: Date.parse(iso), weekUntil: until });
+  const before = at("2026-12-21T15:59:00Z");
+  assert.deepEqual([before.codex, before.claude, before.done], [false, false, false]);
+  assert.ok(!("wake" in before), "예약 시각을 만들지 않음 — 3시간 점검이 이어 받음");
+  const after = at("2026-12-21T16:01:00Z");
+  assert.deepEqual([after.codex, after.claude, after.resynth], [false, true, false]);
+  const wf = fs.readFileSync(new URL("../.github/workflows/retro.yml", import.meta.url), "utf8");
+  assert.ok(!/\bsleep\b|inputs\.after|retro\.yml\/dispatches/.test(wf.replace(/^\s*#.*$/gm, "")), "자기 자신을 다시 부르거나 잠들어 줄을 잡는 단계가 없음");
+  assert.match(wf, /cron: "41 \*\/3 \* \* \*"/);
+});
+
+test("2.203.0 [없음·실패·경계] 끝난 지난 회고만 닫음: 가장 새 회고·덜 끝난 회고·닫힌 것·PR은 그대로, 하나가 실패해도 나머지는 닫음", async () => {
+  const { closeOldRetros } = await import("./retro.mjs");
+  const { writeMarker } = await import("./orch/markers.mjs");
+  const iss = (number, week, st = {}, extra = {}) => ({ number, state: "open", body: `x\n${writeMarker("retro", { week, claude: "done", codex: "done", final: true, ...st })}`, ...extra });
+  const list = [iss(758, "2026-12-20"), iss(612, "2026-12-13"), iss(453, "2026-12-06"), iss(435, "2026-11-29", {}, { state: "closed" }),
+    iss(5, "2026-12-13", { final: undefined }), iss(6, "2026-12-13", { ideasPending: ["a"] }), iss(7, "2026-12-13", { notifyPending: true }), iss(8, "2026-12-13", {}, { pull_request: {} }), { number: 9, state: "open", body: null }];
+  const calls = [];
+  const gh = { patch: async (p, b) => { calls.push([p, b]); if (p === "/issues/612") throw Object.assign(new Error("x"), { status: 502 }); } };
+  assert.deepEqual(await closeOldRetros(gh, list, "2026-12-20"), [453]);
+  assert.deepEqual(calls.map((c) => c[0]), ["/issues/612", "/issues/453"]);
+  assert.deepEqual(calls[1][1], { state: "closed", state_reason: "completed" });
+  assert.deepEqual(await closeOldRetros(gh, [iss(758, "2026-12-20")], "2026-12-27"), [], "하나뿐이면 새 회고가 나올 때까지 열어 둠");
+  for (const v of [null, undefined, []]) assert.deepEqual(await closeOldRetros(gh, v, "2026-12-20"), []);
+});
+
+test("2.203.0 [빈 값·순서] 일시정지였던 시간은 순찰 기대치에서 뺌: 12-16·12-17 이틀 멈춘 주는 경고 0, 같은 날 기록이 없으면 예전처럼 경고", async () => {
+  const { summarizeActions, summarizePatrol, opsWarnings } = await import("./retro.mjs");
+  const { pauseSpans } = await import("./orch/pause-log.mjs");
+  const S = "2026-12-12T16:00:00Z", U = "2026-12-19T16:00:00Z", from = Date.parse(S);
+  const runs = [78, 77, 74, 2, 4, 54, 81].flatMap((n, d) => Array.from({ length: n }, (_, i) => ({ id: `${d}-${i}`, path: ".github/workflows/orchestrator.yml", event: "schedule", status: "completed", conclusion: "success", created_at: new Date(from + d * 86400_000 + i * 60_000).toISOString() })));
+  const keeper = [["2026-12-15T10:00:00Z", "success", "2026-12-15T15:50:00Z"], ["2026-12-15T17:00:00Z", "skipped"], ["2026-12-16T22:00:00Z", "skipped"], ["2026-12-17T15:55:00Z", "success", "2026-12-17T21:00:00Z"]]
+    .map(([created_at, conclusion, updated_at]) => ({ created_at, conclusion, updated_at: updated_at ?? created_at }));
+  const spans = pauseSpans(keeper);
+  const a = summarizeActions(runs, S, U, spans);
+  assert.equal(a.patrol.lowDays, 0);
+  assert.equal(a.patrol.expected, 360);
+  assert.deepEqual(opsWarnings([{ repo: "o/a", actions: a }]), []);
+  assert.deepEqual(summarizePatrol("o/a", runs, S, U, spans).shortDays, []);
+  const plain = summarizeActions(runs, S, U);
+  assert.deepEqual([plain.patrol.lowDays, plain.patrol.expected, "pausedH" in plain.patrol], [2, 504, false], "일시정지 기록이 없으면 고장으로 봄");
+  assert.match(opsWarnings([{ repo: "o/a", actions: plain }])[0], /절반도 못 돈 날 2일 \(370\/504회\)/);
+});
+
+// #626·#625: 대체 검수 100건과 실행 실패 261건이 한 숫자라, 장애인지 정상인지·이미 고친 것인지 회고가 매주 못 가렸다.
+test("2.203.0 [경로·없음] 대체 검수를 이유별로 셈: 엔진이 쓰는 문구 여섯 가지가 모두 제 이유로, 모르는 문구는 '이유 모름'", () => {
+  const src = fs.readFileSync(new URL("./orch/main.mjs", import.meta.url), "utf8");
+  const real = [["Codex가 구현한 스텝이라 독립 검수를 위해", "independent"], ["Codex 직접 검수가 판정을 내지 못해", "error"], ["Codex 로그인이 없어(", "login"],
+    ["Codex 사용량 한도(", "limit"], ["Codex 로그인 열쇠(Secret CODEX_AUTH_KEY)가 없어", "login"], ["Codex가 OFF라", "off"]];
+  for (const [why, kind] of real) {
+    assert.ok(src.includes(why), `main.mjs에 있는 문구: ${why}`);
+    assert.equal(fallbackWhy(`<!-- orch:log -->\n🔁 ${why} Claude(Opus) 대체 검수를 요청했습니다 (PR #3).`), kind);
+  }
+  // [순서] 처음 한도에 걸린 그 검수도 '한도'로 적음: 한도 시각을 알면 '판정을 내지 못해'보다 먼저
+  assert.match(fs.readFileSync(new URL("./orch/main.mjs", import.meta.url), "utf8"), /codexFallbackFor === pr\.head\.sha && !cu\.until \? "Codex 직접 검수가 판정을 내지 못해"/);
+  for (const v of ["🔁 새 문구 Claude(Opus) 대체 검수를 요청했습니다", "", null, undefined]) assert.equal(fallbackWhy(v), "other");
+  for (const k of [...real.map((x) => x[1]), "other"]) assert.ok(FALLBACK_WHY[k]);
+});
+
+test("2.203.0 [경계·빈 값] 실행 실패: 기간 끝 2일 안의 것을 따로 세고, 시작도 못 한 실패를 나누고, 요즘 없으면 '없음'으로 말함", () => {
+  const S = "2026-12-13T00:00:00Z", U = "2026-12-20T00:00:00Z";
+  const run = (id, created_at, conclusion = "failure") => ({ id, name: "pm-merge", created_at, conclusion, event: "push" });
+  const a = summarizeActions([run(1, "2026-12-13T01:00:00Z", "startup_failure"), run(2, "2026-12-17T23:59:59Z"), run(3, "2026-12-18T00:00:00Z")], S, U);
+  assert.deepEqual([a.failedBy, a.failedRecent], [{ startup_failure: 1, failure: 2 }, 1], "딱 2일 전 시각은 최근, 1초 전은 아님");
+  const empty = summarizeActions([], S, U);
+  assert.deepEqual([empty.failedBy, empty.failedRecent], [{}, 0]);
+  const many = (day) => summarizeActions(Array.from({ length: 9 }, (_, i) => run(i, `2026-12-${day}T0${i}:00:00Z`)), S, U);
+  const warn = (x) => opsWarnings([{ repo: "o/r", events: {}, actions: x }]).find((w) => w.includes("실행 실패"));
+  assert.match(warn(many("14")), /실행 실패 9건 \(pm-merge 9 · 마지막 2일에는 없음\)/);
+  assert.match(warn(many("19")), /마지막 2일 9건\)/);
 });

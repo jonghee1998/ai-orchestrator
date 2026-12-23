@@ -359,10 +359,10 @@ export function tokenCost(r) {
   return Math.round(((r.input * p.in + r.output * p.out + r.cacheRead * p.cr + (r.cacheWrite - w1h) * p.cw + w1h * p.cw1h) / 1e6) * 100) / 100;
 }
 
-/** 한 저장소의 기간 안 토큰 기록. 아티팩트 목록은 새것부터라 기간보다 오래된 것이 나오면 멈춘다(최대 10쪽). */
+/** 한 저장소의 기간 안 토큰 기록. 아티팩트 목록은 새것부터라 기간보다 오래된 것이 나오면 멈춘다(최대 30쪽 — 놓친 날을 3일까지 채우므로). 다 못 읽으면 실패로 알려 모자란 합을 평소 값으로 쌓지 않는다. */
 export async function collectTokens(gh, repo, sinceMs, untilMs) {
   const out = [];
-  for (let page = 1; page <= 10; page++) {
+  for (let page = 1; page <= 30; page++) {
     const data = await gh.get(`/repos/${repo}/actions/artifacts?per_page=100&page=${page}`, { allow404: true });
     const items = data?.artifacts ?? [];
     let older = false;
@@ -373,9 +373,9 @@ export async function collectTokens(gh, repo, sinceMs, untilMs) {
       const r = parseTokenArtifact(a.name);
       if (r) out.push({ ...r, repo, run: a.workflow_run?.id ?? null, at: a.created_at, cost: tokenCost(r) });
     }
-    if (older || items.length < 100) break;
+    if (older || items.length < 100) return out;
   }
-  return out;
+  throw new Error("토큰 기록이 3000개를 넘어 기간 앞쪽을 못 읽음");
 }
 
 /** 저장소 × 역할 × 모델 묶음 → { n, cost, input, output, cacheRead, cacheWrite }, 큰 실행 경고. */
@@ -523,23 +523,49 @@ export { kstDay };   // 2.159.0: iso-time.mjs 것을 예전 이름 그대로 내
 export const speedTitleDay = (untilUtc) => kstDay(Date.parse(`${String(untilUtc).slice(0, 16)}:00Z`));
 
 /** 하루 한 번만: 건강검진은 매일 cron 말고도 keeper가 3시간마다 부른다. KST 08시 전이거나 오늘(KST) 기록이 이미 있으면 건너뜀. */
-export function shouldPublish(comments, nowMs) {
-  if (kstHour(nowMs) < KST_DAY_START_HOUR) return false;
-  const today = kstDay(nowMs);
-  return !comments.some((c) => (c.body ?? "").startsWith(SPEED_MARK) && kstDay(t(c.created_at)) === today);
+export function shouldPublish(comments, nowMs, day = kstDay(nowMs)) {
+  if (day === kstDay(nowMs) && kstHour(nowMs) < KST_DAY_START_HOUR) return false;
+  return !(comments ?? []).some((c) => recordDay(c) === day);
+}
+/** 속도 기록 댓글이 맡은 날(제목의 날짜, 없으면 올린 날). 속도 기록이 아니면 null. */
+function recordDay(c) {
+  if (!(c?.body ?? "").startsWith(SPEED_MARK)) return null;
+  return /단계별 시간 (\d{4}-\d{2}-\d{2})/.exec(c.body)?.[1] ?? kstDay(t(c.created_at));
 }
 
-export async function publishDaily(gh, hubRepo, body, log = console.log, nowMs = Date.now()) {
+/** 놓친 날은 이만큼까지만 거슬러 쓴다. */
+export const SPEED_CATCH_UP = 3;
+/**
+ * 2.203.0: 이제 쓸 기록들의 창 [{ day, since, until }](오래된 것부터). 하루 = 한국 시간 08시부터 다음 날 08시까지로 고정한다.
+ * 전에는 '도는 때부터 24시간 앞'이라, 08:02에 돌고 다음 날 11:26에 돌면 3시간 24분이 빠지고 그 반대면 두 번 세졌다(12-19~21 기록).
+ * 마지막 기록 뒤로 빠진 날이 있으면 그 날 것도 따로 쓴다(최대 SPEED_CATCH_UP). 기록이 하나도 없으면 오늘 것만.
+ */
+export function dueWindows(comments, nowMs) {
+  const DAY = 86400_000;
+  const end = (day) => Date.parse(`${day}T${String(KST_DAY_START_HOUR).padStart(2, "0")}:00:00+09:00`);
+  let last = end(kstDay(nowMs));
+  if (last > nowMs) last -= DAY;
+  const done = (comments ?? []).map(recordDay).filter(Boolean).sort().at(-1) ?? null;
+  const out = [];
+  for (let i = 0; i < SPEED_CATCH_UP; i++) {
+    const until = last - i * DAY, day = kstDay(until);
+    if (done ? day <= done : i > 0) break;
+    out.unshift({ day, since: until - DAY, until });
+  }
+  return out;
+}
+
+export async function publishDaily(gh, hubRepo, body, log = console.log, nowMs = Date.now(), day = kstDay(nowMs)) {
   const list = (await gh.all(`/repos/${hubRepo}/issues?labels=${encodeURIComponent(SPEED_LABEL)}&state=all`)).filter((i) => !i.pull_request);
   let issue = list.find((i) => i.state === "open") ?? null;
   const prev = issue ? (await gh.all(`/repos/${hubRepo}/issues/${issue.number}/comments`)).slice(-10) : [];
-  if (!shouldPublish(prev, nowMs)) {
-    log(`speed: 오늘(${kstDay(nowMs)}) 기록이 이미 있거나 08시 전이라 건너뜀`);
+  if (!shouldPublish(prev, nowMs, day)) {
+    log(`speed: ${day} 기록이 이미 있거나 08시 전이라 건너뜀`);
     return null;
   }
   if (!issue) {
     try { await gh.post(`/repos/${hubRepo}/labels`, { name: SPEED_LABEL, color: "c5def5", description: "단계별 속도 기록 (자동, 매일)" }); } catch (e) { if (e.status !== 422) throw e; }
-    issue = await gh.post(`/repos/${hubRepo}/issues`, { title: "[speed] 단계별 속도 기록", body: "건강검진이 매일 한 번, 지난 24시간에 끝난 계획의 단계별 시간을 댓글로 쌓아요. 방법·기준치: docs/pm/speed.md", labels: [SPEED_LABEL] });
+    issue = await gh.post(`/repos/${hubRepo}/issues`, { title: "[speed] 단계별 속도 기록", body: "건강검진이 매일 한 번, 하루(한국 시간 08시부터 08시까지)에 끝난 계획의 단계별 시간을 댓글로 쌓아요. 방법·기준치: docs/pm/speed.md", labels: [SPEED_LABEL] });
   }
   await gh.post(`/repos/${hubRepo}/issues/${issue.number}/comments`, { body });
   log(`speed: #${issue.number}에 기록`);
@@ -552,8 +578,15 @@ async function main() {
   const gh = client(env.GITHUB_TOKEN, hubRepo);
   const reg = JSON.parse(fs.readFileSync("docs/projects.json", "utf8"));
   const repos = [...new Set([...(reg.projects ?? []).map((p) => p.repo), reg.engine?.canaryRepo].filter(Boolean))];
-  const until = Date.now();
-  const since = until - Number(env.SPEED_HOURS ?? 24) * 3600_000;
+  const now = Date.now();
+  // 직접 볼 때(SPEED_DRY=1 또는 SPEED_HOURS)는 지금까지의 N시간, 매일 기록은 고정된 하루들. 쓸 날이 없으면 아무것도 읽지 않는다.
+  const manual = env.SPEED_DRY === "1" || env.SPEED_HOURS;
+  const windows = manual ? [{ day: kstDay(now), since: now - Number(env.SPEED_HOURS ?? 24) * 3600_000, until: now }] : dueWindows(await previousComments(gh, hubRepo), now);
+  if (!windows.length) console.log("speed: 새로 쓸 날이 없음");
+  for (const w of windows) await recordWindow({ env, gh, hubRepo, reg, repos, ...w });
+}
+
+async function recordWindow({ env, gh, hubRepo, reg, repos, day, since, until }) {
   const plans = [];
   for (const r of repos) {
     try { plans.push(...await collectRepo(gh, r, since, until)); }
@@ -574,7 +607,7 @@ async function main() {
   if (tokens) { try { warn = dayWarning(tokens.total, prevTokenTotals(await previousComments(gh, hubRepo))); } catch (e) { console.log(`::warning::speed: 앞 기록 읽기 실패 (${e.status ?? e.message})`); } }
   const body = dailyComment(summarize(real), real, range, canary, tokens, warn);
   console.log(body);
-  if (env.SPEED_DRY !== "1") await publishDaily(gh, hubRepo, body);
+  if (env.SPEED_DRY !== "1") await publishDaily(gh, hubRepo, body, console.log, Date.now(), day);
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) main().catch((e) => { console.error(e); process.exit(1); });

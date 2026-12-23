@@ -14,7 +14,7 @@
 
 | 워크플로 | 하는 일 | 필요한 권한 |
 |---|---|---|
-| `canary.yml` | 허브 전용. `scripts/canary.mjs`: 허브 기록 Issue(`orch:canary`)·라벨·댓글·`[canary] 중단` Issue 쓰기, `engine-canary`·`engine-stable` ref 만들기·옮기기, compare 읽기. 시험장 계획 처리: 계획 Issue 열기, `orch:go`·`orch:cancel` 라벨 붙이기·떼기, Issue 읽기, 호출 파일(`.github/workflows/orchestrator.yml`) 읽기. 시험장 권한 점검(2.23.2): 시작 전 Issues·Pull requests·Contents 쓰기 확인(틀린 본문 POST) | 허브: Contents 읽기·쓰기, Issues 읽기·쓰기 / 시험장: 계획 처리는 Issues 읽기·쓰기·Contents 읽기, 권한 점검까지 통과하려면 Issues·Pull requests·Contents 쓰기 |
+| `canary.yml` | 허브 전용. `scripts/canary.mjs`: 허브 기록 Issue(`orch:canary`)·라벨·댓글·`[canary] 중단` Issue 쓰기·닫기(2.203.0), `engine-canary`·`engine-stable` ref 만들기·옮기기, compare 읽기. 시험장 계획 처리: 계획 Issue 열기, `orch:go`·`orch:cancel` 라벨 붙이기·떼기, Issue 읽기, 호출 파일(`.github/workflows/orchestrator.yml`) 읽기. 시험장 권한 점검(2.23.2): 시작 전 Issues·Pull requests·Contents 쓰기 확인(틀린 본문 POST) | 허브: Contents 읽기·쓰기, Issues 읽기·쓰기 / 시험장: 계획 처리는 Issues 읽기·쓰기·Contents 읽기, 권한 점검까지 통과하려면 Issues·Pull requests·Contents 쓰기 |
 | `keeper.yml` | 허브 전용(2.26.0). `scripts/keeper.mjs`: 20분마다 등록부(`docs/projects.json`)의 저장소마다 `POST /repos/{저장소}/dispatches`(`orch-patrol`)로 순찰 깨우기. 허브 자기 워크플로(`canary`·`retro`·`keeper`) 실행·확인은 `GITHUB_TOKEN`으로 | 등록부의 모든 저장소: Contents 읽기·쓰기(`repository_dispatch`) |
 | `claude-review.yml` | 호출 파일 → `engine-claude-review.yml`에 넘김 | 엔진 본문과 같음 |
 | `claude-work.yml` | 호출 파일 → `engine-claude-work.yml`에 넘김 | 엔진 본문과 같음 |
@@ -35,7 +35,7 @@
 | `plan-revise.yml` | 호출 파일 → `engine-plan-revise.yml`에 넘김 | 엔진 본문과 같음 |
 | `pm-merge.yml` | 호출 파일 → `engine-pm-merge.yml`에 넘김 | 엔진 본문과 같음 |
 | `pm-unblock.yml` | 호출 파일 → `engine-pm-unblock.yml`에 넘김 | 엔진 본문과 같음 |
-| `retro.yml` | 허브 전용. `retro.mjs`: 소유자 이름으로 `[idea]` Issue 올리기(아이디어 검토가 바로 붙게). Codex 잠금. 회고 Issue·디스패치는 워크플로 토큰 | Contents 읽기·쓰기·Actions 읽기(잠금), Issues 읽기·쓰기 |
+| `retro.yml` | 허브 전용. `retro.mjs`: 소유자 이름으로 `[idea]` Issue 올리기(아이디어 검토가 바로 붙게). Codex 잠금. 회고 Issue 쓰기·지난 회고 닫기·`idea-review` 다시 걸기는 워크플로 토큰 | Contents 읽기·쓰기·Actions 읽기(잠금), Issues 읽기·쓰기 |
 | `usage.yml` | Codex 잠금만(스냅샷 Issue·PR 조회는 워크플로 토큰) | Contents 읽기·쓰기, Actions 읽기 |
 
 ## 2. 저장소별 권한표

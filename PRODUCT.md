@@ -52,7 +52,7 @@ web
 ## Evidence on Hand
 
 - 실제 데이터: GitHub 기록(Issue·PR·Actions)과 사용량 스냅샷. (추론: `src/components/orch/OrchPanels.tsx`)
-- 패치노트: `src/lib/patchnotes.ts`.
+- 패치노트: `docs/changes/<번호>.json`(2.196.0부터, 화면에 그대로 나옴), 그 전 것은 `src/lib/patchnotes.ts`.
 - 화면 스크린샷: CI 화면 테스트 결과. (추론: `scripts/screens/`)
 - 없음: 고객 후기, 사용자 수, 매출, 브랜드 이야기. 만들어 넣지 않습니다.
 
