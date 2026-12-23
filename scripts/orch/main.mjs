@@ -31,10 +31,10 @@ import { previousReviews, planHash, autoNext, capAfter, MAX_ROUNDS } from "./pla
 import { readTestSwitches, fakeLimitTranscript, swapModelArgs, swapModel, handoffOn } from "./test-switches.mjs";
 import { applyWeeklyLock } from "./weekly-lock.mjs";
 import { countAutoResumes, MAX_AUTO_RESUMES, tellHub } from "./pm-unblock.mjs";
-import { SCREEN_OK, SCREEN_REVIEW, screenAskMark, screenGateFiles, screenFilesIn, filesCut, FILES_CUT, screenApproved, screenAskText, photoStatus, screenAskStep, readShotIndex, screenFingerprint, screenApprovalSince, refreshPhotoLine, askPhotoMark, mustLook, samePhotosVerdict, samePhotosText, samePhotosMark } from "./screen-gate.mjs";
+import { SCREEN_OK, SCREEN_REVIEW, screenAskMark, screenGateFiles, screenFilesIn, filesCut, screenApproved, screenAskText, photoStatus, screenAskStep, readShotIndex, screenFingerprint, screenApprovalSince, refreshPhotoLine, askPhotoMark, mustLook, samePhotosVerdict, samePhotosText, samePhotosMark } from "./screen-gate.mjs";
 import { isMockup, mockupProblems, mockupOutside, MOCKUP_MARK, mockupPhotoReuse, addedScreensText, SCREENS_LIST_DIR } from "./mockup.mjs";
 import { routesOf as pageRoutesOf, routeCovered, skipped as routeSkipped } from "./screen-routes.mjs";   // 2.143.0 화면 시안
-import { OUTSIDE_LABEL, OUTSIDE_MARK, PM_LABEL as OUTSIDE_PM_LABEL, outsidePrs, listedNumbers, outsideLine, outsideBody, uiOf, noticeOld, noticeSettled } from "./outside-work.mjs";
+import { OUTSIDE_LABEL, OUTSIDE_MARK, PM_LABEL as OUTSIDE_PM_LABEL, outsidePrs, listedNumbers, outsideLine, outsideBody, noticeOld, noticeSettled } from "./outside-work.mjs";
 import { outputWriter } from "./gh-output.mjs";
 import { screenCiFailReason, verifyFailText } from "./log-kinds.mjs";   // 2.157.0 진행 기록 문구 한 장부
 import { noticeFrom, stepCoversFinal, reuseMarker, passedPrNumbers } from "./ci-reuse.mjs";   // 2.162.0 최종 PR 검사 재사용
@@ -2051,14 +2051,14 @@ async function screenOkFor(n, pr, st = null) {
 }
 
 /**
- * 2.189.0: 최종 PR의 화면 파일 지문(screenFingerprint, 화면 파일만). 2.223.0: 화면 파일을 다 볼 수 없으면(못 읽음·목록 잘림) 이 커밋에 묶인 값 —
- * 부탁 기록은 남고(알림·자리 비우기), 커밋이 바뀌면 다른 값이라 앞 확인을 이어 쓰지 않는다.
+ * 2.189.0: 최종 PR의 화면 파일 지문(screenFingerprint, 화면 파일만). 못 읽으면 null(지문 비교 안 함 → 예전처럼 마지막 커밋 기준).
+ * 2.223.0: 목록이 잘렸거나 화면 파일이 안 보이면(다시 읽어도 같음) 이 커밋에 묶인 값 `head-…` — 부탁 기록은 남고, 커밋이 바뀌면 다시 묻는다.
  */
 async function prFingerprint(pr, prFiles = undefined) {
   const files = prFiles !== undefined ? prFiles : await gh().all(`/pulls/${pr.number}/files?per_page=100`).catch(() => null);
   const impact = await mainImpactMap().catch(() => null);
-  const whole = files && impact && !filesCut(files, pr.changed_files);
-  return (whole && screenFingerprint(files, screenGateFiles(C.changedPaths(files), impact, true))) || `head-${pr.head.sha}`;
+  if (!files || !impact) return null;
+  return (!filesCut(files, pr.changed_files) && screenFingerprint(files, screenGateFiles(C.changedPaths(files), impact, true))) || `head-${pr.head.sha}`;
 }
 
 /**
@@ -2161,11 +2161,13 @@ async function askScreen(run, pr, photosSha = null, photosPr = null) {
   const prFiles = await gh().all(`/pulls/${pr.number}/files?per_page=100`).catch(() => null);
   // 2.189.0: main만 들어온 새 커밋(지문 그대로)에는 다시 묻지 않는다 — 앞 부탁의 사진과 같은 화면이고, 확인은 그 부탁 시각부터 센다(screenOkFor).
   const fp = await prFingerprint(pr, prFiles);
+  // 2.223.0: 이번에 못 읽었으면 묻지 않고 다음 순찰로 — 지문 없이 묻으면 부탁 기록이 안 남아 알림도 안 가고, 같은 커밋에는 다시 묻지도 않았다
+  if (!fp) return log(`final PR #${pr.number}: screen files read failed -> asking on the next look`);
   // 2.189.0 검수 #882: 앞 부탁의 사진이 정상(ok)으로 확인된 때만 — 사진이 빠졌거나 아직이면 새 커밋 사진으로 다시 묻는다.
   if (fp && fp === run.state?.screenAskFp && (await askPhotos(run.state, run.n)) === "ok") return log(`final PR #${pr.number}: same screen files as the earlier screen ask (${fp}) with photos ok -> not asking again`);
   const ui = screenFilesIn(prFiles, { impact: await readMainImpactMap(), hasScreens: true, fileCount: pr.changed_files });
   for (const n of [run.n, pr.number]) await gh().post(`/issues/${n}/labels`, { labels: [SCREEN_REVIEW] }).catch((e) => log(`label ${SCREEN_REVIEW} on #${n} failed: ${e.message}`));
-  await comment(run.n, screenAskText({ sha: pr.head.sha, files: ui.length ? ui : [FILES_CUT], where: `이 계획 Issue(#${run.n})`, repo: REPO, photosSha, pr: pr.number, photosPr, photos, again: PLAN_SCREEN_AGAIN }));
+  await comment(run.n, screenAskText({ sha: pr.head.sha, files: ui.length ? ui : ["(지금 목록에는 화면 파일이 없음)"], where: `이 계획 Issue(#${run.n})`, repo: REPO, photosSha, pr: pr.number, photosPr, photos, again: fp.startsWith("head-") ? "커밋이 더 생기면 다시 확인이 필요합니다." : PLAN_SCREEN_AGAIN }));
   await save(run, { screenAskFp: fp, screenAskAt: now(), screenAskShot: { pr: photosSha ? photosPr : pr.number, sha: photosSha ?? pr.head.sha, ask: pr.head.sha } });
   // 2.198.0 [시간]: 이제 이 run은 사진 확인만 기다려 동시 실행 자리를 비우므로(C.waitingScreenOnly) 기다리던 계획을 바로 깨운다 — 다음 순찰(최대 20분)을 기다리지 않게(검수).
   // startWaiting 안에서(재개한 run이 바로 사진을 묻는 경우) 다시 부르면 그 바깥의 startedNow를 못 봐 상한을 넘을 수 있어 건너뛴다(바깥이 이어서 셈, 검수).
@@ -2642,8 +2644,7 @@ async function checkOutsideWork() {
   for (const p of fresh) {
     const prFiles = await gh().all(`/pulls/${p.number}/files`).catch((e) => (log(`patrol G11: #${p.number} files read failed, next patrol: ${e.message}`), null));
     if (!prFiles) continue;   // 2.223.0: 못 읽었는데 적으면 '화면 파일 없음'으로 남고 다시 보지 않는다
-    const ui = uiOf(C.changedPaths(prFiles), impact);
-    lines.push(outsideLine(p, ui.length || !filesCut(prFiles) ? ui : [FILES_CUT]));
+    lines.push(outsideLine(p, screenFilesIn(prFiles, { impact, hasScreens: true })));
     told.push(p.number);
     if (p.state === "open") await gh().post(`/issues/${p.number}/labels`, { labels: [OUTSIDE_PM_LABEL] }).catch((e) => log(`label orch:pm on #${p.number} failed: ${e.message}`));
   }

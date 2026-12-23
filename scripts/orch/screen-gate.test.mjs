@@ -280,7 +280,7 @@ test("2.189.0 확인 부탁 글: 계획 최종 PR은 '화면 파일이 바뀐 �
   const plan = screenAskText({ ...base, again: "화면 파일이 바뀐 커밋이 더 생기면 다시 확인이 필요합니다(main만 들여온 커밋은 앞 확인을 그대로 씁니다)." });
   assert.match(plan, /화면 파일이 바뀐 커밋이 더 생기면/);
   const src = fs.readFileSync(path.join(HERE, "main.mjs"), "utf8");
-  assert.match(src, /again: PLAN_SCREEN_AGAIN/, "계획 최종 PR 부탁은 새 문구");
+  assert.match(src, /: PLAN_SCREEN_AGAIN \}/, "계획 최종 PR 부탁은 새 문구");
 });
 
 import { askPhotoMark } from "./screen-gate.mjs";

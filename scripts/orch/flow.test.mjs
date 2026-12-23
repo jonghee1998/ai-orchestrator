@@ -203,7 +203,6 @@ function fakeGitHub() {
     }
     if (p === "/contents/scripts/screens/run.mjs") return db.screensRun ? json(200, { sha: "screens-run", content: "" }) : json(404, {});   // 2.141.0 화면 시안
     if (p === "/contents/docs/impact-map.json" && db.impactFail) return json(500, {});
-    if (p === "/contents/docs/impact-map.json" && db.failImpact) return json(500, { message: "Server Error" });   // 2.223.0 못 읽음 시험
     if (p === "/contents/docs/impact-map.json") return db.impactMap ? json(200, { content: Buffer.from(JSON.stringify(db.impactMap)).toString("base64") }) : json(404, {});   // 2.120.0
     if (p === "/contents/package.json") {
       const pkg = db.pkg[u.searchParams.get("ref")];
@@ -5455,6 +5454,27 @@ test("2.223.0 [경로][실패][잘림] 화면 파일을 화면 밖으로 옮긴 
   }
 });
 
+// #954 검수: 못 읽은 순간이 사용자가 이미 한 사진 확인을 지우면 안 된다.
+test("2.223.0 [순서·실패] 사진을 확인한 뒤 main만 합친 커밋에서 파일 목록·화면 설정을 한 번 못 읽어도, 읽히면 앞 확인으로 합침", async () => {
+  for (const bad of ["failPrFiles", "impactFail"]) {
+    closeOthers(); const keep = db.compareFiles;
+    db.screensRun = true; db.impactMap = { uiPaths: ["src/**"] }; db.finalSha = null; db.compareCommits = null; db.compareFiles = [{ filename: "src/a.mjs", status: "modified", sha: "blob1" }];
+    try {
+      const issue = db.newIssue(plan(1)), n = issue.number, s = "e8".repeat(20);
+      await fire("issues", { action: "labeled", label: { name: "orch:go" }, sender: { login: "o" }, issue });
+      db.refs[C.stepBranch(n, 1)] = s; await publish(n, "implement", 1); ciPass(s); await codexSays(state(n).pr, s, "completed", false);
+      const final = db.issues[state(n).finalPr], at = (min) => new Date(Date.now() + min * 60_000).toISOString();
+      ciPass(final.head.sha); await ciDone(final.number); const fp = state(n).screenAskFp; assert.ok(fp && !fp.startsWith("head-"));
+      db.shotIndex = { [`pr-${final.number}/${final.head.sha.slice(0, 7)}`]: { schema: 1, sha: final.head.sha, files: [{ name: "a-390.png" }], skipped: [] } };
+      (db.events ??= {})[n] = [{ event: "labeled", label: { name: "orch:screen-ok" }, actor: { login: OWNER.login }, created_at: at(1) }];   // 사용자가 확인
+      final.head.sha = "f7".repeat(20); (db.commitInfo ??= {})[final.head.sha] = { commit: { committer: { date: at(5) } } };   // 그 뒤 main만 합친 커밋
+      ciPass(final.head.sha); db[bad] = true; await ciDone(final.number); db[bad] = false;
+      assert.ok(!final.merged_at); assert.equal(state(n).screenAskFp, fp, "부탁 기록이 그대로"); assert.equal(db.comments[n].filter((c) => /화면 시안 확인 필요/.test(c.body)).length, 1, "못 읽은 채 또 묻지 않음");
+      await ciDone(final.number); assert.ok(final.merged_at, `${bad}: 읽히면 앞 확인으로 합침`);
+    } finally { db.screensRun = false; db.impactMap = null; db[bad] = false; db.compareFiles = keep; db.shotIndex = null; }
+  }
+});
+
 // 2.217.0 재발 방지: 사용자 12-23 "똑같으면 넘어가" — 고치기 전(main) 사진과 고친 뒤 사진이 모든 화면·너비에서 픽셀까지 같으면 사진 확인 없이 반영.
 // 12-23 ai-teaching #330은 사진 9장이 고치기 전과 픽셀까지 같았는데 확인을 51분 기다렸다. 하나라도 다르거나 앞 사진이 없으면 지금처럼 묻는다.
 test("2.217.0 [시간] 사진이 고치기 전 main과 픽셀까지 같으면 사진 확인 없이 반영하고 기록, 한 장이라도 다르거나 앞 사진이 없으면 지금처럼 물음", async () => {
@@ -5664,7 +5684,7 @@ test("2.141.0 순찰 G11: 엔진 밖 PR을 [엔진 밖 작업] Issue에 한 번�
   try {
     const alerts = () => Object.values(db.issues).filter((i) => !i.pull_request && i.state === "open" && i.labels.some((l) => l.name === "orch:outside"));
     db.failPrFiles = true; await fire("schedule", {}); db.failPrFiles = false;
-    db.failImpact = true; await fire("schedule", {}); db.failImpact = false;
+    db.impactFail = true; await fire("schedule", {}); db.impactFail = false;
     assert.equal(alerts().length, 0, "2.223.0 [실패] 화면 설정을 못 읽었을 때도");
     assert.equal(alerts().length, 0, "2.223.0 [실패] 바뀐 파일을 못 읽었으면 '화면 없음'으로 적지 않고 다음 순찰로");
     await fire("schedule", {});
