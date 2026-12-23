@@ -181,7 +181,7 @@ test("경로 점검(12-13) K8: pm-merge run — CI 통과·Codex 지적 없는 o
   assert.ok(sent(r.calls, "GET", /^\/pulls$/)[0].query.includes("base=main"));
 });
 
-test("2.202.0 [경로·실패·없음] pm-merge review-publish 실제 실행: 확인한 함수 수를 댓글 끝에 적고, 표가 없어도 판정은 그대로, 못 읽는 판정은 예전처럼 ERROR", () => {
+test("2.202.0 [경로·실패·없음·잘림] pm-merge review-publish 실제 실행: 확인한 함수 수를 댓글 끝에 적고, 표가 없어도 판정은 그대로, 못 읽는 판정은 예전처럼 ERROR", () => {
   const sha = "c".repeat(40), f = [{ path: "a.mjs", line: 1, body: "틀림" }];
   const run = (file) => {
     const r = runCli("pm-merge.mjs", ["review-publish"], [{ method: "POST", path: "^/issues/5/comments$", status: 201, body: {} }], { files: file == null ? {} : { ".orch/REVIEW.json": file }, env: { PR: "5", SHA: sha, READ_TOKEN: "t", RUN_URL: "u", GITHUB_REPOSITORY: "o/r" } });
@@ -193,5 +193,6 @@ test("2.202.0 [경로·실패·없음] pm-merge review-publish 실제 실행: �
   assert.equal(a.verdict, "FAIL"); assert.equal(a.findings.length, 1); assert.match(a.body, /본 파일 2\/2개\.\n함수별 확인 1곳\./);
   const b = run(JSON.stringify({ verdict: "PASS", summary: "", findings: [] }));
   assert.equal(b.verdict, "PASS"); assert.match(b.body, /⚠️ 함수별 확인 표 없음/);
+  assert.match(run(JSON.stringify({ verdict: "PASS", summary: "가".repeat(5000), findings: [], probes: [{ at: "a", tried: ["x"] }] })).body, /가\n함수별 확인 1곳\./, "[잘림] 긴 요약이 잘려도 수는 남음");
   for (const bad of [null, "깨짐", '{"verdict":"FAIL","findings":[],"probes":[{"at":"a","tried":["x"]}]}']) { const c = run(bad); assert.equal(c.verdict, "ERROR"); assert.doesNotMatch(c.body, /함수별 확인/); }
 });
