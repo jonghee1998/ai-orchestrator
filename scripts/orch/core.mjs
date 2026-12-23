@@ -584,12 +584,11 @@ export function resolveModel(pick, sw) {
 /**
  * Who implements/fixes now: Codex takes over while Claude is usage-limited (state.claudeLimitedUntil in the
  * future), if Codex is ON and allowed to develop (ORCH_CODEX_DEV, default on). Otherwise Claude.
- * 2.209.0: 직접 Codex가 못 도는 저장소(hasKey false)나, 이 계획이 마지막으로 부른 Codex 검수가 "로그인 없음"으로 끝났으면(codexFallbackWhy login — 메모의 다시 시도 시각이
- * 지나도) Codex에게 넘기지 않는다: 넘기면 로그인이 없어 실패하고 계획이 멈춘다. Claude 한도가 풀리기를 기다린다(#919 조합 시험이 찾음).
+ * 2.209.0: noLogin(core.codexNoLogin — 열쇠·로그인이 없는 Codex)이면 넘기지 않는다: 넘기면 로그인이 없어 실패하고 계획이 멈춘다. Claude 한도가 풀리기를 기다린다.
  */
-export function pickImpl(st, sw, nowMs = Date.now(), { hasKey = true } = {}) {
+export function pickImpl(st, sw, nowMs = Date.now(), { noLogin = false } = {}) {
   const until = st?.claudeLimitedUntil ? Date.parse(st.claudeLimitedUntil) : NaN;
-  return sw.codexDev && until > nowMs && st.codexFallbackWhy !== "login" && codexUsable({ sw, st, hasKey, nowMs }).ok ? "codex" : "claude";   // 2.150.0: Codex를 쓸 수 있나는 codexUsable 한 곳
+  return sw.codexDev && until > nowMs && !noLogin && codexUsable({ sw, st, nowMs }).ok ? "codex" : "claude";   // 2.150.0: Codex를 쓸 수 있나는 codexUsable 한 곳
 }
 
 /**
@@ -625,11 +624,11 @@ export function pmClaudeWait({ memo = null, memoSince = null, mine = null, since
 }
 
 /**
- * 2.209.0(#919 검수): run 상태의 Claude 한도 시각과 그 한도가 걸린 시각을 짝지어 읽는다 — 대기(held)에 풀림 시각이 있으면 그 대기의 since,
+ * 2.209.0(#919 검수): run 상태의 Claude 한도 시각과 그 한도가 걸린 시각을 짝지어 읽는다 — 대기(held)에 풀림 시각이 있으면(계획에 적힌 한도보다 이르지 않을 때) 그 대기의 since,
  * 없으면(일시정지·관문 대기 등 다른 이유의 대기) claudeLimitedAt. 다른 대기의 since를 한도에 붙이면 5시간 한도가 주간으로 보여 '일찍 풀림'이 된다.
  */
 export function limitPair(st) {
-  if (st?.held?.until) return { until: st.held.until, since: st.held.since ?? st.claudeLimitedAt ?? null };
+  if (st?.held?.until && !(Date.parse(st.claudeLimitedUntil ?? "") > Date.parse(st.held.until))) return { until: st.held.until, since: st.held.since ?? st.claudeLimitedAt ?? null };
   return { until: st?.claudeLimitedUntil ?? null, since: st?.claudeLimitedAt ?? null };
 }
 
@@ -857,12 +856,17 @@ export function reviewRoute(sw, codexUnavailable) {
  *  - st.codexFallbackFor === head: 이 커밋의 직접 Codex 검수가 판정 없이 끝나 Claude로 넘김. 까닭은 codexFallbackWhy.
  *      "limit": Claude가 검수할 수 없고(한도·OFF) Codex 한도가 이미 풀렸으면 넘긴 것을 없던 일로 보고 다시 Codex.
  *      "login": 메모(다시 시도할 시각)가 지나도 이 커밋에서는 로그인이 없는 것으로 본다. "error"(실행 오류)·까닭 없음: 이 커밋은 끝까지 Claude.
+ *  - judged: 이 커밋에 엔진이 요청한 검수의 판정(PASS·FAIL)이 이미 나온 AI("claude"·"codex", 없으면 null).
  *  - appOnly: 직접 Codex는 로그인·열쇠가 없어 못 돌고 Claude도 못 함 → Codex 앱 판정만 쓴다(route는 "codex").
  *  - waitUntil: 이 자리가 Claude 사용량 한도가 풀리기를 기다리는 시각(없으면 null). 이 값이 있는 동안의 검수 대기는 풀지 않는다.
  * @returns {{route: "codex"|"claude"|null, appOnly: boolean, waitUntil: string|null, cu: ReturnType<typeof codexUsable>}}
  */
-export function reviewSeat({ sw, hasKey = true, st, memo = null, head, nowMs = Date.now() }) {
+export function reviewSeat({ sw, hasKey = true, st, memo = null, head, judged = null, nowMs = Date.now() }) {
   const cu = codexUsable({ sw, hasKey, st: limitByMemo(st, memo, nowMs), memoUntil: memo?.until ?? null, memoWhy: memo?.why ?? null, nowMs });
+  // 이미 나온 판정은 그 뒤에 생긴 한도와 상관없이 쓴다(동시 실행 레인이나 다른 계획이 한도를 적어도 FAIL을 버리고 다른 AI를 다시 부르지 않게).
+  // 단 Codex가 만든 스텝의 Codex 판정은 Claude가 할 수 있으면 Claude가 다시 본다(독립 검수).
+  // 스위치를 끈 AI의 판정은 쓰지 않는다(주인이 끈 뜻 그대로).
+  if ((judged === "claude" && sw?.opus) || (judged === "codex" && sw?.codex && !(st?.impl === "codex" && sw?.opus && !claudeLimited(st, nowMs)))) return { route: judged, appOnly: false, waitUntil: null, cu };
   const limited = claudeLimited(st, nowMs), claudeCan = !!sw?.opus && !limited;
   const why = st?.codexFallbackFor === head ? st.codexFallbackWhy ?? "error" : null;
   const fell = !!why && !(why === "limit" && cu.ok && !claudeCan);
@@ -876,14 +880,19 @@ export function reviewSeat({ sw, hasKey = true, st, memo = null, head, nowMs = D
 }
 
 /**
- * 2.209.0: 멈춘 계획의 PM 진단 자리를 셀 때, '로그인 없음' 메모가 이 멈춤에도 해당하나 — 멈춘 시각(blockedAt)에 메모가 살아 있었거나
- * 막(codexNoLoginMin 안) 지난 상태였으면 그 뒤로 시각이 지나도 계속 해당한다: 멈춘 계획은 Codex를 다시 시도하지 않아 메모가 새로 적히지 않는다.
- * 훨씬 전에 지난 메모는 세지 않는다(엔진은 라벨을 지우지 않음). 라벨이 한도·한도 없음으로 바뀌었으면 해당 없음.
+ * 2.209.0 한 곳 판단 — "직접 Codex가 로그인·열쇠가 없어 못 도나"를 구현 넘김(pickImpl)과 PM 진단 자리(pmSeatWait)가 함께 쓴다.
+ *  - 열쇠가 없음(hasKey false), 또는 이 계획이 마지막으로 부른 Codex 검수가 '로그인 없음'으로 끝남(codexFallbackWhy login).
+ *  - '로그인 없음' 메모(label)가 이 기다림이 시작된 시각(Claude 한도에 걸린 시각과 멈춘 시각 중 이른 쪽, 없으면 지금)에 살아 있었거나 막(codexNoLoginMin 안)
+ *    지난 상태였음 — 기다리는 동안에는 Codex를 다시 시도하지 않아 메모가 새로 적히지 않으므로, 메모 시각이 지나도 계속 해당한다.
+ * 훨씬 전에 지난 메모는 세지 않는다(엔진은 라벨을 지우지 않음). 라벨이 한도·한도 없음으로 바뀌었으면 메모로는 해당 없음.
  */
-export function loginMemoHolds(label, blockedAt, nowMs = Date.now()) {
+export function codexNoLogin({ label = null, st = null, hasKey = true, nowMs = Date.now() } = {}) {
+  if (hasKey === false || st?.codexFallbackWhy === "login") return true;
   if (!label || codexMemoWhy(label) !== "login") return false;
-  const at = Date.parse(limitMemoAt(label) ?? ""), stop = Date.parse(blockedAt ?? "");
-  return Number.isFinite(at) && at > (Number.isFinite(stop) ? stop : nowMs) - TIMERS.codexNoLoginMin * 60000;
+  const pair = limitPair(st);
+  const starts = [validLimitUntil(pair.until, nowMs) ? pair.since : null, st?.status === "blocked" ? st.blockedAt : null].map((v) => Date.parse(v ?? "")).filter(Number.isFinite);
+  const at = Date.parse(limitMemoAt(label) ?? "");
+  return Number.isFinite(at) && at > Math.min(nowMs, ...starts) - TIMERS.codexNoLoginMin * 60000;
 }
 
 /** 2.209.0: 이 멈춘 계획이 PM 진단할 AI의 한도가 풀리기를 기다리는 중인가(사람 몫이 아님). 풀린 뒤 순찰이 부를 여유 30분까지. */

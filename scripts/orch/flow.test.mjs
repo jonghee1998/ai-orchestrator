@@ -1753,7 +1753,7 @@ async function usageWaitScenario() {
   await fire("schedule", {});
   assert.equal(db.dispatches.length, before, "watchdog before the reset does not dispatch");
   // reset time passes
-  const st = state(n); st.held.until = new Date(Date.now() - 1000).toISOString();
+  const st = state(n); st.held.until = st.claudeLimitedUntil = new Date(Date.now() - 1000).toISOString();   // 엔진은 두 값을 같은 시각으로 적는다(2.209.0부터 늦은 쪽을 봄)
   db.issues[n].body = db.issues[n].body.replace(/<!-- orch-state:v1 .* -->/, `<!-- orch-state:v1 ${JSON.stringify(st)} -->`);
   await fire("workflow_dispatch", {});
   assert.equal(db.dispatches.length, before + 1, "resumed after the reset");
@@ -3549,6 +3549,114 @@ test("2.209.0 [조합] Claude 한도 × Codex 상태(한도·풀림·다른 계�
   }
 });
 
+// 2.209.0: 아래 네 시험이 함께 쓰는 짧은 도우미
+const lim = {
+  edit: (n, patch) => { db.issues[n].body = db.issues[n].body.replace(C.stateMarker(state(n)), C.stateMarker({ ...state(n), ...patch })); },
+  iso: (h) => new Date(Date.now() + h * 3600e3).toISOString(),
+  memo: (l, d) => { db.labels.add(l); db.labelDesc[l] = d; },
+  start: async (key, p) => {
+    closeOthers(); db.labels.delete(C.CODEX_LIMIT_LABEL); db.labels.delete(C.CLAUDE_LIMIT_LABEL);
+    process.env.ORCH_HAS_CODEX_KEY = key; process.env.LIMIT_UNTIL = "";
+    const issue = db.newIssue(p); await fire("issues", { action: "labeled", label: { name: "orch:go" }, sender: { login: "o" }, issue }); return issue.number;
+  },
+  error: async (n, pr, h, o) => {
+    db.addComment(pr, C.claudeReviewComment({ sha: h, verdict: "ERROR", summary: "s", findings: [], runUrl: "u", ...o }), ACTIONS);
+    await fire("workflow_run", { workflow: { name: "claude-review" }, workflow_run: { name: `claude-review #${n} pr ${pr}`, display_title: `claude-review #${n} pr ${pr}`, conclusion: "success" } });
+  },
+  calls: (n) => (db.unblocks ?? []).filter((x) => x.issue === String(n)).length,
+  scope: async (fn) => {
+    const saved = process.env.ORCH_HAS_CODEX_KEY;
+    try { await fn(); } finally {
+      db.labels.delete(C.CODEX_LIMIT_LABEL); db.labels.delete(C.CLAUDE_LIMIT_LABEL); process.env.LIMIT_UNTIL = ""; closeOthers();
+      if (saved === undefined) delete process.env.ORCH_HAS_CODEX_KEY; else process.env.ORCH_HAS_CODEX_KEY = saved;
+    }
+  },
+};
+
+test("2.209.0 [순서] 도는 중이던 검수의 판정은 그사이 다른 레인이 한도를 적어도 버리지 않음: Claude FAIL → 고치기, Claude PASS·Codex PASS → 합침(#919)", () => lim.scope(async () => {
+  const lanes = { steps: [1, 2].map((id) => ({ id, title: `s${id}`, task: "do", done_when: ["x"], paths: [`p${id}/`], needs: [] })) };
+  let k = 0;
+  for (const [key, by, verdict] of [["yes", "claude", "FAIL"], ["yes", "claude", "PASS"], ["no", "claude", "FAIL"], ["no", "claude", "PASS"], ["yes", "codex", "FAIL"], ["yes", "codex", "PASS"]]) {
+    const id = `${key}/${by}/${verdict}`;
+    const n = await lim.start(key, plan(2, lanes)), h = (0xfa110000 + ++k).toString(16).padStart(40, "6");
+    db.refs[C.stepBranch(n, 1)] = h;
+    await publish(n, "implement", 1);
+    const pr = state(n).lanes[1].pr;
+    ciPass(h);
+    if (key === "yes" && by === "claude") await lim.error(n, pr, h, { reviewer: "codex", limitUntil: lim.iso(1) });
+    assert.equal(state(n).lanes[1][by === "claude" ? "claudeReviewFor" : "codexReviewFor"], h, `${id}: 검수가 도는 중`);
+    if (by === "claude") {   // 다른 레인의 구현이 Claude 한도에 걸리고, Codex 한도는 풀림
+      await publish(n, "implement", 2, { WORK_RESULT: "failure", LIMIT_UNTIL: lim.iso(5) });
+      assert.ok(state(n).claudeLimitedUntil, id);
+      if (key === "yes") { lim.edit(n, { codexLimitedUntil: lim.iso(-0.01) }); db.labels.delete(C.CODEX_LIMIT_LABEL); }
+    } else lim.memo(C.CODEX_LIMIT_LABEL, C.codexLimitDesc(lim.iso(2)));   // 다른 계획이 Codex 한도를 적음
+    const r0 = db.reviews.length;
+    await later();
+    await claudeReviewSays(pr, h, verdict, verdict === "FAIL" ? [{ path: "a", line: 1, body: "x" }] : [], by);
+    assert.equal(db.reviews.length, r0, `${id}: 다른 AI를 다시 부르지 않음`);
+    if (verdict === "PASS") assert.ok(db.issues[pr].merged_at, `${id}: 합침`);
+    else { assert.ok(!db.issues[pr].merged_at, id); assert.equal(state(n).lanes[1].status, "fixing", `${id}: 고치기`); }
+    db.issues[n].state = "closed";
+  }
+}));
+
+test("2.209.0 [경로] 로그인 없는 Codex에게 구현을 넘기지 않음: Claude 한도 대기 중 '로그인 없음' 메모가 지나도 Claude 풀림까지 기다림(#919)", () => lim.scope(async () => {
+  const n = await lim.start("yes", plan(1));
+  lim.memo(C.CODEX_LIMIT_LABEL, C.codexLimitDesc(lim.iso(2), "login"));   // 다른 계획이 남긴 메모
+  await publish(n, "implement", 1, { WORK_RESULT: "failure", LIMIT_UNTIL: lim.iso(5) });
+  assert.equal(state(n).held?.mode, "implement");
+  lim.memo(C.CODEX_LIMIT_LABEL, C.codexLimitDesc(lim.iso(-0.1), "login"));
+  const d0 = db.dispatches.length;
+  await fire("schedule", {});
+  assert.equal(db.dispatches.length, d0, "옛 코드는 impl=codex로 맡겨 로그인 없음으로 멈춤");
+  assert.equal(state(n).held?.mode, "implement");
+  lim.edit(n, { claudeLimitedUntil: lim.iso(-0.01), held: { ...state(n).held, until: lim.iso(-0.01) } });
+  await fire("schedule", {});
+  assert.deepEqual([db.dispatches.length, db.dispatches.at(-1).impl], [d0 + 1, undefined], "풀리면 Claude에게");
+}));
+
+test("2.209.0 [경계] PM 진단 미루기: 자동 재개를 다 쓴 계획은 미루지 않고, 자동 모드가 꺼지면 대기 시각을 비워 사람 몫으로 보이고, 로그인 없음으로 끝난 계획은 메모가 오래 지나도 미룸(#919)", () => lim.scope(async () => {
+  await withSwitches({ ORCH_AUTO: "on" }, async () => {
+    const n = await lim.start("no", plan(1));
+    lim.memo(C.CLAUDE_LIMIT_LABEL, C.claudeLimitDesc(lim.iso(60)));
+    for (let i = 0; i < 3; i++) db.addComment(n, `<!-- orch:pm-resume -->\n<!-- pm-unblock:old${i} -->\n### 🤖 Claude(Opus) PM 자동 재개\nx`, OWNER);
+    await publish(n, "implement", 1, { WORK_RESULT: "failure" });
+    assert.equal(lim.calls(n), 1, "재개 3번을 다 썼으면 바로 불러 사람에게 알림");
+    assert.equal(state(n).pmWaitUntil ?? null, null);
+    db.issues[n].state = "closed";
+  });
+  let n;
+  await withSwitches({ ORCH_AUTO: "on" }, async () => {
+    n = await lim.start("no", plan(1));
+    lim.memo(C.CLAUDE_LIMIT_LABEL, C.claudeLimitDesc(lim.iso(60)));
+    await publish(n, "implement", 1, { WORK_RESULT: "failure" });
+    assert.ok(C.pmWaiting(state(n)), "기다리는 중");
+  });
+  await withSwitches({ ORCH_AUTO: "off" }, async () => {
+    await fire("schedule", {});
+    assert.equal(C.pmWaiting(state(n)), false, "부를 주체가 없으면 사람 몫");
+    db.issues[n].state = "closed";
+  });
+  await withSwitches({ ORCH_AUTO: "on" }, async () => {
+    n = await lim.start("yes", plan(1));
+    const h = "ab".repeat(20);
+    db.refs[C.stepBranch(n, 1)] = h;
+    await publish(n, "implement", 1);
+    const pr = state(n).pr;
+    ciPass(h);
+    await lim.error(n, pr, h, { reviewer: "codex", summary: "(Codex: Codex 로그인 없음)." });
+    await lim.error(n, pr, h, { reviewer: "claude", limitUntil: lim.iso(72) });
+    lim.memo(C.CODEX_LIMIT_LABEL, C.codexLimitDesc(lim.iso(-10), "login"));
+    lim.edit(n, { codexLimitedUntil: lim.iso(-10) });
+    db.issues[pr].state = "closed";
+    await fire("pull_request", { action: "closed", pull_request: db.issues[pr] });
+    await fire("schedule", {});
+    assert.equal(state(n).status, "blocked");
+    assert.equal(lim.calls(n), 0, "한 번뿐인 진단을 한도 중에 쓰지 않음");
+    assert.ok(C.pmWaiting(state(n)));
+  });
+}));
+
 test("2.209.0 [경계] '로그인 없음' 메모가 지난 지 4·20시간이어도 Claude가 한도면 PM 진단을 쓰지 않고, 대기 시각을 상태에 남김(#919)", async () => {
   const saved = process.env.ORCH_HAS_CODEX_KEY;
   const edit = (n, patch) => { db.issues[n].body = db.issues[n].body.replace(C.stateMarker(state(n)), C.stateMarker({ ...state(n), ...patch })); };
@@ -4704,7 +4812,8 @@ test("경로 점검(12-13) J2: Claude 한도가 풀리면 순찰(R5)이 보류�
     await publish(n, "implement", 1, { WORK_RESULT: "failure", LIMIT_UNTIL: until });
     assert.equal(state(n).held.until, until);
     const before = db.dispatches.length;
-    setState(n, { held: { ...state(n).held, until: new Date(Date.now() - 1000).toISOString() } });
+    const past = new Date(Date.now() - 1000).toISOString();
+    setState(n, { claudeLimitedUntil: past, held: { ...state(n).held, until: past } });
     await fire("schedule", {});
     assert.equal(db.dispatches.length, before + 1);
     assert.deepEqual(db.dispatches.at(-1), { issue: String(n), mode: "implement", step: "1" });

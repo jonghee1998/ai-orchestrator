@@ -440,13 +440,15 @@ async function holdWork(run, mode, reason) {
 }
 
 /** 2.209.0: 지금 구현·수정을 누가 하나(core.pickImpl) — run 상태·저장소 메모·열쇠를 같은 모양으로 넣는 한 곳. */
-const implNow = (st, memo) => C.pickImpl(C.withRepoLimit(C.limitByMemo(st, memo), memo.until), SW(), Date.now(), { hasKey: env.ORCH_HAS_CODEX_KEY !== "no" });
+const implNow = (st, memo) => C.pickImpl(C.withRepoLimit(C.limitByMemo(st, memo), memo.until), SW(), Date.now(), { noLogin: C.codexNoLogin({ label: memo.label, st, hasKey: hasCodexKey() }) });
+/** 직접 Codex 열쇠가 있나 — 호출 파일이 '없다'고 알려 준 때만 false(빈 값은 모름 = 있다고 봄, 2.93.2). */
+const hasCodexKey = () => env.ORCH_HAS_CODEX_KEY !== "no";
 
 /** Claude hit the subscription usage limit: wait until it resets, then resume automatically (no block). */
 async function holdUntilLimit(run, mode, until) {
   // Codex can develop while Claude is limited: hand the same step over instead of waiting.
   const memo = await repoCodexMemo();
-  if (implNow({ ...run.state, claudeLimitedUntil: until }, memo) === "codex") {
+  if (implNow({ ...run.state, claudeLimitedUntil: until, claudeLimitedAt: now(), held: null }, memo) === "codex") {
     await save(run, { claudeLimitedUntil: until, claudeLimitedAt: now(), held: null, requestedAt: now() },
       `🔀 Step ${run.state?.step ?? "-"}: Claude 사용량 한도(${C.kst(until)}까지) → Codex가 이어서 ${mode === "fix" ? "수정" : "구현"}합니다.`);
     await dispatchWork(run, mode);
@@ -736,7 +738,7 @@ async function block(run, reason, url, kind = "work", extra = {}) {
   // 관문이 닫혀 있거나 디스패치가 실패하면 unblockAt이 없어 순찰 R15가 관문이 열린 뒤 한 번 부른다(2.22.0).
   // 2.209.0: 켜진 PM 자리(Codex·Claude)가 모두 사용량 한도면 지금 부르지 않는다 — 같은 한도로 결정을 못 쓰고 '사람 판단 필요'로 끝나기 때문(퀀트 #714).
   // unblockAt이 비어 있으니 한도가 풀린 뒤 순찰 R15가 한 번 부른다(Claude 한도는 지킴이가 풀리는 시각에 순찰을 깨움).
-  const pmWait = !C.HUMAN_BLOCK_KINDS.includes(kind) && unblockOpen(SW()) ? await pmSeatWait(run.state).catch(() => null) : null;
+  const pmWait = !C.HUMAN_BLOCK_KINDS.includes(kind) && unblockOpen(SW()) ? await pmDeferUntil(run) : null;
   if (pmWait) await save(run, { pmWaitUntil: pmWait }, `⏸️ PM 진단 대기: 진단할 AI가 모두 사용량 한도라 ${C.kst(pmWait)}에 한도가 풀리면 원인 진단(PM)을 부릅니다.`);
   else if (!C.HUMAN_BLOCK_KINDS.includes(kind) && unblockOpen(SW())) {
     try {
@@ -817,11 +819,15 @@ async function pmSeatWait(st) {
   // 주간 한도가 일찍 풀렸으면(2.175.0) 그 시각은 세지 않는다 — 이 계획이 건 시각은 이 계획의 한도에만 짝짓는다(core.pmClaudeWait, #919 검수).
   const pair = C.limitPair(st);
   const claudeUntil = C.pmClaudeWait({ memo: C.limitMemoAt(label), memoSince: C.limitMemoSince(label), mine: C.validLimitUntil(pair.until), since: pair.since, reading: WEEK_READING });
-  // '지금 Codex를 쓸 수 있나'는 core.codexUsable 한 곳 — 열쇠·로그인이 없으면 자리에서 빼고 Claude만 본다. '로그인 없음' 메모는 이 멈춤과 짝지어 본다(loginMemoHolds).
+  // '지금 Codex를 쓸 수 있나'는 core.codexUsable, '로그인·열쇠가 없나'는 core.codexNoLogin 한 곳 — 못 쓰면 Codex 자리를 빼고 Claude만 본다.
   const memo = sw.codex ? await repoCodexMemo() : { until: null, why: null, label: null };
-  const cu = C.codexUsable({ sw, hasKey: env.ORCH_HAS_CODEX_KEY !== "no", memoUntil: memo.until, memoWhy: memo.why });
-  const codexDown = env.ORCH_HAS_CODEX_KEY === "no" || cu.why === "login" || C.loginMemoHolds(memo.label, st?.blockedAt);
-  return C.pmLimitWait({ sw, codexUntil: cu.until, claudeUntil, codexDown });
+  const cu = C.codexUsable({ sw, hasKey: hasCodexKey(), memoUntil: memo.until, memoWhy: memo.why });
+  return C.pmLimitWait({ sw, codexUntil: cu.until, claudeUntil, codexDown: cu.why === "login" || C.codexNoLogin({ label: memo.label, st, hasKey: hasCodexKey() }) });
+}
+/** 2.209.0: 이 멈춘 계획의 PM 진단을 언제까지 미루나(없으면 null = 지금 부름). 자동 재개 횟수를 다 썼으면 진단은 사람 알림만 남기므로 미루지 않는다. */
+async function pmDeferUntil(run) {
+  const wait = await pmSeatWait(run.state).catch(() => null);
+  return wait && (run.state?.pmWaitUntil || await pmResumesLeft(run.n)) ? wait : null;
 }
 /** 2.105.0: PM 자동 재개 횟수가 남았는지(pm-unblock MAX_AUTO_RESUMES). 읽기 실패는 '모름' → 앞당기지 않음(false). */
 async function pmResumesLeft(n) {
@@ -1189,7 +1195,9 @@ async function evaluatePR(prNumber, { reviewRunFailed = false, reviewRunAt = nul
   const head0 = pr.head.sha;
   // 2.209.0(#919 검수): 주간 한도가 일찍 풀렸는지는 검수할 자리(claudeCan·appOnly·route)를 정하기 전에 본다 — 앱만 쓰는 길에서도 알아보게.
   if (C.claudeLimited(st) && (await clearLiftedLimit(run))) st = run.state;
-  const { route, appOnly, waitUntil, cu } = C.reviewSeat({ sw, hasKey: env.ORCH_HAS_CODEX_KEY !== "no", st, memo, head: head0 });   // 2.209.0: 한 곳 판단
+  const done = (v) => v.result === "pass" || v.result === "fail";
+  const judged = done(claudeVerdictFor(st, comments, head0)) ? "claude" : done(codexDirectFor(st, comments, head0)) ? "codex" : null;
+  const { route, appOnly, waitUntil, cu } = C.reviewSeat({ sw, hasKey: hasCodexKey(), st, memo, head: head0, judged });   // 2.209.0: 한 곳 판단
   if (!route) {
     await holdWork(run, "review", "검수할 수 있는 AI가 없음 (Codex OFF 또는 사용 불가 + Opus OFF)");
     return { run, pr, codex, fallback: true, held: true };
@@ -2593,10 +2601,10 @@ async function watchRun(start, reload) {
   // 2.209.0: 멈춘 계획의 PM 진단(R15)도 진단할 AI가 모두 한도면 풀릴 때까지 기다린다(관문이 닫힌 것과 같이).
   let pmOpen = unblockOpen(sw);
   if (pmOpen && st.status === "blocked" && st.blockedAt && !st.unblockAt && !C.HUMAN_BLOCK_KINDS.includes(st.blockKind)) {
-    const wait = await pmSeatWait(st).catch(() => null);
+    const wait = await pmDeferUntil(run);
     pmOpen = !wait;
     if (wait && wait !== st.pmWaitUntil) await save(run, { pmWaitUntil: wait });   // 풀리는 시각이 바뀌었을 때만 — 건강검진(core.pmWaiting)이 사람 몫으로 세지 않게
-  }
+  } else if (!pmOpen && st.status === "blocked" && st.pmWaitUntil) await save(run, { pmWaitUntil: null });   // 자동 모드·AI가 꺼지거나 일시정지면 부를 주체가 없다 → 평소처럼 사람 몫
   for (const a of R.reconcile(st, facts, { auto: sw.auto, unblockOpen: pmOpen })) {
     log(`patrol #${n} ${a.rule}: ${a.act}`);
     if (await patrolAct(run, a, facts)) {
@@ -2867,7 +2875,7 @@ async function prepare() {
     try {
       fs.writeFileSync(path.join(env.RUNNER_TEMP ?? ".", "prereview-schema.json"), JSON.stringify(C.REVIEW_SCHEMA));
       const memo = await repoCodexMemo();
-      const cu = C.codexUsable({ sw: SW(), hasKey: env.ORCH_HAS_CODEX_KEY !== "no", st: C.limitByMemo(st, memo), memoUntil: memo.until, memoWhy: memo.why });
+      const cu = C.codexUsable({ sw: SW(), hasKey: hasCodexKey(), st: C.limitByMemo(st, memo), memoUntil: memo.until, memoWhy: memo.why });
       if (cu.ok) fs.writeFileSync(path.join(env.RUNNER_TEMP ?? ".", "review-base-codex.md"), C.reviewPrompt(run.plan, step, git("rev-parse", "HEAD"), { reviewer: "codex" }));
       else log(`Codex 미리 검수 안 함(${cu.why}${cu.until ? ` ~${cu.until}` : ""}) — 미리 검수는 Claude가 함`);
     } catch (e) { log(`Codex 미리 검수 지시 못 만듦(건너뜀): ${e.message}`); }

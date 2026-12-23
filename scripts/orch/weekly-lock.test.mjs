@@ -338,6 +338,7 @@ test("2.209.0 [겹침] 한도 짝·메모 걸린 시각·다른 계획의 남은
   assert.equal(C.limitLiftedEarly(C.limitPair(gateHeld), reading, now), false, "5시간 한도는 일찍 풀림 아님");
   assert.equal(C.limitLiftedEarly({ until: iso(3), since: iso(-24) }, reading, now), true, "옛 짝이면 잘못 풀림(되돌림 확인)");
   assert.deepEqual(C.limitPair({ held: { until: iso(5), since: iso(-1) }, claudeLimitedUntil: iso(5) }), { until: iso(5), since: iso(-1) });
+  assert.deepEqual(C.limitPair({ held: { until: iso(-1), since: iso(-6) }, claudeLimitedUntil: iso(5), claudeLimitedAt: iso(-1) }), { until: iso(5), since: iso(-1) }, "지난 대기보다 더 늦은 한도(다른 레인이 적음)를 봄");
   assert.deepEqual(C.limitPair(null), { until: null, since: null });
   // 메모의 걸린 시각: 적고 읽기, 100자 제한, 옛 메모는 null
   const d = C.claudeLimitDesc(iso(40), iso(-30));
