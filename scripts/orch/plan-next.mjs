@@ -391,15 +391,26 @@ export const PM_TODO_HEAD = "## PM이 할 일 (사용자는 안 봐도 됩니다
 const PM_TODO_RE = /^- \[[ xX]\] \(PM PR 몫\)/;
 export function splitPmTodos(lines) {
   const at = lines.findIndex((l) => l.startsWith("<details>")), top = at < 0 ? lines : lines.slice(0, at), rest = at < 0 ? [] : lines.slice(at);
-  const pm = top.filter((l) => PM_TODO_RE.test(l)), mine = top.filter((l) => !PM_TODO_RE.test(l) && l !== PM_TODO_HEAD);
-  while (mine.length && mine.at(-1) === "") mine.pop();
+  const pm = [], mine = [], item = (l) => /^- \[|^\s+\S/.test(l ?? "");
+  let mode = "";   // pm: PM 줄(딸린 들여쓴 메모도 같이 옮김), gap: PM 묶음을 뺀 자리 — 둘레 빈 줄이 사용자 목록 가운데 남지 않게 한 줄로 잇는다
+  for (const l of top) {
+    if (PM_TODO_RE.test(l) || (mode === "pm" && /^\s+\S/.test(l))) { pm.push(l); mode = "pm"; continue; }
+    if (l === PM_TODO_HEAD || (mode && l === "")) { mode = "gap"; continue; }
+    if (mode) {
+      while (mine.at(-1) === "") mine.pop();
+      if (mine.length && !(item(mine.at(-1)) && item(l))) mine.push("");
+      mode = "";
+    }
+    mine.push(l);
+  }
+  while (mine.at(-1) === "") mine.pop();
   return [...mine, ...(pm.length ? ["", PM_TODO_HEAD, "", ...pm] : []), ...(rest.length ? ["", ...rest] : [])];
 }
 
 /** Merge new human to-do lines into the orch:human Issue body (dedupe, keep done ones), and set the state marker.
  *  2.95.0: 링크·기호만 다른 같은 줄도 겹침으로 보고, 새 줄은 접힌 옛 항목(<details>) 앞에 넣고, done 항목은 체크한다. */
 export function humanBody(prevBody, { todos = [], state, done = [] }) {
-  let lines = stripMarkers(prevBody, "next").split("\n");
+  let lines = stripMarkers(String(prevBody ?? "").replace(/\r\n/g, "\n"), "next").split("\n");   // 웹에서 고친 본문은 줄 끝이 \r\n일 수 있음(2.236.0)
   const doneBy = new Map(done.map((d) => [d.text, d.why]));
   if (doneBy.size) lines = lines.map((l) => (/^- \[ \] /.test(l) && doneBy.has(itemText(l)) ? `- [x] ${itemText(l)} — 자동 확인: ${doneBy.get(itemText(l))}` : l));
   const have = new Set(lines.map((l) => todoKey(itemText(l))).filter(Boolean));

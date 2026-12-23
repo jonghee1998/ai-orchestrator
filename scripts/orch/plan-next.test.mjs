@@ -111,6 +111,18 @@ test("2.236.0 [경로·되풀이·없음] 사람 할 일: (PM PR 몫) 줄은 맨
   assert.ok(!humanBody("", { todos: ["결정"], state: st }).includes(PM_TODO_HEAD)); assert.match(readFileSync(new URL("./plan-next.mjs", import.meta.url), "utf8"), /줄 맨 앞에 `\(PM PR 몫\)`을 붙인다/);
 });
 
+test("2.236.0 [되풀이·순서·경로] PM 묶음이 이미 있는 목록에 새 할 일을 거듭 더해도 사용자 줄이 한 목록으로 이어지고 다시 저장해도 글자까지 같음 — 접힌 항목·\\r\\n·PM 줄에 딸린 메모도", () => {
+  const st = { none: true, mainSha: "a" }, old = "\n\n<details><summary>옛 항목</summary>\n\n- [x] 옛 일\n\n</details>";
+  const again = (b) => assert.equal(humanBody(b, { state: st }), b);
+  for (const tail of ["", old]) for (const nl of ["\n", "\r\n"]) {
+    let b = humanBody(`## 사람 할 일\n\n안내\n\n- [ ] 결정 0\n- [ ] (PM PR 몫) A\n  - 딸린 메모${tail}`, { state: st }); again(b);
+    for (const k of [1, 2, 3]) { b = humanBody(b.replace(/\n/g, nl), { todos: k === 2 ? ["결정 2", "(PM PR 몫) B"] : [`결정 ${k}`], state: st }); again(b); }
+    assert.ok(b.includes("안내\n\n- [ ] 결정 0\n- [ ] 결정 1\n- [ ] 결정 2\n- [ ] 결정 3\n\n## PM이 할 일"), b); assert.equal(b.split(PM_TODO_HEAD).length, 2); assert.ok(!b.includes("\r"));
+    assert.ok(b.includes("- [ ] (PM PR 몫) A\n  - 딸린 메모\n- [ ] (PM PR 몫) B")); assert.equal(b.includes("옛 일"), !!tail);
+  }
+  const only = humanBody("## 사람 할 일\n\n안내\n\n- [ ] (PM PR 몫) A\n\n사람이 쓴 글\n\n- [ ] 결정", { state: st }); again(only); assert.ok(only.includes("안내\n\n사람이 쓴 글\n\n- [ ] 결정\n\n## PM이 할 일"), only);
+});
+
 test("prompts: Codex is read-only fact finding; Claude gets the facts, the human-work rule and the output files", () => {
   const c = codexPrompt({ repo: "o/r" });
   assert.match(c, /읽기 전용/);
