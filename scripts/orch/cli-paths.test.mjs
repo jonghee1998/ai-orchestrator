@@ -133,23 +133,23 @@ test("2.200.0 plan-next claude: 긴 인수인계를 실제로 읽어 정리 규�
   assert.doesNotMatch(ask(30_000), /긴 인수인계 정리/);
 });
 
-test("2.200.0 plan-revise publish: 넣지 못한 고침은 댓글에 남아 다음 감사까지 전해지고, 고칠 것이 없으면 바로 시작한다", async () => {
+test("2.200.0 plan-revise publish: 반영 기록이 다음 감사까지 전해지고, 고칠 것이 없으면(빈 칸만 다름) 바로 시작한다", async () => {
   const { reviewComment, decide, reviewPrompt } = await import("./plan-review.mjs");
   const plan = { goal: "g", steps: [1, 2, 3].map((id) => ({ id, title: "t", task: `일 ${id}`, done_when: ["d"] })) };
   const it = { number: 5, state: "open", title: "[plan] x", labels: [], user: { login: "o" }, body: "```json\n" + JSON.stringify(plan) + "\n```" };
   const audit = { user: { id: 41898282, type: "Bot", login: "github-actions[bot]" }, created_at: "2026-12-23T00:00:00Z", body: reviewComment({ round: 1, hash: "h", reviewer: "claude", review: { verdict: "REVISE", summary: "s", findings: [{ step: 1, severity: "high", body: "지적" }] } }) };
   const routes = [{ method: "GET", path: "^/issues/5$", body: it }, { method: "GET", path: "^/issues/5/comments$", body: [audit] }, { method: "PATCH", path: "^/issues/5$", body: {} }, { method: "POST", path: "^/issues/5/(comments|labels)$", status: 201, body: {} }];
-  const run = (out) => runCli("plan-revise.mjs", ["publish"], routes, { files: { ".orch/PLAN_REVISED.json": JSON.stringify(out), ".orch/PLAN_REVISE_NOTES.md": "가".repeat(9000) }, env: { ISSUE: "5", ORCH_AUTO: "on" } });
-  const r = run({ partial: true, edits: [{ step: 1, field: "task", find: "일 1", replace: "새 일" }, { step: 2, field: "task", find: "없는 글", replace: "x" }] });
+  const run = (out) => runCli("plan-revise.mjs", ["publish"], routes, { files: { ".orch/PLAN_REVISED.json": JSON.stringify(out), ".orch/PLAN_REVISE_NOTES.md": "- 지적 1 → 스텝 1의 할 일을 고침" }, env: { ISSUE: "5", ORCH_AUTO: "on" } });
+  const r = run({ ...plan, steps: plan.steps.map((x) => (x.id === 1 ? { ...x, task: "새 일" } : x)) });
   assert.equal(r.status, 0, r.out);
   assert.ok(sent(r.calls, "POST", /comments$/)[0], r.out + JSON.stringify(r.calls));
   const note = sent(r.calls, "POST", /comments$/)[0].body.body;
-  assert.match(note, /⚠️ 계획에 넣지 못한 고침 1개[\s\S]*없는 글/);
+  assert.match(note, /스텝 1의 할 일을 고침/);
   assert.equal(sent(r.calls, "POST", /labels$/).length, 0);
   const next = { ...it, body: sent(r.calls, "PATCH", /^\/issues\/5$/)[0].body.body };
   const d = decide({ issue: next, comments: [audit, { user: { login: "o", type: "User" }, body: note }], env: { GITHUB_REPOSITORY: "o/r", ORCH_OPUS: "true" }, hasCodexKey: false });
-  assert.match(reviewPrompt({ plan: d.plan, round: 2, previous: d.previous, reviewer: "claude" }), /넣지 못한 고침 1개/);
-  const none = run({ partial: true });
+  assert.match(reviewPrompt({ plan: d.plan, round: 2, previous: d.previous, reviewer: "claude" }), /스텝 1의 할 일을 고침/);
+  const none = run({ ...plan, model: null });
   assert.equal(sent(none.calls, "PATCH", /^\/issues\/5$/).length, 0, "본문을 다시 쓰지 않음");
   assert.deepEqual(sent(none.calls, "POST", /labels$/)[0].body.labels, ["orch:go"]);
 });

@@ -2,7 +2,7 @@
 //   node plan-revise.mjs prepare  → outputs: skip, reason, prompt   (plan-revise.yml, before Claude)
 //   node plan-revise.mjs publish  → replaces the plan JSON in the Issue body (owner PAT, so the edit opens the
 //                                   next audit round), posts what was done, and on the final round adds orch:go.
-// Claude writes .orch/PLAN_REVISED.json (only the changes, 2.200.0; a whole plan is still accepted) and .orch/PLAN_REVISE_NOTES.md (finding → change).
+// Claude writes .orch/PLAN_REVISED.json (the whole revised plan) and .orch/PLAN_REVISE_NOTES.md (finding → change).
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -37,17 +37,6 @@ function rawPhase(body) {
   try { return JSON.parse(C.planBlockRe().exec(body ?? "")?.[1] ?? "null")?.phase ?? undefined; } catch { return undefined; }
 }
 
-export const PARTIAL_RULE = [
-  "1. `.orch/PLAN_REVISED.json`: **고친 곳만** 적은 JSON(코드 블록 없이 JSON만). 엔진이 지금 계획에 합친다. 안 바뀌는 글을 다시 쓰지 않는다.",
-  '   {"partial":true,"edits":[{"step":2,"field":"task","find":"지금 글 그대로","replace":"고친 글"}],"steps":[{"id":2,"done_when":["…전체 목록…"]}],"remove":[],"context":"…"}',
-  "   - `edits`: 긴 글(`task`, `context`는 step을 null로)이나 목록의 한 항목에서 일부만 바꿀 때. `find`는 그 칸에서 **딱 한 번만** 나오게 앞뒤 글을 넉넉히, 글자 그대로 옮긴다. 덧붙일 때는 바로 앞 문장을 find로 잡고 replace에 그 문장과 새 문장을 함께 쓴다.",
-  "   - `steps`: 칸 하나를 통째로 바꿀 때 그 칸만 적는다(목록 칸은 전체 목록). 없는 id는 새 스텝이라 모든 칸을 적는다(맨 뒤에 붙음). `remove`는 뺄 스텝 id — 남은 스텝의 번호와 `needs`는 엔진이 다시 맞춘다(여기 적는 번호는 모두 **지금 계획의 번호**). 다만 글 속에 적힌 '스텝 3' 같은 번호는 직접 고친다. 맨 위 칸(`goal`·`context` 등)은 바꿀 때만 적는다(빈 값은 '안 바꿈'으로 본다).",
-  "   - 쓰지 않는 칸은 빼도 된다. 거의 모두 바꿔야 하면 `partial` 없이 계획 전체를 적어도 된다.",
-].join("\n");
-
-/** 마지막 라운드: 못 넣은 고침을 봐 줄 다음 감사가 없으니, 고친 곳만 적지 않고 계획 전체를 적는다(예전 방식). */
-export const WHOLE_RULE = "1. `.orch/PLAN_REVISED.json`: 고친 계획 **전체** JSON(코드 블록 없이 JSON만). 마지막 라운드라 고친 곳만 적지 않는다. 안 바뀐 칸은 글자 그대로 옮긴다.";
-
 export function revisePrompt({ plan, review, final }) {
   return [
     "너는 이 저장소의 PM(Claude)이다. 자동 모드라 사람 없이 계획 감사 지적을 반영해 계획을 고친다. 저장소 코드는 바꾸지 않는다(.orch/ 결과 파일 두 개만 쓴다).",
@@ -68,7 +57,7 @@ export function revisePrompt({ plan, review, final }) {
     "- 계획 형식: goal, steps(최대 10개, 각 id·title·task·done_when, 선택 stop_if·model·paths·needs), 선택 phase·context·max_retries(0~3)·auto_merge·try. 기존 필드는 유지한다. paths(스텝이 바꿀 파일·폴더)·needs(먼저 끝나야 할 스텝 id, 없으면 [])가 빠진 스텝은 채우고, 스텝을 고치면 그 paths·needs도 맞춘다(동시 실행 판단에 쓰임).",
     ...C.planSelfCheckBlock(),
     "## 결과 (둘 다 반드시 작성 — 이미 된 일이면 위 규칙대로 PLAN_ALREADY_DONE.md 하나만)",
-    final ? WHOLE_RULE : PARTIAL_RULE,
+    "1. `.orch/PLAN_REVISED.json`: 고친 계획 JSON 전체(코드 블록 없이 JSON만).",
     "2. `.orch/PLAN_REVISE_NOTES.md`: 지적 번호마다 한 줄씩 '반영: 무엇을 어떻게' 또는 '반영 안 함: 근거'. 쉬운 한국어로.",
   ].join("\n\n");
 }
@@ -93,87 +82,6 @@ export function normalizeModels(plan) {
   return plan;
 }
 
-/**
- * 2.200.0 [토큰]: 고친 곳만 적은 결과({"partial":true, …})를 지금 계획에 합친다. 전에는 지적 몇 개를 고치려고 계획 전체(1.5만~2.5만 자)를 다시 썼다 —
- * 12-22~23 고치기 27번이 한 번에 평균 2만 2천 토큰을 썼고 대부분이 안 바뀐 글이었다.
- * - goal·context 등 맨 위 칸: 적은 칸만 바꾼다.  - steps: [{id, 바꿀 칸…}] — 있는 id면 적은 칸만, 없는 id면 새 스텝.  - remove: [id].
- * - edits: [{step: 2 | null, field: "task", find, replace}] — 긴 글의 일부만. find가 그 칸(목록이면 항목들)에서 정확히 한 번 나와야 한다.
- * 못 넣은 것은 problems에 남긴다(부르는 쪽이 버리지 않고 알리고, 다음 감사가 본다). 다음 감사가 없는 마지막 라운드에는 이 방식을 쓰라고 하지 않고 계획 전체를 적게 한다(revisePrompt).
- * 빈 값(null·빈 글·띄어쓰기뿐인 글, 빈 done_when·paths)은 스텝 안에서도 "안 바꿈" — 그대로 덮으면 계획 검사에 걸려 함께 낸 고침까지 모두 버려졌다(#918 검수 지적).
- */
-export function mergePartial(oldPlan, part) {
-  const plan = structuredClone(oldPlan);
-  const problems = [];
-  const idOf = (x) => (typeof x === "string" && /^\d+$/.test(x.trim()) ? Number(x) : x);   // "2"도 2로
-  const blank = (k, v) => v === null || (typeof v === "string" && !v.trim()) || (["done_when", "paths"].includes(k) && Array.isArray(v) && !v.length);
-  // 칸 하나의 모양이 틀렸다고 결과 전체가 거절되지 않게, 넣기 전에 칸마다 계획 검사를 해 본다
-  const OK_STEP = { id: 1, title: "t", task: "t", done_when: ["d"] };
-  const fits = (top = {}, step = {}) => C.validatePlan(normalizeModels(structuredClone({ goal: "g", ...top, steps: [{ ...OK_STEP, ...step }] }))).ok;
-  for (const [k, v] of Object.entries(part)) {
-    if (["partial", "steps", "remove", "edits"].includes(k)) continue;
-    if (blank(k, v)) continue;   // 빈 값은 '안 바꿈' — 예시 틀을 그대로 두고 비운 context가 계획의 맥락을 지우지 않게
-    if (TOP_KEYS.includes(k)) { if (fits({ [k]: v }) && (k !== "context" || typeof v === "string")) plan[k] = v; else problems.push(`${k}: 형식이 맞지 않음`); } else problems.push(`모르는 칸 '${C.oneLine(k, 40)}'`);
-  }
-  const at = (id) => plan.steps.find((s) => s.id === id);
-  for (const k of ["steps", "remove", "edits"]) if (part[k] !== undefined && part[k] !== null && !Array.isArray(part[k])) problems.push(`${k}가 목록이 아님`);
-  const remove = (Array.isArray(part.remove) ? part.remove : []).map(idOf), gone = new Map();
-  // needs를 적은 스텝과 안 적은 스텝(바로 앞을 기다림)이 섞였으면, 빼기 전에 지금 번호로 모두 적어 둔다 — 뺀 뒤에는 '바로 앞'이 다른 스텝이 된다
-  if (remove.length && plan.steps.some((s) => Array.isArray(s.needs))) for (const s of plan.steps) s.needs = [...C.stepNeeds(s)];
-  for (const id of remove) {
-    const s = at(id);
-    if (!s) { problems.push(`뺄 스텝 ${id}이 없음`); continue; }
-    gone.set(id, C.stepNeeds(s));
-    plan.steps = plan.steps.filter((x) => x.id !== id);
-  }
-  const wrote = new Map();   // 이번 결과가 스텝마다 이미 적은 칸 — 같은 칸을 두 번 적으면 앞의 것이 조용히 사라지지 않게 알린다
-  for (const raw of Array.isArray(part.steps) ? part.steps : []) {
-    const id = idOf(raw?.id);
-    if (!Number.isInteger(id) || id < 1) { problems.push("id 없는 스텝"); continue; }
-    const s = { id };
-    for (const [k, v] of Object.entries(raw)) {
-      if (k === "id" || blank(k, v)) continue;
-      if (!STEP_KEYS.includes(k)) problems.push(`Step ${id}: 모르는 칸 '${C.oneLine(k, 40)}'`);
-      else if (k === "needs" ? !Array.isArray(v) : !fits({}, { [k]: v })) problems.push(`Step ${id} ${k}: 형식이 맞지 않음`);
-      else s[k] = k === "needs" ? v.map(idOf) : v;
-    }
-    const cur = at(id);
-    if (!cur && !["title", "task", "done_when"].every((k) => k in s)) { problems.push(`새 스텝 ${id}: 제목·할 일·완료 기준이 다 있어야 함`); continue; }
-    const mine = wrote.get(id) ?? new Set(), twice = Object.keys(s).filter((k) => mine.has(k));
-    if (twice.length) { problems.push(`Step ${id}: 같은 칸(${twice.join("·")})을 두 번 적어 뒤에 적은 것${s.title ? `('${C.oneLine(s.title, 60)}')` : ""}은 통째로 넣지 않음`); continue; }   // 다른 스텝일 수 있어 나머지 칸도 섞지 않는다
-    for (const k of Object.keys(s)) if (k !== "id") mine.add(k);
-    wrote.set(id, mine);
-    if (cur) Object.assign(cur, s); else plan.steps.push(s);
-  }
-  plan.steps.sort((a, b) => a.id - b.id);
-  for (const e of Array.isArray(part.edits) ? part.edits : []) {
-    const id = idOf(e?.step ?? null), o = id === null ? plan : at(id);
-    const name = `${id === null ? "계획" : `Step ${id}`} ${e?.field}`;
-    const cur = o?.[e?.field];
-    const list = typeof cur === "string" ? [cur] : Array.isArray(cur) && cur.every((x) => typeof x === "string") ? cur : null;
-    if (!list || typeof e.find !== "string" || !e.find || typeof e.replace !== "string") { problems.push(`${name}: 고칠 자리나 글이 없음`); continue; }
-    const hits = list.reduce((n, x) => n + x.split(e.find).length - 1, 0);
-    if (hits !== 1) { problems.push(`${name}: '${C.oneLine(e.find, 60)}'이 ${hits}번 나옴(한 번이어야 함)`); continue; }
-    const next = list.map((x) => x.split(e.find).join(e.replace)).filter((x) => x.trim());
-    if (!next.length && !(e.field === "context" || e.field === "stop_if")) { problems.push(`${name}: 고치면 칸이 비어 넣지 않음`); continue; }
-    const value = typeof cur === "string" ? next[0] ?? "" : next;
-    if (!(id === null ? fits({ [e.field]: value }) : fits({}, { [e.field]: value }))) { problems.push(`${name}: 고친 값의 형식이 맞지 않음`); continue; }
-    o[e.field] = value;
-  }
-  // 빼거나 건너뛴 번호를 1부터 다시 매기고 needs도 맞춘다(엔진은 1부터 차례인 번호만 받음). 뺀 스텝을 기다리던 스텝은 그 스텝이 기다리던 것을 대신 기다린다
-  const num = new Map(plan.steps.map((s, i) => [s.id, i + 1]));
-  const to = (x) => (num.has(x) ? [num.get(x)] : gone.has(x) ? gone.get(x).flatMap(to) : null);
-  for (const s of plan.steps) {
-    if (Array.isArray(s.needs)) {
-      const next = s.needs.map(to);
-      if (next.includes(null) || next.flat().some((x) => x >= num.get(s.id))) { problems.push(`Step ${s.id}: needs에 없거나 뒤에 있는 스텝 — 바로 앞 스텝을 기다리게 함`); delete s.needs; } else s.needs = [...new Set(next.flat())];
-    }
-    s.id = num.get(s.id);
-  }
-  return { plan, problems };
-}
-/** 엔진이 읽는 칸(validatePlan) + 기존 계획의 phase. 이 밖의 칸은 조용히 버리지 않고 알린다(예: edits를 edit로 적음). */
-const TOP_KEYS = ["goal", "context", "phase", "model", "max_retries", "auto_merge", "try", "after", "kind"];
-const STEP_KEYS = ["id", "title", "task", "done_when", "stop_if", "model", "paths", "needs"];
 /** 정규화한 계획이 같은가. 글자로 비교하면 엔진이 채운 빈 칸(model: null)만으로 '바뀜'이 되어, 고칠 것이 없는데 다음 감사를 기다리며 멈췄다(2.200.0). */
 export const samePlan = (a, b) => {
   const x = C.validatePlan(normalizeModels(structuredClone(a))), y = C.validatePlan(normalizeModels(structuredClone(b)));
@@ -189,18 +97,12 @@ export const samePlan = (a, b) => {
 export function checkRevised(text, oldPlan, { final = true } = {}) {
   let raw;
   try { raw = JSON.parse(C.aiJsonText(text)); } catch (e) { return { ok: false, error: `JSON 파싱 실패: ${e.message}` }; }
-  let problems = [];
-  if (raw?.partial === true) {
-    ({ plan: raw, problems } = mergePartial(oldPlan, raw));
-    // 하나도 못 넣었으면 '고칠 것이 없음'이 아니라 실패다 — 그대로 두면 지적을 안 고친 계획이 바로 시작된다
-    if (problems.length && samePlan(raw, oldPlan)) return { ok: false, error: `고친 곳을 하나도 넣지 못함: ${problems.join("; ")}` };
-  }
-  if (raw && typeof raw === "object" && raw.phase === undefined && oldPlan.phase !== undefined) raw.phase = oldPlan.phase;   // 전체를 다시 쓴 결과에도 단계를 이어받음
+  if (raw && typeof raw === "object" && raw.phase === undefined && oldPlan.phase !== undefined) raw.phase = oldPlan.phase;   // AI가 빠뜨려도 단계를 이어받음
   normalizeModels(raw);
   const v = C.validatePlan(raw);
-  if (!v.ok) return problems.length ? { ...v, error: `${v.error} (${problems.join("; ")})` } : v;
+  if (!v.ok) return v;
   if (final && v.plan.goal !== oldPlan.goal) return { ok: false, error: "목표(goal)가 바뀜(마지막 라운드)" };
-  return { ok: true, plan: raw, problems };
+  return { ok: true, plan: raw };
 }
 
 export function noteComment({ round, final, notes, changed, start }) {
@@ -281,9 +183,8 @@ async function publish() {
   // Start now: last round (no more audits), or PM decided nothing needs changing. A broken result before the
   // last round stops here for a person.
   const start = d.final || (r.ok && !changed);
-  const extra = !r.ok ? `\n\n⚠️ 고친 계획을 쓰지 못했습니다: ${r.error}`
-    : r.problems.length ? `\n\n⚠️ 계획에 넣지 못한 고침 ${r.problems.length}개(나머지는 넣음):\n${r.problems.map((x) => `- ${x}`).join("\n").slice(0, 800)}` : "";
-  await gh.post(`/issues/${n}/comments`, { body: noteComment({ round: d.review.round, final: d.final, notes: notes.trim().slice(0, 5000) + extra, changed, start }) });
+  const extra = r.ok ? "" : `\n\n⚠️ 고친 계획을 쓰지 못했습니다: ${r.error}`;
+  await gh.post(`/issues/${n}/comments`, { body: noteComment({ round: d.review.round, final: d.final, notes: notes + extra, changed, start }) });
   if (start) await gh.post(`/issues/${n}/labels`, { labels: [C.LABELS.go] });   // owner label → the engine starts
   console.log(`[plan-revise] #${n} round ${d.review.round} changed=${changed} final=${d.final}`);
 }
