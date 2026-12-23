@@ -263,6 +263,11 @@ test("2.199.0 [빈 값·없음·경계] partialDocs: 같은 규칙의 문서를 
   assert.deepEqual(partialDocs([h, "a.py"], rules), []);
   assert.deepEqual(partialDocs([".github/workflows/x.yml", h], rules), []);
   assert.deepEqual(partialDocs([ci, h], rules, [`글\n\nDocs-Skip: ${m} - 시간 제한만 바뀜`]), []);
+  assert.equal(partialDocs([ci, h], rules, [`글\n\nDocs-Skip: ${m} -\nCo-Authored-By: a - b`]).length, 1, "이유가 없는데 다음 줄을 이유로 읽지 않음");
+  assert.deepEqual(partialDocs([ci, h], rules, [], { edited: [ci, h, m] }), [], "면제된 커밋이 고친 문서도 고친 것");
+  const arch = [{ ...rules[0], must: [h, ARCH_DOC] }];
+  assert.deepEqual(partialDocs([ci, h], arch), [{ rule: "워크플로·운영", missing: [ARCH_DOC] }]);
+  assert.deepEqual(partialDocs([ci, h], arch, [], { archWaived: new Set([ci]) }), [], "Arch-Impact: none도 인정");
   assert.equal(partialDocs([ci, h], rules, [`Docs-Skip: ${m} -`, `Docs-Skip: docs/OTHER.md - 이유`, null]).length, 1, "이유가 없거나 다른 문서면 그대로 알림");
   assert.deepEqual(partialDocs([ci, h], [{ ...rules[0], must: [h, "docs/changes/*.json"] }]), []);
   for (const r of [[], null, undefined, [{ id: "a", when: ["**"], must: [h] }]]) assert.deepEqual(partialDocs([ci, h], r), []);

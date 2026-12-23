@@ -77,16 +77,17 @@ export function impactViolations(changed, rules, archWaived = new Set()) {
 /**
  * 2.199.0: 규칙은 지켰지만(must 하나는 고침) 같은 규칙의 다른 문서를 안 고친 것 → [{rule, missing}]. 검수는 남은 문서도 요구해 PM PR이
  * 여섯 번 되돌아왔다(퀀트 #654·#664·#677, 티칭 #315, 대시보드 #243). 올리기 전 검사만 쓴다(CI 판정은 그대로).
- * 안 고쳐도 되면 커밋 글에 `Docs-Skip: <문서> - 이유`. must가 글롭이면(변경 기록 등) 그 규칙은 기록의 docs 칸이 맡으므로 보지 않는다.
+ * 안 고쳐도 되면 커밋 글에 `Docs-Skip: <문서> - 이유`(구조 그림은 이미 있는 `Arch-Impact: none`도 됨). edited: 면제된 커밋이 고친 것까지 모두. must가 글롭이면(변경 기록 등) 그 규칙은 기록의 docs 칸이 맡으므로 보지 않는다.
  */
-export function partialDocs(changed, rules, messages = []) {
-  const skip = new Set(messages.flatMap((m) => [...String(m ?? "").matchAll(/^Docs-Skip:\s*(\S+)\s*-\s*\S/gim)].map((x) => x[1])));
+export function partialDocs(changed, rules, messages = [], { edited = changed, archWaived = new Set() } = {}) {
+  const skip = new Set(messages.flatMap((m) => [...String(m ?? "").matchAll(/^Docs-Skip:[ \t]*(\S+)[ \t]*-[ \t]*\S/gim)].map((x) => x[1])));
   const out = [];
   for (const r of rules ?? []) {
     const must = r.must ?? [];
     if (must.length < 2 || must.some((m) => /[*?]/.test(m))) continue;
-    if (!changed.some((f) => matchAny(f, r.when) && !matchAny(f, r.except ?? [])) || !changed.some((f) => must.includes(f))) continue;
-    const missing = must.filter((m) => !changed.includes(m) && !skip.has(m));
+    const hit = changed.filter((f) => matchAny(f, r.when) && !matchAny(f, r.except ?? []));
+    if (!hit.length || !edited.some((f) => must.includes(f))) continue;
+    const missing = must.filter((m) => !edited.includes(m) && !skip.has(m) && !(m === ARCH_DOC && hit.every((f) => archWaived.has(f))));
     if (missing.length) out.push({ rule: r.id, missing });
   }
   return out;
