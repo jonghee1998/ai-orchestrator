@@ -1,0 +1,16 @@
+{
+  "version": "2.236.0",
+  "date": "2026-12-24",
+  "engine": true,
+  "title": "사용자가 볼 할 일과 PM 할 일을 나누고, GitHub 한도를 고장으로 치지 않기 (엔진 2.236.0)",
+  "items": [
+    "'사람 할 일' 목록에 새로 생기는 PM 할 일은 접힌 칸에 따로 넣어요. 사용자가 볼 것이 묻히지 않아요.",
+    "GitHub 시간당 한도가 차면 엔진 시험이 '실패'로 끝나 빨간 표시가 붙었어요(12-24 새벽 네 번). 이제 곧 풀리면 기다렸다 이어 보고, 아니면 다음 차례에 이어 봐요.",
+    "중단된 엔진 시험 계획이 시험장에 열린 채 남지 않게, 새 시험을 열 때 닫아요.",
+    "화면 설정 파일이 없는 저장소에서 화면 사진 확인을 묻지 않고 기다리기만 할 수 있던 것을 고쳤어요."
+  ],
+  "dev": "plan-next.insertTodos(humanBody가 저장할 때 새 줄만 끼움, 이미 있는 줄은 옮기지 않음), PM_TODO_OPEN. canary.follow가 rateLimited면 retryAfterMs 대기 또는 정상 종료, closeOldTrials. main.prFingerprint: impact-map.json 404는 head-지문(못 읽음은 null). 안 쓰는 outside-work.uiOf 삭제.",
+  "docs": [
+    "docs/ORCH_MANUAL.md"
+  ]
+}

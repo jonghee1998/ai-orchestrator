@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import fs from "node:fs";
-import { failCount, pmFailNext, SELF_CHECKS, decidePmMerge, HUMAN_ONLY_RE, RECUR_REASON, CONFLICT_REASON, conflictMark, needsNote, pmReviewPrompt, CI_PASSED_LINE, shouldDisableAutoMerge, disableAutoMerge, preflightWarning, PREFLIGHT_WARN, PM_REVIEW_SWEEP, PM_FAIL_NEXT, pmReviewNext, replacedCandidates, replacedComments, decideWithCarried, reviewPrevious, insteadOf, PM_REVIEW_PROBES, probeNote } from "./pm-merge.mjs";
+import { failCount, pmFailNext, SELF_CHECKS, decidePmMerge, HUMAN_ONLY_RE, RECUR_REASON, CONFLICT_REASON, conflictMark, needsNote, pmReviewPrompt, CI_LINE, shouldDisableAutoMerge, disableAutoMerge, preflightWarning, PREFLIGHT_WARN, PM_REVIEW_SWEEP, PM_FAIL_NEXT, pmReviewNext, replacedCandidates, replacedComments, decideWithCarried, reviewPrevious, insteadOf, PM_REVIEW_PROBES, probeNote } from "./pm-merge.mjs";
 import * as C from "./core.mjs";
 import { CODEX_BOT } from "./core.mjs";
 
@@ -130,19 +130,56 @@ test("2.42.0: main과 충돌하면 기다리고, 커밋마다 한 번만 알린�
   assert.equal(needsNote([{ body: null }], conflictMark(SHA)), true);
 });
 
-test("2.53.0: 대체 검수는 CI 통과 뒤에만 열리니, 프롬프트가 전체 테스트·타입 검사를 다시 돌리라고 하지 않는다", () => {
-  // CI가 대기·실패면 검수 요청 자체가 없음(전제)
+test("2.53.0: 합치기는 CI가 통과해야만 하니, 프롬프트가 전체 테스트·타입 검사를 다시 돌리라고 하지 않는다", () => {
+  // 올리기 전 검사를 안 돌린 PR은 CI가 대기·실패면 검수 요청 자체가 없음
   assert.notEqual(decidePmMerge(base({ checks: [{ name: "test", status: "in_progress" }], comments: [], codexOn: false })).action, "review");
   assert.notEqual(decidePmMerge(base({ checks: [{ name: "test", status: "completed", conclusion: "failure" }], comments: [], codexOn: false })).action, "review");
   assert.equal(decidePmMerge(base({ comments: [], codexOn: false })).action, "review");
   const p = pmReviewPrompt({ number: 5, title: "t", body: "b" });
-  assert.ok(p.includes(CI_PASSED_LINE));
+  assert.ok(p.includes(CI_LINE));
   assert.doesNotMatch(p, /`npm test`|npm run typecheck/, "no full re-run (reviewer's allowedTools has no npm run, so it was denied)");
   assert.match(p, /node --test 파일/);
   const y = fs.readFileSync(new URL("../../.github/workflows/engine-pm-merge.yml", import.meta.url), "utf8");
   const tools = y.match(/--allowedTools "([^"]+)"/)[1];
-  assert.doesNotMatch(tools, /Bash\(npm/, "PM 검수자는 npm을 돌리지 않음(CI가 이미 통과) — 2.53.0에서 뺀 권한");
+  assert.doesNotMatch(tools, /Bash\(npm/, "PM 검수자는 npm을 돌리지 않음(전체 테스트는 CI가 봄) — 2.53.0에서 뺀 권한");
   assert.match(tools, /Bash\(node:\*\)/);
+});
+
+const PF = `\npm-preflight: ✅ doc-sync 통과 (기준 origin/main, 커밋 ${SHA.slice(0, 7)})`;
+const ciNow = (o = {}) => base({ pr: pr({ body: "## 재발 방지\n- 테스트\n" + PF }), checks: [{ name: "lint", status: "completed", conclusion: "success" }, { name: "test", status: "in_progress", conclusion: null }], comments: limit, ...o });
+
+test("2.239.0 [경로]·[되풀이] Codex 없이 하는 Claude 검수는 CI가 도는 동안 한 번만 열고, 합치기는 CI가 통과해야 한다", () => {
+  assert.equal(decidePmMerge(ciNow()).action, "review");
+  assert.equal(decidePmMerge(ciNow({ comments: [], codexOn: false })).action, "review", "Codex OFF");
+  assert.equal(decidePmMerge(ciNow({ comments: [], codexLimitedUntil: "2026-12-06T00:00:00Z", nowMs: Date.parse("2026-12-05T00:00:00Z") })).action, "review", "한도 메모");
+  const at = Date.parse("2026-12-05T01:30:00Z"), asked = [...limit, { user: { login: "o", id: 9, type: "User" }, created_at: "2026-12-05T01:30:00Z", body: `<!-- orch-pm-review-req:v1 ${SHA} -->` }];
+  assert.deepEqual([decidePmMerge(ciNow({ comments: asked, nowMs: at + 60_000 }))].map((d) => [d.action, d.reason]), [["wait", "Claude 검수 진행 중"]], "두 번 부르지 않음");
+  // 판정이 CI보다 먼저 나옴: PASS여도 CI가 끝날 때까지 안 합치고, CI가 실패하면 안 합친다
+  const passed = [...asked, claude(SHA, "PASS")];
+  assert.deepEqual(decidePmMerge(ciNow({ comments: passed })), { action: "wait", reason: "CI 대기" });
+  assert.match(decidePmMerge(ciNow({ comments: passed, checks: [{ name: "test", status: "completed", conclusion: "failure" }] })).reason, /CI 실패/);
+  assert.equal(decidePmMerge(ciNow({ comments: passed, checks: ok })).action, "merge");
+});
+
+test("2.239.0 [없음]·[경계]·[실패] CI를 기다리는 때: 올리기 전 검사가 없거나 실패, CI 기록 없음·실패, Codex가 볼 수 있음, Codex 지적 재판정", () => {
+  for (const body of ["## 재발 방지\n- 테스트", "## 재발 방지\npm-preflight: ❌ 테스트 실패", "## 재발 방지\npm-preflight:", "## 재발 방지\npm-preflight: ✅ x (기준 m, 커밋 ccccccc)", "## 재발 방지\npm-preflight: ✅ x"]) assert.deepEqual(decidePmMerge(ciNow({ pr: pr({ body }) })), { action: "wait", reason: "CI 대기" }, body);
+  assert.equal(decidePmMerge(ciNow({ checks: [] })).reason, "CI 기록 없음");
+  assert.match(decidePmMerge(ciNow({ checks: [{ name: "test", status: "completed", conclusion: "failure" }] })).reason, /CI 실패/);
+  assert.deepEqual(decidePmMerge(ciNow({ checks: [{ name: "screens", status: "completed", conclusion: "failure" }, { name: "test", status: "in_progress", conclusion: null }] })), { action: "wait", reason: "CI 대기" }, "하나가 이미 실패했으면 나머지가 돌고 있어도 안 엶");
+  assert.equal(decidePmMerge(ciNow({ checks: [{ name: "engine-canary", status: "completed", conclusion: "failure" }, { name: "test", status: "in_progress", conclusion: null }] })).action, "review", "시험장 검사(SELF_CHECKS) 실패는 세지 않음");
+  assert.deepEqual(decidePmMerge(ciNow({ comments: [] })), { action: "wait", reason: "CI 대기" }, "Codex를 쓸 수 있으면 전처럼(PR을 열면 Codex가 스스로 봄)");
+  assert.deepEqual(decidePmMerge(ciNow({ comments: codex(SHA, true) })), { action: "wait", reason: "CI 대기" }, "Codex 지적 재판정은 CI 결과를 봐야 함");
+  assert.deepEqual(decidePmMerge(ciNow({ comments: codex(SHA, false) })), { action: "wait", reason: "CI 대기" });
+  assert.deepEqual(decidePmMerge(ciNow({ opusOn: false })), { action: "wait", reason: "CI 대기" });
+  assert.equal(decidePmMerge(ciNow({ labels: [] })).action, "skip");
+  // 검수 지시: CI가 도는 중에도 끝난 뒤에도 맞는 말만. Codex OFF·한도면 Codex 지적이 남은 채 CI 도는 중에 열릴 수 있다
+  assert.equal(decidePmMerge(ciNow({ comments: codex(SHA, true), codexOn: false })).action, "review");
+  assert.equal(decidePmMerge(ciNow({ comments: [...codex(SHA, true), { ...limit[0], created_at: "2026-12-05T03:00:00Z" }] })).action, "review");
+  for (const found of [[], [{ path: "a", line: 1, body: "이 변경으로 CI가 실패한다" }]]) {
+    const p = pmReviewPrompt({ number: 5, title: "t", body: "b" }, found);
+    assert.ok(p.includes(CI_LINE) && !/이미 통과했다/.test(p), JSON.stringify(found));
+  }
+  assert.match(CI_LINE, /아직 안 끝난 것도, 'CI가 실패한다'는 지적도 FAIL 이유로 세지 않는다/);
 });
 
 test("2.93.0: Claude FAIL on an earlier head → a Codex pass on the new head is not enough; Claude must PASS the new head too", () => {
