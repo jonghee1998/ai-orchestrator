@@ -20,12 +20,13 @@ import { readTestSwitches, SANDBOX_REPO, TEST_FILE } from "./orch/test-switches.
 import { projectCaller } from "./engine-callers.mjs";
 import { QUIET_UNTIL, DRIFT_MARK } from "./health.mjs";
 import { kstWall } from "./orch/iso-time.mjs";   // 2.159.0 한국 시각 한 곳
+import { SETUP_LABEL } from "./orch/setup-check.mjs";
+import { LIMIT_MAX_MS } from "./orch/limit.mjs";
 
 export const TICK_MIN = 20;          // 순찰 깨우기 간격
 export const RUN_FOR_MIN = 340;      // 잡 시간 한도(6시간) 안에서 다음 지킴이에게 넘기는 시각
 export const RETRO_EVERY = 9;        // 9번째 깨우기마다(3시간) 회고 따라잡기
 export const PATROL_EVENT = "orch-patrol";
-export const DRIFT_LABEL = "orch:setup";
 export { DRIFT_MARK };   // 2.88.0: health.mjs에서 정의(건강검진이 같은 차이를 두 번 알리지 않으려고 읽음)
 
 /** 등록부 → 순찰을 깨울 저장소 목록(시험장 제외, 중복 제거). */
@@ -44,7 +45,6 @@ export function patrolRepos(registry) {
  */
 export const LIMIT_POLL_MIN = 2;
 export const LIMIT_MARGIN_SEC = 60;
-const LIMIT_AHEAD_MS = 8 * 24 * 3600 * 1000;   // 가장 긴 한도 창은 7일 — 그보다 먼 시각은 무시
 
 /** 한도 메모를 볼 저장소: 정기 깨우기 대상 + 시험장. */
 export function limitRepos(registry) {
@@ -68,7 +68,7 @@ export function limitWakes(memos, woken, nowMs) {
     if (!Number.isFinite(t) || woken?.get(repo) === until) continue;
     const at = t + LIMIT_MARGIN_SEC * 1000;
     if (at <= nowMs) { if (nowMs - at <= TICK_MIN * 60000) due.push({ repo, until }); }
-    else if (at - nowMs <= LIMIT_AHEAD_MS) nextAt = nextAt == null ? at : Math.min(nextAt, at);
+    else if (at - nowMs <= LIMIT_MAX_MS) nextAt = nextAt == null ? at : Math.min(nextAt, at);
   }
   return { due, nextAt };
 }
@@ -109,7 +109,7 @@ export function lockLifts(prev, cur, nowMs) {
     const p = prev?.[g];
     if (c?.lock) {
       const t = Date.parse(c.resetsAt ?? "");
-      if (Number.isFinite(t)) { const at = t + LIMIT_MARGIN_SEC * 1000; if (at > nowMs && at - nowMs <= LIMIT_AHEAD_MS) nextAt = nextAt == null ? at : Math.min(nextAt, at); }
+      if (Number.isFinite(t)) { const at = t + LIMIT_MARGIN_SEC * 1000; if (at > nowMs && at - nowMs <= LIMIT_MAX_MS) nextAt = nextAt == null ? at : Math.min(nextAt, at); }
       continue;
     }
     if (!p?.lock) continue;
@@ -274,7 +274,7 @@ export async function reportDrift({ registry, hub, read, log = console.log }) {
     hubAt: async (f, at = ref) => b64(await read.get(`/repos/${registry.hub}/contents/.github/workflows/${f}?ref=${encodeURIComponent(at)}`)),
     projectAt: async (repo, f) => { const r = await read.get(`/repos/${repo}/contents/.github/workflows/${f}?ref=main`, { allow404: true }); return r === null ? "" : b64(r); },
   });
-  const open = (await hub.get(`/issues?labels=${encodeURIComponent(DRIFT_LABEL)}&state=open&per_page=20`).catch(() => null)) ?? null;
+  const open = (await hub.get(`/issues?labels=${encodeURIComponent(SETUP_LABEL)}&state=open&per_page=20`).catch(() => null)) ?? null;
   if (open == null) { for (const d of drift) console.log(`::warning::호출 파일 ${d.why}: ${d.repo} ${d.file}`); return { drift, unsure }; }
   const mine = open.find((i) => !i.pull_request && String(i.body ?? "").includes(DRIFT_MARK));
   if (!drift.length) {
@@ -289,8 +289,8 @@ export async function reportDrift({ registry, hub, read, log = console.log }) {
   try {
     if (mine) { if (mine.body !== body) await hub.patch(`/issues/${mine.number}`, { body }); }
     else {
-      try { await hub.post("/labels", { name: DRIFT_LABEL, color: "fbca04", description: "엔진 설정 점검" }); } catch (e) { if (e.status !== 422) throw e; }
-      await hub.post("/issues", { title: "[설정] 프로젝트 호출 파일이 엔진과 다름", body, labels: [DRIFT_LABEL] });
+      try { await hub.post("/labels", { name: SETUP_LABEL, color: "fbca04", description: "엔진 설정 점검" }); } catch (e) { if (e.status !== 422) throw e; }
+      await hub.post("/issues", { title: "[설정] 프로젝트 호출 파일이 엔진과 다름", body, labels: [SETUP_LABEL] });
     }
   } catch (e) { log(`drift issue failed: ${e.message}`); }
   return { drift, unsure };

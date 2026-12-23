@@ -11,12 +11,14 @@ export { changedPaths };
 import { WORDING_IMPL, WORDING_REVIEW } from "./wording.mjs";   // 2.142.0 문구 규칙
 import { MOCKUP_KIND, MOCKUP_PLAN_RULE, mockupProblems, mockupRules } from "./mockup.mjs";   // 2.143.0 화면 시안
 import { TIMERS, parkedSince, minutesSince, cancelledState, isPlanIssue, PLAN_STOP_LABELS, labelNames, planStopLabel } from "./reconcile.mjs";
-import { withTestSwitches } from "./test-switches.mjs";
+import { withTestSwitches, mapModelArgs } from "./test-switches.mjs";
 import { LOG_MARK, FAIL, reviewFailReason, ciFailReason } from "./log-kinds.mjs";   // 2.157.0 진행 기록 문구 한 장부
 import { isTestPath, inTestDir } from "./test-files.mjs";   // 2.157.0 테스트 파일 판정 한 규칙
 import { writeMarker, readMarker, lastMarker, stripMarkers, planState } from "./markers.mjs";   // 2.159.0 표식 한 곳
 import { bashRule, STEP_REVIEW_BASH, PREREVIEW_BASH } from "./bash-rule.mjs";   // 2.216.0 스텝 검수도 되는 명령을 미리 안다
-import { kst as kstText } from "./iso-time.mjs";   // 2.159.0 한국 시각 표시 한 곳
+import { kst as kstText, WD_KO as WEEKDAY_KO } from "./iso-time.mjs"; export { WEEKDAY_KO };   // 2.159.0 한국 시각 표시 한 곳
+import { LIMIT_MAX_MS } from "./limit.mjs";
+import { escRe } from "./data-files.mjs";
 export { isPlanIssue };
 
 export const CODEX_BOT = Object.freeze({ login: "chatgpt-codex-connector[bot]", id: 199175422, type: "Bot" });
@@ -357,7 +359,7 @@ export const MODEL_IDS = Object.freeze({ opus: OPUS_ID });
 /** 모델 이름 하나를 실제로 부를 이름으로. */
 export const modelId = (m) => MODEL_IDS[m] ?? m;
 /** claude_args 조각의 --model·--fallback-model 값을 modelId로. 나머지 글자는 그대로. */
-export const modelIdArgs = (args) => (args ? String(args).replace(/(--(?:fallback-)?model )(\S+)/g, (_all, flag, m) => flag + modelId(m)) : args);
+export const modelIdArgs = (args) => (args ? mapModelArgs(args, modelId) : args);
 /** After this many failed reviews on one step, a light model is escalated to the heavy one. */
 export const ESCALATE_AFTER = 2;
 /**
@@ -738,11 +740,10 @@ export function claudeMemoNeedsUpdate(label, until, reading = null, nowMs = Date
 export const withRepoLimit = (st, memo, nowMs = Date.now(), why = null) =>
   (memo && !codexLimited(st, nowMs) ? { ...(st ?? {}), codexLimitedUntil: memo, ...(why === "login" ? { codexLimitWhy: "login" } : {}) } : st);
 
-const MAX_LIMIT_MS = 8 * 24 * 3600 * 1000;   // the longest Codex window is 7 days; anything later is nonsense
 /** A limit-lift time worth keeping: an ISO time in the future, at most 8 days ahead. Otherwise null. */
 export function validLimitUntil(v, nowMs = Date.now()) {
   const t = typeof v === "string" ? Date.parse(v) : NaN;
-  return Number.isFinite(t) && t > nowMs && t - nowMs <= MAX_LIMIT_MS ? new Date(t).toISOString() : null;
+  return Number.isFinite(t) && t > nowMs && t - nowMs <= LIMIT_MAX_MS ? new Date(t).toISOString() : null;
 }
 
 /**
@@ -1015,7 +1016,6 @@ export function composeBody(original, plan, state, now = new Date()) {
   return `${stripManaged(original)}\n\n<!-- orch-board:start -->\n${board}\n<!-- orch-board:end -->\n${stateMarker(state)}\n`;
 }
 
-export const WEEKDAY_KO = ["일", "월", "화", "수", "목", "금", "토"];
 
 /** "2026-11-21(토) 08:00 KST" — the weekday avoids date mix-ups on a phone. 2.159.0: iso-time.mjs 한 곳, 값이 없거나 깨지면 "-"(전에는 예외). */
 export const kst = (iso) => kstText(iso);
@@ -1751,7 +1751,7 @@ export function handoffSections(text, names = HANDOFF_OWN, max = HANDOFF_NOTE_MA
   const body = String(text ?? "").replace(/\r\n/g, "\n").split(/\n---\n/)[0];
   const out = [];
   for (const name of names) {
-    const esc = name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+    const esc = escRe(name);
     const m = new RegExp(`(?:^|\\n)##[ \\t]*${esc}[ \\t]*\\n([\\s\\S]*?)(?=\\n#{1,3}\\s|$)`).exec(body);
     const v = (m?.[1] ?? "").trim();
     if (v) out.push(`## ${name}\n${v}`);

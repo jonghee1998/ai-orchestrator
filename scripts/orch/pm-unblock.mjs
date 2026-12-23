@@ -14,6 +14,7 @@ import * as C from "./core.mjs";
 import { client } from "./github.mjs";
 import { replacePlan } from "./plan-revise.mjs";
 import { applyWeeklyLock } from "./weekly-lock.mjs";
+import { HUB_REPO } from "./test-switches.mjs"; export { HUB_REPO };
 import { outputWriter } from "./gh-output.mjs";
 
 export const RESUME_MARK = "<!-- orch:pm-resume -->";
@@ -22,7 +23,6 @@ export const MAX_AUTO_RESUMES = 3;
 /** PM 자동 재개 댓글 수(엔진 2.105.0: 고치기 2번째 새 반례를 PM 재설계로 앞당길 때 엔진도 같은 셈을 쓴다). 믿을 수 있는 댓글만 넘긴다. */
 export const countAutoResumes = (comments) => (comments ?? []).filter((c) => (c.body ?? "").startsWith(RESUME_MARK) && /PM 자동 재개/.test(c.body ?? "")).length;
 /** 2.193.0: 허브 저장소(건강검진 health.yml이 사는 곳). 엔진 워크플로가 엔진을 받아 오는 주소와 같아야 한다(pm-unblock.test가 확인). */
-export const HUB_REPO = "jonghee1998/ai-orchestrator";
 /** 이번 중단을 PM이 처리했다는 표시(중단 시각으로 묶음). */
 export const unblockTag = (blockedAt) => `<!-- pm-unblock:${blockedAt} -->`;
 

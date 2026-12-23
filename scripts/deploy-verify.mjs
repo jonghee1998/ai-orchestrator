@@ -5,7 +5,7 @@
 //   drift           — 실제 주소 빌드 커밋과 main 사이에 화면 변경이 30분 넘게 남아 있으면 알림 (health.yml)
 // 실패·어긋남은 허브의 [deploy] Issue(라벨 orch:deploy) 하나에 적고, 맞으면 그 Issue를 닫는다.
 import { execFileSync } from "node:child_process";
-import { countApi } from "./orch/github.mjs";
+import { countApi, API as API_ORIGIN } from "./orch/github.mjs";
 import { changedPaths } from "./orch/changed-paths.mjs";
 import { isoTime } from "./orch/iso-time.mjs";
 
@@ -26,7 +26,6 @@ export const COMMIT_FILES_API_CAP = 3000;
 export const DRIFT_BUDGET_MS = 480000;
 /** GitHub 페이지 요청 하나의 제한 시간. */
 export const REQUEST_TIMEOUT_MS = 20000;
-const API_ORIGIN = "https://api.github.com";
 /** 운영 주소를 못 찾았을 때 wait·drift가 찍고 [deploy] Issue에 적는 안내. */
 export const NO_PROD_URL_MSG = "운영 주소를 모름(ORCH_PROD_URL 변수·저장소 Website 둘 다 비어 있음) — 실제 주소 확인을 못 했어요. Actions Variables의 ORCH_PROD_URL 또는 저장소 About → Website에 운영 주소를 넣어 주세요";
 

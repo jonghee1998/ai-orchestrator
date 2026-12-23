@@ -1,6 +1,6 @@
 // Minimal GitHub REST/GraphQL client on Node's built-in fetch (no dependencies).
 
-const API = "https://api.github.com";
+export const API = "https://api.github.com";
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 /** Methods that are safe to repeat (same result if the first call actually landed). */
 export const RETRYABLE = new Set(["GET", "PATCH", "PUT", "DELETE"]);

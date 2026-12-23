@@ -11,9 +11,9 @@ import path from "node:path";
 import { execFileSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { BRANCH, safeName } from "./screens-publish.mjs";
+import { PNG_MAGIC } from "./png-pixels.mjs";
 
 export const DEFAULT_ROOT = "/mnt/project-files/screens";
-const PNG_MAGIC = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
 
 /** 인자 읽기 → { repo, pr, out, sha } 또는 { error }. */
 export function parseArgs(argv, { root = DEFAULT_ROOT } = {}) {

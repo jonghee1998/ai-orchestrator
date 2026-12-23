@@ -30,6 +30,7 @@ import { SCREEN_OK, SCREEN_REVIEW } from "./orch/screen-gate.mjs";
 import { isoTime, kstDay, kstHour, kst, KST_DAY_START_HOUR } from "./orch/iso-time.mjs";
 import { pauseSpans, patrolLow, inPause } from "./orch/pause-log.mjs";
 import { writeMarker, readMarker } from "./orch/markers.mjs";   // 2.159.0 표식 한 곳
+import { STEP_PR_RE } from "./orch/tool-usage.mjs"; export { STEP_PR_RE };
 
 export const HEALTH_LABEL = "orch:health";
 export const ALERT_LABELS = ["orch:alert", "orch:setup", "orch:token"];
@@ -43,7 +44,7 @@ const RECENT_PER = (PATROL_PER_DAY * RECENT_H) / 24;
 export const FAIL_WARN = 3;
 export const FIX_CHECK_MAX = 40;   // 2.54.0: 실패 묶음마다 '그 뒤 다시 성공했나'를 묻는 최대 횟수(넘는 묶음은 아직 실패로 셈)
 const DAY = 24 * 3600 * 1000;
-const FAILS = ["failure", "startup_failure", "timed_out"];
+export const FAILS = ["failure", "startup_failure", "timed_out"];
 // 2.88.0: info는 상태를 올리지 않는 참고 줄(아이콘만 다름).
 const RANK = { info: 0, green: 0, yellow: 1, red: 2 };
 const ICON = { info: "ℹ️", green: "🟢", yellow: "🟡", red: "🔴" };
@@ -347,7 +348,6 @@ export function deniedCount(texts) {
 // 2.95.1: 총수는 있는데 줄에 이름이 못 적힌 막힌 호출(한 실행에 9종 이상)을 모아 세는 칸 이름.
 export const DENIED_REST = "그 밖(이름 못 적음)";
 
-export const STEP_PR_RE = /<!-- orch-run:\d+:\d+ -->/;
 
 /**
  * 2.88.1: 막힌 호출을 셀 글만 고른다. 스텝 PR(본문이 STEP_PR_RE에 맞음) 중 sinceMs 뒤에 열린 것의 본문 +

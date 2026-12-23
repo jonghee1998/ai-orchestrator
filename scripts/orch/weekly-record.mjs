@@ -6,10 +6,9 @@
 import fs from "node:fs";
 import { pathToFileURL } from "node:url";
 import * as C from "./core.mjs";
-import { countApi } from "./github.mjs";
+import { countApi, API } from "./github.mjs";
 import { events } from "./limit.mjs";
 
-const API = "https://api.github.com";
 
 /** 실행 기록(JSON 배열 또는 줄마다 JSON) → 마지막 rate_limit_event의 7일 창 {pct, resetsAt} 또는 null. */
 export function weekFromTranscript(text) {

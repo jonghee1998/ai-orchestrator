@@ -20,7 +20,7 @@
 //   node screens-publish.mjs <사진 폴더>
 //   env: GITHUB_REPOSITORY, SCREENS_PR(비면 커밋으로 PR을 찾음), SCREENS_SHA, SCREENS_RUN, BOT_PAT, READ_TOKEN(PR 찾기)
 import { coversIn } from "./screen-covers.mjs";
-import { pixelDigest } from "./png-pixels.mjs";   // 2.217.0 사진 픽셀 지문(사진이 main과 같으면 확인 없이 넘어감)
+import { pixelDigest, PNG_MAGIC } from "./png-pixels.mjs";   // 2.217.0 사진 픽셀 지문(사진이 main과 같으면 확인 없이 넘어감)
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -38,7 +38,6 @@ export const KEEP_PER_PR = 2;                    // PR마다 최근 묶음 수
 export const KEEP_MAIN = 30;                     // 2.217.0: main 묶음(pr 0) 최근 수 — 사진 파일 없이 index.json(픽셀 지문)만 올려 작다. 최종 PR이 고치기 전 사진과 비교할 때 읽는다
 export const BRANCH_CAP = 400 * 1024 * 1024;     // 갈래 전체 사진 합계 (2.155.0: 150→400MB, 묶음 한도를 올린 만큼)
 export const PHONE_WIDTHS = Object.freeze([390, 360, 430]);   // 고르는 순서도 이 순서
-const PNG_MAGIC = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
 const DAY = 86_400_000;
 const HEX64 = /^[0-9a-f]{64}$/;
 

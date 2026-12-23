@@ -26,7 +26,7 @@ import { execFileSync } from "node:child_process";
 import { pathToFileURL } from "node:url";
 import { changeErrors, CHANGES_DIR } from "./changes.mjs";
 import { isGlobPath, normPath, pathsOverlap } from "./core.mjs";
-import { globRe } from "./data-files.mjs";
+import { globRe, escRe } from "./data-files.mjs";
 import { screenRoutesCheck, screensTextOf, screensScriptProblem, SCREENS_WAIVER_RE } from "./screen-routes.mjs";
 
 export { globRe };
@@ -164,7 +164,7 @@ export function modulesOf(files, roots) {
  * (예: "app/newsletter"가 있어도 "app/news"는 없음, "src/app/news"도 "app/news"가 아님).
  */
 export function mentionsPath(text, mod) {
-  const esc = String(mod).replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  const esc = escRe(mod);
   return new RegExp(`(?<![\\w./-])${esc}(?![\\w-]|\\.\\w|/[\\w])`, "u").test(String(text ?? ""));
 }
 

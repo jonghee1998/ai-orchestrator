@@ -8,7 +8,7 @@ export const UNUSED_DAYS = 30;
 /** 도구 사용 기록(엔진 2.20.0)이 시작된 때. 이보다 앞 기간은 기록이 없어 '안 씀'으로 보지 않는다. */
 export const RECORD_START = "2026-12-11T07:54:00Z";
 const DAY = 24 * 3600 * 1000;
-const STEP_PR_RE = /<!-- orch-run:\d+:\d+ -->/;
+export const STEP_PR_RE = /<!-- orch-run:\d+:\d+ -->/;
 
 /** PR 본문 → { skills, agents } (도구 사용 줄이 없으면 null). */
 export function parseToolLine(body) {

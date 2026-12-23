@@ -5,6 +5,9 @@
 import fs from "node:fs";
 import path from "node:path";
 
+/** 명령 글에서 따옴표로 묶인 글자 · heredoc 본문(끝까지). 명령을 읽는 곳(ci-shape·tool-time·tools)이 함께 쓴다(2.239.0). */
+export const QUOTED_RE = /'[^']*'|"(?:\\.|[^"\\])*"/g, HEREDOC_RE = /<<-?\s*['"]?\w+['"]?[\s\S]*$/;
+
 /**
  * YAML에서 구조가 아닌 글을 지운다: 줄 전체 주석, 블록 글자(`run: |` 아래 더 들여쓴 줄), 따옴표 안 글, 줄 끝 주석.
  * 의존성 없이(엔진 스크립트는 설치 없이 돈다) shard 판단이 주석·명령 글에 속지 않게 하는 정도(2.169.0 검수 지적:
@@ -20,7 +23,7 @@ export function yamlStructure(text) {
       blockIndent = -1;
     }
     if (!raw.trim() || raw.trimStart().startsWith("#")) continue;
-    const line = raw.replace(/'[^']*'|"(?:\\.|[^"\\])*"/g, "S").replace(/\s+#.*$/, "");
+    const line = raw.replace(QUOTED_RE, "S").replace(/\s+#.*$/, "");
     if (/:\s*[|>][-+0-9]*\s*$/.test(line)) blockIndent = ind;
     out.push(line);
   }

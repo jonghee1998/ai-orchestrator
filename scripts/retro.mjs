@@ -20,7 +20,7 @@ import { outputWriter } from "./orch/gh-output.mjs";
 import { verifyFailKind, VERIFY_FAIL } from "./orch/log-kinds.mjs";   // 2.157.0 진행 기록 문구 한 장부(속도 기록과 같은 판별)
 import { previousReviews } from "./orch/plan-review.mjs";   // 2.157.0 감사 판정과 같은 작성자 확인(Actions 봇만)
 import { latestReview as latestIdeaReview } from "./orch/idea-review.mjs";
-import { failGroups, fixedFailIds } from "./health.mjs";   // 2.232.0 '그 뒤 다시 성공'은 건강검진과 같은 판단
+import { failGroups, fixedFailIds, FAILS } from "./health.mjs";   // 2.232.0 '그 뒤 다시 성공'은 건강검진과 같은 판단
 import { pauseSpans, patrolLow, activeMs, inPause } from "./orch/pause-log.mjs";   // 2.204.0 일시정지였던 시간(건강검진과 같은 판단)
 import { writeMarker, readMarker, replaceMarker } from "./orch/markers.mjs";   // 2.159.0 표식 한 곳
 import { kst, KST_OFFSET } from "./orch/iso-time.mjs";   // 2.159.0 한국 시각 한 곳
@@ -142,7 +142,6 @@ export function summarizeRepo(repo, items, since, until) {
 export const PATROL_PER_DAY = 72;
 /** 하루 순찰이 기대치의 이 비율보다 적으면 '모자란 날'. */
 export const PATROL_LOW_RATIO = 0.5;
-export const FAIL_CONCLUSIONS = ["failure", "startup_failure", "timed_out"];
 const PATROL_EVENT_LIST = ["schedule", "repository_dispatch"];
 export const isPatrol = (r) => /(^|\/)orchestrator\.yml$/.test(r?.path ?? "") && PATROL_EVENT_LIST.includes(r?.event);
 
@@ -166,7 +165,7 @@ export function summarizeActions(runs, since, until, spans = []) {
     if (!(t >= from && t < to) || seen.has(r.id)) continue;
     seen.add(r.id);
     const wf = r.name || String(r.path ?? "").split("/").pop() || "unknown";
-    if (FAIL_CONCLUSIONS.includes(r.conclusion)) {
+    if (FAILS.includes(r.conclusion)) {
       a.failed[wf] = (a.failed[wf] ?? 0) + 1;
       a.failedBy[r.conclusion] = (a.failedBy[r.conclusion] ?? 0) + 1;
       if (runs.fixed?.has(r.id)) a.fixed++;   // 2.232.0: 그 뒤 같은 작업이 다시 성공 — 지금 볼 것이 아님(#870)
@@ -201,7 +200,7 @@ export function opsWarnings(repos) {
     if (a.capped?.length) out.push(`${r.repo}: Actions 기록이 1000개를 넘어 일부만 집계(${a.capped.join(", ")}) — 실제 수는 더 많음`);
     if (a.patrol.lowDays) out.push(`${r.repo}: 순찰이 절반도 못 돈 날 ${a.patrol.lowDays}일 (${a.patrol.runs}/${a.patrol.expected}회${a.patrol.pausedH ? `, 일시정지 ${a.patrol.pausedH}시간 뺌` : ""})`);
     const f = sumFailed(a) - (a.fixed ?? 0);
-    if (f >= MIN_RUNS) out.push(`${r.repo}: 실행 실패 ${f}건${a.fixed ? `(그 뒤 다시 성공한 ${a.fixed}건 뺌)` : ""} (${Object.entries(a.open ?? a.failed).sort((x, y) => y[1] - x[1]).slice(0, 3).map(([k, v]) => `${k} ${v}`).join(", ")}${(a.openStartup ?? a.failedBy?.startup_failure) ? ` · 시작도 못 함 ${a.openStartup ?? a.failedBy.startup_failure}` : ""}${a.failedRecent === undefined ? "" : a.failedRecent ? ` · 마지막 ${RECENT_DAYS}일 ${a.failedRecent}건` : a.missing?.some((m) => FAIL_CONCLUSIONS.includes(m)) ? "" : ` · 마지막 ${RECENT_DAYS}일에는 없음`})`);
+    if (f >= MIN_RUNS) out.push(`${r.repo}: 실행 실패 ${f}건${a.fixed ? `(그 뒤 다시 성공한 ${a.fixed}건 뺌)` : ""} (${Object.entries(a.open ?? a.failed).sort((x, y) => y[1] - x[1]).slice(0, 3).map(([k, v]) => `${k} ${v}`).join(", ")}${(a.openStartup ?? a.failedBy?.startup_failure) ? ` · 시작도 못 함 ${a.openStartup ?? a.failedBy.startup_failure}` : ""}${a.failedRecent === undefined ? "" : a.failedRecent ? ` · 마지막 ${RECENT_DAYS}일 ${a.failedRecent}건` : a.missing?.some((m) => FAILS.includes(m)) ? "" : ` · 마지막 ${RECENT_DAYS}일에는 없음`})`);
   }
   return out;
 }
@@ -626,7 +625,7 @@ export async function loadActions(gh, since, until) {
   const created = encodeURIComponent(`${since}..${until}`);
   const runs = [];
   // 상태마다 따로 읽어, 한 필터가 거절돼도 나머지 집계는 남긴다(모두 실패하면 그때 읽기 실패).
-  const sts = [...FAIL_CONCLUSIONS, "cancelled"];
+  const sts = [...FAILS, "cancelled"];
   const missing = [];
   const capped = [];   // gh.all은 10쪽(1000개)까지 — 닿은 질의는 일부만 읽은 것
   let lastErr = null;

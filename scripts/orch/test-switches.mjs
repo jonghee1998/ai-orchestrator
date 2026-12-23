@@ -14,6 +14,7 @@
 //   fakeClaudeLimitUntil: 그때까지 Claude 구현·수정이 '사용량 한도'로 끝난 것처럼 한다(진짜 한도 판정 코드 limit.mjs 를 그대로 탐).
 
 export const SANDBOX_REPO = "jonghee1998/orch-sandbox";
+export const HUB_REPO = "jonghee1998/ai-orchestrator";
 export const TEST_FILE = ".github/orch-test-switches.json";
 export const MAX_HOURS = 6;
 export const SWITCH_ENV = {
@@ -73,8 +74,10 @@ export function swapModel(model, env = {}, nowMs = Date.now()) {
 export function swapModelArgs(args, env = {}, nowMs = Date.now()) {
   const map = readTestSwitches(env, nowMs)?.models;
   if (!map || !Object.keys(map).length || !args) return args;
-  return String(args).replace(/(--(?:fallback-)?model )(\S+)/g, (all, flag, m) => flag + (map[m] ?? m));
+  return mapModelArgs(args, (m) => map[m] ?? m);
 }
+/** claude_args 조각의 --model·--fallback-model 값만 바꾼다(여기와 core.modelIdArgs가 함께 씀). */
+export const mapModelArgs = (args, to) => String(args).replace(/(--(?:fallback-)?model )(\S+)/g, (_all, flag, m) => flag + to(m));
 
 /** 2.154.0: 인수인계 글 handoff 양식 시험이 켜졌는지(시험장·기한 안·"handoff":true 일 때만). */
 export function handoffOn(env = {}, nowMs = Date.now()) {

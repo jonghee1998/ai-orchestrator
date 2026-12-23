@@ -22,7 +22,7 @@ import { impactViolations, partialDocs, waivedFiles, ARCH_WAIVER_RE } from "./do
 import { addedLinesByFile, wordingHits, wordingMessages, longDotChunks } from "./wording.mjs";
 import { isTestPath, isNodeTest } from "./test-files.mjs";
 import { CI_PASSED_LINE, pmReviewPrompt } from "./pm-merge.mjs";
-import { changeErrors, cmpVersion, isChangePath, maxVersion, takenVersions, openPrVersions, ownPr, versionClashes, CHANGES_DIR, PATCH_NOTES_FILE } from "./changes.mjs";
+import { changeErrors, cmpVersion, isChangePath, maxVersion, takenVersions, openPrVersions, ownPr, versionClashes, CHANGES_DIR, PATCH_NOTES_FILE, FIRST_CHANGE_VERSION } from "./changes.mjs";
 import { parseCases, checkCases, summaryNote, isCodeFile, diffCodeLines, stickySites, shapeSites, CASES_FILE, notOwnCode } from "./case-check.mjs";
 
 /**
@@ -83,14 +83,13 @@ export function buildTsTests(cwd, tests) {
 
 /**
  * 2.204.0: 문서·코드에 새로 적은 '엔진 2.x.y'가 기록에 없는 새 번호면 그 번호들. 번호를 다시 받으며 한 곳을 안 고친 것(#914 검수: 매뉴얼에 없는 2.195.0).
- * known: 지금 있는 번호 전부, own: 이번에 더한 기록 번호. 변경마다 기록 파일을 쓰기 시작한 뒤(RECORDS_FROM)의 번호와 이미 쓴 가장 큰 번호보다 큰 것을 본다
+ * known: 지금 있는 번호 전부, own: 이번에 더한 기록 번호. 변경마다 기록 파일을 쓰기 시작한 뒤(FIRST_CHANGE_VERSION)의 번호와 이미 쓴 가장 큰 번호보다 큰 것을 본다
  * (그 전 옛 번호는 그대로). 큰 번호가 다르면(계획만 말하는 3.0 등) 보지 않는다.
  */
-export const RECORDS_FROM = "2.196.0";
 export function strayVersions(lines, known, own) {
   const set = new Set(known), before = maxVersion([...set].filter((v) => !(own ?? []).includes(v))) ?? "0.0.0";
   const found = (lines ?? []).flatMap((l) => [...String(l).matchAll(/(?:엔진|상황판)(?:\s*버전)?\s*[(`*]*(v?\d+\.\d+\.\d+(?:[`*]*\s*[·,~–-]\s*[`*]*v?\d+\.\d+\.\d+)*)(?!\.?\d)/g)].flatMap((m) => m[1].match(/\d+\.\d+\.\d+/g)));
-  return [...new Set(found)].filter((v) => !set.has(v) && (cmpVersion(v, before) > 0 || cmpVersion(v, RECORDS_FROM) >= 0) && (before === "0.0.0" || v.split(".")[0] === before.split(".")[0])).sort(cmpVersion);
+  return [...new Set(found)].filter((v) => !set.has(v) && (cmpVersion(v, before) > 0 || cmpVersion(v, FIRST_CHANGE_VERSION) >= 0) && (before === "0.0.0" || v.split(".")[0] === before.split(".")[0])).sort(cmpVersion);
 }
 
 /** 변경 기록에서 화면에 보이는 줄만(dev·docs는 화면에 안 나옴). 다른 파일은 그대로. */
