@@ -511,6 +511,11 @@ test("2.237.0 [되풀이·겹침] 사람 계획: 실행이 계속 실패해도 �
   comments.push(review); changed = NOW + 11 * 86400000; days(changed, changed + 3 * 3600000); assert.equal(acts.length, 8, "새 감사 뒤엔 다시 3번");
   assert.equal(quickSinceReview([{ user: { login: "x" }, body: PLAN_QUICK_MARK }, { user: { login: "x" }, body: review.body }], "me"), 0, "남의 표시는 안 셈"); assert.equal(quickSinceReview(null, "me"), 0); assert.equal(quickSinceReview([], ""), 3);
 });
+test("2.237.0 [경계·빈 값] planRunMissed: 실패가 끝난 시각이 마지막 감사와 딱 같거나 모르면 세고, 아주 먼 앞날·먼 옛날 시각도 던지지 않음", async () => {
+  const { planRunMissed } = await import("./reconcile.mjs"), far = (s) => new Date(s * 8.64e15).toISOString(), run = (updated_at) => [{ display_title: "plan-revise #155", status: "completed", conclusion: "failure", created_at: ago(50), updated_at }];
+  const m = (at, reviewAt = ago(40), act = "revise") => planRunMissed(run(at), 155, act, { reviewAt }).missed;
+  assert.deepEqual([m(ago(40)), m(ago(39)), m(ago(41)), m(undefined), m("x"), m(far(1)), m(far(-1)), m(ago(41), null), m(ago(41), "x"), m(ago(41), far(-1)), m(ago(41), far(1)), m(ago(41), ago(40), "review")], [true, true, false, true, true, true, false, true, true, true, false, true]);
+});
 test("2.237.0 [경로·경계·없음] 실행 목록은 바뀐 시각이 아니라 마지막 감사(없으면 만든 때)부터 읽음 — 댓글이 달려도 실패한 실행이 빠지지 않고, 멀어도 7일까지", async () => {
   const { stalePlanRunsSince } = await import("./reconcile.mjs"), L = TIMERS.planRunLookbackMin, rv = (at, type = "Bot") => ({ user: { type }, body: "<!-- orch-plan-review:v1 {} -->", created_at: at });
   const since = (created, ...cs) => (NOW - Date.parse(stalePlanRunsSince({ created_at: created, updated_at: ago(0) }, cs, NOW))) / 60000;
