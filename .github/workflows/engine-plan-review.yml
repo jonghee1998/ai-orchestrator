@@ -27,6 +27,7 @@ jobs:
        github.event.sender.login == github.repository_owner &&
        !contains(github.event.issue.labels.*.name, 'orch:go') &&
        !contains(github.event.issue.labels.*.name, 'orch:wait') &&
+       !contains(github.event.issue.labels.*.name, 'orch:starting') &&
        !contains(github.event.issue.labels.*.name, 'orch:run') &&
        !contains(github.event.issue.labels.*.name, 'orch:done') &&
        !contains(github.event.issue.labels.*.name, 'orch:blocked') &&

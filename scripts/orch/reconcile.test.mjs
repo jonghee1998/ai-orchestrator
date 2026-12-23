@@ -5,7 +5,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { alertBody, alertSettled, SETTLED_NOTE } from "./repeat-guard.mjs";
-import { labelRepair, TIMERS, RULES, CATCH_ACTS, needs, reconcile, reconcileRepo, missedGo, planOpen, planNextBusy, stalePlan, cancelledState, staleRetries, STALE_PLAN_MARK, PLAN_RETRY_MAX, recoverMergedDue, finalSyncOverdue, parkedSince, laneIdle, LANE_HALTED } from "./reconcile.mjs";
+import { cutStart, CUT_START_MARK, CUT_START_MAX, labelRepair, TIMERS, RULES, CATCH_ACTS, needs, reconcile, reconcileRepo, missedGo, planOpen, planNextBusy, stalePlan, cancelledState, staleRetries, STALE_PLAN_MARK, PLAN_RETRY_MAX, recoverMergedDue, finalSyncOverdue, parkedSince, laneIdle, LANE_HALTED } from "./reconcile.mjs";
 import * as C from "./core.mjs";
 
 const HUB = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..");
@@ -255,6 +255,8 @@ const CASES = {
          no({ ...plan, updated_at: undefined }, {}, "바뀐 시각을 모르면 안 함");
        }],
   // 2.141.0 12-19 퀀트 #557·#558·#560·#562: 계획도 orch:pm도 아닌 PR로 직접 반영 → 엔진 검수·사파리 화면 검사·화면 시안이 안 따라감.
+  G13: [() => { assert.ok(rules(reconcileRepo({ cutLeft: 1 })).includes("G13:cutStarts")); assert.equal(cutStart(cut()), "again"); },
+        () => { assert.ok(!rules(reconcileRepo({ cutLeft: 0 })).includes("G13:cutStarts")); assert.ok(!rules(reconcileRepo({ cutLeft: 1, gated: true })).includes("G13:cutStarts"), "일시정지면 다음에"); }],
   G12: [() => assert.equal(labelRepair(marked("blocked", ["orch:run"]), "o", NOW)?.act, "labels"),
         () => assert.equal(labelRepair(marked("blocked", ["orch:run", "orch:blocked"]), "o", NOW), null)],
   G11: [() => {
@@ -280,6 +282,25 @@ for (const [id, [fires, quiet]] of Object.entries(CASES)) {
   test(`순찰 ${id}: 걸리는 예`, fires);
   test(`순찰 ${id}: 안 걸리는 예`, quiet);
 }
+
+function cut(over = {}, { labels = [], at = 11, idle = 11, user = "o", actor = "o" } = {}) {   // 2.226.0 시작하다 끊긴 계획
+  return { owner: "o", nowMs: NOW, comments: [], events: [{ event: "labeled", label: { name: "orch:starting" }, actor: { login: actor }, created_at: ago(at) }],
+    issue: { number: 1, title: "[plan] x", state: "open", user: { login: user }, labels: ["orch:starting", ...labels], updated_at: ago(idle) }, ...over };
+}
+test("2.226.0 [경계·없음·순서] 시작하다 끊긴 계획(G13): 10분 전·모르는 시각은 기다리고, 저장됐거나 남이 붙였거나 취소·닫기가 뒤에 온 것은 표시만 떼고, 하루 3번 뒤엔 멈춤", () => {
+  const is = (want, ...a) => assert.equal(cutStart(cut(...a)), want, JSON.stringify(a));
+  is("again"); is("again", {}, { idle: TIMERS.missedGoMin }); is(null, {}, { idle: TIMERS.missedGoMin - 1 });
+  const plain = cut(); is(null, { issue: { ...plain.issue, updated_at: undefined } }); is(null, { issue: { ...plain.issue, state: "closed" } }); is(null, { issue: { ...plain.issue, labels: [] } });
+  const st = (status, savedAt) => ({ state: { status, updatedAt: savedAt, blockedAt: savedAt } });
+  for (const status of ["implementing", "rechecking", "awaiting_merge"]) is("clear", st(status, ago(500)));
+  for (const status of ["blocked", "cancelled", "done"]) { is("clear", st(status, ago(11))); is("clear", st(status, ago(5))); is("again", st(status, ago(12))); }
+  is("again", { state: { status: "blocked", updatedAt: ago(5), blockedAt: ago(500) } }); is("again", { state: { status: "blocked", updatedAt: ago(5) } });   // 멈춘 채 순찰이 다른 값을 저장한 것은 시작이 아님
+  is("clear", {}, { labels: ["orch:cancel"] }); const closed = cut(); is("clear", { events: [...closed.events, { event: "closed" }] }); is("again", { events: [{ event: "closed" }, ...closed.events] });
+  is("clear", {}, { labels: ["orch:go"] }); is("clear", {}, { labels: ["orch:wait"] });
+  is("clear", {}, { user: "x" }); is("clear", {}, { actor: "x" });
+  const told = (mins) => mins.map((m) => ({ body: CUT_START_MARK, created_at: ago(m) }));
+  is("again", { comments: told([20, 40]) }); is("stop", { comments: told([20, 40, 60]) }); is("again", { comments: told([20, 40, 24 * 60]) }, {}); assert.equal(CUT_START_MAX, 3);
+});
 
 test("모든 순찰 규칙에 걸리는/안 걸리는 예가 있음", () => {
   assert.deepEqual(Object.keys(CASES).sort(), RULES.map((r) => r.id).sort());
