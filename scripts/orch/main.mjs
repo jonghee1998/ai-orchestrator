@@ -1121,6 +1121,11 @@ async function notCancelled(run) {
   const seen = (await loadRun(run.n))?.state;
   if (seen?.status === "cancelled" && seen.updatedAt !== run.state?.updatedAt) throw new CancelledRace(run.n);
 }
+/** 2.238.0: 순찰이 목록·댓글을 읽는 사이 그만둔 계획인가(취소·닫힘, 취소 라벨만 붙은 때도) — 계획을 다시 부르거나 시작시키기 직전에 본다. */
+async function calledOff(n) {
+  const issue = await gh().get(`/issues/${n}`);
+  return C.hasLabel(issue, C.LABELS.cancel) || ["cancelled", "closed"].includes(C.runState(issue));
+}
 /** 시작하지 않고 차례를 기다리게 한다(orch:wait를 붙이는 한 곳). */
 async function waitTurn(run, text) {
   await notCancelled(run);
@@ -2377,7 +2382,8 @@ async function startWaitingInner(doneN) {
   for (const is of [...(waiting ?? [])].sort((a, b) => a.number - b.number)) {
     if (is.pull_request) continue;
     const w = await loadRun(is.number);
-    const ls = w ? begunState(w.state) : null;
+    if (!w || !C.isWaitingRun(w.issue) || C.hasLabel(w.issue, C.LABELS.cancel)) continue;   // 2.238.0: 목록을 읽은 뒤 취소됨(라벨을 뗌) — 취소 상태로 읽힌 계획을 '다시 orch:go'로 보고 시작하지 않게
+    const ls = begunState(w.state);
     // 2.15.1: 취소된 뒤 다시 orch:go로 기다리던 계획도 시작한다. 2.23.5: 재개를 기다리던 멈춘 run도 같은 차례로 재개한다.
     if (!w?.plan || w.issue.state !== "open" || (ls && ls.status !== "blocked")) continue;
     if (alert && !liveState(w.state) && String(w.issue.body ?? "").includes(AUTO_PLAN_MARK)) { log(`startWaiting #${w.n} held: repeat alert #${alert.number} is open`); continue; }
@@ -2471,6 +2477,7 @@ async function stalePlans() {
     }
     if (!a) continue;
     const n = issue.number;
+    if (await calledOff(n)) continue;
     log(`patrol G7: #${n} ${a.act}${a.quick ? ` (quick ${a.quick}/${R.PLAN_QUICK_MAX})` : ""} — ${a.reason}`);
     if (a.act === "quickCap") {
       await gh().post(`/issues/${n}/comments`, { body: `${R.PLAN_QUICK_CAP_MARK}\n⏸️ 순찰(G7): ${a.reason}. 같은 원인이 되풀이되는지 확인해 주세요(실행 기록: Actions의 plan-review·plan-revise).` });
@@ -2718,7 +2725,7 @@ async function startMissedGo(list) {
     if (!R.missedGo({ issue, owner: OWNER, goActor })) continue;
     log(`patrol G10: #${issue.number} orch:go left unhandled — starting`);
     const run = await loadRun(issue.number);
-    if (!run) continue;
+    if (!run || !R.missedGo({ issue: run.issue, owner: OWNER, goActor })) continue;   // 2.238.0: 목록은 순찰 맨 앞에서 읽은 것 — 그새 취소됐거나 처리됐으면 놔둠
     await tell(issue.number, `▶️ 붙인 \`orch:go\`를 처리하지 못한 채 ${R.TIMERS.missedGoMin}분이 지나(시작 실행 실패) 순찰이 대신 시작합니다.`);
     await start(run, OWNER);
   }
@@ -2734,7 +2741,7 @@ async function settleCutStarts(list) {
       const act = R.cutStart({ issue: run.issue, state: run.state, events, comments, owner: OWNER });
       if (!act) continue;
       log(`patrol G13: #${n} ${C.LABELS.starting} left -> ${act}`);
-      if (act !== "clear") await notCancelled(run);   // 2.238.0: 이벤트·댓글을 읽는 사이 취소됐으면 다시 시작하지도 멈춤으로 덮지도 않음(라벨은 취소가 정리했음)
+      if (act !== "clear" && (await calledOff(n))) continue;
       if (act === "again") {
         await setLabels(n, [C.LABELS.go, ...(run.state?.status === "blocked" ? [C.LABELS.blocked] : [])], []);
         await tell(n, `${R.CUT_START_MARK}\n▶️ 시작하다 끊긴 계획이라 순찰이 다시 시작합니다.`);   // 붙인 뒤에 적는다 — 못 붙인 것은 세지 않게
