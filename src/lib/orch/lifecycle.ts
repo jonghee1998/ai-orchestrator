@@ -52,6 +52,9 @@ function stepOf(run: OrchRun): string | null {
 
 const join = (...parts: (string | null)[]) => parts.filter((p): p is string => !!p).join(" · ");
 
+/** held(AI 한도·스위치 OFF 등으로 대기 중)이면 label 앞에 '대기 · '. */
+const waitPrefix = (run: OrchRun, label: string) => (run.held ? `대기 · ${label}` : label);
+
 /** Lifecycle position of a run. Cancelled → null (left out of the flow list). Unknown status → treated like waiting. */
 export function runPosition(run: OrchRun): LifecyclePosition | null {
   const status = run?.status as string;
@@ -60,13 +63,13 @@ export function runPosition(run: OrchRun): LifecyclePosition | null {
     case "cancelled":
       return null;
     case "implementing":
-      return pos("3.7", join("구현 중", step));
+      return pos("3.7", waitPrefix(run, join("구현 중", step)));
     case "reviewing":
-      return pos("3.10", join("검수 중", step));
+      return pos("3.10", waitPrefix(run, join("검수 중", step)));
     case "fixing":
-      return pos("3.13", join("자동 수정 중", step, `수정 ${run.retries ?? 0}/${run.maxRetries ?? 3}`));
+      return pos("3.13", waitPrefix(run, join("자동 수정 중", step, `수정 ${run.retries ?? 0}/${run.maxRetries ?? 3}`)));
     case "rechecking":
-      return pos("4.3", "Claude 재검수 중");
+      return pos("4.3", waitPrefix(run, "Claude 재검수 중"));
     case "finalizing":
       return run.screenWait ? pos("4.7", "사진 확인 대기") : pos("4.3", "통합 검사 중");
     case "awaiting_merge":
@@ -76,9 +79,11 @@ export function runPosition(run: OrchRun): LifecyclePosition | null {
     case "blocked": {
       // The engine does not keep the status before 'blocked'; guess from steps.
       const steps = Array.isArray(run.steps) ? run.steps : [];
-      if (steps.length > 0 && steps.every((s) => s.state === "passed")) return pos("4.4", "멈춤(통합)");
+      // 저절로 이어질 멈춤(blockedWait)은 '멈춤' 자리를 기다리는 일로 바꾼다.
+      const stop = run.blockedWait === "pm" ? "PM 진단 대기" : run.blockedWait === "resume" ? "재개 대기" : "멈춤";
+      if (steps.length > 0 && steps.every((s) => s.state === "passed")) return pos("4.4", `${stop}(통합)`);
       const k = typeof run.step === "number" && run.step > 0 ? run.step : steps.find((s) => s.state !== "passed")?.id ?? null;
-      return pos("3.12", k !== null ? `멈춤(Step ${k}) · Step ${k}/${run.total}` : "멈춤");
+      return pos("3.12", k !== null ? `${stop}(Step ${k}) · Step ${k}/${run.total}` : stop);
     }
     case "waiting":
     default:

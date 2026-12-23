@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { heldNextText, parsePatchNotes, doneByLabel, FLAG_KEYS, nowStepsLabel, STATUS_LABEL, approveMessage, deployLabel, configuredRepos, registryRepos, parseRun, planReviewBadge, sortRuns, switchChange, switchesFromVars } from "./model";
 import { readRepo, writeSwitch } from "./github";
+import { formatKstShort } from "../time/kst";
 import { readFileSync, readdirSync, statSync } from "node:fs";
 import { join } from "node:path";
 
@@ -680,4 +681,122 @@ test("plannerAgentOf: 정상 응답이지만 일하는 AI 없음", () => {
   // 첫 번째 in_progress 단계 중 분류되는 것
   assert.deepEqual(plannerAgentOf({ jobs: [{ status: "in_progress", steps: [{ name: "Codex pre-analysis", status: "in_progress" }, { name: "Claude b", status: "in_progress" }] }] }), { ok: true, agent: "codex" });
   assert.deepEqual(plannerAgentOf({ jobs: [{ status: "completed" }, { status: "in_progress", steps: [{ name: "Claude b", status: "in_progress" }] }] }), { ok: true, agent: "claude" });
+});
+
+// ---------------------------------------------------------------- 멈춤·대기 판단: 엔진(core.pmWaiting, health.mjs WAIT_TELL_H)과 같게
+const WNOW = Date.parse("2026-12-23T12:00:00Z");
+const wat = (deltaMs: number) => new Date(WNOW + deltaMs).toISOString();
+const MIN = 60_000, HOUR = 3_600_000;
+const withLabels = (i: ReturnType<typeof issue>, ...names: string[]) => ({ ...i, labels: names.map((name) => ({ name })) });
+
+test("parseRun blockedWait: pm은 엔진 core.pmWaiting과 모든 조합에서 같다", async () => {
+  const { pathToFileURL } = await import("node:url");
+  const path = await import("node:path");
+  type Core = { pmWaiting: (st: object, nowMs: number) => boolean };
+  const core = await (new Function("p", "return import(p)") as (p: string) => Promise<Core>)(pathToFileURL(path.resolve("scripts/orch/core.mjs")).href);
+  const waits: [string, unknown][] = [
+    ["칸 없음", undefined], ["null", null], ["빈 글자", ""], ["x", "x"],
+    ["+2h", wat(2 * HOUR)], ["-29분", wat(-29 * MIN)], ["-30분 정각", wat(-30 * MIN)], ["-31분", wat(-31 * MIN)],
+  ];
+  let pm = 0;
+  for (const status of ["blocked", "reviewing", "finalizing", "done"]) {
+    for (const [name, w] of waits) {
+      for (const unblock of [false, true]) {
+        const state: Record<string, unknown> = { v: 1, status, step: 1 };
+        if (w !== undefined) state.pmWaitUntil = w;
+        if (unblock) state.unblockAt = wat(-HOUR);
+        const r = parseRun("o/r", issue(7, state), WNOW)!;
+        const want = core.pmWaiting(state, WNOW);
+        assert.equal(r.blockedWait === "pm", want, `${status} / ${name} / unblockAt ${unblock}`);
+        if (want) pm++;
+        if (r.blockedWait) assert.equal(r.status, "blocked");
+        else assert.ok(!("blockedWait" in r), "해당 없으면 키 자체가 없음");
+        assert.equal(r.status, status, "status는 바꾸지 않음");
+      }
+    }
+  }
+  assert.equal(pm, 2, "pm이 참인 조합은 blocked · unblockAt 없음 · (+2h, -29분)뿐");
+});
+
+test("parseRun blockedWait: orch:wait·orch:go 라벨과 3시간 경계", () => {
+  for (const label of ["orch:wait", "orch:go"]) {
+    const at = (blockedAt: number) => parseRun("o/r", withLabels(issue(7, { status: "blocked", step: 1, blockedAt: wat(blockedAt) }), label), WNOW)!;
+    const near = at(-(3 * HOUR - MIN));
+    assert.equal(near.blockedWait, "resume", label);
+    assert.equal(near.needsUser, false);
+    assert.equal(near.status, "blocked");
+    const edge = at(-3 * HOUR);
+    assert.ok(!("blockedWait" in edge), `${label} 정확히 3시간`);
+    assert.equal(edge.needsUser, true);
+    // blockedAt이 없으면 updatedAt
+    const upd = parseRun("o/r", withLabels(issue(7, { status: "blocked", step: 1, updatedAt: wat(-HOUR) }), label), WNOW)!;
+    assert.equal(upd.blockedWait, "resume");
+    // 두 시각이 모두 없거나 시각이 아니면 모름 → 사용자 확인 필요
+    for (const state of [{ status: "blocked" }, { status: "blocked", blockedAt: "x", updatedAt: "x" }, { status: "blocked", updatedAt: "x" }]) {
+      const r = parseRun("o/r", withLabels(issue(7, state), label), WNOW)!;
+      assert.ok(!("blockedWait" in r), JSON.stringify(state));
+      assert.equal(r.needsUser, true);
+    }
+  }
+  // 라벨이 없으면 시각이 가까워도 resume이 아님
+  const none = parseRun("o/r", issue(7, { status: "blocked", blockedAt: wat(-MIN) }), WNOW)!;
+  assert.ok(!("blockedWait" in none));
+  // blocked가 아니면 resume을 읽지 않음
+  const rev = parseRun("o/r", withLabels(issue(7, { status: "reviewing", blockedAt: wat(-MIN) }), "orch:go"), WNOW)!;
+  assert.ok(!("blockedWait" in rev));
+});
+
+test("parseRun blockedWait: pm과 resume이 함께 있으면 3시간 안은 resume, 지나면 pm", () => {
+  const state = (blockedAt: number) => ({ status: "blocked", step: 1, blockedAt: wat(blockedAt), pmWaitUntil: wat(2 * HOUR) });
+  assert.equal(parseRun("o/r", withLabels(issue(7, state(-HOUR)), "orch:wait"), WNOW)!.blockedWait, "resume");
+  assert.equal(parseRun("o/r", withLabels(issue(7, state(-3 * HOUR)), "orch:wait"), WNOW)!.blockedWait, "pm");
+  assert.equal(parseRun("o/r", withLabels(issue(7, state(-4 * HOUR)), "orch:wait"), WNOW)!.blockedWait, "pm");
+});
+
+test("parseRun blocked: statusLabel과 next 다섯 경우", () => {
+  const blocked = { status: "blocked", step: 1, reason: "r" };
+  // 1) pm, 풀리기 전
+  const until = wat(2 * HOUR);
+  const pm1 = parseRun("o/r", issue(7, { ...blocked, pmWaitUntil: until }), WNOW)!;
+  assert.equal(pm1.statusLabel, "멈춤 · PM 진단 대기");
+  assert.equal(pm1.next, `AI 사용량 한도가 풀리면(${formatKstShort(until)}) PM이 원인을 자동으로 진단`);
+  assert.equal(pm1.needsUser, false);
+  // 2) pm, 풀린 뒤 30분 안
+  const pm2 = parseRun("o/r", issue(7, { ...blocked, pmWaitUntil: wat(-10 * MIN) }), WNOW)!;
+  assert.equal(pm2.statusLabel, "멈춤 · PM 진단 대기");
+  assert.equal(pm2.next, "한도가 풀려 곧 PM이 원인을 자동으로 진단");
+  // 3) resume
+  const rs = parseRun("o/r", withLabels(issue(7, { ...blocked, blockedAt: wat(-HOUR) }), "orch:wait"), WNOW)!;
+  assert.equal(rs.statusLabel, "멈춤 · 재개 대기");
+  assert.equal(rs.next, "앞 계획이 끝나면 자동으로 재개 (이유는 계획 Issue 댓글)");
+  // 4) 3시간 넘은 orch:wait
+  const old = parseRun("o/r", withLabels(issue(7, { ...blocked, blockedAt: wat(-4 * HOUR) }), "orch:wait"), WNOW)!;
+  assert.equal(old.statusLabel, "중단 · 판단 필요");
+  assert.equal(old.next, "재개 차례를 기다리는 중 · 오래 그대로면 자동 모드와 앞 계획 확인");
+  assert.equal(old.needsUser, true);
+  // 5) 보통 blocked
+  const plain = parseRun("o/r", issue(7, blocked), WNOW)!;
+  assert.equal(plain.statusLabel, "중단 · 판단 필요");
+  assert.equal(plain.next, "사유 확인 후 orch:go(재개) 또는 orch:cancel");
+  assert.equal(plain.needsUser, true);
+  for (const r of [pm1, pm2, rs]) assert.ok(!r.next.includes("orch:go"), r.next);
+  // 기본 nowMs 인자: 넘기지 않아도 동작
+  assert.equal(parseRun("o/r", issue(7, blocked))!.statusLabel, "중단 · 판단 필요");
+  // 시각을 못 읽는 pmWaitUntil은 보통 blocked
+  assert.equal(parseRun("o/r", issue(7, { ...blocked, pmWaitUntil: "x" }), WNOW)!.next, plain.next);
+});
+
+test("parseRun held: 대기를 거는 상태에서만 읽는다", () => {
+  const held = { reason: "Claude 사용량 한도" };
+  for (const status of ["blocked", "finalizing", "awaiting_merge", "done", "cancelled"]) {
+    const r = parseRun("o/r", issue(7, { status, step: 1, held }), WNOW)!;
+    assert.equal(r.held, null, status);
+    assert.ok(!r.statusLabel.startsWith("대기 · "), status);
+  }
+  for (const status of ["implementing", "reviewing", "fixing", "rechecking"]) {
+    const r = parseRun("o/r", issue(7, { status, step: 1, held }), WNOW)!;
+    assert.equal(r.held, "Claude 사용량 한도", status);
+    assert.equal(r.statusLabel, `대기 · ${STATUS_LABEL[status as keyof typeof STATUS_LABEL]}`, status);
+  }
+  assert.equal(parseRun("o/r", issue(7, { status: "rechecking", step: 1, held }), WNOW)!.statusLabel, "대기 · Claude 재검수 중");
 });
