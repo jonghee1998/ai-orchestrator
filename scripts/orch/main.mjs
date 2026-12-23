@@ -800,7 +800,10 @@ async function pmSeatWait(st) {
   const claudeUntil = C.pmClaudeWait({ memo: C.limitMemoAt(label), memoSince: C.limitMemoSince(label), mine: C.validLimitUntil(pair.until), since: pair.since, reading: WEEK_READING });
   // #919 검수: '지금 Codex를 쓸 수 있나'는 열쇠·로그인까지 본다(core.codexUsable과 같은 재료) — 못 쓰면 Codex 자리를 빼고 Claude만 본다.
   const memoC = sw.codex ? await repoCodexMemo() : { until: null, why: null };
-  const codexDown = env.ORCH_HAS_CODEX_KEY === "no" || memoC.why === "login";
+  // #919 검수: '로그인 없음' 메모는 다시 시도할 시각(180분)이 지나도 로그인이 생겼다는 뜻이 아니다 — 진단 자리를 셀 때는 라벨이 '로그인 없음'으로
+  // 남아 있으면 Codex를 빼고 Claude 풀림까지 기다린다(한 번뿐인 진단을 한도 중에 써 버리지 않게). Codex 한도 메모로 바뀌면 다시 센다.
+  const codexLabel = sw.codex ? await gh().get(`/labels/${encodeURIComponent(C.CODEX_LIMIT_LABEL)}`, { allow404: true }).catch(() => null) : null;
+  const codexDown = env.ORCH_HAS_CODEX_KEY === "no" || memoC.why === "login" || (!!codexLabel && C.codexMemoWhy(codexLabel) === "login");
   return C.pmLimitWait({ sw, codexUntil: memoC.why === "login" ? null : memoC.until, claudeUntil, codexDown });
 }
 /** 2.105.0: PM 자동 재개 횟수가 남았는지(pm-unblock MAX_AUTO_RESUMES). 읽기 실패는 '모름' → 앞당기지 않음(false). */
@@ -1282,6 +1285,13 @@ async function evaluatePR(prNumber, { reviewRunFailed = false, reviewRunAt = nul
       if (st.claudeReviewFor !== pr.head.sha) {
         // 2.205.0: 한도가 풀릴 때까지 대기를 기록하고 돌아간다(지킴이가 그 시각에 순찰을 깨움). 주간 한도가 일찍 풀렸는지는 evaluatePR 맨 앞에서 이미 봤다.
         if (C.claudeLimited(st)) {
+          // #919 검수: Codex 한도 때문에 Claude로 넘어온 커밋인데 Codex 한도가 먼저 풀렸으면 Claude 풀림까지 묶지 않고 직접 Codex 검수를 다시 부른다.
+          // 커밋마다 한 번만(codexRetryFor) — 실행 오류로 다시 넘어오면 되풀이하지 않고 Claude를 기다린다. '로그인 없음'으로 넘어온 것은 그대로.
+          if (sw.codex && cu.ok && st.codexFallbackFor === pr.head.sha && st.codexLimitedUntil && st.codexLimitWhy !== "login" && st.codexRetryFor !== pr.head.sha) {
+            await save(run, { codexFallbackFor: null, codexReviewFor: null, codexRetryFor: pr.head.sha, held: null },
+              `🔁 Codex 사용량 한도가 Claude보다 먼저 풀려(${C.kst(st.codexLimitedUntil)}) Claude 풀림(${C.kst(st.claudeLimitedUntil)})을 기다리지 않고 직접 Codex 검수를 다시 부릅니다 (PR #${pr.number}).`);
+            return evaluatePR(prNumber);
+          }
           await noteReviewLimitHold(run, "Claude(Opus) 대체 검수는 사용량 한도라");
           return { run, pr, codex, fallback: true, held: true };
         }
