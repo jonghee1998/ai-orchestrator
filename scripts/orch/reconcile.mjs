@@ -28,9 +28,10 @@ export const TIMERS = Object.freeze({
   repeatWindowMin: 1440,  // 반복 중단 알림(2.25.0): 이 시간 안에 같은 이유로 두 번 멈추면 orch:alert, 자동 새 계획 멈춤
   planIdleMin: 120,       // G7(2.63.0): 시작 전 자동 계획이 이만큼 아무 변화 없으면 감사·수정·시작을 다시 부름
   planStaleMin: 1440,     // G7: 이만큼 멈춘 자동 계획은 내용이 낡았을 수 있어 닫고 새로 씀
+  planOldMin: 10080,      // G7(2.237.0): 사람이 쓴 계획은 이만큼(7일) 그대로면 놓아 둔 것 — 다시 부르지 않음(주간 잠금이 풀린 뒤까지는 봄)
   planReviseFailMin: 20,  // G7(2.82.1): PM 자동 수정이 고친 계획을 쓰지 못한 계획은 다시 불러도 같은 결과 — 순찰 한 번 뒤 닫고 새로 씀
   planRunFailMin: 15,     // G7(2.156.0): 마지막 감사·수정 실행이 실패·취소·건너뜀(잠금 등)이면 120분 대신 이만큼 뒤 다시 부름(순찰 한 번 뒤)
-  planRunLookbackMin: 60, // G7(2.156.0): 그 실행을 찾을 때 계획이 마지막으로 바뀐 때보다 이만큼 앞부터 본다(이벤트 실행이 바뀐 시각보다 먼저 만들어질 수 있음)
+  planRunLookbackMin: 60, // G7(2.156.0): 그 실행을 찾을 때 마지막 감사(없으면 계획을 만든 때)보다 이만큼 앞부터 본다(이벤트 실행이 바뀐 시각보다 먼저 만들어질 수 있음)
   planQuickWindowMin: 1440, // G7(2.156.0): 빠른 다시 부르기 횟수를 세는 창(하루)
   missedGoMin: 10,        // G10(2.139.0): orch:go가 붙은 채 이만큼 그대로면 시작 이벤트를 놓친 것 — 순찰이 대신 시작
   labelRepairMaxMin: 1440, // G12: 상태를 저장한 지 하루가 넘은 '도는 중' run에는 orch:run을 붙이지 않음(사람이 일부러 떼어 둔 것일 수 있음)
@@ -44,7 +45,7 @@ export const TIMERS = Object.freeze({
 /** G7: 멈춘 자동 계획을 다시 부르는 횟수. 넘으면 닫고 새 계획(plan-next)에 맡긴다. */
 export const PLAN_RETRY_MAX = 2;
 export const STALE_PLAN_MARK = "<!-- orch-stale-plan:v1 -->";
-/** G7(2.156.0): 실패·건너뜀 뒤 빠른 다시 부르기 — 하루에 이만큼까지. 넘으면 한 번 알리고 120분 규칙으로. 표시는 G7 횟수(STALE_PLAN_MARK)와 따로 센다. */
+/** G7(2.156.0): 실패·건너뜀 뒤 빠른 다시 부르기 — 엔진 계획은 하루에 이만큼까지(넘으면 한 번 알리고 120분 규칙으로), 사람 계획은 감사 한 번에 이만큼까지(넘으면 한 번 알리고 끝, 2.237.0). 표시는 G7 횟수(STALE_PLAN_MARK)와 따로 센다. */
 export const PLAN_QUICK_MAX = 3;
 export const PLAN_QUICK_MARK = "<!-- orch-plan-quick:v1 -->";
 export const PLAN_QUICK_CAP_MARK = "<!-- orch-plan-quick-cap:v1 -->";
@@ -79,7 +80,7 @@ export const RULES = Object.freeze([
   { id: "G4", status: "-", when: "순찰마다, BOT_PAT이 있으면(2.23.2)", then: "BOT_PAT 쓰기 권한·만료(14일 전) 점검, 문제면 orch:token Issue 하나, 고치면 닫음" },
   { id: "G5", status: "-", when: "순찰마다, BOT_PAT이 있으면(2.23.7)", then: "빠진 설정 점검(허브 등록부에 없음·Secret·main 보호 규칙·엔진 라벨), 라벨은 만들고 나머지는 고칠 곳 링크와 함께 orch:setup Issue 하나, 고치면 닫음" },
   { id: "G6", status: "-", when: "허브에서만, 일시정지가 아니면(2.26.0)", then: "순찰 지킴이(keeper.yml)가 돌거나 기다리는 중이 아니면 띄움" },
-  { id: "G7", status: "-", when: `자동 모드(일시정지가 아닐 때), 시작 전 자동 계획([plan])이 ${TIMERS.planIdleMin}분째 변화 없음(2.63.0). 마지막 감사·수정 실행이 실패·취소·건너뜀이면 ${TIMERS.planRunFailMin}분(2.156.0)`, then: `마지막 감사대로 다시 부름(감사·수정·시작, ${PLAN_RETRY_MAX}번까지). 실패·건너뜀 뒤 빠른 다시 부르기는 하루 ${PLAN_QUICK_MAX}번까지(넘으면 한 번 알리고 ${TIMERS.planIdleMin}분 규칙). 그래도 멈추거나 ${TIMERS.planStaleMin / 60}시간 넘으면 닫고 다음 계획 쓰기. PM 자동 수정이 고친 계획을 쓰지 못했으면 ${TIMERS.planReviseFailMin}분 뒤 바로 닫음(2.82.1). 미리 쓴 계획(2.221.0)은 앞 계획이 취소·멈춤이면 바로 닫음` },
+  { id: "G7", status: "-", when: `자동 모드(일시정지가 아닐 때), 시작 전 자동 계획([plan])이 ${TIMERS.planIdleMin}분째 변화 없음(2.63.0). 마지막 감사·수정 실행이 실패·취소·건너뜀이면 ${TIMERS.planRunFailMin}분(2.156.0, 2.237.0부터 사람이 쓴 계획도 — 다시 부르기만 하고 닫지 않음)`, then: `마지막 감사대로 다시 부름(감사·수정·시작, ${PLAN_RETRY_MAX}번까지). 실패·건너뜀 뒤 빠른 다시 부르기는 하루 ${PLAN_QUICK_MAX}번까지(넘으면 한 번 알리고 ${TIMERS.planIdleMin}분 규칙). 사람이 쓴 계획은(orch:go가 붙은 적 없을 때만) 이 다시 부르기만, 감사 한 번에 ${PLAN_QUICK_MAX}번까지(넘으면 한 번 알리고 끝, ${TIMERS.planOldMin / 1440}일 넘게 그대로면 안 봄). 수정까지 끝나고 시작 라벨만 못 붙였으면 orch:go만 붙임(2.237.0). 그래도 멈추거나 ${TIMERS.planStaleMin / 60}시간 넘으면 닫고 다음 계획 쓰기. PM 자동 수정이 고친 계획을 쓰지 못했으면 ${TIMERS.planReviseFailMin}분 뒤 바로 닫음(2.82.1). 미리 쓴 계획(2.221.0)은 앞 계획이 취소·멈춤이면 바로 닫음` },
   { id: "G8", status: "-", when: "열린 반복 알림(orch:alert)에 적힌 run이 모두 끝까지 통과(orch:done)(2.88.0). 취소가 섞였으면 그 뒤 다른 run 2개가 통과하고 같은 이유로 멈춘 run이 없을 때(2.207.0)", then: "알림을 닫음(원인이 고쳐진 것 — 같은 이유로 또 멈추면 다시 열림)" },
   { id: "G10", status: "-", when: `순찰마다, 일시정지·주간 잠금이 아니면: 열린 [plan]에 소유자가 붙인 orch:go가 ${TIMERS.missedGoMin}분째 그대로(2.139.0)`, then: "시작 이벤트(라벨 붙임)를 처리할 실행이 엔진 내려받기 403 등으로 실패한 것 — 순찰이 대신 시작(자동 모드와 무관, 사람이 붙인 라벨도)" },
   { id: "G13", status: "-", when: `순찰마다, 일시정지·주간 잠금이 아니면: 열린 계획에 orch:starting('시작 중' 표시)이 ${TIMERS.missedGoMin}분째 그대로(2.226.0)`, then: "시작하다 끊긴 것 — orch:go를 다시 붙임(하루 3번까지, 그 뒤엔 이유를 적고 멈춤). 그 뒤 상태가 저장됐거나 orch:cancel·orch:go·orch:wait가 있거나 닫았다 다시 연 계획이면 표시만 뗌" },
@@ -357,11 +358,13 @@ export function staleRetries(comments, trusted) {
 }
 /** 2.95.3: 본문의 마지막 run 상태가 cancelled인가. 2.159.0: core.readState와 같은 markers.mjs planState(전에는 순환을 피하려 복사). */
 export const cancelledState = (body) => planState(body)?.status === "cancelled";
-/** G7 공통 거름: 자동·소유자·자동 계획 표시·시작 전·바뀐 시각이 있으면 멈춘 시간(분), 아니면 null. */
+/** 2.237.0: 자동 모드가 쓴 계획인가. 사람·PM 대화가 쓴 계획은 G7이 닫지 않고, 감사·수정 실행이 실패·건너뜀일 때 다시 부르기만 한다. */
+export const engineWritten = (issue, autoMark) => String(issue?.body ?? "").includes(autoMark);
+/** G7 공통 거름: 자동·소유자·계획 Issue·시작 전·바뀐 시각이 있으면 멈춘 시간(분), 아니면 null. */
 function planIdle({ auto, issue, owner, autoMark, nowMs }) {
   if (!auto || !issue || issue.pull_request || issue.state !== "open") return null;
   if (!owner || issue.user?.login !== owner) return null;   // 공개 저장소: 소유자가 아닌 사람이 표시를 흉내 낸 Issue는 다시 잇지 않는다
-  if (!isPlanIssue(issue) || !String(issue.body ?? "").includes(autoMark)) return null;   // 사람이 쓴 계획은 사람 몫
+  if (!isPlanIssue(issue)) return null;
   const labels = labelNames(issue);
   if (labels.some((l) => PLAN_STOP_LABELS.includes(l))) return null;   // 이미 시작됨 — run 규칙(R·P)이 맡음
   if (cancelledState(issue.body)) return null;   // 2.95.3: 소유자가 취소한 계획은 되살리지 않는다(감사·시작 다시 부르기 금지)
@@ -376,6 +379,7 @@ function planIdle({ auto, issue, owner, autoMark, nowMs }) {
  */
 export function stalePlanCandidate({ auto, issue, owner, autoMark, nowMs = Date.now() }) {
   const idle = planIdle({ auto, issue, owner, autoMark, nowMs });
+  if (idle !== null && idle >= TIMERS.planOldMin && !engineWritten(issue, autoMark)) return false;   // 오래 놓아 둔 사람 계획은 읽지도 않음
   return idle !== null && idle >= Math.min(TIMERS.planIdleMin, TIMERS.planReviseFailMin, TIMERS.planRunFailMin);
 }
 
@@ -386,28 +390,45 @@ export function stalePlanCandidate({ auto, issue, owner, autoMark, nowMs = Date.
  * @param runs  두 워크플로의 실행 목록(REST workflow_runs, display_title "plan-review #N"·"plan-revise #N")
  * @param n     계획 Issue 번호
  * @param act   stalePlan이 정한 다음 일(review|revise|go)
+ * @param reviewAt 마지막 감사 댓글 시각(ISO) — 이보다 먼저 끝난 실패는 그 감사로 풀린 것
  * @returns {{ missed: boolean, why?: string, workflow?: string }}
  *  실패(failure·cancelled·timed_out·startup_failure)는 어느 일이든, 성공·건너뜀으로 끝났는데 같은 일이 아직 남았으면(감사 실행 뒤에도
  *  감사 차례, 수정 실행 뒤에도 수정 차례 = 잠금·일시정지·모델 없음으로 건너뜀) 놓친 것. 도는 중·줄 선 실행이 있으면 기다린다.
  */
 export const PLAN_RUN_FAILED = Object.freeze(["failure", "cancelled", "timed_out", "startup_failure"]);
 const PLAN_RUN_WORKFLOW = Object.freeze({ review: "plan-review", revise: "plan-revise" });
-export function planRunMissed(runs, n, act) {
-  const re = new RegExp(`^(plan-review|plan-revise) #${Number(n)}$`);
-  const mine = (runs ?? []).filter((r) => r && re.test(String(r.display_title ?? "")) && Number.isFinite(Date.parse(r.created_at)));
+export function planRunMissed(runs, n, act, { only = "plan-review|plan-revise", reviewAt = null } = {}) {
+  const re = new RegExp(`^(${only}) #${Number(n)}$`);
+  let mine = (runs ?? []).filter((r) => r && re.test(String(r.display_title ?? "")) && Number.isFinite(Date.parse(r.created_at)));
+  // 2.237.0: 할 일이 수정·시작이면 감사는 끝난 것 — 그 감사보다 먼저 끝난 실행과, 그 뒤 '이미 감사함'으로 할 일 없이 끝난 plan-review 실행(설명 글만 고쳐도 돎)은
+  // 빼고 마지막 실행을 본다. 전에는 이런 실행 하나가 앞의 실패를 가려, 사람 계획이 알림도 없이 끝까지 멈췄다. 감사 뒤에 손으로 다시 돌린(Re-run) 실행은 실패를
+  // 성공으로 덮지만 감사만 건너뛰고 끝난 것이라 놓친 것으로 본다.
+  const before = (t) => Date.parse(t) < Date.parse(reviewAt), rerun = (r) => r.conclusion === "success" && r.run_attempt > 1 && Date.parse(r.run_started_at) >= Date.parse(reviewAt);
+  if (act !== "review") mine = mine.filter((r) => r.status !== "completed" || (!before(r.updated_at) && (PLAN_RUN_FAILED.includes(r.conclusion) || !/^plan-review /.test(r.display_title) || rerun(r))));
   if (!mine.length) return { missed: false };
   const last = mine.reduce((a, b) => (Date.parse(b.created_at) > Date.parse(a.created_at) ? b : a));
   const workflow = re.exec(last.display_title)[1];
   if (last.status !== "completed") return { missed: false, workflow };   // 아직 도는 중·줄 섬 — 그 실행이 이어 준다
   if (PLAN_RUN_FAILED.includes(last.conclusion)) return { missed: true, workflow, why: `실패(${last.conclusion})` };
+  if (act !== "review" && workflow === "plan-review") return { missed: true, workflow, why: "다시 돌렸지만 이미 한 감사라 건너뜀" };
   if (PLAN_RUN_WORKFLOW[act] === workflow) return { missed: true, workflow, why: "건너뜀(주간 잠금·일시정지·모델 없음 등)" };
   return { missed: false, workflow };
 }
-/** G7(2.156.0): 실행을 찾을 시작 시각(ISO) — 계획이 바뀐 시각보다 planRunLookbackMin 앞. 시각을 모르면 null(목록 전체). */
-export function planRunsSince(updatedAt) {
-  const t = Date.parse(updatedAt) - TIMERS.planRunLookbackMin * 60000;
+/** 실행을 찾을 시작 시각(ISO) — 준 시각보다 planRunLookbackMin 앞. 시각을 모르면 null(목록 전체). R7도 씀. */
+export function planRunsSince(at) {
+  const t = Date.parse(at) - TIMERS.planRunLookbackMin * 60000;
   return Number.isFinite(t) && Math.abs(t) <= 8.64e15 ? new Date(t).toISOString() : null;
 }
+/**
+ * G7(2.156.0): 실행을 찾을 시작 시각(ISO) — 마지막 감사 댓글(없으면 계획을 만든 때)보다 planRunLookbackMin 앞, 아무리 멀어도 planOldMin 안. 시각을 모르면 planOldMin 앞.
+ * 2.237.0: 전에는 '계획이 바뀐 시각'부터 봤는데, 댓글 하나만 달려도(순찰 자신의 것도) 바뀐 시각이 새로워져 그 전에 실패한 실행이 목록에서 빠졌다.
+ */
+export function stalePlanRunsSince(issue, comments, nowMs = Date.now()) {
+  const old = new Date(nowMs - TIMERS.planOldMin * 60000).toISOString(), at = planRunsSince(lastReviewComment(comments)?.created_at ?? issue?.created_at);
+  return at && at > old ? at : old;
+}
+const lastReviewAt = (list) => list.findLastIndex((c) => c?.user?.type === "Bot" && String(c.body ?? "").startsWith("<!-- orch-plan-review:v1"));
+export const lastReviewComment = (comments) => (comments ?? [])[lastReviewAt(comments ?? [])];
 /** G7(2.156.0): 하루(planQuickWindowMin) 안에 순찰 자신(소유자)이 단 빠른 다시 부르기 표시 수. 믿을 사람을 모르면 상한으로. */
 export function quickRetries(comments, trusted, nowMs = Date.now(), mark = PLAN_QUICK_MARK) {
   if (!trusted) return PLAN_QUICK_MAX;
@@ -416,32 +437,49 @@ export function quickRetries(comments, trusted, nowMs = Date.now(), mark = PLAN_
     && !(Number.isFinite(Date.parse(c.created_at)) && minutesSince(c.created_at, nowMs) >= TIMERS.planQuickWindowMin)).length;
 }
 
-export function stalePlan({ auto, issue, owner, autoMark, reviews = [], retries = 0, hash = null, next = null, roundsLeft = true, reviseFailed = false, runs = [], quick = 0, quickCapNoted = false, gated = false, nowMs = Date.now() }) {
+/**
+ * 2.237.0: 사람 계획의 빠른 다시 부르기 수 — 하루 창이 아니라 마지막 감사 뒤에 단 표시를 모두 센다. 순찰의 댓글이 updated_at을 새로 고쳐 '하루 지나면 그만'이
+ * 오지 않으므로, 창으로 세면 날마다 3번씩 끝없이 부른다(사람 계획은 닫지 않음). 새 감사가 나오면 다시 0부터.
+ */
+export function quickSinceReview(comments, trusted, mark = PLAN_QUICK_MARK) {
+  if (!trusted) return PLAN_QUICK_MAX;
+  const list = comments ?? [];
+  return list.slice(lastReviewAt(list) + 1).filter((c) => c?.user?.login === trusted && String(c.body ?? "").startsWith(mark)).length;
+}
+
+const START_ONLY = Object.freeze({ act: "go", reason: "계획 수정까지 끝났는데 시작 라벨이 안 붙음" });
+export function stalePlan({ auto, issue, owner, autoMark, reviews = [], retries = 0, hash = null, next = null, roundsLeft = true, reviseFailed = false, reviseStart = false, reviewAt = null, runs = [], quick = 0, quickCapNoted = false, gated = false, nowMs = Date.now() }) {
   const idle = planIdle({ auto, issue, owner, autoMark, nowMs });
   if (idle === null) return null;
   // 2.82.1: PM 자동 수정이 이 라운드 지적으로 고친 계획을 쓰지 못했으면(예: 목표가 바뀌어 거절) plan-revise는 '이미 반영함'으로
   // 건너뛰므로, 2시간씩 두 번 다시 불러도 아무 일도 없다(PD #183: 15:23부터 8시간, 허브 #508: 4.5시간 plan-next를 막음). 바로 닫는다.
-  const lastR = reviews.at(-1);
-  if (reviseFailed && hash && lastR?.hash === hash && lastR.verdict === "REVISE" && idle >= TIMERS.planReviseFailMin) {
+  const lastR = reviews.at(-1), own = engineWritten(issue, autoMark);
+  if (own && !reviseStart && reviseFailed && hash && lastR?.hash === hash && lastR.verdict === "REVISE" && idle >= TIMERS.planReviseFailMin) {
     return { act: "close", reason: "PM 자동 수정이 감사 지적으로 고친 계획을 쓰지 못함(다시 불러도 같은 결과)" };
   }
-  if (idle < TIMERS.planIdleMin) {
+  // 2.237.0: 사람·PM 대화가 쓴 계획도 자동 모드면 감사 뒤 저절로 고치고 시작한다 — 그 실행이 실패하면 똑같이 다시 부른다(12-24 허브 #965: 수정 실행이
+  // GitHub 한도로 실패해 26분 멈춤. 전에는 끝까지 아무도 안 부름). 닫기·120분 규칙은 없음, 7일(planOldMin) 넘게 그대로면 사람이 놓아 둔 것으로 본다.
+  if (!own && (idle >= TIMERS.planOldMin || (!reviseStart && reviseFailed && lastR?.hash === hash))) return null;   // 고친 계획을 쓰지 못한 것은 다시 불러도 같은 결과(이유 글이 이미 달림)
+  if (idle < TIMERS.planIdleMin || !own) {
     // 2.156.0: 마지막 감사·수정 실행이 실패·건너뜀이면 120분을 기다리지 않는다(스텝 '작업 준비 실패 → 잠깐 뒤 다시 맡김'과 같은 규칙).
     // 닫기는 앞당기지 않는다(120분 규칙 그대로). 잠금·일시정지 중(gated)이면 다시 불러도 또 건너뛰므로 풀린 뒤에 부른다.
     if (gated || !(idle >= TIMERS.planRunFailMin) || retries >= PLAN_RETRY_MAX) return null;
-    const a = planAct({ reviews, hash, next, roundsLeft });
-    if (a.act === "close") return null;
-    const m = planRunMissed(runs, issue.number, a.act);
+    const a = reviseStart ? START_ONLY : planAct({ reviews, hash, next, roundsLeft });
+    // 사람 계획은 닫지 않으므로, 다시 불러도 안 되는 것은 사람에게 한 번 알린다(예: 마지막 라운드에 계획은 고쳤는데 댓글부터 못 단 수정)
+    const stuck = a.act === "close" && !own && planRunMissed(runs, issue.number, "go", { only: "plan-revise", reviewAt }).missed;
+    if (a.act === "close" && !stuck) return null;
+    if (stuck) return quickCapNoted ? null : { act: "quickCap", reason: `계획을 고친 실행이 실패했고 ${a.reason} — ${hash ? "이대로 시작하려면 `orch:go`를 붙여 주세요" : "계획 형식을 고쳐 주세요. 고친 뒤 감사가 다시 시작되지 않으면(감사 차례를 다 쓴 계획) `orch:go`를 붙여 주세요"}` };
+    const m = reviseStart ? { missed: true, workflow: "plan-revise", why: "시작 라벨을 못 붙이고 끝남" } : planRunMissed(runs, issue.number, a.act, { reviewAt });
     if (!m.missed) return null;
     const why = `마지막 ${m.workflow} 실행이 ${m.why}`;
     if (quick >= PLAN_QUICK_MAX) {
-      return quickCapNoted ? null : { act: "quickCap", reason: `${why} — 빠른 다시 부르기를 하루 ${PLAN_QUICK_MAX}번 다 써서 ${TIMERS.planIdleMin}분 규칙으로 봄` };
+      return quickCapNoted ? null : { act: "quickCap", reason: `${why} — 빠른 다시 부르기를 ${own ? `하루 ${PLAN_QUICK_MAX}번 다 써서 ${TIMERS.planIdleMin}분 규칙으로 봄` : `이번 감사에서 ${PLAN_QUICK_MAX}번 다 써서 더 부르지 않음`}` };
     }
     return { ...a, quick: quick + 1, reason: `${a.reason}(${why})` };
   }
   if (idle >= TIMERS.planStaleMin) return { act: "close", reason: `${Math.floor(idle / 60)}시간 동안 진행이 없어 내용이 낡았을 수 있음` };
   if (retries >= PLAN_RETRY_MAX) return { act: "close", reason: `다시 부르기 ${retries}번에도 진행이 없음` };
-  return planAct({ reviews, hash, next, roundsLeft });
+  return reviseStart ? START_ONLY : planAct({ reviews, hash, next, roundsLeft });   // 2.237.0: 120분이 넘어도 다시 고치거나 닫지 않고 시작만
 }
 
 /** G7: 마지막 감사 기준으로 다음 일(감사·수정·시작) 또는 닫기 — 120분 규칙과 2.156.0 빠른 다시 부르기가 같이 쓴다. */
@@ -464,10 +502,26 @@ export const PM_REVISE_MARK = "<!-- orch:pm-auto -->";
 export function reviseNoted(comments, owner, round) {
   return reviseNote(comments, owner, round) != null;
 }
+/**
+ * 2.237.0: 수정까지 끝나 '바로 시작합니다'라고 적었는데 시작 라벨이 안 붙은 채인가. 실행 목록으로 보지 않는다 —
+ * 계획을 고치면 그 수정이 연 plan-review 실행이 더 늦게 생겨 '마지막 실행'이 실패한 수정이 아니다. 그 댓글에 적어 둔 계획 지문이 지금 계획과 같으면 그대로
+ * 시작하면 되는 계획이다(그 뒤 보통 댓글이 달려도). 사람이 계획을 또 고쳤으면 지문이 달라 새 감사로 간다.
+ * 그 댓글 뒤에 orch:go가 한 번이라도 붙었거나(엔진이 받아 거절·대기했거나 소유자가 떼어 세워 둠) 본문에 진행 상태가 있으면 아니다. 이벤트를 못 읽으면(null) 붙이지 않는다.
+ * @param events 이 Issue의 이벤트(REST, labeled) — 없이 부르면 댓글만 보는 싼 판정
+ */
+export const startHashMark = (hash) => `<!-- orch-start-plan:${hash} -->`;
+export function startPending(comments, owner, round, hash, events) {
+  const note = reviseComment(comments, owner, round);
+  if (!hash || String(note?.body ?? "").trimEnd().split("\n").at(-1) !== startHashMark(hash)) return false;
+  return events === undefined || (Array.isArray(events) && !events.some((e) => e?.event === "labeled" && e.label?.name === "orch:go" && !(Date.parse(e.created_at) < Date.parse(note.created_at))));
+}
+function reviseComment(comments, owner, round) {
+  if (!owner || !Number.isInteger(round)) return null;
+  return (comments ?? []).findLast((x) => x?.user?.login === owner && String(x.body ?? "").split("\n")[0].trim() === `${PM_REVISE_MARK} round:${round}`) ?? null;
+}
 /** 2.200.0: 그 라운드 지적을 어떻게 반영했는지 적은 소유자 댓글 본문(표식·제목·끝 안내 뺌). 없으면 null. 여러 개면 마지막. */
 export function reviseNote(comments, owner, round) {
-  if (!owner || !Number.isInteger(round)) return null;
-  const c = (comments ?? []).findLast((x) => x?.user?.login === owner && String(x.body ?? "").split("\n")[0].trim() === `${PM_REVISE_MARK} round:${round}`);
+  const c = reviseComment(comments, owner, round);
   if (!c) return null;
-  return String(c.body).split("\n").slice(1).filter((l) => !/^### 🤖 PM 자동 반영|^_.*_$/.test(l.trim())).join("\n").trim();
+  return String(c.body).split("\n").slice(1).filter((l) => !/^### 🤖 PM 자동 반영|^_.*_$|^<!-- orch-start-plan:/.test(l.trim())).join("\n").trim();
 }

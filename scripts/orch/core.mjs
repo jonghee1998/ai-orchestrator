@@ -704,7 +704,7 @@ export const codexMemoWhy = (label) => (/^Codex 로그인/.test(String(label?.de
  */
 export const codexLoginMissing = (summary) => /Codex 로그인 (?:없음|복호화 실패)/.test(String(summary ?? ""));
 /**
- * 2.145.0 Claude 한도 메모: 계획이 Claude 사용량 한도로 멈추면(구현·수정·재검수·단계 검수 대기) 저장소 라벨 `orch:claude-limit`의
+ * 2.145.0 Claude 한도 메모: Claude를 부른 단계가 사용량 한도로 끝나면(2.241.0부터 모든 단계 — weekly-record.mjs recordLimit, 대기에 들어갈 때는 main.mjs도) 저장소 라벨 `orch:claude-limit`의
  * 설명에 풀리는 시각을 적는다. 허브 지킴이(scripts/keeper.mjs)가 이 메모를 2분마다 읽고, 풀리는 시각 1분 뒤에 그 저장소
  * 순찰을 바로 깨운다. 전에는 다음 정기 깨우기(20분마다)까지 기다려 퀀트 #579가 한도가 풀리고 14분 뒤에 이어졌다(12-20).
  */
@@ -732,11 +732,13 @@ export const memoNeedsUpdate = (known, until) => !!until && !(known && Date.pars
 /**
  * 2.214.0(#919 2차 검수): Claude 한도 메모를 새 시각으로 바꿀까 — 더 늦은 시각만 바꾸되(memoNeedsUpdate), 지금 메모가 자신의 걸린 시각으로 보아
  * 주간 한도가 일찍 풀린 것이면(닫힌 계획이 남긴 메모) 더 이른 새 한도로도 바꾼다. 안 그러면 새 5시간 한도가 묻혀 PM 진단이 한도 중에 불린다.
+ * 2.241.0: 걸린 시각이 없는 메모(2.214.0 앞 양식)는 일찍 풀렸는지 가릴 근거가 없어 새 한도에 늘 자리를 내준다. 12-24 퀀트: 12-25 00:00까지로 적힌
+ * 옛 메모가 05:54에 걸린 06:10까지 한도를 막아, 06:10에 풀렸는데 지킴이가 깨우지 않았다. 새 시각은 실행 기록이 방금 준 가장 늦은 창(limit.mjs)이라 더 이르면 옛 메모가 틀린 것이다.
  */
 export function claudeMemoNeedsUpdate(label, until, reading = null, nowMs = Date.now()) {
   if (!validLimitUntil(until, nowMs)) return false;
   const known = validLimitUntil(limitMemoAt(label), nowMs), since = limitMemoSince(label);
-  if (known && since && limitLiftedEarly({ until: known, since }, reading, nowMs)) return Date.parse(known) !== Date.parse(until);
+  if (known && (!since || limitLiftedEarly({ until: known, since }, reading, nowMs))) return Date.parse(known) !== Date.parse(until);
   return memoNeedsUpdate(known, until);
 }
 export const withRepoLimit = (st, memo, nowMs = Date.now(), why = null) =>
