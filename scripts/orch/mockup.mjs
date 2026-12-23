@@ -127,7 +127,6 @@ export function mockupRules(step, { wording = "", shellOne = "" } = {}) {
     "- 경우 표(`.orch/CASES.md`)·새 테스트는 만들지 않는다.",
     wording,
     "- `.github/`·`scripts/orch/`·`.claude/`는 고치지 않는다. git push·브랜치·PR은 하지 않는다(오케스트레이터가 한다).",
-    "- 셸 명령은 `npm`·`npx`·`node`·`python3`·`ls`·`cat`·`mkdir`·`git status/diff/log/add/rm/commit`으로 시작해야 허용된다.",
     shellOne,
     "- 끝나면 `.orch/SUMMARY.md`에 `## 변경 요약`(2~3줄: 어떤 화면을 어떤 모양으로)과 `## 완료 기준 확인`(done_when별 ✅/❌, 돌린 검증 명령과 결과)을 쓴다.",
   ].filter(Boolean);
