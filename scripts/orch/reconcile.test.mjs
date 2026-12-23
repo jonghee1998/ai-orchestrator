@@ -562,6 +562,7 @@ test("2.210.0 [경계·빈 값·경로] labelRepair: 상태와 라벨이 10분�
   for (const updated_at of [ago(TIMERS.labelRepairMin - 1), "", null, "어제", "2999-01-01T00:00:00Z"]) assert.equal(fix("blocked", ["orch:run"], { updated_at }), null, String(updated_at));
   assert.equal(fix("blocked", [], { user: { login: "x" } }), null, "남의 글"); assert.equal(fix("blocked", [], { state: "closed" }), null); assert.equal(fix("blocked", [], { pull_request: {} }), null);
   assert.equal(fix("blocked", [], { body: "상태 없음" }), null); assert.equal(fix("blocked", [], { number: 8 }), null, "다른 계획 본문을 복사한 글"); assert.equal(labelRepair(null, "o"), null); assert.equal(labelRepair(marked("blocked", []), ""), null);
+});
 
 test("2.207.0 [경계·빈 값] alertSettled: 마지막 반복 시각이 없거나 깨졌거나 아주 큰 값이면 안 닫고, 같은 시각에 시작한 계획은 안 셈", () => {
   const T = "2026-12-20T00:00:00.000Z", al = (last) => ({ body: alertBody({ owner: "o", repo: "r", items: [{ key: "k", reason: "x", runs: [1], first: T, last }] }) });
