@@ -4,7 +4,7 @@ import test from "node:test";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { isoTime, deniedTexts, judgeRepo, overall, countRuns, failGroups, fixedFailIds, decideNotify, reportBody, notifyBody, checkRepo, publish, readState, nextState, isQuiet, kstDay, callerDrift, unusedEnvAt, parseClones, HEALTH_LABEL } from "./health.mjs";
+import { isoTime, deniedTexts, judgeRepo, overall, countRuns, failGroups, fixedFailIds, decideNotify, reportBody, notifyBody, checkRepo, publish, readState, nextState, redKeys, newKeys, isQuiet, kstDay, callerDrift, unusedEnvAt, parseClones, HEALTH_LABEL } from "./health.mjs";
 
 const NOW = Date.parse("2026-12-12T00:30:00Z");   // 09:30 KST
 
@@ -417,13 +417,13 @@ test("quiet hours (2.71.0): no mention 23:00–07:59 KST; a red held overnight i
   assert.equal(isQuiet(kst(13, 7, 59)), true); assert.equal(isQuiet(kst(13, 8)), false);
   // 05:25 새 빨강: 멘션 없음, 상태는 '빨강·안 알림'
   const s1 = nextState(null, "red", decideNotify(null, "red", kst(13, 5, 25)), kst(13, 5, 25));
-  assert.deepEqual(s1, { level: "red", notifiedDay: null, told: false });
+  assert.deepEqual(s1, { level: "red", notifiedDay: null, told: false, toldKeys: [] });
   assert.equal(nextState(s1, "red", null, kst(13, 7, 25)).told, false, "still red at 07:25, still not told");
   // 08:29 아침 점검: 그 빨강을 알림
   const k2 = decideNotify(s1, "red", kst(13, 8, 29));
   assert.equal(k2, "red");
   const s2 = nextState(s1, "red", k2, kst(13, 8, 29));
-  assert.deepEqual(s2, { level: "red", notifiedDay: "2026-12-13", told: true });
+  assert.deepEqual(s2, { level: "red", notifiedDay: "2026-12-13", told: true, toldKeys: [] });
   // 같은 날 낮: 다시 안 알림, 알린 상태 유지
   assert.equal(decideNotify(s2, "red", kst(13, 11, 29)), null);
   assert.equal(nextState(s2, "red", null, kst(13, 11, 29)).told, true);
@@ -441,7 +441,7 @@ test("quiet hours (2.71.0): no mention 23:00–07:59 KST; a red held overnight i
   assert.equal(out.kind, null);
   assert.ok(g.calls.some(([m, p]) => m === "POST" && p === "/repos/o/h/issues"));
   assert.ok(!g.calls.some(([, p]) => p.endsWith("/comments")), "no mention at night");
-  assert.deepEqual(readState(g.calls.find(([m, p]) => m === "POST" && p === "/repos/o/h/issues")[2].body), { level: "red", notifiedDay: null, told: false });
+  assert.deepEqual(readState(g.calls.find(([m, p]) => m === "POST" && p === "/repos/o/h/issues")[2].body), { level: "red", notifiedDay: null, told: false, toldKeys: [] });
 });
 
 // 2.89.1: 댓글이 성공한 뒤에만 알림 완료 상태를 저장한다.
@@ -465,13 +465,13 @@ test("publish (2.89.1): comment failure keeps 'not told' state so the next check
   const a = mk(undefined, 1);
   await assert.rejects(publish(a, "o/h", red, kst(13, 10), () => {}), { status: 502 });
   const aBody = a.calls.find(([m, p]) => m === "POST" && p === "/repos/o/h/issues")[2].body;
-  assert.deepEqual(readState(aBody), { level: "red", notifiedDay: null, told: false });
+  assert.deepEqual(readState(aBody), { level: "red", notifiedDay: null, told: false, toldKeys: [] });
   assert.equal(closes(a), 0);
   // (b) 같은 날 재점검: 다시 알림
   const b = mk(aBody);
   assert.equal((await publish(b, "o/h", red, kst(13, 13), () => {})).kind, "red");
   assert.equal(comments(b), 1);
-  assert.deepEqual(readState(lastBody(b)), { level: "red", notifiedDay: "2026-12-13", told: true });
+  assert.deepEqual(readState(lastBody(b)), { level: "red", notifiedDay: "2026-12-13", told: true, toldKeys: [] });
   // (c) 성공 뒤에는 같은 날 재알림 없음
   const c = mk(lastBody(b));
   assert.equal((await publish(c, "o/h", red, kst(13, 16), () => {})).kind, null);
@@ -504,7 +504,7 @@ test("publish (2.89.1): comment failure keeps 'not told' state so the next check
   const g2 = mk(lastBody(g1), 1);
   await assert.rejects(publish(g2, "o/h", red, kst(13, 12), () => {}), { status: 502 });
   const gBody = lastBody(g2);
-  assert.deepEqual(readState(gBody), { level: "red", notifiedDay: null, told: false });
+  assert.deepEqual(readState(gBody), { level: "red", notifiedDay: null, told: false, toldKeys: [] });
   const g3 = mk(gBody);
   assert.equal((await publish(g3, "o/h", red, kst(13, 15), () => {})).kind, "red");
   assert.equal(comments(g3), 1);
@@ -1554,4 +1554,132 @@ test("2.146.7 checkRepo 부분 실패: 순찰·실행 실패·지킴이·호출 
   }
   noPatrol(r8a, "8a");
   assert.ok(!texts(r8b).some((t) => /엔진 호출 파일/.test(t)), show(r8b));
+});
+
+test("2.193.0 사람 몫이 분명한 중단은 3시간을 기다리지 않고 바로 🔴 — PM '사람 판단 필요' 결론(이번 중단 표시·믿을 작성자만), 최종 PR·지워진 통합 브랜치", async () => {
+  // 재발 방지: 퀀트 #693이 12-23 01:33 멈추고 01:35 PM이 '사람 판단 필요(보호 파일 PM PR 먼저)'로 결론 냈는데, 3시간 규칙이라 04:33 넘어서야 알림이 갈 자리였다.
+  const at = (h) => new Date(NOW - h * 3600_000).toISOString();
+  const st = (blockedAt, extra = {}) => `<!-- orch-state:v1 ${JSON.stringify({ v: 1, status: "blocked", blockedAt, updatedAt: blockedAt, ...extra })} -->`;
+  const issue = (number, blockedAt, extra) => ({ number, title: `[plan] ${number}`, html_url: `u${number}`, labels: [{ name: "orch:blocked" }], body: st(blockedAt, extra), updated_at: at(0.1) });
+  const human = (blockedAt, login = "o") => ({ user: { login }, body: `<!-- orch:pm -->\n<!-- pm-unblock:${blockedAt} -->\n### 🤖 Claude(Opus) PM 점검 — 사람 판단 필요\n보호 경로 PM PR 먼저` });
+  const b1 = at(0.5), b2 = at(0.5), b3 = at(0.5), b4 = at(1), b5 = at(0.2), b6 = at(0.3);
+  const gh = fakeGh({
+    "/repos/o/t/issues/693/comments": [human(b1)],                         // PM 결론 → 바로
+    "/repos/o/t/issues/694/comments": [human(at(30))],                     // 앞 중단의 결론(다른 중단 시각) → 아직 아님
+    "/repos/o/t/issues/695/comments": [human(b3, "stranger")],             // 남이 흉내 낸 댓글 → 아님
+    "/repos/o/t/issues/696/comments": [{ user: { login: "o" }, body: `<!-- orch:pm-resume -->\n<!-- pm-unblock:${b4} -->\n### 🤖 PM 자동 재개` }],   // 자동 재개 → 아님
+    "/repos/o/t/issues/698/comments": new Error("댓글 못 읽음"),            // 못 읽으면 알리지 않고 읽기 실패로(모름을 '문제 없음'으로 안 침)
+    "/repos/o/t/issues": [issue(693, b1), issue(694, b2), issue(695, b3), issue(696, b4), issue(697, b5, { blockKind: "final" }), issue(698, b6)],
+  });
+  const r = await checkRepo(gh, "o/t", NOW);
+  const waits = r.items.filter((i) => /사람 판단을 기다리는 계획/.test(i.text));
+  assert.deepEqual(waits.map((i) => /#(\d+)/.exec(i.text)[1]), ["693", "697"]);
+  assert.ok(waits.every((i) => i.level === "red"));
+  assert.match(waits[0].text, /PM이 사람 판단 필요로 결론, 멈춘 지 0시간/);
+  assert.match(waits[1].text, /최종 PR 문제\(사람 판단\)/);
+  assert.ok(r.items.some((i) => /읽기 실패|못 읽음|오류/.test(i.text)), "698 댓글을 못 읽은 것은 드러남");
+  // 3시간 넘은 계획은 댓글을 읽지 않고(예전 규칙) 그대로 알림 — 호출이 늘지 않음
+  const gh2 = fakeGh({ "/repos/o/t/issues": [issue(800, at(4))] });
+  const r2 = await checkRepo(gh2, "o/t", NOW);
+  assert.match(r2.items.find((i) => /#800/.test(i.text)).text, /멈춘 지 4시간 넘음/);
+  assert.ok(!gh2.calls.some(([, p]) => /\/issues\/800\/comments/.test(p)));
+});
+
+test("2.193.0 같은 날 이미 알린 빨강이어도 멈춘 계획·열린 알림 줄이 새로 생기면 다시 멘션(🆕 표시), 숫자만 바뀐 빨강·사라졌다 남은 줄은 다시 안 알림, 밤엔 미룸", async () => {
+  // 재발 방지(2.193.0 스스로 검수): decideNotify가 '오늘 알린 빨강'이면 null이라, 다른 빨강이 남아 있는 날 새로 멈춘 계획은 다음 날까지 멘션이 없었다.
+  const day = Date.parse("2026-12-13T05:00:00Z");   // 14:00 KST
+  const r1 = [judgeRepo({ repo: "o/q", patrol: 72, alerts: [{ title: "a", url: "ua" }] })];
+  const r2 = [judgeRepo({ repo: "o/q", patrol: 72, alerts: [{ title: "a", url: "ua" }], blocked: [{ number: 693, url: "u693", title: "장부", hours: 0, why: "PM이 사람 판단 필요로 결론" }] })];
+  const s1 = nextState(null, "red", "red", day, redKeys(r1));
+  assert.deepEqual(s1.toldKeys, ["alert:ua"]);
+  assert.deepEqual(redKeys(r2), ["alert:ua", "blocked:o/q#693"]);
+  assert.equal(decideNotify(s1, "red", day + 60_000, redKeys(r1)), null, "같은 빨강 그대로면 같은 날 다시 안 알림");
+  assert.equal(decideNotify(s1, "red", day + 60_000, redKeys(r2)), "red", "새로 멈춘 계획이면 같은 날이어도 알림");
+  assert.equal(decideNotify(s1, "red", Date.parse("2026-12-13T15:00:00Z"), redKeys(r2)), null, "밤(00시 KST)은 아침까지 미룸");
+  assert.match(notifyBody("jh", "red", r2, newKeys(s1, redKeys(r2))), /새로 생긴 것 1개\(🆕\)\.[\s\S]*🆕 사람 판단을 기다리는 계획\(PM이 사람 판단 필요로 결론/);
+  assert.ok(!/🆕 열린 알림/.test(notifyBody("jh", "red", r2, newKeys(s1, redKeys(r2)))));
+  // 알린 뒤엔 둘 다 알린 것으로, 하나가 사라지면 남은 것만 기억(다시 생기면 새로 알림)
+  const s2 = nextState(s1, "red", "red", day + 60_000, redKeys(r2));
+  assert.deepEqual(s2.toldKeys, ["alert:ua", "blocked:o/q#693"]);
+  const s3 = nextState(s2, "red", null, day + 120_000, redKeys(r1));
+  assert.deepEqual(s3.toldKeys, ["alert:ua"]);
+  assert.equal(decideNotify(s3, "red", day + 180_000, redKeys(r2)), "red", "사라졌다 다시 생긴 계획은 다시 알림");
+  assert.deepEqual(nextState(s2, "green", null, day, []).toldKeys, []);
+  // 숫자가 바뀌는 빨강(순찰 횟수 등)은 열쇠가 없어 같은 날 다시 알리지 않음
+  const low = (n) => [judgeRepo({ repo: "o/q", patrol: n })];
+  const sl = nextState(null, "red", "red", day, redKeys(low(10)));
+  assert.equal(decideNotify(sl, "red", day + 60_000, redKeys(low(9))), null);
+  // publish: 오늘 알린 빨강 Issue가 있어도 새 계획이면 댓글이 하나 더 달리고 상태에 둘 다 기억
+  const issueBody = reportBody(r1, day, s1);
+  const g = fakeGh({ "/repos/o/h/issues?labels": [{ number: 9, state: "open", body: issueBody }] });
+  const out = await publish(g, "o/h", r2, day + 60_000, () => {});
+  assert.equal(out.kind, "red");
+  const posted = g.calls.filter(([m, p]) => m === "POST" && /\/issues\/9\/comments$/.test(p));
+  assert.equal(posted.length, 1);
+  assert.match(posted[0][2].body, /🆕 사람 판단을 기다리는 계획/);
+  const last = g.calls.filter(([m, p]) => m === "PATCH" && /\/issues\/9$/.test(p)).at(-1)[2].body;
+  assert.deepEqual(readState(last).toldKeys, ["alert:ua", "blocked:o/q#693"]);
+});
+
+test("2.193.0 checkRepo: PM 자동 재개를 3번 다 써서 사람만 남은 계획도 3시간 전에 바로 알림", async () => {
+  const at = (h) => new Date(NOW - h * 3600_000).toISOString();
+  const b = at(0.5);
+  const st = `<!-- orch-state:v1 ${JSON.stringify({ v: 1, status: "blocked", blockedAt: b, updatedAt: b })} -->`;
+  const resume = { user: { login: "o" }, body: "<!-- orch:pm-resume -->\n<!-- pm-unblock:x -->\n### 🤖 Codex PM 자동 재개\n원인" };
+  const gh = fakeGh({ "/repos/o/t/issues/50/comments": [resume, resume, resume], "/repos/o/t/issues": [{ number: 50, title: "[plan] 50", html_url: "u50", labels: [{ name: "orch:blocked" }], body: st, updated_at: at(0.1) }] });
+  const r = await checkRepo(gh, "o/t", NOW);
+  assert.match(r.items.find((i) => /#50/.test(i.text)).text, /PM 자동 재개 3번을 다 씀/);
+});
+
+test("2.193.0 [겹침] 알림 상태(pending·toldKeys) 모든 순서: 점검 A(멈춘 계획 1)·B(1·2)·A 다시를 세 순서 × 댓글 성공·실패 8가지로 실제 publish에 잇달아 — 알린 뒤 상태는 그 점검의 열쇠, 실패 뒤엔 다음 점검이 다시 알림, 같은 줄 🆕는 이어지는 동안 한 번", async () => {
+  // 건강검진은 동시에 둘이 돌지 않는다(health.yml concurrency orch-health, cancel-in-progress false — 진행 중에 온 호출은 기다렸다가 새 상태를 읽고 돈다).
+  // 그래서 '예약됐지만 아직 시작 전'·'진행 중'에 온 같은 호출은 앞 점검이 끝난 뒤 차례로 도는 경우와 같다 → 앞 점검이 성공한 뒤·실패한 뒤로 모두 시험한다.
+  const wf = fs.readFileSync(new URL("../.github/workflows/health.yml", import.meta.url), "utf8");
+  assert.match(wf, /concurrency:\n\s+group: orch-health\n\s+cancel-in-progress: false/);
+  const day = Date.parse("2026-12-13T05:00:00Z");   // 14:00 KST
+  const res = (nums) => [judgeRepo({ repo: "o/q", patrol: 72, blocked: nums.map((n) => ({ number: n, url: `u${n}`, title: `p${n}`, hours: 0, why: "PM이 사람 판단 필요로 결론" })) })];
+  const calls = { A: [1], B: [1, 2] };
+  for (const order of [["A", "B", "A"], ["B", "A", "A"], ["A", "A", "B"]]) {
+    for (let mask = 0; mask < 8; mask++) {
+      for (const ticks of [0, 1, 2]) {
+        // 실제 publish를 같은 Issue 본문 저장소에 잇달아 돌린다(본문 PATCH가 다음 점검의 상태가 됨, 댓글 실패는 그 점검에서만)
+        let body = null, failNext = false;
+        const store = { all: async () => (body == null ? [] : [{ number: 9, state: "open", body }]),
+          post: async (p, b) => { if (/\/comments$/.test(p)) { if (failNext) throw Object.assign(new Error("x"), { status: 502 }); return {}; } if (/\/issues$/.test(p)) { body = b.body; return { number: 9 }; } return {}; },
+          patch: async (p, b) => { if (b.body != null) body = b.body; return {}; }, get: async () => null };
+        const told = new Map();   // 열쇠 → 🆕로 알린 횟수(이어지는 동안)
+        let prevFailed = false;
+        for (let k = 0; k < order.length; k++) {
+          for (let t = 0; t < ticks; t++) await Promise.resolve();
+          const nums = calls[order[k]];
+          const keys = nums.map((n) => `blocked:o/q#${n}`);
+          for (const key of [...told.keys()]) if (!keys.includes(key)) told.delete(key);   // 사라진 줄은 다시 생기면 새로 알림
+          failNext = ((mask >> k) & 1) === 1;
+          const posted = [];
+          const wrap = { ...store, post: async (p, b) => { const r = await store.post(p, b); if (/\/comments$/.test(p)) posted.push(b.body); return r; } };
+          const before = readState(body);
+          // 알릴 때 = 오늘 아직 못 알렸거나(첫 알림이 실패했어도 포함), 앞에 알린 열쇠에 없는 줄이 있을 때. 앞 점검이 실패했으면 그 새 줄은 아직 안 알린 것이라 다시 알림.
+          const expectRed = before?.notifiedDay !== "2026-12-13" || keys.some((x) => !(before?.toldKeys ?? []).includes(x));
+          const run = publish(wrap, "o/h", res(nums), day + k * 60_000, () => {});
+          if (failNext && expectRed) {
+            await assert.rejects(run, { status: 502 });
+            // 실패한 점검은 '알렸다'를 남기지 않는다: 저장된 열쇠는 앞에 알린 것 그대로(이번 새 열쇠 없음)
+            assert.deepEqual(readState(body)?.toldKeys ?? [], (before?.toldKeys ?? []).filter((x) => x), `${order}/${mask}/${k} 실패 뒤 상태`);
+            prevFailed = true;
+            continue;
+          }
+          const out = await run;   // 알릴 것이 없으면 댓글을 쓰지 않아 실패할 일도 없다
+          assert.equal(out.kind, expectRed ? "red" : null, `${order}/${mask}/${k} 알릴지`);
+          if (prevFailed && keys.some((x) => !(before?.toldKeys ?? []).includes(x))) assert.equal(out.kind, "red", `${order}/${mask}/${k} 실패로 못 알린 줄은 다음 점검이 알림`);
+          if (out.kind === "red") {
+            assert.equal(posted.length, 1);
+            for (const key of keys) if (posted[0].includes(`🆕 사람 판단을 기다리는 계획(PM이 사람 판단 필요로 결론, 멈춘 지 0시간): [#${key.split("#")[1]}]`)) told.set(key, (told.get(key) ?? 0) + 1);
+          }
+          assert.deepEqual(readState(body).toldKeys, keys, `${order}/${mask}/${k} 알린 뒤(또는 이미 알린 채) 상태는 이번 열쇠`);
+          for (const [key, n] of told) assert.ok(n <= 1, `${key} 🆕가 이어지는 동안 두 번`);
+          prevFailed = false;
+        }
+      }
+    }
+  }
 });
