@@ -11,6 +11,7 @@ import { writerGate } from "./models.mjs";
 import { client } from "./github.mjs";
 import { setTimeout as sleep } from "node:timers/promises";
 import { previousReviews, capAfter, MAX_ROUNDS, planHash } from "./plan-review.mjs";
+import { startHashMark } from "./reconcile.mjs";
 import { applyWeeklyLock } from "./weekly-lock.mjs";
 import { outputWriter } from "./gh-output.mjs";
 import { authFailed, limitUntil } from "./limit.mjs";
@@ -224,7 +225,8 @@ function repeatedKey(text) {
   return false;
 }
 
-export function noteComment({ round, final, notes, changed, start }) {
+/** hash: 그대로 시작할 계획의 지문 — 시작 라벨을 못 붙이고 끝나도 순찰이 이 계획을 이어 시작한다(reconcile.startPending, 2.237.0). */
+export function noteComment({ round, final, notes, changed, start, hash = null }) {
   return [
     `${NOTE_MARK} round:${round}`,
     `### 🤖 PM 자동 반영 (감사 ${round}/${MAX_ROUNDS} 지적)`,
@@ -234,6 +236,7 @@ export function noteComment({ round, final, notes, changed, start }) {
     start ? (changed ? "_마지막 라운드라 다시 감사하지 않고 바로 시작합니다(`orch:go`)._" : "_고칠 것이 없다고 판단해 계획을 그대로 두고 바로 시작합니다(`orch:go`)._")
       : changed ? "_계획을 고쳤습니다. 다음 라운드 감사가 자동으로 시작됩니다._"
       : "_고친 계획을 쓰지 못해 멈췄습니다. 사람이 확인해야 합니다._",
+    ...(start && hash ? [startHashMark(hash)] : []),
   ].join("\n");
 }
 
@@ -331,23 +334,23 @@ async function publish() {
     return console.log(`[plan-revise] #${n}: ${r.error} → 계획 전체를 쓰는 방식으로 다시 부름`);
   }
   const transcript = read(path.join(env.RUNNER_TEMP ?? ".", "claude-execution-output.json")), until = limitUntil(transcript);
-  // 2.213.0: 한도로 못 고친 것은 '못 고침' 댓글을 달지 않는다 — 달면 순찰이 계획을 닫고, 마지막 라운드면 안 고친 채 시작했다. 아무것도 안 남기면 순찰 G7이 다시 부른다(5시간 한도는 보통 풀린 뒤 이어 감. 다시 부르기 횟수가 다 차면 — 처음이면 7시간쯤, G7이 앞서 부른 적이 있으면 2시간~5시간 20분 — 닫고 새로 쓴다).
+  // 2.213.0: 한도로 못 고친 것은 '못 고침' 댓글을 달지 않는다 — 달면 순찰이 계획을 닫고, 마지막 라운드면 안 고친 채 시작했다. 아무것도 안 남기면 순찰 G7이 다시 부른다(5시간 한도는 보통 풀린 뒤 이어 감. 다시 부르기 횟수가 다 차면 — 처음이면 7시간쯤, G7이 앞서 부른 적이 있으면 2시간~5시간 20분 — 닫고 새로 쓴다. 사람이 쓴 계획은 감사 한 번에 3번 부르고 한 번 알린 뒤 멈추며 닫지 않는다, 2.237.0).
   if (!r.ok && until) return console.log(`[plan-revise] #${n}: Claude 사용량 한도(${until}까지)로 고치지 못함 — 순찰이 다시 부름`);
   if (emptyRun({ text: read(".orch/PLAN_REVISED.json"), transcript, mode: env.REVISE_MODE }) && (await again(n, AGAIN))) {
     return console.log(`[plan-revise] #${n}: 결과 파일 없이 끝남 → 한 번 더 부름`);
   }
   // 2.221.0: 미리 쓴 계획의 after는 AI가 빠뜨려도 지킨다 — 빠지면 앞 계획이 끝나기 전에 그 코드 없이 시작한다
   if (r.ok && prewritten(issue, d.plan)) r.plan.after = [...new Set([...d.plan.after, ...(r.plan.after ?? [])])];
-  let changed = false;
+  let changed = false, saved = issue.body;
   if (r.ok && !samePlan(r.plan, d.plan)) {
     const body = replacePlan(issue.body, r.plan);
-    if (body) { await gh.patch(`/issues/${n}`, { body }); changed = true; }   // owner PAT → issues.edited → next audit round
+    if (body) { await gh.patch(`/issues/${n}`, { body }); changed = true; saved = body; }   // owner PAT → issues.edited → next audit round
   }
   // Start now: last round (no more audits), or PM decided nothing needs changing. A broken result before the
   // last round stops here for a person.
   const start = d.final || (r.ok && !changed);
   const extra = r.ok ? "" : `\n\n⚠️ 고친 계획을 쓰지 못했습니다: ${r.error}`;
-  await gh.post(`/issues/${n}/comments`, { body: noteComment({ round: d.review.round, final: d.final, notes: notes + extra, changed, start }) });
+  await gh.post(`/issues/${n}/comments`, { body: noteComment({ round: d.review.round, final: d.final, notes: notes + extra, changed, start, hash: ((p) => (p.ok ? planHash(p.plan) : null))(C.parsePlan(saved)) }) });
   if (start) await gh.post(`/issues/${n}/labels`, { labels: [C.LABELS.go] });   // owner label → the engine starts
   console.log(`[plan-revise] #${n} round ${d.review.round} changed=${changed} final=${d.final}`);
 }
