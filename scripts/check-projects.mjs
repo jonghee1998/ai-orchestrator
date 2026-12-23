@@ -28,6 +28,37 @@ export const SEC_HEADERS = ["X-Content-Type-Options", "Referrer-Policy", "X-Fram
 const read = (p) => fs.readFileSync(p, "utf8");
 const sha = (p) => crypto.createHash("sha256").update(fs.readFileSync(p)).digest("hex");
 
+/**
+ * E5(2.209.0): 엔진 밖 워크플로가 Claude를 직접 부를 때 빠진 사용량 설정. 엔진 단계는 ci-shape.test가 지키지만 프로젝트가 직접 부르는 곳은
+ * 아무도 안 봐서 Quant의 brief·lab이 하루 $17~21을 쓰면서도 기록에 한 줄도 없었다. 단계마다 ① 읽은 내용 보관 5분 ② 도구 설명을 쓰는 것만
+ * ③ 파일 전체에서 사용량 기록이 Claude 단계 수만큼.
+ */
+export function aiCostGaps(text) {
+  const lines = String(text ?? "").split(/\r?\n/).map((l) => (/^\s*#/.test(l) ? "" : l));
+  const indent = (l) => l.length - l.trimStart().length;
+  const TTL = /^\s*(?:-\s+)?CLAUDE_CODE_PROMPT_CACHE_TTL:\s*["']?5m\b/;
+  let steps = 0, ttl = 0, tools = 0;
+  lines.forEach((l, i) => {
+    if (!/^\s*(?:-\s+)?uses:\s*["']?anthropics\/claude-code-action\b/.test(l)) return;
+    steps++;
+    let a = i;
+    while (a > 0 && !(/^\s*-\s/.test(lines[a]) && indent(lines[a]) <= indent(l))) a--;
+    const at = indent(lines[a]);
+    let b = a + 1;
+    while (b < lines.length && !(lines[b].trim() && indent(lines[b]) <= at)) b++;
+    const step = lines.slice(a, b);
+    // 단계에 없으면 잡·파일 맨 위 env(단계보다 덜 들여 씀)도 인정한다.
+    if (!step.some((x) => TTL.test(x)) && !lines.slice(0, a).some((x) => TTL.test(x) && indent(x) < at)) ttl++;
+    if (!step.some((x) => /(?:^|\s)--tools[\s=]/.test(x))) tools++;
+  });
+  const records = lines.filter((l) => /orch\/tokens\.mjs/.test(l)).length;
+  return [
+    ...(ttl ? [`5분 보관 설정(CLAUDE_CODE_PROMPT_CACHE_TTL: 5m) 없음 ${ttl}/${steps}`] : []),
+    ...(tools ? [`쓰는 도구만 싣기(--tools) 없음 ${tools}/${steps}`] : []),
+    ...(records < steps ? [`사용량 기록(tokens.mjs) ${records}/${steps}`] : []),
+  ];
+}
+
 /** dir 아래 파일 목록(상대 경로, 정렬). */
 export function listFiles(dir) {
   if (!exists(dir)) return [];
@@ -195,15 +226,18 @@ export function checkProject(proj, dir, registry, hubRoot = HUB_ROOT) {
 
   // E4 스위치 준수: 엔진 밖 워크플로가 AI를 부르면 관문(orch/gate.mjs)을 거쳐야 함
   const engineSet = new Set([...eng.workflows, ...eng.hubOnlyWorkflows]);
-  const unguarded = [];
+  const unguarded = [], costly = [];
   for (const f of listFiles(wfDir).filter((f) => /\.ya?ml$/.test(f) && !engineSet.has(f) && !f.startsWith(ENGINE_BODY))) {
     const y = read(path.join(wfDir, f));
     if (!AI_RE.test(y)) continue;
+    const gaps = aiCostGaps(y);
+    if (gaps.length) costly.push(`${f}(${gaps.join("·")})`);
     const ai = (y.match(new RegExp(AI_RE.source, "g")) ?? []).filter((m) => /claude-code-action|codex exec/.test(m)).length;
     const gates = (y.match(/orch\/gate\.mjs/g) ?? []).length;
     if (gates === 0 || gates < ai) unguarded.push(`${f}(AI 단계 ${ai}·관문 ${gates})`);
   }
   add("E4 스위치", unguarded.length ? "FAIL" : "OK", unguarded.length ? `상황판 스위치를 안 따르는 AI 워크플로: ${unguarded.join(", ")}` : "엔진 밖 AI 워크플로 모두 관문(gate.mjs) 사용");
+  add("E5 AI 사용량", costly.length ? "FAIL" : "OK", costly.length ? `사용량 설정이 빠진 AI 워크플로: ${costly.join(", ")}` : "엔진 밖 Claude 단계 모두 5분 보관·쓰는 도구만·사용량 기록");
 
   // D1 필수 문서
   const docs = ["CLAUDE.md", "AGENTS.md", "docs/ORCH_MANUAL.md", "docs/PM_HANDOFF.md", "docs/roadmap.json", "docs/impact-map.json"];

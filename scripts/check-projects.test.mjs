@@ -6,7 +6,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { checkProject, diffDirs, SEC_HEADERS, targetProblems, lightTestProblems } from "./check-projects.mjs";
+import { aiCostGaps, checkProject, diffDirs, SEC_HEADERS, targetProblems, lightTestProblems } from "./check-projects.mjs";
 import { engineVersion } from "./orch/changes.mjs";
 import { projectCaller } from "./engine-callers.mjs";
 
@@ -152,6 +152,29 @@ test("엔진 밖 AI 워크플로가 관문(gate.mjs) 없이 Claude를 부르면 
   assert.equal(byId(checkProject(PROJ, d, reg))["E4 스위치"].level, "FAIL");
   fs.writeFileSync(wf, "jobs:\n  w:\n    steps:\n      - run: node \"$RUNNER_TEMP/orch/gate.mjs\" opus\n      - uses: anthropics/claude-code-action@v1\n");
   assert.equal(byId(checkProject(PROJ, d, reg))["E4 스위치"].level, "OK");
+});
+
+test("2.209.0 엔진 밖 Claude 단계에 5분 보관·쓰는 도구만·사용량 기록이 빠지면 E5 FAIL", () => {
+  const step = (extra = "", args = '--tools "Read"') => `      - uses: anthropics/claude-code-action@v1\n${extra}        with:\n          claude_args: >-\n            ${args}\n`;
+  const ttl = "        env:\n          CLAUDE_CODE_PROMPT_CACHE_TTL: 5m   # 짧게\n", rec = '      - run: node "$RUNNER_TEMP/orch/tokens.mjs" x "$F"\n';
+  const head = "jobs:\n  w:\n    steps:\n";
+  assert.deepEqual(aiCostGaps(head + step(ttl) + rec), []);
+  assert.equal(aiCostGaps(head + step() + rec).length, 1, "보관 설정 없음");
+  assert.equal(aiCostGaps(head + step(ttl, "--allowedTools Read") + rec).length, 1, "--allowedTools는 --tools가 아님");
+  assert.equal(aiCostGaps(head + step(ttl)).length, 1, "기록 없음");
+  assert.deepEqual(aiCostGaps(head + step(ttl) + rec + step()), ["5분 보관 설정(CLAUDE_CODE_PROMPT_CACHE_TTL: 5m) 없음 1/2", "사용량 기록(tokens.mjs) 1/2"], "두 단계 중 하나만 빠져도 잡음");
+  assert.equal(aiCostGaps(head + step(ttl.replace("5m ", "1h ")) + rec).length, 1, "1시간 보관은 빠진 것");
+  assert.equal(aiCostGaps(head + step(ttl.replace("          CLAUDE", "          # CLAUDE")) + rec).length, 1, "주석은 설정이 아님");
+  assert.deepEqual(aiCostGaps("env:\n  CLAUDE_CODE_PROMPT_CACHE_TTL: '5m'\n" + head + step() + rec), [], "파일 맨 위 env도 인정");
+  assert.equal(aiCostGaps(head + step(ttl) + rec + "      - name: 다른 단계\n" + ttl + "        run: x\n" + step() + rec).length, 1, "다른 단계의 설정은 인정하지 않음");
+  assert.deepEqual(aiCostGaps(head + `      - name: 글쓰기\n        uses: anthropics/claude-code-action@v1\n${ttl}        with:\n          claude_args: --tools "Read"\n` + rec), [], "이름이 먼저 오는 단계");
+  assert.deepEqual(aiCostGaps(""), []);
+  assert.deepEqual(aiCostGaps("jobs:\n  w:\n    steps:\n      - run: codex exec x\n"), [], "Codex만 부르면 대상 아님");
+  const d = makeProject(), wf = path.join(d, ".github/workflows/brief.yml");
+  fs.writeFileSync(wf, head + step());
+  assert.equal(byId(checkProject(PROJ, d, reg))["E5 AI 사용량"].level, "FAIL");
+  fs.writeFileSync(wf, head + step(ttl) + rec);
+  assert.equal(byId(checkProject(PROJ, d, reg))["E5 AI 사용량"].level, "OK");
 });
 
 test("문서·형식·CI·연결 판정 누락을 잡음", () => {
