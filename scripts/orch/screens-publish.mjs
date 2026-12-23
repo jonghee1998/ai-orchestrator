@@ -32,7 +32,7 @@ export const MAX_FILE = 10 * 1024 * 1024;        // 사진 한 장 (2.155.0: 3�
 export const MAX_FILES = 60;                     // 한 번에 올리는 장 수
 export const KEEP_DAYS = 14;                     // 이보다 오래된 묶음은 지움(딱 14일은 남김)
 export const KEEP_PER_PR = 2;                    // PR마다 최근 묶음 수
-export const KEEP_MAIN = 6;                      // 2.211.0: main 묶음(pr 0) 최근 수 — 최종 PR이 고치기 전 사진으로 비교한다
+export const KEEP_MAIN = 30;                     // 2.211.0: main 묶음(pr 0) 최근 수 — 사진 파일 없이 index.json(픽셀 지문)만 올려 작다. 최종 PR이 고치기 전 사진과 비교할 때 읽는다
 export const BRANCH_CAP = 400 * 1024 * 1024;     // 갈래 전체 사진 합계 (2.155.0: 150→400MB, 묶음 한도를 올린 만큼)
 export const PHONE_WIDTHS = Object.freeze([390, 360, 430]);   // 고르는 순서도 이 순서
 const PNG_MAGIC = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
@@ -375,12 +375,13 @@ async function main(argv) {
   const index = buildIndex({ repo, pr, sha, runId: process.env.SCREENS_RUN, publishedAt: new Date().toISOString(), files: pick, skipped: [...skipped, ...[...dup].map((name) => ({ name, reason: "같은 이름이 여러 폴더에 있음" }))] });
   // 2.211.0: 이 사진들에 실제로 나오는 파일 목록(고친 뒤 묶음에만) — 바뀐 화면이 사진에 없으면 같아도 묻는다. 실패하면 빈 목록(= 묻는다).
   if (!onMain) index.covers = coversAt({ remote: `https://github.com/${repo}.git`, token: process.env.BOT_PAT, sha, routes: pick.map((f) => f.route) });
-  const r = publish({ remote: `https://github.com/${repo}.git`, token: process.env.BOT_PAT, files: pick, index });
+  const r = publish({ remote: `https://github.com/${repo}.git`, token: process.env.BOT_PAT, files: onMain ? [] : pick, index });   // main은 지문만(사진까지 올리면 허브처럼 큰 저장소는 PR 사진을 밀어냄)
   if (!r.ok) {
     console.log(`::warning::화면 사진 올리기 실패(검사 결과와 무관, 사진은 artifact·잡 로그에 그대로): ${r.error}`);
     summary([`### 화면 사진 올리기 실패`, "", `- ${r.error}`]);
     return 1;
   }
+  if (onMain) { console.log(`✅ main 사진 ${pick.length}장의 픽셀 지문을 갈래 ${BRANCH}의 ${index.dir}/index.json에 올림`); return 0; }
   const line = whereLine(repo, pr, sha);
   if (!pick.length) console.log(`::warning::화면 사진이 모두 빠져 0장 묶음(빠진 이유만)을 올림 — 확인 부탁 글은 '사진 실패(0장)'로 보임: ${skipped.slice(0, 6).map((s) => `${s.name}(${s.reason})`).join(", ")}`);
   console.log(`✅ 화면 사진 ${pick.length}장(${total}바이트) 올림 — ${line}${r.mode === "append" ? " (강제 푸시가 막혀 이어 쓰기)" : ""}${r.dropped.length ? ` · 정리 ${r.dropped.length}묶음` : ""}${skipped.length ? ` · 뺀 사진 ${skipped.length}장` : ""}${pick.some((f) => f.cropped) ? ` · 길어서 윗부분만: ${pick.filter((f) => f.cropped).map((f) => `${f.name}(${f.cropped.rows}/${f.cropped.height}줄)`).join(", ")}` : ""}`);

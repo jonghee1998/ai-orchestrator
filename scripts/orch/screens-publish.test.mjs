@@ -403,7 +403,7 @@ test("2.184.0 실제 올리기: 0장 묶음은 index.json(빠진 이유)만 올�
 });
 
 // 2.211.0 재발 방지: main push CI 사진도 main 묶음으로 올려 최종 PR이 고치기 전 사진과 픽셀로 비교한다(사진이 같으면 확인 없이 넘어감).
-test("2.211.0 main 묶음: push·기본 갈래일 때만, 정리는 main 최근 6개, index에 픽셀 지문(64자만)", () => {
+test("2.211.0 main 묶음: push·기본 갈래일 때만, 정리는 main 최근 KEEP_MAIN개, index에 픽셀 지문(64자만)", () => {
   assert.equal(P.mainPush({ SCREENS_EVENT: "push", SCREENS_BRANCH: "main" }), true);
   assert.equal(P.mainPush({ SCREENS_EVENT: "push", SCREENS_BRANCH: "trunk", SCREENS_DEFAULT_BRANCH: "trunk" }), true);
   assert.equal(P.mainPush({ SCREENS_EVENT: "push", SCREENS_BRANCH: "orch/run-1" }), false, "다른 갈래 push");
@@ -411,13 +411,15 @@ test("2.211.0 main 묶음: push·기본 갈래일 때만, 정리는 main 최근 
   assert.equal(P.mainPush({ SCREENS_EVENT: "push", SCREENS_BRANCH: "" }), false, "갈래 이름 없음");
   assert.equal(P.mainPush({}), false);
   const now = Date.parse("2026-12-23T00:00:00Z");
-  const mains = Array.from({ length: 8 }, (_, i) => ({ pr: 0, sha: "x", dir: `main/${String(i).repeat(7)}`, publishedAt: new Date(now - (i + 1) * 3600e3).toISOString(), bytes: 1 }));
+  const mains = Array.from({ length: P.KEEP_MAIN + 2 }, (_, i) => ({ pr: 0, sha: "x", dir: `main/${String(i).padStart(7, "0")}`, publishedAt: new Date(now - (i + 1) * 3600e3).toISOString(), bytes: 1 }));
   const add = { pr: 0, sha: "y", dir: "main/abcdef0", publishedAt: new Date(now).toISOString(), bytes: 1 };
   const r = P.planPrune({ entries: [...mains, { pr: 5, sha: "z", dir: "pr-5/5555555", publishedAt: new Date(now).toISOString(), bytes: 1 }], add, now });
-  assert.equal(r.keep.filter((x) => x.pr === 0).length, P.KEEP_MAIN, "main은 최근 6개");
+  assert.equal(r.keep.filter((x) => x.pr === 0).length, P.KEEP_MAIN, "main은 최근 것만");
   assert.ok(r.keep.some((x) => x.dir === "pr-5/5555555"), "PR 묶음은 따로 셈");
-  assert.ok(r.drop.includes("main/7777777") && r.drop.includes("main/6666666") && r.drop.includes("main/5555555"));
+  assert.ok(r.drop.length === 3 && r.drop.includes(`main/${String(P.KEEP_MAIN + 1).padStart(7, "0")}`));
   assert.deepEqual(P.planPrune({ entries: [{ pr: 0, sha: "x", dir: "pr-0/1234567", publishedAt: new Date(now).toISOString(), bytes: 1 }], now }).keep, [], "pr 0인데 main/ 폴더가 아니면 형식 밖");
+  const src = fs.readFileSync(path.join(ROOT, "scripts/orch/screens-publish.mjs"), "utf8");
+  assert.match(src, /files: onMain \? \[\] : pick, index/, "main은 사진 파일 없이 지문만(갈래 150MB에서 PR 사진을 밀어내지 않게)");
   const idx = P.buildIndex({ repo: "o/r", pr: 0, sha: SHA, publishedAt: "2026-12-23T00:00:00.000Z", files: [
     { name: "a-390.png", browser: "chromium", width: 390, route: "a", bytes: 1, pixels: "f".repeat(64) },
     { name: "b-390.png", browser: "chromium", width: 390, route: "b", bytes: 1, pixels: "nope" },

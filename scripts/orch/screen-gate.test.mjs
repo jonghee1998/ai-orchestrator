@@ -317,7 +317,7 @@ test("2.211.0 samePhotosVerdict: 모든 화면·너비가 픽셀까지 같을 �
   assert.equal(v(shots(same), shots(same, { skipped: [{ name: "x-390.png", reason: "크기" }] })).ok, false, "앞 묶음에 빠진 사진");
   assert.equal(v(shots(same.map(([n, r]) => [n, r, undefined])), shots(same.map(([n, r]) => [n, r, undefined]))).ok, false, "지문 없음끼리 같다고 보지 않음");
   assert.equal(v(shots(same.map(([n, r]) => [n, r, "x"])), shots(same.map(([n, r]) => [n, r, "x"]))).ok, false, "지문 형식 아님");
-  assert.equal(v(shots(same.map((s, i) => (i ? s : [...s, { rows: 10, height: 20 }]))), shots(same)).ok, false, "잘린 모양 다름");
+  assert.equal(v(shots(same.map((s, i) => (i ? s : [...s, { rows: 10, height: 20 }]))), shots(same)).ok, true, "지문은 자르기 전 원본이라, 올릴 때 자른 길이만 다른 것은 같은 사진");
   // [겹침] 같은 이름이 두 번
   assert.equal(v(shots([...same, same[0]]), shots([...same, same[0]])).ok, false);
   // [경로] 자료 저장소(dataPaths)는 screensSameSkip true일 때만, screensSameSkip false면 안 씀, screensSameNeedLook에 든 파일을 바꾸면 물음

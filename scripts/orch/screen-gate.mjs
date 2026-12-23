@@ -147,7 +147,7 @@ export function screenAskText({ sha, files, where, repo, photosSha = null, pr = 
  *  - 저장소가 쓰기로 했나: impact-map screensSameSkip가 false면 안 씀. 자료 경로(dataPaths)가 있는 저장소(퀀트처럼 CI 사진이 자료 없이
  *    '데이터 연결 중'으로 찍힘)는 screensSameSkip가 true일 때만.
  *  - 두 묶음 모두 있고, 사진이 1장 이상이며, 빠진 사진(skipped)이 없고, 사진 이름 모음이 똑같다(새 화면·없어진 화면 없음).
- *  - 사진마다 픽셀 지문(pixels, 64자)이 양쪽에 있고 같으며, 잘린 모양(cropped)도 같다.
+ *  - 사진마다 픽셀 지문(pixels, 64자, 자르기 전 원본)이 양쪽에 있고 같다. 올릴 때 자른 길이(cropped)는 압축 크기에 따라 달라져 보지 않는다.
  *  - 바뀐 파일 중 impact-map screensSameNeedLook(사진에 안 나오는 화면 — 자료가 있어야 보이는 화면 등)에 든 것이 없다.
  *  - 바뀐 화면 파일(uiPaths)은 모두 찍힌 화면에 실제로 쓰이는 것이어야 한다(head.covers, screen-covers.mjs). css·설정·layout은 찍지 않은 화면에도
  *    걸리므로 묻는다. 바뀐 줄에 넓은 화면 전용 모양(sm:·md:·@media…)이 있으면 사진(폰 폭)으로 알 수 없으므로 묻는다.
@@ -173,7 +173,6 @@ export function samePhotosVerdict({ head, base, headSha, baseSha, files = [], im
     const ok = (x) => typeof x?.pixels === "string" && /^[0-9a-f]{64}$/.test(x.pixels);
     if (!ok(f) || !ok(b)) return no(`픽셀 지문 없음: ${f.name}`);
     if (f.pixels !== b.pixels) return no(`화면이 다름: ${f.name}`);
-    if (JSON.stringify(f.cropped ?? null) !== JSON.stringify(b.cropped ?? null)) return no(`잘린 모양이 다름: ${f.name}`);
   }
   const changed = (files ?? []).filter((x) => x && typeof x.filename === "string");
   if (!changed.length) return no("바뀐 파일을 알 수 없음");
