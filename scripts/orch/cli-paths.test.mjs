@@ -377,3 +377,19 @@ test("2.202.0 [경로·실패·없음·잘림] pm-merge review-publish 실제 �
   assert.match(run(JSON.stringify({ verdict: "PASS", summary: "가".repeat(5000), findings: [], probes: [{ at: "a", tried: ["x"] }] })).body, /가\n함수별 확인 1곳\./, "[잘림] 긴 요약이 잘려도 수는 남음");
   for (const bad of [null, "깨짐", '{"verdict":"FAIL","findings":[],"probes":[{"at":"a","tried":["x"]}]}']) { const c = run(bad); assert.equal(c.verdict, "ERROR"); assert.doesNotMatch(c.body, /함수별 확인/); }
 });
+
+test("2.215.0 [경로·경계·실패] pm-merge review-publish 실제 실행: 세 번째 되돌아오면 범위 줄이기 안내, 앞 댓글을 못 읽으면 예전 안내로 결과는 남김", () => {
+  const sha = (x) => x.repeat(40), user = { login: "github-actions[bot]", id: 41898282, type: "Bot" };
+  const old = (x) => ({ user, created_at: "2026-12-23T00:00:00Z", body: C.claudeReviewComment({ sha: sha(x), verdict: "FAIL", summary: "s", findings: [{ path: "a", line: 1, body: "b" }], runUrl: "u" }) });
+  const run = (get, verdict = "FAIL") => {
+    const r = runCli("pm-merge.mjs", ["review-publish"], [{ method: "GET", path: "^/issues/5/comments$", ...get }, { method: "POST", path: "^/issues/5/comments$", status: 201, body: {} }],
+      { files: { ".orch/REVIEW.json": JSON.stringify({ verdict, summary: "s", findings: verdict === "FAIL" ? [{ path: "a", line: 1, body: "b" }] : [] }) }, env: { PR: "5", SHA: sha("c"), RUN_URL: "u" } });
+    assert.equal(r.status, 0, r.out);
+    const posts = sent(r.calls, "POST", /^\/issues\/5\/comments$/);
+    assert.equal(posts.length, 1); assert.equal(C.parseClaudeReview(posts[0].body.body).verdict, verdict);
+    return posts[0].body.body;
+  };
+  assert.match(run({ body: [old("a"), old("b")] }), /3번 되돌아왔습니다\. 고치기 전에 범위부터/);
+  for (const get of [{ body: [old("a")] }, { body: [] }, { status: 500, body: {} }]) { const b = run(get); assert.doesNotMatch(b, /범위부터/); assert.match(b, /\*\*다음\*\*/); }
+  assert.doesNotMatch(run({ body: [old("a"), old("b")] }, "PASS"), /범위부터|\*\*다음\*\*/);
+});
