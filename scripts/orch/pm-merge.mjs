@@ -20,6 +20,7 @@ import { SCREEN_REVIEW, screenGateFiles, screenApproved, screenAskText, photoSta
 import { outputWriter } from "./gh-output.mjs";
 import { ciFailReason } from "./log-kinds.mjs";
 import { limitUntil } from "./limit.mjs";
+import { bashRule, PM_REVIEW_BASH } from "./bash-rule.mjs";
 
 export const PM_LABEL = "orch:pm";
 /** 엔진 자신이 만드는 체크(판정에서 뺌). main.mjs SELF_CHECKS와 같다.
@@ -274,9 +275,9 @@ export const replacesByComment = (pr, comments, owner) => C.trustedOnly(comments
 /** Read-only review of a PM PR (no plan): the diff against main. Same verdict file as the engine's claude-review. */
 const BODY_MAX = 9000;
 const bodyText = (b) => { const t = String(b ?? ""); return t.length > BODY_MAX ? `${t.slice(0, BODY_MAX)}\n(본문이 길어 여기서 잘림 — 뒤에 있는 내용은 없는 것으로 보고 FAIL하지 말 것)` : t; };
-export function pmReviewPrompt(pr, codexFindings = [], previous = []) {
+export function pmReviewPrompt(pr, codexFindings = [], previous = [], { shell = true } = {}) {
   return [
-    "너는 이 저장소의 독립 검수자다. PM이 올린 PR을 반영해도 되는지 검증한다. 코드는 수정하지 않고 판정 파일 하나만 쓴다.",
+    "너는 이 저장소의 독립 검수자다. PM이 올린 PR을 반영해도 되는지 검증한다. 코드는 수정하지 않고 판정 파일(과 필요하면 `.orch/` 안의 확인용 파일)만 쓴다.",
     `## PR\n#${pr.number} ${pr.title}\n\n${bodyText(pr.body)}`,
     // 2.93.0: 앞 커밋의 FAIL 지적(검수 기억) — 이 커밋에서 정말 고쳐졌는지 먼저 확인한다.
     ...((previous ?? []).length ? [[
@@ -288,7 +289,7 @@ export function pmReviewPrompt(pr, codexFindings = [], previous = []) {
     ...(codexFindings.length ? [[
       "## Codex 지적 (재판정 대상)",
       ...codexFindings.slice(0, 15).map((f, i) => `${i + 1}. \`${f.path}${f.line ? `:${f.line}` : ""}\` — ${String(f.body).slice(0, 1500)}`),
-      "- 지적마다 실제 코드·커밋 메시지·CI 결과·저장소 규칙으로 맞는지 직접 확인한다(예: 'CI가 실패한다'는 지적은 이 커밋의 실제 체크 결과로 확인).",
+      "- 지적마다 실제 코드·커밋 메시지·CI 결과·저장소 규칙으로 맞는지 직접 확인한다(예: 'CI가 실패한다'는 지적은 아래 '할 일'의 CI 줄로 판단).",
       "- 하나라도 실제 문제이면 FAIL, 그 지적을 findings에 넣는다. 모든 지적이 근거로 확인된 오탐일 때만 PASS하고, summary에 지적별 판정 근거를 쓴다. 확인할 수 없으면 FAIL.",
     ].join("\n")] : []),
     "## 할 일",
@@ -302,6 +303,7 @@ export function pmReviewPrompt(pr, codexFindings = [], previous = []) {
     `- ${CI_PASSED_LINE}`,
     "- 의심 가는 동작만 `node`로 작은 확인을 하거나 관련 테스트 파일 하나를 `node --test 파일`로 돌린다. 추측으로 FAIL하지 않는다.",
     WORDING_REVIEW,
+    ...(shell ? [bashRule(PM_REVIEW_BASH)] : []),
     "## 결과 (반드시 작성)",
     "`.orch/REVIEW.json`에 아래 JSON만 쓴다:",
     '{"verdict":"PASS"|"FAIL","summary":"판정 근거 2~4줄","findings":[{"path":"src/x.mjs","line":12,"body":"무엇이 왜 문제이고 기대 동작은 무엇인지"}],"probes":[{"at":"src/x.mjs:이름","tried":["빈 글 → 결과"]}]}',

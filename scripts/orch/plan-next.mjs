@@ -19,6 +19,7 @@ import { applyWeeklyLock } from "./weekly-lock.mjs";
 import { outputWriter } from "./gh-output.mjs";
 import { writeMarker, readMarker, stripMarkers } from "./markers.mjs";   // 2.159.0 표식 한 곳
 import { kstDay } from "./iso-time.mjs";   // 2.159.0 한국 날짜 한 곳
+import { bashRule, PLAN_BASH } from "./bash-rule.mjs";
 
 export const HUMAN_LABEL = "orch:human";
 export const PLAN_MARK = "<!-- orch:auto-plan -->";
@@ -148,7 +149,7 @@ export function openPrSection(prs) {
 
 export const readNextState = (body) => readMarker(body, "next");
 
-const CONTEXT_FILES = "`docs/roadmap.json`(진행 단계·상태), `docs/PM_HANDOFF.md`(현재 상태·결정·다음 할 일·계획 작성 체크리스트), `docs/DIAGNOSIS.md`·`docs/ORCH_MANUAL.md`·`CLAUDE.md`(있으면), 최근 닫힌 `[plan]` Issue 와 머지된 PR";
+const CONTEXT_FILES = "`docs/roadmap.json`(진행 단계·상태), `docs/PM_HANDOFF.md`(현재 상태·결정·다음 할 일·계획 작성 체크리스트), `docs/DIAGNOSIS.md`·`docs/ORCH_MANUAL.md`·`CLAUDE.md`(있으면)";
 
 /**
  * 2.95.3: 작은 검수 지적만 남으면 계획을 쓰지 않는다(사람 결정 12-12 "추천대로 바꿔").
@@ -168,27 +169,46 @@ export const MINOR_RULE = [
  * 재발 방지: plan-next.test(규칙 문구·실패 알림 목록).
  */
 export const CLASS_SWEEP_RULE = `- **같은 종류는 한 번에(2.105.0)**: 통합 검수·인수인계·검수 지적에서 찾은 버그가 어떤 종류에 속하면(예: '모름'을 성공·문제 없음으로 처리, GitHub API 한도·페이지·잘림, 이름 바꾼·지운 경로, 순서 경합) 찾은 1~2곳만 고치는 계획을 쓰지 않는다. 그 종류를 관련 파일 전체에서 훑어(${C.CASE_TABLE_CASES.join("·")}) 한 계획에서 함께 고치고, 스텝 done_when에 훑은 경우와 경우마다 테스트를 적는다.`;
-export const FAILURE_FIRST_RULE = "- **실패 알림 먼저(2.105.0)**: 아래 '열린 실패 알림'(배포·건강검진·카나리 등)과 같은 영역의 도구·검사를 다듬는 계획을 쓰기 전에, 그 알림이 말하는 실제 실패부터 본다 — 알림 본문·가장 최근 실패 기록을 읽고 원인을 찾아, AI가 고칠 수 있는 원인이면 그것을 먼저 계획한다. 사람만 확인할 수 있는 원인(운영 응답·외부 콘솔)이면 .orch/HUMAN_TODO.md 에 무엇을 어디서 볼지 적고, 확인 도구만 계속 다듬는 계획은 쓰지 않는다.";
+export const FAILURE_FIRST_RULE = "- **실패 알림 먼저(2.105.0)**: 아래 '열린 실패 알림'(배포·건강검진·카나리 등)과 같은 영역의 도구·검사를 다듬는 계획을 쓰기 전에, 그 알림이 말하는 실제 실패부터 본다 — 알림 본문과 그 일을 하는 코드·워크플로를 읽고 원인을 찾아, AI가 고칠 수 있는 원인이면 그것을 먼저 계획한다. 사람만 확인할 수 있는 원인(운영 응답·외부 콘솔)이면 .orch/HUMAN_TODO.md 에 무엇을 어디서 볼지 적고, 확인 도구만 계속 다듬는 계획은 쓰지 않는다.";
 
 /** 열린 실패 알림 Issue(라벨 orch:deploy·orch:health·orch:canary 또는 제목 [deploy]·[health]·[canary]). PR·닫힌 것 제외, 최대 5개. */
 export const FAILURE_LABELS = ["orch:deploy", "orch:health", "orch:canary"];
 const FAILURE_TITLE_RE = /^\[(deploy|health|canary)\]/i;
 /** scripts/canary.mjs의 기록 Issue(늘 열려 있음)에서 실패한 커밋 목록. */
 const CANARY_LOG_RE = /<!-- orch-canary:v1 [^\n]*?"failed":(\[[^\]]*\])/;
+/** 2.210.0: 400 → 1500자. 계획을 쓰는 AI는 GitHub를 읽을 수 없어 여기 적힌 것이 본문의 전부다. */
+const FAILURE_BODY_MAX = 1500;
 export function failureIssueInfo(issues) {
   return openFailures(issues)
     .slice(0, 5)
-    .map((i) => ({ number: i.number, title: String(i.title ?? "").replace(/\s+/g, " ").slice(0, 120), body: String(i.body ?? "").replace(/\s+/g, " ").slice(0, 400) }));
+    .map((i) => ({ number: i.number, title: String(i.title ?? "").replace(/\s+/g, " ").slice(0, 120), body: String(i.body ?? "").replace(/\s+/g, " ").slice(0, FAILURE_BODY_MAX) }));
 }
+/** 2.210.0: 공개 저장소라 제목만으로는 아무나 알림처럼 쓸 수 있다 — 라벨이 없으면 저장소 사람·Actions 봇이 쓴 것만. */
+const insider = (i) => ["OWNER", "MEMBER", "COLLABORATOR"].includes(i.author_association) || C.isActionsBot(i.user);
 /** 고칠 실패를 말하는 열린 알림 Issue 원본. */
 export function openFailures(issues) {
   const name = (l) => (typeof l === "string" ? l : l?.name);
   return (Array.isArray(issues) ? issues : [])
     .filter((i) => i && !i.pull_request && i.state !== "closed")
-    .filter((i) => (i.labels ?? []).some((l) => FAILURE_LABELS.includes(name(l))) || FAILURE_TITLE_RE.test(String(i.title ?? "")))
+    .filter((i) => (i.labels ?? []).some((l) => FAILURE_LABELS.includes(name(l))) || (FAILURE_TITLE_RE.test(String(i.title ?? "")) && insider(i)))
     // 2.198.0: 사진 확인 대기만으로 빨강인 건강검진은 고칠 실패가 아니라 사람 확인 대기 — 실패 알림으로 넘기지 않는다(health SCREEN_ONLY_MARK).
     .filter((i) => !String(i.body ?? "").includes("<!-- orch-health:screen-only -->"));
 }
+/**
+ * 2.210.0 [토큰]: 최근 끝난 계획과 합친 PM PR의 제목 — '이미 된 일'을 고르지 않게. 이미 받아 둔 Issue 목록에서 만들어 호출이 늘지 않는다.
+ * 전에는 지시가 'GitHub에서 읽으라'고만 해서 계획을 쓸 때마다 gh를 부르다 거절됐다(12-23 계획 4번에 15번).
+ * 라벨로만 고른다: 스텝 PR은 main이 아니라 통합 갈래에 합쳐져 아직 안 끝난 일일 수 있고, 제목은 저장소 밖 사람도 '[plan] …'로 쓸 수 있다(라벨은 못 붙임).
+ */
+export const DONE_MAX = 25;
+export function recentDone(issues) {
+  const when = (i) => (i?.pull_request ? (C.hasLabel(i, "orch:pm") ? i.pull_request.merged_at : null) : C.doneByLabel(i) ? i.closed_at : null);
+  return (Array.isArray(issues) ? issues : [])
+    .filter((i) => when(i))
+    .sort((a, b) => Date.parse(when(b)) - Date.parse(when(a)))
+    .slice(0, DONE_MAX)
+    .map((i) => ({ number: i.number, pr: !!i.pull_request, title: String(i.title ?? "").replace(/\s+/g, " ").slice(0, 120), at: String(when(i)).slice(0, 10) }));
+}
+export const doneSection = (done) => ["## 최근 끝난 계획과 합친 PR (이미 된 일 — 다시 계획하지 않는다)", ...done.map((d) => `- ${d.at} ${d.pr ? "PR" : "계획"} #${d.number} ${d.title}`)].join("\n");
 export function failureSection(failures) {
   if (!failures?.length) return "";
   return [
@@ -213,7 +233,8 @@ export function handoffRule(text, max = HANDOFF_MAX) {
   ].join("\n");
 }
 
-export function codexPrompt({ repo }) {
+/** Codex 분석(읽기 전용)도 GitHub를 읽을 길이 없어(네트워크·토큰 없음) 끝난 일·실패 알림을 엔진이 넣는다(2.210.0). */
+export function codexPrompt({ repo, failures = [], done = [] }) {
   return [
     `너는 ${repo} 저장소의 분석가다. 코드는 바꾸지 않는다(읽기 전용). PM(Claude)이 다음 계획을 쓰기 전에 사실을 정리해 준다.`,
     `## 읽을 것\n${CONTEXT_FILES}, 그리고 관련 소스·테스트.`,
@@ -222,14 +243,16 @@ export function codexPrompt({ repo }) {
     "2. 다음에 할 만한 일 1~3개 후보: 각각 관련 파일·함수·줄 번호, 기존 테스트 파일과 바뀔 기대값, 재사용할 수 있는 기존 코드, 영향 범위, 위험(DB·인증·배포·외부 서비스). 로드맵 단계가 없거나 모두 done·na 면 PM_HANDOFF '다음 할 일'·검수 지적에서 찾는다.",
     "   후보마다 **이미 된 일인지** 먼저 확인한다(2.72.0): 같은 기능의 파일·함수·워크플로가 이미 있는지, `docs/changes/`(변경 기록 파일)·`src/lib/patchnotes.ts`(있으면)·최근 머지된 PR에 같은 일이 있는지. 이미 됐으면 후보에서 빼고 '이미 됨: 인수인계 N번 — 근거(파일·패치노트 버전)'로 따로 적는다.",
     "3. 사람이 해야 하는 일(운영 배포, 비밀값·환경변수 설정, 외부 콘솔 작업, 사용자 확인)이 섞여 있으면 따로 표시.",
-    "   열린 실패 알림 Issue(`[deploy]`·`[health]`·`[canary]`, 라벨 `orch:deploy` 등)가 있으면 본문·최근 실패 기록을 읽고 실제 원인 후보를 적는다(2.105.0). 후보 버그가 한 종류(예: '모름'을 성공으로 처리, API 한도·페이지)에 속하면 같은 종류의 다른 자리도 관련 파일에서 찾아 함께 적는다.",
+    "   열린 실패 알림 Issue(`[deploy]`·`[health]`·`[canary]`, 라벨 `orch:deploy` 등)가 있으면(아래에 엔진이 넣은 본문) 관련 코드를 읽고 실제 원인 후보를 적는다(2.105.0). 후보 버그가 한 종류(예: '모름'을 성공으로 처리, API 한도·페이지)에 속하면 같은 종류의 다른 자리도 관련 파일에서 찾아 함께 적는다.",
     "4. 그 단계의 AI 몫이 모두 끝났다고 보이면 단계 통합 검수를 한다: 단계 목표(roadmap.json 의 note, DIAGNOSIS 등 관련 문서의 해당 절)·매뉴얼·실제 코드·테스트가 서로 맞는지 보고, 빠진 것·어긋난 것을 목록으로 쓴다. 빠진 것이 없을 때만 '단계 완료로 보임'과 근거를 쓴다.",
     "   후보마다 실제 문제(버그·빠진 기능·보안·실패하는 검사)인지, 동작이 틀리지 않은 작은 지적(문구·표현·이름·주석·동작이 같은 정리)인지 표시한다(2.95.3). 작은 지적만 남았으면 '작은 지적만 남음'이라고 쓴다.",
     "추측은 '추측'이라고 쓰고, 파일·줄 번호는 실제로 열어 본 것만 쓴다.",
+    ...(failures.length ? [failureSection(failures)] : []),
+    ...(done.length ? [doneSection(done)] : []),
   ].join("\n\n");
 }
 
-export function claudePrompt({ repo, facts, parked = [], todos = [], prs = [], failures = [], handoff = "" }) {
+export function claudePrompt({ repo, facts, parked = [], todos = [], prs = [], failures = [], done = [], handoff = "", codex = false }) {
   return [
     `너는 ${repo} 의 PM(Claude)이다. 자동 모드라 사람 없이 다음 계획을 쓴다. 저장소 코드는 바꾸지 않는다(.orch/ 결과 파일만 쓴다).`,
     `## 읽을 것\n${CONTEXT_FILES}. 아래 Codex 사전 분석을 참고하되, 계획에 쓰는 파일·함수·줄 번호는 직접 열어 확인한다.`,
@@ -239,6 +262,7 @@ export function claudePrompt({ repo, facts, parked = [], todos = [], prs = [], f
     ...(todos.length ? [humanSection(todos)] : []),
     ...(prs.length ? [openPrSection(prs)] : []),
     ...(failures.length ? [failureSection(failures)] : []),
+    ...(done.length ? [doneSection(done)] : []),
     "## 고르는 규칙",
     "- roadmap.json 에서 done 이 아닌 첫 단계를 이어 간다. PM_HANDOFF.md 의 결정(예: 미룬 일)을 따른다.",
     "- roadmap.json 에 phases 가 없거나 빈 배열이거나, 모두 done 이거나 보류(na) 단계만 남았으면: PM_HANDOFF.md '다음 할 일'과 검수 지적에서 대상을 고른다. 그중 `.github/`·`scripts/orch/` 같은 보호 경로를 바꿔야 하는 일(PM PR 몫)은 고르지 않는다. 고를 것이 없으면 .orch/NEXT_NONE.md 를 쓴다(2.72.0).",
@@ -254,10 +278,11 @@ export function claudePrompt({ repo, facts, parked = [], todos = [], prs = [], f
     "- **구현 AI가 쓸 수 없는 경로(2.75.0)**: `.claude/` 아래 파일(스킬·설정)은 구현 AI가 읽기만 하고 고칠 수 없다(실행 환경이 막음). `.github/`·`scripts/orch/`는 PM PR 몫이다. 그런 파일을 바꿔야 하면 스텝·done_when에 넣지 말고 계획 본문에 사람 할 일로 적는다.",
     "- 아래 '내기 전에 스스로 점검'이 모든 프로젝트 공통 체크리스트다(2.91.0). docs/PM_HANDOFF.md 에 '계획 작성 체크리스트'가 있으면 그것도 지킨다.",
     "- 계획 JSON 최상위에 \"phase\": \"<단계 id>\" 를 넣는다. .github/·scripts/orch/ 수정은 넣지 않는다.",
-    "- 계획 JSON 형식(엔진이 이 키만 읽는다): {\"phase\":\"9\",\"goal\":\"한 문장 목표\",\"context\":\"공통 맥락\",\"max_retries\":2,\"steps\":[{\"id\":1,\"title\":\"…\",\"task\":\"…\",\"done_when\":[\"기계로 확인할 기준\"],\"stop_if\":[\"…\"],\"paths\":[\"src/a/\"],\"needs\":[]}]}. id 는 1부터 차례로, done_when 은 1개 이상. 모든 스텝에 paths(그 스텝이 바꿀 파일·폴더, 테스트·문서 포함)와 needs(먼저 끝나야 하는 스텝 id 목록, 기다릴 것이 없으면 [])를 반드시 적는다. 엔진은 paths 가 안 겹치고 서로 기다리지 않는 스텝을 동시에 진행한다(ORCH_PARALLEL≥2). 같은 파일(공용 타입·설정·package.json·문서 목차)을 바꾸는 스텝, 앞 스텝 결과를 쓰는 스텝은 needs 로 잇는다. 다른 이름(목표·plan 감싸기 등)을 쓰지 않는다. 기존 [plan] Issue 의 JSON 을 열어 보고 같은 모양으로 쓴다.",
+    "- 계획 JSON 형식(엔진이 이 키만 읽는다): {\"phase\":\"9\",\"goal\":\"한 문장 목표\",\"context\":\"공통 맥락\",\"max_retries\":2,\"steps\":[{\"id\":1,\"title\":\"…\",\"task\":\"…\",\"done_when\":[\"기계로 확인할 기준\"],\"stop_if\":[\"…\"],\"paths\":[\"src/a/\"],\"needs\":[]}]}. id 는 1부터 차례로, done_when 은 1개 이상. 모든 스텝에 paths(그 스텝이 바꿀 파일·폴더, 테스트·문서 포함)와 needs(먼저 끝나야 하는 스텝 id 목록, 기다릴 것이 없으면 [])를 반드시 적는다. 엔진은 paths 가 안 겹치고 서로 기다리지 않는 스텝을 동시에 진행한다(ORCH_PARALLEL≥2). 같은 파일(공용 타입·설정·package.json·문서 목차)을 바꾸는 스텝, 앞 스텝 결과를 쓰는 스텝은 needs 로 잇는다. 다른 이름(목표·plan 감싸기 등)을 쓰지 않는다.",
     "- 구현 모델(2.89.0): 엔진은 스텝 paths 를 보고 DB·인증·결제·배포 코드를 바꾸면 Opus, 문서·테스트만이면 Sonnet, 그 밖엔 제목으로 고른다. 위험하지는 않지만 어려운 논리(동시 실행·캐시 무효화·알고리즘·통계 모델)는 그 스텝에 \"model\":\"opus\" 를 적는다. 쉬운 스텝엔 적지 않는다(토큰 절약).",
     "- 로드맵 단계가 모두 끝났고 인수인계·검수 지적에도 AI 가 할 일이 없거나, 남은 일이 사람만 할 수 있는 일·PM PR 몫뿐이면 계획을 쓰지 않는다.",
     ...C.planSelfCheckBlock(),
+    ...(codex ? [] : [bashRule(PLAN_BASH)]),
     "## 결과 (해당하는 것만 쓴다)",
     "1. 계획을 쓸 때: `.orch/NEXT_PLAN.md` — 첫 줄은 Issue 제목(`[plan] ` 로 시작, 120자 이하 — 넘으면 엔진이 줄임), 빈 줄 뒤 본문(한두 문단 설명 + ```json 계획 블록 하나. 다른 JSON 예시는 ```text 로 쓴다).",
     "2. 계획을 쓰지 않을 때: `.orch/NEXT_NONE.md` — 이유 한두 줄.",
@@ -405,7 +430,7 @@ async function prepare() {
   setOutput("claude", g.claude === false ? "false" : "true");   // 2.98.0: Claude 모델이 모두 꺼지면 Codex만 씀
   const repo = env.GITHUB_REPOSITORY;
   fs.writeFileSync(path.join(env.RUNNER_TEMP ?? ".", "plan-next-seen.json"), JSON.stringify({ at: new Date().toISOString(), mainSha, source, todos: todoMarks(human?.body) }));   // AI가 본 때의 상태 — 쓰는 동안 main·인수인계·할 일이 바뀌면 다음 차례에 다시 본다
-  fs.writeFileSync(path.join(env.RUNNER_TEMP ?? ".", "plan-next-codex.md"), codexPrompt({ repo }));
+  fs.writeFileSync(path.join(env.RUNNER_TEMP ?? ".", "plan-next-codex.md"), codexPrompt({ repo, failures: failureIssueInfo(failures), done: recentDone(issues) }));
   fs.writeFileSync(path.join(env.RUNNER_TEMP ?? ".", "plan-next-parked.json"), JSON.stringify(g.parked ?? []));
   fs.writeFileSync(path.join(env.RUNNER_TEMP ?? ".", "plan-next-human.json"), JSON.stringify(openTodos(human?.body)));   // 2.95.0
   // 2.95.2: 열린 PR(파일 목록 포함). 읽기 실패는 계획을 막지 않고 빈 목록으로.
@@ -417,6 +442,7 @@ async function prepare() {
   } catch (e) { console.log(`[plan-next] 열린 PR 읽기 실패 — 목록 없이 진행 (${e?.status ?? "오류"})`); }
   fs.writeFileSync(path.join(env.RUNNER_TEMP ?? ".", "plan-next-prs.json"), JSON.stringify(prs));
   fs.writeFileSync(path.join(env.RUNNER_TEMP ?? ".", "plan-next-failures.json"), JSON.stringify(failureIssueInfo(failures)));
+  fs.writeFileSync(path.join(env.RUNNER_TEMP ?? ".", "plan-next-done.json"), JSON.stringify(recentDone(issues)));   // 2.210.0
   if (g.parked?.length) console.log(`[plan-next] 사람 판단 대기 run 을 피해 계획: ${g.parked.map((r) => `#${r.number}`).join(", ")}`);
   setOutput("skip", "false");
 }
@@ -432,9 +458,11 @@ async function claude() {
   try { prs = JSON.parse(read(path.join(env.RUNNER_TEMP ?? ".", "plan-next-prs.json")) || "[]"); } catch { /* none */ }
   let failures = [];
   try { failures = JSON.parse(read(path.join(env.RUNNER_TEMP ?? ".", "plan-next-failures.json")) || "[]"); } catch { /* none */ }
-  const prompt = claudePrompt({ repo: env.GITHUB_REPOSITORY, facts, parked, todos, prs, failures, handoff: read("docs/PM_HANDOFF.md") });
-  fs.writeFileSync(path.join(env.RUNNER_TEMP ?? ".", "plan-next-pm.md"), prompt);   // Codex fallback uses the same prompt
-  setOutput("prompt", prompt);
+  let done = [];
+  try { done = JSON.parse(read(path.join(env.RUNNER_TEMP ?? ".", "plan-next-done.json")) || "[]"); } catch { /* none */ }
+  const input = { repo: env.GITHUB_REPOSITORY, facts, parked, todos, prs, failures, done, handoff: read("docs/PM_HANDOFF.md") };
+  fs.writeFileSync(path.join(env.RUNNER_TEMP ?? ".", "plan-next-pm.md"), claudePrompt({ ...input, codex: true }));   // Codex fallback: 셸 명령 규칙만 뺀 같은 지시
+  setOutput("prompt", claudePrompt(input));
 }
 
 /**
