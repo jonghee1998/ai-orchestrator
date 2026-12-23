@@ -529,3 +529,16 @@ test("2.163.0 [빈 값] 수동 모드이거나 기다리는 시안이 0개면 �
   assert.deepEqual(rules(reconcileRepo({ auto: false, active: true, mockupWaiting: 3 })), []);
   assert.deepEqual(rules(reconcileRepo({ auto: true, active: true, mockupWaiting: 1 })), ["G1:startWaiting", "G7:stalePlans"]);
 });
+
+import { screenPhotosOverdue } from "./reconcile.mjs";
+test("2.189.0 화면 확인 부탁 뒤 사진 기다림 한도: 딱 그 시각·이미 지난 시각·모르는 시각·아주 큰·작은 값", () => {
+  const now = Date.parse("2026-12-23T01:00:00Z");
+  const ago = (m) => new Date(now - m * 60_000).toISOString();
+  assert.equal(screenPhotosOverdue(ago(TIMERS.screenPhotoWaitMin), now), true, "딱 그 시각");
+  assert.equal(screenPhotosOverdue(ago(TIMERS.screenPhotoWaitMin - 1), now), false, "아직");
+  assert.equal(screenPhotosOverdue(ago(100000), now), true, "이미 한참 지난 부탁");
+  assert.equal(screenPhotosOverdue(null, now), true, "부탁 시각을 모르면 기다리지 않음");
+  assert.equal(screenPhotosOverdue("깨진 값", now), true);
+  assert.equal(screenPhotosOverdue("+275760-09-13T00:00:00.000Z", now), false, "아주 큰 시각(미래)은 아직");
+  assert.equal(screenPhotosOverdue("-271821-04-20T00:00:00.000Z", now), true, "아주 작은 시각");
+});

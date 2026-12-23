@@ -78,7 +78,7 @@ test("2.141.0 PM PR 화면 시안: 화면 파일을 바꾼 PR은 확인 전 합�
 
 test("2.141.0 계획 최종 PR 화면 시안: 자동 모드여도 합치기 바로 앞에서 확인을 봄", () => {
   const src = fs.readFileSync(path.join(HERE, "main.mjs"), "utf8");
-  const gate = src.indexOf("if ((st.screenGate || (await screenGateNow(pr))) && !(await screenOkFor(run.n, pr))) return askScreen(run, pr, photosSha, photosPr);");   // 2.143.3: 시안 사진 커밋을 같이 넘김(2.153.0: 사진을 찍은 스텝 PR 번호도)
+  const gate = src.indexOf("if ((st.screenGate || (await screenGateNow(pr))) && !(await screenOkFor(run.n, pr, st))) return askScreen(run, pr, photosSha, photosPr);");   // 2.189.0: 지문 비교용 st. 2.143.3: 시안 사진 커밋을 같이 넘김(2.153.0: 사진을 찍은 스텝 PR 번호도)
   const merge = src.indexOf("await gh().put(`/pulls/${pr.number}/merge`", gate);
   assert.ok(gate > 0 && merge > gate && merge - gate < 400, "합치기 바로 앞");
   assert.match(src, /const screenGate = screenGateFiles\(files\.map\(\(f\) => f\.filename\), await readMainImpactMap\(\), await hasScreensOnMain\(\)\)/);
@@ -231,4 +231,51 @@ test("2.183.1 readShotIndex: 갈래 orch-screens의 pr-<n>/<sha7>/index.json을 
   assert.equal(await readShotIndex(async () => ({ content: Buffer.from("{깨짐").toString("base64") }), 805, "a4fc2d8"), null);
   assert.equal(await readShotIndex(async () => { throw new Error("500"); }, 805, "a4fc2d8"), null);
   assert.equal(await readShotIndex(async () => enc(null), 805, "a4fc2d8"), null);
+});
+
+import { screenFingerprint, screenApprovalSince } from "./screen-gate.mjs";
+test("2.189.0 화면 확인 지문: main만 들어온 커밋(PR 파일 내용 그대로)은 같은 지문, 계획 파일이 바뀌면 다른 지문", () => {
+  const a = [{ filename: "src/ui/a.tsx", sha: "b1", status: "modified" }, { filename: "src/lib/x.ts", sha: "b2", status: "added" }];
+  assert.equal(screenFingerprint(a), screenFingerprint([...a].reverse()), "순서는 상관없음");
+  assert.notEqual(screenFingerprint(a), screenFingerprint([{ ...a[0], sha: "b9" }, a[1]]), "내용이 바뀌면 다름");
+  assert.notEqual(screenFingerprint(a), screenFingerprint([a[0]]), "파일이 빠지면 다름");
+  assert.equal(screenFingerprint([]), null);
+  assert.equal(screenFingerprint(null), null);
+  assert.equal(screenFingerprint([{ sha: "x" }, null]), null, "이름 없는 줄은 셈하지 않음");
+  const ui = ["src/ui/a.tsx"];
+  assert.equal(screenFingerprint(a, ui), screenFingerprint([a[0], { ...a[1], sha: "b8" }], ui), "화면 파일만: 화면 밖 파일이 바뀌어도 같음");
+  assert.notEqual(screenFingerprint(a, ui), screenFingerprint([{ ...a[0], sha: "b9" }, a[1]], ui), "화면 파일이 바뀌면 다름");
+  assert.equal(screenFingerprint(a, []), null, "화면 파일이 없으면 null(예전처럼)");
+});
+
+test("2.189.0 화면 확인 기준 시각: 지문이 같으면 부탁 시각부터, 다르거나 모르면 마지막 커밋 시각", () => {
+  const headDate = "2026-12-22T12:00:00Z", askAt = "2026-12-22T10:00:00Z";
+  assert.equal(screenApprovalSince({ headDate, fp: "f", askFp: "f", askAt }), askAt, "main 합치기 뒤: 부탁 시각부터");
+  assert.equal(screenApprovalSince({ headDate, fp: "g", askFp: "f", askAt }), headDate, "계획 파일이 바뀜");
+  assert.equal(screenApprovalSince({ headDate, fp: null, askFp: "f", askAt }), headDate, "지문을 못 읽음");
+  assert.equal(screenApprovalSince({ headDate, fp: "f", askFp: null, askAt: null }), headDate, "부탁 기록 없음(옛 상태)");
+  assert.equal(screenApprovalSince({ headDate, fp: "f", askFp: "f", askAt: "깨진 값" }), headDate);
+  assert.equal(screenApprovalSince({ headDate: "2026-12-22T09:00:00Z", fp: "f", askFp: "f", askAt }), "2026-12-22T09:00:00Z", "부탁이 커밋보다 뒤면 커밋 시각(더 이른 쪽)");
+  assert.equal(screenApprovalSince({ headDate: null, fp: "f", askFp: "f", askAt }), askAt);
+  assert.equal(screenApprovalSince({ headDate: null, fp: null, askFp: null, askAt: null }), null);
+});
+
+test("2.189.0 화면 확인 기준 시각 경계: 딱 같은 시각·이미 지난 부탁·아주 큰·작은 시각 값", () => {
+  const t = "2026-12-22T10:00:00Z";
+  assert.equal(screenApprovalSince({ headDate: t, fp: "f", askFp: "f", askAt: t }), t, "딱 그 시각: 같은 값");
+  assert.equal(screenApprovalSince({ headDate: t, fp: "f", askFp: "f", askAt: "2020-01-01T00:00:00Z" }), "2020-01-01T00:00:00Z", "이미 지난(오래된) 부탁도 지문이 같으면 부탁 시각부터");
+  const max = "+275760-09-13T00:00:00.000Z", min = "-271821-04-20T00:00:00.000Z";
+  assert.equal(screenApprovalSince({ headDate: t, fp: "f", askFp: "f", askAt: max }), t, "아주 큰 시각(Date 최대) 부탁 → 더 이른 커밋 시각");
+  assert.equal(screenApprovalSince({ headDate: t, fp: "f", askFp: "f", askAt: min }), min, "아주 작은 시각(Date 최소)");
+  assert.equal(screenApprovalSince({ headDate: t, fp: "f", askFp: "f", askAt: "+275760-09-13T00:00:00.001Z" }), t, "범위를 넘는 시각은 깨진 값으로 봄");
+  assert.equal(screenApprovalSince({ headDate: t, fp: "f", askFp: "f", askAt: 1e308 }), t, "숫자 값(1e308)도 깨진 값");
+});
+
+test("2.189.0 확인 부탁 글: 계획 최종 PR은 '화면 파일이 바뀐 커밋'일 때만 다시 확인, PM PR은 예전 문구", () => {
+  const base = { sha: "a".repeat(40), files: ["src/a.tsx"], where: "x", repo: "o/r" };
+  assert.match(screenAskText(base), /커밋이 더 생기면 다시 확인이 필요합니다\./, "기본(PM PR)");
+  const plan = screenAskText({ ...base, again: "화면 파일이 바뀐 커밋이 더 생기면 다시 확인이 필요합니다(main만 들여온 커밋은 앞 확인을 그대로 씁니다)." });
+  assert.match(plan, /화면 파일이 바뀐 커밋이 더 생기면/);
+  const src = fs.readFileSync(path.join(HERE, "main.mjs"), "utf8");
+  assert.match(src, /again: PLAN_SCREEN_AGAIN/, "계획 최종 PR 부탁은 새 문구");
 });

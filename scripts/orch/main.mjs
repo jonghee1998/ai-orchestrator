@@ -29,7 +29,7 @@ import { previousReviews, planHash, autoNext, roundCap, MAX_ROUNDS } from "./pla
 import { readTestSwitches, fakeLimitTranscript, swapModelArgs, swapModel, handoffOn } from "./test-switches.mjs";
 import { applyWeeklyLock } from "./weekly-lock.mjs";
 import { countAutoResumes, MAX_AUTO_RESUMES } from "./pm-unblock.mjs";
-import { SCREEN_OK, SCREEN_REVIEW, screenAskMark, screenGateFiles, screenApproved, screenAskText, photoStatus, screenAskStep, readShotIndex } from "./screen-gate.mjs";
+import { SCREEN_OK, SCREEN_REVIEW, screenAskMark, screenGateFiles, screenApproved, screenAskText, photoStatus, screenAskStep, readShotIndex, screenFingerprint, screenApprovalSince, refreshPhotoLine } from "./screen-gate.mjs";
 import { isMockup, mockupProblems, mockupOutside, MOCKUP_MARK, mockupPhotoReuse, addedScreensText, SCREENS_LIST_DIR } from "./mockup.mjs";
 import { routesOf as pageRoutesOf, routeCovered, skipped as routeSkipped } from "./screen-routes.mjs";   // 2.143.0 화면 시안
 import { OUTSIDE_LABEL, OUTSIDE_MARK, PM_LABEL as OUTSIDE_PM_LABEL, outsidePrs, listedNumbers, outsideLine, outsideBody, uiOf } from "./outside-work.mjs";
@@ -1234,8 +1234,8 @@ async function evaluatePR(prNumber, { reviewRunFailed = false, reviewRunAt = nul
  */
 /**
  * 2.188.0: 이미 합쳐진 스텝 PR을 누가 통과시켰나(순찰 R14). CI 통과가 있어야 하고, 화면 시안이면 "screen"(AI 검수 없는 단계),
- * 아니면 그 head의 엔진 검수(이 run이 요청한 Claude·직접 Codex)·Codex 앱 판정 중 FAIL이 하나도 없고 PASS가 있을 때만 그 검수자.
- * 아니거나 못 읽으면 "merged"(임시 → 최종 PR에서 Claude 재검수) — 사람이 FAIL 위로 손으로 합친 PR이 정상 통과로 들어가지 않게.
+ * 아니면 그 head의 엔진 검수(요청 표시 없이 검수자별 마지막 Claude·직접 Codex)·Codex 앱(스위치 켜짐) 판정 중 FAIL이 하나도 없고 PASS가 있을 때만 그 검수자.
+ * 아니면 "merged"(임시 → 최종 PR에서 Claude 재검수), 못 읽거나 검사·Codex 앱 검수가 도는 중이면 null(다음 순찰에서 다시) — 사람이 FAIL 위로 손으로 합친 PR이 정상 통과로 들어가지 않게.
  */
 async function mergedReviewer(run, pr) {
   const st = run.state;
@@ -1566,7 +1566,7 @@ async function evaluateRecheck(run, pr, { reviewRunFailed = false, reviewRunAt =
   const max = run.plan.max_retries;
   if ((st.retries ?? 0) >= max) return block(run, `Claude 재검수 ${st.retries + 1}회 연속 FAIL`, pr.html_url, "review");
   // 2.100.4: 엔진 밖 커밋 재검수의 FAIL은 앞 스텝 코드일 수 있다 → run 전체가 범위인 수정 지시(finalReviewFix)로 고친다.
-  await save(run, { status: "fixing", retries: (st.retries ?? 0) + 1, fixFrom: head, requestedAt: now(), ...(st.foreignCheck ? { finalReviewFix: true } : {}) },
+  await save(run, { status: "fixing", retries: (st.retries ?? 0) + 1, fixFrom: head, requestedAt: now(), ...(st.foreignCheck ? { finalReviewFix: true } : {}), ...SCREEN_ASK_RESET },
     `🔁 Claude 재검수 FAIL → run 브랜치에서 수정합니다 (${(st.retries ?? 0) + 1}/${max}).`);
   await dispatchWork(run, "fix");
 }
@@ -1580,7 +1580,17 @@ async function evaluateRecheck(run, pr, { reviewRunFailed = false, reviewRunAt =
  */
 async function handleFinalConflict(run, pr) {
   const fresh = pr.mergeable === undefined ? await gh().get(`/pulls/${pr.number}`) : pr;
+  // 2.189.0 검수 #882: 화면 확인 부탁이 있는 최종 PR은 충돌을 확인 때까지 남겨 두므로, GitHub이 아직 계산 중(null)이면 충돌 없음으로 보고
+  // 합치러 가지 않는다(합치기 405로 멈췄음) — 다음 이벤트·순찰(R10)이 다시 본다.
+  if (fresh.mergeable === null && run.state?.screenAskFp) { log(`final PR #${fresh.number}: mergeable not computed yet (screen ask pending) -> next evaluation`); return true; }
   if (fresh.mergeable !== false) return false;               // true = clean; null = GitHub still computing
+  // 2.189.0: 화면 확인을 기다리는 동안은 main을 합치지 않는다 — 합칠 때마다 새 커밋·CI·사진·확인 부탁이 생겼고 main이 또 움직여
+  // 다시 충돌했다(허브 #803: 확인을 기다린 약 21시간 동안 충돌 정리 31번). 확인이 붙으면 그 이벤트가 여기로 와서 한 번 합친다.
+  if (run.state?.screenAskShot) await refreshAskPhotoLine(run);   // 기다리든 합치든 부탁 글의 사진 줄은 실제 결과로(검수 #882)
+  if (await awaitingScreenOk(run, fresh)) {
+    log(`final PR #${fresh.number}: conflicts with main but waiting for ${SCREEN_OK} on #${run.n} -> syncing after approval`);
+    return true;
+  }
   const st = run.state, head = fresh.head.sha;
   if (st.syncFor !== head) {
     await save(run, { syncFor: head, syncAt: now() },
@@ -1656,7 +1666,7 @@ async function evaluateFinal(pr, n, opts = {}) {
     if (C.finalCiFixable({ auto: SW().auto, state: st, head: pr.head.sha, failed: ci.failed })) {
       const k = (st.ciFixes ?? 0) + 1;
       await postCiLog(pr.number, pr.head.sha, finalChecks);   // 2.165.0 검사 기록(PR 댓글)
-      await save(run, { status: "fixing", pr: pr.number, finalPr: pr.number, ciFix: true, ciFixFor: pr.head.sha, ciFixes: k, recheck: [run.plan.steps.at(-1).id], fixFrom: pr.head.sha, requestedAt: now(), claudeReviewFor: null },
+      await save(run, { status: "fixing", pr: pr.number, finalPr: pr.number, ciFix: true, ciFixFor: pr.head.sha, ciFixes: k, recheck: [run.plan.steps.at(-1).id], fixFrom: pr.head.sha, requestedAt: now(), claudeReviewFor: null, ...SCREEN_ASK_RESET },
         `🔧 최종 PR #${pr.number}의 CI가 실패했습니다(${names}). main을 합쳐 Claude에게 원인 수정을 맡겼습니다 (${k}/${C.FINAL_CI_FIX_MAX}). 고친 뒤 Claude가 다시 검수하고, 통과해야 반영합니다.`);
       await dispatchWork(await loadRun(n), "fix");
       return;
@@ -1668,7 +1678,7 @@ async function evaluateFinal(pr, n, opts = {}) {
   // 다시 검수하고 통과해야 반영한다. 시험장 #413: '전체 통과' 2초 뒤 들어온 커밋이 검수 없이 main에 반영돼 앞 스텝 변경을 덮었다.
   const foreign = await foreignOnFinal(run, pr.head.sha);
   if (foreign.length) {
-    await save(run, { status: "rechecking", pr: pr.number, finalPr: pr.number, recheck: run.plan.steps.map((x) => x.id), foreignCheck: true, retries: 0, claudeReviewFor: null },
+    await save(run, { status: "rechecking", pr: pr.number, finalPr: pr.number, recheck: run.plan.steps.map((x) => x.id), foreignCheck: true, retries: 0, claudeReviewFor: null, ...SCREEN_ASK_RESET },
       `🔎 최종 PR #${pr.number}에 엔진이 만들지 않은(검수받지 않은) 커밋 ${foreign.length}개(${C.shortShas(foreign)})가 들어와, CI는 통과했지만 반영하지 않았습니다. Claude(Opus)가 최종 PR 전체를 다시 검수하고, 통과해야 반영합니다.`);
     return evaluateRecheck(await loadRun(n), pr);
   }
@@ -1701,7 +1711,7 @@ async function evaluateFinal(pr, n, opts = {}) {
   if (app.ranOut) log(`final PR #${pr.number}: Codex app review not finished after ${R.TIMERS.codexAppWaitMin} min (${app.why}); merging on CI`);
   // 2.141.0 화면 시안 먼저: 자동 모드여도 사용자가 사진을 보고 계획 Issue에 orch:screen-ok를 붙여야 반영한다.
   // 수정 커밋(CI 고침·검수 지적 고침)이 화면 파일을 처음 더했을 수 있어, 처음 정한 값이 없으면 지금 PR 파일로 다시 본다(2.141.0 검수 지적).
-  if ((st.screenGate || (await screenGateNow(pr))) && !(await screenOkFor(run.n, pr))) return askScreen(run, pr, photosSha, photosPr);
+  if ((st.screenGate || (await screenGateNow(pr))) && !(await screenOkFor(run.n, pr, st))) return askScreen(run, pr, photosSha, photosPr);
   try {
     await gh().put(`/pulls/${pr.number}/merge`, {
       merge_method: "merge",
@@ -1750,7 +1760,7 @@ async function evaluateFinal(pr, n, opts = {}) {
  */
 async function startFinalReviewFix(run, pr, finding, { ciPending = false } = {}) {
   const why = ciPending ? "CI 결과를 기다리지 않고 바로 고칩니다" : "CI가 통과했지만 반영하지 않았습니다";
-  await save(run, { status: "fixing", pr: pr.number, finalPr: pr.number, finalReviewFix: true, recheck: run.plan.steps.map((x) => x.id), retries: 1, fixFrom: pr.head.sha, requestedAt: now(), claudeReviewFor: null, finalReviewFixes: 1 },
+  await save(run, { status: "fixing", pr: pr.number, finalPr: pr.number, finalReviewFix: true, recheck: run.plan.steps.map((x) => x.id), retries: 1, fixFrom: pr.head.sha, requestedAt: now(), claudeReviewFor: null, finalReviewFixes: 1, ...SCREEN_ASK_RESET },
     `🔧 최종 PR #${pr.number}에 ${finding.who}이 있어 ${why}. run 브랜치에서 Claude에게 수정을 맡겼습니다 (1/1). 고친 뒤 Claude가 다시 검수하고, 통과해야 반영합니다.`);
   await dispatchWork(await loadRun(run.n), "fix");
 }
@@ -1858,12 +1868,61 @@ async function screenGateNow(pr) {
 }
 
 /** 2.141.0: 소유자가 최종 PR 마지막 커밋 뒤에 계획 Issue에 orch:screen-ok를 붙였나. */
-async function screenOkFor(n, pr) {
+async function screenOkFor(n, pr, st = null) {
   const c = await gh().get(`/commits/${pr.head.sha}`, { allow404: true }).catch(() => null);
-  const sinceIso = c?.commit?.committer?.date ?? c?.commit?.author?.date ?? null;
+  const headDate = c?.commit?.committer?.date ?? c?.commit?.author?.date ?? null;
+  // 2.189.0: 확인 부탁 뒤 들어온 커밋이 main 합치기뿐(이 계획의 PR 파일 내용이 그대로)이면 그 부탁 시각부터 센다.
+  // 사진이 빠진 부탁이면 그 시각부터 세지 않는다(검수 #882: 사진 없이 붙인 확인이 다시 찍은 뒤에도 유효했음).
+  const fp = st?.screenAskFp ? await prFingerprint(pr) : null;
+  const askFp = fp && fp === st.screenAskFp && (await askPhotos(st)) === "ok" ? st.screenAskFp : null;
+  const sinceIso = screenApprovalSince({ headDate, fp, askFp, askAt: st?.screenAskAt ?? null });
   if (!sinceIso) return false;
   const events = await gh().all(`/issues/${n}/events`).catch(() => []);
   return screenApproved({ events, owner: OWNER, sinceIso });
+}
+
+/** 2.189.0: 최종 PR의 화면 파일 지문(screenFingerprint, 화면 파일만). 못 읽으면 null(지문 비교 안 함 → 예전처럼 마지막 커밋 기준). */
+async function prFingerprint(pr, prFiles = undefined) {
+  const files = prFiles !== undefined ? prFiles : await gh().all(`/pulls/${pr.number}/files?per_page=100`).catch(() => null);
+  if (!files) return null;
+  const ui = screenGateFiles(files.map((f) => f.filename), await readMainImpactMap(), true);
+  return screenFingerprint(files, ui);
+}
+
+/**
+ * 2.189.0: 지금 화면 내용에 대해 이미 확인을 부탁했고 아직 확인이 없나. 부탁 뒤 화면 파일이 바뀌었으면(고치기 커밋 등) 그 부탁은 지금
+ * 내용의 것이 아니라 기다리지 않는다(검수: 옛 부탁만 보고 충돌한 채 영영 기다릴 수 있었음) — 예전처럼 합치고 새로 묻는다.
+ */
+async function awaitingScreenOk(run, pr) {
+  const st = run.state;
+  if (!st?.screenAskFp) return false;
+  if ((await prFingerprint(pr)) !== st.screenAskFp) return false;
+  const photos = await askPhotos(st);
+  if (photos === "fail") return false;
+  // 검수: 사진 묶음이 끝내 안 올라오면(올리는 중 그대로) 영영 기다렸다 — 정해진 시간이 지나면 예전처럼 합쳐 새 사진을 찍는다.
+  if (photos !== "ok" && R.screenPhotosOverdue(st.screenAskAt)) return false;   // 2.189.0 검수 #882: 사진이 빠져 확인할 수 없으면 기다리지 않고 예전처럼(합치고 다시 찍어 묻기)
+  return !(await screenOkFor(run.n, pr, st));
+}
+
+/** 2.189.0: 마지막 확인 부탁의 사진 상태(photoStatus.state: ok·fail·pending). 부탁 기록이 없으면 null. */
+async function askPhotos(st) {
+  const shot = st?.screenAskShot;
+  if (!shot?.sha || !Number.isSafeInteger(shot.pr)) return null;
+  return photoStatus(await readShotIndex((p, o) => ro().get(p, o), shot.pr, shot.sha)).state ?? null;
+}
+
+/**
+ * 2.189.0 검수 #882: 충돌로 확인을 기다리는 동안에도 마지막 부탁 글의 '사진 올리는 중' 줄을 실제 결과로 고친다 — 전에는 askScreen까지
+ * 가지 못해 사진 실패 경고가 확인 대기 내내 묻혔다.
+ */
+async function refreshAskPhotoLine(run) {
+  const shot = run.state?.screenAskShot;
+  if (!shot?.sha) return;
+  const comments = await gh().all(`/issues/${run.n}/comments`).catch(() => []);
+  const mine = comments.find((c) => String(c?.body ?? "").includes(screenAskMark(shot.ask ?? shot.sha)));
+  if (!mine) return;
+  const body = refreshPhotoLine(mine.body, photoStatus(await readShotIndex((p, o) => ro().get(p, o), shot.pr, shot.sha)));
+  if (body) await gh().patch(`/issues/comments/${mine.id}`, { body }).catch((e) => log(`photo line update on #${run.n} failed: ${e.message}`));
 }
 
 /** 2.141.0: 화면 시안 확인을 부탁한다(커밋당 한 번). 반영하지 않고 finalizing에 머문다 — 라벨이 붙으면 그 이벤트가 다시 판정. */
@@ -1892,6 +1951,15 @@ async function mockupReuse(run, pr) {
   return { ...r, stepSha: p.head.sha, stepPr: p.number };
 }
 
+/** 2.189.0: 계획 최종 PR 확인 부탁의 '다시 확인' 안내 — 화면 파일 지문이 그대로면 main만 들여온 커밋에는 다시 묻지 않는다(PM PR은 예전 규칙). */
+/**
+ * 2.189.0 검수: 엔진이 최종 PR을 고치러 갈 때(CI 고침·검수 지적 고침·재검수 FAIL 고침·엔진 밖 커밋 재검수) 화면 확인 부탁 기록을 지운다 —
+ * 화면 밖 코드(src/lib 등)만 고친 커밋도 화면을 바꿀 수 있어, 앞 확인을 그대로 쓰면 안 된다. main 합치기(충돌 정리)만 앞 확인을 이어 쓴다.
+ */
+const SCREEN_ASK_RESET = Object.freeze({ screenAskFp: null, screenAskAt: null, screenAskShot: null });
+
+const PLAN_SCREEN_AGAIN = "화면 파일이 바뀐 커밋이 더 생기면 다시 확인이 필요합니다(main만 들여온 커밋은 앞 확인을 그대로 씁니다).";
+
 async function askScreen(run, pr, photosSha = null, photosPr = null) {
   log(`final PR #${pr.number}: screen files changed -> waiting for the owner's ${SCREEN_OK} on #${run.n}`);
   const comments = await gh().all(`/issues/${run.n}/comments`).catch(() => []);
@@ -1903,10 +1971,16 @@ async function askScreen(run, pr, photosSha = null, photosPr = null) {
     await gh().patch(`/issues/comments/${step.patch.id}`, { body: step.patch.body }).catch((e) => log(`photo line update on #${run.n} failed: ${e.message}`));
     return;
   }
-  const files = (await gh().all(`/pulls/${pr.number}/files`).catch(() => [])).map((f) => f.filename);
+  const prFiles = await gh().all(`/pulls/${pr.number}/files?per_page=100`).catch(() => null);
+  // 2.189.0: main만 들어온 새 커밋(지문 그대로)에는 다시 묻지 않는다 — 앞 부탁의 사진과 같은 화면이고, 확인은 그 부탁 시각부터 센다(screenOkFor).
+  const fp = prFiles ? await prFingerprint(pr, prFiles) : null;
+  // 2.189.0 검수 #882: 앞 부탁의 사진이 정상(ok)으로 확인된 때만 — 사진이 빠졌거나 아직이면 새 커밋 사진으로 다시 묻는다.
+  if (fp && fp === run.state?.screenAskFp && (await askPhotos(run.state)) === "ok") return log(`final PR #${pr.number}: same screen files as the earlier screen ask (${fp}) with photos ok -> not asking again`);
+  const files = (prFiles ?? []).map((f) => f.filename);
   const ui = screenGateFiles(files, await readMainImpactMap(), true);
   for (const n of [run.n, pr.number]) await gh().post(`/issues/${n}/labels`, { labels: [SCREEN_REVIEW] }).catch((e) => log(`label ${SCREEN_REVIEW} on #${n} failed: ${e.message}`));
-  await comment(run.n, screenAskText({ sha: pr.head.sha, files: ui.length ? ui : files, where: `이 계획 Issue(#${run.n})`, repo: REPO, photosSha, pr: pr.number, photosPr, photos }));
+  await comment(run.n, screenAskText({ sha: pr.head.sha, files: ui.length ? ui : files, where: `이 계획 Issue(#${run.n})`, repo: REPO, photosSha, pr: pr.number, photosPr, photos, again: PLAN_SCREEN_AGAIN }));
+  if (fp) await save(run, { screenAskFp: fp, screenAskAt: now(), screenAskShot: { pr: photosSha ? photosPr : pr.number, sha: photosSha ?? pr.head.sha, ask: pr.head.sha } });
 }
 
 /** 2.106.0: 최종 PR의 커밋이 모두 통과한 스텝 PR의 합치기 커밋인가(core.finalCoveredBySteps). */
