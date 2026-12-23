@@ -306,7 +306,7 @@ const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 export const STOP_TITLE = "[canary] 중단: 엔진 ";
 
 /**
- * 2.198.0: 새 엔진이 통과하면 앞선 중단 알림을 닫는다. 전에는 아무도 안 닫아 12-18 알림(#656)이 그 뒤 통과 수십 번에도 열려 있었고,
+ * 2.200.0: 새 엔진이 통과하면 앞선 중단 알림을 닫는다. 전에는 아무도 안 닫아 12-18 알림(#656)이 그 뒤 통과 수십 번에도 열려 있었고,
  * 다음 계획을 쓰는 AI가 '열린 실패 알림'으로 계속 읽었다. 닫기가 실패해도 통과 처리는 그대로(다음 통과 때 다시).
  */
 export async function closeStops(hub, { owner, sha7, log = () => {} }) {

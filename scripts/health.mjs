@@ -3,13 +3,13 @@
 // 그래서 등록된 모든 저장소를 짧게 본다(읽기만, AI 안 씀):
 //   - 열린 알림 Issue(orch:alert 같은 이유 반복 멈춤 · orch:setup 빠진 설정 · orch:token 토큰 문제) → 빨강
 //   - 지난 24시간 순찰 횟수(orchestrator.yml의 정기 실행·지킴이 호출) — 기대 72회, 절반 미만이면 빨강
-//     2.198.0: 지난 24시간에 일시정지가 있었으면(지킴이 기록, pause-log.mjs) 그 시간은 빼고 센다 — 막 풀었을 때 거짓 빨강으로 부르지 않음
+//     2.200.0: 지난 24시간에 일시정지가 있었으면(지킴이 기록, pause-log.mjs) 그 시간은 빼고 센다 — 막 풀었을 때 거짓 빨강으로 부르지 않음
 //   - 3시간 넘게 사람 판단을 기다리는 계획(orch:blocked) → 빨강(주인 멘션, 2.96.0 — 전엔 24시간 넘어야 노랑, 멘션 없음).
 //     2.193.0: PM이 '사람 판단 필요'로 결론 냈거나·PM 자동 재개 3번을 다 썼거나·처음부터 사람 몫인 중단(최종 PR·지워진 통합 브랜치·계획 형식 문제)은
 //     3시간을 기다리지 않고 빨강. 사람이 이미 재개한 계획(orch:wait 차례 대기·orch:go를 붙였는데 아직 시작 전)과 PM이 이번 중단을 막 자동 재개한 계획은 빼고.
 //     pm-unblock은 '사람 판단 필요' 결론 직후 repository_dispatch orch-health로 이 점검을 부름.
 //     2.196.0: 처음부터 사람 몫인 중단은 멈추는 순간(main.mjs block), 자동 재개를 다 쓴 중단은 pm-unblock이 건너뛰면서 부름(호출이 실패하면 다음 정기 점검이 알림)
-//   - 2.198.0: main의 마지막 자동 검사(ci.yml)가 실패한 채 3시간 넘음 → 빨강(그 전엔 노랑)
+//   - 2.200.0: main의 마지막 자동 검사(ci.yml)가 실패한 채 3시간 넘음 → 빨강(그 전엔 노랑)
 //   - 지난 24시간 실행 실패(failure·startup_failure·timed_out) 3건 이상 → 노랑
 //   - 허브: 순찰 지킴이(keeper.yml)가 돌거나 기다리는 중이 아니면 빨강(일시정지 중이면 노랑)
 //   - 프로젝트 엔진 호출 파일이 허브 것(sync-engine이 쓸 글자)과 다르면 노랑 — 새 트리거·권한이 그 저장소에 안 닿음
@@ -69,7 +69,7 @@ export function judgeRepo({ repo, alerts = [], patrol = null, patrolRecent = nul
   for (const a of alerts) add("red", `열린 알림: [${a.title}](${a.url})`, `alert:${repo}:${a.url}`);
   if (patrol != null && patrol < PATROL_PER_DAY * PATROL_LOW_RATIO) {
     // 일시정지 중엔 지킴이가 쉬어 순찰이 적은 게 정상 → 🟡(멘션 없음). 최근 6시간이 절반 이상 돌면 회복 중(일시정지 해제 직후·지나간 장애) → 🟡.
-    // 2.198.0: 지금은 풀렸어도 지난 24시간에 일시정지가 있었으면 켜져 있던 시간만큼만 기대하고 센다 — 넉넉하면 아무 말도 안 함.
+    // 2.200.0: 지금은 풀렸어도 지난 24시간에 일시정지가 있었으면 켜져 있던 시간만큼만 기대하고 센다 — 넉넉하면 아무 말도 안 함.
     if (paused) add("yellow", `일시정지 중이라 순찰이 적음 (지난 24시간 ${patrol}/${PATROL_PER_DAY}회)`);
     else if (patrolPause?.paused && !patrolPause.low) { /* 켜져 있던 시간만큼은 돌았음 */ }
     else if (patrolRecent != null && patrolRecent >= RECENT_PER * PATROL_LOW_RATIO) add("yellow", `지난 24시간 순찰 ${patrol}/${PATROL_PER_DAY}회로 적었지만 최근 ${RECENT_H}시간은 ${patrolRecent}/${RECENT_PER}회 — 회복 중`);
@@ -84,7 +84,7 @@ export function judgeRepo({ repo, alerts = [], patrol = null, patrolRecent = nul
   const nf = fails.reduce((x, f) => x + f.count, 0);
   // 2.54.0: 그 뒤 같은 워크플로가 다시 성공한 실패(이미 고친 것)는 빼고 센다. 뺀 수는 괄호로만 알림.
   if (nf >= FAIL_WARN) add("yellow", `지난 24시간 실행 실패 중 아직 다시 성공 못 한 ${nf}건 (${fails.slice(0, 3).map((f) => `${f.name} ${f.count}`).join(", ")})${fixed ? ` — 다른 ${fixed}건은 그 뒤 다시 성공` : ""}`);
-  // 2.198.0: main의 마지막 검사가 실패한 채면 뒤이은 모든 계획이 같은 실패를 물려받는다. 막 실패한 것은 고치는 중일 수 있어 🟡, WAIT_TELL_H시간이 지나면 🔴.
+  // 2.200.0: main의 마지막 검사가 실패한 채면 뒤이은 모든 계획이 같은 실패를 물려받는다. 막 실패한 것은 고치는 중일 수 있어 🟡, WAIT_TELL_H시간이 지나면 🔴.
   if (mainCi) add(mainCi.hours >= WAIT_TELL_H ? "red" : "yellow", `main 자동 검사가 [실패한 채](${mainCi.url}) ${mainCi.hours}시간 — ${mainCi.title}`, `mainci:${repo}:${mainCi.id}`);
   if (keeper === "off") add("red", "순찰 지킴이(keeper.yml)가 꺼져 있음 — 다음 매시 실행이나 허브 순찰이 다시 띄움");
   if (keeper === "paused") add("yellow", "일시정지 중이라 순찰 지킴이가 쉼");
@@ -407,7 +407,7 @@ export async function checkRepo(gh, repo, nowMs, { hub = false, paused = false, 
     }
     if (failsOk) { out.fails = c.fails; out.fixed = c.fixed; }
   } catch (e) { fail(e); }
-  // 2.198.0: main의 가장 최근 끝난 CI. 취소된 실행은 건너뛰고 본다. ci.yml이 없는 저장소(404)는 조용히.
+  // 2.200.0: main의 가장 최근 끝난 CI. 취소된 실행은 건너뛰고 본다. ci.yml이 없는 저장소(404)는 조용히.
   try {
     const got = await gh.get(`/repos/${repo}/actions/workflows/ci.yml/runs?branch=main&event=push&status=completed&per_page=10`, { allow404: true });
     out.mainCi = mainCiFailure(got?.workflow_runs, nowMs);
@@ -521,7 +521,7 @@ export async function publish(gh, hubRepo, results, nowMs, log = console.log) {
 }
 
 /**
- * 2.198.0: main의 마지막 판정이 실패면 { id, url, title, hours(첫 실패부터) }, 아니면 null. 성공 뒤 처음 실패한 때부터 센다.
+ * 2.200.0: main의 마지막 판정이 실패면 { id, url, title, hours(첫 실패부터) }, 아니면 null. 성공 뒤 처음 실패한 때부터 센다.
  * 12-23 ai-teaching main이 화면 검사 실패로 8시간 넘게 빨간데 아무도 몰랐다(그 밖의 실패는 3건이 쌓여야 노랑).
  */
 export function mainCiFailure(runs, nowMs) {
@@ -533,7 +533,7 @@ export function mainCiFailure(runs, nowMs) {
   return { id: first.r.id, url: last.html_url, title: String(last.display_title ?? "").replace(/[\[\]|<>\n]/g, " ").slice(0, 60).trim(), hours: Math.max(0, Math.floor((nowMs - first.at) / 3600_000)) };
 }
 
-/** 2.198.0: 허브 지킴이 기록에서 읽은 일시정지 구간. 못 읽으면 [] — 예전 기준 그대로 판정(고장을 숨기지 않음). */
+/** 2.200.0: 허브 지킴이 기록에서 읽은 일시정지 구간. 못 읽으면 [] — 예전 기준 그대로 판정(고장을 숨기지 않음). */
 export async function readPauses(gh, hubRepo, sinceIso) {
   try { return pauseSpans(await gh.all(`/repos/${hubRepo}/actions/workflows/keeper.yml/runs?created=${encodeURIComponent(`>=${sinceIso}`)}`)); }
   catch (e) { console.log(`[health] 일시정지 기록 읽기 실패: ${e?.status ?? "오류"}`); return []; }
