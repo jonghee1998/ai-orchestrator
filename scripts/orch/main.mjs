@@ -1122,10 +1122,7 @@ async function notCancelled(run) {
   if (seen?.status === "cancelled" && seen.updatedAt !== run.state?.updatedAt) throw new CancelledRace(run.n);
 }
 /** 2.238.0: 순찰이 목록·댓글을 읽는 사이 그만둔 계획인가(취소·닫힘, 취소 라벨만 붙은 때도) — 계획을 다시 부르거나 시작시키기 직전에 본다. */
-async function calledOff(n) {
-  const issue = await gh().get(`/issues/${n}`);
-  return C.hasLabel(issue, C.LABELS.cancel) || ["cancelled", "closed"].includes(C.runState(issue));
-}
+const calledOff = async (n) => C.isCalledOff(await gh().get(`/issues/${n}`));
 /** 시작하지 않고 차례를 기다리게 한다(orch:wait를 붙이는 한 곳). */
 async function waitTurn(run, text) {
   await notCancelled(run);
@@ -2382,7 +2379,7 @@ async function startWaitingInner(doneN) {
   for (const is of [...(waiting ?? [])].sort((a, b) => a.number - b.number)) {
     if (is.pull_request) continue;
     const w = await loadRun(is.number);
-    if (!w || !C.isWaitingRun(w.issue) || C.hasLabel(w.issue, C.LABELS.cancel)) continue;   // 2.238.0: 목록을 읽은 뒤 취소됨(라벨을 뗌) — 취소 상태로 읽힌 계획을 '다시 orch:go'로 보고 시작하지 않게
+    if (!w || !C.isWaitingRun(w.issue)) continue;   // 2.238.0: 목록을 읽은 뒤 취소됨(라벨을 뗌) — 취소 상태로 읽힌 계획을 '다시 orch:go'로 보고 시작하지 않게. orch:cancel 라벨은 보지 않음(옛 라벨일 수 있고, 방금 붙었으면 취소 실행이 진행 중인 것도 취소함)
     const ls = begunState(w.state);
     // 2.15.1: 취소된 뒤 다시 orch:go로 기다리던 계획도 시작한다. 2.23.5: 재개를 기다리던 멈춘 run도 같은 차례로 재개한다.
     if (!w?.plan || w.issue.state !== "open" || (ls && ls.status !== "blocked")) continue;

@@ -259,7 +259,7 @@ async function publish() {
   let plan = null, cancelled = false;
   if (review) {
     const issue = await gh.get(`/issues/${env.ISSUE}`);
-    cancelled = C.hasLabel(issue, C.LABELS.cancel) || ["cancelled", "closed"].includes(C.runState(issue));   // 2.238.0: 감사하는 사이 취소됨(라벨만 붙고 아직 상태를 못 적은 때도) — 감사 글만 남기고 시작·수정으로 잇지 않는다
+    cancelled = C.isCalledOff(issue);   // 2.238.0: 감사하는 사이 취소됨(라벨만 붙고 아직 상태를 못 적은 때도) — 감사 글만 남기고 시작·수정으로 잇지 않는다
     const parsed = C.parsePlan(issue.body);
     plan = parsed.ok ? parsed.plan : null;
     const lint = plan ? C.lintPlan(plan, readImpactMap()) : [];

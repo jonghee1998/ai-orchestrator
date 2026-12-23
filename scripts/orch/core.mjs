@@ -968,6 +968,10 @@ export function staleDoneBoard(issue) {
 /** 2.95.5: 차례를 기다리는(orch:wait) run. */
 export const isWaitingRun = (issue) => hasLabel(issue, LABELS.wait);
 
+/** 이어 가지 않는 끝(취소·닫힘). 2.238.0: isCalledOff는 취소 라벨만 붙고 아직 상태를 못 적은 때도 본다. */
+export const QUIT_STATES = ["cancelled", "closed"];
+export const isCalledOff = (issue) => hasLabel(issue, LABELS.cancel) || QUIT_STATES.includes(runState(issue));
+
 /**
  * 2.95.5: run/계획 Issue의 상태 — 엔진의 '막나/안 막나' 판정은 모두 이것에서 나온다(다른 파일에서 라벨·상태를 따로 읽지 않음).
  * 2026-12-12: 같은 '취소된 계획' 판정이 plan-next·순찰 G2·진행 중 run 세기 세 곳에 따로 있어 2.95.3·2.95.4로 한 곳씩 고쳤다.
