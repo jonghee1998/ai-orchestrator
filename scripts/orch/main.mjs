@@ -260,6 +260,7 @@ async function loadShared(n) {
 async function saveShared(run, patch) {
   return withRunLock(run.n, async () => {
     const fresh = await loadShared(run.n);
+    if (C.cancelledUnderneath(run.state, fresh?.state, patch)) { await closeRunPrs(run.n); throw new CancelledRace(run.n); }   // 2.238.0: 레인 run도 save와 같이 — 취소를 덮어쓰지 않는다
     const base = fresh?.state ?? run.state ?? { v: 1 };
     const lanePatch = {}, top = {};
     for (const [k, v] of Object.entries(patch)) {
@@ -363,6 +364,7 @@ async function resumeLanes(run0) {
   return withRunLock(run0.n, async () => {
     const run = await loadShared(run0.n);
     const st = run.state;
+    if (C.cancelledUnderneath(run0.state, st)) throw new CancelledRace(run0.n);   // 2.238.0: 잠금을 기다리는 사이 취소됨
     const lanes = {}, passed = { ...(st.passed ?? {}) }, stepInfo = { ...(st.stepInfo ?? {}) }, close = [], merged = [];
     for (const [k, l] of Object.entries(st.lanes ?? {})) {
       const pr = l.pr ? await gh().get(`/pulls/${l.pr}`, { allow404: true }) : null;
@@ -2719,6 +2721,7 @@ async function settleCutStarts(list) {
       const act = R.cutStart({ issue: run.issue, state: run.state, events, comments, owner: OWNER });
       if (!act) continue;
       log(`patrol G13: #${n} ${C.LABELS.starting} left -> ${act}`);
+      if (act !== "clear") await notCancelled(run);   // 2.238.0: 이벤트·댓글을 읽는 사이 취소됐으면 다시 시작하지도 멈춤으로 덮지도 않음(라벨은 취소가 정리했음)
       if (act === "again") {
         await setLabels(n, [C.LABELS.go, ...(run.state?.status === "blocked" ? [C.LABELS.blocked] : [])], []);
         await tell(n, `${R.CUT_START_MARK}\n▶️ 시작하다 끊긴 계획이라 순찰이 다시 시작합니다.`);   // 붙인 뒤에 적는다 — 못 붙인 것은 세지 않게

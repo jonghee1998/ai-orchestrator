@@ -8,7 +8,7 @@
     "취소한 계획을 기다리던 다음 계획은 이어서 시작하고, 자동으로 쓴 계획이면 Issue도 닫아요.",
     "막 시작하는 중이거나 시작이 끊긴 계획도 취소돼요. 계획을 읽을 수 없어 취소하지 못하면 이유를 적어요."
   ],
-  "dev": "main.cancel: 상태 없는 열린 [plan]도 cancelled 저장(못 읽는 계획은 tell). orch:starting이면(끊긴 것·끝난 계획 다시 시작도) cancelled를 저장하고, 시작이 상태나 orch:wait를 남기기 직전에 notCancelled가 다시 읽어 그새 취소됐으면 그만둠(waitTurn이 orch:wait를 붙이는 한 곳). plan-revise.decideRevise와 plan-review publish가 core.runState가 cancelled면(publish는 취소 라벨만 있어도) 잇지 않음. cancelledState·core.isCancelled·main의 한도 상태 읽기는 상태에 적힌 Issue 번호가 다르면(복사한 본문) 보지 않음.",
+  "dev": "main.cancel: 상태 없는 열린 [plan]도 cancelled 저장(못 읽는 계획은 tell). orch:starting이면(끊긴 것·끝난 계획 다시 시작도) cancelled를 저장하고, 시작이 상태나 orch:wait를 남기기 직전에 notCancelled가 다시 읽어 그새 취소됐으면 그만둠(waitTurn이 orch:wait를 붙이는 한 곳). 레인 run도 saveShared·resumeLanes가 그새 취소됐으면 CancelledRace, G13도 다시 시작·멈춤 전에 확인. plan-revise.decideRevise와 plan-review publish가 core.runState가 cancelled면(publish는 취소 라벨만 있어도) 잇지 않음. cancelledState·core.isCancelled·main의 한도 상태 읽기는 상태에 적힌 Issue 번호가 다르면(복사한 본문) 보지 않음.",
   "docs": [
     "docs/ORCH_MANUAL.md"
   ]
