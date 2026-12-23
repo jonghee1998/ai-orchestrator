@@ -237,3 +237,26 @@ test("2.128.0 속도 기록: 화면 검사를 크기마다 나눈 저장소는 �
   assert.ok(Math.abs(one.screens - 6.6) < 0.05, String(one.screens));
   assert.equal(ciWall([r("test", "00:00", "01:00")]).screens, null);
 });
+
+import { STEP_KINDS } from "./speed.mjs";
+test("2.188.0 화면 시안(screen)·재개 기록(merged) 스텝은 'Codex 한도 → Claude 대체'로 세지 않음", () => {
+  const at = (m) => new Date(Date.parse("2026-12-22T10:00:00Z") + m * 60_000).toISOString();
+  const c = (m, text) => ({ user: OWNER, created_at: at(m), body: `<!-- orch:log -->\n${text}` });
+  const base = [c(1, "🚀 시작 — Step 1 구현을 Claude에게 맡겼습니다"), c(5, "📝 Step 1 PR #9"), c(20, "🎉 전체 1개 스텝 통과. 자동 반영"), c(25, "🏁 반영")];
+  const issue = (info) => ({ repo: "o/r", number: 880, title: "[plan] x", created_at: at(0), closed_at: at(30), state: "closed",
+    body: `<!-- orch-state:v1 ${JSON.stringify({ v: 1, stepInfo: { 1: info } })} -->` });
+  for (const reviewer of ["screen", "merged"]) {
+    const p = planTimeline({ issue: issue({ reviewer, retries: 0 }), comments: base });
+    assert.ok(!p.situations.includes("codexOff"), `${reviewer}: ${p.situations}`);
+  }
+  assert.ok(planTimeline({ issue: issue({ reviewer: "claude", retries: 0 }), comments: base }).situations.includes("codexOff"));
+  // 검수 #881: 끝난 계획은 최종 재검수 PASS 뒤 상태 — reviewer가 claude로 덮이고 recheckedFrom에 원래 검수자가 남는다
+  const rechecked = planTimeline({ issue: issue({ reviewer: "claude", provisional: false, recheckedFrom: "merged", retries: 0 }), comments: base });
+  assert.ok(!rechecked.situations.includes("codexOff"), `재검수 뒤 merged: ${rechecked.situations}`);
+  assert.ok(planTimeline({ issue: issue({ reviewer: "claude", provisional: false, recheckedFrom: "codex", retries: 0 }), comments: base }).situations.includes("codexOff"), "Codex 임시 통과의 재검수는 예전처럼");
+  const kind = (s) => STEP_KINDS.filter(([, , fn]) => fn(s)).map(([k]) => k);
+  assert.deepEqual(kind({ reviewer: "merged", fixes: 0, blocks: 0 }), ["resumedMerged"]);
+  assert.deepEqual(kind({ reviewer: "screen", fixes: 0, blocks: 0 }), ["screenStep"]);
+  assert.deepEqual(kind({ reviewer: "claude", fixes: 0, blocks: 0 }), ["claudeReview"]);
+  assert.deepEqual(kind({ reviewer: "claude", recheckedFrom: "merged", fixes: 0, blocks: 0 }), ["resumedMerged"], "재검수 뒤에도 판정 없이 합쳐진 스텝");
+});
