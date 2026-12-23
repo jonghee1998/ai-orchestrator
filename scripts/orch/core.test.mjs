@@ -1967,9 +1967,12 @@ test("2.225.0 뒤 스텝이 고칠 문서: 구현·고치기·검수 지시에 �
   assert.deepEqual(C.laterDocs(plan, plan.steps[1]).map((x) => x.path), ["docs/D.md", "CLAUDE.md"], "이 스텝도 고치는 문서는 뺌");
   assert.deepEqual(C.laterDocs(plan, plan.steps[2]), []);
   const all = (id) => [C.implementPrompt(plan, id), C.fixPrompt(plan, id, { round: 1, maxRetries: 2 }), C.reviewPrompt(plan, id, "origin/x"), C.reviewPrompt(plan, id, "origin/x", { reviewer: "codex" })];
-  for (const t of all(1)) assert.match(t, /## 뒤 스텝이 고칠 문서\n- `docs\/B\.md` \(Step 2\)\n- `docs\/D\.md` \(Step 3\)[\s\S]*빠진 것이 아니다/);
+  for (const t of all(1)) assert.match(t, /## 뒤 스텝이 고칠 문서\n- `docs\/B\.md` \(Step 2\)\n- `docs\/D\.md` \(Step 3\)[\s\S]*완료 기준이 요구한 문서가 아니면, 이 스텝에 없는 것은 빠진 것이 아니다/);
   for (const t of all(3)) assert.doesNotMatch(t, /뒤 스텝이 고칠 문서/);
   assert.deepEqual(C.laterDocs({ steps: [docStep(1, ["a.py"]), docStep(2, undefined)] }, docStep(1, ["a.py"])), [], "경로를 안 적은 스텝");
+  // 완료 기준이 그 문서를 요구하면 그 기준이 그대로 남고, 알림은 그 문서를 봐주지 않는다
+  const asks = { goal: "g", steps: [{ ...docStep(1, ["a.py"]), done_when: ["docs/D.md에 새 값 설명이 있다"] }, docStep(2, ["b.py"]), docStep(3, ["c.py", "docs/D.md"])] };
+  assert.match(C.reviewPrompt(asks, 1, "origin/x"), /1\. docs\/D\.md에 새 값 설명이 있다[\s\S]*요구한 문서가 아니면/);
   // 글롭: 코드·테스트 글롭은 상관없고, 문서 글롭도 알림을 남긴다. 표기만 다른 같은 문서는 한 번
   const at = (mine, ...later) => C.laterDocs({ steps: [docStep(1, mine), ...later.map((p, i) => docStep(i + 2, p))] }, docStep(1, mine)).map((x) => `${x.path}@${x.id}`);
   assert.deepEqual(at(["src/a.py", "tests/*.py"], ["docs/D.md"]), ["docs/D.md@2"]);
@@ -1993,4 +1996,5 @@ test("2.225.0 '문서 때문에 스텝을 잇지 않는다'가 계획 쓰기·�
   assert.ok(C.PLAN_AUDIT_CRITERIA.includes(C.PLAN_DOCS_LAST));
   assert.ok(C.planSelfCheckBlock().join("\n").includes(C.PLAN_DOCS_LAST));
   assert.match(C.PLAN_SELF_CHECK.find((l) => l.includes("must 문서")), /같은 스텝에 넣는다\. 다만 스텝이 셋 이상이고[^.]*2\.225\.0\)'대로 마지막 스텝에만/, "자기 점검의 같은 스텝 규칙과 어긋나지 않음");
+  assert.match(C.PLAN_SELF_CHECK.find((l) => l.includes("스텝 구성")), /문서는 2번의 예외대로 마지막 스텝에만/);
 });

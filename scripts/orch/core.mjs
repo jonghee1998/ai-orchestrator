@@ -1572,7 +1572,7 @@ export const PLAN_SELF_CHECK = [
   "3. **완료 기준 시험**: `done_when`마다 '틀리게 구현해도 이 기준을 통과하는 방법'을 하나 떠올린다. 통과해 버리면 기준을 구체적으로 고친다(어떤 입력에 어떤 결과, 어떤 테스트가 무엇을 단언, 호출 0회, HTTP 코드, CI 잡 이름). 구현 환경에서 못 돌리는 검사는 어느 CI 잡이 확인하는지 적는다.",
   "4. **실패·경계 경우**: 스텝마다 해당하는 것(빈 입력, 읽기 실패, 일부만 실패, 다시 실행해도 같은 결과, 권한·토큰 없음, 길이·개수 상한)을 task에 정해 둔다. 입력 모양을 알아보는 일(탐지·파싱·분류·변환)은 **지원하는 경우와 지원하지 않는 경우를 목록으로 못박고** 각각 테스트 예시를 적는다 — 범위가 열려 있으면 검수가 반례를 하나씩 찾아 수정이 끝나지 않는다.",
   `5. **구현 AI가 못 하는 것**: 셸 명령은 ${IMPL_BASH_ALLOWED_TEXT}으로 시작해야 실행된다. ${PLAN_OFFLIST_TEXT}는 거부되고, 파이프(\`|\`)·\`&&\`로 이으면 조각 하나라도 목록 밖이면 통째로 거부된다. 환경변수 앞붙임(\`FOO=1 npm …\`)·\`env\`·\`bash -c\`는 거부된다 — task·done_when에서 이런 명령을 실행하라고 쓰지 말고, 테스트 단언·\`node -e\`·\`python3 -c\`·package.json scripts(\`npm run 이름\`)로 쓴다. \`.github/\`·\`scripts/orch/\`·\`.claude/\` 아래는 고칠 수 없다. 구현 AI는 계획 Issue 본문을 받지 않으니 '계획 본문 참조' 대신 내용을 task에 직접 쓴다. 구현 AI는 웹(WebFetch·WebSearch)을 못 쓴다 — 공식 페이지·외부 자료 확인이 필요하면 그 값을 task에 직접 적거나(출처와 함께) 사람 몫(.orch/HUMAN_TODO.md)으로 뺀다.`,
-  "6. **스텝 구성**: 모든 스텝에 `paths`·`needs`를 적고, 같은 파일을 바꾸는 스텝은 `needs`로 잇는다. 데이터·화면·문서를 한 스텝에 다 몰지 않는다.",
+  "6. **스텝 구성**: 모든 스텝에 `paths`·`needs`를 적고, 같은 파일을 바꾸는 스텝은 `needs`로 잇는다(여러 스텝이 고칠 문서는 2번의 예외대로 마지막 스텝에만). 데이터·화면·문서를 한 스텝에 다 몰지 않는다.",
 ];
 
 /** 2.91.0: 계획 쓰기·고치기 프롬프트에 붙는 두 절(감사 기준 + 스스로 점검). */
@@ -1843,7 +1843,7 @@ export function laterDocs(plan, step) {
 }
 function laterDocsBlock(plan, step) {
   const d = laterDocs(plan, step);
-  return d.length ? `## 뒤 스텝이 고칠 문서\n${d.slice(0, LATER_DOCS_MAX).map((x) => `- \`${oneLine(x.path, 200)}\` (Step ${x.id})`).join("\n")}${d.length > LATER_DOCS_MAX ? `\n- 그 밖에 ${d.length - LATER_DOCS_MAX}개` : ""}\n이 스텝의 작업 설명·완료 기준이 그 문서를 고치라고 하지 않으면 여기서는 고치지 않는다(뒤 스텝이 모아 고침). 작업 규칙의 '구조 지도'처럼 문서를 함께 고치라는 말보다 이 목록이 먼저다. 그 문서에 적어야 할 내용은 \`.orch/SUMMARY.md\`의 변경 요약에 '뒤 스텝 문서에 적을 것'으로 남긴다. 이 스텝에 그 문서가 없는 것은 빠진 것이 아니다.` : "";
+  return d.length ? `## 뒤 스텝이 고칠 문서\n${d.slice(0, LATER_DOCS_MAX).map((x) => `- \`${oneLine(x.path, 200)}\` (Step ${x.id})`).join("\n")}${d.length > LATER_DOCS_MAX ? `\n- 그 밖에 ${d.length - LATER_DOCS_MAX}개` : ""}\n이 스텝의 작업 설명·완료 기준이 그 문서를 고치라고 하지 않으면 여기서는 고치지 않는다(뒤 스텝이 모아 고침). 작업 규칙의 '구조 지도'처럼 문서를 함께 고치라는 말보다 이 목록이 먼저다. 그 문서에 적어야 할 내용은 \`.orch/SUMMARY.md\`의 변경 요약에 '뒤 스텝 문서에 적을 것'으로 남긴다. 작업 설명·완료 기준이 요구한 문서가 아니면, 이 스텝에 없는 것은 빠진 것이 아니다.` : "";
 }
 
 const stepBlock = (plan, step) => [
