@@ -76,11 +76,11 @@ export function decidePmMerge({ pr, owner, labels, files, checks, comments, carr
   const ci = C.ciVerdict(checks, SELF_CHECKS);
   if (ci.result === "none") return { action: "wait", reason: "CI 기록 없음" };
   if (ci.result === "failure") return { action: "wait", reason: ciFailReason(ci.failed) };   // 2.157.0 문구는 log-kinds
-  const d = decideReview({ pr, comments, carried, codexOn, opusOn, codexLimitedUntil, nowMs });
+  const { withCi, ...d } = decideReview({ pr, comments, carried, codexOn, opusOn, codexLimitedUntil, nowMs });
   if (ci.result !== "pending") return d;
   // 2.238.0: Claude 대체 검수는 CI가 도는 동안 같이 시작한다(스텝 검수와 같게). 12-22~24 PM 검수 155번이 커밋을 올리고 중간 141초 뒤에야 시작했고,
   // 그 CI 199번 중 실패는 7번(3.5%)이었다. 합치기는 지금처럼 CI가 통과해야만 한다. 올리기 전 검사(pm-preflight ✅)를 안 돌린 PR은 CI를 기다린다.
-  if (d.withCi && preflightPassed(pr.body)) return d;
+  if (withCi && preflightPassed(pr.body)) return d;
   return { action: "wait", reason: "CI 대기" };
 }
 
