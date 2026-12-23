@@ -142,6 +142,10 @@ export function lockReader({ registry, token, getSwitches, read = readWeeklyLock
   };
 }
 
+// 2.235.0: 몫이 다 찬 것으로 볼 남은 몫. 0만 보면 2분마다 읽는 사이에 다 찼다 풀린 것을 놓친다(12-24에 엔진 토큰은 1분에 70~130번 씀).
+// 남은 몫은 줄기만 하므로, 이 아래를 보았다가 위로 오르면 한 시간 몫이 새로 생긴 것이다.
+export const QUOTA_LOW = 300;
+
 /** 깨우기 사이를 기다리며 한도 풀림·주간 잠금 풀림을 깨운다. tickAt이 되면 돌아간다. */
 export async function waitForTick({ registry, bot, tickAt, woken, readLocks = null, locks = {}, log = console.log, now = () => Date.now(), sleep = (ms) => new Promise((r) => setTimeout(r, ms)) }) {
   const repos = limitRepos(registry);
@@ -151,8 +155,15 @@ export async function waitForTick({ registry, bot, tickAt, woken, readLocks = nu
       log(`keeper: ${why} → patrol ${repo} ok`);
     } catch (e) { console.log(`::warning::지킴이: ${repo} ${why} 깨우기 실패 — ${e.message}`); }
   };
+  // 2.235.0: 엔진 토큰의 GitHub 시간당 몫이 다 차면 그사이 끝난 검수·CI의 신호가 모두 실패로 사라지고, 정기 깨우기도 같은 이유로 실패한다.
+  // 12-24 퀀트 #748은 04:00에 검수를 통과하고 04:19:28에야 이어졌다 — 정기 깨우기가 몫이 풀린 직후에 온 것은 운이고, 몇 초만 일렀으면 20분을 더 기다렸다.
+  // 남은 몫이 QUOTA_LOW 이하인 것을 한 번이라도 보았으면(정기 깨우기·메모·잠금 읽기 어디서든) 다시 많아진 것을 보자마자 모든 저장소의 순찰을 깨운다.
   while (now() < tickAt) {
     const memos = await readLimitMemos(bot, repos);
+    if (bot.quotaLow <= QUOTA_LOW && bot.quota > QUOTA_LOW) {
+      bot.quotaLow = Infinity;   // 깨우는 동안 또 다 차면 다음에 다시
+      for (const repo of patrolRepos(registry)) await wake(repo, { quota: true }, "GitHub 시간당 몫 풀림");
+    }
     const { due, nextAt } = limitWakes(memos, woken, now());
     for (const { repo, until } of due) {
       woken.set(repo, until);
@@ -199,6 +210,9 @@ export function tickActions(n, repos, nowMs = null) {
 /** 한 번 깨우기. 실패는 모아서 돌려준다(한 저장소 실패가 나머지를 막지 않음). */
 export async function tick({ n, registry, bot, hub, log = console.log, nowMs = null }) {
   const fails = [];
+  const low = bot.quotaLow;   // 2.235.0: 이번에 모두 깨우면 그 앞에 몫이 다 찼던 것은 더 챙길 것이 없다. 하나라도 못 깨우면 되돌려 두어 풀릴 때 깨운다
+  let missed = false;
+  bot.quotaLow = Infinity;
   for (const a of tickActions(n, patrolRepos(registry), nowMs)) {
     try {
       if (a.kind === "patrol") await bot.post(`/repos/${a.repo}/dispatches`, { event_type: PATROL_EVENT, client_payload: { tick: n } });
@@ -206,9 +220,11 @@ export async function tick({ n, registry, bot, hub, log = console.log, nowMs = n
       log(`keeper: ${a.kind === "patrol" ? `patrol ${a.repo}` : a.file} ok`);
     } catch (e) {
       fails.push(`${a.repo ?? a.file}: ${e.message}`);
+      if (a.kind === "patrol") missed = true;
       console.log(`::warning::지킴이: ${a.repo ?? a.file} 깨우기 실패 — ${e.message}`);
     }
   }
+  if (missed) bot.quotaLow = Math.min(low, bot.quotaLow);
   return fails;
 }
 

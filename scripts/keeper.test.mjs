@@ -4,7 +4,8 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import { execFileSync } from "node:child_process";
 import { freshRegistry, patrolRepos, tickActions, tick, isMorningTick, shouldYield, yieldTo, callerDrift, reportDrift, DRIFT_MARK, TICK_MIN, RUN_FOR_MIN, RETRO_EVERY, PATROL_EVENT,
-  limitRepos, limitWakes, sleepMs, waitForTick, readLimitMemos, blobSha, keeperChanged, LIMIT_POLL_MIN, LIMIT_MARGIN_SEC, lockLifts, lockReader } from "./keeper.mjs";
+  limitRepos, limitWakes, sleepMs, waitForTick, readLimitMemos, blobSha, keeperChanged, LIMIT_POLL_MIN, LIMIT_MARGIN_SEC, lockLifts, lockReader, QUOTA_LOW } from "./keeper.mjs";
+import { client, etagStore } from "./orch/github.mjs";
 import { readWeeklyLock } from "./orch/weekly-lock.mjs";
 import { weekMemo, WEEKLY_MEMO_LABEL, WEEKLY_CAP_LABEL } from "./orch/core.mjs";
 import { CLAUDE_LIMIT_LABEL, claudeLimitDesc, limitMemoAt } from "./orch/core.mjs";
@@ -393,4 +394,77 @@ test("2.219.0 [경로·실패·빈 값] freshRegistry: 깨울 때마다 허브 m
   assert.equal(warned.filter((x) => /::warning::지킴이: 등록부/.test(x)).length, bads.length, "앞 것을 쓸 때마다 경고");
   const src = fs.readFileSync(new URL("./keeper.mjs", import.meta.url), "utf8"), loop = src.slice(src.indexOf("for (let n = 0; ; n++)"));
   assert.ok(loop.indexOf("freshRegistry(") < loop.indexOf("await tick("), "깨우기 전에 다시 읽음");
+});
+
+// ---- 2.235.0 GitHub 시간당 몫이 풀리면 바로 깨움
+const quotaReg = { hub: "o/hub", engine: { canaryRepo: "o/sb" }, projects: [{ repo: "o/hub" }, { repo: "o/a" }, { repo: "o/sb" }] };
+const min = (n) => T0 + n * 60000, both = (m) => [[m, "hub"], [m, "a"]];
+/** 진짜 client에 가짜 GitHub(몫이 0이면 403, resetAt에 풀림)를 물려, 정기 깨우기 → 기다리기를 windows번 돈다. 몫 풀림으로 깨운 것만 돌려줌. */
+async function runQuota(quotaAt, { windows = 1, fail = () => false, readLocks = null } = {}) {
+  let clock = T0;
+  const sent = [], sleep = async (ms) => { clock += ms; }, realFetch = globalThis.fetch, realNow = Date.now;
+  Date.now = () => clock;
+  globalThis.fetch = async (url, init) => {
+    const q = quotaAt(clock), h = { "content-type": "application/json", ...(q == null ? {} : { "x-ratelimit-remaining": String(q) }) };
+    if (q === 0) {
+      let reset = clock; while (quotaAt(reset) === 0) reset += 1000;
+      return new Response('{"message":"API rate limit exceeded"}', { status: 403, headers: { ...h, "x-ratelimit-reset": String(reset / 1000) } });
+    }
+    if (init.method === "POST") {
+      if (fail(url, clock)) return new Response("no", { status: 422, headers: h });
+      const b = JSON.parse(init.body).client_payload;
+      if (b?.quota) sent.push([Math.round((clock - T0) / 6000) / 10, url.split("/")[5]]);
+      return new Response(null, { status: 204, headers: h });
+    }
+    return new Response("{}", { status: 200, headers: h });
+  };
+  try {
+    const bot = client("t", "o/hub", { sleepFn: sleep, etags: etagStore() }), hub = { post: async () => {} };
+    for (let w = 0; w < windows; w++) {
+      await tick({ n: 1, registry: quotaReg, bot, hub, log: () => {} });
+      await waitForTick({ registry: quotaReg, bot, tickAt: T0 + (w + 1) * TICK_MIN * 60000, woken: new Map(), readLocks: readLocks && (() => readLocks(bot, sleep)), log: () => {}, now: () => clock, sleep });
+    }
+  } finally { globalThis.fetch = realFetch; Date.now = realNow; }
+  return sent;
+}
+const dryFrom = (a, b, q = 4000) => (t) => (t >= min(a) && t < min(b) ? 0 : q);
+
+test("2.235.0 [경로]·[되풀이] 몫이 다 찼다가 풀리면 2분 안에 등록된 저장소 순찰을 한 번씩 깨운다(시험장 빼고), 다시 차면 다시", async () => {
+  for (const [a, b] of [[3, 9], [3, 32]]) {
+    const got = await runQuota(dryFrom(a, b), { windows: 2 });
+    assert.deepEqual(got.map((x) => x[1]), ["hub", "a"], `${a}~${b}분`);
+    assert.ok(got.every(([m]) => m >= b && m <= b + 2.1), `${a}~${b}분: ${JSON.stringify(got)}`);
+  }
+  assert.equal((await runQuota((t) => ((t >= min(3) && t < min(5)) || (t >= min(11) && t < min(13)) ? 0 : 4000))).length, 4);
+});
+
+test("2.235.0 [경계]·[겹침] 짧게 찬 것도 놓치지 않는다: client가 안에서 기다렸다 성공해도, 잠금을 읽다 보아도, 읽는 사이에 찼다 풀려도", async () => {
+  for (const [a, b] of [[4.5, 7.5], [4.1, 7.9], [5, 6.5], [2.5, 5], [4.25, 7.25], [5, 8]]) {
+    const got = await runQuota(dryFrom(a, b));
+    assert.deepEqual(got.map((x) => x[1]), ["hub", "a"], `${a}~${b}분`);
+    assert.ok(got.every(([m]) => m >= b && m <= b + 2.1), `${a}~${b}분: ${JSON.stringify(got)}`);
+  }
+  // 메모는 넉넉할 때 읽고, 곧바로 잠금을 읽다가 0을 받음
+  const locks = async (bot, sleep) => { await sleep(1000); await bot.get("/labels/x").catch(() => {}); return {}; };
+  assert.equal((await runQuota(dryFrom(4.018, 5.5), { readLocks: locks })).length, 2);
+  // 0은 한 번도 못 보고 적게 남은 것만 봄(다 찬 것은 읽는 사이 1분)
+  assert.deepEqual((await runQuota((t) => (t < min(4.5) ? 250 : t < min(5.5) ? 0 : 5000))).map((x) => x[1]), ["hub", "a"]);
+});
+
+test("2.235.0 [순서] 정기 깨우기가 몫이 없어 실패했으면 풀린 뒤 깨우고, 정기 깨우기가 풀린 뒤 모두 깨웠으면 또 깨우지 않는다", async () => {
+  assert.deepEqual(await runQuota(dryFrom(-9, 5, 5000)), both(5), "정기 깨우기 때 이미 0");
+  const lowThen = (t) => (t < min(17) ? 5000 : t < min(19) ? 250 : 5000);   // 18분에 250을 보고, 20분 정기 깨우기 전에 풀림
+  assert.deepEqual(await runQuota(lowThen, { windows: 2 }), [], "정기 깨우기가 풀린 뒤 이미 깨움");
+  assert.equal((await runQuota(dryFrom(17, 26, 5000), { windows: 2 })).length, 2, "창을 넘어 이어짐");
+  // 풀렸지만 정기 깨우기가 다른 이유로 한 저장소를 못 깨웠으면 다시 깨운다
+  let n = 0;
+  assert.deepEqual(await runQuota(lowThen, { windows: 2, fail: (u, c) => c >= min(20) && u.includes("o/a/") && n++ === 0 }), both(20));
+});
+
+test("2.235.0 [빈 값]·[실패]·[경계] 몫을 모르거나 넉넉하면 깨우지 않고, 한 저장소 깨우기가 실패해도 다음 저장소는 깨운다", async () => {
+  for (const q of [null, QUOTA_LOW + 1, 5000, 1]) assert.deepEqual(await runQuota(() => q), [], String(q));
+  assert.equal((await runQuota((t) => (t < min(3) ? QUOTA_LOW : 5000))).length, 2);
+  assert.deepEqual(await runQuota((t) => (t < min(3) ? QUOTA_LOW + 1 : 5000)), []);
+  assert.deepEqual(await runQuota((t) => (t < min(5) ? 0 : null)), [], "다 찬 뒤 모름이면 기다림");
+  assert.deepEqual(await runQuota(dryFrom(-9, 5), { fail: (u) => u.includes("o/hub/") }), [[5, "a"]]);
 });
