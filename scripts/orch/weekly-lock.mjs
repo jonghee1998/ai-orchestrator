@@ -18,7 +18,7 @@ async function getJson(fetchFn, token, path, timeoutMs = 10_000) {
   const ac = new AbortController();
   const timer = setTimeout(() => ac.abort(), timeoutMs);
   try {
-    const res = countApi(await fetchFn(`${API}${path}`, {
+    const res = countApi(token, await fetchFn(`${API}${path}`, {
       headers: { Accept: "application/vnd.github+json", "User-Agent": "orch-weekly-lock", ...(token ? { Authorization: `Bearer ${token}` } : {}) },
       signal: ac.signal,
     }));
