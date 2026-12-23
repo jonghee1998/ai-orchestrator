@@ -302,7 +302,17 @@ export function parallelWhyNot(plan, cap) {
   if (cap < 2 || (plan?.steps?.length ?? 0) < 2 || parallelPlan(plan, cap)) return null;
   const missing = plan.steps.filter((s) => !s.paths?.length).map((s) => s.id);
   if (missing.length) return `스텝 ${missing.join("·")}에 \`paths\`가 없어 한 스텝씩 진행합니다(계획에 스텝마다 \`paths\`·\`needs\`를 적으면 동시에 진행)`;
-  return "모든 스텝이 경로가 겹치거나 앞 스텝을 기다려(\`needs\`) 한 스텝씩 진행합니다";
+  const docs = plan.steps.length > 2 ? docLinked(plan) : [];   // 스텝 2개면 뒤 스텝이 모아 고쳐도 한 줄이라 줄지 않음
+  return "모든 스텝이 경로가 겹치거나 앞 스텝을 기다려(\`needs\`) 한 스텝씩 진행합니다" + (docs.length ? `. 스텝 ${docs.map((p) => p.join("·")).join(", ")}은 문서만 겹칩니다(다음 계획부터 같은 문서는 마지막 스텝 하나가 모아 고치면 나머지는 함께 돕니다)` : "");
+}
+
+/** 2.225.0: 문서 경로인가(docs 폴더 또는 .md·.mdx 파일). */
+export const isDocPath = (p) => { const x = normPath(p); return x === "docs" || x.startsWith("docs/") || /\.mdx?$/i.test(x); };
+/** 2.225.0: 코드 경로는 따로인데 문서 때문에만 겹치는 스텝 쌍. 코드를 바꾸는 스텝끼리만 본다(문서만 고치는 스텝은 원래 뒤에 온다). */
+export function docLinked(plan) {
+  const S = plan?.steps ?? [], code = (s) => (s.paths ?? []).filter((p) => !isDocPath(p)), out = [];
+  S.forEach((a, i) => S.slice(i + 1).forEach((b) => { if (code(a).length && code(b).length && !pathsOverlap(code(a), code(b)) && pathsOverlap(a.paths, b.paths)) out.push([a.id, b.id]); }));
+  return out;
 }
 
 export function parallelPlan(plan, cap) {
@@ -1534,6 +1544,13 @@ export const PLAN_MISSED = "- **지시에서 자주 빠진 것(2.199.0)**: ① �
  * '계획 작성 체크리스트'는 일부 프로젝트 인수인계에만 있었다(ai-teaching·시험장엔 없음). 감사 기준 자체는 그대로다(느슨하게 하지 않음).
  * 재발 방지: plan-review·plan-next·plan-revise 테스트가 세 프롬프트에 이 목록이 모두 들어 있는지, 허용 밖 명령 목록이 lintPlan과 같은지 본다.
  */
+/**
+ * 2.225.0 [시간]: 같은 문서를 스텝마다 고치게 적으면 코드가 따로인 스텝도 `needs`로 이어져 한 줄로 돈다.
+ * 계기: 12-19~23에 끝난 스텝 2개 이상 계획 33개 중 28개가 한 스텝씩 돌았고, 퀀트 7개(#603·#627·#658·#666·#679·#686·#728)는 문서만 겹치는 스텝 쌍이 있었다.
+ * #728은 서로 다른 코드 세 스텝이 docs/DATA_SOURCES.md 하나 때문에 이어져 48.5분. 문서 검사(doc-sync)는 뒤 스텝에 있는 문서를 원래 기다려 준다(2.206.0 laterPaths).
+ */
+export const PLAN_DOCS_LAST = "- **문서 때문에 스텝을 잇지 않는다(2.225.0)**: 스텝이 셋 이상이고 코드가 서로 다른 스텝들이 같은 문서를 고쳐야 하면, 그 문서는 **마지막 스텝 하나**가 모아 고친다 — 마지막 스텝은 `needs`에 앞 스텝을 모두 적고 `task`에 스텝마다 적을 내용을 쓴다. 앞 스텝의 `paths`·`task`·`done_when`에서는 그 문서를 빼고, 앞 스텝의 코드를 쓰지 않으면 `needs`는 `[]`로 둔다. 테스트도 스텝마다 다른 파일에 적는다. 문서만 고치는 스텝을 새로 만들지는 않는다(마지막 코드 스텝에 넣음). 이렇게 하면 함께 돌 수 있는데 문서나 테스트 파일 때문에만 이어진 스텝이 있으면 low로 적는다. 앞 스텝이 정한 값·함수를 뒤 스텝이 실제로 쓰면 예전처럼 `needs`로 잇는다.";
+
 export const PLAN_AUDIT_CRITERIA = [
   "- 저장소 코드(`CLAUDE.md`, `docs/ORCH_MANUAL.md`, 관련 소스)를 직접 읽고 계획이 실제 코드와 맞는지 본다. 없는 파일·함수를 가정하면 지적한다.",
   "- 스텝 분할: 한 스텝이 너무 크거나(파일 다수·성격이 다른 일 혼합) 순서가 틀리면(뒤 스텝이 앞 스텝 결과에 의존하지 않는데 묶임, 또는 그 반대) 지적한다.",
@@ -1543,6 +1560,7 @@ export const PLAN_AUDIT_CRITERIA = [
   "- **이미 된 일을 다시 만드는지(2.72.0)**: 계획 목표와 같은 기능(파일·함수·워크플로·라벨)이 저장소에 이미 있거나 `docs/changes/`(변경 기록 파일)·`src/lib/patchnotes.ts`(있으면)에 반영돼 있으면 high로 지적한다(근거 파일·버전을 적고, 계획을 닫고 인수인계를 고치라고 쓴다).",
   "- 구현 Claude가 할 수 없는 일(`.github/`·`scripts/orch/` 수정, push·PR 생성, 허용 안 된 명령)을 스텝에 넣었는지. 허용 명령은 " + IMPL_BASH_ALLOWED_TEXT + "로 시작하는 것뿐이고, 환경변수 앞붙임(`FOO=1 npm …`)·`env`·`bash -c`는 거부된다(→ package.json scripts로). 구현 AI는 웹(WebFetch·WebSearch·외부 사이트)을 못 쓴다 — 공식 페이지·외부 자료를 확인해야 하는 스텝은 high로 지적한다(2.93.3, ai-teaching #296이 이것으로 9시간 멈춤).",
   "- `paths`·`needs`(병렬 실행용): 스텝 2개 이상인데 빠진 스텝이 있으면 low로 적는다(동시 실행이 안 걸림). 있으면: 같은 파일(공용 타입·설정·package.json·문서 목차 등)을 함께 바꾸는 스텝이 `needs`로 이어져 있는지, `paths`가 실제로 바뀔 파일을 다 덮는지 본다. 동시에 진행된 두 스텝이 같은 파일을 바꾸면 뒤 스텝을 다시 하게 된다.",
+  PLAN_DOCS_LAST,
   "- 모델(`model`)·`auto_merge`·`max_retries` 선택이 위험도에 맞는지.",
   PLAN_CASE_TABLE,
   MOCKUP_PLAN_RULE,
@@ -1824,12 +1842,25 @@ const RULES = (step) => [
   "  `.orch/BLOCKED.md`에 이유와 사람이 판단할 내용을 적는다. 추측으로 진행하지 않는다.",
 ];
 
+/** 2.225.0: 뒤 스텝이 고치기로 한 문서(이 스텝의 경로에 없는 것) — 구현 AI가 미리 고쳐 겹치지 않게, 검수가 빠졌다고 지적하지 않게 알린다. */
+export const LATER_DOCS_MAX = 20;
+export function laterDocs(plan, step) {
+  const out = new Map();
+  for (const s of plan?.steps ?? []) if (s.id > step.id) for (const p of s.paths ?? []) if (isDocPath(p) && !out.has(p) && !pathsOverlap([p], step.paths ?? [])) out.set(p, s.id);
+  return [...out].map(([path, id]) => ({ path, id }));
+}
+function laterDocsBlock(plan, step) {
+  const d = laterDocs(plan, step);
+  return d.length ? `## 뒤 스텝이 고칠 문서\n${d.slice(0, LATER_DOCS_MAX).map((x) => `- \`${oneLine(x.path, 200)}\` (Step ${x.id})`).join("\n")}${d.length > LATER_DOCS_MAX ? `\n- 그 밖에 ${d.length - LATER_DOCS_MAX}개` : ""}\n위 지시가 시키지 않으면 이 스텝에서는 고치지 않는다(뒤 스텝이 모아 고침). 이 스텝에 그 문서가 없는 것은 빠진 것이 아니다.` : "";
+}
+
 const stepBlock = (plan, step) => [
   `## 전체 목표\n${plan.goal}`,
   plan.context ? `## 맥락\n${plan.context}` : "",
   `## Step ${step.id}/${plan.steps.length}: ${step.title}\n${step.task}`,
   `## 완료 기준 (done_when)\n${step.done_when.map((x, i) => `${i + 1}. ${x}`).join("\n")}`,
   step.stop_if.length ? `## 중단 조건 (stop_if)\n${step.stop_if.map((x) => `- ${x}`).join("\n")}` : "",
+  laterDocsBlock(plan, step),
 ];
 
 /**
