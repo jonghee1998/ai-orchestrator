@@ -5465,15 +5465,15 @@ test("2.223.0 [경로][실패][잘림] 화면 파일을 화면 밖으로 옮긴 
 
 // #954 검수: 못 읽은 순간이 사용자가 이미 한 사진 확인을 지우면 안 된다.
 test("2.233.0 [없음] 최종 PR을 연 뒤 main에서 화면 설정 파일이 없어져도(404) 기다리기만 하지 않고 사진 확인을 물음", async () => {
-  closeOthers(); const keep = db.compareFiles;
-  db.screensRun = true; db.impactMap = { uiPaths: ["src/**"] }; db.finalSha = null; db.compareCommits = null; db.compareFiles = [{ filename: "src/a.mjs", status: "modified", sha: "blob1" }];
+  closeOthers();
+  db.screensRun = true; db.impactMap = { uiPaths: ["src/**"] }; db.finalSha = null; db.compareCommits = null;
   try {
     const issue = db.newIssue(plan(1)), n = issue.number, s = "e9".repeat(20);
     await fire("issues", { action: "labeled", label: { name: "orch:go" }, sender: { login: "o" }, issue });
     db.refs[C.stepBranch(n, 1)] = s; await publish(n, "implement", 1); ciPass(s); await codexSays(state(n).pr, s, "completed", false);
-    const final = db.issues[state(n).finalPr]; db.impactMap = null; ciPass(final.head.sha); await ciDone(final.number);
+    const final = db.issues[state(n).finalPr]; assert.equal(state(n).screenGate, true); db.impactMap = null; ciPass(final.head.sha); await ciDone(final.number);
     assert.ok(!final.merged_at); assert.match(state(n).screenAskFp ?? "", /^head-/); assert.equal(db.comments[n].filter((c) => /화면 시안 확인 필요/.test(c.body)).length, 1);
-  } finally { db.screensRun = false; db.impactMap = null; db.compareFiles = keep; closeOthers(); }
+  } finally { db.screensRun = false; db.impactMap = null; closeOthers(); }
 });
 
 test("2.223.0 [순서·실패] 사진을 확인한 뒤 main만 합친 커밋에서 파일 목록·화면 설정을 한 번 못 읽어도, 읽히면 앞 확인으로 합침", async () => {
