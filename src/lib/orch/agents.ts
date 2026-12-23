@@ -72,9 +72,11 @@ export function activeAgents(runs: OrchRun[], switchesByRepo: Record<string, Swi
   const byId = (id: AgentId) => rows.find((r) => r.agent === id)!;
 
   for (const r of runs) {
+    const base = { repo: r.repo, number: r.number, url: r.url, goal: r.goal, step: r.step, total: r.total };
+    // 사진 확인 대기는 사용자 차례다. held가 PASS 뒤 최종 단계 저장에서 안 지워져 남아 있어도 먼저 본다.
+    if (r.status === "finalizing" && r.screenWait) { byId("user").items.push({ ...base, activity: "사진 확인 대기" }); continue; }
     if (r.held) continue;
     const sw = switchesByRepo[r.repo] ?? DEFAULT_SWITCHES;
-    const base = { repo: r.repo, number: r.number, url: r.url, goal: r.goal, step: r.step, total: r.total };
     if (r.status === "implementing" || r.status === "fixing" || r.status === "reviewing") {
       // 동시에 도는 run은 레인마다 한 항목(대기 중인 레인 제외), 아니면 run 값 한 항목.
       const units: { step: number | null; status: "implementing" | "reviewing" | "fixing"; retries: number }[] = r.lanes?.length

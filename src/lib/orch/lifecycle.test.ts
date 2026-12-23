@@ -46,6 +46,15 @@ test("runPosition: status mapping", () => {
   assert.equal(runPosition(run({ status: "cancelled" })), null);
 });
 
+test("runPosition: 사진 확인 대기는 4.7, screenWait가 없으면 4.3", () => {
+  for (const screenWait of ["ask", "labeled"] as const) {
+    assert.deepEqual(runPosition(run({ status: "finalizing", screenWait })), { stage: 4, sub: "4.7", label: "사진 확인 대기" });
+  }
+  for (const screenWait of [null, undefined]) {
+    assert.deepEqual(runPosition(run({ status: "finalizing", screenWait })), { stage: 4, sub: "4.3", label: "통합 검사 중" });
+  }
+});
+
 test("runPosition: blocked is guessed from steps", () => {
   assert.deepEqual(runPosition(run({ status: "blocked", steps: steps("passed", "passed", "passed"), step: 3 })), { stage: 4, sub: "4.4", label: "멈춤(통합)" });
   assert.deepEqual(runPosition(run({ status: "blocked", steps: steps("passed", "current", "pending") })), { stage: 3, sub: "3.12", label: "멈춤(Step 2) · Step 2/3" });
