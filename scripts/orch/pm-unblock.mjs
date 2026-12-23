@@ -18,7 +18,7 @@ import { outputWriter } from "./gh-output.mjs";
 export const RESUME_MARK = "<!-- orch:pm-resume -->";
 export const HUMAN_MARK = "<!-- orch:pm -->";
 export const MAX_AUTO_RESUMES = 3;
-
+/** PM 자동 재개 댓글 수(엔진 2.105.0: 고치기 2번째 새 반례를 PM 재설계로 앞당길 때 엔진도 같은 셈을 쓴다). 믿을 수 있는 댓글만 넘긴다. */
 export const countAutoResumes = (comments) => (comments ?? []).filter((c) => (c.body ?? "").startsWith(RESUME_MARK) && /PM 자동 재개/.test(c.body ?? "")).length;
 /** 2.193.0: 허브 저장소(건강검진 health.yml이 사는 곳). 엔진 워크플로가 엔진을 받아 오는 주소와 같아야 한다(pm-unblock.test가 확인). */
 export const HUB_REPO = "jonghee1998/ai-orchestrator";
@@ -44,6 +44,7 @@ export function humanReason(comments, blockedAt, owner) {
   return n >= MAX_AUTO_RESUMES ? `PM 자동 재개 ${n}번을 다 씀` : null;
 }
 
+/** Should Codex try to unblock this run now? */
 export function decideUnblock({ issue, comments, owner, auto, codex, opus = false, gate = null }) {
   comments = C.trustedOnly(comments, owner);   // 2.30.0: 남이 단 '처리함'·'재개' 표시로 멈추게 할 수 없게
   if (!auto) return { skip: true, reason: "자동 모드 꺼짐" };

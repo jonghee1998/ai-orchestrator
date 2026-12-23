@@ -4,7 +4,8 @@ import test from "node:test";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { isoTime, deniedTexts, judgeRepo, overall, countRuns, failGroups, fixedFailIds, decideNotify, reportBody, notifyBody, checkRepo, publish, readState, nextState, redKeys, newKeys, unknownRepos, isQuiet, kstDay, callerDrift, unusedEnvAt, parseClones, HEALTH_LABEL } from "./health.mjs";
+import { isoTime, deniedTexts, judgeRepo, overall, countRuns, failGroups, fixedFailIds, decideNotify, reportBody, notifyBody, checkRepo, publish, readState, nextState, redKeys, newKeys, unknownRepos, isQuiet, kstDay, callerDrift, unusedEnvAt, parseClones, HEALTH_LABEL, HUMAN_KIND_WHY } from "./health.mjs";
+import { HUMAN_BLOCK_KINDS } from "./orch/core.mjs";
 
 const NOW = Date.parse("2026-12-12T00:30:00Z");   // 09:30 KST
 
@@ -1714,4 +1715,34 @@ test("2.193.0 [되풀이]·[실패] 열쇠는 중단마다(같은 계획이 재�
   // 읽기에 성공한 저장소에서 사라진 열쇠는 지움(그대로 동작)
   const sD = nextState(sB, "red", null, day, ["alert:o/q:ua"], []);
   assert.deepEqual(sD.toldKeys, ["alert:o/q:ua"]);
+});
+
+test("2.193.0 [경로] 사람 몫 중단 종류마다 맞는 이유(final·branch·plan), 이미 orch:go로 재개해 차례를 기다리는 계획(orch:wait)은 3시간 전 바로 알림에서 뺌(#902 검수)", async () => {
+  // 재발 방지: 계획 JSON이 깨져 멈춘 계획(blockKind 'plan')을 '지워진 통합 브랜치'로 적어 주인이 엉뚱한 곳을 찾게 했고,
+  // 재개해 차례를 기다리는 계획(deferStart가 멈춤 표시를 남기고 orch:wait만 붙임)에도 30분 뒤 'orch:go 붙이라'고 멘션했다.
+  assert.deepEqual(Object.keys(HUMAN_KIND_WHY).sort(), [...HUMAN_BLOCK_KINDS].sort(), "사람 몫 중단 종류가 늘면 이유도 같이");
+  const at = (h) => new Date(NOW - h * 3600_000).toISOString();
+  const st = (blockedAt, extra = {}) => `<!-- orch-state:v1 ${JSON.stringify({ v: 1, status: "blocked", blockedAt, updatedAt: blockedAt, ...extra })} -->`;
+  const issue = (number, blockedAt, extra, labels = ["orch:blocked"]) => ({ number, title: `[plan] ${number}`, html_url: `u${number}`, labels: labels.map((name) => ({ name })), body: st(blockedAt, extra), updated_at: at(0.1) });
+  const human = (blockedAt) => ({ user: { login: "o" }, body: `<!-- orch:pm -->\n<!-- pm-unblock:${blockedAt} -->\n### 🤖 PM 점검 — 사람 판단 필요` });
+  const w1 = at(40 / 60), w2 = at(10 / 60), w3 = at(4);
+  const gh = fakeGh({
+    "/repos/o/t/issues/11/comments": [], "/repos/o/t/issues/12/comments": [], "/repos/o/t/issues/13/comments": [],
+    "/repos/o/t/issues/21/comments": [human(w1)], "/repos/o/t/issues/22/comments": [],
+    "/repos/o/t/issues": [
+      issue(11, at(0.2), { blockKind: "final" }), issue(12, at(0.2), { blockKind: "branch" }), issue(13, at(0.2), { blockKind: "plan" }),
+      issue(21, w1, {}, ["orch:blocked", "orch:wait"]),                        // PM 결론이 있어도 이미 재개해 기다리는 중 → 아직 안 알림
+      issue(22, w2, { blockKind: "final" }, ["orch:blocked", "orch:wait"]),    // 처음부터 사람 몫 종류라도 재개해 기다리면 안 알림
+      issue(23, w3, {}, ["orch:blocked", "orch:wait"]),                        // 3시간 넘은 기다림은 예전 규칙 그대로 알림
+    ],
+  });
+  const r = await checkRepo(gh, "o/t", NOW);
+  const waits = r.items.filter((i) => /사람 판단을 기다리는 계획/.test(i.text));
+  const why = (n) => waits.find((i) => new RegExp(`#${n}\\b`).test(i.text))?.text ?? "";
+  assert.deepEqual(waits.map((i) => /#(\d+)/.exec(i.text)[1]).sort(), ["11", "12", "13", "23"]);
+  assert.match(why(11), /최종 PR 문제\(사람 판단\)/);
+  assert.match(why(12), /지워진 통합 브랜치\(사람 판단\)/);
+  assert.match(why(13), /계획 형식 문제\(사람 판단\)/);
+  assert.ok(!/통합 브랜치/.test(why(13)), "계획 형식 문제를 브랜치 문제로 적지 않음");
+  assert.ok(!gh.calls.some(([, p]) => /\/issues\/2[12]\/comments/.test(p)), "재개해 기다리는 계획은 댓글도 읽지 않음");
 });
