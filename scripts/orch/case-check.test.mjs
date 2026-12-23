@@ -828,6 +828,12 @@ test("2.203.0 [경로·순서·없음] 빠진 문서: 남은 스텝이 맡지 �
     w("lab/a.txt", "3\n"); assert.match(run(d, sha), /retry<<\S+\nfalse/, "앞 스텝이 이미 고침");
     g("checkout", "-q", "-B", "x", "origin/main"); w("lab/a.txt", "4\n"); sha = save("앞 스텝: 코드만"); w("src/b.txt", "1\n");
     assert.match(run(d, sha), /retry<<\S+\nfalse/, "이번에 바꾼 파일 때문이 아니면 말하지 않음");
+    // [면제] 마지막 검사가 받아 주는 이유 줄은 여기서도 받음: 이번 것은 SUMMARY, 앞 스텝 것은 커밋 글. 면제 없는 커밋도 바꿨으면 면제 아님
+    g("checkout", "-q", "-B", "y", "origin/main"); w("lab/a.txt", "6\n"); w(".orch/SUMMARY.md", "요약\n\nDocs-Impact: none - 주석 한 줄\n");
+    assert.match(run(d, g("rev-parse", "HEAD")), /retry<<\S+\nfalse/, "SUMMARY에 이유를 적음");
+    fs.rmSync(path.join(d, ".orch/SUMMARY.md")); sha = save("앞 스텝\n\nDocs-Impact: none - 주석 한 줄"); w("lab/b.txt", "1\n");
+    assert.match(run(d, sha), /retry<<\S+\ntrue/); assert.doesNotMatch(run(d, sha), /lab\/a\.txt/, "앞 스텝이 면제한 파일은 빼고 말함");
+    fs.rmSync(path.join(d, "lab/b.txt")); w("lab/a.txt", "7\n"); assert.match(run(d, sha), /lab\/a\.txt 변경/, "면제 없이 또 바꿈");
     g("update-ref", "-d", "refs/remotes/origin/main"); w("lab/a.txt", "5\n");
     assert.match(run(d, sha), /retry<<\S+\nfalse/, "기준 갈래를 못 읽으면 막지 않음");
   } finally { fs.rmSync(d, { recursive: true, force: true }); }

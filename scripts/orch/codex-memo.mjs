@@ -7,12 +7,20 @@ import { pathToFileURL } from "node:url";
 import * as C from "./core.mjs";
 import { client } from "./github.mjs";
 
-/** 다 쓴 창이 없을 때 적는 설명 — 시각이 없어 codexLimitMemo가 무시한다(바로 Codex로 돌아옴). */
-export const CODEX_FREE_DESC = "Codex 사용량 한도 없음 (엔진 자동 관리, 3시간마다 확인)";
+/** 검수가 쓰는 한도만: 5시간·주간 창과 이름이 codex인 묶음. 다른 모델만의 한도가 차도 검수는 돌 수 있다. */
+const mainLimits = (q) => ({ ...q, byLimit: (Array.isArray(q?.byLimit) ? q.byLimit : []).filter((b) => b?.id === "codex") });
 
-/** 잰 값이 믿을 만한가: 읽기에 성공했고, 사용률이 숫자인 창이 하나는 있고, 다 쓴 창의 풀리는 시각을 안다. */
-export const quotaKnown = (q) => q?.ok === true && !C.fullWithoutReset(q)
-  && [q.fiveHour, q.weekly, ...(q.byLimit ?? []).flatMap((b) => [b?.primary, b?.secondary])].some((w) => Number.isFinite(w?.pct));
+/**
+ * 잰 값 → { until }(지금 쓸 수 있으면 null), 믿을 수 없으면 null.
+ * 믿으려면: 읽기에 성공했고, 사용률이 숫자인 창이 하나는 있고, 못 쓰는 상태면 풀리는 시각을 안다(allowed:false인데 시각이 없거나 지났으면 모름).
+ */
+export function quotaUntil(quota, nowMs = Date.now()) {
+  if (quota?.ok !== true) return null;
+  const q = mainLimits(quota);
+  if (C.fullWithoutReset(q) || ![q.fiveHour, q.weekly].some((w) => Number.isFinite(w?.pct))) return null;
+  const until = C.exhaustedUntil(q, nowMs);
+  return !until && C.quotaExhausted(q, nowMs) ? null : { until };
+}
 
 /**
  * 저장소 한 곳의 메모를 어떻게 고치나 → 새 설명, 고칠 것이 없으면 null.
@@ -21,14 +29,15 @@ export const quotaKnown = (q) => q?.ok === true && !C.fullWithoutReset(q)
 export function memoFix(label, until, nowMs = Date.now()) {
   const now = C.codexLimitMemo(label, nowMs);
   if (now && C.codexMemoWhy(label) === "login") return null;
-  if (!until) return now ? CODEX_FREE_DESC : null;
+  if (!until) return now ? C.CODEX_FREE_DESC : null;
   return now && Math.abs(Date.parse(now) - Date.parse(until)) < 60_000 ? null : C.codexLimitDesc(until);
 }
 
 /** 저장소마다 메모를 맞춘다. 한 곳이 실패해도 나머지는 계속(그 저장소는 예전처럼 스스로 부딪혀 알게 됨). */
 export async function syncMemos({ gh, repos, quota, nowMs = Date.now(), log = console.log }) {
-  if (!quotaKnown(quota)) { log("[codex-memo] 잰 값이 없거나 이상해 메모를 그대로 둠"); return []; }
-  const until = C.exhaustedUntil(quota, nowMs), done = [];
+  const read = quotaUntil(quota, nowMs), done = [];
+  if (!read) { log("[codex-memo] 잰 값이 없거나 풀리는 시각을 몰라 메모를 그대로 둠"); return done; }
+  const { until } = read;
   for (const repo of repos) {
     const path = `/repos/${repo}/labels/${encodeURIComponent(C.CODEX_LIMIT_LABEL)}`;
     try {

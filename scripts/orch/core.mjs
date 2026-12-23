@@ -612,6 +612,19 @@ export const codexLimitMemo = (label, nowMs = Date.now()) => validLimitUntil(/\d
 export const codexLimitDesc = (until, why = "limit") => why === "login"
   ? `Codex 로그인 없음 ${until}까지 다시 시도 안 함 (엔진 자동 관리, 지나면 무시)`
   : `Codex 사용량 한도 ${until}까지 (엔진 자동 관리, 지나면 무시)`;
+/** 2.203.0: 다 쓴 창이 없을 때 codex-memo.mjs가 적는 설명 — 시각이 없어 codexLimitMemo가 무시한다(바로 Codex로 돌아옴). */
+export const CODEX_FREE_DESC = "Codex 사용량 한도 없음 (엔진 자동 관리, 3시간마다 확인)";
+export const codexMemoFree = (label) => String(label?.description ?? "") === CODEX_FREE_DESC;
+/**
+ * 2.203.0: 도는 계획이 스스로 적어 둔 한도 시각보다 저장소 메모를 믿는다. 계획이 한도에 걸릴 때 메모도 늦은 시각으로 고쳐지므로(rememberCodexLimit),
+ * 메모가 비었거나 더 이르면 그 뒤에 실제로 잰 값이다. 메모가 없거나 어느 한쪽이 '로그인 없음'이면 그대로.
+ * @param {{until?: string|null, why?: string|null, free?: boolean}} memo
+ */
+export function limitByMemo(st, memo, nowMs = Date.now()) {
+  if (!codexLimited(st, nowMs) || st.codexLimitWhy === "login") return st;
+  if (memo?.free) return { ...st, codexLimitedUntil: null };
+  return memo?.until && memo.why !== "login" ? { ...st, codexLimitedUntil: memo.until } : st;
+}
 /** 2.93.2: 메모가 '로그인 없음'으로 남긴 것인지(안내 문구만 다름 — 건너뛰는 동작은 한도와 같다). */
 export const codexMemoWhy = (label) => (/^Codex 로그인/.test(String(label?.description ?? "")) ? "login" : "limit");
 /**

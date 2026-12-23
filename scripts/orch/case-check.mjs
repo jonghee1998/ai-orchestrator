@@ -643,7 +643,13 @@ export function docMisses(startSha, mine = [], dir = process.env.RUNNER_TEMP ?? 
     const base = git("merge-base", "origin/main", startSha);
     if (!base) return [];
     const changed = [...new Set([...git("diff", "--name-only", "--no-renames", base, startSha).split("\n").filter(Boolean), ...mine])];
-    return docsLeft({ changed, mine, rules, later }).map((v) => `${DOC_MISS}: ${v.hit.slice(0, 5).join(", ")} 변경 → ${v.must.join(" / ")} ${v.arch ? "" : "중 하나"}도 같이 고쳐야 함(${v.why})`);
+    // 앞 스텝 커밋의 면제 줄과, 이번에 바꾼 것은 곧 커밋 글이 될 SUMMARY의 면제 줄
+    const commits = git("rev-list", "--no-merges", `${base}..${startSha}`).split("\n").filter(Boolean)
+      .map((h) => ({ msg: git("log", "-1", "--format=%B", h), files: git("show", "--name-only", "--format=", h).split("\n").filter(Boolean) }));
+    let summary = "";
+    try { summary = fs.readFileSync(".orch/SUMMARY.md", "utf8"); } catch { /* 아직 없음 */ }
+    commits.push({ msg: summary, files: mine });
+    return docsLeft({ changed, mine, rules, later, commits }).map((v) => `${DOC_MISS}: ${v.hit.slice(0, 5).join(", ")} 변경 → ${v.must.join(" / ")} ${v.arch ? "" : "중 하나"}도 같이 고쳐야 함(${v.why})`);
   } catch { return []; }
 }
 /** 빠진 문서만 고치면 될 때의 이어 갈 지시. */

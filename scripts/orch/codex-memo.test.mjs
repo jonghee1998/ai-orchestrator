@@ -2,7 +2,8 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import * as C from "./core.mjs";
-import { CODEX_FREE_DESC, memoFix, quotaKnown, syncMemos } from "./codex-memo.mjs";
+import { memoFix, quotaUntil, syncMemos } from "./codex-memo.mjs";
+const { CODEX_FREE_DESC } = C;
 
 const NOW = Date.parse("2026-12-20T00:00:00Z"), OLD = "2026-12-25T01:11:57.000Z", NEW = "2026-12-26T22:17:40.000Z";
 const win = (pct, resetsAt = NEW) => ({ pct, windowMins: 10080, resetsAt });
@@ -30,13 +31,16 @@ test("2.203.0 [경계·없음] memoFix: 라벨이 없거나 지난 메모면 한
   assert.equal(memoFix(label(C.codexLimitDesc(OLD, "login")), NEW, NOW), null);
 });
 
-test("2.203.0 [빈 값·잘림·경계] quotaKnown: 못 쟀거나, 사용률이 하나도 없거나, 다 쓴 창의 풀리는 시각을 모르면 메모를 안 건드림", async () => {
-  assert.equal(quotaKnown(quota()), true);
+test("2.203.0 [빈 값·잘림·경계] quotaUntil: 못 쟀거나, 사용률이 하나도 없거나, 다 쓴 창의 풀리는 시각을 모르면 메모를 안 건드림", async () => {
+  assert.deepEqual(quotaUntil(quota(), NOW), { until: null });
+  assert.deepEqual(quotaUntil(quota({ allowed: false, weekly: win(100) }), NOW), { until: NEW });
+  assert.deepEqual(quotaUntil(quota({ byLimit: [{ id: "other", primary: null, secondary: win(100) }] }), NOW), { until: null }, "다른 모델만의 한도는 검수를 막지 않음");
+  assert.deepEqual(quotaUntil(quota({ byLimit: [{ id: "codex", primary: null, secondary: win(100) }] }), NOW), { until: NEW });
   // [경계] 아주 큰 값·아주 작은 값: 넘치면 다 쓴 것, 작으면 안 쓴 것
-  assert.equal(quotaKnown(quota({ weekly: win(1e308) })), true); assert.equal(C.exhaustedUntil(quota({ weekly: win(1e308) }), NOW), NEW);
-  assert.equal(C.exhaustedUntil(quota({ weekly: win(1e-300) }), NOW), null);
-  for (const q of [null, undefined, {}, { ok: false, error: "login" }, quota({ ok: undefined }), quota({ fiveHour: null, weekly: null }), quota({ weekly: win(100, null) }), quota({ fiveHour: { pct: "x" }, weekly: { pct: NaN } })]) {
-    assert.equal(quotaKnown(q), false, JSON.stringify(q));
+  assert.deepEqual(quotaUntil(quota({ weekly: win(1e308) }), NOW), { until: NEW }); assert.deepEqual(quotaUntil(quota({ weekly: win(1e-300) }), NOW), { until: null });
+  for (const q of [null, undefined, {}, { ok: false, error: "login" }, quota({ ok: undefined }), quota({ fiveHour: null, weekly: null }), quota({ weekly: win(100, null) }), quota({ fiveHour: { pct: "x" }, weekly: { pct: NaN } }),
+    quota({ allowed: false, fiveHour: win(3, null), weekly: win(90, null) }), quota({ allowed: false, fiveHour: null, weekly: win(100, "2026-12-19T23:59:00.000Z") })]) {
+    assert.equal(quotaUntil(q, NOW), null, JSON.stringify(q));
     assert.deepEqual(await syncMemos({ gh: { get: () => assert.fail("읽지 않아야 함") }, repos: ["o/a"], quota: q, nowMs: NOW, log: () => {} }), []);
   }
 });
@@ -57,6 +61,28 @@ test("2.203.0 [실패·되풀이] syncMemos: 저장소마다 고치거나 새로
   assert.deepEqual(await go(full), []);
   assert.deepEqual(await go(quota()), ["o/q", "o/new", "o/ok"], "풀리면 모두 비움");
   assert.deepEqual(await go(quota()), []);
+});
+
+// 이미 도는 계획은 자기 상태에 옛 시각을 적어 두어, 메모를 비워도 그 계획은 계속 Claude로 갔다(올리기 전 검수 지적).
+test("2.203.0 [순서·없음] limitByMemo: 도는 계획의 한도 시각보다 나중에 잰 메모를 믿고, 메모가 없거나 로그인 문제면 그대로", () => {
+  const st = { codexLimitedUntil: OLD, step: 2 }, sw = { codex: true }, free = { until: null, why: null, free: true };
+  assert.equal(C.codexUsable({ sw, st, nowMs: NOW }).ok, false);
+  assert.equal(C.codexUsable({ sw, st: C.limitByMemo(st, free, NOW), nowMs: NOW }).ok, true, "풀렸으면 바로 Codex로");
+  assert.equal(C.limitByMemo(st, { until: NEW, why: "limit" }, NOW).codexLimitedUntil, NEW);
+  assert.equal(C.limitByMemo({ codexLimitedUntil: NEW }, { until: OLD, why: "limit" }, NOW).codexLimitedUntil, OLD);
+  for (const m of [null, undefined, {}, { until: null, why: null, free: false }, { until: NEW, why: "login" }]) assert.equal(C.limitByMemo(st, m, NOW), st);
+  const login = { codexLimitedUntil: OLD, codexLimitWhy: "login" }; assert.equal(C.limitByMemo(login, free, NOW), login);
+  for (const s of [null, undefined, {}, { codexLimitedUntil: "2026-12-01T00:00:00Z" }]) assert.equal(C.limitByMemo(s, free, NOW), s);
+  assert.equal(C.codexMemoFree(label(CODEX_FREE_DESC)), true); for (const l of [null, label(null), label(C.codexLimitDesc(OLD))]) assert.equal(C.codexMemoFree(l), false);
+  const src = fs.readFileSync(new URL("./main.mjs", import.meta.url), "utf8");
+  assert.equal(src.match(/C\.limitByMemo\(/g).length, 4); assert.equal(/codexUsable\(\{(?:[^}]*,)? ?st,/.test(src), false, "run 상태를 그대로 넘기는 곳이 없음");
+});
+
+// 예약이 정각을 넘겨 시작되면 '3으로 나눠지는 시각'이 아니라며 한도를 안 읽었다(11-28~12-23 예약 60번 중 18번만 읽음).
+test("2.203.0 [순서] usage.yml: 예약이 늦게 시작돼도 한도를 읽음 — 시각으로 건너뛰는 조건이 없음", () => {
+  const y = fs.readFileSync(new URL("../../.github/workflows/usage.yml", import.meta.url), "utf8");
+  assert.match(y, /cron: "17 \*\/3 \* \* \*"/, "차례는 예약 시각이 이미 3시간마다로 정함");
+  assert.doesNotMatch(y, /date -u \+%H|% 3/);
 });
 
 test("2.203.0 [경로] usage.yml: 한도를 읽은 실행만, 등록부를 받은 뒤 메모를 맞춤", () => {
