@@ -52,7 +52,8 @@ const ro = () => client(env.READ_TOKEN || env.BOT_PAT, REPO);
 const SELF_CHECKS = ["advance", "work", "publish"];
 
 // 2.16.0: 엔진 고정 — 재사용 워크플로가 받은 허브 엔진 SHA(ORCH_ENGINE_SHA)를 run 시작·재개 때 저장하고, 구현·검수·충돌 정리
-// 요청에 같은 SHA를 넘겨 한 계획이 같은 엔진으로 끝까지 돈다. 상태 기계(orchestrator)는 여러 run을 함께 보므로 늘 안정 엔진으로 돈다.
+// 요청에 같은 SHA를 넘겨 한 스텝이 같은 엔진으로 끝까지 돈다. 2.242.0: 다음 스텝을 시작할 때는 그때의 안정 엔진으로 다시 고정한다 — 전에는
+// 계획이 끝날 때까지 시작 때 엔진이라, 12-24 퀀트 #748은 02:51에 시작해 06:20 검수까지 04:16에 넣은 검수 줄이기를 못 받았다. 상태 기계(orchestrator)는 여러 run을 함께 보므로 늘 안정 엔진으로 돈다.
 const engineSha = () => (/^[0-9a-f]{40}$/.test(env.ORCH_ENGINE_SHA ?? "") ? env.ORCH_ENGINE_SHA : null);
 const pinNow = () => (engineSha() ? { engineSha: engineSha() } : {});
 const pinInputs = (run) => (/^[0-9a-f]{40}$/.test(run.state?.engineSha ?? "") ? { engine: run.state.engineSha } : {});
@@ -299,7 +300,7 @@ async function schedule(run0) {
     const lanes = { ...st.lanes };
     for (const k of ready) lanes[k] = newLane();
     const all = [...running, ...ready].sort((a, b) => a - b);
-    await save(run, { lanes }, `▶️ Step ${ready.join("·")} 구현 시작${all.length > 1 ? ` (동시 진행: Step ${all.join("·")})` : ""}`);
+    await save(run, { lanes, ...(running.length ? {} : pinNow()) }, `▶️ Step ${ready.join("·")} 구현 시작${all.length > 1 ? ` (동시 진행: Step ${all.join("·")})` : ""}`);
     for (const k of ready) await dispatchWork(laneView(run, k), "implement");
     return;
   }
@@ -1551,7 +1552,7 @@ async function onPass(run, pr, reviewer = "codex", { appLimit = false } = {}) {
   }
 
   if (step.id < total) {
-    await save(run, { status: "implementing", step: step.id + 1, attempt: 1, retries: 0, pr: null, passed, stepInfo, impl: null, requestedAt: now(), redispatchedAt: null, conflictRedo: 0 },
+    await save(run, { status: "implementing", step: step.id + 1, attempt: 1, retries: 0, pr: null, passed, stepInfo, impl: null, requestedAt: now(), redispatchedAt: null, conflictRedo: 0, ...pinNow() },
       `✅ Step ${step.id} ${provisional ? "임시 통과" : "통과"} (#${pr.number}, ${passNote}) → Step ${step.id + 1} 구현 시작`);
     await dispatchWork(run, "implement");
     return;
