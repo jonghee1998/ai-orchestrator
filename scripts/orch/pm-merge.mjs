@@ -98,7 +98,7 @@ export function decidePmMerge({ pr, owner, labels, files, checks, comments, carr
   if (cx.result === "pass") {
     // 2.93.0: 앞 커밋에서 Claude가 FAIL했으면 Codex PASS만으로 합치지 않는다 — Claude가 자기 지적이 고쳐졌는지 이 커밋에서 다시 본다.
     // carried(2.199.0): 닫고 새로 연 PR이면 앞 PR의 FAIL도 같은 뜻이다 — 새로 열어서 이 확인을 건너뛰지 못하게.
-    if (!priorClaudeFail([...comments, ...carried], pr.head.sha)) return { action: "merge", reason: "CI 통과 + Codex 지적 없음" };
+    if (!priorClaudeFail(comments, pr.head.sha) && !carriedFail(carried)) return { action: "merge", reason: "CI 통과 + Codex 지적 없음" };
     const cl = C.claudeReviewVerdict(comments, pr.head.sha, { reviewer: "claude" });
     if (cl.result === "pass") return { action: "merge", reason: "CI 통과 + Codex 지적 없음 + 앞 커밋 Claude 지적을 이 커밋에서 다시 확인: PASS" };
     if (cl.result === "fail") return { action: "wait", reason: "Claude 지적 미해결(이 커밋에서도 FAIL) — 수정 필요" };
@@ -165,6 +165,14 @@ export function priorClaudeFail(comments, headSha) {
   }
   return best?.verdict === "FAIL";
 }
+/**
+ * 2.199.0: 이어받은 앞 PR들에 Claude FAIL이 하나라도 있었나. 뒤에 나온 PASS·다른 앞 PR의 PASS·같은 커밋인지는 따지지 않는다 —
+ * 그 PASS가 이 지적을 보고 낸 것인지 알 수 없고(#917 검수), 틀려도 이 커밋을 Claude가 한 번 더 볼 뿐이다.
+ */
+export const carriedFail = (carried) => (carried ?? []).some((c) => {
+  const r = C.isTrustedActionsBot(c.user) ? C.parseClaudeReview(c.body) : null;
+  return r?.reviewer === "claude" && r.verdict === "FAIL";
+});
 
 /** 이유를 모르는 ERROR를 다시 부르기까지 기다림(분): 바로 → 1시간 → 5시간(가장 긴 짧은 한도 창). 다 쓰면 PM(형식 오류가 되풀이되면 토큰만 씀). */
 export const REVIEW_ERROR_WAITS = [0, 60, 300];
@@ -207,18 +215,39 @@ export const pmReviewNext = (sha) => `- **수정 회차 순서**: ① 지난 지
 /** FAIL 댓글 끝에 붙는 안내. 규칙: PM_HANDOFF '검수에서 되돌아오면 같은 PR에서 고친다'. */
 export const PM_FAIL_NEXT = "**다음**: 이 PR의 갈래에 고친 커밋을 올리면 앞 지적과 고친 곳부터 다시 검수합니다. 닫고 새로 열면 고친 곳을 따로 알 수 없어 더 늦어집니다. 꼭 새로 열어야 하면 본문에 `#이번호 대신`을 적어 주세요.";
 
+const REPLACED_MS = TIMERS.replacedPrMin * 60_000;
 /** 글에 `#n 대신`·`#n로 다시 올림`처럼 이어받았다고 적었나. 그냥 언급한 번호·다른 저장소 번호(owner/repo#n)는 아니다. */
 const says = (text, n, word) => new RegExp(`(?<![\\w/])#${n}(?!\\d)\\s*${word}`).test(String(text ?? ""));
+// '#11 대신', '#11, #12 대신', '#11·#12번을 대신', '#11과 #12 대신', '#877~#884 대신'. 줄이 바뀌면 이어진 것으로 보지 않는다.
+// 번호 사이 글을 하나씩만 본다 — 한 정규식으로 묶으면 긴 나열에서 되짚기가 폭발한다('#1, ' 24개에 0.7초).
+const LISTED_RE = /^(?:번)?(?: ?PR)?(?:와|과|이랑|랑|하고)?[ ,·、/&+~∼〜–-]*(?:와|과|및|그리고)? ?(?:PR ?)?$/, INSTEAD_RE = /^(?:번)?(?: ?PR)?(?:을|를)? ?대신/, RANGE_RE = /[~∼〜–-]/;
+/** 본문에 `#n 대신`이라고 적은 번호들(이 PR보다 앞 번호만). 나열한 번호는 모두, `~`로 이은 것은 그 사이 번호까지(50개 안). */
+export function insteadOf(pr) {
+  const out = new Set();
+  for (const raw of String(pr.body ?? "").split(/[\r\n]+/)) {
+    const line = raw.replace(/\s+/g, " ");
+    const nums = [...line.matchAll(/#(\d{1,9})(?!\d)/g)].map((m) => ({ n: Number(m[1]), from: m.index, to: m.index + m[0].length, other: /[\w/]$/.test(line.slice(Math.max(0, m.index - 1), m.index)) }));
+    for (let i = nums.length - 1, listed = false; i >= 0; i--) {   // 뒤에서부터: '대신' 바로 앞 번호, 거기에 나열로 이어진 번호
+      const cur = nums[i], next = nums[i + 1], gap = line.slice(cur.to, Math.min(next?.from ?? Infinity, cur.to + 30));
+      listed = !cur.other && (INSTEAD_RE.test(gap) || (listed && next.from - cur.to < 30 && LISTED_RE.test(gap)));
+      if (!listed) continue;
+      out.add(cur.n);
+      if (next && out.has(next.n) && RANGE_RE.test(gap) && !INSTEAD_RE.test(gap) && next.n - cur.n <= 50) for (let k = cur.n + 1; k < next.n; k++) out.add(k);
+    }
+  }
+  return [...out].filter((n) => n < pr.number).sort((a, b) => a - b);
+}
 /**
- * 새로 연 PR이 이어받았을 수 있는, 하루 안에 합치지 않고 닫은 PM PR(orch:pm) 번호들. sure: 본문에 `#앞번호 대신`이 있거나 갈래 이름이 끝의
- * 한두 자리 번호만 다름. 확실한 것 먼저, 그다음 최근 번호부터 8개까지.
+ * 새로 연 PR이 이어받았을 수 있는, 합치지 않은 PM PR(orch:pm) 번호들. sure: 본문에 `#앞번호 대신`이 있거나 갈래 이름이 끝의 한두 자리 번호만 다름.
+ * 본문에 적은 것은 언제 닫았든, 나머지는 하루 안에 닫은 것만. 확실한 것 먼저, 그다음 최근 번호부터.
  */
 export function replacedCandidates(pr, closed, nowMs = Date.now()) {
   const stem = (r) => String(r ?? "").replace(/(?<!\d)[-_]?v?\d{1,2}[a-z]?$/i, "");
-  const mine = stem(pr.head?.ref);
-  return (closed ?? []).filter((p) => p && p.number < pr.number && !p.merged_at && nowMs - Date.parse(p.closed_at ?? "") < 24 * 3600_000 && (p.labels ?? []).some((l) => l.name === PM_LABEL))
-    .map((p) => ({ number: p.number, sure: says(pr.body, p.number, "(?:을|를|번)?\\s*대신") || (!!mine && mine === stem(p.head?.ref)) }))
-    .sort((a, b) => Number(b.sure) - Number(a.sure) || b.number - a.number).slice(0, 8);
+  const mine = stem(pr.head?.ref), named = insteadOf(pr);
+  return (closed ?? []).filter((p) => p && p.number < pr.number && !p.merged_at && (p.labels ?? []).some((l) => l.name === PM_LABEL)
+      && (named.includes(p.number) || nowMs - Date.parse(p.closed_at ?? "") < REPLACED_MS))
+    .map((p) => ({ number: p.number, sure: named.includes(p.number) || (!!mine && mine === stem(p.head?.ref)) }))
+    .sort((a, b) => Number(b.sure) - Number(a.sure) || b.number - a.number);
 }
 /** 닫은 PR에 주인·엔진이 '#새번호로 …'라고 적었나. */
 export const replacesByComment = (pr, comments, owner) => C.trustedOnly(comments, owner).some((c) => says(c.body, pr.number, "(?:으)?로\\s"));
@@ -262,23 +291,62 @@ export function pmReviewPrompt(pr, codexFindings = [], previous = []) {
 
 const setOutput = outputWriter("pm-merge");   // 2.152.0: GitHub 출력 쓰기는 gh-output.mjs 한 곳
 
-/** 합치기 직전에만 앞 PR들의 FAIL을 더해 다시 판정한다(합칠 차례가 아니면 더 읽지 않음). */
+/**
+ * 합치기 직전에만 앞 PR들의 FAIL을 더해 다시 판정한다(합칠 차례가 아니거나 Claude가 이 커밋을 이미 통과시켰으면 더 읽지 않음).
+ * 앞 PR 기록을 못 읽으면 '앞 FAIL 없음'으로 치지 않고 기다린다 — 합치기는 되돌리기 어려워 읽기 실패를 통과로 보지 않는다(#917 검수).
+ */
 export async function decideWithCarried(ro, args) {
   const d = decidePmMerge(args);
-  if (d.action !== "merge") return d;
-  const carried = await replacedComments(ro, args.pr, args.owner, args.nowMs);
-  return carried.length ? decidePmMerge({ ...args, carried }) : d;
+  if (d.action !== "merge" || C.claudeReviewVerdict(args.comments, args.pr.head.sha, { reviewer: "claude" }).result === "pass") return d;
+  try {
+    const carried = await replacedComments(ro, args.pr, args.owner, args.nowMs, { strict: true });
+    return carried.length ? decidePmMerge({ ...args, carried }) : d;
+  } catch (e) {
+    return { action: "wait", reason: `이어받은 앞 PR의 검수 기록을 못 읽음(${e.status ?? e.message}) — 다음 점검 때 다시 봄` };
+  }
 }
 
-/** 닫고 새로 연 PR이면 앞 PR들의 검수 기록(못 읽으면 없음으로 — 검수는 그대로 한다). */
-export async function replacedComments(ro, pr, owner, nowMs = Date.now()) {
+/** 지난 하루 동안 바뀐 닫힌 PR 전부. 한 쪽(100개)에 안 들어오면 하루 치를 다 덮을 때까지 다음 쪽을 읽는다(하루에 60개 넘게 닫히는 날이 있음). */
+async function closedToday(ro, nowMs) {
   const out = [];
-  const closed = await ro.get("/pulls?state=closed&sort=updated&direction=desc&per_page=50").catch(() => []);
-  for (const c of replacedCandidates(pr, closed, nowMs)) {
-    const cs = await ro.all(`/issues/${c.number}/comments`).catch(() => []);
-    if (c.sure || replacesByComment(pr, cs, owner)) out.push(...cs);
+  for (let page = 1; ; page++) {
+    const rows = await ro.get(`/pulls?state=closed&sort=updated&direction=desc&per_page=100&page=${page}`);
+    out.push(...rows);
+    if (rows.length < 100 || nowMs - Date.parse(rows.at(-1).updated_at ?? "") >= REPLACED_MS) return out;
+  }
+}
+
+/**
+ * 닫고 새로 연 PR이면 앞 PR들의 검수 기록. 앞 PR도 다른 PR을 이어받았으면 그 앞까지 따라간다.
+ * strict(합치기 판정): 읽기 실패를 던진다. 아니면(검수 준비) 못 읽은 것은 없음으로 — 검수는 그대로 한다.
+ */
+export async function replacedComments(ro, pr, owner, nowMs = Date.now(), { strict = false } = {}) {
+  const soft = (p, empty) => p.catch((e) => { if (strict) throw e; return empty; });
+  const closed = await soft(closedToday(ro, nowMs), []);
+  const read = new Map(), used = new Set(), out = [], line = [pr];
+  for (const cur of line) {
+    for (const n of insteadOf(cur)) {
+      if (closed.some((p) => p.number === n)) continue;
+      const p = await soft(ro.get(`/pulls/${n}`, { allow404: true }), null);   // 하루가 지났거나 아직 열려 있는 앞 PR
+      if (p) closed.push(p);
+    }
+    for (const c of replacedCandidates(cur, closed, nowMs)) {
+      if (used.has(c.number)) continue;
+      if (!read.has(c.number)) read.set(c.number, await soft(ro.all(`/issues/${c.number}/comments`), []));
+      const cs = read.get(c.number);
+      if (!c.sure && !replacesByComment(cur, cs, owner)) continue;
+      used.add(c.number);
+      out.push(...cs);
+      line.push(closed.find((p) => p.number === c.number));
+    }
   }
   return out;
+}
+
+/** 검수에 넘길 지난 지적: 이 PR의 앞 커밋 것 먼저, 그다음 이어받은 앞 PR 것(앞 PR 것은 지금과 같은 커밋이어도 넣음). */
+export function reviewPrevious(own, carried, sha) {
+  const mine = C.previousFailFindings(own, sha), has = new Set(mine.map((f) => `${f.path}|${f.body}`));
+  return [...mine, ...C.previousFailFindings(carried, "", 24).filter((f) => !has.has(`${f.path}|${f.body}`))];
 }
 
 async function reviewPrepare() {
@@ -292,7 +360,7 @@ async function reviewPrepare() {
     .filter((c) => C.isTrustedCodex(c.user) && !c.in_reply_to_id && (c.commit_id === env.SHA || c.original_commit_id === env.SHA))
     .map((c) => ({ path: c.path, line: c.line ?? c.original_line ?? null, body: c.body ?? "" }));
   const own = await ro.all(`/issues/${env.PR}/comments`).catch(() => []);
-  const previous = C.previousFailFindings([...own, ...await replacedComments(ro, pr, String(env.GITHUB_REPOSITORY ?? "").split("/")[0])], env.SHA);
+  const previous = reviewPrevious(own, await replacedComments(ro, pr, String(env.GITHUB_REPOSITORY ?? "").split("/")[0]), env.SHA);
   setOutput("prompt", pmReviewPrompt(pr, codex, previous));
 }
 
