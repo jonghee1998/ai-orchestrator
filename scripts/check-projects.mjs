@@ -20,7 +20,7 @@ import { lightCoversData, heavyRefs, heavyDeps, lightModeOf } from "./orch/tests
 
 const HUB_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const ENGINE_BODY = "engine-"; // 엔진 본문(재사용 워크플로) 파일 이름 앞부분 — 허브에만 있다(2.16.0)
-const AI_RE = /anthropics\/claude-code-action|@openai\/codex|\bcodex exec\b/;
+const AI_RE = /anthropics\/claude-code-(?:base-)?action|@openai\/codex|\bcodex exec\b/;
 
 const exists = (p) => fs.existsSync(p);
 /** S3: 모든 Next 프로젝트가 붙일 기본 보안 헤더(허브 next.config.mjs의 securityHeaders와 같음). */
@@ -32,24 +32,25 @@ const sha = (p) => crypto.createHash("sha256").update(fs.readFileSync(p)).digest
  * E5(2.209.0): 엔진 밖 워크플로가 Claude를 직접 부를 때 토큰 절약 설정과 사용량 기록이 있나. 엔진 단계는 engine-callers.test가 지키지만 프로젝트가 직접
  * 부르는 곳은 아무도 안 봐서 Quant의 brief·lab이 하루 $17~21을 쓰면서도 기록에 한 줄도 없었다.
  * YAML은 같은 뜻을 여러 모양으로 적을 수 있어 하나씩 받아 주지 않는다: NEW_PROJECT.md 1장에 적은 모양 하나와 글자 그대로 비교하고, 다르게 적은
- * Claude 단계는 '정해진 모양이 아님'으로 알린다. 허브는 아티팩트 '이름'만 읽으므로(speed.mjs parseTokenArtifact) 올리기 단계의 name까지 본다.
+ * Claude 액션 단계는 '정해진 모양이 아님'으로 알린다(명령으로 바로 부르는 Claude는 보지 않는다). 허브는 아티팩트 '이름'만 읽으므로(speed.mjs parseTokenArtifact) 올리기 단계의 name까지 본다.
  */
 export const AI_ENV = `        env:
           CLAUDE_CODE_PROMPT_CACHE_TTL: 5m
           CLAUDE_CODE_DISABLE_BUNDLED_SKILLS: '1'
         with:
 `;
-export const aiRecordSteps = (role, cond = "") => `      - name: AI 사용량 기록 (${role})
-        id: tokens
+/** id: 한 작업에 Claude 단계가 둘이면 둘째부터 tokens_<이름>(GitHub는 한 작업 안의 같은 id를 거절). */
+export const aiRecordSteps = (role, cond = "", id = "tokens") => `      - name: AI 사용량 기록 (${role})
+        id: ${id}
         if: always()${cond ? ` && ${cond}` : ""}
         continue-on-error: true
         run: node "$RUNNER_TEMP/orch/tokens.mjs" ${role} "$RUNNER_TEMP/claude-execution-output.json"
       - name: AI 사용량 올리기
-        if: always() && steps.tokens.outputs.artifact != ''
+        if: always() && steps.${id}.outputs.artifact != ''
         continue-on-error: true
         uses: actions/upload-artifact@v4
         with:
-          name: \${{ steps.tokens.outputs.artifact }}
+          name: \${{ steps.${id}.outputs.artifact }}
           path: \${{ runner.temp }}/orch-tokens.json
           retention-days: 30
           if-no-files-found: ignore
@@ -59,20 +60,22 @@ export function aiCostGaps(yml) {
   const text = `${String(yml ?? "").split(/\r?\n/).filter((l) => !/^\s*#/.test(l)).map((l) => (/^\s*(?:-\s+)?[\w-]+:/.test(l) ? l.replace(/\s+#.*$/, "") : l)).join("\n")}\n`;
   const gaps = new Map(), add = (why) => gaps.set(why, (gaps.get(why) ?? 0) + 1);
   let steps = 0;
-  for (const job of text.split(/^(?=  [\w-]+:\s*$)/m)) {
-    const parts = job.split(/^(?=      - )/m);
+  for (const job of text.split(/^(?=  \S.*:\s*$)/m)) {
+    const parts = job.split(/^(?=      - )/m), ids = new Set();
     parts.forEach((step, i) => {
       if (!step.startsWith("      - uses: anthropics/claude-code-action@v1\n")) return;
       steps++;
       if (!step.includes(AI_ENV)) add("env의 토큰 절약 설정");
       const args = /^          claude_args: >-\n((?:            .*\n)+)/m.exec(step)?.[1] ?? "";
       if (!/^            --tools "[A-Z][^"]*"$/m.test(args)) add("claude_args의 --tools");
-      const next = `${parts[i + 1] ?? ""}${parts[i + 2] ?? ""}`, role = /^      - name: AI 사용량 기록 \(([a-z][a-z-]*)\)$/m.exec(next)?.[1];
-      if (!role || !next.startsWith(aiRecordSteps(role, /^        if: (.*)$/m.exec(step)?.[1]))) add("바로 다음의 사용량 기록·올리기 단계");
+      const next = `${parts[i + 1] ?? ""}${parts[i + 2] ?? ""}`, [, role, id] = /^      - name: AI 사용량 기록 \(([a-z][a-z-]*)\)\n        id: (tokens(?:_[a-z]+)?)\n/.exec(next) ?? [];
+      if (!role || !next.startsWith(aiRecordSteps(role, /^        if: (.*)$/m.exec(step)?.[1], id))) add("바로 다음의 사용량 기록·올리기 단계");
+      else if (ids.has(id)) add(`한 작업 안에서 겹치지 않는 기록 단계 id(${id})`);
+      ids.add(id);
     });
   }
-  const other = (text.match(/uses:.*claude-code-(?:base-)?action/g)?.length ?? 0) - steps;
-  return [...[...gaps].map(([why, n]) => `${why} 없음 ${n}/${steps}`), ...(other > 0 ? [`정해진 모양이 아닌 Claude 단계 ${other}개`] : [])];
+  const other = (text.match(/^(?:      - |        )(?:\{.*)?uses:.*claude-code-(?:base-)?action/gim)?.length ?? 0) - steps;
+  return [...[...gaps].map(([why, n]) => `${why} 없거나 모양이 다름 ${n}/${steps}`), ...(other > 0 ? [`정해진 모양이 아닌 Claude 단계 ${other}개`] : [])];
 }
 
 /** dir 아래 파일 목록(상대 경로, 정렬). */
@@ -248,7 +251,7 @@ export function checkProject(proj, dir, registry, hubRoot = HUB_ROOT) {
     if (!AI_RE.test(y)) continue;
     const gaps = aiCostGaps(y);
     if (gaps.length) costly.push(`${f}(${gaps.join("·")})`);
-    const ai = (y.match(new RegExp(AI_RE.source, "g")) ?? []).filter((m) => /claude-code-action|codex exec/.test(m)).length;
+    const ai = (y.match(new RegExp(AI_RE.source, "g")) ?? []).filter((m) => /claude-code-(?:base-)?action|codex exec/.test(m)).length;
     const gates = (y.match(/orch\/gate\.mjs/g) ?? []).length;
     if (gates === 0 || gates < ai) unguarded.push(`${f}(AI 단계 ${ai}·관문 ${gates})`);
   }

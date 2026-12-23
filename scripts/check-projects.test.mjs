@@ -155,7 +155,10 @@ test("엔진 밖 AI 워크플로가 관문(gate.mjs) 없이 Claude를 부르면 
 });
 
 test("2.209.0 엔진 밖 Claude 단계가 정해진 모양(토큰 절약 설정·사용량 기록)이 아니면 E5 FAIL — NEW_PROJECT.md의 예가 그대로 통과", () => {
-  const doc = /```yaml\n(      - uses: anthropics\/claude-code-action@v1\n[^]*?)       ```/.exec(fs.readFileSync(path.join(HUB, "docs/NEW_PROJECT.md"), "utf8"))[1].replaceAll("<역할>", "brief-write");
+  const lines = fs.readFileSync(path.join(HUB, "docs/NEW_PROJECT.md"), "utf8").split("\n"), from = lines.findIndex((l) => l === "       ```yaml");
+  const block = lines.slice(from + 1, lines.indexOf("       ```", from));
+  assert.ok(from > 0 && block.length > 20 && block.every((l) => l.startsWith("       ")), "목록 안 코드 칸은 모든 줄이 7칸 이상(덜 들여 쓰면 GitHub 화면에서 칸이 깨짐)");
+  const doc = `${block.map((l) => l.slice(7)).join("\n")}\n`.replaceAll("<역할>", "brief-write"), second = doc.replace("(brief-write)", "(brief-check)").replace("tokens.mjs\" brief-write", "tokens.mjs\" brief-check").replace("id: tokens", "id: tokens_check").replaceAll("steps.tokens.", "steps.tokens_check.");
   const ok = `jobs:\n  w:\n    steps:\n${doc}`;
   assert.deepEqual(aiCostGaps(ok), []);
   assert.deepEqual(aiCostGaps(ok.replaceAll("\n", "\r\n")), [], "줄바꿈 CRLF");
@@ -176,7 +179,14 @@ test("2.209.0 엔진 밖 Claude 단계가 정해진 모양(토큰 절약 설정�
   bad("if: always() && steps.gate.outputs.run == 'true'", "if: always()", /기록·올리기/);
   bad("- uses: anthropics/claude-code-action@v1", '- uses: "anthropics/claude-code-action@v1"', /정해진 모양이 아닌 Claude 단계 1개/);
   bad("- uses: anthropics/claude-code-action@v1", "- name: 글\n        uses: anthropics/claude-code-action@v1", /정해진 모양이 아닌 Claude 단계 1개/);
-  assert.deepEqual(aiCostGaps(ok + doc.replace("TTL: 5m", "TTL: 1h")), ["env의 토큰 절약 설정 없음 1/2"], "두 단계 중 하나만 빠져도 잡음");
+  assert.deepEqual(aiCostGaps(ok + second), [], "한 작업에 두 단계, id가 다름");
+  assert.deepEqual(aiCostGaps(ok + second.replace("TTL: 5m", "TTL: 1h")), ["env의 토큰 절약 설정 없거나 모양이 다름 1/2"], "두 단계 중 하나만 빠져도 잡음");
+  assert.match(aiCostGaps(ok + doc).join(), /겹치지 않는 기록 단계 id\(tokens\)/, "한 작업에 같은 id 두 번이면 GitHub가 파일을 거절");
+  assert.deepEqual(aiCostGaps(`${ok}  other:\n    steps:\n${doc}`), [], "다른 작업이면 같은 id도 됨");
+  assert.match(aiCostGaps(ok + second.replace("steps.tokens_check.outputs.artifact != ''", "steps.tokens.outputs.artifact != ''")).join(), /기록·올리기/, "id를 쓰는 곳 하나만 다름");
+  bad("- uses: anthropics/claude-code-action@v1", "- { uses: anthropics/claude-code-action@v1 }\n      - uses: a/b@v1", /정해진 모양이 아닌 Claude 단계 1개/);
+  assert.deepEqual(aiCostGaps(ok.replace("prompt: …", "prompt: |\n            uses: anthropics/claude-code-action 를 고치지 않는다")), [], "지시문 속 글자는 단계가 아님");
+  assert.deepEqual(aiCostGaps("jobs:\n  w:\n    steps:\n      - run: grep 'uses: anthropics/claude-code-action' x\n"), [], "셸 글 속 글자는 단계가 아님");
   assert.deepEqual(aiCostGaps(""), []);
   assert.deepEqual(aiCostGaps("jobs:\n  w:\n    steps:\n      # - uses: anthropics/claude-code-action@v1\n      - run: codex exec x\n"), [], "주석·Codex는 대상 아님");
   // 올리기 이름은 tokens.mjs가 만들고 허브 speed.mjs가 읽는 그 출력이어야 한다.
@@ -185,6 +195,9 @@ test("2.209.0 엔진 밖 Claude 단계가 정해진 모양(토큰 절약 설정�
   const d = makeProject(), wf = path.join(d, ".github/workflows/brief.yml");
   fs.writeFileSync(wf, ok.replace("TTL: 5m", "TTL: 1h"));
   assert.equal(byId(checkProject(PROJ, d, reg))["E5 AI 사용량"].level, "FAIL");
+  fs.writeFileSync(wf, ok.replace("claude-code-action@v1", "claude-code-base-action@beta"));
+  assert.equal(byId(checkProject(PROJ, d, reg))["E5 AI 사용량"].level, "FAIL", "base-action만 쓰는 파일도 봄");
+  assert.equal(byId(checkProject(PROJ, d, reg))["E4 스위치"].level, "FAIL", "관문 없는 base-action도 봄");
   fs.writeFileSync(wf, ok);
   assert.equal(byId(checkProject(PROJ, d, reg))["E5 AI 사용량"].level, "OK");
 });
