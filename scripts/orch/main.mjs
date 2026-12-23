@@ -419,6 +419,11 @@ async function rememberCodexLimit(until, why = "limit") {
   catch { await gh().post("/labels", { name: C.CODEX_LIMIT_LABEL, color: "ededed", ...body }).catch((e) => log(`codex limit memo: ${e.message}`)); }
 }
 
+/** 2.209.0: 직접 Codex가 판정을 냈으면 남은 '로그인 없음' 메모를 '한도 없음'으로 바꾼다 — 안 그러면 codexNoLogin이 Claude 한도 대기 내내 Codex에게 구현을 안 넘긴다. */
+async function codexLoginWorks() {
+  await gh().patch(`/labels/${encodeURIComponent(C.CODEX_LIMIT_LABEL)}`, { description: C.CODEX_FREE_DESC }).catch((e) => log(`codex login memo: ${e.message}`));
+}
+
 /** 2.145.0: Claude 한도 메모(저장소 라벨). 허브 지킴이가 읽고 풀리는 시각에 순찰을 바로 깨운다. 실패해도 대기는 그대로(다음 정기 깨우기가 이어감). */
 async function rememberClaudeLimit(until, since = null) {
   if (!C.validLimitUntil(until)) return;
@@ -516,7 +521,7 @@ async function clearReviewHold(run) {
 /** 2.209.0: 이미 기록된 Claude 한도(claudeLimitedUntil)를 기다린다는 기록·안내를 한 번 남긴다(구현·수정·검수·재검수 공통). 지킴이가 풀리는 시각에 깨우게 메모도. */
 async function noteLimitHold(run, mode, line) {
   const st = run.state, until = st?.claudeLimitedUntil;
-  if (!C.claudeLimited(st) || st.held?.until === until) return;
+  if (!C.claudeLimited(st) || (st.held?.until === until && st.held.mode === mode)) return;
   // since는 이 한도가 걸린 시각과 짝지운다(limitPair) — 지금 시각을 붙이면 주간 한도의 '일찍 풀림'을 늦게 알아본다
   await save(run, { held: { mode, reason: "Claude 사용량 한도", since: st.claudeLimitedAt ?? now(), until } }, line);
   await rememberClaudeLimit(until, st.claudeLimitedAt);
@@ -686,19 +691,18 @@ async function reviewRunCreatedAt(id) {
 }
 
 /**
- * 2.209.0 [시간]: Claude 검수가 사용량 한도로 판정 없이 끝났으면(판정 댓글에 풀리는 시각) 다시 시도하거나 멈추지 않고 그 시각까지 기다린다.
- * 요청을 잊어(claudeReviewFor null) 한도가 풀린 뒤 보통 길로 새 검수를 부른다. 구현·수정 한도 대기(holdUntilLimit)와 같은 기록이라
- * 지킴이가 풀리는 시각에 순찰을 깨운다(rememberClaudeLimit). 계기: 12-23 퀀트 #714 — 5시간 한도에 걸린 검수가 0.3초 만에 끝났는데
- * '판정 없음'으로 한 번 더 시도한 뒤 멈춰 사람이 다시 붙여야 했다.
+ * 2.209.0 [시간]: 이 head에 부른 Claude 검수가 사용량 한도로 판정 없이 끝났으면(판정 댓글에 풀리는 시각) 누가 검수할지 정하기 전에 먼저 계획에 적는다 —
+ * 다시 시도하거나 멈추지 않고, 요청 표시를 지워(claudeReviewFor null) 자리 정하기(reviewSeat)와 한도 대기(noteLimitHold)가 보통 길로 이어 가게 한다.
+ * 시각이 이미 지났으면 표시만 지운다(바로 새 검수). 구현 한도와 같은 메모라 지킴이가 풀리는 시각에 순찰을 깨운다.
+ * 계기: 12-23 퀀트 #714 — 5시간 한도에 걸린 검수가 0.3초 만에 끝났는데 '판정 없음'으로 한 번 더 시도한 뒤 멈춰 사람이 다시 붙여야 했다.
  */
-async function holdReviewForLimit(run, cr, kind) {
-  const until = C.validLimitUntil(cr?.limitUntil);
-  if (!until) return false;
-  const what = kind === "recheck" ? "재검수" : "대체 검수";
-  await save(run, { claudeReviewFor: null, claudeLimitedUntil: until, claudeLimitedAt: now(), held: { mode: kind === "recheck" ? "recheck" : "review", reason: "Claude 사용량 한도", since: now(), until } },
-    `⏸️ 대기 (Step ${run.state?.step ?? "-"}): Claude ${what}가 사용량 한도에 걸렸습니다. ${C.kst(until)}에 한도가 풀리면 같은 커밋을 다시 검수합니다.`);
-  await rememberClaudeLimit(until, now());
-  return true;
+async function noteClaudeReviewLimit(run, comments, head) {
+  const cr = claudeVerdictFor(run.state ?? {}, comments, head);
+  if (cr.result !== "error" || !Number.isFinite(Date.parse(cr.limitUntil ?? ""))) return;
+  const until = C.validLimitUntil(cr.limitUntil);
+  await save(run, { claudeReviewFor: null, ...(until ? { claudeLimitedUntil: until, claudeLimitedAt: now() } : {}) },
+    `⚠️ Claude 검수가 사용량 한도에 걸려 판정을 내지 못했습니다${until ? ` (${C.kst(until)}에 풀림)` : ""}. 멈추지 않고 같은 커밋을 다시 검수합니다.`);
+  if (until) await rememberClaudeLimit(until, now());
 }
 
 /** A Claude review that left no verdict (ERROR or a failed run) is requested once more for the same commit (2.15.0). */
@@ -1195,9 +1199,11 @@ async function evaluatePR(prNumber, { reviewRunFailed = false, reviewRunAt = nul
   const head0 = pr.head.sha;
   // 2.209.0(#919 검수): 주간 한도가 일찍 풀렸는지는 검수할 자리(claudeCan·appOnly·route)를 정하기 전에 본다 — 앱만 쓰는 길에서도 알아보게.
   if (C.claudeLimited(st) && (await clearLiftedLimit(run))) st = run.state;
-  const done = (v) => v.result === "pass" || v.result === "fail";
-  const judged = done(claudeVerdictFor(st, comments, head0)) ? "claude" : done(codexDirectFor(st, comments, head0)) ? "codex" : null;
-  const { route, appOnly, waitUntil, cu } = C.reviewSeat({ sw, hasKey: hasCodexKey(), st, memo, head: head0, judged });   // 2.209.0: 한 곳 판단
+  await noteClaudeReviewLimit(run, comments, head0);
+  // 직접 Codex가 판정을 냈으면 로그인이 있다 — 남은 '로그인 없음' 메모를 지운다
+  if (memo.label && C.codexMemoWhy(memo.label) === "login" && ["pass", "fail"].includes(codexDirectFor(st, comments, head0).result)) await codexLoginWorks();
+  st = run.state;
+  const { route, appOnly, waitUntil, cu } = C.reviewSeat({ sw, hasKey: hasCodexKey(), st, memo, head: head0 });   // 2.209.0: 한 곳 판단
   if (!route) {
     await holdWork(run, "review", "검수할 수 있는 AI가 없음 (Codex OFF 또는 사용 불가 + Opus OFF)");
     return { run, pr, codex, fallback: true, held: true };
@@ -1238,12 +1244,13 @@ async function evaluatePR(prNumber, { reviewRunFailed = false, reviewRunAt = nul
       // 2.93.2: 한도(풀리는 시각)뿐 아니라 '로그인 없음'도 기억한다 — TIMERS.codexNoLoginMin 동안 바로 Claude, 그 뒤 다시 Codex 시도.
       // 전에는 로그인이 없는 저장소(시험장 #216)가 스텝마다 Codex를 먼저 불러 실패하고 넘어가 스텝당 약 1분을 버렸다.
       const limit = C.validLimitUntil(dv.limitUntil);
+      const hitLimit = Number.isFinite(Date.parse(dv.limitUntil ?? ""));   // 2.209.0: 읽을 때 이미 지난 시각이어도 까닭은 '한도' — 실행 오류로 적으면 풀린 Codex를 이 커밋에서 다시 안 부른다
       const noLogin = !limit && dv.result === "error" && C.codexLoginMissing(dv.summary);
       const lim = limit ?? (noLogin ? new Date(Date.now() + R.TIMERS.codexNoLoginMin * 60000).toISOString() : null);
       const why = noLogin ? "login" : "limit";
       await rememberCodexLimit(lim, why);
       // 2.209.0: 한도로 넘기면 요청 표시도 비운다 — 나중에 Codex가 먼저 풀려 다시 부를 때(reviewSeat) 옛 '한도' 판정을 읽지 않게.
-      await save(run, { codexFallbackFor: head, codexFallbackWhy: lim ? why : "error", ...(lim && !noLogin ? { codexReviewFor: null } : {}), ...(lim ? { codexLimitedUntil: lim, codexLimitWhy: noLogin ? "login" : null } : {}) },
+      await save(run, { codexFallbackFor: head, codexFallbackWhy: noLogin ? "login" : hitLimit ? "limit" : "error", ...(hitLimit ? { codexReviewFor: null } : {}), ...(lim ? { codexLimitedUntil: lim, codexLimitWhy: noLogin ? "login" : null } : {}) },
         `⚠️ Codex 직접 검수가 판정을 내지 못했습니다(${dv.summary ? C.oneLine(dv.summary, 160) : "실행 실패"}). Claude(Opus) 검수로 넘깁니다.`
         + (lim ? (noLogin ? ` Codex 로그인이 없어 ${C.kst(lim)}까지 이 저장소의 검수는 Codex를 건너뛰고 바로 Claude가 합니다(그 뒤 다시 Codex를 시도).`
           : ` Codex 사용량 한도라 ${C.kst(lim)}까지 이 저장소의 검수는 Codex를 건너뛰고 바로 Claude가 합니다.`) : ""));
@@ -1314,7 +1321,6 @@ async function evaluatePR(prNumber, { reviewRunFailed = false, reviewRunAt = nul
       return { run, pr, codex, fallback: true };
     }
     if (cr.result === "error") {
-      if (await holdReviewForLimit(run, cr, "step")) return { run, pr, codex, fallback: true, held: true };
       if (await retryClaudeReview(run, pr, "step")) return { run, pr, codex, fallback: true };
       // 2.99.0: 두 번 다 끝나기 전에 멈췄으면 멈추지 않고 전처럼 수정 라운드(구현이 더 작게·명확하게 다시 냄).
       if (C.unfinishedError(cr)) return onFail(run, pr, "Claude 대체 검수가 두 번 연속 끝나기 전에 멈춤");
@@ -1650,16 +1656,19 @@ async function afterFinal(run, final, { autoMerge, risk, auto = SW().auto, scree
  */
 async function evaluateRecheck(run, pr, { reviewRunFailed = false, reviewRunAt = null } = {}) {
   await clearLiftedLimit(run);   // 2.175.0
-  const st = run.state;
   const sw = SW();
-  if (C.claudeLimited(st)) {
+  const head = pr.head.sha;
+  // 2.209.0: 이미 부른 재검수의 판정은 한도와 상관없이 먼저 읽는다(한도로 끝났으면 계획에 적고 대기)
+  const comments = run.state.claudeReviewFor === head ? await gh().all(`/issues/${pr.number}/comments`) : [];
+  await noteClaudeReviewLimit(run, comments, head);
+  const st = run.state;
+  if (C.claudeLimited(st) && st.claudeReviewFor !== head) {
     return noteLimitHold(run, "recheck", `⏸️ Claude 재검수 대기: ${C.kst(st.claudeLimitedUntil)}에 Claude 한도가 풀리면 바로 재검수합니다.`);
   }
   const gate = C.gateReason(sw) ?? (sw.opus ? null : "Opus OFF (재검수는 Claude Opus가 함)");
   if (gate) return holdWork(run, "recheck", gate);
   await releaseHold(run);
-  const head = pr.head.sha;
-  const cr = claudeVerdictFor(st, await gh().all(`/issues/${pr.number}/comments`), head);
+  const cr = claudeVerdictFor(st, comments, head);
   if (cr.result === "none") {
     if (reviewRunFailed && st.claudeReviewFor === head && !staleFailure(st, reviewRunAt)) {
       if (await retryClaudeReview(run, pr, "recheck")) return;
@@ -1672,7 +1681,6 @@ async function evaluateRecheck(run, pr, { reviewRunFailed = false, reviewRunAt =
     return;
   }
   if (cr.result === "error") {
-    if (await holdReviewForLimit(run, cr, "recheck")) return;
     if (await retryClaudeReview(run, pr, "recheck")) return;
     if (!C.unfinishedError(cr)) return block(run, "Claude 재검수가 판정을 내지 못했습니다.", cr.url ?? pr.html_url, "review");
     // 2.99.0: 두 번 다 끝나기 전에 멈춤 → 아래 FAIL과 같이 수정 라운드.

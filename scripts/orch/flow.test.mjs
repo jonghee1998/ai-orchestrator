@@ -3601,6 +3601,89 @@ test("2.209.0 [순서] 도는 중이던 검수의 판정은 그사이 다른 레
   }
 }));
 
+test("2.209.0 [순서] 한도로 끝난 판정을 늦게 읽거나 검수 도중 메모가 바뀌어도: 풀린 Codex를 다시 부르고, Claude 한도는 대기로 남아 120분 뒤 멈추지 않음(#919 검수 1107470)", () => lim.scope(async () => {
+  let k = 0;
+  const begin = async (memoHours) => {
+    const n = await lim.start("yes", plan(1)), h = (0xfb220000 + ++k).toString(16).padStart(40, "5");
+    if (memoHours) lim.memo(C.CODEX_LIMIT_LABEL, C.codexLimitDesc(lim.iso(memoHours)));
+    db.refs[C.stepBranch(n, 1)] = h;
+    await publish(n, "implement", 1);
+    ciPass(h);
+    return { n, h, pr: state(n).pr };
+  };
+  const idle = async (n) => { lim.edit(n, { updatedAt: new Date(Date.now() - 121 * 60000).toISOString() }); await fire("schedule", {}); };
+  // (1) Codex 검수가 도는 중 다른 계획이 Codex 한도를 적음 → 겹쳐 부르지 않고 기다림 → Codex ERROR(한도, 읽을 때 이미 지남) + Claude 한도 → 풀린 Codex를 다시 부름
+  {
+    const { n, h, pr } = await begin(0);
+    lim.memo(C.CODEX_LIMIT_LABEL, C.codexLimitDesc(lim.iso(1)));
+    const r0 = db.reviews.length;
+    await ciDone(pr); await fire("schedule", {});
+    assert.equal(db.reviews.length, r0, "도는 Codex 검수가 있으면 같은 커밋을 Claude에게 겹쳐 맡기지 않음");
+    lim.edit(n, { claudeLimitedUntil: lim.iso(72), claudeLimitedAt: lim.iso(0) });
+    db.labels.delete(C.CODEX_LIMIT_LABEL);
+    await later();
+    await lim.error(n, pr, h, { reviewer: "codex", limitUntil: lim.iso(-0.1) });
+    assert.equal(state(n).codexFallbackWhy ?? "limit", "limit", "까닭은 실행 오류가 아니라 한도");
+    assert.deepEqual([db.reviews.length, db.reviews.at(-1).reviewer], [r0 + 1, "codex"], "풀린 Codex를 다시 부름");
+    assert.equal(state(n).held ?? null, null);
+    db.issues[n].state = "closed";
+  }
+  // (2) 메모 때문에 Claude 검수를 부름 → 도는 중 메모가 지남 → Claude ERROR(한도) → 직접 Codex → 실행 오류·로그인 없음 → Claude 풀림까지 대기
+  for (const summary of ["s", "(Codex: Codex 로그인 없음)."]) {
+    const { n, h, pr } = await begin(1);
+    assert.equal(state(n).claudeReviewFor, h);
+    db.labels.delete(C.CODEX_LIMIT_LABEL);
+    const r0 = db.reviews.length;
+    await fire("schedule", {});
+    assert.equal(db.reviews.length, r0, "도는 Claude 검수가 있으면 메모가 지나도 Codex를 겹쳐 부르지 않음");
+    const until = lim.iso(4);
+    await lim.error(n, pr, h, { reviewer: "claude", limitUntil: until });
+    assert.equal(state(n).claudeLimitedUntil, until, "어느 길이든 Claude 한도를 먼저 적음");
+    assert.equal(db.reviews.at(-1).reviewer, "codex", "쓸 수 있는 Codex에게");
+    await later();
+    await lim.error(n, pr, h, { reviewer: "codex", summary });
+    await fire("schedule", {});
+    assert.deepEqual([state(n).held?.mode, state(n).held?.until], ["review", until], `대기로 남음(${summary})`);
+    await idle(n);
+    assert.equal(state(n).status, "reviewing", "120분 뒤에도 멈추지 않음");
+    db.issues[n].state = "closed";
+  }
+}));
+
+test("2.209.0 [되풀이] 직접 Codex가 판정을 내면 남은 '로그인 없음' 메모를 지워, 다음 스텝이 Claude 한도일 때 Codex가 이어 구현함(#919 검수 1107470)", () => lim.scope(async () => {
+  const n = await lim.start("yes", plan(2)), h = "5c".repeat(20);
+  lim.memo(C.CODEX_LIMIT_LABEL, C.codexLimitDesc(lim.iso(-1), "login"));
+  db.refs[C.stepBranch(n, 1)] = h;
+  await publish(n, "implement", 1);
+  const pr = state(n).pr;
+  ciPass(h);
+  await codexDirectSays(pr, h, "PASS");
+  assert.ok(db.issues[pr].merged_at);
+  assert.equal(db.labelDesc[C.CODEX_LIMIT_LABEL], C.CODEX_FREE_DESC, "방금 판정을 냈으니 로그인이 있음");
+  await publish(n, "implement", 2, { WORK_RESULT: "failure", LIMIT_UNTIL: lim.iso(72) });
+  assert.equal(db.dispatches.at(-1).impl, "codex", "Claude 한도 동안 Codex가 이어 구현");
+}));
+
+test("2.209.0 [순서] 검수 대기 중 멈춘 계획을 한도 중에 재개하면 구현 대기로 바꿔 적고 언제 이어지는지 한 번 알림(#919 검수 1107470)", () => lim.scope(async () => {
+  const n = await lim.start("no", plan(1)), h = "5d".repeat(20), until = lim.iso(48);
+  db.refs[C.stepBranch(n, 1)] = h;
+  await publish(n, "implement", 1);
+  const pr = state(n).pr;
+  ciPass(h);
+  await lim.error(n, pr, h, { reviewer: "claude", limitUntil: until });
+  assert.equal(state(n).held?.mode, "review");
+  db.issues[pr].state = "closed";
+  await fire("pull_request", { action: "closed", pull_request: db.issues[pr] });
+  await fire("schedule", {});
+  assert.equal(state(n).status, "blocked");
+  const d0 = db.dispatches.length, c0 = db.comments[n].length;
+  await fire("issues", { action: "labeled", label: { name: "orch:go" }, sender: { login: "o" }, issue: db.issues[n] });
+  assert.deepEqual([state(n).status, state(n).held?.mode, state(n).held?.until, db.dispatches.length], ["implementing", "implement", until, d0]);
+  const waits = () => db.comments[n].slice(c0).filter((c) => /⏸️ 대기 .*한도가 풀리면 바로 이어갑니다/.test(c.body)).length;
+  await fire("schedule", {}); await fire("schedule", {});
+  assert.equal(waits(), 1, "안내는 한 번");
+}));
+
 test("2.209.0 [경로] 로그인 없는 Codex에게 구현을 넘기지 않음: Claude 한도 대기 중 '로그인 없음' 메모가 지나도 Claude 풀림까지 기다림(#919)", () => lim.scope(async () => {
   const n = await lim.start("yes", plan(1));
   lim.memo(C.CODEX_LIMIT_LABEL, C.codexLimitDesc(lim.iso(2), "login"));   // 다른 계획이 남긴 메모
@@ -7665,7 +7748,7 @@ test("2.209.0 [시간] Claude 대체 검수가 사용량 한도로 판정 없이
   assert.equal(state(n).claudeLimitedUntil, until);
   assert.equal(state(n).claudeReviewFor, null, "요청을 잊어 풀린 뒤 새로 검수");
   assert.equal(db.reviews.length, before, "한도 중에는 다시 시도하지 않음");
-  assert.match(db.comments[n].at(-1).body, /사용량 한도에 걸렸습니다.*다시 검수/);
+  assert.match(db.comments[n].at(-1).body, /⏸️ 대기 .*Claude\(Opus\) 대체 검수는 사용량 한도라 .*이어 검수합니다/);
   // 한도 중 순찰·이벤트가 다시 봐도 검수를 부르지 않고, 순찰 R5(구현·수정 대기 이어 가기)가 구현을 다시 맡기지 않음
   const work = db.dispatches.length;
   await fire("schedule", {});

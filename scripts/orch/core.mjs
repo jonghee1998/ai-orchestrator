@@ -856,19 +856,19 @@ export function reviewRoute(sw, codexUnavailable) {
  *  - st.codexFallbackFor === head: 이 커밋의 직접 Codex 검수가 판정 없이 끝나 Claude로 넘김. 까닭은 codexFallbackWhy.
  *      "limit": Claude가 검수할 수 없고(한도·OFF) Codex 한도가 이미 풀렸으면 넘긴 것을 없던 일로 보고 다시 Codex.
  *      "login": 메모(다시 시도할 시각)가 지나도 이 커밋에서는 로그인이 없는 것으로 본다. "error"(실행 오류)·까닭 없음: 이 커밋은 끝까지 Claude.
- *  - judged: 이 커밋에 엔진이 요청한 검수의 판정(PASS·FAIL)이 이미 나온 AI("claude"·"codex", 없으면 null).
+ *  - 이미 부른 검수(st.claudeReviewFor·codexReviewFor === head)가 있으면 그 자리에 머문다: 도는 중에 다른 레인·계획이 한도를 적어도 판정을 기다려 쓰고,
+ *    같은 커밋을 다른 AI에게 겹쳐 맡기지 않는다. 판정 없이 끝나면 부른 쪽이 표시를 지우거나(한도) 넘긴 까닭을 적은 뒤 여기로 다시 온다.
+ *    단 Codex가 만든 스텝은 Claude가 할 수 있게 되면 Claude로(독립 검수). 스위치를 끈 AI에는 머물지 않는다.
  *  - appOnly: 직접 Codex는 로그인·열쇠가 없어 못 돌고 Claude도 못 함 → Codex 앱 판정만 쓴다(route는 "codex").
  *  - waitUntil: 이 자리가 Claude 사용량 한도가 풀리기를 기다리는 시각(없으면 null). 이 값이 있는 동안의 검수 대기는 풀지 않는다.
  * @returns {{route: "codex"|"claude"|null, appOnly: boolean, waitUntil: string|null, cu: ReturnType<typeof codexUsable>}}
  */
-export function reviewSeat({ sw, hasKey = true, st, memo = null, head, judged = null, nowMs = Date.now() }) {
+export function reviewSeat({ sw, hasKey = true, st, memo = null, head, nowMs = Date.now() }) {
   const cu = codexUsable({ sw, hasKey, st: limitByMemo(st, memo, nowMs), memoUntil: memo?.until ?? null, memoWhy: memo?.why ?? null, nowMs });
-  // 이미 나온 판정은 그 뒤에 생긴 한도와 상관없이 쓴다(동시 실행 레인이나 다른 계획이 한도를 적어도 FAIL을 버리고 다른 AI를 다시 부르지 않게).
-  // 단 Codex가 만든 스텝의 Codex 판정은 Claude가 할 수 있으면 Claude가 다시 본다(독립 검수).
-  // 스위치를 끈 AI의 판정은 쓰지 않는다(주인이 끈 뜻 그대로).
-  if ((judged === "claude" && sw?.opus) || (judged === "codex" && sw?.codex && !(st?.impl === "codex" && sw?.opus && !claudeLimited(st, nowMs)))) return { route: judged, appOnly: false, waitUntil: null, cu };
   const limited = claudeLimited(st, nowMs), claudeCan = !!sw?.opus && !limited;
   const why = st?.codexFallbackFor === head ? st.codexFallbackWhy ?? "error" : null;
+  if (st?.claudeReviewFor === head && sw?.opus) return { route: "claude", appOnly: false, waitUntil: null, cu };
+  if (st?.codexReviewFor === head && !why && sw?.codex && !(st.impl === "codex" && claudeCan)) return { route: "codex", appOnly: false, waitUntil: null, cu };
   const fell = !!why && !(why === "limit" && cu.ok && !claudeCan);
   const codexDown = hasKey === false || cu.why === "login" || why === "login";
   const appOnly = !!sw?.codex && codexDown && !claudeCan && st?.impl !== "codex";
