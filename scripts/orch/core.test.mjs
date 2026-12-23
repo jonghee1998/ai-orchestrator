@@ -1847,3 +1847,16 @@ test("2.191.0 [되풀이] priorFindings: 되풀이된 지적은 처음 본 표�
   assert.equal(out.omitted, 1, "가장 오래된 '지적 0'이 빠짐");
   assert.equal(out[0].body, "지적 1");
 });
+
+test("2.191.1 [경로] pathsOverlap: 겹친 /·중간 ./·앞 /를 줄이고 '.'(저장소 전체)는 겹친다고 봄(#892 검수 참고)", () => {
+  assert.equal(C.pathsOverlap(["."], ["src/b"]), true, "[빈 값] 저장소 전체");
+  assert.equal(C.pathsOverlap(["./"], ["src/b"]), true);
+  assert.equal(C.pathsOverlap(["src//a"], ["src/a/x.mjs"]), true, "겹친 /");
+  assert.equal(C.pathsOverlap(["src/./a"], ["src/a"]), true, "중간 ./");
+  assert.equal(C.pathsOverlap(["/src/a"], ["src/a"]), true, "앞 /");
+  assert.equal(C.pathsOverlap(["src/a"], ["src/b"]), false, "그대로 안 겹침");
+  assert.equal(C.pathsOverlap(["src/.hidden"], ["src/b"]), false, "[경계] 점으로 시작하는 이름은 그대로");
+  assert.equal(C.pathsOverlap(["src/a/"], ["src/ab"]), false, "[경계] 끝 /");
+  const P = (...a) => ({ steps: a.map((p, i) => ({ id: i + 1, paths: p })) });
+  assert.equal(C.plansDisjoint(P(["."]), P(["src/b"])), false);
+});

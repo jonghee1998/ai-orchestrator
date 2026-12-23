@@ -66,7 +66,7 @@ export const RULES = Object.freeze([
   { id: "R15", status: "blocked", when: "중단 때 관문(일시정지·자동 모드)이 닫혀 PM 진단을 못 불렀고 지금은 열림(중단당 한 번)", then: "PM 진단(pm-unblock) 부르기" },
   { id: "L1", status: "레인", when: "병렬 run(2.23.0)인데 진행 중인 레인이 없고 끝나지도 않음", then: "다음 스텝 시작 또는 최종 PR" },
   { id: "P", status: "blocked", when: `중단된 지 ${TIMERS.parkMin}분`, then: "사람 판단 대기 — 다음 계획·순찰을 막지 않음" },
-  { id: "G1", status: "-", when: "자동 모드, 진행 중인 run 없음", then: "기다리던 계획 시작" },
+  { id: "G1", status: "-", when: "자동 모드, 진행 중인 run 없음 — 또는 진행 중이어도 기다리는 계획(시안·코드)이 있음(2.191.1)", then: "기다리던 계획 시작(진행 중이면 시안과, 진행 중인 run과 경로가 안 겹치고 상한 안인 코드 계획만)" },
   { id: "G2", status: "-", when: "자동 모드, 진행 중인 run과 열린 계획 없음", then: "다음 계획 쓰기(plan-next)" },
   { id: "G3", status: "-", when: "열린 PM PR(orch:pm)이 있음", then: "pm-merge 실행(놓친 CI·검수 이벤트 보충, 예전 매시 cron 대신)" },
   { id: "G4", status: "-", when: "순찰마다, BOT_PAT이 있으면(2.23.2)", then: "BOT_PAT 쓰기 권한·만료(14일 전) 점검, 문제면 orch:token Issue 하나, 고치면 닫음" },
@@ -201,11 +201,12 @@ export function laneIdle(st) {
  * 저장소 전체 규칙(G1·G2). active: 사람 판단 대기가 아닌 진행 중 run이 있음.
  * G2(planNext)는 G1 뒤에 열린 계획을 다시 읽어 planOpen()이 false일 때만 plan-next를 부른다.
  */
-export function reconcileRepo({ auto = false, active = false, pmPrs = 0, hasToken = false, hub = false, gated = false, alertOpen = false, goLeft = 0, watchOutside = false, mockupWaiting = 0 } = {}) {
+export function reconcileRepo({ auto = false, active = false, pmPrs = 0, hasToken = false, hub = false, gated = false, alertOpen = false, goLeft = 0, watchOutside = false, mockupWaiting = 0, codeWaiting = 0 } = {}) {
   const acts = auto && !active ? [{ rule: "G1", act: "startWaiting" }, { rule: "G2", act: "planNext" }] : [];
   // 2.163.0: 화면 시안은 차례에 끼지 않으므로, 다른 run이 돌고 있어도 기다리는 시안(2.163.0 전 엔진이 줄 세운 것)이 있으면 시작한다.
-  // startWaiting이 시안만 시작하고 코드 계획은 계속 기다리게 한다.
-  if (auto && active && mockupWaiting > 0) acts.push({ rule: "G1", act: "startWaiting" });
+  // 2.191.1(#892 검수 참고): 기다리는 코드 계획도 — startWaiting이 진행 중인 run과 경로가 안 겹치고 상한 안인 것만 시작하고(blockingRuns)
+  // 나머지는 계속 기다리게 한다. 전에는 시작 잠금을 못 얻어 미뤄졌거나 겹치던 run이 사람 판단 대기로 빠진 뒤에도 남은 run이 끝날 때까지 기다렸다.
+  if (auto && active && (mockupWaiting > 0 || codeWaiting > 0)) acts.push({ rule: "G1", act: "startWaiting" });
   if (pmPrs > 0) acts.push({ rule: "G3", act: "pmMerge" });
   // G9(2.97.0): 끝난 계획(닫힘·orch:done)의 본문 진행 표시를 '완료'로 맞춘다. Issue를 쓰므로 토큰이 있을 때, 자동 모드·일시정지와 무관하게.
   if (hasToken) acts.push({ rule: "G4", act: "tokenCheck" }, { rule: "G5", act: "setupCheck" }, { rule: "G9", act: "doneBoards" });
