@@ -57,3 +57,14 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
   const repos = [...new Set([reg.hub, ...(reg.projects ?? []).map((p) => p.repo)].filter(Boolean))];
   await syncMemos({ gh: client(process.env.BOT_PAT, reg.hub), repos, quota });
 }
+
+/**
+ * 2.213.0: 지금 이 저장소에서 Codex를 불러도 되나 — 스위치·로그인 열쇠·한도 메모(core.codexUsable)를 함께 본다. 워크플로의 Codex 단계는 준비 스크립트가
+ * 이 답으로 낸 출력만 본다. 전에는 yml이 스위치만 봐서, 한도 메모가 12-26까지인데 12-22 밤부터 계획 쓰기 24번이 모두 Codex를 불러 실패했다.
+ * 메모를 못 읽으면 부른다(예전과 같음 — 실패해도 Claude가 이어 함).
+ */
+export async function codexOpen(gh, sw, env = process.env, nowMs = Date.now()) {
+  if (!sw?.codex || !C.hasCodexKey(env)) return false;   // 열쇠가 없는 저장소는 부를 수 없음(값 대신 ORCH_HAS_CODEX_KEY=yes|no)
+  const label = await gh.get(`/labels/${encodeURIComponent(C.CODEX_LIMIT_LABEL)}`, { allow404: true }).catch(() => null);
+  return C.codexUsable({ sw, hasKey: true, memoLabel: label, nowMs }).ok;
+}
