@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import fs from "node:fs";
-import { SELF_CHECKS, decidePmMerge, HUMAN_ONLY_RE, RECUR_REASON, CONFLICT_REASON, conflictMark, needsNote, pmReviewPrompt, CI_PASSED_LINE, shouldDisableAutoMerge, disableAutoMerge, preflightWarning, PREFLIGHT_WARN } from "./pm-merge.mjs";
+import { SELF_CHECKS, decidePmMerge, HUMAN_ONLY_RE, RECUR_REASON, CONFLICT_REASON, conflictMark, needsNote, pmReviewPrompt, CI_PASSED_LINE, shouldDisableAutoMerge, disableAutoMerge, preflightWarning, PREFLIGHT_WARN, PM_REVIEW_SWEEP, PM_FAIL_NEXT, pmReviewNext, replacedCandidates, replacedComments } from "./pm-merge.mjs";
 import * as C from "./core.mjs";
 import { CODEX_BOT } from "./core.mjs";
 
@@ -287,4 +287,51 @@ test("2.196.0 [없음] review-publish: 한도로 끊긴 기록이면 풀리는 �
   assert.match(src, /verdict === "ERROR"\) \{ try \{ limited = limitUntil\(/);
   const yml = fs.readFileSync(new URL("../../.github/workflows/engine-pm-merge.yml", import.meta.url), "utf8");
   assert.match(yml, /tokens\.mjs" pm-merge "\$RUNNER_TEMP\/claude-execution-output\.json"/, "검수 기록 파일 이름이 그대로");
+});
+
+// 12-22~23: PM PR 지적 90건 중 27건을 첫 검수가 놓쳤다(스텝 검수는 55건 중 4건). 스텝 지시에 있는 규칙이 PM PR 지시에 없었다.
+test("2.199.0 [되풀이] PM PR 검수 지시: 첫 검수부터 끝 파일까지 모두 적게, 수정 회차는 지난 지적과 고친 곳부터 보되 놓친 문제도 FAIL", () => {
+  const pr = { number: 5, title: "t", body: "b" };
+  const first = pmReviewPrompt(pr), again = pmReviewPrompt(pr, [], [{ sha: "ccccccc", path: "a.mjs", line: 1, body: "x" }]);
+  for (const p of [first, again]) for (const r of [C.REVIEW_ALL, PM_REVIEW_SWEEP]) assert.ok(p.includes(r));
+  assert.ok(!first.includes("수정 회차 순서"));
+  assert.ok(again.includes(pmReviewNext("ccccccc")) && again.includes("git diff ccccccc..HEAD"));
+  assert.match(pmReviewNext("x"), /앞 검수가 놓친 실제 문제를 찾으면 그것도 FAIL/);
+  assert.ok(!again.includes(C.REVIEW_CONVERGE), "스텝용 '좁게' 규칙은 PM PR에 안 씀(기준을 낮추지 않음)");
+});
+
+test("2.199.0 [잘림] PM PR 본문 뒤쪽의 경우 표까지 검수자가 받음", () => {
+  assert.ok(pmReviewPrompt({ number: 5, title: "t", body: `${"가".repeat(7000)}| [빈 값] 끝 줄 |` }).includes("[빈 값] 끝 줄"));
+});
+
+const NOW = Date.parse("2026-12-23T00:00:00Z"), ago = (h) => new Date(NOW - h * 3600_000).toISOString();
+const old = (number, ref, o = {}) => ({ number, head: { ref }, merged_at: null, closed_at: ago(1), ...o });
+test("2.199.0 [순서·경계·빈 값] 이어받은 PR 고르기: 하루 안에 합치지 않고 닫은 앞 번호만, 본문의 번호나 같은 갈래 이름이면 확실", () => {
+  const pr = { number: 884, body: "#883 대신 올림, #88은 무관", head: { ref: "time/resume-188b" } };
+  const got = replacedCandidates(pr, [old(883, "x/other"), old(882, "time/resume-187"), old(881, "time/none"), old(88, "z"), old(880, "a", { merged_at: ago(1) }), old(879, "time/resume-1", { closed_at: ago(25) }), old(900, "time/resume-9"), null], NOW);
+  assert.deepEqual(got, [{ number: 883, sure: true }, { number: 882, sure: true }, { number: 881, sure: false }, { number: 88, sure: true }]);
+  for (const v of [[], null, undefined]) assert.deepEqual(replacedCandidates(pr, v, NOW), []);
+  assert.deepEqual(replacedCandidates({ number: 9 }, [old(8, "")], NOW), [{ number: 8, sure: false }], "본문·갈래가 없으면 짐작하지 않음");
+  assert.equal(replacedCandidates(pr, Array.from({ length: 30 }, (_, i) => old(800 + i, "q")), NOW).length, 8);
+});
+
+test("2.199.0 [실패·없음] 닫고 새로 연 PR: 앞 PR의 FAIL 지적을 검수에 넘기고, 남이 쓴 번호·읽기 실패는 무시하고 검수는 그대로", async () => {
+  const bot = { login: "github-actions[bot]", id: 41898282, type: "Bot" };
+  const fail = (body) => ({ user: bot, created_at: ago(2), body: C.claudeReviewComment({ sha: "a".repeat(40), verdict: "FAIL", summary: "s", findings: [{ path: "p.mjs", line: 1, body }], runUrl: "u" }) });
+  const comments = { 12: [fail("앞 지적"), { user: { login: "own", type: "User" }, body: "#14로 다시 올렸습니다" }], 11: [fail("무관"), { user: { login: "stranger", type: "User" }, body: "#14 참고" }] };
+  const now = new Date().toISOString();
+  const ro = { get: async () => [old(13, "z", { closed_at: now }), old(12, "y", { closed_at: now }), old(11, "x", { closed_at: now })], all: async (p) => { const n = Number(/issues\/(\d+)/.exec(p)[1]); if (n === 13) throw new Error("502"); return comments[n]; } };
+  const saved = process.env.GITHUB_REPOSITORY; process.env.GITHUB_REPOSITORY = "own/r";
+  try {
+    const got = await replacedComments(ro, { number: 14, body: "", head: { ref: "new" } });
+    assert.deepEqual(C.previousFailFindings(got, "b".repeat(40)).map((f) => f.body), ["앞 지적"]);
+    assert.deepEqual(await replacedComments({ get: async () => { throw new Error("x"); } }, { number: 14 }), []);
+  } finally { if (saved === undefined) delete process.env.GITHUB_REPOSITORY; else process.env.GITHUB_REPOSITORY = saved; }
+});
+
+test("2.199.0 [경로] 검수 FAIL 댓글에 '같은 PR에서 고치기' 안내가 붙어도 판정 표시는 그대로 읽힘", () => {
+  const body = C.claudeReviewComment({ sha: "a".repeat(40), verdict: "FAIL", summary: "s", findings: [{ path: "p", line: 1, body: "b" }], runUrl: "u", next: PM_FAIL_NEXT });
+  assert.ok(body.includes(PM_FAIL_NEXT));
+  assert.equal(C.parseClaudeReview(body).findings.length, 1);
+  assert.ok(!C.claudeReviewComment({ sha: "a".repeat(40), verdict: "PASS", runUrl: "u" }).includes("**다음**"));
 });

@@ -17,7 +17,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { execFileSync, spawnSync } from "node:child_process";
 import { fileURLToPath, pathToFileURL } from "node:url";
-import { impactViolations, waivedFiles, ARCH_WAIVER_RE } from "./doc-sync.mjs";
+import { impactViolations, partialDocs, waivedFiles, ARCH_WAIVER_RE } from "./doc-sync.mjs";
 import { addedLinesByFile, wordingHits, wordingMessages, longDotChunks } from "./wording.mjs";
 import { isTestPath, isNodeTest } from "./test-files.mjs";
 import { changeErrors, isChangePath, CHANGES_DIR, PATCH_NOTES_FILE } from "./changes.mjs";
@@ -132,6 +132,8 @@ export function runPreflight({ cwd = process.cwd(), base = "origin/main", run = 
       const v = impactViolations(changed.filter((f) => !waived.has(f)), cfg.rules, waivedFiles(commits, ARCH_WAIVER_RE));
       if (v.length) fail(`영향 문서 ${v.length}건 빠짐`, v.map((x) => `❌ 영향 규칙 ${x.rule}: ${x.hit.slice(0, 3).join(", ")} → ${x.must.join(" / ")} 중 하나도 같이 고치기`));
       else parts.push(`영향 문서 규칙 ${cfg.rules?.length ?? 0}개 통과`);
+      const part = partialDocs(changed.filter((f) => !waived.has(f)), cfg.rules, commits.map((c) => c.msg));
+      if (part.length) fail(`같은 규칙의 문서 ${part.length}건 안 고침`, part.map((x) => `❌ 영향 규칙 ${x.rule}: ${x.missing.join(", ")}도 고치거나, 상관없으면 커밋 글에 \`Docs-Skip: ${x.missing[0]} - 이유\``));
       // 2.142.0 문구 규칙: 새로 쓴 화면·문서 줄의 금지 표현(엔진 목록 wording.mjs)
       let patch = "";
       try { patch = git("diff", "--no-renames", "-U0", `${base}...HEAD`); } catch { /* 위에서 비교 기준을 이미 봄 */ }

@@ -13,6 +13,9 @@ export const BANNED_WORDING = Object.freeze([
   { bad: "다시배우기", fix: "재학습" },
   { bad: "우리 기준", fix: "기준의 이름 그대로(예: 검증 기준·판정 기준)" },
   { bad: "이렇게 정한 이유", fix: "근거 또는 설계 근거" },
+  { bad: "보관함 열쇠", fix: "캐시 키" },   // 2.199.0: 대시보드 #243·허브 #903이 이 말로 되돌아옴
+  { bad: "패키지 보관함", fix: "패키지 캐시" },
+  { bad: "작업 갈래", fix: "통합 브랜치" },
 ]);
 
 const list = () => BANNED_WORDING.filter((w) => w.bad.includes(" ") || !BANNED_WORDING.some((o) => o !== w && o.bad.replace(/ /g, "") === w.bad))
