@@ -31,7 +31,7 @@ test("2.210.0 [경로] 지시에 적은 명령 목록이 워크플로 --allowedT
 
 test("2.216.0 [경로·경계] 스텝 검수·재검수·미리 검수 지시에 그 단계의 목록이 한 번 들어가고 Codex에는 없다 — 일부만 되는 npm·npx는 거절 목록에 적지 않는다", () => {
   const refused = (r) => r.split("\n").find((l) => l.startsWith("- 거절되는 것:"));
-  const plan = { goal: "g", steps: [{ id: 1, title: "t", task: "x", done_when: ["d"], paths: ["a"], needs: [] }] };
+  const plan = { goal: "g", steps: [{ id: 1, title: "t", task: "x", done_when: ["d"], stop_if: [] }] };
   const review = stepPrompt(plan, 1, "origin/main"), pre = stepPrompt(plan, 1, "abc", { pre: true });
   once(review, bashRule(STEP_REVIEW_BASH));
   once(recheckPrompt(plan, [1], "origin/main"), bashRule(STEP_REVIEW_BASH));
