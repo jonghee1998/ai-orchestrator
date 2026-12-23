@@ -60,7 +60,7 @@ function repo() {
   w("scripts/orch/widget.mjs", "export const x = 1;\n");
   w("scripts/orch/widget.test.mjs", 'import test from "node:test"; import assert from "node:assert"; import { x } from "./widget.mjs"; test("x", () => assert.equal(x, 1));\n');
   w("src/lib/patchnotes.ts", 'export const PATCH_NOTES = [\n  { version: "2.104.11", date: "2026-12-18", title: "t", items: ["a"] },\n];\n');
-  w("docs/changes/2.202.0.json", chg("2.202.0"));
+  w("docs/changes/2.200.0.json", chg("2.200.0"));
   git("add", "-A"); git("commit", "-qm", "base");
   git("branch", "base");
   git("checkout", "-qb", "work");
@@ -73,7 +73,7 @@ test("2.106.0 pm-preflight 실제 저장소: 영향 문서 빠짐·버전 겹침
     const run = () => runPreflight({ cwd: dir, base: "base", fetch: false });
     // 엔진 코드만 고침(매뉴얼 없음) + 패치노트 번호를 main과 같게 + 테스트가 깨지게
     w("scripts/orch/widget.mjs", "export const x = 2;\n");
-    w("docs/changes/2.201.0.json", chg("2.202.0"));   // 파일 이름과 다른 번호
+    w("docs/changes/2.201.0.json", chg("2.200.0"));   // 파일 이름과 다른 번호
     git("add", "-A"); git("commit", "-qm", "change");
     let r = run();
     assert.equal(r.ok, false);
