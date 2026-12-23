@@ -1,0 +1,544 @@
+// 순찰 하나로(2.21.0, 개선 14번): 규칙마다 '걸리는 예'와 '안 걸리는 예', 그리고 타이머가 다시 흩어지지 않게 하는 점검.
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+import { alertBody, alertSettled, SETTLED_NOTE } from "./repeat-guard.mjs";
+import { TIMERS, RULES, CATCH_ACTS, needs, reconcile, reconcileRepo, missedGo, planOpen, planNextBusy, stalePlan, cancelledState, staleRetries, STALE_PLAN_MARK, PLAN_RETRY_MAX, recoverMergedDue, finalSyncOverdue, parkedSince, laneIdle, LANE_HALTED } from "./reconcile.mjs";
+import * as C from "./core.mjs";
+
+const HUB = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..");
+const NOW = Date.parse("2026-12-11T12:00:00Z");
+const ago = (min) => new Date(NOW - min * 60000).toISOString();
+const rules = (acts) => acts.map((a) => `${a.rule}:${a.act}`);
+const run = (st, facts, opts = {}) => rules(reconcile(st, facts, { nowMs: NOW, ...opts }));
+
+// 규칙 id → [걸리는 예, 안 걸리는 예]. 아래 '모든 규칙에 예가 있음' 점검이 RULES와 이 표를 맞춘다.
+const H = { head: "h1", codexResult: "pass", fallback: false, held: false, url: "u" };
+const MARK = "<!-- orch:auto-plan -->";
+// G7 판정 도우미: 기본은 '마지막 감사 수정 필요, 2시간 멈춤'인 자동 계획
+const sp = ({ idle = 180, auto = true, body = `${MARK}\n계획`, labels = [], title = "[plan] a", reviews = [{ round: 1, hash: "h", verdict: "REVISE" }], retries = 0, hash = "h", next = { next: "revise", final: false }, roundsLeft = true, author = "me", owner = "me", reviseFailed = false, runs = [], quick = 0, quickCapNoted = false, gated = false, updatedAt } = {}) =>
+  stalePlan({ auto, issue: { number: 155, state: "open", title, body, labels, updated_at: updatedAt ?? ago(idle), user: { login: author } }, owner, autoMark: MARK, reviews, retries, hash, next, roundsLeft, reviseFailed, runs, quick, quickCapNoted, gated, nowMs: NOW });
+
+const CASES = {
+  R1: [() => assert.deepEqual(needs({ status: "reviewing", pr: 5 }, NOW), ["review"]),
+       () => assert.deepEqual(needs({ status: "reviewing" }, NOW), [])],
+  R2: [() => assert.deepEqual(run({ status: "reviewing", pr: 5, updatedAt: ago(TIMERS.reviewIdleMin + 1) }, { review: null }), ["R2:block"]),
+       () => assert.deepEqual(run({ status: "reviewing", pr: 5, updatedAt: ago(TIMERS.reviewIdleMin - 1) }, { review: null }), [])],
+  R3: [() => assert.deepEqual(run({ status: "reviewing", pr: 5, updatedAt: ago(1), codexReviewFor: "h1", reviewRequestedAt: ago(TIMERS.codexSilentMin + 1) },
+         { review: { ...H, codexResult: "none" } }), ["R3:nudgeCodex"]),
+       () => {
+         const st = { status: "reviewing", pr: 5, updatedAt: ago(1), codexReviewFor: "h1", reviewRequestedAt: ago(TIMERS.codexSilentMin + 1) };
+         assert.deepEqual(run({ ...st, nudged: ["h1"] }, { review: { ...H, codexResult: "none" } }), [], "커밋당 한 번");
+         assert.deepEqual(run({ ...st, reviewRequestedAt: ago(TIMERS.codexSilentMin - 1) }, { review: { ...H, codexResult: "none" } }), []);
+         assert.deepEqual(run(st, { review: { ...H, codexResult: "none", fallback: true } }), [], "대체 검수 중엔 Codex를 다시 부르지 않음");
+       }],
+  R4: [() => assert.deepEqual(run({ status: "reviewing", pr: 5, updatedAt: ago(TIMERS.reviewIdleMin + 1) }, { review: H }), ["R4:block"]),
+       () => {
+         assert.deepEqual(run({ status: "reviewing", pr: 5, updatedAt: ago(TIMERS.reviewIdleMin - 1) }, { review: H }), []);
+         assert.deepEqual(run({ status: "reviewing", pr: 5, updatedAt: ago(999) }, { review: { ...H, held: true } }), [], "보류 중인 검수는 시간이 가지 않음");
+       }],
+  R5: [() => {
+         assert.deepEqual(reconcile({ status: "fixing", held: { mode: "fix" } }, {}, { nowMs: NOW }), [{ rule: "R5", act: "dispatch", mode: "fix" }]);
+         assert.deepEqual(reconcile({ status: "implementing", held: { mode: "implement" } }, {}, { nowMs: NOW }), [{ rule: "R5", act: "dispatch", mode: "implement" }]);
+         assert.deepEqual(needs({ status: "implementing", held: { mode: "implement" }, requestedAt: ago(999) }, NOW), [], "보류 중엔 실행 목록을 읽지 않음");
+       },
+       () => assert.deepEqual(run({ status: "implementing", requestedAt: ago(1) }, {}), [])],
+  R6: [() => assert.deepEqual(run({ status: "implementing", requestedAt: ago(TIMERS.workPushedMin + 1) }, { workBusy: false, workEnded: false }), ["R6:recoverPushed"]),
+       () => {
+         assert.deepEqual(run({ status: "implementing", requestedAt: ago(TIMERS.workPushedMin + 1) }, { workBusy: true }), [], "실행 중이면 기다림");
+         assert.deepEqual(run({ status: "fixing", requestedAt: ago(TIMERS.workPushedMin + 1) }, { workBusy: false }), [], "수정은 R8만");
+       }],
+  R7: [() => assert.deepEqual(run({ status: "implementing", requestedAt: ago(TIMERS.workPushedMin + 1) }, { workBusy: false, workEnded: true }), ["R6:recoverPushed", "R7:redispatch"]),
+       () => {
+         const st = { status: "implementing", requestedAt: ago(TIMERS.workPushedMin + 1), redispatchedAt: ago(1) };
+         assert.deepEqual(run(st, { workBusy: false, workEnded: true }), ["R6:recoverPushed"], "한 번만");
+         assert.deepEqual(needs(st, NOW), ["workBusy"], "다시 맡긴 뒤엔 끝난 실행을 읽지 않음");
+       }],
+  R8: [() => {
+         assert.deepEqual(run({ status: "fixing", requestedAt: ago(TIMERS.workIdleMin + 1) }, { workBusy: false }), ["R8:recoverPushed", "R8:block"]);
+         assert.deepEqual(run({ status: "implementing", requestedAt: ago(TIMERS.workIdleMin + 1), redispatchedAt: ago(30) }, { workBusy: false }),
+           ["R6:recoverPushed", "R8:block"], "회수는 한 번만 시도");
+       },
+       () => {
+         assert.deepEqual(run({ status: "fixing", requestedAt: ago(TIMERS.workIdleMin + 1) }, { workBusy: true }), []);
+         assert.deepEqual(needs({ status: "fixing", requestedAt: ago(TIMERS.workIdleMin - 1) }, NOW), [], "75분 전엔 실행 목록도 읽지 않음");
+       }],
+  R9: [() => assert.deepEqual(run({ status: "awaiting_merge", finalPr: 9 }, { finalPr: { open: true, merged: false } }, { auto: true }), ["R9:autoFinal"]),
+       () => assert.deepEqual(run({ status: "awaiting_merge", finalPr: 9 }, { finalPr: { open: true, merged: false } }, { auto: false }), ["R11:finalConflict"])],
+  R10: [() => {
+          assert.deepEqual(run({ status: "finalizing", finalPr: 9 }, { finalPr: { open: true } }), ["R10:evaluateFinal"]);
+          assert.deepEqual(run({ status: "rechecking", finalPr: 9 }, { finalPr: { open: true } }), ["R10:evaluateFinal"]);
+        },
+        () => assert.deepEqual(run({ status: "rechecking", finalPr: 9 }, { finalPr: { open: false, merged: true } }), [], "재검수 중 반영은 이벤트가 처리")],
+  R11: [() => assert.equal(finalSyncOverdue(ago(TIMERS.finalSyncMin + 1), NOW), true),
+        () => {
+          assert.equal(finalSyncOverdue(ago(TIMERS.finalSyncMin - 1), NOW), false);
+          assert.deepEqual(run({ status: "finalizing", finalPr: 9 }, { finalPr: { open: true } }), ["R10:evaluateFinal"], "최종 판정 중엔 충돌 정리를 따로 부르지 않음");
+        }],
+  R12: [() => {
+          assert.deepEqual(run({ status: "awaiting_merge", finalPr: 9 }, { finalPr: { open: false, merged: true } }), ["R12:finish"]);
+          assert.deepEqual(run({ status: "finalizing", finalPr: 9 }, { finalPr: { open: false, merged: true } }), ["R12:finish"]);
+        },
+        () => assert.deepEqual(run({ status: "awaiting_merge", finalPr: 9 }, { finalPr: null }), [], "PR을 못 읽으면 아무것도 하지 않음")],
+  R13: [() => assert.deepEqual(run({ status: "awaiting_merge", finalPr: 9 }, { finalPr: { open: false, merged: false } }), ["R13:cancelFinal"]),
+        () => assert.deepEqual(run({ status: "done", finalPr: 9 }, { finalPr: { open: false, merged: false } }), [])],
+  R14: [() => assert.equal(recoverMergedDue(ago(TIMERS.recoverMergedMin), NOW), true),
+        () => assert.equal(recoverMergedDue(ago(TIMERS.recoverMergedMin - 1), NOW), false, "막 합쳐진 PR은 이벤트 실행 몫")],
+  P: [() => {
+        assert.equal(parkedSince({ blockedAt: ago(TIMERS.parkMin), updatedAt: ago(1) }, NOW), true, "중단 뒤 다른 저장이 시계를 되돌리지 않음");
+        assert.equal(parkedSince({ updatedAt: ago(TIMERS.parkMin) }, NOW), true, "blockedAt 없는 예전 run");
+      },
+      () => assert.equal(parkedSince({ blockedAt: ago(TIMERS.parkMin - 1), updatedAt: ago(999) }, NOW), false)],
+  G1: [() => assert.deepEqual(rules(reconcileRepo({ auto: true, active: false })), ["G1:startWaiting", "G2:planNext", "G7:stalePlans"]),
+       () => {
+         assert.deepEqual(rules(reconcileRepo({ auto: true, active: true })), ["G7:stalePlans"], "진행 중이면 G1·G2는 안 함");
+         // 2.163.0: 다른 run이 돌고 있어도 기다리는 화면 시안이 있으면 G1(시안만 시작). 수동 모드나 시안이 없으면 안 함.
+         assert.deepEqual(rules(reconcileRepo({ auto: true, active: true, mockupWaiting: 1 })), ["G1:startWaiting", "G7:stalePlans"], "2.163.0 기다리는 시안");
+         assert.deepEqual(rules(reconcileRepo({ auto: false, active: true, mockupWaiting: 1 })), [], "2.163.0 수동 모드는 안 함");
+         assert.deepEqual(rules(reconcileRepo({ auto: true, active: false, mockupWaiting: 2 })), ["G1:startWaiting", "G2:planNext", "G7:stalePlans"], "2.163.0 G1 두 번 넣지 않음");
+         assert.deepEqual(reconcileRepo({ auto: false, active: false }), []);
+       }],
+  R15: [() => {
+          const st = { status: "blocked", blockKind: "work", blockedAt: ago(5) };
+          assert.deepEqual(run(st, {}, { unblockOpen: true }), ["R15:pmUnblock"]);
+        },
+        () => {
+          const st = { status: "blocked", blockKind: "work", blockedAt: ago(5) };
+          assert.deepEqual(run(st, {}, { unblockOpen: false }), [], "관문이 닫혀 있으면 기다림");
+          assert.deepEqual(run({ ...st, unblockAt: ago(4) }, {}, { unblockOpen: true }), [], "중단당 한 번");
+          assert.deepEqual(run({ ...st, blockKind: "final" }, {}, { unblockOpen: true }), [], "최종 PR 문제는 사람 몫");
+          assert.deepEqual(run({ ...st, blockKind: "branch" }, {}, { unblockOpen: true }), [], "2.100.6 지워진 통합 브랜치도 사람 몫");
+          assert.deepEqual(run({ status: "blocked", blockKind: "work", updatedAt: ago(999) }, {}, { unblockOpen: true }), [], "2.21.0 전에 중단된 run은 깨우지 않음");
+        }],
+  L1: [() => assert.equal(laneIdle({ status: "reviewing", lanes: {} }), true, "레인이 다 끝났는데 다음 스텝·최종 PR이 안 열림"),
+       () => {
+         assert.equal(laneIdle({ status: "implementing", lanes: { 2: { status: "implementing" } } }), false, "진행 중인 레인 있음");
+         assert.equal(laneIdle({ status: "implementing", lanes: null }), false, "순차 run");
+         assert.equal(laneIdle({ status: "implementing" }), false, "순차 run(예전 상태)");
+         for (const status of LANE_HALTED) assert.equal(laneIdle({ status, lanes: {} }), false, `${status}는 건드리지 않음`);
+       }],
+  G3: [() => assert.deepEqual(rules(reconcileRepo({ auto: false, active: true, pmPrs: 1 })), ["G3:pmMerge"], "자동 모드와 무관"),
+       () => assert.deepEqual(reconcileRepo({ auto: false, active: true, pmPrs: 0 }), [])],
+  G4: [() => assert.deepEqual(rules(reconcileRepo({ hasToken: true })), ["G4:tokenCheck", "G5:setupCheck", "G9:doneBoards"], "할 일이 없어도 토큰은 봄"),
+       () => assert.deepEqual(reconcileRepo({ hasToken: false }), [], "토큰이 없으면 엔진 자체가 실패로 드러남")],
+  G5: [() => assert.ok(rules(reconcileRepo({ hasToken: true })).includes("G5:setupCheck"), "할 일이 없어도 설정은 봄"),
+       () => assert.ok(!rules(reconcileRepo({ hasToken: false })).includes("G5:setupCheck"), "Issue를 쓸 토큰이 없으면 건너뜀")],
+  G6: [() => assert.deepEqual(rules(reconcileRepo({ hub: true })), ["G6:keeperCheck"], "허브는 할 일이 없어도 지킴이를 봄"),
+       () => assert.ok(!rules(reconcileRepo({ hasToken: true, auto: true, pmPrs: 1 })).includes("G6:keeperCheck"), "프로젝트 저장소는 지킴이가 없음")],
+  G7: [() => {
+         // 2026-12-05 ai-teaching #155: 감사 '수정 필요' 뒤 수정 실행이 취소되어 6일 멈춤 → 낡았으니 닫고 새 계획
+         assert.equal(sp({ idle: 6 * 1440 }).act, "close");
+         assert.deepEqual(sp({ idle: TIMERS.planIdleMin }), { act: "revise", final: false, reason: "감사가 수정 필요인데 수정하지 않음" });
+         assert.equal(sp({ next: { next: "revise", final: true } }).final, true, "마지막 라운드면 고친 뒤 바로 시작");
+         assert.equal(sp({ next: { next: "go" } }).act, "go", "감사 OK인데 시작 안 됨");
+         assert.equal(sp({ reviews: [] }).act, "review", "감사가 한 번도 안 돎");
+         assert.equal(sp({ reviews: [{ round: 1, hash: "old" }] }).act, "review", "고친 계획을 감사하지 않음");
+         assert.equal(sp({ reviews: [{ round: 3, hash: "old" }], roundsLeft: false }).act, "close", "감사 라운드를 다 씀");
+         assert.equal(sp({ retries: PLAN_RETRY_MAX }).act, "close", "다시 부르기를 다 씀");
+         assert.equal(sp({ hash: null }).act, "close", "계획 형식 오류");
+         assert.equal(sp({ next: null }).act, "close", "판정 없는 감사");
+         // 2.63.0 검수: 마지막 감사가 실패(ERROR)면 수정을 헛되이 부르지 않고 바로 닫음(next가 revise로 잘못 와도)
+         assert.deepEqual(sp({ reviews: [{ round: 1, hash: "h", verdict: "ERROR" }] }), { act: "close", reason: "마지막 감사가 판정 없이 끝남" }, "실패한 감사 뒤에는 수정을 부르지 않음");
+         assert.equal(sp({ reviews: [{ round: 1, hash: "h" }], next: { next: "go" } }).act, "close", "판정 없는 감사로는 시작하지 않음");
+         assert.ok(rules(reconcileRepo({ auto: true, active: true })).includes("G7:stalePlans"), "run이 돌고 있어도 봄");
+         // 2.82.1 PD #183·허브 #508: PM 자동 수정이 고친 계획을 쓰지 못함(목표가 바뀜) → plan-revise는 '이미 반영함'으로 건너뜀.
+         // 2시간씩 두 번 다시 부르지 않고 순찰 한 번(20분) 뒤 닫는다.
+         assert.deepEqual(sp({ reviseFailed: true, idle: TIMERS.planReviseFailMin }), { act: "close", reason: "PM 자동 수정이 감사 지적으로 고친 계획을 쓰지 못함(다시 불러도 같은 결과)" });
+         assert.equal(sp({ reviseFailed: true, idle: TIMERS.planIdleMin }).act, "close", "2시간 뒤에도 다시 부르지 않고 닫음");
+       },
+       () => {
+         assert.equal(sp({ idle: TIMERS.planIdleMin - 1 }), null, "아직 진행 중일 수 있음");
+         // 2.82.1: 바로 닫는 건 '수정 실패' 표시가 지금 계획(같은 해시)·REVISE 감사에 붙었을 때만
+         assert.equal(sp({ reviseFailed: true, idle: TIMERS.planReviseFailMin - 1 }), null, "방금 실패 — 순찰 한 번은 기다림");
+         assert.equal(sp({ reviseFailed: true, idle: 30, reviews: [{ round: 1, hash: "old", verdict: "REVISE" }] }), null, "계획이 고쳐졌으면 새 감사 차례");
+         assert.equal(sp({ reviseFailed: true, idle: 30, reviews: [{ round: 1, hash: "h", verdict: "OK" }], next: { next: "go" } }), null, "감사 OK면 시작 차례(2시간 규칙)");
+         assert.equal(sp({ reviseFailed: true, idle: 30, hash: null }), null, "형식 오류는 2시간 규칙대로");
+         assert.equal(sp({ auto: false }), null, "자동 모드가 아니면 사람 몫");
+         assert.equal(sp({ body: "사람이 쓴 계획" }), null, "사람이 쓴 계획은 건드리지 않음");
+         for (const l of ["orch:go", "orch:wait", "orch:run", "orch:blocked", "orch:done", "orch:cancel"]) assert.equal(sp({ labels: [{ name: l }] }), null, `${l}: 이미 시작됐거나 G1이 이어 줄 차례`);
+         // 공개 저장소: 소유자가 아닌 사람이 자동 계획 표시를 흉내 낸 Issue는 다시 잇지 않음(감사·수정·시작 모두)
+         assert.equal(sp({ author: "stranger" }), null, "소유자가 쓴 Issue만");
+         assert.equal(sp({ owner: "" }), null, "소유자를 모르면 손대지 않음");
+         // 다시 부르기 횟수는 순찰 자신(소유자)이 단 표시 댓글만 센다
+         const cm = (login, body = `${STALE_PLAN_MARK}\n🔁`) => ({ user: { login }, body });
+         assert.equal(staleRetries([cm("me"), cm("stranger"), cm("stranger"), cm("me", "그냥 댓글")], "me"), 1);
+         assert.equal(staleRetries([cm("stranger"), cm("stranger")], "me"), 0, "남의 표시로 다시 부르기를 다 쓴 것처럼 만들 수 없음");
+         assert.equal(staleRetries([], undefined), PLAN_RETRY_MAX, "누가 믿을 만한지 모르면 더 부르지 않음");
+         assert.equal(sp({ title: "버그 신고" }), null, "계획이 아님");
+         assert.equal(stalePlan({ auto: true, issue: { state: "open", title: "[plan] a", body: MARK, labels: [], user: { login: "me" } }, owner: "me", autoMark: MARK, hash: "h", next: { next: "go" }, nowMs: NOW }), null, "바뀐 시각을 모르면 멈췄다고 보지 않음");
+         assert.ok(!rules(reconcileRepo({ auto: false, hasToken: true })).includes("G7:stalePlans"));
+         // 일시정지·주간 잠금이면 감사가 건너뛰므로 G7도 쉰다(안 그러면 사람 없이 계획 닫기·새 계획이 되풀이됨)
+         assert.ok(!rules(reconcileRepo({ auto: true, active: true, gated: true })).includes("G7:stalePlans"), "일시정지 중에는 멈춘 계획을 건드리지 않음");
+       }],
+  // 2.88.0 ai-teaching #291: 원인 run #287이 끝까지 통과했는데 사람이 닫을 때까지 알림이 새 계획을 막았다.
+  G8: [() => {
+         assert.ok(rules(reconcileRepo({ alertOpen: true })).includes("G8:alertSettle"), "자동 모드와 무관");
+         const al = { body: alertBody({ owner: "o", repo: "r", items: [{ key: "k", reason: "검증 3회 연속 실패", runs: [287, 290], first: ago(60), last: ago(30) }] }) };
+         const done = (n) => ({ number: n, state: "closed", labels: [{ name: C.LABELS.done }] });
+         assert.deepEqual(alertSettled(al, { 287: done(287), 290: done(290) }), { close: true, runs: [287, 290] });
+         assert.match(SETTLED_NOTE([287]), /#287.*끝까지 통과.*다시 열려요/);
+       },
+       () => {
+         assert.ok(!rules(reconcileRepo({ alertOpen: false, hasToken: true, auto: true })).includes("G8:alertSettle"));
+         const al = { body: alertBody({ owner: "o", repo: "r", items: [{ key: "k", reason: "x", runs: [287, 290], first: ago(60), last: ago(30) }] }) };
+         const done = { state: "closed", labels: [{ name: C.LABELS.done }] };
+         assert.equal(alertSettled(al, { 287: done, 290: { state: "open", labels: [{ name: C.LABELS.blocked }] } }).close, false, "하나라도 아직 멈춤");
+         assert.equal(alertSettled(al, { 287: done, 290: { state: "closed", labels: [{ name: "orch:cancel" }] } }).close, false, "취소된 run은 고쳐진 게 아님");
+         assert.equal(alertSettled(al, { 287: done, 290: null }).close, false, "못 읽으면 닫지 않음");
+         assert.equal(alertSettled({ body: "그냥 Issue" }, {}).close, false, "적힌 run이 없으면 닫지 않음");
+         const src = fs.readFileSync(path.join(HUB, "scripts/orch/main.mjs"), "utf8");
+         assert.match(src, /alertOpen: alerts\.length > 0/, "순찰이 열린 알림을 넘김");
+         assert.match(src, /a\.act === "alertSettle"\) await settleAlerts\(alerts\)/, "G8 연결");
+       }],
+  // 2.97.0 ai-teaching #190: 12-06에 끝나 닫히고 orch:done인데 본문은 '⛔ 중단 — 판단 필요'로 남아 상황판이 멈춘 계획처럼 보임.
+  G9: [() => {
+         assert.ok(rules(reconcileRepo({ hasToken: true })).includes("G9:doneBoards"), "자동 모드·일시정지와 무관하게 늘 봄");
+         assert.ok(rules(reconcileRepo({ hasToken: true, auto: true, active: true, gated: true })).includes("G9:doneBoards"), "일시정지 중에도 표시는 맞춤");
+         const issue = (status, extra = {}) => ({ number: 190, state: "closed", labels: [{ name: C.LABELS.done }], body: C.stateMarker({ v: 1, status, step: 1 }), ...extra });
+         for (const st of ["blocked", "implementing", "reviewing", "fixing", "finalizing", "awaiting_merge", "cancelled"]) assert.equal(C.staleDoneBoard(issue(st)), true, st);
+         const src = fs.readFileSync(path.join(HUB, "scripts/orch/main.mjs"), "utf8");
+         assert.match(src, /a\.act === "doneBoards"\) await syncDoneBoards\(\)/, "G9 연결");
+       },
+       () => {
+         assert.ok(!rules(reconcileRepo({ hasToken: false })).includes("G9:doneBoards"), "Issue를 쓸 토큰이 없으면 건너뜀");
+         const issue = (status, extra = {}) => ({ number: 7, state: "closed", labels: [{ name: C.LABELS.done }], body: C.stateMarker({ v: 1, status }), ...extra });
+         assert.equal(C.staleDoneBoard(issue("done")), false, "이미 완료로 맞음");
+         const doneEmpty = issue("done"); doneEmpty.body += "\n<!-- orch-board:start -->\n### 진행 상황 (orchestrator)\n- [ ] Step 1. a\n- [ ] Step 2. b\n<!-- orch-board:end -->";
+         assert.equal(C.staleDoneBoard(doneEmpty), true, "2.98.4: 완료인데 진행 칸이 빈 채(#190)");
+         const doneFull = issue("done"); doneFull.body += "\n<!-- orch-board:start -->\n### 진행 상황 (orchestrator)\n- [x] Step 1. a — 완료\n- [x] Step 2. b — 완료\n<!-- orch-board:end -->";
+         assert.equal(C.staleDoneBoard(doneFull), false, "2.98.4: 모두 체크면 조용함");
+         const planText = issue("done"); planText.body = "- [ ] 계획 설명 속 체크 칸\n" + planText.body;
+         assert.equal(C.staleDoneBoard(planText), false, "진행 상황 블록 밖 체크 칸은 보지 않음");
+         assert.equal(C.staleDoneBoard(issue("blocked", { state: "open" })), false, "열린 계획은 본문이 사실(다시 돌리는 중일 수 있음)");
+         assert.equal(C.staleDoneBoard(issue("blocked", { labels: [{ name: C.LABELS.blocked }] })), false, "orch:done 없이 닫힌 계획은 건드리지 않음");
+         assert.equal(C.staleDoneBoard(issue("blocked", { pull_request: {} })), false, "PR은 계획이 아님");
+         assert.equal(C.staleDoneBoard({ number: 8, state: "closed", labels: [{ name: C.LABELS.done }], body: "상태 블록 없음" }), false, "진행 표시가 없으면 맞출 것도 없음");
+       }],
+  // 2.139.0 시험장 #837(12-19): orch:go 라벨 이벤트 실행이 허브 엔진 내려받기 403 세 번으로 실패 → 계획이 아무도 모르게 시작 안 됨.
+  G10: [() => {
+         assert.ok(rules(reconcileRepo({ goLeft: 1 })).includes("G10:missedGo"), "자동 모드와 무관(사람이 붙인 orch:go도)");
+         assert.ok(rules(reconcileRepo({ goLeft: 1, auto: true, active: true })).includes("G10:missedGo"), "run이 돌고 있어도 봄(시작은 start()가 차례를 정함)");
+         const plan = { number: 837, title: "[plan] x", state: "open", user: { login: "o" }, labels: [{ name: "orch:go" }], updated_at: ago(TIMERS.missedGoMin) };
+         assert.equal(missedGo({ issue: plan, owner: "o", goActor: "o", nowMs: NOW }), true, "소유자가 붙인 orch:go가 10분째 그대로");
+         assert.equal(missedGo({ issue: { ...plan, labels: ["orch:go", "orch:blocked", "orch:run"] }, owner: "o", goActor: "o", nowMs: NOW }), true, "멈춘 run 재개용 orch:go도");
+         const src = fs.readFileSync(path.join(HUB, "scripts/orch/main.mjs"), "utf8");
+         assert.match(src, /goLeft: goLeft\.length/, "순찰이 orch:go 계획 수를 넘김");
+         assert.match(src, /a\.act === "missedGo"\) await startMissedGo\(goLeft\)/, "G10 연결");
+         assert.match(src, /R\.missedGo\(\{ issue, owner: OWNER, goActor \}\)[\s\S]{0,400}await start\(run, OWNER\)/, "판정 뒤 start()로 시작(소유자 기준 그대로)");
+       },
+       () => {
+         assert.ok(!rules(reconcileRepo({ goLeft: 0, auto: true, hasToken: true })).includes("G10:missedGo"), "orch:go 계획이 없으면 안 봄");
+         assert.ok(!rules(reconcileRepo({ goLeft: 2, gated: true })).includes("G10:missedGo"), "일시정지·주간 잠금이면 시작해도 멈추므로 건너뜀");
+         const plan = { number: 9, title: "[plan] x", state: "open", user: { login: "o" }, labels: [{ name: "orch:go" }], updated_at: ago(TIMERS.missedGoMin) };
+         const no = (issue, extra = {}, why) => assert.equal(missedGo({ issue, owner: "o", goActor: "o", nowMs: NOW, ...extra }), false, why);
+         no({ ...plan, updated_at: ago(TIMERS.missedGoMin - 1) }, {}, "막 붙임 — 라벨 이벤트 실행이 아직 줄 서 있을 수 있음");
+         no(plan, { goActor: "x" }, "소유자가 아닌 사람이 붙인 orch:go");
+         no(plan, { goActor: null }, "누가 붙였는지 모르면 시작 안 함");
+         no({ ...plan, user: { login: "x" } }, {}, "소유자가 쓰지 않은 계획");
+         no({ ...plan, labels: [{ name: "orch:run" }] }, {}, "orch:go가 없음(start()가 이미 뗌)");
+         no({ ...plan, labels: [{ name: "orch:go" }, { name: "orch:cancel" }] }, {}, "취소 라벨이 같이 있으면 사람 몫");
+         no({ ...plan, state: "closed" }, {}, "닫힌 계획");
+         no({ ...plan, title: "버그" }, {}, "[plan]이 아님");
+         no({ ...plan, pull_request: {} }, {}, "PR");
+         no({ ...plan, updated_at: undefined }, {}, "바뀐 시각을 모르면 안 함");
+       }],
+  // 2.141.0 12-19 퀀트 #557·#558·#560·#562: 계획도 orch:pm도 아닌 PR로 직접 반영 → 엔진 검수·사파리 화면 검사·화면 시안이 안 따라감.
+  G11: [() => {
+         assert.ok(rules(reconcileRepo({ watchOutside: true, hasToken: true })).includes("G11:outsideWork"), "순찰마다 봄");
+         assert.ok(rules(reconcileRepo({ watchOutside: true, hasToken: true, gated: true, auto: false })).includes("G11:outsideWork"), "일시정지·수동 모드여도 알림은 함");
+         const src = fs.readFileSync(path.join(HUB, "scripts/orch/main.mjs"), "utf8");
+         assert.match(src, /watchOutside: true/, "순찰이 G11을 켬");
+         assert.match(src, /a\.act === "outsideWork"\) await checkOutsideWork\(\)/, "G11 연결");
+       },
+       () => {
+         assert.ok(!rules(reconcileRepo({ watchOutside: true, hasToken: false })).includes("G11:outsideWork"), "Issue를 쓸 토큰이 없으면 건너뜀");
+         assert.ok(!rules(reconcileRepo({ hasToken: true })).includes("G11:outsideWork"), "켜지 않으면 안 봄(기존 호출 그대로)");
+       }],
+  // 2.95.5: planOpen은 판정 함수(C.blocksNextPlan)를 받아 세기만 한다.
+  G2: [() => {
+         assert.equal(planOpen([{ title: "[plan] a", state: "open", labels: [], body: '<!-- orch-state:v1 {"v":1,"status":"cancelled"} -->' }], C.blocksNextPlan), false, "취소된 계획만 있으면 plan-next를 부름");
+         assert.equal(planOpen([{ title: "[plan] a", state: "open", labels: [], pull_request: {} }], C.blocksNextPlan), false, "PR은 계획이 아님");
+       },
+       () => assert.equal(planOpen([{ title: "[plan] a", state: "open", labels: [], body: "" }], C.blocksNextPlan), true)],
+};
+
+for (const [id, [fires, quiet]] of Object.entries(CASES)) {
+  test(`순찰 ${id}: 걸리는 예`, fires);
+  test(`순찰 ${id}: 안 걸리는 예`, quiet);
+}
+
+test("모든 순찰 규칙에 걸리는/안 걸리는 예가 있음", () => {
+  assert.deepEqual(Object.keys(CASES).sort(), RULES.map((r) => r.id).sort());
+});
+
+test("설명서 순찰 표에 모든 규칙 id가 있음", () => {
+  const manual = fs.readFileSync(path.join(HUB, "docs/ORCH_MANUAL.md"), "utf8");
+  for (const r of RULES) assert.match(manual, new RegExp(`\\n\\| ${r.id} \\|`), `ORCH_MANUAL 순찰 표에 ${r.id} 없음`);
+});
+
+test("사람 판단 대기 시간은 순찰 표의 값(core.PARK_AFTER_MIN === TIMERS.parkMin)", () => {
+  assert.equal(C.PARK_AFTER_MIN, TIMERS.parkMin);
+  const issue = (st) => ({ labels: [{ name: C.LABELS.blocked }], body: C.stateMarker({ v: 1, ...st }) });
+  assert.equal(C.isParked(issue({ status: "blocked", blockedAt: ago(TIMERS.parkMin), updatedAt: ago(1) }), NOW), true);
+  assert.equal(C.isParked(issue({ status: "blocked", blockedAt: ago(1), updatedAt: ago(999) }), NOW), false);
+});
+
+// ---- 재발 방지: 타이머·잠자는 대기·cron이 다시 흩어지지 않게
+
+const engineFiles = () => fs.readdirSync(path.join(HUB, "scripts/orch")).filter((f) => f.endsWith(".mjs") && !f.endsWith(".test.mjs"));
+// 잠금의 낡음 판정(lock·codex-lock)은 순찰 타이머가 아니다. pm-merge의 기다림 2개도 2.22.0부터 TIMERS에서 온다.
+const TIMER_FILES = new Set(["reconcile.mjs", "lock.mjs", "codex-lock.mjs"]);
+const BOUNDS = new Set(["MAX_LIMIT_MS", "MAX_WAIT_MS", "WEEK_AHEAD_MAX_MS", "OPEN_GRACE_MS"]);   // 한도·주간 초기화 시각이 말이 되는지 보는 상한, 도구 시간 기록의 같이 부른 호출 여유(tool-time 2.174.0) — 기다림이 아님
+
+test("순찰 타이머는 reconcile.mjs 한 곳에만(분·밀리초 상수, minutesSince)", () => {
+  for (const f of engineFiles()) {
+    if (TIMER_FILES.has(f)) continue;
+    const src = fs.readFileSync(path.join(HUB, "scripts/orch", f), "utf8");
+    for (const m of src.matchAll(/\b([A-Z][A-Z0-9_]*_(?:MIN|MS))\s*=\s*\d/g)) {
+      assert.ok(BOUNDS.has(m[1]), `${f}: 타이머 상수 ${m[1]} — reconcile.mjs TIMERS로 옮기기`);
+    }
+    assert.doesNotMatch(src, /(const|function)\s+minutesSince\b/, `${f}: 자체 minutesSince — reconcile.mjs 것을 쓰기`);
+  }
+});
+
+test("잠자는 wait.yml을 다시 부르지 않음(2.21.0)", () => {
+  for (const f of engineFiles()) {
+    assert.doesNotMatch(fs.readFileSync(path.join(HUB, "scripts/orch", f), "utf8"), /wait\.yml\/dispatches/, `${f}: wait.yml 디스패치`);
+  }
+  const wfDir = path.join(HUB, ".github/workflows");
+  for (const f of fs.readdirSync(wfDir).filter((x) => x.startsWith("engine-"))) {
+    const y = fs.readFileSync(path.join(wfDir, f), "utf8");
+    assert.doesNotMatch(y, /wait\.yml\/dispatches/, `${f}: wait.yml 디스패치`);
+    assert.doesNotMatch(y, /\bsleep\s+"?\$/, `${f}: 잡 안에서 변수만큼 잠자기`);
+  }
+});
+
+test("cron은 정해진 워크플로에만(순찰이 타이머를 맡음)", () => {
+  const wfDir = path.join(HUB, ".github/workflows");
+  const allowed = new Set(["orchestrator.yml", "usage.yml", "retro.yml", "canary.yml", "codex-keepalive.yml", "keeper.yml", "health.yml"]);   // keeper: 매시 다시 띄우기만(2.26.0), health: 매일 아침 받침(2.47.0)   // pm-merge는 2.22.0부터 순찰 G3
+  for (const f of fs.readdirSync(wfDir).filter((x) => x.endsWith(".yml"))) {
+    if (/\n  schedule:/.test(fs.readFileSync(path.join(wfDir, f), "utf8"))) assert.ok(allowed.has(f), `${f}: 새 cron — 순찰 규칙(reconcile.mjs)으로`);
+  }
+});
+
+test("pm-merge 기다림은 순찰 타이머 표의 값(2.22.0)", async () => {
+  const pm = await import("./pm-merge.mjs");
+  assert.equal(pm.CODEX_WAIT_MS, TIMERS.pmCodexWaitMin * 60_000);
+  assert.equal(pm.REVIEW_RETRY_MS, TIMERS.pmReviewRetryMin * 60_000);
+});
+
+test("순찰은 한 줄로 선다: 정기·푸시·수동 순찰은 같은 동시 실행 그룹, PR 없는 workflow_run은 따로(2.22.0)", () => {
+  const y = fs.readFileSync(path.join(HUB, ".github/workflows/engine-orchestrator.yml"), "utf8");
+  const g = /\n      group: (.*)/.exec(y)?.[1] ?? "";
+  assert.match(g, /\|\| 'patrol' \}\}$/, "순찰은 'patrol' 그룹");
+  assert.doesNotMatch(g, /github\.event_name \}\}$/, "이벤트 이름별 그룹이면 schedule·push 순찰이 동시에 돈다");
+  assert.match(g, /github\.event_name == 'workflow_run' && 'workflow_run'/, "PR 없는 workflow_run 이 순찰에 밀려나지 않게");
+});
+
+test("순찰 보충(CATCH_ACTS)은 규칙이 실제로 내는 행동이고, 주간 회고가 그 로그를 센다 (2.22.0)", async () => {
+  const acts = new Set([
+    ...reconcile({ status: "implementing", requestedAt: ago(TIMERS.workPushedMin + 1) }, { workBusy: false, workEnded: true }, { nowMs: NOW }),
+    ...reconcile({ status: "awaiting_merge", finalPr: 9 }, { finalPr: { open: false, merged: true } }, { nowMs: NOW }),
+    ...reconcile({ status: "awaiting_merge", finalPr: 9 }, { finalPr: { open: false, merged: false } }, { nowMs: NOW }),
+  ].map((a) => a.act));
+  for (const a of CATCH_ACTS) assert.ok(acts.has(a), `CATCH_ACTS의 ${a}를 내는 규칙이 있음`);
+  const { classify } = await import("../retro.mjs");
+  assert.deepEqual(classify("🩺 순찰 보충 (R6): 이벤트가 놓친 일을 순찰이 이어 갔습니다."), ["patrol_catch"]);
+  const main = fs.readFileSync(new URL("./main.mjs", import.meta.url), "utf8");
+  assert.match(main, /🩺 순찰 보충 \(\$\{rule\}\)/, "main.mjs 로그 문구가 회고 분류와 같음");
+});
+
+test("G7 싼 판정 (2.82.1 검수): stalePlanCandidate가 stalePlan이 움직일 계획을 하나도 걸러내지 않음", async () => {
+  const { stalePlanCandidate } = await import("./reconcile.mjs");
+  const cand = ({ idle, ...o }) => stalePlanCandidate({ auto: true, issue: { number: 155, state: "open", title: "[plan] a", body: `${MARK}\n계획`, labels: [], updated_at: ago(idle), user: { login: "me" }, ...o }, owner: "me", autoMark: MARK, nowMs: NOW });
+  // 순찰 주기(20분)마다 지나가는 모든 멈춘 시간에서: 전체 판정이 무언가 하면 싼 판정도 통과해야 한다
+  // 2.156.0: 실패한 감사·수정 실행 뒤 빠른 다시 부르기(15분)도 걸러내면 안 된다
+  const failedRun = [{ display_title: "plan-revise #155", status: "completed", conclusion: "failure", created_at: ago(30) }];
+  for (const idle of [0, 14, 15, 19, 20, 30, 60, 119, 120, 200, 1440, 2000]) {
+    for (const reviseFailed of [false, true]) {
+      for (const runs of [[], failedRun]) {
+        const full = sp({ idle, reviseFailed, runs });
+        if (full) assert.equal(cand({ idle }), true, `멈춘 ${idle}분, reviseFailed=${reviseFailed}, 실행 ${runs.length}: 전체 판정 ${full.act}인데 싼 판정이 걸러냄`);
+      }
+    }
+  }
+  assert.equal(cand({ idle: 30 }), true, "30분: 수정 실패 닫기 길이 열려 있어야 함");
+  assert.equal(cand({ idle: TIMERS.planRunFailMin }), true, "15분: 실패 실행 다시 부르기 길이 열려 있어야 함");
+  assert.equal(cand({ idle: Math.min(TIMERS.planReviseFailMin, TIMERS.planRunFailMin) - 1 }), false, "가장 짧은 기준 전은 댓글을 읽지 않음(싼 판정 의미 유지)");
+  assert.equal(cand({ idle: 300, user: { login: "stranger" } }), false, "남의 계획");
+  assert.equal(cand({ idle: 300, labels: [{ name: "orch:go" }] }), false, "이미 시작됨");
+  const src = (await import("node:fs")).readFileSync(new URL("./main.mjs", import.meta.url), "utf8");
+  assert.match(src, /if \(!R\.stalePlanCandidate\(/, "순찰이 싼 판정으로 stalePlanCandidate를 씀");
+  assert.doesNotMatch(src, /R\.stalePlan\(\{[^}]*hash: "x"/, "예전 싼 판정(reviews 없이 stalePlan 부르기)이 남지 않음");
+});
+
+test("G7 reviseNoted (2.82.1): plan-revise가 다는 표시 첫 줄을 소유자 댓글에서만 알아봄", async () => {
+  const { reviseNoted, PM_REVISE_MARK } = await import("./reconcile.mjs");
+  const { noteComment, NOTE_MARK } = await import("./plan-revise.mjs");
+  assert.equal(PM_REVISE_MARK, NOTE_MARK, "plan-revise 표시와 같은 글자");
+  const failed = { user: { login: "me" }, body: noteComment({ round: 1, final: false, notes: "x", changed: false, start: false }) };
+  assert.equal(reviseNoted([failed], "me", 1), true, "plan-revise가 실제로 쓰는 댓글 모양");
+  assert.equal(reviseNoted([failed], "me", 2), false, "다른 라운드");
+  assert.equal(reviseNoted([{ ...failed, body: failed.body.replace("round:1", "round:10") }], "me", 1), false, "round:10은 round:1이 아님");
+  assert.equal(reviseNoted([{ ...failed, user: { login: "stranger" } }], "me", 1), false, "남이 흉내 낸 표시");
+  assert.equal(reviseNoted([{ user: { login: "me" }, body: `인용\n${NOTE_MARK} round:1` }], "me", 1), false, "첫 줄이 아님");
+  assert.equal(reviseNoted([failed], "", 1), false, "소유자를 모르면 아님");
+  const src = (await import("node:fs")).readFileSync(new URL("./main.mjs", import.meta.url), "utf8");
+  assert.match(src, /reviseFailed: !!last && R\.reviseNoted\(comments, OWNER, last\.round\)/, "순찰(stalePlans)이 표시를 넘김");
+});
+
+
+test("2.95.3 G7: 소유자가 취소한 자동 계획은 되살리지 않음", () => {
+  const st = `<!-- orch-state:v1 ${JSON.stringify({ v: 1, status: "cancelled", reason: "orch:cancel 라벨" })} -->`;
+  assert.equal(cancelledState(st), true);
+  assert.equal(cancelledState("<!-- orch-state:v1 {\"v\":1,\"status\":\"blocked\"} -->"), false);
+  assert.equal(cancelledState(null), false);
+  assert.equal(sp({ body: `${MARK}\n계획\n${st}`, next: { next: "go" } }), null, "감사 OK여도 시작을 다시 붙이지 않음");
+  assert.equal(sp({ next: { next: "go" } }).act, "go", "취소 안 된 계획은 그대로");
+});
+
+test("2.95.3 엔진 취소가 blocked 라벨을 떼고 자동 계획을 닫음", () => {
+  const main = fs.readFileSync(new URL("./main.mjs", import.meta.url), "utf8");
+  const fn = main.slice(main.indexOf("async function cancel("), main.indexOf("// ---------------------------------------------------------------- review evaluation"));
+  assert.match(fn, /C\.cancelDropLabels\(\)/);
+  assert.equal((fn.match(/await closeCancelledAutoPlan\(run\)/g) ?? []).length, 2, "기다리던 계획 취소·진행 중 run 취소 둘 다");
+  assert.match(fn, /state_reason: "not_planned"/);
+});
+
+test("2.95.4 G7: 2.95.3 전에 취소돼 열린 자동 계획을 순찰이 닫음", () => {
+  const main = fs.readFileSync(new URL("./main.mjs", import.meta.url), "utf8");
+  const g7 = main.slice(main.indexOf("async function stalePlans("), main.indexOf("R.stalePlanCandidate({ auto"));
+  assert.match(g7, /AUTO_PLAN_MARK\) && C\.runState\(issue\) === "cancelled"/);
+  assert.match(g7, /state_reason: "not_planned"/);
+});
+
+test("2.106.0 planNextBusy: 줄 선 plan-next가 있으면 언제나 busy, 도는 중은 순찰(running)만 busy", () => {
+  assert.deepEqual(planNextBusy([]), { busy: false });
+  assert.deepEqual(planNextBusy(null), { busy: false });
+  assert.deepEqual(planNextBusy([{ id: 1, status: "completed" }], { running: true }), { busy: false });
+  assert.deepEqual(planNextBusy([{ id: 2, status: "queued" }]), { busy: true, status: "queued", id: 2 });
+  for (const status of ["waiting", "requested", "pending"]) assert.equal(planNextBusy([{ id: 3, status }]).busy, true, status);
+  assert.equal(planNextBusy([{ id: 4, status: "in_progress" }]).busy, false, "계획이 막 끝난 쪽: 도는 실행은 옛 상태일 수 있어 부름");
+  assert.deepEqual(planNextBusy([{ id: 4, status: "in_progress" }], { running: true }), { busy: true, status: "in_progress", id: 4 });
+});
+
+test("2.119.0 pm-merge Codex 무소식 기다림도 순찰 타이머 표의 값", async () => {
+  const pm = await import("./pm-merge.mjs");
+  assert.equal(pm.CODEX_SILENT_MS, TIMERS.pmCodexSilentMin * 60_000);
+  assert.ok(TIMERS.pmCodexSilentMin < TIMERS.pmCodexWaitMin);
+});
+
+// 2.139.0 시험장 #837: 순찰 G10의 안 걸리는 경우를 이름으로(경우 표가 가리키는 테스트).
+test("2.139.0 G10: orch:go 계획이 없거나 일시정지·주간 잠금이면 순찰이 보지 않음", () => {
+  assert.ok(!rules(reconcileRepo({ goLeft: 0, auto: true, hasToken: true })).includes("G10:missedGo"));
+  assert.ok(!rules(reconcileRepo({ goLeft: 2, gated: true })).includes("G10:missedGo"));
+  assert.ok(rules(reconcileRepo({ goLeft: 1 })).includes("G10:missedGo"));
+});
+test("2.139.0 G10: 누가 붙였는지 모르거나 남이 붙였거나 막 붙였거나 취소·닫힘·[plan] 아님이면 시작하지 않음", () => {
+  const plan = { number: 9, title: "[plan] x", state: "open", user: { login: "o" }, labels: [{ name: "orch:go" }], updated_at: ago(TIMERS.missedGoMin) };
+  const go = (issue, extra = {}) => missedGo({ issue, owner: "o", goActor: "o", nowMs: NOW, ...extra });
+  assert.equal(go(plan), true);
+  assert.equal(go(plan, { goActor: null }), false, "누가 붙였는지 모름");
+  assert.equal(go(plan, { goActor: "x" }), false, "남이 붙임");
+  assert.equal(go({ ...plan, updated_at: ago(TIMERS.missedGoMin - 1) }), false, "막 붙임");
+  assert.equal(go({ ...plan, labels: [{ name: "orch:go" }, { name: "orch:cancel" }] }), false, "취소 라벨과 같이");
+  assert.equal(go({ ...plan, state: "closed" }), false, "닫힘");
+  assert.equal(go({ ...plan, title: "버그" }), false, "[plan] 아님");
+});
+
+// ---- 2.156.0: 감사·수정 실행이 실패·건너뜀이면 120분 대신 15분 뒤 다시 부름(허브 #710·#778, 각 약 2시간 멈춤)
+test("G7 빠른 다시 부르기 (2.156.0): 실패·건너뜀 실행 뒤 15분, 잠금 중·상한·보통 멈춤은 그대로", async () => {
+  const { planRunMissed, planRunsSince, quickRetries, PLAN_QUICK_MAX, PLAN_QUICK_MARK, PLAN_QUICK_CAP_MARK } = await import("./reconcile.mjs");
+  const r = (wf, status, conclusion, at = 30, n = 155) => ({ display_title: `${wf} #${n}`, status, conclusion, created_at: ago(at) });
+  const failedRevise = [r("plan-revise", "completed", "failure")];
+  // 허브 #710: plan-revise 실행이 엔진 내려받기 실패로 통째 실패 → 예전엔 120분까지 null
+  const a = sp({ idle: TIMERS.planRunFailMin, runs: failedRevise });
+  assert.equal(a.act, "revise");
+  assert.equal(a.quick, 1);
+  assert.match(a.reason, /마지막 plan-revise 실행이 실패\(failure\)/);
+  for (const c of ["cancelled", "timed_out", "startup_failure"]) assert.equal(sp({ idle: 30, runs: [r("plan-revise", "completed", c)] })?.act, "revise", c);
+  // [경계] 정확히 15분은 부르고, 그 직전은 기다림
+  assert.equal(sp({ idle: TIMERS.planRunFailMin - 0.01, runs: failedRevise }), null, "15분 직전");
+  // 허브 #778: plan-review가 주간 잠금으로 건너뜀(실행은 성공으로 끝남) → 감사 차례가 그대로면 놓친 것
+  const skippedReview = [r("plan-review", "completed", "success")];
+  assert.equal(sp({ idle: 30, reviews: [], runs: skippedReview })?.act, "review");
+  assert.equal(sp({ idle: 30, reviews: [], runs: [r("plan-review", "completed", "skipped")] })?.act, "review", "모든 잡이 건너뛴 실행");
+  assert.equal(sp({ idle: 30, runs: [r("plan-revise", "completed", "success")] })?.act, "revise", "수정 실행이 건너뜀(잠금·일시정지)");
+  // 감사 OK 뒤 감사 실행이 실패(시작 라벨을 못 붙임) → 시작
+  assert.equal(sp({ idle: 30, reviews: [{ round: 1, hash: "h", verdict: "OK" }], next: { next: "go" }, runs: [r("plan-review", "completed", "failure")] })?.act, "go");
+  // 잠금·일시정지 중이면 다시 불러도 또 건너뜀 → 풀린 뒤
+  assert.equal(sp({ idle: 30, reviews: [], runs: skippedReview, gated: true }), null, "잠금 중");
+  assert.equal(sp({ idle: 30, reviews: [], runs: skippedReview, gated: false })?.act, "review", "풀리면 바로");
+  // 상한: 하루 3번 다 쓰면 한 번만 알리고(quickCap) 그 뒤로는 120분 규칙
+  assert.equal(sp({ idle: 30, runs: failedRevise, quick: PLAN_QUICK_MAX - 1 })?.quick, PLAN_QUICK_MAX);
+  assert.equal(sp({ idle: 30, runs: failedRevise, quick: PLAN_QUICK_MAX })?.act, "quickCap");
+  assert.equal(sp({ idle: 30, runs: failedRevise, quick: PLAN_QUICK_MAX, quickCapNoted: true }), null, "알림은 한 번");
+  assert.equal(sp({ idle: TIMERS.planIdleMin, runs: failedRevise, quick: PLAN_QUICK_MAX, quickCapNoted: true })?.act, "revise", "120분 규칙은 그대로");
+  assert.equal(sp({ idle: TIMERS.planIdleMin, runs: failedRevise }).quick, undefined, "120분 넘으면 보통 G7(횟수 PLAN_RETRY_MAX로 셈)");
+  // 보통 멈춤(실행 실패 아님)은 120분 그대로
+  assert.equal(sp({ idle: 60, runs: [] }), null, "실행 기록 없음");
+  assert.equal(sp({ idle: 60, runs: [r("plan-review", "completed", "success")] }), null, "감사는 했고 수정 차례 — 수정 실행을 놓친 것(이벤트 누락)은 120분 규칙");
+  assert.equal(sp({ idle: 60, runs: [r("plan-revise", "in_progress", null)] }), null, "도는 중");
+  assert.equal(sp({ idle: 60, runs: [r("plan-review", "queued", null)] }), null, "줄 섬(Codex 잠금 대기 등)");
+  // [순서] 가장 최근 실행만 본다
+  assert.equal(sp({ idle: 30, runs: [r("plan-revise", "completed", "failure", 50), r("plan-revise", "in_progress", null, 20)] }), null, "실패 뒤 새 실행이 도는 중");
+  assert.equal(sp({ idle: 30, runs: [r("plan-revise", "completed", "success", 50), r("plan-revise", "completed", "failure", 20)] })?.act, "revise", "최근이 실패");
+  // [겹침] 다른 계획(#1550)의 실행은 이 계획(#155)으로 보지 않음
+  assert.equal(sp({ idle: 30, runs: [r("plan-revise", "completed", "failure", 30, 1550)] }), null);
+  assert.equal(planRunMissed([{ display_title: "plan-revise #155 extra", status: "completed", conclusion: "failure", created_at: ago(1) }], 155, "revise").missed, false, "이름이 정확히 같아야");
+  // 닫기는 앞당기지 않음, 다시 부르기를 다 쓴 계획도 120분 규칙(닫기)에 맡김
+  assert.equal(sp({ idle: 30, hash: null, runs: failedRevise }), null, "형식 오류 닫기는 120분");
+  assert.equal(sp({ idle: 30, reviews: [{ round: 1, hash: "h", verdict: "ERROR" }], runs: failedRevise }), null, "판정 없는 감사 닫기는 120분");
+  assert.equal(sp({ idle: 30, retries: PLAN_RETRY_MAX, runs: failedRevise }), null);
+  // [빈 값]·큰 값·이상한 값
+  assert.equal(sp({ idle: 30, runs: null }), null);
+  assert.equal(sp({ idle: 30, runs: [null, {}, { display_title: "plan-revise #155", status: "completed", conclusion: "failure", created_at: "garbage" }] }), null, "시각 모르는 실행은 무시");
+  assert.equal(sp({ updatedAt: "garbage", runs: failedRevise }), null, "바뀐 시각이 이상하면 멈췄다고 보지 않음");
+  assert.equal(sp({ updatedAt: new Date(NOW + 365 * 86400000).toISOString(), runs: failedRevise }), null, "먼 미래 시각");
+  assert.equal(stalePlan({ auto: true, issue: { number: 155, state: "open", title: "[plan] a", body: `${MARK}\n계획`, labels: [], updated_at: ago(30), user: { login: "me" } }, owner: "me", autoMark: MARK, reviews: [{ round: 1, hash: "h", verdict: "REVISE" }], hash: "h", next: { next: "revise" }, runs: failedRevise, nowMs: Number.MAX_VALUE }).act, "close", "아주 큰 now는 낡은 계획(닫기) — 빠른 길 아님");
+  assert.equal(planRunsSince(ago(0)), new Date(NOW - TIMERS.planRunLookbackMin * 60000).toISOString());
+  for (const v of ["garbage", undefined, null, "", new Date(-8.64e15).toISOString()]) assert.equal(planRunsSince(v), null, `시작 시각 ${v}`);
+  assert.ok(planRunsSince(new Date(8.64e15).toISOString()), "가장 먼 날짜도 throw 없이");
+  // 횟수: 소유자가 단 하루 안 표시만(모르는 시각은 셈 — 덜 세면 되풀이)
+  const qc = (login, at, mark = PLAN_QUICK_MARK) => ({ user: { login }, body: `${mark}\n🔁`, created_at: at });
+  assert.equal(quickRetries([qc("me", ago(10)), qc("me", ago(TIMERS.planQuickWindowMin - 1)), qc("me", ago(TIMERS.planQuickWindowMin)), qc("stranger", ago(1))], "me", NOW), 2, "[경계] 정확히 하루 전은 안 셈");
+  assert.equal(quickRetries([qc("me", "garbage"), qc("me", undefined), qc("me", new Date(NOW + 86400000).toISOString())], "me", NOW), 3);
+  assert.equal(quickRetries([qc("me", ago(1), PLAN_QUICK_CAP_MARK)], "me", NOW), 0, "상한 알림은 다시 부르기가 아님");
+  assert.equal(quickRetries([qc("me", ago(1), PLAN_QUICK_CAP_MARK)], "me", NOW, PLAN_QUICK_CAP_MARK), 1);
+  assert.equal(quickRetries([qc("me", ago(1), STALE_PLAN_MARK)], "me", NOW), 0, "G7 보통 표시와 따로 셈");
+  assert.equal(staleRetries([qc("me", ago(1))], "me"), 0, "빠른 다시 부르기는 G7 횟수(PLAN_RETRY_MAX)에 안 들어감");
+  assert.equal(quickRetries([], undefined, NOW), PLAN_QUICK_MAX, "믿을 사람을 모르면 더 부르지 않음");
+  assert.equal(quickRetries(null, "me", NOW), 0);
+  // 순찰 연결
+  const src = fs.readFileSync(path.join(HUB, "scripts/orch/main.mjs"), "utf8");
+  assert.match(src, /runs, quick: R\.quickRetries\(comments, OWNER\)/, "순찰이 실행 목록·빠른 횟수를 넘김");
+  assert.match(src, /gated: !!C\.gateReason\(SW\(\)\)/);
+  assert.match(src, /a\.act === "quickCap"/, "상한 알림 처리");
+  assert.match(src, /plan-review\.yml", "plan-revise\.yml"/, "두 워크플로 실행을 읽음");
+  for (const f of ["plan-review.yml", "plan-revise.yml"]) {
+    assert.match(fs.readFileSync(path.join(HUB, ".github/workflows", f), "utf8"), new RegExp(`run-name: "${f.replace(".yml", "")} #\\$\\{\\{ inputs\\.issue`), `${f} run-name이 'plan-… #N' (planRunMissed가 찾는 이름)`);
+  }
+});
+
+test("2.163.0 [빈 값] 수동 모드이거나 기다리는 시안이 0개면 다른 run이 돌 때 G1을 넣지 않음", () => {
+  const rules = (acts) => acts.map((a) => `${a.rule}:${a.act}`);
+  assert.deepEqual(rules(reconcileRepo({ auto: true, active: true, mockupWaiting: 0 })), ["G7:stalePlans"]);
+  assert.deepEqual(rules(reconcileRepo({ auto: true, active: true })), ["G7:stalePlans"], "값 없음 = 0");
+  assert.deepEqual(rules(reconcileRepo({ auto: false, active: true, mockupWaiting: 3 })), []);
+  assert.deepEqual(rules(reconcileRepo({ auto: true, active: true, mockupWaiting: 1 })), ["G1:startWaiting", "G7:stalePlans"]);
+});
+
+import { screenPhotosOverdue } from "./reconcile.mjs";
+test("2.189.0 화면 확인 부탁 뒤 사진 기다림 한도: 딱 그 시각·이미 지난 시각·모르는 시각·아주 큰·작은 값", () => {
+  const now = Date.parse("2026-12-23T01:00:00Z");
+  const ago = (m) => new Date(now - m * 60_000).toISOString();
+  assert.equal(screenPhotosOverdue(ago(TIMERS.screenPhotoWaitMin), now), true, "딱 그 시각");
+  assert.equal(screenPhotosOverdue(ago(TIMERS.screenPhotoWaitMin - 1), now), false, "아직");
+  assert.equal(screenPhotosOverdue(ago(100000), now), true, "이미 한참 지난 부탁");
+  assert.equal(screenPhotosOverdue(null, now), true, "부탁 시각을 모르면 기다리지 않음");
+  assert.equal(screenPhotosOverdue("깨진 값", now), true);
+  assert.equal(screenPhotosOverdue("+275760-09-13T00:00:00.000Z", now), false, "아주 큰 시각(미래)은 아직");
+  assert.equal(screenPhotosOverdue("-271821-04-20T00:00:00.000Z", now), true, "아주 작은 시각");
+});

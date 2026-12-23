@@ -1,0 +1,136 @@
+// Minimal GitHub REST/GraphQL client on Node's built-in fetch (no dependencies).
+
+const API = "https://api.github.com";
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+/** Methods that are safe to repeat (same result if the first call actually landed). */
+export const RETRYABLE = new Set(["GET", "PATCH", "PUT", "DELETE"]);
+/**
+ * Waits before each retry on 5xx·429·network errors (env ORCH_RETRY_WAITS_MS="0,0,0" in tests).
+ * 2.90.1: read at call time, not at import. A test file that imported this module (through core·plan-next) before
+ * setting the env kept the real 2+5+10 s waits — the hub's own `npm test` spent ~170 s of its ~190 s sleeping there.
+ */
+export const retryWaits = () => (process.env.ORCH_RETRY_WAITS_MS ?? "2000,5000,10000").split(",").map(Number);
+
+/**
+ * 2.100.7: GitHub 사용량 제한 응답이면 기다릴 시간(ms), 아니면 null. 2차 제한(짧은 시간 많은 요청·댓글)과 1차 제한(시간당 5000)은
+ * 429뿐 아니라 403으로도 오고, GitHub은 retry-after(초)만큼 — 없으면 최소 1분 — 기다린 뒤 다시 하라고 한다.
+ * 전에는 403을 바로 실패로, 429는 2·5·10초만 기다려 다시 해 같은 제한에 또 걸렸다. 제한으로 거절된 요청은
+ * 실행되지 않았으므로 POST(댓글·디스패치)도 다시 해도 중복이 생기지 않는다.
+ */
+export function rateLimitWaitMs(status, headers, text = "", nowMs = Date.now()) {
+  if (status !== 403 && status !== 429) return null;
+  const h = (k) => headers?.get?.(k) ?? null;
+  const secondary = /secondary rate limit|abuse detection/i.test(text);
+  const primary = h("x-ratelimit-remaining") === "0" || /API rate limit exceeded/i.test(text);
+  if (status === 403 && !secondary && !primary) return null;   // 권한 없음 같은 진짜 403은 그대로 실패
+  const ra = Number(h("retry-after"));
+  if (Number.isFinite(ra) && ra > 0) return ra * 1000;
+  const reset = Number(h("x-ratelimit-reset"));
+  if (primary && Number.isFinite(reset) && reset > 0) return Math.max(1000, reset * 1000 - nowMs + 1000);
+  return 60_000;
+}
+/** 2.100.7: 사용량 제한 한 번에 이보다 오래 기다려야 하면 기다리지 않고 실패(작업 시간 낭비 대신 순찰이 나중에 다시). */
+export const rateLimitMaxWaitMs = () => Number(process.env.ORCH_RATE_WAIT_MAX_MS ?? 120_000);
+export const RATE_LIMIT_RETRIES = 2;
+
+export function client(token, repo, { sleepFn = sleep } = {}) {
+  if (!token) throw new Error("GitHub token is missing");
+
+  // 2.23.2: GitHub이 PAT 응답마다 붙이는 만료 시각(github-authentication-token-expiration). 없으면(만료 없음·앱 토큰) null.
+  let expiry = null;
+  async function req(method, path, body, { allow404 = false } = {}) {
+    const url = path.startsWith("http") ? path : path.startsWith("/repos/") || path === "/graphql" ? `${API}${path}` : `${API}/repos/${repo}${path}`;
+    const RETRY_WAITS = retryWaits();
+    let rateWaits = 0;
+    for (let attempt = 0; ; attempt++) {
+      let res;
+      try {
+        res = await fetch(url, {
+          method,
+          headers: {
+            Authorization: `Bearer ${token}`,
+            Accept: "application/vnd.github+json",
+            "X-GitHub-Api-Version": "2022-11-28",
+            ...(body ? { "Content-Type": "application/json" } : {}),
+          },
+          body: body ? JSON.stringify(body) : undefined,
+        });
+      } catch (e) {
+        // Network error (reset, DNS, timeout): same retry rule as a 5xx.
+        if (RETRYABLE.has(method) && attempt < RETRY_WAITS.length) { await sleepFn(RETRY_WAITS[attempt]); continue; }
+        throw e;
+      }
+      const exp = res.headers?.get?.("github-authentication-token-expiration");
+      if (exp) expiry = exp;
+      if (res.status === 404 && allow404) return null;
+      if (res.ok) {
+        if (res.status === 204) return null;
+        const ct = res.headers.get("content-type") ?? "";
+        return ct.includes("json") ? res.json() : res.text();
+      }
+      if (res.status === 403 || res.status === 429) {
+        const text = await res.text();
+        const wait = rateLimitWaitMs(res.status, res.headers, text);
+        if (wait != null) {
+          if (rateWaits < RATE_LIMIT_RETRIES && wait <= rateLimitMaxWaitMs()) {
+            rateWaits++;
+            attempt--;   // 제한 대기는 일반 재시도 횟수와 따로 센다
+            console.log(`[github] ${method} ${path}: 사용량 제한(${res.status}) — ${Math.ceil(wait / 1000)}초 뒤 다시 (${rateWaits}/${RATE_LIMIT_RETRIES})`);
+            await sleepFn(wait);
+            continue;
+          }
+          const err = new Error(`${method} ${path} -> ${res.status} (GitHub 사용량 제한, ${Math.ceil(wait / 1000)}초 뒤 풀림): ${text.slice(0, 200)}`);
+          err.status = res.status;
+          err.rateLimited = true;
+          err.retryAfterMs = wait;
+          throw err;
+        }
+        const err = new Error(`${method} ${path} -> ${res.status}: ${text.slice(0, 300)}`);
+        err.status = res.status;
+        throw err;
+      }
+      // Retry idempotent calls (GET·PATCH·PUT·DELETE) on transient errors. POST (comments, dispatches) is never
+      // retried blindly — a duplicate comment or run is worse than a stop. A one-off 500 on PATCH /issues once left
+      // a run stuck for days with its step PR merged (Quant-Auto-Trade #213), hence writes are retried too (2.14.0).
+      if (RETRYABLE.has(method) && attempt < RETRY_WAITS.length && res.status >= 500) {
+        await sleepFn(RETRY_WAITS[attempt]);
+        continue;
+      }
+      const text = await res.text();
+      const err = new Error(`${method} ${path} -> ${res.status}: ${text.slice(0, 300)}`);
+      err.status = res.status;
+      throw err;
+    }
+  }
+
+  /** Paginated GET of an array endpoint (or {check_runs}/{workflow_runs} wrappers). Bounded at 10 pages. */
+  async function all(path) {
+    const out = [];
+    for (let page = 1; page <= 10; page++) {
+      const sep = path.includes("?") ? "&" : "?";
+      const data = await req("GET", `${path}${sep}per_page=100&page=${page}`);
+      const items = Array.isArray(data) ? data : data.check_runs ?? data.workflow_runs ?? [];
+      out.push(...items);
+      if (items.length < 100) break;
+    }
+    return out;
+  }
+
+  async function graphql(query, variables) {
+    const res = await req("POST", "/graphql", { query, variables });
+    if (res.errors?.length) throw new Error(`GraphQL: ${res.errors.map((e) => e.message).join("; ")}`);
+    return res.data;
+  }
+
+  return {
+    req,
+    all,
+    graphql,
+    get: (p, o) => req("GET", p, undefined, o),
+    post: (p, b) => req("POST", p, b),
+    patch: (p, b) => req("PATCH", p, b),
+    put: (p, b) => req("PUT", p, b),
+    del: (p) => req("DELETE", p),
+    get expiry() { return expiry; },
+  };
+}
