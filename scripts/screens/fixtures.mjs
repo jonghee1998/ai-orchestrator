@@ -117,12 +117,12 @@ export function githubFixtures(now) {
   };
 }
 
-// 두 번째 저장소(example/orch-second): 구현 중(Sonnet) #31 · 검수 중(Codex 켜짐) #32 · 승인 대기(사용자) #33. Opus는 쉬는 중.
+// 두 번째 저장소(example/orch-second): 동시 진행 #31(Step 1 구현 중 → Sonnet, Step 2 검수 중 → Codex 켜짐) · 검수 중(Codex 켜짐) #32 · 승인 대기(사용자) #33. Opus는 쉬는 중.
 // 끝난 #30 (orch:done 에만) + roadmap phases 4개 → 카드 머리 '단계 2/4 완료'.
 function secondRepoFixtures(iso, usage) {
   const mk = (number, title, body) => ({ number, title, body, html_url: `https://github.com/${REPO2}/issues/${number}`, state: "open", user: OWNER });
   const runs = [
-    mk(31, "[plan] 둘째저장소 구현 작업", `${plan("둘째저장소 구현 작업", 2, "시그마")}\n${state({ status: "implementing", step: 1, passed: {}, updatedAt: iso(2) })}`),
+    mk(31, "[plan] 둘째저장소 구현 작업", `${plan("둘째저장소 구현 작업", 2, "시그마")}\n${state({ status: "implementing", step: 1, passed: {}, lanes: { 1: { status: "implementing", retries: 0 }, 2: { status: "reviewing", retries: 0 } }, updatedAt: iso(2) })}`),
     mk(32, "[plan] 둘째저장소 검수 작업", `${plan("둘째저장소 검수 작업", 2, "오메가", "P4")}\n${state({ status: "reviewing", step: 2, passed: { 1: true }, updatedAt: iso(4) })}`),
     mk(33, "[plan] 둘째저장소 승인 작업", `${plan("둘째저장소 승인 작업", 1, "람다")}\n${state({ status: "awaiting_merge", step: 1, passed: { 1: true }, finalPr: 77, updatedAt: iso(8) })}`),
   ];
