@@ -305,7 +305,7 @@ export function claudePrompt({ repo, facts, parked = [], todos = [], prs = [], f
     "## 결과 (해당하는 것만 쓴다)",
     "1. 계획을 쓸 때: `.orch/NEXT_PLAN.md` — 첫 줄은 Issue 제목(`[plan] ` 로 시작, 120자 이하 — 넘으면 엔진이 줄임), 빈 줄 뒤 본문(한두 문단 설명 + ```json 계획 블록 하나. 다른 JSON 예시는 ```text 로 쓴다).",
     "2. 계획을 쓰지 않을 때: `.orch/NEXT_NONE.md` — 이유 한두 줄.",
-    "3. 새 사람 할 일이 있으면: `.orch/HUMAN_TODO.md` — 한 줄에 하나, '- ' 로 시작, 무엇을 어디서(링크) 하는지 쉬운 말로. 위 '이미 있는 사람 할 일'에 있는 일은 쓰지 않는다.",
+    "3. 새 사람 할 일이 있으면: `.orch/HUMAN_TODO.md` — 한 줄에 하나, '- ' 로 시작, 무엇을 어디서(링크) 하는지 쉬운 말로. 보호 경로(`.github/`·`scripts/orch/`)를 고쳐야 하는 일은 줄 맨 앞에 `(PM PR 몫)`을 붙인다(엔진이 PM 묶음으로 따로 모음). 위 '이미 있는 사람 할 일'에 있는 일은 쓰지 않는다.",
     "4. 이미 있는 사람 할 일 중 끝났거나 겹친 것이 있으면: `.orch/HUMAN_DONE.md` — `- 번호: 근거`.",
   ].join("\n\n");
 }
@@ -383,10 +383,37 @@ export function parseHumanDone(md, todos) {
   return out;
 }
 
+/**
+ * 2.236.0: 사람 할 일 Issue에서 새 `(PM PR 몫)` 줄은 접힌 PM 칸에 넣는다 — 사용자가 볼 일 사이에 섞여(허브 #365, 다섯 줄) 정작 볼 것이 묻혔다.
+ * 사람이 고치는 글이라 **이미 있는 줄은 하나도 옮기지 않고** 새 줄만 끼운다: 사용자 줄은 첫 접힌 칸(<details>) 앞, PM 줄은 PM 칸 맨 위(칸이 없으면 새로 만듦).
+ * 칸은 </details>로 끝이 분명해, 그 아래에 사람이 적은 글은 계속 밖에 보인다. 코드 블록 안의 줄은 칸으로 보지 않는다.
+ */
+export const PM_TODO_OPEN = "<details><summary>PM이 할 일 (사용자는 안 봐도 됩니다)</summary>";
+export function insertTodos(lines, add) {
+  let code = null;
+  const plain = lines.map((l) => { const f = /^\s*(```|~~~)/.exec(l)?.[1]; if (f && (!code || code === f)) { code = code ? null : f; return false; } return !code; });
+  if (code) plain.fill(true);   // 닫지 않은 코드 표시는 코드로 보지 않음(새 줄이 코드 안에 묻히지 않게)
+  const find = (ok) => lines.findIndex((l, i) => plain[i] && ok(l)), item = (l) => /^- \[[ xX]\] /.test(l ?? "");
+  const mine = add.filter((l) => !PM_TODO_RE.test(l)), pm = add.filter((l) => PM_TODO_RE.test(l));
+  let out = [...lines];
+  const open = find((l) => l.trimEnd() === PM_TODO_OPEN), fold = find((l) => l.startsWith("<details>"));
+  if (pm.length && open >= 0) {
+    let k = open + 1; while (k < out.length && !out[k].trim()) k++;
+    out = [...out.slice(0, open + 1), "", ...pm, ...(item(out[k]) ? [] : [""]), ...out.slice(k)];
+  }
+  const box = pm.length && open < 0 ? ["", PM_TODO_OPEN, "", ...pm, "", "</details>"] : [];
+  if (!mine.length && !box.length) return out;
+  const before = fold < 0 ? out : out.slice(0, fold), rest = fold < 0 ? [] : ["", ...out.slice(fold)];
+  while (before.length && !before.at(-1).trim()) before.pop();
+  if (mine.length && before.length && !/^(- |\s)/.test(before.at(-1))) mine.unshift("");
+  return [...before, ...mine, ...box, ...rest];
+}
+const PM_TODO_RE = /^- \[ \] \(PM PR 몫\)/;
+
 /** Merge new human to-do lines into the orch:human Issue body (dedupe, keep done ones), and set the state marker.
  *  2.95.0: 링크·기호만 다른 같은 줄도 겹침으로 보고, 새 줄은 접힌 옛 항목(<details>) 앞에 넣고, done 항목은 체크한다. */
 export function humanBody(prevBody, { todos = [], state, done = [] }) {
-  let lines = stripMarkers(prevBody, "next").split("\n");
+  let lines = stripMarkers(String(prevBody ?? "").replace(/\r\n/g, "\n"), "next").split("\n");   // 웹에서 고친 본문은 줄 끝이 \r\n일 수 있음(2.236.0)
   const doneBy = new Map(done.map((d) => [d.text, d.why]));
   if (doneBy.size) lines = lines.map((l) => (/^- \[ \] /.test(l) && doneBy.has(itemText(l)) ? `- [x] ${itemText(l)} — 자동 확인: ${doneBy.get(itemText(l))}` : l));
   const have = new Set(lines.map((l) => todoKey(itemText(l))).filter(Boolean));
@@ -399,15 +426,7 @@ export function humanBody(prevBody, { todos = [], state, done = [] }) {
     add.push(`- [ ] ${t}`);
   }
   const body = lines.filter((l, i, a) => !(l === "" && a[i - 1] === ""));
-  const at = body.findIndex((l) => l.startsWith("<details>"));
-  let merged;
-  if (at < 0 || !add.length) merged = [...head, ...body, ...add];
-  else {
-    const before = body.slice(0, at);
-    while (before.length && before[before.length - 1] === "") before.pop();
-    merged = [...head, ...before, ...add, "", ...body.slice(at)];
-  }
-  const out = merged.join("\n").trim();
+  const out = insertTodos([...head, ...body], add).join("\n").trim();
   return `${out}\n\n${writeMarker("next", state)}`;
 }
 
