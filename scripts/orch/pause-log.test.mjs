@@ -9,7 +9,7 @@ const run = (created_at, conclusion, updated_at = created_at) => ({ created_at, 
 const MIN = TIMERS.patrolJudgeMin * 60_000;
 const P = { perDay: 72, ratio: 0.5 };
 
-test("2.198.0 [빈 값·경계] 지킴이 기록이 없거나 아주 큰 숫자· 깨지면 일시정지로 보지 않음(고장을 숨기지 않음)", () => {
+test("2.198.0 [빈 값·경계] 지킴이 기록이 없거나 아주 큰 값·깨진 값이면 일시정지로 보지 않음(고장을 숨기지 않음)", () => {
   for (const v of [null, undefined, [], {}, [null], [run("깨짐", "skipped")], [run(null, "skipped")], [run(1e308, "skipped")], [run("2026-12-21T01:00:00Z", "success")]]) assert.deepEqual(pauseSpans(v), []);
   assert.deepEqual(patrolLow({ n: 4, spans: [], from: 0, to: 24 * H, ...P }), { paused: false, activeH: 24, expected: 72, low: true });
   assert.equal(patrolLow({ n: 36, spans: undefined, from: 0, to: 24 * H, ...P }).low, false, "딱 절반은 모자란 것이 아님(예전 기준 그대로)");
