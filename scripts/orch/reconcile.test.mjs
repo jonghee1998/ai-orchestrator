@@ -545,3 +545,15 @@ test("2.189.0 화면 확인 부탁 뒤 사진 기다림 한도: 딱 그 시각·
   assert.equal(screenPhotosOverdue("+275760-09-13T00:00:00.000Z", now), false, "아주 큰 시각(미래)은 아직");
   assert.equal(screenPhotosOverdue("-271821-04-20T00:00:00.000Z", now), true, "아주 작은 시각");
 });
+
+test("2.207.0 [경계·빈 값] alertSettled: 마지막 반복 시각이 없거나 깨졌거나 아주 큰 값이면 안 닫고, 같은 시각에 시작한 계획은 안 셈", () => {
+  const T = "2026-12-20T00:00:00.000Z", al = (last) => ({ body: alertBody({ owner: "o", repo: "r", items: [{ key: "k", reason: "x", runs: [1], first: T, last }] }) });
+  const done = (number, created_at, o = {}) => ({ number, state: "closed", labels: [{ name: C.LABELS.done }], created_at, ...o }), later = "2026-12-20T00:00:01Z";
+  const ask = (last, list) => alertSettled(al(last), { 1: { state: "closed", labels: [] } }, list).close;
+  assert.equal(ask(T, [done(2, later), done(3, later)]), true);
+  assert.equal(ask(T, [done(2, later), done(3, T)]), false, "딱 같은 시각");
+  assert.equal(ask(T, [done(2, later), done(1, later)]), false, "알림에 적힌 계획 자신은 안 셈");
+  assert.equal(ask(T, [done(2, later), done(3, later, { pull_request: {} })]), false, "PR은 안 셈");
+  assert.equal(ask(T, [done(2, later), done(3, null)]), false); assert.equal(ask(T, null), false); assert.equal(ask(T, []), false);
+  for (const last of ["", "어제", "999999-01-01T00:00:00Z", "+275760-09-13T00:00:00.000Z"]) assert.equal(ask(last, [done(2, later), done(3, later)]), false, last);
+});
