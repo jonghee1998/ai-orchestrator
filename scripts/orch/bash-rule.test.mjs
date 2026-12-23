@@ -48,7 +48,7 @@ test("2.216.0 [경로·경계] 스텝 검수·재검수·미리 검수 지시에
 
 test("2.216.0 [경로] 구현 준비가 만드는 미리 검수 지시는 미리 검수 목록을 쓴다", () => {
   const src = fs.readFileSync(new URL("./main.mjs", import.meta.url), "utf8");
-  assert.match(src, /"review-base\.md"\), C\.reviewPrompt\([^\n]*pre: true/);
+  assert.match(src, /"review-base\.md"\), (?:pytestRule\()?C\.reviewPrompt\([^\n]*pre: true/);
 });
 
 test("2.210.0 [경로] 계획 쓰기·감사·고치기와 PM PR 검수 지시에 그 단계의 목록이 한 번씩 들어가고, Codex가 받는 지시와 올리기 전 검수에는 없다", () => {
