@@ -47,6 +47,9 @@ test("2.106.0 pm-preflight 한 줄 결과와 본문 확인(pm-merge 경고용)",
   // 2.239.0: 통과한 줄이고 지금 커밋 것일 때만 — CI를 안 기다리고 검수를 시작하는 조건
   const sha = "a1b2c3d4".padEnd(40, "0"), at = (c) => preflightLine({ ok: true, parts: ["doc-sync"], base: "origin/main", head: c });
   assert.ok(preflightPassed(`## 요약\n\n${at("a1b2c3d4")}\n`, sha) && preflightPassed("- `pm-preflight: ✅ x (기준 m, 커밋 a1b2c3d)`", sha));
+  assert.ok(preflightPassed(`${at("b1b2c3d4")}\n${at("a1b2c3d4")}`, sha), "옛 줄이 같이 남아 있어도 이 커밋 줄로 봄");
+  const bad = (c) => at(c).replace("✅", "❌");
+  for (const b of [`${at("b1b2c3d4")}\n${bad("a1b2c3d4")}`, `${at("a1b2c3d4")}\n${bad("a1b2c3d4")}`]) assert.equal(preflightPassed(b, sha), false, b);
   for (const [b, s] of [[at("b1b2c3d4"), sha], [at(""), sha], [at("a1b2c3d4").replace("✅", "❌"), sha], [`글 속 ${at("a1b2c3d4")}`, sha], ["", sha], [null, sha], [at("a1b2c3d4"), null], [at("a1b2c3d4"), ""]]) assert.equal(preflightPassed(b, s), false, `${b} / ${s}`);
   assert.ok(line.startsWith(LINE_PREFIX));
 });

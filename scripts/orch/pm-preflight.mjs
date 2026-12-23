@@ -122,8 +122,8 @@ export function preflightLine({ ok, parts, base, head }) {
 export const hasPreflightLine = (body) => new RegExp(`^\\s*[-*>]?\\s*\`?${LINE_PREFIX}`, "m").test(String(body ?? ""));
 /** 2.239.0: 그 줄이 통과(✅)이고 이 커밋(sha)에서 돌린 것인가 — pm-merge가 CI를 안 기다리고 검수를 시작해도 되는지 볼 때 쓴다. 고친 커밋을 올린 직후의 옛 줄은 아니다. */
 export function preflightPassed(body, sha) {
-  const line = new RegExp(`^\\s*[-*>]?\\s*\`?${LINE_PREFIX}\\s*✅.*커밋 ([0-9a-f]{7,40})\\b`, "m").exec(String(body ?? ""));
-  return !!line && String(sha ?? "").startsWith(line[1]);
+  const mine = [...String(body ?? "").matchAll(new RegExp(`^\\s*[-*>]?\\s*\`?${LINE_PREFIX}\\s*(✅|❌).*커밋 ([0-9a-f]{7,40})\\b`, "gm"))].filter((m) => String(sha ?? "").startsWith(m[2]));
+  return mine.length > 0 && mine.every((m) => m[1] === "✅");   // 본문에 여러 줄이면 이 커밋 것만 본다
 }
 
 function sh(cwd, cmd, args, opts = {}) {

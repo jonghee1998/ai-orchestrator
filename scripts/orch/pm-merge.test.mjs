@@ -141,7 +141,7 @@ test("2.53.0: 합치기는 CI가 통과해야만 하니, 프롬프트가 전체 
   assert.match(p, /node --test 파일/);
   const y = fs.readFileSync(new URL("../../.github/workflows/engine-pm-merge.yml", import.meta.url), "utf8");
   const tools = y.match(/--allowedTools "([^"]+)"/)[1];
-  assert.doesNotMatch(tools, /Bash\(npm/, "PM 검수자는 npm을 돌리지 않음(CI가 이미 통과) — 2.53.0에서 뺀 권한");
+  assert.doesNotMatch(tools, /Bash\(npm/, "PM 검수자는 npm을 돌리지 않음(전체 테스트는 CI가 봄) — 2.53.0에서 뺀 권한");
   assert.match(tools, /Bash\(node:\*\)/);
 });
 
