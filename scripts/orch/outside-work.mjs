@@ -4,7 +4,6 @@
 // 이 엔진에 있는 설정이 다 따라가야지".
 // - 엔진 PR = 갈래가 orch/(계획의 스텝·최종 PR)이거나 orch:pm 라벨(pm-merge가 검수·CI·화면 시안을 거쳐 합침). 봇(dependabot 등)은 뺌.
 // - 열린 엔진 밖 PR에는 orch:pm을 붙여 pm-merge 규칙(재발 방지·CI·검수·화면 시안)을 따르게 하고, 이미 반영된 것은 알림에 남긴다.
-import { filesHitGlobs } from "./tool-guide.mjs";
 import { TIMERS } from "./reconcile.mjs";
 import { FILES_CUT } from "./screen-gate.mjs";
 
@@ -66,4 +65,3 @@ export function outsideBody(lines) {
   ].join("\n");
 }
 
-export const uiOf = (files, impact) => filesHitGlobs(files ?? [], (impact?.uiPaths ?? []).filter((x) => typeof x === "string"));
