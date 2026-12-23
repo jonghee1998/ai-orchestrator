@@ -1,0 +1,16 @@
+{
+  "version": "2.232.0",
+  "date": "2026-12-24",
+  "engine": true,
+  "title": "회고 숫자 바로잡기, 엔진 변경끼리 번호가 겹치지 않게 (엔진 2.232.0)",
+  "items": [
+    "주간 회고의 '고치기 회차'가 늘 0이었어요. 회고가 PR을 읽을 권한이 없어 PR 기록이 통째로 빠졌어요. 권한(읽기만)을 주고, 앞으로 PR을 못 읽으면 0 대신 '모름'이라고 해요. 댓글은 한꺼번에 읽어 부르는 수가 저장소마다 수백 번에서 수십 번으로 줄어요.",
+    "회고의 실행 실패 경고에서 그 뒤 다시 성공한 것은 빼요. 지금 볼 것만 남아요.",
+    "지침 준수 판정이 끝난 뒤에 받은 지침을 '빠뜨렸다'고 세지 않아요.",
+    "엔진 변경 두 개가 같은 번호를 쓰면 하나가 합쳐진 뒤 다른 하나는 충돌해 다시 검수했어요(12-24 새벽 세 번). 이제 올리기 전 검사가 먼저 열린 변경이 쓴 번호인지 봐요."
+  ],
+  "dev": "retro.yml prepare에 pull-requests: read. retro.loadRepo noPrs, loadActions에 workflow_id·head_branch, health.failGroups·fixedFailIds로 actions.fixed·open. pm-ledger 준수-점검은 판정한 날이나 그 뒤에 받은 지침을 안 셈. actions.openStartup·unasked(못 물은 묶음). 댓글은 loadComments로 저장소에서 한꺼번에. changes.openPrVersions(번호마다 PR·갈래·머리 커밋)·ownPr(내 PR, 내 커밋에서 온 기록 표시)·versionClashes → pm-preflight.",
+  "docs": [
+    "docs/ORCH_MANUAL.md"
+  ]
+}
