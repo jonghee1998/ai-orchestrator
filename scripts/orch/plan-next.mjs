@@ -391,19 +391,24 @@ export const PM_TODO_HEAD = "## PM이 할 일 (사용자는 안 봐도 됩니다
 const PM_TODO_RE = /^- \[[ xX]\] \(PM PR 몫\)/;
 export function splitPmTodos(lines) {
   const at = lines.findIndex((l) => l.startsWith("<details>")), top = at < 0 ? lines : lines.slice(0, at), rest = at < 0 ? [] : lines.slice(at);
-  const pm = [], mine = [], item = (l) => /^- \[|^\s+\S/.test(l ?? "");
-  let mode = "";   // pm: PM 줄(딸린 들여쓴 메모도 같이 옮김), gap: PM 묶음을 뺀 자리 — 둘레 빈 줄이 사용자 목록 가운데 남지 않게 한 줄로 잇는다
-  for (const l of top) {
-    if (PM_TODO_RE.test(l) || (mode === "pm" && /^\s+\S/.test(l))) { pm.push(l); mode = "pm"; continue; }
-    if (l === PM_TODO_HEAD || (mode && l === "")) { mode = "gap"; continue; }
-    if (mode) {
-      while (mine.at(-1) === "") mine.pop();
+  const pm = [], mine = [], blank = (l) => !String(l ?? "").trim(), deep = (l) => /^\s+\S/.test(l ?? ""), item = (l) => /^- \[/.test(l) || deep(l);
+  let gap = false;   // PM 묶음을 뺀 자리 — 둘레 빈 줄이 사용자 목록 가운데 남지 않게 한 줄로 잇는다
+  for (let i = 0; i < top.length; i++) {
+    const l = top[i];
+    if (PM_TODO_RE.test(l)) {   // 딸린 메모(들여쓴 줄, 그 사이 빈 줄까지)도 PM 줄과 함께 옮긴다
+      let end = i;
+      for (let j = i + 1; j < top.length && (blank(top[j]) || deep(top[j])); j++) if (!blank(top[j])) end = j;
+      pm.push(...top.slice(i, end + 1)); i = end; gap = true; continue;
+    }
+    if (l.trimEnd() === PM_TODO_HEAD || (gap && blank(l))) { gap = true; continue; }
+    if (gap) {
+      while (mine.length && blank(mine.at(-1))) mine.pop();
       if (mine.length && !(item(mine.at(-1)) && item(l))) mine.push("");
-      mode = "";
+      gap = false;
     }
     mine.push(l);
   }
-  while (mine.at(-1) === "") mine.pop();
+  while (mine.length && blank(mine.at(-1))) mine.pop();
   return [...mine, ...(pm.length ? ["", PM_TODO_HEAD, "", ...pm] : []), ...(rest.length ? ["", ...rest] : [])];
 }
 

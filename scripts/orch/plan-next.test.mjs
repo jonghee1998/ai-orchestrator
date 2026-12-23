@@ -120,6 +120,13 @@ test("2.236.0 [되풀이·순서·경로] PM 묶음이 이미 있는 목록에 �
     assert.ok(b.includes("안내\n\n- [ ] 결정 0\n- [ ] 결정 1\n- [ ] 결정 2\n- [ ] 결정 3\n\n## PM이 할 일"), b); assert.equal(b.split(PM_TODO_HEAD).length, 2); assert.ok(!b.includes("\r"));
     assert.ok(b.includes("- [ ] (PM PR 몫) A\n  - 딸린 메모\n- [ ] (PM PR 몫) B")); assert.equal(b.includes("옛 일"), !!tail);
   }
+  // 딸린 메모가 빈 줄 뒤에 있거나 안에 코드 블록이 있어도 PM 줄과 함께 옮기고, 제목 끝 띄어쓰기·띄어쓰기뿐인 줄도 알아봄
+  const top = "## 사람 할 일\n\n안내\n\n- [ ] 결정 0";
+  for (const memo of ["\n\n  A에 딸린 메모", "\n  - 메모 1\n\n  - 메모 2", "\n\n  ```\n  a\n\n  b\n  ```"]) {
+    const want = `${top}\n- [ ] 결정 1\n\n${PM_TODO_HEAD}\n\n- [ ] (PM PR 몫) A${memo}\n\n`;
+    const mixed = humanBody(`${top}\n- [ ] (PM PR 몫) A${memo}\n- [ ] 결정 1`, { state: st }); assert.ok(mixed.startsWith(want), mixed); again(mixed);
+    const added = humanBody(humanBody(`${top}\n\n${PM_TODO_HEAD}  \n  \n- [ ] (PM PR 몫) A${memo}`, { state: st }), { todos: ["결정 1"], state: st }); assert.ok(added.startsWith(want), added); again(added);
+  }
   const only = humanBody("## 사람 할 일\n\n안내\n\n- [ ] (PM PR 몫) A\n\n사람이 쓴 글\n\n- [ ] 결정", { state: st }); again(only); assert.ok(only.includes("안내\n\n사람이 쓴 글\n\n- [ ] 결정\n\n## PM이 할 일"), only);
 });
 
