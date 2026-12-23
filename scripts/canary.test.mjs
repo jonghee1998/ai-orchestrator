@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { limitEnd, LIMIT_WAIT_MAX_MIN, decide, follow, permissionHint, readCanary, canaryMarker, trialBody, ENGINE_PATH_RE, TIMEOUT_MIN, followNext, FOLLOW_MIN, FOLLOW_EVERY_MS, engineTree, PRE_KEEP, FUTURE_SKEW_MIN, trialProblem, sandboxIssue, failEffects, tick, PARALLEL_MAX, parallelOk, compareEngineChange, engineTreeStrict, PRE_FP_V, KICK_AFTER_MIN } from "./canary.mjs";
+import { closeOldTrials, limitEnd, LIMIT_WAIT_MAX_MIN, decide, follow, permissionHint, readCanary, canaryMarker, trialBody, ENGINE_PATH_RE, TIMEOUT_MIN, followNext, FOLLOW_MIN, FOLLOW_EVERY_MS, engineTree, PRE_KEEP, FUTURE_SKEW_MIN, trialProblem, sandboxIssue, failEffects, tick, PARALLEL_MAX, parallelOk, compareEngineChange, engineTreeStrict, PRE_FP_V, KICK_AFTER_MIN } from "./canary.mjs";
 import { parsePlan, parallelPlan, parallelCap } from "./orch/core.mjs";
 import { stateMarker } from "./orch/core.mjs";
 
@@ -769,12 +769,12 @@ const boxCaller = (ready) => (p) => {
   return { content: Buffer.from(ready ? "uses: x@engine-canary" : "uses: x@engine-stable").toString("base64") };
 };
 /** 시작(start) 경로가 부르는 것을 모두 채운 모의. cmp·treeB·treeA가 NOROUTE면 그 라우트를 빼서 hub.get이 예외를 던진다. */
-function uMocks({ cmp = { status: "ahead" }, treeB = TREE_B, treeA = TREE_A, st = { failed: [], pre: [] }, ready = true, readLock } = {}) {
+function uMocks({ cmp = { status: "ahead" }, treeB = TREE_B, treeA = TREE_A, st = { failed: [], pre: [] }, ready = true, readLock, boxGet = boxCaller(ready) } = {}) {
   const hubRoutes = { "/git/ref/heads/engine-stable": { object: { sha: B } }, "/git/ref/heads/engine-canary": null };
   if (cmp !== NOROUTE) hubRoutes[`/compare/${B}...${A}`] = cmp;
   if (treeB !== NOROUTE) hubRoutes[`/git/trees/${B}?recursive=1`] = treeB;
   if (treeA !== NOROUTE) hubRoutes[`/git/trees/${A}?recursive=1`] = treeA;
-  return mocks(st, { hubRoutes, boxGet: boxCaller(ready), ...(readLock ? { readLock } : {}) });
+  return mocks(st, { hubRoutes, boxGet, ...(readLock ? { readLock } : {}) });
 }
 const treesReq = (hr, sha) => hr.filter((r) => r.m === "get" && r.p === `/git/trees/${sha}?recursive=1`).length;
 const anyTreesReq = (hr) => hr.filter((r) => r.m === "get" && r.p.startsWith("/git/trees/")).length;
@@ -1047,7 +1047,7 @@ const mainCase = ({ treeA = TN, pre = [preV2()], ready = true, trial } = {}) => 
   boxGet: (p) => p === "/issues/900" ? { state: "closed", labels: [], body: `계획\n${stateMarker({ v: 1, status: "done", parallel: 2 })}` } : boxCaller(ready)(p),
 });
 /** 후보 PR 경우: stable=main(A)이라 옮길 엔진 없음, 후보 head(PRSHA)와 main 트리를 바꿔 끼움. */
-const candCase = ({ treeMain = TNM, treeCand = TN, st = { failed: [], pre: [] }, ready = true } = {}) => mocks(st, {
+const candCase = ({ treeMain = TNM, treeCand = TN, st = { failed: [], pre: [] }, ready = true, boxGet = boxCaller(ready) } = {}) => mocks(st, {
   candidate: { sha: PRSHA, pr: 760 },
   hubRoutes: {
     "/pulls/760": { state: "open", head: { sha: PRSHA, repo: { full_name: REG.hub } } },
@@ -1055,7 +1055,7 @@ const candCase = ({ treeMain = TNM, treeCand = TN, st = { failed: [], pre: [] },
     ...(treeCand === NOROUTE ? {} : { [`/git/trees/${PRSHA}?recursive=1`]: treeCand }),
     "/git/ref/heads/engine-canary": null,
   },
-  boxGet: boxCaller(ready),
+  boxGet,
 });
 
 test("canary tick 2.146.4: main 지문 경우 표 — 정상만 pass-tree, 믿을 수 없는 트리는 start", async () => {
@@ -1675,6 +1675,31 @@ test("2.211.0 [되풀이·실패·경계] 시작한 시험이 15분을 넘기면
   // 보내는 이벤트를 시험장 호출 파일이 받는다(허브 호출 파일에서 만든 것과 같음)
   const fs = await import("node:fs");
   assert.match(fs.readFileSync(new URL("../.github/workflows/orchestrator.yml", import.meta.url), "utf8"), /repository_dispatch:\s*\n\s*types: \[orch-patrol\]/);
+});
+
+test("2.236.0 [실패·경계] GitHub 시간당 한도: 지켜보는 시간 안에 풀리면 기다렸다 이어 보고, 딱 끝 시각이거나 더 늦으면 조용히 끝내고, 다른 오류는 전처럼 실패", async () => {
+  const run = async (retryAfterMs, until, err = { rateLimited: true }) => {
+    let clock = 0, n = 0; const waits = [];
+    await follow(null, until, { now: () => clock, sleep: async (ms) => { waits.push(ms); clock += ms; }, tickFn: async () => { if (n++ === 0) throw Object.assign(new Error("403"), err, { retryAfterMs }); return "idle"; } });
+    return [n, waits];
+  };
+  assert.deepEqual(await run(5000, 100_000), [2, [6000]]); assert.deepEqual(await run(undefined, 100_000), [2, [61_000]], "언제 풀리는지 모르면 1분");
+  assert.deepEqual(await run(5000, 6000), [1, []]); assert.deepEqual(await run(1_729_000, 900_000), [1, []]);
+  await assert.rejects(run(5000, 100_000, { status: 500 }), /403/);
+});
+
+test("2.236.0 [되풀이] 새 시험을 열기 전에 취소한 채 열려 있는 옛 카나리 계획만 닫음", async () => {
+  const st = (status) => stateMarker({ v: 1, status }), list = [
+    { number: 1, title: "[plan] 엔진 카나리 aaaaaaa", labels: [], body: st("cancelled") }, { number: 2, title: "[plan] 엔진 카나리 bbbbbbb", labels: [{ name: "orch:run" }], body: st("implementing") },
+    { number: 3, title: "[plan] 다른 계획", labels: [], body: st("cancelled") }, { number: 4, title: "[plan] 엔진 카나리 ccccccc", labels: [{ name: "orch:go" }], body: st("cancelled") }, { number: 5, title: "[plan] 엔진 카나리 ddddddd", labels: [{ name: "orch:go" }], body: "" }];
+  const closed = []; await closeOldTrials({ get: async () => list, patch: async (p, b) => closed.push([p, b.state]) });
+  assert.deepEqual(closed, [["/issues/1", "closed"]]);
+  // 실제로 새 시험을 열 때(main 시험·미리 시험) 새 계획보다 먼저 닫는다
+  const boxGet = (p) => (p.startsWith("/issues?state=open") ? list : boxCaller(true)(p));
+  for (const [m, want] of [[uMocks({ boxGet }), "start"], [candCase({ boxGet }), "pre-start"]]) {
+    assert.equal(await m.run(), want); const shut = m.br.findIndex((r) => r.m === "patch" && r.p === "/issues/1" && r.body.state === "closed"), open = m.br.findIndex((r) => r.m === "post" && r.body?.title?.startsWith("[plan] 엔진 카나리"));
+    assert.ok(shut >= 0 && open > shut, `${want}: ${shut} ${open}`);
+  }
 });
 
 // ---- 2.222.0: Claude 한도에 걸린 시험은 풀리는 시각부터 2시간을 다시 센다(12-23 #943 시험이 시작 1분 뒤 한도로 쉬다 2시간을 넘겨 실패).
