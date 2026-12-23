@@ -2416,13 +2416,16 @@ async function stalePlans() {
     const runs = R.minutesSince(issue.updated_at) < R.TIMERS.planIdleMin || !R.engineWritten(issue, AUTO_PLAN_MARK)
       ? await planRuns(issue, comments).catch((e) => (log(`G7 #${issue.number}: plan run list read failed: ${e.message}`), [])) : [];
     const quick = (mark) => (R.engineWritten(issue, AUTO_PLAN_MARK) ? R.quickRetries(comments, OWNER, Date.now(), mark) : R.quickSinceReview(comments, OWNER, mark));
+    // 2.237.0: 수정까지 끝나고 시작 라벨만 못 붙였나 — 댓글로 그럴 듯할 때만 이벤트를 읽는다(그 뒤 orch:go가 붙은 적이 있으면 아님)
+    const noStart = (...ev) => !!last && !!plan && !C.readState(issue.body, issue.number) && R.startPending(comments, OWNER, last.round, planHash(plan), ...ev);
+    const reviseStart = noStart() && noStart(await gh().all(`/issues/${issue.number}/events`).catch((e) => (log(`G7 #${issue.number}: events read failed: ${e.message}`), null)));
     const a = R.stalePlan({
       auto: SW().auto, issue, owner: OWNER, autoMark: AUTO_PLAN_MARK, reviews,
       retries: R.staleRetries(comments, OWNER),   // G7 댓글은 소유자 토큰(gh())으로 단다
       hash: plan ? planHash(plan) : null,
       next: last && ["OK", "REVISE"].includes(last.verdict) ? autoNext({ review: last, round: last.round, auto: true, plan }) : null,   // 실패한 감사(ERROR)는 판정이 아님 — plan-review 실행처럼 next 없음
       roundsLeft: reviews.length < MAX_ROUNDS && !(last && plan && reviews.length >= capAfter(plan, last)),
-      reviseFailed: !!last && R.reviseNoted(comments, OWNER, last.round), reviseStart: !!last && !!plan && R.startPending(comments, OWNER, last.round, planHash(plan)),
+      reviseFailed: !!last && R.reviseNoted(comments, OWNER, last.round), reviseStart,
       runs, quick: quick(R.PLAN_QUICK_MARK), quickCapNoted: quick(R.PLAN_QUICK_CAP_MARK) > 0,
       gated: !!C.gateReason(SW()),
     });

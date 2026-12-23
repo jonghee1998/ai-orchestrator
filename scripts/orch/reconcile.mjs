@@ -460,7 +460,7 @@ export function stalePlan({ auto, issue, owner, autoMark, reviews = [], retries 
     // 사람 계획은 닫지 않으므로, 다시 불러도 안 되는 것은 사람에게 한 번 알린다(예: 마지막 라운드에 계획은 고쳤는데 댓글부터 못 단 수정)
     const stuck = a.act === "close" && !own && planRunMissed(runs, issue.number, "go", "plan-revise").missed;
     if (a.act === "close" && !stuck) return null;
-    if (stuck) return quickCapNoted ? null : { act: "quickCap", reason: `계획을 고친 실행이 실패했고 ${a.reason} — ${hash ? "이대로 시작하려면 `orch:go`를 붙여 주세요" : "계획 형식을 고쳐 주세요(고치면 감사가 저절로 다시 시작돼요)"}` };
+    if (stuck) return quickCapNoted ? null : { act: "quickCap", reason: `계획을 고친 실행이 실패했고 ${a.reason} — ${hash ? "이대로 시작하려면 `orch:go`를 붙여 주세요" : roundsLeft ? "계획 형식을 고쳐 주세요(고치면 감사가 저절로 다시 시작돼요)" : "계획 형식을 고친 뒤 `orch:go`를 붙여 주세요(감사 차례는 다 썼어요)"}` };
     const m = reviseStart ? { missed: true, workflow: "plan-revise", why: "시작 라벨을 못 붙이고 끝남" } : planRunMissed(runs, issue.number, a.act);
     if (!m.missed) return null;
     const why = `마지막 ${m.workflow} 실행이 ${m.why}`;
@@ -495,14 +495,17 @@ export function reviseNoted(comments, owner, round) {
   return reviseNote(comments, owner, round) != null;
 }
 /**
- * 2.237.0: 수정까지 끝나 '바로 시작합니다'라고 적었는데 시작 라벨이 안 붙은 채인가(라벨이 붙었던 계획은 planIdle이 먼저 거른다). 실행 목록으로 보지 않는다 —
+ * 2.237.0: 수정까지 끝나 '바로 시작합니다'라고 적었는데 시작 라벨이 안 붙은 채인가. 실행 목록으로 보지 않는다 —
  * 계획을 고치면 그 수정이 연 plan-review 실행이 더 늦게 생겨 '마지막 실행'이 실패한 수정이 아니다. 그 댓글에 적어 둔 계획 지문이 지금 계획과 같으면 그대로
  * 시작하면 되는 계획이다(그 뒤 보통 댓글이 달려도). 사람이 계획을 또 고쳤으면 지문이 달라 새 감사로 간다.
+ * 그 댓글 뒤에 orch:go가 한 번이라도 붙었거나(엔진이 받아 거절·대기했거나 소유자가 떼어 세워 둠) 본문에 진행 상태가 있으면 아니다. 이벤트를 못 읽으면(null) 붙이지 않는다.
+ * @param events 이 Issue의 이벤트(REST, labeled) — 없이 부르면 댓글만 보는 싼 판정
  */
 export const startHashMark = (hash) => `<!-- orch-start-plan:${hash} -->`;
-export function startPending(comments, owner, round, hash) {
-  const lines = String(reviseComment(comments, owner, round)?.body ?? "").trimEnd().split("\n");
-  return !!hash && lines.at(-1) === startHashMark(hash);
+export function startPending(comments, owner, round, hash, events) {
+  const note = reviseComment(comments, owner, round);
+  if (!hash || String(note?.body ?? "").trimEnd().split("\n").at(-1) !== startHashMark(hash)) return false;
+  return events === undefined || (Array.isArray(events) && !events.some((e) => e?.event === "labeled" && e.label?.name === "orch:go" && !(Date.parse(e.created_at) < Date.parse(note.created_at))));
 }
 function reviseComment(comments, owner, round) {
   if (!owner || !Number.isInteger(round)) return null;

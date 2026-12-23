@@ -6127,6 +6127,11 @@ test("2.237.0 [경로] 사람이 쓴 계획의 수정 실행이 두 시간도 �
     // 수정까지 끝나고 시작 라벨만 못 붙은 계획: 그 뒤 보통 댓글이 달려도 순찰이 orch:go를 붙임
     db.comments[n] = db.comments[n].slice(0, 1); db.addComment(n, `${R.PM_REVISE_MARK} round:1\n\n_마지막 라운드라 다시 감사하지 않고 바로 시작합니다(\`orch:go\`)._\n${R.startHashMark(planHash(C.parsePlan(body).plan))}`, OWNER); db.addComment(n, "왜 안 시작하지?", OWNER); issue.updated_at = t;
     await fire("schedule", {}); assert.ok(labels(n).includes("orch:go") || labels(n).includes("orch:run"), labels(n).join());
+    // 그 뒤 orch:go가 붙었다가 떼어진 계획(소유자가 세움·엔진이 거절)·본문에 진행 상태가 있는 계획·이벤트를 못 읽은 때에는 안 붙임
+    const held = async (set) => { issue.labels = []; issue.body = body; db.events = {}; db.outage = null; issue.updated_at = t; await set(); await fire("schedule", {}); db.outage = null; return labels(n); };
+    assert.deepEqual(await held(() => { db.events[n] = [{ event: "labeled", label: { name: "orch:go" }, actor: { login: OWNER.login }, created_at: new Date().toISOString() }]; }), []);
+    for (const status of ["implementing", "blocked", "awaiting_merge"]) assert.deepEqual(await held(() => { issue.body = C.composeBody(body, C.parsePlan(body).plan, { v: 1, issue: n, status, step: 1, updatedAt: new Date(Date.now() - 2 * 86400000).toISOString() }); }), [], status);
+    assert.deepEqual(await held(() => { db.outage = { method: "GET", path: new RegExp(`/issues/${n}/events`), left: 99 }; }), []); assert.deepEqual(await held(() => {}), ["orch:go"]);
     issue.state = "closed"; db.planRuns = [];
   });
 });

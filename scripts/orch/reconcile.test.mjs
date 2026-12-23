@@ -495,7 +495,7 @@ test("2.237.0 [실패·경계·되풀이] 사람이 쓴 계획도 감사·수정
   assert.deepEqual([cand(30, "사람"), cand(TIMERS.planOldMin, "사람"), cand(TIMERS.planOldMin, MARK)], [true, false, true]);
   // 다시 불러도 안 되는 것(마지막 라운드에 고쳤는데 댓글부터 못 닮)은 사람에게 한 번 알림 — 그 수정이 연 감사 실행이 더 늦게 있어도
   const late = { roundsLeft: false, reviews: [{ round: 3, hash: "old", verdict: "REVISE" }], runs: [...failed, r("plan-review", "success", 20)] };
-  assert.equal(by({ idle: 30, ...late }).act, "quickCap"); assert.match(by({ idle: 30, ...late }).reason, /`orch:go`를 붙여 주세요/); assert.match(by({ idle: 30, ...late, hash: null }).reason, /계획 형식을 고쳐 주세요/); assert.doesNotMatch(by({ idle: 30, ...late, hash: null }).reason, /orch:go/); assert.equal(by({ idle: 30, ...late, quickCapNoted: true }), null); assert.equal(sp({ idle: 30, ...late }), null, "엔진 계획은 120분 규칙(닫고 새로)");
+  assert.equal(by({ idle: 30, ...late }).act, "quickCap"); assert.match(by({ idle: 30, ...late }).reason, /`orch:go`를 붙여 주세요/); assert.match(by({ idle: 30, ...late, hash: null }).reason, /형식을 고친 뒤 `orch:go`를 붙여/); assert.match(by({ idle: 30, ...late, hash: null, roundsLeft: true }).reason, /계획 형식을 고쳐 주세요\(고치면 감사가 저절로/); assert.equal(by({ idle: 30, ...late, quickCapNoted: true }), null); assert.equal(sp({ idle: 30, ...late }), null, "엔진 계획은 120분 규칙(닫고 새로)");
   assert.equal(by({ idle: 30, ...late, runs: [r("plan-review", "success")] }), null, "실패한 수정이 없으면 조용함");
 });
 test("2.237.0 [되풀이·겹침] 사람 계획: 실행이 계속 실패해도 순찰 자신의 댓글로 되살아나지 않고 감사 한 번에 3번 부르고 한 번 알린 뒤 끝 — 새 감사가 나오면 다시 셈", async () => {
@@ -523,6 +523,8 @@ test("2.237.0 [순서] 수정까지 끝나고 시작 라벨을 못 붙인 계획
   const p = (cs, hash = "h", round = 1) => startPending(cs, "me", round, hash), go = note({ start: true, changed: true });
   assert.deepEqual([p([go]), p([note({ start: true })]), p([note({ changed: true })]), p([note({})]), p([]), p(null), p([go], "h", 2), p([go], null), p([note({ start: true, hash: null })], null)], [true, true, false, false, false, false, false, false, false]);
   for (const c of [say(`${PLAN_QUICK_MARK}\n🔁`), say("왜 안 시작하지?"), say("음", { login: "x" })]) assert.equal(p([go, c]), true, "보통 댓글·순찰 표시가 달려도 시작 대기");
+  const ev = (at, name = "orch:go") => ({ event: "labeled", label: { name }, created_at: ago(at) }), q = (e) => startPending([go], "me", 1, "h", e);
+  assert.deepEqual([q([]), q([ev(31)]), q([ev(20, "orch:plan")]), q([ev(30)]), q([ev(20)]), q([ev(31), ev(5)]), q([{ ...ev(20), created_at: "x" }]), q(null)], [true, true, true, false, false, false, false, false], "그 뒤 orch:go가 붙은 적이 있으면(엔진이 받음·소유자가 뗌) 아님, 못 읽으면 안 붙임");
   assert.equal(p([go], "사람이 또 고친 계획"), false); assert.equal(p([{ ...go, user: { login: "x" } }]), false, "남이 흉내 낸 댓글"); assert.doesNotMatch(reviseNote([note({ start: true, notes: "한 일" })], "me", 1), /orch-start-plan/);
   // 실제 순서: 고친 본문이 연 plan-review 실행이 실패한 수정 실행보다 늦음 — 그래도 시작
   const runs = [{ display_title: "plan-revise #155", status: "completed", conclusion: "failure", created_at: ago(32) }, { display_title: "plan-review #155", status: "completed", conclusion: "success", created_at: ago(31) }];
