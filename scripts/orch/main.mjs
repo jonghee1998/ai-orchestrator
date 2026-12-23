@@ -829,6 +829,13 @@ async function startRun(run, sender) {
     return;
   }
   await ensureLabels();
+  // 2.212.0: 나중에 온 소유자의 orch:go가 남아 있던 orch:cancel을 이긴다 — 남겨 두면 차례를 기다릴 때 대기열이 '취소하던 계획'으로 보고 건너뛴다
+  if (C.hasLabel(run.issue, C.LABELS.cancel)) {
+    try { await setLabels(run.n, [], [C.LABELS.cancel]); } catch (e) {
+      log(`stale ${C.LABELS.cancel} on #${run.n} not removed: ${e.message}`);
+      return await tell(run.n, "⚠️ 전에 붙은 `orch:cancel`을 떼지 못해 시작하지 않았습니다. `orch:cancel`을 뗀 뒤 `orch:go`를 다시 붙여 주세요.");
+    }
+  }
   await setLabels(run.n, [], [C.LABELS.go, C.LABELS.wait]);
   // 2.97.0: 닫힌 계획은 시작하지 않는다. 2026-12-06 ai-teaching #190은 최종 PR로 끝나 닫힌 직후 orch:go가 다시 붙어 한 번 더 돌았고,
   // 할 일이 이미 main에 있어 '변경 사항 없이 끝남'으로 멈춘 표시가 본문에 남았다. 다시 돌리려면 Issue를 먼저 다시 연다.
@@ -2388,7 +2395,8 @@ async function onFail(run, pr, reason, { redesign = null, note = null } = {}) {
 
 /** G12(2.212.0): 상태와 라벨이 어긋난 채 남은 run을 맞춘다. 판정은 R.labelRepair, 쓰기 전에 다시 읽어 한 번 더 본다. */
 async function repairLabels() {
-  const closed = await gh().get(`/issues?labels=${encodeURIComponent(C.LABELS.run)}&state=closed&per_page=100`).catch(() => []);   // 닫은 뒤 orch:run을 못 뗀 계획
+  const closed = [];   // 닫은 뒤 라벨을 못 뗀 계획
+  for (const l of [C.LABELS.run, C.LABELS.wait]) closed.push(...await gh().get(`/issues?labels=${encodeURIComponent(l)}&state=closed&per_page=100`).catch(() => []));
   for (const i of [...await gh().all("/issues?state=open"), ...closed]) {
     if (!R.labelRepair(i, OWNER)) continue;
     try {
@@ -2681,6 +2689,8 @@ async function onEvent() {
       if (fp?.state === "open") return evaluateFinal(fp, run.n);
       return;
     }
+    // 소유자가 아닌 사람의 orch:cancel은 취소가 아니다 — 남겨 두면 대기열이 건너뛰므로 뗀다(2.212.0)
+    if (ev.action === "labeled" && ev.label?.name === C.LABELS.cancel && ev.sender?.login && ev.sender.login !== OWNER) return setLabels(run.n, [], [C.LABELS.cancel]);
     if (ev.action === "labeled" && ev.label?.name === C.LABELS.cancel) return cancel(run, ev.sender?.login, "orch:cancel 라벨");
     if (ev.action === "closed") {
       if (["awaiting_merge", "finalizing"].includes(run.state?.status)) return watchOne(run.n);
