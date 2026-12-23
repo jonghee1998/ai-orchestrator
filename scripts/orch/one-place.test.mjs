@@ -23,7 +23,7 @@ test("2.160.0 [겹침] 워크플로 gate의 '시작된 계획' 목록 = PLAN_STO
 test("2.160.0 [경로] core·reconcile가 같은 목록·같은 함수를 내보냄(사본 없음)", () => {
   assert.equal(C.PLAN_STOP_LABELS, R.PLAN_STOP_LABELS);
   assert.equal(C.labelNames, R.labelNames);
-  assert.deepEqual([...C.PLAN_STOP_LABELS].sort(), [C.LABELS.go, C.LABELS.wait, C.LABELS.run, C.LABELS.done, C.LABELS.blocked, C.LABELS.cancel].sort());
+  assert.deepEqual([...C.PLAN_STOP_LABELS].sort(), [C.LABELS.go, C.LABELS.starting, C.LABELS.wait, C.LABELS.run, C.LABELS.done, C.LABELS.blocked, C.LABELS.cancel].sort());
   for (const f of ["plan-review.mjs", "plan-revise.mjs", "idea-review.mjs"]) {
     const src = fs.readFileSync(new URL(`./${f}`, import.meta.url), "utf8");
     assert.ok(!/STOP_LABELS\s*=\s*\[/.test(src), `${f}: 라벨 목록 사본`);
