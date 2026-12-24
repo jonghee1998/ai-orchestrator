@@ -89,6 +89,7 @@ test("plans: validation, normalization and hash match the engine (core.mjs parse
     { goal: "g", max_retries: null, context: "", try: "", steps: [step(1, { stop_if: [] })] },
     { steps: [step(1)], goal: "key order differs", extra: "ignored" },
     { goal: "g", steps: Array.from({ length: 10 }, (_, i) => step(i + 1)) },
+    ...[true, false, null].map((join) => ({ goal: "g", join, steps: [step(1)] })),   // 2.249.0
     // 2.191.1: paths · needs · kind (지문에 들어감)
     { goal: "g", steps: [step(1, { paths: ["  src/a/  ", "docs/"] })] },
     { goal: "g", steps: [step(1, { paths: Array.from({ length: 20 }, (_, i) => `src/p${i}/`) })] },
@@ -112,7 +113,7 @@ test("plans: validation, normalization and hash match the engine (core.mjs parse
     { goal: "g", model: "Opus", steps: [step(1)] }, { goal: "g", model: null, steps: [step(1)] }, { goal: "g", model: "-x", steps: [step(1)] }, { goal: "g", model: "a".repeat(65), steps: [step(1)] },
     { goal: "g", steps: [step(1, { model: "bad model" })] }, { goal: "g", steps: [step(1, { model: null })] },
     { goal: "g", auto_merge: "true", steps: [step(1)] }, { goal: "g", auto_merge: null, steps: [step(1)] },
-    { goal: "g", join: "false", steps: [step(1)] }, { goal: "g", join: 0, steps: [step(1)] },   // 2.249.0
+    { goal: "g", join: "false", steps: [step(1)] }, { goal: "g", join: 0, steps: [step(1)] }, { goal: "g", join: [], steps: [step(1)] },   // 2.249.0
     { goal: "g", try: 1, steps: [step(1)] }, { goal: "g", try: "x".repeat(2001), steps: [step(1)] },
     // 2.191.1: paths · needs · kind
     ...[null, "src/", [], Array.from({ length: 21 }, (_, i) => `p${i}/`), ["a".repeat(201)], [" "], ["/etc"], ["../x"], ["a/../b"]].map((paths) => ({ goal: "g", steps: [step(1, { paths })] })),

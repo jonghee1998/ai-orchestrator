@@ -10,7 +10,7 @@
     "AI가 어디에 글을 쓰느라 오래 걸리는지도 단계마다 한 줄로 남겨요.",
     "재발 방지: 합치면서 할 일이나 완료 기준이 빠지거나, 함께 돌 수 있던 단계가 줄을 서게 되면 테스트가 실패해요."
   ],
-  "dev": "새 join-steps.mjs(joinSteps·joinBody·joinOn), main.mjs freshStart에서 본문의 계획을 바꿔 저장(state.joined). 끄기: ORCH_JOIN_STEPS=off, 계획의 join:false, 시험장 시험 스위치 join. tokens.mjs writeReport → 로그 [orch-write]. 시험: join-steps.test, flow.test 2.249.0 세 개, tokens.test 2.249.0 두 개.",
+  "dev": "새 join-steps.mjs(joinSteps·joinBody·joinOn), main.mjs freshStart에서 본문의 계획을 바꿔 저장(state.joined). 끄기: ORCH_JOIN_STEPS=off, 계획의 join:false, 시험장 시험 스위치 join. tokens.mjs writeReport → 로그 [orch-write]. 시험: join-steps.test, flow.test 2.249.0 네 개, tokens.test 2.249.0 두 개.",
   "docs": [
     "docs/ORCH_MANUAL.md"
   ]

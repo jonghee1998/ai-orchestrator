@@ -217,6 +217,8 @@ export function checkRevised(text, oldPlan, { final = true, whole = true } = {})
     for (const k of ["partial", "edits", "remove"]) delete raw[k];   // 적는 법에만 쓰는 칸
     if (!(typeof raw.phase === "string" ? raw.phase.trim() : typeof raw.phase === "number")) { delete raw.phase; if (oldPlan.phase !== undefined) raw.phase = oldPlan.phase; }   // AI가 빠뜨리거나 비워도 단계를 이어받음
     if (typeof raw.plain !== "string" || !raw.plain.trim()) { delete raw.plain; if (oldPlan.plain !== undefined) raw.plain = oldPlan.plain; }   // 짧은 이름도(2.244.0)
+    delete raw.join;   // 2.249.0: 스텝을 합칠지는 계획을 쓴 쪽이 정한 것 — AI가 무엇을 적든 지금 계획의 값
+    if (oldPlan.join !== undefined) raw.join = oldPlan.join;
   }
   normalizeModels(raw);
   const v = C.validatePlan(raw);

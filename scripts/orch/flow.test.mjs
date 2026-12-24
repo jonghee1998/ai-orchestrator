@@ -4997,7 +4997,8 @@ test("2.249.0 [되풀이] 취소했다 다시 시작해도 합친 계획 그대�
     await go(db.issues[n]);
     assert.equal(state(n).status, "implementing");
     assert.equal(C.planBlockRe().exec(db.issues[n].body)[1], first);
-    assert.deepEqual(state(n).joined, [[1, 2, 3], [4, 5]]);
+    assert.match(first, /원래 스텝 5 = 지금 스텝 2의 2부/, "원래 번호는 계획의 context에 남음");
+    assert.equal(state(n).joined, null, "이번 시작에서 합친 것이 없음 — 계획을 새로 쓰고 다시 시작해도 옛 번호표가 남지 않게");
   });
 });
 
