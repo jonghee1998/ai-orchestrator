@@ -10,7 +10,8 @@ import fs from "node:fs";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 import { writeOutput } from "./gh-output.mjs";   // 2.152.0: GitHub 출력 쓰기 한 곳
-import { safeShape, deniedCalls, commandNames } from "./tools.mjs";
+import { safeShape, deniedCalls, commandNames, WRITE_TOOLS } from "./tools.mjs";
+import { isTestPath, inTestDir } from "./test-files.mjs";
 
 /** 실행 기록의 마지막 result 메시지(한 파일에 이어 붙인 기록이면 가장 늦은 실행). */
 const lastResult = (messages) => (Array.isArray(messages) ? [...messages].reverse().find((m) => m?.type === "result") : undefined);
@@ -136,9 +137,50 @@ export function commandReport(messages) {
   return `Bash ${calls}번 · ${[...n.entries()].sort((a, b) => b[1] - a[1] || (a[0] < b[0] ? -1 : 1)).map(([w, x]) => `${w} ${x}`).join(", ")}`;
 }
 
+/**
+ * 2.249.0 [시간]: AI가 어디에 글을 쓰나 — 쓴 글자 수를 종류별로 모은다. 구현 시간의 대부분은 AI가 글을 쓰는 시간인데(12-22~24 구현 85번, 한 번에 출력 약 2만 6천 토큰)
+ * 그 글이 경우 표·요약인지, 테스트인지, 코드인지 기록이 없었다. 종류 이름과 글자 수만 남긴다(내용·파일 이름은 안 남김).
+ * 실행 기록에 안 보이는 생각은 글자 수로 셀 수 없다 — 출력 토큰([orch-tokens])과 견줘서 본다.
+ * solo/calls: 도구를 부른 요청 중 하나만 부른 요청 수(한 번에 여러 개를 부르면 요청이 줄어든다).
+ */
+export const WRITE_KINDS = ["경우 표", "요약", "검수 결과", "기타 .orch", "테스트", "문서", "코드", "명령", "읽기·찾기", "말", "생각", "기타"];
+export function writeKind(file) {
+  const f = String(file ?? "").replace(/\\/g, "/");
+  const o = /(?:^|\/)\.orch\/(.+)$/.exec(f)?.[1];
+  if (o) return /^CASES\.md$/i.test(o) ? "경우 표" : /^SUMMARY\.md$/i.test(o) ? "요약" : /^(?:PRE)?REVIEW\.json$/i.test(o) ? "검수 결과" : "기타 .orch";
+  if (!f) return "기타";
+  if (isTestPath(f) || inTestDir(f)) return "테스트";
+  return /\.(?:mdx?|txt)$/i.test(f) || /(?:^|\/)docs\//i.test(f) ? "문서" : "코드";
+}
+export function writeReport(messages) {
+  const chars = new Map(), tools = new Map();
+  const len = (v) => (typeof v === "string" ? v.length : v == null ? 0 : (JSON.stringify(v) ?? "").length);
+  const add = (k, n) => { if (n > 0) chars.set(k, (chars.get(k) ?? 0) + n); };
+  let seq = 0;
+  for (const m of Array.isArray(messages) ? messages : []) {
+    const content = m?.type === "assistant" ? m.message?.content : null;
+    if (!Array.isArray(content)) continue;
+    const id = m.message?.id ?? `?${seq++}`;   // 한 요청의 글·도구 호출은 같은 id로 나뉘어 온다
+    for (const c of content) {
+      if (c?.type === "text") add("말", len(c.text));
+      else if (c?.type === "thinking") add("생각", len(c.thinking));
+      else if (c?.type === "tool_use") {
+        tools.set(id, (tools.get(id) ?? 0) + 1);
+        const i = c.input ?? {};
+        if (WRITE_TOOLS.has(c.name)) add(writeKind(i.file_path ?? i.notebook_path), len(i));
+        else add(c.name === "Bash" ? "명령" : ["Read", "Grep", "Glob", "LS"].includes(c.name) ? "읽기·찾기" : "기타", len(i));
+      }
+    }
+  }
+  if (!chars.size) return null;
+  const n = [...tools.values()];
+  return { total: [...chars.values()].reduce((a, b) => a + b, 0), rows: WRITE_KINDS.filter((k) => chars.has(k)).map((k) => [k, chars.get(k)]), calls: n.length, solo: n.filter((x) => x === 1).length };
+}
+export const formatWrite = (w) => (w ? `쓴 글 ${w.total}자 · ${w.rows.map(([k, n]) => `${k} ${n}`).join(", ")}${w.calls ? ` · 도구 부른 요청 ${w.calls}번 중 하나만 부른 것 ${w.solo}번` : ""}` : "");
+
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   const [role, file] = process.argv.slice(2);
-  let s = null, again = false, read = "", cmds = "";
+  let s = null, again = false, read = "", cmds = "", wrote = "";
   // 2.197.0: Claude 단계가 시작도 못 하고 실패하면(사용량 한도) 앞 단계의 실행 기록이 그대로 남아 있다 — 같은 기록을 두 번 세지 않는다
   // (12-22 퀀트 #634 3단계: 구현 $2.37이 '미리 검수'로 한 번 더 적힘).
   const seenFile = process.env.RUNNER_TEMP ? `${process.env.RUNNER_TEMP}/orch-tokens-seen` : "";
@@ -148,6 +190,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
       s = summarizeTokens(role, messages);
       try { read = formatRead(readReport(messages)); } catch (e) { console.error(`[orch-read] ${e.message}`); }
       try { cmds = commandReport(messages); } catch (e) { console.error(`[orch-cmd] ${e.name}`); }
+      try { wrote = formatWrite(writeReport(messages)); } catch (e) { console.error(`[orch-write] ${e.name}`); }
       const key = s ? resultKey(messages) : "";
       const seen = seenFile && fs.existsSync(seenFile) ? fs.readFileSync(seenFile, "utf8").split("\n") : [];
       again = Boolean(key) && seen.includes(key);
@@ -164,6 +207,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
     console.log(`[orch-tokens] ${JSON.stringify(s)}`);
     if (read) console.log(`[orch-read] ${read}`);
     if (cmds) console.log(`[orch-cmd] ${s.role}: ${cmds}`);
+    if (wrote) console.log(`[orch-write] ${s.role}: ${wrote}`);
     const line = formatTokens(s);
     if (process.env.GITHUB_STEP_SUMMARY) fs.appendFileSync(process.env.GITHUB_STEP_SUMMARY, `\n${line}\n`);
     writeOutput("tokens", line);

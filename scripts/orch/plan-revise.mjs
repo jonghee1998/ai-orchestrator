@@ -87,7 +87,7 @@ export function revisePrompt({ plan, review, final, whole = false, codex = false
 
 /**
  * Replace the first ```json block of the Issue body with the revised plan. Returns null if the body has no block.
- * 2.244.0: 새 계획에 없는 상황판 칸(phase·plain)은 지금 본문의 값을 이어받는다 — PM 자동 재개(pm-unblock)는 엔진 칸만 남은 계획을 넘겨 phase가 사라졌다.
+ * 2.244.0: 새 계획에 없는 맨 위 칸(phase·plain·join, core.BOARD_FIELDS)은 지금 본문의 값을 이어받는다 — PM 자동 재개(pm-unblock)는 엔진 칸만 남은 계획을 넘겨 phase가 사라졌다.
  */
 export function replacePlan(body, plan) {
   if (!C.planBlockRe().test(body ?? "")) return null;   // 2.160.0: 계획 블록 정규식은 core 한 곳
@@ -331,8 +331,8 @@ async function publish() {
   const read = (f) => { try { return fs.readFileSync(f, "utf8"); } catch { return ""; } };
   const seen = read(seenFile());   // 없으면(기록 실패) 예전처럼 진행
   if (seen && seen !== seenOf(d)) {
-    // 바뀐 본문이 다음 감사를 연다. 열어 줄 감사가 없으면 — 마지막 라운드, 또는 plan-review가 보는 글(상황판 칸 phase·plain 뺌)이 이미 감사한 것 — 지금 계획으로 다시 고친다
-    const { phase: _phase, plain: _plain, ...audited } = d.plan, revise = d.final || planHash(audited) === d.review.hash;
+    // 바뀐 본문이 다음 감사를 연다. 열어 줄 감사가 없으면 — 마지막 라운드, 또는 plan-review가 보는 글(맨 위 칸 phase·plain·join 뺌)이 이미 감사한 것 — 지금 계획으로 다시 고친다
+    const revise = d.final || planHash(C.withoutBoardFields(d.plan)) === d.review.hash;
     if (revise && !(await again(n, String(d.final)))) await gh.post(`/issues/${n}/comments`, { body: "### 🤖 PM 자동 반영 — 멈춤\n\n고치는 사이 계획이 바뀌어 덮어쓰지 않았고, 바뀐 계획으로 다시 고치는 작업도 시작하지 못했습니다. Actions에서 `plan-revise`를 이 Issue 번호로 다시 실행하면 이어집니다." });
     return console.log(`[plan-revise] #${n}: AI가 고치는 사이 계획이 바뀜 — 덮어쓰지 않음${revise ? ", 지금 계획으로 다시 고침" : ""}`);
   }

@@ -19,7 +19,7 @@ import { isDocLikePath, CASE_GROUPS, CASES_FIRST_CASES, LATER_PATHS_FILE } from 
 import { docsLeft } from "./doc-sync.mjs";
 import { changeErrors, CHANGES_DIR } from "./changes.mjs";
 import { readTestSwitches } from "./test-switches.mjs";
-import { summarizeTools } from "./tools.mjs";
+import { summarizeTools, WRITE_TOOLS } from "./tools.mjs";
 import { toolRuleViolations } from "./tool-rules.mjs";
 import { addedLinesByFile, wordingHits, wordingMessages } from "./wording.mjs";
 import { MOCKUP_MARK } from "./mockup.mjs";   // 2.143.0 화면 시안
@@ -392,7 +392,6 @@ export function diffCodeLines(diff) {
 export const STICKY_CASE = /(마지막|다음\s*(회차|응답|번|읽기|호출)|앞\s*(회차|값)|이전\s*값|있다가|→\s*(null|없|빈|실패|예외)|\bthen\b|\blast\b)/i;
 export const STICKY_EMPTY = /(null|undefined|없|비[어었]|빈|실패|예외|던지|throw|오류|못\s*읽)/i;
 
-const WRITE_TOOLS = new Set(["Write", "Edit", "MultiEdit", "NotebookEdit"]);
 /**
  * 실행 기록(claude-code-action execution file)에서 첫 경우 표 쓰기와 첫 코드 파일 고치기의 순서(도구 호출 번호, 없으면 -1).
  */

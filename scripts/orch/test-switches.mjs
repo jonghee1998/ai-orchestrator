@@ -20,7 +20,7 @@ export const TEST_FILE = ".github/orch-test-switches.json";
 export const MAX_HOURS = 6;
 export const SWITCH_ENV = {
   sonnet: "ORCH_SONNET", opus: "ORCH_OPUS", fable: "ORCH_FABLE", codex: "ORCH_CODEX", codexDev: "ORCH_CODEX_DEV",
-  paused: "ORCH_PAUSED", auto: "ORCH_AUTO", parallel: "ORCH_PARALLEL",   // 2.104.0: 작업 시간대(window) 없앰
+  paused: "ORCH_PAUSED", auto: "ORCH_AUTO", parallel: "ORCH_PARALLEL", join: "ORCH_JOIN_STEPS",   // 2.104.0: 작업 시간대(window) 없앰
 };
 const VALUE_RE = /^[\w:.\- ]{0,20}$/;
 // 2.147.0: 모델 바꿔 시험 — 엔진이 쓰는 이름(core.mjs MODEL_LIGHT/HEAVY/FABLE)에서 계열로.

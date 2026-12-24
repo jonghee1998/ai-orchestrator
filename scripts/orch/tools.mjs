@@ -8,6 +8,9 @@ import { QUOTED_RE, HEREDOC_RE } from "./ci-shape.mjs";
 import { KNOWN_CMDS, GIT_VERBS } from "./tool-time.mjs";   // 2.197.0 로그에 남겨도 되는 명령 이름 한 곳
 import { escRe } from "./data-files.mjs";
 
+/** 파일을 쓰는 도구 이름(경우 표 순서 확인 case-check, 글 쓴 곳 기록 tokens). */
+export const WRITE_TOOLS = new Set(["Write", "Edit", "MultiEdit", "NotebookEdit"]);
+
 // 검증 명령 인식(2.24.1: Python 도구 추가 — pytest만 돌린 Quant 스텝이 '검증 안 함' 위반으로 잘못 걸리던 것 막음).
 // [이름, 정규식] 순서대로 보고 맞은 것 모두 기록한다. 이름은 PR 본문 '검증' 줄에 그대로 보인다.
 // Python 도구는 명령 자리(각 줄 처음 — 여러 줄 스크립트 포함 — ·; & | ( 뒤, 앞에 환경변수·uv/poetry run·python -m 허용)에 있을 때만 센다 — `cat pytest.ini`·`pip install pytest-cov`는 아님.
