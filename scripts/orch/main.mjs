@@ -2416,7 +2416,9 @@ async function stalePlans() {
   for (const issue of plans) {
     // 2.221.0: 앞 계획이 사람 판단 대기로 멈추면 끝남 이벤트가 없어 미리 쓴 계획이 계속 기다리며 다음 계획을 막는다
     const pre = C.parsePlan(issue.body);
-    if (pre.ok && prewritten(issue, pre.plan) && (await dropPrewritten(await loadRun(issue.number)).catch((e) => (log(`G7 #${issue.number}: ${e.message}`), false)))) continue;
+    // 2.246.0: 방금 orch:go가 붙었으면(시작 중 포함) 시작 실행과 G10·G13에 맡긴다 — 먼저 닫으면 고르신 계획이 사라진다
+    const starting = [C.LABELS.go, C.LABELS.starting].some((l) => C.hasLabel(issue, l));
+    if (!starting && pre.ok && prewritten(issue, pre.plan) && (await dropPrewritten(await loadRun(issue.number)).catch((e) => (log(`G7 #${issue.number}: ${e.message}`), false)))) continue;
     // 2.95.4: 2.95.3 전에 취소돼 열린 채 남은 자동 계획(예: 허브 #616)은 닫는다 — 2.95.3부터는 취소 때 바로 닫힘. 사람이 쓴 계획은 그대로 둠.
     if (issue.user?.login === OWNER && String(issue.body ?? "").includes(AUTO_PLAN_MARK) && C.runState(issue) === "cancelled") {
       log(`patrol G7: #${issue.number} close — 취소된 자동 계획`);

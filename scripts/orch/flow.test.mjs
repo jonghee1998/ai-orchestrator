@@ -8517,6 +8517,9 @@ test("2.246.0 시키신 일만 시작(hold): 기다리던 자동 계획은 어�
     // 방금 orch:go로 고른 것을 순찰이 먼저 봐도 닫지 않음 · 남이 단 댓글로는 시작하지 않음
     const racing = wait(own(), "orch:go"), other = wait(own()); db.addComment(other.number, "<!-- orch-picked --> orch:go", { login: "stranger", id: 9, type: "User" });
     await fire("schedule", {}); assert.equal(open(other), "closed"); assert.equal(state(other.number), null); assert.equal(open(racing), "open"); closeOthers();
+    const gone = db.newIssue(plan(1)); Object.assign(gone, { state: "closed", labels: [{ name: "orch:cancel" }] });   // 앞 계획이 취소됨
+    const late = db.newIssue(own({ after: [gone.number] })); late.labels.push({ name: "orch:go" }); await fire("schedule", {}); assert.equal(open(late), "open", "G7도 닫지 않음");
+    await label(late, "orch:go"); assert.equal(state(late.number)?.status, "implementing", "고른 계획은 시작"); closeOthers();
     // 시킨 계획이 도는 중에 고름: 하나씩 차례 · 앞 계획(after) → 시킨 일이 되어 기다렸다가 시작
     for (const [name, extra] of [["차례", () => ({})], ["after", (n) => ({ after: [n] })]]) {
       const asked = wait(plan(1)); await fire("schedule", {}); assert.equal(state(asked.number)?.status, "implementing", "시킨 계획");

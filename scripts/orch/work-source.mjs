@@ -136,15 +136,16 @@ export async function startPlan(gh, issue, review = null) {
 
 /** 겹침 판정용: 기호·띄어쓰기를 뺀 글자만(말만 조금 바뀐 같은 줄을 거른다). */
 export const letters = (s) => String(s ?? "").replace(/[^\p{L}\p{N}]/gu, "").toLowerCase();
-const HEAD_RE = /^\[(idea|plan)\]\s*/i;
-export const foundKey = (title) => letters(String(title ?? "").replace(HEAD_RE, ""));
+/** 제목의 앞머리([idea]·[plan], 엔진이 붙이는 '로드맵 N단계:')를 뗀 것. AI가 앞머리를 따라 써도, 같은 일이 다음 할 일과 찾은 일로 따로 올라와도 하나로 본다. */
+export const bareTitle = (title) => { let t = String(title ?? "").trim(); for (let was; was !== t;) { was = t; t = t.replace(/^\[(idea|plan)\]\s*/i, "").replace(/^로드맵\s.{1,12}?단계\s*:\s*/, ""); } return t; };
+export const foundKey = (title) => letters(bareTitle(title));
 /** 라벨 orch:found가 붙은 Issue 전부(닫힌 것 = 하기로 했거나 안 하기로 한 것). */
 export const readFound = async (gh) => (await gh.all(`/issues?labels=${encodeURIComponent(FOUND_LABEL)}&state=all`)).filter((i) => !i.pull_request);
 /**
  * 로드맵의 다음 할 일(2.246.0, 사용자 12-24 "쟤가 자동으로 원래 찾던걸 이제 내가 인지하고 시켜야 작동하는거 아니냐"): 로드맵 일을 저절로 시작하지 않는 프로젝트(hold)는
- * AI가 다음 할 일을 하나 골라 아이디어함에 올리고 사용자는 고르기만 한다. 열린 것은 저장소에 하나, 찾은 일 상한(FOUND_MAX)에 세지 않는다. 제목으로 알아본다.
+ * AI가 다음 할 일을 하나 골라 아이디어함에 올리고 사용자는 고르기만 한다. 열린 것은 저장소에 하나, 찾은 일 상한(FOUND_MAX)에 세지 않는다. 제목이 아니라 엔진이 쓴 표식(step)으로 알아본다.
  */
-export const isNextStep = (i) => /^\[idea\] 로드맵 \S+단계: /.test(String(i?.title ?? ""));
+export const isNextStep = (i) => (i?.step ?? readMarker(i?.body, "found")?.step) === true;
 export const nextStep = (item, phase) => ({ ...item, title: `로드맵 ${phase.id}단계: ${item.title}`, step: true });
 /** 상한에 세는 열린 '찾은 일'. */
 export const openFound = (found) => (found ?? []).filter((i) => i.state === "open" && !isNextStep(i));
@@ -155,7 +156,7 @@ const FOUND_KEYS = [["why", "왜"], ["how", "무엇을 어떻게"]];
 export function parseFound(text) {
   const j = C.parseAiJson(text);
   return (Array.isArray(j) ? j : []).filter((x) => typeof x?.title === "string" && foundKey(x.title))
-    .map((x) => ({ title: C.oneLine(x.title.replace(HEAD_RE, ""), 80), ...Object.fromEntries(FOUND_KEYS.map(([k]) => [k, String(x[k] ?? "").trim().slice(0, 1500)])), ...(x.phase === undefined ? {} : { phase: String(x.phase).trim() }) }))
+    .map((x) => ({ title: C.oneLine(bareTitle(x.title), 80), ...Object.fromEntries(FOUND_KEYS.map(([k]) => [k, String(x[k] ?? "").trim().slice(0, 1500)])), ...(x.phase === undefined ? {} : { phase: String(x.phase).replace(/단계/g, "").trim() }) }))
     .slice(0, FOUND_MAX + 1);   // + 로드맵의 다음 할 일 하나
 }
 /** FOUND.json 읽기 → { items, state }: absent(글 없음) · empty(빈 목록 = 찾은 일 없음) · items · broken(글은 있는데 쓸 수 있는 항목이 없음 = 모름). */
@@ -167,7 +168,7 @@ export function readFinds(text) {
 /** 쓴 계획을 찾은 일 하나로. from이 있으면 그 Issue 번호(같은 계획을 두 번 올리지 않게). */
 export function planIdea({ title, plan, why, from = null }) {
   const steps = (plan?.steps ?? []).map((s, i) => `${i + 1}. ${C.oneLine(s.title, 160)}`).join("\n");
-  return { title: C.oneLine(String(title ?? "").replace(HEAD_RE, ""), 80), why: `${why}.`, how: [plan?.goal, steps, from ? `써 둔 계획: #${from}` : ""].filter(Boolean).join("\n"), ...(from ? { from } : {}) };
+  return { title: C.oneLine(bareTitle(title), 80), why: `${why}.`, how: [plan?.goal, steps, from ? `써 둔 계획: #${from}` : ""].filter(Boolean).join("\n"), ...(from ? { from } : {}) };
 }
 // 찾은 일의 글은 AI가 쓴다 — 자동 계획 표시·엔진 표식을 흉내 낸 글이 섞이지 않게 HTML 주석은 지운다.
 // 한 번만 지우면 겹쳐 쓴 글("<!<!----")이 지운 뒤 다시 주석이 되므로 더 없을 때까지.
@@ -176,7 +177,7 @@ export function foundBody(item) {
   return [
     `${item.step ? "로드맵의 다음 할 일입니다." : "자동 모드가 찾은 일입니다."} **아직 시작하지 않았고, 저절로 시작하지 않습니다.** 하시려면 PM에게 번호로 말씀해 주세요. 안 하실 거면 '계획 안 함(not planned)'으로 닫아 주세요.`,
     ...FOUND_KEYS.filter(([k]) => item[k]).map(([k, name]) => `**${name}**\n${plainText(item[k])}`),
-    writeMarker("found", { from: item.from ?? null }),
+    writeMarker("found", { from: item.from ?? null, ...(item.step ? { step: true } : {}) }),
   ].join("\n\n");
 }
 /** 찾은 일 하나를 아이디어함에. 같은 계획(from)이나 같은 제목이 이미 있으면(닫힌 것 포함) 새로 만들지 않고 그 번호. */

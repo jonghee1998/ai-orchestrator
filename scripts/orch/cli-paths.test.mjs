@@ -66,7 +66,7 @@ const planNextRoutes = (human = null) => [
   { method: "GET", path: "^/issues$", body: human ? [human] : [] },
   { method: "GET", path: "^/git/ref/heads/main$", body: { object: { sha: "a".repeat(40) } } },
   { method: "POST", path: "^/labels$", status: 201 },
-  { method: "POST", path: "^/issues$", status: 201, body: { number: 900 } },
+  { method: "POST", path: "^/issues$", status: 201, body: { number: 900, state: "open" } },
   { method: "PATCH", path: "^/issues/\\d+$", body: {} },
 ];
 
@@ -86,7 +86,7 @@ test("2.246.0 plan-next 실제 실행: 진행하기로 한 프로젝트(auto: on
   const temp = fs.mkdtempSync(path.join(tmp, "auto-")), env = { ORCH_AUTO: "on", RUNNER_TEMP: temp };
   const foundRoute = (list) => ({ method: "GET", path: "^/issues$", query: "labels=orch%3Afound&state=all", body: list });
   const routes = (auto, found = [], human = null) => [roadmap(undefined, auto), foundRoute(found), { method: "POST", path: "^/issues/\\d+/comments$", status: 201 }, ...planNextRoutes(human)];
-  const FOUND = '[{"title":"다음 일","why":"w","how":"h","phase":1},{"title":"빈 값에서 멈춤","why":"a.mjs:3","how":"막기"},{"title":"또 다음 일","phase":"1"}]';
+  const FOUND = '[{"title":"다음 일","why":"w","how":"h","phase":1},{"title":"빈 값에서 멈춤","why":"a.mjs:3","how":"막기"},{"title":"또 다음 일","phase":"1"}]', STEP = '<!-- orch-found:v1 {"from":null,"step":true} -->';
   const files = { ".orch/NEXT_PLAN.md": `[plan] 다음 단계 일\n\n${planBody(1, { phase: "1" })}`, ".orch/FOUND.json": FOUND }, onlyFound = { ".orch/FOUND.json": FOUND };
   const publish = (r, f) => { const out = runCli("plan-next.mjs", ["publish"], r, { files: f, env }); assert.equal(out.status, 0, out.out); return out; };
   const titles = (r) => sent(r.calls, "POST", /^\/issues$/).map((c) => c.body.title);
@@ -96,17 +96,32 @@ test("2.246.0 plan-next 실제 실행: 진행하기로 한 프로젝트(auto: on
     assert.match(runCli("plan-next.mjs", ["prepare"], routes(auto), { env }).out, /skip=false/);
     const text = prompt(); assert.doesNotMatch(text, /NEXT_PLAN/); assert.match(text, /로드맵의 다음 할 일 하나[\s\S]*/); assert.match(text, /단계 1 "첫 단계"/);
     const r = publish(routes(auto), files);
-    assert.deepEqual(titles(r), [NEXT, "[idea] 빈 값에서 멈춤", "[idea] 또 다음 일", "사람 할 일 (자동 모드)"], "시키지 않은 계획은 만들지 않음, 다음 할 일은 하나만");
+    assert.deepEqual(titles(r), [NEXT, "[idea] 빈 값에서 멈춤", "사람 할 일 (자동 모드)"], "시키지 않은 계획은 만들지 않음, 다음 할 일은 하나만");
     assert.match(sent(r.calls, "POST", /^\/issues$/)[0].body.body, /^로드맵의 다음 할 일입니다\. \*\*아직 시작하지 않았고/);
     const st = readNextState(sent(r.calls, "POST", /^\/issues$/).at(-1).body.body);
     assert.deepEqual([st.none, !!st.failAt, !!st.listAt], [true, false, true], "하루 쉼");
   }
   // 찾은 일 5개로 차 있어도 다음 할 일은 올림. 이미 열려 있으면 또 올리지 않고, 5개가 차 있으면 부르지 않음
-  const five = [1, 2, 3, 4, 5].map((n) => idea(800 + n, `[idea] 일 ${n}`)), open = idea(810, "[idea] 로드맵 1단계: 하던 이야기");
+  const five = [1, 2, 3, 4, 5].map((n) => idea(800 + n, `[idea] 일 ${n}`)), open = idea(810, "[idea] 로드맵 1단계: 하던 이야기", { body: STEP });
   assert.deepEqual(titles(publish(routes("hold", five), onlyFound)).slice(0, 2), [NEXT, "사람 할 일 (자동 모드)"]);
   assert.ok(!titles(publish(routes("hold", [open]), onlyFound)).some((t) => /로드맵 1단계/.test(t)));
   assert.match(runCli("plan-next.mjs", ["prepare"], routes("hold", [open]), { env }).out, /skip=false/); assert.doesNotMatch(prompt(), /다음 할 일 하나/);
   assert.match(runCli("plan-next.mjs", ["prepare"], routes("hold", [...five, open]), { env }).out, /결정을 기다림/);
+  // AI가 앞머리나 단계를 어떻게 적어도: 앞머리는 엔진만 한 번, '1단계'는 1, 단계 없이 흉내 낸 제목은 찾은 일(상한에 셈), 없는 단계는 버림. 닫은 일은 앞머리가 달라도 다시 안 올림
+  const put = (list, found = []) => titles(publish(routes("hold", found), { ".orch/FOUND.json": JSON.stringify(list) })).slice(0, -1);
+  assert.deepEqual(put([{ title: "[idea] 로드맵 1단계: 로드맵 1단계: 다음 일", phase: "1단계" }]), [NEXT]);
+  assert.deepEqual(put([{ title: "다음 일", phase: "단계 1" }, { title: "없는 단계", phase: "9" }]), [NEXT]);
+  assert.deepEqual(put([1, 2, 3, 4, 5, 6].map((n) => ({ title: `로드맵 1단계: 흉내 ${n}` })), [open, ...five.slice(0, 4)]), ["[idea] 흉내 1"]);
+  assert.deepEqual(put([{ title: "다음 일", phase: "1" }], [idea(820, "[idea] 다음 일", { state: "closed" })]), []);
+  assert.deepEqual(put([{ title: "하던 이야기" }], [{ ...open, state: "closed" }]), []);
+  // 실제로 저장된 상태(같은 main)로 다시: 하루 안에는 쉬고, 올린 항목을 고르거나 닫으면 바로 그다음 것. 전에 '할 일 없음'으로 끝난 저장소도 첫 항목은 올림
+  const saved = sent(publish(routes("hold"), onlyFound).calls, "POST", /^\/issues$/).at(-1).body, human = { number: 7, labels: [{ name: HUMAN_LABEL }], state: "open", title: saved.title, body: saved.body };
+  const again = (found, h = human) => runCli("plan-next.mjs", ["prepare"], routes("hold", found, h), { env }).out;
+  assert.match(again([open]), /24시간에 한 번만/);
+  for (const state_reason of ["completed", "not_planned"]) assert.match(again([{ ...open, state: "closed", state_reason, closed_at: new Date(Date.now() + 1000).toISOString() }]), /skip=false/);
+  assert.match(again([], { ...human, body: human.body.replace(/"listAt":"[^"]*",?/, "") }), /skip=false/);
+  // 쓰는 사이 on으로 바뀜: 단계를 적은 항목은 찾은 일로 올리지 않음
+  assert.ok(!titles(publish(routes("on"), onlyFound)).some((t) => /다음 일/.test(t)));
   // on: 계획을 만들고, 올려 둔 다음 할 일은 계획할 수 있게 목록에서 빼고 닫음(라벨도 뗌). 찾은 일은 그대로
   runCli("plan-next.mjs", ["prepare"], routes("on", [open, five[0]]), { env }); assert.doesNotMatch(prompt(), /하던 이야기/); assert.match(prompt(), /일 1/);
   const on = publish(routes("on", [open, five[0]]), files);
