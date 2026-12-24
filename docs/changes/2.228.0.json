@@ -1,0 +1,18 @@
+{
+  "version": "2.228.0",
+  "date": "2026-12-23",
+  "engine": false,
+  "title": "취소한 계획이 상황판의 승인 대기에 다시 나오지 않고, 첫 고치기 모델이 엔진과 같게 보입니다",
+  "items": [
+    "계기: 취소했지만 닫지 않은 계획(퀀트 #622)이 상황판 '승인 대기 계획'에 나왔고, 승인을 누르면 다시 시작될 수 있었습니다. 첫 고치기를 하는 AI도 엔진이 실제로 쓰는 모델과 다르게 보일 때가 있었습니다.",
+    "이제 취소된 계획은 열려 있어도 승인 대기에 나오지 않고 상황판에서 승인할 수 없습니다. 다시 시작하려면 Issue에 orch:go를 직접 붙입니다.",
+    "AI 팀 탭은 첫 고치기에 계획 전체 모델을 쓰지 않는 엔진 규칙을 그대로 따르고, 패치노트와 spec 폴더 파일을 엔진처럼 코드가 아닌 것으로 봅니다.",
+    "아무도 부르지 않던 예약 호출 인증 코드와 그 설정(CRON_SECRET)을 없앴습니다.",
+    "재발 방지: 취소 상태 경우별 테스트와, 모델 고르기의 모든 조합을 엔진과 맞춰 보는 테스트가 지킵니다."
+  ],
+  "dev": "model.ts stateForIssue(신규, markers.mjs planState와 같은 판단)를 parseRun과 plans.ts isPlanCandidate가 같이 씀. agents.ts pickModel(첫 고치기에 planModel 제외)·DOC_TEST_PATH_RE(core.mjs isDocLikePath와 같게). control/auth.ts checkCron 삭제. 테스트: plans.test.ts '취소된 계획은 …' 2개, agents.test.ts 'pickModel: 스텝 모델·계획 모델·경로·제목·고치기 횟수의 모든 조합이 엔진과 같다'.",
+  "docs": [
+    "docs/ORCH_MANUAL.md",
+    "docs/impact-map.json"
+  ]
+}

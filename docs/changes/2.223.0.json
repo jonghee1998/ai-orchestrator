@@ -1,0 +1,18 @@
+{
+  "version": "2.223.0",
+  "date": "2026-12-24",
+  "engine": true,
+  "title": "옮긴 화면 파일도 사진 확인을 거치게, 모르는 것을 '문제 없음'으로 넘기지 않게 (엔진 2.223.0)",
+  "items": [
+    "화면 파일을 다른 폴더로 옮긴 계획도 사진 확인을 기다려요. 전에는 새 위치만 봐서 확인 없이 합쳐질 수 있었어요.",
+    "합치기 바로 앞에서 바뀐 파일을 못 읽으면 합치지 않고 다음 순찰이 다시 봐요. 파일이 1000개가 넘어 다 못 보면 사진 확인을 물어요. 전에는 둘 다 '화면 아님'으로 보고 합쳤어요.",
+    "등록하지 않은 새 프로젝트는 설정 점검이 '문제 없음'이라고 했는데, 이제 등록부에 없다고 알려요.",
+    "설정 점검은 넣으라 하고 문서 점검은 지우라 하던 설정 이름(PW_APT_CACHE)이 서로 맞아요. 새 프로젝트 안내에 Codex 로그인 순서도 넣었어요.",
+    "재발 방지: 새 위치만 읽는 코드가 다시 생기면 시험이 막아요."
+  ],
+  "dev": "changed-paths.mjs changedPaths(filename+previous_filename) 한 벌 → core·deploy-verify가 다시 내보냄. main.screenGateNow null(모름)·pm-merge.screenFilesOf null → 합치지 않음. screen-gate.screenFilesIn(잘린 목록이면 FILES_CUT → 묻기). 시안 새 주소는 옮긴 화면도. setup-check unlistedRepo. tests-needed heavyRefs.unknown·trackedFiles null → 전체. stalePlans 취소 정리는 소유자 글만. doc-sync PW_APT_* 판정 안 함.",
+  "docs": [
+    "docs/ORCH_MANUAL.md",
+    "docs/NEW_PROJECT.md"
+  ]
+}

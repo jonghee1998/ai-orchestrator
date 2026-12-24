@@ -1,0 +1,24 @@
+{
+  "version": "2.196.0",
+  "date": "2026-12-23",
+  "engine": true,
+  "title": "변경 기록을 변경마다 새 파일 하나로 써서 동시에 올려도 부딪히지 않게, 사람 몫으로 멈춘 계획은 멈추는 순간 바로 알리기 (엔진 2.196.0)",
+  "items": [
+    "계기: 시간, 구조, 토큰 세 갈래를 같이 돌리려고 재 보니, 이어진 변경 60쌍 중 58쌍이 서로 부딪혔어요. 부딪힌 곳은 거의 늘 버전 번호, 패치노트, 인수인계 첫 줄처럼 모든 변경이 고치는 같은 줄이었어요. 그래서 엔진 변경은 한 번에 하나만 올릴 수 있었어요.",
+    "이제 변경마다 기록 파일을 하나씩 새로 더해요. 엔진 버전, 이 패치노트 화면, 다음 PM이 보는 최근 반영 내용이 모두 그 파일들에서 나와요.",
+    "두 변경이 우연히 같은 번호를 쓰면 바로 드러나고, 계획의 마지막 합치기에서는 늦은 쪽이 자동으로 다음 번호를 받아요.",
+    "엔진을 바꾸면 어떤 문서를 같이 고쳤는지(없으면 이유)를 기록에 꼭 적어요. 적어 놓고 안 고치면 검사가 막아요.",
+    "인수인계 문서에 쌓여 있던 옛 기록 275줄을 따로 옮겨서, 작업을 시작할 때마다 읽는 양이 약 160KB에서 23KB로 줄었어요.",
+    "계획이 처음부터 사람만 풀 수 있는 이유로 멈추거나(마지막 합치기 문제 등) 자동 재개 3번을 다 쓰면, 멈추는 순간 바로 알려요. 전에는 3시간마다 도는 점검을 기다렸어요.",
+    "엔진 변경의 마지막 검수가 사용량 한도 같은 이유로 결과를 못 남기면, 한도가 풀린 뒤 스스로 다시 검수를 불러요. 전에는 검사를 다 통과하고도 그대로 멈춰서 사람이 다시 올려야 했어요.",
+    "재발 방지: 두 변경을 진짜로 합쳐 보는 시험, 버전 번호가 공용 문서로 돌아가면 실패하는 시험을 넣었어요. 멈추는 순간 알림이 한 번만 가는지, 알림이 실패해도 멈춤 기록은 남는지도 시험해요."
+  ],
+  "dev": "scripts/orch/changes.mjs(parseChange·readChanges·engineVersion·nextVersion·changeErrors·resolveConflicts, CLI version·next·list)가 docs/changes/<번호>.json의 한 곳. scripts/orch/VERSION 삭제 — orch-engine 액션·sync-engine·check-projects는 engineVersion. gen-docs에서 engine-version 구간 뺌. doc-sync 6)과 pm-preflight 4)가 changeErrors(impact-map 규칙 engine: true). final-sync·run-catchup은 resolveConflicts(같은 번호면 우리 것을 다음 번호로). 화면은 next.config.mjs가 빌드 때 screenNotes를 CHANGE_NOTES로 넣고 patchnotes.ts mergeNotes가 옛 목록과 합침(화면 파일은 안 바뀜). 옛 목록 OLD_NOTES는 2.194.x까지만(patchnotes.test). PM_HANDOFF 버전 목록은 docs/pm/handoff-archive.md로. npm test는 find로 테스트를 찾음(test-list.test). 재발 방지: changes.test, docs.test H, patchnotes.test, test-list.test. S7: main.mjs block()이 HUMAN_BLOCK_KINDS면 pm-unblock.tellHub(orch-health), decideUnblock의 자동 재개 소진 건너뜀은 human 표시 → prepare가 tellHub(flow.test·pm-unblock.test 2.196.0). pm-merge.retryReview: 이 커밋의 Claude ERROR를 스스로 다시 부름 — 검수 표식 limit_until(limit.mjs, Claude 검수에도)이 있으면 그 뒤, 없으면 REVIEW_ERROR_WAITS(0·60·300분).",
+  "docs": [
+    "docs/ORCH_MANUAL.md",
+    "docs/NEW_PROJECT.md",
+    "docs/PM_HANDOFF.md",
+    "docs/ENGINE_QUEUE_PLAN.md",
+    "docs/BOT_PAT.md"
+  ]
+}
