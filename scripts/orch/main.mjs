@@ -25,7 +25,7 @@ import { checkOwnToken } from "./token-check.mjs";
 import { checkSetup, ENGINE_LABELS, HUB } from "./setup-check.mjs";
 import { noteBlock, nextBlocks, reasonKey, openAlert, ALERT_LABEL, alertSettled, SETTLED_NOTE } from "./repeat-guard.mjs";
 import { PLAN_MARK as AUTO_PLAN_MARK } from "./plan-next.mjs";
-import { startPlan, selfWritten, readAuto, closeHeld, notePicked, wasPicked } from "./work-source.mjs";   // 2.245.0 저절로 시작해도 되는 일인지 한 곳
+import { startPlan, selfWritten, readAuto, closeHeld, asPicked } from "./work-source.mjs";   // 2.245.0 저절로 시작해도 되는 일인지 한 곳
 import { nearlyDone, prewritten, baseLost } from "./prewrite.mjs";
 import { catchUpRunBranch } from "./run-catchup.mjs";
 import { previousReviews, planHash, autoNext, capAfter, MAX_ROUNDS } from "./plan-review.mjs";
@@ -922,7 +922,7 @@ async function startRun(run, sender) {
   }
   // 2.15.1: 취소·완료된 상태는 새 시작과 같다(다시 orch:go를 붙인 계획). 선행 계획 확인·대기열도 처음처럼 거친다.
   let st = begunState(run.state);
-  if (!liveState(run.state)) await notePicked(gh(), run.issue);   // 2.246.0: 로드맵 일을 저절로 하지 않는 프로젝트에서 사람이 고른 자동 계획은 아래에서 기다리게 되어도 차례가 오면 시작
+  if (!liveState(run.state)) run.issue = await asPicked(gh(), run.issue);   // 2.246.0: hold인 프로젝트에서 사람이 고른 자동 계획은 시킨 일
   // 먼저 끝나야 하는 계획(plan.after)이 아직 열려 있으면 기다린다. 그 계획이 끝나면(finishRun·cancel) 자동으로 시작한다.
   if (!st && run.plan.after?.length) {
     if (run.plan.after.includes(run.n)) {
@@ -2311,7 +2311,7 @@ async function dropPrewritten(run) {
   for (const n of run.plan.after) {
     const why = baseLost(await gh().get(`/issues/${n}`, { allow404: true }));
     if (!why) continue;
-    await comment(run.n, `🧹 앞 계획 #${n}이 끝나는 중일 때 미리 쓴 계획인데, #${n}이 ${why} 상태라 닫습니다. ${SW().auto ? "지금 코드로 다음 계획을 새로 씁니다." : "자동 모드를 켜면 다음 계획을 새로 씁니다."}`);
+    await comment(run.n, `🧹 앞 계획 #${n}이 끝나는 중일 때 미리 쓴 계획인데, #${n}이 ${why} 상태라 닫습니다. ${SW().auto ? "로드맵을 진행하는 프로젝트면 지금 코드로 다음 계획을 새로 씁니다." : "자동 모드를 켜면(로드맵을 진행하는 프로젝트) 다음 계획을 새로 씁니다."}`);
     await gh().patch(`/issues/${run.n}`, { state: "closed", state_reason: "not_planned" });
     await setLabels(run.n, [], [C.LABELS.wait, C.LABELS.go]);
     await dispatchNextPlan("미리 쓴 계획 닫음");
@@ -2346,6 +2346,8 @@ async function startWaitingInner(doneN) {
   const alert = openAlert(await gh().get(`/issues?labels=${encodeURIComponent(ALERT_LABEL)}&state=open&per_page=10`).catch(() => []));
   const waiting = await gh().get(`/issues?labels=${encodeURIComponent(C.LABELS.wait)}&state=open&per_page=50`).catch(() => []);
   let hold = null;   // 2.246.0 로드맵 일을 저절로 해도 되나(필요할 때 한 번만 읽음)
+  // 닫다가 실패해도 뒤에 기다리는 시킨 계획은 계속 본다(이 계획은 순찰 G7·다음 순찰이 다시 봄)
+  const drop = (w) => closeHeld(gh(), w.n).then(() => setLabels(w.n, [], [C.LABELS.wait])).catch((e) => log(`startWaiting #${w.n}: close failed (${e.message})`));
   const startedNow = [];   // 2.191.0: 이번에 시작한 run(라벨이 목록에 늦게 보일 수 있어 따로 셈)
   for (const is of [...(waiting ?? [])].sort((a, b) => a.number - b.number)) {
     if (is.pull_request) continue;
@@ -2353,22 +2355,21 @@ async function startWaitingInner(doneN) {
     const ls = w ? begunState(w.state) : null;
     // 2.15.1: 취소된 뒤 다시 orch:go로 기다리던 계획도 시작한다. 2.23.5: 재개를 기다리던 멈춘 run도 같은 차례로 재개한다.
     if (!w?.plan || w.issue.state !== "open" || (ls && ls.status !== "blocked")) continue;
-    if (alert && !liveState(w.state) && String(w.issue.body ?? "").includes(AUTO_PLAN_MARK)) { log(`startWaiting #${w.n} held: repeat alert #${alert.number} is open`); continue; }
+    // 2.246.0: 로드맵 일을 저절로 하지 않는 프로젝트(hold)면 자동 모드가 쓴 계획은 시작하지 않고 닫는다. 기다리는 이유(알림·앞 계획·차례)와 상관없이 가장 먼저 본다.
+    // 시작 라벨을 붙일 때만 보면, 미리 써 두고 기다리던 계획이 앞 계획이 끝나는 순간 시작한다(12-24 퀀트 #771이 #766 뒤에서 그랬음).
+    const own = !liveState(w.state) && selfWritten(w.issue);
+    if (own) {
+      hold ??= { auto: await readAuto(ro()) };
+      if (hold.auto !== "on") {
+        log(`startWaiting #${w.n} held: roadmap auto=${hold.auto}`);
+        if (hold.auto === "hold" && ![C.LABELS.go, C.LABELS.starting].some((l) => C.hasLabel(w.issue, l))) await drop(w);   // 방금 orch:go로 골라 시작하는 중이면 그 실행에 맡김
+        continue;
+      }
+    }
+    if (alert && own) { log(`startWaiting #${w.n} held: repeat alert #${alert.number} is open`); continue; }
     if (!ls && w.plan.after?.length) {
       if (await dropPrewritten(w)) continue;   // 2.221.0
       if ((await pendingDeps(w.plan.after)).length) continue;
-    }
-    // 2.246.0: 로드맵 일을 저절로 하지 않는 프로젝트면(기다리는 사이 바뀌었어도) 자동 모드가 쓴 계획은 시작하지 않고 닫는다(못 읽으면 그대로 두고 다음 순찰에).
-    // 시작 라벨을 붙일 때만 보면, 미리 써 두고 기다리던 계획이 앞 계획이 끝나는 순간 시작한다(12-24 퀀트 #771이 #766 뒤에서 그랬음).
-    if (!liveState(w.state) && selfWritten(w.issue)) {
-      hold ??= { auto: await readAuto(ro()) };
-      const picked = hold.auto === "on" || (await wasPicked(gh(), w.n).catch(() => null));   // null = 못 읽음 → 고른 계획일 수 있어 닫지 않음
-      if (!picked) {
-        log(`startWaiting #${w.n} held: roadmap auto=${hold.auto}, picked=${picked}`);
-        // 닫다가 실패해도 뒤에 기다리는 시킨 계획은 계속 본다(이 계획은 순찰 G7·다음 차례가 다시 닫음)
-        if (hold.auto === "hold" && picked === false) await setLabels(w.n, [], [C.LABELS.wait]).then(() => closeHeld(gh(), w.n)).catch((e) => log(`startWaiting #${w.n}: close failed (${e.message})`));
-        continue;
-      }
     }
     // 미리 쓴 계획은 자동 모드면 아래 '하나씩·겹침' 규칙으로, 꺼져 있으면 사람이 쓴 계획처럼 바로 시작한다.
     if (!ls && w.plan.after?.length && !(SW().auto && prewritten(w.issue, w.plan))) {
@@ -2462,7 +2463,7 @@ async function stalePlans() {
       continue;
     }
     if (a.act === "close") {
-      await gh().post(`/issues/${n}/comments`, { body: `${R.STALE_PLAN_MARK}\n🧹 순찰(G7): 이 자동 계획을 닫습니다 — ${a.reason}. 다음 계획을 새로 씁니다(지금 코드 기준).` });
+      await gh().post(`/issues/${n}/comments`, { body: `${R.STALE_PLAN_MARK}\n🧹 순찰(G7): 이 자동 계획을 닫습니다 — ${a.reason}. 로드맵을 진행하는 프로젝트면 다음 계획을 새로 씁니다(지금 코드 기준).` });
       await gh().patch(`/issues/${n}`, { state: "closed", state_reason: "not_planned" });
       await dispatchNextPlan("멈춘 계획 닫음");
       continue;

@@ -458,6 +458,12 @@ test("2.245.0 [없음·경계·실패] 로드맵에 남은 단계가 없으면 �
   // 딱 24시간·이미 지난 시각·앞날(시계 어긋남)·깨진 기록이면 살펴봄
   for (const h of [LIST_REST_H, LIST_REST_H * 40, -1]) assert.equal(gate({ ...base, phases: [], human: human(h) }).skip, false, String(h));
   assert.equal(gate({ ...base, phases: [], human: { body: humanBody("", { state: { none: true, at: "2026-11-20T00:00:00Z", mainSha: "old", listAt: "깨짐" } }) } }).skip, false);
+  // 2.246.0 로드맵의 다음 할 일을 올릴 차례(wantNext): 목록이 차 있어도 하고, 지난번 것을 고르거나 닫은 뒤면 하루를 기다리지 않음. 닫은 것이 살펴보기 전이거나 기록이 없으면 하루 한 번
+  const want = { ...base, phases: [], wantNext: true }, ago = (h) => new Date(NOW - h * 3600_000).toISOString();
+  assert.equal(gate({ ...want, found: FOUND_MAX }).skip, false);
+  assert.equal(gate({ ...want, human: human(5), nextClosedAt: ago(1) }).skip, false);
+  for (const nextClosedAt of [ago(6), null, "깨짐"]) assert.match(gate({ ...want, human: human(5), nextClosedAt }).reason, /24시간에 한 번만/, String(nextClosedAt));
+  assert.match(gate({ ...want, wantNext: false, human: human(5), nextClosedAt: ago(1) }).reason, /24시간에 한 번만/);
   // 남은 단계가 있으면 목록 쪽 제한은 계획 쓰기를 막지 않음
   assert.equal(gate({ ...base, found: FOUND_MAX, human: human(1) }).skip, false);
   assert.equal(gate({ ...base, found: null }).skip, false);

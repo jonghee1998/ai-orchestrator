@@ -82,20 +82,36 @@ test("경로 점검(12-13) A3: plan-next publish — 할 일이 없으면(NEXT_N
 });
 
 // 2.246.0 재발 방지: 로드맵에 할 일이 남은 퀀트가 시키지 않은 다음 일을 계속 시작하려 했다(사용자 12-24 "지금 하던거 끝나고 새로 시작만 안하면 되는데").
-test("2.246.0 plan-next 실제 실행: 진행하기로 한 프로젝트(auto: on)가 아니면 남은 단계가 있어도 계획을 만들지 않고 찾은 일만 적는다. 모르는 값이면 아무것도 안 함", () => {
-  const temp = fs.mkdtempSync(path.join(tmp, "auto-")), env = { ORCH_AUTO: "on", RUNNER_TEMP: temp }, routes = (auto) => [roadmap(undefined, auto), ...planNextRoutes()];
-  const files = { ".orch/NEXT_PLAN.md": `[plan] 다음 단계 일\n\n${planBody(1, { phase: "1" })}`, ".orch/FOUND.json": '[{"title":"빈 값에서 멈춤","why":"a.mjs:3","how":"막기"}]' };
-  const run = (auto, f = files) => { const r = runCli("plan-next.mjs", ["publish"], routes(auto), { files: f, env }); assert.equal(r.status, 0, r.out); return sent(r.calls, "POST", /^\/issues$/).map((c) => c.body); };
+test("2.246.0 plan-next 실제 실행: 진행하기로 한 프로젝트(auto: on)가 아니면 남은 단계가 있어도 계획을 만들지 않고, 로드맵의 다음 할 일 하나와 찾은 일만 아이디어함에 적는다. 모르는 값이면 아무것도 안 함", () => {
+  const temp = fs.mkdtempSync(path.join(tmp, "auto-")), env = { ORCH_AUTO: "on", RUNNER_TEMP: temp };
+  const foundRoute = (list) => ({ method: "GET", path: "^/issues$", query: "labels=orch%3Afound&state=all", body: list });
+  const routes = (auto, found = [], human = null) => [roadmap(undefined, auto), foundRoute(found), { method: "POST", path: "^/issues/\\d+/comments$", status: 201 }, ...planNextRoutes(human)];
+  const FOUND = '[{"title":"다음 일","why":"w","how":"h","phase":1},{"title":"빈 값에서 멈춤","why":"a.mjs:3","how":"막기"},{"title":"또 다음 일","phase":"1"}]';
+  const files = { ".orch/NEXT_PLAN.md": `[plan] 다음 단계 일\n\n${planBody(1, { phase: "1" })}`, ".orch/FOUND.json": FOUND }, onlyFound = { ".orch/FOUND.json": FOUND };
+  const publish = (r, f) => { const out = runCli("plan-next.mjs", ["publish"], r, { files: f, env }); assert.equal(out.status, 0, out.out); return out; };
+  const titles = (r) => sent(r.calls, "POST", /^\/issues$/).map((c) => c.body.title);
+  const prompt = () => { assert.equal(runCli("plan-next.mjs", ["claude"], [], { env }).status, 0); return fs.readFileSync(path.join(temp, "plan-next-pm.md"), "utf8"); };
+  const NEXT = "[idea] 로드맵 1단계: 다음 일", idea = (n, title, o = {}) => ({ number: n, title, state: "open", labels: [{ name: "orch:found" }], ...o });
   for (const auto of [null, "hold"]) {
     assert.match(runCli("plan-next.mjs", ["prepare"], routes(auto), { env }).out, /skip=false/);
-    assert.equal(runCli("plan-next.mjs", ["claude"], [], { env }).status, 0);
-    assert.doesNotMatch(fs.readFileSync(path.join(temp, "plan-next-pm.md"), "utf8"), /NEXT_PLAN/);
-    assert.deepEqual(run(auto).map((b) => b.title), ["[idea] 빈 값에서 멈춤", "사람 할 일 (자동 모드)"], "시키지 않은 계획은 버림(로드맵에 이미 있어 목록에도 안 올림)");
-    const st = readNextState(run(auto, { ".orch/NEXT_PLAN.md": files[".orch/NEXT_PLAN.md"] }).at(-1).body);
+    const text = prompt(); assert.doesNotMatch(text, /NEXT_PLAN/); assert.match(text, /로드맵의 다음 할 일 하나[\s\S]*/); assert.match(text, /단계 1 "첫 단계"/);
+    const r = publish(routes(auto), files);
+    assert.deepEqual(titles(r), [NEXT, "[idea] 빈 값에서 멈춤", "[idea] 또 다음 일", "사람 할 일 (자동 모드)"], "시키지 않은 계획은 만들지 않음, 다음 할 일은 하나만");
+    assert.match(sent(r.calls, "POST", /^\/issues$/)[0].body.body, /^로드맵의 다음 할 일입니다\. \*\*아직 시작하지 않았고/);
+    const st = readNextState(sent(r.calls, "POST", /^\/issues$/).at(-1).body.body);
     assert.deepEqual([st.none, !!st.failAt, !!st.listAt], [true, false, true], "하루 쉼");
   }
-  assert.ok(run("on").some((b) => b.title === "[plan] 다음 단계 일"));
-  assert.match(runCli("plan-next.mjs", ["prepare"], routes("멈춤"), { env }).out, /읽지 못함/); assert.deepEqual(run("멈춤"), []);
+  // 찾은 일 5개로 차 있어도 다음 할 일은 올림. 이미 열려 있으면 또 올리지 않고, 5개가 차 있으면 부르지 않음
+  const five = [1, 2, 3, 4, 5].map((n) => idea(800 + n, `[idea] 일 ${n}`)), open = idea(810, "[idea] 로드맵 1단계: 하던 이야기");
+  assert.deepEqual(titles(publish(routes("hold", five), onlyFound)).slice(0, 2), [NEXT, "사람 할 일 (자동 모드)"]);
+  assert.ok(!titles(publish(routes("hold", [open]), onlyFound)).some((t) => /로드맵 1단계/.test(t)));
+  assert.match(runCli("plan-next.mjs", ["prepare"], routes("hold", [open]), { env }).out, /skip=false/); assert.doesNotMatch(prompt(), /다음 할 일 하나/);
+  assert.match(runCli("plan-next.mjs", ["prepare"], routes("hold", [...five, open]), { env }).out, /결정을 기다림/);
+  // on: 계획을 만들고, 올려 둔 다음 할 일은 계획할 수 있게 목록에서 빼고 닫음(라벨도 뗌). 찾은 일은 그대로
+  runCli("plan-next.mjs", ["prepare"], routes("on", [open, five[0]]), { env }); assert.doesNotMatch(prompt(), /하던 이야기/); assert.match(prompt(), /일 1/);
+  const on = publish(routes("on", [open, five[0]]), files);
+  assert.ok(titles(on).includes("[plan] 다음 단계 일")); assert.deepEqual(sent(on.calls, "PATCH", /^\/issues\/8\d\d$/).map((c) => [c.path, c.body.state, c.body.labels]), [["/issues/810", "closed", []]]);
+  assert.match(runCli("plan-next.mjs", ["prepare"], routes("멈춤"), { env }).out, /읽지 못함/); assert.deepEqual(titles(publish(routes("멈춤"), files)), []);
 });
 
 // 2.245.0 재발 방지: 로드맵이 끝난 뒤에도 자동 모드가 검수 지적에서 일을 골라 스스로 시작했다(허브 #991, 사용자 12-24).

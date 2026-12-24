@@ -4515,7 +4515,8 @@ test("2.23.2 token check: the patrol opens one orch:token issue for a missing pe
   assert.equal(tokenIssues().length, 0, "conclusive and healthy -> closed");
 });
 
-test("2.25.0 repeat guard: a second stop for the same reason opens one orch:alert issue (owner mentioned); auto plans wait until it is closed", async () => {
+test("2.25.0 repeat guard: a second stop for the same reason opens one orch:alert issue (owner mentioned); auto plans wait until it is closed", async (t) => {
+  db.roadmap = [{ id: "1", title: "t", status: "doing" }]; t.after(() => { db.roadmap = null; });   // 2.246.0: 로드맵을 진행하는 프로젝트(on)
   await withSwitches({ ORCH_AUTO: "on" }, async () => {
     closeOthers();
     const alerts = () => Object.values(db.issues).filter((i) => i.state === "open" && i.labels.some((l) => l.name === "orch:alert"));
@@ -7948,7 +7949,8 @@ test("2.226.0 [경로] 시작하지 않고 끝나는 길(먼저 끝나야 하는
   closeAll(); const a = outagePlan(); await goOn(a); a.labels.push({ name: "orch:go" }); await goOn(a); assert.deepEqual(labels(a.number), ["orch:run"]); closeAll();
 }));
 
-test("2.226.0 [되풀이·경로] 단계 전에 멈춘 계획을 재개했는데 먼저 끝나야 하는 계획이 열려 있으면 순찰이 조용히 기다리고, 끝나면 자동 모드가 꺼져 있어도 시작함 — 같은 이유 알림은 사람이 재개한 계획을 막지 않음", async () => {
+test("2.226.0 [되풀이·경로] 단계 전에 멈춘 계획을 재개했는데 먼저 끝나야 하는 계획이 열려 있으면 순찰이 조용히 기다리고, 끝나면 자동 모드가 꺼져 있어도 시작함 — 같은 이유 알림은 사람이 재개한 계획을 막지 않음", async (t) => {
+  db.roadmap = [{ id: "1", title: "t", status: "doing" }]; t.after(() => { db.roadmap = null; });   // 2.246.0: 로드맵을 진행하는 프로젝트(on)
   const stopped = (over, auto = "") => { const i = db.newIssue(plan(1, over), OWNER, { title: "[plan] 멈춤" }), n = i.number, at = new Date(Date.now() - 2 * 3600000).toISOString();
     i.body = C.composeBody(`${i.body}${auto}`, C.parsePlan(i.body).plan, { v: 1, issue: n, status: "blocked", step: null, blockKind: "start", reason: "x", blockedAt: at, updatedAt: at }); i.labels = [{ name: "orch:blocked" }, { name: "orch:go" }]; return i; };
   const quiet = async (n) => { const was = db.comments[n].length; for (let k = 0; k < 3; k++) await fire("schedule", {}); assert.equal(db.comments[n].length, was, db.comments[n].slice(was).map((c) => c.body).join(" / ")); };
@@ -8487,53 +8489,50 @@ test("2.214.0 [시간] Claude 대체 검수가 사용량 한도로 판정 없이
 });
 
 // 재발 방지: 12-24 퀀트 #771은 미리 써 두고 #766을 기다리다, 멈추라고 하신 뒤 #766이 끝나는 순간 시작했다(#1003 검수 지적).
-test("2.246.0 시키신 일만 시작(hold): 기다리던 자동 계획은 시작하지 않고 닫는다(못 읽으면 그대로 기다림). 시킨 계획·이미 시작한 계획·사람이 고른 계획은 차례가 오면 시작", async (t) => {
+test("2.246.0 시키신 일만 시작(hold): 기다리던 자동 계획은 어떤 이유로 기다리든 시작하지 않고 닫는다(못 읽으면 그대로 기다림). 시킨 계획·이미 시작한 계획·사람이 고른 계획은 차례가 오면 시작", async (t) => {
   t.after(() => { db.roadmap = null; db.roadmapAuto = undefined; });
   await withSwitches({ ORCH_AUTO: "on" }, async () => {
-    const wait = (body) => { closeOthers(); const p = db.newIssue(body); p.labels.push({ name: "orch:wait" }); return p; };
+    const wait = (body, ...more) => { const p = db.newIssue(body); p.labels.push(...["orch:wait", ...more].map((name) => ({ name }))); return p; };
     const label = (p, name) => { p.labels = [{ name }]; return fire("issues", { action: "labeled", label: { name }, sender: { login: "o" }, issue: db.issues[p.number] }); };
-    const own = (extra = {}) => `${AUTO_PLAN}\n${plan(1, { phase: "1", ...extra })}`, open = (p) => db.issues[p.number].state;
+    const own = (extra = {}) => `${AUTO_PLAN}\n${plan(1, { phase: "1", ...extra })}`, open = (p) => db.issues[p.number].state, auto = (p) => db.issues[p.number].body.includes(AUTO_PLAN);
     const past = (body, st) => C.composeBody(body, C.parsePlan(body).plan, { v: 1, step: 1, updatedAt: new Date().toISOString(), ...st });
+    const finish = (p) => { p.body = past(p.body, { issue: p.number, status: "done" }); Object.assign(p, { state: "closed", closed_at: new Date().toISOString(), labels: [{ name: "orch:done" }] }); };
     db.roadmap = [{ id: "1", title: "t", status: "doing" }];
-    const front = db.newIssue(plan(1)); front.body = past(front.body, { issue: front.number, status: "done" });
-    Object.assign(front, { state: "closed", closed_at: new Date().toISOString(), labels: [{ name: "orch:done" }] });
-    for (const [name, extra] of [["차례를 기다림", {}], ["앞 계획(after)을 기다림", { after: [front.number] }]]) {
+    // 기다리는 이유: 차례 · 끝난 앞 계획 · 도는 앞 계획 · 반복 알림
+    for (const why of ["차례", "끝난 앞 계획", "도는 앞 계획", "알림"]) {
+      closeOthers(); db.roadmapAuto = undefined;
+      const front = db.newIssue(plan(1)); if (why === "도는 앞 계획") await label(front, "orch:go"); else finish(front);
+      if (why === "알림") db.newIssue("알림", OWNER, { title: "알림", labels: [{ name: "orch:alert" }] });
       db.roadmapAuto = "모르는 값";
-      const p = wait(own(extra)); await fire("schedule", {});
+      const p = wait(own(why.includes("앞 계획") ? { after: [front.number] } : {})); await fire("schedule", {});
       const map = db.roadmap; db.roadmap = "fail"; await fire("schedule", {}); db.roadmap = map;
-      assert.deepEqual([state(p.number), open(p), labels(p.number)], [null, "open", ["orch:wait"]], `${name}: 모름`);
+      assert.deepEqual([state(p.number), open(p), labels(p.number)], [null, "open", ["orch:wait"]], `${why}: 모름`);
       db.roadmapAuto = "hold"; await fire("schedule", {});
-      assert.deepEqual([state(p.number), open(p), labels(p.number)], [null, "closed", []], `${name}: 멈춤`);
-      db.roadmapAuto = undefined; await fire("schedule", {});
-      assert.equal(state(p.number), null, `${name}: 풀어도 옛 계획은 시작하지 않음`);
-      const q = wait(own(extra)); await fire("schedule", {});
-      assert.equal(state(q.number)?.status, "implementing", `${name}: 켜져 있으면 시작`); await label(q, "orch:cancel");
+      assert.deepEqual([state(p.number), open(p), labels(p.number)], [null, "closed", []], `${why}: 닫음`);
+      db.roadmap = [{ id: "1", title: "t", status: "done" }, { id: "2", title: "t", status: "doing" }]; db.roadmapAuto = undefined; closeOthers(); await fire("schedule", {});
+      assert.equal(state(p.number), null, `${why}: 켜도 옛 계획은 시작하지 않음`); db.roadmap = map;
     }
+    closeOthers(); const on = wait(own()); await fire("schedule", {}); assert.equal(state(on.number)?.status, "implementing", "on이면 시작"); closeOthers();
     db.roadmapAuto = "hold";
-    const asked = wait(plan(1)); await fire("schedule", {});
-    assert.equal(state(asked.number)?.status, "implementing", "시킨 계획");
-    // 시킨 계획이 도는 중에 고름(orch:go): 하나씩 차례 · 앞 계획(after) · 반복 알림 — 어느 길로 기다려도 풀리면 시작
-    for (const auto of ["hold", "모르는 값"]) for (const [name, extra] of [["차례", {}], ["after", { after: [asked.number] }]]) {
-      db.roadmapAuto = auto; asked.state = "open"; if (state(asked.number)?.status !== "implementing") await label(asked, "orch:go");
-      const pick = db.newIssue(own(extra)); await label(pick, "orch:go");
-      assert.deepEqual([state(pick.number), labels(pick.number).includes("orch:wait")], [null, true], `${name} ${auto}`);
-      db.outage = { method: "GET", path: new RegExp(`/issues/${pick.number}/comments`), left: 99 }; await fire("schedule", {}); db.outage = null;   // 고른 기록을 못 읽어도
-      await fire("schedule", {}); assert.equal(open(pick), "open", `${name} ${auto}: 닫지 않음`);
-      asked.body = past(plan(1), { issue: asked.number, status: "done" }); Object.assign(asked, { state: "closed", closed_at: new Date().toISOString(), labels: [{ name: "orch:done" }] });
-      await fire("schedule", {}); assert.equal(state(pick.number)?.status, "implementing", `${name} ${auto}: 차례가 오면 시작`);
-      await label(pick, "orch:cancel"); closeOthers(); asked.body = plan(1);
+    // 방금 orch:go로 고른 것을 순찰이 먼저 봐도 닫지 않음 · 남이 단 댓글로는 시작하지 않음
+    const racing = wait(own(), "orch:go"), other = wait(own()); db.addComment(other.number, "<!-- orch-picked --> orch:go", { login: "stranger", id: 9, type: "User" });
+    await fire("schedule", {}); assert.equal(open(other), "closed"); assert.equal(state(other.number), null); assert.equal(open(racing), "open"); closeOthers();
+    // 시킨 계획이 도는 중에 고름: 하나씩 차례 · 앞 계획(after) → 시킨 일이 되어 기다렸다가 시작
+    for (const [name, extra] of [["차례", () => ({})], ["after", (n) => ({ after: [n] })]]) {
+      const asked = wait(plan(1)); await fire("schedule", {}); assert.equal(state(asked.number)?.status, "implementing", "시킨 계획");
+      const pick = db.newIssue(own(extra(asked.number))); await label(pick, "orch:go");
+      assert.deepEqual([state(pick.number), labels(pick.number).includes("orch:wait"), auto(pick)], [null, true, false], name);
+      await fire("schedule", {}); assert.equal(open(pick), "open", `${name}: 닫지 않음`);
+      finish(asked); await fire("schedule", {}); assert.equal(state(pick.number)?.status, "implementing", `${name}: 차례가 오면 시작`); closeOthers();
     }
-    db.roadmapAuto = "hold";
-    const alert = db.newIssue("알림", OWNER, { title: "알림", labels: [{ name: "orch:alert" }] }), pick = db.newIssue(own());
-    await label(pick, "orch:go"); assert.equal(state(pick.number), null, "알림이 열려 있으면 기다림");
-    alert.state = "closed"; await fire("schedule", {}); assert.equal(state(pick.number)?.status, "implementing", "알림이 닫히면 시작"); await label(pick, "orch:cancel");
-    // 이미 시작했다가 멈춰 재개를 기다리던 자동 계획은 멈춤과 상관없음
+    // 이미 시작했다가 멈춰 재개를 기다리던 자동 계획은 그대로 재개
     const again = wait(own()); again.body = past(again.body, { issue: again.number, status: "blocked", blocked: { reason: "x", from: "implementing", mode: "implement" } });
-    await fire("schedule", {}); assert.equal(open(again), "open"); assert.match((db.comments[again.number] ?? []).map((c) => c.body).join("\n"), /재개합니다/); await label(again, "orch:cancel");
+    await fire("schedule", {}); assert.equal(open(again), "open"); assert.match((db.comments[again.number] ?? []).map((c) => c.body).join("\n"), /재개합니다/); closeOthers();
   });
 });
 
 test("2.221.0 다음 계획 미리 쓰기: 마지막 스텝 PR이 열리면 부르고, 써 둔 계획은 앞 계획이 끝나야 시작한다", async (t) => {
+  db.roadmap = [{ id: "1", title: "t", status: "doing" }]; t.after(() => { db.roadmap = null; });   // 2.246.0: 로드맵을 진행하는 프로젝트(on)
   closeOthers();
   const files = db.compareFiles;
   t.after(() => { db.compareFiles = files; });
@@ -8571,7 +8570,8 @@ test("2.221.0 다음 계획 미리 쓰기: 마지막 스텝 PR이 열리면 부�
   });
 });
 
-test("2.221.0 미리 쓴 계획: 앞 계획이 취소되거나 멈춰 있으면 닫고 새로 쓴다, 사람이 쓴 계획은 예전대로", async () => {
+test("2.221.0 미리 쓴 계획: 앞 계획이 취소되거나 멈춰 있으면 닫고 새로 쓴다, 사람이 쓴 계획은 예전대로", async (t) => {
+  db.roadmap = [{ id: "1", title: "t", status: "doing" }]; t.after(() => { db.roadmap = null; });   // 2.246.0: 로드맵을 진행하는 프로젝트(on)
   closeOthers();
   await withSwitches({ ORCH_AUTO: "on" }, async () => {
     const label = (i, name) => fire("issues", { action: "labeled", label: { name }, sender: { login: "o" }, issue: i });
@@ -8610,6 +8610,7 @@ test("2.221.0 미리 쓴 계획: 앞 계획이 취소되거나 멈춰 있으면 
 });
 
 test("2.221.0 미리 쓴 계획: 앞 계획이 끝난 뒤 다른 계획과 겹치거나 상한이 차면 실제로 막는 계획을 다시 적고, 자동 모드를 꺼도 앞 계획이 끝나면 시작한다", async (t) => {
+  db.roadmap = [{ id: "1", title: "t", status: "doing" }]; t.after(() => { db.roadmap = null; });   // 2.246.0: 로드맵을 진행하는 프로젝트(on)
   const files = db.compareFiles;
   t.after(() => { db.compareFiles = files; });
   db.compareFiles = ["scripts/text.mjs"];
@@ -8665,6 +8666,6 @@ test("2.221.0 미리 쓴 계획: 앞 계획이 끝난 뒤 다른 계획과 겹�
   const nexts = db.nexts ?? 0;
   await label(db.issues[a.number], "orch:cancel");
   assert.equal(db.issues[b.number].state, "closed");
-  assert.match(db.comments[b.number].at(-1).body, /자동 모드를 켜면 다음 계획을 새로 씁니다/);
+  assert.match(db.comments[b.number].at(-1).body, /자동 모드를 켜면.*다음 계획을 새로 씁니다/);
   assert.equal(db.nexts ?? 0, nexts);
 });

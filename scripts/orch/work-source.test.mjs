@@ -76,10 +76,13 @@ test("2.246.0 로드맵 일은 진행하기로 한 프로젝트(auto: on)만: �
     const o = await start(issue, review);
     assert.deepEqual([o.out, o.ideas], ["listed", 1]);
   }
-  // hold거나 모르는 값일 때 사람이 고른 자동 계획은 한 번 기록. on이거나 시킨 계획이면 적지 않고, 못 적으면 던짐
-  const pick = async (issue, map, opt = {}) => { const gh = fake({ issues: [issue], roadmap: map, ...opt }); await W.notePicked(gh, issue); await W.notePicked(gh, issue); return [did(gh, "POST", /comments$/).length, await W.wasPicked(gh, issue.number)]; };
-  assert.deepEqual([await pick(auto({ phase: "4" }), roadmap), await pick(auto({ phase: "4" }), { main: { auto: "?" } }), await pick(auto({ phase: "4" }), { main: ON }), await pick(asked, roadmap)], [[1, true], [1, true], [0, false], [0, false]]);
-  await assert.rejects(pick(auto({ phase: "4" }), roadmap, { fail: (m) => m === "POST" }));
+  // hold인데 orch:go가 붙은 자동 계획 = 사람이 고름 → 자동 계획 표시를 떼어 시킨 일로. on·모르는 값·못 읽음·시킨 계획이면 그대로, 못 고치면 던짐
+  const pick = async (issue, map, opt = {}) => { const gh = fake({ issues: [{ ...issue }], roadmap: map, ...opt }), out = await quiet(() => W.asPicked(gh, issue)); return [W.selfWritten(out), W.selfWritten(gh.map.get(issue.number)), C.parsePlan(out.body).ok, gh.calls.length]; };
+  const p4 = auto({ phase: "4" });
+  for (const map of [roadmap, {}]) assert.deepEqual(await pick(p4, map), [false, false, true, 1]);
+  for (const map of [{ main: ON }, { main: { auto: "?" } }, { main: new Error("500") }]) assert.deepEqual(await pick(p4, map), [true, true, true, 0]);
+  assert.deepEqual(await pick(asked, roadmap), [false, false, true, 0]);
+  await assert.rejects(pick(p4, roadmap, { fail: (m) => m === "PATCH" }));
   await assert.rejects(start(auto({ phase: "4" }), { inRoadmap: true }, { main: { auto: "?", phases: PHASES } }), /auto를 읽지 못함/);
 });
 
@@ -153,8 +156,9 @@ test("startPlan [경로]: 앞 계획이 끝나는 중에 미리 쓴 계획은 �
 test("찾은 일 [빈 값·형식·겹침]: 쓸 수 있는 것만, 제목이 같으면(닫힌 것 포함) 다시 안 올림, 엔진 표시를 흉내 낸 글은 지움", async () => {
   for (const bad of ["", "{", "{}", "null", '[{"why":"x"}]', '[{"title":"  "}]', '[{"title":"!!"}]', "[null,3]"]) assert.deepEqual(W.parseFound(bad), [], bad);
   const many = W.parseFound("```json\n" + JSON.stringify(Array.from({ length: 9 }, (_, i) => ({ title: `[plan] 일 ${i}`, why: "왜", how: 3 }))) + "\n```");
-  assert.equal(many.length, W.FOUND_MAX);
+  assert.equal(many.length, W.FOUND_MAX + 1, "로드맵의 다음 할 일 하나까지");
   assert.deepEqual(many[0], { title: "일 0", why: "왜", how: "3" });
+  assert.deepEqual(W.parseFound('[{"title":"가","phase":4},{"title":"나","phase":null}]').map((x) => x.phase), ["4", "null"]);
   const old = { number: 11, title: "[idea] 빈 값 처리, 고치기", state: "closed", labels: [W.FOUND_LABEL], body: "" };
   const gh = fake({ issues: [old] });
   assert.equal(await W.fileFound(gh, { title: "빈 값 처리 고치기" }), 11);

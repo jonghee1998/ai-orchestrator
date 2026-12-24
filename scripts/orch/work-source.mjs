@@ -78,18 +78,23 @@ export function mayStart(issue, phases, review = null) {
   return { ok: true, why: `로드맵 단계 ${phase.id} ${phase.title}` };
 }
 
-/** 로드맵 일을 저절로 하지 않는 프로젝트(hold)의 로드맵 계획은 시작하지 않고 닫는다. 켜면 자동 모드가 그때의 코드와 로드맵으로 새로 쓴다(오래 기다린 계획이 이미 끝난 단계를 다시 하지 않게). */
+/** hold인 프로젝트의 시작 전 자동 계획을 시작하지 않고 닫는다. 나중에 하게 되면 그때의 코드와 로드맵으로 새로 쓴다(오래 기다린 계획이 이미 끝난 단계를 다시 하지 않게). */
 export async function closeHeld(gh, n) {
-  await gh.post(`/issues/${n}/comments`, { body: "⏸ 로드맵 일은 시키셔야 시작하므로 이 계획은 시작하지 않고 닫습니다. 하시려면 PM에게 말씀해 주시거나, 다시 열고 `orch:go`를 붙여 주세요." });
+  await gh.post(`/issues/${n}/comments`, { body: `⏸ 로드맵 일은 시키셔야 시작하므로 이 계획은 시작하지 않고 닫습니다. 하시려면 PM에게 말씀해 주시거나, 다시 열고 \`orch:go\`를 붙여 주세요.` });
   await gh.patch(`/issues/${n}`, { state: "closed", state_reason: "not_planned" });
 }
-const PICKED = "<!-- orch-picked -->";
-/** hold인 동안 자동 계획에 붙은 orch:go는 사람이 고른 것이다(엔진은 hold거나 모르면 붙이지 않는다) → 기록해 두고, 차례를 기다리게 되어도 시작한다. 못 적으면 던진다(순찰 G13이 다시). */
-export async function notePicked(gh, issue) {
-  if (!selfWritten(issue) || (await readAuto(gh)) === "on" || (await wasPicked(gh, issue.number))) return;
-  await gh.post(`/issues/${issue.number}/comments`, { body: `▶️ 고르신 계획이라 시킨 일로 보고 끝까지 진행합니다.\n${PICKED}` });
+/**
+ * hold인 프로젝트의 자동 계획에 orch:go가 붙었으면 사람이 고른 것이다(엔진은 on일 때만 붙인다) → 자동 계획 표시를 떼어 그때부터 시킨 일로 다룬다.
+ * 그래서 차례·앞 계획·알림을 기다리게 되어도 다른 시킨 일과 똑같이 시작한다. 댓글 표식으로 적지 않는 이유: 공개 저장소라 남도 댓글을 단다.
+ * 값을 못 읽었으면(null) 고른 것으로 보지 않는다. @returns 바뀐 Issue(안 바뀌면 그대로). 못 고치면 던진다(순찰 G13이 다시)
+ */
+export async function asPicked(gh, issue) {
+  if (!selfWritten(issue) || (await readAuto(gh)) !== "hold") return issue;
+  const body = issue.body.replaceAll(PLAN_MARK, "").trimStart();
+  await gh.patch(`/issues/${issue.number}`, { body });
+  console.log(`[work-source] #${issue.number}: 사람이 고른 자동 계획 → 시킨 일`);
+  return { ...issue, body };
 }
-export const wasPicked = async (gh, n) => (await gh.all(`/issues/${n}/comments`)).some((c) => String(c.body ?? "").includes(PICKED));
 
 /**
  * 엔진이 계획을 시작시키는 유일한 길: 시작해도 되면 orch:go를 붙이고, 아니면 아이디어함에 옮기고 계획을 닫는다.
@@ -135,15 +140,23 @@ const HEAD_RE = /^\[(idea|plan)\]\s*/i;
 export const foundKey = (title) => letters(String(title ?? "").replace(HEAD_RE, ""));
 /** 라벨 orch:found가 붙은 Issue 전부(닫힌 것 = 하기로 했거나 안 하기로 한 것). */
 export const readFound = async (gh) => (await gh.all(`/issues?labels=${encodeURIComponent(FOUND_LABEL)}&state=all`)).filter((i) => !i.pull_request);
-export const openFound = (found) => (found ?? []).filter((i) => i.state === "open");
+/**
+ * 로드맵의 다음 할 일(2.246.0, 사용자 12-24 "쟤가 자동으로 원래 찾던걸 이제 내가 인지하고 시켜야 작동하는거 아니냐"): 로드맵 일을 저절로 시작하지 않는 프로젝트(hold)는
+ * AI가 다음 할 일을 하나 골라 아이디어함에 올리고 사용자는 고르기만 한다. 열린 것은 저장소에 하나, 찾은 일 상한(FOUND_MAX)에 세지 않는다. 제목으로 알아본다.
+ */
+export const isNextStep = (i) => /^\[idea\] 로드맵 \S+단계: /.test(String(i?.title ?? ""));
+export const nextStep = (item, phase) => ({ ...item, title: `로드맵 ${phase.id}단계: ${item.title}`, step: true });
+/** 상한에 세는 열린 '찾은 일'. */
+export const openFound = (found) => (found ?? []).filter((i) => i.state === "open" && !isNextStep(i));
+export const openNext = (found) => (found ?? []).filter((i) => i.state === "open" && isNextStep(i));
 
 const FOUND_KEYS = [["why", "왜"], ["how", "무엇을 어떻게"]];
-/** 계획을 쓰는 AI가 적은 .orch/FOUND.json([{title, why, how}]) → 쓸 수 있는 것만. */
+/** 계획을 쓰는 AI가 적은 .orch/FOUND.json([{title, why, how, phase?}]) → 쓸 수 있는 것만. */
 export function parseFound(text) {
   const j = C.parseAiJson(text);
   return (Array.isArray(j) ? j : []).filter((x) => typeof x?.title === "string" && foundKey(x.title))
-    .map((x) => ({ title: C.oneLine(x.title.replace(HEAD_RE, ""), 80), ...Object.fromEntries(FOUND_KEYS.map(([k]) => [k, String(x[k] ?? "").trim().slice(0, 1500)])) }))
-    .slice(0, FOUND_MAX);
+    .map((x) => ({ title: C.oneLine(x.title.replace(HEAD_RE, ""), 80), ...Object.fromEntries(FOUND_KEYS.map(([k]) => [k, String(x[k] ?? "").trim().slice(0, 1500)])), ...(x.phase === undefined ? {} : { phase: String(x.phase).trim() }) }))
+    .slice(0, FOUND_MAX + 1);   // + 로드맵의 다음 할 일 하나
 }
 /** FOUND.json 읽기 → { items, state }: absent(글 없음) · empty(빈 목록 = 찾은 일 없음) · items · broken(글은 있는데 쓸 수 있는 항목이 없음 = 모름). */
 export function readFinds(text) {
@@ -161,7 +174,7 @@ export function planIdea({ title, plan, why, from = null }) {
 const plainText = (s) => { let t = String(s ?? ""); while (/<!--|-->/.test(t)) t = t.replace(/<!--|-->/g, ""); return t; };
 export function foundBody(item) {
   return [
-    "자동 모드가 찾은 일입니다. **아직 시작하지 않았고, 저절로 시작하지 않습니다.** 하시려면 PM에게 번호로 말씀해 주세요. 안 하실 거면 '계획 안 함(not planned)'으로 닫아 주세요.",
+    `${item.step ? "로드맵의 다음 할 일입니다." : "자동 모드가 찾은 일입니다."} **아직 시작하지 않았고, 저절로 시작하지 않습니다.** 하시려면 PM에게 번호로 말씀해 주세요. 안 하실 거면 '계획 안 함(not planned)'으로 닫아 주세요.`,
     ...FOUND_KEYS.filter(([k]) => item[k]).map(([k, name]) => `**${name}**\n${plainText(item[k])}`),
     writeMarker("found", { from: item.from ?? null }),
   ].join("\n\n");
@@ -191,6 +204,8 @@ export const foundRule = (room = FOUND_MAX) => [
   `- **찾은 일은 목록으로만(2.245.0)**: 로드맵 남은 단계의 일이 아닌 것 — 검수 지적, 인수인계 '다음 할 일', 실패 알림의 원인, 읽다가 본 버그 — 은 계획하지 않는다. \`.orch/FOUND.json\`에 적으면 엔진이 아이디어함에 올리고 사용자가 고른다. 최대 ${room}개, 중요한 것부터.`,
   "  형식: `[{\"title\":\"무엇을 고치는지(60자 안, 쉬운 한국어)\",\"why\":\"왜 문제인지와 근거(파일·줄, 알림 번호)\",\"how\":\"무엇을 어떻게\"}]`. 이미 아이디어함·사람 할 일에 있는 일과 이미 된 일은 적지 않는다.",
 ].join("\n");
+/** hold인 프로젝트에서 로드맵의 다음 할 일 하나를 고르게 하는 지시. */
+export const nextStepRule = `- **로드맵의 다음 할 일 하나**: 위 '로드맵에 남은 단계'에서 PM_HANDOFF.md 의 결정(예: 미룬 일)을 따라 다음에 할 일을 하나 골라 \`.orch/FOUND.json\`의 **첫 항목**으로 적고 \`"phase":"단계 번호"\`를 함께 넣는다. 사용자가 이것을 고르면 그대로 계획이 된다. 한 번에 할 만한 크기(스텝 2~4개)로, 사람만 할 수 있는 일이나 자료가 쌓이기를 기다려야 하는 일은 고르지 않는다. 이미 아이디어함에 있던 일(닫힌 것 포함)도 고르지 않는다. 아래 최대 개수에는 세지 않는다. 고를 것이 없으면 이 항목은 적지 않는다.`;
 /** 계획 감사에 붙이는 확인: 자동 모드가 쓴 계획일 때만. */
 export const roadmapCheck = (phases, phase) => [
   phaseSection(phases),
