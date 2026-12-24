@@ -7928,7 +7928,7 @@ test("2.187.0 [버그] 재개: 마지막 스텝 경합 뒤 이미 열린 최종 
     await publish(n, "implement", 1);
     const pr = state(n).pr;
     ciPass(H("dd"));
-    // 2.256.0: 마지막 통과를 먼저 저장하므로, 최종 PR을 만드는 요청과 그 번호를 저장하는 사이에 다른 줄이 멈춘 경우로 본다
+    // 2.258.2: 마지막 통과를 먼저 저장하므로, 최종 PR을 만드는 요청과 그 번호를 저장하는 사이에 다른 줄이 멈춘 경우로 본다
     db.outage = { left: Infinity, hit: (m, p) => { if (m === "POST" && p === "/pulls") { db.outage = null; db.issues[n].body = C.composeBody(db.issues[n].body, C.parsePlan(db.issues[n].body).plan, { ...state(n), status: "blocked", blockKind: "work", reason: "다른 줄이 멈춤", updatedAt: new Date(Date.now() + 5).toISOString() }); } return false; } };
     await codexSays(pr, H("dd"), "completed", false).catch((e) => assert.equal(e.name, "HaltedRace", e.message)); assert.equal(state(n).status, "blocked");
     const finals = () => Object.values(db.issues).filter((i) => i.pull_request && i.state === "open" && i.head?.ref === C.runBranch(n));
@@ -9270,7 +9270,7 @@ test("2.221.0 다음 계획 미리 쓰기: 마지막 스텝 PR이 열리면 부�
   });
 });
 
-test("2.256.0 [실패·되풀이] 모두 통과했는데 최종 PR 열기가 계속 실패하면 말없이 되풀이하지 않고, 75분을 넘기면 이유를 적고 멈춘다", async () => {
+test("2.258.2 [실패·되풀이] 모두 통과했는데 최종 PR 열기가 계속 실패하면 말없이 되풀이하지 않고, 75분을 넘기면 이유를 적고 멈춘다", async () => {
   for (const [min, want] of [[TIMERS.recoverMergedMin + 1, "implementing"], [TIMERS.workIdleMin - 1, "implementing"], [TIMERS.workIdleMin + 1, "blocked"], [TIMERS.workIdleMin * 100, "blocked"]]) {
     closeAll(); const at = new Date(Date.now() - min * 60_000).toISOString(), i = db.newIssue(plan(1), OWNER, { title: "[plan] 최종", labels: [{ name: "orch:run" }] }), n = i.number;
     Object.assign(db.refs, { [C.runBranch(n)]: sha("b") }); i.body = C.composeBody(i.body, C.parsePlan(i.body).plan, { v: 1, issue: n, status: "implementing", step: 1, attempt: 1, retries: 0, pr: null, finalPr: null, lanes: null, passed: { 1: 1 }, stepInfo: {}, requestedAt: at, updatedAt: at });
@@ -9282,7 +9282,7 @@ test("2.256.0 [실패·되풀이] 모두 통과했는데 최종 PR 열기가 계
   closeAll();
 });
 
-test("2.256.0 [실패] 동시 실행 계획의 마지막 스텝을 합치고 최종 PR을 열기 전에 끊기면, 합친 갈래로 스텝 PR을 또 열지 않고 최종 PR을 연다", async () => {
+test("2.258.2 [실패] 동시 실행 계획의 마지막 스텝을 합치고 최종 PR을 열기 전에 끊기면, 합친 갈래로 스텝 PR을 또 열지 않고 최종 PR을 연다", async () => {
   closeAll();
   const p = C.parsePlan(plan(2)).plan, st = { status: "implementing", pr: null, lanes: null, passed: { 1: 5, 2: 6 } };
   assert.ok(R.finalLeft(st, p));
@@ -9310,7 +9310,7 @@ test("2.256.0 [실패] 동시 실행 계획의 마지막 스텝을 합치고 최
   closeAll();
 });
 
-test("2.256.0 [실패] 기다리던 계획을 시작하다 orch:wait를 떼는 순간 끊겨도 orch:go가 남아 순찰이 이어서 시작한다", async () => {
+test("2.258.2 [실패] 기다리던 계획을 시작하다 orch:wait를 떼는 순간 끊겨도 orch:go가 남아 순찰이 이어서 시작한다", async () => {
   closeAll(); const i = outagePlan(1, { labels: [{ name: "orch:wait" }, { name: "orch:go" }] }), n = i.number;
   db.outage = { method: "DELETE", path: new RegExp(`/issues/${n}/labels/`), left: 99 }; await goOn(i).catch(() => {}); db.outage = null;
   assert.ok(labels(n).includes("orch:go"), String(labels(n))); assert.equal(state(n), null);
@@ -9319,7 +9319,7 @@ test("2.256.0 [실패] 기다리던 계획을 시작하다 orch:wait를 떼는 �
   closeAll();
 });
 
-test("2.256.0 [실패·순서] 자동 계획(도는 중·기다림·시작 전)을 취소하다 라벨을 떼기 전에 끊겨도 계획은 닫혀 있고, 취소를 저장한 직후 끊겨도 순찰이 남은 일을 다 한다. 끊기지 않으면 PR·AI·초안·계획·라벨이 모두 정리된다", async () => {
+test("2.258.2 [실패·순서] 자동 계획(도는 중·기다림·시작 전)을 취소하다 라벨을 떼기 전에 끊겨도 계획은 닫혀 있고, 취소를 저장한 직후 끊겨도 순찰이 남은 일을 다 한다. 끊기지 않으면 PR·AI·초안·계획·라벨이 모두 정리된다", async () => {
   for (const from of ["도는 중", "기다림", "시작 전", "기다림(닫기)"]) for (const cut of ["", "라벨", "모두"]) {
     const shut = from === "기다림(닫기)"; closeAll(); const i = outagePlan(1, { labels: from.startsWith("기다림") ? [{ name: "orch:wait" }] : [] }), n = i.number, why = `${from} ${cut}`; if (from === "도는 중") await goOn(i); i.body += `\n${AUTO_PLAN}`; db.refs[`orch/draft-${n}`] = sha("d"); if (shut) i.state = "closed"; else i.labels.push({ name: "orch:cancel" });
     db.cancelledRuns = []; db.workRuns = [{ id: 9700, status: "in_progress", display_title: `claude-work #${n} implement step 1`, created_at: new Date().toISOString() }];
@@ -9336,7 +9336,7 @@ test("2.256.0 [실패·순서] 자동 계획(도는 중·기다림·시작 전)�
   db.workRuns = []; closeAll();
 });
 
-test("2.256.0 [겹침·실패] 순찰이 덜 끝난 취소를 마저 하는 어느 순간에 소유자가 다시 시작해도 새 계획이 살아 있고 새 AI를 멈추지 않는다. 다시 시작하다 끊긴 계획은 순찰이 이어 시작한다", async () => {
+test("2.258.2 [겹침·실패] 순찰이 덜 끝난 취소를 마저 하는 어느 순간에 소유자가 다시 시작해도 새 계획이 살아 있고 새 AI를 멈추지 않는다. 다시 시작하다 끊긴 계획은 순찰이 이어 시작한다", async () => {
   const back = (min) => new Date(Date.now() - min * 60_000).toISOString(), set = (i, patch) => { i.body = C.composeBody(i.body, C.parsePlan(i.body).plan, { ...state(i.number), ...patch }); };
   for (let at = 1, hit = true; hit; at++) {
     closeAll(); const i = outagePlan(), n = i.number; let seen = 0; hit = false; await goOn(i); i.body += `\n${AUTO_PLAN}`; set(i, { status: "cancelled", updatedAt: back(20) }); i.updated_at = back(15); db.cancelledRuns = []; db.workRuns = [];
@@ -9370,7 +9370,7 @@ test("2.256.0 [겹침·실패] 순찰이 덜 끝난 취소를 마저 하는 어�
   db.workRuns = []; closeAll();
 });
 
-test("2.256.0 [순서] 최종 PR 재검수에서 멈췄다 스텝을 다시 만든 계획도, 옛 최종 PR 번호 때문에 합친 스텝을 또 만들지 않는다", async () => {
+test("2.258.2 [순서] 최종 PR 재검수에서 멈췄다 스텝을 다시 만든 계획도, 옛 최종 PR 번호 때문에 합친 스텝을 또 만들지 않는다", async () => {
   closeAll(); const i = outagePlan(), n = i.number; await goOn(i); const fin = db.newIssue("최종", OWNER, { pull_request: {}, state: "closed", head: { ref: C.runBranch(n), sha: sha("f") }, base: { ref: "main" } });
   i.body = C.composeBody(i.body, C.parsePlan(i.body).plan, { ...state(n), finalPr: fin.number }); db.refs[C.stepBranch(n, 1)] = sha("b"); await publish(n, "implement", 1); ciPass(sha("b"));
   db.outage = { left: Infinity, hit: (m, p) => p.startsWith("/compare/main...") }; await codexSays(state(n).pr, sha("b"), "completed", false).catch(() => {}); db.outage = null;
