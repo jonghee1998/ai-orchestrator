@@ -47,8 +47,8 @@ test("한 줄 [권한] 소유자가 붙였던 라벨이 떼어진 뒤 남이 다
 });
 
 test("한 줄 [실패] 라벨 기록이 아직 안 보이면 정하지 않고 다음 실행에 맡긴다(취소를 두고 시작하지 않음)", () => {
-  assert.equal(act(["orch:go"], []), null); assert.equal(act(["orch:go"], null), null);
-  assert.equal(act(["orch:go", "orch:cancel"], [ev("orch:go", 1)]), null);
+  assert.equal(act(["orch:go"], []), "unknown"); assert.equal(act(["orch:go"], null), "unknown");
+  assert.equal(act(["orch:go", "orch:cancel"], [ev("orch:go", 1)]), "unknown");
   assert.equal(act(["orch:run"], [ev("orch:go", 1)]), null, "이미 시작한 계획");
 });
 

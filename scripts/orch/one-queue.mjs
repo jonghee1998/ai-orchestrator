@@ -33,11 +33,11 @@ export function hasSignal(issue, owner) {
  * 시작·취소 라벨이 지금 뜻하는 것: "cancel" | "start" | "restart"(취소하고 새로 시작) | null. 소유자가 붙인 것만 센다 — 소유자의 옛 기록이 있어도 떼어진 뒤 남이 다시 붙인 라벨은 아니다.
  * 취소가 이번 진행보다 뒤(마지막 시작 라벨이나 시작 시각보다 나중)면 취소, 그 위에 시작이 붙어 있으면 둘 다(두 신호가 한 실행에 합쳐져도 취소를 잃지 않게). 그 전에 붙은 취소는 이미 지난 것이라 없는 셈.
  * 이미 '취소됨'인데 라벨이 남았으면 취소하던 실행이 끝을 못 낸 것 — 같은 답을 돌려줘 마저 하게 한다(cancel이 이어 함).
- * 라벨은 보이는데 붙인 기록이 아직 없으면 정하지 않고 다음 실행에 맡긴다.
+ * 라벨은 보이는데 붙인 기록이 아직 없으면 "unknown" — 이번 실행은 그 계획을 건드리지 않고 다음 실행에 맡긴다(null은 '할 일이 없음을 앎').
  */
 export function labelAct(issue, events, owner, st = null) {
   const l = labelNames(issue), go = l.includes("orch:go") && Number.isFinite(labeledAt(events, "orch:go", owner, true));
-  if (["orch:go", "orch:cancel"].some((name) => l.includes(name) && !shown(events, name))) return null;
+  if (["orch:go", "orch:cancel"].some((name) => l.includes(name) && !shown(events, name))) return "unknown";
   if (l.includes("orch:cancel")) {
     const stop = labeledAt(events, "orch:cancel", owner, true), lastGo = labeledAt(events, "orch:go", owner);
     const place = (name) => (events ?? []).findLastIndex((x) => isOf(x, "labeled", name) && x.actor?.login === owner);   // 라벨 시각은 초 단위라 같은 초에 붙인 둘은 기록에 적힌 차례로

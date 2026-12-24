@@ -460,7 +460,7 @@ test("2.95.3 엔진 취소가 blocked 라벨을 떼고 자동 계획을 닫음",
   const main = fs.readFileSync(new URL("./main.mjs", import.meta.url), "utf8");
   const fn = main.slice(main.indexOf("async function cancel("), main.indexOf("// ---------------------------------------------------------------- review evaluation"));
   assert.match(fn, /C\.cancelDropLabels\(\)/);
-  assert.equal((fn.match(/closeCancelledAutoPlan\(\{ n, issue \}\)/g) ?? []).length, 1, "닫는 곳은 finishCancel 하나(2.256.0)");
+  assert.equal((fn.match(/closeCancelledAutoPlan\(\{ n, issue \}, one\)/g) ?? []).length, 1, "닫는 곳은 finishCancel 하나(2.256.0)");
   assert.equal((fn.match(/return finishCancel\(run, (?:drop|toDrop\(\)), \{ keepGo \}\)/g) ?? []).length, 3, "덜 끝난 취소 잇기·기다리던 계획 취소·진행 중 run 취소가 모두 그 길로");
   assert.match(fn, /state_reason: "not_planned"/);
 });
