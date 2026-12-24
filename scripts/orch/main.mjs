@@ -1018,7 +1018,7 @@ async function startRun(run, sender) {
   // 동시 실행 run도 레인별 자리·PR을 그대로 둔다(일반 레인 재개는 열린 PR을 닫고 새로 구현하므로 그보다 먼저 본다).
   if (st?.status === "blocked" && st.blockKind === "plan" && st.planFrom) return resumePlanBlock(run);
   if (st?.status === "blocked" && isLaneRun(st)) return resumeLanes(run);
-  // 2.254.0: 모든 스텝을 합친 뒤 최종 PR을 못 열어 멈춘 계획 — 마지막 스텝을 다시 만들지 않고 최종 PR부터(실패하면 L2가 다시 한다)
+  // 2.256.0: 모든 스텝을 합친 뒤 최종 PR을 못 열어 멈춘 계획 — 마지막 스텝을 다시 만들지 않고 최종 PR부터(실패하면 L2가 다시 한다)
   if (st?.status === "blocked" && R.finalLeft({ ...st, status: "implementing" }, run.plan)) {
     await save(run, { status: "implementing", reason: null, requestedAt: now(), ...pinNow() }, "▶️ 재개: 모든 단계가 통과했으므로 최종 PR을 엽니다.");
     await markRunning(run, [C.LABELS.blocked, C.LABELS.wait]);
@@ -1235,7 +1235,7 @@ async function cancel(run, sender, why, byLabel = false) {
   await save(run, { status: "cancelled", reason: why }, `🚫 취소: ${why}`);
   return finishCancel(run, drop, true);
 }
-/** 2.254.0: 취소 상태를 저장한 뒤 할 일 — 어느 길로 취소했든 여기 하나로 온다. begun이면 라벨을 맨 끝에 뗀다: 그 전에 끊기면 남은 라벨을 순찰(G12)이 본다. 시작 전이던 계획은 멈출 것이 없어 먼저(그 사이 끼어든 기다림·시작이 붙인 라벨까지). */
+/** 2.256.0: 취소 상태를 저장한 뒤 할 일 — 어느 길로 취소했든 여기 하나로 온다. begun이면 라벨을 맨 끝에 뗀다: 그 전에 끊기면 남은 라벨을 순찰(G12)이 본다. 시작 전이던 계획은 멈출 것이 없어 먼저(그 사이 끼어든 기다림·시작이 붙인 라벨까지). */
 async function finishCancel({ n, issue }, drop, begun) {
   const first = begun ? drop.filter((l) => l === C.LABELS.done) : drop;
   await setLabels(n, [], first);   // 닫기 전에: 닫힌 계획에 옛 orch:done이 보이면 순찰(G9)이 '완료'로 바꾼다
