@@ -11,6 +11,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { codexOpen } from "./codex-memo.mjs";
 import * as C from "./core.mjs";
+import { cancelAge } from "./reconcile.mjs";
 import { client } from "./github.mjs";
 import { replacePlan } from "./plan-revise.mjs";
 import { applyWeeklyLock } from "./weekly-lock.mjs";
@@ -63,12 +64,13 @@ export function humanAnswer(comments, blockedAt) {
 }
 
 /** Should Codex try to unblock this run now? */
-export function decideUnblock({ issue, comments, owner, auto, codex, opus = false, gate = null }) {
+export function decideUnblock({ issue, comments, owner, auto, codex, opus = false, gate = null, cancelling = false }) {
   comments = C.trustedOnly(comments, owner);   // 2.30.0: 남이 단 '처리함'·'재개' 표시로 멈추게 할 수 없게
   if (!auto) return { skip: true, reason: "자동 모드 꺼짐" };
   // 상황판 관문(전체 일시정지·주간 사용량 잠금)은 엔진의 다른 AI 호출과 똑같이 PM 진단에도 적용 — 닫혀 있으면 사람 몫.
   if (gate) return { skip: true, reason: `관문 닫힘: ${gate}` };
   if (!codex && !opus) return { skip: true, reason: "Codex·Opus 모두 꺼짐" };
+  if (cancelling) return { skip: true, reason: "취소(orch:cancel)를 붙인 계획" };   // 2.238.0: 취소 실행이 실패했어도 재개로 덮지 않게(순찰 G13이 취소)
   const st = C.readState(issue.body, issue.number);
   if (!st || st.status !== "blocked") return { skip: true, reason: `중단 상태가 아님 (${st?.status ?? "-"})` };
   if (C.HUMAN_BLOCK_KINDS.includes(st.blockKind)) return { skip: true, reason: ({ final: "최종 PR 문제는 사람이 판단", start: "시작이 세 번 끊긴 계획은 사람이 판단(2.226.0)" })[st.blockKind] ?? "지워진 통합 브랜치는 사람이 판단(2.100.6)" };
@@ -178,7 +180,8 @@ async function load({ finishing = false } = {}) {
   // 2.30.0: 공개 저장소 — 소유자·Actions 봇·Codex 봇 댓글만 PM 프롬프트와 판단에 쓴다(남의 댓글로 [PM 지시]를 심지 못하게)
   const comments = C.trustedOnly(await gh.all(`/issues/${n}/comments?per_page=100`), owner);
   const sw = C.readSwitches(env);
-  return { gh, n, issue, owner, comments, d: decideUnblock({ issue, comments, owner, auto: sw.auto, codex: sw.codex, opus: sw.opus, gate: finishing ? C.finishGate(sw) : C.gateReason(sw) }) };   // 2.103.0: publish는 끝난 진단을 주간 잠금으로 버리지 않음
+  const cancelling = C.hasLabel(issue, C.LABELS.cancel) && cancelAge(await gh.all(`/issues/${n}/events`).catch(() => null), owner) !== "old";
+  return { gh, n, issue, owner, comments, d: decideUnblock({ cancelling, issue, comments, owner, auto: sw.auto, codex: sw.codex, opus: sw.opus, gate: finishing ? C.finishGate(sw) : C.gateReason(sw) }) };   // 2.103.0: publish는 끝난 진단을 주간 잠금으로 버리지 않음
 }
 
 async function prepare() {

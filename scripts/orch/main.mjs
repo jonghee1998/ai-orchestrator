@@ -2398,7 +2398,7 @@ async function startWaitingInner(doneN) {
     if (is.pull_request) continue;
     const w = await loadRun(is.number);
     if (!w || !C.isWaitingRun(w.issue)) continue;   // 2.238.0: 목록을 읽은 뒤 취소됨(라벨을 뗌) — 취소 상태로 읽힌 계획을 '다시 orch:go'로 보고 시작하지 않게. orch:cancel 라벨은 보지 않음(옛 라벨일 수 있고, 방금 붙었으면 취소 실행이 진행 중인 것도 취소함)
-    if (C.hasLabel(w.issue, C.LABELS.cancel) && R.cancelAge(await gh().all(`/issues/${w.n}/events`).catch(() => []), OWNER) === "new") continue;   // 2.238.0: 막 붙은 취소(실행이 실패했을 수도)는 G13이 처리, 옛 라벨은 세지 않음
+    if (C.hasLabel(w.issue, C.LABELS.cancel) && R.cancelAge(await gh().all(`/issues/${w.n}/events`).catch(() => null), OWNER) !== "old") continue;   // 2.238.0: 막 붙은 취소(실행이 실패했을 수도)는 G13이 처리. 옛 라벨만 세지 않고, 이벤트를 못 읽으면 다음에
     const ls = begunState(w.state);
     // 2.15.1: 취소된 뒤 다시 orch:go로 기다리던 계획도 시작한다. 2.23.5: 재개를 기다리던 멈춘 run도 같은 차례로 재개한다.
     if (!w?.plan || w.issue.state !== "open" || (ls && ls.status !== "blocked")) continue;
@@ -2744,10 +2744,11 @@ async function startMissedGo(list) {
   for (const issue of list) {
     const events = await gh().all(`/issues/${issue.number}/events`).catch(() => []);
     const goActor = [...(events ?? [])].reverse().find((e) => e?.event === "labeled" && e.label?.name === C.LABELS.go)?.actor?.login ?? null;
-    if (!R.missedGo({ issue, owner: OWNER, goActor })) continue;
+    const cancel = R.cancelAge(events, OWNER);
+    if (!R.missedGo({ issue, owner: OWNER, goActor, cancel })) continue;
     log(`patrol G10: #${issue.number} orch:go left unhandled — starting`);
     const run = await loadRun(issue.number);
-    if (!run || !R.missedGo({ issue: run.issue, owner: OWNER, goActor })) continue;   // 2.238.0: 목록은 순찰 맨 앞에서 읽은 것 — 그새 취소됐거나 처리됐으면 놔둠
+    if (!run || !R.missedGo({ issue: run.issue, owner: OWNER, goActor, cancel })) continue;   // 2.238.0: 목록은 순찰 맨 앞에서 읽은 것 — 그새 취소됐거나 처리됐으면 놔둠
     await tell(issue.number, `▶️ 붙인 \`orch:go\`를 처리하지 못한 채 ${R.TIMERS.missedGoMin}분이 지나(시작 실행 실패) 순찰이 대신 시작합니다.`);
     await start(run, OWNER);
   }

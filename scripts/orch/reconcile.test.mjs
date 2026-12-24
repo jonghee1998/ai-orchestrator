@@ -236,7 +236,7 @@ const CASES = {
          const src = fs.readFileSync(path.join(HUB, "scripts/orch/main.mjs"), "utf8");
          assert.match(src, /goLeft: goLeft\.length/, "순찰이 orch:go 계획 수를 넘김");
          assert.match(src, /a\.act === "missedGo"\) await startMissedGo\(goLeft\)/, "G10 연결");
-         assert.match(src, /R\.missedGo\(\{ issue, owner: OWNER, goActor \}\)[\s\S]{0,400}await start\(run, OWNER\)/, "판정 뒤 start()로 시작(소유자 기준 그대로)");
+         assert.match(src, /R\.missedGo\(\{ issue, owner: OWNER, goActor, cancel \}\)[\s\S]{0,400}await start\(run, OWNER\)/, "판정 뒤 start()로 시작(소유자 기준 그대로)");
        },
        () => {
          assert.ok(!rules(reconcileRepo({ goLeft: 0, auto: true, hasToken: true })).includes("G10:missedGo"), "orch:go 계획이 없으면 안 봄");
@@ -307,14 +307,14 @@ const closed = cut(); is("clear", { events: [...closed.events, { event: "closed"
   is("again", { comments: told([20, 40]) }); is("stop", { comments: told([20, 40, 60]) }); is("again", { comments: told([20, 40, 24 * 60]) }, {}); assert.equal(CUT_START_MAX, 3);
 });
 
-test("2.238.0 [경계·순서·없음] 처리 못 한 취소(missedCancel): 소유자가 orch:go 뒤에 붙인 지 10분 지난 것만. 옛 라벨·남이 붙인 것·진행 중·닫힘·모르는 이벤트·읽을 수 없는 시각은 아님", () => {
+test("2.238.0 [경계·순서·없음] 처리 못 한 취소(missedCancel): 소유자가 orch:go 뒤에 붙인 지 10분 지난 것만(진행 중인 run도). 옛 라벨·남이 붙인 것·닫힘·모르는 이벤트·읽을 수 없는 시각은 아님", () => {
   const ev = (name, m, login = "o") => ({ event: "labeled", label: { name: `orch:${name}` }, actor: { login }, created_at: m === null ? null : ago(m) });
   const is = (want, events, { state = null, issue = {} } = {}) => assert.equal(missedCancel({ owner: "o", nowMs: NOW, state, events, issue: { number: 1, title: "[plan] x", state: "open", user: { login: "o" }, labels: ["orch:cancel"], ...issue } }), want, JSON.stringify([events, state, issue]));
   const late = [ev("go", 30), ev("cancel", TIMERS.missedGoMin)];
   is(true, late); is(true, [ev("cancel", 11)]); is(true, [ev("go", 30), ev("cancel", 20), ev("starting", 19)]); is(false, [ev("go", 30), ev("cancel", TIMERS.missedGoMin - 1)]); is(false, [ev("cancel", 40), ev("go", 30)]); is(false, [ev("go", 30), ev("cancel", 20, "x")]);
   is(false, []); is(false, null); is(false, [ev("go", 30), ev("cancel", null)]); is(true, [ev("go", 30, "x"), ev("cancel", 20), ev("go", 15, "x")]);
   is(false, late, { issue: { labels: [] } }); is(false, late, { issue: { state: "closed" } }); is(false, late, { issue: { title: "메모" } }); is(false, late, { issue: { user: { login: "x" } } });
-  const st = (status, m) => ({ state: { status, updatedAt: ago(m) } }); for (const status of ["implementing", "awaiting_merge"]) is(false, late, st(status, 20)); is(true, late, st("blocked", 20)); is(true, late, st("cancelled", 20));
+  const st = (status, m) => ({ state: { status, updatedAt: ago(m) } }); for (const status of ["implementing", "finalizing", "awaiting_merge", "blocked", "cancelled"]) is(true, late, st(status, 20)); is(false, [ev("cancel", 40), ev("go", 30)], st("implementing", 20));
   is(true, late, st("done", 40)); is(false, late, st("done", 25)); is(false, [ev("cancel", 11)], st("done", 40)); assert.equal(cancelAge([], "o"), null);
 });
 
@@ -488,6 +488,7 @@ test("2.139.0 G10: orch:go 계획이 없거나 일시정지·주간 잠금이면
 test("2.139.0 G10: 누가 붙였는지 모르거나 남이 붙였거나 막 붙였거나 취소·닫힘·[plan] 아님이면 시작하지 않음", () => {
   const plan = { number: 9, title: "[plan] x", state: "open", user: { login: "o" }, labels: [{ name: "orch:go" }], updated_at: ago(TIMERS.missedGoMin) };
   const go = (issue, extra = {}) => missedGo({ issue, owner: "o", goActor: "o", nowMs: NOW, ...extra });
+  for (const [cancel, want] of [["old", true], ["new", false], [null, false]]) assert.equal(go({ number: 1, title: "[plan] x", state: "open", user: { login: "o" }, updated_at: ago(30), labels: ["orch:go", "orch:cancel"] }, { cancel }), want, `취소 라벨 ${cancel}`);   // 2.238.0
   assert.equal(go(plan), true);
   assert.equal(go(plan, { goActor: null }), false, "누가 붙였는지 모름");
   assert.equal(go(plan, { goActor: "x" }), false, "남이 붙임");

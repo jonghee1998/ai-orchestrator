@@ -14,6 +14,7 @@ test("decideUnblock: only blocked runs in auto mode, not final, not twice for th
   assert.equal(decideUnblock({ issue, comments: [], auto: false, codex: true }).skip, true);
   assert.equal(decideUnblock({ issue, comments: [], auto: true, codex: false }).skip, true);
   assert.equal(decideUnblock({ issue, comments: [], auto: true, codex: true }).skip, false);
+  assert.match(decideUnblock({ issue, comments: [], auto: true, codex: true, cancelling: true }).reason, /취소/);   // 2.238.0
   // 2.14.0: Codex OFF/limited but Opus ON → Claude takes the PM seat
   assert.equal(decideUnblock({ issue, comments: [], auto: true, codex: false, opus: true }).skip, false);
   assert.equal(decideUnblock({ issue, comments: [], auto: true, codex: false, opus: false }).skip, true);
