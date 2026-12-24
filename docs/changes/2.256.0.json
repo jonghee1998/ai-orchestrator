@@ -1,0 +1,17 @@
+{
+  "version": "2.256.0",
+  "date": "2026-12-25",
+  "engine": true,
+  "title": "다음 할 일을 한 번에 한 곳에서만 정하게 할 수 있어요",
+  "items": [
+    "계기: 다음 할 일을 여러 실행이 함께 정해, 24일 퀀트에서 같은 검수 지적을 두 실행이 7초 차이로 받아 고치는 AI가 둘 돌았어요. 엔진을 고친 172번 중 35번이 이런 겹침이나 놓친 신호의 뒤처리였어요.",
+    "이제 켜면 저장소마다 한 실행만 차례로 정해요. 신호가 오면 신호 내용이 아니라 지금 모습을 보고 도는 계획을 모두 살펴서, 신호를 놓치거나 두 번 받아도 결과가 같아요.",
+    "지금은 모두 꺼져 있고 시험장에서 먼저 켜 봐요. 켜기 전까지 다른 프로젝트는 그대로이고, 저장소 변수로 켜고 끌 수 있어요. 검수 기준과 AI 권한은 바꾸지 않았어요.",
+    "함께 고침: 마지막 단계를 합친 직후 실행이 끊기면 같은 단계 PR을 또 열어 검수를 한 번 더 하던 것을, 바로 최종 PR을 열게 했어요.",
+    "재발 방지: 신호를 잃거나 두 번 보내거나 실행을 중간에 죽여도 계획이 끝나고 AI를 부른 횟수가 같은지, 계획이 어떤 상태든 취소와 다시 시작이 정해진 대로 끝나는지 테스트가 봐요."
+  ],
+  "dev": "새 one-queue.mjs(labelAct·reviewFacts·failedWork·patrolLate), main.mjs conduct·settleSignals·endedReview·settleFailedWork, watchdog을 watchRuns·watchRepo로 나눔, reconcile.finalLeft(L2). engine-orchestrator.yml 입력 one_queue·줄 'orch-one'·시간 상한 20분. 시험: one-queue.test, one-queue-flow-1·2.test(흐름 시험 전체를 켠 채로), flow.test의 이름이 2.256.0인 것들(죽여 보는 것은 one-queue-kill.test, KILL_EVERY=1이면 모든 자리). 취소는 finishCancel 한 길. 순찰 규칙·겹침 막는 코드는 프로젝트에 켠 뒤에 지운다.",
+  "docs": [
+    "docs/ORCH_MANUAL.md"
+  ]
+}

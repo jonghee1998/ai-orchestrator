@@ -37,6 +37,7 @@ export const TIMERS = Object.freeze({
   planRunLookbackMin: 60, // G7(2.156.0): 그 실행을 찾을 때 마지막 감사(없으면 계획을 만든 때)보다 이만큼 앞부터 본다(이벤트 실행이 바뀐 시각보다 먼저 만들어질 수 있음)
   planQuickWindowMin: 1440, // G7(2.156.0): 빠른 다시 부르기 횟수를 세는 창(하루)
   askCoolMin: 10,         // G14(2.250.0): 부탁(orch:ask)의 계획 쓰기가 결과 없이 끝난 뒤 다시 쓰기까지
+  patrolLateMin: 45,     // 한 줄(2.256.0): 성공한 순찰이 이만큼 없으면(지킴이는 20분마다 — 두 번 연달아 밀려난 셈) 다음에 깬 실행이 저장소 규칙까지 본다
   missedGoMin: 10,        // G10(2.139.0): orch:go가 붙은 채 이만큼 그대로면 시작 이벤트를 놓친 것 — 순찰이 대신 시작
   cancelWaitMin: 60,      // G13(2.238.0): 끝난 계획의 재시작에 붙은 orch:cancel은 취소 실행이 처리하게 이만큼 기다림
   labelRepairMaxMin: 1440, // G12: 상태를 저장한 지 하루가 넘은 '도는 중' run에는 orch:run을 붙이지 않음(사람이 일부러 떼어 둔 것일 수 있음)
@@ -258,7 +259,7 @@ export const CUT_START_MARK = "<!-- orch-cut-start:v1 -->", CUT_START_MAX = 3;
  * G13(2.226.0): orch:starting이 남은 계획을 어떻게 할까. start()는 orch:go를 떼기 전에 이 라벨을 붙이고 끝나면 떼므로, 남아 있으면 시작하다 끊긴 것이다.
  * "again"(다시 시작) | "clear"(표시만 뗌) | "stop"(하루 상한 — 이유를 적고 멈춤) | null(아직·다음에)
  */
-export function cutStart({ issue, state = null, events, comments, owner, nowMs = Date.now() }) {
+export function cutStart({ issue, state = null, events, comments, owner, nowMs = Date.now(), one = false }) {
   const labels = labelNames(issue);
   if (issue?.state !== "open" || !labels.includes("orch:starting")) return null;
   if (!Date.parse(issue.updated_at) || minutesSince(issue.updated_at, nowMs) < TIMERS.missedGoMin) return null;   // 지금 시작하는 중일 수 있음(읽을 수 없는 시각도)
@@ -266,7 +267,9 @@ export function cutStart({ issue, state = null, events, comments, owner, nowMs =
   if (issue.user?.login !== owner || (ev && ev.actor?.login !== owner)) return "clear";   // 엔진이 붙인 것이 아님
   // 시작은 됐고 표시만 못 뗌. 멈춘 계획은 멈춘 시각으로 — 순찰이 멈춘 채 저장하는 값(unblockAt 등)도 updatedAt을 바꾼다
   const saved = state?.status === "blocked" ? state.blockedAt : state?.updatedAt;
-  if (RUNNING.includes(state?.status) || state?.status === "awaiting_merge" || Date.parse(saved) >= Date.parse(ev?.created_at)) return "clear";
+  // 2.256.0 한 줄: 취소한 실행이 바로 새로 시작하다 끊기면 두 시각이 거의 같다(러너 시계와 초 단위인 라벨 시각) → 겹쳐 도는 실행이 없으니 시각 대신 라벨을 붙인 차례로
+  const cancelled = one && state?.status === "cancelled" ? events?.findLastIndex((e) => e?.event === "labeled" && e.label?.name === "orch:cancel") ?? -1 : -1;
+  if (RUNNING.includes(state?.status) || state?.status === "awaiting_merge" || (cancelled >= 0 ? cancelled > at : Date.parse(saved) >= Date.parse(ev?.created_at))) return "clear";
   // 2.238.0: 끝난 계획의 재시작 — 취소 실행이 이 표시를 보고 그 시작을 취소하므로 한동안 먼저 떼지 않는다. 그 실행이 실패했으면 전처럼 표시를 뗀다(남겨 두면 이 계획을 기다리는 계획이 영영 시작하지 않음)
   const cancelAt = events?.findLast((e) => e?.event === "labeled" && e.label?.name === "orch:cancel")?.created_at;
   if (labels.includes("orch:cancel") && state?.status === "done" && minutesSince(cancelAt, nowMs) < TIMERS.cancelWaitMin) return null;
