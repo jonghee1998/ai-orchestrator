@@ -255,6 +255,8 @@ const CASES = {
          no({ ...plan, updated_at: undefined }, {}, "바뀐 시각을 모르면 안 함");
        }],
   // 2.141.0 12-19 퀀트 #557·#558·#560·#562: 계획도 orch:pm도 아닌 PR로 직접 반영 → 엔진 검수·사파리 화면 검사·화면 시안이 안 따라감.
+  G14: [() => assert.ok(rules(reconcileRepo({ askLeft: true })).includes("G14:askPlan"), "자동 모드·진행 중인 run과 무관"),
+        () => { assert.ok(!rules(reconcileRepo({ askLeft: false, auto: true })).includes("G14:askPlan")); assert.ok(!rules(reconcileRepo({ askLeft: true, gated: true })).includes("G14:askPlan"), "일시정지면 다음에"); }],
   G13: [() => { assert.ok(rules(reconcileRepo({ cutLeft: 1 })).includes("G13:cutStarts")); assert.equal(cutStart(cut()), "again"); },
         () => { assert.ok(!rules(reconcileRepo({ cutLeft: 0 })).includes("G13:cutStarts")); assert.ok(!rules(reconcileRepo({ cutLeft: 1, gated: true })).includes("G13:cutStarts"), "일시정지면 다음에"); }],
   G12: [() => assert.equal(labelRepair(marked("blocked", ["orch:run"]), "o", NOW)?.act, "labels"),

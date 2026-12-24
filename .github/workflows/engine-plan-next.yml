@@ -65,6 +65,7 @@ jobs:
           READ_TOKEN: ${{ github.token }}   # 2.240.0: 주간 잠금 읽기는 저장소 몫으로
           ORCH_AUTO: ${{ (env.ORCH_GATE_AUTO || vars.ORCH_AUTO) }}
           ORCH_DAILY_PLANS: ${{ vars.ORCH_DAILY_PLANS }}
+          ORCH_ASK: ${{ (env.ORCH_GATE_ASK || vars.ORCH_ASK) }}   # 2.250.0: 부탁으로 계획 쓰기(기본 켬, off면 끔)
           # 2.98.0: 상황판 스위치 전부(일시정지·모델·Codex 개발 대체) — writerGate(모델 정책 파일)가 엔진 스텝과 같은 규칙으로 봄
           ORCH_SONNET: ${{ (env.ORCH_GATE_SONNET || vars.ORCH_SONNET) }}
           ORCH_OPUS: ${{ (env.ORCH_GATE_OPUS || vars.ORCH_OPUS) }}
@@ -101,7 +102,7 @@ jobs:
         run: node "$RUNNER_TEMP/orch/codex-lock.mjs" acquire
         env:
           BOT_PAT: ${{ secrets.BOT_PAT }}
-          WAIT_MIN: '15'
+          WAIT_MIN: ${{ steps.prep.outputs.ask != '' && '1' || '15' }}   # 2.250.0: 시킨 일은 Codex를 Claude가 못 썼을 때만 쓰므로 오래 기다리지 않는다
       - name: Restore encrypted Codex login
         if: steps.prep.outputs.skip == 'false' && steps.prep.outputs.codex == 'true' && steps.codexlock.outputs.held == 'true'
         uses: actions/cache/restore@v4
@@ -110,7 +111,7 @@ jobs:
           key: codex-auth-latest
           restore-keys: codex-auth-
       - name: Codex pre-analysis
-        if: steps.prep.outputs.skip == 'false' && steps.prep.outputs.codex == 'true'
+        if: steps.prep.outputs.skip == 'false' && steps.prep.outputs.codex == 'true' && steps.prep.outputs.ask == ''   # 2.250.0: 시킨 일은 고를 것이 없어 사전 분석을 하지 않는다
         continue-on-error: true
         env:
           CODEX_AUTH_KEY: ${{ secrets.CODEX_AUTH_KEY }}

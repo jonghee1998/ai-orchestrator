@@ -5,7 +5,7 @@
 //   (2) 로드맵 일 — 자동 모드가 쓴 계획 중, 적힌 단계(phase)가 docs/roadmap.json에 아직 남아 있고(엔진이 직접 읽음) 감사도 그 단계의 일이라고 본 것
 //   2.246.0(사용자 12-24 "지금 하던거 끝나고 새로 시작만 안하면 되는데"): (2)는 사용자가 진행하기로 한 프로젝트만(docs/roadmap.json 맨 위 "auto": "on"). 기본은 꺼짐이라
 //   로드맵 일도 새로 쓰지 않고, 시작 전인 것은 닫는다. 이미 시작한 계획은 끝까지 간다.
-// 그 밖의 일은 시작하지 않고 아이디어함([idea] Issue, 라벨 orch:found)에 목록으로만 남긴다. 사용자가 고르면 PM이 계획을 새로 써 (1)이 된다.
+// 그 밖의 일은 시작하지 않고 아이디어함([idea] Issue, 라벨 orch:found)에 목록으로만 남긴다. 사용자가 고르면 PM이 orch:ask를 붙이고 엔진이 계획을 써 (1)이 된다(2.250.0, ask.mjs).
 // 엔진이 계획에 시작 라벨을 붙이는 곳(감사 뒤·수정 뒤·순찰 G7)은 모두 startPlan을 거친다(work-source.test가 다른 길이 생기면 실패).
 // 사람이 직접 붙인 orch:go는 고른 것이므로 여기서 보지 않는다.
 import * as C from "./core.mjs";
@@ -158,7 +158,8 @@ export const openNext = (found) => (found ?? []).filter((i) => i.state === "open
  * 시작하지 않는다 — PM이 끝났다고 알릴 때 함께 말하고, 사용자가 고르면 계획을 쓴다. 로드맵 일을 이어 하는 프로젝트(auto가 on)와 모를 때는 로드맵 일을 뺀다(엔진이 스스로 이어 함).
  */
 export function nextUpText(found, auto) {
-  const pick = [auto === "hold" ? openNext(found) : [], openFound(found)].flatMap((l) => l.sort((a, b) => a.number - b.number)).slice(0, 2);
+  const free = (found ?? []).filter((i) => !C.hasLabel(i, "orch:ask"));   // 이미 시키신 것(계획을 쓰는 중)은 후보가 아니다
+  const pick = [auto === "hold" ? openNext(free) : [], openFound(free)].flatMap((l) => l.sort((a, b) => a.number - b.number)).slice(0, 2);
   return pick.length ? ["**다음에 할 만한 일** (저절로 시작하지 않습니다. 골라 주시면 시작합니다)", ...pick.map((i) => `- #${i.number} ${C.oneLine(String(i.title).replace(/^\[idea\]\s*/i, ""), 100)}`)].join("\n") : "";
 }
 

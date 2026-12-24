@@ -19,6 +19,7 @@ import { codexOpen } from "./codex-memo.mjs";
 import { bashRule, PLAN_BASH } from "./bash-rule.mjs";
 import { planBase, baseNote, prewritten } from "./prewrite.mjs";
 import { startPlan } from "./work-source.mjs";
+import { askedBy, ASK_ONE_STEP } from "./ask.mjs";
 import { PM_REVISE_MARK as NOTE_MARK } from "./reconcile.mjs"; export { NOTE_MARK };
 
 
@@ -56,7 +57,7 @@ export const WHOLE_RULE = "1. `.orch/PLAN_REVISED.json`: 고친 계획 JSON 전�
 /** 2.244.0: 짧은 이름이 없거나 규칙과 다르면 이번에 채우게 하고, 있으면 지우지 않게 한다. */
 const plainNote = (plain) => { const why = C.plainProblem(plain); return why ? `- 지금 계획의 \`plain\`: ${why}. 지적에 없어도 이번에 쓰거나 고친다(맨 위 칸이라 \`"plain":"…"\`처럼 바로 적는다).` : "- 지금 계획의 `plain`은 되도록 그대로 둔다(고친 곳만 적을 때는 적지 않는다). 목표가 바뀌어 맞지 않게 됐거나 파일·함수 이름, 번호가 들어 있을 때만 고친다."; };
 
-export function revisePrompt({ plan, review, final, whole = false, codex = false, base = null }) {
+export function revisePrompt({ plan, review, final, whole = false, codex = false, base = null, asked = false }) {
   return [
     "너는 이 저장소의 PM(Claude)이다. 자동 모드라 사람 없이 계획 감사 지적을 반영해 계획을 고친다. 저장소 코드는 바꾸지 않는다(.orch/ 결과 파일 두 개만 쓴다).",
     `감사 ${review.round}/${MAX_ROUNDS}라운드 결과: 수정 필요.${final ? " 마지막 라운드라 고친 뒤 다시 감사하지 않고 바로 시작된다. 그러니 지적을 빠짐없이, 실제 코드로 확인해서 반영한다." : " 고치면 다음 라운드 감사가 자동으로 돈다."}`,
@@ -77,6 +78,7 @@ export function revisePrompt({ plan, review, final, whole = false, codex = false
     "- 계획 형식: goal, steps(최대 10개, 각 id·title·task·done_when, 선택 stop_if·model·paths·needs), 선택 phase·plain·context·max_retries(0~3)·auto_merge·try. 기존 필드는 유지한다. paths(스텝이 바꿀 파일·폴더)·needs(먼저 끝나야 할 스텝 id, 없으면 [])가 빠진 스텝은 채우고, 스텝을 고치면 그 paths·needs도 맞춘다(동시 실행 판단에 쓰임).",
     C.PLAN_PLAIN_RULE,
     plainNote(plan.plain),
+    ...(asked ? [ASK_ONE_STEP] : []),   // 2.250.0
     ...C.planSelfCheckBlock(),
     ...(codex ? [] : [bashRule(PLAN_BASH)]),
     "## 결과 (둘 다 반드시 작성 — 이미 된 일이면 위 규칙대로 PLAN_ALREADY_DONE.md 하나만)",
@@ -321,7 +323,7 @@ async function prepare() {
   setOutput("codex", String(codex));   // 2.213.0: Codex 대체 단계는 이 값만 본다
   const base = await planBase(gh, issue, d.plan);   // 2.221.0: 미리 쓴 계획이면 앞 계획의 결과가 든 갈래를 보고 고친다
   setOutput("base_ref", base?.ref ?? "");
-  const input = { ...d, whole: env.REVISE_MODE === WHOLE, base };
+  const input = { ...d, whole: env.REVISE_MODE === WHOLE, base, asked: !!askedBy(issue) };
   fs.writeFileSync(path.join(env.RUNNER_TEMP ?? ".", "plan-revise-prompt.md"), revisePrompt({ ...input, codex: true }));   // Codex fallback: 셸 명령 규칙만 뺀 같은 지시
   setOutput("skip", "false");
   setOutput("prompt", revisePrompt(input));
