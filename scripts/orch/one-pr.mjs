@@ -46,26 +46,25 @@ export function docsPassMain(annotations) {
   return out;
 }
 
-/** PR의 대상 갈래를 보는 글자. 단계 출력 이름(`steps.….outputs.base_ref`)은 아니다. */
-const BASE_READ = /\bgithub\.base_ref\b|\bpull_request\.base\.ref\b|\bGITHUB_BASE_REF\b/;
-/** 비교할 커밋으로만 넘기는 꼴: `env` 아래 `이름: origin/${{ github.base_ref || 'main' }}`(또는 PR이면 format('origin/{0}', …), 아니면 앞 커밋). */
-const BASE_COMMIT = /^\s*(\w+):\s*["']?(?:origin\/\$\{\{\s*github\.base_ref(?:\s*\|\|\s*'[^']*')?\s*\}\}|\$\{\{\s*github\.event_name\s*==\s*'pull_request'\s*&&\s*format\('origin\/\{0\}',\s*github\.base_ref\)\s*\|\|\s*[\w.]+\s*\}\})["']?\s*$/;
+/** 괜찮은 줄 둘뿐: 비교할 커밋을 env의 …BASE에 담는 줄과, 그것을 엔진 검사 도구의 인자로 넘기는 줄. 우리 저장소 넷의 PR 검사가 쓰는 꼴이다. */
+const BASE_OK = [
+  /^\s*(?:\w+_)?BASE:\s*(?:origin\/\$\{\{\s*github\.base_ref(?:\s*\|\|\s*'main')?\s*\}\}|\$\{\{\s*github\.event_name\s*==\s*'pull_request'\s*&&\s*format\('origin\/\{0\}',\s*github\.base_ref\)\s*\|\|\s*github\.event\.before\s*\}\})\s*$/,
+  /^\s*(?:-\s+)?(?:run:\s*)?node\s+(?:"\$RUNNER_TEMP\/orch\/[\w-]+\.mjs"|scripts\/orch\/[\w-]+\.mjs)\s+"\$(?:\w+_)?BASE"\s*$/,
+];
 
 /**
- * 대상 갈래에 따라 돌지 말지가 달라지는 PR 워크플로가 있나(`pull_request: branches`, 조건이나 명령이 대상 갈래를 봄). 있으면 스텝 PR의 검사만으로는 모자랄 수 있다.
- * PR로 도는 워크플로와 불려서 도는 것(workflow_call은 부른 쪽의 대상 갈래를 그대로 봄)만 본다. 대상 갈래를 읽는 글자가 있으면 다르다고 보고,
- * 괜찮은 것은 하나뿐이다: env에 BASE_COMMIT 꼴로 담아 git·node·python 명령의 인자로만 넘기는 것. 그 스크립트가 안에서 가르는 것은 보지 못한다.
+ * 대상 갈래에 따라 돌지 말지가 달라질 수 있는 PR 워크플로가 있나. 있으면 스텝 PR의 검사만으로는 모자랄 수 있다.
+ * 어떻게 읽는지는 따지지 않는다: PR로 도는 워크플로에 `branches` 거르기, 불러 쓰는 다른 워크플로(그 안을 못 봄), 또는 'base'라는 낱말(base_ref·baseRefName·['base'] 등, 대소문자 무관)이
+ * BASE_OK 아닌 줄에 하나라도 있으면 다르다고 본다. 그러면 예전처럼 최종 PR을 새로 열 뿐이다.
  */
 export function baseFiltered(texts) {
   return (texts ?? []).some((text) => {
-    if (!/\b(?:pull_request(?:_target)?|workflow_call)\b/.test(String(text ?? ""))) return false;
-    const lines = String(text ?? "").split("\n").filter((l) => l.trim() && !l.trimStart().startsWith("#")).map((l) => l.replace(/\s+#.*$/, "")), ind = (l) => l.length - l.trimStart().length;
-    const inEnv = (i) => { let k = i - 1; while (k >= 0 && ind(lines[k]) >= ind(lines[i])) k--; return k >= 0 && /^\s*(?:-\s+)?env\s*:\s*$/.test(lines[k]); };
-    const names = new Set(lines.flatMap((l, i) => { const m = BASE_COMMIT.exec(l); return m && inEnv(i) ? [m[1]] : []; }));
+    const lines = String(text ?? "").split("\n").filter((l) => l.trim() && !l.trimStart().startsWith("#")).map((l) => l.replace(/\s+#.*$/, ""));
+    if (!lines.some((l) => /^\s*(?:-\s+)?["']?pull_request(?:_target)?["']?\s*(?::|$)/.test(l) || /^["']?on["']?\s*:.*\bpull_request/.test(l))) return false;
+    const ind = (l) => l.length - l.trimStart().length;
     return lines.some((l, i) => {
-      if (BASE_COMMIT.test(l) && inEnv(i)) return false;
-      if (BASE_READ.test(l)) return true;
-      if ([...names].some((n) => new RegExp(`\\b${n}\\b`).test(l))) return !/^\s*(?:-\s+)?(?:run:\s*)?(?:git|node|python3?)\s[^|;&`]*$/.test(l);
+      if (/(?:^|[^a-z])base/i.test(l) && !BASE_OK.some((re) => re.test(l))) return true;
+      if (/\buses\s*:.*\.ya?ml\b/.test(l)) return true;
       if (!/\bpull_request(_target)?["']?\s*:/.test(l)) return false;
       if (/\bpull_request(_target)?["']?\s*:.*\bbranches(-ignore)?\b/.test(l)) return true;   // 한 줄 표기
       for (let k = i + 1; k < lines.length && ind(lines[k]) > ind(l); k++) if (/^\s*["']?branches(-ignore)?["']?\s*:/.test(lines[k])) return true;

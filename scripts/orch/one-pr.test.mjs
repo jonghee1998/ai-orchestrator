@@ -98,19 +98,16 @@ test("2.252.0 [경로] 대상 갈래: 허브의 실제 워크플로는 모두 �
   const dir = new URL("../../.github/workflows/", import.meta.url), all = fs.readdirSync(dir).map((f) => [f, fs.readFileSync(new URL(f, dir), "utf8")]);
   assert.ok(all.length > 10);
   assert.deepEqual(all.filter(([, t]) => baseFiltered([t])).map(([f]) => f), []);
-  const run = (cmd, on = "  pull_request:") => `on:\n${on}\njobs:\n  a:\n    steps:\n      - run: |\n          ${cmd}\n`;
-  for (const yes of ['if [ "$GITHUB_BASE_REF" = "main" ]; then npm run e2e; fi', '[ "${{ github.base_ref }}" = "main" ] && npm run e2e', 'echo "${{ github.event.pull_request.base.ref }}"']) assert.equal(baseFiltered([run(yes)]), true, yes);
-  assert.equal(baseFiltered([run('[ "$GITHUB_BASE_REF" = main ]', "  workflow_call:")]), true, "불려서 도는 것도 부른 쪽의 대상 갈래를 봄");
-  assert.equal(baseFiltered([run('[ "$GITHUB_BASE_REF" = main ]', "  push:")]), false, "PR로 돌지 않음");
-  const env = (value, use) => `on:\n  pull_request:\njobs:\n  a:\n    env:\n      TARGET: ${value}\n    steps:\n${use}\n`, O = "origin/${{ github.base_ref || 'main' }}", F = "${{ github.event_name == 'pull_request' && format('origin/{0}', github.base_ref) || github.event.before }}";
-  for (const v of [O, F]) {
-    for (const no of ['      - run: git diff "$TARGET"...HEAD', '      - run: |\n          node "$RUNNER_TEMP/orch/doc-sync.mjs" "$TARGET"']) assert.equal(baseFiltered([env(v, no)]), false, no);
-    for (const yes of ['if test "$TARGET" = origin/main; then npm run e2e; fi', 'echo "$TARGET" | grep -qx origin/main && npm run e2e', '[ "$TARGET" = origin/main ] && npm run e2e', 'node check.mjs "$TARGET" && npm run e2e']) assert.equal(baseFiltered([env(v, `      - run: ${yes}`)]), true, yes);
-    assert.equal(baseFiltered([env(v, "      - if: env.TARGET == 'origin/main'\n        run: npm run e2e")]), true);
-    assert.equal(baseFiltered([env("x", "").replace("env:", "with:").replace("TARGET: x", `target: ${v}`)]), true, "다른 워크플로로 넘기면 거기서 견줄 수 있음");
-  }
-  assert.equal(baseFiltered([env("${{ github.base_ref }}", '      - run: git diff "$TARGET"...HEAD')]), true, "갈래 이름 그대로");
-  for (const yes of ["    outputs:\n      target: ${{ github.base_ref }}", '    steps:\n      - run: BASE=origin/${{ github.base_ref }}; if [ "$BASE" = origin/main ]; then npm run e2e; fi']) assert.equal(baseFiltered([`on:\n  pull_request:\njobs:\n  a:\n${yes}\n`]), true, yes);
+  const wf = (body, on = "  pull_request:") => `on:\n${on}\njobs:\n  a:\n${body}\n`, run = (cmd) => `    steps:\n      - run: |\n          ${cmd}`;
+  const O = "origin/${{ github.base_ref || 'main' }}", F = "${{ github.event_name == 'pull_request' && format('origin/{0}', github.base_ref) || github.event.before }}";
+  // 우리 저장소들의 PR 검사가 쓰는 꼴만 괜찮다
+  for (const [name, v] of [["BASE", O], ["PII_BASE", F]]) for (const use of [`node "$RUNNER_TEMP/orch/doc-sync.mjs" "$${name}"`, `node scripts/orch/doc-sync.mjs "$${name}"`]) assert.equal(baseFiltered([wf(`    env:\n      ${name}: ${v}\n${run(use)}`)]), false, use);
+  assert.equal(baseFiltered([wf(run('echo "$PGDATABASE"'))]), false, "낱말 속 글자는 아님");
+  assert.equal(baseFiltered([wf(run('[ "$GITHUB_BASE_REF" = main ]'), "  push:")]), false, "PR로 돌지 않음");
+  for (const yes of ['if [ "$GITHUB_BASE_REF" = "main" ]; then npm run e2e; fi', '[ "${{ github.base_ref }}" = "main" ] && npm run e2e', 'echo "${{ github.event.pull_request.base.ref }}"', 'B=$(gh pr view "$PR" --json baseRefName -q .baseRefName)', "if (context.payload.pull_request?.base?.ref === 'main') run()",
+    'if test "$BASE" = origin/main; then npm run e2e; fi', 'echo "$BASE" | grep -qx origin/main && npm run e2e', 'node scripts/orch/doc-sync.mjs "$BASE" && npm run e2e', 'node scripts/orch/doc-sync.mjs "$BASE" \\\n            && npm run e2e', 'BASE=origin/${{ github.base_ref }}; if [ "$BASE" = origin/main ]; then npm run e2e; fi']) assert.equal(baseFiltered([wf(run(yes))]), true, yes);
+  for (const yes of ["    env:\n      TARGET: ${{ github.base_ref }}", `    env:\n      TARGET: ${O}`, "    outputs:\n      target: ${{ github.base_ref }}", "    if: github['base_ref'] == 'main'", "    if: github.BASE_REF == 'main'", "    if: github.event.pull_request.base.label == 'o:main'", "    if: github.event.pull_request['base'].ref == 'main'", "    uses: ./.github/workflows/check.yml"]) assert.equal(baseFiltered([wf(yes)]), true, yes);
+  assert.equal(baseFiltered(["on: [push, pull_request]\njobs:\n  a:\n    if: github.base_ref == 'main'\n"]), true); assert.equal(baseFiltered(["on:\n  - pull_request\njobs:\n  a:\n    if: github.base_ref == 'main'\n"]), true);
 });
 
 test("2.252.0 [겹침] 그대로 최종 PR이 된 스텝 PR도 도구 사용·막힌 호출·화면 경고를 셀 때 스텝 PR 하나로 똑같이 센다", async () => {

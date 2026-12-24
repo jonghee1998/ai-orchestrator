@@ -105,6 +105,16 @@ test("2.252.0 [실패·되풀이] 실제로 돌리기: 이어진 것만 돌고 �
     put("src/adder.mjs", "export const add = (a, b) => b + a;\n");
     for (let i = 0; i < 2; i++) { const ok = await go(); assert.equal(ok.code, 0, ok.out); assert.match(ok.out, /✅ node 테스트 1개 파일 통과\n돌린 것: test\/adder\.test\.mjs$/); }
     assert.equal((await go("test/far.test.mjs")).code, 1, "이름을 주면 그 파일만");
+    // 돌리지 않은 것을 돌렸다고 하지 않는다(.spec.ts는 빌드하지 않아 못 돎)
+    put("e2e/adder.spec.ts", 'import { add } from "../src/adder.mjs";\n');
+    const spec = await go();
+    assert.match(spec.out, /돌린 것: test\/adder\.test\.mjs\n여기서 안 돌린 테스트 1개\(CI가 돌림\): e2e\/adder\.spec\.ts$/); assert.equal(spec.code, 0);
+    const only = await go("e2e/adder.spec.ts");
+    assert.equal(only.code, 1); assert.match(only.out, /돌릴 수 있는 테스트가 없습니다[\s\S]*돌린 것: 없음[\s\S]*e2e\/adder\.spec\.ts/);
+    fs.rmSync(path.join(dir, "e2e"), { recursive: true });
+    // 불러오다 난 오류는 원인까지 보여 준다
+    put("test/adder.test.mjs", 'import { gone } from "../src/adder.mjs";\n'); assert.match((await go()).out, /does not provide an export named 'gone'/);
+    put("test/adder.test.mjs", 'import "../src/adder.mjs"; throw new Error("맨 위 원인");\n'); assert.match((await go()).out, /맨 위 원인/);
   } finally { fs.rmSync(dir, { recursive: true, force: true }); }
 });
 

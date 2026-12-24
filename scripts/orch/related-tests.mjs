@@ -106,13 +106,20 @@ export const clip = (s, max = OUT_MAX) => (s.length <= max ? s : `${s.slice(0, M
 /** node dot 보고의 점 줄을 빼고 실패 글만. 저장소 밖 호출 자취(node:internal)도 뺀다. */
 export const failuresOnly = (s) => { const i = s.indexOf("Failed tests:"); return (i >= 0 ? s.slice(i) : s).split("\n").filter((l) => !/^\s+at .*\(?node:internal/.test(l) && !/^[.X]+$/.test(l.trim())).join("\n").trim(); };
 
-const run = (cmd, args, cwd, env) => new Promise((done) => {
-  const p = spawn(cmd, args, { cwd, env: { ...process.env, NODE_TEST_CONTEXT: undefined, ...env }, stdio: ["ignore", "pipe", "pipe"] });
-  let out = "";
-  for (const s of [p.stdout, p.stderr]) s.on("data", (d) => { out += d; });
-  p.on("error", (e) => done({ ok: false, out: `${cmd} 실행 못 함: ${e.message}` }));
-  p.on("close", (code) => done({ ok: code === 0, code, out }));
+const run = (cmd, args, cwd, env, timeout) => new Promise((done) => {
+  const p = spawn(cmd, args, { cwd, timeout, env: { ...process.env, NODE_TEST_CONTEXT: undefined, ...env }, stdio: ["ignore", "pipe", "pipe"] });
+  let out = "", err = "";
+  for (const s of [p.stdout, p.stderr]) s.on("data", (d) => { out += d; if (s === p.stderr) err += d; });
+  p.on("error", (e) => done({ ok: false, out: `${cmd} 실행 못 함: ${e.message}`, err: "" }));
+  p.on("close", (code) => done({ ok: code === 0, code, out, err }));
 });
+
+/** 불러오다 실패한 파일(없는 이름 import·맨 위 오류)은 dot 보고에 'test failed'만 남는다 → 그 파일만 바로 불러 오류 글을 받는다(5개까지). */
+async function loadErrors(out, js, flags, cwd) {
+  const bad = js.filter((f) => out.split(/^✖ /m).some((b) => b.startsWith(`${f} (`) && /\n\s*'test failed'/.test(b))).slice(0, 5);
+  const got = await Promise.all(bad.map(async (f) => [f, await run(process.execPath, [...flags.filter((x) => !x.startsWith("--test")), f], cwd, {}, 30_000)]));
+  return got.filter(([, r]) => r.err.trim()).map(([f, r]) => `\n\n${f}을 불러오다 난 오류:\n${clip(failuresOnly(r.err), 1500)}`).join("");
+}
 
 function changedFiles(cwd) {
   const git = (...a) => { try { return execFileSync("git", a, { cwd, encoding: "utf8", maxBuffer: 64 * 1024 * 1024, stdio: ["ignore", "pipe", "ignore"] }).trim(); } catch { return null; } };
@@ -137,12 +144,12 @@ export async function main(argv, cwd = process.cwd(), print = console.log) {
   const flags = nodeFlags(pkg.scripts), ts = tests.filter((t) => /\.(test|spec)\.tsx?$/.test(t)), node = tests.filter(isNodeTest);
   const strip = flags.some((f) => /strip-types|transform-types/.test(f));
   const built = strip ? { built: ts, left: [], error: null } : buildTsTests(cwd, ts);
+  const could = strip ? ts : ts.filter((t) => /\.test\.tsx?$/.test(t) && !built.left.includes(t));   // 빌드해 돌린 것의 원래 파일(.spec.ts는 빌드하지 않음)
   if (built.error) jobs.push(["테스트 빌드", Promise.resolve({ ok: false, out: built.error })]);
-  skipped.push(...built.left);
   const js = [...node, ...built.built], py = tests.filter((t) => /\.py$/.test(t));
-  if (js.length) jobs.push([`node 테스트 ${js.length}개 파일`, run(process.execPath, [...flags, "--test", "--test-reporter=dot", ...(flags.some((f) => f.startsWith("--test-timeout")) ? [] : ["--test-timeout=120000"]), ...js], cwd).then((r) => ({ ...r, out: failuresOnly(r.out) }))]);
+  if (js.length) jobs.push([`node 테스트 ${js.length}개 파일`, run(process.execPath, [...flags, "--test", "--test-reporter=dot", ...(flags.some((f) => f.startsWith("--test-timeout")) ? [] : ["--test-timeout=120000"]), ...js], cwd).then(async (r) => ({ ...r, out: failuresOnly(r.out) + (r.ok ? "" : await loadErrors(r.out, js, flags, cwd)) }))]);
   if (py.length) jobs.push([`파이썬 테스트 ${py.length}개 파일`, run("python3", ["-m", "pytest", "-q", "--tb=short", "--no-header", ...(splitsPytest(cwd) && py.length > 1 ? ["-n", "auto"] : []), ...py], cwd)]);
-  skipped.push(...tests.filter((t) => !js.includes(t) && !py.includes(t) && !ts.includes(t)));
+  skipped.push(...tests.filter((t) => !js.includes(t) && !py.includes(t) && !could.includes(t)));
   let ok = true;
   for (const [name, p] of jobs) {
     const r = await p;
@@ -150,14 +157,14 @@ export async function main(argv, cwd = process.cwd(), print = console.log) {
     print(r.ok ? `✅ ${name} 통과` : `❌ ${name} 실패\n${clip(r.out.trim() || `(출력 없음, 끝값 ${r.code})`)}`);
   }
   fs.rmSync(path.join(cwd, TS_BUILD_DIR), { recursive: true, force: true });
-  if (!jobs.length) print("이어진 테스트가 없습니다.");
+  if (!jobs.length) print(tests.length ? "여기서 돌릴 수 있는 테스트가 없습니다." : "이어진 테스트가 없습니다.");
   // 조용히 넘어가면 확인한 것으로 안다 — 코드를 바꿨는데 고른 테스트가 없으면 말해 준다.
   const code = changed.filter((f) => !runs(f) && /\.(?:[cm]?[jt]sx?|py)$/.test(f));
   if (!named.length && !tests.length && !left.length && code.length) print(`⚠️ 바꾼 코드(${code.slice(0, 5).join(", ")}${code.length > 5 ? " …" : ""})와 이어진 테스트를 찾지 못했습니다. 확인할 테스트 파일을 직접 주거나(뒤에 이름을 붙임) 새로 씁니다.`);
   const rest = [...left, ...skipped];
-  if (tests.length && !named.length) print(`돌린 것: ${tests.filter((t) => !skipped.includes(t)).join(", ") || "없음"}`);
+  if (tests.length && (!named.length || skipped.length)) print(`돌린 것: ${tests.filter((t) => !skipped.includes(t)).join(", ") || "없음"}`);
   if (rest.length) print(`여기서 안 돌린 테스트 ${rest.length}개(CI가 돌림): ${rest.slice(0, 8).join(", ")}${rest.length > 8 ? " …" : ""}`);
-  return ok ? 0 : 1;
+  return ok && !(named.length && skipped.length) ? 0 : 1;   // 이름으로 준 것을 못 돌렸으면 확인한 것이 아니다
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) process.exitCode = await main(process.argv.slice(2));
