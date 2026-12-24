@@ -367,6 +367,7 @@ GitHub 저장소 **Settings → Secrets and variables → Actions → Variables*
 | `ORCH_SONNET`·`ORCH_OPUS`·`ORCH_FABLE`·`ORCH_CODEX`·`ORCH_PAUSED`·`ORCH_CODEX_DEV`·`ORCH_AUTO` | Variable · 저장소마다, 상황판 스위치가 등록 저장소 전체에 씀 | 엔진, 엔진 밖 AI 워크플로(`scripts/orch/gate.mjs`), 상황판 AI 팀 탭 | 4장 기본값 |
 | `ORCH_PARALLEL` | Variable · 선택(넣지 않아도 됨, 상황판 스위치 없음) | 엔진만(시작할 때 한 번 읽어 run에 저장) | 기본 2(2.23.3). 끄려면 저장소에 `1` |
 | `ORCH_RUN_CATCHUP` | Variable · 선택(넣지 않아도 됨, 상황판 스위치 없음) | 엔진 `claude-work` 준비 단계(2.82.0 스텝 시작 전 main 따라잡기) | 기본 켜짐. 끄려면 저장소에 `off` |
+| `ORCH_CMD_LOCK` | Variable · 선택(넣지 않아도 됨, 상황판 스위치 없음) | 엔진 계획 쓰기·감사·고치기, 스텝 검수, PM PR 검수, PM 막힘 풀기와 허브 회고·아이디어 검수의 권한 모드 | 없으면 목록 밖 명령을 막음. 끄려면 저장소에 `off` |
 | `ORCH_DAILY_PLANS` | Variable · 선택 | `plan-next` 하루 자동 계획 상한(기본 8). `0`이면 자동 모드가 스스로 계획을 쓰지 않음 — 시키신 일의 자동 시작·반영은 그대로(엔진 2.245.0, 전에는 0이 8로 읽힘) | 기본값 |
 | `ORCH_DEPLOY_EVERY` | Variable · 선택 | `deploy` 배포 간격(기본 10) | 기본값 |
 | `ORCH_PROD_URL` | Variable · 선택 | `deploy` 'Verify live site'·`health` 실제 주소 확인(2.104.5) | 저장소 Website(About → Website). 이 변수나 저장소 Website 중 하나는 있어야 함(둘 다 없으면 배포 확인 실패, 2.104.10) |

@@ -57,8 +57,12 @@ test("2.247.0 [경계·겹침] 막은 단계의 허용 목록은 상수와 글�
     const tools = /--allowedTools "([^"]*)"/.exec(all)[1].split(",").filter((t) => !["Task", "Agent"].includes(t)).sort();
     assert.deepEqual(tools, ["Read", "Glob", "Grep", "Write", ...(LISTS[f] ?? PLAN_BASH).map((x) => `Bash(${x}:*)`)].sort(), f);
   }
-  // 상수 쪽을 넓혀도 잡는다: 인터넷·GitHub·지우기·복사·셸은 어느 목록에도 없다
-  for (const x of [...PLAN_BASH, ...PM_REVIEW_BASH, ...STEP_REVIEW_BASH]) assert.doesNotMatch(x, /^(?:$|\*|(?:gh|curl|wget|rm|rmdir|mv|cp|bash|sh|env|find|xargs|sed|awk)\b|git$|git (?:push|commit|reset|checkout|config)|npx(?! tsc$)|npm$)/, x);
+  // 상수와 워크플로를 함께 넓혀도 잡는다: 막을 때(12-24) 사용자가 허락한 목록을 글자로 못박음. 넓히려면 사용자에게 먼저 묻는다
+  assert.deepEqual([PLAN_BASH, PM_REVIEW_BASH, STEP_REVIEW_BASH].map((l) => l.join(", ")), [
+    "ls, git log, mkdir",
+    "git diff, git log, git show, node, ls, mkdir",
+    "git diff, git log, git show, npm test, npm run, npx tsc, node, pytest, python -m pytest, python3, ls, mkdir",
+  ]);
 });
 
 test("2.247.0 [값] 끄는 스위치: ORCH_CMD_LOCK이 off일 때만 모드를 빼고, 없거나 다른 값이면 막는다", () => {
