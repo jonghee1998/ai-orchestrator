@@ -1,6 +1,7 @@
 import "./test-env.mjs";
 import test from "node:test";
 import assert from "node:assert/strict";
+import fs from "node:fs";
 import * as Q from "./one-queue.mjs";
 
 const T = (min) => new Date(Date.parse("2026-12-25T00:00:00Z") + min * 60_000).toISOString();
@@ -76,4 +77,12 @@ test("한 줄 [실패] 실패로 끝난 AI 작업: 이번에 맡긴 것이 모�
   assert.equal(Q.failedWork([work(11, { display_title: "claude-work #7 implement step 21" })], st, 7), null);
   for (const at of ["9999-12-31T23:59:59Z", "+275760-09-13T00:00:00.000Z", "x", "", 1e308, null]) assert.equal(Q.failedWork([work(11)], { step: 2, dispatchedAt: at, requestedAt: at }, 7), null, `읽을 수 없거나 아주 먼 시각: ${at}`);
   assert.equal(Q.failedWork([work(9.5)], { ...st, dispatchedAt: null }, 7)?.created_at, T(9.5), "맡긴 시각이 없으면 요청 시각부터");
+});
+
+test("한 줄 [경로] 엔진을 깨우는 라벨이 늘면 한 줄의 신호 처리(main.settleSignals)도 같이 늘어야 한다 — 이벤트별 갈래에만 넣으면 켠 저장소에서는 아무 일도 안 일어난다", () => {
+  const y = fs.readFileSync(new URL("../../.github/workflows/engine-orchestrator.yml", import.meta.url), "utf8"), job = y.slice(y.indexOf("  advance:"), y.indexOf("  screens-publish:"));
+  // go·cancel·ask·닫힘(run)은 settleSignals가, screen-ok는 도는 계획 보기(evaluateFinal)가 본다
+  assert.deepEqual([...new Set([...job.matchAll(/'(orch:[\w-]+)'/g)].map((m) => m[1]))].sort(), ["orch:ask", "orch:cancel", "orch:go", "orch:run", "orch:screen-ok"], "새 라벨을 settleSignals에서도 처리한 뒤 이 목록에 더하기");
+  const main = fs.readFileSync(new URL("./main.mjs", import.meta.url), "utf8"), settle = main.slice(main.indexOf("async function settleSignals"), main.indexOf("async function conduct"));
+  assert.match(settle, /ASK_LABEL/); assert.match(settle, /labelAct/);
 });

@@ -2723,7 +2723,7 @@ async function watchRuns() {
 /**
  * 2.251.0 한 줄: 시작·취소 라벨과 '도는 채 닫힌' 계획을 지금 모습에서 읽어 처리한다(전에는 라벨·닫힘 이벤트가 실어 온 것). 판단은 one-queue.mjs.
  */
-async function settleSignals() {
+async function settleSignals(patrol) {
   const errors = [];
   const each = async (n, fn) => { try { await fn(); } catch (e) { log(`signal #${n} failed: ${e.message}`); if (!RACE_ERRORS.has(e?.name)) errors.push(e); } };
   const open = await gh().all("/issues?state=open"), late = await gh().get(`/issues?labels=${encodeURIComponent(C.LABELS.go)}&state=closed&per_page=100`);   // 닫힌 계획에 붙인 시작은 start가 이유를 적고 라벨을 뗀다
@@ -2735,6 +2735,11 @@ async function settleSignals() {
     if (act === "restart") return start(await loadRun(n), OWNER);
     if (act === "start") return start(run, OWNER);
   });
+  // 부탁(orch:ask, 2.250.0): 받을 수 없거나 닫힌 것에 다시 붙인 것은 하나씩, 받을 것은 순찰 G14와 같은 길로(순찰이면 거기서 한다)
+  const asks = [...open.filter((i) => C.hasLabel(i, ASK_LABEL)), ...await gh().get(`/issues?labels=${encodeURIComponent(ASK_LABEL)}&state=closed&per_page=100`)], ready = asks.filter((i) => askOn(env) && isAsk(i));
+  for (const i of asks.filter((x) => !ready.includes(x))) await each(i.number, () => takeAsk(i.number));
+  const again = asks.some((i) => i.state !== "open" && askOn(env) && isAsk({ ...i, state: "open" }));   // takeAsk가 이미 계획 쓰기를 불렀다
+  if (ready.length && !again && !patrol && !C.gateReason(SW())) await each(ready[0].number, async () => { const a = await nextAsk(gh()); if (a) await dispatchNextPlan(`부탁 #${a.issue.number}`, { ifIdle: true, asked: true }); });
   const closed = await gh().get(`/issues?labels=${encodeURIComponent(C.LABELS.run)}&state=closed&per_page=100`);
   for (const { number: n } of closed.filter((i) => !i.pull_request && !R.ENDED.includes(C.readState(i.body)?.status))) await each(n, async () => {
     const events = await gh().all(`/issues/${n}/events`), run = await loadRun(n);
@@ -2753,7 +2758,7 @@ async function conduct(byPatrol) {
   // 기다리던 순찰을 뒤에 온 이벤트가 밀어낼 수 있다(대기 칸은 하나) → 저장소 규칙을 오래 못 봤으면 이번 실행이 본다
   const patrol = byPatrol || await ro().get("/actions/workflows/orchestrator.yml/runs?status=success&per_page=100").then((r) => Q.patrolLate(r?.workflow_runs), () => false);
   if (patrol) await repairLabels().catch((e) => log(`label repair failed: ${e.message}`));
-  const errors = await settleSignals();
+  const errors = await settleSignals(patrol);
   const seen = await watchRuns();
   if (patrol) await watchRepo(seen.issues);
   // 계획 하나의 오류가 다른 계획을 막지는 않되, 실행은 실패로 남겨 건강검진이 보게 한다(순찰은 지금처럼 기록만)
