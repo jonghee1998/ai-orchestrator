@@ -9185,8 +9185,8 @@ test("2.260.0 한 줄 [순서]: 취소를 붙이고 닫은(또는 닫고 취소�
 /** 스위치를 켜고, 앞 시험이 남긴 계획·가짜 응답 없이 fn을 돌린다. */
 const aloneOn = async (fn) => {
   const old = process.env.ORCH_ONE_QUEUE, keep = { ...db }; process.env.ORCH_ONE_QUEUE = "on";
-  Object.assign(db, { issues: {}, events: {}, comments: {}, reviewRuns: [], workRuns: [], cancelledRuns: [], screensRun: null, impactMap: null, finalSha: null, compareFiles: ["src/text.mjs"], compareCommits: {}, prFiles: {}, unmergeable: null, behindBy: 0, compareBehind: {} });
-  try { await fn(); } finally { db.outage = null; for (const k of ["issues", "events", "comments", "reviewRuns", "workRuns", "cancelledRuns", "screensRun", "impactMap", "finalSha", "compareFiles", "compareCommits", "prFiles", "unmergeable", "behindBy", "compareBehind", "roadmap"]) db[k] = keep[k]; if (old === undefined) delete process.env.ORCH_ONE_QUEUE; else process.env.ORCH_ONE_QUEUE = old; }
+  Object.assign(db, { issues: {}, events: {}, comments: {}, checks: {}, reviewRuns: [], workRuns: [], cancelledRuns: [], screensRun: null, impactMap: null, finalSha: null, compareFiles: ["src/text.mjs"], compareCommits: {}, prFiles: {}, unmergeable: null, behindBy: 0, compareBehind: {} });
+  try { await fn(); } finally { db.outage = null; for (const k of ["issues", "events", "comments", "checks", "reviewRuns", "workRuns", "cancelledRuns", "screensRun", "impactMap", "finalSha", "compareFiles", "compareCommits", "prFiles", "unmergeable", "behindBy", "compareBehind", "roadmap"]) db[k] = keep[k]; if (old === undefined) delete process.env.ORCH_ONE_QUEUE; else process.env.ORCH_ONE_QUEUE = old; }
 };
 
 test("2.260.0 한 줄 [실패]: 시작 전에 닫은 계획의 초안 AI를 멈추지 못했으면(GitHub 오류 한 번) 갈래를 남겨 다음 실행이 다시 멈춘다", async () => {

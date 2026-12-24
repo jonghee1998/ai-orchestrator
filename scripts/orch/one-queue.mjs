@@ -3,6 +3,7 @@
 // 같은 FAIL을 7초 차이로 처리해 고치는 AI가 둘 돌았고, 12-13~24 엔진 변경 172개 중 35개가 이런 겹침과 놓친 이벤트를 잇는 고침이었다.
 // 켜면 이벤트는 '깨우기'일 뿐이다. 깨어난 실행은 무엇이 깨웠는지 보지 않고 GitHub의 지금 모습(라벨·상태·PR·실행 목록)만 읽어 모든 계획을 차례로 본다.
 // 그래서 도는 동안 온 이벤트 여럿이 대기 칸 하나로 합쳐져도 잃는 것이 없다. 이벤트에만 실려 오던 정보를 지금 모습에서 읽는 판단이 여기 있다(읽기·쓰기는 main.mjs).
+import { hasLabel, LABELS } from "./core.mjs";
 import { labelNames, TIMERS, ENDED } from "./reconcile.mjs";
 
 /** 워크플로의 줄 이름 식(== 'on')과 같은 판단이어야 한다 — GitHub 식은 대소문자를 가리지 않는다. */
@@ -69,9 +70,9 @@ export function reviewFacts(runs, st, n, pr, ended = "") {
 
 /** 닫힌 계획이지만 깨어난 실행이 할 일이 없나(목록의 모습만으로 — 깰 때마다 하나씩 다시 읽지 않게): 닫은 채 합치다 멈춰 사람을 기다리는 것, 순찰 G12가 마무리할 완료 계획. */
 export function closedIdle(issue, st) {
-  const l = labelNames(issue), signal = ["orch:go", "orch:cancel", "orch:starting", "orch:wait"].some((x) => l.includes(x));
+  const signal = ["orch:go", "orch:cancel", "orch:starting", "orch:wait"].some((x) => hasLabel(issue, x)), blocked = hasLabel(issue, LABELS.blocked);
   if (!st || signal) return false;
-  return st.status === "blocked" ? !!issue.closed_at && st.landing === issue.closed_at && l.includes("orch:blocked") : st.status === "done" && !l.includes("orch:blocked");
+  return st.status === "blocked" ? !!issue.closed_at && st.landing === issue.closed_at && blocked : st.status === "done" && !blocked;
 }
 
 /** 이번에 맡긴 구현·수정 실행이 모두 끝났고 마지막이 성공이 아니면 그 실행, 아니면 null(성공은 publish가 이미 처리했거나 버린 것). */

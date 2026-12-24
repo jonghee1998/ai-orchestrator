@@ -2793,7 +2793,8 @@ async function settleClosed(n, names) {
   if (st?.status === "cancelled" && [C.LABELS.run, C.LABELS.cancel, C.LABELS.wait].some(has)) return finishCancel(run, [...C.cancelDropLabels(), C.LABELS.done].filter(has));   // 취소하던 실행이 끝을 못 냄
   if (C.isWaitingRun(run.issue) && run.issue.closed_by?.login === OWNER) return cancel(run, OWNER, "Issue가 닫힘");   // 차례를 기다리던 계획을 닫음
   if (has(C.LABELS.go)) await start(run, OWNER);
-  await setLabels(n, [], names.filter((l) => has(l) && !(l === C.LABELS.run && st?.status === "done")));   // 완료 계획의 orch:run은 G12가 마무리한다
+  const keep = st?.status === "done" ? [C.LABELS.run] : [];   // 완료 계획의 orch:run은 G12가 마무리한다
+  await setLabels(n, [], names.filter((l) => has(l) && !keep.includes(l)));
 }
 /** 합치는 중에 닫은 계획을 끝까지 이어 가기로 했나(그 닫힘일 때만 — 다시 열었다 닫으면 새로 정한다). */
 const landing = (run) => !!run.issue.closed_at && run.state?.landing === run.issue.closed_at;
