@@ -10,7 +10,7 @@ import { execFileSync } from "node:child_process";
 import { withTestSwitches } from "./test-switches.mjs";
 
 /** 켜져 있나(기본 끔). 읽을 수 없는 값도 끔. */
-export const findOn = (e = {}) => ["on", "true", "1"].includes(String(withTestSwitches(e).ORCH_FIND_FILES ?? "").trim().toLowerCase());
+export const findOn = (e = {}) => /^\s*(on|true|1)\s*$/i.test(String(withTestSwitches(e).ORCH_FIND_FILES ?? ""));
 
 /** 볼 필요 없는 파일: 잠금 파일·그림·데이터·엔진이 저절로 쓰는 기록. */
 const SKIP_RE = /^\.orch\/|(^|\/)(package-lock\.json|pnpm-lock\.yaml|yarn\.lock|uv\.lock|poetry\.lock)$|(^|\/)(node_modules|\.next|dist|coverage|__snapshots__|fixtures?)\/|\.(png|jpe?g|gif|webp|ico|svg|pdf|woff2?|ttf|zip|gz|parquet|csv|lock|map|min\.js)$/i;
@@ -133,8 +133,35 @@ function linesOf(src, ws) {
 
 /** 함수·클래스 머리글이 있는 줄: [줄 번호, 이름]. 큰 파일을 통째로 읽지 않고 그 자리만 읽게 한다. */
 export function symbolsOf(file, src) {
-  const re = file.endsWith(".py") ? /^\s{0,4}(?:async\s+)?(?:def|class)\s+(\w+)/ : /^(?:export\s+)?(?:default\s+)?(?:async\s+)?(?:function\*?|class|const|let|interface|type)\s+([\w$]+)/;
-  return src.split("\n").flatMap((l, i) => { const m = re.exec(l); return m ? [[i + 1, m[1]]] : []; });
+  const re = file.endsWith(".py") ? /^\s{0,4}(?:async\s+)?(?:def|class)\s+(\w+)/ : /^(?:(?:export\s+)?(?:default\s+)?(?:async\s+)?(?:function\*?|class|interface)\s+([\w$]+)|export\s+(?:const|let|type)\s+([\w$]+)|const\s+([\w$]+)\s*=\s*(?:async\s*)?(?:\([^)]*\)|\w+)\s*=>|(?:test|it|describe)\(\s*["'`](.{1,36}))/;
+  return src.split("\n").flatMap((l, i) => { const m = re.exec(l); return m ? [[i + 1, m.slice(1).find(Boolean)]] : []; });
+}
+
+/** 이보다 긴 파일(글자)만 지도를 만든다. 짧은 파일은 통째로 읽는 편이 싸다. */
+export const MAP_MIN = 15_000, MAP_FILES = 6, MAP_MAX = 7_000;
+/**
+ * 계획에 적힌 긴 파일의 지도(줄 번호와 함수 이름)를 감사 지시에 붙인다.
+ * 계기(12-20~24 감사 40번): 긴 파일을 한 번에 1.9개씩 통째로 열었고, 그런 파일 74개가 모두 계획에 이름이 있었다. 지도를 보고 필요한 자리만 열면 한 번에 최대 4만5천 자가 준다.
+ * 읽지 말라는 뜻이 아니다 — 확인에 필요하면 어디든 더 연다(지시에 적는다). 못 만들면 "".
+ */
+export function fileMap(plan, { on = false, dir = "." } = {}) {
+  if (!on) return "";
+  try {
+    const root = path.resolve(dir), named = new Set(JSON.stringify(plan ?? {}).match(/[\w@.[\]()-]+(?:\/[\w@.[\]()-]+)+\.\w+/g) ?? []), out = [];
+    for (const f of named) {
+      const at = path.resolve(root, f);
+      if (!usable(f) || f.includes("..") || !at.startsWith(root + path.sep) || !fs.lstatSync(at, { throwIfNoEntry: false })?.isFile()) continue;
+      const src = fs.readFileSync(at, "utf8");
+      if (src.length < MAP_MIN || src.length > FILE_MAX) continue;
+      const syms = symbolsOf(f, src), top = syms.length > 60 && f.endsWith(".py") ? syms.filter(([n]) => !/^\s/.test(src.split("\n")[n - 1])) : syms;
+      if (top.length >= 3) out.push([src.length, `- \`${f}\` (${src.split("\n").length}줄): ${top.slice(0, 60).map(([n, name]) => `${n} ${name}`).join(", ")}${top.length > 60 ? " …" : ""}`]);
+    }
+    const rows = out.sort((a, b) => b[0] - a[0]).slice(0, MAP_FILES).map((x) => x[1]);
+    if (!rows.length) return "";
+    const head = ["## 긴 파일의 지도 (프로그램이 뽑은 줄 번호와 함수 이름)", "아래 파일은 통째로 열지 말고, 이 지도와 Grep으로 확인할 자리를 찾아 그 근처를 넉넉히 읽는다. 확인에 필요하면 어디든 더 읽는다 — 덜 보라는 뜻이 아니라 상관없는 줄을 빼라는 뜻이다."];
+    while (rows.length > 1 && Buffer.byteLength([...head, ...rows].join("\n")) > MAP_MAX) rows.pop();
+    return [...head, ...rows].join("\n");
+  } catch (e) { console.log(`::warning::[find-files] 지도를 만들지 못해 없이 감사함 (${String(e?.message ?? e).split("\n")[0].slice(0, 200)})`); return ""; }
 }
 
 /** 저장소(지금 폴더)의 글 파일과 지난 커밋. 커밋을 못 읽으면(얕은 복사) 파일만으로 찾는다. */

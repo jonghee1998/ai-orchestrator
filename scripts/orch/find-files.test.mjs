@@ -4,8 +4,9 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { execFileSync } from "node:child_process";
-import { terms, rankFiles, findSection, findFor, findOn, readRepo, parseLog, symbolsOf, importsOf, usable, SECTION_MAX } from "./find-files.mjs";
+import { terms, rankFiles, findSection, findFor, findOn, readRepo, parseLog, symbolsOf, importsOf, usable, fileMap, SECTION_MAX, MAP_MAX, MAP_MIN } from "./find-files.mjs";
 import { askPrompt, ASK_MAX } from "./ask.mjs";
+import { reviewPrompt } from "./plan-review.mjs";
 
 const files = new Map(Object.entries({
   "lib/rate.ts": "import { fmt } from \"./fmt\";\n// 원/달러 환율을 보여 준다\nexport function rateLine() { return fmt(1) }\n",
@@ -99,4 +100,25 @@ test("워크플로: 켠 부탁에서만 기록을 더 받고, 못 받아도 계�
   assert.match(step, /steps\.prep\.outputs\.ask != '' && steps\.prep\.outputs\.find == 'true'/);
   assert.match(step, /continue-on-error: true/);
   for (const name of ["Should we write a plan now?", "Build PM prompt"]) assert.match(y.split("- name: ").find((x) => x.startsWith(name)), /ORCH_FIND_FILES: \$\{\{ \(env\.ORCH_GATE_FIND_FILES \|\| vars\.ORCH_FIND_FILES\) \}\}/, name);
+});
+
+test("감사 지도: 계획에 적힌 긴 파일만, 더 읽어도 된다고 적고, 저장소 밖은 보지 않는다", () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "map-")), put = (f, t) => { fs.mkdirSync(path.dirname(path.join(dir, f)), { recursive: true }); fs.writeFileSync(path.join(dir, f), t); };
+  try {
+    const long = Array.from({ length: 5 }, (_, i) => `export function f${i}() {}\n${"// 글\n".repeat(Math.ceil(MAP_MIN / 20))}`).join("");
+    put("lib/long.ts", long); put("lib/other.ts", long); put("lib/short.ts", "export const a = 1;\nexport const b = 1;\nexport const c = 1;\n");
+    fs.symlinkSync(path.join(dir, "lib/long.ts"), path.join(dir, "lib/link.ts"));
+    const plan = { steps: [{ paths: ["lib/long.ts", "lib/short.ts", "lib/link.ts", "lib/none.ts"], task: "../" + path.basename(dir) + "/lib/other.ts 와 lib/long.ts:3 을 본다" }] };
+    const m = fileMap(plan, { on: true, dir });
+    assert.match(m, /`lib\/long\.ts` \(\d+줄\): 1 f0, /);
+    assert.match(m, /필요하면 어디든 더 읽는다/);
+    for (const no of ["short.ts", "link.ts", "none.ts", "`../"]) assert.ok(!m.includes(no), no);
+    assert.equal(fileMap(plan, { dir }), "", "기본 끔");
+    assert.equal(fileMap(null, { on: true, dir }), "");
+    for (let i = 0; i < 9; i++) put(`src/${"x".repeat(60)}${i}.ts`, Array.from({ length: 70 }, (_, k) => `export function ${"n".repeat(40)}${k}() {}\n${"// 글\n".repeat(60)}`).join(""));
+    assert.ok(Buffer.byteLength(fileMap({ p: Array.from({ length: 9 }, (_, i) => `src/${"x".repeat(60)}${i}.ts`) }, { on: true, dir })) <= MAP_MAX);
+  } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+  const a = { plan: { goal: "g", steps: [] }, round: 1, previous: null, reviewer: "claude" };
+  assert.equal(reviewPrompt({ ...a, map: "" }), reviewPrompt(a), "끄면 감사 지시가 글자 하나까지 같다");
+  assert.ok(reviewPrompt({ ...a, map: "## 긴 파일의 지도" }).includes("## 긴 파일의 지도\n\n## 감사 기준"));
 });

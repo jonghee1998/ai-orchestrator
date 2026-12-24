@@ -137,6 +137,7 @@ jobs:
           ORCH_PAUSED: ${{ (env.ORCH_GATE_PAUSED || vars.ORCH_PAUSED) }}
           ORCH_AUTO: ${{ (env.ORCH_GATE_AUTO || vars.ORCH_AUTO) }}
           ORCH_AUDIT_FIX: ${{ (env.ORCH_GATE_AUDIT_FIX || vars.ORCH_AUDIT_FIX) }}   # 2.252.0: 감사한 AI가 이어서 고침(기본 켬, off면 따로 고침)
+          ORCH_FIND_FILES: ${{ (env.ORCH_GATE_FIND_FILES || vars.ORCH_FIND_FILES) }}   # 2.255.0: 긴 파일의 지도를 감사 지시에 붙임(기본 끔)
           ORCH_DRAFT: ${{ (env.ORCH_GATE_DRAFT || vars.ORCH_DRAFT) }}   # 2.253.0: on이면 감사받는 동안 첫 스텝 초안을 미리 씀(기본 끔)
           ORCH_JOIN_STEPS: ${{ (env.ORCH_GATE_JOIN_STEPS || vars.ORCH_JOIN_STEPS) }}
       - name: Look at the branch of the plan that is finishing (2.221.0, prewrite.mjs)

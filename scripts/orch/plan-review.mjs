@@ -18,6 +18,7 @@ import { readImpactMap } from "./tool-guide.mjs";
 import { reviseNote } from "./reconcile.mjs";
 import { bashRule, PLAN_BASH } from "./bash-rule.mjs";
 import { planBase, baseNote } from "./prewrite.mjs";
+import { fileMap, findOn } from "./find-files.mjs";   // 2.255.0
 import { auditFixOn, auditFixReady, auditFixText, rememberPlain } from "./plan-revise.mjs";
 import { selfWritten, readPhases, roadmapCheck, startPlan } from "./work-source.mjs";
 import { askedBy } from "./ask.mjs";
@@ -141,7 +142,7 @@ const changedText = (c) => `## 지난 감사 뒤 바뀐 곳 (엔진이 글자로
 export const reviewSchema = (own) => own ? { ...REVIEW_SCHEMA, required: [...REVIEW_SCHEMA.required, "in_roadmap"], properties: { ...REVIEW_SCHEMA.properties, in_roadmap: { type: "boolean" } } } : REVIEW_SCHEMA;
 
 /** @param roadmap 자동 모드가 쓴 계획이면 {phases, phase}(work-source), 시킨 계획이면 null */
-export function reviewPrompt({ plan, round, previous, reviewer, base = null, roadmap = null, asked = false, fix = "" }) {
+export function reviewPrompt({ plan, round, previous, reviewer, base = null, roadmap = null, asked = false, fix = "", map = "" }) {
   const again = auditedBefore(previous), changed = again ? changedParts(plan, previous.parts) : null;
   return [
     "너는 이 저장소의 계획 감사자다. PM(Claude)이 쓴 오케스트레이터 계획을, 구현에 들어가기 전에 감사한다. 저장소 코드는 바꾸지 않는다 (결과 파일 외에는 아무것도 쓰지 않는다).",
@@ -153,6 +154,7 @@ export function reviewPrompt({ plan, round, previous, reviewer, base = null, roa
     changed ? changedText(changed) : "",
     !again ? "" : changed && !changed.moved && !changed.top && previous.twice && round >= MAX_ROUNDS && previous.verdict === "REVISE" && !previous.findings.some((f) => f.severity === "high") ? AUDIT_CHANGED : AUDIT_AGAIN,
     baseNote(base),
+    map,   // 2.255.0 find-files.fileMap
     "## 감사 기준",
     ...C.PLAN_AUDIT_CRITERIA,   // 2.91.0: 계획 쓰기·고치기와 같은 목록(core.mjs)
     asked ? "- 시킨 일의 계획은 스텝 하나가 기본이다(스텝마다 새 AI가 처음부터 다시 읽는다). 데이터·화면·문서가 한 스텝에 같이 있는 것만으로는 지적하지 않는다. 한 번에 끝내기 어려울 만큼 크거나 관련 없는 일이 섞였을 때만 지적한다." : "",
@@ -248,8 +250,9 @@ async function prepare() {
   const asked = !!askedBy(issue);   // 2.250.0
   // 2.252.0: 자동 모드에서 Claude가 감사하면 이어서 고치기까지 한다. Codex 감사(읽기만 함)와 자동 모드가 꺼진 저장소는 예전처럼.
   const fixes = C.readSwitches(env).auto && auditFixOn(env);
-  const prompt = reviewPrompt({ plan: d.plan, round: d.round, previous: d.previous, reviewer: d.reviewer, base, roadmap, asked });
-  const claudePrompt = reviewPrompt({ plan: d.plan, round: d.round, previous: d.previous, reviewer: "claude", base, roadmap, asked, fix: fixes ? auditFixText({ ...d.plan, ...C.boardFields(issue.body) }, asked) : "" });
+  const map = base ? "" : fileMap(d.plan, { on: findOn(env) });   // 앞 계획의 갈래를 보고 감사할 때는 지금 폴더(main)와 줄이 달라 붙이지 않는다
+  const prompt = reviewPrompt({ plan: d.plan, round: d.round, previous: d.previous, reviewer: d.reviewer, base, roadmap, asked, map });
+  const claudePrompt = reviewPrompt({ plan: d.plan, round: d.round, previous: d.previous, reviewer: "claude", base, roadmap, asked, map, fix: fixes ? auditFixText({ ...d.plan, ...C.boardFields(issue.body) }, asked) : "" });
   if (fixes) rememberPlain(C.boardFields(issue.body).plain);
   fs.writeFileSync(path.join(env.RUNNER_TEMP ?? ".", "plan-review-prompt.md"), prompt);
   fs.writeFileSync(path.join(env.RUNNER_TEMP ?? ".", "plan-review-schema.json"), JSON.stringify(reviewSchema(own)));
