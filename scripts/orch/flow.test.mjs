@@ -2966,7 +2966,7 @@ test("2.238.0 [겹침·실패] 시작을 준비하는 사이 취소되면 상태
   closeAll();
 }));
 
-/** 모든 스텝이 통과했는데 최종 PR이 없는 계획(2.258.2). */
+/** 모든 스텝이 통과했는데 최종 PR이 없는 계획(2.259.1). */
 const passedPlan = (st, ls, steps = 1) => {
   const i = db.newIssue(plan(steps), OWNER, { title: "[plan] 통과", labels: ls.map((name) => ({ name })) }), n = i.number, at = "2026-01-01T00:00:00Z";
   db.refs[C.runBranch(n)] = sha("b");
@@ -2986,7 +2986,7 @@ test("2.238.0 [겹침·순서] 시작 준비의 어느 순간에 취소돼도(�
     // 취소했던 '여러 단계 동시' 계획을 다시 시작(lanes가 남아 있어 run 잠금을 거쳐 저장한다)
     againLane: async () => { const i = db.newIssue(lanePlan(), OWNER, { title: "[plan] 레인" }); await goOn(i); i.labels.push({ name: "orch:cancel" }); await fire("issues", { action: "labeled", label: { name: "orch:cancel" }, sender: { login: OWNER.login }, issue: i }); assert.equal(state(i.number).status, "cancelled"); assert.ok(state(i.number).lanes); return i; },
     resumeLanePlan: () => kinds.resumeLane({ blockKind: "plan", planFrom: "implementing" }),
-    // 2.258.2: 모두 통과하고 최종 PR을 못 열어 멈춘 계획(보통 멈춤 · 계획 형식 멈춤)
+    // 2.259.1: 모두 통과하고 최종 PR을 못 열어 멈춘 계획(보통 멈춤 · 계획 형식 멈춤)
     resumeFinal: (o = {}) => passedPlan({ status: "blocked", reason: "r", blockKind: "work", blockedAt: "2026-01-01T00:00:00Z", ...o }, ["orch:blocked"]),
     resumeFinalPlan: () => kinds.resumeFinal({ blockKind: "plan", planFrom: "implementing" }),
     resumeTurn: async () => { const i = await kinds.resume(); await goOn(outagePlan()); return i; },
@@ -3015,7 +3015,7 @@ test("2.238.0 [겹침·순서] 시작 준비의 어느 순간에 취소돼도(�
 test("2.238.0 [순서·겹침] 취소 실행의 어느 요청 앞에서 순찰이 끝까지 돌아도, 순찰의 어느 요청 앞에서 취소가 끝까지 돌아도 취소가 남고 다시 시작하지 않음(차례·앞 계획 기다림, 멈춘 계획의 재개 차례, 자동 계획, 여러 단계 동시, 끝난 계획의 끊긴 시작)", () => withAuto(async () => {
   const set = (i, st, ls) => { i.body = C.composeBody(i.body, C.parsePlan(i.body).plan, { ...(state(i.number) ?? { v: 1, issue: i.number }), ...st }); i.labels = ls.map((name) => ({ name })); return i; }, stop = { status: "blocked", step: 1, attempt: 1, reason: "r", blockKind: "work", blockedAt: "2026-01-01T00:00:00Z" };
   const old = () => new Date(Date.now() - 31 * 60000).toISOString(), wait = [{ name: "orch:wait" }], kinds = {
-    final: () => passedPlan(stop, ["orch:blocked", "orch:wait"]),   // 2.258.2: 모두 통과하고 최종 PR을 못 열어 멈춘 계획의 재개 차례
+    final: () => passedPlan(stop, ["orch:blocked", "orch:wait"]),   // 2.259.1: 모두 통과하고 최종 PR을 못 열어 멈춘 계획의 재개 차례
     finalGo: () => { const i = passedPlan(stop, ["orch:blocked", "orch:go"]); cutPlan(i.number, ["orch:go"]); i.updated_at = old(); return i; },   // 처리 못 한 orch:go(G10)
     turn: () => outagePlan(1, { labels: wait }), resume: () => set(outagePlan(), stop, ["orch:blocked", "orch:wait"]), auto: () => { const i = outagePlan(1, { labels: wait }); i.body += "\n<!-- orch:auto-plan -->"; return i; },
     after: () => { const a = outagePlan(); set(a, { status: "done", step: 1 }, []); a.state = "closed"; return db.newIssue(plan(1, { after: [a.number] }), OWNER, { title: "[plan] 뒤", labels: wait }); },
@@ -8179,7 +8179,7 @@ test("2.187.0 [버그] 재개: 마지막 스텝 경합 뒤 이미 열린 최종 
     await publish(n, "implement", 1);
     const pr = state(n).pr;
     ciPass(H("dd"));
-    // 2.258.2: 마지막 통과를 먼저 저장하므로, 최종 PR을 만드는 요청과 그 번호를 저장하는 사이에 다른 줄이 멈춘 경우로 본다
+    // 2.259.1: 마지막 통과를 먼저 저장하므로, 최종 PR을 만드는 요청과 그 번호를 저장하는 사이에 다른 줄이 멈춘 경우로 본다
     db.outage = { left: Infinity, hit: (m, p) => { if (m === "POST" && p === "/pulls") { db.outage = null; db.issues[n].body = C.composeBody(db.issues[n].body, C.parsePlan(db.issues[n].body).plan, { ...state(n), status: "blocked", blockKind: "work", reason: "다른 줄이 멈춤", updatedAt: new Date(Date.now() + 5).toISOString() }); } return false; } };
     await codexSays(pr, H("dd"), "completed", false).catch((e) => assert.equal(e.name, "HaltedRace", e.message)); assert.equal(state(n).status, "blocked");
     const finals = () => Object.values(db.issues).filter((i) => i.pull_request && i.state === "open" && i.head?.ref === C.runBranch(n));
@@ -9521,7 +9521,7 @@ test("2.221.0 다음 계획 미리 쓰기: 마지막 스텝 PR이 열리면 부�
   });
 });
 
-test("2.258.2 [실패·되풀이] 모두 통과했는데 최종 PR 열기가 계속 실패하면 말없이 되풀이하지 않고, 75분을 넘기면 이유를 적고 멈춘다", async () => {
+test("2.259.1 [실패·되풀이] 모두 통과했는데 최종 PR 열기가 계속 실패하면 말없이 되풀이하지 않고, 75분을 넘기면 이유를 적고 멈춘다", async () => {
   for (const [min, want] of [[TIMERS.recoverMergedMin + 1, "implementing"], [TIMERS.workIdleMin - 1, "implementing"], [TIMERS.workIdleMin + 1, "blocked"], [TIMERS.workIdleMin * 100, "blocked"]]) {
     closeAll(); const at = new Date(Date.now() - min * 60_000).toISOString(), i = db.newIssue(plan(1), OWNER, { title: "[plan] 최종", labels: [{ name: "orch:run" }] }), n = i.number;
     Object.assign(db.refs, { [C.runBranch(n)]: sha("b") }); i.body = C.composeBody(i.body, C.parsePlan(i.body).plan, { v: 1, issue: n, status: "implementing", step: 1, attempt: 1, retries: 0, pr: null, finalPr: null, lanes: null, passed: { 1: 1 }, stepInfo: {}, requestedAt: at, updatedAt: at });
@@ -9533,7 +9533,7 @@ test("2.258.2 [실패·되풀이] 모두 통과했는데 최종 PR 열기가 계
   closeAll();
 });
 
-test("2.258.2 [실패] 동시 실행 계획의 마지막 스텝을 합치고 최종 PR을 열기 전에 끊기면, 합친 갈래로 스텝 PR을 또 열지 않고 최종 PR을 연다", async () => {
+test("2.259.1 [실패] 동시 실행 계획의 마지막 스텝을 합치고 최종 PR을 열기 전에 끊기면, 합친 갈래로 스텝 PR을 또 열지 않고 최종 PR을 연다", async () => {
   closeAll();
   const p = C.parsePlan(plan(2)).plan, st = { status: "implementing", pr: null, lanes: null, passed: { 1: 5, 2: 6 } };
   assert.ok(R.finalLeft(st, p));
@@ -9561,7 +9561,7 @@ test("2.258.2 [실패] 동시 실행 계획의 마지막 스텝을 합치고 최
   closeAll();
 });
 
-test("2.258.2 [순서] 최종 PR을 못 연 사이 사람이 계획에 스텝을 더하면, 합친 스텝을 다시 만들지 않고 더한 스텝부터 만든다(순찰·멈췄다 재개·계획 글이 깨져 멈췄다 재개)", async () => {
+test("2.259.1 [순서] 최종 PR을 못 연 사이 사람이 계획에 스텝을 더하면, 합친 스텝을 다시 만들지 않고 더한 스텝부터 만든다(순찰·멈췄다 재개·계획 글이 깨져 멈췄다 재개)", async () => {
   const stop = { status: "blocked", reason: "r", blockKind: "work", blockedAt: "2026-01-01T00:00:00Z" }, fresh = new Date(Date.now() - 3 * 60_000).toISOString();
   for (const [how, st, ls] of [["순찰", {}, ["orch:run"]], ["재개", stop, ["orch:blocked"]], ["계획 멈춤 재개", { ...stop, blockKind: "plan", planFrom: "implementing" }, ["orch:blocked"]]]) for (const steps of [1, 2]) for (const branch of [true, false]) {
     closeAll(); const why = `${how}, ${steps}단계, 갈래 ${branch}`, i = passedPlan({ ...st, updatedAt: fresh }, ls, steps), n = i.number, works = db.dispatches.length;
@@ -9575,7 +9575,7 @@ test("2.258.2 [순서] 최종 PR을 못 연 사이 사람이 계획에 스텝을
   closeAll();
 });
 
-test("2.258.2 [실패·순서] 검수를 모아 받는 계획도: 마지막 통과 뒤 최종 PR 전에 끊기면 이어서 재검수로 가고, 단계가 늘었으면 그 단계부터 만들어 모은 것과 함께 검수한다", async () => {
+test("2.259.1 [실패·순서] 검수를 모아 받는 계획도: 마지막 통과 뒤 최종 PR 전에 끊기면 이어서 재검수로 가고, 단계가 늘었으면 그 단계부터 만들어 모은 것과 함께 검수한다", async () => {
   for (const grow of [false, true]) for (const left of [false, true]) await onGather(async ({ n, write, say }) => {
     await write(1); await write(2); assert.deepEqual(state(n).group, [1, 2]); const before = state(n).stepInfo[1];
     db.outage = { left: Infinity, hit: (m, u) => u.startsWith("/compare/main...") }; await say(2).catch(() => {}); db.outage = null;
@@ -9589,7 +9589,7 @@ test("2.258.2 [실패·순서] 검수를 모아 받는 계획도: 마지막 통�
   }, { vars: { ORCH_ONE_PR: "off" } });
 });
 
-test("2.258.2 [순서] 검수를 모아 받던 계획을 닫아 취소했다 다시 시작하면, 모은 기록 없이 처음부터 만든다", () => onGather(async ({ n, write }) => {
+test("2.259.1 [순서] 검수를 모아 받던 계획을 닫아 취소했다 다시 시작하면, 모은 기록 없이 처음부터 만든다", () => onGather(async ({ n, write }) => {
   for (const upto of [1, 2]) {
     for (let k = 1; k <= upto; k++) await write(k);
     assert.ok(state(n).stepInfo[1].provisional); await closeIssue(n); assert.equal(state(n).status, "cancelled"); assert.deepEqual(prsOf(n).filter((x) => x.state === "open"), []); assert.deepEqual(labels(n), []);
@@ -9599,7 +9599,7 @@ test("2.258.2 [순서] 검수를 모아 받던 계획을 닫아 취소했다 다
   await write(1); assert.deepEqual([state(n).step, state(n).group, state(n).gather], [2, null, null]);
 }));
 
-test("2.258.2 [실패] 기다리던 계획을 시작하다 orch:wait를 떼는 순간 끊겨도 orch:go가 남아 순찰이 이어서 시작한다", async () => {
+test("2.259.1 [실패] 기다리던 계획을 시작하다 orch:wait를 떼는 순간 끊겨도 orch:go가 남아 순찰이 이어서 시작한다", async () => {
   closeAll(); const i = outagePlan(1, { labels: [{ name: "orch:wait" }, { name: "orch:go" }] }), n = i.number;
   db.outage = { method: "DELETE", path: new RegExp(`/issues/${n}/labels/`), left: 99 }; await goOn(i).catch(() => {}); db.outage = null;
   assert.ok(labels(n).includes("orch:go"), String(labels(n))); assert.equal(state(n), null);
@@ -9608,7 +9608,7 @@ test("2.258.2 [실패] 기다리던 계획을 시작하다 orch:wait를 떼는 �
   closeAll();
 });
 
-test("2.258.2 [실패·순서] 자동 계획(도는 중·기다림·시작 전)을 취소하다 라벨을 떼기 전에 끊겨도 계획은 닫혀 있고, 취소를 저장한 직후 끊겨도 순찰이 남은 일을 다 한다. 끊기지 않으면 PR·AI·초안·계획·라벨이 모두 정리된다", async () => {
+test("2.259.1 [실패·순서] 자동 계획(도는 중·기다림·시작 전)을 취소하다 라벨을 떼기 전에 끊겨도 계획은 닫혀 있고, 취소를 저장한 직후 끊겨도 순찰이 남은 일을 다 한다. 끊기지 않으면 PR·AI·초안·계획·라벨이 모두 정리된다", async () => {
   for (const from of ["도는 중", "기다림", "시작 전", "기다림(닫기)", "첫 단계 전 멈춤(닫기)", "기다림, 나란히(닫기)", "첫 단계 전 멈춤, 나란히(닫기)"]) for (const cut of ["", "라벨", "모두"]) {
     const shut = from.endsWith("(닫기)"), stuck = from.startsWith("첫"), lanes = from.includes("나란히"); closeAll(); const i = lanes ? db.newIssue(lanePlan(), OWNER, { title: "[plan] 나란히" }) : outagePlan(), n = i.number;
     if (lanes) { await goOn(i); i.labels.push({ name: "orch:cancel" }); await fire("issues", { action: "labeled", label: { name: "orch:cancel" }, sender: { login: "o" }, issue: i }); assert.equal(state(n).status, "cancelled"); assert.ok(state(n).lanes, "취소해도 레인 기록이 남는다"); rewind(n, 20); }
@@ -9627,7 +9627,7 @@ test("2.258.2 [실패·순서] 자동 계획(도는 중·기다림·시작 전)�
   db.workRuns = []; closeAll();
 });
 
-test("2.258.2 [순서·실패] 기다리던 계획을 실수로 닫았다 바로 다시 열고 orch:go를 붙이면, 닫힘을 처리하는 어느 순간이든 시작된다. 닫힘 처리가 어느 요청에서 끊겨도 다시 시작하면 orch:run만 남는다", async () => {
+test("2.259.1 [순서·실패] 기다리던 계획을 실수로 닫았다 바로 다시 열고 orch:go를 붙이면, 닫힘을 처리하는 어느 순간이든 시작된다. 닫힘 처리가 어느 요청에서 끊겨도 다시 시작하면 orch:run만 남는다", async () => {
   const closed = (i) => fire("issues", { action: "closed", sender: { login: "o" }, issue: i }).catch(() => {}), begun = (i, why) => { assert.equal(state(i.number)?.status, "implementing", why); assert.deepEqual(labels(i.number), ["orch:run"], why); assert.equal(i.state, "open", why); };
   const waiting = (auto) => { closeAll(); const i = outagePlan(1, { labels: [{ name: "orch:wait" }] }); if (auto) i.body += `\n${AUTO_PLAN}`; i.state = "closed"; i.closed_at = new Date().toISOString(); return i; };
   for (const auto of [false, true]) {
@@ -9651,7 +9651,7 @@ test("2.258.2 [순서·실패] 기다리던 계획을 실수로 닫았다 바로
   closeAll();
 });
 
-test("2.258.2 [겹침·실패] 순찰이 덜 끝난 취소를 마저 하는 어느 순간에 소유자가 다시 시작해도 새 계획이 살아 있고 새 AI를 멈추지 않는다. 다시 시작하다 끊긴 계획은 순찰이 이어 시작한다", async () => {
+test("2.259.1 [겹침·실패] 순찰이 덜 끝난 취소를 마저 하는 어느 순간에 소유자가 다시 시작해도 새 계획이 살아 있고 새 AI를 멈추지 않는다. 다시 시작하다 끊긴 계획은 순찰이 이어 시작한다", async () => {
   const back = (min) => new Date(Date.now() - min * 60_000).toISOString(), set = (i, patch) => { i.body = C.composeBody(i.body, C.parsePlan(i.body).plan, { ...state(i.number), ...patch }); };
   for (let at = 1, hit = true; hit; at++) {
     closeAll(); const i = outagePlan(), n = i.number; let seen = 0; hit = false; await goOn(i); i.body += `\n${AUTO_PLAN}`; set(i, { status: "cancelled", updatedAt: back(20) }); i.updated_at = back(15); db.cancelledRuns = []; db.workRuns = [];
@@ -9685,7 +9685,7 @@ test("2.258.2 [겹침·실패] 순찰이 덜 끝난 취소를 마저 하는 어�
   db.workRuns = []; closeAll();
 });
 
-test("2.258.2 [순서] 최종 PR 재검수에서 멈췄다 스텝을 다시 만든 계획도, 옛 최종 PR 번호 때문에 합친 스텝을 또 만들지 않는다", async () => {
+test("2.259.1 [순서] 최종 PR 재검수에서 멈췄다 스텝을 다시 만든 계획도, 옛 최종 PR 번호 때문에 합친 스텝을 또 만들지 않는다", async () => {
   closeAll(); const i = outagePlan(), n = i.number; await goOn(i); const fin = db.newIssue("최종", OWNER, { pull_request: {}, state: "closed", head: { ref: C.runBranch(n), sha: sha("f") }, base: { ref: "main" } });
   i.body = C.composeBody(i.body, C.parsePlan(i.body).plan, { ...state(n), finalPr: fin.number }); db.refs[C.stepBranch(n, 1)] = sha("b"); await publish(n, "implement", 1); ciPass(sha("b"));
   db.outage = { left: Infinity, hit: (m, p) => p.startsWith("/compare/main...") }; await codexSays(state(n).pr, sha("b"), "completed", false).catch(() => {}); db.outage = null;

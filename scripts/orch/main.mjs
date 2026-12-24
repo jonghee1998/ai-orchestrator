@@ -855,7 +855,7 @@ async function resumePlanBlock(run) {
     `▶️ 재개: 계획을 다시 읽었습니다. ${lanes ? "레인마다 멈춘 곳부터" : `멈춘 곳(${from})부터`} 이어 갑니다.`);
   await markRunning(run);
   const fresh = await loadRun(run.n);
-  if (R.passedNext(fresh.state, fresh.plan)) return afterPassed(fresh);   // 2.258.2: 통과한 뒤 멈춘 것
+  if (R.passedNext(fresh.state, fresh.plan)) return afterPassed(fresh);   // 2.259.1: 통과한 뒤 멈춘 것
   if (!lanes) {
     if (["implementing", "fixing", "reviewing"].includes(from)) return continueAt(fresh);
     return watchOne(run.n);
@@ -864,7 +864,7 @@ async function resumePlanBlock(run) {
   return withRunLock(run.n, async () => schedule(await loadShared(run.n)));
 }
 
-/** 2.258.2: 지금 스텝이 이미 통과한 계획(R.passedNext)을 이어 간다 — 최종 PR, 그새 사람이 스텝을 더했으면 그 스텝부터. */
+/** 2.259.1: 지금 스텝이 이미 통과한 계획(R.passedNext)을 이어 간다 — 최종 PR, 그새 사람이 스텝을 더했으면 그 스텝부터. */
 async function afterPassed(run) {
   const next = R.passedNext(run.state, run.plan);
   if (!next) return;   // 그새 취소되거나 다른 실행이 이어 감
@@ -1042,7 +1042,7 @@ async function startRun(run, sender) {
   // 동시 실행 run도 레인별 자리·PR을 그대로 둔다(일반 레인 재개는 열린 PR을 닫고 새로 구현하므로 그보다 먼저 본다).
   if (st?.status === "blocked" && st.blockKind === "plan" && st.planFrom) return resumePlanBlock(run);
   if (st?.status === "blocked" && isLaneRun(st)) return resumeLanes(run);
-  // 2.258.2: 모든 스텝을 합친 뒤 최종 PR을 못 열어 멈춘 계획 — 마지막 스텝을 다시 만들지 않고 이어 간다(실패하면 L2가 다시 한다)
+  // 2.259.1: 모든 스텝을 합친 뒤 최종 PR을 못 열어 멈춘 계획 — 마지막 스텝을 다시 만들지 않고 이어 간다(실패하면 L2가 다시 한다)
   if (st?.status === "blocked" && R.passedNext({ ...st, status: "implementing" }, run.plan)) {
     await save(run, { status: "implementing", reason: null, requestedAt: now(), ...pinNow() }, "▶️ 재개: 통과한 단계는 다시 만들지 않고 그다음부터 이어 갑니다.");
     await markRunning(run, [C.LABELS.blocked, C.LABELS.wait]);
@@ -1250,7 +1250,7 @@ async function cancel(run, sender, why, byLabel = false) {
   st = run.state;
   if (st?.status === "done" && st.updatedAt !== seen) return;   // 그새 다른 실행이 완료함 — 취소로 덮지 않는다
   // 끝났던 계획을 다시 시작한 것이면 옛 orch:done도 뗀다 — 남으면 닫힌 뒤 순찰(G9)이 '완료'로 바꾼다. 다시 읽었을 때 이미 있던 것만(저장하는 사이 완료되며 붙은 것은 그대로).
-  // 2.258.2: Issue를 닫아 취소하는 계획에 orch:run이 없으면(기다림, 첫 단계 전에 멈춤) 저장한 뒤 끊겼을 때 남는 라벨이 없다 → '취소됨'을 저장하는 그 요청에서 orch:run을 표시로 붙이고 finishCancel이 맨 끝에 뗀다(그 사이 끊기면 순찰 G12가 마저).
+  // 2.259.1: Issue를 닫아 취소하는 계획에 orch:run이 없으면(기다림, 첫 단계 전에 멈춤) 저장한 뒤 끊겼을 때 남는 라벨이 없다 → '취소됨'을 저장하는 그 요청에서 orch:run을 표시로 붙이고 finishCancel이 맨 끝에 뗀다(그 사이 끊기면 순찰 G12가 마저).
   // 따로 붙이면 안 된다: 저장 전에 끊기면 시작도 안 한 계획이 '도는 중'으로 보여 다른 계획을 막는다. orch:cancel도 안 된다: 그 라벨은 엔진을 또 깨워, 바로 다시 열고 붙인 orch:go를 밀어낸다
   const mark = byLabel || C.hasLabel(run.issue, C.LABELS.run) ? {} : { mark: C.LABELS.run };
   const drop = [...C.cancelDropLabels(), ...(C.hasLabel(run.issue, C.LABELS.done) ? [C.LABELS.done] : [])];
@@ -1269,7 +1269,7 @@ async function cancel(run, sender, why, byLabel = false) {
   return finishCancel(run, drop);
 }
 /**
- * 2.258.2: 취소 상태를 저장한 뒤 할 일 — cancel()의 모든 길과 순찰 G12가 여기 하나로 온다(순찰 R13은 따로: 순찰 줄에서 돌아 소유자의 다시 시작과 겹칠 수 있어, 최종 PR이 이미 닫힌 계획의 라벨만 뗀다). 라벨은 맨 끝에 뗀다: 그 전에 끊기면 남은 라벨을 보고 순찰(G12)이 여기부터 다시 한다.
+ * 2.259.1: 취소 상태를 저장한 뒤 할 일 — cancel()의 모든 길과 순찰 G12가 여기 하나로 온다(순찰 R13은 따로: 순찰 줄에서 돌아 소유자의 다시 시작과 겹칠 수 있어, 최종 PR이 이미 닫힌 계획의 라벨만 뗀다). 라벨은 맨 끝에 뗀다: 그 전에 끊기면 남은 라벨을 보고 순찰(G12)이 여기부터 다시 한다.
  * again(순찰이 마저 할 때): 읽은 뒤 소유자가 다시 시작했으면 거기서 그만둔다 — 새로 맡긴 AI를 멈추거나 계획을 닫지 않게 되돌릴 수 없는 일마다 다시 읽는다.
  */
 async function finishCancel({ n, issue, state }, drop, again = false) {
@@ -1897,7 +1897,7 @@ async function onPass(run, pr, reviewer = "codex", { appLimit = false, sure = fa
     return;
   }
 
-  // 2.258.2: 마지막 통과를 먼저 저장한다(동시 실행 계획의 schedule과 같게) — 최종 PR을 못 열거나 끊겨도 L2가 이어 가고, 계속 못 열면 멈춘다
+  // 2.259.1: 마지막 통과를 먼저 저장한다(동시 실행 계획의 schedule과 같게) — 최종 PR을 못 열거나 끊겨도 L2가 이어 가고, 계속 못 열면 멈춘다
   await save(run, { status: "implementing", pr: null, finalPr: null, impl: null, held: null, passed, stepInfo, group: null, gather: null, requestedAt: now(), redispatchedAt: null });
   return openFinal(run);
 }

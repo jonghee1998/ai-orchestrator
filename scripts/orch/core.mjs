@@ -960,7 +960,7 @@ export function blockedMinutes(issue, nowMs = Date.now()) {
   return minutesSince(st?.blockedAt ?? st?.updatedAt ?? issue?.updated_at, nowMs);
 }
 
-/** 2.95.3: 취소 때 떼는 라벨 — 멈춘(blocked) 표시도 뗀다. 취소된 run은 멈춘 게 아니다. orch:run은 맨 끝(2.258.2): 떼다가 끊기면 그 라벨을 보고 순찰(G12)이 나머지를 마저 뗀다. */
+/** 2.95.3: 취소 때 떼는 라벨 — 멈춘(blocked) 표시도 뗀다. 취소된 run은 멈춘 게 아니다. orch:run은 맨 끝(2.259.1): 떼다가 끊기면 그 라벨을 보고 순찰(G12)이 나머지를 마저 뗀다. */
 export function cancelDropLabels() {
   return [LABELS.go, LABELS.starting, LABELS.cancel, LABELS.wait, LABELS.blocked, LABELS.run];
 }
