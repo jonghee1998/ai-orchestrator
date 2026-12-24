@@ -1,4 +1,5 @@
 # Auto mode (ORCH_AUTO): write the next plan without a person when nothing else is open, or while the only open run is on its last check (2.221.0, prewrite.mjs).
+# 2.250.0: an Issue labeled orch:ask (an ordered job) is written first, also with auto mode off and while other plans run (scripts/orch/ask.mjs).
 # Dispatched by the orchestrator when the last step PR opens and when a run finishes (and by the watchdog as a fallback). Codex (read-only)
 # writes a fact sheet first; Claude (Opus) then picks the next work and writes the plan Issue as the owner,
 # which starts plan-review → (auto) orch:go. Human-only work goes to the "orch:human" Issue instead.

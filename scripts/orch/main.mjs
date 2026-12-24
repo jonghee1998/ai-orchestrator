@@ -2566,19 +2566,22 @@ async function planRuns(issue, comments) {
   return out;
 }
 
+/** 2.250.0: 부탁 라벨이 붙음 → 계획 쓰기를 부른다. 받을 수 없는 것은 조용히 넘기지 않고 이유를 적고 라벨을 뗀다. */
+async function takeAsk(n) {
+  const issue = await gh().get(`/issues/${n}`);
+  if (!C.hasLabel(issue, ASK_LABEL)) return log(`#${n}: 부탁 라벨이 그새 떼어짐`);
+  if (issue.pull_request) return refuseAsk(gh(), issue, "PR이 아니라 Issue만 받습니다.");
+  if (!askOn(env)) return refuseAsk(gh(), issue, "이 저장소에서 꺼 두었습니다(저장소 변수 `ORCH_ASK`).");
+  if (!isAsk({ ...issue, state: "open" })) return refuseAsk(gh(), issue, "공개 저장소라 소유자가 직접 쓴 Issue만 받습니다.");
+  if (issue.state !== "open") await gh().patch(`/issues/${n}`, { state: "open" });   // 계획으로 옮기며 닫은 부탁에 라벨을 다시 붙인 것 = 다시 부탁
+  return dispatchNextPlan(`부탁 #${n}`, { asked: true });
+}
+
 /**
  * Auto mode: ask plan-next for the next plan (it re-checks everything itself, so extra calls are harmless).
  * 2.106.0: 이미 줄 선 plan-next가 있으면 부르지 않고, 순찰(ifIdle)은 도는 중인 것이 있어도 부르지 않는다(reconcile.planNextBusy).
  * 목록을 못 읽으면 전처럼 부른다(놓치는 것보다 한 번 더가 낫다).
  */
-/** 2.250.0: 부탁 라벨이 붙음 → 계획 쓰기를 부른다. 받을 수 없는 것은 조용히 넘기지 않고 이유를 적고 라벨을 뗀다. */
-async function takeAsk(n) {
-  const issue = await gh().get(`/issues/${n}`);
-  if (issue.pull_request || issue.state !== "open" || !C.hasLabel(issue, ASK_LABEL)) return log(`#${n}: 열린 부탁이 아님`);
-  if (!askOn(env)) return refuseAsk(gh(), issue, "이 저장소에서 꺼 두었습니다(저장소 변수 `ORCH_ASK`).");
-  if (!isAsk(issue)) return refuseAsk(gh(), issue, "공개 저장소라 소유자가 직접 쓴 Issue만 받습니다.");
-  return dispatchNextPlan(`부탁 #${n}`, { asked: true });
-}
 async function dispatchNextPlan(why, { ifIdle = false, asked = false } = {}) {
   if (!SW().auto && !asked) return;   // 2.250.0: 시킨 일의 계획은 자동 모드가 꺼져 있어도 쓴다(시작은 지금처럼 승인)
   const runs = await ro().get("/actions/workflows/plan-next.yml/runs?per_page=10")

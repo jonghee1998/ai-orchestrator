@@ -12,6 +12,7 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 import * as C from "./core.mjs";
 import { humanBody, HUMAN_LABEL, PLAN_MARK, readNextState } from "./plan-next.mjs";
 import { writeMarker } from "./markers.mjs";
+import { askedMark } from "./ask.mjs";
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "orch-cli-"));
@@ -616,4 +617,27 @@ test("2.221.0 plan-revise 실제 실행: 미리 쓴 계획이면 그 갈래를 �
     assert.equal(saved.length, 1, pub.out);
     assert.deepEqual(C.parsePlan(saved[0].body.body).plan.after, auto ? [7] : undefined);
   }
+});
+
+test("2.250.0 부탁의 plan-next prepare 실제 실행: 쓰기 시작을 적고 부탁만 넘김 / 이미 올린 계획이면 AI 없이 닫음 / 모델이 꺼졌으면 이유를 적고 쉼 / 일시정지·끔이면 적지 않음", () => {
+  const temp = fs.mkdtempSync(path.join(tmp, "ask-"));
+  const ask = { number: 7, title: "환율 고치기", body: "환율이 옛 값", state: "open", author_association: "OWNER", labels: [{ name: "orch:ask" }] };
+  const plan = { number: 41, state: "open", author_association: "OWNER", labels: [], body: askedMark(ask) };
+  const go = (env = {}, plans = [], asks = [ask]) => {
+    const r = runCli("plan-next.mjs", ["prepare"], [
+      { method: "GET", path: "^/issues$", query: "labels=orch%3Aask", body: asks }, { method: "GET", path: "^/issues/7$", body: ask }, { method: "GET", path: "^/issues/7/comments$", body: [] },
+      { method: "POST", path: "^/issues/7/comments$", status: 201 }, { method: "GET", path: "^/issues$", query: "state=all", body: plans }, ...planNextRoutes()], { env: { ORCH_AUTO: "off", RUNNER_TEMP: temp, ...env } });
+    assert.equal(r.status, 0, r.out);
+    return { out: r.out, notes: sent(r.calls, "POST", /^\/issues\/7\/comments$/).map((c) => c.body.body), patch: sent(r.calls, "PATCH", /^\/issues\/7$/).map((c) => c.body) };
+  };
+  let r = go();
+  assert.match(r.out, /skip=false/); assert.match(r.out, /ask=7/); assert.match(r.notes[0], /"tries":1/);
+  r = go({}, [plan]);
+  assert.match(r.out, /skip=true/); assert.match(r.notes[0], /계획 #41로|계획 #41으로/); assert.equal(r.patch[0].state, "closed");
+  r = go({ ORCH_OPUS: "off", ORCH_SONNET: "off", ORCH_FABLE: "off", ORCH_CODEX: "off" });
+  assert.match(r.out, /skip=true/); assert.match(r.notes[0], /나중에 다시 해 봅니다/); assert.match(r.notes[0], /"until":/); assert.doesNotMatch(r.notes[0], /"tries"/);
+  r = go({ ORCH_PAUSED: "on" });
+  assert.match(r.out, /skip=true/); assert.deepEqual([r.notes, r.patch], [[], []]);
+  r = go({ ORCH_ASK: "off" });
+  assert.match(r.out, /skip=true/); assert.deepEqual([r.notes, r.patch], [[], []]);
 });

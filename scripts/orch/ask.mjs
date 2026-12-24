@@ -14,8 +14,9 @@ import { withTestSwitches } from "./test-switches.mjs";
 export const ASK_LABEL = "orch:ask";
 /** 결과 없이 끝난 쓰기를 다시 해 보는 횟수. 넘으면 라벨을 떼고 알린다(조용히 되풀이하지 않게). 사용량 한도는 세지 않는다. */
 export const ASK_TRIES = 3;
-/** 지시에 넣는 부탁 글의 상한. 넘으면 자르고 잘렸다고 적는다(AI가 끝까지 본 줄 알지 않게). */
-export const ASK_MAX = 40_000;
+/** 지시에 넣는 부탁 글의 상한(바이트, 한글 약 2만 자). 지시 전체가 인자·환경변수 하나의 한도(리눅스 131,072바이트)를 넘으면 AI가 시작도 못 한다. 넘으면 자르고 잘렸다고 적는다. */
+export const ASK_MAX = 60_000;
+const cutBytes = (t, max) => { const b = Buffer.from(t); return b.length <= max ? t : new TextDecoder().decode(b.subarray(0, max), { stream: true }); };   // 글자 가운데서 자르지 않는다
 /** 계획을 쓰는 지시와 고치는 지시가 같이 쓰는 한 줄(감사가 되돌려도 다시 쪼개지 않게). */
 export const ASK_ONE_STEP = "- **스텝은 하나가 기본이다.** 스텝마다 구현 AI와 검수 AI가 처음부터 다시 읽는다. 앞 스텝의 결과를 쓰는 화면·문서·테스트는 그 스텝에 같이 넣는다(데이터와 화면도). 둘 이상으로 나누는 것은 파일이 안 겹치고 서로 기다리지 않아 동시에 할 수 있을 때, 또는 바꿀 파일이 20개를 넘을 때만이고, 나눈 이유를 본문에 한 줄 적는다. 아래 점검 6번의 '한 스텝에 다 몰지 않는다'보다 이 줄이 먼저다.";
 
@@ -79,14 +80,14 @@ async function sendBack(gh, issue, id, why) {
  * @param rules plan-next.planRules(asked) — 계획 형식·감사 기준은 자동 계획과 같은 목록(여기서 따로 적지 않는다)
  */
 export function askPrompt({ repo, ask, rules, codex = false }) {
-  const text = stripMarkers(ask.body, "found").trim(), step = readMarker(ask.body, "found")?.step;   // step: 로드맵의 다음 할 일을 고른 것(work-source)
+  const text = stripMarkers(ask.body, "found").trim(), cut = cutBytes(text, ASK_MAX), step = readMarker(ask.body, "found")?.step;   // step: 로드맵의 다음 할 일을 고른 것(work-source)
   return [
     `너는 ${repo} 의 PM(Claude)이다. 사용자가 시킨 일 하나의 계획을 쓴다. 저장소 코드는 바꾸지 않는다(.orch/ 결과 파일만 쓴다).`,
     `## 시킨 일 (#${ask.number})`,
     `제목: ${C.oneLine(ask.title, 200)}`,
-    fence(text.slice(0, ASK_MAX) || "(본문 없음)"),
-    ...(text.length > ASK_MAX ? [`(글이 길어 앞 ${ASK_MAX.toLocaleString("en-US")}자만 넣었다. 뒤에 할 일이 더 있어 보이면 계획을 쓰지 말고 나눠서 부탁해 달라고 적는다.)`] : []),
-    "위 글이 할 일의 전부다. 넓히지도 줄이지도 않는다. 적힌 원인·파일·줄 번호는 틀렸거나 낡았을 수 있으니 직접 열어 확인하고, 다르면 코드를 따른다.",
+    fence(cut || "(본문 없음)"),
+    ...(cut !== text ? [`(글이 길어 앞 ${cut.length.toLocaleString("en-US")}자만 넣었다. 뒤에 할 일이 더 있어 보이면 계획을 쓰지 말고 나눠서 부탁해 달라고 적는다.)`] : []),
+    "위 글이 할 일의 전부다. 넓히지도 줄이지도 않는다. 적힌 원인·파일·줄 번호는 틀렸거나 낡았을 수 있으니 직접 열어 확인하고, 다르면 코드를 따른다. 스텝을 나눠 적은 초안이 있으면 참고만 하고, 스텝은 아래 계획 규칙대로 나눈다.",
     ...(step ? [`이 일은 \`docs/roadmap.json\`의 단계 \`${C.oneLine(step, 40)}\`의 일이다. 계획 JSON 최상위에 "phase": "${C.oneLine(step, 40)}"을 넣는다. 이 일로 그 단계의 AI 몫이 다 끝나면 그 단계의 status를 done으로 바꾸는 것도 계획에 넣는다.`] : []),
     "## 읽는 법 (토큰을 아낀다)",
     [

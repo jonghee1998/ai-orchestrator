@@ -142,7 +142,7 @@ test("지시: 부탁 글과 계획 규칙은 있고, 고른 것이 로드맵 일
   assert.ok(!p.includes("orch-found"));
   assert.match(p, /스텝은 하나가 기본/);
   for (const l of C.planSelfCheckBlock()) assert.ok(p.includes(l), "감사 기준·스스로 점검은 자동 계획과 같다");
-  assert.ok(!/"phase"|FOUND\.json|NEXT_STEP/.test(p));
+  assert.ok(!/"phase"|FOUND\.json|NEXT_STEP|체크리스트'가 있으면/.test(p), "큰 문서를 열어야만 지킬 수 있는 줄은 넣지 않는다");
   assert.match(make(body.replace('"from":null', '"from":null,"step":"4"')), /"phase": "4"/);
   assert.match(planRules("").join("\n"), /"phase\\?":/, "자동 계획의 규칙은 그대로");
   assert.match(p, /셸 명령/);
@@ -158,8 +158,12 @@ test("감사: 시킨 일의 계획만 '한 스텝에 같이 있다'는 이유로
 });
 test("[잘림] 부탁 글이 상한을 넘으면 잘렸다고 알린다", () => {
   const p = (n) => askPrompt({ repo: "a/b", ask: ask(7, { body: "가".repeat(n) }), rules: [] });
-  assert.match(p(ASK_MAX + 1), /앞 40,000자만/);
-  assert.ok(!/자만 넣었다/.test(p(ASK_MAX)));
+  const max = ASK_MAX / 3;   // 한글 한 글자 = 3바이트
+  assert.match(p(max + 1), /앞 20,000자만/);
+  assert.ok(!/자만 넣었다/.test(p(max)));
+  assert.ok(!askPrompt({ repo: "a/b", ask: ask(7, { body: `a${"가".repeat(max)}` }), rules: [] }).includes("\uFFFD"), "글자 가운데서 자르지 않는다");
+  const whole = askPrompt({ repo: "a/b", ask: ask(7, { body: "가".repeat(99_999) }), rules: planRules("", { asked: true }) });
+  assert.ok(Buffer.byteLength(whole) < 100_000, `지시 전체가 인자 한도(131,072바이트) 아래로 넉넉히: ${Buffer.byteLength(whole)}`);
 });
 
 test("이어진 곳: 라벨 이벤트·라벨 목록·순찰·Codex 사전 분석·다음 후보", () => {

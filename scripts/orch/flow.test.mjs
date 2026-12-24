@@ -1346,7 +1346,7 @@ test("stale publish after cancel is a no-op; forged Codex marker is ignored", as
 // ---------------------------------------------------------------- ON/OFF switches
 
 const withSwitches = async (vars, fn) => {
-  const keys = ["ORCH_SONNET", "ORCH_OPUS", "ORCH_CODEX", "ORCH_PAUSED", "ORCH_AUTO", "ORCH_CODEX_DEV", "ORCH_PARALLEL", "ORCH_CLAUDE_LOCK", "ORCH_JOIN_STEPS"];
+  const keys = ["ORCH_SONNET", "ORCH_OPUS", "ORCH_CODEX", "ORCH_PAUSED", "ORCH_AUTO", "ORCH_CODEX_DEV", "ORCH_PARALLEL", "ORCH_CLAUDE_LOCK", "ORCH_JOIN_STEPS", "ORCH_ASK"];
   const saved = Object.fromEntries(keys.map((k) => [k, process.env[k]]));
   Object.assign(process.env, vars);
   try { await fn(); } finally { for (const k of keys) { if (saved[k] === undefined) delete process.env[k]; else process.env[k] = saved[k]; } }
@@ -8937,4 +8937,25 @@ test("2.221.0 미리 쓴 계획: 앞 계획이 끝난 뒤 다른 계획과 겹�
   assert.equal(db.issues[b.number].state, "closed");
   assert.match(db.comments[b.number].at(-1).body, /자동 모드를 켜면.*다음 계획을 새로 씁니다/);
   assert.equal(db.nexts ?? 0, nexts);
+});
+
+test("2.250.0 부탁 라벨(orch:ask): 열린 것·닫힌 것은 계획 쓰기를 한 번 부르고, 꺼짐·남이 쓴 글·PR은 이유를 적고 라벨을 뗀다", async () => {
+  const ask = (o = {}) => db.newIssue("환율이 며칠 전 값이다", OWNER, { title: "[idea] 환율", author_association: "OWNER", labels: [{ name: "orch:ask" }, { name: "orch:found" }], ...o });
+  const put = async (issue, vars = {}) => {
+    const before = db.nexts ?? 0;
+    await withSwitches({ ORCH_AUTO: "off", ORCH_ASK: "", ...vars }, () => fire("issues", { action: "labeled", label: { name: "orch:ask" }, sender: { login: "o" }, issue }));
+    return { calls: (db.nexts ?? 0) - before, note: db.comments[issue.number].at(-1)?.body ?? "", labels: db.issues[issue.number].labels.map((l) => l.name ?? l).sort(), state: db.issues[issue.number].state };
+  };
+  let r = await put(ask());
+  assert.deepEqual([r.calls, r.note, r.labels], [1, "", ["orch:ask", "orch:found"]], "자동 모드가 꺼져 있어도");
+  r = await put(ask({ state: "closed" }));
+  assert.deepEqual([r.calls, r.state, r.labels], [1, "open", ["orch:ask", "orch:found"]], "계획으로 옮기며 닫은 부탁에 다시 붙임 = 다시 부탁");
+  for (const [o, vars, why] of [[{}, { ORCH_ASK: "off" }, /꺼 두었습니다/], [{ author_association: "NONE" }, {}, /소유자가 직접 쓴/], [{ pull_request: {} }, {}, /PR이 아니라/], [{ state: "closed", author_association: "NONE" }, {}, /소유자가 직접 쓴/]]) {
+    r = await put(ask(o), vars);
+    assert.deepEqual([r.calls, r.labels], [0, ["orch:found"]], String(why));
+    assert.match(r.note, why);
+  }
+  r = await put(ask({ labels: [] }));
+  assert.deepEqual([r.calls, r.note], [0, ""], "그새 라벨을 뗀 것만 조용히");
+  for (const i of Object.values(db.issues)) i.labels = i.labels.map((l) => (l.name ? l : { name: l })).filter((l) => l.name !== "orch:ask");
 });

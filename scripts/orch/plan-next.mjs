@@ -6,7 +6,8 @@
 // code it touches → Claude (Opus) picks the next piece of work and writes the plan, using the fact sheet.
 // 2.245.0 (work-source.mjs): only work of a phase still open in docs/roadmap.json becomes a plan. With no open phase the run only looks for
 // work and lists it in the idea box ([idea] Issues, label orch:found) — it never writes a plan. Whatever else the AI finds goes to the same list.
-// Guards: auto mode only; nothing open ([plan] Issue or orch:run, except one run on its last check — prewrite.mjs); a blocked run holds planning only while Codex PM may
+// 2.250.0 (ask.mjs): an Issue with the orch:ask label comes first and skips every guard below except pause/weekly lock — one ordered job, also with auto mode off.
+// Guards (automatic plans): auto mode only; nothing open ([plan] Issue or orch:run, except one run on its last check — prewrite.mjs); a blocked run holds planning only while Codex PM may
 // still resume it (C.PARK_AFTER_MIN) — after that it waits for a person and the next plan avoids its area; a daily cap;
 // after "nothing to do" it does not run again until main changes — and, unless a place to pick work from changed too, for MINOR_REST_H hours.
 import crypto from "node:crypto";
@@ -326,7 +327,7 @@ export function planRules(handoff, { asked = false } = {}) {
     "- 사람만 할 수 있는 일(운영 배포, 비밀값·환경변수, 외부 콘솔, 사용자 확인)은 계획에 넣지 않는다. 그 일이 끝났다고 가정하고 AI 가 할 수 있는 코드·테스트·문서를 계획한다. 사람 일은 .orch/HUMAN_TODO.md 에 적는다.",
     asked ? ASK_ONE_STEP : "- 한 계획은 스텝 2~4개. 서로 관련 없는 작은 일은 한 스텝으로 묶어 스텝 수를 줄인다. 데이터 계층과 화면은 나눈다.",
     "- **구현 AI가 쓸 수 없는 경로(2.75.0)**: `.claude/` 아래 파일(스킬·설정)은 구현 AI가 읽기만 하고 고칠 수 없다(실행 환경이 막음). `.github/`·`scripts/orch/`는 PM PR 몫이다. 그런 파일을 바꿔야 하면 스텝·done_when에 넣지 말고 계획 본문에 사람 할 일로 적는다.",
-    "- 아래 '내기 전에 스스로 점검'이 모든 프로젝트 공통 체크리스트다(2.91.0). docs/PM_HANDOFF.md 에 '계획 작성 체크리스트'가 있으면 그것도 지킨다.",
+    `- 아래 '내기 전에 스스로 점검'이 모든 프로젝트 공통 체크리스트다(2.91.0).${asked ? "" : " docs/PM_HANDOFF.md 에 '계획 작성 체크리스트'가 있으면 그것도 지킨다."}`,
     asked ? "- .github/·scripts/orch/ 수정은 넣지 않는다." : "- 계획 JSON 최상위에 \"phase\": \"<위 남은 단계의 id>\" 를 꼭 넣는다(없거나 남은 단계가 아니면 엔진이 시작하지 않는다). .github/·scripts/orch/ 수정은 넣지 않는다.",
     fmt("- 계획 JSON 형식(엔진이 이 키만 읽는다): {\"phase\":\"9\",\"plain\":\"짧은 이름(20자 안)\",\"goal\":\"한 문장 목표\",\"context\":\"공통 맥락\",\"max_retries\":2,\"steps\":[{\"id\":1,\"title\":\"…\",\"task\":\"…\",\"done_when\":[\"기계로 확인할 기준\"],\"stop_if\":[\"…\"],\"paths\":[\"src/a/\"],\"needs\":[]}]}. id 는 1부터 차례로, done_when 은 1개 이상. 모든 스텝에 paths(그 스텝이 바꿀 파일·폴더, 테스트·문서 포함)와 needs(먼저 끝나야 하는 스텝 id 목록, 기다릴 것이 없으면 [])를 반드시 적는다. 엔진은 paths 가 안 겹치고 서로 기다리지 않는 스텝을 동시에 진행한다(ORCH_PARALLEL≥2). 같은 파일(공용 타입·설정·package.json·문서 목차)을 바꾸는 스텝, 앞 스텝 결과를 쓰는 스텝은 needs 로 잇는다(스텝이 셋 이상일 때 여러 스텝이 고칠 문서는 마지막 스텝에만 적는다, 2.225.0). 다른 이름(목표·plan 감싸기 등)을 쓰지 않는다."),
     C.PLAN_PLAIN_RULE,
