@@ -9078,7 +9078,7 @@ test("2.251.0 한 줄 [놓침·겹침]: 깨우는 신호를 잃거나 같은 신
 });
 
 test("2.251.0 한 줄 [실패·되풀이]: 판단하는 실행이 중간에 죽어도(취소·시간 초과·GitHub 장애) 다음에 깬 실행이 이어서 끝까지 가고, AI를 더 부르지 않는다", { skip: ONE && "같은 시험을 flow.test가 이미 함" }, async () => {
-  // 한 번에 한 자리씩 죽인다. 여기서는 고르게 뽑은 자리만(모든 자리 약 900곳은 KILL_EVERY=1로 — 12-25에 모두 통과).
+  // 한 번에 한 자리씩 죽인다. 여기서는 고르게 뽑은 자리만(모든 자리 812곳은 KILL_EVERY=1로 — 12-25에 모두 통과).
   const bodies = [plan(2), lanePlan()], base = await oneQueueWorld(bodies), sorted = (o) => Object.entries(o).sort(), every = Number(process.env.KILL_EVERY ?? 41);
   let died = 0;
   const one = async (wake, call) => {
