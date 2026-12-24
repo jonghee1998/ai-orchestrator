@@ -42,7 +42,8 @@ import { OUTSIDE_LABEL, OUTSIDE_MARK, PM_LABEL as OUTSIDE_PM_LABEL, outsidePrs, 
 import { outputWriter } from "./gh-output.mjs";
 import { screenCiFailReason, verifyFailText } from "./log-kinds.mjs";   // 2.157.0 진행 기록 문구 한 장부
 import { onePrOn, opensToMain, notToMain } from "./one-pr.mjs";   // 2.258.0 한 단계 계획은 처음부터 main으로
-import { noticeFrom, stepCoversFinal, reuseMarker, passedPrNumbers, SHA_RE } from "./ci-reuse.mjs";   // 2.162.0 최종 PR 검사 재사용
+import { gatherOn, gatherPlan, gathered, everGathered, groupView, coversPlan } from "./gather.mjs";   // 2.259.0 검수·CI는 모아서 한 번
+import { noticeFrom, stepCoversFinal, reuseMarker, reuseLine, passedPrNumbers, SHA_RE } from "./ci-reuse.mjs";   // 2.162.0 최종 PR 검사 재사용
 
 const env = process.env;
 const REPO = env.GITHUB_REPOSITORY;
@@ -113,7 +114,8 @@ async function loadRun(n, c = gh()) {
   return {
     n: Number(n),
     issue,
-    plan: parsed.ok ? parsed.plan : null,
+    plan: parsed.ok ? groupView(parsed.plan, state) : null,
+    wholePlan: parsed.ok ? parsed.plan : null,   // 2.259.0: 모아 검수하는 동안 plan의 지금 스텝은 모은 스텝을 더한 보기. 저장·보고는 원래 계획으로
     planError: parsed.ok ? null : parsed.error,
     state,
     persisted: state,   // 2.184.0: 마지막으로 읽거나 저장한 상태(save가 메모리에서만 바꾼 값을 골라 다시 읽은 상태 위에 얹을 때 비교)
@@ -140,6 +142,9 @@ async function closeRunPrs(n) {
     log(`closed PR #${pr.number} of cancelled run #${n}`);
   }
 }
+
+/** 2.259.0: 원래 계획. 모아 검수하는 보기(groupView)가 아닐 때는 지금 들고 있는 plan 그대로다(이번 시작에서 스텝을 합친 계획 포함). */
+const wholeOf = (run) => (run.wholePlan && run.state?.group && run.plan?.steps?.length === run.wholePlan.steps.length ? run.wholePlan : run.plan);
 
 /** 2.249.0: 이번 시작에서 스텝을 합쳤으면, 저장 직전에 다시 읽은(합치기 전) 본문도 같은 규칙으로 합친다. 이미 합친 본문은 그대로(join: false). */
 function joinedAgain(run, body, plan) {
@@ -172,7 +177,7 @@ async function save(run, patch, logLine) {
     }
     state = { ...(base ?? { v: 1 }), ...patch, v: 1, issue: run.n, updatedAt: now() };   // 2.131.0: 이 상태가 어느 Issue 것인지
     const { body: text } = joinedAgain(run, issueBody, run.plan);
-    const body = C.composeBody(text, run.plan, state);
+    const body = C.composeBody(text, wholeOf(run), state);
     await gh().patch(`/issues/${run.n}`, { body });
     run.state = state;
     run.persisted = state;
@@ -827,7 +832,7 @@ async function continueAt(view) {
       const pr = await gh().get(`/pulls/${st.pr}`, { allow404: true });
       if (pr?.state === "open" && pr.head.sha !== st.fixFrom) {
         if (st.recheck?.length) {
-          await save(view, { status: "rechecking", reviewRequestedAt: now(), ciFix: null }, `🔍 멈추기 전에 올라온 수정 커밋으로 최종 PR을 다시 검수합니다 (PR #${pr.number}).`);
+          await save(view, { status: "rechecking", reviewRequestedAt: now(), ciFix: null, recheckOwed: true }, `🔍 멈추기 전에 올라온 수정 커밋으로 최종 PR을 다시 검수합니다 (PR #${pr.number}).`);
           return evaluateRecheck(await loadRun(view.n), pr);
         }
         await save(view, { status: "reviewing", reviewRequestedAt: now(), nudged: [], codexReviewFor: null, codexFallbackFor: null, codexFallbackWhy: null, claudeReviewFor: null },
@@ -1008,7 +1013,11 @@ async function startRun(run, sender) {
     // 순찰(R9 autoFinal)이 다시 자동으로 돌려 5~89분을 헛기다렸다(12-04~12-11 ai-teaching·Quant 7번, Quant #363 두 번).
     const conflict = /충돌/.test(st.reason ?? "");
     const auto = SW().auto || (conflict && st.risk === "low" && run.plan.auto_merge !== false);
-    await save(run, { status: auto ? "finalizing" : "awaiting_merge", reason: null, ...pinNow() },
+    if (needsRecheck(run)) {   // 2.259.0: 사람 반영을 기다리는 계획도 재검수부터
+      const pr = await gh().get(`/pulls/${st.finalPr}`, { allow404: true });
+      if (pr?.state === "open") { await save(run, { reason: null, byHand: auto ? null : true, ...pinNow() }); await markRunning(run); return recheckLeft(await loadRun(run.n), pr); }
+    }
+    await save(run, { status: auto ? "finalizing" : "awaiting_merge", reason: null, byHand: auto ? null : true, ...pinNow() },
       auto ? (conflict ? `▶️ 충돌이 풀려 자동 반영 경로로 돌아갑니다. 최종 PR #${st.finalPr}의 CI가 통과하면 반영합니다.`
         : `▶️ 자동 모드라 자동 반영 경로로 돌아갑니다. 최종 PR #${st.finalPr}의 CI가 통과하면 반영합니다.`)
         : `▶️ 자동 반영을 멈추고 사용자 반영 대기로 바꿨습니다. 최종 PR #${st.finalPr}을 확인해 주세요.`);
@@ -1300,9 +1309,10 @@ async function evaluatePR(prNumber, { reviewRunFailed = false, reviewRunAt = nul
   }
   // 2.23.0: 동시 실행 레인 PR이 먼저 합쳐진 다른 스텝과 겹치면(GitHub는 충돌 PR에 CI를 돌리지 않음) 다시 구현한다.
   if (run.lane != null && pr.mergeable === false) return redoConflict(run, pr, "run 브랜치와 충돌");
-  // 2.258.0: main으로 연 스텝 PR이 그사이 main과 겹치면 GitHub이 새 커밋에 CI를 돌리지 않는다 → 돈 적이 없으면 다시 만들고, 돌았으면 예전 길로.
+  if (st.gather?.pr === pr.number) return onPass(run, pr, "gathered");   // 2.259.0: 검수는 모아서 뒤 스텝과 함께 받는다
+  // 2.258.0: main으로 연 스텝 PR이 그사이 main과 겹치면 GitHub이 새 커밋에 CI를 돌리지 않는다 → 돈 적이 없으면 통합 갈래로 새로 열고, 돌았으면 대상만 돌린다.
   if (pr.base?.ref === "main" && pr.mergeable === false) {
-    if (env.REQUIRE_CI !== "false" && C.ciVerdict(await ro().all(`/commits/${pr.head.sha}/check-runs`), SELF_CHECKS).result === "none") return redoConflict(run, pr, "main과 겹쳐 CI가 돌지 않음");
+    if (env.REQUIRE_CI !== "false" && C.ciVerdict(await ro().all(`/commits/${pr.head.sha}/check-runs`), SELF_CHECKS).result === "none") return reopenOnRunBranch(run, pr);
     return (await backToRunBranch(run, pr, "main과 겹침")) ? evaluatePR(prNumber) : undefined;
   }
   // 2.143.0 화면 시안: AI 검수 없이 '화면 파일만 바꿨나' + CI(화면 검사·폰 사진)로만 판정한다.
@@ -1412,7 +1422,7 @@ async function evaluatePR(prNumber, { reviewRunFailed = false, reviewRunAt = nul
     // 그 두 번째 요청 뒤에도 codexSilentMin 동안 없으면 더 기다리지 않는다(R4 120분 중단으로 가지 않게).
     const silent = (st.nudged ?? []).includes(head) && R.minutesSince(st.reviewRequestedAt) > R.TIMERS.codexSilentMin;
     const ranOut = dv.result === "error" || silent || (dv.result === "none" && reviewRunFailed && !staleFailure(st, reviewRunAt));
-    if (dv.result === "fail") review = dv;
+    if (dv.result === "fail" || (dv.result === "pass" && codex.result === "pass")) review = dv;   // 2.259.0: 직접 검수가 통과시켰으면 앱만의 판정이 아니다(appOnly)
     else if (codex.result === "pass" && dv.result === "none" && !ranOut) {
       log(`PR #${pr.number}: Codex app passed ${head.slice(0, 7)}; waiting for the direct Codex review of the same head`);
       return { run, pr, codex: dv, fallback: false };
@@ -1478,7 +1488,7 @@ async function evaluatePR(prNumber, { reviewRunFailed = false, reviewRunAt = nul
   if (d.action === "wait") return { run, pr, codex: review.source === "codex" ? review : codex, fallback: review.source === "claude" };
   if (d.action === "block") return block(run, d.reason, codex.url ?? pr.html_url, "review");
   // 2.106.0: Codex 앱이 사용량 한도로 이 head를 검수하지 못했으면(codexVerdict status usage_limit) 통과 기록에 따로 남긴다.
-  if (d.action === "pass") return onPass(run, pr, review.source === "claude" ? "claude" : "codex", { appLimit: codex.status === "usage_limit" });
+  if (d.action === "pass") return onPass(run, pr, review.source === "claude" ? "claude" : "codex", { appLimit: codex.status === "usage_limit", appOnly: review === codex });
   // 2.164.0: 검수는 통과·대기인데 검사가 시간 초과·취소나 설치 단계 실패로만 끝났으면 고치지 않고 한 번 다시 돌린다(검수 FAIL이면 어차피 고침).
   if (review.result !== "fail" && ci.result === "failure" && (await rerunInfraChecks(run, pr, stepChecks, "스텝"))) return { run, pr, codex: review.source === "codex" ? review : codex, fallback: review.source === "claude" };
   // 2.105.0: 2번째 FAIL이 새 반례면(지난 지적은 고쳐짐 + 지적이 모두 다름) 세 번째로 그냥 고치지 않고 PM 재설계로 보낸다.
@@ -1502,6 +1512,7 @@ async function evaluatePR(prNumber, { reviewRunFailed = false, reviewRunAt = nul
 async function mergedReviewer(run, pr) {
   const st = run.state;
   const head = pr.head.sha;
+  if (st.gather?.pr === pr.number) return "gathered";   // 2.259.0: 합친 뒤 저장 전에 끊김
   // 검수 #883 뒤: 읽기 실패·CI 진행 중·Codex 앱 검수 중이면 정하지 않고(null) 다음 순찰에서 다시 본다 — 한 번의 실패가 영구 기록이 되지 않게.
   const checks = await ro().all(`/commits/${head}/check-runs`).catch(() => null);
   if (!checks) return null;
@@ -1529,6 +1540,7 @@ async function mergedReviewer(run, pr) {
     if ((await appReviewBusy(comments, pr)).wait) return null;
   }
   if (claude === "pass") return "claude";
+  if (st.group && pr.base?.ref !== "main" && direct !== "pass") return "merged";   // 2.259.0: 앱은 통합 갈래로 연 PR에서 모은 스텝을 못 본다(onPass와 같은 규칙)
   return direct === "pass" || app === "pass" ? "codex" : "merged";
 }
 
@@ -1553,9 +1565,9 @@ async function recoverClosedStepPR(pr) {
   return block(run, `검수 중인 스텝 PR #${pr.number}이 합쳐지지 않고 닫혔습니다.`, pr.html_url, "review");
 }
 
-const REVIEWER_TEXT = { codex: "Codex 지적 없음", claude: "Claude(Opus) 대체 검수 PASS", screen: "화면 시안: 화면 파일만 바뀜(AI 검수 없음)", merged: "통과 판정 없이 이미 합쳐진 스텝 — 재개·순찰 때 기록(2.185.0)" };
+const REVIEWER_TEXT = { codex: "Codex 지적 없음", claude: "Claude(Opus) 대체 검수 PASS", screen: "화면 시안: 화면 파일만 바뀜(AI 검수 없음)", merged: "통과 판정 없이 이미 합쳐진 스텝 — 재개·순찰 때 기록(2.185.0)", gathered: "검수와 CI는 뒤 스텝과 모아서 한 번에" };
 
-const REVIEWER_SHORT = { codex: "Codex", claude: "Claude Opus (대체)", screen: "없음 (화면 시안)", merged: "확인 못 함 (판정 없이 합쳐짐 — 최종 재검수)" };
+const REVIEWER_SHORT = { codex: "Codex", claude: "Claude Opus (대체)", screen: "없음 (화면 시안)", merged: "확인 못 함 (판정 없이 합쳐짐 — 최종 재검수)", gathered: "모아 둠 — 최종 재검수" };
 
 /**
  * 화면 시안 스텝 PR의 파일 검사(2.143.0 화면 밖 파일·2.143.3 새 주소가 사진 목록에 있나). 문제가 있으면 고치기 지시 글, 없으면 null.
@@ -1590,12 +1602,16 @@ async function evaluateMockup(run, pr) {
   if (ci.result !== "success") return { run, pr, codex: { result: "none" }, fallback: false };
   return onPass(run, pr, "screen");
 }
-const reviewerCell = (info, landed = null) => (info.reviewer === "merged" ? (landed ? "통과 확인 못 함" : REVIEWER_SHORT.merged) : info.provisional ? (landed ? "Codex (임시, 재검수 없이 합쳐짐)" : "Codex (임시) → Claude 재검수") : REVIEWER_SHORT[info.reviewer] ?? "-");   // 2.186.0: 판정 없이 합쳐진 스텝(재개·순찰 기록)은 Codex라 적지 않음
+const reviewerCell = (info, landed = null) => (C.UNJUDGED.includes(info.reviewer) ? (landed ? "통과 확인 못 함" : REVIEWER_SHORT[info.reviewer]) : info.provisional ? (landed ? "Codex (임시, 재검수 없이 합쳐짐)" : "Codex (임시) → Claude 재검수") : REVIEWER_SHORT[info.reviewer] ?? "-");   // 2.186.0: 판정 없이 합쳐진 스텝(재개·순찰 기록)은 Codex라 적지 않음
 
 /** 통과 판정이 임시인가(Codex가 만들고 Codex가 검수, 또는 판정 없이 합쳐짐). */
-const provisionalPass = (st, reviewer) => (st.impl === "codex" && reviewer === "codex") || reviewer === "merged";
+const provisionalPass = (st, reviewer) => (st.impl === "codex" && reviewer === "codex") || reviewer === "merged" || reviewer === "gathered";
+/** 2.259.0: 이 PR에서 함께 검수받은 앞 스텝들의 기록 — 이제 임시가 아니다. 판정 없이 합쳐졌으면(merged) 검수받은 것이 아니니 그대로 둔다.
+ * 고치기나 다시 만들기는 앞 스텝 코드까지 고친다 → 그것을 Codex가 했고 검수도 Codex면 묶음 모두가 임시 통과(Claude가 다시 본다). */
+const groupInfo = (st, reviewer) => Object.fromEntries((reviewer === "merged" || reviewer === "gathered" ? [] : st.group ?? []).filter((id) => id !== st.step && st.stepInfo?.[id]?.provisional)
+  .map((id) => { const { provisional, ...info } = st.stepInfo[id]; return [id, { ...info, reviewer, gathered: true, ...(provisionalPass(info, reviewer) || (((st.retries ?? 0) > 0 || (st.attempt ?? 1) > 1) && provisionalPass(st, reviewer)) ? { provisional } : {}) }]; }));
 /** 이 스텝 통과를 더한 stepInfo. */
-const passInfo = (st, id, reviewer, appLimit) => ({ ...(st.stepInfo ?? {}), [id]: { reviewer, retries: st.retries ?? 0, ...(st.impl ? { impl: st.impl } : {}), ...(provisionalPass(st, reviewer) ? { provisional: true } : {}), ...(appLimit ? { appLimit: true } : {}) } });
+const passInfo = (st, id, reviewer, appLimit) => ({ ...(st.stepInfo ?? {}), ...groupInfo(st, reviewer), [id]: { ...(reviewer === "gathered" ? { lines: st.gather?.lines } : {}), reviewer, retries: st.retries ?? 0, ...(st.impl ? { impl: st.impl } : {}), ...(provisionalPass(st, reviewer) ? { provisional: true } : {}), ...(appLimit ? { appLimit: true } : {}) } });
 
 /**
  * 2.258.0 [시간]: main으로 연 스텝 PR(한 단계 계획)이 통과했다. 그대로 main에 합치고 계획을 끝낸다(one-pr.mjs에 까닭).
@@ -1604,22 +1620,22 @@ const passInfo = (st, id, reviewer, appLimit) => ({ ...(st.stepInfo ?? {}), [id]
  */
 async function landOnMain(run, pr, judged, { appLimit = false, sure = false } = {}) {
   const st = run.state, step = run.plan.steps.find((s) => s.id === st.step), head = pr.head.sha, wasMerged = !!pr.merged_at;
-  if (wasMerged && run.plan.steps.length !== 1) return pr;   // 그새 계획이 여러 단계로 바뀜 → 통과만 적고 다음 단계로
+  if (wasMerged && !coversPlan(run.plan.steps, st)) return pr;   // 그새 계획에 단계가 늘어남 → 통과만 적고 다음 단계로
   // 이미 합쳐졌는데 부른 쪽이 판정을 모르면(merged) 합쳐진 커밋에 남은 판정과 CI를 읽는다. 아직 모르면(null) '확인 못 함'으로 끝내지 않고 순찰(R14)에 맡긴다.
   // sure: 부른 쪽이 방금 읽었고 미룰 수 없음(취소)
   const reviewer = wasMerged && judged === "merged" && !sure ? await mergedReviewer(run, pr) : judged;
   if (!reviewer) return void log(`PR #${pr.number} already in main but its checks or reviews can't be judged yet -> next patrol`);
   const passed = { ...(st.passed ?? {}), [step.id]: pr.number }, stepInfo = passInfo(st, step.id, reviewer, appLimit);
   // 누가 합쳤나와 통과를 확인했나는 따로다: 엔진이 합친 뒤 지적이 나올 수도 있고, 통과한 PR을 사람이 합칠 수도 있다
-  const landed = { by: wasMerged ? await whoMerged(pr) : "engine", known: reviewer !== "merged", provisional: !!stepInfo[step.id].provisional };
+  const landed = { by: wasMerged ? await whoMerged(pr) : "engine", known: reviewer !== "merged", provisional: Object.values(stepInfo).some((i) => i.provisional) };
   // 이미 합쳐졌으면 main과 견줄 것이 없으니 합치기 전 main(PR의 base)과 견준다
   const rep = await finalReportFor({ ...run, state: { ...st, passed, stepInfo } }, head, { base: wasMerged ? pr.base.sha ?? "main" : "main", landed }).catch((e) => ({ why: `확인하지 못함: ${C.oneLine(e.message, 120)}` }));
   if (wasMerged) return finish();
   const live = await loadRun(run.n);
   if (live?.state?.status !== "reviewing" || live.state.pr !== pr.number) return void log(`PR #${pr.number}: run #${run.n} moved on (${live?.state?.status}) -> not merging`);
   const why = rep.why ?? notToMain({
-    on: onePrOn(env), steps: live.plan?.steps?.length, provisional: provisionalPass(st, reviewer), autoMerge: rep.autoMerge, screenGate: rep.screenGate || (await screenGateNow(pr)), behind: rep.cmp.behind_by,
-    leftBehind: await runBranchAhead(run.n, head), cancelling: C.hasLabel(live.issue, C.LABELS.cancel),
+    on: onePrOn(env), whole: coversPlan(live.wholePlan?.steps, live.state), provisional: landed.provisional, autoMerge: rep.autoMerge, screenGate: rep.screenGate || (await screenGateNow(pr)), behind: rep.cmp.behind_by && (await testedWithMain(head)) ? 0 : rep.cmp.behind_by,
+    leftBehind: await runBranchAhead(run.n, head), foreign: run.plan.steps.length > 1 ? (await foreignOnFinal(run, head)).length : 0, cancelling: C.hasLabel(live.issue, C.LABELS.cancel),
   });
   if (why) return leaveMain(why);
   try {
@@ -1701,7 +1717,7 @@ async function reportOnce(number, text) {
 async function landedBeforeCancel(run) {
   const st = run.state;
   // st.pr이 최종 PR일 때(재검수·최종 수정 중)나 이미 통과로 적은 스텝은 스텝 기록을 덮지 않게 예전처럼 취소로 둔다
-  if (!run.plan || isLaneRun(st) || !st.pr || st.pr === st.finalPr || st.passed?.[st.step] || run.plan.steps.length !== 1) return false;
+  if (!run.plan || isLaneRun(st) || !st.pr || st.pr === st.finalPr || st.passed?.[st.step] || !coversPlan(run.plan.steps, st)) return false;
   const pr = await gh().get(`/pulls/${st.pr}`, { allow404: true });
   if (!pr?.merged_at || pr.base?.ref !== "main") return false;
   await onPass(run, pr, (await mergedReviewer(run, pr)) ?? "merged", { sure: true });   // 닫힌 Issue는 순찰이 다시 보지 않으니 미루지 않는다
@@ -1714,6 +1730,29 @@ async function landedBeforeCancel(run) {
 async function runBranchAhead(n, sha) {
   const cmp = await gh().get(`/compare/${sha}...${encodeURIComponent(C.runBranch(n))}`, { allow404: true });
   return cmp ? cmp.ahead_by : 0;
+}
+
+/**
+ * 2.259.0: 이 커밋의 CI가 지금 main과 합친 상태로 돌았나(PR의 CI는 시작할 때의 main과 합친 코드를 본다). 모르면 false.
+ * main이 바뀐 때는 GitHub의 갈래 기록(activity)으로 안다 — 커밋에 적힌 날짜는 만든 때라, 늦게 올린 옛 커밋을 먼저 있던 것으로 잘못 본다.
+ */
+async function testedWithMain(head) {
+  const last = (await gh().get("/activity?ref=refs/heads/main&per_page=1").catch(() => null))?.[0], tip = (await gh().get("/git/ref/heads/main").catch(() => null))?.object?.sha;
+  const runs = (await ro().get(`/actions/runs?event=pull_request&head_sha=${head}&per_page=100`).catch(() => null))?.workflow_runs ?? [];
+  const moved = Date.parse(last?.timestamp ?? ""), first = Math.min(...runs.map((r) => Date.parse(r.created_at)));
+  return !!tip && last?.after === tip && runs.length > 0 && Number.isFinite(moved) && Number.isFinite(first) && moved + 60_000 < first;   // 1분: 이벤트가 만들어지고 실행이 뜨는 사이
+}
+
+/** 2.259.0: main과 겹쳐 CI가 돌지 못한 스텝 PR을 닫고 통합 갈래로 새로 연다(대상만 바꾸면 CI가 시작되지 않는다). main과 겹친 것은 최종 PR에서 푼다. */
+async function reopenOnRunBranch(run, pr) {
+  const st = run.state;
+  // 만든 뒤 저장 전에 끊겼거나 다른 실행이 먼저 열었으면 그 PR을 이어 쓴다(같은 갈래·대상으로 또 만들면 GitHub이 422로 거절)
+  const open = (await gh().get(`/pulls?state=open&head=${encodeURIComponent(`${OWNER}:${pr.head.ref}`)}`)).find((p) => p.base?.ref === C.runBranch(run.n) && p.head?.ref === pr.head.ref);
+  const next = open ?? await gh().post("/pulls", { title: pr.title, head: pr.head.ref, base: C.runBranch(run.n), body: pr.body.replace("`main`에 바로", `\`${C.runBranch(run.n)}\`에 자동으로`) });
+  await save(run, { pr: next.number, reviewRequestedAt: now(), nudged: [], codexReviewFor: null, codexFallbackFor: null, codexFallbackWhy: null, claudeReviewFor: null },
+    `↩️ PR #${pr.number}이 main과 겹쳐 CI가 돌지 않으므로, 같은 코드로 통합 갈래에 PR #${next.number}을 새로 엽니다 (Step ${st.step}).`);
+  await gh().patch(`/pulls/${pr.number}`, { state: "closed" }).catch((e) => log(`close PR #${pr.number} failed: ${e.message}`));
+  return evaluatePR(next.number);
 }
 
 /** 2.258.0: main으로 연 스텝 PR의 대상을 통합 갈래로 돌린다. 돌린(또는 그새 합쳐진) PR, 못 돌리면 멈추고 null. */
@@ -1751,8 +1790,13 @@ async function finishedElsewhere(n) {
   return false;
 }
 
-async function onPass(run, pr, reviewer = "codex", { appLimit = false, sure = false } = {}) {
+async function onPass(run, pr, reviewer = "codex", { appLimit = false, sure = false, appOnly = false } = {}) {
   await clearReviewHold(run);
+  // 2.259.0: 모으려고 연 PR이 이미 합쳐져 있으면 어느 길(순찰·다시 시작·사람이 합침)로 왔든 '모음'이다. 'merged'로 적으면 뒤 스텝과 함께 검수받지 않고 최종 PR에서 CI·앱을 안 기다렸다(#1017 일곱 번째 검수)
+  if (reviewer === "merged" && run.state.gather?.pr === pr.number) reviewer = "gathered";
+  // 2.259.0: Codex 앱은 PR에 보이는 변경만 본다. 통합 갈래로 연 PR에는 앞서 모은 스텝의 코드가 없으니, 앱 판정만으로는 그 스텝들이 검수받은 것이 아니다(임시 통과로 남음)
+  if (appOnly && run.state.group && pr.base?.ref !== "main") run = { ...run, plan: wholeOf(run), state: { ...run.state, group: null } };
+  run = { ...run, plan: wholeOf(run) };   // 2.259.0: 여기부터는 원래 계획(제목·보고서)
   const reviewNote = `${REVIEWER_TEXT[reviewer]}${appLimit ? ` · ${C.CODEX_APP_LIMIT_NOTE}` : ""}`;
   const st = run.state;
   const step = run.plan.steps.find((s) => s.id === st.step);
@@ -1770,7 +1814,7 @@ async function onPass(run, pr, reviewer = "codex", { appLimit = false, sure = fa
     let again = await gh().get(`/pulls/${pr.number}`);
     // 2.144.5: 동시에 진행한 다른 스텝이 막 통합 브랜치에 들어오면 GitHub이 405("Base branch was modified")를 준다.
     // 파일이 안 겹치면 잠깐 뒤 같은 커밋으로 다시 합치면 들어간다 — 전에는 곧바로 처음부터 다시 구현해 3분 20초를 날렸다(카나리 미리 시험 #906).
-    if ((run.lane != null || moved) && e.status === 405 && !again.merged_at && again.mergeable !== false && !/already in progress/i.test(String(e.message ?? ""))) {
+    if ((run.lane != null || moved || reviewer === "gathered") && e.status === 405 && !again.merged_at && again.mergeable !== false && !/already in progress/i.test(String(e.message ?? ""))) {
       for (let i = 0; i < LANE_MERGE_RETRIES && !again.merged_at && again.mergeable !== false; i++) {
         await new Promise((r) => setTimeout(r, Number(env.ORCH_READ_WAIT_MS ?? 3000)));
         try {
@@ -1785,6 +1829,7 @@ async function onPass(run, pr, reviewer = "codex", { appLimit = false, sure = fa
     }
     const fresh = again.retried ? null : (await loadRun(run.n)).state;
     const handled = run.lane != null ? !fresh?.lanes?.[run.lane] : fresh?.step !== st.step;
+    if (reviewer === "gathered" && !again.merged_at && /already in progress/i.test(String(e.message ?? ""))) return log(`PR #${pr.number}: merge already in progress elsewhere -> the patrol goes on`);
     if (again.merged_at && !again.retried && handled) return log(`PR #${pr.number} already merged and handled`);
     if (!again.merged_at) {
       // 2.23.0·2.100.10: 통합 브랜치의 새 변경과 겹치면(mergeable=false) 한 번 다시 구현한다 — 레인이든 한 스텝씩이든.
@@ -1798,11 +1843,14 @@ async function onPass(run, pr, reviewer = "codex", { appLimit = false, sure = fa
   // 2.185.0 검수 #877: 재개 때 이미 합쳐진 PR(reviewer merged)은 검수·CI 판정을 확인하지 않은 통과라 언제나 임시 통과 —
   // 최종 PR에서 Claude가 다시 검수한다(Codex 구현·검수 스텝의 임시 표시를 지우거나, 사람이 손으로 합친 PR이 검수 없이 들어가지 않게).
   const provisional = provisionalPass(st, reviewer);
-  const passNote = reviewer === "merged"
-    ? `${reviewNote}, 검수·CI 판정을 확인하지 않아 최종 반영 전 Claude 재검수`
-    : `${reviewNote} + CI 통과${provisional ? ", Codex 구현·검수라 최종 반영 전 Claude 재검수" : ""}`;
   const stepInfo = passInfo(st, step.id, reviewer, appLimit);
   const total = run.plan.steps.length;
+  // 2.259.0: 함께 검수한 스텝마다 통과인지 임시 통과인지 따로 적는다(Codex가 만든 스텝만 임시로 남을 수 있다)
+  const judged = [...Object.keys(groupInfo(st, reviewer)).map(Number), step.id], said = (word, ids) => (ids.length ? [`Step ${ids.join("·")} ${word}`] : []);
+  const passMark = reviewer === "gathered" ? `📦 Step ${step.id} 모음` : `✅ ${[...said("통과", judged.filter((id) => !stepInfo[id].provisional)), ...said("임시 통과", judged.filter((id) => stepInfo[id].provisional))].join(", ")}`;
+  const passNote = reviewer === "gathered" ? reviewNote : reviewer === "merged"
+    ? `${reviewNote}, 검수·CI 판정을 확인하지 않아 최종 반영 전 Claude 재검수`
+    : `${reviewNote} + CI 통과${judged.some((id) => stepInfo[id].provisional) ? ", 임시 통과는 Codex 구현·검수라 최종 반영 전 Claude 재검수" : ""}`;
 
   if (run.lane != null) {
     return passLane(run, pr, step.id, stepInfo[step.id],
@@ -1810,13 +1858,13 @@ async function onPass(run, pr, reviewer = "codex", { appLimit = false, sure = fa
   }
 
   if (step.id < total) {
-    await save(run, { status: "implementing", step: step.id + 1, attempt: 1, retries: 0, pr: null, passed, stepInfo, impl: null, requestedAt: now(), redispatchedAt: null, conflictRedo: 0, ...pinNow() },
-      `✅ Step ${step.id} ${provisional ? "임시 통과" : "통과"} (#${pr.number}, ${passNote}) → Step ${step.id + 1} 구현 시작`);
+    await save(run, { status: "implementing", step: step.id + 1, attempt: 1, retries: 0, pr: null, passed, stepInfo, group: null, gather: null, impl: null, requestedAt: now(), redispatchedAt: null, conflictRedo: 0, ...pinNow() },
+      `${passMark} (#${pr.number}, ${passNote}) → Step ${step.id + 1} 구현 시작`);
     await dispatchWork(run, "implement");
     return;
   }
 
-  run.state = { ...st, passed, stepInfo };
+  run.state = { ...st, passed, stepInfo, group: null, gather: null };
   return openFinal(run);
 }
 
@@ -1843,8 +1891,7 @@ async function finalReportFor(run, branch, { base = "main", landed = null } = {}
   // 2.141.0 화면 시안 먼저: 화면 파일이 바뀌면 사용자가 사파리 사진을 보고 orch:screen-ok를 붙여야 반영(evaluateFinal).
   const screenGate = screenGateFiles(C.changedPaths(files), await readMainImpactMap(), await hasScreensOnMain()).length > 0 || null;
   // Auto mode (ORCH_AUTO): the owner delegated final approval, so every final PR merges itself after CI.
-  const auto = SW().auto;
-  const autoMerge = auto || (plan.auto_merge !== false && risk.level === "low");
+  const { auto, merge: autoMerge } = landing(run, risk);
 
   const steps = [];
   for (const s of plan.steps) {
@@ -1859,9 +1906,9 @@ async function finalReportFor(run, branch, { base = "main", landed = null } = {}
     // 2.100.1: 다시 계산하지 않고 실제 기록(스텝 PR 본문·수정 댓글)에서 읽는다 — 스위치·Codex 대체가 반영된 값.
     const prComments = prNum ? await gh().all(`/issues/${prNum}/comments`).catch(() => []) : [];
     const usedModel = C.usedModelOf(prObj?.body, prComments) || C.pickModel(plan, s.id, info.retries ?? 0).model;
-    steps.push({ id: s.id, title: s.title, pr: prNum, summary, unmet, model: usedModel, ecc: C.eccCell(prObj?.body), reviewer: reviewerCell(info, landed), retries: info.retries ?? 0 });
+    steps.push({ id: s.id, title: s.title, pr: prNum, summary, unmet, model: usedModel, ecc: C.eccCell(prObj?.body), reviewer: reviewerCell(info, landed), retries: info.retries ?? 0, waiting: !!info.provisional && C.UNJUDGED.includes(info.reviewer) });
   }
-  return { cmp, risk, screenGate, auto, autoMerge, text: C.finalReport({ n: run.n, plan, steps, risk, autoMerge, auto, landed }) };
+  return { cmp, risk, screenGate, auto, autoMerge, text: C.finalReport({ n: run.n, plan, steps, risk, autoMerge, auto, landed, byHand: !!st.byHand }) };
 }
 
 async function openFinal(run) {
@@ -1893,8 +1940,8 @@ async function openFinal(run) {
       ...provisional.map((id) => `Step ${id}은 임시 통과(${C.provisionalReason(st.stepInfo?.[id])})라`),
       foreign.length ? `통합 브랜치에 엔진이 만들지 않은(검수받지 않은) 커밋 ${foreign.length}개(${C.shortShas(foreign)})가 있어` : "",
     ].filter(Boolean).join(", ");
-    await save(run, { status: "rechecking", pr: final.number, finalPr: final.number, risk: risk.level, riskReasons: risk.reasons, autoMerge, recheck, retries: 0, impl: null, claudeReviewFor: null, foreignCheck: foreign.length ? true : null, screenGate },
-      `🔎 전체 ${plan.steps.length}개 스텝 통과. ${why}, 최종 PR #${final.number}을 반영하기 전에 Claude(Opus)가 ${foreign.length ? "최종 PR 전체를 " : ""}다시 검수합니다.`);
+    await save(run, { status: "rechecking", pr: final.number, finalPr: final.number, risk: risk.level, riskReasons: risk.reasons, recheck, retries: 0, impl: null, claudeReviewFor: null, foreignCheck: foreign.length ? true : null, screenGate },
+      `🔎 전체 ${plan.steps.length}개 스텝${provisional.some((id) => C.UNJUDGED.includes(st.stepInfo?.[id]?.reviewer)) ? "을 만들었습니다" : " 통과"}. ${why}, 최종 PR #${final.number}을 반영하기 전에 Claude(Opus)가 ${foreign.length ? "최종 PR 전체를 " : ""}다시 검수합니다.`);
     return evaluateRecheck(await loadRun(run.n), final);
   }
   return afterFinal(run, final, { autoMerge, risk, auto, screenGate });
@@ -1925,13 +1972,23 @@ async function finalCiReuse(run, cmp) {
 }
 
 /** Final PR is open and needs no more review: auto-merge path or owner approval. */
+/**
+ * 2.259.0: 최종 PR이 검수와 검사를 통과하면 저절로 반영할까. 저장해 두지 않고 그때마다 지금의 자동 모드·계획·위험도로 여기서만 정한다 — 최종 PR을 열 때 적어 둔 값은 자동 모드를 끄고 다시
+ * 시작하면 낡아서, 길마다 고쳐도 사람이 반영할 계획이 저절로 합쳐지는 길이 남았다(#1017 아홉·열 번째 검수). byHand: 자동 모드가 꺼진 채 '최종'에서 멈췄다 다시 시작해 사람에게 넘긴 계획.
+ */
+function landing(run, risk = { level: run.state?.risk ?? "low", reasons: run.state?.riskReasons ?? [] }) {
+  const auto = !!SW().auto, off = run.plan.auto_merge === false, { byHand } = run.state ?? {};
+  const why = risk.reasons.length ? risk.reasons.map((r) => r.reason).join(", ") : off ? "auto_merge: false" : risk.level !== "low" ? "확인이 필요한 변경이 있음" : "자동 모드를 끈 채 다시 시작한 계획";
+  return { auto, merge: auto || (!byHand && !off && risk.level === "low"), risk, why };
+}
+
 async function afterFinal(run, final, { autoMerge, risk, auto = SW().auto, screenGate = run.state?.screenGate ?? null }) {
   const plan = run.plan;
   if (autoMerge) {
     const why = auto && (risk.level !== "low" || plan.auto_merge === false)
       ? `자동 모드 → 확인 필요 항목(${risk.reasons.map((r) => r.reason).join(", ") || "auto_merge: false"})도 완공 보고서에 남기고 자동 반영`
       : "위험 낮음";
-    await save(run, { status: "finalizing", pr: null, finalPr: final.number, risk: risk.level, screenGate },
+    await save(run, { status: "finalizing", pr: null, finalPr: final.number, risk: risk.level, riskReasons: risk.reasons, screenGate },
       `🎉 전체 ${plan.steps.length}개 스텝 통과. ${why} → 최종 PR #${final.number}의 CI가 통과하면 자동 반영합니다.`);
     await prewriteNext(run.n);   // 마지막 스텝 둘이 같이 돌다 끝났거나 앞서 못 불렀을 때
     // 2.115.0: 같은 코드의 스텝 CI로 바로 반영할 수 있는지 지금 본다(안 되면 최종 PR CI 완료 이벤트가 다시 봄). 2.120.0: 스텝 여럿도.
@@ -1941,8 +1998,8 @@ async function afterFinal(run, final, { autoMerge, risk, auto = SW().auto, scree
     }
     return;
   }
-  const why = risk.reasons.length ? risk.reasons.map((r) => r.reason).join(", ") : "auto_merge: false";
-  await save(run, { status: "awaiting_merge", pr: null, finalPr: final.number, risk: risk.level, screenGate },
+  const { why } = landing(run, risk);
+  await save(run, { status: "awaiting_merge", pr: null, finalPr: final.number, risk: risk.level, riskReasons: risk.reasons, screenGate },
     `🟡 전체 ${plan.steps.length}개 스텝 통과. **확인 필요** (${why}) → 최종 PR #${final.number}의 완공 보고서를 보고 반영해 주세요 (PR의 Merge 버튼).`);
 }
 
@@ -1964,6 +2021,15 @@ async function evaluateRecheck(run, pr, { reviewRunFailed = false, reviewRunAt =
   const gate = C.gateReason(sw) ?? (sw.opus ? null : "Opus OFF (재검수는 Claude Opus가 함)");
   if (gate) return holdWork(run, "recheck", gate);
   await releaseHold(run);
+  // 2.259.0: 어느 길로 왔든(멈췄다 다시 시작, 보는 중에 새 커밋) 엔진 밖 커밋이 있으면 일부 스텝이 아니라 최종 PR 전체를 본다. 이 한 곳에서 보지 않으면 좁게 본 PASS가 reviewedHead로 그 커밋까지 덮었다(#1017 검수).
+  if (!st.foreignCheck) {
+    const foreign = await foreignOnFinal(run, head);
+    if (foreign.length) {
+      await save(run, { recheck: run.plan.steps.map((s) => s.id), foreignCheck: true, claudeReviewFor: null },
+        `🔎 최종 PR #${pr.number}에 엔진이 만들지 않은(검수받지 않은) 커밋 ${foreign.length}개(${C.shortShas(foreign)})가 있어, 일부 스텝이 아니라 최종 PR 전체를 다시 검수합니다.`);
+      return evaluateRecheck(await loadRun(run.n), pr);
+    }
+  }
   const cr = claudeVerdictFor(st, comments, head);
   if (cr.result === "none") {
     if (reviewRunFailed && st.claudeReviewFor === head && !staleFailure(st, reviewRunAt)) {
@@ -1985,19 +2051,32 @@ async function evaluateRecheck(run, pr, { reviewRunFailed = false, reviewRunAt =
     const info = { ...(st.stepInfo ?? {}) };
     // 2.100.4: 엔진 밖 커밋 때문에 모든 스텝을 다시 본 경우엔 임시 통과였던 스텝만 검수자 표시를 바꾼다(나머지 스텝의 원래 검수 기록 유지).
     // 2.188.0 검수 #881: 원래 검수자(merged·codex)를 recheckedFrom으로 남긴다 — 속도 기록이 판정 없이 합쳐진 스텝을 Codex 한도 대체로 세지 않게.
-    for (const id of st.recheck ?? []) if (!st.foreignCheck || info[id]?.provisional) info[id] = { ...info[id], provisional: false, reviewer: "claude", ...(info[id]?.provisional ? { recheckedFrom: info[id].reviewer ?? null } : {}) };
+    const wide = st.foreignCheck || st.leftCheck || (st.recheck ?? []).some((id) => info[id]?.provisional), waited = unreviewed(run).some((id) => C.UNJUDGED.includes(info[id]?.reviewer));   // 고친 뒤 넓혀 본 것도 같다(2.259.0)
+    const seen = everGathered(info) ? (st.recheck ?? []).slice(-1) : st.recheck ?? [];   // 모은 스텝이 있어 넓혀 본 것이면 앞 스텝의 원래 검수 기록은 둔다
+    for (const id of st.recheck ?? []) if (info[id]?.provisional || (!wide && seen.includes(id))) info[id] = { ...info[id], provisional: false, reviewer: "claude", ...(info[id]?.provisional ? { recheckedFrom: info[id].reviewer ?? null } : {}) };
     // reviewedHead: 이 커밋까지는 Claude가 최종 PR 전체를 보고 통과시켰다 → 반영 직전 '엔진 밖 커밋' 확인에서 뺀다.
-    await save(run, { recheck: null, stepInfo: info, pr: null, finalReviewFix: null, foreignCheck: null, reviewedHead: head },
+    await save(run, { recheck: null, stepInfo: info, pr: null, finalReviewFix: null, foreignCheck: null, recheckOwed: null, leftCheck: null, reviewedHead: head },
       st.foreignCheck ? `✅ Claude 재검수 PASS (엔진 밖 커밋을 포함한 최종 PR 전체).` : `✅ Claude 재검수 PASS (Step ${(st.recheck ?? []).join(", ")}).`);
     const fresh = await loadRun(run.n);
-    await afterFinal(fresh, pr, { autoMerge: st.autoMerge !== false, risk: { level: st.risk ?? "low", reasons: st.riskReasons ?? [] } });
-    if (st.autoMerge !== false) return evaluateFinal(await gh().get(`/pulls/${pr.number}`), run.n);
+    // 2.259.0: 본문은 재검수 전에 쓴 것이라 '아직 검수를 받지 않았습니다'가 남는다 → 지금 기록으로 새로 쓴다(CI 재사용 표식은 그대로)
+    const land = landing(fresh);
+    if (waited || !land.merge) await finalReportFor(fresh, C.runBranch(run.n)).then(({ text }) => gh().patch(`/pulls/${pr.number}`, { body: [text, reuseLine(pr.body)].filter(Boolean).join("\n\n") })).catch((e) => log(`final PR #${pr.number}: report refresh after recheck failed: ${e.message}`));
+    await afterFinal(fresh, pr, { autoMerge: land.merge, risk: land.risk });
+    if (land.merge) return evaluateFinal(await gh().get(`/pulls/${pr.number}`), run.n);
     return;
   }
   const max = run.plan.max_retries;
-  if ((st.retries ?? 0) >= max) return block(run, `Claude 재검수 ${st.retries + 1}회 연속 FAIL`, pr.html_url, "review");
-  // 2.100.4: 엔진 밖 커밋 재검수의 FAIL은 앞 스텝 코드일 수 있다 → run 전체가 범위인 수정 지시(finalReviewFix)로 고친다.
-  await save(run, { status: "fixing", retries: (st.retries ?? 0) + 1, fixFrom: head, requestedAt: now(), ...(st.foreignCheck ? { finalReviewFix: true } : {}), ...SCREEN_ASK_RESET },
+  // 2.100.4: 엔진 밖 커밋 재검수의 FAIL은(2.259.0: 모은 스텝의 재검수도) 앞 스텝 코드일 수 있다 → run 전체가 범위인 수정 지시(finalReviewFix)로 고친다. 고치는 범위가 계획 전체면 다시 볼 범위도 모든 스텝이다
+  const whole = st.foreignCheck || everGathered(st.stepInfo) || (st.recheck ?? []).some((id) => id !== run.plan.steps.at(-1).id && C.UNJUDGED.includes(st.stepInfo?.[id]?.reviewer)) ? { finalReviewFix: true, recheck: run.plan.steps.map((s) => s.id) } : {};
+  if ((st.retries ?? 0) >= max) {
+    await save(run, whole);   // 다시 시작하면 이 자리(rechecking)로 돌아온다 → 그때도 모든 스텝을 남은 지적과 함께
+    return block(run, `Claude 재검수 ${st.retries + 1}회 연속 FAIL`, pr.html_url, "review");
+  }
+  if (whole.finalReviewFix) {   // 2.259.0: 이 커밋의 CI도 실패했으면 그 기록을 고치기 지시에 넘긴다
+    const checks = await ro().all(`/commits/${head}/check-runs`).catch(() => []);
+    if (C.ciVerdict(checks, SELF_CHECKS).result === "failure") await postCiLog(pr.number, head, checks);
+  }
+  await save(run, { status: "fixing", retries: (st.retries ?? 0) + 1, fixFrom: head, requestedAt: now(), recheckOwed: true, ...whole, ...SCREEN_ASK_RESET },
     `🔁 Claude 재검수 FAIL → run 브랜치에서 수정합니다 (${(st.retries ?? 0) + 1}/${max}).`);
   await dispatchWork(run, "fix");
 }
@@ -2051,6 +2130,26 @@ async function handleFinalConflict(run, pr) {
   return true;
 }
 
+/** 아직 임시 통과(재검수를 받지 않음)인 스텝. */
+const unreviewed = (run) => (run.plan?.steps ?? []).filter((s) => run.state?.stepInfo?.[s.id]?.provisional).map((s) => s.id);
+/**
+ * 2.259.0: 반영하기 전에 최종 PR의 재검수를 통과해야 하나 — 임시 통과가 남았거나, 최종 PR에서 고친 커밋이 아직 재검수를 통과하지 못했다(recheckOwed: 고친 커밋을 올리거나 재검수가 통과하지 못하면 켜고,
+ * PASS에서만 끈다). 재검수 표시(recheck)는 고치기가 실패하면 지워져서, 다시 시작하면 CI만 보고 합쳤다(#1017 여덟 번째 검수). 반영하는 길과 다시 시작하는 길은 모두 이것만 묻는다.
+ */
+const needsRecheck = (run) => unreviewed(run).length > 0 || !!run.state?.recheckOwed;
+
+/**
+ * 2.259.0: 임시 통과가 남은 채로는 어떤 길로 왔든 반영하지 않고 Claude 재검수로 보낸다. 재검수 지적을 고치다 실패하면(새 커밋 없음·한도·중단 보고) 재검수 표시가 지워진 채
+ * '최종' 자리에서 멈추고, 다시 시작하면 CI만 보고 합쳤다(#1017 검수 1). 여기로 온 계획은 앞 회차에 계획 전체를 고쳤거나 지금 커밋에 지적이 남아 있을 수 있어, 언제나 모든 스텝을
+ * 남은 지적과 함께 본다(finalReviewFix → review-prepare). 임시 통과 스텝만 보면 좁은 PASS가 전체 재검수 FAIL을 덮었다(#1017 네 번째 검수).
+ */
+async function recheckLeft(run, pr) {
+  const left = unreviewed(run), foreign = await foreignOnFinal(run, pr.head.sha);   // 멈춘 사이 사람이 넣은 커밋이 있으면 openFinal처럼 최종 PR 전체를 본다
+  await save(run, { status: "rechecking", pr: pr.number, finalPr: pr.number, recheck: run.plan.steps.map((s) => s.id), finalReviewFix: true, leftCheck: true, foreignCheck: foreign.length ? true : null, retries: 0, claudeReviewFor: null, ...SCREEN_ASK_RESET },
+    `🔎 ${left.length ? `Step ${left.join("·")}이 아직 임시 통과` : "최종 PR에서 고친 커밋이 아직 재검수를 통과하지 못한 상태"}${foreign.length ? `이고, 엔진이 만들지 않은(검수받지 않은) 커밋 ${foreign.length}개(${C.shortShas(foreign)})가 있어` : "라"}, 최종 PR #${pr.number}을 반영하기 전에 Claude(Opus)가 최종 PR 전체를 다시 검수합니다.`);
+  return evaluateRecheck(await loadRun(run.n), pr);
+}
+
 async function evaluateFinal(pr, n, opts = {}) {
   const run = await loadRun(n);
   if (await haltBrokenPlan(run)) return;   // 2.100.9
@@ -2058,6 +2157,7 @@ async function evaluateFinal(pr, n, opts = {}) {
   if (st?.status === "rechecking" && st.finalPr === pr.number) return evaluateRecheck(run, pr, opts);
   if (!st || st.status !== "finalizing" || st.finalPr !== pr.number) return;
   if (await handleFinalConflict(run, pr)) return;
+  if (needsRecheck(run)) return recheckLeft(run, pr);   // 2.259.0   // 2.259.0
   const finalChecks = await ro().all(`/commits/${pr.head.sha}/check-runs`);
   const ci = C.ciVerdict(finalChecks, SELF_CHECKS);
   log(`final PR #${pr.number}: ci=${ci.result} mergeable=${pr.mergeable}`);
@@ -2097,7 +2197,7 @@ async function evaluateFinal(pr, n, opts = {}) {
     if (C.finalCiFixable({ auto: SW().auto, state: st, head: pr.head.sha, failed: ci.failed })) {
       const k = (st.ciFixes ?? 0) + 1;
       await postCiLog(pr.number, pr.head.sha, finalChecks);   // 2.165.0 검사 기록(PR 댓글)
-      await save(run, { status: "fixing", pr: pr.number, finalPr: pr.number, ciFix: true, ciFixFor: pr.head.sha, ciFixes: k, recheck: [run.plan.steps.at(-1).id], fixFrom: pr.head.sha, requestedAt: now(), claudeReviewFor: null, ...SCREEN_ASK_RESET },
+      await save(run, { status: "fixing", pr: pr.number, finalPr: pr.number, ciFix: true, ciFixFor: pr.head.sha, ciFixes: k, recheck: everGathered(st.stepInfo) ? run.plan.steps.map((s) => s.id) : [run.plan.steps.at(-1).id], fixFrom: pr.head.sha, requestedAt: now(), claudeReviewFor: null, ...SCREEN_ASK_RESET },
         `🔧 최종 PR #${pr.number}의 CI가 실패했습니다(${names}). main을 합쳐 Claude에게 원인 수정을 맡겼습니다 (${k}/${C.FINAL_CI_FIX_MAX}). 고친 뒤 Claude가 다시 검수하고, 통과해야 반영합니다.`);
       await dispatchWork(await loadRun(n), "fix");
       return;
@@ -2234,6 +2334,8 @@ async function stepMergeShas(run, commits) {
 async function stepCiReuse(run, pr, finalChecks, { waitChecks = false } = {}) {
   const steps = run.plan?.steps ?? [];
   if (!steps.length) return C.stepCiCovers({ stepCount: 0 });
+  // 2.259.0: 모아서 넣은 스텝은 CI 결과를 안 보고 합쳤고, 통합 갈래와 견준 마지막 스텝 CI는 그 스텝이 바꾼 파일을 보지 않는다(바뀐 파일만 보는 검사) → main과 견주는 최종 PR CI를 기다린다
+  if (everGathered(run.state?.stepInfo)) return { ok: false, why: "검수·CI를 모아 받은 스텝이 있음" };
   let p = null, sameCode = false;
   if (steps.length === 1) {
     const stepPr = run.state?.passed?.[steps[0].id];
@@ -2492,8 +2594,9 @@ async function samePhotosPass(run, pr, photosSha = null, photosPr = null) {
   }
 }
 
-/** 2.106.0: 최종 PR의 커밋이 모두 통과한 스텝 PR의 합치기 커밋인가(core.finalCoveredBySteps). */
+/** 2.106.0: 최종 PR의 커밋이 모두 통과한 스텝 PR의 합치기 커밋인가(core.finalCoveredBySteps). 2.259.0: 모아 넣은 스텝은 자기 PR에서 CI·앱 검수를 받지 않아 아니다. */
 async function finalStepCovered(run, head) {
+  if (everGathered(run.state?.stepInfo)) return false;
   const commits = await compareCommits(head);
   return C.finalCoveredBySteps(commits, { stepShas: await stepMergeShas(run, commits) });
 }
@@ -3358,6 +3461,9 @@ async function prepare() {
     prompt = C.implementPrompt(run.plan, step, run.lane != null
       ? { passed: Object.keys(st.passed ?? {}).map(Number), concurrent: Object.keys(st.lanes ?? {}).map(Number).filter((k) => k !== step) }
       : null, { prior: (st.attempt ?? 1) > 1 ? await priorFindingsFor(n, step, st.attempt, null, run.state?.startedAt) : [] });   // 2.190.0 다시 만들기: 앞 시도 지적
+    // 2.259.0: 모아 검수에서 돌아와 다시 만드는 것이면, 지적이 앞 스텝 코드에 있을 수 있다
+    const before = (st.attempt ?? 1) > 1 && run.lane == null ? gathered(st.stepInfo) : [];
+    if (before.length) prompt += `\n\n## 아직 검수 전인 앞 스텝\n스텝 ${before.join("·")}의 코드는 이미 이 갈래에 있지만 검수를 통과하지 않았고, 이 스텝의 PR에서 함께 검수받는다. 위 지적이 그 코드에 있으면 그것도 이번에 고친다.`;
     // 2.253.0 [시간]: 감사받는 동안 미리 쓴 초안이 있으면 풀어 놓고 이어 쓰게 한다(draft.mjs). 첫 스텝의 첫 시도만.
     if (draftOn(env) && (st.attempt ?? 1) === 1 && step === run.plan.steps[0].id && !isMockup(run.plan)) {
       const d = await takeDraft({ n, step: run.plan.steps[0], git, pushTo: pushUrl(), log });
@@ -3402,8 +3508,9 @@ async function prepare() {
     branch = pr.head.ref;
     git("fetch", "origin", branch);
     git("checkout", "-B", branch, `origin/${branch}`);
-    const { inline, reviews } = await reviewFindingsFor(pr.number, pr.head.sha);
-    prompt = withToolGuide(C.finalReviewFixPrompt(run.plan, { findings: inline, reviewBodies: reviews, round: st.retries ?? 1, maxRetries: run.plan.max_retries }), run.plan, step, "fix", []);
+    const { inline, reviews } = await reviewFindingsFor(pr.number, pr.head.sha), ci = C.ciVerdict(await ro().all(`/commits/${pr.head.sha}/check-runs`).catch(() => []), SELF_CHECKS);
+    const ciLog = ci.result === "failure" ? C.ciLogFrom(await gh().all(`/issues/${pr.number}/comments`), pr.head.sha, OWNER) : null;   // 2.259.0: CI를 고친 뒤 재검수에서 돌아온 때처럼 CI가 아직이거나 또 실패했을 수 있다
+    prompt = withToolGuide(C.finalReviewFixPrompt(run.plan, { ciResult: ci.result, ciFailed: ci.failed, ciLog, findings: inline, reviewBodies: reviews, round: st.retries ?? 1, maxRetries: run.plan.max_retries, unreviewed: unreviewed(run).filter((id) => C.UNJUDGED.includes(st.stepInfo?.[id]?.reviewer)), byCodex: unreviewed(run).filter((id) => !C.UNJUDGED.includes(st.stepInfo?.[id]?.reviewer)) }), run.plan, step, "fix", []);
   } else {
     const pr = await gh().get(`/pulls/${st.pr}`);
     ownPr = pr;
@@ -3725,26 +3832,41 @@ async function resolveCodexThreads(prNumber) {
 /** 2.20.0: 커밋 단계가 찾은 도구 규칙 위반 절을 PR 본문·수정 댓글의 요약 뒤에 붙인다. */
 const withRules = (summary) => [summary ?? "", env.TOOL_RULES ?? ""].filter(Boolean).join("\n\n");
 
-/** 2.258.0: 이 스텝 PR을 main으로 열까(one-pr.opensToMain). 못 읽으면 예전처럼 통합 갈래로. */
-async function startsOnMain(run, branch) {
-  const f = { on: onePrOn(env), steps: run.plan.steps.length, lane: run.lane ?? null, mockup: isMockup(run.plan) };
+/** 2.258.0: 이 스텝 PR을 main으로 열까(one-pr.opensToMain). 못 읽으면 예전처럼 통합 갈래로. group(2.259.0): 이 PR에서 함께 검수할 스텝. */
+async function startsOnMain(run, branch, group) {
+  const f = { on: onePrOn(env), whole: coversPlan(run.plan.steps, { ...run.state, group }), lane: run.lane ?? null, mockup: isMockup(run.plan) };
   if (!opensToMain({ ...f, behind: 0 })) return false;
   const cmp = await gh().get(`/compare/main...${encodeURIComponent(branch)}`).catch((e) => (log(`compare with main failed: ${e.message}`), null));
   return opensToMain({ ...f, behind: cmp?.behind_by });
 }
 
+/** 2.259.0: 스텝 갈래가 통합 갈래에 더하는 줄 수. 모르면 null(파일이 300개면 GitHub이 잘라 준 것). */
+async function addedLines(run, branch) {
+  const files = (await gh().get(`/compare/${encodeURIComponent(C.runBranch(run.n))}...${encodeURIComponent(branch)}`).catch((e) => (log(`added lines of ${branch} unknown: ${e.message}`), null)))?.files;
+  return Array.isArray(files) && files.length < 300 && files.every((f) => Number.isFinite(f.additions)) ? files.reduce((n, f) => n + f.additions, 0) : null;
+}
+
+/** 2.259.0 [시간]: 마지막이 아닌 스텝은 검수를 기다리지 않고 모으고(gather), 모은 것은 뒤 스텝과 함께 한 번에 검수한다(group). 판단은 gather.mjs. */
+async function gatherFor(run, branch) {
+  const st = run.state, mockup = isMockup(run.plan), on = gatherOn(env);
+  const many = run.plan.steps.length > 1 && run.lane == null && !mockup && (on || gathered(st.stepInfo).length > 0);
+  const lines = many ? await addedLines(run, branch) : null;
+  return { lines, ...gatherPlan({ on, steps: run.plan.steps, step: st.step, stepInfo: st.stepInfo, lines, lane: run.lane ?? null, mockup, attempt: st.attempt ?? 1 }) };
+}
+
 async function openStepPR(run, branch, summary, note = "", tools = env.TOOLS ?? "") {
   const step = run.state.step;
   const step0 = run.plan.steps.find((s) => s.id === step);
-  const toMain = await startsOnMain(run, branch);
+  const { gather, group, lines } = await gatherFor(run, branch);
+  const toMain = !gather && await startsOnMain(run, branch, group);
   const pr = await gh().post("/pulls", {
     title: `[run #${run.n}] Step ${step}: ${step0.title}`,
     head: branch,
     base: toMain ? "main" : C.runBranch(run.n),
-    body: C.prBody(run.n, run.plan, step, summary, tools, env.MODEL ?? "", { toMain }),
+    body: C.prBody(run.n, groupView(run.plan, { group, step, status: "reviewing" }), step, summary, tools, env.MODEL ?? "", { toMain, gather }),
   });
-  const patch = { status: "reviewing", pr: pr.number, reviewRequestedAt: now(), nudged: [], codexReviewFor: null, codexFallbackFor: null, codexFallbackWhy: null, claudeReviewFor: null };
-  await save(run, patch, `📝 Step ${step} PR #${pr.number}을 열었습니다${note}. 검수와 CI를 기다립니다.`);
+  const patch = { status: "reviewing", pr: pr.number, group, gather: gather ? { pr: pr.number, lines } : null, reviewRequestedAt: now(), nudged: [], codexReviewFor: null, codexFallbackFor: null, codexFallbackWhy: null, claudeReviewFor: null };
+  await save(run, patch, `📝 Step ${step} PR #${pr.number}을 열었습니다${note}. ${gather ? "검수와 CI는 뒤 스텝과 모아서 한 번에 받습니다." : group ? `Step ${group.join("·")}을 모아 검수와 CI를 한 번에 받습니다.` : "검수와 CI를 기다립니다."}`);
   if (run.lane != null) await confirmLaneRecord(run, step, pr.number, patch);
   await prewriteNext(run.n, (r) => stepView(r, step)?.state?.pr === pr.number);
   // 2.17.0 (S5): ask for the review now, not when CI or the next patrol wakes the engine.
@@ -3780,7 +3902,8 @@ async function recoverPushedWork(run) {
   const [owner] = REPO.split("/");
   const open = await gh().get(`/pulls?state=open&head=${encodeURIComponent(`${owner}:${branch}`)}`);
   if (open.length) {
-    await save(run, { status: "reviewing", pr: open[0].number, reviewRequestedAt: now(), nudged: [], codexReviewFor: null, codexFallbackFor: null, codexFallbackWhy: null, claudeReviewFor: null },
+    const g = await gatherFor(run, branch), inRun = open[0].base?.ref === C.runBranch(run.n);   // 2.259.0: main으로 열린 PR은 모으지 않는다(검수 없이 main에 들어감)
+    await save(run, { status: "reviewing", pr: open[0].number, group: g.group, gather: g.gather && inRun ? { pr: open[0].number, lines: g.lines } : null, reviewRequestedAt: now(), nudged: [], codexReviewFor: null, codexFallbackFor: null, codexFallbackWhy: null, claudeReviewFor: null },
       `♻️ Step ${st.step} PR #${open[0].number}을 찾아 검증 단계로 이어갑니다.`);
     await evaluatePR(open[0].number).catch((e) => log(`review request failed (patrol retries): ${e.message}`));
     return true;
@@ -3833,14 +3956,16 @@ async function publish() {
     const keyRejected = env.WORK_RESULT !== "success" && env.CLAUDE_AUTH === "failed" && !(until && Date.parse(until) > Date.now());
     if (keyRejected) await noteClaudeAuth(gh(), REPO, true, log);
     const keyWhy = `Claude가 로그인 열쇠(CLAUDE_CODE_OAUTH_TOKEN)를 거절했습니다(만료·취소). 사람 할 일의 '새 열쇠 넣기'를 한 뒤 orch:go를 다시 붙여 주세요.`;
+    // 2.259.0: 고친 커밋을 올린 뒤 저장 전에 끊긴 것이면(머리가 고치기 전과 다름) 그 커밋도 재검수를 받아야 한다. 못 읽으면 받게 한다
+    const recheckOwed = st.recheckOwed || (!st.mergeMain && (await gh().get(`/pulls/${st.pr}`).then((p) => p.head.sha !== st.fixFrom, () => true))) || null;
     if (st.finalReviewFix) {
       // 2.93.0: 최종 PR 검수 지적 수정이 안 되면 CI 수정처럼 최종 PR을 살린 채 'final' 중단(스텝을 다시 하지 않음).
-      await save(run, { status: "finalizing", finalReviewFix: null, recheck: null, pr: null });
+      await save(run, { status: landing(run).merge ? "finalizing" : "awaiting_merge", finalReviewFix: null, recheck: null, recheckOwed, pr: null });
       return block(stepView(await loadRun(n), step), keyRejected ? `최종 PR 검수 지적을 고치는 중 ${keyWhy}` : `최종 PR 검수 지적을 자동으로 고치지 못했습니다 (${why}). 지적을 보고 고친 뒤 orch:go를 다시 붙이거나 직접 반영해 주세요.`, RUN_URL, "final");
     }
     if (st.ciFix) {
       // 2.70.0: 최종 PR CI 자동 수정이 안 되면 최종 PR을 살린 채 'final' 중단(재개하면 다시 최종 PR 판단으로).
-      await save(run, { status: "finalizing", ciFix: null, recheck: null, pr: null });
+      await save(run, { status: "finalizing", ciFix: null, recheck: null, recheckOwed, pr: null });
       return block(stepView(await loadRun(n), step), keyRejected ? `최종 PR CI 실패를 고치는 중 ${keyWhy}` : `최종 PR CI 실패를 자동으로 고치지 못했습니다 (${why}). 원인을 고치고 orch:go를 다시 붙여 주세요.`, RUN_URL, "final");
     }
     await save(run, { status: st.mergeFrom ?? "finalizing", mergeMain: null, mergeFiles: null, pr: st.finalPr ?? st.pr });
@@ -3875,7 +4000,7 @@ async function publish() {
   if (st.recheck?.length) {
     const what = st.ciFix ? `CI 실패 수정 ${st.ciFixes ?? 1}회차 반영` : st.finalReviewFix ? `최종 PR 검수 지적 수정 ${st.retries}회차 반영` : `재검수 수정 ${st.retries}회차 반영`;
     if (env.SUMMARY || env.MODEL || env.TOOL_RULES) await gh().post(`/issues/${st.pr}/comments`, { body: `${C.LOG_MARK}\n**${what}**${env.MODEL ? ` · 구현 모델: ${env.MODEL}` : ""}\n\n${withRules(env.SUMMARY)}` });
-    await save(run, { status: "rechecking", reviewRequestedAt: now(), ciFix: null },
+    await save(run, { status: "rechecking", reviewRequestedAt: now(), ciFix: null, recheckOwed: true },
       st.ciFix ? `🔍 최종 PR CI 실패를 고쳐 푸시했습니다. Claude가 최종 PR 전체를 다시 검수하고, CI까지 통과하면 반영합니다 (최종 PR #${st.pr}).`
         : st.finalReviewFix ? `🔍 최종 PR 검수 지적을 고쳐 푸시했습니다. Claude가 최종 PR 전체를 다시 검수하고, CI까지 통과하면 반영합니다 (최종 PR #${st.pr}).`
         : `🔍 재검수 지적을 고쳐 푸시했습니다. Claude가 다시 검수합니다 (최종 PR #${st.pr}).`);
@@ -3910,26 +4035,38 @@ async function reviewPrepare() {
     return;
   }
   setOutput("skip", "false");
+  const base = `origin/${st.group && !recheck ? "main" : pr.base.ref}`;   // 2.259.0: 모아 검수는 앞 스텝이 이미 통합 갈래에 있어 main과 견줘야 모두 보인다
   // 2.92.0: 검수 기억 — 이 PR 앞선 커밋의 FAIL 지적을 검수자에게 넘긴다(읽기 실패면 없이 검수).
   const previous = recheck ? [] : C.previousFailFindings(await ro().all(`/issues/${prNumber}/comments`).catch((e) => (log(`previous findings read failed: ${e.message}`), [])), sha);
   if (env.REVIEWER === "codex") {
     // Direct Codex review (2.17.0): only step reviews; the final-PR re-check stays Claude's (the other AI).
     const tmp = env.RUNNER_TEMP ?? ".";
-    fs.writeFileSync(path.join(tmp, "review-prompt.md"), C.reviewPrompt(run.plan, st.step, `origin/${pr.base.ref}`, { reviewer: "codex", previous }));
+    fs.writeFileSync(path.join(tmp, "review-prompt.md"), C.reviewPrompt(run.plan, st.step, base, { reviewer: "codex", previous }));
     fs.writeFileSync(path.join(tmp, "review-schema.json"), JSON.stringify(C.REVIEW_SCHEMA));
     return;
   }
   // 2.93.0: 최종 PR 검수 지적 수정 뒤 재검수는 고친 지적(그 커밋의 Codex 앱 인라인 지적 + 앞 커밋 엔진 FAIL 지적)을 먼저 확인한다.
-  const finalReview = recheck && st.finalReviewFix ? await finalReviewFindings(prNumber, st.fixFrom, sha).catch((e) => (log(`final review findings read failed: ${e.message}`), [])) : null;
+  // 2.259.0: 지금 커밋에 이미 FAIL이 있으면(고치기가 끝나지 못함, 횟수를 넘겨 멈췄다 다시 시작) 어느 길로 왔든 그 지적을 넘긴다. 전에는 앞 커밋의 지적만 '고쳤다'고 넘겼다.
+  const unfixed = !!recheck && (await ro().all(`/issues/${prNumber}/comments`).catch(() => [])).some((c) => { const v = C.isTrustedActionsBot(c.user) && C.parseClaudeReview(c.body); return v && v.sha === sha && v.verdict === "FAIL"; });
+  let unread = false;
+  const findings = recheck && (st.finalReviewFix || unfixed) ? await finalReviewFindings(prNumber, st.fixFrom, unfixed ? null : sha, sha).catch((e) => (log(`final review findings read failed: ${e.message}`), unread = true, [])) : null;
+  // 2.259.0: 넘길 지적이 없으면 '지적이 있어 고쳤다'고 적지 않는다(판정 없이 끝난 재검수 뒤). 임시 통과가 있으면 그 까닭을, 없으면 최종 PR에 새 커밋이 들어온 까닭을 적는다
+  const finalReview = findings && !findings.length && !unfixed && !unread ? null : findings;
   const reasons = Object.fromEntries((st.recheck ?? []).map((id) => [id, C.provisionalReason(st.stepInfo?.[id])]).filter(([, r]) => r));
-  setOutput("prompt", pytestRule(recheck ? C.recheckPrompt(run.plan, st.recheck ?? [], `origin/${pr.base.ref}`, { finalReview, reasons }) : C.reviewPrompt(run.plan, st.step, `origin/${pr.base.ref}`, { previous }), splitsPytest("."), C.PYTEST_TEXTS));
+  setOutput("prompt", pytestRule(recheck ? C.recheckPrompt(run.plan, st.recheck ?? [], base, { finalReview, unfixed, reasons }) : C.reviewPrompt(run.plan, st.step, base, { previous }), splitsPytest("."), C.PYTEST_TEXTS));
 }
 
-async function finalReviewFindings(prNumber, fixFrom, head) {
-  const inline = (await ro().all(`/pulls/${prNumber}/comments`))
-    .filter((c) => C.isTrustedCodex(c.user) && fixFrom && (c.commit_id === fixFrom || c.original_commit_id === fixFrom))
+async function finalReviewFindings(prNumber, fixFrom, head, sha) {
+  const comments = await ro().all(`/issues/${prNumber}/comments`);
+  // 2.259.0: 앱 지적은 방금 고친 커밋(fixFrom)의 것만이 아니라, 재검수를 통과한 뒤로 나온 것 모두 — 재검수가 판정 없이 끝나 한 번 더 고치면 fixFrom이 바뀌어 앞 커밋의 지적을 아무도 확인하지 않았다
+  // 확인된 것으로 치는 때는 지적이 나온 커밋이 아닌 다른 커밋을 그 뒤에 재검수가 통과시켰을 때뿐: 앱과 재검수는 같은 커밋을 나란히 보므로, 같은 커밋의 PASS는 고쳤다는 확인이 아니다
+  const passes = comments.flatMap((c) => { const v = C.isTrustedActionsBot(c.user) ? C.parseClaudeReview(c.body) : null; return v?.verdict === "PASS" ? [{ sha: v.sha, at: c.created_at ?? "" }] : []; });
+  const at = (c) => c.original_commit_id ?? c.commit_id, inline = (await ro().all(`/pulls/${prNumber}/comments`))
+    .filter((c) => C.isTrustedCodex(c.user) && ((fixFrom && (c.commit_id === fixFrom || at(c) === fixFrom)) || (at(c) !== sha && !passes.some((p) => p.sha !== at(c) && p.at > (c.created_at ?? "")))))
     .map((c) => ({ path: c.path, line: c.line ?? c.original_line ?? null, body: String(c.body ?? "").slice(0, 600) }));
-  return [...inline, ...C.previousFailFindings(await ro().all(`/issues/${prNumber}/comments`), head)].slice(0, 15);
+  // 엔진 검수의 FAIL을 먼저(지금 커밋의 것이 밀려나지 않게). 넘친 것은 몇 개인지 적는다
+  const all = [...C.previousFailFindings(comments, head), ...inline], max = 15;
+  return all.length > max ? [...all.slice(0, max), { path: "(그 밖)", line: null, body: `지적 ${all.length - max}개를 줄였다. 최종 PR의 검수 댓글에서 확인한다.` }] : all;
 }
 
 async function reviewPublish() {

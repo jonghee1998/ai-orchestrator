@@ -12,18 +12,19 @@ export function onePrOn(e = {}) {
   return raw === "" || raw === "on" || raw === "true" || raw === "1";
 }
 
-/** 스텝 PR을 main으로 열어도 되나. behind: 스텝 갈래가 main보다 뒤진 커밋 수(뒤졌으면 겹쳐서 CI가 아예 안 돌 수 있다). */
-export const opensToMain = ({ on, steps, lane = null, mockup = false, behind = null }) => !!on && steps === 1 && lane == null && !mockup && behind === 0;
+/** 스텝 PR을 main으로 열어도 되나. whole: 이 PR이 계획 전체를 담나(gather.coversPlan). behind: 스텝 갈래가 main보다 뒤진 커밋 수 — 뒤져도 CI는 main과 합친 코드로 돌지만, 모르면 열지 않는다. */
+export const opensToMain = ({ on, whole, lane = null, mockup = false, behind = null }) => !!on && !!whole && lane == null && !mockup && Number.isInteger(behind);
 
 /** 검수·CI를 통과한, main으로 연 스텝 PR을 그대로 main에 합치면 안 되는 이유. 하나라도 모르거나 다르면 이유를 준다(null이면 됨). */
-export function notToMain({ on, steps, provisional, autoMerge, screenGate, behind, leftBehind, cancelling }) {
+export function notToMain({ on, whole, provisional, autoMerge, screenGate, behind, leftBehind, foreign, cancelling }) {
   if (!on) return "스위치 꺼짐";
-  if (steps !== 1) return "계획이 한 단계가 아님";
+  if (!whole) return "이 PR이 계획 전체를 담지 않음";
   if (provisional) return "임시 통과라 최종 PR에서 다시 검수";
   if (!autoMerge) return "사람이 반영할 계획";
   if (screenGate !== false) return screenGate ? "화면이 바뀌어 사진 확인이 필요" : "화면이 바뀌었는지 모름";
-  if (behind !== 0) return "그사이 main이 바뀜";
+  if (behind !== 0) return "CI가 돈 뒤 main이 바뀜";
   if (leftBehind !== 0) return "통합 갈래에 이 PR이 담지 않은 커밋이 있음";
+  if (foreign !== 0) return "엔진 밖 커밋이 들어 있어 최종 PR에서 전체를 다시 검수";
   if (cancelling) return "취소 라벨이 붙어 있음";
   return null;
 }

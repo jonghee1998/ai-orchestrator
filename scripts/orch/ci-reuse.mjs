@@ -14,7 +14,7 @@
 //     전체 테스트를 건너뛴다(full=false — 타입 검사·가벼운 테스트·빌드는 그대로). 하나라도 다르면 예전처럼.
 // 같은 코드에 같은 전체 테스트를 이미 통과했을 때만이라 검사하는 내용은 그대로다(사용자 12-22 "1번부터": 최종 PR 검사 재사용).
 // 의존 없음 외 markers.mjs만 — tests-needed(프로젝트 CI)와 main(엔진)이 같이 쓴다.
-import { writeMarker, readMarker } from "./markers.mjs";
+import { writeMarker, readMarker, markerSpans } from "./markers.mjs";
 
 export const NOTICE_TITLE = "orch-tests-needed";
 export const MARKER_KIND = "ci-reuse";
@@ -62,6 +62,12 @@ export function passedPrNumbers(passed) {
 export function reuseMarker({ head, tree, pr }) {
   if (!SHA_RE.test(String(head ?? "")) || !SHA_RE.test(String(tree ?? "")) || !Number.isInteger(pr)) return "";
   return writeMarker(MARKER_KIND, { head, tree, pr });
+}
+
+/** 본문에 든 표식 줄 그대로(마지막 것). 본문을 새로 쓸 때 옮겨 담는다 — 없애면 최종 PR 검사가 전체 테스트를 다시 돌린다(2.259.0). */
+export function reuseLine(body) {
+  const at = markerSpans(body, MARKER_KIND).at(-1);
+  return at ? String(body).slice(at.start, at.end) : "";
 }
 
 /**

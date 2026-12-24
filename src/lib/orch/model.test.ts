@@ -5,6 +5,7 @@ import { readRepo, writeSwitch } from "./github";
 import { formatKstShort } from "../time/kst";
 import { readFileSync, readdirSync, statSync } from "node:fs";
 import { join } from "node:path";
+import { runPosition } from "./lifecycle";
 
 const planBlock = (steps = 2) => "```json\n" + JSON.stringify({
   goal: "역할 유틸 추가",
@@ -212,6 +213,17 @@ test("parseRun steps: in progress → passed / current / pending", () => {
   assert.deepEqual(r.steps[0], { id: 1, title: "s1", state: "passed", checks: [{ text: "x", done: true }], model: null, task: "t" });
   assert.equal(r.planModel, null);
   assert.deepEqual(r.steps[1].checks, [{ text: "x", done: false }]);
+});
+
+test("parseRun steps: 검수를 뒤 스텝과 모아 받는 스텝은 검수받을 때까지 통과로 세지 않는다 (엔진 2.259.0)", () => {
+  const info = { 1: { provisional: true, reviewer: "gathered" } }, seen = (state: object) => { const r = stepsOf(24, { step: 2, passed: { 1: 5 }, stepInfo: info, ...state }); return [states(r).join(), r.passed, r.steps[0].checks[0].done]; };
+  assert.deepEqual(seen({ status: "implementing" }), ["pending,current,pending", 0, false]);
+  assert.deepEqual(seen({ status: "rechecking", step: 3, passed: { 1: 5, 2: 6, 3: 7 } }), ["pending,passed,passed", 2, false]);
+  assert.deepEqual(seen({ status: "implementing", stepInfo: { 1: { reviewer: "claude", gathered: true } } }), ["passed,current,pending", 1, true]);
+  assert.deepEqual(seen({ status: "done", step: 3, passed: { 1: 5, 2: 6, 3: 7 } }), ["passed,passed,passed", 3, true]);
+  // 모두 만들어 최종 PR의 재검수에서 멈추면 '통합'에서 멈춘 것이고, 단계에서 멈추면 그 단계다
+  const at = (state: object) => runPosition(stepsOf(24, { status: "blocked", stepInfo: info, ...state }))!.label;
+  assert.equal(at({ step: 3, passed: { 1: 5, 2: 6, 3: 7 }, finalPr: 20 }), "멈춤(통합)"); assert.match(at({ step: 3, passed: { 1: 5, 2: 6 } }), /^멈춤\(Step 3\)/);
 });
 
 test("parseRun: plan.model, steps[].model and steps[].task are kept", () => {
