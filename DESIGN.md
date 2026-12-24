@@ -33,7 +33,7 @@ rounded:
 - `tailwind.config.ts` — 색 토큰, `max-w-app`
 - `src/app/globals.css` — 전역 고정값
 - `src/app/layout.tsx` — 페이지 틀, 글꼴 import, themeColor
-- `src/components/ui.tsx` — Card, PageTitle, 상태 배지
+- `src/components/ui.tsx` — Card, PageTitle, 버튼·입력칸 공용 클래스
 - `src/components/icons.tsx` — 공용 SVG 아이콘, 상태 아이콘
 - `src/components/BottomNav.tsx` — 하단 탭
 - `src/components/orch/OrchPanels.tsx` — 작업 카드, tone 함수, 버튼, 스위치, 접기, 사용량 막대
@@ -151,10 +151,9 @@ Card만 옅은 그림자를 씁니다: `0 1px 2px rgba(17,20,24,.04), 0 4px 16px
 - 카드 안 목록은 `ROW`(`border-t border-border py-3`) 줄 구분선 하나. 승인 대기 계획·아이디어함·결정 필요·ON/OFF·패치노트·구조가 이 모양입니다.
 - 아이디어함 한 줄: 제목(굵게) · '날짜 · 저장소 · 상태' 한 줄 · 오른쪽 '#번호' accent 링크(원문).
 
-### 상태 배지 (`src/components/ui.tsx`)
+### 상태 배지
 
-- 모양: `inline-flex rounded-full px-2.5 py-1 text-xs font-medium`. 색: 상태색 10% 바탕 + 상태색 글자. 꺼짐·대기·완료(프로젝트)는 `bg-unknown/10 text-text-muted`. 큐·검수 중은 `bg-accent-dim text-accent`.
-- UnknownTag: `text-text-muted ring-1 ring-inset ring-unknown/30`.
+- 배지 코드는 `ui.tsx`가 아니라 쓰는 화면 안에 있습니다(아래 '작업 상태 배지' 등). 모양: `inline-flex rounded-full px-2.5 py-1 text-xs font-medium`. 색: 상태색 10% 바탕 + 상태색 글자. 꺼짐·대기·완료(프로젝트)는 `bg-unknown/10 text-text-muted`. 큐·검수 중은 `bg-accent-dim text-accent`.
 
 ### 아이콘 (`src/components/icons.tsx`)
 
