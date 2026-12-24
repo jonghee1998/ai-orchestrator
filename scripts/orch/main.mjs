@@ -1094,10 +1094,14 @@ async function startRun(run, sender) {
 }
 
 /** 진행 중이거나 막 중단된(사람 판단 대기 전) 다른 run. 사람 판단 대기(isParked) run은 막지 않는다. */
+/** 한 줄: 기다리는 계획 여럿을 한 번에 볼 때 도는 계획은 한 번만 읽는다(startWaitingInner가 켜고 끔). 끄면 부를 때마다 읽는다. */
+let READ_ONCE = null;
+const once = (key, read) => (READ_ONCE ? (READ_ONCE[key] ??= read()) : read());
+
 async function activeRuns(exclude) {
   const out = [];
   for (const label of [C.LABELS.run, C.LABELS.blocked]) {
-    const list = await gh().all(`/issues?labels=${encodeURIComponent(label)}&state=open`);
+    const list = await once(label, () => gh().all(`/issues?labels=${encodeURIComponent(label)}&state=open`));
     for (const i of list) if (i.number !== exclude && C.blocksOtherRuns(i) && !out.includes(i.number)) out.push(i.number);   // 2.95.5: 판정은 core 한 곳
   }
   return out;
@@ -1108,12 +1112,11 @@ async function activeRuns(exclude) {
  * ORCH_PARALLEL — 끄면 1) 안이고 모두와 바꾸는 경로가 겹치지 않으면(C.plansDisjoint) 막지 않는다. 계획을 못 읽으면 막는다(예전처럼 기다림).
  * @returns {{block: number[], alongside: number[]}} alongside: 막지 않고 같이 도는 run
  */
-async function blockingRuns(plan, exclude, started = [], memo = null) {   // memo(한 줄): 기다리는 계획 여럿을 한 번에 볼 때 도는 계획은 한 번만 읽는다
-  const active = memo ? (memo.active ??= await activeRuns(null)).filter((x) => x !== exclude) : await activeRuns(exclude);
-  const busy = [...new Set([...active, ...started.filter((x) => x !== exclude)])], read = (b) => loadRun(b).catch(() => null);
+async function blockingRuns(plan, exclude, started = []) {
+  const busy = [...new Set([...(await activeRuns(exclude)), ...started.filter((x) => x !== exclude)])];
   if (!busy.length) return { block: [], alongside: [] };
   const others = [];
-  for (const b of busy) others.push({ n: b, run: await (memo ? (memo[b] ??= read(b)) : read(b)) });
+  for (const b of busy) others.push({ n: b, run: await once(`run ${b}`, () => loadRun(b).catch(() => null)) });
   // 2.198.0 [시간]: 화면 사진 확인(orch:screen-ok)만 기다리는 run은 AI를 쓰지 않으니 동시 실행 상한에서 뺀다(경로 겹침은 그대로 본다).
   // 퀀트 계획 10개가 마지막에 사진 확인을 중간 19분·길게는 223분 기다리는 동안 상한 2자리 중 하나를 잡고 있어 다음 계획이 줄 섰다.
   // 상한 1(ORCH_PARALLEL=1·off — 동시 실행을 끈 저장소)이면 예전처럼 사진 대기 run도 센다(검수: 끄는 스위치는 그대로 하나씩).
@@ -2457,10 +2460,11 @@ async function pendingDeps(after) {
 /** 방금 끝난 계획을 기다리던(orch:wait) 계획 중 선행 계획이 모두 끝난 것을 시작한다. */
 let STARTING_WAITING = false;
 async function startWaiting(doneN) {
-  STARTING_WAITING = true;
-  try { return await startWaitingInner(doneN); } finally { STARTING_WAITING = false; }
+  STARTING_WAITING = true; READ_ONCE = Q.oneQueue(env) ? {} : null;
+  try { return await startWaitingInner(doneN); } finally { STARTING_WAITING = false; READ_ONCE = null; }
 }
 async function startWaitingInner(doneN) {
+  const begin = async (w) => { READ_ONCE &&= {}; await start(w, OWNER); READ_ONCE &&= {}; };   // 시작 앞뒤로는 새로 읽는다: 방금 시작한 계획과 겹치는 것을 또 시작하지 않게
   // 2.25.0: 같은 이유 반복 알림(orch:alert)이 열려 있으면 자동 모드가 쓴 계획은 시작하지 않는다 — 닫히면 다음 순찰(G1)이 시작한다.
   // 사람이 쓴 계획·사람이 orch:go로 재개한 멈춘 run은 사람의 판단이라 그대로 둔다.
   const alert = openAlert(await gh().get(`/issues?labels=${encodeURIComponent(ALERT_LABEL)}&state=open&per_page=10`).catch(() => []));
@@ -2468,7 +2472,6 @@ async function startWaitingInner(doneN) {
   let hold = null;   // 2.246.0 로드맵 일을 저절로 해도 되나(필요할 때 한 번만 읽음)
   // 닫다가 실패해도 뒤에 기다리는 시킨 계획은 계속 본다(이 계획은 순찰 G7·다음 순찰이 다시 봄)
   const drop = (w) => closeHeld(gh(), w.n).then(() => setLabels(w.n, [], [C.LABELS.wait])).catch((e) => log(`startWaiting #${w.n}: close failed (${e.message})`));
-  const memo = Q.oneQueue(env) ? {} : null;
   const startedNow = [];   // 2.191.0: 이번에 시작한 run(라벨이 목록에 늦게 보일 수 있어 따로 셈)
   for (const is of [...(waiting ?? [])].sort((a, b) => a.number - b.number)) {
     if (is.pull_request) continue;
@@ -2497,7 +2500,7 @@ async function startWaitingInner(doneN) {
     if (!ls && w.plan.after?.length && !(SW().auto && prewritten(w.issue, w.plan))) {
       // 2.191.2(#894 검수 참고): 순찰(doneN 없음)에서 시작하면 '선행 계획 #null'로 남았다 — 선행 계획 번호(after)를 적는다.
       await tell(w.n, C.afterStartText(doneN, w.plan.after));
-      await start(w, OWNER);   // 저장 전에 실패하면 여기서 멈춘다 — 이어 가면 뒤 계획도 차례로 orch:wait를 잃는다(장애가 계획이 아니라 GitHub 쪽일 때)
+      await begin(w);   // 저장 전에 실패하면 여기서 멈춘다 — 이어 가면 뒤 계획도 차례로 orch:wait를 잃는다(장애가 계획이 아니라 GitHub 쪽일 때)
       continue;
     }
     // 2.15.0: 자동 모드에서 '하나씩' 규칙으로 기다리던 계획은 가장 오래된 것 하나만, 진행 중인 run이 없을 때 시작한다.
@@ -2505,7 +2508,7 @@ async function startWaitingInner(doneN) {
     // 2.191.0: 진행 중인 run과 경로가 겹치지 않으면(상한 안) 같이 시작한다(blockingRuns).
     const mock = isMockup(w.plan);
     if (!SW().auto) continue;
-    const { block, alongside, why } = mock ? { block: [], alongside: [] } : await blockingRuns(w.plan, w.n, startedNow, memo);
+    const { block, alongside, why } = mock ? { block: [], alongside: [] } : await blockingRuns(w.plan, w.n, startedNow);
     const verb = ls ? "재개" : "시작";
     if (block.length) {
       // 2.198.0 [버그]: 기다리던 계획(doneN)이 끝났는데 다른 계획 때문에 계속 기다리면, 안내가 끝난 계획 번호에 머물지 않게 막는 계획을 다시 적는다
@@ -2519,7 +2522,7 @@ async function startWaitingInner(doneN) {
     if (!mock) startedNow.push(w.n);
     // 같이 시작·재개하는 안내는 start()의 시작·재개 문이 남긴다(두 번 쓰지 않게, 그 문이 다시 세어 다르게 판단하면 그쪽 글만 남음).
     if (!alongside.length) await tell(w.n, doneN ? `▶️ 진행 중이던 계획 #${doneN}이 끝나 ${verb}합니다.` : `▶️ 진행 중인 계획이 없어 ${verb}합니다.`);
-    await start(w, OWNER);
+    await begin(w);
   }
 }
 
