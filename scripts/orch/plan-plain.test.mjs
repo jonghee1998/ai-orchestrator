@@ -1,0 +1,109 @@
+// 2.244.0: 계획의 쉬운 설명 칸(plain) — 상황판이 작업 이름으로 보여 주는 글. 규칙(core)·쓰기(plan-next)·고치기(plan-revise)·이어받기(pm-unblock이 쓰는 replacePlan)를 함께 본다.
+import "./test-env.mjs";
+import test from "node:test";
+import assert from "node:assert/strict";
+import { fileURLToPath } from "node:url";
+import { execFile } from "node:child_process";
+import http from "node:http";
+import path from "node:path";
+import os from "node:os";
+import fs, { readFileSync } from "node:fs";
+import * as C from "./core.mjs";
+import { parseNextPlan } from "./plan-next.mjs";
+import { planHash } from "./plan-review.mjs";
+import { decideRevise, replacePlan, checkRevised, revisePrompt, applyChanges, plainChanged } from "./plan-revise.mjs";
+
+const PLAN = { goal: "목표", steps: [{ id: 1, title: "스텝", task: "do", done_when: ["npm test 통과"] }] };
+const body = (p = PLAN) => "계획\n\n```json\n" + JSON.stringify(p) + "\n```\n\n끝";
+const BOT = { id: 41898282, login: "github-actions[bot]", type: "Bot" };
+const review = (round, verdict, findings = [{ step: 1, severity: "high", body: "고칠 것" }]) => ({
+  user: BOT, body: `<!-- orch-plan-review:v1 ${JSON.stringify({ round, hash: `h${round}`, verdict, reviewer: "codex", findings })} -->\n### 감사` });
+const issue = (o = {}) => ({ state: "open", title: "[plan] x", labels: [], body: body(), ...o });
+
+test("2.244.0 [없음·경계·모양] plainProblem: 쉬운 설명이 없거나 길거나 코드 이름이 들어가면 이유, 맞으면 null", () => {
+  for (const v of [undefined, null, 3, {}, "", "  \n"]) assert.equal(C.plainProblem(v), "없음", String(v));
+  assert.equal(C.plainProblem("가".repeat(C.PLAIN_MAX)), null);
+  assert.match(C.plainProblem("가".repeat(C.PLAIN_MAX + 1)), /너무 김\(81자\)/);
+  assert.match(C.plainProblem("첫 줄\n둘째 줄"), /줄바꿈/);
+  assert.match(C.plainProblem("Fix the page"), /한국어/);
+  for (const v of ["`goal`을 고쳐요", "adj_factor를 채워요", "OrchPanels.tsx를 고쳐요", "#758을 고쳐요", "data.json을 바꿔요"]) assert.match(C.plainProblem(v), /코드 이름/, v);
+  for (const v of ["주식이 쪼개진 날 화면에 가짜 급락이 나오지 않게 고쳐요", "AI 팀 화면에서 1.5배 빨리 열려요"]) assert.equal(C.plainProblem(v), null, v);
+  // 지시에 적은 좋은 예는 통과하고 나쁜 예는 걸린다
+  const [, good, bad] = /좋은 예: "([^"]+)"\. 나쁜 예: "([^"]+)"/.exec(C.PLAN_PLAIN_RULE);
+  assert.equal(C.plainProblem(good), null); assert.match(C.plainProblem(bad), /코드 이름/);
+});
+
+test("2.244.0 [모양·실패] boardFields: 상황판 칸(phase·plain)만 원문에서, 깨졌거나 없으면 빈 객체. 계획 해시에는 안 들어감", () => {
+  const of = (p) => "글\n```json\n" + (typeof p === "string" ? p : JSON.stringify(p)) + "\n```";
+  assert.deepEqual(C.boardFields(of({ ...PLAN, phase: "3", plain: "쉬운 말", extra: 1 })), { phase: "3", plain: "쉬운 말" });
+  assert.deepEqual(C.boardFields(of({ ...PLAN, phase: null })), {});
+  for (const b of [null, undefined, "", "블록 없음", of("{깨짐"), of("null"), of("3"), of("[1]")]) assert.deepEqual(C.boardFields(b), {}, String(b));
+  assert.deepEqual(C.parsePlan(of({ ...PLAN, plain: "쉬운 말" })).plan, C.parsePlan(of(PLAN)).plan, "plain이 있어도 감사·승인에 쓰는 계획은 같음");
+});
+
+test("2.244.0 [경로] 계획 쓰기·고치기 지시가 쉬운 설명(plain)을 넣게 하고, 쓴 plain은 Issue 본문에 남는다", async () => {
+  const src = readFileSync(new URL("./plan-next.mjs", import.meta.url), "utf8");
+  assert.match(src, /^ {4}C\.PLAN_PLAIN_RULE,$/m, "계획 쓰기 지시에 규칙");
+  assert.match(src, /\\"plain\\":/, "계획 JSON 형식 예시에 칸");
+  const r = parseNextPlan("[plan] 제목\n\n설명\n```json\n" + JSON.stringify({ plain: "쉬운 말이에요", ...PLAN }) + "\n```");
+  assert.equal(r.ok, true); assert.match(r.body, /"plain":"쉬운 말이에요"/); assert.ok(!("plain" in r.plan));
+});
+
+test("2.244.0 [없음·이어받음] 고칠 때 쉬운 설명(plain)이 없으면 채우라고 하고, 있으면 남기고, AI가 빠뜨리거나 비우면 지금 값을 이어받는다", () => {
+  const ask = (plan) => revisePrompt({ plan, review: { round: 1, findings: [] }, final: false });
+  assert.ok(ask(PLAN).includes(C.PLAN_PLAIN_RULE)); assert.match(ask(PLAN), /지금 계획의 `plain`: 없음\. 지적에 없어도 이번에 쓰거나 고친다/);
+  assert.match(ask({ ...PLAN, plain: "쉬운 말이에요" }), /`plain`은 그대로 둔다/);
+  const d = decideRevise({ issue: issue({ body: body({ plain: "쉬운 말이에요", phase: "2", ...PLAN }) }), comments: [review(1, "REVISE")], auto: true });
+  assert.deepEqual([d.plan.plain, d.plan.phase], ["쉬운 말이에요", "2"]);
+  for (const out of [{ ...PLAN, goal: "새 목표" }, { ...PLAN, plain: "" }, { ...PLAN, plain: null }, { ...PLAN, plain: 3 }, { partial: true, context: "새" }]) {
+    assert.equal(checkRevised(JSON.stringify(out), d.plan, { final: false, whole: false }).plan.plain, "쉬운 말이에요", JSON.stringify(out));
+  }
+  assert.ok(!("plain" in checkRevised(JSON.stringify({ ...PLAN, plain: " " }), PLAN, { final: false, whole: false }).plan), "처음부터 없으면 빈 칸을 남기지 않음");
+  assert.equal(checkRevised(JSON.stringify({ partial: true, plain: "더 쉬운 말이에요" }), d.plan, { final: true, whole: false }).plan.plain, "더 쉬운 말이에요", "마지막 라운드에도 쉬운 설명은 고칠 수 있음");
+  assert.match(applyChanges(d.plan, { partial: true, plain: ["목록"] }).error, /글이 아님/);
+  assert.match(applyChanges(d.plan, { partial: true, plain: "" }).error, /비워 적음/);
+});
+
+test("2.244.0 [경계] plainChanged: 새 글이 있고 지금과 다를 때만 — 비움·같음·글 아님은 바뀐 것이 아님", () => {
+  assert.equal(plainChanged({ plain: "가" }, {}), true); assert.equal(plainChanged({ plain: "가" }, { plain: "나" }), true);
+  for (const [a, b] of [[{ plain: "가" }, { plain: "가" }], [{ plain: " " }, { plain: "가" }], [{}, { plain: "가" }], [{ plain: 3 }, {}], [null, null]]) assert.equal(plainChanged(a, b), false);
+});
+
+test("2.244.0 [경로] replacePlan: 엔진 칸만 남은 계획(PM 자동 재개)을 넣어도 phase·plain이 본문에 남고, 새 값이 있으면 새 값", () => {
+  const now = body({ phase: "2", plain: "쉬운 말이에요", ...PLAN }), raw = (b) => JSON.parse(C.planBlockRe().exec(b)[1]);
+  const slim = raw(replacePlan(now, C.parsePlan(now).plan));
+  assert.deepEqual([slim.phase, slim.plain, slim.goal], ["2", "쉬운 말이에요", "목표"]);
+  assert.equal(raw(replacePlan(now, { ...PLAN, plain: "새 말이에요" })).plain, "새 말이에요");
+  assert.deepEqual(Object.keys(raw(replacePlan(body(), PLAN))), ["goal", "steps"], "원래 없으면 안 생김");
+});
+
+test("2.244.0 [순서] publish 실제 실행: 쉬운 설명만 고치면 본문을 한 번 고친 뒤 바로 시작(다음 감사를 기다리며 멈추지 않음), 계획도 고치면 전처럼 다음 감사를 기다림", async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "rev-plain-")), calls = [], it = { ...issue(), number: 7, user: { login: "o" }, labels: [] };
+  const server = http.createServer((q, res) => { let b = ""; q.on("data", (x) => (b += x)); q.on("end", () => {
+    calls.push([q.method, q.url.replace(/\?.*/, ""), b]);
+    res.writeHead(200, { "content-type": "application/json" });
+    res.end(JSON.stringify(q.method === "GET" ? (/comments/.test(q.url) ? (/page=1/.test(q.url) ? [review(1, "REVISE")] : []) : it) : {})); }); });
+  await new Promise((r) => server.listen(0, "127.0.0.1", r));
+  const hook = path.join(dir, "hook.mjs"); fs.writeFileSync(hook, `const real = globalThis.fetch; globalThis.fetch = (u, o) => real(String(u).replace("https://api.github.com", "http://127.0.0.1:${server.address().port}"), o);`);
+  fs.mkdirSync(path.join(dir, ".orch"));
+  const run = (out) => new Promise((ok) => { calls.length = 0; fs.writeFileSync(path.join(dir, ".orch/PLAN_REVISED.json"), JSON.stringify(out));
+    execFile(process.execPath, ["--import", hook, fileURLToPath(new URL("./plan-revise.mjs", import.meta.url)), "publish"], { cwd: dir, encoding: "utf8",
+      env: { ...process.env, RUNNER_TEMP: dir, BOT_PAT: "p", GITHUB_TOKEN: "t", GITHUB_REPOSITORY: "o/r", ISSUE: "7", ORCH_AUTO: "on", REVISE_MODE: "false", ORCH_REDISPATCH_WAIT_MS: "0" } },
+      (_e, o, err) => ok({ log: o + err, writes: calls.filter((c) => c[0] !== "GET").map((c) => `${c[0]} ${c[1].split("/").pop()}`), patched: calls.filter((c) => c[0] === "PATCH").map((c) => JSON.parse(c[2]).body), notes: calls.filter((c) => /comments$/.test(c[1]) && c[0] === "POST").map((c) => JSON.parse(c[2]).body) })); });
+  try {
+    const only = await run({ partial: true, plain: "쉬운 말이에요" });
+    assert.deepEqual(only.writes, ["PATCH 7", "POST comments", "POST labels"], only.log); assert.match(only.patched[0], /"plain": "쉬운 말이에요"/); assert.match(only.notes[0], /쉬운 설명만 고치고 바로 시작/);
+    // AI가 고치는 사이 사람이 쉬운 설명만 넣은 것은 '계획이 바뀜'이 아님 — 결과를 버리지 않는다
+    fs.writeFileSync(path.join(dir, "plan-revise-seen"), JSON.stringify([1, planHash(C.parsePlan(body()).plan)])); it.body = body({ plain: "사람이 쓴 말이에요", ...PLAN });
+    const kept = await run({ partial: true, context: "새 맥락" }); assert.deepEqual(kept.writes, ["PATCH 7", "POST comments"], kept.log); assert.match(kept.patched[0], /사람이 쓴 말이에요/);
+    it.body = body(); fs.rmSync(path.join(dir, "plan-revise-seen"));
+    const both = await run({ partial: true, plain: "쉬운 말이에요", context: "새 맥락" });
+    assert.deepEqual(both.writes, ["PATCH 7", "POST comments"], both.log); assert.match(both.patched[0], /새 맥락/); assert.match(both.patched[0], /쉬운 말이에요/);
+    // 쉬운 설명과 함께 적은 다른 고침이 아무것도 안 바꾸면, '고칠 것 없음'으로 시작하지 않고 계획 전체를 쓰게 다시 부른다(올리기 전 검수 지적)
+    for (const noop of [{ steps: [{ id: 1, task: "do" }] }, { goal: "목표" }, { steps: [{ id: 1, model: null }] }]) {
+      const r = await run({ partial: true, plain: "쉬운 말이에요", ...noop });
+      assert.deepEqual(r.writes, ["POST dispatches"], JSON.stringify(noop) + r.log);
+    }
+    assert.deepEqual((await run({ partial: true })).writes, ["POST comments", "POST labels"], "고칠 것이 없으면 본문은 그대로");
+  } finally { server.close(); fs.rmSync(dir, { recursive: true, force: true }); }
+});

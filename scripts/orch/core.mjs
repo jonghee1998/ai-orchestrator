@@ -137,6 +137,30 @@ export function parsePlan(body) {
   return validatePlan(raw);
 }
 
+/**
+ * 2.244.0: 상황판만 읽는 맨 위 칸(phase = 로드맵 단계, plain = 쉬운 설명 한 문장). parsePlan은 엔진이 쓰는 칸만 남기고 계획 해시(감사 통과 표시)에도
+ * 넣지 않으므로 원문에서 따로 읽는다. 계획을 고쳐 쓰는 곳(plan-revise.replacePlan — PM 자동 재개도 씀)이 이 값을 이어받는다.
+ */
+export const BOARD_FIELDS = Object.freeze(["phase", "plain"]);
+export function boardFields(body) {
+  let raw;
+  try { raw = JSON.parse(PLAN_RE.exec(body ?? "")?.[1] ?? "null"); } catch { return {}; }
+  if (!raw || typeof raw !== "object") return {};
+  return Object.fromEntries(BOARD_FIELDS.filter((k) => raw[k] !== undefined && raw[k] !== null).map((k) => [k, raw[k]]));
+}
+/** 쉬운 설명 길이 상한(지시에 적는 값). 상황판 화면은 계획 #984가 만든다. */
+export const PLAIN_MAX = 80;
+export const PLAN_PLAIN_RULE = `- **쉬운 설명 \`plain\`(2.244.0)**: 계획 JSON 맨 위에 \`"plain"\`을 꼭 넣는다. 상황판이 이 글을 작업 이름으로 보여 준다. 이 일을 처음 보는 사용자가 읽고 바로 알도록 '무엇이 어떻게 달라지는지'를 쉬운 한국어 한 문장으로 쓴다(${PLAIN_MAX}자 안, 해요체). 파일·함수·칸 이름, 코드 표시, 이슈 번호, 풀어 쓰지 않은 기술 용어는 쓰지 않는다. 좋은 예: "주식이 쪼개진 날 화면에 가짜 급락이 나오지 않게 고쳐요". 나쁜 예: "prices_daily.adj_factor를 포털 기준가로 채운다".`;
+/** 쉬운 설명이 규칙에 맞지 않는 이유 한 줄, 맞으면 null. 막는 검사가 아니라 고치는 AI에게 알려 주는 글이다. */
+export function plainProblem(v) {
+  if (typeof v !== "string" || !v.trim()) return "없음";
+  const t = v.trim(), n = [...t].length;
+  if (/[\r\n]/.test(t)) return "한 문장이 아님(줄바꿈)";
+  if (n > PLAIN_MAX) return `너무 김(${n}자)`;
+  if (!/[가-힣]/.test(t)) return "한국어가 아님";
+  return /`|#\d|\b\w+_\w+\b|\b[\w-]+\.(?:mjs|cjs|js|tsx?|py|sql|md|json|ya?ml)\b/.test(t) ? "코드 이름이나 번호가 들어감" : null;
+}
+
 const isStr = (v) => typeof v === "string" && v.trim().length > 0;
 const isStrArr = (v) => Array.isArray(v) && v.every(isStr);
 const isPathStr = (v) => isStr(v) && v.length <= 200 && !v.trim().startsWith("/") && !/(^|\/)\.\.(\/|$)/.test(v);
