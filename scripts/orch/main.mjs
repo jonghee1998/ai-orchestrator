@@ -2330,13 +2330,18 @@ function finalReviewFinding(comments, head) {
   return null;
 }
 
+/** 2.248.0: 끝난 계획에 다음 후보를 따로 댓글로. 진행 기록(orch:log)이 아니다 — 후보 제목의 낱말(충돌·한도 등)이 속도·회고 집계에 섞이지 않게. */
+async function tellNextUp(n) {
+  const text = nextUpText(await readFound(ro()), await readAuto(ro()));
+  if (text) await gh().post(`/issues/${n}/comments`, { body: text });
+}
 async function finishRun(run, line) {
   // 2.100.8: 같은 run을 다른 실행이 이미 완료 처리했으면 두 번 하지 않는다(완료 댓글·다음 계획 호출·대기 계획 시작이 겹침).
   const live = await gh().get(`/issues/${run.n}`).catch(() => null);
   if (live && C.readState(live.body, run.n)?.status === "done") return log(`run #${run.n} already finished by another run`);
-  const next = await readFound(ro()).then(nextUpText).catch((e) => (log(`run #${run.n}: 다음 후보를 읽지 못함 (${e.message})`), ""));   // 2.248.0
-  await save(run, { status: "done" }, `${line}${next}`);
+  await save(run, { status: "done" }, line);
   await closeDone(run);
+  await tellNextUp(run.n).catch((e) => log(`run #${run.n}: 다음 후보를 적지 못함 (${e.message})`));   // 2.248.0: 완료 처리가 다 끝난 뒤 — 못 적어도 완료는 그대로
 }
 /** 끝난 run의 라벨·닫기·다음 계획. orch:run은 맨 나중에 뗀다 — 중간에 끊기면 '끝났는데 orch:run이 붙은 계획'(열렸든 닫혔든)으로 남아 순찰 G12가 마저 한다(2.212.0). */
 async function closeDone(run) {

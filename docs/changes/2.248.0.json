@@ -5,11 +5,11 @@
   "title": "일이 끝나면 다음 후보를 같이 알려 드려요",
   "items": [
     "계기: 새 일은 시키신 것만 시작하게 바꾼 뒤, 다음에 뭘 할지 보려면 아이디어함을 매번 열어 보셔야 했어요.",
-    "이제 계획이 끝나면 완료 기록에 다음 후보가 한두 개 적혀요. 로드맵 일이 먼저예요.",
-    "다음 할 일은 하던 일의 마지막 확인 중에 미리 골라 둬요. 시작은 고르신 뒤에만 해요.",
+    "이제 계획이 끝나면 그 Issue에 다음 후보가 한두 개 적혀요. 로드맵 일이 먼저예요.",
+    "시작은 고르신 뒤에만 해요.",
     "재발 방지: 후보가 빠지거나, 후보를 못 읽어 완료가 막히면 테스트가 실패해요."
   ],
-  "dev": "work-source.mjs nextUpText → main.mjs finishRun 완료 댓글. plan-next gate는 wantNext면 앞 계획이 끝나는 중(base)에도 목록 실행을 하고, 그 갈래의 로드맵으로 단계를 대조. 시험: flow.test·cli-paths.test(2.221.0 안)·work-source.test의 2.248.0.",
+  "dev": "work-source.mjs nextUpText → main.mjs finishRun이 완료 처리 뒤 tellNextUp으로 따로 댓글(orch:log 아님, 속도·회고 집계와 분리). 시험: flow.test·work-source.test의 2.248.0.",
   "docs": [
     "docs/ORCH_MANUAL.md"
   ]
