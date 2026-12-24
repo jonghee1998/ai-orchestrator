@@ -1093,11 +1093,13 @@ try {
     if (count !== "2") problems.push(`${P}: 결정 필요 제목 숫자가 '${count}' (2 이어야 함: #15와 둘째 저장소 #33) — ${head}`);
     if (await pg.evaluate(() => document.documentElement.scrollWidth > document.documentElement.clientWidth)) problems.push(`${P}: 가로 넘침`);
     await pg.goto(`${base}/agents`);
-    try { await pg.getByTestId("orch-agent-user").waitFor({ state: "visible", timeout: 15000 }); }
-    catch { problems.push(`${P}: /agents 에 orch-agent-user 줄이 보이지 않음`); return; }
-    const user = ((await pg.getByTestId("orch-agent-user").textContent()) ?? "").replace(/\s+/g, " ");
-    if (!user.includes("#15")) problems.push(`${P}: /agents 사용자 줄에 #15 가 없음 (${user.slice(0, 120)})`);
-    if (user.includes("#14")) problems.push(`${P}: /agents 사용자 줄에 #14 가 있음 (저절로 이어질 멈춤은 빠져야 함)`);
+    // 사용자 차례인 작업은 작은 글이 '나 · '로 시작한다
+    const mine = pg.getByTestId("orch-agent-work").filter({ hasText: /나 · (멈춤 확인 필요|반영 승인 대기|사진 확인 대기)/ });
+    try { await mine.first().waitFor({ state: "visible", timeout: 15000 }); }
+    catch { problems.push(`${P}: /agents 에 사용자 차례('나 · …') 작업이 보이지 않음`); return; }
+    const user = (await mine.allTextContents()).join(" ").replace(/\s+/g, " ");
+    if (!user.includes("#15")) problems.push(`${P}: /agents 사용자 차례 작업에 #15 가 없음 (${user.slice(0, 120)})`);
+    if (user.includes("#14")) problems.push(`${P}: /agents 사용자 차례 작업에 #14 가 있음 (저절로 이어질 멈춤은 빠져야 함)`);
   };
   if (!SWITCH) {
     for (const kind of ["long", "short"]) {
