@@ -3063,7 +3063,16 @@ test("2.238.0 [경로·실패·겹침] 진행 중인 계획의 취소가 어느 
     const { i, n } = live("finalizing"); i.labels.push({ name: "orch:cancel" }); let seen = 0, hit = null;
     db.outage = { left: 1e9, hit: (method, p) => { if (hit || ++seen < at || state(n).status === "cancelled" || (method === "PATCH" && p === `/issues/${n}`)) return false; hit = `${method} ${p}`; i.body = C.composeBody(i.body, C.parsePlan(i.body).plan, { ...state(n), status: "done", updatedAt: new Date(Date.now() + 1).toISOString() }); i.state = "closed"; i.labels = i.labels.filter((l) => l.name !== "orch:run").concat({ name: "orch:done" }); return false; } };
     await cancelEvent(i); db.outage = null; if (!hit) break; assert.equal(state(n).status, "done", `${at} ${hit}`);
-  } assert.ok(at > 4, String(at)); closeAll(); db.cancelledRuns = [];
+  } assert.ok(at > 4, String(at));
+  // 순찰이 취소를 다 살핀 뒤 반영하기 전 어느 요청에서 새 취소가 붙음 — 반영 직전에 다시 본다
+  await withSwitches({ ORCH_AUTO: "on" }, async () => { let k = 1; for (; ; k++) {
+    const { i, n, pr } = live("finalizing"); db.events[n].pop(); let seen = 0, hit = null, after = false;
+    db.outage = { left: 1e9, hit: (method, p) => { if (hit) { after ||= !pr.merged_at && method === "GET" && p === `/issues/${n}`; return false; } if (++seen < k || pr.merged_at) return false; hit = `${method} ${p}`; after = method === "GET" && p === `/issues/${n}`; i.labels.push({ name: "orch:cancel" }); db.events[n].push({ event: "labeled", label: { name: "orch:cancel" }, actor: { login: OWNER.login }, created_at: iso(0) }); return false; } };
+    await fire("schedule", {}); db.outage = null; if (!hit) break; if (after) assert.ok(!pr.merged_at, `${k} ${hit}`);
+  } assert.ok(k > 8, String(k)); });
+  // 같은 취소가 거의 동시에 두 번 처리됨(취소 이벤트와 순찰) — 한 박자·두 박자 어긋나도 한 번 취소한 것과 같음
+  for (const gap of [0, 1, 2]) { const { i, n, pr, next } = live("finalizing"); i.labels.push({ name: "orch:cancel" }); const first = cancelEvent(i); for (let g = 0; g < gap; g++) await Promise.resolve(); await Promise.all([first, fire("schedule", {})]); assert.equal(state(n).status, "cancelled", String(gap)); assert.deepEqual(labels(n), [], String(gap)); assert.equal(pr.state, "closed"); assert.ok(!pr.merged_at); assert.equal(state(next.number)?.status, "implementing", `${gap}: 뒤 계획`); }
+  closeAll(); db.cancelledRuns = [];
 });
 
 test("after 대기 중인 B를 취소하면 B를 기다리던 C가 시작 (2.15.1)", async () => {
