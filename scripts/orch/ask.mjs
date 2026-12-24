@@ -7,7 +7,7 @@
 import crypto from "node:crypto";
 import * as C from "./core.mjs";
 import { readMarker, writeMarker, stripMarkers } from "./markers.mjs";
-import { TIMERS, minutesSince } from "./reconcile.mjs";
+import { TIMERS, minutesSince, isPlanIssue } from "./reconcile.mjs";
 import { bashRule, PLAN_BASH } from "./bash-rule.mjs";
 import { withTestSwitches } from "./test-switches.mjs";
 
@@ -23,9 +23,18 @@ export const ASK_ONE_STEP = "- **스텝은 하나가 기본이다.** 스텝마�
 /** 켜져 있나(저장소 변수 ORCH_ASK, 기본 켬). 읽을 수 없는 값은 끔 — PM이 예전처럼 계획을 직접 쓴다. */
 export const askOn = (e = {}) => ["", "on", "true", "1"].includes(String(withTestSwitches(e).ORCH_ASK ?? "").trim().toLowerCase());
 
-/** 부탁 Issue인가. 공개 저장소라 소유자가 쓴 글만 — 남이 쓴 글은 라벨이 붙은 뒤에도 고칠 수 있다(시작 라벨 orch:go와 같은 기준). */
 const byOwner = (i) => i?.author_association === "OWNER";
-export const isAsk = (i) => !!i && !i.pull_request && i.state === "open" && C.hasLabel(i, ASK_LABEL) && byOwner(i);
+/**
+ * 부탁으로 받을 수 없는 까닭 [이유, 그때 맞는 방법], 받을 수 있으면 null. 라벨 이벤트·순찰·계획 쓰기가 모두 이 판단 하나만 쓴다.
+ * 공개 저장소라 소유자가 쓴 글만 — 남이 쓴 글은 라벨이 붙은 뒤에도 고칠 수 있다(시작 라벨 orch:go와 같은 기준). 계획을 부탁으로 받으면 옮기며 닫을 때 돌던 계획이 취소된다.
+ */
+export function askRefusal(i) {
+  const own = `소유자 이름으로 새 Issue를 열어 \`${ASK_LABEL}\` 라벨을 붙여 주세요.`;
+  if (i.pull_request) return ["PR이 아니라 Issue만 받습니다.", own];
+  if (isPlanIssue(i) || C.hasLabel(i, C.LABELS.run)) return ["이미 계획입니다.", `시작하려면 \`${C.LABELS.go}\` 라벨을 붙여 주세요.`];
+  return byOwner(i) ? null : ["공개 저장소라 소유자가 직접 쓴 Issue만 받습니다.", own];
+}
+export const isAsk = (i) => !!i && i.state === "open" && C.hasLabel(i, ASK_LABEL) && !askRefusal(i);
 /** 이 계획이 어느 부탁에서 왔나(번호 또는 null). 올리다 끊겨도 같은 부탁의 계획을 두 번 만들지 않게 본문에 적는다. */
 export const askedBy = (plan) => readMarker(plan?.body, "asked")?.ask ?? null;
 const askKey = (i) => crypto.createHash("sha256").update(`${i.title}\n${i.body ?? ""}`).digest("hex").slice(0, 16);
@@ -48,10 +57,15 @@ async function writeNote(gh, n, id, text, state) {
 /** 쉬는 중인가(한도가 풀리는 때까지, 아니면 쓰기 시작한 뒤 askCoolMin분). */
 export const askRests = (st, nowMs = Date.now()) => Date.parse(st?.until ?? "") > nowMs || (!!st?.at && !st.until && minutesSince(st.at, nowMs) < TIMERS.askCoolMin);
 
-/** 지금 쓸 부탁 하나(번호가 작은 것부터, 쉬는 것은 건너뜀)와 그 상태 댓글. 없으면 null. plan-next와 순찰 G14가 같이 쓴다. */
+/** 지금 쓸 부탁 하나(번호가 작은 것부터, 쉬는 것은 건너뜀)와 그 상태 댓글. 없으면 null. 받을 수 없는 것(PR 포함)은 이유를 적고 라벨을 뗀다. plan-next와 순찰 G14가 같이 쓴다. */
 export async function nextAsk(gh, nowMs = Date.now()) {
-  const asks = (await gh.all(`/issues?labels=${encodeURIComponent(ASK_LABEL)}&state=open`)).filter(isAsk).sort((a, b) => a.number - b.number);
+  const asks = (await gh.all(`/issues?labels=${encodeURIComponent(ASK_LABEL)}&state=open`)).filter((i) => i.state === "open" && C.hasLabel(i, ASK_LABEL)).sort((a, b) => a.number - b.number);
+  // 먼저 받을 수 없는 것을 모두 돌려보낸다. 이것이 실패해도 다른 부탁과 자동 계획은 막지 않는다(다음 순찰에 다시)
   for (const issue of asks) {
+    const bad = askRefusal(issue);
+    if (bad) await refuseAsk(gh, issue, ...bad).catch((e) => console.log(`[ask] #${issue.number}: 돌려보내지 못함 (${e?.status ?? "오류"})`));
+  }
+  for (const issue of asks.filter(isAsk)) {
     const note = askNote(await gh.all(`/issues/${issue.number}/comments`));
     if (!askRests(note.state, nowMs)) return { issue, note };
   }
@@ -136,7 +150,7 @@ export async function fileAsk(gh, { number: n, title, body }, { next, none, limi
     return null;
   }
   if (!had && (issue.title !== title || (issue.body ?? "") !== (body ?? ""))) {
-    await writeNote(gh, n, id, "✍️ 쓰는 사이 글이 바뀌어 새 글로 다시 씁니다.", {});
+    await writeNote(gh, n, id, "✍️ 쓰는 사이 글이 바뀌어 새 글로 다시 씁니다.", { tries: state.tries });   // 쉬지 않되 횟수는 이어 센다
     return null;
   }
   const r = had ? { kind: "plan" } : askResult({ state, next, none, limit });

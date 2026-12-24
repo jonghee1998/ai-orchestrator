@@ -26,7 +26,7 @@ const fakeGh = (issues, comments = {}) => {
 
 test("부탁: 소유자가 쓴 열린 Issue에 라벨이 있을 때만", () => {
   assert.equal(isAsk(ask(1)), true);
-  for (const o of [{ author_association: "NONE" }, { author_association: "COLLABORATOR" }, { state: "closed" }, { labels: [] }, { pull_request: {} }]) assert.equal(isAsk(ask(1, o)), false, JSON.stringify(o));
+  for (const o of [{ author_association: "NONE" }, { author_association: "COLLABORATOR" }, { state: "closed" }, { labels: [] }, { pull_request: {} }, { title: "[plan] 환율" }, { labels: [{ name: ASK_LABEL }, { name: "orch:run" }] }]) assert.equal(isAsk(ask(1, o)), false, JSON.stringify(o));
   assert.equal(isAsk(null), false);
 });
 
@@ -36,7 +36,7 @@ test("부탁 고르기: 번호가 작은 것부터, 쉬는 것은 건너뛴다. 
   assert.equal(await pick([ask(3), ask(4), ask(9)], { 3: [note({ tries: 1, at: iso(-5) })], 4: [note({ tries: 0, at: iso(-60), until: iso(30) })] }), 9);
   assert.equal(await pick([ask(3)], { 3: [note({ tries: 1, at: iso(-5) })] }), null);
   assert.equal(await pick([ask(3)], { 3: [note({ tries: 1, at: iso(-5) }, { author_association: "NONE" })] }), 3);
-  assert.equal(await pick([ask(3, { author_association: "NONE" })]), null);
+  assert.equal(await pick([ask(3, { author_association: "NONE" }), ask(4, { pull_request: {} }), ask(5)]), 5, "받을 수 없는 것이 뒤의 부탁을 막지 않는다");
   assert.equal(await pick([]), null);
   assert.deepEqual(askNote([note({ tries: 1 }), note({ tries: 2 }, { id: 901 })]), { id: 901, state: { tries: 2 } });
 });
@@ -114,12 +114,13 @@ test("쓰는 사이 라벨을 뗐거나 닫았으면 아무것도 올리지 않�
   assert.deepEqual(shown.calls.map(([, u]) => u), ["/issues/comments/900"], "'쓰고 있습니다'가 남지 않게 댓글만 고친다");
   for (const o of [{ labels: [] }, { state: "closed" }]) { const gh = fakeGh(ask(7, o)); assert.equal(await fileAsk(gh, ask(7), { next: good }), null); assert.equal(gh.calls.length, 0); }
 });
-test("쓰는 사이 부탁 글을 고쳤으면 옛 글로 쓴 계획을 버리고 라벨을 두며 쉬지 않고 다시 쓴다", async () => {
+test("쓰는 사이 부탁 글을 고쳤으면 옛 글로 쓴 계획을 버리고 라벨을 두며 쉬지 않고 다시 쓴다. 횟수는 이어 센다", async () => {
   for (const o of [{ body: "달러도 같이 고쳐 줘" }, { title: "다른 일" }, { body: null }]) {
     const gh = fakeGh(ask(7, o), { 7: [note({ tries: 2, at: iso(0) })] });
     assert.equal(await fileAsk(gh, ask(7), { next: good, none: "" }), null);
     assert.deepEqual(gh.calls.map(([, u]) => u), ["/issues/comments/900"], JSON.stringify(o));
-    assert.deepEqual(askNote([note({}, { body: gh.calls[0][2].body })]).state, {});
+    const st = askNote([note({}, { body: gh.calls[0][2].body })]).state;
+    assert.deepEqual([st, askRests(st, NOW)], [{ tries: 2 }, false], "글이 쓸 때마다 바뀌어도 세 번에서 멈춘다");
   }
 });
 test("돌려보냄: 이유를 적고 라벨만 떼며 열어 둔다", async () => {

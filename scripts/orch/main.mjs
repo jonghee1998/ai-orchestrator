@@ -25,7 +25,7 @@ import { checkOwnToken } from "./token-check.mjs";
 import { checkSetup, ENGINE_LABELS, HUB } from "./setup-check.mjs";
 import { noteBlock, nextBlocks, reasonKey, openAlert, ALERT_LABEL, alertSettled, SETTLED_NOTE } from "./repeat-guard.mjs";
 import { PLAN_MARK as AUTO_PLAN_MARK } from "./plan-next.mjs";
-import { ASK_LABEL, isAsk, nextAsk, askOn, refuseAsk } from "./ask.mjs";
+import { ASK_LABEL, askRefusal, nextAsk, askOn, refuseAsk } from "./ask.mjs";
 import { startPlan, selfWritten, readAuto, closeHeld, asPicked, readFound, nextUpText } from "./work-source.mjs";   // 2.245.0 저절로 시작해도 되는 일인지 한 곳
 import { nearlyDone, prewritten, baseLost } from "./prewrite.mjs";
 import { catchUpRunBranch } from "./run-catchup.mjs";
@@ -2566,14 +2566,12 @@ async function planRuns(issue, comments) {
   return out;
 }
 
-/** 2.250.0: 부탁 라벨이 붙음 → 계획 쓰기를 부른다. 받을 수 없는 것은 조용히 넘기지 않고 이유를 적고 라벨을 뗀다. */
+/** 2.250.0: 부탁 라벨이 붙음 → 계획 쓰기를 부른다. 받을 수 없는 것은 이유를 적고 라벨을 뗀다(PR 라벨은 이 이벤트로 오지 않아 순찰 G14가 nextAsk로 돌려보낸다). */
 async function takeAsk(n) {
   const issue = await gh().get(`/issues/${n}`);
   if (!C.hasLabel(issue, ASK_LABEL)) return log(`#${n}: 부탁 라벨이 그새 떼어짐`);
-  const own = `소유자 이름으로 새 Issue를 열어 \`${ASK_LABEL}\` 라벨을 붙여 주세요.`;
-  if (issue.pull_request) return refuseAsk(gh(), issue, "PR이 아니라 Issue만 받습니다.", own);
-  if (!askOn(env)) return refuseAsk(gh(), issue, "이 저장소에서 꺼 두었습니다(저장소 변수 `ORCH_ASK`).", `켠 뒤 \`${ASK_LABEL}\` 라벨을 다시 붙여 주세요.`);
-  if (!isAsk({ ...issue, state: "open" })) return refuseAsk(gh(), issue, "공개 저장소라 소유자가 직접 쓴 Issue만 받습니다.", own);
+  const bad = askOn(env) ? askRefusal(issue) : ["이 저장소에서 꺼 두었습니다(저장소 변수 `ORCH_ASK`).", `켠 뒤 \`${ASK_LABEL}\` 라벨을 다시 붙여 주세요.`];
+  if (bad) return refuseAsk(gh(), issue, ...bad);
   if (issue.state !== "open") await gh().patch(`/issues/${n}`, { state: "open" });   // 계획으로 옮기며 닫은 부탁에 라벨을 다시 붙인 것 = 다시 부탁
   return dispatchNextPlan(`부탁 #${n}`, { asked: true });
 }
