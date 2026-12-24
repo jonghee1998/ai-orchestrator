@@ -37,7 +37,7 @@ export const TIMERS = Object.freeze({
   planRunLookbackMin: 60, // G7(2.156.0): 그 실행을 찾을 때 마지막 감사(없으면 계획을 만든 때)보다 이만큼 앞부터 본다(이벤트 실행이 바뀐 시각보다 먼저 만들어질 수 있음)
   planQuickWindowMin: 1440, // G7(2.156.0): 빠른 다시 부르기 횟수를 세는 창(하루)
   askCoolMin: 10,         // G14(2.250.0): 부탁(orch:ask)의 계획 쓰기가 결과 없이 끝난 뒤 다시 쓰기까지
-  patrolLateMin: 45,     // 한 줄(2.256.0): 성공한 순찰이 이만큼 없으면(지킴이는 20분마다 — 두 번 연달아 밀려난 셈) 다음에 깬 실행이 저장소 규칙까지 본다
+  patrolLateMin: 45,     // 한 줄(2.257.0): 성공한 순찰이 이만큼 없으면(지킴이는 20분마다 — 두 번 연달아 밀려난 셈) 다음에 깬 실행이 저장소 규칙까지 본다
   missedGoMin: 10,        // G10(2.139.0): orch:go가 붙은 채 이만큼 그대로면 시작 이벤트를 놓친 것 — 순찰이 대신 시작
   cancelWaitMin: 60,      // G13(2.238.0): 끝난 계획의 재시작에 붙은 orch:cancel은 취소 실행이 처리하게 이만큼 기다림
   labelRepairMaxMin: 1440, // G12: 상태를 저장한 지 하루가 넘은 '도는 중' run에는 orch:run을 붙이지 않음(사람이 일부러 떼어 둔 것일 수 있음)
@@ -79,7 +79,7 @@ export const RULES = Object.freeze([
   { id: "R14", status: "reviewing", when: `스텝 PR이 합쳐졌는데 ${TIMERS.recoverMergedMin}분째 '검수 중'`, then: "통과 마무리(다음 스텝으로)" },
   { id: "R15", status: "blocked", when: "중단 때 관문(일시정지·자동 모드)이 닫혔거나 진단할 AI가 모두 사용량 한도라(2.214.0) PM 진단을 못 불렀고 지금은 열림(중단당 한 번)", then: "PM 진단(pm-unblock) 부르기" },
   { id: "L1", status: "레인", when: "병렬 run(2.23.0)인데 진행 중인 레인이 없고 끝나지도 않음", then: "다음 스텝 시작 또는 최종 PR" },
-  { id: "L2", status: "implementing", when: `모든 스텝이 통과했는데 최종 PR이 ${TIMERS.recoverMergedMin}분째 없음(2.254.0)`, then: `최종 PR 열기, ${TIMERS.workIdleMin}분 넘게 못 열면 이유를 적고 중단` },
+  { id: "L2", status: "implementing", when: `모든 스텝이 통과했는데 최종 PR이 ${TIMERS.recoverMergedMin}분째 없음(2.256.0)`, then: `최종 PR 열기, ${TIMERS.workIdleMin}분 넘게 못 열면 이유를 적고 중단` },
   { id: "P", status: "blocked", when: `중단된 지 ${TIMERS.parkMin}분`, then: "사람 판단 대기 — 다음 계획·순찰을 막지 않음" },
   { id: "G1", status: "-", when: "자동 모드, 진행 중인 run 없음 — 또는 진행 중이어도 기다리는 계획(시안·코드)이 있음(2.191.1)", then: "기다리던 계획 시작(진행 중이면 시안과, 진행 중인 run과 경로가 안 겹치고 상한 안인 코드 계획만)" },
   { id: "G2", status: "-", when: "자동 모드, 진행 중인 run과 열린 계획 없음", then: "다음 계획 쓰기(plan-next)" },
@@ -218,7 +218,7 @@ export function laneIdle(st) {
 }
 
 /**
- * L2(2.254.0): 모든 스텝이 통과했는데 최종 PR을 열기 전에 실행이 끊겼나. 동시 실행 계획은 레인을 비우고 '구현 중'으로 저장한 뒤 최종 PR을 연다 —
+ * L2(2.256.0): 모든 스텝이 통과했는데 최종 PR을 열기 전에 실행이 끊겼나. 동시 실행 계획은 레인을 비우고 '구현 중'으로 저장한 뒤 최종 PR을 연다 —
  * 그 사이에 끊기면 R6이 이미 합친 마지막 스텝의 갈래로 PR을 또 열어 검수를 한 번 더 했다(한 자리씩 죽여 보는 시험이 찾음).
  */
 export const finalLeft = (st, plan) => st?.status === "implementing" && !st.pr && !st.finalPr && !(st.lanes && typeof st.lanes === "object")
@@ -267,7 +267,7 @@ export function cutStart({ issue, state = null, events, comments, owner, nowMs =
   if (issue.user?.login !== owner || (ev && ev.actor?.login !== owner)) return "clear";   // 엔진이 붙인 것이 아님
   // 시작은 됐고 표시만 못 뗌. 멈춘 계획은 멈춘 시각으로 — 순찰이 멈춘 채 저장하는 값(unblockAt 등)도 updatedAt을 바꾼다
   const saved = state?.status === "blocked" ? state.blockedAt : state?.updatedAt;
-  // 2.256.0 한 줄: 취소한 실행이 바로 새로 시작하다 끊기면 두 시각이 거의 같다(러너 시계와 초 단위인 라벨 시각) → 겹쳐 도는 실행이 없으니 시각 대신 라벨을 붙인 차례로
+  // 2.257.0 한 줄: 취소한 실행이 바로 새로 시작하다 끊기면 두 시각이 거의 같다(러너 시계와 초 단위인 라벨 시각) → 겹쳐 도는 실행이 없으니 시각 대신 라벨을 붙인 차례로
   const cancelled = one && state?.status === "cancelled" ? events?.findLastIndex((e) => e?.event === "labeled" && e.label?.name === "orch:cancel") ?? -1 : -1;
   if (RUNNING.includes(state?.status) || state?.status === "awaiting_merge" || (cancelled >= 0 ? cancelled > at : Date.parse(saved) >= Date.parse(ev?.created_at))) return "clear";
   // 2.238.0: 끝난 계획의 재시작 — 취소 실행이 이 표시를 보고 그 시작을 취소하므로 한동안 먼저 떼지 않는다. 그 실행이 실패했으면 전처럼 표시를 뗀다(남겨 두면 이 계획을 기다리는 계획이 영영 시작하지 않음)

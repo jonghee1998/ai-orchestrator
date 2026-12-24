@@ -21,7 +21,7 @@ import { noteClaudeAuth } from "./claude-auth.mjs";
 import { codexOpen } from "./codex-memo.mjs";
 import { readInstalledTools, readImpactMap, toolGuide, hasPlaywright, screenStep } from "./tool-guide.mjs";
 import * as R from "./reconcile.mjs";
-import * as Q from "./one-queue.mjs";   // 2.256.0 한 줄
+import * as Q from "./one-queue.mjs";   // 2.257.0 한 줄
 import { checkOwnToken } from "./token-check.mjs";
 import { checkSetup, ENGINE_LABELS, HUB } from "./setup-check.mjs";
 import { noteBlock, nextBlocks, reasonKey, openAlert, ALERT_LABEL, alertSettled, SETTLED_NOTE } from "./repeat-guard.mjs";
@@ -1019,7 +1019,7 @@ async function startRun(run, sender) {
   // 동시 실행 run도 레인별 자리·PR을 그대로 둔다(일반 레인 재개는 열린 PR을 닫고 새로 구현하므로 그보다 먼저 본다).
   if (st?.status === "blocked" && st.blockKind === "plan" && st.planFrom) return resumePlanBlock(run);
   if (st?.status === "blocked" && isLaneRun(st)) return resumeLanes(run);
-  // 2.254.0: 모든 스텝을 합친 뒤 최종 PR을 못 열어 멈춘 계획 — 마지막 스텝을 다시 만들지 않고 최종 PR부터(실패하면 L2가 다시 한다)
+  // 2.256.0: 모든 스텝을 합친 뒤 최종 PR을 못 열어 멈춘 계획 — 마지막 스텝을 다시 만들지 않고 최종 PR부터(실패하면 L2가 다시 한다)
   if (st?.status === "blocked" && R.finalLeft({ ...st, status: "implementing" }, run.plan)) {
     await save(run, { status: "implementing", reason: null, requestedAt: now(), ...pinNow() }, "▶️ 재개: 모든 단계가 통과했으므로 최종 PR을 엽니다.");
     await markRunning(run, [C.LABELS.blocked, C.LABELS.wait]);
@@ -1196,7 +1196,7 @@ async function freshStart(run) {
 }
 
 /**
- * keepGo(2.256.0 한 줄): 취소한 뒤 새로 시작할 계획이면 orch:go를 떼지 않는다 — 그 라벨이 '다시 시작할 것'이라는 유일한 기록이라, 여기서 죽어도 다음 실행이 이어서 시작한다(start가 뗌).
+ * keepGo(2.257.0 한 줄): 취소한 뒤 새로 시작할 계획이면 orch:go를 떼지 않는다 — 그 라벨이 '다시 시작할 것'이라는 유일한 기록이라, 여기서 죽어도 다음 실행이 이어서 시작한다(start가 뗌).
  * 한 줄에서는 '취소됨'으로 저장한 뒤 죽어 남은 일(도는 AI 멈추기·PR 닫기·라벨 떼기)도 다시 불려 마저 한다.
  */
 async function cancel(run, sender, why, byLabel = false, keepGo = false) {
@@ -1244,7 +1244,7 @@ async function cancel(run, sender, why, byLabel = false, keepGo = false) {
   return finishCancel(run, drop, true, keepGo);
 }
 /**
- * 취소 상태를 저장한 뒤 할 일 — 어느 길로 취소했든 여기 하나로 온다(2.254.0). 라벨을 맨 끝에 뗀다: 그 전에 끊기면 남은 라벨이 '취소가 덜 끝남'이다(끄면 순찰 G12, 한 줄이면 다음 실행이 처음부터 다시).
+ * 취소 상태를 저장한 뒤 할 일 — 어느 길로 취소했든 여기 하나로 온다(2.256.0). 라벨을 맨 끝에 뗀다: 그 전에 끊기면 남은 라벨이 '취소가 덜 끝남'이다(끄면 순찰 G12, 한 줄이면 다음 실행이 처음부터 다시).
  * 끈 채 시작 전이던(begun이 아닌) 계획은 멈출 것이 없어 라벨을 먼저 뗀다(그 사이 끼어든 기다림·시작이 붙인 것까지). 한 줄은 GitHub를 못 읽으면 오류로 두고(strict), 여기서 끊겨 못 깨운 뒤 계획은 다음 실행의 conduct가 깨운다. keepGo면 이 계획이 곧 다시 돌므로 깨우지 않는다.
  */
 async function finishCancel({ n, issue }, drop, begun, keepGo = false) {
@@ -2755,7 +2755,7 @@ async function watchRuns() {
 }
 
 /**
- * 2.256.0 한 줄: 엔진 라벨이 남은 닫힌 계획 하나 — 합치는 중에 닫았으면 끝까지 이어 가고(그렇게 정한 닫힘을 landing에 적어, 뒤에 고치기·재검수로 바뀌어도 뒤집지 않는다),
+ * 2.257.0 한 줄: 엔진 라벨이 남은 닫힌 계획 하나 — 합치는 중에 닫았으면 끝까지 이어 가고(그렇게 정한 닫힘을 landing에 적어, 뒤에 고치기·재검수로 바뀌어도 뒤집지 않는다),
  * 돌던 것과 취소가 덜 끝난 것은 취소를 끝까지 하고, 시작 라벨에는 이유를 적고, 그 밖에 남은 라벨은 뗀다.
  */
 async function settleClosed(n, names) {
@@ -2776,7 +2776,7 @@ async function settleClosed(n, names) {
 const landing = (run) => !!run.issue.closed_at && run.state?.landing === run.issue.closed_at;
 
 /**
- * 2.256.0 한 줄: 시작·취소 라벨과 '도는 채 닫힌' 계획을 지금 모습에서 읽어 처리한다(전에는 라벨·닫힘 이벤트가 실어 온 것). 판단은 one-queue.mjs.
+ * 2.257.0 한 줄: 시작·취소 라벨과 '도는 채 닫힌' 계획을 지금 모습에서 읽어 처리한다(전에는 라벨·닫힘 이벤트가 실어 온 것). 판단은 one-queue.mjs.
  */
 async function settleSignals(patrol) {
   const errors = [];
@@ -2806,7 +2806,7 @@ async function settleSignals(patrol) {
   return errors;
 }
 
-/** 2.256.0 한 줄: 무엇이 깨웠든 하는 일은 같다 — 신호를 처리하고 도는 계획을 모두 본다. 순찰이 깨웠으면 저장소 규칙까지. */
+/** 2.257.0 한 줄: 무엇이 깨웠든 하는 일은 같다 — 신호를 처리하고 도는 계획을 모두 본다. 순찰이 깨웠으면 저장소 규칙까지. */
 let BY_PATROL = true;
 async function conduct(byPatrol) {
   BY_PATROL = byPatrol;
@@ -3073,7 +3073,7 @@ async function watchRun(start, reload) {
   }
 }
 
-/** 2.256.0 한 줄: 이 PR에 부른 검수 실행이 끝났는지 실행 목록에서 읽는다(전에는 끝난 실행의 이벤트가 알려 줌). 스위치가 꺼져 있으면 빈 값. */
+/** 2.257.0 한 줄: 이 PR에 부른 검수 실행이 끝났는지 실행 목록에서 읽는다(전에는 끝난 실행의 이벤트가 알려 줌). 스위치가 꺼져 있으면 빈 값. */
 async function endedReview(run, pr) {
   const st = run.state;
   if (!Q.oneQueue(env) || !st?.reviewRequestedAt || !(st.claudeReviewFor || st.codexReviewFor)) return {};
@@ -3081,7 +3081,7 @@ async function endedReview(run, pr) {
   return Q.reviewFacts(await ro().all(`/actions/workflows/claude-review.yml/runs?created=${encodeURIComponent(`>=${from}`)}`), st, run.n, pr);
 }
 
-/** 2.256.0 한 줄: 맡긴 구현·수정 실행이 결과를 못 올리고 끝났으면(취소·실패) 올라온 커밋을 회수하거나 멈춘다 — onEvent의 claude-work 처리와 같은 일. */
+/** 2.257.0 한 줄: 맡긴 구현·수정 실행이 결과를 못 올리고 끝났으면(취소·실패) 올라온 커밋을 회수하거나 멈춘다 — onEvent의 claude-work 처리와 같은 일. */
 async function settleFailedWork(run, reload) {
   const st = run.state;
   if (!Q.oneQueue(env) || !R.WORK.includes(st?.status) || st.held || !st.requestedAt) return false;
@@ -3095,7 +3095,7 @@ async function settleFailedWork(run, reload) {
 const workEndedText = (conclusion) => `Claude 작업 워크플로가 ${conclusion} 상태로 끝났습니다.`;
 
 /** 순찰 보충 로그 — 주간 회고가 patrol_catch로 센다(이벤트가 놓쳐 순찰까지 기다린 횟수, 2.22.0). */
-const patrolCaught = async (n, rule) => !BY_PATROL ? log(`#${n} ${rule}`) :   // 2.256.0 한 줄: 이벤트가 깨운 다시 보기는 보통 길 — 순찰이 깨웠을 때만 정말 놓친 일
+const patrolCaught = async (n, rule) => !BY_PATROL ? log(`#${n} ${rule}`) :   // 2.257.0 한 줄: 이벤트가 깨운 다시 보기는 보통 길 — 순찰이 깨웠을 때만 정말 놓친 일
   comment(n, `🩺 순찰 보충 (${rule}): 이벤트가 놓친 일을 순찰이 이어 갔습니다.`).catch((e) => log(`patrol log failed: ${e.message}`));
 
 /** 순찰 행동 실행 — 모두 예전부터 있던 처리 함수. true면 처리됨(뒤 행동은 하지 않음). */
@@ -3155,7 +3155,7 @@ async function onEvent() {
   const ev = JSON.parse(fs.readFileSync(env.GITHUB_EVENT_PATH, "utf8"));
   log(`event ${name}/${ev.action ?? "-"}`);
   const patrol = PATROL_EVENTS.includes(name) && !(name === "workflow_dispatch" && /^\d+$/.test(env.INPUT_PR ?? ""));
-  if (Q.oneQueue(env)) return conduct(patrol);   // 2.256.0 한 줄: 아래 이벤트별 갈래를 쓰지 않는다
+  if (Q.oneQueue(env)) return conduct(patrol);   // 2.257.0 한 줄: 아래 이벤트별 갈래를 쓰지 않는다
 
   if (name === "issues") {
     if (ev.action === "labeled" && ev.label?.name === ASK_LABEL) return takeAsk(ev.issue.number);

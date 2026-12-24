@@ -378,7 +378,7 @@ test("순찰은 한 줄로 선다: 정기·푸시·수동 순찰은 같은 동�
   const y = fs.readFileSync(path.join(HUB, ".github/workflows/engine-orchestrator.yml"), "utf8");
   const g = /\n      group: (.*)/.exec(y)?.[1] ?? "";
   assert.match(g, /\|\| 'patrol'\) \}\}$/, "순찰은 'patrol' 그룹");
-  // 2.256.0 한 줄: 줄 이름·시간 상한·엔진에 주는 값이 같은 스위치를 본다(다르면 한 줄이 아닌데 전부 보거나, 한 줄인데 자기 계획만 본다)
+  // 2.257.0 한 줄: 줄 이름·시간 상한·엔진에 주는 값이 같은 스위치를 본다(다르면 한 줄이 아닌데 전부 보거나, 한 줄인데 자기 계획만 본다)
   const on = "(vars.ORCH_ONE_QUEUE || inputs.one_queue)", adv = y.slice(y.indexOf("  advance:"), y.indexOf("  screens-publish:"));
   assert.ok(g.startsWith(`\${{ ${on} == 'on' && 'orch-one' || format('orch-{0}', `), g); assert.ok(adv.includes(`timeout-minutes: \${{ ${on} == 'on' && 20 || 10 }}`)); assert.match(adv, /ORCH_ONE_QUEUE: \$\{\{ vars\.ORCH_ONE_QUEUE \|\| inputs\.one_queue \}\}/);
   assert.match(y, /^      one_queue: \{ required: false, type: string, default: '' \}/m); assert.match(adv, /cancel-in-progress: false/, "도는 판단은 끊지 않는다");
@@ -452,7 +452,7 @@ test("2.95.3 엔진 취소가 blocked 라벨을 떼고 자동 계획을 닫음",
   const main = fs.readFileSync(new URL("./main.mjs", import.meta.url), "utf8");
   const fn = main.slice(main.indexOf("async function cancel("), main.indexOf("// ---------------------------------------------------------------- review evaluation"));
   assert.match(fn, /C\.cancelDropLabels\(\)/);
-  assert.equal((fn.match(/await closeCancelledAutoPlan\(run\)/g) ?? []).length + (fn.match(/await closeCancelledAutoPlan\(\{ n, issue \}\)/g) ?? []).length, 1, "닫는 곳은 finishCancel 하나(2.254.0)");
+  assert.equal((fn.match(/await closeCancelledAutoPlan\(run\)/g) ?? []).length + (fn.match(/await closeCancelledAutoPlan\(\{ n, issue \}\)/g) ?? []).length, 1, "닫는 곳은 finishCancel 하나(2.256.0)");
   assert.equal((fn.match(/return finishCancel\(run, (?:drop|toDrop\(\)), (?:true|false), keepGo\)/g) ?? []).length, 3, "덜 끝난 취소 잇기·기다리던 계획 취소·진행 중 run 취소가 모두 그 길로");
   assert.match(fn, /state_reason: "not_planned"/);
 });
@@ -653,7 +653,7 @@ test("2.189.0 화면 확인 부탁 뒤 사진 기다림 한도: 딱 그 시각·
 test("2.212.0 [경계·빈 값·경로] labelRepair: 상태와 라벨이 10분째 어긋난 소유자 글만, 막 바뀐 것·읽을 수 없는 시각·남의 글·복사한 글은 그대로", () => {
   const fix = (...a) => labelRepair(marked(...a), "o", NOW);
   assert.deepEqual(fix("blocked", ["orch:run"]).add, ["orch:blocked"], "딱 10분도");
-  for (const st of ["implementing", "fixing", "reviewing", "awaiting_merge", "finalizing", "rechecking"]) { assert.deepEqual(fix(st, []).add, ["orch:run"], st); assert.deepEqual(fix(st, ["orch:run", "orch:blocked"]).remove, ["orch:blocked"], st); assert.deepEqual(fix(st, ["orch:run", "orch:done"]).remove, ["orch:done"], "다시 시작한 계획에 남은 완료 표시(2.254.0)"); }
+  for (const st of ["implementing", "fixing", "reviewing", "awaiting_merge", "finalizing", "rechecking"]) { assert.deepEqual(fix(st, []).add, ["orch:run"], st); assert.deepEqual(fix(st, ["orch:run", "orch:blocked"]).remove, ["orch:blocked"], st); assert.deepEqual(fix(st, ["orch:run", "orch:done"]).remove, ["orch:done"], "다시 시작한 계획에 남은 완료 표시(2.256.0)"); }
   assert.equal(fix("done", ["orch:run", "orch:done"]).act, "finish");
   assert.equal(fix("implementing", ["orch:run"]), null); assert.deepEqual(fix("cancelled", ["orch:run"]).remove, ["orch:run"]); assert.deepEqual(fix("cancelled", ["[x]", "orch:cancel", "orch:run", "orch:blocked"]).remove, ["orch:run", "orch:blocked", "orch:cancel"], "떼다 끊긴 취소"); for (const l of ["orch:go", "orch:wait"]) assert.equal(fix("cancelled", [l, "orch:run", "orch:cancel"]), null, "다시 시작하려는 계획일 수 있음"); assert.equal(fix("cancelled", []), null); assert.equal(fix("reviewing", [], { saved: ago(TIMERS.labelRepairMaxMin + 1) }), null, "하루 넘게 라벨 없이 둔 run"); assert.equal(fix("reviewing", [], { saved: "어제" }), null); assert.equal(fix("done", ["orch:done"]), null, "다시 연 계획");
   for (const l of ["orch:go", "orch:wait", "orch:cancel"]) assert.equal(fix("blocked", [l]), null, l);
@@ -690,7 +690,7 @@ test("2.212.0 [경계] 맡긴 시각이 없거나 깨졌거나 먼 앞날이면 
   assert.ok(needs({ status: "fixing", requestedAt: "0001-01-01T00:00:00Z" }, NOW).includes("workEnded"), "아주 옛 시각은 읽을 수 있어 실행이 있는지 셈");
 });
 
-test("2.256.0 한 줄 [순서] 취소하고 바로 새로 시작하다 끊긴 계획: 저장 시각이 시작 표시보다 늦게 보여도(러너 시계·초 단위 라벨 시각) 라벨을 붙인 차례로 다시 시작한다. 시작 뒤에 취소를 붙였으면 표시만 뗀다", () => {
+test("2.257.0 한 줄 [순서] 취소하고 바로 새로 시작하다 끊긴 계획: 저장 시각이 시작 표시보다 늦게 보여도(러너 시계·초 단위 라벨 시각) 라벨을 붙인 차례로 다시 시작한다. 시작 뒤에 취소를 붙였으면 표시만 뗀다", () => {
   const t = (s) => new Date(Date.UTC(2026, 11, 25, 0, 0, 0) + s * 1000).toISOString(), ev = (name, s) => ({ event: "labeled", label: { name }, actor: { login: "o" }, created_at: t(s) });
   const run = (events, one, updatedAt = t(10.9)) => cutStart({ issue: { state: "open", user: { login: "o" }, updated_at: t(11), labels: [{ name: "orch:starting" }] }, state: { status: "cancelled", updatedAt }, events, comments: [], owner: "o", nowMs: Date.parse(t(3600)), one });
   const again = [ev("orch:cancel", 5), ev("orch:go", 6), ev("orch:starting", 10)], stop = [ev("orch:go", 5), ev("orch:starting", 6), ev("orch:cancel", 7)];
