@@ -4,7 +4,7 @@
 //   node scripts/orch/main.mjs commit   -> claude-work.yml / work job, after Claude
 //   node scripts/orch/main.mjs publish  -> claude-work.yml / publish job (open PR / request review / block)
 
-import { fullTestsInCi, relatedOn, splitsPytest, pytestRule, START_FILE } from "./ci-shape.mjs";
+import { shardedFullTests, splitsPytest, pytestRule } from "./ci-shape.mjs";
 import fs from "node:fs";
 import path from "node:path";
 import { execFileSync } from "node:child_process";
@@ -3240,12 +3240,6 @@ async function loadRunExpecting(n, ok, client, tries = Number(env.ORCH_READ_RETR
   return run;
 }
 
-/** 이번 작업의 시작 커밋: 뒤 단계의 출력과, 이어진 테스트 도구(related-tests.mjs)가 읽는 파일. */
-function markStart(sha) {
-  setOutput("start_sha", sha);
-  try { fs.writeFileSync(path.join(env.RUNNER_TEMP ?? ".", START_FILE), sha); } catch (e) { log(`시작 커밋을 못 적음(이어진 테스트는 main과 비교): ${e.message}`); }
-}
-
 async function prepare() {
   const n = Number(env.ISSUE), mode = env.MODE, step = Number(env.STEP);
   // 2.100.9: 계획 형식이 깨진 것은 기다려도 안 고쳐진다 — 상태만 맞으면 바로 멈춤 이유를 넘긴다(전에는 15초 기다린 뒤 조용히 건너뜀).
@@ -3292,7 +3286,7 @@ async function prepare() {
     branch = pr.head.ref;
     git("fetch", "origin", branch, "main");
     git("checkout", "-B", branch, `origin/${branch}`);
-    markStart(git("rev-parse", "HEAD"));
+    setOutput("start_sha", git("rev-parse", "HEAD"));
     try { git("merge", "--no-ff", "--no-commit", "origin/main"); } catch { /* conflicts are expected */ }
     let conflicted = git("diff", "--name-only", "--diff-filter=U").split("\n").filter(Boolean);
     for (const f of conflicted.filter((x) => C.AUTO_RESOLVE_FILES.includes(x))) {
@@ -3310,7 +3304,7 @@ async function prepare() {
     branch = pr.head.ref;
     git("fetch", "origin", branch, "main");
     git("checkout", "-B", branch, `origin/${branch}`);
-    markStart(git("rev-parse", "HEAD"));
+    setOutput("start_sha", git("rev-parse", "HEAD"));
     try {
       git("merge", "--no-ff", "--no-commit", "origin/main");
       fs.writeFileSync(path.join(env.RUNNER_TEMP ?? ".", "merge-main"), "");
@@ -3347,7 +3341,7 @@ async function prepare() {
 
   setOutput("skip", "false");
   setOutput("branch", branch);
-  if (!st.mergeMain && !st.ciFix) markStart(git("rev-parse", "HEAD"));
+  if (!st.mergeMain && !st.ciFix) setOutput("start_sha", git("rev-parse", "HEAD"));
   // 2.129.0 미리 검수: 어려운 스텝(동시 실행·대기 뒤 모양)이면 PR 열기 전에 다른 Claude 세션이 검수한다(prereview.mjs gate가 모양을 보고 정함).
   // 정식 검수와 같은 지시를 쓰려고 여기서 만들어 둔다. 변경 범위 기준은 이 작업의 시작 커밋.
   // 2.143.0 화면 시안: 미리 검수(검수 지시 파일이 없으면 건너뜀)·경우 표 검사를 하지 않는다는 표시. 금지 문구·검증 명령 검사는 그대로.
@@ -3376,11 +3370,8 @@ async function prepare() {
     catch (e) { log(`시험 스위치 handoff: 적용 못 함(전 양식 그대로): ${e.message}`); }
   }
   // 2.169.0: CI가 전체 테스트를 여러 갈래로 나눠 돌리는 저장소는 구현 AI가 끝내기 전에 전체를 다시 돌리지 않게(ci-shape·core.testsRule).
-  // 2.252.0: PR마다 CI가 전체를 도는 저장소도 같다(fullTestsInCi). 스위치 값은 뒤 단계(막기 훅·경우 표)도 같은 것을 보게 남긴다.
-  const related = withTestSwitches(env).ORCH_RELATED_TESTS ?? "";
-  if (env.GITHUB_ENV) fs.appendFileSync(env.GITHUB_ENV, `ORCH_RELATED_TESTS=${relatedOn({ ORCH_RELATED_TESTS: related }) ? "on" : "off"}\n`);
-  const ciFile = fullTestsInCi(".", { ORCH_RELATED_TESTS: related });
-  if (ciFile) { prompt = C.testsRule(prompt, { fullInCi: true }); log(`전체 테스트는 CI가 돌림(${ciFile}) — 구현 지시: 작업 중에는 이어진 테스트만`); }
+  const shardFile = shardedFullTests(".");
+  if (shardFile) { prompt = C.testsRule(prompt, { fullInCi: true }); log(`CI가 전체 테스트를 나눠 돌림(${shardFile}) — 구현 지시: 끝내기 전 전체 테스트는 CI에 맡김`); }
   prompt = pytestRule(prompt, splitsPytest("."), C.PYTEST_TEXTS);   // 2.227.0
   const impl = env.IMPL === "codex" ? "codex" : "claude";
   setOutput("impl", impl);

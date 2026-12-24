@@ -2,16 +2,15 @@
   "version": "2.252.0",
   "date": "2026-12-25",
   "engine": true,
-  "title": "전체 테스트와 마지막 확인, 계획 고치기를 한 번에 해요",
+  "title": "마지막 확인과 계획 고치기를 한 번에 해요",
   "items": [
-    "계기: 허브는 단계를 만들 때마다 전체 테스트를 평균 2.2번(2분 23초) 돌렸고, 계획이 다 끝난 뒤에도 같은 코드로 자동 검사를 한 번 더 기다렸어요(평균 4.9분).",
-    "이제 만들고 고치고 미리 검수할 때는 바꾼 파일과 이어진 테스트만 돌리고, 실패한 것만 보여 줘요. 전체 테스트는 합치기 전 자동 검사가 해요.",
-    "마지막 단계가 통과했고 그사이 바뀐 것이 없으면, 새 PR을 열지 않고 그 PR을 그대로 반영해요. 하나라도 다르면 예전처럼 다시 검사해요.",
-    "계획을 검수한 AI가 같은 대화에서 고치기까지 해요. 전에는 다른 AI가 같은 코드를 처음부터 다시 읽었어요(계획 46개에 138분).",
-    "셋 다 저장소 변수로 따로 끌 수 있어요. 만들 때 생각을 줄이는 스위치도 꺼 둔 채 넣었고, 시험장에서 잰 뒤 켤지 정해요.",
-    "재발 방지: 합치기 전 전체 테스트가 빠지거나, 덜 검사한 코드가 바로 반영되면 테스트가 실패해요."
+    "계기: 계획이 다 끝난 뒤에도 같은 코드로 자동 검사를 한 번 더 기다렸고(평균 4.9분), 계획을 고칠 때마다 다른 AI가 같은 코드를 처음부터 다시 읽었어요(계획 46개에 138분).",
+    "마지막 단계가 통과했고 그사이 바뀐 것이 없으면, 새 PR을 열지 않고 그 PR을 그대로 반영해요. 하나라도 다르거나 모르면 예전처럼 다시 검사해요.",
+    "계획을 검수한 AI가 같은 대화에서 고치기까지 해요. 다음 검수는 전처럼 새 AI가 해요.",
+    "둘 다 저장소 변수로 따로 끌 수 있어요. 만들 때 생각을 줄이는 스위치도 꺼 둔 채 넣었고, 시험장에서 잰 뒤 켤지 정해요.",
+    "재발 방지: 덜 검사한 코드가 바로 반영되면 테스트가 실패해요."
   ],
-  "dev": "related-tests.mjs(고르기·돌리기), ci-shape.mjs fullTestsInCi·runsFullTestsOnPr·RELATED_CMD, core.mjs 지시 글. one-pr.mjs(조건·본문), main.mjs passAsFinal·aimAtMain·backToStep·landedOnMain·lastStepTests, doc-sync 알림 orch-doc-sync, prewrite nearlyDone. plan-review publish next=fix → plan-revise publish(auditFixText·auditFixReady, ORCH_AUDIT_FIX). core.effortArgs(ORCH_LOW_EFFORT, 기본 끔). 끄기: ORCH_RELATED_TESTS=off, ORCH_ONE_PR=off, 시험장 시험 스위치 related·onePr·lowEffort·auditFix. 시험: related-tests.test, one-pr.test, audit-fix.test, ci-shape.test, flow.test 2.252.0 여덟 개.",
+  "dev": "one-pr.mjs(조건·본문), main.mjs passAsFinal·aimAtMain·backToStep·landedOnMain·lastStepTests, doc-sync 알림 orch-doc-sync, prewrite nearlyDone. plan-review publish next=fix → plan-revise publish(auditFixText·auditFixReady, ORCH_AUDIT_FIX). core.effortArgs(ORCH_LOW_EFFORT, 기본 끔). 끄기: ORCH_ONE_PR=off, ORCH_AUDIT_FIX=off, 시험장 시험 스위치 onePr·lowEffort·auditFix. 시험: one-pr.test, audit-fix.test, prune-branches.test, model-id.test, flow.test 2.252.0 열 개.",
   "docs": [
     "docs/ORCH_MANUAL.md"
   ]

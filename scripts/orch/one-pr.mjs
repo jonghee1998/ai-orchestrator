@@ -46,29 +46,34 @@ export function docsPassMain(annotations) {
   return out;
 }
 
-/** 괜찮은 줄 둘뿐: 비교할 커밋을 env의 …BASE에 담는 줄과, 그것을 엔진 검사 도구의 인자로 넘기는 줄. 우리 저장소 넷의 PR 검사가 쓰는 꼴이다. */
+/** 'base'가 있어도 괜찮은 줄 셋뿐: 비교할 커밋을 …BASE에 담는 줄, 그것을 엔진 검사 도구의 인자로 넘기는 줄, 받아올 깊이(설명에 base가 적혀 있음). 우리 저장소 넷의 PR 검사가 쓰는 꼴이다. */
 const BASE_OK = [
   /^\s*(?:\w+_)?BASE:\s*(?:origin\/\$\{\{\s*github\.base_ref(?:\s*\|\|\s*'main')?\s*\}\}|\$\{\{\s*github\.event_name\s*==\s*'pull_request'\s*&&\s*format\('origin\/\{0\}',\s*github\.base_ref\)\s*\|\|\s*github\.event\.before\s*\}\})\s*$/,
   /^\s*(?:-\s+)?(?:run:\s*)?node\s+(?:"\$RUNNER_TEMP\/orch\/[\w-]+\.mjs"|scripts\/orch\/[\w-]+\.mjs)\s+"\$(?:\w+_)?BASE"\s*$/,
+  /^\s*fetch-depth:\s*\d+\s*(?:#.*)?$/,
 ];
+
+/** 안을 아는 액션만: GitHub 공식과 우리 엔진 받기. 저장소 안 액션(`./…`)·불러 쓰는 워크플로·남의 액션은 안에서 대상 갈래를 읽을 수 있다. */
+const USES_OK = /^["']?(?:actions\/[\w./-]+|[\w.-]+\/ai-orchestrator\/\.github\/actions\/orch-engine)@/;
 
 /**
  * 대상 갈래에 따라 돌지 말지가 달라질 수 있는 PR 워크플로가 있나. 있으면 스텝 PR의 검사만으로는 모자랄 수 있다.
- * 어떻게 읽는지는 따지지 않는다: PR로 도는 워크플로에 `branches` 거르기, 불러 쓰는 다른 워크플로(그 안을 못 봄), 또는 'base'라는 낱말(base_ref·baseRefName·['base'] 등, 대소문자 무관)이
- * BASE_OK 아닌 줄에 하나라도 있으면 다르다고 본다. 그러면 예전처럼 최종 PR을 새로 열 뿐이다.
+ * 어떻게 읽는지는 따지지 않고, 아는 꼴이 아니면 모두 다르다고 본다(그러면 예전처럼 최종 PR을 새로 열 뿐이다). `on` 칸에 pull_request가 있는 워크플로에서
+ * ① push 바로 아래가 아닌 `branches` ② USES_OK 아닌 `uses` ③ 'base'라는 낱말(대소문자 무관)이나 이벤트 통째(toJSON·GITHUB_EVENT_PATH)가 BASE_OK 아닌 줄에 있음.
+ * 지우는 것은 통째로 설명인 줄뿐이다(줄 끝 `#`은 따옴표 안일 수 있다). 못 보는 것: 워크플로가 부르는 스크립트 안에서 GITHUB_BASE_REF를 읽는 것(엔진의 doc-sync는 docsPassMain이 따로 본다).
  */
 export function baseFiltered(texts) {
   return (texts ?? []).some((text) => {
-    const lines = String(text ?? "").split("\n").filter((l) => l.trim() && !l.trimStart().startsWith("#")).map((l) => l.replace(/\s+#.*$/, ""));
-    if (!lines.some((l) => /^\s*(?:-\s+)?["']?pull_request(?:_target)?["']?\s*(?::|$)/.test(l) || /^["']?on["']?\s*:.*\bpull_request/.test(l))) return false;
+    const lines = String(text ?? "").split("\n").filter((l) => l.trim() && !l.trimStart().startsWith("#"));
+    const on = lines.findIndex((l) => /^["']?on["']?\s*:/.test(l)), next = lines.findIndex((l, i) => i > on && /^[\w"'-]+\s*:/.test(l));
+    const trigger = on < 0 ? lines : lines.slice(on, next < 0 ? lines.length : next);
+    if (!/\bpull_request(?:_target)?\b|:\s*\*\w/.test(trigger.join("\n"))) return false;   // `*이름`은 다른 곳의 값을 가져다 쓰는 것이라 모름
     const ind = (l) => l.length - l.trimStart().length;
-    return lines.some((l, i) => {
-      if (/(?:^|[^a-z])base/i.test(l) && !BASE_OK.some((re) => re.test(l))) return true;
-      if (/\buses\s*:.*\.ya?ml\b/.test(l)) return true;
-      if (!/\bpull_request(_target)?["']?\s*:/.test(l)) return false;
-      if (/\bpull_request(_target)?["']?\s*:.*\bbranches(-ignore)?\b/.test(l)) return true;   // 한 줄 표기
-      for (let k = i + 1; k < lines.length && ind(lines[k]) > ind(l); k++) if (/^\s*["']?branches(-ignore)?["']?\s*:/.test(lines[k])) return true;
-      return false;
+    const underPush = (i) => { let p = i - 1; while (p >= 0 && ind(trigger[p]) >= ind(trigger[i])) p--; return /^\s*branches(?:-ignore)?\s*:/.test(trigger[i]) && /^\s*push\s*:\s*$/.test(trigger[p] ?? ""); };
+    if (trigger.some((l, i) => /\bbranches\b/.test(l) && !underPush(i))) return true;
+    return lines.some((l) => {
+      const uses = [...l.matchAll(/\buses["']?\s*:\s*([^\s,}]*)/g)].map((m) => m[1]);
+      return uses.some((u) => !USES_OK.test(u)) || (/(?:^|[^a-z])base|tojson|event_path/i.test(l) && !BASE_OK.some((re) => re.test(l)));
     });
   });
 }

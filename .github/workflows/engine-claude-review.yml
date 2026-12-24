@@ -221,8 +221,6 @@ jobs:
         # 2.172.0: 검수 Claude가 도구(테스트 등)마다 쓴 시간도 잰다(퀀트 검수 단계 약 7.7분 — 어디에 쓰는지 몰랐음). 구현 잡과 같은 tool-time.mjs.
         # 실패해도 빈 설정을 둬서 검수는 그대로 돈다.
         run: node "$RUNNER_TEMP/orch/tool-time.mjs" settings "$RUNNER_TEMP/orch-tool-time-settings.json" || echo '{}' > "$RUNNER_TEMP/orch-tool-time-settings.json"
-        env:
-          ORCH_RELATED_TESTS: ${{ (env.ORCH_GATE_RELATED_TESTS || vars.ORCH_RELATED_TESTS) }}   # 2.252.0: 끄면 검수에서도 전체 테스트를 막지 않음
       - name: Claude review
         id: claude
         if: steps.prep.outputs.skip != 'true' && inputs.reviewer != 'codex'

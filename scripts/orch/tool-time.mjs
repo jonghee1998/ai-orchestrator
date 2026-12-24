@@ -10,7 +10,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
-import { QUOTED_RE, HEREDOC_RE, fullTestsInCi, fullSuiteCommand, FULL_SUITE_BLOCK, splitsPytest } from "./ci-shape.mjs";
+import { QUOTED_RE, HEREDOC_RE, shardedFullTests, fullSuiteCommand, FULL_SUITE_BLOCK, splitsPytest } from "./ci-shape.mjs";
 
 export const LOG_NAME = "orch-tool-times.jsonl";
 const logPath = (env = process.env) => env.ORCH_TOOL_TIME_LOG || path.join(env.RUNNER_TEMP || ".", LOG_NAME);
@@ -196,7 +196,7 @@ async function main(argv) {
   if (mode === "guard-settings") {
     const file = arg || path.join(process.env.RUNNER_TEMP || ".", "orch-guard-settings.json");
     let guard = null;
-    try { guard = fullTestsInCi("."); } catch { /* 못 읽으면 막지 않음 */ }
+    try { guard = shardedFullTests("."); } catch { /* 못 읽으면 막지 않음 */ }
     fs.writeFileSync(file, JSON.stringify(guardSettingsJson(fileURLToPath(import.meta.url), guard), null, 2));
     console.log(file);
     return 0;
@@ -205,9 +205,9 @@ async function main(argv) {
     const file = arg || path.join(process.env.RUNNER_TEMP || ".", "orch-tool-time-settings.json");
     const log = path.resolve(logPath());
     let guard = null;
-    try { guard = fullTestsInCi("."); } catch { /* 못 읽으면 막지 않음(예전 동작) */ }
+    try { guard = shardedFullTests("."); } catch { /* 못 읽으면 막지 않음(예전 동작) */ }
     fs.writeFileSync(file, JSON.stringify(settingsJson(fileURLToPath(import.meta.url), log, { guard }), null, 2));
-    if (guard) console.error(`[tool-time] 전체 테스트는 CI가 돌림(${guard}) — 구현 중 전체 테스트 명령은 훅으로 막음`);
+    if (guard) console.error(`[tool-time] CI가 전체 테스트를 나눠 돌림(${guard}) — 구현 중 전체 테스트 명령은 훅으로 막음`);
     try { fs.writeFileSync(log, ""); } catch { /* 없음 */ }
     console.log(file);
     return 0;

@@ -110,6 +110,23 @@ test("2.252.0 [경로] 대상 갈래: 허브의 실제 워크플로는 모두 �
   assert.equal(baseFiltered(["on: [push, pull_request]\njobs:\n  a:\n    if: github.base_ref == 'main'\n"]), true); assert.equal(baseFiltered(["on:\n  - pull_request\njobs:\n  a:\n    if: github.base_ref == 'main'\n"]), true);
 });
 
+test("2.252.0 [경로] 대상 갈래: on을 어떻게 쓰든 PR로 도는 워크플로를 알아보고, 따옴표 안의 # 뒤도 보고, 안을 모르는 액션은 모르는 것으로 본다", () => {
+  const e2e = "jobs:\n  e2e:\n    if: github.base_ref == 'main'\n";
+  for (const on of ["on: [push, pull_request]", "on:\n  [push, pull_request]", "on: [push,\n  pull_request]", "on: [\n  push,\n  pull_request,\n]", "on: pull_request", "'on':\n  pull_request:", "on:\n  push:\n  pull_request_target:", "on:\n- pull_request"]) {
+    assert.equal(baseFiltered([`name: x\n${on}\n${e2e}`]), true, on); assert.equal(baseFiltered([`name: x\n${on}\njobs:\n  a:\n    runs-on: x\n`]), false, on);
+  }
+  assert.equal(baseFiltered([`env: &t\n  pull_request:\non: *t\n${e2e}`]), true, "별칭");
+  // PR로 돌지 않는 워크플로는 무엇을 읽든 상관없다(다른 칸에 pull_request라는 글자가 있어도)
+  for (const on of ["on:\n  push:", "on: { workflow_run: { workflows: [ci], branches: [main] } }", "on:\n  pull_request_review:"]) assert.equal(baseFiltered([`${on}\n${e2e}    # pull_request\n    env:\n      X: pull_request\n`]), false, on);
+  const pr = (body) => baseFiltered([`on:\n  pull_request:\n  push:\n    branches: [main]\njobs:\n  a:\n    steps:\n${body}\n`]);
+  for (const yes of ['      - run: echo "PR #$N"; if [ "$GITHUB_BASE_REF" = main ]; then npm run e2e; fi', '      - run: |\n          echo "## 결과 #$N" && [ "$GITHUB_BASE_REF" = main ] && npm run e2e',
+    "      - uses: o/check@v1\n        with:\n          BASE: origin/${{ github.base_ref }}", "      - uses: ./.github/actions/e2e", "      - uses: \"./.github/actions/e2e\"", "      - { uses: ./.github/actions/e2e }", "      [{ uses: actions/checkout@v4 }, { uses: ./e2e }]", "      - uses:\n          ./e2e", "      - uses: >-\n          ./.github/actions/e2e", "      - uses: docker://x/y",
+    "      - uses: evil/actions/checkout@v4", "      - run: jq . \"$GITHUB_EVENT_PATH\" | grep -q main && npm run e2e", "      - if: contains(toJSON(github.event), 'refs/heads/main')\n        run: x", "          fetch-depth: ${{ github.base_ref == 'main' && 0 || 1 }}"]) assert.equal(pr(yes), true, yes);
+  for (const no of ["      - uses: actions/checkout@v4\n        with:\n          fetch-depth: 0   # doc-sync가 base와 비교", "      - uses: 'actions/cache/restore@v4'", "      - uses: jonghee1998/ai-orchestrator/.github/actions/orch-engine@engine-stable"]) assert.equal(pr(no), false, no);
+  // push 말고 다른 곳의 branches는 한 줄이든 아니든 모르는 것으로
+  for (const on of ["  pull_request:\n    branches:\n      - main", "  pull_request: { branches: [main] }\n  push:", "  push: { branches: [main] }\n  pull_request:", "  push:\n  pull_request:\n    paths: [a]\n    branches: [main]"]) assert.equal(baseFiltered([`on:\n${on}\njobs: {}\n`]), true, on);
+});
+
 test("2.252.0 [겹침] 그대로 최종 PR이 된 스텝 PR도 도구 사용·막힌 호출·화면 경고를 셀 때 스텝 PR 하나로 똑같이 센다", async () => {
   const { countUses } = await import("./tool-usage.mjs"), { deniedTexts, deniedCount } = await import("../health.mjs"), { screenWarnedStepPr } = await import("../pm-ledger.mjs"), { SCREEN_HEADING } = await import("./tool-rules.mjs");
   const step = `${prMarker(7, 1)}\n## 변경 요약\n- 가\n\n### 도구 사용 (자동 기록)\n스킬: \`a\`, \`b\` | 보조 에이전트: \`c\` | 권한에 막힌 호출 5번: \`mv\`\n\n${SCREEN_HEADING}\n- 화면 안 열음`;
