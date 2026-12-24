@@ -100,7 +100,7 @@ test("[끔] ORCH_ASK=off면 받지 않는다. 받을 수 없거나 지금 못 �
   assert.deepEqual([undefined, "", "on", "1", "off", "0", "x"].map((v) => askOn({ ORCH_ASK: v })), [true, true, true, true, false, false, false]);
   for (const f of ["engine-orchestrator.yml", "engine-plan-next.yml"]) assert.match(readFileSync(new URL(`../../.github/workflows/${f}`, import.meta.url), "utf8"), /ORCH_ASK: \$\{\{ \(env\.ORCH_GATE_ASK \|\| vars\.ORCH_ASK\) \}\}/, f);
   const gh = fakeGh(ask(7));
-  await refuseAsk(gh, ask(7, { author_association: "NONE" }), "소유자가 쓴 글만");
+  await refuseAsk(gh, ask(7, { author_association: "NONE" }), "소유자가 쓴 글만", "새로 열어 주세요");
   assert.match(gh.calls[0][2].body, /소유자가 쓴 글만/);
   assert.deepEqual(gh.calls[1], ["patch", "/issues/7", { labels: ["orch:found"] }]);
   const h = fakeGh(ask(7));
@@ -125,6 +125,7 @@ test("쓰는 사이 부탁 글을 고쳤으면 옛 글로 쓴 계획을 버리�
 test("돌려보냄: 이유를 적고 라벨만 떼며 열어 둔다", async () => {
   const gh = fakeGh(ask(7), { 7: [note({ tries: 2, at: iso(-60) })] });
   assert.equal(await fileAsk(gh, ask(7), { next: bad, none: "이미 됨", todos: ["- 열쇠 넣기"] }), null);
+  assert.match(gh.calls[0][2].body, /글을 고친 뒤/);
   assert.match(gh.calls[0][2].body, /이미 됨[^]*열쇠 넣기/, "사람 몫도 같이 보인다");
   assert.deepEqual(gh.calls[1], ["patch", "/issues/7", { labels: ["orch:found"] }]);
 });

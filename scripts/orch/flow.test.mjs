@@ -8950,10 +8950,11 @@ test("2.250.0 부탁 라벨(orch:ask): 열린 것·닫힌 것은 계획 쓰기�
   assert.deepEqual([r.calls, r.note, r.labels], [1, "", ["orch:ask", "orch:found"]], "자동 모드가 꺼져 있어도");
   r = await put(ask({ state: "closed" }));
   assert.deepEqual([r.calls, r.state, r.labels], [1, "open", ["orch:ask", "orch:found"]], "계획으로 옮기며 닫은 부탁에 다시 붙임 = 다시 부탁");
-  for (const [o, vars, why] of [[{}, { ORCH_ASK: "off" }, /꺼 두었습니다/], [{ author_association: "NONE" }, {}, /소유자가 직접 쓴/], [{ pull_request: {} }, {}, /PR이 아니라/], [{ state: "closed", author_association: "NONE" }, {}, /소유자가 직접 쓴/]]) {
+  for (const [o, vars, why] of [[{}, { ORCH_ASK: "off" }, /꺼 두었습니다[^]*켠 뒤/], [{ author_association: "NONE" }, {}, /소유자가 직접 쓴[^]*새 Issue를 열어/], [{ pull_request: {} }, {}, /PR이 아니라[^]*새 Issue를 열어/], [{ state: "closed", author_association: "NONE" }, {}, /소유자가 직접 쓴/]]) {
     r = await put(ask(o), vars);
     assert.deepEqual([r.calls, r.labels], [0, ["orch:found"]], String(why));
     assert.match(r.note, why);
+    assert.doesNotMatch(r.note, /글을 고친 뒤/, "고쳐도 다시 거절된다");
   }
   r = await put(ask({ labels: [] }));
   assert.deepEqual([r.calls, r.note], [0, ""], "그새 라벨을 뗀 것만 조용히");

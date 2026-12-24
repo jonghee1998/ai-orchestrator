@@ -2570,9 +2570,10 @@ async function planRuns(issue, comments) {
 async function takeAsk(n) {
   const issue = await gh().get(`/issues/${n}`);
   if (!C.hasLabel(issue, ASK_LABEL)) return log(`#${n}: 부탁 라벨이 그새 떼어짐`);
-  if (issue.pull_request) return refuseAsk(gh(), issue, "PR이 아니라 Issue만 받습니다.");
-  if (!askOn(env)) return refuseAsk(gh(), issue, "이 저장소에서 꺼 두었습니다(저장소 변수 `ORCH_ASK`).");
-  if (!isAsk({ ...issue, state: "open" })) return refuseAsk(gh(), issue, "공개 저장소라 소유자가 직접 쓴 Issue만 받습니다.");
+  const own = `소유자 이름으로 새 Issue를 열어 \`${ASK_LABEL}\` 라벨을 붙여 주세요.`;
+  if (issue.pull_request) return refuseAsk(gh(), issue, "PR이 아니라 Issue만 받습니다.", own);
+  if (!askOn(env)) return refuseAsk(gh(), issue, "이 저장소에서 꺼 두었습니다(저장소 변수 `ORCH_ASK`).", `켠 뒤 \`${ASK_LABEL}\` 라벨을 다시 붙여 주세요.`);
+  if (!isAsk({ ...issue, state: "open" })) return refuseAsk(gh(), issue, "공개 저장소라 소유자가 직접 쓴 Issue만 받습니다.", own);
   if (issue.state !== "open") await gh().patch(`/issues/${n}`, { state: "open" });   // 계획으로 옮기며 닫은 부탁에 라벨을 다시 붙인 것 = 다시 부탁
   return dispatchNextPlan(`부탁 #${n}`, { asked: true });
 }

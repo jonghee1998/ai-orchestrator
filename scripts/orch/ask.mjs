@@ -65,12 +65,12 @@ export async function beginAsk(gh, { issue, note }, now = new Date().toISOString
   return true;
 }
 const labelsLeft = (issue) => (issue.labels ?? []).map((l) => (typeof l === "string" ? l : l.name)).filter((l) => l !== ASK_LABEL);
-/** 부탁으로 받을 수 없는 Issue(남이 쓴 글, 기능을 꺼 둠)에 붙인 라벨을 이유와 함께 뗀다. */
-export const refuseAsk = (gh, issue, why) => sendBack(gh, issue, null, why);
+/** 부탁으로 받을 수 없는 Issue(PR, 남이 쓴 글, 기능을 꺼 둠)에 붙인 라벨을 이유와 함께 뗀다. @param how 그때 맞는 방법 한 문장 */
+export const refuseAsk = (gh, issue, why, how) => sendBack(gh, issue, null, why, how);
 /** 지금 쓸 AI가 없으면(모델을 모두 껐거나 한도) 이유를 적고 쉰다. 횟수로 세지 않는다. */
 export const holdAsk = (gh, { issue, note }, why, nowMs = Date.now()) => writeNote(gh, issue.number, note.id, `⏳ 지금은 계획을 쓸 수 없어(${C.oneLine(why, 200)}) 나중에 다시 해 봅니다.`, { ...note.state, until: new Date(nowMs + 60 * 60_000).toISOString() });
-async function sendBack(gh, issue, id, why) {
-  await writeNote(gh, issue.number, id, `⚠️ 이 부탁으로 계획을 쓰지 않았습니다: ${why}\n\n글을 고친 뒤 \`${ASK_LABEL}\` 라벨을 다시 붙이면 새로 씁니다.`, {});
+async function sendBack(gh, issue, id, why, how = `글을 고친 뒤 \`${ASK_LABEL}\` 라벨을 다시 붙이면 새로 씁니다.`) {
+  await writeNote(gh, issue.number, id, `⚠️ 이 부탁으로 계획을 쓰지 않았습니다: ${why}\n\n${how}`, {});
   await gh.patch(`/issues/${issue.number}`, { labels: labelsLeft(issue) });
   console.log(`[ask] #${issue.number}: 돌려보냄 — ${why}`);
 }
