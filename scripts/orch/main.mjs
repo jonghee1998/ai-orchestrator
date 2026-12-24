@@ -1955,8 +1955,8 @@ async function openFinal(run) {
   const reuse = await finalCiReuse(run, cmp).catch((e) => (log(`run #${run.n}: final CI reuse check failed: ${e.message}`), null));
   if (reuse) log(`run #${run.n}: final CI reuse ${reuse.marker ? "on" : "off"} — ${reuse.why}`);
   const finalBody = [text, reuse?.marker ?? ""].filter(Boolean).join("\n\n");
-  // 2.187.0 [버그] 이 run 갈래의 최종 PR이 이미 열려 있으면 다시 만들지 않고 본문만 새로 쓴다. 마지막 스텝 통과 저장이 경합으로 버려진 뒤
-  // (2.184.0 HaltedRace — PR은 이미 열림) 재개가 openFinal을 다시 부르면, GitHub은 같은 갈래 PR 만들기를 422로 거절해 run이 멈춘 채로
+  // 2.187.0 [버그] 이 run 갈래의 최종 PR이 이미 열려 있으면 다시 만들지 않고 본문만 새로 쓴다. 최종 PR을 만든 뒤 그 번호를 저장하기 전에
+  // 다른 줄이 멈추거나 실행이 끊기면(재개·순찰 L2) openFinal이 다시 불리는데, GitHub은 같은 갈래 PR 만들기를 422로 거절해 run이 멈춘 채로
   // 남았다(재개할 때마다 같은 실패). 2.186.0 검수 전 자체 점검에서 찾음.
   const open = (await gh().all(`/pulls?state=open&base=main&head=${encodeURIComponent(`${OWNER}:${branch}`)}`).catch(() => []))
     .find((p) => p.head?.ref === branch && p.base?.ref === "main");
