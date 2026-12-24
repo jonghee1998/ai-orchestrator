@@ -25,7 +25,7 @@ import { writeMarker, readMarker, stripMarkers } from "./markers.mjs";   // 2.15
 import { kstDay } from "./iso-time.mjs";   // 2.159.0 한국 날짜 한 곳
 import { bashRule, PLAN_BASH } from "./bash-rule.mjs";
 import { PLAN_MARK, nearlyDone, lookAt, baseNote, baseLost, withAfter } from "./prewrite.mjs";
-import { FOUND_MAX, readAuto, readPhases, mayStart, readFound, openFound, openNext, isNextStep, nextStep, nextStepRule, fileFound, readFinds, planIdea, phaseSection, foundSection, foundRule, letters } from "./work-source.mjs";
+import { FOUND_MAX, readAuto, readPhases, mayStart, readFound, openFound, openNext, isNextStep, readNextStep, nextStepRule, fileFound, readFinds, planIdea, phaseSection, foundSection, foundRule, letters } from "./work-source.mjs";
 import { PM_LABEL } from "./outside-work.mjs";
 import { SCREEN_ONLY_MARK } from "./screen-gate.mjs";
 
@@ -305,7 +305,7 @@ export function claudePrompt({ repo, facts, phases = [], next = [], found = [], 
     ...(list ? [] : planRules(handoff)),
     ...(codex ? [] : [bashRule(PLAN_BASH)]),
     "## 결과 (해당하는 것만 쓴다)",
-    ...(list ? ["1. 찾은 일: `.orch/FOUND.json` (위 형식).", "2. 적을 만한 일이 없으면: `.orch/NEXT_NONE.md` — 이유 한두 줄."] : [
+    ...(list ? [`1. ${next.length ? "로드맵의 다음 할 일: \`.orch/NEXT_STEP.json\`. " : ""}찾은 일: \`.orch/FOUND.json\` (위 형식).`, "2. 적을 만한 일이 없으면: `.orch/NEXT_NONE.md` — 이유 한두 줄."] : [
       "1. 계획을 쓸 때: `.orch/NEXT_PLAN.md` — 첫 줄은 Issue 제목(`[plan] ` 로 시작, 120자 이하 — 넘으면 엔진이 줄임), 빈 줄 뒤 본문(한두 문단 설명 + ```json 계획 블록 하나. 다른 JSON 예시는 ```text 로 쓴다).",
       "2. 계획을 쓰지 않을 때: `.orch/NEXT_NONE.md` — 이유 한두 줄. 로드맵 밖의 찾은 일이 있으면 계획을 쓰든 안 쓰든 `.orch/FOUND.json`.",
     ]),
@@ -511,7 +511,7 @@ async function prepare() {
   const repo = env.GITHUB_REPOSITORY;
   fs.writeFileSync(path.join(env.RUNNER_TEMP ?? ".", "plan-next-seen.json"), JSON.stringify({ at: new Date().toISOString(), mainSha, source, todos: todoMarks(human?.body) }));   // AI가 본 때의 상태 — 쓰는 동안 main·인수인계·할 일이 바뀌면 다음 차례에 다시 본다
   fs.writeFileSync(path.join(env.RUNNER_TEMP ?? ".", "plan-next-codex.md"), codexPrompt({ repo, phases, next, found: found ?? [], failures: failureIssueInfo(failures), done: recentDone(issues), base }));
-  fs.writeFileSync(path.join(env.RUNNER_TEMP ?? ".", "plan-next-roadmap.json"), JSON.stringify({ phases, next, found: (found ?? []).map((i) => ({ number: i.number, title: i.title, state: i.state, step: isNextStep(i) })) }));   // 2.245.0
+  fs.writeFileSync(path.join(env.RUNNER_TEMP ?? ".", "plan-next-roadmap.json"), JSON.stringify({ phases, next, found: (found ?? []).map((i) => ({ number: i.number, title: i.title, state: i.state, step: isNextStep(i) || null })) }));   // 2.245.0
   fs.writeFileSync(path.join(env.RUNNER_TEMP ?? ".", "plan-next-parked.json"), JSON.stringify(g.parked ?? []));
   fs.writeFileSync(path.join(env.RUNNER_TEMP ?? ".", "plan-next-human.json"), JSON.stringify(openTodos(human?.body)));   // 2.95.0
   // 2.95.2: 열린 PR(파일 목록 포함). 읽기 실패는 계획을 막지 않고 빈 목록으로.
@@ -625,12 +625,10 @@ async function publish() {
   const none = read(".orch/NEXT_NONE.md").trim();
   const now = new Date().toISOString();
   const { items, state: readState } = readFinds(read(".orch/FOUND.json"));
-  // 2.246.0: 올릴 차례면(left) 남은 단계를 적은 첫 항목 하나를 로드맵의 다음 할 일로(단계는 엔진이 읽은 로드맵과 대조).
-  // 단계를 적은 나머지(쓰는 사이 on으로 바뀜, 두 개째, 없는 단계)는 버린다 — 로드맵 일이 찾은 일로 올라가면 나중에 계획하지 못한다
-  const stepOf = (f) => left.find((p) => p.id === f.phase), step = items.find(stepOf);
-  const finds = [...(step ? [nextStep(step, stepOf(step))] : []), ...items.filter((f) => f.phase === undefined).slice(0, FOUND_MAX)];
-  const foundState = readState === "items" && !finds.length ? "empty" : readState;
-  if (finds.length < items.length) console.log(`[plan-next] 올리지 않은 항목 ${items.length - finds.length}개(로드맵 단계를 적었지만 올릴 차례가 아니거나 없는 단계)`);
+  // 2.246.0: 로드맵의 다음 할 일은 올릴 차례(left)일 때만. 쓰는 사이 on으로 바뀌었거나 이미 열려 있으면 버린다(로드맵에 그대로 있음). 찾은 일과 파일을 나눠, 어느 쪽 형식이 틀려도 다른 쪽은 올라간다
+  const step = left.length ? readNextStep(read(".orch/NEXT_STEP.json"), left) : { item: null, why: null };
+  const finds = [...(step.item ? [step.item] : []), ...items], foundState = step.item && readState !== "broken" ? "items" : readState;
+  if (step.why) console.log(`::warning::[plan-next] ${step.why}`);
   // 앞 계획의 갈래는 지금 다시 찾는다 — 쓰는 사이 스텝 갈래가 합쳐져 지워졌으면 통합 갈래, 앞 계획이 끝났으면 main.
   // 2.245.0: 로드맵 일인지는 AI의 말이 아니라 엔진이 읽은 로드맵으로 정한다(work-source.mayStart). 아니면 계획 Issue를 만들지 않고 찾은 일로 돌린다.
   const body = next.ok ? `${PLAN_MARK}\n${base ? withAfter(next.body, base.number) : next.body}` : "";
@@ -641,6 +639,7 @@ async function publish() {
   // held인데 쓴 계획(시키지 않은 것을 썼거나, 쓰는 사이 꺼짐)은 버린다 — 로드맵에 이미 적힌 일이라 목록에 또 올리지 않는다
   const outside = held && next.ok ? "로드맵 일은 시키셔야 시작하는 프로젝트라 쓴 계획을 올리지 않음" : judged && !judged.ok ? `쓴 계획이 로드맵 일이 아님(${judged.why})${listed.length ? "" : " — 아이디어함에 올리지 못함"}` : "";
   const end = runResult({ list: !!g.list, planOk: !!judged?.ok, wrote: !!read(".orch/NEXT_PLAN.md").trim(), error: next.error, outside, none, found: foundState, filed: listed.length, failed });
+  if (step.why) end.reason = `${end.reason ?? ""} · ${step.why}`;
 
   let state, title, note;
   if (end.kind === "fail") {

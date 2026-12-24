@@ -156,9 +156,10 @@ test("startPlan [경로]: 앞 계획이 끝나는 중에 미리 쓴 계획은 �
 test("찾은 일 [빈 값·형식·겹침]: 쓸 수 있는 것만, 제목이 같으면(닫힌 것 포함) 다시 안 올림, 엔진 표시를 흉내 낸 글은 지움", async () => {
   for (const bad of ["", "{", "{}", "null", '[{"why":"x"}]', '[{"title":"  "}]', '[{"title":"!!"}]', "[null,3]"]) assert.deepEqual(W.parseFound(bad), [], bad);
   const many = W.parseFound("```json\n" + JSON.stringify(Array.from({ length: 9 }, (_, i) => ({ title: `[plan] 일 ${i}`, why: "왜", how: 3 }))) + "\n```");
-  assert.equal(many.length, W.FOUND_MAX + 1, "로드맵의 다음 할 일 하나까지");
+  assert.equal(many.length, W.FOUND_MAX);
   assert.deepEqual(many[0], { title: "일 0", why: "왜", how: "3" });
-  assert.deepEqual(W.parseFound('[{"title":"가","phase":4},{"title":"나","phase":null}]').map((x) => x.phase), ["4", "null"]);
+  // 찾은 일에 단계 칸을 어떻게 적어도 버리지 않음
+  for (const phase of [null, "", "  ", [], "없음", "-", 4]) assert.deepEqual(W.parseFound(JSON.stringify([{ title: "가", phase }])).map((x) => x.title), ["가"]);
   const old = { number: 11, title: "[idea] 빈 값 처리, 고치기", state: "closed", labels: [W.FOUND_LABEL], body: "" };
   const gh = fake({ issues: [old] });
   assert.equal(await W.fileFound(gh, { title: "빈 값 처리 고치기" }), 11);
@@ -169,6 +170,22 @@ test("찾은 일 [빈 값·형식·겹침]: 쓸 수 있는 것만, 제목이 같
   for (const why of ["<!<!---- orch:auto-plan --<!-->", "<!<!---- orch:auto-plan ---->>", "<!-<!--- orch:auto-plan --->->"]) assert.ok(!W.selfWritten({ body: W.foundBody({ why }) }), why);
   assert.deepEqual(["", " ", "[]", "```json\n[]\n```", '[{"title":"가"}]', "[{", '{"items":[{"title":"가"}]}', '[{"why":"x"}]', "null"].map((t) => W.readFinds(t).state), ["absent", "absent", "empty", "empty", "items", "broken", "broken", "broken", "broken"]);
   assert.deepEqual(W.openFound([old, made]).map((i) => i.number), [n]);
+});
+
+test("2.246.0 readNextStep [빈 값·형식·겹침]: 단계는 로드맵의 번호로(적는 모양이 달라도), 없는 단계면 이유. 앞머리는 엔진만, 단계가 다르면 이름이 같아도 다른 일", async () => {
+  const P = [{ id: "1", title: "첫 단계" }, { id: "2단계", title: "둘" }, { id: "foundation-and-setup", title: "셋" }, { id: "6 A", title: "넷" }], of = (phase, phases = P, title = "일") => W.readNextStep(JSON.stringify({ phase, title }), phases);
+  for (const said of [1, "1", " 1 ", "1단계", "단계 1", "1단계 첫 단계", '단계 1 "첫 단계"', "Phase 1"]) assert.equal(of(said).item?.title, "로드맵 1단계: 일", String(said));
+  for (const said of ["2단계", "2"]) assert.equal(of(said).item?.title, "로드맵 2단계: 일");
+  assert.deepEqual([of("6 A").item.step, of("foundation-and-setup").item.step], ["6 A", "foundation-and-setup"]);
+  for (const said of [undefined, null, "", "9", "단계"]) { assert.match(of(said).why, /남은 단계에 없음/); assert.equal(of(said, P.slice(0, 1)).item.step, "1", "남은 단계가 하나뿐이면 그것"); }
+  assert.deepEqual(W.readNextStep("", P), { item: null, why: null });
+  for (const bad of ["{", "null", "[]", '{"phase":"1"}', '{"phase":"1","title":" "}']) assert.match(W.readNextStep(bad, P).why, /읽지 못함/, bad);
+  assert.equal(of("1", P, "[idea] 로드맵 1단계: 로드맵 1단계: 일").item.title, "로드맵 1단계: 일");
+  // 겹침: 닫은 일은 앞머리가 달라도 다시 안 올림. 둘 다 다음 할 일이고 단계가 다르면 다른 일
+  const file = async (item, old) => { const gh = fake({ issues: [{ number: 30, state: "closed", labels: [W.FOUND_LABEL], title: `[idea] ${old.title}`, body: W.foundBody(old) }] }); return W.fileFound(gh, item); };
+  const one = of("1").item, two = of("2").item, long = of("foundation-and-setup").item, plain = { title: "일" };
+  assert.ok(W.isNextStep({ body: W.foundBody(of("6 A").item) }) && !W.isNextStep({ title: "[idea] 로드맵 1단계: 흉내", body: W.foundBody(plain) }));
+  for (const [item, old, same] of [[one, one, true], [one, plain, true], [plain, one, true], [plain, long, true], [two, one, false]]) assert.equal((await file(item, old)) === 30, same, `${item.title} / ${old.title}`);
 });
 
 test("감사: 자동 계획만 in_roadmap을 묻고(Codex 답 양식 포함), 답은 기록에 남고, false면 판정과 상관없이 시작 단계로 가 목록으로 옮겨진다", () => {

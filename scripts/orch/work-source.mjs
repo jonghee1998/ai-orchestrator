@@ -137,7 +137,7 @@ export async function startPlan(gh, issue, review = null) {
 /** 겹침 판정용: 기호·띄어쓰기를 뺀 글자만(말만 조금 바뀐 같은 줄을 거른다). */
 export const letters = (s) => String(s ?? "").replace(/[^\p{L}\p{N}]/gu, "").toLowerCase();
 /** 제목의 앞머리([idea]·[plan], 엔진이 붙이는 '로드맵 N단계:')를 뗀 것. AI가 앞머리를 따라 써도, 같은 일이 다음 할 일과 찾은 일로 따로 올라와도 하나로 본다. */
-export const bareTitle = (title) => { let t = String(title ?? "").trim(); for (let was; was !== t;) { was = t; t = t.replace(/^\[(idea|plan)\]\s*/i, "").replace(/^로드맵\s.{1,12}?단계\s*:\s*/, ""); } return t; };
+export const bareTitle = (title) => { let t = String(title ?? "").trim(); for (let was; was !== t;) { was = t; t = t.replace(/^\[(idea|plan)\]\s*/i, "").replace(/^로드맵\s[^:]{1,60}단계\s*:\s*/, ""); } return t; };
 export const foundKey = (title) => letters(bareTitle(title));
 /** 라벨 orch:found가 붙은 Issue 전부(닫힌 것 = 하기로 했거나 안 하기로 한 것). */
 export const readFound = async (gh) => (await gh.all(`/issues?labels=${encodeURIComponent(FOUND_LABEL)}&state=all`)).filter((i) => !i.pull_request);
@@ -145,19 +145,33 @@ export const readFound = async (gh) => (await gh.all(`/issues?labels=${encodeURI
  * 로드맵의 다음 할 일(2.246.0, 사용자 12-24 "쟤가 자동으로 원래 찾던걸 이제 내가 인지하고 시켜야 작동하는거 아니냐"): 로드맵 일을 저절로 시작하지 않는 프로젝트(hold)는
  * AI가 다음 할 일을 하나 골라 아이디어함에 올리고 사용자는 고르기만 한다. 열린 것은 저장소에 하나, 찾은 일 상한(FOUND_MAX)에 세지 않는다. 제목이 아니라 엔진이 쓴 표식(step)으로 알아본다.
  */
-export const isNextStep = (i) => (i?.step ?? readMarker(i?.body, "found")?.step) === true;
-export const nextStep = (item, phase) => ({ ...item, title: `로드맵 ${phase.id}단계: ${item.title}`, step: true });
+const stepId = (i) => i?.step ?? readMarker(i?.body, "found")?.step ?? null;   // 단계 번호(찾은 일이면 null)
+export const isNextStep = (i) => !!stepId(i);
+export const nextStep = (item, phase) => ({ ...item, title: `로드맵 ${phase.id}${/단계$/.test(phase.id) ? "" : "단계"}: ${item.title}`, step: phase.id });
 /** 상한에 세는 열린 '찾은 일'. */
 export const openFound = (found) => (found ?? []).filter((i) => i.state === "open" && !isNextStep(i));
 export const openNext = (found) => (found ?? []).filter((i) => i.state === "open" && isNextStep(i));
 
 const FOUND_KEYS = [["why", "왜"], ["how", "무엇을 어떻게"]];
-/** 계획을 쓰는 AI가 적은 .orch/FOUND.json([{title, why, how, phase?}]) → 쓸 수 있는 것만. */
+/** 계획을 쓰는 AI가 적은 .orch/FOUND.json([{title, why, how}]) → 쓸 수 있는 것만. */
 export function parseFound(text) {
   const j = C.parseAiJson(text);
   return (Array.isArray(j) ? j : []).filter((x) => typeof x?.title === "string" && foundKey(x.title))
-    .map((x) => ({ title: C.oneLine(bareTitle(x.title), 80), ...Object.fromEntries(FOUND_KEYS.map(([k]) => [k, String(x[k] ?? "").trim().slice(0, 1500)])), ...(x.phase === undefined ? {} : { phase: String(x.phase).replace(/단계/g, "").trim() }) }))
-    .slice(0, FOUND_MAX + 1);   // + 로드맵의 다음 할 일 하나
+    .map((x) => ({ title: C.oneLine(bareTitle(x.title), 80), ...Object.fromEntries(FOUND_KEYS.map(([k]) => [k, String(x[k] ?? "").trim().slice(0, 1500)])) }))
+    .slice(0, FOUND_MAX);
+}
+const plainId = (s) => letters(String(s ?? "").replace(/단계|phase/gi, ""));
+/**
+ * .orch/NEXT_STEP.json({phase, title, why, how}) → 아이디어함에 올릴 항목. 단계는 엔진이 읽은 로드맵의 것만(번호 그대로 → '1단계'·'단계 1 "이름"'처럼 적은 것 → 남은 단계가 하나뿐이면 그것).
+ * @returns {{ item: object|null, why: string|null }} why = 글은 있는데 올리지 못하는 이유(글이 없으면 둘 다 null)
+ */
+export function readNextStep(text, phases) {
+  if (!String(text ?? "").trim()) return { item: null, why: null };
+  const j = C.parseAiJson(text), [item] = parseFound(JSON.stringify([Array.isArray(j) ? j[0] : j]));
+  if (!item) return { item: null, why: "다음 할 일 글(.orch/NEXT_STEP.json)을 읽지 못함" };
+  const said = String((Array.isArray(j) ? j[0] : j).phase ?? "").trim(), same = (v) => plainId(v) && plainId(v) === plainId(said);
+  const phase = phases.find((p) => p.id === said) ?? phases.find((p) => same(p.id) || same(`${p.id}${p.title}`)) ?? (phases.length === 1 ? phases[0] : null);
+  return phase ? { item: nextStep(item, phase), why: null } : { item: null, why: `다음 할 일에 적은 단계('${C.oneLine(said, 30)}')가 남은 단계에 없음` };
 }
 /** FOUND.json 읽기 → { items, state }: absent(글 없음) · empty(빈 목록 = 찾은 일 없음) · items · broken(글은 있는데 쓸 수 있는 항목이 없음 = 모름). */
 export function readFinds(text) {
@@ -177,13 +191,13 @@ export function foundBody(item) {
   return [
     `${item.step ? "로드맵의 다음 할 일입니다." : "자동 모드가 찾은 일입니다."} **아직 시작하지 않았고, 저절로 시작하지 않습니다.** 하시려면 PM에게 번호로 말씀해 주세요. 안 하실 거면 '계획 안 함(not planned)'으로 닫아 주세요.`,
     ...FOUND_KEYS.filter(([k]) => item[k]).map(([k, name]) => `**${name}**\n${plainText(item[k])}`),
-    writeMarker("found", { from: item.from ?? null, ...(item.step ? { step: true } : {}) }),
+    writeMarker("found", { from: item.from ?? null, ...(item.step ? { step: item.step } : {}) }),
   ].join("\n\n");
 }
-/** 찾은 일 하나를 아이디어함에. 같은 계획(from)이나 같은 제목이 이미 있으면(닫힌 것 포함) 새로 만들지 않고 그 번호. */
+/** 찾은 일 하나를 아이디어함에. 같은 계획(from)이나 같은 제목(둘 다 다음 할 일인데 단계가 다르면 다른 일)이 이미 있으면(닫힌 것 포함) 새로 만들지 않고 그 번호. */
 export async function fileFound(gh, item, found = null) {
   const list = found ?? (await readFound(gh)), key = foundKey(item.title);
-  const same = list.find((i) => (item.from && readMarker(i.body, "found")?.from === item.from) || foundKey(i.title) === key);
+  const same = list.find((i) => (item.from && readMarker(i.body, "found")?.from === item.from) || (foundKey(i.title) === key && !(item.step && stepId(i) && stepId(i) !== item.step)));
   if (same) return same.number;
   try { await gh.post("/labels", { name: FOUND_LABEL, color: "c2e0c6", description: "자동 모드가 찾은 일(시작 안 함)" }); } catch (e) { if (e.status !== 422) throw e; }
   const made = await gh.post("/issues", { title: `[idea] ${plainText(item.title)}`, body: foundBody(item), labels: [FOUND_LABEL] });
@@ -206,7 +220,10 @@ export const foundRule = (room = FOUND_MAX) => [
   "  형식: `[{\"title\":\"무엇을 고치는지(60자 안, 쉬운 한국어)\",\"why\":\"왜 문제인지와 근거(파일·줄, 알림 번호)\",\"how\":\"무엇을 어떻게\"}]`. 이미 아이디어함·사람 할 일에 있는 일과 이미 된 일은 적지 않는다.",
 ].join("\n");
 /** hold인 프로젝트에서 로드맵의 다음 할 일 하나를 고르게 하는 지시. */
-export const nextStepRule = `- **로드맵의 다음 할 일 하나**: 위 '로드맵에 남은 단계'에서 PM_HANDOFF.md 의 결정(예: 미룬 일)을 따라 다음에 할 일을 하나 골라 \`.orch/FOUND.json\`의 **첫 항목**으로 적고 \`"phase":"단계 번호"\`를 함께 넣는다. 사용자가 이것을 고르면 그대로 계획이 된다. 한 번에 할 만한 크기(스텝 2~4개)로, 사람만 할 수 있는 일이나 자료가 쌓이기를 기다려야 하는 일은 고르지 않는다. 이미 아이디어함에 있던 일(닫힌 것 포함)도 고르지 않는다. 아래 최대 개수에는 세지 않는다. 고를 것이 없으면 이 항목은 적지 않는다.`;
+export const nextStepRule = [
+  "- **로드맵의 다음 할 일 하나(2.246.0)**: 위 '로드맵에 남은 단계'에서 PM_HANDOFF.md 의 결정(예: 미룬 일)을 따라 다음에 할 일을 하나 골라 `.orch/NEXT_STEP.json`에 적는다. 사용자가 이것을 고르면 그대로 계획이 된다. 한 번에 할 만한 크기(스텝 2~4개)로, 사람만 할 수 있는 일이나 자료가 쌓이기를 기다려야 하는 일은 고르지 않는다. 이미 아이디어함에 있던 일(닫힌 것 포함)도 고르지 않는다. 고를 것이 없으면 이 파일을 쓰지 않는다.",
+  "  형식: `{\"phase\":\"위 목록의 단계 번호\",\"title\":\"무엇을 하는지(60자 안, 쉬운 한국어)\",\"why\":\"왜 지금 이 일인지\",\"how\":\"무엇을 어떻게\"}`. `.orch/FOUND.json`(찾은 일)에는 적지 않는다.",
+].join("\n");
 /** 계획 감사에 붙이는 확인: 자동 모드가 쓴 계획일 때만. */
 export const roadmapCheck = (phases, phase) => [
   phaseSection(phases),
