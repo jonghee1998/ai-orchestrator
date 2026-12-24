@@ -51,7 +51,7 @@ export const CHANGES_RULE = [
 ].join("\n");
 export const WHOLE_RULE = "1. `.orch/PLAN_REVISED.json`: 고친 계획 JSON 전체(코드 블록 없이 JSON만).";
 
-/** 2.244.0: 쉬운 설명이 없거나 규칙과 다르면 이번에 채우게 하고, 있으면 지우지 않게 한다. */
+/** 2.244.0: 짧은 이름이 없거나 규칙과 다르면 이번에 채우게 하고, 있으면 지우지 않게 한다. */
 const plainNote = (plain) => { const why = C.plainProblem(plain); return why ? `- 지금 계획의 \`plain\`: ${why}. 지적에 없어도 이번에 쓰거나 고친다(맨 위 칸이라 \`"plain":"…"\`처럼 바로 적는다).` : "- 지금 계획의 `plain`은 되도록 그대로 둔다. 목표가 바뀌어 맞지 않게 됐거나 파일·함수 이름, 번호가 들어 있을 때만 고친다."; };
 
 export function revisePrompt({ plan, review, final, whole = false, codex = false, base = null }) {
@@ -175,7 +175,7 @@ export function applyChanges(oldPlan, part) {
     if (Array.isArray(o[field])) o[field] = next.filter((x) => x.trim());   // 글을 통째로 지운 항목은 목록에서 뺌. done_when·paths가 비면 아래 계획 검사가 막는다
     else { const why = put(o, field, next[0]); if (why) return err(`${name}: ${why}`); }
   }
-  // 쉬운 설명만 적었으면 그것이 바뀐 것(2.244.0). 다른 곳도 적었는데 그쪽이 하나도 안 바뀌면 전처럼 오류 — 쉬운 설명에 묻어 '고칠 것 없음'으로 시작하지 않게
+  // 짧은 이름만 적었으면 그것이 바뀐 것(2.244.0). 다른 곳도 적었는데 그쪽이 하나도 안 바뀌면 전처럼 오류 — 짧은 이름에 묻어 '고칠 것 없음'으로 시작하지 않게
   const other = steps.length || edits.some((e) => e.step !== null || e.field !== "plain") || Object.keys(top).some((k) => k !== "plain");
   if ((edits.length || steps.length || Object.keys(top).length) && samePlan(plan, oldPlan) && (other || !plainChanged(plan, oldPlan))) return err("적은 것이 있는데 바뀌는 것이 없음");
   const v = C.validatePlan(normalizeModels(structuredClone(plan)));
@@ -187,7 +187,7 @@ export const samePlan = (a, b) => {
   const x = C.validatePlan(normalizeModels(structuredClone(a))), y = C.validatePlan(normalizeModels(structuredClone(b)));
   return x.ok && y.ok && planHash(x.plan) === planHash(y.plan);
 };
-/** 2.244.0: 쉬운 설명만 바뀜 — 계획 해시에 안 들어가 samePlan은 '같음'이라 하므로 따로 본다. 비운 것은 바뀐 것으로 치지 않는다(지금 값을 이어받음). */
+/** 2.244.0: 짧은 이름만 바뀜 — 계획 해시에 안 들어가 samePlan은 '같음'이라 하므로 따로 본다. 비운 것은 바뀐 것으로 치지 않는다(지금 값을 이어받음). */
 export const plainChanged = (next, old) => typeof next?.plain === "string" && !!next.plain.trim() && next.plain !== old?.plain;
 
 /**
@@ -214,7 +214,7 @@ export function checkRevised(text, oldPlan, { final = true, whole = true } = {})
   if (raw && typeof raw === "object") {
     for (const k of ["partial", "edits", "remove"]) delete raw[k];   // 적는 법에만 쓰는 칸
     if (raw.phase === undefined || raw.phase === null || raw.phase === "") { delete raw.phase; if (oldPlan.phase !== undefined) raw.phase = oldPlan.phase; }   // AI가 빠뜨리거나 비워도 단계를 이어받음
-    if (typeof raw.plain !== "string" || !raw.plain.trim()) { delete raw.plain; if (oldPlan.plain !== undefined) raw.plain = oldPlan.plain; }   // 쉬운 설명도(2.244.0)
+    if (typeof raw.plain !== "string" || !raw.plain.trim()) { delete raw.plain; if (oldPlan.plain !== undefined) raw.plain = oldPlan.plain; }   // 짧은 이름도(2.244.0)
   }
   normalizeModels(raw);
   const v = C.validatePlan(raw);
@@ -241,7 +241,7 @@ export function noteComment({ round, final, notes, changed, start, hash = null, 
     "",
     String(notes ?? "").trim().slice(0, 6000) || "(노트 없음)",
     "",
-    start ? (changed ? "_마지막 라운드라 다시 감사하지 않고 바로 시작합니다(`orch:go`)._" : plainOnly ? "_상황판에 보이는 쉬운 설명만 고치고 바로 시작합니다(`orch:go`)._" : "_고칠 것이 없다고 판단해 계획을 그대로 두고 바로 시작합니다(`orch:go`)._")
+    start ? (changed ? "_마지막 라운드라 다시 감사하지 않고 바로 시작합니다(`orch:go`)._" : plainOnly ? "_상황판에 보이는 짧은 이름만 고치고 바로 시작합니다(`orch:go`)._" : "_고칠 것이 없다고 판단해 계획을 그대로 두고 바로 시작합니다(`orch:go`)._")
       : changed ? "_계획을 고쳤습니다. 다음 라운드 감사가 자동으로 시작됩니다._"
       : "_고친 계획을 쓰지 못해 멈췄습니다. 사람이 확인해야 합니다._",
     ...(start && hash ? [startHashMark(hash)] : []),
@@ -281,8 +281,8 @@ async function load() {
 }
 
 /** AI가 본 계획(감사 라운드와 지문). AI가 고치는 사이 사람이 계획을 바꿨으면 그 위에 덮어쓰지 않는다. */
-const seenOf = (d) => { const { plain: _plain, ...plan } = d.plan; return JSON.stringify([d.review.round, planHash(plan)]); };   // 쉬운 설명은 언제 고쳐도 되는 칸이라 뺀다(2.244.0)
-/** 2.244.0: AI가 본 쉬운 설명. 고치는 사이 사람이 넣거나 고쳤으면 계획의 다른 고침은 그대로 넣되 쉬운 설명은 사람 것을 남긴다. 기록이 없으면(모름) 지금 본문의 것을 남긴다. */
+const seenOf = (d) => { const { plain: _plain, ...plan } = d.plan; return JSON.stringify([d.review.round, planHash(plan)]); };   // 짧은 이름은 언제 고쳐도 되는 칸이라 뺀다(2.244.0)
+/** 2.244.0: AI가 본 짧은 이름. 고치는 사이 사람이 넣거나 고쳤으면 계획의 다른 고침은 그대로 넣되 짧은 이름은 사람 것을 남긴다. 기록이 없으면(모름) 지금 본문의 것을 남긴다. */
 const plainSeen = () => { try { return JSON.parse(fs.readFileSync(`${seenFile()}-plain`, "utf8")); } catch { return undefined; } };
 export const keepHumanPlain = (next, now, seen) => (typeof now?.plain === "string" && now.plain.trim() && now.plain !== seen ? { ...next, plain: now.plain } : next);
 const seenFile = () => path.join(env.RUNNER_TEMP ?? ".", "plan-revise-seen");
@@ -359,7 +359,7 @@ async function publish() {
     const body = replacePlan(issue.body, r.plan);
     if (body) { await gh.patch(`/issues/${n}`, { body }); changed = true; saved = body; }   // owner PAT → issues.edited → next audit round
   } else if (r.ok && plainChanged(r.plan, d.plan)) {
-    // 2.244.0: 쉬운 설명만 고침 — 감사가 보는 글은 그대로라 다음 감사가 열리지 않는다. 본문만 고치고 '바뀐 것 없음'과 같은 길(바로 시작)로 간다.
+    // 2.244.0: 짧은 이름만 고침 — 감사가 보는 글은 그대로라 다음 감사가 열리지 않는다. 본문만 고치고 '바뀐 것 없음'과 같은 길(바로 시작)로 간다.
     const body = replacePlan(issue.body, r.plan);
     if (body) { await gh.patch(`/issues/${n}`, { body }); plainOnly = true; saved = body; }
   }
