@@ -3366,9 +3366,7 @@ async function patrolAct(run, a, facts) {
       await save(run, { unblockAt: now(), pmWaitUntil: null }, `🩺 일시정지·사용량 한도가 풀려 중단 원인 진단(PM)을 부릅니다.`);
       return true;
     case "cancelFinal":
-      if (Q.oneQueue(env)) { await cancel(run, OWNER, "최종 PR이 반영 없이 닫힘"); return true; }   // 취소로 끝내는 길은 하나(finishCancel)
-      await save(run, { status: "cancelled", reason: "최종 PR이 반영 없이 닫힘" }, "🚫 최종 PR이 반영 없이 닫혀 run을 종료했습니다.");
-      await setLabels(n, [], [C.LABELS.run]);
+      await cancel(run, OWNER, "최종 PR이 반영 없이 닫힘");   // 2.258.2: 취소로 끝내는 길은 하나 — 전에는 자동 계획을 닫지도, 뒤에서 기다리던 계획을 시작하지도 않았다
       return true;
     default:
       log(`unknown patrol action ${a.act}`);
