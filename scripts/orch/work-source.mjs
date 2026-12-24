@@ -109,15 +109,20 @@ export function parseFound(text) {
     .map((x) => ({ title: C.oneLine(x.title.replace(HEAD_RE, ""), 80), ...Object.fromEntries(FOUND_KEYS.map(([k]) => [k, String(x[k] ?? "").trim().slice(0, 1500)])) }))
     .slice(0, FOUND_MAX);
 }
-/** 찾아봤는데 없음: 읽을 수 있는 빈 목록([]). 깨진 글이나 파일 없음은 모름이라 false. */
-export const noFinds = (text) => { const j = C.parseAiJson(text); return Array.isArray(j) && !j.length; };
+/** FOUND.json 읽기 → { items, state }: absent(글 없음) · empty(빈 목록 = 찾은 일 없음) · items · broken(글은 있는데 쓸 수 있는 항목이 없음 = 모름). */
+export function readFinds(text) {
+  if (!String(text ?? "").trim()) return { items: [], state: "absent" };
+  const items = parseFound(text), j = C.parseAiJson(text);
+  return { items, state: items.length ? "items" : Array.isArray(j) && !j.length ? "empty" : "broken" };
+}
 /** 쓴 계획을 찾은 일 하나로. from이 있으면 그 Issue 번호(같은 계획을 두 번 올리지 않게). */
 export function planIdea({ title, plan, why, from = null }) {
   const steps = (plan?.steps ?? []).map((s, i) => `${i + 1}. ${C.oneLine(s.title, 160)}`).join("\n");
   return { title: C.oneLine(String(title ?? "").replace(HEAD_RE, ""), 80), why: `${why}.`, how: [plan?.goal, steps, from ? `써 둔 계획: #${from}` : ""].filter(Boolean).join("\n"), ...(from ? { from } : {}) };
 }
 // 찾은 일의 글은 AI가 쓴다 — 자동 계획 표시·엔진 표식을 흉내 낸 글이 섞이지 않게 HTML 주석은 지운다.
-const plainText = (s) => String(s ?? "").replace(/<!--|-->/g, "");
+// 한 번만 지우면 겹쳐 쓴 글("<!<!----")이 지운 뒤 다시 주석이 되므로 더 없을 때까지.
+const plainText = (s) => { let t = String(s ?? ""); while (/<!--|-->/.test(t)) t = t.replace(/<!--|-->/g, ""); return t; };
 export function foundBody(item) {
   return [
     "자동 모드가 찾은 일입니다. **아직 시작하지 않았고, 저절로 시작하지 않습니다.** 하시려면 PM에게 번호로 말씀해 주세요. 안 하실 거면 '계획 안 함(not planned)'으로 닫아 주세요.",

@@ -116,7 +116,15 @@ test("2.245.0 plan-next 실제 실행: 로드맵이 끝났으면 AI가 계획을
   assert.deepEqual(listRun(planOnly, [down]).slice(0, 3), [false, true, false], "쓴 계획을 올리지 못함");
   assert.deepEqual(listRun(planOnly).slice(0, 3), [true, false, true]);
   assert.deepEqual(listRun(F("[]")), [true, false, true, "로드맵에 남은 단계 없음 — 찾은 일 없음"]);
-  for (const files of [F("[{"), {}]) assert.deepEqual(listRun(files).slice(0, 3), [false, true, false]);
+  for (const files of [F("[{"), {}, { ...F("[{"), ".orch/NEXT_NONE.md": "적음" }, { ...F('{"items":[{"title":"가"}]}'), ".orch/NEXT_NONE.md": "적음" }]) assert.deepEqual(listRun(files).slice(0, 3), [false, true, false]);
+  // Claude 한도에 걸려 끝났으면 찾은 일이 있어도 풀리는 시각까지 쉼(남은 단계가 있는 실행, 올리기까지 실패한 목록 실행 모두)
+  const log = path.join(temp, "claude-execution-output.json"), resetsAt = Math.floor(Date.now() / 1000) + 4 * 3600;
+  fs.writeFileSync(log, JSON.stringify([{ type: "rate_limit_event", rate_limit_info: { status: "rejected", resetsAt, rateLimitType: "five_hour" } }]));
+  for (const rs of [planNextRoutes(human0), [down, ...routes(human0)]]) {
+    const r = runCli("plan-next.mjs", ["publish"], rs, { files: found1, env }), st = readNextState(sent(r.calls, "PATCH", /^\/issues\/7$/).at(-1).body.body);
+    assert.deepEqual([st.none, Date.parse(st.limitUntil) > Date.now() + 3 * 3600_000, st.failAt], [false, true, undefined], r.out);
+  }
+  fs.rmSync(log);
   assert.deepEqual(listRun({ ".orch/NEXT_NONE.md": "적을 일 없음" }).slice(0, 3), [true, false, true]);
   // 하루 상한 0이나 음수면 스스로 계획을 쓰지 않음(전에는 0이 기본값 8로 읽혔다). 빈 값·글자는 기본값
   for (const [v, skip] of [["0", true], ["-1", true], [" 0 ", true], ["", false], ["글자", false], ["3", false]]) assert.equal(/하루 상한\(0\)에 닿음/.test(runCli("plan-next.mjs", ["prepare"], planNextRoutes(), { env: { ...env, ORCH_DAILY_PLANS: v } }).out), skip, v);

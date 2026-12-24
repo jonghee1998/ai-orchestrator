@@ -3,7 +3,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import * as C from "./core.mjs";
-import { PM_TODO_OPEN, claudeLimit, reasonClues, todoMarks, handoffRule, HANDOFF_MAX, HANDOFF_ARCHIVE, sourceKey, failCoolMin, gate as realGate, parkedSection, parseNextPlan, humanBody, openTodos, humanSection, parseHumanDone, todoKey, BOT_TODO_RE, readNextState, codexPrompt, claudePrompt as realPrompt, PLAN_MARK, DEFAULT_DAILY_CAP, TITLE_MAX, shortTitle, openPrInfo, openPrSection, OPEN_PR_MAX, MINOR_REST_H, LIST_REST_H, MINOR_RULE, CLASS_SWEEP_RULE, FAILURE_RULE, FAILURE_LABELS, failureIssueInfo, failureSection } from "./plan-next.mjs";
+import { runResult, PM_TODO_OPEN, claudeLimit, reasonClues, todoMarks, handoffRule, HANDOFF_MAX, HANDOFF_ARCHIVE, sourceKey, failCoolMin, gate as realGate, parkedSection, parseNextPlan, humanBody, openTodos, humanSection, parseHumanDone, todoKey, BOT_TODO_RE, readNextState, codexPrompt, claudePrompt as realPrompt, PLAN_MARK, DEFAULT_DAILY_CAP, TITLE_MAX, shortTitle, openPrInfo, openPrSection, OPEN_PR_MAX, MINOR_REST_H, LIST_REST_H, MINOR_RULE, CLASS_SWEEP_RULE, FAILURE_RULE, FAILURE_LABELS, failureIssueInfo, failureSection } from "./plan-next.mjs";
 import { FOUND_MAX } from "./work-source.mjs";
 const retryAt = (at, count = 1) => new Date(Date.parse(at) + (failCoolMin(count) + 1) * 60_000).toISOString();   // 순찰 G2가 다시 부를 수 있게 되는 때
 
@@ -476,4 +476,20 @@ test("2.245.0 지시문: 남은 단계가 있으면 그 단계의 일만 계획�
   assert.match(l, new RegExp(`최대 ${FOUND_MAX - 1}개`));
   for (const x of [p, l]) assert.doesNotMatch(x, /다음 할 일'과 검수 지적에서 대상을 고른다/);
   assert.match(codexPrompt({ repo: "o/r", phases: [] }), /자동 모드는 새 계획을 쓰지 않고/);
+});
+
+// #998 검수: 실행이 끝난 모양을 조건마다 따로 보다가 빈틈이 두 번 났다 → 모든 조합에서 지켜야 할 것을 함께 본다.
+test("2.245.0 runResult: 모든 조합에서 결과가 사라졌으면 쉬지 않고, 남은 단계가 있으면 AI가 없다고 적었을 때만 쉰다", () => {
+  let n = 0;
+  for (const list of [true, false]) for (const plan of ["", "bad", "outside", "ok"]) for (const none of ["", "없음"]) for (const [found, filed, failed] of [["absent", 0, 0], ["empty", 0, 0], ["broken", 0, 0], ["items", 0, 2], ["items", 1, 1], ["items", 2, 0], ["items", 0, 0]]) {
+    if (list && plan === "ok") continue;   // 남은 단계가 없으면 로드맵 일인 계획이 나올 수 없음
+    const r = runResult({ list, planOk: plan === "ok", wrote: !!plan, error: plan ? "형식" : "비어 있음", outside: plan === "outside" ? "밖" : "", none, found, filed, failed }), at = JSON.stringify([list, plan, none, found, filed, failed, r]); n++;
+    if (plan === "ok") { assert.equal(r.kind, "plan", at); continue; }
+    assert.ok(r.reason, at);
+    const lost = found === "broken" || (failed > 0 && !filed);
+    if (lost) assert.equal(r.kind, "fail", at);
+    else if (!list) assert.equal(r.kind, none ? "quiet" : "fail", at);
+    else assert.equal(r.kind, plan === "outside" || found === "items" || none || (found === "empty" && !plan) ? "quiet" : "fail", at);
+  }
+  assert.equal(n, 98);
 });

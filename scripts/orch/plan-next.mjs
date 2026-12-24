@@ -25,7 +25,7 @@ import { writeMarker, readMarker, stripMarkers } from "./markers.mjs";   // 2.15
 import { kstDay } from "./iso-time.mjs";   // 2.159.0 한국 날짜 한 곳
 import { bashRule, PLAN_BASH } from "./bash-rule.mjs";
 import { PLAN_MARK, nearlyDone, lookAt, baseNote, baseLost, withAfter } from "./prewrite.mjs";
-import { FOUND_MAX, readPhases, mayStart, readFound, openFound, fileFound, parseFound, noFinds, planIdea, phaseSection, foundSection, foundRule, letters } from "./work-source.mjs";
+import { FOUND_MAX, readPhases, mayStart, readFound, openFound, fileFound, readFinds, planIdea, phaseSection, foundSection, foundRule, letters } from "./work-source.mjs";
 import { PM_LABEL } from "./outside-work.mjs";
 import { SCREEN_ONLY_MARK } from "./screen-gate.mjs";
 
@@ -558,16 +558,35 @@ export function claudeLimit(transcript, nowMs = Date.now()) {
 /** 하루 자동 계획 상한(변수 ORCH_DAILY_PLANS). 0이나 음수면 0 = 자동 모드가 스스로 계획을 쓰지 않음(전에는 0이 기본값 8로 읽혔다). 빈 값·숫자 아님은 기본값. */
 export const dailyCapOf = (v) => (/^\s*-?\d+\s*$/.test(String(v ?? "")) ? Math.max(0, Number(v)) : DEFAULT_DAILY_CAP);
 
-/** 찾은 일을 아이디어함에(열린 것이 FOUND_MAX개를 넘지 않게). 목록을 못 읽었거나 올리지 못하면 기록만 남기고 계획 쓰기는 그대로 간다. */
+/** 찾은 일을 아이디어함에(열린 것이 FOUND_MAX개를 넘지 않게). 못 읽었거나 올리지 못한 수를 함께 돌려준다 → { filed: 번호[], failed }. */
 async function listFinds(gh, finds, found) {
-  if (!finds.length) return [];
-  if (!found) { console.log("::warning::[plan-next] 찾은 일 목록을 읽지 못해 이번에 찾은 일을 올리지 않음"); return []; }
-  const out = [];
+  const out = { filed: [], failed: 0 };
+  if (!finds.length) return out;
+  if (!found) { console.log("::warning::[plan-next] 찾은 일 목록을 읽지 못해 이번에 찾은 일을 올리지 않음"); return { ...out, failed: finds.length }; }
   for (const f of finds) {
     if (openFound(found).length >= FOUND_MAX) { console.log(`[plan-next] 아이디어함의 찾은 일이 ${FOUND_MAX}개라 더 올리지 않음`); break; }
-    try { out.push(await fileFound(gh, f, found)); } catch (e) { console.log(`::warning::[plan-next] 찾은 일을 올리지 못함 (${e?.status ?? "오류"})`); }
+    try { out.filed.push(await fileFound(gh, f, found)); } catch (e) { out.failed++; console.log(`::warning::[plan-next] 찾은 일을 올리지 못함 (${e?.status ?? "오류"})`); }
   }
   return out;
+}
+
+/**
+ * 2.245.0: 이 실행이 어떻게 끝났나 — 판단은 여기 한 곳(#998 검수에서 두 번 나뉜 조건 때문에 빈틈이 났다).
+ *   plan  = 로드맵 일인 계획이 나옴 → 올림
+ *   quiet = 할 일 없음으로 끝남 → 쉼
+ *   fail  = 결과가 없거나 사라짐 → 10분·60분 뒤(한도면 풀릴 때) 다시 부름. 조용히 쉬지 않는다
+ * @param list 남은 단계가 없어 찾은 일만 적는 실행. @param planOk 로드맵 일인 계획이 있음. @param wrote NEXT_PLAN.md에 글이 있음. @param error 그 글을 계획으로 못 읽은 이유
+ * @param outside 쓴 계획이 로드맵 밖이라는 이유. @param none NEXT_NONE.md 글. @param found readFinds 상태. @param filed 올린 수. @param failed 올리지 못한 수
+ */
+export function runResult({ list, planOk = false, wrote = false, error = "비어 있음", outside = "", none = "", found = "absent", filed = 0, failed = 0 }) {
+  if (planOk) return { kind: "plan" };
+  if (failed && !filed) return { kind: "fail", reason: "찾은 일을 아이디어함에 올리지 못함" };
+  if (found === "broken") return { kind: "fail", reason: "찾은 일 파일(.orch/FOUND.json)을 읽지 못함" };
+  if (!list) return none ? { kind: "quiet", reason: none } : { kind: "fail", reason: outside || error };   // 남은 단계가 있는데 쓸 계획이 없음
+  if (outside) return { kind: "quiet", reason: outside };
+  if (found === "items") return { kind: "quiet", reason: `로드맵에 남은 단계 없음 — ${filed ? `찾은 일 ${filed}개` : "아이디어함이 차서 더 올리지 않음"}` };
+  if (none) return { kind: "quiet", reason: none };
+  return found === "empty" && !wrote ? { kind: "quiet", reason: "로드맵에 남은 단계 없음 — 찾은 일 없음" } : { kind: "fail", reason: error };
 }
 
 async function publish() {
@@ -588,33 +607,28 @@ async function publish() {
   const next = parseNextPlan(read(".orch/NEXT_PLAN.md"));
   const none = read(".orch/NEXT_NONE.md").trim();
   const now = new Date().toISOString();
-  const finds = parseFound(read(".orch/FOUND.json"));
+  const { items: finds, state: foundState } = readFinds(read(".orch/FOUND.json"));
   // 앞 계획의 갈래는 지금 다시 찾는다 — 쓰는 사이 스텝 갈래가 합쳐져 지워졌으면 통합 갈래, 앞 계획이 끝났으면 main.
   // 2.245.0: 로드맵 일인지는 AI의 말이 아니라 엔진이 읽은 로드맵으로 정한다(work-source.mayStart). 아니면 계획 Issue를 만들지 않고 찾은 일로 돌린다.
   const body = next.ok ? `${PLAN_MARK}\n${base ? withAfter(next.body, base.number) : next.body}` : "";
   const judged = next.ok ? mayStart({ body }, base ? await readPhases(gh, (await lookAt(gh, front))?.ref ?? "main") : phases) : null;
   if (judged?.unknown) return console.log(`[plan-next] skip at publish: ${judged.why} — 다음 순찰이 새로 부름`);
   if (judged && !judged.ok) finds.unshift(planIdea({ title: next.title, plan: next.plan, why: judged.why }));
-  const listed = await listFinds(gh, finds, found);
+  const { filed: listed, failed } = await listFinds(gh, finds, found);
   const outside = judged && !judged.ok ? `쓴 계획이 로드맵 일이 아님(${judged.why})${listed.length ? "" : " — 아이디어함에 올리지 못함"}` : "";
-  // '할 일 없음'은 AI가 그렇게 적었거나, 남은 단계가 없어 찾은 일만 적은 실행이 정말 끝났을 때만. 남은 단계가 있는데 쓸 계획이 안 나왔거나(로드맵 일이
-  // main이 바뀔 때까지 조용히 멈춤), 찾은 일을 하나도 올리지 못했으면(#998 검수 지적: 결과가 사라진 채 하루를 쉼) 실패로 적어 다시 부른다.
-  const quiet = !g.list ? none
-    : finds.length ? (listed.length ? outside || `로드맵에 남은 단계 없음 — 찾은 일 ${listed.length}개` : "")
-    : none || (noFinds(read(".orch/FOUND.json")) && !read(".orch/NEXT_PLAN.md").trim() ? "로드맵에 남은 단계 없음 — 찾은 일 없음" : "");
-  const failed = outside || (g.list && finds.length ? "찾은 일을 아이디어함에 올리지 못함" : next.error);
+  const end = runResult({ list: !!g.list, planOk: !!judged?.ok, wrote: !!read(".orch/NEXT_PLAN.md").trim(), error: next.error, outside, none, found: foundState, filed: listed.length, failed });
 
   let state, title, note;
-  if (!judged?.ok && !quiet) {
+  if (end.kind === "fail") {
     // Claude wrote nothing usable (usage limit, error, bad format): no plan, retry after a cool-down.
     console.log(`[plan-next] NEXT_PLAN.md 앞부분 (형식 확인용):\n${read(".orch/NEXT_PLAN.md").slice(0, 1500)}`);
     const prev = readNextState(human?.body);
-    const until = next.ok || finds.length ? null : claudeLimit(read(path.join(env.RUNNER_TEMP ?? ".", "claude-execution-output.json")), Date.parse(now));
+    const until = next.ok ? null : claudeLimit(read(path.join(env.RUNNER_TEMP ?? ".", "claude-execution-output.json")), Date.parse(now));
     const failCount = prev?.failAt && Date.parse(now) - Date.parse(prev.failAt) < 3 * 3600_000 ? (prev.failCount ?? 1) + 1 : 1;   // 3시간 안 연속 실패만 셈
     // Codex가 대신 쓸 수 있는데도 못 썼으면 한도 시각과 실패를 함께 적어, 예전처럼 10분·60분 뒤 Codex로 다시 한다
-    state = { none: false, at: now, mainSha, ...(until ? { limitUntil: until } : {}), ...(until && !codex ? {} : { failAt: now, failCount }), reason: until ? "Claude 사용량 한도" : failed.slice(0, 300) };
+    state = { none: false, at: now, mainSha, ...(until ? { limitUntil: until } : {}), ...(until && !codex ? {} : { failAt: now, failCount }), reason: until ? "Claude 사용량 한도" : end.reason.slice(0, 300) };
     note = until && !codex ? `⏳ 자동 모드: Claude 사용량 한도라 다음 계획을 쓰지 못함 — ${until}에 다시 확인` : `🤖 자동 모드: 다음 계획 작성 실패(${failCount}번째) — ${state.reason} (${failCoolMin(failCount)}분 뒤 다시 시도)`;
-  } else if (judged?.ok) {
+  } else if (end.kind === "plan") {
     const text = `${body}\n\n---\n_🤖 자동 모드: PM(Claude)이 다음 계획을 썼습니다${read(path.join(env.RUNNER_TEMP ?? ".", "codex-facts.md")).trim() ? "(Codex 사전 분석 참고)" : ""}. 감사를 통과하면 자동으로 시작합니다._`;
     const issue = await gh.post("/issues", { title: next.title, body: text });   // owner PAT → plan-review runs (owner-authored)
     state = { none: false, at: now, mainSha, plan: issue.number };
@@ -623,7 +637,7 @@ async function publish() {
   } else {
     let seen = null;
     try { seen = JSON.parse(read(path.join(env.RUNNER_TEMP ?? ".", "plan-next-seen.json"))); } catch { /* 없으면 지금 것 */ }
-    state = { none: true, at: now, mainSha: seen?.mainSha ?? mainSha, reason: quiet.slice(0, 300), ...reasonClues(quiet), ...(g.list ? { listAt: now } : {}), ...(seen?.source ? { source: seen.source } : {}), ...(seen?.at ? { seenAt: seen.at } : {}) };
+    state = { none: true, at: now, mainSha: seen?.mainSha ?? mainSha, reason: end.reason.slice(0, 300), ...reasonClues(end.reason), ...(g.list ? { listAt: now } : {}), ...(seen?.source ? { source: seen.source } : {}), ...(seen?.at ? { seenAt: seen.at } : {}) };
     // 이번에 AI가 스스로 체크·추가한 할 일은 사람이 한 것이 아니다: 체크한 것은 빼고 추가한 것은 넣는다(그 사이 사람이 체크한 것은 남아 있어 다시 봄)
     const before = todoMarks(human?.body), after = todoMarks(humanBody(human?.body ?? "", { todos, state, done }));
     state.todos = [...new Set([...(Array.isArray(seen?.todos) ? seen.todos : before).filter((t) => after.includes(t) || !before.includes(t)), ...after.filter((t) => !before.includes(t))])];

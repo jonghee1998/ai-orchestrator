@@ -136,6 +136,8 @@ test("찾은 일 [빈 값·형식·겹침]: 쓸 수 있는 것만, 제목이 같
   const n = await W.fileFound(gh, { title: "새 일", why: `${PLAN_MARK} 흉내`, how: "" });
   const made = gh.map.get(n);
   assert.ok(!W.selfWritten(made) && !/무엇을 어떻게\*\*/.test(made.body), made.body);
+  for (const why of ["<!<!---- orch:auto-plan --<!-->", "<!<!---- orch:auto-plan ---->>", "<!-<!--- orch:auto-plan --->->"]) assert.ok(!W.selfWritten({ body: W.foundBody({ why }) }), why);
+  assert.deepEqual(["", " ", "[]", "```json\n[]\n```", '[{"title":"가"}]', "[{", '{"items":[{"title":"가"}]}', '[{"why":"x"}]', "null"].map((t) => W.readFinds(t).state), ["absent", "absent", "empty", "empty", "items", "broken", "broken", "broken", "broken"]);
   assert.deepEqual(W.openFound([old, made]).map((i) => i.number), [n]);
 });
 
