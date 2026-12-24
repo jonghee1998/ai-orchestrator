@@ -1,0 +1,13 @@
+{
+  "version": "2.203.1",
+  "date": "2026-12-23",
+  "engine": false,
+  "title": "Codex 칸 제목이 긴 배지 때문에 'Code / x'로 끊기지 않고, 배지가 제목 아래로 내려가요",
+  "items": [
+    "계기: Codex 사용량 칸의 '한도 소진 · Opus 대체 검수 · 12/27(일) 07:17 KST 풀림' 배지가 길면 제목 'Codex'가 'Code'와 'x'로 두 줄로 끊겼습니다.",
+    "이제 제목은 항상 한 줄이고, 배지가 한 줄에 안 들어가면 제목 아래로 내려갑니다. 짧은 배지('로그인 없음 · Opus 대체 검수')는 지금처럼 제목 오른쪽에 둡니다. 배지가 없을 때의 모양은 그대로입니다.",
+    "재발 방지: 화면 검사가 폰 너비 360·390(크롬·WebKit)에서 긴 배지와 짧은 배지 두 상태를 모두 확인합니다."
+  ],
+  "dev": "OrchPanels.tsx에 TitleWithBadge(TITLE_BADGE_ROW·TITLE_FIXED) 추가, Codex 카드가 사용. scripts/screens/run.mjs checkCodexBadge·withCodexUsage·usageOverrides(labels=orch:usage만 덮어씀), fixtures.mjs usageIssuesWithCodex. 사진 agents-codex-limited-390.png.",
+  "docs": "none - 상황판 화면 모양과 화면 검사만 바뀌어 고칠 문서 없음"
+}

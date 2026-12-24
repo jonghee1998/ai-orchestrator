@@ -1,0 +1,20 @@
+{
+  "version": "2.214.0",
+  "date": "2026-12-23",
+  "engine": true,
+  "title": "Claude 한도에 걸린 검수와 PM 진단이 멈추지 않고 풀리는 시각까지 기다렸다 이어 가기 (엔진 2.214.0)",
+  "items": [
+    "계기: 12-23 퀀트 #714의 2단계 검수를 맡은 Claude가 5시간 사용량 한도에 걸려 0.3초 만에 끝났어요. 엔진은 이걸 한도로 알아보지 못하고 '판정 없음'으로 한 번 더 시도한 뒤 멈췄고, 자동 PM도 같은 한도로 결정을 못 내려 사람이 다시 라벨을 붙여야 했어요. 구현은 이미 한도가 풀리는 시각까지 기다렸다 이어 가는데 검수만 그렇지 않았어요.",
+    "이제 계획의 단계 검수와 최종 재검수도 한도에 걸리면, 풀리는 시각을 판정에 남기고 그때까지 기다렸다가 같은 커밋을 새로 검수해요. 기다리는 동안 다시 시도하거나 멈추지 않고, 구현을 다시 돌리지도 않아요. 한도가 풀리는 시각에 순찰이 깨어나 바로 이어 가요.",
+    "계획이 멈췄을 때 원인을 보는 자동 PM도 같은 한도면 바로 부르지 않아요. 켜진 AI(Codex·Claude)가 모두 사용량 한도면 '⏸️ PM 진단 대기'로 풀리는 시각을 남기고, 한도가 풀린 뒤 순찰이 한 번 불러요. 전에는 한도 중에 불려 결정을 못 쓰고 '사람 판단 필요'로 끝나, 사람이 라벨을 다시 붙여야 했어요(퀀트 #714, 37분). Codex처럼 한도가 없는 자리가 하나라도 있으면 예전처럼 바로 불러요.",
+    "주간 한도가 일찍 풀린 것을 엔진이 알아보면(2.175.0), 검수 대기와 PM 진단 대기도 원래 초기화 시각까지 기다리지 않고 바로 이어 가요. 저장소 한도 메모도 지금 시각으로 당겨 다른 멈춘 계획이 바로 진단을 받아요.",
+    "검수가 여덟 번 되돌아온 뿌리도 고쳤어요. '이 커밋을 지금 누가 검수하나, 아무도 못 하면 언제까지 기다리나'를 검수 코드 안의 조건 여러 개가 따로 봐서, 한 길을 고치면 옆길이 어긋났어요. 이제 한 함수(reviewSeat)가 정하고, 검수 대기는 판정이 나오면 한 곳에서 지워요. 구현·수정 맡기기도 계획에 적힌 한도를 바로 보니, 앱 지적이 와도 한도 중인 Claude에게 수정을 맡겼다가 실패하지 않아요.",
+    "이 한 곳에서 같이 풀린 것: Codex 한도가 Claude보다 먼저 풀리면 Codex 검수로 돌아가고, '로그인 없음'으로 넘어온 커밋은 메모 시각이 지나도 Codex 앱 판정을 받아요. 이미 부른 검수가 있으면 그사이 다른 스텝이나 계획이 한도를 적어도 그 판정을 기다려 써요(전에는 FAIL을 버리거나 같은 커밋을 다른 AI에게 겹쳐 맡겼어요). 한도로 끝난 검수는 누가 검수할지 정하기 전에 먼저 계획에 적어요. 로그인 열쇠가 없는 저장소는 Codex에게 구현·수정도 넘기지 않아요(전에는 넘겼다가 로그인이 없어 실패하고 계획이 멈췄어요 — 조합 시험이 새로 찾음). 메모에는 한도에 걸린 시각도 적어, 메모를 적은 계획이 닫혀도 주간 한도가 일찍 풀린 것을 알아보고 다른 계획에 걸린 5시간 한도는 지우지 않아요.",
+    "진단을 기다리는 계획은 대기 시각을 상태에 남겨, 3시간이 지나도 건강검진이 '사람 판단을 기다리는 계획'으로 잘못 알리지 않아요. 자동 재개 3번을 다 쓴 계획은 미루지 않고 바로 사람에게 알리고, 자동 모드를 끄면 대기 표시도 지워요.",
+    "재발 방지: 상태 조합을 전부 돌리는 시험 둘을 넣었어요. 하나는 검수 자리 함수의 4,608가지 조합, 다른 하나는 가짜 GitHub에서 Claude 한도 × Codex 상태 8가지 × 앱 판정 3가지 × 온 순서를 엔진 길로 끝까지 돌려, 멈추지도 헛되이 부르지도 대기가 남지도 않는지 봐요. 검수 코드가 이 판단을 다시 따로 하면 실패하는 시험도 있어요."
+  ],
+  "dev": "engine-claude-review.yml에 limit.mjs 단계 → review-publish env CLAUDE_LIMIT_UNTIL → 판정 ERROR의 limit_until. main.mjs noteClaudeReviewLimit(run, comments, head): 자리 정하기 전에 한도로 끝난 Claude 검수를 claudeLimitedUntil·메모에 적고 claudeReviewFor를 비움(evaluatePR·evaluateRecheck), 대기는 noteLimitHold 한 곳. 한 곳 판단: core.reviewSeat({sw, hasKey, st, memo, head}) → {route, appOnly, waitUntil, cu}(evaluatePR 안의 claudeCan·codexDown·appOnly·route·appLimitWait를 옮김), codexFallbackWhy(limit·login·error, LANE_KEYS·newLane). why=limit이고 Codex가 풀렸고 Claude가 못 하면 넘긴 것을 무시(한도로 넘길 때 codexReviewFor를 비우고, 직접 Codex를 부를 때 codexFallbackFor를 비움). main.mjs clearReviewHold: 판정(pass·fail)이 나온 자리·onPass·onFail에서 held.mode=review를 지움. noteLimitHold(run, mode, line): 기록된 claudeLimitedUntil로 대기 기록(구현·수정·검수·재검수 공통). workDecision은 core.limitPair로 대기 기록이 없어도 한도를 봄. implNow → core.pickImpl(…, {hasKey}). reviewSeat는 이미 부른 검수(claudeReviewFor·codexReviewFor === head)에 머묾. limitPair는 늦은 쪽. PM 진단: core.pmLimitWait·pmClaudeWait, main.pmSeatWait·pmDeferUntil(재개 횟수 남은 것만), block()·watchOne이 pmWaitUntil 저장, core.pmWaiting을 health.mjs가 씀. engine-claude-work.yml publish env에 ORCH_HAS_CODEX_KEY. 주간 한도 일찍 풀림: claudeLimitDesc(until, since)·limitMemoSince·liveLimitAmong·claudeMemoNeedsUpdate·forgetClaudeLimit. 재발 방지: review-seat.test.mjs(전수), flow.test '2.214.0 [조합]'·'[경계]'·'[순서]'·'[경로]'·'[시간]', health.test·weekly-lock.test·reconcile.test·workflow-lint.test '2.214.0'. 요청 표시(claudeReviewFor·codexReviewFor)는 dispatchReviewOnce가 하나만 남김.",
+  "docs": [
+    "docs/ORCH_MANUAL.md"
+  ]
+}

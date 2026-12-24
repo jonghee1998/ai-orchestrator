@@ -1,0 +1,18 @@
+{
+  "version": "2.239.0",
+  "date": "2026-12-24",
+  "engine": true,
+  "title": "엔진 고침의 검수를 자동 검사(CI)와 같이 시작하기 (엔진 2.239.0)",
+  "items": [
+    "계기: 12-23~24 엔진 고침의 검수 155번을 재 보니, 커밋을 올리고 중간 141초 뒤에야 검수가 시작됐어요. 자동 검사가 끝나기를 기다렸기 때문인데, 그 검사 199번 중 실패는 7번뿐이었어요.",
+    "이제 Claude가 하는 검수는 자동 검사가 도는 동안 바로 시작해요. 프로젝트의 단계 검수는 전부터 이렇게 해요.",
+    "합치는 기준은 그대로예요. 자동 검사와 검수가 둘 다 통과해야 합쳐요.",
+    "올리기 전 검사를 통과했다는 줄이 없는 것은 전처럼 자동 검사를 기다려요.",
+    "재발 방지: 검사가 도는 동안 검수를 한 번만 여는지, 검사 전에는 합치지 않는지, 프로젝트 쪽 파일은 그대로인지 시험해요."
+  ],
+  "dev": "pm-merge.decidePmMerge: CI pending이고 decideReview가 withCi(Codex 불가 대체 검수)면 검수 요청, pm-preflight ✅ 줄 필요. 허브 pm-merge.yml workflow_run types에 requested 추가(projectCaller가 프로젝트·시험장에서는 뺌), engine-pm-merge merge 잡은 requested면 PR이고 orch/ 갈래가 아닐 때만.",
+  "docs": [
+    "docs/ORCH_MANUAL.md",
+    "docs/PM_HANDOFF.md"
+  ]
+}

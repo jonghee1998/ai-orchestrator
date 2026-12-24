@@ -1,0 +1,17 @@
+{
+  "version": "2.221.0",
+  "date": "2026-12-23",
+  "engine": true,
+  "title": "지금 계획의 마지막 확인 중에 다음 계획을 미리 쓰기 (엔진 2.221.0)",
+  "items": [
+    "계기: 자동 모드는 지금 계획이 main에 합쳐진 뒤에야 다음 계획을 쓰기 시작했어요. 12-23 퀀트 계획 10개에서 쓰기(중간 6.8분)와 감사(중간 9.5분) 동안 아무것도 만들지 않았어요.",
+    "이제 마지막 스텝 PR이 열리면, 검수와 최종 확인을 하는 동안 다음 계획을 쓰고 감사까지 해 둬요. 쓰기·감사·고치기는 지금 계획의 결과가 든 갈래를 보고 해요.",
+    "시작은 지금 계획이 끝난 뒤에만 해요(엔진이 after를 넣음). 지금 계획이 취소되거나 멈추면 미리 쓴 계획은 닫고 새로 써요.",
+    "재발 방지: 언제 미리 쓰는지, 어느 갈래를 보는지, 앞 계획이 끝까지 못 가면 어떻게 하는지를 시험이 지켜요."
+  ],
+  "dev": "prewrite.mjs(신규): PLAN_MARK(plan-next는 다시 내보냄), prewritten, nearlyDone(남은 스텝 0개 또는 PR이 열린 1개, 레인은 lanes 값, 갈래 이름은 stepBranch로 셈), lookAt(볼 갈래와 빠진 스텝 — 마지막 스텝 갈래는 통합 갈래를 담고 있을 때만, compare behind_by), planBase, baseLost, baseNote, withAfter. plan-next gate.base → prepare가 base_ref 출력·plan-next-base.json, publish가 withAfter. plan-review·plan-revise prepare도 base_ref, 세 엔진 워크플로가 prep 뒤에 그 갈래를 checkout. main.mjs prewriteNext(openStepPR·afterFinal), dropPrewritten(startRun·startWaitingInner·stalePlans), 미리 쓴 계획은 after가 있어도 시작 잠금·blockingRuns를 거침(자동 모드가 꺼져 있으면 사람이 쓴 after처럼 바로 시작). core.needsStillWaitingNote가 after 대기 안내도 알아봄. 두 번째 checkout(id: base)이 실패하면 감사·고치기 publish를 돌리지 않음(실행 실패 → G7). speed.mjs collectRepo는 미리 쓴 계획의 prevDone을 after 계획의 끝으로 보고 idle 0, queue·total은 그때부터.",
+  "docs": [
+    "docs/ORCH_MANUAL.md",
+    "docs/pm/speed.md"
+  ]
+}
