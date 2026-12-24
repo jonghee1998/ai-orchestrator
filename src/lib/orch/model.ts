@@ -698,6 +698,9 @@ export interface PendingPlan {
   } | null;
 }
 
+/** 계획 형식이 깨져 읽을 수 없는 '[plan]' Issue(시작 전·승인 불가). 상황판이 말없이 빼지 않고 보여 주는 용도. */
+export interface BrokenPlan { repo: string; number: number; url: string; name: string; error: string }
+
 /** Plan-review rounds per plan (scripts/orch/plan-review.mjs MAX_ROUNDS). */
 export const PLAN_REVIEW_ROUNDS = 3;
 
@@ -853,6 +856,10 @@ export interface RepoView {
   aiJobsError?: string | null;
   plans: PendingPlan[];
   plansError: string | null;
+  /** 계획 형식이 깨져 승인 대기·작업 목록 어디에도 안 나오는 계획(번호는 GitHub가 준 순서). 열린 목록을 못 읽으면 []. */
+  brokenPlans?: BrokenPlan[];
+  /** 승인 대기 후보 중 상한(5개) 때문에 plans에 못 담은 수(후보 수 - 5, 0 이상). 열린 목록을 못 읽으면 0. */
+  plansHidden?: number;
   ideas: Idea[];
   ideasError: string | null;
   usage?: UsageView | null;
