@@ -58,12 +58,16 @@ const BASE_VALUE = /origin\/\$\{\{\s*github\.base_ref(?:\s*\|\|\s*'[^']*')?\s*\}
 export function baseFiltered(texts) {
   return (texts ?? []).some((text) => {
     if (!/\b(?:pull_request(?:_target)?|workflow_call)\b/.test(String(text ?? ""))) return false;
+    const named = [...text.matchAll(/([A-Za-z_]\w*)\s*[:=][^\n]*\bbase_ref\b/g)].map((m) => m[1]);   // 대상 갈래를 담은 변수를 같은 파일이 비교하면 조건과 같다
     const lines = String(text ?? "").split("\n").filter((l) => l.trim() && !l.trimStart().startsWith("#")).map((l) => l.replace(/\s+#.*$/, "")), ind = (l) => l.length - l.trimStart().length;
+    const byName = (s) => named.some((n) => new RegExp(`\\$\\{?${n}\\b|\\benv\\.${n}\\b`).test(s));
     return lines.some((l, i) => {
       if (/^\s*(?:-\s+)?["']?if["']?\s*:/.test(l)) {   // 잡·단계 조건이 대상 갈래를 봄(여러 줄로 쓴 조건도)
         let e = i + 1; while (e < lines.length && ind(lines[e]) > ind(l)) e++;
-        return BASE_READ.test(lines.slice(i, e).join("\n"));
+        const cond = lines.slice(i, e).join("\n");
+        return BASE_READ.test(cond) || byName(cond);
       }
+      if (/\[|\bcase\b|==|!=|=~/.test(l) && byName(l)) return true;
       if (BASE_READ.test(l.replace(BASE_VALUE, ""))) return true;   // 명령 안의 셸 조건 등 — 무엇을 하는지 모르면 다르다고 본다
       if (!/\bpull_request(_target)?["']?\s*:/.test(l)) return false;
       if (/\bpull_request(_target)?["']?\s*:.*\bbranches(-ignore)?\b/.test(l)) return true;   // 한 줄 표기

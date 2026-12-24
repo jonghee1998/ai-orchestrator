@@ -54,6 +54,16 @@ test("2.252.0 [경로] 파이썬 테스트 폴더의 도우미만 바꾸면 도�
   assert.ok(!pickTests(["tests/conftest.py", "tests/__init__.py"], files, read).run.some((f) => /conftest|__init__/.test(f)));
 });
 
+test("2.252.0 [경로·없음] 파이썬 모듈을 이름으로 가져다 쓰는 테스트를 찾고(점 이름·괄호로 여러 줄·patch 글자·상대), 표준 모듈과 섞지 않는다", () => {
+  const text = { "quant/ingest/http.py": "", "quant/ingest/__init__.py": "", "src/pkg/core.py": "", "tests/test_a.py": "from quant.ingest.http import get\n", "tests/test_b.py": "import os, quant.ingest.http as h\n", "tests/test_c.py": "from quant.ingest import (\n    store,  # 저장\n    http,\n)\n",
+    "tests/test_d.py": "@patch('quant.ingest.http.get')\ndef test(): pass\n", "tests/test_e.py": "import http\nfrom http import client\n# quant.ingest.http\n", "tests/test_f.py": "    from quant.ingest import store\n", "tests/test_g.py": "from pkg.core import x\n", "tests/test_h.py": "from .helpers import y\n", "tests/helpers.py": "" };
+  const files = Object.keys(text), pick = (f) => pickTests([f], files, (x) => text[x]).run.sort();
+  assert.deepEqual(pick("quant/ingest/http.py"), ["a", "b", "c", "d"].map((x) => `tests/test_${x}.py`));
+  assert.deepEqual(pick("quant/ingest/__init__.py"), ["a", "b", "c", "d", "f"].map((x) => `tests/test_${x}.py`), "꾸러미 파일은 그 안을 쓰는 테스트 모두");
+  assert.deepEqual(pick("src/pkg/core.py"), ["tests/test_g.py"], "src를 경로에 넣는 저장소");
+  assert.deepEqual(pick("tests/helpers.py"), ["tests/test_h.py"]);
+});
+
 test("2.252.0 [경로] nodeFlags: 저장소 test 명령의 타입 벗기기·준비 파일 깃발을 그대로, 없으면 빈 목록", () => {
   assert.deepEqual(nodeFlags({ test: "npm run test:node && python3 -m pytest", "test:node": "node --experimental-strip-types --test tests/*.test.mjs" }), ["--experimental-strip-types"]);
   assert.deepEqual(nodeFlags({ test: 'tsc && node --test --test-timeout=120000 --import ./a.mjs $(find . -name "*.test.js")' }), ["--test-timeout=120000", "--import", "./a.mjs"]);
@@ -80,6 +90,7 @@ test("2.252.0 [실패·되풀이] 실제로 돌리기: 이어진 것만 돌고 �
     git("init", "-q", "-b", "main"); git("add", "-A"); git("commit", "-qm", "a"); git("update-ref", "refs/remotes/origin/main", "HEAD");
     const go = async (...a) => { const out = []; const code = await main(a, dir, (s) => out.push(s)); return { code, out: out.join("\n") }; };
     assert.deepEqual(await go(), { code: 0, out: "이어진 테스트가 없습니다." });
+    put("src/lonely.mjs", "1"); assert.match((await go()).out, /⚠️ 바꾼 코드\(src\/lonely\.mjs\)와 이어진 테스트를 찾지 못했습니다/); fs.rmSync(path.join(dir, "src/lonely.mjs"));
     put("src/adder.mjs", "export const add = (a, b) => a - b;\n");
     const bad = await go();
     assert.equal(bad.code, 1); assert.match(bad.out, /❌ node 테스트 1개 파일 실패[\s\S]*더하기/); assert.ok(!bad.out.includes("돌면 안 됨"));

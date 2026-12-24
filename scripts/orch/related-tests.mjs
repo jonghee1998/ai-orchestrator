@@ -22,12 +22,27 @@ const base = (f) => path.posix.basename(f);
 /** 파일 이름에서 확장자와 test 표시를 뗀 몸통. a/b.test.mjs → b, test_x.py → x */
 const stem = (f) => base(f).replace(/\.[cm]?[jt]sx?$|\.py$/i, "").replace(/\.(test|spec)$/i, "").replace(/^test_|_test$/g, "");
 
-/** 바뀐 파이썬 도우미를 모듈 이름으로 가져다 쓰는 테스트(`from helpers import`·`from tests.helpers import`). conftest는 이름으로 부르지 않아 CI에 맡긴다. */
+/** 파이썬 글이 가져다 쓰는 모듈 이름들(`import a.b`, `from a.b import (c, d)`, `from . import c`, 글자로 적은 `"a.b.c"` — patch·import_module). pkg: 그 파일이 든 폴더의 이름 조각. */
+function pyImports(text, pkg) {
+  const out = new Set(), names = (s) => s.replace(/#[^\n]*/g, "").replace(/[()\\]/g, " ").split(",").map((x) => x.trim().split(/\s+/)[0]).filter(Boolean);
+  for (const [, dots, mod, list] of text.matchAll(/^[ \t]*from[ \t]+(\.*)([\w.]*)[ \t]+import[ \t]*(\([^)]*\)|(?:[^\n\\]|\\\r?\n)*)/gm)) {
+    const at = [...(dots ? pkg.slice(0, pkg.length - dots.length + 1) : []), ...(mod ? [mod] : [])].join(".");
+    if (at) out.add(at);
+    for (const n of names(list)) out.add(at ? `${at}.${n}` : n);
+  }
+  for (const [, list] of text.matchAll(/^[ \t]*import[ \t]+([^\n]+)/gm)) for (const n of names(list)) out.add(n);
+  for (const [, q] of text.matchAll(/["']((?:\w+\.)+\w+)["']/g)) out.add(q);
+  for (const m of [...out]) { const p = m.split("."); for (let k = p.length - 1; k > 0; k--) out.add(p.slice(0, k).join(".")); }   // 안쪽 모듈을 쓰면 꾸러미(__init__)도 읽는다
+  return out;
+}
+
+/** 바뀐 파이썬 모듈을 가져다 쓰는 테스트. 파일 이름 글자(`http.py`)로는 `from quant.ingest.http import x`를 못 찾는다. conftest는 이름으로 부르지 않아 CI에 맡긴다. */
 function readers(src, files, read) {
-  const mods = src.filter((f) => isTestPath(f) && /\.py$/.test(f)).map((f) => base(f).slice(0, -3)).filter((m) => !["conftest", "__init__"].includes(m));
+  const mods = src.filter((f) => /\.py$/.test(f) && base(f) !== "conftest.py").map((f) => ({ parts: f.replace(/(\/__init__)?\.py$/, "").split("/"), helper: isTestPath(f) && !f.endsWith("__init__.py") })).filter((m) => m.parts.at(-1) !== "__init__");
   if (!mods.length) return [];
-  const re = new RegExp(`^\\s*(?:from|import)\\s[^\\n]*\\b(?:${mods.map((m) => m.replace(/[^\w]/g, "")).join("|")})\\b`, "m");
-  return files.filter((f) => isTestPath(f) && /\.py$/.test(f)).filter((f) => { try { return re.test(String(read(f))); } catch { return false; } });
+  // 전체 이름(a.b.c)이거나, 앞 폴더를 뺀 이름(src/를 경로에 넣는 저장소의 b.c). 한 마디짜리(http)는 표준 모듈과 섞이니 맨 위 파일과 테스트 도우미만.
+  const want = new Set(mods.flatMap(({ parts, helper }) => parts.map((_, k) => parts.slice(k)).filter((p) => p.length > 1 || parts.length === 1 || helper).map((p) => p.join("."))));
+  return files.filter((f) => isTestPath(f) && /\.py$/.test(f)).filter((f) => { try { return [...pyImports(String(read(f)), f.split("/").slice(0, -1))].some((m) => want.has(m)); } catch { return false; } });
 }
 
 const CODE = /\.d\.ts$|\.[cm]?[jt]sx?$/;
@@ -37,8 +52,8 @@ function importers(src, files, read) {
   if (!want.size) return [];
   return files.filter((t) => isTestPath(t) && CODE.test(t)).filter((t) => {
     let text = ""; try { text = String(read(t)); } catch { return false; }
-    return [...text.matchAll(/(?:\bfrom|\bimport|\brequire|\bmock)\s*\(?\s*["'`]([^"'`\n]+)["'`]/g)].some(([, spec]) => {
-      const at = spec.startsWith(".") ? [path.posix.join(path.posix.dirname(t), spec)] : /^[@~]\//.test(spec) ? [`src/${spec.slice(2)}`, spec.slice(2)] : [];
+    return [...text.matchAll(/\b(?:from|import|require|mock|(?:import|require)Actual)\b\s*(?:<[^>\n]*>)?\s*\(?\s*(?:\/\*.*?\*\/\s*)?["'`]([^"'`\n]+)["'`]/g)].some(([, spec]) => {
+      const at = spec.startsWith(".") ? [path.posix.join(path.posix.dirname(t), spec)] : /^[@~]\//.test(spec) ? [`src/${spec.slice(2)}`, spec.slice(2)] : [spec];
       return at.some((p) => want.has(p.replace(CODE, "").replace(/\/$/, "")));
     });
   });
@@ -133,6 +148,9 @@ export async function main(argv, cwd = process.cwd(), print = console.log) {
   }
   fs.rmSync(path.join(cwd, TS_BUILD_DIR), { recursive: true, force: true });
   if (!jobs.length) print("이어진 테스트가 없습니다.");
+  // 조용히 넘어가면 확인한 것으로 안다 — 코드를 바꿨는데 고른 테스트가 없으면 말해 준다.
+  const code = changed.filter((f) => !isTestPath(f) && /\.(?:[cm]?[jt]sx?|py)$/.test(f));
+  if (!named.length && !tests.length && !left.length && code.length) print(`⚠️ 바꾼 코드(${code.slice(0, 5).join(", ")}${code.length > 5 ? " …" : ""})와 이어진 테스트를 찾지 못했습니다. 확인할 테스트 파일을 직접 주거나(뒤에 이름을 붙임) 새로 씁니다.`);
   const rest = [...left, ...skipped];
   if (tests.length && !named.length) print(`돌린 것: ${tests.filter((t) => !skipped.includes(t)).join(", ") || "없음"}`);
   if (rest.length) print(`여기서 안 돌린 테스트 ${rest.length}개(CI가 돌림): ${rest.slice(0, 8).join(", ")}${rest.length > 8 ? " …" : ""}`);

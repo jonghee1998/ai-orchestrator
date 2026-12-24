@@ -101,6 +101,11 @@ test("2.252.0 [경로] 대상 갈래: 허브의 실제 워크플로는 모두 �
   for (const yes of ['if [ "$GITHUB_BASE_REF" = "main" ]; then npm run e2e; fi', '[ "${{ github.base_ref }}" = "main" ] && npm run e2e', 'echo "${{ github.event.pull_request.base.ref }}"']) assert.equal(baseFiltered([run(yes)]), true, yes);
   assert.equal(baseFiltered([run('[ "$GITHUB_BASE_REF" = main ]', "  workflow_call:")]), true, "불려서 도는 것도 부른 쪽의 대상 갈래를 봄");
   assert.equal(baseFiltered([run('[ "$GITHUB_BASE_REF" = main ]', "  push:")]), false, "PR로 돌지 않음");
+  const named = (value, use) => `on:\n  pull_request:\njobs:\n  a:\n    env:\n      BASE: ${value}\n    steps:\n${use}\n`;
+  for (const v of ["${{ github.base_ref }}", "origin/${{ github.base_ref || 'main' }}"]) {
+    for (const use of ['      - run: if [ "$BASE" = "main" ]; then npm run e2e; fi', "      - if: env.BASE == 'main'\n        run: npm run e2e", '      - run: |\n          case "${BASE}" in\n            main) npm run e2e;;\n          esac']) assert.equal(baseFiltered([named(v, use)]), true, `${v} ${use}`);
+    assert.equal(baseFiltered([named(v, '      - run: git diff "$BASE"...HEAD')]), false, "값으로만 씀");
+  }
   for (const no of ["BASE=origin/${{ github.base_ref || 'main' }} node check.mjs", "B: ${{ github.event_name == 'pull_request' && format('origin/{0}', github.base_ref) || github.event.before }}", "gh api x --jq '.[]|[.head.ref,.base.ref]'"]) assert.equal(baseFiltered([run(no)]), false, no);
 });
 
