@@ -81,7 +81,7 @@ export function runPosition(run: OrchRun): LifecyclePosition | null {
       const steps = Array.isArray(run.steps) ? run.steps : [];
       // 저절로 이어질 멈춤(blockedWait)은 '멈춤' 자리를 기다리는 일로 바꾼다.
       const stop = run.blockedWait === "pm" ? "PM 진단 대기" : run.blockedWait === "resume" ? "재개 대기" : "멈춤";
-      if (steps.length > 0 && steps.every((s) => s.state === "passed")) return pos("4.4", `${stop}(통합)`);
+      if (run.blockedFinal || (steps.length > 0 && steps.every((s) => s.state === "passed"))) return pos("4.4", `${stop}(통합)`);
       const k = typeof run.step === "number" && run.step > 0 ? run.step : steps.find((s) => s.state !== "passed")?.id ?? null;
       return pos("3.12", k !== null ? (run.total > 0 ? `${stop}(Step ${k}) · ${stepRef(k, run.total)}` : `${stop}(Step ${k})`) : stop);
     }
