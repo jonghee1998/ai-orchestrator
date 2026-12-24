@@ -1856,12 +1856,12 @@ async function finalCiReuse(run, cmp) {
 
 /** Final PR is open and needs no more review: auto-merge path or owner approval. */
 async function afterFinal(run, final, { autoMerge, risk, auto = SW().auto, screenGate = run.state?.screenGate ?? null }) {
-  const plan = run.plan;
+  const plan = run.plan, apart = run.state?.passed?.[plan.steps.at(-1).id] === final.number ? {} : { onePr: null };   // 따로 연 최종 PR이면 '스텝 PR을 그대로' 표시를 지운다
   if (autoMerge) {
     const why = auto && (risk.level !== "low" || plan.auto_merge === false)
       ? `자동 모드 → 확인 필요 항목(${risk.reasons.map((r) => r.reason).join(", ") || "auto_merge: false"})도 완공 보고서에 남기고 자동 반영`
       : "위험 낮음";
-    await save(run, { status: "finalizing", pr: null, finalPr: final.number, risk: risk.level, screenGate, onePr: null },
+    await save(run, { status: "finalizing", pr: null, finalPr: final.number, risk: risk.level, screenGate, ...apart },
       `🎉 전체 ${plan.steps.length}개 스텝 통과. ${why} → 최종 PR #${final.number}의 CI가 통과하면 자동 반영합니다.`);
     await prewriteNext(run.n);   // 마지막 스텝 둘이 같이 돌다 끝났거나 앞서 못 불렀을 때
     // 2.115.0: 같은 코드의 스텝 CI로 바로 반영할 수 있는지 지금 본다(안 되면 최종 PR CI 완료 이벤트가 다시 봄). 2.120.0: 스텝 여럿도.
@@ -1872,7 +1872,7 @@ async function afterFinal(run, final, { autoMerge, risk, auto = SW().auto, scree
     return;
   }
   const why = risk.reasons.length ? risk.reasons.map((r) => r.reason).join(", ") : "auto_merge: false";
-  await save(run, { status: "awaiting_merge", pr: null, finalPr: final.number, risk: risk.level, screenGate, onePr: null },
+  await save(run, { status: "awaiting_merge", pr: null, finalPr: final.number, risk: risk.level, screenGate, ...apart },
     `🟡 전체 ${plan.steps.length}개 스텝 통과. **확인 필요** (${why}) → 최종 PR #${final.number}의 완공 보고서를 보고 반영해 주세요 (PR의 Merge 버튼).`);
 }
 

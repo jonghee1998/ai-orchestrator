@@ -67,8 +67,8 @@ async function main([brFile, prFile, keepFile]) {
   const branches = readTsv(fs.readFileSync(brFile, "utf8")).map(([name, sha, prot]) => ({ name, sha, protected: prot === "true" }));
   const prs = readTsv(fs.readFileSync(prFile, "utf8")).map(([n, state, head, sha, base, m]) => ({ number: Number(n), state, head, sha, base, mergedAt: m || null }));
   const keep = keepFile && fs.existsSync(keepFile) ? fs.readFileSync(keepFile, "utf8").split("\n").map((s) => s.trim()).filter(Boolean) : [];
-  const gh = client(process.env.GH_TOKEN ?? "", process.env.GITHUB_REPOSITORY ?? "");
-  const inside = await landedRuns({ branches, prs, ahead: async (sha, run) => (await gh.get(`/compare/${sha}...${encodeURIComponent(run)}`)).ahead_by });
+  // 물을 것이 있을 때만 GitHub을 부른다(열쇠가 없으면 landedRuns가 남김으로 처리)
+  const inside = await landedRuns({ branches, prs, ahead: async (sha, run) => (await client(process.env.GH_TOKEN ?? "", process.env.GITHUB_REPOSITORY ?? "").get(`/compare/${sha}...${encodeURIComponent(run)}`)).ahead_by });
   const { del, kept } = prunable({ branches, prs, keep, inside });
   for (const d of del) console.log(d.name);
   const sum = process.env.GITHUB_STEP_SUMMARY;

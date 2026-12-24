@@ -68,7 +68,8 @@ test("2.252.0 [순서] 미리 쓰는 다음 계획은 최종 PR로 쓰는 스텝
   const plan = { goal: "g", steps: [{ id: 1, title: "a", task: "t", done_when: ["x"] }, { id: 2, title: "b", task: "t", done_when: ["x"] }] };
   const issue = (st) => ({ number: 7, state: "open", labels: [{ name: "orch:run" }], body: composeBody(`\`\`\`json\n${JSON.stringify(plan)}\n\`\`\``, plan, { v: 1, issue: 7, status: "finalizing", step: 2, attempt: 2, passed: { 1: 10, 2: 11 }, finalPr: 11, updatedAt: new Date().toISOString(), ...st }) });
   assert.equal(nearlyDone(issue({ onePr: "a".repeat(40) }))?.branch, stepBranch(7, 2, 2));
-  assert.equal(nearlyDone(issue({ onePr: null }))?.branch, null);
+  assert.equal(nearlyDone(issue({ onePr: null }))?.branch, stepBranch(7, 2, 2), "새 커밋 뒤 재검수를 거쳐 표시가 지워졌어도 최종 PR이 스텝 PR이면 스텝 갈래");
+  assert.equal(nearlyDone(issue({ onePr: null, finalPr: 12 }))?.branch, null);
   assert.equal(nearlyDone(issue({ onePr: "a".repeat(40), finalPr: 12 }))?.branch, null, "옛 표시가 남았어도 최종 PR이 따로 있으면 통합 갈래");
   assert.notEqual(stepBranch(7, 2, 2), runBranch(7));
 });
@@ -86,7 +87,7 @@ test("2.252.0 [경로] 대상 갈래로 거르는 PR 워크플로만 찾는다",
   const wf = (on) => `name: x\non:\n${on}\njobs:\n  a:\n    runs-on: ubuntu-latest\n`;
   for (const yes of ["  pull_request:\n    branches: [main]", "  pull_request:\n    types: [opened]\n    branches:\n      - main", "  pull_request: { branches: [main] }", "  pull_request_target:\n    branches-ignore: [x]", "  pull_request:\n    \"branches\": [main]", "  pull_request:\n  push:\nenv:\n  if: github.base_ref == 'main'"]) assert.equal(baseFiltered([wf("  push:"), wf(yes)]), true, yes);
   for (const cond of [">-\n      github.base_ref == 'main'", "|\n      github.event_name == 'pull_request' &&\n      github.event.pull_request.base.ref == 'main'", "\n      github.base_ref == 'main'"]) assert.equal(baseFiltered([`on:\n  pull_request:\njobs:\n  a:\n    if: ${cond}\n    runs-on: x\n`]), true, cond);
-  assert.equal(baseFiltered(["on:\n  pull_request:\njobs:\n  a:\n    if: >-\n      github.event_name == 'push'\n    env:\n      BASE: ${{ github.base_ref }}\n"]), false, "조건 밖의 값");
+  assert.equal(baseFiltered(["on:\n  pull_request:\njobs:\n  a:\n    if: >-\n      github.event_name == 'push'\n    env:\n      BASE: origin/${{ github.base_ref }}\n"]), false, "조건 밖의 값");
   for (const no of ["  pull_request:\n  push:\n    branches: [main]", "  push:\n    branches: [main]", "  # pull_request:\n  #   branches: [main]\n  pull_request:"]) assert.equal(baseFiltered([wf(no)]), false, no);
   assert.equal(baseFiltered(["on: { pull_request: { branches: [main] } }\njobs: {}"]), true);
   assert.equal(baseFiltered([wf("  pull_request:") + "    env:\n      BASE: origin/${{ github.base_ref || 'main' }}\n"]), false, "값으로만 쓰는 것은 괜찮음");
@@ -101,12 +102,15 @@ test("2.252.0 [경로] 대상 갈래: 허브의 실제 워크플로는 모두 �
   for (const yes of ['if [ "$GITHUB_BASE_REF" = "main" ]; then npm run e2e; fi', '[ "${{ github.base_ref }}" = "main" ] && npm run e2e', 'echo "${{ github.event.pull_request.base.ref }}"']) assert.equal(baseFiltered([run(yes)]), true, yes);
   assert.equal(baseFiltered([run('[ "$GITHUB_BASE_REF" = main ]', "  workflow_call:")]), true, "불려서 도는 것도 부른 쪽의 대상 갈래를 봄");
   assert.equal(baseFiltered([run('[ "$GITHUB_BASE_REF" = main ]', "  push:")]), false, "PR로 돌지 않음");
-  const named = (value, use) => `on:\n  pull_request:\njobs:\n  a:\n    env:\n      BASE: ${value}\n    steps:\n${use}\n`;
-  for (const v of ["${{ github.base_ref }}", "origin/${{ github.base_ref || 'main' }}"]) {
-    for (const use of ['      - run: if [ "$BASE" = "main" ]; then npm run e2e; fi', "      - if: env.BASE == 'main'\n        run: npm run e2e", '      - run: |\n          case "${BASE}" in\n            main) npm run e2e;;\n          esac']) assert.equal(baseFiltered([named(v, use)]), true, `${v} ${use}`);
-    assert.equal(baseFiltered([named(v, '      - run: git diff "$BASE"...HEAD')]), false, "값으로만 씀");
+  const env = (value, use) => `on:\n  pull_request:\njobs:\n  a:\n    env:\n      TARGET: ${value}\n    steps:\n${use}\n`, O = "origin/${{ github.base_ref || 'main' }}", F = "${{ github.event_name == 'pull_request' && format('origin/{0}', github.base_ref) || github.event.before }}";
+  for (const v of [O, F]) {
+    for (const no of ['      - run: git diff "$TARGET"...HEAD', '      - run: |\n          node "$RUNNER_TEMP/orch/doc-sync.mjs" "$TARGET"']) assert.equal(baseFiltered([env(v, no)]), false, no);
+    for (const yes of ['if test "$TARGET" = origin/main; then npm run e2e; fi', 'echo "$TARGET" | grep -qx origin/main && npm run e2e', '[ "$TARGET" = origin/main ] && npm run e2e', 'node check.mjs "$TARGET" && npm run e2e']) assert.equal(baseFiltered([env(v, `      - run: ${yes}`)]), true, yes);
+    assert.equal(baseFiltered([env(v, "      - if: env.TARGET == 'origin/main'\n        run: npm run e2e")]), true);
+    assert.equal(baseFiltered([env("x", "").replace("env:", "with:").replace("TARGET: x", `target: ${v}`)]), true, "다른 워크플로로 넘기면 거기서 견줄 수 있음");
   }
-  for (const no of ["BASE=origin/${{ github.base_ref || 'main' }} node check.mjs", "B: ${{ github.event_name == 'pull_request' && format('origin/{0}', github.base_ref) || github.event.before }}", "gh api x --jq '.[]|[.head.ref,.base.ref]'"]) assert.equal(baseFiltered([run(no)]), false, no);
+  assert.equal(baseFiltered([env("${{ github.base_ref }}", '      - run: git diff "$TARGET"...HEAD')]), true, "갈래 이름 그대로");
+  for (const yes of ["    outputs:\n      target: ${{ github.base_ref }}", '    steps:\n      - run: BASE=origin/${{ github.base_ref }}; if [ "$BASE" = origin/main ]; then npm run e2e; fi']) assert.equal(baseFiltered([`on:\n  pull_request:\njobs:\n  a:\n${yes}\n`]), true, yes);
 });
 
 test("2.252.0 [겹침] 그대로 최종 PR이 된 스텝 PR도 도구 사용·막힌 호출·화면 경고를 셀 때 스텝 PR 하나로 똑같이 센다", async () => {

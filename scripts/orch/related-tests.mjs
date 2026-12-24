@@ -46,6 +46,9 @@ function readers(src, files, read) {
 }
 
 const CODE = /\.d\.ts$|\.[cm]?[jt]sx?$/;
+/** 돌릴 테스트인가. 테스트 폴더의 도우미(conftest.py·helpers.mjs·fixtures.ts)는 테스트가 아니다 — 돌리지 않고, 그것을 쓰는 테스트를 고른다. */
+const runs = (f) => isTestPath(f) && (/\.py$/.test(f) ? /(^test_|_test\.py$)/.test(base(f)) : /\.(test|spec)\.[cm]?[jt]sx?$/i.test(f));
+
 /** 바뀐 코드를 확장자 없이 가져다 쓰는 테스트(`from "./model"`, `@/lib/orch/model`, 폴더의 index). 파일 이름 글자로는 못 찾는다. */
 function importers(src, files, read) {
   const want = new Set(src.filter((f) => CODE.test(f)).flatMap((f) => { const bare = f.replace(CODE, ""); return bare.endsWith("/index") ? [bare, bare.slice(0, -6)] : [bare]; }));
@@ -65,9 +68,9 @@ function importers(src, files, read) {
  * @returns {{run: string[], left: string[]}}
  */
 export function pickTests(changed, files, read, size = () => 0, max = MAX_FILES) {
-  // 파이썬 테스트 폴더의 도우미(conftest.py·helpers.py)는 테스트가 아니다 — 돌리지 않고, 그것을 읽는 테스트를 고른다.
-  const runs = (f) => isTestPath(f) && (!/\.py$/.test(f) || /(^test_|_test\.py$)/.test(base(f)));
-  const src = changed.filter((f) => !runs(f)), all = [...changed.filter((f) => runs(f) && files.includes(f)), ...readers(src, files, read), ...testsReferencing(changed, files, read), ...importers(src, files, read)].filter(runs);
+  // 도우미를 import가 아니라 파일 이름으로 읽는 테스트(6글자 미만 이름은 너무 흔해 뺀다)
+  const named = (help) => { const want = help.map(base).filter((b) => b.length >= 6); return want.length ? files.filter(runs).filter((t) => { try { const s = String(read(t)); return want.some((b) => s.includes(b)); } catch { return false; } }) : []; };
+  const src = changed.filter((f) => !runs(f)), all = [...changed.filter((f) => runs(f) && files.includes(f)), ...readers(src, files, read), ...testsReferencing(changed, files, read), ...importers(src, files, read), ...named(src.filter(isTestPath))].filter(runs);
   const stems = new Set(src.map(stem).filter((s) => s.length > 2 && s !== "index"));
   const rank = (t) => (changed.includes(t) ? 0 : stems.has(stem(t)) ? 1 : 2);
   const hits = (t) => { let s = ""; try { s = String(read(t)); } catch { /* 못 읽음 */ } return src.filter((f) => s.includes(base(f))).length; };
@@ -149,7 +152,7 @@ export async function main(argv, cwd = process.cwd(), print = console.log) {
   fs.rmSync(path.join(cwd, TS_BUILD_DIR), { recursive: true, force: true });
   if (!jobs.length) print("이어진 테스트가 없습니다.");
   // 조용히 넘어가면 확인한 것으로 안다 — 코드를 바꿨는데 고른 테스트가 없으면 말해 준다.
-  const code = changed.filter((f) => !isTestPath(f) && /\.(?:[cm]?[jt]sx?|py)$/.test(f));
+  const code = changed.filter((f) => !runs(f) && /\.(?:[cm]?[jt]sx?|py)$/.test(f));
   if (!named.length && !tests.length && !left.length && code.length) print(`⚠️ 바꾼 코드(${code.slice(0, 5).join(", ")}${code.length > 5 ? " …" : ""})와 이어진 테스트를 찾지 못했습니다. 확인할 테스트 파일을 직접 주거나(뒤에 이름을 붙임) 새로 씁니다.`);
   const rest = [...left, ...skipped];
   if (tests.length && !named.length) print(`돌린 것: ${tests.filter((t) => !skipped.includes(t)).join(", ") || "없음"}`);

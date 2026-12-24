@@ -68,15 +68,15 @@ test("readTsv: 빈 줄을 건너뛰고 탭으로 나눔", () => {
 
 test("명령줄: 지울 갈래만 출력하고 요약에 남긴 이유별 수를 적음", () => {
   const d = fs.mkdtempSync(path.join(os.tmpdir(), "prune-"));
-  fs.writeFileSync(path.join(d, "b.tsv"), "main\tm\ttrue\na\t1\tfalse\nc\t3\tfalse\n");
-  fs.writeFileSync(path.join(d, "p.tsv"), "1\tclosed\ta\t1\tmain\t2026-12-10T01:00:00Z\n");
+  fs.writeFileSync(path.join(d, "b.tsv"), "main\tm\ttrue\na\t1\tfalse\nc\t3\tfalse\norch/run-7\tr\tfalse\n");
+  fs.writeFileSync(path.join(d, "p.tsv"), "1\tclosed\ta\t1\tmain\t2026-12-10T01:00:00Z\n2\tclosed\torch/run-7-step-1\ts\tmain\t2026-12-10T01:00:00Z\n");
   fs.writeFileSync(path.join(d, "k.txt"), "main\nengine-stable\n");
   const sum = path.join(d, "sum.md");
-  const out = execFileSync("node", [path.join(HUB, "scripts/orch/prune-branches.mjs"), ...["b.tsv", "p.tsv", "k.txt"].map((f) => path.join(d, f))], { encoding: "utf8", env: { ...process.env, GITHUB_STEP_SUMMARY: sum } });
+  const out = execFileSync("node", [path.join(HUB, "scripts/orch/prune-branches.mjs"), ...["b.tsv", "p.tsv", "k.txt"].map((f) => path.join(d, f))], { encoding: "utf8", env: { ...process.env, GH_TOKEN: "", GITHUB_STEP_SUMMARY: sum } });
   assert.equal(out, "a\n");
   const s = fs.readFileSync(sum, "utf8");
-  assert.match(s, /지울 갈래\(이미 main에 합쳐짐\) 1개 · 남길 갈래 2개/);
-  assert.match(s, /남김\(안 합쳐짐\) 1개/);
+  assert.match(s, /지울 갈래\(이미 main에 합쳐짐\) 1개 · 남길 갈래 3개/);
+  assert.match(s, /남김\(안 합쳐짐\) 2개/);
 });
 
 test("워크플로: 기본은 시험 모드, 지우기는 이 스크립트가 고른 목록만, 시험 모드면 지우기 전에 끝남", () => {

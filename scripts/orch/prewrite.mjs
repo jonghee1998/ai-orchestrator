@@ -19,7 +19,7 @@ export function nearlyDone(issue, nowMs = Date.now()) {
   if (!p.ok || !st) return null;
   const left = p.plan.steps.filter((s) => !st.passed?.[s.id]);
   // 2.252.0: 마지막 스텝 PR을 그대로 최종 PR로 쓰는 중이면(최종 PR이 곧 그 스텝의 PR) 그 스텝은 통합 갈래에 없다 → 스텝 갈래를 본다.
-  if (!left.length) return { number: issue.number, branch: st.onePr && st.finalPr === st.passed[p.plan.steps.at(-1).id] ? C.stepBranch(issue.number, p.plan.steps.at(-1).id, st.attempt ?? 1) : null };
+  if (!left.length) return { number: issue.number, branch: st.finalPr && st.finalPr === st.passed[p.plan.steps.at(-1).id] ? C.stepBranch(issue.number, p.plan.steps.at(-1).id, st.attempt ?? 1) : null };
   const at = st.lanes ? st.lanes[left[0].id] : st.step === left[0].id ? st : null;
   return left.length === 1 && Number.isInteger(at?.pr) && ["reviewing", "fixing"].includes(at.status) ? { number: issue.number, branch: C.stepBranch(issue.number, left[0].id, at.attempt ?? 1) } : null;
 }

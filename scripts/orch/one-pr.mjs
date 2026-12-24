@@ -48,27 +48,24 @@ export function docsPassMain(annotations) {
 
 /** PR의 대상 갈래를 보는 글자. 단계 출력 이름(`steps.….outputs.base_ref`)은 아니다. */
 const BASE_READ = /\bgithub\.base_ref\b|\bpull_request\.base\.ref\b|\bGITHUB_BASE_REF\b/;
-/** 비교할 갈래를 값으로만 넘기는 꼴(`origin/${{ github.base_ref || 'main' }}`, `format('origin/{0}', github.base_ref)`, 값 하나짜리 `BASE: ${{ github.base_ref }}`). 도는 검사가 달라지지 않는다. */
-const BASE_VALUE = /origin\/\$\{\{\s*github\.base_ref(?:\s*\|\|\s*'[^']*')?\s*\}\}|format\('origin\/\{0\}',\s*github\.base_ref\)|^\s*[\w-]+:\s*["']?\$\{\{\s*github\.base_ref(?:\s*\|\|\s*'[^']*')?\s*\}\}["']?\s*$/g;
+/** 비교할 커밋으로만 넘기는 꼴: `env` 아래 `이름: origin/${{ github.base_ref || 'main' }}`(또는 PR이면 format('origin/{0}', …), 아니면 앞 커밋). */
+const BASE_COMMIT = /^\s*(\w+):\s*["']?(?:origin\/\$\{\{\s*github\.base_ref(?:\s*\|\|\s*'[^']*')?\s*\}\}|\$\{\{\s*github\.event_name\s*==\s*'pull_request'\s*&&\s*format\('origin\/\{0\}',\s*github\.base_ref\)\s*\|\|\s*[\w.]+\s*\}\})["']?\s*$/;
 
 /**
  * 대상 갈래에 따라 돌지 말지가 달라지는 PR 워크플로가 있나(`pull_request: branches`, 조건이나 명령이 대상 갈래를 봄). 있으면 스텝 PR의 검사만으로는 모자랄 수 있다.
- * PR로 도는 워크플로와 불려서 도는 것(workflow_call은 부른 쪽의 대상 갈래를 그대로 봄)만 본다. 저장소 안의 스크립트가 넘겨받은 값으로 스스로 가르는 것은 보지 못한다.
+ * PR로 도는 워크플로와 불려서 도는 것(workflow_call은 부른 쪽의 대상 갈래를 그대로 봄)만 본다. 대상 갈래를 읽는 글자가 있으면 다르다고 보고,
+ * 괜찮은 것은 하나뿐이다: env에 BASE_COMMIT 꼴로 담아 git·node·python 명령의 인자로만 넘기는 것. 그 스크립트가 안에서 가르는 것은 보지 못한다.
  */
 export function baseFiltered(texts) {
   return (texts ?? []).some((text) => {
     if (!/\b(?:pull_request(?:_target)?|workflow_call)\b/.test(String(text ?? ""))) return false;
-    const named = [...text.matchAll(/([A-Za-z_]\w*)\s*[:=][^\n]*\bbase_ref\b/g)].map((m) => m[1]);   // 대상 갈래를 담은 변수를 같은 파일이 비교하면 조건과 같다
     const lines = String(text ?? "").split("\n").filter((l) => l.trim() && !l.trimStart().startsWith("#")).map((l) => l.replace(/\s+#.*$/, "")), ind = (l) => l.length - l.trimStart().length;
-    const byName = (s) => named.some((n) => new RegExp(`\\$\\{?${n}\\b|\\benv\\.${n}\\b`).test(s));
+    const inEnv = (i) => { let k = i - 1; while (k >= 0 && ind(lines[k]) >= ind(lines[i])) k--; return k >= 0 && /^\s*(?:-\s+)?env\s*:\s*$/.test(lines[k]); };
+    const names = new Set(lines.flatMap((l, i) => { const m = BASE_COMMIT.exec(l); return m && inEnv(i) ? [m[1]] : []; }));
     return lines.some((l, i) => {
-      if (/^\s*(?:-\s+)?["']?if["']?\s*:/.test(l)) {   // 잡·단계 조건이 대상 갈래를 봄(여러 줄로 쓴 조건도)
-        let e = i + 1; while (e < lines.length && ind(lines[e]) > ind(l)) e++;
-        const cond = lines.slice(i, e).join("\n");
-        return BASE_READ.test(cond) || byName(cond);
-      }
-      if (/\[|\bcase\b|==|!=|=~/.test(l) && byName(l)) return true;
-      if (BASE_READ.test(l.replace(BASE_VALUE, ""))) return true;   // 명령 안의 셸 조건 등 — 무엇을 하는지 모르면 다르다고 본다
+      if (BASE_COMMIT.test(l) && inEnv(i)) return false;
+      if (BASE_READ.test(l)) return true;
+      if ([...names].some((n) => new RegExp(`\\b${n}\\b`).test(l))) return !/^\s*(?:-\s+)?(?:run:\s*)?(?:git|node|python3?)\s[^|;&`]*$/.test(l);
       if (!/\bpull_request(_target)?["']?\s*:/.test(l)) return false;
       if (/\bpull_request(_target)?["']?\s*:.*\bbranches(-ignore)?\b/.test(l)) return true;   // 한 줄 표기
       for (let k = i + 1; k < lines.length && ind(lines[k]) > ind(l); k++) if (/^\s*["']?branches(-ignore)?["']?\s*:/.test(lines[k])) return true;

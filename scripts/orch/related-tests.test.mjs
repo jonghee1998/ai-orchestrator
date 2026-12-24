@@ -64,6 +64,14 @@ test("2.252.0 [경로·없음] 파이썬 모듈을 이름으로 가져다 쓰는
   assert.deepEqual(pick("tests/helpers.py"), ["tests/test_h.py"]);
 });
 
+test("2.252.0 [경로] 테스트 폴더의 JS·TS 도우미만 바꾸면 도우미는 돌리지 않고 그것을 쓰는 테스트를 고른다", () => {
+  const text = { "tests/helpers.mjs": "", "src/__tests__/util.ts": "", "test/fixtures.js": "", "tests/a.test.mjs": 'import { add } from "./helpers.mjs";', "src/__tests__/b.test.ts": 'import { u } from "./util";', "test/c.spec.js": 'read("test/fixtures.js")', "tests/d.test.mjs": "" };
+  const files = Object.keys(text), pick = (f) => pickTests([f], files, (x) => text[x]);
+  assert.deepEqual(pick("tests/helpers.mjs"), { run: ["tests/a.test.mjs"], left: [] });
+  assert.deepEqual(pick("src/__tests__/util.ts"), { run: ["src/__tests__/b.test.ts"], left: [] });
+  assert.deepEqual(pick("test/fixtures.js"), { run: ["test/c.spec.js"], left: [] });
+});
+
 test("2.252.0 [경로] nodeFlags: 저장소 test 명령의 타입 벗기기·준비 파일 깃발을 그대로, 없으면 빈 목록", () => {
   assert.deepEqual(nodeFlags({ test: "npm run test:node && python3 -m pytest", "test:node": "node --experimental-strip-types --test tests/*.test.mjs" }), ["--experimental-strip-types"]);
   assert.deepEqual(nodeFlags({ test: 'tsc && node --test --test-timeout=120000 --import ./a.mjs $(find . -name "*.test.js")' }), ["--test-timeout=120000", "--import", "./a.mjs"]);
@@ -90,7 +98,7 @@ test("2.252.0 [실패·되풀이] 실제로 돌리기: 이어진 것만 돌고 �
     git("init", "-q", "-b", "main"); git("add", "-A"); git("commit", "-qm", "a"); git("update-ref", "refs/remotes/origin/main", "HEAD");
     const go = async (...a) => { const out = []; const code = await main(a, dir, (s) => out.push(s)); return { code, out: out.join("\n") }; };
     assert.deepEqual(await go(), { code: 0, out: "이어진 테스트가 없습니다." });
-    put("src/lonely.mjs", "1"); assert.match((await go()).out, /⚠️ 바꾼 코드\(src\/lonely\.mjs\)와 이어진 테스트를 찾지 못했습니다/); fs.rmSync(path.join(dir, "src/lonely.mjs"));
+    for (const f of ["src/lonely.mjs", "tests/alone.mjs"]) { put(f, "1"); assert.match((await go()).out, new RegExp(`⚠️ 바꾼 코드\\(${f}\\)와 이어진 테스트를 찾지 못했습니다`)); fs.rmSync(path.join(dir, f)); }
     put("src/adder.mjs", "export const add = (a, b) => a - b;\n");
     const bad = await go();
     assert.equal(bad.code, 1); assert.match(bad.out, /❌ node 테스트 1개 파일 실패[\s\S]*더하기/); assert.ok(!bad.out.includes("돌면 안 됨"));
