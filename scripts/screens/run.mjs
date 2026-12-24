@@ -308,7 +308,7 @@ try {
       // 작업마다 [이름, 작은 글]. 가짜 저장소는 등록부에 없어 프로젝트 이름이 저장소 이름으로 나온다.
       for (const [id, name, works] of [
         ["sonnet", "Sonnet", [["상황판 시험 작업", "orch-screens #11 · 구현 중 2/3"], ["의견 보내기 멈춤 고치기", "orch-second #31 · 구현 중 1/2"]]],
-        ["codex", "Codex", [["의견 보내기 멈춤 고치기", "orch-second #31 · 검수 중 2/2"], ["둘째저장소 검수 작업", "orch-second #32 · 검수 중 2/2"], ["다음 계획 쓰는 중", "orch-screens · Actions"]]],
+        ["codex", "Codex", [["의견 보내기 멈춤 고치기", "orch-second #31 · 검수 중 2/2"], ["둘째저장소 검수 작업", "orch-second #32 · 검수 중 2/2"], ["다음 계획 쓰는 중", "orch-second · Actions"]]],
         ["user", "나", [["승인 대기 시험 작업", "orch-screens #12 · 반영 승인 대기"], ["구조 탭 설명 글 고치기", "orch-second #33 · 반영 승인 대기"]]],
       ]) {
         const row = page.getByTestId(`orch-agent-${id}`);
