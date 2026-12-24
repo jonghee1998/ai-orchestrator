@@ -8,7 +8,7 @@ const step = (id: number, o: Partial<RunStep> = {}): RunStep => ({ id, title: `ì
 const lane = (n: number, status: RunLane["status"], o: Partial<RunLane> = {}): RunLane => ({ step: n, status, retries: 0, held: null, ...o });
 function run(o: Partial<OrchRun> = {}): OrchRun {
   return {
-    repo: "o/a", number: 1, url: "u1", goal: "g", status: "implementing", statusLabel: "", step: 1, nowSteps: [1, 2], total: 2, passed: 0, steps: [step(1), step(2)],
+    repo: "o/a", number: 1, url: "u1", goal: "g", name: "g", status: "implementing", statusLabel: "", step: 1, nowSteps: [1, 2], total: 2, passed: 0, steps: [step(1), step(2)],
     pr: null, finalPr: null, retries: 0, maxRetries: 3, planModel: null, held: null, reason: null, updatedAt: null, needsUser: false, next: "", phase: null, ...o,
   };
 }

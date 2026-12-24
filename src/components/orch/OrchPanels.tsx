@@ -10,7 +10,7 @@ import { refreshSucceeded, usageRefreshMessage, usageRefreshingNote } from "@/li
 import Link from "next/link";
 import { AlertIcon, ArrowRightIcon, CheckIcon, ChevronIcon, EditIcon, KeyIcon, PauseIcon, RefreshIcon, StateIcon, StopIcon, type StateKind } from "@/components/icons";
 import { FLAG_KEYS, heldLaneText, nowStepsLabel, approveMessage, deployLabel, latestUsage, mergedSwitches, type SwitchKey, phaseStatus, planReviewBadge, roadmapCount, type OrchRun, type PendingPlan, type PlanBadgeTone, type RepoView, type RoadmapItem, type RoadmapStatus, type RunStep, type UsageWindow, type ClaudeLiveView, withClaudeLive, expireClaude, type CodexLiveView, withCodexLive } from "@/lib/orch/model";
-import { activeAgents, type AgentId } from "@/lib/orch/agents";
+import { activeAgents, agentMeta, type AgentId } from "@/lib/orch/agents";
 import { agentsReadLines, columnUnknown, decisionRuns,phaseHeadText, phaseUpcomingText, remainingHeadText, decisionsCountText, decisionsEmptyText, idleText, retroEmptyText, runsReadLines, usageEmptyText, usageReadLines } from "@/lib/orch/readNotes";
 import { WRITE_UNCONFIGURED_TEXT, alignResultMessage, alignSwitches, differsText, switchHintLines, switchResultMessage, SWITCH_LABEL, type SwitchAllResponse, type SwitchMessage } from "@/lib/orch/switchUi";
 import { readCollapsed, toggleCollapsed, writeCollapsed } from "@/lib/orch/collapse";
@@ -61,6 +61,11 @@ function StateNote({ kind }: { kind: string }) {
   return <p className="text-sm text-text-muted" data-testid="orch-state">{text[kind] ?? text.error}</p>;
 }
 
+/** 작업 이름(계획의 쉬운 설명 → Issue 제목 → 목표, workName.ts). 여러 줄로 끝까지 보인다 — 자르는 클래스를 쓰지 않는다(workName.test.ts). */
+function WorkName({ className = "", children }: { className?: string; children: React.ReactNode }) {
+  return <span data-testid="orch-work-name" className={`min-w-0 break-words ${className}`}>{children}</span>;
+}
+
 function RunCard({ r }: { r: OrchRun }) {
   const now = nowStepsLabel(r);
   const heldLane = heldLaneText(r);
@@ -68,7 +73,7 @@ function RunCard({ r }: { r: OrchRun }) {
   return (
     <a href={r.url} target="_blank" rel="noreferrer" className={`block ${ROW} text-sm`} data-testid={`orch-run-${short(r.repo)}-${r.number}`}>
       <div className="flex items-start justify-between gap-2">
-        <p className="min-w-0 break-words font-semibold">{r.goal}</p>
+        <WorkName className="font-semibold">{r.name}</WorkName>
         <span className={`shrink-0 rounded-full px-2 py-0.5 text-xs font-medium ${tone(r)}`}>{r.statusLabel}</span>
       </div>
       <p className="mt-[3px] text-xs tabular-nums text-text-muted">{short(r.repo)} #{r.number} · {stepText}{r.retries ? ` · 수정 ${r.retries}회` : ""}</p>
@@ -114,6 +119,7 @@ function RunDetails({ r }: { r: OrchRun }) {
   const pct = r.total ? Math.round((r.passed / r.total) * 100) : 0;
   return (
     <div className="space-y-1 pb-3">
+      {r.goal !== r.name && <p className="break-words text-xs text-text-muted">목표 · {r.goal}</p>}
       <p className="flex items-center justify-between gap-2 text-xs">
         <span className="min-w-0 text-text-muted">{stepText}{r.retries ? ` · 수정 ${r.retries}회` : ""}</span>
         <span className="shrink-0 rounded-full bg-current/10 px-2 py-0.5">{r.statusLabel}</span>
@@ -211,7 +217,7 @@ function ItemCard({ item, repo }: { item: BoardItem; repo: string }) {
   return (
     <div className="ml-[22px] mt-2.5 rounded-xl bg-accent-dim px-3.5 py-3 text-sm" data-testid={testid}>
       <div className="flex items-start justify-between gap-2">
-        <b className="min-w-0 break-words font-semibold">#{number} {item.title}</b>
+        <WorkName className="font-semibold">#{number} {item.title}</WorkName>
         <a href={item.url} target="_blank" rel="noreferrer" className="-my-3 inline-flex min-h-11 shrink-0 items-center text-[13px] font-semibold text-accent">열기</a>
       </div>
       <p className="mt-[3px] text-xs tabular-nums text-text-muted">{now}</p>
@@ -305,7 +311,7 @@ function PhaseGroupView({ g, colN, repo, runsError }: { g: PhaseGroup; colN: num
             <li key={item.key} className="flex min-w-0 flex-wrap items-baseline gap-x-1.5" data-testid={`orch-phase-item-${itemNumber(item)}`}>
               <span className="shrink-0 text-text-muted">{item.label}</span>
               {item.kind === "idea" ? <span className="tabular-nums">#{itemNumber(item)}</span> : issueLink(repo, itemNumber(item))}
-              <span className="min-w-0 break-words">{item.title}</span>
+              <WorkName>{item.title}</WorkName>
               {item.blocked && <span className="inline-flex items-center gap-1 text-danger"><StopIcon className="h-3 w-3" />멈춤</span>}
             </li>
           ))}
@@ -508,15 +514,16 @@ function ActiveAgentsCard({ repos }: { repos: RepoView[] }) {
                 : !row.items.length && <span className="text-text-muted">{idleText(row.agent, repos)}</span>}
             </div>
             {row.agent === "fable" && <p className="text-xs text-text-muted">실험실 설계·판정 · 깊은 분석(계획이 지정할 때)</p>}
-            {!row.off && row.items.map((it) => (
-              <p key={`${it.repo}#${it.number}#${it.url}#${it.step}`} className={`flex min-w-0 items-center gap-1 text-[13px] ${row.agent === "user" ? "text-warn" : "text-text-muted"}`}>
-                <span className="shrink-0">{short(it.repo)} ·</span>
-                <a href={it.url} target="_blank" rel="noreferrer" className="inline-flex min-h-11 min-w-0 items-center gap-1 underline">
-                  <span className="shrink-0">{it.label ?? `#${it.number}`}</span><span className="truncate">{it.goal}</span>
-                </a>
-                <span className="shrink-0">· {it.step ? `Step ${it.step}/${it.total} ` : ""}{it.activity}</span>
-              </p>
-            ))}
+            {!row.off && row.items.length > 0 && (
+              <div className="space-y-1">
+                {row.items.map((it) => (
+                  <a key={`${it.repo}#${it.number}#${it.url}#${it.step}`} href={it.url} target="_blank" rel="noreferrer" className="block min-h-11 py-2">
+                    <WorkName className="block text-sm font-medium text-text">{it.name}</WorkName>
+                    <span className={`mt-[3px] block break-words text-xs tabular-nums ${row.agent === "user" ? "text-warn" : "text-text-muted"}`}>{agentMeta(it)}</span>
+                  </a>
+                ))}
+              </div>
+            )}
           </li>
         ))}
       </ul>
@@ -591,9 +598,10 @@ function PlanCard({ p, canApprove, busy, armed, onArm, onApprove }: { p: Pending
   return (
     <div className={`${ROW} pb-1 text-sm`} data-testid={`orch-plan-${short(p.repo)}-${p.number}`}>
       <div className="flex items-start justify-between gap-2">
-        <p className="min-w-0 break-words font-semibold">{p.goal}</p>
+        <WorkName className="font-semibold">{p.name}</WorkName>
         <span className={`inline-flex shrink-0 items-center gap-1 rounded-full px-2 py-0.5 text-xs font-medium ${BADGE_TONE[badge.tone]}`}>{badge.tone === "ok" ? <CheckIcon className="h-3 w-3" /> : badge.revise ? <EditIcon className="h-3 w-3" /> : badge.tone === "danger" ? <AlertIcon className="h-3 w-3" /> : null}{badge.text}</span>
       </div>
+      {p.goal !== p.name && <p className="mt-[3px] break-words text-xs text-text-muted">목표 · {p.goal}</p>}
       <p className="mt-[3px] text-xs tabular-nums text-text-muted">{short(p.repo)} #{p.number} · 스텝 {p.steps}개</p>
       <div className="mt-2 flex flex-wrap items-center gap-x-3 gap-y-1">
         {canApprove && (

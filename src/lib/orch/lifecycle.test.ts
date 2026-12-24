@@ -27,7 +27,7 @@ const steps = (...states: RunStep["state"][]): RunStep[] => states.map((state, i
 
 function run(over: Partial<OrchRun>): OrchRun {
   return {
-    steps: steps("passed", "current", "pending"), repo: "o/r", number: 1, url: "u", goal: "g", status: "waiting", statusLabel: "",
+    steps: steps("passed", "current", "pending"), repo: "o/r", number: 1, url: "u", goal: "g", name: over.goal ?? "g", status: "waiting", statusLabel: "",
     step: 2, nowSteps: [2], total: 3, passed: 1, pr: null, finalPr: null, retries: 0, maxRetries: 3, planModel: null, held: null, reason: null, updatedAt: null,
     needsUser: false, next: "", phase: null, ...over,
   };
@@ -98,7 +98,7 @@ test("runPosition: unknown status does not throw", () => {
 });
 
 function plan(review: PendingPlan["review"]): PendingPlan {
-  return { repo: "o/r", number: 2, url: "u", goal: "g", steps: 3, hash: "h", phase: null, review };
+  return { repo: "o/r", number: 2, url: "u", goal: "g", name: "g", steps: 3, hash: "h", phase: null, review };
 }
 const rv = (over: Partial<NonNullable<PendingPlan["review"]>>) => ({ round: 1, verdict: "OK" as const, reviewer: "codex", at: null, hash: "h", stale: false, ...over });
 
