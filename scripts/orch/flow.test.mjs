@@ -9261,6 +9261,18 @@ test("2.256.0 한 줄 [순서]: 취소를 붙이고 닫은(또는 닫고 취소�
   } finally { if (old === undefined) delete process.env.ORCH_ONE_QUEUE; else process.env.ORCH_ONE_QUEUE = old; closeAll(); }
 });
 
+test("2.256.0 한 줄 [실패]: 시작 전에 닫은 계획의 초안 AI를 멈추지 못했으면(GitHub 오류 한 번) 갈래를 남겨 다음 실행이 다시 멈춘다", async () => {
+  const old = process.env.ORCH_ONE_QUEUE; process.env.ORCH_ONE_QUEUE = "on"; closeAll();
+  try {
+    for (const [method, path] of [["GET", /claude-work\.yml\/runs$/], ["POST", /\/runs\/9800\/cancel$/]]) {
+      const i = outagePlan(1, { state: "closed", closed_by: { login: "o" } }), n = i.number, ref = `orch/draft-${n}`; db.refs[ref] = sha("d"); db.cancelledRuns = [];
+      db.workRuns = [{ id: 9800, status: "in_progress", display_title: `claude-work #${n} implement step 1 (draft)`, created_at: new Date().toISOString() }];
+      db.outage = { left: 9, hit: (m, p) => m === method && path.test(p) }; await ciDone(1).catch(() => {}); db.outage = null; assert.ok(db.refs[ref], method);
+      await ciDone(1); assert.ok(db.cancelledRuns.includes(9800)); assert.equal(db.refs[ref], undefined);
+    }
+  } finally { db.outage = null; db.workRuns = []; if (old === undefined) delete process.env.ORCH_ONE_QUEUE; else process.env.ORCH_ONE_QUEUE = old; closeAll(); }
+});
+
 /**
  * 2.256.0 상태마다 돌려 보기(AI 없이) — 계획이 있을 수 있는 상태마다 신호를 주고, 처리하던 실행을 GitHub를 부르는 자리마다 죽인 뒤 다음 실행(이벤트·순찰 번갈아)이 같은 끝을 내는지 본다.
  * 시작·취소·닫기·재개·라벨·상태를 쓰는 엔진 고침이면 killTest 안에서 부른다: await sweepStates({ signals: { 이름: ["orch:cancel", "닫기", (issue) => …] }, want: (상태 이름, 신호 이름, 자동 계획인가) => 끝 모양 정규식 }).

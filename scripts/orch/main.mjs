@@ -1268,7 +1268,7 @@ async function stopRunJobs(n, strict = false) {
     for (const status of RUN_ACTIVE) {
       const runs = await ro().all(`/actions/workflows/${wf}/runs?status=${status}`).catch((e) => { if (strict) throw e; return []; });
       for (const w of runs.filter((x) => C.isRunJob(x.display_title, n))) {
-        await ro().post(`/actions/runs/${w.id}/cancel`).catch((e) => log(`stop job ${w.id} for #${n} failed: ${e.message}`));
+        await ro().post(`/actions/runs/${w.id}/cancel`).catch((e) => { if (strict && e.status >= 500) throw e; log(`stop job ${w.id} for #${n} failed: ${e.message}`); });
       }
     }
   }
