@@ -9357,8 +9357,8 @@ test("2.258.2 [실패] 기다리던 계획을 시작하다 orch:wait를 떼는 �
 });
 
 test("2.258.2 [실패·순서] 자동 계획(도는 중·기다림·시작 전)을 취소하다 라벨을 떼기 전에 끊겨도 계획은 닫혀 있고, 취소를 저장한 직후 끊겨도 순찰이 남은 일을 다 한다. 끊기지 않으면 PR·AI·초안·계획·라벨이 모두 정리된다", async () => {
-  for (const from of ["도는 중", "기다림", "시작 전", "기다림(닫기)"]) for (const cut of ["", "라벨", "모두"]) {
-    const shut = from === "기다림(닫기)"; closeAll(); const i = outagePlan(1, { labels: from.startsWith("기다림") ? [{ name: "orch:wait" }] : [] }), n = i.number, why = `${from} ${cut}`; if (from === "도는 중") await goOn(i); i.body += `\n${AUTO_PLAN}`; db.refs[`orch/draft-${n}`] = sha("d"); if (shut) i.state = "closed"; else i.labels.push({ name: "orch:cancel" });
+  for (const from of ["도는 중", "기다림", "시작 전", "기다림(닫기)", "첫 단계 전 멈춤(닫기)"]) for (const cut of ["", "라벨", "모두"]) {
+    const shut = from.endsWith("(닫기)"), stuck = from.startsWith("첫"); closeAll(); const i = outagePlan(1, { labels: from.startsWith("기다림") ? [{ name: "orch:wait" }] : stuck ? [{ name: "orch:blocked" }] : [] }), n = i.number, why = `${from} ${cut}`; if (from === "도는 중") await goOn(i); if (stuck) i.body = C.composeBody(i.body, C.parsePlan(i.body).plan, { v: 1, issue: n, status: "blocked", step: null, blockKind: "start", reason: "x", updatedAt: new Date().toISOString() }); i.body += `\n${AUTO_PLAN}`; db.refs[`orch/draft-${n}`] = sha("d"); if (shut) i.state = "closed"; else i.labels.push({ name: "orch:cancel" });
     db.cancelledRuns = []; db.workRuns = [{ id: 9700, status: "in_progress", display_title: `claude-work #${n} implement step 1`, created_at: new Date().toISOString() }];
     const pr = db.newIssue("스텝", OWNER, { pull_request: {}, head: { ref: C.stepBranch(n, 1), sha: sha("a") }, base: { ref: C.runBranch(n) } }), left = () => labels(n).length;
     const tidy = () => { assert.equal(state(n).status, "cancelled", why); assert.equal(i.state, "closed", why); assert.equal(pr.state, "closed", why); assert.deepEqual([...new Set(db.cancelledRuns)], [9700], why); assert.equal(db.refs[`orch/draft-${n}`], undefined, why); };
@@ -9371,6 +9371,28 @@ test("2.258.2 [실패·순서] 자동 계획(도는 중·기다림·시작 전)�
   const i = outagePlan(1, { labels: [{ name: "orch:cancel" }] }); i.body = C.composeBody(i.body, C.parsePlan(i.body).plan, { v: 1, issue: i.number, status: "cancelled", updatedAt: new Date().toISOString() });
   await goOn(i); assert.equal(state(i.number).status, "implementing"); assert.deepEqual(labels(i.number), ["orch:run"]);
   db.workRuns = []; closeAll();
+});
+
+test("2.258.2 [순서·실패] 기다리던 계획을 실수로 닫았다 바로 다시 열고 orch:go를 붙이면, 닫힘을 처리하는 어느 순간이든 시작된다. 닫힘 처리가 어느 요청에서 끊겨도 다시 시작하면 orch:run만 남는다", async () => {
+  const closed = (i) => fire("issues", { action: "closed", sender: { login: "o" }, issue: i }).catch(() => {}), begun = (i, why) => { assert.equal(state(i.number)?.status, "implementing", why); assert.deepEqual(labels(i.number), ["orch:run"], why); assert.equal(i.state, "open", why); };
+  const waiting = (auto) => { closeAll(); const i = outagePlan(1, { labels: [{ name: "orch:wait" }] }); if (auto) i.body += `\n${AUTO_PLAN}`; i.state = "closed"; i.closed_at = new Date().toISOString(); return i; };
+  for (const auto of [false, true]) {
+    for (let at = 1, hit = true; hit; at++) {   // 닫힘 실행의 at번째 요청 앞에서 다시 열고 orch:go. 그 라벨의 실행은 닫힘 실행이 끝난 뒤 돈다(같은 줄)
+      const i = waiting(auto), n = i.number; let seen = 0; hit = false;
+      db.outage = { left: Infinity, hit: () => {
+        assert.ok(!labels(n).includes("orch:cancel"), "엔진을 또 깨우는 라벨을 붙이지 않음 — 그 실행이 orch:go의 실행을 밀어낸다");
+        if (!hit && ++seen === at) { hit = true; i.state = "open"; i.labels = i.labels.filter((l) => l.name !== "orch:go").concat({ name: "orch:go" }); } return false; } };
+      await closed(i); db.outage = null; if (!hit) i.state = "open";   // 끝난 뒤에 다시 연 것
+      if (auto && i.state === "closed") i.state = "open";   // 자동 계획은 취소하면 엔진이 닫는다(전과 같음) — 다시 열고 붙인 것부터
+      await goOn(i); begun(i, `${auto} ${at}`);
+    }
+    for (let at = 1, dead = true; dead; at++) for (const patrol of [false, true]) {
+      const i = waiting(auto); let calls = at; db.outage = { left: Infinity, hit: () => --calls < 0 }; await closed(i); db.outage = null; dead = calls < 0;
+      if (patrol) { i.updated_at = new Date(Date.now() - 15 * 60_000).toISOString(); await fire("schedule", {}); assert.ok(labels(i.number).every((l) => l === "orch:wait"), `${at}: ${labels(i.number)}`); }
+      i.state = "open"; await goOn(i); begun(i, `${auto} ${at}번째에서 끊김${patrol ? ", 순찰 뒤" : ""}`);
+    }
+  }
+  closeAll();
 });
 
 test("2.258.2 [겹침·실패] 순찰이 덜 끝난 취소를 마저 하는 어느 순간에 소유자가 다시 시작해도 새 계획이 살아 있고 새 AI를 멈추지 않는다. 다시 시작하다 끊긴 계획은 순찰이 이어 시작한다", async () => {
