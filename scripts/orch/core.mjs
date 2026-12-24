@@ -69,7 +69,7 @@ export const isRunBranch = (ref, n) => ref === runBranch(n) || String(ref ?? "")
  */
 export function cancelledUnderneath(loaded, fresh, patch) {
   if (patch?.status === "cancelled") return false;
-  if (loaded?.status === "cancelled") return false;
+  if (loaded?.status === "cancelled" && loaded.updatedAt === fresh?.updatedAt) return false;   // 취소했던 계획을 다시 시작 — 그새 새로 취소됐으면(시각이 다름) 막는다(2.238.0)
   return fresh?.status === "cancelled";
 }
 
@@ -960,7 +960,7 @@ export function closeOnCancel(body, autoMark) {
 export function isCancelled(issue) {
   const names = labelNames(issue);
   if (names.some((l) => [LABELS.go, LABELS.starting, LABELS.wait, LABELS.run].includes(l))) return false;
-  return cancelledState(issue?.body);
+  return cancelledState(issue?.body, issue?.number);
 }
 
 /** 2.95.5: Issue에 라벨이 있나(문자열·객체 라벨 둘 다). */
@@ -991,6 +991,10 @@ export function staleDoneBoard(issue) {
 
 /** 2.95.5: 차례를 기다리는(orch:wait) run. */
 export const isWaitingRun = (issue) => hasLabel(issue, LABELS.wait);
+
+/** 이어 가지 않는 끝(취소·닫힘). 2.238.0: isCalledOff는 취소 라벨만 붙고 아직 상태를 못 적은 때도 본다. */
+export const QUIT_STATES = ["cancelled", "closed"];
+export const isCalledOff = (issue) => hasLabel(issue, LABELS.cancel) || QUIT_STATES.includes(runState(issue));
 
 /**
  * 2.95.5: run/계획 Issue의 상태 — 엔진의 '막나/안 막나' 판정은 모두 이것에서 나온다(다른 파일에서 라벨·상태를 따로 읽지 않음).

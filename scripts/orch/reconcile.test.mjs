@@ -295,7 +295,10 @@ test("2.226.0 [경계·없음·순서] 시작하다 끊긴 계획(G13): 10분 �
   for (const status of ["implementing", "rechecking", "awaiting_merge"]) is("clear", st(status, ago(500)));
   for (const status of ["blocked", "cancelled", "done"]) { is("clear", st(status, ago(11))); is("clear", st(status, ago(5))); is("again", st(status, ago(12))); }
   is("again", { state: { status: "blocked", updatedAt: ago(5), blockedAt: ago(500) } }); is("again", { state: { status: "blocked", updatedAt: ago(5) } });   // 멈춘 채 순찰이 다른 값을 저장한 것은 시작이 아님
-  is("clear", {}, { labels: ["orch:cancel"] }); const closed = cut(); is("clear", { events: [...closed.events, { event: "closed" }] }); is("again", { events: [{ event: "closed" }, ...closed.events] });
+  is("clear", {}, { labels: ["orch:cancel"] }); 
+  const asked = (min) => ({ ...st("done", ago(500)), events: [...cut().events, { event: "labeled", label: { name: "orch:cancel" }, created_at: ago(min) }] });
+  is(null, asked(TIMERS.cancelWaitMin - 1), { labels: ["orch:cancel"] }); is("clear", asked(TIMERS.cancelWaitMin), { labels: ["orch:cancel"] }); is("clear", asked(1), { labels: ["orch:cancel"], user: "x" }); is("clear", st("done", ago(500)), { labels: ["orch:cancel"] });   // 취소 실행이 실패해도 끝없이 기다리지 않음(붙인 때를 모르면 바로 뗌)
+  const closed = cut(); is("clear", { events: [...closed.events, { event: "closed" }] }); is("again", { events: [{ event: "closed" }, ...closed.events] });
   is("clear", {}, { labels: ["orch:go"] }); is("clear", {}, { labels: ["orch:wait"] });
   is("clear", {}, { user: "x" }); is("clear", {}, { actor: "x" });
   const told = (mins) => mins.map((m) => ({ body: CUT_START_MARK, created_at: ago(m) }));
