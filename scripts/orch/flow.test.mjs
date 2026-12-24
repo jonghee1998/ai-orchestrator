@@ -6251,7 +6251,7 @@ test("2.237.0 [경로] 사람이 쓴 계획의 수정 실행이 두 시간도 �
     const back = () => { issue.updated_at = new Date(Date.now() - 200 * 60000).toISOString(); }, ideas = () => Object.values(db.issues).filter((i) => String(i.title).startsWith("[idea]")).length;
     db.roadmap = "fail"; assert.deepEqual(await look(...paths.ok, back, auto), nothing, "로드맵 못 읽음");
     const had = ideas();
-    db.roadmapAuto = "hold"; const held = await look(...paths.ok, back, auto); db.roadmapAuto = undefined;   // 2.246.0: 감사를 통과해도 멈춘 동안은 옮기지도 닫지도 않고 기다림
+    db.roadmap = [{ id: "1", title: "t", status: "doing" }]; db.roadmapAuto = "hold"; const held = await look(...paths.ok, back, auto); db.roadmapAuto = undefined;   // 2.246.0: 감사를 통과해도 멈춘 동안은 옮기지도 닫지도 않고 기다림
     assert.deepEqual([held[0], held[4], ideas()], ["orch:wait", "open", had], "멈춤 → 기다림");
     db.roadmap = [{ id: "1", title: "t", status: "done" }]; const off = await look(...paths.ok, back, auto);
     assert.deepEqual([off[0], off[4], ideas()], ["", "closed", had + 1], "남은 단계 없음 → 시작 안 하고 목록에만");
