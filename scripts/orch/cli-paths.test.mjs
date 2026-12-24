@@ -619,14 +619,14 @@ test("2.221.0 plan-revise 실제 실행: 미리 쓴 계획이면 그 갈래를 �
   }
 });
 
-test("2.250.0 부탁의 plan-next prepare 실제 실행: 쓰기 시작을 적고 부탁만 넘김 / 이미 올린 계획이면 AI 없이 닫음 / 모델이 꺼졌으면 이유를 적고 쉼 / 일시정지·끔이면 적지 않음", () => {
+test("2.250.0 부탁의 plan-next prepare 실제 실행: 쓰기 시작을 적고 부탁만 넘김 / 이미 올린 계획이면 AI 없이 닫음 / 모델이 꺼졌으면 이유를 적고 쉼 / 일시정지면 적지 않음 / 껐으면 돌려보냄", () => {
   const temp = fs.mkdtempSync(path.join(tmp, "ask-"));
   const ask = { number: 7, title: "환율 고치기", body: "환율이 옛 값", state: "open", author_association: "OWNER", labels: [{ name: "orch:ask" }] };
   const plan = { number: 41, state: "open", author_association: "OWNER", labels: [], body: askedMark(ask) };
   const go = (env = {}, plans = [], asks = [ask]) => {
     const r = runCli("plan-next.mjs", ["prepare"], [
       { method: "GET", path: "^/issues$", query: "labels=orch%3Aask", body: asks }, { method: "GET", path: "^/issues/7$", body: ask }, { method: "GET", path: "^/issues/7/comments$", body: [] },
-      { method: "POST", path: "^/issues/7/comments$", status: 201 }, { method: "GET", path: "^/issues$", query: "state=all", body: plans }, ...planNextRoutes()], { env: { ORCH_AUTO: "off", RUNNER_TEMP: temp, ...env } });
+      { method: "POST", path: "^/issues/7/comments$", status: 201 }, { method: "DELETE", path: "^/issues/7/labels/orch%3Aask$", body: [] }, { method: "GET", path: "^/issues$", query: "state=all", body: plans }, ...planNextRoutes()], { env: { ORCH_AUTO: "off", RUNNER_TEMP: temp, ...env } });
     assert.equal(r.status, 0, r.out);
     return { out: r.out, notes: sent(r.calls, "POST", /^\/issues\/7\/comments$/).map((c) => c.body.body), patch: sent(r.calls, "PATCH", /^\/issues\/7$/).map((c) => c.body) };
   };
@@ -639,5 +639,26 @@ test("2.250.0 부탁의 plan-next prepare 실제 실행: 쓰기 시작을 적고
   r = go({ ORCH_PAUSED: "on" });
   assert.match(r.out, /skip=true/); assert.deepEqual([r.notes, r.patch], [[], []]);
   r = go({ ORCH_ASK: "off" });
-  assert.match(r.out, /skip=true/); assert.deepEqual([r.notes, r.patch], [[], []]);
+  assert.match(r.out, /skip=true/); assert.match(r.notes[0], /꺼 두었습니다/); assert.equal(r.notes.length, 1);
+});
+
+test("2.250.0 부탁의 plan-next publish 실제 실행: 자동 모드와 무관하게 계획을 올리고 부탁을 닫으며, 기다리는 부탁이 있을 때만 plan-next를 한 번 더 부른다", () => {
+  const ask = { number: 7, title: "환율 고치기", body: "환율이 옛 값", state: "open", author_association: "OWNER", labels: [{ name: "orch:ask" }] };
+  for (const waiting of [[], [{ ...ask, number: 8 }]]) {
+    const temp = fs.mkdtempSync(path.join(tmp, "ask-pub-"));
+    fs.writeFileSync(path.join(temp, "plan-next-ask.json"), JSON.stringify({ number: 7, title: ask.title, body: ask.body }));
+    const r = runCli("plan-next.mjs", ["publish"], [
+      { method: "GET", path: "^/issues$", query: "labels=orch%3Aask", body: waiting }, { method: "GET", path: "^/issues/7$", body: ask }, { method: "GET", path: "^/issues/\\d+/comments$", body: [] },
+      { method: "POST", path: "^/issues/7/comments$", status: 201 }, { method: "GET", path: "^/issues$", query: "state=all", body: [] },
+      { method: "DELETE", path: "^/issues/7/labels/orch%3Aask$", body: [] }, { method: "POST", path: "^/actions/workflows/plan-next.yml/dispatches$", status: 204, body: null }, ...planNextRoutes(),
+    ], { files: { ".orch/NEXT_PLAN.md": `[plan] 환율 고치기\n\n${planBody(1)}`, ".orch/HUMAN_TODO.md": "- 열쇠 넣기\n" }, env: { ORCH_AUTO: "off", RUNNER_TEMP: temp } });
+    assert.equal(r.status, 0, r.out);
+    const made = sent(r.calls, "POST", /^\/issues$/);
+    assert.deepEqual(made.map((c) => c.body.title), ["[plan] 환율 고치기"]);
+    assert.match(made[0].body.body, /열쇠 넣기/); assert.ok(!made[0].body.body.includes(PLAN_MARK));
+    assert.deepEqual(sent(r.calls, "PATCH", /^\/issues\/7$/).map((c) => c.body.state), ["closed"]);
+    assert.equal(sent(r.calls, "DELETE", /labels\/orch%3Aask$/).length, 1);
+    const next = sent(r.calls, "POST", /dispatches$/);
+    assert.equal(next.length, waiting.length); if (waiting.length) assert.match(next[0].auth, /ro$/);
+  }
 });

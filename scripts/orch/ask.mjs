@@ -28,11 +28,12 @@ const byOwner = (i) => i?.author_association === "OWNER";
  * 부탁으로 받을 수 없는 까닭 [이유, 그때 맞는 방법], 받을 수 있으면 null. 라벨 이벤트·순찰·계획 쓰기가 모두 이 판단 하나만 쓴다.
  * 공개 저장소라 소유자가 쓴 글만 — 남이 쓴 글은 라벨이 붙은 뒤에도 고칠 수 있다(시작 라벨 orch:go와 같은 기준). 계획을 부탁으로 받으면 옮기며 닫을 때 돌던 계획이 취소된다.
  */
-export function askRefusal(i) {
+export function askRefusal(i, on = true) {
   const own = `소유자 이름으로 새 Issue를 열어 \`${ASK_LABEL}\` 라벨을 붙여 주세요.`;
+  if (!on) return ["이 저장소에서 꺼 두었습니다(저장소 변수 `ORCH_ASK`).", `켠 뒤 \`${ASK_LABEL}\` 라벨을 다시 붙여 주세요.`];
   if (i.pull_request) return ["PR이 아니라 Issue만 받습니다.", own];
-  if (isPlanIssue(i) || C.hasLabel(i, C.LABELS.run)) return ["이미 계획입니다.", `시작하려면 \`${C.LABELS.go}\` 라벨을 붙여 주세요.`];
-  return byOwner(i) ? null : ["공개 저장소라 소유자가 직접 쓴 Issue만 받습니다.", own];
+  if (!byOwner(i)) return ["공개 저장소라 소유자가 직접 쓴 Issue만 받습니다.", own];
+  return isPlanIssue(i) || C.hasLabel(i, C.LABELS.run) ? ["이미 계획입니다.", `시작하려면 \`${C.LABELS.go}\` 라벨을 붙여 주세요.`] : null;
 }
 export const isAsk = (i) => !!i && i.state === "open" && C.hasLabel(i, ASK_LABEL) && !askRefusal(i);
 /** 이 계획이 어느 부탁에서 왔나(번호 또는 null). 올리다 끊겨도 같은 부탁의 계획을 두 번 만들지 않게 본문에 적는다. */
@@ -58,14 +59,14 @@ async function writeNote(gh, n, id, text, state) {
 export const askRests = (st, nowMs = Date.now()) => Date.parse(st?.until ?? "") > nowMs || (!!st?.at && !st.until && minutesSince(st.at, nowMs) < TIMERS.askCoolMin);
 
 /** 지금 쓸 부탁 하나(번호가 작은 것부터, 쉬는 것은 건너뜀)와 그 상태 댓글. 없으면 null. 받을 수 없는 것(PR 포함)은 이유를 적고 라벨을 뗀다. plan-next와 순찰 G14가 같이 쓴다. */
-export async function nextAsk(gh, nowMs = Date.now()) {
+export async function nextAsk(gh, { nowMs = Date.now(), on = true } = {}) {
   const asks = (await gh.all(`/issues?labels=${encodeURIComponent(ASK_LABEL)}&state=open`)).filter((i) => i.state === "open" && C.hasLabel(i, ASK_LABEL)).sort((a, b) => a.number - b.number);
   // 먼저 받을 수 없는 것을 모두 돌려보낸다. 이것이 실패해도 다른 부탁과 자동 계획은 막지 않는다(다음 순찰에 다시)
   for (const issue of asks) {
-    const bad = askRefusal(issue);
+    const bad = askRefusal(issue, on);
     if (bad) await refuseAsk(gh, issue, ...bad).catch((e) => console.log(`[ask] #${issue.number}: 돌려보내지 못함 (${e?.status ?? "오류"})`));
   }
-  for (const issue of asks.filter(isAsk)) {
+  for (const issue of on ? asks.filter(isAsk) : []) {
     const note = askNote(await gh.all(`/issues/${issue.number}/comments`));
     if (!askRests(note.state, nowMs)) return { issue, note };
   }
@@ -78,14 +79,15 @@ export async function beginAsk(gh, { issue, note }, now = new Date().toISOString
   await writeNote(gh, issue.number, note.id, "✍️ 이 부탁의 계획을 쓰고 있습니다.", { tries, at: now });
   return true;
 }
-const labelsLeft = (issue) => (issue.labels ?? []).map((l) => (typeof l === "string" ? l : l.name)).filter((l) => l !== ASK_LABEL);
+/** 라벨 하나만 뗀다. 목록을 통째로 덮어쓰면 그사이 붙은 라벨(돌던 계획의 취소·멈춤)이 사라진다. 404 = 이미 떼어짐. */
+const dropLabel = (gh, n) => gh.del(`/issues/${n}/labels/${encodeURIComponent(ASK_LABEL)}`).catch((e) => { if (e?.status !== 404) throw e; });
 /** 부탁으로 받을 수 없는 Issue(PR, 남이 쓴 글, 기능을 꺼 둠)에 붙인 라벨을 이유와 함께 뗀다. @param how 그때 맞는 방법 한 문장 */
 export const refuseAsk = (gh, issue, why, how) => sendBack(gh, issue, null, why, how);
 /** 지금 쓸 AI가 없으면(모델을 모두 껐거나 한도) 이유를 적고 쉰다. 횟수로 세지 않는다. */
 export const holdAsk = (gh, { issue, note }, why, nowMs = Date.now()) => writeNote(gh, issue.number, note.id, `⏳ 지금은 계획을 쓸 수 없어(${C.oneLine(why, 200)}) 나중에 다시 해 봅니다.`, { ...note.state, until: new Date(nowMs + 60 * 60_000).toISOString() });
 async function sendBack(gh, issue, id, why, how = `글을 고친 뒤 \`${ASK_LABEL}\` 라벨을 다시 붙이면 새로 씁니다.`) {
   await writeNote(gh, issue.number, id, `⚠️ 이 부탁으로 계획을 쓰지 않았습니다: ${why}\n\n${how}`, {});
-  await gh.patch(`/issues/${issue.number}`, { labels: labelsLeft(issue) });
+  await dropLabel(gh, issue.number);
   console.log(`[ask] #${issue.number}: 돌려보냄 — ${why}`);
 }
 
@@ -159,7 +161,8 @@ export async function fileAsk(gh, { number: n, title, body }, { next, none, limi
   if (r.kind === "back") { await sendBack(gh, issue, id, `${r.why}${mine}`); return null; }
   const plan = had?.number ?? (await gh.post("/issues", { title: next.title, body: `${askedMark(issue)}\n${next.body}${mine}\n\n---\n_부탁 #${n}으로 PM(Claude)이 쓴 계획입니다. 감사를 통과하면 시작합니다._` })).number;
   await writeNote(gh, n, id, `📋 계획 #${plan}으로 옮겼습니다. 진행은 그 계획에서 봅니다.${mine}`, {});
-  await gh.patch(`/issues/${n}`, { state: "closed", state_reason: "completed", labels: labelsLeft(issue) });
+  await gh.patch(`/issues/${n}`, { state: "closed", state_reason: "completed" });
+  await dropLabel(gh, n);
   console.log(`[ask] #${n} → 계획 #${plan}`);
   return plan;
 }

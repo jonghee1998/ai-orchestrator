@@ -2570,7 +2570,7 @@ async function planRuns(issue, comments) {
 async function takeAsk(n) {
   const issue = await gh().get(`/issues/${n}`);
   if (!C.hasLabel(issue, ASK_LABEL)) return log(`#${n}: 부탁 라벨이 그새 떼어짐`);
-  const bad = askOn(env) ? askRefusal(issue) : ["이 저장소에서 꺼 두었습니다(저장소 변수 `ORCH_ASK`).", `켠 뒤 \`${ASK_LABEL}\` 라벨을 다시 붙여 주세요.`];
+  const bad = askRefusal(issue, askOn(env));
   if (bad) return refuseAsk(gh(), issue, ...bad);
   if (issue.state !== "open") await gh().patch(`/issues/${n}`, { state: "open" });   // 계획으로 옮기며 닫은 부탁에 라벨을 다시 붙인 것 = 다시 부탁
   return dispatchNextPlan(`부탁 #${n}`, { asked: true });
@@ -2726,7 +2726,7 @@ async function watchdog() {
   const waitingNow = active ? (await gh().get(`/issues?labels=${encodeURIComponent(C.LABELS.wait)}&state=open&per_page=50`).catch(() => [])).filter((i) => !i.pull_request) : [];
   const mockupWaiting = waitingNow.filter((i) => C.isMockupIssue(i)).length;
   const codeWaiting = waitingNow.length - mockupWaiting;   // 2.191.1: 경로가 안 겹치면 같이 시작할 수 있는 대기 계획
-  const askLeft = (askOn(env) ? await nextAsk(gh()).catch((e) => (log(`부탁 읽기 실패: ${e.message}`), null)) : null)?.issue;
+  const askLeft = (await nextAsk(gh(), { on: askOn(env) }).catch((e) => (log(`부탁 읽기 실패: ${e.message}`), null)))?.issue;
   for (const a of R.reconcileRepo({ askLeft: !!askLeft, auto: SW().auto, active, pmPrs, hasToken: !!env.BOT_PAT, hub: REPO === HUB && !SW().paused, gated: !!C.gateReason(SW()), alertOpen: alerts.length > 0, goLeft: goLeft.length, cutLeft: cutLeft.length, watchOutside: true, mockupWaiting, codeWaiting })) {
     log(`patrol ${a.rule}: ${a.act}`);
     if (a.act === "startWaiting") await startWaiting(null).catch((e) => log(`startWaiting failed: ${e.message}`));

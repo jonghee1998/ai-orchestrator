@@ -498,7 +498,7 @@ async function readFailures(gh, issues) {
  */
 async function prepareAsk() {
   const gh = client(env.BOT_PAT, env.GITHUB_REPOSITORY);
-  const next = askOn(env) ? await nextAsk(gh) : null, ask = next?.issue;
+  const next = await nextAsk(gh, { on: askOn(env) }), ask = next?.issue;
   if (!ask) return false;
   const skip = (why) => { console.log(`[plan-next] 부탁 #${ask.number} skip: ${why}`); setOutput("skip", "true"); setOutput("reason", why); return true; };
   if (planOf(await recentPlans(gh), ask)) { await fileAsk(gh, ask, { plans: await recentPlans(gh) }); return skip("이미 올린 계획이 있음"); }   // AI를 부르기 전에
@@ -653,7 +653,7 @@ async function publishAsk(ask) {
   const limit = next.ok ? null : claudeLimit(read(path.join(env.RUNNER_TEMP ?? ".", "claude-execution-output.json")));
   await fileAsk(gh, ask, { next, none: read(".orch/NEXT_NONE.md"), limit, todos: humanLines(read(".orch/HUMAN_TODO.md")), plans: await recentPlans(gh) });
   // 기다리는 부탁이 더 있으면(쓰는 사이 글이 바뀐 이 부탁도) 바로 이어서(순찰을 기다리지 않게). 못 불러도 순찰 G14가 다시 부른다
-  const more = (await nextAsk(gh))?.issue;
+  const more = (await nextAsk(gh, { on: askOn(env) }))?.issue;
   if (more) await client(env.READ_TOKEN, env.GITHUB_REPOSITORY).post("/actions/workflows/plan-next.yml/dispatches", { ref: "main" }).catch((e) => console.log(`[plan-next] 다음 부탁 #${more.number} 부르기 실패 (${e?.status ?? "오류"})`));
 }
 

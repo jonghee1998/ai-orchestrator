@@ -15,13 +15,15 @@ import * as C from "./core.mjs";
 const NOW = Date.parse("2026-12-25T00:00:00Z"), iso = (min) => new Date(NOW + min * 60_000).toISOString();
 const ask = (n, o = {}) => ({ number: n, state: "open", title: "[idea] 환율 고치기", body: "환율이 며칠 전 값이다.", labels: [{ name: ASK_LABEL }, { name: "orch:found" }], author_association: "OWNER", ...o });
 const note = (state, o = {}) => ({ id: 900, author_association: "OWNER", body: writeMarker("ask", state), ...o });
+/** 부탁 라벨 하나만 떼는 요청. */
+const DROP = ["del", "/issues/7/labels/orch%3Aask"];
 const PLAN = { goal: "목표", steps: [{ id: 1, title: "s", task: "t", done_when: ["npm test 통과"], paths: ["src/a.mjs"], needs: [] }] };
 const good = parseNextPlan(`[plan] 환율 고치기\n\n설명\n\n\`\`\`json\n${JSON.stringify(PLAN)}\n\`\`\``), bad = parseNextPlan("");
 /** 부탁들과 부탁마다의 댓글을 가진 가짜 GitHub. 쓴 것은 calls에. */
 const fakeGh = (issues, comments = {}) => {
   const list = [issues].flat(), calls = [];
   return { calls, get: async (u) => list.find((i) => u === `/issues/${i.number}`), all: async (u) => (/^\/issues\?labels=orch%3Aask/.test(u) ? list : comments[/^\/issues\/(\d+)\/comments/.exec(u)[1]] ?? []),
-    post: async (u, b) => (calls.push(["post", u, b]), { number: 50 }), patch: async (u, b) => (calls.push(["patch", u, b]), {}) };
+    post: async (u, b) => (calls.push(["post", u, b]), { number: 50 }), patch: async (u, b) => (calls.push(["patch", u, b]), {}), del: async (u) => (calls.push(["del", u]), {}) };
 };
 
 test("부탁: 소유자가 쓴 열린 Issue에 라벨이 있을 때만", () => {
@@ -31,7 +33,7 @@ test("부탁: 소유자가 쓴 열린 Issue에 라벨이 있을 때만", () => {
 });
 
 test("부탁 고르기: 번호가 작은 것부터, 쉬는 것은 건너뛴다. 남이 단 상태 댓글은 안 믿는다", async () => {
-  const pick = async (issues, comments) => (await nextAsk(fakeGh(issues, comments), NOW))?.issue.number ?? null;
+  const pick = async (issues, comments) => (await nextAsk(fakeGh(issues, comments), { nowMs: NOW }))?.issue.number ?? null;
   assert.equal(await pick([ask(9), ask(3), ask(5)]), 3);
   assert.equal(await pick([ask(3), ask(4), ask(9)], { 3: [note({ tries: 1, at: iso(-5) })], 4: [note({ tries: 0, at: iso(-60), until: iso(30) })] }), 9);
   assert.equal(await pick([ask(3)], { 3: [note({ tries: 1, at: iso(-5) })] }), null);
@@ -59,7 +61,7 @@ test("쓰기 시작을 먼저 적는다: 결과를 적기 전에 죽어도 횟�
   const gh = fakeGh(ask(7), { 7: comments });
   assert.equal(await beginAsk(gh, { issue: ask(7), note: askNote(comments) }), false);
   assert.match(gh.calls[0][2].body, /3번 결과 없이/);
-  assert.deepEqual(gh.calls[1], ["patch", "/issues/7", { labels: ["orch:found"] }]);
+  assert.deepEqual(gh.calls[1], DROP);
   assert.deepEqual(askNote([note({}, { body: gh.calls[0][2].body })]).state, {}, "라벨을 다시 붙이면 처음부터 센다");
 });
 
@@ -84,7 +86,7 @@ test("계획을 올리면 시킨 일로 시작할 수 있고, 부탁은 완료�
   assert.equal(C.parsePlan(made.body).ok, true);
   const said = gh.calls.find(([, u]) => u === "/issues/comments/900")[2].body;
   for (const b of [made.body, said]) assert.match(b, /배포 설정에 열쇠 넣기/, "사람 몫이 사라지지 않는다");
-  assert.deepEqual(gh.calls.at(-1), ["patch", "/issues/7", { state: "closed", state_reason: "completed", labels: ["orch:found"] }]);
+  assert.deepEqual(gh.calls.slice(-2), [["patch", "/issues/7", { state: "closed", state_reason: "completed" }], DROP], "다른 라벨은 건드리지 않는다");
   assert.ok(!gh.calls.some(([, u, b]) => u === "/issues/7" && "body" in b), "본문을 고치면 아이디어함 의견이 다시 돈다");
 });
 test("올리고 닫기 전에 끊겼으면 같은 부탁의 계획을 또 만들지 않는다(취소·끝난 옛 계획, 글을 고친 부탁, 남이 흉내 낸 표식은 새로 씀)", async () => {
@@ -102,7 +104,11 @@ test("[끔] ORCH_ASK=off면 받지 않는다. 받을 수 없거나 지금 못 �
   const gh = fakeGh(ask(7));
   await refuseAsk(gh, ask(7, { author_association: "NONE" }), "소유자가 쓴 글만", "새로 열어 주세요");
   assert.match(gh.calls[0][2].body, /소유자가 쓴 글만/);
-  assert.deepEqual(gh.calls[1], ["patch", "/issues/7", { labels: ["orch:found"] }]);
+  assert.deepEqual(gh.calls[1], DROP);
+  const off = fakeGh(ask(7));
+  assert.equal(await nextAsk(off, { nowMs: NOW, on: false }), null);
+  assert.match(off.calls[0][2].body, /꺼 두었습니다[^]*켠 뒤/); assert.deepEqual(off.calls[1], DROP);
+  await refuseAsk({ ...fakeGh(ask(7)), del: async () => { throw Object.assign(new Error("gone"), { status: 404 }); } }, ask(7), "이유", "방법");   // 그새 떼어진 라벨은 실패가 아님
   const h = fakeGh(ask(7));
   await holdAsk(h, { issue: ask(7), note: { id: null, state: { tries: 1 } } }, "Claude 꺼짐", NOW);
   const st = askNote([note({}, { body: h.calls[0][2].body })]).state;
@@ -128,7 +134,7 @@ test("돌려보냄: 이유를 적고 라벨만 떼며 열어 둔다", async () =
   assert.equal(await fileAsk(gh, ask(7), { next: bad, none: "이미 됨", todos: ["- 열쇠 넣기"] }), null);
   assert.match(gh.calls[0][2].body, /글을 고친 뒤/);
   assert.match(gh.calls[0][2].body, /이미 됨[^]*열쇠 넣기/, "사람 몫도 같이 보인다");
-  assert.deepEqual(gh.calls[1], ["patch", "/issues/7", { labels: ["orch:found"] }]);
+  assert.deepEqual(gh.calls[1], DROP);
 });
 test("[실패] 계획을 올리지 못하면 부탁을 닫거나 라벨을 떼지 않고 실패로 끝난다", async () => {
   const gh = { ...fakeGh(ask(7)), post: async () => { throw new Error("502"); } };

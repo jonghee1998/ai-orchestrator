@@ -270,6 +270,7 @@ jobs:
           READ_TOKEN: ${{ github.token }}   # 2.240.0: 주간 잠금 읽기는 저장소 몫으로
           ORCH_AUTO: ${{ (env.ORCH_GATE_AUTO || vars.ORCH_AUTO) }}
           ORCH_DAILY_PLANS: ${{ vars.ORCH_DAILY_PLANS }}
+          ORCH_ASK: ${{ (env.ORCH_GATE_ASK || vars.ORCH_ASK) }}
           ORCH_CODEX: ${{ (env.ORCH_GATE_CODEX || vars.ORCH_CODEX) }}
           ORCH_CODEX_DEV: ${{ (env.ORCH_GATE_CODEX_DEV || vars.ORCH_CODEX_DEV) }}
           ORCH_HAS_CODEX_KEY: ${{ secrets.CODEX_AUTH_KEY != '' && 'yes' || 'no' }}   # 값 대신 있다/없다만(codex-memo.codexOpen)
