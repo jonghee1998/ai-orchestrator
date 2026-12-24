@@ -39,8 +39,9 @@ export function labelAct(issue, events, owner, st = null) {
   if (["orch:go", "orch:cancel"].some((name) => l.includes(name) && !shown(events, name))) return null;
   if (l.includes("orch:cancel")) {
     const stop = labeledAt(events, "orch:cancel", owner, true), lastGo = labeledAt(events, "orch:go", owner);
+    const place = (name) => (events ?? []).findLastIndex((x) => isOf(x, "labeled", name) && x.actor?.login === owner);   // 라벨 시각은 초 단위라 같은 초에 붙인 둘은 기록에 적힌 차례로
     const live = !!st && !ENDED.includes(st.status);
-    if (stop >= lastGo || (Number.isFinite(stop) && !Number.isFinite(lastGo))) return "cancel";
+    if (Number.isFinite(stop) && place("orch:cancel") > place("orch:go")) return "cancel";
     if ((live && stop > Date.parse(st.startedAt ?? "")) || (go && Number.isFinite(stop) && st?.status === "cancelled")) return go ? "restart" : "cancel";
   }
   return go ? "start" : null;
@@ -60,10 +61,17 @@ function allEnded(runs, title, since) {
   return mine.reduce((a, b) => (Date.parse(b.created_at) >= Date.parse(a.created_at) ? b : a));
 }
 
-/** 이 PR에 부른 검수 실행이 모두 끝났나 → evaluatePR·evaluateFinal이 받는 값(판정 글이 없을 때만 '판정 없이 끝남'으로 쓰인다). */
-export function reviewFacts(runs, st, n, pr) {
-  const r = allEnded(runs, new RegExp(`#${n} pr ${pr}( |$)`), st?.reviewRequestedAt);
+/** 이 PR에 부른 검수 실행이 모두 끝났나(ended = 끝나면서 엔진을 깨운 실행 번호: 마지막 일이 깨우기라 목록에는 아직 도는 것으로 보인다) → evaluatePR·evaluateFinal이 받는 값(판정 글이 없을 때만 '판정 없이 끝남'으로 쓰인다). */
+export function reviewFacts(runs, st, n, pr, ended = "") {
+  const r = allEnded((runs ?? []).map((x) => (ended && String(x?.id) === String(ended) ? { ...x, status: "completed" } : x)), new RegExp(`#${n} pr ${pr}( |$)`), st?.reviewRequestedAt);
   return r ? { reviewRunFailed: true, reviewRunAt: r.created_at } : {};
+}
+
+/** 닫힌 계획이지만 깨어난 실행이 할 일이 없나(목록의 모습만으로 — 깰 때마다 하나씩 다시 읽지 않게): 닫은 채 합치다 멈춰 사람을 기다리는 것, 순찰 G12가 마무리할 완료 계획. */
+export function closedIdle(issue, st) {
+  const l = labelNames(issue), signal = ["orch:go", "orch:cancel", "orch:starting", "orch:wait"].some((x) => l.includes(x));
+  if (!st || signal) return false;
+  return st.status === "blocked" ? !!issue.closed_at && st.landing === issue.closed_at && l.includes("orch:blocked") : st.status === "done" && !l.includes("orch:blocked");
 }
 
 /** 이번에 맡긴 구현·수정 실행이 모두 끝났고 마지막이 성공이 아니면 그 실행, 아니면 null(성공은 publish가 이미 처리했거나 버린 것). */

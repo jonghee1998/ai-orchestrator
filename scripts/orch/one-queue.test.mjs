@@ -20,7 +20,7 @@ test("한 줄 [순서] 시작·취소 라벨: 나중에 붙인 쪽을 따르고,
   assert.equal(act(["orch:go"], [ev("orch:go", 2, "x")]), null, "남이 붙인 시작");
   assert.equal(act(["orch:go", "orch:cancel"], [ev("orch:go", 1), ev("orch:cancel", 2)]), "cancel");
   assert.equal(act(["orch:go", "orch:cancel"], [ev("orch:cancel", 1), ev("orch:go", 2)]), "start", "옛 취소");
-  assert.equal(act(["orch:go", "orch:cancel"], [ev("orch:go", 1), ev("orch:cancel", 1)]), "cancel", "같은 초면 취소가 앞선다");
+  assert.equal(act(["orch:go", "orch:cancel"], [ev("orch:go", 1), ev("orch:cancel", 1)]), "cancel", "같은 초면 적힌 차례로");
   assert.equal(act(["orch:cancel"], [ev("orch:cancel", 1), ev("orch:go", 2)]), null, "처리된 옛 취소");
   assert.equal(act(["orch:cancel"], [ev("orch:cancel", 1)]), "cancel");
   assert.equal(act(["orch:go", "orch:cancel"], [ev("orch:cancel", 1), ev("orch:go", 2, "x")]), "cancel", "남의 시작이 소유자의 취소를 가리지 않음");
@@ -75,6 +75,7 @@ test("한 줄 [겹침] 검수가 판정 없이 끝났나: 이번 요청 뒤에 �
   const st = { reviewRequestedAt: T(10) };
   assert.deepEqual(Q.reviewFacts([rev(11)], st, 7, 70), { reviewRunFailed: true, reviewRunAt: T(11) });
   assert.deepEqual(Q.reviewFacts([rev(11, { status: "in_progress" })], st, 7, 70), {});
+  assert.deepEqual(Q.reviewFacts([rev(11, { id: 5, status: "in_progress" })], st, 7, 70, "5"), { reviewRunFailed: true, reviewRunAt: T(11) }, "끝나면서 깨운 실행"); assert.deepEqual(Q.reviewFacts([rev(11, { id: 5, status: "in_progress" })], st, 7, 70, "6"), {});
   assert.deepEqual(Q.reviewFacts([rev(11), rev(12, { status: "queued" })], st, 7, 70), {}, "새로 부른 것이 돎");
   assert.deepEqual(Q.reviewFacts([rev(5)], st, 7, 70), {}, "지난 요청");
   assert.deepEqual(Q.reviewFacts([rev(11, { display_title: "claude-review #7 pr 700" })], st, 7, 70), {});
