@@ -885,7 +885,7 @@ test("planSelfCheck (2.91.0): 감사·계획 쓰기·고치기 프롬프트가 �
   const { revisePrompt } = await import("./plan-revise.mjs");
   const plan = { goal: "g", steps: [{ id: 1, title: "t", task: "x", done_when: ["`npm test` 통과"], stop_if: [], paths: ["src/a.ts"], needs: [] }] };
   const audit = reviewPrompt({ plan, round: 1, previous: null, reviewer: "claude" });
-  const write = claudePrompt({ repo: "o/r", facts: "" });
+  const write = claudePrompt({ repo: "o/r", facts: "", phases: [{ id: "1", title: "t", status: "doing", note: "" }] });
   const revise = revisePrompt({ plan, review: { round: 1, findings: [{ step: 1, severity: "medium", body: "b" }] }, final: false });
   assert.ok(C.PLAN_AUDIT_CRITERIA.length >= 8);
   for (const line of C.PLAN_AUDIT_CRITERIA) {

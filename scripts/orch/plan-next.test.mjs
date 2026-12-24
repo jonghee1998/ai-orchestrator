@@ -3,11 +3,15 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import * as C from "./core.mjs";
-import { judgeRepo, reportBody } from "../health.mjs";
-import { PM_TODO_OPEN, healthReds, claudeLimit, reasonClues, todoMarks, handoffRule, HANDOFF_MAX, HANDOFF_ARCHIVE, sourceKey, failCoolMin, gate, parkedSection, parseNextPlan, humanBody, openTodos, humanSection, parseHumanDone, todoKey, BOT_TODO_RE, readNextState, codexPrompt, claudePrompt, PLAN_MARK, DEFAULT_DAILY_CAP, TITLE_MAX, shortTitle, openPrInfo, openPrSection, OPEN_PR_MAX, MINOR_ONLY_NONE, MINOR_REST_H, MINOR_RULE, CLASS_SWEEP_RULE, FAILURE_FIRST_RULE, FAILURE_LABELS, failureIssueInfo, failureSection } from "./plan-next.mjs";
+import { PM_TODO_OPEN, claudeLimit, reasonClues, todoMarks, handoffRule, HANDOFF_MAX, HANDOFF_ARCHIVE, sourceKey, failCoolMin, gate as realGate, parkedSection, parseNextPlan, humanBody, openTodos, humanSection, parseHumanDone, todoKey, BOT_TODO_RE, readNextState, codexPrompt, claudePrompt as realPrompt, PLAN_MARK, DEFAULT_DAILY_CAP, TITLE_MAX, shortTitle, openPrInfo, openPrSection, OPEN_PR_MAX, MINOR_REST_H, LIST_REST_H, MINOR_RULE, CLASS_SWEEP_RULE, FAILURE_RULE, FAILURE_LABELS, failureIssueInfo, failureSection } from "./plan-next.mjs";
+import { FOUND_MAX } from "./work-source.mjs";
 const retryAt = (at, count = 1) => new Date(Date.parse(at) + (failCoolMin(count) + 1) * 60_000).toISOString();   // 순찰 G2가 다시 부를 수 있게 되는 때
 
 const NOW = Date.parse("2026-11-25T03:00:00Z");   // 12:00 KST
+// 로드맵에 남은 단계가 있는 보통 저장소. 단계가 없거나 못 읽은 경우는 phases를 직접 넘긴다(2.245.0, work-source.test에도).
+const PHASES = [{ id: "7", title: "정리", status: "doing", note: "남은 정리" }];
+const gate = (a) => realGate({ phases: PHASES, found: 0, ...a });
+const claudePrompt = (a) => realPrompt({ phases: PHASES, ...a });
 const iss = (n, o = {}) => ({ number: n, state: "open", title: "x", labels: [], body: "", created_at: "2026-11-20T00:00:00Z", author_association: "OWNER", ...o });
 const lab = (...names) => names.map((name) => ({ name }));
 const PLAN = { goal: "목표", phase: "7", steps: [{ id: 1, title: "s", task: "t", done_when: ["npm test 통과"] }] };
@@ -193,15 +197,13 @@ test("2.23.1: the plan prompt asks for paths and needs on every step (so paralle
 });
 
 // 2026-12-11 허브 #508: 인수인계 '다음 할 일'이 낡아, 이미 2.47.0으로 된 매일 건강 점검을 자동 계획이 다시 만들었다
-test("2.72.0 이미 된 일은 다시 계획하지 않음: 분석·계획 지시 모두 확인하고, 로드맵이 끝나면 인수인계에서 고름", () => {
+test("2.72.0 이미 된 일은 다시 계획하지 않음: 분석·계획 지시 모두 확인", () => {
   const c = codexPrompt({ repo: "o/r" });
   assert.match(c, /이미 된 일인지/);
   assert.match(c, /patchnotes\.ts/);
   const p = claudePrompt({ repo: "o/r", facts: "" });
   assert.match(p, /이미 된 일은 다시 계획하지 않는다/);
   assert.match(p, /이미 됨\(근거: 파일 또는 패치노트 버전\) — 지워 주세요/, "낡은 인수인계는 사람 할 일로 알림");
-  assert.match(p, /phases 가 없거나 빈 배열이거나, 모두 done 이거나 보류\(na\) 단계만/);
-  assert.match(p, /보호 경로를 바꿔야 하는 일\(PM PR 몫\)은 고르지 않는다/);
   assert.match(p, /NEXT_NONE/);
 });
 
@@ -296,22 +298,11 @@ test("2.95.3 취소: blocked 라벨도 떼고, 자동 계획이면 닫음", () =
   assert.equal(C.closeOnCancel(null, PLAN_MARK), false);
 });
 
-test("2.95.3 작은 검수 지적만 남으면 계획을 쓰지 않고 쉼(사람 결정 12-12)", () => {
-  // 지시: 계획 AI·사전 분석 둘 다 작은 지적과 실제 문제를 가르고, 작은 지적만이면 NEXT_NONE
-  const p = claudePrompt({ repo: "o/r", facts: "f" });
-  assert.ok(p.includes(MINOR_RULE));
+test("2.95.3 작은 검수 지적은 찾은 일 목록에도 적지 않음(사람 결정 12-12)", () => {
+  for (const phases of [PHASES, []]) assert.ok(claudePrompt({ repo: "o/r", facts: "f", phases }).includes(MINOR_RULE));
   assert.match(MINOR_RULE, /문구·표현/);
   assert.match(MINOR_RULE, /버그/);
-  assert.ok(MINOR_RULE.includes(MINOR_ONLY_NONE));
   assert.match(codexPrompt({ repo: "o/r" }), /작은 지적만 남음/);
-  // 쉬기: 작은 지적만 남음으로 끝났으면 main 이 바뀌어도 MINOR_REST_H 시간 건너뜀
-  const base = { auto: true, issues: [], mainSha: "new", nowMs: NOW };
-  const human = (reason, hoursAgo) => ({ body: humanBody("", { state: { none: true, at: new Date(NOW - hoursAgo * 3600_000).toISOString(), mainSha: "old", reason } }) });
-  assert.match(gate({ ...base, human: human(`${MINOR_ONLY_NONE} — 문구 지적 2개`, 1) }).reason, /작은 검수 지적만 남아 쉬는 중/);
-  assert.match(gate({ ...base, human: human(`# ${MINOR_ONLY_NONE}\n- 이름`, 1) }).reason, /쉬는 중/, "첫 줄 머리 기호가 있어도");
-  assert.equal(gate({ ...base, human: human(MINOR_ONLY_NONE, MINOR_REST_H + 0.1) }).skip, false, "쉬는 시간이 지나면 다시 봄");
-  assert.equal(gate({ ...base, human: human("로드맵 끝, 할 일 없음", 1) }).skip, false, "다른 이유의 없음은 main 이 바뀌면 바로 다시 봄(그대로)");
-  assert.match(gate({ ...base, mainSha: "old", human: human("로드맵 끝, 할 일 없음", 1) }).reason, /main 이 바뀌지 않음/);
 });
 
 // 2.98.0 재발 방지(12-13 스위치 점검): 다음 계획 쓰기가 자동 모드만 보고 일시정지·모델 OFF를 무시했다.
@@ -326,17 +317,17 @@ test("2.98.0 gate: 스위치를 넘기면 일시정지·Claude와 Codex 개발 �
   assert.equal(gate(base).skip, false, "스위치 없이 부르면 예전과 같음");
 });
 
-test("2.105.0 claudePrompt: 찾은 버그가 한 종류면 그 종류를 파일 전체에서 한 계획으로 훑고(경우 목록 포함), 같은 영역의 열린 실패 알림을 먼저 본다", () => {
+test("2.105.0 claudePrompt: 찾은 버그가 한 종류면 그 종류를 파일 전체에서 한 계획으로 훑고(경우 목록 포함), 실패 알림은 계획하지 않고 원인만 목록으로", () => {
   const p = claudePrompt({ repo: "o/r", facts: "f" });
   assert.ok(p.includes(CLASS_SWEEP_RULE));
-  assert.ok(p.includes(FAILURE_FIRST_RULE), "알림 목록이 없어도 규칙은 늘 있다");
+  assert.ok(p.includes(FAILURE_RULE), "알림 목록이 없어도 규칙은 늘 있다");
   assert.match(CLASS_SWEEP_RULE, /찾은 1~2곳만 고치는 계획을 쓰지 않는다/);
   assert.match(CLASS_SWEEP_RULE, /'모름'을 성공/);
   assert.match(CLASS_SWEEP_RULE, /GitHub API 한도/);
   assert.match(CLASS_SWEEP_RULE, /관련 파일 전체/);
   for (const c of C.CASE_TABLE_CASES) assert.ok(CLASS_SWEEP_RULE.includes(c), c);
-  assert.match(FAILURE_FIRST_RULE, /실제 실패부터/);
-  assert.match(FAILURE_FIRST_RULE, /확인 도구만 계속 다듬는 계획은 쓰지 않는다/);
+  assert.match(FAILURE_RULE, /FOUND\.json/);
+  assert.match(FAILURE_RULE, /알림을 고치는 계획은 쓰지 않는다/);
   assert.ok(p.indexOf(CLASS_SWEEP_RULE) < p.indexOf("## 결과"));
   // Codex 사전 분석도 실패 알림과 같은 종류를 본다
   assert.match(codexPrompt({ repo: "o/r" }), /열린 실패 알림 Issue/);
@@ -377,7 +368,7 @@ test("2.200.0 [토큰] 할 일 없음 뒤 고를 자리가 그대로면 main이 
   const st = (o = {}) => ({ none: true, at: new Date(NOW - 3600_000).toISOString(), mainSha: "old", reason: "로드맵 끝", source: key, todos: 0, ...o });
   const run = (o, extra = {}) => gate({ auto: true, issues: [], mainSha: "new", nowMs: NOW, source: key, human: { body: humanBody("", { state: st(o) }) }, ...extra });
   assert.match(run().reason, /고를 자리.*그대로/);
-  // 지문: 다른 문서는 상관없고, 인수인계·로드맵·끝난 계획·실패 알림이 바뀌면 달라짐
+  // 지문: 다른 문서는 상관없고, 인수인계·로드맵·끝난 계획이 바뀌면 달라짐
   assert.equal(sourceKey(docs.map((d) => (d.path === "ORCH_MANUAL.md" ? { ...d, sha: "m2" } : d)), [plan]), key);
   const changed = [
     sourceKey(docs.map((d) => (d.path === "PM_HANDOFF.md" ? { ...d, sha: "h2" } : d)), [plan]),
@@ -410,23 +401,6 @@ test("2.200.0 [토큰] 할 일 없음 뒤 고를 자리가 그대로면 main이 
   assert.equal(run({ reason: "PR #12가 고치는 중", seenAt: new Date(NOW - 3 * 3600_000).toISOString() }, { issues: closed(NOW - 2 * 3600_000) }).skip, false, "AI가 보고 있는 사이 닫힌 것은 다시 봄");
   assert.equal(run({ reason: "PR #12가 고치는 중" }, { issues: [pr({ state: "open", closed_at: null })] }).skip, true);
   assert.equal(run({ reason: "PR #12가 고치는 중" }, { issues: [] }).skip, false, "읽은 목록에 없는 번호는 닫혔는지 모르므로 다시 봄");
-});
-
-test("2.200.0 [토큰] 고칠 실패 알림이 열려 있으면 쉬지 않고, 늘 열린 카나리 기록은 실패한 커밋이 늘 때만 다시 본다", () => {
-  const docs = [{ path: "PM_HANDOFF.md", sha: "h1" }];
-  const key = (...list) => sourceKey(docs, [], list);
-  const alarm = (o) => ({ number: 667, author_association: "OWNER", title: "[deploy] x", state: "open", labels: [], body: "빌드 확인 안 됨", ...o });
-  assert.ok(key());
-  // 새 실패가 본문·댓글·링크 어디로 더해져도 놓치지 않게, 열려 있기만 하면 모름(null)
-  for (const o of [{}, { title: "x", labels: [{ name: "orch:deploy" }] }, { title: "[health] 매일 건강검진", body: "**전체: 🔴**" }, { title: "[canary] x", body: "실패" }]) assert.equal(key(alarm(o)), null, JSON.stringify(o));
-  // 고칠 실패가 아닌 것: 닫힘, 사진 확인만 기다리는 건강검진
-  for (const o of [{ state: "closed" }, { title: "[health] x", body: "<!-- orch-health:screen-only -->\n🔴 사진" }]) assert.equal(key(alarm(o)), key(), JSON.stringify(o));
-  const canary = (failed, passed) => ({ number: 473, title: "엔진 카나리 기록", state: "open", labels: [{ name: "orch:canary" }], body: `기록\n\n<!-- orch-canary:v1 {"failed":${JSON.stringify(failed)},"passed":"${passed}"} -->` });
-  assert.ok(key(canary(["a1"], "p1")));
-  assert.equal(key(canary(["a1"], "p1")), key(canary(["a1"], "p2")), "통과 기록만 바뀜");
-  assert.notEqual(key(canary(["a1"], "p1")), key(canary(["a1", "b2"], "p1")), "새 커밋이 실패");
-  assert.equal(key(canary([], "p1"), alarm({})), null);
-  assert.equal(sourceKey(docs, [], null), null);
 });
 
 test("2.200.0 할 일 없음 뒤 사람이 할 일을 체크하면 바로 다시 보고, 새로 늘거나 로그인 알림이 오가는 것은 상관없음", () => {
@@ -465,19 +439,39 @@ test("2.213.0 [경계·없음] Claude 한도로 못 쓴 계획은 풀리는 시�
   for (const t of ["", "깨진 글", ended(NOW / 1000 - 5), JSON.stringify([{ type: "result", subtype: "success" }])]) assert.equal(claudeLimit(t, NOW), null, t);
 });
 
-test("2.213.0 [없음·겹침] 늘 열린 카나리 기록은 고칠 실패로 알려 주지 않고, 건강검진은 빨강이 그대로면 쉬고 바뀌면 다시 본다", () => {
+test("2.213.0 [없음] 늘 열린 카나리 기록은 고칠 실패로 알려 주지 않는다", () => {
   const canary = { number: 473, title: "엔진 카나리 기록", state: "open", labels: lab("orch:canary"), body: `기록\n\n<!-- orch-canary:v1 {"failed":["a1"],"passed":"p"} -->`, author_association: "OWNER" };
   const stop = { ...canary, number: 9, title: "[canary] 승격 멈춤", body: "실패" };
   assert.deepEqual(failureIssueInfo([canary, stop]).map((f) => f.number), [9], "중단 알림은 그대로 알림");
-  // 실제 건강검진 코드로 만든 본문: 알림 표식(toldKeys)이 옛것이어도 지금 빨강이 바뀌면 다시 본다
-  const al = (repo, n) => ({ title: `알림${n}`, url: `https://github.com/${repo}/issues/${n}` });
-  const jr = (repo, o = {}) => judgeRepo({ repo, patrol: 72, patrolRecent: 18, ...o });
-  const told = { level: "red", notifiedDay: "2026-12-23", told: true, toldKeys: ["alert:o/a:1", "alert:o/b:2"] };
-  const key = (results, at = NOW) => sourceKey([{ path: "PM_HANDOFF.md", sha: "h" }], [], [{ number: 653, author_association: "OWNER", title: "[health] 매일 건강검진", state: "open", labels: [], body: reportBody(results, at, told) }]);
-  const A = jr("o/a", { alerts: [al("o/a", 1)] }), B = jr("o/b", { alerts: [al("o/b", 2)] }), was = key([A, B]);
-  assert.ok(was); assert.equal(key([B, A], NOW + 3 * 3600_000), was, "순서·점검 시각만 바뀜");
-  assert.notEqual(key([jr("o/a", { error: "502" }), B, jr("o/c", { alerts: [al("o/c", 3)] })]), was, "못 읽은 저장소가 있는 사이 새 빨강");
-  assert.notEqual(key([jr("o/a"), B, jr("o/c", { alerts: [al("o/c", 3)] })]), was, "하나 낫고 하나 새로");
-  assert.equal(key([A, jr("o/b", { alerts: [al("o/b", 2)], patrol: 3, patrolRecent: 0 })]), null, "이름 없는 빨강이 섞이면 모름 — 쉬지 않음");
-  for (const body of ["", "**전체: 🔴**", '<!-- orch-health:v1 {"level":"red","toldKeys":["a"]} -->', '<!-- orch-health:v1 {"level":"red","redNow":{"keys":[],"loose":0}} -->', '<!-- orch-health:v1 {"level":"red","redNow":{"keys":["a"]}} -->']) assert.equal(healthReds(body), null, body);
+});
+
+test("2.245.0 [없음·경계·실패] 로드맵에 남은 단계가 없으면 계획 대신 목록: 하루 한 번, 목록이 차면 쉼, 로드맵이나 목록을 못 읽으면 아무것도 안 함", () => {
+  const base = { auto: true, issues: [], human: null, mainSha: "a", nowMs: NOW };
+  const human = (hoursAgo) => ({ body: humanBody("", { state: { none: true, at: "2026-11-20T00:00:00Z", mainSha: "old", listAt: new Date(NOW - hoursAgo * 3600_000).toISOString() } }) });
+  assert.deepEqual([gate(base).skip, gate(base).list], [false, false]);
+  assert.deepEqual([gate({ ...base, phases: [] }).skip, gate({ ...base, phases: [] }).list], [false, true]);
+  for (const phases of [null, undefined, "x"]) assert.match(realGate({ ...base, phases, found: 0 }).reason, /roadmap\.json을 읽지 못함/);
+  assert.match(gate({ ...base, phases: [], found: null }).reason, /읽지 못함/);
+  assert.equal(gate({ ...base, phases: [], found: FOUND_MAX - 1 }).skip, false);
+  assert.match(gate({ ...base, phases: [], found: FOUND_MAX }).reason, /결정을 기다림/);
+  assert.match(gate({ ...base, phases: [], human: human(LIST_REST_H - 0.01) }).reason, /24시간에 한 번만/);
+  assert.equal(gate({ ...base, phases: [], human: human(LIST_REST_H) }).skip, false);
+  // 남은 단계가 있으면 목록 쪽 제한은 계획 쓰기를 막지 않음
+  assert.equal(gate({ ...base, found: FOUND_MAX, human: human(1) }).skip, false);
+  assert.equal(gate({ ...base, found: null }).skip, false);
+});
+
+test("2.245.0 지시문: 남은 단계가 있으면 그 단계의 일만 계획하고 나머지는 FOUND.json, 없으면 계획 파일을 쓰라는 말이 아예 없음", () => {
+  const p = claudePrompt({ repo: "o/r", facts: "f", found: [{ number: 5, title: "[idea] 옛 일", state: "closed" }] });
+  assert.match(p, /단계 7 "정리" \(doing\): 남은 정리/);
+  assert.match(p, /\*\*그 단계들의 일만 계획한다\*\*/);
+  assert.match(p, /#5 \[idea\] 옛 일 \(닫힘\)/);
+  assert.match(p, /FOUND\.json/);
+  assert.match(p, /실패 알림의 원인, 읽다가 본 버그 — 은 계획하지 않는다/);
+  const l = claudePrompt({ repo: "o/r", facts: "f", phases: [], found: [{ number: 6, title: "[idea] 열린 일", state: "open" }] });
+  assert.match(l, /\*\*새 계획을 쓰지 않는다\*\*/);
+  assert.doesNotMatch(l, /NEXT_PLAN|max_retries|내기 전에 스스로 점검/);
+  assert.match(l, new RegExp(`최대 ${FOUND_MAX - 1}개`));
+  for (const x of [p, l]) assert.doesNotMatch(x, /다음 할 일'과 검수 지적에서 대상을 고른다/);
+  assert.match(codexPrompt({ repo: "o/r", phases: [] }), /자동 모드는 새 계획을 쓰지 않고/);
 });

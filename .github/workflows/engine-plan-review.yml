@@ -297,12 +297,13 @@ jobs:
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
 
       # ---- Auto mode (ORCH_AUTO): no person in the loop
-      - name: Auto start (orch:go as the owner)
+      - name: Auto start (orch:go as the owner — 로드맵 일이 아니면 아이디어함으로, 2.245.0 work-source.mjs)
         if: always() && steps.post.outputs.next == 'go'
         env:
-          GH_TOKEN: ${{ secrets.BOT_PAT }}   # owner PAT: the engine only starts on the owner's label
+          BOT_PAT: ${{ secrets.BOT_PAT }}   # owner PAT: the engine only starts on the owner's label
+          READ_TOKEN: ${{ github.token }}   # 2.240.0: 주간 잠금 읽기는 저장소 몫으로
           ISSUE: ${{ inputs.issue || github.event.issue.number }}
-        run: gh api -X POST "repos/$GITHUB_REPOSITORY/issues/$ISSUE/labels" -f "labels[]=orch:go" >/dev/null
+        run: node "$RUNNER_TEMP/orch/plan-review.mjs" start
       - name: Auto revise (Claude applies the findings)
         if: always() && steps.post.outputs.next == 'revise'
         env:

@@ -50,10 +50,10 @@ test("열린 orch:alert만 계획을 멈춘다(닫힌 것·PR·다른 라벨은 
 
 test("plan-next: 반복 알림이 열려 있으면 새 계획을 쓰지 않고, 닫히면 다시 씀", () => {
   const alert = { number: 7, state: "open", title: "[알림] 같은 이유로 또 멈춤", labels: [{ name: ALERT_LABEL }] };
-  const held = gate({ auto: true, issues: [alert], human: null, mainSha: "m", nowMs: NOW });
+  const held = gate({ auto: true, issues: [alert], human: null, mainSha: "m", nowMs: NOW, phases: [{ id: "1" }] });
   assert.equal(held.skip, true);
   assert.match(held.reason, /반복.*#7/);
-  assert.equal(gate({ auto: true, issues: [{ ...alert, state: "closed" }], human: null, mainSha: "m", nowMs: NOW }).skip, false);
+  assert.equal(gate({ auto: true, issues: [{ ...alert, state: "closed" }], human: null, mainSha: "m", nowMs: NOW, phases: [{ id: "1" }] }).skip, false);
 });
 
 test("알림 본문: 주인 멘션, 같은 이유는 한 줄로 run 번호를 모음, 닫으면 다시 시작한다는 안내", () => {
