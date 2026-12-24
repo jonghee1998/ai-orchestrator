@@ -1181,7 +1181,7 @@ async function freshStart(run) {
   await save(
     run,
     { v: 1, status: "implementing", step: 1, attempt: 1, retries: 0, pr: null, finalPr: null, passed: {}, stepInfo: {}, startedAt: now(), requestedAt: now(), reason: null, engineSha: engineSha(),
-      parallel: parallel ? cap : null, lanes: parallel ? {} : null, joined: run.joined ?? null, landing: null, landingBy: null, ...SCREEN_ASK_RESET },   // 2.189.0 검수 #885: 취소 뒤 재시작에 옛 화면 확인 부탁을 쓰지 않게
+      parallel: parallel ? cap : null, lanes: parallel ? {} : null, joined: run.joined ?? null, landing: null, ...SCREEN_ASK_RESET },   // 2.189.0 검수 #885: 취소 뒤 재시작에 옛 화면 확인 부탁을 쓰지 않게
     parallel
       ? `🚀 시작: ${run.plan.steps.length}개 스텝, 통합 브랜치 \`${C.runBranch(run.n)}\`. 경로가 겹치지 않는 스텝은 최대 ${cap}개까지 동시에 진행합니다.${joinNote}`
       : `🚀 시작: ${run.plan.steps.length}개 스텝, 통합 브랜치 \`${C.runBranch(run.n)}\`. ${C.startWhoLine(first)}${C.parallelWhyNot(run.plan, cap) ? `\n\n↪ 동시 실행 안 됨: ${C.parallelWhyNot(run.plan, cap)}.` : ""}${joinNote}`,
@@ -1599,10 +1599,11 @@ const passInfo = (st, id, reviewer, appLimit) => ({ ...(st.stepInfo ?? {}), [id]
  * 상태를 미리 바꾸지 않는다: 합친 뒤 끊기면 '검수 중인데 합쳐진 PR'이라 순찰 R14가 다시 여기로 와서 끝낸다.
  */
 async function landOnMain(run, pr, judged, { appLimit = false, reviewNote = "" } = {}) {
-  const st = run.state, step = run.plan.steps.find((s) => s.id === st.step), head = pr.head.sha, wasMerged = !!pr.merged_at, mine = st.landing === head;
-  const reviewer = judged === "merged" && mine ? st.landingBy ?? judged : judged;   // 엔진이 이미 통과시킨 커밋이면(끊긴 뒤 이어 옴) 그때의 판정
-  const hand = reviewer === "merged", landed = hand ? "hand" : wasMerged && !mine ? "person" : "engine";
+  const st = run.state, step = run.plan.steps.find((s) => s.id === st.step), head = pr.head.sha, wasMerged = !!pr.merged_at;
   if (wasMerged && run.plan.steps.length !== 1) return pr;   // 그새 계획이 여러 단계로 바뀜 → 통과만 적고 다음 단계로
+  // 이미 합쳐졌으면 부른 쪽의 판정이 아니라 합쳐진 커밋에 남은 판정과 CI를 지금 다시 읽는다 — 그사이 나온 FAIL이나 합치기 직전에 들어온 커밋을 통과로 적지 않게
+  const reviewer = wasMerged ? (await mergedReviewer(run, pr)) ?? "merged" : judged;
+  const hand = reviewer === "merged", landed = hand ? "hand" : wasMerged && !(await mergedByEngine(pr)) ? "person" : "engine";
   const passed = { ...(st.passed ?? {}), [step.id]: pr.number }, stepInfo = passInfo(st, step.id, reviewer, appLimit);
   // 이미 합쳐졌으면 main과 견줄 것이 없으니 합치기 전 main(PR의 base)과 견준다
   const rep = await finalReportFor({ ...run, state: { ...st, passed, stepInfo } }, head, { base: wasMerged ? pr.base.sha ?? "main" : "main", landed }).catch((e) => ({ why: `확인하지 못함: ${C.oneLine(e.message, 120)}` }));
@@ -1615,7 +1616,7 @@ async function landOnMain(run, pr, judged, { appLimit = false, reviewNote = "" }
     });
     if (why) return leaveMain(why);
   }
-  if (!mine) await save(run, { landing: head, landingBy: reviewer }, hand
+  if (st.landing !== head) await save(run, { landing: head }, hand
     ? `ℹ️ PR #${pr.number}이 엔진의 통과 판정 없이 main에 합쳐져 있습니다. 검수와 CI를 통과했는지는 확인하지 못했습니다.`
     : `🎉 전체 ${run.plan.steps.length}개 스텝 통과 (#${pr.number}, ${reviewNote} + CI 통과). ${landed === "person" ? "사람이 main에 직접 합쳤습니다" : "한 단계 계획이라 최종 PR을 따로 열지 않고 main에 바로 반영합니다"}.`);
   if (rep.text) await reportOnce(pr.number, rep.text).catch((e) => log(`report comment on PR #${pr.number} failed: ${e.message}`));
@@ -1627,7 +1628,7 @@ async function landOnMain(run, pr, judged, { appLimit = false, reviewNote = "" }
   } catch (e) {
     const again = await gh().get(`/pulls/${pr.number}`);
     if (again.merged_at && again.base?.ref !== "main") return void log(`PR #${pr.number}: moved to the run branch and merged by a concurrent run -> it opens the final PR`);
-    if (again.merged_at) { if (await finishedElsewhere(run.n)) return void log(`PR #${pr.number}: merged and finished by a concurrent run`); }
+    if (again.merged_at) return mergedMeanwhile(again);
     else if (/already in progress/i.test(String(e.message ?? ""))) return void log(`PR #${pr.number}: merge already in progress elsewhere -> the patrol finishes it`);
     else if (again.head.sha !== head) return judgeAgain();
     else return leaveMain(`GitHub 응답 ${e.status}`);
@@ -1647,25 +1648,38 @@ async function landOnMain(run, pr, judged, { appLimit = false, reviewNote = "" }
     await finishRun(run, landed !== "engine" ? `🏁 PR #${pr.number}이 이미 main에 들어가 있어 완료로 마칩니다.` : `🏁 PR #${pr.number}을 main에 바로 반영했습니다. 완료!`, { passed, stepInfo, finalPr: pr.number, risk: rep.risk?.level ?? null });
     return null;
   }
-  /** 예전 길로: 대상을 통합 갈래로 돌린 PR. 돌리는 사이 다른 실행이 main에 합쳤으면 끝내고, 새 커밋이 들어왔으면 그 커밋부터 다시 판정한다. */
+  /** 다른 실행이나 사람이 먼저 main에 합쳤다: 그 실행이 끝냈으면 그만두고, 아니면 합쳐진 커밋을 처음부터 다시 읽어 마무리한다(판정한 커밋과 다를 수 있다). */
+  async function mergedMeanwhile(now) {
+    if (await finishedElsewhere(run.n)) return void log(`PR #${pr.number}: merged and finished by a concurrent run`);
+    return landOnMain(run, now, "merged", { reviewNote: REVIEWER_TEXT.merged });
+  }
+  /** 예전 길로: 대상을 통합 갈래로 돌린 PR. 돌리는 사이 main에 합쳐졌으면 끝내고, 새 커밋이 들어왔으면 그 커밋부터 다시 판정한다. */
   async function leaveMain(why) {
     const back = await backToRunBranch(run, pr, why);
-    if (back?.merged_at && back.base?.ref === "main") return finish();
+    if (back?.merged_at && back.base?.ref === "main") return mergedMeanwhile(back);
+    if (back && back.head.sha !== head) return judgeAgain();
     if (back) await takeBackReport(pr.number);
-    return back && back.head.sha !== head ? judgeAgain() : back;
+    return back;
   }
   async function judgeAgain() {
     log(`PR #${pr.number}: head moved after the verdict on ${head.slice(0, 7)} -> judging the new head`);
+    await takeBackReport(pr.number);
     await evaluatePR(pr.number);
     return null;
   }
 }
 
+/** 2.258.0: main에 들어간 이 PR을 엔진이 합쳤나(엔진의 합치기 글로 안다). 모르면 false — 사람이 합친 것으로 적는다. */
+async function mergedByEngine(pr) {
+  const c = pr.merge_commit_sha ? await gh().get(`/commits/${pr.merge_commit_sha}`, { allow404: true }).catch(() => null) : null;
+  return /^\[orch\] /.test(c?.commit?.message ?? "");
+}
+
 const LANDED_REPORT = "<!-- orch-landed-report:v1 -->";
-/** 2.258.0: main에 바로 반영한다고 단 완공 보고서를, 예전 길로 가게 되면 거둔다(보고서는 최종 PR에 새로 달린다). */
+/** 2.258.0: main에 바로 반영한다고 단 완공 보고서를, 예전 길로 가거나 새 커밋을 다시 판정하게 되면 거둔다. */
 async function takeBackReport(number) {
   const mine = (await gh().all(`/issues/${number}/comments`).catch(() => [])).find((c) => c.user?.login === OWNER && c.body?.includes(LANDED_REPORT));
-  if (mine) await gh().patch(`/issues/comments/${mine.id}`, { body: `${C.LOG_MARK}\n↩️ 이 PR은 main에 바로 반영하지 않고 통합 갈래에 합칩니다. 완공 보고서는 최종 PR에 있습니다.` }).catch((e) => log(`report on PR #${number} not taken back: ${e.message}`));
+  if (mine) await gh().patch(`/issues/comments/${mine.id}`, { body: `${C.LOG_MARK}\n${LANDED_REPORT}\n↩️ 보고서를 거둡니다. 이 PR은 아직 main에 반영되지 않았습니다. 다시 통과하면 보고서를 새로 답니다.` }).catch((e) => log(`report on PR #${number} not taken back: ${e.message}`));
 }
 /** 2.258.0: 완공 보고서는 PR 댓글 하나. 끊겼다 이어 와도 두 번 달지 않고, 그새 새 커밋이 들어와 내용이 달라졌으면 그 댓글을 고친다. */
 async function reportOnce(number, text) {
@@ -1678,7 +1692,8 @@ async function reportOnce(number, text) {
 /** 2.258.0: 진행 중이던 스텝 PR이 이미 main에 들어갔으면(사람이 합침) 취소할 것이 없다 → 완료로 마친다. 순찰(R14)은 합친 지 10분 뒤에야 보므로 그 전에 Issue를 닫으면 취소로 남았다. */
 async function landedBeforeCancel(run) {
   const st = run.state;
-  if (!run.plan || isLaneRun(st) || !st.pr || run.plan.steps.length !== 1) return false;
+  // st.pr이 최종 PR일 때(재검수·최종 수정 중)나 이미 통과로 적은 스텝은 스텝 기록을 덮지 않게 예전처럼 취소로 둔다
+  if (!run.plan || isLaneRun(st) || !st.pr || st.pr === st.finalPr || st.passed?.[st.step] || run.plan.steps.length !== 1) return false;
   const pr = await gh().get(`/pulls/${st.pr}`, { allow404: true });
   if (!pr?.merged_at || pr.base?.ref !== "main") return false;
   await onPass(run, pr, (await mergedReviewer(run, pr)) ?? "merged");

@@ -178,6 +178,7 @@ function fakeGitHub() {
       if (pr.merged_at) return json(405, { message: "Pull Request is not mergeable" });
       if (body.sha !== pr.head.sha) return json(409, { message: "Head branch was modified" });
       pr.state = "closed"; pr.merged_at = ts(); db.merges.push({ pr: pr.number, ...body });
+      if (body.merge_method === "merge") { const sha = `c0de${String(pr.number).padStart(36, "0")}`; pr.merge_commit_sha = sha; (db.commitInfo ??= {})[sha] = { sha, commit: { message: body.commit_title } }; }   // 2.258.0 엔진이 합친 PR인지 읽음
       return json(200, { merged: true });
     }
     if ((m = /^\/pulls\/(\d+)\/comments$/.exec(p))) return paged(db.prComments?.[m[1]] ?? []);   // 2.93.0: Codex 앱 인라인 지적
@@ -5121,7 +5122,7 @@ test("2.258.0 [실패·겹침] 합치기를 거절당해 예전 길로 가면 �
   const un = db.unmergeable = new Set([pr]); db.outage = { left: 1e9, hit: (m, p) => { if (m === "PATCH" && p === `/pulls/${pr}`) { un.delete(pr); db.baseModified = { [pr]: 2 }; } return false; } };
   try { await pass(); } finally { db.baseModified = null; db.unmergeable = null; }
   assert.equal(landed().length, 0); assert.ok(state(n).finalPr && state(n).finalPr !== pr, JSON.stringify(state(n)));
-  assert.ok(!db.comments[pr].some((c) => /완공 보고서 —/.test(c.body))); assert.ok(db.comments[pr].some((c) => /↩️ 이 PR은 main에 바로 반영하지 않고/.test(c.body)));
+  assert.ok(!db.comments[pr].some((c) => /완공 보고서 —/.test(c.body))); assert.ok(db.comments[pr].some((c) => /↩️ 보고서를 거둡니다/.test(c.body)));
 }));
 
 test("2.258.0 [순서] 엔진이 통과시킨 뒤 멈췄다가 사람이 합치고 재개하면 그때의 판정을 그대로 적는다", () => onMain(async ({ n, head, pr, pass }) => {
@@ -5131,14 +5132,54 @@ test("2.258.0 [순서] 엔진이 통과시킨 뒤 멈췄다가 사람이 합치�
   const r = db.comments[pr].find((c) => /완공 보고서/.test(c.body)).body; assert.doesNotMatch(r, /확인하지 못했습니다\./); assert.ok(un);
 }));
 
-test("2.258.0 [순서] 보고서를 단 뒤 새 커밋이 들어와 내용이 달라지면 그 댓글을 고치고, 자동 반영을 꺼 둔 계획은 자동 모드라 반영했다고 적는다", () => onMain(async ({ n, pr, pass, landed }) => {
+test("2.258.0 [순서] 보고서를 단 뒤 새 커밋이 들어와 내용이 달라지면 보고서를 거뒀다가 통과하면 그 댓글에 새로 쓰고, 자동 반영을 꺼 둔 계획은 자동 모드라 반영했다고 적는다", () => onMain(async ({ n, pr, pass, landed }) => {
   const next = H("ad01"); let put = false;
   db.outage = { left: 1e9, hit: (m, p) => { if (!put && m === "PUT" && p === `/pulls/${pr}/merge`) { put = true; db.issues[pr].head.sha = db.refs[C.stepBranch(n, 1)] = next; } return false; } };
   process.env.ORCH_AUTO = "on"; await pass(); db.outage = null; assert.equal(state(n).status, "reviewing");
-  const report = () => db.comments[pr].filter((c) => /완공 보고서/.test(c.body)).map((c) => c.body); assert.equal(report().length, 1); assert.match(report()[0], /자동 반영을 꺼 두었지만\(`auto_merge: false`\) 자동 모드 → 검수와 CI를 통과해/);
+  const report = () => db.comments[pr].filter((c) => /완공 보고서/.test(c.body)).map((c) => c.body); assert.equal(report().length, 0); assert.equal(db.comments[pr].filter((c) => /↩️ 보고서를 거둡니다/.test(c.body)).length, 1, "반영하지 않은 PR에 통과 보고서가 남지 않음");
   db.compareFiles = ["src/lib/auth.mjs"]; ciPass(next); await codexSays(pr, next, "completed", false);
   assert.equal(state(n).status, "done"); assert.deepEqual(landed().map((x) => x.sha), [next]); assert.equal(report().length, 1); assert.match(report()[0], /확인 필요 항목이 있지만 자동 모드/);
 }, { extra: { auto_merge: false }, vars: { ORCH_AUTO: "on" } }));
+
+/** 사람이 GitHub 화면에서 합침. */
+const byHand = (pr) => Object.assign(db.issues[pr], { state: "closed", merged_at: new Date().toISOString(), merge_commit_sha: null });
+const notChecked = (n, pr, name) => {
+  assert.equal(state(n).status, "done", name); assert.equal(state(n).stepInfo[1].reviewer, "merged", name); assert.ok(!saidOn(n, /main에 바로 반영했습니다/), name);
+  const r = db.comments[pr].filter((c) => /완공 보고서/.test(c.body)); assert.equal(r.length, 1, name); assert.match(r[0].body, /통과했는지 확인하지 못했습니다|확인하지 못했습니다/, name); assert.doesNotMatch(r[0].body, /검수와 CI를 통과해 main에|모든 스텝이 독립 검사와 CI를 통과/, name);
+};
+
+test("2.258.0 [순서] 통과시킨 뒤 같은 커밋에 지적이나 CI 실패가 나왔는데 사람이 합치면, 앞의 통과가 아니라 지금 남은 판정대로 확인하지 못했다고 적는다", async () => {
+  for (const [name, spoil] of [["Codex 지적", ({ pr, head }) => codexSays(pr, head, "completed", true)], ["CI 실패", ({ head }) => { ciFail(head); }]])
+    for (const how of ["Issue 닫기", "순찰", "재개"]) await onMain(async (w) => {
+      const { n, pr, pass } = w; db.outage = { left: 1e9, hit: (m, p) => m === "PUT" && p === `/pulls/${pr}/merge` ? (w.cut = true) : !!w.cut };
+      await pass().catch(() => {}); db.outage = null; assert.equal(state(n).landing, w.head, name); await spoil(w); byHand(pr);
+      if (how === "Issue 닫기") { db.issues[n].state = "closed"; await fire("issues", { action: "closed", sender: OWNER, issue: db.issues[n] }); }
+      else if (how === "순찰") { setState(n, { ...state(n), status: "reviewing" }); mergedLongAgo(pr); await fire("schedule", {}); }
+      else { setState(n, { ...state(n), status: "blocked", blockKind: "review" }); await go(db.issues[n]); }
+      notChecked(n, pr, `${name} · ${how}`);
+    });
+});
+
+test("2.258.0 [겹침] 합치기 직전이나 대상을 돌리기 직전에 사람이 새 커밋을 넣고 바로 합치면, 그 커밋은 확인하지 못했다고 적고 보고서를 남긴다", async () => {
+  for (const [name, behind, when] of [["합치기 직전", 0, (m, p, pr) => m === "PUT" && p === `/pulls/${pr}/merge`], ["대상 돌리기 직전", 1, (m, p, pr) => m === "PATCH" && p === `/pulls/${pr}`]]) for (const fresh of [true, false]) await onMain(async ({ n, head, pr, pass }) => {
+    if (behind) db.compareBehind = { [head]: behind };
+    let put = false; db.outage = { left: 1e9, hit: (m, p) => { if (!put && when(m, p, pr)) { put = true; if (fresh) db.issues[pr].head.sha = H("be77"); byHand(pr); } return false; } };
+    await pass(); assert.ok(put, name);
+    if (fresh) return notChecked(n, pr, name);
+    // 판정한 그 커밋을 사람이 합쳤으면 통과는 사실이고, 합친 것은 사람
+    assert.equal(state(n).status, "done", name); assert.equal(state(n).stepInfo[1].reviewer, "codex", name); assert.match(db.comments[pr].find((c) => /완공 보고서/.test(c.body)).body, /사람이 main에 직접 합친 PR입니다\.\*\* 엔진 검수와 CI는 통과했습니다/, name);
+  });
+});
+
+test("2.258.0 [경로·설정] 최종 PR을 재검수하거나 고치는 중에 사람이 그것을 합치고 취소하면, 스텝 기록을 덮지 않고 예전처럼 취소된다", async () => {
+  for (const status of ["rechecking", "fixing"]) for (const how of ["닫기", "라벨"]) await onMain(async ({ n, pr, pass }) => {
+    await pass(); const fin = state(n).finalPr, was = { ...state(n).passed }; assert.ok(fin && fin !== pr);
+    setState(n, { ...state(n), status, pr: fin, recheck: [1] }); byHand(fin);
+    if (how === "닫기") { db.issues[n].state = "closed"; await fire("issues", { action: "closed", sender: OWNER, issue: db.issues[n] }); }
+    else { db.issues[n].labels.push({ name: C.LABELS.cancel }); await fire("issues", { action: "labeled", label: { name: C.LABELS.cancel }, sender: OWNER, issue: db.issues[n] }); }
+    assert.equal(state(n).status, "cancelled", `${status} ${how}`); assert.deepEqual(state(n).passed, was); assert.equal(state(n).stepInfo[1].reviewer, "codex"); assert.ok(!db.comments[fin].some((c) => /확인하지 못했습니다/.test(c.body)));
+  }, { vars: { ORCH_ONE_PR: "off" } });
+});
 
 test("2.258.0 [없음] 통합 갈래가 없거나 못 지워도 완료는 그대로다", async () => {
   await onMain(async ({ n, pass }) => { delete db.refs[C.runBranch(n)]; await pass(); assert.equal(state(n).status, "done"); });

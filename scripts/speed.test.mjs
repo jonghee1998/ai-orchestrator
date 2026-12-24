@@ -7,7 +7,7 @@ import {
   bottleneckRows, bottleneckList,
 } from "./speed.mjs";
 import { artifactName } from "./orch/tokens.mjs";
-import { CODEX_APP_LIMIT_NOTE } from "./orch/core.mjs";
+import { CODEX_APP_LIMIT_NOTE, stateMarker } from "./orch/core.mjs";
 import { collectRepo } from "./speed.mjs";
 
 const rules = fs.readFileSync("docs/pm/rules.md", "utf8");
@@ -348,4 +348,13 @@ test("2.219.0 [실패·없음] recordWindow: 못 읽은 저장소가 있으면 �
   };
   const part = await run("b"); assert.match(part, /못 읽은 저장소가 있어 실제보다 적어요: b/); assert.doesNotMatch(await run(null), /못 읽은 저장소가 있어 실제보다 적어요: /);
   const s = await run("s", { engine: { canaryRepo: "o/s" } }); assert.doesNotMatch(s, /못 읽은 저장소가 있어/, "시험장은 표에 안 들어감"); assert.match(s, /엔진 승격: 읽지 못함/); assert.match(await run(null, { engine: { canaryRepo: "o/s" } }), /이 기간에 시험한 엔진 없음/);
+});
+
+test("2.258.0 [없음·경로] 최종 CI 시간: 스텝 PR이 main에 바로 들어갔으면 비우고(스텝 CI로 한 번만 셈), 최종 PR이 따로 있으면 그 PR의 것", () => {
+  const at = (m) => new Date(Date.parse("2026-12-25T00:00:00Z") + m * 60_000).toISOString(), c = (m, text) => ({ user: OWNER, created_at: at(m), body: `<!-- orch:log -->\n${text}` });
+  const look = (finalPr) => planTimeline({
+    issue: { repo: "o/r", number: 1, title: "[plan] x", created_at: at(0), closed_at: at(20), state: "closed", body: stateMarker({ v: 1, issue: 1, status: "done", finalPr, passed: { 1: 9 }, stepInfo: { 1: { reviewer: "codex" } } }) },
+    comments: [c(1, "🚀 시작 — Step 1 구현을 Claude에게 맡겼습니다"), c(8, "📝 Step 1 PR #9"), c(12, "🎉 모든 스텝 통과"), c(18, "🏁 반영")], ci: { 9: { wall: 3 }, 12: { wall: 4 } },
+  });
+  assert.equal(look(9).finalCi, null); assert.equal(look(9).steps[0].ci, 3); assert.equal(look(12).finalCi, 4); assert.equal(look(null).finalCi, null);
 });
